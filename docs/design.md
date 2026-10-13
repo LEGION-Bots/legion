@@ -725,7 +725,7 @@ spec 明确分了两条路：
 - 落事件流 mock + 纯函数状态机 + 状态墙 + vitest
 - 完善 `.gitignore`
 - 落设计思路记录（本文档）+ README 导航 + AGENTS.md「只放纪律+导航」的边界
-- **代码规模**：`src/` 1111 行（含测试）
+- **代码规模**：`src/` 1111 行（含测试）→ 今日累计约 **2600 行**（含四栏骨架 + host）
 - **定下平台化方向（D8）**：legion = 平台层，agent = 住户
 - **定下不做知识库（D9）**：环境已提供的能力不自建，改为路径约定
 - **定下多 agent 形态（D10）**：进程内多实例；外派 = 部署另一个 legion（`legion-cli --headless`）
@@ -735,6 +735,69 @@ spec 明确分了两条路：
 - **实测：MCP App 能在 legion 右栏打开**（真 MCP server 的 View，跨源隔离生效）
 - **理清 host 角色**（D11）：五角色三通道；host = 平台域 MCP 管理 + 前端渲染逻辑；
   **多 webview 否决**（通信要过 Rust，host 逻辑得拆两处）
+- ⭐⭐ **里程碑：MCP App 在 legion 右栏「点亮」**（`1f8a328`）——
+  真 MCP server 的真数据、双向通道、跨源隔离，全链路实测通过。详见下节。
+
+#### 里程碑：host 点亮（2026-10-13）
+
+**从「有个 iframe」到「真的 host」：**
+
+```
+点左栏图标
+   ↓
+① connectServer    连 MCP server + 发现带 `ui://` 的工具
+② createBridge     建 AppBridge + 注册 handler（【必须】在 connect 之前）
+③ attachView       【先 connect 监听 → 后导航 iframe】← 顺序是关键
+④ View 握手        `ui/initialize` → `ui/notifications/initialized`
+⑤ feedTool         `tool-input` → `tools/call` → `tool-result`
+   ↓
+右栏点亮（真数据 + 可交互）
+```
+
+**实测证据（非推断）：**
+
+| 通道 | 结果 |
+|---|---|
+| ① Host ↔ Server | 连上；`1 个工具，其中带 UI 的 1 个：get-time` |
+| ② Host → View | 右栏显示 `Server Time: 2026-10-13T08:46:42.279Z`（**来自 MCP server，不是 mock**） |
+| ③ View → Host → Server | 点 View 按钮 → 时间刷新 `08:46:42 → 08:47:24`（bridge 转发成功） |
+| 跨源隔离 | 父页读不到子页 `contentDocument` ✅ |
+| 稳定性 | 日志不无限增长、iframe 恒为 1、页面不卡 |
+
+**⭐ 最费劲的坑（3 小时）——不是 MCP 的坑，是 Svelte 的坑：**
+
+第一版把连接/握手/喂数据全塞进组件的 `$effect`，且 **effect 里对一个 `$state` 又读又写**：
+
+```js
+$effect(() => {
+  (async () => { log(`…`) })();   // async IIFE 第一句 → await 之前【同步】执行
+});                               //   → logs.slice() 【读】了 logs
+function log(s) {
+  logs = [...logs.slice(-19), s]; // 【写】logs → effect 重跑 → 又第一句 → 死循环
+}
+```
+
+→ **无限循环** → 每轮新建一个 MCP 连接（且清理逻辑只在成功路径注册）→
+连接泄漏 + 资源耗尽 → **页面主线程卡死**（连 CDP 读 DOM 都 300s 超时）。
+
+> **教训一（技术）**：写 `$effect` 时，**同步段里绝不能读自己会写的 `$state`**。
+> **教训二（排查）**：当时先去怀疑网络 / 代理 / CORS / 系统冻结，**方向全错**——
+> 只因为「新实例刚开能通、随后失效」这个现象像个环境问题，而它其实是**资源被自己耗尽的渐进过程**。
+> **同现象可以有完全不同的病因，先隔离出「最小复现」比自己想病因更省时间。**
+> **教训三（架构）**：这正是 §2.3「业务逻辑不许写进组件」要防的事。规矩早就写在那了，**是我没守**。
+
+**分层落地（照 §2.3）：**
+
+| 文件 | 装什么 |
+|---|---|
+| `lib/workbench/host.ts` | 宿主**原语**（纯 TS，无 Svelte，**可单测**） |
+| `lib/workbench/sessions.svelte.ts` | **生命周期**（一个 tab 一个会话；连接按 serverUrl 缓存复用） |
+| `components/WorkbenchPane.svelte` | **只渲染** + 一个同步 effect（**不读 sessions 的 $state**） |
+
+**遗留（下一步，非阻塞）：**
+1. View 的 HTML 应从 server 读（`readUiResource()` 已写好，MVP 暂用现成 URL）
+2. 跨源服务要自动化（现靠手工起静态服务）
+3. `ui/message` 的 user consent（prompt injection 防线，D11 #15）
 
 **这一阶段的关键转折**：
 1. 从「想做有状态 mock」改成「**夹具 + 帧序列**」——认识到「**确定性来自可控，不来自真实**」，以及「**真实是慢通道的活**」。
@@ -745,3 +808,8 @@ spec 明确分了两条路：
 5. ⭐⭐ **工作台差点自研，结果 MCP Apps 标准已经做完了**（D11）——从"要定新标准"变成"做一个有观点的 Host"。
    关键认识：**先查有没有人做过，再决定要不要发明**。这次查了（而不是凭记忆判断"没有"），
    省下的不是一个 SDK，是**整个协议设计 + 生态兼容**。
+6. ⭐⭐ **host 点亮**：从"legion 有个 iframe"到"legion 真的是个 host"。
+   关键认识：**规矩写在文档里 ≠ 会遵守**。§2.3「业务逻辑不许进组件」早就写着，
+   我把连接编排写进 `$effect` → 死循环 → 卡死 3 小时。
+   **代价不是"重写一遍"，是"排查方向全跑偏"**（先怀疑网络/代理/CORS/系统冻结，
+   而真正的问题在自己代码里）。**下次遇到"像环境问题"的现象，先想办法最小复现。**
