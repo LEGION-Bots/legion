@@ -1,0 +1,449 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>IDES 新界面线框 · preview</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body {
+    background: #08080a;
+    overflow: hidden;
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", Arial, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* ============ 窗口 ============ */
+  .app {
+    position: absolute; left: 50%; top: 50%;
+    width: 1929px; height: 1004px;
+    background: #0f0f13;
+    border-radius: 14px;
+    overflow: hidden;
+    display: flex; flex-direction: column;
+    box-shadow: 0 40px 120px rgba(0,0,0,.75), 0 0 0 1px #232329;
+    transform-origin: center center;
+  }
+
+  /* ---- 标题栏 ---- */
+  .titlebar { height: 44px; flex: 0 0 44px; display: flex; align-items: center; gap: 16px; padding: 0 16px; }
+  .lights { display: flex; gap: 8px; }
+  .lights i { width: 12px; height: 12px; border-radius: 50%; display: block; }
+  .lights i:nth-child(1) { background: #ff5f57; }
+  .lights i:nth-child(2) { background: #febc2e; }
+  .lights i:nth-child(3) { background: #28c840; }
+  .app-title { font-size: 13px; color: #66666f; letter-spacing: .4px; }
+
+  /* ---- 四栏 ---- */
+  .app-body { flex: 1; min-height: 0; display: flex; gap: 12px; padding: 0 8px 8px; }
+  .pane { background: #14141a; border: 1px solid #232329; border-radius: 12px; }
+
+  /* ---- 最左图标栏 ---- */
+  .rail {
+    width: 76px; flex: 0 0 76px;
+    display: flex; flex-direction: column; align-items: center;
+    padding: 18px 0 14px; gap: 8px;
+    background: #131318;
+  }
+  .rail-btn {
+    position: relative;
+    width: 48px; height: 48px; border-radius: 12px;
+    border: 1px solid transparent; background: transparent;
+    color: #8b8b96;
+    display: grid; place-items: center; cursor: pointer;
+    transition: background .15s, color .15s, border-color .15s;
+  }
+  .rail-btn svg { display: block; }
+  .rail-btn:hover { background: #1e1e26; color: #c9c9d2; }
+  .rail-btn.active { background: rgba(245,165,36,.14); border-color: rgba(245,165,36,.45); color: #f5a524; }
+  .rail-sep { width: 32px; height: 1px; background: #2a2a32; margin: 6px 0; }
+  .rail-spacer { flex: 1; }
+
+  /* ---- tooltip（悬停显示全名）---- */
+  .rail-btn::after {
+    content: attr(data-label);
+    position: absolute; left: calc(100% + 12px); top: 50%;
+    transform: translateY(-50%) translateX(-4px);
+    height: 28px; display: flex; align-items: center;
+    padding: 0 11px; white-space: nowrap;
+    background: #26262f; border: 1px solid #3a3a45; border-radius: 8px;
+    color: #e4e4ec; font-size: 12.5px; font-weight: 500; letter-spacing: .2px;
+    box-shadow: 0 10px 28px rgba(0,0,0,.55);
+    opacity: 0; pointer-events: none; z-index: 30;
+    transition: opacity .13s ease, transform .13s ease;
+  }
+  .rail-btn::before {
+    content: ""; position: absolute; left: calc(100% + 6px); top: 50%;
+    margin-top: -4px; width: 8px; height: 8px;
+    background: #26262f; border-left: 1px solid #3a3a45; border-bottom: 1px solid #3a3a45;
+    transform: rotate(45deg) scale(.6); transform-origin: center;
+    opacity: 0; pointer-events: none; z-index: 30;
+    transition: opacity .13s ease, transform .13s ease;
+  }
+  .rail-btn:hover::after { opacity: 1; transform: translateY(-50%) translateX(0); }
+  .rail-btn:hover::before { opacity: 1; transform: rotate(45deg) scale(1); }
+
+  /* ---- 会话列表 ---- */
+  .sessions { width: 268px; flex: 0 0 268px; display: flex; flex-direction: column; padding: 0 12px 12px; }
+  .pane-head { height: 52px; flex: 0 0 52px; display: flex; align-items: center; padding: 0 6px; }
+  .pane-head .t { font-size: 12.5px; color: #7d7d87; letter-spacing: .5px; }
+  .pane-head .plus { margin-left: auto; width: 26px; height: 26px; border-radius: 8px; border: 1px solid #2b2b34; background: #1b1b22; color: #8f8f99; font-size: 15px; display: grid; place-items: center; }
+  .sess-list { display: flex; flex-direction: column; gap: 8px; }
+  .session { display: flex; gap: 11px; align-items: center; padding: 9px; border-radius: 10px; border: 1px solid transparent; }
+  .session.active { background: #1c1c23; border-color: #2c2c35; }
+  .av { width: 42px; height: 42px; flex: 0 0 42px; border-radius: 10px; background: #21212a; color: #a5a5b1; display: grid; place-items: center; font-size: 15px; }
+  .session.active .av { background: rgba(245,165,36,.15); color: #f5a524; }
+  .sess-meta { min-width: 0; }
+  .sess-name { font-size: 13.5px; color: #e3e3ea; font-weight: 600; }
+  .sess-prev { font-size: 12px; color: #74747e; margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  /* ---- 会话主区 ---- */
+  .chat { width: 712px; flex: 0 0 712px; background: #101015; display: flex; flex-direction: column; overflow: hidden; }
+  .chat-head { height: 56px; flex: 0 0 56px; display: flex; align-items: center; gap: 10px; padding: 0 18px; border-bottom: 1px solid #202027; }
+  .av-sm { width: 30px; height: 30px; border-radius: 9px; background: rgba(245,165,36,.15); color: #f5a524; display: grid; place-items: center; font-size: 13px; }
+  .chat-title { font-size: 14px; color: #e6e6ec; font-weight: 600; }
+  .chat-sub { font-size: 11.5px; color: #6b6b75; }
+  .chat-head .dots { margin-left: auto; color: #6b6b75; font-size: 16px; letter-spacing: 1px; }
+
+  .msgs { flex: 1; min-height: 0; padding: 34px 30px; display: flex; flex-direction: column; gap: 28px; }
+  .msg { display: flex; flex-direction: column; gap: 8px; max-width: 72%; }
+  .msg.right { align-self: flex-end; align-items: flex-end; }
+  .who { font-size: 12px; color: #75757f; }
+  .bubble { font-size: 14px; line-height: 1.5; color: #dcdce3; background: #1c1c23; border: 1px solid #2a2a33; border-radius: 12px; padding: 11px 16px; }
+  .msg.right .bubble { background: rgba(245,165,36,.11); border-color: rgba(245,165,36,.32); color: #f1dcb9; }
+
+  .composer { flex: 0 0 auto; height: 200px; margin: 0 22px 22px; padding: 14px; border: 1px solid #2a2a33; border-radius: 12px; background: #15151b; display: flex; flex-direction: column; }
+  .composer .ph { font-size: 14px; color: #5c5c66; }
+  .composer-bar { margin-top: auto; display: flex; align-items: center; gap: 10px; }
+  .round { width: 34px; height: 34px; border-radius: 50%; border: 1px solid #2f2f39; background: #1d1d25; color: #98989f; font-size: 17px; display: grid; place-items: center; }
+  .round.send { margin-left: auto; background: rgba(245,165,36,.16); border-color: rgba(245,165,36,.45); color: #f5a524; }
+  .bar-spacer { flex: 1; }
+
+  /* ---- 右侧：内置浏览器（小程序）---- */
+  .workbench { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
+  .tabs { height: 52px; flex: 0 0 52px; display: flex; align-items: center; gap: 8px; padding: 0 12px; border-bottom: 1px solid #202027; }
+  .tab { height: 32px; padding: 0 15px; border-radius: 9px; border: 1px solid transparent; background: #191920; color: #83838d; font-size: 13px; display: grid; place-items: center; white-space: nowrap; }
+  .tab.active { background: rgba(245,165,36,.13); border-color: rgba(245,165,36,.4); color: #efb45c; }
+  .tab-add { width: 30px; height: 30px; border-radius: 9px; color: #6e6e78; font-size: 16px; display: grid; place-items: center; }
+  .tab-close { margin-left: auto; width: 30px; height: 30px; border-radius: 9px; border: 1px solid #2b2b34; background: #1b1b22; color: #8f8f99; font-size: 14px; display: grid; place-items: center; }
+
+  .toolbar { height: 38px; flex: 0 0 38px; display: flex; align-items: center; gap: 14px; padding: 0 14px; border-bottom: 1px solid #202027; color: #6e6e78; font-size: 12.5px; }
+  .url { flex: 1; height: 25px; border-radius: 13px; background: #191920; border: 1px solid #24242c; display: flex; align-items: center; padding: 0 12px; font-size: 12px; color: #6d6d77; }
+
+  .page { position: relative; flex: 1; min-height: 0; background: #0d0d11; overflow: hidden; }
+  .view { height: 100%; overflow: auto; }
+  .pg { padding: 26px 30px; }
+
+  /* ---- 底部导航栏（App / 小程序 tabBar 风格）---- */
+  .navbar {
+    flex: 0 0 64px; display: flex; align-items: stretch;
+    border-top: 1px solid #202027; background: #111116;
+    padding: 0 8px;
+  }
+  .nav-item {
+    flex: 1; margin: 6px 3px; border: 0; border-radius: 10px; background: transparent;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px;
+    color: #6e6e78; font-family: inherit; font-size: 11px; letter-spacing: .3px;
+    cursor: pointer; transition: color .15s, background .15s;
+  }
+  .nav-item svg { display: block; }
+  .nav-item:hover { color: #a9a9b4; background: #191920; }
+  .nav-item.active { color: #f5a524; background: rgba(245,165,36,.09); }
+  .pg-title { font-size: 16px; color: #c9c9d2; font-weight: 600; }
+  .pg-sub { font-size: 11.5px; color: #5f5f69; margin-top: 5px; }
+  .stat-row { display: flex; gap: 12px; margin-top: 20px; }
+  .stat { flex: 1; height: 76px; border: 1px solid #212128; border-radius: 10px; background: #14141a; padding: 12px 14px; }
+  .stat .k { font-size: 11.5px; color: #6b6b75; }
+  .stat .v { font-size: 22px; color: #a8a8b3; margin-top: 6px; font-weight: 600; }
+  .list-head { font-size: 12.5px; color: #7b7b85; margin: 26px 0 12px; }
+  .row { display: flex; align-items: center; gap: 12px; padding: 10px; border-radius: 10px; background: #121217; border: 1px solid #1e1e25; margin-bottom: 8px; }
+  .thumb { width: 54px; height: 38px; flex: 0 0 54px; border-radius: 7px; background: #1d1d25; }
+  .lines { flex: 1; display: flex; flex-direction: column; gap: 7px; }
+  .l1 { height: 9px; width: 42%; border-radius: 4px; background: #26262f; }
+  .l2 { height: 8px; width: 68%; border-radius: 4px; background: #1d1d25; }
+  .badge { font-size: 11px; color: #6f6f79; border: 1px solid #26262f; border-radius: 6px; padding: 3px 8px; }
+  .fake-scroll { position: absolute; top: 12px; right: 5px; width: 5px; height: 190px; border-radius: 3px; background: #26262f; }
+
+  /* ---- 设计标注（对应白板上的红字）---- */
+  .note { position: absolute; z-index: 7; padding: 6px 10px; border-radius: 8px; line-height: 1.55;
+    border: 1px dashed rgba(224,49,49,.8); background: rgba(224,49,49,.08); color: #f08d8d; font-size: 12px; }
+  .note-b { left: 1092px; top: 664px; }
+
+  /* ---- 右下角说明 ---- */
+  .hint { position: absolute; right: 20px; top: 15px; font-size: 11.5px; color: #4a4a53; }
+</style>
+</head>
+<body>
+<div class="app" id="app">
+
+  <!-- 标题栏 -->
+  <div class="titlebar">
+    <div class="lights"><i></i><i></i><i></i></div>
+    <div class="app-title">&gt; IDES</div>
+  </div>
+
+  <div class="app-body">
+
+    <!-- ① 图标栏（图标：lucide-static v1.55.0, ISC）-->
+    <aside class="pane rail">
+      <button class="rail-btn" data-label="工具">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.106-3.105c.32-.322.863-.22.983.218a6 6 0 0 1-8.259 7.057l-7.91 7.91a1 1 0 0 1-2.999-3l7.91-7.91a6 6 0 0 1 7.057-8.259c.438.12.54.662.219.984z"/>
+        </svg>
+      </button>
+      <button class="rail-btn" data-label="聊天">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"/>
+        </svg>
+      </button>
+      <button class="rail-btn" data-label="智能体">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/>
+          <path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/>
+        </svg>
+      </button>
+      <div class="rail-sep"></div>
+      <button class="rail-btn active" data-label="工作台">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/>
+          <rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/>
+        </svg>
+      </button>
+      <button class="rail-btn" data-label="自媒体工作台">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M11 6a13 13 0 0 0 8.4-2.8A1 1 0 0 1 21 4v12a1 1 0 0 1-1.6.8A13 13 0 0 0 11 14H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z"/>
+          <path d="M6 14a12 12 0 0 0 2.4 7.2 2 2 0 0 0 3.2-2.4A8 8 0 0 1 10 14"/>
+          <path d="M8 6v8"/>
+        </svg>
+      </button>
+      <button class="rail-btn" data-label="网页设计工作台">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <rect width="18" height="7" x="3" y="3" rx="1"/>
+          <rect width="9" height="7" x="3" y="14" rx="1"/>
+          <rect width="5" height="7" x="16" y="14" rx="1"/>
+        </svg>
+      </button>
+      <button class="rail-btn" data-label="股票工作台">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M9 5v4"/><rect width="4" height="6" x="7" y="9" rx="1"/><path d="M9 15v2"/>
+          <path d="M17 3v2"/><rect width="4" height="8" x="15" y="5" rx="1"/><path d="M17 13v3"/>
+          <path d="M3 3v16a2 2 0 0 0 2 2h16"/>
+        </svg>
+      </button>
+      <button class="rail-btn" data-label="电商工作台">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M16 10a4 4 0 0 1-8 0"/><path d="M3.103 6.034h17.794"/>
+          <path d="M3.4 5.467a2 2 0 0 0-.4 1.2V20a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6.667a2 2 0 0 0-.4-1.2l-2-2.667A2 2 0 0 0 17 2H7a2 2 0 0 0-1.6.8z"/>
+        </svg>
+      </button>
+      <div class="rail-spacer"></div>
+      <div class="rail-sep"></div>
+      <button class="rail-btn" data-label="设置">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/>
+          <circle cx="12" cy="12" r="3"/>
+        </svg>
+      </button>
+    </aside>
+
+    <!-- ② 会话列表 -->
+    <aside class="pane sessions">
+      <div class="pane-head">
+        <div class="t">会话</div>
+        <div class="plus">＋</div>
+      </div>
+      <div class="sess-list">
+        <div class="session active">
+          <div class="av">呆</div>
+          <div class="sess-meta">
+            <div class="sess-name">阿呆</div>
+            <div class="sess-prev">收工，晚安</div>
+          </div>
+        </div>
+        <div class="session">
+          <div class="av">er</div>
+          <div class="sess-meta">
+            <div class="sess-name">er</div>
+            <div class="sess-prev">上次说的...</div>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- ③ 会话主区 -->
+    <main class="pane chat">
+      <div class="chat-head">
+        <div class="av-sm">呆</div>
+        <div class="chat-title">阿呆</div>
+        <div class="chat-sub">在线</div>
+        <div class="dots">···</div>
+      </div>
+      <div class="msgs">
+        <div class="msg right">
+          <div class="who">煊</div>
+          <div class="bubble">搞定了，我们今天收工。</div>
+        </div>
+        <div class="msg left">
+          <div class="who">阿呆</div>
+          <div class="bubble">收工，晚安 煊</div>
+        </div>
+      </div>
+      <div class="composer">
+        <div class="ph">说点什么…</div>
+        <div class="composer-bar">
+          <div class="round">＋</div>
+          <div class="bar-spacer"></div>
+          <div class="round send">□</div>
+        </div>
+      </div>
+    </main>
+
+    <!-- ④ 右侧：内置浏览器 / 小程序 -->
+    <section class="pane workbench">
+      <div class="tabs">
+        <div class="tab active">自媒体工作台</div>
+        <div class="tab">网页设计工作台</div>
+        <div class="tab-add">＋</div>
+        <div class="tab-close">✕</div>
+      </div>
+      <div class="toolbar">
+        <span>◀</span><span>▶</span><span>⟳</span>
+        <div class="url">ides://workbench/media</div>
+      </div>
+      <div class="page">
+        <div class="fake-scroll"></div>
+
+        <!-- 首页 -->
+        <div class="view" data-view="home">
+          <div class="pg">
+            <div class="pg-title">自媒体工作台</div>
+            <div class="pg-sub">小程序页面 · 由 IDE 内嵌渲染</div>
+            <div class="stat-row">
+              <div class="stat"><div class="k">本周发布</div><div class="v">3</div></div>
+              <div class="stat"><div class="k">待剪辑</div><div class="v">2</div></div>
+              <div class="stat"><div class="k">素材库</div><div class="v">41</div></div>
+            </div>
+            <div class="list-head">最近内容</div>
+            <div class="row"><div class="thumb"></div><div class="lines"><div class="l1"></div><div class="l2"></div></div><div class="badge">已发布</div></div>
+            <div class="row"><div class="thumb"></div><div class="lines"><div class="l1"></div><div class="l2"></div></div><div class="badge">草稿</div></div>
+            <div class="row"><div class="thumb"></div><div class="lines"><div class="l1"></div><div class="l2"></div></div><div class="badge">待审</div></div>
+          </div>
+        </div>
+
+        <!-- 内容 -->
+        <div class="view" data-view="content" style="display:none">
+          <div class="pg">
+            <div class="pg-title">内容</div>
+            <div class="pg-sub">草稿 · 待审 · 已发布</div>
+            <div class="list-head">全部</div>
+            <div class="row"><div class="thumb"></div><div class="lines"><div class="l1"></div><div class="l2"></div></div><div class="badge">草稿</div></div>
+            <div class="row"><div class="thumb"></div><div class="lines"><div class="l1"></div><div class="l2"></div></div><div class="badge">草稿</div></div>
+            <div class="row"><div class="thumb"></div><div class="lines"><div class="l1"></div><div class="l2"></div></div><div class="badge">已发布</div></div>
+          </div>
+        </div>
+
+        <!-- 数据 -->
+        <div class="view" data-view="data" style="display:none">
+          <div class="pg">
+            <div class="pg-title">数据</div>
+            <div class="pg-sub">近 7 天</div>
+            <div class="stat-row">
+              <div class="stat"><div class="k">播放</div><div class="v">12.4k</div></div>
+              <div class="stat"><div class="k">互动</div><div class="v">386</div></div>
+              <div class="stat"><div class="k">涨粉</div><div class="v">+52</div></div>
+            </div>
+            <div class="list-head">趋势</div>
+            <div class="row" style="height:132px; align-items:flex-end; gap:8px; padding:14px">
+              <div style="flex:1;height:34%;border-radius:5px;background:#26262f"></div>
+              <div style="flex:1;height:58%;border-radius:5px;background:#26262f"></div>
+              <div style="flex:1;height:41%;border-radius:5px;background:#26262f"></div>
+              <div style="flex:1;height:76%;border-radius:5px;background:rgba(245,165,36,.45)"></div>
+              <div style="flex:1;height:52%;border-radius:5px;background:#26262f"></div>
+              <div style="flex:1;height:88%;border-radius:5px;background:rgba(245,165,36,.45)"></div>
+              <div style="flex:1;height:63%;border-radius:5px;background:#26262f"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 我的 -->
+        <div class="view" data-view="me" style="display:none">
+          <div class="pg">
+            <div class="pg-title">我的</div>
+            <div class="pg-sub">账号与偏好</div>
+            <div class="list-head">设置</div>
+            <div class="row"><div class="lines" style="gap:0"><div class="l1" style="width:26%"></div></div><div class="badge">账号</div></div>
+            <div class="row"><div class="lines" style="gap:0"><div class="l1" style="width:34%"></div></div><div class="badge">模板</div></div>
+            <div class="row"><div class="lines" style="gap:0"><div class="l1" style="width:22%"></div></div><div class="badge">同步</div></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 底部导航栏（App / 小程序 tabBar 风格）-->
+      <nav class="navbar">
+        <button class="nav-item active" data-view="home">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/>
+            <path d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>
+          </svg>
+          <span>首页</span>
+        </button>
+        <button class="nav-item" data-view="content">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="m22 11-1.296-1.296a2.4 2.4 0 0 0-3.408 0L11 16"/>
+            <path d="M4 8a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2"/>
+            <circle cx="13" cy="7" r="1" fill="currentColor"/>
+            <rect x="8" y="2" width="14" height="14" rx="2"/>
+          </svg>
+          <span>内容</span>
+        </button>
+        <button class="nav-item" data-view="data">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 3v16a2 2 0 0 0 2 2h16"/>
+            <path d="M18 17V9"/>
+            <path d="M13 17V5"/>
+            <path d="M8 17v-3"/>
+          </svg>
+          <span>数据</span>
+        </button>
+        <button class="nav-item" data-view="me">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M17.925 20.056a6 6 0 0 0-11.851.001"/>
+            <circle cx="12" cy="11" r="4"/>
+            <circle cx="12" cy="12" r="10"/>
+          </svg>
+          <span>我的</span>
+        </button>
+      </nav>
+    </section>
+  </div>
+
+  <!-- 白板上的设计标注 -->
+  <div class="note note-b">相当于内置的浏览器<br>小程序那样的设计</div>
+
+  <div class="hint">线框还原 · 1929×1004（等比缩放）· 图标 lucide</div>
+</div>
+
+<script>
+  function fit() {
+    const s = Math.min(window.innerWidth / 1980, window.innerHeight / 1060, 1);
+    window.__s = s;
+    document.getElementById('app').style.transform =
+      'translate(-50%, -50%) scale(' + s + ')';
+  }
+  window.addEventListener('resize', fit);
+  fit();
+
+  // 底部 navbar 切换功能区（小程序 tabBar 交互）
+  document.querySelectorAll('.nav-item').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      document.querySelectorAll('.nav-item').forEach(function (b) { b.classList.remove('active'); });
+      btn.classList.add('active');
+      var v = btn.dataset.view;
+      document.querySelectorAll('.view').forEach(function (el) {
+        el.style.display = (el.dataset.view === v) ? '' : 'none';
+      });
+    });
+  });
+</script>
+</body>
+</html>

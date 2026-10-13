@@ -1,3 +1,3 @@
 # legion
 
-legion — 渠道特供版产品（预研中）。独立实现，非 fork。
+IDES 商业版 · 项目代号 legion
