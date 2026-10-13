@@ -391,6 +391,160 @@ legion-cli --headless   →   那台机器上跑起一个 legion
 
 - **约束**：**管家必须进程内**（它管的是这个家的状态）。
 
+### D11 · 工作台 —— 用 MCP Apps 标准，不发明轮子 ⭐⭐
+
+> **重大发现（2026-10-13）**：legion 最复杂的这块（工作台），**MCP 官方已经把标准做完了**。
+
+- **原始设想**（煊）：提供 `legion-workbench-sdk` 开出 MCP，注册配置带 webui url；
+  legion 在左侧工作栏显示图标，点击在**最右一栏**弹出"小程序一样"的界面；
+  agent 通过 MCP 操作工作台，工作台响应数据变化。
+
+- **发现**：**MCP Apps** —— MCP 的**第一个官方扩展**（`SEP-1865`，`Track: Extensions`），**2026-01-26 发布**。
+  - repo：`github.com/modelcontextprotocol/ext-apps`（与主 repo 分开，**入口埋得深**：`specification/2026-01-26/apps.mdx`）
+  - blog：`blog.modelcontextprotocol.io/posts/2026-01-26-mcp-apps/`（署名 MCP Core Maintainers，原话 *"first official MCP extension... ready for production"*）
+  - 已支持 client：**Claude（web/desktop）、ChatGPT、VS Code Copilot、Goose、Postman、MCPJam**
+  - 已上架真应用：**Figma、Asana、Slack、Canva、Box、Hex、monday.com、Amplitude、Clay**
+
+- **为什么国内没见过**（推断）：太新（9 个月）· 埋在与主 repo 分开的 `ext-` 仓库 · **支持者全是海外 client，国内没有 host 去承载** · 中文资料为零。
+
+#### 白嫖对照表：设想 vs 标准（几乎逐条对应）
+
+| 煊的设想 | MCP Apps 标准 |
+|---|---|
+| sdk 开出 MCP | server 注册 tool + **UI resource** |
+| 注册带 webui url | `_meta.ui.resourceUri` → `ui://...` |
+| "小程序一样的浏览器" | **sandboxed iframe** |
+| agent 操作工作台 | `tools/call`（View 侧 `callTool()`） |
+| 工作台响应数据变化 | `ui/notifications/*` + View 主动 `callTool` 刷新 |
+| — | **额外白得**：Host Context（主题/语言/尺寸/时区/platform）自动同步 |
+
+#### 精确字段（核实自 spec 原文）
+
+```jsonc
+// ① UI resource 声明（MCP resource）
+{
+  "uri": "ui://legion-workbench/dashboard",       // MUST start with ui://
+  "name": "dashboard",
+  "mimeType": "text/html;profile=mcp-app",         // MUST 这个值
+  // content 走 text 或 blob，MUST 是 valid HTML5
+  "_meta": { "ui": {
+    "csp": { "connectDomains": [...], "resourceDomains": [...] },
+    "prefersBorder": true
+  }}
+}
+
+// ② tool 关联 UI（UI 由 tool 暴露）
+{
+  "name": "get_weather",
+  "inputSchema": { ... },
+  "_meta": { "ui": {
+    "resourceUri": "ui://legion-workbench/dashboard",
+    "visibility": ["model", "app"]   // ← 权限粒度！默认两者皆可
+  }}
+}
+```
+
+- ⚠️ ``_meta["ui/resourceUri"]``（扁平写法）**已 deprecated**，用 `_meta.ui.resourceUri`
+- `visibility`：`"model"` = LLM 可调；`"app"` = UI 可调（**per-server 作用域**，防跨 server 调用）
+
+#### 显示模式：`inline` / `pip` / `fullscreen`
+
+| 模式 | spec 原文 | 说明 |
+|---|---|---|
+| `inline` | *Default mode, embedded within the host's content flow* | 对话流里 |
+| `pip` | *Picture-in-picture, floating overlay* | 浮动小窗（**离"右栏常驻"最近**） |
+| `fullscreen` | *View takes over the full screen/window* | 全屏 |
+
+#### ⭐ legion 要自己做的 10%：**「有观点的 Host」**
+
+**真正的差别不是显示模式，是「谁来拉起它」：**
+
+| | MCP Apps 标准 | legion 工作台 |
+|---|---|---|
+| **谁触发** | **`tools/call`**（agent 调带 `_meta.ui` 的 tool 才拉起 View） | **用户点左栏图标** |
+| **生命周期** | 跟 tool call 绑定（`ui/resource-teardown` 结束） | **常驻**（不依赖对话） |
+| **`toolInfo`** | 有（哪个 tool call 拉起的） | **无** |
+
+**缺口分析（逐条核 `MUST`）：**
+
+| 条文 | 要求 | 无 tool call 时 |
+|---|---|---|
+| `hostContext.toolInfo` | **`toolInfo?:` 可选** | 不传 ✅ 合规 |
+| `ui/notifications/tool-input` | **MUST** 发完整参数 | 发 `arguments: {}` ← **唯一要动手处** |
+| `ui/notifications/tool-result` | MUST，**tool 执行完才发** | 没有执行 → **不发** ✅ |
+
+> ⭐ **结论：整个缺口 = 一条通知。**"绕过 tool call 直接开工作台"**不用改协议**，
+> 只需握手时把 `tool-input` 填成空、然后不发 `tool-result`。**标准自己留的门（`toolInfo?` 可选）刚好够钻过去。**
+
+**而且标准明说**：*"Host 对自己 UI 有最终决定权"* · *"Clients may choose to use it or **roll their own implementation**"*。
+→ legion 把 iframe 放右栏常驻，**不违反标准，是 host 的自由度**。
+
+#### 握手时序（spec + **实测对上**）
+
+```
+View → Host        ui/initialize  { appCapabilities, availableDisplayModes }
+Host → View        McpUiInitializeResult { protocolVersion, hostCapabilities,
+                                           hostInfo, hostContext }
+View → Host        ui/notifications/initialized
+Host → View        ui/notifications/tool-input      (MUST)
+Host → View        ui/notifications/tool-result     (tool 执行完)
+```
+
+- `ui/initialize` → `initialized` 被 spec 描述为 *"MCP-like handshake"*，**专门取代 MCP-UI 的自定义 iframe-ready 模式**
+- View 可用的 MCP 消息子集：`tools/call` · `resources/read` · `notifications/message` · `ping`
+
+#### 安全模型（官方给的三道）
+
+1. **强制 iframe sandboxing**（*Mandatory iframe sandboxing with auditable communication*）
+2. **CSP enforcement** —— Host *"MUST NOT allow undeclared domains"*，且 **SHOULD 记录 CSP 配置供安全审查**（Audit Trail）
+3. **`ui/message` 的 user consent** —— Host *"MAY request user consent"* ⭐ **这是 prompt injection 的官方防线，legion 应默认开**
+
+> 📌 煊说"用户操作工作台是否回流通知 agent，先不提"——**但那正是最危险的一环**（工作台是第三方代码，能写工作台 = 能给 agent 下指令）。标准刚好给了防线，**直接用**。
+
+#### 意外的架构好消息：legion 走**简单那条**
+
+spec 明确分了两条路：
+
+| Host 类型 | 怎么嵌 |
+|---|---|
+| **Desktop / Native hosts** | **直接渲染 View 的 iframe**（HTML 来自 `ui://` resource） |
+| **Web hosts** | 先嵌 **Sandbox Proxy**（不同 origin）→ `sandbox-proxy-ready` → 内层 iframe |
+
+→ **legion 是 Tauri（desktop host）→ 走"直接渲染"那条，不需要 sandbox-proxy 那层。**
+（这也解释了实测里 `ui/initialize` 出现**两次**：MCPJam 是 web host，代理层和内层各握一次手。**此条为观察 + 推断，未逐条验证。**）
+
+- **优雅降级**：不支持 MCP Apps 的 host，tool 自动退化为 text-only —— **所以工作台可以渐进上线**。
+
+#### 落地路径（两条，实测过 Tauri 能力）
+
+| | A. HTML `<iframe>` ⭐ 推荐先走 | B. Tauri 多 webview |
+|---|---|---|
+| 符合标准 | ✅ 标准就是这么规定的 | 需自己接 |
+| 成本 | **零 flag、零 Rust**，快通道可做 | 要开 `unstable` feature（实测 `window/mod.rs:1224` 的 `add_child` 被 gate） |
+| 隔离 | 与主界面同渲染进程（靠 sandbox 属性） | 进程级隔离 |
+| 适用 | 先验形态 | 将来跑不可信工作台 |
+
+#### 实测证据（2026-10-13，非推断）
+
+在 MCPJam Inspector 里跑通官方 **Excalidraw demo**：
+
+| 证据 | 结果 |
+|---|---|
+| 连接标记 | `Connected to Excalidraw (App)` —— **`(App)` 就是 MCP Apps 标识** |
+| 渲染 | 让 LLM "draw a flowchart" → **iframe 内出现蓝框→黄菱形→绿框**（手绘风） |
+| 三种模式切换 | 界面上有 `Inline` / `PIP` / `Fullscreen` 按钮，实测可切 |
+| iframe 属性（源码级） | `sandbox="allow-forms allow-popups allow-popups-to-escape-sandbox allow-same-origin allow-scripts"`，`src=.../api/apps/mcp-apps/sandbox-proxy?v=...` |
+| 真实报文（postMessage 钩子） | `ui/notifications/sandbox-proxy-ready` → `ui/initialize`(id:1) → `size-changed` → `initialized` → `ui/initialize`(id:0) → ...（**共 11 条**） |
+| `visibility` 实证 | Excalidraw 的 5 个工具中，`create_view`/`read_me` = `["model","app"]`，`export_to_excalidraw`/`save_checkpoint` = `["app"]`（**UI 专属**） |
+
+#### 结论
+
+> **legion 不是发明协议，是做「有观点的 Host」**：把 MCP Apps 从「对话里的产物」提升为「**独立入口的常驻工作台**」。
+> **协议白拿、生态兼容（别家工作台直接能跑）**，自己只做 host 侧那 10%。
+
+- **风险**：标准仍年轻（9 个月），且 **desktop host 的"常驻"模式无现成实现可抄**（官方 `basic-host` 是最接近的参考）
+- **待定**：工作台图标列表怎么来（从 `resources/list` 枚举 `ui://`？还是给个"工作台注册表"）——见 §4
+
 ---
 
 ## 3. 两条通路（本项目的核心形状）
@@ -434,6 +588,9 @@ legion-cli --headless   →   那台机器上跑起一个 legion
 | 10 | **委派能否往下传**（管家给 B 开了权，B 能否再给 C 开） | 倾向**不可传递**（一次性授权；可传递会失控扩散、事后追不了责）；**待做时定** |
 | ~~11~~ | ~~MCP 默认开还是默认关~~ | ✅ **不适用**：不定型不做 MCP 封装（D8），能力走内置工具直连，无"开关"问题 |
 | 12 | **多 agent 房间隔离机制** | 靠 **profile 隔离房间文件夹**（煊定）；具体形态待定 |
+| 13 | **工作台图标列表怎么来**（D11） | 从 `resources/list` 枚举 `ui://`？还是给个"工作台注册表"？——决定左栏怎么列 |
+| 14 | **工作台"常驻"的生命周期**（D11） | 标准里 View 跟 tool call 绑定；常驻要自己定**什么时候 teardown**（切换工作台？关窗口？） |
+| 15 | **工作台 UI → agent 的通道**（D11） | 煊说"先不提"，但这是 **prompt injection 入口**；标准有 `ui/message` + user consent，建议默认开 |
 
 ---
 
@@ -478,6 +635,7 @@ legion-cli --headless   →   那台机器上跑起一个 legion
 - **定下平台化方向（D8）**：legion = 平台层，agent = 住户
 - **定下不做知识库（D9）**：环境已提供的能力不自建，改为路径约定
 - **定下多 agent 形态（D10）**：进程内多实例；外派 = 部署另一个 legion（`legion-cli --headless`）
+- **发现 MCP Apps 标准（D11）**：工作台不用自研，官方 2026-01-26 已发布；legion 做"有观点的 Host"
 
 **这一阶段的关键转折**：
 1. 从「想做有状态 mock」改成「**夹具 + 帧序列**」——认识到「**确定性来自可控，不来自真实**」，以及「**真实是慢通道的活**」。
@@ -485,3 +643,6 @@ legion-cli --headless   →   那台机器上跑起一个 legion
 3. **能力开放载体三次收敛**：MCP server（对外）→ MCP 是楼内设施（不对外）→ **内置工具直连（不做 MCP）**。
    关键认识：**能省掉的是传输，省不掉的是形状**；而"agent 住哪"决定了要不要传输（进程内 → 不要）。
 4. **外派从「push 一个 agent」改成「部署一个 legion」**——远程那个是**自洽的**，两个 legion 是联邦关系。
+5. ⭐⭐ **工作台差点自研，结果 MCP Apps 标准已经做完了**（D11）——从"要定新标准"变成"做一个有观点的 Host"。
+   关键认识：**先查有没有人做过，再决定要不要发明**。这次查了（而不是凭记忆判断"没有"），
+   省下的不是一个 SDK，是**整个协议设计 + 生态兼容**。
