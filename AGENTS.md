@@ -44,12 +44,14 @@
 ### ⭐ 定位：legion 是**平台层**，agent 是**住户**
 
 - **ides** = 一个 agent + 一堆工具；**legion** = **一个平台 + 多个 agent**
-- legion app 自身要开出一个 **MCP**，让 agent 能伸手够到平台的**公开能力**（agent 管理 / MCP 管理 / skill 管理 / 工具管理 / 聊天记录…）
+- 平台能力开给 agent 的方式：**内置工具 + 进程内直连**（**不做 MCP 封装**；形状照 schema，传输可换）
 - **域模型（合租宿舍）**：平台域 = 公共区（agent 可操作）；agent 域 = 房间（私有，靠 **profile** 隔离）；宿主特权 = 物业（agent 永远碰不到）
 - **管家 agent** = 信任锚点，默认持平台权，但 **不能自授**；授权表只有人类能改
+- **多 agent = 进程内多实例**（不是多进程）；**管家必须进程内**（状态一致性）
+- **领域对象不碰框架**：core 定义 trait（如 `WindowPort`），Tauri 层实现 —— core **无 Tauri 依赖，能单跑**
 
-> 设计理由 / 域模型全图 / 先例调研 → [`docs/design.md`](./docs/design.md) §2 D8。
-> ⚠️ **方向已定，实现未开工**（待定项见 design.md §4）；MCP **绝不能塞进 `src-tauri`**。
+> 设计理由 / 域模型全图 / 先例调研 → [`docs/design.md`](./docs/design.md) §2 D8、D10。
+> ⚠️ **方向已定，实现未开工**（待定项见 design.md §4）；平台能力代码 **绝不能进 `src-tauri`**（判据：一旦 `import` tauri 就越线）。
 
 ---
 
