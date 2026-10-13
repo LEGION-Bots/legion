@@ -1,3 +1,19 @@
+# 依赖
 node_modules/
+
+# 构建产物
 dist/
 src-tauri/gen/
+
+# Tauri sidecar 二进制（构建时拷入，不入库）
+src-tauri/binaries/
+
+# 前端构建缓存 / 中间产物
+.vite/
+*.tsbuildinfo
+coverage/
+
+# 包管理器日志
+npm-debug.log*
+yarn-error.log*
+pnpm-debug.log*

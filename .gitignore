@@ -1,2 +1,21 @@
-/target
+# ---- 敏感文件：绝不入库 ----
+.env
+.env.*
+!.env.example
+
+# ---- Rust / Cargo ----
+target/
+**/*.rs.bk
+*.pdb
+
+# ---- macOS 元数据（Finder 生成，删了会自动重生；堵源头不靠删）----
 .DS_Store
+._*
+
+# ---- 编辑器 / 工具 ----
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+*.log
