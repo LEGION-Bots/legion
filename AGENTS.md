@@ -25,7 +25,7 @@
 
 **同一件事拆两半写也是对的**：规矩（3 行）留这里 + 链接过去看理由。**别把理由也抄一份过来。**
 
-（**文档地图**：本文档 = 怎么做；`docs/design.md` = 为什么；`docs/legion-ui-preview.html` = UI 线框稿。）
+（**文档地图**：本文档 = 怎么做；`docs/design.md` = 为什么；`docs/business.md` = 商业化/合规调研；`docs/legion-ui-preview.html` = UI 线框稿。）
 
 ---
 
@@ -257,6 +257,7 @@ legion/
 ├── Cargo.toml              # workspace 根
 ├── docs/
 │   ├── design.md           # 设计思路（为什么这么想 / 取舍 / 待定项）
+│   ├── business.md         # 商业化 / 合规调研（形态·收费·备案·ICP·案例）
 │   └── legion-ui-preview.html  # UI 线框稿
 └── crates/
     └── legion-webui/
