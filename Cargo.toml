@@ -1,0 +1,19 @@
+[workspace]
+resolver = "2"
+members = [
+    # webui = Tauri 桌面应用（前端 + src-tauri）
+    "crates/legion-webui/src-tauri",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+authors = ["kaluluosi"]
+license = "LicenseRef-proprietary"
+rust-version = "1.86"
+
+[profile.release]
+lto = "thin"
+strip = true
+panic = "abort"
+codegen-units = 1
