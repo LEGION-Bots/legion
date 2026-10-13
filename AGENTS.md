@@ -51,6 +51,8 @@
 - **领域对象不碰框架**：core 定义 trait（如 `WindowPort`），Tauri 层实现 —— core **无 Tauri 依赖，能单跑**
 - **工作台 = 用 MCP Apps 标准**（MCP 官方第一个扩展，`SEP-1865`），legion 只做「有观点的 Host」；**不自研 SDK/协议**
 - **Host = 平台域的「MCP 管理」+ 一段前端渲染逻辑**（不是新域）；容器用 **iframe**（多 webview 已否决）
+- **MCP App = 带 UI 的 MCP**（一个东西两个面：工具面给 agent，界面面给人）；
+  **工作台 1:1 绑一个 agent（主理人）+ 随会话走**；`ui/message` 的落点 = 主理人
 
 > 设计理由 / 域模型全图 / 先例调研 → [`docs/design.md`](./docs/design.md) §2 D8、D10、D11。
 > ⚠️ **方向已定，实现未开工**（待定项见 design.md §4）；平台能力代码 **绝不能进 `src-tauri`**（判据：一旦 `import` tauri 就越线）。
