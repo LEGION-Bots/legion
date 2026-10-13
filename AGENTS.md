@@ -50,6 +50,7 @@
 - **多 agent = 进程内多实例**（不是多进程）；**管家必须进程内**（状态一致性）
 - **领域对象不碰框架**：core 定义 trait（如 `WindowPort`），Tauri 层实现 —— core **无 Tauri 依赖，能单跑**
 - **工作台 = 用 MCP Apps 标准**（MCP 官方第一个扩展，`SEP-1865`），legion 只做「有观点的 Host」；**不自研 SDK/协议**
+- **Host = 平台域的「MCP 管理」+ 一段前端渲染逻辑**（不是新域）；容器用 **iframe**（多 webview 已否决）
 
 > 设计理由 / 域模型全图 / 先例调研 → [`docs/design.md`](./docs/design.md) §2 D8、D10、D11。
 > ⚠️ **方向已定，实现未开工**（待定项见 design.md §4）；平台能力代码 **绝不能进 `src-tauri`**（判据：一旦 `import` tauri 就越线）。

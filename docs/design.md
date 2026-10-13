@@ -455,6 +455,98 @@ legion-cli --headless   →   那台机器上跑起一个 legion
 | `pip` | *Picture-in-picture, floating overlay* | 浮动小窗（**离"右栏常驻"最近**） |
 | `fullscreen` | *View takes over the full screen/window* | 全屏 |
 
+#### ⭐ 角色关系：谁是谁（先认人，再讲活）
+
+**五个角色，三条通道：**
+
+```
+┌─────────────────────── legion（Tauri 应用 = 一个进程）───────────────────────┐
+│                                                                              │
+│  ┌──────────────┐      ┌────────────────────┐      ┌─────────────────────┐  │
+│  │  平台域       │      │  Host（逻辑角色）   │      │  webui（容器/壳）    │  │
+│  │              │←────→│                    │←────→│                     │  │
+│  │ · MCP 管理    │  ③   │ ① 当 MCP client    │  ③   │ · 右栏工作台面板     │  │
+│  │   （挂载）    │ 进程内│ ② 发现 ui:// 资源  │ 进程内│   └─ <iframe>       │  │
+│  │ · 工具注册表  │      │ ③ 渲染 View        │      │        └─ View      │  │
+│  │  （一表两源）  │      │ ④ 喂数据           │      │ · 其余三栏（聊天…）  │  │
+│  └──────────────┘      │ ⑤ 宿主环境 + 关卡  │      └─────────────────────┘  │
+│                        └────────────────────┘                                │
+└──────────────────────────────────────────────────────────────────────────────┘
+        ↑ ① MCP 协议（JSON-RPC over HTTP）        ↑ ④ postMessage（JSON-RPC）
+        │                                          │
+   ┌──────────────┐                          ┌──────────────┐
+   │  MCP Server  │                          │     View     │
+   │  （别人的）   │                          │ （MCP App）   │
+   │ · tools      │                          │ · 用 App SDK │
+   │ · ui:// 资源 │                          │ · 跑在 iframe│
+   └──────────────┘                          └──────────────┘
+```
+
+**三条通道，三种协议：**
+
+| 通道 | 协议 | 谁实现的 |
+|---|---|---|
+| ① **Host ↔ MCP Server** | MCP（JSON-RPC over HTTP/SSE） | SDK 的 `Client` + `StreamableHTTPClientTransport` |
+| ② **Host ↔ View** | MCP Apps 协议（**JSON-RPC over postMessage**） | SDK 的 `AppBridge`（host 侧）↔ `App`（view 侧）**——两边 SDK 都有，不用手搓** |
+| ③ **Host ↔ 平台域** | legion 内部（同进程，直接调） | 我们自己的代码 |
+
+> ⚠️ 注意：**② 和 ① 都是 JSON-RPC**，只是传输不同（postMessage vs HTTP）。这正是 SDK 能同时提供 `App` / `AppBridge` 两端的原因。
+
+**关键认识一：host 是「角色」，不是「东西」。**
+
+| | |
+|---|---|
+| **官方 `basic-host`** | 一个**网页**（8080）+ 沙箱代理（8081）。README 原话：*"a **reference implementation** showing how to build an MCP host"* |
+| 它的定位 | **样例，不是运行时依赖**（不用装、不用引） |
+| **MCPJam Inspector** | **也是一种 host**（调试工具形态） |
+| **legion** | **要当的就是这个角色**，形态是 Tauri 桌面应用 |
+
+同一个 View（如 Excalidraw），**换个 host 就换个样子**：MCPJam 放对话流里、legion 放右栏、Claude 放卡片里。
+→ **决定"长在哪"的是 host，不是 View。**
+
+**关键认识二 ⭐：host 不是新域，它跟平台域是「同一件事的两半」。**
+
+| host 的 5 条职责 | 归属 | 现状 |
+|---|---|---|
+| ① 连 MCP server | **平台域**（MCP 管理） | **D8 已定** |
+| ② 发现 `ui://` 资源 | **平台域**（工具注册表，一表两源） | **D8 已定** |
+| ③ 渲染 View | 前端（webui） | **新** |
+| ④ 喂数据（握手 / tool-input / tool-result） | 前端（webui） | **新** |
+| ⑤ 宿主环境 + 关卡（consent） | 前端 + Rust | **新** |
+
+> **一句话：host = 平台域的「MCP 管理」+ 一段前端渲染逻辑。**
+> **后端那一半已经有了（D8），前端这一半才是新活。**
+
+**这顺手回答了待定项 #13（工作台图标列表怎么来）：**
+> 平台域**挂载一个 MCP server 时**，顺手看它有没有 `ui://` 资源。
+> **有 → 左栏登记一个工作台图标。** 不需要单独的"工作台注册表"——
+> **它就是 MCP server 的一个属性**（跟"这个 server 提供哪些工具"同级）。
+
+**关键认识三：webui 只是「容器」。**
+
+- **host 的逻辑**（转发协议：握手 / 喂数据）→ **与容器无关**，两种方案下代码几乎一样
+- **容器**（`<iframe>` / Tauri 多 webview）→ 只决定**这条通道怎么实现**
+
+所以：**先在最简单的容器（iframe）里把 host 逻辑做通，将来要换容器只换通道、不重写逻辑。**
+（跟 `IpcAdapter` / `WindowPort` 是同一个手法。）
+
+#### ⚠️ 多 webview：**已否决**（2026-10-13）
+
+**否决理由（源码核实 + 权衡）：**
+
+| | **iframe** ✅ | 多 webview ❌ |
+|---|---|---|
+| Host↔View 通信 | **`postMessage` 直连**（同一个 JS 世界，共享 `window`） | **必须经 Rust 中转**（独立 JS 世界；JS 侧 `emitTo(target,…)`，Rust 侧 `emit_to(EventTarget::Webview{label},…)`） |
+| 每次喂数据 | **零成本** | 序列化 → 跨 webview → 反序列化 |
+| host 逻辑住哪 | **全在前端**（一处） | **一半得搬进 Rust**（两处） |
+| 稳定性 | 标准做法 | ⚠️ `add_child` 被 `feature = "unstable"` gate（`window/mod.rs:1224`） |
+| 隔离 | sandbox 属性（**同源就废**，实测过） | ✅ 真实隔离（独立 origin/进程） |
+
+> ⭐ **判据（煊定，2026-10-13）：host 在 iframe 里先做通；真不行再考虑多 webview。**
+>
+> 注意：**"工作台之间不互相通信"与这条无关**——工作台互不通信是对的，两种方案都不需要。
+> 但 **host ↔ View 这条是必须的**（握手应答、喂参数、喂结果），它正是多 webview 要付代价的地方。
+
 #### ⭐ legion 要自己做的 10%：**「有观点的 Host」**
 
 **真正的差别不是显示模式，是「谁来拉起它」：**
@@ -515,14 +607,14 @@ spec 明确分了两条路：
 
 - **优雅降级**：不支持 MCP Apps 的 host，tool 自动退化为 text-only —— **所以工作台可以渐进上线**。
 
-#### 落地路径（两条，实测过 Tauri 能力）
+#### 落地路径：**iframe**（多 webview 已否决，见上）
 
-| | A. HTML `<iframe>` ⭐ 推荐先走 | B. Tauri 多 webview |
+| | A. HTML `<iframe>` ✅ **选定** | B. Tauri 多 webview ❌ |
 |---|---|---|
 | 符合标准 | ✅ 标准就是这么规定的 | 需自己接 |
-| 成本 | **零 flag、零 Rust**，快通道可做 | 要开 `unstable` feature（实测 `window/mod.rs:1224` 的 `add_child` 被 gate） |
-| 隔离 | 与主界面同渲染进程（靠 sandbox 属性） | 进程级隔离 |
-| 适用 | 先验形态 | 将来跑不可信工作台 |
+| 成本 | **零 flag、零 Rust**，快通道可做 | 要开 `unstable` feature（`add_child` 被 gate） |
+| 隔离 | 与主界面同渲染进程（**View 走独立源**则隔离成立） | 进程级隔离 |
+| Host↔View | **postMessage 直连** | 必须经 Rust 中转 |
 
 #### 实测证据（2026-10-13，非推断）
 
@@ -588,10 +680,11 @@ spec 明确分了两条路：
 | 10 | **委派能否往下传**（管家给 B 开了权，B 能否再给 C 开） | 倾向**不可传递**（一次性授权；可传递会失控扩散、事后追不了责）；**待做时定** |
 | ~~11~~ | ~~MCP 默认开还是默认关~~ | ✅ **不适用**：不定型不做 MCP 封装（D8），能力走内置工具直连，无"开关"问题 |
 | 12 | **多 agent 房间隔离机制** | 靠 **profile 隔离房间文件夹**（煊定）；具体形态待定 |
-| 13 | **工作台图标列表怎么来**（D11） | 从 `resources/list` 枚举 `ui://`？还是给个"工作台注册表"？——决定左栏怎么列 |
+| ~~13~~ | ~~工作台图标列表怎么来~~ | ✅ **已定**（D11）：**不搞单独注册表**——它就是 MCP server 的属性；平台域挂载 server 时发现 `ui://` 就登记左栏图标 |
 | 14 | **工作台"常驻"的生命周期**（D11） | 标准里 View 跟 tool call 绑定；常驻要自己定**什么时候 teardown**（切换工作台？关窗口？） |
 | 15 | **工作台 UI → agent 的通道**（D11） | 煊说"先不提"，但这是 **prompt injection 入口**；标准有 `ui/message` + user consent，建议默认开 |
-| 16 | **工作台 iframe 的隔离强度**（D11） | ⚠️ **实测**：同源 + `allow-same-origin` → **父页能直接 `contentDocument` 读子页 DOM，sandbox 形同虚设**。官方 MCP Apps 用 `sandbox-proxy`（跨 origin）解决；legion 是 desktop host，怎么跨源**待定**（毛胚阶段已知缺口） |
+| 16 | **工作台 iframe 的隔离强度**（D11） | ⚠️ **实测**：同源 + `allow-same-origin` → **父页能直接 `contentDocument` 读子页 DOM，sandbox 形同虚设**。解法：View 走**独立源**（实测跨源后父页读不到）✅ ；具体怎么给每个工作台分配源（本地端口？自定义 scheme？）**待做时定** |
+| 17 | **host 由谁触发拉起 View**（D11） | 标准里 View 被 `tools/call` 拉起；legion 要「点图标常驻」→ 经核实**不用改协议**（`toolInfo` 可选 + `tool-input` 发空 + 不发 `tool-result`）。**具体初始化时机待做时定** |
 
 ---
 
@@ -639,6 +732,9 @@ spec 明确分了两条路：
 - **发现 MCP Apps 标准（D11）**：工作台不用自研，官方 2026-01-26 已发布；legion 做"有观点的 Host"
 - **搭四栏骨架毛胚**：图标栏 / 会话列表 / 会话主区 / 右栏工作台（含 sandboxed iframe），
   照线框稿还原；调色板抽成 CSS 变量；消息/会话走 mock（`listSessions` / `getMessages`）
+- **实测：MCP App 能在 legion 右栏打开**（真 MCP server 的 View，跨源隔离生效）
+- **理清 host 角色**（D11）：五角色三通道；host = 平台域 MCP 管理 + 前端渲染逻辑；
+  **多 webview 否决**（通信要过 Rust，host 逻辑得拆两处）
 
 **这一阶段的关键转折**：
 1. 从「想做有状态 mock」改成「**夹具 + 帧序列**」——认识到「**确定性来自可控，不来自真实**」，以及「**真实是慢通道的活**」。
