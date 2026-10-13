@@ -125,10 +125,11 @@ src/lib/ipc/
 - `window.__IPC_MODE__` = `"tauri"` 或 `"mock"`，CDP 里可读，用来断言走了哪条路
 - `createMockAdapter({ greet: () => "" })` 可**临时替换**某条命令的返回，用来调空态 / 超长文本 / 报错态
 
-### ⚠️ 当前覆盖范围（如实标注）
+### 当前覆盖范围
 
-- ✅ **请求-响应（invoke）** 已覆盖
-- ❌ **事件流（streaming，后端主动推）** —— **待建**。agent 类 UI 的重头（聊天流式吐字）走这条，mock 需要能**人工逐个推事件**。建之前，流式相关的 UI 只能在慢通道验。
+- ✅ **请求-响应（invoke）** —— `ipc.call(cmd, args)`
+- ✅ **事件流（streaming，后端主动推）** —— `ipc.listen(event, handler)`；
+  mock 侧用 `mockBus.emit(...)` **手动投递**（不是自动冒出来的）
 
 ### 2.1 mock 的设计原则 ⭐（趁空壳期定死）
 
@@ -181,6 +182,31 @@ src/lib/ipc/
 
 **落地时机**：建第一个真 UI（聊天界面）时，**第一件事就是搭状态墙**，而不是先搭一个空壳界面再慢慢填。
 
+> 已落地：`src/lib/components/StateWall.svelte` —— 每格是「一串事件 → 喂给 reducer」跑出来的，
+> 所以状态墙本身就在验证状态机。`npm run dev` 打开即可见。
+
+### 2.3 状态放哪（架构规矩）⭐
+
+**问题**：Svelte 允许把状态写在组件里，太容易退化成「逻辑散在 View 里」——那就丢掉了可测试性。
+（ides 的教训：6 个组件自己 `invoke`，那部分逻辑没法单测。）
+
+**规矩**：
+
+| 放哪 | 放什么 | 怎么测 |
+|---|---|---|
+| `src/lib/**/*.ts`（**纯函数**） | 状态转移逻辑（reducer / 状态机） | **vitest**（L1，秒级） |
+| `src/lib/**/*.svelte.ts`（runes） | 把纯函数接到 `$state` 上的**薄** store | 通过纯函数间接覆盖 |
+| `src/**/*.svelte`（组件） | **只管渲染**，从 props / store 读 | **CDP**（L2） |
+
+- 组件里的 `$state` **只放纯视图状态**（展开/收起、输入框内容）
+- **业务状态**放 store / 状态机，**业务规则**放纯函数
+- runes 在普通 `.ts` 里无效 → 跨模块状态用 `.svelte.ts`（Svelte 5 硬约束）
+
+**判据**：如果一段逻辑**只能在浏览器里点着看**、写不出单测，它就该被挪出组件。
+
+> 已落地示例：`src/lib/chat/reducer.ts`（纯函数状态机，11 个单测）
+> + `chatStore.svelte.ts`（薄 store）+ `components/*.svelte`（纯渲染）。
+
 ---
 
 ## 3. 目录结构
@@ -195,7 +221,10 @@ legion/
         ├── package.json / vite.config.ts / svelte.config.js / tsconfig.json
         ├── index.html
         ├── src/            # Svelte 前端
-        │   ├── lib/ipc/    # IPC 适配层（见 §2）
+        │   ├── lib/
+        │   │   ├── ipc/        # IPC 适配层（见 §2）
+        │   │   ├── chat/       # 领域逻辑：reducer（纯函数）+ store + fixtures
+        │   │   └── components/ # 纯渲染组件（ChatMessage / ChatView / StateWall）
         │   ├── App.svelte
         │   ├── main.ts
         │   └── app.css
@@ -218,7 +247,7 @@ legion/
 
 | 层 | 验什么 | 走哪条 |
 |---|---|---|
-| **L1 逻辑** | 纯函数 / store / 状态机 | 单元测试（vitest，**待建**） |
+| **L1 逻辑** | 纯函数 / store / 状态机 | **vitest**（`npm test`，秒级） |
 | **L2 组件 + mock** | 渲染 + 交互 + 事件状态机 | **快通道**（browser CDP） |
 | **L3 真 IPC 集成** | 真后端、真数据 | **慢通道**（人肉） |
 | **打包** | 发布验证 | 发版时 |
@@ -234,6 +263,8 @@ legion/
 - ⭐ **新命令三步走**：contract → mock → Rust
 - ⭐ **mock 要「夹具」不要「模拟器」**：一条命令能到达 + 每次结果一样（见 §2.1）
 - ⭐ **UI 状态一次全展现**（状态墙），别一个个走过去看（见 §2.2）
+- ⭐ **业务逻辑放纯函数（可 vitest 单测），组件只管渲染**（见 §2.3）
+- ⭐ **改完跑 `npm test` + `npm run typecheck`**（L1 双闸）
 - ⭐ **`src-tauri` 只放壳**，业务逻辑不许进壳
 - ⭐ **慢通道的交互验收靠人肉**（agent 点不动 WKWebView，实测）
 - ⭐ **打包只在发版做**（开发回路里没有打包这一步）
