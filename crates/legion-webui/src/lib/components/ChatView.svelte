@@ -2,7 +2,11 @@
   import type { ChatMessage } from "$lib/chat/reducer";
   import ChatMessageView from "./ChatMessage.svelte";
 
-  let { messages }: { messages: ChatMessage[] } = $props();
+  let {
+    messages,
+    /** 对方（assistant）的头像文字，透传给每条消息 */
+    peerAvatar = "AI",
+  }: { messages: ChatMessage[]; peerAvatar?: string } = $props();
 </script>
 
 <div class="chat">
@@ -10,7 +14,7 @@
     <p class="empty">还没有消息</p>
   {:else}
     {#each messages as m (m.id)}
-      <ChatMessageView message={m} />
+      <ChatMessageView message={m} {peerAvatar} />
     {/each}
   {/if}
 </div>
@@ -19,7 +23,7 @@
   .chat {
     display: flex;
     flex-direction: column;
-    gap: 0.5rem;
+    gap: 16px;
   }
 
   .empty {

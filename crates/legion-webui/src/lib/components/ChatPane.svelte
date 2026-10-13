@@ -46,7 +46,7 @@
     {#if messages.length === 0}
       <p class="empty">还没有消息</p>
     {:else}
-      <ChatView {messages} />
+      <ChatView {messages} peerAvatar={session?.avatar ?? "AI"} />
     {/if}
   </div>
 
@@ -126,10 +126,10 @@
   .msgs {
     flex: 1;
     min-height: 0;
-    padding: 34px 30px;
+    padding: 28px 30px;
     display: flex;
     flex-direction: column;
-    gap: 28px;
+    gap: 16px;
   }
 
   .empty {

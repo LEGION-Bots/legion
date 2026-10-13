@@ -1,6 +1,7 @@
 <script lang="ts">
   import {
     applyEvent,
+    appendUser,
     emptyState,
     type ChatState,
   } from "$lib/chat/reducer";
@@ -21,20 +22,24 @@
     return scene.frames.slice(0, n);
   }
 
-  const samples: { label: string; events: AgentStreamEvent[] }[] = [
-    { label: "普通对话", events: scenes.plain.frames },
-    { label: "流式吐一半", events: upTo(scenes.plain, 4) },
-    { label: "超长文本", events: scenes.long.frames },
-    { label: "工具调用中", events: upTo(scenes.tool, 4) },
-    { label: "工具调用完", events: scenes.tool.frames },
-    { label: "报错态", events: scenes.error.frames },
-    { label: "空态", events: [] },
+  const samples: { label: string; user: string; events: AgentStreamEvent[] }[] = [
+    { label: "普通对话", user: scenes.plain.userText, events: scenes.plain.frames },
+    { label: "流式吐一半", user: scenes.plain.userText, events: upTo(scenes.plain, 4) },
+    { label: "超长文本", user: scenes.long.userText, events: scenes.long.frames },
+    { label: "工具调用中", user: scenes.tool.userText, events: upTo(scenes.tool, 4) },
+    { label: "工具调用完", user: scenes.tool.userText, events: scenes.tool.frames },
+    { label: "报错态", user: scenes.error.userText, events: scenes.error.frames },
+    { label: "空态", user: "", events: [] },
   ];
 
-  const cells = samples.map((s) => ({
-    label: s.label,
-    messages: s.events.reduce<ChatState>(applyEvent, emptyState).messages,
-  }));
+  const cells = samples.map((s) => {
+    // 先落用户那条（这样格子里也能看到左右分流），再喂事件流
+    const withUser = s.user ? appendUser(emptyState, s.user, "u-fixture") : emptyState;
+    return {
+      label: s.label,
+      messages: s.events.reduce<ChatState>(applyEvent, withUser).messages,
+    };
+  });
 </script>
 
 <section class="wall">

@@ -109,9 +109,23 @@ export const mockMessages: Record<string, ChatMessage[]> = {
   ],
   er: [
     {
-      id: "e1",
+      id: "e0",
       role: "user",
       content: "上次说的那个方案，你看了吗？",
+      status: "done",
+      toolCalls: [],
+    },
+    {
+      id: "e1",
+      role: "assistant",
+      content: "看了。我倾向先做只读那部分，写操作等权限模型定了再说。",
+      status: "done",
+      toolCalls: [],
+    },
+    {
+      id: "e2",
+      role: "user",
+      content: "行，那就这么定。",
       status: "done",
       toolCalls: [],
     },

@@ -1,68 +1,113 @@
 <script lang="ts">
   import type { ChatMessage } from "$lib/chat/reducer";
 
-  let { message }: { message: ChatMessage } = $props();
+  let {
+    message,
+    /** 对方（assistant）的头像文字；缺省 "AI" */
+    peerAvatar = "AI",
+  }: { message: ChatMessage; peerAvatar?: string } = $props();
+
+  /** 自己（user）靠右，对方（assistant）靠左 */
+  const isUser = $derived(message.role === "user");
 </script>
 
-<div class="msg" data-role={message.role} data-status={message.status}>
-  <span class="who">{message.role === "user" ? "我" : "legion"}</span>
+<!-- 左右分流：自己（user）靠右，对方（assistant）靠左 -->
+<div class="row" data-role={message.role} data-status={message.status}>
+  <span class="av" aria-hidden="true">{isUser ? "我" : peerAvatar}</span>
 
-  {#each message.toolCalls as t (t.name + t.args)}
-    <div class="tool" data-tool-status={t.status}>
-      <span class="tool-name">⚙ {t.name}</span>
-      <code class="tool-args">{t.args}</code>
-      {#if t.result}
-        <span class="tool-result">→ {t.result}</span>
-      {:else}
-        <span class="tool-running">运行中…</span>
-      {/if}
-    </div>
-  {/each}
+  <div class="bubble">
+    {#each message.toolCalls as t (t.name + t.args)}
+      <div class="tool" data-tool-status={t.status}>
+        <span class="tool-name">⚙ {t.name}</span>
+        <code class="tool-args">{t.args}</code>
+        {#if t.result}
+          <span class="tool-result">→ {t.result}</span>
+        {:else}
+          <span class="tool-running">运行中…</span>
+        {/if}
+      </div>
+    {/each}
 
-  {#if message.content}
-    <p class="body">{message.content}{#if message.status === "streaming"}<span
-          class="caret"
-        ></span>{/if}</p>
-  {:else if message.status === "streaming" && message.toolCalls.length === 0}
-    <p class="body pending"><span class="caret"></span></p>
-  {/if}
+    {#if message.content}
+      <p class="body">{message.content}{#if message.status === "streaming"}<span
+            class="caret"
+          ></span>{/if}</p>
+    {:else if message.status === "streaming" && message.toolCalls.length === 0}
+      <p class="body pending"><span class="caret"></span></p>
+    {/if}
 
-  {#if message.status === "error"}
-    <p class="err">✕ {message.error}</p>
-  {/if}
+    {#if message.status === "error"}
+      <p class="err">✕ {message.error}</p>
+    {/if}
+  </div>
 </div>
 
 <style>
-  .msg {
-    padding: 0.5rem 0.75rem;
-    border-radius: 6px;
-    background: #141416;
-    border-left: 2px solid #2a2a2e;
-    font-size: 0.85rem;
-    max-width: 100%;
+  /* ---- 行：左右分流 ---- */
+  .row {
+    display: flex;
+    gap: 10px;
+    align-items: flex-start;
+    width: 100%;
+  }
+
+  /* 自己：靠右（头像也跟着翻到右边） */
+  .row[data-role="user"] {
+    flex-direction: row-reverse;
+  }
+
+  /* ---- 头像 ---- */
+  .av {
+    flex: 0 0 30px;
+    width: 30px;
+    height: 30px;
+    border-radius: 9px;
+    display: grid;
+    place-items: center;
+    font-size: 12px;
+    background: #22222b;
+    color: var(--text-2);
+    user-select: none;
+  }
+
+  .row[data-role="user"] .av {
+    background: rgba(245, 165, 36, 0.16);
+    color: var(--accent);
+  }
+
+  /* ---- 气泡 ---- */
+  .bubble {
+    max-width: 76%;
+    padding: 10px 14px;
+    border-radius: 14px;
+    font-size: 14px;
+    line-height: 1.6;
     overflow-wrap: anywhere;
+    /* 对方：深底，左上角切平 */
+    background: var(--pane-2);
+    border: 1px solid var(--border-soft);
+    border-top-left-radius: 5px;
+    color: var(--text-1);
   }
 
-  .msg[data-role="user"] {
-    border-left-color: #4a6fa5;
+  .row[data-role="user"] .bubble {
+    /* 自己：暖色浅底，右上角切平 */
+    background: rgba(245, 165, 36, 0.13);
+    border-color: rgba(245, 165, 36, 0.3);
+    border-top-left-radius: 14px;
+    border-top-right-radius: 5px;
+    color: var(--accent-text);
   }
 
-  .msg[data-status="error"] {
-    border-left-color: #e06c75;
+  .row[data-status="error"] .bubble {
     background: #1c1416;
-  }
-
-  .who {
-    display: block;
-    font-size: 0.7rem;
-    color: #666;
-    margin-bottom: 0.25rem;
-    letter-spacing: 0.05em;
+    border-color: rgba(224, 108, 117, 0.4);
+    color: #e8b7bb;
   }
 
   .body {
     white-space: pre-wrap;
-    line-height: 1.5;
+    margin: 0;
   }
 
   .pending {
@@ -76,7 +121,7 @@
     height: 1em;
     margin-left: 2px;
     vertical-align: text-bottom;
-    background: #7dd87d;
+    background: var(--ok);
     animation: blink 1s steps(2) infinite;
   }
 
@@ -86,38 +131,45 @@
     }
   }
 
+  /* ---- 工具调用块 ---- */
   .tool {
     display: flex;
     flex-wrap: wrap;
-    gap: 0.4rem;
+    gap: 8px;
     align-items: baseline;
-    margin: 0.25rem 0;
-    padding: 0.3rem 0.5rem;
-    background: #0f0f11;
-    border-radius: 4px;
-    font-size: 0.75rem;
-    color: #999;
+    margin-bottom: 8px;
+    padding: 7px 10px;
+    background: rgba(0, 0, 0, 0.28);
+    border: 1px solid var(--border-soft);
+    border-radius: var(--r-sm);
+    font-size: 12px;
+    line-height: 1.5;
   }
 
   .tool-name {
     color: #d8a657;
+    font-weight: 500;
   }
 
   .tool-args {
-    color: #777;
+    color: var(--text-3);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11.5px;
   }
 
   .tool-result {
-    color: #7dd87d;
+    color: var(--ok);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11.5px;
   }
 
   .tool-running {
-    color: #666;
+    color: var(--text-4);
   }
 
   .err {
-    margin-top: 0.3rem;
-    color: #e06c75;
-    font-size: 0.78rem;
+    margin: 6px 0 0;
+    color: var(--danger);
+    font-size: 12.5px;
   }
 </style>
