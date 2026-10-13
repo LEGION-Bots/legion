@@ -238,7 +238,8 @@ legion/
 
 **禁止**在壳里写：业务逻辑、进程启动、路径解析、后台线程。
 
-> ides 的教训：`webui/src-tauri/main.rs` 6 万多行，塞了 gateway / cloud / balance / provider / restart，壳变成"启动器"——这是"开发界面必须打包"的根源之一。
+> ides 的教训：`webui/src-tauri/` 里塞了 gateway / cloud / balance / provider / restart 等模块
+> （实测:整个 `src-tauri/` 的 `.rs` 代码 **3181 行**，其中 `main.rs` 1384 行），壳变成"启动器"——这是"开发界面必须打包"的根源之一。
 > **壳薄 → 极少改 → 极少重编译。**
 
 ---
