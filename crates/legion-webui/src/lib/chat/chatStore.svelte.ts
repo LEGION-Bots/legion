@@ -3,6 +3,7 @@ import {
   applyEvent,
   appendUser,
   emptyState,
+  type ChatMessage,
   type ChatState,
 } from "./reducer";
 
@@ -45,6 +46,11 @@ export function createChatStore() {
     state = emptyState;
   }
 
+  /** 用历史消息整体替换（切会话时用） */
+  function load(messages: ChatMessage[]) {
+    state = { messages };
+  }
+
   return {
     get messages() {
       return state.messages;
@@ -54,5 +60,6 @@ export function createChatStore() {
     send,
     feed,
     reset,
+    load,
   };
 }

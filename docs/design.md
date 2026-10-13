@@ -591,6 +591,7 @@ spec 明确分了两条路：
 | 13 | **工作台图标列表怎么来**（D11） | 从 `resources/list` 枚举 `ui://`？还是给个"工作台注册表"？——决定左栏怎么列 |
 | 14 | **工作台"常驻"的生命周期**（D11） | 标准里 View 跟 tool call 绑定；常驻要自己定**什么时候 teardown**（切换工作台？关窗口？） |
 | 15 | **工作台 UI → agent 的通道**（D11） | 煊说"先不提"，但这是 **prompt injection 入口**；标准有 `ui/message` + user consent，建议默认开 |
+| 16 | **工作台 iframe 的隔离强度**（D11） | ⚠️ **实测**：同源 + `allow-same-origin` → **父页能直接 `contentDocument` 读子页 DOM，sandbox 形同虚设**。官方 MCP Apps 用 `sandbox-proxy`（跨 origin）解决；legion 是 desktop host，怎么跨源**待定**（毛胚阶段已知缺口） |
 
 ---
 
@@ -636,6 +637,8 @@ spec 明确分了两条路：
 - **定下不做知识库（D9）**：环境已提供的能力不自建，改为路径约定
 - **定下多 agent 形态（D10）**：进程内多实例；外派 = 部署另一个 legion（`legion-cli --headless`）
 - **发现 MCP Apps 标准（D11）**：工作台不用自研，官方 2026-01-26 已发布；legion 做"有观点的 Host"
+- **搭四栏骨架毛胚**：图标栏 / 会话列表 / 会话主区 / 右栏工作台（含 sandboxed iframe），
+  照线框稿还原；调色板抽成 CSS 变量；消息/会话走 mock（`listSessions` / `getMessages`）
 
 **这一阶段的关键转折**：
 1. 从「想做有状态 mock」改成「**夹具 + 帧序列**」——认识到「**确定性来自可控，不来自真实**」，以及「**真实是慢通道的活**」。

@@ -1,4 +1,4 @@
-import type { AgentStreamEvent } from "$lib/ipc";
+import type { AgentStreamEvent, ChatMessage } from "$lib/ipc";
 
 /**
  * 聊天状态机 —— **纯函数，零依赖，可直接单测**（AGENTS.md §4 L1 层）。
@@ -6,23 +6,12 @@ import type { AgentStreamEvent } from "$lib/ipc";
  * 为什么不用 class / runes：状态转移是纯逻辑，应该能像数学函数一样被验证。
  * runes 是「怎么让 UI 响应」，不该混进「收到事件后状态怎么变」。
  * 上层的 store（chatStore.svelte.ts）只负责把这里的返回值接到 $state 上。
+ *
+ * ⚠️ 消息类型（ChatMessage / ToolCall）定义在**契约**里（$lib/ipc/contract.ts）——
+ * 因为它是前后端共享的形状，契约是单一事实源。这里只 re-export 方便使用。
  */
 
-export type ToolCall = {
-  name: string;
-  args: string;
-  result?: string;
-  status: "running" | "done";
-};
-
-export type ChatMessage = {
-  id: string;
-  role: "user" | "assistant";
-  content: string;
-  status: "streaming" | "done" | "error";
-  toolCalls: ToolCall[];
-  error?: string;
-};
+export type { ChatMessage, ToolCall } from "$lib/ipc";
 
 export type ChatState = {
   messages: ChatMessage[];

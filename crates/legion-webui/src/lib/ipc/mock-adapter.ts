@@ -1,3 +1,4 @@
+import type { ChatMessage, Session } from "./contract";
 import type {
   CommandArgs,
   CommandName,
@@ -43,6 +44,87 @@ export const mockHandlers: MockHandlers = {
     // 事件由「场景播放器」显式驱动（见 $lib/chat/fixtures）
     return { messageId: `m-${text.length}-${Date.now()}` };
   },
+  listSessions: async () => {
+    await maybeDelay();
+    return mockSessions;
+  },
+  getMessages: async ({ sessionId }) => {
+    await maybeDelay();
+    return mockMessages[sessionId] ?? [];
+  },
+};
+
+/** 假会话列表（夹具，不是模拟器：每次返回一样） */
+export const mockSessions: Session[] = [
+  { id: "adai", name: "阿呆", avatar: "呆", preview: "收工，晚安", online: true },
+  { id: "er", name: "er", avatar: "er", preview: "上次说的那个方案…" },
+  { id: "xuan", name: "煊", avatar: "煊", preview: "明天再盘架构" },
+];
+
+/** 假消息历史（按会话 id 索引） */
+export const mockMessages: Record<string, ChatMessage[]> = {
+  adai: [
+    {
+      id: "a1",
+      role: "user",
+      content: "legion 的三栏骨架搭好了吗？",
+      status: "done",
+      toolCalls: [],
+    },
+    {
+      id: "a2",
+      role: "assistant",
+      content: "搭好了，四栏：图标栏 / 会话列表 / 会话主区 / 右栏工作台。",
+      status: "done",
+      toolCalls: [],
+    },
+    {
+      id: "a3",
+      role: "assistant",
+      content: "顺手验证了一下工作台的 iframe 隔离：",
+      status: "done",
+      toolCalls: [
+        {
+          name: "inspect_iframe",
+          args: '{"selector":"iframe"}',
+          result: 'sandbox="allow-forms allow-popups … allow-scripts"',
+          status: "done",
+        },
+      ],
+    },
+    {
+      id: "a4",
+      role: "user",
+      content: "搞定了，我们今天收工。",
+      status: "done",
+      toolCalls: [],
+    },
+    {
+      id: "a5",
+      role: "assistant",
+      content: "收工，晚安 煊",
+      status: "done",
+      toolCalls: [],
+    },
+  ],
+  er: [
+    {
+      id: "e1",
+      role: "user",
+      content: "上次说的那个方案，你看了吗？",
+      status: "done",
+      toolCalls: [],
+    },
+  ],
+  xuan: [
+    {
+      id: "x1",
+      role: "user",
+      content: "明天再盘架构",
+      status: "done",
+      toolCalls: [],
+    },
+  ],
 };
 
 // ---------- 事件总线（mock 的"后端主动推"）----------

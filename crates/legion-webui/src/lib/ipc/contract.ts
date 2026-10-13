@@ -8,6 +8,39 @@
 
 // ---------- 请求-响应 ----------
 
+// ---------- 领域类型（前后端共享的形状）----------
+
+/** 一次工具调用 */
+export type ToolCall = {
+  name: string;
+  args: string;
+  result?: string;
+  status: "running" | "done";
+};
+
+/** 一条聊天消息 */
+export type ChatMessage = {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  status: "streaming" | "done" | "error";
+  toolCalls: ToolCall[];
+  error?: string;
+};
+
+/** 一个 agent 会话（左侧列表的一项） */
+export interface Session {
+  id: string;
+  /** 显示名 */
+  name: string;
+  /** 头像文字（1-2 字） */
+  avatar: string;
+  /** 最后一条消息预览 */
+  preview: string;
+  /** 是否在线 */
+  online?: boolean;
+}
+
 export interface Commands {
   /** 骨架探针：验证 IPC 链路 */
   greet: {
@@ -18,6 +51,16 @@ export interface Commands {
   sendMessage: {
     args: { text: string };
     result: { messageId: string };
+  };
+  /** 会话列表（每个 agent 一个会话） */
+  listSessions: {
+    args: Record<string, never>;
+    result: Session[];
+  };
+  /** 某个会话的历史消息 */
+  getMessages: {
+    args: { sessionId: string };
+    result: ChatMessage[];
   };
 }
 

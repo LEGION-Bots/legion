@@ -259,14 +259,17 @@ legion/
     └── legion-webui/
         ├── package.json / vite.config.ts / svelte.config.js / tsconfig.json
         ├── index.html
+        ├── public/
+        │   └── workbench-demo.html  # 假工作台页面（iframe 里跑，见 §2 D11）
         ├── src/            # Svelte 前端
         │   ├── lib/
         │   │   ├── ipc/        # IPC 适配层（见 §2）
-        │   │   ├── chat/       # 领域逻辑：reducer（纯函数）+ store + fixtures
-        │   │   └── components/ # 纯渲染组件（ChatMessage / ChatView / StateWall）
+        │   │   ├── chat/       # 聊天领域：reducer（纯函数）+ store + fixtures
+        │   │   ├── shell/      # 外壳领域：nav（图标数据）+ shell store（视图状态）
+        │   │   └── components/ # 纯渲染组件（见下）
         │   ├── App.svelte
         │   ├── main.ts
-        │   └── app.css
+        │   └── app.css     # 调色板 CSS 变量（单一事实源）
         └── src-tauri/      # Rust 壳
             └── src/main.rs
 ```
