@@ -15,6 +15,8 @@ export type WorkbenchTab = {
   title: string;
   /** 工作台页面地址。将来是 MCP Apps 的 ui:// 资源（见 design.md D11） */
   url: string;
+  /** 真 MCP App 时带上 server 信息，交给宿主（lib/workbench）处理 */
+  mcp?: { serverUrl: string; tool: string };
 };
 
 export function createShellStore() {
@@ -47,7 +49,7 @@ export function createShellStore() {
     if (!tabs.some((t) => t.id === item.id)) {
       tabs = [
         ...tabs,
-        { id: item.id, title: item.label, url: item.url ?? "" },
+        { id: item.id, title: item.label, url: item.url ?? "", mcp: item.mcp },
       ];
     }
     activeTabId = item.id;

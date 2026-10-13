@@ -1,0 +1,196 @@
+/**
+ * MCP Apps 宿主原语 —— legion 当 Host 的最小实现。
+ *
+ * ## 角色（详见 docs/design.md D11「角色关系」）
+ *
+ *     View（工作台，跑在 iframe 里）
+ *        ↕ ② JSON-RPC over postMessage   ← AppBridge（我们）↔ App（工作台作者）
+ *     Host（本模块）
+ *        ↕ ① MCP（JSON-RPC over HTTP）
+ *     MCP Server
+ *
+ * ## 这里只放**原语**，不管生命周期
+ *   - 生命周期（什么时候连、什么时候拆）在 `sessions.svelte.ts`
+ *   - 本文件是纯函数/纯类，**不依赖 Svelte**，可单测
+ *
+ * ## ⚠️ 一个踩过的坑（务必别重犯）
+ * 最初把这一整套塞进组件的 `$effect`，且 `$effect` 里对一个 `$state` **又读又写**
+ * （`logs = [...logs.slice(), s]`）→ **无限循环** → 每轮新建一个连接 →
+ * 连接泄漏 + 浏览器资源耗尽 → **页面主线程卡死**（CDP 都读不出 DOM）。
+ * 教训：**写 $effect 时，同步段里不要读自己会写的 $state**。
+ * 现在：状态由 `sessions` 管，组件只用**动作**驱动，不用 effect 编排。
+ */
+
+import {
+  Client,
+  StreamableHTTPClientTransport,
+} from "@modelcontextprotocol/client";
+import {
+  AppBridge,
+  PostMessageTransport,
+  getToolUiResourceUri,
+} from "@modelcontextprotocol/ext-apps/app-bridge";
+
+/** 宿主的自我介绍（握手时发给 View） */
+export const HOST_INFO = { name: "legion", version: "0.1.0" } as const;
+
+/** 带 UI 的工具（有 `_meta.ui.resourceUri` 的那些） */
+export type UiTool = {
+  name: string;
+  title?: string;
+  /** View 的 HTML 资源地址（`ui://...`） */
+  resourceUri: string;
+};
+
+/** 到一个 MCP server 的连接 */
+export type ServerConnection = {
+  url: string;
+  client: Client;
+  /** 该 server 的全部工具名 */
+  tools: string[];
+  /** 其中带 UI 的（= 工作台） */
+  uiTools: UiTool[];
+};
+
+export type Log = (msg: string) => void;
+
+/**
+ * ① 连上 MCP server，并**发现带 UI 的工具**。
+ *
+ * 判据：工具元数据里有 `_meta.ui.resourceUri`（`getToolUiResourceUri` 兼容新旧两种写法）。
+ * ⭐ 这正是一条工作台的生命周期起点：**平台域挂载 server → 发现 ui:// → 登记左栏图标**。
+ */
+export async function connectServer(
+  url: string,
+  log: Log = () => {},
+): Promise<ServerConnection> {
+  log("① 连接 MCP server …");
+  const client = new Client(HOST_INFO);
+  await client.connect(new StreamableHTTPClientTransport(new URL(url)));
+
+  const { tools } = await client.listTools();
+  const uiTools: UiTool[] = [];
+  for (const t of tools) {
+    const uri = getToolUiResourceUri(t as never);
+    if (uri) uiTools.push({ name: t.name, title: t.title, resourceUri: uri });
+  }
+  log(
+    `   ✓ 连上，${tools.length} 个工具，其中带 UI 的 ${uiTools.length} 个：` +
+      (uiTools.map((t) => t.name).join(", ") || "（无）"),
+  );
+
+  return { url, client, tools: tools.map((t) => t.name), uiTools };
+}
+
+/** 读 UI 资源（`ui://` → 打包好的 HTML）。这才是 View 的正确来源。 */
+export async function readUiResource(
+  conn: ServerConnection,
+  uri: string,
+  log: Log = () => {},
+): Promise<string> {
+  log(`② 读 UI 资源 ${uri} …`);
+  const res = await conn.client.readResource({ uri });
+  const first = res.contents?.[0] as
+    | { text?: string; blob?: string }
+    | undefined;
+  const html = first?.text ?? "";
+  log(`   ✓ ${html.length} 字节`);
+  return html;
+}
+
+/**
+ * ③ 建 bridge 并**注册好全部 handler**（必须在 `connect()` 之前）。
+ *
+ * 官方注释原话：*"The view can start sending requests immediately after the
+ * initialization handshake, so any handlers registered after connect() might
+ * miss early requests."*
+ */
+export function createBridge(client: Client, log: Log = () => {}) {
+  const bridge = new AppBridge(
+    client, // ← 传 client：bridge 会替 View 把 tools/call 转发给 server
+    HOST_INFO,
+    { openLinks: {}, serverTools: {}, serverResources: {} },
+    {
+      hostContext: {
+        theme: "dark",
+        platform: "desktop", // ✅ 我们是 desktop host（走"直接渲染"，不需 sandbox-proxy）
+        displayMode: "inline",
+        availableDisplayModes: ["inline", "fullscreen"],
+        containerDimensions: { maxHeight: 6000 },
+      },
+    },
+  );
+
+  bridge.onmessage = async (params) => {
+    log(`   ← View 发来消息：${JSON.stringify(params).slice(0, 80)}`);
+    return {};
+  };
+  bridge.onopenlink = async ({ url }) => {
+    window.open(url, "_blank", "noopener,noreferrer");
+    return {};
+  };
+  bridge.onloggingmessage = (params) => {
+    log(`   ← View 日志：${JSON.stringify(params).slice(0, 80)}`);
+  };
+  return bridge;
+}
+
+/**
+ * ④ 把 bridge 接到 iframe 上，并**等 View 完成握手**。
+ *
+ * ⚠️ 顺序很重要：**先 connect，后导航**。
+ *   如果先让 iframe 加载完，View 会立刻发 `ui/initialize`——
+ *   此时若宿主还没监听，那条消息就丢了（实测表现为 View 报 `Method not found`）。
+ */
+export async function attachView(
+  bridge: AppBridge,
+  iframe: HTMLIFrameElement,
+  src: string,
+  log: Log = () => {},
+): Promise<void> {
+  const win = iframe.contentWindow;
+  if (!win) throw new Error("iframe.contentWindow 不可用");
+
+  const initialized = new Promise<void>((resolve) => {
+    const prev = bridge.oninitialized;
+    bridge.oninitialized = (params) => {
+      prev?.(params);
+      log("   ✓ View 握手完成（ui/notifications/initialized）");
+      resolve();
+    };
+  });
+
+  log("③ bridge.connect()（开始监听 View）…");
+  await bridge.connect(new PostMessageTransport(win, win));
+
+  log("④ 加载 View …");
+  iframe.src = src; // 导航在监听建立【之后】——不会漏掉 ui/initialize
+
+  await initialized;
+}
+
+/**
+ * ⑤ 喂数据：`tool-input` → 调工具 → `tool-result`。
+ *
+ * ⭐ 标准要求的两条通知（spec：tool-input 是 MUST，tool-result 在工具执行完后 MUST）。
+ *
+ * **点图标拉起工作台**（没有对话触发）时：
+ *   - `tool-input` 发**空参数** `{}`（标准没说必须非空）
+ *   - 照样调一次工具、把结果发过去（否则 View 拿不到数据 = 停在 Loading）
+ */
+export async function feedTool(
+  conn: ServerConnection,
+  bridge: AppBridge,
+  toolName: string,
+  args: Record<string, unknown> = {},
+  log: Log = () => {},
+): Promise<void> {
+  log(`⑤ 喂数据：${toolName}(${JSON.stringify(args)})`);
+  bridge.sendToolInput({ arguments: args });
+  const result = await conn.client.callTool({
+    name: toolName,
+    arguments: args,
+  });
+  bridge.sendToolResult(result as never);
+  log("   ✓ 已推送 tool-result");
+}

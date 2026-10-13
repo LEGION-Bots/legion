@@ -16,6 +16,16 @@ export type NavItem = {
    * 将来这里应该是 **MCP Apps 的 `ui://` 资源**（见 docs/design.md D11）。
    */
   url?: string;
+  /**
+   * 真 MCP App（预研）：有它就说明这是一个"MCP 工作台"，
+   * 由宿主（lib/workbench/）负责连接 + 握手 + 喂数据。
+   */
+  mcp?: {
+    /** MCP server 的 Streamable HTTP 端点 */
+    serverUrl: string;
+    /** 用来拉起的工具名（带 `_meta.ui.resourceUri`） */
+    tool: string;
+  };
 };
 
 /** 顶部功能区 */
@@ -45,7 +55,29 @@ export const navMain: NavItem[] = [
  */
 const DEMO_PAGE = "/workbench-demo.html";
 
+/**
+ * ⭐ 预研：一个**真的 MCP App**（用来把 host 链路点亮）。
+ *
+ * - server：官方 quickstart 的 `get-time`（跑在 :3001）
+ * - View：构建产物单文件 HTML，从**独立源** :8089 提供（跨源才有隔离，见 D11 #16）
+ *
+ * ⚠️ MVP 里 View 来自这个现成 URL；**正路是** `readUiResource()` 从 server
+ * 读 `ui://` 资源拿 HTML（那样才不用手工铺文件）——留给下一步。
+ */
+export const MCP_APP_DEMO = {
+  serverUrl: "http://localhost:3001/mcp",
+  tool: "get-time",
+  viewUrl: "http://localhost:8089/app.html",
+};
+
 export const navWorkbenches: NavItem[] = [
+  {
+    id: "wb-time",
+    label: "时间工作台（真 MCP App）",
+    url: MCP_APP_DEMO.viewUrl,
+    mcp: { serverUrl: MCP_APP_DEMO.serverUrl, tool: MCP_APP_DEMO.tool },
+    svg: `<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>`,
+  },
   {
     id: "wb-media",
     label: "自媒体工作台",
