@@ -1,24 +1,38 @@
-import type { Commands } from "./contract";
+import type { Commands, Events } from "./contract";
 
 export type CommandName = keyof Commands;
 export type CommandArgs<K extends CommandName> = Commands[K]["args"];
 export type CommandResult<K extends CommandName> = Commands[K]["result"];
 
+export type EventName = keyof Events;
+export type EventPayload<K extends EventName> = Events[K];
+
+/** 取消订阅句柄 */
+export type UnlistenFn = () => void;
+
 /**
  * IPC 适配器：前端与后端之间的唯一出口。
  *
- * 两种实现：
- *   - tauri-adapter：真 Tauri 环境，转成 invoke()
- *   - mock-adapter：纯浏览器环境，返回假数据
+ * 两条通道：
+ *   - call()   —— 请求-响应（前端发起）
+ *   - listen() —— 事件流（后端主动推）
  *
+ * 两种实现：tauri-adapter（真）/ mock-adapter（假）。
  * 组件只认这个接口，永远不 import @tauri-apps/api。
- * 这条约束是「浏览器里能开发 UI」的全部前提。
  */
 export interface IpcAdapter {
-  /** 当前适配器运行模式，供 UI 显示 / 测试断言 */
+  /** 当前适配器模式，供 UI 显示 / 测试断言 */
   readonly mode: "tauri" | "mock";
+
+  /** 请求-响应 */
   call<K extends CommandName>(
     cmd: K,
     args: CommandArgs<K>,
   ): Promise<CommandResult<K>>;
+
+  /** 订阅事件流；返回取消订阅句柄 */
+  listen<K extends EventName>(
+    event: K,
+    handler: (payload: EventPayload<K>) => void,
+  ): Promise<UnlistenFn>;
 }

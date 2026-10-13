@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import type { IpcAdapter } from "./types";
 
 /**
@@ -12,5 +13,7 @@ export function createTauriAdapter(): IpcAdapter {
     mode: "tauri",
     call: (cmd, args) =>
       invoke(cmd as string, args as Record<string, unknown>) as Promise<never>,
+    listen: (event, handler) =>
+      listen(event as string, (e) => handler(e.payload as never)),
   };
 }

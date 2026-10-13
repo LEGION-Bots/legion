@@ -1,4 +1,4 @@
-import { createMockAdapter, mockConfig } from "./mock-adapter";
+import { createMockAdapter, mockBus, mockConfig } from "./mock-adapter";
 import { createTauriAdapter } from "./tauri-adapter";
 import type { IpcAdapter } from "./types";
 
@@ -16,22 +16,22 @@ export const isTauri =
  *
  *   import { ipc } from "$lib/ipc";
  *   const msg = await ipc.call("greet", { name: "x" });
- *
- * tauri dev / 打包 → 真 adapter；浏览器开 vite dev → mock adapter。
+ *   const off = await ipc.listen("agent:stream", (e) => { ... });
  */
 export const ipc: IpcAdapter = isTauri
   ? createTauriAdapter()
   : createMockAdapter();
 
-// 暴露给测试/调试：CDP 里可以读 window.__IPC_MODE__ 断言走了哪条路
+// 暴露给测试/调试（仅浏览器环境）
 if (typeof window !== "undefined") {
   const w = window as unknown as Record<string, unknown>;
   w.__IPC_MODE__ = ipc.mode;
-  // 仅 dev：CDP 里调 __MOCK_CONFIG__.latency = 300 看 loading 态（默认 0）
   if (ipc.mode === "mock") {
-    w.__MOCK_CONFIG__ = mockConfig;
+    w.__MOCK_CONFIG__ = mockConfig; // CDP: __MOCK_CONFIG__.latency = 300
+    w.__MOCK_BUS__ = mockBus; // CDP: __MOCK_BUS__.emit("agent:stream", {...})
   }
 }
 
+export { mockBus, mockConfig } from "./mock-adapter";
 export * from "./contract";
-export type { IpcAdapter } from "./types";
+export type { IpcAdapter, UnlistenFn } from "./types";
