@@ -683,6 +683,12 @@ spec 明确分了两条路：
 | "用户要对准「对的 agent + 对的工作台」" | → **选 agent 就是选工作台**（不用对准了） |
 | "没 agent 时怎么办？" | → **这个状态不存在**（工作台必有主理人） |
 
+> ⚠️ **2026-10-14：上表第三行已被松掉（部分）** —— v3 引入了「**无主理人工作台**」（独立式：
+> 不挂会话、聊天区让位、`ui/message` 无落点 ⇒「让 X 帮我」按钮消失）。
+> 技术基础本来就在这条收敛**自己**里（上面那条"❌ 不是运行必需"），当时只是产品规定不让它存在。
+> **未定**：这个新种类的边界（能否被认领回来？谁能认领？）。定了再把上表改准。
+> 现状见 `docs/design/v3-workbench-ownerless.html`（已落到 webui）。
+
 > **手段是"消灭问题"，不是"解决问题"** —— 这比发明一套投递机制干净得多。
 
 **⚠️ 但要说清「主理人」是什么**：
@@ -719,17 +725,89 @@ spec 明确分了两条路：
 - **砍掉 tab 分页**（`WorkbenchPane` 里的 `tabs` 数组）
 - 「**对准**」问题由这两条（1:1 + 随会话）**叠加解决**：切到 er，右边就是 er 的工作台
 
-#### 六、两条通道（View → Host）⭐ 语义不同，别混
+#### 六、⭐ 双向通信：三条去、一条回（语义不同，别混）
 
-核实自 spec 原文（`specification/2026-01-26/apps.mdx`）：
+> 2026-10-14 实测补全（试验台：真 Host + 桩 server，见 `crates/legion-webui/src/probe/`）。
+> 结论写在前面：**这三条不是"三个技巧"，是三种语义** —— 混了就一定有一头是错的。
 
-| 方法 | 语义 | **触发 agent 回应？** | 用户可见 |
+##### 判据：想传的是「什么」？
+
+| 要传的是什么 | 走哪条 | 方向 | 语义 |
 |---|---|---|---|
-| **`ui/message`** | **代用户说话**（`role: "user"`，进对话） | ✅ **会** | ✅ 进对话 |
-| **`ui/update-model-context`** | **安静喂状态**（"草稿存了"） | ❌ **不会**（下次对话才用） | MAY 显示 |
-| `notifications/message` | 日志 | ❌ | ❌ |
+| **要说的话** | `ui/message` | View → Host | **痕迹** —— 进对话，**会**触发回应 |
+| **现在长什么样** | `ui/update-model-context` | View → Host | **快照** —— 覆盖，**不**触发、不打扰 |
+| **刚才发生了什么** | **工具面 `tools/call`** | View → Host → server | **拉取** —— 按需查，不主动占地 |
+| （Host 反推给 View） | `sendToolInput` / `sendToolResult` / `sendHostContextChange` | Host → View | 喂数据 / 推结果 |
+| （另）`notifications/message` | View → Host | 日志 | 给**人 / 运维**（console / file / monitoring）—— **不是给模型** |
 
-**所以「工作台点按钮」是两件事：**
+两把尺子，选任何一条都不会错：
+
+> **① 这条信息，删掉旧值会不会损失？**
+> 不会损失 → **状态**（快照）。会损失 → **事件**（痕迹）。
+>
+> **② 是我要看，还是它要说？**
+> 我要看 → **拉**（工具面）。它要说 → **推**（`ui/message`）。
+
+##### ⭐ 为什么 `update-model-context` 是「覆盖」而不是「队列」—— 一个锚点
+
+**它就是「应用把自己的『空间树』主动推给你」。**
+
+跟用 `Snapshot` 读 macOS 应用**一模一样**：有哪些元素、在哪、能点什么。
+**它没有时间维度，也不该有。**
+
+```
+Snapshot（我拉）        ┐
+                        ├─ 同一个目的：让你知道「应用现在什么样」
+update-model-context（它推）┘   区别只在谁主动
+```
+
+（选哪条看频率：变得频繁、你总要知道 → 推；偶尔才需要 → 拉。）
+
+**由此得出「窗口」方案的判定**（曾想把最近 2~3 条拼成窗口，**槽位错了**）：
+
+> **你不会想要「三张不同时刻的空间树」。**
+> 要看前因后果，看的是**操作日志**（事件序列），不是**快照序列**。
+
+标准原文（两处措辞一致）：
+
+> `Each request **overwrites** the previous context sent by the View.`
+> `...will only send the **last update** received.`
+
+→ **不是保守，是唯一说得通的做法。**
+（偏离也不破坏互操作 —— View 只知道 `updateModelContext(payload)`，不知道 Host 怎么存。
+但没必要偏离；想让 agent 有前因后果，**由 View 自己把 N 步拼成【一个】 payload 报上来**，
+槽位仍是 1 条 —— 符合标准，且"该报几步"是工作台自己的领域事。）
+
+##### ⚠️ 别把它类比成 IDES 的 inbox（曾这么类比，错）
+
+| | IDES 感知层 | MCP Apps | 语义 |
+|---|---|---|---|
+| **累积队列** | **inbox**（`push` 进 Vec / `drain` 返回多条 / 有 `pending_count`） | **`ui/message`** | 痕迹，每条都留 |
+| **覆盖快照** | **每轮刷新的那块「感知信息」** | **`ui/update-model-context`** | 快照，只留当前 |
+
+- **有 `pending_count` = 有「积压」概念** → inbox 是队列；而 context **数不出积压**，永远只有一块。
+- 触发条件也不同：inbox 等 **idle**（感知层有自主 tick）；context 等**下一次用户消息**，**绝不自触发**。
+  （一个是自主神经，一个完全被动。）
+
+**这个区别值钱在哪**：按 inbox 去实现 → 工作台报 10 次状态，上下文里就**留 10 条噪音**，agent 还得自己筛。
+标准要的是只剩最后 1 条 → agent 看到的是「**现在**是什么状态」。
+
+##### 实测落点（"摸清管道"的答案）
+
+| 通道 | Host 侧落点 | 实测 |
+|---|---|---|
+| `ui/message` | `bridge.**onmessage**` | ✅ 落进对话（`role: "user"`） |
+| `ui/update-model-context` | `bridge.**onupdatemodelcontext**` | ✅ 覆盖快照、**不进对话** |
+| `tools/call` | `bridge.**oncalltool**` | ✅ **不设即通**（SDK 默认转发给 client） |
+| ← 反向 | `sendToolInput` / `sendToolResult` | ✅ View 侧收到 `ontoolinput` / `ontoolresult` |
+
+- **只有 `tools/call` 开箱即通**（默认实现存在）；**前两条必须显式接上**。
+- ⚠️ **不注册 `onupdatemodelcontext`，View 侧调用会失败**，实测报
+  `ProtocolError: Method not found`（**不是静默忽略** —— 协议层把没注册的 method 摘了）。
+- 实测证据：连点 3 次上报 → **计数 3、快照只剩第 3 条、对话没多任何东西**
+  （`overwrites` 是真的，且"不打扰"成立）。
+
+##### 「工作台点按钮」因此是两件事
 
 - **求帮助**（"帮我把这条视频剪了"）→ **`ui/message`** → 有人回你
 - **报状态**（"我把草稿存了"）→ **`ui/update-model-context`** → 不打扰
@@ -897,6 +975,7 @@ spec 明确分了两条路：
 - **定 D12 · 三种 MCP 的关系**（会议）：一个东西两个面 / **主理人**（消灭"没 agent"状态）/
   **1:1 绑定**（重且垂直 → 一个 agent 一个职业）/ **工作台随会话走** /
   两条通道（`ui/message` 代你说话 vs `ui/update-model-context` 安静喂）
+  → 2026-10-14 实测补全为**三条去 + 一条回**（含 `tools/call` 与反向），见 §6
 
 #### 里程碑：host 点亮（2026-10-13）
 
