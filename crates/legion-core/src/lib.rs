@@ -39,12 +39,15 @@ pub mod fs_profile_store;
 pub mod ports;
 
 pub use authority::{AuthorityTable, Grant};
+pub use domain::agent::{
+    AgentEvent, AgentSpec, HostError, Reply, ToolDescriptor, WorkbenchMount,
+};
 pub use domain::capability::{
     AuthorityError, Decision, Principal, Reason, ToolHints, ToolPolicy, ToolRef,
 };
 pub use domain::{AgentProfile, ProfileError};
 pub use fs_profile_store::FsProfileStore;
-pub use ports::ProfileStore;
+pub use ports::{AgentEventSink, AgentHost, ProfileStore};
 
 /// 默认的 profiles 根目录：`~/.legion/profiles/`
 ///

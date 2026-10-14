@@ -1,0 +1,127 @@
+//! **agent 契约** —— legion 跟 agent 之间的约定（D10 说的那个 `AgentHost`）。
+//!
+//! ## ⭐ 进出口只有两个（煊）
+//!
+//! > 「简单的来讲就是：其实 agent 这个东西**进出口没你想得那么多**：
+//! >  1. **实例化 create** —— 组装并实例化 agent，需要 `config.toml` + home 路径，
+//! >     然后把属于它的**工作台注册进去**
+//! >  2. **进出（通信层面）** —— 无非是 `agent.run("message")` 拿到返回值，
+//! >     回复完事。它的 agent loop / turn 怎么跑、怎么 tool call、跟工作台怎么交互，
+//! >     **已经在里面了**。」
+//!
+//! **话外音（重要）**：legion **不关心 agent 内部怎么跑**。
+//! 那是**客人的事**（`ides-core`）—— legion 只认进出口。
+//!
+//! ## ⚠️ 两个不显眼但要紧的约定
+//!
+//! ### 一、`run` 的返回值是**终态**，过程走**信号**
+//!
+//! 终态 = 返回值（`Reply`）；中间过程（逐字、工具调用）= [`AgentEvent`] 经 [`AgentEventSink`] 冒出来。
+//!
+//! **不是第三个进出口** —— 是 `run` 本身的形状。而且合 D13 的判据：
+//! 调用是**自上而下**（我知道找谁）；agent 内部冒出来的增量是**自下而上**（走信号）。
+//!
+//! ### 二、给 agent 的是「**平台已经连好的工具面**」，不是 URL
+//!
+//! 这条不能省，否则 D14 的授权表就废了：
+//!
+//! | 给它的东西 | 后果 |
+//! |---|---|
+//! | **URL**（让它自己去连） | ❌ 调用**不过平台** ⇒ **授权表拦不住** ⇒ 退回"信任 agent 自觉" |
+//! | **已连好的工具面**（进程内直连） | ✅ 调用**过平台** ⇒ 拦得住；正是 D8 的「不做 MCP 封装」 |
+//!
+//! ⇒ **平台建连接，agent 拿工具面。**（物业管公共设施。）
+
+use std::path::PathBuf;
+
+// ============ ① 实例化的输入 ============
+
+/// 实例化一个 agent 需要什么 —— [`AgentHost::create`] 的输入。
+///
+/// ## ⚠️ legion **不解析** `config.toml`，只**递路径**
+///
+/// 因为解析它是**客人的事**（`ides-core` / gNM 的格式），不是合租房的。
+/// 跟 D8「profile 发现」一致：**能发现就算胜利**，格式是内核的私事。
+///
+/// ⇒ 将来换格式 / 加字段，**legion 一行不用改**。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentSpec {
+    /// agent 标识 = profile 名 = 房间名（1:1，同一个东西）
+    pub id: String,
+    /// 它的房间在哪（隔离落点）
+    pub home: PathBuf,
+    /// 内核的配置文件**路径**（legion 不读它，只递过去）
+    pub config: PathBuf,
+    /// ⭐ 属于它的工作台 —— **平台已经连好的那份**（见文件头「约定二」）
+    pub workbenches: Vec<WorkbenchMount>,
+}
+
+/// 挂给一个 agent 的一个工作台。
+///
+/// ⚠️ 它**不是**"一个 server 地址"，是**平台已经建好连接**之后交给 agent 的工具面。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkbenchMount {
+    /// 工作台 id = 它的名字（重名不允许装 —— D14 的防呆）
+    pub id: String,
+    /// 显示名
+    pub name: String,
+    /// 它的工具面（形状照 MCP 那套 —— D8：「能省掉的是传输，省不掉的是形状」）
+    pub tools: Vec<ToolDescriptor>,
+}
+
+/// 一条工具的形状。
+///
+/// 判据（D8）：工具名 / 说明 / 参数 schema **必须保留** —— agent 靠它决定调不调。
+/// ⬜ 骨架期先只有名字 + 说明；**参数 schema 等接内核时补**（现在没人消费它）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolDescriptor {
+    pub name: String,
+    pub description: Option<String>,
+}
+
+// ============ ② 进出的形状 ============
+
+/// agent 跑的时候**冒出来**的过程事件（自下而上）。
+///
+/// ⚠️ 这里**没有** `done` / `error` —— 终态走 [`AgentHost::run`] 的返回值。
+/// （两个消费者不同：事件流给"看过程"，返回值给"要结果"。不冗余。）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgentEvent {
+    /// 又吐了一小段（逐字）
+    Delta { text: String },
+    /// 它要调一个工具
+    ToolCall { name: String, args: String },
+    /// 工具回来了
+    ToolResult { name: String, result: String },
+}
+
+// （`AgentEventSink` 是 trait，放 `ports.rs` —— 跟 `AgentHost` 一起。）
+
+/// `run` 的**终态**。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reply {
+    /// 这一轮回复的 id（前端要拿它做增量渲染的锚点）
+    pub message_id: String,
+    /// 最终文本
+    pub text: String,
+}
+
+/// agent 契约上的错误。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostError {
+    /// 没有这个 agent（没创建过 / 已经没了）
+    NoSuchAgent(String),
+    /// 内核自己失败（起不来 / 跑崩了）—— 细节是它给的
+    Kernel(String),
+}
+
+impl std::fmt::Display for HostError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoSuchAgent(id) => write!(f, "没有这个 agent：{id}"),
+            Self::Kernel(why) => write!(f, "agent 内核失败：{why}"),
+        }
+    }
+}
+
+impl std::error::Error for HostError {}

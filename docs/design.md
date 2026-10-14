@@ -575,6 +575,48 @@ legion-cli --headless   →   那台机器上跑起一个 legion
 
 - **约束**：**管家必须进程内**（它管的是这个家的状态）。
 
+#### ⭐ agent 契约（壳已落地，2026-10-14 煊定）
+
+> 煊：**「其实 agent 这个东西进出口没你想得那么多：**
+> **1. 实例化 `create`** —— 组装并实例化 agent，需要 `config.toml` + home 路径，
+>    然后把属于它的**工作台注册进去**；
+> **2. 进出 `agent.run("message")`** —— 拿到返回值，回复完事。
+>    它的 agent loop / turn 怎么跑、怎么 tool call、跟工作台怎么交互，**已经在里面了**。」
+>
+> ⇒ **legion 不关心 agent 内部怎么跑** —— 那是**客人的事**（`ides-core`），legion 只认进出口。
+
+**接口**（`legion-core/src/ports.rs` 的 `AgentHost` —— 就是 D10 说"门还开着"的那个）：
+
+```rust
+trait AgentHost {
+    type Handle;
+    fn create(&self, spec: &AgentSpec) -> Result<Self::Handle, HostError>;           // ① 实例化
+    fn run(&self, h: &Handle, msg: &str, sink: &mut dyn AgentEventSink)
+        -> Result<Reply, HostError>;                                                  // ② 进出
+}
+```
+
+**两个不显眼但要紧的约定**：
+
+| | 约定 | 为什么 |
+|---|---|---|
+| **一** | `run` 的**终态走返回值**，**过程走信号**（`AgentEvent`： delta / tool_call / tool_result） | 流式是硬需求（UI 要一个字一个字出来）；**这不是第三个进出口，是 `run` 的形状**。合 D13：调用自上而下，增量自下而上 |
+| **二** | `create` 给的是「**平台已连好的工具面**」，**不是 URL** | 若给它 URL 让它自己连 ⇒ 调用**不过平台** ⇒ **D14 的授权表拦不住** ⇒ 退回"信任 agent 自觉"。给工具面（进程内直连）才拦得住，也正是 D8「不做 MCP 封装」 |
+
+**刻意不做**（「进出口没那么多」）：
+
+- ❌ **没有 `stop` / `destroy`** —— 没有"要停一个 agent"的需求时，加了就是猜（将来加是加方法，不是重构）
+- ❌ **不解析 `config.toml`** —— `AgentSpec` 里带的是**路径**，legion 递过去就完事（格式是内核的私事，同 D8「能发现就算胜利」）
+- ❌ **不预设并发模型** —— 语义是**阻塞**的（给消息 → 等回复），但**内部怎么不阻塞是实现的事**
+
+**⭐ 为什么没有 `ides-core` 也能定这个壳**：因为定的是**约定**，不是**实现** ——
+`AgentHost` 是第四个同款手法（前三个：`IpcAdapter` / `ProfileStore` / 待做的 `WindowPort`）。
+**桩实现 + 10 个单测**已经能验形状（`tests/agent_host.rs`），等内核来了**换实现，不动契约**。
+
+⚠️ **但要说清：这个壳定的是「形状」，不是「形态」** ——
+D10 选"进程内多实例"的**核心理由**（"共享同一个 `Legion` ⇒ 状态一致"）
+**仍然只是推演**，等真内核跑起来才知道。**别把它当已验证的结论。**
+
 ### D11 · 工作台 —— 用 MCP Apps 标准，不发明轮子 ⭐⭐
 
 > **重大发现（2026-10-13）**：legion 最复杂的这块（工作台），**MCP 官方已经把标准做完了**。
@@ -1501,6 +1543,10 @@ cargo run -p legion-core --example authority_demo   # 把授权表摊开看一�
 - **⭐ 领域模型定稿**：`profile ↔ agent = 1:1`（一个 agent = 永远同一个会话 ⇒ 撤掉 `Session` 轴）；
   **影分身不进住户表**（是 agent 自己的 subagent 工具），只有**外派**才是住户；
   路由只能靠"谁发的"，**不能用传输层 sessionId**（那是每条连接的）
+- **⭐ agent 契约（壳）**：煊定「进出口只有两个」—— `create`（`config.toml` + home + 工作台注册）
+  / `run(msg)`（返回值 = 终态，过程走信号）。`AgentHost` trait 落地 + 桩 + 10 个单测。
+  **两个要点**：给的是"平台已连好的工具面"（否则 D14 拦不住）；**刻意不加 stop/destroy**。
+  ⚠️ 定的是**形状**，不是**形态**（D10 的"状态一致"仍是推演）
 - **⭐⭐ D14 权限落地**：**工具级**授权表（不是意图级）；只管工作台（位置决定的）；
   三态 Allow/Ask/Deny 缺省 Deny；`workbench` 是本质不是防撞名；server 自报 hint **不进决策**；
   自授防线 = 只有人类能改表 ⇒ **委派不可传递是"没有这个操作"**。

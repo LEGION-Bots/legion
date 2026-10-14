@@ -7,6 +7,7 @@
 //! | 本文件 | 住户（`AgentProfile`） |
 //! | [`capability`] | 权限（`ToolPolicy` / `ToolRef` / `Decision`） |
 
+pub mod agent;
 pub mod capability;
 
 use std::path::PathBuf;
