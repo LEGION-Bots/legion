@@ -274,6 +274,42 @@ legion（合租房 = 平台 = 应用门面 / Application 对象）
    ⇒ 将来「管家能管哪些」= **给哪些 manager、给到哪几个方法**（正是"暴露多少在它之外定义"）。
 2. **清单等真做平台功能时才定**（煊）—— 现在别发明用不上的能力。上面三条是**已知会有的下限**。
 
+**骨架已落**（2026-10-14，`lib/managers/`）：三个 manager 各留空壳，只有"查"这一档 ——
+
+| manager | 现在有 | ❌ 不做（留人类） |
+|---|---|---|
+| App manager | `getVersion()`（真跑通，走 IPC，Rust 侧 `env!("CARGO_PKG_VERSION")`） | —— |
+| Agent manager | `list()` | create / 改门牌 / 挂工作台 |
+| Workbench manager | `list()` / `runtime()` | mount / unmount / claim（认领 = 挂载 = 分配） |
+
+#### ⭐ 领域对象的层次（骨架期，2026-10-14）
+
+写代码时发现**三个混淆**，先钉死（不然后面还会混回去）：
+
+| # | 混淆 | 纠正 |
+|---|---|---|
+| 1 | `ipc/contract.ts` 的 `Session` 与 `workbench/model.ts` 的 `Agent` **字段几乎逐字相同** | 它们是**同一个东西两个名字**。真正的 `Session` = "一个 agent 的**一段对话**" |
+| 2 | `getMessages({ sessionId: agentId })` | **`agentId` ≠ `sessionId`** —— 一个 agent 可以有 N 段对话 |
+| 3 | `Agent.preview` | **`preview` 属于会话，不属于 agent**（"它最近那段对话"的属性） |
+
+**两侧各三层**（单一事实源 = `crates/legion-webui/src/lib/managers/types.ts`）：
+
+```
+agent 侧                          工作台侧
+Profile（身份 / 隔离单元）        McpServer（连接单元）
+   │                              │
+AgentInstance（运行实体）         WorkbenchDef（**发现**到的定义，不是手写）
+   │                              │
+Session（一段对话）               AgentInstance（主理人，1:1）
+```
+
+- ⚠️ **待拍**：`Profile ↔ AgentInstance` 是 1:1 还是 1:N？
+  倾向 **1:N** —— 因为 D12 §9 的**影分身 = 同一身份多实例**，正好是"一个 profile 跑多个实例"；
+  而"差遣的 agent"是**另一个 profile**（身份不同）。这个区分天然成立。
+- ⭐ **工作台的天然标识是发现出来的**：`{ serverUrl, tool }` + 界面面 `resourceUri`
+  （标准里 tool 的 `_meta.ui.resourceUri`，`visibility: ["model","app"]` 就是 D12 说的"两个面"）。
+  现在夹具里的 `"wb-media"` 是**假替身**，接真 server 后会消失。
+
 **⭐ 为什么这是"薄平台"（对 D7 / ides 教训）**：
 
 | | 加一个功能要做的事 |
@@ -1210,7 +1246,11 @@ lib/events/
   「公共区」物化成该工作台的工具面；**授权表 ≡ 每个工作台对主理人暴露了哪些工具**；
   管理拆两半（运维给管家 / 分配留人类）；平台因此变**薄**（加功能 = 装工作台，平台代码不动）
 - **立架构图目录 `docs/arch/`**：与 `docs/design/`（UI 稿）同级、同规矩（版本只增不改）；
-  v1 = 域 / 参与方 / 通道
+  v1 = 域 / 参与方 / 通道；v2 = 一切皆是工作台
+- **⭐ 事件总线落地**（D13）：App.svelte 的 6 处直接调用重划成事件；
+  `lib/events/`（events / bus / wire 接线板）；策略点收敛到一处；一处记全链路
+- **⭐ managers 骨架**：App / Agent / Workbench 三个 manager 各留空壳（只有"查"）；
+  顺手钉死三个领域对象混淆（`Session`≠`Agent`、`agentId`≠`sessionId`、`preview` 属于会话）
 
 ### 2026-10-13 · 骨架期
 

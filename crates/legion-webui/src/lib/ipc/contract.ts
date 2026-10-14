@@ -47,6 +47,15 @@ export interface Commands {
     args: { name: string };
     result: string;
   };
+  /**
+   * 应用版本号 —— **App manager 的基础能力**（管家工作台工具面第一项）。
+   *
+   * 现在住在哪：管理"legion 应用本身"的那个 manager（`lib/managers/app.ts`）。
+   */
+  getVersion: {
+    args: Record<string, never>;
+    result: string;
+  };
   /** 发一条用户消息；后端随后以 agent:stream 事件流回应（Rust 待实现） */
   sendMessage: {
     args: { text: string };

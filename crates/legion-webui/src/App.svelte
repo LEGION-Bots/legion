@@ -16,6 +16,7 @@
   import ChatPane from "$lib/components/ChatPane.svelte";
   import WorkbenchPane from "$lib/components/WorkbenchPane.svelte";
   import StateWall from "$lib/components/StateWall.svelte";
+  import ManagersPanel from "$lib/components/ManagersPanel.svelte";
 
   const shell = createShellStore();
   const chat = createChatStore();
@@ -138,6 +139,11 @@
 
   {#if shell.isDev}
     <section class="pane dev scroll">
+      <h2>
+        Managers <small>管家工作台的工具面 · 骨架（只有"查"）</small>
+      </h2>
+      <ManagersPanel />
+
       <h2>状态墙 <small>所有状态一次展现</small></h2>
       <StateWall />
 

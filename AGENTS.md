@@ -284,6 +284,8 @@ legion/
     └── legion-webui/
         ├── package.json / vite.config.ts / svelte.config.js / tsconfig.json
         ├── index.html
+        ├── probe.html       # 通道试验台（dev 页：真 Host + 桩 server，验三条通道）
+        ├── view.html        # 试验台用的最小 MCP App（View 侧）
         ├── public/
         │   └── workbench-demo.html  # 假工作台页面（iframe 里跑，见 §2 D11）
         ├── src/            # Svelte 前端
@@ -291,7 +293,11 @@ legion/
         │   │   ├── ipc/        # IPC 适配层（见 §2）
         │   │   ├── chat/       # 聊天领域：reducer（纯函数）+ store + fixtures
         │   │   ├── shell/      # 外壳领域：nav（图标数据）+ shell store（视图状态）
+        │   │   ├── workbench/  # 工作台领域：model（纯函数）+ fixtures + store + host（MCP 宿主原语）
+        │   │   ├── events/     # 事件总线（D13）：events + bus + wire（接线板）
+        │   │   ├── managers/   # 管家工作台的工具面（骨架）：app / agents / workbenches
         │   │   └── components/ # 纯渲染组件（见下）
+        │   ├── probe/      # 通道试验台的宿主侧代码（main / stub-client / view-app）
         │   ├── App.svelte
         │   ├── main.ts
         │   └── app.css     # 调色板 CSS 变量（单一事实源）

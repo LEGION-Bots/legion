@@ -33,10 +33,17 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const maybeDelay = () =>
   mockConfig.latency > 0 ? sleep(mockConfig.latency) : Promise.resolve();
 
+/** 应用版本号（骨架期写死；将来 Rust 侧从 Cargo.toml 的 version 取） */
+const APP_VERSION = "0.1.0";
+
 export const mockHandlers: MockHandlers = {
   greet: async ({ name }) => {
     await maybeDelay();
     return `【MOCK】你好，${name || "匿名"}！这是假后端返回的，没有碰 Rust。`;
+  },
+  getVersion: async () => {
+    await maybeDelay();
+    return APP_VERSION;
   },
   sendMessage: async ({ text }) => {
     await maybeDelay();
