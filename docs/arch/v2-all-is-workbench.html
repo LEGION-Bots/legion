@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>legion 架构 v2 · 一切皆是工作台</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body {
+    background: #08080a; overflow: hidden;
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", Arial, sans-serif;
+    -webkit-font-smoothing: antialiased; color: #dcdce3;
+  }
+  .canvas {
+    position: absolute; left: 50%; top: 50%;
+    width: 1880px; height: 1220px;
+    background: #0b0b0f; border-radius: 14px; overflow: hidden;
+    transform-origin: center center;
+    box-shadow: 0 40px 120px rgba(0,0,0,.75), 0 0 0 1px #232329;
+  }
+  svg.wires { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+
+  .title { position: absolute; left: 44px; top: 24px; }
+  .title h1 { font-size: 21px; font-weight: 600; letter-spacing: .5px; }
+  .title h1 span { font-size: 13px; color: #5f5f69; font-weight: 400; }
+  .title p { font-size: 12.5px; color: #6b6b75; margin-top: 5px; }
+
+  .box { position: absolute; border-radius: 12px; border: 1px solid #26262f; background: #101015; padding: 13px 17px; }
+  .lbl { font-size: 10.5px; letter-spacing: .8px; color: #5f5f69; margin-bottom: 6px; }
+  .nm  { font-size: 15px; font-weight: 600; color: #e6e6ec; }
+  .sub { font-size: 11.5px; color: #7d7d87; margin-top: 5px; line-height: 1.65; }
+  .sub b { color: #b4b4bf; font-weight: 500; }
+  .sub code { font-size: 11px; color: #8fc6e0; }
+
+  .human { border-color: #3a3a45; background: #14141a; }
+  .human .nm { color: #f5a524; }
+  .vault { border: 1px dashed #452b2b; background: rgba(181,120,120,.06); border-radius: 12px; }
+  .vault .nm { color: #b57878; font-size: 14px; }
+
+  /* 自授红线 */
+  .selfgrant {
+    position: absolute; left: 44px; width: 1792px;
+    border-radius: 10px; border: 1px dashed rgba(224,49,49,.55);
+    background: rgba(224,49,49,.06);
+    display: flex; align-items: center; gap: 10px; padding: 0 18px;
+    font-size: 12px; color: #d09090;
+  }
+  .selfgrant .x { font-size: 15px; color: #ff8080; font-weight: 700; }
+  .selfgrant b { color: #ffb0b0; }
+
+  .zone { position: absolute; border-radius: 14px; border: 1px dashed #2a2a32; background: rgba(255,255,255,.012); }
+  .zone > .ztag { position: absolute; left: 18px; top: -9px; background: #0b0b0f; padding: 0 8px; font-size: 10.5px; letter-spacing: .8px; color: #5f5f69; }
+
+  /* 工作台卡 */
+  .wb { position: absolute; border-radius: 11px; border: 1px solid #26262f; background: #121218; padding: 13px 16px; }
+  .wb .wn { font-size: 14px; font-weight: 600; }
+  .wb .ws { font-size: 11.5px; color: #6b6b75; margin-top: 5px; line-height: 1.6; }
+  .wb .ws b { color: #b4b4bf; font-weight: 500; }
+  .wb.lead { border-color: rgba(245,165,36,.5); background: rgba(245,165,36,.055); }
+  .wb.lead .wn { color: #f5a524; }
+  .wb.none { border-style: dashed; }
+  .wb.none .wn { color: #8d8d98; }
+  .wb .two { display: flex; gap: 6px; margin-top: 9px; flex-wrap: wrap; }
+  .wb .two span { font-size: 10.5px; padding: 2px 8px; border-radius: 5px; background: #1a1a21; border: 1px solid #2a2a33; color: #8d8d98; }
+
+  /* 主理人卡 */
+  .own { position: absolute; border-radius: 11px; border: 1px solid #26262f; background: #121218; padding: 12px 16px; display: flex; align-items: center; gap: 12px; }
+  .own .av { width: 38px; height: 38px; flex: 0 0 38px; border-radius: 10px; background: #21212a; color: #a5a5b1; display: grid; place-items: center; font-size: 14px; }
+  .own .meta .on { font-size: 13.5px; font-weight: 600; color: #e3e3ea; }
+  .own .meta .os { font-size: 11px; color: #6b6b75; margin-top: 3px; }
+  .own.lead { border-color: rgba(245,165,36,.42); background: rgba(245,165,36,.05); }
+  .own.lead .av { background: rgba(245,165,36,.15); color: #f5a524; }
+  .own.lead .meta .on { color: #f5a524; }
+  .own.off { border-style: dashed; }
+  .own.off .av { background: transparent; border: 1px dashed #3a3a45; color: #55555f; }
+
+  /* 通道带 */
+  .span {
+    position: absolute; left: 44px; height: 86px; width: 1792px;
+    border-radius: 10px; border: 1px solid #232329; background: #0e0e13;
+    display: flex; align-items: center; padding: 0 20px;
+  }
+  .span .side { flex: 1; display: flex; align-items: center; gap: 12px; }
+  .span .side.right { justify-content: flex-end; text-align: right; }
+  .span .dir { font-size: 19px; line-height: 1; }
+  .span .txt { font-size: 11.5px; line-height: 1.55; }
+  .span .txt b { font-weight: 600; }
+  .span .txt .sm { color: #7d7d87; }
+  .span .up .dir, .span .up .txt b { color: #f0b862; }
+  .span .down .dir, .span .down .txt b { color: #8fc6e0; }
+  .span .mid { width: 1px; height: 34px; background: #2a2a33; margin: 0 22px; flex: 0 0 1px; }
+
+  /* 底部三栏 */
+  .foot { position: absolute; left: 44px; width: 1792px; display: flex; gap: 12px; }
+  .foot > div { flex: 1; border-radius: 10px; padding: 14px 16px; font-size: 11.5px; line-height: 1.75; }
+  .foot .ok { border: 1px solid #2a3a2a; background: rgba(111,174,134,.055); color: #93bfa3; }
+  .foot .ok b { color: #a8d4b8; }
+  .foot .thin { border: 1px solid #2c3a45; background: rgba(112,166,210,.05); color: #8fb4cc; }
+  .foot .thin b { color: #a8cbe0; }
+  .foot .todo { border: 1px dashed rgba(224,49,49,.45); background: rgba(224,49,49,.05); color: #c98d8d; }
+  .foot .todo b { color: #ffb0b0; }
+
+  .foot .row { display: flex; justify-content: space-between; gap: 10px; margin-top: 2px; }
+  .foot .row .was { color: #6b6b75; }
+  .foot .row .now { color: #a8d4b8; font-weight: 500; }
+</style>
+</head>
+<body>
+<div class="canvas" id="canvas">
+  <svg class="wires" id="wires"></svg>
+
+  <div class="title">
+    <h1>legion 架构 · 一切皆是工作台 <span>v2 · 讨论稿</span></h1>
+    <p>2026-10-14 · 只有一类东西：<b style="color:#b4b4bf">工作台 + 它的主理人</b> · 管家不是新种类</p>
+  </div>
+
+  <!-- ① 人类 -->
+  <div class="box human" style="left:44px; top:96px; width:1792px; height:58px;">
+    <div style="display:flex;align-items:center;gap:14px;">
+      <span class="lbl" style="margin:0;">① 房东</span>
+      <span class="nm">人类 · 真 root</span>
+      <span class="sub" style="margin:0;">唯一能改「授权表」的人 · 所有权的来源</span>
+    </div>
+  </div>
+
+  <!-- ② 物业 · 授权表 -->
+  <div class="vault" style="position:absolute; left:44px; top:172px; width:1792px; height:74px; padding:12px 17px;">
+    <div style="display:flex;align-items:baseline;gap:14px;">
+      <span class="lbl" style="margin:0;">② 物业 · 宿主特权</span>
+      <span class="nm">授权表 ≡ <b style="color:#d09494;">每个工作台对它的主理人「暴露了哪些工具」</b></span>
+    </div>
+    <div class="sub" style="color:#9a7d7d;">⚠️ <b>agent 永远碰不到这一层</b> —— 它不在任何工作台里，所以任何 agent 都够不着</div>
+  </div>
+
+  <!-- ⚠️ 自授红线 -->
+  <div class="selfgrant" style="top:262px; height:36px;">
+    <span class="x">✗</span>
+    <span><b>自授路径不成立</b>：管家 → 自己的工位（settings 工作台）→ 改门牌 ——
+    工作台<b>只暴露工具</b>，「暴露多少」在它<b>之外</b>定义 ⇒ 管家改不了自己的权限</span>
+  </div>
+
+  <!-- ③ 工作台层 -->
+  <div class="zone" style="left:44px; top:322px; width:1792px; height:226px;">
+    <div class="ztag">③ ⭐ 工作台 —— 唯一的一类"东西"（功能 = 工作台，不发明新机制）</div>
+  </div>
+
+  <div class="wb lead" style="left:80px; top:362px; width:600px; height:168px;">
+    <div class="wn">legion settings 工作台</div>
+    <div class="ws">原「平台域」收敛成的那个工作台</div>
+    <div class="ws" style="margin-top:8px;">
+      · 工具面 = agent 管理 / skill / 工具 / MCP / 聊天记录<br>
+      · 界面面 = <b>现在那个「设置」界面</b>
+    </div>
+    <div class="two"><span>给主理人 → 工具面</span><span>给人 → 设置界面</span></div>
+  </div>
+
+  <div class="wb" style="left:710px; top:362px; width:340px; height:168px;">
+    <div class="wn">自媒体工作台</div>
+    <div class="ws">第三方 MCP App<br>（装的）</div>
+    <div class="two"><span>工具面 → 给阿呆</span><span>界面面 → 给人</span></div>
+  </div>
+
+  <div class="wb" style="left:1080px; top:362px; width:340px; height:168px;">
+    <div class="wn">网页设计工作台</div>
+    <div class="ws">第三方 MCP App</div>
+    <div class="two"><span>工具面 → 给 er</span><span>界面面 → 给人</span></div>
+  </div>
+
+  <div class="wb none" style="left:1450px; top:362px; width:350px; height:168px;">
+    <div class="wn">股票工作台</div>
+    <div class="ws">⚠️ <b>无主理人</b> · 不挂会话</div>
+    <div class="two"><span style="border-style:dashed;">没有「让 X 帮我」</span><span>自己看、自己点</span></div>
+  </div>
+
+  <!-- ④ 主理人层 -->
+  <div class="zone" style="left:44px; top:576px; width:1792px; height:176px;">
+    <div class="ztag">④ 主理人 —— agent（机制上跟谁都没差别）</div>
+  </div>
+
+  <div class="own lead" style="left:80px; top:612px; width:600px; height:124px;">
+    <span class="av">管</span>
+    <span class="meta">
+      <span class="on">管家</span>
+      <span class="os">= settings 工作台的主理人<br><b style="color:#b4b4bf;">「谁是管家」=「谁挂着那个工作台」</b></span>
+    </span>
+  </div>
+
+  <div class="own" style="left:710px; top:612px; width:340px; height:124px;">
+    <span class="av">呆</span>
+    <span class="meta"><span class="on">阿呆</span><span class="os">自媒体工作台的主理人</span></span>
+  </div>
+
+  <div class="own" style="left:1080px; top:612px; width:340px; height:124px;">
+    <span class="av">er</span>
+    <span class="meta"><span class="on">er</span><span class="os">网页设计工作台的主理人</span></span>
+  </div>
+
+  <div class="own off" style="left:1450px; top:612px; width:350px; height:124px;">
+    <span class="av">月</span>
+    <span class="meta"><span class="on">小月</span><span class="os">没有工作台 · 但照常住着</span></span>
+  </div>
+
+  <!-- 通道带 -->
+  <div class="span" style="top:790px;">
+    <div class="side up">
+      <span class="dir">↑</span>
+      <span class="txt">
+        <b>向上 · 信号 / 快照</b><br>
+        <span class="sm">工作台 → <b style="color:#f5a524;">必过 Host</b> → agent　·　<code style="color:#8fc6e0;font-size:11px;">ui/message</code> / <code style="color:#8fc6e0;font-size:11px;">update-model-context</code></span>
+      </span>
+    </div>
+    <div class="mid"></div>
+    <div class="side down right">
+      <span class="txt">
+        <b>向下 · 调用</b><br>
+        <span class="sm">agent → Host → 工作台　·　<code style="color:#8fc6e0;font-size:11px;">tools/call</code>　·　1:1 所以知道找谁</span>
+      </span>
+      <span class="dir">↓</span>
+    </div>
+  </div>
+
+  <!-- 底部三栏 -->
+  <div class="foot" style="top:912px; height:262px;">
+    <div class="ok">
+      <b>⭐ 三个老问题，一起消失</b><br><br>
+      <div class="row"><span class="was">管家是平级还是新种类？</span><span class="now">都不是 → 它是某个工作台的主理人</span></div>
+      <div class="row"><span class="was">谁能当管家？</span><span class="now">谁能挂 settings 工作台</span></div>
+      <div class="row"><span class="was">权限系统怎么设计？</span><span class="now">不需要 —— 隔离是"没有"出来的</span></div>
+      <br>
+      <span style="color:#7d9c88;">阿呆染指不了 settings 工作台：它不是主理人 ⇒
+      连那个工作台的<b>工具面都看不见</b> ⇒ 没有入口，不需要检查</span>
+    </div>
+
+    <div class="thin">
+      <b>⭐ 为什么这就"薄"了</b><br><br>
+      <span style="color:#8d8d98;">ides（教训）：</span>加功能 → 壳里加模块（gateway / cloud / balance…）
+      → <b style="color:#e0a0a0;">src-tauri 3181 行</b> → 必须打包<br><br>
+      <span style="color:#8d8d98;">legion：</span>加功能 → <b>装一个工作台</b> → 平台代码不动<br><br>
+      <b>平台代码不随功能增长。</b><br>
+      <span style="color:#6f8f9c;">（跟微信同理：不发明"应用入口体系"，应用 = 账号。
+      我们不发明"功能模块"，功能 = 工作台。）</span>
+    </div>
+
+    <div class="todo">
+      <b>待定 / 还没画进来</b><br><br>
+      · <b>§3 无主理人的边界</b>：能不能被认领回来？谁能认领？<br>
+      · <b>#event-bus</b>：emit 长成真总线（D13，方向已定）<br>
+      · <b>Host / MCP Server 没画进来</b>（见 v1）<br>
+      · 管家一开始别放那么多能力 —— 合理，但<b>具体放哪些还没定</b>
+    </div>
+  </div>
+
+</div>
+
+<script>
+  const ORANGE = "#f5a524", PAIR = "#3a3a45";
+  const svg = document.getElementById("wires");
+  const parts = [];
+
+  // 主理人 ↔ 工作台：1:1 配对（方向语义交给通道带讲）
+  const cols = [380, 880, 1250, 1625];
+  for (let i = 0; i < cols.length; i++) {
+    const x = cols[i];
+    if (i === 3) {
+      // 小月没有工作台 → 断口
+      parts.push(`<path d="M ${x} 530 L ${x} 560" stroke="${PAIR}" stroke-width="1.5" stroke-dasharray="3 6" opacity=".7"/>`);
+    } else {
+      parts.push(`<path d="M ${x} 530 L ${x} 612" stroke="${PAIR}" stroke-width="1.8"/>`);
+    }
+  }
+
+  // 人类 → 物业（授权：单向，不可下传）
+  parts.push(`<path d="M 960 154 L 960 172" stroke="${PAIR}" stroke-width="1.8"
+    marker-end="url(#mk-arrow)" />`);
+
+  svg.innerHTML = `
+    <defs>
+      <marker id="mk-arrow" viewBox="0 0 10 10" refX="9" refY="5"
+        markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M 0 0 L 10 5 L 0 10 z" fill="${PAIR}" />
+      </marker>
+    </defs>
+    ${parts.join("\n")}
+  `;
+
+  function fit() {
+    const s = Math.min(window.innerWidth / 1940, window.innerHeight / 1270, 1);
+    document.getElementById("canvas").style.transform = `translate(-50%, -50%) scale(${s})`;
+  }
+  window.addEventListener("resize", fit);
+  fit();
+</script>
+</body>
+</html>
