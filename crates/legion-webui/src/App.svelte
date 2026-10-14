@@ -5,14 +5,14 @@
   import { createShellStore } from "$lib/shell/shell.svelte";
   import { createChatStore } from "$lib/chat/chatStore.svelte";
   import { createWorkbenchStore } from "$lib/workbench/store.svelte";
-  import { getWorkbenchSessions } from "$lib/workbench/sessions.svelte";
+  import { getWorkbenchRuntimes } from "$lib/workbench/runtimes.svelte";
   import { getBus, eventLog, eventStats, clearEventLog } from "$lib/events/bus.svelte";
   import { wireEvents } from "$lib/events/wire";
   import { scenes } from "$lib/chat/fixtures";
 
   import AppShell from "$lib/components/AppShell.svelte";
   import Rail from "$lib/components/Rail.svelte";
-  import SessionList from "$lib/components/SessionList.svelte";
+  import AgentList from "$lib/components/AgentList.svelte";
   import ChatPane from "$lib/components/ChatPane.svelte";
   import WorkbenchPane from "$lib/components/WorkbenchPane.svelte";
   import StateWall from "$lib/components/StateWall.svelte";
@@ -51,7 +51,8 @@
   let unwire: (() => void) | null = null;
 
   async function loadMessages(agentId: string) {
-    const msgs = await ipc.call("getMessages", { sessionId: agentId });
+    // ⚠️ 按 agentId 取（不是 sessionId）—— 一个 agent 就是一段对话
+    const msgs = await ipc.call("getMessages", { agentId });
     chat.load(msgs);
   }
 
@@ -68,7 +69,7 @@
     await loadMessages(wb.view.agent.id);
 
     // ---- 工作台来的信号 → 转成领域事件（宿主只 emit，不认识任何 store）----
-    getWorkbenchSessions().setHostEventHandler((tabId, e) => {
+    getWorkbenchRuntimes().setHostEventHandler((tabId, e) => {
       if (e.type === "message") {
         // ① ui/message：**自下而上的信号** —— 落到谁手里由接线板决定
         bus.emit({ type: "workbench/say", workbenchId: tabId, text: e.text });
@@ -197,7 +198,7 @@
     </section>
   {:else}
     <!-- 会话列表（无主理人全屏时：不选中任何一行） -->
-    <SessionList
+    <AgentList
       agents={wb.agents}
       activeId={view.state === "ownerless" ? null : view.agent.id}
       onSelect={(id) => bus.emit({ type: "agent/select", agentId: id })}

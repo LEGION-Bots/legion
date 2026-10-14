@@ -1,4 +1,4 @@
-import type { ChatMessage, Session } from "./contract";
+import type { Agent, ChatMessage } from "./contract";
 import type {
   CommandArgs,
   CommandName,
@@ -51,29 +51,37 @@ export const mockHandlers: MockHandlers = {
     // 事件由「场景播放器」显式驱动（见 $lib/chat/fixtures）
     return { messageId: `m-${text.length}-${Date.now()}` };
   },
-  listSessions: async () => {
+  listAgents: async () => {
     await maybeDelay();
-    return mockSessions;
+    return mockAgents;
   },
-  getMessages: async ({ sessionId }) => {
+  // ⚠️ 参数名是 agentId（不是 sessionId）—— 一个 agent 就是一段对话
+  getMessages: async ({ agentId }) => {
     await maybeDelay();
-    return mockMessages[sessionId] ?? [];
+    return mockMessages[agentId] ?? [];
   },
 };
 
 /**
- * 假会话列表（夹具，不是模拟器：每次返回一样）。
+ * 假 agent 列表（夹具，不是模拟器：每次返回一样）。
  *
- * ⚠️ 会话 id 与 `$lib/workbench/fixtures` 的 agent id **必须一致** ——
- * 因为消息是按会话 id 取的。两处对不上，切会话就会拿到空历史。
+ * ⚠️ 这里的 id 与 `$lib/workbench/fixtures` 的 agent id **必须一致** ——
+ * 因为消息是按 agent id 取的。两处对不上，切 agent 就会拿到空历史。
  */
-export const mockSessions: Session[] = [
-  { id: "adai", name: "阿呆", avatar: "呆", preview: "收工，晚安", online: true },
-  { id: "er", name: "er", avatar: "er", preview: "上次说的那个方案…" },
-  { id: "yue", name: "小月", avatar: "月", preview: "母版又改了一版" },
+export const mockAgents: Agent[] = [
+  {
+    id: "adai",
+    name: "阿呆",
+    avatar: "呆",
+    preview: "收工，晚安",
+    online: true,
+    workbenchId: "wb-media",
+  },
+  { id: "er", name: "er", avatar: "er", preview: "上次说的那个方案…", workbenchId: "wb-web" },
+  { id: "yue", name: "小月", avatar: "月", preview: "母版又改了一版", workbenchId: null },
 ];
 
-/** 假消息历史（按会话 id 索引） */
+/** 假聊天记录（按 agent id 索引；**它只是一个日志**，不是"会话"） */
 export const mockMessages: Record<string, ChatMessage[]> = {
   adai: [
     {

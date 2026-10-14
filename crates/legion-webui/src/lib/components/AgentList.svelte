@@ -1,6 +1,13 @@
 <script lang="ts">
   import type { Agent } from "$lib/workbench/model";
 
+  /**
+   * 左侧那个列表。
+   *
+   * ⚠️ **UI 上叫"会话"，模型上是"agent"** —— 不矛盾：
+   * 一个 agent = 永远同一个会话（像微信里你一直是跟同一个人在同一个聊天框里聊），
+   * 所以"一项 = 一个 agent = 一段对话"。UI 文案沿用用户熟悉的"会话"。
+   */
   let {
     agents,
     activeId,

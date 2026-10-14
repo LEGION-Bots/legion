@@ -1,5 +1,9 @@
 /**
- * 工作台会话管理 —— 一个工作台 = 一个会话（不再是"tab"，1:1 之后没有多 tab 了）。
+ * 工作台**运行时**管理 —— 连接 / 握手 / 喂数据 / 快照 / 日志。
+ *
+ * ⚠️ **这里不叫 "sessions"**（2026-10-14 改名）：项目里"session"已经被判定为**不存在**的概念
+ * （见 lib/managers/types.ts：一个 agent = 永远同一个会话）。
+ * 这里管的是「**工作台**跑起来的运行态」，跟"会话"无关 —— 别让同一个词有两个意思。
  *
  * ## 为什么不写在组件里（AGENTS.md §2.3 + 踩过的坑）
  * 上一版把连接/握手/喂数据全塞进组件的 `$effect`，并且 effect 里对 `logs`
@@ -9,10 +13,10 @@
  * `sync()` 内部会写 $state，但**调用它的那个 effect 不读这些 $state** → 不会形成环。
  *
  * ## ⚠️ 必须是**模块级单例**（踩过）
- * 组件里的 `const sessions = createWorkbenchSessions()` 是 per-instance 的：
+ * 组件里的 `const sessions = createWorkbenchRuntimes()` 是 per-instance 的：
  * 收起 / 展开右栏会让组件**重挂** → 新实例 → `conns` 缓存清空 →
  * **对同一个 server 又开一条连接**（"一个 server 只连一次"的保证被绕过，连接泄漏）。
- * 所以实例住在模块级，用 `getWorkbenchSessions()` 取。
+ * 所以实例住在模块级，用 `getWorkbenchRuntimes()` 取。
  */
 
 import {
@@ -68,7 +72,7 @@ const EMPTY: SessionState = {
   contextSeq: 0,
 };
 
-export function createWorkbenchSessions() {
+export function createWorkbenchRuntimes() {
   let byTab = $state<Record<string, SessionState>>({});
 
   /** 已启动的会话（不进 $state：它是"事实"，不是"要渲染的东西"） */
@@ -197,14 +201,14 @@ export function createWorkbenchSessions() {
   return { get, sync, close, connectionCount, setHostEventHandler };
 }
 
-export type WorkbenchSessions = ReturnType<typeof createWorkbenchSessions>;
+export type WorkbenchRuntimes = ReturnType<typeof createWorkbenchRuntimes>;
 
 // ============ 模块级单例（见文件头"必须是模块级单例"）============
 
-let _sessions: WorkbenchSessions | null = null;
+let _sessions: WorkbenchRuntimes | null = null;
 
 /** 取全局那一个会话管理器 */
-export function getWorkbenchSessions(): WorkbenchSessions {
-  _sessions ??= createWorkbenchSessions();
+export function getWorkbenchRuntimes(): WorkbenchRuntimes {
+  _sessions ??= createWorkbenchRuntimes();
   return _sessions;
 }

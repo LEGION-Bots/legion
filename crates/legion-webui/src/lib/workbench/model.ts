@@ -1,5 +1,5 @@
 /**
- * 工作台 / 会话（agent）领域模型 —— **纯函数，可 vitest**。
+ * 工作台 / agent 领域模型 —— **纯函数，可 vitest**。
  *
  * 按 AGENTS.md §2.3：业务规则放纯函数，组件只管渲染。
  * （判据：如果一段逻辑只能在浏览器里点着看、写不出单测，它就该被挪出组件。）
@@ -7,14 +7,19 @@
  * ## 三条轴
  *
  *   ① agent 有没有工作台  →  state = 'no-wb' | 'has-wb' | 'ownerless'
- *   ② 工作台有没有主理人  →  'ownerless' = 独立式：不挂会话、没有 ui/message 落点
+ *   ② 工作台有没有主理人  →  'ownerless' = 独立式：不挂 agent、没有 ui/message 落点
  *   ③ 右栏收起 / 展开     →  与 ①② **正交**，任何状态都尊重它
  *
  * ## ⚠️ 为什么第 ③ 条必须独立（2026-10-14 踩过）
  *
  * 最初把「收起」塞进 state（`has-wb-collapsed`）→ `no-wb` 不看它 →
- * **收起右栏后切到另一个会话，右栏又冒出来了**。
+ * **收起右栏后切到另一个 agent，右栏又冒出来了**。
  * 教训：正交的维度不要揉进同一个字段，否则它只在部分状态生效。
+ *
+ * ## ⚠️ 没有"会话"这个东西（2026-10-14）
+ *
+ * 一个 profile = 一个 agent = 永远同一个会话（见 `lib/managers/types.ts`）。
+ * 所以本文件里凡是"切到另一个 X"，说的都是 **agent**，不是 session。
  */
 
 /** 一个工作台（= 一个带 UI 的 MCP App，或一个内建的界面） */
@@ -43,16 +48,15 @@ export type WorkbenchDemo = {
   ask: string | null;
 };
 
-/** 一个 agent（= 左侧会话列表的一行） */
-export type Agent = {
-  id: string;
-  name: string;
-  avatar: string;
-  preview: string;
-  online?: boolean;
-  /** 它绑的工作台 id；`null` = **没有工作台** */
-  workbenchId: string | null;
-};
+/**
+ * 一个 agent（= 左侧列表的一行）。
+ *
+ * ⚠️ **类型定义不在这里** —— 它是前后端共享的形状，住在 `$lib/ipc/contract.ts`
+ * （单一事实源）。这里只重导出，免得出现第二份（曾经三份：`Session` /
+ * `Agent` / `AgentInstance` 都在说同一个东西）。
+ */
+import type { Agent } from "$lib/ipc/contract";
+export type { Agent };
 
 /** 右栏的内容类型（不含"收起"——那是另一个维度） */
 export type ViewState = "has-wb" | "no-wb" | "ownerless";

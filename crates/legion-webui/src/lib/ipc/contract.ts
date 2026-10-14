@@ -28,17 +28,34 @@ export type ChatMessage = {
   error?: string;
 };
 
-/** 一个 agent 会话（左侧列表的一项） */
-export interface Session {
+/**
+ * 一个 **agent**（= 住户）—— 左侧列表的一项。
+ *
+ * ## ⚠️ 这里叫 `Agent`，**不叫 `Session`**（2026-10-14 定稿）
+ *
+ * 曾经叫 `Session`，那是**误解**：以为一个 agent 有多段"会话"。
+ * 实际 **agent 层没有"会话"概念** —— 一个 profile = 一个 agent = **永远同一个会话**
+ * （IDES 源码：*「一个进程 ≈ 一个长对话」*）。
+ *
+ * 类比（煊）：**你跟妈妈微信聊天，不存在 session** ——
+ * 你一直是跟同一个他在同一个聊天框里聊；历史记录只是**聊天记录**，
+ * 你可以往回翻，但不代表"那个他"切了另一个 session。
+ *
+ * ⇒ **聊天记录是"数据层面"的事**（一个日志），不是"领域模型"里的一层。
+ *   将来 legion 可能负责记录它；要不要给 agent 一个 `session` 工具去捞自己的记录，**以后再说**。
+ */
+export interface Agent {
   id: string;
   /** 显示名 */
   name: string;
   /** 头像文字（1-2 字） */
   avatar: string;
-  /** 最后一条消息预览 */
+  /** 最后一条消息预览（**属于这个 agent 的那一段对话**，不是"某个会话"的） */
   preview: string;
   /** 是否在线 */
   online?: boolean;
+  /** 它主理的工作台 id（1:1，D12 §4）；`null` = 没有工作台 */
+  workbenchId: string | null;
 }
 
 export interface Commands {
@@ -61,14 +78,19 @@ export interface Commands {
     args: { text: string };
     result: { messageId: string };
   };
-  /** 会话列表（每个 agent 一个会话） */
-  listSessions: {
+  /** agent 列表（= 左侧那个列表，一项一个住户） */
+  listAgents: {
     args: Record<string, never>;
-    result: Session[];
+    result: Agent[];
   };
-  /** 某个会话的历史消息 */
+  /**
+   * 某个 agent 的聊天记录。
+   *
+   * ⚠️ 参数是 `agentId`，**不是 `sessionId`** —— 一个 agent 就是一段对话，
+   * 不需要"会话 id"来定位（见 `Agent` 上方注释）。
+   */
   getMessages: {
-    args: { sessionId: string };
+    args: { agentId: string };
     result: ChatMessage[];
   };
 }

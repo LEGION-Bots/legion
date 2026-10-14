@@ -320,17 +320,41 @@ agent **没有"会话"概念**。硬证据（`hermes-core/src/client.rs` 源码�
 > `/// ...IDES 一个进程 ≈ 一个长对话，因此进程启动时生成一次 UUID，`
 > `/// 进程生命周期内复用（OnceLock 保证线程安全 + 只生成一次）。`
 
-（精确化：**存储层**仍会切块落盘 —— IDES 的 `data/sessions/<时间戳>_<uuid>.jsonl`，
-实测有 71 个 —— 但那是**历史存储的实现细节**，agent 自己不持有它，**不进领域模型**。
-判据：载体可换，本体不丢。）
+##### ⭐ 一个类比说清「会话不存在」（煊）
+
+> **你跟妈妈微信聊天，不存在 session。**
+> 你一直是跟**同一个他**在**同一个聊天框**里聊；历史记录只是**聊天记录**，
+> 你可以往回翻，但**不代表"那个他"切了另一个 session**。
+
+**⇒ legion 也走这个模型。**
+
+**那 `data/sessions/*.jsonl` 是什么**：**只是聊天记录的日志** ——
+里面那个 uuid **只为了切块**（不重复写进同一个文件）。
+（那批日志当初是为了做「微信聊天记录查看器」留的，一直搁着。）
+
+> **⇒ 聊天记录是"数据层面"的事，不是"领域模型"里的一层。**
+> agent 有"自己的一份聊天记录日志"，将来可能由 **legion 负责记录**。
+> ⬜ **TODO（以后说）**：要不要给 agent 一个 `session` 工具去**捞自己的聊天记录**。
 
 **⇒ 三个曾经想岔的地方，纠正掉**：
 
 | # | 曾以为 | 实际 |
 |---|---|---|
 | 1 | `Session` 和 `Agent` 是两层（一个 agent 多段对话） | **「会话」这个轴不存在** —— `agent id 就是 session id` |
-| 2 | `getMessages({ sessionId: agentId })` 是 bug | **是对的** —— 一个 agent 就是一段对话 |
+| 2 | `getMessages({ sessionId: agentId })` 是 bug | **是对的**（现已改名为 `{ agentId }`）—— 一个 agent 就是一段对话 |
 | 3 | 影分身 ⇒ profile 1:N（我提的，**错**） | **影分身不进住户表** —— D12 §9 原话「住哪 = **不存在**」 |
+
+**落到代码**（2026-10-14）：三处重复的类型**统一到一处**
+（曾经 `ipc/contract.ts` 的 `Session` / `workbench/model.ts` 的 `Agent` /
+`managers/types.ts` 的 `AgentInstance` 都在说同一个东西）：
+
+| 改动 | |
+|---|---|
+| `Session` 类型 | → **`Agent`**（单一事实源住 `ipc/contract.ts`，`model.ts` 重导出） |
+| 命令 `listSessions` | → **`listAgents`** |
+| `getMessages({ sessionId })` | → **`getMessages({ agentId })`** |
+| `SessionList.svelte` | → **`AgentList.svelte`**（UI 文案仍叫"会话"—— 用户视角是对的） |
+| `workbench/sessions.svelte.ts` | → **`runtimes.svelte.ts`**（它管的是"工作台运行态"，跟"会话"无关 —— **别让同一个词有两个意思**） |
 
 ##### ⭐ 影分身 vs 外派（煊，2026-10-14）
 
