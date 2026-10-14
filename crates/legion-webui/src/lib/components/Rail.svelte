@@ -86,29 +86,29 @@
 
 <style>
   .rail {
-    width: 76px;
-    flex: 0 0 76px;
+    width: var(--w-rail);
+    flex: 0 0 var(--w-rail);
     display: flex;
     flex-direction: column;
     align-items: center;
-    padding: 18px 0 14px;
-    gap: 8px;
+    padding: 12px 0 10px;
+    gap: 6px;
     background: #131318;
   }
 
   .rail-label {
-    height: 14px;
-    line-height: 14px;
-    font-size: 10px;
+    height: 12px;
+    line-height: 12px;
+    font-size: var(--fs-label);
     color: #55555f;
     letter-spacing: 0.6px;
-    margin-bottom: 2px;
+    margin-bottom: 1px;
   }
 
   .rail-btn {
     position: relative;
-    width: 48px;
-    height: 48px;
+    width: var(--sz-railbtn);
+    height: var(--sz-railbtn);
     border-radius: var(--r-pane);
     border: 1px solid transparent;
     background: transparent;
@@ -149,10 +149,10 @@
   }
 
   .rail-sep {
-    width: 32px;
+    width: 28px;
     height: 1px;
     background: #2a2a32;
-    margin: 6px 0;
+    margin: 4px 0;
     flex: 0 0 1px;
   }
 

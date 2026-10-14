@@ -32,12 +32,12 @@
   }
 
   .titlebar {
-    height: 44px;
-    flex: 0 0 44px;
+    height: var(--h-titlebar);
+    flex: 0 0 var(--h-titlebar);
     display: flex;
     align-items: center;
-    gap: 16px;
-    padding: 0 16px;
+    gap: 14px;
+    padding: 0 14px;
   }
 
   .lights {
@@ -63,7 +63,7 @@
   }
 
   .app-title {
-    font-size: 13px;
+    font-size: var(--fs-title);
     color: #66666f;
     letter-spacing: 0.4px;
   }
@@ -72,8 +72,8 @@
     flex: 1;
     min-height: 0;
     display: flex;
-    gap: 12px;
-    padding: 0 8px 8px;
+    gap: var(--gap-app);
+    padding: 0 var(--pad-app) var(--pad-app);
   }
 
   /* 面板统一外观 —— 用 :global 让子组件也吃到 */

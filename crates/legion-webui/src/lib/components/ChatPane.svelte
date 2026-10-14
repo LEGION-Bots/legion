@@ -120,28 +120,28 @@
   }
 
   .chat-head {
-    height: 56px;
-    flex: 0 0 56px;
+    height: var(--h-chathead);
+    flex: 0 0 var(--h-chathead);
     display: flex;
     align-items: center;
-    gap: 10px;
-    padding: 0 18px;
+    gap: 8px;
+    padding: 0 12px;
     border-bottom: 1px solid var(--border-soft);
   }
 
   .av-sm {
-    width: 30px;
-    height: 30px;
-    border-radius: 9px;
+    width: var(--sz-avatar-sm);
+    height: var(--sz-avatar-sm);
+    border-radius: 8px;
     background: rgba(245, 165, 36, 0.15);
     color: var(--accent);
     display: grid;
     place-items: center;
-    font-size: 13px;
+    font-size: 12px;
   }
 
   .chat-title {
-    font-size: 14px;
+    font-size: var(--fs-body);
     color: var(--text-1);
     font-weight: 600;
   }
@@ -152,25 +152,25 @@
   }
 
   .chat-sub {
-    font-size: 11.5px;
+    font-size: 10.5px;
     color: #6b6b75;
   }
 
   /* ---- 工作台入口 ---- */
   .wb-entry {
     margin-left: auto;
-    height: 30px;
-    padding: 0 11px;
+    height: 26px;
+    padding: 0 9px;
     border-radius: var(--r-sm);
     border: 1px solid #2b2b34;
     background: #1a1a21;
     color: #a9a9b4;
     font-family: inherit;
-    font-size: 12.5px;
+    font-size: 11.5px;
     cursor: pointer;
     display: flex;
     align-items: center;
-    gap: 7px;
+    gap: 6px;
     transition:
       background 0.15s,
       color 0.15s,
@@ -197,31 +197,31 @@
 
   .dots {
     color: #6b6b75;
-    font-size: 16px;
+    font-size: 14px;
     letter-spacing: 1px;
-    margin-left: 6px;
+    margin-left: 5px;
   }
 
   .msgs {
     flex: 1;
     min-height: 0;
-    padding: 28px 30px;
+    padding: var(--sp-msgs);
     display: flex;
     flex-direction: column;
-    gap: 16px;
+    gap: var(--gap-msgs);
   }
 
   .empty {
     color: var(--text-4);
-    font-size: 13px;
+    font-size: var(--fs-body);
     font-style: italic;
   }
 
   .composer {
     flex: 0 0 auto;
-    height: 168px;
-    margin: 0 22px 22px;
-    padding: 14px;
+    height: var(--h-composer);
+    margin: 0 12px 12px;
+    padding: 10px;
     border: 1px solid var(--border-strong);
     border-radius: var(--r-pane);
     background: #15151b;
@@ -236,7 +236,7 @@
     resize: none;
     color: var(--text-1);
     font: inherit;
-    font-size: 14px;
+    font-size: var(--fs-body);
     outline: none;
   }
 
@@ -248,17 +248,17 @@
     margin-top: auto;
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 8px;
   }
 
   .round {
-    width: 34px;
-    height: 34px;
+    width: var(--sz-round);
+    height: var(--sz-round);
     border-radius: 50%;
     border: 1px solid #2f2f39;
     background: #1d1d25;
     color: #98989f;
-    font-size: 15px;
+    font-size: 13px;
     display: grid;
     place-items: center;
     cursor: pointer;

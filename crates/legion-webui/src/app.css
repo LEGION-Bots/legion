@@ -39,6 +39,45 @@
   --r-pane: 12px;
   --r-item: 10px;
   --r-sm: 8px;
+  --r-bubble: 12px;
+
+  /* ============ 尺寸 / 密度 —— 单一事实源（2026-10-14）============
+     想整体调界面密度：**只改这一块**（不用去各组件里打地鼠）。
+     当前值 = 设计稿 v4 的 **D2 紧凑档**（docs/design/v4-density-compare.html）。
+
+     ⚠️ 不是"所有 px 都 token" —— 只有【会被调】+【多处复用】的才值得。
+        一次性的、不随密度变的（某些图标 border-radius 等）**故意不 token**，免过度抽象。 */
+
+  /* 栏宽 */
+  --w-rail: 56px; /* 图标栏 */
+  --w-sessions: 230px; /* 会话栏 */
+
+  /* 栏高 */
+  --h-titlebar: 36px; /* 标题栏（macOS 交通灯那条） */
+  --h-pane-head: 40px; /* 面板头（"会话"/"Agent manager"） */
+  --h-chathead: 42px; /* 聊天头 */
+  --h-composer: 88px; /* 输入区 —— 密度收益最大的一个 */
+
+  /* 元素尺寸 */
+  --sz-railbtn: 38px; /* 图标栏按钮 */
+  --sz-avatar: 34px; /* 会话列表头像 */
+  --sz-avatar-sm: 26px; /* 消息 / 聊天头头像 */
+  --sz-round: 26px; /* 输入区的圆按钮 */
+
+  /* 字号 */
+  --fs-body: 13px; /* 正文 / 气泡 */
+  --fs-title: 12.5px; /* 标题栏 */
+  --fs-name: 12.5px; /* 会话名 / 面板头 */
+  --fs-meta: 11px; /* 次级信息（预览、聊天头副标题、工具块） */
+  --fs-label: 9px; /* 最小的（图标栏标签） */
+
+  /* 间距 */
+  --gap-app: 8px; /* 四栏之间 */
+  --pad-app: 6px; /* 四栏到窗口边（原来 8px） */
+  --gap-sess: 6px; /* 会话行之间 */
+  --pad-sess: 6px; /* 会话行内部 */
+  --sp-msgs: 16px; /* 消息区内边距 */
+  --gap-msgs: 14px; /* 消息之间 */
 
   font-family: -apple-system, BlinkMacSystemFont, "PingFang SC",
     "Helvetica Neue", Arial, sans-serif;
@@ -62,6 +101,7 @@ body {
   background: var(--bg);
   color: var(--text-1);
   overflow: hidden;
+  font-size: var(--fs-body); /* 全局基准（默认 16px 对桌面应用偏大） */
 }
 
 /* ---- 通用：可滚动区（细滚动条，暗色）---- */

@@ -280,26 +280,26 @@
 
   /* ---- 头部 ---- */
   .wb-head {
-    height: 52px;
-    flex: 0 0 52px;
+    height: var(--h-pane-head);
+    flex: 0 0 var(--h-pane-head);
     display: flex;
     align-items: center;
-    gap: 10px;
-    padding: 0 14px;
+    gap: 8px;
+    padding: 0 12px;
     border-bottom: 1px solid var(--border-soft);
   }
 
   .wb-badge {
-    width: 26px;
-    height: 26px;
-    flex: 0 0 26px;
-    border-radius: var(--r-sm);
+    width: 22px;
+    height: 22px;
+    flex: 0 0 22px;
+    border-radius: 6px;
     background: var(--accent-soft);
     border: 1px solid var(--accent-line);
     color: var(--accent);
     display: grid;
     place-items: center;
-    font-size: 12px;
+    font-size: 11px;
   }
 
   .wb-badge.dim {
@@ -309,7 +309,7 @@
   }
 
   .wb-name {
-    font-size: 13.5px;
+    font-size: var(--fs-name);
     color: var(--text-1);
     font-weight: 600;
   }
@@ -322,13 +322,13 @@
   .chip {
     display: flex;
     align-items: center;
-    gap: 6px;
-    height: 24px;
-    padding: 0 9px;
-    border-radius: 12px;
+    gap: 5px;
+    height: 20px;
+    padding: 0 8px;
+    border-radius: 10px;
     background: #1a1a21;
     border: 1px solid #2a2a33;
-    font-size: 11.5px;
+    font-size: 10.5px;
     color: #8d8d98;
   }
 
@@ -359,13 +359,13 @@
   }
 
   .wb-close {
-    width: 26px;
-    height: 26px;
-    border-radius: var(--r-sm);
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
     border: 1px solid #2b2b34;
     background: #1a1a21;
     color: #8f8f99;
-    font-size: 14px;
+    font-size: 12px;
     display: grid;
     place-items: center;
     cursor: pointer;
@@ -379,14 +379,14 @@
 
   /* ---- 来源条 ---- */
   .src-bar {
-    height: 30px;
-    flex: 0 0 30px;
+    height: 26px;
+    flex: 0 0 26px;
     display: flex;
     align-items: center;
-    gap: 8px;
-    padding: 0 14px;
+    gap: 6px;
+    padding: 0 12px;
     border-bottom: 1px solid #1c1c22;
-    font-size: 11.5px;
+    font-size: 10.5px;
     color: #5f5f69;
     letter-spacing: 0.2px;
   }

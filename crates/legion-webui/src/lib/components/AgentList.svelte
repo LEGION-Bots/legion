@@ -58,32 +58,32 @@
 
 <style>
   .sessions {
-    width: 268px;
-    flex: 0 0 268px;
+    width: var(--w-sessions);
+    flex: 0 0 var(--w-sessions);
     display: flex;
     flex-direction: column;
-    padding: 0 12px 12px;
+    padding: 0 var(--pad-app) var(--pad-app);
     min-height: 0;
   }
 
   .pane-head {
-    height: 52px;
-    flex: 0 0 52px;
+    height: var(--h-pane-head);
+    flex: 0 0 var(--h-pane-head);
     display: flex;
     align-items: center;
-    padding: 0 6px;
+    padding: 0 4px;
   }
 
   .pane-head .t {
-    font-size: 12.5px;
+    font-size: var(--fs-name);
     color: #7d7d87;
     letter-spacing: 0.5px;
   }
 
   .plus {
     margin-left: auto;
-    width: 26px;
-    height: 26px;
+    width: 22px;
+    height: 22px;
     border-radius: var(--r-sm);
     border: 1px solid #2b2b34;
     background: #1b1b22;
@@ -102,15 +102,15 @@
   .sess-list {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: var(--gap-sess);
     min-height: 0;
   }
 
   .session {
     display: flex;
-    gap: 11px;
+    gap: 8px;
     align-items: center;
-    padding: 9px;
+    padding: var(--pad-sess);
     border-radius: var(--r-item);
     border: 1px solid transparent;
     background: transparent;
@@ -127,15 +127,15 @@
   }
 
   .av {
-    width: 42px;
-    height: 42px;
-    flex: 0 0 42px;
+    width: var(--sz-avatar);
+    height: var(--sz-avatar);
+    flex: 0 0 var(--sz-avatar);
     border-radius: var(--r-item);
     background: #21212a;
     color: #a5a5b1;
     display: grid;
     place-items: center;
-    font-size: 15px;
+    font-size: 13px;
   }
 
   .session.active .av {
@@ -151,12 +151,12 @@
   }
 
   .sess-name {
-    font-size: 13.5px;
+    font-size: var(--fs-name);
     color: #e3e3ea;
     font-weight: 600;
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 5px;
   }
 
   .dot {
@@ -168,9 +168,9 @@
   }
 
   .sess-prev {
-    font-size: 12px;
+    font-size: var(--fs-meta);
     color: #74747e;
-    margin-top: 3px;
+    margin-top: 2px;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -179,15 +179,15 @@
   /* ---- 工作台角标（1:1 可视化）---- */
   .sess-wb {
     flex: 0 0 auto;
-    width: 24px;
-    height: 24px;
-    border-radius: var(--r-sm);
+    width: 20px;
+    height: 20px;
+    border-radius: 6px;
     background: #1e1e26;
     border: 1px solid #2c2c35;
     color: #7d7d87;
     display: grid;
     place-items: center;
-    font-size: 11.5px;
+    font-size: 10.5px;
   }
 
   /* 没有工作台 → 虚线空框 */

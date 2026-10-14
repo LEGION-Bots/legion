@@ -46,7 +46,7 @@
   /* ---- 行：左右分流 ---- */
   .row {
     display: flex;
-    gap: 10px;
+    gap: 8px;
     align-items: flex-start;
     width: 100%;
   }
@@ -58,13 +58,13 @@
 
   /* ---- 头像 ---- */
   .av {
-    flex: 0 0 30px;
-    width: 30px;
-    height: 30px;
-    border-radius: 9px;
+    flex: 0 0 var(--sz-avatar-sm);
+    width: var(--sz-avatar-sm);
+    height: var(--sz-avatar-sm);
+    border-radius: 8px;
     display: grid;
     place-items: center;
-    font-size: 12px;
+    font-size: 11px;
     background: #22222b;
     color: var(--text-2);
     user-select: none;
@@ -78,9 +78,9 @@
   /* ---- 气泡 ---- */
   .bubble {
     max-width: 76%;
-    padding: 10px 14px;
-    border-radius: 14px;
-    font-size: 14px;
+    padding: 8px 12px;
+    border-radius: var(--r-bubble);
+    font-size: var(--fs-body);
     line-height: 1.6;
     overflow-wrap: anywhere;
     /* 对方：深底，左上角切平 */
@@ -94,7 +94,7 @@
     /* 自己：暖色浅底，右上角切平 */
     background: rgba(245, 165, 36, 0.13);
     border-color: rgba(245, 165, 36, 0.3);
-    border-top-left-radius: 14px;
+    border-top-left-radius: var(--r-bubble);
     border-top-right-radius: 5px;
     color: var(--accent-text);
   }
@@ -135,14 +135,14 @@
   .tool {
     display: flex;
     flex-wrap: wrap;
-    gap: 8px;
+    gap: 6px;
     align-items: baseline;
-    margin-bottom: 8px;
-    padding: 7px 10px;
+    margin-bottom: 6px;
+    padding: 5px 8px;
     background: rgba(0, 0, 0, 0.28);
     border: 1px solid var(--border-soft);
     border-radius: var(--r-sm);
-    font-size: 12px;
+    font-size: 11px;
     line-height: 1.5;
   }
 
@@ -154,13 +154,13 @@
   .tool-args {
     color: var(--text-3);
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 11.5px;
+    font-size: 10.5px;
   }
 
   .tool-result {
     color: var(--ok);
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 11.5px;
+    font-size: 10.5px;
   }
 
   .tool-running {
@@ -168,8 +168,8 @@
   }
 
   .err {
-    margin: 6px 0 0;
+    margin: 5px 0 0;
     color: var(--danger);
-    font-size: 12.5px;
+    font-size: 11.5px;
   }
 </style>
