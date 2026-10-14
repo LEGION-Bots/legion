@@ -25,7 +25,8 @@
 
 **同一件事拆两半写也是对的**：规矩（3 行）留这里 + 链接过去看理由。**别把理由也抄一份过来。**
 
-（**文档地图**：本文档 = 怎么做；`docs/design.md` = 为什么；`docs/business.md` = 商业化/合规调研；`docs/design/` = UI 设计稿（每版一编号）。）
+（**文档地图**：本文档 = 怎么做；`docs/design.md` = 为什么；`docs/business.md` = 商业化/合规调研；
+`docs/design/` = **UI 设计稿**（每版一编号）；`docs/arch/` = **架构图**（每版一编号）。）
 
 ---
 
@@ -54,7 +55,8 @@
 - **MCP App = 带 UI 的 MCP**（一个东西两个面：工具面给 agent，界面面给人）；
   **工作台 1:1 绑一个 agent（主理人）+ 随会话走**；`ui/message` 的落点 = 主理人
 
-> 设计理由 / 域模型全图 / 先例调研 → [`docs/design.md`](./docs/design.md) §2 D8、D10、D11。
+> 设计理由 / 先例调研 → [`docs/design.md`](./docs/design.md) §2 D8、D10、D11；
+> **架构图**（域 / 参与方 / 通道）→ [`docs/arch/`](./docs/arch/)。
 > ⚠️ **方向已定，实现未开工**（待定项见 design.md §4）；平台能力代码 **绝不能进 `src-tauri`**（判据：一旦 `import` tauri 就越线）。
 
 ---
@@ -272,9 +274,12 @@ legion/
 ├── docs/
 │   ├── design.md           # 设计思路（为什么这么想 / 取舍 / 待定项）
 │   ├── business.md         # 商业化 / 合规调研（形态·收费·备案·ICP·案例）
-│   └── design/             # UI 设计稿（每版一份，编号递增，见 §1.0）
+│   ├── design/             # UI 设计稿（每版一份，编号递增，见 §1.0）
+│   │   ├── README.md           # 版本表 + 规矩
+│   │   └── v1-legion-ui-preview.html
+│   └── arch/               # 架构图（每版一份，编号递增）
 │       ├── README.md           # 版本表 + 规矩
-│       └── v1-legion-ui-preview.html
+│       └── v1-domains-channels.html
 └── crates/
     └── legion-webui/
         ├── package.json / vite.config.ts / svelte.config.js / tsconfig.json
@@ -322,6 +327,7 @@ legion/
 ## 5. 铁律速查
 
 - ⭐ **改版先出设计稿**（`docs/design/` 新增一版）→ 人过定稿 → 才动 webui（见 §1.0）
+- ⭐ **改架构先出图**（`docs/arch/` 新增一版，版本只增不改，见 [`docs/arch/README.md`](./docs/arch/README.md)）—— 结构没理顺就大规模迭代 = 长成 ides 那样一团麻
 - ⭐ **工作台三条通道语义不同，别混**：要说的话走 `ui/message`、现在长什么样走 `ui/update-model-context`、刚才发生了什么走工具面（判据：删掉旧值会损失 → 事件；不会 → 快照。**混了 = 实现必错**。见 `docs/design.md` D12 §6）
 - ⭐ **UI 改动默认走快通道**（`npm run dev` + 浏览器），不要动不动开 tauri dev
 - ⭐ **组件不许 import `@tauri-apps/api`**，一切 IPC 走 `ipc.call(...)`
