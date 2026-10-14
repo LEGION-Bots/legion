@@ -177,6 +177,7 @@
   .src-dot { width: 6px; height: 6px; border-radius: 50%; background: #4a9d6e; }
   .app[data-state="ownerless"] .src-dot { background: #6b6b75; }
   .src-tag { margin-left: auto; border: 1px solid #26262f; border-radius: 6px; padding: 2px 7px; font-size: 10.5px; color: #6b6b75; }
+  .app[data-state="no-wb"] .src-tag { display: none; }   /* 没挂载，谈不上 MCP App */
 
   .page { position: relative; flex: 1; min-height: 0; background: #0d0d11; overflow: hidden; }
   .view { height: 100%; overflow: auto; }
@@ -224,8 +225,15 @@
   .empty-title { font-size: 14.5px; color: #a9a9b4; font-weight: 600; }
   .empty-desc { font-size: 12.5px; color: #6b6b75; line-height: 1.8; max-width: 380px; }
   .empty-desc b { color: #96969f; }
-  .empty-btn { margin-top: 4px; height: 32px; padding: 0 14px; border-radius: 8px; border: 1px solid rgba(245,165,36,.4); background: rgba(245,165,36,.1); color: #f0b862; font-family: inherit; font-size: 12.5px; cursor: pointer; }
-  .empty-btn:hover { background: rgba(245,165,36,.18); }
+  /* 「选工作台」列表 */
+  .pick-list { margin-top: 22px; width: 100%; max-width: 470px; display: flex; flex-direction: column; gap: 8px; }
+  .pick-item { display: flex; align-items: center; gap: 12px; padding: 11px 13px; border-radius: 10px; border: 1px solid #26262f; background: #14141a; cursor: pointer; text-align: left; font-family: inherit; transition: background .15s, border-color .15s; }
+  .pick-item:hover { background: #1a1a21; border-color: #3a3a45; }
+  .pick-ico { width: 34px; height: 34px; flex: 0 0 34px; border-radius: 9px; background: #1d1d25; border: 1px solid #2c2c35; color: #8f8f99; display: grid; place-items: center; font-size: 14px; }
+  .pick-meta { flex: 1; min-width: 0; }
+  .pick-name { font-size: 13px; color: #dcdce3; font-weight: 600; }
+  .pick-sub { font-size: 11.5px; color: #6b6b75; margin-top: 3px; }
+  .pick-tag { font-size: 10.5px; color: #6f6f79; border: 1px solid #26262f; border-radius: 6px; padding: 2px 7px; white-space: nowrap; }
 
   .toast {
     position: absolute; left: 50%; top: 12px; transform: translateX(-50%) translateY(-6px);
@@ -237,6 +245,7 @@
     z-index: 20;
   }
   .toast.on { opacity: 1; transform: translateX(-50%) translateY(0); }
+  .toast { max-width: 520px; overflow: hidden; text-overflow: ellipsis; }
 
   .note { position: absolute; z-index: 7; padding: 6px 10px; border-radius: 8px; line-height: 1.55; border: 1px dashed rgba(224,49,49,.8); background: rgba(224,49,49,.08); color: #f08d8d; font-size: 12px; pointer-events: none; }
   .note b { color: #ffb0b0; }
@@ -335,7 +344,7 @@
         <div class="chat-title" id="chat-title">阿呆</div>
         <div class="chat-sub">在线</div>
         <button class="wb-entry on" id="wb-entry">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18"/><path d="M9 21V9"/></svg>
+          <svg id="wb-entry-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18"/><path d="M9 21V9"/></svg>
           <span id="wb-entry-name">自媒体工作台</span>
         </button>
         <div class="dots">···</div>
@@ -380,7 +389,6 @@
       </div>
 
       <div class="page">
-        <div class="toast" id="toast">已切换</div>
         <!-- 有主理人 / 无主理人的工作台 -->
         <div class="view" id="view">
           <div class="pg">
@@ -406,9 +414,9 @@
         <div class="view" id="view-empty" style="display:none;">
           <div class="wb-empty">
             <div class="empty-ring">＋</div>
-            <div class="empty-title" id="empty-title">小月还没有工作台</div>
+            <div class="empty-title" id="empty-title">给小月挂一个工作台</div>
             <div class="empty-desc">工作台是 agent 的「店」——它就是在这个界面里干活的。<br>挂一个，它就有了自己的工位。</div>
-            <button class="empty-btn" id="empty-btn">＋ 挂一个工作台</button>
+            <div class="pick-list" id="pick-list"></div>
           </div>
         </div>
       </div>
@@ -434,6 +442,9 @@
     </section>
   </div>
 
+  <!-- toast 挂在 app 级：右栏收起时也要看得见 -->
+  <div class="toast" id="toast">已切换</div>
+
   <!-- ============ 设计标注 ============ -->
   <div class="note" data-when="has-wb-open" style="left:109px; top:320px; width:242px;">
     <b>工作台图标两种框</b><br>
@@ -453,15 +464,16 @@
     右栏一收，聊天区 707 → 1286（吃满）
   </div>
 
-  <div class="note" data-when="no-wb" style="left:396px; top:106px; width:322px;">
-    <b>入口变虚线</b>：显示"没有工作台"，<br>
-    点开是右栏的空态。
+  <div class="note" data-when="no-wb" style="left:396px; top:106px; width:356px;">
+    <b>入口变成「＋ 挂一个工作台」</b><br>
+    图标从"工作台"换成 ＋ —— 提示这是<b>添加动作</b>，<br>
+    不是一个"当前没有"的状态标签。
   </div>
 
-  <div class="note" data-when="no-wb" style="left:1288px; top:196px; width:322px;">
+  <div class="note" data-when="no-wb" style="left:1272px; top:180px; width:352px;">
     <b>这个 agent 没有工作台</b>（v3 新增示例）<br>
-    小月原本绑股票工作台 —— 那台改成<br>
-    "无主理人"后就脱离了她。角标变虚线空框。
+    默认<b>不展开占位</b>（聊天撑满），需要时才点入口 →
+    展开这个"选工作台"面板。角标在会话行上是虚线空框。
   </div>
 
   <div class="note" data-when="ownerless" style="left:109px; top:320px; width:250px;">
@@ -518,7 +530,10 @@
     yue: { name: '小月', av: '月', wb: null }
   };
 
-  const state = { sess: 'dai', wbOpen: true, detached: null };
+  /* wbOpen   = 有工作台的会话：右栏展开与否（跨会话保持；将来做 per-agent 持久化）
+     emptyOpen= 没有工作台的会话：默认收起，用户点了入口才展开（选工作台）
+                 —— 跟 wbOpen 分开，因为语义不同：一个是"看工作台"，一个是"挂工作台" */
+  const state = { sess: 'dai', wbOpen: true, detached: null, emptyOpen: false };
 
   function toast(msg) {
     const t = $('toast');
@@ -547,12 +562,33 @@
     if (w.ask) $('ask-text').textContent = w.ask;
   }
 
-  function apply(silent) {
+  /* 「选工作台」候选项：无主理人的（可认领）+ 从市场装 */
+  function renderPickers(sessName) {
+    const cands = Object.keys(WBS).filter(id => !WBS[id].owner);
+    $('pick-list').innerHTML =
+      cands.map(id => {
+        const w = WBS[id];
+        return '<button class="pick-item" data-pick="' + id + '">' +
+          '<div class="pick-ico">' + w.badge + '</div>' +
+          '<div class="pick-meta"><div class="pick-name">' + w.name + '</div>' +
+          '<div class="pick-sub">无主理人 · 认领后归 ' + sessName + '</div></div>' +
+          '<div class="pick-tag">可挂</div></button>';
+      }).join('') +
+      '<button class="pick-item" data-pick="__new">' +
+        '<div class="pick-ico">＋</div>' +
+        '<div class="pick-meta"><div class="pick-name">从市场安装新的</div>' +
+        '<div class="pick-sub">装一个第三方 MCP App</div></div></button>';
+  }
+
+  function apply(silent, msg) {
     const sess = SESS[state.sess];
     // data-state = 内容类型（3 种）；「收起」是独立维度，与内容类型正交
     const st = state.detached ? 'ownerless' : (sess.wb ? 'has-wb' : 'no-wb');
     app.dataset.state = st;
-    const collapsed = !state.wbOpen && !state.detached;
+    // 收起判定：无工作台看 emptyOpen（默认收起），其余看 wbOpen
+    const collapsed = state.detached ? false
+                    : sess.wb ? !state.wbOpen
+                    : !state.emptyOpen;
     app.classList.toggle('wb-col', collapsed);
 
     // 左栏工作台高亮
@@ -569,9 +605,14 @@
 
     // 聊天头入口按钮
     const entry = $('wb-entry');
-    entry.classList.toggle('on', !collapsed && !!sess.wb);
+    entry.classList.toggle('on', !collapsed && st !== 'ownerless');
     entry.classList.toggle('empty', st === 'no-wb');
-    $('wb-entry-name').textContent = sess.wb ? WBS[sess.wb].name : '没有工作台';
+    // 有工作台 → 显示它的名字；没有 → 明说"挂一个"，而不是"没有工作台"
+    $('wb-entry-name').textContent = sess.wb ? WBS[sess.wb].name : '挂一个工作台';
+    // 入口图标：无工作台时换成 ＋（提示"这是添加动作"）
+    $('wb-entry-ico').innerHTML = sess.wb
+      ? '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18"/><path d="M9 21V9"/>'
+      : '<path d="M12 5v14"/><path d="M5 12h14"/>';
 
     // 右栏内容：三种可能，互斥
     if (state.detached) {          // ① 无主理人工作台（全屏）
@@ -582,20 +623,28 @@
       $('view').style.display = 'block';
       $('view-empty').style.display = 'none';
       renderWb(sess.wb);
-    } else {                       // ③ 这个 agent 没有工作台 → 空态
+    } else {                       // ③ 这个 agent 没有工作台 → 空态（默认不展开，见 collapsed）
       $('view').style.display = 'none';
       $('view-empty').style.display = 'block';
-      $('src-text').textContent = '此 agent 未挂载工作台';
-      $('empty-title').textContent = sess.name + '还没有工作台';
+      $('src-text').textContent = '未挂载工作台';
+      $('empty-title').textContent = '给' + sess.name + '挂一个工作台';
+      // ⭐ 主动清空，不靠 CSS 兜底 —— 否则哪天样式抖了，会露出上一个 agent 的工作台名
+      $('wb-badge').textContent = '';
+      $('wb-name').textContent = '';
+      $('owner-text').innerHTML = '';
+      $('pg-title').textContent = '';
+      $('pg-sub').textContent = '';
+      renderPickers(sess.name);
     }
 
     if (!silent) {
       const n = state.detached ? WBS[state.detached].name
-              : (sess.wb ? WBS[sess.wb].name : sess.name + ' 没有工作台');
-      toast(collapsed ? '工作台已收起 · 聊天区撑满'
-          : st === 'ownerless' ? '已打开「' + n + '」· 无主理人，不挂会话'
-          : st === 'no-wb' ? '「' + n + '」'
-          : '已切到「' + n + '」');
+              : (sess.wb ? WBS[sess.wb].name : sess.name);
+      toast(msg || (st === 'ownerless' ? '已打开「' + n + '」· 无主理人，不挂会话'
+          : st === 'no-wb' ? (collapsed ? n + '还没有工作台 · 点「＋ 挂一个工作台」'
+                                        : '选一个工作台挂给' + n)
+          : collapsed ? '工作台已收起 · 聊天区撑满'
+          : '已切到「' + n + '」'));
     }
   }
 
@@ -620,24 +669,32 @@
     s.addEventListener('click', () => {
       state.detached = null;
       state.sess = s.dataset.sess;
+      state.emptyOpen = false;   // 切到"没有工作台"的 agent：默认收起（别一直占着）
       apply();
     });
   });
 
-  // 聊天头入口：显示 / 隐藏右栏（无工作台时点开是空态）
+  // 聊天头入口：显示 / 隐藏右栏
+  //   有工作台 → 看它；没有 → 展开"选工作台"面板
   $('wb-entry').addEventListener('click', () => {
     if (state.detached) return;
-    state.wbOpen = !state.wbOpen;
-    apply();
+    const hasWb = !!SESS[state.sess].wb;
+    if (hasWb) state.wbOpen = !state.wbOpen;
+    else state.emptyOpen = !state.emptyOpen;
+    const nowCollapsed = hasWb ? !state.wbOpen : !state.emptyOpen;
+    apply(false, hasWb && !nowCollapsed ? '工作台已展开 · ' + WBS[SESS[state.sess].wb].name : undefined);
   });
 
-  // 右栏 ✕：有主理人 → 收起（聊天撑满）；无主理人 → 关掉，回到会话
+  // 右栏 ✕：一律"隐藏右栏"（位置恒定，不随状态漂移）
   $('wb-close').addEventListener('click', () => {
     if (state.detached) {
       const nm = WBS[state.detached].name;
       state.detached = null;
       apply(true);
       toast('已关闭「' + nm + '」· 回到 ' + SESS[state.sess].name);
+    } else if (!SESS[state.sess].wb) {
+      state.emptyOpen = false;
+      apply();
     } else {
       state.wbOpen = false;
       apply();
@@ -645,7 +702,16 @@
   });
 
   $('claim-btn').addEventListener('click', () => toast('选一个 agent 来主理（1:1：已被占用的不可选）—— 待定'));
-  $('empty-btn').addEventListener('click', () => toast('从已安装的工作台里挂一个 —— 待定'));
+
+  // 「选工作台」列表
+  $('pick-list').addEventListener('click', e => {
+    const it = e.target.closest('.pick-item');
+    if (!it) return;
+    const p = it.dataset.pick;
+    toast(p === '__new'
+      ? '打开市场，装一个新工作台 —— 待定'
+      : '认领「' + WBS[p].name + '」挂给' + SESS[state.sess].name + ' —— 待定');
+  });
 
   // 求帮忙：演示 ui/message 代用户说话
   $('ask-btn').addEventListener('click', () => {
