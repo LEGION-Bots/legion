@@ -6,6 +6,8 @@
   import { createChatStore } from "$lib/chat/chatStore.svelte";
   import { createWorkbenchStore } from "$lib/workbench/store.svelte";
   import { getWorkbenchSessions } from "$lib/workbench/sessions.svelte";
+  import { getBus, eventLog, eventStats, clearEventLog } from "$lib/events/bus.svelte";
+  import { wireEvents } from "$lib/events/wire";
   import { scenes } from "$lib/chat/fixtures";
 
   import AppShell from "$lib/components/AppShell.svelte";
@@ -19,6 +21,14 @@
   const chat = createChatStore();
   const wb = createWorkbenchStore();
 
+  /**
+   * ⭐ **事件总线**（D13）—— 本组件不再"直接调用各域"，只发事件。
+   *
+   * 判据：**自上而下用调用，自下而上用信号**。
+   * 这里发的都是"发生了什么"，**谁来处理不在这层决定**（接线板 `events/wire.ts` 决定）。
+   */
+  const bus = getBus();
+
   /** toast 文案（纯视图状态） */
   let toast = $state("");
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
@@ -29,7 +39,7 @@
     toastTimer = setTimeout(() => (toast = ""), 2400);
   }
 
-  // ---- 开发面板（状态墙 + 事件流回放）----
+  // ---- 开发面板（状态墙 + 事件流回放 + 事件日志）----
   let sceneKey = $state<keyof typeof scenes>("plain");
   let pushed = $state<AgentStreamEvent[]>([]);
   let playing = $state(false);
@@ -37,109 +47,45 @@
   const frames = $derived(scenes[sceneKey].frames);
   const atEnd = $derived(pushed.length >= frames.length);
 
-  onMount(async () => {
-    await chat.connect();
-    await loadMessages(wb.view.agent.id);
-
-    // ---- ⭐ 接管工作台来的领域事件（D12 §6 的通道）----
-    // 宿主不认识 chat，只 emit；这里决定它去哪。
-    getWorkbenchSessions().setHostEventHandler((_tabId, e) => {
-      if (e.type === "message") {
-        // ① `ui/message`：工作台**代用户说话**（role: "user"）→ 落进对话。
-        //    走 chat.send 而不只是"塞一条"，因为它的语义就是"用户说了话"⇒ 该触发回应。
-        chat.send(e.text);
-        say(`工作台代你说话：${e.text}`);
-      }
-      // ② `ui/update-model-context`：快照已由 sessions 存好（覆盖式，只有一条）。
-      //    TODO(#event-bus): 这个快照要在"下一次请求模型"时附上 —— 现在还没有真模型请求。
-      //    TODO(#event-bus): 这里也应该统一记事件（一处看全链路），见 docs/design.md D13。
-    });
-
-    return () => {
-      chat.disconnect();
-      if (timer) clearInterval(timer);
-      if (toastTimer) clearTimeout(toastTimer);
-    };
-  });
+  let unwire: (() => void) | null = null;
 
   async function loadMessages(agentId: string) {
     const msgs = await ipc.call("getMessages", { sessionId: agentId });
     chat.load(msgs);
   }
 
-  /**
-   * ⚠️ TODO(#event-bus)：下面这几个动作现在是**直接调用**（改 store、喊后端）。
-   *
-   * 在「多工作台 × 多 agent」的网状里，直接调用会迅速烂掉：
-   * 每加一个参与方，就要在每个调用点补一遍"它存不存在 / 失败了怎么办"。
-   * 例：无主理人工作台想说话 → 得先判断"有没有 agent 可发"→ 没有就 return。
-   *
-   * 方向：改成**事件驱动**（发事件 → 订阅者各自决定怎么响应），
-   * 于是"没落点"变成**一个策略点**（统一决定：提示 / 记日志 / 暂存），
-   * 而不是散在 N 个调用点里。
-   *
-   * 但**不是所有调用都变事件**：域内直接调、**跨域才发事件**（见 docs/design.md D13）。
-   */
-  /** 切会话（点会话行） */
-  async function selectAgent(id: string) {
-    if (id === wb.view.agent.id && wb.view.state !== "ownerless") return;
-    wb.selectAgent(id);
-    await loadMessages(id);
-  }
+  onMount(async () => {
+    // ⭐ 接线：事件 → 各域（**唯一**一处知道"谁关心什么"）
+    unwire = wireEvents({ bus, chat, wb, say, loadMessages });
 
-  /**
-   * 左栏工作台图标。
-   * - 有主理人 → 切到它的主理人（1:1 ⇒ 选工作台 ≡ 选 agent）
-   * - 无主理人 → 独立打开（全屏，不挂会话）
-   */
-  async function selectWorkbench(target: (typeof wb.workbenches)[number]) {
-    const before = wb.view.agent.id;
-    wb.selectWorkbench(target);
-    const after = wb.view.agent.id;
-    if (after !== before && wb.view.state !== "ownerless") {
-      await loadMessages(after);
-      say(`已切到「${target.name}」· 主理人 ${wb.nameOf(after)}`);
-    } else if (wb.view.state === "ownerless") {
-      say(`已打开「${target.name}」· 无主理人，不挂会话`);
-    } else {
-      say(`已展开「${target.name}」· 聊天区撑满`);
+    // 开发期把总线挂到 window（调试/CDP 断言用；**仅 dev**）
+    if (import.meta.env.DEV) {
+      (window as unknown as { __BUS__?: unknown }).__BUS__ = bus;
     }
-  }
 
-  /** 聊天头入口：显示 / 隐藏右栏 */
-  function togglePane() {
-    const before = wb.view.collapsed;
-    const st = wb.view.state;
-    wb.togglePane();
-    const after = wb.view.collapsed;
-    if (st === "no-wb") {
-      say(after ? `${wb.view.agent.name}还没有工作台 · 点「＋ 挂一个工作台」` : "选一个工作台挂给" + wb.view.agent.name);
-    } else if (after && !before) {
-      say("工作台已收起 · 聊天区撑满");
-    } else if (before && !after) {
-      say(`工作台已展开 · ${wb.view.workbench?.name ?? ""}`);
-    }
-  }
+    await chat.connect();
+    await loadMessages(wb.view.agent.id);
 
-  /** 右栏 ✕：一律「隐藏右栏」（位置与语义恒定） */
-  function hidePane() {
-    const st = wb.view.state;
-    wb.hidePane();
-    if (st === "ownerless") say(`已关闭工作台 · 回到 ${wb.view.agent.name}`);
-    if (st === "no-wb" && wb.view.collapsed) say("工作台已收起 · 聊天区撑满");
-  }
+    // ---- 工作台来的信号 → 转成领域事件（宿主只 emit，不认识任何 store）----
+    getWorkbenchSessions().setHostEventHandler((tabId, e) => {
+      if (e.type === "message") {
+        // ① ui/message：**自下而上的信号** —— 落到谁手里由接线板决定
+        bus.emit({ type: "workbench/say", workbenchId: tabId, text: e.text });
+      } else if (e.type === "context") {
+        // ② update-model-context：快照（覆盖）；同样先转成事件，接线板决定去向
+        bus.emit({ type: "workbench/context", workbenchId: tabId, text: e.text });
+      }
+    });
 
-  /** 「求帮忙」= `ui/message`：以「你」的身份进对话（可见 = 可审计 = 天然 consent） */
-  function ask(text: string) {
-    chat.send(text);
-    say("已以「你」的身份发进对话（ui/message）");
-  }
+    return () => {
+      unwire?.();
+      chat.disconnect();
+      if (timer) clearInterval(timer);
+      if (toastTimer) clearTimeout(toastTimer);
+    };
+  });
 
-  function pickWorkbench(id: string) {
-    say(id === "__new" ? "打开市场，装一个新工作台 —— 待定" : wb.claimWorkbench(id, wb.view.agent.id));
-  }
-
-  // ---- 事件流回放 ----
+  // ---- 事件流回放（mock，非事件总线）----
   function step() {
     const e = frames[pushed.length];
     if (!e) return;
@@ -186,7 +132,7 @@
     onSelectNav={(item) => shell.selectNav(item.id)}
     workbenches={wb.workbenches}
     activeWorkbenchId={wb.activeWorkbenchId}
-    onSelectWorkbench={selectWorkbench}
+    onSelectWorkbench={(w) => bus.emit({ type: "workbench/open", workbenchId: w.id })}
     nameOf={wb.nameOf}
   />
 
@@ -194,6 +140,29 @@
     <section class="pane dev scroll">
       <h2>状态墙 <small>所有状态一次展现</small></h2>
       <StateWall />
+
+      <!-- ⭐ 事件日志：一处看全链路（D13 说要有的那个 hook 点）-->
+      <h2>
+        事件日志 <small>全部事件都过这一个出口 · {eventLog().length} 条</small>
+        <button class="mini-btn" onclick={() => clearEventLog()}>清空</button>
+      </h2>
+      <div class="stats">
+        {#each eventStats() as s (s.type)}
+          <span class="stat-chip">{s.type} <b>{s.n}</b></span>
+        {/each}
+        {#if eventStats().length === 0}
+          <span class="empty">（还没事件 —— 去左侧点几下）</span>
+        {/if}
+      </div>
+      <div class="logbox">
+        {#each [...eventLog()].reverse().slice(0, 40) as e (e.seq)}
+          <div class="logline">
+            <span class="seq">#{e.seq}</span>
+            <span class="etype">{e.type}</span>
+            <span class="edata">{JSON.stringify(e.data)}</span>
+          </div>
+        {/each}
+      </div>
 
       <h2>事件流回放 <small>帧序列 + 显式 step，确定性</small></h2>
       <div class="controls">
@@ -225,7 +194,7 @@
     <SessionList
       agents={wb.agents}
       activeId={view.state === "ownerless" ? null : view.agent.id}
-      onSelect={selectAgent}
+      onSelect={(id) => bus.emit({ type: "agent/select", agentId: id })}
       badgeOf={wb.badgeOf}
     />
 
@@ -234,9 +203,9 @@
       <ChatPane
         agent={view.agent}
         messages={chat.messages}
-        onSend={(t) => chat.send(t)}
+        onSend={(t) => bus.emit({ type: "chat/send", text: t, source: "user" })}
         {entry}
-        onToggleEntry={togglePane}
+        onToggleEntry={() => bus.emit({ type: "workbench/toggle" })}
       />
     {/if}
 
@@ -249,11 +218,13 @@
         nameOf={wb.nameOf}
         agentName={view.agent.name}
         candidates={wb.candidates}
-        onHide={hidePane}
-        onClaim={() =>
-          say("选一个 agent 来主理（1:1：已被占用的不可选）—— 待定")}
-        onPick={pickWorkbench}
-        onAsk={ask}
+        onHide={() => bus.emit({ type: "workbench/hide" })}
+        onClaim={() => say("选一个 agent 来主理（1:1：已被占用的不可选）—— 待定")}
+        onPick={(id) =>
+          id === "__new"
+            ? say("打开市场，装一个新工作台 —— 待定")
+            : say(wb.claimWorkbench(id, view.agent.id))}
+        onAsk={(text) => bus.emit({ type: "chat/send", text, source: "workbench" })}
       />
     {/if}
   {/if}
@@ -285,6 +256,71 @@
     color: #555;
     margin-left: 6px;
     font-size: 11.5px;
+  }
+
+  .mini-btn {
+    margin-left: 10px;
+    padding: 2px 9px;
+    border: 1px solid #2a2a2e;
+    border-radius: 5px;
+    background: #161618;
+    color: #999;
+    font-size: 11px;
+    cursor: pointer;
+  }
+
+  .stats {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .stat-chip {
+    font-size: 11.5px;
+    padding: 3px 9px;
+    border-radius: 6px;
+    background: #16161c;
+    border: 1px solid #2a2a33;
+    color: #9a9aa5;
+  }
+
+  .stat-chip b {
+    color: var(--accent);
+    margin-left: 3px;
+  }
+
+  .logbox {
+    max-height: 220px;
+    overflow: auto;
+    padding: 10px 12px;
+    border: 1px solid #222;
+    border-radius: 8px;
+    background: #0e0e10;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px;
+    line-height: 1.75;
+  }
+
+  .logline {
+    display: flex;
+    gap: 10px;
+    white-space: nowrap;
+  }
+
+  .logline .seq {
+    color: #4a4a55;
+    min-width: 30px;
+  }
+
+  .logline .etype {
+    color: #8fc6e0;
+    min-width: 150px;
+  }
+
+  .logline .edata {
+    color: #6f8f6f;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .controls {

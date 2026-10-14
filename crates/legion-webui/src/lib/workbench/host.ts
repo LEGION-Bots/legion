@@ -24,8 +24,8 @@
  *
  * 宿主只往外 `emit(HostEvent)`，谁关心谁订阅。这不是洁癖：
  * 工作台 × agent × server 是 **N×M 的网状**，直接互相调用会迅速烂掉。
- * TODO(#event-bus): 现在这个 emit 是"一个回调"的雏形。要长成**统一事件总线**
- *   （订阅 / 退订 / 回放 / 一处记录全部日志），见 docs/design.md D13。
+ * ✅ 总线已落地（2026-10-14）：`lib/events/` —— 宿主 emit 的领域事件由 App 转成
+ *   `bus.emit(...)`，去 `lib/events/wire.ts` 接线（唯一知道"谁关心什么"的地方）。见 docs/design.md D13。
  */
 
 import {

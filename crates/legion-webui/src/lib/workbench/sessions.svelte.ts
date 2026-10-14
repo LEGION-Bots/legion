@@ -79,7 +79,8 @@ export function createWorkbenchSessions() {
 
   /**
    * 领域事件的去处。默认啥也不做；由 App 在启动时接管。
-   * TODO(#event-bus): 换成真正的订阅（多个订阅者 + 退订 + 回放），见 docs/design.md D13。
+   * ⚠️ 这只是**宿主这一跳**的出口。App 会把它转成总线事件（`lib/events/`），
+   * 真正的订阅/退订/日志在那边 —— 见 docs/design.md D13。
    */
   let onHostEvent: HostEventHandler = () => {};
 
