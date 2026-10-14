@@ -1,0 +1,428 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>legion 架构 · 域 / 参与方 / 通道</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body {
+    background: #08080a;
+    overflow: hidden;
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", Arial, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    color: #dcdce3;
+  }
+
+  .canvas {
+    position: absolute; left: 50%; top: 50%;
+    width: 1880px; height: 1330px;
+    background: #0b0b0f;
+    border-radius: 14px;
+    overflow: hidden;
+    transform-origin: center center;
+    box-shadow: 0 40px 120px rgba(0,0,0,.75), 0 0 0 1px #232329;
+  }
+
+  svg.wires { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+
+  /* ---------- 标题 ---------- */
+  .title { position: absolute; left: 44px; top: 26px; }
+  .title h1 { font-size: 21px; font-weight: 600; letter-spacing: .5px; }
+  .title p { font-size: 12.5px; color: #6b6b75; margin-top: 6px; }
+
+  /* ---------- 通用框 ---------- */
+  .box {
+    position: absolute; border-radius: 12px;
+    border: 1px solid #26262f; background: #101015;
+    padding: 13px 17px;
+  }
+  .lbl { font-size: 10.5px; letter-spacing: .8px; color: #5f5f69; margin-bottom: 6px; }
+  .nm  { font-size: 15px; font-weight: 600; color: #e6e6ec; }
+  .sub { font-size: 11.5px; color: #7d7d87; margin-top: 5px; line-height: 1.65; }
+  .sub b { color: #b4b4bf; font-weight: 500; }
+
+  .human { border-color: #3a3a45; background: #14141a; }
+  .human .nm { color: #f5a524; }
+  .vault { border: 1px dashed #452b2b; background: rgba(181,120,120,.06); border-radius: 12px; }
+  .vault .nm { color: #b57878; font-size: 14px; }
+
+  .platform { border-color: #2c3a45; background: #10161a; }
+  .platform .nm { color: #8fc6e0; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 9px; }
+  .chip {
+    font-size: 11px; padding: 3px 8px; border-radius: 6px;
+    background: #16222a; border: 1px solid #24343f; color: #7fb0c9;
+  }
+  .chip.hot { background: rgba(181,120,120,.1); border-color: #452b2b; color: #b57878; }
+
+  .host { border-color: rgba(245,165,36,.5); background: rgba(245,165,36,.07); }
+  .host .nm { color: #f5a524; }
+  .duties { margin-top: 8px; display: flex; flex-direction: column; gap: 3px; }
+  .duty { font-size: 11px; color: #9a8f7a; }
+  .duty i { color: #6b6b75; font-style: normal; }
+
+  .server { border-color: #3a2c45; background: #16101a; }
+  .server .nm { color: #c39ee0; }
+  .faces { display: flex; gap: 10px; margin-top: 10px; }
+  .face { flex: 1; border: 1px solid #2a2a33; border-radius: 9px; padding: 9px 11px; background: #121017; }
+  .face .t { font-size: 12px; font-weight: 600; }
+  .face .d { font-size: 11px; color: #7d7d87; margin-top: 4px; line-height: 1.6; }
+  .face .d b { color: #b4b4bf; }
+
+  /* ---------- 区域（zone）---------- */
+  .zone { position: absolute; border-radius: 14px; border: 1px dashed #2a2a32; background: rgba(255,255,255,.012); }
+  .zone > .ztag {
+    position: absolute; left: 18px; top: -9px;
+    background: #0b0b0f; padding: 0 8px;
+    font-size: 10.5px; letter-spacing: .8px; color: #5f5f69;
+  }
+
+  .room {
+    position: absolute; border-radius: 11px;
+    border: 1px solid #26262f; background: #121218; padding: 12px 15px;
+  }
+  .room .rn { font-size: 14px; font-weight: 600; color: #e3e3ea; }
+  .room .rs { font-size: 11.5px; color: #6b6b75; margin-top: 4px; }
+  .room.off { border-style: dashed; }
+
+  .wb { position: absolute; border-radius: 11px; border: 1px solid #26262f; background: #121218; padding: 12px 15px; }
+  .wb .wn { font-size: 14px; font-weight: 600; }
+  .wb .ws { font-size: 11.5px; color: #6b6b75; margin-top: 4px; }
+  .wb .wt { display: flex; gap: 5px; margin-top: 8px; }
+  .wb .wt span {
+    font-size: 10.5px; padding: 2px 7px; border-radius: 5px;
+    background: #1a1a21; border: 1px solid #2a2a33; color: #8d8d98;
+  }
+  .wb.owner { border-color: rgba(245,165,36,.42); }
+  .wb.owner .wn { color: #f5a524; }
+  .wb.none { border-style: dashed; }
+  .wb.none .wn { color: #8d8d98; }
+
+  /* ---------- ⭐ 通道带（核心）---------- */
+  .lane {
+    position: absolute; left: 44px; top: 492px; width: 1792px; height: 138px;
+    border-radius: 12px; border: 1px solid #232329; background: #0e0e13;
+    display: flex; overflow: hidden;
+  }
+  .lane .half { flex: 1; padding: 14px 20px; display: flex; flex-direction: column; position: relative; }
+  .lane .half.up   { border-right: 1px dashed #26262f; }
+  .lane .hd { font-size: 12.5px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+  .lane .hd .arrow { font-size: 15px; }
+  .lane .up .hd { color: #f0b862; }
+  .lane .down .hd { color: #8fc6e0; }
+  .lane .body { margin-top: 9px; display: flex; gap: 22px; flex-wrap: wrap; }
+  .lane .c { flex: 1; min-width: 250px; }
+  .lane .c .cn { font-size: 11.5px; font-weight: 600; color: #b4b4bf; }
+  .lane .c .cn code { color: #8fc6e0; font-size: 11px; }
+  .lane .c .cd { font-size: 11px; color: #7d7d87; margin-top: 4px; line-height: 1.6; }
+  .lane .c .cd b { color: #b4b4bf; }
+  .lane .warn { color: #f0b862; }
+
+  /* ---------- ⭐ 中间的「通道带」（agent ↔ 工作台 之间）---------- */
+  .span {
+    position: absolute; left: 44px; height: 60px; width: 1792px;
+    border-radius: 10px; border: 1px solid #232329; background: #0e0e13;
+    display: flex; align-items: center; padding: 0 20px;
+  }
+  .span .side { flex: 1; display: flex; align-items: center; gap: 12px; }
+  .span .side.right { justify-content: flex-end; text-align: right; }
+  .span .dir { font-size: 19px; line-height: 1; }
+  .span .txt { font-size: 11.5px; line-height: 1.55; }
+  .span .txt b { font-weight: 600; }
+  .span .txt .sm { color: #7d7d87; }
+  .span .up .dir, .span .up .txt b { color: #f0b862; }
+  .span .down .dir, .span .down .txt b { color: #8fc6e0; }
+  .span .mid {
+    width: 1px; height: 34px; background: #2a2a33; margin: 0 22px; flex: 0 0 1px;
+  }
+
+  /* ---------- 底部 ---------- */
+  .todo { position: absolute; left: 44px; bottom: 26px; width: 1792px; display: flex; gap: 12px; }
+  .todo > div {
+    flex: 1; border-radius: 10px; padding: 10px 14px;
+    border: 1px dashed rgba(224,49,49,.45); background: rgba(224,49,49,.05);
+    font-size: 11px; color: #c98d8d; line-height: 1.7;
+  }
+  .todo b { color: #ffb0b0; font-weight: 600; }
+  .todo .ok { border-color: #2a3a2a; background: rgba(111,174,134,.05); color: #8dbb9d; }
+  .todo .ok b { color: #a8d4b8; }
+
+  /* ---------- 连线上的小标签 ---------- */
+  .tag {
+    position: absolute; z-index: 5; padding: 3px 9px; border-radius: 6px;
+    font-size: 11px; white-space: nowrap;
+    background: #16161c; border: 1px solid #2a2a33; color: #a9a9b4;
+  }
+  .tag.up   { border-color: rgba(245,165,36,.45); color: #f0b862; }
+  .tag.down { border-color: rgba(112,166,210,.45); color: #8fc6e0; }
+</style>
+</head>
+<body>
+<div class="canvas" id="canvas">
+
+  <svg class="wires" id="wires"></svg>
+
+  <!-- ============ 标题 ============ -->
+  <div class="title">
+    <h1>legion 架构 · 域 / 参与方 / 通道</h1>
+    <p>盘设计用 · 2026-10-14 · 讨论稿（未定稿）· 两条横带 = 三条通道的语义</p>
+  </div>
+
+  <!-- ============ ① 人类 + 物业 ============ -->
+  <div class="box human" style="left:44px; top:100px; width:520px; height:84px;">
+    <div class="lbl">① 房东</div>
+    <div class="nm">人类 · 真 root</div>
+    <div class="sub">唯一能改<b>授权表</b>的人 · 所有权的来源</div>
+  </div>
+
+  <div class="vault" style="position:absolute; left:596px; top:100px; width:1240px; height:84px; padding:13px 17px;">
+    <div class="lbl">宿主特权 · 物业</div>
+    <div class="nm">改授权表本身 · 平台安全配置 · 进程边界</div>
+    <div class="sub" style="color:#9a7d7d;">⚠️ <b>agent 永远碰不到这一层</b> —— 这是权限系统的锚点，也是「管家不能自授」的落点</div>
+  </div>
+
+  <!-- ============ ② 平台域 / Host / Server ============ -->
+  <div class="box platform" style="left:44px; top:254px; width:520px; height:196px;">
+    <div class="lbl">② 公共区</div>
+    <div class="nm">平台域</div>
+    <div class="sub">开给 agent 伸手够（<b>分工具有等级</b>）</div>
+    <div class="chips">
+      <span class="chip hot">授权表 ← 只有人类能改</span>
+      <span class="chip">MCP 管理</span>
+      <span class="chip">工具注册表</span>
+      <span class="chip">agent 管理</span>
+      <span class="chip">skill 管理</span>
+      <span class="chip">聊天记录</span>
+    </div>
+  </div>
+
+  <div class="box host" style="left:648px; top:254px; width:388px; height:196px;">
+    <div class="lbl">中轴 · 逻辑角色（不是新域）</div>
+    <div class="nm">Host</div>
+    <div class="sub">= 平台域的「MCP 管理」<br>+ 一段前端渲染逻辑</div>
+    <div class="duties">
+      <div class="duty">① 连 MCP server <i>· 平台域</i></div>
+      <div class="duty">② 发现 <code style="font-size:10.5px;color:#8fc6e0">ui://</code> 资源 <i>· 平台域</i></div>
+      <div class="duty">③ 渲染 View <i>· 前端</i></div>
+      <div class="duty">④ 喂数据 <i>· 前端</i></div>
+      <div class="duty">⑤ 宿主环境 + 关卡 <i>· 前端+Rust</i></div>
+    </div>
+  </div>
+
+  <div class="box server" style="left:1116px; top:254px; width:720px; height:196px;">
+    <div class="lbl">③ 第三方（别人的）</div>
+    <div class="nm">MCP Server</div>
+    <div class="sub">MCP App = 带 UI 的 MCP —— <b>同一个 server，两个面</b></div>
+    <div class="faces">
+      <div class="face">
+        <div class="t" style="color:#c39ee0;">工具面</div>
+        <div class="d">给 <b>agent</b> 用<br>工具名 + 参数 schema</div>
+      </div>
+      <div class="face">
+        <div class="t" style="color:#8fc6e0;">界面面</div>
+        <div class="d">给 <b>人</b> 看<br><code style="font-size:10.5px;color:#8fc6e0">ui://</code> → iframe</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ ⭐ 通道带 ============ -->
+  <div class="lane">
+    <div class="half up">
+      <div class="hd"><span class="arrow">↑</span> 向上 · 信号 / 快照（<span style="color:#8d8d98;font-weight:400;">自下而上</span>）</div>
+      <div class="body">
+        <div class="c">
+          <div class="cn">要说的话 → <code>ui/message</code></div>
+          <div class="cd">
+            <b>痕迹</b>：进对话、<b>会</b>触发回应、人看得见<br>
+            <span class="warn">params 只有 role + content —— 没有目标字段</span>
+          </div>
+        </div>
+        <div class="c">
+          <div class="cn">现在长什么样 → <code>update-model-context</code></div>
+          <div class="cd">
+            <b>快照</b>：<b>覆盖</b>（只留最后一次）、不触发、不打扰<br>
+            <span style="color:#8d8d98;">= 应用把「空间树」推给你</span>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="half down">
+      <div class="hd"><span class="arrow">↓</span> 向下 · 调用（<span style="color:#8d8d98;font-weight:400;">自上而下</span>）</div>
+      <div class="body">
+        <div class="c">
+          <div class="cn">刚才发生了什么 → 工具面 <code>tools/call</code></div>
+          <div class="cd">
+            <b>拉取</b>：agent 按需查，不主动占地<br>
+            <span style="color:#8d8d98;">日志 <code>notifications/message</code> 是给人/运维的，<b>不是给模型</b></span>
+          </div>
+        </div>
+        <div class="c">
+          <div class="cn">为什么这里是「调用」而不是「信号」</div>
+          <div class="cd">
+            <b>1:1 绑定</b> ⇒ agent <b>知道</b>它的工作台在哪 ⇒ 有地址 ⇒ 可以直接调<br>
+            <span style="color:#8d8d98;">而反方向没有地址 ⇒ 只能抛信号</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ ⭐ agent ↔ 工作台 之间的通道带 ============ -->
+  <div class="span" style="top:892px;">
+    <div class="side up">
+      <span class="dir">↑</span>
+      <span class="txt">
+        <b>向上 · 信号 / 快照</b><br>
+        <span class="sm">工作台 → <b style="color:#f5a524;">必过 Host</b> → agent</span>
+      </span>
+    </div>
+    <div class="mid"></div>
+    <div class="side down right">
+      <span class="txt">
+        <b>向下 · 调用</b><br>
+        <span class="sm">agent → Host → 工作台　·　1:1 所以知道找谁</span>
+      </span>
+      <span class="dir">↓</span>
+    </div>
+  </div>
+
+  <!-- ============ ④ agent 域 ============ -->
+  <div class="zone" style="left:44px; top:668px; width:1792px; height:212px;">
+    <div class="ztag">④ agent 域 · 房间（私有，靠 profile 隔离）</div>
+  </div>
+
+  <div class="room" style="left:80px; top:712px; width:540px; height:146px;">
+    <div class="rn">阿呆</div>
+    <div class="rs">自媒体 · 有自己的记忆 / 模型设置 / 私人聊天</div>
+    <div class="rs" style="color:#8d8d98;margin-top:8px;">门牌上写着：<b style="color:#b4b4bf;">我被授权用哪些平台能力</b></div>
+  </div>
+
+  <div class="room" style="left:654px; top:712px; width:540px; height:146px;">
+    <div class="rn">er</div>
+    <div class="rs">网页设计 · 同样的机制，各自的房间</div>
+    <div class="rs" style="color:#8d8d98;margin-top:8px;">房间之间<b style="color:#b4b4bf;">互不可见</b>（靠 profile，不靠自觉）</div>
+  </div>
+
+  <div class="room off" style="left:1228px; top:712px; width:574px; height:146px;">
+    <div class="rn">小月 <span style="font-size:11px;color:#8d8d98;font-weight:400;">（没有工作台）</span></div>
+    <div class="rs">照常住着 · 只是没有「店」</div>
+    <div class="rs" style="color:#8d8d98;margin-top:8px;">会话行角标：<span style="border:1px dashed #3a3a45;border-radius:5px;padding:1px 7px;">—</span> 虚线空框</div>
+  </div>
+
+  <!-- ============ ⑤ 工作台 ============ -->
+  <div class="zone" style="left:44px; top:968px; width:1792px; height:212px;">
+    <div class="ztag">⑤ 工作台 · MCP App（界面面）· 1:1 绑主理人 · 随会话走</div>
+  </div>
+
+  <div class="wb owner" style="left:80px; top:1012px; width:540px; height:146px;">
+    <div class="wn">自媒体工作台</div>
+    <div class="ws">主理人 <b style="color:#f0b862">阿呆</b></div>
+    <div class="wt"><span>工具面 → 给阿呆</span><span>界面面 → 给人</span></div>
+  </div>
+
+  <div class="wb owner" style="left:654px; top:1012px; width:540px; height:146px;">
+    <div class="wn">网页设计工作台</div>
+    <div class="ws">主理人 <b style="color:#f0b862">er</b></div>
+    <div class="wt"><span>工具面 → 给 er</span><span>界面面 → 给人</span></div>
+  </div>
+
+  <div class="wb none" style="left:1228px; top:1012px; width:574px; height:146px;">
+    <div class="wn">股票工作台</div>
+    <div class="ws">⚠️ <b>无主理人</b> · 不挂会话、不属于任何 agent</div>
+    <div class="wt"><span style="border-style:dashed;">没有「让 X 帮我」</span><span>纯界面：自己看、自己点</span></div>
+  </div>
+
+  <!-- ============ 连线上的标签 ============ -->
+  <div class="tag" style="left:322px; top:206px;">授权（单向 · 不可下传）</div>
+  <div class="tag" style="left:572px; top:288px;">③ 进程内</div>
+  <div class="tag" style="left:1048px; top:304px;">① MCP</div>
+
+  <!-- ============ 底部 ============ -->
+  <div class="todo">
+    <div class="ok">
+      <b>⭐ 判据（煊，来自 Godot）</b><br>
+      <b>自上而下用调用</b>（知道找谁）<br>
+      <b>自下而上用信号 / 事件</b>（不知道谁在听）
+    </div>
+    <div>
+      <b>待定 · §3 无主理人的边界</b><br>
+      能不能被认领回来？谁能认领？<br>
+      <span style="color:#8d8d98;">（定了才能回写 D12 §3）</span>
+    </div>
+    <div>
+      <b>待定 · #event-bus</b><br>
+      D13：emit 长成真总线（多订阅者 / 退订 / 回放 / 一处记全日志）<br>
+      <span style="color:#8d8d98;">App.svelte 那几个跨域动作按判据重划</span>
+    </div>
+    <div>
+      <b>还没画进来</b><br>
+      管家 agent（信任锚点）：能用平台能力，<b>但不能改授权表</b><br>
+      <span style="color:#8d8d98;">它也是 agent ⇒ 也会犯错 ⇒ 不能是绝对 root</span>
+    </div>
+  </div>
+
+</div>
+
+<script>
+  /* ---------- 连线（SVG，端点跟上面绝对定位对齐）---------- */
+  const ORANGE = "#f5a524";  // 向上 = 信号
+  const BLUE   = "#70a6d2";  // 向下 = 调用
+  const GRAY   = "#4a4a56";  // 协议
+
+  const svg = document.getElementById("wires");
+  const parts = [];
+
+  const mk = (c) => `marker-${c.replace("#", "")}`;
+  function defs() {
+    return [ORANGE, BLUE, GRAY].map((c) =>
+      `<marker id="${mk(c)}" viewBox="0 0 10 10" refX="9" refY="5"
+          markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+          <path d="M 0 0 L 10 5 L 0 10 z" fill="${c}" />
+        </marker>`).join("");
+  }
+  function seg(x1, y1, x2, y2, color, o = {}) {
+    const { w = 1.7, dash = "", arrow = true, both = false, curve = null } = o;
+    const d = curve
+      ? `M ${x1} ${y1} Q ${curve[0]} ${curve[1]} ${x2} ${y2}`
+      : `M ${x1} ${y1} L ${x2} ${y2}`;
+    return `<path d="${d}" fill="none" stroke="${color}" stroke-width="${w}"
+      ${dash ? `stroke-dasharray="${dash}"` : ""}
+      ${arrow ? `marker-end="url(#${mk(color)})"` : ""}
+      ${both ? `marker-start="url(#${mk(color)})"` : ""} />`;
+  }
+
+  // ---- 人类 → 平台域：授权（单向，不可下传）----
+  parts.push(seg(304, 184, 304, 254, GRAY));
+
+  // ---- 平台域 ↔ Host：进程内（双向）----
+  parts.push(seg(564, 316, 648, 316, GRAY, { arrow: false, both: true }));
+  parts.push(seg(564, 340, 648, 340, GRAY, { dash: "4 4" }));
+
+  // ---- Host ↔ Server：MCP（双向）----
+  parts.push(seg(1036, 316, 1116, 316, GRAY, { arrow: false, both: true }));
+
+  // ---- agent ↔ 工作台：1:1 配对（淡线）----
+  // 方向语义（↑ 信号 / ↓ 调用）交给中间那条通道带讲，不在这里堆箭头。
+  const PAIR = "#3a3a45";
+  for (const x of [350, 924]) {
+    parts.push(`<path d="M ${x} 858 L ${x} 892" stroke="${PAIR}" stroke-width="1.5"/>`);
+    parts.push(`<path d="M ${x} 952 L ${x} 1012" stroke="${PAIR}" stroke-width="1.5"/>`);
+  }
+  // 小月没有工作台 → 配对线是断的
+  parts.push(`<path d="M 1515 858 L 1515 888" stroke="${PAIR}" stroke-width="1.5"
+                 stroke-dasharray="3 6" opacity=".65"/>`);
+
+  svg.innerHTML = `<defs>${defs()}</defs>${parts.join("\n")}`;
+
+  /* ---------- 等比缩放 ---------- */
+  function fit() {
+    const s = Math.min(window.innerWidth / 1940, window.innerHeight / 1380, 1);
+    document.getElementById("canvas").style.transform =
+      `translate(-50%, -50%) scale(${s})`;
+  }
+  window.addEventListener("resize", fit);
+  fit();
+</script>
+</body>
+</html>
