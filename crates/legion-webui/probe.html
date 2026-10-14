@@ -104,7 +104,7 @@
   <body>
     <header>
       <h1>通道试验台</h1>
-      <span class="sub">真 Host（我们的代码）+ 桩 server · 验 D12 §6 三条通道</span>
+      <span class="sub">真 Host（我们的代码）+ <b style="color:#8fc6e0">真 MCP server</b> · 端到端</span>
       <span class="badge" id="handshake">握手中…</span>
     </header>
 
@@ -143,6 +143,13 @@
               Host 主动推 <b>tool-input + tool-result</b> →<br />
               看 View 那边的状态行有没有变成「收到 Host 推来的 tool-result」。
             </div>
+          </div>
+        </div>
+        <div class="card">
+          <h2>连的是谁</h2>
+          <div class="body" style="font-size:11.5px;">
+            <div><span style="color:#6b6b75">server </span><span id="server">—</span></div>
+            <div style="margin-top:5px"><span style="color:#6b6b75">tool </span><span id="tool">—</span></div>
           </div>
         </div>
         <div class="card grow">

@@ -1,58 +1,61 @@
 /**
- * 通道试验台（宿主侧）—— 用**产品的 host 原语**（`lib/workbench/host.ts`）
- * + **桩 server**，把 D12 §6 的三条通道跑通、看它们怎么工作。
+ * 通道试验台（宿主侧）—— **真 MCP server** + **产品 host 原语**。
  *
- * ## 屏幕上三块落点
+ * ## 这一步验的是什么（跟之前不同）
  *
- *   【对话】      ← `ui/message` 落这里（role: "user"，人看得见）
- *   【待发上下文】 ← `ui/update-model-context` 落这里（**覆盖**，只留最后一条）
- *   【工具往返】  ← `tools/call` 的请求 / 响应
+ * 之前：桩 client —— 验的是**通道语义**（`ui/message` 等），不依赖外部。
+ * 现在：**真 server** —— 验的是**端到端**：
  *
- * ## ⚠️ 这里**不复制 host 逻辑**
- * 早先这一版自己写了一遍 bridge/handler —— 那等于"验了个副本"，产品代码没被验到。
- * 现在直接调 `createBridge` / `attachView`（就是 webui 里跑的那两个函数），
- * 只把**网络对面**（MCP server）换成桩。
+ *   连 HTTP MCP server → `tools/list` 发现 `ui://` → `resources/read` 拿 HTML
+ *   → 塞进 iframe → 握手 → 喂 `tool-input` / `tool-result`
+ *
+ * ⚠️ 这条链路**之前一次都没跑过** —— 产品代码连的地址是 fixtures 里的假地址。
+ *
+ * ## server 是哪来的
+ *
+ * 官方 `ext-apps` 的 **quickstart** 示例（`get-time`），正好监听 3001
+ * （= fixtures 里写的那个地址）。
  */
 
-import { createStubClient } from "./stub-client";
-import { attachView, createBridge, type HostEvent } from "../lib/workbench/host";
+import {
+  attachView,
+  connectServer,
+  createBridge,
+  feedTool,
+  readUiResource,
+  type HostEvent,
+  type ServerConnection,
+} from "../lib/workbench/host";
 import type { AppBridge } from "@modelcontextprotocol/ext-apps/app-bridge";
+
+const SERVER_URL = "http://localhost:3001/mcp";
 
 // ============ 三个落点 ============
 const convo: { role: string; text: string }[] = [];
-/** 快照：只有这一条会进模型（标准原文：Each request **overwrites** the previous） */
 let snapshot: string | null = null;
-/** 历史：证明"被覆盖"—— 它们**不会**进模型 */
 const snapshotHistory: string[] = [];
 const rounds: { req: string; res: string }[] = [];
 const logs: string[] = [];
 
-// ============ 渲染 ============
 const $ = (id: string) => document.getElementById(id)!;
+const escapeHtml = (s: string) =>
+  s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
 
 function log(s: string) {
   logs.unshift(`${new Date().toLocaleTimeString()}  ${s}`);
   $("log").textContent = logs.slice(0, 40).join("\n");
 }
 
-const escapeHtml = (s: string) =>
-  s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
-
 function render() {
   $("convo").innerHTML = convo.length
     ? convo
-        .map(
-          (m) =>
-            `<div class="msg"><span class="role">${m.role}</span>${escapeHtml(m.text)}</div>`,
-        )
+        .map((m) => `<div class="msg"><span class="role">${m.role}</span>${escapeHtml(m.text)}</div>`)
         .join("")
     : `<div class="ph">（还没人说话）</div>`;
-
   $("snap").innerHTML = snapshot
     ? `<div class="msg">${escapeHtml(snapshot)}</div>`
     : `<div class="ph">（没有待发上下文）</div>`;
   $("snap-count").textContent = `${snapshotHistory.length} 次上报 → 只有最后 1 条进模型`;
-
   $("rounds").innerHTML = rounds.length
     ? rounds
         .map(
@@ -63,20 +66,18 @@ function render() {
     : `<div class="ph">（还没有工具调用）</div>`;
 }
 
-// ============ 事件出口（跟 App.svelte 里那个是同一个形状）============
+// ============ 事件出口（跟 App.svelte 里那个形状一样）============
 function onEvent(e: HostEvent) {
   switch (e.type) {
     case "log":
       log(e.text);
       break;
     case "message":
-      // ① ui/message → 落进对话
       convo.push({ role: e.role, text: e.text });
       log(`① ui/message 落进对话：${e.text.slice(0, 40)}`);
       render();
       break;
     case "context":
-      // ② 覆盖快照，不进对话
       snapshot = e.text;
       snapshotHistory.unshift(e.text);
       log(`② 快照被覆盖（第 ${e.seq} 次）：${e.text.slice(0, 40)}`);
@@ -88,44 +89,77 @@ function onEvent(e: HostEvent) {
   }
 }
 
-// ============ 桩 server ============
-const client = createStubClient({
-  log: (s) => onEvent({ type: "log", text: s }),
-  onToolCall: (name, args, result) => {
+// ============ 真 Host + 真 server ============
+let bridge: AppBridge | null = null;
+let conn: ServerConnection | null = null;
+
+/**
+ * 每个工具调用的落点。
+ *
+ * ## ⚠️ 截的是 `request`，**不是** `callTool`（实测踩过）
+ *
+ * 先截了 `client.callTool` —— 结果**只记到我自己发的调用**（`feedTool`），
+ * View 里点按钮那次**没记上**。
+ *
+ * 原因（读源码验证过）：`AppBridge` 转发 View 的 `tools/call` 走的是
+ * **`client.request({ method: "tools/call", ... })`** —— 不是 `callTool`
+ * （bridge 内部只用了 client 的三个方法：`getServerCapabilities` /
+ *  `request` / `setNotificationHandler`）。
+ *
+ * ⇒ 截 `request` 能**同时覆盖两条路**（`client.callTool` 内部也是转成 request 的）。
+ *
+ * 这也是将来要接进事件总线的地方（TODO(#event-bus)）。
+ */
+function traceToolCalls(c: ServerConnection) {
+  const orig = c.client.request.bind(c.client);
+  (c.client as { request: unknown }).request = async (req: {
+    method: string;
+    params?: { name?: string; arguments?: unknown };
+  }) => {
+    if (req.method !== "tools/call") return orig(req as never);
+    const t0 = Date.now();
+    const res = await orig(req as never);
     rounds.unshift({
-      req: `${name}(${JSON.stringify(args ?? {})})`,
-      res: JSON.stringify((result as { content?: unknown }).content ?? result).slice(0, 160),
+      req: `${req.params?.name}(${JSON.stringify(req.params?.arguments ?? {})})  ${Date.now() - t0}ms`,
+      res: JSON.stringify((res as { content?: unknown }).content ?? res).slice(0, 200),
     });
     render();
-  },
-});
-
-// ============ 真 Host（产品代码）+ 桩 server ============
-let bridge: AppBridge | null = null;
+    return res;
+  };
+}
 
 async function boot() {
   const iframe = $("view") as HTMLIFrameElement;
 
-  // ③ tools/call：不设 oncalltool → 用 SDK 默认转发给上面的桩 client（开箱即通）
-  bridge = createBridge(client, onEvent);
-  onEvent({ type: "log", text: "③ tools/call：未接管 oncalltool，走 SDK 默认转发" });
+  // ① 连真 server（产品代码）
+  conn = await connectServer(SERVER_URL, onEvent);
+  traceToolCalls(conn); // 真路径也要看得见往返
+  $("server").textContent = `${SERVER_URL} · ${conn.tools.length} 个工具`;
 
-  await attachView(bridge, iframe, "/view.html", onEvent);
+  const uiTool = conn.uiTools[0];
+  if (!uiTool) throw new Error("这个 server 没有带 UI 的工具（_meta.ui.resourceUri）");
+  $("tool").textContent = `${uiTool.name} → ${uiTool.resourceUri}`;
+
+  // ② 从 ui:// 读 HTML —— ⭐ 真实世界走这条（不是给 iframe 一个 URL）
+  const html = await readUiResource(conn, uiTool.resourceUri, onEvent);
+
+  // ③ 建 bridge + 接上 View（先 connect，后导航）
+  bridge = createBridge(conn.client, onEvent);
+  await attachView(bridge, iframe, { kind: "html", html }, onEvent);
 
   $("handshake").textContent = "✓ 已握手";
   $("handshake").className = "badge ok";
+
+  // ④ 喂数据（标准：`tool-input` 是 MUST）
+  await feedTool(conn, bridge, uiTool.name, {}, onEvent);
+  log("✅ 端到端跑通：连 server → 发现 ui:// → 读 HTML → 渲染 → 喂数据");
 }
 
-// ============ Host → View 的反向通道 ============
-$("btn-feed").addEventListener("click", () => {
-  if (!bridge) return;
-  bridge.sendToolInput({ arguments: {} });
-  void client
-    .request({ method: "tools/call", params: { name: "get-time", arguments: {} } })
-    .then((r) => {
-      bridge!.sendToolResult(r as never);
-      onEvent({ type: "log", text: "⑥ 已推 tool-input + tool-result 给 View（反向通道）" });
-    });
+// ============ 反向通道：Host 主动推 tool-result 给 View ============
+$("btn-feed").addEventListener("click", async () => {
+  if (!bridge || !conn) return;
+  const tool = conn.uiTools[0]?.name ?? "get-time";
+  await feedTool(conn, bridge, tool, {}, onEvent);
 });
 
 render();

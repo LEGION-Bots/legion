@@ -223,10 +223,25 @@ export function createBridge(client: Client, emit: HostEmit = () => {}) {
  *   如果先让 iframe 加载完，View 会立刻发 `ui/initialize`——
  *   此时若宿主还没监听，那条消息就丢了（实测表现为 View 报 `Method not found`）。
  */
+/**
+ * View 的来源 —— **两种**：
+ *
+ * | kind | 什么时候用 |
+ * |---|---|
+ * | `url`  | 夹具期 / 现成 URL（**简化路径**） |
+ * | `html` | 从 `ui://` 读到的 HTML —— ⭐ **真实世界走这条** |
+ *
+ * ⚠️ `html` 模式下**不能**用普通导航：HTML 是字符串，得先变成浏览器能加载的东西。
+ * 这里用 `srcdoc`。**隔离问题见 TODO**（标准里 View 应该走独立源）。
+ */
+export type ViewSource =
+  | { kind: "url"; url: string }
+  | { kind: "html"; html: string };
+
 export async function attachView(
   bridge: AppBridge,
   iframe: HTMLIFrameElement,
-  src: string,
+  view: ViewSource,
   emit: HostEmit = () => {},
 ): Promise<void> {
   const log = logVia(emit);
@@ -245,8 +260,16 @@ export async function attachView(
   log("③ bridge.connect()（开始监听 View）…");
   await bridge.connect(new PostMessageTransport(win, win));
 
-  log("④ 加载 View …");
-  iframe.src = src; // 导航在监听建立【之后】——不会漏掉 ui/initialize
+  log(`④ 加载 View（${view.kind === "html" ? `${view.html.length} 字节 HTML` : view.url}）…`);
+  // 导航在监听建立【之后】——不会漏掉 ui/initialize
+  if (view.kind === "url") {
+    iframe.src = view.url;
+  } else {
+    // ⚠️ TODO(隔离)：srcdoc 的 origin 继承父页面 ⇒ **同源，不隔离**。
+    //    标准期望 View 走独立源（D11「View 走独立源则隔离成立」）。
+    //    真隔离要 sandbox iframe（不给 allow-same-origin）或独立 host 上的页面 —— 待验。
+    iframe.srcdoc = view.html;
+  }
 
   await initialized;
 }

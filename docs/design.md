@@ -813,6 +813,43 @@ spec 明确分了两条路：
 | 真实报文（postMessage 钩子） | `ui/notifications/sandbox-proxy-ready` → `ui/initialize`(id:1) → `size-changed` → `initialized` → `ui/initialize`(id:0) → ...（**共 11 条**） |
 | `visibility` 实证 | Excalidraw 的 5 个工具中，`create_view`/`read_me` = `["model","app"]`，`export_to_excalidraw`/`save_checkpoint` = `["app"]`（**UI 专属**） |
 
+#### ⭐ 实测证据（2026-10-14）：**legion 产品代码端到端跑通真 MCP server**
+
+> 上面那次（10-13）是在**别人的 host**（MCPJam）里看。
+> 这次是**我们自己的代码**真的连上了 server —— **第一次**。
+
+**server 是哪来的**：官方 `ext-apps` 的 **quickstart**（`get-time`），
+监听 `:3001` —— **正好是 fixtures 里写的那个地址**（`http://localhost:3001/mcp`）。
+
+**跑通的链路**（每一步都有日志，见 `probe.html`）：
+
+```
+① 连 MCP server（HTTP / streamable）      → ✓ 1 个工具
+② tools/list 发现 ui://                   → ui://get-time/mcp-app.html
+③ resources/read 读 HTML                  → 238251 字节（**完全内联，不依赖 CDN**）
+④ 塞进 iframe + 握手                       → ✓ initialized
+⑤ 喂 tool-input / tool-result             → View 显示 "Server Time: ..."
+⑥ View 点按钮 → tools/call 往返            → 时间真的更新（2~7ms）
+```
+
+**两个实测细节（读源码猜不到）**：
+
+1. **`_meta` 里新旧两种写法都在**：`{"ui":{"resourceUri":...}}` **和** `"ui/resourceUri":...` —— 证实 `getToolUiResourceUri` 的兼容逻辑确实有必要。
+2. ⚠️ **`AppBridge` 转发 View 的 `tools/call` 走的是 `client.request()`，不是 `client.callTool()`。**
+   （做探针时先截了 `callTool` → **只记到我们自己发的调用**，View 点按钮那次没记上。
+   改成截 `request` 才两条路都覆盖。）**将来接管 `oncalltool` 时务必记住这条。**
+
+**⚠️ 一处跟官方做法的差异（我们简化了，隔离不成立）**：
+
+| | iframe `sandbox` | 内容来源 |
+|---|---|---|
+| **官方（MCPJam）** | `allow-same-origin ...` | `src=.../sandbox-proxy` ← **独立源** |
+| **我们（当前）** | 同上 | **`srcdoc`** ← **同源** |
+
+⇒ `srcdoc` 的 origin 继承父页面 + `allow-same-origin` ⇒ **View 能访问父页面 DOM = 没隔离**。
+（D11 那句「View 走独立源则隔离成立」我们**还没做到**。）
+⬜ **TODO(隔离)**：要真隔离，得走官方那条 —— 独立源的代理页，或去掉 `allow-same-origin`。**待验。**
+
 #### 结论
 
 > **legion 不是发明协议，是做「有观点的 Host」**：把 MCP Apps 从「对话里的产物」提升为「**独立入口的常驻工作台**」。
@@ -1320,6 +1357,11 @@ lib/events/
 - **⭐ 领域模型定稿**：`profile ↔ agent = 1:1`（一个 agent = 永远同一个会话 ⇒ 撤掉 `Session` 轴）；
   **影分身不进住户表**（是 agent 自己的 subagent 工具），只有**外派**才是住户；
   路由只能靠"谁发的"，**不能用传输层 sessionId**（那是每条连接的）
+- **⭐⭐ 端到端跑通真 MCP server**（第一次）：legion 产品代码连官方 quickstart（`:3001`）
+  → 发现 `ui://` → 读 HTML → 渲染 → 握手 → 喂数据 → View 点按钮工具往返。
+  产品路径（主界面那个「时间工作台」）实测通过。
+  ⚠️ 两处发现：`AppBridge` 转发 `tools/call` 走 `client.request`（不是 `callTool`）；
+  我们用 `srcdoc`（同源）⇒ **隔离还没做到**（官方走 `sandbox-proxy` 独立源）—— 记了 TODO(隔离)
 
 ### 2026-10-13 · 骨架期
 

@@ -21,6 +21,7 @@
 
 import {
   attachView,
+  readUiResource,
   connectServer,
   createBridge,
   feedTool,
@@ -53,9 +54,8 @@ export type SessionState = {
 export type WorkbenchTarget = {
   id: string;
   serverUrl: string;
+  /** 入口工具名 —— View 的 `ui://` 资源地址**从它推导**（`tools/list` 里带出来的） */
   tool: string;
-  /** View 的 HTML 来源。MVP 先给现成 URL；正路是 `readUiResource()` 拿 HTML 再喂 */
-  viewUrl: string;
 };
 
 /**
@@ -165,8 +165,19 @@ export function createWorkbenchRuntimes() {
         if (cancelled) return;
         patch(target.id, { uiTools: conn.uiTools });
 
+        // ⭐ 从**发现到的** ui:// 资源读 HTML —— 真实世界走这条
+        //    （不是给 iframe 一个 URL；那个 viewUrl 是夹具期的假替身）
+        const uiTool = conn.uiTools.find((t) => t.name === target.tool);
+        if (!uiTool) {
+          throw new Error(
+            `server 上没有带 UI 的工具 ${target.tool}（有的是：${conn.uiTools.map((t) => t.name).join(", ") || "无"}）`,
+          );
+        }
+        const html = await readUiResource(conn, uiTool.resourceUri, emit);
+        if (cancelled) return;
+
         const bridge = createBridge(conn.client, emit);
-        await attachView(bridge, el, target.viewUrl, emit);
+        await attachView(bridge, el, { kind: "html", html }, emit);
         if (cancelled) return;
 
         await feedTool(conn, bridge, target.tool, {}, emit);

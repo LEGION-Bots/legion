@@ -55,7 +55,6 @@
       id: wb.id,
       serverUrl: wb.mcp.serverUrl,
       tool: wb.mcp.tool,
-      viewUrl: wb.mcp.viewUrl,
     };
     sessions.sync(target, el);
   });
