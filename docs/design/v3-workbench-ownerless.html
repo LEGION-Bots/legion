@@ -1,0 +1,595 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>legion UI · v3 preview · 无主理人工作台 + 工作台入口</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body {
+    background: #08080a;
+    overflow: hidden;
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", Arial, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .app {
+    position: absolute; left: 50%; top: 50%;
+    width: 1929px; height: 1004px;
+    background: #0f0f13;
+    border-radius: 14px;
+    overflow: hidden;
+    display: flex; flex-direction: column;
+    box-shadow: 0 40px 120px rgba(0,0,0,.75), 0 0 0 1px #232329;
+    transform-origin: center center;
+  }
+
+  .titlebar { height: 44px; flex: 0 0 44px; display: flex; align-items: center; gap: 16px; padding: 0 16px; }
+  .lights { display: flex; gap: 8px; }
+  .lights i { width: 12px; height: 12px; border-radius: 50%; display: block; }
+  .lights i:nth-child(1) { background: #ff5f57; }
+  .lights i:nth-child(2) { background: #febc2e; }
+  .lights i:nth-child(3) { background: #28c840; }
+  .app-title { font-size: 13px; color: #66666f; letter-spacing: .4px; }
+
+  .app-body { flex: 1; min-height: 0; display: flex; gap: 12px; padding: 0 8px 8px; }
+  .pane { background: #14141a; border: 1px solid #232329; border-radius: 12px; }
+
+  /* ---- 最左图标栏 ---- */
+  .rail {
+    width: 76px; flex: 0 0 76px;
+    display: flex; flex-direction: column; align-items: center;
+    padding: 14px 0; gap: 6px;
+    background: #131318;
+  }
+  .rail-btn {
+    position: relative;
+    width: 48px; height: 48px; border-radius: 12px;
+    border: 1px solid transparent; background: transparent;
+    color: #8b8b96;
+    display: grid; place-items: center; cursor: pointer;
+    transition: background .15s, color .15s, border-color .15s;
+  }
+  .rail-btn svg { display: block; }
+  .rail-btn:hover { background: #1e1e26; color: #c9c9d2; }
+  .rail-btn.active { background: rgba(245,165,36,.14); border-color: rgba(245,165,36,.45); color: #f5a524; }
+  /* 无主理人的工作台：虚线框（"空位"的视觉） */
+  .rail-btn.ownerless { border-color: #33333d; border-style: dashed; }
+  .rail-btn.active.ownerless { border-color: rgba(245,165,36,.5); border-style: solid; }
+  .rail-sep { width: 32px; height: 1px; background: #2a2a32; margin: 6px 0; }
+  .rail-spacer { flex: 1; }
+  .rail-label { height: 14px; line-height: 14px; font-size: 10px; color: #55555f; letter-spacing: .6px; margin: 0 0 4px; }
+
+  .rail-btn::after {
+    content: attr(data-label);
+    position: absolute; left: calc(100% + 12px); top: 50%;
+    transform: translateY(-50%) translateX(-4px);
+    height: 28px; display: flex; align-items: center;
+    padding: 0 11px; white-space: nowrap;
+    background: #26262f; border: 1px solid #3a3a45; border-radius: 8px;
+    color: #e4e4ec; font-size: 12.5px; font-weight: 500; letter-spacing: .2px;
+    box-shadow: 0 10px 28px rgba(0,0,0,.55);
+    opacity: 0; pointer-events: none; z-index: 30;
+    transition: opacity .13s ease, transform .13s ease;
+  }
+  .rail-btn::before {
+    content: ""; position: absolute; left: calc(100% + 6px); top: 50%;
+    margin-top: -4px; width: 8px; height: 8px;
+    background: #26262f; border-left: 1px solid #3a3a45; border-bottom: 1px solid #3a3a45;
+    transform: rotate(45deg) scale(.6); transform-origin: center;
+    opacity: 0; pointer-events: none; z-index: 30;
+    transition: opacity .13s ease, transform .13s ease;
+  }
+  .rail-btn:hover::after { opacity: 1; transform: translateY(-50%) translateX(0); }
+  .rail-btn:hover::before { opacity: 1; transform: rotate(45deg) scale(1); }
+
+  /* ---- 会话列表 ---- */
+  .sessions { width: 268px; flex: 0 0 268px; display: flex; flex-direction: column; padding: 0 12px 12px; }
+  .pane-head { height: 52px; flex: 0 0 52px; display: flex; align-items: center; padding: 0 6px; }
+  .pane-head .t { font-size: 12.5px; color: #7d7d87; letter-spacing: .5px; }
+  .pane-head .plus { margin-left: auto; width: 26px; height: 26px; border-radius: 8px; border: 1px solid #2b2b34; background: #1b1b22; color: #8f8f99; font-size: 15px; display: grid; place-items: center; cursor: pointer; }
+  .sess-list { display: flex; flex-direction: column; gap: 8px; }
+  .session { display: flex; gap: 11px; align-items: center; padding: 9px; border-radius: 10px; border: 1px solid transparent; cursor: pointer; transition: background .15s, border-color .15s; }
+  .session:hover { background: #191920; }
+  .session.active { background: #1c1c23; border-color: #2c2c35; }
+  .av { width: 42px; height: 42px; flex: 0 0 42px; border-radius: 10px; background: #21212a; color: #a5a5b1; display: grid; place-items: center; font-size: 15px; }
+  .session.active .av { background: rgba(245,165,36,.15); color: #f5a524; }
+  .sess-meta { min-width: 0; flex: 1; }
+  .sess-name { font-size: 13.5px; color: #e3e3ea; font-weight: 600; }
+  .sess-prev { font-size: 12px; color: #74747e; margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sess-wb {
+    flex: 0 0 auto; width: 24px; height: 24px; border-radius: 8px;
+    background: #1e1e26; border: 1px solid #2c2c35; color: #7d7d87;
+    display: grid; place-items: center; font-size: 11.5px;
+  }
+  .session.active .sess-wb { color: #f5a524; border-color: rgba(245,165,36,.42); background: rgba(245,165,36,.12); }
+
+  /* ---- 会话主区 ---- */
+  .chat { width: 712px; flex: 0 0 712px; background: #101015; display: flex; flex-direction: column; overflow: hidden; }
+  /* ⭐ 无主理人：聊天区让位，整个右侧归工作台 */
+  .app.ownerless .chat { display: none; }
+  .chat-head { height: 56px; flex: 0 0 56px; display: flex; align-items: center; gap: 10px; padding: 0 14px 0 18px; border-bottom: 1px solid #202027; }
+  .av-sm { width: 30px; height: 30px; border-radius: 9px; background: rgba(245,165,36,.15); color: #f5a524; display: grid; place-items: center; font-size: 13px; }
+  .chat-title { font-size: 14px; color: #e6e6ec; font-weight: 600; }
+  .chat-sub { font-size: 11.5px; color: #6b6b75; }
+  .dots { color: #6b6b75; font-size: 16px; letter-spacing: 1px; padding: 0 4px; }
+
+  /* ⭐ 新：聊天头里的工作台入口（类比微信私聊 → 点开他的视频号） */
+  .wb-entry {
+    margin-left: auto;
+    height: 30px; padding: 0 11px; border-radius: 8px;
+    border: 1px solid #2b2b34; background: #1a1a21; color: #a9a9b4;
+    font-family: inherit; font-size: 12.5px; cursor: pointer;
+    display: flex; align-items: center; gap: 7px;
+    transition: background .15s, color .15s, border-color .15s;
+  }
+  .wb-entry:hover { background: #23232b; color: #e6e6ec; border-color: #3a3a45; }
+  .wb-entry.on { border-color: rgba(245,165,36,.45); background: rgba(245,165,36,.12); color: #f5a524; }
+  .wb-entry svg { display: block; }
+
+  .msgs { flex: 1; min-height: 0; padding: 34px 30px; display: flex; flex-direction: column; gap: 28px; }
+  .msg { display: flex; flex-direction: column; gap: 8px; max-width: 72%; }
+  .msg.right { align-self: flex-end; align-items: flex-end; }
+  .who { font-size: 12px; color: #75757f; }
+  .bubble { font-size: 14px; line-height: 1.5; color: #dcdce3; background: #1c1c23; border: 1px solid #2a2a33; border-radius: 12px; padding: 11px 16px; }
+  .msg.right .bubble { background: rgba(245,165,36,.11); border-color: rgba(245,165,36,.32); color: #f1dcb9; }
+
+  .composer { flex: 0 0 auto; height: 200px; margin: 0 22px 22px; padding: 14px; border: 1px solid #2a2a33; border-radius: 12px; background: #15151b; display: flex; flex-direction: column; }
+  .composer .ph { font-size: 14px; color: #5c5c66; }
+  .composer-bar { margin-top: auto; display: flex; align-items: center; gap: 10px; }
+  .round { width: 34px; height: 34px; border-radius: 50%; border: 1px solid #2f2f39; background: #1d1d25; color: #98989f; font-size: 17px; display: grid; place-items: center; }
+  .round.send { margin-left: auto; background: rgba(245,165,36,.16); border-color: rgba(245,165,36,.45); color: #f5a524; }
+  .bar-spacer { flex: 1; }
+
+  /* ---- 右栏：工作台 ---- */
+  .workbench { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
+
+  .wb-head { height: 52px; flex: 0 0 52px; display: flex; align-items: center; gap: 10px; padding: 0 14px; border-bottom: 1px solid #202027; }
+  .wb-badge { width: 26px; height: 26px; flex: 0 0 26px; border-radius: 8px; background: rgba(245,165,36,.13); border: 1px solid rgba(245,165,36,.38); color: #f5a524; display: grid; place-items: center; font-size: 12px; }
+  .wb-badge.dim { background: #1c1c22; border-color: #33333d; color: #7d7d87; }
+  .wb-name { font-size: 13.5px; color: #e6e6ec; font-weight: 600; }
+  .owner { display: flex; align-items: center; gap: 5px; height: 24px; padding: 0 9px; border-radius: 12px; background: #1a1a21; border: 1px solid #2a2a33; font-size: 11.5px; color: #8d8d98; }
+  .owner b { color: #c9c9d2; font-weight: 600; }
+  .owner #owner-text { display: flex; align-items: center; gap: 5px; }
+  .app.ownerless .owner { border-style: dashed; border-color: #3a3a45; color: #6b6b75; }
+  .claim { display: none; margin-left: 6px; height: 20px; padding: 0 8px; border-radius: 10px; border: 1px solid rgba(245,165,36,.4); background: rgba(245,165,36,.1); color: #f0b862; font-family: inherit; font-size: 11px; cursor: pointer; align-items: center; }
+  .app.ownerless .claim { display: inline-flex; }
+  .claim:hover { background: rgba(245,165,36,.18); }
+  .wb-head-spacer { flex: 1; }
+  .wb-close { width: 26px; height: 26px; border-radius: 8px; border: 1px solid #2b2b34; background: #1a1a21; color: #8f8f99; font-size: 14px; display: none; place-items: center; cursor: pointer; }
+  .app.ownerless .wb-close { display: grid; }
+  .wb-close:hover { background: #23232b; color: #e6e6ec; }
+
+  .src-bar { height: 30px; flex: 0 0 30px; display: flex; align-items: center; gap: 8px; padding: 0 14px; border-bottom: 1px solid #1c1c22; font-size: 11.5px; color: #5f5f69; letter-spacing: .2px; }
+  .src-dot { width: 6px; height: 6px; border-radius: 50%; background: #4a9d6e; }
+  .app.ownerless .src-dot { background: #6b6b75; }
+  .src-tag { margin-left: auto; border: 1px solid #26262f; border-radius: 6px; padding: 2px 7px; font-size: 10.5px; color: #6b6b75; }
+
+  .page { position: relative; flex: 1; min-height: 0; background: #0d0d11; overflow: hidden; }
+  .view { height: 100%; overflow: auto; }
+  .pg { padding: 26px 30px; }
+
+  .navbar { flex: 0 0 64px; display: flex; align-items: stretch; border-top: 1px solid #202027; background: #111116; padding: 0 8px; }
+  .nav-item { flex: 1; margin: 6px 3px; border: 0; border-radius: 10px; background: transparent; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px; color: #6e6e78; font-family: inherit; font-size: 11px; letter-spacing: .3px; cursor: pointer; transition: color .15s, background .15s; }
+  .nav-item svg { display: block; }
+  .nav-item:hover { color: #a9a9b4; background: #191920; }
+  .nav-item.active { color: #f5a524; background: rgba(245,165,36,.09); }
+
+  .pg-title { font-size: 16px; color: #c9c9d2; font-weight: 600; }
+  .pg-sub { font-size: 11.5px; color: #5f5f69; margin-top: 5px; }
+  .app.ownerless .pg { padding: 26px 40px; }
+  .stat-row { display: flex; gap: 12px; margin-top: 20px; }
+  .stat { flex: 1; height: 76px; border: 1px solid #212128; border-radius: 10px; background: #14141a; padding: 12px 14px; }
+  .stat .k { font-size: 11.5px; color: #6b6b75; }
+  .stat .v { font-size: 22px; color: #a8a8b3; margin-top: 6px; font-weight: 600; }
+  .list-head { font-size: 12.5px; color: #7b7b85; margin: 26px 0 12px; }
+  .row { display: flex; align-items: center; gap: 12px; padding: 10px; border-radius: 10px; background: #121217; border: 1px solid #1e1e25; margin-bottom: 8px; }
+  .thumb { width: 54px; height: 38px; flex: 0 0 54px; border-radius: 7px; background: #1d1d25; }
+  .lines { flex: 1; display: flex; flex-direction: column; gap: 7px; }
+  .l1 { height: 9px; width: 42%; border-radius: 4px; background: #26262f; }
+  .l2 { height: 8px; width: 68%; border-radius: 4px; background: #1d1d25; }
+  .badge { font-size: 11px; color: #6f6f79; border: 1px solid #26262f; border-radius: 6px; padding: 3px 8px; white-space: nowrap; }
+  .badge.up { color: #6fae86; border-color: #2b4536; }
+  .badge.down { color: #b57878; border-color: #452b2b; }
+
+  .ask-btn { margin-top: 20px; height: 36px; padding: 0 16px; border-radius: 9px; border: 1px solid rgba(245,165,36,.42); background: rgba(245,165,36,.12); color: #f0b862; font-family: inherit; font-size: 13px; cursor: pointer; display: flex; align-items: center; gap: 8px; width: fit-content; }
+  .ask-btn:hover { background: rgba(245,165,36,.18); }
+  .ask-hint { font-size: 11.5px; color: #5f5f69; margin-top: 8px; }
+  .app.ownerless .ask-btn, .app.ownerless .ask-hint { display: none; }
+
+  /* ⭐ 无主理人：说明条（替换"求帮忙"按钮出口） */
+  .no-owner-note {
+    display: none;
+    margin-top: 22px; padding: 14px 16px; border-radius: 10px;
+    border: 1px dashed #3a3a45; background: #121217;
+    font-size: 12.5px; line-height: 1.75; color: #7d7d87; max-width: 560px;
+  }
+  .no-owner-note b { color: #a9a9b4; }
+  .app.ownerless .no-owner-note { display: block; }
+
+  /* ---- 提示 ---- */
+  .toast {
+    position: absolute; left: 50%; top: 12px; transform: translateX(-50%) translateY(-6px);
+    height: 30px; display: flex; align-items: center; gap: 8px;
+    padding: 0 13px; border-radius: 15px; white-space: nowrap;
+    background: #23232b; border: 1px solid #3a3a45; color: #d8d8e0;
+    font-size: 12px; box-shadow: 0 10px 28px rgba(0,0,0,.55);
+    opacity: 0; pointer-events: none; transition: opacity .2s ease, transform .2s ease;
+    z-index: 20;
+  }
+  .toast.on { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+  .note { position: absolute; z-index: 7; padding: 6px 10px; border-radius: 8px; line-height: 1.55; border: 1px dashed rgba(224,49,49,.8); background: rgba(224,49,49,.08); color: #f08d8d; font-size: 12px; pointer-events: none; }
+  .note b { color: #ffb0b0; }
+  /* 标注跟着状态走：两种状态的布局不同，同一套坐标躲不开 */
+  .note[data-when="media"] { display: none; }
+  .app:not(.ownerless) .note[data-when="media"] { display: block; }
+  .note[data-when="ownerless"] { display: none; }
+  .app.ownerless .note[data-when="ownerless"] { display: block; }
+  .hint { position: absolute; right: 20px; top: 15px; font-size: 11.5px; color: #4a4a53; }
+</style>
+</head>
+<body>
+<div class="app" id="app">
+
+  <div class="titlebar">
+    <div class="lights"><i></i><i></i><i></i></div>
+    <div class="app-title">legion</div>
+  </div>
+
+  <div class="app-body">
+
+    <!-- ① 图标栏 -->
+    <aside class="pane rail">
+      <button class="rail-btn" data-label="工具">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.106-3.105c.32-.322.863-.22.983.218a6 6 0 0 1-8.259 7.057l-7.91 7.91a1 1 0 0 1-2.999-3l7.91-7.91a6 6 0 0 1 7.057-8.259c.438.12.54.662.219.984z"/>
+        </svg>
+      </button>
+      <button class="rail-btn" data-label="聊天">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"/>
+        </svg>
+      </button>
+      <button class="rail-btn" data-label="智能体">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/>
+          <path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/>
+        </svg>
+      </button>
+
+      <div class="rail-sep"></div>
+      <div class="rail-label">工作台</div>
+
+      <!-- 有主理人：实线框 -->
+      <button class="rail-btn wb-btn active" data-wb="media" data-label="自媒体工作台 · 主理人 阿呆">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M11 6a13 13 0 0 0 8.4-2.8A1 1 0 0 1 21 4v12a1 1 0 0 1-1.6.8A13 13 0 0 0 11 14H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z"/>
+          <path d="M6 14a12 12 0 0 0 2.4 7.2 2 2 0 0 0 3.2-2.4A8 8 0 0 1 10 14"/>
+          <path d="M8 6v8"/>
+        </svg>
+      </button>
+      <button class="rail-btn wb-btn" data-wb="web" data-label="网页设计工作台 · 主理人 er">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <rect width="18" height="7" x="3" y="3" rx="1"/>
+          <rect width="9" height="7" x="3" y="14" rx="1"/>
+          <rect width="5" height="7" x="16" y="14" rx="1"/>
+        </svg>
+      </button>
+
+      <!-- ⭐ 无主理人：虚线框（空位） -->
+      <button class="rail-btn wb-btn ownerless" data-wb="stock" data-label="股票工作台 · 无主理人 · 点它直接打开">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M9 5v4"/><rect width="4" height="6" x="7" y="9" rx="1"/><path d="M9 15v2"/>
+          <path d="M17 3v2"/><rect width="4" height="8" x="15" y="5" rx="1"/><path d="M17 13v3"/>
+          <path d="M3 3v16a2 2 0 0 0 2 2h16"/>
+        </svg>
+      </button>
+
+      <div class="rail-spacer"></div>
+      <div class="rail-sep"></div>
+      <button class="rail-btn" data-label="设置">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/>
+          <circle cx="12" cy="12" r="3"/>
+        </svg>
+      </button>
+    </aside>
+
+    <!-- ② 会话列表 -->
+    <aside class="pane sessions">
+      <div class="pane-head">
+        <div class="t">会话</div>
+        <div class="plus">＋</div>
+      </div>
+      <div class="sess-list">
+        <div class="session active" data-sess="dai" data-wb="media">
+          <div class="av">呆</div>
+          <div class="sess-meta">
+            <div class="sess-name">阿呆</div>
+            <div class="sess-prev">收工，晚安</div>
+          </div>
+          <div class="sess-wb">自</div>
+        </div>
+        <div class="session" data-sess="er" data-wb="web">
+          <div class="av">er</div>
+          <div class="sess-meta">
+            <div class="sess-name">er</div>
+            <div class="sess-prev">上次说的…</div>
+          </div>
+          <div class="sess-wb">网</div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- ③ 会话主区 -->
+    <main class="pane chat" id="chat-pane">
+      <div class="chat-head">
+        <div class="av-sm" id="chat-av">呆</div>
+        <div class="chat-title" id="chat-title">阿呆</div>
+        <div class="chat-sub">在线</div>
+        <!-- ⭐ 工作台入口：像微信私聊里点开他的视频号 -->
+        <button class="wb-entry on" id="wb-entry">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18"/><path d="M9 21V9"/>
+          </svg>
+          <span id="wb-entry-name">自媒体工作台</span>
+        </button>
+        <div class="dots">···</div>
+      </div>
+      <div class="msgs">
+        <div class="msg right">
+          <div class="who">煊</div>
+          <div class="bubble">搞定了，我们今天收工。</div>
+        </div>
+        <div class="msg left">
+          <div class="who">阿呆</div>
+          <div class="bubble">收工，晚安 煊 🌙</div>
+        </div>
+      </div>
+      <div class="composer">
+        <div class="ph">说点什么…</div>
+        <div class="composer-bar">
+          <div class="round">＋</div>
+          <div class="bar-spacer"></div>
+          <div class="round send">□</div>
+        </div>
+      </div>
+    </main>
+
+    <!-- ④ 右栏：工作台 -->
+    <section class="pane workbench">
+      <header class="wb-head">
+        <div class="wb-badge" id="wb-badge">自</div>
+        <div class="wb-name" id="wb-name">自媒体工作台</div>
+        <div class="owner">
+          <span id="owner-text">主理人 <b>阿呆</b></span>
+          <button class="claim" id="claim-btn">＋ 指定主理人</button>
+        </div>
+        <div class="wb-head-spacer"></div>
+        <!-- v3：换工作台按钮已隐藏（1:1 之下它等价于换会话，左栏已有） -->
+        <button class="wb-close" id="wb-close">✕</button>
+      </header>
+
+      <div class="src-bar">
+        <span class="src-dot"></span>
+        <span id="src-text">media-workbench · v0.3 · 外部 MCP App（iframe 渲染）</span>
+        <span class="src-tag">MCP App</span>
+      </div>
+
+      <div class="page">
+        <div class="toast" id="toast">已切换</div>
+        <div class="view">
+          <div class="pg">
+            <div class="pg-title" id="pg-title">自媒体工作台</div>
+            <div class="pg-sub" id="pg-sub">由 host 在 iframe 中渲染 · 与对话无关，独立运行</div>
+
+            <div class="stat-row" id="stat-row"></div>
+
+            <div class="list-head" id="list-head">最近内容</div>
+            <div id="row-list"></div>
+
+            <button class="ask-btn" id="ask-btn">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>
+              </svg>
+              <span id="ask-text">让阿呆帮我把这条剪了</span>
+            </button>
+            <div class="ask-hint" id="ask-hint">↑ 点了它，这句话会<b>以「你」的身份</b>出现在左边对话里（`ui/message`）</div>
+
+            <!-- 无主理人时替换掉上面的按钮 -->
+            <div class="no-owner-note">
+              <b>这个工作台没有主理人。</b><br>
+              所以它<b>不属于任何会话</b>，也<b>没有「求帮忙」的出口</b> ——
+              `ui/message` 没有落点，无处可发（D12 §3）。<br>
+              它是一个纯粹的界面：你自己看、自己点。
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <nav class="navbar">
+        <button class="nav-item active">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+          <span>首页</span>
+        </button>
+        <button class="nav-item">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/></svg>
+          <span>行情</span>
+        </button>
+        <button class="nav-item">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+          <span>笔记</span>
+        </button>
+        <button class="nav-item">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17.925 20.056a6 6 0 0 0-11.851.001"/><circle cx="12" cy="11" r="4"/><circle cx="12" cy="12" r="10"/></svg>
+          <span>我的</span>
+        </button>
+      </nav>
+    </section>
+  </div>
+
+  <!-- ============ 设计标注 ============ -->
+  <div class="note" style="left:100px; top:292px; width:252px;">
+    <b>工作台图标两种框</b><br>
+    实线 = 有主理人（它有"人"，随会话走）<br>
+    虚线 = <b>无主理人</b>（空位，不挂会话）
+  </div>
+
+  <div class="note" data-when="media" style="left:390px; top:118px; width:286px;">
+    <b>聊天头的工作台入口</b>（v3 新增）<br>
+    类比：微信私聊某人 → 点开他的视频号。<br>
+    它 = "这个 agent 的店"。点击展开 / 收起右栏。
+  </div>
+
+  <div class="note" data-when="ownerless" style="left:100px; top:402px; width:252px;">
+    <b>无主理人：不挂会话</b><br>
+    点它 → 会话列表<b>不选中任何一行</b>，<br>
+    聊天区让位（整个右侧归工作台）。<br>
+    ✕ 返回上一个会话。
+  </div>
+
+  <div class="note" data-when="ownerless" style="left:1080px; top:112px; width:270px;">
+    <b>"让 X 帮我"按钮消失</b> —— 无主理人的直接后果<br>
+    不是设计选择，是 `ui/message` <b>没落点</b>。<br>
+    换成一段说明 + 一个<b>认领</b>出口。
+  </div>
+
+  <div class="hint">v3 · 无主理人工作台 + 工作台入口 · 点左栏虚线图标看效果</div>
+</div>
+
+<script>
+  const $ = id => document.getElementById(id);
+
+  /* 股票工作台：owner 为 null = 无主理人 */
+  const WB = {
+    media: {
+      name: '自媒体工作台', badge: '自', owner: '阿呆',
+      src: 'media-workbench · v0.3 · 外部 MCP App（iframe 渲染）',
+      title: '自媒体工作台',
+      sub: '由 host 在 iframe 中渲染 · 与对话无关，独立运行',
+      stats: [['本周发布', '3'], ['待剪辑', '2'], ['素材库', '41']],
+      head: '最近内容', badges: [['已发布',''], ['草稿',''], ['待审','']],
+      ask: '让阿呆帮我把这条剪了'
+    },
+    web: {
+      name: '网页设计工作台', badge: '网', owner: 'er',
+      src: 'webdesign-workbench · v0.2 · 外部 MCP App（iframe 渲染）',
+      title: '网页设计工作台',
+      sub: '由 host 在 iframe 中渲染 · 与对话无关，独立运行',
+      stats: [['进行中', '2'], ['待评审', '1'], ['组件库', '128']],
+      head: '设计稿', badges: [['评审中',''], ['已交付',''], ['草稿','']],
+      ask: '让 er 把这个页面按新规范重排'
+    },
+    stock: {
+      name: '股票工作台', badge: '股', owner: null,
+      src: 'stock-workbench · v0.1 · 本地 MCP App（iframe 渲染）· 无主理人',
+      title: '股票工作台',
+      sub: '纯界面：自己看、自己点 · 不参与对话',
+      stats: [['自选', '12'], ['今日预警', '2'], ['持仓', '5']],
+      head: '自选列表', badges: [['+2.1%','up'], ['-0.8%','down'], ['+4.6%','up']],
+      ask: null
+    }
+  };
+
+  function toast(msg) {
+    const t = $('toast');
+    t.textContent = msg;
+    t.classList.add('on');
+    clearTimeout(window.__tt);
+    window.__tt = setTimeout(() => t.classList.remove('on'), 2200);
+  }
+
+  function render(id, silent) {
+    const w = WB[id];
+    const ol = !w.owner;
+
+    $('app').classList.toggle('ownerless', ol);
+
+    document.querySelectorAll('.wb-btn').forEach(b => b.classList.toggle('active', b.dataset.wb === id));
+
+    // 无主理人 → 会话列表不选中任何一行（它不属于任何会话）
+    document.querySelectorAll('.session').forEach(s => {
+      s.classList.toggle('active', !ol && s.dataset.wb === id);
+    });
+
+    // 聊天头
+    $('chat-av').textContent = w.badge || '—';
+    $('chat-title').textContent = w.owner || '—';
+    $('wb-entry-name').textContent = w.name;
+
+    // 右栏头
+    $('wb-badge').textContent = w.badge;
+    $('wb-badge').classList.toggle('dim', ol);
+    $('wb-name').textContent = w.name;
+    $('owner-text').innerHTML = ol ? '无主理人' : '主理人 <b>' + w.owner + '</b>';
+    $('src-text').textContent = w.src;
+
+    // 工作台页面
+    $('pg-title').textContent = w.title;
+    $('pg-sub').textContent = w.sub;
+    $('stat-row').innerHTML = w.stats.map(s =>
+      '<div class="stat"><div class="k">' + s[0] + '</div><div class="v">' + s[1] + '</div></div>'
+    ).join('');
+    $('list-head').textContent = w.head;
+    $('row-list').innerHTML = w.badges.map(b =>
+      '<div class="row"><div class="thumb"></div><div class="lines"><div class="l1"></div><div class="l2"></div></div><div class="badge ' + b[1] + '">' + b[0] + '</div></div>'
+    ).join('');
+    if (w.ask) $('ask-text').textContent = w.ask;
+
+    // 入口按钮的 on/off（收起状态）
+    $('wb-entry').classList.toggle('on', !$('app').classList.contains('wb-collapsed'));
+
+    if (!silent) {
+      toast(ol ? '已打开「' + w.name + '」· 无主理人，不挂会话' : '已切到「' + w.name + '」· 主理人 ' + w.owner);
+    }
+  }
+
+  /* ---- 交互 ---- */
+  document.querySelectorAll('.wb-btn').forEach(b => {
+    b.addEventListener('click', () => render(b.dataset.wb));
+  });
+  document.querySelectorAll('.session').forEach(s => {
+    s.addEventListener('click', () => render(s.dataset.wb));
+  });
+
+  // 聊天头入口：展开 / 收起右栏
+  $('wb-entry').addEventListener('click', () => {
+    const app = $('app');
+    const collapsed = app.classList.toggle('wb-collapsed');
+    document.querySelector('.workbench').style.display = collapsed ? 'none' : 'flex';
+    $('wb-entry').classList.toggle('on', !collapsed);
+    toast(collapsed ? '工作台已收起' : '工作台已展开');
+  });
+
+  // 无主理人时的 ✕：回到上一个会话（这里退回首行）
+  $('wb-close').addEventListener('click', () => render('media'));
+
+  // 认领：给无主理人工作台指定一个主理人
+  $('claim-btn').addEventListener('click', () => {
+    toast('选一个 agent 来主理（1:1：已被占用的不可选）—— 待定');
+  });
+
+  // 求帮忙：演示 ui/message 代用户说话
+  $('ask-btn').addEventListener('click', () => {
+    const id = document.querySelector('.wb-btn.active').dataset.wb;
+    const w = WB[id];
+    const msgs = document.querySelector('.msgs');
+    const el = document.createElement('div');
+    el.className = 'msg right';
+    el.innerHTML = '<div class="who">煊</div><div class="bubble">' + w.ask + '</div>';
+    msgs.appendChild(el);
+    toast('已以「你」的身份发进对话（ui/message）');
+  });
+
+  render('media', true);
+
+  function fit() {
+    const s = Math.min(window.innerWidth / 1980, window.innerHeight / 1060, 1);
+    $('app').style.transform = 'translate(-50%, -50%) scale(' + s + ')';
+  }
+  window.addEventListener('resize', fit);
+  fit();
+</script>
+</body>
+</html>
