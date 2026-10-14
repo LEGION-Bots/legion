@@ -18,9 +18,10 @@
 //!
 //! | 模块 | 是什么 |
 //! |---|---|
-//! | [`domain`] | 纯类型（`AgentProfile`），无 IO |
+//! | [`domain`] | 纯类型（`AgentProfile` / `ToolPolicy` / `ToolRef`），无 IO |
 //! | [`ports`] | trait（`ProfileStore`）—— 领域对象不碰具体实现 |
 //! | [`fs_profile_store`] | 实现：**扫目录发现 agent** |
+//! | [`authority`] | **授权表** —— 谁 + 哪条工作台工具 → 允许/审批/禁止 |
 //!
 //! ## 第一块真肉为什么是「profile 发现」
 //!
@@ -32,10 +33,15 @@
 //! 房间名 = agent 标识，**不需要另外的配置解析**。
 //! （将来做配置修改 / 管理时，能找到它就"信手拈来"。）
 
+pub mod authority;
 pub mod domain;
 pub mod fs_profile_store;
 pub mod ports;
 
+pub use authority::{AuthorityTable, Grant};
+pub use domain::capability::{
+    AuthorityError, Decision, Principal, Reason, ToolHints, ToolPolicy, ToolRef,
+};
 pub use domain::{AgentProfile, ProfileError};
 pub use fs_profile_store::FsProfileStore;
 pub use ports::ProfileStore;

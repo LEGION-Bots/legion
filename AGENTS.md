@@ -353,6 +353,10 @@ legion/
 
 - ⭐ **改版先出设计稿**（`docs/design/` 新增一版）→ 人过定稿 → 才动 webui（见 §1.0）
 - ⭐ **改架构先出图**（`docs/arch/` 新增一版，版本只增不改，见 [`docs/arch/README.md`](./docs/arch/README.md)）—— 结构没理顺就大规模迭代 = 长成 ides 那样一团麻
+- ⭐ **权限 = 工具级授权表**（D14）：**管的是「工具」不是「意图」**；**只管工作台**
+  （agent 自己的 MCP 在平台路径之外，**想管也管不着**）；三态 `Allow/Ask/Deny` **缺省 Deny**；
+  ⚠️ **server 自报的 hint 绝不进决策**（标准明说是 hints，不可信）；
+  ⚠️ **只有人类能改授权表** —— agent 改不了 ⇒ 自授防线的地基
 - ⭐ **工作台三条通道语义不同，别混**：要说的话走 `ui/message`、现在长什么样走 `ui/update-model-context`、刚才发生了什么走工具面（判据：删掉旧值会损失 → 事件；不会 → 快照。**混了 = 实现必错**。见 `docs/design.md` D12 §6）
 - ⭐ **UI 改动默认走快通道**（`npm run dev` + 浏览器），不要动不动开 tauri dev
 - ⭐ **组件不许 import `@tauri-apps/api`**，一切 IPC 走 `ipc.call(...)`

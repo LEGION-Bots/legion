@@ -1,6 +1,13 @@
 //! 领域类型 —— **纯数据，无 IO，无框架**。
 //!
 //! 判据：这里的东西 `cargo test` 能测，`serde` 能序列化跨 IPC，**不认识 Tauri / 文件系统**。
+//!
+//! | 模块 | 是什么 |
+//! |---|---|
+//! | 本文件 | 住户（`AgentProfile`） |
+//! | [`capability`] | 权限（`ToolPolicy` / `ToolRef` / `Decision`） |
+
+pub mod capability;
 
 use std::path::PathBuf;
 
