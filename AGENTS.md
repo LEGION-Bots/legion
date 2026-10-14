@@ -281,9 +281,12 @@ legion/
 │       ├── README.md           # 版本表 + 规矩
 │       └── v1-domains-channels.html
 └── crates/
-    ├── legion-core/      # 平台内核（合租房的框架）—— **绝不依赖 tauri，能单跑**
-    │   ├── src/          # domain（纯类型）/ ports（trait）/ fs_profile_store（扫盘发现 agent）
+    ├── legion-core/      # 合租房的框架（平台内核）—— **绝不依赖 tauri，能单跑**
+    │   ├── src/          # domain（纯类型）/ ports（trait）/ fs_profile_store / authority（授权表）
     │   └── tests/        # cargo test -p legion-core 直接过 = 铁律的验证
+    │
+    ├── legion-ides/      # ⭐ **适配器**（待建）：impl AgentHost，内部持有 ides_core::Agent
+    │                     #    两边都不认识对方，翻译只在这儿。判据：只翻译，不决策
     │
     └── legion-webui/
         ├── package.json / vite.config.ts / svelte.config.js / tsconfig.json
@@ -318,6 +321,12 @@ legion/
 
 **平台的肉放 `crates/legion-core`**（**绝不依赖 tauri**）。
 判据（可执行）：**`cargo test -p legion-core` 能单跑** —— 这就是这条铁律的验证方式。
+
+**跟外部内核（`ides-core`）打交道，走 `crates/legion-ides` 适配器**：
+- ❌ 不让 `ides-core` 实现我们的 trait（那会**反过来依赖** legion-core）—— 方向不能反
+- ✅ 我们写代理/适配器包住它（`impl AgentHost`，内部持有 `ides_core::Agent`）
+- ⚠️ **适配器只做翻译，不做决策**：每行都是格式转换 / 生命周期管理；
+  一旦出现 `if` 判断业务就越线了。判据：每个 `if` 问「这是格式问题还是业务问题？」
 
 ### 新增一块「真肉」的 SOP（从「profile 发现」总结）
 

@@ -475,21 +475,73 @@ impl WindowPort for TauriWindow {
 
 - **先例印证**：ides 的 `RestartTool` 同样**不「拥有」能力**——它只置位 `agent.restart_after_done` 并发 `RestartRequested` 事件，**真正动手的是宿主**。
 
-#### 落地形态（按「域」切 crate）
+#### 落地形态（按「域」切 crate）—— 三 crate（2026-10-14 煊拍板）
 
 ```
 crates/
-├── legion-core/     # 领域对象 Legion + 平台能力（**无 Tauri 依赖**）
+├── legion-core/     # 合租房的框架：领域对象 Legion + 平台能力（**无 Tauri 依赖**）
 │   ├── platform/    # 平台域：agents / mcp / skills / tools / chats
 │   └── agent/       # agent 域：per-agent 私有数据 + 授权表
+│
+├── legion-ides/     # ⭐ **适配器**：impl AgentHost，内部持有 ides_core::Agent
+│                    #    （两边都不认识对方，翻译在这儿）
+│
 └── legion-webui/    # Tauri 壳 + 前端（启动时内嵌 legion-core）
                     # 将来：legion-cli（headless 宿主，见 D10）
 ```
+
+**为什么适配器要独立一个 crate**（三个选项里只有一个对）：
+
+| 住哪 | 后果 |
+|---|---|
+| ❌ `legion-core` 里 | core 就依赖 `ides-core` 了 —— **核心被困在客人身上** |
+| ❌ `legion-webui/src-tauri` | 违反 D7 铁律（壳不许有业务逻辑） |
+| ✅ **`crates/legion-ides`** | legion-core 不认识 ides-core，**两边都不动** |
 
 - **规矩不变**：能力代码**绝不进 `src-tauri`**（违反 D7 壳归壳）。
   判据：**那份工具代码一旦 `import` 了 tauri，就越线了。**
 - **漂亮的副产品**：core 无 Tauri 依赖 → **能 `cargo run` 单跑 / 能 `cargo test`** → **不开窗口就能测平台能力**。
   **这是立项动机（Tauri dogfood / 可测试性）在后端的镜像**——前端有"浏览器快通道（不开 Tauri）"，后端有"core 单跑（不开窗口）"。
+
+#### ⭐ 适配器，不是「让内核实现我们的 trait」（煊问，2026-10-14）
+
+**问题**：legion 的 agent 宿主是个**代理**（包裹 ides-agent），
+还是将来让 ides-agent **实现**我们的 trait？
+
+**答：必须是代理（适配器）。理由 = 方向不能反**：
+
+```
+❌ 若 ides_core::Agent impl legion_core::AgentHost
+     ⇒ ides-core 必须 import legion-core
+     ⇒ 方向反了（定死的是 legion-core 依赖 ides-core）
+```
+
+```
+legion-core      定义 AgentHost（trait）        ← 不认识任何实现
+      ↑
+legion-ides      适配器：impl AgentHost          ← 认识两边，做翻译
+      │           内部持有 ides_core::Agent
+      ↓
+ides-core        客人的内核                      ← 根本不知道 AgentHost 存在
+```
+
+煊的话（把要害说透了）：**「`ides-core` 到时候要怎么抽和重构，
+如果还要关心 legion 怎么用，就依赖不对了。」**
+
+⇒ 适配层存在的**唯一理由**就是这个：让内核**永远不需要知道 legion 的存在**。
+
+**⚠️ 概念澄清**：`AgentHost` 是**宿主**（进程内一个）；
+`Handle` 才是**实例**（每 agent 一个）。`create()` 从**一个宿主**产出**多个实例**。
+
+##### 给将来适配器的自检判据
+
+> **适配器只做「翻译」，不做「决策」。**
+
+每一行都该是**格式转换**或**生命周期管理**（`ides` 事件 → `AgentEvent`；`Reply` 包装）。
+**一旦出现 `if` 判断业务**（"这个工具能不能调"）**就越线了** —— 那是第二处业务逻辑，
+将来两边不一致时你**不知道哪边是对的**。
+
+**判据**：适配器里每个 `if`，问一句「这是**格式**问题还是**业务**问题？」
 
 > ⚠️ **实现顺序**：先落 core 的领域对象 + 一两个只读能力，验证"能单跑能测"；
 > 写操作（如"创建 agent"）等权限模型定了再说（见 §4）。
@@ -1454,7 +1506,10 @@ cargo run -p legion-core --example authority_demo   # 把授权表摊开看一�
 
 - **交接面 = IPC 契约**。快通道先定契约 + mock，慢通道按同一份填 Rust。
 - **⚠️ 这个切换不是一次性的**：**按任务性质选**，不是"项目从快通道切走了"。改 UI/样式/动画永远走快通道，哪怕后端早接好了。
-- **顺带的价值**：现在定的这份契约，**其实是在提前设计 `ides-core` 的接口**。
+- ⚠️ **曾经的误判**（已纠正 2026-10-14）：这里原本写着「现在定的契约，其实是在**提前设计 `ides-core` 的接口**」——
+  **方向反了**。按煊的定调：**`ides-core` 是客人的设计图，我们不设计它。**
+  我们定的是「**我们的需求**」（我们要它长什么样），**不是「它的形状」**。
+  将来它对不上，是**我们在 `legion-ides` 写适配器去翻译** —— 而不是要它改。
 
 ---
 
@@ -1543,6 +1598,10 @@ cargo run -p legion-core --example authority_demo   # 把授权表摊开看一�
 - **⭐ 领域模型定稿**：`profile ↔ agent = 1:1`（一个 agent = 永远同一个会话 ⇒ 撤掉 `Session` 轴）；
   **影分身不进住户表**（是 agent 自己的 subagent 工具），只有**外派**才是住户；
   路由只能靠"谁发的"，**不能用传输层 sessionId**（那是每条连接的）
+- **⭐ 三 crate 拍板 + 适配器方向**：`legion-core` / **`legion-ides`（适配器，待建）** / `legion-webui`。
+  **是代理，不是让内核实现我们的 trait** —— 否则 ides-core 要 import legion-core，**方向反了**。
+  煊：「ides-core 到时候要怎么抽和重构，如果还要关心 legion 怎么用，**就依赖不对了**。」
+  纠正了 design.md 里「提前设计 ides-core 的接口」那句（**我们不设计它**）
 - **⭐ agent 契约（壳）**：煊定「进出口只有两个」—— `create`（`config.toml` + home + 工作台注册）
   / `run(msg)`（返回值 = 终态，过程走信号）。`AgentHost` trait 落地 + 桩 + 10 个单测。
   **两个要点**：给的是"平台已连好的工具面"（否则 D14 拦不住）；**刻意不加 stop/destroy**。
