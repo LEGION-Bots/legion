@@ -282,34 +282,6 @@ legion（合租房 = 平台 = 应用门面 / Application 对象）
 | Agent manager | `list()` | create / 改门牌 / 挂工作台 |
 | Workbench manager | `list()` / `runtime()` | mount / unmount / claim（认领 = 挂载 = 分配） |
 
-#### ⭐ 领域对象的层次（骨架期，2026-10-14）
-
-写代码时发现**三个混淆**，先钉死（不然后面还会混回去）：
-
-| # | 混淆 | 纠正 |
-|---|---|---|
-| 1 | `ipc/contract.ts` 的 `Session` 与 `workbench/model.ts` 的 `Agent` **字段几乎逐字相同** | 它们是**同一个东西两个名字**。真正的 `Session` = "一个 agent 的**一段对话**" |
-| 2 | `getMessages({ sessionId: agentId })` | **`agentId` ≠ `sessionId`** —— 一个 agent 可以有 N 段对话 |
-| 3 | `Agent.preview` | **`preview` 属于会话，不属于 agent**（"它最近那段对话"的属性） |
-
-**两侧各三层**（单一事实源 = `crates/legion-webui/src/lib/managers/types.ts`）：
-
-```
-agent 侧                          工作台侧
-Profile（身份 / 隔离单元）        McpServer（连接单元）
-   │                              │
-AgentInstance（运行实体）         WorkbenchDef（**发现**到的定义，不是手写）
-   │                              │
-Session（一段对话）               AgentInstance（主理人，1:1）
-```
-
-- ⚠️ **待拍**：`Profile ↔ AgentInstance` 是 1:1 还是 1:N？
-  倾向 **1:N** —— 因为 D12 §9 的**影分身 = 同一身份多实例**，正好是"一个 profile 跑多个实例"；
-  而"差遣的 agent"是**另一个 profile**（身份不同）。这个区分天然成立。
-- ⭐ **工作台的天然标识是发现出来的**：`{ serverUrl, tool }` + 界面面 `resourceUri`
-  （标准里 tool 的 `_meta.ui.resourceUri`，`visibility: ["model","app"]` 就是 D12 说的"两个面"）。
-  现在夹具里的 `"wb-media"` 是**假替身**，接真 server 后会消失。
-
 **⭐ 为什么这是"薄平台"（对 D7 / ides 教训）**：
 
 | | 加一个功能要做的事 |
@@ -326,6 +298,71 @@ legion 不发明"功能模块"，**功能 = 工作台**。类比可以借，关�
 - **管家 = 信任锚点**：任何权限系统都需要一个起点（root / 第一个 admin）。
   但**管家也是 agent**（会犯错、会被 prompt 注入）→ **它不能是绝对 root**。
   ⭐ **关键规矩：管家能「用」平台能力，但不能「改授权表」。** 授权权在人类手里。
+
+#### ⭐ 领域对象的层次（2026-10-14 定稿）
+
+**两侧**（单一事实源 = `crates/legion-webui/src/lib/managers/types.ts`）：
+
+```
+agent 侧                          工作台侧
+Profile（身份 / 隔离单元）        McpServer（连接单元）
+   │ ⭐ 1:1（煊定）                  │ 1:N
+AgentInstance（运行实体）         WorkbenchDef（**发现**到的定义，不是手写）
+   （没有 Session 这一层）          │ 1:1（D12 §4）
+                                 AgentInstance（主理人）
+```
+
+##### ⭐ profile ↔ agent = **1:1**（煊，2026-10-14）
+
+**IDES agent 的设计特点**：**一个 profile = 一个 agent = 永远同一个会话**。
+agent **没有"会话"概念**。硬证据（`hermes-core/src/client.rs` 源码原话）：
+
+> `/// ...IDES 一个进程 ≈ 一个长对话，因此进程启动时生成一次 UUID，`
+> `/// 进程生命周期内复用（OnceLock 保证线程安全 + 只生成一次）。`
+
+（精确化：**存储层**仍会切块落盘 —— IDES 的 `data/sessions/<时间戳>_<uuid>.jsonl`，
+实测有 71 个 —— 但那是**历史存储的实现细节**，agent 自己不持有它，**不进领域模型**。
+判据：载体可换，本体不丢。）
+
+**⇒ 三个曾经想岔的地方，纠正掉**：
+
+| # | 曾以为 | 实际 |
+|---|---|---|
+| 1 | `Session` 和 `Agent` 是两层（一个 agent 多段对话） | **「会话」这个轴不存在** —— `agent id 就是 session id` |
+| 2 | `getMessages({ sessionId: agentId })` 是 bug | **是对的** —— 一个 agent 就是一段对话 |
+| 3 | 影分身 ⇒ profile 1:N（我提的，**错**） | **影分身不进住户表** —— D12 §9 原话「住哪 = **不存在**」 |
+
+##### ⭐ 影分身 vs 外派（煊，2026-10-14）
+
+| | 影分身 | 外派 / 外援 |
+|---|---|---|
+| 是什么 | agent **自己的 subagent / delegate 工具** | 找**平级个体 agent** 干活 |
+| 平台管吗 | ❌ **不管**（"方式"，内部事务） | ✅ **管**（"位置"，是住户） |
+| 在领域模型里吗 | **不在** | **在**（是另一个 agent、另一个 profile） |
+
+⇒ **影分身不会让 profile 变成 1:N。** 这一条同时清掉了 §4 待定「委派不可传递」的边界。
+
+##### ⚠️ 路由的坑（会咬人，务必别踩）
+
+MCP **传输层**也有个 `sessionId`（`message-transport.d.ts`）：
+
+> `Optional session identifier for this transport connection.`
+> `Set by the MCP SDK ... Not required for PostMessageTransport functionality.`
+
+**它是「每条连接」的，不是「每个 agent」的** —— 而我们**按 server 复用连接**
+（一个 server 只连一次）⇒ 若两个 agent 的工作台**来自同一个 server**，
+**它们的传输层 sessionId 是同一个**。
+
+> ⇒ **路由只能靠"谁发的"（bridge / iframe），绝不能用传输层 sessionId。**
+> （平时两者看起来一样，一旦多 agent 共用 server 就露馅。）
+
+**顺带**：① `ui/message` 的落点**早就是通的**（1:1 ⇒ 知道工作台就知道主理人），
+agent id == session id 不给路由"加能力"，它**少一个轴**。
+② 工作台的天然标识是**发现**出来的：`{ serverUrl, tool }` + 界面面 `resourceUri`
+（标准里 tool 的 `_meta.ui.resourceUri`；`visibility: ["model","app"]` 就是 D12 的"两个面"）。
+现在夹具里的 `"wb-media"` 是**假替身**，接真 server 后会消失。
+
+---
 
 #### 像 OpenClaw 的主 agent，但不同
 
@@ -859,6 +896,11 @@ spec 明确分了两条路：
 - **砍掉 tab 分页**（`WorkbenchPane` 里的 `tabs` 数组）
 - 「**对准**」问题由这两条（1:1 + 随会话）**叠加解决**：切到 er，右边就是 er 的工作台
 
+> ⚠️ **2026-10-14 补**：**「随会话」这一半塌缩进「1:1」了** ——
+> 因为 agent 层**没有"会话"概念**（一个 profile = 一个 agent = 永远同一个会话，见 D8）。
+> **一个 agent 只有一个会话 ⇒「随会话走」≡「随 agent 走」**，跟 §4 是同一件事。
+> **本节的实质结论不变**（砍 tab、右栏是"当前那一个"），只是不再需要一个"会话"轴来表达。
+
 #### 六、⭐ 双向通信：三条去、一条回（语义不同，别混）
 
 > 2026-10-14 实测补全（试验台：真 Host + 桩 server，见 `crates/legion-webui/src/probe/`）。
@@ -1024,9 +1066,10 @@ update-model-context（它推）┘   区别只在谁主动
 
 ---
 
-### D13 · 事件驱动（观察者模式）⭐ 方向已定，实现未开工
+### D13 · 事件驱动（观察者模式）⭐ 已落地（骨架）
 
-> 2026-10-14 煊提出，当即记下。**实现只有雏形（一个 `emit` 回调），别当成已落地。**
+> 2026-10-14 煊提出。**当天落地**（`lib/events/`），见文末「现状」。仍是骨架：
+> 只有记录 + 派发，没有回放、没有过 Rust。
 
 #### 问题：N×M 的网状，直接调用会烂
 
@@ -1249,8 +1292,10 @@ lib/events/
   v1 = 域 / 参与方 / 通道；v2 = 一切皆是工作台
 - **⭐ 事件总线落地**（D13）：App.svelte 的 6 处直接调用重划成事件；
   `lib/events/`（events / bus / wire 接线板）；策略点收敛到一处；一处记全链路
-- **⭐ managers 骨架**：App / Agent / Workbench 三个 manager 各留空壳（只有"查"）；
-  顺手钉死三个领域对象混淆（`Session`≠`Agent`、`agentId`≠`sessionId`、`preview` 属于会话）
+- **⭐ managers 骨架**：App / Agent / Workbench 三个 manager 各留空壳（只有"查"）
+- **⭐ 领域模型定稿**：`profile ↔ agent = 1:1`（一个 agent = 永远同一个会话 ⇒ 撤掉 `Session` 轴）；
+  **影分身不进住户表**（是 agent 自己的 subagent 工具），只有**外派**才是住户；
+  路由只能靠"谁发的"，**不能用传输层 sessionId**（那是每条连接的）
 
 ### 2026-10-13 · 骨架期
 

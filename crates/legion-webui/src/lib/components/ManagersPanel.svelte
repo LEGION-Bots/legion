@@ -23,24 +23,12 @@
       instances: () =>
         AGENTS.map((a) => ({
           id: a.id,
-          profileId: `profile-${a.id}`, // ⚠️ 骨架期 1:1；见 types.ts「待拍」
+          profileId: a.id, // ⭐ 1:1 ⇒ 同一个 id，不引入第二套
           name: a.name,
           avatar: a.avatar,
           online: a.online,
         })),
-      sessionsOf: (agentId) => {
-        const a = AGENTS.find((x) => x.id === agentId);
-        if (!a) return [];
-        return [
-          {
-            id: `session-${agentId}-latest`,
-            agentId,
-            title: "默认会话",
-            preview: a.preview, // ← 现在从 agent 上借；将来它属于 Session
-            updatedAt: Date.now(),
-          },
-        ];
-      },
+      previewOf: (agentId) => AGENTS.find((x) => x.id === agentId)?.preview ?? "",
       workbenchOf: (agentId) =>
         AGENTS.find((x) => x.id === agentId)?.workbenchId ?? null,
     },
@@ -90,14 +78,14 @@
     <div class="kv"><span class="k">list()</span><span class="v ok">{rows.length} 个</span></div>
     <table>
       <thead>
-        <tr><th>agent</th><th>profile</th><th>最近会话</th><th>工作台</th></tr>
+        <tr><th>agent</th><th>profile</th><th>最后一条</th><th>工作台</th></tr>
       </thead>
       <tbody>
         {#each rows as r (r.instance.id)}
           <tr>
             <td>{r.instance.name}</td>
             <td class="dim">{r.instance.profileId}</td>
-            <td class="dim">{r.latestSession?.preview?.slice(0, 10) ?? "—"}</td>
+            <td class="dim">{r.preview.slice(0, 10) || "—"}</td>
             <td class="dim">{r.workbenchId ?? "（无）"}</td>
           </tr>
         {/each}

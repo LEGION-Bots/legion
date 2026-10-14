@@ -4,25 +4,33 @@
  * ⚠️ 2026-10-14：这是**骨架期**的定义，先占位、把层次留出来。
  *    标了「待拍」的地方是产品决策，没定之前不写死。
  *
- * ## 两侧各三层
+ * ## 结构（2026-10-14 定稿）
  *
  * ```
- * agent 侧                         工作台侧
- * Profile（身份/隔离单元）          McpServer（连接单元）
- *    │ 1:N                            │ 1:N
- * AgentInstance（运行实体）         WorkbenchDef（发现到的定义）
- *    │ 1:N                            │ 1:1（D12 §4）
- * Session（一段对话）               AgentInstance（主理人）
+ * agent 侧                          工作台侧
+ * Profile（身份/隔离单元）           McpServer（连接单元）
+ *    │ ⭐ 1:1（煊定）                  │ 1:N
+ * AgentInstance（运行实体）          WorkbenchDef（**发现**到的定义）
+ *         （没有 Session 这一层）      │ 1:1（D12 §4）
+ *                                    AgentInstance（主理人）
  * ```
  *
- * ## ⚠️ 三个曾经混掉的东西（别再混回去）
+ * ## ⭐ 两个纠正（2026-10-14，别再混回去）
  *
- * 1. **`Session` ≠ `Agent`** —— 现在 `ipc/contract.ts` 的 `Session` 和
- *    `workbench/model.ts` 的 `Agent` 是**同一个东西两个名字**（字段几乎逐字相同）。
- *    真正的 `Session` 应该是"一个 agent 的**一段对话**"。
- * 2. **`agentId` ≠ `sessionId`** —— 现在 `getMessages({ sessionId: agentId })`
- *    把两者当同一个，一个 agent 只能有一段对话。
- * 3. **`preview` 不是 agent 的属性** —— 它是"最近那个会话"的属性。
+ * 1. **agent 层没有「会话」概念** —— 一个 profile = 一个 agent = 永远同一个会话
+ *    （IDES 源码：*「一个进程 ≈ 一个长对话」*）。
+ *    ⇒ `agent id 就是 session id`，**不是两层**。
+ * 2. **影分身不进这里** —— 它是 agent 自己的 subagent 工具（D12 §9：「住哪 = 不存在」）。
+ *    只有**外派**（找平级个体 agent）才是住户，而那**是另一个 agent、另一个 profile**。
+ *
+ * ## ⚠️ 路由的坑（会咬人）
+ *
+ * MCP **传输层**也有个 `sessionId`（`message-transport.d.ts`：
+ * *"Optional session identifier for this transport connection"*）——
+ * 它是**每条连接**的，**不是每个 agent 的**。
+ * 我们按 server 复用连接 ⇒ 若两个 agent 的工作台来自同一 server，
+ * **它们的传输层 sessionId 是同一个**。
+ * ⇒ **路由只能靠"谁发的"（bridge/iframe），绝不能用传输层 sessionId。**
  */
 
 // ============ agent 侧 ============
@@ -32,10 +40,21 @@
  *
  * 参照 IDES：一个 profile = 一套配置 + 一个数据目录的命名空间。
  *
- * ⚠️ **待拍**：`profile ↔ agent 实例` 是 1:1 还是 1:N？
- *   倾向 **1:N** —— 因为 D12 §9 的**影分身 = 同一身份多实例**，
- *   正好就是"一个 profile 跑多个实例"（N=1 常态，N>1 影分身）。
- *   而"差遣的 agent"是**另一个 profile**（身份不同）。
+ * ## ⭐ profile ↔ agent = **1:1**（2026-10-14 煊定）
+ *
+ * **IDES agent 的设计特点**：一个 profile = 一个 agent = **永远同一个会话**。
+ * agent **没有"会话"概念**（源码原话：*「IDES 一个进程 ≈ 一个长对话」*，
+ * 进程启动时生成一次 session UUID 复用 —— 见 `hermes-core/src/client.rs`）。
+ *
+ * ⇒ **1:1 的直接好处**：`agentId` 可以直接当 `profileId` 用，**不用两套 id**。
+ *
+ * ## ⚠️ 那"影分身"呢？—— **它不在这里**
+ *
+ * 影分身 = **agent 自己的 subagent / delegate 工具**（D12 §9 原话：「住哪 = **不存在**」）。
+ * **平台不管它** —— 它是 agent 的内部事务（"方式"），不是住户（"位置"）。
+ *
+ * 只有**找一个平级个体 agent 干活**（= **外派 / 外援**）才进住户表，而那**是另一个 agent**，
+ * 有自己的 profile。⇒ 影分身**不会**让 profile 变成 1:N。
  */
 export type Profile = {
   id: string;
@@ -45,10 +64,14 @@ export type Profile = {
   home?: string;
 };
 
-/** 一个 agent 实例（= 住户"能跑的它"） */
+/**
+ * 一个 agent 实例（= 住户"能跑的它"）。
+ *
+ * ⚠️ **没有 `Session` 类型了**（2026-10-14 撤）—— 见下。
+ */
 export type AgentInstance = {
   id: string;
-  /** 属于哪个 profile（身份） */
+  /** 1:1 ⇒ 等于 `agentId`（保留一层是为了名字诚实，不引入第二套 id） */
   profileId: string;
   name: string;
   avatar: string;
@@ -56,26 +79,24 @@ export type AgentInstance = {
 };
 
 /**
- * 一段对话 —— **这才是 `Session`**。
+ * ⚠️ **已撤：agent 层没有「会话」这个领域概念**（2026-10-14 煊定）。
  *
- * 一个 agent 可以有 N 段（不同话题 / 不同时间）。
+ * 曾经的误解：以为 `Session` 和 `Agent` 是两层（一个 agent 多段对话）。
+ * 实际：**一个 profile = 一个 agent = 永远同一个会话** ⇒ 「会话」这个轴**不存在**。
+ *
+ * **那历史存哪**：存储层可以按"一次启动一块"落盘（IDES 就是
+ * `data/sessions/<时间戳>_<uuid>.jsonl`）—— 但那是**实现细节**，
+ * agent 自己并不持有它，**不进领域模型**（判据：载体可换，本体不丢）。
+ *
+ * ⇒ 于是：`preview`（最后一条消息）属于**这个 agent 的那一段对话**，
+ *   直接挂在 `AgentRow` 上，不经 `Session` 中转。
  */
-export type Session = {
-  id: string;
-  /** 属于哪个 agent 实例 */
-  agentId: string;
-  /** 一段对话的标题（列表里显示） */
-  title: string;
-  /** 最后一条消息预览（**它属于会话，不属于 agent**） */
-  preview: string;
-  updatedAt: number;
-};
 
 /** agent manager 对外的一次查询结果（会话列表一行需要的全部信息） */
 export type AgentRow = {
   instance: AgentInstance;
-  /** 它最近的会话（要有 preview 就靠它） */
-  latestSession: Session | null;
+  /** 最后一条消息预览 —— 它属于"这个 agent 的那一段对话" */
+  preview: string;
   /** 它主理的工作台定义 id；`null` = 没有工作台 */
   workbenchId: string | null;
 };

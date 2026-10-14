@@ -18,10 +18,10 @@
  * （判据：模型不拼展示文案，但**组装**是 manager 的活。）
  */
 
-import type { AgentInstance, AgentRow, Session } from "./types";
+import type { AgentInstance, AgentRow } from "./types";
 
 export type AgentManager = {
-  /** 列出所有 agent（含最近会话 + 主理的工作台） */
+  /** 列出所有 agent（含最后一条消息预览 + 主理的工作台） */
   list: () => Promise<AgentRow[]>;
 
   // ⬜ 运维档 · 待做（等真后端）：get / start / stop / updateConfig / logs
@@ -30,8 +30,13 @@ export type AgentManager = {
 
 export function createAgentManager(deps: {
   instances: () => AgentInstance[];
-  /** 某个 agent 的会话（按更新时间倒序） */
-  sessionsOf: (agentId: string) => Session[];
+  /**
+   * 某个 agent 那一段对话的最后一条消息预览。
+   *
+   * ⚠️ 注意签名：**只有 agentId，没有 sessionId** ——
+   * 因为一个 agent = 永远同一个会话（见 types.ts）。
+   */
+  previewOf: (agentId: string) => string;
   /** 某个 agent 主理的工作台 id（1:1，D12 §4） */
   workbenchOf: (agentId: string) => string | null;
 }): AgentManager {
@@ -39,7 +44,7 @@ export function createAgentManager(deps: {
     list: async () =>
       deps.instances().map((instance) => ({
         instance,
-        latestSession: deps.sessionsOf(instance.id)[0] ?? null,
+        preview: deps.previewOf(instance.id),
         workbenchId: deps.workbenchOf(instance.id),
       })),
   };
