@@ -1,16 +1,21 @@
 <script lang="ts">
-  import type { Session } from "$lib/ipc";
   import type { ChatMessage } from "$lib/chat/reducer";
+  import type { Agent } from "$lib/workbench/model";
   import ChatView from "./ChatView.svelte";
 
   let {
-    session,
+    agent,
     messages,
     onSend,
+    entry,
+    onToggleEntry,
   }: {
-    session: Session | null;
+    agent: Agent | null;
     messages: ChatMessage[];
     onSend: (text: string) => void;
+    /** 聊天头的工作台入口：有工作台给它的名字；没有给 null（渲染成「＋ 挂一个工作台」） */
+    entry: { label: string; on: boolean; empty: boolean } | null;
+    onToggleEntry: () => void;
   } = $props();
 
   let draft = $state("");
@@ -30,23 +35,56 @@
   }
 </script>
 
-<main class="pane chat">
+<main class="pane chat" data-testid="chat">
   <div class="chat-head">
-    {#if session}
-      <span class="av-sm">{session.avatar}</span>
-      <span class="chat-title">{session.name}</span>
-      <span class="chat-sub">{session.online ? "在线" : "离线"}</span>
+    {#if agent}
+      <span class="av-sm">{agent.avatar}</span>
+      <span class="chat-title">{agent.name}</span>
+      <span class="chat-sub">{agent.online ? "在线" : "离线"}</span>
     {:else}
       <span class="chat-title muted">未选择会话</span>
     {/if}
+
+    <!-- ⭐ 工作台入口 —— 类比：微信私聊某人 → 点开他的视频号 -->
+    {#if entry && agent}
+      <button
+        class="wb-entry"
+        class:on={entry.on}
+        class:empty={entry.empty}
+        data-testid="wb-entry"
+        title={entry.empty ? "给这个 agent 挂一个工作台" : "显示 / 隐藏工作台"}
+        onclick={onToggleEntry}
+      >
+        <svg
+          width="14"
+          height="14"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          {#if entry.empty}
+            <path d="M12 5v14" /><path d="M5 12h14" />
+          {:else}
+            <rect width="18" height="18" x="3" y="3" rx="2" /><path d="M3 9h18" /><path
+              d="M9 21V9"
+            />
+          {/if}
+        </svg>
+        <span>{entry.label}</span>
+      </button>
+    {/if}
+
     <span class="dots">···</span>
   </div>
 
-  <div class="msgs scroll">
+  <div class="msgs scroll" data-testid="msgs">
     {#if messages.length === 0}
       <p class="empty">还没有消息</p>
     {:else}
-      <ChatView {messages} peerAvatar={session?.avatar ?? "AI"} />
+      <ChatView {messages} peerAvatar={agent?.avatar ?? "AI"} />
     {/if}
   </div>
 
@@ -57,21 +95,23 @@
       onkeydown={onKeydown}
       placeholder="说点什么…"
       rows="4"
-      disabled={!session}
+      disabled={!agent}
     ></textarea>
     <div class="composer-bar">
       <button class="round" aria-label="附件">＋</button>
       <span class="bar-spacer"></span>
-      <button class="round send" aria-label="发送" onclick={submit} disabled={!session}
-        >↑</button
-      >
+      <button class="round send" aria-label="发送" onclick={submit} disabled={!agent}>↑</button>
     </div>
   </div>
 </main>
 
 <style>
   .chat {
-    flex: 1 1 auto;
+    /* flex-basis 0：宽度只由"剩余空间"决定，**不受内容影响**。
+       （踩过：chat 与右栏都写 `1 1 auto` → 按内容分 → 切会话时聊天区宽度乱跳）
+       grow 555 : 445（= 设计稿 850 : 683）—— 用**比例**而不是百分比：
+       百分比是相对 app-body（含 rail + 会话列表）算的，比例才是相对"剩余空间"。 */
+    flex: 555 1 0;
     min-width: 0;
     background: var(--sunken);
     display: flex;
@@ -116,11 +156,50 @@
     color: #6b6b75;
   }
 
-  .chat-head .dots {
+  /* ---- 工作台入口 ---- */
+  .wb-entry {
     margin-left: auto;
+    height: 30px;
+    padding: 0 11px;
+    border-radius: var(--r-sm);
+    border: 1px solid #2b2b34;
+    background: #1a1a21;
+    color: #a9a9b4;
+    font-family: inherit;
+    font-size: 12.5px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    transition:
+      background 0.15s,
+      color 0.15s,
+      border-color 0.15s;
+  }
+
+  .wb-entry:hover {
+    background: #23232b;
+    color: var(--text-1);
+    border-color: #3a3a45;
+  }
+
+  .wb-entry.on {
+    border-color: var(--accent-line);
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  /* 没有工作台 → 虚线 + 加号（提示"这是添加动作"，不是状态标签） */
+  .wb-entry.empty {
+    border-style: dashed;
+    color: #8f8f99;
+  }
+
+  .dots {
     color: #6b6b75;
     font-size: 16px;
     letter-spacing: 1px;
+    margin-left: 6px;
   }
 
   .msgs {

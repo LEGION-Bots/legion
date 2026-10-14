@@ -1,24 +1,36 @@
 <script lang="ts">
-  import {
-    navBottom,
-    navMain,
-    navWorkbenches,
-    type NavItem,
-  } from "$lib/shell/nav";
+  import { navBottom, navMain, WB_ICON, type NavItem } from "$lib/shell/nav";
+  import type { Workbench } from "$lib/workbench/model";
 
   let {
-    active,
-    onSelect,
-  }: { active: string; onSelect: (item: NavItem) => void } = $props();
+    activeNav,
+    onSelectNav,
+    workbenches,
+    activeWorkbenchId,
+    onSelectWorkbench,
+    nameOf,
+  }: {
+    activeNav: string;
+    onSelectNav: (item: NavItem) => void;
+    workbenches: Workbench[];
+    activeWorkbenchId: string | null;
+    onSelectWorkbench: (wb: Workbench) => void;
+    nameOf: (id: string) => string;
+  } = $props();
+
+  const tipOf = (wb: Workbench) =>
+    wb.owner
+      ? `${wb.name} · 主理人 ${nameOf(wb.owner)}`
+      : `${wb.name} · 无主理人 · 点它直接打开`;
 </script>
 
-{#snippet railBtn(item: NavItem)}
+{#snippet navBtn(item: NavItem)}
   <button
     class="rail-btn"
-    class:active={active === item.id}
+    class:active={activeNav === item.id}
     data-label={item.label}
     data-nav={item.id}
-    onclick={() => onSelect(item)}
+    onclick={() => onSelectNav(item)}
     aria-label={item.label}
   >
     <svg
@@ -35,20 +47,40 @@
 
 <aside class="pane rail">
   {#each navMain as item (item.id)}
-    {@render railBtn(item)}
+    {@render navBtn(item)}
   {/each}
 
   <div class="rail-sep"></div>
+  <div class="rail-label">工作台</div>
 
-  {#each navWorkbenches as item (item.id)}
-    {@render railBtn(item)}
+  {#each workbenches as wb (wb.id)}
+    <!-- ⭐ 两种框：实线 = 有主理人（有"人"，随会话走）/ 虚线 = 无主理人（空位） -->
+    <button
+      class="rail-btn"
+      class:active={activeWorkbenchId === wb.id}
+      class:ownerless={wb.owner === null}
+      data-label={tipOf(wb)}
+      data-wb={wb.id}
+      onclick={() => onSelectWorkbench(wb)}
+      aria-label={wb.name}
+    >
+      <svg
+        width="22"
+        height="22"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.8"
+        stroke-linecap="round"
+        stroke-linejoin="round">{@html WB_ICON[wb.id] ?? ""}</svg>
+    </button>
   {/each}
 
   <div class="rail-spacer"></div>
 
   <div class="rail-sep"></div>
   {#each navBottom as item (item.id)}
-    {@render railBtn(item)}
+    {@render navBtn(item)}
   {/each}
 </aside>
 
@@ -62,6 +94,15 @@
     padding: 18px 0 14px;
     gap: 8px;
     background: #131318;
+  }
+
+  .rail-label {
+    height: 14px;
+    line-height: 14px;
+    font-size: 10px;
+    color: #55555f;
+    letter-spacing: 0.6px;
+    margin-bottom: 2px;
   }
 
   .rail-btn {
@@ -94,6 +135,17 @@
     background: var(--accent-soft);
     border-color: var(--accent-line);
     color: var(--accent);
+  }
+
+  /* 无主理人 = 虚线框（"空位"的视觉） */
+  .rail-btn.ownerless {
+    border-color: #33333d;
+    border-style: dashed;
+  }
+
+  .rail-btn.active.ownerless {
+    border-style: solid;
+    border-color: var(--accent-line);
   }
 
   .rail-sep {

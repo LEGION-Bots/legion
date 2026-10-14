@@ -1,14 +1,18 @@
 <script lang="ts">
-  import type { Session } from "$lib/ipc";
+  import type { Agent } from "$lib/workbench/model";
 
   let {
-    sessions,
+    agents,
     activeId,
     onSelect,
+    badgeOf,
   }: {
-    sessions: Session[];
+    agents: Agent[];
+    /** 当前选中的 agent（无主理人全屏时传 null —— 不选中任何一行） */
     activeId: string | null;
     onSelect: (id: string) => void;
+    /** 会话行右侧角标：有工作台给它的字；没有给 null（渲染成虚线空框） */
+    badgeOf: (a: Agent) => string | null;
   } = $props();
 </script>
 
@@ -19,21 +23,27 @@
   </div>
 
   <div class="sess-list scroll">
-    {#each sessions as s (s.id)}
+    {#each agents as a (a.id)}
       <button
         class="session"
-        class:active={s.id === activeId}
-        data-session={s.id}
-        onclick={() => onSelect(s.id)}
+        class:active={a.id === activeId}
+        data-session={a.id}
+        onclick={() => onSelect(a.id)}
       >
-        <span class="av">{s.avatar}</span>
+        <span class="av">{a.avatar}</span>
         <span class="sess-meta">
           <span class="sess-name">
-            {s.name}
-            {#if s.online}<i class="dot" title="在线"></i>{/if}
+            {a.name}
+            {#if a.online}<i class="dot" title="在线"></i>{/if}
           </span>
-          <span class="sess-prev">{s.preview}</span>
+          <span class="sess-prev">{a.preview}</span>
         </span>
+        <!-- ⭐ 1:1 的可视化：这一行 agent 绑的工作台 -->
+        {#if badgeOf(a)}
+          <span class="sess-wb" title="它绑的工作台">{badgeOf(a)}</span>
+        {:else}
+          <span class="sess-wb none" title="没有工作台">—</span>
+        {/if}
       </button>
     {/each}
   </div>
@@ -128,6 +138,7 @@
 
   .sess-meta {
     min-width: 0;
+    flex: 1;
     display: flex;
     flex-direction: column;
   }
@@ -156,5 +167,39 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+
+  /* ---- 工作台角标（1:1 可视化）---- */
+  .sess-wb {
+    flex: 0 0 auto;
+    width: 24px;
+    height: 24px;
+    border-radius: var(--r-sm);
+    background: #1e1e26;
+    border: 1px solid #2c2c35;
+    color: #7d7d87;
+    display: grid;
+    place-items: center;
+    font-size: 11.5px;
+  }
+
+  /* 没有工作台 → 虚线空框 */
+  .sess-wb.none {
+    border-style: dashed;
+    border-color: #2a2a32;
+    color: #4d4d57;
+  }
+
+  .session.active .sess-wb {
+    color: var(--accent);
+    border-color: var(--accent-line);
+    background: var(--accent-soft);
+  }
+
+  .session.active .sess-wb.none {
+    background: transparent;
+    border-style: dashed;
+    border-color: #3a3a45;
+    color: #6b6b75;
   }
 </style>

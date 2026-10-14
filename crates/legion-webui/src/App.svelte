@@ -1,9 +1,10 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { ipc, type Session } from "$lib/ipc";
+  import { ipc } from "$lib/ipc";
+  import type { AgentStreamEvent } from "$lib/ipc";
   import { createShellStore } from "$lib/shell/shell.svelte";
   import { createChatStore } from "$lib/chat/chatStore.svelte";
-  import type { AgentStreamEvent } from "$lib/ipc";
+  import { createWorkbenchStore } from "$lib/workbench/store.svelte";
   import { scenes } from "$lib/chat/fixtures";
 
   import AppShell from "$lib/components/AppShell.svelte";
@@ -15,13 +16,21 @@
 
   const shell = createShellStore();
   const chat = createChatStore();
+  const wb = createWorkbenchStore();
 
-  let sessions = $state<Session[]>([]);
+  /** toast 文案（纯视图状态） */
+  let toast = $state("");
+  let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
-  // ---- 开发面板（状态墙 + 事件流回放），仅在 rail 点「开发面板」时显示 ----
+  function say(msg: string) {
+    toast = msg;
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => (toast = ""), 2400);
+  }
+
+  // ---- 开发面板（状态墙 + 事件流回放）----
   let sceneKey = $state<keyof typeof scenes>("plain");
   let pushed = $state<AgentStreamEvent[]>([]);
-  /** 纯视图状态：是否正在自动播放（timer 本体不是响应式的，用这个布尔驱动 UI） */
   let playing = $state(false);
   let timer: ReturnType<typeof setInterval> | null = null;
   const frames = $derived(scenes[sceneKey].frames);
@@ -29,28 +38,85 @@
 
   onMount(async () => {
     await chat.connect();
-    sessions = await ipc.call("listSessions", {});
-    if (sessions[0]) await selectSession(sessions[0].id);
+    await loadMessages(wb.view.agent.id);
     return () => {
       chat.disconnect();
       if (timer) clearInterval(timer);
+      if (toastTimer) clearTimeout(toastTimer);
     };
   });
 
-  /** 切换会话：拉该会话的历史消息 */
-  async function selectSession(id: string) {
-    shell.selectSession(id);
-    const msgs = await ipc.call("getMessages", { sessionId: id });
+  async function loadMessages(agentId: string) {
+    const msgs = await ipc.call("getMessages", { sessionId: agentId });
     chat.load(msgs);
   }
 
+  /** 切会话（点会话行） */
+  async function selectAgent(id: string) {
+    if (id === wb.view.agent.id && wb.view.state !== "ownerless") return;
+    wb.selectAgent(id);
+    await loadMessages(id);
+  }
+
+  /**
+   * 左栏工作台图标。
+   * - 有主理人 → 切到它的主理人（1:1 ⇒ 选工作台 ≡ 选 agent）
+   * - 无主理人 → 独立打开（全屏，不挂会话）
+   */
+  async function selectWorkbench(target: (typeof wb.workbenches)[number]) {
+    const before = wb.view.agent.id;
+    wb.selectWorkbench(target);
+    const after = wb.view.agent.id;
+    if (after !== before && wb.view.state !== "ownerless") {
+      await loadMessages(after);
+      say(`已切到「${target.name}」· 主理人 ${wb.nameOf(after)}`);
+    } else if (wb.view.state === "ownerless") {
+      say(`已打开「${target.name}」· 无主理人，不挂会话`);
+    } else {
+      say(`已展开「${target.name}」· 聊天区撑满`);
+    }
+  }
+
+  /** 聊天头入口：显示 / 隐藏右栏 */
+  function togglePane() {
+    const before = wb.view.collapsed;
+    const st = wb.view.state;
+    wb.togglePane();
+    const after = wb.view.collapsed;
+    if (st === "no-wb") {
+      say(after ? `${wb.view.agent.name}还没有工作台 · 点「＋ 挂一个工作台」` : "选一个工作台挂给" + wb.view.agent.name);
+    } else if (after && !before) {
+      say("工作台已收起 · 聊天区撑满");
+    } else if (before && !after) {
+      say(`工作台已展开 · ${wb.view.workbench?.name ?? ""}`);
+    }
+  }
+
+  /** 右栏 ✕：一律「隐藏右栏」（位置与语义恒定） */
+  function hidePane() {
+    const st = wb.view.state;
+    wb.hidePane();
+    if (st === "ownerless") say(`已关闭工作台 · 回到 ${wb.view.agent.name}`);
+    if (st === "no-wb" && wb.view.collapsed) say("工作台已收起 · 聊天区撑满");
+  }
+
+  /** 「求帮忙」= `ui/message`：以「你」的身份进对话（可见 = 可审计 = 天然 consent） */
+  function ask(text: string) {
+    chat.send(text);
+    say("已以「你」的身份发进对话（ui/message）");
+  }
+
+  function pickWorkbench(id: string) {
+    say(id === "__new" ? "打开市场，装一个新工作台 —— 待定" : wb.claimWorkbench(id, wb.view.agent.id));
+  }
+
+  // ---- 事件流回放 ----
   function step() {
     const e = frames[pushed.length];
     if (!e) return;
     pushed = [...pushed, e];
     chat.feed(e);
   }
-
   function play() {
     if (timer) return;
     playing = true;
@@ -61,26 +127,41 @@
       chat.feed(e);
     }, 60);
   }
-
   function pause() {
     if (timer) clearInterval(timer);
     timer = null;
     playing = false;
   }
-
   function pickScene(k: keyof typeof scenes) {
     pause();
     sceneKey = k;
     pushed = [];
     chat.reset();
   }
+
+  const view = $derived(wb.view);
+  const entry = $derived(
+    view.state === "ownerless"
+      ? null
+      : {
+          label: view.workbench ? view.workbench.name : "挂一个工作台",
+          on: !view.collapsed,
+          empty: view.state === "no-wb",
+        },
+  );
 </script>
 
 <AppShell>
-  <Rail active={shell.activeNav} onSelect={shell.selectNav} />
+  <Rail
+    activeNav={shell.activeNav}
+    onSelectNav={(item) => shell.selectNav(item.id)}
+    workbenches={wb.workbenches}
+    activeWorkbenchId={wb.activeWorkbenchId}
+    onSelectWorkbench={selectWorkbench}
+    nameOf={wb.nameOf}
+  />
 
-  {#if shell.activeNav === "dev"}
-    <!-- 开发面板（毛胚期用，不参与正式界面） -->
+  {#if shell.isDev}
     <section class="pane dev scroll">
       <h2>状态墙 <small>所有状态一次展现</small></h2>
       <StateWall />
@@ -88,9 +169,8 @@
       <h2>事件流回放 <small>帧序列 + 显式 step，确定性</small></h2>
       <div class="controls">
         {#each Object.entries(scenes) as [key, s] (key)}
-          <button
-            class:active={key === sceneKey}
-            onclick={() => pickScene(key as keyof typeof scenes)}>{s.label}</button
+          <button class:active={key === sceneKey} onclick={() => pickScene(key as keyof typeof scenes)}
+            >{s.label}</button
           >
         {/each}
         <span class="spacer"></span>
@@ -112,24 +192,45 @@
       </div>
     </section>
   {:else}
+    <!-- 会话列表（无主理人全屏时：不选中任何一行） -->
     <SessionList
-      {sessions}
-      activeId={shell.activeSessionId}
-      onSelect={selectSession}
+      agents={wb.agents}
+      activeId={view.state === "ownerless" ? null : view.agent.id}
+      onSelect={selectAgent}
+      badgeOf={wb.badgeOf}
     />
 
-    <ChatPane
-      session={sessions.find((s) => s.id === shell.activeSessionId) ?? null}
-      messages={chat.messages}
-      onSend={(t) => chat.send(t)}
-    />
+    <!-- 聊天区（无主理人 = 独立式 ⇒ 让位，整个右侧归工作台） -->
+    {#if view.state !== "ownerless"}
+      <ChatPane
+        agent={view.agent}
+        messages={chat.messages}
+        onSend={(t) => chat.send(t)}
+        {entry}
+        onToggleEntry={togglePane}
+      />
+    {/if}
 
-    <WorkbenchPane
-      tabs={shell.tabs}
-      activeTabId={shell.activeTabId}
-      onSelect={shell.setActiveTab}
-      onClose={shell.closeTab}
-    />
+    <!-- 右栏：收起就不渲染（聊天区自然撑满） -->
+    {#if !view.collapsed}
+      <WorkbenchPane
+        kind={view.state}
+        workbench={view.workbench}
+        ownerLabel={wb.ownerLabel}
+        nameOf={wb.nameOf}
+        agentName={view.agent.name}
+        candidates={wb.candidates}
+        onHide={hidePane}
+        onClaim={() =>
+          say("选一个 agent 来主理（1:1：已被占用的不可选）—— 待定")}
+        onPick={pickWorkbench}
+        onAsk={ask}
+      />
+    {/if}
+  {/if}
+
+  {#if toast}
+    <div class="toast" data-testid="toast">{toast}</div>
   {/if}
 </AppShell>
 
@@ -222,5 +323,29 @@
   .empty {
     color: #555;
     font-size: 12px;
+  }
+
+  /* 提示条：挂在 app 级 —— 右栏收起时也要看得见 */
+  .toast {
+    position: absolute;
+    left: 50%;
+    top: 12px;
+    transform: translateX(-50%);
+    max-width: 520px;
+    height: 30px;
+    display: flex;
+    align-items: center;
+    padding: 0 13px;
+    border-radius: 15px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    background: #23232b;
+    border: 1px solid #3a3a45;
+    color: #d8d8e0;
+    font-size: 12px;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+    z-index: 20;
+    pointer-events: none;
   }
 </style>
