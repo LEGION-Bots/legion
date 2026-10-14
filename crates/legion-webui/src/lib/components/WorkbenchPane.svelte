@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { ViewState, Workbench } from "$lib/workbench/model";
-  import { createWorkbenchSessions } from "$lib/workbench/sessions.svelte";
+  import { getWorkbenchSessions } from "$lib/workbench/sessions.svelte";
   import type { WorkbenchTarget } from "$lib/workbench/sessions.svelte";
   import WorkbenchPick from "./WorkbenchPick.svelte";
 
@@ -34,8 +34,8 @@
     onAsk: (text: string) => void;
   } = $props();
 
-  /** 会话管理器（模块级单例：状态不住组件里） */
-  const sessions = createWorkbenchSessions();
+  /** 会话管理器 —— **模块级单例**（组件重挂不重建，否则连接会泄漏） */
+  const sessions = getWorkbenchSessions();
   let frameEl = $state<HTMLIFrameElement>();
 
   const isMcp = $derived(!!workbench?.mcp);

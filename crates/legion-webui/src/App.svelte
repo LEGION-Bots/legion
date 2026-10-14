@@ -5,6 +5,7 @@
   import { createShellStore } from "$lib/shell/shell.svelte";
   import { createChatStore } from "$lib/chat/chatStore.svelte";
   import { createWorkbenchStore } from "$lib/workbench/store.svelte";
+  import { getWorkbenchSessions } from "$lib/workbench/sessions.svelte";
   import { scenes } from "$lib/chat/fixtures";
 
   import AppShell from "$lib/components/AppShell.svelte";
@@ -39,6 +40,21 @@
   onMount(async () => {
     await chat.connect();
     await loadMessages(wb.view.agent.id);
+
+    // ---- ⭐ 接管工作台来的领域事件（D12 §6 的通道）----
+    // 宿主不认识 chat，只 emit；这里决定它去哪。
+    getWorkbenchSessions().setHostEventHandler((_tabId, e) => {
+      if (e.type === "message") {
+        // ① `ui/message`：工作台**代用户说话**（role: "user"）→ 落进对话。
+        //    走 chat.send 而不只是"塞一条"，因为它的语义就是"用户说了话"⇒ 该触发回应。
+        chat.send(e.text);
+        say(`工作台代你说话：${e.text}`);
+      }
+      // ② `ui/update-model-context`：快照已由 sessions 存好（覆盖式，只有一条）。
+      //    TODO(#event-bus): 这个快照要在"下一次请求模型"时附上 —— 现在还没有真模型请求。
+      //    TODO(#event-bus): 这里也应该统一记事件（一处看全链路），见 docs/design.md D13。
+    });
+
     return () => {
       chat.disconnect();
       if (timer) clearInterval(timer);
@@ -51,6 +67,19 @@
     chat.load(msgs);
   }
 
+  /**
+   * ⚠️ TODO(#event-bus)：下面这几个动作现在是**直接调用**（改 store、喊后端）。
+   *
+   * 在「多工作台 × 多 agent」的网状里，直接调用会迅速烂掉：
+   * 每加一个参与方，就要在每个调用点补一遍"它存不存在 / 失败了怎么办"。
+   * 例：无主理人工作台想说话 → 得先判断"有没有 agent 可发"→ 没有就 return。
+   *
+   * 方向：改成**事件驱动**（发事件 → 订阅者各自决定怎么响应），
+   * 于是"没落点"变成**一个策略点**（统一决定：提示 / 记日志 / 暂存），
+   * 而不是散在 N 个调用点里。
+   *
+   * 但**不是所有调用都变事件**：域内直接调、**跨域才发事件**（见 docs/design.md D13）。
+   */
   /** 切会话（点会话行） */
   async function selectAgent(id: string) {
     if (id === wb.view.agent.id && wb.view.state !== "ownerless") return;

@@ -322,6 +322,7 @@ legion/
 ## 5. 铁律速查
 
 - ⭐ **改版先出设计稿**（`docs/design/` 新增一版）→ 人过定稿 → 才动 webui（见 §1.0）
+- ⭐ **工作台三条通道语义不同，别混**：要说的话走 `ui/message`、现在长什么样走 `ui/update-model-context`、刚才发生了什么走工具面（判据：删掉旧值会损失 → 事件；不会 → 快照。**混了 = 实现必错**。见 `docs/design.md` D12 §6）
 - ⭐ **UI 改动默认走快通道**（`npm run dev` + 浏览器），不要动不动开 tauri dev
 - ⭐ **组件不许 import `@tauri-apps/api`**，一切 IPC 走 `ipc.call(...)`
 - ⭐ **新命令三步走**：contract → mock → Rust

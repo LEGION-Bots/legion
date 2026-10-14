@@ -19,6 +19,13 @@
  * 连接泄漏 + 浏览器资源耗尽 → **页面主线程卡死**（CDP 都读不出 DOM）。
  * 教训：**写 $effect 时，同步段里不要读自己会写的 $state**。
  * 现在：状态由 `sessions` 管，组件只用**动作**驱动，不用 effect 编排。
+ *
+ * ## ⭐ 事件出口（emit）—— 本模块**不认识** chat / workbench 任何 store
+ *
+ * 宿主只往外 `emit(HostEvent)`，谁关心谁订阅。这不是洁癖：
+ * 工作台 × agent × server 是 **N×M 的网状**，直接互相调用会迅速烂掉。
+ * TODO(#event-bus): 现在这个 emit 是"一个回调"的雏形。要长成**统一事件总线**
+ *   （订阅 / 退订 / 回放 / 一处记录全部日志），见 docs/design.md D13。
  */
 
 import {
@@ -52,7 +59,44 @@ export type ServerConnection = {
   uiTools: UiTool[];
 };
 
+/**
+ * 宿主往外发的事件 —— **一个出口，全部类型都走它**。
+ *
+ * 分两类：
+ *   - `log`：过程日志（连上了 / 读了多少字节）—— 给人看，给运维看
+ *   - 其余：**领域事件**（工作台说了话 / 报了状态）—— 给应用反应
+ *
+ * ⚠️ 领域事件的名字跟 D12 §6 的三条通道对齐，别混：
+ *   `message` = `ui/message`（痕迹，进对话）
+ *   `context` = `ui/update-model-context`（快照，**覆盖**，不进对话）
+ */
+export type HostEvent =
+  | { type: "log"; text: string }
+  | { type: "message"; role: string; text: string }
+  | { type: "context"; text: string; seq: number }
+  | { type: "open-link"; url: string };
+
+export type HostEmit = (e: HostEvent) => void;
+
 export type Log = (msg: string) => void;
+
+/** 把「进度日志」接到统一出口上（这样各函数内部仍可写 log("…")） */
+const logVia = (emit: HostEmit): Log => (text) => emit({ type: "log", text });
+
+/**
+ * 从 content blocks 里**只取 text 块**拼成文本。
+ *
+ * ⚠️ content 是联合类型（还可能是 image / resource 块）——
+ * 直接 `.map(c => c.text)` 是错的（类型不过，语义也不对：图片没有 text）。
+ */
+const textOf = (content: unknown): string =>
+  (Array.isArray(content) ? content : [])
+    .map((c) => {
+      if (!c || typeof c !== "object") return "";
+      const b = c as { type?: string; text?: string };
+      return b.type === "text" ? (b.text ?? "") : "";
+    })
+    .join("");
 
 /**
  * ① 连上 MCP server，并**发现带 UI 的工具**。
@@ -62,8 +106,9 @@ export type Log = (msg: string) => void;
  */
 export async function connectServer(
   url: string,
-  log: Log = () => {},
+  emit: HostEmit = () => {},
 ): Promise<ServerConnection> {
+  const log = logVia(emit);
   log("① 连接 MCP server …");
   const client = new Client(HOST_INFO);
   await client.connect(new StreamableHTTPClientTransport(new URL(url)));
@@ -86,8 +131,9 @@ export async function connectServer(
 export async function readUiResource(
   conn: ServerConnection,
   uri: string,
-  log: Log = () => {},
+  emit: HostEmit = () => {},
 ): Promise<string> {
+  const log = logVia(emit);
   log(`② 读 UI 资源 ${uri} …`);
   const res = await conn.client.readResource({ uri });
   const first = res.contents?.[0] as
@@ -104,8 +150,17 @@ export async function readUiResource(
  * 官方注释原话：*"The view can start sending requests immediately after the
  * initialization handshake, so any handlers registered after connect() might
  * miss early requests."*
+ *
+ * ⭐ D12 §6 三条通道在这里各有一处落点（实测确认，见下）：
+ *
+ *   | 通道                       | 落点                          | 不接会怎样 |
+ *   |----------------------------|-------------------------------|-----------|
+ *   | ① `ui/message`             | `bridge.onmessage`            | 消息丢掉   |
+ *   | ② `ui/update-model-context`| `bridge.onupdatemodelcontext` | **View 调用报错** |
+ *   | ③ `tools/call`             | `bridge.oncalltool`           | 默认转发，开箱即通 |
  */
-export function createBridge(client: Client, log: Log = () => {}) {
+export function createBridge(client: Client, emit: HostEmit = () => {}) {
+  const log = logVia(emit);
   const bridge = new AppBridge(
     client, // ← 传 client：bridge 会替 View 把 tools/call 转发给 server
     HOST_INFO,
@@ -121,15 +176,41 @@ export function createBridge(client: Client, log: Log = () => {}) {
     },
   );
 
+  // ---- ① ui/message：工作台"代用户说话"→ 落进对话（痕迹）----
+  // `role: "user"` ⇒ 人看得见 ⇒ 可审计 ⇒ 天然的 consent（D12 §6）
   bridge.onmessage = async (params) => {
-    log(`   ← View 发来消息：${JSON.stringify(params).slice(0, 80)}`);
+    emit({
+      type: "message",
+      role: params.role ?? "user",
+      text: textOf(params.content),
+    });
     return {};
   };
+
+  // ---- ② ui/update-model-context：工作台"报状态"→ 覆盖式快照（不进对话）----
+  // ⚠️ 实测：**不注册它，View 侧调用会失败**（`ProtocolError: Method not found`），
+  //    所以它是"必须显式接上"的一条 —— 不是可选优化。
+  // ⚠️ 语义是**覆盖**（标准原文 "overwrites the previous"），不是队列。
+  //    这里是"只记最后一次 + 计数"，真要喂给模型时取 `text`，别把历史当上下文。
+  let ctxSeq = 0;
+  bridge.onupdatemodelcontext = async (params) => {
+    emit({ type: "context", text: textOf(params.content), seq: ++ctxSeq });
+    return {};
+  };
+
+  // ---- ③ tools/call：**不设 oncalltool** ----
+  // 不设 = 用 SDK 默认实现（自动转发给 client）→ 开箱即通。
+  // TODO(#event-bus): 要把工具往返也纳入统一事件流，得显式接管 oncalltool ——
+  //   但别照抄默认实现（它可能还带 progress 等行为，抄漏了就是回退）。
+  //   接管前先在试验台 (`src/probe/`) 验一遍行为等价。
+
   bridge.onopenlink = async ({ url }) => {
+    emit({ type: "open-link", url });
     window.open(url, "_blank", "noopener,noreferrer");
     return {};
   };
   bridge.onloggingmessage = (params) => {
+    // ⚠️ 这条是**给人和运维**的（console/file/monitoring），不是给模型的（D12 §6）
     log(`   ← View 日志：${JSON.stringify(params).slice(0, 80)}`);
   };
   return bridge;
@@ -146,8 +227,9 @@ export async function attachView(
   bridge: AppBridge,
   iframe: HTMLIFrameElement,
   src: string,
-  log: Log = () => {},
+  emit: HostEmit = () => {},
 ): Promise<void> {
+  const log = logVia(emit);
   const win = iframe.contentWindow;
   if (!win) throw new Error("iframe.contentWindow 不可用");
 
@@ -183,8 +265,9 @@ export async function feedTool(
   bridge: AppBridge,
   toolName: string,
   args: Record<string, unknown> = {},
-  log: Log = () => {},
+  emit: HostEmit = () => {},
 ): Promise<void> {
+  const log = logVia(emit);
   log(`⑤ 喂数据：${toolName}(${JSON.stringify(args)})`);
   bridge.sendToolInput({ arguments: args });
   const result = await conn.client.callTool({
