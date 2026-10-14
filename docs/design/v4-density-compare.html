@@ -1,0 +1,1391 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>legion 界面密度对比 · 4 档</title>
+<style>
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body {
+    background: #08080a;
+    overflow: hidden;
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", Arial, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .app {
+    position: absolute; left: 50%; top: 50%;
+    width: 1929px; height: 1004px;
+    background: #0f0f13;
+    border-radius: 14px;
+    overflow: hidden;
+    display: flex; flex-direction: column;
+    box-shadow: 0 40px 120px rgba(0,0,0,.75), 0 0 0 1px #232329;
+    transform-origin: center center;
+  }
+
+  .titlebar { height: 44px; flex: 0 0 44px; display: flex; align-items: center; gap: 16px; padding: 0 16px; }
+  .lights { display: flex; gap: 8px; }
+  .lights i { width: 12px; height: 12px; border-radius: 50%; display: block; }
+  .lights i:nth-child(1) { background: #ff5f57; }
+  .lights i:nth-child(2) { background: #febc2e; }
+  .lights i:nth-child(3) { background: #28c840; }
+  .app-title { font-size: 13px; color: #66666f; letter-spacing: .4px; }
+
+  .app-body { flex: 1; min-height: 0; display: flex; gap: 12px; padding: 0 8px 8px; }
+  .pane { background: #14141a; border: 1px solid #232329; border-radius: 12px; }
+
+  /* ---- 最左图标栏 ---- */
+  .rail {
+    width: 76px; flex: 0 0 76px;
+    display: flex; flex-direction: column; align-items: center;
+    padding: 14px 0; gap: 6px;
+    background: #131318;
+  }
+  .rail-btn {
+    position: relative;
+    width: 48px; height: 48px; border-radius: 12px;
+    border: 1px solid transparent; background: transparent;
+    color: #8b8b96;
+    display: grid; place-items: center; cursor: pointer;
+    transition: background .15s, color .15s, border-color .15s;
+  }
+  .rail-btn svg { display: block; }
+  .rail-btn:hover { background: #1e1e26; color: #c9c9d2; }
+  .rail-btn.active { background: rgba(245,165,36,.14); border-color: rgba(245,165,36,.45); color: #f5a524; }
+  /* 无主理人的工作台：虚线框（"空位"的视觉） */
+  .rail-btn.ownerless { border-color: #33333d; border-style: dashed; }
+  .rail-btn.active.ownerless { border-color: rgba(245,165,36,.45); border-style: solid; }
+  .rail-sep { width: 32px; height: 1px; background: #2a2a32; margin: 6px 0; }
+  .rail-spacer { flex: 1; }
+  .rail-label { height: 14px; line-height: 14px; font-size: 10px; color: #55555f; letter-spacing: .6px; margin: 0 0 4px; }
+
+  .rail-btn::after {
+    content: attr(data-label);
+    position: absolute; left: calc(100% + 12px); top: 50%;
+    transform: translateY(-50%) translateX(-4px);
+    height: 28px; display: flex; align-items: center;
+    padding: 0 11px; white-space: nowrap;
+    background: #26262f; border: 1px solid #3a3a45; border-radius: 8px;
+    color: #e4e4ec; font-size: 12.5px; font-weight: 500; letter-spacing: .2px;
+    box-shadow: 0 10px 28px rgba(0,0,0,.55);
+    opacity: 0; pointer-events: none; z-index: 30;
+    transition: opacity .13s ease, transform .13s ease;
+  }
+  .rail-btn::before {
+    content: ""; position: absolute; left: calc(100% + 6px); top: 50%;
+    margin-top: -4px; width: 8px; height: 8px;
+    background: #26262f; border-left: 1px solid #3a3a45; border-bottom: 1px solid #3a3a45;
+    transform: rotate(45deg) scale(.6); transform-origin: center;
+    opacity: 0; pointer-events: none; z-index: 30;
+    transition: opacity .13s ease, transform .13s ease;
+  }
+  .rail-btn:hover::after { opacity: 1; transform: translateY(-50%) translateX(0); }
+  .rail-btn:hover::before { opacity: 1; transform: rotate(45deg) scale(1); }
+
+  /* ---- 会话列表 ---- */
+  .sessions { width: 268px; flex: 0 0 268px; display: flex; flex-direction: column; padding: 0 12px 12px; }
+  .pane-head { height: 52px; flex: 0 0 52px; display: flex; align-items: center; padding: 0 6px; }
+  .pane-head .t { font-size: 12.5px; color: #7d7d87; letter-spacing: .5px; }
+  .pane-head .plus { margin-left: auto; width: 26px; height: 26px; border-radius: 8px; border: 1px solid #2b2b34; background: #1b1b22; color: #8f8f99; font-size: 15px; display: grid; place-items: center; cursor: pointer; }
+  .sess-list { display: flex; flex-direction: column; gap: 8px; }
+  .session { display: flex; gap: 11px; align-items: center; padding: 9px; border-radius: 10px; border: 1px solid transparent; cursor: pointer; transition: background .15s, border-color .15s; }
+  .session:hover { background: #191920; }
+  .session.active { background: #1c1c23; border-color: #2c2c35; }
+  .av { width: 42px; height: 42px; flex: 0 0 42px; border-radius: 10px; background: #21212a; color: #a5a5b1; display: grid; place-items: center; font-size: 15px; }
+  .session.active .av { background: rgba(245,165,36,.15); color: #f5a524; }
+  .sess-meta { min-width: 0; flex: 1; }
+  .sess-name { font-size: 13.5px; color: #e3e3ea; font-weight: 600; }
+  .sess-prev { font-size: 12px; color: #74747e; margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* 有工作台 -> 角标；无工作台 -> 虚线空框 */
+  .sess-wb {
+    flex: 0 0 auto; width: 24px; height: 24px; border-radius: 8px;
+    background: #1e1e26; border: 1px solid #2c2c35; color: #7d7d87;
+    display: grid; place-items: center; font-size: 11.5px;
+  }
+  .sess-wb.none { border-style: dashed; border-color: #2a2a32; color: #4d4d57; }
+  .session.active .sess-wb { color: #f5a524; border-color: rgba(245,165,36,.42); background: rgba(245,165,36,.12); }
+  .session.active .sess-wb.none { background: transparent; border-style: dashed; border-color: #3a3a45; color: #6b6b75; }
+
+  /* ---- 会话主区 ---- */
+  /* ⭐ 改：不再固定 712px，改为撑满剩余空间（右栏收起时它就是全部） */
+  .chat { flex: 1 1 auto; min-width: 0; background: #101015; display: flex; flex-direction: column; overflow: hidden; }
+  .chat-head { height: 56px; flex: 0 0 56px; display: flex; align-items: center; gap: 10px; padding: 0 14px 0 18px; border-bottom: 1px solid #202027; }
+  .av-sm { width: 30px; height: 30px; border-radius: 9px; background: rgba(245,165,36,.15); color: #f5a524; display: grid; place-items: center; font-size: 13px; }
+  .chat-title { font-size: 14px; color: #e6e6ec; font-weight: 600; }
+  .chat-sub { font-size: 11.5px; color: #6b6b75; }
+  .dots { color: #6b6b75; font-size: 16px; letter-spacing: 1px; padding: 0 4px; }
+
+  /* ⭐ 聊天头里的工作台入口（类比微信私聊 → 点开他的视频号） */
+  .wb-entry {
+    margin-left: auto;
+    height: 30px; padding: 0 11px; border-radius: 8px;
+    border: 1px solid #2b2b34; background: #1a1a21; color: #a9a9b4;
+    font-family: inherit; font-size: 12.5px; cursor: pointer;
+    display: flex; align-items: center; gap: 7px;
+    transition: background .15s, color .15s, border-color .15s;
+  }
+  .wb-entry:hover { background: #23232b; color: #e6e6ec; border-color: #3a3a45; }
+  .wb-entry.on { border-color: rgba(245,165,36,.45); background: rgba(245,165,36,.12); color: #f5a524; }
+  .wb-entry.empty { border-style: dashed; color: #6b6b75; }
+  .wb-entry svg { display: block; }
+
+  .msgs { flex: 1; min-height: 0; width: 100%; max-width: 1020px; margin: 0 auto; padding: 34px 30px; display: flex; flex-direction: column; gap: 28px; overflow: auto; }
+  .msg { display: flex; flex-direction: column; gap: 8px; max-width: 72%; }
+  .msg.right { align-self: flex-end; align-items: flex-end; }
+  .who { font-size: 12px; color: #75757f; }
+  .bubble { font-size: 14px; line-height: 1.5; color: #dcdce3; background: #1c1c23; border: 1px solid #2a2a33; border-radius: 12px; padding: 11px 16px; }
+  .msg.right .bubble { background: rgba(245,165,36,.11); border-color: rgba(245,165,36,.32); color: #f1dcb9; }
+
+  .composer { flex: 0 0 auto; height: 200px; width: calc(100% - 44px); max-width: 976px; margin: 0 auto 22px; padding: 14px; border: 1px solid #2a2a33; border-radius: 12px; background: #15151b; display: flex; flex-direction: column; }
+  .composer .ph { font-size: 14px; color: #5c5c66; }
+  .composer-bar { margin-top: auto; display: flex; align-items: center; gap: 10px; }
+  .round { width: 34px; height: 34px; border-radius: 50%; border: 1px solid #2f2f39; background: #1d1d25; color: #98989f; font-size: 17px; display: grid; place-items: center; }
+  .round.send { margin-left: auto; background: rgba(245,165,36,.16); border-color: rgba(245,165,36,.45); color: #f5a524; }
+  .bar-spacer { flex: 1; }
+
+  /* ---- 右栏：工作台（有主理人时固定宽，撑满的活归 chat） ---- */
+  .workbench { width: 683px; flex: 0 0 683px; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
+  /* ⭐ 收起：右栏整个消失 → 聊天区吃满整行（这一条就是修"第三栏留空"的）
+     「收起」独立于 data-state —— 任何状态都尊重它，不只在有工作台时 */
+  .app.wb-col .workbench { display: none; }
+  /* ⭐ 无主理人：聊天区让位，整个右侧归工作台（全屏模式；此状态下无"收起"） */
+  .app[data-state="ownerless"] .chat { display: none; }
+  .app[data-state="ownerless"] .workbench { width: auto; flex: 1 1 auto; }
+  /* 无工作台：头部不带工作台身份，只留 ✕ */
+  .app[data-state="no-wb"] .wb-badge,
+  .app[data-state="no-wb"] .wb-name,
+  .app[data-state="no-wb"] .owner,
+  .app[data-state="no-wb"] .navbar { display: none; }
+
+  .wb-head { height: 52px; flex: 0 0 52px; display: flex; align-items: center; gap: 10px; padding: 0 14px; border-bottom: 1px solid #202027; }
+  .wb-badge { width: 26px; height: 26px; flex: 0 0 26px; border-radius: 8px; background: rgba(245,165,36,.13); border: 1px solid rgba(245,165,36,.38); color: #f5a524; display: grid; place-items: center; font-size: 12px; }
+  .wb-badge.dim { background: #1c1c22; border-color: #33333d; color: #7d7d87; }
+  .wb-name { font-size: 13.5px; color: #e6e6ec; font-weight: 600; }
+  .owner { display: flex; align-items: center; gap: 5px; height: 24px; padding: 0 9px; border-radius: 12px; background: #1a1a21; border: 1px solid #2a2a33; font-size: 11.5px; color: #8d8d98; }
+  .owner b { color: #c9c9d2; font-weight: 600; }
+  .app[data-state="ownerless"] .owner { border-style: dashed; border-color: #3a3a45; color: #6b6b75; }
+  .claim { display: none; margin-left: 6px; height: 20px; padding: 0 8px; border-radius: 10px; border: 1px solid rgba(245,165,36,.4); background: rgba(245,165,36,.1); color: #f0b862; font-family: inherit; font-size: 11px; cursor: pointer; align-items: center; }
+  .app[data-state="ownerless"] .claim { display: inline-flex; }
+  .claim:hover { background: rgba(245,165,36,.18); }
+  .wb-head-spacer { flex: 1; }
+  /* ⭐ 关闭按钮：任何状态都显示 */
+  .wb-close { width: 26px; height: 26px; border-radius: 8px; border: 1px solid #2b2b34; background: #1a1a21; color: #8f8f99; font-size: 14px; display: grid; place-items: center; cursor: pointer; }
+  .wb-close:hover { background: #23232b; color: #e6e6ec; border-color: #3a3a45; }
+
+  .src-bar { height: 30px; flex: 0 0 30px; display: flex; align-items: center; gap: 8px; padding: 0 14px; border-bottom: 1px solid #1c1c22; font-size: 11.5px; color: #5f5f69; letter-spacing: .2px; }
+  .src-dot { width: 6px; height: 6px; border-radius: 50%; background: #4a9d6e; }
+  .app[data-state="ownerless"] .src-dot { background: #6b6b75; }
+  .src-tag { margin-left: auto; border: 1px solid #26262f; border-radius: 6px; padding: 2px 7px; font-size: 10.5px; color: #6b6b75; }
+  .app[data-state="no-wb"] .src-tag { display: none; }   /* 没挂载，谈不上 MCP App */
+
+  .page { position: relative; flex: 1; min-height: 0; background: #0d0d11; overflow: hidden; }
+  .view { height: 100%; overflow: auto; }
+  .pg { padding: 26px 30px; }
+
+  .navbar { flex: 0 0 64px; display: flex; align-items: stretch; border-top: 1px solid #202027; background: #111116; padding: 0 8px; }
+  .nav-item { flex: 1; margin: 6px 3px; border: 0; border-radius: 10px; background: transparent; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px; color: #6e6e78; font-family: inherit; font-size: 11px; letter-spacing: .3px; cursor: pointer; transition: color .15s, background .15s; }
+  .nav-item svg { display: block; }
+  .nav-item:hover { color: #a9a9b4; background: #191920; }
+  .nav-item.active { color: #f5a524; background: rgba(245,165,36,.09); }
+
+  .pg-title { font-size: 16px; color: #c9c9d2; font-weight: 600; }
+  .pg-sub { font-size: 11.5px; color: #5f5f69; margin-top: 5px; }
+  .stat-row { display: flex; gap: 12px; margin-top: 20px; }
+  .stat { flex: 1; height: 76px; border: 1px solid #212128; border-radius: 10px; background: #14141a; padding: 12px 14px; }
+  .stat .k { font-size: 11.5px; color: #6b6b75; }
+  .stat .v { font-size: 22px; color: #a8a8b3; margin-top: 6px; font-weight: 600; }
+  .list-head { font-size: 12.5px; color: #7b7b85; margin: 26px 0 12px; }
+  .row { display: flex; align-items: center; gap: 12px; padding: 10px; border-radius: 10px; background: #121217; border: 1px solid #1e1e25; margin-bottom: 8px; }
+  .thumb { width: 54px; height: 38px; flex: 0 0 54px; border-radius: 7px; background: #1d1d25; }
+  .lines { flex: 1; display: flex; flex-direction: column; gap: 7px; }
+  .l1 { height: 9px; width: 42%; border-radius: 4px; background: #26262f; }
+  .l2 { height: 8px; width: 68%; border-radius: 4px; background: #1d1d25; }
+  .badge { font-size: 11px; color: #6f6f79; border: 1px solid #26262f; border-radius: 6px; padding: 3px 8px; white-space: nowrap; }
+  .badge.up { color: #6fae86; border-color: #2b4536; }
+  .badge.down { color: #b57878; border-color: #452b2b; }
+
+  .ask-btn { margin-top: 20px; height: 36px; padding: 0 16px; border-radius: 9px; border: 1px solid rgba(245,165,36,.42); background: rgba(245,165,36,.12); color: #f0b862; font-family: inherit; font-size: 13px; cursor: pointer; display: flex; align-items: center; gap: 8px; width: fit-content; }
+  .ask-btn:hover { background: rgba(245,165,36,.18); }
+  .ask-hint { font-size: 11.5px; color: #5f5f69; margin-top: 8px; }
+  .app[data-state="ownerless"] .ask-btn, .app[data-state="ownerless"] .ask-hint { display: none; }
+
+  .no-owner-note {
+    display: none;
+    margin-top: 22px; padding: 14px 16px; border-radius: 10px;
+    border: 1px dashed #3a3a45; background: #121217;
+    font-size: 12.5px; line-height: 1.75; color: #7d7d87; max-width: 560px;
+  }
+  .no-owner-note b { color: #a9a9b4; }
+  .app[data-state="ownerless"] .no-owner-note { display: block; }
+
+  /* ⭐ 空态：这个 agent 没有工作台 */
+  .wb-empty { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 40px; text-align: center; }
+  .empty-ring { width: 64px; height: 64px; border-radius: 18px; border: 1.5px dashed #33333d; color: #4d4d57; display: grid; place-items: center; font-size: 26px; }
+  .empty-title { font-size: 14.5px; color: #a9a9b4; font-weight: 600; }
+  .empty-desc { font-size: 12.5px; color: #6b6b75; line-height: 1.8; max-width: 380px; }
+  .empty-desc b { color: #96969f; }
+  /* 「选工作台」列表 */
+  .pick-list { margin-top: 22px; width: 100%; max-width: 470px; display: flex; flex-direction: column; gap: 8px; }
+  .pick-item { display: flex; align-items: center; gap: 12px; padding: 11px 13px; border-radius: 10px; border: 1px solid #26262f; background: #14141a; cursor: pointer; text-align: left; font-family: inherit; transition: background .15s, border-color .15s; }
+  .pick-item:hover { background: #1a1a21; border-color: #3a3a45; }
+  .pick-ico { width: 34px; height: 34px; flex: 0 0 34px; border-radius: 9px; background: #1d1d25; border: 1px solid #2c2c35; color: #8f8f99; display: grid; place-items: center; font-size: 14px; }
+  .pick-meta { flex: 1; min-width: 0; }
+  .pick-name { font-size: 13px; color: #dcdce3; font-weight: 600; }
+  .pick-sub { font-size: 11.5px; color: #6b6b75; margin-top: 3px; }
+  .pick-tag { font-size: 10.5px; color: #6f6f79; border: 1px solid #26262f; border-radius: 6px; padding: 2px 7px; white-space: nowrap; }
+
+  .toast {
+    position: absolute; left: 50%; top: 12px; transform: translateX(-50%) translateY(-6px);
+    height: 30px; display: flex; align-items: center; gap: 8px;
+    padding: 0 13px; border-radius: 15px; white-space: nowrap;
+    background: #23232b; border: 1px solid #3a3a45; color: #d8d8e0;
+    font-size: 12px; box-shadow: 0 10px 28px rgba(0,0,0,.55);
+    opacity: 0; pointer-events: none; transition: opacity .2s ease, transform .2s ease;
+    z-index: 20;
+  }
+  .toast.on { opacity: 1; transform: translateX(-50%) translateY(0); }
+  .toast { max-width: 520px; overflow: hidden; text-overflow: ellipsis; }
+
+  .note { position: absolute; z-index: 7; padding: 6px 10px; border-radius: 8px; line-height: 1.55; border: 1px dashed rgba(224,49,49,.8); background: rgba(224,49,49,.08); color: #f08d8d; font-size: 12px; pointer-events: none; }
+  .note b { color: #ffb0b0; }
+  .note[data-when] { display: none; }
+  .app[data-state="has-wb"]:not(.wb-col) .note[data-when="has-wb-open"] { display: block; }
+  .app[data-state="has-wb"].wb-col .note[data-when="has-wb-collapsed"] { display: block; }
+  .app[data-state="no-wb"]:not(.wb-col) .note[data-when="no-wb"] { display: block; }
+  .app[data-state="ownerless"] .note[data-when="ownerless"] { display: block; }
+  .hint { position: absolute; right: 20px; top: 15px; font-size: 11.5px; color: #4a4a53; }
+
+
+/* ============ 对比页布局（不改 v3 原稿）============ */
+html, body { height: auto; overflow: auto; }
+body { background: #08080a; margin: 0; }
+.page-head {
+  position: sticky; top: 0; z-index: 99; backdrop-filter: blur(12px);
+  background: rgba(8,8,10,.86); border-bottom: 1px solid #1e1e24;
+  padding: 12px 18px; display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap;
+}
+.page-head h1 { font-size: 15px; font-weight: 600; color: #e6e6ec; margin: 0; }
+.page-head .desc { font-size: 11.5px; color: #6b6b75; }
+.page-head .zoom { margin-left: auto; display: flex; gap: 6px; align-items: center; }
+.page-head button {
+  font: inherit; font-size: 11.5px; padding: 4px 10px; border-radius: 6px;
+  border: 1px solid #2a2a33; background: #16161c; color: #a5a5b1; cursor: pointer;
+}
+.page-head button.on { border-color: #3a4a5a; color: #8fc6e0; }
+
+.wrap {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 14px; padding: 14px 18px 40px;
+}
+.card { border: 1px solid #232329; border-radius: 12px; background: #0e0e13; overflow: hidden; }
+.card header {
+  display: flex; align-items: center; gap: 9px; padding: 9px 13px;
+  border-bottom: 1px solid #1c1c22; font-size: 12.5px;
+}
+.card .dot { width: 7px; height: 7px; border-radius: 50%; }
+.card b { color: #e6e6ec; font-weight: 600; }
+.card .sub { color: #8f8f99; }
+.card .nums { margin-left: auto; font-size: 10.5px; color: #55555f; font-family: ui-monospace, Menlo, monospace; }
+
+.frame { position: relative; overflow: hidden; background: #08080a; }
+.frame .app {
+  position: absolute; left: 0; top: 0;
+  transform-origin: top left;
+  border-radius: 0; box-shadow: none;
+  /* ⚠️ 窗口高度从设计稿的 1004 改成 760 —— 两件事：
+     ① 让 4 档一屏可见（不用滚动就能对比）
+     ② 760 更贴近真实使用（实测窗口 882 高，app 区 ~830）
+     四档都用同一个高度 ⇒ 对比依然公平；消息区高度差 = 密度差的体现 */
+  height: 760px;
+}
+
+/* 密度覆盖（就是将来要落到源码的那组数字）*/
+
+.app[data-density="d1"] .titlebar { height: 40px; flex: 0 0 40px; }
+.app[data-density="d1"] .rail { width: 64px; flex: 0 0 64px; }
+.app[data-density="d1"] .rail-btn { width: 42px; height: 42px; }
+.app[data-density="d1"] .rail-btn svg { width: 20px; height: 20px; }
+.app[data-density="d1"] .rail-label { font-size: 9.5px; margin-bottom: 2px; }
+.app[data-density="d1"] .sessions { width: 248px; flex: 0 0 248px; padding: 0 10px 10px; }
+.app[data-density="d1"] .pane-head { height: 46px; flex: 0 0 46px; }
+.app[data-density="d1"] .av { width: 38px; height: 38px; flex: 0 0 38px; font-size: 14px; }
+.app[data-density="d1"] .session { gap: 9px; padding: 7px; }
+.app[data-density="d1"] .sess-name { font-size: 13px; }
+.app[data-density="d1"] .sess-prev { font-size: 11.5px; margin-top: 2px; }
+.app[data-density="d1"] .chat-head { height: 48px; flex: 0 0 48px; }
+.app[data-density="d1"] .av-sm { width: 28px; height: 28px; font-size: 13px; }
+.app[data-density="d1"] .chat-title { font-size: 13.5px; }
+.app[data-density="d1"] .chat-sub { font-size: 11px; }
+.app[data-density="d1"] .msgs { padding: 24px 24px; gap: 20px; }
+.app[data-density="d1"] .msg { gap: 6px; }
+.app[data-density="d1"] .who { font-size: 11.5px; }
+.app[data-density="d1"] .bubble { font-size: 13.5px; padding: 10px 14px; }
+.app[data-density="d1"] .composer { height: 140px; padding: 12px; margin-bottom: 12px; }
+.app[data-density="d1"] .composer .ph { font-size: 13.5px; }
+.app[data-density="d1"] .composer-bar { gap: 8px; }
+.app[data-density="d1"] .round { width: 30px; height: 30px; font-size: 15px; }
+.app[data-density="d1"] .app-body { gap: 10px; padding: 0 5px 5px; }
+
+.app[data-density="d2"] .titlebar { height: 36px; flex: 0 0 36px; }
+.app[data-density="d2"] .rail { width: 56px; flex: 0 0 56px; }
+.app[data-density="d2"] .rail-btn { width: 38px; height: 38px; }
+.app[data-density="d2"] .rail-btn svg { width: 19px; height: 19px; }
+.app[data-density="d2"] .rail-label { font-size: 9px; margin-bottom: 2px; }
+.app[data-density="d2"] .sessions { width: 230px; flex: 0 0 230px; padding: 0 8px 8px; }
+.app[data-density="d2"] .pane-head { height: 40px; flex: 0 0 40px; }
+.app[data-density="d2"] .av { width: 34px; height: 34px; flex: 0 0 34px; font-size: 13px; }
+.app[data-density="d2"] .session { gap: 8px; padding: 6px; }
+.app[data-density="d2"] .sess-name { font-size: 12.5px; }
+.app[data-density="d2"] .sess-prev { font-size: 11px; margin-top: 2px; }
+.app[data-density="d2"] .chat-head { height: 42px; flex: 0 0 42px; }
+.app[data-density="d2"] .av-sm { width: 26px; height: 26px; font-size: 12px; }
+.app[data-density="d2"] .chat-title { font-size: 13px; }
+.app[data-density="d2"] .chat-sub { font-size: 10.5px; }
+.app[data-density="d2"] .msgs { padding: 16px 16px; gap: 14px; }
+.app[data-density="d2"] .msg { gap: 4px; }
+.app[data-density="d2"] .who { font-size: 11px; }
+.app[data-density="d2"] .bubble { font-size: 13px; padding: 8px 12px; }
+.app[data-density="d2"] .composer { height: 88px; padding: 10px; margin-bottom: 12px; }
+.app[data-density="d2"] .composer .ph { font-size: 13px; }
+.app[data-density="d2"] .composer-bar { gap: 6px; }
+.app[data-density="d2"] .round { width: 27px; height: 27px; font-size: 14px; }
+.app[data-density="d2"] .app-body { gap: 8px; padding: 0 4px 4px; }
+
+.app[data-density="d3"] .titlebar { height: 32px; flex: 0 0 32px; }
+.app[data-density="d3"] .rail { width: 48px; flex: 0 0 48px; }
+.app[data-density="d3"] .rail-btn { width: 34px; height: 34px; }
+.app[data-density="d3"] .rail-btn svg { width: 18px; height: 18px; }
+.app[data-density="d3"] .rail-label { font-size: 8.5px; margin-bottom: 2px; }
+.app[data-density="d3"] .sessions { width: 212px; flex: 0 0 212px; padding: 0 6px 6px; }
+.app[data-density="d3"] .pane-head { height: 36px; flex: 0 0 36px; }
+.app[data-density="d3"] .av { width: 30px; height: 30px; flex: 0 0 30px; font-size: 12px; }
+.app[data-density="d3"] .session { gap: 7px; padding: 5px; }
+.app[data-density="d3"] .sess-name { font-size: 12px; }
+.app[data-density="d3"] .sess-prev { font-size: 10.5px; margin-top: 2px; }
+.app[data-density="d3"] .chat-head { height: 38px; flex: 0 0 38px; }
+.app[data-density="d3"] .av-sm { width: 24px; height: 24px; font-size: 11px; }
+.app[data-density="d3"] .chat-title { font-size: 12.5px; }
+.app[data-density="d3"] .chat-sub { font-size: 10px; }
+.app[data-density="d3"] .msgs { padding: 12px 12px; gap: 10px; }
+.app[data-density="d3"] .msg { gap: 4px; }
+.app[data-density="d3"] .who { font-size: 10.5px; }
+.app[data-density="d3"] .bubble { font-size: 12.5px; padding: 7px 10px; }
+.app[data-density="d3"] .composer { height: 72px; padding: 8px; margin-bottom: 12px; }
+.app[data-density="d3"] .composer .ph { font-size: 12.5px; }
+.app[data-density="d3"] .composer-bar { gap: 6px; }
+.app[data-density="d3"] .round { width: 24px; height: 24px; font-size: 12px; }
+.app[data-density="d3"] .app-body { gap: 6px; padding: 0 4px 4px; }
+
+</style>
+</head>
+<body>
+
+<div class="page-head">
+  <h1>legion 界面密度 · 4 档对比</h1>
+  <span class="desc">同一个界面（has-wb-open）· 同一窗口尺寸 · 只改尺寸不改结构</span>
+  <span class="zoom">
+    <button data-z="1" class="on">并排概览</button>
+    <button data-z="2">放大细看</button>
+  </span>
+</div>
+
+<div class="wrap" id="wrap">
+
+  <section class="card" data-d="d0">
+    <header>
+      <span class="dot" style="background:#6b6b75"></span>
+      <b>D0 · 现状</b>
+      <span class="sub">v3 原样（不改）</span>
+      <span class="nums">composer 200 · rail 76 · 会话行 ~60 · 正文 14px</span>
+    </header>
+    <div class="frame"><div class="app" data-density="d0" data-state="has-wb-open">
+
+  <div class="titlebar">
+    <div class="lights"><i></i><i></i><i></i></div>
+    <div class="app-title">legion</div>
+  </div>
+
+  <div class="app-body">
+
+    <!-- ① 图标栏 -->
+    <aside class="pane rail">
+      <button class="rail-btn" data-label="工具">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.106-3.105c.32-.322.863-.22.983.218a6 6 0 0 1-8.259 7.057l-7.91 7.91a1 1 0 0 1-2.999-3l7.91-7.91a6 6 0 0 1 7.057-8.259c.438.12.54.662.219.984z"/></svg>
+      </button>
+      <button class="rail-btn" data-label="聊天">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"/></svg>
+      </button>
+      <button class="rail-btn" data-label="智能体">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></svg>
+      </button>
+
+      <div class="rail-sep"></div>
+      <div class="rail-label">工作台</div>
+
+      <!-- 有主理人：实线框 -->
+      <button class="rail-btn wb-btn active" data-wb="media" data-label="自媒体工作台 · 主理人 阿呆">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 6a13 13 0 0 0 8.4-2.8A1 1 0 0 1 21 4v12a1 1 0 0 1-1.6.8A13 13 0 0 0 11 14H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z"/><path d="M6 14a12 12 0 0 0 2.4 7.2 2 2 0 0 0 3.2-2.4A8 8 0 0 1 10 14"/><path d="M8 6v8"/></svg>
+      </button>
+      <button class="rail-btn wb-btn" data-wb="web" data-label="网页设计工作台 · 主理人 er">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="7" x="3" y="3" rx="1"/><rect width="9" height="7" x="3" y="14" rx="1"/><rect width="5" height="7" x="16" y="14" rx="1"/></svg>
+      </button>
+
+      <!-- 无主理人：虚线框 -->
+      <button class="rail-btn wb-btn ownerless" data-wb="stock" data-label="股票工作台 · 无主理人 · 点它直接打开">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5v4"/><rect width="4" height="6" x="7" y="9" rx="1"/><path d="M9 15v2"/><path d="M17 3v2"/><rect width="4" height="8" x="15" y="5" rx="1"/><path d="M17 13v3"/><path d="M3 3v16a2 2 0 0 0 2 2h16"/></svg>
+      </button>
+
+      <div class="rail-spacer"></div>
+      <div class="rail-sep"></div>
+      <button class="rail-btn" data-label="设置">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/></svg>
+      </button>
+    </aside>
+
+    <!-- ② 会话列表：三行 = 有工作台 ×2 + 无工作台 ×1 -->
+    <aside class="pane sessions">
+      <div class="pane-head">
+        <div class="t">会话</div>
+        <div class="plus">＋</div>
+      </div>
+      <div class="sess-list">
+        <div class="session active" data-sess="dai">
+          <div class="av">呆</div>
+          <div class="sess-meta">
+            <div class="sess-name">阿呆</div>
+            <div class="sess-prev">收工，晚安</div>
+          </div>
+          <div class="sess-wb">自</div>
+        </div>
+        <div class="session" data-sess="er">
+          <div class="av">er</div>
+          <div class="sess-meta">
+            <div class="sess-name">er</div>
+            <div class="sess-prev">上次说的…</div>
+          </div>
+          <div class="sess-wb">网</div>
+        </div>
+        <!-- ⭐ 无工作台的 agent -->
+        <div class="session" data-sess="yue">
+          <div class="av">月</div>
+          <div class="sess-meta">
+            <div class="sess-name">小月</div>
+            <div class="sess-prev">母版又改了一版</div>
+          </div>
+          <div class="sess-wb none">—</div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- ③ 会话主区 -->
+    <main class="pane chat">
+      <div class="chat-head">
+        <div class="av-sm">呆</div>
+        <div class="chat-title">阿呆</div>
+        <div class="chat-sub">在线</div>
+        <button class="wb-entry on">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18"/><path d="M9 21V9"/></svg>
+          <span>自媒体工作台</span>
+        </button>
+        <div class="dots">···</div>
+      </div>
+      <div class="msgs">
+        <div class="msg right">
+          <div class="who">煊</div>
+          <div class="bubble">搞定了，我们今天收工。</div>
+        </div>
+        <div class="msg left">
+          <div class="who">阿呆</div>
+          <div class="bubble">收工，晚安 煊 🌙</div>
+        </div>
+      </div>
+      <div class="composer">
+        <div class="ph">说点什么…</div>
+        <div class="composer-bar">
+          <div class="round">＋</div>
+          <div class="bar-spacer"></div>
+          <div class="round send">□</div>
+        </div>
+      </div>
+    </main>
+
+    <!-- ④ 右栏：工作台 / 空态 -->
+    <section class="pane workbench">
+      <header class="wb-head">
+        <div class="wb-badge">自</div>
+        <div class="wb-name">自媒体工作台</div>
+        <div class="owner">
+          <span>主理人 <b>阿呆</b></span>
+          <button class="claim">＋ 指定主理人</button>
+        </div>
+        <div class="wb-head-spacer"></div>
+        <button class="wb-close" title="隐藏工作台">✕</button>
+      </header>
+
+      <div class="src-bar">
+        <span class="src-dot"></span>
+        <span>media-workbench · v0.3 · 外部 MCP App（iframe 渲染）</span>
+        <span class="src-tag">MCP App</span>
+      </div>
+
+      <div class="page">
+        <!-- 有主理人 / 无主理人的工作台 -->
+        <div class="view">
+          <div class="pg">
+            <div class="pg-title">自媒体工作台</div>
+            <div class="pg-sub">由 host 在 iframe 中渲染 · 与对话无关，独立运行</div>
+            <div class="stat-row"></div>
+            <div class="list-head">最近内容</div>
+            <div></div>
+            <button class="ask-btn">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
+              <span>让阿呆帮我把这条剪了</span>
+            </button>
+            <div class="ask-hint">↑ 点了它，这句话会<b>以「你」的身份</b>出现在左边对话里（`ui/message`）</div>
+            <div class="no-owner-note">
+              <b>这个工作台没有主理人。</b><br>
+              所以它<b>不属于任何会话</b>，也<b>没有「求帮忙」的出口</b> ——
+              `ui/message` 没有落点，无处可发（D12 §3）。<br>
+              它是一个纯粹的界面：你自己看、自己点。
+            </div>
+          </div>
+        </div>
+        <!-- ⭐ 空态：这个 agent 没有工作台 -->
+        <div class="view" style="display:none;">
+          <div class="wb-empty">
+            <div class="empty-ring">＋</div>
+            <div class="empty-title">给小月挂一个工作台</div>
+            <div class="empty-desc">工作台是 agent 的「店」——它就是在这个界面里干活的。<br>挂一个，它就有了自己的工位。</div>
+            <div class="pick-list"></div>
+          </div>
+        </div>
+      </div>
+
+      <nav class="navbar">
+        <button class="nav-item active">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+          <span>首页</span>
+        </button>
+        <button class="nav-item">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/></svg>
+          <span>行情</span>
+        </button>
+        <button class="nav-item">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+          <span>笔记</span>
+        </button>
+        <button class="nav-item">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17.925 20.056a6 6 0 0 0-11.851.001"/><circle cx="12" cy="11" r="4"/><circle cx="12" cy="12" r="10"/></svg>
+          <span>我的</span>
+        </button>
+      </nav>
+    </section>
+  </div>
+
+  <!-- toast 挂在 app 级：右栏收起时也要看得见 -->
+  <div class="toast">已切换</div>
+
+  <!-- ============ 设计标注 ============ -->
+  <div class="note" data-when="has-wb-open" style="left:109px; top:320px; width:242px;">
+    <b>工作台图标两种框</b><br>
+    实线 = 有主理人（有"人"，随会话走）<br>
+    虚线 = <b>无主理人</b>（空位，不挂会话）
+  </div>
+
+  <div class="note" data-when="has-wb-open" style="left:396px; top:106px; width:302px;">
+    <b>聊天头右侧：工作台入口</b>（v3 新增）<br>
+    类比：微信私聊某人 → 点开他的视频号。<br>
+    点击 = 显示 / 隐藏右栏。
+  </div>
+
+  <div class="note" data-when="has-wb-collapsed" style="left:396px; top:106px; width:330px;">
+    <b>收起后：聊天区撑满整行</b><br>
+    ← 这就是你说的"不该留空"<br>
+    右栏一收，聊天区 707 → 1286（吃满）
+  </div>
+
+  <div class="note" data-when="no-wb" style="left:396px; top:106px; width:356px;">
+    <b>入口变成「＋ 挂一个工作台」</b><br>
+    图标从"工作台"换成 ＋ —— 提示这是<b>添加动作</b>，<br>
+    不是一个"当前没有"的状态标签。
+  </div>
+
+  <div class="note" data-when="no-wb" style="left:1272px; top:180px; width:352px;">
+    <b>这个 agent 没有工作台</b>（v3 新增示例）<br>
+    默认<b>不展开占位</b>（聊天撑满），需要时才点入口 →
+    展开这个"选工作台"面板。角标在会话行上是虚线空框。
+  </div>
+
+  <div class="note" data-when="ownerless" style="left:109px; top:320px; width:250px;">
+    <b>无主理人：不挂会话</b><br>
+    点它 → 会话列表<b>不选中任何一行</b>，<br>
+    聊天区让位（整个右侧归工作台）。
+  </div>
+
+  <div class="note" data-when="ownerless" style="left:1490px; top:790px; width:340px;">
+    <b>"让 X 帮我"按钮消失</b> —— 无主理人的直接后果<br>
+    不是设计选择，是 `ui/message` <b>没落点</b>。<br>
+    换成一段说明 + 一个<b>认领</b>出口。
+  </div>
+
+  <div class="hint">v3 · 点左栏虚线图标 = 无主理人 / 点小月 = 无工作台 / 点 ✕ 或入口 = 收起展开</div>
+</div></div>
+  </section>
+  <section class="card" data-d="d1">
+    <header>
+      <span class="dot" style="background:#70a6d2"></span>
+      <b>D1 · 舒适</b>
+      <span class="sub">小幅收紧</span>
+      <span class="nums">composer 140 · rail 64 · 会话行 ~52 · 正文 13.5px</span>
+    </header>
+    <div class="frame"><div class="app" data-density="d1" data-state="has-wb-open">
+
+  <div class="titlebar">
+    <div class="lights"><i></i><i></i><i></i></div>
+    <div class="app-title">legion</div>
+  </div>
+
+  <div class="app-body">
+
+    <!-- ① 图标栏 -->
+    <aside class="pane rail">
+      <button class="rail-btn" data-label="工具">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.106-3.105c.32-.322.863-.22.983.218a6 6 0 0 1-8.259 7.057l-7.91 7.91a1 1 0 0 1-2.999-3l7.91-7.91a6 6 0 0 1 7.057-8.259c.438.12.54.662.219.984z"/></svg>
+      </button>
+      <button class="rail-btn" data-label="聊天">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"/></svg>
+      </button>
+      <button class="rail-btn" data-label="智能体">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></svg>
+      </button>
+
+      <div class="rail-sep"></div>
+      <div class="rail-label">工作台</div>
+
+      <!-- 有主理人：实线框 -->
+      <button class="rail-btn wb-btn active" data-wb="media" data-label="自媒体工作台 · 主理人 阿呆">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 6a13 13 0 0 0 8.4-2.8A1 1 0 0 1 21 4v12a1 1 0 0 1-1.6.8A13 13 0 0 0 11 14H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z"/><path d="M6 14a12 12 0 0 0 2.4 7.2 2 2 0 0 0 3.2-2.4A8 8 0 0 1 10 14"/><path d="M8 6v8"/></svg>
+      </button>
+      <button class="rail-btn wb-btn" data-wb="web" data-label="网页设计工作台 · 主理人 er">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="7" x="3" y="3" rx="1"/><rect width="9" height="7" x="3" y="14" rx="1"/><rect width="5" height="7" x="16" y="14" rx="1"/></svg>
+      </button>
+
+      <!-- 无主理人：虚线框 -->
+      <button class="rail-btn wb-btn ownerless" data-wb="stock" data-label="股票工作台 · 无主理人 · 点它直接打开">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5v4"/><rect width="4" height="6" x="7" y="9" rx="1"/><path d="M9 15v2"/><path d="M17 3v2"/><rect width="4" height="8" x="15" y="5" rx="1"/><path d="M17 13v3"/><path d="M3 3v16a2 2 0 0 0 2 2h16"/></svg>
+      </button>
+
+      <div class="rail-spacer"></div>
+      <div class="rail-sep"></div>
+      <button class="rail-btn" data-label="设置">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/></svg>
+      </button>
+    </aside>
+
+    <!-- ② 会话列表：三行 = 有工作台 ×2 + 无工作台 ×1 -->
+    <aside class="pane sessions">
+      <div class="pane-head">
+        <div class="t">会话</div>
+        <div class="plus">＋</div>
+      </div>
+      <div class="sess-list">
+        <div class="session active" data-sess="dai">
+          <div class="av">呆</div>
+          <div class="sess-meta">
+            <div class="sess-name">阿呆</div>
+            <div class="sess-prev">收工，晚安</div>
+          </div>
+          <div class="sess-wb">自</div>
+        </div>
+        <div class="session" data-sess="er">
+          <div class="av">er</div>
+          <div class="sess-meta">
+            <div class="sess-name">er</div>
+            <div class="sess-prev">上次说的…</div>
+          </div>
+          <div class="sess-wb">网</div>
+        </div>
+        <!-- ⭐ 无工作台的 agent -->
+        <div class="session" data-sess="yue">
+          <div class="av">月</div>
+          <div class="sess-meta">
+            <div class="sess-name">小月</div>
+            <div class="sess-prev">母版又改了一版</div>
+          </div>
+          <div class="sess-wb none">—</div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- ③ 会话主区 -->
+    <main class="pane chat">
+      <div class="chat-head">
+        <div class="av-sm">呆</div>
+        <div class="chat-title">阿呆</div>
+        <div class="chat-sub">在线</div>
+        <button class="wb-entry on">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18"/><path d="M9 21V9"/></svg>
+          <span>自媒体工作台</span>
+        </button>
+        <div class="dots">···</div>
+      </div>
+      <div class="msgs">
+        <div class="msg right">
+          <div class="who">煊</div>
+          <div class="bubble">搞定了，我们今天收工。</div>
+        </div>
+        <div class="msg left">
+          <div class="who">阿呆</div>
+          <div class="bubble">收工，晚安 煊 🌙</div>
+        </div>
+      </div>
+      <div class="composer">
+        <div class="ph">说点什么…</div>
+        <div class="composer-bar">
+          <div class="round">＋</div>
+          <div class="bar-spacer"></div>
+          <div class="round send">□</div>
+        </div>
+      </div>
+    </main>
+
+    <!-- ④ 右栏：工作台 / 空态 -->
+    <section class="pane workbench">
+      <header class="wb-head">
+        <div class="wb-badge">自</div>
+        <div class="wb-name">自媒体工作台</div>
+        <div class="owner">
+          <span>主理人 <b>阿呆</b></span>
+          <button class="claim">＋ 指定主理人</button>
+        </div>
+        <div class="wb-head-spacer"></div>
+        <button class="wb-close" title="隐藏工作台">✕</button>
+      </header>
+
+      <div class="src-bar">
+        <span class="src-dot"></span>
+        <span>media-workbench · v0.3 · 外部 MCP App（iframe 渲染）</span>
+        <span class="src-tag">MCP App</span>
+      </div>
+
+      <div class="page">
+        <!-- 有主理人 / 无主理人的工作台 -->
+        <div class="view">
+          <div class="pg">
+            <div class="pg-title">自媒体工作台</div>
+            <div class="pg-sub">由 host 在 iframe 中渲染 · 与对话无关，独立运行</div>
+            <div class="stat-row"></div>
+            <div class="list-head">最近内容</div>
+            <div></div>
+            <button class="ask-btn">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
+              <span>让阿呆帮我把这条剪了</span>
+            </button>
+            <div class="ask-hint">↑ 点了它，这句话会<b>以「你」的身份</b>出现在左边对话里（`ui/message`）</div>
+            <div class="no-owner-note">
+              <b>这个工作台没有主理人。</b><br>
+              所以它<b>不属于任何会话</b>，也<b>没有「求帮忙」的出口</b> ——
+              `ui/message` 没有落点，无处可发（D12 §3）。<br>
+              它是一个纯粹的界面：你自己看、自己点。
+            </div>
+          </div>
+        </div>
+        <!-- ⭐ 空态：这个 agent 没有工作台 -->
+        <div class="view" style="display:none;">
+          <div class="wb-empty">
+            <div class="empty-ring">＋</div>
+            <div class="empty-title">给小月挂一个工作台</div>
+            <div class="empty-desc">工作台是 agent 的「店」——它就是在这个界面里干活的。<br>挂一个，它就有了自己的工位。</div>
+            <div class="pick-list"></div>
+          </div>
+        </div>
+      </div>
+
+      <nav class="navbar">
+        <button class="nav-item active">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+          <span>首页</span>
+        </button>
+        <button class="nav-item">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/></svg>
+          <span>行情</span>
+        </button>
+        <button class="nav-item">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+          <span>笔记</span>
+        </button>
+        <button class="nav-item">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17.925 20.056a6 6 0 0 0-11.851.001"/><circle cx="12" cy="11" r="4"/><circle cx="12" cy="12" r="10"/></svg>
+          <span>我的</span>
+        </button>
+      </nav>
+    </section>
+  </div>
+
+  <!-- toast 挂在 app 级：右栏收起时也要看得见 -->
+  <div class="toast">已切换</div>
+
+  <!-- ============ 设计标注 ============ -->
+  <div class="note" data-when="has-wb-open" style="left:109px; top:320px; width:242px;">
+    <b>工作台图标两种框</b><br>
+    实线 = 有主理人（有"人"，随会话走）<br>
+    虚线 = <b>无主理人</b>（空位，不挂会话）
+  </div>
+
+  <div class="note" data-when="has-wb-open" style="left:396px; top:106px; width:302px;">
+    <b>聊天头右侧：工作台入口</b>（v3 新增）<br>
+    类比：微信私聊某人 → 点开他的视频号。<br>
+    点击 = 显示 / 隐藏右栏。
+  </div>
+
+  <div class="note" data-when="has-wb-collapsed" style="left:396px; top:106px; width:330px;">
+    <b>收起后：聊天区撑满整行</b><br>
+    ← 这就是你说的"不该留空"<br>
+    右栏一收，聊天区 707 → 1286（吃满）
+  </div>
+
+  <div class="note" data-when="no-wb" style="left:396px; top:106px; width:356px;">
+    <b>入口变成「＋ 挂一个工作台」</b><br>
+    图标从"工作台"换成 ＋ —— 提示这是<b>添加动作</b>，<br>
+    不是一个"当前没有"的状态标签。
+  </div>
+
+  <div class="note" data-when="no-wb" style="left:1272px; top:180px; width:352px;">
+    <b>这个 agent 没有工作台</b>（v3 新增示例）<br>
+    默认<b>不展开占位</b>（聊天撑满），需要时才点入口 →
+    展开这个"选工作台"面板。角标在会话行上是虚线空框。
+  </div>
+
+  <div class="note" data-when="ownerless" style="left:109px; top:320px; width:250px;">
+    <b>无主理人：不挂会话</b><br>
+    点它 → 会话列表<b>不选中任何一行</b>，<br>
+    聊天区让位（整个右侧归工作台）。
+  </div>
+
+  <div class="note" data-when="ownerless" style="left:1490px; top:790px; width:340px;">
+    <b>"让 X 帮我"按钮消失</b> —— 无主理人的直接后果<br>
+    不是设计选择，是 `ui/message` <b>没落点</b>。<br>
+    换成一段说明 + 一个<b>认领</b>出口。
+  </div>
+
+  <div class="hint">v3 · 点左栏虚线图标 = 无主理人 / 点小月 = 无工作台 / 点 ✕ 或入口 = 收起展开</div>
+</div></div>
+  </section>
+  <section class="card" data-d="d2">
+    <header>
+      <span class="dot" style="background:#6fae86"></span>
+      <b>D2 · 紧凑 ⭐</b>
+      <span class="sub">推荐</span>
+      <span class="nums">composer 88 · rail 56 · 会话行 ~46 · 正文 13px</span>
+    </header>
+    <div class="frame"><div class="app" data-density="d2" data-state="has-wb-open">
+
+  <div class="titlebar">
+    <div class="lights"><i></i><i></i><i></i></div>
+    <div class="app-title">legion</div>
+  </div>
+
+  <div class="app-body">
+
+    <!-- ① 图标栏 -->
+    <aside class="pane rail">
+      <button class="rail-btn" data-label="工具">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.106-3.105c.32-.322.863-.22.983.218a6 6 0 0 1-8.259 7.057l-7.91 7.91a1 1 0 0 1-2.999-3l7.91-7.91a6 6 0 0 1 7.057-8.259c.438.12.54.662.219.984z"/></svg>
+      </button>
+      <button class="rail-btn" data-label="聊天">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"/></svg>
+      </button>
+      <button class="rail-btn" data-label="智能体">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></svg>
+      </button>
+
+      <div class="rail-sep"></div>
+      <div class="rail-label">工作台</div>
+
+      <!-- 有主理人：实线框 -->
+      <button class="rail-btn wb-btn active" data-wb="media" data-label="自媒体工作台 · 主理人 阿呆">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 6a13 13 0 0 0 8.4-2.8A1 1 0 0 1 21 4v12a1 1 0 0 1-1.6.8A13 13 0 0 0 11 14H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z"/><path d="M6 14a12 12 0 0 0 2.4 7.2 2 2 0 0 0 3.2-2.4A8 8 0 0 1 10 14"/><path d="M8 6v8"/></svg>
+      </button>
+      <button class="rail-btn wb-btn" data-wb="web" data-label="网页设计工作台 · 主理人 er">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="7" x="3" y="3" rx="1"/><rect width="9" height="7" x="3" y="14" rx="1"/><rect width="5" height="7" x="16" y="14" rx="1"/></svg>
+      </button>
+
+      <!-- 无主理人：虚线框 -->
+      <button class="rail-btn wb-btn ownerless" data-wb="stock" data-label="股票工作台 · 无主理人 · 点它直接打开">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5v4"/><rect width="4" height="6" x="7" y="9" rx="1"/><path d="M9 15v2"/><path d="M17 3v2"/><rect width="4" height="8" x="15" y="5" rx="1"/><path d="M17 13v3"/><path d="M3 3v16a2 2 0 0 0 2 2h16"/></svg>
+      </button>
+
+      <div class="rail-spacer"></div>
+      <div class="rail-sep"></div>
+      <button class="rail-btn" data-label="设置">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/></svg>
+      </button>
+    </aside>
+
+    <!-- ② 会话列表：三行 = 有工作台 ×2 + 无工作台 ×1 -->
+    <aside class="pane sessions">
+      <div class="pane-head">
+        <div class="t">会话</div>
+        <div class="plus">＋</div>
+      </div>
+      <div class="sess-list">
+        <div class="session active" data-sess="dai">
+          <div class="av">呆</div>
+          <div class="sess-meta">
+            <div class="sess-name">阿呆</div>
+            <div class="sess-prev">收工，晚安</div>
+          </div>
+          <div class="sess-wb">自</div>
+        </div>
+        <div class="session" data-sess="er">
+          <div class="av">er</div>
+          <div class="sess-meta">
+            <div class="sess-name">er</div>
+            <div class="sess-prev">上次说的…</div>
+          </div>
+          <div class="sess-wb">网</div>
+        </div>
+        <!-- ⭐ 无工作台的 agent -->
+        <div class="session" data-sess="yue">
+          <div class="av">月</div>
+          <div class="sess-meta">
+            <div class="sess-name">小月</div>
+            <div class="sess-prev">母版又改了一版</div>
+          </div>
+          <div class="sess-wb none">—</div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- ③ 会话主区 -->
+    <main class="pane chat">
+      <div class="chat-head">
+        <div class="av-sm">呆</div>
+        <div class="chat-title">阿呆</div>
+        <div class="chat-sub">在线</div>
+        <button class="wb-entry on">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18"/><path d="M9 21V9"/></svg>
+          <span>自媒体工作台</span>
+        </button>
+        <div class="dots">···</div>
+      </div>
+      <div class="msgs">
+        <div class="msg right">
+          <div class="who">煊</div>
+          <div class="bubble">搞定了，我们今天收工。</div>
+        </div>
+        <div class="msg left">
+          <div class="who">阿呆</div>
+          <div class="bubble">收工，晚安 煊 🌙</div>
+        </div>
+      </div>
+      <div class="composer">
+        <div class="ph">说点什么…</div>
+        <div class="composer-bar">
+          <div class="round">＋</div>
+          <div class="bar-spacer"></div>
+          <div class="round send">□</div>
+        </div>
+      </div>
+    </main>
+
+    <!-- ④ 右栏：工作台 / 空态 -->
+    <section class="pane workbench">
+      <header class="wb-head">
+        <div class="wb-badge">自</div>
+        <div class="wb-name">自媒体工作台</div>
+        <div class="owner">
+          <span>主理人 <b>阿呆</b></span>
+          <button class="claim">＋ 指定主理人</button>
+        </div>
+        <div class="wb-head-spacer"></div>
+        <button class="wb-close" title="隐藏工作台">✕</button>
+      </header>
+
+      <div class="src-bar">
+        <span class="src-dot"></span>
+        <span>media-workbench · v0.3 · 外部 MCP App（iframe 渲染）</span>
+        <span class="src-tag">MCP App</span>
+      </div>
+
+      <div class="page">
+        <!-- 有主理人 / 无主理人的工作台 -->
+        <div class="view">
+          <div class="pg">
+            <div class="pg-title">自媒体工作台</div>
+            <div class="pg-sub">由 host 在 iframe 中渲染 · 与对话无关，独立运行</div>
+            <div class="stat-row"></div>
+            <div class="list-head">最近内容</div>
+            <div></div>
+            <button class="ask-btn">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
+              <span>让阿呆帮我把这条剪了</span>
+            </button>
+            <div class="ask-hint">↑ 点了它，这句话会<b>以「你」的身份</b>出现在左边对话里（`ui/message`）</div>
+            <div class="no-owner-note">
+              <b>这个工作台没有主理人。</b><br>
+              所以它<b>不属于任何会话</b>，也<b>没有「求帮忙」的出口</b> ——
+              `ui/message` 没有落点，无处可发（D12 §3）。<br>
+              它是一个纯粹的界面：你自己看、自己点。
+            </div>
+          </div>
+        </div>
+        <!-- ⭐ 空态：这个 agent 没有工作台 -->
+        <div class="view" style="display:none;">
+          <div class="wb-empty">
+            <div class="empty-ring">＋</div>
+            <div class="empty-title">给小月挂一个工作台</div>
+            <div class="empty-desc">工作台是 agent 的「店」——它就是在这个界面里干活的。<br>挂一个，它就有了自己的工位。</div>
+            <div class="pick-list"></div>
+          </div>
+        </div>
+      </div>
+
+      <nav class="navbar">
+        <button class="nav-item active">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+          <span>首页</span>
+        </button>
+        <button class="nav-item">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/></svg>
+          <span>行情</span>
+        </button>
+        <button class="nav-item">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+          <span>笔记</span>
+        </button>
+        <button class="nav-item">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17.925 20.056a6 6 0 0 0-11.851.001"/><circle cx="12" cy="11" r="4"/><circle cx="12" cy="12" r="10"/></svg>
+          <span>我的</span>
+        </button>
+      </nav>
+    </section>
+  </div>
+
+  <!-- toast 挂在 app 级：右栏收起时也要看得见 -->
+  <div class="toast">已切换</div>
+
+  <!-- ============ 设计标注 ============ -->
+  <div class="note" data-when="has-wb-open" style="left:109px; top:320px; width:242px;">
+    <b>工作台图标两种框</b><br>
+    实线 = 有主理人（有"人"，随会话走）<br>
+    虚线 = <b>无主理人</b>（空位，不挂会话）
+  </div>
+
+  <div class="note" data-when="has-wb-open" style="left:396px; top:106px; width:302px;">
+    <b>聊天头右侧：工作台入口</b>（v3 新增）<br>
+    类比：微信私聊某人 → 点开他的视频号。<br>
+    点击 = 显示 / 隐藏右栏。
+  </div>
+
+  <div class="note" data-when="has-wb-collapsed" style="left:396px; top:106px; width:330px;">
+    <b>收起后：聊天区撑满整行</b><br>
+    ← 这就是你说的"不该留空"<br>
+    右栏一收，聊天区 707 → 1286（吃满）
+  </div>
+
+  <div class="note" data-when="no-wb" style="left:396px; top:106px; width:356px;">
+    <b>入口变成「＋ 挂一个工作台」</b><br>
+    图标从"工作台"换成 ＋ —— 提示这是<b>添加动作</b>，<br>
+    不是一个"当前没有"的状态标签。
+  </div>
+
+  <div class="note" data-when="no-wb" style="left:1272px; top:180px; width:352px;">
+    <b>这个 agent 没有工作台</b>（v3 新增示例）<br>
+    默认<b>不展开占位</b>（聊天撑满），需要时才点入口 →
+    展开这个"选工作台"面板。角标在会话行上是虚线空框。
+  </div>
+
+  <div class="note" data-when="ownerless" style="left:109px; top:320px; width:250px;">
+    <b>无主理人：不挂会话</b><br>
+    点它 → 会话列表<b>不选中任何一行</b>，<br>
+    聊天区让位（整个右侧归工作台）。
+  </div>
+
+  <div class="note" data-when="ownerless" style="left:1490px; top:790px; width:340px;">
+    <b>"让 X 帮我"按钮消失</b> —— 无主理人的直接后果<br>
+    不是设计选择，是 `ui/message` <b>没落点</b>。<br>
+    换成一段说明 + 一个<b>认领</b>出口。
+  </div>
+
+  <div class="hint">v3 · 点左栏虚线图标 = 无主理人 / 点小月 = 无工作台 / 点 ✕ 或入口 = 收起展开</div>
+</div></div>
+  </section>
+  <section class="card" data-d="d3">
+    <header>
+      <span class="dot" style="background:#f0b862"></span>
+      <b>D3 · 极紧</b>
+      <span class="sub">能塞多少塞多少</span>
+      <span class="nums">composer 72 · rail 48 · 会话行 ~40 · 正文 12.5px</span>
+    </header>
+    <div class="frame"><div class="app" data-density="d3" data-state="has-wb-open">
+
+  <div class="titlebar">
+    <div class="lights"><i></i><i></i><i></i></div>
+    <div class="app-title">legion</div>
+  </div>
+
+  <div class="app-body">
+
+    <!-- ① 图标栏 -->
+    <aside class="pane rail">
+      <button class="rail-btn" data-label="工具">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.106-3.105c.32-.322.863-.22.983.218a6 6 0 0 1-8.259 7.057l-7.91 7.91a1 1 0 0 1-2.999-3l7.91-7.91a6 6 0 0 1 7.057-8.259c.438.12.54.662.219.984z"/></svg>
+      </button>
+      <button class="rail-btn" data-label="聊天">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"/></svg>
+      </button>
+      <button class="rail-btn" data-label="智能体">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></svg>
+      </button>
+
+      <div class="rail-sep"></div>
+      <div class="rail-label">工作台</div>
+
+      <!-- 有主理人：实线框 -->
+      <button class="rail-btn wb-btn active" data-wb="media" data-label="自媒体工作台 · 主理人 阿呆">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 6a13 13 0 0 0 8.4-2.8A1 1 0 0 1 21 4v12a1 1 0 0 1-1.6.8A13 13 0 0 0 11 14H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z"/><path d="M6 14a12 12 0 0 0 2.4 7.2 2 2 0 0 0 3.2-2.4A8 8 0 0 1 10 14"/><path d="M8 6v8"/></svg>
+      </button>
+      <button class="rail-btn wb-btn" data-wb="web" data-label="网页设计工作台 · 主理人 er">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="7" x="3" y="3" rx="1"/><rect width="9" height="7" x="3" y="14" rx="1"/><rect width="5" height="7" x="16" y="14" rx="1"/></svg>
+      </button>
+
+      <!-- 无主理人：虚线框 -->
+      <button class="rail-btn wb-btn ownerless" data-wb="stock" data-label="股票工作台 · 无主理人 · 点它直接打开">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5v4"/><rect width="4" height="6" x="7" y="9" rx="1"/><path d="M9 15v2"/><path d="M17 3v2"/><rect width="4" height="8" x="15" y="5" rx="1"/><path d="M17 13v3"/><path d="M3 3v16a2 2 0 0 0 2 2h16"/></svg>
+      </button>
+
+      <div class="rail-spacer"></div>
+      <div class="rail-sep"></div>
+      <button class="rail-btn" data-label="设置">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/></svg>
+      </button>
+    </aside>
+
+    <!-- ② 会话列表：三行 = 有工作台 ×2 + 无工作台 ×1 -->
+    <aside class="pane sessions">
+      <div class="pane-head">
+        <div class="t">会话</div>
+        <div class="plus">＋</div>
+      </div>
+      <div class="sess-list">
+        <div class="session active" data-sess="dai">
+          <div class="av">呆</div>
+          <div class="sess-meta">
+            <div class="sess-name">阿呆</div>
+            <div class="sess-prev">收工，晚安</div>
+          </div>
+          <div class="sess-wb">自</div>
+        </div>
+        <div class="session" data-sess="er">
+          <div class="av">er</div>
+          <div class="sess-meta">
+            <div class="sess-name">er</div>
+            <div class="sess-prev">上次说的…</div>
+          </div>
+          <div class="sess-wb">网</div>
+        </div>
+        <!-- ⭐ 无工作台的 agent -->
+        <div class="session" data-sess="yue">
+          <div class="av">月</div>
+          <div class="sess-meta">
+            <div class="sess-name">小月</div>
+            <div class="sess-prev">母版又改了一版</div>
+          </div>
+          <div class="sess-wb none">—</div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- ③ 会话主区 -->
+    <main class="pane chat">
+      <div class="chat-head">
+        <div class="av-sm">呆</div>
+        <div class="chat-title">阿呆</div>
+        <div class="chat-sub">在线</div>
+        <button class="wb-entry on">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18"/><path d="M9 21V9"/></svg>
+          <span>自媒体工作台</span>
+        </button>
+        <div class="dots">···</div>
+      </div>
+      <div class="msgs">
+        <div class="msg right">
+          <div class="who">煊</div>
+          <div class="bubble">搞定了，我们今天收工。</div>
+        </div>
+        <div class="msg left">
+          <div class="who">阿呆</div>
+          <div class="bubble">收工，晚安 煊 🌙</div>
+        </div>
+      </div>
+      <div class="composer">
+        <div class="ph">说点什么…</div>
+        <div class="composer-bar">
+          <div class="round">＋</div>
+          <div class="bar-spacer"></div>
+          <div class="round send">□</div>
+        </div>
+      </div>
+    </main>
+
+    <!-- ④ 右栏：工作台 / 空态 -->
+    <section class="pane workbench">
+      <header class="wb-head">
+        <div class="wb-badge">自</div>
+        <div class="wb-name">自媒体工作台</div>
+        <div class="owner">
+          <span>主理人 <b>阿呆</b></span>
+          <button class="claim">＋ 指定主理人</button>
+        </div>
+        <div class="wb-head-spacer"></div>
+        <button class="wb-close" title="隐藏工作台">✕</button>
+      </header>
+
+      <div class="src-bar">
+        <span class="src-dot"></span>
+        <span>media-workbench · v0.3 · 外部 MCP App（iframe 渲染）</span>
+        <span class="src-tag">MCP App</span>
+      </div>
+
+      <div class="page">
+        <!-- 有主理人 / 无主理人的工作台 -->
+        <div class="view">
+          <div class="pg">
+            <div class="pg-title">自媒体工作台</div>
+            <div class="pg-sub">由 host 在 iframe 中渲染 · 与对话无关，独立运行</div>
+            <div class="stat-row"></div>
+            <div class="list-head">最近内容</div>
+            <div></div>
+            <button class="ask-btn">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
+              <span>让阿呆帮我把这条剪了</span>
+            </button>
+            <div class="ask-hint">↑ 点了它，这句话会<b>以「你」的身份</b>出现在左边对话里（`ui/message`）</div>
+            <div class="no-owner-note">
+              <b>这个工作台没有主理人。</b><br>
+              所以它<b>不属于任何会话</b>，也<b>没有「求帮忙」的出口</b> ——
+              `ui/message` 没有落点，无处可发（D12 §3）。<br>
+              它是一个纯粹的界面：你自己看、自己点。
+            </div>
+          </div>
+        </div>
+        <!-- ⭐ 空态：这个 agent 没有工作台 -->
+        <div class="view" style="display:none;">
+          <div class="wb-empty">
+            <div class="empty-ring">＋</div>
+            <div class="empty-title">给小月挂一个工作台</div>
+            <div class="empty-desc">工作台是 agent 的「店」——它就是在这个界面里干活的。<br>挂一个，它就有了自己的工位。</div>
+            <div class="pick-list"></div>
+          </div>
+        </div>
+      </div>
+
+      <nav class="navbar">
+        <button class="nav-item active">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8"/><path d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+          <span>首页</span>
+        </button>
+        <button class="nav-item">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/></svg>
+          <span>行情</span>
+        </button>
+        <button class="nav-item">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+          <span>笔记</span>
+        </button>
+        <button class="nav-item">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17.925 20.056a6 6 0 0 0-11.851.001"/><circle cx="12" cy="11" r="4"/><circle cx="12" cy="12" r="10"/></svg>
+          <span>我的</span>
+        </button>
+      </nav>
+    </section>
+  </div>
+
+  <!-- toast 挂在 app 级：右栏收起时也要看得见 -->
+  <div class="toast">已切换</div>
+
+  <!-- ============ 设计标注 ============ -->
+  <div class="note" data-when="has-wb-open" style="left:109px; top:320px; width:242px;">
+    <b>工作台图标两种框</b><br>
+    实线 = 有主理人（有"人"，随会话走）<br>
+    虚线 = <b>无主理人</b>（空位，不挂会话）
+  </div>
+
+  <div class="note" data-when="has-wb-open" style="left:396px; top:106px; width:302px;">
+    <b>聊天头右侧：工作台入口</b>（v3 新增）<br>
+    类比：微信私聊某人 → 点开他的视频号。<br>
+    点击 = 显示 / 隐藏右栏。
+  </div>
+
+  <div class="note" data-when="has-wb-collapsed" style="left:396px; top:106px; width:330px;">
+    <b>收起后：聊天区撑满整行</b><br>
+    ← 这就是你说的"不该留空"<br>
+    右栏一收，聊天区 707 → 1286（吃满）
+  </div>
+
+  <div class="note" data-when="no-wb" style="left:396px; top:106px; width:356px;">
+    <b>入口变成「＋ 挂一个工作台」</b><br>
+    图标从"工作台"换成 ＋ —— 提示这是<b>添加动作</b>，<br>
+    不是一个"当前没有"的状态标签。
+  </div>
+
+  <div class="note" data-when="no-wb" style="left:1272px; top:180px; width:352px;">
+    <b>这个 agent 没有工作台</b>（v3 新增示例）<br>
+    默认<b>不展开占位</b>（聊天撑满），需要时才点入口 →
+    展开这个"选工作台"面板。角标在会话行上是虚线空框。
+  </div>
+
+  <div class="note" data-when="ownerless" style="left:109px; top:320px; width:250px;">
+    <b>无主理人：不挂会话</b><br>
+    点它 → 会话列表<b>不选中任何一行</b>，<br>
+    聊天区让位（整个右侧归工作台）。
+  </div>
+
+  <div class="note" data-when="ownerless" style="left:1490px; top:790px; width:340px;">
+    <b>"让 X 帮我"按钮消失</b> —— 无主理人的直接后果<br>
+    不是设计选择，是 `ui/message` <b>没落点</b>。<br>
+    换成一段说明 + 一个<b>认领</b>出口。
+  </div>
+
+  <div class="hint">v3 · 点左栏虚线图标 = 无主理人 / 点小月 = 无工作台 / 点 ✕ 或入口 = 收起展开</div>
+</div></div>
+  </section>
+</div>
+
+<script>
+  const wrap = document.getElementById('wrap');
+  const RATIO = 760 / 1929;
+
+  function layout() {
+    const cols = wrap.dataset.cols === '1' ? 1 : 2;
+    wrap.style.gridTemplateColumns = 'repeat(' + cols + ', 1fr)';
+    document.querySelectorAll('.frame').forEach(f => {
+      const w = f.clientWidth;
+      if (!w) return;
+      const s = w / 1929;
+      const app = f.querySelector('.app');
+      app.style.transform = 'scale(' + s + ')';
+      f.style.height = Math.round(760 * s) + 'px';
+    });
+  }
+
+  document.querySelectorAll('.zoom button').forEach(b => {
+    b.addEventListener('click', () => {
+      document.querySelectorAll('.zoom button').forEach(x => x.classList.remove('on'));
+      b.classList.add('on');
+      wrap.dataset.cols = b.dataset.z;
+      requestAnimationFrame(layout);
+    });
+  });
+
+  window.addEventListener('resize', layout);
+  // 跑三次：CSS 加载 / 字体 / grid 布局各可能改变 frame 宽度（第 1 次量不准）
+  layout();
+  requestAnimationFrame(layout);
+  window.addEventListener('load', layout);
+  setTimeout(layout, 120);
+</script>
+</body>
+</html>
