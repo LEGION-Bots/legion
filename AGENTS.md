@@ -25,7 +25,7 @@
 
 **同一件事拆两半写也是对的**：规矩（3 行）留这里 + 链接过去看理由。**别把理由也抄一份过来。**
 
-（**文档地图**：本文档 = 怎么做；`docs/design.md` = 为什么；`docs/business.md` = 商业化/合规调研；`docs/legion-ui-preview.html` = UI 线框稿。）
+（**文档地图**：本文档 = 怎么做；`docs/design.md` = 为什么；`docs/business.md` = 商业化/合规调研；`docs/design/` = UI 设计稿（每版一编号）。）
 
 ---
 
@@ -60,6 +60,20 @@
 ---
 
 ## 1. 两条通路 ⭐ 本项目最核心的规矩
+
+### 1.0 改版先行：先出设计稿，再动代码 ⭐
+
+**每次界面改版，第一步不是改代码，是出一版 HTML preview。**
+
+① 出新版 HTML preview → `docs/design/v<NN>-<slug>.html`（新增一版，**不覆盖旧版**）
+② 人（煊）+ agent 一起过定稿
+③ 前端 mock 开发（快通道，`crates/legion-webui` + `npm run dev`）
+
+- ① 是**纯静态 HTML**（CSS 内联、单文件、浏览器直接开）——**不是改 webui 代码**
+- **② 定稿前不许动 webui**：没定稿就写实现 = 拿代码当草稿，改一次赔一遍
+- **版本只增不改**：定稿后不回头改旧稿，要改出下一版（留着才能对比）
+
+> 编号规则 / 版本表 / 状态用词 → [`docs/design/README.md`](./docs/design/README.md)
 
 legion 的 webui 开发**分两条通路**，分属两个阶段。搞混了就会退化回 ides 的老路。
 
@@ -258,7 +272,9 @@ legion/
 ├── docs/
 │   ├── design.md           # 设计思路（为什么这么想 / 取舍 / 待定项）
 │   ├── business.md         # 商业化 / 合规调研（形态·收费·备案·ICP·案例）
-│   └── legion-ui-preview.html  # UI 线框稿
+│   └── design/             # UI 设计稿（每版一份，编号递增，见 §1.0）
+│       ├── README.md           # 版本表 + 规矩
+│       └── v1-legion-ui-preview.html
 └── crates/
     └── legion-webui/
         ├── package.json / vite.config.ts / svelte.config.js / tsconfig.json
@@ -305,6 +321,7 @@ legion/
 
 ## 5. 铁律速查
 
+- ⭐ **改版先出设计稿**（`docs/design/` 新增一版）→ 人过定稿 → 才动 webui（见 §1.0）
 - ⭐ **UI 改动默认走快通道**（`npm run dev` + 浏览器），不要动不动开 tauri dev
 - ⭐ **组件不许 import `@tauri-apps/api`**，一切 IPC 走 `ipc.call(...)`
 - ⭐ **新命令三步走**：contract → mock → Rust
