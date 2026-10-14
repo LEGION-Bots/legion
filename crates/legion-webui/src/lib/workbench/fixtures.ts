@@ -76,7 +76,7 @@ export const WORKBENCHES: Workbench[] = [
     name: "时间工作台",
     badge: "时",
     owner: null,
-    src: "官方 quickstart get-time · 真 MCP App（server :3001 / View :8089）",
+    src: "官方 quickstart get-time · 真 MCP App（server :3001，View 从 ui:// 读）",
     // ⭐ 真 MCP App：走宿主链路（连 server → 握手 → 喂数据），不是内建演示
     mcp: {
       // ⭐ 这个地址上真的跑着官方 quickstart（get-time）—— 端到端能连

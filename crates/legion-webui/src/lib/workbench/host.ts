@@ -238,6 +238,49 @@ export type ViewSource =
   | { kind: "url"; url: string }
   | { kind: "html"; html: string };
 
+/**
+ * 算出**沙箱容器的地址** —— 跟宿主**不同源**的那一个。
+ *
+ * ## 为什么需要
+ *
+ * 标准要求 Host 与 Sandbox 必须不同源（见 `public/sandbox.html` 顶部注释）。
+ *
+ * ## 独立源从哪来（dev，零配置）
+ *
+ * vite dev 监听 `[::1]:1420`，而浏览器认为：
+ *
+ *     http://localhost:1420   ≠   http://[::1]:1420      ← 两个不同的 origin
+ *
+ * 于是**拿另一个别名当沙箱源**即可 —— 不用起第二个服务。
+ *
+ * ⚠️ **只在 dev 成立**。生产（tauri）没有第二个别名 ⇒ 返回 `null`（调用方降级）。
+ */
+export function sandboxProxyUrl(): string | null {
+  const h = location.hostname;
+  const alt =
+    h === "localhost" ? "[::1]" : h === "[::1]" || h === "::1" ? "localhost" : null;
+  if (!alt) return null;
+  return `${location.protocol}//${alt}${location.port ? `:${location.port}` : ""}/sandbox.html`;
+}
+
+/** 等沙箱容器报「我准备好了」（它加载完就发，走 window message 不经 bridge） */
+function waitSandboxReady(iframe: HTMLIFrameElement, timeoutMs = 5000): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const t = setTimeout(() => {
+      window.removeEventListener("message", onMsg);
+      reject(new Error("沙箱容器 5s 内没有报 ready"));
+    }, timeoutMs);
+    const onMsg = (e: MessageEvent) => {
+      if (e.source !== iframe.contentWindow) return;
+      if (e.data?.method !== "ui/notifications/sandbox-proxy-ready") return;
+      clearTimeout(t);
+      window.removeEventListener("message", onMsg);
+      resolve();
+    };
+    window.addEventListener("message", onMsg);
+  });
+}
+
 export async function attachView(
   bridge: AppBridge,
   iframe: HTMLIFrameElement,
@@ -257,17 +300,36 @@ export async function attachView(
     };
   });
 
-  log("③ bridge.connect()（开始监听 View）…");
+  const proxyUrl = view.kind === "html" ? sandboxProxyUrl() : null;
+
+  // ---------- 路径 A：沙箱容器（⭐ 正路，隔离成立）----------
+  if (view.kind === "html" && proxyUrl) {
+    log(`③ 沙箱容器：${proxyUrl}（跟宿主不同源）`);
+    iframe.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms");
+
+    const ready = waitSandboxReady(iframe);
+    iframe.src = proxyUrl;
+    await ready;
+
+    await bridge.connect(new PostMessageTransport(win, win));
+    log(`④ 把 ${view.html.length} 字节 HTML 交给沙箱（它写进内层 iframe）…`);
+    await bridge.sendSandboxResourceReady({ html: view.html });
+
+    await initialized;
+    log("   ✓ 隔离成立：View 跑在独立源里，够不到宿主 DOM");
+    return;
+  }
+
+  // ---------- 路径 B：直接加载（无隔离；只有 `url` 或没独立源时用）----------
   await bridge.connect(new PostMessageTransport(win, win));
 
-  log(`④ 加载 View（${view.kind === "html" ? `${view.html.length} 字节 HTML` : view.url}）…`);
-  // 导航在监听建立【之后】——不会漏掉 ui/initialize
   if (view.kind === "url") {
+    log(`④ 加载 View（${view.url}）…`);
     iframe.src = view.url;
   } else {
-    // ⚠️ TODO(隔离)：srcdoc 的 origin 继承父页面 ⇒ **同源，不隔离**。
-    //    标准期望 View 走独立源（D11「View 走独立源则隔离成立」）。
-    //    真隔离要 sandbox iframe（不给 allow-same-origin）或独立 host 上的页面 —— 待验。
+    log(`④ ⚠️ 没有独立源可用 ⇒ 退到 srcdoc（**同源，隔离不成立**）`);
+    // ⚠️ TODO(隔离)：tauri 环境下没有第二个别名 ⇒ 这里是裸奔的。
+    //    生产要真隔离，得给沙箱一个自己的源（本地端口 / 自定义协议）—— 待设计。
     iframe.srcdoc = view.html;
   }
 

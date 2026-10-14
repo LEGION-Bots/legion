@@ -287,6 +287,7 @@ legion/
         ├── probe.html       # 通道试验台（dev 页：真 Host + 桩 server，验三条通道）
         ├── view.html        # 试验台用的最小 MCP App（View 侧）
         ├── public/
+        │   ├── sandbox.html         # 沙箱容器（双层 iframe 外层，隔离用，见 D11）
         │   └── workbench-demo.html  # 假工作台页面（iframe 里跑，见 §2 D11）
         ├── src/            # Svelte 前端
         │   ├── lib/

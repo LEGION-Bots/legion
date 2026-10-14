@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>legion sandbox proxy</title>
+<style>html,body{margin:0;height:100%;background:transparent;overflow:hidden}</style>
+</head>
+<body>
+<!--
+  legion 沙箱容器（Sandbox Proxy）—— **双层 iframe 的外层**。
+
+  ## 为什么需要这一层
+
+  标准要求：**Host 与 Sandbox 必须不同源**。
+
+      Host（父页面，源 A）
+        └── 本文件（iframe，源 B）        ← 转发消息（Host↔View 不能直接对话）
+              └── View（inner iframe，srcdoc ⇒ 继承源 B）
+                    ↑ 不可信内容在这里跑，它够不到源 A 的 DOM
+
+  内层的 View 带 `allow-same-origin`，但它"同"的是**本文件的源 B**，
+  而 B ≠ A ⇒ **View 拿不到宿主的 DOM** ⇒ 隔离成立。
+  （若 View 直接 srcdoc 进宿主页面，就继承源 A ⇒ 隔离不成立 —— 那是我们之前的做法。）
+
+  ## 源 B 从哪来
+
+  **dev**：vite 监听 `[::1]:1420`，而浏览器认为
+  `http://localhost:1420` ≠ `http://[::1]:1420` ⇒ 拿后者当源 B（零配置）。
+  **生产（tauri）**：⚠️ **还没有**独立源 ⇒ 走降级路径（见 host.ts TODO(隔离)）。
+
+  ## 跟官方的关系
+
+  照 `ext-apps` 的 `examples/basic-host/sandbox.ts` 实现（协议名、中继逻辑、自检都一致），
+  差别：我们用纯静态文件（不依赖构建），JS 内联。
+-->
+<script>
+  "use strict";
+
+  // ---------- 只允许被本机 dev server 嵌入 ----------
+  const ALLOWED_REFERRER = /^https?:\/\/(localhost|\[::1\]|127\.0\.0\.1)(:|\/|$)/;
+
+  if (window.self === window.top) {
+    throw new Error("[sandbox] 只能被当作 iframe 使用");
+  }
+  if (!document.referrer || !ALLOWED_REFERRER.test(document.referrer)) {
+    throw new Error("[sandbox] 嵌入方不允许：" + document.referrer);
+  }
+
+  const EXPECTED_HOST_ORIGIN = new URL(document.referrer).origin;
+  const OWN_ORIGIN = new URL(window.location.href).origin;
+
+  // ---------- 安全自检（照官方）----------
+  // 如果 `window.top` 能访问 ⇒ 沙箱根本没生效 ⇒ **宁可炸掉也不能继续**。
+  try {
+    window.top.alert("If you see this, the sandbox is not setup securely.");
+    throw "FAIL";
+  } catch (e) {
+    if (e === "FAIL") throw new Error("[sandbox] 沙箱未生效（window.top 可达）—— 已中止");
+    // 期望：抛 SecurityError ⇒ 说明隔离生效 ✓
+  }
+
+  const RESOURCE_READY = "ui/notifications/sandbox-resource-ready";
+  const PROXY_READY = "ui/notifications/sandbox-proxy-ready";
+
+  // ---------- 内层：真正的 View 跑在这 ----------
+  const inner = document.createElement("iframe");
+  inner.style.cssText = "width:100%;height:100%;border:none";
+  inner.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms");
+  document.body.appendChild(inner);
+
+  // ---------- 消息中继（Host ↔ Sandbox ↔ View）----------
+  window.addEventListener("message", async (event) => {
+    // (a) 来自 Host（父窗口）
+    if (event.source === window.parent) {
+      if (event.origin !== EXPECTED_HOST_ORIGIN) {
+        console.error("[sandbox] 拒绝来自非预期源的宿主消息：", event.origin);
+        return;
+      }
+
+      if (event.data && event.data.method === RESOURCE_READY) {
+        const { html, sandbox, permissions } = event.data.params ?? {};
+        // 允许宿主按资源元数据覆盖内层沙箱属性 / 权限
+        if (typeof sandbox === "string") inner.setAttribute("sandbox", sandbox);
+        if (permissions && Array.isArray(permissions)) {
+          // 权限 → iframe `allow` 属性（骨架期先只处理常见几个）
+          const map = {
+            camera: "camera",
+            microphone: "microphone",
+            geolocation: "geolocation",
+            clipboardWrite: "clipboard-write",
+          };
+          const allow = permissions.map((p) => map[p]).filter(Boolean).join("; ");
+          if (allow) inner.setAttribute("allow", allow);
+        }
+        if (typeof html === "string") {
+          // 官方注释：用 document.write 而不是 srcdoc（srcdoc 对某些库不兼容，如 CesiumJS）
+          const doc = inner.contentDocument || inner.contentWindow?.document;
+          if (doc) {
+            doc.open();
+            doc.write(html);
+            doc.close();
+          } else {
+            console.warn("[sandbox] document.write 不可用，退化到 srcdoc");
+            inner.srcdoc = html;
+          }
+        }
+        return;
+      }
+
+      // 其余消息：原样转发给 View
+      inner.contentWindow?.postMessage(event.data, "*");
+      return;
+    }
+
+    // (b) 来自 View（内层 iframe）→ 转发给 Host
+    if (event.source === inner.contentWindow) {
+      if (event.origin !== OWN_ORIGIN) {
+        console.error("[sandbox] 拒绝来自非预期源的 View 消息：", event.origin);
+        return;
+      }
+      window.parent.postMessage(event.data, EXPECTED_HOST_ORIGIN);
+    }
+  });
+
+  // ---------- 告诉 Host：我准备好了，把 HTML 发过来 ----------
+  window.parent.postMessage(
+    { jsonrpc: "2.0", method: PROXY_READY, params: {} },
+    EXPECTED_HOST_ORIGIN,
+  );
+</script>
+</body>
+</html>

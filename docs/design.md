@@ -839,16 +839,37 @@ spec 明确分了两条路：
    （做探针时先截了 `callTool` → **只记到我们自己发的调用**，View 点按钮那次没记上。
    改成截 `request` 才两条路都覆盖。）**将来接管 `oncalltool` 时务必记住这条。**
 
-**⚠️ 一处跟官方做法的差异（我们简化了，隔离不成立）**：
+##### ⭐⭐ 隔离：**已按官方做法补上**（2026-10-14 当天）
 
-| | iframe `sandbox` | 内容来源 |
+D11 那句「View 走独立源则隔离成立」—— 上面那次**没做到**（`srcdoc` 继承宿主源）。
+当天补上了，照官方 `examples/basic-host/sandbox.ts` 的**双层 iframe**：
+
+```
+Host（父页面，源 A = http://localhost:1420）
+  └── 沙箱容器 iframe（源 B = http://[::1]:1420）    ← public/sandbox.html，只做消息中继
+        └── View（inner iframe，document.write ⇒ 继承源 B）
+              ↑ 不可信内容在这跑，源 B ≠ 源 A ⇒ **够不到宿主 DOM**
+```
+
+**⭐ 独立源怎么来的（dev，零配置）**：vite 监听 `[::1]:1420`，
+而浏览器认为 `http://localhost:1420` **≠** `http://[::1]:1420`（**同一个 server，两个源**）。
+
+**对照实验（实测，铁证）** —— 同一个自检 HTML（`window.top.document`），两种挂载方式：
+
+| 做法 | View 的源 | 能否偷看宿主 DOM |
 |---|---|---|
-| **官方（MCPJam）** | `allow-same-origin ...` | `src=.../sandbox-proxy` ← **独立源** |
-| **我们（当前）** | 同上 | **`srcdoc`** ← **同源** |
+| **走沙箱容器**（现在） | `http://[::1]:1420` | ✅ **SecurityError（拿不到）** |
+| `srcdoc` 直挂（之前） | 继承宿主 | ❌ **能访问宿主 DOM** ← 这确实是危险的 |
 
-⇒ `srcdoc` 的 origin 继承父页面 + `allow-same-origin` ⇒ **View 能访问父页面 DOM = 没隔离**。
-（D11 那句「View 走独立源则隔离成立」我们**还没做到**。）
-⬜ **TODO(隔离)**：要真隔离，得走官方那条 —— 独立源的代理页，或去掉 `allow-same-origin`。**待验。**
+**实现要点**（都照官方，不自己发明）：
+
+- 不用自己写中继协议 —— `AppBridge` 内建：`onsandboxready` + **`sendSandboxResourceReady({html})**
+- 沙箱容器**自检**：`window.top` 可达 ⇒ **宁可炸掉**（说明沙箱没生效）
+- 顺带修了一个隐患：`sandbox.html` 会校验嵌入方 referrer，不是本机 dev server 就拒绝
+
+⬜ **TODO(隔离·生产)**：上面这套**只在 dev 成立**（靠两个别名）。
+tauri 环境下没有第二个别名 ⇒ 会**降级回 srcdoc（不隔离）**。
+生产要真隔离，得给沙箱一个自己的源（本地端口 / 自定义协议）—— **待设计**。
 
 #### 结论
 
@@ -1357,6 +1378,9 @@ lib/events/
 - **⭐ 领域模型定稿**：`profile ↔ agent = 1:1`（一个 agent = 永远同一个会话 ⇒ 撤掉 `Session` 轴）；
   **影分身不进住户表**（是 agent 自己的 subagent 工具），只有**外派**才是住户；
   路由只能靠"谁发的"，**不能用传输层 sessionId**（那是每条连接的）
+- **⭐⭐ 隔离补上**：双层 iframe 沙箱容器（照官方）—— Host `localhost:1420` / Sandbox `[::1]:1420`
+  = **同一个 server 两个源**（零配置）。对照实验证明：走沙箱 ⇒ View 拿不到宿主 DOM（SecurityError）；
+  srcdoc 直挂 ⇒ 能拿（危险）。⬜ 生产（tauri）还没有独立源 ⇒ 会降级，待设计
 - **⭐⭐ 端到端跑通真 MCP server**（第一次）：legion 产品代码连官方 quickstart（`:3001`）
   → 发现 `ui://` → 读 HTML → 渲染 → 握手 → 喂数据 → View 点按钮工具往返。
   产品路径（主界面那个「时间工作台」）实测通过。
