@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <title>MCP App · View（最小）</title>
+    <style>
+      * { box-sizing: border-box; margin: 0; padding: 0; }
+      body {
+        font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+        background: #101014;
+        color: #dcdce3;
+        padding: 18px;
+        font-size: 13px;
+        line-height: 1.6;
+      }
+      h1 { font-size: 14px; font-weight: 600; margin-bottom: 4px; }
+      .sub { font-size: 11.5px; color: #6b6b75; margin-bottom: 16px; }
+      button {
+        display: block;
+        width: 100%;
+        text-align: left;
+        margin-bottom: 8px;
+        padding: 10px 12px;
+        border-radius: 8px;
+        border: 1px solid #2b2b34;
+        background: #1a1a21;
+        color: #dcdce3;
+        font-family: inherit;
+        font-size: 12.5px;
+        cursor: pointer;
+      }
+      button:hover { background: #23232b; border-color: #3a3a45; }
+      button.sent { border-color: rgba(245, 165, 36, 0.5); background: rgba(245, 165, 36, 0.1); }
+      code { color: #8d8d98; font-size: 11px; }
+      .status {
+        margin-top: 14px;
+        padding-top: 12px;
+        border-top: 1px solid #26262f;
+        font-size: 11.5px;
+        color: #6b6b75;
+      }
+      .ok { color: #6fae86; }
+      .err { color: #b57878; }
+      pre {
+        margin-top: 8px;
+        padding: 8px;
+        background: #0c0c10;
+        border-radius: 6px;
+        font-size: 10.5px;
+        color: #6f8f6f;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        max-height: 150px;
+        overflow: auto;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>View（工作台侧）</h1>
+    <div class="sub">这是一个最小 MCP App，跑在 iframe 里。<br />它只会做三件事，全都通过 postMessage 跟 Host 说。</div>
+
+    <button id="btn-msg">
+      ① 代我说话 <code>ui/message</code><br />
+      <span style="color: #6b6b75">→ 应落进左边对话，人看得见</span>
+    </button>
+
+    <button id="btn-ctx">
+      ② 报个状态 <code>ui/update-model-context</code><br />
+      <span style="color: #6b6b75">→ 应只更新快照，<b>不进对话</b></span>
+    </button>
+
+    <button id="btn-call">
+      ③ 调个工具 <code>tools/call</code><br />
+      <span style="color: #6b6b75">→ 经 Host 转发给 server，结果回到我这里</span>
+    </button>
+
+    <div class="status" id="status">连接中…</div>
+    <pre id="io" style="display: none"></pre>
+
+    <script type="module" src="/src/probe/view-app.ts"></script>
+  </body>
+</html>

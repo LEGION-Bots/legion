@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <title>MCP App · 通道试验台（Host）</title>
+    <style>
+      * { box-sizing: border-box; margin: 0; padding: 0; }
+      body {
+        font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+        background: #08080a;
+        color: #dcdce3;
+        font-size: 13px;
+        height: 100vh;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+      }
+      header {
+        padding: 12px 18px;
+        border-bottom: 1px solid #232329;
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        flex: 0 0 auto;
+      }
+      header h1 { font-size: 14px; font-weight: 600; }
+      header .sub { font-size: 11.5px; color: #6b6b75; }
+      .badge {
+        margin-left: auto;
+        padding: 3px 10px;
+        border-radius: 10px;
+        border: 1px solid #3a3a45;
+        font-size: 11.5px;
+        color: #8d8d98;
+      }
+      .badge.ok { color: #6fae86; border-color: #2b4536; }
+      .badge.err { color: #b57878; border-color: #452b2b; }
+
+      .grid {
+        flex: 1;
+        min-height: 0;
+        display: grid;
+        grid-template-columns: 1fr 1fr 1fr;
+        gap: 10px;
+        padding: 10px;
+      }
+      .col { display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+      .card {
+        background: #101015;
+        border: 1px solid #232329;
+        border-radius: 10px;
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+        overflow: hidden;
+      }
+      .card.grow { flex: 1; }
+      .card h2 {
+        font-size: 11.5px;
+        font-weight: 600;
+        color: #8d8d98;
+        padding: 9px 12px;
+        border-bottom: 1px solid #1c1c22;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex: 0 0 auto;
+      }
+      .card h2 code { color: #5f5f69; font-size: 10px; font-weight: 400; }
+      .card h2 .n { margin-left: auto; color: #5f5f69; font-weight: 400; font-size: 10.5px; }
+      .body { padding: 10px 12px; overflow: auto; flex: 1; min-height: 0; }
+
+      .msg { padding: 7px 9px; border-radius: 7px; background: #191920; margin-bottom: 6px; font-size: 12px; }
+      .msg .role { color: #6b6b75; font-size: 10.5px; margin-right: 7px; }
+      .ph { color: #4a4a53; font-size: 11.5px; }
+      .round { padding: 7px 9px; border-radius: 7px; background: #121217; margin-bottom: 6px; font-size: 11.5px; }
+      .round .req { color: #8d8d98; }
+      .round .res { color: #6f8f6f; margin-top: 3px; }
+
+      #view { width: 100%; height: 100%; border: 0; display: block; background: #101014; }
+      #log {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 10.5px;
+        line-height: 1.65;
+        color: #6f8f6f;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+      button {
+        padding: 8px 12px;
+        border-radius: 7px;
+        border: 1px solid rgba(245, 165, 36, 0.4);
+        background: rgba(245, 165, 36, 0.1);
+        color: #f0b862;
+        font-family: inherit;
+        font-size: 12px;
+        cursor: pointer;
+      }
+      button:hover { background: rgba(245, 165, 36, 0.18); }
+      .hint { font-size: 11px; color: #5f5f69; margin-top: 6px; line-height: 1.7; }
+      .hint b { color: #8d8d98; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>通道试验台</h1>
+      <span class="sub">真 Host（我们的代码）+ 桩 server · 验 D12 §6 三条通道</span>
+      <span class="badge" id="handshake">握手中…</span>
+    </header>
+
+    <div class="grid">
+      <!-- 左：View（工作台侧） -->
+      <div class="col">
+        <div class="card grow">
+          <h2>View（工作台侧 · iframe）<code>官方 App 类</code></h2>
+          <iframe id="view" title="probe view"></iframe>
+        </div>
+      </div>
+
+      <!-- 中：三个落点 -->
+      <div class="col">
+        <div class="card">
+          <h2>① 对话 <code>ui/message</code><span class="n" id="convo-n"></span></h2>
+          <div class="body" id="convo"></div>
+        </div>
+        <div class="card">
+          <h2>② 待发上下文 <code>update-model-context</code><span class="n" id="snap-count"></span></h2>
+          <div class="body" id="snap"></div>
+        </div>
+        <div class="card grow">
+          <h2>③ 工具往返 <code>tools/call</code></h2>
+          <div class="body" id="rounds"></div>
+        </div>
+      </div>
+
+      <!-- 右：Host 侧日志 + 反向通道 -->
+      <div class="col">
+        <div class="card">
+          <h2>Host → View（反向通道）</h2>
+          <div class="body">
+            <button id="btn-feed">喂一次 tool-result 给 View</button>
+            <div class="hint">
+              Host 主动推 <b>tool-input + tool-result</b> →<br />
+              看 View 那边的状态行有没有变成「收到 Host 推来的 tool-result」。
+            </div>
+          </div>
+        </div>
+        <div class="card grow">
+          <h2>Host 侧日志 <code>全部事件</code></h2>
+          <div class="body"><div id="log"></div></div>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/probe/main.ts"></script>
+  </body>
+</html>
