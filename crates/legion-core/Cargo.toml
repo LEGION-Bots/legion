@@ -1,0 +1,15 @@
+[package]
+name = "legion-core"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+# ⚠️ 这个 crate **不许依赖 tauri**（AGENTS.md 铁律：「平台能力代码绝不能进 src-tauri」）。
+#    判据：`cargo test -p legion-core` 能单跑 —— 这就是这条铁律的验证方式。
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+tempfile = "3"

@@ -45,15 +45,28 @@ export const mockHandlers: MockHandlers = {
     await maybeDelay();
     return APP_VERSION;
   },
+  /**
+   * ⭐ mock 版的「发现 agent」—— **模拟扫目录的结果**。
+   *
+   * 真实现扫 `~/.legion/profiles/`（`legion-core`）；这里返回夹具，
+   * 让快通道在浏览器里也能跑（**mock 的职责就是这个**，见 AGENTS.md §2.1）。
+   */
+  listAgents: async () => {
+    await maybeDelay();
+    return {
+      root: "~/.legion/profiles（mock）",
+      agents: mockAgents.map((a) => ({
+        id: a.id,
+        name: a.name,
+        home: `~/.legion/profiles/${a.id}`,
+      })),
+    };
+  },
   sendMessage: async ({ text }) => {
     await maybeDelay();
     // 真后端这里会启动一轮推理并推 agent:stream；mock 只回一个 id，
     // 事件由「场景播放器」显式驱动（见 $lib/chat/fixtures）
     return { messageId: `m-${text.length}-${Date.now()}` };
-  },
-  listAgents: async () => {
-    await maybeDelay();
-    return mockAgents;
   },
   // ⚠️ 参数名是 agentId（不是 sessionId）—— 一个 agent 就是一段对话
   getMessages: async ({ agentId }) => {

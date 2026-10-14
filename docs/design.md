@@ -1378,6 +1378,13 @@ lib/events/
 - **⭐ 领域模型定稿**：`profile ↔ agent = 1:1`（一个 agent = 永远同一个会话 ⇒ 撤掉 `Session` 轴）；
   **影分身不进住户表**（是 agent 自己的 subagent 工具），只有**外派**才是住户；
   路由只能靠"谁发的"，**不能用传输层 sessionId**（那是每条连接的）
+- **⭐⭐ `legion-core` 建立 + 第一块真肉**：Rust 侧 **0 → 有平台内核**。
+  第一个 crate **不依赖 tauri**（铁律「平台能力代码绝不能进 src-tauri」靠它成立）；
+  第一块肉 = **「扫 `~/.legion/profiles/` 发现 agent」** —— 9 个单测**不用 Tauri 就能跑**；
+  壳只加一个 `list_agents` 转发（**不含逻辑**）。实测：`cargo run --example list_agents`
+  真扫出磁盘上的 `adai` / `er`。
+  ⚠️ 方向定死（煊）：**`ides-core` 是客人的设计图，`legion-core` 是合租房的** —— 两个不同的东西，
+  将来 legion-core 依赖 ides-core，不是反过来。
 - **⭐⭐ 隔离补上**：双层 iframe 沙箱容器（照官方）—— Host `localhost:1420` / Sandbox `[::1]:1420`
   = **同一个 server 两个源**（零配置）。对照实验证明：走沙箱 ⇒ View 拿不到宿主 DOM（SecurityError）；
   srcdoc 直挂 ⇒ 能拿（危险）。⬜ 生产（tauri）还没有独立源 ⇒ 会降级，待设计

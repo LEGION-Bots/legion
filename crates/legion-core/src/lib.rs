@@ -1,0 +1,55 @@
+//! **legion-core** —— 合租房的框架（平台内核）。
+//!
+//! ## 它是什么
+//!
+//! 煊的话：**「`ides-core` 是客人的设计图，`legion-core` 是合租房的」** ——
+//! 两个不一样的东西。`legion-core` 管的是**平台**（住户 / 房间 / 工作台 / 权限 / 事件）；
+//! agent 内核（将来从 hermes-core/gNM 抽出的 `ides-core`）是**客人自己**的设计图。
+//! ⇒ 将来 **`legion-core` 依赖 `ides-core`**，不是反过来。
+//!
+//! ## ⭐ 铁律（AGENTS.md）
+//!
+//! > **平台能力代码绝不能进 `src-tauri`。**
+//!
+//! **判据：本 crate 能单跑** —— `cargo test -p legion-core` 不需要 Tauri、不需要窗口。
+//! 所以 **Cargo.toml 里没有 tauri 依赖**，而且以后也不许加。
+//!
+//! ## 现在有什么（骨架期）
+//!
+//! | 模块 | 是什么 |
+//! |---|---|
+//! | [`domain`] | 纯类型（`AgentProfile`），无 IO |
+//! | [`ports`] | trait（`ProfileStore`）—— 领域对象不碰具体实现 |
+//! | [`fs_profile_store`] | 实现：**扫目录发现 agent** |
+//!
+//! ## 第一块真肉为什么是「profile 发现」
+//!
+//! 1. **有真实语义**：不是编的，是**扫出来的**（跟 IDES 的「一个 profile = 一个房间」接上）
+//! 2. **是「多 agent」的地基**：要管 agent，先得知道有哪些
+//! 3. **当场验证铁律**：这个 crate 一建，「平台代码不进壳」+「core 能单跑」第一次成立
+//!
+//! ⚠️ **刻意不做的事**（煊）：**不解析 `config.toml`** —— *「能发现就算胜利」*。
+//! 房间名 = agent 标识，**不需要另外的配置解析**。
+//! （将来做配置修改 / 管理时，能找到它就"信手拈来"。）
+
+pub mod domain;
+pub mod fs_profile_store;
+pub mod ports;
+
+pub use domain::{AgentProfile, ProfileError};
+pub use fs_profile_store::FsProfileStore;
+pub use ports::ProfileStore;
+
+/// 默认的 profiles 根目录：`~/.legion/profiles/`
+///
+/// **一个 agent = 一个房间 = 一个子目录**（D8）。
+/// 隔离天然成立 —— **文件系统边界就是房间边界**。
+///
+/// ⚠️ 这里只**算路径**，不创建、不读盘（纯函数，可单测）。
+/// 目录在哪儿由调用方决定（壳 / 测试 / 将来别的宿主）—— 领域层不写死环境。
+pub fn default_profiles_root() -> std::path::PathBuf {
+    let home = std::env::var_os("HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    home.join(".legion").join("profiles")
+}

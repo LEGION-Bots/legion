@@ -11,6 +11,7 @@
   import { ipc } from "$lib/ipc";
   import { createManagers } from "$lib/managers";
   import type { AgentRow, WorkbenchDef } from "$lib/managers";
+  import type { DiscoveredAgent } from "$lib/ipc/contract";
   import { AGENTS, WORKBENCHES } from "$lib/workbench/fixtures";
 
   /** 夹具适配：把现在的形状映射到骨架类型（真实现来了这段就删） */
@@ -50,11 +51,17 @@
   let version = $state("…");
   let rows = $state<AgentRow[]>([]);
   let defs = $state<WorkbenchDef[]>([]);
+  /** ⭐ 「发现」的结果 —— 真实现来自 Rust（扫 ~/.legion/profiles/） */
+  let discovered = $state<{ root: string; agents: DiscoveredAgent[] } | null>(null);
+  /** 走的是哪条通路（mock = 浏览器快通道 / tauri = 真后端） */
+  const mode = $state(window.__IPC_MODE__ ?? "mock");
 
   onMount(async () => {
     version = await managers.app.getVersion();
     rows = await managers.agents.list();
     defs = await managers.workbenches.list();
+    // ⭐ 这条走 IPC：浏览器里是 mock，tauri 里是 legion-core 真扫盘
+    discovered = await ipc.call("listAgents", {});
   });
 </script>
 
@@ -92,6 +99,34 @@
       </tbody>
     </table>
     <div class="note">❌ 不做（留人类）：创建 agent / 改门牌 / 挂工作台</div>
+  </div>
+
+  <!-- ⭐ 发现（legion-core 真扫盘；浏览器里是 mock）-->
+  <div class="card disc">
+    <div class="hd">
+      <span class="nm">AgentProfile 发现</span>
+      <span class="tag real">Rust · legion-core</span>
+    </div>
+    <div class="kv">
+      <span class="k">listAgents()</span>
+      <span class="v ok">{discovered?.agents.length ?? "…"} 个房间</span>
+    </div>
+    <div class="root" title={discovered?.root}>{discovered?.root ?? "…"}</div>
+    <table>
+      <thead><tr><th>房间（= agent 标识）</th><th>在哪</th></tr></thead>
+      <tbody>
+        {#each discovered?.agents ?? [] as a (a.id)}
+          <tr><td>{a.id}</td><td class="dim">{a.home}</td></tr>
+        {/each}
+        {#if discovered && discovered.agents.length === 0}
+          <tr><td colspan="2" class="dim">（还没有 agent —— mkdir 一个就有）</td></tr>
+        {/if}
+      </tbody>
+    </table>
+    <div class="note">
+      通路：<b style="color:{mode === "tauri" ? "#6fae86" : "#8fc6e0"}">{mode}</b>
+      {mode === "tauri" ? "· 真扫 ~/.legion/profiles/" : "· 浏览器快通道（夹具）"}
+    </div>
   </div>
 
   <!-- Workbench manager -->
@@ -154,6 +189,26 @@
     border-radius: 5px;
     border: 1px solid #2b4536;
     color: #6fae86;
+  }
+
+  .tag.real {
+    border-color: #2c3a45;
+    color: #8fc6e0;
+  }
+
+  .disc {
+    border-color: rgba(112, 166, 210, 0.35);
+    background: rgba(112, 166, 210, 0.04);
+  }
+
+  .root {
+    font-size: 10.5px;
+    color: #6f8f9c;
+    font-family: ui-monospace, Menlo, monospace;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    margin: 4px 0 2px;
   }
 
   .kv {

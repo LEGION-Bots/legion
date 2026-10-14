@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
 members = [
+    # legion-core = 合租房的框架（**不依赖 tauri**，能单跑 —— 见 AGENTS.md 铁律）
+    "crates/legion-core",
     # webui = Tauri 桌面应用（前端 + src-tauri）
     "crates/legion-webui/src-tauri",
 ]

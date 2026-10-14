@@ -29,6 +29,22 @@ export type ChatMessage = {
 };
 
 /**
+ * 从磁盘**发现**到的 agent（= `legion-core` 的 `AgentProfile`）。
+ *
+ * ⚠️ 跟下面的 `Agent`（UI 要的形状）**不是一回事**：
+ * 这个是「**找到的那个人**」，那个是「**列表要显示的那一行**」。
+ * 前者是事实，后者要拼上 preview / workbench（那些不在磁盘上）。
+ */
+export type DiscoveredAgent = {
+  /** agent 标识 = profile 名 = 房间名（1:1，同一个东西） */
+  id: string;
+  /** 显示名（骨架期 = id） */
+  name: string;
+  /** 它的房间在哪（隔离落点） */
+  home: string;
+};
+
+/**
  * 一个 **agent**（= 住户）—— 左侧列表的一项。
  *
  * ## ⚠️ 这里叫 `Agent`，**不叫 `Session`**（2026-10-14 定稿）
@@ -73,15 +89,19 @@ export interface Commands {
     args: Record<string, never>;
     result: string;
   };
+  /**
+   * ⭐ **列出所有 agent** —— 扫 `~/.legion/profiles/` **发现**（不是编的）。
+   *
+   * 真实现：`crates/legion-core`（Rust，能单跑）。快通道里由 mock 返回夹具。
+   */
+  listAgents: {
+    args: Record<string, never>;
+    result: { agents: DiscoveredAgent[]; root: string };
+  };
   /** 发一条用户消息；后端随后以 agent:stream 事件流回应（Rust 待实现） */
   sendMessage: {
     args: { text: string };
     result: { messageId: string };
-  };
-  /** agent 列表（= 左侧那个列表，一项一个住户） */
-  listAgents: {
-    args: Record<string, never>;
-    result: Agent[];
   };
   /**
    * 某个 agent 的聊天记录。

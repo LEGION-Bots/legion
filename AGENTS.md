@@ -281,6 +281,10 @@ legion/
 │       ├── README.md           # 版本表 + 规矩
 │       └── v1-domains-channels.html
 └── crates/
+    ├── legion-core/      # 平台内核（合租房的框架）—— **绝不依赖 tauri，能单跑**
+    │   ├── src/          # domain（纯类型）/ ports（trait）/ fs_profile_store（扫盘发现 agent）
+    │   └── tests/        # cargo test -p legion-core 直接过 = 铁律的验证
+    │
     └── legion-webui/
         ├── package.json / vite.config.ts / svelte.config.js / tsconfig.json
         ├── index.html
@@ -311,6 +315,20 @@ legion/
 `src-tauri/` **只放窗口 + IPC 转发**。
 
 **禁止**在壳里写：业务逻辑、进程启动、路径解析、后台线程。
+
+**平台的肉放 `crates/legion-core`**（**绝不依赖 tauri**）。
+判据（可执行）：**`cargo test -p legion-core` 能单跑** —— 这就是这条铁律的验证方式。
+
+### 新增一块「真肉」的 SOP（从「profile 发现」总结）
+
+1. **先问：这件事前端真做不到吗？** 前端能假装的一律**不搬**（纯搬运 = 白付出 IPC + 编译时间）。
+   做不到的才搬：**文件系统边界、进程内多实例、权限、真连接**。
+2. **`legion-core` 里定类型 + port trait**（`domain/` 纯类型、`ports.rs` 定接口）——
+   领域对象**不碰具体实现**（同前端的 `IpcAdapter` 手法）。
+3. **写实现 + 单测**（`cargo test -p legion-core` 必须**不依赖 Tauri** 就能过）。
+4. **壳里加一个 command 转发** —— **只准转发，一行业务判断都不许有**。
+5. **前端三步走**：`contract.ts` → `mock-adapter.ts`（**TS 会强制你补**）→ 真命令。
+6. **实测**：`cargo run -p legion-core --example <手验工具>` 看真数据 + 快通道里看 UI。
 
 > ides 的教训：`webui/src-tauri/` 里塞了 gateway / cloud / balance / provider / restart 等模块
 > （实测:整个 `src-tauri/` 的 `.rs` 代码 **3181 行**，其中 `main.rs` 1384 行），壳变成"启动器"——这是"开发界面必须打包"的根源之一。
