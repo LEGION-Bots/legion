@@ -299,24 +299,24 @@
     color: var(--accent);
     display: grid;
     place-items: center;
-    font-size: 11px;
+    font-size: var(--fs-meta);
   }
 
   .wb-badge.dim {
-    background: #1c1c22;
-    border-color: #33333d;
-    color: #7d7d87;
+    background: var(--pane-2);
+    border-color: var(--border-hi);
+    color: var(--text-3);
   }
 
   .wb-name {
     font-size: var(--fs-name);
     color: var(--text-1);
-    font-weight: 600;
+    font-weight: var(--fw-strong);
   }
 
   .wb-name.muted {
     color: var(--text-3);
-    font-weight: 500;
+    font-weight: var(--fw-medium);
   }
 
   .chip {
@@ -326,32 +326,32 @@
     height: 20px;
     padding: 0 8px;
     border-radius: 10px;
-    background: #1a1a21;
-    border: 1px solid #2a2a33;
-    font-size: 10.5px;
-    color: #8d8d98;
+    background: var(--pane-2);
+    border: 1px solid var(--border-strong);
+    font-size: var(--fs-meta);
+    color: var(--text-3);
   }
 
   .chip.ownerless {
     border-style: dashed;
-    border-color: #3a3a45;
-    color: #6b6b75;
+    border-color: var(--border-hi);
+    color: var(--text-4);
   }
 
   .claim {
     height: 20px;
     padding: 0 8px;
     border-radius: 10px;
-    border: 1px solid rgba(245, 165, 36, 0.4);
-    background: rgba(245, 165, 36, 0.1);
-    color: #f0b862;
+    border: 1px solid var(--accent-line);
+    background: var(--accent-soft);
+    color: var(--accent-text);
     font-family: inherit;
-    font-size: 11px;
+    font-size: var(--fs-meta);
     cursor: pointer;
   }
 
   .claim:hover {
-    background: rgba(245, 165, 36, 0.18);
+    background: var(--accent-hi);
   }
 
   .head-spacer {
@@ -362,19 +362,19 @@
     width: 22px;
     height: 22px;
     border-radius: 6px;
-    border: 1px solid #2b2b34;
-    background: #1a1a21;
-    color: #8f8f99;
-    font-size: 12px;
+    border: 1px solid var(--border-strong);
+    background: var(--pane-2);
+    color: var(--text-3);
+    font-size: var(--fs-name);
     display: grid;
     place-items: center;
     cursor: pointer;
   }
 
   .wb-close:hover {
-    background: #23232b;
+    background: var(--hover);
     color: var(--text-1);
-    border-color: #3a3a45;
+    border-color: var(--border-hi);
   }
 
   /* ---- 来源条 ---- */
@@ -385,9 +385,9 @@
     align-items: center;
     gap: 6px;
     padding: 0 12px;
-    border-bottom: 1px solid #1c1c22;
-    font-size: 10.5px;
-    color: #5f5f69;
+    border-bottom: 1px solid var(--border-soft);
+    font-size: var(--fs-meta);
+    color: var(--text-4);
     letter-spacing: 0.2px;
   }
 
@@ -395,12 +395,12 @@
     width: 6px;
     height: 6px;
     border-radius: 50%;
-    background: #4a9d6e;
+    background: var(--ok);
     flex: 0 0 6px;
   }
 
   .dot.ownerless {
-    background: #6b6b75;
+    background: var(--text-4);
   }
 
   .src-text {
@@ -411,11 +411,11 @@
 
   .src-tag {
     margin-left: auto;
-    border: 1px solid #26262f;
+    border: 1px solid var(--border-strong);
     border-radius: 6px;
     padding: 2px 7px;
-    font-size: 10.5px;
-    color: #6b6b75;
+    font-size: var(--fs-meta);
+    color: var(--text-4);
     flex: 0 0 auto;
   }
 
@@ -433,6 +433,8 @@
     height: 100%;
     border: 0;
     display: block;
+    /* token-exempt: iframe 的**默认底**（web 白）—— 表达的不是我们的主题色，
+     * 而是「外部页面加载前的底色」。改它会改变现有行为，不在 token 化范围内。 */
     background: #fff;
   }
 
@@ -442,13 +444,13 @@
 
   .pg-title {
     font-size: 16px;
-    color: #c9c9d2;
-    font-weight: 600;
+    color: var(--text-1);
+    font-weight: var(--fw-strong);
   }
 
   .pg-sub {
-    font-size: 11.5px;
-    color: #5f5f69;
+    font-size: var(--fs-meta);
+    color: var(--text-4);
     margin-top: 5px;
   }
 
@@ -461,27 +463,27 @@
   .stat {
     flex: 1;
     height: 76px;
-    border: 1px solid #212128;
+    border: 1px solid var(--border-soft);
     border-radius: var(--r-item);
-    background: #14141a;
+    background: var(--pane);
     padding: 12px 14px;
   }
 
   .stat .k {
-    font-size: 11.5px;
-    color: #6b6b75;
+    font-size: var(--fs-meta);
+    color: var(--text-4);
   }
 
   .stat .v {
     font-size: 22px;
-    color: #a8a8b3;
+    color: var(--text-2);
     margin-top: 6px;
-    font-weight: 600;
+    font-weight: var(--fw-strong);
   }
 
   .list-head {
-    font-size: 12.5px;
-    color: #7b7b85;
+    font-size: var(--fs-name);
+    color: var(--text-4);
     margin: 26px 0 12px;
   }
 
@@ -491,8 +493,8 @@
     gap: 12px;
     padding: 10px;
     border-radius: var(--r-item);
-    background: #121217;
-    border: 1px solid #1e1e25;
+    background: var(--sunken);
+    border: 1px solid var(--border-soft);
     margin-bottom: 8px;
   }
 
@@ -501,7 +503,7 @@
     height: 38px;
     flex: 0 0 54px;
     border-radius: 7px;
-    background: #1d1d25;
+    background: var(--pane-2);
   }
 
   .lines {
@@ -515,33 +517,33 @@
     height: 9px;
     width: 42%;
     border-radius: 4px;
-    background: #26262f;
+    background: var(--hover);
   }
 
   .l2 {
     height: 8px;
     width: 68%;
     border-radius: 4px;
-    background: #1d1d25;
+    background: var(--pane-2);
   }
 
   .badge {
-    font-size: 11px;
-    color: #6f6f79;
-    border: 1px solid #26262f;
+    font-size: var(--fs-meta);
+    color: var(--text-4);
+    border: 1px solid var(--border-strong);
     border-radius: 6px;
     padding: 3px 8px;
     white-space: nowrap;
   }
 
   .badge.up {
-    color: #6fae86;
-    border-color: #2b4536;
+    color: var(--ok);
+    border-color: var(--ok-line);
   }
 
   .badge.down {
-    color: #b57878;
-    border-color: #452b2b;
+    color: var(--danger);
+    border-color: var(--danger-line);
   }
 
   .ask-btn {
@@ -550,10 +552,10 @@
     padding: 0 16px;
     border-radius: 9px;
     border: 1px solid var(--accent-line);
-    background: rgba(245, 165, 36, 0.12);
-    color: #f0b862;
+    background: var(--accent-soft);
+    color: var(--accent-text);
     font-family: inherit;
-    font-size: 13px;
+    font-size: var(--fs-body);
     cursor: pointer;
     display: flex;
     align-items: center;
@@ -562,35 +564,35 @@
   }
 
   .ask-btn:hover {
-    background: rgba(245, 165, 36, 0.18);
+    background: var(--accent-hi);
   }
 
   .ask-hint {
-    font-size: 11.5px;
-    color: #5f5f69;
+    font-size: var(--fs-meta);
+    color: var(--text-4);
     margin-top: 8px;
   }
 
   .ask-hint code,
   .no-owner-note code {
-    color: #8d8d98;
-    font-size: 11px;
+    color: var(--text-3);
+    font-size: var(--fs-meta);
   }
 
   .no-owner-note {
     margin-top: 22px;
     padding: 14px 16px;
     border-radius: var(--r-item);
-    border: 1px dashed #3a3a45;
-    background: #121217;
-    font-size: 12.5px;
-    line-height: 1.75;
-    color: #7d7d87;
+    border: 1px dashed var(--border-hi);
+    background: var(--sunken);
+    font-size: var(--fs-name);
+    line-height: var(--lh-loose);
+    color: var(--text-3);
     max-width: 560px;
   }
 
   .no-owner-note b {
-    color: #a9a9b4;
+    color: var(--text-2);
   }
 
   /* ---- 底部导航（工作台自己的 tabBar）---- */
@@ -599,7 +601,7 @@
     display: flex;
     align-items: stretch;
     border-top: 1px solid var(--border-soft);
-    background: #111116;
+    background: var(--sunken);
     padding: 0 8px;
   }
 
@@ -614,9 +616,9 @@
     align-items: center;
     justify-content: center;
     gap: 5px;
-    color: #6e6e78;
+    color: var(--text-4);
     font-family: inherit;
-    font-size: 11px;
+    font-size: var(--fs-meta);
     letter-spacing: 0.3px;
     cursor: pointer;
     transition:
@@ -625,13 +627,13 @@
   }
 
   .nav-item:hover {
-    color: #a9a9b4;
-    background: #191920;
+    color: var(--text-2);
+    background: var(--pane-2);
   }
 
   .nav-item.active {
     color: var(--accent);
-    background: rgba(245, 165, 36, 0.09);
+    background: var(--accent-soft);
   }
 
   /* ---- 真 MCP App 的失败态 + 宿主日志 ---- */
@@ -643,23 +645,23 @@
     align-items: center;
     justify-content: center;
     gap: 8px;
-    background: rgba(8, 8, 10, 0.93);
+    background: var(--overlay);
     color: var(--danger);
-    font-size: 13px;
+    font-size: var(--fs-body);
     text-align: center;
     padding: 20px;
   }
 
   .overlay code {
     color: var(--text-3);
-    font-size: 11.5px;
+    font-size: var(--fs-meta);
     max-width: 100%;
     overflow-wrap: anywhere;
   }
 
   .overlay small {
     color: var(--text-4);
-    font-size: 11px;
+    font-size: var(--fs-meta);
   }
 
   .logs {
@@ -669,12 +671,12 @@
     bottom: 0;
     max-height: 104px;
     border-top: 1px solid var(--border-soft);
-    background: rgba(12, 12, 16, 0.92);
+    background: var(--overlay);
     padding: 6px 12px;
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 10.5px;
-    line-height: 1.6;
-    color: #6f8f6f;
+    font-family: var(--font-mono);
+    font-size: var(--fs-meta);
+    line-height: var(--lh-body);
+    color: var(--ok);
   }
 
   .log-line {

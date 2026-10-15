@@ -76,7 +76,7 @@
 
   .pane-head .t {
     font-size: var(--fs-name);
-    color: #7d7d87;
+    color: var(--text-3);
     letter-spacing: 0.5px;
   }
 
@@ -85,9 +85,9 @@
     width: 22px;
     height: 22px;
     border-radius: var(--r-sm);
-    border: 1px solid #2b2b34;
-    background: #1b1b22;
-    color: #8f8f99;
+    border: 1px solid var(--border-strong);
+    background: var(--pane-2);
+    color: var(--text-3);
     font-size: 15px;
     display: grid;
     place-items: center;
@@ -95,8 +95,8 @@
   }
 
   .plus:hover {
-    background: #22222a;
-    color: #c9c9d2;
+    background: var(--hover);
+    color: var(--text-1);
   }
 
   .sess-list {
@@ -123,7 +123,7 @@
 
   .session.active {
     background: var(--pane-2);
-    border-color: #2c2c35;
+    border-color: var(--border-strong);
   }
 
   .av {
@@ -131,15 +131,15 @@
     height: var(--sz-avatar);
     flex: 0 0 var(--sz-avatar);
     border-radius: var(--r-item);
-    background: #21212a;
-    color: #a5a5b1;
+    background: var(--hover);
+    color: var(--text-2);
     display: grid;
     place-items: center;
-    font-size: 13px;
+    font-size: var(--fs-body);
   }
 
   .session.active .av {
-    background: rgba(245, 165, 36, 0.15);
+    background: var(--accent-hi);
     color: var(--accent);
   }
 
@@ -152,8 +152,8 @@
 
   .sess-name {
     font-size: var(--fs-name);
-    color: #e3e3ea;
-    font-weight: 600;
+    color: var(--text-1);
+    font-weight: var(--fw-strong);
     display: flex;
     align-items: center;
     gap: 5px;
@@ -169,7 +169,7 @@
 
   .sess-prev {
     font-size: var(--fs-meta);
-    color: #74747e;
+    color: var(--text-4);
     margin-top: 2px;
     white-space: nowrap;
     overflow: hidden;
@@ -182,19 +182,19 @@
     width: 20px;
     height: 20px;
     border-radius: 6px;
-    background: #1e1e26;
-    border: 1px solid #2c2c35;
-    color: #7d7d87;
+    background: var(--pane-2);
+    border: 1px solid var(--border-strong);
+    color: var(--text-3);
     display: grid;
     place-items: center;
-    font-size: 10.5px;
+    font-size: var(--fs-meta);
   }
 
   /* 没有工作台 → 虚线空框 */
   .sess-wb.none {
     border-style: dashed;
-    border-color: #2a2a32;
-    color: #4d4d57;
+    border-color: var(--border-strong);
+    color: var(--text-5);
   }
 
   .session.active .sess-wb {
@@ -206,7 +206,7 @@
   .session.active .sess-wb.none {
     background: transparent;
     border-style: dashed;
-    border-color: #3a3a45;
-    color: #6b6b75;
+    border-color: var(--border-hi);
+    color: var(--text-4);
   }
 </style>

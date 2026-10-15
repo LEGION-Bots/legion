@@ -1,47 +1,110 @@
 /**
- * 调色板 —— 单一事实源。
+ * 调色板 / 主题 / 尺寸 —— **单一事实源**。
  *
- * 全部取自 UI 线框稿（docs/legion-ui-preview.html），一处改、处处变。
- * 以后调色只改这里，不要在各组件里硬编码色值。
+ * ══════════════════════════════════════════════════════════════
+ * ⭐ 主题机制：颜色一律用 `light-dark(浅, 深)`
+ * ══════════════════════════════════════════════════════════════
+ *
+ * 一个变量**同时表达**两套主题的值 ⇒ **加一套主题不用复制整个变量表**，
+ * 切主题只改 `color-scheme` 一个属性（`[data-theme]`）。
+ *
+ * 代价 / 前提：需要浏览器支持 `light-dark()`（Chromium 123+ / Safari 17.5+，
+ * 我们的 WKWebView + Chromium 都够）。
+ *
+ * 设计理由（为什么不用 `[data-theme="light"]` 覆盖整块）：那一套要写**两份**
+ * 变量表，改一个 token 得改两处、容易分岔 —— 跟这个文件存在的理由（消灭分岔）相悖。
+ *
+ * ══════════════════════════════════════════════════════════════
+ * ⚠️ 纪律
+ * ══════════════════════════════════════════════════════════════
+ *
+ * 1. **组件里不许写色值字面量**（`#hex` / `rgb()`）—— 一律 `var(--token)`。
+ *    校验：`npm run check:tokens`
+ *    豁免：macOS 交通灯（常量，见下）、`docs/design/*.html`（preview，独立单文件不进项目）
+ * 2. **一个 token 凡是在走 `var()`（值已生效），改它 = 改外观** —— 归并散值时
+ *    只能「把写死的值归到它」或「为没覆盖的语义新增 token」，**不要动在用的值**。
+ * 3. **不是所有 px 都 token** —— 只有【会被调】+【多处复用】的才值得。
+ *    一次性的、不随主题/密度变的**故意不 token**，免过度抽象。
+ *
+ * 来源：设计稿 v5（`docs/design/v5-palette.html`，36 个 token 深/浅并排）
+ *       + v4 密度稿（D2 紧凑档）。
  */
+
 :root {
-  /* 层次（从外到内，一层比一层亮） */
-  --bg: #08080a; /* 窗口外的背景 */
-  --app-bg: #0f0f13; /* 应用窗口 */
-  --pane: #14141a; /* 面板 */
-  --pane-2: #1c1c23; /* 面板内的选中/浮起 */
-  --sunken: #101015; /* 下沉区（会话主区） */
-  --sunken-2: #0d0d11; /* 更深（工作台页面） */
+  color-scheme: dark; /* 默认深色；[data-theme] 可覆盖 */
 
-  /* 描边 */
-  --border: #232329;
-  --border-soft: #202027;
-  --border-strong: #2a2a33;
+  /* ════════ 层次（越浮越亮；浅色越浮越白）════════ */
+  --bg: light-dark(#e6e6ea, #08080a); /* 窗口外（浏览器 / OS 底） */
+  --sunken-2: light-dark(#ebebee, #0d0d11); /* 更深（工作台页面） */
+  --sunken: light-dark(#f0f0f3, #101015); /* 下沉（消息区 / 卡片） */
+  --app-bg: light-dark(#f4f4f7, #0f0f13); /* 应用窗口 */
+  --pane: light-dark(#f9f9fb, #14141a); /* 面板 */
+  --pane-2: light-dark(#ffffff, #1c1c23); /* 面板内浮起 */
+  --hover: light-dark(#eef0f4, #23232b); /* 悬停底 */
 
-  /* 文字（四级灰阶） */
-  --text-1: #e6e6ec; /* 主要 */
-  --text-2: #a5a5b1; /* 次要 */
-  --text-3: #7d7d87; /* 弱 */
-  --text-4: #5c5c66; /* 最弱 / 占位 */
+  /* ════════ 描边（四档强度）════════ */
+  --border-soft: light-dark(#ededf0, #202027); /* 最弱 */
+  --border: light-dark(#e2e2e7, #232329); /* 默认 */
+  --border-strong: light-dark(#d4d4da, #2a2a33); /* 强 */
+  --border-hi: light-dark(#b8b8c2, #3a3a45); /* 悬停 / 焦点 */
 
-  /* 强调色（暖橙，全站唯一强调色） */
-  --accent: #f5a524;
-  --accent-soft: rgba(245, 165, 36, 0.14); /* 背景填充 */
-  --accent-line: rgba(245, 165, 36, 0.45); /* 描边 */
-  --accent-text: #f1dcb9; /* 强调块上的文字 */
+  /* ════════ 文字（五档灰阶；深/浅对比度刻意同构）════════ */
+  --text-1: light-dark(#16161c, #e6e6ec); /* 主要 */
+  --text-2: light-dark(#4a4a55, #a5a5b1); /* 次要 */
+  --text-3: light-dark(#6b6b75, #8f8f99); /* 弱 */
+  --text-4: light-dark(#8a8a94, #6b6b75); /* 很弱 */
+  --text-5: light-dark(#a8a8b2, #4d4d57); /* 最弱 / 占位 / 空态 */
 
-  /* 语义色 */
-  --danger: #e06c75;
-  --ok: #7dd87d;
+  /* ════════ 强调色（暖橙，全站唯一）════════
+     ⚠️ 浅色下必须压深：原色 #f5a524 在白底只有 1.97:1，读不出来。 */
+  --accent: light-dark(#9c6400, #f5a524); /* 文字 / 图标 / 描边 */
+  --accent-soft: light-dark(rgba(156, 100, 0, 0.12), rgba(245, 165, 36, 0.14)); /* 填充底 */
+  --accent-hi: light-dark(rgba(156, 100, 0, 0.2), rgba(245, 165, 36, 0.18)); /* 悬停底 */
+  --accent-line: light-dark(rgba(156, 100, 0, 0.45), rgba(245, 165, 36, 0.45)); /* 描边 */
+  --accent-text: light-dark(#8a5a00, #f1dcb9); /* 强调块上的文字 */
 
-  /* 圆角 */
+  /* ════════ 语义色（各含 前景 + 底 + 描边）════════ */
+  --ok: light-dark(#1e7a44, #6fae86);
+  --ok-bg: light-dark(rgba(30, 122, 68, 0.09), rgba(111, 174, 134, 0.1));
+  --ok-line: light-dark(rgba(30, 122, 68, 0.35), #2b4536);
+  --danger: light-dark(#c0392b, #e06c75);
+  --danger-bg: light-dark(rgba(192, 57, 43, 0.08), rgba(224, 108, 117, 0.1));
+  --danger-line: light-dark(rgba(192, 57, 43, 0.35), #452b2b);
+  --info: light-dark(#1a6f9c, #8fc6e0);
+  --info-bg: light-dark(rgba(26, 111, 156, 0.07), rgba(143, 198, 224, 0.08));
+  --info-line: light-dark(rgba(26, 111, 156, 0.35), #2c3a45);
+
+  /* ════════ 系统色 —— ⚠️ **常量，不随主题变** ════════
+     交通灯在任何主题下都是红黄绿，所以**故意不套 light-dark()`。 */
+  --mac-red: #ff5f57;
+  --mac-yellow: #febc2e;
+  --mac-green: #28c840;
+
+  /* ════════ 叠加 / 阴影 ════════ */
+  --scrim: light-dark(rgba(0, 0, 0, 0.35), rgba(0, 0, 0, 0.55)); /* 模态遮罩 */
+  --overlay: light-dark(rgba(255, 255, 255, 0.94), rgba(8, 8, 10, 0.93)); /* 浮层底 */
+  --tool-bg: light-dark(rgba(0, 0, 0, 0.05), rgba(0, 0, 0, 0.28)); /* 工具块底 */
+  --shadow-pop: light-dark(0 10px 28px rgba(0, 0, 0, 0.18), 0 10px 28px rgba(0, 0, 0, 0.55));
+
+  /* ════════ 圆角 ════════ */
   --r-win: 14px;
   --r-pane: 12px;
   --r-item: 10px;
   --r-sm: 8px;
   --r-bubble: 12px;
 
-  /* ============ 尺寸 / 密度 —— 单一事实源（2026-10-14）============
+  /* ════════ 字体 ════════ */
+  --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue",
+    Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+  --fw-normal: 400;
+  --fw-medium: 500;
+  --fw-strong: 600;
+  --lh-tight: 1.5;
+  --lh-body: 1.6;
+  --lh-loose: 1.75;
+
+  /* ════════ 尺寸 / 密度 —— 单一事实源（2026-10-14）════════
      想整体调界面密度：**只改这一块**（不用去各组件里打地鼠）。
      当前值 = 设计稿 v4 的 **D2 紧凑档**（docs/design/v4-density-compare.html）。
 
@@ -64,12 +127,15 @@
   --sz-avatar-sm: 26px; /* 消息 / 聊天头头像 */
   --sz-round: 26px; /* 输入区的圆按钮 */
 
-  /* 字号 */
-  --fs-body: 13px; /* 正文 / 气泡 */
-  --fs-title: 12.5px; /* 标题栏 */
-  --fs-name: 12.5px; /* 会话名 / 面板头 */
-  --fs-meta: 11px; /* 次级信息（预览、聊天头副标题、工具块） */
-  --fs-label: 9px; /* 最小的（图标栏标签） */
+  /* ════════ 字号 ════════
+     ⭐ **基准 + 相对**：想整体调大/调小文字，**只改 `--fs-base` 这一个值**，
+     其余五档按固定差值跟着走（不用一处一处打地鼠）。 */
+  --fs-base: 13px; /* ⭐ 全局基准 */
+  --fs-body: var(--fs-base); /* 13    正文 / 气泡 */
+  --fs-title: calc(var(--fs-base) - 0.5px); /* 12.5  标题栏 */
+  --fs-name: calc(var(--fs-base) - 0.5px); /* 12.5  会话名 / 面板头 */
+  --fs-meta: calc(var(--fs-base) - 2px); /* 11    次级（预览、工具块、badge） */
+  --fs-label: calc(var(--fs-base) - 4px); /* 9     最小（图标栏标签） */
 
   /* 间距 */
   --gap-app: 8px; /* 四栏之间 */
@@ -78,11 +144,14 @@
   --pad-sess: 6px; /* 会话行内部 */
   --sp-msgs: 16px; /* 消息区内边距 */
   --gap-msgs: 14px; /* 消息之间 */
+}
 
-  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC",
-    "Helvetica Neue", Arial, sans-serif;
+/* ════════ 主题切换 —— 只改一个属性 ════════ */
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
   color-scheme: dark;
-  -webkit-font-smoothing: antialiased;
 }
 
 * {
@@ -101,20 +170,22 @@ body {
   background: var(--bg);
   color: var(--text-1);
   overflow: hidden;
+  font-family: var(--font-sans);
   font-size: var(--fs-body); /* 全局基准（默认 16px 对桌面应用偏大） */
+  -webkit-font-smoothing: antialiased;
 }
 
-/* ---- 通用：可滚动区（细滚动条，暗色）---- */
+/* ---- 通用：可滚动区（细滚动条，跟随主题）---- */
 .scroll {
   overflow: auto;
   scrollbar-width: thin;
-  scrollbar-color: #2a2a32 transparent;
+  scrollbar-color: var(--border-strong) transparent;
 }
 .scroll::-webkit-scrollbar {
   width: 8px;
 }
 .scroll::-webkit-scrollbar-thumb {
-  background: #2a2a32;
+  background: var(--border-strong);
   border-radius: 4px;
 }
 .scroll::-webkit-scrollbar-track {

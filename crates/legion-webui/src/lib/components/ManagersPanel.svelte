@@ -164,9 +164,9 @@
   .card {
     flex: 1;
     min-width: 0;
-    border: 1px solid #232329;
+    border: 1px solid var(--border);
     border-radius: 10px;
-    background: #101015;
+    background: var(--sunken);
     padding: 12px 14px;
   }
 
@@ -178,33 +178,33 @@
   }
 
   .nm {
-    font-size: 12.5px;
-    font-weight: 600;
-    color: #dcdce3;
+    font-size: var(--fs-name);
+    font-weight: var(--fw-strong);
+    color: var(--text-1);
   }
 
   .tag {
-    font-size: 10px;
+    font-size: var(--fs-label);
     padding: 1px 6px;
     border-radius: 5px;
-    border: 1px solid #2b4536;
-    color: #6fae86;
+    border: 1px solid var(--ok-line);
+    color: var(--ok);
   }
 
   .tag.real {
-    border-color: #2c3a45;
-    color: #8fc6e0;
+    border-color: var(--info-line);
+    color: var(--info);
   }
 
   .disc {
-    border-color: rgba(112, 166, 210, 0.35);
-    background: rgba(112, 166, 210, 0.04);
+    border-color: var(--info-line);
+    background: var(--info-bg);
   }
 
   .root {
-    font-size: 10.5px;
-    color: #6f8f9c;
-    font-family: ui-monospace, Menlo, monospace;
+    font-size: var(--fs-meta);
+    color: var(--info);
+    font-family: var(--font-mono);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -214,52 +214,52 @@
   .kv {
     display: flex;
     justify-content: space-between;
-    font-size: 11.5px;
+    font-size: var(--fs-meta);
     padding: 4px 0;
   }
 
   .k {
-    color: #8d8d98;
-    font-family: ui-monospace, Menlo, monospace;
+    color: var(--text-3);
+    font-family: var(--font-mono);
   }
 
   .v {
-    color: #b4b4bf;
+    color: var(--text-2);
   }
 
   .v.ok {
-    color: #6fae86;
+    color: var(--ok);
   }
 
   table {
     width: 100%;
     border-collapse: collapse;
     margin-top: 8px;
-    font-size: 11px;
+    font-size: var(--fs-meta);
   }
 
   th {
     text-align: left;
-    color: #5f5f69;
-    font-weight: 500;
+    color: var(--text-4);
+    font-weight: var(--fw-medium);
     padding: 4px 6px 4px 0;
-    border-bottom: 1px solid #1c1c22;
+    border-bottom: 1px solid var(--border-soft);
   }
 
   td {
     padding: 4px 6px 4px 0;
-    color: #b4b4bf;
-    border-bottom: 1px solid #16161c;
+    color: var(--text-2);
+    border-bottom: 1px solid var(--border-soft);
   }
 
   td.dim {
-    color: #6b6b75;
+    color: var(--text-4);
   }
 
   .note {
     margin-top: 10px;
-    font-size: 10.5px;
-    color: #55555f;
-    line-height: 1.6;
+    font-size: var(--fs-meta);
+    color: var(--text-5);
+    line-height: var(--lh-body);
   }
 </style>

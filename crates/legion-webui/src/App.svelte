@@ -252,27 +252,27 @@
   }
 
   .dev h2 {
-    font-size: 13px;
-    font-weight: 500;
-    color: #aaa;
+    font-size: var(--fs-body);
+    font-weight: var(--fw-medium);
+    color: var(--text-2);
     margin-top: 8px;
   }
 
   .dev h2 small {
-    font-weight: 400;
-    color: #555;
+    font-weight: var(--fw-normal);
+    color: var(--text-5);
     margin-left: 6px;
-    font-size: 11.5px;
+    font-size: var(--fs-meta);
   }
 
   .mini-btn {
     margin-left: 10px;
     padding: 2px 9px;
-    border: 1px solid #2a2a2e;
+    border: 1px solid var(--border-strong);
     border-radius: 5px;
-    background: #161618;
-    color: #999;
-    font-size: 11px;
+    background: var(--pane);
+    color: var(--text-3);
+    font-size: var(--fs-meta);
     cursor: pointer;
   }
 
@@ -283,12 +283,12 @@
   }
 
   .stat-chip {
-    font-size: 11.5px;
+    font-size: var(--fs-meta);
     padding: 3px 9px;
     border-radius: 6px;
-    background: #16161c;
-    border: 1px solid #2a2a33;
-    color: #9a9aa5;
+    background: var(--pane);
+    border: 1px solid var(--border-strong);
+    color: var(--text-2);
   }
 
   .stat-chip b {
@@ -300,12 +300,12 @@
     max-height: 220px;
     overflow: auto;
     padding: 10px 12px;
-    border: 1px solid #222;
+    border: 1px solid var(--border-soft);
     border-radius: 8px;
-    background: #0e0e10;
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 11px;
-    line-height: 1.75;
+    background: var(--sunken-2);
+    font-family: var(--font-mono);
+    font-size: var(--fs-meta);
+    line-height: var(--lh-loose);
   }
 
   .logline {
@@ -315,17 +315,17 @@
   }
 
   .logline .seq {
-    color: #4a4a55;
+    color: var(--text-5);
     min-width: 30px;
   }
 
   .logline .etype {
-    color: #8fc6e0;
+    color: var(--info);
     min-width: 150px;
   }
 
   .logline .edata {
-    color: #6f8f6f;
+    color: var(--ok);
     overflow: hidden;
     text-overflow: ellipsis;
   }
@@ -339,11 +339,11 @@
 
   .controls button {
     padding: 5px 11px;
-    border: 1px solid #2a2a2e;
+    border: 1px solid var(--border-strong);
     border-radius: 6px;
-    background: #161618;
-    color: #bbb;
-    font-size: 12px;
+    background: var(--pane);
+    color: var(--text-2);
+    font-size: var(--fs-name);
     cursor: pointer;
   }
 
@@ -362,15 +362,15 @@
   }
 
   .progress {
-    font-size: 11.5px;
-    color: #666;
+    font-size: var(--fs-meta);
+    color: var(--text-4);
   }
 
   .stage {
     padding: 12px;
-    border: 1px solid #222;
+    border: 1px solid var(--border-soft);
     border-radius: 8px;
-    background: #0e0e10;
+    background: var(--sunken-2);
     min-height: 6rem;
     display: flex;
     flex-direction: column;
@@ -378,8 +378,8 @@
   }
 
   .mini {
-    font-size: 13px;
-    color: #ccc;
+    font-size: var(--fs-body);
+    color: var(--text-1);
   }
 
   .mini[data-status="error"] {
@@ -387,14 +387,14 @@
   }
 
   .mini b {
-    color: #777;
+    color: var(--text-4);
     margin-right: 6px;
-    font-weight: 500;
+    font-weight: var(--fw-medium);
   }
 
   .empty {
-    color: #555;
-    font-size: 12px;
+    color: var(--text-5);
+    font-size: var(--fs-name);
   }
 
   /* 提示条：挂在 app 级 —— 右栏收起时也要看得见 */
@@ -412,11 +412,11 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    background: #23232b;
-    border: 1px solid #3a3a45;
-    color: #d8d8e0;
-    font-size: 12px;
-    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+    background: var(--hover);
+    border: 1px solid var(--border-hi);
+    color: var(--text-1);
+    font-size: var(--fs-name);
+    box-shadow: var(--shadow-pop);
     z-index: 20;
     pointer-events: none;
   }

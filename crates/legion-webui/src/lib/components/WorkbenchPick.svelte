@@ -55,8 +55,8 @@
     width: 64px;
     height: 64px;
     border-radius: 18px;
-    border: 1.5px dashed #33333d;
-    color: #4d4d57;
+    border: 1.5px dashed var(--border-hi);
+    color: var(--text-5);
     display: grid;
     place-items: center;
     font-size: 26px;
@@ -64,14 +64,14 @@
 
   .title {
     font-size: 14.5px;
-    color: #a9a9b4;
-    font-weight: 600;
+    color: var(--text-2);
+    font-weight: var(--fw-strong);
   }
 
   .desc {
-    font-size: 12.5px;
-    color: #6b6b75;
-    line-height: 1.8;
+    font-size: var(--fs-name);
+    color: var(--text-4);
+    line-height: var(--lh-loose);
     max-width: 380px;
   }
 
@@ -90,8 +90,8 @@
     gap: 12px;
     padding: 11px 13px;
     border-radius: var(--r-item);
-    border: 1px solid #26262f;
-    background: #14141a;
+    border: 1px solid var(--border-strong);
+    background: var(--pane);
     cursor: pointer;
     text-align: left;
     font-family: inherit;
@@ -102,8 +102,8 @@
   }
 
   .pick-item:hover {
-    background: #1a1a21;
-    border-color: #3a3a45;
+    background: var(--pane-2);
+    border-color: var(--border-hi);
   }
 
   .pick-ico {
@@ -111,9 +111,9 @@
     height: 34px;
     flex: 0 0 34px;
     border-radius: 9px;
-    background: #1d1d25;
-    border: 1px solid #2c2c35;
-    color: #8f8f99;
+    background: var(--pane-2);
+    border: 1px solid var(--border-strong);
+    color: var(--text-3);
     display: grid;
     place-items: center;
     font-size: 14px;
@@ -127,21 +127,21 @@
   }
 
   .pick-name {
-    font-size: 13px;
-    color: #dcdce3;
-    font-weight: 600;
+    font-size: var(--fs-body);
+    color: var(--text-1);
+    font-weight: var(--fw-strong);
   }
 
   .pick-sub {
-    font-size: 11.5px;
-    color: #6b6b75;
+    font-size: var(--fs-meta);
+    color: var(--text-4);
     margin-top: 3px;
   }
 
   .pick-tag {
-    font-size: 10.5px;
-    color: #6f6f79;
-    border: 1px solid #26262f;
+    font-size: var(--fs-meta);
+    color: var(--text-4);
+    border: 1px solid var(--border-strong);
     border-radius: 6px;
     padding: 2px 7px;
     white-space: nowrap;

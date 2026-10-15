@@ -93,14 +93,14 @@
     align-items: center;
     padding: 12px 0 10px;
     gap: 6px;
-    background: #131318;
+    background: var(--pane);
   }
 
   .rail-label {
     height: 12px;
     line-height: 12px;
     font-size: var(--fs-label);
-    color: #55555f;
+    color: var(--text-5);
     letter-spacing: 0.6px;
     margin-bottom: 1px;
   }
@@ -112,7 +112,7 @@
     border-radius: var(--r-pane);
     border: 1px solid transparent;
     background: transparent;
-    color: #8b8b96;
+    color: var(--text-3);
     display: grid;
     place-items: center;
     cursor: pointer;
@@ -127,8 +127,8 @@
   }
 
   .rail-btn:hover {
-    background: #1e1e26;
-    color: #c9c9d2;
+    background: var(--pane-2);
+    color: var(--text-1);
   }
 
   .rail-btn.active {
@@ -139,7 +139,7 @@
 
   /* 无主理人 = 虚线框（"空位"的视觉） */
   .rail-btn.ownerless {
-    border-color: #33333d;
+    border-color: var(--border-hi);
     border-style: dashed;
   }
 
@@ -151,7 +151,7 @@
   .rail-sep {
     width: 28px;
     height: 1px;
-    background: #2a2a32;
+    background: var(--hover);
     margin: 4px 0;
     flex: 0 0 1px;
   }
@@ -172,14 +172,14 @@
     align-items: center;
     padding: 0 11px;
     white-space: nowrap;
-    background: #26262f;
-    border: 1px solid #3a3a45;
+    background: var(--hover);
+    border: 1px solid var(--border-hi);
     border-radius: var(--r-sm);
-    color: #e4e4ec;
-    font-size: 12.5px;
-    font-weight: 500;
+    color: var(--text-1);
+    font-size: var(--fs-name);
+    font-weight: var(--fw-medium);
     letter-spacing: 0.2px;
-    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+    box-shadow: var(--shadow-pop);
     opacity: 0;
     pointer-events: none;
     z-index: 30;
@@ -196,9 +196,9 @@
     margin-top: -4px;
     width: 8px;
     height: 8px;
-    background: #26262f;
-    border-left: 1px solid #3a3a45;
-    border-bottom: 1px solid #3a3a45;
+    background: var(--hover);
+    border-left: 1px solid var(--border-hi);
+    border-bottom: 1px solid var(--border-hi);
     transform: rotate(45deg) scale(0.6);
     transform-origin: center;
     opacity: 0;

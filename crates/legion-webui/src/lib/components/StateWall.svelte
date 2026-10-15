@@ -61,15 +61,15 @@
 
   .cell {
     padding: 0.6rem;
-    border: 1px solid #222;
+    border: 1px solid var(--border-soft);
     border-radius: 8px;
-    background: #0e0e10;
+    background: var(--sunken-2);
   }
 
   .cell h3 {
     font-size: 0.7rem;
-    font-weight: 500;
-    color: #777;
+    font-weight: var(--fw-medium);
+    color: var(--text-4);
     letter-spacing: 0.08em;
     margin-bottom: 0.5rem;
   }

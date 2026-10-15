@@ -64,14 +64,14 @@
     border-radius: 8px;
     display: grid;
     place-items: center;
-    font-size: 11px;
-    background: #22222b;
+    font-size: var(--fs-meta);
+    background: var(--hover);
     color: var(--text-2);
     user-select: none;
   }
 
   .row[data-role="user"] .av {
-    background: rgba(245, 165, 36, 0.16);
+    background: var(--accent-hi);
     color: var(--accent);
   }
 
@@ -81,7 +81,7 @@
     padding: 8px 12px;
     border-radius: var(--r-bubble);
     font-size: var(--fs-body);
-    line-height: 1.6;
+    line-height: var(--lh-body);
     overflow-wrap: anywhere;
     /* 对方：深底，左上角切平 */
     background: var(--pane-2);
@@ -92,17 +92,17 @@
 
   .row[data-role="user"] .bubble {
     /* 自己：暖色浅底，右上角切平 */
-    background: rgba(245, 165, 36, 0.13);
-    border-color: rgba(245, 165, 36, 0.3);
+    background: var(--accent-soft);
+    border-color: var(--accent-line);
     border-top-left-radius: var(--r-bubble);
     border-top-right-radius: 5px;
     color: var(--accent-text);
   }
 
   .row[data-status="error"] .bubble {
-    background: #1c1416;
-    border-color: rgba(224, 108, 117, 0.4);
-    color: #e8b7bb;
+    background: var(--danger-bg);
+    border-color: var(--danger-line);
+    color: var(--danger);
   }
 
   .body {
@@ -139,28 +139,28 @@
     align-items: baseline;
     margin-bottom: 6px;
     padding: 5px 8px;
-    background: rgba(0, 0, 0, 0.28);
+    background: var(--tool-bg);
     border: 1px solid var(--border-soft);
     border-radius: var(--r-sm);
-    font-size: 11px;
-    line-height: 1.5;
+    font-size: var(--fs-meta);
+    line-height: var(--lh-tight);
   }
 
   .tool-name {
-    color: #d8a657;
-    font-weight: 500;
+    color: var(--accent-text);
+    font-weight: var(--fw-medium);
   }
 
   .tool-args {
     color: var(--text-3);
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 10.5px;
+    font-family: var(--font-mono);
+    font-size: var(--fs-meta);
   }
 
   .tool-result {
     color: var(--ok);
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 10.5px;
+    font-family: var(--font-mono);
+    font-size: var(--fs-meta);
   }
 
   .tool-running {
@@ -170,6 +170,6 @@
   .err {
     margin: 5px 0 0;
     color: var(--danger);
-    font-size: 11.5px;
+    font-size: var(--fs-meta);
   }
 </style>

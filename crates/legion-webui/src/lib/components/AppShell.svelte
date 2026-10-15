@@ -53,18 +53,18 @@
   }
 
   .lights i:nth-child(1) {
-    background: #ff5f57;
+    background: var(--mac-red);
   }
   .lights i:nth-child(2) {
-    background: #febc2e;
+    background: var(--mac-yellow);
   }
   .lights i:nth-child(3) {
-    background: #28c840;
+    background: var(--mac-green);
   }
 
   .app-title {
     font-size: var(--fs-title);
-    color: #66666f;
+    color: var(--text-4);
     letter-spacing: 0.4px;
   }
 

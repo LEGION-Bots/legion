@@ -133,27 +133,27 @@
     width: var(--sz-avatar-sm);
     height: var(--sz-avatar-sm);
     border-radius: 8px;
-    background: rgba(245, 165, 36, 0.15);
+    background: var(--accent-hi);
     color: var(--accent);
     display: grid;
     place-items: center;
-    font-size: 12px;
+    font-size: var(--fs-name);
   }
 
   .chat-title {
     font-size: var(--fs-body);
     color: var(--text-1);
-    font-weight: 600;
+    font-weight: var(--fw-strong);
   }
 
   .chat-title.muted {
     color: var(--text-4);
-    font-weight: 400;
+    font-weight: var(--fw-normal);
   }
 
   .chat-sub {
-    font-size: 10.5px;
-    color: #6b6b75;
+    font-size: var(--fs-meta);
+    color: var(--text-4);
   }
 
   /* ---- 工作台入口 ---- */
@@ -162,11 +162,11 @@
     height: 26px;
     padding: 0 9px;
     border-radius: var(--r-sm);
-    border: 1px solid #2b2b34;
-    background: #1a1a21;
-    color: #a9a9b4;
+    border: 1px solid var(--border-strong);
+    background: var(--pane-2);
+    color: var(--text-2);
     font-family: inherit;
-    font-size: 11.5px;
+    font-size: var(--fs-meta);
     cursor: pointer;
     display: flex;
     align-items: center;
@@ -178,9 +178,9 @@
   }
 
   .wb-entry:hover {
-    background: #23232b;
+    background: var(--hover);
     color: var(--text-1);
-    border-color: #3a3a45;
+    border-color: var(--border-hi);
   }
 
   .wb-entry.on {
@@ -192,11 +192,11 @@
   /* 没有工作台 → 虚线 + 加号（提示"这是添加动作"，不是状态标签） */
   .wb-entry.empty {
     border-style: dashed;
-    color: #8f8f99;
+    color: var(--text-3);
   }
 
   .dots {
-    color: #6b6b75;
+    color: var(--text-4);
     font-size: 14px;
     letter-spacing: 1px;
     margin-left: 5px;
@@ -224,7 +224,7 @@
     padding: 10px;
     border: 1px solid var(--border-strong);
     border-radius: var(--r-pane);
-    background: #15151b;
+    background: var(--pane);
     display: flex;
     flex-direction: column;
   }
@@ -255,10 +255,10 @@
     width: var(--sz-round);
     height: var(--sz-round);
     border-radius: 50%;
-    border: 1px solid #2f2f39;
-    background: #1d1d25;
-    color: #98989f;
-    font-size: 13px;
+    border: 1px solid var(--border-strong);
+    background: var(--pane-2);
+    color: var(--text-3);
+    font-size: var(--fs-body);
     display: grid;
     place-items: center;
     cursor: pointer;
@@ -266,7 +266,7 @@
 
   .round.send {
     margin-left: auto;
-    background: rgba(245, 165, 36, 0.16);
+    background: var(--accent-hi);
     border-color: var(--accent-line);
     color: var(--accent);
   }

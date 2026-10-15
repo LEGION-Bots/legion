@@ -27,7 +27,7 @@
   }
 
   .empty {
-    color: #555;
+    color: var(--text-5);
     font-size: 0.8rem;
     font-style: italic;
   }
