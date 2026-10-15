@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n/index.svelte";
   import { navBottom, navMain, WB_ICON, type NavItem } from "$lib/shell/nav";
   import type { Workbench } from "$lib/workbench/model";
 
@@ -20,18 +21,19 @@
 
   const tipOf = (wb: Workbench) =>
     wb.owner
-      ? `${wb.name} · 主理人 ${nameOf(wb.owner)}`
-      : `${wb.name} · 无主理人 · 点它直接打开`;
+      ? t().workbench.tipOwned(wb.name, nameOf(wb.owner))
+      : t().workbench.tipOwnerless(wb.name);
 </script>
 
 {#snippet navBtn(item: NavItem)}
+  {@const label = t().nav[item.id]}
   <button
     class="rail-btn"
     class:active={activeNav === item.id}
-    data-label={item.label}
+    data-label={label}
     data-nav={item.id}
     onclick={() => onSelectNav(item)}
-    aria-label={item.label}
+    aria-label={label}
   >
     <svg
       width="22"
@@ -51,7 +53,7 @@
   {/each}
 
   <div class="rail-sep"></div>
-  <div class="rail-label">工作台</div>
+  <div class="rail-label">{t().workbench.title}</div>
 
   {#each workbenches as wb (wb.id)}
     <!-- ⭐ 两种框：实线 = 有主理人（有"人"，随会话走）/ 虚线 = 无主理人（空位） -->

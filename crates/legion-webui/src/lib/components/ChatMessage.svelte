@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n/index.svelte";
   import type { ChatMessage } from "$lib/chat/reducer";
 
   let {
@@ -13,17 +14,18 @@
 
 <!-- 左右分流：自己（user）靠右，对方（assistant）靠左 -->
 <div class="row" data-role={message.role} data-status={message.status}>
-  <span class="av" aria-hidden="true">{isUser ? "我" : peerAvatar}</span>
+  <span class="av" aria-hidden="true">{isUser ? t().chat.me : peerAvatar}</span>
 
   <div class="bubble">
-    {#each message.toolCalls as t (t.name + t.args)}
-      <div class="tool" data-tool-status={t.status}>
-        <span class="tool-name">⚙ {t.name}</span>
-        <code class="tool-args">{t.args}</code>
-        {#if t.result}
-          <span class="tool-result">→ {t.result}</span>
+    <!-- ⚠️ 变量名避开 `t` —— 别遮蔽 i18n 的 `t`（曾经踩过：`as t` 后 `t()` 就炸了）-->
+    {#each message.toolCalls as tc (tc.name + tc.args)}
+      <div class="tool" data-tool-status={tc.status}>
+        <span class="tool-name">⚙ {tc.name}</span>
+        <code class="tool-args">{tc.args}</code>
+        {#if tc.result}
+          <span class="tool-result">→ {tc.result}</span>
         {:else}
-          <span class="tool-running">运行中…</span>
+          <span class="tool-running">{t().chat.toolRunning}</span>
         {/if}
       </div>
     {/each}

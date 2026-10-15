@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n/index.svelte";
   import type { ChatMessage } from "$lib/chat/reducer";
   import ChatMessageView from "./ChatMessage.svelte";
 
@@ -11,7 +12,7 @@
 
 <div class="chat">
   {#if messages.length === 0}
-    <p class="empty">还没有消息</p>
+    <p class="empty">{t().chat.empty}</p>
   {:else}
     {#each messages as m (m.id)}
       <ChatMessageView message={m} {peerAvatar} />

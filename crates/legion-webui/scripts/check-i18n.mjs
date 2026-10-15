@@ -1,0 +1,167 @@
+#!/usr/bin/env node
+/**
+ * 硬编码 UI 文案校验 —— 拦「组件里写死中文」。
+ *
+ * ## 为什么要有这个脚本
+ *
+ * legion 原本有 **~120 处硬编码中文 UI 文案**，散在 19 个文件里。
+ * 那意味着：**「多语言无处可去」** —— 想加英文得满仓翻。
+ * （这正是煊说的「要提前弄好，别像 ides 那样」的由来。）
+ *
+ * 替换是一次的，但**人会继续写新的** ⇒ 规矩必须能自动执行
+ * （同 `check-tokens.mjs` 的手法：让工具挡住，别靠自觉）。
+ *
+ * ## 判据
+ *
+ * - **UI 文案**（用户看得见）→ 必须走 `t().xxx`（消息表见 `src/lib/i18n/messages/`）
+ * - **其它中文** → 豁免：夹具假数据 / 测试描述 / 注释 / 调试日志 /
+ *   开发期界面 / 模拟的第三方页面
+ *
+ * ## 豁免机制（三类）
+ *
+ * | 类型 | 怎么写 | 用于 |
+ * |---|---|---|
+ * | **文件级** | 见下面 `EXEMPT_FILES` | 整个文件都是 dev 工具（probe / StateWall） |
+ * | **区块级** | `<!-- i18n-exempt-start: 理由 -->` … `<!-- i18n-exempt-end -->` | 模拟第三方页面等成片区域 |
+ * | **区块级（自动）** | `{#if ...isDev}` 块 | 开发面板（跟着 `isDev` 走，自带语义） |
+ * | **行内** | 注 `i18n-exempt: 理由` | 个别例外 |
+ *
+ * 用法：`npm run check:i18n`
+ */
+
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import { join, relative } from "node:path";
+
+const ROOT = new URL("..", import.meta.url).pathname;
+const SRC = join(ROOT, "src");
+
+const CJK = /[\u4e00-\u9fff]/;
+const EXEMPT_RE = /i18n-exempt/;
+
+/**
+ * 文件级豁免（整个文件不面向用户，或本就是数据）。
+ * 匹配方式是 `includes`（所以 `fixtures.ts` 能盖住任何路径下的夹具）。
+ */
+const EXEMPT_FILES = [
+  // 开发工具（试验台）
+  "probe/",
+  // 开发期界面
+  "lib/components/StateWall.svelte",
+  "lib/components/ManagersPanel.svelte",
+  // 夹具假数据（是数据，不是文案）
+  "fixtures.ts",
+  "mock-adapter.ts",
+  // i18n 自己（消息表就是中文）
+  "lib/i18n/",
+  // 宿主原语层：全是 `log()` 诊断 + 开发者 Error，**不显示给用户**
+  // （对比：`runtimes.svelte.ts` 的 `noUiTool` 会显示在失败 overlay 里 ⇒ 那个要国际化）
+  "lib/workbench/host.ts",
+];
+
+/** 剥掉行尾 `//` 注释（跳过 URL 里的 `//`） */
+function stripLineComment(line) {
+  const m = line.match(/(?<![:\w])\/\//);
+  return m ? line.slice(0, m.index) : line;
+}
+
+function walk(dir) {
+  const out = [];
+  for (const name of readdirSync(dir)) {
+    const p = join(dir, name);
+    if (statSync(p).isDirectory()) out.push(...walk(p));
+    else if (name.endsWith(".svelte") || name.endsWith(".ts")) out.push(p);
+  }
+  return out;
+}
+
+const problems = [];
+let scanned = 0;
+
+for (const file of walk(SRC)) {
+  const rel = relative(SRC, file);
+  if (rel.includes(".test.")) continue;
+  if (EXEMPT_FILES.some((e) => rel.includes(e))) continue;
+
+  const lines = readFileSync(file, "utf8").split("\n");
+  let inStyle = false;
+  let devDepth = 0; // `{#if ...isDev}` 区块嵌套深度
+  let exemptBlock = false; // `i18n-exempt-start/end` 显式区块
+
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+    const s = raw.trim();
+
+    // 显式区块豁免
+    if (/i18n-exempt-start/.test(raw)) {
+      exemptBlock = true;
+      continue;
+    }
+    if (/i18n-exempt-end/.test(raw)) {
+      exemptBlock = false;
+      continue;
+    }
+    if (exemptBlock) continue;
+
+    // `{#if ...isDev}` 区块：跳过整块（跟着 isDev 走，自带语义）
+    if (devDepth > 0) {
+      if (/\{#if\b/.test(raw)) devDepth++;
+      if (/\{\/if\}/.test(raw)) devDepth--;
+      continue;
+    }
+    if (/\{#if\b[^}]*isDev/.test(raw)) {
+      devDepth = 1;
+      continue;
+    }
+
+    // 样式块里的中文只可能是注释，跳过
+    if (/<style[^>]*>/.test(raw)) inStyle = true;
+    if (/<\/style>/.test(raw)) {
+      inStyle = false;
+      continue;
+    }
+    if (inStyle) continue;
+
+    if (!CJK.test(s)) continue;
+    // 整行注释
+    if (/^(\/\/|\*|\/\*|<!--)/.test(s)) continue;
+
+    scanned++;
+    // 剥掉行尾注释后还有中文才算
+    const code = stripLineComment(s);
+    if (!CJK.test(code)) continue;
+    // 纯调试日志（`log(...)` / `console.*`）不算 —— 但 `throw new Error` 算
+    if (/\b(log|console\.\w+)\(/.test(code) && !/throw new Error/.test(code))
+      continue;
+
+    const exempt =
+      EXEMPT_RE.test(raw) ||
+      (i > 0 && EXEMPT_RE.test(lines[i - 1])) ||
+      (i > 1 && EXEMPT_RE.test(lines[i - 2]));
+
+    if (!exempt) {
+      problems.push({
+        file: rel,
+        line: i + 1,
+        text: s.slice(0, 90),
+      });
+    }
+  }
+}
+
+if (problems.length === 0) {
+  console.log(`✅ i18n 校验通过（扫了 ${scanned} 行含中文的代码，无硬编码 UI 文案）`);
+  process.exit(0);
+}
+
+console.error(`\n❌ 发现 ${problems.length} 处硬编码 UI 文案 —— 必须走 t()\n`);
+for (const p of problems) {
+  console.error(`  ${p.file}:${p.line}`);
+  console.error(`      ${p.text}`);
+}
+console.error(`
+怎么改：加进消息表（src/lib/i18n/messages/zh.ts + en.ts），代码里用 t().xxx。
+确有必要保留：注 \`i18n-exempt: 理由\`。
+
+为什么：硬编码文案 = 加一门语言要满仓翻（ides 踩过的坑）。
+`);
+process.exit(1);

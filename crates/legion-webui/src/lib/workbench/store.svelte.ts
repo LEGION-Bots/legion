@@ -19,6 +19,7 @@ import {
   type UiState,
   type Workbench,
 } from "./model";
+import { t } from "$lib/i18n/index.svelte";
 import { AGENTS, WORKBENCHES } from "./fixtures";
 
 export function createWorkbenchStore() {
@@ -79,7 +80,7 @@ export function createWorkbenchStore() {
 
   /** 认领 / 挂载（待定项的占位；真实现等定稿） */
   function claimWorkbench(_wbId: string, _agentId: string) {
-    return "认领流程待定（1:1：已被占用的 agent 不可选）";
+    return t().workbench.claimPending;
   }
 
   return {

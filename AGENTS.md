@@ -298,6 +298,62 @@ src/lib/ipc/
 > **工作台色板**：跑在跨源 iframe 里 ⇒ 读不到宿主 `:root` ⇒ 由宿主**注入**
 > `hostContext.styles.variables`（映射表 `src/lib/theme/host-styles.ts`，只翻译不决策）。
 
+### 2.5 多语言（i18n）⭐（2026-10-15 立）
+
+**一句话：UI 文案一律走 `t()`，组件里不许写死中文。**
+
+```svelte
+<script>import { t } from "$lib/i18n/index.svelte";</script>
+<h1>{t().workbench.title}</h1>          <!-- 切语言自动更新 -->
+```
+```ts
+import { t } from "$lib/i18n/index.svelte";
+say(t().workbenchEvent.switched(name, owner));   // 普通 .ts：读当前值
+```
+
+| 做什么 | 改哪 |
+|---|---|
+| 加 / 改文案 | `src/lib/i18n/messages/zh.ts`（**基准**）+ 同文件的 `en.ts` |
+| 加一门语言 | `messages/<locale>.ts`（`const xx: Messages = {...}`）+ `index.svelte.ts` 的 `TABLES` 加一行 |
+| 校验 | `npm run check:i18n` |
+
+**四条规矩**：
+
+1. **中文是基准** —— `type Messages = typeof zh` 就是「消息契约」
+2. **译文必须同形状** —— `const en: Messages = {...}`：缺 key / 多 key / 类型不对
+   **编译期报错**（**不用任何库，TS 就是校验器**；同「TS 强制 mock 同步」的手法）
+3. **key 按语义域命名**（`chat.placeholder`，不按英文原文）
+4. **含变量 / 复数的用函数** —— 插值写在函数体里，不需要 ICU 解析器
+
+> **为什么不引 Paraglide**（Svelte 官方那个）：它的卖点（SSR / SEO / URL 路由 /
+> tree-shaking）对**桌面应用一个都用不上**；类型安全 TS 原生就有；中英的复数
+> 只需 one/other 一个函数。**判据：依赖没解决我们自己解决不了的问题。**
+> 消息表是纯数据 ⇒ 将来真要 5+ 语言 / 专业翻译流程，再迁移成本可控。
+
+**⚠️ `t` 是函数不是对象**（`t()`）：Svelte 5 禁止从模块导出 `$derived`，
+官方答案就是「导出返回它的函数」。调用发生在消费端的响应式上下文里 ⇒ 仍然响应式。
+
+**⚠️ 别用 `t` 当变量名** —— 组件里 `{#each items as t}` / `(t) => ...`
+会**遮蔽** i18n 的 `t`（踩过：`as t` 之后 `t()` 直接炸）。
+
+**豁免判据**（跟色值 token 化同构）：
+
+| 豁免 | 例子 |
+|---|---|
+| 夹具假数据 | `fixtures.ts` 里的对话内容（那是**数据**） |
+| 测试 / 注释 / 调试日志 | `it("...")`、`// ...`、`log("...")` |
+| 开发期界面 | StateWall / dev 面板 / `probe/*` |
+| 模拟的第三方页面 | `WorkbenchPane` 的 `.pg` 假页面 |
+
+豁免写法：文件级见 `scripts/check-i18n.mjs` 的 `EXEMPT_FILES`；
+区块用 `<!-- i18n-exempt-start: 理由 -->` … `<!-- i18n-exempt-end -->`；
+`{#if ...isDev}` 块**自动**豁免；个别例外注 `i18n-exempt: 理由`。
+
+**语言从哪来**：用户显式选择（localStorage）> 系统语言（`navigator.language`）> `zh`。
+第一版**默认跟随系统、不做切换入口**（设置工作台还没做）。
+⚠️ `navigator.language` 在真 Tauri 窗口里是否反映系统语言 —— **分析未实测**；
+备选是 `@tauri-apps/plugin-os` 的 `locale()`，`initLocale(systemTag)` 可直接注入。
+
 ---
 
 ## 3. 目录结构
@@ -334,6 +390,8 @@ legion/
         ├── src/            # Svelte 前端
         │   ├── lib/
         │   │   ├── ipc/        # IPC 适配层（见 §2）
+        │   │   ├── i18n/       # 多语言：messages/（zh 基准 + en）+ store（见 §2.5）
+        │   │   ├── theme/      # 主题：内部 token → MCP 标准色板变量映射（见 §2.4）
         │   │   ├── chat/       # 聊天领域：reducer（纯函数）+ store + fixtures
         │   │   ├── shell/      # 外壳领域：nav（图标数据）+ shell store（视图状态）
         │   │   ├── workbench/  # 工作台领域：model（纯函数）+ fixtures + store + host（MCP 宿主原语）
@@ -386,6 +444,7 @@ legion/
 |---|---|---|
 | **L1 逻辑** | 纯函数 / store / 状态机 | **vitest**（`npm test`，秒级） |
 | **L1 样式** | 组件里不许有硬编码色值 | **`npm run check:tokens`**（秒级） |
+| **L1 文案** | 组件里不许有硬编码中文 | **`npm run check:i18n`**（秒级） |
 | **L2 组件 + mock** | 渲染 + 交互 + 事件状态机 | **快通道**（browser CDP） |
 | **L3 真 IPC 集成** | 真后端、真数据 | **慢通道**（人肉） |
 | **打包** | 发布验证 | 发版时 |
@@ -413,7 +472,10 @@ legion/
 - ⭐ **mock 要「夹具」不要「模拟器」**：一条命令能到达 + 每次结果一样（见 §2.1）
 - ⭐ **UI 状态一次全展现**（状态墙），别一个个走过去看（见 §2.2）
 - ⭐ **业务逻辑放纯函数（可 vitest 单测），组件只管渲染**（见 §2.3）
-- ⭐ **改完跑 `npm test` + `npm run typecheck` + `npm run check:tokens`**（L1 三闸）
+- ⭐ **改完跑 `npm test` + `npm run typecheck` + `npm run check:tokens` + `npm run check:i18n`**（L1 四闸）
+- ⭐ **UI 文案一律走 `t()`**，消息表在 `src/lib/i18n/messages/`（基准是 `zh.ts`）（见 §2.5）
+- ⭐ **译文必须同形状** —— `const xx: Messages`，缺 key **编译期报错**（见 §2.5）
+- ⭐ **别拿 `t` 当变量名**（`as t` / `(t) =>` 会遮蔽 i18n 的 `t`）（见 §2.5）
 - ⭐ **颜色一律走 token**（`var(--token)`），组件里**不许写色值字面量**（见 §2.4）
 - ⭐ **双主题用 `light-dark(浅, 深)`**，切主题只改 `color-scheme`（见 §2.4）
 - ⭐ **调全局字号改 `--fs-base` 一处**，别去各组件打地鼠（见 §2.4）

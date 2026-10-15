@@ -7,9 +7,14 @@
  * 图标取 lucide（ISC 许可），这里直接内联 path，不引依赖。
  */
 
+/**
+ * ⭐ 导航项**不带文案** —— `id` 本身就是消息表的 key
+ * （`t().nav[id]`）。这样「加一个导航项 = 加一条消息」，TS 会强制你补译文。
+ */
+export type NavId = "tools" | "chat" | "agents" | "settings" | "dev";
+
 export type NavItem = {
-  id: string;
-  label: string;
+  id: NavId;
   /** SVG 内联片段（24×24 viewBox） */
   svg: string;
 };
@@ -18,17 +23,14 @@ export type NavItem = {
 export const navMain: NavItem[] = [
   {
     id: "tools",
-    label: "工具",
     svg: `<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.106-3.105c.32-.322.863-.22.983.218a6 6 0 0 1-8.259 7.057l-7.91 7.91a1 1 0 0 1-2.999-3l7.91-7.91a6 6 0 0 1 7.057-8.259c.438.12.54.662.219.984z"/>`,
   },
   {
     id: "chat",
-    label: "聊天",
     svg: `<path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"/>`,
   },
   {
     id: "agents",
-    label: "智能体",
     svg: `<path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/>`,
   },
 ];
@@ -37,12 +39,10 @@ export const navMain: NavItem[] = [
 export const navBottom: NavItem[] = [
   {
     id: "settings",
-    label: "设置",
     svg: `<path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/>`,
   },
   {
     id: "dev",
-    label: "开发面板",
     svg: `<path d="m18 16 4-4-4-4"/><path d="m6 8-4 4 4 4"/><path d="m14.5 4-5 16"/>`,
   },
 ];

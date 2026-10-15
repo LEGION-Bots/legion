@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { t } from "$lib/i18n/index.svelte";
+
   let {
     agentName,
     candidates,
@@ -12,9 +14,9 @@
 
 <div class="wb-empty">
   <div class="ring">＋</div>
-  <div class="title">给{agentName}挂一个工作台</div>
+  <div class="title">{t().workbench.pickTitle(agentName)}</div>
   <div class="desc">
-    工作台是 agent 的「店」——它就是在这个界面里干活的。<br />挂一个，它就有了自己的工位。
+    {t().workbench.pickPitch1}<br />{t().workbench.pickPitch2}
   </div>
 
   <div class="pick-list">
@@ -23,16 +25,16 @@
         <span class="pick-ico">{c.badge}</span>
         <span class="pick-meta">
           <span class="pick-name">{c.name}</span>
-          <span class="pick-sub">无主理人 · 认领后归 {agentName}</span>
+          <span class="pick-sub">{t().workbench.pickUnclaimed(agentName)}</span>
         </span>
-        <span class="pick-tag">可挂</span>
+        <span class="pick-tag">{t().workbench.canMount}</span>
       </button>
     {/each}
     <button class="pick-item" data-pick="__new" onclick={() => onPick("__new")}>
       <span class="pick-ico">＋</span>
       <span class="pick-meta">
-        <span class="pick-name">从市场安装新的</span>
-        <span class="pick-sub">装一个第三方 MCP App</span>
+        <span class="pick-name">{t().workbench.installNew}</span>
+        <span class="pick-sub">{t().workbench.installSub}</span>
       </span>
     </button>
   </div>

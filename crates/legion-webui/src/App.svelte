@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { t } from "$lib/i18n/index.svelte";
   import { ipc } from "$lib/ipc";
   import type { AgentStreamEvent } from "$lib/ipc";
   import { createShellStore } from "$lib/shell/shell.svelte";
@@ -121,7 +122,7 @@
     view.state === "ownerless"
       ? null
       : {
-          label: view.workbench ? view.workbench.name : "挂一个工作台",
+          label: view.workbench ? view.workbench.name : t().chat.workbenchEntry,
           on: !view.collapsed,
           empty: view.state === "no-wb",
         },

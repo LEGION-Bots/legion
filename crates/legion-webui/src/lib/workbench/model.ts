@@ -4,6 +4,9 @@
  * 按 AGENTS.md §2.3：业务规则放纯函数，组件只管渲染。
  * （判据：如果一段逻辑只能在浏览器里点着看、写不出单测，它就该被挪出组件。）
  *
+ * ⚠️ 例外：`ownerLabel` 会读 `t()`（i18n）—— 它返回的是**文案**。
+ * 只有它一个，且不参与状态推导（其余函数仍然纯净）。
+ *
  * ## 三条轴
  *
  *   ① agent 有没有工作台  →  state = 'no-wb' | 'has-wb' | 'ownerless'
@@ -61,6 +64,7 @@ export type WorkbenchDemo = {
  * （单一事实源）。这里只重导出，免得出现第二份（曾经三份：`Session` /
  * `Agent` / `AgentInstance` 都在说同一个东西）。
  */
+import { t } from "$lib/i18n/index.svelte";
 import type { Agent } from "$lib/ipc/contract";
 export type { Agent };
 
@@ -152,10 +156,18 @@ export function pickCandidates(workbenches: Workbench[]): Pick[] {
 
 export type Pick = { id: string; name: string; badge: string };
 
-/** 主理人文案（头部 chip 用） */
+/**
+ * 主理人文案（头部 chip 用）。
+ *
+ * ⚠️ 严格说这返回的是**文案**、属 View 层的东西 —— 但它读的是领域数据
+ * （`wb.owner`），放这里比让每个调用方自己拼更不容易写岔。
+ * i18n 只是把「这里本来就有一句自然语言」这件事暴露了出来。
+ */
 export function ownerLabel(wb: Workbench | null, nameOf: (id: string) => string): string {
   if (!wb) return "";
-  return wb.owner ? `主理人 ${nameOf(wb.owner)}` : "无主理人";
+  return wb.owner
+    ? t().workbench.claimedBy(nameOf(wb.owner))
+    : t().workbench.unclaimed;
 }
 
 /** 会话行角标：有工作台显示它的 badge；没有显示 null（渲染成虚线空框） */

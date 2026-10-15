@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n/index.svelte";
   import type { ViewState, Workbench } from "$lib/workbench/model";
   import { getWorkbenchRuntimes } from "$lib/workbench/runtimes.svelte";
   import type { WorkbenchTarget } from "$lib/workbench/runtimes.svelte";
@@ -77,15 +78,15 @@
       <span class="chip" class:ownerless>
         {ownerLabel}
         {#if ownerless}
-          <button class="claim" data-testid="claim" onclick={onClaim}>＋ 指定主理人</button>
+          <button class="claim" data-testid="claim" onclick={onClaim}>＋ {t().workbench.claim}</button>
         {/if}
       </span>
     {:else}
-      <span class="wb-name muted">未挂载工作台</span>
+      <span class="wb-name muted">{t().workbench.notMounted}</span>
     {/if}
     <span class="head-spacer"></span>
     <!-- ⭐ ✕ 任何状态都在，且位置恒定（锚在右栏右边缘 —— 不会随状态漂移） -->
-    <button class="wb-close" data-testid="wb-close" title="隐藏工作台" onclick={onHide}>✕</button>
+    <button class="wb-close" data-testid="wb-close" title={t().workbench.hide} onclick={onHide}>✕</button>
   </header>
 
   <div class="src-bar">
@@ -95,7 +96,7 @@
       <span class="src-tag">MCP App</span>
     {:else}
       <span class="dot"></span>
-      <span class="src-text">未挂载工作台</span>
+      <span class="src-text">{t().workbench.notMounted}</span>
     {/if}
   </div>
 
@@ -115,12 +116,14 @@
         {/key}
         {#if sessions.get(workbench.id).status === "error"}
           <div class="overlay">
-            <p>工作台挂载失败</p>
+            <p>{t().workbench.mountFailed}</p>
             <code>{sessions.get(workbench.id).message}</code>
-            <small>server（:3001）/ View（:8089）都起着吗？</small>
+            <small>{t().workbench.serverHint}</small>
           </div>
         {/if}
       {:else if workbench.demo}
+        <!-- i18n-exempt-start: `.pg` 是「模拟第三方工作台页面」——照自媒体工作台的样子画的，
+             不是我们的 UI（含其中的演示说明）。同判据：模拟别人的界面，不国际化 -->
         <div class="pg scroll">
           <div class="pg-title">{workbench.name}</div>
           <div class="pg-sub">{workbench.demo.sub}</div>
@@ -175,6 +178,7 @@
             </div>
           {/if}
         </div>
+        <!-- i18n-exempt-end -->
       {/if}
 
       {#if isMcp && sessions.get(workbench.id).logs.length}
@@ -187,6 +191,7 @@
     {/if}
   </div>
 
+  <!-- i18n-exempt-start: 假页面的底部导航（同样是模拟第三方界面）-->
   {#if kind !== "no-wb" && workbench && !isMcp}
     <nav class="navbar">
       <button class="nav-item active">
@@ -259,6 +264,7 @@
       </button>
     </nav>
   {/if}
+  <!-- i18n-exempt-end -->
 </section>
 
 <style>

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n/index.svelte";
   import type { Agent } from "$lib/workbench/model";
 
   /**
@@ -25,8 +26,8 @@
 
 <aside class="pane sessions">
   <div class="pane-head">
-    <div class="t">会话</div>
-    <button class="plus" aria-label="新建会话">＋</button>
+    <div class="t">{t().sessions.title}</div>
+    <button class="plus" aria-label={t().sessions.newSession}>＋</button>
   </div>
 
   <div class="sess-list scroll">
@@ -41,15 +42,15 @@
         <span class="sess-meta">
           <span class="sess-name">
             {a.name}
-            {#if a.online}<i class="dot" title="在线"></i>{/if}
+            {#if a.online}<i class="dot" title={t().agent.online}></i>{/if}
           </span>
           <span class="sess-prev">{a.preview}</span>
         </span>
         <!-- ⭐ 1:1 的可视化：这一行 agent 绑的工作台 -->
         {#if badgeOf(a)}
-          <span class="sess-wb" title="它绑的工作台">{badgeOf(a)}</span>
+          <span class="sess-wb" title={t().agent.boundWorkbench}>{badgeOf(a)}</span>
         {:else}
-          <span class="sess-wb none" title="没有工作台">—</span>
+          <span class="sess-wb none" title={t().agent.noWorkbench}>—</span>
         {/if}
       </button>
     {/each}

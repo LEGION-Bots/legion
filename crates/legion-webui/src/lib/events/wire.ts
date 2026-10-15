@@ -17,6 +17,7 @@
  * 以前这两条判断要散在每个调用点；现在**各一处**。
  */
 
+import { t } from "$lib/i18n/index.svelte";
 import type { Bus } from "./bus";
 
 /** 接线所需的外部依赖（composition root 传进来 —— 本文件不认识具体实现） */
@@ -71,11 +72,11 @@ export function wireEvents(deps: WireDeps): () => void {
       const after = wb.view.agent.id;
       if (after !== before && wb.view.state !== "ownerless") {
         void loadMessages(after);
-        say(`已切到「${target.name}」· 主理人 ${wb.nameOf(after)}`);
+        say(t().workbenchEvent.switched(target.name, wb.nameOf(after)));
       } else if (wb.view.state === "ownerless") {
-        say(`已打开「${target.name}」· 无主理人，不挂会话`);
+        say(t().workbenchEvent.openedOwnerless(target.name));
       } else {
-        say(`已展开「${target.name}」· 聊天区撑满`);
+        say(t().workbenchEvent.expanded(target.name));
       }
     }),
   );
@@ -90,11 +91,12 @@ export function wireEvents(deps: WireDeps): () => void {
       if (st === "no-wb") {
         say(
           after
-            ? `${wb.view.agent.name}还没有工作台 · 点「＋ 挂一个工作台」`
-            : `选一个工作台挂给 ${wb.view.agent.name}`,
+            ? t().workbenchEvent.noWorkbench(wb.view.agent.name)
+            : t().workbenchEvent.pickFor(wb.view.agent.name),
         );
-      } else if (after && !before) say("工作台已收起 · 聊天区撑满");
-      else if (!after && before) say(`工作台已展开 · ${wb.view.workbench?.name ?? ""}`);
+      } else if (after && !before) say(t().workbenchEvent.collapsed);
+      else if (!after && before)
+        say(t().workbenchEvent.expandedWith(wb.view.workbench?.name ?? ""));
     }),
   );
 
@@ -103,8 +105,8 @@ export function wireEvents(deps: WireDeps): () => void {
     bus.on("workbench/hide", () => {
       const st = wb.view.state;
       wb.hidePane();
-      if (st === "ownerless") say(`已关闭工作台 · 回到 ${wb.view.agent.name}`);
-      else if (st === "no-wb" && wb.view.collapsed) say("工作台已收起 · 聊天区撑满");
+      if (st === "ownerless") say(t().workbenchEvent.closed(wb.view.agent.name));
+      else if (st === "no-wb" && wb.view.collapsed) say(t().workbenchEvent.collapsed);
     }),
   );
 
@@ -119,7 +121,7 @@ export function wireEvents(deps: WireDeps): () => void {
   offs.push(
     bus.on("chat/send", ({ text, source }) => {
       chat.send(text);
-      if (source === "workbench") say(`工作台代你说话：${text}`);
+      if (source === "workbench") say(t().workbenchEvent.spokeForYou(text));
     }),
   );
 
@@ -137,7 +139,7 @@ export function wireEvents(deps: WireDeps): () => void {
       const owner = target?.owner;
       if (!owner) {
         // 没落点 —— **不静默丢弃**，统一策略（提示；将来可加：暂存 / 记审计）
-        say(`「${target?.name ?? workbenchId}」没有主理人，这句话没人接`);
+        say(t().workbenchEvent.nobodyListens(target?.name ?? workbenchId));
         return;
       }
       bus.emit({ type: "chat/send", text, source: "workbench" });

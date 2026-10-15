@@ -30,6 +30,7 @@ import {
   type ServerConnection,
   type UiTool,
 } from "./host";
+import { t } from "$lib/i18n/index.svelte";
 
 export type SessionStatus = "idle" | "connecting" | "ready" | "error";
 
@@ -167,10 +168,14 @@ export function createWorkbenchRuntimes() {
 
         // ⭐ 从**发现到的** ui:// 资源读 HTML —— 真实世界走这条
         //    （不是给 iframe 一个 URL；那个 viewUrl 是夹具期的假替身）
-        const uiTool = conn.uiTools.find((t) => t.name === target.tool);
+        // ⚠️ 参数名避开 `t` —— 别遮蔽 i18n 的 `t`
+        const uiTool = conn.uiTools.find((x) => x.name === target.tool);
         if (!uiTool) {
           throw new Error(
-            `server 上没有带 UI 的工具 ${target.tool}（有的是：${conn.uiTools.map((t) => t.name).join(", ") || "无"}）`,
+            t().status.noUiTool(
+              target.tool,
+              conn.uiTools.map((x) => x.name).join(", ") || "—",
+            ),
           );
         }
         const html = await readUiResource(conn, uiTool.resourceUri, emit);

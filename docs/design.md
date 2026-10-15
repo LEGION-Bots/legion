@@ -1716,6 +1716,40 @@ cargo run -p legion-core --example authority_demo   # 把授权表摊开看一�
 
 > 复盘用：每次架构/决策有变化，往这里追加一条（不删旧条目，让痕迹留全）。
 
+### 2026-10-15 · i18n（自研，零依赖）
+
+**起因**：煊——「这次要提前弄好，别像之前那样多语言无处可去」。
+核实根因：**不是「没选对库」，是「没定地方 + 没定规矩」**。选库是最后一步。
+
+- **选型：自研**（把 Paraglide 的卖点对着场景核了一遍）——
+  SSR / SEO / URL 路由 / tree-shaking 对**桌面应用一个都用不上**；类型安全
+  **TS 原生就有**；中英的复数只需 one/other 一个函数。
+  **判据：依赖没解决我们自己解决不了的问题。**（同「不需要通信的东西不该付通信的代价」）
+  - 反面对照：`svelte-i18n` 一年多没更新（Svelte 4 stores 时代）
+  - 留后路：消息表是纯数据 ⇒ 将来要 5+ 语言 / 专业翻译流程，迁移成本可控
+- **机制（零依赖）**：
+  - `messages/zh.ts` 是**基准**，`type Messages = typeof zh` = **消息契约**
+  - `const en: Messages = {...}` ⇒ 缺 key / 多 key / 类型不对 **编译期报错**
+    （跟「TS 强制 mock adapter 同步」同一手法）
+  - 含变量 / 复数的**用函数** —— 插值写在函数体，不需要 ICU 解析器
+- ⚠️ **`t` 必须是函数**（`t()`）：Svelte 5 编译器禁止从模块导出 `$derived`
+  （实测报错 `Cannot export derived state from a module`）⇒ 官方答案就是
+  「导出返回它的函数」。**调用发生在消费端的响应式上下文里 ⇒ 仍然响应式**。
+- ⚠️ **`t` 这个名字会被遮蔽**：组件里 `{#each toolCalls as t}` 之后 `t()` 直接炸。
+  实测踩到两处（`ChatMessage.svelte` / `runtimes.svelte.ts`），已改名并写进 §2.5。
+- **范围**：真产品 UI **49 处 / 13 文件**；豁免 ~96 处（夹具 / 测试 / 注释 / 日志 /
+  dev 面板 / `probe/*` / 模拟第三方的 `.pg` 假页面）—— 判据与色值 token 化同构。
+- **校验**：`scripts/check-i18n.mjs`（`npm run check:i18n`），三类豁免
+  （文件级 / 区块级 / 行内）。**L1 从「三闸」升「四闸」**。
+- **实测**（不是纸上）：类型约束（缺 key / 签名错，编译器精确抓到）✓；
+  **运行时切语言整个 UI 一次性切换** ✓（真按钮点击：`工具/会话/说点什么…/工作台`
+  ↔ `Tools/Sessions/Say something…/Workbench`）；BCP-47 匹配 ✓；47 tests 全过 ✓。
+- **未实测**：`navigator.language` 在**真 Tauri 窗口**里是否反映系统语言 ——
+  备选 `@tauri-apps/plugin-os` 的 `locale()`（`initLocale(systemTag)` 已留口）。
+- **一个 dev 工具的坑（记下）**：CDP 动态 `import()` 拿到的**不是页面那个模块实例**
+  （vite dev 的 URL 带 HMR 时间戳）⇒ 用它测「运行时切换」会假阴性。
+  正确姿势：改真实组件 + 真按钮点击（或在 localStorage 写值 + reload）。
+
 ### 2026-10-15 · 主题谱系（A 注入通道 → B 色板归并 → C 设计稿 → D 校验）
 
 - **A · 工作台色板注入通道**（`ca75e51`）：工作台跑在**跨源 iframe** 里（D11 拿隔离

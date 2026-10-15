@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n/index.svelte";
   import type { ChatMessage } from "$lib/chat/reducer";
   import type { Agent } from "$lib/workbench/model";
   import ChatView from "./ChatView.svelte";
@@ -40,9 +41,9 @@
     {#if agent}
       <span class="av-sm">{agent.avatar}</span>
       <span class="chat-title">{agent.name}</span>
-      <span class="chat-sub">{agent.online ? "在线" : "离线"}</span>
+      <span class="chat-sub">{agent.online ? t().agent.online : t().agent.offline}</span>
     {:else}
-      <span class="chat-title muted">未选择会话</span>
+      <span class="chat-title muted">{t().chat.noSelection}</span>
     {/if}
 
     <!-- ⭐ 工作台入口 —— 类比：微信私聊某人 → 点开他的视频号 -->
@@ -52,7 +53,7 @@
         class:on={entry.on}
         class:empty={entry.empty}
         data-testid="wb-entry"
-        title={entry.empty ? "给这个 agent 挂一个工作台" : "显示 / 隐藏工作台"}
+        title={entry.empty ? t().chat.attachWorkbench : t().chat.toggleWorkbench}
         onclick={onToggleEntry}
       >
         <svg
@@ -82,7 +83,7 @@
 
   <div class="msgs scroll" data-testid="msgs">
     {#if messages.length === 0}
-      <p class="empty">还没有消息</p>
+      <p class="empty">{t().chat.empty}</p>
     {:else}
       <ChatView {messages} peerAvatar={agent?.avatar ?? "AI"} />
     {/if}
@@ -93,14 +94,14 @@
       class="input"
       bind:value={draft}
       onkeydown={onKeydown}
-      placeholder="说点什么…"
+      placeholder={t().chat.placeholder}
       rows="4"
       disabled={!agent}
     ></textarea>
     <div class="composer-bar">
-      <button class="round" aria-label="附件">＋</button>
+      <button class="round" aria-label={t().chat.attach}>＋</button>
       <span class="bar-spacer"></span>
-      <button class="round send" aria-label="发送" onclick={submit} disabled={!agent}>↑</button>
+      <button class="round send" aria-label={t().chat.send} onclick={submit} disabled={!agent}>↑</button>
     </div>
   </div>
 </main>
