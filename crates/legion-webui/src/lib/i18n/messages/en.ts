@@ -56,7 +56,6 @@ export const en: Messages = {
   },
 
   workbench: {
-    title: "Workbench",
     unclaimed: "Unclaimed",
     claim: "Assign owner",
     claimedBy: (name) => `Owner: ${name}`,

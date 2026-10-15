@@ -53,7 +53,6 @@
   {/each}
 
   <div class="rail-sep"></div>
-  <div class="rail-label">{t().workbench.title}</div>
 
   {#each workbenches as wb (wb.id)}
     <!-- ⭐ 两种框：实线 = 有主理人（有"人"，随会话走）/ 虚线 = 无主理人（空位） -->
@@ -96,15 +95,6 @@
     padding: 12px 0 10px;
     gap: 6px;
     background: var(--pane);
-  }
-
-  .rail-label {
-    height: 12px;
-    line-height: 12px;
-    font-size: var(--fs-label);
-    color: var(--text-5);
-    letter-spacing: 0.6px;
-    margin-bottom: 1px;
   }
 
   .rail-btn {

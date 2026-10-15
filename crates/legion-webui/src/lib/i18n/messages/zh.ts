@@ -70,7 +70,6 @@ export const zh = {
 
   /** 工作台（面板 + 选择器）*/
   workbench: {
-    title: "工作台",
     unclaimed: "无主理人",
     claim: "指定主理人",
     claimedBy: (name: string) => `主理人 ${name}`,
