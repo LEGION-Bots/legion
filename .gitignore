@@ -19,3 +19,7 @@ target/
 *.swo
 *~
 *.log
+
+# ---- 设计稿实验截图（过程产物，不是设计稿本体）----
+# 实验时用 CDP/PowerShell 截的过程图，只用于当场看图、不进版本历史
+docs/design/_shot-*.png

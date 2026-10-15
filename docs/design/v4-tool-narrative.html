@@ -1,0 +1,655 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>legion UI · v4 preview · tool call 的叙事化呈现（表演试验台）</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body {
+    background: #08080a; overflow: hidden;
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", Arial, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    display: grid; place-items: center;
+  }
+
+  :root {
+    --bg: #0f0f13;
+    --pane: #14141a;
+    --pane2: #191920;
+    --border: #232329;
+    --border2: #2c2c35;
+    --text: #e3e3ea;
+    --dim: #7d7d87;
+    --faint: #55555f;
+    --accent: #f5a524;
+    --accent-dim: rgba(245,165,36,.14);
+    --mono: ui-monospace, "SF Mono", "Cascadia Code", Consolas, "Liberation Mono", monospace;
+  }
+
+  .app {
+    width: min(1460px, 97vw); height: min(920px, 95vh);
+    background: var(--bg); border-radius: 14px; overflow: hidden;
+    display: flex; flex-direction: column;
+    box-shadow: 0 40px 120px rgba(0,0,0,.75), 0 0 0 1px #232329;
+  }
+
+  .titlebar { height: 44px; flex: 0 0 44px; display: flex; align-items: center; gap: 16px; padding: 0 16px; border-bottom: 1px solid #1b1b21; }
+  .lights { display: flex; gap: 8px; }
+  .lights i { width: 12px; height: 12px; border-radius: 50%; display: block; }
+  .lights i:nth-child(1) { background: #ff5f57; }
+  .lights i:nth-child(2) { background: #febc2e; }
+  .lights i:nth-child(3) { background: #28c840; }
+  .app-title { font-size: 13px; color: #66666f; letter-spacing: .4px; }
+  .app-title b { color: var(--accent); font-weight: 600; }
+  .app-spacer { flex: 1; }
+  .app-note { font-size: 11.5px; color: #4f4f59; letter-spacing: .3px; }
+
+  .app-body { flex: 1; min-height: 0; display: flex; gap: 10px; padding: 0 10px 10px; }
+  .panel { background: var(--pane); border: 1px solid var(--border); border-radius: 12px; }
+
+  /* ================= 左：控制台 ================= */
+  .controls { width: 236px; flex: 0 0 236px; padding: 16px 14px; display: flex; flex-direction: column; gap: 14px; overflow-y: auto; }
+  .ctl-h { font-size: 11px; color: var(--faint); letter-spacing: 1px; text-transform: uppercase; }
+  .grp { display: flex; flex-direction: column; gap: 8px; }
+  .btn {
+    display: flex; align-items: center; gap: 9px;
+    padding: 10px 12px; border-radius: 9px; cursor: pointer;
+    background: #1b1b22; border: 1px solid var(--border2); color: var(--text);
+    font-size: 13px; font-family: inherit; text-align: left;
+    transition: background .15s, border-color .15s, transform .08s;
+  }
+  .btn:hover { background: #212130; border-color: #3a3a48; }
+  .btn:active { transform: scale(.98); }
+  .btn.primary { background: var(--accent-dim); border-color: rgba(245,165,36,.45); color: #ffc45e; }
+  .btn.primary:hover { background: rgba(245,165,36,.22); }
+  .btn .k { font-family: var(--mono); font-size: 12px; color: var(--accent); min-width: 38px; }
+  .btn.primary .k { color: #ffc45e; }
+  .btn small { color: var(--dim); font-size: 11.5px; margin-left: auto; }
+  .btn:disabled { opacity: .4; cursor: wait; }
+
+  .sep { height: 1px; background: #212128; }
+
+  .stat-row { display: flex; justify-content: space-between; align-items: baseline; font-size: 12px; padding: 3px 0; }
+  .stat-row .l { color: var(--dim); }
+  .stat-row .v { font-family: var(--mono); color: var(--text); font-size: 12.5px; }
+  .stat-row .v.hot { color: var(--accent); font-weight: 600; }
+
+  .legend { font-size: 11.5px; color: var(--dim); line-height: 1.7; }
+  .legend b { color: #b9b9c4; font-weight: 600; }
+  .legend .rd { color: #6cb6ff; }
+  .legend .wr { color: #7ee787; }
+
+  input[type=range] { width: 100%; accent-color: var(--accent); }
+  .range-val { font-family: var(--mono); font-size: 12px; color: var(--accent); }
+
+  /* 开关 */
+  .switch { display: flex; align-items: center; justify-content: space-between; gap: 10px; cursor: pointer; padding: 3px 0; }
+  .switch .lbl { font-size: 12.5px; color: var(--text); }
+  .switch .lbl small { display: block; color: var(--faint); font-size: 10.5px; margin-top: 2px; }
+  .sw-track { width: 38px; height: 21px; flex: 0 0 38px; border-radius: 11px; background: #2b2b34; border: 1px solid #3a3a45; position: relative; transition: background .18s, border-color .18s; }
+  .sw-track::after { content: ""; position: absolute; top: 2px; left: 2px; width: 15px; height: 15px; border-radius: 50%; background: #6a6a76; transition: transform .18s, background .18s; }
+  .switch.on .sw-track { background: rgba(245,165,36,.28); border-color: rgba(245,165,36,.5); }
+  .switch.on .sw-track::after { transform: translateX(17px); background: var(--accent); }
+
+  /* ================= 中：舞台 ================= */
+  .stage { flex: 1; min-width: 0; position: relative; display: flex; flex-direction: column; overflow: hidden; }
+  .stage-head { height: 46px; flex: 0 0 46px; display: flex; align-items: center; gap: 10px; padding: 0 16px; border-bottom: 1px solid #1b1b21; }
+  .stage-head .t { font-size: 12.5px; color: var(--dim); letter-spacing: .4px; }
+  .stage-head .who { margin-left: auto; font-size: 11.5px; color: var(--faint); font-family: var(--mono); }
+
+  /* ⚠️ 不要设 scroll-behavior: smooth —— 跟随要求瞬时，平滑会追不上内容增长。
+     平滑只在「回到底部」按钮里显式调用。 */
+  .stream { flex: 1; min-height: 0; overflow-y: auto; padding: 18px 22px 40px; display: flex; flex-direction: column; gap: 14px; }
+  /* ⚠️ 列 flex 容器里子元素默认 flex-shrink:1 → 内容一多就被压扁，必须关掉 */
+  .stream > * { flex-shrink: 0; }
+
+  /* 回到底部按钮（用户手动上滚后出现） */
+  .jump {
+    position: absolute; right: 26px; bottom: 22px; z-index: 5;
+    display: none; align-items: center; gap: 6px;
+    padding: 7px 13px; border-radius: 20px; cursor: pointer;
+    background: #23232c; border: 1px solid #35353f; color: #c9c9d2;
+    font-size: 12px; font-family: inherit; box-shadow: 0 6px 20px rgba(0,0,0,.5);
+  }
+  .jump.show { display: flex; }
+  .jump:hover { background: #2b2b36; }
+  .stream::-webkit-scrollbar { width: 8px; }
+  .stream::-webkit-scrollbar-thumb { background: #2a2a33; border-radius: 4px; }
+
+  .msg { max-width: 74%; font-size: 13.5px; line-height: 1.6; padding: 10px 14px; border-radius: 12px; }
+  .msg.user { align-self: flex-end; background: #26262f; color: #e8e8ef; border-bottom-right-radius: 4px; }
+  .msg.bot { align-self: flex-start; background: #1a1a21; color: #cfcfd8; border: 1px solid #24242c; border-bottom-left-radius: 4px; }
+
+  /* narrate 行（tool call 的"翻译"层） */
+  .narrate {
+    align-self: flex-start; display: flex; align-items: center; gap: 9px;
+    font-family: var(--mono); font-size: 12.5px; color: var(--dim);
+    padding: 5px 2px;
+  }
+  .narrate .badge {
+    font-size: 10.5px; letter-spacing: .4px; padding: 2px 7px; border-radius: 5px;
+    background: #1d1d25; border: 1px solid #2b2b34; color: #9a9aa6;
+  }
+  .narrate .badge.read { color: #6cb6ff; border-color: rgba(108,182,255,.32); background: rgba(108,182,255,.10); }
+  .narrate .badge.write { color: #7ee787; border-color: rgba(126,231,135,.32); background: rgba(126,231,135,.10); }
+  .narrate .txt b { color: #cfcfd8; font-weight: 600; }
+  .narrate .caret { display: inline-block; width: 6px; height: 13px; background: var(--accent); opacity: .9; animation: blink 1s steps(1) infinite; vertical-align: -2px; margin-left: 1px; }
+  @keyframes blink { 50% { opacity: 0; } }
+
+  /* tool call 卡片 */
+  /* 卡片三态：未播(0) → 播放中(展开+最小高度) → 播完(折叠) */
+  .tool-card {
+    align-self: stretch; margin-left: 4px;
+    max-height: 0; min-height: 0; opacity: 0; overflow: hidden;
+    transition: max-height .34s cubic-bezier(.4,0,.2,1), min-height .34s cubic-bezier(.4,0,.2,1), opacity .3s ease;
+    border-left: 2px solid #2a2a33; padding-left: 14px;
+  }
+  /* 播放中：占住最小高度 —— 让布局稳定，不被后续内容挤压 */
+  .tool-card.playing { max-height: 560px; min-height: 302px; opacity: 1; }
+  /* 播完：折叠成「文件名 + 结果」紧凑条 */
+  .tool-card.done { max-height: 92px; min-height: 0; opacity: .8; }
+  /* 播完但保留展开（不自动折叠档） */
+  .tool-card.stays { max-height: 560px; min-height: 0; opacity: 1; }
+  .tool-card.done .code-win { height: 0; border-width: 0; }
+  .tool-card.done .code-win::after { display: none; }
+  .tool-card.done .code-head { border-radius: 9px; border-bottom: 1px solid var(--border); }
+  .tool-card.dim { opacity: .34; transition: opacity .35s ease; }
+  .tool-card.read-card { border-left-color: #2f4a66; }
+  .tool-card.write-card { border-left-color: #2f5c3a; }
+
+  .code-head { display: flex; align-items: center; gap: 9px; padding: 8px 12px; background: #17171e; border: 1px solid var(--border); border-bottom: none; border-radius: 9px 9px 0 0; }
+  .code-head .dot { width: 8px; height: 8px; border-radius: 50%; background: #3a3a45; }
+  .code-head .fname { font-family: var(--mono); font-size: 12px; color: #b9b9c4; }
+  .code-head .meta { margin-left: auto; font-size: 11px; color: var(--faint); font-family: var(--mono); }
+
+  .code-win { height: 196px; overflow: hidden; background: #101015; border: 1px solid var(--border); border-radius: 0 0 9px 9px; position: relative; transition: height .34s cubic-bezier(.4,0,.2,1), border-width .34s ease; }
+  .code-win::after {
+    content: "动作演"; position: absolute; right: 8px; bottom: 6px;
+    font-size: 10px; color: #4b4b55; letter-spacing: .4px;
+  }
+  .code-lines { transition: transform .62s cubic-bezier(.34,.02,.2,1); will-change: transform; }
+  .ln { display: flex; height: 24px; line-height: 24px; font-family: var(--mono); font-size: 12.5px; }
+  .ln i { width: 46px; flex: 0 0 46px; text-align: right; padding-right: 12px; color: #3f3f49; font-style: normal; user-select: none; }
+  .ln code { color: #9d9daa; white-space: pre; }
+  .ln code .kw { color: #cf8ee6; }
+  .ln code .fn { color: #6cb6ff; }
+  .ln code .st { color: #8fd694; }
+  .ln.hl { background: rgba(245,165,36,.06); }
+  .ln.hl i { color: var(--accent); }
+  .ln.hl code { color: #e8dcc4; }
+  .ln.hl.flash { animation: flashbg .52s ease 3; }
+  .ln.hl.flash i { animation: flashnum .52s ease 3; }
+  @keyframes flashbg { 0%,100% { background: rgba(245,165,36,.06); } 50% { background: rgba(245,165,36,.30); } }
+  @keyframes flashnum { 0%,100% { color: var(--accent); } 50% { color: #ffd98a; } }
+
+  /* 打字机（write） */
+  .ln .typing::after { content: ""; display: inline-block; width: 7px; height: 14px; background: #7ee787; margin-left: 2px; vertical-align: -2px; animation: blink .9s steps(1) infinite; }
+
+  .result {
+    display: flex; align-items: center; gap: 8px;
+    font-size: 12px; color: var(--dim); font-family: var(--mono);
+    padding: 8px 4px 0; opacity: 0; transform: translateY(-3px);
+    transition: opacity .28s ease, transform .28s ease;
+  }
+  .result.show { opacity: 1; transform: none; }
+  .result b { color: var(--accent); font-weight: 600; }
+  .result .truth { margin-left: auto; font-size: 10.5px; color: #4b4b55; }
+  .result .truth b { color: #6a6a76; }
+
+  /* ================= 右：真实层 ================= */
+  .inspector { width: 322px; flex: 0 0 322px; display: flex; flex-direction: column; overflow: hidden; }
+  .insp-head { height: 46px; flex: 0 0 46px; display: flex; align-items: center; gap: 8px; padding: 0 14px; border-bottom: 1px solid #1b1b21; }
+  .insp-head .t { font-size: 12.5px; color: var(--dim); letter-spacing: .4px; }
+  .insp-head .tag { margin-left: auto; font-size: 10.5px; color: #7ee787; border: 1px solid rgba(126,231,135,.3); background: rgba(126,231,135,.08); padding: 2px 7px; border-radius: 5px; }
+  .insp-body { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 12px; }
+  .insp-body::-webkit-scrollbar { width: 8px; }
+  .insp-body::-webkit-scrollbar-thumb { background: #2a2a33; border-radius: 4px; }
+  .insp-empty { color: var(--faint); font-size: 12px; line-height: 1.8; padding-top: 6px; }
+  .insp-card { background: #17171e; border: 1px solid var(--border); border-radius: 9px; overflow: hidden; animation: slidein .25s ease; }
+  @keyframes slidein { from { opacity: 0; transform: translateY(-6px); } }
+  .insp-card .ch { display: flex; align-items: center; gap: 8px; padding: 8px 11px; border-bottom: 1px solid #202028; font-size: 12px; }
+  .insp-card .ch .badge { font-family: var(--mono); font-size: 11px; }
+  .insp-card .ch .badge.read { color: #6cb6ff; }
+  .insp-card .ch .badge.write { color: #7ee787; }
+  .insp-card .ch .ms { margin-left: auto; font-family: var(--mono); font-size: 11px; color: var(--faint); }
+  .insp-card pre { padding: 10px 11px; font-family: var(--mono); font-size: 11.5px; line-height: 1.65; color: #9d9daa; overflow-x: auto; }
+  .insp-card pre .k { color: #cf8ee6; }
+  .insp-card pre .s { color: #8fd694; }
+  .insp-card pre .n { color: #ffc45e; }
+
+  .insp-note { font-size: 11.5px; line-height: 1.75; color: var(--dim); border-top: 1px dashed #26262f; padding-top: 12px; }
+  .insp-note b { color: #b9b9c4; }
+  .insp-note .hl { color: var(--accent); }
+</style>
+</head>
+<body>
+<div class="app">
+  <header class="titlebar">
+    <div class="lights"><i></i><i></i><i></i></div>
+    <div class="app-title">legion · <b>v4</b> preview · tool call 的叙事化呈现</div>
+    <div class="app-spacer"></div>
+    <div class="app-note">表演试验台 · 2026-10-15 · 小月</div>
+  </header>
+
+  <div class="app-body">
+    <!-- ============ 左：控制台 ============ -->
+    <aside class="panel controls">
+      <div class="ctl-h">播放</div>
+      <div class="grp">
+        <button class="btn primary" id="btn-read"><span class="k">read</span>演一次读<small>~1.6s</small></button>
+        <button class="btn primary" id="btn-write"><span class="k">write</span>演一次写<small>~1.3s</small></button>
+        <button class="btn" id="btn-burst"><span class="k">×5</span>连播 5 个 read<small>看时间预算</small></button>
+      </div>
+
+      <div class="sep"></div>
+
+      <div class="ctl-h">呈现</div>
+      <label class="switch on" id="sw-collapse">
+        <span class="lbl">播完自动折叠
+          <small id="sw-hint">已播内容让位给后续</small>
+        </span>
+        <span class="sw-track"></span>
+      </label>
+
+      <div class="sep"></div>
+
+      <div class="ctl-h">表演时钟</div>
+      <input type="range" id="speed" min="0.6" max="3" step="0.1" value="1">
+      <div class="stat-row"><span class="l">倍率（大 = 快进）</span><span class="v hot" id="speed-val">1.0×</span></div>
+
+      <div class="sep"></div>
+
+      <div class="ctl-h">耗时对照</div>
+      <div class="stat-row"><span class="l">真实 tool call（串行）</span><span class="v" id="s-real">0.00s</span></div>
+      <div class="stat-row"><span class="l">表演墙钟（并行）</span><span class="v" id="s-perf">0.00s</span></div>
+      <div class="stat-row"><span class="l">表演 / 真实</span><span class="v hot" id="s-ratio">—</span></div>
+
+      <div class="sep"></div>
+
+      <div class="ctl-h">两种过程原型</div>
+      <div class="legend">
+        <b class="rd">读型</b>　在既有空间里移动<br>
+        　　　滚动 / 定位 / 高亮<br>
+        <b class="wr">写型</b>　在空处生成<br>
+        　　　生长 / 落笔 / 打字
+      </div>
+    </aside>
+
+    <!-- ============ 中：舞台 ============ -->
+    <main class="panel stage">
+      <div class="stage-head">
+        <div class="t">叙事层 · 演出来的部分</div>
+        <div class="who">ui/message</div>
+      </div>
+      <div class="stream" id="stream">
+        <div class="msg user">看一下 c:/hello_world.py 里 hello_world 函数怎么写的</div>
+        <div class="msg bot">好，我找一下。</div>
+      </div>
+      <button class="jump" id="jump">↓ 回到底部</button>
+    </main>
+
+    <!-- ============ 右：真实层 ============ -->
+    <aside class="panel inspector">
+      <div class="insp-head">
+        <div class="t">真实层 · 可对账的部分</div>
+        <div class="tag">事件日志</div>
+      </div>
+      <div class="insp-body" id="insp">
+        <div class="insp-empty" id="insp-empty">
+          这里显示每次 tool call 的<span style="color:#9d9daa">真实数据</span>：<br>
+          参数、返回值、真实耗时。<br><br>
+          叙事层可以演，<b style="color:#9d9daa">这一层一个字都不能假</b>。
+        </div>
+      </div>
+    </aside>
+  </div>
+</div>
+
+<script>
+/* ============================================================
+   v4 试验台 —— tool call 的叙事化呈现
+   核心主张：
+     1. 内容真、动作演（路径与行内容真；滚动/高亮是演的）
+     2. 两种原型：读型=移动  写型=生成
+     3. 时间预算：表演时钟与真实时钟解耦，追不上就快进/合并
+     4. 收尾必须对齐：表演终点 = 真实终点
+   ============================================================ */
+
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+const $ = (id) => document.getElementById(id);
+const stream = $('stream');
+const insp = $('insp');
+
+let speed = 1;
+let busy = false;
+const stats = { real: 0, perf: 0 };
+const d = (base) => Math.max(70, Math.round(base / speed));
+
+/* ---------- 统计（显示「最近一次」：累计值会被历次操作污染，比值失真） ---------- */
+function addStats(realMs, perfMs) {
+  stats.real = realMs; stats.perf = perfMs;
+  $('s-real').textContent = (stats.real / 1000).toFixed(2) + 's';
+  $('s-perf').textContent = (stats.perf / 1000).toFixed(2) + 's';
+  $('s-ratio').textContent = stats.real > 0 ? (stats.perf / stats.real).toFixed(1) + '×' : '—';
+}
+
+/* ---------- 真实层面板 ---------- */
+function pushInspector(rec) {
+  $('insp-empty').style.display = 'none';
+  const card = document.createElement('div');
+  card.className = 'insp-card';
+  const payload = JSON.stringify(rec.payload, null, 2)
+    .replace(/"([^"]+)":/g, '<span class="k">"$1"</span>:')
+    .replace(/: "([^"]*)"/g, ': <span class="s">"$1"</span>')
+    .replace(/: (\d+(\.\d+)?)/g, ': <span class="n">$1</span>');
+  card.innerHTML = `
+    <div class="ch">
+      <span class="badge ${rec.tool}">${rec.tool}</span>
+      <span style="color:#b9b9c4">${rec.label}</span>
+      <span class="ms">${rec.perfMs}ms 表演 / ${rec.realMs}ms 真实</span>
+    </div>
+    <pre>${payload}</pre>`;
+  insp.appendChild(card);
+  insp.scrollTop = insp.scrollHeight;
+}
+
+/* ---------- autoscroll：跟随底部；用户手动上滚时让位（不抢滚动） ---------- */
+let follow = true;
+/* ⚠️ 只认「用户主动滚动」（wheel / touch / 键盘），不认 scroll 事件 ——
+   卡片展开也会触发 scroll，监听 scroll 会被误判成「用户上滚」而停掉跟随 */
+function updateFollow() {
+  const nearBottom = stream.scrollHeight - stream.scrollTop - stream.clientHeight < 48;
+  follow = nearBottom;
+  $('jump').classList.toggle('show', !nearBottom);
+}
+stream.addEventListener('wheel', updateFollow, { passive: true });
+stream.addEventListener('touchmove', updateFollow, { passive: true });
+stream.addEventListener('keydown', updateFollow);
+$('jump').onclick = () => {
+  follow = true;
+  $('jump').classList.remove('show');
+  stream.scrollTo({ top: stream.scrollHeight, behavior: 'smooth' });
+};
+function scrollBottom() { if (follow) stream.scrollTop = stream.scrollHeight; }
+
+/* 播放期间持续跟随 —— 卡片高度在过渡中一直在变，单次 scroll 跟不上 */
+let followCount = 0, followRAF = null;
+function beginFollow() {
+  followCount++;
+  if (followRAF) return;
+  const tick = () => {
+    if (follow) stream.scrollTop = stream.scrollHeight;
+    followRAF = requestAnimationFrame(tick);
+  };
+  followRAF = requestAnimationFrame(tick);
+}
+function endFollow() {
+  followCount = Math.max(0, followCount - 1);
+  if (followCount === 0 && followRAF) { cancelAnimationFrame(followRAF); followRAF = null; }
+}
+
+/* ---------- 打字机 ---------- */
+async function typeInto(el, text, msPerChar) {
+  el.textContent = '';
+  for (let i = 0; i < text.length; i++) {
+    el.textContent += text[i];
+    await sleep(Math.max(6, msPerChar / speed));
+  }
+}
+
+/* ---------- narrate 行 ---------- */
+async function narrate(kind, path) {
+  const row = document.createElement('div');
+  row.className = 'narrate';
+  row.innerHTML = `<span class="badge ${kind}">${kind}</span><span class="txt"></span>`;
+  stream.appendChild(row); scrollBottom();
+  const txt = row.querySelector('.txt');
+  const full = kind === 'read'
+    ? `让我读一下 <b>${path}</b>`
+    : `我写一行代码 → <b>${path}</b>`;
+  // narrate 也是逐字"说"出来的（表演层的表演）
+  const plain = full.replace(/<[^>]+>/g, (m) => m);
+  txt.innerHTML = full;
+  txt.style.opacity = '0';
+  await sleep(d(60));
+  txt.style.transition = 'opacity .2s';
+  txt.style.opacity = '1';
+  const caret = document.createElement('span');
+  caret.className = 'caret';
+  txt.appendChild(caret);
+  await sleep(d(kind === 'read' ? 150 : 130));
+  caret.remove();
+  return row;
+}
+
+/* ---------- read 卡片 ---------- */
+function makeReadCard(path) {
+  const card = document.createElement('div');
+  card.className = 'tool-card read-card';
+  const rows = [
+    [413, `<span class="kw">import</span> sys`],
+    [414, `<span class="kw">import</span> os`],
+    [415, ``],
+    [416, `<span class="kw">def</span> <span class="fn">_normalize</span>(s: <span class="kw">str</span>) -> <span class="kw">str</span>:`],
+    [417, `    <span class="kw">return</span> s.strip().lower()`],
+    [418, ``],
+    [419, `# ---- 入口 ----`],
+    [420, `<span class="kw">def</span> <span class="fn">hello_world</span>():`],
+    [421, `    print(<span class="st">"hello world"</span>)`],
+    [422, ``],
+    [423, ``],
+    [424, `<span class="kw">if</span> __name__ == <span class="st">"__main__"</span>:`],
+    [425, `    <span class="fn">hello_world</span>()`],
+    [426, ``],
+  ];
+  card.innerHTML = `
+    <div class="code-head">
+      <span class="dot"></span>
+      <span class="fname">${path}</span>
+      <span class="meta">512 行</span>
+    </div>
+    <div class="code-win">
+      <div class="code-lines">
+        ${rows.map(([n, c]) => {
+          const hl = (n === 420 || n === 421) ? ' hl' : '';
+          return `<div class="ln${hl}"><i>${n}</i><code>${c || ' '}</code></div>`;
+        }).join('')}
+      </div>
+    </div>
+    <div class="result">
+      → 定位到 <b>L420</b> · 3 处命中，读 1 处
+      <span class="truth">路径真 · 内容真 · <b>动作是演的</b></span>
+    </div>`;
+  return card;
+}
+
+/* ---------- write 卡片 ---------- */
+function makeWriteCard(path) {
+  const card = document.createElement('div');
+  card.className = 'tool-card write-card';
+  card.innerHTML = `
+    <div class="code-head">
+      <span class="dot"></span>
+      <span class="fname">${path}</span>
+      <span class="meta">新增 2 行</span>
+    </div>
+    <div class="code-win">
+      <div class="code-lines">
+        <div class="ln hl"><i>1</i><code>def hello_world():</code></div>
+        <div class="ln hl"><i>2</i><code class="tw">    print("hello world")</code></div>
+        <div class="ln"><i>3</i><code> </code></div>
+      </div>
+    </div>
+    <div class="result">
+      → 写入 <b>2 行</b> · 校验通过
+      <span class="truth">落盘内容真 · <b>生长动画是演的</b></span>
+    </div>`;
+  return card;
+}
+
+/* ---------- 播放：read ---------- */
+async function playRead({ fast = false, path = 'c:/hello_world.py', showNarrate = true, realMs = 180, reportStats = true } = {}) {
+  const t0 = performance.now();
+  beginFollow();
+  if (showNarrate) await narrate('read', path);
+
+  const card = makeReadCard(path);
+  stream.appendChild(card); scrollBottom();
+  await sleep(d(fast ? 70 : 240));
+
+  card.classList.add('playing');
+  await sleep(d(fast ? 60 : 220));
+
+  // 滚到 L420（把第 420 行滚到窗口中部）
+  card.querySelector('.code-lines').style.transform = 'translateY(-70px)';
+  await sleep(d(fast ? 130 : 620));
+
+  // 高亮闪烁
+  card.querySelectorAll('.ln.hl').forEach(x => x.classList.add('flash'));
+  await sleep(d(fast ? 110 : 560));
+
+  card.querySelector('.result').classList.add('show');
+  await sleep(d(fast ? 50 : 140));
+
+  const perf = Math.round(performance.now() - t0);
+
+  // 播完 → 按开关决定：折叠成紧凑条 / 保持展开
+  card.classList.remove('playing');
+  card.classList.add(autoCollapse ? 'done' : 'stays');
+  endFollow();
+
+  if (reportStats) addStats(realMs, perf);
+  pushInspector({
+    tool: 'read', label: path, realMs, perfMs: perf,
+    payload: {
+      tool: 'read',
+      args: { path, offset: 420, limit: 1 },
+      result: { hits: 3, returned: 'L420-L421', bytes: 612 },
+      real_ms: realMs,
+      meta: { 'ui': { resourceUri: 'ui://tools/read' } }
+    }
+  });
+  return card;
+}
+
+/* ---------- 播放：write ---------- */
+async function playWrite({ path = 'c:/hello_world.py', realMs = 120 } = {}) {
+  const t0 = performance.now();
+  beginFollow();
+  await narrate('write', path);
+
+  const card = makeWriteCard(path);
+  const tw = card.querySelector('.tw');
+  stream.appendChild(card); scrollBottom();
+  await sleep(d(220));
+
+  card.classList.add('playing');
+  await sleep(d(160));
+
+  // 逐字生长
+  tw.classList.add('typing');
+  await typeInto(tw, '    print("hello world")', 42);
+  tw.classList.remove('typing');
+
+  await sleep(d(120));
+  card.querySelectorAll('.ln.hl').forEach(x => x.classList.add('flash'));
+  await sleep(d(320));
+  card.querySelector('.result').classList.add('show');
+  await sleep(d(120));
+
+  const perf = Math.round(performance.now() - t0);
+
+  // 播完 → 按开关决定：折叠 / 保持展开
+  card.classList.remove('playing');
+  card.classList.add(autoCollapse ? 'done' : 'stays');
+  endFollow();
+
+  addStats(realMs, perf);
+  pushInspector({
+    tool: 'write', label: path, realMs, perfMs: perf,
+    payload: {
+      tool: 'write',
+      args: { path, content: 'def hello_world():\n    print("hello world")' },
+      result: { lines_added: 2, bytes: 47, verified: true },
+      real_ms: realMs,
+      meta: { 'ui': { resourceUri: 'ui://tools/write' } }
+    }
+  });
+  return card;
+}
+
+/* ---------- 播放：连播 ×5（⭐ 并行独立播 —— 各演各的，互不等待） ---------- */
+async function playBurst() {
+  const files = ['c:/a.py', 'c:/b.py', 'c:/c.py', 'c:/d.py', 'c:/e.py'];
+  const note = document.createElement('div');
+  note.className = 'narrate';
+  note.innerHTML = `<span class="badge">×5</span><span class="txt" style="color:#7d7d87">连着读 5 个文件 —— <b style="color:#f5a524">并行独立播</b>：各演各的，互不等待</span>`;
+  stream.appendChild(note); scrollBottom();
+
+  const realEach = 180;
+  const t0 = performance.now();
+
+  // ⭐ 关键：全部同时启动，不排队、不 await 前一个
+  //    表演层有自己的时钟 —— 事件来了就扔进去播，播完就完
+  await Promise.all(files.map((f, i) => playRead({
+    path: f,
+    showNarrate: i === 0,     // 只第一行说话，其余直接演（减少噪音）
+    realMs: realEach,
+    reportStats: false        // 统计由 burst 统一按墙钟算
+  })));
+
+  // 真实：tool call 是一个一个真实发生的 → 串行累加
+  // 表演：并行播放 → 按【墙钟时间】算，不是 5 倍
+  const wall = Math.round(performance.now() - t0);
+  addStats(realEach * files.length, wall);
+
+  const tail = document.createElement('div');
+  tail.className = 'msg bot';
+  tail.textContent = '扫完了，5 个文件里只有 hello_world.py 有你要的那段。';
+  stream.appendChild(tail); scrollBottom();
+}
+
+/* ---------- 事件绑定 ---------- */
+async function guard(fn) {
+  if (busy) return;
+  busy = true;
+  document.querySelectorAll('.btn').forEach(b => b.disabled = true);
+  try { await fn(); } finally {
+    busy = false;
+    document.querySelectorAll('.btn').forEach(b => b.disabled = false);
+  }
+}
+
+$('btn-read').onclick = () => guard(() => playRead());
+$('btn-write').onclick = () => guard(() => playWrite());
+$('btn-burst').onclick = () => guard(() => playBurst());
+
+$('speed').oninput = (e) => {
+  speed = parseFloat(e.target.value);
+  $('speed-val').textContent = speed.toFixed(1) + '×';
+};
+
+/* ---------- 开关：播完是否自动折叠 ---------- */
+let autoCollapse = true;
+$('sw-collapse').onclick = (e) => {
+  e.preventDefault();
+  autoCollapse = !autoCollapse;
+  $('sw-collapse').classList.toggle('on', autoCollapse);
+  $('sw-hint').textContent = autoCollapse
+    ? '已播内容让位给后续'
+    : '已播内容保持展开（可对比）';
+  // 对已有卡片立即生效（两个方向都能切）
+  document.querySelectorAll('.tool-card').forEach(c => {
+    if (autoCollapse && c.classList.contains('stays')) { c.classList.replace('stays', 'done'); }
+    if (!autoCollapse && c.classList.contains('done')) { c.classList.replace('done', 'stays'); }
+  });
+};
+
+/* ---------- 开场：自动演一次 ---------- */
+window.addEventListener('load', () => {
+  setTimeout(() => guard(() => playRead()), 700);
+});
+</script>
+</body>
+</html>
