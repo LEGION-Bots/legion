@@ -91,6 +91,24 @@ try {
   await app.connect();
   setStatus("✓ 已连上 Host（握手完成）", "ok");
   io("app.connect() 完成");
+
+  // 读**初始** hostContext —— `onhostcontextchanged` 只在「变化时」触发，
+  // 握手响应里带的那份要主动取（⭐ 色板注入就在这儿：styles.variables）
+  const ctx = app.getHostContext();
+  const vars: Record<string, string | undefined> =
+    ctx?.styles?.variables ?? {};
+  const names = Object.keys(vars);
+  io(`← hostContext：theme=${ctx?.theme ?? "?"}，styles 有 ${names.length} 个变量`);
+  if (names.length) {
+    io(`   --color-background-primary = ${vars["--color-background-primary"]}`);
+    io(`   --color-text-primary       = ${vars["--color-text-primary"]}`);
+    io(`   --border-radius-md         = ${vars["--border-radius-md"]}`);
+    // 调试出口：把收到的整份色板挂到 window，方便 CDP 里核对
+    (window as unknown as { __hostStyles?: unknown }).__hostStyles = vars;
+    setStatus(`✓ 收到宿主色板（${names.length} 个变量）—— 注入通道通`, "ok");
+  } else {
+    setStatus("⚠️ 连上了，但 hostContext.styles 是空的", "err");
+  }
 } catch (err) {
   setStatus(`✗ 连不上 Host：${String(err)}`, "err");
   io(`connect 失败：${String(err)}`);

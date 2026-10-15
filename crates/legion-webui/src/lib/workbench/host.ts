@@ -37,6 +37,8 @@ import {
   PostMessageTransport,
   getToolUiResourceUri,
 } from "@modelcontextprotocol/ext-apps/app-bridge";
+import type { McpUiStyles } from "@modelcontextprotocol/ext-apps/app-bridge";
+import { readHostStyles } from "$lib/theme/host-styles";
 
 /** 宿主的自我介绍（握手时发给 View） */
 export const HOST_INFO = { name: "legion", version: "0.1.0" } as const;
@@ -159,7 +161,11 @@ export async function readUiResource(
  *   | ② `ui/update-model-context`| `bridge.onupdatemodelcontext` | **View 调用报错** |
  *   | ③ `tools/call`             | `bridge.oncalltool`           | 默认转发，开箱即通 |
  */
-export function createBridge(client: Client, emit: HostEmit = () => {}) {
+export function createBridge(
+  client: Client,
+  emit: HostEmit = () => {},
+  styles: McpUiStyles = readHostStyles(),
+) {
   const log = logVia(emit);
   const bridge = new AppBridge(
     client, // ← 传 client：bridge 会替 View 把 tools/call 转发给 server
@@ -172,6 +178,12 @@ export function createBridge(client: Client, emit: HostEmit = () => {}) {
         displayMode: "inline",
         availableDisplayModes: ["inline", "fullscreen"],
         containerDimensions: { maxHeight: 6000 },
+        // ⭐ 色板注入（标准通道）—— 工作台跑在**跨源 iframe** 里，它的 JS
+        //    够不到宿主 DOM ⇒ 读不到 `:root` ⇒ **只能由宿主推给它**。
+        //    值来自 app.css（单一事实源），名字映射见 `lib/theme/host-styles.ts`。
+        // ⚠️ 这里是"建的时候读一次"，A 阶段够用。切主题（浅色）要动态推 ——
+        //    走 `bridge.setHostContext(...)`（它内部 diff，只推变化的字段）。
+        styles: { variables: styles },
       },
     },
   );
