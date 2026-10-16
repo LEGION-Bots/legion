@@ -420,7 +420,7 @@ ingest_api_url: format!("{}/api/v0/events", base_url)
 ⚠️ **不含**用户拒绝的理由、聊天内容（同 §2 红线）。
 ⚠️ **端点独立**（`POST /v1/audit/events`）—— 跟 ② 的 aptabase 通道分开（§6.2）。
 
-**端点**：`POST {host}/v1/audit/events`（**ten 已实现并实机验证**，2026-10-16）
+**端点**：`POST {host}/v1/audit/events`（**ten 已实现，2026-10-16 端到端实测通过**）
 
 ```http
 body: { "events": [ {...}, {...} ] }     // 批量（他也容错裸数组）
@@ -429,6 +429,30 @@ resp: { "accepted": n, "duplicated": m }
 - 幂等：同 `event_id` 重发 → `accepted:0, duplicated:1`
 - ⚠️ **单条不合法 = 整批 400**（故意的：证据不能静默丢，宁可不收）
 - 查询：`GET /v1/audit/events?install_id=xxx`
+
+### ⭐ 实测记录（2026-10-16，用**我们代码产出的真实事件**打过去的）
+
+不是拿样例手写 JSON —— 是 `audit` 模块 `record()` 的实际产出：
+
+```jsonc
+{ "event_id":"440bf16d-…", "v":1, "ts":"2026-10-16T05:56:20.831Z",
+  "action":"auth_granted", "target":"tool:web_search", "result":"ok",
+  "install_id":"4b959d2b…", "agent":"agent-adai" }
+{ …同上但**无 agent**（不传就不带）… , "action":"install", "target":"mcp:playwright" }
+```
+
+→ `{"accepted":2,"duplicated":0}` ✅ 落库正确、查询正确、幂等正确。
+
+⚠️ **实测发现的两个后端问题**（记在这里，ten 修）：
+
+| # | 问题 | 影响 |
+|---|---|---|
+| **B1** | 查询的 `total` **没应用过滤**（查不存在的 id 仍返全表条数） | 前端算分页/统计会全错 |
+| **B2** | `ts` 落库**丢时区**（`…Z` → 无 Z；`+08:00` → 无偏移） | 有人发 UTC、有人发 +08:00 时**时间线错乱 8 小时** |
+
+⚠️ **待实测**：浏览器**跨源**打不通（开发期实测 `TypeError: Failed to fetch`。
+curl 能通 ⇒ 是 CORS / 局域网访问限制）。**生产端点（`digitego.cn`）需要配 CORS**，
+允许我们应用的 origin（⚠️ Tauri 的 origin 是 `tauri://localhost` 之类，**待实测**）。
 
 **字段表**（ten 定 + **实机核对过**，2026-10-16）：
 
