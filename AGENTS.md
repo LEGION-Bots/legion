@@ -26,6 +26,7 @@
 **同一件事拆两半写也是对的**：规矩（3 行）留这里 + 链接过去看理由。**别把理由也抄一份过来。**
 
 （**文档地图**：本文档 = 怎么做；`docs/design.md` = 为什么；`docs/business.md` = 商业化/合规调研；
+`docs/tool-design.md` = **tool 怎么设计**（给 agent 的工具一律照它）；
 `docs/design/` = **UI 设计稿**（每版一编号）；`docs/arch/` = **架构图**（每版一编号）。）
 
 ---
@@ -369,6 +370,7 @@ legion/
 │   ├── design.md           # 设计思路（为什么这么想 / 取舍 / 待定项）
 │   ├── business.md         # 商业化 / 合规调研（形态·收费·备案·ICP·案例）
 │   ├── telemetry.md        # 埋点上报：需求 + 采集端点协议（给 tckm.ten）
+│   ├── tool-design.md      # ⭐ **tool 设计规范**（给 agent 的工具一律照它）
 │   ├── design/             # UI 设计稿（每版一份，编号递增，见 §1.0）
 │   │   ├── README.md           # 版本表 + 规矩
 │   │   └── v1-legion-ui-preview.html
@@ -470,6 +472,11 @@ legion/
   ⚠️ **pin 是纯前端**（隐藏关闭按钮 + 置顶），不是机制
 - ⭐ **平台工具集不分档，但有一条准入线**（2026-10-16）：legion provider 提供的工具
   **全体 agent 默认继承**（KISS）；⚠️ **准入线 = 不跨房间**（跨房间的属于某个房间，不进这个集）
+- ⭐ **设计 tool 一律照 [`docs/tool-design.md`](./docs/tool-design.md)**（2026-10-16 立）：
+  **tool = controller 的 action（薄）** ⇒ 逻辑住 manager（service）· manager 发事件；
+  ⭐ **资源型 tool ⇒ 空参数 = 读当前值**（`legion_theme()` 读 / `legion_theme({mode})` 写）；
+  `action` 枚举**只能**用在动作型（资源型用了 = 无信息量的一层）；
+  ⚠️ 危险设置**必须把读写拆开**（授权表要看得见"读是安全的"）
 - ⭐ **术语：左栏那一列 = agent 列表**（`AgentList.svelte`），**UI 文案仍叫「会话」** ——
   「会话」是给人看的词，**不是实体**（D8：没有 Session 这一层，一个 profile = 一个 agent）
 - ⭐ **权限 = 工具级授权表**（D14）：**管的是「工具」不是「意图」**；**限于「工作台标记」**
