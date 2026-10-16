@@ -24,13 +24,24 @@
     ⚠️ **为什么不能留着假红绿灯**：v6 设计稿画的那三个 `<i>` 是**设计稿示意**
     （设计稿是纯 HTML，没有真窗口）。落地时**必须二选一**，两份都留 = 双额头。
 
-    ## ⚠️ 拖动
+    ## ⚠️⚠️ 拖动 —— 光有这个属性**不够**（踩过，2026-10-16）
 
-    整条标题栏带 `data-tauri-drag-region` 才能拖窗口
-    （Overlay 模式下原生那条没了，拖动得自己声明）。
-    装饰元素设 `pointer-events: none` ⇒ 点它们时事件落到标题栏上，一样能拖。
+    两件事缺一不可：
 
-    ⚠️ 已知：**窗口失焦时拖不动**（tauri#4316），这是上游行为，不是我们的 bug。
+    1. 这里带 `data-tauri-drag-region`（**裸值 = self**：只有直接点到标题栏本身才触发；
+       子元素除非自己带这个属性，否则不触发 ⇒ 装饰元素设 `pointer-events: none`
+       让事件落到标题栏上）
+    2. ⭐ **`src-tauri/capabilities/default.json` 里要有 `core:window:allow-start-dragging`**
+
+    ⚠️ 第 2 条是坑：Tauri 2 官方注入的拖拽脚本
+    （`tauri/src/window/scripts/drag.js`）调的是 `plugin:window|start_dragging`
+    —— **plugin 命令要走权限**，而 `core:window:default` 那 28 条里
+    **有 `allow-internal-toggle-maximize`（双击最大化）却没有 `allow-start-dragging`**
+    ⇒ **默认权限下拖动被静默拒绝**（不报错，就是不动）。
+
+    （那个 JSON 文件不能写注释，所以这条记在这儿。）
+
+    ⚠️ 已知：**窗口失焦时拖不动**（tauri#4316），上游行为，不是我们的 bug。
   -->
   <div class="titlebar" data-tauri-drag-region>
     <!-- macOS 红绿灯的位置（真红绿灯由窗口 overlay 浮在上面）——
