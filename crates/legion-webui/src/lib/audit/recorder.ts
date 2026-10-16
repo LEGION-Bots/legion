@@ -1,0 +1,96 @@
+/**
+ * `account.log` 的**出口** —— 组装落盘 + 上报，对外只暴露两件事。
+ *
+ * ## 用法（调用点）
+ *
+ * ```ts
+ * audit.record({ action: "auth_granted", target: "tool:web_search", result: "ok" });
+ * ```
+ *
+ * ⚠️ **它只落盘，不发网络** —— 上报在 `flush()`。
+ * 这样"落盘成功"就是产出的成功标准（§6.1），网络慢/断不挡业务。
+ */
+
+import { getInstallId, type IdStorage } from "$lib/telemetry/install-id";
+import { createAuditStore, type AuditStore, type KvStore } from "./store";
+import type { AuditEvent, AuditInput, AuditMeta } from "./types";
+import type { AuditUploader } from "./upload";
+
+export type AuditDeps = {
+  /** 落盘（真环境 localStorage，测试内存） */
+  kv: KvStore;
+  /** 上报器（测试注入假的，真环境 HTTP） */
+  uploader?: AuditUploader;
+  /** install_id 的来源存储（跟埋点共用同一个 —— 都是"本机"的标识） */
+  idStorage: IdStorage;
+  /** 时间 / id 来源（注入 ⇒ 测试确定性） */
+  now?: () => Date;
+  newId?: () => string;
+};
+
+export type AuditRecorder = {
+  /** ⭐ 记一条（**只落盘**）—— 落盘失败会抛（那是真问题，不该静默） */
+  record(input: AuditInput): AuditEvent;
+  /** 把队列里没同步的发出去（成功则标记；失败静默留着） */
+  flush(): Promise<void>;
+  /** 待同步条数（调试 / 界面用） */
+  pendingCount(): number;
+  /** 全部（**用户可看的那份**） */
+  all(): AuditEvent[];
+  /** 底层 store（调试面用） */
+  store: AuditStore;
+};
+
+export function createAuditRecorder(deps: AuditDeps): AuditRecorder {
+  const store = createAuditStore(deps.kv);
+  const now = deps.now ?? (() => new Date());
+  const newId =
+    deps.newId ??
+    (() =>
+      globalThis.crypto?.randomUUID
+        ? globalThis.crypto.randomUUID()
+        : `evt-${Date.now()}-${Math.floor(Math.random() * 1e9)}`);
+  const installId = getInstallId(deps.idStorage);
+
+  /** 防重入：一次只跑一个 flush */
+  let flushing = false;
+
+  return {
+    record(input: AuditInput): AuditEvent {
+      const event: AuditEvent = {
+        event_id: newId(),
+        ts: now().toISOString(), // RFC3339（UTC，Z 结尾）
+        action: input.action,
+        target: input.target,
+        result: input.result,
+        install_id: installId,
+        // ⚠️ 可选字段：**不传就不带**（别塞空串 —— 那会污染语义）
+        ...(input.actor ? { actor: input.actor } : {}),
+        ...(input.agent ? { agent: input.agent } : {}),
+        ...(input.workbench ? { workbench: input.workbench } : {}),
+        ...(input.meta ? { meta: input.meta as AuditMeta } : {}),
+      };
+      store.append(event); // ⭐ 先落盘（§6.1）
+      return event;
+    },
+
+    async flush(): Promise<void> {
+      if (flushing || !deps.uploader) return;
+      const pending = store.pending();
+      if (pending.length === 0) return;
+
+      flushing = true;
+      try {
+        const ok = await deps.uploader(pending);
+        if (ok) store.markUploaded(pending.map((e) => e.event_id));
+        // 失败：什么都不做 —— 事件还在 pending，下次 flush 再试
+      } finally {
+        flushing = false;
+      }
+    },
+
+    pendingCount: () => store.pending().length,
+    all: () => store.all(),
+    store,
+  };
+}

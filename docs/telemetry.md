@@ -420,6 +420,46 @@ ingest_api_url: format!("{}/api/v0/events", base_url)
 ⚠️ **不含**用户拒绝的理由、聊天内容（同 §2 红线）。
 ⚠️ **端点独立**（`POST /v1/audit/events`）—— 跟 ② 的 aptabase 通道分开（§6.2）。
 
+**字段表**（ten 定，2026-10-16 —— 仍标「草案未冻结」）：
+
+```jsonc
+{
+  "event_id":   "uuid",                        // 唯一 id（幂等去重）
+  "ts":         "2026-10-16T13:40:00+08:00",   // RFC3339 带时区
+  "actor":      "uid-xxx",                     // 真人（账户 id）—— ⚠️ 可为空！见下
+  "agent":      "agent-yyy",                   // 哪个 agent 在代表他
+  "workbench":  "media-workbench",             // 可选（本地场景可能无）
+  "action":     "auth_granted",                // ⭐ 结论编在这里（见下）
+  "target":     "tool:web_search",             // 对什么
+  "result":     "ok",                          // 动作**执行**结果：ok / failed
+  "meta":       { },                           // 扩展（⚠️ 不塞敏感内容）
+  "install_id": "..."                          // ⭐ 见下（本机锚点）
+}
+```
+
+**`target` 的写法**：
+```
+A. 授权：tool:<name>          （action = auth_granted / auth_denied / auth_revoked）
+B. 安装：mcp:<name> / skill:<name>   （action = install）
+```
+
+⭐ **两条约定**：
+
+**① 结论编进 `action`，`result` 留给「执行结果」**（ten 定的，理由比我的"少个字段"硬）：
+`auth_revoked`（撤销）是个**动作**，不是"授权的结果"，塞进 `result` 语义不通。
+而 `auth_granted` 这个动作**本身也可能上报失败** ⇒ 两个字段各管各的。
+
+**② ⚠️ `actor` 可为空 —— 而且可能常见**（我核实过）：
+
+| 依据 | |
+|---|---|
+| legion 是**本地应用** | 启动就能用，装 MCP/skill、授权都是本地行为 ⇒ **不依赖登录** |
+| 云服务只管 **LLM 调用路由** | 不登录 = 不用云，**本地功能照跑** |
+| `business.md`：「留出**用户自带 key** 的可能」 | ⇒ **不登录是设计里认的路径**，不是漏洞 |
+
+⇒ ⭐ **`install_id` 的定位上调**：不是"辅助字段"，**未登录时它是唯一锚点**
+（join 的最小集 = `event_id` + `install_id`，`actor` 是"有则更好"）。
+
 ### 5.2 ② 运营埋点日志（纯运营，煊的三条经验都在这）
 
 #### A. 生命周期 → DAU / 使用时长
