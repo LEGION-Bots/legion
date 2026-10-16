@@ -12,6 +12,18 @@
  * 1. 自动补 `install_id`（分组锚点，见 install-id.ts）
  * 2. `once` —— "只报一次"的事件（`first_run` 这类）靠本地标记去重
  * 3. **投递失败不抛** —— 埋点坏了不该拖垮应用
+ *
+ * ## ⚠️ 时间戳**不在这里补** —— 用协议层那个（2026-10-16 煊拍）
+ *
+ * aptabase 的协议 body 顶层**自带 `timestamp`**（ISO / RFC3339，SDK 在发送时盖），
+ * 我们**不再重复存一个自己的**（原有一个数字 `at`，已撤）。
+ *
+ * **判据（煊）：ISO 本身就是准确的** —— 它是标准格式、精度到毫秒，
+ * 「不如人类直观」**是展示问题，不是存储问题**。
+ *
+ * ⇒ 规矩：**存储用标准格式，人类可读在【渲染时】转**（后端展示是后端的事，前端展示是前端的事）。
+ * ⚠️ 别把"人类可读的文本"当数据存 —— 那是把展示层的东西漏进存储层。
+ * （同 `app.css` 的 token、i18n 的 key：**内部语义与对外呈现分开**。）
  */
 
 import { getInstallId, ONCE_KEY_PREFIX, type IdStorage } from "./install-id";
@@ -24,8 +36,6 @@ export type ReporterDeps = {
   storage: IdStorage;
   /** 应用版本（塞进每个事件，便于按版本切分数据） */
   appVersion: string;
-  /** 时间戳来源（注入 ⇒ 测试确定性） */
-  now?: () => number;
 };
 
 export type ReportOptions = {
@@ -45,7 +55,6 @@ export type Reporter = {
 
 export function createReporter(deps: ReporterDeps): Reporter {
   const { transport, storage, appVersion } = deps;
-  const now = deps.now ?? (() => Date.now());
   const installId = getInstallId(storage);
 
   function report(name: string, props: Props = {}, opts: ReportOptions = {}): void {
@@ -61,7 +70,7 @@ export function createReporter(deps: ReporterDeps): Reporter {
       props: {
         install_id: installId, // ⭐ 每个事件都带（后台分组的锚点）
         app_version: appVersion,
-        at: now(),
+        // ⚠️ 时间戳不在这里 —— 协议层（aptabase body 顶层）自带（见文件头）
         ...props,
       },
     };

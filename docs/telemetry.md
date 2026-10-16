@@ -363,6 +363,38 @@ POST {base}/api/v0/event        ← 注意是单数
 ```
 - **没有批量、没有重试、没有队列** —— 每次上报一个 `fetch`，失败就丢
 
+### 4.3 ⭐ 时间戳（2026-10-16 煊拍）
+
+**用协议层自带的那个，不重复存自己的。**
+
+aptabase 的请求 body **顶层自带 `timestamp`**（ISO / RFC3339，SDK 在**发送时**盖）：
+
+```jsonc
+{
+  "timestamp": "2026-10-16T06:05:00.000Z",   // ⭐ 协议层（SDK 盖，改不了）
+  "sessionId": "...",
+  "eventName": "...",
+  "systemProps": { locale, isDebug, appVersion, sdkVersion },
+  "props": { ... }                            // 我们的自由字段（⚠️ 不再塞时间戳）
+}
+```
+
+**判据（煊）**：**ISO 本身就是准确的** —— 它是标准格式、精度到毫秒；
+「不如人类直观」**是展示问题，不是存储问题**。
+
+⇒ ⭐ **规矩：存储用标准格式，人类可读在【渲染时】转。**
+- 后端要显示成人类可读 → **后端自己转**（它展示的地方）
+- 前端要显示 → **前端自己转**（`toLocaleString()` 之类）
+- ⚠️ **别把"人类可读的文本"当数据存** —— 那是把展示层的东西漏进存储层
+
+⚠️ **原来我在 `props` 里加过一个数字 `at`（`Date.now()`）—— 已撤**（不重复存）。
+（回归守卫：单测断言 props 里**没有** `at` / `ts` / `timestamp`。）
+
+⚠️ **时钟可信度**（别混淆）：
+- `timestamp`（协议层）/ `at`（若加）**都是客户端时钟** ⇒ 用户改系统时间就都错
+- **服务端盖的 `received_at` 才是不可篡改的那个**
+- 用途分清：**客户端时间**用于排序/关联；**服务端时间**用于审计/对账
+
 ### 4.4 端点地址怎么配（客户端侧）
 
 app key 格式 `A-<REGION>-<ID>`，`REGION ∈ {US, EU, DEV, SH}`：
@@ -471,9 +503,14 @@ resp: { "accepted": n, "duplicated": m }
 **教训**：
 1. ⭐ **测到异常时，第一步是对照一个"肯定能通"的组**（公网 / 同源）——
    别直接报给对面。**先验工具，再下结论。**
-2. ⚠️ **Chrome 的跨源结论对 Tauri 不适用** —— macOS 的 Tauri 用 **WKWebView**（不是 Chromium），
-   **PNA（私有网络访问）是 Chromium 的策略，WKWebView 没有**。
-   ⇒ 「Tauri 里能不能跨源发」**必须走慢通道、在真 Tauri 里人肉实测**。
+2. ⚠️ **Chrome 的跨源结论对 Tauri 不适用** —— 分平台看（ten 修正过一版，更准）：
+
+| 平台 | Tauri 的 webview | PNA | ten 那个 `allow-private-network` 修复 |
+|---|---|---|---|
+| **macOS** | **WKWebView** | ❌ 没有（PNA 是 Chromium 的策略） | 不适用（但无害） |
+| **Windows** | **WebView2**（= Chromium） | ⚠️ **可能有** | **可能有用** |
+
+   ⇒ 「Tauri 里能不能跨源发」**必须走慢通道、在真 Tauri 里人肉实测**，别拿 Edge 外推。
 
 **当前状态**：ten 的端点**应用层 CORS 已配**（预检实测：200 + `allow-private-network: true` +
 `allow-origin: http://localhost:1420`）。**生产 nginx 层待配**（部署时）。

@@ -7,16 +7,11 @@ import { toFirstTime, toTelemetry } from "./map";
 import { createReporter, memoryStorage } from "./report";
 import { memoryTransport, type TelemetryEvent } from "./types";
 
-/** 起一个 reporter，返回它收到的事件（测试里不用网络、不看时间） */
-function harness(now = () => 1_700_000_000_000) {
+/** 起一个 reporter，返回它收到的事件（测试里不用网络） */
+function harness() {
   const { transport, sent } = memoryTransport();
   const storage = memoryStorage();
-  const reporter = createReporter({
-    transport,
-    storage,
-    appVersion: "9.9.9",
-    now,
-  });
+  const reporter = createReporter({ transport, storage, appVersion: "9.9.9" });
   return { reporter, sent, storage };
 }
 
@@ -53,6 +48,17 @@ describe("report", () => {
     expect(sent[0].props.install_id).toBe(reporter.installId());
     expect(sent[0].props.app_version).toBe("9.9.9");
     expect(sent[0].props.workbench).toBe("wb-web");
+  });
+
+  it("⚠️ props **不**带时间戳（用协议层那个 —— 2026-10-16 煊拍，别加回来）", () => {
+    const { reporter, sent } = harness();
+    reporter.report("app_started");
+
+    const keys = Object.keys(sent[0].props);
+    // 时间戳由 aptabase 协议 body 顶层提供（ISO），我们**不重复存**
+    expect(keys).not.toContain("at");
+    expect(keys).not.toContain("ts");
+    expect(keys).not.toContain("timestamp");
   });
 
   it("once：第二次静默跳过（标记落盘 ⇒ 重启也不重报）", () => {
