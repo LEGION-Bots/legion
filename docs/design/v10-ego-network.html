@@ -1,0 +1,616 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>legion · v10 preview · EGO 关系网（canvas 特效试验）</title>
+<!--
+  legion 设计稿 v10 · EGO 自我中心关系网（canvas 特效能力试验）
+  2026-10-16 · er·迹
+
+  概念 → 形式（每一处视觉决策都从概念推导，不取默认值）：
+  - 中心太阳  = EGO 自我，唯一的原点，最亮、会呼吸
+  - 递归生长  = 从自我长出小球，小球再生小球（自相似，尺寸逐层衰减）
+  - 放射      = 生长方向沿父方向累积，天然形成从中心辐射的骨架
+  - 互相连接  = 除父子边外还有"近邻互连"，所以是【网】不是【树】
+  - 炫酷      = 深空底 + 加法混合辉光 + 景深雾 + 沿边光流 + 相机自转 + 拖尾余晖
+
+  技术：原生 Canvas 2D，零依赖，单文件，离线可跑。
+  （不用 Three.js —— 重依赖违反本仓设计稿"单文件自包含"规矩；
+    而这里真正要的是生长算法 + 辉光，不是 3D 场景脚手架。）
+
+  确定性：全部随机走 seeded PRNG（mulberry32），同一个 seed 每次跑一模一样。
+           —— canvas 动画最容易烂在"每次都不一样、帧率一变就崩"，这里从根上掐掉。
+-->
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #08080a;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; overflow: hidden; }
+  body {
+    background: var(--bg);
+    font: 13px/1.6 -apple-system, "PingFang SC", system-ui, sans-serif;
+    color: #a5a5b1;
+  }
+  canvas { display: block; width: 100vw; height: 100vh; }
+
+  /* 暗角：让中心更亮，边缘沉下去（不抢画面） */
+  .vignette {
+    position: fixed; inset: 0; pointer-events: none; z-index: 2;
+    background: radial-gradient(120% 90% at 50% 50%, transparent 42%, rgba(0,0,0,.55) 100%);
+  }
+
+  /* 角标 */
+  .caption {
+    position: fixed; left: 28px; bottom: 26px; z-index: 3;
+    pointer-events: none;
+    opacity: 0; transform: translateY(6px);
+    animation: cap-in 900ms cubic-bezier(0.23,1,0.32,1) 600ms both;
+  }
+  @keyframes cap-in { to { opacity: 1; transform: none; } }
+  .caption .t {
+    font-size: 15px; font-weight: 600; letter-spacing: .30em;
+    color: rgba(245,165,36,.92);
+  }
+  .caption .s {
+    font-size: 10.5px; letter-spacing: .22em; color: #4d4d57; margin-top: 3px;
+  }
+  .caption[hidden] { display: none; }
+
+  /* HUD —— 仅 preview 用，非产品 UI */
+  .hud {
+    position: fixed; right: 22px; bottom: 22px; z-index: 4;
+    display: flex; align-items: center; gap: 4px;
+    padding: 6px 8px;
+    background: rgba(20,20,26,.72);
+    backdrop-filter: blur(10px);
+    border: 1px solid #232329; border-radius: 999px;
+    box-shadow: 0 10px 28px rgba(0,0,0,.5);
+    opacity: .34;
+    transition: opacity 200ms cubic-bezier(0.23,1,0.32,1);
+  }
+  .hud:hover, .hud:focus-within { opacity: 1; }
+  .hud button {
+    font: inherit; font-size: 11.5px; color: #8f8f99;
+    background: transparent; border: 1px solid transparent;
+    border-radius: 999px; padding: 5px 11px; cursor: pointer;
+    transition: color 160ms cubic-bezier(0.23,1,0.32,1),
+                background-color 160ms cubic-bezier(0.23,1,0.32,1),
+                transform 160ms cubic-bezier(0.23,1,0.32,1);
+  }
+  .hud button:hover { color: #e6e6ec; background: #23232b; }
+  .hud button:active { transform: scale(0.97); }
+  .hud button[aria-pressed="true"] {
+    color: #f1dcb9; background: rgba(245,165,36,.14); border-color: rgba(245,165,36,.45);
+  }
+  .hud .sep { width: 1px; height: 16px; background: #2a2a33; margin: 0 3px; }
+  .hud .seed {
+    font-size: 11px; color: #4d4d57; padding: 0 8px;
+    font-family: ui-monospace, monospace; user-select: none;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    /* 特效本身就是动画 —— 这里减少的是"非必要运动"：
+       关掉自动循环重生与相机自转，保留一次生长结果（信息仍在，位移降到最少） */
+    .caption { animation-duration: 200ms; }
+  }
+</style>
+</head>
+<body>
+
+<canvas id="c"></canvas>
+<div class="vignette"></div>
+
+<div class="caption" id="caption">
+  <div class="t">EGO</div>
+  <div class="s">自我中心关系网</div>
+</div>
+
+<nav class="hud" aria-label="preview 控制">
+  <button id="btn-restart">↻ 重新生长</button>
+  <span class="sep"></span>
+  <button id="btn-spin" aria-pressed="true">自转</button>
+  <button id="btn-caption" aria-pressed="true">角标</button>
+  <span class="sep"></span>
+  <span class="seed" id="seedLabel">seed 1</span>
+</nav>
+
+<script>
+(() => {
+'use strict';
+
+/* ════════════════════════════════════════════════════════════
+   0. 确定性随机（seeded PRNG）—— 同 seed 每次一模一样
+   ════════════════════════════════════════════════════════════ */
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = a + 0x6D2B79F5 | 0;
+    let t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+
+const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/* ════════════════════════════════════════════════════════════
+   1. 参数
+   ════════════════════════════════════════════════════════════ */
+const CFG = {
+  maxNodes:     170,    // 一轮长到多少颗球
+  maxDepth:     6,      // 生长层数（层数 = 自相似的代数）
+  maxChildren:  3,      // 普通节点最多长出几颗
+  rootBranches: 15,     // ⭐ 根（EGO）长出几条一级分支 —— 放射骨架就靠它
+  step:         24,     // 每层向外推多远（世界单位）
+  spread:       0.48,   // 生长方向的散开度（小=树枝状 / 大=星云状）
+  growRate:     17,     // 每秒长出几颗
+  lineGrow:     0.42,   // 边"长出来"用多少秒
+  holdTime:     9.0,    // 长满后展示多久再重生
+  fadeTime:     1.5,    // 淡出用多久
+  linkDist:     52,     // 近邻互连的距离阈值（世界单位）
+  camRadius:    980,    // 相机距离（世界单位，越大透视越平）
+  yawSpeed:     0.055,  // 自转角速度 rad/s
+  trail:        0.10,   // 拖尾残留（0=完全清屏，越大余晖越长）
+  sparks:       0.28,   // 有多少比例的边走光流
+
+  /* ── 曝光预算 ⭐ ──
+     加法混合下亮度是【加法】：层数一多就必然烧成死白。
+     下面这几项共同决定"过曝阈值" —— 调炫不调曝，动这几个数，别动结构。 */
+  glowSpread:  3.4,     // 球的 sprite 覆盖直径 = R × 这个值
+  nodeAlpha:   0.55,    // 球的绘制透明度
+  sunCorona:   3.6,     // 太阳日冕直径 = R × 这个值
+  sunCore:     1.5,     // 太阳本体直径 = R × 这个值
+};
+
+const HUES = {
+  core:  '#fff8e2',
+  sun:   '#ffc857',
+  warm0: 48,            // 内圈：黄
+  warm1: 17,            // 外圈：橙红
+  cool0: 252,           // 少数外围冷色：蓝
+  cool1: 288,           // → 紫
+};
+
+// 最外层球离中心多远 —— 一级跨步 2.4×（见 growOne），其余每层 1×
+// ⚠️ 定义在 resize() 之前：resize 要用它算 worldZoom（const 有 TDZ，顺序不能反）
+const MAX_R = CFG.step * 2.4 + CFG.step * (CFG.maxDepth - 1);
+
+/* ════════════════════════════════════════════════════════════
+   2. canvas / DPR
+   ════════════════════════════════════════════════════════════ */
+const cv = document.getElementById('c');
+const ctx = cv.getContext('2d', { alpha: false });
+let W = 0, H = 0, DPR = 1, CX = 0, CY = 0, worldZoom = 1;
+
+function resize() {
+  DPR = Math.min(devicePixelRatio || 1, 2);
+  W = innerWidth; H = innerHeight;
+  cv.width = Math.round(W * DPR);
+  cv.height = Math.round(H * DPR);
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  CX = W / 2; CY = H / 2;
+  // 让最外圈的球在屏幕上大约铺到 min(W,H) 的 42%
+  worldZoom = Math.min(W, H) * 0.38 / MAX_R;
+  ctx.fillStyle = '#08080a';
+  ctx.fillRect(0, 0, W, H);
+}
+addEventListener('resize', resize);
+
+/* ════════════════════════════════════════════════════════════
+   3. 辉光 sprite（预渲染 + 缓存）
+   —— 关键性能点：绝不每帧 createRadialGradient。
+      预渲染一张，之后只 drawImage 缩放。这也是 canvas 动画的
+      头号翻车点（每帧建渐变 = 必掉帧）。
+   ════════════════════════════════════════════════════════════ */
+const spriteCache = new Map();
+function glowSprite(h, s, l) {
+  const key = h + '|' + s + '|' + l;
+  let sp = spriteCache.get(key);
+  if (sp) return sp;
+  const S = 128;
+  const c = document.createElement('canvas');
+  c.width = c.height = S;
+  const x = c.getContext('2d');
+  const rgb = hsl2rgb(h, s, l);
+  const g = x.createRadialGradient(S/2, S/2, 0, S/2, S/2, S/2);
+  // 由内到外：实心核 → 快衰减的辉光 → 透明
+  // ⚠️ 核必须【占大比例且硬】：核一小、辉光一大，球就变成柔焦散景（bokeh），
+  //    看起来是"光斑"不是"球" —— 参考图里的球边界是清楚的。
+  g.addColorStop(0.00, `rgba(${rgb},1)`);
+  g.addColorStop(0.40, `rgba(${rgb},0.98)`);
+  g.addColorStop(0.52, `rgba(${rgb},0.30)`);
+  g.addColorStop(0.72, `rgba(${rgb},0.06)`);
+  g.addColorStop(1.00, `rgba(${rgb},0)`);
+  x.fillStyle = g;
+  x.fillRect(0, 0, S, S);
+  sp = { canvas: c, rgb };
+  spriteCache.set(key, sp);
+  return sp;
+}
+function hsl2rgb(h, s, l) {
+  h = ((h % 360) + 360) % 360; s /= 100; l /= 100;
+  const k = n => (n + h / 30) % 12;
+  const a = s * Math.min(l, 1 - l);
+  const f = n => l - a * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1));
+  return `${Math.round(f(0)*255)},${Math.round(f(8)*255)},${Math.round(f(4)*255)}`;
+}
+
+/* ════════════════════════════════════════════════════════════
+   4. 世界：节点 / 边
+   ════════════════════════════════════════════════════════════ */
+let nodes = [];      // { dx,dy,dz, dist, depth, size, hue, sat, lum, children, links, born, seed }
+let edges = [];      // { a, b, kind: 'tree'|'link', phase, speed }
+let seeded = null;   // rnd 函数（每轮重置）
+let seedNum = 1;
+let phase = 'grow';  // grow | hold | fade
+let phaseT = 0;
+let growBudget = 0;
+let fadeAlpha = 1;
+let t0 = performance.now();
+let now = 0;
+
+function rnd() { return seeded(); }
+
+function resetWorld(seed) {
+  seedNum = seed >>> 0;
+  seeded = mulberry32(seedNum);
+  document.getElementById('seedLabel').textContent = 'seed ' + seedNum;
+
+  nodes = []; edges = [];
+  phase = 'grow'; phaseT = 0; growBudget = 0; fadeAlpha = 1;
+
+  // 根 = EGO 太阳（id 即它在 nodes 数组里的下标，边靠它索引 —— 别用 indexOf 现算）
+  nodes.push({
+    id: 0,
+    dx: 0, dy: 0, dz: 0, dist: 0, depth: 0,
+    size: 1, hue: HUES.warm0, sat: 92, lum: 62,
+    children: [], links: [], born: now, seed: rnd(),
+    isRoot: true,
+  });
+}
+
+/* 长出一颗新球（从父节点）—— 生长的唯一入口 */
+function growOne() {
+  // 生长额度：根能长 15 条（放射骨架），普通节点长 3 条
+  const cand = nodes.filter(n =>
+    n.depth < CFG.maxDepth &&
+    n.children.length < (n.isRoot ? CFG.rootBranches : CFG.maxChildren)
+  );
+  if (!cand.length) return false;
+
+  const p = cand[(rnd() * cand.length) | 0];
+
+  // —— 方向：根用球面均匀随机；其余在父方向附近散开 ——
+  let dx, dy, dz;
+  if (p.isRoot) {
+    const u = rnd() * 2 - 1, th = rnd() * Math.PI * 2, s = Math.sqrt(1 - u * u);
+    dx = s * Math.cos(th); dy = u; dz = s * Math.sin(th);
+  } else {
+    const k = CFG.spread;
+    dx = p.dx * (1 - k) + (rnd() * 2 - 1) * k;
+    dy = p.dy * (1 - k) + (rnd() * 2 - 1) * k;
+    dz = p.dz * (1 - k) + (rnd() * 2 - 1) * k;
+    const L = Math.hypot(dx, dy, dz) || 1;
+    dx /= L; dy /= L; dz /= L;
+  }
+
+  const depth = p.depth + 1;
+  // 一级分支一步跨出去 —— 让 EGO 被一圈【留白】围着，光线才射得出来、中心才不糊
+  const stepLen = p.isRoot ? CFG.step * 2.4 : CFG.step * (0.78 + rnd() * 0.5);
+  const dist = p.dist + stepLen;
+
+  // —— 颜色：内圈暖黄 → 外圈橙红；最外少数点缀冷色（参考图里那几点蓝紫）——
+  const tp = Math.min(dist / MAX_R, 1);
+  const cool = depth >= CFG.maxDepth - 1 && rnd() < 0.30;
+  const hue = cool
+    ? HUES.cool0 + rnd() * (HUES.cool1 - HUES.cool0)
+    : HUES.warm0 + (HUES.warm1 - HUES.warm0) * tp;
+
+  const id = nodes.length;
+  const node = {
+    id, dx, dy, dz, dist, depth,
+    size: Math.pow(0.72, depth),           // 自相似：逐层缩小
+    hue, sat: cool ? 62 : 90, lum: cool ? 62 : 58,
+    children: [], links: [], born: now, seed: rnd(),
+    isRoot: false,
+  };
+  nodes.push(node);
+  p.children.push(id);
+  edges.push({ a: p.id, b: id, kind: 'tree', phase: rnd(), speed: 0.22 + rnd() * 0.4 });
+
+  // —— 近邻互连：让它是【网】不是【树】——
+  let best = -1, bestD = CFG.linkDist;
+  for (let i = 1; i < nodes.length - 1; i++) {
+    const q = nodes[i];
+    if (q === p) continue;                 // 父子边刚画过，跳过
+    const dd = dist3(node, q);
+    if (dd > CFG.step * 0.4 && dd < bestD) { bestD = dd; best = i; }
+  }
+  if (best >= 0 && rnd() < 0.72) {
+    node.links.push(best);
+    edges.push({ a: best, b: id, kind: 'link', phase: rnd(), speed: 0.16 + rnd() * 0.3 });
+  }
+  return true;
+}
+
+function dist3(a, b) {
+  const ax = a.dx * a.dist, ay = a.dy * a.dist, az = a.dz * a.dist;
+  const bx = b.dx * b.dist, by = b.dy * b.dist, bz = b.dz * b.dist;
+  return Math.hypot(ax - bx, ay - by, az - bz);
+}
+
+/* ════════════════════════════════════════════════════════════
+   5. 相机 + 投影
+   ════════════════════════════════════════════════════════════ */
+let yaw = 0, pitch = 0.26, spinOn = true;
+
+function project(x, y, z) {
+  // 绕 Y 轴自转
+  const cy = Math.cos(yaw), sy = Math.sin(yaw);
+  let rx = x * cy + z * sy;
+  let rz = -x * sy + z * cy;
+  // 绕 X 轴俯仰
+  const cp = Math.cos(pitch), sp = Math.sin(pitch);
+  let ry = y * cp - rz * sp;
+  let rz2 = y * sp + rz * cp;
+  // 透视
+  const zc = rz2 + CFG.camRadius;
+  const persp = CFG.camRadius / Math.max(zc, 60);
+  return {
+    x: CX + rx * worldZoom * persp,
+    y: CY + ry * worldZoom * persp,
+    s: worldZoom * persp,
+    z: zc,
+  };
+}
+
+/* ════════════════════════════════════════════════════════════
+   6. 渲染
+   ════════════════════════════════════════════════════════════ */
+function frame(ts) {
+  now = ts / 1000;
+  const dt = Math.min((ts - t0) / 1000, 0.05);
+  t0 = ts;
+
+  /* —— 推进相位 —— */
+  phaseT += dt;
+  if (phase === 'grow') {
+    growBudget += dt * CFG.growRate;
+    while (growBudget >= 1) {
+      growBudget -= 1;
+      if (!growOne() || nodes.length >= CFG.maxNodes) { phase = 'hold'; phaseT = 0; break; }
+    }
+  } else if (phase === 'hold') {
+    if (phaseT > CFG.holdTime && !reduceMotion) { phase = 'fade'; phaseT = 0; }
+  } else if (phase === 'fade') {
+    fadeAlpha = 1 - Math.min(phaseT / CFG.fadeTime, 1);
+    if (phaseT >= CFG.fadeTime) { resetWorld((seedNum + 1) >>> 0); }
+  }
+
+  /* —— 相机 —— */
+  if (spinOn && !reduceMotion) yaw += dt * CFG.yawSpeed;
+  if (!reduceMotion) pitch = 0.26 + Math.sin(now * 0.14) * 0.13;
+
+  /* —— 清屏：拖尾（不全清，留余晖 —— 光的记忆）—— */
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.fillStyle = `rgba(8,8,10,${reduceMotion ? 1 : CFG.trail})`;
+  ctx.fillRect(0, 0, W, H);
+
+  ctx.globalCompositeOperation = 'lighter';
+
+  const alpha = fadeAlpha;
+
+  /* —— 星尘（静止背景，随相机一同旋转 —— 给"深空"以体积）—— */
+  drawStarfield(alpha);
+
+  /* —— 投影全部节点，按深度排序（远 → 近）—— */
+  const proj = new Array(nodes.length);
+  for (let i = 0; i < nodes.length; i++) {
+    const n = nodes[i];
+    proj[i] = project(n.dx * n.dist, n.dy * n.dist, n.dz * n.dist);
+  }
+
+  /* —— 边：先画（在球下面）—— */
+  ctx.lineCap = 'round';
+  for (let e = 0; e < edges.length; e++) {
+    const ed = edges[e];
+    const A = proj[ed.a], B = proj[ed.b];
+    if (!A || !B) continue;
+
+    const bn = nodes[ed.b];
+    const age = now - bn.born;
+    let t = Math.min(age / CFG.lineGrow, 1);
+    if (t <= 0) continue;
+    t = easeOut(t);
+
+    // 屏幕上的点
+    const ex = A.x + (B.x - A.x) * t;
+    const ey = A.y + (B.y - A.y) * t;
+
+    // 深度雾 + 淡出
+    const fog = clamp(1 - (B.z - CFG.camRadius * 0.72) / (CFG.camRadius * 0.6), 0.06, 1);
+    const a = fog * alpha * (ed.kind === 'link' ? 0.26 : 0.60);
+    if (a < 0.012) continue;
+
+    // 轻微弯曲 —— 直线是"连线"，微微的弧是"生长"
+    const mx = (A.x + ex) / 2, my = (A.y + ey) / 2;
+    const nx = -(ey - A.y), ny = (ex - A.x);
+    const nl = Math.hypot(nx, ny) || 1;
+    const bend = (bn.seed - 0.5) * 22 * t;
+    const cxp = mx + nx / nl * bend, cyp = my + ny / nl * bend;
+
+    const rgb = hsl2rgb(bn.hue, bn.sat, ed.kind === 'link' ? 56 : 62);
+    ctx.strokeStyle = `rgba(${rgb},${a})`;
+    ctx.lineWidth = (ed.kind === 'link' ? 0.6 : 1.0) * clamp(A.s * 42, 0.5, 1.8);
+
+    ctx.beginPath();
+    ctx.moveTo(A.x, A.y);
+    ctx.quadraticCurveTo(cxp, cyp, ex, ey);
+    ctx.stroke();
+  }
+
+  /* —— 球体：远 → 近 —— */
+  const order = [];
+  for (let i = 0; i < nodes.length; i++) order.push(i);
+  order.sort((p, q) => proj[q].z - proj[p].z);
+
+  for (let k = 0; k < order.length; k++) {
+    const i = order[k], n = nodes[i], p = proj[i];
+    const age = now - n.born;
+    const born01 = easeOut(Math.min(age / CFG.lineGrow, 1));
+
+    // 呼吸：每颗球有自己的相位（活着的感觉，不是静态贴图）
+    const breathe = 1 + Math.sin(now * (1.1 + n.seed * 0.8) + n.seed * 6.28) * 0.055;
+
+    // EGO 要明显压过一级分支（参考图里中心球是周围的 2 倍以上）
+    const baseR = n.isRoot ? 46 : 6 + 22 * n.size;
+    const R = baseR * p.s * born01 * breathe;
+
+    const fog = clamp(1 - (p.z - CFG.camRadius * 0.72) / (CFG.camRadius * 0.62), 0.05, 1);
+    const a = alpha * fog * born01 * CFG.nodeAlpha;
+    if (a < 0.012) continue;
+
+    const sp = glowSprite(n.hue, n.sat, n.isRoot ? 74 : n.lum);
+    const d = R * CFG.glowSpread;   // sprite 覆盖范围（含光晕）
+    ctx.globalAlpha = a;
+    ctx.drawImage(sp.canvas, p.x - d / 2, p.y - d / 2, d, d);
+    ctx.globalAlpha = 1;
+    // 注：不再额外画实心圆 —— sprite 的核已占 40%，再叠一层就是白多一份过曝
+  }
+
+  /* —— 中心：EGO 太阳（脉动 + 光环）—— */
+  drawSun(alpha);
+
+  /* —— 沿边光流（信息在关系上流动的隐喻）—— */
+  drawSparks(proj, alpha);
+
+  requestAnimationFrame(frame);
+}
+
+function drawStarfield(a) {
+  const R = Math.min(W, H) * 0.72;
+  ctx.globalAlpha = 0.5 * a;
+  for (let i = 0; i < 130; i++) {
+    // 用便宜的确定性分布（不查表，直接三角函数打散）
+    const ang = (i * 2.3999632) % 6.2831853;
+    const rad = Math.sqrt((i % 47) / 47) * R;
+    const ph = rad * 0.0016 + now * 0.004 * (i % 5 + 1) * (i % 2 ? 1 : -1);
+    const x = CX + Math.cos(ang + ph) * rad;
+    const y = CY + Math.sin(ang + ph) * rad * 0.72;
+    const tw = 0.35 + 0.65 * Math.abs(Math.sin(now * (0.4 + (i % 7) * 0.13) + i));
+    ctx.fillStyle = `rgba(180,190,215,${0.16 * tw})`;
+    const s = (i % 3 === 0) ? 1.6 : 1;
+    ctx.fillRect(x, y, s, s);
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawSun(a) {
+  const p = project(0, 0, 0);
+  const pulse = 1 + Math.sin(now * 0.9) * 0.06;
+  const R = 40 * p.s * pulse;
+
+  // 外层日冕 —— 收着来（加法混合下日冕一大就把中心烧成死白，结构全糊）
+  const sp = glowSprite(44, 96, 58);
+  const d = R * CFG.sunCorona;
+  ctx.globalAlpha = 0.40 * a;
+  ctx.drawImage(sp.canvas, p.x - d / 2, p.y - d / 2, d, d);
+
+  // 太阳本体
+  const spc = glowSprite(45, 100, 78);
+  const dc = R * CFG.sunCore;
+  ctx.globalAlpha = 0.60 * a;
+  ctx.drawImage(spc.canvas, p.x - dc / 2, p.y - dc / 2, dc, dc);
+
+  // 核心亮点（小、提神 —— 让太阳有"芯"）
+  const spb = glowSprite(48, 100, 92);
+  const db = R * 0.85;
+  ctx.globalAlpha = 0.72 * a;
+  ctx.drawImage(spb.canvas, p.x - db / 2, p.y - db / 2, db, db);
+
+  // 光环：两圈缓慢反向旋转的细弧（"放射"的仪式感）
+  ctx.globalAlpha = 0.22 * a;
+  for (let ring = 0; ring < 2; ring++) {
+    const rr = R * (2.0 + ring * 0.85) + Math.sin(now * 0.6 + ring) * 3;
+    const rot = now * (ring ? -0.11 : 0.16);
+    ctx.strokeStyle = ring ? 'rgba(255,200,87,.55)' : 'rgba(255,246,216,.42)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, rr, rot, rot + 2.2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, rr, rot + Math.PI, rot + Math.PI + 1.5);
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawSparks(proj, a) {
+  const nb = Math.max(1, Math.floor(edges.length * CFG.sparks));
+  for (let i = 0; i < nb; i++) {
+    const ed = edges[(i * 7 + 3) % edges.length];
+    if (!ed) continue;
+    const A = proj[ed.a], B = proj[ed.b];
+    if (!A || !B) continue;
+    const bn = nodes[ed.b];
+    const age = now - bn.born;
+    if (age < CFG.lineGrow) continue;
+
+    const t = ((now * ed.speed + ed.phase) % 1);
+    const e = easeInOut(t);
+    const x = A.x + (B.x - A.x) * e;
+    const y = A.y + (B.y - A.y) * e;
+
+    const fog = clamp(1 - (B.z - CFG.camRadius * 0.72) / (CFG.camRadius * 0.6), 0.05, 1);
+    const al = a * fog * Math.sin(t * Math.PI) * 0.85;
+    if (al < 0.02) continue;
+
+    const sp = glowSprite(bn.hue, 100, 74);
+    const d = clamp(A.s * 42, 8, 26);
+    ctx.globalAlpha = al;
+    ctx.drawImage(sp.canvas, x - d / 2, y - d / 2, d, d);
+  }
+  ctx.globalAlpha = 1;
+}
+
+/* ════════════════════════════════════════════════════════════
+   7. 工具
+   ════════════════════════════════════════════════════════════ */
+function clamp(v, lo, hi) { return v < lo ? lo : v > hi ? hi : v; }
+function easeOut(t) { return 1 - Math.pow(1 - t, 3); }
+function easeInOut(t) { return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2; }
+
+/* ════════════════════════════════════════════════════════════
+   8. HUD 接线
+   ════════════════════════════════════════════════════════════ */
+document.getElementById('btn-restart').addEventListener('click', () => {
+  resetWorld((seedNum + 1) >>> 0);
+});
+const btnSpin = document.getElementById('btn-spin');
+btnSpin.addEventListener('click', () => {
+  spinOn = !spinOn;
+  btnSpin.setAttribute('aria-pressed', String(spinOn));
+});
+const cap = document.getElementById('caption');
+const btnCap = document.getElementById('btn-caption');
+btnCap.addEventListener('click', () => {
+  const on = cap.hasAttribute('hidden');
+  if (on) cap.removeAttribute('hidden'); else cap.setAttribute('hidden', '');
+  btnCap.setAttribute('aria-pressed', String(on));
+});
+
+/* ════════════════════════════════════════════════════════════
+   9. 启动
+   ════════════════════════════════════════════════════════════ */
+resize();
+now = performance.now() / 1000;
+t0 = performance.now();
+resetWorld(1);
+requestAnimationFrame((ts) => { t0 = ts; requestAnimationFrame(frame); });
+
+})();
+</script>
+</body>
+</html>

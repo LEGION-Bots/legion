@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>legion · v14 preview · booting screen（= 音效环的开机态）</title>
+<!--
+  legion 设计稿 v14 · booting screen
+  2026-10-16 · er·迹
+
+  ── ⭐ 核心：boot screen 不是新东西，就是【音效环】的另一个档 ────
+  音效环 = AI 的声带（wizard 里 TTS 驱动，见 v13）。
+  开机时它还没开口 ⇒ 没有声音驱动 ⇒ 环自己转起来（翻）。
+    说话态：音频驱动辐射谱（射线随声音起伏）
+    开机态：无音频，环自转等待（翻转）
+  —— 同一个对象，两种状态。所以【代码是复用的】：
+     一个 drawRing()，boot 只是多传了 flip(axis, squash) 参数。
+
+  ── 翻转怎么做（煊给的招，且它数学上就是对的）────────────────
+  一个圆环绕【屏幕内的轴】旋转，正交投影下【恰好就是一个椭圆】：
+    沿轴方向长度不变，垂直方向按 cos θ 压扁。
+  ⇒ ctx.ellipse(CX, CY, r, r*|cosθ|, axis, ...)  画出来就是真 3D 的样子。
+     翻纸牌同理：压扁 → 回放 = 翻了一圈。
+  好处：不用 3D，一个 cos 搞定；轴角是变量 ⇒ 【随机换轴】一行代码。
+
+  ── 节奏（煊定）──────────────────────────────────────────────
+  每 0.5s 翻一个环，大环 / 小环 轮流翻；每次翻完随机一个新轴。
+  （boot 本身很快，这个 splash 实际只停 3s ⇒ 约 6 次翻转。）
+
+  ── 纪律（沿用 wizard 那套）──────────────────────────────────
+  单色琥珀 #f5a524 · 平面无辉光 · 层次只靠透明度 · 恒定速度 = 匀速
+  prefers-reduced-motion：环停在好看的固定斜角，只留透明度呼吸 ——
+  减动，不减信息（"它在忙"仍在）。
+-->
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #000;
+  --text: #f2f2f5;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  /* ⭐ 徽记尺寸 = wizard（v13）的 --viz-size，【一模一样】。
+     两个理由：① 视觉一致 ② boot → wizard 交接时【环不跳尺寸】——
+     同一个环从"开机态"平滑进"说话态"，只换档，不换大小。 */
+  --boot-emblem: clamp(260px, 48vmin, 640px);
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; overflow: hidden; }
+body {
+  background: var(--bg); color: var(--text);
+  font: 14px/1.6 -apple-system, "PingFang SC", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.boot {
+  position: fixed; inset: 0;
+  display: flex; flex-direction: column;
+  align-items: center; justify-content: center;
+  animation: boot-in 700ms var(--ease-out) both;
+}
+@keyframes boot-in { from { opacity: 0; } to { opacity: 1; } }
+
+.emblem { width: var(--boot-emblem); height: var(--boot-emblem); flex: none; }
+.emblem canvas { display: block; width: 100%; height: 100%; }
+
+/* LEGION —— 正弦弹跳（逐字相位差 ⇒ 波浪扫过） */
+.wordmark {
+  display: flex; align-items: baseline;
+  font-size: clamp(28px, 4.8vmin, 58px); font-weight: 600;
+  letter-spacing: .30em; text-indent: .30em;   /* 抵消末位字距，视觉居中 */
+  animation: boot-in 700ms var(--ease-out) 260ms both;
+  user-select: none;
+}
+.wordmark span {
+  display: inline-block; will-change: transform;
+  animation: letter-wave 1.5s ease-in-out infinite;
+  animation-delay: calc(var(--i) * 90ms);
+}
+@keyframes letter-wave {
+  0%, 100% { transform: translateY(0); }
+  50%      { transform: translateY(-0.16em); }
+}
+@media (prefers-reduced-motion: reduce) { .wordmark span { animation: none; } }
+
+/* 仅 preview */
+.hud {
+  position: fixed; right: 20px; bottom: 18px; z-index: 20;
+  display: flex; align-items: center; gap: 4px; padding: 5px 7px;
+  background: rgba(20,20,26,.8); backdrop-filter: blur(10px);
+  border: 1px solid #26262e; border-radius: 999px;
+  opacity: .3; transition: opacity 200ms var(--ease-out);
+}
+.hud:hover { opacity: 1; }
+.hud button {
+  background: transparent; border: none; color: #8f8f99; font: inherit;
+  font-size: 11.5px; padding: 4px 10px; border-radius: 999px; cursor: pointer;
+}
+.hud button:hover { color: #e6e6ec; background: #22222a; }
+.hud .note { font-size: 11px; color: #4d4d57; padding: 0 8px; user-select: none; }
+</style>
+</head>
+<body>
+
+<div class="boot" id="boot">
+  <div class="emblem" id="emblem"><canvas id="cv"></canvas></div>
+  <h1 class="wordmark" aria-label="LEGION">
+    <span style="--i:0">L</span><span style="--i:1">E</span><span style="--i:2">G</span><span style="--i:3">I</span><span style="--i:4">O</span><span style="--i:5">N</span>
+  </h1>
+</div>
+
+<nav class="hud">
+  <button id="replay">↻ 重播</button>
+  <span class="note">真实时长 3s → 入驻仪式（v13）</span>
+</nav>
+
+<script>
+(() => {
+'use strict';
+
+const TAU = Math.PI * 2;
+const AMBER = '245,165,36', AMBER_HI = '255,214,140';
+const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+const cv = document.getElementById('cv');
+const ctx = cv.getContext('2d');
+const emblem = document.getElementById('emblem');
+let W = 0, H = 0, R = 0, CX = 0, CY = 0;
+
+function resize() {
+  const dpr = Math.min(devicePixelRatio || 1, 2);
+  W = emblem.clientWidth; H = emblem.clientHeight;
+  cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  CX = W / 2; CY = H / 2;
+  R = Math.min(W, H) / 2;
+}
+
+/* ══════════════════════════════════════════════════════════
+   1. 翻转 —— "翻纸牌"
+   ══════════════════════════════════════════════════════════ */
+const FLIP_DUR = 0.5;     // 一次翻转多久（秒）
+const FLIP_INT = 0.5;     // 每多久起一次（秒）⇒ 大环小环无缝交替
+
+// 音效环的两圈：大环 = 静息环，小环 = 内圈
+// ⚠️ 半径按【wizard(v13) 的比例】取：那边 R = 0.28 × 画布短边、内圈 = 0.62R。
+//    这里 R = 短边的一半 ⇒ 换算过来 = 0.28/0.5 = 0.56、0.62×0.56 ≈ 0.35。
+//    （这样切换档位时环的大小、位置都不动，只有翻转在变。）
+const RING_BIG = 0.56;
+const RING_SMALL = 0.35;
+
+const flips = [ { t: 1, axis: 0 }, { t: 1, axis: 0 } ];   // t=1 → 正圆（静止）
+let flipIdx = 0, clock = 0;
+
+function startFlip(i) {
+  flips[i].t = 0;
+  flips[i].axis = Math.random() * Math.PI;   // ⭐ 每次翻完随机一个新轴
+}
+function update(dt) {
+  if (reduced) return;
+  clock += dt;
+  while (clock >= FLIP_INT) {
+    clock -= FLIP_INT;
+    startFlip(flipIdx);
+    flipIdx = (flipIdx + 1) % flips.length;  // 大 / 小 轮流
+  }
+  for (const f of flips) if (f.t < 1) f.t = Math.min(1, f.t + dt / FLIP_DUR);
+}
+// t(0..1) → 压扁系数：θ 0→π，squash = |cos θ|
+const squashOf = (t) => Math.abs(Math.cos(Math.PI * t));
+
+/* ══════════════════════════════════════════════════════════
+   2. ⭐ 音效环的绘制（wizard 与 boot 共用这一份）
+   ══════════════════════════════════════════════════════════ */
+
+/* 环 —— 带翻转。
+   axis = 旋转轴在屏幕上的角度；squash = cosθ（1=正对，0=侧棱）
+   ⇒ 用 ctx.ellipse 画椭圆：长半轴 r 沿 axis，短半轴 r*squash 垂直之。
+     （这就是"绕屏幕内轴旋转"的正交投影，不用 3D。） */
+function drawRing(radius, squash, axis, alpha, lw) {
+  if (alpha <= 0.01) return;
+  ctx.globalAlpha = alpha;
+  ctx.strokeStyle = `rgb(${AMBER})`;
+  ctx.lineWidth = lw;
+  ctx.beginPath();
+  ctx.ellipse(CX, CY, radius, Math.max(radius * squash, 0.01), axis, 0, TAU);
+  ctx.stroke();
+}
+
+/* ⭐ 辐射射线 = 参考图里那个"刻度盘"。
+   ⚠️ 它【不参与翻转】—— 射线是"表盘"，固定；只有【环】在翻。
+      所以这里不做 proj 投影，直接按屏幕角度画：它是一条稳定的刻度分布，
+      长度随声音起伏（待机微弱 → 说话长长）。 */
+function drawRays(radius, amp) {
+  const N = 90;
+  ctx.strokeStyle = `rgb(${AMBER})`;
+  ctx.lineWidth = 1.6;
+  ctx.lineCap = 'round';
+  for (let i = 0; i < N; i++) {
+    const a = (i / N) * TAU - Math.PI / 2;
+    // 角度带：围绕圆周连续的正弦叠加（无接缝）
+    const v = Math.sin(a * 3) * 0.45 + Math.sin(a * 7) * 0.30 + Math.sin(a * 13) * 0.18;
+    const b = Math.max(0, amp * (0.5 + 0.62 * v));
+    // ⚠️ 射线有【常驻底长】—— 不能"没声音就不画"，那会一帧有、一帧没，
+    //    看着像坏了。待机时它是一条短刻度，声音来了才长长。
+    // 0.34 是配平过的：射线从 0.62R 起，最长伸到 ~0.96R —— 说话最响时也不出画布
+    // （这段代码 wizard 的说话态要复用，那边 amp 会到 1）。
+    const L = 5 + b * R * 0.34;
+    const r0 = radius + 4, r1 = radius + 4 + L;
+    ctx.globalAlpha = Math.min(0.9, 0.13 + b * 0.75);
+    ctx.beginPath();
+    ctx.moveTo(CX + Math.cos(a) * r0, CY + Math.sin(a) * r0);
+    ctx.lineTo(CX + Math.cos(a) * r1, CY + Math.sin(a) * r1);
+    ctx.stroke();
+  }
+}
+
+/* 中心核（EGO / 它） */
+function drawDot(t, alpha) {
+  const pulse = 1 + Math.sin(t * 2.6) * 0.12;
+  ctx.globalAlpha = alpha;
+  ctx.fillStyle = `rgb(${AMBER})`;
+  ctx.beginPath(); ctx.arc(CX, CY, 3.6 * pulse, 0, TAU); ctx.fill();
+  ctx.globalAlpha = alpha * 0.45;
+  ctx.fillStyle = `rgb(${AMBER_HI})`;
+  ctx.beginPath(); ctx.arc(CX, CY, 1.5 * pulse, 0, TAU); ctx.fill();
+  ctx.globalAlpha = 1;
+}
+
+/* ══════════════════════════════════════════════════════════
+   3. 主循环
+   ══════════════════════════════════════════════════════════ */
+let last = performance.now();
+
+function frame(now) {
+  const dt = Math.min((now - last) / 1000, 0.05); last = now;
+  const t = now / 1000;
+  update(dt);
+  ctx.clearRect(0, 0, W, H);
+
+  // 减动模式：环停在好看的固定斜角（结构仍读得出"两环围点"），只脉动透明度
+  const bob = reduced ? (0.4 + 0.6 * (0.5 + 0.5 * Math.sin(t * 2.2))) : 1;
+
+  // 开机态没有声音 ⇒ 射线走【待机呼吸】（这就是"音效环"的另一档）
+  const amp = reduced ? 0.14 : 0.15 + 0.05 * Math.sin(t * 1.6);   // 恒在微弱水平上起伏
+
+  // ⭐ 射线（= 刻度盘）：固定不翻，绕中心稳定分布
+  drawRays(R * RING_BIG, amp);
+
+  // 大环（静息环）—— 只有它在翻
+  const b = flips[0];
+  const bSq = reduced ? 0.55 : squashOf(b.t);
+  const bAx = reduced ? 0 : b.axis;
+  // 侧棱时线更集中 ⇒ 略提亮，翻转的"深浅"就出来了（但别太狠，否则像根针）
+  drawRing(R * RING_BIG, bSq, bAx, (0.34 + 0.20 * (1 - bSq)) * bob, 1.4);
+
+  // 小环（内圈）
+  const s = flips[1];
+  const sSq = reduced ? 0.55 : squashOf(s.t);
+  const sAx = reduced ? Math.PI / 3 : s.axis;
+  drawRing(R * RING_SMALL, sSq, sAx, (0.26 + 0.30 * (1 - sSq)) * bob, 1.2);
+
+  drawDot(t, 0.9 * bob);
+
+  requestAnimationFrame(frame);
+}
+
+/* ══════════════════════════════════════════════════════════
+   4. 启动 / 重播
+   ══════════════════════════════════════════════════════════ */
+function boot() {
+  resize();
+  clock = 0; flipIdx = 1;
+  flips.forEach(f => { f.t = 1; f.axis = 0; });
+  startFlip(0);          // 开局大环先翻
+}
+document.getElementById('replay').addEventListener('click', () => {
+  boot();
+  const el = document.getElementById('boot');
+  el.style.animation = 'none'; void el.offsetWidth; el.style.animation = '';
+});
+addEventListener('resize', () => { resize(); });
+
+boot();
+requestAnimationFrame((ts) => { last = ts; frame(ts); });
+})();
+</script>
+</body>
+</html>

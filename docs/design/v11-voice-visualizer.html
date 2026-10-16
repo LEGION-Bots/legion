@@ -1,0 +1,488 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>legion · v11 preview · AI 声音可视化（wizard 形象）小样墙</title>
+<!--
+  legion 设计稿 v11 · AI 声音可视化 —— wizard 的形象
+  2026-10-16 · er·迹
+
+  ── 这是什么 ──────────────────────────────────────────────
+  这是【小样墙】，不是成品：4 种形态并排，用同一个"声音"驱动，
+  一眼比较、当场指认。按 legion §2.2「状态墙」的规矩 ——
+  状态是有限的，没必要一个个走过去看。
+
+  ── 为什么是"声音可视化" ───────────────────────────────────
+  wizard 是【入驻仪式】，不是填表：AI 先问几个问题，启动后主动搭话，
+  开始了解你、帮你整理电脑（《Her》OS2 那段）。
+  而这个可视化，就是"它活着 / 它在听 / 它在说"的**证据**。
+  ⇒ 它是主角，不是装饰。
+
+  ── 视觉纪律（煊定：平面 · 简约 · 炫就不用了）────────────────
+  · 单色：legion 琥珀金 #f5a524（层次只靠透明度，不靠加色）
+  · 平面：不用辉光堆叠、不用加法混合、不用 3D 透视、不做星尘
+  · 几何：干脆的线、清楚的圆，边界分明
+  · 有声音才动，静了就静 —— 它反映状态，不表演
+
+  ── 驱动源（右上角可切）────────────────────────────────────
+  · 静默    = 看"安静时长什么样"
+  · 说话    = 模拟人说话节奏（音节起伏 + 句间停顿），确定性，不用 Math.random
+  · 麦克风  = 真实输入（file:// 下 Chromium 视为安全上下文，通常可用）
+-->
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0b0b0e;
+    --pane: #101015;
+    --pane2: #14141a;
+    --border: #1e1e25;
+    --border-strong: #26262e;
+    --text-1: #e6e6ec;
+    --text-3: #8f8f99;
+    --text-5: #4d4d57;
+    --accent: #f5a524;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { min-height: 100%; }
+  body {
+    background: var(--bg);
+    color: var(--text-3);
+    font: 13px/1.6 -apple-system, "PingFang SC", system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    padding: 34px 34px 96px;
+  }
+
+  header { max-width: 1180px; margin: 0 auto 26px; }
+  header .kicker {
+    font-size: 10.5px; letter-spacing: .26em; color: var(--accent);
+    opacity: .85; text-transform: uppercase;
+  }
+  header h1 {
+    font-size: 21px; font-weight: 600; color: var(--text-1);
+    margin: 7px 0 9px; letter-spacing: .01em;
+  }
+  header p { font-size: 12.5px; color: var(--text-3); max-width: 760px; }
+  header p b { color: #c9c9d2; font-weight: 600; }
+
+  /* ── 小样墙 ── */
+  .wall {
+    max-width: 1180px; margin: 0 auto;
+    display: grid; grid-template-columns: repeat(2, 1fr); gap: 18px;
+  }
+  @media (max-width: 720px) { .wall { grid-template-columns: 1fr; } }
+
+  figure {
+    background: var(--pane);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    overflow: hidden;
+    transition: border-color 200ms cubic-bezier(0.23,1,0.32,1);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    figure:hover { border-color: var(--border-strong); }
+  }
+  figure canvas { display: block; width: 100%; aspect-ratio: 1 / 1; }
+  figcaption {
+    display: flex; align-items: baseline; gap: 10px;
+    padding: 13px 16px 15px;
+    border-top: 1px solid var(--border);
+  }
+  figcaption .tag {
+    font-size: 12px; font-weight: 600; color: var(--accent);
+    letter-spacing: .08em; flex: none;
+  }
+  figcaption .name { font-size: 13px; color: var(--text-1); flex: none; }
+  figcaption .desc { font-size: 11.5px; color: var(--text-5); }
+
+  /* ── 控制条 ── */
+  .hud {
+    position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%);
+    z-index: 10;
+    display: flex; align-items: center; gap: 6px;
+    padding: 7px 9px;
+    background: rgba(20,20,26,.88);
+    backdrop-filter: blur(12px);
+    border: 1px solid var(--border-strong);
+    border-radius: 999px;
+    box-shadow: 0 12px 32px rgba(0,0,0,.6);
+    transition: opacity 200ms cubic-bezier(0.23,1,0.32,1);
+  }
+  .hud .lbl {
+    font-size: 10px; letter-spacing: .16em; color: var(--text-5);
+    text-transform: uppercase; padding: 0 6px 0 8px; user-select: none;
+  }
+  .hud button {
+    font: inherit; font-size: 12px; color: var(--text-3);
+    background: transparent; border: 1px solid transparent;
+    border-radius: 999px; padding: 5px 13px; cursor: pointer;
+    transition: color 160ms cubic-bezier(0.23,1,0.32,1),
+                background-color 160ms cubic-bezier(0.23,1,0.32,1),
+                transform 160ms cubic-bezier(0.23,1,0.32,1);
+  }
+  .hud button:hover { color: var(--text-1); background: #22222a; }
+  .hud button:active { transform: scale(0.97); }
+  .hud button[aria-pressed="true"] {
+    color: #f6dcae; background: rgba(245,165,36,.15);
+    border-color: rgba(245,165,36,.42);
+  }
+  .hud .sep { width: 1px; height: 16px; background: var(--border-strong); margin: 0 4px; }
+  .hud .note { font-size: 11px; color: var(--text-5); padding: 0 8px; user-select: none; }
+
+  @media (prefers-reduced-motion: reduce) {
+    figure, .hud button { transition-duration: 80ms; }
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="kicker">legion · v11 preview</div>
+  <h1>AI 声音可视化 —— wizard 的形象</h1>
+  <p>
+    wizard 是<b>入驻仪式</b>：AI 先问几个问题，启动后主动搭话、开始了解你。
+    这个可视化就是<b>「它活着 / 它在听 / 它在说」的证据</b> —— 所以它是主角，不是装饰。
+    四种形态并排，同一个声音驱动，你指一个。
+  </p>
+</header>
+
+<main class="wall">
+  <figure>
+    <canvas id="cvA"></canvas>
+    <figcaption><span class="tag">A</span><span class="name">辐射谱</span><span class="desc">环 → 向外射线，随话起伏（最贴你的参考图 1）</span></figcaption>
+  </figure>
+  <figure>
+    <canvas id="cvB"></canvas>
+    <figcaption><span class="tag">B</span><span class="name">同心环</span><span class="desc">环一圈圈往外扩、明暗脉动（Siri / JARVIS 那种）</span></figcaption>
+  </figure>
+  <figure>
+    <canvas id="cvC"></canvas>
+    <figcaption><span class="tag">C</span><span class="name">轨道点网</span><span class="desc">点阵沿半径进出，邻点细线相连（你的 EGO 图，平面化）</span></figcaption>
+  </figure>
+  <figure>
+    <canvas id="cvD"></canvas>
+    <figcaption><span class="tag">D</span><span class="name">声纹线</span><span class="desc">横向对称波形条（你的参考图 2）</span></figcaption>
+  </figure>
+</main>
+
+<nav class="hud" aria-label="驱动源切换">
+  <span class="lbl">驱动</span>
+  <button data-drive="off">静默</button>
+  <button data-drive="speak" aria-pressed="true">说话</button>
+  <button data-drive="mic">麦克风</button>
+  <span class="sep"></span>
+  <span class="note" id="note">模拟人说话节奏</span>
+</nav>
+
+<script>
+(() => {
+'use strict';
+
+/* ════════════════════════════════════════════════════════════
+   0. 常量
+   ════════════════════════════════════════════════════════════ */
+const AMBER   = '245,165,36';    // legion 琥珀金
+const AMBER_HI= '255,214,140';   // 提亮（仅用于最亮点，仍不发光）
+
+/* ════════════════════════════════════════════════════════════
+   1. 驱动源
+   ════════════════════════════════════════════════════════════ */
+let drive = 'speak';
+let micAn = null, micTimeBuf = null, micStream = null;
+let ampSmooth = 0;               // 平滑后的总音量（避免抖成麻点）
+
+/* 模拟说话：句子包络 + 音节起伏 + 句间停顿
+   —— 纯时间函数，确定性（同一 t 永远同一值），不用 Math.random */
+function speechAmp(t) {
+  const period = 4.6;
+  const p = (t % period) / period;
+  if (p > 0.80) return 0;                 // 句间停顿
+  const s = p / 0.80;
+  const env = Math.sin(s * Math.PI);      // 句子头尾轻
+  const syl = Math.abs(Math.sin(s * Math.PI * 7.5));           // 音节
+  const sub = 0.55 + 0.45 * Math.sin(s * Math.PI * 15 + 0.8);  // 音节内的细碎起伏
+  // ×1.30 是实测调的：原始包络实测 p50≈0.36 / p90≈0.63 / max≈0.72，
+  // 直接喂视觉会"只用三成"，看着永远温吞。放大后 p50≈0.47 / 峰值能到 1。
+  const v = Math.pow(syl * 0.7 + sub * 0.3, 1.5) * (0.32 + 0.68 * env);
+  return Math.min(1, v * 1.30);
+}
+
+/* 圆形谱：角度 a 处的强度。
+   用多个不同频率的正弦叠加 ⇒ 天然围绕圆周连续（无接缝）。 */
+function circBand(a, t, amp) {
+  const v = Math.sin(a * 3  + t * 5.1) * 0.45
+          + Math.sin(a * 7  - t * 7.7) * 0.30
+          + Math.sin(a * 13 + t * 11.3) * 0.18
+          + Math.sin(a * 23 - t * 15.9) * 0.07;
+  return clamp(amp * (0.5 + 0.62 * v), 0, 1);
+}
+
+/* 线性谱：第 i 根（共 n 根）的强度 —— 低频更强（频谱倾斜） */
+function lineBand(i, n, t, amp) {
+  const tilt = Math.pow(1 - i / n, 0.6) * 0.55 + 0.45;
+  const v = Math.sin(t * (6.0 + (i % 7) * 1.7) + i * 1.31) * 0.6
+          + Math.sin(t * (11.0 + (i % 5) * 2.3) - i * 0.77) * 0.4;
+  return clamp(amp * tilt * (0.35 + 0.78 * (0.5 + 0.5 * v)), 0, 1);
+}
+
+/* ════════════════════════════════════════════════════════════
+   2. canvas 工具
+   ════════════════════════════════════════════════════════════ */
+function clamp(v, lo, hi) { return v < lo ? lo : v > hi ? hi : v; }
+function ease(t) { return 1 - Math.pow(1 - t, 3); }
+
+const canvases = [...document.querySelectorAll('.wall canvas')];
+const views = canvases.map(cv => ({ cv, g: cv.getContext('2d'), w: 0, h: 0 }));
+
+function fit(v) {
+  const r = v.cv.getBoundingClientRect();
+  const dpr = Math.min(devicePixelRatio || 1, 2);
+  v.w = Math.max(1, Math.round(r.width));
+  v.h = Math.max(1, Math.round(r.height));
+  v.cv.width = Math.round(v.w * dpr);
+  v.cv.height = Math.round(v.h * dpr);
+  v.g.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+function fitAll() { views.forEach(fit); }
+addEventListener('resize', fitAll);
+
+function clear(v) { v.g.clearRect(0, 0, v.w, v.h); }
+function stroke(v, a, w) {
+  v.g.globalAlpha = a;
+  v.g.strokeStyle = `rgb(${AMBER})`;
+  v.g.lineWidth = w;
+}
+function fill(v, a) {
+  v.g.globalAlpha = a;
+  v.g.fillStyle = `rgb(${AMBER})`;
+}
+
+/* ════════════════════════════════════════════════════════════
+   3. 四种形态 —— 每个只做一件事，方便对比
+   ════════════════════════════════════════════════════════════ */
+
+/* ── A. 辐射谱：环 + 向外射线 ── */
+function drawA(v, t, amp) {
+  const { g, w, h } = v; clear(v);
+  const cx = w / 2, cy = h / 2;
+  const R = Math.min(w, h) * 0.25;
+  const N = 72;
+  const maxL = Math.min(w, h) * 0.19;
+
+  // 静息环（永远在，安静时也不空）
+  g.lineCap = 'butt';
+  stroke(v, 0.16, 1);
+  g.beginPath(); g.arc(cx, cy, R, 0, 6.2832); g.stroke();
+
+  // 辐射射线
+  g.lineCap = 'round';
+  for (let i = 0; i < N; i++) {
+    const a = (i / N) * 6.2832 - Math.PI / 2;
+    const b = circBand(a, t, amp);
+    const L = 4 + ease(b) * maxL;
+    const x0 = cx + Math.cos(a) * (R + 4);
+    const y0 = cy + Math.sin(a) * (R + 4);
+    const x1 = cx + Math.cos(a) * (R + 4 + L);
+    const y1 = cy + Math.sin(a) * (R + 4 + L);
+    stroke(v, 0.20 + b * 0.78, 2);
+    g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke();
+  }
+
+  // 内圈随低频轻推（给"腔体"感，克制）
+  const inner = R * (0.62 + amp * 0.06);
+  stroke(v, 0.10, 1);
+  g.beginPath(); g.arc(cx, cy, inner, 0, 6.2832); g.stroke();
+
+  // 中心核：小、干净
+  fill(v, 0.55 + amp * 0.4);
+  g.beginPath(); g.arc(cx, cy, 3.2 + amp * 1.6, 0, 6.2832); g.fill();
+  if (amp > 0.35) {
+    v.g.globalAlpha = (amp - 0.35) * 0.5;
+    v.g.fillStyle = `rgb(${AMBER_HI})`;
+    g.beginPath(); g.arc(cx, cy, 1.7, 0, 6.2832); g.fill();
+  }
+  g.globalAlpha = 1;
+}
+
+/* ── B. 同心环：一圈圈往外扩、明暗脉动 ── */
+function drawB(v, t, amp) {
+  const { g, w, h } = v; clear(v);
+  const cx = w / 2, cy = h / 2;
+  const R = Math.min(w, h) * 0.42;
+  const RINGS = 5;
+
+  for (let k = 0; k < RINGS; k++) {
+    const base = R * (0.30 + k * 0.165);
+    const b = circBand(k * 1.9, t, amp);
+    // 音量来时环被"推"出去一点
+    const r = base + ease(b) * R * 0.10;
+    stroke(v, 0.10 + b * 0.80, 1 + b * 1.1);
+    g.beginPath(); g.arc(cx, cy, r, 0, 6.2832); g.stroke();
+  }
+
+  // 中心核：随音的呼吸圆
+  const cr = 4 + amp * Math.min(w, h) * 0.070;
+  fill(v, 0.30 + amp * 0.55);
+  g.beginPath(); g.arc(cx, cy, cr, 0, 6.2832); g.fill();
+  g.globalAlpha = 1;
+}
+
+/* ── C. 轨道点网：点沿半径进出，邻点细线相连 ── */
+function drawC(v, t, amp) {
+  const { g, w, h } = v; clear(v);
+  const cx = w / 2, cy = h / 2;
+  const R = Math.min(w, h) * 0.29;
+  const N = 26;
+  const push = Math.min(w, h) * 0.13;
+
+  const pts = [];
+  for (let i = 0; i < N; i++) {
+    const a = (i / N) * 6.2832 - Math.PI / 2;
+    const b = circBand(a, t, amp);
+    const r = R + ease(b) * push;
+    pts.push({ x: cx + Math.cos(a) * r, y: cy + Math.sin(a) * r, b });
+  }
+
+  // 邻点连线 —— 这是"网"的关键。
+  // ⚠️ 网的结构【一直在】（安静时也看得见，只是很淡）；声音调制的是亮度，不是有无。
+  //    因为它是关系网 —— 关系本身不因"没人说话"而消失。
+  g.lineCap = 'round';
+  for (let i = 0; i < N; i++) {
+    const p = pts[i], q = pts[(i + 1) % N];
+    const s = Math.min(p.b, q.b);
+    stroke(v, 0.09 + s * 0.76, 1.2);
+    g.beginPath(); g.moveTo(p.x, p.y); g.lineTo(q.x, q.y); g.stroke();
+  }
+
+  // 点
+  for (const p of pts) {
+    fill(v, 0.20 + p.b * 0.80);
+    g.beginPath(); g.arc(p.x, p.y, 2.1 + p.b * 2.6, 0, 6.2832); g.fill();
+  }
+
+  // 中心核
+  fill(v, 0.50 + amp * 0.42);
+  g.beginPath(); g.arc(cx, cy, 3.0 + amp * 1.8, 0, 6.2832); g.fill();
+  g.globalAlpha = 1;
+}
+
+/* ── D. 声纹线：横向对称波形条 ── */
+function drawD(v, t, amp) {
+  const { g, w, h } = v; clear(v);
+  const cy = h / 2;
+  const pad = w * 0.06;
+  const N = 56;
+  const bw = (w - pad * 2) / N;
+  const maxH = h * 0.30;
+
+  // 静息基线
+  stroke(v, 0.14, 1);
+  g.beginPath(); g.moveTo(pad, cy); g.lineTo(w - pad, cy); g.stroke();
+
+  for (let i = 0; i < N; i++) {
+    const b = lineBand(i, N, t, amp);
+    const x = pad + i * bw + bw * 0.5;
+    const hh = 1.5 + ease(b) * maxH;
+    const d = Math.max(1, bw * 0.42);
+    fill(v, 0.16 + b * 0.80);
+    g.beginPath();
+    g.roundRect ? g.roundRect(x - d / 2, cy - hh, d, hh * 2, d / 2)
+                : g.rect(x - d / 2, cy - hh, d, hh * 2);
+    g.fill();
+  }
+  g.globalAlpha = 1;
+}
+
+const DRAWERS = [drawA, drawB, drawC, drawD];
+
+/* ════════════════════════════════════════════════════════════
+   4. 主循环
+   ════════════════════════════════════════════════════════════ */
+let t0 = performance.now();
+
+function frame(ts) {
+  const t = ts / 1000;
+
+  /* —— 取音量 —— */
+  let raw = 0;
+  if (drive === 'speak') {
+    raw = speechAmp(t);
+  } else if (drive === 'mic' && micAn) {
+    micAn.getByteTimeDomainData(micTimeBuf);
+    let sum = 0;
+    for (let i = 0; i < micTimeBuf.length; i++) {
+      const x = (micTimeBuf[i] - 128) / 128;
+      sum += x * x;
+    }
+    raw = Math.min(1, Math.sqrt(sum / micTimeBuf.length) * 3.4);
+  }
+  // 非对称平滑：起得快（要跟上说话），落得慢（有余韵）—— 这是"活"的关键
+  const k = raw > ampSmooth ? 0.35 : 0.10;
+  ampSmooth += (raw - ampSmooth) * k;
+  const amp = ampSmooth;
+
+  for (let i = 0; i < views.length; i++) DRAWERS[i](views[i], t, amp);
+
+  requestAnimationFrame(frame);
+}
+
+/* ════════════════════════════════════════════════════════════
+   5. 麦克风
+   ════════════════════════════════════════════════════════════ */
+const note = document.getElementById('note');
+async function enableMic() {
+  try {
+    micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const AC = window.AudioContext || window.webkitAudioContext;
+    const ac = new AC();
+    const src = ac.createMediaStreamSource(micStream);
+    micAn = ac.createAnalyser();
+    micAn.fftSize = 512;
+    micAn.smoothingTimeConstant = 0.7;
+    micTimeBuf = new Uint8Array(micAn.fftSize);
+    src.connect(micAn);
+    note.textContent = '麦克风已接入 · 说话看看';
+    return true;
+  } catch (e) {
+    note.textContent = '麦克风不可用（' + (e.name || 'error') + '）· 已回退到模拟';
+    return false;
+  }
+}
+function disableMic() {
+  if (micStream) { micStream.getTracks().forEach(tr => tr.stop()); micStream = null; }
+  micAn = null; micTimeBuf = null;
+}
+
+/* ════════════════════════════════════════════════════════════
+   6. 控制条
+   ════════════════════════════════════════════════════════════ */
+document.querySelectorAll('.hud [data-drive]').forEach(btn => {
+  btn.addEventListener('click', async () => {
+    const d = btn.dataset.drive;
+    if (d === 'mic') {
+      const ok = await enableMic();
+      if (!ok) { drive = 'speak'; syncPressed('speak'); return; }
+      drive = 'mic';
+    } else {
+      disableMic();
+      drive = d;
+      note.textContent = d === 'off' ? '静默 · 看安静时的样子' : '模拟人说话节奏';
+    }
+    syncPressed(drive);
+  });
+});
+function syncPressed(d) {
+  document.querySelectorAll('.hud [data-drive]').forEach(b =>
+    b.setAttribute('aria-pressed', String(b.dataset.drive === d)));
+}
+
+/* ════════════════════════════════════════════════════════════
+   7. 启动
+   ════════════════════════════════════════════════════════════ */
+fitAll();
+requestAnimationFrame((ts) => { t0 = ts; frame(ts); });
+
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,751 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>legion · v12 preview · 入驻仪式（幕布 + chat UI + 6 幕）</title>
+<!--
+  legion 设计稿 v12 · 入驻仪式全流程（设定稿可视化）
+  2026-10-16 · er·迹
+
+  ── 这一版在干什么 ──────────────────────────────────────────
+  把定下来的【设定】跑起来：能一路点着走完，看懂每一幕、每个分叉、
+  以及"幕布落下露出真界面"那一下。
+
+  ── 设定（2026-10-16 与煊定稿）──────────────────────────────
+  · 幕布   : wizard 是遮挡，背后是真实的 legion 界面，一直在
+  · 载体   : 一个 chat UI（全屏态）—— 每一幕都是同一个它
+  · 可视化 : A 辐射谱 · TTS 驱动（静默呼吸 / 说话起伏）
+  · 幕次   : 6 幕 + 是/否 分叉（否 → 不打扰您 → 落布）
+  · 播片   : agent 调 play_introduction → 预制动画 + 它的 TTS 念稿
+             ⇒ 演的，但锚定在真实 tool call 上（v8 判据：指得回 = 剪辑，不是编造）
+  · 推进   : wizzard_todo 逐个 mark → 全过 → wizzard_finish
+  · 出口   : finish / skip（同一条路）+ 右下角按钮
+  · 收尾   : 平台删 AGENTS.md + 幕布落下 → 露出真界面
+  · 爆点   : 阿力在联系人里，主动说「我就是刚才的阿力」（记忆在 GNM 连续）
+
+  ── 视觉纪律 ────────────────────────────────────────────────
+  单色琥珀 #f5a524 · 平面无辉光 · 层次只靠透明度 · 有声音才动
+-->
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #08080a;
+  --pane: #101015;
+  --pane-2: #14141a;
+  --pane-3: #1a1a21;
+  --border: #1e1e25;
+  --border-strong: #26262e;
+  --border-hi: #33333d;
+  --text-1: #e6e6ec;
+  --text-2: #a5a5b1;
+  --text-3: #8f8f99;
+  --text-4: #6b6b75;
+  --text-5: #4d4d57;
+  --accent: #f5a524;
+  --accent-soft: rgba(245,165,36,.13);
+  --accent-line: rgba(245,165,36,.42);
+  --accent-text: #f1dcb9;
+
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --d-fast: 200ms;
+  --d-base: 260ms;
+  --d-slow: 520ms;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; overflow: hidden; }
+body {
+  background: var(--bg); color: var(--text-2);
+  font: 14px/1.65 -apple-system, "PingFang SC", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+button { font: inherit; cursor: pointer; }
+::selection { background: var(--accent-soft); }
+
+/* ══════════════════════════════════════════════════════════
+   层 1 · 真实的 legion 界面（幕布背后，一直在）
+   ══════════════════════════════════════════════════════════ */
+.app { position: fixed; inset: 0; display: grid; grid-template-columns: 234px 1fr; background: var(--pane); }
+
+.side {
+  background: var(--bg); border-right: 1px solid var(--border);
+  display: flex; flex-direction: column; padding: 12px 10px;
+}
+.side .brandrow {
+  display: flex; align-items: center; gap: 8px;
+  padding: 6px 8px 14px;
+}
+.side .mk {
+  width: 20px; height: 20px; border-radius: 5px; flex: none;
+  border: 1.5px solid var(--accent-line); background: var(--accent-soft);
+  position: relative;
+}
+.side .mk::after {
+  content: ""; position: absolute; left: 4px; top: 4px;
+  width: 6px; height: 6px; border-radius: 2px; background: var(--accent);
+}
+.side .brandrow b { font-size: 13px; font-weight: 600; letter-spacing: .16em; color: var(--text-1); }
+.side .newbtn {
+  display: flex; align-items: center; gap: 7px;
+  margin: 0 2px 12px; padding: 8px 10px;
+  color: var(--text-3); background: transparent;
+  border: 1px dashed var(--border-hi); border-radius: 8px;
+  font-size: 12.5px; text-align: left;
+}
+.side .lbl {
+  font-size: 10px; letter-spacing: .16em; color: var(--text-5);
+  text-transform: uppercase; padding: 8px 8px 6px;
+}
+.agrow {
+  display: flex; align-items: center; gap: 10px;
+  padding: 9px 10px; border-radius: 8px; position: relative;
+  color: var(--text-2); font-size: 13px;
+  transition: background-color var(--d-fast) var(--ease-out);
+}
+.agrow .av {
+  width: 22px; height: 22px; border-radius: 50%; flex: none;
+  background: var(--accent-soft); border: 1px solid var(--accent-line);
+  display: grid; place-items: center;
+  font-size: 10px; color: var(--accent-text); font-weight: 600;
+}
+.agrow.on { background: var(--pane-2); color: var(--text-1); }
+.agrow .unread {
+  position: absolute; right: 10px; width: 6px; height: 6px; border-radius: 50%;
+  background: var(--accent); opacity: 0; transform: scale(0.4);
+  transition: opacity var(--d-base) var(--ease-out), transform var(--d-base) var(--ease-out);
+}
+.agrow.unread .unread { opacity: 1; transform: none; }
+.side .foot { margin-top: auto; padding-top: 10px; border-top: 1px solid var(--border); }
+.side .foot .agrow { color: var(--text-4); font-size: 12.5px; }
+
+.main { display: flex; flex-direction: column; background: var(--pane); position: relative; }
+.main .top {
+  height: 46px; flex: none; display: flex; align-items: center; gap: 9px;
+  padding: 0 18px; border-bottom: 1px solid var(--border); color: var(--text-1); font-size: 13px;
+}
+.main .top .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); opacity: .8; }
+.chat { flex: 1; overflow: hidden; padding: 24px 26px; display: flex; flex-direction: column; gap: 14px; justify-content: flex-end; }
+.msg { max-width: 640px; font-size: 13.5px; line-height: 1.75; }
+.msg .who { font-size: 11px; color: var(--text-5); margin-bottom: 4px; }
+.msg .bubble {
+  padding: 10px 14px; border-radius: 10px;
+  background: var(--pane-2); border: 1px solid var(--border);
+  color: var(--text-1);
+}
+.msg.me { align-self: flex-end; }
+.msg.me .bubble { background: var(--accent-soft); border-color: var(--accent-line); color: var(--text-1); }
+.msg .who.me { text-align: right; }
+.main .composer {
+  flex: none; margin: 0 26px 20px; padding: 11px 14px;
+  border: 1px solid var(--border-strong); border-radius: 10px;
+  color: var(--text-5); font-size: 13px; background: var(--pane-2);
+  opacity: .55;
+}
+
+/* ══════════════════════════════════════════════════════════
+   层 2 · 幕布（遮挡）
+   ══════════════════════════════════════════════════════════ */
+.veil {
+  position: fixed; inset: 0; z-index: 50;
+  background: var(--bg);
+  display: flex; flex-direction: column;
+  transform-origin: 50% 46%;
+  transition: opacity var(--d-slow) var(--ease-out), transform var(--d-slow) var(--ease-out);
+}
+/* 落布：淡出 + 轻微放大（像把幕布往后拉开） */
+.veil.lifting { opacity: 0; transform: scale(1.035); pointer-events: none; }
+
+.veil .center {
+  flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 4px; padding: 0 40px;
+}
+.viz { width: min(60vh, 440px); height: min(60vh, 440px); position: relative; }
+.viz canvas { display: block; width: 100%; height: 100%; }
+
+.say {
+  min-height: 62px; max-width: 640px; text-align: center;
+  display: flex; flex-direction: column; justify-content: center;
+}
+.say .line {
+  font-size: 19px; line-height: 1.7; color: var(--text-1);
+  letter-spacing: .01em;
+  animation: line-in 520ms var(--ease-out) both;
+}
+.say .line + .line { margin-top: 6px; font-size: 15px; color: var(--text-3); }
+@keyframes line-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+.say .cursor {
+  display: inline-block; width: 2px; height: 1em; vertical-align: -0.12em;
+  background: var(--accent); margin-left: 2px;
+  animation: blink 1s steps(1) infinite;
+}
+@keyframes blink { 50% { opacity: 0; } }
+
+.acts { min-height: 74px; display: flex; align-items: center; justify-content: center; gap: 10px; flex-wrap: wrap; padding-top: 10px; }
+.btn {
+  border: 1px solid var(--border-hi); background: var(--pane-2); color: var(--text-2);
+  padding: 9px 22px; border-radius: 9px; font-size: 13.5px;
+  transition: border-color var(--d-fast) var(--ease-out), color var(--d-fast) var(--ease-out),
+              background-color var(--d-fast) var(--ease-out), transform 160ms var(--ease-out);
+  animation: line-in 420ms var(--ease-out) both;
+}
+@media (hover: hover) and (pointer: fine) { .btn:hover { border-color: var(--accent-line); color: var(--text-1); } }
+.btn:active { transform: scale(0.97); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #1a1204; font-weight: 600; }
+@media (hover: hover) and (pointer: fine) { .btn.primary:hover { filter: brightness(1.07); color: #1a1204; } }
+.btn.ghost { background: transparent; border-color: transparent; color: var(--text-4); }
+@media (hover: hover) and (pointer: fine) { .btn.ghost:hover { color: var(--text-2); background: var(--pane-2); } }
+
+/* 播片时的大字 */
+.titlecard { text-align: center; animation: tc-in 900ms var(--ease-out) both; }
+@keyframes tc-in { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
+.titlecard .big {
+  font-size: 44px; font-weight: 500; letter-spacing: .3em; text-indent: .3em;
+  color: var(--text-1); line-height: 1.1;
+}
+.titlecard .sub { margin-top: 14px; font-size: 12px; letter-spacing: .26em; text-indent: .26em; color: var(--text-5); }
+
+/* 配置卡片 */
+.cfg { width: 100%; max-width: 430px; text-align: left; animation: line-in 460ms var(--ease-out) both; }
+.cfg .cap { font-size: 11px; letter-spacing: .1em; color: var(--text-5); text-transform: uppercase; margin-bottom: 8px; }
+.cfg .provs { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 12px; }
+.cfg .prov {
+  display: flex; align-items: center; gap: 9px; padding: 10px 12px;
+  border: 1px solid var(--border-strong); border-radius: 8px; background: var(--pane-2);
+  font-size: 12.5px; color: var(--text-3); text-align: left;
+  transition: all var(--d-fast) var(--ease-out);
+}
+.cfg .prov .d { width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid var(--border-hi); flex: none; }
+.cfg .prov[aria-pressed="true"] { border-color: var(--accent-line); background: var(--accent-soft); color: var(--text-1); }
+.cfg .prov[aria-pressed="true"] .d { background: var(--accent); border-color: var(--accent); }
+.cfg input {
+  width: 100%; font: inherit; font-size: 13px; color: var(--text-1);
+  background: var(--bg); border: 1px solid var(--border-strong); border-radius: 8px;
+  padding: 10px 12px;
+}
+.cfg input:focus { outline: none; border-color: var(--accent-line); }
+
+/* 幕布右下角 */
+.veil .corner { position: absolute; right: 24px; bottom: 22px; display: flex; align-items: center; gap: 10px; }
+.veil .skip {
+  background: transparent; border: none; color: var(--text-5); font-size: 12.5px;
+  padding: 6px 10px; border-radius: 7px;
+  transition: color var(--d-fast) var(--ease-out), background-color var(--d-fast) var(--ease-out);
+}
+@media (hover: hover) and (pointer: fine) { .veil .skip:hover { color: var(--text-3); background: var(--pane-2); } }
+.veil .skip[hidden] { display: none; }
+
+/* 幕次进度 */
+.veil .pips { position: absolute; left: 26px; bottom: 28px; display: flex; align-items: center; gap: 7px; }
+.veil .pips i {
+  display: block; width: 16px; height: 2px; border-radius: 2px; background: var(--border-strong);
+  transition: background-color var(--d-base) var(--ease-out), width var(--d-base) var(--ease-out);
+}
+.veil .pips i.on { background: var(--accent-line); }
+.veil .pips i.now { background: var(--accent); width: 26px; }
+
+/* ══════════════════════════════════════════════════════════
+   真实层（v8 精神：演的下面压着可对账的）
+   ══════════════════════════════════════════════════════════ */
+.truth {
+  position: absolute; left: 26px; top: 24px; max-width: 460px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  transition: opacity var(--d-base) var(--ease-out);
+}
+.truth .chip {
+  display: inline-flex; align-items: center; gap: 7px;
+  padding: 5px 10px; border-radius: 7px;
+  background: var(--pane-2); border: 1px solid var(--border-strong);
+  font-size: 11px; color: var(--text-4);
+  cursor: pointer;
+  transition: all var(--d-fast) var(--ease-out);
+}
+@media (hover: hover) and (pointer: fine) { .truth .chip:hover { border-color: var(--border-hi); color: var(--text-2); } }
+.truth .chip .k { color: var(--accent-text); }
+.truth pre {
+  margin-top: 8px; padding: 10px 12px; border-radius: 8px;
+  background: var(--bg); border: 1px solid var(--border);
+  font-size: 11px; line-height: 1.7; color: var(--text-3);
+  white-space: pre-wrap; overflow: auto; max-height: 220px;
+  display: none;
+}
+.truth.open pre { display: block; }
+
+/* 幕布落下后的"唉！？"高亮 */
+.flash { animation: flash 1400ms var(--ease-out) 1; }
+@keyframes flash {
+  0%   { box-shadow: 0 0 0 0 rgba(245,165,36,0); }
+  22%  { box-shadow: 0 0 0 3px rgba(245,165,36,.30); }
+  100% { box-shadow: 0 0 0 0 rgba(245,165,36,0); }
+}
+
+/* HUD（仅 preview） */
+.hud {
+  position: fixed; right: 20px; top: 18px; z-index: 90;
+  display: flex; gap: 4px; padding: 5px 7px;
+  background: rgba(20,20,26,.8); backdrop-filter: blur(10px);
+  border: 1px solid var(--border-strong); border-radius: 999px;
+  opacity: .3; transition: opacity var(--d-fast) var(--ease-out);
+}
+.hud:hover { opacity: 1; }
+.hud button {
+  background: transparent; border: none; color: var(--text-4);
+  font-size: 11.5px; padding: 4px 10px; border-radius: 999px;
+  transition: all var(--d-fast) var(--ease-out);
+}
+.hud button:hover { color: var(--text-1); background: var(--pane-2); }
+
+@media (prefers-reduced-motion: reduce) {
+  .veil, .btn, .say .line, .titlecard { transition-duration: 100ms !important; animation-duration: 100ms !important; }
+  .veil .pips i { transition-duration: 100ms !important; }
+}
+</style>
+</head>
+<body>
+
+<!-- ═══════════ 层 1：真实的 legion 界面 ═══════════ -->
+<div class="app" id="app">
+  <aside class="side">
+    <div class="brandrow"><span class="mk"></span><b>legion</b></div>
+    <button class="newbtn">＋ 新会话</button>
+    <div class="lbl">会话</div>
+    <div class="agrow on" id="agA">
+      <span class="av">阿</span><span>阿力</span>
+      <span class="unread"></span>
+    </div>
+    <div class="foot">
+      <div class="agrow"><span class="av" style="opacity:.5">⚙</span><span>设置</span></div>
+    </div>
+  </aside>
+  <section class="main">
+    <div class="top"><span class="dot"></span><span id="topName">阿力</span></div>
+    <div class="chat" id="chat"></div>
+    <div class="composer">和阿力说点什么…</div>
+  </section>
+</div>
+
+<!-- ═══════════ 层 2：幕布 ═══════════ -->
+<div class="veil" id="veil">
+  <!-- 真实层 -->
+  <div class="truth" id="truth">
+    <div class="chip" id="truthChip"><span class="k">真实层</span><span id="truthName">—</span></div>
+    <pre id="truthJson"></pre>
+  </div>
+
+  <div class="center">
+    <div class="viz"><canvas id="cv"></canvas></div>
+    <div class="say" id="say"></div>
+    <div class="acts" id="acts"></div>
+  </div>
+
+  <div class="pips" id="pips"></div>
+  <div class="corner">
+    <button class="skip" id="skip">跳过向导</button>
+  </div>
+</div>
+
+<!-- HUD -->
+<nav class="hud">
+  <button id="replay">↻ 重播</button>
+  <button id="lift">直接落布</button>
+</nav>
+
+<script>
+(() => {
+'use strict';
+
+const $ = (s) => document.querySelector(s);
+const veil = $('#veil'), say = $('#say'), acts = $('#acts'), pips = $('#pips');
+const chat = $('#chat'), agA = $('#agA'), truth = $('#truth'), truthName = $('#truthName'), truthJson = $('#truthJson');
+const skipBtn = $('#skip');
+
+/* ══════════════════════════════════════════════════════════
+   1. 可视化：A 辐射谱（TTS 驱动）
+   ══════════════════════════════════════════════════════════ */
+const AMBER = '245,165,36', AMBER_HI = '255,214,140';
+const cv = $('#cv'), g = cv.getContext('2d');
+let vw = 0, vh = 0;
+
+function fitViz() {
+  const r = cv.getBoundingClientRect();
+  const dpr = Math.min(devicePixelRatio || 1, 2);
+  vw = Math.max(1, r.width); vh = Math.max(1, r.height);
+  cv.width = Math.round(vw * dpr); cv.height = Math.round(vh * dpr);
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+addEventListener('resize', fitViz);
+
+/* 音量：模式 off（呼吸待机）/ speak（说话）*/
+let mode = 'off';           // off | speak
+let amp = 0;
+let level = 0;              // 目标强度：0 静默 → 1 全力说
+
+function speechAmp(t) {
+  // 模拟说话：句子包络 + 音节 + 细碎起伏（确定性，不用 Math.random）
+  const period = 4.6, p = (t % period) / period;
+  if (p > 0.80) return 0;
+  const s = p / 0.80;
+  const env = Math.sin(s * Math.PI);
+  const syl = Math.abs(Math.sin(s * Math.PI * 7.5));
+  const sub = 0.55 + 0.45 * Math.sin(s * Math.PI * 15 + 0.8);
+  const v = Math.pow(syl * 0.7 + sub * 0.3, 1.5) * (0.32 + 0.68 * env);
+  return Math.min(1, v * 1.30);   // ×1.30 是实测调的（原始只用三成）
+}
+function idleAmp(t) { return 0.16 + Math.sin(t * 0.7) * 0.10; }
+
+function draw(t) {
+  g.clearRect(0, 0, vw, vh);
+  const cx = vw / 2, cy = vh / 2;
+  const R = Math.min(vw, vh) * 0.25;
+  const N = 72;
+  const maxL = Math.min(vw, vh) * 0.19 * level;
+  const a0 = amp;
+
+  const circBand = (a) => {
+    const v = Math.sin(a * 3 + t * 5.1) * 0.45
+            + Math.sin(a * 7 - t * 7.7) * 0.30
+            + Math.sin(a * 13 + t * 11.3) * 0.18
+            + Math.sin(a * 23 - t * 15.9) * 0.07;
+    return clamp(a0 * (0.5 + 0.62 * v), 0, 1);
+  };
+
+  // 静息环
+  g.globalAlpha = 0.16 + level * 0.06;
+  g.strokeStyle = `rgb(${AMBER})`; g.lineWidth = 1;
+  g.beginPath(); g.arc(cx, cy, R, 0, 6.2832); g.stroke();
+
+  // 辐射射线
+  g.lineCap = 'round';
+  for (let i = 0; i < N; i++) {
+    const a = (i / N) * 6.2832 - Math.PI / 2;
+    const b = circBand(a);
+    const L = 4 + ease(b) * maxL;
+    const x0 = cx + Math.cos(a) * (R + 4), y0 = cy + Math.sin(a) * (R + 4);
+    const x1 = cx + Math.cos(a) * (R + 4 + L), y1 = cy + Math.sin(a) * (R + 4 + L);
+    g.globalAlpha = 0.16 + b * 0.80;
+    g.lineWidth = 2;
+    g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke();
+  }
+
+  // 内圈
+  g.globalAlpha = 0.10;
+  g.lineWidth = 1;
+  g.beginPath(); g.arc(cx, cy, R * (0.62 + a0 * 0.06), 0, 6.2832); g.stroke();
+
+  // 中心核
+  g.globalAlpha = 0.5 + a0 * 0.45;
+  g.fillStyle = `rgb(${AMBER})`;
+  g.beginPath(); g.arc(cx, cy, 3.2 + a0 * 1.8, 0, 6.2832); g.fill();
+  if (a0 > 0.4) {
+    g.globalAlpha = (a0 - 0.4) * 0.7;
+    g.fillStyle = `rgb(${AMBER_HI})`;
+    g.beginPath(); g.arc(cx, cy, 1.7, 0, 6.2832); g.fill();
+  }
+  g.globalAlpha = 1;
+}
+
+let t0 = performance.now();
+function loop(ts) {
+  const t = ts / 1000;
+  const raw = mode === 'speak' ? speechAmp(t) * level : idleAmp(t) * (0.5 + 0.5 * level);
+  const k = raw > amp ? 0.34 : 0.10;      // 起得快、落得慢（余韵）
+  amp += (raw - amp) * k;
+  level += ((mode === 'off' ? 0.35 : 1) - level) * 0.06;
+  draw(t);
+  requestAnimationFrame(loop);
+}
+
+const clamp = (v, lo, hi) => v < lo ? lo : v > hi ? hi : v;
+const ease = (t) => 1 - Math.pow(1 - t, 3);
+const wait = (ms) => new Promise(r => setTimeout(r, ms));
+
+/* ══════════════════════════════════════════════════════════
+   2. 真实层（v8 精神）
+   ══════════════════════════════════════════════════════════ */
+$('#truthChip').addEventListener('click', () => truth.classList.toggle('open'));
+function tool(name, args, result) {
+  truthName.textContent = name;
+  truthJson.textContent =
+    'tool: ' + name + '\n' +
+    'args: ' + JSON.stringify(args || {}, null, 0) + '\n' +
+    'result: ' + JSON.stringify(result || {}, null, 0);
+}
+function noTool() { truthName.textContent = '— （对话，无 tool call）'; truthJson.textContent = ''; }
+
+/* ══════════════════════════════════════════════════════════
+   3. 幕次推进
+   ══════════════════════════════════════════════════════════ */
+// 5 幕 +「是/否」分叉（分叉发生在第 1 幕末尾，不是独立一幕）
+const SCENES = ['见面', '介绍', '配模型', '了解你', '入驻完成'];
+function setPips(i) {
+  pips.innerHTML = '';
+  SCENES.forEach((s, k) => {
+    const el = document.createElement('i');
+    if (k < i) el.className = 'on';
+    if (k === i) el.className = 'now';
+    el.title = s;
+    pips.appendChild(el);
+  });
+}
+
+function setSay(lines) {
+  // lines: [{t:'大字', cls?}, ...]
+  say.innerHTML = '';
+  lines.forEach((L, i) => {
+    const d = document.createElement('div');
+    d.className = 'line';
+    d.style.animationDelay = (i * 190) + 'ms';
+    d.textContent = L;
+    say.appendChild(d);
+  });
+}
+function typeSay(text, speed = 34) {
+  return new Promise(res => {
+    say.innerHTML = '';
+    const d = document.createElement('div'); d.className = 'line';
+    say.appendChild(d);
+    const cur = document.createElement('span'); cur.className = 'cursor';
+    d.appendChild(cur);
+    let i = 0;
+    (function step() {
+      if (i <= text.length) {
+        cur.remove();
+        d.textContent = text.slice(0, i);
+        d.appendChild(cur);
+        i++;
+        setTimeout(step, speed);
+      } else { cur.remove(); res(); }
+    })();
+  });
+}
+function setActs(items) {
+  acts.innerHTML = '';
+  items.forEach((it, i) => {
+    const b = document.createElement('button');
+    b.className = 'btn' + (it.primary ? ' primary' : '') + (it.ghost ? ' ghost' : '');
+    b.textContent = it.label;
+    b.style.animationDelay = (i * 70) + 'ms';
+    b.addEventListener('click', it.onClick);
+    acts.appendChild(b);
+  });
+}
+const clearActs = () => { acts.innerHTML = ''; };
+
+/* 幕布落下 → 露出真界面 */
+function liftVeil(after) {
+  noTool();
+  veil.classList.add('lifting');
+  setTimeout(() => { if (after) after(); }, 560);
+  setTimeout(() => { veil.style.display = 'none'; }, 1200);
+}
+
+/* 往背后真聊天区推一条消息 */
+function pushMsg(who, text, me) {
+  const m = document.createElement('div');
+  m.className = 'msg' + (me ? ' me' : '');
+  m.innerHTML = '<div class="who' + (me ? ' me' : '') + '">' + who + '</div>';
+  const b = document.createElement('div'); b.className = 'bubble'; b.textContent = text;
+  m.appendChild(b);
+  chat.appendChild(m);
+  return m;
+}
+async function typeInBubble(el, text, speed = 40) {
+  const b = el.querySelector('.bubble'); b.textContent = '';
+  for (let i = 0; i <= text.length; i++) { b.textContent = text.slice(0, i); await wait(speed); }
+}
+
+/* ══════════════════════════════════════════════════════════
+   4. 六幕
+   ══════════════════════════════════════════════════════════ */
+let stopped = false;
+let sceneToken = 0;   // 每题开一轮；await 结束后若 token 变了 ⇒ 这一轮已作废，别再推进
+const guard = (fn) => async () => { if (!stopped) await fn(); };
+
+/* —— 幕 1：见面（它先开口）—— */
+async function scene1() {
+  setPips(0); skipBtn.hidden = false; noTool();
+  mode = 'off'; level = 1; clearActs(); setSay([]);
+  await wait(700);
+  mode = 'speak';
+  await typeSay('你好，煊。', 62);
+  await wait(260);
+  setSay(['你好，煊。', '请问，你是第一次使用 LEGION 吗？']);
+  setActs([
+    { label: '是，第一次', primary: true, onClick: guard(scene2) },
+    { label: '不是，我用过', onClick: guard(sceneOld) },
+  ]);
+}
+
+/* —— 幕 1b：老用户那条路（也是讲人话）—— */
+async function sceneOld() {
+  clearActs();
+  mode = 'speak';
+  await typeSay('好的，看来你已经是老用户了。');
+  setSay(['好的，看来你已经是老用户了。', '那不打扰您——祝您体验愉快。']);
+  await wait(1500);
+  mode = 'off';
+  veil.classList.add('lifting');
+  await wait(760);
+  // 老用户：直接露出（已有会话）
+  $('#topName').textContent = '阿力';
+  pushMsg('阿力', '欢迎回来，煊。', false);
+  veil.style.display = 'none';
+}
+
+/* —— 幕 2：介绍（播片）—— */
+async function scene2() {
+  const my = ++sceneToken;
+  setPips(1); clearActs();
+  // 播片 = 一次真实 tool call
+  tool('wizzard_play_introduction', { asset: 'intro.html', voice: 'ali-tts' },
+       { ok: true, duration: 6.4 });
+  mode = 'speak';
+  await typeSay('LEGION 是一套全新架构的个人智能助理操作系统。', 30);
+  if (my !== sceneToken) return;
+  setSay(['LEGION 是一套全新架构的个人智能助理操作系统。',
+          '在这里，智能体不是工具，是住在平台上的住户。']);
+  // 「跳过」和"播完自动推进"走同一条路 —— 用一个 flag 兜住，避免进两次幕 3
+  let done = false;
+  const go = async () => { if (done || my !== sceneToken) return; done = true; await scene3(); };
+  setActs([{ label: '跳过', ghost: true, onClick: go }]);
+  // 播片是演的，但锚在真实 tool call 上 —— 到点自动进下一幕
+  await wait(3200);
+  await go();
+}
+
+/* —— 幕 3：配模型 —— */
+async function scene3() {
+  setPips(2); clearActs(); mode = 'speak';
+  await typeSay('我是阿力。不过，我还需要一个大模型才能思考。', 32);
+  setSay(['我是阿力。不过，我还需要一个大模型才能思考。']);
+  acts.innerHTML =
+    '<div class="cfg">' +
+      '<div class="cap">选择服务商</div>' +
+      '<div class="provs">' +
+        '<button class="prov" aria-pressed="true"><span class="d"></span>Anthropic</button>' +
+        '<button class="prov" aria-pressed="false"><span class="d"></span>OpenAI</button>' +
+        '<button class="prov" aria-pressed="false"><span class="d"></span>DeepSeek</button>' +
+        '<button class="prov" aria-pressed="false"><span class="d"></span>自建 / 兼容</button>' +
+      '</div>' +
+      '<div class="cap">API Key（只存在本机）</div>' +
+      '<input type="password" value="sk-ant-•••••••••••••••••••" spellcheck="false">' +
+    '</div>';
+  acts.querySelectorAll('.prov').forEach(p => p.addEventListener('click', () => {
+    acts.querySelectorAll('.prov').forEach(x => x.setAttribute('aria-pressed', 'false'));
+    p.setAttribute('aria-pressed', 'true');
+  }));
+  const foot = document.createElement('div');
+  foot.style.cssText = 'width:100%;display:flex;justify-content:center;margin-top:14px';
+  const ok = document.createElement('button');
+  ok.className = 'btn primary'; ok.textContent = '连上，继续';
+  ok.addEventListener('click', guard(async () => {
+    // ⭐ mark 在【完成该幕】时，不在进入时 —— 否则清单抢先于事实
+    tool('wizzard_todo', { done: 'connect-model' }, { progress: '1/3' });
+    await scene4();
+  }));
+  foot.appendChild(ok);
+  acts.appendChild(foot);
+}
+
+/* —— 幕 4：了解你 —— */
+async function scene4() {
+  setPips(3); clearActs(); mode = 'speak';
+  await typeSay('太好了。那么，你平时主要想让我帮你做什么？', 32);
+  setSay(['太好了。那么，', '你平时主要想让我帮你做什么？']);
+  // mark 同样在【答完这一幕】时
+  const pick = (what) => guard(async () => {
+    tool('wizzard_todo', { done: 'get-to-know' }, { progress: '2/3' });
+    await scene5(what);
+  });
+  setActs([
+    { label: '写代码 / 改项目', onClick: pick('写代码') },
+    { label: '查资料 / 整理信息', onClick: pick('查资料') },
+    { label: '帮我整理电脑', onClick: pick('整理电脑') },
+    { label: '先随便聊聊', ghost: true, onClick: pick('随便聊聊') },
+  ]);
+}
+
+/* —— 幕 5-6：唤醒 + 入驻完成 —— */
+async function scene5(what) {
+  setPips(4); clearActs(); mode = 'speak';
+  await typeSay('明白了。', 46);
+  setSay(['明白了 —— 那我会多留意这类事。',
+          '我先去你的电脑上看看，有什么能顺手整理的。']);
+  await wait(1800);
+
+  // finish = 平台收尾（删 AGENTS.md + 落布）
+  tool('wizzard_finish', {}, { onboarded: true, removed: 'AGENTS.md', curtain: 'lift' });
+
+  await typeSay('我去去就回。', 60);
+  await wait(700);
+  mode = 'off';
+
+  // ⭐ 落布 —— 露出真界面
+  veil.classList.add('lifting');
+  await wait(680);
+  veil.style.display = 'none';
+
+  // ⭐ 爆点：阿力在联系人里，主动打招呼
+  agA.classList.add('unread');
+  await wait(420);
+  agA.classList.add('flash');
+  await wait(500);
+  const m = pushMsg('阿力', '', false);
+  agA.classList.remove('unread');
+  await typeInBubble(m, '你好，煊，我在这里。我就是刚才的阿力。', 46);
+}
+
+/* —— 跳过：也是给 agent 发消息（skip = finish）—— */
+async function doSkip(viaButton) {
+  if (stopped) return;
+  stopped = true;
+  clearActs();
+  mode = 'speak';
+  tool(viaButton ? 'wizzard_finish' : 'wizzard_finish',
+       { reason: 'user-skip' }, { onboarded: true, removed: 'AGENTS.md', curtain: 'lift' });
+  await typeSay('好，那我先不打扰你了。', 46);
+  setSay(['好，那我先不打扰你了。', '需要我的时候，我就在左边。']);
+  await wait(1400);
+  stopped = false;
+  mode = 'off';
+  veil.classList.add('lifting');
+  await wait(700);
+  veil.style.display = 'none';
+  agA.classList.add('unread');
+  setTimeout(() => agA.classList.add('flash'), 300);
+  pushMsg('阿力', '我在这儿，随时喊我。', false);
+}
+
+skipBtn.addEventListener('click', () => doSkip(true));
+
+/* ══════════════════════════════════════════════════════════
+   5. 启动 / 重播
+   ══════════════════════════════════════════════════════════ */
+let runToken = 0;
+function start() {
+  const my = ++runToken;
+  stopped = false;
+  // 复位
+  chat.innerHTML = ''; agA.className = 'agrow on'; truth.classList.remove('open');
+  veil.style.display = ''; veil.classList.remove('lifting');
+  $('#topName').textContent = '阿力';
+  skipBtn.hidden = false;
+  mode = 'off';
+  const wrapped = (fn) => async () => { if (my === runToken) await fn(); };
+
+  setTimeout(() => { if (my === runToken) scene1(); }, 380);
+}
+$('#replay').addEventListener('click', start);
+$('#lift').addEventListener('click', () => {
+  stopped = true; tool('wizzard_finish', {}, { reason: 'manual' });
+  veil.classList.add('lifting'); setTimeout(() => veil.style.display = 'none', 1200);
+  agA.classList.add('unread');
+});
+
+fitViz();
+requestAnimationFrame((ts) => { t0 = ts; loop(ts); });
+start();
+
+})();
+</script>
+</body>
+</html>
