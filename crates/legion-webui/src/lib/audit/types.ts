@@ -31,10 +31,20 @@ export type AuditResult = "ok" | "failed";
 /** `meta` 只放结构化值 —— ⚠️ **枚举 / 计数 / 时长**；不塞用户内容（红线） */
 export type AuditMeta = Record<string, string | number | boolean>;
 
-/** 一条审计事件（字段对齐 ten 的 `/v1/audit/events` 草案） */
+/**
+ * 字段结构版本（ten 采纳的建议）。
+ *
+ * ⚠️ **改字段结构时递增** —— 这样"老的本地日志 / 回补包"
+ * 不会被按新格式解析（本地队列可能攒着旧结构的条目）。
+ */
+export const AUDIT_SCHEMA_VERSION = 1;
+
+/** 一条审计事件（字段对齐 ten 的 `/v1/audit/events`，2026-10-16 实机核对过） */
 export type AuditEvent = {
   /** 唯一 id（幂等去重）—— 用 crypto.randomUUID() */
   event_id: string;
+  /** ⭐ 字段结构版本（见 AUDIT_SCHEMA_VERSION） */
+  v: number;
   /** 发生时间，RFC3339（UTC，`Z` 结尾） */
   ts: string;
   /** 真人（账户 id）—— ⚠️ **可为空**：legion 是本地应用，不登录也能产生这些事件 */

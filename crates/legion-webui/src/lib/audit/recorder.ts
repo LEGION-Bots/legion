@@ -13,7 +13,7 @@
 
 import { getInstallId, type IdStorage } from "$lib/telemetry/install-id";
 import { createAuditStore, type AuditStore, type KvStore } from "./store";
-import type { AuditEvent, AuditInput, AuditMeta } from "./types";
+import { AUDIT_SCHEMA_VERSION, type AuditEvent, type AuditInput, type AuditMeta } from "./types";
 import type { AuditUploader } from "./upload";
 
 export type AuditDeps = {
@@ -35,6 +35,8 @@ export type AuditRecorder = {
   flush(): Promise<void>;
   /** 待同步条数（调试 / 界面用） */
   pendingCount(): number;
+  /** ⚠️ 永久失败条数（4xx）—— 该有人看一眼（是我们代码的错） */
+  deadCount(): number;
   /** 全部（**用户可看的那份**） */
   all(): AuditEvent[];
   /** 底层 store（调试面用） */
@@ -59,6 +61,7 @@ export function createAuditRecorder(deps: AuditDeps): AuditRecorder {
     record(input: AuditInput): AuditEvent {
       const event: AuditEvent = {
         event_id: newId(),
+        v: AUDIT_SCHEMA_VERSION,
         ts: now().toISOString(), // RFC3339（UTC，Z 结尾）
         action: input.action,
         target: input.target,
@@ -81,15 +84,28 @@ export function createAuditRecorder(deps: AuditDeps): AuditRecorder {
 
       flushing = true;
       try {
-        const ok = await deps.uploader(pending);
-        if (ok) store.markUploaded(pending.map((e) => e.event_id));
-        // 失败：什么都不做 —— 事件还在 pending，下次 flush 再试
+        const ids = pending.map((e) => e.event_id);
+        const outcome = await deps.uploader(pending);
+        switch (outcome.kind) {
+          case "ok":
+            store.markUploaded(ids);
+            break;
+          case "retry":
+            // 环境问题 —— 什么都不做，留在 pending 下次再试（数据不丢）
+            break;
+          case "dead":
+            // ⚠️ 4xx = 我们发的字段不对 ⇒ **不能无脑重试**（会永远失败 + 堵队列）
+            // 标 dead：停止自动重试，但**数据仍在本地**（可查、可手动重放）
+            store.markDead(ids);
+            break;
+        }
       } finally {
         flushing = false;
       }
     },
 
     pendingCount: () => store.pending().length,
+    deadCount: () => store.deadOnes().length,
     all: () => store.all(),
     store,
   };

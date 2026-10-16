@@ -39,15 +39,27 @@ export type KvStore = {
 };
 
 /** 落盘条目 = 事件 + 同步状态（状态跟事件放一起，一个文件搞定） */
-type Entry = AuditEvent & { uploaded?: true };
+type Entry = AuditEvent & {
+  /** 已同步（云端有了） */
+  uploaded?: true;
+  /**
+   * ⚠️ **永久失败**（4xx —— 我们发的字段不对）。
+   * 不再自动重试（重试无意义且堵队列），但**数据不丢**（还在本地，可手动重放）。
+   */
+  dead?: true;
+};
 
 export type AuditStore = {
   /** ⭐ 落盘（**必须成功**才算产出 —— 调用方按返回值处理） */
   append(e: AuditEvent): void;
-  /** 待上报的（没 `uploaded` 的） */
+  /** 待上报的（既没 `uploaded` 也没 `dead` 的） */
   pending(): AuditEvent[];
   /** 上报成功后标记（幂等：重复标记无害） */
   markUploaded(ids: string[]): void;
+  /** ⚠️ 标"永久失败"（4xx）—— 停止自动重试，数据仍留在本地 */
+  markDead(ids: string[]): void;
+  /** 永久失败的（调试 / 界面提示用） */
+  deadOnes(): AuditEvent[];
   /** 全部（**给用户看的那份**，按时间正序） */
   all(): AuditEvent[];
   /** 清空（调试 / 用户主动清） */
@@ -80,21 +92,33 @@ export function createAuditStore(kv: KvStore): AuditStore {
     return dropped.length ? [...dropped, ...kept] : kept;
   }
 
+  /** 去掉内部状态位，还原成裸事件 */
+  const bare = ({ uploaded: _u, dead: _d, ...ev }: Entry): AuditEvent => ev;
+
   return {
     append(e) {
       write(trim([...read(), e]));
     },
     pending() {
       return read()
-        .filter((e) => !e.uploaded)
-        .map(({ uploaded: _u, ...ev }) => ev);
+        .filter((e) => !e.uploaded && !e.dead)
+        .map(bare);
     },
     markUploaded(ids) {
       const set = new Set(ids);
       write(read().map((e) => (set.has(e.event_id) ? { ...e, uploaded: true as const } : e)));
     },
+    markDead(ids) {
+      const set = new Set(ids);
+      write(read().map((e) => (set.has(e.event_id) ? { ...e, dead: true as const } : e)));
+    },
+    deadOnes() {
+      return read()
+        .filter((e) => e.dead)
+        .map(bare);
+    },
     all() {
-      return read().map(({ uploaded: _u, ...ev }) => ev);
+      return read().map(bare);
     },
     clear() {
       write([]);
