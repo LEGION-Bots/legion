@@ -450,9 +450,39 @@ resp: { "accepted": n, "duplicated": m }
 | **B1** | 查询的 `total` **没应用过滤**（查不存在的 id 仍返全表条数） | 前端算分页/统计会全错 |
 | **B2** | `ts` 落库**丢时区**（`…Z` → 无 Z；`+08:00` → 无偏移） | 有人发 UTC、有人发 +08:00 时**时间线错乱 8 小时** |
 
-⚠️ **待实测**：浏览器**跨源**打不通（开发期实测 `TypeError: Failed to fetch`。
-curl 能通 ⇒ 是 CORS / 局域网访问限制）。**生产端点（`digitego.cn`）需要配 CORS**，
-允许我们应用的 origin（⚠️ Tauri 的 origin 是 `tauri://localhost` 之类，**待实测**）。
+### ⚠️⚠️ 跨源 —— 一次**测量工具坏了**的教训（值得记）
+
+**经过**：开发期在浏览器里 fetch ten 的地址失败（`TypeError: Failed to fetch`），
+我据此报给他「跨源打不通，记得配 CORS」。
+
+**❌ 这个证据不成立** —— 后来对照发现：
+
+| 在那个浏览器里试 | 结果 |
+|---|---|
+| 打 ten 的地址 | ❌ |
+| 打 **`https://example.com`（公网）** | ❌ **同样失败** |
+| 打**同源**（`localhost:1420`） | ✅ 200 |
+| `mode:'no-cors'` / XHR / `<img>` | ❌ 全挂 |
+| **同一时刻**用 curl / http 工具打 | ✅ 200 |
+
+⇒ **那个浏览器实例的跨源请求被完全封了**（`--guest` + 临时 profile + macOS sandbox）。
+**是测量工具坏了，不是对方服务的问题。**
+
+**教训**：
+1. ⭐ **测到异常时，第一步是对照一个"肯定能通"的组**（公网 / 同源）——
+   别直接报给对面。**先验工具，再下结论。**
+2. ⚠️ **Chrome 的跨源结论对 Tauri 不适用** —— macOS 的 Tauri 用 **WKWebView**（不是 Chromium），
+   **PNA（私有网络访问）是 Chromium 的策略，WKWebView 没有**。
+   ⇒ 「Tauri 里能不能跨源发」**必须走慢通道、在真 Tauri 里人肉实测**。
+
+**当前状态**：ten 的端点**应用层 CORS 已配**（预检实测：200 + `allow-private-network: true` +
+`allow-origin: http://localhost:1420`）。**生产 nginx 层待配**（部署时）。
+**待实测**：Tauri 的真实 origin（候选 `tauri://localhost` / `http://tauri.localhost`，
+也可能不带 Origin 头）—— 慢通道验，测出准确值给 ten。
+
+⚠️ **另一个观察**：ten 的 **500 响应不带 CORS 头**（正常 200 有 `vary: Origin`）
+⇒ 前端遇到 500 会被拦成 `Failed to fetch`，**只看到"网络错误"看不到"服务端 500"**
+⇒ 排障会误判。建议 CORS 中间件放最外层（异常响应也带头）。
 
 **字段表**（ten 定 + **实机核对过**，2026-10-16）：
 
