@@ -12,7 +12,7 @@
     font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", Arial, sans-serif;
     -webkit-font-smoothing: antialiased;
   }
-  .canvas { position: absolute; left: 50%; top: 50%; width: 1880px; height: 1340px;
+  .canvas { position: absolute; left: 50%; top: 50%; width: 1880px; height: 1380px;
     background: #0b0b0f; border-radius: 14px; overflow: hidden;
     transform-origin: center center; box-shadow: 0 40px 120px rgba(0,0,0,.75), 0 0 0 1px #232329; }
 
@@ -206,18 +206,19 @@
     <tr><td><b>agent 列表</b></td><td class="ok">Rust</td><td class="ok">Rust ✅</td><td>命令 <code>list_agents</code></td></tr>
     <tr><td><b>平台工具声明</b></td><td class="ok">Rust</td><td class="ok">Rust ✅</td><td>命令 <code>list_platform_tools</code></td></tr>
     <tr><td><b>MCP 连接 / 注册表</b></td><td class="bad">⚠️ 前端</td><td class="ok">Rust</td><td>命令（+ 连接状态走事件）</td></tr>
-    <tr><td><b>主题</b></td><td class="bad">⚠️ 前端 localStorage</td><td class="ok">Rust</td><td class="pend">⚠️ 命令 + <b>初值得同步拿到</b>（否则启动闪一下）</td></tr>
+    <tr><td><b>主题</b></td><td class="ok">前端 localStorage</td><td class="ok">前端 ✅</td><td>不需要 —— <b>判据：webui 不在了还该不该生效</b>？主题不在了就没意义 ⇒ 留前端正合适</td></tr>
     <tr><td><b>聊天记录</b></td><td class="pend">mock</td><td class="ok">Rust</td><td>命令</td></tr>
-    <tr><td><b>openTabs</b>（打开即注册）</td><td class="pend">前端（塞在 Agent 里）</td><td class="pend">⚠️ 待定</td><td class="pend">它是"agent 能看见哪些工具"的真源 ⇒ 可能该搬</td></tr>
+    <tr><td><b>openTabs</b>（有哪些开着）</td><td class="ok">—</td><td class="ok">⭐ <b>不需要存</b></td><td>从 <code>AgentSpec.workbenches</code> <b>推导</b>（判据：<b>能推导的别存</b>）<br>只有「当前 active 哪个」留前端 —— 纯视图</td></tr>
     <tr><td><b>pin / nav / 面板开合</b></td><td class="ok">前端</td><td class="ok">前端 ✅</td><td>不需要 —— 纯视图状态</td></tr>
   </table>
 
   <!-- ═══ 待定 ═══ -->
-  <div class="note" style="top:1252px;">
+  <div class="note" style="top:1272px;">
     <b>⚠️ 待定（本版故意不画死）</b> ——
-    ① <b>主题搬 Rust 后怎么不闪</b>：命令读初值不够（异步）⇒ 需要「窗口创建时注入初值」或「前端先用缓存渲染、再跟 Rust 对账」。
-    这条是<b>任何真源搬移的通用代价</b>（搬走一个真源，就得回答一次"冷启动怎么不闪"）。
-    ② <b>openTabs 归谁</b>：它有后端语义（注册给 agent 的工具），但也是"人打开的 tab"。
+    ① ⭐ <b>「读」怎么写才让 agent 用对</b>：隐式（空参数=读，靠 description）vs 显式（schema 里 <code>required:["action"]</code>）vs 拆成两个 tool。
+    <b>schema 比 description 是更硬的约束</b>（<code>required:[]</code> 什么都没说），但哪种 agent 真用对 —— <b>要实测</b>。
+    ⇒ 见 <a href="../tool-design.md">tool-design.md</a> §3（那条结论正被这个议题挑战）。
+    ② <b>MCP 搬 Rust 后的冷启动</b>：真源搬走一个，就得回答一次"启动怎么不闪"（命令读初值是异步的）。
   </div>
 
 </div>
@@ -225,7 +226,7 @@
   (function () {
     var c = document.getElementById('canvas');
     function fit() {
-      var s = Math.min(window.innerWidth / 1880, window.innerHeight / 1340) * 0.96;
+      var s = Math.min(window.innerWidth / 1880, window.innerHeight / 1380) * 0.96;
       c.style.transform = 'translate(-50%,-50%) scale(' + s + ')';
       c.style.left = '50%'; c.style.top = '50%';
     }
