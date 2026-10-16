@@ -29,6 +29,36 @@ pub const PROTOCOL_VERSION: &str = "2025-06-18";
 /// 客户端标识（server 那边能看到"谁在连"）。
 pub const CLIENT_INFO: (&str, &str) = ("legion", env!("CARGO_PKG_VERSION"));
 
+/// ⭐ 从一条工具的 `_meta` 里掏出它的**界面地址**（有的话）。
+///
+/// ## 照抄官方的两条规则（`getToolUiResourceUri`，ext-apps）
+///
+/// 1. **两种写法都认**：`_meta.ui.resourceUri`（新）/ `_meta["ui/resourceUri"]`（旧）
+/// 2. 值**必须以 `ui://` 开头** —— 否则算**坏数据**
+///
+/// ## ⚠️ 一处**有意的偏离**（跟官方不一样，理由在这）
+///
+/// 官方碰到坏数据是 **throw**（`Invalid UI resource URI`），那会让**整次调用**炸掉。
+/// 我们改成：**这条工具当"没有界面"（`None`），同时打一行警告**。
+///
+/// 判据：**一条工具的坏 meta，不该让整个 server 连不上**
+/// （它会连带把"有哪些工具"一起丢掉，反而更难查）。
+/// 但**也不静默** —— 警告落到 stderr（跟 server 日志一起，能看见）。
+fn ui_resource_of(tool: &Value) -> Option<String> {
+    let meta = tool.get("_meta")?;
+    // 新写法优先，旧的兜底（顺序跟官方一致）
+    let raw = meta.pointer("/ui/resourceUri").or_else(|| meta.get("ui/resourceUri"))?;
+    match raw.as_str() {
+        Some(uri) if uri.starts_with("ui://") => Some(uri.to_string()),
+        other => {
+            eprintln!(
+                "[legion] 忽略一条坏的工具 meta：ui resource uri 不是 ui:// 开头（{other:?}）"
+            );
+            None
+        }
+    }
+}
+
 /// 一个**连着的** MCP 会话 —— 传输 + 协议状态。
 pub struct McpClient {
     transport: Box<dyn Transport>,
@@ -117,6 +147,7 @@ impl McpClient {
                     .map(|t| ToolDescriptor {
                         name: t["name"].as_str().unwrap_or_default().to_string(),
                         description: t["description"].as_str().map(str::to_string),
+                        ui_resource: ui_resource_of(t),
                     })
                     .collect()
             })
@@ -157,30 +188,22 @@ impl McpClient {
         })
     }
 
-    /// 调一个工具，拿回它的结果（拼成一串文本）。
-    pub fn call_tool(&mut self, name: &str, args: Value) -> Result<String, McpError> {
+    /// 调一个工具，**原样拿回它的 `result`**（MCP 的 `CallToolResult`）。
+    ///
+    /// ⚠️ **不做任何加工** —— 尤其**不把它拼成文本**。
+    ///
+    /// 判据：`CallToolResult` 是**有结构**的（`content` 是块数组，可能是
+    /// text/image/resource；还有 `structuredContent`）。拼成字符串就**丢了信息**
+    /// —— 而这是**契约**，改晚了更贵（前端拿到手就用上了）。
+    /// 要文本的地方（比如日志）自己从 `content` 里取。
+    pub fn call_tool(&mut self, name: &str, args: Value) -> Result<Value, McpError> {
         let id = self.id();
         let v = self.transport.request(
             id,
             "tools/call",
             json!({ "name": name, "arguments": args }),
         )?;
-        let res = Self::take_result(v, &format!("tools/call({name})"))?;
-        // MCP 的 result.content 是块数组（text / image / resource…）。
-        // 骨架期只拼文本，别的类型标出来（不静默吞掉）。
-        let parts: Vec<String> = res["content"]
-            .as_array()
-            .map(|arr| {
-                arr.iter()
-                    .map(|b| match b["type"].as_str() {
-                        Some("text") => b["text"].as_str().unwrap_or_default().to_string(),
-                        Some(other) => format!("[{other}]"),
-                        None => String::new(),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        Ok(parts.join("\n"))
+        Self::take_result(v, &format!("tools/call({name})"))
     }
 }
 
@@ -189,7 +212,7 @@ mod tests {
     use super::*;
     use std::cell::RefCell;
     use std::collections::VecDeque;
-    use std::rc::Rc;
+    use std::sync::{Arc, Mutex};
 
     /// 一个**假的传输** —— 按脚本回话。
     ///
@@ -200,32 +223,33 @@ mod tests {
         replies: RefCell<VecDeque<Value>>,
         /// 记下发出去的方法名（断言用）
         ///
-        /// ⚠️ 用 `Rc<RefCell<…>>` 不是裸 `RefCell` —— 后者 `clone()` 是**深拷贝**，
-        /// 测试里 clone 出来的是另一份空数据（踩过）。
-        sent: Rc<RefCell<Vec<String>>>,
-        notified: Rc<RefCell<Vec<String>>>,
+        /// ⚠️ 用 `Arc<Mutex<…>>`：
+        /// - 不用裸 `RefCell` —— 它 `clone()` 是**深拷贝**，测试里 clone 出来的是另一份空数据（踩过）
+        /// - 也不用 `Rc<RefCell<…>>` —— 那**不是 `Send`**，而 `Transport: Send`（传输要能跨线程，见 transport.rs）
+        sent: Arc<Mutex<Vec<String>>>,
+        notified: Arc<Mutex<Vec<String>>>,
     }
 
     impl Scripted {
         fn new(replies: Vec<Value>) -> Self {
             Self {
                 replies: RefCell::new(replies.into()),
-                sent: Rc::new(RefCell::new(vec![])),
-                notified: Rc::new(RefCell::new(vec![])),
+                sent: Arc::new(Mutex::new(vec![])),
+                notified: Arc::new(Mutex::new(vec![])),
             }
         }
     }
 
     impl Transport for Scripted {
         fn request(&mut self, _id: i64, method: &str, _params: Value) -> Result<Value, McpError> {
-            self.sent.borrow_mut().push(method.to_string());
+            self.sent.lock().unwrap().push(method.to_string());
             self.replies
                 .borrow_mut()
                 .pop_front()
                 .ok_or_else(|| McpError::Transport("脚本用完了".into()))
         }
         fn notify(&mut self, method: &str, _params: Value) -> Result<(), McpError> {
-            self.notified.borrow_mut().push(method.to_string());
+            self.notified.lock().unwrap().push(method.to_string());
             Ok(())
         }
         fn describe(&self) -> String {
@@ -261,8 +285,8 @@ mod tests {
         // ⭐ 认得出"这是界面"（D11 责任②的判据）
         assert!(cap.resources[0].is_ui());
         // 顺序：initialize → tools/list → resources/list，中间夹一条 initialized 通知
-        assert_eq!(&*sent_log.borrow(), &["initialize", "tools/list", "resources/list"]);
-        assert_eq!(&*notified_log.borrow(), &["notifications/initialized"]);
+        assert_eq!(&*sent_log.lock().unwrap(), &["initialize", "tools/list", "resources/list"]);
+        assert_eq!(&*notified_log.lock().unwrap(), &["notifications/initialized"]);
     }
 
     /// ⚠️ 有的 server **没有工具 / 没有资源**（或没实现这两个方法）——
@@ -311,22 +335,27 @@ mod tests {
         assert!(u.mime.contains("mcp-app"));
     }
 
+    /// ⚠️ 这条测的是**契约**：`call_tool` **原样**返回 `result`，**不加工**。
+    ///
+    /// 要是有人"顺手拼成字符串"，这里会炸 —— 那是有意的（拼了就丢结构）。
     #[test]
-    fn call_tool_joins_text_blocks() {
+    fn call_tool_returns_result_verbatim() {
         let t = Scripted::new(vec![
             ok(json!({ "protocolVersion": "x", "serverInfo": {} })),
             ok(json!({ "tools": [] })),
             ok(json!({ "resources": [] })),
             ok(json!({ "content": [
                 { "type": "text", "text": "Echo: hi" },
-                { "type": "image", "data": "..." }
-            ]})),
+                { "type": "image", "data": "BASE64..." }
+            ], "structuredContent": { "n": 1 } })),
         ]);
         let mut c = McpClient::new(Box::new(t));
         c.connect().unwrap();
         let out = c.call_tool("echo", json!({"message":"hi"})).unwrap();
-        assert!(out.contains("Echo: hi"));
-        // ⚠️ 非文本块**标出来**，不静默吞
-        assert!(out.contains("[image]"));
+        // 块数组**原样**在（没被拼成字符串）
+        assert_eq!(out["content"][0]["text"], "Echo: hi");
+        assert_eq!(out["content"][1]["type"], "image");
+        // 非 content 的字段也**没丢**
+        assert_eq!(out["structuredContent"]["n"], 1);
     }
 }

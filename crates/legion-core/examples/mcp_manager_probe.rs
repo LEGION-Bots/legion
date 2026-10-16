@@ -68,7 +68,12 @@ fn main() {
 
             // 真调一个工具
             match m.call_tool("everything", "echo", json!({"message": "manager 实测"})) {
-                Ok(out) => println!("   ✅ 调 echo → {}", out.replace('\n', " ")),
+                // ⚠️ 返回的是**完整 result**（`CallToolResult`），不是拼好的文本 ——
+                //    所以这里自己从 `content` 里取文本打出来。
+                Ok(out) => {
+                    let t = out["content"][0]["text"].as_str().unwrap_or("(无文本)");
+                    println!("   ✅ 调 echo → {t}");
+                }
                 Err(e) => println!("   ⚠️ 调 echo 失败（可能参数名不同）：{e}"),
             }
             m.shutdown("everything").ok();

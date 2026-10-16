@@ -162,8 +162,8 @@ impl McpManager {
         }
     }
 
-    /// 调某个 server 的一个工具。
-    pub fn call_tool(&mut self, id: &str, tool: &str, args: Value) -> Result<String, McpError> {
+    /// 调某个 server 的一个工具（**原样**返回 `CallToolResult`，见 `McpClient::call_tool`）。
+    pub fn call_tool(&mut self, id: &str, tool: &str, args: Value) -> Result<Value, McpError> {
         let entry = self
             .servers
             .get_mut(id)

@@ -32,7 +32,11 @@ use crate::domain::mcp::{McpError, McpTransport};
 ///
 /// ⚠️ 它只做「**发一条、收一条**」—— 协议语义（initialize / tools/list…）在 [`super::client`]。
 /// 分开的理由：**换传输不该动协议**，反之亦然。
-pub trait Transport {
+/// ⚠️ `Send` 是**必须**的（不是顺手加的）：Tauri 的命令是 `async`，
+/// 而 MCP 握手会阻塞几秒（起进程 / 下载），所以那段要 `spawn_blocking` 挪到线程池
+/// ⇒ 传输得能跨线程带走。
+/// （两种实现的成员都是 `Send`：stdio 是 `Child`/管道，http 是 String/Vec。）
+pub trait Transport: Send {
     /// 发一条**请求**并等它的响应。
     ///
     /// ⭐ `id` 是**必须**的（不是 `Transport` 自己生成的）——

@@ -56,10 +56,13 @@ export type Workbench = {
   /**
    * 它作为一个 **MCP App** 的出处（没有 = 内建占位工作台）。
    *
-   * ⚠️ 只有 `serverUrl` + `tool` —— View 的 `ui://` 地址是从 `tools/list`
+   * ⚠️ 只有 `serverId` + `tool` —— View 的 `ui://` 地址是从 `tools/list`
    * **发现**出来的，不在这里手写（曾经有个 `viewUrl`，是夹具期的假替身）。
+   *
+   * ⭐ 2026-10-16：`serverUrl` → **`serverId`**（MCP 连接搬 Rust 后，
+   * 前端只知道"哪个 server"（注册表里的键），不知道"怎么连"——那是 Rust 的事）。
    */
-  mcp?: { serverUrl: string; tool: string };
+  mcp?: { serverId: string; tool: string };
 };
 
 /** 内建演示内容（快通道用；真工作台由 MCP App 自己渲染） */

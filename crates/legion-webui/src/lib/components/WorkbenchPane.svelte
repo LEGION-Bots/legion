@@ -69,7 +69,7 @@
     const target: WorkbenchTarget = {
       agentId, // ⭐ 各一份实例：实例属于会话
       id: wb.id,
-      serverUrl: wb.mcp.serverUrl,
+      serverId: wb.mcp.serverId,
       tool: wb.mcp.tool,
     };
     sessions.sync(target, el);

@@ -28,17 +28,10 @@
  *   `bus.emit(...)`，去 `lib/events/wire.ts` 接线（唯一知道"谁关心什么"的地方）。见 docs/design.md D13。
  */
 
-import {
-  Client,
-  StreamableHTTPClientTransport,
-} from "@modelcontextprotocol/client";
-import {
-  AppBridge,
-  PostMessageTransport,
-  getToolUiResourceUri,
-} from "@modelcontextprotocol/ext-apps/app-bridge";
+import { AppBridge, PostMessageTransport } from "@modelcontextprotocol/ext-apps/app-bridge";
 import type { McpUiStyles } from "@modelcontextprotocol/ext-apps/app-bridge";
 import { readHostStyles } from "$lib/theme/host-styles";
+import { ipc } from "$lib/ipc";
 
 /** 宿主的自我介绍（握手时发给 View） */
 export const HOST_INFO = { name: "legion", version: "0.1.0" } as const;
@@ -51,13 +44,23 @@ export type UiTool = {
   resourceUri: string;
 };
 
-/** 到一个 MCP server 的连接 */
+/**
+ * 到一个 MCP server 的**连接**（⭐ 2026-10-16 起：**前端不持 MCP client 了**）。
+ *
+ * ## 为什么变了
+ *
+ * 实测：**stdio 型 server 前端物理上连不上**（管道 fd 属于 spawn 它的进程，
+ * webview 够不到）⇒ MCP client 搬到了 **Rust**。
+ *
+ * ⇒ 这个"连接"现在是个**句柄**：只记 `id`（Rust 注册表里的键）+
+ *   前端关心的能力面。**前端不再认识 MCP 原语**。
+ */
 export type ServerConnection = {
-  url: string;
-  client: Client;
+  /** MCP server 的 id（Rust 侧注册表里的键）—— **不是 url 了** */
+  id: string;
   /** 该 server 的全部工具名 */
   tools: string[];
-  /** 其中带 UI 的（= 工作台） */
+  /** 其中带 UI 的（= 可做工作台的那些） */
   uiTools: UiTool[];
 };
 
@@ -107,26 +110,27 @@ const textOf = (content: unknown): string =>
  * ⭐ 这正是一条工作台的生命周期起点：**平台域挂载 server → 发现 ui:// → 登记左栏图标**。
  */
 export async function connectServer(
-  url: string,
+  id: string,
   emit: HostEmit = () => {},
 ): Promise<ServerConnection> {
   const log = logVia(emit);
-  log("① 连接 MCP server …");
-  const client = new Client(HOST_INFO);
-  await client.connect(new StreamableHTTPClientTransport(new URL(url)));
+  log("① 连 MCP server …（**这一步在 Rust 侧**）");
+  // ⭐ 这里原来是 `new Client(...)` + `StreamableHTTPClientTransport` 直连 ——
+  //    现在换成一条 IPC：**spawn 子进程 / 建连接 / 握手全在 Rust**。
+  const view = await ipc.call("startMcpServer", { id });
 
-  const { tools } = await client.listTools();
-  const uiTools: UiTool[] = [];
-  for (const t of tools) {
-    const uri = getToolUiResourceUri(t as never);
-    if (uri) uiTools.push({ name: t.name, title: t.title, resourceUri: uri });
-  }
+  // ⚠️ UI 地址由 **Rust 从工具的 `_meta` 解析好**（`tool.uiResource`）——
+  //    前端不再自己调 `getToolUiResourceUri`（少一个要跟协议对齐的地方）。
+  const uiTools: UiTool[] = view.tools
+    .filter((t) => t.uiResource)
+    .map((t) => ({ name: t.name, resourceUri: t.uiResource as string }));
+
   log(
-    `   ✓ 连上，${tools.length} 个工具，其中带 UI 的 ${uiTools.length} 个：` +
+    `   ✓ 连上（${view.status}），${view.tools.length} 个工具，其中带 UI 的 ${uiTools.length} 个：` +
       (uiTools.map((t) => t.name).join(", ") || "（无）"),
   );
 
-  return { url, client, tools: tools.map((t) => t.name), uiTools };
+  return { id, tools: view.tools.map((t) => t.name), uiTools };
 }
 
 /** 读 UI 资源（`ui://` → 打包好的 HTML）。这才是 View 的正确来源。 */
@@ -136,12 +140,9 @@ export async function readUiResource(
   emit: HostEmit = () => {},
 ): Promise<string> {
   const log = logVia(emit);
-  log(`② 读 UI 资源 ${uri} …`);
-  const res = await conn.client.readResource({ uri });
-  const first = res.contents?.[0] as
-    | { text?: string; blob?: string }
-    | undefined;
-  const html = first?.text ?? "";
+  log(`② 读 UI 资源 ${uri} …（**这一步也在 Rust 侧**）`);
+  // ⭐ 这就是「host 要交给 iframe 的那份 HTML」—— Rust 读好、经 IPC 递过来。
+  const { html } = await ipc.call("readMcpUiResource", { id: conn.id, uri });
   log(`   ✓ ${html.length} 字节`);
   return html;
 }
@@ -162,13 +163,19 @@ export async function readUiResource(
  *   | ③ `tools/call`             | `bridge.oncalltool`           | 默认转发，开箱即通 |
  */
 export function createBridge(
-  client: Client,
+  conn: ServerConnection,
   emit: HostEmit = () => {},
   styles: McpUiStyles = readHostStyles(),
 ) {
   const log = logVia(emit);
   const bridge = new AppBridge(
-    client, // ← 传 client：bridge 会替 View 把 tools/call 转发给 server
+    // ⭐ **传 `null`**（2026-10-16 起）—— MCP client 在 Rust，前端没有它。
+    //
+    // 官方文档原话：*When `null`, you must register handlers manually using
+    // the `oncalltool`, `onlistresources`, etc. setters.*
+    // ⇒ 所以下面那些 handler **不是可选的**：不设，View 一调就报
+    //   `No oncalltool handler set`。
+    null,
     HOST_INFO,
     { openLinks: {}, serverTools: {}, serverResources: {} },
     {
@@ -210,11 +217,23 @@ export function createBridge(
     return {};
   };
 
-  // ---- ③ tools/call：**不设 oncalltool** ----
-  // 不设 = 用 SDK 默认实现（自动转发给 client）→ 开箱即通。
-  // TODO(#event-bus): 要把工具往返也纳入统一事件流，得显式接管 oncalltool ——
-  //   但别照抄默认实现（它可能还带 progress 等行为，抄漏了就是回退）。
-  //   接管前先在试验台 (`src/probe/`) 验一遍行为等价。
+  // ---- ③ tools/call：⭐ **显式接管**（因为 client 传了 null）----
+  //
+  // 转发链：View → postMessage → 这里 → **IPC** → Rust(MCP client) → server
+  //
+  // ⚠️ 这是 `client=null` 之后**必须**设的 handler（官方文档明说）。
+  //    原来靠 SDK 默认实现（自动转发给本地 client），现在本地没 client 了。
+  bridge.oncalltool = async (params) => {
+    log(`   ← View 调工具：${params.name}`);
+    const result = await ipc.call("callMcpTool", {
+      id: conn.id,
+      tool: params.name,
+      args: (params.arguments ?? {}) as Record<string, unknown>,
+    });
+    // ⚠️ `result` 是**完整 CallToolResult**（Rust 侧原样透传，没拼成文本）——
+    //    所以直接还给 View，不做加工。
+    return result as never;
+  };
 
   bridge.onopenlink = async ({ url }) => {
     emit({ type: "open-link", url });
@@ -367,9 +386,12 @@ export async function feedTool(
   const log = logVia(emit);
   log(`⑤ 喂数据：${toolName}(${JSON.stringify(args)})`);
   bridge.sendToolInput({ arguments: args });
-  const result = await conn.client.callTool({
-    name: toolName,
-    arguments: args,
+  // ⭐ 同一条 IPC（跟 View 自己点按钮调工具走的是**同一个命令**）——
+  //    "宿主喂数据"和"View 要数据"在 MCP 层本来就是一回事。
+  const result = await ipc.call("callMcpTool", {
+    id: conn.id,
+    tool: toolName,
+    args,
   });
   bridge.sendToolResult(result as never);
   log("   ✓ 已推送 tool-result");

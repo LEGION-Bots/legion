@@ -13,9 +13,86 @@
 //! ides 的教训：壳里塞了 gateway/cloud/balance/provider… → `src-tauri` 3181 行
 //! → 壳变"启动器" → 必须打包才能测。**别重犯。**
 
+use std::sync::{Arc, Mutex};
+
+use legion_core::domain::mcp::McpServerStatus;
 use legion_core::{
-    default_profiles_root, AgentProfile, FsProfileStore, PlatformToolset, ProfileStore,
+    default_profiles_root, AgentProfile, FsProfileStore, McpManager, McpServerConfig,
+    PlatformToolset, ProfileStore,
 };
+
+/// **平台状态** —— 进程内那些"活着的东西"（MCP manager 现在只有它一个）。
+///
+/// ## ⚠️ 这算不算"壳里写逻辑"？（自问自答，免得越线）
+///
+/// **不算**。判据：这里只有**生命周期**，没有**业务判断** ——
+/// 跟 AGENTS.md §3 允许适配器做的「生命周期管理 / 格式转换」同类。
+/// 业务（哪些 server、起没起、工具有哪些）**全在 `legion-core`**，且已单测。
+///
+/// ⚠️ 为什么必须住壳：**进程内单例**。MCP server 是**子进程**，
+/// 它由"谁 spawn 的"决定归谁 —— 前端（webview）根本够不到（见 v3 图）。
+///
+/// `Arc<Mutex<…>>` 而不是裸 `Mutex`：命令是 `async`，
+/// 阻塞操作要 `spawn_blocking` 挪到线程池（否则会卡住 IPC）。
+/// 挪过去就得 `move` 一个**能带进闭包**的引用 ⇒ `Arc`。
+struct PlatformState {
+    mcp: Arc<Mutex<McpManager>>,
+}
+
+/// 给前端的 **MCP server 视图**（把 core 的配置 + 状态拍平成一个形状）。
+///
+/// ⚠️ 为什么"拍平"而不是直接转 core 的枚举：前端不该认识 Rust 的枚举布局
+/// （那是适配器的活 —— **只翻译**）。前端要的是"id/名字/状态/有什么用"。
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct McpServerView {
+    id: String,
+    name: String,
+    /// `"stopped" | "ready" | "failed"`（前端只认字符串，不认枚举布局）
+    status: String,
+    /// `status == failed` 时的原因（**不猜**，是 core 给的）
+    error: Option<String>,
+    /// 就绪时有：它有哪些工具
+    tools: Vec<legion_core::ToolDescriptor>,
+    /// 就绪时有：它提供哪些**界面资源**（`ui://` 那些 = 可做工作台的）
+    ui_resources: Vec<UiResourceView>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UiResourceView {
+    uri: String,
+    mime: Option<String>,
+    name: Option<String>,
+}
+
+fn view_of(cfg: &McpServerConfig, st: &McpServerStatus) -> McpServerView {
+    let mut v = McpServerView {
+        id: cfg.id.clone(),
+        name: cfg.name.clone(),
+        status: match st {
+            McpServerStatus::Stopped => "stopped".into(),
+            McpServerStatus::Ready(_) => "ready".into(),
+            McpServerStatus::Failed { .. } => "failed".into(),
+        },
+        error: None,
+        tools: vec![],
+        ui_resources: vec![],
+    };
+    match st {
+        McpServerStatus::Ready(cap) => {
+            v.tools = cap.tools.clone();
+            v.ui_resources = cap
+                .resources
+                .iter()
+                .map(|r| UiResourceView { uri: r.uri.clone(), mime: r.mime.clone(), name: r.name.clone() })
+                .collect();
+        }
+        McpServerStatus::Failed { why } => v.error = Some(why.clone()),
+        McpServerStatus::Stopped => {}
+    }
+    v
+}
 
 /// 骨架探针：验证前端 ↔ Rust IPC 链路通。
 #[tauri::command]
@@ -83,13 +160,144 @@ fn list_platform_tools() -> PlatformToolsResult {
     }
 }
 
+// ============ ⭐ MCP 管理（工作台那一路）============
+//
+// ## 为什么这几条命令必须是命令（不能前端直连）
+//
+// 2026-10-16 实测：**stdio 型 server 前端物理上连不上** ——
+// 管道 fd 属于 spawn 它的进程，webview 是独立进程，够不到。
+// 而 stdio 正是本地 MCP 的主流形态（`npx xxx`）。
+//
+// ⇒ 连 MCP server 这件事**只能在 Rust**。前端从此只做两件：
+//   ① 渲染 View（iframe）② 收发 `ui/*` 消息。
+//
+// ⚠️ 每条命令都**只做三件事**：拿锁 → 叫 core 干活 → 把结果转成前端形状。
+// 一行业务判断都没有（哪些 server / 起没起 / 工具有哪些，全在 core，且已单测）。
+
+/// 把一次 `McpManager` 操作挪到**线程池**跑。
+///
+/// ⚠️ 为什么必须挪：MCP 握手可能是**几秒**的事（`npx` 要下载、进程要起）。
+/// 同步命令会**卡住 IPC**（界面像死了一样）。
+///
+/// （这是**生命周期/调度**，不是业务 —— 壳该做的。）
+async fn with_mcp<T, F>(state: &tauri::State<'_, PlatformState>, f: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce(&mut McpManager) -> Result<T, String> + Send + 'static,
+{
+    let mcp = state.mcp.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut m = mcp.lock().map_err(|e| format!("MCP manager 锁坏了：{e}"))?;
+        f(&mut m)
+    })
+    .await
+    .map_err(|e| format!("后台任务失败：{e}"))?
+}
+
+/// 登记一个 MCP server 的配置（**不启动**）。
+///
+/// ⚠️ 配置从哪来是个**未决问题**（todo: `mcp-config-store`）——
+/// 骨架期先由前端把 demo 配置灌进来，链路先通。
+#[tauri::command]
+async fn register_mcp_server(
+    config: McpServerConfig,
+    state: tauri::State<'_, PlatformState>,
+) -> Result<(), String> {
+    with_mcp(&state, move |m| m.register(config).map_err(|e| e.to_string())).await
+}
+
+/// 列出注册表（有哪些 server + 各自状态 + 就绪时的工具/界面资源）。
+#[tauri::command]
+async fn list_mcp_servers(
+    state: tauri::State<'_, PlatformState>,
+) -> Result<Vec<McpServerView>, String> {
+    with_mcp(&state, |m| {
+        Ok(m.list().iter().map(|(_, cfg, st)| view_of(cfg, st)).collect())
+    })
+    .await
+}
+
+/// ⭐ **启动**一个 server（spawn 子进程 / 建 HTTP 连接）并握手 —— 然后返回它的能力面。
+///
+/// 前端拿到 `tools` / `uiResources` 就能：挂图标、开工作台、读界面。
+#[tauri::command]
+async fn start_mcp_server(
+    id: String,
+    state: tauri::State<'_, PlatformState>,
+) -> Result<McpServerView, String> {
+    with_mcp(&state, move |m| {
+        m.start(&id).map_err(|e| e.to_string())?;
+        // 起完再取一次视图（此时状态已是 Ready，带上了工具/资源）
+        let (_, cfg, st) = m
+            .list()
+            .into_iter()
+            .find(|(sid, _, _)| *sid == id)
+            .ok_or_else(|| format!("刚启动就找不到了：{id}"))?;
+        Ok(view_of(cfg, st))
+    })
+    .await
+}
+
+/// 停一个 server（收进程 / 断连接）。配置**留着**（下次还能起）。
+#[tauri::command]
+async fn stop_mcp_server(
+    id: String,
+    state: tauri::State<'_, PlatformState>,
+) -> Result<(), String> {
+    with_mcp(&state, move |m| m.shutdown(&id).map_err(|e| e.to_string())).await
+}
+
+/// 调某个 server 的一个工具 —— ⭐ **View 里点的按钮走的就是这条**。
+///
+/// （View → postMessage → 前端 → **IPC** → Rust(MCP client) → stdio → server）
+#[tauri::command]
+async fn call_mcp_tool(
+    id: String,
+    tool: String,
+    args: serde_json::Value,
+    state: tauri::State<'_, PlatformState>,
+) -> Result<serde_json::Value, String> {
+    with_mcp(&state, move |m| m.call_tool(&id, &tool, args).map_err(|e| e.to_string())).await
+}
+
+/// ⭐ 读一份界面资源（`ui://` → HTML）—— **host 要交给 iframe 的就是它**。
+///
+/// （D11 责任②：发现 + 读出 `ui://` 资源。前端只是把这段 HTML 塞进 iframe。）
+#[derive(serde::Serialize)]
+struct UiHtml {
+    html: String,
+    mime: String,
+}
+
+#[tauri::command]
+async fn read_mcp_ui_resource(
+    id: String,
+    uri: String,
+    state: tauri::State<'_, PlatformState>,
+) -> Result<UiHtml, String> {
+    with_mcp(&state, move |m| {
+        let u = m.read_ui(&id, &uri).map_err(|e| e.to_string())?;
+        Ok(UiHtml { html: u.html, mime: u.mime })
+    })
+    .await
+}
+
 fn main() {
     tauri::Builder::default()
+        .manage(PlatformState {
+            mcp: Arc::new(Mutex::new(McpManager::new())),
+        })
         .invoke_handler(tauri::generate_handler![
             greet,
             get_version,
             list_agents,
-            list_platform_tools
+            list_platform_tools,
+            register_mcp_server,
+            list_mcp_servers,
+            start_mcp_server,
+            stop_mcp_server,
+            call_mcp_tool,
+            read_mcp_ui_resource
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

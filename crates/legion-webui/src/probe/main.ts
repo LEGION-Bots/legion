@@ -27,8 +27,21 @@ import {
   type ServerConnection,
 } from "../lib/workbench/host";
 import type { AppBridge } from "@modelcontextprotocol/ext-apps/app-bridge";
+import { ipc } from "$lib/ipc";
+import type { McpServerConfig } from "$lib/ipc/contract";
 
-const SERVER_URL = "http://localhost:3001/mcp";
+/**
+ * ⭐ 2026-10-16 起：前端**不再直连** MCP server —— 它给的是一个 **server id**
+ * （Rust 侧注册表里的键）。第一步要先 `registerMcpServer` 把配置灌给 Rust。
+ *
+ * （试验台里硬编码这一份是为了省事；产品路径上"配置从哪来"还没定，见 todo `mcp-config-store`。）
+ */
+const SERVER_ID = "probe-demo";
+const SERVER_CONFIG: McpServerConfig = {
+  id: SERVER_ID,
+  name: "试验台 demo",
+  transport: { kind: "http", url: "http://localhost:3001/mcp", headers: [] },
+};
 
 // ============ 三个落点 ============
 const convo: { role: string; text: string }[] = [];
@@ -98,43 +111,23 @@ let conn: ServerConnection | null = null;
  *
  * ## ⚠️ 截的是 `request`，**不是** `callTool`（实测踩过）
  *
- * 先截了 `client.callTool` —— 结果**只记到我自己发的调用**（`feedTool`），
- * View 里点按钮那次**没记上**。
+ * ⚠️ **2026-10-16 起这段失效了**：MCP client 搬到了 Rust
+ * （stdio 前端物理够不到），前端**不再经手 tools/call 的转发**（那在 Rust 里）。
  *
- * 原因（读源码验证过）：`AppBridge` 转发 View 的 `tools/call` 走的是
- * **`client.request({ method: "tools/call", ... })`** —— 不是 `callTool`
- * （bridge 内部只用了 client 的三个方法：`getServerCapabilities` /
- *  `request` / `setNotificationHandler`）。
+ * ⇒ 工具往返的**观测点也从这儿搬走了**（要么看 Rust 日志，
+ *   要么等事件总线接上 —— TODO(#event-bus)）。
  *
- * ⇒ 截 `request` 能**同时覆盖两条路**（`client.callTool` 内部也是转成 request 的）。
- *
- * 这也是将来要接进事件总线的地方（TODO(#event-bus)）。
+ * 这条痕迹留着有价值：它记下了「以前是怎么看见往返的」，以及
+ * **为什么"截 client"这招现在不管用** —— 不是没写，是那个对象不在了。
  */
-function traceToolCalls(c: ServerConnection) {
-  const orig = c.client.request.bind(c.client);
-  (c.client as { request: unknown }).request = async (req: {
-    method: string;
-    params?: { name?: string; arguments?: unknown };
-  }) => {
-    if (req.method !== "tools/call") return orig(req as never);
-    const t0 = Date.now();
-    const res = await orig(req as never);
-    rounds.unshift({
-      req: `${req.params?.name}(${JSON.stringify(req.params?.arguments ?? {})})  ${Date.now() - t0}ms`,
-      res: JSON.stringify((res as { content?: unknown }).content ?? res).slice(0, 200),
-    });
-    render();
-    return res;
-  };
-}
 
 async function boot() {
   const iframe = $("view") as HTMLIFrameElement;
 
-  // ① 连真 server（产品代码）
-  conn = await connectServer(SERVER_URL, onEvent);
-  traceToolCalls(conn); // 真路径也要看得见往返
-  $("server").textContent = `${SERVER_URL} · ${conn.tools.length} 个工具`;
+  // ① 让 **Rust** 起 server（配置先灌进去，再 start）—— 产品代码
+  await ipc.call("registerMcpServer", SERVER_CONFIG);
+  conn = await connectServer(SERVER_ID, onEvent);
+  $("server").textContent = `${SERVER_ID} · ${conn.tools.length} 个工具`;
 
   const uiTool = conn.uiTools[0];
   if (!uiTool) throw new Error("这个 server 没有带 UI 的工具（_meta.ui.resourceUri）");
@@ -144,7 +137,7 @@ async function boot() {
   const html = await readUiResource(conn, uiTool.resourceUri, onEvent);
 
   // ③ 建 bridge + 接上 View（先 connect，后导航）
-  bridge = createBridge(conn.client, onEvent);
+  bridge = createBridge(conn, onEvent);
   await attachView(bridge, iframe, { kind: "html", html }, onEvent);
 
   $("handshake").textContent = "✓ 已握手";

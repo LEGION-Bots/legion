@@ -86,8 +86,9 @@ export const WORKBENCHES: Workbench[] = [
     src: "官方 quickstart get-time · 真 MCP App（server :3001，View 从 ui:// 读）",
     // ⭐ 真 MCP App：走宿主链路（连 server → 握手 → 喂数据），不是内建演示
     mcp: {
-      // ⭐ 这个地址上真的跑着官方 quickstart（get-time）—— 端到端能连
-      serverUrl: "http://localhost:3001/mcp",
+      // ⭐ 连的是 **Rust 注册表里的一个 id**（不再是 url）——
+      //    配置由 `demo-servers.ts` 在启动时灌给 Rust。
+      serverId: "demo",
       tool: "get-time",
     },
   },

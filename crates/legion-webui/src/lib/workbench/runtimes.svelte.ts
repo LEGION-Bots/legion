@@ -61,7 +61,11 @@ export type WorkbenchTarget = {
    */
   agentId: string;
   id: string;
-  serverUrl: string;
+  /**
+   * ⭐ **MCP server 的 id**（Rust 注册表里的键）—— 2026-10-16 起不再是 url。
+   * 前端只说"哪个 server"，**怎么连是 Rust 的事**（stdio / http 都由它选）。
+   */
+  serverId: string;
   /** 入口工具名 —— View 的 `ui://` 资源地址**从它推导**（`tools/list` 里带出来的） */
   tool: string;
 };
@@ -150,10 +154,10 @@ export function createWorkbenchRuntimes() {
    * 当年那个教训（连接从不复用会泄漏，把浏览器拖死）仍然成立 ——
    * 所以是"按会话缓存"而不是"每次新建"。
    */
-  function getConnection(connKey: string, url: string, emit: HostEmit) {
+  function getConnection(connKey: string, serverId: string, emit: HostEmit) {
     let p = conns.get(connKey);
     if (!p) {
-      p = connectServer(url, emit).catch((e) => {
+      p = connectServer(serverId, emit).catch((e) => {
         conns.delete(connKey);
         throw e;
       });
@@ -189,8 +193,8 @@ export function createWorkbenchRuntimes() {
     void (async () => {
       try {
         const conn = await getConnection(
-          `${target.agentId}:${target.serverUrl}`,
-          target.serverUrl,
+          `${target.agentId}:${target.serverId}`,
+          target.serverId,
           emit,
         );
         if (cancelled) return;
@@ -211,7 +215,8 @@ export function createWorkbenchRuntimes() {
         const html = await readUiResource(conn, uiTool.resourceUri, emit);
         if (cancelled) return;
 
-        const bridge = createBridge(conn.client, emit);
+        // ⭐ 传 `conn`（不是 `conn.client` —— MCP client 现在在 Rust 了）
+        const bridge = createBridge(conn, emit);
         await attachView(bridge, el, { kind: "html", html }, emit);
         if (cancelled) return;
 

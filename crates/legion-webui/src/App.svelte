@@ -7,6 +7,7 @@
   import { createChatStore } from "$lib/chat/chatStore.svelte";
   import { createWorkbenchStore } from "$lib/workbench/store.svelte";
   import { getWorkbenchRuntimes } from "$lib/workbench/runtimes.svelte";
+  import { registerDemoServers } from "$lib/workbench/demo-servers";
   import { getBus, eventLog, eventStats, clearEventLog } from "$lib/events/bus.svelte";
   import { wireEvents } from "$lib/events/wire";
   import { setupTelemetry } from "$lib/telemetry";
@@ -74,6 +75,10 @@
       (window as unknown as { __WB__?: unknown }).__WB__ = wb;
       (window as unknown as { __TELEMETRY__?: unknown }).__TELEMETRY__ = telemetry;
     }
+
+    // ⭐ 把"要连哪些 MCP server"灌给 **Rust**（配置的临时落点，见 demo-servers.ts）。
+    //    ⚠️ **要 await** —— 不然用户点开工作台时，Rust 还不知道有这个 server。
+    await registerDemoServers();
 
     await chat.connect();
     await loadMessages(wb.view.agent.id);

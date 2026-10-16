@@ -95,10 +95,12 @@ fn 一份规格() -> AgentSpec {
                 ToolDescriptor {
                     name: "publish_post".into(),
                     description: Some("发一条内容".into()),
+                    ui_resource: None,
                 },
                 ToolDescriptor {
                     name: "delete_draft".into(),
                     description: None,
+                    ui_resource: None,
                 },
             ],
         }],

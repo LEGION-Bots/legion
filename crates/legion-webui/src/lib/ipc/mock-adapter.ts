@@ -1,4 +1,10 @@
-import type { Agent, ChatMessage, ToolDescriptor } from "./contract";
+import type {
+  Agent,
+  ChatMessage,
+  McpServerConfig,
+  McpServerView,
+  ToolDescriptor,
+} from "./contract";
 import type {
   CommandArgs,
   CommandName,
@@ -86,7 +92,114 @@ export const mockHandlers: MockHandlers = {
     await maybeDelay();
     return { tools: MOCK_PLATFORM_TOOLS };
   },
+
+  // ============ MCP（工作台那一路）============
+  //
+  // ⚠️ **这一组 mock 的性质跟别的不一样**，说清楚：
+  //
+  // 真实现里 MCP **必须**在 Rust（stdio 前端物理够不到，见 contract.ts）。
+  // 所以浏览器（mock 模式）里**根本没有真链路可走** ——
+  // mock 这儿给的是**夹具**：一个"像是连上了"的假 server。
+  //
+  // ⇒ 它验的是「**UI 拿到能力面之后能做什么**」（渲染 View / 收发 ui/*），
+  //   **验不了**「Rust 连得对不对」—— 那必须走**慢通道**（真 Tauri + 真 server）。
+  //
+  // 判据（AGENTS.md §2.1）：**一条命令能到达 + 每次结果一样**。
+  // 下面有个极简的小状态（register/start/stop 会改）——那是**命令的夹具**，
+  // 不是"靠交互自己长"的模拟器（初始值每次都一样）。
+
+  registerMcpServer: async (cfg) => {
+    await maybeDelay();
+    mockMcpRegistry.set(cfg.id, { config: cfg, status: "stopped" });
+  },
+
+  listMcpServers: async () => {
+    await maybeDelay();
+    return [...mockMcpRegistry.values()].map(mockMcpView);
+  },
+
+  startMcpServer: async ({ id }) => {
+    await maybeDelay();
+    const e = mockMcpRegistry.get(id);
+    if (!e) throw new Error(`没有这个 server：${id}`);
+    e.status = "ready"; // ⭐ 起完就"就绪"（真实现会真的 spawn + 握手）
+    return mockMcpView(e);
+  },
+
+  stopMcpServer: async ({ id }) => {
+    await maybeDelay();
+    const e = mockMcpRegistry.get(id);
+    if (e) e.status = "stopped";
+  },
+
+  callMcpTool: async ({ tool }) => {
+    await maybeDelay();
+    // 夹具：固定回一句。真实现会走 IPC → Rust → server。
+    return `【MOCK】${tool} 的结果（假数据，没碰真 server）`;
+  },
+
+  readMcpUiResource: async ({ uri }) => {
+    await maybeDelay();
+    return { html: MOCK_UI_HTML(uri), mime: "text/html;profile=mcp-app" };
+  },
 };
+
+// ---------- MCP 夹具 ----------
+
+type MockMcpEntry = {
+  config: McpServerConfig;
+  status: "stopped" | "ready";
+};
+
+/** mock 的注册表（**只活在内存里**，刷新页面就没了 —— 夹具该有的样子）。 */
+const mockMcpRegistry = new Map<string, MockMcpEntry>();
+
+/**
+ * ⚠️ **工具名必须跟 `workbench/fixtures.ts` 对齐**（那里写的是 `tool: "get-time"`）——
+ * 两处对不上，前端就会"找不到这个 ui 工具"（跟 `mockAgents` ↔ fixtures 的 id 同一条纪律）。
+ */
+const MOCK_UI_TOOL = "get-time";
+const MOCK_UI_URI = "ui://mock/app.html";
+
+function mockMcpView(e: MockMcpEntry): McpServerView {
+  const ready = e.status === "ready";
+  return {
+    id: e.config.id,
+    name: e.config.name,
+    status: e.status,
+    tools: ready
+      ? [{ name: MOCK_UI_TOOL, description: "打开工作台（夹具）", uiResource: MOCK_UI_URI }]
+      : [],
+    uiResources: ready ? [{ uri: MOCK_UI_URI, mime: "text/html;profile=mcp-app" }] : [],
+  };
+}
+
+/**
+ * mock 的"界面 HTML" —— 一个**最小页面**，够验渲染 + 收发消息就行。
+ *
+ * ⚠️ 这里**故意不假装是真工作台**（不再指 3001 那个真 server）：
+ * 快通道验的是 UI 逻辑，不是"真 server 长什么样" —— 那是慢通道的活。
+ * 所以它只有：一个标题、一个按钮（调工具）、一个"说话"按钮（ui/message）。
+ */
+const MOCK_UI_HTML = (uri: string) => `<!doctype html>
+<html><head><meta charset="utf-8"><title>Mock View</title>
+<style>
+  body{margin:0;font:14px/1.7 -apple-system,"PingFang SC",sans-serif;color:#dcdce3;background:#101015;padding:18px}
+  h1{font-size:15px;margin:0 0 6px}
+  code{color:#8fc6e0}
+  button{margin:8px 8px 0 0;padding:6px 12px;border-radius:7px;border:1px solid #2c2c36;background:#181820;color:#dcdce3;cursor:pointer}
+  button:hover{background:#1e1e28}
+  .note{color:#6b6b75;font-size:12px;margin-top:12px}
+</style></head>
+<body>
+  <h1>Mock 工作台</h1>
+  <div>资源：<code>${uri}</code></div>
+  <div>
+    <button onclick="parent.postMessage({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'open',arguments:{}}},'*')">调一个工具</button>
+    <button onclick="parent.postMessage({jsonrpc:'2.0',id:2,method:'ui/message',params:{role:'user',content:[{type:'text',text:'这是从 mock 工作台说的一句话'}]}},'*')">说一句话</button>
+  </div>
+  <div class="note">⚠️ 这是<b>夹具</b>，不是真 MCP App —— 真链路要走慢通道（真 Tauri + 真 server）。</div>
+</body></html>`;
 
 /**
  * 假平台工具列表（夹具 —— 每次一样）。

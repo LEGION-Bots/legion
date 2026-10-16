@@ -63,6 +63,7 @@ fn 能自己组一个集() {
     let custom = PlatformToolset::new(vec![ToolDescriptor {
         name: "legion_clock".to_string(),
         description: Some("读当前时间".to_string()),
+        ui_resource: None,
     }]);
     assert_eq!(custom.tools().len(), 1);
     assert_eq!(custom.tools()[0].name, "legion_clock");

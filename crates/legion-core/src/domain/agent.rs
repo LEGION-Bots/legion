@@ -100,9 +100,29 @@ pub struct WorkbenchMount {
 /// ⚠️ `Serialize` 是给 **IPC 用的**：前端要列出平台工具（`listPlatformTools`），
 /// 而它是**消费者、不是定义者** —— 所以形状得能过线。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ToolDescriptor {
     pub name: String,
     pub description: Option<String>,
+    /// ⭐ 这条工具**带界面**时，界面的 `ui://` 地址（**MCP App** 的入口）。
+    ///
+    /// ## 为什么在这一格上（而不是另起一张表）
+    ///
+    /// 因为"是不是工作台"**是工具的属性**（D8：有 UI + 标记 = 工作台）。
+    /// 另起一张 map 就等于**两份真相**（工具改了、表忘了改）。
+    ///
+    /// ## 从哪来
+    ///
+    /// `tools/list` 每条工具的 `_meta` 里，**两种写法都要认**：
+    /// - `_meta.ui.resourceUri`（新）
+    /// - `_meta["ui/resourceUri"]`（旧）
+    ///
+    /// ⚠️ 这是照抄官方 `getToolUiResourceUri`（ext-apps）的行为，不是猜的。
+    /// 它同时还要求**必须以 `ui://` 开头** —— 不满足算**错**（官方直接 throw）。
+    ///
+    /// ⚠️ 平台工具**永远 `None`**（它们没有界面）—— 共用一个类型是 D8 的
+    /// 「agent 眼里形状一样」，不是"它们真的一样"。
+    pub ui_resource: Option<String>,
 }
 
 // ============ ② 进出的形状 ============

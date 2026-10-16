@@ -27,6 +27,56 @@ export type ToolCall = {
 export type ToolDescriptor = {
   name: string;
   description?: string;
+  /**
+   * ⭐ 这条工具**带界面**时，界面的 `ui://` 地址（**MCP App 的入口**）。
+   *
+   * 有它 = 这条工具能当**工作台**打开（D8）。
+   * 从 `tools/list` 的 `_meta` 来（Rust 侧已解析好两种写法）。
+   *
+   * ⚠️ 平台工具**永远没有**（它们没有界面）。
+   */
+  uiResource?: string;
+};
+
+// ---------- MCP（工作台那一路）----------
+
+/** 怎么连一个 MCP server（跟 core 的 `McpTransport` 对齐）。 */
+export type McpTransport =
+  /** 本地子进程，走 stdin/stdout —— ⚠️ **只有 Rust 做得来**（前端够不到那个 fd） */
+  | { kind: "stdio"; command: string; args: string[]; env: [string, string][] }
+  /** 远程，走 Streamable HTTP */
+  | { kind: "http"; url: string; headers: [string, string][] };
+
+/** 一个 MCP server 的配置（"它是什么、怎么连"）。 */
+export type McpServerConfig = {
+  id: string;
+  name: string;
+  transport: McpTransport;
+};
+
+/** 一条界面资源（`ui://` 那些）。 */
+export type McpUiResource = {
+  uri: string;
+  mime?: string;
+  name?: string;
+};
+
+/**
+ * 一个 MCP server 的**视图**（配置 + 状态拍平，给前端用）。
+ *
+ * ⚠️ 判据：前端**不该认识 Rust 的枚举布局**（那是适配器的活 —— 只翻译）。
+ * 所以状态是字符串，不是枚举。
+ */
+export type McpServerView = {
+  id: string;
+  name: string;
+  status: "stopped" | "ready" | "failed";
+  /** `status === "failed"` 时的原因（不猜，是 server 给的） */
+  error?: string;
+  /** 就绪时有：它有哪些工具 */
+  tools: ToolDescriptor[];
+  /** 就绪时有：它提供哪些界面资源 */
+  uiResources: McpUiResource[];
 };
 
 /** 一条聊天消息 */
@@ -158,6 +208,60 @@ export interface Commands {
   listPlatformTools: {
     args: Record<string, never>;
     result: { tools: ToolDescriptor[] };
+  };
+
+  // ============ ⭐ MCP（工作台那一路 —— 真连接、要起进程）============
+  //
+  // ## 为什么这一组必须在 Rust（2026-10-16 实测）
+  //
+  // **stdio 型 server 前端物理上连不上** —— 管道 fd 属于 spawn 它的进程，
+  // webview 是独立进程，够不到。而 stdio 正是本地 MCP 的主流形态（`npx xxx`）。
+  //
+  // ⇒ 前端从此**不认识 MCP 原语**（`initialize` / `tools/call`…），只做两件：
+  //   ① 渲染 View（iframe）② 收发 `ui/*` 消息。
+  //   View 里点按钮调工具那条路：View → postMessage → 前端 → **IPC** → Rust → server。
+  //
+  // ## ⚠️ 参数名**一律用单字**（id / tool / uri / args / config）
+  //
+  // 因为**多词参数名的大小写行为没在真 Tauri 里实测过**
+  // （命令名那个坑踩过：`listAgents` 必须写 `list_agents`，见 `naming.ts`）。
+  // 用单字**结构上避开**这个问题 —— 但**这是规避，不是结论**：
+  // 待慢通道实测"参数名到底转不转"，见 todo。
+  /** 登记一个 MCP server 的配置（**不启动**）。配置从哪来是未决问题（todo）。 */
+  registerMcpServer: {
+    args: McpServerConfig;
+    result: void;
+  };
+  /** 注册表：有哪些 server + 各自状态（就绪时带工具/界面资源）。 */
+  listMcpServers: {
+    args: Record<string, never>;
+    result: McpServerView[];
+  };
+  /** ⭐ **启动**（spawn 子进程 / 建 HTTP 连接）并握手 —— 返回它的能力面。 */
+  startMcpServer: {
+    args: { id: string };
+    result: McpServerView;
+  };
+  /** 停一个 server（收进程）。配置留着。 */
+  stopMcpServer: {
+    args: { id: string };
+    result: void;
+  };
+  /**
+   * ⭐ 调一个工具 —— **View 里点的按钮走的就是这条**。
+   *
+   * ⚠️ 返回的是**完整 `CallToolResult`**（`content` 块数组 + 可选
+   * `structuredContent`），**不是拼好的字符串** —— 因为拼了就丢结构，
+   * 而这是契约（改成 `unknown` 是诚实的：MCP 的形状由协议定，不由我们定）。
+   */
+  callMcpTool: {
+    args: { id: string; tool: string; args: Record<string, unknown> };
+    result: unknown;
+  };
+  /** ⭐ 读一份界面资源（`ui://` → HTML）—— **要交给 iframe 的就是它**。 */
+  readMcpUiResource: {
+    args: { id: string; uri: string };
+    result: { html: string; mime: string };
   };
 }
 

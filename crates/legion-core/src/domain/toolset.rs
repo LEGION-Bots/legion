@@ -59,6 +59,9 @@ impl PlatformToolset {
                  不带参数=读当前；带 mode 参数=切换（跟人在设置界面上点的是同一个实现）。"
                     .to_string(),
             ),
+            // ⚠️ 平台工具**没有界面** ⇒ 永远 None。
+            //    （`ui_resource` 是给**工作台**用的：MCP 那条路的工具才有。）
+            ui_resource: None,
         }])
     }
 
