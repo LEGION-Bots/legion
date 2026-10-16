@@ -368,6 +368,7 @@ legion/
 ├── docs/
 │   ├── design.md           # 设计思路（为什么这么想 / 取舍 / 待定项）
 │   ├── business.md         # 商业化 / 合规调研（形态·收费·备案·ICP·案例）
+│   ├── telemetry.md        # 埋点上报：需求 + 采集端点协议（给 tckm.ten）
 │   ├── design/             # UI 设计稿（每版一份，编号递增，见 §1.0）
 │   │   ├── README.md           # 版本表 + 规矩
 │   │   └── v1-legion-ui-preview.html
