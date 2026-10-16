@@ -22,9 +22,21 @@
   **「自动」模式做不到跟随系统**。要支持自动，得改成 `color-scheme: light dark`。
   （本稿已按 `light dark` 画。）
 
+  ## ⚠️ 一条留给后人的规矩（这版踩到的）
+
+  **本稿是"v6 的样式 + 本版新增" 拼在一个文件里的 ⇒ 类名必须加前缀，别撞。**
+
+  踩到的事：我给设置行起了 `.row`，而 **v6 里早有一个 `.row`**
+  （工作台列表行，带 `background` + `border-radius`）⇒
+  设置行**凭空多了个背景方块 + 圆角 + 边距**，看起来"卡片边距怪怪的"。
+
+  ⇒ 规矩：**新增区块的类名统一加 `s-` 前缀**（本稿的 `s-sheet` / `s-row` / `s-seg` …
+  都是），改版时先 grep 一遍有没有重名。
+
   ## 待定（过稿时拍）
 
-  - 面板尺寸 / 遮罩浓淡（现在：900×604，遮罩 alpha .42 + blur 4px）
+  - 面板尺寸（现 1120×720；只有一个设置项 ⇒ 下半部分留白较多，看要不要收）
+  - 遮罩浓淡（现 alpha .42 + blur 4px）
   - 左侧分类先摆了几个灰的（快捷键/通用/模型/授权/关于）—— **只是样子**，
     真做哪个由后续排期定
   - 「效果预览」条是我加的（让主题设置可见）—— 觉得多余可去掉
@@ -404,7 +416,7 @@ svg{ display:block; }
 /* ════════════════ ⭐ v7 新增：设置覆盖层 ════════════════
    为什么是覆盖层（煊拍）：主区域切走会让用户"不知道跑哪去了"；
    覆盖层 = 盖在上面，关掉还在原处 ⇒ 心智模型直接。 */
-.overlay{
+.s-overlay{
   position:absolute; inset:0; z-index:50;
   background:rgba(0,0,0,.42);
   -webkit-backdrop-filter:blur(4px); backdrop-filter:blur(4px);
@@ -414,8 +426,8 @@ svg{ display:block; }
 @keyframes ovIn{ from{opacity:0} to{opacity:1} }
 .overlay[hidden]{ display:none; }
 
-.sheet{
-  width:900px; height:604px;
+.s-sheet{
+  width:1120px; height:720px;
   max-width:calc(100% - 72px); max-height:calc(100% - 72px);
   background:var(--pane);
   border-radius:var(--r-pane);
@@ -425,119 +437,119 @@ svg{ display:block; }
 }
 @keyframes shIn{ from{ transform:translateY(8px) scale(.99); opacity:.6 } to{ transform:none; opacity:1 } }
 
-.sheet-head{
+.s-sheet-head{
   height:50px; flex:0 0 50px; display:flex; align-items:center; gap:10px;
   padding:0 14px 0 18px; border-bottom:1px solid var(--border);
 }
-.sheet-head .st{ font-size:13.5px; font-weight:600; color:var(--text-1); }
-.sheet-head .sp{ flex:1; }
-.x-btn{
+.s-sheet-head .s-title{ font-size:13.5px; font-weight:600; color:var(--text-1); }
+.s-sheet-head .s-sp{ flex:1; }
+.s-x{
   width:26px; height:26px; border-radius:7px; border:0; background:transparent;
   color:var(--text-3); cursor:pointer; font-size:13px; line-height:1;
 }
-.x-btn:hover{ background:var(--hover); color:var(--text-1); }
+.s-x:hover{ background:var(--hover); color:var(--text-1); }
 
-.sheet-body{ flex:1; min-height:0; display:flex; }
+.s-sheet-body{ flex:1; min-height:0; display:flex; }
 
 /* 左：分类 */
-.set-nav{
+.s-set-nav{
   width:196px; flex:0 0 196px; padding:12px 10px;
   border-right:1px solid var(--border); display:flex; flex-direction:column; gap:2px;
   overflow:auto;
 }
-.set-nav .grp{ font-size:11px; color:var(--text-4); padding:9px 8px 6px; letter-spacing:.05em; }
-.nav-item{
+.s-set-nav .s-grp{ font-size:11px; color:var(--text-4); padding:9px 8px 6px; letter-spacing:.05em; }
+.s-nav-item{
   display:flex; align-items:center; gap:9px; width:100%; text-align:left;
   padding:7px 10px; border:0; background:transparent; border-radius:var(--r-sm);
   color:var(--text-2); font:inherit; font-size:12.5px; cursor:pointer;
 }
-.nav-item:hover{ background:var(--hover); color:var(--text-1); }
-.nav-item.on{ background:var(--accent-soft); color:var(--accent); font-weight:600; }
-.nav-item.soon{ color:var(--text-5); cursor:default; }
-.nav-item.soon:hover{ background:transparent; color:var(--text-5); }
-.nav-item .ic{ width:15px; text-align:center; }
-.nav-item .tag{ margin-left:auto; font-size:10px; color:var(--text-5); }
+.s-nav-item:hover{ background:var(--hover); color:var(--text-1); }
+.s-nav-item.on{ background:var(--accent-soft); color:var(--accent); font-weight:600; }
+.s-nav-item.soon{ color:var(--text-5); cursor:default; }
+.s-nav-item.soon:hover{ background:transparent; color:var(--text-5); }
+.s-nav-item .s-ic{ width:15px; text-align:center; }
+.s-nav-item .s-tag{ margin-left:auto; font-size:10px; color:var(--text-5); }
 
 /* 右：内容 */
-.set-main{ flex:1; min-width:0; overflow:auto; padding:26px 30px 30px; }
-.set-main h2{ font-size:15px; font-weight:600; color:var(--text-1); margin:0 0 4px; }
-.set-main .sub{ font-size:12px; color:var(--text-3); margin:0 0 22px; }
+.s-set-main{ flex:1; min-width:0; overflow:auto; padding:26px 30px 30px; }
+.s-set-main h2{ font-size:15px; font-weight:600; color:var(--text-1); margin:0 0 4px; }
+.s-set-main .sub{ font-size:12px; color:var(--text-3); margin:0 0 22px; }
 
-.row{
+.s-row{
   display:flex; align-items:center; gap:20px;
   padding:14px 0; border-top:1px solid var(--border-soft);
 }
-.row:first-of-type{ border-top:0; }
-.row .lab{ flex:1; min-width:0; }
-.row .lab .t{ font-size:12.5px; color:var(--text-1); }
-.row .lab .d{ font-size:11.5px; color:var(--text-3); margin-top:3px; }
+.s-row:first-of-type{ border-top:0; }
+.s-row .s-lab{ flex:1; min-width:0; }
+.s-row .s-lab .t{ font-size:12.5px; color:var(--text-1); }
+.s-row .s-lab .d{ font-size:11.5px; color:var(--text-3); margin-top:3px; }
 
 /* 分段控件（三态） */
-.seg{
+.s-seg{
   display:inline-flex; gap:2px; padding:2px;
   background:var(--sunken); border:1px solid var(--border); border-radius:var(--r-sm);
 }
-.seg button{
+.s-seg button{
   appearance:none; border:0; background:transparent; color:var(--text-2);
   font:inherit; font-size:12px; padding:5px 15px; border-radius:6px; cursor:pointer;
   transition:background .12s, color .12s;
 }
-.seg button:hover{ background:var(--hover); color:var(--text-1); }
-.seg button.on{ background:var(--pane-2); color:var(--text-1); font-weight:600; box-shadow:0 1px 3px rgba(0,0,0,.2); }
+.s-seg button:hover{ background:var(--hover); color:var(--text-1); }
+.s-seg button.on{ background:var(--pane-2); color:var(--text-1); font-weight:600; box-shadow:0 1px 3px rgba(0,0,0,.2); }
 
 
 /* 主题效果预览 —— 让「切了会怎样」当场可见 */
-.preview{
+.s-preview{
   display:flex; align-items:center; gap:12px; margin-top:12px;
   padding:11px 14px; border-radius:var(--r-sm);
   background:var(--sunken); border:1px solid var(--border-soft);
 }
-.preview .pv-label{ font-size:11px; color:var(--text-4); flex:0 0 auto; }
-.preview .swatches{ display:flex; gap:6px; }
-.preview .swatches i{
+.s-preview .s-pv-label{ font-size:11px; color:var(--text-4); flex:0 0 auto; }
+.s-preview .s-swatches{ display:flex; gap:6px; }
+.s-preview .s-swatches i{
   width:26px; height:26px; border-radius:6px; display:block;
   box-shadow:0 0 0 1px var(--border);
 }
-.preview .pv-text{ font-size:12px; color:var(--text-1); margin-left:auto; }
-.preview .pv-text small{ color:var(--text-3); }
+.s-preview .s-pv-text{ font-size:12px; color:var(--text-1); margin-left:auto; }
+.s-preview .s-pv-text small{ color:var(--text-3); }
 
 /* ⭐ provider 那一面：把「工具面」画出来 */
-.tool-card{
+.s-tool-card{
   margin-top:18px; padding:14px 16px;
   background:var(--sunken-2); border:1px solid var(--border); border-radius:var(--r-item);
 }
-.tc-head{ display:flex; align-items:center; gap:9px; margin-bottom:9px; flex-wrap:wrap; }
-.badge{
+.s-tc-head{ display:flex; align-items:center; gap:9px; margin-bottom:9px; flex-wrap:wrap; }
+.s-badge{
   font-size:10.5px; padding:2px 7px; border-radius:5px;
   background:var(--accent-soft); color:var(--accent); border:1px solid var(--accent-line);
 }
-.tc-head code{ font-size:12.5px; color:var(--text-1); font-family:ui-monospace,SFMono-Regular,Menlo,monospace; }
-.tc-head .who{ font-size:11px; color:var(--text-3); }
-.tc-body{
+.s-tc-head code{ font-size:12.5px; color:var(--text-1); font-family:ui-monospace,SFMono-Regular,Menlo,monospace; }
+.s-tc-head .s-who{ font-size:11px; color:var(--text-3); }
+.s-tc-body{
   font-family:ui-monospace,SFMono-Regular,Menlo,monospace;
   font-size:11.5px; line-height:1.7; color:var(--text-2);
   background:var(--sunken); border-radius:var(--r-sm); padding:10px 12px;
   border:1px solid var(--border-soft); white-space:pre-wrap;
 }
-.tc-body .cmt{ color:var(--text-4); }
-.tc-foot{ display:flex; align-items:center; gap:12px; margin-top:11px; }
-.tc-foot .hint{ font-size:11px; color:var(--text-4); }
-.btn-sm{
+.s-tc-body .s-cmt{ color:var(--text-4); }
+.s-tc-foot{ display:flex; align-items:center; gap:12px; margin-top:11px; }
+.s-tc-foot .hint{ font-size:11px; color:var(--text-4); }
+.s-btn{
   appearance:none; border:1px solid var(--border-strong); background:var(--pane-2);
   color:var(--text-1); font:inherit; font-size:11.5px; padding:5px 12px;
   border-radius:var(--r-sm); cursor:pointer;
 }
-.btn-sm:hover{ background:var(--hover); border-color:var(--border-hi); }
+.s-btn:hover{ background:var(--hover); border-color:var(--border-hi); }
 
 /* agent 模拟回话（演示"两个入口一个动作"） */
-.agent-say{
+.s-agent-say{
   margin-top:11px; display:none; align-items:flex-start; gap:9px;
   font-size:12px; color:var(--text-2);
   background:var(--accent-soft); border:1px solid var(--accent-line);
   border-radius:var(--r-sm); padding:9px 12px;
 }
-.agent-say.show{ display:flex; }
-.agent-say .av{
+.s-agent-say.show{ display:flex; }
+.s-agent-say .s-av{
   width:20px; height:20px; flex:0 0 20px; border-radius:50%;
   background:var(--accent); color:var(--pane); font-size:10px;
   display:flex; align-items:center; justify-content:center; font-weight:700;
@@ -714,72 +726,72 @@ svg{ display:block; }
 
 
   <!-- ════════════ ⭐ v7：设置覆盖层 ════════════ -->
-  <div class="overlay" id="overlay">
-    <div class="sheet" role="dialog" aria-label="设置">
-      <div class="sheet-head">
-        <span class="st">设置</span>
-        <span class="sp"></span>
-        <button class="x-btn" id="closeSet" title="关闭（Esc）">✕</button>
+  <div class="s-overlay" id="overlay">
+    <div class="s-sheet" role="dialog" aria-label="设置">
+      <div class="s-sheet-head">
+        <span class="s-title">设置</span>
+        <span class="s-sp"></span>
+        <button class="s-x" id="closeSet" title="关闭（Esc）">✕</button>
       </div>
 
-      <div class="sheet-body">
+      <div class="s-sheet-body">
         <!-- 左：分类（第一版只有「界面」有内容） -->
-        <nav class="set-nav">
-          <div class="grp">界面</div>
-          <button class="nav-item on"><span class="ic">◐</span>外观</button>
-          <button class="nav-item soon" disabled><span class="ic">⌨</span>快捷键<span class="tag">以后</span></button>
-          <div class="grp">平台</div>
-          <button class="nav-item soon" disabled><span class="ic">⚙</span>通用<span class="tag">以后</span></button>
-          <button class="nav-item soon" disabled><span class="ic">◈</span>模型<span class="tag">以后</span></button>
-          <button class="nav-item soon" disabled><span class="ic">⛨</span>授权<span class="tag">以后</span></button>
-          <div class="grp">关于</div>
-          <button class="nav-item soon" disabled><span class="ic">ⓘ</span>关于 legion<span class="tag">以后</span></button>
+        <nav class="s-set-nav">
+          <div class="s-grp">界面</div>
+          <button class="s-nav-item on"><span class="s-ic">◐</span>外观</button>
+          <button class="s-nav-item soon" disabled><span class="s-ic">⌨</span>快捷键<span class="s-tag">以后</span></button>
+          <div class="s-grp">平台</div>
+          <button class="s-nav-item soon" disabled><span class="s-ic">⚙</span>通用<span class="s-tag">以后</span></button>
+          <button class="s-nav-item soon" disabled><span class="s-ic">◈</span>模型<span class="s-tag">以后</span></button>
+          <button class="s-nav-item soon" disabled><span class="s-ic">⛨</span>授权<span class="s-tag">以后</span></button>
+          <div class="s-grp">关于</div>
+          <button class="s-nav-item soon" disabled><span class="s-ic">ⓘ</span>关于 legion<span class="s-tag">以后</span></button>
         </nav>
 
         <!-- 右：内容 -->
-        <div class="set-main">
+        <div class="s-set-main">
           <h2>外观</h2>
           <p class="sub">legion 界面的显示方式</p>
 
-          <div class="row">
-            <div class="lab">
+          <div class="s-row">
+            <div class="s-lab">
               <div class="t">主题模式</div>
               <div class="d">自动 = 跟随系统外观</div>
             </div>
-            <div class="seg" id="themeSeg">
+            <div class="s-seg" id="themeSeg">
               <button data-mode="auto">自动</button>
               <button data-mode="light">浅色</button>
               <button data-mode="dark" class="on">深色</button>
             </div>
           </div>
 
-          <div class="preview">
-            <span class="pv-label">效果预览</span>
-            <div class="swatches">
+          <div class="s-preview">
+            <span class="s-pv-label">效果预览</span>
+            <div class="s-swatches">
               <i style="background:var(--app-bg)"></i>
               <i style="background:var(--pane)"></i>
               <i style="background:var(--accent)"></i>
               <i style="background:var(--text-1)"></i>
             </div>
-            <span class="pv-text">正文示例 Aa 中文 <small>· 次要文字</small></span>
+            <span class="s-pv-text">正文示例 Aa 中文 <small>· 次要文字</small></span>
           </div>
 
           <!-- ⭐ provider 那一面：同一个动作，agent 也能调 -->
-          <div class="tool-card">
-            <div class="tc-head">
-              <span class="badge">平台工具</span>
+          <div class="s-tool-card">
+            <div class="s-tc-head">
+              <span class="s-badge">平台工具</span>
               <code>legion_theme</code>
-              <span class="who">全体 agent 默认继承（provider 注册，非 MCP）</span>
+              <span class="s-who">全体 agent 默认继承（provider 注册，非 MCP）</span>
             </div>
-            <div class="tc-body"><span class="cmt">// 不带参数 → 读当前主题</span>
+            <div class="s-tc-body"><span class="s-cmt">// 不带参数 → 读当前主题</span>
 legion_theme({ mode?: "auto" | "light" | "dark" })
-<span class="cmt">// 带参数   → 切换主题（跟上画像同一个动作）</span></div>
-            <div class="tc-foot">
-              <button class="btn-sm" id="demoAgent">▶ 模拟 agent 调用</button>
+<span class="s-cmt">// 带参数   → 切换主题（跟上画像同一个动作）</span></div>
+            <div class="s-tc-foot">
+              <button class="s-btn" id="demoAgent">▶ 模拟 agent 调用</button>
               <span class="hint">人在界面上点的、agent 调的 —— 两个入口，一个实现</span>
             </div>
-            <div class="agent-say" id="agentSay">
-              <div class="av">呆</div>
+            <div class="s-agent-say" id="agentSay">
+              <div class="s-av">呆</div>
               <div id="agentSayText">帮你把主题切成「浅色」了。</div>
             </div>
           </div>
