@@ -482,40 +482,66 @@ resp: { "accepted": n, "duplicated": m }
 | **B1** | 查询的 `total` **没应用过滤**（查不存在的 id 仍返全表条数） | 前端算分页/统计会全错 |
 | **B2** | `ts` 落库**丢时区**（`…Z` → 无 Z；`+08:00` → 无偏移） | 有人发 UTC、有人发 +08:00 时**时间线错乱 8 小时** |
 
-#### ⚠️⚠️ 跨源 —— 一次**测量工具坏了**的教训（值得记）
+#### ⭐ 跨源 —— 实测结论（慢通道，真 Tauri，2026-10-16）
 
-**经过**：开发期在浏览器里 fetch ten 的地址失败（`TypeError: Failed to fetch`），
-我据此报给他「跨源打不通，记得配 CORS」。
+**先说结论（两条硬的）**：
 
-**❌ 这个证据不成立** —— 后来对照发现：
-
-| 在那个浏览器里试 | 结果 |
+| 结论 | 证据 |
 |---|---|
-| 打 ten 的地址 | ❌ |
-| 打 **`https://example.com`（公网）** | ❌ **同样失败** |
-| 打**同源**（`localhost:1420`） | ✅ 200 |
-| `mode:'no-cors'` / XHR / `<img>` | ❌ 全挂 |
-| **同一时刻**用 curl / http 工具打 | ✅ 200 |
+| ✅ **WKWebView 里跨源 CORS 正常工作** | 探针实测 `local-cors: OK status=200 type=cors`（多次稳定）<br>⇒ **埋点通道在生产（公网 https）没有 webview 层的障碍** —— 核心风险解除 |
+| ✅ **不是 ATS**（不拦明文 http） | 公网明文 http（`http://neverssl.com`）实测 **OK** |
 
-⇒ **那个浏览器实例的跨源请求被完全封了**（`--guest` + 临时 profile + macOS sandbox）。
-**是测量工具坏了，不是对方服务的问题。**
+**origin**（源码级 `tauri-2.12.3/src/protocol/mod.rs`）：
 
-**教训**：
-1. ⭐ **测到异常时，第一步是对照一个"肯定能通"的组**（公网 / 同源）——
-   别直接报给对面。**先验工具，再下结论。**
-2. ⚠️ **Chrome 的跨源结论对 Tauri 不适用** —— 分平台看（ten 修正过一版，更准）：
+```rust
+/// On Windows and Android custom protocols are served over http(s)://{scheme}.localhost;
+/// everywhere else they are served over {scheme}://localhost.
+```
 
-| 平台 | Tauri 的 webview | PNA | ten 那个 `allow-private-network` 修复 |
-|---|---|---|---|
-| **macOS** | **WKWebView** | ❌ 没有（PNA 是 Chromium 的策略） | 不适用（但无害） |
-| **Windows** | **WebView2**（= Chromium） | ⚠️ **可能有** | **可能有用** |
+| 环境 | origin |
+|---|---|
+| **dev**（`tauri dev`，加载 devUrl） | `http://localhost:1420` ✅ **实测确认** |
+| **生产 macOS** | `tauri://localhost`（⚠️ 待打包实测） |
+| **生产 Windows** | `http://tauri.localhost` |
 
-   ⇒ 「Tauri 里能不能跨源发」**必须走慢通道、在真 Tauri 里人肉实测**，别拿 Edge 外推。
+⚠️ **分平台**：macOS 用 **WKWebView**（无 PNA）；Windows 用 **WebView2**（= Chromium，**可能有** PNA）。
 
-**当前状态**：ten 的端点**应用层 CORS 已配**（预检实测：200 + `allow-private-network: true` +
-`allow-origin: http://localhost:1420`）。**生产 nginx 层待配**（部署时）。
-**待实测**：Tauri 的真实 origin（候选 `tauri://localhost` / `http://tauri.localhost`，
-也可能不带 Origin 头）—— 慢通道验，测出准确值给 ten。
+---
+
+### ⚠️⚠️ 这条上我**连错两轮**，教训比结论值钱（留档）
+
+**第 1 轮**：我在浏览器里 fetch ten 的地址失败 ⇒ 报给他「跨源打不通，记得配 CORS」。
+❌ 证据不成立。
+
+**第 2 轮**：我更正成「**我的测量工具坏了**」—— 我做了对照（同源 ✅ / 公网 ❌），
+认定"连公网都失败 ⇒ 工具坏了"。
+❌ **这个判断也是错的**：`https://example.com` 的 cors 请求失败**是最正常的行为**
+（它不返回 `Access-Control-Allow-Origin`，任何浏览器都会拒）。
+
+**第 3 轮（正确）**：用**换工具**（curl）+ **换同类目标**（另一台 LAN）才发现真相：
+
+```bash
+curl http://192.168.0.8:8080/healthz  → 000 in 8.0s   ← curl 也超时！
+curl http://192.168.0.16/             → 200 in 0.03s  ← 同网段另一台，通
+ping  192.168.0.8                     → 100% 丢包
+```
+
+⇒ **是 `192.168.0.8` 那台机器离线了**（ten 的机器），
+**跟 WebView / 权限 / ATS / CORS 毫无关系**。
+
+⭐ **教训（三条，按硬度排）**：
+1. **对照要做足** —— 我当时做了"同源 / 公网"，**漏了"另一个同类目标"**。
+   补一条"同 LAN 的另一台"就能立刻发现：**一台通一台不通 ⇒ 不是策略问题，是那台的事**。
+2. **最终靠"换工具"（curl）定性** —— 浏览器内怎么测都在自己的假设里打转，
+   换一个**独立工具**立刻跳出来。
+3. ⚠️ **"公网 cors 失败"是最正常的行为，不该当异常** ——
+   我把它当成了"工具坏了"的证据。（**判别方式**：它失败得**快**（几十 ms，CORS 拒绝）；
+   网络不可达是**慢**（超时，秒级）。**看耗时能分辨**。）
+4. ⚠️ **Chrome 的结论对 Tauri 不适用** —— 必须真机验（这条是我唯一没错的一步）。
+
+**再次印证**：测到异常时**别急着给结论** ——
+先做**三组对照**：**同源**（本机网络栈）、**公网**（跨源这一层）、**换工具**（curl vs 浏览器），
+**再加一组同类目标**（另一台 LAN / 另一个端口）。
 
 ⚠️ **另一个观察**：ten 的 **500 响应不带 CORS 头**（正常 200 有 `vary: Origin`）
 ⇒ 前端遇到 500 会被拦成 `Failed to fetch`，**只看到"网络错误"看不到"服务端 500"**
