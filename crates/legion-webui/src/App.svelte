@@ -9,6 +9,7 @@
   import { getWorkbenchRuntimes } from "$lib/workbench/runtimes.svelte";
   import { getBus, eventLog, eventStats, clearEventLog } from "$lib/events/bus.svelte";
   import { wireEvents } from "$lib/events/wire";
+  import { setupTelemetry } from "$lib/telemetry";
   import { scenes } from "$lib/chat/fixtures";
 
   import AppShell from "$lib/components/AppShell.svelte";
@@ -49,6 +50,7 @@
   const atEnd = $derived(pushed.length >= frames.length);
 
   let unwire: (() => void) | null = null;
+  let unwireTelemetry: (() => void) | null = null;
 
   async function loadMessages(agentId: string) {
     // ⚠️ 按 agentId 取（不是 sessionId）—— 一个 agent 就是一段对话
@@ -61,10 +63,15 @@
     const runtimes = getWorkbenchRuntimes();
     unwire = wireEvents({ bus, chat, wb, say, loadMessages, runtimes });
 
-    // 开发期把总线挂到 window（调试/CDP 断言用；**仅 dev**）
+    // ⭐ 埋点接线（**旁路**：只看不改状态 —— 见 telemetry/attach.ts）
+    const telemetry = setupTelemetry(bus);
+    unwireTelemetry = telemetry.detach;
+
+    // 开发期把总线 / 埋点挂到 window（调试/CDP 断言用；**仅 dev**）
     if (import.meta.env.DEV) {
       (window as unknown as { __BUS__?: unknown }).__BUS__ = bus;
       (window as unknown as { __WB__?: unknown }).__WB__ = wb;
+      (window as unknown as { __TELEMETRY__?: unknown }).__TELEMETRY__ = telemetry;
     }
 
     await chat.connect();
@@ -86,6 +93,7 @@
 
     return () => {
       unwire?.();
+      unwireTelemetry?.();
       chat.disconnect();
       if (timer) clearInterval(timer);
       if (toastTimer) clearTimeout(toastTimer);

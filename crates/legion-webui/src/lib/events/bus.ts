@@ -48,6 +48,8 @@ type AnyHandler = (e: never) => void;
 
 export function createBus(opts: { onRecord?: (e: LogEntry) => void } = {}) {
   const handlers = new Map<DomainEventType, Set<AnyHandler>>();
+  /** "全事件"订阅者（见 `onAny`）—— 跟具名订阅者分开存 */
+  const anyHandlers = new Set<(e: DomainEvent) => void>();
   let seq = 0;
 
   /**
@@ -76,7 +78,26 @@ export function createBus(opts: { onRecord?: (e: LogEntry) => void } = {}) {
    */
   function emit(e: DomainEvent): void {
     opts.onRecord?.({ seq: ++seq, at: Date.now(), type: e.type, data: describe(e) });
+    // 「全事件」订阅者先跑（拿的是完整 payload）—— 跟记录一样，属于"观察"性质，
+    // 不该被某个具名订阅者抛错挡掉。
+    for (const fn of anyHandlers) fn(e);
     for (const fn of handlers.get(e.type) ?? []) fn(e as never);
+  }
+
+  /**
+   * 订阅**全部**事件（带**完整 payload**）。
+   *
+   * ⚠️ 跟 `onRecord` 的区别：`onRecord` 给的是**弱化**过的 `LogEntry`
+   * （`describe()` 的结果，只挑关键字段），够调试用；但埋点/审计这类
+   * **要完整 payload**（如 `chat/send` 要 `source`、workbench 条目要 id）。
+   *
+   * ⇒ 想在"每个事件都过这里"的同时拿全字段，用这个。
+   */
+  function onAny(fn: (e: DomainEvent) => void): Unsubscribe {
+    anyHandlers.add(fn);
+    return () => {
+      anyHandlers.delete(fn);
+    };
   }
 
   /** 某类型有几个订阅者（调试 / 测试用） */
@@ -88,8 +109,9 @@ export function createBus(opts: { onRecord?: (e: LogEntry) => void } = {}) {
 
   const reset = () => {
     handlers.clear();
+    anyHandlers.clear();
     seq = 0;
   };
 
-  return { on, emit, count, total, reset };
+  return { on, onAny, emit, count, total, reset };
 }
