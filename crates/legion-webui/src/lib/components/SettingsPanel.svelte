@@ -18,13 +18,36 @@
    * 主题状态在 `$lib/theme/theme.svelte`（薄 store）+ `mode.ts`（纯函数，有单测）。
    * 这里只读 store、只渲染。
    */
+  import { onMount } from "svelte";
   import { t } from "$lib/i18n/index.svelte";
+  import { ipc } from "$lib/ipc";
+  import type { ToolDescriptor } from "$lib/ipc/contract";
   import { getThemeStore } from "$lib/theme/theme.svelte";
   import { THEME_MODES, type ThemeMode } from "$lib/theme/mode";
 
   let { open, onClose }: { open: boolean; onClose: () => void } = $props();
 
   const theme = getThemeStore();
+
+  /**
+   * ⭐ **平台工具集** —— 从平台读，**不是前端写死的**（2026-10-16，provider 第一跳）。
+   *
+   * 判据：**工具的定义权在平台**（`legion-core` 的 `PlatformToolset`），
+   * 前端只是**消费者** ⇒ 加一条平台工具，这个界面**一行不用改**就多出一张卡。
+   *
+   * ⚠️ 骨架期：现在只有一条 `legion_theme`。快通道里由 mock 返回。
+   */
+  let platformTools = $state<ToolDescriptor[]>([]);
+
+  onMount(async () => {
+    try {
+      const r = await ipc.call("listPlatformTools", {});
+      platformTools = r.tools;
+    } catch {
+      // 拿不到就当没有 —— 设置界面不该因为一条 IPC 失败而整页崩
+      platformTools = [];
+    }
+  });
 
   /** 模式下的人类可读名（三态按钮 / agent 回话都要用） */
   function modeName(m: ThemeMode): string {
@@ -40,25 +63,10 @@
   }
 
   /**
-   * 工具签名说明（整块当**一个字符串**输出）。
-   *
-   * ⚠️ 为什么不在模板里直接写：Svelte 模板里**裸 `{` 会被当成插值表达式**
-   * ⇒ `legion_theme({ ... })` 直接把编译搞挂（实测报 `Unexpected token`）。
-   * 放进 `$derived` 字符串里最省事，也不用到处写 `&#123;`。
-   */
-  const toolDoc = $derived(
-    [
-      t().settings.toolCommentRead,
-      'legion_theme({ mode?: "auto" | "light" | "dark" })',
-      t().settings.toolCommentWrite,
-    ].join("\n"),
-  );
-
-  /**
    * ⭐ **provider 第一跳的演示**（2026-10-16）。
    *
-   * 现在这里**直接调 store** —— 因为**平台工具集还没落地**
-   * （`legion_theme` 属于 D8 的 provider 结构，不是 MCP）。
+   * 现在这里**直接调 store** —— 因为**执行通路还没接**（工具的定义已经有了，
+   * 见上面的 `listPlatformTools`；但**真正调它的人**是 agent，而 agent 还没接）。
    *
    * ⚠️ 这段代码表达的是**语义**：agent 调的 `legion_theme(mode)` 和
    * 人在界面上点的，**是同一个实现**。等平台工具集落地后，
@@ -133,26 +141,41 @@
             <span class="pv-txt">{t().settings.previewText} <small>· {t().settings.previewSecondary}</small></span>
           </div>
 
-          <!-- ⭐ provider 那一面：同一个动作，agent 也能调 -->
-          <div class="tcard">
-            <div class="tc-head">
-              <span class="badge">{t().settings.toolBadge}</span>
-              <code>legion_theme</code>
-              <span class="who">{t().settings.toolInherit}</span>
-            </div>
-            <div class="tc-body">{toolDoc}</div>
-            <div class="tc-foot">
-              <button class="btn" data-testid="simulate-agent" onclick={simulateAgentCall}>▶ {t().settings.tryTool}</button>
-              <span class="hint">{t().settings.twoDoors}</span>
-            </div>
-            {#if agentSaid}
-              <div class="said" data-testid="agent-said">
-                <!-- i18n-exempt: 头像字 = agent 的**名字**（数据，同夹具假数据），不随语言变 -->
-                <div class="av">呆</div>
-                <div>{agentSaid}</div>
+          <!-- ⭐ provider 那一面：**从平台读**的工具集（不是前端写死的） -->
+          {#each platformTools as tool (tool.name)}
+            <div class="tcard" data-testid="platform-tool" data-tool={tool.name}>
+              <div class="tc-head">
+                <span class="badge">{t().settings.toolBadge}</span>
+                <code>{tool.name}</code>
+                <span class="who">{t().settings.toolInherit}</span>
               </div>
-            {/if}
-          </div>
+              {#if tool.description}
+                <!-- 说明**来自平台**（core 的 ToolDescriptor）—— 前端只负责显示。
+                     ⚠️ 将来 ToolDescriptor 加了参数 schema，这里换成渲染签名。 -->
+                <div class="tc-body">{tool.description}</div>
+              {/if}
+              <!--
+                ⚠️ 只有 `legion_theme` 带"模拟调用"—— 因为**前端目前只实现了这一个工具的执行体**
+                （主题状态住在 DOM/localStorage）。
+                别的平台工具（将来加的）在这里只显示"是什么"，不带按钮。
+                等平台工具集有了执行通路（agent 接上后），这个特判就该去掉。
+              -->
+              {#if tool.name === "legion_theme"}
+                <div class="tc-foot">
+                  <button class="btn" data-testid="simulate-agent" onclick={simulateAgentCall}>▶ {t().settings.tryTool}</button>
+                  <span class="hint">{t().settings.twoDoors}</span>
+                </div>
+              {/if}
+            </div>
+          {/each}
+
+          {#if agentSaid}
+            <div class="said" data-testid="agent-said">
+              <!-- i18n-exempt: 头像字 = agent 的**名字**（数据，同夹具假数据），不随语言变 -->
+              <div class="av">呆</div>
+              <div>{agentSaid}</div>
+            </div>
+          {/if}
         </div>
       </div>
     </div>
@@ -474,16 +497,19 @@
     color: var(--text-3);
   }
 
+  /**
+   * 工具说明 —— 文字**来自平台**（`ToolDescriptor.description`）。
+   * 现在用普通排版（不是等宽）：说明是自然语言，不是签名。
+   * ⚠️ 将来 `ToolDescriptor` 加了参数 schema，这个块换成渲染签名（那时才用等宽）。
+   */
   .tc-body {
     padding: 10px 12px;
     border: 1px solid var(--border-soft);
     border-radius: var(--r-sm);
     background: var(--sunken);
     color: var(--text-2);
-    font-family: var(--font-mono);
     font-size: var(--fs-meta);
     line-height: var(--lh-loose);
-    white-space: pre-wrap;
   }
 
   .tc-foot {
@@ -517,7 +543,8 @@
     display: flex;
     align-items: flex-start;
     gap: 9px;
-    margin-top: 11px;
+    /* 现在它挂在工具卡**外面**（可能有多张卡）⇒ 跟上面拉开点 */
+    margin-top: 14px;
     padding: 9px 12px;
     border: 1px solid var(--accent-line);
     border-radius: var(--r-sm);

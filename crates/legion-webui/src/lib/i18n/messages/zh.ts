@@ -175,9 +175,6 @@ export const zh = {
     /** ⭐ provider 那一面（同一个动作，agent 也能调） */
     toolBadge: "平台工具",
     toolInherit: "全体 agent 默认继承（provider 注册，非 MCP）",
-    /** 代码块里的说明（签名本身不翻译，注释翻译） */
-    toolCommentRead: "// 不带参数 → 读当前主题",
-    toolCommentWrite: "// 带参数   → 切换主题（跟界面上那个是同一个动作）",
     tryTool: "模拟 agent 调用",
     twoDoors: "人在界面上点的、agent 调的 —— 两个入口，一个实现",
     /** agent 模拟回话 */

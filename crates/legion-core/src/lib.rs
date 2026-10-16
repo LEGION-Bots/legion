@@ -18,7 +18,8 @@
 //!
 //! | 模块 | 是什么 |
 //! |---|---|
-//! | [`domain`] | 纯类型（`AgentProfile` / `ToolPolicy` / `ToolRef`），无 IO |
+//! | [`domain`] | 纯类型（`AgentProfile` / `ToolDescriptor` / `ToolPolicy`），无 IO |
+//! | [`domain::toolset`] | ⭐ **平台工具集** —— legion 自己给 agent 的能力（非 MCP，D8） |
 //! | [`ports`] | trait（`ProfileStore`）—— 领域对象不碰具体实现 |
 //! | [`fs_profile_store`] | 实现：**扫目录发现 agent** |
 //! | [`authority`] | **授权表** —— 谁 + 哪条工作台工具 → 允许/审批/禁止 |
@@ -45,6 +46,7 @@ pub use domain::agent::{
 pub use domain::capability::{
     AuthorityError, Decision, Principal, Reason, ToolHints, ToolPolicy, ToolRef,
 };
+pub use domain::toolset::PlatformToolset;
 pub use domain::{AgentProfile, ProfileError};
 pub use fs_profile_store::FsProfileStore;
 pub use ports::{AgentEventSink, AgentHost, ProfileStore};

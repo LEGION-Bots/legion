@@ -18,6 +18,17 @@ export type ToolCall = {
   status: "running" | "done";
 };
 
+/**
+ * 一条工具的形状 —— 跟 `legion-core` 的 `ToolDescriptor` **对齐**。
+ *
+ * ⚠️ 骨架期只有 name + description；**参数 schema 还没加**
+ * （core 侧注释：等接内核时补，现在没人消费）。
+ */
+export type ToolDescriptor = {
+  name: string;
+  description?: string;
+};
+
 /** 一条聊天消息 */
 export type ChatMessage = {
   id: string;
@@ -128,6 +139,25 @@ export interface Commands {
   getMessages: {
     args: { agentId: string };
     result: ChatMessage[];
+  };
+  /**
+   * ⭐ **列出平台工具**（D8 的「平台工具集」）—— legion **自己**给 agent 的能力。
+   *
+   * ## 为什么前端要读它
+   *
+   * 判据（2026-10-16）：**工具的定义权在平台，前端只是消费者。**
+   * 所以设置界面里那个 `legion_theme` 卡片**不该是前端写死的字符串** ——
+   * 它得从平台（`PlatformToolset`）来。将来加一条平台工具，
+   * 前端**一行不用改**就多出一张卡。
+   *
+   * ⚠️ **这是第一跳 provider**（甲方案）：做到「**声明 + 注册 + 可见**」。
+   * 执行那一跳的**真输入源是 agent**（还没接）—— 硬做就是自己演给自己看。
+   *
+   * 真实现：`crates/legion-core` 的 `PlatformToolset::legion_default()`。
+   */
+  listPlatformTools: {
+    args: Record<string, never>;
+    result: { tools: ToolDescriptor[] };
   };
 }
 

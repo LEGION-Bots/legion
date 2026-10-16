@@ -5,10 +5,13 @@
 //! | 模块 | 是什么 |
 //! |---|---|
 //! | 本文件 | 住户（`AgentProfile`） |
+//! | [`agent`] | agent 契约（`AgentSpec` / `ToolDescriptor` / 事件 / 回复） |
 //! | [`capability`] | 权限（`ToolPolicy` / `ToolRef` / `Decision`） |
+//! | [`toolset`] | 平台工具集（legion 自己给 agent 的能力，非 MCP） |
 
 pub mod agent;
 pub mod capability;
+pub mod toolset;
 
 use std::path::PathBuf;
 

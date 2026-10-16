@@ -1,4 +1,4 @@
-import type { Agent, ChatMessage } from "./contract";
+import type { Agent, ChatMessage, ToolDescriptor } from "./contract";
 import type {
   CommandArgs,
   CommandName,
@@ -73,7 +73,33 @@ export const mockHandlers: MockHandlers = {
     await maybeDelay();
     return mockMessages[agentId] ?? [];
   },
+  /**
+   * ⭐ **平台工具** —— mock 版。
+   *
+   * ⚠️ **必须与 `legion-core` 的 `PlatformToolset::legion_default()` 保持一致**
+   * （跟 `mockAgents` ↔ `workbench/fixtures` 那条一样的纪律）。
+   * 两处对不上 ⇒ 快通道看到的东西跟真环境不同 ⇒ 快通道就白跑了。
+   *
+   * （跨语言没法共享一个字面量，只能靠这条注释 + 改的时候两边一起改。）
+   */
+  listPlatformTools: async () => {
+    await maybeDelay();
+    return { tools: MOCK_PLATFORM_TOOLS };
+  },
 };
+
+/**
+ * 假平台工具列表（夹具 —— 每次一样）。
+ *
+ * ⚠️ 改这里时**同步改** `crates/legion-core/src/domain/toolset.rs`。
+ */
+export const MOCK_PLATFORM_TOOLS: ToolDescriptor[] = [
+  {
+    name: "legion_theme",
+    description:
+      "读取或切换 legion 界面的主题模式（auto / light / dark）。不带参数=读当前；带 mode 参数=切换（跟人在设置界面上点的是同一个实现）。",
+  },
+];
 
 /**
  * 假 agent 列表（夹具，不是模拟器：每次返回一样）。

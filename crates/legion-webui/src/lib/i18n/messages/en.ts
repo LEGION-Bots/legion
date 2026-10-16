@@ -121,8 +121,6 @@ export const en: Messages = {
 
     toolBadge: "Platform tool",
     toolInherit: "Inherited by every agent by default (provider-registered, not MCP)",
-    toolCommentRead: "// no args  → read the current theme",
-    toolCommentWrite: "// with args → switch theme (same action as the UI)",
     tryTool: "Simulate agent call",
     twoDoors: "Clicked in the UI, called by an agent — two doors, one implementation",
     agentSaid: (name) => `Switched the theme to "${name}".`,

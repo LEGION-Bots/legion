@@ -15,8 +15,8 @@
 use std::cell::RefCell;
 
 use legion_core::{
-    AgentEvent, AgentEventSink, AgentHost, AgentSpec, HostError, Reply, ToolDescriptor,
-    WorkbenchMount,
+    AgentEvent, AgentEventSink, AgentHost, AgentSpec, HostError, PlatformToolset, Reply,
+    ToolDescriptor, WorkbenchMount,
 };
 
 // ============ 桩：一个不聪明的 agent 内核 ============
@@ -102,6 +102,8 @@ fn 一份规格() -> AgentSpec {
                 },
             ],
         }],
+        // ⭐ 平台工具：真实用法就是拿内置工具集那一份（不用手写）
+        platform_tools: PlatformToolset::legion_default().tools().to_vec(),
     }
 }
 
@@ -135,6 +137,36 @@ fn create把工作台的工具面一起交过去() {
     assert_eq!(wb.tools.len(), 2);
     assert_eq!(wb.tools[0].name, "publish_post");
     assert_eq!(wb.tools[0].description.as_deref(), Some("发一条内容"));
+}
+
+#[test]
+fn create把平台工具也一起交过去() {
+    // ⭐ 平台工具（legion 自己的，非 MCP）跟工作台**并列**交给 agent ——
+    // 在 agent 眼里两者形状一样（都是 ToolDescriptor），差别只在来源/传输。
+    let host = FakeHost::default();
+    host.create(&一份规格()).unwrap();
+
+    let got = host.created.borrow();
+    let names: Vec<&str> = got[0].platform_tools.iter().map(|t| t.name.as_str()).collect();
+    assert!(names.contains(&"legion_theme"), "平台工具没交过去：{names:?}");
+}
+
+#[test]
+fn 平台工具和工作台工具是两列_来源分得开() {
+    // ⚠️ 为什么不把它们混成一列：**来源**是信息（将来审计/授权要用）。
+    // 混了之后"这条工具是谁给的"就查不出来了。
+    let host = FakeHost::default();
+    host.create(&一份规格()).unwrap();
+
+    let got = host.created.borrow();
+    let wb_tools: Vec<&str> = got[0].workbenches[0]
+        .tools
+        .iter()
+        .map(|t| t.name.as_str())
+        .collect();
+
+    assert!(!wb_tools.contains(&"legion_theme"), "平台工具漏进工作台那一列了");
+    assert_eq!(got[0].platform_tools.len(), 1, "内置集现在只有一条");
 }
 
 #[test]

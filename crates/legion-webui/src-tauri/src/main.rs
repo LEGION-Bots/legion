@@ -13,7 +13,9 @@
 //! ides 的教训：壳里塞了 gateway/cloud/balance/provider… → `src-tauri` 3181 行
 //! → 壳变"启动器" → 必须打包才能测。**别重犯。**
 
-use legion_core::{default_profiles_root, AgentProfile, FsProfileStore, ProfileStore};
+use legion_core::{
+    default_profiles_root, AgentProfile, FsProfileStore, PlatformToolset, ProfileStore,
+};
 
 /// 骨架探针：验证前端 ↔ Rust IPC 链路通。
 #[tauri::command]
@@ -57,9 +59,38 @@ fn list_agents() -> Result<AgentsResult, String> {
     })
 }
 
+/// ⭐ **列出平台工具**（D8 的「平台工具集」）—— legion 自己给 agent 的能力。
+///
+/// ## 这个命令的形状（同 `list_agents`）
+///
+/// **不含逻辑**：叫 core 拿工具集 + 把工具列表转出去。
+/// 一行业务判断都没有 —— 有哪些工具、叫什么、说明是什么，全在 core 里（且已单测）。
+///
+/// ## ⚠️ 为什么值得单开一个命令（而不是让前端写死）
+///
+/// 判据：**工具的定义权在平台，前端只是消费者。**
+/// 前端写死 ⇒ 加一条平台工具要改两处，而且快慢通道会漂。
+#[derive(serde::Serialize)]
+struct PlatformToolsResult {
+    tools: Vec<legion_core::ToolDescriptor>,
+}
+
+#[tauri::command]
+fn list_platform_tools() -> PlatformToolsResult {
+    let set = PlatformToolset::legion_default();
+    PlatformToolsResult {
+        tools: set.tools().to_vec(),
+    }
+}
+
 fn main() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![greet, get_version, list_agents])
+        .invoke_handler(tauri::generate_handler![
+            greet,
+            get_version,
+            list_agents,
+            list_platform_tools
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

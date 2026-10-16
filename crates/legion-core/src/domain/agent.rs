@@ -54,6 +54,29 @@ pub struct AgentSpec {
     pub config: PathBuf,
     /// ⭐ 属于它的工作台 —— **平台已经连好的那份**（见文件头「约定二」）
     pub workbenches: Vec<WorkbenchMount>,
+    /// ⭐ **平台自己给它的工具**（D8 的「工具集」）—— 跟 `workbenches` **并列**。
+    ///
+    /// ## ⚠️ 为什么它跟工作台并列，而不是工作台的一种
+    ///
+    /// **在 agent 眼里两者形状一样**（都是 `ToolDescriptor`）——
+    /// 差别只在**来源与传输**（平台工具集：进程内、免连接；工作台：真 MCP、要连）。
+    /// ⇒ 对 agent 来说"能调就行"，它不需要知道这个区分。
+    ///
+    /// ## 为什么它是**平铺的一列**（不在 `WorkbenchMount` 里）
+    ///
+    /// 因为平台工具**不属于任何工作台** —— 它是平台自己的。
+    /// 塞进工作台会让"工具来源"这个信息糊掉（将来要做审计/授权时就要用）。
+    ///
+    /// ## ⚠️ 授权表**不管这一列**（D8 准入线）
+    ///
+    /// 准入线 = **不跨房间** ⇒ 默认给全体 agent 且无害 ⇒ 不必逐条授权。
+    /// （工作台是别人写的东西，才进 D14 那张表。）
+    ///
+    /// ## 谁往里填
+    ///
+    /// **创建 agent 的人**（= legion 平台）：`PlatformToolset::legion_default()` 的
+    /// `tools()` 就是它的默认值。⇒ 加一条平台工具 = 改工具集**一处**，不用动这里。
+    pub platform_tools: Vec<ToolDescriptor>,
 }
 
 /// 挂给一个 agent 的一个工作台。
@@ -73,7 +96,10 @@ pub struct WorkbenchMount {
 ///
 /// 判据（D8）：工具名 / 说明 / 参数 schema **必须保留** —— agent 靠它决定调不调。
 /// ⬜ 骨架期先只有名字 + 说明；**参数 schema 等接内核时补**（现在没人消费它）。
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// ⚠️ `Serialize` 是给 **IPC 用的**：前端要列出平台工具（`listPlatformTools`），
+/// 而它是**消费者、不是定义者** —— 所以形状得能过线。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ToolDescriptor {
     pub name: String,
     pub description: Option<String>,
