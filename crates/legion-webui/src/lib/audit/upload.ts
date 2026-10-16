@@ -35,14 +35,32 @@
 
 import type { AuditEvent } from "./types";
 
-/** 一批上报的结果 —— ⚠️ 关键是把"能不能重试"分开 */
+/**
+ * 一批上报的结果 —— ⚠️ 关键是把"能不能重试"分开。
+ *
+ * ⭐ **三个分支的判据（比"4xx 就是我们的错"更细）**：
+ *
+ * | 情形 | 性质 | 处理 |
+ * |---|---|---|
+ * | 2xx | 成功 | `ok` |
+ * | **4xx + 可定位坏条**（`errors[]`） | ⭐ **数据的错** | `dead`（精准剔除那几条） |
+ * | **4xx 但无 `errors`**（401/403/404…） | ⚠️ **配置的错**（key 没配、路径错） | `retry` ← ⭐ 别标 dead！ |
+ * | 5xx / 网络错 / 无 fetch | 环境问题 | `retry` |
+ *
+ * ⚠️ **为什么 401/403 不能标 `dead`**：那是"key 没配对"——
+ * **数据本身没错**，配好 key 之后**应该能发**。标了 dead 就再也发不出去了（数据没丢但永远不上报）。
+ * ⇒ 只有**能定位到具体坏条**的 4xx 才是"数据的错"。
+ */
 export type UploadOutcome =
   /** 成功（2xx） */
   | { kind: "ok" }
-  /** 暂时失败 —— 环境问题，值得重试（5xx / 网络错 / 无 fetch） */
+  /** 暂时失败 —— 环境 / 配置问题，值得重试（5xx / 网络错 / 无 fetch / 无 errors 的 4xx） */
   | { kind: "retry" }
-  /** 永久失败 —— 我们的 bug（4xx），重试无意义 ⇒ 标 dead */
-  | { kind: "dead"; status: number };
+  /**
+   * 数据的错 —— 服务端告诉了**哪几条**不合法 ⇒ 精准剔除。
+   * `badIndexes` = 这批里坏条的下标（对应 `events` 数组位置）。
+   */
+  | { kind: "dead"; status: number; badIndexes: number[] };
 
 /** 上报器：给一批事件，报告结果 */
 export type AuditUploader = (events: AuditEvent[]) => Promise<UploadOutcome>;
@@ -76,11 +94,43 @@ export function createHttpUploader(opts: {
     }
 
     if (res.ok) return { kind: "ok" };
-    // ⭐ 4xx = 我们发的字段不对 ⇒ 重试一万次也还是 400 ⇒ 标 dead（别堵队列）
+
+    // ⭐ 4xx：先看服务端有没有告诉我们**哪几条坏**（ten 的 400 会列 errors[]）
     if (res.status >= 400 && res.status < 500) {
-      return { kind: "dead", status: res.status };
+      const bad = await parseBadIndexes(res);
+      // ✅ 能定位坏条 ⇒ 是**数据的错** ⇒ 精准剔除（其余重发）
+      if (bad.length > 0) return { kind: "dead", status: res.status, badIndexes: bad };
+      // ⚠️ 定位不到（401/403/404 这类）⇒ 是**配置的错** ⇒ 重试（数据没错，配好就好）
+      return { kind: "retry" };
     }
+
     // 5xx 等 = 服务端/环境问题 ⇒ 值得重试
     return { kind: "retry" };
   };
+}
+
+/**
+ * 从 400 响应里解析"坏条下标"。
+ *
+ * ten 的端点返回（实机核过，2026-10-16）：
+ * ```json
+ * { "detail": { "message": "存在不合法事件，整批拒绝",
+ *               "errors": [ { "index": 0, "field": "ts", "msg": "Field required" } ] } }
+ * ```
+ *
+ * ⚠️ **解析失败一律当"定位不到"**（返回空）⇒ 上层走 retry（保守：不误标 dead）。
+ * 宁可多试几次，也不要把**好的数据**标成永久失败。
+ */
+async function parseBadIndexes(res: Response): Promise<number[]> {
+  try {
+    const body = await res.json();
+    const errors = body?.detail?.errors;
+    if (!Array.isArray(errors)) return [];
+    const idx = errors
+      .map((e: { index?: unknown }) => e?.index)
+      .filter((i: unknown): i is number => typeof i === "number" && i >= 0);
+    return [...new Set(idx)];
+  } catch {
+    return []; // 不是 JSON / 结构不对 —— 当定位不到
+  }
 }

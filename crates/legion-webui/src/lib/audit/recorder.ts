@@ -14,7 +14,7 @@
 import { getInstallId, type IdStorage } from "$lib/telemetry/install-id";
 import { createAuditStore, type AuditStore, type KvStore } from "./store";
 import { AUDIT_SCHEMA_VERSION, type AuditEvent, type AuditInput, type AuditMeta } from "./types";
-import type { AuditUploader } from "./upload";
+import { BATCH_SIZE, type AuditUploader } from "./upload";
 
 export type AuditDeps = {
   /** 落盘（真环境 localStorage，测试内存） */
@@ -84,8 +84,12 @@ export function createAuditRecorder(deps: AuditDeps): AuditRecorder {
 
       flushing = true;
       try {
-        const ids = pending.map((e) => e.event_id);
-        const outcome = await deps.uploader(pending);
+        // ⚠️ 先切批再上报 —— 保证 `ids` 跟**实际发出去的那批**一一对应。
+        // （服务端 400 里的 `index` 是**批内**下标 ⇒ 切批必须在这里，
+        //   否则 pending 超过一批时 index → event_id 会错位、误标。）
+        const batch = pending.slice(0, BATCH_SIZE);
+        const ids = batch.map((e) => e.event_id);
+        const outcome = await deps.uploader(batch);
         switch (outcome.kind) {
           case "ok":
             store.markUploaded(ids);
@@ -93,11 +97,15 @@ export function createAuditRecorder(deps: AuditDeps): AuditRecorder {
           case "retry":
             // 环境问题 —— 什么都不做，留在 pending 下次再试（数据不丢）
             break;
-          case "dead":
-            // ⚠️ 4xx = 我们发的字段不对 ⇒ **不能无脑重试**（会永远失败 + 堵队列）
-            // 标 dead：停止自动重试，但**数据仍在本地**（可查、可手动重放）
-            store.markDead(ids);
+          case "dead": {
+            // ⭐ 服务端告诉我们**哪几条**坏 ⇒ **只标那几条** dead。
+            // ⚠️ 整批全标 dead 是错的（好的会被坏的一起拖死、永远发不出去）。
+            const bad = outcome.badIndexes
+              .map((i) => ids[i]) // index → 这批里的 event_id
+              .filter((id): id is string => typeof id === "string");
+            if (bad.length > 0) store.markDead(bad);
             break;
+          }
         }
       } finally {
         flushing = false;
