@@ -86,6 +86,7 @@ for (const file of walk(SRC)) {
   let inStyle = false;
   let devDepth = 0; // `{#if ...isDev}` 区块嵌套深度
   let exemptBlock = false; // `i18n-exempt-start/end` 显式区块
+  let inHtmlComment = false; // 多行 `<!-- ... -->` 注释（Svelte template 区）
 
   for (let i = 0; i < lines.length; i++) {
     const raw = lines[i];
@@ -120,6 +121,20 @@ for (const file of walk(SRC)) {
       continue;
     }
     if (inStyle) continue;
+
+    // ⚠️ 多行 HTML 注释（Svelte template 区）——**整块跳过**。
+    // 坑（2026-10-16 踩到）：原来只判「整行以 `<!--` 开头」，
+    // 于是多行注释的**中间行**（既不以 `//` 也不以 `<!--` 开头）被当成文案 ⇒ 假阳性。
+    // 假阳性会逼人加豁免或不敢写块注释（劣币驱逐良币）⇒ 按注释处理。
+    if (inHtmlComment) {
+      if (/-->/.test(raw)) inHtmlComment = false;
+      continue;
+    }
+    if (/<!--/.test(raw)) {
+      // 同一行闭合 = 单行注释（本条已跳过，不进入状态）
+      if (!/-->/.test(raw)) inHtmlComment = true;
+      continue;
+    }
 
     if (!CJK.test(s)) continue;
     // 整行注释

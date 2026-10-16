@@ -323,7 +323,17 @@
         <!-- i18n-exempt-end -->
       {/if}
 
-      {#if isMcp && sessions.get(agentId, active.id).logs.length}
+      <!--
+        ⚠️ **开发期调试输出**（连接/读资源/沙箱这一串）—— **生产不显示**（煊拍，2026-10-16）。
+
+        ⭐ 边界（煊）：**工作台内部的日志是「工作台服务自己的功能」**，
+        Host 不代管 ⇒ 别在这里长成"用户看的工作台审计日志"。
+        将来真要做，走**接口约定**（要求 MCP App 提供 log 端点去抓）—— 那是标准的事，以后再说。
+
+        ⚠️ 用 `import.meta.env.DEV`（构建期常量）而不是 `shell.isDev`
+        —— 后者语义是「当前在开发面板这一页」，不是"这是调试输出"。
+      -->
+      {#if import.meta.env.DEV && isMcp && sessions.get(agentId, active.id).logs.length}
         <div class="logs" data-dev-panel>
           {#each sessions.get(agentId, active.id).logs as l, i (i)}
             <div class="log-line">{l}</div>
