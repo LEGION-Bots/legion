@@ -19,6 +19,17 @@
  * | 同上，**首次** | `first_workbench_opened` | 新手漏斗（② B） |
  * | `workbench/close` | `workbench_closed` | 使用时长 / 流失 |
  * | `chat/send` | `message_sent` | **aha moment 门槛**（② B） |
+ *
+ * ## ⚠️ 这里**只做 ②（运营埋点）** —— ① 不走这条
+ *
+ * `account.log`（① 风险行为审计：授权 / 安装 MCP / 安装 skill）走的是
+ * **另一条通道**（自定义 HTTP `/v1/audit/events` + 本地落盘做队列），
+ * 见 `docs/telemetry.md` §6。
+ *
+ * ⇒ **别往这个文件里加 `mcp_installed` / `skill_installed`** ——
+ * 它们属于 ①（风险行为），不是运营统计（§5.1 B）。
+ * （⚠️ 而且它们的领域事件现在还没有 —— 装 MCP/skill 的界面还没做。
+ * 等有了，加**另一个**映射 + ① 的通道，不混进这里。）
  */
 
 import type { DomainEvent } from "$lib/events/events";

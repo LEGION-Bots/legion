@@ -12,6 +12,17 @@
  * ```
  * 总线每个事件 → toTelemetry(映射) → report(统一出口)
  * ```
+ *
+ * ## ⚠️ 这里只接 ②（运营埋点）—— ① 是另一条通道
+ *
+ * | 层 | 通道 | 现状 |
+ * |---|---|---|
+ * | **② 运营埋点** | 这条（report → transport） | ✅ 已通（transport 待换真 SDK） |
+ * | **① `account.log`** | 自定义 HTTP `/v1/audit/events` + **本地落盘做队列** | ⏳ 未做（等字段对齐） |
+ *
+ * ⇒ ①② 的**失败语义不同**（② 可丢、① 不可丢）⇒ **故意不共用一个出口**。
+ * 将来加 ① 时，在这里多一个分流（`toAudit(e)` → 落盘 + 独立上报），
+ * **不要**把它塞进 `report()`。
  */
 
 import type { Bus, Unsubscribe } from "$lib/events/bus";
