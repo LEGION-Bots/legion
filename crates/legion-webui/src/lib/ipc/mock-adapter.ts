@@ -86,12 +86,27 @@ export const mockAgents: Agent[] = [
     id: "adai",
     name: "阿呆",
     avatar: "呆",
-    preview: "收工，晚安",
+    preview: "v6 稿我出好了，你看看",
     online: true,
-    workbenchId: "wb-media",
+    openTabs: ["wb-media", "wb-web"],
+    pinnedTabs: ["wb-media"],
   },
-  { id: "er", name: "er", avatar: "er", preview: "上次说的那个方案…", workbenchId: "wb-web" },
-  { id: "yue", name: "小月", avatar: "月", preview: "母版又改了一版", workbenchId: null },
+  {
+    id: "er",
+    name: "er",
+    avatar: "er",
+    preview: "那个越界 bug 修完了",
+    openTabs: ["wb-web"],
+    pinnedTabs: ["wb-web"],
+  },
+  {
+    id: "yue",
+    name: "小月",
+    avatar: "月",
+    preview: "母版又改了一版",
+    openTabs: [],
+    pinnedTabs: [],
+  },
 ];
 
 /** 假聊天记录（按 agent id 索引；**它只是一个日志**，不是"会话"） */

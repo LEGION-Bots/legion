@@ -23,18 +23,26 @@ import type { Messages } from "./zh";
 
 export const en: Messages = {
   nav: {
-    tools: "Tools",
-    chat: "Chat",
-    agents: "Agents",
+    todo: "Todo",
+    calendar: "Calendar",
+    memory: "Project memory",
+    schedule: "Schedules",
+    mcp: "MCP",
+    skills: "Skills",
+    account: "Account",
     settings: "Settings",
     dev: "Dev panel",
+  },
+
+  sidebar: {
+    system: "System",
   },
 
   agent: {
     online: "Online",
     offline: "Offline",
     noWorkbench: "No workbench",
-    boundWorkbench: "Its workbench",
+    pinnedWorkbench: "Its pinned workbench",
   },
 
   sessions: {
@@ -48,46 +56,36 @@ export const en: Messages = {
     attach: "Attach",
     send: "Send",
     noSelection: "No session selected",
-    workbenchEntry: "Attach a workbench",
-    attachWorkbench: "Attach a workbench to this agent",
-    toggleWorkbench: "Show / hide workbench",
     me: "Me",
     toolRunning: "Running…",
+    more: "More",
+    collapseWorkbench: "Collapse workbench panel",
+    expandWorkbench: "Expand workbench panel",
   },
 
   workbench: {
-    unclaimed: "Unclaimed",
-    claim: "Assign owner",
-    claimedBy: (name) => `Owner: ${name}`,
-    hide: "Hide workbench",
-    notMounted: "No workbench mounted",
+    close: "Close (unmount)",
+    unpin: "Unpin",
+    pin: "Pin (prevent closing by accident)",
+    openOne: "Open a workbench",
+    tabHint: "Open = register to this session · Close = unmount",
+    openRegister: "Opens on register",
+    allOpen: "All open already",
+    blankTitle: "Open a workbench",
     mountFailed: "Workbench failed to mount",
     serverHint: "Are the server (:3001) and View (:8089) both running?",
-    tipOwned: (name, owner) => `${name} · owner ${owner}`,
-    tipOwnerless: (name) => `${name} · unclaimed · click to open`,
-
-    pickTitle: (agentName) => `Attach a workbench to ${agentName}`,
-    pickPitch1: `A workbench is the agent's "shop" — it's where the agent gets things done.`,
-    pickPitch2: `Attach one and it gets a desk of its own.`,
-    pickUnclaimed: (agentName) => `Unclaimed · goes to ${agentName} once claimed`,
-    canMount: "Available",
-    installNew: "Install from marketplace",
-    installSub: "Install a third-party MCP App",
-    claimPending: "Claim flow TBD (1:1 — taken agents can't be selected)",
   },
 
   workbenchEvent: {
-    switched: (name, owner) => `Switched to "${name}" · owner ${owner}`,
-    openedOwnerless: (name) =>
-      `Opened "${name}" · unclaimed, not bound to a session`,
-    expanded: (name) => `Expanded "${name}" · chat fills the area`,
-    noWorkbench: (agent) => `${agent} has no workbench · click "＋ Attach a workbench"`,
-    pickFor: (agent) => `Pick a workbench for ${agent}`,
-    collapsed: "Workbench collapsed · chat fills the area",
-    expandedWith: (name) => `Workbench expanded · ${name}`,
-    closed: (backTo) => `Workbench closed · back to ${backTo}`,
+    opened: (name, agent) => `Opened "${name}" · registered to ${agent}`,
+    closed: (name, agent) => `Closed "${name}" · unmounted from ${agent} (history kept)`,
+    pinned: (name) => `Pinned "${name}" · can't be closed by accident`,
+    unpinned: (name) => `Unpinned "${name}"`,
+    collapsed: "Workbench panel collapsed · chat fills the area",
+    expanded: "Workbench panel expanded",
     spokeForYou: (text) => `Workbench speaks for you: ${text}`,
-    nobodyListens: (name) => `"${name}" has no owner — nobody hears this`,
+    otherSession: (agent) =>
+      `That came from ${agent}'s workbench · not this session's landing spot`,
   },
 
   status: {

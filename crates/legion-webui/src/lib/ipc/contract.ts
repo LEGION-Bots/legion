@@ -70,8 +70,24 @@ export interface Agent {
   preview: string;
   /** 是否在线 */
   online?: boolean;
-  /** 它主理的工作台 id（1:1，D12 §4）；`null` = 没有工作台 */
-  workbenchId: string | null;
+  /**
+   * ⭐ 这个会话里**打开着**的工作台 tab（复数）。
+   *
+   * **打开即注册 / 关掉即卸载**（2026-10-16 范式修订）——
+   * 它是「会话持有的工作台实例」最直接的状态。
+   * 心智模型：**这跟 `mcp manager` 的 `enable` 开关是同一样东西**
+   * （打开 = 注册给你，关掉 = disable）。
+   *
+   * ⚠️ 曾经是 `workbenchId: string | null`（1:1 绑一个主理人）—— 那个模型已废。
+   */
+  openTabs: string[];
+  /**
+   * ⭐ 其中被 **pin** 的（`openTabs` 的子集）。
+   *
+   * pin 是**纯前端属性**：只做两件事 —— **隐藏关闭按钮 + 置顶 tab**（防误关）。
+   * 不是机制，不是绑定，不产生任何后端语义。
+   */
+  pinnedTabs: string[];
 }
 
 export interface Commands {

@@ -1,37 +1,49 @@
 <script lang="ts">
   import { t } from "$lib/i18n/index.svelte";
-  import type { ViewState, Workbench } from "$lib/workbench/model";
+  import type { Workbench } from "$lib/workbench/model";
+  import { WB_ICON } from "$lib/shell/nav";
   import { getWorkbenchRuntimes } from "$lib/workbench/runtimes.svelte";
   import type { WorkbenchTarget } from "$lib/workbench/runtimes.svelte";
-  import WorkbenchPick from "./WorkbenchPick.svelte";
 
+  /**
+   * 工作台栏 —— ⭐ 2026-10-16 起它是**右侧那张融合 card 的右半**。
+   *
+   * 形态**像浏览器**：
+   *   - 顶部一排 **tab**（可复数）；**打开 tab = 注册给这个会话**（挂载 MCP）
+   *   - **关掉 tab = 卸载**（软收回）
+   *   - **pin 的 tab**：**没有 ✕**，改成一个**图钉**，且**置顶**
+   *   - 会话什么都没开 ⇒ **blank 欢迎页**（像浏览器新标签页）从那里开
+   *
+   * ⚠️ 底色跟聊天栏**一致**（`--pane`）—— 两栏是**同一张 card**，只靠分隔线分。
+   * （用 `--sunken` 视觉上会裂成"两张 card"，实测踩过。）
+   */
   let {
-    kind,
-    workbench,
-    ownerLabel,
-    nameOf,
-    agentName,
+    agentId,
+    tabs,
+    active,
+    pinnedIds,
+    blank,
     candidates,
-    onHide,
-    onClaim,
-    onPick,
+    onOpenTab,
+    onCloseTab,
+    onActivateTab,
+    onTogglePin,
     onAsk,
   }: {
-    /**
-     * ⚠️ 别把这个 prop 叫 `state` —— 会和 `$state` rune 撞名，
-     * Svelte 会把 `$state(...)` 解析成"对 `state` 的 store 订阅"，
-     * 于是组件内的 `$state` 全部失效（实测：`frameEl` 不响应式）。
-     */
-    kind: ViewState;
-    workbench: Workbench | null;
-    ownerLabel: string;
-    nameOf: (id: string) => string;
-    agentName: string;
-    candidates: { id: string; name: string; badge: string }[];
-    onHide: () => void;
-    onClaim: () => void;
-    onPick: (id: string) => void;
-    /** 工作台代用户说话（`ui/message`）；无主理人时无处可发 */
+    /** ⭐ 实例所属的会话（各一份实例的落点） */
+    agentId: string;
+    tabs: Workbench[];
+    active: Workbench | null;
+    pinnedIds: string[];
+    /** 会话没开任何工作台 ⇒ 显示欢迎页 */
+    blank: boolean;
+    /** 「打开一个工作台」的候选（还没开着的） */
+    candidates: Workbench[];
+    onOpenTab: (id: string) => void;
+    onCloseTab: (id: string) => void;
+    onActivateTab: (id: string) => void;
+    onTogglePin: (id: string) => void;
+    /** 工作台代用户说话（`ui/message`）—— 落点 = 本会话 */
     onAsk: (text: string) => void;
   } = $props();
 
@@ -39,8 +51,10 @@
   const sessions = getWorkbenchRuntimes();
   let frameEl = $state<HTMLIFrameElement>();
 
-  const isMcp = $derived(!!workbench?.mcp);
-  const ownerless = $derived(kind === "ownerless");
+  let picking = $state(false);
+
+  const isMcp = $derived(!!active?.mcp);
+  const isPinned = (id: string) => pinnedIds.includes(id);
 
   /**
    * ⚠️ 唯一的 $effect —— 只做「把当前工作台 + iframe 同步给会话」。
@@ -49,16 +63,22 @@
    * 上一版在这读了 `logs` 又写 `logs` → 无限循环 → 页面卡死。
    */
   $effect(() => {
-    const wb = workbench;
+    const wb = active;
     const el = frameEl;
     if (!wb?.mcp || !el) return;
     const target: WorkbenchTarget = {
+      agentId, // ⭐ 各一份实例：实例属于会话
       id: wb.id,
       serverUrl: wb.mcp.serverUrl,
       tool: wb.mcp.tool,
     };
     sessions.sync(target, el);
   });
+
+  function open(id: string) {
+    picking = false;
+    onOpenTab(id);
+  }
 
   /**
    * ⚠️ 隔离：iframe 的 sandbox。
@@ -70,66 +90,200 @@
     "allow-forms allow-popups allow-popups-to-escape-sandbox allow-same-origin allow-scripts";
 </script>
 
-<section class="pane workbench" data-testid="workbench" data-state={kind}>
-  <header class="wb-head">
-    {#if kind !== "no-wb" && workbench}
-      <span class="wb-badge" class:dim={ownerless}>{workbench.badge}</span>
-      <span class="wb-name">{workbench.name}</span>
-      <span class="chip" class:ownerless>
-        {ownerLabel}
-        {#if ownerless}
-          <button class="claim" data-testid="claim" onclick={onClaim}>＋ {t().workbench.claim}</button>
+<section class="wb" data-testid="workbench">
+  <!-- ⭐ tab 栏：像浏览器；pin 的没有 ✕（改图钉），且在最前 -->
+  <div class="wb-tabs">
+    {#each tabs as tb (tb.id)}
+      {@const pinned = isPinned(tb.id)}
+      <button
+        class="tab"
+        class:active={active?.id === tb.id}
+        data-tab={tb.id}
+        data-pinned={pinned}
+        onclick={() => onActivateTab(tb.id)}
+      >
+        <span class="tico">{tb.badge}</span>
+        <span class="tname">{tb.name}</span>
+        {#if pinned}
+          <!-- pin 的：**没有 ✕**，只有一个图钉（点它取消 pin） -->
+          <i
+            class="pin"
+            role="button"
+            tabindex="0"
+            title={t().workbench.unpin}
+            data-testid="unpin"
+            onclick={(e) => {
+              e.stopPropagation();
+              onTogglePin(tb.id);
+            }}
+            onkeydown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                e.stopPropagation();
+                onTogglePin(tb.id);
+              }
+            }}
+          >
+            <svg viewBox="0 0 24 24" fill="currentColor">
+              <path
+                d="M12 2a1 1 0 0 1 1 1v6.6l3.3 2.2a1 1 0 0 1 .45.83V14a1 1 0 0 1-1 1H13v6a1 1 0 0 1-2 0v-6H7.25a1 1 0 0 1-1-1v-1.37a1 1 0 0 1 .45-.83L10 9.6V3a1 1 0 0 1 1-1z"
+              />
+            </svg>
+          </i>
+        {:else}
+          <!-- unpinned tab 的 pin 入口：v6 稿只画了 pin 后的形态，这里补入口 -->
+          <!-- 低对比度常驻，hover / 聚焦时变清楚：不抢眼但找得到 -->
+          <i
+            class="pin ghost"
+            role="button"
+            tabindex="0"
+            title={t().workbench.pin}
+            data-testid="pin-tab"
+            onclick={(e) => {
+              e.stopPropagation();
+              onTogglePin(tb.id);
+            }}
+            onkeydown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                e.stopPropagation();
+                onTogglePin(tb.id);
+              }
+            }}
+          >
+            <svg viewBox="0 0 24 24" fill="currentColor">
+              <path
+                d="M12 2a1 1 0 0 1 1 1v6.6l3.3 2.2a1 1 0 0 1 .45.83V14a1 1 0 0 1-1 1H13v6a1 1 0 0 1-2 0v-6H7.25a1 1 0 0 1-1-1v-1.37a1 1 0 0 1 .45-.83L10 9.6V3a1 1 0 0 1 1-1z"
+              />
+            </svg>
+          </i>
+          <i
+            class="tx"
+            role="button"
+            tabindex="0"
+            title={t().workbench.close}
+            data-testid="close-tab"
+            onclick={(e) => {
+              e.stopPropagation();
+              onCloseTab(tb.id);
+            }}
+            onkeydown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                e.stopPropagation();
+                onCloseTab(tb.id);
+              }
+            }}
+          >
+            ✕
+          </i>
         {/if}
-      </span>
-    {:else}
-      <span class="wb-name muted">{t().workbench.notMounted}</span>
-    {/if}
-    <span class="head-spacer"></span>
-    <!-- ⭐ ✕ 任何状态都在，且位置恒定（锚在右栏右边缘 —— 不会随状态漂移） -->
-    <button class="wb-close" data-testid="wb-close" title={t().workbench.hide} onclick={onHide}>✕</button>
-  </header>
+      </button>
+    {/each}
 
-  <div class="src-bar">
-    {#if kind !== "no-wb" && workbench}
-      <span class="dot" class:ownerless></span>
-      <span class="src-text">{workbench.src}</span>
-      <span class="src-tag">MCP App</span>
-    {:else}
-      <span class="dot"></span>
-      <span class="src-text">{t().workbench.notMounted}</span>
+    {#if !blank}
+      <button
+        class="tab-add"
+        class:on={picking}
+        data-testid="tab-add"
+        title={t().workbench.openOne}
+        onclick={() => (picking = !picking)}
+      >
+        ＋
+      </button>
+      <span class="tab-hint">{t().workbench.tabHint}</span>
     {/if}
   </div>
 
-  <div class="page">
-    {#if kind === "no-wb"}
-      <WorkbenchPick {agentName} {candidates} onPick={onPick} />
-    {:else if workbench}
+  <!-- 「打开一个工作台」候选（从 ＋ 展开） -->
+  {#if picking}
+    <div class="pick-row" data-testid="pick-row">
+      {#each candidates as c (c.id)}
+        <button class="pick-card" data-pick={c.id} onclick={() => open(c.id)}>
+          <span class="pick-ico">{c.badge}</span>
+          <span class="pick-nm">{c.name}</span>
+          <span class="pick-sub">{t().workbench.openRegister}</span>
+        </button>
+      {/each}
+      {#if candidates.length === 0}
+        <span class="pick-empty">{t().workbench.allOpen}</span>
+      {/if}
+    </div>
+  {/if}
+
+  <div class="wb-body scroll" data-testid="wb-body">
+    {#if blank}
+      <!-- ⭐ blank 欢迎页（空会话）—— 像浏览器的新标签页 -->
+      <div class="blank" data-testid="wb-blank">
+        <div class="bl-ring">
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <rect width="7" height="7" x="3" y="3" rx="1" /><rect
+              width="7"
+              height="7"
+              x="14"
+              y="3"
+              rx="1"
+            /><rect width="7" height="7" x="14" y="14" rx="1" /><rect
+              width="7"
+              height="7"
+              x="3"
+              y="14"
+              rx="1"
+            />
+          </svg>
+        </div>
+        <div class="bl-title">{t().workbench.blankTitle}</div>
+        <!-- i18n-exempt-start: 这里要 <b> 分段强调，拆成消息表会丢排版 -->
+        <div class="bl-desc">
+          工作台是这个会话的「店」——<b>打开它，它就注册给这个会话</b>，
+          agent 下一轮就有这些工具。<br />
+          <b>关掉 = 卸载</b>（历史留着）。就像 mcp manager 里的 enable / disable。
+        </div>
+        <!-- i18n-exempt-end -->
+        <div class="bl-grid">
+          {#each candidates as c (c.id)}
+            <button class="bl-card" data-blank-pick={c.id} onclick={() => open(c.id)}>
+              <span class="bl-ico">{c.badge}</span>
+              <span class="bl-nm">{c.name}</span>
+              <span class="bl-sub">{c.src.split(" · ")[0]}</span>
+            </button>
+          {/each}
+        </div>
+      </div>
+    {:else if active}
       {#if isMcp}
         <!-- 真 MCP App：由宿主（lib/workbench）连接 + 握手 + 喂数据 -->
-        {#key workbench.id}
+        {#key active.id}
           <iframe
             bind:this={frameEl}
             class="frame"
-            title={workbench.name}
+            title={active.name}
             sandbox={SANDBOX}
           ></iframe>
         {/key}
-        {#if sessions.get(workbench.id).status === "error"}
+        {#if sessions.get(agentId, active.id).status === "error"}
           <div class="overlay">
             <p>{t().workbench.mountFailed}</p>
-            <code>{sessions.get(workbench.id).message}</code>
+            <code>{sessions.get(agentId, active.id).message}</code>
             <small>{t().workbench.serverHint}</small>
           </div>
         {/if}
-      {:else if workbench.demo}
+      {:else if active.demo}
         <!-- i18n-exempt-start: `.pg` 是「模拟第三方工作台页面」——照自媒体工作台的样子画的，
              不是我们的 UI（含其中的演示说明）。同判据：模拟别人的界面，不国际化 -->
-        <div class="pg scroll">
-          <div class="pg-title">{workbench.name}</div>
-          <div class="pg-sub">{workbench.demo.sub}</div>
+        <div class="pg">
+          <div class="pg-title">{active.name}</div>
+          <div class="pg-sub">{active.src}</div>
 
           <div class="stat-row">
-            {#each workbench.demo.stats as s (s.k)}
+            {#each active.demo.stats as s (s.k)}
               <div class="stat">
                 <div class="k">{s.k}</div>
                 <div class="v">{s.v}</div>
@@ -137,303 +291,363 @@
             {/each}
           </div>
 
-          <div class="list-head">{workbench.demo.listHead}</div>
-          {#each workbench.demo.rows as r, i (i)}
+          <div class="list-head">{active.demo.listHead}</div>
+          {#each active.demo.rows as r, i (i)}
             <div class="row">
-              <div class="thumb"></div>
-              <div class="lines"><div class="l1"></div><div class="l2"></div></div>
-              <div class="badge" class:up={r.tone === "up"} class:down={r.tone === "down"}>
+              <i class="dot" class:up={r.tone === "up"} class:down={r.tone === "down"}></i>
+              <span class="rn">{r.text}</span>
+              <span class="badge" class:up={r.tone === "up"} class:down={r.tone === "down"}>
                 {r.badge}
-              </div>
+              </span>
             </div>
           {/each}
 
-          {#if workbench.demo.ask}
-            <button class="ask-btn" data-testid="ask" onclick={() => onAsk(workbench!.demo!.ask!)}>
-              <svg
-                width="15"
-                height="15"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              >
-                <path d="m22 2-7 20-4-9-9-4Z" /><path d="M22 2 11 13" />
-              </svg>
-              <span>{workbench.demo.ask}</span>
-            </button>
-            <div class="ask-hint">
-              ↑ 点了它，这句话会<b>以「你」的身份</b>出现在左边对话里（<code>ui/message</code>）
-            </div>
-          {/if}
-
-          {#if ownerless}
-            <div class="no-owner-note">
-              <b>这个工作台没有主理人。</b><br />
-              所以它<b>不属于任何会话</b>，也<b>没有「求帮忙」的出口</b> ——
-              <code>ui/message</code> 没有落点，无处可发（D12 §3）。<br />
-              它是一个纯粹的界面：你自己看、自己点。
-            </div>
-          {/if}
+          <button class="ask-btn" data-testid="ask" onclick={() => onAsk(active!.demo!.ask)}>
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="m22 2-7 20-4-9-9-4Z" /><path d="M22 2 11 13" />
+            </svg>
+            <span>{active.demo.ask}</span>
+          </button>
+          <div class="ask-hint">
+            点了它，这句话会<b>以「你」的身份</b>出现在左边对话里（<code>ui/message</code>
+            → 落点 = 这个会话）
+          </div>
         </div>
         <!-- i18n-exempt-end -->
       {/if}
 
-      {#if isMcp && sessions.get(workbench.id).logs.length}
-        <div class="logs scroll" data-dev-panel>
-          {#each sessions.get(workbench.id).logs as l, i (i)}
+      {#if isMcp && sessions.get(agentId, active.id).logs.length}
+        <div class="logs" data-dev-panel>
+          {#each sessions.get(agentId, active.id).logs as l, i (i)}
             <div class="log-line">{l}</div>
           {/each}
         </div>
       {/if}
     {/if}
   </div>
-
-  <!-- i18n-exempt-start: 假页面的底部导航（同样是模拟第三方界面）-->
-  {#if kind !== "no-wb" && workbench && !isMcp}
-    <nav class="navbar">
-      <button class="nav-item active">
-        <svg
-          width="20"
-          height="20"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.8"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-        >
-          <path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8" /><path
-            d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"
-          />
-        </svg>
-        <span>首页</span>
-      </button>
-      <button class="nav-item">
-        <svg
-          width="20"
-          height="20"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.8"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-        >
-          <path d="M3 3v16a2 2 0 0 0 2 2h16" /><path d="M18 17V9" /><path d="M13 17V5" /><path
-            d="M8 17v-3"
-          />
-        </svg>
-        <span>数据</span>
-      </button>
-      <button class="nav-item">
-        <svg
-          width="20"
-          height="20"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.8"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-        >
-          <path d="M12 20h9" /><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z" />
-        </svg>
-        <span>笔记</span>
-      </button>
-      <button class="nav-item">
-        <svg
-          width="20"
-          height="20"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.8"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-        >
-          <path d="M17.925 20.056a6 6 0 0 0-11.851.001" /><circle cx="12" cy="11" r="4" /><circle
-            cx="12"
-            cy="12"
-            r="10"
-          />
-        </svg>
-        <span>我的</span>
-      </button>
-    </nav>
-  {/if}
-  <!-- i18n-exempt-end -->
 </section>
 
 <style>
-  .workbench {
-    /* 右栏与聊天区按固定比例分剩余空间（445 : 555 = 设计稿 683 : 850）。
-       ⚠️ 不能写 `1 1 auto`（按内容分，宽度乱跳），
-       也不能写 `0 0 44.5%`（百分比相对 app-body，会把 rail/sessions 也算进去）。 */
-    flex: 445 1 0;
-    min-width: 300px;
+  /* ⚠️ 它是 stage（融合 card）的右半 —— 固定宽，底色**跟聊天栏一致** */
+  .wb {
+    flex: 0 0 var(--w-workbench);
+    min-width: 0;
     display: flex;
     flex-direction: column;
+    border-left: 1px solid var(--border-soft);
+    background: var(--pane);
     overflow: hidden;
   }
 
-  /* 无主理人 = 独立式：聊天区让位 → 右栏吃满 */
-  .workbench[data-state="ownerless"] {
-    flex: 1 1 auto;
-  }
-
-  /* ---- 头部 ---- */
-  .wb-head {
-    height: var(--h-pane-head);
-    flex: 0 0 var(--h-pane-head);
+  /* ---- tab 栏 ---- */
+  .wb-tabs {
+    height: var(--h-chathead);
+    flex: 0 0 var(--h-chathead);
     display: flex;
     align-items: center;
-    gap: 8px;
-    padding: 0 12px;
+    gap: 4px;
+    padding: 0 8px;
     border-bottom: 1px solid var(--border-soft);
+    overflow: hidden;
   }
 
-  .wb-badge {
-    width: 22px;
-    height: 22px;
-    flex: 0 0 22px;
-    border-radius: 6px;
-    background: var(--accent-soft);
-    border: 1px solid var(--accent-line);
-    color: var(--accent);
-    display: grid;
-    place-items: center;
-    font-size: var(--fs-meta);
-  }
-
-  .wb-badge.dim {
-    background: var(--pane-2);
-    border-color: var(--border-hi);
-    color: var(--text-3);
-  }
-
-  .wb-name {
-    font-size: var(--fs-name);
-    color: var(--text-1);
-    font-weight: var(--fw-strong);
-  }
-
-  .wb-name.muted {
-    color: var(--text-3);
-    font-weight: var(--fw-medium);
-  }
-
-  .chip {
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    height: 20px;
-    padding: 0 8px;
-    border-radius: 10px;
-    background: var(--pane-2);
-    border: 1px solid var(--border-strong);
-    font-size: var(--fs-meta);
-    color: var(--text-3);
-  }
-
-  .chip.ownerless {
-    border-style: dashed;
-    border-color: var(--border-hi);
-    color: var(--text-4);
-  }
-
-  .claim {
-    height: 20px;
-    padding: 0 8px;
-    border-radius: 10px;
-    border: 1px solid var(--accent-line);
-    background: var(--accent-soft);
-    color: var(--accent-text);
-    font-family: inherit;
-    font-size: var(--fs-meta);
-    cursor: pointer;
-  }
-
-  .claim:hover {
-    background: var(--accent-hi);
-  }
-
-  .head-spacer {
-    flex: 1;
-  }
-
-  .wb-close {
-    width: 22px;
-    height: 22px;
-    border-radius: 6px;
-    border: 1px solid var(--border-strong);
-    background: var(--pane-2);
-    color: var(--text-3);
-    font-size: var(--fs-name);
-    display: grid;
-    place-items: center;
-    cursor: pointer;
-  }
-
-  .wb-close:hover {
-    background: var(--hover);
-    color: var(--text-1);
-    border-color: var(--border-hi);
-  }
-
-  /* ---- 来源条 ---- */
-  .src-bar {
-    height: 26px;
-    flex: 0 0 26px;
+  .tab {
     display: flex;
     align-items: center;
     gap: 6px;
-    padding: 0 12px;
-    border-bottom: 1px solid var(--border-soft);
+    height: 28px;
+    padding: 0 8px;
+    max-width: 190px;
+    border: 1px solid transparent;
+    border-radius: var(--r-sm);
+    background: transparent;
+    cursor: pointer;
+    font-family: inherit;
+    color: var(--text-3);
     font-size: var(--fs-meta);
-    color: var(--text-4);
-    letter-spacing: 0.2px;
+    transition:
+      background 0.13s,
+      color 0.13s,
+      border-color 0.13s;
   }
 
-  .dot {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: var(--ok);
-    flex: 0 0 6px;
+  .tab:hover {
+    background: var(--hover);
+    color: var(--text-1);
   }
 
-  .dot.ownerless {
-    background: var(--text-4);
+  .tab.active {
+    background: var(--pane-2);
+    color: var(--text-1);
+    border-color: var(--border);
   }
 
-  .src-text {
+  .tico {
+    width: 16px;
+    height: 16px;
+    flex: 0 0 16px;
+    border-radius: 4px;
+    display: grid;
+    place-items: center;
+    font-size: var(--fs-label);
+    font-weight: var(--fw-strong);
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  .tname {
+    white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+
+  .tx {
+    width: 14px;
+    height: 14px;
+    flex: 0 0 14px;
+    border-radius: 4px;
+    display: grid;
+    place-items: center;
+    font-size: 10px;
+    font-style: normal;
+    color: var(--text-5);
+  }
+
+  .tx:hover {
+    background: var(--hover);
+    color: var(--text-1);
+  }
+
+  /* pin 的 tab：图钉代替 ✕ */
+  .pin {
+    width: 13px;
+    height: 13px;
+    flex: 0 0 13px;
+    display: grid;
+    place-items: center;
+    color: var(--accent);
+  }
+
+  .pin :global(svg) {
+    width: 13px;
+    height: 13px;
+  }
+
+  /* 未 pin 的 tab 上那个「可以 pin」的入口：低对比度常驻，hover 时变清楚 */
+  .pin.ghost {
+    color: var(--text-5);
+    opacity: 0.4;
+    transition:
+      opacity 0.13s,
+      color 0.13s;
+  }
+
+  .tab:hover .pin.ghost {
+    opacity: 1;
+    color: var(--text-2);
+  }
+
+  .pin.ghost:hover {
+    color: var(--accent);
+  }
+
+  .tab-add {
+    width: 28px;
+    height: 28px;
+    flex: 0 0 28px;
+    border: 0;
+    background: transparent;
+    border-radius: var(--r-sm);
+    color: var(--text-4);
+    cursor: pointer;
+    display: grid;
+    place-items: center;
+    font-size: 16px;
+    font-family: inherit;
+  }
+
+  .tab-add:hover {
+    background: var(--hover);
+    color: var(--text-1);
+  }
+
+  .tab-add.on {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  .tab-hint {
+    margin-left: auto;
+    font-size: var(--fs-label);
+    color: var(--text-5);
+    white-space: nowrap;
+    padding-right: 4px;
+  }
+
+  /* ---- 候选行（从 ＋ 展开）---- */
+  .pick-row {
+    flex: 0 0 auto;
+    display: flex;
+    gap: 6px;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--border-soft);
+    background: var(--sunken);
+    overflow-x: auto;
+  }
+
+  .pick-card {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 6px 10px;
+    border-radius: var(--r-sm);
+    border: 1px solid var(--border);
+    background: var(--pane-2);
+    color: var(--text-2);
+    font-family: inherit;
+    font-size: var(--fs-meta);
+    cursor: pointer;
     white-space: nowrap;
   }
 
-  .src-tag {
-    margin-left: auto;
-    border: 1px solid var(--border-strong);
-    border-radius: 6px;
-    padding: 2px 7px;
-    font-size: var(--fs-meta);
-    color: var(--text-4);
-    flex: 0 0 auto;
+  .pick-card:hover {
+    border-color: var(--accent-line);
+    color: var(--text-1);
   }
 
-  /* ---- 页面 ---- */
-  .page {
-    position: relative;
+  .pick-ico {
+    width: 18px;
+    height: 18px;
+    border-radius: 5px;
+    display: grid;
+    place-items: center;
+    font-size: var(--fs-label);
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  .pick-sub {
+    color: var(--text-5);
+    font-size: var(--fs-label);
+  }
+
+  .pick-empty {
+    color: var(--text-5);
+    font-size: var(--fs-meta);
+    padding: 6px 4px;
+  }
+
+  /* ---- body ---- */
+  .wb-body {
     flex: 1;
     min-height: 0;
-    background: var(--sunken-2);
-    overflow: hidden;
+    position: relative;
   }
 
+  /* ---- blank 欢迎页 ---- */
+  .blank {
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 24px;
+  }
+
+  .bl-ring {
+    width: 46px;
+    height: 46px;
+    border-radius: 14px;
+    display: grid;
+    place-items: center;
+    margin-bottom: 6px;
+    border: 1px dashed var(--border-hi);
+    color: var(--text-4);
+  }
+
+  .bl-ring :global(svg) {
+    width: 22px;
+    height: 22px;
+  }
+
+  .bl-title {
+    font-size: var(--fs-body);
+    color: var(--text-2);
+  }
+
+  .bl-desc {
+    font-size: var(--fs-meta);
+    color: var(--text-5);
+    text-align: center;
+    line-height: var(--lh-loose);
+    max-width: 420px;
+  }
+
+  .bl-desc b {
+    color: var(--text-3);
+  }
+
+  .bl-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+    width: 100%;
+    max-width: 460px;
+    margin-top: 16px;
+  }
+
+  .bl-card {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    padding: 14px 8px;
+    border-radius: var(--r-item);
+    cursor: pointer;
+    font-family: inherit;
+    background: var(--pane-2);
+    border: 1px solid var(--border-soft);
+    transition:
+      border-color 0.13s,
+      transform 0.13s;
+  }
+
+  .bl-card:hover {
+    border-color: var(--accent-line);
+    transform: translateY(-2px);
+  }
+
+  .bl-ico {
+    width: 32px;
+    height: 32px;
+    border-radius: 9px;
+    display: grid;
+    place-items: center;
+    font-size: var(--fs-name);
+    font-weight: var(--fw-strong);
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  .bl-nm {
+    font-size: var(--fs-meta);
+    color: var(--text-2);
+  }
+
+  .bl-sub {
+    font-size: var(--fs-label);
+    color: var(--text-5);
+  }
+
+  /* ---- 工作台页面（模拟 MCP App）---- */
   .frame {
     width: 100%;
     height: 100%;
@@ -445,101 +659,92 @@
   }
 
   .pg {
-    padding: 26px 30px;
+    padding: 20px 22px;
   }
 
   .pg-title {
-    font-size: 16px;
+    font-size: 15px;
     color: var(--text-1);
     font-weight: var(--fw-strong);
   }
 
   .pg-sub {
     font-size: var(--fs-meta);
-    color: var(--text-4);
+    color: var(--text-5);
     margin-top: 5px;
   }
 
   .stat-row {
     display: flex;
-    gap: 12px;
-    margin-top: 20px;
+    gap: 10px;
+    margin: 16px 0 18px;
   }
 
   .stat {
     flex: 1;
-    height: 76px;
+    background: var(--pane-2);
     border: 1px solid var(--border-soft);
-    border-radius: var(--r-item);
-    background: var(--pane);
-    padding: 12px 14px;
+    border-radius: var(--r-sm);
+    padding: 10px 12px;
   }
 
   .stat .k {
     font-size: var(--fs-meta);
-    color: var(--text-4);
+    color: var(--text-5);
   }
 
   .stat .v {
-    font-size: 22px;
-    color: var(--text-2);
-    margin-top: 6px;
+    font-size: 18px;
+    color: var(--text-1);
+    margin-top: 3px;
     font-weight: var(--fw-strong);
   }
 
   .list-head {
     font-size: var(--fs-name);
-    color: var(--text-4);
-    margin: 26px 0 12px;
+    color: var(--text-5);
+    margin-bottom: 8px;
   }
 
   .row {
     display: flex;
     align-items: center;
-    gap: 12px;
-    padding: 10px;
-    border-radius: var(--r-item);
-    background: var(--sunken);
+    gap: 10px;
+    background: var(--pane-2);
     border: 1px solid var(--border-soft);
-    margin-bottom: 8px;
+    border-radius: var(--r-sm);
+    padding: 9px 11px;
+    margin-bottom: 6px;
   }
 
-  .thumb {
-    width: 54px;
-    height: 38px;
-    flex: 0 0 54px;
-    border-radius: 7px;
-    background: var(--pane-2);
+  .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--text-5);
+    flex: 0 0 7px;
   }
 
-  .lines {
+  .dot.up {
+    background: var(--ok);
+  }
+
+  .dot.down {
+    background: var(--danger);
+  }
+
+  .rn {
     flex: 1;
-    display: flex;
-    flex-direction: column;
-    gap: 7px;
-  }
-
-  .l1 {
-    height: 9px;
-    width: 42%;
-    border-radius: 4px;
-    background: var(--hover);
-  }
-
-  .l2 {
-    height: 8px;
-    width: 68%;
-    border-radius: 4px;
-    background: var(--pane-2);
   }
 
   .badge {
-    font-size: var(--fs-meta);
-    color: var(--text-4);
-    border: 1px solid var(--border-strong);
+    font-size: var(--fs-label);
+    color: var(--text-3);
+    border: 1px solid var(--border);
     border-radius: 6px;
-    padding: 3px 8px;
+    padding: 2px 7px;
     white-space: nowrap;
+    background: var(--sunken);
   }
 
   .badge.up {
@@ -553,20 +758,25 @@
   }
 
   .ask-btn {
-    margin-top: 20px;
-    height: 36px;
-    padding: 0 16px;
-    border-radius: 9px;
-    border: 1px solid var(--accent-line);
-    background: var(--accent-soft);
-    color: var(--accent-text);
-    font-family: inherit;
-    font-size: var(--fs-body);
-    cursor: pointer;
+    width: 100%;
+    margin-top: 16px;
     display: flex;
     align-items: center;
+    justify-content: center;
     gap: 8px;
-    width: fit-content;
+    padding: 10px;
+    border-radius: var(--r-item);
+    cursor: pointer;
+    font-family: inherit;
+    background: var(--accent-soft);
+    border: 1px solid var(--accent-line);
+    color: var(--accent);
+    font-size: var(--fs-meta);
+  }
+
+  .ask-btn :global(svg) {
+    width: 15px;
+    height: 15px;
   }
 
   .ask-btn:hover {
@@ -574,72 +784,14 @@
   }
 
   .ask-hint {
-    font-size: var(--fs-meta);
-    color: var(--text-4);
+    font-size: var(--fs-label);
+    color: var(--text-5);
+    text-align: center;
     margin-top: 8px;
   }
 
-  .ask-hint code,
-  .no-owner-note code {
+  .ask-hint code {
     color: var(--text-3);
-    font-size: var(--fs-meta);
-  }
-
-  .no-owner-note {
-    margin-top: 22px;
-    padding: 14px 16px;
-    border-radius: var(--r-item);
-    border: 1px dashed var(--border-hi);
-    background: var(--sunken);
-    font-size: var(--fs-name);
-    line-height: var(--lh-loose);
-    color: var(--text-3);
-    max-width: 560px;
-  }
-
-  .no-owner-note b {
-    color: var(--text-2);
-  }
-
-  /* ---- 底部导航（工作台自己的 tabBar）---- */
-  .navbar {
-    flex: 0 0 64px;
-    display: flex;
-    align-items: stretch;
-    border-top: 1px solid var(--border-soft);
-    background: var(--sunken);
-    padding: 0 8px;
-  }
-
-  .nav-item {
-    flex: 1;
-    margin: 6px 3px;
-    border: 0;
-    border-radius: var(--r-item);
-    background: transparent;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 5px;
-    color: var(--text-4);
-    font-family: inherit;
-    font-size: var(--fs-meta);
-    letter-spacing: 0.3px;
-    cursor: pointer;
-    transition:
-      color 0.15s,
-      background 0.15s;
-  }
-
-  .nav-item:hover {
-    color: var(--text-2);
-    background: var(--pane-2);
-  }
-
-  .nav-item.active {
-    color: var(--accent);
-    background: var(--accent-soft);
   }
 
   /* ---- 真 MCP App 的失败态 + 宿主日志 ---- */
@@ -683,6 +835,7 @@
     font-size: var(--fs-meta);
     line-height: var(--lh-body);
     color: var(--ok);
+    overflow: auto;
   }
 
   .log-line {

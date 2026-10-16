@@ -4,7 +4,8 @@
  * 覆盖三件事：
  *   ① pub/sub 基本行为（多订阅者 / 退订）
  *   ② **一处记全部**（onRecord 收到每一个事件）
- *   ③ ⭐ 接线板的**策略点**：`workbench/say` 有主理人 / 没主理人 两条分支
+ *   ③ ⭐ 接线板的**策略点**：`workbench/say` 的**落点 = 那个会话**
+ *      （2026-10-16 改：不再是"找主理人"）
  */
 
 import { describe, expect, it, vi } from "vitest";
@@ -44,10 +45,10 @@ describe("createBus —— pub/sub", () => {
   it("退订之后不再收到", () => {
     const bus = createBus();
     const fn = vi.fn();
-    const off = bus.on("workbench/hide", fn);
-    bus.emit({ type: "workbench/hide" });
+    const off = bus.on("workbench/toggle", fn);
+    bus.emit({ type: "workbench/toggle" });
     off();
-    bus.emit({ type: "workbench/hide" });
+    bus.emit({ type: "workbench/toggle" });
     expect(fn).toHaveBeenCalledOnce();
   });
 
@@ -74,18 +75,23 @@ describe("⭐ 一处记全部（D13 的「没有统一 hook 点」答案）", ()
   it("**先记录、再派发** —— 订阅者抛错也留下了痕迹", () => {
     const log: LogEntry[] = [];
     const bus = createBus({ onRecord: (e) => log.push(e) });
-    bus.on("workbench/hide", () => {
+    bus.on("workbench/toggle", () => {
       throw new Error("订阅者炸了");
     });
-    expect(() => bus.emit({ type: "workbench/hide" })).toThrow("订阅者炸了");
+    expect(() => bus.emit({ type: "workbench/toggle" })).toThrow("订阅者炸了");
     expect(log).toHaveLength(1); // ← 记录还在
   });
 
   it("describe() 只挑有信息量的字段（纯函数）", () => {
     expect(
-      describeEvent({ type: "workbench/say", workbenchId: "wb-stock", text: "你好" }),
+      describeEvent({
+        type: "workbench/say",
+        agentId: "a1",
+        workbenchId: "wb-stock",
+        text: "你好",
+      }),
     ).toEqual({ wb: "wb-stock", text: "你好" });
-    expect(describeEvent({ type: "workbench/hide" })).toEqual({});
+    expect(describeEvent({ type: "workbench/toggle" })).toEqual({});
   });
 });
 
@@ -102,6 +108,7 @@ function fakes() {
   const sent: string[] = [];
   const calls: string[] = [];
   const bus = createBus();
+  const pinned = new Set<string>();
 
   const deps = {
     bus,
@@ -111,21 +118,29 @@ function fakes() {
     },
     wb: {
       view: {
-        state: "ownerless",
+        blank: false,
         agent: { id: "a1", name: "阿呆" },
         collapsed: false,
-        workbench: null as { id: string; name: string } | null,
+        tabs: [{ id: "wb-media", name: "自媒体工作台" }],
+        active: { id: "wb-media", name: "自媒体工作台" } as {
+          id: string;
+          name: string;
+        } | null,
       },
       workbenches: [
-        { id: "wb-stock", name: "股票工作台", owner: null as string | null },
-        { id: "wb-media", name: "自媒体工作台", owner: "a1" as string | null },
+        { id: "wb-stock", name: "股票工作台" },
+        { id: "wb-media", name: "自媒体工作台" },
       ],
       selectAgent: (id: string) => calls.push(`selectAgent:${id}`),
-      selectWorkbench: (w: { id: string }) => calls.push(`selectWorkbench:${w.id}`),
+      openTab: (id: string) => calls.push(`openTab:${id}`),
+      closeTab: (id: string) => calls.push(`closeTab:${id}`),
+      activateTab: (id: string) => calls.push(`activateTab:${id}`),
+      togglePin: (id: string) => {
+        pinned.has(id) ? pinned.delete(id) : pinned.add(id);
+        calls.push(`togglePin:${id}`);
+      },
       togglePane: () => calls.push("togglePane"),
-      hidePane: () => calls.push("hidePane"),
-      claimWorkbench: (wbId: string, agentId: string) =>
-        `认领 ${wbId} → ${agentId}（待定）`,
+      isPinned: (id: string) => pinned.has(id),
       nameOf: (id: string) => id,
     },
     say: (m: string) => said.push(m),
@@ -138,51 +153,77 @@ function fakes() {
   return { deps, said, sent, calls, bus, disconnect };
 }
 
-describe("⭐ 接线板 —— workbench/say 的落点判定（策略点）", () => {
-  it("有主理人 → 转成 chat/send", () => {
+describe("⭐ 接线板 —— workbench/say 的落点（策略点）", () => {
+  it("⭐ 落点 = **那个会话**（agentId 匹配当前会话）→ 转成 chat/send", () => {
     const f = fakes();
-    f.bus.emit({ type: "workbench/say", workbenchId: "wb-media", text: "帮我剪一下" });
+    f.bus.emit({
+      type: "workbench/say",
+      agentId: "a1",
+      workbenchId: "wb-media",
+      text: "帮我剪一下",
+    });
     expect(f.sent).toEqual(["帮我剪一下"]); // chat.send 被调了
     expect(f.said.some((s) => s.includes("代你说话"))).toBe(true);
     f.disconnect();
   });
 
-  it("⭐ **没有主理人 → 不静默丢弃，给提示**（这就是策略点）", () => {
+  it("⭐ **别的会话的实例在说话 → 不静默丢弃，给提示**（落点不在当前会话）", () => {
     const f = fakes();
-    f.bus.emit({ type: "workbench/say", workbenchId: "wb-stock", text: "帮我看看" });
+    f.bus.emit({
+      type: "workbench/say",
+      agentId: "a2", // 不是当前会话
+      workbenchId: "wb-media",
+      text: "帮我看看",
+    });
     expect(f.sent).toEqual([]); // 没进对话
-    expect(f.said).toEqual(["「股票工作台」没有主理人，这句话没人接"]);
+    expect(f.said).toHaveLength(1);
+    expect(f.said[0]).toContain("落点不在当前会话");
     f.disconnect();
   });
 
   it("工作台 id 不存在时也不崩", () => {
     const f = fakes();
     expect(() =>
-      f.bus.emit({ type: "workbench/say", workbenchId: "不存在的", text: "x" }),
+      f.bus.emit({
+        type: "workbench/say",
+        agentId: "a1",
+        workbenchId: "不存在的",
+        text: "x",
+      }),
     ).not.toThrow();
     f.disconnect();
   });
 });
 
-describe("接线板 —— 其余动作", () => {
-  it("点左栏工作台 → 交给 selectWorkbench（1:1 的落点由它决定）", () => {
+describe("接线板 —— 打开 / 关掉 / pin", () => {
+  it("⭐ 打开工作台 = 注册（走 openTab）", () => {
     const f = fakes();
-    f.bus.emit({ type: "workbench/open", workbenchId: "wb-media" });
-    expect(f.calls).toContain("selectWorkbench:wb-media");
+    f.bus.emit({ type: "workbench/open", workbenchId: "wb-stock" });
+    expect(f.calls).toContain("openTab:wb-stock");
+    expect(f.said.some((s) => s.includes("注册给"))).toBe(true);
     f.disconnect();
   });
 
-  it("认领 → 走 claimWorkbench（§3：用户自己指定主理人）", () => {
+  it("⭐ 关掉工作台 = 卸载（走 closeTab）", () => {
     const f = fakes();
-    f.bus.emit({ type: "workbench/claim", workbenchId: "wb-stock", agentId: "a1" });
-    expect(f.said.some((s) => s.includes("认领"))).toBe(true);
+    f.bus.emit({ type: "workbench/close", workbenchId: "wb-media" });
+    expect(f.calls).toContain("closeTab:wb-media");
+    expect(f.said.some((s) => s.includes("卸载"))).toBe(true);
+    f.disconnect();
+  });
+
+  it("pin → togglePin（纯前端属性）", () => {
+    const f = fakes();
+    f.bus.emit({ type: "workbench/pin", workbenchId: "wb-media" });
+    expect(f.calls).toContain("togglePin:wb-media");
+    expect(f.said.some((s) => s.includes("固定"))).toBe(true);
     f.disconnect();
   });
 
   it("撤掉接线后事件不再触发（卸载要清干净）", () => {
     const f = fakes();
     f.disconnect();
-    f.bus.emit({ type: "workbench/hide" });
+    f.bus.emit({ type: "workbench/open", workbenchId: "wb-stock" });
     expect(f.calls).toEqual([]);
   });
 });

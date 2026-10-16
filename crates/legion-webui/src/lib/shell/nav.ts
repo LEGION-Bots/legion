@@ -1,8 +1,13 @@
 /**
- * 左侧图标栏（rail）的**功能区分组** —— 纯数据，无逻辑。
+ * 左栏（sidebar）的**功能区** —— 纯数据，无逻辑。
  *
- * ⚠️ 工作台图标**不在这里**了：它们由 `$lib/workbench/fixtures` 提供
- * （因为工作台要带"主理人"信息，跟 agent 是同一套领域模型）。
+ * ## ⭐ 2026-10-16 范式修订后的归属（重要）
+ *
+ * 这些项**全是【平台界面】**，**不是工作台** ——
+ * 它们没有会话、是全局的（⇒ 路由不了 ⇒ 落不进工作台模型）。
+ * 判据：**能不能按会话路由 = 是不是工作台**。
+ *
+ * 工作台**不在这里**了 —— 工作台属于会话，入口在**会话内**（工作台栏 / blank 欢迎页）。
  *
  * 图标取 lucide（ISC 许可），这里直接内联 path，不引依赖。
  */
@@ -11,7 +16,16 @@
  * ⭐ 导航项**不带文案** —— `id` 本身就是消息表的 key
  * （`t().nav[id]`）。这样「加一个导航项 = 加一条消息」，TS 会强制你补译文。
  */
-export type NavId = "tools" | "chat" | "agents" | "settings" | "dev";
+export type NavId =
+  | "todo"
+  | "calendar"
+  | "memory"
+  | "schedule"
+  | "mcp"
+  | "skills"
+  | "account"
+  | "settings"
+  | "dev";
 
 export type NavItem = {
   id: NavId;
@@ -19,24 +33,40 @@ export type NavItem = {
   svg: string;
 };
 
-/** 顶部功能区 */
+/** 上部：系统功能入口（平台界面） */
 export const navMain: NavItem[] = [
   {
-    id: "tools",
-    svg: `<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.106-3.105c.32-.322.863-.22.983.218a6 6 0 0 1-8.259 7.057l-7.91 7.91a1 1 0 0 1-2.999-3l7.91-7.91a6 6 0 0 1 7.057-8.259c.438.12.54.662.219.984z"/>`,
+    id: "todo",
+    svg: `<path d="m3 17 2 2 4-4"/><path d="m3 7 2 2 4-4"/><path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/>`,
   },
   {
-    id: "chat",
-    svg: `<path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"/>`,
+    id: "calendar",
+    svg: `<rect width="18" height="18" x="3" y="4" rx="2"/><path d="M16 2v4"/><path d="M8 2v4"/><path d="M3 10h18"/>`,
   },
   {
-    id: "agents",
-    svg: `<path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/>`,
+    id: "memory",
+    svg: `<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/>`,
+  },
+  {
+    id: "schedule",
+    svg: `<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/>`,
+  },
+  {
+    id: "mcp",
+    svg: `<path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>`,
+  },
+  {
+    id: "skills",
+    svg: `<path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/>`,
   },
 ];
 
-/** 底部（设置 / 开发面板） */
+/** 底部：账户 / 设置 / 开发面板 */
 export const navBottom: NavItem[] = [
+  {
+    id: "account",
+    svg: `<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>`,
+  },
   {
     id: "settings",
     svg: `<path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/>`,
@@ -47,7 +77,7 @@ export const navBottom: NavItem[] = [
   },
 ];
 
-/** 工作台图标（Rail 用；与 fixtures 的选择保持一致） */
+/** 工作台图标（tab / 会话行小图标用；与 fixtures 的选择保持一致） */
 export const WB_ICON: Record<string, string> = {
   "wb-media": `<path d="M11 6a13 13 0 0 0 8.4-2.8A1 1 0 0 1 21 4v12a1 1 0 0 1-1.6.8A13 13 0 0 0 11 14H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z"/><path d="M6 14a12 12 0 0 0 2.4 7.2 2 2 0 0 0 3.2-2.4A8 8 0 0 1 10 14"/><path d="M8 6v8"/>`,
   "wb-web": `<rect width="18" height="7" x="3" y="3" rx="1"/><rect width="9" height="7" x="3" y="14" rx="1"/><rect width="5" height="7" x="16" y="14" rx="1"/>`,

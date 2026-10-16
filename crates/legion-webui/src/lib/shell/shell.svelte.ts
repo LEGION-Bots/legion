@@ -8,8 +8,15 @@
  */
 
 export function createShellStore() {
-  /** 当前激活的左侧图标（默认停在"聊天"） */
-  let activeNav = $state<string>("chat");
+  /**
+   * 当前停在哪一项**系统功能**（`t().nav` 的 key）。
+   *
+   * ⚠️ 2026-10-16 改：左栏不再是"图标栏 + 会话列表"，而是
+   * **系统功能入口 + agent 会话**两段 —— 会话的选择归 workbench store
+   * （`activeAgentId`），这里只管**系统功能**那一列。
+   * 默认 `""` = 没停在任何系统功能上（人一进来看到的就是会话）。
+   */
+  let activeNav = $state<string>("");
 
   return {
     get activeNav() {

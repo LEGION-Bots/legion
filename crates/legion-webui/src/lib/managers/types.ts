@@ -97,8 +97,15 @@ export type AgentRow = {
   instance: AgentInstance;
   /** 最后一条消息预览 —— 它属于"这个 agent 的那一段对话" */
   preview: string;
-  /** 它主理的工作台定义 id；`null` = 没有工作台 */
-  workbenchId: string | null;
+  /**
+   * ⭐ 它**打开着**的工作台（2026-10-16 起是复数）。
+   *
+   * ~~原先叫 `workbenchId`（1:1 绑一个主理人）~~ —— 那个模型已废：
+   * 工作台**属于会话**，打开即注册、关掉即卸载。
+   */
+  openTabs: string[];
+  /** ⭐ 其中 **pin** 的（纯前端属性；会话行右侧的招牌就是它） */
+  pinnedTabs: string[];
 };
 
 // ============ 工作台侧 ============
@@ -131,8 +138,14 @@ export type WorkbenchDef = {
   resourceUri: string;
   /** 显示名（工具的 title，取不到就用工具名） */
   title: string;
-  /** 主理人（agent 实例 id）；`null` = 无主理人（D12 §3） */
-  owner: string | null;
+  /**
+   * ⭐ 这个定义**正被哪些 agent 打开着**（2026-10-16 改）。
+   *
+   * ~~原先叫 `owner`（主理人，单个）~~ —— 那个模型已废。
+   * 现在：工作台不"属于"谁，它只是**被某些会话打开着**；
+   * **同一个工作台可被多个 agent 同时打开**（各一份实例，见 design.md D12 §四）。
+   */
+  openedBy: string[];
 };
 
 // ============ 运行态（现在住在 lib/workbench/sessions）============

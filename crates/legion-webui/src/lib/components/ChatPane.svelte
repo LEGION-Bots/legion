@@ -4,27 +4,37 @@
   import type { Agent } from "$lib/workbench/model";
   import ChatView from "./ChatView.svelte";
 
+  /**
+   * 聊天栏 —— ⭐ 2026-10-16 起它是**右侧那张融合 card 的左半**。
+   *
+   * 头部：`[ 阿呆 ⋯ [|] ]`
+   *   - 右边那个 `[|]` 是**经典侧边栏图标**（PanelLeft），用来**展开 / 收起工作台栏**
+   *   - 它开着时高亮（`on`）—— 一眼看出右边那半还在不在
+   *
+   * ⚠️ 原来是「挂一个工作台」入口（`wb-entry`）—— 那个没了：
+   * 工作台入口现在在**会话内**（右边的工作台栏 / blank 欢迎页）。
+   */
   let {
     agent,
     messages,
     onSend,
-    entry,
-    onToggleEntry,
+    panelOpen,
+    onTogglePanel,
   }: {
     agent: Agent | null;
     messages: ChatMessage[];
     onSend: (text: string) => void;
-    /** 聊天头的工作台入口：有工作台给它的名字；没有给 null（渲染成「＋ 挂一个工作台」） */
-    entry: { label: string; on: boolean; empty: boolean } | null;
-    onToggleEntry: () => void;
+    /** 工作台栏是否展开（决定 `[|]` 按钮的高亮） */
+    panelOpen: boolean;
+    onTogglePanel: () => void;
   } = $props();
 
   let draft = $state("");
 
   function submit() {
-    const t = draft.trim();
-    if (!t) return;
-    onSend(t);
+    const text = draft.trim();
+    if (!text) return;
+    onSend(text);
     draft = "";
   }
 
@@ -36,7 +46,7 @@
   }
 </script>
 
-<main class="pane chat" data-testid="chat">
+<main class="chat" data-testid="chat">
   <div class="chat-head">
     {#if agent}
       <span class="av-sm">{agent.avatar}</span>
@@ -46,39 +56,44 @@
       <span class="chat-title muted">{t().chat.noSelection}</span>
     {/if}
 
-    <!-- ⭐ 工作台入口 —— 类比：微信私聊某人 → 点开他的视频号 -->
-    {#if entry && agent}
-      <button
-        class="wb-entry"
-        class:on={entry.on}
-        class:empty={entry.empty}
-        data-testid="wb-entry"
-        title={entry.empty ? t().chat.attachWorkbench : t().chat.toggleWorkbench}
-        onclick={onToggleEntry}
-      >
-        <svg
-          width="14"
-          height="14"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-        >
-          {#if entry.empty}
-            <path d="M12 5v14" /><path d="M5 12h14" />
-          {:else}
-            <rect width="18" height="18" x="3" y="3" rx="2" /><path d="M3 9h18" /><path
-              d="M9 21V9"
-            />
-          {/if}
-        </svg>
-        <span>{entry.label}</span>
-      </button>
-    {/if}
+    <span class="head-spacer"></span>
 
-    <span class="dots">···</span>
+    <button class="ch-btn" aria-label={t().chat.more}>
+      <svg
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      >
+        <circle cx="5" cy="12" r="1" /><circle cx="12" cy="12" r="1" /><circle
+          cx="19"
+          cy="12"
+          r="1"
+        />
+      </svg>
+    </button>
+
+    <!-- ⭐ [|] 工作台栏开合（经典侧边栏图标） -->
+    <button
+      class="ch-btn panel"
+      class:on={panelOpen}
+      data-testid="panel-toggle"
+      title={panelOpen ? t().chat.collapseWorkbench : t().chat.expandWorkbench}
+      onclick={onTogglePanel}
+    >
+      <svg
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      >
+        <rect width="18" height="18" x="3" y="3" rx="2" /><path d="M9 3v18" />
+      </svg>
+    </button>
   </div>
 
   <div class="msgs scroll" data-testid="msgs">
@@ -107,14 +122,11 @@
 </main>
 
 <style>
+  /* ⚠️ 它是 stage（融合 card）的左半 —— 所以**不要**自己的背景/边框，
+     只负责占满剩余宽度（右边的工作台栏是固定宽）。 */
   .chat {
-    /* flex-basis 0：宽度只由"剩余空间"决定，**不受内容影响**。
-       （踩过：chat 与右栏都写 `1 1 auto` → 按内容分 → 切会话时聊天区宽度乱跳）
-       grow 555 : 445（= 设计稿 850 : 683）—— 用**比例**而不是百分比：
-       百分比是相对 app-body（含 rail + 会话列表）算的，比例才是相对"剩余空间"。 */
-    flex: 555 1 0;
+    flex: 1 1 0;
     min-width: 0;
-    background: var(--sunken);
     display: flex;
     flex-direction: column;
     overflow: hidden;
@@ -125,14 +137,15 @@
     flex: 0 0 var(--h-chathead);
     display: flex;
     align-items: center;
-    gap: 8px;
-    padding: 0 12px;
+    gap: 9px;
+    padding: 0 8px 0 12px;
     border-bottom: 1px solid var(--border-soft);
   }
 
   .av-sm {
     width: var(--sz-avatar-sm);
     height: var(--sz-avatar-sm);
+    flex: 0 0 var(--sz-avatar-sm);
     border-radius: 8px;
     background: var(--accent-hi);
     color: var(--accent);
@@ -142,9 +155,9 @@
   }
 
   .chat-title {
-    font-size: var(--fs-body);
+    font-size: var(--fs-name);
     color: var(--text-1);
-    font-weight: var(--fw-strong);
+    font-weight: var(--fw-medium);
   }
 
   .chat-title.muted {
@@ -154,53 +167,42 @@
 
   .chat-sub {
     font-size: var(--fs-meta);
-    color: var(--text-4);
+    color: var(--text-5);
   }
 
-  /* ---- 工作台入口 ---- */
-  .wb-entry {
-    margin-left: auto;
-    height: 26px;
-    padding: 0 9px;
-    border-radius: var(--r-sm);
-    border: 1px solid var(--border-strong);
-    background: var(--pane-2);
-    color: var(--text-2);
-    font-family: inherit;
-    font-size: var(--fs-meta);
+  .head-spacer {
+    flex: 1;
+  }
+
+  .ch-btn {
+    width: 28px;
+    height: 28px;
+    border: 0;
+    background: transparent;
     cursor: pointer;
-    display: flex;
-    align-items: center;
-    gap: 6px;
+    border-radius: var(--r-sm);
+    color: var(--text-3);
+    display: grid;
+    place-items: center;
     transition:
-      background 0.15s,
-      color 0.15s,
-      border-color 0.15s;
+      background 0.13s,
+      color 0.13s;
   }
 
-  .wb-entry:hover {
+  .ch-btn :global(svg) {
+    width: 16px;
+    height: 16px;
+  }
+
+  .ch-btn:hover {
     background: var(--hover);
     color: var(--text-1);
-    border-color: var(--border-hi);
   }
 
-  .wb-entry.on {
-    border-color: var(--accent-line);
-    background: var(--accent-soft);
+  /* [|] 开着时 = 强调态 */
+  .ch-btn.panel.on {
     color: var(--accent);
-  }
-
-  /* 没有工作台 → 虚线 + 加号（提示"这是添加动作"，不是状态标签） */
-  .wb-entry.empty {
-    border-style: dashed;
-    color: var(--text-3);
-  }
-
-  .dots {
-    color: var(--text-4);
-    font-size: 14px;
-    letter-spacing: 1px;
-    margin-left: 5px;
+    background: var(--accent-soft);
   }
 
   .msgs {
@@ -220,18 +222,14 @@
 
   .composer {
     flex: 0 0 auto;
-    height: var(--h-composer);
-    margin: 0 12px 12px;
-    padding: 10px;
-    border: 1px solid var(--border-strong);
-    border-radius: var(--r-pane);
-    background: var(--pane);
-    display: flex;
-    flex-direction: column;
+    padding: 10px 12px 12px;
+    border-top: 1px solid var(--border-soft);
   }
 
   .input {
-    flex: 1;
+    width: 100%;
+    height: calc(var(--h-composer) - 46px);
+    min-height: 40px;
     background: transparent;
     border: 0;
     resize: none;
@@ -242,22 +240,22 @@
   }
 
   .input::placeholder {
-    color: var(--text-4);
+    color: var(--text-5);
   }
 
   .composer-bar {
-    margin-top: auto;
     display: flex;
     align-items: center;
     gap: 8px;
+    margin-top: 6px;
   }
 
   .round {
     width: var(--sz-round);
     height: var(--sz-round);
     border-radius: 50%;
-    border: 1px solid var(--border-strong);
-    background: var(--pane-2);
+    border: 1px solid var(--border);
+    background: var(--sunken);
     color: var(--text-3);
     font-size: var(--fs-body);
     display: grid;
@@ -267,7 +265,7 @@
 
   .round.send {
     margin-left: auto;
-    background: var(--accent-hi);
+    background: var(--accent-soft);
     border-color: var(--accent-line);
     color: var(--accent);
   }

@@ -4,35 +4,50 @@
  * 按 AGENTS.md §2.3：业务规则放纯函数，组件只管渲染。
  * （判据：如果一段逻辑只能在浏览器里点着看、写不出单测，它就该被挪出组件。）
  *
- * ⚠️ 例外：`ownerLabel` 会读 `t()`（i18n）—— 它返回的是**文案**。
- * 只有它一个，且不参与状态推导（其余函数仍然纯净）。
+ * ## ⭐⭐ 2026-10-16 范式修订（本文件的核心变化）
  *
- * ## 三条轴
+ * **工作台实例属于会话** —— `agent/会话 has 工作台s`。
  *
- *   ① agent 有没有工作台  →  state = 'no-wb' | 'has-wb' | 'ownerless'
- *   ② 工作台有没有主理人  →  'ownerless' = 独立式：不挂 agent、没有 ui/message 落点
- *   ③ 右栏收起 / 展开     →  与 ①② **正交**，任何状态都尊重它
+ * ```
+ * agent / 会话 ──has──→ 工作台实例（复数）
+ *                        · 打开 tab ⇒ 持久化注册（挂载 MCP）
+ *                        · 关掉 tab ⇒ 卸载
+ * ```
  *
- * ## ⚠️ 为什么第 ③ 条必须独立（2026-10-14 踩过）
+ * 类比（煊）：`Excel.Application.Workbooks` 拿到的是**当前打开的那些**，
+ * 不是磁盘上所有文档 —— 所以 agent 感知到的是「这个会话现在开着的工作台」。
  *
- * 最初把「收起」塞进 state（`has-wb-collapsed`）→ `no-wb` 不看它 →
- * **收起右栏后切到另一个 agent，右栏又冒出来了**。
- * 教训：正交的维度不要揉进同一个字段，否则它只在部分状态生效。
+ * ⚠️ **心智模型**：会话右侧那一栏 ≡ **`mcp manager` 的可视化界面**
+ * （打开工作台 = 用户给你注册了 MCP；关掉 = `disable`）。
  *
- * ## ⚠️ 没有"会话"这个东西（2026-10-14）
+ * ## 两条轴（旧的第三条「主理人」已删）
+ *
+ *   ① 会话开了哪些 tab    →  `tabs`（空 = **blank**：右侧给欢迎页去开）
+ *   ② 右栏收起 / 展开     →  与 ① **正交**，任何状态都尊重它
+ *
+ * ## ⚠️ 已废除（2026-10-16）
+ *
+ * - ~~`Workbench.owner`（主理人）~~ —— 它是给「左栏点工作台要开哪个会话」打的 **UX 补丁**；
+ *   而 MCP App **按会话路由**，天然知道消息发哪 ⇒ 补丁不必要了
+ * - ~~`ViewState` 的 `ownerless`（无主理人工作台）~~ —— 工作台**永远在某个会话里**
+ * - ~~`workbenchId`（1:1 绑定）~~ —— 改成 `openTabs`（复数）
+ *
+ * ## ⚠️ 没有"会话"这个东西（2026-10-14 定，2026-10-16 重申）
  *
  * 一个 profile = 一个 agent = 永远同一个会话（见 `lib/managers/types.ts`）。
  * 所以本文件里凡是"切到另一个 X"，说的都是 **agent**，不是 session。
  */
 
-/** 一个工作台（= 一个带 UI 的 MCP App，或一个内建的界面） */
+/**
+ * 一个工作台（= 一个带 UI 的 MCP App）。
+ *
+ * ⚠️ **没有 `owner`** —— 工作台不"属于"谁，它只是**被某个会话打开着**。
+ */
 export type Workbench = {
   id: string;
   name: string;
-  /** 1-2 字的角标（会话行 / 头部徽章用） */
+  /** 1-2 字的角标（tab / 会话行图标用） */
   badge: string;
-  /** 主理人 = 注册给的那个 agent id；`null` = **无主理人** */
-  owner: string | null;
   /** 来源条文字（MCP App 标识） */
   src: string;
   /** 内建演示内容（无 `mcp` 时用） */
@@ -52,9 +67,10 @@ export type WorkbenchDemo = {
   sub: string;
   stats: { k: string; v: string }[];
   listHead: string;
-  rows: { badge: string; tone?: "up" | "down" }[];
-  /** 「求帮忙」文案。`null` = 无主理人 → 这个按钮不存在（不是设计选择，是没落点） */
-  ask: string | null;
+  /** 列表行：一行文字 + 右侧角标（模拟第三方页面的内容，i18n 豁免） */
+  rows: { text: string; badge: string; tone?: "up" | "down" }[];
+  /** 「求帮忙」文案（`ui/message` 的触发点） */
+  ask: string;
 };
 
 /**
@@ -64,42 +80,63 @@ export type WorkbenchDemo = {
  * （单一事实源）。这里只重导出，免得出现第二份（曾经三份：`Session` /
  * `Agent` / `AgentInstance` 都在说同一个东西）。
  */
-import { t } from "$lib/i18n/index.svelte";
+export type { Agent } from "$lib/ipc/contract";
 import type { Agent } from "$lib/ipc/contract";
-export type { Agent };
 
-/** 右栏的内容类型（不含"收起"——那是另一个维度） */
-export type ViewState = "has-wb" | "no-wb" | "ownerless";
-
-/** 界面状态（store 持有；纯数据，便于测试） */
+/**
+ * 界面状态（store 持有；纯数据，便于测试）。
+ *
+ * ⚠️ 「每个 agent 开着的 tab」是 **per-agent** 的（`Record<agentId, ...>`）——
+ * 因为工作台实例属于会话，切会话要看到各自的那套 tab。
+ */
 export type UiState = {
   activeAgentId: string;
-  /** 有工作台时：右栏是否展开（跨会话保持；将来做 per-agent 持久化） */
+  /** 右栏是否展开（跨会话保持；将来做 per-agent 持久化） */
   wbOpen: boolean;
-  /** 没有工作台时：是否展开了「选工作台」面板（默认收起） */
-  emptyOpen: boolean;
-  /** 无主理人工作台被"独立打开"时的 id（全屏，不挂会话） */
-  detachedWbId: string | null;
+  /** 每个 agent **打开着**的工作台（打开即注册） */
+  openTabs: Record<string, string[]>;
+  /** 每个 agent **pin** 的工作台（`openTabs` 的子集） */
+  pinnedTabs: Record<string, string[]>;
+  /** 每个 agent 当前**激活**的 tab */
+  activeTabByAgent: Record<string, string | null>;
 };
 
 /** 推导结果：组件要渲染的一切 */
 export type View = {
-  state: ViewState;
+  agent: Agent;
+  /** 这个会话打开着的工作台（已排序：**pin 的在前**） */
+  tabs: Workbench[];
+  /** 其中 pin 了的工作台 id（tab 渲染要据此决定"有没有 ✕"） */
+  pinnedIds: string[];
+  /** 当前激活的那个（`null` = 没有开任何 tab） */
+  active: Workbench | null;
+  /** ⭐ 空会话：没有打开任何工作台 ⇒ 右侧给 **blank 欢迎页**（像浏览器新标签页） */
+  blank: boolean;
   /** 右栏是否收起（收起 = 不渲染，聊天区撑满） */
   collapsed: boolean;
-  agent: Agent;
-  /** 右栏当前显示的工作台（`no-wb` 时为 null，显示选工作台面板） */
-  workbench: Workbench | null;
 };
 
 const byId = <T extends { id: string }>(xs: T[], id: string | null) =>
   id === null ? null : (xs.find((x) => x.id === id) ?? null);
 
 /**
+ * ⭐ tab 顺序：**pin 的在前**（其余保持用户打开的先后顺序）。
+ *
+ * 这是 pin 的第二个语义（第一个是"隐藏关闭按钮"）——
+ * 归一的规则放在这里，组件不自己排。
+ */
+export function orderTabs(open: string[], pinned: string[]): string[] {
+  const p = open.filter((id) => pinned.includes(id));
+  const rest = open.filter((id) => !pinned.includes(id));
+  return [...p, ...rest];
+}
+
+/**
  * ⭐ 核心：把「界面状态 + 数据」推导成「要渲染什么」。
  *
- * 三态互斥，优先级：detached（无主理人全屏）> no-wb > has-wb。
- * 「收起」独立计算 —— 切会话时它跟着走，不因状态不同而失效。
+ * ⚠️ 「收起」**独立计算** —— 切会话时它跟着走，不因状态不同而失效。
+ * （踩过的坑：曾把"收起"塞进 state 的三态里 → `no-wb` 不看它 →
+ *   收起右栏后切到另一个 agent，右栏又冒出来了。）
  */
 export function deriveView(
   ui: UiState,
@@ -108,69 +145,47 @@ export function deriveView(
 ): View {
   const agent = byId(agents, ui.activeAgentId) ?? agents[0];
 
-  // ① 无主理人工作台被独立打开 → 全屏，不挂会话、聊天区让位
-  const detached = byId(workbenches, ui.detachedWbId);
-  if (detached && detached.owner === null) {
-    return { state: "ownerless", collapsed: false, agent, workbench: detached };
-  }
+  const openIds = ui.openTabs[agent.id] ?? [];
+  const pinnedIds = (ui.pinnedTabs[agent.id] ?? []).filter((id) => openIds.includes(id));
 
-  // ② 这个 agent 没有工作台 → 默认收起，点入口才展开「选工作台」
-  if (!agent.workbenchId) {
-    return { state: "no-wb", collapsed: !ui.emptyOpen, agent, workbench: null };
-  }
+  const ordered = orderTabs(openIds, pinnedIds)
+    .map((id) => byId(workbenches, id))
+    .filter((w): w is Workbench => w !== null);
 
-  // ③ 这个 agent 有工作台 → 随会话走，1:1
+  const activeId = ui.activeTabByAgent[agent.id] ?? null;
+  // 激活的 tab 可能被关掉了 → 回落到第一个（而不是崩掉）
+  const active =
+    byId(ordered, activeId) ?? (ordered.length > 0 ? ordered[0] : null);
+
   return {
-    state: "has-wb",
-    collapsed: !ui.wbOpen,
     agent,
-    workbench: byId(workbenches, agent.workbenchId),
+    tabs: ordered,
+    pinnedIds,
+    active,
+    blank: ordered.length === 0,
+    collapsed: !ui.wbOpen,
   };
 }
 
 /**
- * 左栏哪个工作台图标该高亮。
+ * 会话行右侧的小图标：这个 agent **pin** 的工作台（badge）。
  *
- * 无主理人全屏时高亮它自己；否则 = 当前 agent 绑的那个（1:1 ⇒ 选工作台 ≡ 选 agent）。
+ * ⚠️ 只看 **pin** 的，不看所有打开的 —— 那一行很窄，
+ * 要回答的是「这个会话的**招牌**是什么」，不是「它开了几个 tab」。
  */
-export function activeWorkbenchId(view: View): string | null {
-  return view.state === "ownerless"
-    ? (view.workbench?.id ?? null)
-    : view.agent.workbenchId;
+export function pinnedBadges(a: Agent, workbenches: Workbench[]): string[] {
+  return (a.pinnedTabs ?? [])
+    .map((id) => byId(workbenches, id)?.badge)
+    .filter((b): b is string => !!b);
 }
 
 /**
- * 「选工作台」候选 —— 只有**无主理人**的工作台挂得上。
+ * 「打开一个工作台」的候选 —— **没开着**的都能开。
  *
- * 1:1 约束的直接后果：已被占用的不能选（一个 agent 只能主理一个工作台）。
- *
- * ⚠️ 不要在这里拼「挂给谁」的文案 —— 那是**组件**的事。
- * 之前把 agent 名字查表函数传进来，结果拿工作台 id 去查 agent →
- * 界面上出现了「挂给 wb-stock」这种 id（bug）。
+ * ⚠️ 跟旧版的区别：旧版过滤 `owner === null`（1:1 约束下已被占用的不可选）；
+ * 现在**没有占用这回事**了 —— 同一个工作台可以被多个 agent 同时打开
+ * （各一份实例，见 docs/design.md D12 §四）。
  */
-export function pickCandidates(workbenches: Workbench[]): Pick[] {
-  return workbenches
-    .filter((w) => w.owner === null)
-    .map((w) => ({ id: w.id, name: w.name, badge: w.badge }));
-}
-
-export type Pick = { id: string; name: string; badge: string };
-
-/**
- * 主理人文案（头部 chip 用）。
- *
- * ⚠️ 严格说这返回的是**文案**、属 View 层的东西 —— 但它读的是领域数据
- * （`wb.owner`），放这里比让每个调用方自己拼更不容易写岔。
- * i18n 只是把「这里本来就有一句自然语言」这件事暴露了出来。
- */
-export function ownerLabel(wb: Workbench | null, nameOf: (id: string) => string): string {
-  if (!wb) return "";
-  return wb.owner
-    ? t().workbench.claimedBy(nameOf(wb.owner))
-    : t().workbench.unclaimed;
-}
-
-/** 会话行角标：有工作台显示它的 badge；没有显示 null（渲染成虚线空框） */
-export function sessionBadge(a: Agent, workbenches: Workbench[]): string | null {
-  return byId(workbenches, a.workbenchId)?.badge ?? null;
+export function openCandidates(openIds: string[], workbenches: Workbench[]): Workbench[] {
+  return workbenches.filter((w) => !openIds.includes(w.id));
 }

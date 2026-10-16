@@ -17,11 +17,29 @@
 export type DomainEvent =
   // ============ 人发起的（自上而下：人知道他要什么）============
   | { type: "agent/select"; agentId: string }
+  /**
+   * ⭐ **打开一个工作台 tab** —— = `mcp manager` 里 `enable` 一个 server。
+   *
+   * 语义（2026-10-16 定）：**打开即注册** —— 它的工具注册给这个会话的 agent；
+   * 同时走**缺省授权表**（用户可改、可持久化，下次打开沿用）。
+   */
   | { type: "workbench/open"; workbenchId: string }
+  /**
+   * ⭐ **关掉一个工作台 tab** —— = `disable`（**软收回**）。
+   *
+   * 当前不注册（工具收回），但**历史留着**。
+   */
+  | { type: "workbench/close"; workbenchId: string }
+  /** 切到某个已打开的 tab */
+  | { type: "workbench/activate"; workbenchId: string }
+  /**
+   * **pin / 取消 pin**。
+   *
+   * 纯前端属性：只做两件事 —— **隐藏关闭按钮 + 置顶 tab**（防误关）。不是机制。
+   */
+  | { type: "workbench/pin"; workbenchId: string }
+  /** 聊天头 `[|]`：收起 / 展开工作台栏（**不**卸载 tab） */
   | { type: "workbench/toggle" }
-  | { type: "workbench/hide" }
-  /** 认领：给无主理人工作台指定主理人（§3，用户自己指定） */
-  | { type: "workbench/claim"; workbenchId: string; agentId: string }
   /** 发一条消息进对话。source 区分「用户打的」和「工作台代说的」 */
   | { type: "chat/send"; text: string; source: "user" | "workbench" }
 
@@ -29,10 +47,22 @@ export type DomainEvent =
   //
   // 这两条是"必须走事件"的典型：View 只能往上抛（params 里没有目标字段，D12 §6），
   // 落到谁手里由**订阅者**决定。没落点时不静默丢弃，走统一策略。
-  /** `ui/message` —— 工作台代用户说话（痕迹，会触发回应） */
-  | { type: "workbench/say"; workbenchId: string; text: string }
-  /** `ui/update-model-context` —— 工作台报状态（快照，覆盖，不触发） */
-  | { type: "workbench/context"; workbenchId: string; text: string };
+  /**
+   * `ui/message` —— 工作台代用户说话（痕迹，会触发回应）。
+   *
+   * ⚠️ **带 `agentId`**（2026-10-16）：工作台属于会话 ⇒ **落点 = 那个会话**。
+   *
+   * 注意协议层**没有**"发给谁"这个字段（`ui/message` 的 params 只有 `role` + `content`）——
+   * 是 **host** 补的：它知道这个 View 是**哪个会话的实例**（D12 §6）。
+   * 所以"落点判定"根本不是"猜"，是结构上就唯一。
+   */
+  | { type: "workbench/say"; agentId: string; workbenchId: string; text: string }
+  /**
+   * `ui/update-model-context` —— 工作台报状态（快照，覆盖，不触发）。
+   *
+   * 同样带 `agentId`：快照是**会话级**的（每个会话一份），不是全局一份。
+   */
+  | { type: "workbench/context"; agentId: string; workbenchId: string; text: string };
 
 export type DomainEventType = DomainEvent["type"];
 
@@ -48,12 +78,12 @@ export function describe(e: DomainEvent): Record<string, unknown> {
     case "agent/select":
       return { agent: e.agentId };
     case "workbench/open":
+    case "workbench/close":
+    case "workbench/activate":
+    case "workbench/pin":
       return { wb: e.workbenchId };
     case "workbench/toggle":
-    case "workbench/hide":
       return {};
-    case "workbench/claim":
-      return { wb: e.workbenchId, to: e.agentId };
     case "chat/send":
       return { from: e.source, text: e.text.slice(0, 40) };
     case "workbench/say":

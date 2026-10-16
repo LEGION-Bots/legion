@@ -30,8 +30,11 @@
           online: a.online,
         })),
       previewOf: (agentId) => AGENTS.find((x) => x.id === agentId)?.preview ?? "",
-      workbenchOf: (agentId) =>
-        AGENTS.find((x) => x.id === agentId)?.workbenchId ?? null,
+      // ⭐ 2026-10-16：不再是"绑哪个"（单个），而是"开着哪些 + pin 哪些"（复数）
+      tabsOf: (agentId) => {
+        const a = AGENTS.find((x) => x.id === agentId);
+        return { open: a?.openTabs ?? [], pinned: a?.pinnedTabs ?? [] };
+      },
     },
     workbenches: {
       defs: () =>
@@ -40,9 +43,10 @@
           id: w.id,
           serverId: w.mcp ? w.mcp.serverUrl : `builtin:${w.id}`,
           tool: w.mcp?.tool ?? `builtin:${w.id}`,
-          resourceUri: w.mcp?.viewUrl ?? `builtin:${w.id}`,
+          resourceUri: w.mcp ? "ui://（从 tools/list 发现）" : `builtin:${w.id}`,
           title: w.name,
-          owner: w.owner,
+          // ⭐ 2026-10-16：不是"主理人"（单个），而是"被哪些会话开着"（复数）
+          openedBy: AGENTS.filter((a) => a.openTabs.includes(w.id)).map((a) => a.id),
         })),
       runtimeOf: () => null, // ⬜ TODO: 接到 sessions 的运行态（现在先空着）
     },
@@ -85,7 +89,7 @@
     <div class="kv"><span class="k">list()</span><span class="v ok">{rows.length} 个</span></div>
     <table>
       <thead>
-        <tr><th>agent</th><th>profile</th><th>最后一条</th><th>工作台</th></tr>
+        <tr><th>agent</th><th>profile</th><th>最后一条</th><th>开着 / 固定</th></tr>
       </thead>
       <tbody>
         {#each rows as r (r.instance.id)}
@@ -93,12 +97,12 @@
             <td>{r.instance.name}</td>
             <td class="dim">{r.instance.profileId}</td>
             <td class="dim">{r.preview.slice(0, 10) || "—"}</td>
-            <td class="dim">{r.workbenchId ?? "（无）"}</td>
+            <td class="dim">{r.openTabs.length} / {r.pinnedTabs.length}</td>
           </tr>
         {/each}
       </tbody>
     </table>
-    <div class="note">❌ 不做（留人类）：创建 agent / 改门牌 / 挂工作台</div>
+    <div class="note">❌ 不做（压根不是工具）：创建 agent / 改门牌 / 装工作台</div>
   </div>
 
   <!-- ⭐ 发现（legion-core 真扫盘；浏览器里是 mock）-->
@@ -138,19 +142,19 @@
     <div class="kv"><span class="k">list()</span><span class="v ok">{defs.length} 个</span></div>
     <table>
       <thead>
-        <tr><th>工作台</th><th>入口工具</th><th>主理人</th></tr>
+        <tr><th>工作台</th><th>入口工具</th><th>被谁开着</th></tr>
       </thead>
       <tbody>
         {#each defs as d (d.id)}
           <tr>
             <td>{d.title}</td>
             <td class="dim">{d.tool}</td>
-            <td class="dim">{d.owner ?? "（无主理人）"}</td>
+            <td class="dim">{d.openedBy.length ? d.openedBy.join(", ") : "（没人开）"}</td>
           </tr>
         {/each}
       </tbody>
     </table>
-    <div class="note">❌ 不做（留人类）：mount / unmount / claim（认领 = 挂载 = 分配）</div>
+    <div class="note">❌ 不做（压根不是工具）：mount / unmount（装 = 分配 = 平台 UI 动作）</div>
   </div>
 </div>
 

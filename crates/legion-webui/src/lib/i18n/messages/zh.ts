@@ -26,17 +26,31 @@
  * | **代码注释** | `// 这里注意...` | 同上 |
  * | **调试日志** | `log("① 连接 MCP server …")` | 同上 |
  * | **开发期界面** | StateWall / dev 面板 / `probe/*` | 不面向用户（同「调试界面不进主题」的判据） |
- * | **模拟的第三方页面** | `WorkbenchPane` 里的 `.pg-*` 假页面 | 它在**模拟别人的界面** |
+ * | **模拟的第三方页面** | `WorkbenchPane` 里的 `.pg` 假页面 | 它在**模拟别人的界面** |
  */
 
 export const zh = {
-  /** 图标栏 / 导航分区 */
+  /**
+   * 左栏功能区（2026-10-16 改）
+   *
+   * ⚠️ 这些全是**平台界面**（无会话、全局）—— **不是工作台**。
+   * `id` 就是 key，加一项 = 加一条消息（TS 会强制补译文）。
+   */
   nav: {
-    tools: "工具",
-    chat: "聊天",
-    agents: "智能体",
+    todo: "Todo",
+    calendar: "日程",
+    memory: "项目记忆",
+    schedule: "定时任务",
+    mcp: "MCP",
+    skills: "Skills",
+    account: "账户",
     settings: "设置",
     dev: "开发面板",
+  },
+
+  /** 左栏本身 */
+  sidebar: {
+    system: "系统",
   },
 
   /** agent（= 会话，一个 agent 永远同一个会话）*/
@@ -44,7 +58,8 @@ export const zh = {
     online: "在线",
     offline: "离线",
     noWorkbench: "没有工作台",
-    boundWorkbench: "它绑的工作台",
+    /** 会话行右侧的小图标 = 这个 agent **pin** 的工作台 */
+    pinnedWorkbench: "它 pin 的工作台",
   },
 
   /** 会话列表 */
@@ -60,38 +75,39 @@ export const zh = {
     attach: "附件",
     send: "发送",
     noSelection: "未选择会话",
-    /** 工作台条的三种文案：空（没挂）/ 开 / 关 */
-    workbenchEntry: "挂一个工作台",
-    attachWorkbench: "给这个 agent 挂一个工作台",
-    toggleWorkbench: "显示 / 隐藏工作台",
     me: "我",
     toolRunning: "运行中…",
+    /** 聊天头右边那两个按钮 */
+    more: "更多",
+    collapseWorkbench: "收起工作台栏",
+    expandWorkbench: "展开工作台栏",
   },
 
-  /** 工作台（面板 + 选择器）*/
+  /**
+   * 工作台栏（tab / blank 欢迎页）。
+   *
+   * ⚠️ 心智模型：这一栏 ≡ **`mcp manager` 的可视化界面**。
+   */
   workbench: {
-    unclaimed: "无主理人",
-    claim: "指定主理人",
-    claimedBy: (name: string) => `主理人 ${name}`,
-    hide: "隐藏工作台",
-    notMounted: "未挂载工作台",
+    /** tab 上的关闭 ✕（pin 的没有它，只有图钉） */
+    close: "关掉（卸载）",
+    /** pin 的 tab 上那个图钉：点它取消 pin */
+    unpin: "取消固定",
+    /** 未 pin 的 tab 上那个淡图钉：点它 pin 住（防误关） */
+    pin: "固定住（防止误关）",
+    /** tab 栏右侧的 ＋ */
+    openOne: "打开一个工作台",
+    /** tab 栏右侧的说明（把心智模型写在脸上） */
+    tabHint: "打开 = 注册给这个会话 · 关掉 = 卸载",
+    /** 候选卡片上的小字 */
+    openRegister: "打开即注册",
+    /** 候选为空 */
+    allOpen: "都开着了",
+    /** blank 欢迎页的标题 */
+    blankTitle: "打开一个工作台",
+    /** 真 MCP App 挂载失败 */
     mountFailed: "工作台挂载失败",
     serverHint: "server（:3001）/ View（:8089）都起着吗？",
-    /** Rail 上的 tooltip（有主理人 / 无主理人）*/
-    tipOwned: (name: string, owner: string) => `${name} · 主理人 ${owner}`,
-    tipOwnerless: (name: string) => `${name} · 无主理人 · 点它直接打开`,
-
-    /** 选择器（WorkbenchPick）*/
-    pickTitle: (agentName: string) => `给${agentName}挂一个工作台`,
-    /** 原文中间有个 `<br />` ⇒ 拆两句，标记留在组件里（不进消息表，否则会被转义显示）*/
-    pickPitch1: "工作台是 agent 的「店」——它就是在这个界面里干活的。",
-    pickPitch2: "挂一个，它就有了自己的工位。",
-    pickUnclaimed: (agentName: string) => `无主理人 · 认领后归 ${agentName}`,
-    canMount: "可挂",
-    installNew: "从市场安装新的",
-    installSub: "装一个第三方 MCP App",
-    /** 认领流程还没定（1:1 约束的提示）*/
-    claimPending: "认领流程待定（1:1：已被占用的 agent 不可选）",
   },
 
   /**
@@ -99,16 +115,18 @@ export const zh = {
    * （这是用户操作后立刻看到的「系统消息」，属于产品文案。）
    */
   workbenchEvent: {
-    switched: (name: string, owner: string) => `已切到「${name}」· 主理人 ${owner}`,
-    openedOwnerless: (name: string) => `已打开「${name}」· 无主理人，不挂会话`,
-    expanded: (name: string) => `已展开「${name}」· 聊天区撑满`,
-    noWorkbench: (agent: string) => `${agent}还没有工作台 · 点「＋ 挂一个工作台」`,
-    pickFor: (agent: string) => `选一个工作台挂给 ${agent}`,
-    collapsed: "工作台已收起 · 聊天区撑满",
-    expandedWith: (name: string) => `工作台已展开 · ${name}`,
-    closed: (backTo: string) => `已关闭工作台 · 回到 ${backTo}`,
+    /** 打开 = 注册（= mcp manager 的 enable） */
+    opened: (name: string, agent: string) => `已打开「${name}」· 注册给 ${agent}`,
+    /** 关掉 = 卸载（软收回） */
+    closed: (name: string, agent: string) =>
+      `已关掉「${name}」· 从 ${agent} 卸载（历史留着）`,
+    pinned: (name: string) => `已固定「${name}」· 不会被误关`,
+    unpinned: (name: string) => `已取消固定「${name}」`,
+    collapsed: "工作台栏已收起 · 聊天区撑满",
+    expanded: "工作台栏已展开",
     spokeForYou: (text: string) => `工作台代你说话：${text}`,
-    nobodyListens: (name: string) => `「${name}」没有主理人，这句话没人接`,
+    /** 别的会话的工作台实例在说话（当前 UI 下到不了，防御用） */
+    otherSession: (agent: string) => `那句话来自「${agent}」的工作台 · 落点不在当前会话`,
   },
 
   /** 错误 / 状态提示 */

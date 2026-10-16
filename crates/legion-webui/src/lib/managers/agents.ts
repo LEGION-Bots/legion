@@ -1,19 +1,19 @@
 /**
  * **Agent manager** —— 管智能体。
  *
- * ## 能力分档（D8：管理拆两半）
+ * ## 能力分档（D8：分配不是工具）
  *
  * | 档 | 例 | 谁能用 |
  * |---|---|---|
- * | **运维** | **列出有哪些 agent / 主理人是谁**、看状态、启停、改配置、查记录 | ✅ 管家 |
- * | **分配** | **创建 agent / 改门牌 / 挂工作台** | ❌ 人类（`design.md:869` 已定） |
+ * | **运维** | **列出有哪些 agent / 它开着哪些工作台**、看状态、启停、改配置、查记录 | ✅ 进平台工具集（不按 agent 分档） |
+ * | **分配** | **创建 agent / 改门牌 / 装工作台** | ❌ **压根不是工具**（平台 UI 动作）⇒ agent 结构上够不到 |
  *
  * ⚠️ 现在**只实现运维档的第一个能力：`list()`**（煊：「至少要能查」）。
  *
  * ## 为什么 list() 返回的是 `AgentRow` 而不是裸 agent
  *
- * 会话列表一行要三样东西：实例信息 + 最近会话的 preview + 它绑的工作台。
- * 这三样**分别属于三层**（AgentInstance / Session / WorkbenchDef）——
+ * 会话列表一行要三样东西：实例信息 + 最近会话的 preview + 它开着/pin 的工作台。
+ * 这三样**分别属于三层**（AgentInstance / 聊天记录 / 工作台运行态）——
  * manager 负责把它们**组装**成界面要的形状，而不是让界面去三处拼。
  * （判据：模型不拼展示文案，但**组装**是 manager 的活。）
  */
@@ -21,11 +21,12 @@
 import type { AgentInstance, AgentRow } from "./types";
 
 export type AgentManager = {
-  /** 列出所有 agent（含最后一条消息预览 + 主理的工作台） */
+  /** 列出所有 agent（含最后一条消息预览 + 它开着/pin 的工作台） */
   list: () => Promise<AgentRow[]>;
 
   // ⬜ 运维档 · 待做（等真后端）：get / start / stop / updateConfig / logs
-  // ❌ 分配档 · **不做**：create / setPermissions / mountWorkbench（留人类）
+  // ❌ 分配档 · **不做**：create / setPermissions / installWorkbench
+  //    ⚠️ 2026-10-16：它们**压根不是工具**（是平台 UI 的动作）
 };
 
 export function createAgentManager(deps: {
@@ -37,15 +38,23 @@ export function createAgentManager(deps: {
    * 因为一个 agent = 永远同一个会话（见 types.ts）。
    */
   previewOf: (agentId: string) => string;
-  /** 某个 agent 主理的工作台 id（1:1，D12 §4） */
-  workbenchOf: (agentId: string) => string | null;
+  /**
+   * 某个 agent **打开着**的工作台（2026-10-16 起是复数）。
+   *
+   * ~~原先叫 `workbenchOf`（返回单个 id，1:1 绑定）~~ —— 那个模型已废。
+   */
+  tabsOf: (agentId: string) => { open: string[]; pinned: string[] };
 }): AgentManager {
   return {
     list: async () =>
-      deps.instances().map((instance) => ({
-        instance,
-        preview: deps.previewOf(instance.id),
-        workbenchId: deps.workbenchOf(instance.id),
-      })),
+      deps.instances().map((instance) => {
+        const tabs = deps.tabsOf(instance.id);
+        return {
+          instance,
+          preview: deps.previewOf(instance.id),
+          openTabs: tabs.open,
+          pinnedTabs: tabs.pinned,
+        };
+      }),
   };
 }

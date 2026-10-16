@@ -53,17 +53,32 @@ export type SessionState = {
 
 /** 要挂载一个工作台所需的最小信息 */
 export type WorkbenchTarget = {
+  /**
+   * ⭐ **实例所属的会话**（一个 agent = 一个会话）—— 这是「各一份实例」的落点。
+   *
+   * 定案（2026-10-16）：同一个工作台被**多个 agent** 打开 ⇒ **各一份实例**，
+   * 因为「可能存在 **agent token** 这种东西区分每个 agent 的身份」⇒ 不能共用。
+   */
+  agentId: string;
   id: string;
   serverUrl: string;
   /** 入口工具名 —— View 的 `ui://` 资源地址**从它推导**（`tools/list` 里带出来的） */
   tool: string;
 };
 
+/** 实例标识 —— ⚠️ 是 **(会话, 工作台)** 而不是单独的 workbenchId（各一份实例） */
+export type InstanceRef = { agentId: string; workbenchId: string };
+
+const keyOf = (r: { agentId: string; id: string }) => `${r.agentId}:${r.id}`;
+
 /**
  * 领域事件的订阅者 —— 宿主/会话不认识 chat / toast，
  * 只把事件交给这一层外面（现在是"一个回调"，将来是总线）。
+ *
+ * ⚠️ 带 `InstanceRef`：**"这句话是哪个会话的实例说的"是结构上唯一的**
+ * （host 知道它给谁挂的 View）—— D12 §6 说的"落点"就落在这。
  */
-export type HostEventHandler = (tabId: string, e: HostEvent) => void;
+export type HostEventHandler = (ref: InstanceRef, e: HostEvent) => void;
 
 const EMPTY: SessionState = {
   status: "idle",
@@ -89,17 +104,22 @@ export function createWorkbenchRuntimes() {
    */
   let onHostEvent: HostEventHandler = () => {};
 
-  const get = (tabId: string): SessionState => byTab[tabId] ?? EMPTY;
+  /** 实例标识 → 内部 key（`agentId:workbenchId`，各一份实例） */
+  const refKey = (r: InstanceRef) => `${r.agentId}:${r.workbenchId}`;
 
-  function patch(tabId: string, p: Partial<SessionState>) {
-    byTab = { ...byTab, [tabId]: { ...get(tabId), ...p } };
+  /** 读某个会话里某个工作台的运行态（组件只调这个） */
+  const get = (agentId: string, workbenchId: string): SessionState =>
+    byTab[`${agentId}:${workbenchId}`] ?? EMPTY;
+
+  function patch(key: string, p: Partial<SessionState>) {
+    byTab = { ...byTab, [key]: { ...(byTab[key] ?? EMPTY), ...p } };
   }
 
-  function pushLog(tabId: string, msg: string) {
-    const cur = get(tabId);
+  function pushLog(key: string, msg: string) {
+    const cur = byTab[key] ?? EMPTY;
     byTab = {
       ...byTab,
-      [tabId]: { ...cur, logs: [...cur.logs.slice(-24), msg] },
+      [key]: { ...cur, logs: [...cur.logs.slice(-24), msg] },
     };
   }
 
@@ -110,30 +130,34 @@ export function createWorkbenchRuntimes() {
    * ⚠️ 这就是"统一 hook 点"的雏形 —— 所有来自 View 的东西都从这里过。
    */
   const emitFor =
-    (tabId: string): HostEmit =>
+    (ref: InstanceRef): HostEmit =>
     (e) => {
-      if (e.type === "log") pushLog(tabId, e.text);
+      const key = refKey(ref);
+      if (e.type === "log") pushLog(key, e.text);
       else if (e.type === "context") {
         // ② 覆盖：只留最后一条（标准原文 "overwrites the previous"）
-        patch(tabId, { context: e.text, contextSeq: e.seq });
-        onHostEvent(tabId, e);
-      } else onHostEvent(tabId, e);
+        patch(key, { context: e.text, contextSeq: e.seq });
+        onHostEvent(ref, e);
+      } else onHostEvent(ref, e);
     };
 
   /**
    * 拿（或建）到某个 server 的连接；失败不缓存，可重试。
    *
-   * ⭐ 一个 server **只连一次**（多工作台共用同一条连接）——
-   * 这是当年的教训：连接从不复用会泄漏，最终把浏览器拖死。
+   * ⭐ 连接按 **(会话, serverUrl)** 缓存 —— 同一会话内多工作台共用一条；
+   * **跨会话不共用**（2026-10-16 定案「各一份实例」：可能存在 agent token 区分身份）。
+   *
+   * 当年那个教训（连接从不复用会泄漏，把浏览器拖死）仍然成立 ——
+   * 所以是"按会话缓存"而不是"每次新建"。
    */
-  function getConnection(url: string, emit: HostEmit) {
-    let p = conns.get(url);
+  function getConnection(connKey: string, url: string, emit: HostEmit) {
+    let p = conns.get(connKey);
     if (!p) {
       p = connectServer(url, emit).catch((e) => {
-        conns.delete(url);
+        conns.delete(connKey);
         throw e;
       });
-      conns.set(url, p);
+      conns.set(connKey, p);
     }
     return p;
   }
@@ -151,20 +175,26 @@ export function createWorkbenchRuntimes() {
     el: HTMLIFrameElement | undefined,
   ) {
     if (!target || !el) return;
-    if (live.get(target.id)?.el === el) return; // 这个 iframe 已挂过
+    const key = keyOf(target);
+    if (live.get(key)?.el === el) return; // 这个 iframe 已挂过
 
-    live.get(target.id)?.dispose();
-    const emit = emitFor(target.id);
-    patch(target.id, { status: "connecting", message: undefined, logs: [] });
+    live.get(key)?.dispose();
+    const ref: InstanceRef = { agentId: target.agentId, workbenchId: target.id };
+    const emit = emitFor(ref);
+    patch(key, { status: "connecting", message: undefined, logs: [] });
 
     let cancelled = false;
-    live.set(target.id, { el, dispose: () => (cancelled = true) });
+    live.set(key, { el, dispose: () => (cancelled = true) });
 
     void (async () => {
       try {
-        const conn = await getConnection(target.serverUrl, emit);
+        const conn = await getConnection(
+          `${target.agentId}:${target.serverUrl}`,
+          target.serverUrl,
+          emit,
+        );
         if (cancelled) return;
-        patch(target.id, { uiTools: conn.uiTools });
+        patch(key, { uiTools: conn.uiTools });
 
         // ⭐ 从**发现到的** ui:// 资源读 HTML —— 真实世界走这条
         //    （不是给 iframe 一个 URL；那个 viewUrl 是夹具期的假替身）
@@ -188,21 +218,26 @@ export function createWorkbenchRuntimes() {
         await feedTool(conn, bridge, target.tool, {}, emit);
         if (cancelled) return;
 
-        patch(target.id, { status: "ready" });
+        patch(key, { status: "ready" });
       } catch (e) {
         const message = e instanceof Error ? e.message : String(e);
         emit({ type: "log", text: `✗ ${message}` });
-        if (!cancelled) patch(target.id, { status: "error", message });
+        if (!cancelled) patch(key, { status: "error", message });
       }
     })();
   }
 
-  /** 关掉一个会话（工作台被换掉/卸载时调） */
-  function close(tabId: string) {
-    live.get(tabId)?.dispose();
-    live.delete(tabId);
+  /**
+   * 关掉一个实例（工作台 tab 关掉 / 会话切走时调）。
+   *
+   * ⚠️ 注意要传 **(agentId, workbenchId)** —— 各一份实例。
+   */
+  function close(agentId: string, workbenchId: string) {
+    const key = `${agentId}:${workbenchId}`;
+    live.get(key)?.dispose();
+    live.delete(key);
     const rest = { ...byTab };
-    delete rest[tabId];
+    delete rest[key];
     byTab = rest;
   }
 

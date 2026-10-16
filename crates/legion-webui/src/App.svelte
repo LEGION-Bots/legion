@@ -12,8 +12,7 @@
   import { scenes } from "$lib/chat/fixtures";
 
   import AppShell from "$lib/components/AppShell.svelte";
-  import Rail from "$lib/components/Rail.svelte";
-  import AgentList from "$lib/components/AgentList.svelte";
+  import Sidebar from "$lib/components/Sidebar.svelte";
   import ChatPane from "$lib/components/ChatPane.svelte";
   import WorkbenchPane from "$lib/components/WorkbenchPane.svelte";
   import StateWall from "$lib/components/StateWall.svelte";
@@ -64,19 +63,23 @@
     // 开发期把总线挂到 window（调试/CDP 断言用；**仅 dev**）
     if (import.meta.env.DEV) {
       (window as unknown as { __BUS__?: unknown }).__BUS__ = bus;
+      (window as unknown as { __WB__?: unknown }).__WB__ = wb;
     }
 
     await chat.connect();
     await loadMessages(wb.view.agent.id);
 
     // ---- 工作台来的信号 → 转成领域事件（宿主只 emit，不认识任何 store）----
-    getWorkbenchRuntimes().setHostEventHandler((tabId, e) => {
+    //
+    // ⭐ `ref` 就是**实例标识**（会话 + 工作台）—— host 知道它给谁挂了 View，
+    // 所以"这句话该落哪个会话"是**结构上唯一的**，不是猜的（D12 §6）。
+    getWorkbenchRuntimes().setHostEventHandler(({ agentId, workbenchId }, e) => {
       if (e.type === "message") {
-        // ① ui/message：**自下而上的信号** —— 落到谁手里由接线板决定
-        bus.emit({ type: "workbench/say", workbenchId: tabId, text: e.text });
+        // ① ui/message：**自下而上的信号** —— 落点由接线板判定（= 那个会话）
+        bus.emit({ type: "workbench/say", agentId, workbenchId, text: e.text });
       } else if (e.type === "context") {
         // ② update-model-context：快照（覆盖）；同样先转成事件，接线板决定去向
-        bus.emit({ type: "workbench/context", workbenchId: tabId, text: e.text });
+        bus.emit({ type: "workbench/context", agentId, workbenchId, text: e.text });
       }
     });
 
@@ -118,31 +121,22 @@
   }
 
   const view = $derived(wb.view);
-  const entry = $derived(
-    view.state === "ownerless"
-      ? null
-      : {
-          label: view.workbench ? view.workbench.name : t().chat.workbenchEntry,
-          on: !view.collapsed,
-          empty: view.state === "no-wb",
-        },
-  );
 </script>
 
 <AppShell>
-  <Rail
+  <Sidebar
+    agents={wb.agents}
+    activeId={view.agent.id}
+    onSelect={(id) => bus.emit({ type: "agent/select", agentId: id })}
+    badgesOf={wb.badgesOf}
     activeNav={shell.activeNav}
     onSelectNav={(item) => shell.selectNav(item.id)}
-    workbenches={wb.workbenches}
-    activeWorkbenchId={wb.activeWorkbenchId}
-    onSelectWorkbench={(w) => bus.emit({ type: "workbench/open", workbenchId: w.id })}
-    nameOf={wb.nameOf}
   />
 
   {#if shell.isDev}
     <section class="pane dev scroll">
       <h2>
-        Managers <small>管家工作台的工具面 · 骨架（只有"查"）</small>
+        Managers <small>平台管理界面的工具面 · 骨架（只有"查"）</small>
       </h2>
       <ManagersPanel />
 
@@ -186,7 +180,7 @@
         <button onclick={() => pickScene(sceneKey)}>↺ 重置</button>
         <code class="progress">{pushed.length} / {frames.length}</code>
       </div>
-      <div class="stage">
+      <div class="stage-mini">
         {#each chat.messages as m (m.id)}
           <div class="mini" data-status={m.status}>
             <b>{m.role}</b> {m.content}{#if m.status === "streaming"}▍{/if}
@@ -198,43 +192,39 @@
       </div>
     </section>
   {:else}
-    <!-- 会话列表（无主理人全屏时：不选中任何一行） -->
-    <AgentList
-      agents={wb.agents}
-      activeId={view.state === "ownerless" ? null : view.agent.id}
-      onSelect={(id) => bus.emit({ type: "agent/select", agentId: id })}
-      badgeOf={wb.badgeOf}
-    />
-
-    <!-- 聊天区（无主理人 = 独立式 ⇒ 让位，整个右侧归工作台） -->
-    {#if view.state !== "ownerless"}
+    <!-- ⭐⭐ 右侧：**一张浮起的 card**，内部左右两栏（聊天 + 工作台） -->
+    <div class="stage" class:collapsed={view.collapsed} data-testid="stage">
       <ChatPane
         agent={view.agent}
         messages={chat.messages}
-        onSend={(t) => bus.emit({ type: "chat/send", text: t, source: "user" })}
-        {entry}
-        onToggleEntry={() => bus.emit({ type: "workbench/toggle" })}
+        onSend={(text) => bus.emit({ type: "chat/send", text, source: "user" })}
+        panelOpen={!view.collapsed}
+        onTogglePanel={() => bus.emit({ type: "workbench/toggle" })}
       />
-    {/if}
 
-    <!-- 右栏：收起就不渲染（聊天区自然撑满） -->
-    {#if !view.collapsed}
-      <WorkbenchPane
-        kind={view.state}
-        workbench={view.workbench}
-        ownerLabel={wb.ownerLabel}
-        nameOf={wb.nameOf}
-        agentName={view.agent.name}
-        candidates={wb.candidates}
-        onHide={() => bus.emit({ type: "workbench/hide" })}
-        onClaim={() => say("选一个 agent 来主理（1:1：已被占用的不可选）—— 待定")}
-        onPick={(id) =>
-          id === "__new"
-            ? say("打开市场，装一个新工作台 —— 待定")
-            : say(wb.claimWorkbench(id, view.agent.id))}
-        onAsk={(text) => bus.emit({ type: "chat/send", text, source: "workbench" })}
-      />
-    {/if}
+      <!-- 收起 = 不渲染（聊天区自然撑满） -->
+      {#if !view.collapsed}
+        <WorkbenchPane
+          agentId={view.agent.id}
+          tabs={view.tabs}
+          active={view.active}
+          pinnedIds={view.pinnedIds}
+          blank={view.blank}
+          candidates={wb.candidates}
+          onOpenTab={(id) => bus.emit({ type: "workbench/open", workbenchId: id })}
+          onCloseTab={(id) => bus.emit({ type: "workbench/close", workbenchId: id })}
+          onActivateTab={(id) => bus.emit({ type: "workbench/activate", workbenchId: id })}
+          onTogglePin={(id) => bus.emit({ type: "workbench/pin", workbenchId: id })}
+          onAsk={(text) =>
+            bus.emit({
+              type: "workbench/say",
+              agentId: view.agent.id,
+              workbenchId: view.active?.id ?? "",
+              text,
+            })}
+        />
+      {/if}
+    </div>
   {/if}
 
   {#if toast}
@@ -243,6 +233,24 @@
 </AppShell>
 
 <style>
+  /* ⭐⭐ 右侧 stage —— **一张浮起的 card**（v6 的视觉语言：左栏平 / 右侧浮）。
+     内部左右两栏（聊天 + 工作台）共用这一个背景 + 圆角 + 阴影，
+     只靠一条分隔线分栏 ⇒ 看起来是**同一张 card**。 */
+  .stage {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    background: var(--pane);
+    border-radius: var(--r-pane);
+    /* 投影 + 一圈很淡的高光边（深色下只靠阴影浮不起来） */
+    box-shadow:
+      var(--shadow-card),
+      0 0 0 1px var(--border),
+      0 1px 0 var(--card-hi) inset;
+    overflow: hidden;
+  }
+
   .dev {
     flex: 1;
     min-width: 0;
@@ -367,7 +375,7 @@
     color: var(--text-4);
   }
 
-  .stage {
+  .stage-mini {
     padding: 12px;
     border: 1px solid var(--border-soft);
     border-radius: 8px;

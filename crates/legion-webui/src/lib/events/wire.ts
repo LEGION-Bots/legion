@@ -10,11 +10,15 @@
  * ## ⭐ 两个"策略点"（这就是 D13 说的收益）
  *
  * ```
- * workbench/say      → 找主理人 → 有：转成 chat/send；没有：提示（而不是静默 return）
+ * workbench/say      → 落点 = 【那个会话】（2026-10-16：不再"找主理人"）
  * workbench/context  → 存快照（**覆盖**，D12 §6）；不进对话
  * ```
  *
  * 以前这两条判断要散在每个调用点；现在**各一处**。
+ *
+ * ⚠️ **"落点"现在是结构上唯一的**（不是"猜"）：
+ * 工作台属于会话 ⇒ 它发消息时，host 知道那是**哪个会话的实例** ⇒
+ * 事件里直接带 `agentId`（D12 §6）。
  */
 
 import { t } from "$lib/i18n/index.svelte";
@@ -29,17 +33,20 @@ export type WireDeps = {
   };
   wb: {
     view: {
-      state: string;
+      blank: boolean;
       agent: { id: string; name: string };
       collapsed: boolean;
-      workbench: { id: string; name: string } | null;
+      tabs: { id: string; name: string }[];
+      active: { id: string; name: string } | null;
     };
-    workbenches: { id: string; name: string; owner: string | null }[];
+    workbenches: { id: string; name: string }[];
     selectAgent: (id: string) => void;
-    selectWorkbench: (wb: { id: string }) => void;
+    openTab: (wbId: string) => void;
+    closeTab: (wbId: string) => void;
+    activateTab: (wbId: string) => void;
+    togglePin: (wbId: string) => void;
     togglePane: () => void;
-    hidePane: () => void;
-    claimWorkbench: (wbId: string, agentId: string) => string;
+    isPinned: (wbId: string) => boolean;
     nameOf: (id: string) => string;
   };
   say: (msg: string) => void;
@@ -51,69 +58,63 @@ export function wireEvents(deps: WireDeps): () => void {
   const { bus, chat, wb, say, loadMessages } = deps;
   const offs: (() => void)[] = [];
 
+  const nameOfWb = (id: string) =>
+    wb.workbenches.find((w) => w.id === id)?.name ?? id;
+
   // ============ 人的动作（自上而下）============
 
   // 选会话：改状态 + 拉历史（两件事，一个订阅者做完）
   offs.push(
     bus.on("agent/select", ({ agentId }) => {
-      if (agentId === wb.view.agent.id && wb.view.state !== "ownerless") return;
+      if (agentId === wb.view.agent.id) return;
       wb.selectAgent(agentId);
       void loadMessages(agentId);
     }),
   );
 
-  // 点左栏工作台图标：有主理人 → 切过去；无主理人 → 独立打开
+  // ⭐ 打开工作台 = `mcp manager` 的 `enable`（**注册给这个会话**）
   offs.push(
     bus.on("workbench/open", ({ workbenchId }) => {
-      const target = wb.workbenches.find((w) => w.id === workbenchId);
-      if (!target) return;
-      const before = wb.view.agent.id;
-      wb.selectWorkbench(target);
-      const after = wb.view.agent.id;
-      if (after !== before && wb.view.state !== "ownerless") {
-        void loadMessages(after);
-        say(t().workbenchEvent.switched(target.name, wb.nameOf(after)));
-      } else if (wb.view.state === "ownerless") {
-        say(t().workbenchEvent.openedOwnerless(target.name));
-      } else {
-        say(t().workbenchEvent.expanded(target.name));
-      }
+      const name = nameOfWb(workbenchId);
+      wb.openTab(workbenchId);
+      say(t().workbenchEvent.opened(name, wb.view.agent.name));
     }),
   );
 
-  // 聊天头入口：显示 / 隐藏右栏（语义按状态分）
+  // ⭐ 关掉 = `disable`（**软收回**：当前不注册，历史留着）
+  offs.push(
+    bus.on("workbench/close", ({ workbenchId }) => {
+      const name = nameOfWb(workbenchId);
+      wb.closeTab(workbenchId);
+      say(t().workbenchEvent.closed(name, wb.view.agent.name));
+    }),
+  );
+
+  // 切 tab
+  offs.push(
+    bus.on("workbench/activate", ({ workbenchId }) => {
+      wb.activateTab(workbenchId);
+    }),
+  );
+
+  // pin / 取消 pin（纯前端：隐藏关闭按钮 + 置顶）
+  offs.push(
+    bus.on("workbench/pin", ({ workbenchId }) => {
+      const was = wb.isPinned(workbenchId);
+      wb.togglePin(workbenchId);
+      const name = nameOfWb(workbenchId);
+      say(was ? t().workbenchEvent.unpinned(name) : t().workbenchEvent.pinned(name));
+    }),
+  );
+
+  // 聊天头 `[|]`：收起 / 展开工作台栏（**不**卸载 tab）
   offs.push(
     bus.on("workbench/toggle", () => {
       const before = wb.view.collapsed;
-      const st = wb.view.state;
       wb.togglePane();
       const after = wb.view.collapsed;
-      if (st === "no-wb") {
-        say(
-          after
-            ? t().workbenchEvent.noWorkbench(wb.view.agent.name)
-            : t().workbenchEvent.pickFor(wb.view.agent.name),
-        );
-      } else if (after && !before) say(t().workbenchEvent.collapsed);
-      else if (!after && before)
-        say(t().workbenchEvent.expandedWith(wb.view.workbench?.name ?? ""));
-    }),
-  );
-
-  // 右栏 ✕：**一律**「隐藏右栏」（位置与语义恒定，不随状态漂移）
-  offs.push(
-    bus.on("workbench/hide", () => {
-      const st = wb.view.state;
-      wb.hidePane();
-      if (st === "ownerless") say(t().workbenchEvent.closed(wb.view.agent.name));
-      else if (st === "no-wb" && wb.view.collapsed) say(t().workbenchEvent.collapsed);
-    }),
-  );
-
-  // 认领（§3：**用户自己指定主理人**来认领）
-  offs.push(
-    bus.on("workbench/claim", ({ workbenchId, agentId }) => {
-      say(wb.claimWorkbench(workbenchId, agentId));
+      if (after && !before) say(t().workbenchEvent.collapsed);
+      else if (!after && before) say(t().workbenchEvent.expanded);
     }),
   );
 
@@ -125,23 +126,23 @@ export function wireEvents(deps: WireDeps): () => void {
     }),
   );
 
-  // ============ ⭐ 自下而上的信号（来自 View，没有目标）============
+  // ============ ⭐ 自下而上的信号（来自 View）============
 
   /**
    * `ui/message`：工作台代用户说话。
    *
-   * ⭐ **这是全应用唯一"落点判定"的地方**（策略点的价值就在这）。
-   *    以前每个调用点都要自己想"发得出去吗 / 发不出去怎么办"。
+   * ⭐ **落点 = 那个会话**（结构上唯一，不是"找主理人"）。
+   * 「这个工作台发的话该进谁的对话」—— 由**它开在哪个会话里**决定。
    */
   offs.push(
-    bus.on("workbench/say", ({ workbenchId, text }) => {
-      const target = wb.workbenches.find((w) => w.id === workbenchId);
-      const owner = target?.owner;
-      if (!owner) {
-        // 没落点 —— **不静默丢弃**，统一策略（提示；将来可加：暂存 / 记审计）
-        say(t().workbenchEvent.nobodyListens(target?.name ?? workbenchId));
+    bus.on("workbench/say", ({ agentId, workbenchId, text }) => {
+      if (agentId !== wb.view.agent.id) {
+        // 别的会话的实例在说话 —— 现在只有当前会话的 View 挂载着，
+        // 理论上到不了这（防御 + 将来后台会话也能说话时的落点）。
+        say(t().workbenchEvent.otherSession(wb.nameOf(agentId)));
         return;
       }
+      void workbenchId;
       bus.emit({ type: "chat/send", text, source: "workbench" });
     }),
   );
@@ -149,11 +150,12 @@ export function wireEvents(deps: WireDeps): () => void {
   /**
    * `ui/update-model-context`：工作台报状态。
    *
-   * **不进对话、不打扰**（D12 §6）。快照本身由 sessions 层存（覆盖式，只有一条）——
+   * **不进对话、不打扰**（D12 §6）。快照本身由 sessions 层存（覆盖式，**每个会话一份**）——
    * 这里只记一笔日志，证明"它到了、但没打扰人"。
    */
   offs.push(
-    bus.on("workbench/context", ({ workbenchId, text }) => {
+    bus.on("workbench/context", ({ agentId, workbenchId, text }) => {
+      void agentId;
       void workbenchId;
       void text;
       // TODO(#event-bus): 这个快照要在"下一次请求模型"时附上（还没有真模型请求）
