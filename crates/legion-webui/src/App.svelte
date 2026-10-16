@@ -58,7 +58,8 @@
 
   onMount(async () => {
     // ⭐ 接线：事件 → 各域（**唯一**一处知道"谁关心什么"）
-    unwire = wireEvents({ bus, chat, wb, say, loadMessages });
+    const runtimes = getWorkbenchRuntimes();
+    unwire = wireEvents({ bus, chat, wb, say, loadMessages, runtimes });
 
     // 开发期把总线挂到 window（调试/CDP 断言用；**仅 dev**）
     if (import.meta.env.DEV) {

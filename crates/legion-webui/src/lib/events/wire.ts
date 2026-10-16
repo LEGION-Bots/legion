@@ -49,13 +49,25 @@ export type WireDeps = {
     isPinned: (wbId: string) => boolean;
     nameOf: (id: string) => string;
   };
+  /**
+   * 工作台**运行态**的释放入口。
+   *
+   * ⚠️ 为什么从外面注入：wire 是「跨域接线板」，但它**不认识具体实现**
+   * （判据同 chat：只调接口，不 import 具体类）。
+   */
+  runtimes: {
+    /** 关掉一个实例（(会话, 工作台) 各一份） */
+    close: (agentId: string, workbenchId: string) => void;
+    /** 释放某个会话**所有**实例（切走时调；只放 DOM 引用，状态保留） */
+    releaseAgent: (agentId: string) => void;
+  };
   say: (msg: string) => void;
   loadMessages: (agentId: string) => Promise<void>;
 };
 
 /** 接线。返回**全部退订函数**（组件卸载时一次清干净）。 */
 export function wireEvents(deps: WireDeps): () => void {
-  const { bus, chat, wb, say, loadMessages } = deps;
+  const { bus, chat, wb, say, loadMessages, runtimes } = deps;
   const offs: (() => void)[] = [];
 
   const nameOfWb = (id: string) =>
@@ -66,8 +78,11 @@ export function wireEvents(deps: WireDeps): () => void {
   // 选会话：改状态 + 拉历史（两件事，一个订阅者做完）
   offs.push(
     bus.on("agent/select", ({ agentId }) => {
-      if (agentId === wb.view.agent.id) return;
+      const prev = wb.view.agent.id;
+      if (agentId === prev) return;
       wb.selectAgent(agentId);
+      // ⭐ 切走时释放**旧会话**的实例 DOM 引用（状态保留，切回来还在）
+      runtimes.releaseAgent(prev);
       void loadMessages(agentId);
     }),
   );
@@ -85,7 +100,10 @@ export function wireEvents(deps: WireDeps): () => void {
   offs.push(
     bus.on("workbench/close", ({ workbenchId }) => {
       const name = nameOfWb(workbenchId);
+      const agentId = wb.view.agent.id;
       wb.closeTab(workbenchId);
+      // ⭐ 连同**运行态**一起关（不清的话 iframe 引用 + 连接一直挂着）
+      runtimes.close(agentId, workbenchId);
       say(t().workbenchEvent.closed(name, wb.view.agent.name));
     }),
   );

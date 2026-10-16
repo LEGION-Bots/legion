@@ -147,6 +147,12 @@ function fakes() {
     loadMessages: async (id: string) => {
       calls.push(`load:${id}`);
     },
+    // ⭐ 运行态释放（防泄漏 —— 见 runtimes 文件头）
+    runtimes: {
+      close: (agentId: string, workbenchId: string) =>
+        calls.push(`runtimes.close:${agentId}:${workbenchId}`),
+      releaseAgent: (agentId: string) => calls.push(`runtimes.releaseAgent:${agentId}`),
+    },
   };
 
   const disconnect = wireEvents(deps);
@@ -209,6 +215,28 @@ describe("接线板 —— 打开 / 关掉 / pin", () => {
     f.bus.emit({ type: "workbench/close", workbenchId: "wb-media" });
     expect(f.calls).toContain("closeTab:wb-media");
     expect(f.said.some((s) => s.includes("卸载"))).toBe(true);
+    f.disconnect();
+  });
+
+  it("⭐⭐ 关掉工作台时**同时释放运行态**（防泄漏 —— 之前漏了这一步）", () => {
+    const f = fakes();
+    f.bus.emit({ type: "workbench/close", workbenchId: "wb-media" });
+    expect(f.calls).toContain("runtimes.close:a1:wb-media");
+    f.disconnect();
+  });
+
+  it("⭐ 切会话时释放**旧会话**的实例引用（状态保留）", () => {
+    const f = fakes();
+    f.bus.emit({ type: "agent/select", agentId: "a2" });
+    expect(f.calls).toContain("runtimes.releaseAgent:a1"); // 旧的是 a1
+    expect(f.calls).toContain("selectAgent:a2");
+    f.disconnect();
+  });
+
+  it("切到**当前**会话 → 什么也不做（不重复释放）", () => {
+    const f = fakes();
+    f.bus.emit({ type: "agent/select", agentId: "a1" }); // 已经是 a1
+    expect(f.calls).toEqual([]);
     f.disconnect();
   });
 

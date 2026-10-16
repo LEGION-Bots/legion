@@ -241,6 +241,25 @@ export function createWorkbenchRuntimes() {
     byTab = rest;
   }
 
+  /**
+   * 释放某个会话**所有**实例。
+   *
+   * ⚠️ 用在**切走会话**时：那些 iframe 已被浏览器销毁（WorkbenchPane 卸载了），
+   * 但 `live` 里还记着它（**DOM 引用泄漏**）。这里把引用放掉，
+   * **但 `byTab` 的状态保留** —— 切回来重新挂时，日志/状态还在。
+   *
+   * （跟 `close` 的区别：`close` 是**彻底关掉一个 tab**，连状态一起删。）
+   */
+  function releaseAgent(agentId: string) {
+    const prefix = `${agentId}:`;
+    for (const [key, entry] of [...live]) {
+      if (key.startsWith(prefix)) {
+        entry.dispose();
+        live.delete(key);
+      }
+    }
+  }
+
   /** 已建立的 server 连接数（调试用） */
   const connectionCount = () => conns.size;
 
@@ -249,7 +268,7 @@ export function createWorkbenchRuntimes() {
     onHostEvent = fn;
   }
 
-  return { get, sync, close, connectionCount, setHostEventHandler };
+  return { get, sync, close, releaseAgent, connectionCount, setHostEventHandler };
 }
 
 export type WorkbenchRuntimes = ReturnType<typeof createWorkbenchRuntimes>;
