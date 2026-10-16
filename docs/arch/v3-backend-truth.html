@@ -135,7 +135,9 @@
       ⚠️ 它是<b>启动器 + 注册表</b>，<b>不是</b>"内存里跑个 server 类"：<br>
       · <b>spawn</b> server 进子进程<br>
       · <b>hold</b> 住那个进程<br>
-      · 知道<b>有哪些 server + 连接配置</b> ⇒ <b>注册给 agent</b>
+      · 知道<b>有哪些 server + 连接配置</b> ⇒ <b>注册给 agent</b><br>
+      <b style="color:#7fd8b4">✅ 已落地</b>（2026-10-16）：<code>legion-core/src/mcp/</code>
+      （<code>manager</code> 启动器 · <code>client</code> 协议 · <code>transport</code> stdio/HTTP）
     </div>
   </div>
 
@@ -205,7 +207,7 @@
     </tr>
     <tr><td><b>agent 列表</b></td><td class="ok">Rust</td><td class="ok">Rust ✅</td><td>命令 <code>list_agents</code></td></tr>
     <tr><td><b>平台工具声明</b></td><td class="ok">Rust</td><td class="ok">Rust ✅</td><td>命令 <code>list_platform_tools</code></td></tr>
-    <tr><td><b>MCP 连接 / 注册表</b></td><td class="bad">⚠️ 前端</td><td class="ok">Rust</td><td>命令（+ 连接状态走事件）</td></tr>
+    <tr><td><b>MCP 连接 / 注册表</b></td><td class="ok">Rust ✅</td><td class="ok">Rust ✅</td><td>命令 <code>list_mcp_servers</code>（+ 连接状态走事件）<br><b style="color:#7fd8b4">Rust 侧已落</b>；⚠️ <b>前端仍在直连</b>（下一跳：IPC 契约 + 前端改订阅）</td></tr>
     <tr><td><b>主题</b></td><td class="ok">前端 localStorage</td><td class="ok">前端 ✅</td><td>不需要 —— <b>判据：webui 不在了还该不该生效</b>？主题不在了就没意义 ⇒ 留前端正合适</td></tr>
     <tr><td><b>聊天记录</b></td><td class="pend">mock</td><td class="ok">Rust</td><td>命令</td></tr>
     <tr><td><b>openTabs</b>（有哪些开着）</td><td class="ok">—</td><td class="ok">⭐ <b>不需要存</b></td><td>从 <code>AgentSpec.workbenches</code> <b>推导</b>（判据：<b>能推导的别存</b>）<br>只有「当前 active 哪个」留前端 —— 纯视图</td></tr>

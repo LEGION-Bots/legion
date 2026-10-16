@@ -1,0 +1,32 @@
+//! **MCP 客户端**（工作台那一路）—— 连真 server、调它的工具、读它的界面。
+//!
+//! ## 为什么这一整块在 Rust（**实测定的**，不是偏好）
+//!
+//! | 它要干的事 | 前端（webview）能做到吗 |
+//! |---|---|
+//! | **spawn 子进程** | ❌ 没有这个能力（也没装 shell 插件） |
+//! | **拿子进程的 fd 走 stdio** | ❌ **物理不可能** —— 那是**跨进程**的句柄 |
+//! | **收进程**（kill / wait） | ❌ 同上 |
+//! | 连 HTTP server | ✅（跨源实测过） |
+//!
+//! ⇒ **Rust 是超集**。放前端 = 丢掉所有 **stdio 型 server**，
+//! 而本地装 MCP 的主流形态恰恰就是 stdio（`npx xxx`）。
+//!
+//! ## 分层（三层，各自可测）
+//!
+//! | 文件 | 管什么 | 怎么测 |
+//! |---|---|---|
+//! | [`transport`] | 「发一条 JSON、收一条」（stdio / HTTP 的差别） | 单测：SSE 解析 |
+//! | [`client`] | 「说什么」（initialize / tools / resources） | 单测：**假传输**按脚本回话 |
+//! | [`manager`] | 「有哪些 server、谁在跑」（启动器 + 注册表） | 单测：注册表逻辑 |
+//!
+//! ⭐ **真进程验证走 `examples/`**（`mcp_stdio_probe` / `mcp_http_probe`）——
+//! 单测不该依赖 `npx` 和网络（那会让 `cargo test -p legion-core` 变慢变脆）。
+
+pub mod client;
+pub mod manager;
+pub mod transport;
+
+pub use client::McpClient;
+pub use manager::McpManager;
+pub use transport::Transport;

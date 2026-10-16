@@ -8,10 +8,18 @@ rust-version.workspace = true
 
 # ⚠️ 这个 crate **不许依赖 tauri**（AGENTS.md 铁律：「平台能力代码绝不能进 src-tauri」）。
 #    判据：`cargo test -p legion-core` 能单跑 —— 这就是这条铁律的验证方式。
+#
+# ⚠️ 下面这些**都不是 Tauri**，都是普通 Rust 库 —— 所以判据仍然成立。
+#    加依赖时问一句：**它是不是把 tauri 拖进来了？**（是 ⇒ 越线，不许加）
 [dependencies]
 serde = { version = "1", features = ["derive"] }
+# MCP 协议是 JSON-RPC ⇒ 必须能解 JSON
+serde_json = "1"
+# ⭐ HTTP 传输（MCP 的另一种传输方式；stdio 走 std::process，不需要库）。
+#    判据：**传输层必须在 Rust**（stdio 前端物理做不到）⇒ 两种传输都得在这儿。
+#    ⚠️ 它是【阻塞】客户端 —— 骨架期够用（MCP 是请求-响应）。
+#    将来要并发再换/包一层，那时是**加实现**，不是改契约。
+ureq = "3.4.2"
 
 [dev-dependencies]
 tempfile = "3"
-serde_json = "1"
-ureq = "3.4.2"

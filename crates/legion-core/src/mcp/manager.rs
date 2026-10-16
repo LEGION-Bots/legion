@@ -1,0 +1,288 @@
+//! **MCP manager** —— 启动器 + 注册表（2026-10-16 煊定的形状）。
+//!
+//! ## 它干什么（三件，不多不少）
+//!
+//! > 「MCP manager 其实就是一个**启动器**，它启动 MCP server 进子进程，
+//! >  然后 **hold 住那个进程**……它唯一干的事情就是**知道有哪些 MCP server 进程
+//! >  和它们的连接配置，然后注册给 agent**。」
+//!
+//! | # | 干什么 | 在哪 |
+//! |---|---|---|
+//! | ① | **启动** server 进子进程 | [`McpManager::start`] |
+//! | ② | **hold 住**（进程 + 连接活着） | [`Running`] 持有 `McpClient`（其 `Drop` 收进程） |
+//! | ③ | **注册给 agent** | [`McpManager::mount`] → `WorkbenchMount` → `AgentSpec.workbenches` |
+//!
+//! ⚠️ **它不是**「Rust 里写个 server 类、内存里跑」—— 协议是跟**真进程**说的。
+//!
+//! ## ⭐ 它跟平台工具集的关系：**两列，一个汇合点**
+//!
+//! ```text
+//! McpManager.mount(id) ──▶ WorkbenchMount ─┐
+//!                                           ├─▶ AgentSpec
+//! PlatformToolset.tools() ──▶ ToolDescriptor ┘   （两列并列）
+//! ```
+//!
+//! ⚠️ 这图**必须标 `text`** —— 不标的话 Rust 会当 doctest 编译它（踩过）。
+//!
+//! ⇒ **来源不同**（第三方 vs 平台自己），**在 agent 眼里形状一样**（都是工具）。
+//! 别合并成一列 —— **来源是信息**（授权表只管工作台那一列，D14）。
+
+use std::collections::HashMap;
+
+use serde_json::Value;
+
+use super::client::McpClient;
+use super::transport::from_config;
+use crate::domain::agent::WorkbenchMount;
+use crate::domain::mcp::{
+    McpError, McpServerConfig, McpServerStatus, ServerCapability, UiResource,
+};
+
+/// 注册表里的一个条目 —— **配置 + 状态 + （起了的话）连接**。
+struct Entry {
+    config: McpServerConfig,
+    status: McpServerStatus,
+    /// 起着才有 —— **它就是"hold 住那个进程"本身**（`McpClient` → `Transport` → `Child`）。
+    client: Option<McpClient>,
+}
+
+/// ⭐ **MCP manager** —— 平台侧的"启动器 + 注册表"。
+///
+/// ⚠️ 用 `&mut self`（不是内部可变 + `Sync`）—— 骨架期**不加并发假设**。
+/// 将来要并发（多个 agent 同时调工具）再谈锁，那时是加实现，不是改契约。
+#[derive(Default)]
+pub struct McpManager {
+    servers: HashMap<String, Entry>,
+}
+
+impl McpManager {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// **登记**一个 server 的配置（不启动）。
+    ///
+    /// 判据：**配置与启动分开** —— "有哪些 server"是人的事（写配置），
+    /// "起没起"是运行时的事。合成一步的话，改配置会意外重启进程。
+    ///
+    /// ⚠️ **重名报错**（不静默覆盖 —— D14 的防呆）。
+    pub fn register(&mut self, config: McpServerConfig) -> Result<(), McpError> {
+        if self.servers.contains_key(&config.id) {
+            return Err(McpError::Protocol(format!("server id 重了：{}", config.id)));
+        }
+        self.servers.insert(
+            config.id.clone(),
+            Entry { config, status: McpServerStatus::Stopped, client: None },
+        );
+        Ok(())
+    }
+
+    /// ① **启动** —— spawn（stdio）/ 建通道（http），然后握手拉能力面。
+    ///
+    /// 成功后状态变 [`McpServerStatus::Ready`]（带着工具 + 资源）。
+    /// 失败**不 panic** —— 状态变 `Failed`（因为"这个 server 起不来"是**正常情况**，
+    /// 一个坏的 server 不该让整个平台起不来）。
+    pub fn start(&mut self, id: &str) -> Result<(), McpError> {
+        let entry = self
+            .servers
+            .get_mut(id)
+            .ok_or_else(|| McpError::NoSuchServer(id.to_string()))?;
+
+        let transport = match from_config(&entry.config.transport) {
+            Ok(t) => t,
+            Err(e) => {
+                entry.status = McpServerStatus::Failed { why: e.to_string() };
+                return Err(e);
+            }
+        };
+        let mut client = McpClient::new(transport);
+        match client.connect() {
+            Ok(cap) => {
+                entry.status = McpServerStatus::Ready(cap);
+                entry.client = Some(client);
+                Ok(())
+            }
+            Err(e) => {
+                entry.status = McpServerStatus::Failed { why: e.to_string() };
+                Err(e)
+            }
+        }
+    }
+
+    /// 列出注册表（id + 配置 + 状态）—— 管理界面 / agent 都用它。
+    pub fn list(&self) -> Vec<(&str, &McpServerConfig, &McpServerStatus)> {
+        let mut v: Vec<_> = self
+            .servers
+            .values()
+            .map(|e| (e.config.id.as_str(), &e.config, &e.status))
+            .collect();
+        v.sort_by_key(|(id, _, _)| *id); // 稳定顺序（免得 UI 每帧跳）
+        v
+    }
+
+    pub fn status(&self, id: &str) -> Option<&McpServerStatus> {
+        self.servers.get(id).map(|e| &e.status)
+    }
+
+    /// 拿一个**就绪** server 的能力面（没就绪 ⇒ `None`）。
+    pub fn capability(&self, id: &str) -> Option<&ServerCapability> {
+        match self.status(id)? {
+            McpServerStatus::Ready(c) => Some(c),
+            _ => None,
+        }
+    }
+
+    /// ② **hold 住**/查进程信息（stdio 时是 pid；http 时是描述）。
+    pub fn describe(&self, id: &str) -> Option<String> {
+        self.servers.get(id).map(|e| match &e.client {
+            Some(c) => c.describe(),
+            None => "(未启动)".to_string(),
+        })
+    }
+
+    /// ③ **注册给 agent** —— 把一个就绪 server 转成 [`WorkbenchMount`]。
+    ///
+    /// ⭐ 这就是 v3 图里那条线：**MCP manager 的产出 → `AgentSpec.workbenches`**。
+    /// 没就绪时**报错而不是给空** —— 空的话 agent 会"以为这个工作台没有工具"。
+    pub fn mount(&self, id: &str) -> Result<WorkbenchMount, McpError> {
+        let e = self
+            .servers
+            .get(id)
+            .ok_or_else(|| McpError::NoSuchServer(id.to_string()))?;
+        match &e.status {
+            McpServerStatus::Ready(cap) => Ok(WorkbenchMount {
+                id: e.config.id.clone(),
+                name: e.config.name.clone(),
+                tools: cap.tools.clone(),
+            }),
+            McpServerStatus::Failed { why } => Err(McpError::Handshake(why.clone())),
+            McpServerStatus::Stopped => Err(McpError::Handshake(format!(
+                "server {id} 还没启动 —— 先 start 再 mount"
+            ))),
+        }
+    }
+
+    /// 调某个 server 的一个工具。
+    pub fn call_tool(&mut self, id: &str, tool: &str, args: Value) -> Result<String, McpError> {
+        let entry = self
+            .servers
+            .get_mut(id)
+            .ok_or_else(|| McpError::NoSuchServer(id.to_string()))?;
+        let client = entry.client.as_mut().ok_or_else(|| {
+            McpError::NoSuchServer(format!("{id}（没启动，或启动失败）"))
+        })?;
+        client.call_tool(tool, args)
+    }
+
+    /// ⭐ 读出某个 server 提供的**一份 UI 资源** —— "host 要交给 iframe 的那份 HTML"。
+    ///
+    /// （D11 责任②的落点；清单在 [`Self::capability`] 的 `resources` 里。）
+    pub fn read_ui(&mut self, id: &str, uri: &str) -> Result<UiResource, McpError> {
+        let entry = self
+            .servers
+            .get_mut(id)
+            .ok_or_else(|| McpError::NoSuchServer(id.to_string()))?;
+        let client = entry.client.as_mut().ok_or_else(|| {
+            McpError::NoSuchServer(format!("{id}（没启动，或启动失败）"))
+        })?;
+        client.read_resource(uri)
+    }
+
+    /// 停一个 server（收进程 / 断连接），状态回 `Stopped`。
+    ///
+    /// ⚠️ 配置**留着** —— 停不是删（下次还能 start）。
+    pub fn shutdown(&mut self, id: &str) -> Result<(), McpError> {
+        let entry = self
+            .servers
+            .get_mut(id)
+            .ok_or_else(|| McpError::NoSuchServer(id.to_string()))?;
+        entry.client = None; // Drop ⇒ 收进程
+        entry.status = McpServerStatus::Stopped;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::mcp::McpTransport;
+
+    fn cfg(id: &str) -> McpServerConfig {
+        // 命令故意用一个**不存在的程序** —— 这些测只碰"注册表"逻辑，
+        // 不 spawn 任何东西（真进程验证走 examples/）。
+        McpServerConfig {
+            id: id.into(),
+            name: id.to_uppercase(),
+            transport: McpTransport::Stdio {
+                command: "__legion_test_no_such_binary__".into(),
+                args: vec![],
+                env: vec![],
+            },
+        }
+    }
+
+    #[test]
+    fn register_then_list_is_sorted_and_stopped() {
+        let mut m = McpManager::new();
+        m.register(cfg("zeta")).unwrap();
+        m.register(cfg("alpha")).unwrap();
+        let all = m.list();
+        // 排序稳定（UI 不跳）
+        assert_eq!(all[0].0, "alpha");
+        assert_eq!(all[1].0, "zeta");
+        assert_eq!(*all[0].2, McpServerStatus::Stopped);
+    }
+
+    /// ⚠️ 重名**必须报错**，不能静默覆盖 —— 覆盖会悄悄把别人的配置弄丢。
+    #[test]
+    fn duplicate_id_is_rejected() {
+        let mut m = McpManager::new();
+        m.register(cfg("dup")).unwrap();
+        assert!(m.register(cfg("dup")).is_err());
+        assert_eq!(m.list().len(), 1);
+    }
+
+    /// ⭐ **起不来的 server 不该 panic，也不该让别的 server 受影响** ——
+    /// 它是"正常情况"（配置写错了而已）。状态落到 `Failed` 供界面显示。
+    #[test]
+    fn failed_start_records_status_not_panic() {
+        let mut m = McpManager::new();
+        m.register(cfg("broken")).unwrap();
+        let e = m.start("broken").unwrap_err();
+        assert!(matches!(e, McpError::Spawn(_)), "应是 Spawn 错，得到 {e:?}");
+        assert!(matches!(m.status("broken"), Some(McpServerStatus::Failed { .. })));
+    }
+
+    /// ⭐ **没就绪时 mount 要报错**（不能给个空工作台）——
+    /// 给了空的话，agent 会"以为这个工作台没有工具"，而不是"它没连上"。
+    #[test]
+    fn mount_before_start_is_error() {
+        let mut m = McpManager::new();
+        m.register(cfg("x")).unwrap();
+        assert!(m.mount("x").is_err());
+    }
+
+    /// 没有的 id ⇒ `NoSuchServer`（不是 panic，也不是空）。
+    #[test]
+    fn unknown_id_is_no_such_server() {
+        let mut m = McpManager::new();
+        assert!(matches!(m.start("nope"), Err(McpError::NoSuchServer(_))));
+        assert!(matches!(m.mount("nope"), Err(McpError::NoSuchServer(_))));
+        assert!(matches!(
+            m.call_tool("nope", "t", Value::Null),
+            Err(McpError::NoSuchServer(_))
+        ));
+        assert!(m.status("nope").is_none());
+    }
+
+    /// 停掉之后配置还在（能再 start），状态回 Stopped。
+    #[test]
+    fn shutdown_keeps_config() {
+        let mut m = McpManager::new();
+        m.register(cfg("s")).unwrap();
+        let _ = m.start("s"); // 会失败，无所谓
+        m.shutdown("s").unwrap();
+        assert_eq!(m.status("s"), Some(&McpServerStatus::Stopped));
+        assert_eq!(m.list().len(), 1, "配置不该被停掉带走");
+    }
+}

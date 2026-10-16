@@ -20,6 +20,8 @@
 //! |---|---|
 //! | [`domain`] | 纯类型（`AgentProfile` / `ToolDescriptor` / `ToolPolicy`），无 IO |
 //! | [`domain::toolset`] | ⭐ **平台工具集** —— legion 自己给 agent 的能力（非 MCP，D8） |
+//! | [`domain::mcp`] | MCP / 工作台领域类型（配置 / 状态 / UI 资源） |
+//! | [`mcp`] | ⭐ **MCP 客户端** —— 启动器 + 注册表（**spawn 真进程**，stdio / HTTP） |
 //! | [`ports`] | trait（`ProfileStore`）—— 领域对象不碰具体实现 |
 //! | [`fs_profile_store`] | 实现：**扫目录发现 agent** |
 //! | [`authority`] | **授权表** —— 谁 + 哪条工作台工具 → 允许/审批/禁止 |
@@ -37,6 +39,7 @@
 pub mod authority;
 pub mod domain;
 pub mod fs_profile_store;
+pub mod mcp;
 pub mod ports;
 
 pub use authority::{AuthorityTable, Grant};
@@ -46,9 +49,14 @@ pub use domain::agent::{
 pub use domain::capability::{
     AuthorityError, Decision, Principal, Reason, ToolHints, ToolPolicy, ToolRef,
 };
+pub use domain::mcp::{
+    McpError, McpServerConfig, McpServerStatus, McpTransport, ResourceRef, ServerCapability,
+    UiResource,
+};
 pub use domain::toolset::PlatformToolset;
 pub use domain::{AgentProfile, ProfileError};
 pub use fs_profile_store::FsProfileStore;
+pub use mcp::{McpClient, McpManager};
 pub use ports::{AgentEventSink, AgentHost, ProfileStore};
 
 /// 默认的 profiles 根目录：`~/.legion/profiles/`
