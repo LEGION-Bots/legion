@@ -144,8 +144,9 @@
     <div class="nm">stdio <span style="color:#5f5f69;font-weight:400">|</span> HTTP</div>
     <div class="sub">
       ⭐ <b>stdio 只有 Rust 能做</b>：fd 属于 spawn 它的进程，<br>
-      webview 是独立进程 ⇒ <b>物理上够不到</b><br>
-      ⇒ 传输层必须在这（HTTP 前端也能，但<b>要两处实现</b>，不划算）
+      webview 独立进程 ⇒ <b>物理上够不到</b> ⇒ 传输层必须在这<br>
+      <b style="color:#7fd8b4">✅ 已实测</b>（2026-10-16）：stdio + HTTP <b>都通</b> ——
+      <code>examples/mcp_stdio_probe.rs</code> · <code>mcp_http_probe.rs</code>
     </div>
   </div>
 
@@ -181,16 +182,17 @@
   </div>
 
   <!-- ═══ MCP Server ═══ -->
-  <div class="box srv" style="left:64px; top:876px; width:1100px; height:96px;">
+  <div class="box srv" style="left:64px; top:876px; width:1100px; height:110px;">
     <div class="lbl">MCP 协议（stdio / HTTP）</div>
     <div class="nm">MCP Server —— 独立子进程 <span style="color:#6b6b75;font-weight:400;font-size:12px;">（它提供工具 + 一份 UI 资源 HTML）</span></div>
     <div class="sub">启动它的是 Rust ⇒ <b>stdio fd 在 Rust 手里</b> ⇒ host ↔ server 这一段也能走 stdio（前端做不到）</div>
   </div>
 
-  <div class="box" style="left:1184px; top:876px; width:632px; height:96px; border-style:dashed;">
+  <div class="box" style="left:1184px; top:876px; width:632px; height:110px; border-style:dashed;">
     <div class="lbl">跳数</div>
     <div class="nm" style="font-family:ui-monospace,Menlo,monospace; font-size:12px;">View → 前端 → IPC → Rust → stdio → server</div>
-    <div class="sub">① postMessage ② IPC ③ stdio —— <b>3 跳，一跳省不了</b>（省中间那跳 = 丢 stdio）</div>
+    <div class="sub">① postMessage ② IPC ③ stdio —— <b>3 跳，一跳省不了</b>（省中间那跳 = 丢 stdio）<br>
+      <b style="color:#7fd8b4">✅ 后三跳已实测</b>：Rust spawn + 拿 fd + 收进程（<code>mcp_stdio_probe</code>）</div>
   </div>
 
   <!-- ═══ 真源表 ═══ -->

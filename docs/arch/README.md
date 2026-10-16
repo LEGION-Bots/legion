@@ -32,7 +32,21 @@
 |---|---|---|---|
 | [v1](./v1-domains-channels.html) | 2026-10-14 | **域 / 参与方 / 通道**：人类·物业 / 平台域·Host·Server / agent 域 / 工作台 + 两条方向带（↑信号 · ↓调用） | 讨论稿 · 未定稿 |
 | [v2](./v2-all-is-workbench.html) | 2026-10-14 | **一切皆是工作台**（D8 极致化）：工作台 = 唯一一类东西 · 管家 = settings 工作台的主理人 · 授权表物化 · 自授红线 ✗ | 讨论稿 · 未定稿 |
-| [v3](./v3-backend-truth.html) | 2026-10-16 | **前后端分层**：真源在 Rust（后端）· 前端订阅 + 呈现 · 跨进程只有一个口 IPC ↓命令/↑事件 · **host 劈两半**（Rust 半连接/前端半渲染）· MCP 传输在 Rust（stdio 只有它做得到）· 两列工具汇进 `AgentSpec` · 真源表 + 待定 | 讨论稿 · 待过定稿（**10-16 煊已拍方向**） |
+| [v3](./v3-backend-truth.html) | 2026-10-16 | **前后端分层**：真源在 Rust（后端）· 前端订阅 + 呈现 · 跨进程只有一个口 IPC ↓命令/↑事件 · **host 劈两半**（Rust 半连接/前端半渲染）· MCP 传输在 Rust（stdio 只有它做得到）· 两列工具汇进 `AgentSpec` · 真源表 + 待定 | 讨论稿 · 待过定稿（**10-16 煊已拍方向**）· ⭐ **两条断言已实测** |
+
+### ⭐ v3 的两条断言 —— 已实测（2026-10-16）
+
+图里两条关键结论**不是推断，是跑出来的**（`crates/legion-core/examples/mcp_*_probe.rs`）：
+
+| 断言 | 怎么验的 | 结果 |
+|---|---|---|
+| **stdio 只有 Rust 做得到** | Rust spawn 一个 MCP server 子进程，走完整协议 | ✅ `initialize` / `initialized` / `tools/list` / `tools/call` 全通 |
+| **两种传输都能连** | 同一个 server 换 Streamable HTTP | ✅ 全通（注意：响应是 **SSE**，不是纯 JSON） |
+| **Rust 半能拿到要渲染的 HTML** | 用一个**真 MCP App**（CesiumJS Map Server） | ✅ `resources/list` → `ui://cesium-map/mcp-app.html`；`resources/read` → **268074 字节** HTML |
+
+⚠️ **反面也清楚**：上面每一步（`spawn` / 拿 `fd` / 收进程）**前端一样都做不到** ——
+webview 是独立进程，够不到子进程的文件描述符。
+⇒ 这就是「MCP client 必须在 Rust」的实证，不是偏好。
 
 ### v3 变了什么（相对 v2）
 
