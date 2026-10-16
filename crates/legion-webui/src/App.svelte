@@ -18,6 +18,7 @@
   import WorkbenchPane from "$lib/components/WorkbenchPane.svelte";
   import StateWall from "$lib/components/StateWall.svelte";
   import ManagersPanel from "$lib/components/ManagersPanel.svelte";
+  import SettingsPanel from "$lib/components/SettingsPanel.svelte";
 
   const shell = createShellStore();
   const chat = createChatStore();
@@ -235,6 +236,16 @@
       {/if}
     </div>
   {/if}
+
+  <!-- ⭐ 设置 —— **覆盖层**（平台界面，不是工作台；v7 定稿）。
+       盖在会话/工作台之上，**主区域不变** ⇒ 关掉还在原处（煊拍的理由：
+       主区域切走会让用户"不知道跑哪去了"）。
+       ⚠️ 打开状态**复用 shell.activeNav**：点「设置」= 左栏高亮 + 打开覆盖层，
+       关掉 = 取消高亮 ⇒ 一处状态，不会两边不同步。 -->
+  <SettingsPanel
+    open={shell.activeNav === "settings"}
+    onClose={() => shell.selectNav("")}
+  />
 
   {#if toast}
     <div class="toast" data-testid="toast">{toast}</div>

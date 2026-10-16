@@ -1,0 +1,542 @@
+<script lang="ts">
+  /**
+   * 设置面板 —— **平台界面**（不是工作台；判据：能不能按会话路由）。
+   *
+   * ## 形态：覆盖层（v7 定稿，煊拍）
+   *
+   * 不占主区域 —— 主区域切走会让用户"不知道跑哪去了"；
+   * 覆盖层盖在上面、关掉还在原处。Esc / 点遮罩 / 点 ✕ 都能关。
+   *
+   * ## 第一版范围（`docs/design/v7-settings-panel.html` 已定稿）
+   *
+   * - 只有「外观」这一栏有内容：**主题模式三态**（自动 / 浅色 / 深色）
+   * - 左侧其余分类**只是样子**（灰的），真做哪个后续排期定
+   * - ⚠️ **授权**那一栏先不做（煊：D14 授权表复杂，先把 settings panel 搭好）
+   *
+   * ## 本组件是**纯渲染**（AGENTS.md §2.3）
+   *
+   * 主题状态在 `$lib/theme/theme.svelte`（薄 store）+ `mode.ts`（纯函数，有单测）。
+   * 这里只读 store、只渲染。
+   */
+  import { t } from "$lib/i18n/index.svelte";
+  import { getThemeStore } from "$lib/theme/theme.svelte";
+  import { THEME_MODES, type ThemeMode } from "$lib/theme/mode";
+
+  let { open, onClose }: { open: boolean; onClose: () => void } = $props();
+
+  const theme = getThemeStore();
+
+  /** 模式下的人类可读名（三态按钮 / agent 回话都要用） */
+  function modeName(m: ThemeMode): string {
+    return m === "auto" ? t().settings.themeAuto : m === "light" ? t().settings.themeLight : t().settings.themeDark;
+  }
+
+  // ---- 「模拟 agent 调用」的演示状态（纯视图状态）----
+  let agentSaid = $state("");
+
+  /** Esc 关闭（纯视图行为 —— 什么时候关是界面的事，不是领域的事） */
+  function onKey(e: KeyboardEvent) {
+    if (e.key === "Escape" && open) onClose();
+  }
+
+  /**
+   * 工具签名说明（整块当**一个字符串**输出）。
+   *
+   * ⚠️ 为什么不在模板里直接写：Svelte 模板里**裸 `{` 会被当成插值表达式**
+   * ⇒ `legion_theme({ ... })` 直接把编译搞挂（实测报 `Unexpected token`）。
+   * 放进 `$derived` 字符串里最省事，也不用到处写 `&#123;`。
+   */
+  const toolDoc = $derived(
+    [
+      t().settings.toolCommentRead,
+      'legion_theme({ mode?: "auto" | "light" | "dark" })',
+      t().settings.toolCommentWrite,
+    ].join("\n"),
+  );
+
+  /**
+   * ⭐ **provider 第一跳的演示**（2026-10-16）。
+   *
+   * 现在这里**直接调 store** —— 因为**平台工具集还没落地**
+   * （`legion_theme` 属于 D8 的 provider 结构，不是 MCP）。
+   *
+   * ⚠️ 这段代码表达的是**语义**：agent 调的 `legion_theme(mode)` 和
+   * 人在界面上点的，**是同一个实现**。等平台工具集落地后，
+   * 这里换成「平台 → 前端生效」的通路，**动作本身不变**。
+   */
+  function simulateAgentCall() {
+    const next = THEME_MODES[(THEME_MODES.indexOf(theme.mode) + 1) % THEME_MODES.length];
+    theme.set(next);
+    agentSaid = t().settings.agentSaid(modeName(next));
+  }
+</script>
+
+<svelte:window onkeydown={onKey} />
+
+{#if open}
+  <!-- 点遮罩关闭（点面板内部不关 —— 所以判断 target 是不是遮罩本身） -->
+  <div class="ov" data-testid="settings-overlay" onclick={(e) => e.target === e.currentTarget && onClose()} role="presentation">
+    <div class="sheet" role="dialog" aria-label={t().settings.title} aria-modal="true">
+      <div class="sh-head">
+        <span class="sh-title">{t().settings.title}</span>
+        <span class="sp"></span>
+        <button class="x" data-testid="settings-close" title={t().settings.close} onclick={onClose}>✕</button>
+      </div>
+
+      <div class="sh-body">
+        <!-- 左：分类（只有「外观」有内容，其余是样子） -->
+        <nav class="snav">
+          <div class="grp">{t().settings.groupInterface}</div>
+          <button class="item on"><span class="ic">◐</span>{t().settings.navAppearance}</button>
+          <button class="item soon" disabled><span class="ic">⌨</span>{t().settings.navShortcut}<span class="tag">{t().settings.soon}</span></button>
+
+          <div class="grp">{t().settings.groupPlatform}</div>
+          <button class="item soon" disabled><span class="ic">⚙</span>{t().settings.navGeneral}<span class="tag">{t().settings.soon}</span></button>
+          <button class="item soon" disabled><span class="ic">◈</span>{t().settings.navModel}<span class="tag">{t().settings.soon}</span></button>
+          <!-- ⚠️ 授权先不做（煊：D14 授权表复杂，先搭好 panel 的样） -->
+          <button class="item soon" disabled><span class="ic">⛨</span>{t().settings.navAuth}<span class="tag">{t().settings.soon}</span></button>
+
+          <div class="grp">{t().settings.groupAbout}</div>
+          <button class="item soon" disabled><span class="ic">ⓘ</span>{t().settings.navAbout}<span class="tag">{t().settings.soon}</span></button>
+        </nav>
+
+        <!-- 右：内容 -->
+        <div class="main">
+          <h2>{t().settings.navAppearance}</h2>
+          <p class="sub">{t().settings.appearanceSub}</p>
+
+          <div class="row">
+            <div class="lab">
+              <div class="t">{t().settings.themeMode}</div>
+              <div class="d">{t().settings.themeAutoHint}</div>
+            </div>
+            <div class="seg" data-testid="theme-seg">
+              {#each THEME_MODES as m (m)}
+                <button
+                  class:on={theme.mode === m}
+                  data-mode={m}
+                  onclick={() => theme.set(m)}
+                >{modeName(m)}</button>
+              {/each}
+            </div>
+          </div>
+
+          <!-- 效果预览：让「主题」这个设置可见（不是抽象名字） -->
+          <div class="prev">
+            <span class="pv-lab">{t().settings.preview}</span>
+            <div class="sw">
+              <i style="background:var(--app-bg)"></i>
+              <i style="background:var(--pane)"></i>
+              <i style="background:var(--accent)"></i>
+              <i style="background:var(--text-1)"></i>
+            </div>
+            <span class="pv-txt">{t().settings.previewText} <small>· {t().settings.previewSecondary}</small></span>
+          </div>
+
+          <!-- ⭐ provider 那一面：同一个动作，agent 也能调 -->
+          <div class="tcard">
+            <div class="tc-head">
+              <span class="badge">{t().settings.toolBadge}</span>
+              <code>legion_theme</code>
+              <span class="who">{t().settings.toolInherit}</span>
+            </div>
+            <div class="tc-body">{toolDoc}</div>
+            <div class="tc-foot">
+              <button class="btn" data-testid="simulate-agent" onclick={simulateAgentCall}>▶ {t().settings.tryTool}</button>
+              <span class="hint">{t().settings.twoDoors}</span>
+            </div>
+            {#if agentSaid}
+              <div class="said" data-testid="agent-said">
+                <!-- i18n-exempt: 头像字 = agent 的**名字**（数据，同夹具假数据），不随语言变 -->
+                <div class="av">呆</div>
+                <div>{agentSaid}</div>
+              </div>
+            {/if}
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+{/if}
+
+<style>
+  /* ⚠️ 类名统一 `st-` 前缀：这个文件的样式跟全局 CSS 同处一个命名空间，
+     前缀是防撞（v7 设计稿踩过 `.row` 撞 v6 的坑）。 */
+
+  .ov {
+    position: absolute;
+    inset: 0;
+    z-index: 50;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    /* ⭐ 用项目的遮罩 token（`--scrim`，浅/深各一档）——
+       我原来凭手感配了 0.42，而项目**早就有**这个语义的 token。
+       （同 AGENTS.md §2.4：散值要归到 token，不是新写一个） */
+    background: var(--scrim);
+    -webkit-backdrop-filter: blur(4px);
+    backdrop-filter: blur(4px);
+    animation: st-fade 0.18s ease-out;
+  }
+
+  @keyframes st-fade {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+
+  .sheet {
+    width: 1120px;
+    height: 720px;
+    /* ⭐ 面板尺寸 1120×720 —— **不按内容自动大小**（煊：留白就留白，以后会丰满） */
+    max-width: calc(100% - 72px);
+    max-height: calc(100% - 72px);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    background: var(--pane);
+    border-radius: var(--r-pane);
+    box-shadow:
+      var(--shadow-pop),
+      0 0 0 1px var(--border-strong);
+    animation: st-rise 0.2s cubic-bezier(0.2, 0.8, 0.3, 1);
+  }
+
+  @keyframes st-rise {
+    from {
+      transform: translateY(8px) scale(0.99);
+      opacity: 0.6;
+    }
+    to {
+      transform: none;
+      opacity: 1;
+    }
+  }
+
+  .sh-head {
+    flex: 0 0 50px;
+    height: 50px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 0 14px 0 18px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .sh-title {
+    font-size: var(--fs-name);
+    font-weight: var(--fw-medium);
+    color: var(--text-1);
+  }
+
+  .sp {
+    flex: 1;
+  }
+
+  .x {
+    width: 26px;
+    height: 26px;
+    border: 0;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--text-3);
+    font-size: var(--fs-meta);
+    line-height: 1;
+    cursor: pointer;
+  }
+
+  .x:hover {
+    background: var(--hover);
+    color: var(--text-1);
+  }
+
+  .sh-body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+  }
+
+  .snav {
+    flex: 0 0 196px;
+    width: 196px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 12px 10px;
+    border-right: 1px solid var(--border);
+    overflow: auto;
+  }
+
+  .grp {
+    padding: 9px 8px 6px;
+    font-size: var(--fs-meta);
+    color: var(--text-4);
+  }
+
+  .item {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    width: 100%;
+    padding: 7px 10px;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--text-2);
+    font: inherit;
+    font-size: var(--fs-body);
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .item:hover {
+    background: var(--hover);
+    color: var(--text-1);
+  }
+
+  .item.on {
+    background: var(--accent-soft);
+    color: var(--accent-text);
+    font-weight: var(--fw-medium);
+  }
+
+  .item.soon,
+  .item.soon:hover {
+    background: transparent;
+    color: var(--text-5);
+    cursor: default;
+  }
+
+  .ic {
+    width: 15px;
+    text-align: center;
+  }
+
+  .tag {
+    margin-left: auto;
+    font-size: var(--fs-meta);
+    color: var(--text-5);
+  }
+
+  .main {
+    flex: 1;
+    min-width: 0;
+    padding: 26px 30px 30px;
+    overflow: auto;
+  }
+
+  .main h2 {
+    margin: 0 0 4px;
+    font-size: var(--fs-body);
+    font-weight: var(--fw-medium);
+    color: var(--text-1);
+  }
+
+  .sub {
+    margin: 0 0 22px;
+    font-size: var(--fs-meta);
+    color: var(--text-3);
+  }
+
+  .row {
+    display: flex;
+    align-items: center;
+    gap: 20px;
+    padding: 14px 0;
+  }
+
+  .lab {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .lab .t {
+    font-size: var(--fs-body);
+    color: var(--text-1);
+  }
+
+  .lab .d {
+    margin-top: 3px;
+    font-size: var(--fs-meta);
+    color: var(--text-3);
+  }
+
+  .seg {
+    display: inline-flex;
+    gap: 2px;
+    padding: 2px;
+    background: var(--sunken);
+    border: 1px solid var(--border);
+    border-radius: var(--r-sm);
+  }
+
+  .seg button {
+    padding: 5px 15px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-2);
+    font: inherit;
+    font-size: var(--fs-name);
+    cursor: pointer;
+    transition: background 0.12s, color 0.12s;
+  }
+
+  .seg button:hover {
+    background: var(--hover);
+    color: var(--text-1);
+  }
+
+  .seg button.on {
+    background: var(--pane-2);
+    color: var(--text-1);
+    font-weight: var(--fw-medium);
+  }
+
+  .prev {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-top: 12px;
+    padding: 11px 14px;
+    border: 1px solid var(--border-soft);
+    border-radius: var(--r-sm);
+    background: var(--sunken);
+  }
+
+  .pv-lab {
+    flex: 0 0 auto;
+    font-size: var(--fs-meta);
+    color: var(--text-4);
+  }
+
+  .sw {
+    display: flex;
+    gap: 6px;
+  }
+
+  .sw i {
+    display: block;
+    width: 26px;
+    height: 26px;
+    border-radius: 6px;
+    /* ⚠️ 用 `--border-strong` 而不是 `--border` —— 前两格（app-bg / pane）
+       在浅色下本来就接近白，淡边框下**看不出边界**（实测发现的）。 */
+    box-shadow: 0 0 0 1px var(--border-strong);
+  }
+
+  .pv-txt {
+    margin-left: auto;
+    font-size: var(--fs-name);
+    color: var(--text-1);
+  }
+
+  .pv-txt small {
+    color: var(--text-3);
+  }
+
+  .tcard {
+    margin-top: 18px;
+    padding: 14px 16px;
+    border: 1px solid var(--border);
+    border-radius: var(--r-item);
+    background: var(--sunken-2);
+  }
+
+  .tc-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 9px;
+    margin-bottom: 9px;
+  }
+
+  .badge {
+    padding: 2px 7px;
+    border: 1px solid var(--accent-line);
+    border-radius: 5px;
+    background: var(--accent-soft);
+    color: var(--accent-text);
+    font-size: var(--fs-meta);
+  }
+
+  .tc-head code {
+    color: var(--text-1);
+    font-family: var(--font-mono);
+    font-size: var(--fs-body);
+  }
+
+  .who {
+    font-size: var(--fs-meta);
+    color: var(--text-3);
+  }
+
+  .tc-body {
+    padding: 10px 12px;
+    border: 1px solid var(--border-soft);
+    border-radius: var(--r-sm);
+    background: var(--sunken);
+    color: var(--text-2);
+    font-family: var(--font-mono);
+    font-size: var(--fs-meta);
+    line-height: var(--lh-loose);
+    white-space: pre-wrap;
+  }
+
+  .tc-foot {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-top: 11px;
+  }
+
+  .btn {
+    padding: 5px 12px;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--r-sm);
+    background: var(--pane-2);
+    color: var(--text-1);
+    font: inherit;
+    font-size: var(--fs-meta);
+    cursor: pointer;
+  }
+
+  .btn:hover {
+    background: var(--hover);
+  }
+
+  .hint {
+    font-size: var(--fs-meta);
+    color: var(--text-4);
+  }
+
+  .said {
+    display: flex;
+    align-items: flex-start;
+    gap: 9px;
+    margin-top: 11px;
+    padding: 9px 12px;
+    border: 1px solid var(--accent-line);
+    border-radius: var(--r-sm);
+    background: var(--accent-soft);
+    color: var(--text-2);
+    font-size: var(--fs-name);
+  }
+
+  .said .av {
+    display: flex;
+    flex: 0 0 20px;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: var(--accent);
+    color: var(--pane);
+    font-size: var(--fs-meta);
+    font-weight: var(--fw-medium);
+  }
+</style>

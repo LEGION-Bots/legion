@@ -135,6 +135,54 @@ export const zh = {
     noUiTool: (tool: string, available: string) =>
       `server 上没有带 UI 的工具 ${tool}（有的是：${available}）`,
   },
+
+  /**
+   * ⭐ 设置（**平台界面**，不是工作台 —— 判据：能不能按会话路由）。
+   *
+   * 第一版只有「外观」这一栏（主题模式三态）+ provider 第一跳的演示。
+   * 左侧其余分类**只是样子**（灰的），真做哪个后续排期定。
+   */
+  settings: {
+    title: "设置",
+    close: "关闭",
+
+    /** 左栏分组标题 */
+    groupInterface: "界面",
+    groupPlatform: "平台",
+    groupAbout: "关于",
+
+    /** 分类项（灰的那些标 `soon`） */
+    navAppearance: "外观",
+    navShortcut: "快捷键",
+    navGeneral: "通用",
+    navModel: "模型",
+    navAuth: "授权",
+    navAbout: "关于 legion",
+    /** 未做的分类右侧那个小标 */
+    soon: "以后",
+
+    /** 外观页 */
+    appearanceSub: "legion 界面的显示方式",
+    themeMode: "主题模式",
+    themeAuto: "自动",
+    themeLight: "浅色",
+    themeDark: "深色",
+    themeAutoHint: "自动 = 跟随系统外观",
+    preview: "效果预览",
+    previewText: "正文示例 Aa 中文",
+    previewSecondary: "次要文字",
+
+    /** ⭐ provider 那一面（同一个动作，agent 也能调） */
+    toolBadge: "平台工具",
+    toolInherit: "全体 agent 默认继承（provider 注册，非 MCP）",
+    /** 代码块里的说明（签名本身不翻译，注释翻译） */
+    toolCommentRead: "// 不带参数 → 读当前主题",
+    toolCommentWrite: "// 带参数   → 切换主题（跟界面上那个是同一个动作）",
+    tryTool: "模拟 agent 调用",
+    twoDoors: "人在界面上点的、agent 调的 —— 两个入口，一个实现",
+    /** agent 模拟回话 */
+    agentSaid: (name: string) => `帮你把主题切成「${name}」了。`,
+  },
 };
 
 /** ⭐ 消息契约：其它语言必须是这个形状（结构 + 值类型，值本身可以不同） */

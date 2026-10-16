@@ -92,4 +92,39 @@ export const en: Messages = {
     noUiTool: (tool, available) =>
       `No UI-bearing tool "${tool}" on the server (available: ${available})`,
   },
+
+  settings: {
+    title: "Settings",
+    close: "Close",
+
+    groupInterface: "Interface",
+    groupPlatform: "Platform",
+    groupAbout: "About",
+
+    navAppearance: "Appearance",
+    navShortcut: "Shortcuts",
+    navGeneral: "General",
+    navModel: "Models",
+    navAuth: "Permissions",
+    navAbout: "About legion",
+    soon: "later",
+
+    appearanceSub: "How legion looks",
+    themeMode: "Theme",
+    themeAuto: "Auto",
+    themeLight: "Light",
+    themeDark: "Dark",
+    themeAutoHint: "Auto = follow the system appearance",
+    preview: "Preview",
+    previewText: "Body text Aa 中文",
+    previewSecondary: "secondary text",
+
+    toolBadge: "Platform tool",
+    toolInherit: "Inherited by every agent by default (provider-registered, not MCP)",
+    toolCommentRead: "// no args  → read the current theme",
+    toolCommentWrite: "// with args → switch theme (same action as the UI)",
+    tryTool: "Simulate agent call",
+    twoDoors: "Clicked in the UI, called by an agent — two doors, one implementation",
+    agentSaid: (name) => `Switched the theme to "${name}".`,
+  },
 };
