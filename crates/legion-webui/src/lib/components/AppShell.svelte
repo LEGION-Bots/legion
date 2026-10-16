@@ -11,9 +11,31 @@
 </script>
 
 <div class="app">
-  <!-- 标题栏（macOS 交通灯 + 应用名） -->
-  <div class="titlebar">
-    <div class="lights"><i></i><i></i><i></i></div>
+  <!--
+    ⭐ 标题栏 —— 跟 macOS **原生标题栏融合**（2026-10-16 落地「甲」，同 ides）。
+
+    ## 怎么做的（tauri.conf.json + 这里，两处配合）
+
+    1. 窗口配 `titleBarStyle: "Overlay"` + `hiddenTitle: true`
+       ⇒ **原生标题栏那条消失**，红绿灯**浮在 HTML 上**
+    2. 这里**不再画假红绿灯**，改成给真红绿灯**留位置**（`.lights-slot`）
+       ⇒ 看起来就是"一条自绘标题栏 + 左侧红绿灯"，像网易云
+
+    ⚠️ **为什么不能留着假红绿灯**：v6 设计稿画的那三个 `<i>` 是**设计稿示意**
+    （设计稿是纯 HTML，没有真窗口）。落地时**必须二选一**，两份都留 = 双额头。
+
+    ## ⚠️ 拖动
+
+    整条标题栏带 `data-tauri-drag-region` 才能拖窗口
+    （Overlay 模式下原生那条没了，拖动得自己声明）。
+    装饰元素设 `pointer-events: none` ⇒ 点它们时事件落到标题栏上，一样能拖。
+
+    ⚠️ 已知：**窗口失焦时拖不动**（tauri#4316），这是上游行为，不是我们的 bug。
+  -->
+  <div class="titlebar" data-tauri-drag-region>
+    <!-- macOS 红绿灯的位置（真红绿灯由窗口 overlay 浮在上面）——
+         宽度 = 左边距 20 + 三灯 52 + 一点余量 -->
+    <div class="lights-slot" aria-hidden="true"></div>
     <div class="app-title">legion</div>
   </div>
 
@@ -37,35 +59,29 @@
     display: flex;
     align-items: center;
     gap: 14px;
-    padding: 0 14px;
+    /* 左边距归 0 —— 红绿灯那条由 `.lights-slot` 精确留位（不靠 padding 凑） */
+    padding: 0 14px 0 0;
   }
 
-  .lights {
-    display: flex;
-    gap: 8px;
-  }
-
-  .lights i {
-    width: 12px;
-    height: 12px;
-    border-radius: 50%;
-    display: block;
-  }
-
-  .lights i:nth-child(1) {
-    background: var(--mac-red);
-  }
-  .lights i:nth-child(2) {
-    background: var(--mac-yellow);
-  }
-  .lights i:nth-child(3) {
-    background: var(--mac-green);
+  /**
+   * macOS 红绿灯的**位置占位**（真红绿灯浮在它上面）。
+   *
+   * 宽度 = `trafficLightPosition.x`(20) + 三灯总宽(12×3 + 8×2 = 52) + 余量(6)。
+   * ⚠️ 改 `trafficLightPosition` 时这个宽度要跟着改（两处得对得上）。
+   */
+  .lights-slot {
+    flex: 0 0 78px;
+    height: 100%;
+    /* 装饰元素不接收事件 ⇒ 点它也落到标题栏上（能拖窗口） */
+    pointer-events: none;
   }
 
   .app-title {
     font-size: var(--fs-title);
     color: var(--text-4);
     letter-spacing: 0.4px;
+    /* 同上：点标题也能拖窗口 */
+    pointer-events: none;
   }
 
   .app-body {

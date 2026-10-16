@@ -15,7 +15,11 @@
         "title": "legion",
         "width": 1280,
         "height": 800,
-        "resizable": true
+        "resizable": true,
+
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "trafficLightPosition": { "x": 20, "y": 17 }
       }
     ],
     "security": {
