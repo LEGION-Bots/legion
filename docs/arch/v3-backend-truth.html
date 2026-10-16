@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>legion 架构 v3 · 前后端分层（真源在 Rust）</title>
+<style>
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body {
+    background: #08080a; overflow: hidden; color: #dcdce3;
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", Arial, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .canvas { position: absolute; left: 50%; top: 50%; width: 1880px; height: 1340px;
+    background: #0b0b0f; border-radius: 14px; overflow: hidden;
+    transform-origin: center center; box-shadow: 0 40px 120px rgba(0,0,0,.75), 0 0 0 1px #232329; }
+
+  .title { position: absolute; left: 44px; top: 22px; }
+  .title h1 { font-size: 21px; font-weight: 600; letter-spacing: .5px; }
+  .title h1 span { font-size: 13px; color: #5f5f69; font-weight: 400; }
+  .title p { font-size: 12.5px; color: #6b6b75; margin-top: 5px; }
+
+  .zone { position: absolute; border-radius: 14px; border: 1px dashed #2a2a32; background: rgba(255,255,255,.012); }
+  .zone > .ztag { position: absolute; left: 18px; top: -9px; background: #0b0b0f; padding: 0 8px;
+    font-size: 10.5px; letter-spacing: .8px; color: #5f5f69; }
+
+  .box { position: absolute; border-radius: 11px; border: 1px solid #26262f; background: #101015; padding: 12px 15px; }
+  .lbl { font-size: 10.5px; letter-spacing: .8px; color: #5f5f69; margin-bottom: 5px; }
+  .nm  { font-size: 14px; font-weight: 600; color: #e6e6ec; }
+  .sub { font-size: 11.5px; color: #7d7d87; margin-top: 5px; line-height: 1.62; }
+  .sub b { color: #b4b4bf; font-weight: 500; }
+  .sub code { font-size: 11px; color: #8fc6e0; font-family: ui-monospace, Menlo, monospace; }
+
+  /* 真源 / 呈现：用色区分 */
+  .rs  { border-color: rgba(122,162,247,.42); background: rgba(122,162,247,.05); }
+  .rs .nm { color: #9db8f5; }
+  .fe  { border-color: rgba(52,211,153,.36); background: rgba(52,211,153,.045); }
+  .fe .nm { color: #7fd8b4; }
+  .srv { border-color: rgba(245,165,36,.42); background: rgba(245,165,36,.05); }
+  .srv .nm { color: #f5a524; }
+  .todo { border: 1px dashed rgba(224,49,49,.5) !important; background: rgba(224,49,49,.05) !important; }
+  .todo .nm { color: #e09090; }
+
+  .ipc { position: absolute; left: 44px; width: 1792px; height: 66px;
+    border-radius: 12px; border: 1px solid #2c2c36; background: #12121a;
+    display: flex; align-items: center; padding: 0 22px; gap: 30px; }
+  .ipc .tag { font-size: 10.5px; letter-spacing: .8px; color: #5f5f69; }
+  .ipc .ar { font-size: 12px; color: #9db8f5; }
+  .ipc .ar.up { color: #7fd8b4; }
+  .ipc .ar b { font-family: ui-monospace, Menlo, monospace; font-size: 11.5px; }
+  .ipc .warn { font-size: 11px; color: #d0a05a; margin-left: auto; text-align: right; flex: 0 1 auto; min-width: 0; }
+
+  table.src { position: absolute; left: 44px; width: 1792px; border-collapse: collapse; font-size: 11.5px; }
+  table.src th { text-align: left; font-weight: 500; color: #5f5f69; font-size: 10.5px;
+    letter-spacing: .7px; padding: 0 10px 8px; border-bottom: 1px solid #23232b; }
+  table.src td { padding: 7px 10px; border-bottom: 1px solid #191920; color: #9a9aa4; vertical-align: top; }
+  table.src td b { color: #dcdce3; font-weight: 500; }
+  .ok  { color: #7fd8b4; }
+  .bad { color: #e09090; }
+  .pend{ color: #d0a05a; }
+
+  .note { position: absolute; left: 44px; width: 1792px; border-radius: 11px;
+    border: 1px dashed rgba(224,49,49,.45); background: rgba(224,49,49,.05);
+    padding: 13px 18px; font-size: 11.5px; line-height: 1.75; color: #c98d8d; }
+  .note b { color: #ffb0b0; }
+</style>
+</head>
+<body>
+
+<div class="canvas" id="canvas">
+
+  <div class="title">
+    <h1>legion 架构 · 前后端分层 <span>v3 · 讨论稿</span></h1>
+    <p>2026-10-16 · <b style="color:#b4b4bf">真源在 Rust（后端），前端订阅 + 呈现</b> · 跨进程只有一个口：IPC</p>
+  </div>
+
+  <!-- ═══ 前端（webview）═══ -->
+  <div class="zone" style="left:44px; top:92px; width:1792px; height:300px;">
+    <div class="ztag">前端 · webview（Tauri WebView —— 呈现层，不是真源）</div>
+  </div>
+
+  <div class="box fe" style="left:64px; top:122px; width:520px; height:118px;">
+    <div class="lbl">③④ host 前端半</div>
+    <div class="nm">AppBridge</div>
+    <div class="sub">渲染 View · 收发 <code>ui/*</code> 消息（tool-input / tool-result / 尺寸）<br>
+      ⚠️ 前端暴露的是 <b>ui/*</b>，<b>不是 MCP 原语</b> —— 那是纯渲染链路</div>
+  </div>
+
+  <div class="box fe" style="left:604px; top:122px; width:520px; height:118px;">
+    <div class="lbl">呈现</div>
+    <div class="nm">订阅器 → 落 DOM</div>
+    <div class="sub">收到 Rust 的<b>状态变化事件</b> ⇒ 应用（改 <code>data-theme</code>、塞 iframe…）<br>
+      ⭐ service 管状态 · <b>呈现是订阅者的活</b></div>
+  </div>
+
+  <div class="box fe" style="left:1144px; top:122px; width:672px; height:118px;">
+    <div class="lbl">前端自己留的</div>
+    <div class="nm">纯视图状态</div>
+    <div class="sub">导航高亮 · 面板开合 · <code>pin</code>（隐藏 ✕ + 置顶）<br>
+      ⚠️ 判据：<b>没有后端语义</b>的才留前端（pin 是"标记"，不是机制）</div>
+  </div>
+
+  <div class="box fe" style="left:64px; top:256px; width:1060px; height:112px;">
+    <div class="lbl">工作台 View</div>
+    <div class="nm">View（沙箱 iframe 里的一份 HTML）</div>
+    <div class="sub">⚠️ <b>View 不是进程，是 server 给的 HTML 字符串</b> —— 被渲染出来，不是被启动的<br>
+      Host ↔ View <b>永远 postMessage</b>（View 在 webview 里 ⇒ 就地通信，跟 server 在哪无关）</div>
+  </div>
+
+  <div class="box fe" style="left:1144px; top:256px; width:672px; height:112px;">
+    <div class="lbl">⚠️ 现在住在前端、但该搬走的</div>
+    <div class="nm" style="color:#e09090;">MCP 连接 · 主题</div>
+    <div class="sub">MCP client 现在在 <code>lib/workbench/host.ts</code>（前端 <b>直连</b> server）<br>
+      主题现在在 <code>localStorage</code> —— 按 D11 / 本轮结论都该是 Rust</div>
+  </div>
+
+  <!-- ═══ IPC ═══ -->
+  <div class="ipc" style="top:412px;">
+    <span class="tag">IPC · 进程边界</span>
+    <span class="ar">↓ <b>命令</b>（请求-响应）：前端问 → Rust 答（<code>list_agents</code> / <code>list_platform_tools</code>…）</span>
+    <span class="ar up">↑ <b>事件</b>（Rust 主动推）：状态变化 → 前端订阅</span>
+    <span class="warn">⚠️ 现在还缺<b>「平台状态变化」</b>事件<br>（只有 <b>agent:stream</b> = 聊天流）</span>
+  </div>
+
+  <!-- ═══ Rust（后端 · 真源）═══ -->
+  <div class="zone" style="left:44px; top:498px; width:1792px; height:352px;">
+    <div class="ztag">Rust · 后端（⭐ 真源层 —— 「世界实际是什么样」由它说了算）</div>
+  </div>
+
+  <div class="box rs" style="left:64px; top:528px; width:560px; height:150px;">
+    <div class="lbl">① 平台域 · MCP 管理</div>
+    <div class="nm">MCP manager</div>
+    <div class="sub">
+      ⚠️ 它是<b>启动器 + 注册表</b>，<b>不是</b>"内存里跑个 server 类"：<br>
+      · <b>spawn</b> server 进子进程<br>
+      · <b>hold</b> 住那个进程<br>
+      · 知道<b>有哪些 server + 连接配置</b> ⇒ <b>注册给 agent</b>
+    </div>
+  </div>
+
+  <div class="box rs" style="left:644px; top:528px; width:500px; height:150px;">
+    <div class="lbl">② MCP client（传输层）</div>
+    <div class="nm">stdio <span style="color:#5f5f69;font-weight:400">|</span> HTTP</div>
+    <div class="sub">
+      ⭐ <b>stdio 只有 Rust 能做</b>：fd 属于 spawn 它的进程，<br>
+      webview 是独立进程 ⇒ <b>物理上够不到</b><br>
+      ⇒ 传输层必须在这（HTTP 前端也能，但<b>要两处实现</b>，不划算）
+    </div>
+  </div>
+
+  <div class="box rs" style="left:1164px; top:528px; width:652px; height:150px;">
+    <div class="lbl">⭐ 平台 service（真源）</div>
+    <div class="nm">theme · skills · agents · mcp</div>
+    <div class="sub">
+      <b>业务逻辑住这儿</b>（持状态）· 是<b>事件发出端</b><br>
+      <code>tool</code> = <b>controller 的 action</b> —— 薄：收参数 / 校验 / 转调 service<br>
+      ⚠️ 同一条纪律：<b>壳只转发 · 适配器只翻译 · tool 只包装</b>（都不做决策）
+    </div>
+  </div>
+
+  <div class="box rs" style="left:64px; top:694px; width:1100px; height:130px;">
+    <div class="lbl">产出 —— 都汇进 AgentSpec（给 agent 的那一份）</div>
+    <div class="nm" style="font-family:ui-monospace,Menlo,monospace; font-size:12.5px;">
+      AgentSpec { workbenches: [...], platform_tools: [...] }
+    </div>
+    <div class="sub">
+      ⭐ <b>两列，两个来源</b>：工作台 = MCP manager 注册的（真 MCP，要连）·
+      平台工具 = legion 自己的（进程内，免连接）<br>
+      ⚠️ 在 <b>agent 眼里形状一样</b>（都是 <code>ToolDescriptor</code>）—— 但<b>来源是信息</b>，不能合并
+    </div>
+  </div>
+
+  <div class="box rs" style="left:1184px; top:694px; width:632px; height:130px;">
+    <div class="lbl">职责分界（D11 那 5 条）</div>
+    <div class="nm" style="font-size:13px;">Rust 半 ①② <span style="color:#5f5f69">|</span> 前端半 ③④</div>
+    <div class="sub">
+      <b>Rust</b>：连 server · 发现 <code>ui://</code> 资源 · 协议（initialize / tools-list / 重连）<br>
+      <b>前端</b>：渲染 View · <code>ui/*</code> 消息 · 主题尺寸注入
+    </div>
+  </div>
+
+  <!-- ═══ MCP Server ═══ -->
+  <div class="box srv" style="left:64px; top:876px; width:1100px; height:96px;">
+    <div class="lbl">MCP 协议（stdio / HTTP）</div>
+    <div class="nm">MCP Server —— 独立子进程 <span style="color:#6b6b75;font-weight:400;font-size:12px;">（它提供工具 + 一份 UI 资源 HTML）</span></div>
+    <div class="sub">启动它的是 Rust ⇒ <b>stdio fd 在 Rust 手里</b> ⇒ host ↔ server 这一段也能走 stdio（前端做不到）</div>
+  </div>
+
+  <div class="box" style="left:1184px; top:876px; width:632px; height:96px; border-style:dashed;">
+    <div class="lbl">跳数</div>
+    <div class="nm" style="font-family:ui-monospace,Menlo,monospace; font-size:12px;">View → 前端 → IPC → Rust → stdio → server</div>
+    <div class="sub">① postMessage ② IPC ③ stdio —— <b>3 跳，一跳省不了</b>（省中间那跳 = 丢 stdio）</div>
+  </div>
+
+  <!-- ═══ 真源表 ═══ -->
+  <table class="src" style="top:1000px;">
+    <tr>
+      <th style="width:26%;">数据</th>
+      <th style="width:17%;">现在住哪</th>
+      <th style="width:20%;">该住哪</th>
+      <th style="width:37%;">冷启动怎么拿到（⚠️ 只靠事件不行 —— 事件是"变化"，不是"初值"）</th>
+    </tr>
+    <tr><td><b>agent 列表</b></td><td class="ok">Rust</td><td class="ok">Rust ✅</td><td>命令 <code>list_agents</code></td></tr>
+    <tr><td><b>平台工具声明</b></td><td class="ok">Rust</td><td class="ok">Rust ✅</td><td>命令 <code>list_platform_tools</code></td></tr>
+    <tr><td><b>MCP 连接 / 注册表</b></td><td class="bad">⚠️ 前端</td><td class="ok">Rust</td><td>命令（+ 连接状态走事件）</td></tr>
+    <tr><td><b>主题</b></td><td class="bad">⚠️ 前端 localStorage</td><td class="ok">Rust</td><td class="pend">⚠️ 命令 + <b>初值得同步拿到</b>（否则启动闪一下）</td></tr>
+    <tr><td><b>聊天记录</b></td><td class="pend">mock</td><td class="ok">Rust</td><td>命令</td></tr>
+    <tr><td><b>openTabs</b>（打开即注册）</td><td class="pend">前端（塞在 Agent 里）</td><td class="pend">⚠️ 待定</td><td class="pend">它是"agent 能看见哪些工具"的真源 ⇒ 可能该搬</td></tr>
+    <tr><td><b>pin / nav / 面板开合</b></td><td class="ok">前端</td><td class="ok">前端 ✅</td><td>不需要 —— 纯视图状态</td></tr>
+  </table>
+
+  <!-- ═══ 待定 ═══ -->
+  <div class="note" style="top:1252px;">
+    <b>⚠️ 待定（本版故意不画死）</b> ——
+    ① <b>主题搬 Rust 后怎么不闪</b>：命令读初值不够（异步）⇒ 需要「窗口创建时注入初值」或「前端先用缓存渲染、再跟 Rust 对账」。
+    这条是<b>任何真源搬移的通用代价</b>（搬走一个真源，就得回答一次"冷启动怎么不闪"）。
+    ② <b>openTabs 归谁</b>：它有后端语义（注册给 agent 的工具），但也是"人打开的 tab"。
+  </div>
+
+</div>
+<script>
+  (function () {
+    var c = document.getElementById('canvas');
+    function fit() {
+      var s = Math.min(window.innerWidth / 1880, window.innerHeight / 1340) * 0.96;
+      c.style.transform = 'translate(-50%,-50%) scale(' + s + ')';
+      c.style.left = '50%'; c.style.top = '50%';
+    }
+    fit(); window.addEventListener('resize', fit);
+  })();
+</script>
+</body>
+</html>
