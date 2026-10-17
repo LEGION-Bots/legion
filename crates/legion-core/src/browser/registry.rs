@@ -23,7 +23,7 @@
 //! 宿主（Tauri 壳）在 `RunEvent::ExitRequested` 时调一次 [`close_all`]。
 //! ⚠️ **壳里不许写清理逻辑** —— 只准调这个函数（壳归壳）。
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Child;
 use std::sync::{Mutex, OnceLock};
 
@@ -153,114 +153,14 @@ pub fn count() -> usize {
     table().lock().expect("browser 登记表锁中毒").len()
 }
 
-/// ⭐ **启动时清扫上次异常退出留下的孤儿**。
-///
-/// ## 为什么需要（2026-10-17，搜出来的一条硬道理）
-///
-/// > The structural problem isn't "my cleanup is wrong."
-/// > **It's "I'm the wrong place to do cleanup."**
-/// > — 父侧补丁打不过 SIGKILL / 崩溃 / 断电 / AppKit 直接收摊。
-///
-/// 父侧能覆盖的只有**正常退出**（`ExitRequested`）。剩下的路必须换思路：
-///
-/// ## ⭐ 用"磁盘标记"代替"运行时父子关系"
-///
-/// 每个浏览器都有独立 profile 目录（`legion-browser-*`），
-/// 而**正常退出时我们会把它删掉** ⇒
-/// **启动时还看得到残留 ⇒ 上次一定是异常退出的** ⇒ 可以放心清。
-///
-/// 这样覆盖了 `ExitRequested` 到不了的所有情况（SIGKILL / 崩溃 / 断电 / 强关机），
-/// 而且**不依赖任何信号**。
-///
-/// ## 做什么
-///
-/// 1. 扫临时目录里的 `legion-browser-*`
-/// 2. **有进程在用它**（`ps` 查命令行，含浏览器 helper）⇒ **一律不碰**
-///    （用户可能还开着那个窗口 —— 「让用户自己关」）
-/// 3. 没有进程在用 ⇒ 纯垃圾目录，删
-///
-/// 返回清理了几个。
-pub fn sweep_stale() -> usize {
-    let Some(tmp) = temp_dir() else {
-        return 0;
-    };
-    let Ok(entries) = std::fs::read_dir(&tmp) else {
-        return 0;
-    };
-
-    let mut cleaned = 0;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        if !name.starts_with(PROFILE_PREFIX) {
-            continue;
-        }
-
-        // ⚠️ **只要还有进程在用这个 profile，就一律不碰**（2026-10-17 煊定）。
-        //
-        // 「让用户自己关」—— 我们**不杀活着的浏览器**，只清"已经没人用"的垃圾。
-        // 判据用 ps 查命令行（浏览器的 helper 也带同一个 --user-data-dir，
-        // 所以这一条能覆盖整个进程树）。
-        if profile_in_use(&path) {
-            continue;
-        }
-
-        // 没人用了 ⇒ 纯垃圾目录，删掉（可能被系统短暂占用，多试几次）
-        for _ in 0..10 {
-            if std::fs::remove_dir_all(&path).is_ok() || !path.exists() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-        cleaned += 1;
-    }
-    cleaned
-}
-
-/// profile 目录的前缀（跟 `launch.rs` 建临时目录时用的保持一致）。
-const PROFILE_PREFIX: &str = "legion-browser-";
-
-fn temp_dir() -> Option<PathBuf> {
-    Some(std::env::temp_dir())
-}
-
-/// 这个 profile 目录**还有进程在用**吗？（只探测，**不杀**）
-///
-/// 为什么用 `ps` 扫命令行而不是记 pid：浏览器的 helper 进程是它自己 fork 的，
-/// 我们只知道主进程 pid；但它们命令行里都带同一个 `--user-data-dir` ⇒ 能认出来。
-fn profile_in_use(profile: &Path) -> bool {
-    // ⚠️ 只用**目录名**匹配，不用完整路径：
-    //    macOS 上 `temp_dir()` 返回 `/var/...`，而 `ps` 里可能是 `/private/var/...`
-    //    （`/var` 是符号链接）⇒ 完整路径比较会假阴性，然后误删用户还在用的目录。
-    //    目录名带 pid + 随机后缀，足够唯一。
-    let Some(needle) = profile.file_name().map(|s| s.to_string_lossy().to_string()) else {
-        return true; // 认不出来 ⇒ 保守不删
-    };
-    #[cfg(unix)]
-    {
-        let Ok(out) = std::process::Command::new("ps")
-            .args(["-eo", "pid=,command="])
-            .output()
-        else {
-            // 查不了 ⇒ 保守当成"在用"，不删（宁可留垃圾，不误删）
-            return true;
-        };
-        // ⚠️ 不要加"排除含自身 pid 的行"这种过滤 ——
-        //    目录名里常常带 pid（`legion-browser-xxx-<pid>`），会把自己误伤掉。
-        //    `ps` 这条命令自己的命令行里不含 profile 名，不会自我匹配。
-        String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .any(|l| l.contains(&needle))
-    }
-    #[cfg(windows)]
-    {
-        let _ = &needle;
-        // Windows 上先保守处理（不确定就不清）
-        true
-    }
-}
+// ⚠️ **这里故意没有"清扫残留"的逻辑**（2026-10-17 煊定）。
+//
+// 试过一轮（扫临时目录 + 杀没人用的进程 + 删目录），结论是**不值得**：
+// 浏览器窗口是用户看得见的东西，他自己会关；残留目录也就是 /tmp 里几个文件夹，
+// 系统会清。为这个维护一套"判断谁在用"的逻辑 = 复杂度换不来对应收益。
+//
+// ⚠️ 但**下面的 `terminate` 里必须 `wait`** —— 那是**不产生**僵尸，
+//    不是"产生后清理"。两码事，成本只是一次系统调用。
 
 // ⚠️ 测试放这里而不是 `tests/`：要调 `register` / `close_by_port`（内部函数）。
 //    把它们变 pub 只为测试 = 给外部开一个不该开的口子。

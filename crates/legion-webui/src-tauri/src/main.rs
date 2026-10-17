@@ -370,19 +370,6 @@ async fn read_mcp_ui_resource(
 }
 
 fn main() {
-    // ⭐ 启动时清扫「上次异常退出」留下的孤儿浏览器。
-    //
-    // 为什么不在退出时解决了事：父侧清理打不过 SIGKILL / 崩溃 / 断电
-    // （搜索引擎原话：**"the structural problem is I'm the wrong place to do cleanup"**）。
-    //
-    // 换个思路 —— **用磁盘标记代替运行时父子关系**：
-    // 每个浏览器有独立 profile 目录，正常退出会删掉 ⇒
-    // 启动时还看得到残留 = 上次异常退出 ⇒ 放心清。
-    let swept = legion_core::browser::registry::sweep_stale();
-    if swept > 0 {
-        eprintln!("[startup] 清掉了 {swept} 个上次异常退出的浏览器残留");
-    }
-
     tauri::Builder::default()
         .manage(PlatformState {
             mcp: Arc::new(Mutex::new(McpManager::new())),
@@ -410,15 +397,20 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|_app, _event| {
-            // ⭐ **退出时不关浏览器窗口**（2026-10-17 煊定）。
+            // ⭐ **不跟浏览器窗口的生命周期对齐**（2026-10-17 煊定）。
             //
             // > 「浏览器进程没必要纠结跟 legion 生命周期对齐。**让用户自己关吧。**」
+            // > 「僵尸了就不帮用户管了，他自己会关。」
             //
-            // 理由：那是**用户看得见的窗口**，不是我们的后台资源。
-            // 替他关掉 = 他正看着的报告突然消失，比"多留一个窗口"更糟。
+            // ⇒ 退出时不关、启动时也不清。
             //
-            // ⚠️ 那"关 legion 后窗口留着、下次启动又开一个"会不会越堆越多？
-            //    —— 不会：`sweep_stale()` 在启动时清掉**已经没人用的**残留目录。
-            //    但**活着的浏览器一律不碰**（下面 `sweep_stale` 的判据）。
+            // | 情况 | 谁负责 |
+            // |---|---|
+            // | 用户还开着窗口 | 他自己关 |
+            // | 进程死了变残留 | 他自己关窗口 / 系统回收 |
+            //
+            // ⚠️ 我们只保证**一件事**：spawn 之后 `wait` 一次
+            //    （`registry` 里做）—— 那是**不产生**僵尸，
+            //    不是"产生后清理"。成本一次系统调用，不该省。
         });
 }
