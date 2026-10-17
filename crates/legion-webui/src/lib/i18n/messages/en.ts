@@ -124,6 +124,7 @@ export const en: Messages = {
     navAppearance: "Appearance",
     navShortcut: "Shortcuts",
     navGeneral: "General",
+    navTools: "Platform tools",
     navModel: "Models",
     navAuth: "Permissions",
     navAbout: "About legion",
@@ -140,9 +141,16 @@ export const en: Messages = {
     previewSecondary: "secondary text",
 
     toolBadge: "Platform tool",
-    toolInherit: "Inherited by every agent by default (provider-registered, not MCP)",
+    toolInherit: "Inherited by every agent by default (platform-injected, not MCP)",
     tryTool: "Simulate agent call",
     twoDoors: "Clicked in the UI, called by an agent — two doors, one implementation",
     agentSaid: (name) => `Switched the theme to "${name}".`,
+
+    toolsSub: "Capabilities legion itself gives to agents. Every agent inherits them — nothing to install.",
+    openDoc: "Open document",
+    docPathPlaceholder: "/path/to/document.pdf",
+    docOpened: (name, pages) => `Opened ${name} (${pages} pages)`,
+    docOpenFailed: (why) => `Could not open: ${why}`,
+    editingCopy: (path) => `Editing a copy: ${path}`,
   },
 };

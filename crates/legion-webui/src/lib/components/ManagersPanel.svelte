@@ -50,6 +50,11 @@
         })),
       runtimeOf: () => null, // ⬜ TODO: 接到 sessions 的运行态（现在先空着）
     },
+    tools: {
+      // ⭐ **从平台读**（Rust 的 `PlatformToolset::legion_default()`）——
+      //    前端不硬编码：加一条平台工具，这里自动多一条，界面一行不改
+      list: () => ipc.call("listPlatformTools", {}).then((r) => r.tools),
+    },
   });
 
   let version = $state("…");

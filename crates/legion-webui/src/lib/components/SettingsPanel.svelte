@@ -24,6 +24,7 @@
   import type { ToolDescriptor } from "$lib/ipc/contract";
   import { getThemeStore } from "$lib/theme/theme.svelte";
   import { THEME_MODES, type ThemeMode } from "$lib/theme/mode";
+  import { documentStore } from "$lib/document/store.svelte";
 
   let { open, onClose }: { open: boolean; onClose: () => void } = $props();
 
@@ -48,6 +49,48 @@
       platformTools = [];
     }
   });
+
+  /**
+   * 现在是哪一栏（纯视图状态）。
+   *
+   * ⚠️ 只有两栏有内容：外观 / 平台工具。其余仍是"样子"（灰的）。
+   * （2026-10-17 加「平台工具」：煊问"我要去哪里点开文档" ——
+   *  工具不能只"看得见"，还得有**能操作**的地方。）
+   */
+  let activeSection = $state<"appearance" | "tools">("appearance");
+
+  /** `legion_show` 的操作状态（纯视图状态） */
+  let docPath = $state("/tmp/docviewer-test.pdf");
+  let docMsg = $state<{ text: string; error: boolean } | null>(null);
+  let docBusy = $state(false);
+
+  /**
+   * 执行 `legion_show({path})` —— 打开一份文档给用户看。
+   *
+   * ⚠️ 这条**跟 agent 调 tool 走同一个 `legion_core::document::show`**：
+   * 一律开副本、原件永不被改。两个入口一个实现。
+   */
+  async function openDoc() {
+    const p = docPath.trim();
+    if (!p || docBusy) return;
+    docBusy = true;
+    docMsg = null;
+    try {
+      const r = await ipc.call("showDoc", { path: p });
+      const name = r.original.split("/").pop() || r.original;
+      docMsg = { text: t().settings.docOpened(name, r.pages), error: false };
+      // 打开后立刻把文档挂到 viewer（界面这一面）
+      await documentStore.show(p);
+      onClose();
+    } catch (e) {
+      docMsg = {
+        text: t().settings.docOpenFailed(e instanceof Error ? e.message : String(e)),
+        error: true,
+      };
+    } finally {
+      docBusy = false;
+    }
+  }
 
   /** 模式下的人类可读名（三态按钮 / agent 回话都要用） */
   function modeName(m: ThemeMode): string {
@@ -95,10 +138,21 @@
         <!-- 左：分类（只有「外观」有内容，其余是样子） -->
         <nav class="snav">
           <div class="grp">{t().settings.groupInterface}</div>
-          <button class="item on"><span class="ic">◐</span>{t().settings.navAppearance}</button>
+          <button
+            class="item"
+            class:on={activeSection === "appearance"}
+            onclick={() => (activeSection = "appearance")}
+          ><span class="ic">◐</span>{t().settings.navAppearance}</button>
           <button class="item soon" disabled><span class="ic">⌨</span>{t().settings.navShortcut}<span class="tag">{t().settings.soon}</span></button>
 
           <div class="grp">{t().settings.groupPlatform}</div>
+          <!-- ⭐ 平台工具（2026-10-17）：能看清单 + 能执行 -->
+          <button
+            class="item"
+            class:on={activeSection === "tools"}
+            data-testid="nav-tools"
+            onclick={() => (activeSection = "tools")}
+          ><span class="ic">◇</span>{t().settings.navTools}</button>
           <button class="item soon" disabled><span class="ic">⚙</span>{t().settings.navGeneral}<span class="tag">{t().settings.soon}</span></button>
           <button class="item soon" disabled><span class="ic">◈</span>{t().settings.navModel}<span class="tag">{t().settings.soon}</span></button>
           <!-- ⚠️ 授权先不做（煊：D14 授权表复杂，先搭好 panel 的样） -->
@@ -110,6 +164,7 @@
 
         <!-- 右：内容 -->
         <div class="main">
+          {#if activeSection === "appearance"}
           <h2>{t().settings.navAppearance}</h2>
           <p class="sub">{t().settings.appearanceSub}</p>
 
@@ -141,7 +196,12 @@
             <span class="pv-txt">{t().settings.previewText} <small>· {t().settings.previewSecondary}</small></span>
           </div>
 
-          <!-- ⭐ provider 那一面：**从平台读**的工具集（不是前端写死的） -->
+          {:else}
+          <!-- ════════ 平台工具 ════════ -->
+          <h2>{t().settings.navTools}</h2>
+          <p class="sub">{t().settings.toolsSub}</p>
+
+          <!-- ⭐ 平台工具清单：**从平台读**（不是前端写死的） -->
           {#each platformTools as tool (tool.name)}
             <div class="tcard" data-testid="platform-tool" data-tool={tool.name}>
               <div class="tc-head">
@@ -165,9 +225,31 @@
                   <button class="btn" data-testid="simulate-agent" onclick={simulateAgentCall}>▶ {t().settings.tryTool}</button>
                   <span class="hint">{t().settings.twoDoors}</span>
                 </div>
+              {:else if tool.name === "legion_show"}
+                <!--
+                  ⭐ 2026-10-17：`legion_show` 的**人的入口**。
+                  煊问"我要去哪里点开文档" —— 工具不能只看得见，得有能操作的地方。
+                  ⚠️ 跟 agent 调 tool 走**同一个实现**（一律开副本，原件不动）。
+                -->
+                <div class="tc-foot doc-foot">
+                  <input
+                    class="doc-input"
+                    bind:value={docPath}
+                    placeholder={t().settings.docPathPlaceholder}
+                    onkeydown={(e) => e.key === "Enter" && openDoc()}
+                  />
+                  <button class="btn" data-testid="open-doc" onclick={openDoc} disabled={docBusy}>
+                    ▶ {t().settings.openDoc}
+                  </button>
+                  <span class="hint">{t().settings.twoDoors}</span>
+                </div>
+                {#if docMsg}
+                  <div class="doc-msg" class:err={docMsg.error}>{docMsg.text}</div>
+                {/if}
               {/if}
             </div>
           {/each}
+          {/if}
 
           {#if agentSaid}
             <div class="said" data-testid="agent-said">
@@ -537,6 +619,33 @@
   .hint {
     font-size: var(--fs-meta);
     color: var(--text-4);
+  }
+
+  /* ── `legion_show` 的操作条（人的入口）── */
+  .doc-foot {
+    flex-wrap: wrap;
+  }
+  .doc-input {
+    flex: 1;
+    min-width: 200px;
+    padding: 5px 9px;
+    border: 1px solid var(--border);
+    border-radius: var(--r-sm);
+    background: var(--sunken);
+    color: var(--text-1);
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: var(--fs-meta);
+  }
+  .doc-input::placeholder {
+    color: var(--text-4);
+  }
+  .doc-msg {
+    margin-top: 8px;
+    font-size: var(--fs-meta);
+    color: var(--ok);
+  }
+  .doc-msg.err {
+    color: var(--danger);
   }
 
   .said {
