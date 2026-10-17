@@ -376,7 +376,7 @@ L420: def hello_world()\n  print("hello world")
   - 工具定义带 `_meta.ui.resourceUri: "ui://tools/read"`（⚠️ 旧的 `_meta["ui/resourceUri"]` 已废弃）
   - host 发现 → `resources/read(ui://…)` 取 HTML → sandboxed iframe 渲染
   - **按 tool 类型派发渲染器** = 注册一个 `ui://` 渲染器，不用发明机制
-- **v8 试验台已跑通**：`docs/design/v8-tool-narrative.html`（读型 / 写型两种原型 + 表演时钟 + 真实层对照 + 自动折叠开关）
+- **v8 试验台已跑通**：`docs/design/feature/tool-narrative/v1-experiment.html`（读型 / 写型两种原型 + 表演时钟 + 真实层对照 + 自动折叠开关）
   - 顺带修掉两个真 bug：列 flex 容器子元素 `flex-shrink` 挤压卡片；`scroll-behavior: smooth` 拖慢 autoscroll 跟随
 
 ### 4.8 两层对照表

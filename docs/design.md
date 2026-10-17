@@ -1232,7 +1232,7 @@ tauri 环境下没有第二个别名 ⇒ 会**降级回 srcdoc（不隔离）**�
 **✅ 仍在的一条**：标准里那句"View 由 agent 发起的 `tools/call` 拉起"是**标准流程**；
 **legion 恰恰要绕开它**（D11 #17）—— 用户点图标，host 直接调。
 
-**⚠️ v3 那类稿子作废**（`docs/design/v3-workbench-ownerless.html`）：
+**⚠️ v3 那类稿子作废**（`docs/design/main/v3-workbench-ownerless.html`）：
 「无主理人工作台」+「＋ 指定主理人」认领流程，**整条消失**（工作台永远在某个会话里）。
 
 #### 四、~~绑定 1:1~~ → **打开即注册，pin 是纯 UI**（2026-10-16 煊定）
@@ -1935,8 +1935,8 @@ ides 的问题不是「没有能力」，是**有引擎、没画面**。
 
 #### 十五-2 · 落地现状
 
-- **载体已定稿**：boot screen（`v14`）+ 入驻仪式 `wizard`（`v13`）—— 见 `docs/design/README.md`
-- ⚠️ **工具调用的动画卡**：仅 v8 试验台（`v8-tool-narrative.html`），**未落地**
+- **载体已定稿**：boot screen（`feature/onboarding/v4`）+ 入驻仪式 `wizard`（`feature/onboarding/v3`）—— 见 `docs/design/README.md`
+- ⚠️ **工具调用的动画卡**：仅 v8 试验台（`feature/tool-narrative/v1-experiment.html`），**未落地**
 - ⚠️ **「哪些动作值得演」的筛选表**：**待做**（煊："到时候我做的时候会好好的筛选"）
 
 ---
@@ -2057,7 +2057,7 @@ ides 的问题不是「没有能力」，是**有引擎、没画面**。
 - **四条定案**（同日收）：**pin 先复数**（改单值 = 改 `pin-limit`）／**各一份实例**（可能存在 agent token 区分身份）／
   **打开 = 授权**（走缺省授权表 → 用户可改 → 持久化「A agent × B 工作台 tool」→ 下次沿用）／
   **关掉 = 软收回**（= `enable` 开关）
-- **v6 稿已出且已定稿**（同日）：`docs/design/v6-session-workbench.html` ——
+- **v6 稿已出且已定稿**（同日）：`docs/design/main/v6-session-workbench.html` ——
   新左栏（无边框）+ 右侧融合成一张浮起的 card（聊天 + 工作台双栏）+ blank 欢迎页 + pin 视觉（无 ✕ + 图钉）
   - 定稿细节：**tab 栏在 card 内部右上栏顶部**（与聊天头同高，不横跨整张 card）／**工作台栏宽 620px**
   - ⚠️ **v3 是"已实现但已废"** —— 快通道里跑的仍是旧模型，**待按 v6 重做**
@@ -2118,7 +2118,7 @@ ides 的问题不是「没有能力」，是**有引擎、没画面**。
     必须压深到 #9c6400（4.71:1）。**深色下它同时当「填充」和「文字」用**，浅色下必须分开
   - **漂亮对称性**：`--text-4/5` 深色 3.28/2.07 : 1、浅色 3.25/2.24 : 1 —— **几乎同构**，
     说明归并保住了**语义**
-- **C · 设计稿 `v5-palette.html`**（同 v4 性质：**不是新界面，是色板参数稿**）：
+- **C · 设计稿 `spec/v5-palette.html`**（同 v4 性质：**不是新界面，是色板参数稿**）：
   36 token 深/浅并排 + **归并对照表**（每个 token 收编了哪些原值）+ 界面并排预览。
   用 `_gen_v5.py` 生成（改数据重跑）。
 - **D · 规矩 + 校验**：`scripts/check-tokens.mjs`（`npm run check:tokens`）拦组件里的色值

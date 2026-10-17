@@ -368,7 +368,7 @@ td.src {{ color:#5f5f69; font-size:11px; font-family:ui-monospace,monospace; }}
 
 </body></html>"""
 
-out = "/Users/mima0000/Documents/legion/docs/design/v5-palette.html"
+out = "/Users/mima0000/Documents/legion/docs/design/spec/v5-palette.html"
 open(out, "w", encoding="utf-8").write(HTML)
 print("written:", out, len(HTML), "bytes")
 print("深色变量:", len(DARK_VARS.splitlines()), " 浅色变量:", len(LIGHT_VARS.splitlines()))

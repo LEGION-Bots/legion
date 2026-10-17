@@ -27,7 +27,7 @@
 
 （**文档地图**：本文档 = 怎么做；`docs/design.md` = 为什么；`docs/business.md` = 商业化/合规调研；
 `docs/tool-design.md` = **tool 怎么设计**（给 agent 的工具一律照它）；
-`docs/design/` = **UI 设计稿**（每版一编号）；`docs/arch/` = **架构图**（每版一编号）。）
+`docs/design/` = **UI 设计稿**（按族分目录，编号族内递增）；`docs/arch/` = **架构图**（每版一编号）。）
 
 ---
 
@@ -74,7 +74,8 @@
 
 **每次界面改版，第一步不是改代码，是出一版 HTML preview。**
 
-① 出新版 HTML preview → `docs/design/v<NN>-<slug>.html`（新增一版，**不覆盖旧版**）
+① 出新版 HTML preview → 对应的**族目录**里新增一版（`docs/design/main/`、`spec/`、`feature/<族>/`，
+  命名 `v<NN>-<slug>.html`，**不覆盖旧版**；编号是**族内序号**，不是全局序号）
 ② 人（煊）+ agent 一起过定稿
 ③ 前端 mock 开发（快通道，`crates/legion-webui` + `npm run dev`）
 
@@ -298,7 +299,7 @@ src/lib/ipc/
 > ⚠️ **改 token 值 = 改外观**（骨架元素一直走 `var()`）。所以归并散值时只能
 > 「把写死的值归到它」或「为没覆盖的语义新增 token」，**不要动在用的值**。
 
-> **设计稿**：`docs/design/v5-palette.html`（36 个 token 深/浅并排 + 归并对照）。
+> **设计稿**：`docs/design/spec/v5-palette.html`（36 个 token 深/浅并排 + 归并对照）。
 > **工作台色板**：跑在跨源 iframe 里 ⇒ 读不到宿主 `:root` ⇒ 由宿主**注入**
 > `hostContext.styles.variables`（映射表 `src/lib/theme/host-styles.ts`，只翻译不决策）。
 
@@ -371,9 +372,11 @@ legion/
 │   ├── business.md         # 商业化 / 合规调研（形态·收费·备案·ICP·案例）
 │   ├── telemetry.md        # 埋点上报：需求 + 采集端点协议（给 tckm.ten）
 │   ├── tool-design.md      # ⭐ **tool 设计规范**（给 agent 的工具一律照它）
-│   ├── design/             # UI 设计稿（每版一份，编号递增，见 §1.0）
-│   │   ├── README.md           # 版本表 + 规矩
-│   │   └── v1-legion-ui-preview.html
+│   ├── design/             # UI 设计稿（**按族分目录，编号族内递增**，见 §1.0）
+│   │   ├── README.md           # 三族地图 + 版本表 + 规矩
+│   │   ├── main/               # 主界面（整体布局/结构）
+│   │   ├── spec/               # 参数稿（密度/色板等，不是新界面）
+│   │   └── feature/<族>/       # 分稿（onboarding / tool-narrative / …）
 │   └── arch/               # 架构图（每版一份，编号递增）
 │       ├── README.md           # 版本表 + 规矩
 │       └── v1-domains-channels.html
@@ -535,10 +538,12 @@ legion/
 
 - **动手前第一件事 `git fetch origin`** —— 先看 `git status -sb` 的 behind 是几，别闭眼干
 - **推完即同步** —— 别攒两三天的改动再一起推
-- **⚠️ 设计稿编号是全局资源**（`docs/design/`，只增不改）—— 并行时会**撞号**。
-  取号前先 `git ls-tree origin/main docs/design/` 看远程占到几号，别拿本地旧认知挑号
-  （踩过：本地挑 v4，远程 v4~v7 已被占）
-- 撞了也不慌：**编号撞车 ≠ 内容冲突**。`git mv` 升到下一个空号 + 改引用 + `git pull --rebase`
+- **⭐ 设计稿编号是「族内资源」，不是全局资源**（2026-10-17 改）：`docs/design/` 按**族**分目录
+  （`main/` 主界面 · `spec/` 参数稿 · `feature/<族>/` 分稿），**编号族内递增**。
+  取号前先 `git ls-tree origin/main docs/design/<族目录>` 看该族占到几号
+  （⚠️ 老规矩是全局取号，2026-10-16 因此撞过：er 的「工具叙事化」拿了 v4，跟已有的 v4 参数稿撞，
+  为排后面被迫把 7 个文件升到 v8~v14）
+- 撞了也不慌：**编号撞车 ≠ 内容冲突**。`git mv` 升到该族下一个空号 + 改引用 + `git pull --rebase`
   （⚠️ 升号这一笔单独提交，让 rebase 时"内容笔"和"改号笔"分开解，冲突更好认）
 
 ---

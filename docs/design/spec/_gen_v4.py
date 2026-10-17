@@ -1,8 +1,10 @@
 """生成 v4 密度对比页：复制 v3 的界面 4 份，套不同密度档并排显示。"""
 
+import os
 import re
 
-src = open("v3-workbench-ownerless.html", encoding="utf-8").read()
+HERE = os.path.dirname(os.path.abspath(__file__))
+src = open(os.path.join(HERE, "../main/v3-workbench-ownerless.html"), encoding="utf-8").read()
 style = re.search(r"<style>(.*?)</style>", src, re.S).group(1)
 i0 = src.index('<div class="app"')
 i1 = src.index("<script>", i0)
@@ -209,5 +211,5 @@ body {{ background: #08080a; margin: 0; }}
 </html>
 """
 
-open("v4-density-compare.html", "w", encoding="utf-8").write(html)
+open(os.path.join(HERE, "v4-density-compare.html"), "w", encoding="utf-8").write(html)
 print("written:", len(html), "bytes")

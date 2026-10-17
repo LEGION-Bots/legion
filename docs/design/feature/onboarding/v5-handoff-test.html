@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>legion · 衔接测试 · boot screen(v14) → wizard(v13)</title>
+<title>legion · 衔接测试 · boot screen(v4) → wizard(v3)</title>
 <!--
   衔接测试台（临时，不入设计稿编号）
   2026-10-16 · er·迹
@@ -13,7 +13,7 @@
   重点看两个环（音效环）在交接的一瞬间：大小/位置跳不跳、膈应不膈应。
 
   ── 怎么做的 ────────────────────────────────────────────────
-  两个 iframe 叠起来，用的是【真文件】v14 / v13 —— 不是复制品。
+  两个 iframe 叠起来，用的是【真文件】v4 / v3 —— 不是复制品。
   所以测出来的就是实际衔接效果，不含我抄错的风险。
   boot 在 3s 后淡出（= 它真实的停留时长）。
 
@@ -78,8 +78,8 @@ html, body { height: 100%; overflow: hidden; background: #000; }
 
 <div class="stage">
   <!-- ⭐ 用真文件：wizard 在下，boot 在上 -->
-  <iframe id="wiz"  class="frame" src="v13-onboarding-script.html" title="wizard (v13)"></iframe>
-  <iframe id="boot" class="frame" src="v14-boot-screen.html"    title="boot screen (v14)"></iframe>
+  <iframe id="wiz"  class="frame" src="v3-script.html" title="wizard (v3)"></iframe>
+  <iframe id="boot" class="frame" src="v4-boot-screen.html"    title="boot screen (v4)"></iframe>
 </div>
 
 <div id="guide"></div>
@@ -130,7 +130,7 @@ function replay() {
 document.getElementById('replay').addEventListener('click', replay);
 document.getElementById('skipboot').addEventListener('click', () => handover(900));
 
-/* 参考圈：标出 boot 环的直径（= v14 的环本体尺寸，含射线的视觉直径） */
+/* 参考圈：标出 boot 环的直径（= v4 的环本体尺寸，含射线的视觉直径） */
 function sizeGuide() {
   // boot 的环：半径 R = 短边/2 × 0.56；含射线再 +4 + (5 + b·R·0.34)
   const minDim = Math.min(innerWidth, innerHeight);
