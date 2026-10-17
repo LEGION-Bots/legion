@@ -33,6 +33,7 @@
 | [v1](./v1-domains-channels.html) | 2026-10-14 | **域 / 参与方 / 通道**：人类·物业 / 平台域·Host·Server / agent 域 / 工作台 + 两条方向带（↑信号 · ↓调用） | 讨论稿 · 未定稿 |
 | [v2](./v2-all-is-workbench.html) | 2026-10-14 | **一切皆是工作台**（D8 极致化）：工作台 = 唯一一类东西 · 管家 = settings 工作台的主理人 · 授权表物化 · 自授红线 ✗ | 讨论稿 · 未定稿 |
 | [v3](./v3-backend-truth.html) | 2026-10-16 | **前后端分层**：真源在 Rust（后端）· 前端订阅 + 呈现 · 跨进程只有一个口 IPC ↓命令/↑事件 · **host 劈两半**（Rust 半连接/前端半渲染）· MCP 传输在 Rust（stdio 只有它做得到）· 两列工具汇进 `AgentSpec` · 真源表 + 待定 | 讨论稿 · 待过定稿（**10-16 煊已拍方向**）· ⭐ **两条断言已实测** |
+| [v4](./v4-viewer-http.html) | 2026-10-18 | **viewer 走 HTTP（一份 UI，两种宿主）**：内置 WKWebView + IPC / 外部 `--app` + HTTP · 新增 `legion-core/src/local_server/`（平台能力，内置 MCP app 将来也用得上）· dev 白嫖 vite HMR / prod 用 `AssetResolver` 读内嵌资源 · 安全四层 + token 方案对比 | 讨论稿 · ⭐ **方案 1 在 prod 走不通已实测** · token 待定 |
 
 ### ⭐ v3 的两条断言 —— 已实测（2026-10-16）
 

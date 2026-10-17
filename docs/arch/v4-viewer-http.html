@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>legion 架构 v4 · viewer 走 HTTP（一份 UI，两种宿主）</title>
+<style>
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body {
+    background: #08080a; overflow: hidden; color: #dcdce3;
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", Arial, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .canvas { position: absolute; left: 50%; top: 50%; width: 1880px; height: 1750px;
+    background: #0b0b0f; border-radius: 14px; overflow: hidden;
+    transform-origin: center center; box-shadow: 0 40px 120px rgba(0,0,0,.75), 0 0 0 1px #232329; }
+
+  .title { position: absolute; left: 44px; top: 22px; }
+  .title h1 { font-size: 21px; font-weight: 600; letter-spacing: .5px; }
+  .title h1 span { font-size: 13px; color: #5f5f69; font-weight: 400; }
+  .title p { font-size: 12.5px; color: #6b6b75; margin-top: 5px; }
+  .title p b { color: #b4b4bf; }
+
+  .zone { position: absolute; border-radius: 14px; border: 1px dashed #2a2a32; background: rgba(255,255,255,.012); }
+  .zone > .ztag { position: absolute; left: 18px; top: -9px; background: #0b0b0f; padding: 0 8px;
+    font-size: 10.5px; letter-spacing: .8px; color: #5f5f69; }
+
+  .box { position: absolute; border-radius: 11px; border: 1px solid #26262f; background: #101015; padding: 12px 15px; }
+  .lbl { font-size: 10.5px; letter-spacing: .8px; color: #5f5f69; margin-bottom: 5px; }
+  .nm  { font-size: 14px; font-weight: 600; color: #e6e6ec; }
+  .sub { font-size: 11.5px; color: #7d7d87; margin-top: 5px; line-height: 1.62; }
+  .sub b { color: #b4b4bf; font-weight: 500; }
+  .sub code { font-size: 11px; color: #8fc6e0; font-family: ui-monospace, Menlo, monospace; }
+
+  /* 颜色语义 */
+  .rs  { border-color: rgba(122,162,247,.42); background: rgba(122,162,247,.05); }
+  .rs .nm { color: #9db8f5; }
+  .fe  { border-color: rgba(52,211,153,.36); background: rgba(52,211,153,.045); }
+  .fe .nm { color: #7fd8b4; }
+  .srv { border-color: rgba(245,165,36,.42); background: rgba(245,165,36,.05); }
+  .srv .nm { color: #f5a524; }
+  .new { border-color: rgba(168,85,247,.5); background: rgba(168,85,247,.06); }
+  .new .nm { color: #c4a2f0; }
+  .todo { border: 1px dashed rgba(224,49,49,.5) !important; background: rgba(224,49,49,.05) !important; }
+  .todo .nm { color: #e09090; }
+  .bad-box { border-color: rgba(224,49,49,.45); background: rgba(224,49,49,.045); }
+  .bad-box .nm { color: #e09090; }
+
+  .arw { position: absolute; font-size: 12px; color: #7d7d87; text-align: center; line-height: 1.5; }
+  .arw b { color: #9db8f5; font-weight: 500; }
+  .arw .up { color: #7fd8b4; }
+  .arw .ht { color: #f5a524; }
+
+  .ok  { color: #7fd8b4; }
+  .warn{ color: #d0a05a; }
+  .bad { color: #e09090; }
+  .pend{ color: #d0a05a; }
+
+  table.t { position: absolute; border-collapse: collapse; font-size: 11.5px; }
+  table.t th { text-align: left; font-weight: 500; color: #5f5f69; font-size: 10.5px;
+    letter-spacing: .7px; padding: 0 10px 8px; border-bottom: 1px solid #23232b; }
+  table.t td { padding: 7px 10px; border-bottom: 1px solid #191920; color: #9a9aa4; vertical-align: top; line-height: 1.6; }
+  table.t td b { color: #dcdce3; font-weight: 500; }
+  table.t td code { font-size: 10.8px; color: #8fc6e0; font-family: ui-monospace, Menlo, monospace; }
+
+  .note { position: absolute; border-radius: 11px; border: 1px dashed rgba(224,49,49,.45);
+    background: rgba(224,49,49,.05); padding: 13px 18px; font-size: 11.5px; line-height: 1.75; color: #c98d8d; }
+  .note b { color: #ffb0b0; }
+  .note.ok2 { border-color: rgba(245,165,36,.45); background: rgba(245,165,36,.05); color: #c9a86a; }
+  .note.ok2 b { color: #f5c27a; }
+</style>
+</head>
+<body>
+
+<div class="canvas" id="canvas">
+
+  <div class="title">
+    <h1>legion 架构 · viewer 走 HTTP <span>v4 · 讨论稿</span></h1>
+    <p>2026-10-18 · <b>一份 viewer UI，两种宿主</b> · 内置走 IPC、外部走 HTTP · ⚠️ 本版所有"实测"标记都是真跑过的</p>
+  </div>
+
+  <!-- ═══ 一、两难 ═══ -->
+  <div class="zone" style="left:44px; top:92px; width:1792px; height:186px;">
+    <div class="ztag">① 为什么非改不可 —— 现在是个死结</div>
+  </div>
+
+  <div class="box bad-box" style="left:64px; top:124px; width:700px; height:132px;">
+    <div class="lbl">A · PDF 走内置 viewer（现状）</div>
+    <div class="nm">✅ 能标注 &nbsp;·&nbsp; ❌ 体验弱</div>
+    <div class="sub">
+      内置 viewer 里由<b>我们</b>控制写入时机 ⇒ 标完能立刻落盘。<br>
+      代价：占着 legion 窗口（看报告和看 PDF 不能并排）· 缩放 / 搜索 / 翻页都不如真浏览器
+    </div>
+  </div>
+
+  <div class="box bad-box" style="left:784px; top:124px; width:700px; height:132px;">
+    <div class="lbl">B · PDF 走外部浏览器（试过）</div>
+    <div class="nm">✅ 体验好 &nbsp;·&nbsp; ❌ <span class="bad">标注必丢</span></div>
+    <div class="sub">
+      <b style="color:#e09090">实测</b>（2026-10-17）：Edge 自带的 PDF 阅读器里画的标注
+      <b>不自动保存</b> —— 原文件 md5 不变，只在内存里。<br>
+      ⇒ PDF 交给 Edge = <b>放弃标注功能</b>
+    </div>
+  </div>
+
+  <div class="box new" style="left:1504px; top:124px; width:312px; height:132px;">
+    <div class="lbl">⭐ 出路</div>
+    <div class="nm">别用 Edge 的阅读器<br>用<b>我们自己的</b></div>
+    <div class="sub">外部窗口里跑的还是<br>我们那份 Svelte viewer</div>
+  </div>
+
+  <!-- ═══ 二、新结构 ═══ -->
+  <div class="zone" style="left:44px; top:298px; width:1792px; height:404px;">
+    <div class="ztag">② 新结构 · 同一份 viewer，两种宿主</div>
+  </div>
+
+  <!-- 左：内置 -->
+  <div class="box fe" style="left:64px; top:330px; width:600px; height:150px;">
+    <div class="lbl">宿主 A · 内置</div>
+    <div class="nm">Tauri WebView（WKWebView）</div>
+    <div class="sub">
+      装的是<b>同一份 Svelte viewer</b>（<code>DocViewer.svelte</code>）<br>
+      通信：<b>IPC</b>（<code>ipc.call()</code> → <code>invoke</code>）<br>
+      ⚠️ 这条一直是通的，不动它
+    </div>
+  </div>
+
+  <!-- 右：外部 -->
+  <div class="box srv" style="left:1216px; top:330px; width:600px; height:150px;">
+    <div class="lbl">宿主 B · 外部（新）</div>
+    <div class="nm">Edge / Chrome <code>--app</code> 窗口</div>
+    <div class="sub">
+      装的也是<b>同一份 Svelte viewer</b><br>
+      通信：<b>HTTP</b>（<code>fetch</code> → REST）<br>
+      ⭐ 这里<b>不是</b> Edge 自带的 PDF 阅读器 ⇒ <b>标注还在我们手里</b>
+    </div>
+  </div>
+
+  <!-- 中间：一份 UI -->
+  <div class="box new" style="left:704px; top:330px; width:472px; height:150px;">
+    <div class="lbl">⭐ 关键：一份代码</div>
+    <div class="nm">viewer = 一个页面</div>
+    <div class="sub">
+      差异<b>只在传输层</b>（IPC ↔ HTTP）<br>
+      ⇒ 靠<b>适配层</b>吸收：<code>contract.ts</code> 是单一事实源<br>
+      两个 adapter 实现同一份契约
+    </div>
+  </div>
+
+  <!-- 适配层 -->
+  <div class="box" style="left:64px; top:506px; width:1752px; height:172px; border-color:#2c2c36;">
+    <div class="lbl">适配层 · <code>src/lib/ipc/</code>（结构已就绪，加第三个 adapter 是自然延伸）</div>
+    <div class="nm" style="font-family:ui-monospace,Menlo,monospace; font-size:12.5px;">
+      contract.ts（契约 · 单一事实源）
+    </div>
+    <div class="sub" style="margin-top:8px;">
+      <b>现有</b>：<code>tauri-adapter</code>（真 IPC）· <code>mock-adapter</code>（快通道假数据）<br>
+      <b>新增</b>：<code class="ok">http-adapter</code>（fetch REST）—— 同一份 <code>contract.ts</code>，TS 会强制补齐<br>
+      <b>怎么选</b>：Tauri 里 ⇒ tauri；URL 带 <code>?api=…</code> ⇒ http；否则 ⇒ mock
+    </div>
+  </div>
+
+  <!-- ═══ 三、dev / prod ═══ -->
+  <div class="zone" style="left:44px; top:720px; width:1792px; height:214px;">
+    <div class="ztag">③ 两个时期 · 外部窗口永远开一个 HTTP URL，只是页面来源不同</div>
+  </div>
+
+  <div class="box" style="left:64px; top:752px; width:860px; height:158px; border-color:rgba(52,211,153,.3);">
+    <div class="lbl">dev（本地开发）</div>
+    <div class="nm" style="font-size:12.5px; font-family:ui-monospace,Menlo,monospace; color:#7fd8b4;">
+      http://localhost:1420/view?file=…&amp;api=http://127.0.0.1:PORT
+    </div>
+    <div class="sub">
+      页面来自 <b>vite</b>（1420）⇒ ⭐ <b>白嫖 HMR</b>，改 viewer 立刻生效<br>
+      API 来自 <b>Rust server</b> ⇒ 跨源 ⇒ server 要放行 <code>localhost:1420</code>（CORS）<br>
+      ⚠️ 这就是"方案 1"—— <b>dev 期完全可行</b>
+    </div>
+  </div>
+
+  <div class="box" style="left:956px; top:752px; width:860px; height:158px; border-color:rgba(122,162,247,.35);">
+    <div class="lbl">prod（打包后）</div>
+    <div class="nm" style="font-size:12.5px; font-family:ui-monospace,Menlo,monospace; color:#9db8f5;">
+      http://127.0.0.1:PORT/view?file=…&amp;token=…
+    </div>
+    <div class="sub">
+      页面 + API <b>同一个 server（同源）</b> ⇒ 不需要 CORS<br>
+      页面从哪来：<code>app.asset_resolver().get("/index.html")</code><br>
+      ⭐ <b style="color:#7fd8b4">已核实</b>：Tauri 2.12.3 源码写明「读<b>嵌在可执行文件里</b>的 frontendDist 资源」⇒ <b>不用重复打包 dist</b>
+    </div>
+  </div>
+
+  <!-- 方案1 的实测结论 -->
+  <div class="note" style="left:64px; top:948px; width:1752px; padding:10px 18px;">
+    <b>⚠️ 实测（2026-10-18）：方案 1「直接让 Edge 打开 dist/index.html」在 prod 走不通。</b>
+    <code style="color:#8fc6e0">edge --app file:///…/dist/index.html</code> → 窗口 title 是空的（正常应是 legion）= 白屏。
+    原因：构建产物用<b>绝对路径</b> <code style="color:#8fc6e0">/assets/index-*.js</code>，
+    <code>file://</code> 下被解析成 <code style="color:#8fc6e0">file:///assets/…</code> ⇒ 文件系统根目录，404。
+    （就算改相对路径，<code>file://</code> 的 origin 是 <code>null</code>，ES module 和 fetch 也会被拦。）
+    ⇒ <b>prod 必须有 HTTP server（方案 2）；dev 可以白嫖 vite。</b>两者不是二选一。
+  </div>
+
+  <!-- ═══ 四、local_server 域 ═══ -->
+  <div class="zone" style="left:44px; top:1060px; width:1792px; height:268px;">
+    <div class="ztag">④ 新域 · <code style="color:#c4a2f0;font-size:10.5px">legion-core/src/local_server/</code> —— 平台能力，不是 browser 的延伸</div>
+  </div>
+
+  <div class="box new" style="left:64px; top:1092px; width:700px; height:212px;">
+    <div class="lbl">它服务谁（不止 viewer）</div>
+    <div class="nm">平台级：一条通用能力</div>
+    <div class="sub">
+      ① <b>viewer</b>（当前需求）—— 外部窗口打开我们自己的页面<br><br>
+      ② ⭐ <b>内置 MCP app</b>（将来）—— 自己的 server + 自己的端口<br>
+      &nbsp;&nbsp;&nbsp;而不是"打包一个独立 binary 侧载"<br><br>
+      判据：<b>同一个能力被两处需要 ⇒ 它就是平台能力</b><br>
+      （不是"browser 模块顺手多做了点事"）
+    </div>
+  </div>
+
+  <div class="box new" style="left:784px; top:1092px; width:496px; height:212px;">
+    <div class="lbl">为什么这对内置 MCP app 重要</div>
+    <div class="nm">反剽窃的一道保险</div>
+    <div class="sub">
+      内置 MCP app 用<b>我们自己的 server 挂自己的端口</b>：<br>
+      · 代码在<b>我们的二进制里</b>，不落成独立文件<br>
+      · 生命周期归 legion 管<br>
+      · 别人没法"把这个 binary 拷走直接用"<br><br>
+      ⚠️ 侧载独立 binary ⇒ 那就是个能被人拿走的文件
+    </div>
+  </div>
+
+  <div class="box" style="left:1300px; top:1092px; width:516px; height:212px; border-style:dashed;">
+    <div class="lbl">分层（跟 browser 模块同构）</div>
+    <div class="nm" style="font-size:12.5px; font-family:ui-monospace,Menlo,monospace;">
+      local_server/mod.rs　← 语义：spawn / 拿 url / 关<br>
+      local_server/router.rs ← 路由表<br>
+      local_server/auth.rs　← token / Origin
+    </div>
+    <div class="sub" style="margin-top:8px;">
+      ⚠️ 壳里<b>只准调一行</b>（壳归壳）<br>
+      业务逻辑全在 core ⇒ <code>cargo test -p legion-core</code> 能单跑
+    </div>
+  </div>
+
+  <!-- ═══ 五、安全 ═══ -->
+  <div class="zone" style="left:44px; top:1348px; width:1792px; height:240px;">
+    <div class="ztag">⑤ 安全 · ⚠️ server 一开，本机任何网页都能 fetch 它 —— 这几层不是可选项</div>
+  </div>
+
+  <div class="box" style="left:64px; top:1380px; width:876px; height:188px; border-color:rgba(224,49,49,.35);">
+    <div class="lbl">四层（缺一层就漏）</div>
+    <div class="sub" style="margin-top:2px;">
+      <b>① 绑 127.0.0.1</b> —— 挡局域网（不是"绑 0.0.0.0 然后靠 token"）<br>
+      <b>② token</b> —— 挡"浏览器里的恶意网页盲扫端口"<br>
+      <b>③ Origin / Host 校验</b> —— 挡 <b>DNS rebinding</b>（域名解析到 127.0.0.1）<br>
+      <b>④ CORS 只放行已知来源</b> —— dev 放 1420；prod 同源，不需要放
+    </div>
+  </div>
+
+  <div class="box" style="left:960px; top:1380px; width:856px; height:188px;">
+    <div class="lbl">token 用哪种（⚠️ 这格是<span class="pend">待定</span>，下面是我的判断）</div>
+    <table class="t" style="position:static; width:100%;">
+      <tr><th style="width:30%;">方案</th><th style="width:16%;">成本</th><th style="width:54%;">挡住什么 / 挡不住什么</th></tr>
+      <tr>
+        <td><b>编译期常量</b><br><span style="font-size:10.5px">（煊提的：opt 进来编二进制）</span></td>
+        <td class="ok">≈ 0</td>
+        <td>✅ 挡"浏览器里的恶意网页"（它读不到二进制）<br>
+            ⚠️ 挡不住"本地进程读二进制"—— 但它本来就有文件权限</td>
+      </tr>
+      <tr>
+        <td><b>每次启动随机</b><br><span style="font-size:10.5px">（放 URL 里给浏览器）</span></td>
+        <td class="ok">≈ 0<br><span style="font-size:10.5px">（一次 rand + 拼进 URL）</span></td>
+        <td>✅ 更强（"分发"其实就是<b>拼进我们已经在拼的那个 URL</b>）<br>
+            ⚠️ URL 不稳定 ⇒ 不能收藏/缓存（一次性 viewer，无所谓）</td>
+      </tr>
+    </table>
+  </div>
+
+  <!-- ═══ 六、待定 ═══ -->
+  <div class="note ok2" style="left:44px; top:1612px; width:1792px;">
+    <b>⚠️ 待定（本版故意不画死）</b> ——
+    ① <b>token 用哪种</b>：见上表。倾向<b>编译期常量起步</b>（成本 0，挡住主要威胁）；
+    ⚠️ 但若将来<b>开源 / 二进制可被随意下载</b>，常量就等于公开 ⇒ <b>必须换 per-launch</b>（升级成本也接近 0）。<br>
+    ② <b>viewer 是一个独立路由（<code>/view</code>）还是复用主应用 + query 参数</b>？独立路由更干净，但要处理"viewer 不需要侧栏/聊天"的裁剪。<br>
+    ③ <b>端口怎么定</b>：固定（可能撞）vs 找空闲（URL 不稳定，但反正一次性）。倾向找空闲。<br>
+    ④ <b>内置 MCP app 的 server 跟这个共用一个还是各起各的</b>？共用省端口管理，各起各的隔离更好 —— <b>要等真做的时候再定</b>。
+  </div>
+
+</div>
+
+<script>
+  (function () {
+    var c = document.getElementById('canvas');
+    function fit() {
+      var s = Math.min(window.innerWidth / 1880, window.innerHeight / 1750) * 0.96;
+      c.style.transform = 'translate(-50%,-50%) scale(' + s + ')';
+      c.style.left = '50%'; c.style.top = '50%';
+    }
+    fit(); window.addEventListener('resize', fit);
+  })();
+</script>
+</body>
+</html>
