@@ -276,6 +276,105 @@ REST 把 GET/POST 拆成两个 method，恰恰因为「**读是安全的**」这
 
 ⇒ **要真答案，得换一个完全外部的 agent 跑一次干净的。** 本仓库内测，**结构上就不成立**。
 
+
+---
+
+## 8. ⭐⭐ **加一个平台工具的完整流程**（2026-10-17 实践总结）
+
+> 这一节是**动手清单**，不是理念。照它走，不用回来问。
+> 来源：做 `legion_show`（平台工具第 2 条）时踩的坑，全部收敛成流程。
+
+### 8.1 三步，缺一不可
+
+| # | 在哪 | 做什么 |
+|---|---|---|
+| ① | `crates/legion-core/src/` | **业务逻辑**（不碰 tauri，能 `cargo test` 单跑） |
+| ② | `crates/legion-core/src/domain/toolset.rs` | `ToolDescriptor` 加一条（name + description） |
+| ③ | `crates/legion-webui/src/lib/tools/registry.ts` | **可选**：登记专属卡 / dev 调试区 |
+
+⭐ **只写 ①② 就已经能用了** —— 界面会自动出现一张通用卡（名字 + 摘要 + 「还没有调试入口」）。
+③ 是"想让界面特殊一点"才做的。
+
+### 8.2 界面是**自动生成**的，别去改 SettingsPanel
+
+```
+Rust: ToolDescriptor { name, description }      ← 数据（agent 读它）
+                 ↕  关联键 = name
+WebUI: TOOL_UI[name] → { card?, debug? }        ← 呈现（人看它）
+```
+
+- `SettingsPanel` 只做 `{#each tools}<ToolCard />{/each}` —— **不认识任何 tool 名**
+- 加工具**不需要改 SettingsPanel**（改了就说明走错路了）
+
+⚠️ **注册表必须是 TS 不是 JSON**：
+
+| | JSON | TS |
+|---|---|---|
+| 存组件引用 | ❌ 只能存路径 → 动态 import | ✅ 直接引 |
+| 打包器静态分析 | ❌ tree-shaking 失效 | ✅ |
+| 路径写错 | ❌ 运行时才炸 | ✅ 编译期报错 |
+
+（同族纪律：`mock-adapter` 靠 TS 强制同步、i18n 靠 `const en: Messages` 强制同形状。
+**TS 就是校验器**。）
+
+### 8.3 ⭐ settings 里的调试区：**每张卡下面，dev 才有**
+
+```
+平台工具
+├ legion_theme
+│   ├ [设置区]  描述（永久显示）
+│   └ ┄┄ DEV ┄┄ ▶ 模拟 agent 调用
+└ legion_show
+    ├ [设置区]  描述（永久显示）
+    └ ┄┄ DEV ┄┄ [路径输入] ▶ 打开文档
+```
+
+**三条硬规矩**：
+
+1. **位置在卡内部** —— 看「这工具是什么」和「怎么试它」必须挨着。
+   分到另一个界面（如开发面板）去，调试时得来回翻（**2026-10-17 我第一版就放错了**）。
+2. **`{#if DEV_MODE}` 只写在 `ToolCard.svelte` 一处** ——
+   让每个工具的调试组件自己判断，**必然有人忘**，忘一次 = 把调试入口漏进生产包。
+   判据：**能靠结构保证的，不靠自觉。**
+3. **`DEV_MODE` 是构建期常量**（`import.meta.env.DEV`），不是"用户是不是开发者"。
+   生产包里连按钮都不渲染（不是灰掉）。
+
+⚠️ **实测**：只写 `debug: ThemeDebug` 时，因为 `TOOL_UI` 是导出常量，
+bundler 保守保留 ⇒ 生产包里多几百行死代码。
+写成 **`debug: DEV_MODE ? ThemeDebug : undefined`** 才摇得掉（实测 `tool-debug` 从 1 → 0）。
+
+### 8.4 人机两个入口，**一个实现**
+
+工具的**操作**通常有两个入口：
+
+| 谁 | 从哪进 | 要求 |
+|---|---|---|
+| 人 | settings 的 dev 调试区 | 调**同一个函数** |
+| agent | tool call | 调**同一个函数** |
+
+⚠️ **两边不许各写一套**。`legion_show` 的做法：
+两个入口都走 `legion_core::document::show` ——
+所以"一律开副本、原件永不改"这条规则**自动对两条路都生效**，不用各写一遍。
+
+### 8.5 交付前必须验的四件事
+
+| 验什么 | 怎么验 | 为什么 |
+|---|---|---|
+| **dev 模式可见** | 快通道 CDP：卡在、调试区在、按钮能点 | |
+| **生产模式不可见** | `npm run build` + `vite preview` + CDP 查 DOM | ⚠️ 光看代码不算，**要真构建** |
+| **生产包不残留** | `grep dist/assets/*.js` 关键字符串 | 摇不掉不算失败，但要**知道** |
+| **两个入口同实现** | 读代码：两边调的是不是同一个 core 函数 | 分叉了必然漂 |
+
+### 8.6 反例（都是真踩过的）
+
+| 错的写法 | 为什么错 |
+|---|---|
+| `SettingsPanel` 里 `{#if tool.name === "xxx"}` | 加工具要改 settings，O(N) 个改点 |
+| 调试区放到"开发面板"另一个界面 | 调试时来回翻；而且找不着 |
+| 每个 debug 组件自己判断 `DEV_MODE` | 必然有人忘 ⇒ 漏进生产包 |
+| 注册表用 JSON | 组件引用存不了，dev 代码摇不掉 |
+| 人和 agent 各写一套打开逻辑 | 规则要维护两遍，必然漂 |
+
 ---
 
 ## 附：已落地的例子
@@ -283,3 +382,4 @@ REST 把 GET/POST 拆成两个 method，恰恰因为「**读是安全的**」这
 | tool | 形态 | 说明 |
 |---|---|---|
 | `legion_theme` | **资源型** | `legion_theme()` 读 / `legion_theme({mode})` 写。声明在 `crates/legion-core/src/domain/toolset.rs` |
+| `legion_show` | **资源型 + 动作** | 打开文档给用户看 / 读回当前文档与标注。⚠️ **一律开副本**（原件永不被改）。见 §8 |
