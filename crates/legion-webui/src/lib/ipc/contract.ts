@@ -75,8 +75,22 @@ export type DocAnnotation = {
 export type DocInfo = {
   path: string;
   name: string;
+  /** 页数（`md` / 其他 = 0） */
   pages: number;
+  /** 字节数 */
   size: number;
+  /**
+   * 文件类型 —— ⭐ **viewer 靠它选渲染器**。
+   *
+   * | 值 | 谁渲染 |
+   * |---|---|
+   * | `pdf` | pdf.js（能标注） |
+   * | `md` | 前端 markdown 库（`marked`） |
+   * | `other` | 不该走到 viewer（html 由浏览器直接开） |
+   *
+   * ⚠️ 可选：Tauri 那条路的 `docInfo` 不返回它 ⇒ 缺省按 `pdf` 处理。
+   */
+  kind?: "pdf" | "md" | "other";
 };
 
 /**

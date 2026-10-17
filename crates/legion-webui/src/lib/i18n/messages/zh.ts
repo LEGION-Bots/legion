@@ -115,6 +115,12 @@ export const zh = {
    *
    * 心智模型：**它不是工作台** —— 文档不按会话路由，是平台级能力。
    */
+  /** 外部 viewer 页面（浏览器里那个独立窗口） */
+  viewer: {
+    missingFile: "缺少 ?file= 参数",
+    loading: "加载中…",
+  },
+
   docViewer: {
     /** 顶部：标注侧栏开关（带数量） */
     annotationsWithCount: (n: number) => `标注（${n}）`,

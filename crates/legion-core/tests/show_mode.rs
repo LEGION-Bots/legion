@@ -12,29 +12,37 @@
 
 use legion_core::document::{self, ShowMode};
 
+/// ⭐ **一律外部**（2026-10-18 煊定：内置 viewer 不再被 `legion_show` 用）。
 #[test]
-fn pdf_goes_inline() {
-    assert_eq!(document::show_mode_for("/tmp/a.pdf"), ShowMode::Inline);
-    assert_eq!(document::show_mode_for("/tmp/A.PDF"), ShowMode::Inline);
-    assert_eq!(document::show_mode_for("/tmp/x.y.pdf"), ShowMode::Inline);
+fn show_mode_is_always_external_now() {
+    for p in ["/tmp/a.pdf", "/tmp/a.md", "/tmp/a.html", "/tmp/a.txt"] {
+        assert_eq!(document::show_mode_for(p), ShowMode::External, "{p}");
+    }
 }
 
+/// 谁渲染 —— 决定外部窗口打开的是**我们的 viewer** 还是 `file://`。
 #[test]
-fn html_goes_external() {
-    assert_eq!(document::show_mode_for("/tmp/report.html"), ShowMode::External);
-    assert_eq!(document::show_mode_for("/tmp/R.HTML"), ShowMode::External);
-    assert_eq!(document::show_mode_for("/tmp/r.htm"), ShowMode::External);
+fn pdf_and_md_use_our_viewer() {
+    for p in ["/tmp/a.pdf", "/tmp/A.PDF", "/tmp/a.md", "/tmp/a.markdown"] {
+        assert_eq!(document::renderer_for(p), document::Renderer::OurViewer, "{p}");
+    }
 }
 
+/// ⚠️ 实测：Edge 把 `.md` 当纯文本显示源码 ⇒ 必须我们渲染。
 #[test]
-fn other_types_go_external() {
-    // 其余类型交给浏览器（它比我们会渲染）
-    for p in ["/tmp/a.md", "/tmp/a.txt", "/tmp/a.png", "/tmp/a"] {
-        assert_eq!(
-            document::show_mode_for(p),
-            ShowMode::External,
-            "{p} 应该走外部窗口"
-        );
+fn markdown_must_not_go_to_browser() {
+    assert_eq!(
+        document::renderer_for("/tmp/readme.md"),
+        document::Renderer::OurViewer,
+        "浏览器不渲染 markdown（实测只显示源码）"
+    );
+}
+
+/// HTML 交给浏览器 —— 那是它的本职。
+#[test]
+fn html_uses_browser_native_rendering() {
+    for p in ["/tmp/report.html", "/tmp/R.HTML", "/tmp/a.png", "/tmp/a.txt"] {
+        assert_eq!(document::renderer_for(p), document::Renderer::Browser, "{p}");
     }
 }
 
@@ -58,7 +66,9 @@ fn inline_result_has_editing_and_no_external() {
     make_pdf(&pdf);
 
     let copies = dir.join("copies");
-    let r = document::show_in(pdf.to_str().unwrap(), &copies).unwrap();
+    // ⚠️ 测 `show_inline`（内置那条路）—— `show()` 现在一律走外部，要起 server。
+    //    这里验的是「开副本 + 标注落副本」的核心逻辑，跟走哪条展示路径无关。
+    let r = document::show_inline(pdf.to_str().unwrap(), &copies).unwrap();
 
     assert_eq!(r.mode, ShowMode::Inline);
     assert!(r.editing.is_some(), "inline 必须给 editing");
@@ -73,7 +83,9 @@ fn inline_result_has_editing_and_no_external() {
 fn missing_file_is_a_real_error_not_a_silent_fallback() {
     // ⚠️ 「文件不存在」必须报错 —— 不能悄悄退回外部窗口
     //    （那样用户会看到一个空白浏览器，不知道怎么错的）
-    let r = document::show_in("/tmp/definitely-not-here-xyz.pdf", std::path::Path::new("/tmp/x"));
+    // ⚠️ 这条测 `show()`（外部那条路）—— 文件不存在必须报错，
+    //    而不是"开个空白浏览器窗口"。
+    let r = document::show("/tmp/definitely-not-here-xyz.pdf");
     assert!(r.is_err(), "文件不存在必须报错");
 }
 

@@ -156,8 +156,11 @@ impl Server {
     ///
     /// `path` 是要展示的文件（绝对路径）。
     pub fn url_for(&self, path: &str) -> String {
+        // ⚠️ 路由用 `/doc` 而不是 `/view` —— 项目根目录已经有一个
+        //    `view.html`（MCP App 试验台），vite dev server 会把 `/view`
+        //    解析到它（实测：打开的确实是那个试验台页面，不是我们的 viewer）。
         format!(
-            "{}/view?file={}&token={}",
+            "{}/doc?file={}&token={}",
             self.base_url(),
             urlencode(path),
             self.token
@@ -187,6 +190,41 @@ fn urlencode(s: &str) -> String {
     out
 }
 
+// ─────────────────────── 全局单例 ───────────────────────
+
+/// 进程内唯一的 server 实例。
+///
+/// ## 为什么是单例
+///
+/// `legion_show` 每次打开文档都要一个 URL ⇒ **不能每次起一个 server**
+/// （端口会泄漏、线程会堆积）。起一次，之后只拼 URL。
+///
+/// ⚠️ 生命周期跟着进程（不起停）—— 一个本地 HTTP server 的开销可以忽略，
+/// 而"起了又停"会引入"这次怎么没起来"的状态机，不值。
+static SERVER: std::sync::OnceLock<Server> = std::sync::OnceLock::new();
+
+/// 初始化（宿主在启动时调一次）。
+///
+/// 重复调用是安全的（第二次直接返回已有的）。
+pub fn init(opts: ServerOptions) -> std::io::Result<()> {
+    if SERVER.get().is_some() {
+        return Ok(());
+    }
+    let srv = Server::start(opts)?;
+    let _ = SERVER.set(srv);
+    Ok(())
+}
+
+/// 已经起好的 server（`None` = 还没 `init`）。
+pub fn global() -> Option<&'static Server> {
+    SERVER.get()
+}
+
+/// 给一份文件拼 URL（server 没起来 ⇒ `None`）。
+pub fn url_for(path: &str) -> Option<String> {
+    global().map(|s| s.url_for(path))
+}
+
 /// 文档信息（给 viewer 用）。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -195,6 +233,8 @@ pub struct DocMeta {
     pub name: String,
     /// `pdf` / `md` / `other`
     pub kind: String,
+    /// PDF 页数（md / 其他 = 0）—— viewer 用它决定要不要建页面容器
+    pub pages: u32,
     pub size: u64,
 }
 

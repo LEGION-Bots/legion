@@ -1,3 +1,4 @@
+import { createHttpAdapter } from "./http-adapter";
 import { createMockAdapter, mockBus, mockConfig } from "./mock-adapter";
 import { createTauriAdapter } from "./tauri-adapter";
 import type { IpcAdapter } from "./types";
@@ -12,6 +13,22 @@ export const isTauri =
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
 /**
+ * ⭐ 是不是「外部浏览器 viewer」—— 即由 `local_server` 供的页面。
+ *
+ * 判据：URL 里带 `token`（这是 `Server::url_for()` 拼的，只给外部窗口用）。
+ *
+ * | 环境 | 谁供页面 | 用哪个 adapter |
+ * |---|---|---|
+ * | Tauri 窗口 | Tauri 内嵌资源 | tauri（IPC） |
+ * | **外部浏览器** | **我们的 local_server** | **http（fetch）** |
+ * | `npm run dev` 开着看 | vite | mock（假数据） |
+ */
+export const isExternalViewer =
+  typeof window !== "undefined" &&
+  !isTauri &&
+  new URLSearchParams(window.location.search).has("token");
+
+/**
  * 全局 IPC 实例——组件里 import 这个用。
  *
  *   import { ipc } from "$lib/ipc";
@@ -20,7 +37,9 @@ export const isTauri =
  */
 export const ipc: IpcAdapter = isTauri
   ? createTauriAdapter()
-  : createMockAdapter();
+  : isExternalViewer
+    ? createHttpAdapter()
+    : createMockAdapter();
 
 // 暴露给测试/调试（仅浏览器环境）
 if (typeof window !== "undefined") {

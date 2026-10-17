@@ -1,6 +1,7 @@
 import { mount } from "svelte";
 import "./app.css";
 import App from "./App.svelte";
+import ViewerApp from "./ViewerApp.svelte";
 import { initLocale } from "$lib/i18n/index.svelte";
 import { initTheme } from "$lib/theme/theme.svelte";
 
@@ -17,7 +18,24 @@ initLocale();
 // （跟上面 initLocale 同一个位置、同一个理由）
 initTheme();
 
-const app = mount(App, {
+/**
+ * ⭐ **两个入口，按 URL 分**。
+ *
+ * | 环境 | URL | 挂哪个 |
+ * |---|---|---|
+ * | Tauri 主窗口 | `tauri://localhost/` | `App`（侧栏 + 聊天 + …） |
+ * | **外部 viewer** | `/doc?file=…&token=…` | `ViewerApp`（**只有文档**） |
+ * | `npm run dev` | `localhost:1420/` | `App`（快通道，mock 数据） |
+ *
+ * 判据：外部窗口里**不该出现侧栏/聊天** —— 用户要的是看这份文档。
+ *
+ * ⚠️ 为什么在这里分而不是在 `App.svelte` 里 `{#if}`：
+ * 在 App 里判断的话，那堆 store / 事件接线（`wireEvents` / `registerDemoServers`）
+ * 会照跑一遍 —— 外部 viewer 里全是无用的初始化和副作用。
+ */
+const isViewer = window.location.pathname === "/doc";
+
+const app = mount(isViewer ? ViewerApp : App, {
   target: document.getElementById("app")!,
 });
 

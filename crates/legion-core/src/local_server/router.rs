@@ -4,7 +4,7 @@
 //!
 //! | 路径 | 干什么 |
 //! |---|---|
-//! | `GET /view?file=…` | viewer 页面 |
+//! | `GET /doc?file=…` | viewer 页面（**注意是 `/doc`，不是 `/view`** —— `view.html` 已被 MCP 试验台占用） |
 //! | `GET /api/docMeta?file=…` | 文件信息（类型/大小）—— viewer 据此选渲染器 |
 //! | `GET /api/docBytes?file=…` | 文件字节（pdf.js / markdown 都要） |
 //! | `GET /assets/…` | 静态资源（**仅 prod**；dev 归 vite） |
@@ -60,14 +60,18 @@ pub fn handle(req: Request, ctx: &Arc<Ctx>) {
         return reply(req, 401, "text/plain", b"bad token".to_vec(), cors);
     }
 
-    if req.method() != &Method::Get {
-        return reply(req, 405, "text/plain", b"GET only".to_vec(), cors);
+    // 只有加标注是 POST，其余一律 GET
+    let is_post_ok = path == "/api/highlight" && req.method() == &Method::Post;
+    if req.method() != &Method::Get && !is_post_ok {
+        return reply(req, 405, "text/plain", b"method not allowed".to_vec(), cors);
     }
 
     match path {
-        "/" | "/view" | "/index.html" => serve_view(req, ctx, &q, cors),
+        "/" | "/doc" | "/index.html" => serve_view(req, ctx, &q, cors),
         "/api/docMeta" => serve_meta(req, &q, cors),
         "/api/docBytes" => serve_bytes(req, &q, cors),
+        "/api/annotations" => serve_annotations(req, &q, cors),
+        "/api/highlight" => serve_highlight(req, cors),
         p => serve_asset(req, ctx, p, cors),
     }
 }
@@ -75,9 +79,33 @@ pub fn handle(req: Request, ctx: &Arc<Ctx>) {
 // ─────────────────────── 各端点 ───────────────────────
 
 fn serve_view(req: Request, ctx: &Arc<Ctx>, q: &Q, cors: Option<String>) {
-    if !q.contains_key("file") {
+    let Some(raw) = q.get("file") else {
         return reply(req, 400, "text/plain", b"missing ?file=".to_vec(), cors);
-    }
+    };
+
+    // ⭐ **PDF 一律先开副本，再让前端去读副本**。
+    //
+    // 为什么在服务端做而不是前端：
+    // 前端要是能选"读原件还是副本"，就一定有人（或被改的代码）去写原件。
+    // 放在这里 ⇒ **viewer 拿到的路径永远是副本，原件结构上不可能被改**。
+    //
+    // ⚠️ 每次打开都开一份新副本（旧的在 /tmp 里，系统会清）。
+    //    这是「用户可能在别处改过原文件」的代价 —— 缓存副本才是第二份真相。
+    let file = if raw.to_ascii_lowercase().ends_with(".pdf") {
+        match crate::document::shown::copy_for_edit(raw, std::path::Path::new(crate::document::shown::COPY_ROOT)) {
+            Ok(p) => p.to_string_lossy().to_string(),
+            Err(e) => {
+                return reply(req, 500, "text/plain", format!("开副本失败：{e}").into_bytes(), cors)
+            }
+        }
+    } else {
+        raw.clone()
+    };
+    let q = {
+        let mut m = q.clone();
+        m.insert("file".to_string(), file);
+        m
+    };
 
     match &ctx.assets {
         // dev：页面在 vite 上 —— 直接给 index.html 的**同一份**内容不现实
@@ -89,10 +117,13 @@ fn serve_view(req: Request, ctx: &Arc<Ctx>, q: &Q, cors: Option<String>) {
         //    后面 API 调用就不用一直挂在 URL 上了。
         AssetSource::Vite { origin } => {
             let file = q.get("file").cloned().unwrap_or_default();
+            // ⚠️ **必须带 `api`** —— 页面在 1420，API 在我们这个端口，
+            //    前端靠它知道该 fetch 谁（否则会打到 vite 上，拿到 index.html）。
             let next = format!(
-                "{origin}/view?file={}&token={}",
+                "{origin}/doc?file={}&token={}&api=http://127.0.0.1:{}",
                 encode(&file),
-                encode(&ctx.token)
+                encode(&ctx.token),
+                ctx.port
             );
             let html = format!(
                 r#"<!doctype html><meta charset="utf-8">
@@ -142,6 +173,9 @@ fn serve_meta(req: Request, q: &Q, cors: Option<String>) {
                 .map(|s| s.to_string_lossy().to_string())
                 .unwrap_or_default(),
             kind: kind_of(file).to_string(),
+            pages: crate::document::annotations::info(file)
+                .map(|i| i.pages)
+                .unwrap_or(0),
             size: m.len(),
         },
         _ => {
@@ -168,6 +202,65 @@ fn serve_bytes(req: Request, q: &Q, cors: Option<String>) {
         Err(e) => (404, "text/plain", format!("读不到 {file}：{e}").into_bytes()),
     };
     reply(req, code, mime, body, cors);
+}
+
+fn serve_annotations(req: Request, q: &Q, cors: Option<String>) {
+    let Some(file) = q.get("file") else {
+        return reply(req, 400, "application/json", br#"{"error":"missing file"}"#.to_vec(), cors);
+    };
+    match crate::document::annotations::read(file) {
+        Ok(list) => reply(
+            req,
+            200,
+            "application/json; charset=utf-8",
+            serde_json::to_vec(&list).unwrap_or_default(),
+            cors,
+        ),
+        Err(e) => reply(
+            req,
+            400,
+            "application/json",
+            format!(r#"{{"error":{}}}"#, serde_json::to_string(&e.to_string()).unwrap_or_default())
+                .into_bytes(),
+            cors,
+        ),
+    }
+}
+
+/// 加一条高亮（**会改文件** —— 但改的是副本，`serve_view` 已经保证）。
+fn serve_highlight(mut req: Request, cors: Option<String>) {
+    let mut body = String::new();
+    if req.as_reader().read_to_string(&mut body).is_err() {
+        return reply(req, 400, "application/json", r#"{"error":"读不到请求体"}"#.as_bytes().to_vec(), cors);
+    }
+
+    #[derive(serde::Deserialize)]
+    struct In {
+        file: String,
+        highlight: crate::document::NewHighlight,
+    }
+
+    let Ok(input) = serde_json::from_str::<In>(&body) else {
+        return reply(req, 400, "application/json", r#"{"error":"JSON 格式不对"}"#.as_bytes().to_vec(), cors);
+    };
+
+    match crate::document::annotations::add_highlight(&input.file, &input.highlight) {
+        Ok(list) => reply(
+            req,
+            200,
+            "application/json; charset=utf-8",
+            serde_json::to_vec(&list).unwrap_or_default(),
+            cors,
+        ),
+        Err(e) => reply(
+            req,
+            400,
+            "application/json",
+            format!(r#"{{"error":{}}}"#, serde_json::to_string(&e.to_string()).unwrap_or_default())
+                .into_bytes(),
+            cors,
+        ),
+    }
 }
 
 fn serve_asset(req: Request, ctx: &Arc<Ctx>, path: &str, cors: Option<String>) {

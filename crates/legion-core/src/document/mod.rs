@@ -99,15 +99,21 @@ pub fn show(original_path: &str) -> DocResult<ShowResult> {
 }
 
 /// 同上，但**副本根目录可注入**（测试用 —— 不往真的 `/tmp/legion-docs` 写）。
-pub fn show_in(original_path: &str, copy_root: &std::path::Path) -> DocResult<ShowResult> {
-    match show_mode_for(original_path) {
-        ShowMode::Inline => show_inline(original_path, copy_root),
-        ShowMode::External => show_external(original_path),
-    }
+pub fn show_in(original_path: &str, _copy_root: &std::path::Path) -> DocResult<ShowResult> {
+    // ⚠️ 一律走外部（2026-10-18 煊定：内置 viewer 不再被 `legion_show` 用）。
+    //
+    // `show_inline` 留着 —— 它是「server 起不来时的退路」和
+    // `read_current()` 的实现基础，不是死代码。
+    show_external(original_path)
 }
 
-/// PDF 那条路：开副本 + 读标注 + 记状态。
-fn show_inline(original_path: &str, copy_root: &std::path::Path) -> DocResult<ShowResult> {
+/// ⭐ **内置 viewer 那条路**：开副本 + 读标注 + 记状态。
+///
+/// ⚠️ `legion_show` **现在不再调它**（一律走外部浏览器窗口，2026-10-18 煊定）。
+/// 但它是**合法的公开入口**，有两个真实用途：
+/// 1. 外部 server 起不来时的退路
+/// 2. 「开副本 + 标注落副本」这套逻辑的正确性验证（`tests/document_show.rs`）
+pub fn show_inline(original_path: &str, copy_root: &std::path::Path) -> DocResult<ShowResult> {
     let info = match annotations::info(original_path) {
         Ok(i) => i,
         // ⚠️ 解析失败（"这个我们解析不了"）⇒ **退回外部窗口**，别直接失败。
@@ -137,9 +143,31 @@ fn show_inline(original_path: &str, copy_root: &std::path::Path) -> DocResult<Sh
     })
 }
 
-/// HTML / 其他那条路：开一个 `--app` 浏览器窗口。
+/// ⭐ **外部浏览器窗口那条路**（现在**所有类型**都走这里）。
+///
+/// 两种 URL：
+/// | renderer | 打开什么 | 谁渲染 |
+/// |---|---|---|
+/// | `OurViewer`（pdf/md） | `http://127.0.0.1:PORT/view?file=…&token=…` | 我们的 viewer |
+/// | `Browser`（html/其他） | `file:///…` | 浏览器自己 |
 fn show_external(original_path: &str) -> DocResult<ShowResult> {
-    let opts = crate::browser::OpenOptions::app(original_path).window_size(1100, 950);
+    // 先把"文件不存在"挡掉 —— 否则浏览器会开一个空白页，比报错难查
+    if !std::path::Path::new(original_path).is_file() {
+        return Err(DocError::Io(format!("文件不存在：{original_path}")));
+    }
+
+    let target = match renderer_for(original_path) {
+        Renderer::OurViewer => crate::local_server::url_for(original_path).ok_or_else(|| {
+            DocError::External(
+                "本地 HTTP server 没起来（宿主还没 init）⇒ 打不开我们的 viewer。\n\
+                 退回办法：这是集成问题，不是用户问题。"
+                    .to_string(),
+            )
+        })?,
+        Renderer::Browser => original_path.to_string(),
+    };
+
+    let opts = crate::browser::OpenOptions::url(target).window_size(1100, 950);
     let opened = crate::browser::open(opts).map_err(|e| match e {
         // 文件不存在 ⇒ 保留"是用户的问题"这个语义
         crate::browser::BrowserError::BadTarget(m) => DocError::Io(m),
@@ -175,13 +203,44 @@ pub enum ShowMode {
     External,
 }
 
-/// 根据路径判断展示方式（纯函数，可单测）。
-pub fn show_mode_for(path: &str) -> ShowMode {
-    if path.to_ascii_lowercase().ends_with(".pdf") {
-        ShowMode::Inline
+/// 这份文件该由**谁**渲染（纯函数，可单测）。
+///
+/// | 类型 | 谁渲染 | 为什么 |
+/// |---|---|---|
+/// | `.pdf` | **我们的 viewer** | pdf.js + 标注（Edge 自带的存不住标注） |
+/// | `.md` | **我们的 viewer** | ⚠️ 实测：Edge 把 `.md` 当**纯文本**显示源码，不渲染 |
+/// | `.html` / 其他 | **浏览器自己** | 浏览器渲染 HTML 是它的本职，我们别抢 |
+///
+/// ⚠️ 注意这张表**不再决定"内置还是外部"** ——
+/// 用户已定：一律开外部浏览器窗口，内置 viewer 不再由 `legion_show` 用。
+/// 这份判断只决定**外部窗口打开的是哪种 URL**：
+/// 我们的 viewer（`http://127.0.0.1:PORT/view?file=…`）还是 `file://`。
+pub fn renderer_for(path: &str) -> Renderer {
+    let lower = path.to_ascii_lowercase();
+    if lower.ends_with(".pdf") || lower.ends_with(".md") || lower.ends_with(".markdown") {
+        Renderer::OurViewer
     } else {
-        ShowMode::External
+        Renderer::Browser
     }
+}
+
+/// 谁来渲染这份文件。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Renderer {
+    /// 我们自己的 viewer 页面（PDF / Markdown）—— 经本地 HTTP server
+    OurViewer,
+    /// 浏览器原生渲染（HTML / 图片 / 其他）—— 直接 `file://`
+    Browser,
+}
+
+/// ⚠️ 兼容旧名（`show_mode_for`）：`OurViewer` 走外部 viewer，`Browser` 也走外部浏览器。
+///
+/// 两种都返回 `External` —— 因为**内置 viewer 不再被 `legion_show` 使用**。
+/// 保留 `ShowMode` 是因为 `ShowResult.mode` 还要表达"这次是怎么展示的"，
+/// 将来若 server 起不来退回内置，`Inline` 仍然有用。
+pub fn show_mode_for(path: &str) -> ShowMode {
+    let _ = path;
+    ShowMode::External
 }
 
 /// ⭐ **读回当前展示的文档**（`legion_show()` 空参数）。

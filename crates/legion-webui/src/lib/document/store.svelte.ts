@@ -41,6 +41,8 @@ let original = $state<string | null>(null);
  * 这里只留着信息（浏览器名 / CDP 端口），方便界面提示"已经在 Edge 里打开了"。
  */
 let external = $state<OpenedBrowser | null>(null);
+/** markdown 原文（`kind === "md"` 时有值；由 MarkdownView 渲染）。 */
+let markdown = $state<string | null>(null);
 /** 面板是否可见。 */
 let visible = $state(false);
 /** 状态提示（写标注成功 / 失败）。 */
@@ -70,6 +72,10 @@ export const documentStore = {
   get external() {
     return external;
   },
+  /** markdown 原文；`null` = 当前不是 markdown。 */
+  get markdown() {
+    return markdown;
+  },
   get visible() {
     return visible;
   },
@@ -86,6 +92,53 @@ export const documentStore = {
    * 三件事：读信息 → 读字节（给 pdf.js）→ 读标注（给侧栏）。
    * ⚠️ 字节只在**打开时读一次**；之后刷新标注不再碰文件字节。
    */
+  /**
+   * ⭐ **外部 viewer 的入口**：把一份文档直接加载出来显示。
+   *
+   * ## 跟 `show()` 的区别
+   *
+   * | | `show()` | `loadExternal()` |
+   * |---|---|---|
+   * | 谁调 | Tauri 里的界面（人点工具卡）/ agent 的 tool | **外部 viewer 页面自己** |
+   * | 干什么 | 决策 + 开浏览器窗口 + 开副本 | **只加载**（路径已经是服务端给好的副本） |
+   *
+   * ⚠️ 外部 viewer 里**不能**调 `show()` —— 那会又开一个新窗口（无限套娃）。
+   */
+  async loadExternal(path: string): Promise<void> {
+    status = null;
+    busy = true;
+    external = null;
+    try {
+      const meta = await ipc.call("docInfo", { path });
+      info = meta;
+      original = path;
+      editing = path; // 服务端已经保证这是副本（PDF）
+      visible = true;
+
+      if (meta.kind === "md") {
+        // markdown：拿原文（UTF-8 文本），交给 MarkdownView 渲染
+        const raw = await ipc.call("readDocFile", { path });
+        bytes = toArrayBuffer(raw);
+        markdown = new TextDecoder("utf-8").decode(bytes);
+        annotations = [];
+        return;
+      }
+
+      // PDF（或未知）：拿字节给 pdf.js
+      bytes = null;
+      const raw = await ipc.call("readDocFile", { path });
+      bytes = toArrayBuffer(raw);
+      if (bytes.byteLength === 0) throw new Error(t().docViewer.emptyFile);
+
+      annotations = await ipc.call("readDocAnnotations", { path });
+      markdown = null;
+    } catch (e) {
+      setStatus(t().docViewer.openFailed(errText(e)), true);
+    } finally {
+      busy = false;
+    }
+  },
+
   async show(path: string): Promise<void> {
     status = null;
     busy = true;

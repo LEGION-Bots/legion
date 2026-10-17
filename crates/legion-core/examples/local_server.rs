@@ -14,19 +14,28 @@ fn main() {
         .nth(1)
         .unwrap_or_else(|| "/tmp/docviewer-test.pdf".to_string());
 
+    // `--vite`：页面交给 vite（1420）供 —— 只有这种模式能验**真 viewer**。
+    let use_vite = std::env::args().any(|a| a == "--vite");
+
     println!("=== 1. 起 server ===");
     let srv = match Server::start(ServerOptions {
-        // 用"内嵌"模式但给一个假的 resolver —— 只验证路由，不验证 tauri。
-        assets: AssetSource::Embedded(std::sync::Arc::new(|path: &str| {
-            if path == "/index.html" {
-                Some((
-                    b"<!doctype html><title>legion</title><h1>fake index</h1>".to_vec(),
-                    "text/html; charset=utf-8".to_string(),
-                ))
-            } else {
-                None
+        assets: if use_vite {
+            AssetSource::Vite {
+                origin: "http://localhost:1420".to_string(),
             }
-        })),
+        } else {
+            // 内嵌模式但给一个假 resolver —— 只验证路由，不验证 tauri。
+            AssetSource::Embedded(std::sync::Arc::new(|path: &str| {
+                if path == "/index.html" {
+                    Some((
+                        b"<!doctype html><title>legion</title><h1>fake index</h1>".to_vec(),
+                        "text/html; charset=utf-8".to_string(),
+                    ))
+                } else {
+                    None
+                }
+            }))
+        },
     }) {
         Ok(s) => s,
         Err(e) => {
@@ -78,6 +87,15 @@ fn main() {
     for want in ["Referrer-Policy: no-referrer", "X-Frame-Options: DENY", "Cache-Control: no-store"] {
         let ok = hdrs.to_lowercase().contains(&want.to_lowercase());
         println!("  {} {want}", if ok { "✅" } else { "❌" });
+    }
+
+    // `--hold`：不退出，让人/浏览器去连（手验 viewer 用）
+    if std::env::args().any(|a| a == "--hold") {
+        println!("\n=== 6. 保持运行（Ctrl-C 结束）===");
+        println!("  在浏览器打开：{}", srv.url_for(&target));
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
     }
 
     println!("\n=== 5. 停掉 ===");

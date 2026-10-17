@@ -58,7 +58,7 @@ fn show_opens_a_copy_and_never_touches_the_original() {
 
     let before = std::fs::read(&orig).unwrap();
 
-    let r = document::show_in(orig.to_str().unwrap(), &copies).unwrap();
+    let r = document::show_inline(orig.to_str().unwrap(), &copies).unwrap();
     assert_eq!(r.original, orig.to_str().unwrap());
     let editing = r.editing.clone().expect("inline 模式必须有 editing");
     assert_ne!(editing, r.original, "必须开副本，不能是原件");
@@ -81,7 +81,7 @@ fn agent_annotation_lands_in_copy_not_original() {
     make_pdf(&orig);
 
     let before = std::fs::read(&orig).unwrap();
-    let r = document::show_in(orig.to_str().unwrap(), &copies).unwrap();
+    let r = document::show_inline(orig.to_str().unwrap(), &copies).unwrap();
 
     // agent 往**副本**上标
     let hl = NewHighlight {
@@ -122,7 +122,7 @@ fn read_current_reads_fresh_from_disk() {
     let orig = root.join("orig.pdf");
     make_pdf(&orig);
 
-    document::show_in(orig.to_str().unwrap(), &copies).unwrap();
+    document::show_inline(orig.to_str().unwrap(), &copies).unwrap();
 
     // 第一次读：没有标注
     let a = document::read_current().unwrap().unwrap();
@@ -158,7 +158,7 @@ fn re_show_keeps_path_and_annotations() {
     let orig = root.join("orig.pdf");
     make_pdf(&orig);
 
-    let first = document::show_in(orig.to_str().unwrap(), &copies).unwrap();
+    let first = document::show_inline(orig.to_str().unwrap(), &copies).unwrap();
     document::annotations::add_highlight(
         first.editing.as_ref().unwrap(),
         &NewHighlight {
@@ -171,7 +171,7 @@ fn re_show_keeps_path_and_annotations() {
     .unwrap();
 
     // 再 show 同一份原件（agent 第二次进来）
-    let second = document::show_in(orig.to_str().unwrap(), &copies).unwrap();
+    let second = document::show_inline(orig.to_str().unwrap(), &copies).unwrap();
     assert_eq!(second.editing, first.editing, "副本路径必须稳定");
     assert_eq!(
         second.annotations.len(),
@@ -191,7 +191,7 @@ fn cleanup_removes_copy_root() {
     let orig = root.join("orig.pdf");
     make_pdf(&orig);
 
-    document::show_in(orig.to_str().unwrap(), &copies).unwrap();
+    document::show_inline(orig.to_str().unwrap(), &copies).unwrap();
     assert!(copies.exists());
 
     document::shown::cleanup_copies(&copies).unwrap();

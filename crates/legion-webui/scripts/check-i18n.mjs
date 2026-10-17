@@ -56,6 +56,9 @@ const EXEMPT_FILES = [
   // 宿主原语层：全是 `log()` 诊断 + 开发者 Error，**不显示给用户**
   // （对比：`runtimes.svelte.ts` 的 `noUiTool` 会显示在失败 overlay 里 ⇒ 那个要国际化）
   "lib/workbench/host.ts",
+  // HTTP 适配层：全是**开发者错误**（throw Error → 进 console / 失败态），
+  // 不是 UI 文案。真正的界面文案在 ViewerApp.svelte（那里走 t()）。
+  "lib/ipc/http-adapter.ts",
 ];
 
 /** 剥掉行尾 `//` 注释（跳过 URL 里的 `//`） */

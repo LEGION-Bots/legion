@@ -370,7 +370,7 @@ async fn read_mcp_ui_resource(
 }
 
 fn main() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .manage(PlatformState {
             mcp: Arc::new(Mutex::new(McpManager::new())),
         })
@@ -395,8 +395,48 @@ fn main() {
             read_mcp_ui_resource
         ])
         .build(tauri::generate_context!())
-        .expect("error while building tauri application")
-        .run(|_app, _event| {
+        .expect("error while building tauri application");
+
+    // ⭐ **起本地 HTTP server**（给外部浏览器窗口供 viewer 页面 + 文件 API）。
+    //
+    // ## 页面从哪来 —— dev / prod 两条路
+    //
+    // | 构建 | AssetSource | 谁供页面 |
+    // |---|---|---|
+    // | dev | `Vite { origin }` | vite（1420）⇒ **白嫖 HMR** |
+    // | prod | `Embedded(getter)` | ⭐ 内嵌资源（`asset_resolver()`） |
+    //
+    // ⚠️ `getter` 是**闭包**：core 不许依赖 tauri（铁律），
+    //    所以这里把 `asset_resolver().get()` 包成「路径 → 字节」的形状传进去。
+    {
+        let handle = app.handle().clone();
+        let assets = if cfg!(debug_assertions) {
+            legion_core::local_server::AssetSource::Vite {
+                origin: "http://localhost:1420".to_string(),
+            }
+        } else {
+            legion_core::local_server::AssetSource::Embedded(std::sync::Arc::new(
+                move |path: &str| {
+                    let resolver = handle.asset_resolver();
+                    resolver.get(path.to_string()).map(|a| {
+                        let mime = a.mime_type.clone();
+                        (a.bytes, mime)
+                    })
+                },
+            ))
+        };
+
+        match legion_core::local_server::init(legion_core::local_server::ServerOptions { assets }) {
+            Ok(()) => {
+                if let Some(srv) = legion_core::local_server::global() {
+                    eprintln!("[server] http://127.0.0.1:{} （viewer 用）", srv.port);
+                }
+            }
+            Err(e) => eprintln!("[server] 起不来：{e}"),
+        }
+    }
+
+    app.run(|_app, _event| {
             // ⭐ **不跟浏览器窗口的生命周期对齐**（2026-10-17 煊定）。
             //
             // > 「浏览器进程没必要纠结跟 legion 生命周期对齐。**让用户自己关吧。**」

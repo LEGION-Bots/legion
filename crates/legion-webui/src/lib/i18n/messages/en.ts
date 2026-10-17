@@ -76,6 +76,11 @@ export const en: Messages = {
     serverHint: "Are the server (:3001) and View (:8089) both running?",
   },
 
+  viewer: {
+    missingFile: "Missing ?file= parameter",
+    loading: "Loading…",
+  },
+
   docViewer: {
     annotationsWithCount: (n) => `Annotations (${n})`,
     listTitle: "Annotations in the file",

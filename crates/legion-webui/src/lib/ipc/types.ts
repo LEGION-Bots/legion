@@ -17,12 +17,13 @@ export type UnlistenFn = () => void;
  *   - call()   —— 请求-响应（前端发起）
  *   - listen() —— 事件流（后端主动推）
  *
- * 两种实现：tauri-adapter（真）/ mock-adapter（假）。
+ * 三种实现：tauri-adapter（真 IPC）/ mock-adapter（快通道假数据）/
+ * http-adapter（**外部浏览器 viewer** —— 没有 Tauri runtime，用 fetch）。
  * 组件只认这个接口，永远不 import @tauri-apps/api。
  */
 export interface IpcAdapter {
   /** 当前适配器模式，供 UI 显示 / 测试断言 */
-  readonly mode: "tauri" | "mock";
+  readonly mode: "tauri" | "mock" | "http";
 
   /** 请求-响应 */
   call<K extends CommandName>(
