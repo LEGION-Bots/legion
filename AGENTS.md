@@ -27,6 +27,7 @@
 
 （**文档地图**：本文档 = 纪律 + 导航；`docs/design.md` = 为什么；`docs/business.md` = 商业化/合规调研；
 `docs/tool-design.md` = **tool 怎么设计**（判据与规范）；
+`docs/e2e-dogfood.md` = **让 agent 自己验慢通道**（Tauri CDP dogfood 的做法与边界）；
 ⭐ **`.ides/<name>/SKILL.md`** = **开发指引 / cookbook** —— 干这类活之前先 `skill load`；
 `docs/design/` = **UI 设计稿**（按族分目录，编号族内递增）；`docs/arch/` = **架构图**（每版一编号）。
 
@@ -84,7 +85,7 @@
 |---|---|---|
 | 跑什么 | `npm run dev`（vite，1420） | `npm run tauri dev` |
 | 数据 | **mock** | Rust 真实现 |
-| agent 能自己验吗 | ✅ CDP 能读 DOM / 点击 / 断言 | ❌ **点不动**（WKWebView） |
+| agent 能自己验吗 | ✅ CDP 能读 DOM / 点击 / 断言 | ✅ **也能了**（开 CDP 端口即可，见 [`docs/e2e-dogfood.md`](./docs/e2e-dogfood.md)） |
 | 改一次 | HMR 秒级 | Rust 重编译，分钟级 |
 
 | 你在干什么 | 走哪条 |
@@ -94,8 +95,10 @@
 | 验真 IPC / 原生行为 / 像素还原 | **慢通道**（人肉） |
 
 ⚠️ **不是"整个项目切到慢通道"** —— 日常永远按手里这件事选。
-⚠️ **agent 在慢通道点不动按钮**（实测）：慢通道的交互验收**必须由人来**，
-agent 只能起服务、看日志、截图。
+⚠️ **慢通道现在 agent 也能验了**（2026-10-18 推翻旧结论）：加一行 `additionalBrowserArgs`
+开 CDP 端口，agent 就能操作真窗口 + 调真 IPC —— 见 [`docs/e2e-dogfood.md`](./docs/e2e-dogfood.md)。
+⚠️ **但 CDP 只看得到前端**：Rust 侧 `println!`/panic、原生托盘/菜单/文件对话框**仍只能人肉**。
+（旧结论「agent 点不动 WKWebView」已废弃，别再据此绕过慢通道。）
 
 ### 1.2 改版先行：先出设计稿，再动代码 ⭐
 
@@ -231,7 +234,7 @@ legion/
 | **L1 样式** | 组件里不许有硬编码色值 | **`npm run check:tokens`**（秒级） |
 | **L1 文案** | 组件里不许有硬编码中文 | **`npm run check:i18n`**（秒级） |
 | **L2 组件 + mock** | 渲染 + 交互 + 事件状态机 | **快通道**（browser CDP） |
-| **L3 真 IPC 集成** | 真后端、真数据 | **慢通道**（人肉） |
+| **L3 真 IPC 集成** | 真后端、真数据 | **慢通道**（agent 也能自动跑了 —— 见 [`docs/e2e-dogfood.md`](./docs/e2e-dogfood.md)） |
 | **打包** | 发布验证 | 发版时 |
 
 **顺序：先 L2 定 UI，再 L3 接后端，最后才打包。**
@@ -310,7 +313,9 @@ legion/
 - ⭐ **双主题用 `light-dark(浅, 深)`**，切主题只改 `color-scheme`
 - ⭐ **调全局字号改 `--fs-base` 一处**，别去各组件打地鼠
 - ⭐ **`src-tauri` 只放壳**，业务逻辑不许进壳
-- ⭐ **慢通道的交互验收靠人肉**（agent 点不动 WKWebView，实测）
+- ⭐ **慢通道 agent 也能验了**（2026-10-18，推翻旧结论）：`additionalBrowserArgs` 开 CDP 端口
+  ⇒ 操作真窗口 + 调真 IPC，L3 不再是空白（见 [`docs/e2e-dogfood.md`](./docs/e2e-dogfood.md)）；
+  ⚠️ **CDP 只看前端**（Rust 日志 / 原生托盘菜单仍人肉）。**别再拿"点不动"当借口绕过慢通道**
 - ⭐ **打包只在发版做**（开发回路里没有打包这一步）
 - ⭐ **改动先在快通道验，再走慢通道认**
 - ⭐ **多 agent 并行：改前先 `git fetch`，推完即同步**；设计稿编号是全局资源，取号前先看远程占到几号（见 §6）
@@ -431,4 +436,5 @@ skill load <name>          ← 有就装，装完当轮可用
 | 窗口能起 | `tauri dev` 起窗口，标题 `legion`，UI 渲染正常 |
 | 真 IPC 通 | 人肉点击「调 Rust」→ 出绿字 |
 | 快通道能跑 | 浏览器 CDP 读出 `__IPC_MODE__="mock"`，点按钮返回 mock 数据 |
-| **agent 在 Tauri 窗口里点击不可靠** | 合成点击**有时能进、有时进不去**（2026-10-16 实测：左栏「设置」点得动、面板「✕」点不动）⇒ 是**不可靠**，不是"完全不行"。**交互验收仍以快通道（CDP）为准**（慢通道只用来看"有没有到界面/有没有报错"） |
+| ~~agent 在 Tauri 窗口里点击不可靠~~ | ⚠️ **2026-10-18 已推翻**。旧观测（合成点击有时进不去）是因为当时没开 CDP 端口；实测加了 `additionalBrowserArgs` 后，agent 能操作真窗口 + 调真 IPC。详见 [`docs/e2e-dogfood.md`](./docs/e2e-dogfood.md) |
+| **慢通道 agent 可自动化** | 2026-10-18 实测：`invoke('greet',{name:'e2e'})` → "来自 Rust：你好，e2e！"，URL 走 9222 CDP，`Browser: Edg/155.0.4283.60`。**但 CDP 只看前端**，Rust 日志/原生托盘菜单仍人肉 |
