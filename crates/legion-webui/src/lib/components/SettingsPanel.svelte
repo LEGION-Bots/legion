@@ -25,6 +25,8 @@
   import { getThemeStore } from "$lib/theme/theme.svelte";
   import { THEME_MODES, type ThemeMode } from "$lib/theme/mode";
   import { toolSummary } from "$lib/managers/tools";
+  import { DEV_MODE } from "$lib/shell/shell.svelte";
+  import { documentStore } from "$lib/document/store.svelte";
 
   let { open, onClose }: { open: boolean; onClose: () => void } = $props();
 
@@ -65,6 +67,55 @@
   /** Esc 关闭（纯视图行为 —— 什么时候关是界面的事，不是领域的事） */
   function onKey(e: KeyboardEvent) {
     if (e.key === "Escape" && open) onClose();
+  }
+
+  // ─────────────────────── dev 调试区（只在 dev 渲染）───────────────────────
+
+  /** `legion_theme` 模拟调用的回话（纯视图状态）。 */
+  let agentSaid = $state("");
+
+  /** `legion_show` 的调试状态（纯视图状态）。 */
+  let docPath = $state("/tmp/docviewer-test.pdf");
+  let docMsg = $state<{ text: string; error: boolean } | null>(null);
+  let docBusy = $state(false);
+
+  /**
+   * 模拟 agent 调 `legion_theme`。
+   *
+   * 表达的是**语义**：agent 调的和人点的是**同一个实现**（`theme.set`）。
+   * ⚠️ 现在直接调 store 是因为执行通路还没接；等 agent 接上，换成
+   * 「agent → 平台 → 前端生效」的通路，**动作本身不变**。
+   */
+  function simulateAgentCall() {
+    const next = THEME_MODES[(THEME_MODES.indexOf(theme.mode) + 1) % THEME_MODES.length];
+    theme.set(next);
+    agentSaid = t().settings.agentSaid(modeName(next));
+  }
+
+  /**
+   * 执行 `legion_show({path})` —— 打开一份文档给用户看。
+   *
+   * ⚠️ 这条**跟 agent 调 tool 走同一个 `legion_core::document::show`**：
+   * 一律开副本、原件永不被改。两个入口，一个实现。
+   */
+  async function openDoc() {
+    const p = docPath.trim();
+    if (!p || docBusy) return;
+    docBusy = true;
+    docMsg = null;
+    try {
+      await documentStore.show(p);
+      const name = documentStore.info?.name ?? p;
+      docMsg = { text: t().settings.docOpened(name, documentStore.info?.pages ?? 0), error: false };
+      onClose();
+    } catch (e) {
+      docMsg = {
+        text: t().settings.docOpenFailed(e instanceof Error ? e.message : String(e)),
+        error: true,
+      };
+    } finally {
+      docBusy = false;
+    }
   }
 
   /** 模式下的人类可读名（三态按钮 / agent 回话都要用） */
@@ -171,9 +222,48 @@
                 -->
                 <div class="tc-body" title={tool.description}>{toolSummary(tool.description)}</div>
               {/if}
-              <!-- ⚠️ 这里**不放任何操作按钮**（2026-10-17 煊定）：
-                   这一栏专门放「平台工具的设置」；操作入口在 dev 调试界面。
-                   判据：设置 = "这个工具怎么配"；操作 = "我现在要用它做件事"。 -->
+              <!-- ════════ ⭐ dev 调试区（只在 dev 构建里存在）════════
+
+                   2026-10-17 煊定（看图定的）：**就在这里**，每张工具卡下面。
+                   · dev 模式：显示这个工具的调试/执行按钮
+                   · prod 模式：**整块不渲染**（不是灰掉）
+                   判据是构建期 `DEV_MODE`（`import.meta.env.DEV`）。
+
+                   为什么放在卡片里（而不是另做一个"开发面板"）：
+                   看「这工具是什么」和「怎么试它」应该在同一处 ——
+                   分到两个界面去，调试时还得来回翻。
+               -->
+              {#if DEV_MODE}
+                <div class="st-dbg" data-testid="tool-debug">
+                  <span class="st-dbg-tag">dev</span>
+
+                  {#if tool.name === "legion_theme"}
+                    <button
+                      class="btn"
+                      data-testid="simulate-agent"
+                      onclick={simulateAgentCall}
+                    >▶ {t().settings.tryTool}</button>
+                    <span class="st-dbg-hint">
+                      {agentSaid || t().settings.twoDoors}
+                    </span>
+                  {:else if tool.name === "legion_show"}
+                    <input
+                      class="st-dbg-input"
+                      bind:value={docPath}
+                      placeholder={t().settings.docPathPlaceholder}
+                      onkeydown={(e) => e.key === "Enter" && openDoc()}
+                    />
+                    <button class="btn" data-testid="open-doc" onclick={openDoc} disabled={docBusy}>
+                      ▶ {t().settings.openDoc}
+                    </button>
+                    <span class="st-dbg-hint">
+                      {docMsg?.text ?? t().settings.showHint}
+                    </span>
+                  {:else}
+                    <span class="st-dbg-hint">{t().settings.noDebugYet}</span>
+                  {/if}
+                </div>
+              {/if}
             </div>
           {/each}
           {/if}
@@ -541,31 +631,48 @@
     color: var(--text-4);
   }
 
-  /* ── `legion_show` 的操作条（人的入口）── */
-  .doc-foot {
+  /* ── ⭐ dev 调试区（工具卡内部，只在 dev 构建里存在）──
+   *
+   * 视觉上跟"设置"部分拉开：虚线框 + 灰底 + 一个 dev 角标。
+   * 目的：让人一眼看出"这块不是设置，是调试"。
+   */
+  .st-dbg {
+    display: flex;
+    align-items: center;
     flex-wrap: wrap;
+    gap: 10px;
+    margin-top: 12px;
+    padding: 10px 12px;
+    border: 1px dashed var(--border);
+    border-radius: var(--r-sm);
+    background: var(--sunken);
   }
-  .doc-input {
+  .st-dbg-tag {
+    font-size: 10px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--text-4);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 1px 5px;
+  }
+  .st-dbg-input {
     flex: 1;
-    min-width: 200px;
+    min-width: 220px;
     padding: 5px 9px;
     border: 1px solid var(--border);
     border-radius: var(--r-sm);
-    background: var(--sunken);
+    background: var(--pane);
     color: var(--text-1);
     font-family: var(--font-mono, ui-monospace, monospace);
     font-size: var(--fs-meta);
   }
-  .doc-input::placeholder {
+  .st-dbg-input::placeholder {
     color: var(--text-4);
   }
-  .doc-msg {
-    margin-top: 8px;
+  .st-dbg-hint {
     font-size: var(--fs-meta);
-    color: var(--ok);
-  }
-  .doc-msg.err {
-    color: var(--danger);
+    color: var(--text-4);
   }
 
   .said {

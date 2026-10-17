@@ -23,12 +23,8 @@
   import DocViewer from "$lib/components/DocViewer.svelte";
   import { documentStore as docStoreForDev } from "$lib/document/store.svelte";
   import { DEV_MODE } from "$lib/shell/shell.svelte";
-  import { getThemeStore } from "$lib/theme/theme.svelte";
-  import { THEME_MODES } from "$lib/theme/mode";
   // alias：App 里用 documentStore，避免跟局部命名冲突
   const documentStore = docStoreForDev;
-  /** 主题 store（dev 面板里模拟 agent 调 `legion_theme` 要用） */
-  const theme = getThemeStore();
 
   const shell = createShellStore();
   const chat = createChatStore();
@@ -45,42 +41,6 @@
   /** toast 文案（纯视图状态） */
   let toast = $state("");
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
-
-  /**
-   * dev 面板里「文档查看器」的入口（**只在 dev 出现**）。
-   *
-   * ⚠️ 为什么需要它：`legion_show` 真正的调用者是 agent，
-   * 但 agent→tool 的执行体还没接（`legion-ides` 适配器不存在）。
-   * 慢通道手测时得有个能触发的地方 —— 这就是那个地方。
-   * 等 tool 执行体接上，这个入口就可以删了。
-   */
-  let docPath = $state("/tmp/docviewer-test.pdf");
-  function openDoc() {
-    const p = docPath.trim();
-    if (p) void documentStore.show(p);
-  }
-
-  /** `legion_theme` 的模拟调用结果（纯视图状态，只在 dev 用）。 */
-  let simulateSaid = $state("");
-
-  /**
-   * 模拟 agent 调 `legion_theme` —— 从设置面板搬来的（2026-10-17）。
-   *
-   * 它表达的是**语义**：agent 调的和人点的是**同一个实现**（`theme.set`）。
-   * ⚠️ 现在直接调 store 是因为执行通路还没接；等 agent 接上，换成
-   * 「agent → 平台 → 前端生效」的通路，**动作本身不变**。
-   */
-  function simulateThemeCall() {
-    const next = THEME_MODES[(THEME_MODES.indexOf(theme.mode) + 1) % THEME_MODES.length];
-    theme.set(next);
-    const name =
-      next === "auto"
-        ? t().settings.themeAuto
-        : next === "light"
-          ? t().settings.themeLight
-          : t().settings.themeDark;
-    simulateSaid = t().settings.agentSaid(name);
-  }
 
   function say(msg: string) {
     toast = msg;
@@ -202,38 +162,6 @@
         Managers <small>平台管理界面的工具面 · 骨架（只有"查"）</small>
       </h2>
       <ManagersPanel />
-
-      <h2>
-        平台工具 · 执行 <small>操作入口（设置里只放配置，不放操作）</small>
-      </h2>
-
-      <!-- ⭐ `legion_theme` 的模拟调用 —— 从设置面板搬来的（2026-10-17）。
-           表达的是**语义**：agent 调的 `legion_theme(mode)` 和人点的，是同一个实现。
-           ⚠️ 等平台工具集有了真正的执行通路（agent 接上），这块就该删。 -->
-      <div class="doc-open">
-        <button class="mini-btn" onclick={simulateThemeCall}>▶ legion_theme（切换主题）</button>
-        <span class="muted">{simulateSaid || "agent 调用的是一条命令，不是另写一套逻辑"}</span>
-      </div>
-      <div class="doc-open">
-        <input
-          bind:value={docPath}
-          placeholder="/path/to/document.pdf"
-          onkeydown={(e) => e.key === "Enter" && openDoc()}
-        />
-        <button class="mini-btn" onclick={openDoc} disabled={documentStore.busy}>
-          ▶ 打开文档
-        </button>
-        {#if documentStore.editing}
-          <span class="muted" title={documentStore.editing}>
-            editing → {documentStore.editing}
-          </span>
-        {/if}
-      </div>
-      {#if documentStore.status}
-        <div class="dev-msg" class:err={documentStore.status.error}>
-          {documentStore.status.text}
-        </div>
-      {/if}
 
       <h2>状态墙 <small>所有状态一次展现</small></h2>
       <StateWall />
