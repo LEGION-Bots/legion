@@ -409,19 +409,16 @@ fn main() {
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(|_app, event| {
-            // ⭐ 退出时清理我们 spawn 的外部浏览器进程。
+        .run(|_app, _event| {
+            // ⭐ **退出时不关浏览器窗口**（2026-10-17 煊定）。
             //
-            // 为什么必须做：浏览器是**独立进程**，legion 关了它不会跟着关
-            // ⇒ 用户机器上留一堆孤儿 Edge + 临时 profile 目录。
+            // > 「浏览器进程没必要纠结跟 legion 生命周期对齐。**让用户自己关吧。**」
             //
-            // ⚠️ 这里**只调一行**（壳归壳）：清理逻辑在
-            //    `legion_core::browser::registry`，包括 kill → wait（防僵尸）→ 删 profile。
-            if let tauri::RunEvent::ExitRequested { .. } = event {
-                let n = legion_core::browser::registry::close_all();
-                if n > 0 {
-                    eprintln!("[exit] 关掉了 {n} 个我们拉起的浏览器窗口");
-                }
-            }
+            // 理由：那是**用户看得见的窗口**，不是我们的后台资源。
+            // 替他关掉 = 他正看着的报告突然消失，比"多留一个窗口"更糟。
+            //
+            // ⚠️ 那"关 legion 后窗口留着、下次启动又开一个"会不会越堆越多？
+            //    —— 不会：`sweep_stale()` 在启动时清掉**已经没人用的**残留目录。
+            //    但**活着的浏览器一律不碰**（下面 `sweep_stale` 的判据）。
         });
 }

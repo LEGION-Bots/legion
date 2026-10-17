@@ -175,9 +175,9 @@ pub fn count() -> usize {
 /// ## 做什么
 ///
 /// 1. 扫临时目录里的 `legion-browser-*`
-/// 2. 里面有 `.owner`（记录 pid）且那个**进程还活着** ⇒ 是当前另一个实例的，**别动**
-///    （多实例场景：用户可能开了两个 legion）
-/// 3. 否则 ⇒ 杀掉占用这个目录的进程 + 删目录
+/// 2. **有进程在用它**（`ps` 查命令行，含浏览器 helper）⇒ **一律不碰**
+///    （用户可能还开着那个窗口 —— 「让用户自己关」）
+/// 3. 没有进程在用 ⇒ 纯垃圾目录，删
 ///
 /// 返回清理了几个。
 pub fn sweep_stale() -> usize {
@@ -198,16 +198,16 @@ pub fn sweep_stale() -> usize {
             continue;
         }
 
-        // 有活着的 owner ⇒ 是别的实例在用，别碰
-        if let Some(pid) = read_owner_pid(&path) {
-            if pid_alive(pid) {
-                continue;
-            }
+        // ⚠️ **只要还有进程在用这个 profile，就一律不碰**（2026-10-17 煊定）。
+        //
+        // 「让用户自己关」—— 我们**不杀活着的浏览器**，只清"已经没人用"的垃圾。
+        // 判据用 ps 查命令行（浏览器的 helper 也带同一个 --user-data-dir，
+        // 所以这一条能覆盖整个进程树）。
+        if profile_in_use(&path) {
+            continue;
         }
 
-        // 杀掉还在用这个 profile 的浏览器进程（孤儿）
-        kill_processes_using(&path);
-        // 删目录（可能被占用，多试几次）
+        // 没人用了 ⇒ 纯垃圾目录，删掉（可能被系统短暂占用，多试几次）
         for _ in 0..10 {
             if std::fs::remove_dir_all(&path).is_ok() || !path.exists() {
                 break;
@@ -222,81 +222,43 @@ pub fn sweep_stale() -> usize {
 /// profile 目录的前缀（跟 `launch.rs` 建临时目录时用的保持一致）。
 const PROFILE_PREFIX: &str = "legion-browser-";
 
-/// owner 文件：记录"谁建的"。用于多实例场景区分。
-const OWNER_FILE: &str = ".owner";
-
 fn temp_dir() -> Option<PathBuf> {
     Some(std::env::temp_dir())
 }
 
-/// 写 owner 标记（`open()` 建完 profile 后调）。
-pub(super) fn mark_owner(profile: &Path) {
-    let _ = std::fs::write(profile.join(OWNER_FILE), std::process::id().to_string());
-}
-
-fn read_owner_pid(profile: &Path) -> Option<u32> {
-    std::fs::read_to_string(profile.join(OWNER_FILE))
-        .ok()?
-        .trim()
-        .parse()
-        .ok()
-}
-
-fn pid_alive(pid: u32) -> bool {
-    #[cfg(unix)]
-    {
-        std::process::Command::new("kill")
-            .args(["-0", &pid.to_string()])
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
-    }
-    #[cfg(windows)]
-    {
-        std::process::Command::new("tasklist")
-            .args(["/FI", &format!("PID eq {pid}")])
-            .output()
-            .map(|o| String::from_utf8_lossy(&o.stdout).contains(&pid.to_string()))
-            .unwrap_or(false)
-    }
-}
-
-/// 杀掉所有用这个 profile 目录的进程。
+/// 这个 profile 目录**还有进程在用**吗？（只探测，**不杀**）
 ///
-/// ⚠️ 用 `ps` 扫命令行而不是记 pid —— 浏览器的 helper 进程是它自己 fork 的，
-///    我们只知道主进程 pid，helper 得靠命令行里的 `--user-data-dir` 认。
-fn kill_processes_using(profile: &Path) {
-    let needle = profile.to_string_lossy().to_string();
+/// 为什么用 `ps` 扫命令行而不是记 pid：浏览器的 helper 进程是它自己 fork 的，
+/// 我们只知道主进程 pid；但它们命令行里都带同一个 `--user-data-dir` ⇒ 能认出来。
+fn profile_in_use(profile: &Path) -> bool {
+    // ⚠️ 只用**目录名**匹配，不用完整路径：
+    //    macOS 上 `temp_dir()` 返回 `/var/...`，而 `ps` 里可能是 `/private/var/...`
+    //    （`/var` 是符号链接）⇒ 完整路径比较会假阴性，然后误删用户还在用的目录。
+    //    目录名带 pid + 随机后缀，足够唯一。
+    let Some(needle) = profile.file_name().map(|s| s.to_string_lossy().to_string()) else {
+        return true; // 认不出来 ⇒ 保守不删
+    };
     #[cfg(unix)]
     {
         let Ok(out) = std::process::Command::new("ps")
             .args(["-eo", "pid=,command="])
             .output()
         else {
-            return;
+            // 查不了 ⇒ 保守当成"在用"，不删（宁可留垃圾，不误删）
+            return true;
         };
-        let text = String::from_utf8_lossy(&out.stdout);
-        for line in text.lines() {
-            if !line.contains(&needle) {
-                continue;
-            }
-            let Some(pid) = line.split_whitespace().next() else {
-                continue;
-            };
-            // 别杀自己
-            if pid.parse::<u32>() == Ok(std::process::id()) {
-                continue;
-            }
-            let _ = std::process::Command::new("kill").arg(pid).status();
-        }
+        // ⚠️ 不要加"排除含自身 pid 的行"这种过滤 ——
+        //    目录名里常常带 pid（`legion-browser-xxx-<pid>`），会把自己误伤掉。
+        //    `ps` 这条命令自己的命令行里不含 profile 名，不会自我匹配。
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .any(|l| l.contains(&needle))
     }
     #[cfg(windows)]
     {
         let _ = &needle;
-        // Windows：临时实现（用 wmic 找命令行含该路径的进程）
-        let _ = std::process::Command::new("wmic")
-            .args(["process", "where", &format!("CommandLine like '%{needle}%'"), "delete"])
-            .status();
+        // Windows 上先保守处理（不确定就不清）
+        true
     }
 }
 

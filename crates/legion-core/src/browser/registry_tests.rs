@@ -168,46 +168,59 @@ fn reap_cleans_profile_of_already_exited_child() {
     //    真正的保障是 close_all / close_by_port。这条测试只保证不炸。
 }
 
-/// ⭐ **启动清扫**：上次异常退出留下的残留要被清掉。
+/// ⭐ **启动清扫**：没人用的残留目录要清掉。
 ///
 /// 这是覆盖 SIGKILL / 崩溃 / 断电的唯一办法 ——
-/// 父侧清理（`ExitRequested`）打不过这些。
+/// 父侧清理（`ExitRequested`）打不过这些，而且我们**已经不在退出时关浏览器**了。
 #[test]
-fn sweep_removes_stale_profile_without_live_owner() {
+fn sweep_removes_stale_profile_not_in_use() {
     let _g = serial();
 
-    // 造一个"上次异常退出"的残留：目录 + owner 指向一个已死的 pid
     let mut stale = std::env::temp_dir();
     stale.push(format!("{PROFILE_PREFIX}stale-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&stale);
     std::fs::create_dir_all(&stale).unwrap();
-    // 故意**不写** owner 文件 —— 覆盖"旧版本建的目录"这种情况
-    // （⚠️ 别用 pid=0 当"已死"：`kill -0 0` 是对进程组发信号，会返回成功，
-    //  被测代码会误判成"还活着"—— 这个坑我踩了）
 
-    assert!(stale.exists(), "夹具没造出来");
     let cleaned = sweep_stale();
     assert!(cleaned >= 1, "应该至少清掉 1 个，实际 {cleaned}");
     assert!(!stale.exists(), "残留目录没被清：{}", stale.display());
 }
 
-/// 有**活着的** owner 的目录不能被清（多实例场景）。
+/// ⭐ **有进程在用的目录一律不碰** —— 「让用户自己关」。
 #[test]
-fn sweep_keeps_profile_owned_by_live_process() {
+fn sweep_keeps_profile_that_some_process_is_using() {
     let _g = serial();
 
-    let mut alive = std::env::temp_dir();
-    alive.push(format!("{PROFILE_PREFIX}alive-test-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&alive);
-    std::fs::create_dir_all(&alive).unwrap();
-    // owner = 当前进程（活着）
-    std::fs::write(alive.join(OWNER_FILE), std::process::id().to_string()).unwrap();
+    let mut in_use = std::env::temp_dir();
+    in_use.push(format!("{PROFILE_PREFIX}inuse-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&in_use);
+    std::fs::create_dir_all(&in_use).unwrap();
+
+    // 造一个"命令行里带这个目录名"的进程（冒充浏览器）。
+    //
+    // ⚠️ 别用 `sh -c "sleep 30 # 路径"`：sh 会 exec 掉自己，
+    //    注释不进 ps 的命令行 ⇒ 测不出东西（踩过）。
+    //    python 的 argv 会原样保留额外参数。
+    let mut child = Command::new("python3")
+        .args(["-c", "import time; time.sleep(30)"])
+        .arg(in_use.to_string_lossy().to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn 假浏览器失败");
+
+    // 给它一点时间出现在 ps 里
+    std::thread::sleep(Duration::from_millis(400));
 
     let _ = sweep_stale();
 
     assert!(
-        alive.exists(),
-        "⚠️ 活着 owner 的目录被误清了 —— 多实例时会把别人的浏览器杀掉"
+        in_use.exists(),
+        "⚠️ 有进程在用的目录被误清了 —— 用户还开着的窗口不该被我们动"
     );
-    std::fs::remove_dir_all(&alive).ok();
+
+    let _ = child.kill();
+    let _ = child.wait();
+    std::fs::remove_dir_all(&in_use).ok();
 }
