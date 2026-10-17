@@ -15,7 +15,7 @@
  * 多份并排是**没验证过的需求**，等有人真需要再说 —— 别提前造。
  */
 
-import type { DocAnnotation, DocInfo, NewHighlight } from "../ipc/contract";
+import type { DocAnnotation, DocInfo, NewHighlight, OpenedBrowser } from "../ipc/contract";
 import { ipc } from "../ipc";
 import { t } from "../i18n/index.svelte";
 
@@ -34,6 +34,13 @@ let bytes = $state<ArrayBuffer | null>(null);
 let editing = $state<string | null>(null);
 /** 用户的原件（只用来显示"这是从哪来的"，不读写）。 */
 let original = $state<string | null>(null);
+/**
+ * 最近一次打开的**外部浏览器窗口**（HTML 报告走这条）。
+ *
+ * ⚠️ 我们**不管它的生命周期** —— 用户自己关，或者下次打开时换一个。
+ * 这里只留着信息（浏览器名 / CDP 端口），方便界面提示"已经在 Edge 里打开了"。
+ */
+let external = $state<OpenedBrowser | null>(null);
 /** 面板是否可见。 */
 let visible = $state(false);
 /** 状态提示（写标注成功 / 失败）。 */
@@ -59,6 +66,10 @@ export const documentStore = {
   get original() {
     return original;
   },
+  /** 最近打开的外部浏览器窗口（HTML 报告）；`null` = 没开过。 */
+  get external() {
+    return external;
+  },
   get visible() {
     return visible;
   },
@@ -79,6 +90,33 @@ export const documentStore = {
     status = null;
     busy = true;
     try {
+      // ⭐ 第零步：这个文件该走内置 viewer 还是外部浏览器窗口？
+      //
+      // | 类型 | 走哪 | 为什么 |
+      // |---|---|---|
+      // | PDF  | 内置 viewer | 要标注，得我们自己控制写入时机 |
+      // | HTML | 外部 --app 窗口 | 报告的价值就在样式，塞进 iframe 显示不出该有的样子 |
+      //
+      // ⚠️ 判断在 Rust（`document::show_mode_for`，有单测），
+      //    前端只按结果分流 —— 规则写一处，两个入口（人/agent）共用。
+      const mode = await ipc.call("showMode", { path });
+      if (mode === "external") {
+        // ⚠️ 先清掉内置 viewer 的状态 ——
+        //    否则"刚看完 PDF、再开一份 HTML 报告"时，viewer 会留着上一份 PDF 的残留
+        //    （info/bytes 还在），用户会看到两个东西同时"打开着"。
+        info = null;
+        bytes = null;
+        editing = null;
+        original = null;
+        annotations = [];
+        visible = false;
+
+        const opened = await ipc.call("openExternal", { path });
+        external = opened;
+        setStatus(t().docViewer.openedExternal(opened.browser.name));
+        return; // 外部窗口，不用内置 viewer
+      }
+
       // ⭐ 第一步：开副本。Rust 侧决定 editing（原件永不被改），并记进进程内状态。
       const r = await ipc.call("showDoc", { path });
       editing = r.editing;
@@ -152,6 +190,7 @@ export const documentStore = {
     bytes = null;
     editing = null;
     original = null;
+    external = null;
     status = null;
   },
 };

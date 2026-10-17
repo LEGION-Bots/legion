@@ -80,6 +80,23 @@ export type DocInfo = {
 };
 
 /**
+ * 一个已经起来的外部浏览器窗口（`--app` 模式）。
+ *
+ * 跟 `legion-core::browser::OpenedBrowser` 对齐。
+ */
+export type OpenedBrowser = {
+  browser: { name: string; path: string };
+  /** CDP 端口（已确认就绪）—— 将来要做 CDP 操作就用它 */
+  cdpPort: number;
+  profile: string;
+  /** profile 是不是我们建的临时目录（关掉时会一并删） */
+  tempProfile: boolean;
+  pid: number;
+  /** 实际打开的 URL（本地路径已转成 `file://`） */
+  url: string;
+};
+
+/**
  * ⭐ `legion_show` 的结果。
  *
  * **一个 tool 两个面**：agent 拿到的是同一个形状，界面拿到的也是。
@@ -302,6 +319,21 @@ export interface Commands {
   readCurrentDoc: {
     args: Record<string, never>;
     result: ShowResult | null;
+  };
+  /**
+   * ⭐ **用外部浏览器窗口展示**（`--app`，无地址栏 / 标签栏）。
+   *
+   * 定位系统 Chromium 系浏览器（Edge 优先）+ 独立 profile + 等 CDP 就绪。
+   * 用于 HTML 报告这类"样式就是价值"的产物 —— 塞进 iframe 显示不出它该有的样子。
+   */
+  openExternal: {
+    args: { path: string };
+    result: OpenedBrowser;
+  };
+  /** 这个文件该用哪种方式展示：`inline`（内置 viewer）/ `external`（浏览器窗口）。 */
+  showMode: {
+    args: { path: string };
+    result: "inline" | "external";
   };
   /** 读文档基本信息（页数 / 大小）。 */
   docInfo: {

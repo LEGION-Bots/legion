@@ -88,6 +88,7 @@ export const en: Messages = {
     pageOf: (page, total) => `Page ${page} / ${total}`,
     zoom: (pct) => `${pct}%`,
     close: "Close document",
+    openedExternal: (browser) => `Opened in ${browser}`,
     loading: "Opening document…",
     openFailed: (why) => `Could not open: ${why}`,
     refreshFailed: (why) => `Could not refresh annotations: ${why}`,

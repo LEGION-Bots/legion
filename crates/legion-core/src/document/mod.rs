@@ -81,6 +81,34 @@ pub fn show_in(original_path: &str, copy_root: &std::path::Path) -> DocResult<Sh
     })
 }
 
+/// 这个文件该用**哪种方式**展示给用户。
+///
+/// ## 为什么按类型分（不是瞎猜，是"两种文件只有一种可行做法"）
+///
+/// | 类型 | 走哪 | 为什么 |
+/// |---|---|---|
+/// | **PDF** | 内置 viewer（Svelte + pdf.js） | 要**标注**：我们控制写入时机，用户标完立刻落盘。<br>⚠️ 实测：Edge 里画的标注**不自动保存**（原文件 mtime/md5 都不变，只在内存） |
+/// | **HTML** | 外部 `--app` 窗口 | 报告的价值就在样式（KPI 卡片、并排表格、提示框）。<br>塞进 iframe 要处理隔离/脚本/CSP，而且显示不出它该有的样子 |
+///
+/// 其余类型（md / txt / 未知）⇒ 外部窗口：交给浏览器，它比我们会渲染。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ShowMode {
+    /// 内置 viewer（能标注）
+    Inline,
+    /// 外部浏览器窗口（`--app`，干净无边框）
+    External,
+}
+
+/// 根据路径判断展示方式（纯函数，可单测）。
+pub fn show_mode_for(path: &str) -> ShowMode {
+    if path.to_ascii_lowercase().ends_with(".pdf") {
+        ShowMode::Inline
+    } else {
+        ShowMode::External
+    }
+}
+
 /// ⭐ **读回当前展示的文档**（`legion_show()` 空参数）。
 ///
 /// ⚠️ **必须现读文件，不能缓存**：用户可能在别的阅读器里改过标注，

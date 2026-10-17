@@ -125,6 +125,26 @@ export const mockHandlers: MockHandlers = {
       : null;
   },
 
+  // ⚠️ **浏览器窗口在 mock 里开不出来**（浏览器环境没有子进程）。
+  //    这里只回一个形状正确的假结果，让 UI 逻辑能走通；
+  //    "真能拉起 Edge"只能慢通道验（`cargo run --example browser` 也行）。
+  openExternal: async ({ path }) => {
+    await maybeDelay();
+    return {
+      browser: { name: "Edge", path: "/Applications/Microsoft Edge.app/…" },
+      cdpPort: 9333,
+      profile: "/tmp/legion-browser-mock",
+      tempProfile: true,
+      pid: 0,
+      url: `file://${path}`,
+    };
+  },
+
+  showMode: async ({ path }) => {
+    await maybeDelay();
+    return path.toLowerCase().endsWith(".pdf") ? ("inline" as const) : ("external" as const);
+  },
+
   docInfo: async ({ path }) => {
     await maybeDelay();
     return {

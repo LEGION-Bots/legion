@@ -12,10 +12,12 @@ rust-version.workspace = true
 # ⚠️ 下面这些**都不是 Tauri**，都是普通 Rust 库 —— 所以判据仍然成立。
 #    加依赖时问一句：**它是不是把 tauri 拖进来了？**（是 ⇒ 越线，不许加）
 [dependencies]
+browser-locations-core = "2"
 lopdf = "0.45"
 serde = { version = "1", features = ["derive"] }
 # MCP 协议是 JSON-RPC ⇒ 必须能解 JSON
 serde_json = "1"
+tempfile = "3"
 # ⭐ HTTP 传输（MCP 的另一种传输方式；stdio 走 std::process，不需要库）。
 #    判据：**传输层必须在 Rust**（stdio 前端物理做不到）⇒ 两种传输都得在这儿。
 #    ⚠️ 它是【阻塞】客户端 —— 骨架期够用（MCP 是请求-响应）。
@@ -23,4 +25,4 @@ serde_json = "1"
 ureq = "3.4.2"
 
 [dev-dependencies]
-tempfile = "3"
+# （tempfile 已升为正式依赖 —— 独立浏览器 profile 要用）

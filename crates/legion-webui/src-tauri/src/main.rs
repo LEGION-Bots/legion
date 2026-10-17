@@ -183,6 +183,31 @@ fn read_current_doc() -> Result<Option<legion_core::document::ShowResult>, Strin
     legion_core::document::read_current().map_err(|e| e.to_string())
 }
 
+/// ⭐ **用外部浏览器窗口展示一个文件**（HTML 报告 / 任意浏览器能渲染的东西）。
+///
+/// `--app` 模式：没有地址栏 / 标签栏 / 工具栏 —— 用户看到的只有内容本身。
+/// 走 `legion_core::browser`（定位系统浏览器 + 独立 profile + 等 CDP 就绪）。
+///
+/// ⚠️ 重活进线程池：定位要扫磁盘、等 CDP 要轮询（最长 15s），同步会卡住 IPC。
+#[tauri::command]
+async fn open_external(path: String) -> Result<legion_core::browser::OpenedBrowser, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let opts = legion_core::browser::OpenOptions::app(&path).window_size(1100, 950);
+        legion_core::browser::open(opts).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("后台任务失败：{e}"))?
+}
+
+/// 判断一个文件该用哪种方式展示（`inline` = 内置 viewer / `external` = 浏览器窗口）。
+#[tauri::command]
+fn show_mode(path: String) -> String {
+    match legion_core::document::show_mode_for(&path) {
+        legion_core::document::ShowMode::Inline => "inline".to_string(),
+        legion_core::document::ShowMode::External => "external".to_string(),
+    }
+}
+
 /// 读文档基本信息（页数 / 大小）。
 #[tauri::command]
 fn doc_info(path: String) -> Result<legion_core::document::DocInfo, String> {
@@ -356,6 +381,8 @@ fn main() {
             list_platform_tools,
             show_doc,
             read_current_doc,
+            open_external,
+            show_mode,
             doc_info,
             read_doc_file,
             read_doc_annotations,

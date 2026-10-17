@@ -137,6 +137,8 @@ export const zh = {
     zoom: (pct: number) => `${pct}%`,
     /** 关掉文档 */
     close: "关掉文档",
+    /** 已经在外部浏览器里打开了 */
+    openedExternal: (browser: string) => `已在 ${browser} 里打开`,
     /** 打开中 */
     loading: "正在打开文档…",
     /** 打开失败（后面跟原因） */

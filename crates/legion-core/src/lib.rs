@@ -37,6 +37,11 @@
 //! （将来做配置修改 / 管理时，能找到它就"信手拈来"。）
 
 pub mod authority;
+/// ⭐ **浏览器能力**：定位系统 Chromium 系浏览器、拉起独立窗口、等 CDP 就绪。
+///
+/// 判据：至少三类场景要用它（展示 HTML 报告 / agent 驱动真浏览器 / 打开 PDF），
+/// 每个 tool 各写一遍必然有人漏 `--user-data-dir`（然后 CDP 永远连不上）。
+pub mod browser;
 /// ⭐ **文档域**：PDF 标注的读写（供 `legion_show` 用）。
 /// 判据：文件 IO 在 Rust 一次做完，只把标注 JSON 传给前端。
 pub mod document;

@@ -1,0 +1,267 @@
+//! ⭐ **浏览器能力** —— 定位系统 Chromium 系浏览器、拉起独立窗口、等 CDP 就绪。
+//!
+//! ## 为什么这是一个「平台能力」而不是某个 tool 的私事
+//!
+//! 至少三类场景要用它：
+//!
+//! | 场景 | 用什么 |
+//! |---|---|
+//! | 把 HTML 报告展示给用户（无地址栏的干净窗口） | `--app` 模式 |
+//! | 让 agent 驱动一个真浏览器（点、读、截图） | CDP |
+//! | 打开 PDF 让用户自己看/标注 | `--app` 或普通窗口 |
+//!
+//! ⇒ 每个 tool 各写一遍 = 浏览器发现逻辑要维护 N 份，而且**每家都漏一样东西**
+//!   （漏 `--user-data-dir` ⇒ CDP 连不上；漏 `--no-first-run` ⇒ 弹欢迎页）。
+//!
+//! ## ⚠️ 两个必须踩对的地方（都是「不报错、只是连不上」）
+//!
+//! 1. **必须给独立的 `--user-data-dir`**。
+//!    用户默认 profile 已经被他自己的浏览器占用时，Chrome/Edge **会忽略**
+//!    `--remote-debugging-port`（新进程直接并入已有实例）⇒ 端口永远不通。
+//!    用临时目录既解决这个问题，又保证**不碰用户的浏览器配置**。
+//! 2. **浏览器发现不要自己写**。交给 `browser-locations-core`
+//!    （环境变量 → well-known 安装路径 → PATH 兜底，多平台）。
+//!    ⚠️ **只挑 Chromium 系** —— Firefox / Safari 不支持 CDP。
+//!
+//! ## 分层
+//!
+//! ```
+//! mod.rs      ← 语义层：locate() / open()  ← 调用方只用这两个
+//! launch.rs   ← 实现层：进程启动 + CDP 探测
+//! ```
+
+pub mod launch;
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+/// 一个可用的浏览器。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserSpec {
+    /// 显示名（`Edge` / `Chrome` / …）
+    pub name: String,
+    /// 可执行文件绝对路径
+    pub path: PathBuf,
+}
+
+/// 打开浏览器的选项。
+#[derive(Debug, Clone)]
+pub struct OpenOptions {
+    /// 要打开的目标：**URL 或本地文件路径**（本地路径会自动转 `file://`）
+    pub target: String,
+    /// ⭐ `true` = `--app=` 无边框应用窗口（没有地址栏/标签栏/工具栏）。
+    ///
+    /// | 用什么 | 什么时候 |
+    /// |---|---|
+    /// | `true` | 展示产物（报告 / 文档）—— 用户看到的只有内容本身 |
+    /// | `false` | 需要用户能导航（点链接跳走、开新标签） |
+    pub app_mode: bool,
+    /// 窗口尺寸（`app_mode` 下才有意义；`None` = 用浏览器默认）
+    pub window: Option<(u32, u32)>,
+    /// CDP 端口。`None` = 自动找空闲（从 9333 起扫）
+    pub cdp_port: Option<u16>,
+    /// 用户数据目录。`None` = 建一个临时目录（**推荐**，见模块注释的坑 1）
+    pub profile: Option<PathBuf>,
+}
+
+impl OpenOptions {
+    /// 打开一个本地文件（`--app` 窗口，适合展示产物）。
+    pub fn app(path: impl AsRef<Path>) -> Self {
+        Self {
+            target: path.as_ref().to_string_lossy().to_string(),
+            app_mode: true,
+            window: None,
+            cdp_port: None,
+            profile: None,
+        }
+    }
+
+    /// 打开一个 URL（普通窗口，用户可以导航）。
+    pub fn url(url: impl Into<String>) -> Self {
+        Self {
+            target: url.into(),
+            app_mode: false,
+            window: None,
+            cdp_port: None,
+            profile: None,
+        }
+    }
+
+    pub fn window_size(mut self, w: u32, h: u32) -> Self {
+        self.window = Some((w, h));
+        self
+    }
+}
+
+/// 一个已经起来的浏览器。
+///
+/// ⚠️ **它不会因为被 drop 而退出** —— 进程在后台独立运行。
+/// 要关掉它，调 [`OpenedBrowser::close`]。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+// ⚠️ camelCase：前端契约（`contract.ts`）用的就是 camelCase，
+//    Tauri 的 IPC 参数名会自动转，但**返回值里的字段名不会**（serde 直接序列化）。
+#[serde(rename_all = "camelCase")]
+pub struct OpenedBrowser {
+    pub browser: BrowserSpec,
+    /// CDP 端口（已确认就绪）
+    pub cdp_port: u16,
+    /// 这次用的用户数据目录
+    pub profile: PathBuf,
+    /// ⚠️ `true` = profile 是我们建的临时目录 ⇒ [`close`] 时一并删掉
+    /// （否则反复打开会一直往 /tmp 堆临时目录）
+    pub temp_profile: bool,
+    /// 进程 id
+    pub pid: u32,
+    /// 实际打开的 URL（本地路径已转成 `file://`）
+    pub url: String,
+}
+
+impl OpenedBrowser {
+    /// 关掉这个浏览器窗口。
+    ///
+    /// 优先走 CDP 的 **HTTP** `/json/close/{id}`（对 Edge 的多进程架构比 kill 可靠），
+    /// 失败再退回 `kill`。
+    ///
+    /// ⚠️ 返回 `bool` 表示「有没有真的关掉」，不是成功/失败 ——
+    /// 用户可能自己先关掉了，那也算关掉。
+    pub fn close(&self) -> bool {
+        let closed = launch::close_all_targets(self.cdp_port) || kill_pid(self.pid);
+        if closed && self.temp_profile {
+            // 给浏览器一点时间释放文件锁；删不掉也不算失败（/tmp 有系统清理）
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let _ = std::fs::remove_dir_all(&self.profile);
+        }
+        closed
+    }
+
+    /// 主页面（URL 跟我们打开的那个最接近的 page target）。
+    ///
+    /// ⚠️ `/json/list` 里会混进浏览器自带的扩展页（`background_page`），
+    /// 直接取 `[0]` 会拿到扩展。这个方法只挑 **page**，并优先匹配我们的 URL。
+    pub fn page(&self) -> BrowserResult<Option<CdpTarget>> {
+        let ts = self.targets()?;
+        let pages: Vec<CdpTarget> = ts.into_iter().filter(|t| t.kind == "page").collect();
+        if let Some(t) = pages.iter().find(|t| t.url == self.url) {
+            return Ok(Some(t.clone()));
+        }
+        Ok(pages.into_iter().next())
+    }
+
+    /// 这个窗口里现在有哪些页面（CDP `/json/list`）。
+    pub fn targets(&self) -> Result<Vec<CdpTarget>, BrowserError> {
+        launch::list_targets(self.cdp_port)
+    }
+}
+
+/// CDP 的一个 target（通常就是一个页面）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CdpTarget {
+    pub id: String,
+    /// `page` / `iframe` / `service_worker` …
+    pub kind: String,
+    pub title: String,
+    pub url: String,
+    /// 连这个页面用的 WebSocket 地址（将来要做 eval/screenshot 就用它）
+    pub web_socket_debugger_url: String,
+}
+
+/// 浏览器能力的错误。
+#[derive(Debug)]
+pub enum BrowserError {
+    /// 系统里没有任何可用的 Chromium 系浏览器
+    NotFound(String),
+    /// 启动进程失败
+    Launch(String),
+    /// CDP 端口没在超时内就绪
+    CdpTimeout { port: u16, seconds: u64 },
+    /// CDP 请求失败
+    Cdp(String),
+    /// 目标文件/路径不存在
+    BadTarget(String),
+}
+
+impl std::fmt::Display for BrowserError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotFound(s) => write!(f, "{s}"),
+            Self::Launch(s) => write!(f, "启动浏览器失败：{s}"),
+            Self::CdpTimeout { port, seconds } => {
+                write!(f, "CDP 端口 {port} 在 {seconds}s 内没就绪（浏览器可能没起来）")
+            }
+            Self::Cdp(s) => write!(f, "CDP 请求失败：{s}"),
+            Self::BadTarget(s) => write!(f, "{s}"),
+        }
+    }
+}
+
+impl std::error::Error for BrowserError {}
+
+pub type BrowserResult<T> = Result<T, BrowserError>;
+
+// ─────────────────────── 语义层 ───────────────────────
+
+/// 找系统里的 Chromium 系浏览器（**Edge 优先**）。
+///
+/// ## 优先级与理由
+///
+/// | 顺序 | 浏览器 | 为什么排这儿 |
+/// |---|---|---|
+/// | 1 | **Edge** | Windows 自带；macOS 上也常装；对 PDF 的支持最好 |
+/// | 2 | Chrome | 最普及 |
+/// | 3 | Chromium / Brave / Opera / Vivaldi | 都是 Chromium 内核，都能连 CDP |
+///
+/// ⚠️ **不含 Firefox / Safari**：它们不走 CDP（Firefox 有自己的一套，Safari 走 WebDriver）。
+///
+/// ⚠️ **找不到就直接报错**，不兜底猜路径 ——
+/// 该由用户决定装哪个（同一个判据：我们不替用户做决策）。
+pub fn locate() -> BrowserResult<BrowserSpec> {
+    launch::locate_with(&[
+        "Edge", "Chrome", "Chromium", "Brave", "Opera", "Vivaldi",
+    ])
+}
+
+/// 同上，但**自定义优先级**（名字见 [`locate`] 注释的表）。
+pub fn locate_with(preferences: &[&str]) -> BrowserResult<BrowserSpec> {
+    launch::locate_with(preferences)
+}
+
+/// ⭐ **打开浏览器**（定位 → 启动 → 等 CDP 就绪，一步到位）。
+///
+/// 返回的 [`OpenedBrowser`] 里带着 `cdp_port` —— 之后要做 CDP 操作就用它。
+pub fn open(opts: OpenOptions) -> BrowserResult<OpenedBrowser> {
+    let browser = locate()?;
+    open_with(&browser, opts)
+}
+
+/// 用指定的浏览器打开（跳过定位 —— 测试/重复打开时省一次扫描）。
+pub fn open_with(browser: &BrowserSpec, opts: OpenOptions) -> BrowserResult<OpenedBrowser> {
+    launch::open(browser, opts)
+}
+
+/// 本地路径 → `file://` URL（纯函数，可单测）。
+///
+/// 已经是 `http://` / `https://` / `file://` 的原样返回。
+pub fn to_file_url(target: &str) -> String {
+    launch::to_file_url(target)
+}
+
+fn kill_pid(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        std::process::Command::new("kill")
+            .arg(pid.to_string())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+    #[cfg(windows)]
+    {
+        std::process::Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/F"])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+}
