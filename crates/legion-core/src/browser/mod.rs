@@ -25,12 +25,15 @@
 //!
 //! ## 分层
 //!
-//! ```
-//! mod.rs      ← 语义层：locate() / open()  ← 调用方只用这两个
-//! launch.rs   ← 实现层：进程启动 + CDP 探测
+//! ```text
+//! mod.rs       ← 语义层：locate() / open()  ← 调用方只用这两个
+//! launch.rs    ← 实现层：进程启动 + CDP 探测
+//! registry.rs  ← 进程登记：防僵尸 / 防孤儿（退出时清理）
 //! ```
 
 pub mod launch;
+/// ⭐ 我们 spawn 的浏览器进程的登记表（防僵尸 / 防孤儿）。
+pub mod registry;
 
 use std::path::{Path, PathBuf};
 
@@ -127,13 +130,18 @@ impl OpenedBrowser {
     /// ⚠️ 返回 `bool` 表示「有没有真的关掉」，不是成功/失败 ——
     /// 用户可能自己先关掉了，那也算关掉。
     pub fn close(&self) -> bool {
-        let closed = launch::close_all_targets(self.cdp_port) || kill_pid(self.pid);
-        if closed && self.temp_profile {
-            // 给浏览器一点时间释放文件锁；删不掉也不算失败（/tmp 有系统清理）
-            std::thread::sleep(std::time::Duration::from_millis(300));
-            let _ = std::fs::remove_dir_all(&self.profile);
-        }
-        closed
+        // ⚠️ 先试 CDP 的优雅关闭（关页面），再走登记表 kill + wait。
+        //    顺序有讲究：先请求关页面能让浏览器正常落盘 profile，
+        //    直接 kill 有可能留下半写的配置。
+        let _ = launch::close_all_targets(self.cdp_port);
+        let handled = registry::close_by_port(self.cdp_port);
+        // 用户可能自己先关了窗口（表里还在，但 try_wait 已退出）⇒ 也算关掉
+        handled || !self.is_alive()
+    }
+
+    /// 这个窗口还活着吗（进程还在不在）。
+    pub fn is_alive(&self) -> bool {
+        self.targets().is_ok()
     }
 
     /// 主页面（URL 跟我们打开的那个最接近的 page target）。
@@ -245,23 +253,4 @@ pub fn open_with(browser: &BrowserSpec, opts: OpenOptions) -> BrowserResult<Open
 /// 已经是 `http://` / `https://` / `file://` 的原样返回。
 pub fn to_file_url(target: &str) -> String {
     launch::to_file_url(target)
-}
-
-fn kill_pid(pid: u32) -> bool {
-    #[cfg(unix)]
-    {
-        std::process::Command::new("kill")
-            .arg(pid.to_string())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
-    }
-    #[cfg(windows)]
-    {
-        std::process::Command::new("taskkill")
-            .args(["/PID", &pid.to_string(), "/F"])
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
-    }
 }

@@ -133,6 +133,9 @@ pub(super) fn open(browser: &BrowserSpec, opts: OpenOptions) -> BrowserResult<Op
         .map_err(|e| BrowserError::Launch(format!("{}: {e}", browser.path.display())))?;
     let pid = child.id();
 
+    // ⭐ 立刻登记（所有权移进 registry —— 只有那里能 wait，避免 double-wait / 僵尸）
+    super::registry::register(child, port, profile.clone(), temp_profile);
+
     if !wait_cdp_ready(port, CDP_TIMEOUT_SECS) {
         return Err(BrowserError::CdpTimeout {
             port,

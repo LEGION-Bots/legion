@@ -394,6 +394,21 @@ fn main() {
             call_mcp_tool,
             read_mcp_ui_resource
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|_app, event| {
+            // ⭐ 退出时清理我们 spawn 的外部浏览器进程。
+            //
+            // 为什么必须做：浏览器是**独立进程**，legion 关了它不会跟着关
+            // ⇒ 用户机器上留一堆孤儿 Edge + 临时 profile 目录。
+            //
+            // ⚠️ 这里**只调一行**（壳归壳）：清理逻辑在
+            //    `legion_core::browser::registry`，包括 kill → wait（防僵尸）→ 删 profile。
+            if let tauri::RunEvent::ExitRequested { .. } = event {
+                let n = legion_core::browser::registry::close_all();
+                if n > 0 {
+                    eprintln!("[exit] 关掉了 {n} 个我们拉起的浏览器窗口");
+                }
+            }
+        });
 }

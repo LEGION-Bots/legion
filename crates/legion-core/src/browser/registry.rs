@@ -1,0 +1,160 @@
+//! ⭐ **我们 spawn 的浏览器进程的登记表**。
+//!
+//! ## 为什么需要它
+//!
+//! 我们拉起的是**独立进程**（不是我们自己的线程）。不登记就会出三个问题：
+//!
+//! | 问题 | 现象 |
+//! |---|---|
+//! | **不 `wait`** | 进程退出后变**僵尸**（`<defunct>`），直到 legion 自己退出 |
+//! | **退出时不清理** | legion 关了，Edge 窗口还留着 ⇒ 用户机器上堆**孤儿进程** |
+//! | 用户自己关窗口 | 我们的 `close()` 不会被调 ⇒ 临时 profile 目录残留 |
+//!
+//! ## 设计：`Child` 的所有权住在这里（单一所有权）
+//!
+//! `OpenedBrowser` 只是个**句柄**（带 `cdp_port` 做 key），真正的 `Child` 在这个表里。
+//! 这样：
+//! - 只有一个地方能 `wait`（避免 double-wait）
+//! - `close()` 按 port 找到它、kill、`wait`、删 profile、移除
+//! - 进程内状态 ⇒ 符合 AGENTS.md「读平台状态的一方必须在进程内」
+//!
+//! ## 退出时怎么办
+//!
+//! 宿主（Tauri 壳）在 `RunEvent::ExitRequested` 时调一次 [`close_all`]。
+//! ⚠️ **壳里不许写清理逻辑** —— 只准调这个函数（壳归壳）。
+
+use std::path::PathBuf;
+use std::process::Child;
+use std::sync::{Mutex, OnceLock};
+
+/// 一个我们 spawn 的浏览器。
+struct Spawned {
+    child: Child,
+    /// CDP 端口（当 key 用 —— `OpenedBrowser` 里也有这个）
+    port: u16,
+    profile: PathBuf,
+    temp_profile: bool,
+}
+
+fn table() -> &'static Mutex<Vec<Spawned>> {
+    static T: OnceLock<Mutex<Vec<Spawned>>> = OnceLock::new();
+    T.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// 登记一个刚 spawn 的浏览器（`open()` 里调）。
+pub(super) fn register(child: Child, port: u16, profile: PathBuf, temp_profile: bool) {
+    let mut t = table().lock().expect("browser 登记表锁中毒");
+    // 顺手回收已经自己退出的（用户手动关窗口的情况）
+    reap_locked(&mut t);
+    t.push(Spawned {
+        child,
+        port,
+        profile,
+        temp_profile,
+    });
+}
+
+/// 关掉指定端口的浏览器：kill → `wait` → 删临时 profile → 从表里移除。
+///
+/// 返回 `true` = 表里**有**这一条并且处理了（不管进程本来死没死）。
+pub(super) fn close_by_port(port: u16) -> bool {
+    let mut t = table().lock().expect("browser 登记表锁中毒");
+    let Some(idx) = t.iter().position(|s| s.port == port) else {
+        return false; // 不是我们 spawn 的（或者是重复 close）
+    };
+    let mut s = t.remove(idx);
+    drop(t); // 先把锁放掉，kill/wait 可能慢
+
+    terminate(&mut s);
+    true
+}
+
+/// ⭐ **退出时清理**：把所有我们 spawn 的浏览器关掉。
+///
+/// 返回关掉了几个。
+///
+/// ⚠️ 由宿主在退出流程里调用**一次**。重复调用是安全的（表空了就是 0）。
+pub fn close_all() -> usize {
+    let drained: Vec<Spawned> = {
+        let mut t = table().lock().expect("browser 登记表锁中毒");
+        std::mem::take(&mut *t)
+    };
+    let n = drained.len();
+    for mut s in drained {
+        terminate(&mut s);
+    }
+    n
+}
+
+/// 回收已经自己退出的（不关活着的）。
+///
+/// 用途：用户自己点了窗口的 ✕ ⇒ 进程没了，但它的临时 profile 还在。
+/// 下次 `register` 时顺带清理，避免长期运行积累。
+fn reap_locked(t: &mut Vec<Spawned>) {
+    let mut i = 0;
+    while i < t.len() {
+        let exited = matches!(t[i].child.try_wait(), Ok(Some(_)));
+        if exited {
+            let s = t.remove(i);
+            if s.temp_profile {
+                let _ = std::fs::remove_dir_all(&s.profile);
+            }
+            // ⚠️ 这里 child 已经被 try_wait 回收（不留僵尸）
+        } else {
+            i += 1;
+        }
+    }
+}
+
+/// kill + `wait`（必须 wait，否则变僵尸）+ 删临时 profile。
+fn terminate(s: &mut Spawned) {
+    // 先试优雅关闭：SIGTERM（macOS/Linux）
+    #[cfg(unix)]
+    {
+        let _ = std::process::Command::new("kill")
+            .arg(s.child.id().to_string())
+            .status();
+    }
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("taskkill")
+            .args(["/PID", &s.child.id().to_string(), "/T"])
+            .status();
+    }
+
+    // 给它一点时间自己退（Edge 要落盘 profile）
+    for _ in 0..20 {
+        if matches!(s.child.try_wait(), Ok(Some(_))) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+
+    // 还在 ⇒ 强杀
+    if matches!(s.child.try_wait(), Ok(None)) {
+        let _ = s.child.kill();
+    }
+    // ⭐ **必须 wait** —— 否则子进程变僵尸挂在 legion 名下
+    let _ = s.child.wait();
+
+    if s.temp_profile {
+        // 浏览器刚退出时还在写文件，稍等一下
+        for _ in 0..10 {
+            if std::fs::remove_dir_all(&s.profile).is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+}
+
+/// 现在登记着几个（调试 / 测试用）。
+pub fn count() -> usize {
+    table().lock().expect("browser 登记表锁中毒").len()
+}
+
+// ⚠️ 测试放这里而不是 `tests/`：要调 `register` / `close_by_port`（内部函数）。
+//    把它们变 pub 只为测试 = 给外部开一个不该开的口子。
+#[cfg(test)]
+#[path = "registry_tests.rs"]
+mod tests;

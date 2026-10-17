@@ -152,11 +152,17 @@
     pv.el.appendChild(canvas);
     pv.canvas = canvas;
 
-    const ctx = canvas.getContext("2d")!;
+    // ⚠️ **pdf.js 6 要求传 `canvas`，不是 `canvasContext`**。
+    //
+    // 实测（2026-10-17，慢通道）：传 `canvasContext` 会**静默渲染出空白页** ——
+    // 不报错、canvas 尺寸正常、就是没有内容。快通道看不出来（mock 那个 PDF 也白）。
+    // 类型定义里写得很清楚：`canvas` 是必需的，`canvasContext` 只是向后兼容；
+    // 而且「若必须用 context，canvas 必须传 null」。
     await page.render({
-      canvasContext: ctx,
+      canvas,
       viewport,
-      transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : null,
+      // HiDPI：canvas 物理像素放大，transform 把绘制坐标按 dpr 缩放
+      transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined,
     }).promise;
 
     // 文字层（供选中）
