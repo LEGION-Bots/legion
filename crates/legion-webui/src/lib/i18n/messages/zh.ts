@@ -147,6 +147,8 @@ export const zh = {
     written: (n: number) => `已写入文件：${n} 处`,
     /** 写入失败 */
     writeFailed: (why: string) => `写入失败：${why}`,
+    /** 文件是空的 */
+    emptyFile: "文件读出来是空的（0 字节）",
   },
 
   /**

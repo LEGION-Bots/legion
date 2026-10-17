@@ -93,6 +93,7 @@ export const en: Messages = {
     refreshFailed: (why) => `Could not refresh annotations: ${why}`,
     written: (n) => `Saved to file: ${n} mark(s)`,
     writeFailed: (why) => `Could not save: ${why}`,
+    emptyFile: "The file came back empty (0 bytes)",
   },
 
   workbenchEvent: {

@@ -21,6 +21,9 @@
   import ManagersPanel from "$lib/components/ManagersPanel.svelte";
   import SettingsPanel from "$lib/components/SettingsPanel.svelte";
   import DocViewer from "$lib/components/DocViewer.svelte";
+  import { documentStore as docStoreForDev } from "$lib/document/store.svelte";
+  // alias：App 里用 documentStore，避免跟局部命名冲突
+  const documentStore = docStoreForDev;
 
   const shell = createShellStore();
   const chat = createChatStore();
@@ -37,6 +40,20 @@
   /** toast 文案（纯视图状态） */
   let toast = $state("");
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
+
+  /**
+   * dev 面板里「文档查看器」的入口（**只在 dev 出现**）。
+   *
+   * ⚠️ 为什么需要它：`legion_show` 真正的调用者是 agent，
+   * 但 agent→tool 的执行体还没接（`legion-ides` 适配器不存在）。
+   * 慢通道手测时得有个能触发的地方 —— 这就是那个地方。
+   * 等 tool 执行体接上，这个入口就可以删了。
+   */
+  let docPath = $state("/tmp/docviewer-test.pdf");
+  function openDoc() {
+    const p = docPath.trim();
+    if (p) void documentStore.show(p);
+  }
 
   function say(msg: string) {
     toast = msg;
@@ -155,6 +172,25 @@
         Managers <small>平台管理界面的工具面 · 骨架（只有"查"）</small>
       </h2>
       <ManagersPanel />
+
+      <h2>
+        文档查看器 <small>legion_show 的入口 · 慢通道手测用</small>
+      </h2>
+      <div class="doc-open">
+        <input
+          bind:value={docPath}
+          placeholder="/path/to/document.pdf"
+          onkeydown={(e) => e.key === "Enter" && openDoc()}
+        />
+        <button class="mini-btn" onclick={openDoc} disabled={documentStore.busy}>
+          打开
+        </button>
+        {#if documentStore.info}
+          <span class="muted">
+            → {documentStore.editing}
+          </span>
+        {/if}
+      </div>
 
       <h2>状态墙 <small>所有状态一次展现</small></h2>
       <StateWall />
@@ -436,6 +472,33 @@
   .empty {
     color: var(--text-5);
     font-size: var(--fs-name);
+  }
+
+  /* dev 面板：文档查看器入口（只在 dev 出现） */
+  .doc-open {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 14px;
+  }
+  .doc-open input {
+    flex: 1;
+    max-width: 420px;
+    padding: 5px 9px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--sunken);
+    color: var(--text-1);
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 12px;
+  }
+  .doc-open .muted {
+    color: var(--text-3);
+    font-size: 11.5px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 340px;
   }
 
   /* 提示条：挂在 app 级 —— 右栏收起时也要看得见 */
