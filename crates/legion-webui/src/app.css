@@ -99,6 +99,24 @@
   /* 卡片上沿那圈极淡的高光边 —— 深色下只靠阴影浮不起来（实测） */
   --card-hi: light-dark(rgba(255, 255, 255, 0.7), rgba(255, 255, 255, 0.045));
 
+  /* ════════ ⭐ 文档查看器（2026-10-17） ════════
+   *
+   * 这些是**文档渲染**专用色，不是界面色 —— 但它们也不是"色值字面量"，
+   * 因为「高亮该多黄」「墨迹该多蓝」是**设计决策**，值得有个名字。
+   *
+   * ⚠️ 纸白（--doc-paper）在深色主题下也**偏白**：那是 PDF 纸面，
+   *    不是我们的界面底 —— 阅读器的习惯是纸永远白（跟 iframe 的默认白底同理）。
+   */
+  --doc-paper: light-dark(#ffffff, #f2f2f5); /* PDF 纸面 */
+  --doc-bg: light-dark(#e6e6ea, #0a0a0d); /* 页面区背景（比纸暗） */
+  --doc-shadow: light-dark(rgba(0, 0, 0, 0.16), rgba(0, 0, 0, 0.6));
+  --doc-item-bg: light-dark(#f7f7fa, #202028);
+  --doc-badge-bg: light-dark(#eef2fe, #1c2740);
+  --doc-selection: rgba(70, 130, 255, 0.35); /* 选中文字 */
+  --doc-ink: light-dark(#2b6ff0, #5b9dff); /* 手绘墨迹 */
+  --doc-mark: rgba(255, 214, 10, 0.42); /* 用户高亮 */
+  --doc-mark-agent: rgba(120, 200, 255, 0.38); /* agent 标的高亮（一眼分清谁标的） */
+
   /* ════════ 圆角 ════════ */
   --r-win: 14px;
   --r-pane: 12px;

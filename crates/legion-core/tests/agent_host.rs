@@ -168,7 +168,17 @@ fn 平台工具和工作台工具是两列_来源分得开() {
         .collect();
 
     assert!(!wb_tools.contains(&"legion_theme"), "平台工具漏进工作台那一列了");
-    assert_eq!(got[0].platform_tools.len(), 1, "内置集现在只有一条");
+
+    // ⚠️ 断言**语义**（哪些工具在），不写死数量 ——
+    //    数量会随「加一条平台工具」而变，那不是回归，是这个集在长大。
+    //    （2026-10-17：加 `legion_show` 时这条断言挂了，它写死 len == 1。）
+    let names: Vec<&str> = got[0]
+        .platform_tools
+        .iter()
+        .map(|t| t.name.as_str())
+        .collect();
+    assert!(names.contains(&"legion_theme"), "主题工具不在内置集里");
+    assert!(!names.is_empty(), "内置集不该是空的");
 }
 
 #[test]

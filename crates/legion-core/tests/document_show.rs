@@ -1,0 +1,200 @@
+//! `legion_show` 的**语义层**测试：一律开副本 / 状态住进程内 / 读回现读文件。
+
+use std::sync::Mutex;
+
+use legion_core::document::{self, NewHighlight};
+
+/// ⚠️ `shown` 是**进程内全局状态**（这是设计，不是缺陷：agent 要读得到）。
+/// 所以涉及它的测试必须**串行**，否则会互相把 `current` 清掉。
+static SERIAL: Mutex<()> = Mutex::new(());
+
+fn tmp_root(tag: &str) -> std::path::PathBuf {
+    let mut p = std::env::temp_dir();
+    p.push(format!("legion-show-test-{}-{tag}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&p);
+    std::fs::create_dir_all(&p).unwrap();
+    p
+}
+
+/// 造一份 2 页 PDF（自包含，不依赖仓库外文件）。
+fn make_pdf(path: &std::path::Path) {
+    use lopdf::content::Content;
+    use lopdf::{dictionary, Dictionary, Document, Object, Stream};
+
+    let mut doc = Document::with_version("1.5");
+    let pages_id = doc.new_object_id();
+    let mut kids: Vec<Object> = Vec::new();
+
+    for _ in 0..2 {
+        let content = Content { operations: vec![] };
+        let stream = Stream::new(Dictionary::new(), content.encode().unwrap());
+        let cid = doc.add_object(stream);
+        let pid = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            "Contents" => cid,
+        });
+        kids.push(pid.into());
+    }
+    doc.objects.insert(
+        pages_id,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages", "Kids" => kids, "Count" => 2i64,
+        }),
+    );
+    let cat = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    doc.trailer.set("Root", cat);
+    doc.save(path).unwrap();
+}
+
+#[test]
+fn show_opens_a_copy_and_never_touches_the_original() {
+    let _g = SERIAL.lock().unwrap();
+    let root = tmp_root("show");
+    let copies = root.join("copies");
+    let orig = root.join("orig.pdf");
+    make_pdf(&orig);
+
+    let before = std::fs::read(&orig).unwrap();
+
+    let r = document::show_in(orig.to_str().unwrap(), &copies).unwrap();
+    assert_eq!(r.original, orig.to_str().unwrap());
+    assert_ne!(r.editing, r.original, "必须开副本，不能是原件");
+    assert!(std::path::Path::new(&r.editing).exists());
+    assert_eq!(r.pages, 2);
+
+    // ⭐ 原件必须**字节级不变**
+    assert_eq!(std::fs::read(&orig).unwrap(), before, "原件被动了！");
+
+    document::shown::clear();
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn agent_annotation_lands_in_copy_not_original() {
+    let _g = SERIAL.lock().unwrap();
+    let root = tmp_root("annot");
+    let copies = root.join("copies");
+    let orig = root.join("orig.pdf");
+    make_pdf(&orig);
+
+    let before = std::fs::read(&orig).unwrap();
+    let r = document::show_in(orig.to_str().unwrap(), &copies).unwrap();
+
+    // agent 往**副本**上标
+    let hl = NewHighlight {
+        page: 1,
+        rects: vec![[72.0, 100.0, 300.0, 120.0]],
+        text: "agent 的批注".into(),
+        author: "legion:agent".into(),
+    };
+    document::annotations::add_highlight(&r.editing, &hl).unwrap();
+
+    // 副本上有
+    let on_copy = document::annotations::read(&r.editing).unwrap();
+    assert_eq!(on_copy.len(), 1);
+    assert_eq!(on_copy[0].content, "agent 的批注");
+
+    // ⭐ 原件上**没有**（字节都没变）
+    assert_eq!(std::fs::read(&orig).unwrap(), before);
+    let on_orig = document::annotations::read(orig.to_str().unwrap()).unwrap();
+    assert!(on_orig.is_empty(), "agent 的标注漏进原件了");
+
+    document::shown::clear();
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn read_current_returns_none_when_nothing_shown() {
+    let _g = SERIAL.lock().unwrap();
+    document::shown::clear();
+    assert!(document::read_current().unwrap().is_none());
+}
+
+#[test]
+fn read_current_reads_fresh_from_disk() {
+    let _g = SERIAL.lock().unwrap();
+    let root = tmp_root("fresh");
+    let copies = root.join("copies");
+    let orig = root.join("orig.pdf");
+    make_pdf(&orig);
+
+    document::show_in(orig.to_str().unwrap(), &copies).unwrap();
+
+    // 第一次读：没有标注
+    let a = document::read_current().unwrap().unwrap();
+    assert!(a.annotations.is_empty());
+
+    // 有人在副本上标（模拟用户 / 别的工具）
+    let cur_editing = a.editing.clone();
+    document::annotations::add_highlight(
+        &cur_editing,
+        &NewHighlight {
+            page: 2,
+            rects: vec![[50.0, 60.0, 200.0, 78.0]],
+            text: "用户后加的".into(),
+            author: String::new(),
+        },
+    )
+    .unwrap();
+
+    // ⭐ 第二次读必须看到它 —— 证明是**现读文件**，不是缓存
+    let b = document::read_current().unwrap().unwrap();
+    assert_eq!(b.annotations.len(), 1);
+    assert_eq!(b.annotations[0].content, "用户后加的");
+
+    document::shown::clear();
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn re_show_keeps_path_and_annotations() {
+    let _g = SERIAL.lock().unwrap();
+    let root = tmp_root("reshow");
+    let copies = root.join("copies");
+    let orig = root.join("orig.pdf");
+    make_pdf(&orig);
+
+    let first = document::show_in(orig.to_str().unwrap(), &copies).unwrap();
+    document::annotations::add_highlight(
+        &first.editing,
+        &NewHighlight {
+            page: 1,
+            rects: vec![[10.0, 10.0, 100.0, 30.0]],
+            text: "第一次标的".into(),
+            author: "legion:agent".into(),
+        },
+    )
+    .unwrap();
+
+    // 再 show 同一份原件（agent 第二次进来）
+    let second = document::show_in(orig.to_str().unwrap(), &copies).unwrap();
+    assert_eq!(second.editing, first.editing, "副本路径必须稳定");
+    assert_eq!(
+        second.annotations.len(),
+        1,
+        "上次标的必须还在（否则 agent 会以为自己标的东西丢了）"
+    );
+
+    document::shown::clear();
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn cleanup_removes_copy_root() {
+    let _g = SERIAL.lock().unwrap();
+    let root = tmp_root("cleanup");
+    let copies = root.join("copies");
+    let orig = root.join("orig.pdf");
+    make_pdf(&orig);
+
+    document::show_in(orig.to_str().unwrap(), &copies).unwrap();
+    assert!(copies.exists());
+
+    document::shown::cleanup_copies(&copies).unwrap();
+    assert!(!copies.exists(), "退出时副本必须清干净");
+
+    document::shown::clear();
+    std::fs::remove_dir_all(&root).ok();
+}

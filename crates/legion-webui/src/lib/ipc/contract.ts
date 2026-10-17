@@ -38,6 +38,72 @@ export type ToolDescriptor = {
   uiResource?: string;
 };
 
+// ---------- ⭐ 文档（`legion_show` 的载体）----------
+
+/**
+ * 标注类别 —— 跟 `legion-core` 的 `AnnotationKind` **对齐**（serde rename_all = lowercase）。
+ */
+export type AnnotationKind =
+  | "highlight"
+  | "underline"
+  | "strikeout"
+  | "ink"
+  | "text"
+  | "square";
+// ⚠️ FreeText 也支持，但前端不单独渲染（按 Square 处理）—— 这里省略以保持简洁
+
+/** 一条标注。**坐标一律左上原点、y 向下**（跟界面一致，pdf.js 的转换在 store 里做）。 */
+export type DocAnnotation = {
+  /** 页码（1 起） */
+  page: number;
+  kind: AnnotationKind;
+  /** 外接矩形 `[x0, y0, x1, y1]` */
+  rect: [number, number, number, number];
+  /**
+   * ⭐ 标注里的文字 —— **agent 读到的就是它**。
+   *
+   * 用户「选文字标记」时，这里存的是选中的那段文字 ⇒ **不用 OCR**。
+   */
+  content: string;
+  /** 手绘笔画（只有 ink 有）：每笔一组点 */
+  strokes: [number, number][][];
+  /** 谁标的：`""` = 人（在阅读器里手动画的），`"legion:agent"` = agent 写的 */
+  author: string;
+};
+
+/** 一份文档的基本信息。 */
+export type DocInfo = {
+  path: string;
+  name: string;
+  pages: number;
+  size: number;
+};
+
+/**
+ * ⭐ `legion_show` 的结果。
+ *
+ * **一个 tool 两个面**：agent 拿到的是同一个形状，界面拿到的也是。
+ */
+export type ShowResult = {
+  /** 用户的原件 —— **我们永不动它** */
+  original: string;
+  /** ⭐ **该读写的那份**（副本）。用户要留，自己另存为。 */
+  editing: string;
+  pages: number;
+  /** 这份副本上现有的标注（含用户标的、agent 标的） */
+  annotations: DocAnnotation[];
+};
+
+/** 要新增的一条高亮（坐标左上原点）。 */
+export type NewHighlight = {
+  page: number;
+  /** 每行的矩形 —— 跨行选区会有多个 */
+  rects: [number, number, number, number][];
+  text: string;
+  /** agent 调用时传 `"legion:agent"` */
+  author: string;
+};
+
 // ---------- MCP（工作台那一路）----------
 
 /** 怎么连一个 MCP server（跟 core 的 `McpTransport` 对齐）。 */
@@ -208,6 +274,63 @@ export interface Commands {
   listPlatformTools: {
     args: Record<string, never>;
     result: { tools: ToolDescriptor[] };
+  };
+
+  // ============ ⭐ 文档（`legion_show` 的载体）============
+  //
+  // ## 为什么这几条在 Rust 而不是前端（2026-10-17 实测）
+  //
+  // PDF 标注的读写要**直接操作文件字节**（跨页对象图、字符串编码）。
+  // 放进 Rust 之后，**只有标注 JSON 过 IPC** —— 28MB 的 PDF 不走 JSON 序列化。
+  // （渲染用的那份字节走 `readDocFile`，一次拿完，pdf.js 直接在内存里用。）
+  //
+  // ## 为什么标注存 PDF 标准标注而不是私有 JSON
+  //
+  // 文件本身就是真相 ⇒ 不用对账；而且**用户在 Edge/Acrobat 里标的我们也读得到**。
+
+  /**
+   * ⭐ **打开一份文档给用户看**（`legion_show({path})` 的界面落点）。
+   *
+   * ⚠️ **一律开副本**：返回的 `editing` 是副本路径，原件永不被改动。
+   * 之后所有读写都用 `editing`，不要再碰 `original`。
+   */
+  showDoc: {
+    args: { path: string };
+    result: ShowResult;
+  };
+  /** ⭐ 读回当前展示的文档（`legion_show()`）。`null` = 当前没在展示。 */
+  readCurrentDoc: {
+    args: Record<string, never>;
+    result: ShowResult | null;
+  };
+  /** 读文档基本信息（页数 / 大小）。 */
+  docInfo: {
+    args: { path: string };
+    result: DocInfo;
+  };
+  /**
+   * ⭐ 读一份 PDF 的原始字节 —— **给 pdf.js 渲染用**。
+   *
+   * ⚠️ 返回的是**二进制**（Tauri 2 的 `ipc::Response`），不是 JSON。
+   * 所以 `IpcAdapter.call` 的泛型返回 `ArrayBuffer`。
+   */
+  readDocFile: {
+    args: { path: string };
+    result: ArrayBuffer;
+  };
+  /** 读这份文档里**所有**标注（含别人在 Edge 里画的）。 */
+  readDocAnnotations: {
+    args: { path: string };
+    result: DocAnnotation[];
+  };
+  /**
+   * 写入一条高亮（**会改文件**）。
+   *
+   * 返回写入后的**全部**标注 —— 前端直接刷新，不用再读一次。
+   */
+  addDocHighlight: {
+    args: { path: string; highlight: NewHighlight };
+    result: DocAnnotation[];
   };
 
   // ============ ⭐ MCP（工作台那一路 —— 真连接、要起进程）============

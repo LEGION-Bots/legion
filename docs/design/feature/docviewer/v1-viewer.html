@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>legion · docviewer/v1 preview · 文档查看器</title>
+<style>
+  /* ══════════════════════════════════════════════════════════
+     设计稿说明（给人和 agent 看的）
+     这不是最终代码，是设计意图的载体。
+     对照实现在 crates/legion-webui + crates/legion-core。
+     ══════════════════════════════════════════════════════════ */
+
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#f2f2f5, #16161b);
+    --card: light-dark(#ffffff, #1e1e26);
+    --fg: light-dark(#1a1a20, #e6e6ee);
+    --muted: light-dark(#6b6b7b, #8b8b9c);
+    --line: light-dark(#e4e4ec, #2c2c38);
+    --accent: light-dark(#2f6fed, #5b9dff);
+    --paper: #ffffff;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font: 14px/1.6 -apple-system, "SF Pro Text", system-ui, sans-serif;
+    background: var(--bg); color: var(--fg);
+    height: 100vh; display: grid; grid-template-rows: auto 1fr auto;
+    overflow: hidden;
+  }
+  code { font: 12.5px ui-monospace, "SF Mono", Menlo, monospace; }
+
+  /* ── 顶部：文档栏 ── */
+  header {
+    display: flex; align-items: center; gap: 14px;
+    padding: 0 16px; height: 46px;
+    background: var(--card); border-bottom: 1px solid var(--line);
+  }
+  header .name { font-weight: 600; font-size: 13.5px; }
+  header .badge {
+    font-size: 11px; padding: 2px 7px; border-radius: 5px;
+    background: light-dark(#eef2fe, #1c2740); color: var(--accent);
+  }
+  header .sep { width: 1px; height: 18px; background: var(--line); }
+  header .muted { color: var(--muted); font-size: 12.5px; }
+  header .spacer { flex: 1; }
+  header button {
+    background: transparent; color: var(--fg); border: 1px solid var(--line);
+    border-radius: 7px; padding: 5px 11px; font-size: 12.5px; cursor: pointer;
+  }
+  header button:hover { background: light-dark(#f4f4f8, #262630); }
+
+  /* ── 中部：页面区 + 侧栏 ── */
+  main { display: grid; grid-template-columns: 1fr 320px; overflow: hidden; }
+  #pages { overflow-y: auto; padding: 20px 0 80px; background: var(--bg); }
+  .page {
+    position: relative; margin: 0 auto 16px; width: 560px;
+    background: var(--paper); box-shadow: 0 4px 20px rgba(0,0,0,.18);
+  }
+  .page .ph { height: 740px; }
+  .annot-hint {
+    position: absolute; font-size: 11px; color: #666;
+    top: 8px; left: 10px;
+  }
+
+  /* 标注示例 */
+  .hl {
+    position: absolute; background: rgba(255,214,10,.42);
+    border-radius: 2px;
+  }
+  .ink { position: absolute; }
+
+  /* ── 侧栏：标注列表 ── */
+  aside {
+    border-left: 1px solid var(--line); background: var(--card);
+    display: flex; flex-direction: column; overflow: hidden;
+  }
+  aside h3 {
+    font-size: 11px; letter-spacing: .06em; text-transform: uppercase;
+    color: var(--muted); padding: 14px 16px 10px; font-weight: 600;
+  }
+  #list { flex: 1; overflow-y: auto; padding: 0 10px 10px; }
+  .item {
+    padding: 9px 11px; margin-bottom: 6px; border-radius: 8px;
+    background: light-dark(#f7f7fa, #24242e);
+    border: 1px solid var(--line); font-size: 12.5px;
+  }
+  .item .t { color: var(--accent); font-size: 11px; margin-bottom: 3px; display: flex; gap: 6px; }
+  .item .t .who { color: var(--muted); margin-left: auto; }
+  .item .x { line-height: 1.45; word-break: break-word; }
+
+  /* ── 底部：说明条（设计稿专用） ── */
+  footer {
+    border-top: 1px solid var(--line); background: var(--card);
+    padding: 12px 18px; font-size: 12.5px; color: var(--muted);
+    line-height: 1.65; max-height: 30vh; overflow-y: auto;
+  }
+  footer b { color: var(--fg); }
+  footer ul { padding-left: 18px; margin: 6px 0; }
+  footer li { margin: 3px 0; }
+  footer .k { color: var(--accent); font-weight: 600; }
+</style>
+</head>
+<body>
+
+<header>
+  <span class="name">津潍投标资料.pdf</span>
+  <span class="badge">legion_show</span>
+  <span class="sep"></span>
+  <span class="muted">第 2 / 61 页</span>
+  <span class="sep"></span>
+  <button>−</button><span class="muted">100%</span><button>+</button>
+  <span class="spacer"></span>
+  <span class="muted">已存 3 处标注</span>
+  <button>标注（3）</button>
+</header>
+
+<main>
+  <div id="pages">
+    <div class="page">
+      <div class="ph"></div>
+      <div class="annot-hint">（示意）第 2 页</div>
+
+      <!-- 高亮示意 -->
+      <div class="hl" style="left:80px; top:170px; width:290px; height:18px;"></div>
+      <!-- 手绘圈示意（用 SVG 画，跟真实现一致） -->
+      <svg class="ink" style="left:60px; top:60px; width:340px; height:110px;" viewBox="0 0 340 110">
+        <path d="M180 12 C 260 8, 330 30, 322 60 C 314 92, 200 104, 120 96
+                 C 40 88, 12 66, 40 44 C 66 24, 140 14, 230 18"
+              fill="none" stroke="rgba(60,130,255,.85)" stroke-width="2.2"
+              stroke-linecap="round"/>
+      </svg>
+    </div>
+    <div class="page">
+      <div class="ph"></div>
+      <div class="annot-hint">（示意）第 3 页</div>
+    </div>
+  </div>
+
+  <aside>
+    <h3>文件里的标注 · agent 读到的就是这个</h3>
+    <div id="list">
+      <div class="item">
+        <div class="t">p2 · Highlight <span class="who">user</span></div>
+        <div class="x">中国工商银行股份有限公司东莞大岭山领居支行</div>
+      </div>
+      <div class="item">
+        <div class="t">p2 · Ink <span class="who">user</span></div>
+        <div class="x">（手绘 93 点，无文字）</div>
+      </div>
+      <div class="item">
+        <div class="t">p2 · Highlight <span class="who">agent</span></div>
+        <div class="x">这里建议核对开户行名称与营业执照是否一致</div>
+      </div>
+    </div>
+  </aside>
+</main>
+
+<footer>
+  <b>设计要点</b>
+  <ul>
+    <li><span class="k">一个 tool 两个面</span>：<code>legion_show({path})</code> 给人看；
+        <code>legion_show()</code> 读回「现在展示的是什么 + 有哪些标注」给 agent。</li>
+    <li><span class="k">标注存 PDF 标准标注</span>，不是私有 JSON —— 文件本身就是真相，
+        Edge / Acrobat 画的我们也读得到，我们画的别人也读得到。</li>
+    <li><span class="k">选文字 → 结构化语义</span>：选区天然精确；手绘圈只能猜「圈住了谁」（实测不可靠）。</li>
+    <li><span class="k">谁标的</span>：agent 写的标注带 <code>legion:agent</code> 标记，界面显示来源。</li>
+    <li><span class="k">渲染走 pdf.js</span>（前端），<span class="k">读写标注走 Rust</span>（lopdf）——
+        文件 IO 不进前端，只传标注 JSON。</li>
+    <li><span class="k">形态</span>：v1 先做<b>覆盖层</b>（跟 v7 设置面板同构）；要不要常驻工作台栏，等用过再说。</li>
+  </ul>
+</footer>
+
+</body>
+</html>

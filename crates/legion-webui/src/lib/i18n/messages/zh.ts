@@ -111,6 +111,45 @@ export const zh = {
   },
 
   /**
+   * ⭐ 文档查看器（`legion_show` 的界面这一面）。
+   *
+   * 心智模型：**它不是工作台** —— 文档不按会话路由，是平台级能力。
+   */
+  docViewer: {
+    /** 顶部：标注侧栏开关（带数量） */
+    annotationsWithCount: (n: number) => `标注（${n}）`,
+    /** 侧栏标题 */
+    listTitle: "文件里的标注",
+    /** 侧栏副标题（说清"这是 agent 读到的"） */
+    listHint: "agent 读到的就是这个",
+    /** 侧栏空态 */
+    empty: "还没有标注",
+    /** 选区浮出的按钮 */
+    markSelection: "标记这段",
+    /** 读者身份 */
+    authorUser: "用户",
+    authorAgent: "agent",
+    /** 手绘墨迹的占位说明（它没有文字内容） */
+    inkNoText: "（手绘，无文字）",
+    /** 页码 */
+    pageOf: (page: number, total: number) => `第 ${page} / ${total} 页`,
+    /** 缩放 */
+    zoom: (pct: number) => `${pct}%`,
+    /** 关掉文档 */
+    close: "关掉文档",
+    /** 打开中 */
+    loading: "正在打开文档…",
+    /** 打开失败（后面跟原因） */
+    openFailed: (why: string) => `打开失败：${why}`,
+    /** 刷新标注失败 */
+    refreshFailed: (why: string) => `刷新标注失败：${why}`,
+    /** 写入成功 */
+    written: (n: number) => `已写入文件：${n} 处`,
+    /** 写入失败 */
+    writeFailed: (why: string) => `写入失败：${why}`,
+  },
+
+  /**
    * 工作台操作的**实时反馈** —— 由 `events/wire.ts` 推送到聊天区。
    * （这是用户操作后立刻看到的「系统消息」，属于产品文案。）
    */

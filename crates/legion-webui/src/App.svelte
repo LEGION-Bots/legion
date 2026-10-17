@@ -20,6 +20,7 @@
   import StateWall from "$lib/components/StateWall.svelte";
   import ManagersPanel from "$lib/components/ManagersPanel.svelte";
   import SettingsPanel from "$lib/components/SettingsPanel.svelte";
+  import DocViewer from "$lib/components/DocViewer.svelte";
 
   const shell = createShellStore();
   const chat = createChatStore();
@@ -251,6 +252,12 @@
     open={shell.activeNav === "settings"}
     onClose={() => shell.selectNav("")}
   />
+
+  <!-- ⭐ 文档查看器 —— `legion_show` 的界面这一面。
+       它**不是工作台**（判据：能不能按会话路由 = 是不是工作台；
+       文档不按会话隔离 ⇒ 平台通用能力，跟设置面板同构的覆盖层）。
+       ⚠️ 它盖在**最上层**（z-index 高于设置）：看图时别被别的面板挡着。 -->
+  <DocViewer />
 
   {#if toast}
     <div class="toast" data-testid="toast">{toast}</div>

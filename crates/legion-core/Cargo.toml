@@ -12,6 +12,7 @@ rust-version.workspace = true
 # ⚠️ 下面这些**都不是 Tauri**，都是普通 Rust 库 —— 所以判据仍然成立。
 #    加依赖时问一句：**它是不是把 tauri 拖进来了？**（是 ⇒ 越线，不许加）
 [dependencies]
+lopdf = "0.45"
 serde = { version = "1", features = ["derive"] }
 # MCP 协议是 JSON-RPC ⇒ 必须能解 JSON
 serde_json = "1"

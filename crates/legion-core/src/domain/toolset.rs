@@ -52,17 +52,51 @@ impl PlatformToolset {
     /// 现在只有一条（`legion_theme`）。加新工具 = **往这个数组里加一条**，
     /// 不用改别的地方（前端从 IPC 读，不硬编码 —— 见 `listPlatformTools`）。
     pub fn legion_default() -> Self {
-        Self::new(vec![ToolDescriptor {
-            name: "legion_theme".to_string(),
-            description: Some(
-                "读取或切换 legion 界面的主题模式（auto / light / dark）。\
-                 不带参数=读当前；带 mode 参数=切换（跟人在设置界面上点的是同一个实现）。"
-                    .to_string(),
-            ),
-            // ⚠️ 平台工具**没有界面** ⇒ 永远 None。
-            //    （`ui_resource` 是给**工作台**用的：MCP 那条路的工具才有。）
-            ui_resource: None,
-        }])
+        Self::new(vec![
+            ToolDescriptor {
+                name: "legion_theme".to_string(),
+                description: Some(
+                    "读取或切换 legion 界面的主题模式（auto / light / dark）。\
+                     不带参数=读当前；带 mode 参数=切换（跟人在设置界面上点的是同一个实现）。"
+                        .to_string(),
+                ),
+                // ⚠️ 平台工具**没有界面** ⇒ 永远 None。
+                //    （`ui_resource` 是给**工作台**用的：MCP 那条路的工具才有。）
+                ui_resource: None,
+            },
+            ToolDescriptor {
+                name: "legion_show".to_string(),
+                description: Some(
+                    "把一份文档**展示给用户看**（PDF / markdown / HTML 报告），并读写上面的标注。\n\
+                     \n\
+                     ⚠️ 这个工具是**给用户看的**，不是给你自己读的 —— \
+                     你自己要读文件请用文件读取能力。\n\
+                     \n\
+                     · `legion_show({path})` = 打开给用户看。返回里 **`editing` 是你该读写的那份**。\n\
+                     · `legion_show()` = 读回「现在展示的是哪份 + 上面有哪些标注」。\n\
+                       ⭐ 用户标完后调这个，就能拿到**用户选中的原文**（不用 OCR）。\n\
+                       ⚠️ 没有在展示文档时返回 null —— 如实说\"没有\"，别编。\n\
+                     \n\
+                     ## ⚠️ 一律开副本，你的改动不落在原件上\n\
+                     \n\
+                     `editing` 是**副本**路径（`/tmp/legion-docs/…`），`original` 是用户的原件。\n\
+                     所有读写都请用 `editing` —— **原件永远不会被你改动**。\n\
+                     \n\
+                     用户想留下标注，**他自己另存为**（viewer 的保存按钮就是另存为）。\n\
+                     如果用户要你帮他存到某个位置，你自己 copy 那份 `editing` 过去即可。\n\
+                     \n\
+                     ## 标注怎么标\n\
+                     \n\
+                     用户用鼠标选中文字标的，标注里存着**那段原文**，你直接读 `content` 就行。\n\
+                     ⚠️ 手绘圈（`ink`）的 `content` 是**空的** —— 它是笔画，没有语义。\n\
+                     不要试图从笔画坐标反推\"圈住了谁\"，那不可靠。\n\
+                     \n\
+                     适用场景：报告太长不适合刷屏聊天时，让用户自己看文档并标注重点。"
+                        .to_string(),
+                ),
+                ui_resource: None,
+            },
+        ])
     }
 
     /// 这个集里有哪几条工具（前端列表 / 注册进 agent 时都读它）。

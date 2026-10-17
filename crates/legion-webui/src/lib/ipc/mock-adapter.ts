@@ -1,3 +1,4 @@
+import { MINIMAL_PDF, MOCK_DOC_ANNOTATIONS } from "../document/fixtures";
 import type {
   Agent,
   ChatMessage,
@@ -91,6 +92,74 @@ export const mockHandlers: MockHandlers = {
   listPlatformTools: async () => {
     await maybeDelay();
     return { tools: MOCK_PLATFORM_TOOLS };
+  },
+
+  // ============ ⭐ 文档（`legion_show` 的载体）============
+  //
+  // ⚠️ **这一组 mock 也给的是夹具，而且比 MCP 那组更硬**：
+  //
+  // 浏览器里**没有真 PDF 文件、没有 Rust 的文件 IO** ⇒ 不可能真读真写。
+  // 所以这里返回一份**固定的小 PDF**（用 base64 内嵌）+ 固定标注。
+  //
+  // ⇒ 它验的是「**viewer 的 UI 能不能跑**」（pdf.js 渲染 / 文字层 / 标注层 / 侧栏），
+  //   **验不了**「Rust 读写 PDF 对不对」—— 那必须走**慢通道**（真 Tauri）。
+  //
+  // 判据（AGENTS.md §2.1）：一条命令能到达 + 每次结果一样。
+
+  showDoc: async ({ path }) => {
+    await maybeDelay();
+    const editing = `/tmp/legion-docs/mock/${path.split("/").pop() || "sample.pdf"}`;
+    MOCK_CURRENT = {
+      original: path,
+      editing,
+      pages: 3,
+      annotations: MOCK_DOC_ANNOTATIONS.map((a) => ({ ...a })),
+    };
+    return { ...MOCK_CURRENT, annotations: MOCK_CURRENT.annotations.map((a) => ({ ...a })) };
+  },
+
+  readCurrentDoc: async () => {
+    await maybeDelay();
+    return MOCK_CURRENT
+      ? { ...MOCK_CURRENT, annotations: MOCK_CURRENT.annotations.map((a) => ({ ...a })) }
+      : null;
+  },
+
+  docInfo: async ({ path }) => {
+    await maybeDelay();
+    return {
+      path,
+      name: path.split("/").pop() || "sample.pdf",
+      pages: 3,
+      size: 2048,
+    };
+  },
+
+  readDocFile: async () => {
+    await maybeDelay();
+    // 一份 3 页的最小 PDF（空白页）—— 让 pdf.js 有东西可渲染
+    return MINIMAL_PDF.buffer.slice(0) as ArrayBuffer;
+  },
+
+  readDocAnnotations: async () => {
+    await maybeDelay();
+    return MOCK_DOC_ANNOTATIONS.map((a) => ({ ...a }));
+  },
+
+  addDocHighlight: async ({ highlight }) => {
+    await maybeDelay();
+    // 追加进夹具（**初始值每次都一样**，不靠交互自己长 —— 这只是命令的夹具）
+    for (const r of highlight.rects) {
+      MOCK_DOC_ANNOTATIONS.push({
+        page: highlight.page,
+        kind: "highlight",
+        rect: r,
+        content: highlight.text,
+        strokes: [],
+        author: highlight.author,
+      });
+    }
+    return MOCK_DOC_ANNOTATIONS.map((a) => ({ ...a }));
   },
 
   // ============ MCP（工作台那一路）============
@@ -206,11 +275,19 @@ const MOCK_UI_HTML = (uri: string) => `<!doctype html>
  *
  * ⚠️ 改这里时**同步改** `crates/legion-core/src/domain/toolset.rs`。
  */
+/** mock 里"现在展示的文档"（模拟 Rust 侧的进程内状态）。 */
+let MOCK_CURRENT: import("./contract").ShowResult | null = null;
+
 export const MOCK_PLATFORM_TOOLS: ToolDescriptor[] = [
   {
     name: "legion_theme",
     description:
       "读取或切换 legion 界面的主题模式（auto / light / dark）。不带参数=读当前；带 mode 参数=切换（跟人在设置界面上点的是同一个实现）。",
+  },
+  {
+    name: "legion_show",
+    description:
+      "把一份文档展示给用户看（PDF / markdown / HTML 报告），并读写上面的标注。不带参数=读回当前展示的文档与标注。",
   },
 ];
 

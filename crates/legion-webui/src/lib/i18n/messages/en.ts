@@ -76,6 +76,25 @@ export const en: Messages = {
     serverHint: "Are the server (:3001) and View (:8089) both running?",
   },
 
+  docViewer: {
+    annotationsWithCount: (n) => `Annotations (${n})`,
+    listTitle: "Annotations in the file",
+    listHint: "this is what the agent reads",
+    empty: "No annotations yet",
+    markSelection: "Mark this",
+    authorUser: "user",
+    authorAgent: "agent",
+    inkNoText: "(freehand, no text)",
+    pageOf: (page, total) => `Page ${page} / ${total}`,
+    zoom: (pct) => `${pct}%`,
+    close: "Close document",
+    loading: "Opening document…",
+    openFailed: (why) => `Could not open: ${why}`,
+    refreshFailed: (why) => `Could not refresh annotations: ${why}`,
+    written: (n) => `Saved to file: ${n} mark(s)`,
+    writeFailed: (why) => `Could not save: ${why}`,
+  },
+
   workbenchEvent: {
     opened: (name, agent) => `Opened "${name}" · registered to ${agent}`,
     closed: (name, agent) => `Closed "${name}" · unmounted from ${agent} (history kept)`,

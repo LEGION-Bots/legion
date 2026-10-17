@@ -37,6 +37,9 @@
 //! （将来做配置修改 / 管理时，能找到它就"信手拈来"。）
 
 pub mod authority;
+/// ⭐ **文档域**：PDF 标注的读写（供 `legion_show` 用）。
+/// 判据：文件 IO 在 Rust 一次做完，只把标注 JSON 传给前端。
+pub mod document;
 pub mod domain;
 pub mod fs_profile_store;
 pub mod mcp;

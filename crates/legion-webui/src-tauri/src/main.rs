@@ -160,6 +160,68 @@ fn list_platform_tools() -> PlatformToolsResult {
     }
 }
 
+// ============ ⭐ 文档（`legion_show` 的载体）============
+//
+// ## 为什么这几条在 Rust（同 `list_agents` 的形状：**只转发，不判断**）
+//
+// PDF 标注的读写要直接操作文件字节（跨页对象图 + 编码）。
+// 逻辑全在 `legion_core::document`（且已单测），这里只做三件事：
+// 收参数 → 叫 core → 转出去。
+
+/// ⭐ **打开一份文档给用户看** —— `legion_show({path})` 的界面落点。
+///
+/// ⚠️ **一律开副本**：返回的 `editing` 是副本路径，原件永不被改动。
+/// 逻辑全在 `legion_core::document::show`（agent 调 tool 走的也是同一个函数）。
+#[tauri::command]
+fn show_doc(path: String) -> Result<legion_core::document::ShowResult, String> {
+    legion_core::document::show(&path).map_err(|e| e.to_string())
+}
+
+/// ⭐ 读回当前展示的文档（`legion_show()` 空参数）。
+#[tauri::command]
+fn read_current_doc() -> Result<Option<legion_core::document::ShowResult>, String> {
+    legion_core::document::read_current().map_err(|e| e.to_string())
+}
+
+/// 读文档基本信息（页数 / 大小）。
+#[tauri::command]
+fn doc_info(path: String) -> Result<legion_core::document::DocInfo, String> {
+    legion_core::document::annotations::info(&path).map_err(|e| e.to_string())
+}
+
+/// ⭐ 读 PDF 原始字节 —— 给前端 pdf.js 渲染用。
+///
+/// ⚠️ 返回 `tauri::ipc::Response`（**二进制**，不是 JSON）——
+/// 28MB 的 PDF 走 JSON 会变成几十 MB 的数组文本，慢到不可用。
+#[tauri::command]
+fn read_doc_file(path: String) -> Result<tauri::ipc::Response, String> {
+    let bytes = std::fs::read(&path).map_err(|e| format!("读文件失败：{e}"))?;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+/// 读这份文档里所有标注（含用户在 Edge / Acrobat 里画的）。
+#[tauri::command]
+fn read_doc_annotations(path: String) -> Result<Vec<legion_core::document::DocAnnotation>, String> {
+    legion_core::document::annotations::read(&path).map_err(|e| e.to_string())
+}
+
+/// 写入一条高亮（**会改文件**），返回写入后的全部标注。
+///
+/// ⚠️ 放进线程池：重写 28MB 文件 + 解析对象图是**几百毫秒**级的事，
+/// 同步命令会卡住 IPC（界面像死了一样）。挪走是**调度**，不是业务。
+#[tauri::command]
+async fn add_doc_highlight(
+    path: String,
+    highlight: legion_core::document::NewHighlight,
+) -> Result<Vec<legion_core::document::DocAnnotation>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        legion_core::document::annotations::add_highlight(&path, &highlight)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("后台任务失败：{e}"))?
+}
+
 // ============ ⭐ MCP 管理（工作台那一路）============
 //
 // ## 为什么这几条命令必须是命令（不能前端直连）
@@ -292,6 +354,12 @@ fn main() {
             get_version,
             list_agents,
             list_platform_tools,
+            show_doc,
+            read_current_doc,
+            doc_info,
+            read_doc_file,
+            read_doc_annotations,
+            add_doc_highlight,
             register_mcp_server,
             list_mcp_servers,
             start_mcp_server,
