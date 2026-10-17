@@ -350,6 +350,10 @@ npm run tauri dev
 | `legion_theme` | 资源型形状（空参=读/带参=写）；人机两个入口一个实现 |
 | `legion_show` | **一律开副本**（谁要写谁拿副本）；状态住进程内；中文 UTF-16BE；真实 PDF 有读不出的标注必须容错 |
 
+> ⭐ `legion_show` 现在**全走外部浏览器**（内置 viewer 不再用它）。
+> 浏览器能力 / 本地 HTTP server / viewer 那一整套设计 + 8 个踩过的坑
+> → **`skill load browser-and-doc-viewer`**
+
 ---
 
 ## 附：完整检查表（复制到你的 todo，逐条勾）
