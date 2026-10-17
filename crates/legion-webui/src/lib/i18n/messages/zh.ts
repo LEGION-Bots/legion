@@ -230,6 +230,8 @@ export const zh = {
     docOpened: (name: string, pages: number) => `已打开 ${name}（${pages} 页）`,
     docOpenFailed: (why: string) => `打开失败：${why}`,
     /** dev 调试区：legion_show 的默认提示 */
+    /** legion_show：一律开副本这条规则（不是可配项） */
+    showCopyRule: "打开时一律用副本，原件不会被改动；要留存请用「另存为」。",
     showHint: "跟 agent 调 tool 走同一个实现",
     /** dev 调试区：还没接调试入口的工具 */
     noDebugYet: "（这个工具还没有调试入口）",

@@ -24,7 +24,8 @@
   import type { ToolDescriptor } from "$lib/ipc/contract";
   import { getThemeStore } from "$lib/theme/theme.svelte";
   import { THEME_MODES, type ThemeMode } from "$lib/theme/mode";
-  import ToolCard from "$lib/tools/ToolCard.svelte";
+  import GenericTool from "$lib/tools/GenericTool.svelte";
+  import { toolComponentFor } from "$lib/tools/registry";
 
   let { open, onClose }: { open: boolean; onClose: () => void } = $props();
 
@@ -155,11 +156,12 @@
 
           <!-- ⭐ 平台工具清单：**从平台读**（不是前端写死的） -->
           {#each platformTools as tool (tool.name)}
-            <!-- ⭐ 一张 tool 卡 —— **SettingsPanel 不需要知道任何 tool 的名字**。
-                 查注册表（`tools/registry.ts`）：有专属卡用专属，没有就走通用卡；
-                 dev 构建才渲染调试区（判断在 `ToolCard` 里，只此一处）。
-                 ⇒ 加平台工具 = 加一条 core +（可选）登记一条 registry，这里一行不动。 -->
-            <ToolCard {tool} onDone={onClose} />
+            <!-- ⭐ 一张 tool 卡 —— **这里不认识任何 tool 的名字**。
+                 查注册表：有专属组件用它，没有就走 GenericTool。
+                 dev 调试区由 `ToolCard` 内部决定（`{#if DEV_MODE}` 只写在那里）。
+                 ⇒ 加平台工具 = 加一条 core +（可选）登记一行 registry，这里一行不动。 -->
+            {@const Entry = toolComponentFor(tool.name) ?? GenericTool}
+            <Entry {tool} onDone={onClose} />
           {/each}
           {/if}
 

@@ -110,6 +110,8 @@
   --doc-paper: light-dark(#ffffff, #f2f2f5); /* PDF 纸面 */
   --doc-bg: light-dark(#e6e6ea, #0a0a0d); /* 页面区背景（比纸暗） */
   --doc-shadow: light-dark(rgba(0, 0, 0, 0.16), rgba(0, 0, 0, 0.6));
+  /* 分段控件「选中段」浮起来的微阴影（三态按钮 / 主题切换用） */
+  --shadow-seg: light-dark(0 1px 3px rgba(0, 0, 0, 0.1), 0 1px 3px rgba(0, 0, 0, 0.5));
   --doc-item-bg: light-dark(#f7f7fa, #202028);
   --doc-badge-bg: light-dark(#eef2fe, #1c2740);
   --doc-selection: rgba(70, 130, 255, 0.35); /* 选中文字 */

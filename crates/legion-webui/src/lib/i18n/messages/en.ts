@@ -149,6 +149,7 @@ export const en: Messages = {
     docPathPlaceholder: "/path/to/document.pdf",
     docOpened: (name, pages) => `Opened ${name} (${pages} pages)`,
     docOpenFailed: (why) => `Could not open: ${why}`,
+    showCopyRule: "Always opens a copy; the original is never modified. Use Save As to keep it.",
     showHint: "Same implementation the agent's tool call uses",
     noDebugYet: "(No debug entry for this tool yet)",
 

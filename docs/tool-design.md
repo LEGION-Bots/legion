@@ -290,60 +290,112 @@ REST 把 GET/POST 拆成两个 method，恰恰因为「**读是安全的**」这
 |---|---|---|
 | ① | `crates/legion-core/src/` | **业务逻辑**（不碰 tauri，能 `cargo test` 单跑） |
 | ② | `crates/legion-core/src/domain/toolset.rs` | `ToolDescriptor` 加一条（name + description） |
-| ③ | `crates/legion-webui/src/lib/tools/registry.ts` | **可选**：登记专属卡 / dev 调试区 |
+| ③ | `crates/legion-webui/src/lib/tools/<name>/Tool.svelte` | **可选**：写这个工具的界面组件 |
 
-⭐ **只写 ①② 就已经能用了** —— 界面会自动出现一张通用卡（名字 + 摘要 + 「还没有调试入口」）。
-③ 是"想让界面特殊一点"才做的。
+⭐ **只写 ①② 就已经能用了** —— 界面自动出一张通用卡（名字 + 摘要 + 「还没有调试入口」）。
+③ 是"想让界面特殊一点 / 要有自己的配置控件"才做的。
 
-### 8.2 界面是**自动生成**的，别去改 SettingsPanel
+### 8.2 ⭐⭐ 一个 tool 一个组件，用 `ToolCard` 的槽（2026-10-17 煊的核心设计）
 
+```svelte
+<!-- lib/tools/legion_show/Tool.svelte -->
+<ToolCard {tool} {onDone}>
+  {#snippet setting()}
+    <input bind:value={path} />          ← 这个工具的**配置控件**
+  {/snippet}
+  {#snippet debugPanel()}
+    <button>▶ 打开文档</button>            ← 这个工具的**调试操作**
+  {/snippet}
+</ToolCard>
 ```
-Rust: ToolDescriptor { name, description }      ← 数据（agent 读它）
-                 ↕  关联键 = name
-WebUI: TOOL_UI[name] → { card?, debug? }        ← 呈现（人看它）
+
+**三条好处（煊的原话）**：
+
+> 这样每个具体 toolcard 就不用管怎么切 isDev 了。
+> 而且他们还可以把自己的工具配置 setting 控件定义在这里。
+
+1. **`{#if DEV_MODE}` 只在 `ToolCard.svelte` 写一次** —— tool 作者压根不用想 dev/prod
+2. **一个 tool 一个文件** —— 配置控件 + 调试操作写在一处，看得全
+3. 通用部分（外框 / 名字 / 摘要 / DEV 角标）不用每个 tool 重写
+
+⚠️ **槽开在 tool 自己的组件里，不是开在 `SettingsPanel`。**
+开在 `SettingsPanel` 就变成 `{#if tool.name === 'xxx'}` 的分派 ⇒
+知识从注册表退回调用方（正是要清掉的老路）。
+
+判据：**「从 N 个里选一个」用注册表；「同一处填空」用槽。**
+
+### 8.3 注册表：`name → 组件`（TS，不是 JSON）
+
+```ts
+// lib/tools/registry.ts
+export const TOOL_UI: Record<string, ToolComponent> = {
+  legion_theme: ThemeTool,
+  legion_show: ShowTool,
+};
 ```
 
-- `SettingsPanel` 只做 `{#each tools}<ToolCard />{/each}` —— **不认识任何 tool 名**
-- 加工具**不需要改 SettingsPanel**（改了就说明走错路了）
+`SettingsPanel` 只做：
 
-⚠️ **注册表必须是 TS 不是 JSON**：
+```svelte
+{#each platformTools as tool}
+  {@const Entry = toolComponentFor(tool.name) ?? GenericTool}
+  <Entry {tool} onDone={onClose} />
+{/each}
+```
+
+⇒ **它不认识任何 tool 名**。加工具不用改它。
+
+⚠️ **必须是 TS 不是 JSON**：
 
 | | JSON | TS |
 |---|---|---|
 | 存组件引用 | ❌ 只能存路径 → 动态 import | ✅ 直接引 |
-| 打包器静态分析 | ❌ tree-shaking 失效 | ✅ |
 | 路径写错 | ❌ 运行时才炸 | ✅ 编译期报错 |
+| 漏了 key | ❌ 静默走默认 | ✅ 类型检查 |
 
-（同族纪律：`mock-adapter` 靠 TS 强制同步、i18n 靠 `const en: Messages` 强制同形状。
-**TS 就是校验器**。）
+（同族：`mock-adapter` 靠 TS 强制同步、i18n 靠 `const en: Messages` 强制同形状。**TS 就是校验器**。）
 
-### 8.3 ⭐ settings 里的调试区：**每张卡下面，dev 才有**
+### 8.4 ⭐ settings 里的调试区：位置和规矩
 
 ```
 平台工具
 ├ legion_theme
-│   ├ [设置区]  描述（永久显示）
-│   └ ┄┄ DEV ┄┄ ▶ 模拟 agent 调用
+│   ├ [头部]   平台工具 | legion_theme
+│   ├ [摘要]   读或切换主题…（永久显示）
+│   ├ [setting 槽]  自动 / 浅色 / 深色        ← 生产也显示
+│   └ [┄┄ DEV ┄┄]  ▶ 模拟 agent 调用          ← 生产不渲染
 └ legion_show
-    ├ [设置区]  描述（永久显示）
-    └ ┄┄ DEV ┄┄ [路径输入] ▶ 打开文档
+    ├ [头部]   平台工具 | legion_show
+    ├ [摘要]   把一份文档展示给用户看…
+    ├ [setting 槽] 打开时一律用副本…           ← 生产也显示
+    └ [┄┄ DEV ┄┄] [路径输入] ▶ 打开文档        ← 生产不渲染
 ```
 
 **三条硬规矩**：
 
 1. **位置在卡内部** —— 看「这工具是什么」和「怎么试它」必须挨着。
    分到另一个界面（如开发面板）去，调试时得来回翻（**2026-10-17 我第一版就放错了**）。
-2. **`{#if DEV_MODE}` 只写在 `ToolCard.svelte` 一处** ——
-   让每个工具的调试组件自己判断，**必然有人忘**，忘一次 = 把调试入口漏进生产包。
+2. **`{#if DEV_MODE}` 只写 `ToolCard.svelte` 一处** ——
+   让每个工具的组件自己判断，**必然有人忘**，忘一次 = 把调试入口漏进生产包。
    判据：**能靠结构保证的，不靠自觉。**
 3. **`DEV_MODE` 是构建期常量**（`import.meta.env.DEV`），不是"用户是不是开发者"。
    生产包里连按钮都不渲染（不是灰掉）。
 
-⚠️ **实测**：只写 `debug: ThemeDebug` 时，因为 `TOOL_UI` 是导出常量，
-bundler 保守保留 ⇒ 生产包里多几百行死代码。
-写成 **`debug: DEV_MODE ? ThemeDebug : undefined`** 才摇得掉（实测 `tool-debug` 从 1 → 0）。
+### 8.5 tree-shaking 的实测结论（别指望摇干净）
 
-### 8.4 人机两个入口，**一个实现**
+| 写法 | 生产包里的 `tool-debug` |
+|---|---|
+| 每个 tool 一个组件（当前） | **0**（`DbgRow` 被摇掉） |
+| `debug: DEV_MODE ? X : undefined`（旧的两文件写法） | 0 |
+
+但 ⚠️ **snippet 里的内容摇不掉**（`open-doc` 等字符串仍在包里，约 +2.5KB）——
+因为 snippet 作为参数传给 ToolCard，bundler 认为它可能被用。
+
+⇒ **判据顺序：先保证「不渲染」，再谈「摇不摇得掉」。**
+生产 DOM 实测：debug 区 0 / 调试按钮 0 / 输入框 0 —— **结构上不可能漏**，
+包里那几 KB 死字符串是可以接受的代价。
+
+### 8.6 人机两个入口，**一个实现**
 
 工具的**操作**通常有两个入口：
 
@@ -356,7 +408,7 @@ bundler 保守保留 ⇒ 生产包里多几百行死代码。
 两个入口都走 `legion_core::document::show` ——
 所以"一律开副本、原件永不改"这条规则**自动对两条路都生效**，不用各写一遍。
 
-### 8.5 交付前必须验的四件事
+### 8.7 交付前必须验的四件事
 
 | 验什么 | 怎么验 | 为什么 |
 |---|---|---|
@@ -365,7 +417,7 @@ bundler 保守保留 ⇒ 生产包里多几百行死代码。
 | **生产包不残留** | `grep dist/assets/*.js` 关键字符串 | 摇不掉不算失败，但要**知道** |
 | **两个入口同实现** | 读代码：两边调的是不是同一个 core 函数 | 分叉了必然漂 |
 
-### 8.6 反例（都是真踩过的）
+### 8.8 反例（都是真踩过的）
 
 | 错的写法 | 为什么错 |
 |---|---|
@@ -374,6 +426,8 @@ bundler 保守保留 ⇒ 生产包里多几百行死代码。
 | 每个 debug 组件自己判断 `DEV_MODE` | 必然有人忘 ⇒ 漏进生产包 |
 | 注册表用 JSON | 组件引用存不了，dev 代码摇不掉 |
 | 人和 agent 各写一套打开逻辑 | 规则要维护两遍，必然漂 |
+| 把槽开在 `SettingsPanel`（调用方） | 填槽就变成按名字分派 ⇒ 知识退回调用方 |
+| 一个 tool 拆成 card + debug 两个文件 | 配置和调试分两处，改一次要开两个文件；而且 ToolCard 要管"选哪个" |
 
 ---
 
