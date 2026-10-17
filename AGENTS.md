@@ -25,9 +25,13 @@
 
 **同一件事拆两半写也是对的**：规矩（3 行）留这里 + 链接过去看理由。**别把理由也抄一份过来。**
 
-（**文档地图**：本文档 = 怎么做；`docs/design.md` = 为什么；`docs/business.md` = 商业化/合规调研；
-`docs/tool-design.md` = **tool 怎么设计**（给 agent 的工具一律照它）；
-`docs/design/` = **UI 设计稿**（按族分目录，编号族内递增）；`docs/arch/` = **架构图**（每版一编号）。）
+（**文档地图**：本文档 = 纪律 + 导航；`docs/design.md` = 为什么；`docs/business.md` = 商业化/合规调研；
+`docs/tool-design.md` = **tool 怎么设计**（判据与规范）；
+⭐ **`docs/guidance/`** = **开发指引（照着做的操作手册）** —— 干这类活之前先看；
+`docs/design/` = **UI 设计稿**（按族分目录，编号族内递增）；`docs/arch/` = **架构图**（每版一编号）。
+
+★ **判据和步骤分开写**：设计文档留「什么算对」，`guidance/` 留「怎么做」。
+两边都写全 = 两份会漂移。）
 
 ---
 
@@ -475,6 +479,10 @@ legion/
   ⚠️ **pin 是纯前端**（隐藏关闭按钮 + 置顶），不是机制
 - ⭐ **平台工具集不分档，但有一条准入线**（2026-10-16）：legion provider 提供的工具
   **全体 agent 默认继承**（KISS）；⚠️ **准入线 = 不跨房间**（跨房间的属于某个房间，不进这个集）
+- ⭐⭐ **加平台工具前，先读 [`docs/guidance/platform-tool.md`](./docs/guidance/platform-tool.md)**（2026-10-17 立）：
+  **照它走，别自己发明形状**。判据在 `docs/tool-design.md` §8，**步骤**在指引里（两边不重复）。
+  三条最容易错的：**界面自动生成**（不许改 SettingsPanel）· **一个 tool 一个组件用槽** ·
+  **`{#if DEV_MODE}` 只写一处**（`ToolCard`）；交付前**四验**一条都不能跳
 - ⭐ **设计 tool 一律照 [`docs/tool-design.md`](./docs/tool-design.md)**（2026-10-16 立）：
   **tool = controller 的 action（薄）** ⇒ 逻辑住 manager（service）· manager 发事件；
   ⭐ **资源型 tool ⇒ 空参数 = 读当前值**（`legion_theme()` 读 / `legion_theme({mode})` 写）；

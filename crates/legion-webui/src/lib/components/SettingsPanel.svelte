@@ -37,7 +37,8 @@
    * 判据：**工具的定义权在平台**（`legion-core` 的 `PlatformToolset`），
    * 前端只是**消费者** ⇒ 加一条平台工具，这个界面**一行不用改**就多出一张卡。
    *
-   * ⚠️ 骨架期：现在只有一条 `legion_theme`。快通道里由 mock 返回。
+   * ⚠️ 快通道里由 mock 返回（`mock-adapter.ts` 的 `MOCK_PLATFORM_TOOLS`，
+   *    必须跟 `PlatformToolset::legion_default()` 保持一致）。
    */
   let platformTools = $state<ToolDescriptor[]>([]);
 
