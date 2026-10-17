@@ -1,74 +1,234 @@
 ---
 name: platform-tool-dev
-description: **给 legion 加一个平台工具（provider 注入，非 MCP）的 cookbook**（2026-10-17 沉淀，已实践 2 条工具：legion_theme / legion_show）。核心是三条结构性判据——① 界面**自动生成**，不许改 SettingsPanel；② **一个 tool 一个组件**用 ToolCard 的槽（`setting` 生产可显 / `debugPanel` 生产自动隐藏）；③ `{#if DEV_MODE}` 只在框架层写，具体工具组件里**不许判断**。含 13 项检查表、四验命令、9 种失败形态对照、十个真踩过的反例。**触发场景：要新增/修改一个平台工具（legion_xxx）、要给 agent 加一个能力、要动 toolset.rs / tools/registry.ts / tools/<name>/Tool.svelte、或接到这类 issue 时 load。**
+description: **给 legion 加一个平台工具（provider 注入，非 MCP）的完整开发指引**（2026-10-17 沉淀，已实践 2 条工具：legion_theme / legion_show）。含：归属判断 · 三步落地 · 三条结构性判据（界面自动生成不许改 SettingsPanel / 一个 tool 一个组件用 ToolCard 的槽 / `{#if DEV_MODE}` 只在框架层写）· `description` 怎么写 · dev-prod 规矩 · 交付前四验（带命令）· 13 项检查表 · 9 种失败形态对照 · 十个真踩过的反例。**触发场景：要新增/修改一个平台工具（legion_xxx）、要给 agent 加一个能力、要动 toolset.rs / tools/registry.ts / tools/<name>/Tool.svelte、或接到这类 issue 时 load。**
 ---
 
-# 平台工具开发 cookbook
+# 平台工具开发指引
 
-> **这是速查 + 检查表，不是完整手册。**
-> 一步一步的细节（命令、代码模板、失败排查）→
-> **`docs/guidance/platform-tool.md`**（**动手前先读它**）
-> 设计判据（什么算对/什么算错）→ `docs/tool-design.md` §8
-
----
-
-## 0. 先判断归属（判错了后面全白做）
-
-| 这是什么 | 归属 |
-|---|---|
-| legion 自己给 agent 的能力（主题、展示文档） | ⭐ **平台工具**（本文） |
-| 第三方要**在 legion 界面里**挂 tab | 工作台（MCP Apps） |
-| 只给某个 agent 加能力 | 它自己的 MCP |
-| 改授权表 / 装 MCP / 分配工具 | ❌ **压根不是工具**（平台 UI 动作，agent 够不到） |
-
-核心判据：**不需要通信的，就别付通信的代价。**
-平台工具走 provider 直接注入，**不走 MCP**。
+> **这是完整手册，不是速查。** 从零到可交付，照这个走，不用回来问。
+> 设计判据（什么算对/什么算错）→ `docs/tool-design.md` §1–§8
+>
+> 状态：**已实践 2 条工具**，本文里的坑都是真踩过的。
 
 ---
 
-## 1. 三步（最小可用 = ① + ②）
+## 0. 先判断：这该做成**平台工具**吗？
 
-| # | 在哪 | 做什么 |
+**别急着写代码 —— 归属判断错了，后面全白做。**
+
+| 这是什么 | 归属 | 判据 |
 |---|---|---|
-| ① | `crates/legion-core/src/<你的域>/` | 业务逻辑（**不碰 tauri**，`cargo test` 能单跑） |
-| ② | `crates/legion-core/src/domain/toolset.rs` | `ToolDescriptor` 加一条 |
-| ③ | `crates/legion-webui/src/lib/tools/<name>/Tool.svelte` + `registry.ts` 一行 | 界面（**可选**） |
+| legion 自己给 agent 的能力（主题、展示文档） | ⭐ **平台工具**（本文） | legion 内部实现，不需要通信 |
+| 第三方要**在 legion 界面里**挂一个 tab | **工作台**（MCP Apps） | 要按会话路由 |
+| 只给**某个 agent** 加能力 | **它自己的 MCP** | 不属于平台 |
+| 改授权表 / 装 MCP / 分配工具 | ❌ **压根不是工具** | 平台 UI 动作，agent **结构上够不到** |
 
-⭐ **只写 ①② 就能用** —— 界面自动出通用卡。
+⭐ **核心判据**：**不需要通信的，就别付通信的代价。**
+平台工具走 **provider 直接注入**，不走 MCP —— 省掉传输层，但**保留形状**（名字/说明/参数 schema）。
+
+⚠️ **术语边界（别改）**：
+- **`provider 结构`** = 「工具怎么给到 agent」的机制（架构术语，**不改**）
+- **`tools`** = 「工具」这个资源本身（界面/manager 用它）
+
+---
+
+## 1. 全景：一共要动几个文件
+
+```
+crates/legion-core/
+├── src/domain/toolset.rs          ← ② 注册 ToolDescriptor（必改）
+└── src/<你的域>/                   ← ① 业务逻辑（必写）
+    ├── mod.rs
+    └── <具体>.rs
+    tests/<你的域>.rs               ← 单测（必写，自包含）
+    examples/<你的域>.rs            ← 手验工具（建议，在真实数据上跑）
+
+crates/legion-webui/
+├── src-tauri/src/main.rs          ← IPC command（只转发，不判断）
+├── src/lib/ipc/contract.ts        ← 前端能调什么（单一事实源）
+├── src/lib/ipc/mock-adapter.ts    ← 假数据（TS 会强制你补）
+└── src/lib/tools/                 ← ③ 界面（可选）
+    ├── registry.ts                ← 登记一行
+    └── <你的工具>/
+        └── Tool.svelte            ← 一个工具一个文件
+```
+
+**最小可用 = ① + ②**（界面自动出通用卡）。
 ③ 只有"要有自己的配置控件 / 调试操作"才做。
 
 ---
 
-## 2. ⚠️ 三条最容易错的（背下来）
+## 2. 步骤 ①：写业务逻辑（core，**不碰 tauri**）
 
-### ① 界面自动生成 → **不许改 `SettingsPanel`**
+### 铁律
 
-它只做 `{@const Entry = toolComponentFor(name) ?? GenericTool}`，
-**不认识任何 tool 名**。你要是发现必须改它 ⇒ 设计走错了。
+- **`crates/legion-core` 绝不依赖 tauri** —— 判据：`cargo test -p legion-core` 能单跑
+- 领域类型住 `core`，不碰具体实现（需要外部能力就定 `ports.rs` 的 trait）
 
-### ② 一个 tool 一个组件，用 `ToolCard` 的槽
+### 关键分层：**语义层 > 实现层**
+
+`legion_show` 的教训：**别让"打开文档"这个语义散在各处**。
+
+```
+document/mod.rs          ← 语义层：show() / read_current()  ← 人、agent 都调这里
+document/annotations.rs  ← 实现层：lopdf 读写
+document/shown.rs        ← 状态 + 副本管理
+```
+
+⭐ **判据：两个入口（人点 / agent 调）必须调同一个函数。**
+否则规则（比如"一律开副本"）要维护两遍，必然漂。
+
+### 写测试：**自包含**
+
+```rust
+// ✅ 好：自己造夹具，不依赖仓库外文件
+fn make_pdf(path: &Path, pages: u32) { /* 用 lopdf 现场造 */ }
+
+// ❌ 坏：依赖 /tmp/xxx.pdf（别人跑就挂）
+```
+
+⚠️ **单测过了 ≠ 真实文件上没坏**。真实数据里有一堆没预料的东西
+（实测：一份真实 PDF 自带 20 条 `/Stamp` 电子印章 + `/Link`，解析会抛异常
+⇒ **必须逐条容错，坏一条不能整体失败**）。
+
+⇒ **补一个 `examples/` 手验工具**，在真实文件上跑：
+
+```bash
+cargo run -q -p legion-core --example <名字> -- /path/to/real-file
+```
+
+### 状态住哪
+
+**读平台状态的一方必须在进程内**。
+
+| 状态 | 住哪 | 为什么 |
+|---|---|---|
+| agent 要读的 | ⭐ **Rust**（进程内） | agent 在 Rust 侧，读不到前端 |
+| 纯视图的（展开/收起/输入框） | 前端组件 `$state` | 界面自己的事 |
+
+⚠️ **别缓存文件内容** —— 用户可能在别的软件里改过。
+`legion_show()` 每次都重新读文件（实测 28MB 约 20ms，成本可接受）。**缓存就是第二份真相。**
+
+---
+
+## 3. 步骤 ②：注册 ToolDescriptor
+
+改 `crates/legion-core/src/domain/toolset.rs`：
+
+```rust
+ToolDescriptor {
+    name: "legion_xxx".to_string(),
+    description: Some(/* ⚠️ agent 唯一的说明书，见下 */),
+    ui_resource: None,   // ⚠️ 平台工具**永远 None**（那是工作台用的）
+}
+```
+
+### `description` 怎么写（agent 的眼睛）
+
+| 必须写清 | 反例 |
+|---|---|
+| 干什么（一句话） | 「处理文档」← 太虚 |
+| **什么时候用 / 不用** | 缺了 ⇒ agent 拿它读文件 |
+| **空参数行为** | `legion_show()` = 读回当前 ← 不写它会瞎试 |
+| ⚠️ **边界（它会误判的地方）** | 「手绘圈 content 是空的，别反推圈住谁」 |
+| 失败返回什么 | 「没有展示文档时返回 null，**如实说没有，别编**」 |
+
+⭐ **写"为什么不要这么做"比"要做什么"更有效** —— agent 会自己找捷径，堵住它就走正路。
+
+⚠️ description **可以长、可以用 markdown**（`##`、`**`）—— 给 agent 读的，不是给人看的。
+界面显示时用 `toolSummary()` 收成摘要。
+
+### IPC command（壳里**只转发**）
+
+```rust
+/// ⚠️ 只做三件事：收参数 → 叫 core → 转出去。**一行业务判断都不许有。**
+#[tauri::command]
+fn your_cmd(path: String) -> Result<legion_core::xxx::Whatever, String> {
+    legion_core::xxx::do_it(&path).map_err(|e| e.to_string())
+}
+```
+
+- **重活进 `spawn_blocking`**（重写 28MB 是几百毫秒，同步会卡死 IPC）
+- 别忘了在 `generate_handler![]` 里注册
+
+**前端三步走**（TS 会强制你补第 2 步）：
+
+1. `contract.ts` 加命令
+2. `mock-adapter.ts` 加夹具 ← **不补就编译不过**
+3. 前端调 `ipc.call("yourCmd", {...})`
+
+---
+
+## 4. 步骤 ③：界面（可选）
+
+### ⭐ 一个 tool 一个组件，用 `ToolCard` 的槽
 
 ```svelte
-<!-- lib/tools/<name>/Tool.svelte -->
+<!-- crates/legion-webui/src/lib/tools/<你的工具>/Tool.svelte -->
+<script lang="ts">
+  import type { ToolDescriptor } from "$lib/ipc/contract";
+  import ToolCard from "../ToolCard.svelte";
+
+  let { tool, onDone }: { tool: ToolDescriptor; onDone: () => void } = $props();
+</script>
+
 <ToolCard {tool} {onDone}>
-  {#snippet setting()}    <!-- 配置：生产也显示 --> {/snippet}
-  {#snippet debugPanel()} <!-- 调试：生产不渲染，你不用管 --> {/snippet}
+  {#snippet setting()}
+    <!-- 这个工具的**配置控件**（生产也显示） -->
+  {/snippet}
+
+  {#snippet debugPanel()}
+    <!-- 这个工具的**调试操作**（生产不渲染，你不用管怎么判断） -->
+  {/snippet}
 </ToolCard>
 ```
 
-**槽的分界判据**：删掉这个控件，用户还能正常用这工具吗？
+**然后登记一行**：
+
+```ts
+// crates/legion-webui/src/lib/tools/registry.ts
+export const TOOL_UI: Record<string, ToolComponent> = {
+  legion_xxx: XxxTool,     // ← 加这一行
+};
+```
+
+**完事。`SettingsPanel` 一行都不用改。**
+
+### 两条槽的区分（别放错）
+
+| 槽 | 放什么 | 生产模式 |
+|---|---|---|
+| **`setting`** | 「这工具怎么配」—— 开关、下拉、参数表单 | ✅ 显示 |
+| **`debugPanel`** | 「我现在要试它一下」—— 执行按钮、路径输入 | ❌ **不渲染** |
+
+**判据**：删掉这个控件，用户还能正常用这工具吗？
 - 不能 ⇒ `setting`
 - 能 ⇒ `debugPanel`
 
-### ③ `{#if DEV_MODE}` 只在**框架层**判断
+### ⚠️ 三条硬规矩（违反过，都是真坑）
+
+**① 不填槽也行。**
+只写 core 就能用，界面自动出通用卡。**别为了简单工具写一堆界面代码** ——
+门槛太高，人会为了省事把逻辑塞回 `SettingsPanel`（回到老路）。
+
+**② 不许在你的工具组件里判断 `DEV_MODE`** —— `ToolCard` 已经替你做完了。
+
+⭐ 准确判据（**可机械验证**）—— 按目录结构分层：
 
 ```
 lib/tools/
-├── ToolCard.svelte      ← 框架层（顶层文件）：可以判断
-└── <你的工具>/Tool.svelte ← 具体工具（子目录）：⭐ 不许判断
+├── ToolCard.svelte      ← 框架层（顶层文件）：可以判断 DEV_MODE
+├── DbgRow.svelte        ←
+├── GenericTool.svelte   ←
+└── <你的工具名>/
+    └── Tool.svelte      ← 具体工具（子目录）：⭐ 不许判断
 ```
 
-一句话：**"这工具在 dev 里怎么调"是框架的知识，不是这个工具的知识。**
+一句话：**框架层可以判断，具体工具不行。**
+（"这工具在 dev 里怎么调"是**框架**的知识，不是"这个工具"的知识。）
+
+实测的合法判断点（3 处，各有正当理由）：
+`tools/ToolCard.svelte`（渲染 debugPanel 槽）· `components/Sidebar.svelte`（dev 按钮）· `App.svelte`（dev 面板整块）
 
 自查（应无输出）：
 
@@ -76,26 +236,123 @@ lib/tools/
 grep -rn "{#if DEV_MODE" crates/legion-webui/src/lib/tools/*/
 ```
 
+判据：**能靠结构保证的，不靠自觉。** 每个工具各判一遍，必然有人忘 —— 忘一次 = 调试入口漏进生产包。
+
+**③ 别去改 `SettingsPanel`。**
+它只做 `{@const Entry = toolComponentFor(name) ?? GenericTool}`，**不认识任何 tool 名**。
+要是你发现必须改它 ⇒ 设计走错了。
+
+### 颜色 / 文案
+
+- **颜色走 token**（`var(--xxx)`），不写字面量 → `npm run check:tokens`
+- **文案走 `t()`**，中英都补 → `npm run check:i18n`
+- CSS 类名加**你的前缀**（`th-` / `sh-`…），避免撞车
+
 ---
 
-## 3. `description` 怎么写（agent 的眼睛）
+## 5. dev / prod 的规矩
 
-| 必须写清 | 例 |
+| | dev 构建 | 生产构建 |
+|---|---|---|
+| 卡片 + 摘要 + `setting` 槽 | ✅ | ✅ |
+| `debugPanel` 槽 | ✅ | ❌ **不渲染** |
+| 左栏「开发面板」 | ✅ | ❌ 不存在 |
+
+**`DEV_MODE` 是构建期常量**（`import.meta.env.DEV`），不是"用户是不是开发者" ——
+生产包里连按钮都不需要存在，**不是灰掉**。
+
+---
+
+## 6. 交付前的四验（**一条都不能跳**）
+
+```bash
+# ① L1 四闸（秒级）
+cd crates/legion-webui
+npm run typecheck && npm test
+npm run check:tokens && npm run check:i18n
+
+# Rust 侧
+cd ../.. && cargo test -p legion-core
+cargo clippy -p legion-core --all-targets
+```
+
+```bash
+# ② 快通道看界面（浏览器 + CDP：能读 DOM / 点击 / 断言）
+cd crates/legion-webui && npm run dev     # http://localhost:1420
+# 验：卡片在、setting 控件在、debugPanel 能点、点下去结果对
+```
+
+```bash
+# ③ ⭐ 生产构建实测（**光看代码不算**）
+npm run build
+npx vite preview --port 4173
+# CDP 查生产 DOM：卡片还在？setting 控件还在？调试元素 0 个？按钮 0 个？
+```
+
+```bash
+# ④ 真环境（慢通道）—— agent 验不了，必须人肉
+npm run tauri dev
+# 为什么必须走：WKWebView ≠ Chromium（字体/滚动条/CSS 有差异）；
+# IPC 命名转换、二进制返回只有真环境才暴露
+```
+
+### ⚠️ tree-shaking：别指望摇干净
+
+| 写法 | 生产包里调试元素 |
 |---|---|
-| 干什么 | 一句话 |
-| **什么时候用 / 不用** | 缺了 ⇒ agent 拿它干别的 |
-| **空参数行为** | `legion_show()` = 读回当前 |
-| ⚠️ **边界（它会误判的地方）** | "手绘圈 content 是空的，别反推圈住谁" |
-| 失败返回什么 | "没有展示文档时返回 null，**如实说没有，别编**" |
+| 一个 tool 一个组件（推荐） | `tool-debug` **0**（组件被摇掉） |
+| snippet 里的字符串 | ⚠️ **摇不掉**（+2.5KB 死字符串） |
 
-⭐ **写"为什么不要这么做"比"要做什么"更有效** —— agent 会自己找捷径，堵住它就走正路。
+原因：snippet 作为参数传给 `ToolCard`，bundler 认为可能被用。
 
-⚠️ description **可以长、可以用 markdown**（给 agent 读的，不是给人看的）。
-界面显示时用 `toolSummary()` 收成摘要。
+⇒ **判据顺序：先保证「不渲染」，再谈「摇不摇得掉」。**
+生产 DOM 里 0 个调试元素 ⇒ 结构上不可能漏，几 KB 死字符串可接受。
 
 ---
 
-## 4. 检查表（复制到 todo，逐条勾）
+## 7. 失败形态对照表（**出问题先查这里**）
+
+| 现象 | 大概是哪坏了 | 怎么查 |
+|---|---|---|
+| 界面上完全看不到这个工具 | `toolset.rs` 没加 / IPC 没注册 | CDP 读 `listPlatformTools` 返回 |
+| 工具在，但只有朴素卡 | registry 没登记（**正常**） | 看 `TOOL_UI` |
+| 工具在，没有调试区 | `debugPanel` 槽没填（**正常**，会提示） | |
+| **调试区漏进生产** | 有人在**具体工具组件**里判断了 DEV_MODE | 跑 §4 那条 grep |
+| 生产包里 `tool-debug` ≠ 0 | 确认 DOM 里 0 个即可（见 §6） | `vite preview` + CDP |
+| `typecheck` 过了但浏览器报错 | **`tsc` ≠ Svelte 编译** | 跑 `npx svelte-check` |
+| 出现旧代码的错误遮罩 | 改过依赖后 dev server 用旧模块图 | 删 `node_modules/.vite` + 重启 |
+| 真环境报 `Command not found` | Tauri 2 **不自动转换命令名大小写** | 前端 camelCase / Rust snake_case |
+| 二进制返回用不了 | 返回类型不对 | `tauri::ipc::Response::new(vec)`；前端要 `ArrayBuffer` |
+
+---
+
+## 8. 十个反例（我真踩过的）
+
+| 错的写法 | 为什么错 |
+|---|---|
+| `SettingsPanel` 里 `{#if tool.name === "xxx"}` | 加工具要改 settings，O(N) 个改点 |
+| 调试区放到**另一个界面**（开发面板） | 调试时来回翻；而且找不着 |
+| 每个组件自己判断 `DEV_MODE` | 必然有人忘 ⇒ 漏进生产包 |
+| 注册表用 **JSON** | 组件引用存不了、dev 代码摇不掉、路径错运行时才炸 |
+| 人和 agent 各写一套逻辑 | 规则维护两遍，必然漂 |
+| 把槽开在 `SettingsPanel` | 填槽变成按名字分派 ⇒ 知识退回调用方 |
+| 一个 tool 拆 card + debug 两个文件 | 改一次开两个文件 |
+| 单测只用自己造的夹具 | 真实文件有一堆没预料的东西（实测：20 条印章标注） |
+| 缓存文件内容 | 用户在别处改过就过期 ⇒ 第二份真相 |
+| 只跑 typecheck 就交付 | `tsc` 不查 Svelte 语法 |
+
+---
+
+## 9. 已实践案例
+
+| 工具 | 核心收获 |
+|---|---|
+| `legion_theme` | 资源型形状（空参=读/带参=写）；人机两个入口一个实现 |
+| `legion_show` | **一律开副本**（谁要写谁拿副本）；状态住进程内；中文 UTF-16BE；真实 PDF 有读不出的标注必须容错 |
+
+---
+
+## 附：完整检查表（复制到你的 todo，逐条勾）
 
 ```
 □ 0. 归属判断：真是平台工具？（不是工作台/MCP/平台 UI 动作）
@@ -113,58 +370,17 @@ grep -rn "{#if DEV_MODE" crates/legion-webui/src/lib/tools/*/
 □ 13. 慢通道人肉验（真 Tauri 窗口 —— agent 点不动 WKWebView）
 ```
 
-**12 不能跳**：`npm run build` + `vite preview` + CDP 查 DOM。
-光看代码不算，要**真构建**。
-
----
-
-## 5. 失败形态速查（出问题先看这里）
-
-| 现象 | 大概是哪坏了 |
-|---|---|
-| 界面上完全看不到这个工具 | `toolset.rs` 没加 / IPC 没注册 |
-| 工具在，但只有朴素卡 | registry 没登记（**正常**，通用卡兜底） |
-| 工具在，没有调试区 | `debugPanel` 槽没填（**正常**，会提示"还没有调试入口"） |
-| **调试区漏进生产** | 有人在**具体工具组件**里判断了 DEV_MODE |
-| `typecheck` 过了但浏览器报错 | **`tsc` ≠ Svelte 编译** → 跑 `npx svelte-check` |
-| 出现旧代码的错误遮罩 | 改过依赖后 dev server 用旧模块图 → 删 `node_modules/.vite` + 重启 |
-| 真环境报 `Command not found` | Tauri 2 **不自动转换命令名大小写** → 前端 camelCase / Rust snake_case |
-| 二进制返回用不了 | 返回 `tauri::ipc::Response::new(vec)`；前端要 `ArrayBuffer` |
-
----
-
-## 6. 十个反例（我真踩过的）
-
-| 错的写法 | 为什么错 |
-|---|---|
-| `SettingsPanel` 里 `{#if tool.name === "xxx"}` | 加工具要改 settings，O(N) 个改点 |
-| 调试区放到**另一个界面**（开发面板） | 调试时来回翻；而且找不着 |
-| 每个组件自己判断 `DEV_MODE` | 必然有人忘 ⇒ 漏进生产包 |
-| 注册表用 **JSON** | 组件引用存不了、dev 代码摇不掉、路径错运行时才炸 |
-| 人和 agent 各写一套逻辑 | 规则维护两遍，必然漂 |
-| 把槽开在 `SettingsPanel` | 填槽变成按名字分派 ⇒ 知识退回调用方 |
-| 一个 tool 拆 card + debug 两个文件 | 改一次开两个文件 |
-| 单测只用自己造的夹具 | 真实文件有一堆没预料的东西（实测：20 条印章标注） |
-| 缓存文件内容 | 用户在别处改过就过期 ⇒ 第二份真相 |
-| 只跑 typecheck 就交付 | `tsc` 不查 Svelte 语法 |
-
----
-
-## 7. 已实践案例
-
-| 工具 | 核心收获 |
-|---|---|
-| `legion_theme` | 资源型形状（空参=读/带参=写）；人机两个入口一个实现 |
-| `legion_show` | **一律开副本**（谁要写谁拿副本）；状态住进程内；中文 UTF-16BE；真实 PDF 有读不出的标注必须容错 |
+**12 不能跳**：`npm run build` + `vite preview` + CDP 查 DOM。光看代码不算，要**真构建**。
 
 ---
 
 ## NOTE
 
-- **2026-10-17**：本 skill 与 `docs/guidance/platform-tool.md` 是**分工不是副本**：
-  指导手册放"完整步骤 + 命令"（给人 review、随代码走），
-  本 skill 放"入口 + 检查表 + 三条最容易错的"（给 agent load 进上下文）。
-  ⚠️ **改一边要检查另一边**，尤其是检查表和三条判据 —— 那两处最容易漂。
-- **2026-10-17**：`tree-shaking` 别指望摇干净 —— 一个 tool 一个组件时 `DbgRow` 能摇掉
-  （生产包 0），但 **snippet 里的字符串摇不掉**（+2.5KB）。
+- **2026-10-17**：本 skill 是平台工具开发的**唯一指引**（原来的 `docs/guidance/platform-tool.md`
+  已合并进来并删除）。**单一事实源 = 不会漂移。**
+  实测 skill 承载 13.5KB 无截断、无警告 ⇒ 不需要"薄速查 + 厚手册"两套。
+- **2026-10-17**：`tree-shaking` 别指望摇干净 —— `DbgRow` 能摇掉（生产包 0），
+  但 **snippet 里的字符串摇不掉**（+2.5KB）。
   判据顺序：**先保证「不渲染」，再谈「摇不摇得掉」**。
+- **2026-10-17**：判据要**可机械验证**。"`DEV_MODE` 只能出现在 2 个文件"是**假判据**（实测 3 处）；
+  "**按目录分层：框架层可以判断、具体工具不行**"才是真判据 —— 一句话能判断，还能写成 grep。

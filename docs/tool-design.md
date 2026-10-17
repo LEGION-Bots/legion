@@ -283,7 +283,7 @@ REST 把 GET/POST 拆成两个 method，恰恰因为「**读是安全的**」这
 
 > **这一节只讲「什么算对」。**
 > 一步一步怎么做（命令、文件路径、检查表、失败形态）→
-> **[`docs/guidance/platform-tool.md`](./guidance/platform-tool.md)**
+> **`.ides/platform-tool-dev/SKILL.md`**（项目 skill，`skill load platform-tool-dev`）
 
 ### 8.1 三条结构性判据
 
