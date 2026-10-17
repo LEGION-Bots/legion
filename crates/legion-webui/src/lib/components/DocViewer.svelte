@@ -35,6 +35,13 @@
   //      ⇒ 临时把错误显示在界面顶部栏，截图才看到真实报错
   //
   // `legacy/build/` 自带 core-js 风格的 polyfill（含这个 API），专为老引擎准备。
+  //
+  // ⚠️ **第二个坑：`ReadableStream` 缺 async iterator**（2026-10-17，DevTools 里看到）。
+  //    pdf.js 的 `getTextContent()` 用 `for await (const v of stream)`，
+  //    WKWebView 的 JavaScriptCore 没实现这个 ⇒ `undefined is not a function`。
+  //    legacy build **也没管**（它不是语法降级能解决的，是运行时 API）
+  //    ⇒ 自己补（`$lib/polyfills`）。
+  import { installWebPolyfills } from "$lib/polyfills";
   import * as pdfjsLib from "pdfjs-dist/legacy/build/pdf.mjs";
   import workerUrl from "pdfjs-dist/legacy/build/pdf.worker.min.mjs?url";
   import { onDestroy, onMount } from "svelte";
@@ -48,7 +55,28 @@
     type Rect,
   } from "$lib/document/geometry";
 
+  // ⚠️ 在**用 pdf.js 之前**装好 polyfill（import 会被提升，但 pdf.js
+  //    只在 getDocument/getTextContent 时才碰这些 API ⇒ 模块顶层调用就够）。
+  installWebPolyfills();
+
   pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl;
+
+  /**
+   * ⭐ **CMap / 标准字体目录** —— 中文 PDF 的命门。
+   *
+   * 中日韩 PDF 大量用 CMap 编码（`UniGB-UCS2-H` 之类），而且**往往不嵌字体**
+   * （依赖阅读器内置字体）。pdf.js 必须去这个目录取 `.bcmap`，否则：
+   *
+   * ```
+   * Warning: Error during font loading: Ensure that the `cMapUrl` API parameter is provided.
+   * ```
+   * ⇒ **整页空白**（图形画得出来，字画不出来）。
+   *
+   * 文件由 `scripts/sync-pdfjs-assets.mjs` 从 node_modules 同步到 `public/pdfjs/`
+   * （`npm run dev` / `build` 会自动跑），所以生产包里也有。
+   */
+  const CMAP_URL = "/pdfjs/cmaps/";
+  const STANDARD_FONTS_URL = "/pdfjs/standard_fonts/";
 
   /** 一页的渲染状态。 */
   type PageView = {
@@ -91,7 +119,14 @@
     pagesEl.innerHTML = "";
     pageViews = [];
 
-    pdfDoc = await pdfjsLib.getDocument({ data: documentStore.bytes.slice(0) }).promise;
+    pdfDoc = await pdfjsLib.getDocument({
+      data: documentStore.bytes.slice(0),
+      // ⭐ 中文 PDF 必须这两个（见上面 CMAP_URL 的注释）——
+      //    不给 ⇒ 字体加载失败 ⇒ 整页空白，而且**只在控制台有 warning**。
+      cMapUrl: CMAP_URL,
+      cMapPacked: true,
+      standardFontDataUrl: STANDARD_FONTS_URL,
+    }).promise;
 
     for (let n = 1; n <= pdfDoc.numPages; n++) {
       const el = document.createElement("div");

@@ -17,3 +17,8 @@ coverage/
 npm-debug.log*
 yarn-error.log*
 pnpm-debug.log*
+
+# pdf.js 运行时资源（cmaps / standard_fonts，约 2.6MB）
+# ⚠️ 是生成物：`npm run dev` / `npm run build` 时会自动从 node_modules 同步
+#    （scripts/sync-pdfjs-assets.mjs）。入库会跟 pdfjs-dist 版本脱钩。
+public/pdfjs/
