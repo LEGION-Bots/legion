@@ -24,7 +24,7 @@
   import type { ToolDescriptor } from "$lib/ipc/contract";
   import { getThemeStore } from "$lib/theme/theme.svelte";
   import { THEME_MODES, type ThemeMode } from "$lib/theme/mode";
-  import { documentStore } from "$lib/document/store.svelte";
+  import { toolSummary } from "$lib/managers/tools";
 
   let { open, onClose }: { open: boolean; onClose: () => void } = $props();
 
@@ -54,42 +54,17 @@
    * 现在是哪一栏（纯视图状态）。
    *
    * ⚠️ 只有两栏有内容：外观 / 平台工具。其余仍是"样子"（灰的）。
-   * （2026-10-17 加「平台工具」：煊问"我要去哪里点开文档" ——
-   *  工具不能只"看得见"，还得有**能操作**的地方。）
+   *
+   * ⭐ **2026-10-17 煊定：这一栏专放「平台工具的设置」，不放日常操作。**
+   * 操作入口（打开文档等）在 **dev 调试界面**；生产模式下调试界面整个不渲染。
+   * 判据：**设置 ≠ 操作** —— 设置是"这个工具怎么配"，
+   * 操作是"我现在要用它做件事"，两者的入口不该挤在一起。
    */
   let activeSection = $state<"appearance" | "tools">("appearance");
 
-  /** `legion_show` 的操作状态（纯视图状态） */
-  let docPath = $state("/tmp/docviewer-test.pdf");
-  let docMsg = $state<{ text: string; error: boolean } | null>(null);
-  let docBusy = $state(false);
-
-  /**
-   * 执行 `legion_show({path})` —— 打开一份文档给用户看。
-   *
-   * ⚠️ 这条**跟 agent 调 tool 走同一个 `legion_core::document::show`**：
-   * 一律开副本、原件永不被改。两个入口一个实现。
-   */
-  async function openDoc() {
-    const p = docPath.trim();
-    if (!p || docBusy) return;
-    docBusy = true;
-    docMsg = null;
-    try {
-      const r = await ipc.call("showDoc", { path: p });
-      const name = r.original.split("/").pop() || r.original;
-      docMsg = { text: t().settings.docOpened(name, r.pages), error: false };
-      // 打开后立刻把文档挂到 viewer（界面这一面）
-      await documentStore.show(p);
-      onClose();
-    } catch (e) {
-      docMsg = {
-        text: t().settings.docOpenFailed(e instanceof Error ? e.message : String(e)),
-        error: true,
-      };
-    } finally {
-      docBusy = false;
-    }
+  /** Esc 关闭（纯视图行为 —— 什么时候关是界面的事，不是领域的事） */
+  function onKey(e: KeyboardEvent) {
+    if (e.key === "Escape" && open) onClose();
   }
 
   /** 模式下的人类可读名（三态按钮 / agent 回话都要用） */
@@ -97,29 +72,6 @@
     return m === "auto" ? t().settings.themeAuto : m === "light" ? t().settings.themeLight : t().settings.themeDark;
   }
 
-  // ---- 「模拟 agent 调用」的演示状态（纯视图状态）----
-  let agentSaid = $state("");
-
-  /** Esc 关闭（纯视图行为 —— 什么时候关是界面的事，不是领域的事） */
-  function onKey(e: KeyboardEvent) {
-    if (e.key === "Escape" && open) onClose();
-  }
-
-  /**
-   * ⭐ **provider 第一跳的演示**（2026-10-16）。
-   *
-   * 现在这里**直接调 store** —— 因为**执行通路还没接**（工具的定义已经有了，
-   * 见上面的 `listPlatformTools`；但**真正调它的人**是 agent，而 agent 还没接）。
-   *
-   * ⚠️ 这段代码表达的是**语义**：agent 调的 `legion_theme(mode)` 和
-   * 人在界面上点的，**是同一个实现**。等平台工具集落地后，
-   * 这里换成「平台 → 前端生效」的通路，**动作本身不变**。
-   */
-  function simulateAgentCall() {
-    const next = THEME_MODES[(THEME_MODES.indexOf(theme.mode) + 1) % THEME_MODES.length];
-    theme.set(next);
-    agentSaid = t().settings.agentSaid(modeName(next));
-  }
 </script>
 
 <svelte:window onkeydown={onKey} />
@@ -210,54 +162,22 @@
                 <span class="who">{t().settings.toolInherit}</span>
               </div>
               {#if tool.description}
-                <!-- 说明**来自平台**（core 的 ToolDescriptor）—— 前端只负责显示。
-                     ⚠️ 将来 ToolDescriptor 加了参数 schema，这里换成渲染签名。 -->
-                <div class="tc-body">{tool.description}</div>
-              {/if}
-              <!--
-                ⚠️ 只有 `legion_theme` 带"模拟调用"—— 因为**前端目前只实现了这一个工具的执行体**
-                （主题状态住在 DOM/localStorage）。
-                别的平台工具（将来加的）在这里只显示"是什么"，不带按钮。
-                等平台工具集有了执行通路（agent 接上后），这个特判就该去掉。
-              -->
-              {#if tool.name === "legion_theme"}
-                <div class="tc-foot">
-                  <button class="btn" data-testid="simulate-agent" onclick={simulateAgentCall}>▶ {t().settings.tryTool}</button>
-                  <span class="hint">{t().settings.twoDoors}</span>
-                </div>
-              {:else if tool.name === "legion_show"}
                 <!--
-                  ⭐ 2026-10-17：`legion_show` 的**人的入口**。
-                  煊问"我要去哪里点开文档" —— 工具不能只看得见，得有能操作的地方。
-                  ⚠️ 跟 agent 调 tool 走**同一个实现**（一律开副本，原件不动）。
+                  ⚠️ 显示的是**摘要**，不是全文。
+                  理由：`description` 是给 **agent** 的说明书，可以很长、可以带
+                  markdown（试过 `legion_show` 那段带 `##` 和 `**`，铺出来没法看）。
+                  ⇒ 一份数据两种呈现：agent 拿全文，人看摘要（`toolSummary`）。
+                    将来 ToolDescriptor 加了参数 schema，这里换成渲染签名。
                 -->
-                <div class="tc-foot doc-foot">
-                  <input
-                    class="doc-input"
-                    bind:value={docPath}
-                    placeholder={t().settings.docPathPlaceholder}
-                    onkeydown={(e) => e.key === "Enter" && openDoc()}
-                  />
-                  <button class="btn" data-testid="open-doc" onclick={openDoc} disabled={docBusy}>
-                    ▶ {t().settings.openDoc}
-                  </button>
-                  <span class="hint">{t().settings.twoDoors}</span>
-                </div>
-                {#if docMsg}
-                  <div class="doc-msg" class:err={docMsg.error}>{docMsg.text}</div>
-                {/if}
+                <div class="tc-body" title={tool.description}>{toolSummary(tool.description)}</div>
               {/if}
+              <!-- ⚠️ 这里**不放任何操作按钮**（2026-10-17 煊定）：
+                   这一栏专门放「平台工具的设置」；操作入口在 dev 调试界面。
+                   判据：设置 = "这个工具怎么配"；操作 = "我现在要用它做件事"。 -->
             </div>
           {/each}
           {/if}
 
-          {#if agentSaid}
-            <div class="said" data-testid="agent-said">
-              <!-- i18n-exempt: 头像字 = agent 的**名字**（数据，同夹具假数据），不随语言变 -->
-              <div class="av">呆</div>
-              <div>{agentSaid}</div>
-            </div>
-          {/if}
         </div>
       </div>
     </div>

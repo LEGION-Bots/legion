@@ -33,6 +33,51 @@ import type { ShowResult, ToolDescriptor } from "../ipc/contract";
 
 export type ToolManager = ReturnType<typeof createToolManager>;
 
+/**
+ * ⭐ 把 tool 的**说明书**收敛成「界面上能看的一句话」。
+ *
+ * ## 为什么需要这个
+ *
+ * `ToolDescriptor.description` 是给 **agent** 看的 —— 它可以很长、可以有
+ * markdown（实测 `legion_show` 的描述带 `##` 小节和 `**粗体**`）。
+ * 那是**对的**（agent 需要完整说明），但直接铺在设置界面上会变成一大坨
+ * 带 `##` 和 `**` 的原始文本。
+ *
+ * ⇒ 一份数据、两种呈现：**给 agent 的保留全文，给用户的是摘要。**
+ *
+ * ## 规则
+ *
+ * 1. 取**第一段**（到第一个空行为止）—— 写得好的一句说清"这工具干什么"
+ * 2. 抹掉 markdown 标记（`#`、`*`、`` ` ``、`>`）
+ * 3. 超过 `max` 字就截断加省略号
+ *
+ * 纯函数，可单测（AGENTS.md §2.3）。
+ */
+export function toolSummary(description: string, max = 140): string {
+  const firstPara =
+    description
+      .split(/\n\s*\n/)[0] // 第一段
+      ?.trim() ?? "";
+
+  const plain = firstPara
+    .replace(/^#{1,6}\s+/gm, "") // 标题符号
+    .replace(/\*\*(.+?)\*\*/g, "$1") // 粗体
+    .replace(/`([^`]+)`/g, "$1") // 行内代码
+    .replace(/^\s*>\s?/gm, "") // 引用
+    .replace(/\s*\n\s*/g, " ") // 段内换行并成一行
+    .trim();
+
+  if (plain.length <= max) return plain;
+  // 尽量在句末断（中文句号 / 分号 / 英文句点）
+  const cut = plain.slice(0, max);
+  const lastStop = Math.max(
+    cut.lastIndexOf("。"),
+    cut.lastIndexOf("；"),
+    cut.lastIndexOf(". "),
+  );
+  return (lastStop > max * 0.6 ? cut.slice(0, lastStop + 1) : cut) + "…";
+}
+
 export function createToolManager(deps: {
   /** 读平台工具清单（真实现走 IPC；测试可注入夹具） */
   list: () => Promise<ToolDescriptor[]>;

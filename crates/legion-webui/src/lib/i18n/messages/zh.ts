@@ -218,18 +218,11 @@ export const zh = {
     /** ⭐ provider 那一面（同一个动作，agent 也能调） */
     toolBadge: "平台工具",
     toolInherit: "全体 agent 默认继承（平台注入，非 MCP）",
-    tryTool: "模拟 agent 调用",
-    twoDoors: "人在界面上点的、agent 调的 —— 两个入口，一个实现",
     /** 平台工具这一栏的副标题 */
     toolsSub: "legion 自己提供给 agent 的能力。全体 agent 默认继承，不需要装。",
     /** legion_show 的操作：打开一份文档 */
-    openDoc: "打开文档",
-    docPathPlaceholder: "/path/to/document.pdf",
     /** 打开结果 */
-    docOpened: (name: string, pages: number) => `已打开 ${name}（${pages} 页）`,
-    docOpenFailed: (why: string) => `打开失败：${why}`,
     /** 说明"改的是副本" */
-    editingCopy: (path: string) => `编辑的是副本：${path}`,
     /** agent 模拟回话 */
     agentSaid: (name: string) => `帮你把主题切成「${name}」了。`,
   },

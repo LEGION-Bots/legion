@@ -7,6 +7,22 @@
  * 按 AGENTS.md §2.3：这种跨组件共享的**纯视图状态**才放 store。
  */
 
+/**
+ * ⭐ **是不是 dev 构建**（构建期常量，不是运行时状态）。
+ *
+ * | 怎么跑 | `import.meta.env.DEV` | 调试界面 |
+ * |---|---|---|
+ * | `npm run dev` / `npm run tauri dev` | `true` | 显示 |
+ * | `npm run tauri build`（生产） | `false` | **隐藏** |
+ *
+ * ⚠️ 判据是**构建期**，不是"用户是不是开发者" ——
+ * 生产包里连按钮都不该有（不是灰掉，是压根不渲染）。
+ *
+ * （2026-10-17 煊定：settings 那栏专放**平台工具的设置**；
+ *  日常操作入口放调试界面；生产模式下把调试界面整个藏掉。）
+ */
+export const DEV_MODE: boolean = import.meta.env.DEV;
+
 export function createShellStore() {
   /**
    * 当前停在哪一项**系统功能**（`t().nav` 的 key）。

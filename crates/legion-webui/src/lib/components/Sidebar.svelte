@@ -1,6 +1,7 @@
 <script lang="ts">
   import { t } from "$lib/i18n/index.svelte";
   import { navBottom, navMain, type NavItem } from "$lib/shell/nav";
+  import { DEV_MODE } from "$lib/shell/shell.svelte";
   import type { Agent } from "$lib/workbench/model";
 
   /**
@@ -98,9 +99,11 @@
     </div>
   </div>
 
-  <!-- ③ 底：账户 / 设置 / 开发面板 -->
+  <!-- ③ 底：账户 / 设置 / 开发面板
+       ⚠️ 开发面板**只在 dev 构建里渲染**（生产包里连按钮都没有，不是灰掉）。
+          判据是构建期 `DEV_MODE`（`import.meta.env.DEV`），不是"用户是不是开发者"。 -->
   <div class="side-foot">
-    {#each navBottom as item (item.id)}
+    {#each navBottom.filter((i) => i.id !== "dev" || DEV_MODE) as item (item.id)}
       <button
         class="side-item"
         class:active={isActive(item.id)}
