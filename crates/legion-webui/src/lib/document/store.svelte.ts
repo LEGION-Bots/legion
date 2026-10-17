@@ -90,20 +90,19 @@ export const documentStore = {
     status = null;
     busy = true;
     try {
-      // ⭐ 第零步：这个文件该走内置 viewer 还是外部浏览器窗口？
+      // ⭐ 一条命令，**决策在 Rust**（`legion_core::document::show`）。
       //
-      // | 类型 | 走哪 | 为什么 |
+      // | 返回的 mode | 为什么在这边 | 前端做什么 |
       // |---|---|---|
-      // | PDF  | 内置 viewer | 要标注，得我们自己控制写入时机 |
-      // | HTML | 外部 --app 窗口 | 报告的价值就在样式，塞进 iframe 显示不出该有的样子 |
+      // | `inline` | PDF 要标注，得控制写入时机 | 打开内置 viewer |
+      // | `external` | HTML 报告的价值在样式 | 提示"已在 XX 里打开" |
       //
-      // ⚠️ 判断在 Rust（`document::show_mode_for`，有单测），
-      //    前端只按结果分流 —— 规则写一处，两个入口（人/agent）共用。
-      const mode = await ipc.call("showMode", { path });
-      if (mode === "external") {
-        // ⚠️ 先清掉内置 viewer 的状态 ——
-        //    否则"刚看完 PDF、再开一份 HTML 报告"时，viewer 会留着上一份 PDF 的残留
-        //    （info/bytes 还在），用户会看到两个东西同时"打开着"。
+      // ⚠️ 前端**不做判断** —— 判断在 core，因为 agent 调 tool 不经过前端。
+      //    （之前前端先问 `showMode` 再分流，导致 agent 那条路是断的。）
+      const r = await ipc.call("showDoc", { path });
+
+      if (r.mode === "external") {
+        // 外部窗口：清掉内置 viewer 的状态（否则会留着上一份 PDF 的残留）
         info = null;
         bytes = null;
         editing = null;
@@ -111,30 +110,41 @@ export const documentStore = {
         annotations = [];
         visible = false;
 
-        const opened = await ipc.call("openExternal", { path });
-        external = opened;
-        setStatus(t().docViewer.openedExternal(opened.browser.name));
-        return; // 外部窗口，不用内置 viewer
+        external = r.external ?? null;
+        // 兜底名：理论上 external 一定在（mode=external 就是它开的），
+        // 但契约里它是可选的 ⇒ 给个不依赖具体浏览器的说法，别写死 "Edge"。
+        const browserName = r.external?.browser.name ?? t().docViewer.someBrowser;
+        setStatus(t().docViewer.openedExternal(browserName));
+        return;
       }
 
-      // ⭐ 第一步：开副本。Rust 侧决定 editing（原件永不被改），并记进进程内状态。
-      const r = await ipc.call("showDoc", { path });
-      editing = r.editing;
+      // inline：开副本 → 读副本字节给 pdf.js
+      //
+      // ⚠️ **必须先把 `bytes` 清成 null，再设 `info`**（2026-10-17 实测的 bug）。
+      //
+      // 顺序错了会出这个：`info.path` 先变成 B ⇒ DocViewer 的 effect 立刻触发，
+      // 但 `bytes` 还是 A 的（旧的）⇒ 用 A 的字节建页面；
+      // 之后 B 的 bytes 到了，可 `lastPath` 已经是 B ⇒ **不再重建**
+      // ⇒ 标题显示 B、内容还是 A。用户看到的就是"打开了但内容没变"。
+      //
+      // 清成 null 之后：effect 看到 bytes 为空会跳过（也不更新 lastPath），
+      // 等新 bytes 到位再一次性建 —— 数据和标题永远同步。
+      bytes = null;
+      visible = false;
+
+      editing = r.editing ?? null;
       original = r.original;
       info = {
-        path: r.editing,
-        name: r.original.split("/").pop() || r.editing.split("/").pop() || "document",
-        pages: r.pages,
+        path: r.editing ?? r.original,
+        name: r.original.split("/").pop() || "document",
+        pages: r.pages ?? 0,
         size: 0,
       };
       annotations = r.annotations;
 
-      // 第二步：读**副本**的字节给 pdf.js（原件那份不碰）
-      //
-      // ⚠️ 这里做一次**类型归一化**：设计上 Tauri 的 `ipc::Response` 会把
-      //    `Vec<u8>` 以 `ArrayBuffer` 送到前端（已核 tauri 源码：
-      //    `Vec<u8> → InvokeResponseBody::Raw → ArrayBuffer`），
-      //    但 mock 那边给的是 `Uint8Array`。两种都认，免得将来某一侧改了形状就静默崩。
+      if (!r.editing) {
+        throw new Error(t().docViewer.emptyFile);
+      }
       const raw = await ipc.call("readDocFile", { path: r.editing });
       bytes = toArrayBuffer(raw);
       if (bytes.byteLength === 0) {

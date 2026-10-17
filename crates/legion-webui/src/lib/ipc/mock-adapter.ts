@@ -106,23 +106,54 @@ export const mockHandlers: MockHandlers = {
   //
   // 判据（AGENTS.md §2.1）：一条命令能到达 + 每次结果一样。
 
+  /**
+   * ⭐ mock 里也**按 mode 分流**（跟 Rust 的 `document::show` 行为一致）。
+   *
+   * | 路径 | 返回 |
+   * |---|---|
+   * | `.pdf` | `mode: "inline"` + 副本路径 + 标注 |
+   * | 其他 | `mode: "external"` + 假浏览器信息 |
+   *
+   * ⚠️ 一致性纪律：这条分支逻辑跟 `document::show_mode_for` 必须一样，
+   *    否则快通道看到的东西跟真环境不同 ⇒ 快通道白跑。
+   */
   showDoc: async ({ path }) => {
     await maybeDelay();
+    const isPdf = path.toLowerCase().endsWith(".pdf");
+
+    if (!isPdf) {
+      return {
+        mode: "external" as const,
+        original: path,
+        annotations: [],
+        external: {
+          browser: { name: "Edge", path: "/Applications/Microsoft Edge.app/…" },
+          cdpPort: 9333,
+          profile: "/tmp/legion-browser-mock",
+          tempProfile: true,
+          pid: 0,
+          url: `file://${path}`,
+        },
+      };
+    }
+
     const editing = `/tmp/legion-docs/mock/${path.split("/").pop() || "sample.pdf"}`;
     MOCK_CURRENT = {
+      mode: "inline",
       original: path,
       editing,
       pages: 3,
       annotations: MOCK_DOC_ANNOTATIONS.map((a) => ({ ...a })),
+      external: undefined,
     };
     return { ...MOCK_CURRENT, annotations: MOCK_CURRENT.annotations.map((a) => ({ ...a })) };
   },
 
   readCurrentDoc: async () => {
     await maybeDelay();
-    return MOCK_CURRENT
-      ? { ...MOCK_CURRENT, annotations: MOCK_CURRENT.annotations.map((a) => ({ ...a })) }
-      : null;
+    if (!MOCK_CURRENT) return null;
+    const cur = MOCK_CURRENT;
+    return { ...cur, annotations: cur.annotations.map((a) => ({ ...a })) };
   },
 
   // ⚠️ **浏览器窗口在 mock 里开不出来**（浏览器环境没有子进程）。
@@ -140,10 +171,6 @@ export const mockHandlers: MockHandlers = {
     };
   },
 
-  showMode: async ({ path }) => {
-    await maybeDelay();
-    return path.toLowerCase().endsWith(".pdf") ? ("inline" as const) : ("external" as const);
-  },
 
   docInfo: async ({ path }) => {
     await maybeDelay();

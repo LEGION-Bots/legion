@@ -139,6 +139,8 @@ export const zh = {
     close: "关掉文档",
     /** 已经在外部浏览器里打开了 */
     openedExternal: (browser: string) => `已在 ${browser} 里打开`,
+    /** 兜底：不知道是哪个浏览器 */
+    someBrowser: "浏览器",
     /** 打开中 */
     loading: "正在打开文档…",
     /** 打开失败（后面跟原因） */

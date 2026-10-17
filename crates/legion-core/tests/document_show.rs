@@ -60,9 +60,10 @@ fn show_opens_a_copy_and_never_touches_the_original() {
 
     let r = document::show_in(orig.to_str().unwrap(), &copies).unwrap();
     assert_eq!(r.original, orig.to_str().unwrap());
-    assert_ne!(r.editing, r.original, "必须开副本，不能是原件");
-    assert!(std::path::Path::new(&r.editing).exists());
-    assert_eq!(r.pages, 2);
+    let editing = r.editing.clone().expect("inline 模式必须有 editing");
+    assert_ne!(editing, r.original, "必须开副本，不能是原件");
+    assert!(std::path::Path::new(&editing).exists());
+    assert_eq!(r.pages, Some(2));
 
     // ⭐ 原件必须**字节级不变**
     assert_eq!(std::fs::read(&orig).unwrap(), before, "原件被动了！");
@@ -89,10 +90,11 @@ fn agent_annotation_lands_in_copy_not_original() {
         text: "agent 的批注".into(),
         author: "legion:agent".into(),
     };
-    document::annotations::add_highlight(&r.editing, &hl).unwrap();
+    let editing = r.editing.clone().unwrap();
+    document::annotations::add_highlight(&editing, &hl).unwrap();
 
     // 副本上有
-    let on_copy = document::annotations::read(&r.editing).unwrap();
+    let on_copy = document::annotations::read(&editing).unwrap();
     assert_eq!(on_copy.len(), 1);
     assert_eq!(on_copy[0].content, "agent 的批注");
 
@@ -127,7 +129,7 @@ fn read_current_reads_fresh_from_disk() {
     assert!(a.annotations.is_empty());
 
     // 有人在副本上标（模拟用户 / 别的工具）
-    let cur_editing = a.editing.clone();
+    let cur_editing = a.editing.clone().unwrap();
     document::annotations::add_highlight(
         &cur_editing,
         &NewHighlight {
@@ -158,7 +160,7 @@ fn re_show_keeps_path_and_annotations() {
 
     let first = document::show_in(orig.to_str().unwrap(), &copies).unwrap();
     document::annotations::add_highlight(
-        &first.editing,
+        first.editing.as_ref().unwrap(),
         &NewHighlight {
             page: 1,
             rects: vec![[10.0, 10.0, 100.0, 30.0]],

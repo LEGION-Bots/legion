@@ -133,6 +133,9 @@ pub(super) fn open(browser: &BrowserSpec, opts: OpenOptions) -> BrowserResult<Op
         .map_err(|e| BrowserError::Launch(format!("{}: {e}", browser.path.display())))?;
     let pid = child.id();
 
+    // 标记 owner（多实例场景区分用；启动清扫靠它判断"是不是别人的"）
+    super::registry::mark_owner(&profile);
+
     // ⭐ 立刻登记（所有权移进 registry —— 只有那里能 wait，避免 double-wait / 僵尸）
     super::registry::register(child, port, profile.clone(), temp_profile);
 

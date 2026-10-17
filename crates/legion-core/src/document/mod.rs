@@ -37,34 +37,88 @@ pub mod shown;
 // （一律开副本 / 状态住进程内 / 读回要现读文件），把这三条写在一个函数里，
 // **agent 和界面走同一条路** —— 不会出现"界面读的是副本、agent 读的是原件"。
 
-/// `legion_show({path})` 的结果 —— 也直接是 tool 的返回形状。
+/// ⭐ `legion_show({path})` 的结果 —— 也直接是 tool 的返回形状。
+///
+/// ## ⚠️ 为什么是**一个结构体 + mode**，不是两个类型的枚举
+///
+/// 前端拿到的必须是**同一个形状**（它只按 `mode` 分支），否则 IPC 契约要写两遍。
+/// 而且 agent 读起来也更省事：`pages` 也有、`external` 也有，
+/// **空的那个字段表示"这次不适用"**，不是错误。
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+// ⚠️ camelCase：前端契约用的就是 camelCase
+#[serde(rename_all = "camelCase")]
 pub struct ShowResult {
+    /// 怎么呈现的：`inline`（内置 viewer）/ `external`（外部浏览器窗口）
+    pub mode: ShowMode,
     /// 用户的原件（**我们永不动它**）
     pub original: String,
+
+    // ── mode == inline 时有值（PDF）──
     /// ⭐ **该读写的那份**（副本）。用户要留，自己另存为。
-    pub editing: String,
-    pub pages: u32,
-    /// 这份副本上现有的标注（含用户之前标的、agent 之前标的）
+    ///
+    /// `external` 模式下是 `None` —— HTML 不需要副本（我们不改它）。
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub editing: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub pages: Option<u32>,
+    /// 副本上的标注（`external` 模式 = 空）
+    #[serde(default)]
     pub annotations: Vec<DocAnnotation>,
+
+    // ── mode == external 时有值（HTML 等）──
+    /// 已经起来的浏览器窗口（CDP 端口等）
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub external: Option<crate::browser::OpenedBrowser>,
 }
 
-/// ⭐ **打开一份文档给用户看**（`legion_show({path})`）。
+/// 哪种文档错误不该让 `show` 失败（换一条路还能展示）。
 ///
-/// 三条规矩都在这里落地：
-/// 1. **一律开副本**（原件永不被改）
-/// 2. **记进进程内状态**（agent 之后 `legion_show()` 读得到）
-/// 3. 标注从**副本**上现读（不是缓存）
+/// 判据：**"解析不了"是能力问题，"文件不存在"是用户问题** ——
+/// 前者可以退回外部窗口，后者必须如实报错。
+fn is_parse_failure(e: &DocError) -> bool {
+    matches!(e, DocError::Open(_))
+}
+
+/// ⭐ **打开一份文件给用户看** —— `legion_show({path})` 的**唯一入口**。
+///
+/// ## ⭐ 分流决策在这里（不在前端、不在壳里）
+///
+/// | 类型 | 走哪 | 为什么 |
+/// |---|---|---|
+/// | **PDF** | 内置 viewer（`mode: inline`）+ 开副本 | 要**标注**：我们控制写入时机。<br>⚠️ 实测：Edge 里画的标注**不自动保存**（原文件 md5 都不变，只在内存） |
+/// | **HTML / 其他** | 外部 `--app` 窗口（`mode: external`） | 报告的价值就在样式；塞进 iframe 显示不出该有的样子 |
+///
+/// ⚠️ **为什么这个决策必须在 core**：
+/// agent 调 tool **不经过前端** —— 它直接调这个函数。
+/// 如果决策写在前端（"先问 showMode 再决定调哪条命令"），
+/// **agent 那条路就是断的**（它会拿 HTML 去解析 PDF，然后报错）。
+///
+/// 前端只做一件事：看 `mode`，决定把结果呈现成 viewer 还是"已在 XX 里打开"。
 pub fn show(original_path: &str) -> DocResult<ShowResult> {
     show_in(original_path, std::path::Path::new(shown::COPY_ROOT))
 }
 
 /// 同上，但**副本根目录可注入**（测试用 —— 不往真的 `/tmp/legion-docs` 写）。
 pub fn show_in(original_path: &str, copy_root: &std::path::Path) -> DocResult<ShowResult> {
-    let info = annotations::info(original_path)?;
+    match show_mode_for(original_path) {
+        ShowMode::Inline => show_inline(original_path, copy_root),
+        ShowMode::External => show_external(original_path),
+    }
+}
+
+/// PDF 那条路：开副本 + 读标注 + 记状态。
+fn show_inline(original_path: &str, copy_root: &std::path::Path) -> DocResult<ShowResult> {
+    let info = match annotations::info(original_path) {
+        Ok(i) => i,
+        // ⚠️ 解析失败（"这个我们解析不了"）⇒ **退回外部窗口**，别直接失败。
+        //    例：一份加密 PDF / 一个伪装成 .pdf 的 HTML。
+        //    但"文件不存在"不在此列 —— 那种必须如实报错。
+        Err(e) if is_parse_failure(&e) => return show_external(original_path),
+        Err(e) => return Err(e),
+    };
+
     let editing = shown::copy_for_edit(original_path, copy_root).map_err(DocError::Io)?;
     let editing_str = editing.to_string_lossy().to_string();
-
     let annots = annotations::read(&editing_str)?;
 
     shown::set_shown(shown::ShownDoc {
@@ -74,10 +128,31 @@ pub fn show_in(original_path: &str, copy_root: &std::path::Path) -> DocResult<Sh
     });
 
     Ok(ShowResult {
+        mode: ShowMode::Inline,
         original: info.path,
-        editing: editing_str,
-        pages: info.pages,
+        editing: Some(editing_str),
+        pages: Some(info.pages),
         annotations: annots,
+        external: None,
+    })
+}
+
+/// HTML / 其他那条路：开一个 `--app` 浏览器窗口。
+fn show_external(original_path: &str) -> DocResult<ShowResult> {
+    let opts = crate::browser::OpenOptions::app(original_path).window_size(1100, 950);
+    let opened = crate::browser::open(opts).map_err(|e| match e {
+        // 文件不存在 ⇒ 保留"是用户的问题"这个语义
+        crate::browser::BrowserError::BadTarget(m) => DocError::Io(m),
+        other => DocError::External(other.to_string()),
+    })?;
+
+    Ok(ShowResult {
+        mode: ShowMode::External,
+        original: original_path.to_string(),
+        editing: None,
+        pages: None,
+        annotations: Vec::new(),
+        external: Some(opened),
     })
 }
 
@@ -122,10 +197,12 @@ pub fn read_current() -> DocResult<Option<ShowResult>> {
     };
     let annots = annotations::read(&cur.editing)?;
     Ok(Some(ShowResult {
+        mode: ShowMode::Inline, // 只有 PDF 会被记进 shown
         original: cur.original,
-        editing: cur.editing,
-        pages: cur.pages,
+        editing: Some(cur.editing),
+        pages: Some(cur.pages),
         annotations: annots,
+        external: None,
     }))
 }
 
@@ -239,6 +316,8 @@ pub enum DocError {
     BadPage { page: u32, pages: u32 },
     /// 没有任何有效矩形
     NoRects,
+    /// 外部浏览器窗口开不起来（找不到浏览器 / 启动失败 / CDP 超时）
+    External(String),
 }
 
 impl std::fmt::Display for DocError {
@@ -248,6 +327,7 @@ impl std::fmt::Display for DocError {
             Self::Open(s) => write!(f, "打不开 PDF：{s}"),
             Self::BadPage { page, pages } => write!(f, "页码 {page} 越界（共 {pages} 页）"),
             Self::NoRects => write!(f, "没有有效的矩形（选区为空？）"),
+            Self::External(s) => write!(f, "打不开外部窗口：{s}"),
         }
     }
 }

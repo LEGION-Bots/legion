@@ -22,8 +22,21 @@
    * 坐标换算是纯函数（`document/geometry.ts`，vitest 覆盖）；
    * 这个组件**只管渲染 + 事件接线**。
    */
-  import * as pdfjsLib from "pdfjs-dist";
-  import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+  // ⚠️ **必须用 legacy build，不是默认 build**（2026-10-17 慢通道实测）。
+  //
+  // pdf.js 6.4 用了 `Map.prototype.getOrInsertComputed`（TC39 新提案，ES2025）。
+  // Chromium 有 ⇒ 快通道一切正常；**WKWebView 的 JavaScriptCore 没有**
+  // ⇒ 渲染时抛 `getOrInsertComputed is not a function`，页面**静默空白**。
+  //
+  // 排查过程（记下来免得重踩）：
+  //   1. 副本文件有效（PyMuPDF 读得出 3 页中文）⇒ 不是数据问题
+  //   2. 页码显示 1/3 ⇒ pdf.js 解析成功，只是画不出来
+  //   3. 前端异常不进 `tauri dev` 的 stdout，也连不上 WKWebView console
+  //      ⇒ 临时把错误显示在界面顶部栏，截图才看到真实报错
+  //
+  // `legacy/build/` 自带 core-js 风格的 polyfill（含这个 API），专为老引擎准备。
+  import * as pdfjsLib from "pdfjs-dist/legacy/build/pdf.mjs";
+  import workerUrl from "pdfjs-dist/legacy/build/pdf.worker.min.mjs?url";
   import { onDestroy, onMount } from "svelte";
   import { t } from "$lib/i18n/index.svelte";
   import { documentStore } from "$lib/document/store.svelte";

@@ -370,6 +370,19 @@ async fn read_mcp_ui_resource(
 }
 
 fn main() {
+    // ⭐ 启动时清扫「上次异常退出」留下的孤儿浏览器。
+    //
+    // 为什么不在退出时解决了事：父侧清理打不过 SIGKILL / 崩溃 / 断电
+    // （搜索引擎原话：**"the structural problem is I'm the wrong place to do cleanup"**）。
+    //
+    // 换个思路 —— **用磁盘标记代替运行时父子关系**：
+    // 每个浏览器有独立 profile 目录，正常退出会删掉 ⇒
+    // 启动时还看得到残留 = 上次异常退出 ⇒ 放心清。
+    let swept = legion_core::browser::registry::sweep_stale();
+    if swept > 0 {
+        eprintln!("[startup] 清掉了 {swept} 个上次异常退出的浏览器残留");
+    }
+
     tauri::Builder::default()
         .manage(PlatformState {
             mcp: Arc::new(Mutex::new(McpManager::new())),

@@ -102,7 +102,7 @@ impl OpenOptions {
 ///
 /// ⚠️ **它不会因为被 drop 而退出** —— 进程在后台独立运行。
 /// 要关掉它，调 [`OpenedBrowser::close`]。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 // ⚠️ camelCase：前端契约（`contract.ts`）用的就是 camelCase，
 //    Tauri 的 IPC 参数名会自动转，但**返回值里的字段名不会**（serde 直接序列化）。
 #[serde(rename_all = "camelCase")]

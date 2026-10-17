@@ -89,6 +89,7 @@ export const en: Messages = {
     zoom: (pct) => `${pct}%`,
     close: "Close document",
     openedExternal: (browser) => `Opened in ${browser}`,
+    someBrowser: "the browser",
     loading: "Opening document…",
     openFailed: (why) => `Could not open: ${why}`,
     refreshFailed: (why) => `Could not refresh annotations: ${why}`,

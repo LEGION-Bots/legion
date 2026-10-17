@@ -102,13 +102,26 @@ export type OpenedBrowser = {
  * **一个 tool 两个面**：agent 拿到的是同一个形状，界面拿到的也是。
  */
 export type ShowResult = {
+  /**
+   * ⭐ 怎么呈现的：`inline`（内置 viewer）/ `external`（外部浏览器窗口）。
+   *
+   * ⚠️ **这个决策在 Rust**（`document::show`）—— 因为 agent 调 tool
+   * 不经过前端，它直接调 core。前端只按 `mode` 呈现，不做判断。
+   */
+  mode: "inline" | "external";
   /** 用户的原件 —— **我们永不动它** */
   original: string;
+
+  // ── mode === "inline" 时有值（PDF）──
   /** ⭐ **该读写的那份**（副本）。用户要留，自己另存为。 */
-  editing: string;
-  pages: number;
-  /** 这份副本上现有的标注（含用户标的、agent 标的） */
+  editing?: string;
+  pages?: number;
+  /** 副本上现有的标注（含用户标的、agent 标的） */
   annotations: DocAnnotation[];
+
+  // ── mode === "external" 时有值（HTML 等）──
+  /** 已经起来的浏览器窗口 */
+  external?: OpenedBrowser;
 };
 
 /** 要新增的一条高亮（坐标左上原点）。 */
@@ -329,11 +342,6 @@ export interface Commands {
   openExternal: {
     args: { path: string };
     result: OpenedBrowser;
-  };
-  /** 这个文件该用哪种方式展示：`inline`（内置 viewer）/ `external`（浏览器窗口）。 */
-  showMode: {
-    args: { path: string };
-    result: "inline" | "external";
   };
   /** 读文档基本信息（页数 / 大小）。 */
   docInfo: {

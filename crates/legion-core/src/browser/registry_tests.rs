@@ -167,3 +167,47 @@ fn reap_cleans_profile_of_already_exited_child() {
     //    reap 是"尽力而为"的（只在 register 时跑），
     //    真正的保障是 close_all / close_by_port。这条测试只保证不炸。
 }
+
+/// ⭐ **启动清扫**：上次异常退出留下的残留要被清掉。
+///
+/// 这是覆盖 SIGKILL / 崩溃 / 断电的唯一办法 ——
+/// 父侧清理（`ExitRequested`）打不过这些。
+#[test]
+fn sweep_removes_stale_profile_without_live_owner() {
+    let _g = serial();
+
+    // 造一个"上次异常退出"的残留：目录 + owner 指向一个已死的 pid
+    let mut stale = std::env::temp_dir();
+    stale.push(format!("{PROFILE_PREFIX}stale-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&stale);
+    std::fs::create_dir_all(&stale).unwrap();
+    // 故意**不写** owner 文件 —— 覆盖"旧版本建的目录"这种情况
+    // （⚠️ 别用 pid=0 当"已死"：`kill -0 0` 是对进程组发信号，会返回成功，
+    //  被测代码会误判成"还活着"—— 这个坑我踩了）
+
+    assert!(stale.exists(), "夹具没造出来");
+    let cleaned = sweep_stale();
+    assert!(cleaned >= 1, "应该至少清掉 1 个，实际 {cleaned}");
+    assert!(!stale.exists(), "残留目录没被清：{}", stale.display());
+}
+
+/// 有**活着的** owner 的目录不能被清（多实例场景）。
+#[test]
+fn sweep_keeps_profile_owned_by_live_process() {
+    let _g = serial();
+
+    let mut alive = std::env::temp_dir();
+    alive.push(format!("{PROFILE_PREFIX}alive-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&alive);
+    std::fs::create_dir_all(&alive).unwrap();
+    // owner = 当前进程（活着）
+    std::fs::write(alive.join(OWNER_FILE), std::process::id().to_string()).unwrap();
+
+    let _ = sweep_stale();
+
+    assert!(
+        alive.exists(),
+        "⚠️ 活着 owner 的目录被误清了 —— 多实例时会把别人的浏览器杀掉"
+    );
+    std::fs::remove_dir_all(&alive).ok();
+}
