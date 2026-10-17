@@ -1,0 +1,219 @@
+//! ⭐ **本地 HTTP 服务** —— 平台能力，**不是** browser 模块的延伸。
+//!
+//! ## 为什么需要（v4 架构图 `docs/arch/v4-viewer-http.html`）
+//!
+//! Tauri 打包后**不是** web server（`frontendDist` 被嵌进二进制，走自定义协议）。
+//! 但「外部浏览器窗口里跑**我们自己的页面**」这条路必须有 HTTP ——
+//! 因为 `file://` 有三个死穴（都实测过）：
+//!
+//! | 问题 | 后果 |
+//! |---|---|
+//! | 构建产物用绝对路径 `/assets/…` | `file://` 下解析成文件系统根 ⇒ 404 |
+//! | `file://` 的 origin 是 `null` | ES module / fetch 被拦 |
+//! | 无法区分「哪一次打开」 | 没法做 token |
+//!
+//! ## 它服务谁（不止 viewer）
+//!
+//! | 用途 | 状态 |
+//! |---|---|
+//! | **viewer**（PDF / markdown 在外部窗口里渲染） | 当前需求 |
+//! | ⭐ **内置 MCP app**（自己的 server + 自己的端口） | 将来 |
+//!
+//! 判据：**同一个能力被两处需要 ⇒ 它是平台能力**。
+//! 而内置 MCP app 用"我们自己的 server 挂自己的端口"，比"打包一个独立 binary 侧载"
+//! 多一道**反剽窃保险** —— 代码在我们的二进制里，不是个能被人拷走的文件。
+//!
+//! ## 安全（四层，缺一层就漏）
+//!
+//! 1. **绑 127.0.0.1** —— 挡局域网（不是"绑 0.0.0.0 再靠 token"）
+//! 2. **token** —— 挡浏览器里的恶意网页**盲扫端口**
+//! 3. **Origin / Host 校验** —— 挡 DNS rebinding
+//! 4. **`Referrer-Policy: no-referrer`** —— 挡 token 经 Referer 漏给第三方
+//!    （实测：默认策略 `strict-origin-when-cross-origin` 已经只发 origin 不发 query，
+//!     这条是零成本保险）
+//!
+//! ## 分层
+//!
+//! ```text
+//! mod.rs    ← 语义层：Server::start() / url_for() / 关掉
+//! router.rs ← 路由表：一个 request 进来，决定给什么
+//! auth.rs   ← token / Origin 校验（纯函数，可单测）
+//! ```
+
+pub mod auth;
+pub mod router;
+
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread::JoinHandle;
+
+use serde::{Deserialize, Serialize};
+
+/// 一个跑起来的本地 server。
+///
+/// ⚠️ 端口是**随机找的空闲端口**（不固定）—— 因为固定端口会撞；
+/// 反正 URL 是拼出来给浏览器的一次性地址，不需要稳定。
+#[derive(Debug, Clone)]
+pub struct Server {
+    /// 实际监听端口
+    pub port: u16,
+    /// 一次性 token（每次启动都不同）
+    pub token: String,
+    stop: Arc<AtomicBool>,
+}
+
+/// 启动参数。
+#[derive(Debug, Clone)]
+pub struct ServerOptions {
+    /// 静态资源从哪来。
+    pub assets: AssetSource,
+}
+
+/// 内嵌资源的取用函数：`(路径) → Option<(字节, MIME)>`。
+///
+/// ⚠️ 为什么是闭包而不是直接依赖 tauri：
+/// **core 不许依赖 tauri**（铁律）。宿主把 `app.asset_resolver().get()`
+/// 包成这个形状传进来，core 只认"给我路径，还我字节"。
+pub type AssetGetter = Arc<dyn Fn(&str) -> Option<(Vec<u8>, String)> + Send + Sync>;
+
+/// 静态资源（viewer 页面）的来源 —— **dev 和 prod 走的不是同一条路**。
+#[derive(Clone)]
+pub enum AssetSource {
+    /// **dev**：前端在 vite 上跑（1420），我们只提供 API。
+    ///
+    /// ⭐ 好处：白嫖 HMR —— 改 viewer 立刻生效。
+    Vite {
+        /// 允许的源（CORS 白名单），如 `http://localhost:1420`
+        origin: String,
+    },
+    /// **prod**：从 Tauri 内嵌资源读（`app.asset_resolver()`）。
+    ///
+    /// ⚠️ 这个结构故意是「拿一个路径，返回字节」的闭包，
+    /// 而不是直接依赖 tauri —— **core 不许依赖 tauri**。
+    /// 由宿主把 `asset_resolver().get()` 包成这个形状传进来。
+    Embedded(AssetGetter),
+}
+
+impl std::fmt::Debug for AssetSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Vite { origin } => f.debug_struct("Vite").field("origin", origin).finish(),
+            Self::Embedded(_) => f.write_str("Embedded(<resolver>)"),
+        }
+    }
+}
+
+impl Server {
+    /// ⭐ 起一个 server。
+    ///
+    /// 返回的 [`Server`] 被 drop 时不会自动停 —— 调 [`Server::stop`]。
+    pub fn start(opts: ServerOptions) -> std::io::Result<Self> {
+        let token = auth::new_token();
+        let stop = Arc::new(AtomicBool::new(false));
+
+        let addr = SocketAddr::from(([127, 0, 0, 1], 0)); // 0 = 让系统挑空闲端口
+        let server = tiny_http::Server::http(addr)
+            .map_err(|e| std::io::Error::other(format!("起 HTTP server 失败：{e}")))?;
+
+        let port = server
+            .server_addr()
+            .to_ip()
+            .map(|a| a.port())
+            .ok_or_else(|| std::io::Error::other("拿不到端口"))?;
+
+        let ctx = Arc::new(router::Ctx {
+            token: token.clone(),
+            assets: opts.assets,
+            port,
+        });
+
+        let stop2 = stop.clone();
+        let handle: JoinHandle<()> = std::thread::spawn(move || {
+            // ⚠️ 阻塞循环：`recv()` 会卡住等请求。
+            //    用 `timeout` 版本才能周期性检查 stop（否则停不下来）。
+            while !stop2.load(Ordering::Relaxed) {
+                match server.recv_timeout(std::time::Duration::from_millis(200)) {
+                    Ok(Some(req)) => router::handle(req, &ctx),
+                    Ok(None) => {} // 超时，继续转
+                    Err(_) => break,
+                }
+            }
+        });
+
+        // 线程句柄不 join（server 要活得跟进程一样久）；stop 靠原子标志。
+        std::mem::forget(handle);
+
+        Ok(Self { port, token, stop })
+    }
+
+    /// 这个 server 的基地址。
+    pub fn base_url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
+    }
+
+    /// ⭐ 拼一个**带 token** 的页面地址（给浏览器打开用）。
+    ///
+    /// `path` 是要展示的文件（绝对路径）。
+    pub fn url_for(&self, path: &str) -> String {
+        format!(
+            "{}/view?file={}&token={}",
+            self.base_url(),
+            urlencode(path),
+            self.token
+        )
+    }
+
+    /// 停掉（幂等）。
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+/// 极简 URL 编码（只处理路径里会出现的字符）。
+///
+/// ⚠️ 不用 `url` crate：我们只需要"把路径塞进 query"这一件事，
+/// 引入一整个 URL 解析库不划算（判据：依赖没解决我们自己解决不了的问题）。
+fn urlencode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// 文档信息（给 viewer 用）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct DocMeta {
+    pub path: String,
+    pub name: String,
+    /// `pdf` / `md` / `other`
+    pub kind: String,
+    pub size: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn urlencode_keeps_slashes_and_escapes_spaces() {
+        assert_eq!(urlencode("/tmp/a.pdf"), "/tmp/a.pdf");
+        assert_eq!(urlencode("/tmp/my report.md"), "/tmp/my%20report.md");
+        assert_eq!(urlencode("/tmp/中文.pdf"), "/tmp/%E4%B8%AD%E6%96%87.pdf");
+    }
+
+    #[test]
+    fn token_is_random_and_long_enough() {
+        let a = auth::new_token();
+        let b = auth::new_token();
+        assert_ne!(a, b, "两次生成不该一样");
+        assert_eq!(a.len(), 16, "16 个 hex 字符 = 64 bit");
+    }
+}

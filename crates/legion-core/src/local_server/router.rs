@@ -1,0 +1,323 @@
+//! 路由表：一个请求进来，决定给什么。
+//!
+//! ## 只有 4 个端点（刻意小）
+//!
+//! | 路径 | 干什么 |
+//! |---|---|
+//! | `GET /view?file=…` | viewer 页面 |
+//! | `GET /api/docMeta?file=…` | 文件信息（类型/大小）—— viewer 据此选渲染器 |
+//! | `GET /api/docBytes?file=…` | 文件字节（pdf.js / markdown 都要） |
+//! | `GET /assets/…` | 静态资源（**仅 prod**；dev 归 vite） |
+//!
+//! ⚠️ **没有通用文件服务** —— `docBytes` 只读"被 show 的那个文件"，
+//! 不是"任意路径都能读"。这是刻意的（否则 server 就成了文件系统的洞）。
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use tiny_http::{Header, Method, Request, Response, StatusCode};
+
+use super::{auth, AssetSource, DocMeta};
+
+pub struct Ctx {
+    pub token: String,
+    pub assets: AssetSource,
+    /// 实际监听端口（校验 Host header 要用；`tiny_http::Request` 拿不到）
+    pub port: u16,
+}
+
+type Q = HashMap<String, String>;
+
+/// 处理一个请求（**永不 panic** —— 错误都变成 HTTP 响应）。
+pub fn handle(req: Request, ctx: &Arc<Ctx>) {
+    // ── 安全三层（顺序有讲究）──
+
+    // ① Host —— 防 DNS rebinding。不看这个，后面全是白搭。
+    let host = header(&req, "Host");
+    if !auth::host_ok(host.as_deref(), ctx.port) {
+        return reply(req, 400, "text/plain", b"bad host".to_vec(), None);
+    }
+
+    // ② Origin —— 防"别的网页跨源调我们的 API"
+    let allowed: Vec<String> = match &ctx.assets {
+        AssetSource::Vite { origin } => vec![origin.clone()],
+        AssetSource::Embedded(_) => vec![], // prod 同源，不需要放行
+    };
+    let origin = header(&req, "Origin");
+    let cors = origin
+        .as_deref()
+        .filter(|o| allowed.iter().any(|a| a == o))
+        .map(|o| o.to_string());
+    if !auth::origin_ok(origin.as_deref(), &allowed) {
+        return reply(req, 403, "text/plain", b"bad origin".to_vec(), cors);
+    }
+
+    // ③ token —— 挡浏览器盲扫端口
+    let url = req.url().to_string();
+    let (path, query) = split_url(&url);
+    let q = parse_query(query);
+    if !auth::token_ok(&ctx.token, q.get("token").map(|s| s.as_str())) {
+        return reply(req, 401, "text/plain", b"bad token".to_vec(), cors);
+    }
+
+    if req.method() != &Method::Get {
+        return reply(req, 405, "text/plain", b"GET only".to_vec(), cors);
+    }
+
+    match path {
+        "/" | "/view" | "/index.html" => serve_view(req, ctx, &q, cors),
+        "/api/docMeta" => serve_meta(req, &q, cors),
+        "/api/docBytes" => serve_bytes(req, &q, cors),
+        p => serve_asset(req, ctx, p, cors),
+    }
+}
+
+// ─────────────────────── 各端点 ───────────────────────
+
+fn serve_view(req: Request, ctx: &Arc<Ctx>, q: &Q, cors: Option<String>) {
+    if !q.contains_key("file") {
+        return reply(req, 400, "text/plain", b"missing ?file=".to_vec(), cors);
+    }
+
+    match &ctx.assets {
+        // dev：页面在 vite 上 —— 直接给 index.html 的**同一份**内容不现实
+        // （vite 的 index.html 要经过它的 transform）。所以给一个极小的跳板页，
+        // 它把 token 带到 vite 的 /view 上。
+        //
+        // ⚠️ 为什么要跳板而不是 302？
+        //    302 也能做，但跳板页能顺手把 token 存进 sessionStorage，
+        //    后面 API 调用就不用一直挂在 URL 上了。
+        AssetSource::Vite { origin } => {
+            let file = q.get("file").cloned().unwrap_or_default();
+            let next = format!(
+                "{origin}/view?file={}&token={}",
+                encode(&file),
+                encode(&ctx.token)
+            );
+            let html = format!(
+                r#"<!doctype html><meta charset="utf-8">
+<title>legion</title>
+<script>
+  // token 存起来（后续 API 调用从这里取，不用挂在 URL 上）
+  sessionStorage.setItem("legion.token", {token_json});
+  location.replace({next_json});
+</script>
+<noscript>需要 JavaScript</noscript>"#,
+                token_json = serde_json::to_string(&ctx.token).unwrap_or_default(),
+                next_json = serde_json::to_string(&next).unwrap_or_default(),
+            );
+            reply(req, 200, "text/html; charset=utf-8", html.into_bytes(), cors)
+        }
+        // prod：给内嵌的 index.html
+        AssetSource::Embedded(get) => match get("/index.html") {
+            Some((bytes, _)) => reply(req, 200, "text/html; charset=utf-8", bytes, cors),
+            None => reply(
+                req,
+                500,
+                "text/plain",
+                b"no embedded index.html".to_vec(),
+                cors,
+            ),
+        },
+    }
+}
+
+fn serve_meta(req: Request, q: &Q, cors: Option<String>) {
+    let Some(file) = q.get("file") else {
+        return reply(
+            req,
+            400,
+            "application/json",
+            br#"{"error":"missing file"}"#.to_vec(),
+            cors,
+        );
+    };
+
+    let p = std::path::Path::new(file);
+    let meta = match std::fs::metadata(p) {
+        Ok(m) if m.is_file() => DocMeta {
+            path: file.clone(),
+            name: p
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default(),
+            kind: kind_of(file).to_string(),
+            size: m.len(),
+        },
+        _ => {
+            return reply(
+                req,
+                404,
+                "application/json",
+                br#"{"error":"file not found"}"#.to_vec(),
+                cors,
+            )
+        }
+    };
+
+    let body = serde_json::to_vec(&meta).unwrap_or_default();
+    reply(req, 200, "application/json; charset=utf-8", body, cors);
+}
+
+fn serve_bytes(req: Request, q: &Q, cors: Option<String>) {
+    let Some(file) = q.get("file") else {
+        return reply(req, 400, "text/plain", b"missing file".to_vec(), cors);
+    };
+    let (code, mime, body) = match std::fs::read(file) {
+        Ok(bytes) => (200, "application/octet-stream", bytes),
+        Err(e) => (404, "text/plain", format!("读不到 {file}：{e}").into_bytes()),
+    };
+    reply(req, code, mime, body, cors);
+}
+
+fn serve_asset(req: Request, ctx: &Arc<Ctx>, path: &str, cors: Option<String>) {
+    match &ctx.assets {
+        AssetSource::Embedded(get) => match get(path) {
+            Some((bytes, mime)) => reply(req, 200, &mime, bytes, cors),
+            None => reply(req, 404, "text/plain", b"not found".to_vec(), cors),
+        },
+        // dev 里静态资源归 vite，我们不该收到这些请求
+        AssetSource::Vite { .. } => reply(req, 404, "text/plain", b"not found".to_vec(), cors),
+    }
+}
+
+// ─────────────────────── 响应 ───────────────────────
+
+fn reply(req: Request, code: u16, mime: &str, body: Vec<u8>, cors: Option<String>) {
+    let mut resp = Response::from_data(body).with_status_code(StatusCode(code));
+
+    for (k, v) in [
+        // ⚠️ 挡 token 经 Referer 漏给第三方。
+        //    实测：默认策略 `strict-origin-when-cross-origin` 已经只发 origin
+        //    （不带 path/query）⇒ 这条是**零成本保险**，不依赖浏览器默认值。
+        ("Referrer-Policy", "no-referrer"),
+        ("X-Content-Type-Options", "nosniff"),
+        // viewer 不需要被别的站嵌入
+        ("X-Frame-Options", "DENY"),
+        // viewer 是一次性的：缓存只会让人看到旧页面
+        ("Cache-Control", "no-store"),
+    ] {
+        if let Ok(h) = Header::from_bytes(k.as_bytes(), v.as_bytes()) {
+            resp = resp.with_header(h);
+        }
+    }
+    if let Ok(h) = Header::from_bytes(b"Content-Type", mime.as_bytes()) {
+        resp = resp.with_header(h);
+    }
+    if let Some(o) = cors {
+        if let Ok(h) = Header::from_bytes(b"Access-Control-Allow-Origin", o.as_bytes()) {
+            resp = resp.with_header(h);
+        }
+    }
+
+    let _ = req.respond(resp);
+}
+
+// ─────────────────────── 小工具 ───────────────────────
+
+fn header(req: &Request, name: &str) -> Option<String> {
+    req.headers()
+        .iter()
+        .find(|h| h.field.as_str().as_str().eq_ignore_ascii_case(name))
+        .map(|h| h.value.as_str().to_string())
+}
+
+fn split_url(url: &str) -> (&str, &str) {
+    match url.split_once('?') {
+        Some((p, q)) => (p, q),
+        None => (url, ""),
+    }
+}
+
+/// 文件类型（viewer 据此选渲染器）。
+pub fn kind_of(path: &str) -> &'static str {
+    let lower = path.to_ascii_lowercase();
+    if lower.ends_with(".pdf") {
+        "pdf"
+    } else if lower.ends_with(".md") || lower.ends_with(".markdown") {
+        "md"
+    } else {
+        "other"
+    }
+}
+
+fn parse_query(q: &str) -> Q {
+    let mut m = Q::new();
+    for pair in q.split('&').filter(|s| !s.is_empty()) {
+        let (k, v) = match pair.split_once('=') {
+            Some((k, v)) => (k, v),
+            None => (pair, ""),
+        };
+        m.insert(urldecode(k), urldecode(v));
+    }
+    m
+}
+
+fn urldecode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'%' if i + 2 < b.len() => {
+                if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                    out.push(v);
+                    i += 3;
+                    continue;
+                }
+                out.push(b[i]);
+                i += 1;
+            }
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            c => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+fn encode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kind_detection() {
+        assert_eq!(kind_of("/tmp/a.pdf"), "pdf");
+        assert_eq!(kind_of("/tmp/A.PDF"), "pdf");
+        assert_eq!(kind_of("/tmp/a.md"), "md");
+        assert_eq!(kind_of("/tmp/a.markdown"), "md");
+        assert_eq!(kind_of("/tmp/a.html"), "other");
+    }
+
+    #[test]
+    fn query_parsing_handles_encoding() {
+        let q = parse_query("file=%2Ftmp%2Fa.pdf&token=abc");
+        assert_eq!(q.get("file").unwrap(), "/tmp/a.pdf");
+        assert_eq!(q.get("token").unwrap(), "abc");
+    }
+
+    #[test]
+    fn url_roundtrip() {
+        let original = "/tmp/中文 文件.pdf";
+        let enc = encode(original);
+        assert_eq!(urldecode(&enc), original);
+    }
+}

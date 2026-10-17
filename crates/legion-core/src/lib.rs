@@ -42,6 +42,11 @@ pub mod authority;
 /// 判据：至少三类场景要用它（展示 HTML 报告 / agent 驱动真浏览器 / 打开 PDF），
 /// 每个 tool 各写一遍必然有人漏 `--user-data-dir`（然后 CDP 永远连不上）。
 pub mod browser;
+/// ⭐ **本地 HTTP 服务**（平台能力）：给外部浏览器窗口供页面 + 文件 API。
+///
+/// 判据：**同一个能力被两处需要 ⇒ 它是平台能力** ——
+/// 当前服务 viewer，将来服务「内置 MCP app 自己的 server/端口」。
+pub mod local_server;
 /// ⭐ **文档域**：PDF 标注的读写（供 `legion_show` 用）。
 /// 判据：文件 IO 在 Rust 一次做完，只把标注 JSON 传给前端。
 pub mod document;
