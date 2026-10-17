@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>legion · v12 preview · 入驻仪式（幕布 + chat UI + 6 幕）</title>
+<title>legion · onboarding/v2 preview · 入驻仪式（幕布 + chat UI + 6 幕）</title>
 <!--
-  legion 设计稿 v12 · 入驻仪式全流程（设定稿可视化）
+  legion 设计稿 onboarding/v2 · 入驻仪式全流程（设定稿可视化）
   2026-10-16 · er·迹
 
   ── 这一版在干什么 ──────────────────────────────────────────
@@ -18,7 +18,7 @@
   · 可视化 : A 辐射谱 · TTS 驱动（静默呼吸 / 说话起伏）
   · 幕次   : 6 幕 + 是/否 分叉（否 → 不打扰您 → 落布）
   · 播片   : agent 调 play_introduction → 预制动画 + 它的 TTS 念稿
-             ⇒ 演的，但锚定在真实 tool call 上（v8 判据：指得回 = 剪辑，不是编造）
+             ⇒ 演的，但锚定在真实 tool call 上（tool-narrative/v1 判据：指得回 = 剪辑，不是编造）
   · 推进   : wizzard_todo 逐个 mark → 全过 → wizzard_finish
   · 出口   : finish / skip（同一条路）+ 右下角按钮
   · 收尾   : 平台删 AGENTS.md + 幕布落下 → 露出真界面
@@ -244,7 +244,7 @@ button { font: inherit; cursor: pointer; }
 .veil .pips i.now { background: var(--accent); width: 26px; }
 
 /* ══════════════════════════════════════════════════════════
-   真实层（v8 精神：演的下面压着可对账的）
+   真实层（tool-narrative/v1 精神：演的下面压着可对账的）
    ══════════════════════════════════════════════════════════ */
 .truth {
   position: absolute; left: 26px; top: 24px; max-width: 460px;
@@ -459,7 +459,7 @@ const ease = (t) => 1 - Math.pow(1 - t, 3);
 const wait = (ms) => new Promise(r => setTimeout(r, ms));
 
 /* ══════════════════════════════════════════════════════════
-   2. 真实层（v8 精神）
+   2. 真实层（tool-narrative/v1 精神）
    ══════════════════════════════════════════════════════════ */
 $('#truthChip').addEventListener('click', () => truth.classList.toggle('open'));
 function tool(name, args, result) {

@@ -3,13 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>legion · v14 preview · booting screen（= 音效环的开机态）</title>
+<title>legion · onboarding/v4 preview · booting screen（= 音效环的开机态）</title>
 <!--
-  legion 设计稿 v14 · booting screen
+  legion 设计稿 onboarding/v4 · booting screen
   2026-10-16 · er·迹
 
   ── ⭐ 核心：boot screen 不是新东西，就是【音效环】的另一个档 ────
-  音效环 = AI 的声带（wizard 里 TTS 驱动，见 v13）。
+  音效环 = AI 的声带（wizard 里 TTS 驱动，见 onboarding/v3）。
   开机时它还没开口 ⇒ 没有声音驱动 ⇒ 环自己转起来（翻）。
     说话态：音频驱动辐射谱（射线随声音起伏）
     开机态：无音频，环自转等待（翻转）
@@ -38,7 +38,7 @@
   --bg: #000;
   --text: #f2f2f5;
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
-  /* ⭐ 徽记尺寸 = wizard（v13）的 --viz-size，【一模一样】。
+  /* ⭐ 徽记尺寸 = wizard（onboarding/v3）的 --viz-size，【一模一样】。
      两个理由：① 视觉一致 ② boot → wizard 交接时【环不跳尺寸】——
      同一个环从"开机态"平滑进"说话态"，只换档，不换大小。 */
   --boot-emblem: clamp(260px, 48vmin, 640px);
@@ -109,7 +109,7 @@ body {
 
 <nav class="hud">
   <button id="replay">↻ 重播</button>
-  <span class="note">真实时长 3s → 入驻仪式（v13）</span>
+  <span class="note">真实时长 3s → 入驻仪式（onboarding/v3）</span>
 </nav>
 
 <script>
@@ -141,7 +141,7 @@ const FLIP_DUR = 0.5;     // 一次翻转多久（秒）
 const FLIP_INT = 0.5;     // 每多久起一次（秒）⇒ 大环小环无缝交替
 
 // 音效环的两圈：大环 = 静息环，小环 = 内圈
-// ⚠️ 半径按【wizard(v13) 的比例】取：那边 R = 0.28 × 画布短边、内圈 = 0.62R。
+// ⚠️ 半径按【wizard(onboarding/v3) 的比例】取：那边 R = 0.28 × 画布短边、内圈 = 0.62R。
 //    这里 R = 短边的一半 ⇒ 换算过来 = 0.28/0.5 = 0.56、0.62×0.56 ≈ 0.35。
 //    （这样切换档位时环的大小、位置都不动，只有翻转在变。）
 const RING_BIG = 0.56;

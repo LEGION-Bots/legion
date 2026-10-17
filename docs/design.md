@@ -1926,7 +1926,7 @@ ides 的问题不是「没有能力」，是**有引擎、没画面**。
 
 **⑤ 引擎照旧快，只是多长了一张脸**
 
-> v8 实测这笔账：**真 0.18s、演 2.03s = 11.3 倍**。
+> `tool-narrative/v1` 实测这笔账：**真 0.18s、演 2.03s = 11.3 倍**。
 > 若 agent 等动画演完 ⇒ **为了好看把引擎拖慢** ⇒ 得不偿失。
 > 正确形状 = **两件事并行**：boot 那 3s，**环在转（叙事）、会话在恢复（真活）**；
 > wizard 播片同理：`play_introduction` 调完即返回，动画是它「念稿」的外化。
@@ -1936,7 +1936,7 @@ ides 的问题不是「没有能力」，是**有引擎、没画面**。
 #### 十五-2 · 落地现状
 
 - **载体已定稿**：boot screen（`feature/onboarding/v4`）+ 入驻仪式 `wizard`（`feature/onboarding/v3`）—— 见 `docs/design/README.md`
-- ⚠️ **工具调用的动画卡**：仅 v8 试验台（`feature/tool-narrative/v1-experiment.html`），**未落地**
+- ⚠️ **工具调用的动画卡**：仅 `tool-narrative/v1` 试验台（`feature/tool-narrative/v1-experiment.html`），**未落地**
 - ⚠️ **「哪些动作值得演」的筛选表**：**待做**（煊："到时候我做的时候会好好的筛选"）
 
 ---

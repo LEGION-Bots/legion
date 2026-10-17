@@ -348,7 +348,7 @@ L420: def hello_world()\n  print("hello world")
 
 > ⭐ **串行是 `sum`，并行是 `max`。**
 > 5 个 read 并行播，墙钟 ≈ **单个的时长**，不是 5 倍。
-> （v4 试验台实测：串行 9.2× → 并行 2.2×；且 2.2× 这个数还偏悲观，见下）
+> （`tool-narrative/v1` 试验台实测：串行 9.2× → 并行 2.2×；且 2.2× 这个数还偏悲观，见下）
 
 ⚠️ **一个容易算错的对照口径**：把「真实」设成单项 IO 耗时（读一个本地文件 ≈ 180ms）是**错的**。
 真正的真实时钟是 **tool call 的间隔**（含模型思考，通常 1–5s）。按那个算，表演 **完全追得上** —— 在真实节奏下，表演根本不是负担。
@@ -376,7 +376,7 @@ L420: def hello_world()\n  print("hello world")
   - 工具定义带 `_meta.ui.resourceUri: "ui://tools/read"`（⚠️ 旧的 `_meta["ui/resourceUri"]` 已废弃）
   - host 发现 → `resources/read(ui://…)` 取 HTML → sandboxed iframe 渲染
   - **按 tool 类型派发渲染器** = 注册一个 `ui://` 渲染器，不用发明机制
-- **v8 试验台已跑通**：`docs/design/feature/tool-narrative/v1-experiment.html`（读型 / 写型两种原型 + 表演时钟 + 真实层对照 + 自动折叠开关）
+- **`tool-narrative/v1` 试验台已跑通**：`docs/design/feature/tool-narrative/v1-experiment.html`（读型 / 写型两种原型 + 表演时钟 + 真实层对照 + 自动折叠开关）
   - 顺带修掉两个真 bug：列 flex 容器子元素 `flex-shrink` 挤压卡片；`scroll-behavior: smooth` 拖慢 autoscroll 跟随
 
 ### 4.8 两层对照表
