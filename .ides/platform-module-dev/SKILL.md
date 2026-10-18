@@ -62,6 +62,32 @@ description: **给 legion 加一个「平台模块」（我的待办 / 我的日
 不是 flex 容器 ⇒ 模块内部所有 `flex:1` 静默失效 ⇒ 内容只按自身高度长，
 **底部一大片空白**（实测：面板 817px、内容区只有 388px，而且不报错）。
 
+### ⭐⭐ 输入区：**照抄聊天输入框**，别自己造一套（2026-10-18 煊定）
+
+**判据：同一个 app 里「输入 + 提交」不该有两套长相。**
+
+参考 `ChatPane.svelte` 的 `.composer` / `.input` / `.round.send`：
+
+```css
+/* 输入：无边框、背景透明 —— 融进面板底色，不做"框里的输入框" */
+.compose input { border: 0; background: transparent; outline: none; }
+/* 提交：圆形按钮（--sz-round 26px），内容是 ↑ */
+.round { border-radius: 50%; border: 1px solid var(--border); background: var(--sunken); }
+.round.armed { background: var(--accent-soft); border-color: var(--accent-line); color: var(--accent); }
+.round:disabled { opacity: .4; cursor: default; }
+```
+
+⚠️ **按钮必须真能点**（它是 Enter 的鼠标版）—— 一个点了没反应的按钮是欺骗。
+Enter 的提示放 `title`，不占视觉位置。
+
+### ⚠️ 上下留白要对称（煊指出「下面比上面空得多」）
+
+实测旧值：上面 16px、下面 **42px**（`cbody` 18 + `compose` 24）⇒ 视觉重心下坠。
+看板场景更明显：标题→列顶 10px，列底→输入框 26px。
+
+**规则：底部留白只归一处**（`compose` 的 padTop/padBottom）；
+滚动容器和看板容器**都不给 padBottom** —— 两处都留就是"空两块"。
+
 ### ⭐ 新建用「底部常驻输入框」，不用按钮（2026-10-18 煊拍板）
 
 **判据：新建是「持续输入」的行为，不是一次点击。**
