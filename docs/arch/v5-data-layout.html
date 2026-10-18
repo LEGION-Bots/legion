@@ -136,7 +136,7 @@ table.t td b { color: #e6e6ec; font-weight: 600; }
 .mx .na  { color: #4a4a52; }
 
 /* ── 纪律卡片 ── */
-.rules { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; }
+.rules { display: grid; grid-template-columns: repeat(auto-fit, minmax(430px, 1fr)); gap: 16px; }
 .rule {
   border: 1px solid #26262f; border-left: 3px solid #f5a524;
   border-radius: 11px; background: #101015; padding: 14px 17px;
@@ -184,7 +184,9 @@ table.t td b { color: #e6e6ec; font-weight: 600; }
     <div class="n">
       一句话判据：<b>卸载后用户会想念的 → 放 <code>~/Documents/legion</code>；不会想念的 → 放 <code>~/.legion</code>。</b><br>
       ⚠️ 这条同时解释了两件事：为什么 <code>~/Documents</code> 是好位置（跨平台规范、用户不割裂、云同步天然成立），
-      以及为什么<b>索引和构建产物不能进去</b>（它们不是资产）。
+      以及为什么<b>索引和构建产物不能进去</b>（它们不是资产）。<br>
+      ⭐ 由此推出第二条：<b>legion 卸载时<b>不删任何数据</b></b>（2026-10-18 煊补）——
+      连 <code>~/.legion</code> 也不动，因为 <b>gnm 记忆体是 agent 的人格，不是安装器的财产</b>。
     </div>
   </div>
 
@@ -200,7 +202,7 @@ table.t td b { color: #e6e6ec; font-weight: 600; }
       <div class="layer l-own">
         <div class="lt"><span class="badge">本体</span><span class="nm">agent 的房间</span></div>
         <div class="path">~/.legion/profiles/&lt;agent&gt;/</div>
-        <div class="what">gnm 记忆体、人格配置、（将来）运行状态。<b>不进云同步</b> —— 多台机器会打架，人格跟机器走比跟账号走安全。</div>
+        <div class="what">gnm 记忆体、人格配置、（将来）运行状态。<b>不进云同步</b> —— 多台机器会打架，人格跟机器走比跟账号走安全。<b>卸载也保留</b>。</div>
         <div class="perm"><div class="pk">agent 怎么碰</div>❌ <b>不是 cwd</b>，不能乱搞<br>⚠️ 只能走受控通道读写</div>
       </div>
       <div class="layer l-work">
@@ -258,7 +260,8 @@ table.t td b { color: #e6e6ec; font-weight: 600; }
 └── <b>*.toml</b>                   <i># 全局配置</i>
 
 <i># ❌ 不进云同步（多机打架 / 不是资产）
-# ✅ 删了不丢数据（除 db 与本体）</i></pre>
+# ✅ 卸载同样不动这里（含 gnm 记忆）
+# 🔧 只有 build/ index/ 可以「清理」，且要用户点</i></pre>
       </div>
     </div>
   </section>
@@ -273,12 +276,13 @@ table.t td b { color: #e6e6ec; font-weight: 600; }
     <div class="tbl-box">
       <table class="t">
         <tr>
-          <th style="width:17%">数据</th>
-          <th style="width:22%">位置</th>
-          <th style="width:11%">格式</th>
+          <th style="width:16%">数据</th>
+          <th style="width:21%">位置</th>
+          <th style="width:10%">格式</th>
           <th style="width:22%">为什么</th>
-          <th style="width:11%">云同步</th>
-          <th>卸载后</th>
+          <th style="width:10%">云同步</th>
+          <th style="width:10%">卸载后</th>
+          <th>能清吗</th>
         </tr>
         <tr>
           <td><b>资料库</b></td>
@@ -286,7 +290,8 @@ table.t td b { color: #e6e6ec; font-weight: 600; }
           <td>md 为主<br>+ 任意文件</td>
           <td>用户资产；<b>人为主改</b>，要能直接打开就懂</td>
           <td class="y">✅ 是特性</td>
-          <td class="y">保留</td>
+          <td class="y">✅ 保留</td>
+          <td class="n">❌ 不给清</td>
         </tr>
         <tr>
           <td><b>agent 工作空间</b></td>
@@ -294,7 +299,17 @@ table.t td b { color: #e6e6ec; font-weight: 600; }
           <td>任意</td>
           <td>它交出来的东西；用户要能看见</td>
           <td class="y">✅ 是特性</td>
-          <td class="y">保留</td>
+          <td class="y">✅ 保留</td>
+          <td class="n">❌ 不给清</td>
+        </tr>
+        <tr>
+          <td><b>本体</b>（人格 / 记忆）</td>
+          <td><code>~/.legion/profiles/&lt;agent&gt;/</code></td>
+          <td>toml + 记忆体</td>
+          <td>不是 cwd；<b>只能走受控通道改</b>。<b>是 agent 的人格</b> ⇒ 卸载也不删</td>
+          <td class="n">❌ 丢</td>
+          <td class="y">✅ 保留</td>
+          <td class="n">❌ 不给清</td>
         </tr>
         <tr>
           <td><b>聊天记录</b></td>
@@ -302,31 +317,8 @@ table.t td b { color: #e6e6ec; font-weight: 600; }
           <td><b>SQLite</b></td>
           <td>高频小写 + 要全文搜；<b>活的事务文件不过云同步</b></td>
           <td class="n">❌ 丢</td>
-          <td class="w">随卸载<br><i>可导出</i></td>
-        </tr>
-        <tr>
-          <td><b>本体</b>（人格 / 记忆）</td>
-          <td><code>~/.legion/profiles/&lt;agent&gt;/</code></td>
-          <td>toml + 记忆体</td>
-          <td>不是 cwd；<b>只能走受控通道改</b>（可审、可回滚）</td>
-          <td class="n">❌ 丢</td>
-          <td class="w">随卸载</td>
-        </tr>
-        <tr>
-          <td><b>构建产物</b></td>
-          <td><code>~/.legion/build/&lt;agent&gt;/</code></td>
-          <td>node_modules / target</td>
-          <td><b>不是资产</b>（这条跟云盘无关）</td>
-          <td class="n">❌ 不该</td>
-          <td class="n">丢</td>
-        </tr>
-        <tr>
-          <td><b>目录索引</b></td>
-          <td><code>~/.legion/index/</code></td>
-          <td>可重建</td>
-          <td>缓存；<b>删了不丢数据</b> ⇒ 文件才是真相</td>
-          <td class="n">❌ 不该</td>
-          <td class="n">丢</td>
+          <td class="y">✅ 保留</td>
+          <td class="n">❌ 不给清</td>
         </tr>
         <tr>
           <td><b>会话附件</b></td>
@@ -334,7 +326,8 @@ table.t td b { color: #e6e6ec; font-weight: 600; }
           <td>文件</td>
           <td>某个会话的<b>副产品</b>，不跟着用户文档走（学 DSH）</td>
           <td class="n">❌ 不该</td>
-          <td class="n">丢</td>
+          <td class="y">✅ 保留</td>
+          <td class="n">❌ 不给清</td>
         </tr>
         <tr>
           <td><b>配置 / 凭据</b></td>
@@ -342,7 +335,26 @@ table.t td b { color: #e6e6ec; font-weight: 600; }
           <td>toml</td>
           <td>小而少；凭据绝不能同步</td>
           <td class="n">❌ 绝不</td>
-          <td class="w">无所谓</td>
+          <td class="y">✅ 保留</td>
+          <td class="w">⚠️ 用户可删</td>
+        </tr>
+        <tr>
+          <td><b>构建产物</b></td>
+          <td><code>~/.legion/build/&lt;agent&gt;/</code></td>
+          <td>node_modules / target</td>
+          <td><b>不是资产</b>（这条跟云盘无关）</td>
+          <td class="n">❌ 不该</td>
+          <td class="y">✅ 保留</td>
+          <td class="y">✅ 可清理</td>
+        </tr>
+        <tr>
+          <td><b>目录索引</b></td>
+          <td><code>~/.legion/index/</code></td>
+          <td>可重建</td>
+          <td>缓存；<b>删了不丢数据</b> ⇒ 文件才是真相</td>
+          <td class="n">❌ 不该</td>
+          <td class="y">✅ 保留</td>
+          <td class="y">✅ 可清理</td>
         </tr>
       </table>
     </div>
@@ -393,7 +405,7 @@ table.t td b { color: #e6e6ec; font-weight: 600; }
 
   <!-- ⑤ 纪律 -->
   <section>
-    <div class="sec-h"><span class="sec-n">5</span><h2>四条会决定成败的纪律</h2></div>
+    <div class="sec-h"><span class="sec-n">5</span><h2>五条会决定成败的纪律</h2></div>
     <div class="rules">
       <div class="rule grn">
         <div class="rt">① 文件是真相，索引是缓存</div>
@@ -424,6 +436,16 @@ table.t td b { color: #e6e6ec; font-weight: 600; }
           md / 图片 / PDF / 导出包 → 快照，进 Documents 安全。
           SQLite / redb → <b>活的事务文件</b>，云同步是文件级替换，写事务中途被换会损坏。
           所以：<b>聊天记录本体在 <code>~/.legion</code>，要备份就一键导出成静态文件。</b>
+        </div>
+      </div>
+      <div class="rule red">
+        <div class="rt">⑤ 卸载只移除程序，不删任何数据</div>
+        <div class="rd">
+          <b>连 <code>~/.legion</code> 也不动</b> —— 因为 <code>profiles/</code> 里是
+          <b>gnm 记忆体 = agent 的人格</b>，不是安装器的财产。
+          安装器 / 卸载脚本里<b>不写任何删除逻辑</b>。<br>
+          想省空间？给用户一个显式的「清理缓存」按钮（只清 <code>build/</code> 与 <code>index/</code>），
+          <b>删数据永远是用户的动作，不是卸载的副作用。</b>
         </div>
       </div>
     </div>
