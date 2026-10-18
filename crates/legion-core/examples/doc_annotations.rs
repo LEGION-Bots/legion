@@ -38,14 +38,14 @@ fn main() {
         println!("写入后标注数: {}", after.len());
         let newest = after.iter().max_by(|a, b| {
             a.page.cmp(&b.page).then(
-                a.rect[1]
-                    .partial_cmp(&b.rect[1])
+                a.bbox()[1]
+                    .partial_cmp(&b.bbox()[1])
                     .unwrap_or(std::cmp::Ordering::Equal),
             )
         });
         if let Some(a) = newest {
             println!("最后一页的一条: p{} {:?}", a.page, a.kind);
-            println!("  rect={:?}", a.rect);
+            println!("  rects={:?}", a.rects);
             println!("  content={:?}", a.content);
             println!("  author={:?}", a.author);
         }
@@ -54,15 +54,17 @@ fn main() {
     let anns = document::annotations::read(path).expect("读标注失败");
     println!("\n=== 全部标注 {} 条 ===", anns.len());
     for a in &anns {
+        let b = a.bbox();
         println!(
-            "p{:<3} {:?}{} rect=[{:.0},{:.0},{:.0},{:.0}] 笔画={} {}{}",
+            "p{:<3} {:?}{} bbox=[{:.0},{:.0},{:.0},{:.0}] 矩形={} 笔画={} {}{}",
             a.page,
             a.kind,
             if a.author.is_empty() { " " } else { "*" },
-            a.rect[0],
-            a.rect[1],
-            a.rect[2],
-            a.rect[3],
+            b[0],
+            b[1],
+            b[2],
+            b[3],
+            a.rects.len(),
             a.strokes.iter().map(|s| s.len()).sum::<usize>(),
             if a.content.is_empty() {
                 String::new()

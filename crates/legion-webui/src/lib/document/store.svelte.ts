@@ -145,65 +145,40 @@ export const documentStore = {
     try {
       // ⭐ 一条命令，**决策在 Rust**（`legion_core::document::show`）。
       //
-      // | 返回的 mode | 为什么在这边 | 前端做什么 |
-      // |---|---|---|
-      // | `inline` | PDF 要标注，得控制写入时机 | 打开内置 viewer |
-      // | `external` | HTML 报告的价值在样式 | 提示"已在 XX 里打开" |
-      //
       // ⚠️ 前端**不做判断** —— 判断在 core，因为 agent 调 tool 不经过前端。
       //    （之前前端先问 `showMode` 再分流，导致 agent 那条路是断的。）
+      //
+      // 现在 core 一律回 `external`（PDF / md 都交给外部 browser 里的 viewer）。
+      // 前端只做一件事：把"已在 XX 里打开"告诉用户。
       const r = await ipc.call("showDoc", { path });
 
-      if (r.mode === "external") {
-        // 外部窗口：清掉内置 viewer 的状态（否则会留着上一份 PDF 的残留）
-        info = null;
-        bytes = null;
-        editing = null;
-        original = null;
-        annotations = [];
-        visible = false;
-
-        external = r.external ?? null;
-        // 兜底名：理论上 external 一定在（mode=external 就是它开的），
-        // 但契约里它是可选的 ⇒ 给个不依赖具体浏览器的说法，别写死 "Edge"。
-        const browserName = r.external?.browser.name ?? t().docViewer.someBrowser;
-        setStatus(t().docViewer.openedExternal(browserName));
-        return;
+      // ⭐ 现在只剩**外部浏览器窗口**这一条路（2026-10-18 煊定）。
+      //
+      // `inline` 在 core 里还留着（`show_inline` = server 起不来时的退路 +
+      // 「开副本」正确性的测试基础），但**主界面已经不挂内置 viewer 了**
+      // （`App.svelte` 里没有 `<DocViewer />`）⇒ 收到 inline 就是一条走不通的路。
+      //
+      // ⚠️ 这里**如实报错**，不假装打开：设个 `visible = true` 却没地方渲染
+      //    = 静默失败（用户点了没反应，还不知道为什么）。
+      if (r.mode !== "external") {
+        throw new Error(t().docViewer.inlineGone);
       }
 
-      // inline：开副本 → 读副本字节给 pdf.js
-      //
-      // ⚠️ **必须先把 `bytes` 清成 null，再设 `info`**（2026-10-17 实测的 bug）。
-      //
-      // 顺序错了会出这个：`info.path` 先变成 B ⇒ DocViewer 的 effect 立刻触发，
-      // 但 `bytes` 还是 A 的（旧的）⇒ 用 A 的字节建页面；
-      // 之后 B 的 bytes 到了，可 `lastPath` 已经是 B ⇒ **不再重建**
-      // ⇒ 标题显示 B、内容还是 A。用户看到的就是"打开了但内容没变"。
-      //
-      // 清成 null 之后：effect 看到 bytes 为空会跳过（也不更新 lastPath），
-      // 等新 bytes 到位再一次性建 —— 数据和标题永远同步。
+      // 清掉上一份文档的残留状态（内置 viewer 没了，但 `editing` 还给
+      // 工具卡的 debug 面板用；留着旧值会显示上一次的副本路径）。
+      info = null;
       bytes = null;
+      markdown = null;
+      editing = null;
+      original = null;
+      annotations = [];
       visible = false;
 
-      editing = r.editing ?? null;
-      original = r.original;
-      info = {
-        path: r.editing ?? r.original,
-        name: r.original.split("/").pop() || "document",
-        pages: r.pages ?? 0,
-        size: 0,
-      };
-      annotations = r.annotations;
-
-      if (!r.editing) {
-        throw new Error(t().docViewer.emptyFile);
-      }
-      const raw = await ipc.call("readDocFile", { path: r.editing });
-      bytes = toArrayBuffer(raw);
-      if (bytes.byteLength === 0) {
-        throw new Error(t().docViewer.emptyFile);
-      }
-      visible = true;
+      external = r.external ?? null;
+      // 兜底名：理论上 external 一定在（mode=external 就是它开的），
+      // 但契约里它是可选的 ⇒ 给个不依赖具体浏览器的说法，别写死 "Edge"。
+      const browserName = r.external?.browser.name ?? t().docViewer.someBrowser;
+      setStatus(t().docViewer.openedExternal(browserName));
     } catch (e) {
       setStatus(t().docViewer.openFailed(errText(e)), true);
     } finally {
@@ -236,6 +211,8 @@ export const documentStore = {
         path: editing,
         highlight: hl,
       });
+      // ⚠️ 一次 `addHighlight` = **一条**标注（跨行也是），`rects.length` 是**段数**
+      //    （跨了几行），不是"写了几条"。文案别把它说成"处"（2026-10-18 改）。
       setStatus(t().docViewer.written(hl.rects.length));
       return true;
     } catch (e) {

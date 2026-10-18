@@ -39,10 +39,17 @@ pub fn handle(req: Request, ctx: &Arc<Ctx>) {
     }
 
     // ② Origin —— 防"别的网页跨源调我们的 API"
-    let allowed: Vec<String> = match &ctx.assets {
-        AssetSource::Vite { origin } => vec![origin.clone()],
-        AssetSource::Embedded(_) => vec![], // prod 同源，不需要放行
-    };
+    //
+    // ⚠️ 白名单里**必须有我们自己的 origin**：浏览器规定非 GET/HEAD（比如加标注那次 POST）
+    //    即使**同源**也会带 `Origin` 头。只放 vite 的话 prod 会 403
+    //    （同源请求反被判成"别的网页"）—— 2026-10-18 推理补的，见下面的预检注释。
+    let mut allowed: Vec<String> = vec![
+        format!("http://127.0.0.1:{}", ctx.port),
+        format!("http://localhost:{}", ctx.port),
+    ];
+    if let AssetSource::Vite { origin } = &ctx.assets {
+        allowed.push(origin.clone()); // dev：页面在 vite 上
+    }
     let origin = header(&req, "Origin");
     let cors = origin
         .as_deref()
@@ -58,6 +65,18 @@ pub fn handle(req: Request, ctx: &Arc<Ctx>) {
     let q = parse_query(query);
     if !auth::token_ok(&ctx.token, q.get("token").map(|s| s.as_str())) {
         return reply(req, 401, "text/plain", b"bad token".to_vec(), cors);
+    }
+
+    // ③.5 CORS 预检 —— dev 里加标注必经的一关
+    //
+    // 浏览器对「`POST` + `Content-Type: application/json`」会先发一个 `OPTIONS`，
+    // 不答它 ⇒ 真正的 POST 根本不发出去，前端只看到 `Failed to fetch`
+    // （**看起来像网络断了**，其实是被同源策略拦的）。
+    //
+    // ⚠️ 2026-10-18 实测踩到：**读标注一路正常，只有加标注失败** ——
+    //    GET 是"简单请求"不预检，POST+JSON 才预检 ⇒ 这个坑只在写的时候露头。
+    if req.method() == &Method::Options {
+        return reply_preflight(req, cors);
     }
 
     // 只有加标注是 POST，其余一律 GET
@@ -303,6 +322,34 @@ fn reply(req: Request, code: u16, mime: &str, body: Vec<u8>, cors: Option<String
         }
     }
 
+    let _ = req.respond(resp);
+}
+
+/// CORS 预检的应答（`OPTIONS`）。
+///
+/// 只答"允许什么"，不答任何数据（规范要求预检不带 body）。
+/// ⚠️ 允许的源**只有** `cors` 里那一个 —— 跟其他响应用的是同一份白名单，
+/// 不在这里另开一套判据（两套判据必然漂）。
+fn reply_preflight(req: Request, cors: Option<String>) {
+    let mut resp = Response::empty(StatusCode(204));
+    for (k, v) in [
+        ("Access-Control-Allow-Methods", "GET, POST, OPTIONS"),
+        // 我们唯一会带的非简单头
+        ("Access-Control-Allow-Headers", "content-type"),
+        // 预检结果缓存 10 分钟：每次加标注都预检一次太浪费
+        ("Access-Control-Max-Age", "600"),
+        ("Vary", "Origin"),
+        ("Cache-Control", "no-store"),
+    ] {
+        if let Ok(h) = Header::from_bytes(k.as_bytes(), v.as_bytes()) {
+            resp = resp.with_header(h);
+        }
+    }
+    if let Some(o) = cors {
+        if let Ok(h) = Header::from_bytes(b"Access-Control-Allow-Origin", o.as_bytes()) {
+            resp = resp.with_header(h);
+        }
+    }
     let _ = req.respond(resp);
 }
 

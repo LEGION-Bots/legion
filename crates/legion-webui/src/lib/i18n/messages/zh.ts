@@ -154,11 +154,15 @@ export const zh = {
     /** 刷新标注失败 */
     refreshFailed: (why: string) => `刷新标注失败：${why}`,
     /** 写入成功 */
-    written: (n: number) => `已写入文件：${n} 处`,
+    /** 保存成功。参数是**段数**（跨了几行），不是条数 —— 一次标记永远只有一条标注 */
+    written: (segments: number) =>
+      segments > 1 ? `已保存到文件（跨 ${segments} 段）` : "已保存到文件",
     /** 写入失败 */
     writeFailed: (why: string) => `写入失败：${why}`,
     /** 文件是空的 */
     emptyFile: "文件读出来是空的（0 字节）",
+    /** core 回了 inline —— 但主界面已经没有内置 viewer 了 */
+    inlineGone: "core 回了 inline 模式，但主界面已不挂内置 viewer（见 browser-and-doc-viewer）",
   },
 
   /**

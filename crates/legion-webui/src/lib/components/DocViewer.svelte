@@ -282,16 +282,20 @@
           continue;
         }
 
-        // 高亮 / 下划线 / 方框 —— 都按矩形画
-        const [left, top, w, h] = docRectToViewport(a.rect, pv.viewport, pv.pageHeight);
-        const d = document.createElement("div");
-        d.className = `mark mark-${a.kind}`;
-        d.style.left = `${left}px`;
-        d.style.top = `${top}px`;
-        d.style.width = `${w}px`;
-        d.style.height = `${h}px`;
-        if (a.author) d.dataset.agent = "1";
-        layer.appendChild(d);
+        // 高亮 / 下划线 / 方框 —— **每个矩形画一个**（跨行选区有多个，
+        // 逐个画才贴合文字；画外接框会把行间空隙一起涂上）。
+        for (const r of a.rects) {
+          const [left, top, w, h] = docRectToViewport(r, pv.viewport, pv.pageHeight);
+          const d = document.createElement("div");
+          d.className = `mark mark-${a.kind}`;
+          d.style.left = `${left}px`;
+          d.style.top = `${top}px`;
+          d.style.width = `${w}px`;
+          d.style.height = `${h}px`;
+          if (a.author) d.dataset.agent = "1";
+          d.dataset.annotId = a.id;
+          layer.appendChild(d);
+        }
       }
     }
   }
@@ -447,7 +451,7 @@
           <h3>{t().docViewer.listTitle}</h3>
           <div class="hint">{t().docViewer.listHint}</div>
           <div class="list">
-            {#each documentStore.annotations as a (a.page + ":" + a.rect.join(",") + a.content)}
+            {#each documentStore.annotations as a (a.id)}
               <div class="item">
                 <div class="kind">
                   <span>p{a.page} · {a.kind}</span>

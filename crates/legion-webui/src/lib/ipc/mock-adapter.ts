@@ -107,46 +107,51 @@ export const mockHandlers: MockHandlers = {
   // 判据（AGENTS.md §2.1）：一条命令能到达 + 每次结果一样。
 
   /**
-   * ⭐ mock 里也**按 mode 分流**（跟 Rust 的 `document::show` 行为一致）。
+   * ⭐ mock 跟 Rust 的 `document::show` **行为一致：一律 `external`**。
    *
    * | 路径 | 返回 |
    * |---|---|
-   * | `.pdf` | `mode: "inline"` + 副本路径 + 标注 |
-   * | 其他 | `mode: "external"` + 假浏览器信息 |
+   * | `.pdf` / `.md` | `mode: "external"`，url 指向**我们的 viewer**（`/doc?…`） |
+   * | 其他 | `mode: "external"`，url 是 `file://`（浏览器自己渲染） |
    *
-   * ⚠️ 一致性纪律：这条分支逻辑跟 `document::show_mode_for` 必须一样，
+   * ⚠️ 一致性纪律：这条分支逻辑跟 `document::renderer_for` 必须一样，
    *    否则快通道看到的东西跟真环境不同 ⇒ 快通道白跑。
+   *    （2026-10-18 已对齐：`show_inline` 保留在 core 里，但 `show()` 不再走它。）
+   *
+   * ⚠️ **mock 里开不出真窗口**（浏览器环境没有子进程）—— 只回形状正确的假结果，
+   *    让"已在 XX 里打开"这条 UI 逻辑能走通。真窗口只能在慢通道验。
    */
   showDoc: async ({ path }) => {
     await maybeDelay();
-    const isPdf = path.toLowerCase().endsWith(".pdf");
+    const lower = path.toLowerCase();
+    const ours = lower.endsWith(".pdf") || lower.endsWith(".md") || lower.endsWith(".markdown");
+    const name = path.split("/").pop() || "document";
 
-    if (!isPdf) {
-      return {
-        mode: "external" as const,
+    if (ours) {
+      // 形状对齐真环境：PDF 在 server 端会开副本，这里给个假副本路径
+      MOCK_CURRENT = {
+        mode: "external",
         original: path,
-        annotations: [],
-        external: {
-          browser: { name: "Edge", path: "/Applications/Microsoft Edge.app/…" },
-          cdpPort: 9333,
-          profile: "/tmp/legion-browser-mock",
-          tempProfile: true,
-          pid: 0,
-          url: `file://${path}`,
-        },
+        editing: `/tmp/legion-docs/mock/${name}`,
+        pages: lower.endsWith(".pdf") ? 3 : 0,
+        annotations: MOCK_DOC_ANNOTATIONS.map((a) => ({ ...a })),
+        external: undefined,
       };
     }
 
-    const editing = `/tmp/legion-docs/mock/${path.split("/").pop() || "sample.pdf"}`;
-    MOCK_CURRENT = {
-      mode: "inline",
+    return {
+      mode: "external" as const,
       original: path,
-      editing,
-      pages: 3,
-      annotations: MOCK_DOC_ANNOTATIONS.map((a) => ({ ...a })),
-      external: undefined,
+      annotations: [],
+      external: {
+        browser: { name: "Edge", path: "/Applications/Microsoft Edge.app/…" },
+        cdpPort: 9333,
+        profile: "/tmp/legion-browser-mock",
+        tempProfile: true,
+        pid: 0,
+        url: ours ? `http://127.0.0.1:64717/doc?file=${path}` : `file://${path}`,
+      },
     };
-    return { ...MOCK_CURRENT, annotations: MOCK_CURRENT.annotations.map((a) => ({ ...a })) };
   },
 
   readCurrentDoc: async () => {
@@ -196,16 +201,17 @@ export const mockHandlers: MockHandlers = {
   addDocHighlight: async ({ highlight }) => {
     await maybeDelay();
     // 追加进夹具（**初始值每次都一样**，不靠交互自己长 —— 这只是命令的夹具）
-    for (const r of highlight.rects) {
-      MOCK_DOC_ANNOTATIONS.push({
-        page: highlight.page,
-        kind: "highlight",
-        rect: r,
-        content: highlight.text,
-        strokes: [],
-        author: highlight.author,
-      });
-    }
+    //
+    // ⭐ 一次调用 = **一条**标注，挂 N 个矩形（跟真实现一致：跨行选区不是 N 条）
+    MOCK_DOC_ANNOTATIONS.push({
+      id: `mock-${MOCK_DOC_ANNOTATIONS.length}`,
+      page: highlight.page,
+      kind: "highlight",
+      rects: highlight.rects.map((r) => [...r] as [number, number, number, number]),
+      content: highlight.text,
+      strokes: [],
+      author: highlight.author,
+    });
     return MOCK_DOC_ANNOTATIONS.map((a) => ({ ...a }));
   },
 

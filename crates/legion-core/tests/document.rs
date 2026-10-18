@@ -107,10 +107,12 @@ fn highlight_roundtrips_with_exact_coordinates() {
     assert_eq!(a.page, 1);
     assert_eq!(a.kind, AnnotationKind::Highlight);
     // ⭐ 坐标必须原样返回（写进去是左上原点，读出来也该是）
-    assert!((a.rect[0] - 72.0).abs() < 0.5, "x0 = {}", a.rect[0]);
-    assert!((a.rect[1] - 100.0).abs() < 0.5, "y0 = {}", a.rect[1]);
-    assert!((a.rect[2] - 300.0).abs() < 0.5, "x1 = {}", a.rect[2]);
-    assert!((a.rect[3] - 120.0).abs() < 0.5, "y1 = {}", a.rect[3]);
+    assert_eq!(a.rects.len(), 1, "单行选区只有一个矩形");
+    let r = a.rects[0];
+    assert!((r[0] - 72.0).abs() < 0.5, "x0 = {}", r[0]);
+    assert!((r[1] - 100.0).abs() < 0.5, "y0 = {}", r[1]);
+    assert!((r[2] - 300.0).abs() < 0.5, "x1 = {}", r[2]);
+    assert!((r[3] - 120.0).abs() < 0.5, "y1 = {}", r[3]);
     // ⭐ 中文必须完好（UTF-16BE 编解码验证）
     assert_eq!(a.content, "中国工商银行股份有限公司");
     assert_eq!(a.author, "legion:agent");
@@ -118,8 +120,12 @@ fn highlight_roundtrips_with_exact_coordinates() {
     std::fs::remove_file(&p).ok();
 }
 
+/// ⭐ 跨行选区 = **一条**标注挂多个 QuadPoints（2026-10-18 定的语义）。
+///
+/// 用户做的**一次**标记动作就该是一条标注；以前每个矩形写一条独立 `/Highlight`，
+/// 结果列表里出现 N 条一模一样的条目（用户看到会以为标重复了）。
 #[test]
-fn multi_line_selection_makes_multiple_highlights() {
+fn multi_line_selection_is_one_annotation_with_multiple_quads() {
     let p = tmp("multi");
     make_pdf(&p, 1);
 
@@ -130,7 +136,32 @@ fn multi_line_selection_makes_multiple_highlights() {
         author: String::new(),
     };
     let after = document::annotations::add_highlight(p.to_str().unwrap(), &hl).unwrap();
-    assert_eq!(after.len(), 2, "跨行选区应当产生两条标注");
+    assert_eq!(after.len(), 1, "跨行选区只该产生**一条**标注");
+
+    let a = &after[0];
+    assert_eq!(a.rects.len(), 2, "一条标注里有两个矩形（每行一个）");
+    assert_eq!(a.content, "跨两行的选区");
+
+    // 两行的坐标都要原样回来（顺序按写入顺序）
+    let want = [[72.0, 100.0, 400.0, 116.0], [72.0, 120.0, 260.0, 136.0]];
+    for (got, exp) in a.rects.iter().zip(want.iter()) {
+        for i in 0..4 {
+            assert!(
+                (got[i] - exp[i]).abs() < 0.5,
+                "第 {} 个矩形第 {} 个分量：{} != {}（rects={:?}）",
+                a.rects.len(),
+                i,
+                got[i],
+                exp[i],
+                a.rects
+            );
+        }
+    }
+
+    // 外接框 = 两行的并集
+    let b = a.bbox();
+    assert!((b[0] - 72.0).abs() < 0.5 && (b[1] - 100.0).abs() < 0.5);
+    assert!((b[2] - 400.0).abs() < 0.5 && (b[3] - 136.0).abs() < 0.5);
 
     std::fs::remove_file(&p).ok();
 }

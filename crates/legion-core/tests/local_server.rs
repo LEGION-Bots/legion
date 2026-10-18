@@ -1,0 +1,245 @@
+//! `local_server` 的**线上行为**测试（真起 server、真发 HTTP）。
+//!
+//! ## 为什么不只测纯函数
+//!
+//! `auth.rs` 的 token/Host/Origin 判断都有单测，但**「谁是同源」「预检怎么答」**
+//! 这类问题的答案在**浏览器**手里，不在我们的函数里 —— 只有发真请求才看得见。
+//!
+//! ⚠️ 这几条是 2026-10-18 的实测踩坑换来的（外部 viewer 里加标注报 `Failed to fetch`）：
+//!
+//! | 现象 | 根因 |
+//! |---|---|
+//! | 读标注正常、**加标注 `Failed to fetch`** | `POST + application/json` 会先发 `OPTIONS`，没人答 ⇒ 真 POST 根本没发出去 |
+//! | 同源请求被 403 | 白名单只放了 vite 的 origin，没放**我们自己的** origin（同源 POST 也带 `Origin` 头） |
+
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::path::PathBuf;
+
+use legion_core::local_server::{AssetSource, Server, ServerOptions};
+
+/// 一次请求的原始结果：状态码 + 头部原文 + body 原文。
+struct Resp {
+    code: u16,
+    headers: String,
+    body: String,
+}
+
+fn request(port: u16, raw: &str) -> Resp {
+    let mut s = TcpStream::connect(("127.0.0.1", port)).expect("连不上 server");
+    s.write_all(raw.as_bytes()).expect("写请求失败");
+    s.flush().ok();
+    let mut buf = String::new();
+    s.read_to_string(&mut buf).expect("读响应失败");
+    let (head, body) = buf.split_once("\r\n\r\n").unwrap_or((buf.as_str(), ""));
+    let code = head
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|c| c.parse().ok())
+        .unwrap_or(0);
+    Resp {
+        code,
+        headers: head.to_ascii_lowercase(),
+        body: body.to_string(),
+    }
+}
+
+fn get(port: u16, path: &str, origin: Option<&str>) -> Resp {
+    let mut raw = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n");
+    if let Some(o) = origin {
+        raw.push_str(&format!("Origin: {o}\r\n"));
+    }
+    raw.push_str("Connection: close\r\n\r\n");
+    request(port, &raw)
+}
+
+fn preflight(port: u16, path: &str, origin: &str) -> Resp {
+    let raw = format!(
+        "OPTIONS {path} HTTP/1.1\r\n\
+         Host: 127.0.0.1:{port}\r\n\
+         Origin: {origin}\r\n\
+         Access-Control-Request-Method: POST\r\n\
+         Access-Control-Request-Headers: content-type\r\n\
+         Connection: close\r\n\r\n"
+    );
+    request(port, &raw)
+}
+
+fn post_json(port: u16, path: &str, origin: &str, body: &str) -> Resp {
+    let raw = format!(
+        "POST {path} HTTP/1.1\r\n\
+         Host: 127.0.0.1:{port}\r\n\
+         Origin: {origin}\r\n\
+         Content-Type: application/json\r\n\
+         Content-Length: {}\r\n\
+         Connection: close\r\n\r\n{body}",
+        body.len()
+    );
+    request(port, &raw)
+}
+
+/// 造一个自包含的 markdown 文件（不依赖仓库外的东西）。
+fn fixture() -> (tempdir::Dir, PathBuf) {
+    let dir = tempdir::Dir::new();
+    let path = dir.path.join("a.md");
+    std::fs::write(&path, "# 标题\n\n正文\n").expect("写夹具失败");
+    (dir, path)
+}
+
+/// 极简临时目录（用完 drop 就删）—— 不引 tempfile crate。
+mod tempdir {
+    use std::path::PathBuf;
+
+    pub struct Dir {
+        pub path: PathBuf,
+    }
+
+    impl Dir {
+        pub fn new() -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "legion-ls-test-{}-{:x}",
+                std::process::id(),
+                rand_suffix()
+            ));
+            std::fs::create_dir_all(&path).expect("建临时目录失败");
+            Self { path }
+        }
+    }
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+
+    fn rand_suffix() -> u64 {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0)
+    }
+}
+
+fn vite_server() -> Server {
+    Server::start(ServerOptions {
+        assets: AssetSource::Vite {
+            origin: "http://localhost:1420".to_string(),
+        },
+    })
+    .expect("起 server 失败")
+}
+
+#[test]
+fn preflight_is_answered_for_allowed_origin() {
+    let (_d, _f) = fixture();
+    let s = vite_server();
+
+    let r = preflight(
+        s.port,
+        &format!("/api/highlight?token={}", s.token),
+        "http://localhost:1420",
+    );
+
+    assert_eq!(r.code, 204, "预检应当 204（body: {}）", r.body);
+    assert!(
+        r.headers
+            .contains("access-control-allow-origin: http://localhost:1420"),
+        "预检必须带 Allow-Origin，否则浏览器不放行真 POST：{}",
+        r.headers
+    );
+    assert!(
+        r.headers.contains("access-control-allow-methods")
+            && r.headers.contains("post"),
+        "预检必须允许 POST：{}",
+        r.headers
+    );
+    assert!(
+        r.headers.contains("access-control-allow-headers")
+            && r.headers.contains("content-type"),
+        "预检必须允许 content-type（我们发的就是这个）：{}",
+        r.headers
+    );
+    s.stop();
+}
+
+#[test]
+fn preflight_from_foreign_origin_is_rejected() {
+    let (_d, _f) = fixture();
+    let s = vite_server();
+
+    let r = preflight(
+        s.port,
+        &format!("/api/highlight?token={}", s.token),
+        "http://evil.example.com",
+    );
+
+    assert_eq!(r.code, 403, "别家 origin 的预检必须被挡");
+    assert!(
+        !r.headers.contains("access-control-allow-origin"),
+        "被挡的预检绝不能回 Allow-Origin：{}",
+        r.headers
+    );
+    s.stop();
+}
+
+#[test]
+fn read_endpoint_carries_cors_for_vite_origin() {
+    let (_d, f) = fixture();
+    let s = vite_server();
+
+    let r = get(
+        s.port,
+        &format!("/api/docMeta?file={}&token={}", f.display(), s.token),
+        Some("http://localhost:1420"),
+    );
+
+    assert_eq!(r.code, 200, "body: {}", r.body);
+    assert!(
+        r.headers
+            .contains("access-control-allow-origin: http://localhost:1420"),
+        "跨源 GET 要带 Allow-Origin，否则前端读不到响应：{}",
+        r.headers
+    );
+    assert!(r.headers.contains("referrer-policy: no-referrer"));
+    s.stop();
+}
+
+/// ⭐ 同源 POST 也要能过 —— 否则 **prod 里加标注永远 403**。
+///
+/// 浏览器规定：非 GET/HEAD 的请求**即使同源**也带 `Origin` 头。
+/// 我们这里用 server 自己的 origin 模拟（prod 就是这个形状）。
+#[test]
+fn same_origin_post_is_not_rejected_by_origin_check() {
+    let (_d, f) = fixture();
+    let s = vite_server();
+    let own_origin = format!("http://127.0.0.1:{}", s.port);
+
+    // body 故意不合法 ⇒ 期望 400（JSON 不对），**不能是 403**（origin 被拒）
+    let r = post_json(
+        s.port,
+        &format!("/api/highlight?token={}", s.token),
+        &own_origin,
+        "{not json}",
+    );
+
+    assert_ne!(
+        r.code, 403,
+        "同源请求被判成\"别的网页\"了 —— 白名单里少了我们自己的 origin"
+    );
+    assert_eq!(r.code, 400, "JSON 不合法应当是 400：{}", r.body);
+    let _ = f;
+    s.stop();
+}
+
+#[test]
+fn missing_token_still_wins_over_preflight() {
+    let (_d, _f) = fixture();
+    let s = vite_server();
+
+    // 不带 token 的预检：先过安全闸（401），不能因为"它是 OPTIONS"就放行
+    let r = preflight(s.port, "/api/highlight", "http://localhost:1420");
+    assert_eq!(r.code, 401, "安全闸顺序不能因为预检而松动");
+    s.stop();
+}

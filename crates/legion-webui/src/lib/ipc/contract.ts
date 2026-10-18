@@ -54,11 +54,18 @@ export type AnnotationKind =
 
 /** 一条标注。**坐标一律左上原点、y 向下**（跟界面一致，pdf.js 的转换在 store 里做）。 */
 export type DocAnnotation = {
+  /** 文件里的唯一标识（PDF 对象号）—— 列表 key 用它 */
+  id: string;
   /** 页码（1 起） */
   page: number;
   kind: AnnotationKind;
-  /** 外接矩形 `[x0, y0, x1, y1]` */
-  rect: [number, number, number, number];
+  /**
+   * ⭐ 几何：**一个标注可以有多个矩形**（`[x0, y0, x1, y1]`）。
+   *
+   * 跨行的选区是**一条**标注挂 N 个矩形（每行一个），不是 N 条标注。
+   * ⚠️ 没有 `rect` 外接框字段 —— 要就 `bboxOf(a.rects)`（能推导的别存）。
+   */
+  rects: [number, number, number, number][];
   /**
    * ⭐ 标注里的文字 —— **agent 读到的就是它**。
    *

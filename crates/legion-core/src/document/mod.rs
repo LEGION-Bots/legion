@@ -287,6 +287,31 @@ pub enum AnnotationKind {
     FreeText,
 }
 
+impl DocAnnotation {
+    /// 所有矩形**合并后的外接框** `[x0, y0, x1, y1]`（左上原点）。
+    ///
+    /// 供「按纵向位置排序」「判断点落在哪」这类只需要一个框的场合用。
+    /// ⚠️ 画图/命中判定请用 `rects`（外接框会把跨行选区的中间空隙也框进去）。
+    pub fn bbox(&self) -> [f32; 4] {
+        bbox_of(&self.rects)
+    }
+}
+
+/// 一组矩形 → 外接框。空集返回全零（调用方自己判空）。
+pub fn bbox_of(rects: &[[f32; 4]]) -> [f32; 4] {
+    if rects.is_empty() {
+        return [0.0; 4];
+    }
+    let mut b = rects[0];
+    for r in &rects[1..] {
+        b[0] = b[0].min(r[0]);
+        b[1] = b[1].min(r[1]);
+        b[2] = b[2].max(r[2]);
+        b[3] = b[3].max(r[3]);
+    }
+    b
+}
+
 impl AnnotationKind {
     /// PDF `/Subtype` → 我们的枚举。不认识的返回 `None`（⇒ 忽略）。
     pub fn from_pdf_name(name: &str) -> Option<Self> {
@@ -321,11 +346,21 @@ impl AnnotationKind {
 /// 前端不该知道这件事（那是格式转换，不是业务）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DocAnnotation {
+    /// 在文件里的唯一标识（PDF 对象号），前端拿它当列表 key。
+    /// ⚠️ 只在同一个文件版本内稳定（重写文件后新对象会重新编号）。
+    #[serde(default)]
+    pub id: String,
     /// 页码（**1 起**）
     pub page: u32,
     pub kind: AnnotationKind,
-    /// 外接矩形 `[x0, y0, x1, y1]`（左上原点）
-    pub rect: [f32; 4],
+    /// ⭐ 几何：**一个标注可以有多个矩形**（`[x0, y0, x1, y1]`，左上原点）。
+    ///
+    /// 一段**跨行**的选区在 PDF 里是**一条** `/Highlight` 挂多个 `QuadPoints`，
+    /// 每行一个矩形 —— 不是 N 条独立标注（那样列表里会出现 N 条一模一样的条目）。
+    ///
+    /// ⚠️ **没有 `rect`（外接框）字段**：它能从 `rects` 推出来（`bbox()`），
+    ///    存了就多一份要对账的真相（判据见 AGENTS.md「能推导的别存」）。
+    pub rects: Vec<[f32; 4]>,
     /// 标注里的文字 —— 用户的批注，或 agent 写进去的说明。
     /// 用户「选文字标记」时，这里存的就是**选中的那段文字**（⇒ agent 不用 OCR）。
     #[serde(default)]

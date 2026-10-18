@@ -52,7 +52,7 @@ fn main() {
 
     println!("\n=== 2. 各端点 ===");
     for (label, path) in [
-        ("viewer 页面", format!("/view?file={}&token={}", enc(&target), tok)),
+        ("viewer 页面", format!("/doc?file={}&token={}", enc(&target), tok)),
         ("docMeta", format!("/api/docMeta?file={}&token={}", enc(&target), tok)),
         ("docBytes", format!("/api/docBytes?file={}&token={}", enc(&target), tok)),
     ] {

@@ -181,6 +181,14 @@ AssetSource::Embedded(getter)    // prod：读内嵌资源
 | `.md` | **我们的 viewer**（`marked`） | 同上 |
 | `.html` / 其他 | **浏览器自己** | `file:///…` |
 
+⚠️ **viewer 只活在外部窗口里**（2026-10-18 定）：`App.svelte` 里**不再挂** `<DocViewer />`，
+入口只有 `main.ts` 分流出去的 `ViewerApp.svelte`。理由：文档不该占着 legion 的窗口，
+看文档和用 legion 要能并排。`DocViewer.svelte` 组件本身留着（`ViewerApp` 用它）。
+
+⚠️ 由此带来一条**必须做**的配套：文档域的反馈（"已在 Edge 里打开"/"保存失败"）
+原先住在 viewer 顶部栏 —— viewer 一移走就没人显示了。现在由 `App.svelte` 的
+`$effect` 订阅 `documentStore.status` → toast。**不接这一步 = 点「打开文档」毫无反应**。
+
 ### 3.2 ⚠️ PDF 为什么必须我们自己渲染
 
 **标注**。实测：Edge 自带的 PDF 阅读器里画的标注**不自动保存**
@@ -226,9 +234,26 @@ export const ipc = isTauri
 理由：前端要是能选"读原件还是副本"，就一定有人（或被改的代码）去写原件。
 放在服务端 ⇒ **viewer 拿到的路径永远是副本，原件结构上不可能被改**。
 
+### 3.7 ⭐ 一条选区 = **一条**标注（多矩形，不是多条）
+
+| | 语义 |
+|---|---|
+| 用户的**一次**标记动作 | **一条** `/Highlight` |
+| 跨行选区 | 这一条标注挂 **N 组 `QuadPoints`**（每行一组） |
+| `DocAnnotation` | `rects: [[x0,y0,x1,y1], …]`（**没有** `rect` 外接框字段） |
+
+- **画图必须逐个 `rects` 画** —— 画外接框会把行间空隙一起涂上（视觉上像框住一片空白）
+- 外接框要的话从 `rects` 推：Rust `bbox_of()` / TS `bboxOf()`（**能推导的别存**）
+- 写入侧 `add_one_highlight(doc, pid, &rects, …)` 一次调用写一条；
+  以前是「每个矩形写一条独立标注」⇒ 列表里出现 N 条一模一样的条目（**错的**）
+- 读侧**优先 `QuadPoints`**、没有才退回 `Rect`；解析时**不依赖点的顺序**
+  （取 min/max。有些生成器写顺时针，按"第 1 个点是上左"硬解会翻车）
+- 列表 key 用 `DocAnnotation.id`（PDF 对象号 `"26-0"`）—— 用 `rect+content` 拼会在
+  "同位置同内容"时撞 key
+
 ---
 
-## 4. 八个真踩过的坑（出问题先查这里）
+## 4. 十个真踩过的坑（出问题先查这里）
 
 | 现象 | 根因 | 怎么修 |
 |---|---|---|
@@ -240,6 +265,9 @@ export const ipc = isTauri
 | **CDP 端口不通** | 没给独立 `--user-data-dir`（默认 profile 被占时端口被忽略） | 一律用临时 profile |
 | **打开的不是我的页面** | 项目根有 `view.html`（MCP 试验台），vite 把 `/view` 解析到它 | 路由改成 **`/doc`** |
 | **外部 viewer 卡在"加载中"** | 跳板页重定向时丢了 `api` 参数 ⇒ fetch 打到 vite 上 | URL 里带上 `api=http://127.0.0.1:<port>` |
+| **「标记这段」报 `Failed to fetch`，但读标注一路正常** | `POST + application/json` 是**非简单请求**，浏览器先发 `OPTIONS` 预检；router 从没答过 ⇒ **真 POST 根本没发出去**（看起来像断网） | 加 `reply_preflight`（204 + Allow-Methods/Headers + `Vary: Origin`），复用同一份 origin 白名单 |
+| **prod 里加标注一直 403（dev 不复现）** | Origin 白名单只放了 vite 的 origin；浏览器规定**非 GET/HEAD 即使同源也带 `Origin`** | 白名单先放 `http://127.0.0.1:{port}` / `http://localhost:{port}`，dev 再 push vite origin |
+| **跨行选区在侧栏出现 N 条一模一样的条目** | 以前「每个矩形写一条独立 `/Highlight`」 | 一次选区 = 一条标注挂 N 组 QuadPoints（见 §3.7） |
 
 ### 4.1 一条纪律：**分流决策必须在 core**
 
@@ -264,6 +292,11 @@ npm run check:tokens && npm run check:i18n
 # Rust
 cd ../.. && cargo test -p legion-core && cargo clippy -p legion-core --all-targets
 ```
+
+⚠️ **CORS / 预检这类问题只有"真发 HTTP"才测得出**（纯函数测不到浏览器的规矩）。
+`crates/legion-core/tests/local_server.rs` 真起 server 真发请求 —— 改 `router.rs` 必须跑它，
+而且**改完要做反向验证**：把改动 stash 掉再跑，确认针对该 bug 的用例真的会挂
+（不挂 = 测试是同义反复）。
 
 ```bash
 # ② 手验工具（真数据上跑）
@@ -304,6 +337,15 @@ cd crates/legion-webui && npm run tauri dev
 
 ## NOTE
 
+- **2026-10-18（第二轮）**：**「读通了不等于写通了」**。标注的读一路正常、写报
+  `Failed to fetch` —— 因为 GET 是简单请求、`POST+JSON` 要预检。**一条通道通 ≠ 另一条通**，
+  同一个端点的 GET 和 POST 也得分开验。
+- **2026-10-18（第二轮）**：**移走一个组件，要顺带检查"它原来承担的信息出口"**。
+  viewer 移出主界面后，"已在 Edge 里打开"没人显示了 ⇒ 按钮看起来坏了。
+  组件走了，**它的职责要么跟着走、要么抬上去**。
+- **2026-10-18（第二轮）**：**语义错会伪装成 UI 小毛病**。「跨行选区列表出现两条一样」
+  看着像渲染问题，根因是写入侧「一个矩形一条标注」——**模型错了，界面只是照实显示**。
+  判据：一个用户动作 ⇒ 一个实体。
 - **2026-10-18**：本 skill 从今晚这一整段（`dd2e61e` → `7f466cd`）沉淀。
   教训排序：**「实测推翻了假设」出现了三次**（Edge 不渲染 md / `/view` 被占 /
   `ctrlc` 不管 SIGTERM）⇒ 别靠推断写设计，先跑一遍。

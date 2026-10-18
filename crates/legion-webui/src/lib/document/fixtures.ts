@@ -67,17 +67,19 @@ export const MINIMAL_PDF: Uint8Array = (() => {
  */
 export const MOCK_DOC_ANNOTATIONS: import("../ipc/contract").DocAnnotation[] = [
   {
+    id: "mock-1a",
     page: 1,
     kind: "highlight",
-    rect: [72, 88, 380, 106],
+    rects: [[72, 88, 380, 106]],
     content: "legion mock document - page 1",
     strokes: [],
     author: "",
   },
   {
+    id: "mock-1i",
     page: 1,
     kind: "ink",
-    rect: [60, 130, 420, 210],
+    rects: [[60, 130, 420, 210]],
     content: "",
     strokes: [
       [
@@ -96,10 +98,14 @@ export const MOCK_DOC_ANNOTATIONS: import("../ipc/contract").DocAnnotation[] = [
     author: "",
   },
   {
+    id: "mock-2a",
     page: 2,
     kind: "highlight",
-    rect: [72, 88, 300, 106],
-    content: "【agent】这一行建议核对一下",
+    rects: [
+      [72, 88, 300, 106],
+      [72, 112, 210, 130],
+    ],
+    content: "【agent】跨两行的一条标注 —— 两个矩形，列表里只有一条",
     strokes: [],
     author: "legion:agent",
   },

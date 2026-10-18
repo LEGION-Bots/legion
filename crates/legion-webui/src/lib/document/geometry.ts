@@ -85,6 +85,24 @@ export function docRectToViewport(
   ];
 }
 
+/**
+ * 一组矩形 → **外接框**。
+ *
+ * ⚠️ 只给"需要一个框"的场合用（排序、概览）；**画高亮请逐个画 `rects`** ——
+ * 外接框会把跨行选区中间的空隙也框进去（视觉上像框住了一大片空白）。
+ */
+export function bboxOf(rects: Rect[]): Rect {
+  if (rects.length === 0) return [0, 0, 0, 0];
+  let [x0, y0, x1, y1] = rects[0];
+  for (const r of rects.slice(1)) {
+    x0 = Math.min(x0, r[0]);
+    y0 = Math.min(y0, r[1]);
+    x1 = Math.max(x1, r[2]);
+    y1 = Math.max(y1, r[3]);
+  }
+  return [x0, y0, x1, y1];
+}
+
 /** **文档坐标**的一个点 → 视口坐标（画手绘笔画用）。 */
 export function docPointToViewport(
   pt: [number, number],

@@ -20,11 +20,8 @@
   import StateWall from "$lib/components/StateWall.svelte";
   import ManagersPanel from "$lib/components/ManagersPanel.svelte";
   import SettingsPanel from "$lib/components/SettingsPanel.svelte";
-  import DocViewer from "$lib/components/DocViewer.svelte";
-  import { documentStore as docStoreForDev } from "$lib/document/store.svelte";
+  import { documentStore } from "$lib/document/store.svelte";
   import { DEV_MODE } from "$lib/shell/shell.svelte";
-  // alias：App 里用 documentStore，避免跟局部命名冲突
-  const documentStore = docStoreForDev;
 
   const shell = createShellStore();
   const chat = createChatStore();
@@ -47,6 +44,19 @@
     if (toastTimer) clearTimeout(toastTimer);
     toastTimer = setTimeout(() => (toast = ""), 2400);
   }
+
+  /**
+   * ⭐ 文档域的状态（"已在 Edge 里打开" / 打开失败 / 写入失败）**抬到 app 级**
+   * 显示成 toast。
+   *
+   * 为什么：这块反馈原来住在 `DocViewer` 的顶部栏里，但主界面**不再挂 viewer** 了
+   * （2026-10-18）⇒ 不抬上来，点「打开文档」就**什么反应都没有** ——
+   * 用户会以为按钮坏了（静默失败）。
+   */
+  $effect(() => {
+    const s = documentStore.status;
+    if (s) say(s.text);
+  });
 
   // ---- 开发面板（状态墙 + 事件流回放 + 事件日志）----
   let sceneKey = $state<keyof typeof scenes>("plain");
@@ -260,11 +270,10 @@
     onClose={() => shell.selectNav("")}
   />
 
-  <!-- ⭐ 文档查看器 —— `legion_show` 的界面这一面。
-       它**不是工作台**（判据：能不能按会话路由 = 是不是工作台；
-       文档不按会话隔离 ⇒ 平台通用能力，跟设置面板同构的覆盖层）。
-       ⚠️ 它盖在**最上层**（z-index 高于设置）：看图时别被别的面板挡着。 -->
-  <DocViewer />
+  <!-- ⭐ 这里**故意没有文档查看器**（2026-10-18 煊定）。
+       viewer 只活在**外部浏览器窗口**里（`ViewerApp.svelte`，一份 UI 两种宿主），
+       主界面不再挂它 —— 文档不该占着 legion 的窗口，看文档和用 legion 要能并排。
+       判据 / 代价 → `skill load browser-and-doc-viewer` §3.1。 -->
 
   {#if toast}
     <div class="toast" data-testid="toast">{toast}</div>

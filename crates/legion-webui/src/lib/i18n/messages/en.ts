@@ -98,9 +98,12 @@ export const en: Messages = {
     loading: "Opening document…",
     openFailed: (why) => `Could not open: ${why}`,
     refreshFailed: (why) => `Could not refresh annotations: ${why}`,
-    written: (n) => `Saved to file: ${n} mark(s)`,
+    written: (segments) =>
+      segments > 1 ? `Saved to file (${segments} segments)` : "Saved to file",
     writeFailed: (why) => `Could not save: ${why}`,
     emptyFile: "The file came back empty (0 bytes)",
+    inlineGone:
+      "core returned inline mode, but the main window no longer mounts the built-in viewer (see browser-and-doc-viewer)",
   },
 
   workbenchEvent: {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  bboxOf,
   clientRectToDocRect,
   docPointToViewport,
   docRectToViewport,
@@ -181,5 +182,32 @@ describe("合并同行矩形（选区会被拆成词级碎片）", () => {
 
   it("空数组不炸", () => {
     expect(mergeRectsOnSameLine([])).toEqual([]);
+  });
+});
+
+describe("bboxOf —— 一条标注的多个矩形取外接框", () => {
+  it("单个矩形就是它自己", () => {
+    expect(bboxOf([[72, 88, 380, 106]])).toEqual([72, 88, 380, 106]);
+  });
+
+  it("跨行两个矩形 → 并集", () => {
+    // 上界取最小、下界取最大：中间的行间空隙也算进框里（这正是为什么
+    // **画图不能用它** —— 会把空隙涂上）
+    expect(
+      bboxOf([
+        [72, 100, 400, 116],
+        [72, 120, 260, 136],
+      ]),
+    ).toEqual([72, 100, 400, 136]);
+  });
+
+  it("乱序输入也得到同一个框", () => {
+    const a: [number, number, number, number] = [10, 50, 20, 60];
+    const b: [number, number, number, number] = [0, 0, 5, 5];
+    expect(bboxOf([a, b])).toEqual(bboxOf([b, a]));
+  });
+
+  it("空集合给全零（调用方自己判空）", () => {
+    expect(bboxOf([])).toEqual([0, 0, 0, 0]);
   });
 });
