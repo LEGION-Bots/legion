@@ -709,13 +709,18 @@
         判据：同一个 app 里「输入 + 提交」不该有两套长相。
         （对照 `ChatPane.svelte` 的 `.composer` / `.input` / `.round.send`）
 
-     ⭐ 间距对齐：顶部 chead padBottom 12px ≡ 底部 compose padTop 12px；
-        底部再留 16px 到面板边缘（跟左侧树的 10px 上内边距同一量级）。 */
+     ⭐ 间距对齐（2026-10-18 煊指出「看板下方跟输入框没有空隙」）：
+        - `margin-top: 12px` ⇒ 上方内容（含看板那三个**有实底的列**）跟分隔线之间留出呼吸
+        - `padding-top: 12px` ⇒ 分隔线到输入框
+        - `padding-bottom: 16px` ⇒ 输入框到面板边缘
+        看板列是带背景/边框/圆角的实体块，直接贴到分隔线上会显得"挤死"；
+        列表行是透明的，多这 12px 也不难看 —— 所以统一加，不按视图分。 */
   .compose {
     flex: 0 0 auto;
     display: flex;
     align-items: center;
     gap: 10px;
+    margin-top: 12px;
     padding: 12px 18px 16px;
     border-top: 1px solid var(--border-soft);
   }
@@ -763,8 +768,15 @@
     color: var(--accent);
   }
 
+  /**
+   * 空闲态（没草稿）。
+   *
+   * ⚠️ **不能太淡** —— 这个按钮的**主要作用是提示「这里能新建、按 Enter 就行」**
+   * （煊 2026-10-18 要的）。`opacity: .4` 实测在深色面板上几乎看不见 ⇒ 提示失效。
+   * 取 .55：明显比 armed 暗，但轮廓清楚可见。`cursor: default` 表示"现在点了没用"。
+   */
   .round:disabled {
-    opacity: 0.4;
+    opacity: 0.55;
     cursor: default;
   }
 
