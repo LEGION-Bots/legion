@@ -75,42 +75,50 @@
     chat.load(msgs);
   }
 
-  onMount(async () => {
-    // ⭐ 接线：事件 → 各域（**唯一**一处知道"谁关心什么"）
-    const runtimes = getWorkbenchRuntimes();
-    unwire = wireEvents({ bus, chat, wb, say, loadMessages, runtimes });
+  // ⚠️ **不能把 onMount 的回调写成 async**（2026-10-18 修）：
+  //    async 函数永远返回 Promise，而 Svelte 的 onMount 靠「返回值是不是函数」
+  //    判断有没有清理函数 ⇒ 异步回调里 return 的清理函数会被 Promise 包住、
+  //    **永远不被调用**（等于没清理），TS 也报 "No overload matches this call"。
+  //    正确写法：回调**同步** + 里面用 async IIFE 干异步活。
+  onMount(() => {
+    void (async () => {
+      // ⭐ 接线：事件 → 各域（**唯一**一处知道"谁关心什么**）
+      const runtimes = getWorkbenchRuntimes();
+      unwire = wireEvents({ bus, chat, wb, say, loadMessages, runtimes });
 
-    // ⭐ 埋点接线（**旁路**：只看不改状态 —— 见 telemetry/attach.ts）
-    const telemetry = setupTelemetry(bus);
-    unwireTelemetry = telemetry.detach;
+      // ⭐ 埋点接线（**旁路**：只看不改状态 —— 见 telemetry/attach.ts）
+      const telemetry = setupTelemetry(bus);
+      unwireTelemetry = telemetry.detach;
 
-    // 开发期把总线 / 埋点挂到 window（调试/CDP 断言用；**仅 dev**）
-    if (import.meta.env.DEV) {
-      (window as unknown as { __BUS__?: unknown }).__BUS__ = bus;
-      (window as unknown as { __WB__?: unknown }).__WB__ = wb;
-      (window as unknown as { __TELEMETRY__?: unknown }).__TELEMETRY__ = telemetry;
-    }
-
-    // ⭐ 把"要连哪些 MCP server"灌给 **Rust**（配置的临时落点，见 demo-servers.ts）。
-    //    ⚠️ **要 await** —— 不然用户点开工作台时，Rust 还不知道有这个 server。
-    await registerDemoServers();
-
-    await chat.connect();
-    await loadMessages(wb.view.agent.id);
-
-    // ---- 工作台来的信号 → 转成领域事件（宿主只 emit，不认识任何 store）----
-    //
-    // ⭐ `ref` 就是**实例标识**（会话 + 工作台）—— host 知道它给谁挂了 View，
-    // 所以"这句话该落哪个会话"是**结构上唯一的**，不是猜的（D12 §6）。
-    getWorkbenchRuntimes().setHostEventHandler(({ agentId, workbenchId }, e) => {
-      if (e.type === "message") {
-        // ① ui/message：**自下而上的信号** —— 落点由接线板判定（= 那个会话）
-        bus.emit({ type: "workbench/say", agentId, workbenchId, text: e.text });
-      } else if (e.type === "context") {
-        // ② update-model-context：快照（覆盖）；同样先转成事件，接线板决定去向
-        bus.emit({ type: "workbench/context", agentId, workbenchId, text: e.text });
+      // 开发期把总线 / 埋点挂到 window（调试/CDP 断言用；**仅 dev**）
+      if (import.meta.env.DEV) {
+        (window as unknown as { __BUS__?: unknown }).__BUS__ = bus;
+        (window as unknown as { __WB__?: unknown }).__WB__ = wb;
+        (window as unknown as { __TELEMETRY__?: unknown }).__TELEMETRY__ = telemetry;
       }
-    });
+
+      // ⭐ 把"要连哪些 MCP server"灌给 **Rust**（配置的临时落点，见 demo-servers.ts）。
+      //    ⚠️ **要 await** —— 不然用户点开工作台时，Rust 还不知道有这个 server。
+      await registerDemoServers();
+
+      await chat.connect();
+      await loadMessages(wb.view.agent.id);
+
+      // ---- 工作台来的信号 → 转成领域事件（宿主只 emit，不认识任何 store）----
+      //
+      // ⭐ `ref` 就是**实例标识**（会话 + 工作台）—— host 知道它给谁挂了 View，
+      // 所以"这句话该落哪个会话"是**结构上唯一的**，不是猜的（D12 §6）。
+      getWorkbenchRuntimes().setHostEventHandler(({ agentId, workbenchId }, e) => {
+        if (e.type === "message") {
+          // ① ui/message：**自下而上的信号** —— 落点由接线板判定（= 那个会话）
+          bus.emit({ type: "workbench/say", agentId, workbenchId, text: e.text });
+        } else if (e.type === "context") {
+          // ② update-model-context：快照（覆盖）；同样先转成事件，接线板决定去向
+          bus.emit({ type: "workbench/context", agentId, workbenchId, text: e.text });
+        }
+      });
+
+    })();
 
     return () => {
       unwire?.();

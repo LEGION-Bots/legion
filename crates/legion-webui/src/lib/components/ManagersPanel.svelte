@@ -39,9 +39,10 @@
     workbenches: {
       defs: () =>
         WORKBENCHES.map((w) => ({
-          // ⚠️ 现在用夹具 id；真实 = 从 serverUrl + tool 推出（见 types.ts）
+          // ⚠️ 现在用夹具 id；真实 = 从 serverId + tool 推出（见 model.ts）
+          //    2026-10-18：MCP 连接搬 Rust 后 `serverUrl` 已改名 `serverId`，这里漏改过。
           id: w.id,
-          serverId: w.mcp ? w.mcp.serverUrl : `builtin:${w.id}`,
+          serverId: w.mcp ? w.mcp.serverId : `builtin:${w.id}`,
           tool: w.mcp?.tool ?? `builtin:${w.id}`,
           resourceUri: w.mcp ? "ui://（从 tools/list 发现）" : `builtin:${w.id}`,
           title: w.name,
