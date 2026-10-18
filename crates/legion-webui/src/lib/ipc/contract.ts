@@ -19,6 +19,29 @@
 import type { AccountInfo } from "../account/model";
 export type { AccountInfo };
 
+/**
+ * Todo 的类型 —— 从 `lib/todo/model.ts` 转发（同 `AccountInfo` 的做法）。
+ *
+ * ⚠️ **不在这里另写一份**：那份带纯函数（`groupByStatus` / `dueLabel` / `buildTree`），
+ * 形状只该有一处定义。
+ */
+import type {
+  TodoGroup,
+  TodoItem,
+  TodoItemInput,
+  TodoItemPatch,
+  TodoList,
+  TodoSmartView,
+} from "../todo/model";
+export type {
+  TodoGroup,
+  TodoItem,
+  TodoItemInput,
+  TodoItemPatch,
+  TodoList,
+  TodoSmartView,
+};
+
 /** 一次工具调用 */
 export type ToolCall = {
   name: string;
@@ -469,6 +492,59 @@ export interface Commands {
     args: { id: string; uri: string };
     result: { html: string; mime: string };
   };
+
+  // ============ ⭐ Todo（「我的待办」—— 平台模块第一个真实现）============
+  //
+  // ## 形状跟 core 一一对应
+  //
+  // Rust 侧 `legion_core::todo` 里每个函数就是这里的一条命令，**只转发不判断**。
+  //
+  // ## ⚠️ 智能视图是参数不是命令
+  //
+  // 「任务 / 重要 / 计划内 / 已分配」**共用一条** `listTodoSmart`，
+  // 差别只在 `view` 这个参数。理由：四个视图是同一个查询的不同 where，
+  // 拆成四条命令等于把那份 where 抄四遍。
+  /**
+   * 左树的全量数据：所有组 + 所有列表（列表带未完成计数）。
+   *
+   * ⚠️ 一次取回而不是两条命令 —— 它们总是一起画在同一棵树里，
+   * 分两次会让左树闪一下。
+   */
+  listTodoTree: {
+    args: Record<string, never>;
+    result: { groups: TodoGroup[]; lists: TodoList[] };
+  };
+  /** 智能视图（任务 / 重要 / 计划内 / 已分配）—— 点左树上半部分时用。 */
+  listTodoSmart: {
+    args: { view: TodoSmartView };
+    result: TodoItem[];
+  };
+  /** 某个列表下的条目（**列表视图**）。`includeDone=false` 时不含已完成/已取消。 */
+  listTodoItems: {
+    args: { listId: string; includeDone: boolean };
+    result: TodoItem[];
+  };
+  /** 某个组下所有列表的条目（**看板视图**）—— 界面自己按状态分三列。 */
+  listTodoBoard: {
+    args: { groupId: string };
+    result: TodoItem[];
+  };
+  createTodoGroup: { args: { name: string }; result: TodoGroup };
+  createTodoList: {
+    args: { name: string; groupId?: string };
+    result: TodoList;
+  };
+  /** 新建条目（`createdBy` 由壳填：`'user'` 或 `'agent:<name>'`）。 */
+  createTodoItem: { args: { input: TodoItemInput }; result: TodoItem };
+  /** 改条目 —— **只带要改的字段**（`undefined` = 不改）。 */
+  updateTodoItem: {
+    args: { id: string; patch: TodoItemPatch };
+    result: TodoItem | null;
+  };
+  /** 物理删除 —— ⚠️ **只给用户**；agent 要用 `cancelled`（软删除）。 */
+  deleteTodoItem: { args: { id: string }; result: boolean };
+  deleteTodoList: { args: { id: string }; result: boolean };
+  deleteTodoGroup: { args: { id: string }; result: boolean };
 }
 
 // ---------- 事件流 ----------

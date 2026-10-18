@@ -15,6 +15,7 @@ pub mod account;
 pub mod agent;
 pub mod capability;
 pub mod mcp;
+pub mod todo;
 pub mod toolset;
 
 use std::path::PathBuf;

@@ -1,0 +1,45 @@
+/**
+ * Todo 左树的图标 —— **跟 v10 设计稿一字不差**。
+ *
+ * ## ⚠️ 为什么单独一个文件
+ *
+ * 图标是「**形状数据**」，不是逻辑。放组件里会跟状态/模板混在一起，
+ * 而且一个组件里塞七八个长 SVG 字符串，读起来像一堵墙。
+ *
+ * ## 判据：现在只放这儿
+ *
+ * 只有 todo 用 ⇒ 放 `lib/todo/` 下（「只有一个消费者的能力，放消费者自己那儿」）。
+ * 等日程/资料库也要同一套图标时，再抬到 `lib/components/icons.ts`。
+ *
+ * ## 为什么用 innerHTML 而不是内联 `<svg>`
+ *
+ * 这些是**静态受信常量**（不是用户输入），而且要保持跟设计稿逐字一致 ——
+ * 逐字复制能保证「以后改设计稿能对着 diff」。
+ * ⚠️ **绝不能**拿这个模式渲染任何外部/用户提供的内容（那是 XSS）。
+ */
+
+/** `<svg>` 的外壳属性（统一：24×24、描边、圆角端点）。 */
+export const SVG_ATTRS =
+  'viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" ' +
+  'stroke-linecap="round" stroke-linejoin="round"';
+
+/** 智能视图 —— 四个。 */
+export const SMART_ICONS = {
+  /** 任务：三条横线 */
+  all: `<svg ${SVG_ATTRS}><path d="M4 6h16M4 12h16M4 18h10"/></svg>`,
+  /** 重要：实心星（⚠️ 这颗是 fill，不用描边） */
+  starred: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="m12 3 2.6 5.6 6.1.8-4.5 4.2 1.2 6-5.4-3-5.4 3 1.2-6L3.3 9.4l6.1-.8z"/></svg>',
+  /** 计划内：时钟 */
+  planned: `<svg ${SVG_ATTRS}><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>`,
+  /** 已分配：人 + 对勾 */
+  assigned: `<svg ${SVG_ATTRS}><circle cx="9" cy="8" r="3.2"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M17 8.5 19 11l3-3.5"/></svg>`,
+} as const;
+
+/** 分组：四宫格（暗示「这里是看板」—— 点它出看板视图）。 */
+export const GROUP_ICON = `<svg ${SVG_ATTRS}><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>`;
+
+/** 列表：三行 + 圆点（暗示「这里是一行行条目」—— 点它出列表视图）。 */
+export const LIST_ICON = `<svg ${SVG_ATTRS}><path d="M8 6h13M8 12h13M8 18h13"/><circle cx="3.5" cy="6" r="1.2" fill="currentColor" stroke="none"/><circle cx="3.5" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="3.5" cy="18" r="1.2" fill="currentColor" stroke="none"/></svg>`;
+
+/** 折叠箭头（展开时 rotate(0)，收起时 rotate(-90deg)）。 */
+export const CHEVRON_ICON = `<svg ${SVG_ATTRS} stroke-width="2.2"><path d="m6 9 6 6 6-6"/></svg>`;

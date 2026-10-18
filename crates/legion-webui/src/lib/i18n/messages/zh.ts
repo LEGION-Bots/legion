@@ -37,9 +37,9 @@ export const zh = {
    * `id` 就是 key，加一项 = 加一条消息（TS 会强制补译文）。
    */
   nav: {
-    todo: "Todo",
-    calendar: "日程",
-    memory: "项目记忆",
+    todo: "我的待办",
+    calendar: "我的日程",
+    memory: "资料库",
     schedule: "定时任务",
     mcp: "MCP",
     skills: "Skills",
@@ -321,6 +321,88 @@ export const zh = {
     noDebugYet: "（这个工具还没有调试入口）",
     /** 平台工具这一栏的副标题 */
     toolsSub: "legion 自己提供给 agent 的能力。全体 agent 默认继承，不需要装。",
+  },
+
+  /**
+   * ⭐ 我的待办（平台模块第一个真实现）。
+   *
+   * ⚠️ 标题用**第一人称**（「我的待办」）—— 廉价但有效的归属暗示：
+   * 这是我的，不是它的（v9 规范）。
+   */
+  todo: {
+    title: "我的待办",
+    /** 智能视图（左树上半部分）*/
+    views: {
+      all: "任务",
+      starred: "重要",
+      planned: "计划内",
+      assigned: "已分配",
+    },
+    /** 左树的分节标题 */
+    sections: {
+      views: "智能视图",
+      groups: "分组",
+      ungrouped: "未分组",
+    },
+    /** 计数（"5 项"）。⚠️ 空态说 0 项，加载/错误态**不显示计数** */
+    count: (n: number) => `${n} 项`,
+    /** 列表视图的分组标题 */
+    groupHeadings: {
+      doing: "进行中",
+      pending: "待办",
+      done: "已完成",
+    },
+    /** 看板三列 */
+    boardColumns: {
+      pending: "待办",
+      doing: "进行中",
+      done: "已完成",
+    },
+    /** 条目上的小标签 */
+    badge: {
+      me: "我",
+      doing: "进行中",
+      starred: "重要",
+      /** "阿呆记的" —— 让人看出这条是谁记的 */
+      createdByAgent: (name: string) => `${name}记的`,
+    },
+    /** 操作 */
+    actions: {
+      add: "新建",
+      addItem: "新建一条",
+      addFirst: "新建第一条",
+      retry: "重试",
+      openDataDir: "打开数据目录",
+      includeDone: "显示已完成",
+      onlyOpen: "只看未完成",
+    },
+    /** 空态 —— 一句话说清这是什么 + 一个明确的第一个动作 */
+    empty: {
+      title: "还没有待办",
+      body: "这里放你自己的待办 —— agent 不会替你安排，它只会帮你记。",
+      hint: "也可以直接跟 agent 说一句",
+      example: "记一下：周五前把 v9 稿过一遍",
+      hintTail: "它就会记到这儿来。",
+    },
+    /** 列表为空（有列表但没条目）*/
+    emptyList: "这个列表还是空的",
+    /** 读不到（⚠️ 跟"空"是两件事）*/
+    errorTitle: "读不到待办",
+    errorHint: "数据还在，只是这次没读上来。",
+    loading: "正在读待办…",
+    /** 进行中条目的旁注（谁是那个 agent）*/
+    doingBy: (name: string) => `${name}正在做`,
+    /**
+     * 截止时间的说法 —— ⚠️ 这些**必须住在这里**，不能写进 `model.ts`：
+     * `dueLabel` 是纯函数，让它拿参数而不是硬编码文案（那样才可单测、可翻译）。
+     */
+    due: {
+      today: "今天",
+      tomorrow: "明天",
+      yesterday: "昨天",
+      overdue: (days: number) => `逾期 ${days} 天`,
+      inDays: (days: number) => `${days} 天后`,
+    },
   },
 };
 

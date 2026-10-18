@@ -51,6 +51,10 @@ const EXEMPT_FILES = [
   // 夹具假数据（是数据，不是文案）
   "fixtures.ts",
   "mock-adapter.ts",
+  // todo 的假后端：里面是**假任务内容**（"买猫粮"这种），跟 fixtures.ts 同性质。
+  // ⚠️ 只有 `mock.ts` 豁免；`TodoPanel.svelte` / `store.svelte.ts` 里**没有**豁免，
+  //    那些是真 UI 文案，走 t()。
+  "lib/todo/mock.ts",
   // i18n 自己（消息表就是中文）
   "lib/i18n/",
   // 宿主原语层：全是 `log()` 诊断 + 开发者 Error，**不显示给用户**

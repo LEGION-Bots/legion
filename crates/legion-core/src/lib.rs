@@ -66,6 +66,14 @@ pub mod ports;
 pub mod db;
 pub mod paths;
 
+/// ⭐ **Todo** —— 用户的待办（本地「用户 + 多 agent」协作看板）。
+///
+/// 三层实体 `group → list → item`；四个智能视图**全是查询不是字段**。
+/// 见 [`domain::todo`]（类型 + 纯函数）与本模块（SQL）。
+pub mod todo;
+
+pub use domain::todo as todo_domain;
+
 pub use db::{Db, DbError};
 pub use paths::Roots;
 

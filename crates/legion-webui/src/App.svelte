@@ -23,6 +23,7 @@
   import { documentStore } from "$lib/document/store.svelte";
   import { getAccountStore } from "$lib/account/store.svelte";
   import { DEV_MODE } from "$lib/shell/shell.svelte";
+  import { moduleFor } from "$lib/platform/registry";
 
   const shell = createShellStore();
   const chat = createChatStore();
@@ -165,6 +166,18 @@
   const view = $derived(wb.view);
 
   /**
+   * ⭐ 当前要渲染的**平台模块**（v9 规范）。
+   *
+   * 判据：**查表，不写 if 树** —— 加第七个模块只改 `platform/registry.ts`。
+   *
+   * ⚠️ `null` 的含义是「这个 nav id 不是模块」：
+   * - `""`（没选）→ 回 stage（聊天 + 工作台）
+   * - `"settings"` / `"dev"` → 它们由别的分支处理（覆盖层 / 调试面板）
+   * - 还没做的模块（日程 / 资料库 / …）→ 也回 stage（**点了不会出现空白面板**）
+   */
+  const activeModule = $derived(shell.activeNav ? moduleFor(shell.activeNav) : null);
+
+  /**
    * ⭐ 设置面板打开时落在**哪一节**（2026-10-18）。
    *
    * 两个入口落点不同，这是产品判断不是实现细节：
@@ -264,6 +277,15 @@
         {/if}
       </div>
     </section>
+  {:else if activeModule}
+    {@const Mod = activeModule}
+    <!-- ⭐⭐ 平台模块：**整个 stage 被替换**（v9 规范）
+         - 侧栏不动（agent 列表还在、点一下就回聊天）
+         - 只渲染一个模块（多 tab 是工作台的模型，别混）
+         ⚠️ 判断顺序：设置（覆盖层）/ dev（上面两个分支）→ 模块 → stage（下面 else） -->
+    <div class="stage" data-testid="stage">
+      <Mod />
+    </div>
   {:else}
     <!-- ⭐⭐ 右侧：**一张浮起的 card**，内部左右两栏（聊天 + 工作台） -->
     <div class="stage" class:collapsed={view.collapsed} data-testid="stage">

@@ -1,4 +1,5 @@
 import { MINIMAL_PDF, MOCK_DOC_ANNOTATIONS } from "../document/fixtures";
+import { todoMockHandlers } from "../todo/mock";
 import type {
   Agent,
   ChatMessage,
@@ -281,6 +282,55 @@ export const mockHandlers: MockHandlers = {
   readMcpUiResource: async ({ uri }) => {
     await maybeDelay();
     return { html: MOCK_UI_HTML(uri), mime: "text/html;profile=mcp-app" };
+  },
+
+  // ---------- ⭐ Todo（假实现在 `lib/todo/mock.ts`，这里只转发）----------
+  //
+  // ⚠️ 逻辑不写在 adapter 里 —— 那里已经够长了，而且 todo 的假实现
+  // 要能被单测直接调用（`todoMockState()` / `resetTodoMock()`）。
+  listTodoTree: async () => {
+    await maybeDelay();
+    return todoMockHandlers.listTodoTree();
+  },
+  listTodoSmart: async (args) => {
+    await maybeDelay();
+    return todoMockHandlers.listTodoSmart(args);
+  },
+  listTodoItems: async (args) => {
+    await maybeDelay();
+    return todoMockHandlers.listTodoItems(args);
+  },
+  listTodoBoard: async (args) => {
+    await maybeDelay();
+    return todoMockHandlers.listTodoBoard(args);
+  },
+  createTodoGroup: async (args) => {
+    await maybeDelay();
+    return todoMockHandlers.createTodoGroup(args);
+  },
+  createTodoList: async (args) => {
+    await maybeDelay();
+    return todoMockHandlers.createTodoList(args);
+  },
+  createTodoItem: async (args) => {
+    await maybeDelay();
+    return todoMockHandlers.createTodoItem(args);
+  },
+  updateTodoItem: async (args) => {
+    await maybeDelay();
+    return todoMockHandlers.updateTodoItem(args);
+  },
+  deleteTodoItem: async (args) => {
+    await maybeDelay();
+    return todoMockHandlers.deleteTodoItem(args);
+  },
+  deleteTodoList: async (args) => {
+    await maybeDelay();
+    return todoMockHandlers.deleteTodoList(args);
+  },
+  deleteTodoGroup: async (args) => {
+    await maybeDelay();
+    return todoMockHandlers.deleteTodoGroup(args);
   },
 };
 

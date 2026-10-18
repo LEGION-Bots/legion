@@ -1,0 +1,316 @@
+/**
+ * Todo 的 mock 后端 —— **快通道的假实现**。
+ *
+ * ## 为什么不只是静态夹具
+ *
+ * 静态夹具验不了「点了新建出现一条」。所以这里是一个**有内存状态的假实现**。
+ *
+ * ⚠️ 但它**不是模拟器**（AGENTS.md §2.1 明令禁止的那种）：
+ * | 模拟器（禁止） | 这个（允许） |
+ * |---|---|
+ * | 靠 timer / 随机自己长 | **只在你操作时变** |
+ * | 同样的输入，结果看运气 | **确定性**：同样的操作序列 ⇒ 同样结果 |
+ * | 想看某个状态得碰运气 | 直接 `?todo=empty|filled|error` 切场景 |
+ *
+ * ## 跟 Rust 的一致性
+ *
+ * ⚠️ 这里的规则必须跟 `legion-core/src/todo.rs` 一致：
+ * - `done` 时填 `completedAt`，改回来清掉
+ * - 删 list **不删 item**（item 变孤儿，`listId = null`）
+ * - 删 group 不删 list（`groupId = null`）
+ * - `openCount` 是算的，不是存的
+ *
+ * 跨语言没法共享字面量，只能靠注释纪律 + review。
+ *
+ * ⚠️ 本文件已登记在 `scripts/check-i18n.mjs` 的 `EXEMPT_FILES` 里 ——
+ * 这是**夹具数据**（假的任务内容），跟 `fixtures.ts` 里的对话内容同性质。
+ * 真 UI 文案在消息表里（`TodoPanel.svelte` 没有豁免，走 `t()`）。
+ */
+
+import type {
+  TodoGroup,
+  TodoItem,
+  TodoItemInput,
+  TodoItemPatch,
+  TodoList,
+  TodoSmartView,
+} from "../todo/model";
+
+/** 场景：空 / 有内容 / 读不到。`?todo=empty` 等。 */
+export type TodoScenario = "filled" | "empty" | "error";
+
+function readScenario(): TodoScenario {
+  if (typeof location === "undefined") return "filled";
+  const q = new URLSearchParams(location.search).get("todo");
+  return q === "empty" || q === "error" || q === "filled" ? q : "filled";
+}
+
+let seq = 0;
+const nid = (p: string) => `${p}-${++seq}`;
+
+/** 现在（RFC3339，UTC —— 跟 Rust 侧一致）。 */
+const nowIso = () => new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+
+type State = {
+  groups: TodoGroup[];
+  lists: TodoList[];
+  items: TodoItem[];
+};
+
+function seed(scenario: TodoScenario): State {
+  if (scenario === "empty") return { groups: [], lists: [], items: [] };
+
+  const t = (d: number) => {
+    const dt = new Date(Date.now() + d * 86_400_000);
+    return dt.toISOString().replace(/\.\d{3}Z$/, "Z");
+  };
+
+  const gWork: TodoGroup = { id: "g-work", name: "工作", sortOrder: 0, createdAt: t(-30) };
+  const gLife: TodoGroup = { id: "g-life", name: "生活", sortOrder: 1, createdAt: t(-20) };
+
+  const lDesign: TodoList = {
+    id: "l-design",
+    name: "产品设计",
+    groupId: gWork.id,
+    sortOrder: 0,
+    createdAt: t(-30),
+    openCount: 0,
+  };
+  const lDev: TodoList = {
+    id: "l-dev",
+    name: "开发",
+    groupId: gWork.id,
+    sortOrder: 1,
+    createdAt: t(-28),
+    openCount: 0,
+  };
+  const lHome: TodoList = {
+    id: "l-home",
+    name: "家里",
+    groupId: gLife.id,
+    sortOrder: 0,
+    createdAt: t(-12),
+    openCount: 0,
+  };
+
+  const it = (
+    id: string,
+    content: string,
+    listId: string | null,
+    extra: Partial<TodoItem> = {},
+  ): TodoItem => ({
+    id,
+    listId,
+    content,
+    note: null,
+    status: "pending",
+    starred: false,
+    assignee: null,
+    dueAt: null,
+    myDayAt: null,
+    completedAt: null,
+    createdBy: "user",
+    createdAt: t(-3),
+    updatedAt: t(-3),
+    sortOrder: 0,
+    ...extra,
+  });
+
+  const items: TodoItem[] = [
+    it("i1", "把 v10 待办设计稿过一遍", lDesign.id, {
+      status: "doing",
+      assignee: "agent:adai",
+    }),
+    it("i2", "持久化层文档补 SQLite 选型理由", lDesign.id, {
+      assignee: "agent:adai",
+      createdBy: "agent:adai",
+    }),
+    it("i3", "检查 todo 表的外键级联会不会误删", lDesign.id, {
+      starred: true,
+      dueAt: t(2),
+    }),
+    it("i4", "把 v9 平台模块设计稿落 webui", lDesign.id, {
+      status: "done",
+      completedAt: t(-1),
+    }),
+    it("i5", "给 ten 回邮件说埋点端点的事", lDev.id, { dueAt: t(-1) }),
+    it("i6", "整理 v6 架构图的四个待定项", lDev.id, { assignee: "agent:adai" }),
+    it("i7", "持久化层 paths + db 实现", lDev.id, { status: "done", completedAt: t(-2) }),
+    it("i8", "买猫粮", lHome.id),
+    // ⭐ 孤儿 item：没有列表 —— 必须能在「任务」视图里找到
+    it("i9", "这条没有列表（孤儿）", null, { starred: true }),
+  ];
+
+  const state: State = { groups: [gWork, gLife], lists: [lDesign, lDev, lHome], items };
+  recomputeCounts(state);
+  return state;
+}
+
+/** `openCount` 是**算出来的**（跟 Rust 一致：不是字段）。 */
+function recomputeCounts(s: State) {
+  for (const l of s.lists) {
+    l.openCount = s.items.filter((i) => i.listId === l.id && i.status === "pending").length;
+  }
+}
+
+let state: State = seed(readScenario());
+
+/** 测试 / 场景切换用：把状态重置回某个场景。 */
+export function resetTodoMock(scenario: TodoScenario = "filled") {
+  state = seed(scenario);
+}
+
+/** 断言用：拿到当前状态（只读拷贝）。 */
+export function todoMockState(): State {
+  return {
+    groups: state.groups.map((g) => ({ ...g })),
+    lists: state.lists.map((l) => ({ ...l })),
+    items: state.items.map((i) => ({ ...i })),
+  };
+}
+
+const assertReadable = () => {
+  if (readScenario() === "error") {
+    // ⚠️ 抛错而不是返回空 —— "读不到"和"空"是两件事
+    throw new Error("unable to open database file（mock 错误态）");
+  }
+};
+
+function smartFilter(view: TodoSmartView): TodoItem[] {
+  const open = state.items.filter((i) => i.status === "pending" || i.status === "doing");
+  switch (view) {
+    case "all":
+      return state.items.filter((i) => i.status === "pending");
+    case "starred":
+      return open.filter((i) => i.starred);
+    case "planned":
+      return open
+        .filter((i) => i.dueAt)
+        .sort((a, b) => (a.dueAt ?? "").localeCompare(b.dueAt ?? ""));
+    case "assigned":
+      return open.filter((i) => i.assignee);
+  }
+}
+
+// ───────────────────── 处理器 ─────────────────────
+
+export const todoMockHandlers = {
+  listTodoTree: async () => {
+    assertReadable();
+    recomputeCounts(state);
+    return {
+      groups: state.groups.map((g) => ({ ...g })),
+      lists: state.lists.map((l) => ({ ...l })),
+    };
+  },
+
+  listTodoSmart: async ({ view }: { view: TodoSmartView }) => {
+    assertReadable();
+    return smartFilter(view).map((i) => ({ ...i }));
+  },
+
+  listTodoItems: async ({ listId, includeDone }: { listId: string; includeDone: boolean }) => {
+    assertReadable();
+    return state.items
+      .filter((i) => i.listId === listId)
+      .filter((i) => (includeDone ? i.status !== "cancelled" : i.status === "pending" || i.status === "doing"))
+      .map((i) => ({ ...i }));
+  },
+
+  listTodoBoard: async ({ groupId }: { groupId: string }) => {
+    assertReadable();
+    const listIds = new Set(state.lists.filter((l) => l.groupId === groupId).map((l) => l.id));
+    return state.items
+      .filter((i) => i.listId && listIds.has(i.listId) && i.status !== "cancelled")
+      .map((i) => ({ ...i }));
+  },
+
+  createTodoGroup: async ({ name }: { name: string }) => {
+    const g: TodoGroup = { id: nid("g"), name, sortOrder: state.groups.length, createdAt: nowIso() };
+    state.groups.push(g);
+    return { ...g };
+  },
+
+  createTodoList: async ({ name, groupId }: { name: string; groupId?: string }) => {
+    const l: TodoList = {
+      id: nid("l"),
+      name,
+      groupId: groupId && groupId.length > 0 ? groupId : null,
+      sortOrder: state.lists.filter((x) => x.groupId === (groupId ?? null)).length,
+      createdAt: nowIso(),
+      openCount: 0,
+    };
+    state.lists.push(l);
+    return { ...l };
+  },
+
+  createTodoItem: async ({ input }: { input: TodoItemInput }) => {
+    const ts = nowIso();
+    const it: TodoItem = {
+      id: nid("i"),
+      listId: input.listId && input.listId.length > 0 ? input.listId : null,
+      content: input.content,
+      note: input.note ?? null,
+      status: "pending",
+      starred: input.starred ?? false,
+      assignee: input.assignee && input.assignee.length > 0 ? input.assignee : null,
+      dueAt: input.dueAt && input.dueAt.length > 0 ? input.dueAt : null,
+      myDayAt: null,
+      completedAt: null,
+      createdBy: input.createdBy && input.createdBy.length > 0 ? input.createdBy : "user",
+      createdAt: ts,
+      updatedAt: ts,
+      sortOrder: 0,
+    };
+    state.items.push(it);
+    recomputeCounts(state);
+    return { ...it };
+  },
+
+  updateTodoItem: async ({ id, patch }: { id: string; patch: TodoItemPatch }) => {
+    const cur = state.items.find((i) => i.id === id);
+    if (!cur) return null;
+
+    if (patch.content !== undefined) cur.content = patch.content;
+    if (patch.note !== undefined) cur.note = patch.note;
+    if (patch.starred !== undefined) cur.starred = patch.starred;
+    if (patch.assignee !== undefined) cur.assignee = patch.assignee || null;
+    if (patch.dueAt !== undefined) cur.dueAt = patch.dueAt || null;
+    if (patch.listId !== undefined) cur.listId = patch.listId || null;
+    if (patch.status !== undefined) {
+      cur.status = patch.status;
+      // ⚠️ 跟 Rust 一致：done 自动填，改回来清掉
+      cur.completedAt =
+        patch.status === "done" ? (cur.completedAt ?? nowIso()) : null;
+    }
+    cur.updatedAt = nowIso();
+    recomputeCounts(state);
+    return { ...cur };
+  },
+
+  deleteTodoItem: async ({ id }: { id: string }) => {
+    const before = state.items.length;
+    state.items = state.items.filter((i) => i.id !== id);
+    recomputeCounts(state);
+    return state.items.length < before;
+  },
+
+  deleteTodoList: async ({ id }: { id: string }) => {
+    const before = state.lists.length;
+    state.lists = state.lists.filter((l) => l.id !== id);
+    if (state.lists.length === before) return false;
+    // ⚠️ 跟 Rust 一致：条目不删，只变孤儿
+    for (const i of state.items) if (i.listId === id) i.listId = null;
+    recomputeCounts(state);
+    return true;
+  },
+
+  deleteTodoGroup: async ({ id }: { id: string }) => {
+    const before = state.groups.length;
+    state.groups = state.groups.filter((g) => g.id !== id);
+    if (state.groups.length === before) return false;
+    // ⚠️ 列表不删，只变"没组"
+    for (const l of state.lists) if (l.groupId === id) l.groupId = null;
+    return true;
+  },
+};

@@ -156,21 +156,13 @@ impl Db {
         f(&guard)
     }
 
-    /// 需要 `&mut Connection` 时用（`transaction()` 要 mutable）。
-    pub fn with_mut<T>(
-        &mut self,
-        f: impl FnOnce(&mut Connection) -> Result<T, DbError>,
-    ) -> Result<T, DbError> {
-        let guard = self
-            .conn
-            .get_mut()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        f(guard)
-    }
-
     /// ⭐ 跑一次迁移（模块自带 DDL）。细节见 [`migrations::migrate`]。
-    pub fn migrate(&mut self, module: &str, version: i64, sql: &str) -> Result<(), DbError> {
-        self.with_mut(|c| migrations::migrate(c, module, version, sql))
+    ///
+    /// ⚠️ **`&self` 不是 `&mut self`** —— 因为宿主（Tauri 的 `manage`）只给 `&T`。
+    /// 内部用 `unchecked_transaction()` 拿事务（它只要 `&Connection`）。
+    /// 这不是"绕过检查"：我们本来就独占这把 `Mutex`，同一时刻没有第二个写者。
+    pub fn migrate(&self, module: &str, version: i64, sql: &str) -> Result<(), DbError> {
+        self.with(|c| migrations::migrate(c, module, version, sql))
     }
 
     /// 某个模块迁到第几版了（`0` = 没跑过）

@@ -23,9 +23,9 @@ import type { Messages } from "./zh";
 
 export const en: Messages = {
   nav: {
-    todo: "Todo",
-    calendar: "Calendar",
-    memory: "Project memory",
+    todo: "My todos",
+    calendar: "My calendar",
+    memory: "Library",
     schedule: "Schedules",
     mcp: "MCP",
     skills: "Skills",
@@ -220,5 +220,69 @@ export const en: Messages = {
     noDebugYet: "(No debug entry for this tool yet)",
 
     toolsSub: "Capabilities legion itself gives to agents. Every agent inherits them — nothing to install.",
+  },
+
+  /**
+   * ⭐ My todos — the first real platform module.
+   * First-person titles are a cheap but effective ownership hint.
+   */
+  todo: {
+    title: "My todos",
+    views: {
+      all: "Tasks",
+      starred: "Important",
+      planned: "Planned",
+      assigned: "Assigned",
+    },
+    sections: {
+      views: "Smart views",
+      groups: "Groups",
+      ungrouped: "Ungrouped",
+    },
+    count: (n: number) => `${n} ${n === 1 ? "item" : "items"}`,
+    groupHeadings: {
+      doing: "In progress",
+      pending: "To do",
+      done: "Done",
+    },
+    boardColumns: {
+      pending: "To do",
+      doing: "In progress",
+      done: "Done",
+    },
+    badge: {
+      me: "Me",
+      doing: "In progress",
+      starred: "Important",
+      createdByAgent: (name: string) => `added by ${name}`,
+    },
+    actions: {
+      add: "New",
+      addItem: "New item",
+      addFirst: "Create the first one",
+      retry: "Retry",
+      openDataDir: "Open data folder",
+      includeDone: "Show completed",
+      onlyOpen: "Open only",
+    },
+    empty: {
+      title: "No todos yet",
+      body: "Your own todos live here — agents won't plan for you, they only help you remember.",
+      hint: "Or just tell an agent",
+      example: "note this: review the v9 draft before Friday",
+      hintTail: "and it lands here.",
+    },
+    emptyList: "This list is still empty",
+    errorTitle: "Couldn't read todos",
+    errorHint: "Your data is still there — this read just failed.",
+    loading: "Reading todos…",
+    doingBy: (name: string) => `${name} is on it`,
+    due: {
+      today: "Today",
+      tomorrow: "Tomorrow",
+      yesterday: "Yesterday",
+      overdue: (days: number) => `${days} ${days === 1 ? "day" : "days"} overdue`,
+      inDays: (days: number) => `in ${days} ${days === 1 ? "day" : "days"}`,
+    },
   },
 };

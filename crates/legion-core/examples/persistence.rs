@@ -57,7 +57,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // ③ 开库 + 迁移（模拟一个模块）
-    let mut db = Db::open(&roots.legion_db())?;
+    let db = Db::open(&roots.legion_db())?;
     println!("\n③ 打开数据库 {}", roots.legion_db().display());
 
     let journal: String = db.with(|c| Ok(c.query_row("PRAGMA journal_mode", [], |r| r.get(0))?))?;

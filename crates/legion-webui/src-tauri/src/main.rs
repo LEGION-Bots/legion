@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 
 use legion_core::domain::mcp::McpServerStatus;
 use legion_core::{
-    default_profiles_root, AgentProfile, FsProfileStore, McpManager, McpServerConfig,
+    default_profiles_root, AgentProfile, Db, FsProfileStore, McpManager, McpServerConfig,
     PlatformToolset, ProfileStore,
 };
 
@@ -398,11 +398,73 @@ async fn read_mcp_ui_resource(
     .await
 }
 
+/// ⭐ **启动持久化层** —— 一个 `legion.db` 实例，全应用共用（v6 纪律①）。
+///
+/// ## 顺序：先建目录，再开库，再迁表
+///
+/// | 步 | 谁做 | 为什么分开 |
+/// |---|---|---|
+/// | 目录骨架 | `Roots::ensure_dirs` | 算路径和造目录是两件事（core 的纪律） |
+/// | 开库 | `Db::open` | 它**不建父目录** —— 一个函数做一件事 |
+/// | 迁移 | `todo::migrate` | 幂等，每次启动无条件调一遍 |
+///
+/// ## ⚠️ 起不来怎么办
+///
+/// **不 panic**：数据库坏了不该让整个 app 起不来（用户至少还能看聊天记录以外的东西）。
+/// 但**也不静默**：把错误打到 stderr，并且命令调用时会如实返回错误（不是假装成空列表）。
+/// 持久化层的两种状态 —— **「坏了」也要能被表达出来**。
+///
+/// ⚠️ 为什么不干脆用 `Option<Db>`：`Option` 的 `None` 读起来像"还没初始化"，
+/// 而这里是"初始化失败了，**原因**是这个"。带着原因，界面才能如实告诉用户。
+pub enum TodoDb {
+    Ready(Db),
+    Broken(String),
+}
+
+impl TodoDb {
+    /// 拿 db；坏了就把**原因**抛给前端（而不是假装成空数据）。
+    pub fn get(&self) -> Result<&Db, String> {
+        match self {
+            Self::Ready(db) => Ok(db),
+            Self::Broken(e) => Err(format!("待办不可用：{e}")),
+        }
+    }
+}
+
+fn init_db() -> Result<Db, String> {
+    let roots = legion_core::Roots::detect();
+    roots
+        .ensure_dirs()
+        .map_err(|e| format!("建目录失败（{}）：{e}", roots.data().display()))?;
+
+    let db = Db::open(&roots.legion_db())
+        .map_err(|e| format!("打开数据库失败（{}）：{e}", roots.legion_db().display()))?;
+
+    legion_core::todo::migrate(&db).map_err(|e| format!("todo 迁移失败：{e}"))?;
+
+    Ok(db)
+}
+
+mod todo_cmds;
+
 fn main() {
+    // ⭐ 持久化层：一个实例，模块共用（v6 纪律①）
+    let db = match init_db() {
+        Ok(db) => TodoDb::Ready(db),
+        Err(e) => {
+            eprintln!("[legion] 持久化层起不来：{e}");
+            // ⭐ **不用内存库兜底** —— 那样 todo 命令会"成功返回空列表"，
+            //    等于告诉用户「你没有任何待办」。而事实是「读不到」。
+            //    这两件事必须分开（跟「好看的假数据比空界面危险」同一条纪律）。
+            TodoDb::Broken(e)
+        }
+    };
+
     let app = tauri::Builder::default()
         .manage(PlatformState {
             mcp: Arc::new(Mutex::new(McpManager::new())),
         })
+        .manage(db)
         .invoke_handler(tauri::generate_handler![
             greet,
             get_version,
@@ -422,7 +484,19 @@ fn main() {
             start_mcp_server,
             stop_mcp_server,
             call_mcp_tool,
-            read_mcp_ui_resource
+            read_mcp_ui_resource,
+            // ⭐ Todo（平台模块第一个真实现）
+            todo_cmds::list_todo_tree,
+            todo_cmds::list_todo_smart,
+            todo_cmds::list_todo_items,
+            todo_cmds::list_todo_board,
+            todo_cmds::create_todo_group,
+            todo_cmds::create_todo_list,
+            todo_cmds::create_todo_item,
+            todo_cmds::update_todo_item,
+            todo_cmds::delete_todo_item,
+            todo_cmds::delete_todo_list,
+            todo_cmds::delete_todo_group
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

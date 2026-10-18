@@ -59,7 +59,7 @@ pub fn version_of(conn: &Connection, module: &str) -> Result<i64, DbError> {
 ///
 /// 已经到（或超过）这个版本 ⇒ **什么都不做**，返回 `Ok`。
 /// 所以调用方可以每次启动都无条件调一遍，不用自己判断"要不要迁"。
-pub fn migrate(conn: &mut Connection, module: &str, version: i64, sql: &str) -> Result<(), DbError> {
+pub fn migrate(conn: &Connection, module: &str, version: i64, sql: &str) -> Result<(), DbError> {
     conn.execute(SCHEMA_TABLE, [])?;
 
     let current = version_of(conn, module)?;
@@ -77,7 +77,9 @@ pub fn migrate(conn: &mut Connection, module: &str, version: i64, sql: &str) -> 
         });
     }
 
-    let tx = conn.transaction()?;
+    // ⚠️ `unchecked_transaction` 只要 `&Connection`（普通 `transaction()` 要 `&mut`）。
+    // 调用方（`Db`）已经独占 `Mutex` ⇒ 此刻确实没有第二个写者。
+    let tx = conn.unchecked_transaction()?;
     tx.execute_batch(sql).map_err(|e| DbError::MigrationFailed {
         module: module.to_string(),
         version,
@@ -109,7 +111,7 @@ mod tests {
 
     #[test]
     fn migrate_applies_and_records() {
-        let mut db = Db::open_in_memory().unwrap();
+        let db = Db::open_in_memory().unwrap();
         db.migrate("todo", 1, "CREATE TABLE todo (id TEXT PRIMARY KEY, content TEXT)")
             .unwrap();
         assert_eq!(db.schema_version("todo").unwrap(), 1);
@@ -117,7 +119,7 @@ mod tests {
 
     #[test]
     fn migrate_is_idempotent() {
-        let mut db = Db::open_in_memory().unwrap();
+        let db = Db::open_in_memory().unwrap();
         let ddl = "CREATE TABLE t1 (id TEXT)";
         db.migrate("demo", 1, ddl).unwrap();
         // 再跑一遍：不该报错（已经到 1 了）
@@ -127,7 +129,7 @@ mod tests {
 
     #[test]
     fn migrate_refuses_to_skip_versions() {
-        let mut db = Db::open_in_memory().unwrap();
+        let db = Db::open_in_memory().unwrap();
         // 没跑过 1 就想上 2 ⇒ 必须报错，不许"聪明地"跳过去
         let err = db.migrate("demo", 2, "CREATE TABLE t2 (id TEXT)").unwrap_err();
         match err {
@@ -142,7 +144,7 @@ mod tests {
 
     #[test]
     fn versions_are_per_module() {
-        let mut db = Db::open_in_memory().unwrap();
+        let db = Db::open_in_memory().unwrap();
         db.migrate("todo", 1, "CREATE TABLE todo (id TEXT)").unwrap();
         db.migrate("schedule", 1, "CREATE TABLE schedule (id TEXT)")
             .unwrap();
@@ -156,7 +158,7 @@ mod tests {
 
     #[test]
     fn failed_migration_leaves_no_record() {
-        let mut db = Db::open_in_memory().unwrap();
+        let db = Db::open_in_memory().unwrap();
         // 语法错的 DDL ⇒ 事务回滚，记账也不该发生
         let err = db.migrate("broken", 1, "CREATE TABLE (((").unwrap_err();
         assert!(matches!(err, DbError::MigrationFailed { .. }));
@@ -165,7 +167,7 @@ mod tests {
 
     #[test]
     fn migration_sql_can_be_multi_statement() {
-        let mut db = Db::open_in_memory().unwrap();
+        let db = Db::open_in_memory().unwrap();
         db.migrate(
             "multi",
             1,
@@ -189,7 +191,7 @@ mod tests {
 
     #[test]
     fn downgrade_run_is_a_noop() {
-        let mut db = Db::open_in_memory().unwrap();
+        let db = Db::open_in_memory().unwrap();
         db.migrate("demo", 1, "CREATE TABLE d (id TEXT)").unwrap();
         db.migrate("demo", 2, "ALTER TABLE d ADD COLUMN x TEXT").unwrap();
         // 拿旧二进制（只认到 v1）跑：不该报错、不该倒退
