@@ -129,16 +129,40 @@
   let draft = $state("");
   let draftEl = $state<HTMLInputElement | null>(null);
 
+  /**
+   * 新建时**落到哪个列表**。
+   *
+   * | 当前视图 | 落点 |
+   * |---|---|
+   * | 在某个 list 里 | 就落那个 list |
+   * | 在某个 group（看板） | ⚠️ **该组的第一个列表** —— 否则会变孤儿，看板里看不见，用户以为没成功 |
+   * | 智能视图（任务/重要/…） | 孤儿条目（落在「任务」视图，这是 core 定的行为） |
+   */
+  function targetListId(): string | undefined {
+    const sel = todoStore.selection;
+    if (sel.kind === "list") return sel.id;
+    if (sel.kind === "group") {
+      const first = todoStore.lists.find((l) => l.groupId === sel.id);
+      return first?.id;
+    }
+    return undefined;
+  }
+
+  /** 输入框的 placeholder —— 看板模式下要说清"进哪个列表" */
+  const composePlaceholder = $derived.by(() => {
+    const sel = todoStore.selection;
+    if (sel.kind !== "group") return t().todo.actions.addItem;
+    const first = todoStore.lists.find((l) => l.groupId === sel.id);
+    return first ? t().todo.actions.addToList(first.name) : t().todo.actions.addNoList;
+  });
+
   async function submitDraft() {
     const content = draft.trim();
     if (!content) return;
 
-    const sel = todoStore.selection;
-    // ⚠️ 只有"在某个 list 里"才带 listId；智能视图/看板下新建 = 孤儿条目
-    //    （孤儿落在「任务」视图 —— core 侧定好的行为）
     await todoStore.createItem({
       content,
-      listId: sel.kind === "list" ? sel.id : undefined,
+      listId: targetListId(),
     });
     draft = "";
     // ⚠️ 不清焦点：连着录是常见动作，每次都点一下输入框很烦
@@ -379,15 +403,34 @@
       {/if}
       </div>
 
-      <!-- ⭐ 底部常驻输入框 —— 随时能加，不用先点按钮 -->
+      <!--
+        ⭐ 底部常驻输入框 —— **跟聊天输入框一个形状**（2026-10-18 煊定）：
+        input 无边框（融进面板底色）+ 右侧一个圆形 ↑ 按钮。
+
+        判据：同一个 app 里「输入 + 提交」不该有两套长相。
+        聊天那边是 `.input{border:0;background:transparent}` + `.round.send`，这里照抄。
+
+        ⚠️ ↑ 按钮**必须真能点** —— 点了没反应是欺骗。它是「Enter 的鼠标版」。
+        Enter 这个提示放在 `title` 里（hover 才出），不占视觉位置。
+      -->
       <div class="compose">
         <input
           bind:this={draftEl}
           bind:value={draft}
           onkeydown={onDraftKey}
-          placeholder={t().todo.actions.addItem}
+          placeholder={composePlaceholder}
           aria-label={t().todo.actions.addItem}
         />
+        <button
+          class="round"
+          class:armed={draft.trim().length > 0}
+          onclick={submitDraft}
+          disabled={draft.trim().length === 0}
+          aria-label={t().todo.actions.submit}
+          title={t().todo.actions.submitHint}
+        >
+          ↑
+        </button>
       </div>
     </div>
   </div>
@@ -572,25 +615,29 @@
     overflow: hidden;
   }
 
-  /* 列表 / 空态 / 错误 / 加载：在这里滚 */
+  /**
+   * 列表 / 空态 / 错误 / 加载：在这里滚。
+   *
+   * ⚠️ **不给 padBottom** —— 底部留白归 `.compose` 的 `padTop`。
+   * 两处都留会叠成"空两块"（实测：上面 16px、下面 42px，视觉重心坠下去）。
+   */
   .cbody {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    padding-bottom: 18px;
   }
 
   /* 看板：不滚，撑满剩余高度 */
   .cbody.board-mode {
     overflow: hidden;
-    padding-bottom: 0;
   }
 
   .chead {
     display: flex;
     align-items: center;
     gap: 9px;
-    padding: 16px 18px 10px;
+    /* padTop 16 / padBottom 12 —— 跟底部 compose 的 padTop 12 对齐 */
+    padding: 16px 18px 12px;
   }
 
   /* 分组色点 —— 跟左边树上的图标同色，能对上 */
@@ -653,42 +700,72 @@
     cursor: pointer;
   }
 
-  .btn.pri {
-    background: var(--accent);
-    border-color: var(--accent);
-    color: var(--on-accent);
-    font-weight: var(--fw-strong);
-  }
-
   /* ═══════ 底部常驻输入框 ═══════
      ⚠️ 它**不在** .cbody 里（那个会滚）—— 固定在内容区底部，
-     滚列表时输入框不动。 */
+     滚列表时输入框不动。
+
+     ⭐ **跟聊天输入框一个形状**（2026-10-18 煊定）：
+        input 无边框（融进面板底色）+ 右侧圆形 ↑ 按钮。
+        判据：同一个 app 里「输入 + 提交」不该有两套长相。
+        （对照 `ChatPane.svelte` 的 `.composer` / `.input` / `.round.send`）
+
+     ⭐ 间距对齐：顶部 chead padBottom 12px ≡ 底部 compose padTop 12px；
+        底部再留 16px 到面板边缘（跟左侧树的 10px 上内边距同一量级）。 */
   .compose {
     flex: 0 0 auto;
-    padding: 10px 18px 14px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 12px 18px 16px;
     border-top: 1px solid var(--border-soft);
   }
 
+  /* ⚠️ **无边框** —— 融进面板背景，不要"框里的输入框" */
   .compose input {
-    width: 100%;
-    padding: 8px 11px;
-    border-radius: var(--r-sm);
-    /* 默认只给很淡的描边 —— 常驻元素不该一直"抢眼" */
-    border: 1px solid var(--border);
-    background: var(--sunken);
+    flex: 1;
+    min-width: 0;
+    padding: 7px 0;
+    border: 0;
+    background: transparent;
     color: var(--text-1);
     font: inherit;
     font-size: var(--fs-body);
-    transition: border-color 120ms ease;
+    outline: none;
   }
 
   .compose input::placeholder {
     color: var(--text-5);
   }
 
-  .compose input:focus {
-    outline: none;
+  /* 圆形按钮 —— 照抄 ChatPane 的 `.round` / `.round.send` */
+  .round {
+    flex: 0 0 auto;
+    width: var(--sz-round);
+    height: var(--sz-round);
+    border-radius: 50%;
+    border: 1px solid var(--border);
+    background: var(--sunken);
+    color: var(--text-3);
+    font-size: var(--fs-body);
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    transition:
+      background 120ms ease,
+      border-color 120ms ease,
+      color 120ms ease;
+  }
+
+  /* 有草稿 ⇒ 亮起来（告诉用户"现在能提交了"） */
+  .round.armed {
+    background: var(--accent-soft);
     border-color: var(--accent-line);
+    color: var(--accent);
+  }
+
+  .round:disabled {
+    opacity: 0.4;
+    cursor: default;
   }
 
   /* ═══════ 列表视图 ═══════ */
@@ -813,7 +890,12 @@
   .board {
     display: flex;
     gap: 12px;
-    padding: 0 18px 14px;
+    /**
+     * ⚠️ **不给 padBottom** —— 底部留白归 `.compose` 的 `padTop`。
+     * 实测旧值：标题→列顶 10px，列底→输入框 26px（board 14 + compose 12）
+     * ⇒ 视觉上下面空得多（煊指出）。
+     */
+    padding: 0 18px;
     align-items: stretch;
     /* ⚠️ 撑满剩余高度 —— 父级 `.cbody.board-mode` 已经给了确定高度 */
     height: 100%;

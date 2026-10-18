@@ -371,6 +371,13 @@ export const zh = {
       add: "新建",
       addItem: "新建一条",
       addFirst: "新建第一条",
+      /** ⭐ ↵ 按钮的 aria-label —— 它既是提示也是"提交"的鼠标版 */
+      submit: "新建（Enter）",
+      submitHint: "按 Enter 就能新建",
+      /** ⚠️ 看板模式下新建要说明"进哪个列表"，否则用户看不见它 */
+      addToList: (name: string) => `新建到「${name}」`,
+      /** 组里一个列表都没有时 */
+      addNoList: "新建（暂不属于任何列表）",
       retry: "重试",
       openDataDir: "打开数据目录",
       includeDone: "显示已完成",
