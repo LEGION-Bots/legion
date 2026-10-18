@@ -55,6 +55,20 @@ pub mod fs_profile_store;
 pub mod mcp;
 pub mod ports;
 
+/// ⭐ **持久化层** —— 两个原语，就这两个（`docs/arch/v6-persistence.html`）。
+///
+/// | 原语 | 是什么 | 不是什么 |
+/// |---|---|---|
+/// | [`paths`] | 路径注册表（纯函数，可单测） | **不是**扫描 / 索引 / 监听 |
+/// | [`db`] | 一个 `legion.db` 实例（启动建好，模块共用） | **不是**每个模块一个连接 |
+///
+/// 判据：**只有一个消费者的能力，放消费者自己那儿。**
+pub mod db;
+pub mod paths;
+
+pub use db::{Db, DbError};
+pub use paths::Roots;
+
 pub use authority::{AuthorityTable, Grant};
 pub use domain::account::{AccountInfo, QuotaLevel};
 pub use domain::agent::{
