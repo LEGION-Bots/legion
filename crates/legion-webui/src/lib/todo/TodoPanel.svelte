@@ -55,11 +55,17 @@
   const currentTitle = $derived.by(() => {
     const sel = todoStore.selection;
     if (sel.kind === "smart") return t().todo.views[sel.view];
-    if (sel.kind === "list") {
-      return todoStore.lists.find((l) => l.id === sel.id)?.name ?? "?";
-    }
-    return todoStore.groups.find((g) => g.id === sel.id)?.name ?? "?";
+    return todoStore.lists.find((l) => l.id === sel.id)?.name ?? "?";
   });
+
+  /**
+   * ⭐ **能不能切看板？**
+   *
+   * 判据（煊 2026-10-18）：「board 不过是 todo-list 的 board 呈现 / list 呈现」
+   * ⇒ 只有**选中一个列表**时才有两种呈现方式。
+   * 智能视图（任务/重要/计划内/已分配）没有「同一批内容的另一种画法」这回事。
+   */
+  const canToggleView = $derived(todoStore.selection.kind === "list");
 
   /**
    * 内容头的**分组色点** —— 同一个分组在树上和头上是同一个颜色，一眼能对上。
@@ -95,7 +101,6 @@
     if (cur.kind !== sel.kind) return false;
     if (cur.kind === "smart" && sel.kind === "smart") return cur.view === sel.view;
     if (cur.kind === "list" && sel.kind === "list") return cur.id === sel.id;
-    if (cur.kind === "group" && sel.kind === "group") return cur.id === sel.id;
     return false;
   }
 
@@ -134,27 +139,13 @@
    *
    * | 当前视图 | 落点 |
    * |---|---|
-   * | 在某个 list 里 | 就落那个 list |
-   * | 在某个 group（看板） | ⚠️ **该组的第一个列表** —— 否则会变孤儿，看板里看不见，用户以为没成功 |
+   * | 在某个 list 里（列表或看板模式都是） | 就落那个 list |
    * | 智能视图（任务/重要/…） | 孤儿条目（落在「任务」视图，这是 core 定的行为） |
    */
   function targetListId(): string | undefined {
     const sel = todoStore.selection;
-    if (sel.kind === "list") return sel.id;
-    if (sel.kind === "group") {
-      const first = todoStore.lists.find((l) => l.groupId === sel.id);
-      return first?.id;
-    }
-    return undefined;
+    return sel.kind === "list" ? sel.id : undefined;
   }
-
-  /** 输入框的 placeholder —— 看板模式下要说清"进哪个列表" */
-  const composePlaceholder = $derived.by(() => {
-    const sel = todoStore.selection;
-    if (sel.kind !== "group") return t().todo.actions.addItem;
-    const first = todoStore.lists.find((l) => l.groupId === sel.id);
-    return first ? t().todo.actions.addToList(first.name) : t().todo.actions.addNoList;
-  });
 
   async function submitDraft() {
     const content = draft.trim();
@@ -273,7 +264,23 @@
         <span class="ct">{currentTitle}</span>
         {#if countText}<span class="cc">{countText}</span>{/if}
         <span class="sp"></span>
-        {#if todoStore.selection.kind === "list"}
+        {#if canToggleView}
+          <!-- ⭐ 视图切换（v9 规范：操作归内容头）——
+               看板是**同一个列表的另一种画法**，不是另一个实体 -->
+          <div class="seg">
+            <button
+              class:on={todoStore.viewMode === "list"}
+              onclick={() => todoStore.setViewMode("list")}
+            >
+              {t().todo.viewsMode.list}
+            </button>
+            <button
+              class:on={todoStore.viewMode === "board"}
+              onclick={() => todoStore.setViewMode("board")}
+            >
+              {t().todo.viewsMode.board}
+            </button>
+          </div>
           <div class="seg">
             <button class:on={!todoStore.includeDone} onclick={() => todoStore.setIncludeDone(false)}>
               {t().todo.actions.onlyOpen}
@@ -289,7 +296,7 @@
            列表/空/错误/加载 ⇒ 自己滚（cbody 有 overflow-y）
            看板 ⇒ 不滚，撑满（board-mode 把 overflow 关掉，让 .board 的 height:100% 生效）
            不做这个区分，看板就会"挂在半空中"（v10 踩过） -->
-      <div class="cbody" class:board-mode={todoStore.selection.kind === "group" && todoStore.state !== "error"}>
+      <div class="cbody" class:board-mode={todoStore.viewMode === "board" && canToggleView && todoStore.state !== "error"}>
       {#if todoStore.state === "error"}
         <!-- ⚠️ 错误态：如实报错 + 重试。**绝不假装成空列表** -->
         <div class="err">
@@ -313,7 +320,7 @@
             {t().todo.empty.hintTail}
           </div>
         </div>
-      {:else if todoStore.selection.kind === "group"}
+      {:else if todoStore.viewMode === "board" && canToggleView}
         <!-- ═══ 看板视图（点 group）═══ -->
         {@const cols = groupByStatus(todoStore.items)}
         <div class="board">
@@ -412,7 +419,7 @@
           bind:this={draftEl}
           bind:value={draft}
           onkeydown={onDraftKey}
-          placeholder={composePlaceholder}
+          placeholder={t().todo.actions.addItem}
           aria-label={t().todo.actions.addItem}
         />
         <button

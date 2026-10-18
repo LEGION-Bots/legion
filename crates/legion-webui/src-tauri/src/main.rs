@@ -489,7 +489,6 @@ fn main() {
             todo_cmds::list_todo_tree,
             todo_cmds::list_todo_smart,
             todo_cmds::list_todo_items,
-            todo_cmds::list_todo_board,
             todo_cmds::create_todo_group,
             todo_cmds::create_todo_list,
             todo_cmds::create_todo_item,

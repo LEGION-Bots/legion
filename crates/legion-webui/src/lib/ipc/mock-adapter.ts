@@ -300,10 +300,6 @@ export const mockHandlers: MockHandlers = {
     await maybeDelay();
     return todoMockHandlers.listTodoItems(args);
   },
-  listTodoBoard: async (args) => {
-    await maybeDelay();
-    return todoMockHandlers.listTodoBoard(args);
-  },
   createTodoGroup: async (args) => {
     await maybeDelay();
     return todoMockHandlers.createTodoGroup(args);

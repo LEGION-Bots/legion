@@ -234,6 +234,10 @@ export const en: Messages = {
       planned: "Planned",
       assigned: "Assigned",
     },
+    viewsMode: {
+      list: "List",
+      board: "Board",
+    },
     sections: {
       views: "Smart views",
       groups: "Groups",
@@ -262,8 +266,6 @@ export const en: Messages = {
       addFirst: "Create the first one",
       submit: "Create (Enter)",
       submitHint: "Press Enter to create",
-      addToList: (name: string) => `New item in “${name}”`,
-      addNoList: "New item (not in any list yet)",
       retry: "Retry",
       openDataDir: "Open data folder",
       includeDone: "Show completed",

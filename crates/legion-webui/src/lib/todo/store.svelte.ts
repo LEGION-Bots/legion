@@ -14,16 +14,33 @@ import { ipc } from "$lib/ipc";
 import type { TodoGroup, TodoItem, TodoItemInput, TodoItemPatch, TodoList, TodoSmartView } from "./model";
 
 /**
- * 左树的选中项。
+ * 左树的选中项 —— **只有两种**：智能视图 / 列表。
  *
- * ⚠️ **一个状态表达三种视图**（v9 规范第③条）：
- * `smart` → 智能视图；`list` → 列表视图；`group` → 看板视图。
- * 不要做成两个 store（`selectedList` + `selectedGroup`）—— 那样一定会同时有值。
+ * ⚠️ **没有 `group`**（2026-10-18 定）：**组不是可进入的实体**，
+ * 它只是「一堆列表的容器」，点它只做展开/收起。
+ *
+ * 这个是踩过坑才定下来的：我原来让「点组 = 看板视图」，
+ * 结果跟「点组 = 展开」抢同一个点击。
+ * 业界（Carbon / Todoist）的答案是一致的：
+ * **折叠是 accordion（同一个流里展开），视图切换是 tabs（换角度看同一批内容）——
+ * 两件事不该塞进同一个元素。**
  */
 export type TodoSelection =
   | { kind: "smart"; view: TodoSmartView }
-  | { kind: "list"; id: string }
-  | { kind: "group"; id: string };
+  | { kind: "list"; id: string };
+
+/**
+ * ⭐ **同一个列表的两种呈现方式**。
+ *
+ * 判据（煊 2026-10-18）：「board 不过是 todo-list 的 board 呈现 / list 呈现，
+ * 两个 view 而已」—— 所以它是**视图状态**，不是实体的一个维度。
+ *
+ * - `list`：按状态分段的清单（进行中 / 待办 / 已完成），适合「一条条做完」
+ * - `board`：按状态分列，适合「看卡在哪」
+ *
+ * ⚠️ 两者吃的是**同一批 items**，不需要多一次查询。
+ */
+export type TodoViewMode = "list" | "board";
 
 /** 读数据的状态 —— ⚠️ `error` 和 `empty` **不是一回事**。 */
 export type LoadState = "idle" | "loading" | "ready" | "error";
@@ -35,6 +52,9 @@ function createTodoStore() {
 
   // ── 当前选中（v9：切走再切回要回到原处）──
   let selection = $state<TodoSelection>({ kind: "smart", view: "all" });
+
+  // ── 视图模式（list / board）—— **只对列表有意义**，智能视图恒为 list ──
+  let viewMode = $state<TodoViewMode>("list");
 
   // ── 当前内容 ──
   let items = $state<TodoItem[]>([]);
@@ -60,10 +80,8 @@ function createTodoStore() {
       const sel = selection;
       if (sel.kind === "smart") {
         items = await ipc.call("listTodoSmart", { view: sel.view });
-      } else if (sel.kind === "list") {
-        items = await ipc.call("listTodoItems", { listId: sel.id, includeDone });
       } else {
-        items = await ipc.call("listTodoBoard", { groupId: sel.id });
+        items = await ipc.call("listTodoItems", { listId: sel.id, includeDone });
       }
       state = "ready";
     } catch (e) {
@@ -81,7 +99,15 @@ function createTodoStore() {
 
   async function select(next: TodoSelection) {
     selection = next;
+    // ⚠️ 智能视图**没有看板**（「任务」「重要」这些是跨列表的，
+    // 分列展示只会让人困惑）⇒ 切过去时把模式归位
+    if (next.kind === "smart") viewMode = "list";
     await loadContent();
+  }
+
+  /** 切换 list / board —— **不重新拉数据**，同一批 items 换个画法。 */
+  function setViewMode(mode: TodoViewMode) {
+    viewMode = mode;
   }
 
   async function setIncludeDone(v: boolean) {
@@ -136,10 +162,14 @@ function createTodoStore() {
     get includeDone() {
       return includeDone;
     },
+    get viewMode() {
+      return viewMode;
+    },
     loadTree,
     loadContent,
     refresh,
     select,
+    setViewMode,
     setIncludeDone,
     createItem,
     patchItem,

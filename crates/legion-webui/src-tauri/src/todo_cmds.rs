@@ -74,17 +74,6 @@ pub fn list_todo_items(
     to_json_vec(items)
 }
 
-/// 某个组下所有列表的条目（看板视图）—— 界面自己按状态分列。
-#[tauri::command]
-pub fn list_todo_board(
-    db: State<'_, TodoDb>,
-    group_id: String,
-) -> Result<Vec<serde_json::Value>, String> {
-    let db = db.get()?;
-    let items = todo::items_in_group(db, &group_id).map_err(err)?;
-    to_json_vec(items)
-}
-
 // ───────────────────── 写 ─────────────────────
 
 #[tauri::command]

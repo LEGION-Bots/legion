@@ -519,14 +519,14 @@ export interface Commands {
     args: { view: TodoSmartView };
     result: TodoItem[];
   };
-  /** 某个列表下的条目（**列表视图**）。`includeDone=false` 时不含已完成/已取消。 */
+  /**
+   * 某个列表下的条目 —— **列表视图和看板视图吃的是同一批数据**。
+   *
+   * ⚠️ 没有单独的 `listTodoBoard`（2026-10-18 删）：看板不过是同一批 items
+   * 换一种画法，多一条命令等于把同一份查询写两遍。
+   */
   listTodoItems: {
     args: { listId: string; includeDone: boolean };
-    result: TodoItem[];
-  };
-  /** 某个组下所有列表的条目（**看板视图**）—— 界面自己按状态分三列。 */
-  listTodoBoard: {
-    args: { groupId: string };
     result: TodoItem[];
   };
   createTodoGroup: { args: { name: string }; result: TodoGroup };

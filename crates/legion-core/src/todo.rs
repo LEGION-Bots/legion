@@ -186,19 +186,9 @@ pub fn items_in_list(db: &Db, list_id: &str, include_done: bool) -> Result<Vec<T
     })
 }
 
-/// 看板：某个组下**所有列表的条目**，按状态分列（界面自己分组）。
-pub fn items_in_group(db: &Db, group_id: &str) -> Result<Vec<TodoItem>, DbError> {
-    db.with(|c| {
-        let mut stmt = c.prepare(
-            "SELECT i.* FROM todo_item i
-               JOIN todo_list l ON i.list_id = l.id
-              WHERE l.group_id = ?1
-              ORDER BY i.sort_order, i.created_at",
-        )?;
-        let rows = stmt.query_map([group_id], row_to_item)?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
-    })
-}
+// ⚠️ 曾经有个 `items_in_group`（跨列表按组取条目）—— 2026-10-18 **删掉**了：
+// 「组不是看板，看板不过是同一个 list 的另一种画法」（煊）。
+// 没人用的查询就是死代码，留着会让下一个读代码的人以为"组也能当视图"。
 
 /// 智能视图 —— **四个全是查询**。
 ///
@@ -638,23 +628,6 @@ mod tests {
         assert_eq!(smart_view(&db, SmartView::All).unwrap().len(), 0);
         // 但没被删除（软删除）
         assert!(item(&db, &it.id).unwrap().is_some());
-    }
-
-    #[test]
-    fn group_board_collects_items_across_lists() {
-        let db = fresh();
-        let g = create_group(&db, "工作").unwrap();
-        let l1 = create_list(&db, "设计", Some(&g.id)).unwrap();
-        let l2 = create_list(&db, "开发", Some(&g.id)).unwrap();
-        create_item(&db, input("设计一条", Some(&l1.id))).unwrap();
-        create_item(&db, input("开发一条", Some(&l2.id))).unwrap();
-        // 另一个组的不该混进来
-        let other = create_group(&db, "生活").unwrap();
-        let lo = create_list(&db, "家里", Some(&other.id)).unwrap();
-        create_item(&db, input("别组的", Some(&lo.id))).unwrap();
-
-        let board = items_in_group(&db, &g.id).unwrap();
-        assert_eq!(board.len(), 2);
     }
 
     #[test]

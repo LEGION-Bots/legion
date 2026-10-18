@@ -338,6 +338,14 @@ export const zh = {
       planned: "计划内",
       assigned: "已分配",
     },
+    /**
+     * ⭐ **同一个列表的两种呈现方式**（不是两个实体）。
+     * 「board 不过是 todo-list 的 board 呈现 / list 呈现」（煊 2026-10-18）
+     */
+    viewsMode: {
+      list: "列表",
+      board: "看板",
+    },
     /** 左树的分节标题 */
     sections: {
       views: "智能视图",
@@ -374,10 +382,6 @@ export const zh = {
       /** ⭐ ↵ 按钮的 aria-label —— 它既是提示也是"提交"的鼠标版 */
       submit: "新建（Enter）",
       submitHint: "按 Enter 就能新建",
-      /** ⚠️ 看板模式下新建要说明"进哪个列表"，否则用户看不见它 */
-      addToList: (name: string) => `新建到「${name}」`,
-      /** 组里一个列表都没有时 */
-      addNoList: "新建（暂不属于任何列表）",
       retry: "重试",
       openDataDir: "打开数据目录",
       includeDone: "显示已完成",

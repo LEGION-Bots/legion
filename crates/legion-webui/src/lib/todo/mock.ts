@@ -224,14 +224,6 @@ export const todoMockHandlers = {
       .map((i) => ({ ...i }));
   },
 
-  listTodoBoard: async ({ groupId }: { groupId: string }) => {
-    assertReadable();
-    const listIds = new Set(state.lists.filter((l) => l.groupId === groupId).map((l) => l.id));
-    return state.items
-      .filter((i) => i.listId && listIds.has(i.listId) && i.status !== "cancelled")
-      .map((i) => ({ ...i }));
-  },
-
   createTodoGroup: async ({ name }: { name: string }) => {
     const g: TodoGroup = { id: nid("g"), name, sortOrder: state.groups.length, createdAt: nowIso() };
     state.groups.push(g);
