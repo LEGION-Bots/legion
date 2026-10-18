@@ -1,0 +1,146 @@
+/**
+ * ⭐ 账户域的**纯逻辑**（无 runes、无 DOM、无 IPC）—— 可 vitest。
+ *
+ * ## 分层（AGENTS.md §1.4）
+ *
+ * | 层 | 在哪 |
+ * |---|---|
+ * | 类型 + 状态推导 | **本文件**（纯函数） |
+ * | 接线到界面 | `account/store.svelte.ts` |
+ * | 渲染 | `components/Sidebar.svelte` 的账户条目 / `SettingsPanel` 的 account 节 |
+ *
+ * ## ⭐ 一条纪律：**存事实，不存状态**
+ *
+ * {@link AccountInfo} 里**没有** `isLow` / `isSignedIn` 之外的任何"结论"字段 ——
+ * 「额度告急」是从 `usedThisMonth / monthlyQuota` **推**出来的（{@link quotaLevel}）。
+ *
+ * 判据（AGENTS.md「能推导的别存」）：存了就有两份真相要对账，
+ * 而阈值将来一定会调（0.9？0.95？按余额能跑多久？）—— 调的时候得改两处。
+ */
+
+/**
+ * 账户信息 —— **界面和 agent tool 共用这一份形状**。
+ *
+ * ⚠️ 字段全是 `| null`：未登录、或数据源还没接上时，**如实说"没有"**，
+ * 不要用 0 冒充（`0 积分` 和 `不知道多少积分` 是两件事）。
+ */
+export type AccountInfo = {
+  /** 登录状态 —— 唯一能区分"三态"的根本事实 */
+  signedIn: boolean;
+  /** 显示名（未登录 = null） */
+  name: string | null;
+  /**
+   * 邮箱。
+   *
+   * ⚠️ **界面显示用；agent tool 不给这个字段**（隐私 —— agent 用不上它，
+   * 给了只会出现在它写给用户的话里）。
+   */
+  email: string | null;
+  /** 登录方式（GitHub / 邮箱 …），界面显示用 */
+  provider: string | null;
+  /** 积分余额 */
+  balance: number | null;
+  /** 今日已用积分 */
+  usedToday: number | null;
+  /** 本月已用积分 */
+  usedThisMonth: number | null;
+  /** 本月额度上限（null = 无限 / 未知） */
+  monthlyQuota: number | null;
+  /** 已登录设备数（详情列表不在这里 —— 那是另一个界面的事） */
+  deviceCount: number | null;
+};
+
+/** 三态（**推导出来的**，不是存的） */
+export type QuotaLevel =
+  /** 未登录，或数据没接上 ⇒ 什么都别显示 */
+  | "unknown"
+  /** 正常 */
+  | "ok"
+  /** 快用完（比例到阈值） */
+  | "low"
+  /** 已用完（余额 <= 0，或本月用光） */
+  | "out";
+
+/**
+ * 告急阈值。
+ *
+ * ⚠️ 这是**展示用的**判据，不是业务规则 —— 真正的拦截在服务端
+ * （用完了平台会拦，不靠界面变个颜色）。
+ */
+export const QUOTA_LOW_RATIO = 0.9;
+
+/**
+ * 本月额度用了多少（0~1）。没有额度信息时返回 `null`（**不是 0**）。
+ */
+export function quotaRatio(a: AccountInfo): number | null {
+  if (a.usedThisMonth === null || a.monthlyQuota === null || a.monthlyQuota <= 0) {
+    return null;
+  }
+  const r = a.usedThisMonth / a.monthlyQuota;
+  // 超额时不让进度条超过 100%（数据异常也不该画出界）
+  return Math.max(0, Math.min(1, r));
+}
+
+/**
+ * 三态判定 —— **界面和 tool 描述都读这一个函数**，别各写一份。
+ */
+export function quotaLevel(a: AccountInfo): QuotaLevel {
+  if (!a.signedIn) return "unknown";
+
+  // 余额已经没了
+  if (a.balance !== null && a.balance <= 0) return "out";
+
+  const r = quotaRatio(a);
+  if (r === null) return "unknown";
+  if (r >= 1) return "out";
+  if (r >= QUOTA_LOW_RATIO) return "low";
+  return "ok";
+}
+
+/**
+ * 现在该不该为了额度去打扰用户（侧栏数字变色 + 浮层里一句话）。
+ *
+ * ⚠️ **"打扰"和"显示"是两件事**：`unknown` 时什么都不做（不是显示 0）。
+ */
+export function shouldWarnQuota(a: AccountInfo): boolean {
+  const lv = quotaLevel(a);
+  return lv === "low" || lv === "out";
+}
+
+/** 千分位（`12480` → `12,480`）。空值给占位符而不是 0。 */
+export function formatCredits(n: number | null, empty = "—"): string {
+  if (n === null) return empty;
+  return n.toLocaleString("en-US");
+}
+
+/** 未登录时的占位账户（不编造任何数字） */
+export const SIGNED_OUT: AccountInfo = {
+  signedIn: false,
+  name: null,
+  email: null,
+  provider: null,
+  balance: null,
+  usedToday: null,
+  usedThisMonth: null,
+  monthlyQuota: null,
+  deviceCount: null,
+};
+
+/**
+ * ⭐ **给 agent 看的那一份**（`legion_account` 的返回）。
+ *
+ * 判据：**agent 拿不到的就是它用不上的** ——
+ * 邮箱、设备列表都不给（隐私，且 agent 无法据此做任何可靠判断）。
+ * 余额信息给，是因为 agent 需要能**如实告诉用户**「快用完了」。
+ */
+export function forAgent(a: AccountInfo) {
+  return {
+    signedIn: a.signedIn,
+    name: a.name,
+    balance: a.balance,
+    usedToday: a.usedToday,
+    usedThisMonth: a.usedThisMonth,
+    monthlyQuota: a.monthlyQuota,
+    quotaLevel: quotaLevel(a),
+  };
+}

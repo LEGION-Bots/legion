@@ -21,6 +21,7 @@
   import ManagersPanel from "$lib/components/ManagersPanel.svelte";
   import SettingsPanel from "$lib/components/SettingsPanel.svelte";
   import { documentStore } from "$lib/document/store.svelte";
+  import { getAccountStore } from "$lib/account/store.svelte";
   import { DEV_MODE } from "$lib/shell/shell.svelte";
 
   const shell = createShellStore();
@@ -118,6 +119,9 @@
         }
       });
 
+      // ⭐ 读一次账户信息（侧栏那个条目 + 设置里的账户节都读它）。
+      // ⚠️ 失败不阻塞启动：store 里会记 `error`，界面如实显示"读不到"。
+      void getAccountStore().load();
     })();
 
     return () => {
@@ -159,6 +163,33 @@
   }
 
   const view = $derived(wb.view);
+
+  /**
+   * ⭐ 设置面板打开时落在**哪一节**（2026-10-18）。
+   *
+   * 两个入口落点不同，这是产品判断不是实现细节：
+   *
+   * | 从哪进来 | 落哪 | 为什么 |
+   * |---|---|---|
+   * | 侧栏那个账户条目（头像+名字+额度） | **账户** | 用户点的是"我"，不是"设置" |
+   * | 侧栏「设置」按钮 | **外观** | 大多数时候开设置是想改界面 |
+   *
+   * ⚠️ 默认值必须是 `appearance`（不是 undefined）—— 否则第一次点「设置」
+   * 会继承面板内部的上次状态，出现"我只点了设置，怎么跳到账户去了"。
+   */
+  let settingsSection = $state<"account" | "appearance" | "tools">("appearance");
+
+  /** 点侧栏账户条目：落到账户节 */
+  function openAccountSettings() {
+    settingsSection = "account";
+    shell.selectNav("settings");
+  }
+
+  /** 点侧栏其它 nav：设置按钮一律回默认落点，避免继承上次的账户节 */
+  function onSelectNav(item: { id: string }) {
+    if (item.id === "settings") settingsSection = "appearance";
+    shell.selectNav(item.id);
+  }
 </script>
 
 <AppShell>
@@ -168,7 +199,8 @@
     onSelect={(id) => bus.emit({ type: "agent/select", agentId: id })}
     badgesOf={wb.badgesOf}
     activeNav={shell.activeNav}
-    onSelectNav={(item) => shell.selectNav(item.id)}
+    onSelectNav={onSelectNav}
+    onOpenAccount={openAccountSettings}
   />
 
   <!-- ⭐ 调试界面 —— **只在 dev 构建里存在**（生产包连这块代码都不进）
@@ -276,6 +308,7 @@
   <SettingsPanel
     open={shell.activeNav === "settings"}
     onClose={() => shell.selectNav("")}
+    section={settingsSection}
   />
 
   <!-- ⭐ 这里**故意没有文档查看器**（2026-10-18 煊定）。

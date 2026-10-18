@@ -56,6 +56,7 @@ pub mod mcp;
 pub mod ports;
 
 pub use authority::{AuthorityTable, Grant};
+pub use domain::account::{AccountInfo, QuotaLevel};
 pub use domain::agent::{
     AgentEvent, AgentSpec, HostError, Reply, ToolDescriptor, WorkbenchMount,
 };

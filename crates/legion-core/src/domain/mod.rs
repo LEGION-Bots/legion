@@ -5,11 +5,13 @@
 //! | 模块 | 是什么 |
 //! |---|---|
 //! | 本文件 | 住户（`AgentProfile`） |
+//! | [`account`] | 账户（用户的账号：余额 / 用量 / 设备） |
 //! | [`agent`] | agent 契约（`AgentSpec` / `ToolDescriptor` / 事件 / 回复） |
 //! | [`capability`] | 权限（`ToolPolicy` / `ToolRef` / `Decision`） |
 //! | [`toolset`] | 平台工具集（legion 自己给 agent 的能力，非 MCP） |
 //! | [`mcp`] | MCP / 工作台（**真连接、要 spawn 进程**那一路） |
 
+pub mod account;
 pub mod agent;
 pub mod capability;
 pub mod mcp;

@@ -160,6 +160,35 @@ fn list_platform_tools() -> PlatformToolsResult {
     }
 }
 
+// ============ ⭐ 账户（界面 + `legion_account` 工具共用）============
+//
+// ## 只读
+//
+// ⚠️ 这里**只有读**。登录 / 退出 / 充值 / 删除账号都**没有命令、也没有工具** ——
+// 那是人的动作，agent 结构上够不到（同「改授权表」那条判据）。
+//
+// ## 数据源现状（2026-10-18）
+//
+// 余额 / 用量还没有真数据源（等运营后台）。现在 `domain::account::current()`
+// 如实返回**未登录** —— 不看界面的人会以为"用户没登录"，那是**真的**，
+// 总比编一个 12480 好。
+
+#[derive(serde::Serialize)]
+struct AccountResult {
+    account: legion_core::AccountInfo,
+}
+
+/// ⭐ 读账户信息（`legion_account()` 空参数）。
+///
+/// 判据（AGENTS.md §4.1）：**界面和 agent 走同一个函数** ——
+/// 逻辑在 `legion_core::domain::account::current()`，这里只转发。
+#[tauri::command]
+fn get_account() -> AccountResult {
+    AccountResult {
+        account: legion_core::domain::account::current(),
+    }
+}
+
 // ============ ⭐ 文档（`legion_show` 的载体）============
 //
 // ## 为什么这几条在 Rust（同 `list_agents` 的形状：**只转发，不判断**）
@@ -379,6 +408,7 @@ fn main() {
             get_version,
             list_agents,
             list_platform_tools,
+            get_account,
             show_doc,
             read_current_doc,
             open_external,

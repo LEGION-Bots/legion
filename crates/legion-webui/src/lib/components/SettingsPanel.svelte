@@ -26,10 +26,40 @@
   import { THEME_MODES, type ThemeMode } from "$lib/theme/mode";
   import GenericTool from "$lib/tools/GenericTool.svelte";
   import { toolComponentFor } from "$lib/tools/registry";
+  import { formatCredits, quotaLevel, quotaRatio } from "$lib/account/model";
+  import { getAccountStore } from "$lib/account/store.svelte";
 
-  let { open, onClose }: { open: boolean; onClose: () => void } = $props();
+  /**
+   * 设置里有哪几节（**类型即清单** —— 加一节 TS 会强制 `$effect` 那处认它）。
+   *
+   * ⚠️ 顺序不在这里定：nav 的顺序看模板（账户组在最上，煊 10-18 拍）。
+   */
+  type SettingsSection = "account" | "appearance" | "tools";
+
+  /**
+   * `section`：**从外部指定打开时落在哪一节**（2026-10-18 加）。
+   *
+   * 为什么需要：侧栏那个账户条目点进来要**直接落到 account**；
+   * 而点「设置」按钮进来该落在**外观**（大多数时候开设置是想改界面）。
+   * 一个组件两种入口落点 ⇒ 必须能从外部指定，否则永远是"点账户、显示外观"。
+   */
+  let {
+    open,
+    onClose,
+    section,
+  }: {
+    open: boolean;
+    onClose: () => void;
+    section?: SettingsSection;
+  } = $props();
 
   const theme = getThemeStore();
+  const account = getAccountStore();
+
+  /** 账户视图（只读 store + 纯函数，判定只走 `account/model.ts`） */
+  const acct = $derived(account.info);
+  const level = $derived(quotaLevel(acct));
+  const ratio = $derived(quotaRatio(acct));
 
   /**
    * ⭐ **平台工具集** —— 从平台读，**不是前端写死的**（2026-10-16，provider 第一跳）。
@@ -62,7 +92,17 @@
    * 判据：**设置 ≠ 操作** —— 设置是"这个工具怎么配"，
    * 操作是"我现在要用它做件事"，两者的入口不该挤在一起。
    */
-  let activeSection = $state<"appearance" | "tools">("appearance");
+  let activeSection = $state<SettingsSection>("appearance");
+
+  /**
+   * ⭐ 外部指定落点 —— **只认 prop，不在面板里另存一份 "希望打开的节"**。
+   *
+   * `section` 一变就跟着跳（点侧栏账户条目 ⇒ 面板已经开着也照样跳过去）。
+   * 没传 = 不限（面板自己停在当前节，或默认外观）。
+   */
+  $effect(() => {
+    if (section) activeSection = section;
+  });
 
   /** Esc 关闭（纯视图行为 —— 什么时候关是界面的事，不是领域的事） */
   function onKey(e: KeyboardEvent) {
@@ -91,6 +131,15 @@
       <div class="sh-body">
         <!-- 左：分类（只有「外观」有内容，其余是样子） -->
         <nav class="snav">
+          <!-- ⭐ 账户组放最上（2026-10-18 煊拍：通用做法 —— 先是我，然后才是界面偏好） -->
+          <div class="grp">{t().settings.groupAccount}</div>
+          <button
+            class="item"
+            class:on={activeSection === "account"}
+            data-testid="nav-account"
+            onclick={() => (activeSection = "account")}
+          ><span class="ic">●</span>{t().settings.navAccount}</button>
+
           <div class="grp">{t().settings.groupInterface}</div>
           <button
             class="item"
@@ -118,7 +167,117 @@
 
         <!-- 右：内容 -->
         <div class="main">
-          {#if activeSection === "appearance"}
+          {#if activeSection === "account"}
+          <h2>{t().account.title}</h2>
+          <p class="sub">{t().account.subtitle}</p>
+
+          {#if account.error}
+            <!-- ⚠️ 读失败要**如实说**，不能假装未登录（那是编造） -->
+            <div class="row"><div class="lab"><div class="t">{t().account.loadFailed(account.error)}</div></div></div>
+          {:else if !acct.signedIn}
+            <!-- ① 未登录：引导登录，其余灰掉（可先本地使用） -->
+            <div class="gate" data-testid="acct-gate">
+              <div class="g-ic">?</div>
+              <h3>{t().account.gateTitle}</h3>
+              <p>{t().account.gateBody}</p>
+              <div class="acts">
+                <button class="btn pri">{t().account.signInOrRegister}</button>
+                <button class="btn">{t().account.useLocally}</button>
+              </div>
+              <div class="gate-note">{t().account.gateNote}</div>
+            </div>
+
+            <div class="dim">
+              <div class="grp-title">{t().account.groupDevices}</div>
+              <div class="row">
+                <div class="lab"><div class="t">—</div><div class="d">{t().account.signedInPlaceholder}</div></div>
+              </div>
+              <div class="grp-title">{t().account.groupSecurity}</div>
+              <div class="row">
+                <div class="lab"><div class="t">{t().account.password} / {t().account.twoFactor}</div><div class="d">{t().account.signedInPlaceholder}</div></div>
+              </div>
+            </div>
+          {:else}
+            <!-- ② 已登录（正常 / 告急共用一套；差别只在额度块的色和那条警示） -->
+            <div class="id-block">
+              <div class="big-av">{(acct.name ?? "?").slice(0, 1)}</div>
+              <div class="who">
+                <div class="n">{acct.name ?? t().account.signedOut}</div>
+                <div class="m">
+                  {#if acct.email}<span>{acct.email}</span>{/if}
+                  {#if acct.provider}<span class="pill ok">{acct.provider}</span>{/if}
+                </div>
+              </div>
+              <button class="btn danger">{t().account.signOut}</button>
+            </div>
+
+            <div class="grp-title">{t().account.groupQuota}</div>
+            <div class="row">
+              <div class="lab">
+                <div class="t">
+                  {t().account.creditsBalance}
+                  <b class:accent={level === "low" || level === "out"}>
+                    {formatCredits(acct.balance, t().account.noData)}
+                  </b>
+                </div>
+                {#if ratio !== null}
+                  <div class="quota">
+                    <div class="bar"><i class:warn={level === "low" || level === "out"} style="width:{ratio * 100}%"></i></div>
+                    <div class="lb">
+                      <span>{t().account.monthProgress(formatCredits(acct.usedThisMonth, t().account.noData), formatCredits(acct.monthlyQuota, t().account.noData))}</span>
+                      <span>{t().account.resetMonthly} · <a class="lnk">{t().account.details}</a></span>
+                    </div>
+                  </div>
+                {/if}
+              </div>
+              <button class="btn" class:pri={level === "low" || level === "out"}>{t().account.recharge}</button>
+            </div>
+
+            {#if level === "low" || level === "out"}
+              <div class="alert">
+                <span class="ic">▲</span>
+                <span class="sp">
+                  {#if level === "out"}{t().account.outHint}{:else}{t().account.alertLow}{/if}
+                </span>
+                <button class="btn sm">{t().account.gotIt}</button>
+              </div>
+            {/if}
+
+            <div class="grp-title">{t().account.groupDevices}</div>
+            <div class="row">
+              <div class="lab">
+                <div class="t">{t().account.thisDevice}</div>
+                {#if acct.deviceCount !== null && acct.deviceCount > 1}
+                  <div class="d">{t().account.otherDevices(acct.deviceCount - 1)}</div>
+                {/if}
+              </div>
+              <button class="btn sm">{t().account.manage}</button>
+            </div>
+
+            <div class="grp-title">{t().account.groupSecurity}</div>
+            <div class="row">
+              <div class="lab">
+                <div class="t">{t().account.password}</div>
+                <div class="d">{t().account.signedInPlaceholder}</div>
+              </div>
+              <button class="btn sm">{t().account.change}</button>
+            </div>
+            <div class="row">
+              <div class="lab"><div class="t">{t().account.twoFactor}</div><div class="d">{t().account.twoFactorHint}</div></div>
+              <div class="sw"><i></i></div>
+            </div>
+
+            <div class="grp-title">{t().account.groupData}</div>
+            <div class="row">
+              <div class="lab"><div class="t">{t().account.exportData}</div><div class="d">{t().account.exportDataHint}</div></div>
+              <button class="btn sm">{t().account.exportAction}</button>
+            </div>
+            <div class="danger-line">
+              {t().account.deleteAccount}<a class="lnk danger">{t().account.deleteContinue}</a>
+            </div>
+          {/if}
+
+          {:else if activeSection === "appearance"}
           <h2>{t().settings.navAppearance}</h2>
           <p class="sub">{t().settings.appearanceSub}</p>
 
@@ -599,5 +758,259 @@
     color: var(--pane);
     font-size: var(--fs-meta);
     font-weight: var(--fw-medium);
+  }
+
+  /* ════════════ ⭐ 账户节（2026-10-18） ════════════ */
+
+  .grp-title {
+    margin: 22px 0 2px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border);
+    font-size: var(--fs-meta);
+    letter-spacing: 0.05em;
+    color: var(--text-4);
+  }
+
+  /* 身份块 */
+  .id-block {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 14px 16px;
+    border-radius: var(--r-pane);
+    border: 1px solid var(--border);
+    background: var(--sunken);
+  }
+
+  .big-av {
+    width: 44px;
+    height: 44px;
+    flex: 0 0 44px;
+    border-radius: var(--r-item);
+    display: grid;
+    place-items: center;
+    font-size: var(--fs-title);
+    font-weight: var(--fw-strong);
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  .id-block .who {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .id-block .n {
+    font-size: var(--fs-title);
+    font-weight: var(--fw-strong);
+    color: var(--text-1);
+  }
+
+  .id-block .m {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 3px;
+    font-size: var(--fs-meta);
+    color: var(--text-3);
+  }
+
+  .pill {
+    padding: 1px 7px;
+    border-radius: var(--r-sm);
+    border: 1px solid var(--border);
+    background: var(--pane-2);
+    color: var(--text-3);
+    font-size: var(--fs-label);
+  }
+
+  .pill.ok {
+    border-color: var(--ok-line);
+    background: var(--ok-bg);
+    color: var(--ok);
+  }
+
+  /* 按钮 */
+  .btn {
+    padding: 6px 13px;
+    border-radius: var(--r-sm);
+    border: 1px solid var(--border-strong);
+    background: var(--pane-2);
+    color: var(--text-2);
+    font-family: inherit;
+    font-size: var(--fs-meta);
+    cursor: pointer;
+  }
+
+  .btn:hover {
+    border-color: var(--border-hi);
+    color: var(--text-1);
+  }
+
+  .btn.pri {
+    border-color: var(--accent);
+    background: var(--accent);
+    color: var(--pane);
+    font-weight: var(--fw-medium);
+  }
+
+  .btn.danger {
+    border-color: var(--danger-line);
+    background: transparent;
+    color: var(--danger);
+  }
+
+  .btn.sm {
+    padding: 4px 10px;
+    font-size: var(--fs-meta);
+  }
+
+  /* 额度条 */
+  .quota {
+    margin-top: 8px;
+  }
+
+  .quota .bar {
+    height: 5px;
+    border-radius: var(--r-sm);
+    background: var(--sunken-2);
+    overflow: hidden;
+  }
+
+  .quota .bar i {
+    display: block;
+    height: 100%;
+    border-radius: var(--r-sm);
+    background: var(--accent);
+  }
+
+  .quota .bar i.warn {
+    background: var(--danger);
+  }
+
+  .quota .lb {
+    display: flex;
+    justify-content: space-between;
+    margin-top: 5px;
+    font-size: var(--fs-meta);
+    color: var(--text-4);
+  }
+
+  .lab .t b.accent {
+    color: var(--accent);
+    font-weight: var(--fw-strong);
+  }
+
+  /* 告急条 */
+  .alert {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-top: 12px;
+    padding: 10px 13px;
+    border-radius: var(--r-sm);
+    border: 1px solid var(--accent-line);
+    background: var(--accent-soft);
+    font-size: var(--fs-meta);
+    color: var(--text-1);
+  }
+
+  .alert .ic {
+    color: var(--accent);
+  }
+
+  .alert .sp {
+    flex: 1;
+  }
+
+  /* 未登录引导 */
+  .gate {
+    padding: 30px 20px 24px;
+    text-align: center;
+  }
+
+  .gate .g-ic {
+    width: 50px;
+    height: 50px;
+    margin: 0 auto 14px;
+    border-radius: var(--r-pane);
+    display: grid;
+    place-items: center;
+    font-size: var(--fs-title);
+    border: 1px dashed var(--border-hi);
+    background: var(--sunken);
+    color: var(--text-4);
+  }
+
+  .gate h3 {
+    margin-bottom: 6px;
+    font-size: var(--fs-title);
+    font-weight: var(--fw-strong);
+    color: var(--text-1);
+  }
+
+  .gate p {
+    max-width: 420px;
+    margin: 0 auto 18px;
+    font-size: var(--fs-meta);
+    line-height: 1.7;
+    color: var(--text-3);
+  }
+
+  .gate .acts {
+    display: flex;
+    justify-content: center;
+    gap: 10px;
+  }
+
+  .gate-note {
+    margin-top: 16px;
+    font-size: var(--fs-meta);
+    color: var(--text-5);
+  }
+
+  .dim {
+    opacity: 0.46;
+  }
+
+  /* 链接 / 危险行 */
+  .lnk {
+    color: var(--accent);
+    cursor: pointer;
+    text-decoration: none;
+    border-bottom: 1px dashed var(--accent-line);
+  }
+
+  .lnk.danger {
+    color: var(--danger);
+    border-bottom-color: var(--danger-line);
+  }
+
+  .danger-line {
+    margin-top: 4px;
+    padding-top: 9px;
+    border-top: 1px solid var(--border-soft);
+    font-size: var(--fs-meta);
+    color: var(--text-4);
+  }
+
+  /* 开关 */
+  .sw {
+    position: relative;
+    width: 34px;
+    height: 19px;
+    flex: 0 0 34px;
+    border-radius: var(--r-sm);
+    background: var(--border-strong);
+  }
+
+  .sw i {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 15px;
+    height: 15px;
+    border-radius: var(--r-sm);
+    background: var(--pane-2);
   }
 </style>

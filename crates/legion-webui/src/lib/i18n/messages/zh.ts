@@ -166,6 +166,73 @@ export const zh = {
   },
 
   /**
+   * ⭐ 账户域（2026-10-18）
+   *
+   * 分两块：**侧栏那个条目**（薄：一行 + 悬停浮层）和**设置里的 account 节**。
+   */
+  account: {
+    /** 侧栏条目：未登录时显示的名字位（不是编的账号名） */
+    signedOut: "未登录",
+    /** 侧栏条目：数字位的占位（**不显示 0** —— 0 和"不知道"是两件事） */
+    noData: "—",
+
+    /** 悬停浮层 */
+    todayUsed: "今日已用",
+    monthUsed: "本月已用",
+    balance: "余额",
+    unitCredits: "积分",
+    /** 浮层底部那句"去哪" */
+    openSettings: "点开账户设置 →",
+    signInToSync: "登录后同步额度与设备",
+    /** 告急 / 用尽时的去处（不弹窗，只给一句话） */
+    lowHint: "额度快用完了 · 去充值 →",
+    outHint: "额度已用完 · 去充值 →",
+
+    /** 设置里的 account 节 */
+    title: "我的账户",
+    subtitle: "身份、额度与设备",
+    signOut: "退出登录",
+    groupQuota: "额度",
+    creditsBalance: "积分余额",
+    recharge: "充值",
+    /** 额度进度条下的一行 */
+    monthProgress: (used: string, quota: string) => `本月已用 ${used} / ${quota}`,
+    resetMonthly: "每月 1 日重置",
+    details: "明细 →",
+    groupDevices: "设备",
+    thisDevice: "这台设备",
+    otherDevices: (n: number) => `另有 ${n} 台设备`,
+    manage: "管理 →",
+    groupSecurity: "安全",
+    password: "密码",
+    passwordHint: (when: string) => `上次修改 ${when}`,
+    change: "修改",
+    twoFactor: "两步验证",
+    twoFactorHint: "登录时额外验证一次",
+    groupData: "数据",
+    exportData: "导出我的数据",
+    exportDataHint: "会话、文档、设置打包成一份文件",
+    exportAction: "导出",
+    deleteAccount: "删除账号（不可撤销）",
+    deleteContinue: "继续 →",
+
+    /** 未登录态 */
+    gateTitle: "还没有登录",
+    gateBody: "登录后，额度、设备和用量会跟着账号走 —— 换一台电脑还是你。",
+    signInOrRegister: "登录 / 注册",
+    useLocally: "先本地使用",
+    gateNote: "不登录也能用 legion，只是额度不进账号",
+    signedInPlaceholder: "登录后显示",
+
+    /** 告急条 */
+    alertLow: "额度即将用完 —— 用完不会中断当前会话，但新任务会被拦下。",
+    gotIt: "了解",
+
+    /** 读失败（如实说读不到，不假装未登录） */
+    loadFailed: (why: string) => `读不到账户信息：${why}`,
+  },
+
+  /**
    * 工作台操作的**实时反馈** —— 由 `events/wire.ts` 推送到聊天区。
    * （这是用户操作后立刻看到的「系统消息」，属于产品文案。）
    */
@@ -202,9 +269,12 @@ export const zh = {
     close: "关闭",
 
     /** 左栏分组标题 */
+    groupAccount: "账户",
     groupInterface: "界面",
     groupPlatform: "平台",
     groupAbout: "关于",
+    /** ⭐ 账户那一栏（2026-10-18：放最上——先是我，然后才是界面偏好） */
+    navAccount: "我的账户",
 
     /** 分类项（灰的那些标 `soon`） */
     navAppearance: "外观",

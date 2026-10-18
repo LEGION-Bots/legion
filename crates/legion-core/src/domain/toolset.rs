@@ -65,6 +65,40 @@ impl PlatformToolset {
                 ui_resource: None,
             },
             ToolDescriptor {
+                name: "legion_account".to_string(),
+                description: Some(
+                    "读取当前用户的账户信息：**积分余额 / 今日已用 / 本月已用 / 额度上限**。\n\
+                     \n\
+                     用法：`legion_account()`（**没有参数** —— 资源型工具，空参 = 读当前值）。\n\
+                     \n\
+                     ## 什么时候该用\n\
+                     \n\
+                     · 用户问「我还剩多少额度」—— 如实回答，别猜、别编数字。\n\
+                     · 你跑了一个很长的任务，想把消耗情况告诉用户。\n\
+                     · 用户抱怨额度用得快 —— 读出来给他看。\n\
+                     \n\
+                     ## ⚠️ 你**不能**做什么（结构上就做不到）\n\
+                     \n\
+                     这个工具**只读**。登录 / 退出 / 充值 / 删除账号 / 改密码\n\
+                     **都不是工具** —— 那是人的动作。别承诺「我帮你充值了」，\n\
+                     你只能告诉用户去设置里的账户页操作。\n\
+                     \n\
+                     ## ⚠️ 也别替用户做决定\n\
+                     \n\
+                     额度不够时**平台会拦**（服务端的事），不用你提前替他省。\n\
+                     你要做的是：**如实说数字**，需要的话提醒一句「快用完了」，\n\
+                     然后让他决定怎么办。\n\
+                     \n\
+                     ## 返回\n\
+                     \n\
+                     `signedIn` 为 false 表示用户没登录 —— 这时余额类字段**全是 null**，\n\
+                     请如实说\"未登录所以看不到额度\"，**不要把它说成 0**。\n\
+                     `quotaLevel` 是 ok / low / out / unknown 四档（平台算好的，直接用）。"
+                        .to_string(),
+                ),
+                ui_resource: None,
+            },
+            ToolDescriptor {
                 name: "legion_show".to_string(),
                 description: Some(
                     "把一份文档**展示给用户看**（PDF / markdown / HTML 报告），并读写上面的标注。\n\

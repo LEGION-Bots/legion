@@ -154,6 +154,24 @@ export const mockHandlers: MockHandlers = {
     };
   },
 
+  /**
+   * ⭐ 账户夹具 —— **三态可切**（看界面用，不改真数据）。
+   *
+   * | 怎么切 | 得到 |
+   * |---|---|
+   * | `?account=in`（默认） | 已登录、额度充足 |
+   * | `?account=low` | 已登录、额度告急（比例 94%） |
+   * | `?account=out` | 未登录 |
+   *
+   * ⚠️ 一致性纪律：`quotaLevel` 的判定不许在这里另写一套 ——
+   * 夹具只给**事实**（用量/上限），三态由 `account/model.ts` 推。
+   * 这样切到 `low` 时能顺带验到那个纯函数真跑通了。
+   */
+  getAccount: async () => {
+    await maybeDelay();
+    return { account: MOCK_ACCOUNT };
+  },
+
   readCurrentDoc: async () => {
     await maybeDelay();
     if (!MOCK_CURRENT) return null;
@@ -329,6 +347,46 @@ const MOCK_UI_HTML = (uri: string) => `<!doctype html>
  * ⚠️ 改这里时**同步改** `crates/legion-core/src/domain/toolset.rs`。
  */
 /** mock 里"现在展示的文档"（模拟 Rust 侧的进程内状态）。 */
+/**
+ * 账户夹具（`?account=in|low|out` 切三态）。
+ *
+ * ⚠️ 只给**事实**：用量、上限、余额。三态由 `account/model.ts` 的 `quotaLevel` 推 ——
+ * 这样"额度告急"在快通道里真的走了一遍那个纯函数，而不是夹具直接写死 `low`。
+ */
+const MOCK_ACCOUNT: import("../account/model").AccountInfo = (() => {
+  const mode =
+    typeof globalThis.location !== "undefined"
+      ? new URLSearchParams(globalThis.location.search).get("account")
+      : null;
+
+  if (mode === "out") {
+    return {
+      signedIn: false,
+      name: null,
+      email: null,
+      provider: null,
+      balance: null,
+      usedToday: null,
+      usedThisMonth: null,
+      monthlyQuota: null,
+      deviceCount: null,
+    };
+  }
+
+  const low = mode === "low";
+  return {
+    signedIn: true,
+    name: "煊",
+    email: "xuan@tachikoma.local",
+    provider: "GitHub",
+    balance: low ? 320 : 12480,
+    usedToday: low ? 480 : 1240,
+    usedThisMonth: low ? 4680 : 2520,
+    monthlyQuota: 5000,
+    deviceCount: 3,
+  };
+})();
+
 let MOCK_CURRENT: import("./contract").ShowResult | null = null;
 
 export const MOCK_PLATFORM_TOOLS: ToolDescriptor[] = [
@@ -336,6 +394,11 @@ export const MOCK_PLATFORM_TOOLS: ToolDescriptor[] = [
     name: "legion_theme",
     description:
       "读取或切换 legion 界面的主题模式（auto / light / dark）。不带参数=读当前；带 mode 参数=切换（跟人在设置界面上点的是同一个实现）。",
+  },
+  {
+    name: "legion_account",
+    description:
+      "读取当前用户的账户信息：积分余额 / 今日已用 / 本月已用 / 额度上限。空参数=读当前值（只读；登录/退出/充值都不是工具）。",
   },
   {
     name: "legion_show",

@@ -10,6 +10,15 @@
 
 // ---------- 领域类型（前后端共享的形状）----------
 
+/**
+ * 账户信息 —— 从 `lib/account/model.ts` 转发一次。
+ *
+ * ⚠️ **不在这里另写一份**：那份带纯函数（`quotaLevel` / `forAgent`），
+ * 而三态判定只有一处。这里只为了让契约读起来完整。
+ */
+import type { AccountInfo } from "../account/model";
+export type { AccountInfo };
+
 /** 一次工具调用 */
 export type ToolCall = {
   name: string;
@@ -339,6 +348,19 @@ export interface Commands {
   //
   // 文件本身就是真相 ⇒ 不用对账；而且**用户在 Edge/Acrobat 里标的我们也读得到**。
 
+  /**
+   * ⭐ **读账户信息**（界面 + `legion_account` 工具共用一条命令）。
+   *
+   * ⚠️ **只读**。登录 / 退出 / 充值 / 删除账号**都不是命令，也不是工具** ——
+   * 那是人的动作，agent 结构上够不到（同「改授权表」那条判据）。
+   *
+   * ⚠️ 数据源还没接上（2026-10-18）：真环境如实返回 `signedIn: false`，
+   * 快通道用夹具。**不许用 0 冒充"不知道"**（见 `lib/account/model.ts`）。
+   */
+  getAccount: {
+    args: Record<string, never>;
+    result: { account: AccountInfo };
+  };
   /**
    * ⭐ **打开一份文档给用户看**（`legion_show({path})` 的界面落点）。
    *

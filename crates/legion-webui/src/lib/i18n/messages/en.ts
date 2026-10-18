@@ -106,6 +106,60 @@ export const en: Messages = {
       "core returned inline mode, but the main window no longer mounts the built-in viewer (see browser-and-doc-viewer)",
   },
 
+  account: {
+    signedOut: "Not signed in",
+    noData: "—",
+
+    todayUsed: "Used today",
+    monthUsed: "Used this month",
+    balance: "Balance",
+    unitCredits: "credits",
+    openSettings: "Open account settings →",
+    signInToSync: "Sign in to sync credits and devices",
+    lowHint: "Credits running low · Top up →",
+    outHint: "Out of credits · Top up →",
+
+    title: "My account",
+    subtitle: "Identity, credits and devices",
+    signOut: "Sign out",
+    groupQuota: "Credits",
+    creditsBalance: "Credit balance",
+    recharge: "Top up",
+    monthProgress: (used: string, quota: string) => `Used ${used} / ${quota} this month`,
+    resetMonthly: "Resets on the 1st",
+    details: "Details →",
+    groupDevices: "Devices",
+    thisDevice: "This device",
+    otherDevices: (n: number) => `${n} more device(s)`,
+    manage: "Manage →",
+    groupSecurity: "Security",
+    password: "Password",
+    passwordHint: (when: string) => `Last changed ${when}`,
+    change: "Change",
+    twoFactor: "Two-factor auth",
+    twoFactorHint: "One extra check at sign-in",
+    groupData: "Data",
+    exportData: "Export my data",
+    exportDataHint: "Chats, documents and settings in one file",
+    exportAction: "Export",
+    deleteAccount: "Delete account (irreversible)",
+    deleteContinue: "Continue →",
+
+    gateTitle: "Not signed in yet",
+    gateBody:
+      "Once you sign in, your credits, devices and usage follow the account — same you on any machine.",
+    signInOrRegister: "Sign in / Sign up",
+    useLocally: "Use locally for now",
+    gateNote: "legion works without signing in; credits just won't be tied to an account",
+    signedInPlaceholder: "Shown after signing in",
+
+    alertLow:
+      "Credits almost used up — the current session won't be cut off, but new tasks will be blocked.",
+    gotIt: "Got it",
+
+    loadFailed: (why: string) => `Could not read account info: ${why}`,
+  },
+
   workbenchEvent: {
     opened: (name, agent) => `Opened "${name}" · registered to ${agent}`,
     closed: (name, agent) => `Closed "${name}" · unmounted from ${agent} (history kept)`,
@@ -127,6 +181,8 @@ export const en: Messages = {
     title: "Settings",
     close: "Close",
 
+    groupAccount: "Account",
+    navAccount: "My account",
     groupInterface: "Interface",
     groupPlatform: "Platform",
     groupAbout: "About",
