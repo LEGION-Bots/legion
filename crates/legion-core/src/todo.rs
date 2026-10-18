@@ -149,12 +149,17 @@ pub fn groups(db: &Db) -> Result<Vec<TodoGroup>, DbError> {
 /// 全部列表，**带未完成计数**（左树要显示）。
 ///
 /// ⚠️ `open_count` 是**查询时算的**，不是存的字段 —— 存了就要维护，维护就会漂。
+///
+/// ⚠️⚠️ **「未完成」= `pending` + `doing`**，不能只算 `pending`：
+/// 有 agent 正在做的那条**也是没做完的**。只算 pending 会让左树数字比实际少，
+/// 用户看到「产品设计 3」而列表里躺着 4 条（实测踩过）。
 pub fn lists(db: &Db) -> Result<Vec<TodoList>, DbError> {
     db.with(|c| {
         let mut stmt = c.prepare(
             "SELECT l.*,
                     (SELECT count(*) FROM todo_item i
-                      WHERE i.list_id = l.id AND i.status = 'pending') AS open_count
+                      WHERE i.list_id = l.id
+                        AND i.status IN ('pending','doing')) AS open_count
                FROM todo_list l
               ORDER BY l.sort_order, l.created_at",
         )?;
@@ -688,6 +693,40 @@ mod tests {
         .unwrap();
         let got = item(&db, &it.id).unwrap().unwrap();
         assert_eq!(got.status, TodoStatus::Pending);
+    }
+
+    #[test]
+    fn open_count_includes_doing() {
+        // ⚠️ 曾经的真实 bug：open_count 只算 pending ⇒ 有 agent 在做的那条被漏掉，
+        // 左树显示「3」而列表里有 4 条。这条钉住它。
+        let db = fresh();
+        let l = create_list(&db, "L", None).unwrap();
+        create_item(&db, input("待办", Some(&l.id))).unwrap();
+        let doing = create_item(&db, input("正在做", Some(&l.id))).unwrap();
+        let done = create_item(&db, input("做完了", Some(&l.id))).unwrap();
+
+        update_item(
+            &db,
+            &doing.id,
+            TodoItemPatch {
+                status: Some(TodoStatus::Doing),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        update_item(
+            &db,
+            &done.id,
+            TodoItemPatch {
+                status: Some(TodoStatus::Done),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let found = lists(&db).unwrap();
+        let target = found.iter().find(|x| x.id == l.id).unwrap();
+        assert_eq!(target.open_count, 2, "pending + doing = 2，done 不算");
     }
 
     #[test]

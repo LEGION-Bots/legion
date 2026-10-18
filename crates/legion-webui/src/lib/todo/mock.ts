@@ -146,10 +146,17 @@ function seed(scenario: TodoScenario): State {
   return state;
 }
 
-/** `openCount` 是**算出来的**（跟 Rust 一致：不是字段）。 */
+/**
+ * `openCount` 是**算出来的**（跟 Rust 一致：不是字段）。
+ *
+ * ⚠️ 「未完成」= `pending` + `doing` —— 有 agent 在做的那条也是没做完的。
+ * 只算 pending 会让左树数字比实际少（跟 Rust 侧同一个 bug，两边一起改）。
+ */
 function recomputeCounts(s: State) {
   for (const l of s.lists) {
-    l.openCount = s.items.filter((i) => i.listId === l.id && i.status === "pending").length;
+    l.openCount = s.items.filter(
+      (i) => i.listId === l.id && (i.status === "pending" || i.status === "doing"),
+    ).length;
   }
 }
 

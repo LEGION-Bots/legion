@@ -115,31 +115,34 @@
     collapsed = next;
   }
 
-  let composing = $state(false);
+  /**
+   * ⭐ **底部常驻输入框**（2026-10-18 煊拍板：去掉「+ 新建」按钮）。
+   *
+   * 判据：**新建是「持续输入」的行为，不是一次点击**。
+   * 一个按钮点开、填、关，等于把「加一条」变成一次模式切换；
+   * 常驻输入框则是「随时能加」—— 跟 Todoist / Things 一个手感。
+   *
+   * 交互：
+   * - `Enter` 提交（**提交后保持焦点**，可以连着录好几条）
+   * - `Esc` 清空当前草稿
+   */
   let draft = $state("");
   let draftEl = $state<HTMLInputElement | null>(null);
 
-  function startCompose() {
-    composing = true;
-    // 等 DOM 出来再 focus
-    queueMicrotask(() => draftEl?.focus());
-  }
-
   async function submitDraft() {
     const content = draft.trim();
-    if (!content) {
-      composing = false;
-      return;
-    }
+    if (!content) return;
+
     const sel = todoStore.selection;
     // ⚠️ 只有"在某个 list 里"才带 listId；智能视图/看板下新建 = 孤儿条目
-    //    （孤儿落在「任务」视图 —— 这是 core 侧定好的行为）
+    //    （孤儿落在「任务」视图 —— core 侧定好的行为）
     await todoStore.createItem({
       content,
       listId: sel.kind === "list" ? sel.id : undefined,
     });
     draft = "";
-    composing = false;
+    // ⚠️ 不清焦点：连着录是常见动作，每次都点一下输入框很烦
+    draftEl?.focus();
   }
 
   function onDraftKey(e: KeyboardEvent) {
@@ -148,7 +151,7 @@
       void submitDraft();
     } else if (e.key === "Escape") {
       draft = "";
-      composing = false;
+      draftEl?.blur();
     }
   }
 
@@ -262,20 +265,7 @@
             </button>
           </div>
         {/if}
-        <button class="btn pri" onclick={startCompose}>+ {t().todo.actions.add}</button>
       </div>
-
-      {#if composing}
-        <div class="compose">
-          <input
-            bind:this={draftEl}
-            bind:value={draft}
-            onkeydown={onDraftKey}
-            placeholder={t().todo.actions.addItem}
-          />
-          <button class="btn pri" onclick={submitDraft}>↵</button>
-        </div>
-      {/if}
 
       <!-- ⚠️ 内容区两种模式：
            列表/空/错误/加载 ⇒ 自己滚（cbody 有 overflow-y）
@@ -299,7 +289,6 @@
         <div class="empty">
           <h3>{t().todo.empty.title}</h3>
           <p>{t().todo.empty.body}</p>
-          <button class="btn pri" onclick={startCompose}>{t().todo.actions.addFirst}</button>
           <div class="hint">
             {t().todo.empty.hint}<br />
             <code>{t().todo.empty.example}</code><br />
@@ -389,6 +378,17 @@
         {/each}
       {/if}
       </div>
+
+      <!-- ⭐ 底部常驻输入框 —— 随时能加，不用先点按钮 -->
+      <div class="compose">
+        <input
+          bind:this={draftEl}
+          bind:value={draft}
+          onkeydown={onDraftKey}
+          placeholder={t().todo.actions.addItem}
+          aria-label={t().todo.actions.addItem}
+        />
+      </div>
     </div>
   </div>
 </PlatformPanel>
@@ -410,6 +410,14 @@
     border-right: 1px solid var(--border-soft);
     padding: 10px 8px;
     overflow-y: auto;
+    /**
+     * ⚠️ 必须是 flex 容器 —— 里面的条目要「撑满整行」（点击区域够大、选中背景拉满）。
+     * 不是 flex 容器时 `flex: 1` 完全无效，button 退化成内容宽度，
+     * 点右边空白处点不中（实测踩过）。
+     */
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
   }
 
   .tsec {
@@ -425,6 +433,13 @@
     display: flex;
     align-items: center;
     gap: 1px;
+    width: 100%;
+  }
+
+  /* 在分组行里，主按钮吃掉 chevron 之外的宽度 */
+  .tgrp-row .tgrp {
+    flex: 1;
+    width: auto;
   }
 
   .chev {
@@ -459,7 +474,7 @@
 
   .titem,
   .tgrp {
-    flex: 1;
+    width: 100%;
     min-width: 0;
     display: flex;
     align-items: center;
@@ -517,10 +532,14 @@
     font-weight: var(--fw-strong);
   }
 
-  /* 列表比分组缩进一级（chevron 的宽度 + 一点）—— 层级一眼看得出 */
+  /**
+   * 列表比分组缩进一级（chevron 的宽度 + 一点）—— 层级一眼看得出。
+   * ⚠️ 只给 margin，**不给 width**：父级是 column flex + stretch，
+   * 宽度会自己扣掉 margin。写 `calc(100% - 18px)` 反而会跟 stretch 打架。
+   */
   .titem.child {
     margin-left: 18px;
-    width: calc(100% - 18px);
+    width: auto;
   }
 
   .nm {
@@ -641,27 +660,35 @@
     font-weight: var(--fw-strong);
   }
 
-  /* ═══════ 新建行内输入 ═══════ */
+  /* ═══════ 底部常驻输入框 ═══════
+     ⚠️ 它**不在** .cbody 里（那个会滚）—— 固定在内容区底部，
+     滚列表时输入框不动。 */
   .compose {
-    display: flex;
-    gap: 8px;
-    padding: 0 18px 12px;
+    flex: 0 0 auto;
+    padding: 10px 18px 14px;
+    border-top: 1px solid var(--border-soft);
   }
 
   .compose input {
-    flex: 1;
+    width: 100%;
     padding: 8px 11px;
     border-radius: var(--r-sm);
-    border: 1px solid var(--accent-line);
+    /* 默认只给很淡的描边 —— 常驻元素不该一直"抢眼" */
+    border: 1px solid var(--border);
     background: var(--sunken);
     color: var(--text-1);
     font: inherit;
     font-size: var(--fs-body);
+    transition: border-color 120ms ease;
+  }
+
+  .compose input::placeholder {
+    color: var(--text-5);
   }
 
   .compose input:focus {
     outline: none;
-    border-color: var(--accent);
+    border-color: var(--accent-line);
   }
 
   /* ═══════ 列表视图 ═══════ */
