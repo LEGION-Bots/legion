@@ -71,6 +71,7 @@ impl TodoStatus {
 
 /// 一个组（多个列表打组）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TodoGroup {
     pub id: String,
     pub name: String,
@@ -80,6 +81,7 @@ pub struct TodoGroup {
 
 /// 一个列表（item 的容器）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TodoList {
     pub id: String,
     pub name: String,
@@ -94,6 +96,7 @@ pub struct TodoList {
 
 /// 一条待办。
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TodoItem {
     pub id: String,
     /// ⚠️ 可空 —— **孤儿 item 落在「任务」视图**（删了 list 也不该把 item 弄丢）
@@ -142,6 +145,7 @@ pub enum SmartView {
 /// ⚠️ 和时间戳字段**刻意分开**：入参里没有 `created_at` / `updated_at` / `id`，
 /// 那些由 repo 独占赋值 —— **模型连「传了被丢弃」的机会都没有**。
 #[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TodoItemInput {
     pub list_id: Option<String>,
     pub content: String,
@@ -154,6 +158,7 @@ pub struct TodoItemInput {
 
 /// 更新条目 —— **只带要改的字段**（`None` = 不改）。
 #[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TodoItemPatch {
     pub content: Option<String>,
     pub note: Option<String>,
@@ -282,6 +287,105 @@ mod tests {
         assert!(n.ends_with('Z'));
         assert_eq!(&n[4..5], "-");
         assert_eq!(&n[10..11], "T");
+    }
+
+    // ═══════════════ IPC 契约形状（⚠️ 快通道发现不了这类 bug）═══════════════
+    //
+    // 2026-10-18 慢通道实测炸了：`tauri-adapter` 只转**命令名**，不转参数名，
+    // 而 domain 的字段是 snake_case、前端传的是 camelCase
+    // ⇒ 前端读到的 `listId` 是 undefined，`listTodoItems` 直接缺参数报错。
+    //
+    // ⚠️ **快通道永远发现不了这个**：mock 是手写的 JS 对象，天然 camelCase。
+    // 所以只能在 Rust 侧用测试钉住序列化形状。
+
+    #[test]
+    fn dto_serializes_as_camel_case() {
+        let it = TodoItem {
+            id: "i1".into(),
+            list_id: Some("l1".into()),
+            content: "x".into(),
+            note: None,
+            status: TodoStatus::Pending,
+            starred: false,
+            assignee: None,
+            due_at: Some("2026-10-20T00:00:00Z".into()),
+            my_day_at: None,
+            completed_at: None,
+            created_by: "user".into(),
+            created_at: "2026-10-18T00:00:00Z".into(),
+            updated_at: "2026-10-18T00:00:00Z".into(),
+            sort_order: 0,
+        };
+        let v = serde_json::to_value(&it).unwrap();
+        let obj = v.as_object().unwrap();
+
+        // 前端按这些名字读 —— 少一个就是"界面上一片空白"
+        for k in [
+            "listId", "dueAt", "myDayAt", "completedAt", "createdBy", "createdAt",
+            "updatedAt", "sortOrder",
+        ] {
+            assert!(obj.contains_key(k), "序列化缺字段 {k}（前端读到 undefined）");
+        }
+        // 不能再出现 snake_case 的键
+        for k in ["list_id", "due_at", "created_by", "created_at", "sort_order"] {
+            assert!(!obj.contains_key(k), "不该出现 snake_case 键 {k}");
+        }
+    }
+
+    #[test]
+    fn dto_deserializes_from_camel_case() {
+        // 前端传的是这个形状（`TodoItemInput`）
+        let input: TodoItemInput = serde_json::from_value(serde_json::json!({
+            "content": "帮我记一下",
+            "listId": "l1",
+            "dueAt": "2026-10-20T00:00:00Z",
+            "createdBy": "agent:adai"
+        }))
+        .unwrap();
+
+        assert_eq!(input.content, "帮我记一下");
+        assert_eq!(input.list_id.as_deref(), Some("l1"), "listId 没解进来 ⇒ 变成孤儿");
+        assert_eq!(input.due_at.as_deref(), Some("2026-10-20T00:00:00Z"));
+        assert_eq!(input.created_by.as_deref(), Some("agent:adai"));
+    }
+
+    #[test]
+    fn patch_deserializes_from_camel_case() {
+        let patch: TodoItemPatch = serde_json::from_value(serde_json::json!({
+            "status": "done",
+            "dueAt": "2026-10-20T00:00:00Z",
+            "listId": "l2"
+        }))
+        .unwrap();
+        assert_eq!(patch.status, Some(TodoStatus::Done));
+        assert_eq!(patch.due_at.as_deref(), Some("2026-10-20T00:00:00Z"));
+        assert_eq!(patch.list_id.as_deref(), Some("l2"));
+    }
+
+    #[test]
+    fn list_and_group_serialize_as_camel_case() {
+        let l = TodoList {
+            id: "l1".into(),
+            name: "产品设计".into(),
+            group_id: Some("g1".into()),
+            sort_order: 2,
+            created_at: "2026-10-18T00:00:00Z".into(),
+            open_count: 3,
+        };
+        let v = serde_json::to_value(&l).unwrap();
+        let obj = v.as_object().unwrap();
+        for k in ["groupId", "sortOrder", "createdAt", "openCount"] {
+            assert!(obj.contains_key(k), "TodoList 缺 {k}");
+        }
+
+        let g = TodoGroup {
+            id: "g1".into(),
+            name: "工作".into(),
+            sort_order: 0,
+            created_at: "2026-10-18T00:00:00Z".into(),
+        };
+        let gv = serde_json::to_value(&g).unwrap();
+        assert!(gv.as_object().unwrap().contains_key("sortOrder"));
     }
 
     #[test]

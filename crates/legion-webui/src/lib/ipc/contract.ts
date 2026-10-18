@@ -454,8 +454,11 @@ export interface Commands {
   //
   // 因为**多词参数名的大小写行为没在真 Tauri 里实测过**
   // （命令名那个坑踩过：`listAgents` 必须写 `list_agents`，见 `naming.ts`）。
-  // 用单字**结构上避开**这个问题 —— 但**这是规避，不是结论**：
-  // 待慢通道实测"参数名到底转不转"，见 todo。
+  // 用单字**结构上避开**这个问题。
+  //
+  // ⚠️ **结论有了（2026-10-18 慢通道实测）**：Tauri 2 **也不转参数名**。
+  // 现在 `tauri-adapter` 的 `toSnakeArgs` 会在边界统一转（只转顶层），
+  // 所以新命令**不必再用单字规避** —— 按前端习惯写 camelCase 就行。
   /** 登记一个 MCP server 的配置（**不启动**）。配置从哪来是未决问题（todo）。 */
   registerMcpServer: {
     args: McpServerConfig;

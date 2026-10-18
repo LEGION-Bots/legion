@@ -29,3 +29,40 @@
 export function toSnake(cmd: string): string {
   return cmd.replace(/[A-Z]/g, (c) => "_" + c.toLowerCase());
 }
+
+/**
+ * ⭐ **参数名也转** camelCase → snake_case（2026-10-18 慢通道实测发现的坑）。
+ *
+ * ## 为什么需要
+ *
+ * `toSnake` 只处理**命令名**。Tauri 2 同样**不转参数名**：
+ * Rust 侧 `fn list_todo_items(list_id: String, include_done: bool)` 要的是
+ * `{ list_id, include_done }`，而前端（按 TS 习惯）传的是
+ * `{ listId, includeDone }` ⇒ **缺必需参数，命令直接报错**。
+ *
+ * ## ⚠️ 为什么**只转顶层**
+ *
+ * Tauri 的参数是**平铺**的（`invoke("cmd", { name, age })`），所以顶层 key
+ * 必须跟 Rust 函数参数名一致。但**嵌套对象里的字段不归 Tauri 管** ——
+ * 它们由 Rust 侧的 `#[serde(rename_all = "camelCase")]` 负责。
+ *
+ * 如果递归转所有 key，就会把 `input.listId` 也转成 `list_id`，
+ * 而 serde 期望的正是 `listId` ⇒ **反而弄坏**。
+ *
+ * 判据：**翻译发生在边界，边界只到顶层。**
+ *
+ * ## 为什么在适配器里转，而不是把契约改成 snake_case
+ *
+ * 跟 `toSnake` 同一条理由：契约是前端的语言，Rust 是 core 的语言，
+ * 翻译只该在适配器（AGENTS.md：适配器只做翻译，不做决策）。
+ */
+export function toSnakeArgs(
+  args: Record<string, unknown> | undefined | null,
+): Record<string, unknown> {
+  if (!args) return {};
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(args)) {
+    out[toSnake(k)] = v; // ⚠️ 值原样传（嵌套对象不动）
+  }
+  return out;
+}
