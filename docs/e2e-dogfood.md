@@ -5,6 +5,10 @@
 > 操作真窗口 + 调真 IPC。
 >
 > 2026-10-18 实测通过（§6 有原始输出）。
+>
+> ⚠️ **平台边界：这套只在 Windows 成立**。macOS（WKWebView）上同一份配置**被静默忽略**
+> —— 字段合法、被接受、不报错，就是不开端口（2026-10-18 本机实测，见 **§4.5**）。
+> **macOS 的慢通道仍然是人肉验收。**
 
 ---
 
@@ -175,6 +179,42 @@ curl -s http://127.0.0.1:9222/json/version
 
 之后就可以用**任何 CDP 客户端**操作，包括 agent 自己的 `browser` 工具
 （`cdpPort: 9222`）。
+
+### 4.5 ⚠️ 平台边界：这套**只在 Windows 成立**（2026-10-18 macOS 实测）
+
+> **结论：macOS 上这个配置是被静默忽略的**（字段合法、被接受、不报错，就是不开端口）。
+
+**源码依据**（本地 cargo registry 实查）：
+
+```
+tauri-runtime-wry-2.12.1/src/lib.rs:4982    ← 整块包在 #[cfg(windows)] 里
+    if let Some(additional_browser_args) = webview_attributes.additional_browser_args {
+        webview_builder = webview_builder.with_additional_browser_args(...);
+
+wry-0.57.0/src/lib.rs:1781
+    #[cfg(windows)]
+    pub trait WebViewBuilderExtWindows { ... }   ← macOS 上这个 trait 不存在
+
+tauri-utils-2.10.1/src/config.rs:2124
+    /// Defines additional browser arguments on Windows.
+```
+
+**macOS 实测（阳性/阴性对照都做了，排除假阴性）**：
+
+| 检查项 | 结果 |
+|---|---|
+| 配置有没有真的编进二进制 | ✅ `strings target/debug/legion-webui \| grep -c "remote-debugging-port=9222"` → `1` |
+| 应用起来了没有 | ✅ 进程在、`osascript` 读到窗口标题 `legion`、`local_server` 在 `127.0.0.1:63668` 监听 |
+| 9222 通不通 | ❌ `curl 127.0.0.1:9222/json/version` → 连接被拒绝（exit 7） |
+
+⇒ 三个前提都成立、端口就是不开 = **配置被平台静默丢弃**，不是"配置没生效"那种假阴性。
+
+**为什么 macOS 原理上也不行**：WKWebView 用的是 WebKit 的 inspector 协议，
+不是 Chromium 的 CDP —— 没有 `/json/version` 那一套。wry 在 macOS 只暴露
+`open_devtools()`（内部 `_inspector`），也就是**Safari 的 Web Inspector**，靠人点。
+
+**对 legion 的含义**：**macOS 的慢通道（L3）仍然是人肉验收**。别再在 Mac 上试这条路 ——
+源码已经钉死，省下那 1~2 分钟的构建。
 
 ---
 

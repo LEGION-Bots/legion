@@ -75,6 +75,10 @@ npm run tauri dev           # 真 Tauri 窗口
 - ⚠️ **agent 在慢通道手受限（实测结论，别浪费时间）**：
   macOS 上 Tauri 用 **WKWebView**，**合成点击/键盘事件进不去**——agent 点不动按钮。
   慢通道的交互验收**必须由人（煊）来做**；agent 只能在旁边起服务、看日志、截图。
+- ⚠️ **`additionalBrowserArgs` 开 CDP 端口这条路只在 Windows 成立**（2026-10-18 实测）：
+  macOS 上该配置**被静默忽略**（整段在 `#[cfg(windows)]` 里，字段合法但不生效），
+  9222 连不上；WKWebView 只有 Safari Web Inspector 没有 CDP。
+  **macOS 慢通道 = 人肉，不要在这上面试。** 详见 `docs/e2e-dogfood.md` §4.5。
 - **只在必须时走**：验「真 IPC 集成 / 原生行为（菜单、托盘、窗口、拖拽、TCC）/ 像素级还原」。
   其他一律快通道。
 

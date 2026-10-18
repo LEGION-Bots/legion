@@ -85,7 +85,7 @@
 |---|---|---|
 | 跑什么 | `npm run dev`（vite，1420） | `npm run tauri dev` |
 | 数据 | **mock** | Rust 真实现 |
-| agent 能自己验吗 | ✅ CDP 能读 DOM / 点击 / 断言 | ✅ **也能了**（开 CDP 端口即可，见 [`docs/e2e-dogfood.md`](./docs/e2e-dogfood.md)） |
+| agent 能自己验吗 | ✅ CDP 能读 DOM / 点击 / 断言 | ⚠️ **仅 Windows**（开 CDP 端口）；**macOS 不行** —— 见下 |
 | 改一次 | HMR 秒级 | Rust 重编译，分钟级 |
 
 | 你在干什么 | 走哪条 |
@@ -95,10 +95,15 @@
 | 验真 IPC / 原生行为 / 像素还原 | **慢通道**（人肉） |
 
 ⚠️ **不是"整个项目切到慢通道"** —— 日常永远按手里这件事选。
-⚠️ **慢通道现在 agent 也能验了**（2026-10-18 推翻旧结论）：加一行 `additionalBrowserArgs`
-开 CDP 端口，agent 就能操作真窗口 + 调真 IPC —— 见 [`docs/e2e-dogfood.md`](./docs/e2e-dogfood.md)。
-⚠️ **但 CDP 只看得到前端**：Rust 侧 `println!`/panic、原生托盘/菜单/文件对话框**仍只能人肉**。
-（旧结论「agent 点不动 WKWebView」已废弃，别再据此绕过慢通道。）
+⚠️ **慢通道的 agent 自动化是「Windows 的能力」，不是 legion 的能力**（2026-10-18 核实）：
+`additionalBrowserArgs` 开 CDP 端口这套**只在 Windows（WebView2 / Chromium）成立**。
+⚠️ **macOS 上这配置是被静默忽略的**：`tauri-runtime-wry` 里那段整块包在 `#[cfg(windows)]`，
+`wry` 的 `WebViewBuilderExtWindows` trait 在 macOS 根本不存在
+（2026-10-18 实测：配置确实编进了二进制、窗口正常起、`local_server` 端口在听，
+**唯独 9222 连不上** —— 典型静默失败：字段被接受、不报错、不生效）。
+⇒ **macOS 的慢通道仍然是人肉验收**（WKWebView 只有 Safari Web Inspector，没有 CDP），
+别在 Mac 上浪费时间试这条路。做法与证据 → [`docs/e2e-dogfood.md`](./docs/e2e-dogfood.md)。
+⚠️ **即使在 Windows，CDP 也只看得到前端**：Rust 侧 `println!`/panic、原生托盘/菜单/文件对话框**仍只能人肉**。
 
 ### 1.2 改版先行：先出设计稿，再动代码 ⭐
 
@@ -234,7 +239,7 @@ legion/
 | **L1 样式** | 组件里不许有硬编码色值 | **`npm run check:tokens`**（秒级） |
 | **L1 文案** | 组件里不许有硬编码中文 | **`npm run check:i18n`**（秒级） |
 | **L2 组件 + mock** | 渲染 + 交互 + 事件状态机 | **快通道**（browser CDP） |
-| **L3 真 IPC 集成** | 真后端、真数据 | **慢通道**（agent 也能自动跑了 —— 见 [`docs/e2e-dogfood.md`](./docs/e2e-dogfood.md)） |
+| **L3 真 IPC 集成** | 真后端、真数据 | **慢通道**（Windows 上 agent 可自动跑；**macOS 人肉** —— 见 [`docs/e2e-dogfood.md`](./docs/e2e-dogfood.md)） |
 | **打包** | 发布验证 | 发版时 |
 
 **顺序：先 L2 定 UI，再 L3 接后端，最后才打包。**
@@ -313,9 +318,10 @@ legion/
 - ⭐ **双主题用 `light-dark(浅, 深)`**，切主题只改 `color-scheme`
 - ⭐ **调全局字号改 `--fs-base` 一处**，别去各组件打地鼠
 - ⭐ **`src-tauri` 只放壳**，业务逻辑不许进壳
-- ⭐ **慢通道 agent 也能验了**（2026-10-18，推翻旧结论）：`additionalBrowserArgs` 开 CDP 端口
-  ⇒ 操作真窗口 + 调真 IPC，L3 不再是空白（见 [`docs/e2e-dogfood.md`](./docs/e2e-dogfood.md)）；
-  ⚠️ **CDP 只看前端**（Rust 日志 / 原生托盘菜单仍人肉）。**别再拿"点不动"当借口绕过慢通道**
+- ⭐ **慢通道 agent 自动化只在 Windows 成立**（2026-10-18 核实）：`additionalBrowserArgs` 开 CDP 端口
+  ⇒ 操作真窗口 + 调真 IPC（见 [`docs/e2e-dogfood.md`](./docs/e2e-dogfood.md)）；
+  ⚠️ **macOS 上该配置被静默忽略**（`#[cfg(windows)]`，实测 9222 连不上）⇒ **macOS 慢通道仍人肉**；
+  ⚠️ **即使在 Windows，CDP 也只看前端**（Rust 日志 / 原生托盘菜单仍人肉）
 - ⭐ **打包只在发版做**（开发回路里没有打包这一步）
 - ⭐ **改动先在快通道验，再走慢通道认**
 - ⭐ **多 agent 并行：改前先 `git fetch`，推完即同步**；设计稿编号是全局资源，取号前先看远程占到几号（见 §6）
@@ -436,5 +442,6 @@ skill load <name>          ← 有就装，装完当轮可用
 | 窗口能起 | `tauri dev` 起窗口，标题 `legion`，UI 渲染正常 |
 | 真 IPC 通 | 人肉点击「调 Rust」→ 出绿字 |
 | 快通道能跑 | 浏览器 CDP 读出 `__IPC_MODE__="mock"`，点按钮返回 mock 数据 |
-| ~~agent 在 Tauri 窗口里点击不可靠~~ | ⚠️ **2026-10-18 已推翻**。旧观测（合成点击有时进不去）是因为当时没开 CDP 端口；实测加了 `additionalBrowserArgs` 后，agent 能操作真窗口 + 调真 IPC。详见 [`docs/e2e-dogfood.md`](./docs/e2e-dogfood.md) |
-| **慢通道 agent 可自动化** | 2026-10-18 实测：`invoke('greet',{name:'e2e'})` → "来自 Rust：你好，e2e！"，URL 走 9222 CDP，`Browser: Edg/155.0.4283.60`。**但 CDP 只看前端**，Rust 日志/原生托盘菜单仍人肉 |
+| ~~agent 在 Tauri 窗口里点击不可靠~~ | ⚠️ **仅 Windows 上推翻**（2026-10-18）。Windows 上旧观测（合成点击有时进不去）是因为当时没开 CDP 端口；实测加了 `additionalBrowserArgs` 后，agent 能操作真窗口 + 调真 IPC。详见 [`docs/e2e-dogfood.md`](./docs/e2e-dogfood.md) |
+| **Windows：慢通道 agent 可自动化** | 2026-10-18 实测：`invoke('greet',{name:'e2e'})` → "来自 Rust：你好，e2e！"，URL 走 9222 CDP，`Browser: Edg/155.0.4283.60`。**但 CDP 只看前端**，Rust 日志/原生托盘菜单仍人肉 |
+| **macOS：CDP 开了也不会通** | 2026-10-18 实测（本机）：`additionalBrowserArgs` 编进二进制（`strings` 能查到 9222）、窗口正常起、`local_server` 端口在听，**唯独 9222 拒绝连接**。源码依据：`tauri-runtime-wry/src/lib.rs` 那段包在 `#[cfg(windows)]`；`wry` 的 `WebViewBuilderExtWindows` 在 macOS 不存在。⇒ **macOS 慢通道仍人肉** |
