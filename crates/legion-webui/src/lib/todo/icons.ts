@@ -41,5 +41,5 @@ export const GROUP_ICON = `<svg ${SVG_ATTRS}><rect x="3" y="3" width="7" height=
 /** 列表：三行 + 圆点（暗示「这里是一行行条目」—— 点它出列表视图）。 */
 export const LIST_ICON = `<svg ${SVG_ATTRS}><path d="M8 6h13M8 12h13M8 18h13"/><circle cx="3.5" cy="6" r="1.2" fill="currentColor" stroke="none"/><circle cx="3.5" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="3.5" cy="18" r="1.2" fill="currentColor" stroke="none"/></svg>`;
 
-/** 折叠箭头（展开时 rotate(0)，收起时 rotate(-90deg)）。 */
-export const CHEVRON_ICON = `<svg ${SVG_ATTRS} stroke-width="2.2"><path d="m6 9 6 6 6-6"/></svg>`;
+// ⚠️ 折叠箭头**没有**放在这里：它现在是 `.tgrp::after` 用 CSS 画的
+// （2026-10-18：原本是个 17px 的小按钮，点不到；改成整行可点 + 伪元素画箭头）。

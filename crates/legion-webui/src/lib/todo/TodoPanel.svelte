@@ -40,7 +40,7 @@
     type TodoSmartView,
   } from "./model";
   import { todoStore, type TodoSelection } from "./store.svelte";
-  import { CHEVRON_ICON, GROUP_ICON, LIST_ICON, SMART_ICONS } from "./icons";
+  import { GROUP_ICON, LIST_ICON, SMART_ICONS } from "./icons";
 
   // ⚠️ 「现在」只在挂载时取一次，别在渲染里反复取系统时间（会让 dueLabel 抖动）
   let nowMs = $state(Date.now());
@@ -213,29 +213,23 @@
         <div class="tsec">{t().todo.sections.groups}</div>
         {#each tree.groups as entry (entry.group.id)}
           {@const isOpen = !collapsed.has(entry.group.id)}
-          <div class="tgrp-row">
-            <!-- chevron 只负责折叠，**不负责选中** —— 两个动作分开，
-                 否则用户想收起一个组就会把当前视图切走 -->
-            <button
-              class="chev"
-              class:closed={!isOpen}
-              onclick={() => toggleGroup(entry.group.id)}
-              aria-label={entry.group.name}
-            >
-              {@html CHEVRON_ICON}
-            </button>
-            <button
-              class="tgrp"
-              class:on={isActive({ kind: "group", id: entry.group.id })}
-              onclick={() => todoStore.select({ kind: "group", id: entry.group.id })}
-            >
-              <span class="ic" style="color:var({groupColorVar(entry.group.id)})">
-                {@html GROUP_ICON}
-              </span>
-              <span class="nm">{entry.group.name}</span>
-              <span class="n">{entry.lists.length}</span>
-            </button>
-          </div>
+          <!--
+            ⭐ 整行点击 = 展开/收起（2026-10-18 煊定）。
+            箭头由 `::after` 画在**最右端**，只是视觉指示 ——
+            不再是一个 17px 的小按钮（那种"点不到"的体验很差）。
+          -->
+          <button
+            class="tgrp"
+            class:closed={!isOpen}
+            onclick={() => toggleGroup(entry.group.id)}
+            aria-expanded={isOpen}
+          >
+            <span class="ic" style="color:var({groupColorVar(entry.group.id)})">
+              {@html GROUP_ICON}
+            </span>
+            <span class="nm">{entry.group.name}</span>
+            <span class="n">{entry.lists.length}</span>
+          </button>
           {#if isOpen}
             {#each entry.lists as l (l.id)}
               <button
@@ -470,49 +464,31 @@
     padding: 10px 8px 5px;
   }
 
-  /* ⚠️ 分组行 = chevron（折叠）+ 主按钮（选中），**两个动作分开**：
-     想收起一个组不该把当前视图切走。 */
-  .tgrp-row {
-    display: flex;
-    align-items: center;
-    gap: 1px;
-    width: 100%;
+  /**
+   * 分组行的展开箭头 —— 用 `::after` 画在**最右端**（2026-10-18 煊定）。
+   *
+   * ⚠️ 为什么不用一个小 `<button>`：
+   * 之前它在最左边、只有 17px 宽，**点不到**。箭头挪到最右、且整行可点，
+   * 点击区域从 17px 变成整行 227px。
+   *
+   * 形状：`border-right + border-bottom` 组成 ┘，`rotate(45deg)` ⇒ ⌄（展开）
+   *       收起时 `rotate(-45deg)` ⇒ ›（朝右）
+   */
+  .tgrp::after {
+    content: "";
+    width: 5px;
+    height: 5px;
+    flex: 0 0 5px;
+    margin-left: 2px;
+    border-right: 1.5px solid currentColor;
+    border-bottom: 1.5px solid currentColor;
+    transform: rotate(45deg) translate(-1px, -1px);
+    opacity: 0.6;
+    transition: transform 140ms ease;
   }
 
-  /* 在分组行里，主按钮吃掉 chevron 之外的宽度 */
-  .tgrp-row .tgrp {
-    flex: 1;
-    width: auto;
-  }
-
-  .chev {
-    width: 17px;
-    height: 17px;
-    flex: 0 0 17px;
-    display: grid;
-    place-items: center;
-    padding: 0;
-    border: 0;
-    border-radius: 4px;
-    background: transparent;
-    color: var(--text-5);
-    cursor: pointer;
-    transition: transform 120ms ease;
-  }
-
-  .chev :global(svg) {
-    width: 10px;
-    height: 10px;
-  }
-
-  .chev:hover {
-    background: var(--hover);
-    color: var(--text-2);
-  }
-
-  /* 收起时箭头转 -90°（朝右） */
-  .chev.closed {
-    transform: rotate(-90deg);
+  .tgrp.closed::after {
+    transform: rotate(-45deg) translate(-1px, 1px);
   }
 
   .titem,
@@ -551,8 +527,7 @@
   /* ⚠️ **不要**在选中时把图标改成 accent 色 —— 那样分组色就丢了，
      而分组色的全部意义是"树上和头上是同一个颜色"。
      选中靠背景 + 文字色表达就够了。 */
-  .titem.on .nm,
-  .tgrp.on .nm {
+  .titem.on .nm {
     font-weight: var(--fw-strong);
   }
 
@@ -568,15 +543,13 @@
     font-weight: var(--fw-medium);
   }
 
-  .tgrp.on {
-    background: var(--accent-soft);
-    border-color: var(--accent-line);
-    color: var(--accent);
-    font-weight: var(--fw-strong);
-  }
+  /*
+     ⚠️ 没有 `.tgrp.on` —— 点分组是**展开/收起**，不是「选中」（2026-10-18 煊定）。
+     分组不需要"当前选中"的视觉，因为它不是一种视图了。
+  */
 
   /**
-   * 列表比分组缩进一级（chevron 的宽度 + 一点）—— 层级一眼看得出。
+   * 列表比分组缩进一级 —— 层级一眼看得出。
    * ⚠️ 只给 margin，**不给 width**：父级是 column flex + stretch，
    * 宽度会自己扣掉 margin。写 `calc(100% - 18px)` 反而会跟 stretch 打架。
    */
@@ -599,8 +572,7 @@
     font-variant-numeric: tabular-nums;
   }
 
-  .titem.on .n,
-  .tgrp.on .n {
+  .titem.on .n {
     color: var(--accent);
   }
 
