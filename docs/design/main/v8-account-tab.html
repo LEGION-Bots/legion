@@ -8,7 +8,7 @@
   v8 · 账户 tab 进设置 —— panel 设计稿（2026-10-18）
 
   ## 这一稿要回答的三个问题
-  1. 侧栏底部的「账户」入口长什么样（nav item → 状态卡片）
+  1. 侧栏底部的「账户」入口长什么样（nav item → **单行条目** + 悬停浮层）
   2. 账户 tab 在设置 nav 里放哪（最上 / 最下，待煊拍）
   3. 账户 panel 的内容骨架 + 三种状态
 
@@ -20,6 +20,10 @@
 
   ⭐ **nav item 是目的地，账户是快捷方式。** 混在一个数组里会立刻撞上
      「点了账户，高亮算谁的」这个假问题。
+
+  ⭐ **常驻形态要薄**（煊 10-18 拍）：主形态就是一行 `[icon] 名字 …… 额度`，
+     跟 .side-item 同密度。详细信息（今天用了多少 / 本月总量 / 余额）
+     放**悬停浮层**，不占常驻空间。
 
   ## 底子
   token / sheet 尺寸（1120×720）/ nav 样式 全部沿用 main/v7。
@@ -96,38 +100,74 @@ section{ margin-top:46px; }
   color:var(--text-2);
 }
 
-/* ── 侧栏卡片三态 ── */
+/* ── 侧栏底部账户 item：单行（跟 .side-item 同密度） ── */
 .cards{ display:flex; gap:22px; flex-wrap:wrap; align-items:flex-start; }
 .card-demo{
-  width:272px; flex:0 0 272px;
+  width:248px; flex:0 0 248px; position:relative;
   background:var(--app-bg); border-radius:var(--r-pane);
   padding:10px; border:1px solid var(--border);
 }
 .card-demo .tag{ font-size:11px; color:var(--text-4); margin:0 2px 8px; letter-spacing:.03em; }
 
+/* ① 主形态：一行 —— [icon] 名字 …… 额度
+   ⚠️ 刻意跟 .side-item 同密度：它是侧栏里的一个条目，不是一块卡片。 */
 .acct{
-  width:100%; display:flex; align-items:center; gap:10px;
-  padding:8px 9px; border:1px solid transparent; border-radius:var(--r-item);
+  width:100%; display:flex; align-items:center; gap:8px;
+  padding:6px 9px; border:1px solid transparent; border-radius:var(--r-sm);
   background:transparent; cursor:pointer; font-family:inherit; text-align:left;
 }
-.acct:hover{ background:var(--hover); border-color:var(--border); }
-.acct .av{
-  width:30px; height:30px; flex:0 0 30px; border-radius:9px;
-  display:grid; place-items:center; font-size:12.5px; font-weight:600;
+.acct:hover, .acct.is-hover{ background:var(--hover); border-color:var(--border); }
+.acct .ai{ width:16px; height:16px; flex:0 0 16px; display:grid; place-items:center; color:var(--text-3); }
+.acct .ai svg{ width:14px; height:14px; display:block; }
+.acct .nm{
+  flex:1; min-width:0; font-size:12.5px; color:var(--text-1);
+  overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+}
+.acct .pts{ font-size:10.5px; font-variant-numeric:tabular-nums; color:var(--text-4); flex:0 0 auto; }
+.acct .pts.warn{ color:var(--accent); }
+.acct .pts.off{ color:var(--text-5); }
+
+/* ② 悬停浮出的浮层：今天用了多少 / 本月总量 / 余额
+   ⚠️ 真实位置在侧栏**底部** ⇒ 所以是向上浮出（bottom:100%）。 */
+.acct-wrap{ position:relative; }
+.acct-tip{
+  position:absolute; left:-4px; right:-4px; bottom:calc(100% + 8px); z-index:20;
+  background:var(--pane-2); border:1px solid var(--border-strong);
+  border-radius:var(--r-pane); box-shadow:0 16px 40px rgba(0,0,0,.34);
+  padding:12px 14px;
+  opacity:0; transform:translateY(4px); pointer-events:none;
+  transition:opacity .14s, transform .14s;
+}
+.acct-tip.show{ opacity:1; transform:translateY(0); pointer-events:auto; }
+.acct-tip .th{ display:flex; align-items:center; gap:9px; }
+.acct-tip .th .tv{
+  width:26px; height:26px; flex:0 0 26px; border-radius:8px;
+  display:grid; place-items:center; font-size:12px; font-weight:600;
   background:var(--accent-soft); color:var(--accent);
 }
-.acct .av.out{ background:transparent; border:1px dashed var(--border-hi); color:var(--text-5); }
-.acct .meta{ flex:1; min-width:0; }
-.acct .nm{ font-size:12.5px; color:var(--text-1); line-height:1.35; }
-.acct .sub{ display:flex; align-items:center; gap:6px; margin-top:2px; }
-.acct .pts{
-  font-size:10.5px; font-variant-numeric:tabular-nums;
-  color:var(--text-3); background:var(--sunken);
-  border:1px solid var(--border); border-radius:99px; padding:1px 7px;
+.acct-tip .th .tv.out{ background:transparent; border:1px dashed var(--border-hi); color:var(--text-5); }
+.acct-tip .th .tn{ font-size:12.5px; font-weight:600; }
+.acct-tip .th .tm{ font-size:10.5px; color:var(--text-4); margin-top:1px; }
+.acct-tip .tb{ margin-top:11px; padding-top:9px; border-top:1px solid var(--border-soft); }
+.acct-tip .tr{
+  display:flex; justify-content:space-between; align-items:baseline;
+  font-size:11.5px; padding:3px 0;
 }
-.acct .pts.warn{ color:var(--accent); background:var(--accent-soft); border-color:var(--accent-line); }
-.acct .pts.off{ color:var(--text-5); background:transparent; }
-.acct .chev{ color:var(--text-5); font-size:13px; }
+.acct-tip .tr .k{ color:var(--text-4); }
+.acct-tip .tr .v{ color:var(--text-1); font-variant-numeric:tabular-nums; }
+.acct-tip .tr .v b{ font-weight:600; }
+.acct-tip .tr .v.warn{ color:var(--accent); }
+.acct-tip .bar{ height:4px; border-radius:99px; background:var(--sunken-2); overflow:hidden; margin:7px 0 1px; }
+.acct-tip .bar i{ display:block; height:100%; background:var(--accent); border-radius:99px; }
+.acct-tip .bar i.warn{ background:var(--danger); }
+.acct-tip .tf{
+  margin-top:10px; padding-top:9px; border-top:1px solid var(--border-soft);
+  font-size:11px; color:var(--accent);
+}
+.acct-tip .tf.mute{ color:var(--text-4); }
+
+/* 悬停态的舞台（留出向上浮出的空间） */
+.hover-stage{ padding-top:216px; }
 
 /* ── sheet 并排（自适应列宽，JS 算缩放） ── */
 /* 网格自适应：宽屏三张并排，窄屏自动换行（每列等宽，不会出现"某张特别大"） */
@@ -347,30 +387,93 @@ table.bound td.n{ color:var(--danger); }
 
   <!-- ① 入口 -->
   <section>
-    <div class="sec-h"><span class="sec-n">1</span><h2>入口：侧栏底部账户卡片</h2></div>
+    <div class="sec-h"><span class="sec-n">1</span><h2>入口：侧栏底部账户条目（单行）</h2></div>
     <div class="sec-sub">
-      从 <code>.side-item</code>（一个 nav 按钮）改成<b>状态卡片</b>：头像 + 用户名 + 积分，整块可点。
-      判据 —— <b>nav item 是目的地（切视图、要高亮），账户是快捷方式（跳进设置）</b>。
+      <b>主形态就是一行</b>：<code>[icon] 名字 …… 额度</code>，跟 <code>.side-item</code> 同密度 ——
+      它是侧栏里的一个条目，<b>不是一块卡片</b>。详细信息放<b>悬停浮层</b>里，不占常驻空间。
+      <br>判据 —— <b>nav item 是目的地（切视图、要高亮），账户是快捷方式（跳进设置）</b>。
       混在一个数组里，马上会撞上「点了账户，亮的是设置还是账户」这个假问题。
     </div>
     <div class="cards">
       <div class="card-demo"><div class="tag">已登录 · 额度充足</div><button class="acct">
-        <span class="av">煊</span>
-        <span class="meta"><span class="nm">煊</span>
-        <span class="sub"><span class="pts">12,480 积分</span></span></span>
-        <span class="chev">›</span></button></div>
-      <div class="card-demo"><div class="tag">已登录 · 额度告急（数字变色，不弹窗）</div><button class="acct">
-        <span class="av">煊</span>
-        <span class="meta"><span class="nm">煊</span>
-        <span class="sub"><span class="pts warn">余 320 积分</span></span></span>
-        <span class="chev">›</span></button></div>
-      <div class="card-demo"><div class="tag">未登录（头像虚线 = 没有身份）</div><button class="acct">
-        <span class="av out">?</span>
-        <span class="meta"><span class="nm" style="color:var(--text-2)">未登录</span>
-        <span class="sub"><span class="pts off">登录后同步额度</span></span></span>
-        <span class="chev">›</span></button></div>
+        <span class="ai"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="8" cy="5.4" r="2.6"/><path d="M2.9 13.4c0-2.6 2.3-4.1 5.1-4.1s5.1 1.5 5.1 4.1"/></svg></span>
+        <span class="nm">煊</span>
+        <span class="pts">12,480</span></button></div>
+      <div class="card-demo"><div class="tag">额度告急（数字变色，不弹窗、不加图标）</div><button class="acct">
+        <span class="ai"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="8" cy="5.4" r="2.6"/><path d="M2.9 13.4c0-2.6 2.3-4.1 5.1-4.1s5.1 1.5 5.1 4.1"/></svg></span>
+        <span class="nm">煊</span>
+        <span class="pts warn">320</span></button></div>
+      <div class="card-demo"><div class="tag">未登录（名额占位，显示「—」）</div><button class="acct">
+        <span class="ai"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="8" cy="5.4" r="2.6"/><path d="M2.9 13.4c0-2.6 2.3-4.1 5.1-4.1s5.1 1.5 5.1 4.1"/></svg></span>
+        <span class="nm" style="color:var(--text-2)">未登录</span>
+        <span class="pts off">—</span></button></div>
+    </div>
+
+    <!-- 悬停态：浮层向上展开（真实位置在侧栏底部） -->
+    <div class="sec-sub" style="margin:30px 0 6px 34px">
+      悬停时浮出 —— 三个数看完就走：<b>今天用了多少 / 本月总量 / 余额</b>。
+      ⚠️ 侧栏在底部，所以浮层是 <b>向上</b> 展开的。
+    </div>
+    <div class="cards hover-stage">
+      <div class="card-demo">
+        <div class="acct-wrap"><button class="acct is-hover">
+        <span class="ai"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="8" cy="5.4" r="2.6"/><path d="M2.9 13.4c0-2.6 2.3-4.1 5.1-4.1s5.1 1.5 5.1 4.1"/></svg></span>
+        <span class="nm">煊</span>
+        <span class="pts">12,480</span></button><div class="acct-tip show">
+        <div class="th">
+          <div class="tv">煊</div>
+          <div><div class="tn">煊</div><div class="tm">xuan@tachikoma.local</div></div>
+        </div>
+        <div class="tb">
+          <div class="tr"><span class="k">今日已用</span><span class="v"><b>1,240</b> 积分</span></div>
+          <div class="tr"><span class="k">本月已用</span><span class="v"><b>2,520</b> / 5,000</span></div>
+          <div class="bar"><i style="width:50%"></i></div>
+          <div class="tr" style="padding-top:6px"><span class="k">余额</span><span class="v"><b>12,480</b> 积分</span></div>
+        </div>
+        <div class="tf">点开账户设置 →</div>
+      </div></div>
+        <div class="tag" style="margin:10px 2px 0">悬停 · 已登录</div>
+      </div>
+      <div class="card-demo">
+        <div class="acct-wrap"><button class="acct is-hover">
+        <span class="ai"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="8" cy="5.4" r="2.6"/><path d="M2.9 13.4c0-2.6 2.3-4.1 5.1-4.1s5.1 1.5 5.1 4.1"/></svg></span>
+        <span class="nm">煊</span>
+        <span class="pts warn">320</span></button><div class="acct-tip show">
+        <div class="th">
+          <div class="tv">煊</div>
+          <div><div class="tn">煊</div><div class="tm">xuan@tachikoma.local</div></div>
+        </div>
+        <div class="tb">
+          <div class="tr"><span class="k">今日已用</span><span class="v"><b>480</b> 积分</span></div>
+          <div class="tr"><span class="k">本月已用</span><span class="v warn"><b>4,680</b> / 5,000</span></div>
+          <div class="bar"><i class="warn" style="width:94%"></i></div>
+          <div class="tr" style="padding-top:6px"><span class="k">余额</span><span class="v warn"><b>320</b> 积分</span></div>
+        </div>
+        <div class="tf">只够约 15 分钟的长任务 · 去充值 →</div>
+      </div></div>
+        <div class="tag" style="margin:10px 2px 0">悬停 · 额度告急（条变红 + 给一句人话）</div>
+      </div>
+      <div class="card-demo">
+        <div class="acct-wrap"><button class="acct is-hover">
+        <span class="ai"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="8" cy="5.4" r="2.6"/><path d="M2.9 13.4c0-2.6 2.3-4.1 5.1-4.1s5.1 1.5 5.1 4.1"/></svg></span>
+        <span class="nm" style="color:var(--text-2)">未登录</span>
+        <span class="pts off">—</span></button><div class="acct-tip show">
+        <div class="th">
+          <div class="tv out">?</div>
+          <div><div class="tn">未登录</div><div class="tm">额度不进账号</div></div>
+        </div>
+        <div class="tb">
+          <div class="tr"><span class="k">今日已用</span><span class="v">—</span></div>
+          <div class="tr"><span class="k">本月已用</span><span class="v">—</span></div>
+          <div class="tr"><span class="k">余额</span><span class="v">—</span></div>
+        </div>
+        <div class="tf mute">登录后同步额度与设备</div>
+      </div></div>
+        <div class="tag" style="margin:10px 2px 0">悬停 · 未登录（数字全空，只给一句去哪）</div>
+      </div>
     </div>
   </section>
+
 
   <!-- ② nav 位置 -->
   <section>
