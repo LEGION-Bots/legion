@@ -1,0 +1,353 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>legion 架构 v6 · 持久化层（两个原语 + 六个模块）</title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  background: #08080a; color: #dcdce3;
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", Arial, sans-serif;
+  -webkit-font-smoothing: antialiased; padding: 34px 40px 70px;
+}
+.wrap { max-width: 1720px; margin: 0 auto; }
+.title { margin-bottom: 26px; }
+.title h1 { font-size: 22px; font-weight: 600; letter-spacing: .3px; }
+.title h1 span { font-size: 13px; color: #5f5f69; font-weight: 400; margin-left: 10px; }
+.title p { font-size: 12.5px; color: #6b6b75; margin-top: 7px; line-height: 1.65; max-width: 1200px; }
+.title p b { color: #b4b4bf; }
+
+.creed {
+  border: 1px solid rgba(245,165,36,.42); background: rgba(245,165,36,.055);
+  border-radius: 13px; padding: 15px 20px; margin-bottom: 30px;
+}
+.creed .k { font-size: 10.5px; letter-spacing: .9px; color: #8a7440; margin-bottom: 7px; }
+.creed .v { font-size: 15px; font-weight: 600; color: #f5a524; line-height: 1.5; }
+.creed .n { font-size: 12px; color: #8a8a94; margin-top: 8px; line-height: 1.75; }
+.creed .n b { color: #b4b4bf; }
+
+section { margin-top: 34px; }
+.sec-h { display: flex; align-items: baseline; gap: 11px; margin-bottom: 4px; }
+.sec-n {
+  width: 21px; height: 21px; flex: 0 0 21px; border-radius: 6px;
+  display: grid; place-items: center; font-size: 11px; font-weight: 600;
+  background: rgba(122,162,247,.12); color: #9db8f5; border: 1px solid rgba(122,162,247,.35);
+}
+.sec-h h2 { font-size: 15.5px; font-weight: 600; }
+.sec-sub { font-size: 12px; color: #6b6b75; line-height: 1.72; margin: 0 0 16px 32px; max-width: 1240px; }
+.sec-sub b { color: #b4b4bf; }
+.sec-sub code, td code, .note code, .box code {
+  font-family: ui-monospace, Menlo, monospace; font-size: 11px;
+  color: #8fc6e0; background: rgba(143,198,224,.08);
+  border: 1px solid rgba(143,198,224,.16); border-radius: 4px; padding: 0 4px;
+}
+
+.prims { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+.prim { border-radius: 13px; padding: 17px 20px; border: 1px solid #26262f; background: #101015; }
+.prim.p1 { border-color: rgba(122,162,247,.42); background: rgba(122,162,247,.05); }
+.prim.p2 { border-color: rgba(52,211,153,.38); background: rgba(52,211,153,.045); }
+.prim .ph { display: flex; align-items: center; gap: 9px; }
+.prim .badge { font-size: 10px; padding: 2px 7px; border-radius: 5px; letter-spacing: .5px; }
+.prim.p1 .badge { background: rgba(122,162,247,.14); color: #9db8f5; }
+.prim.p2 .badge { background: rgba(52,211,153,.13); color: #7fd8b4; }
+.prim .pn { font-size: 14.5px; font-weight: 600; }
+.prim.p1 .pn { color: #9db8f5; }
+.prim.p2 .pn { color: #7fd8b4; }
+.prim .pd { font-size: 11.5px; color: #7d7d87; line-height: 1.75; margin-top: 10px; }
+.prim .pd b { color: #b4b4bf; font-weight: 500; }
+.prim pre {
+  margin-top: 12px; padding: 11px 13px; border-radius: 8px;
+  background: #0a0a0e; border: 1px solid #202027;
+  font-family: ui-monospace, Menlo, monospace; font-size: 11.5px; line-height: 1.9;
+  color: #8a8a94; white-space: pre; overflow-x: auto;
+}
+.prim pre b { color: #dcdce3; font-weight: 500; }
+.prim pre i { color: #5f5f69; font-style: normal; }
+.prim pre .k { color: #c4a2f0; }
+.prim pre .f { color: #9db8f5; }
+
+.excl { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 14px; margin-top: 4px; }
+.ex {
+  border: 1px dashed #3a2a2a; border-radius: 11px; padding: 13px 15px;
+  background: rgba(224,49,49,.03);
+}
+.ex .xh { font-size: 12px; font-weight: 600; color: #d09090; margin-bottom: 6px; }
+.ex .xd { font-size: 11px; color: #7d7d87; line-height: 1.7; }
+.ex .xd b { color: #b4b4bf; font-weight: 500; }
+
+.tbl-box { border: 1px solid #26262f; border-radius: 13px; overflow: hidden; background: #101015; }
+table.t { width: 100%; border-collapse: collapse; font-size: 12px; }
+table.t th {
+  text-align: left; font-size: 10.5px; letter-spacing: .6px; color: #5f5f69;
+  font-weight: 500; padding: 9px 13px; border-bottom: 1px solid #26262f;
+}
+table.t td { padding: 11px 13px; border-bottom: 1px solid #1a1a20; vertical-align: top; line-height: 1.6; }
+table.t tr:last-child td { border-bottom: 0; }
+table.t td b { color: #e6e6ec; font-weight: 600; }
+.on { color: #7fd8b4; font-weight: 600; }
+.off { color: #4a4a52; }
+
+.flow {
+  border: 1px solid #26262f; border-radius: 13px; background: #101015;
+  padding: 20px 22px; font-family: ui-monospace, Menlo, monospace;
+  font-size: 11.5px; line-height: 2.05; color: #8a8a94; white-space: pre; overflow-x: auto;
+}
+.flow b { color: #dcdce3; font-weight: 500; }
+.flow i { color: #5f5f69; font-style: normal; }
+.flow .b1 { color: #9db8f5; }
+.flow .b2 { color: #7fd8b4; }
+.flow .b3 { color: #c4a2f0; }
+
+.rules { display: grid; grid-template-columns: repeat(auto-fit, minmax(620px, 1fr)); gap: 15px; }
+.rule { border: 1px solid #26262f; border-left: 3px solid #f5a524; border-radius: 11px; background: #101015; padding: 14px 17px; }
+.rule .rt { font-size: 12.5px; font-weight: 600; color: #e6e6ec; margin-bottom: 6px; }
+.rule .rd { font-size: 11.5px; color: #7d7d87; line-height: 1.72; }
+.rule .rd b { color: #b4b4bf; font-weight: 500; }
+.rule.grn { border-left-color: #7fd8b4; }
+.rule.red { border-left-color: #e09090; }
+.rule.blu { border-left-color: #9db8f5; }
+
+.pend {
+  border: 1px dashed rgba(224,49,49,.5); background: rgba(224,49,49,.045);
+  border-radius: 13px; padding: 16px 20px;
+}
+.pend .pt { font-size: 12.5px; font-weight: 600; color: #e09090; margin-bottom: 9px; }
+.pend li { font-size: 11.5px; color: #8a8a94; line-height: 1.85; margin-left: 18px; }
+.pend li b { color: #b4b4bf; }
+
+.foot { margin-top: 40px; padding-top: 16px; border-top: 1px solid #1a1a20; font-size: 11px; color: #4a4a52; line-height: 1.8; }
+.foot b { color: #6b6b75; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="title">
+    <h1>legion 架构 v6 · 持久化层<span>2026-10-18 · 讨论稿</span></h1>
+    <p>
+      v5 定了<b>数据放哪</b>；这一版定<b>程序怎么读写它</b>。
+      legion 的六个系统模块（todo / 日程 / 资料库 / 定时任务 / MCP / Skills）说到底是
+      「<b>本地持久数据 + 一点平台工具</b>」—— 只要这一层对了，六个模块就都是薄的。
+    </p>
+  </div>
+
+  <div class="creed">
+    <div class="k">核心判据</div>
+    <div class="v">持久化层不「替模块选存储」，只提供两个原语；模块自己组合。</div>
+    <div class="n">
+      ⚠️ <b>反面</b>：如果每个模块各自 open db、各自建表、各自迁移、各自扫目录，
+      同样的坑要踩六遍（连接管理 / schema 迁移 / 原子写）。<br>
+      ⚠️ <b>另一面（我踩过的）</b>：也不能把「扫描 / 索引 / 外部改动检测」抬进这层 ——
+      那是<b>资料库自己的事</b>。缓存跟着消费者走，别伪装成公共基础设施。
+    </div>
+  </div>
+
+  <section>
+    <div class="sec-h"><span class="sec-n">1</span><h2>两个原语 —— 就这两个，没有第三个</h2></div>
+    <div class="prims">
+      <div class="prim p1">
+        <div class="ph"><span class="badge">原语 ①</span><span class="pn">paths —— 路径注册表</span></div>
+        <div class="pd">
+          <b>一堆纯函数</b>，跨平台，能单测。对齐 ides 的 <code>paths.rs</code>：
+          347 行的路径解析模块，<b>没有扫描、没有索引、没有监听</b>。
+          持久化层对路径的职责就是「统一引用」—— 一个常量，不是一套机制。
+        </div>
+<pre><span class="f">data_root</span>()           <i>// ~/.legion</i>
+<span class="f">legion_db</span>()           <i>// &lt;data_root&gt;/legion.db</i>
+<span class="f">library_dir</span>()         <i>// ~/Documents/legion/library</i>
+<span class="f">workspace_dir</span>(agent) <i>// ~/Documents/legion/workspace/&lt;agent&gt;</i>
+<span class="f">skills_dir</span>()          <i>// ~/Documents/legion/skills</i>
+<span class="f">cron_dir</span>()            <i>// &lt;data_root&gt;/cron</i></pre>
+        <div class="pd" style="margin-top:10px">
+          ⚠️ 每个再提供一个 <b>纯函数版本</b>（参数化 root）为了可测 —— 不读环境、不读 HOME。
+        </div>
+      </div>
+
+      <div class="prim p2">
+        <div class="ph"><span class="badge">原语 ②</span><span class="pn">db —— 一个实例</span></div>
+        <div class="pd">
+          <b>一个 <code>legion.db</code>，启动时创建并持有</b>，其他模块只是访问这个实例读写。
+          这是 app 用 SQLite 的常见做法 —— 不是每个模块各开一个连接池。
+          <b>一个 db 多表</b>，事务能跨模块。
+        </div>
+<pre><b>legion-core/src/db/</b>
+├── <span class="k">mod.rs</span>          <i>// Database 实例（持有句柄）</i>
+└── <span class="k">migrations.rs</span>   <i>// schema 版本 + 顺序迁移</i>
+
+<i>// 模块自己建表，但用的是同一个实例</i>
+<span class="f">db</span>().migrate(<span style="color:#d0a05a">"todo"</span>, 1, |tx| { ... })?;</pre>
+        <div class="pd" style="margin-top:10px">
+          WAL 模式（多 agent 并发写）· <code>bundled</code>（SQLite 编进二进制，不依赖系统库）。
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="sec-h"><span class="sec-n">2</span><h2>⭐ 什么<b>不</b>属于这层 —— 划掉比加上更重要</h2></div>
+    <div class="sec-sub">
+      下面每一样我都曾想塞进持久化层，<b>全是加戏</b>。划掉的依据是「<b>有几个消费者？只有一个 ⇒ 放消费者自己那儿</b>」。
+    </div>
+    <div class="excl">
+      <div class="ex">
+        <div class="xh">✗ 目录扫描 / 索引</div>
+        <div class="xd">只有<b>资料库</b>要。而且几百个文件扫一遍是<b>毫秒级</b>，不需要缓存。索引层直接不要。</div>
+      </div>
+      <div class="ex">
+        <div class="xh">✗ 外部改动检测</div>
+        <div class="xd">只有资料库的管理界面要。<b>其他模块只需要一个 path 常量</b> —— 用户拿 Obsidian 改 md，那本来就是他的自由。</div>
+      </div>
+      <div class="ex">
+        <div class="xh">✗ DocStore 抽象</div>
+        <div class="xd">「命名目录 + 扫描规则」听着通用，实际<b>每个消费者用法都不同</b>。少一层概念就少一处漂移。</div>
+      </div>
+      <div class="ex">
+        <div class="xh">✗ 第三方 MCP app 的数据</div>
+        <div class="xd">它们自己管自己的持久化，<b>不归我们</b>。我们只存「<b>怎么连它</b>」：命令 / 参数 / 环境 / 启用状态。</div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="sec-h"><span class="sec-n">3</span><h2>六个模块 —— 谁用 db，谁只要路径</h2></div>
+    <div class="sec-sub">
+      判据：<b>写入模式</b>决定原语。高频 / 局部 / 要查询 ⇒ db；人为主 / 成块 / 要能直接打开就懂 ⇒ 文件。
+      ⚠️ <b>没有纯文档式的模块</b>，只有「记录少 / 内容多」的模块。
+    </div>
+    <div class="tbl-box">
+      <table class="t">
+        <tr>
+          <th style="width:15%">模块</th>
+          <th style="width:10%">db</th>
+          <th style="width:17%">路径</th>
+          <th style="width:27%">db 里存什么</th>
+          <th>为什么</th>
+        </tr>
+        <tr>
+          <td><b>Todo</b></td>
+          <td class="on">✅ 用</td>
+          <td class="off">—</td>
+          <td>待办记录（内容、状态、时间）</td>
+          <td>agent 会频繁勾选 / 增删 / 按状态查 ⇒ <b>局部小写 + 要查询</b></td>
+        </tr>
+        <tr>
+          <td><b>日程</b></td>
+          <td class="on">✅ 用</td>
+          <td class="off">—</td>
+          <td>日程记录（标题、起止、重复规则）</td>
+          <td>要按日期区间查（「这周有什么」）⇒ 数据库的强项</td>
+        </tr>
+        <tr>
+          <td><b>定时任务</b></td>
+          <td class="on">✅ 用</td>
+          <td><code>cron_dir()</code></td>
+          <td>启用状态、下次运行、上次结果</td>
+          <td><b>记录 + 内容</b>两个面：状态进 db，<b>脚本是文件</b>（用户要能打开改）</td>
+        </tr>
+        <tr>
+          <td><b>MCP 管理器</b></td>
+          <td class="on">✅ 用</td>
+          <td class="off">—</td>
+          <td>我们怎么连它：命令 / 参数 / 环境 / 启用</td>
+          <td>⚠️ <b>不是</b> MCP app 的数据 —— 那归它自己</td>
+        </tr>
+        <tr>
+          <td><b>资料库</b></td>
+          <td class="off">—</td>
+          <td><code>library_dir()</code></td>
+          <td class="off">（不存）</td>
+          <td><b>文件是唯一真相</b>。扫目录 / 搜索都是一次性的，用完就丢</td>
+        </tr>
+        <tr>
+          <td><b>Skills 管理器</b></td>
+          <td class="off">—</td>
+          <td><code>skills_dir()</code></td>
+          <td class="off">（第一版不存）</td>
+          <td>只干四件事：<b>用户放进去 · agent 搜到 · 加载 · 删除</b>。内容就是文件本身</td>
+        </tr>
+      </table>
+    </div>
+    <div class="note" style="margin:13px 0 0 32px; font-size:11.5px; color:#6b6b75; line-height:1.75">
+      ⚠️ <b>sqlite 的代价要说清楚</b>：用户不能像 md 那样直接用编辑器改 todo。
+      接受这个代价（编辑本来该在界面里做），但要记着 —— 这是<b>选择</b>，不是忘了。
+    </div>
+  </section>
+
+  <section>
+    <div class="sec-h"><span class="sec-n">4</span><h2>整体形状 —— 模块组合，不是继承</h2></div>
+    <div class="flow"><b>crates/legion-core/src/</b>
+├── <span class="b1">paths.rs</span>              <i>⭐ 原语①：路径注册表（纯函数，可单测）</i>
+├── <span class="b2">db/</span>                   <i>⭐ 原语②：一个 legion.db 实例</i>
+│   ├── mod.rs              <i>// Database（启动建好，持有句柄）</i>
+│   └── migrations.rs       <i>// 版本号 + 顺序迁移</i>
+│
+├── <span class="b3">todo/</span>                 <i>// 用 db：自己建表 + 自己的 SQL</i>
+├── <span class="b3">schedule/</span>             <i>// 用 db</i>
+├── <span class="b3">cron/</span>                 <i>// 用 db + paths::cron_dir()</i>
+├── <span class="b3">mcp/</span>                  <i>// 用 db（存"怎么连它"）</i>
+├── <span class="b3">library/</span>              <i>// 只用 paths::library_dir() + 自己扫</i>
+└── <span class="b3">skills/</span>               <i>// 只用 paths::skills_dir() + 自己扫</i>
+
+<i>// ⚠️ 模块之间不互相依赖；都只向下依赖两个原语</i>
+<i>// ⚠️ 这层绝不依赖 tauri（铁律：cargo test -p legion-core 能单跑）</i></div>
+  </section>
+
+  <section>
+    <div class="sec-h"><span class="sec-n">5</span><h2>四条纪律</h2></div>
+    <div class="rules">
+      <div class="rule blu">
+        <div class="rt">① 一个实例，不是六个连接</div>
+        <div class="rd">
+          Legion 启动<b>创建并持有</b> <code>legion.db</code>；模块只是访问这个实例。
+          好处：事务能跨模块（删 agent 连带清它的 todo）· 备份是拷一个文件 · 连接只有一份。
+          代价：<b>迁移要统一管</b>（版本号 + 顺序迁移，六个模块改同一处）。
+        </div>
+      </div>
+      <div class="rule grn">
+        <div class="rt">② 路径是常量，不是机制</div>
+        <div class="rd">
+          <code>paths.rs</code> 里全是 <code>pub fn xxx_dir() -&gt; PathBuf</code>。
+          <b>没扫描、没索引、没监听</b> —— 那是消费者的活。
+          判据：<b>只有一个消费者的能力，放消费者自己那儿。</b>
+        </div>
+      </div>
+      <div class="rule">
+        <div class="rt">③ 文件是真相（对文档式模块）</div>
+        <div class="rd">
+          资料库 / skills 的内容就是文件本身，<b>没有第二份真相</b>。
+          路径也<b>不算「导入」</b> —— 用户拿 Finder 丢文件进来，模块下次扫就看见了。
+        </div>
+      </div>
+      <div class="rule red">
+        <div class="rt">④ 这层不认识「agent」</div>
+        <div class="rd">
+          持久化层只认 <b>root 路径 + 表名</b>。agent 隔离是靠<b>传进去的路径不同</b>
+          （<code>workspace_dir(agent)</code>），不是靠这层里写 <code>if agent == ...</code>。
+          判据：<b>加一个 agent，这层一行都不用改。</b>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="sec-h"><span class="sec-n">6</span><h2>还没定的</h2></div>
+    <div class="pend">
+      <div class="pt">⚠️ 这些还没拍，别按它们写代码</div>
+      <ul>
+        <li><b>各表的具体字段</b>（todo / 日程 / cron / mcp）—— 要一个个定；字段会变，所以先定「哪层管什么」。</li>
+        <li><b>skills 的「启用 / 禁用」要不要进 db</b>：第一版我主张<b>不做</b>（别提前加状态）。</li>
+        <li><b>迁移失败怎么办</b>（版本比程序新 / 迁移中途崩）：策略未定。</li>
+        <li><b>chat 表算不算这层</b>：聊天记录也在 <code>legion.db</code>，但它属于 agent 运行时，可能不归这层管。</li>
+      </ul>
+    </div>
+  </section>
+
+  <div class="foot">
+    <b>阿呆（tckm.dai）· 2026-10-18</b> · 讨论稿<br>
+    承接：<a href="./v5-data-layout.html" style="color:#6b6b75">v5 数据布局</a>（数据放哪、谁能碰）<br>
+    ⚠️ 版本只增不改：v1–v5 留在原处。
+  </div>
+
+</div>
+</body>
+</html>
