@@ -1,0 +1,212 @@
+---
+name: platform-module-dev
+description: **给 legion 加一个「平台模块」（我的待办 / 我的日程 / 资料库 / 定时任务 / MCP / Skills）的完整开发指引**（2026-10-18 沉淀，todo 全链路已跑通：SQLite → core 仓储 → IPC → 界面）。含：这东西跟「平台工具」「工作台」怎么分 · 五步落地 · ⭐ PlatformPanel 外壳 + 注册表路由（加第七个模块只改一处）· store 该放什么 · 四态（空/有内容/加载/错误）· ⭐ 设计稿对齐清单（两层头部怎么分、token 必须先 grep）· 7 个真踩过的坑。**触发场景：要做/改任何平台模块的界面、要动 PlatformPanel.svelte / platform/registry.ts / App.svelte 的主区域分支、或遇到「面板底部一大片空白」「操作按钮离内容很远」「图标没出来」时 load。**
+---
+
+# 平台模块开发指引（legion）
+
+> 2026-10-18 沉淀。「我的待办」是第一个真实现，全链路跑通了：SQLite → core → IPC → 界面。
+> 接下来还有 5 个模块照这个来 —— **别自己发明形状**。
+
+---
+
+## 0. 先分清三个东西（混了就做错）
+
+| | 是什么 | 谁消费 | 例子 |
+|---|---|---|---|
+| **平台工具** | 给 **agent** 调的能力（provider 注入，非 MCP） | agent | `legion_theme` / `legion_show` |
+| **平台模块** | 给 **人** 用的管理界面 | 用户 | 我的待办 / 资料库 |
+| **工作台** | 会话内的 MCP app（iframe） | 用户 + agent | 侧栏挂载的第三方 app |
+
+→ 平台工具看 `platform-tool-dev`。**本文只讲平台模块。**
+
+⭐ 判据：**点了是「替换主区域」还是「弹窗」** ——
+设置 = 改配置、改完就走 ⇒ **覆盖层**；
+平台模块 = 管理我的东西、得待着 ⇒ **整个 stage 替换**（v9 设计稿定的）。
+
+---
+
+## 1. 五步落地（顺序别乱）
+
+```
+① core：domain 类型 + 迁移 + 仓储（有单测）
+② IPC：contract.ts → mock → tauri command
+③ 前端纯函数：model.ts（分组/排序/文案推导，有单测）
+④ store：薄薄一层，调 IPC + 接 $state
+⑤ 组件：PlatformPanel 外壳 + 内容
+⑥ 注册表：platform/registry.ts 加一行
+```
+
+**① 和 ③ 是同一件事的两半**：core 那份管「数据怎么存」，前端那份管「界面怎么摆」。
+判据：**能写成纯函数的一律别放进组件** —— 放组件就只能点着看，写不出单测。
+
+---
+
+## 2. ⭐ 外壳：PlatformPanel（六个模块共用）
+
+```svelte
+<PlatformPanel title={t().todo.title}>
+  <!-- 内容根元素给 flex:1; min-height:0 就能撑满 -->
+  <div class="tbody">...</div>
+</PlatformPanel>
+```
+
+### 两条硬约束（只给内容区）
+
+1. **左内边距 18px**（跟标题文字对齐）
+2. **自己滚**，标题栏不滚
+
+### ⚠️⚠️ 一条会让布局塌掉的坑
+
+`PlatformPanel` 的 `.panel-body` **必须是 `display:flex; flex-direction:column`**。
+不是 flex 容器 ⇒ 模块内部所有 `flex:1` 静默失效 ⇒ 内容只按自身高度长，
+**底部一大片空白**（实测：面板 817px、内容区只有 388px，而且不报错）。
+
+### ⚠️ 不要再套一层卡片
+
+`stage` 本身已经是浮起的 card（`--shadow-card`），再套一层会「卡中卡」，视觉上塌。
+
+### ⚠️ 两层头部怎么分工（v10 设计稿定的）
+
+```
+PlatformPanel 标题栏（42px）  ← 只放模块名「我的待办」
+内容区头部（各模块自己画）     ← ● 色点 + 当前项名 + 计数 + ⭐操作（筛选/新建）
+```
+
+**操作放内容头，不放面板头。** 放面板头会让「+ 新建」被 `flex:1` 推到最右边，
+离它作用的内容很远 —— 那是错的，不是风格问题。
+
+---
+
+## 3. ⭐ 注册表路由（别写 if 树）
+
+```ts
+// src/lib/platform/registry.ts
+export const platformModules: PlatformModule[] = [
+  { id: "todo", component: TodoPanel },
+];
+export function moduleFor(id: string): Component | null { ... }
+```
+
+```svelte
+<!-- App.svelte：判断顺序必须是这个 -->
+{#if activeNav === "dev"}          ← 调试面板
+{:else if 设置覆盖层}
+{:else if activeModule}            ← 查表命中 ⇒ 替换 stage
+{:else}                            ← 默认：聊天 + 工作台
+```
+
+判据：**加第七个模块只改 registry 一行**，不动 `App.svelte`。
+
+⚠️ **没做的模块不要登记**（不登记「灰条占位」）—— 点了出现空白面板比「点不动」更让人困惑。
+不在表里的 nav id 自然 fallback 到 stage。
+
+---
+
+## 4. store 放什么、不放什么
+
+| 放 store（`.svelte.ts`） | 放组件（`$state`） |
+|---|---|
+| 选中项 / 筛选 / 滚动位置 | 输入框内容 / 展开收起 / hover |
+| 从 IPC 拿到的数据 / 加载态 / 错误 | —— |
+
+⭐ **判据：切走再切回要不要回到原处？** 要 ⇒ store。
+（组件卸载会丢 `$state` —— 这是「点 agent 回聊天、再点回来」时暴露的坑。）
+
+⚠️ **一个状态表达三种视图**，别拆两个 store：
+
+```ts
+type Selection =
+  | { kind: "smart"; view: ... }   // 智能视图
+  | { kind: "list"; id: string }   // 列表视图
+  | { kind: "group"; id: string }; // 看板视图
+```
+
+拆成 `selectedList` + `selectedGroup` 一定会同时有值。
+
+---
+
+## 5. 四态：空 / 有内容 / 加载 / 错误
+
+⚠️ **空 ≠ 错误。合并等于对用户撒谎。**
+
+| 态 | 怎么做 |
+|---|---|
+| 空 | 一句话说这是什么 + 一个明确的第一个动作。**不画灰色假列表** |
+| 有内容 | 正常 |
+| 加载 | 骨架或一行提示；**不显示计数**（还不知道几条） |
+| 错误 | 如实报错原文 + 重试按钮。**绝不假装成空列表** |
+
+⭐ 推论（做 todo 时踩过）：**数据库起不来时不要用内存库兜底** ——
+那样命令会「成功返回空列表」，等于告诉用户「你没有任何待办」。
+用 `Ready(Db) / Broken(String)` 这种能表达「坏了 + 原因」的状态，命令如实报错。
+
+---
+
+## 6. ⭐ 设计稿对齐清单（落地前逐条做）
+
+1. **token 先 grep，再写**
+   ```
+   grep -n "grp-1\|grp-2" src/app.css
+   ```
+   ⚠️ 设计稿是**独立 HTML，自有一套 token**，跟 `app.css` 不是一套。
+   我在 v10 里定义了 `--grp-1..4`，落地时**直接用了，忘了它不在 app.css 里** —— 第二次踩同一个坑。
+2. **图标逐字抄设计稿**，别自己「照着写个大概」。
+   我第一版写了 `"M12 7v5l3 2 / circle"`（根本不是合法 path），而且**定义了变量却一次没用**。
+3. **两层头部分工**（见 §2）。
+4. **容器撑满**：看板/等高列这类，父级必须是 flex 容器 + `min-height:0`，
+   否则子元素的 `height:100%` 算不准（实测：三列挂在半空中）。
+5. **计数必须和实际条目数一致** —— 写「6 项」但只有 4 张卡片是**谎报数据**。
+
+---
+
+## 7. 坑表（都是真踩过的）
+
+| 现象 | 根因 | 修法 |
+|---|---|---|
+| **底部一大片空白**，内容不撑满 | `PlatformPanel` 的 `.panel-body` 不是 flex 容器 | 加 `display:flex; flex-direction:column` |
+| **三列挂在半空中**（看板只有卡片高） | 滚动容器在祖先上，`height:100%` 参照的是内容高度 | 滚动下沉到内层 `.cbody`；看板模式 `overflow:hidden` |
+| **「+ 新建」离内容很远** | 操作放进了面板头，被 `flex:1` 推到底 | 操作进内容头 |
+| **图标没出来** | 定义了 `icons` 变量，模板没用；且 path 是残废的 | 逐字抄设计稿；写 `icons.ts` 单文件 |
+| **色值校验挂了** | 用了设计稿 token（`--grp-*`）但 app.css 里没有 | 先 grep 再加 |
+| **`{@const}` 报错** | 它必须是 `{#if}` / `{#snippet}` 的直接子元素 | 提到条件分支的第一行 |
+| **i18n 校验挂了** | 夹具假数据（"买猫粮"）被当成 UI 文案 | 登记进 `scripts/check-i18n.mjs` 的 `EXEMPT_FILES`；⚠️ 只豁免 `mock.ts`，组件不豁免 |
+| **纯函数里写中文** | `dueLabel` 直接返回「今天」 | 改成**注入文案参数**（`labels: DueLabels`），纯函数不碰 i18n |
+
+---
+
+## 8. 交付前
+
+```bash
+cd crates/legion-webui
+npm run typecheck && npx svelte-check   # ⚠️ 两个都要跑
+npm test
+npm run check:tokens && npm run check:i18n
+
+cd ../.. && cargo test -p legion-core && cargo clippy -p legion-core --all-targets
+# 改了 src-tauri ⇒ cargo check -p legion-webui --all-targets
+```
+
+然后**快通道实测**（agent 自己能做）：
+```bash
+npm run dev   # 1420
+```
+用 CDP 断言：点 nav → 面板出现、点 list → 列表、点 group → 看板、
+`?scenario=empty|error` 切场景、量 DOM 高度确认撑满。
+
+⚠️ **慢通道（真 SQLite + 文件系统）agent 验不了**（macOS WKWebView 无 CDP）——
+那是人肉活，要明说。
+
+---
+
+## NOTE
+
+- **2026-10-18**：本 skill 从「我的待办」这一天沉淀（`2f83267` 持久化层 → `ec0b880` todo 全链路）。
+  **最贵的三条**：① `panel-body` 缺 flex 导致布局静默塌掉（不报错，只是空白）
+  ② 设计稿 token 不在 `app.css` 里（**同一个坑第二次踩**，上一版 skill 已记过）
+  ③ 定义了变量却没用（`icons`）—— **写和用之间要自己对一眼**。
+- **2026-10-18**：**「我写了」不等于「它生效了」**。图标、色点、头部结构都是这个形状：
+  代码里有、界面没变。判据：改完必须**在 DOM 里数一遍**（`querySelectorAll('.ic svg').length`），
+  别靠「我看了一眼代码，写对了」。
+- **2026-10-18**：**HMR 会让人误判**。改了 CSS 但 DOM 结构还是旧的 ⇒
+  先 `location.reload()` 再断言，否则你在验上一版。
