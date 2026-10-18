@@ -1,0 +1,686 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>legion UI · v8 · 账户 tab 进设置（panel 设计）</title>
+<!--
+  ════════════════════════════════════════════════════════════════
+  v8 · 账户 tab 进设置 —— panel 设计稿（2026-10-18）
+
+  ## 这一稿要回答的三个问题
+  1. 侧栏底部的「账户」入口长什么样（nav item → 状态卡片）
+  2. 账户 tab 在设置 nav 里放哪（最上 / 最下，待煊拍）
+  3. 账户 panel 的内容骨架 + 三种状态
+
+  ## 核心判据
+  ⭐ **设置的本质是「改了会变」。**
+     可配置（登录/退出、改密码、设备、通知）→ 归本 tab；
+     只能看（余额、用量）→ 余额留这是合理的（它是「我」的一部分），
+     但**流水明细属于另一个界面（账单/用量）**，别让本 tab 长成容器。
+
+  ⭐ **nav item 是目的地，账户是快捷方式。** 混在一个数组里会立刻撞上
+     「点了账户，高亮算谁的」这个假问题。
+
+  ## 底子
+  token / sheet 尺寸（1120×720）/ nav 样式 全部沿用 main/v7。
+  ⚠️ 版本只增不改：v7 留在原处，本稿是新增。
+
+  ## 署名
+  阿呆（tckm.dai）· 2026-10-18
+  ════════════════════════════════════════════════════════════════
+-->
+<style>
+:root{
+  color-scheme: light dark;
+  --bg:        light-dark(#e6e6ea, #08080a);
+  --sunken-2:  light-dark(#ebebee, #0d0d11);
+  --sunken:    light-dark(#f0f0f3, #101015);
+  --app-bg:    light-dark(#f4f4f7, #0f0f13);
+  --pane:      light-dark(#f9f9fb, #14141a);
+  --pane-2:    light-dark(#ffffff, #1c1c23);
+  --hover:     light-dark(#eef0f4, #23232b);
+  --border-soft:   light-dark(#ededf0, #202027);
+  --border:        light-dark(#e2e2e7, #232329);
+  --border-strong: light-dark(#d4d4da, #2a2a33);
+  --border-hi:     light-dark(#b8b8c2, #3a3a45);
+  --text-1: light-dark(#16161c, #e6e6ec);
+  --text-2: light-dark(#4a4a55, #a5a5b1);
+  --text-3: light-dark(#6b6b75, #8f8f99);
+  --text-4: light-dark(#8a8a94, #6b6b75);
+  --text-5: light-dark(#a8a8b2, #4d4d57);
+  --accent:      light-dark(#9c6400, #f5a524);
+  --accent-soft: light-dark(rgba(156,100,0,.12), rgba(245,165,36,.14));
+  --accent-hi:   light-dark(rgba(156,100,0,.2),  rgba(245,165,36,.18));
+  --accent-line: light-dark(rgba(156,100,0,.45), rgba(245,165,36,.45));
+  --ok:     light-dark(#1e7a44, #6fae86);
+  --danger: light-dark(#c0392b, #e06c75);
+  --info:   light-dark(#1a6f9c, #8fc6e0);
+  --r-win:14px; --r-pane:12px; --r-item:10px; --r-sm:8px;
+  --font-sans:-apple-system,BlinkMacSystemFont,"PingFang SC","Helvetica Neue",Arial,sans-serif;
+  --fs-base:13px;
+}
+:root[data-theme="light"]{ color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+
+
+*{ box-sizing:border-box; margin:0; padding:0; }
+body{
+  background:var(--bg); color:var(--text-1);
+  font-family:var(--font-sans); font-size:var(--fs-base);
+  -webkit-font-smoothing:antialiased;
+}
+.page{ max-width:1840px; margin:0 auto; padding:32px 40px 90px; }
+
+.phead{ margin-bottom:30px; }
+.kicker{
+  display:inline-block; font-size:11px; letter-spacing:.08em; color:var(--accent);
+  background:var(--accent-soft); border:1px solid var(--accent-line);
+  padding:3px 9px; border-radius:99px; margin-bottom:12px;
+}
+.phead h1{ font-size:22px; font-weight:600; letter-spacing:-.01em; }
+.phead .sub{ margin-top:9px; font-size:13px; color:var(--text-2); line-height:1.7; max-width:980px; }
+.phead .sub b{ color:var(--text-1); font-weight:600; }
+
+section{ margin-top:46px; }
+.sec-h{ display:flex; align-items:baseline; gap:12px; margin-bottom:6px; }
+.sec-n{
+  width:22px; height:22px; flex:0 0 22px; border-radius:7px;
+  display:grid; place-items:center; font-size:11.5px; font-weight:600;
+  background:var(--accent-soft); color:var(--accent); border:1px solid var(--accent-line);
+}
+.sec-h h2{ font-size:16px; font-weight:600; }
+.sec-sub{ font-size:12.5px; color:var(--text-3); line-height:1.65; margin:0 0 18px 34px; max-width:1080px; }
+.sec-sub code, .notes code, table.bound code{
+  font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:11.5px;
+  background:var(--sunken); border:1px solid var(--border); border-radius:5px; padding:1px 5px;
+  color:var(--text-2);
+}
+
+/* ── 侧栏卡片三态 ── */
+.cards{ display:flex; gap:22px; flex-wrap:wrap; align-items:flex-start; }
+.card-demo{
+  width:272px; flex:0 0 272px;
+  background:var(--app-bg); border-radius:var(--r-pane);
+  padding:10px; border:1px solid var(--border);
+}
+.card-demo .tag{ font-size:11px; color:var(--text-4); margin:0 2px 8px; letter-spacing:.03em; }
+
+.acct{
+  width:100%; display:flex; align-items:center; gap:10px;
+  padding:8px 9px; border:1px solid transparent; border-radius:var(--r-item);
+  background:transparent; cursor:pointer; font-family:inherit; text-align:left;
+}
+.acct:hover{ background:var(--hover); border-color:var(--border); }
+.acct .av{
+  width:30px; height:30px; flex:0 0 30px; border-radius:9px;
+  display:grid; place-items:center; font-size:12.5px; font-weight:600;
+  background:var(--accent-soft); color:var(--accent);
+}
+.acct .av.out{ background:transparent; border:1px dashed var(--border-hi); color:var(--text-5); }
+.acct .meta{ flex:1; min-width:0; }
+.acct .nm{ font-size:12.5px; color:var(--text-1); line-height:1.35; }
+.acct .sub{ display:flex; align-items:center; gap:6px; margin-top:2px; }
+.acct .pts{
+  font-size:10.5px; font-variant-numeric:tabular-nums;
+  color:var(--text-3); background:var(--sunken);
+  border:1px solid var(--border); border-radius:99px; padding:1px 7px;
+}
+.acct .pts.warn{ color:var(--accent); background:var(--accent-soft); border-color:var(--accent-line); }
+.acct .pts.off{ color:var(--text-5); background:transparent; }
+.acct .chev{ color:var(--text-5); font-size:13px; }
+
+/* ── sheet 并排（自适应列宽，JS 算缩放） ── */
+/* 网格自适应：宽屏三张并排，窄屏自动换行（每列等宽，不会出现"某张特别大"） */
+.sheets{ display:grid; grid-template-columns:repeat(auto-fit, minmax(430px, 1fr)); gap:22px; align-items:start; }
+.stat{ min-width:0; }
+.stat .slot{
+  width:100%; aspect-ratio:1120/720; position:relative;
+  border-radius:var(--r-pane); overflow:hidden; cursor:zoom-in;
+  box-shadow:0 18px 48px rgba(0,0,0,.3), 0 0 0 1px var(--border-strong);
+  background:var(--pane);
+}
+.stat .slot:hover{ box-shadow:0 18px 48px rgba(0,0,0,.3), 0 0 0 1px var(--accent-line); }
+.stat .slot::after{
+  content:"⤢ 点开看细节"; position:absolute; right:9px; top:9px; z-index:2;
+  font-size:10.5px; padding:2px 7px; border-radius:99px;
+  background:rgba(0,0,0,.55); color:#fff; opacity:0; transition:opacity .15s;
+}
+.stat .slot:hover::after{ opacity:1; }
+.stat .frame{ width:1120px; height:720px; transform-origin:top left; }
+.stat .cap{ margin-top:10px; font-size:11.5px; color:var(--text-2); line-height:1.55; }
+.stat .cap b{ color:var(--text-1); font-weight:600; }
+
+/* 放大查看 */
+.zoom{
+  position:fixed; inset:0; z-index:999; display:none;
+  background:rgba(0,0,0,.82); align-items:center; justify-content:center;
+  padding:24px;
+}
+.zoom.open{ display:flex; }
+.zoom .z-inner{
+  width:1120px; height:720px; border-radius:var(--r-pane); overflow:hidden;
+  box-shadow:0 40px 120px rgba(0,0,0,.6), 0 0 0 1px var(--border-strong);
+  background:var(--pane); transform-origin:center center;
+}
+.zoom .z-close{
+  position:absolute; right:26px; top:22px; width:36px; height:36px; border-radius:10px;
+  border:1px solid rgba(255,255,255,.25); background:rgba(0,0,0,.4); color:#fff;
+  font-size:16px; cursor:pointer;
+}
+
+/* ════ 设置 sheet（1:1） ════ */
+.s-sheet{ width:1120px; height:720px; background:var(--pane); display:flex; flex-direction:column; overflow:hidden; }
+.s-sheet-head{
+  height:50px; flex:0 0 50px; display:flex; align-items:center; gap:10px;
+  padding:0 14px 0 18px; border-bottom:1px solid var(--border);
+}
+.s-sheet-head .s-title{ font-size:13.5px; font-weight:600; }
+.s-sheet-head .s-sp{ flex:1; }
+.s-x{ width:26px; height:26px; border-radius:7px; border:0; background:transparent; color:var(--text-3); font-size:13px; cursor:pointer; }
+.s-sheet-body{ flex:1; min-height:0; display:flex; }
+
+.s-set-nav{ width:196px; flex:0 0 196px; padding:12px 10px; border-right:1px solid var(--border); display:flex; flex-direction:column; gap:2px; }
+.s-set-nav .s-grp{ font-size:11px; color:var(--text-4); padding:9px 8px 6px; letter-spacing:.05em; }
+.s-nav-item{
+  display:flex; align-items:center; gap:9px; width:100%; text-align:left;
+  padding:7px 10px; border:0; background:transparent; border-radius:var(--r-sm);
+  color:var(--text-2); font:inherit; font-size:12.5px; cursor:pointer;
+}
+.s-nav-item.on{ background:var(--accent-soft); color:var(--accent); font-weight:600; }
+.s-nav-item.soon{ color:var(--text-5); }
+.s-nav-item .s-ic{ width:15px; text-align:center; }
+.s-nav-item .s-tag{ margin-left:auto; font-size:10px; color:var(--text-5); }
+
+.s-set-main{ flex:1; min-width:0; overflow:auto; padding:23px 30px 26px; }
+.s-set-main h2{ font-size:15px; font-weight:600; margin:0 0 4px; }
+.s-set-main .sub{ font-size:12px; color:var(--text-3); margin:0 0 12px; }
+
+.id-block{
+  display:flex; align-items:center; gap:14px; padding:13px 18px;
+  border-radius:var(--r-pane); background:var(--sunken); border:1px solid var(--border);
+}
+.id-block .big-av{
+  width:48px; height:48px; flex:0 0 48px; border-radius:14px;
+  display:grid; place-items:center; font-size:19px; font-weight:600;
+  background:var(--accent-soft); color:var(--accent);
+}
+.id-block .big-av.out{ background:transparent; border:1px dashed var(--border-hi); color:var(--text-5); font-size:13px; }
+.id-block .who{ flex:1; min-width:0; }
+.id-block .who .n{ font-size:14.5px; font-weight:600; }
+.id-block .who .m{ font-size:11.5px; color:var(--text-3); margin-top:3px; display:flex; gap:8px; align-items:center; }
+.pill{
+  font-size:10.5px; padding:1px 7px; border-radius:99px;
+  background:var(--pane-2); border:1px solid var(--border); color:var(--text-3);
+}
+.pill.ok{ color:var(--ok); border-color:rgba(111,174,134,.35); background:rgba(111,174,134,.1); }
+
+.btn{
+  padding:6px 13px; border-radius:var(--r-sm); border:1px solid var(--border-strong);
+  background:var(--pane-2); color:var(--text-2); font:inherit; font-size:12px; cursor:pointer;
+}
+.btn.pri{ background:var(--accent); border-color:var(--accent); color:light-dark(#fff,#1a1207); font-weight:600; }
+.btn.danger{ color:var(--danger); border-color:rgba(224,108,117,.4); background:transparent; }
+.btn.sm{ padding:4px 10px; font-size:11.5px; }
+.btn.ghost{ background:transparent; }
+
+.s-row{ display:flex; align-items:center; gap:20px; padding:11px 0; border-top:1px solid var(--border-soft); }
+.s-lab{ flex:1; min-width:0; }
+.s-lab .t{ font-size:12.5px; color:var(--text-1); }
+.s-lab .d{ font-size:11.5px; color:var(--text-4); margin-top:2px; }
+.s-lab .d.warn{ color:var(--accent); }
+.s-grp-title{
+  font-size:11px; color:var(--text-4); letter-spacing:.05em;
+  margin:15px 0 2px; padding-top:9px; border-top:1px solid var(--border);
+}
+
+.quota{ margin-top:7px; }
+.quota .bar{ height:5px; border-radius:99px; background:var(--sunken-2); overflow:hidden; }
+.quota .bar i{ display:block; height:100%; background:var(--accent); border-radius:99px; }
+.quota .bar i.warn{ background:var(--danger); }
+.quota .lb{ display:flex; justify-content:space-between; font-size:11px; color:var(--text-4); margin-top:5px; }
+
+.alert{
+  display:flex; align-items:center; gap:10px; margin-top:14px;
+  padding:10px 13px; border-radius:var(--r-sm);
+  background:var(--accent-soft); border:1px solid var(--accent-line);
+  font-size:12px; color:var(--text-1);
+}
+.alert .ic{ color:var(--accent); }
+.alert .sp{ flex:1; }
+
+.gate{ text-align:center; padding:34px 20px 26px; }
+.gate .g-ic{
+  width:52px; height:52px; margin:0 auto 14px; border-radius:16px;
+  display:grid; place-items:center; font-size:22px;
+  background:var(--sunken); border:1px dashed var(--border-hi); color:var(--text-4);
+}
+.gate h3{ font-size:14.5px; font-weight:600; margin-bottom:6px; }
+.gate p{ font-size:12.5px; color:var(--text-3); line-height:1.7; max-width:420px; margin:0 auto 18px; }
+.gate .acts{ display:flex; gap:10px; justify-content:center; }
+.gate .note{ margin-top:16px; font-size:11px; color:var(--text-5); }
+
+.dim{ opacity:.46; }
+
+.lnk{
+  color:var(--accent); cursor:pointer; text-decoration:none;
+  border-bottom:1px dashed var(--accent-line); padding-bottom:1px;
+}
+.lnk.danger{ color:var(--danger); border-bottom-color:rgba(224,108,117,.5); }
+.danger-line{
+  font-size:11.5px; color:var(--text-4); padding:7px 0 0;
+  border-top:1px solid var(--border-soft); margin-top:4px;
+}
+
+.dev{ display:flex; align-items:center; gap:10px; padding:9px 0; border-top:1px solid var(--border-soft); }
+.dev:first-of-type{ border-top:0; }
+.dev .d-ic{
+  width:26px; height:26px; flex:0 0 26px; border-radius:7px; display:grid; place-items:center;
+  background:var(--sunken); border:1px solid var(--border); font-size:12px; color:var(--text-3);
+}
+.dev .d-meta{ flex:1; min-width:0; }
+.dev .d-n{ font-size:12.5px; }
+.dev .d-s{ font-size:11px; color:var(--text-4); margin-top:1px; }
+
+.sw{ width:34px; height:19px; border-radius:99px; background:var(--border-strong); position:relative; flex:0 0 34px; }
+.sw i{ position:absolute; top:2px; left:2px; width:15px; height:15px; border-radius:50%; background:var(--pane-2); }
+.sw.on{ background:var(--accent); }
+.sw.on i{ left:auto; right:2px; }
+
+/* nav 位置对比 */
+.navcmp{ display:flex; gap:26px; flex-wrap:wrap; }
+.navbox{
+  width:296px; flex:0 0 296px; background:var(--pane);
+  border:1px solid var(--border-strong); border-radius:var(--r-pane); overflow:hidden;
+}
+.navbox .nb-head{
+  padding:9px 14px; font-size:11.5px; color:var(--text-2);
+  border-bottom:1px solid var(--border); display:flex; gap:8px; align-items:center;
+}
+.navbox .nb-head .rec{ color:var(--accent); font-weight:600; font-size:10.5px; }
+.navbox .nb-body{ padding:10px 8px; }
+.navbox .s-set-nav{ width:auto; border:0; padding:0; }
+
+table.bound{ width:100%; border-collapse:collapse; font-size:12.5px; margin-top:8px; }
+table.bound th{
+  text-align:left; font-size:11px; letter-spacing:.04em; color:var(--text-4);
+  font-weight:500; padding:8px 12px; border-bottom:1px solid var(--border);
+}
+table.bound td{ padding:10px 12px; border-bottom:1px solid var(--border-soft); vertical-align:top; }
+table.bound td.y{ color:var(--ok); }
+table.bound td.n{ color:var(--danger); }
+
+.notes{
+  background:var(--pane); border:1px solid var(--border-strong);
+  border-left:3px solid var(--accent);
+  border-radius:var(--r-pane); padding:18px 22px;
+}
+.notes .noh{ font-size:13px; font-weight:600; }
+.notes li{ margin:10px 0 0 18px; font-size:12.5px; color:var(--text-2); line-height:1.75; }
+.notes li b{ color:var(--text-1); }
+
+.theme-bar{ display:flex; gap:8px; align-items:center; margin-top:14px; }
+.theme-bar button{
+  padding:5px 12px; border-radius:var(--r-sm); border:1px solid var(--border-strong);
+  background:var(--pane); color:var(--text-2); font:inherit; font-size:11.5px; cursor:pointer;
+}
+.theme-bar button.on{ background:var(--accent-soft); color:var(--accent); border-color:var(--accent-line); font-weight:600; }
+
+</style>
+</head>
+<body>
+<div class="page">
+
+  <div class="phead">
+    <div class="kicker">main / v8 · 2026-10-18</div>
+    <h1>账户 tab 进设置 —— panel 设计</h1>
+    <div class="sub">
+      不新开一个「用户界面」：<b>账户是设置里的一组，侧栏入口只做状态显示 + 跳转</b>。
+      下面依次是：入口长什么样 · tab 放哪 · panel 装什么。
+      <div class="theme-bar">
+        <span style="font-size:11.5px;color:var(--text-4)">切主题看两套：</span>
+        <button data-mode="auto">自动</button>
+        <button data-mode="light">浅色</button>
+        <button data-mode="dark" class="on">深色</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ① 入口 -->
+  <section>
+    <div class="sec-h"><span class="sec-n">1</span><h2>入口：侧栏底部账户卡片</h2></div>
+    <div class="sec-sub">
+      从 <code>.side-item</code>（一个 nav 按钮）改成<b>状态卡片</b>：头像 + 用户名 + 积分，整块可点。
+      判据 —— <b>nav item 是目的地（切视图、要高亮），账户是快捷方式（跳进设置）</b>。
+      混在一个数组里，马上会撞上「点了账户，亮的是设置还是账户」这个假问题。
+    </div>
+    <div class="cards">
+      <div class="card-demo"><div class="tag">已登录 · 额度充足</div><button class="acct">
+        <span class="av">煊</span>
+        <span class="meta"><span class="nm">煊</span>
+        <span class="sub"><span class="pts">12,480 积分</span></span></span>
+        <span class="chev">›</span></button></div>
+      <div class="card-demo"><div class="tag">已登录 · 额度告急（数字变色，不弹窗）</div><button class="acct">
+        <span class="av">煊</span>
+        <span class="meta"><span class="nm">煊</span>
+        <span class="sub"><span class="pts warn">余 320 积分</span></span></span>
+        <span class="chev">›</span></button></div>
+      <div class="card-demo"><div class="tag">未登录（头像虚线 = 没有身份）</div><button class="acct">
+        <span class="av out">?</span>
+        <span class="meta"><span class="nm" style="color:var(--text-2)">未登录</span>
+        <span class="sub"><span class="pts off">登录后同步额度</span></span></span>
+        <span class="chev">›</span></button></div>
+    </div>
+  </section>
+
+  <!-- ② nav 位置 -->
+  <section>
+    <div class="sec-h"><span class="sec-n">2</span><h2>账户 tab 放在设置的哪个位置</h2></div>
+    <div class="sec-sub">
+      两种放法都成立，差别在「一打开先看到谁」。<b>我倾向 A</b>：先是我，然后才是界面偏好。
+      但这条要你拍。
+    </div>
+    <div class="navcmp">
+      <div class="navbox">
+        <div class="nb-head">A · 账户组在最上 <span class="rec">（阿呆推荐）</span></div>
+        <div class="nb-body"><nav class="s-set-nav"><div class="s-grp">账户</div><button class="s-nav-item on"><span class="s-ic">●</span>我的账户</button><div class="s-grp">界面</div><button class="s-nav-item"><span class="s-ic">◐</span>外观</button><button class="s-nav-item soon"><span class="s-ic">⌨</span>快捷键<span class="s-tag">以后</span></button><div class="s-grp">平台</div><button class="s-nav-item soon"><span class="s-ic">⚙</span>通用<span class="s-tag">以后</span></button><button class="s-nav-item soon"><span class="s-ic">◈</span>模型<span class="s-tag">以后</span></button><button class="s-nav-item soon"><span class="s-ic">⛨</span>授权<span class="s-tag">以后</span></button><div class="s-grp">关于</div><button class="s-nav-item soon"><span class="s-ic">ⓘ</span>关于 legion<span class="s-tag">以后</span></button></nav></div>
+      </div>
+      <div class="navbox">
+        <div class="nb-head">B · 账户组在最下</div>
+        <div class="nb-body"><nav class="s-set-nav"><div class="s-grp">界面</div><button class="s-nav-item"><span class="s-ic">◐</span>外观</button><button class="s-nav-item soon"><span class="s-ic">⌨</span>快捷键<span class="s-tag">以后</span></button><div class="s-grp">平台</div><button class="s-nav-item soon"><span class="s-ic">⚙</span>通用<span class="s-tag">以后</span></button><button class="s-nav-item soon"><span class="s-ic">◈</span>模型<span class="s-tag">以后</span></button><button class="s-nav-item soon"><span class="s-ic">⛨</span>授权<span class="s-tag">以后</span></button><div class="s-grp">关于</div><button class="s-nav-item soon"><span class="s-ic">ⓘ</span>关于 legion<span class="s-tag">以后</span></button><div class="s-grp">账户</div><button class="s-nav-item on"><span class="s-ic">●</span>我的账户</button></nav></div>
+      </div>
+      <div class="navbox">
+        <div class="nb-head">C · 点「设置」时的默认落点（= 外观）</div>
+        <div class="nb-body"><nav class="s-set-nav"><div class="s-grp">账户</div><button class="s-nav-item"><span class="s-ic">●</span>我的账户</button><div class="s-grp">界面</div><button class="s-nav-item on"><span class="s-ic">◐</span>外观</button><button class="s-nav-item soon"><span class="s-ic">⌨</span>快捷键<span class="s-tag">以后</span></button><div class="s-grp">平台</div><button class="s-nav-item soon"><span class="s-ic">⚙</span>通用<span class="s-tag">以后</span></button><button class="s-nav-item soon"><span class="s-ic">◈</span>模型<span class="s-tag">以后</span></button><button class="s-nav-item soon"><span class="s-ic">⛨</span>授权<span class="s-tag">以后</span></button><div class="s-grp">关于</div><button class="s-nav-item soon"><span class="s-ic">ⓘ</span>关于 legion<span class="s-tag">以后</span></button></nav></div>
+      </div>
+    </div>
+    <div class="sec-sub" style="margin-top:16px">
+      ⚠️ C 是<b>另一个问题</b>：账户在最上，但默认落点仍应是<b>外观</b>（大多数时候开设置是想改界面）。
+      从卡片点进来才落账户 —— 这要求 <code>activeSection</code> 能从外部指定（它现在是面板内部状态）。
+    </div>
+  </section>
+
+  <!-- ③ panel 三态 -->
+  <section>
+    <div class="sec-h"><span class="sec-n">3</span><h2>账户 panel · 三种状态（状态墙）</h2></div>
+    <div class="sec-sub">
+      一次铺全，不用点着走。下面是真实尺寸 <code>1120×720</code> 等比缩放 ——
+      <b>把鼠标放到任意一张上点一下，可以 1:1 看细节</b>。
+    </div>
+    <div class="sheets">
+      <div class="stat">
+        <div class="slot" title="点开看细节"><div class="frame"><div class="s-sheet">
+        <div class="s-sheet-head">
+          <span class="s-title">设置</span><span class="s-sp"></span>
+          <button class="s-x">✕</button>
+        </div>
+        <div class="s-sheet-body">
+          <nav class="s-set-nav"><div class="s-grp">账户</div><button class="s-nav-item on"><span class="s-ic">●</span>我的账户</button><div class="s-grp">界面</div><button class="s-nav-item"><span class="s-ic">◐</span>外观</button><button class="s-nav-item soon"><span class="s-ic">⌨</span>快捷键<span class="s-tag">以后</span></button><div class="s-grp">平台</div><button class="s-nav-item soon"><span class="s-ic">⚙</span>通用<span class="s-tag">以后</span></button><button class="s-nav-item soon"><span class="s-ic">◈</span>模型<span class="s-tag">以后</span></button><button class="s-nav-item soon"><span class="s-ic">⛨</span>授权<span class="s-tag">以后</span></button><div class="s-grp">关于</div><button class="s-nav-item soon"><span class="s-ic">ⓘ</span>关于 legion<span class="s-tag">以后</span></button></nav>
+          
+      <div class="s-set-main">
+        <h2>我的账户</h2>
+        <p class="sub">身份、额度与设备</p>
+
+        <div class="id-block">
+          <div class="big-av">煊</div>
+          <div class="who">
+            <div class="n">煊</div>
+            <div class="m">xuan@tachikoma.local <span class="pill ok">GitHub 登录</span></div>
+          </div>
+          <button class="btn danger">退出登录</button>
+        </div>
+
+        <div class="s-grp-title">额度</div>
+        <div class="s-row" style="border-top:0;padding-top:4px">
+          <div class="s-lab">
+            <div class="t">积分余额 <b style="font-variant-numeric:tabular-nums">12,480</b></div>
+            <div class="quota">
+              <div class="bar"><i style="width:50%"></i></div>
+              <div class="lb"><span>本月已用 2,520 / 5,000</span><span>每月 1 日重置 · <a class="lnk">明细 →</a></span></div>
+            </div>
+          </div>
+          <button class="btn sm">充值</button>
+        </div>
+
+        <div class="s-grp-title">设备</div>
+        <div class="dev">
+          <div class="d-ic">▭</div>
+          <div class="d-meta"><div class="d-n">MacBook Pro <span class="pill ok" style="margin-left:6px">当前</span></div>
+            <div class="d-s">另有 2 台：iPhone 15 · iPad Air（最后活跃 3 天前）</div></div>
+          <button class="btn sm ghost">管理 →</button>
+        </div>
+
+        <div class="s-grp-title">安全</div>
+        <div class="s-row" style="border-top:0">
+          <div class="s-lab"><div class="t">密码</div><div class="d">上次修改 2 个月前</div></div>
+          <button class="btn sm">修改</button>
+        </div>
+        <div class="s-row">
+          <div class="s-lab"><div class="t">两步验证</div><div class="d">登录时额外验证一次</div></div>
+          <div class="sw"><i></i></div>
+        </div>
+
+        <div class="s-grp-title">数据</div>
+        <div class="s-row" style="border-top:0">
+          <div class="s-lab"><div class="t">导出我的数据</div><div class="d">会话、文档、设置打包成一份文件</div></div>
+          <button class="btn sm ghost">导出</button>
+        </div>
+        <div class="danger-line">
+          删除账号（不可撤销）<a class="lnk danger">继续 →</a>
+        </div>
+      </div>
+        </div>
+      </div></div></div>
+        <div class="cap"><b>已登录</b> · 正常态<br>身份 / 额度 / 设备 / 安全 / 数据</div>
+      </div>
+      <div class="stat">
+        <div class="slot" title="点开看细节"><div class="frame"><div class="s-sheet">
+        <div class="s-sheet-head">
+          <span class="s-title">设置</span><span class="s-sp"></span>
+          <button class="s-x">✕</button>
+        </div>
+        <div class="s-sheet-body">
+          <nav class="s-set-nav"><div class="s-grp">账户</div><button class="s-nav-item on"><span class="s-ic">●</span>我的账户</button><div class="s-grp">界面</div><button class="s-nav-item"><span class="s-ic">◐</span>外观</button><button class="s-nav-item soon"><span class="s-ic">⌨</span>快捷键<span class="s-tag">以后</span></button><div class="s-grp">平台</div><button class="s-nav-item soon"><span class="s-ic">⚙</span>通用<span class="s-tag">以后</span></button><button class="s-nav-item soon"><span class="s-ic">◈</span>模型<span class="s-tag">以后</span></button><button class="s-nav-item soon"><span class="s-ic">⛨</span>授权<span class="s-tag">以后</span></button><div class="s-grp">关于</div><button class="s-nav-item soon"><span class="s-ic">ⓘ</span>关于 legion<span class="s-tag">以后</span></button></nav>
+          
+      <div class="s-set-main">
+        <h2>我的账户</h2>
+        <p class="sub">身份、额度与设备</p>
+
+        <div class="gate">
+          <div class="g-ic">?</div>
+          <h3>还没有登录</h3>
+          <p>登录后，额度、设备和用量会跟着账号走 —— 换一台电脑还是你。</p>
+          <div class="acts">
+            <button class="btn pri">登录 / 注册</button>
+            <button class="btn ghost">先本地使用</button>
+          </div>
+          <div class="note">不登录也能用 legion，只是额度不进账号</div>
+        </div>
+
+        <div class="dim">
+          <div class="s-grp-title">设备</div>
+          <div class="dev"><div class="d-ic">▭</div>
+            <div class="d-meta"><div class="d-n">—</div><div class="d-s">登录后显示</div></div></div>
+
+          <div class="s-grp-title">安全与数据</div>
+          <div class="s-row" style="border-top:0">
+            <div class="s-lab"><div class="t">密码 / 两步验证</div><div class="d">登录后可用</div></div>
+            <div class="sw"><i></i></div>
+          </div>
+          <div class="s-row">
+            <div class="s-lab"><div class="t">导出我的数据</div><div class="d">登录后可用</div></div>
+            <button class="btn sm ghost" disabled>导出</button>
+          </div>
+        </div>
+      </div>
+        </div>
+      </div></div></div>
+        <div class="cap"><b>未登录</b> · 空态<br>引导登录；其余灰掉，可先本地使用</div>
+      </div>
+      <div class="stat">
+        <div class="slot" title="点开看细节"><div class="frame"><div class="s-sheet">
+        <div class="s-sheet-head">
+          <span class="s-title">设置</span><span class="s-sp"></span>
+          <button class="s-x">✕</button>
+        </div>
+        <div class="s-sheet-body">
+          <nav class="s-set-nav"><div class="s-grp">账户</div><button class="s-nav-item on"><span class="s-ic">●</span>我的账户</button><div class="s-grp">界面</div><button class="s-nav-item"><span class="s-ic">◐</span>外观</button><button class="s-nav-item soon"><span class="s-ic">⌨</span>快捷键<span class="s-tag">以后</span></button><div class="s-grp">平台</div><button class="s-nav-item soon"><span class="s-ic">⚙</span>通用<span class="s-tag">以后</span></button><button class="s-nav-item soon"><span class="s-ic">◈</span>模型<span class="s-tag">以后</span></button><button class="s-nav-item soon"><span class="s-ic">⛨</span>授权<span class="s-tag">以后</span></button><div class="s-grp">关于</div><button class="s-nav-item soon"><span class="s-ic">ⓘ</span>关于 legion<span class="s-tag">以后</span></button></nav>
+          
+      <div class="s-set-main">
+        <h2>我的账户</h2>
+        <p class="sub">身份、额度与设备</p>
+
+        <div class="id-block">
+          <div class="big-av">煊</div>
+          <div class="who">
+            <div class="n">煊</div>
+            <div class="m">xuan@tachikoma.local <span class="pill ok">GitHub 登录</span></div>
+          </div>
+          <button class="btn danger">退出登录</button>
+        </div>
+
+        <div class="s-grp-title">额度</div>
+        <div class="s-row" style="border-top:0;padding-top:4px">
+          <div class="s-lab">
+            <div class="t">积分余额 <b style="color:var(--accent);font-variant-numeric:tabular-nums">320</b></div>
+            <div class="d warn">只够大约 15 分钟的长任务</div>
+            <div class="quota">
+              <div class="bar"><i class="warn" style="width:94%"></i></div>
+              <div class="lb"><span>本月已用 4,680 / 5,000</span><span>每月 1 日重置</span></div>
+            </div>
+          </div>
+          <button class="btn pri sm">充值</button>
+        </div>
+
+        <div class="alert">
+          <span class="ic">▲</span>
+          <span class="sp">额度即将用完 —— 用完不会中断当前会话，但新任务会被拦下。</span>
+          <button class="btn sm">了解</button>
+        </div>
+
+        <div class="s-grp-title">设备</div>
+        <div class="dev">
+          <div class="d-ic">▭</div>
+          <div class="d-meta"><div class="d-n">MacBook Pro <span class="pill ok" style="margin-left:6px">当前</span></div>
+            <div class="d-s">另有 2 台：iPhone 15 · iPad Air（最后活跃 3 天前）</div></div>
+          <button class="btn sm ghost">管理 →</button>
+        </div>
+
+        <div class="s-grp-title">安全</div>
+        <div class="s-row" style="border-top:0">
+          <div class="s-lab"><div class="t">密码</div><div class="d">上次修改 2 个月前</div></div>
+          <button class="btn sm">修改</button>
+        </div>
+        <div class="s-row">
+          <div class="s-lab"><div class="t">两步验证</div><div class="d">登录时额外验证一次</div></div>
+          <div class="sw"><i></i></div>
+        </div>
+
+              </div>
+        </div>
+      </div></div></div>
+        <div class="cap"><b>额度不足</b> · 警示态<br>数字变色 + 一条说明，不打断正在跑的活</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ④ 分界线 -->
+  <section>
+    <div class="sec-h"><span class="sec-n">4</span><h2>分界线：这个 tab 装什么、不装什么</h2></div>
+    <div class="sec-sub">
+      判据是<b>「改了会变」</b>：能让用户动手改的，归设置；只能看的，是账单/用量。
+      余额破例留在这里 —— 它是「我」的一部分，不是一张单独的报表。
+    </div>
+    <table class="bound">
+      <tr><th style="width:22%">东西</th><th style="width:13%">改了会变？</th><th style="width:24%">归哪</th><th>说明</th></tr>
+      <tr><td>登录 / 退出</td><td class="y">✓</td><td>本 tab</td><td>身份切换</td></tr>
+      <tr><td>改密码 / 两步验证</td><td class="y">✓</td><td>本 tab</td><td>安全</td></tr>
+      <tr><td>设备管理（踢掉某台）</td><td class="y">✓</td><td>本 tab</td><td>谁在用我的号</td></tr>
+      <tr><td>通知偏好</td><td class="y">✓</td><td><b>「通用」tab</b>（不是本 tab）</td><td>⚠️ 画出来才发现：它跟身份无关（不登录也能设），塞这里会把一屏撑爆</td></tr>
+      <tr><td>导出数据 / 删除账号</td><td class="y">✓</td><td>本 tab</td><td>账户的终点，也是合规必须有的出口</td></tr>
+      <tr><td>积分余额 + 本月已用</td><td class="n">✗ 只看</td><td>本 tab（<b>破例</b>）</td><td>它是「我」的一部分 —— 但要克制，别往上长</td></tr>
+      <tr><td>用量<b>明细</b>（按会话 / 模型）</td><td class="n">✗ 只看</td><td><b>另一个界面</b>（账单 / 用量）</td><td>这里只放一个「查看 →」的入口，不做成可展开的大表</td></tr>
+      <tr><td>账单 / 发票 / 支付方式</td><td class="n">✗ 只看</td><td><b>另一个界面</b></td><td>同上。⚠️ 别让本 tab 变成什么都装的容器</td></tr>
+    </table>
+  </section>
+
+  <!-- ⑤ 实现备注 -->
+  <section>
+    <div class="sec-h"><span class="sec-n">5</span><h2>给实现的备注（定稿后才动 webui）</h2></div>
+    <div class="notes">
+      <div class="noh">两条一定会撞上的</div>
+      <ul>
+        <li><b>① <code>activeSection</code> 要从内部状态变成可指定。</b>
+            现在是 <code>SettingsPanel</code> 的 <code>$state</code>（纯视图状态，这设计本身对）。
+            但「点账户 → 直接落到 account 节」要求外部能传目标，否则结果是：面板开了，
+            停在「外观」，而用户点的是账户。</li>
+        <li><b>②「账户」要从 <code>navBottom</code> 里拿出来。</b>
+            它现在是 <code>nav.ts</code> 的一个 nav item（跟设置并列）。改成状态卡片后，
+            点它 = <code>openSettings("account")</code>，不参与「当前视图高亮」那套判定。</li>
+        <li>③ 额度数据将来走哪条通道（IPC 命令 / 平台工具）<b>本稿不定</b> —— 先把界面形状定下来。</li>
+        <li>④ 头像暂时用首字（跟 agent 列表同一套 <code>.av</code> 做法），不做上传。</li>
+      </ul>
+    </div>
+  </section>
+
+</div>
+
+<!-- 放大查看 -->
+<div class="zoom" id="zoom">
+  <button class="z-close" id="zClose">✕</button>
+  <div class="z-inner" id="zInner"></div>
+</div>
+
+<script>
+  // ── 主题三态（跟 v7 同一套）──
+  const root = document.documentElement;
+  document.querySelectorAll('.theme-bar button').forEach(b => {
+    b.addEventListener('click', () => {
+      document.querySelectorAll('.theme-bar button').forEach(x => x.classList.remove('on'));
+      b.classList.add('on');
+      const m = b.dataset.mode;
+      if (m === 'auto') root.removeAttribute('data-theme');
+      else root.setAttribute('data-theme', m);
+    });
+  });
+
+  // ── sheet 等比缩放（跟着列宽走）──
+  function fit() {
+    document.querySelectorAll('.stat').forEach(st => {
+      const slot = st.querySelector('.slot');
+      const frame = st.querySelector('.frame');
+      if (!slot || !frame) return;
+      const s = slot.clientWidth / 1120;
+      frame.style.transform = 'scale(' + s + ')';
+    });
+  }
+  addEventListener('resize', fit);
+  fit();
+
+  // ── 点开 1:1 看细节 ──
+  const zoom = document.getElementById('zoom');
+  const zInner = document.getElementById('zInner');
+  document.querySelectorAll('.stat .slot').forEach(slot => {
+    slot.addEventListener('click', () => {
+      const clone = slot.querySelector('.frame').cloneNode(true);
+      clone.style.transform = 'none';
+      zInner.innerHTML = '';
+      zInner.appendChild(clone);
+      zoom.classList.add('open');
+      fitZoom();
+    });
+  });
+  function fitZoom() {
+    const s = Math.min(
+      (innerWidth - 80) / 1120,
+      (innerHeight - 80) / 720,
+      1
+    );
+    zInner.style.transform = 'scale(' + s + ')';
+  }
+  addEventListener('resize', fitZoom);
+  document.getElementById('zClose').addEventListener('click', () => zoom.classList.remove('open'));
+  zoom.addEventListener('click', e => { if (e.target === zoom) zoom.classList.remove('open'); });
+  addEventListener('keydown', e => { if (e.key === 'Escape') zoom.classList.remove('open'); });
+</script>
+</body>
+</html>
