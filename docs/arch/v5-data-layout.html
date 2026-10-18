@@ -1,0 +1,491 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>legion 架构 v5 · 数据布局（归属 / 通道 / 卸载边界）</title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  background: #08080a; color: #dcdce3;
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  padding: 34px 40px 70px;
+}
+.wrap { max-width: 1760px; margin: 0 auto; }
+
+/* ── 标题 ── */
+.title { margin-bottom: 26px; }
+.title h1 { font-size: 22px; font-weight: 600; letter-spacing: .3px; }
+.title h1 span { font-size: 13px; color: #5f5f69; font-weight: 400; margin-left: 10px; }
+.title p { font-size: 12.5px; color: #6b6b75; margin-top: 7px; line-height: 1.65; }
+.title p b { color: #b4b4bf; }
+
+/* ── 判据横幅 ── */
+.creed {
+  border: 1px solid rgba(245,165,36,.42); background: rgba(245,165,36,.055);
+  border-radius: 13px; padding: 15px 20px; margin-bottom: 30px;
+}
+.creed .k { font-size: 10.5px; letter-spacing: .9px; color: #8a7440; margin-bottom: 7px; }
+.creed .v { font-size: 15px; font-weight: 600; color: #f5a524; line-height: 1.5; }
+.creed .n { font-size: 12px; color: #8a8a94; margin-top: 8px; line-height: 1.7; }
+.creed .n b { color: #b4b4bf; }
+
+/* ── 分区 ── */
+section { margin-top: 34px; }
+.sec-h { display: flex; align-items: baseline; gap: 11px; margin-bottom: 4px; }
+.sec-n {
+  width: 21px; height: 21px; flex: 0 0 21px; border-radius: 6px;
+  display: grid; place-items: center; font-size: 11px; font-weight: 600;
+  background: rgba(122,162,247,.12); color: #9db8f5; border: 1px solid rgba(122,162,247,.35);
+}
+.sec-h h2 { font-size: 15.5px; font-weight: 600; }
+.sec-sub { font-size: 12px; color: #6b6b75; line-height: 1.7; margin: 0 0 16px 32px; max-width: 1200px; }
+.sec-sub b { color: #b4b4bf; }
+.sec-sub code, .cd code, td code, .note code {
+  font-family: ui-monospace, Menlo, monospace; font-size: 11px;
+  color: #8fc6e0; background: rgba(143,198,224,.08);
+  border: 1px solid rgba(143,198,224,.16); border-radius: 4px; padding: 0 4px;
+}
+
+/* ── 三层模型 ── */
+.layers { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
+.layer {
+  border-radius: 13px; padding: 16px 18px; border: 1px solid #26262f; background: #101015;
+}
+.layer .lt { display: flex; align-items: center; gap: 9px; }
+.layer .badge {
+  font-size: 10px; padding: 2px 7px; border-radius: 5px; letter-spacing: .5px;
+}
+.layer .nm { font-size: 14.5px; font-weight: 600; }
+.layer .path {
+  font-family: ui-monospace, Menlo, monospace; font-size: 11.5px;
+  margin-top: 11px; padding: 7px 9px; border-radius: 7px;
+  background: #0a0a0e; border: 1px solid #202027; color: #9db8f5;
+  word-break: break-all;
+}
+.layer .what { font-size: 11.5px; color: #7d7d87; line-height: 1.7; margin-top: 11px; }
+.layer .what b { color: #b4b4bf; font-weight: 500; }
+.layer .perm {
+  margin-top: 12px; padding-top: 11px; border-top: 1px solid #202027;
+  font-size: 11.5px; line-height: 1.65;
+}
+.layer .perm .pk { font-size: 10px; letter-spacing: .6px; color: #5f5f69; margin-bottom: 4px; }
+
+.l-own  { border-color: rgba(122,162,247,.42); background: rgba(122,162,247,.05); }
+.l-own .nm { color: #9db8f5; }
+.l-own .badge { background: rgba(122,162,247,.14); color: #9db8f5; }
+
+.l-work { border-color: rgba(52,211,153,.38); background: rgba(52,211,153,.045); }
+.l-work .nm { color: #7fd8b4; }
+.l-work .badge { background: rgba(52,211,153,.13); color: #7fd8b4; }
+
+.l-lib  { border-color: rgba(168,85,247,.42); background: rgba(168,85,247,.055); }
+.l-lib .nm { color: #c4a2f0; }
+.l-lib .badge { background: rgba(168,85,247,.14); color: #c4a2f0; }
+
+/* ── 目录树 ── */
+.trees { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+.tree { border-radius: 13px; border: 1px solid #26262f; background: #101015; padding: 15px 18px; }
+.tree .th { display: flex; align-items: center; gap: 9px; margin-bottom: 12px; }
+.tree .th .dot { width: 8px; height: 8px; border-radius: 50%; }
+.tree .th .tt { font-size: 13px; font-weight: 600; }
+.tree .th .ts { font-size: 11px; color: #5f5f69; margin-left: auto; }
+.tree pre {
+  font-family: ui-monospace, Menlo, monospace; font-size: 11.5px; line-height: 1.95;
+  color: #8a8a94; white-space: pre; overflow-x: auto;
+}
+.tree pre b { color: #dcdce3; font-weight: 500; }
+.tree pre i { color: #5f5f69; font-style: normal; }
+.tree pre .g { color: #7fd8b4; }
+.tree pre .p { color: #c4a2f0; }
+.tree pre .b { color: #9db8f5; }
+.tree pre .x { color: #e09090; }
+.tree pre .o { color: #f5a524; }
+
+.t-doc { border-color: rgba(52,211,153,.3); }
+.t-doc .th .dot { background: #7fd8b4; }
+.t-legion { border-color: rgba(122,162,247,.3); }
+.t-legion .th .dot { background: #9db8f5; }
+
+/* ── 表 ── */
+table.t { width: 100%; border-collapse: collapse; font-size: 12px; }
+table.t th {
+  text-align: left; font-size: 10.5px; letter-spacing: .6px; color: #5f5f69;
+  font-weight: 500; padding: 8px 12px; border-bottom: 1px solid #26262f;
+}
+table.t td { padding: 10px 12px; border-bottom: 1px solid #1a1a20; vertical-align: top; line-height: 1.6; }
+table.t tr:last-child td { border-bottom: 0; }
+table.t td.y { color: #7fd8b4; }
+table.t td.n { color: #e09090; }
+table.t td.w { color: #d0a05a; }
+table.t td b { color: #e6e6ec; font-weight: 600; }
+.tbl-box { border: 1px solid #26262f; border-radius: 13px; overflow: hidden; background: #101015; }
+
+/* ── 通道矩阵 ── */
+.matrix { border: 1px solid #26262f; border-radius: 13px; overflow: hidden; background: #101015; padding: 4px 0; }
+.mx { display: grid; grid-template-columns: 190px repeat(4, 1fr); font-size: 12px; }
+.mx > div { padding: 10px 13px; border-bottom: 1px solid #1a1a20; }
+.mx.head > div {
+  font-size: 10.5px; letter-spacing: .6px; color: #5f5f69; padding: 9px 13px;
+  border-bottom: 1px solid #26262f;
+}
+.mx > div:first-child { color: #b4b4bf; }
+.mx .no  { color: #e09090; }
+.mx .yes { color: #7fd8b4; }
+.mx .ask { color: #d0a05a; }
+.mx .na  { color: #4a4a52; }
+
+/* ── 纪律卡片 ── */
+.rules { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; }
+.rule {
+  border: 1px solid #26262f; border-left: 3px solid #f5a524;
+  border-radius: 11px; background: #101015; padding: 14px 17px;
+}
+.rule .rt { font-size: 12.5px; font-weight: 600; color: #e6e6ec; margin-bottom: 6px; }
+.rule .rd { font-size: 11.5px; color: #7d7d87; line-height: 1.72; }
+.rule .rd b { color: #b4b4bf; font-weight: 500; }
+.rule.red { border-left-color: #e09090; }
+.rule.grn { border-left-color: #7fd8b4; }
+.rule.blu { border-left-color: #9db8f5; }
+
+/* ── 待定 ── */
+.pend {
+  border: 1px dashed rgba(224,49,49,.5); background: rgba(224,49,49,.045);
+  border-radius: 13px; padding: 16px 20px;
+}
+.pend .pt { font-size: 12.5px; font-weight: 600; color: #e09090; margin-bottom: 9px; }
+.pend li { font-size: 11.5px; color: #8a8a94; line-height: 1.8; margin-left: 18px; }
+.pend li b { color: #b4b4bf; }
+.pend code { font-family: ui-monospace, Menlo, monospace; font-size: 11px; color: #8fc6e0; }
+
+/* ── 脚注 ── */
+.foot {
+  margin-top: 40px; padding-top: 16px; border-top: 1px solid #1a1a20;
+  font-size: 11px; color: #4a4a52; line-height: 1.8;
+}
+.foot b { color: #6b6b75; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="title">
+    <h1>legion 架构 v5 · 数据布局<span>2026-10-18 · 讨论稿</span></h1>
+    <p>
+      v1–v4 画的是「<b>域 / 进程 / 通道</b>」。这一版画<b>数据住在哪，以及谁能碰它</b>——
+      系统那几个内置模块（资料库、Todo、日程、定时任务、MCP、Skills）说到底是
+      「本地持久数据 + 一点平台工具」，所以<b>存储方案定了，架构就定了</b>。
+    </p>
+  </div>
+
+  <div class="creed">
+    <div class="k">核心判据（煊 2026-10-18）</div>
+    <div class="v">用户的数据是用户自己的资产，不应该被 legion 卸载也删除。</div>
+    <div class="n">
+      一句话判据：<b>卸载后用户会想念的 → 放 <code>~/Documents/legion</code>；不会想念的 → 放 <code>~/.legion</code>。</b><br>
+      ⚠️ 这条同时解释了两件事：为什么 <code>~/Documents</code> 是好位置（跨平台规范、用户不割裂、云同步天然成立），
+      以及为什么<b>索引和构建产物不能进去</b>（它们不是资产）。
+    </div>
+  </div>
+
+  <!-- ① 三层 -->
+  <section>
+    <div class="sec-h"><span class="sec-n">1</span><h2>三层模型 —— 信任级别不同，所以位置和权限都不同</h2></div>
+    <div class="sec-sub">
+      <b>本体不是家。</b> <code>cwd</code> 是所有工具的默认目标（<code>rm -rf *</code> / <code>git clean -fdx</code> 全打在这），
+      把本体放 cwd 等于把命门摆在默认目标上。更深一层：<b>「能不能碰文件」和「能不能改自己」是两个权限</b>，
+      本体只能走受控通道（gnm 记忆工具）改，因为它有校验、有记录、能回滚。
+    </div>
+    <div class="layers">
+      <div class="layer l-own">
+        <div class="lt"><span class="badge">本体</span><span class="nm">agent 的房间</span></div>
+        <div class="path">~/.legion/profiles/&lt;agent&gt;/</div>
+        <div class="what">gnm 记忆体、人格配置、（将来）运行状态。<b>不进云同步</b> —— 多台机器会打架，人格跟机器走比跟账号走安全。</div>
+        <div class="perm"><div class="pk">agent 怎么碰</div>❌ <b>不是 cwd</b>，不能乱搞<br>⚠️ 只能走受控通道读写</div>
+      </div>
+      <div class="layer l-work">
+        <div class="lt"><span class="badge">工作空间</span><span class="nm">agent 自己的家</span></div>
+        <div class="path">~/Documents/legion/workspace/&lt;agent&gt;/</div>
+        <div class="what">它干活的地盘：开项目、写代码、随便拉。<b>默认 cwd 在这</b>。放 Documents 是因为卸载后用户还想留着它交出来的东西。</div>
+        <div class="perm"><div class="pk">agent 怎么碰</div>✅ <b>cwd 在这，随便搞</b><br>✅ 新建 / 改 / 删都行</div>
+      </div>
+      <div class="layer l-lib">
+        <div class="lt"><span class="badge">资料库</span><span class="nm">团队 · 平台的本地知识库</span></div>
+        <div class="path">~/Documents/legion/library/</div>
+        <div class="what">用户和所有 agent 共用的档案（md 为主，也放图片 / PDF）。<b>公共区</b>，不属于某个 agent。</div>
+        <div class="perm"><div class="pk">agent 怎么碰</div>⚠️ <b>写自己的子目录可以</b><br>⚠️ 覆盖已有文件要确认<br>❌ 删除不给</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ② 目录树 -->
+  <section>
+    <div class="sec-h"><span class="sec-n">2</span><h2>两棵树 —— 用户资产 vs 机器资产</h2></div>
+    <div class="sec-sub">
+      左边是<b>用户看得见、卸载也不走</b>的东西（云同步是特性）；右边是<b>机器上的运行数据</b>（不该同步，删了能重建）。
+      <span class="o">⚠️ <code>workspace</code>（产出）和 <code>build</code>（中间产物）是两个东西，别混。</span>
+    </div>
+    <div class="trees">
+      <div class="tree t-doc">
+        <div class="th"><span class="dot"></span><span class="tt">~/Documents/legion/</span><span class="ts">用户资产</span></div>
+<pre>├── <span class="p">library/</span>                   <i># 资料库 · 公共区</i>
+│   ├── <b>我的笔记.md</b>
+│   ├── <span class="p">agents/</span>                <i># 各 agent 自己的子目录</i>
+│   │   └── <b>adai/</b>           <i># 它写的放这，别窜别人的</i>
+│   └── 报告/
+│       └── <b>2026-10-业务梳理.md</b>
+│
+└── <span class="g">workspace/</span>                <i># agent 的家（cwd）</i>
+    ├── <b>adai/</b>               <i># 它的项目、代码</i>
+    └── <b>xiaoyue/</b>
+
+<i># ✅ 卸载 legion 不动这里
+# ✅ iCloud / OneDrive 开了就自动同步
+# ✅ 用户 Finder 里丢文件进来就能看见</i></pre>
+      </div>
+      <div class="tree t-legion">
+        <div class="th"><span class="dot"></span><span class="tt">~/.legion/</span><span class="ts">机器资产</span></div>
+<pre>├── <span class="b">profiles/</span>                 <i># ⭐ 本体（不是 cwd）</i>
+│   └── <b>adai/</b>
+│       ├── <b>config.toml</b>
+│       └── <b>memory/</b>          <i># gnm 记忆体</i>
+│
+├── <span class="o">legion.db</span>                 <i># 聊天记录（SQLite）</i>
+├── <span class="x">build/</span>                    <i># 构建产物（可删）</i>
+│   └── <b>adai/</b>               <i># node_modules · target</i>
+├── <span class="x">index/</span>                    <i># 目录索引（可重建）</i>
+├── <b>attachments/</b>             <i># 会话附件</i>
+└── <b>*.toml</b>                   <i># 全局配置</i>
+
+<i># ❌ 不进云同步（多机打架 / 不是资产）
+# ✅ 删了不丢数据（除 db 与本体）</i></pre>
+      </div>
+    </div>
+  </section>
+
+  <!-- ③ 归属表 -->
+  <section>
+    <div class="sec-h"><span class="sec-n">3</span><h2>每种数据归哪 —— 三问定生死</h2></div>
+    <div class="sec-sub">
+      判据不是「重要程度」，是三问：<b>谁改的？写多频繁？丢了要紧吗？</b>
+      下表的「云同步」列说明它<b>能不能进 Documents</b>。
+    </div>
+    <div class="tbl-box">
+      <table class="t">
+        <tr>
+          <th style="width:17%">数据</th>
+          <th style="width:22%">位置</th>
+          <th style="width:11%">格式</th>
+          <th style="width:22%">为什么</th>
+          <th style="width:11%">云同步</th>
+          <th>卸载后</th>
+        </tr>
+        <tr>
+          <td><b>资料库</b></td>
+          <td><code>~/Documents/legion/library/</code></td>
+          <td>md 为主<br>+ 任意文件</td>
+          <td>用户资产；<b>人为主改</b>，要能直接打开就懂</td>
+          <td class="y">✅ 是特性</td>
+          <td class="y">保留</td>
+        </tr>
+        <tr>
+          <td><b>agent 工作空间</b></td>
+          <td><code>~/Documents/legion/workspace/&lt;agent&gt;/</code></td>
+          <td>任意</td>
+          <td>它交出来的东西；用户要能看见</td>
+          <td class="y">✅ 是特性</td>
+          <td class="y">保留</td>
+        </tr>
+        <tr>
+          <td><b>聊天记录</b></td>
+          <td><code>~/.legion/legion.db</code></td>
+          <td><b>SQLite</b></td>
+          <td>高频小写 + 要全文搜；<b>活的事务文件不过云同步</b></td>
+          <td class="n">❌ 丢</td>
+          <td class="w">随卸载<br><i>可导出</i></td>
+        </tr>
+        <tr>
+          <td><b>本体</b>（人格 / 记忆）</td>
+          <td><code>~/.legion/profiles/&lt;agent&gt;/</code></td>
+          <td>toml + 记忆体</td>
+          <td>不是 cwd；<b>只能走受控通道改</b>（可审、可回滚）</td>
+          <td class="n">❌ 丢</td>
+          <td class="w">随卸载</td>
+        </tr>
+        <tr>
+          <td><b>构建产物</b></td>
+          <td><code>~/.legion/build/&lt;agent&gt;/</code></td>
+          <td>node_modules / target</td>
+          <td><b>不是资产</b>（这条跟云盘无关）</td>
+          <td class="n">❌ 不该</td>
+          <td class="n">丢</td>
+        </tr>
+        <tr>
+          <td><b>目录索引</b></td>
+          <td><code>~/.legion/index/</code></td>
+          <td>可重建</td>
+          <td>缓存；<b>删了不丢数据</b> ⇒ 文件才是真相</td>
+          <td class="n">❌ 不该</td>
+          <td class="n">丢</td>
+        </tr>
+        <tr>
+          <td><b>会话附件</b></td>
+          <td><code>~/.legion/attachments/</code></td>
+          <td>文件</td>
+          <td>某个会话的<b>副产品</b>，不跟着用户文档走（学 DSH）</td>
+          <td class="n">❌ 不该</td>
+          <td class="n">丢</td>
+        </tr>
+        <tr>
+          <td><b>配置 / 凭据</b></td>
+          <td><code>~/.legion/*.toml</code></td>
+          <td>toml</td>
+          <td>小而少；凭据绝不能同步</td>
+          <td class="n">❌ 绝不</td>
+          <td class="w">无所谓</td>
+        </tr>
+      </table>
+    </div>
+  </section>
+
+  <!-- ④ 通道矩阵 -->
+  <section>
+    <div class="sec-h"><span class="sec-n">4</span><h2>谁能碰什么 —— agent 的读写通道</h2></div>
+    <div class="sec-sub">
+      权限不是「一视同仁」，是<b>按层分级</b>：工作空间随便搞，资料库有规矩，本体碰不到，聊天记录只读自己那段。
+    </div>
+    <div class="matrix">
+      <div class="mx head">
+        <div>谁 / 碰什么</div>
+        <div>工作空间<br><span style="color:#4a4a52">workspace/&lt;它自己&gt;</span></div>
+        <div>资料库<br><span style="color:#4a4a52">library/</span></div>
+        <div>本体<br><span style="color:#4a4a52">profiles/&lt;它自己&gt;</span></div>
+        <div>聊天记录<br><span style="color:#4a4a52">legion.db</span></div>
+      </div>
+      <div class="mx">
+        <div>agent（经工具）</div>
+        <div class="yes">✅ 读 / 写 / 删<br><span style="color:#5f5f69;font-size:11px">cwd，随便搞</span></div>
+        <div class="ask">⚠️ 写自己子目录<br><span style="color:#5f5f69;font-size:11px">覆盖要确认 · 删除不给</span></div>
+        <div class="no">❌ 走受控通道<br><span style="color:#5f5f69;font-size:11px">记忆更新有校验与留痕</span></div>
+        <div class="na">— 读不到</div>
+      </div>
+      <div class="mx">
+        <div>用户（界面 / Finder）</div>
+        <div class="yes">✅ 全部</div>
+        <div class="yes">✅ 全部</div>
+        <div class="yes">✅ 全部<br><span style="color:#5f5f69;font-size:11px">（打开文件夹即可）</span></div>
+        <div class="yes">✅ 看 / 导出 / 删</div>
+      </div>
+      <div class="mx">
+        <div>平台（legion 自己）</div>
+        <div class="na">不主动写</div>
+        <div class="yes">✅ 建目录 / 索引</div>
+        <div class="yes">✅ 生命周期管理</div>
+        <div class="yes">✅ 读写（唯一写入者）</div>
+      </div>
+    </div>
+    <div class="sec-sub" style="margin:14px 0 0 32px">
+      ⚠️ 资料库那一格<b>为什么不让 agent 随便写</b>：它写错路径会覆盖用户的稿子，而且不可逆。
+      约定（AGENTS.md）拦不住写错路径的代码，所以边界要放在<b>工具实现</b>里 ——
+      判据：<b>约定给意图，工具给边界。</b>
+    </div>
+  </section>
+
+  <!-- ⑤ 纪律 -->
+  <section>
+    <div class="sec-h"><span class="sec-n">5</span><h2>四条会决定成败的纪律</h2></div>
+    <div class="rules">
+      <div class="rule grn">
+        <div class="rt">① 文件是真相，索引是缓存</div>
+        <div class="rd">
+          用户拿 Obsidian / Finder 直接改 <code>~/Documents/legion/library/</code>，
+          <b>不能破坏 legion</b>；删掉索引<b>不丢任何数据</b>。
+          第一版不上数据库索引 —— 目录扫描 + 内存索引就够，慢到不行再加（索引可整份重建）。
+        </div>
+      </div>
+      <div class="rule red">
+        <div class="rt">② 删注册 ≠ 删文件</div>
+        <div class="rd">
+          UI 上的「移除 / 删除」<b>只动注册记录和索引</b>，物理上不碰用户文件。
+          这是「用户数据是用户资产」在工程上的落实（学 DSH：<code>delete(id)</code> 不碰目录、文件、日志）。
+        </div>
+      </div>
+      <div class="rule blu">
+        <div class="rt">③ 本体只能走受控通道改</div>
+        <div class="rd">
+          agent 能 <code>write</code> 自己的记忆文件 ⇒ 它就能<b>悄无声息重写自己的记忆</b>，不留痕、不可回滚。
+          记忆更新走 gnm 的记忆工具：有校验、有记录、能追溯。
+          <b>「能碰文件」和「能改自己」是两个权限。</b>
+        </div>
+      </div>
+      <div class="rule">
+        <div class="rt">④ 静态度过同步，活动态不过</div>
+        <div class="rd">
+          md / 图片 / PDF / 导出包 → 快照，进 Documents 安全。
+          SQLite / redb → <b>活的事务文件</b>，云同步是文件级替换，写事务中途被换会损坏。
+          所以：<b>聊天记录本体在 <code>~/.legion</code>，要备份就一键导出成静态文件。</b>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ⑥ 选型 -->
+  <section>
+    <div class="sec-h"><span class="sec-n">6</span><h2>选型：为什么是 SQLite 不是 redb</h2></div>
+    <div class="tbl-box">
+      <table class="t">
+        <tr><th style="width:28%">需求</th><th style="width:26%">SQLite</th><th>说明</th></tr>
+        <tr>
+          <td><b>多 agent 同时写</b></td>
+          <td class="y">✅ WAL 模式</td>
+          <td>redb <b>不支持并发写</b>，得自己排队 flush —— 多 agent 是 legion 的常态</td>
+        </tr>
+        <tr>
+          <td><b>全文检索聊天记录</b></td>
+          <td class="y">✅ FTS5 + bm25 排序</td>
+          <td>redb 只能暴力扫，没有相关性排序（「上次聊到 CDP 那个问题在哪」会很难查）</td>
+        </tr>
+        <tr>
+          <td><b>排查问题</b></td>
+          <td class="y">✅ <code>sqlite3</code> 直接开</td>
+          <td>任何工具都能读；redb 是纯 Rust 私有格式</td>
+        </tr>
+        <tr>
+          <td><b>导出给用户</b></td>
+          <td class="y">✅ <code>VACUUM INTO</code> 一条命令</td>
+          <td>redb 要自己写序列化</td>
+        </tr>
+        <tr>
+          <td>零 C 依赖（交叉编译）</td>
+          <td class="w">⚠️ 用 <code>bundled</code></td>
+          <td>redb 的纯 Rust 是真优点，但<b>查询能力 &gt; 打包洁癖</b>；<code>bundled</code> 把 SQLite 编进二进制，不依赖系统库</td>
+        </tr>
+      </table>
+    </div>
+  </section>
+
+  <!-- ⑦ 待定 -->
+  <section>
+    <div class="sec-h"><span class="sec-n">7</span><h2>还没定的（不许假装定了）</h2></div>
+    <div class="pend">
+      <div class="pt">⚠️ 下面这些还没拍，别按它们写代码</div>
+      <ul>
+        <li><b>Todo 存 md 还是结构化？</b> 看着像内容，但 agent 会频繁勾选增删。倾向第一版用 md checkbox（Obsidian 就这么干），<b>接受整篇重写 + 原子落盘</b>。</li>
+        <li><b>定时任务 / MCP / Skills 的存储格式</b>：倾向 toml（程序读为主），未细定。</li>
+        <li><b>聊天记录导出格式</b>：md？jsonl？打包 zip？没定。</li>
+        <li><b>资料库的索引要不要持久化</b>：第一版定为「内存索引 + 启动时扫」，文件多了再考虑。</li>
+        <li><b>附件跟资料库的关系</b>：会话附件在 <code>~/.legion/attachments/</code>，那用户「另存到资料库」时是拷贝还是移动？没定。</li>
+      </ul>
+    </div>
+  </section>
+
+  <div class="foot">
+    <b>阿呆（tckm.dai）· 2026-10-18</b> · 讨论稿，待煊过定稿<br>
+    参考：DeepSeek Harness 官方文档 <code>reference/subsystems/workspace</code>（默认 workspace 在 <code>~/Documents/default-workspace</code>；
+    workspace 对模型不可见；<code>delete(id)</code> 不碰用户文件）<br>
+    ⚠️ 版本只增不改：v1–v4 留在原处。
+  </div>
+
+</div>
+</body>
+</html>
