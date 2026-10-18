@@ -1,0 +1,1057 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>legion UI · v9 · 平台模块界面规范（主区域替换）</title>
+<!--
+  ════════════════════════════════════════════════════════════════
+  v9 · 平台模块的界面规范（2026-10-18）
+
+  ## 这一稿定了什么
+
+  点 todo / 日程 / 资料库 这些**平台模块**时，**整个 stage 被替换**
+  （不是弹窗，也不是只换左半边）。
+
+  ## 判据（煊 10-18 拍）
+
+  ⭐ **认知自洽**：
+     - 聊天内容属于 **agent 域** —— "它在这儿跟我说话、它干的活我看得见"
+     - 平台模块属于 **平台域** —— "这是我的东西，我管"
+     弹窗在视觉上是"临时浮在上面的"，那是「路过」的形态；
+     而 todo / 资料库是**要待着**的东西。
+
+  ⭐ **跟设置的区别**（同一个判据推出来的）：
+     设置 = 改配置，改完就走 ⇒ 覆盖层
+     平台模块 = 管理我的东西，得待着 ⇒ 替换 stage
+
+  ## 代价 + 配套（必须一起做）
+
+  ⚠️ 切走之后看不见 agent 在干活 ⇒ **侧栏 agent 行必须有活动指示**：
+     - 干活中：名字右侧一个小 spinner + "最新呢喃"实时更新
+     - 干完了：该行闪一下 + 一个小圆点（像企业微信）
+     判据：用户抬眼就知道"阿呆还在跑"，不用来回切。
+
+  ## 命名
+
+  ⭐ 标题用**第一人称**："我的待办" / "我的日程" ——
+     这是一种很廉价但很有用的暗示：**这是我的，不是它的。**
+
+  ## 底子
+
+  token **全部抄自** crates/legion-webui/src/app.css（不是另起一套）。
+  窗口 1929×1004 · 侧栏 236 · 聊天头 42px —— 跟 v6 主界面稿一致。
+  ⚠️ 版本只增不改：v1–v8 留在原处。
+
+  ## 署名
+  阿呆（tckm.dai）· 2026-10-18
+  ════════════════════════════════════════════════════════════════
+-->
+<style>:root{
+  color-scheme: light dark;
+  /* ═══ 层次（抄自 app.css）═══ */
+  --bg: light-dark(#e6e6ea, #08080a);
+  --sunken-2: light-dark(#ebebee, #0d0d11);
+  --sunken: light-dark(#f0f0f3, #101015);
+  --app-bg: light-dark(#f4f4f7, #0f0f13);
+  --pane: light-dark(#f9f9fb, #14141a);
+  --pane-2: light-dark(#ffffff, #1c1c23);
+  --hover: light-dark(#eef0f4, #23232b);
+  /* ═══ 描边 ═══ */
+  --border-soft: light-dark(#ededf0, #202027);
+  --border: light-dark(#e2e2e7, #232329);
+  --border-strong: light-dark(#d4d4da, #2a2a33);
+  --border-hi: light-dark(#b8b8c2, #3a3a45);
+  /* ═══ 文字 ═══ */
+  --text-1: light-dark(#16161c, #e6e6ec);
+  --text-2: light-dark(#4a4a55, #a5a5b1);
+  --text-3: light-dark(#6b6b75, #8f8f99);
+  --text-4: light-dark(#8a8a94, #6b6b75);
+  --text-5: light-dark(#a8a8b2, #4d4d57);
+  /* ═══ 强调 ═══ */
+  --accent: light-dark(#9c6400, #f5a524);
+  --accent-soft: light-dark(rgba(156,100,0,.12), rgba(245,165,36,.14));
+  --accent-hi: light-dark(rgba(156,100,0,.2), rgba(245,165,36,.18));
+  --accent-line: light-dark(rgba(156,100,0,.45), rgba(245,165,36,.45));
+  /* ═══ 语义 ═══ */
+  --ok: light-dark(#1e7a44, #6fae86);
+  --ok-bg: light-dark(rgba(30,122,68,.09), rgba(111,174,134,.1));
+  --ok-line: light-dark(rgba(30,122,68,.35), #2b4536);
+  --danger: light-dark(#c0392b, #e06c75);
+  --danger-bg: light-dark(rgba(192,57,43,.08), rgba(224,108,117,.1));
+  --danger-line: light-dark(rgba(192,57,43,.35), #452b2b);
+  --info: light-dark(#1a6f9c, #8fc6e0);
+  --info-bg: light-dark(rgba(26,111,156,.07), rgba(143,198,224,.08));
+  --info-line: light-dark(rgba(26,111,156,.35), #2c3a45);
+  /* ═══ 系统色（常量）═══ */
+  --mac-red:#ff5f57; --mac-yellow:#febc2e; --mac-green:#28c840;
+  /* ═══ 阴影 ═══ */
+  --shadow-pop: light-dark(0 10px 28px rgba(0,0,0,.18), 0 10px 28px rgba(0,0,0,.55));
+  --shadow-card: light-dark(0 12px 32px rgba(0,0,0,.1), 0 18px 48px rgba(0,0,0,.45));
+  --card-hi: light-dark(rgba(255,255,255,.7), rgba(255,255,255,.045));
+  /* ═══ 圆角 ═══ */
+  --r-win:14px; --r-pane:12px; --r-item:10px; --r-sm:8px; --r-bubble:12px;
+  /* ═══ 尺寸（密度单一事实源）═══ */
+  --w-sidebar:236px;
+  --h-titlebar:36px;
+  --h-pane-head:40px;
+  --h-chathead:42px;
+  --gap-app:8px;
+  --pad-app:6px;
+  /* ═══ 字号（基准 + 相对）═══ */
+  --fs-base:13px;
+  --fs-body:var(--fs-base);
+  --fs-title:calc(var(--fs-base) - .5px);
+  --fs-name:calc(var(--fs-base) - .5px);
+  --fs-meta:calc(var(--fs-base) - 2px);
+  --fs-label:calc(var(--fs-base) - 4px);
+  /* ═══ 字体 ═══ */
+  --font-sans:-apple-system,BlinkMacSystemFont,"PingFang SC","Helvetica Neue",Arial,sans-serif;
+  --font-mono:ui-monospace,SFMono-Regular,Menlo,monospace;
+  --fw-normal:400; --fw-medium:500; --fw-strong:600;
+}
+:root[data-theme="light"]{ color-scheme: light; }
+:root[data-theme="dark"]{ color-scheme: dark; }
+
+*{ box-sizing:border-box; margin:0; padding:0; }
+body{
+  background:var(--bg); color:var(--text-1);
+  font-family:var(--font-sans); font-size:var(--fs-body);
+  -webkit-font-smoothing:antialiased;
+}
+.page{ max-width:1840px; margin:0 auto; padding:32px 40px 90px; }
+
+/* ── 页头 ── */
+.phead{ margin-bottom:28px; }
+.kicker{
+  display:inline-block; font-size:11px; letter-spacing:.08em; color:var(--accent);
+  background:var(--accent-soft); border:1px solid var(--accent-line);
+  padding:3px 9px; border-radius:99px; margin-bottom:12px;
+}
+.phead h1{ font-size:22px; font-weight:var(--fw-strong); letter-spacing:-.01em; }
+.phead .sub{ margin-top:9px; font-size:13px; color:var(--text-2); line-height:1.7; max-width:1000px; }
+.phead .sub b{ color:var(--text-1); font-weight:var(--fw-strong); }
+.theme-bar{ display:flex; gap:8px; align-items:center; margin-top:14px; }
+.theme-bar span{ font-size:11.5px; color:var(--text-4); }
+.theme-bar button{
+  padding:5px 12px; border-radius:var(--r-sm); border:1px solid var(--border-strong);
+  background:var(--pane); color:var(--text-2); font:inherit; font-size:11.5px; cursor:pointer;
+}
+.theme-bar button.on{ background:var(--accent-soft); color:var(--accent); border-color:var(--accent-line); font-weight:var(--fw-strong); }
+
+/* ── 区块 ── */
+section{ margin-top:46px; }
+.sec-h{ display:flex; align-items:baseline; gap:12px; margin-bottom:6px; }
+.sec-n{
+  width:22px; height:22px; flex:0 0 22px; border-radius:7px;
+  display:grid; place-items:center; font-size:11.5px; font-weight:var(--fw-strong);
+  background:var(--accent-soft); color:var(--accent); border:1px solid var(--accent-line);
+}
+.sec-h h2{ font-size:16px; font-weight:var(--fw-strong); }
+.sec-sub{ font-size:12.5px; color:var(--text-3); line-height:1.7; margin:0 0 18px 34px; max-width:1100px; }
+.sec-sub b{ color:var(--text-1); }
+.sec-sub code, .notes code, td code{
+  font-family:var(--font-mono); font-size:11.5px;
+  background:var(--sunken); border:1px solid var(--border); border-radius:5px; padding:1px 5px;
+  color:var(--text-2);
+}
+
+/* ── 窗口缩略（整窗口示意） ── */
+.wins{ display:flex; gap:26px; align-items:flex-start; }
+/* ⚠️ 必须给弹性宽度：否则 frame 的宽度会反过来撑 slot，形成循环依赖（实测被压到 340px） */
+.win-slot{ flex:1 1 0; min-width:0; overflow:hidden; }
+.win-slot .cap{ font-size:11.5px; color:var(--text-2); margin-top:10px; line-height:1.6; }
+.win-slot .cap b{ color:var(--text-1); font-weight:var(--fw-strong); }
+.win-slot .cap .dim{ color:var(--text-4); }
+/* ⚠️ frame 只当「裁切盒」：它自己**不缩放**，缩放加在内部 .win-inner 上。
+   否则 transform 后的视觉尺寸和布局尺寸脱节，flex 布局会算错（实测踩过）。 */
+.win-frame{
+  position:relative; overflow:hidden;
+  border-radius:var(--r-win); background:var(--app-bg);
+  box-shadow:0 24px 60px rgba(0,0,0,.4), 0 0 0 1px var(--border-strong);
+  cursor:zoom-in;
+}
+.win-inner{ transform-origin:top left; }
+
+/* ── 应用骨架（跟 v6 稿一致）── */
+.app{ width:1929px; height:1004px; display:flex; flex-direction:column; padding:var(--pad-app); }
+.titlebar{
+  height:var(--h-titlebar); flex:0 0 var(--h-titlebar);
+  display:flex; align-items:center; gap:8px; padding:0 10px;
+}
+.lights{ display:flex; gap:8px; }
+.lights i{ width:12px; height:12px; border-radius:50%; display:block; }
+.lights i:nth-child(1){ background:var(--mac-red); }
+.lights i:nth-child(2){ background:var(--mac-yellow); }
+.lights i:nth-child(3){ background:var(--mac-green); }
+.titlebar .t{ flex:1; text-align:center; font-size:var(--fs-title); color:var(--text-3); }
+
+.body{ flex:1; min-height:0; display:flex; gap:var(--gap-app); }
+
+/* ── 侧栏 ── */
+.side{
+  width:var(--w-sidebar); flex:0 0 var(--w-sidebar);
+  display:flex; flex-direction:column; min-height:0;
+  padding:0 2px;
+}
+.side-pad{ padding:6px 0; }
+.side-label{
+  font-size:var(--fs-label); color:var(--text-5); letter-spacing:.06em;
+  padding:10px 10px 5px;
+}
+.side-item{
+  width:100%; display:flex; align-items:center; gap:9px;
+  padding:7px 10px; border-radius:var(--r-item); border:1px solid transparent;
+  background:transparent; color:var(--text-2); font:inherit; font-size:var(--fs-name);
+  cursor:pointer; text-align:left; position:relative;
+}
+.side-item svg{ width:16px; height:16px; flex:0 0 16px; opacity:.8; }
+.side-item:hover{ background:var(--hover); color:var(--text-1); }
+.side-item.on{ background:var(--accent-soft); color:var(--accent); font-weight:var(--fw-medium); }
+.side-item.on svg{ opacity:1; }
+
+/* 会话行（agent） */
+.agent{
+  width:100%; display:flex; align-items:center; gap:9px;
+  padding:7px 8px; border-radius:var(--r-item); border:1px solid transparent;
+  background:transparent; cursor:pointer; text-align:left; position:relative;
+}
+.agent:hover{ background:var(--hover); }
+.agent.on{ background:var(--hover); border-color:var(--border); }
+.agent .av{
+  width:28px; height:28px; flex:0 0 28px; border-radius:9px;
+  display:grid; place-items:center; font-size:11.5px; font-weight:var(--fw-strong);
+  background:var(--accent-soft); color:var(--accent);
+}
+.agent .meta{ flex:1; min-width:0; }
+.agent .nm{ font-size:var(--fs-name); color:var(--text-1); }
+.agent .last{
+  font-size:var(--fs-meta); color:var(--text-4); margin-top:1px;
+  overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+}
+.agent .tail{ flex:0 0 auto; display:flex; align-items:center; gap:6px; }
+
+/* ⭐ busy 指示 */
+.spin{
+  width:11px; height:11px; border-radius:50%;
+  border:1.5px solid var(--border-hi); border-top-color:var(--accent);
+  animation:spin 800ms linear infinite;
+}
+@keyframes spin{ to{ transform:rotate(360deg); } }
+.unread{
+  width:7px; height:7px; border-radius:50%; background:var(--accent);
+  box-shadow:0 0 0 3px var(--accent-soft);
+}
+/* 干完了：整行闪一下（企业微信那种） */
+.agent.flash{ animation:flash 1.6s ease-out 2; }
+@keyframes flash{
+  0%,100%{ background:transparent; }
+  35%{ background:var(--accent-soft); }
+}
+
+/* 侧栏底部账户 + 设置 */
+.side-foot{ margin-top:auto; padding:6px 0 2px; border-top:1px solid var(--border-soft); }
+.acct{
+  width:100%; display:flex; align-items:center; gap:8px; padding:6px 9px;
+  border-radius:var(--r-sm); border:1px solid transparent; background:transparent;
+  cursor:pointer; text-align:left;
+}
+.acct:hover{ background:var(--hover); border-color:var(--border); }
+.acct .ai{ width:16px; height:16px; flex:0 0 16px; display:grid; place-items:center; color:var(--text-3); }
+.acct .ai svg{ width:15px; height:15px; }
+.acct .nm{ flex:1; font-size:var(--fs-name); color:var(--text-1); }
+.acct .pts{ font-size:var(--fs-meta); color:var(--text-4); font-variant-numeric:tabular-nums; }
+
+/* ── stage（右侧浮起的 card）── */
+.stage{
+  flex:1; min-width:0; display:flex; overflow:hidden;
+  border-radius:var(--r-pane); background:var(--pane);
+  box-shadow:var(--shadow-card), inset 0 1px 0 var(--card-hi);
+}
+
+/* ════════ 聊天态 ════════ */
+.chat{ flex:1; min-width:0; display:flex; flex-direction:column; }
+.chat-head{
+  height:var(--h-chathead); flex:0 0 var(--h-chathead);
+  display:flex; align-items:center; gap:9px; padding:0 14px;
+  border-bottom:1px solid var(--border-soft);
+}
+.chat-head .av{
+  width:26px; height:26px; border-radius:8px; display:grid; place-items:center;
+  font-size:11px; font-weight:var(--fw-strong);
+  background:var(--accent-soft); color:var(--accent);
+}
+.chat-head .nm{ font-size:var(--fs-title); font-weight:var(--fw-strong); }
+.chat-head .sp{ flex:1; }
+.chat-body{ flex:1; min-height:0; padding:18px 22px; overflow:hidden; }
+.msg{ margin-bottom:18px; max-width:660px; }
+.msg .who{ font-size:var(--fs-meta); color:var(--text-4); margin-bottom:5px; }
+.msg .bub{
+  padding:10px 13px; border-radius:var(--r-bubble);
+  background:var(--sunken); font-size:var(--fs-body); line-height:1.65; color:var(--text-1);
+}
+.msg.me{ margin-left:auto; }
+.msg.me .bub{ background:var(--accent-soft); border:1px solid var(--accent-line); }
+.msg.me .who{ text-align:right; }
+.composer{
+  flex:0 0 auto; margin:0 14px 12px; padding:10px 12px;
+  border:1px solid var(--border); border-radius:var(--r-item); background:var(--sunken);
+  font-size:var(--fs-body); color:var(--text-5);
+  display:flex; align-items:center;
+}
+.composer .send{
+  margin-left:auto; width:26px; height:26px; border-radius:50%;
+  background:var(--accent); color:var(--pane); display:grid; place-items:center; font-size:12px;
+}
+.wb{ width:620px; flex:0 0 620px; border-left:1px solid var(--border); padding:14px; }
+.wb .tabs{ display:flex; gap:6px; margin-bottom:12px; }
+.wb .tab{
+  padding:4px 11px; border-radius:var(--r-sm); font-size:var(--fs-meta);
+  background:var(--pane-2); border:1px solid var(--border); color:var(--text-3);
+}
+.wb .tab.on{ background:var(--accent-soft); border-color:var(--accent-line); color:var(--accent); }
+.wb .blank{
+  height:calc(100% - 40px); display:grid; place-items:center;
+  border:1px dashed var(--border); border-radius:var(--r-pane);
+  color:var(--text-5); font-size:var(--fs-meta);
+}
+
+/* ════════ 平台模块面板 ════════ */
+.panel{ flex:1; min-width:0; display:flex; flex-direction:column; }
+/* 标题栏：跟聊天头同高（42px），这样切换时视觉不跳 */
+.panel-head{
+  height:var(--h-chathead); flex:0 0 var(--h-chathead);
+  display:flex; align-items:center; gap:10px; padding:0 18px;
+  border-bottom:1px solid var(--border-soft);
+}
+.panel-head h2{ font-size:var(--fs-title); font-weight:var(--fw-strong); }
+.panel-head .count{
+  font-size:var(--fs-meta); color:var(--text-4); font-variant-numeric:tabular-nums;
+}
+.panel-head .sp{ flex:1; }
+.panel-body{ flex:1; min-height:0; overflow:hidden; padding:0 18px 18px; }
+
+/* 分段控件（筛选） */
+.seg{
+  display:flex; gap:2px; padding:2px; border-radius:var(--r-sm);
+  background:var(--sunken); border:1px solid var(--border);
+}
+.seg button{
+  padding:3px 10px; border:0; border-radius:calc(var(--r-sm) - 2px);
+  background:transparent; color:var(--text-3); font:inherit; font-size:var(--fs-meta);
+  cursor:pointer;
+}
+.seg button.on{
+  background:var(--pane-2); color:var(--text-1); font-weight:var(--fw-medium);
+  box-shadow:0 1px 3px rgba(0,0,0,.25);
+}
+.btn{
+  padding:5px 12px; border-radius:var(--r-sm); border:1px solid var(--border-strong);
+  background:var(--pane-2); color:var(--text-2); font:inherit; font-size:var(--fs-meta);
+  cursor:pointer;
+}
+.btn.pri{ background:var(--accent); border-color:var(--accent); color:light-dark(#fff,#1a1207); font-weight:var(--fw-strong); }
+
+/* todo 分组 */
+.grp{ margin-top:16px; }
+.grp-h{
+  display:flex; align-items:center; gap:8px;
+  font-size:var(--fs-meta); color:var(--text-4); letter-spacing:.04em;
+  padding:0 2px 7px;
+}
+.grp-h .n{ color:var(--text-5); }
+.grp-h .ln{ flex:1; height:1px; background:var(--border-soft); }
+
+/* todo 条目 */
+.todo{
+  display:flex; align-items:flex-start; gap:11px;
+  padding:11px 12px; border-radius:var(--r-item); border:1px solid transparent;
+  cursor:pointer;
+}
+.todo:hover{ background:var(--hover); border-color:var(--border); }
+.ck{
+  width:16px; height:16px; flex:0 0 16px; margin-top:1px; border-radius:5px;
+  border:1.5px solid var(--border-hi); display:grid; place-items:center;
+  font-size:10px; color:transparent;
+}
+.ck.done{ background:var(--ok); border-color:var(--ok); color:var(--pane); }
+.ck.doing{ border-color:var(--accent); border-style:dashed; }
+.todo .tx{ flex:1; min-width:0; }
+.todo .tt{ font-size:var(--fs-body); color:var(--text-1); line-height:1.5; }
+.todo .tt.done{ color:var(--text-4); text-decoration:line-through; }
+.todo .mt{
+  display:flex; align-items:center; gap:7px; margin-top:3px;
+  font-size:var(--fs-meta); color:var(--text-4);
+}
+.todo .mt .by{
+  padding:0 5px; border-radius:4px; background:var(--sunken);
+  border:1px solid var(--border); color:var(--text-4);
+}
+.todo .mt .doing-tag{ color:var(--accent); }
+.todo .tail{ flex:0 0 auto; font-size:var(--fs-meta); color:var(--text-5); }
+
+/* 空态 */
+.empty{
+  flex:1; display:flex; flex-direction:column; align-items:center; justify-content:center;
+  text-align:center; padding:40px 20px;
+}
+.empty .e-ic{
+  width:56px; height:56px; border-radius:18px; display:grid; place-items:center;
+  border:1px dashed var(--border-hi); color:var(--text-4); margin-bottom:16px;
+}
+.empty h3{ font-size:14.5px; font-weight:var(--fw-strong); margin-bottom:7px; }
+.empty p{ font-size:var(--fs-body); color:var(--text-3); line-height:1.7; max-width:380px; margin-bottom:18px; }
+.empty .hint{
+  margin-top:16px; font-size:var(--fs-meta); color:var(--text-5); line-height:1.7;
+  max-width:400px; padding-top:14px; border-top:1px solid var(--border-soft);
+}
+.empty .hint code{
+  font-family:var(--font-mono); font-size:var(--fs-meta); color:var(--accent);
+  background:var(--accent-soft); border:1px solid var(--accent-line);
+  border-radius:4px; padding:1px 5px;
+}
+
+/* 加载态（骨架） */
+.skel{ padding:20px 12px; }
+.skel .row{
+  height:38px; border-radius:var(--r-item); background:var(--sunken);
+  margin-bottom:10px; opacity:.7;
+}
+.skel .row:nth-child(2){ width:82%; }
+.skel .row:nth-child(3){ width:64%; }
+.skel .tip{ font-size:var(--fs-meta); color:var(--text-5); margin-top:14px; text-align:center; }
+
+/* 错误态 */
+.err{
+  margin:24px auto 0; max-width:560px; padding:16px 18px;
+  border-radius:var(--r-pane); border:1px solid var(--danger-line); background:var(--danger-bg);
+}
+.err .eh{ display:flex; align-items:center; gap:8px; font-size:var(--fs-body); font-weight:var(--fw-strong); color:var(--danger); }
+.err .ed{ font-size:var(--fs-meta); color:var(--text-2); line-height:1.7; margin-top:8px; }
+.err .ea{ margin-top:13px; display:flex; gap:9px; }
+
+/* ── 解剖图 ── */
+.anat-row{ display:flex; gap:24px; align-items:flex-start; }
+.anat{
+  position:relative; flex:1 1 auto; min-width:0; height:300px;
+  background:var(--pane); border-radius:var(--r-pane); overflow:hidden;
+  box-shadow:var(--shadow-card), 0 0 0 1px var(--border-strong);
+}
+.legends{ flex:0 0 560px; display:flex; flex-direction:column; gap:11px; }
+.anat .zone{ position:absolute; border:1px dashed var(--accent-line); border-radius:6px; }
+/* 编号气泡：贴在虚线框边缘，**不压内容** */
+.anat .num{
+  position:absolute; z-index:2;
+  width:19px; height:19px; border-radius:50%;
+  display:grid; place-items:center;
+  font-size:11px; font-weight:var(--fw-strong);
+  background:var(--accent); color:light-dark(#fff,#1a1207);
+  box-shadow:0 0 0 3px var(--pane);
+}
+/* 说明卡：固定在右侧，与图上内容不重叠 */
+.legend{
+  font-size:11.5px; color:var(--text-2); line-height:1.65;
+  background:var(--pane); padding:10px 13px; border-radius:var(--r-sm);
+  border:1px solid var(--border);
+  border-left:2px solid var(--accent-line);
+}
+.legend b{ color:var(--text-1); font-weight:var(--fw-strong); display:block; margin-bottom:3px; }
+.legend.warn{ border-left-color:var(--danger-line); }
+.legend.warn b{ color:var(--danger); }
+.legend.good{ border-left-color:var(--ok-line); }
+.legend.good b{ color:var(--ok); }
+.legend code{ font-family:var(--font-mono); font-size:10.5px; color:var(--text-3); }
+
+/* ── 侧栏细节（1:1） ── */
+.side-detail{ display:flex; gap:26px; flex-wrap:wrap; }
+.sd{
+  width:280px; flex:0 0 280px; background:var(--app-bg);
+  border:1px solid var(--border); border-radius:var(--r-pane); padding:8px;
+}
+.sd .sdh{ font-size:11px; color:var(--text-4); margin:0 4px 8px; }
+.sd .sdh b{ color:var(--text-2); font-weight:var(--fw-medium); }
+
+/* ── 表格 ── */
+table.t{ width:100%; border-collapse:collapse; font-size:12.5px; margin-top:8px; }
+table.t th{
+  text-align:left; font-size:11px; letter-spacing:.04em; color:var(--text-4);
+  font-weight:var(--fw-medium); padding:8px 12px; border-bottom:1px solid var(--border);
+}
+table.t td{ padding:10px 12px; border-bottom:1px solid var(--border-soft); vertical-align:top; line-height:1.6; }
+table.t td.y{ color:var(--ok); }
+table.t td.n{ color:var(--danger); }
+
+/* ── 备注 ── */
+.notes{
+  background:var(--pane); border:1px solid var(--border-strong); border-left:3px solid var(--accent);
+  border-radius:var(--r-pane); padding:18px 22px;
+}
+.notes .noh{ font-size:13px; font-weight:var(--fw-strong); }
+.notes li{ margin:10px 0 0 18px; font-size:12.5px; color:var(--text-2); line-height:1.75; }
+.notes li b{ color:var(--text-1); }
+</style>
+</head>
+<body>
+<div class="page">
+
+  <div class="phead">
+    <div class="kicker">main / v9 · 2026-10-18</div>
+    <h1>平台模块的界面规范 —— 主区域替换</h1>
+    <div class="sub">
+      点 <b>我的待办 / 我的日程 / 资料库</b> 时，右侧整个 stage 被<b>替换</b>（不是弹窗、不是只换左半边）。
+      下面先用 todo 把规范跑通 —— 它是六个模块里最简单的一个，形状对了其余照抄。
+      <div class="theme-bar">
+        <span>切主题看两套：</span>
+        <button data-mode="auto">自动</button>
+        <button data-mode="light">浅色</button>
+        <button data-mode="dark" class="on">深色</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ① 替换是什么样 -->
+  <section>
+    <div class="sec-h"><span class="sec-n">1</span><h2>「替换」长什么样 —— 同一个窗口，两种状态</h2></div>
+    <div class="sec-sub">
+      左：聊天态（默认）。右：点了「我的待办」之后 —— <b>侧栏不动</b>（agent 列表还在、你随时点得回去），
+      <b>stage 整块换掉</b>。
+      <br>⚠️ 注意右边侧栏里 <b>阿呆那条还在闪 spinner</b> —— 这就是为什么切走不会丢上下文。
+    </div>
+    <div class="wins">
+      <div class="win-slot">
+        <div class="win-frame" style="width:810px; height:421px;">
+          <div class="win-inner" style="width:1929px;height:1004px;transform:scale(0.42)"><div class="app">
+      <div class="titlebar">
+        <div class="lights"><i></i><i></i><i></i></div>
+        <div class="t">legion</div>
+      </div>
+      <div class="body">
+        <aside class="side">
+      <div class="side-pad">
+        <button class="side-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m3 17 2 2 4-4"/><path d="m3 7 2 2 4-4"/><path d="M13 6h8"/><path d="M13 16h8"/></svg><span>我的待办</span></button>
+        <button class="side-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M8 3v4M16 3v4M3 10h18"/></svg><span>我的日程</span></button>
+        <button class="side-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h6l2 3h8v11a2 2 0 0 1-2 2H4z"/></svg><span>资料库</span></button>
+        <button class="side-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span>定时任务</span></button>
+        <button class="side-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg><span>MCP</span></button>
+        <button class="side-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 3 8l9 5 9-5-9-5z"/><path d="M3 16l9 5 9-5"/></svg><span>Skills</span></button>
+      </div>
+      <div class="side-label">会话</div>
+      <div class="side-pad" style="padding-top:0">
+        <div class="agent on ">
+          <div class="av">阿</div>
+          <div class="meta">
+            <div class="nm">阿呆</div>
+            <div class="last">正在查 CDP 端口的事…</div>
+          </div>
+          <div class="tail"><span class="spin"></span></div>
+        </div>
+        <div class="agent">
+          <div class="av">月</div>
+          <div class="meta">
+            <div class="nm">小月</div>
+            <div class="last">昨天的稿子我再看一遍</div>
+          </div>
+        </div>
+      </div>
+      <div class="side-foot">
+        <button class="acct">
+          <span class="ai"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg></span>
+          <span class="nm">煊</span>
+          <span class="pts">12,480</span>
+        </button>
+        <button class="side-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M19 12a7 7 0 0 0-.1-1l2-1.5-2-3.4-2.3 1a7 7 0 0 0-1.7-1L14.5 3h-4l-.4 2.6a7 7 0 0 0-1.7 1l-2.3-1-2 3.4 2 1.5a7 7 0 0 0 0 2l-2 1.5 2 3.4 2.3-1a7 7 0 0 0 1.7 1l.4 2.6h4l.4-2.6a7 7 0 0 0 1.7-1l2.3 1 2-3.4-2-1.5c.1-.3.1-.7.1-1z"/></svg><span>设置</span></button>
+      </div>
+    </aside>
+        <div class="stage">
+      <div class="chat">
+        <div class="chat-head">
+          <div class="av">阿</div>
+          <div class="nm">阿呆</div>
+          <div class="sp"></div>
+          <div style="font-size:11px;color:var(--text-4)">[|]</div>
+        </div>
+        <div class="chat-body">
+          <div class="msg">
+            <div class="who">阿呆</div>
+            <div class="bub">CDP 端口连不上，我查一下 —— 大概率是没给独立的 <code style="font-family:var(--font-mono)">--user-data-dir</code>。</div>
+          </div>
+          <div class="msg me">
+            <div class="who">你</div>
+            <div class="bub">好，你先看，我去把待办理一下</div>
+          </div>
+          <div class="msg">
+            <div class="who">阿呆</div>
+            <div class="bub">嗯，你忙。查到了我在这儿说。</div>
+          </div>
+        </div>
+        <div class="composer"><span>说点什么…</span><span class="send">↑</span></div>
+      </div>
+      <div class="wb">
+        <div class="tabs"><span class="tab on">工作台</span><span class="tab">+</span></div>
+        <div class="blank">打开一个工作台</div>
+      </div>
+    </div>
+      </div>
+    </div></div>
+        </div>
+        <div class="cap"><b>① 聊天态</b> · 默认 · stage = 聊天 + 工作台</div>
+      </div>
+      <div class="win-slot">
+        <div class="win-frame" style="width:810px; height:421px;">
+          <div class="win-inner" style="width:1929px;height:1004px;transform:scale(0.42)"><div class="app">
+      <div class="titlebar">
+        <div class="lights"><i></i><i></i><i></i></div>
+        <div class="t">legion</div>
+      </div>
+      <div class="body">
+        <aside class="side">
+      <div class="side-pad">
+        <button class="side-item on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m3 17 2 2 4-4"/><path d="m3 7 2 2 4-4"/><path d="M13 6h8"/><path d="M13 16h8"/></svg><span>我的待办</span></button>
+        <button class="side-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M8 3v4M16 3v4M3 10h18"/></svg><span>我的日程</span></button>
+        <button class="side-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h6l2 3h8v11a2 2 0 0 1-2 2H4z"/></svg><span>资料库</span></button>
+        <button class="side-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span>定时任务</span></button>
+        <button class="side-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg><span>MCP</span></button>
+        <button class="side-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 3 8l9 5 9-5-9-5z"/><path d="M3 16l9 5 9-5"/></svg><span>Skills</span></button>
+      </div>
+      <div class="side-label">会话</div>
+      <div class="side-pad" style="padding-top:0">
+        <div class="agent on ">
+          <div class="av">阿</div>
+          <div class="meta">
+            <div class="nm">阿呆</div>
+            <div class="last">正在查 CDP 端口的事…</div>
+          </div>
+          <div class="tail"><span class="spin"></span></div>
+        </div>
+        <div class="agent">
+          <div class="av">月</div>
+          <div class="meta">
+            <div class="nm">小月</div>
+            <div class="last">昨天的稿子我再看一遍</div>
+          </div>
+        </div>
+      </div>
+      <div class="side-foot">
+        <button class="acct">
+          <span class="ai"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg></span>
+          <span class="nm">煊</span>
+          <span class="pts">12,480</span>
+        </button>
+        <button class="side-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M19 12a7 7 0 0 0-.1-1l2-1.5-2-3.4-2.3 1a7 7 0 0 0-1.7-1L14.5 3h-4l-.4 2.6a7 7 0 0 0-1.7 1l-2.3-1-2 3.4 2 1.5a7 7 0 0 0 0 2l-2 1.5 2 3.4 2.3-1a7 7 0 0 0 1.7 1l.4 2.6h4l.4-2.6a7 7 0 0 0 1.7-1l2.3 1 2-3.4-2-1.5c.1-.3.1-.7.1-1z"/></svg><span>设置</span></button>
+      </div>
+    </aside>
+        <div class="stage"><div class="panel"><div class="panel-head">
+        <h2>我的待办</h2>
+        <span class="count">5 项</span>
+        <div class="sp"></div>
+        <div class="seg"><button class="on">全部</button><button>进行中</button><button>已完成</button></div><button class="btn pri">+ 新建</button>
+      </div><div class="panel-body">
+          <div class="grp">
+            <div class="grp-h">进行中 <span class="n">1</span><span class="ln"></span></div>
+            <div class="todo">
+              <div class="ck doing"></div>
+              <div class="tx">
+                <div class="tt">把 v9 平台模块设计稿过一遍</div>
+                <div class="mt"><span class="doe-tag doing-tag">阿呆正在看</span><span>·</span><span>今天 14:20</span></div>
+              </div>
+              <div class="tail">进行中</div>
+            </div>
+          </div>
+
+          <div class="grp">
+            <div class="grp-h">待办 <span class="n">3</span><span class="ln"></span></div>
+            <div class="todo">
+              <div class="ck"></div>
+              <div class="tx">
+                <div class="tt">周五前把 v9 稿过一遍</div>
+                <div class="mt"><span class="by">阿呆记的</span><span>周三</span></div>
+              </div>
+            </div>
+            <div class="todo">
+              <div class="ck"></div>
+              <div class="tx">
+                <div class="tt">给 ten 回邮件说埋点的事</div>
+                <div class="mt"><span class="by">我记的</span><span>周一</span></div>
+              </div>
+            </div>
+            <div class="todo">
+              <div class="ck"></div>
+              <div class="tx">
+                <div class="tt">把 legion.db 的备份策略想一下</div>
+                <div class="mt"><span class="by">阿呆记的</span><span>10月16日</span></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="grp">
+            <div class="grp-h">已完成 <span class="n">2</span><span class="ln"></span></div>
+            <div class="todo">
+              <div class="ck done">✓</div>
+              <div class="tx">
+                <div class="tt done">持久化层落地（paths + db）</div>
+                <div class="mt"><span>今天 13:05 完成</span></div>
+              </div>
+            </div>
+            <div class="todo">
+              <div class="ck done">✓</div>
+              <div class="tx">
+                <div class="tt done">v8 账户 tab 设计稿定稿</div>
+                <div class="mt"><span>昨天 21:40 完成</span></div>
+              </div>
+            </div>
+          </div>
+        </div></div></div>
+      </div>
+    </div></div>
+        </div>
+        <div class="cap"><b>② 我的待办</b> · 点侧栏 → stage 整块替换<br><span class='dim'>侧栏不动，阿呆仍在干活（spinner 可见）</span></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ② 外壳规范 -->
+  <section>
+    <div class="sec-h"><span class="sec-n">2</span><h2>外壳规范 —— 六个模块共用同一个骨架</h2></div>
+    <div class="sec-sub">
+      判据：<b>外壳统一，内容自由</b>。用户在任何一个模块里都知道「标题在哪、操作在哪」，
+      不用每进一个模块重新认路。
+    </div>
+    <div class="anat-row">
+      <!-- 左：骨架示意（带编号） -->
+      <div class="anat">
+        <div style="height:42px;border-bottom:1px solid var(--border-soft);display:flex;align-items:center;padding:0 18px;gap:10px">
+          <h2 style="font-size:12.5px;font-weight:600">我的待办</h2>
+          <span style="font-size:11px;color:var(--text-4)">5 项</span>
+          <span style="flex:1"></span>
+          <div class="seg"><button class="on">全部</button><button>进行中</button><button>已完成</button></div>
+          <button class="btn pri">+ 新建</button>
+        </div>
+        <div style="padding:16px 18px;color:var(--text-5);font-size:11.5px">
+          <div style="height:34px;border-radius:8px;background:var(--sunken);margin-bottom:9px;width:70%"></div>
+          <div style="height:34px;border-radius:8px;background:var(--sunken);margin-bottom:9px;width:86%"></div>
+          <div style="height:34px;border-radius:8px;background:var(--sunken);margin-bottom:9px;width:62%"></div>
+          <div style="margin-top:14px;text-align:center;opacity:.7">↑ 内容区（示例占位）</div>
+        </div>
+
+        <div class="zone" style="left:6px;top:6px;right:6px;height:30px"></div>
+        <div class="zone" style="left:6px;top:50px;right:6px;bottom:6px"></div>
+        <div class="num" style="left:15px;top:35px">①</div>
+        <div class="num" style="left:15px;top:79px">②</div>
+      </div>
+
+      <!-- 右：四条说明（不叠在图上） -->
+      <div class="legends">
+        <div class="legend">
+          <b>① 标题栏 · 42px</b>
+          跟聊天头同高（<code>--h-chathead</code>）—— 切换时视觉不跳。
+          标题用<b>第一人称</b>「我的待办」；右侧：筛选在左、主操作在右。
+        </div>
+        <div class="legend">
+          <b>② 内容区 · 各模块自己画</b>
+          只有两条硬约束：<b>左内边距 18px</b>（跟标题文字对齐）、<b>自己滚动</b>（标题栏不滚）。
+          其余（分组 / 列表 / 卡片）自由。
+        </div>
+        <div class="legend warn">
+          <b>⚠️ 不要再套一层卡片</b>
+          stage 本身已经是浮起的 card（<code>--shadow-card</code>），再套会「卡中卡」，视觉上塌。
+        </div>
+        <div class="legend good">
+          <b>判据：外壳统一，内容自由</b>
+          六个模块共用这个骨架 —— 换模块时不用重新学界面。<b>加第七个模块不用改这里。</b>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ③ todo 四态 -->
+  <section>
+    <div class="sec-h"><span class="sec-n">3</span><h2>四种状态一次铺全（状态墙）</h2></div>
+    <div class="sec-sub">
+      右下角点任意一张可以 <b>1:1</b> 看细节。
+      ⚠️ 空态和错误态<b>必须现在定</b> —— 六个模块刚做出来时全是空的，
+      而"一片白"会让人以为坏了。
+    </div>
+    <div id="wall" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(620px,1fr));gap:24px"></div>
+  </section>
+
+  <!-- ④ 侧栏活动指示 -->
+  <section>
+    <div class="sec-h"><span class="sec-n">4</span><h2>⭐ 侧栏活动指示 —— 替换方案能成立的前提</h2></div>
+    <div class="sec-sub">
+      切走 stage 之后，用户唯一还能看见 agent 的地方就是<b>左栏那一行</b>。
+      所以这里必须有东西动。三态：
+    </div>
+    <div class="side-detail">
+      <div class="sd">
+        <div class="sdh"><b>① 空闲</b> · 只有最新呢喃</div>
+        <aside class="side">
+      <div class="side-pad">
+        <button class="side-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m3 17 2 2 4-4"/><path d="m3 7 2 2 4-4"/><path d="M13 6h8"/><path d="M13 16h8"/></svg><span>我的待办</span></button>
+        <button class="side-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M8 3v4M16 3v4M3 10h18"/></svg><span>我的日程</span></button>
+        <button class="side-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h6l2 3h8v11a2 2 0 0 1-2 2H4z"/></svg><span>资料库</span></button>
+        <button class="side-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span>定时任务</span></button>
+        <button class="side-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg><span>MCP</span></button>
+        <button class="side-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 3 8l9 5 9-5-9-5z"/><path d="M3 16l9 5 9-5"/></svg><span>Skills</span></button>
+      </div>
+      <div class="side-label">会话</div>
+      <div class="side-pad" style="padding-top:0">
+        <div class="agent on ">
+          <div class="av">阿</div>
+          <div class="meta">
+            <div class="nm">阿呆</div>
+            <div class="last">查到了，是 --user-data-dir 没给</div>
+          </div>
+          <div class="tail"></div>
+        </div>
+        <div class="agent">
+          <div class="av">月</div>
+          <div class="meta">
+            <div class="nm">小月</div>
+            <div class="last">昨天的稿子我再看一遍</div>
+          </div>
+        </div>
+      </div>
+      <div class="side-foot">
+        <button class="acct">
+          <span class="ai"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg></span>
+          <span class="nm">煊</span>
+          <span class="pts">12,480</span>
+        </button>
+        <button class="side-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M19 12a7 7 0 0 0-.1-1l2-1.5-2-3.4-2.3 1a7 7 0 0 0-1.7-1L14.5 3h-4l-.4 2.6a7 7 0 0 0-1.7 1l-2.3-1-2 3.4 2 1.5a7 7 0 0 0 0 2l-2 1.5 2 3.4 2.3-1a7 7 0 0 0 1.7 1l.4 2.6h4l.4-2.6a7 7 0 0 0 1.7-1l2.3 1 2-3.4-2-1.5c.1-.3.1-.7.1-1z"/></svg><span>设置</span></button>
+      </div>
+    </aside>
+      </div>
+      <div class="sd">
+        <div class="sdh"><b>② 干活中</b> · spinner + 呢喃实时更新</div>
+        <aside class="side">
+      <div class="side-pad">
+        <button class="side-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m3 17 2 2 4-4"/><path d="m3 7 2 2 4-4"/><path d="M13 6h8"/><path d="M13 16h8"/></svg><span>我的待办</span></button>
+        <button class="side-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M8 3v4M16 3v4M3 10h18"/></svg><span>我的日程</span></button>
+        <button class="side-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h6l2 3h8v11a2 2 0 0 1-2 2H4z"/></svg><span>资料库</span></button>
+        <button class="side-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span>定时任务</span></button>
+        <button class="side-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg><span>MCP</span></button>
+        <button class="side-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 3 8l9 5 9-5-9-5z"/><path d="M3 16l9 5 9-5"/></svg><span>Skills</span></button>
+      </div>
+      <div class="side-label">会话</div>
+      <div class="side-pad" style="padding-top:0">
+        <div class="agent on ">
+          <div class="av">阿</div>
+          <div class="meta">
+            <div class="nm">阿呆</div>
+            <div class="last">正在查 CDP 端口的事…</div>
+          </div>
+          <div class="tail"><span class="spin"></span></div>
+        </div>
+        <div class="agent">
+          <div class="av">月</div>
+          <div class="meta">
+            <div class="nm">小月</div>
+            <div class="last">昨天的稿子我再看一遍</div>
+          </div>
+        </div>
+      </div>
+      <div class="side-foot">
+        <button class="acct">
+          <span class="ai"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg></span>
+          <span class="nm">煊</span>
+          <span class="pts">12,480</span>
+        </button>
+        <button class="side-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M19 12a7 7 0 0 0-.1-1l2-1.5-2-3.4-2.3 1a7 7 0 0 0-1.7-1L14.5 3h-4l-.4 2.6a7 7 0 0 0-1.7 1l-2.3-1-2 3.4 2 1.5a7 7 0 0 0 0 2l-2 1.5 2 3.4 2.3-1a7 7 0 0 0 1.7 1l.4 2.6h4l.4-2.6a7 7 0 0 0 1.7-1l2.3 1 2-3.4-2-1.5c.1-.3.1-.7.1-1z"/></svg><span>设置</span></button>
+      </div>
+    </aside>
+      </div>
+      <div class="sd">
+        <div class="sdh"><b>③ 干完了</b> · 整行闪 2 下 + 小圆点</div>
+        <aside class="side">
+      <div class="side-pad">
+        <button class="side-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m3 17 2 2 4-4"/><path d="m3 7 2 2 4-4"/><path d="M13 6h8"/><path d="M13 16h8"/></svg><span>我的待办</span></button>
+        <button class="side-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M8 3v4M16 3v4M3 10h18"/></svg><span>我的日程</span></button>
+        <button class="side-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h6l2 3h8v11a2 2 0 0 1-2 2H4z"/></svg><span>资料库</span></button>
+        <button class="side-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span>定时任务</span></button>
+        <button class="side-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg><span>MCP</span></button>
+        <button class="side-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 3 8l9 5 9-5-9-5z"/><path d="M3 16l9 5 9-5"/></svg><span>Skills</span></button>
+      </div>
+      <div class="side-label">会话</div>
+      <div class="side-pad" style="padding-top:0">
+        <div class="agent on flash">
+          <div class="av">阿</div>
+          <div class="meta">
+            <div class="nm">阿呆</div>
+            <div class="last">查到了，是 --user-data-dir 没给</div>
+          </div>
+          <div class="tail"><span class="unread"></span></div>
+        </div>
+        <div class="agent">
+          <div class="av">月</div>
+          <div class="meta">
+            <div class="nm">小月</div>
+            <div class="last">昨天的稿子我再看一遍</div>
+          </div>
+        </div>
+      </div>
+      <div class="side-foot">
+        <button class="acct">
+          <span class="ai"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg></span>
+          <span class="nm">煊</span>
+          <span class="pts">12,480</span>
+        </button>
+        <button class="side-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M19 12a7 7 0 0 0-.1-1l2-1.5-2-3.4-2.3 1a7 7 0 0 0-1.7-1L14.5 3h-4l-.4 2.6a7 7 0 0 0-1.7 1l-2.3-1-2 3.4 2 1.5a7 7 0 0 0 0 2l-2 1.5 2 3.4 2.3-1a7 7 0 0 0 1.7 1l.4 2.6h4l.4-2.6a7 7 0 0 0 1.7-1l2.3 1 2-3.4-2-1.5c.1-.3.1-.7.1-1z"/></svg><span>设置</span></button>
+      </div>
+    </aside>
+      </div>
+    </div>
+    <div class="sec-sub" style="margin-top:16px">
+      ⚠️ <b>三样东西各答一个问题，别混</b>：
+      <b>呢喃</b>（最后一句话）答"它在想什么"· <b>spinner</b> 答"它现在忙不忙"·
+      <b>闪烁 + 圆点</b> 答"它刚才有没有结果给我"。
+      <br>闪烁次数<b>固定 2 次</b>（不是一直闪）—— 一直闪会变成噪音，用户会想关掉它。
+    </div>
+  </section>
+
+  <!-- ⑤ 判据表 -->
+  <section>
+    <div class="sec-h"><span class="sec-n">5</span><h2>规范速查</h2></div>
+    <table class="t">
+      <tr><th style="width:22%">问题</th><th style="width:26%">决定</th><th>为什么</th></tr>
+      <tr><td>用什么形态</td><td class="y">整个 stage 替换</td><td>平台模块是<b>并列的一等界面</b>，不是聊天的附属面板。只换左半边会变成"聊天的侧栏"。</td></tr>
+      <tr><td>跟设置的区别</td><td>设置仍是覆盖层</td><td>判据：<b>路过（改完就走）vs 待着（长时间在里面翻）</b>。设置是前者，平台模块是后者。</td></tr>
+      <tr><td>怎么回去</td><td class="y">点左栏任意 agent</td><td>这是<b>唯一的、不用学</b>的返回方式。不另加"返回聊天"按钮（点了 agent 就是意图）。</td></tr>
+      <tr><td>切走时状态</td><td>保留</td><td>滚动位置 / 筛选条件<b>提到 store</b> —— 组件卸载再挂载，组件内 <code>$state</code> 会丢。</td></tr>
+      <tr><td>同时开几个</td><td class="y">只有 1 个</td><td>点另一个模块就切过去。不做多 tab（那是工作台的模型，别混）。</td></tr>
+      <tr><td>标题</td><td class="y">第一人称「我的 X」</td><td>廉价但有效的归属暗示。</td></tr>
+      <tr><td>标题栏高度</td><td>42px（= <code>--h-chathead</code>）</td><td>跟聊天态一致，切换时视觉不跳。</td></tr>
+      <tr><td>再套卡片吗</td><td class="n">不套</td><td>stage 本身已经是浮起的 card，再套会塌。</td></tr>
+      <tr><td>空态怎么做</td><td>一句话 + 一个动作</td><td class="n">⚠️ 不画灰色假列表</td></tr>
+      <tr><td>读不到数据</td><td>如实报错 + 重试</td><td class="n">⚠️ 不假装成空列表 —— 那会让用户以为数据没了</td></tr>
+    </table>
+  </section>
+
+  <!-- ⑥ 实现备注 -->
+  <section>
+    <div class="sec-h"><span class="sec-n">6</span><h2>给实现的备注</h2></div>
+    <div class="notes">
+      <div class="noh">会撞上的几处</div>
+      <ul>
+        <li><b>① 路由只有一处判断。</b> 现在 <code>App.svelte</code> 里是
+            <code>{#if activeNav === "dev"}…{:else}&lt;stage&gt;</code>。
+            加平台模块时<b>不要写成 if 套 if</b>，做成一张 <code>module → 组件</code> 的注册表：
+            <code>activeNav</code> 命中就渲染那个组件，否则渲染 stage。判据：<b>加第七个模块不用改路由</b>。</li>
+        <li><b>② 设置仍然是覆盖层，不走这张表。</b> 它盖在 stage 上，跟模块替换是两套。
+            ⚠️ 但它俩都用 <code>shell.activeNav</code> 这一个状态 —— 所以顺序要对：
+            先判设置（覆盖层），再判模块（替换）。</li>
+        <li><b>③ 状态外置。</b> 每个模块要保的界面状态（滚动 / 筛选 / 展开）放
+            <code>lib/&lt;module&gt;/store.svelte.ts</code>，别放组件里。</li>
+        <li><b>④ 空态和错误态是两件事</b>，别合并：
+            空 = 读到了、真的是空的；错误 = 读不到。
+            <b>合并等于对用户撒谎。</b></li>
+        <li><b>⑤ 侧栏 spinner 用 CSS 动画</b>，不要用 JS 定时器（省电、也不会跟 HMR 打架）。</li>
+      </ul>
+    </div>
+  </section>
+
+</div>
+
+<script>
+const WINDOW_HTML = {
+  "empty": "<div class=\"app\">\n      <div class=\"titlebar\">\n        <div class=\"lights\"><i></i><i></i><i></i></div>\n        <div class=\"t\">legion</div>\n      </div>\n      <div class=\"body\">\n        <aside class=\"side\">\n      <div class=\"side-pad\">\n        <button class=\"side-item on\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"m3 17 2 2 4-4\"/><path d=\"m3 7 2 2 4-4\"/><path d=\"M13 6h8\"/><path d=\"M13 16h8\"/></svg><span>我的待办</span></button>\n        <button class=\"side-item\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\"><rect x=\"3\" y=\"5\" width=\"18\" height=\"16\" rx=\"2\"/><path d=\"M8 3v4M16 3v4M3 10h18\"/></svg><span>我的日程</span></button>\n        <button class=\"side-item\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M4 4h6l2 3h8v11a2 2 0 0 1-2 2H4z\"/></svg><span>资料库</span></button>\n        <button class=\"side-item\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\"><circle cx=\"12\" cy=\"12\" r=\"9\"/><path d=\"M12 7v5l3 2\"/></svg><span>定时任务</span></button>\n        <button class=\"side-item\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\"><rect x=\"3\" y=\"3\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"14\" y=\"3\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"3\" y=\"14\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"14\" y=\"14\" width=\"7\" height=\"7\" rx=\"1.5\"/></svg><span>MCP</span></button>\n        <button class=\"side-item\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M12 3 3 8l9 5 9-5-9-5z\"/><path d=\"M3 16l9 5 9-5\"/></svg><span>Skills</span></button>\n      </div>\n      <div class=\"side-label\">会话</div>\n      <div class=\"side-pad\" style=\"padding-top:0\">\n        <div class=\"agent on \">\n          <div class=\"av\">阿</div>\n          <div class=\"meta\">\n            <div class=\"nm\">阿呆</div>\n            <div class=\"last\">查到了，是 --user-data-dir 没给</div>\n          </div>\n          <div class=\"tail\"></div>\n        </div>\n        <div class=\"agent\">\n          <div class=\"av\">月</div>\n          <div class=\"meta\">\n            <div class=\"nm\">小月</div>\n            <div class=\"last\">昨天的稿子我再看一遍</div>\n          </div>\n        </div>\n      </div>\n      <div class=\"side-foot\">\n        <button class=\"acct\">\n          <span class=\"ai\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"12\" cy=\"8\" r=\"4\"/><path d=\"M4 21a8 8 0 0 1 16 0\"/></svg></span>\n          <span class=\"nm\">煊</span>\n          <span class=\"pts\">12,480</span>\n        </button>\n        <button class=\"side-item\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\"><circle cx=\"12\" cy=\"12\" r=\"3\"/><path d=\"M19 12a7 7 0 0 0-.1-1l2-1.5-2-3.4-2.3 1a7 7 0 0 0-1.7-1L14.5 3h-4l-.4 2.6a7 7 0 0 0-1.7 1l-2.3-1-2 3.4 2 1.5a7 7 0 0 0 0 2l-2 1.5 2 3.4 2.3-1a7 7 0 0 0 1.7 1l.4 2.6h4l.4-2.6a7 7 0 0 0 1.7-1l2.3 1 2-3.4-2-1.5c.1-.3.1-.7.1-1z\"/></svg><span>设置</span></button>\n      </div>\n    </aside>\n        <div class=\"stage\"><div class=\"panel\"><div class=\"panel-head\">\n        <h2>我的待办</h2>\n        <span class=\"count\">0 项</span>\n        <div class=\"sp\"></div>\n        <div class=\"seg\"><button class=\"on\">全部</button><button>进行中</button><button>已完成</button></div><button class=\"btn pri\">+ 新建</button>\n      </div><div class=\"panel-body\" style=\"display:flex\">\n          <div class=\"empty\">\n            <div class=\"e-ic\">\n              <svg width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"m3 17 2 2 4-4\"/><path d=\"m3 7 2 2 4-4\"/><path d=\"M13 6h8\"/><path d=\"M13 16h8\"/></svg>\n            </div>\n            <h3>还没有待办</h3>\n            <p>这里放你自己的待办 —— agent 不会替你安排，它只会帮你记。</p>\n            <button class=\"btn pri\">新建第一条</button>\n            <div class=\"hint\">\n              也可以直接跟 agent 说一句<br>\n              <code>记一下：周五前把 v9 稿过一遍</code><br>\n              它就会记到这儿来。\n            </div>\n          </div>\n        </div></div></div>\n      </div>\n    </div>",
+  "filled": "<div class=\"app\">\n      <div class=\"titlebar\">\n        <div class=\"lights\"><i></i><i></i><i></i></div>\n        <div class=\"t\">legion</div>\n      </div>\n      <div class=\"body\">\n        <aside class=\"side\">\n      <div class=\"side-pad\">\n        <button class=\"side-item on\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"m3 17 2 2 4-4\"/><path d=\"m3 7 2 2 4-4\"/><path d=\"M13 6h8\"/><path d=\"M13 16h8\"/></svg><span>我的待办</span></button>\n        <button class=\"side-item\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\"><rect x=\"3\" y=\"5\" width=\"18\" height=\"16\" rx=\"2\"/><path d=\"M8 3v4M16 3v4M3 10h18\"/></svg><span>我的日程</span></button>\n        <button class=\"side-item\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M4 4h6l2 3h8v11a2 2 0 0 1-2 2H4z\"/></svg><span>资料库</span></button>\n        <button class=\"side-item\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\"><circle cx=\"12\" cy=\"12\" r=\"9\"/><path d=\"M12 7v5l3 2\"/></svg><span>定时任务</span></button>\n        <button class=\"side-item\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\"><rect x=\"3\" y=\"3\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"14\" y=\"3\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"3\" y=\"14\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"14\" y=\"14\" width=\"7\" height=\"7\" rx=\"1.5\"/></svg><span>MCP</span></button>\n        <button class=\"side-item\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M12 3 3 8l9 5 9-5-9-5z\"/><path d=\"M3 16l9 5 9-5\"/></svg><span>Skills</span></button>\n      </div>\n      <div class=\"side-label\">会话</div>\n      <div class=\"side-pad\" style=\"padding-top:0\">\n        <div class=\"agent on \">\n          <div class=\"av\">阿</div>\n          <div class=\"meta\">\n            <div class=\"nm\">阿呆</div>\n            <div class=\"last\">查到了，是 --user-data-dir 没给</div>\n          </div>\n          <div class=\"tail\"></div>\n        </div>\n        <div class=\"agent\">\n          <div class=\"av\">月</div>\n          <div class=\"meta\">\n            <div class=\"nm\">小月</div>\n            <div class=\"last\">昨天的稿子我再看一遍</div>\n          </div>\n        </div>\n      </div>\n      <div class=\"side-foot\">\n        <button class=\"acct\">\n          <span class=\"ai\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"12\" cy=\"8\" r=\"4\"/><path d=\"M4 21a8 8 0 0 1 16 0\"/></svg></span>\n          <span class=\"nm\">煊</span>\n          <span class=\"pts\">12,480</span>\n        </button>\n        <button class=\"side-item\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\"><circle cx=\"12\" cy=\"12\" r=\"3\"/><path d=\"M19 12a7 7 0 0 0-.1-1l2-1.5-2-3.4-2.3 1a7 7 0 0 0-1.7-1L14.5 3h-4l-.4 2.6a7 7 0 0 0-1.7 1l-2.3-1-2 3.4 2 1.5a7 7 0 0 0 0 2l-2 1.5 2 3.4 2.3-1a7 7 0 0 0 1.7 1l.4 2.6h4l.4-2.6a7 7 0 0 0 1.7-1l2.3 1 2-3.4-2-1.5c.1-.3.1-.7.1-1z\"/></svg><span>设置</span></button>\n      </div>\n    </aside>\n        <div class=\"stage\"><div class=\"panel\"><div class=\"panel-head\">\n        <h2>我的待办</h2>\n        <span class=\"count\">5 项</span>\n        <div class=\"sp\"></div>\n        <div class=\"seg\"><button class=\"on\">全部</button><button>进行中</button><button>已完成</button></div><button class=\"btn pri\">+ 新建</button>\n      </div><div class=\"panel-body\">\n          <div class=\"grp\">\n            <div class=\"grp-h\">进行中 <span class=\"n\">1</span><span class=\"ln\"></span></div>\n            <div class=\"todo\">\n              <div class=\"ck doing\"></div>\n              <div class=\"tx\">\n                <div class=\"tt\">把 v9 平台模块设计稿过一遍</div>\n                <div class=\"mt\"><span class=\"doe-tag doing-tag\">阿呆正在看</span><span>·</span><span>今天 14:20</span></div>\n              </div>\n              <div class=\"tail\">进行中</div>\n            </div>\n          </div>\n\n          <div class=\"grp\">\n            <div class=\"grp-h\">待办 <span class=\"n\">3</span><span class=\"ln\"></span></div>\n            <div class=\"todo\">\n              <div class=\"ck\"></div>\n              <div class=\"tx\">\n                <div class=\"tt\">周五前把 v9 稿过一遍</div>\n                <div class=\"mt\"><span class=\"by\">阿呆记的</span><span>周三</span></div>\n              </div>\n            </div>\n            <div class=\"todo\">\n              <div class=\"ck\"></div>\n              <div class=\"tx\">\n                <div class=\"tt\">给 ten 回邮件说埋点的事</div>\n                <div class=\"mt\"><span class=\"by\">我记的</span><span>周一</span></div>\n              </div>\n            </div>\n            <div class=\"todo\">\n              <div class=\"ck\"></div>\n              <div class=\"tx\">\n                <div class=\"tt\">把 legion.db 的备份策略想一下</div>\n                <div class=\"mt\"><span class=\"by\">阿呆记的</span><span>10月16日</span></div>\n              </div>\n            </div>\n          </div>\n\n          <div class=\"grp\">\n            <div class=\"grp-h\">已完成 <span class=\"n\">2</span><span class=\"ln\"></span></div>\n            <div class=\"todo\">\n              <div class=\"ck done\">✓</div>\n              <div class=\"tx\">\n                <div class=\"tt done\">持久化层落地（paths + db）</div>\n                <div class=\"mt\"><span>今天 13:05 完成</span></div>\n              </div>\n            </div>\n            <div class=\"todo\">\n              <div class=\"ck done\">✓</div>\n              <div class=\"tx\">\n                <div class=\"tt done\">v8 账户 tab 设计稿定稿</div>\n                <div class=\"mt\"><span>昨天 21:40 完成</span></div>\n              </div>\n            </div>\n          </div>\n        </div></div></div>\n      </div>\n    </div>",
+  "loading": "<div class=\"app\">\n      <div class=\"titlebar\">\n        <div class=\"lights\"><i></i><i></i><i></i></div>\n        <div class=\"t\">legion</div>\n      </div>\n      <div class=\"body\">\n        <aside class=\"side\">\n      <div class=\"side-pad\">\n        <button class=\"side-item on\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"m3 17 2 2 4-4\"/><path d=\"m3 7 2 2 4-4\"/><path d=\"M13 6h8\"/><path d=\"M13 16h8\"/></svg><span>我的待办</span></button>\n        <button class=\"side-item\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\"><rect x=\"3\" y=\"5\" width=\"18\" height=\"16\" rx=\"2\"/><path d=\"M8 3v4M16 3v4M3 10h18\"/></svg><span>我的日程</span></button>\n        <button class=\"side-item\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M4 4h6l2 3h8v11a2 2 0 0 1-2 2H4z\"/></svg><span>资料库</span></button>\n        <button class=\"side-item\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\"><circle cx=\"12\" cy=\"12\" r=\"9\"/><path d=\"M12 7v5l3 2\"/></svg><span>定时任务</span></button>\n        <button class=\"side-item\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\"><rect x=\"3\" y=\"3\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"14\" y=\"3\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"3\" y=\"14\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"14\" y=\"14\" width=\"7\" height=\"7\" rx=\"1.5\"/></svg><span>MCP</span></button>\n        <button class=\"side-item\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M12 3 3 8l9 5 9-5-9-5z\"/><path d=\"M3 16l9 5 9-5\"/></svg><span>Skills</span></button>\n      </div>\n      <div class=\"side-label\">会话</div>\n      <div class=\"side-pad\" style=\"padding-top:0\">\n        <div class=\"agent on \">\n          <div class=\"av\">阿</div>\n          <div class=\"meta\">\n            <div class=\"nm\">阿呆</div>\n            <div class=\"last\">查到了，是 --user-data-dir 没给</div>\n          </div>\n          <div class=\"tail\"></div>\n        </div>\n        <div class=\"agent\">\n          <div class=\"av\">月</div>\n          <div class=\"meta\">\n            <div class=\"nm\">小月</div>\n            <div class=\"last\">昨天的稿子我再看一遍</div>\n          </div>\n        </div>\n      </div>\n      <div class=\"side-foot\">\n        <button class=\"acct\">\n          <span class=\"ai\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"12\" cy=\"8\" r=\"4\"/><path d=\"M4 21a8 8 0 0 1 16 0\"/></svg></span>\n          <span class=\"nm\">煊</span>\n          <span class=\"pts\">12,480</span>\n        </button>\n        <button class=\"side-item\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\"><circle cx=\"12\" cy=\"12\" r=\"3\"/><path d=\"M19 12a7 7 0 0 0-.1-1l2-1.5-2-3.4-2.3 1a7 7 0 0 0-1.7-1L14.5 3h-4l-.4 2.6a7 7 0 0 0-1.7 1l-2.3-1-2 3.4 2 1.5a7 7 0 0 0 0 2l-2 1.5 2 3.4 2.3-1a7 7 0 0 0 1.7 1l.4 2.6h4l.4-2.6a7 7 0 0 0 1.7-1l2.3 1 2-3.4-2-1.5c.1-.3.1-.7.1-1z\"/></svg><span>设置</span></button>\n      </div>\n    </aside>\n        <div class=\"stage\"><div class=\"panel\"><div class=\"panel-head\">\n        <h2>我的待办</h2>\n        \n        <div class=\"sp\"></div>\n        <div class=\"seg\"><button class=\"on\">全部</button><button>进行中</button><button>已完成</button></div><button class=\"btn pri\">+ 新建</button>\n      </div><div class=\"panel-body\">\n          <div class=\"skel\">\n            <div class=\"row\"></div><div class=\"row\"></div><div class=\"row\"></div>\n            <div class=\"tip\">正在读待办…</div>\n          </div>\n        </div></div></div>\n      </div>\n    </div>",
+  "error": "<div class=\"app\">\n      <div class=\"titlebar\">\n        <div class=\"lights\"><i></i><i></i><i></i></div>\n        <div class=\"t\">legion</div>\n      </div>\n      <div class=\"body\">\n        <aside class=\"side\">\n      <div class=\"side-pad\">\n        <button class=\"side-item on\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"m3 17 2 2 4-4\"/><path d=\"m3 7 2 2 4-4\"/><path d=\"M13 6h8\"/><path d=\"M13 16h8\"/></svg><span>我的待办</span></button>\n        <button class=\"side-item\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\"><rect x=\"3\" y=\"5\" width=\"18\" height=\"16\" rx=\"2\"/><path d=\"M8 3v4M16 3v4M3 10h18\"/></svg><span>我的日程</span></button>\n        <button class=\"side-item\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M4 4h6l2 3h8v11a2 2 0 0 1-2 2H4z\"/></svg><span>资料库</span></button>\n        <button class=\"side-item\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\"><circle cx=\"12\" cy=\"12\" r=\"9\"/><path d=\"M12 7v5l3 2\"/></svg><span>定时任务</span></button>\n        <button class=\"side-item\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\"><rect x=\"3\" y=\"3\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"14\" y=\"3\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"3\" y=\"14\" width=\"7\" height=\"7\" rx=\"1.5\"/><rect x=\"14\" y=\"14\" width=\"7\" height=\"7\" rx=\"1.5\"/></svg><span>MCP</span></button>\n        <button class=\"side-item\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M12 3 3 8l9 5 9-5-9-5z\"/><path d=\"M3 16l9 5 9-5\"/></svg><span>Skills</span></button>\n      </div>\n      <div class=\"side-label\">会话</div>\n      <div class=\"side-pad\" style=\"padding-top:0\">\n        <div class=\"agent on \">\n          <div class=\"av\">阿</div>\n          <div class=\"meta\">\n            <div class=\"nm\">阿呆</div>\n            <div class=\"last\">查到了，是 --user-data-dir 没给</div>\n          </div>\n          <div class=\"tail\"></div>\n        </div>\n        <div class=\"agent\">\n          <div class=\"av\">月</div>\n          <div class=\"meta\">\n            <div class=\"nm\">小月</div>\n            <div class=\"last\">昨天的稿子我再看一遍</div>\n          </div>\n        </div>\n      </div>\n      <div class=\"side-foot\">\n        <button class=\"acct\">\n          <span class=\"ai\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"12\" cy=\"8\" r=\"4\"/><path d=\"M4 21a8 8 0 0 1 16 0\"/></svg></span>\n          <span class=\"nm\">煊</span>\n          <span class=\"pts\">12,480</span>\n        </button>\n        <button class=\"side-item\"><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\"><circle cx=\"12\" cy=\"12\" r=\"3\"/><path d=\"M19 12a7 7 0 0 0-.1-1l2-1.5-2-3.4-2.3 1a7 7 0 0 0-1.7-1L14.5 3h-4l-.4 2.6a7 7 0 0 0-1.7 1l-2.3-1-2 3.4 2 1.5a7 7 0 0 0 0 2l-2 1.5 2 3.4 2.3-1a7 7 0 0 0 1.7 1l.4 2.6h4l.4-2.6a7 7 0 0 0 1.7-1l2.3 1 2-3.4-2-1.5c.1-.3.1-.7.1-1z\"/></svg><span>设置</span></button>\n      </div>\n    </aside>\n        <div class=\"stage\"><div class=\"panel\"><div class=\"panel-head\">\n        <h2>我的待办</h2>\n        \n        <div class=\"sp\"></div>\n        <div class=\"seg\"><button class=\"on\">全部</button><button>进行中</button><button>已完成</button></div><button class=\"btn pri\">+ 新建</button>\n      </div><div class=\"panel-body\">\n          <div class=\"err\">\n            <div class=\"eh\">\n              <svg width=\"15\" height=\"15\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\"><path d=\"M12 8v5\"/><circle cx=\"12\" cy=\"17\" r=\"1\"/><circle cx=\"12\" cy=\"12\" r=\"9\"/></svg>\n              读不到待办\n            </div>\n            <div class=\"ed\">数据库打不开：<code>unable to open database file</code><br>\n              ⚠️ 不会假装成\"你还没有待办\" —— 那会让你以为数据没了。</div>\n            <div class=\"ea\"><button class=\"btn\">重试</button><button class=\"btn\">打开数据目录</button></div>\n          </div>\n        </div></div></div>\n      </div>\n    </div>",
+};
+</script>
+<!-- 放大层 -->
+<div id="zoom" style="position:fixed;inset:0;z-index:999;display:none;background:rgba(0,0,0,.85);align-items:center;justify-content:center;padding:20px">
+  <button id="zClose" style="position:absolute;right:24px;top:20px;width:36px;height:36px;border-radius:10px;border:1px solid rgba(255,255,255,.25);background:rgba(0,0,0,.4);color:#fff;font-size:16px;cursor:pointer">✕</button>
+  <div id="zInner" style="transform-origin:center center"></div>
+</div>
+
+<script>
+  // ── 主题 ──
+  const root = document.documentElement;
+  document.querySelectorAll('.theme-bar button').forEach(b => {
+    b.addEventListener('click', () => {
+      document.querySelectorAll('.theme-bar button').forEach(x => x.classList.remove('on'));
+      b.classList.add('on');
+      const m = b.dataset.mode;
+      if (m === 'auto') root.removeAttribute('data-theme');
+      else root.setAttribute('data-theme', m);
+    });
+  });
+
+  // ── 窗口缩略缩放（跟着容器宽度）──
+  function fitWins() {
+    document.querySelectorAll('.win-slot').forEach(slot => {
+      const frame = slot.querySelector('.win-frame');
+      if (!frame) return;
+      const s = Math.min(slot.clientWidth / 1929, 0.6);
+      frame.style.width = (1929 * s) + 'px';
+      frame.style.height = (1004 * s) + 'px';
+      const inner = frame.querySelector('.win-inner');
+      if (inner) inner.style.transform = 'scale(' + s + ')';
+    });
+  }
+  addEventListener('resize', fitWins);
+  fitWins();
+
+  // ── 状态墙：用 JS 灌（内容太长，写在 HTML 里会很难读）──
+  const WALL = [
+    ['空态 · 什么都没有时', 'empty', '什么都没读到（真的空）—— 给一句话 + 一个动作，<b>不画假列表</b>'],
+    ['有内容 · 正常态', 'filled', '按<b>进行中 / 待办 / 已完成</b>分组；取消的不默认显示'],
+    ['加载中 · 骨架', 'loading', '骨架屏，<b>不用转圈</b>——位置不跳'],
+    ['读不到 · 错误态', 'error', '如实报错 + 重试。<b>绝不假装成空列表</b>'],
+  ];
+  const wall = document.getElementById('wall');
+  WALL.forEach(([name, state, note]) => {
+    const el = document.createElement('div');
+    el.style.cssText = 'min-width:0';
+    // 用 0.26 缩放的整窗口，看起来像真的
+    el.innerHTML =
+      '<div class="wall-frame" style="position:relative;border-radius:12px;overflow:hidden;' +
+      'box-shadow:0 16px 40px rgba(0,0,0,.35),0 0 0 1px var(--border-strong);background:var(--app-bg);' +
+      'cursor:zoom-in" data-state="' + state + '">' +
+      '<div style="width:1929px;height:1004px;transform-origin:top left" class="wall-inner">' +
+      WINDOW_HTML[state] +
+      '</div></div>' +
+      '<div style="font-size:11.5px;color:var(--text-2);line-height:1.6;margin-top:9px">' +
+      '<b style="color:var(--text-1)">' + name + '</b><br>' + note + '</div>';
+    wall.appendChild(el);
+  });
+
+  function fitWall() {
+    document.querySelectorAll('.wall-frame').forEach(f => {
+      const s = f.clientWidth / 1929;
+      const inner = f.querySelector('.wall-inner');
+      inner.style.transform = 'scale(' + s + ')';
+      f.style.height = (1004 * s) + 'px';
+    });
+  }
+  addEventListener('resize', fitWall);
+  fitWall();
+
+  // ── 点开 1:1 ──
+  const zoom = document.getElementById('zoom');
+  const zInner = document.getElementById('zInner');
+  document.querySelectorAll('.wall-frame').forEach(f => {
+    f.addEventListener('click', () => {
+      const state = f.dataset.state;
+      const clone = document.createElement('div');
+      clone.style.cssText = 'width:1929px;height:1004px;border-radius:14px;overflow:hidden;background:var(--app-bg)';
+      clone.innerHTML = WINDOW_HTML[state];
+      zInner.innerHTML = '';
+      zInner.appendChild(clone);
+      zoom.style.display = 'flex';
+      fitZoom();
+    });
+  });
+  function fitZoom() {
+    const s = Math.min((innerWidth - 60) / 1929, (innerHeight - 60) / 1004, 1);
+    zInner.style.transform = 'scale(' + s + ')';
+  }
+  addEventListener('resize', fitZoom);
+  document.getElementById('zClose').addEventListener('click', () => zoom.style.display = 'none');
+  zoom.addEventListener('click', e => { if (e.target === zoom) zoom.style.display = 'none'; });
+  addEventListener('keydown', e => { if (e.key === 'Escape') zoom.style.display = 'none'; });
+</script>
+
+
+</body>
+</html>
