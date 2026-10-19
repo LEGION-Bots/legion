@@ -164,7 +164,10 @@ legion/
 │       └── v1-domains-channels.html
 └── crates/
     ├── legion-core/      # 合租房的框架（平台内核）—— **绝不依赖 tauri，能单跑**
-    │   ├── src/          # domain（纯类型）/ ports（trait）/ fs_profile_store / authority（授权表）
+    │   ├── src/          # ⚠️ 模块清单以 `lib.rs` 为准（枚举容易过时）。
+    │                     #   现主要有：domain（纯类型）/ ports（trait）/ paths（路径注册表）/
+    │                     #   authority（授权表）/ fs_profile_store / db / todo / browser /
+    │                     #   document / local_server / mcp / **logging（日志，见 §5.5）**
     │   └── tests/        # cargo test -p legion-core 直接过 = 铁律的验证
     │
     ├── legion-ides/      # ⭐ **适配器**（待建）：impl AgentHost，内部持有 ides_core::Agent
@@ -251,6 +254,8 @@ legion/
 > 前端相关的**详细做法**（IPC / mock / 状态墙 / token / i18n）→ `skill load frontend-dev`。
 > 平台工具 → `skill load platform-tool-dev`。
 
+- ⭐ **打日志之前先看 §5.5 日志纪律** —— 什么该打 · 什么时候 debug · 哪里看。
+  判据一句话：**用户报 bug 时这条日志能帮我定位吗？不能就别打**
 - ⭐⭐ **接 issue 之前，先找对应的 skill cookbook 加载再干**（2026-10-17 立）：
   `skill search <关键词>`（如「平台工具」）→ `skill load <name>` → **然后才动手**。
   项目 skill 在 **`.ides/`**（git root，随代码入库，由 agent 维护）。
@@ -333,6 +338,60 @@ legion/
 - ⭐ **打包只在发版做**（开发回路里没有打包这一步）
 - ⭐ **改动先在快通道验，再走慢通道认**
 - ⭐ **多 agent 并行：改前先 `git fetch`，推完即同步**；设计稿编号是全局资源，取号前先看远程占到几号（见 §6）
+
+---
+
+## 5.5 ⭐ 日志纪律（2026-10-19 立）
+
+**总判据：用户报 bug 时，这条日志能帮我定位吗？不能就别打。**
+
+> 为什么要立这条：ides 就是死在日志上的 —— Release 写死 `Level::ERROR`，
+> 正常运行一个字节都不写，出事时**根本无从查起**（煊：「被杀了、崩溃了，找不到地方留日志」）。
+> legion 的日志从设计起就为了「崩溃留痕」，见 issue #6。
+
+### 什么该打 / 不该打
+
+| ✅ 打 | ❌ 不打 |
+|---|---|
+| 失败 / 降级 / 重试（**带上下文**：命令名、关键参数、错误码） | 循环里逐条打（10 万行只需 1 条摘要） |
+| 危险操作留痕（删除 / 覆盖 / 起外部进程 / 改配置） | 高频心跳（要就做累加，别每条一行） |
+| 用户可感知的状态变化（登录、切换、导入完成） | 完整数据 dump（刷爆磁盘 + 可能泄露） |
+| 分支决策的理由（为什么走了 A 没走 B） | 纯「进来了/出去了」式的进场日志 |
+
+⚠️ **「failed」不算日志** —— 没有上下文的错误等于没打。
+
+### 什么时候打 debug
+
+| 构建 | 默认级别 | 判据 |
+|---|---|---|
+| dev | **DEBUG** | `debug` 是**给写代码的人看的**（内部状态、中间值、耗时） |
+| **prod** | **WARN** | `warn`/`error` 是**给出事时排查的人看的** |
+
+- prod 排障时临时开：**`LEGION_LOG=debug`**（环境变量，不用改代码重编译）
+- 写 `warn` 还是 `error`：`warn` = **可能要出事**（降级了、重试了、参数缺失），`error` = **已经出事了**
+- ⛔ **绝不写死 ERROR** —— 那只剩尸体没有病史
+
+### 哪里看
+
+```
+~/.legion/logs/
+├── legion-YYYY-MM-DD.jsonl   ← 一行一条 JSON；前后端**混在同一个文件**，靠 src 字段分
+└── crash-*.jsonl             ← 崩溃现场，独立留 30 天
+```
+
+- **保留**：普通 7 天 · crash 30 天 · **总量 50MB 硬上限**（⭐ 这才是防刷爆的保命项，级别只是调音量）
+- **启动时自动清理**（桌面没有 cron，这是唯一自然的时机）
+- **上次异常退出**会在下次启动时自动报出来：「有 start 无 end」
+
+### 四条硬规矩
+
+1. **前端不自己写文件** —— 走 `ipc.logWrite`，**单一写入者**（否则行会交错、两个时钟对不上）
+2. **`Error` 必须展开再交出去** —— `JSON.stringify(new Error('x'))` → `"{}"`（`message`/`stack` 不可枚举，实测）
+3. **日志失败不能让业务失败** —— 永远 fire-and-forget，不 `await`、不抛
+4. **不碰敏感信息** —— 路径 / token / 记忆内容不进日志（日志会留在用户机器上）
+
+> 实现细节（为什么不用 `BufWriter` / 为什么 crash 要独立 TTL）→ issue #6；
+> 代码在 `crates/legion-core/src/logging.rs`，判据写在模块文档里。
 
 ---
 
