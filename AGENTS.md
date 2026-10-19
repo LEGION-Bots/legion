@@ -25,7 +25,8 @@
 
 **同一件事拆两半写也是对的**：规矩（3 行）留这里 + 链接过去看理由。**别把理由也抄一份过来。**
 
-（**文档地图**：本文档 = 纪律 + 导航；`docs/design.md` = 为什么；`docs/business.md` = 商业化/合规调研；
+（**文档地图**：本文档 = 纪律 + 导航；`docs/design.md` = 为什么；`docs/business.md` = **我们的商业决定**；
+`docs/research/` = **外部调研**（法条 / 竞品 / 市场 / 上游条款 —— ⚠️ **调研不是判据**）；
 `docs/tool-design.md` = **tool 怎么设计**（判据与规范）；
 `docs/e2e-dogfood.md` = **让 agent 自己验慢通道**（Tauri CDP dogfood 的做法与边界）；
 ⭐ **`.ides/<name>/SKILL.md`** = **开发指引 / cookbook** —— 干这类活之前先 `skill load`；
@@ -151,7 +152,9 @@ legion/
 ├── .gitea/issue_template/  # issue 模板（doc-rot 等）
 ├── docs/
 │   ├── design.md           # 设计思路（为什么这么想 / 取舍 / 待定项）
-│   ├── business.md         # 商业化 / 合规调研（形态·收费·备案·ICP·案例）
+│   ├── business.md         # **我们的商业决定**（形态·定价·上游选型·设计红线）
+│   ├── research/           # ⭐ **外部调研**（legal / market / tech，见其 README）
+│   │                        法条 / 竞品 / 市场 / 上游条款 —— ⚠️ **调研不是判据**
 │   ├── telemetry.md        # 埋点上报：需求 + 采集端点协议（给 tckm.ten）
 │   ├── tool-design.md      # ⭐ **tool 设计规范**（给 agent 的工具一律照它）
 │   ├── design/             # UI 设计稿（**按族分目录，编号族内递增**，见 §1.2）
