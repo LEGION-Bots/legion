@@ -91,7 +91,32 @@
   // ⚠️ 用一个状态表达「哪一项正在改名」，左树和内容区标题**共用它** ——
   // 所以在左树双击改名时，内容区标题也跟着变输入框，反之亦然。
   // 拆成两个状态一定会出现"两处同时可编辑"（同一份数据两个输入框）。
-  let renaming = $state<{ kind: "list" | "group"; id: string } | null>(null);
+  let renaming = $state<{
+    kind: "list" | "group";
+    id: string;
+    /**
+     * ⭐ **焦点该给谁**（"tree" = 左树那个输入框 / "title" = 内容区标题那个）。
+     *
+     * ## ⚠️ 这个字段是必须的，不是优化
+     *
+     * `renaming` 同时驱动**两个**输入框：左树里的 `.rename-input`
+     * 和内容区标题的 `.title-input`（因为你双击的那个列表，可能正是当前选中的）。
+     * 两个都会调 `focusOnMount` ⇒ **互相抢焦点**，来回拉锯 4 次，
+     * 最后通常是标题那个赢 ⇒ 双击左树改名，用户在左树打不了字。
+     *
+     * 实测时序（2026-10-19，真实双击）：
+     * ```
+     * focusin  .rename-input     ← 左树抢到
+     * focusout .rename-input     relatedTarget=title-input   ← 被标题抢走
+     * focusin  title-input
+     * focusout title-input       relatedTarget=rename-input  ← 又抢回来
+     * ... 来回 4 次，最终 title-input 赢
+     * ```
+     *
+     * ⇒ 只有**触发源那一个**允许抢焦点，另一个老老实实当"同步显示"。
+     */
+    focus: "tree" | "title";
+  } | null>(null);
   let renameDraft = $state("");
   /**
    * 改名输入框被打开的时刻（毫秒）。
@@ -124,8 +149,13 @@
   let renameOpenedAt = 0;
   const RENAME_BLUR_GRACE_MS = 200;
 
-  function beginRename(kind: "list" | "group", id: string, current: string) {
-    renaming = { kind, id };
+  function beginRename(
+    kind: "list" | "group",
+    id: string,
+    current: string,
+    focus: "tree" | "title" = "tree",
+  ) {
+    renaming = { kind, id, focus };
     renameDraft = current;
     renameOpenedAt = Date.now();
   }
@@ -179,22 +209,96 @@
   /** 当前拖到哪个组上（只用来画高亮，不影响数据） */
   let dropTargetGroupId = $state<string | null>(null);
 
-  function onDragStart(e: DragEvent, listId: string) {
-    draggingListId = listId;
-    if (e.dataTransfer) {
-      e.dataTransfer.effectAllowed = "move";
-      // ⚠️ Firefox 必须 setData 才会真的开始拖（不设就静默不动）
-      e.dataTransfer.setData("text/plain", listId);
-    }
+  /**
+   * ⭐⭐ **拖拽用 Pointer Events 自己实现，不用 HTML5 DnD**（2026-10-19 慢通道实测后改）
+   *
+   * ## 为什么把 HTML5 拖放整个换掉
+   *
+   * 现象（煊人肉在真 Tauri 窗口里验的）：**能拖起来、目标组会高亮，但松手不生效**。
+   *
+   * 高亮说明 `dragstart` + `dragover` + `preventDefault()` 全都走到了
+   * —— 也就是我们代码没错，是 **WKWebView+Tauri 没有派发 `drop` 事件**。
+   *
+   * 试过 `dragDropEnabled: false` 无效（那是 **Windows** 上才需要的开关；
+   * macOS 上 Tauri 的 `onDragDropEvent` 根本没实现，所以它也不是这次的原因）。
+   *
+   * ⇒ 不再跟 HTML5 DnD 纠缠。Pointer Events 是**纯鼠标坐标**，
+   *    不碰 `draggable` / `dataTransfer` / 任何 DnD 机制，
+   *    跟 WKWebView、Tauri、浏览器都无关。
+   *
+   * ## 附带的大好处：**这个能用真实鼠标事件验**
+   *
+   * 以前用合成 `DragEvent` 测（自己骗自己），现在 CDP 的
+   * `mousePressed/mouseMoved/mouseReleased` 就能真验 —— 快通道能真测慢通道的行为。
+   */
+  type DragState = {
+    id: string;
+    startX: number;
+    startY: number;
+    /** 是否已经超过阈值、进入真正的拖拽（否则只是普通点击） */
+    active: boolean;
+  };
+  let dragState = $state<DragState | null>(null);
+
+  /** 移动超过这个像素才算"拖"，否则当点击 —— 否则手一抖就把行拖走了 */
+  const DRAG_THRESHOLD_PX = 5;
+
+  /** 「未分组」区的特殊落点 id（不是真组，用一个不会撞的哨兵值） */
+  const UNGROUPED_ZONE = "__ungrouped__";
+
+  function onListPointerDown(e: PointerEvent, listId: string) {
+    // 只响应左键（右键要留给菜单）
+    if (e.button !== 0) return;
+    dragState = { id: listId, startX: e.clientX, startY: e.clientY, active: false };
   }
 
-  async function dropInto(groupId: string | null) {
-    const id = draggingListId;
+  function onWindowPointerMove(e: PointerEvent) {
+    const s = dragState;
+    if (!s) return;
+
+    if (!s.active) {
+      const moved = Math.hypot(e.clientX - s.startX, e.clientY - s.startY);
+      if (moved < DRAG_THRESHOLD_PX) return;
+      // 越过阈值 ⇒ 正式进入拖拽
+      dragState = { ...s, active: true };
+      draggingListId = s.id;
+      // ⚠️ 拖拽过程中禁止选中文字 —— 否则拖动会顺手选中一串列表名
+      document.body.style.userSelect = "none";
+    }
+
+    // 找鼠标下面的落点：离开组就清高亮
+    const el = document.elementFromPoint(e.clientX, e.clientY);
+    const zone = el instanceof Element ? el.closest("[data-group-id]") : null;
+    dropTargetGroupId = zone?.getAttribute("data-group-id") ?? null;
+  }
+
+  function onWindowPointerUp() {
+    const s = dragState;
+    dragState = null;
+
+    // ⚠️ 无论有没有拖成，都要恢复选择 —— 不然一次拖拽之后整个界面选不中文字了
+    document.body.style.userSelect = "";
+
+    // 没拖起来 ⇒ 就是一次普通点击，什么都不做（onclick 会自己跑）
+    if (!s || !s.active) return;
+
+    const target = dropTargetGroupId;
+    // ⚠️ 先存 id 再清状态 —— 顺序反了就传不进 dropInto 了
+    const listId = s.id;
     draggingListId = null;
     dropTargetGroupId = null;
-    if (!id) return;
+
+    // 没落在任何组上 ⇒ 什么都不发生（**不要**把它当成"拖出去变孤儿"：
+    // 那样用户随手拖到空白处就意外解组了。要解组请拖到「未分组」区）
+    if (target === null) return;
+
+    void dropInto(listId, target === UNGROUPED_ZONE ? null : target);
+  }
+
+  async function dropInto(listId: string, groupId: string | null) {
+    if (!listId) return;
     try {
-      await todoStore.moveList(id, groupId);
+      await todoStore.moveList(listId, groupId);
       writeError = null;
     } catch (e) {
       writeError = e instanceof Error ? e.message : String(e);
@@ -232,7 +336,8 @@
     const m = ctxMenu;
     closeCtxMenu();
     if (!m) return;
-    beginRename(m.kind, m.id, m.name);
+    // 右键是在**左树**里点的 ⇒ 焦点给左树那个输入框
+    beginRename(m.kind, m.id, m.name, "tree");
   }
 
   async function ctxMoveOut() {
@@ -325,24 +430,30 @@
    * ⚠️ 光 `autofocus` 不可靠（Svelte 里动态插入的 input 拿不到焦点）。
    * 全选是为了"直接打字就替换旧名字"—— 双击改名的常见意图就是"整个换掉"。
    */
-  function focusOnMount(node: HTMLInputElement) {
+  function focusOnMount(node: HTMLInputElement, shouldFocus: boolean) {
+    // ⚠️ 不是"触发源"的那个输入框**完全不碰焦点**，否则两边互相抢（见 `renaming.focus`）
+    if (!shouldFocus) return;
+
     const grab = () => {
       if (!node.isConnected) return;
+      // 已经聚焦就别再动 —— 否则每次 `select()` 都会重置用户已经拖出的选区
+      if (document.activeElement === node) return;
       node.focus();
       node.select();
     };
-    // 第一枪：等一帧（元素刚插入时还在布局阶段）
-    requestAnimationFrame(grab);
     /**
-     * 第二枪：**必须补**（2026-10-19 慢通道教训）。
+     * 连开三枪（2026-10-19 慢通道实测调的）：
      *
-     * 真实鼠标点击之后，浏览器还会做一次自己的焦点处理。
-     * 它可能发生在我们 `grab()` **之后**，把焦点又夺走 ——
-     * 那一枪就白打了，用户看到输入框在那儿却打不了字。
+     * 真实鼠标点击之后，浏览器会做**它自己的焦点处理**，时机不确定，
+     * 而且可能在 `requestAnimationFrame` 之后 —— 打到我们脸上把焦点夺走。
+     * 实测：只 `rAF` + `setTimeout(0)` 时，**双击进来的输入框聚焦失败**（✎ 那条能成）。
      *
-     * 所以再补一次，排在浏览器那一轮之后。
+     * 所以再补一枪 40ms 的兜底。40ms 用户不可能点到别处，安全；
+     * 而 `activeElement === node` 的提前返回保证它不会干扰用户后续操作。
      */
+    requestAnimationFrame(grab);
     setTimeout(grab, 0);
+    setTimeout(grab, 40);
   }
 
   /**
@@ -481,6 +592,12 @@
 
 </script>
 
+<!--
+  ⭐ 拖拽的**全局**监听（Pointer Events 方案）—— 必须挂在 window 上，不能挂行上：
+  否则鼠标一移出行就收不到 move/up，拖拽会"卡住"。
+-->
+<svelte:window onpointermove={onWindowPointerMove} onpointerup={onWindowPointerUp} />
+
 <PlatformPanel title={t().todo.title}>
 
   <div class="tbody">
@@ -516,26 +633,14 @@
           -->
           <!--
             ⭐ 组行 = 点击展开/收起 + **拖放目标**（把列表拖进来就入组）。
-            ⚠️ 拖放用 ondragover/ondrop，**不影响 onclick**（drag 不会触发 click）。
+            ⚠️ 拖放用 Pointer Events（见脚本里的说明），不碰 HTML5 DnD。
           -->
+          <!-- ⭐ 拖放目标：靠 data-group-id 让 pointermove 里的 elementFromPoint 认出来
+               （Pointer Events 自己实现，不用 HTML5 DnD —— 见上方注释） -->
           <div
             class="grow"
             class:drop-on={dropTargetGroupId === entry.group.id}
-            role="groupdrop"
-            ondragover={(e) => {
-              if (!draggingListId) return;
-              // ⚠️ 不 preventDefault 就不算"可放下"，drop 永远不会触发
-              e.preventDefault();
-              if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
-              dropTargetGroupId = entry.group.id;
-            }}
-            ondragleave={() => {
-              if (dropTargetGroupId === entry.group.id) dropTargetGroupId = null;
-            }}
-            ondrop={(e) => {
-              e.preventDefault();
-              void dropInto(entry.group.id);
-            }}
+            data-group-id={entry.group.id}
           >
             {#if renaming?.kind === "group" && renaming.id === entry.group.id}
               <!-- 双击组名 ⇒ 就地改名 -->
@@ -553,7 +658,7 @@
                     else if (e.key === "Escape") cancelRename();
                   }}
                   onblur={() => onRenameBlur(entry.group.name)}
-                  use:focusOnMount
+                  use:focusOnMount={renaming?.focus === "tree"}
                 />
               </div>
             {:else}
@@ -591,7 +696,7 @@
                       else if (e.key === "Escape") cancelRename();
                     }}
                     onblur={() => onRenameBlur(l.name)}
-                    use:focusOnMount
+                  use:focusOnMount={renaming?.focus === "tree"}
                   />
                 </div>
               {:else}
@@ -599,12 +704,7 @@
                   class="titem child"
                   class:on={isActive({ kind: "list", id: l.id })}
                   class:dragging={draggingListId === l.id}
-                  draggable="true"
-                  ondragstart={(e) => onDragStart(e, l.id)}
-                  ondragend={() => {
-                    draggingListId = null;
-                    dropTargetGroupId = null;
-                  }}
+                  onpointerdown={(e) => onListPointerDown(e, l.id)}
                   onclick={() => todoStore.select({ kind: "list", id: l.id })}
                   ondblclick={() => beginRename("list", l.id, l.name)}
                   oncontextmenu={(e) => openCtxMenu(e, "list", l.id, l.name)}
@@ -631,21 +731,8 @@
       -->
       <div
         class="ungrouped-zone"
-        class:drop-on={dropTargetGroupId === "__ungrouped__"}
-        role="groupdrop"
-        ondragover={(e) => {
-          if (!draggingListId) return;
-          e.preventDefault();
-          if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
-          dropTargetGroupId = "__ungrouped__";
-        }}
-        ondragleave={() => {
-          if (dropTargetGroupId === "__ungrouped__") dropTargetGroupId = null;
-        }}
-        ondrop={(e) => {
-          e.preventDefault();
-          void dropInto(null);
-        }}
+        class:drop-on={dropTargetGroupId === UNGROUPED_ZONE}
+        data-group-id={UNGROUPED_ZONE}
       >
         {#if tree.ungrouped.length > 0}
           <div class="tsec">{t().todo.sections.ungrouped}</div>
@@ -663,7 +750,7 @@
                     else if (e.key === "Escape") cancelRename();
                   }}
                   onblur={() => onRenameBlur(l.name)}
-                  use:focusOnMount
+                  use:focusOnMount={renaming?.focus === "tree"}
                 />
               </div>
             {:else}
@@ -671,12 +758,7 @@
                 class="titem"
                 class:on={isActive({ kind: "list", id: l.id })}
                 class:dragging={draggingListId === l.id}
-                draggable="true"
-                ondragstart={(e) => onDragStart(e, l.id)}
-                ondragend={() => {
-                  draggingListId = null;
-                  dropTargetGroupId = null;
-                }}
+                onpointerdown={(e) => onListPointerDown(e, l.id)}
                 onclick={() => todoStore.select({ kind: "list", id: l.id })}
                 ondblclick={() => beginRename("list", l.id, l.name)}
                 oncontextmenu={(e) => openCtxMenu(e, "list", l.id, l.name)}
@@ -801,7 +883,7 @@
               else if (e.key === "Escape") cancelRename();
             }}
             onblur={() => onRenameBlur(currentTitle)}
-            use:focusOnMount
+            use:focusOnMount={renaming?.focus === "title"}
           />
         {:else}
           <span class="ct">{currentTitle}</span>
@@ -812,7 +894,7 @@
             <button
               class="title-edit"
               onmousedown={(e) => e.preventDefault()}
-              onclick={() => beginRename("list", currentListId!, currentTitle)}
+              onclick={() => beginRename("list", currentListId!, currentTitle, "title")}
               title={t().todo.actions.renameList}
               aria-label={t().todo.actions.renameList}
             >
