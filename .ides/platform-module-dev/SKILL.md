@@ -1,6 +1,6 @@
 ---
 name: platform-module-dev
-description: **给 legion 加一个「平台模块」（我的待办 / 我的日程 / 资料库 / 定时任务 / MCP / Skills）的完整开发指引**（2026-10-18 沉淀，todo 全链路已跑通：SQLite → core 仓储 → IPC → 界面）。含：⭐**合成事件 ≠ 真交互**（真实点击下输入框闪退 / Tauri 拖放被 dragDropEnabled 拦掉）· 这东西跟「平台工具」「工作台」怎么分 · 五步落地 · ⭐ PlatformPanel 外壳 + 注册表路由（加第七个模块只改一处）· store 该放什么 · 四态（空/有内容/加载/错误）· ⭐ 设计稿对齐清单（两层头部怎么分、token 必须先 grep）· 7 个真踩过的坑。**触发场景：要做/改任何平台模块的界面、要动 PlatformPanel.svelte / platform/registry.ts / App.svelte 的主区域分支、或遇到「面板底部一大片空白」「操作按钮离内容很远」「图标没出来」时 load。**
+description: **给 legion 加一个「平台模块」（我的待办 / 我的日程 / 资料库 / 定时任务 / MCP / Skills）的完整开发指引**（2026-10-18 沉淀，todo 全链路已跑通：SQLite → core 仓储 → IPC → 界面）。含：⭐⭐**Tauri 参数名不能转 snake_case**（Option 参数静默变 None）· ⭐**合成事件 ≠ 真交互**（真实点击下输入框闪退 / Tauri 拖放被 dragDropEnabled 拦掉）· 这东西跟「平台工具」「工作台」怎么分 · 五步落地 · ⭐ PlatformPanel 外壳 + 注册表路由（加第七个模块只改一处）· store 该放什么 · 四态（空/有内容/加载/错误）· ⭐ 设计稿对齐清单（两层头部怎么分、token 必须先 grep）· 7 个真踩过的坑。**触发场景：要做/改任何平台模块的界面、要动 PlatformPanel.svelte / platform/registry.ts / App.svelte 的主区域分支、或遇到「面板底部一大片空白」「操作按钮离内容很远」「图标没出来」时 load。**
 ---
 
 # 平台模块开发指引（legion）
@@ -258,6 +258,7 @@ type Selection =
 | **纯函数里写中文** | `dueLabel` 直接返回「今天」 | 改成**注入文案参数**（`labels: DueLabels`），纯函数不碰 i18n |
 | ⭐⭐ **"点了没反应"**（输入框闪一下就没了） | 真实点击后**浏览器做自己的焦点转移**：click 里把 button 换成 input，原 button 没了 ⇒ 焦点被移走 ⇒ input 刚 focus 就 blur ⇒ `onblur` 触发提交（名字没变）⇒ 自动关闭。**全程 3ms，肉眼看不见** | ① 触发按钮加 `onmousedown={e => e.preventDefault()}` 阻止焦点转移；② `onblur` 加 **200ms 保护期**（刚打开就被 blur = 浏览器抢焦点，忽略）；③ `focusOnMount` 用 `setTimeout(focus, 0)` 补第二枪 |
 | ⭐⭐⭐ **Tauri 里能拖、能高亮，但松手不生效** | **WKWebView 不派发 `drop`**（`dragstart`/`dragover`/`preventDefault` 全走到了，就是没 drop）。⚠️ `dragDropEnabled: false` **在 macOS 上无效** —— 那是 **Windows** 才需要的开关；macOS 的 `onDragDropEvent` 根本没实现 | ⭐ **改用 Pointer Events 自己实现**：`pointerdown` 记起点 → 移动超 5px 进拖拽（否则算点击）→ `pointermove` 用 `elementFromPoint` + `[data-group-id]` 找落点 → `pointerup` 提交。不碰 `draggable`/`dataTransfer`，跟引擎无关。⭐ **附带好处：这个能用 CDP 真实鼠标事件测** |
+| ⭐⭐⭐ **命令返回 `ok:true`，但数据库没变**（或只有一半字段变了） | ⚠️⚠️ **Tauri 2 的参数名默认是 camelCase**（`#[tauri::command]` 生成的 wrapper 带 `rename_all = "camelCase"`）。我们手动把 `groupId` 转成 `group_id` ⇒ Tauri 找不到 key。**而 `Option<T>` 参数找不到时静默变 `None`**，`None` 又恰好是合法值（"移到未分组"）⇒ 不报错、返回成功、写错数据 | **别转参数名**（只转**命令名**）。判据：`Option` 参数的"缺失"和"显式 None"必须能区分 —— 分不开就改非 Option（缺失直接报错） |
 | ⭐⭐ **双击改名，输入框聚焦失败**（点 ✎ 却能成） | `renaming` 一个状态**同时驱动两个输入框**（左树 `.rename-input` + 内容区 `.title-input`），两个都 `focusOnMount` ⇒ **互相抢焦点**，来回拉锯 4 次，通常标题那个赢 | `renaming` 加 `focus: "tree" \| "title"`，**只有触发源那一个**允许抢焦点，另一个完全不碰 |
 
 ---
@@ -306,6 +307,28 @@ el.dispatchEvent(new DragEvent("dragstart"))  // ❌ 直接送达 handler，被�
 
 **判据**：这个功能**依赖焦点 / 拖放 / 命中测试**吗？
 依赖 ⇒ 必须真实点击。只验"状态变了没有" ⇒ 合成事件够用。
+
+### ⭐⭐ 排查法：**别只看前端日志，去查数据库**
+
+2026-10-19 那个 IPC 参数 bug，前端日志一路绿灯：
+
+```
+commit moveList {listId, groupId: "t18dfd..."}   ← 前端明明传了
+moveList returned {ok: true}                      ← 后端说成功
+```
+
+但一条命令就能看穿：
+
+```bash
+sqlite3 ~/.legion/legion.db "SELECT id,name,group_id,sort_order FROM todo_list;"
+# group_id 全是 NULL，sort_order 却是 39/41
+```
+
+**判据：前端说成功 + 界面没变 ⇒ 立刻去查数据库。**
+分成三种情况，一眼可辨：
+- DB 变了 → 前端没刷新（渲染问题）
+- DB 没变 → 没写进去（IPC / 后端问题）← **这次就是**
+- DB 变了一半 → 参数错位（某几个字段没传对）
 
 ### ⭐ 破局：用 Pointer Events，让快通道能真测
 
