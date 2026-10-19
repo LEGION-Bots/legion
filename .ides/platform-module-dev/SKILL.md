@@ -1,6 +1,6 @@
 ---
 name: platform-module-dev
-description: **给 legion 加一个「平台模块」（我的待办 / 我的日程 / 资料库 / 定时任务 / MCP / Skills）的完整开发指引**（2026-10-18 沉淀，todo 全链路已跑通：SQLite → core 仓储 → IPC → 界面）。含：这东西跟「平台工具」「工作台」怎么分 · 五步落地 · ⭐ PlatformPanel 外壳 + 注册表路由（加第七个模块只改一处）· store 该放什么 · 四态（空/有内容/加载/错误）· ⭐ 设计稿对齐清单（两层头部怎么分、token 必须先 grep）· 7 个真踩过的坑。**触发场景：要做/改任何平台模块的界面、要动 PlatformPanel.svelte / platform/registry.ts / App.svelte 的主区域分支、或遇到「面板底部一大片空白」「操作按钮离内容很远」「图标没出来」时 load。**
+description: **给 legion 加一个「平台模块」（我的待办 / 我的日程 / 资料库 / 定时任务 / MCP / Skills）的完整开发指引**（2026-10-18 沉淀，todo 全链路已跑通：SQLite → core 仓储 → IPC → 界面）。含：⭐**合成事件 ≠ 真交互**（真实点击下输入框闪退 / Tauri 拖放被 dragDropEnabled 拦掉）· 这东西跟「平台工具」「工作台」怎么分 · 五步落地 · ⭐ PlatformPanel 外壳 + 注册表路由（加第七个模块只改一处）· store 该放什么 · 四态（空/有内容/加载/错误）· ⭐ 设计稿对齐清单（两层头部怎么分、token 必须先 grep）· 7 个真踩过的坑。**触发场景：要做/改任何平台模块的界面、要动 PlatformPanel.svelte / platform/registry.ts / App.svelte 的主区域分支、或遇到「面板底部一大片空白」「操作按钮离内容很远」「图标没出来」时 load。**
 ---
 
 # 平台模块开发指引（legion）
@@ -256,6 +256,8 @@ type Selection =
 | **左树数字比列表条数少** | `open_count` 只算 `pending`，**漏了 `doing`** | 「未完成」= `pending` + `doing`；core 和 mock 两处一起改 |
 | **i18n 校验挂了** | 夹具假数据（"买猫粮"）被当成 UI 文案 | 登记进 `scripts/check-i18n.mjs` 的 `EXEMPT_FILES`；⚠️ 只豁免 `mock.ts`，组件不豁免 |
 | **纯函数里写中文** | `dueLabel` 直接返回「今天」 | 改成**注入文案参数**（`labels: DueLabels`），纯函数不碰 i18n |
+| ⭐⭐ **"点了没反应"**（输入框闪一下就没了） | 真实点击后**浏览器做自己的焦点转移**：click 里把 button 换成 input，原 button 没了 ⇒ 焦点被移走 ⇒ input 刚 focus 就 blur ⇒ `onblur` 触发提交（名字没变）⇒ 自动关闭。**全程 3ms，肉眼看不见** | ① 触发按钮加 `onmousedown={e => e.preventDefault()}` 阻止焦点转移；② `onblur` 加 **200ms 保护期**（刚打开就被 blur = 浏览器抢焦点，忽略）；③ `focusOnMount` 用 `setTimeout(focus, 0)` 补第二枪 |
+| ⭐⭐ **Tauri 里 HTML5 拖放完全不触发** | `tauri.conf.json` 的 `dragDropEnabled` **默认 true** —— Tauri 把 OS 级拖放接管了，web 的 `dragstart`/`drop` 根本不派发 | 加 `"dragDropEnabled": false`。⚠️ 副作用：从 Finder 拖文件进窗口失效（legion 目前没这功能） |
 
 ---
 
@@ -277,6 +279,35 @@ npm run dev   # 1420
 ```
 用 CDP 断言：点 nav → 面板出现、点 list → 列表、点 group → 看板、
 `?scenario=empty|error` 切场景、量 DOM 高度确认撑满。
+
+### ⚠️⚠️ 铁律：**合成事件 ≠ 真交互**
+
+**这是 2026-10-19 栽的一跤，代价是三个功能全部不可用而我的测试全绿。**
+
+坏做法（我干的）：
+```js
+el.click()                                    // ❌ 不走浏览器焦点转移
+el.dispatchEvent(new MouseEvent("dblclick"))  // ❌ 不合成真实双击链路
+el.dispatchEvent(new DragEvent("dragstart"))  // ❌ 直接送达 handler，被拦也测不出
+```
+
+合成事件**绕过了浏览器的真实交互链路**：焦点转移、命中测试、拖放参与、默认行为。
+于是三类 bug 结构上测不出来：
+
+| 交互 | 合成事件测不出什么 |
+|---|---|
+| 点击 | **焦点转移**（→ 输入框刚聚焦就 blur 然后自闭） |
+| 双击 | 两次 click 之间 DOM 是否被替换 |
+| 拖放 | OS / 框架层拦截（Tauri `dragDropEnabled`） |
+
+**正确做法**：用 **CDP 真实鼠标事件**（`Input.dispatchMouseEvent`）——
+就是 `browser` 工具的 `click` action，别自己 `dispatchEvent`。
+
+**判据**：这个功能**依赖焦点 / 拖放 / 命中测试**吗？
+依赖 ⇒ 必须真实点击。只验"状态变了没有" ⇒ 合成事件够用。
+
+⚠️ 还有一层：**Tauri 专属的行为（拖放拦截、原生菜单、窗口事件）快通道结构上验不了**，
+必须人肉慢通道。别拿快通道的绿当交付凭据。
 
 ⚠️ **慢通道（真 SQLite + 文件系统）agent 验不了**（macOS WKWebView 无 CDP）——
 那是人肉活，要明说。
