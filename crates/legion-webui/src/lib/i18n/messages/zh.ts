@@ -394,7 +394,6 @@ export const zh = {
       newListPlaceholder: "列表名称，回车确认",
       newGroupPlaceholder: "组名称，回车确认",
       createConfirm: "新建",
-      createCancel: "取消",
       /** 改名（双击左树条目 / 点标题旁的 ✎） */
       renameList: "重命名列表",
       renameGroup: "重命名组",

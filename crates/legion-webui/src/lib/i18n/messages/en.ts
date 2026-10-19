@@ -276,7 +276,6 @@ export const en: Messages = {
       newListPlaceholder: "List name, Enter to confirm",
       newGroupPlaceholder: "Group name, Enter to confirm",
       createConfirm: "Create",
-      createCancel: "Cancel",
       renameList: "Rename list",
       renameGroup: "Rename group",
       renameHint: "Double-click to rename · drag between groups · right-click for more",

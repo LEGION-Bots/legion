@@ -87,6 +87,38 @@
     newName = "";
   }
 
+  /**
+   * ⭐ 点标题旁的 ✚ = **toggle**（2026-10-19，煊：不要取消按钮）。
+   *
+   * 判据：**同一个按钮开的东西，就用同一个按钮收。**
+   * 之前 ✚ 只会打开，要收起得按 Esc 或者去点那个"取消"——
+   * 而"取消"按钮在这么窄的行里很碍事。删掉它之后，✚ 自己承担 toggle 最自然。
+   *
+   * ⚠️ 打开的是**另一个区**时直接切换（不要求先收起）：
+   * 在「分组」那边开着输入框、去点「未分组」的 ✚，期望就是"改在那边建"。
+   */
+  function toggleCreate(kind: "list" | "group") {
+    if (creating === kind) cancelCreate();
+    else beginCreate(kind);
+  }
+
+  /**
+   * 点输入框**外面**就收起（2026-10-19，配「不要取消按钮」）。
+   *
+   * ⚠️ 判断用 `closest` 而不是 `contains`：输入框外层 `.tnew-in` 里还有
+   * 确认按钮和输入框本身，点它们不算"外面"。
+   *
+   * ⚠️ 用 `mousedown` 而不是 `click`：点左树别的条目时，
+   * `mousedown` 先到，能在条目自己的 `click` 之前把输入框收掉，
+   * 不会出现"点了一下结果两件事都发生了"。
+   */
+  function onWindowMouseDownCloseCreate(e: MouseEvent) {
+    if (!creating) return;
+    const t = e.target;
+    if (t instanceof Element && t.closest(".tnew-in, .tsec-add")) return;
+    cancelCreate();
+  }
+
   // ── 改名（双击左树条目 / 点标题旁的 ✎）──
   //
   // ⚠️ 用一个状态表达「哪一项正在改名」，左树和内容区标题**共用它** ——
@@ -509,8 +541,22 @@
     try {
       if (creating === "list") await todoStore.createList(name);
       else if (creating === "group") await todoStore.createGroup(name);
-      // ⚠️ 提交后**不退出输入态**，清空接着录 —— 跟底部新建条目保持一致
-      newName = "";
+      /**
+       * ⭐ 建成后**收起输入框**（2026-10-19 改，原本是"留在原地接着录"）。
+       *
+       * ## 为什么改
+       *
+       * 原来照抄了「新建待办」的行为（待办要连着录，所以留在原地）。
+       * 但这两个不是同一种动作：
+       *
+       * | | 频次 | 期望 |
+       * |---|---|---|
+       * | 新建待办 | 高频、批量 | 连着录，留在原地 ✅ |
+       * | 新建组 / 列表 | **低频、结构性** | **建完就收** ✅ |
+       *
+       * 而且这个输入框现在长在左树里，一直挂着会占位置、看着像没提交成功。
+       */
+      cancelCreate();
       writeError = null;
     } catch (e) {
       // ⚠️ 保留 `newName`（不清空）：用户刚打的字不能白费
@@ -712,7 +758,11 @@
   ⭐ 拖拽的**全局**监听（Pointer Events 方案）—— 必须挂在 window 上，不能挂行上：
   否则鼠标一移出行就收不到 move/up，拖拽会"卡住"。
 -->
-<svelte:window onmousemove={onWindowMouseMove} onmouseup={onWindowMouseUp} />
+<svelte:window
+  onmousemove={onWindowMouseMove}
+  onmouseup={onWindowMouseUp}
+  onmousedown={onWindowMouseDownCloseCreate}
+/>
 
 <!--
   ⭐ 拖拽 ghost：跟着鼠标走的小卡片。
@@ -785,7 +835,7 @@
           <span>{t().todo.sections.groups}</span>
           <button
             class="tsec-add"
-            onclick={() => beginCreate("group")}
+            onclick={() => toggleCreate("group")}
             title={t().todo.actions.newGroup}
             aria-label={t().todo.actions.newGroup}
           >
@@ -811,9 +861,6 @@
               onclick={() => void submitCreate()}
               title="Enter">{t().todo.actions.createConfirm}</button
             >
-            <button class="tnew-x" onclick={cancelCreate} title="Esc">
-              {t().todo.actions.createCancel}
-            </button>
           </div>
         {/if}
         {#each tree.groups as entry (entry.group.id)}
@@ -936,7 +983,7 @@
           <span>{t().todo.sections.ungrouped}</span>
           <button
             class="tsec-add"
-            onclick={() => beginCreate("list")}
+            onclick={() => toggleCreate("list")}
             title={t().todo.actions.newList}
             aria-label={t().todo.actions.newList}
           >
@@ -962,9 +1009,6 @@
               onclick={() => void submitCreate()}
               title="Enter">{t().todo.actions.createConfirm}</button
             >
-            <button class="tnew-x" onclick={cancelCreate} title="Esc">
-              {t().todo.actions.createCancel}
-            </button>
           </div>
         {/if}
         {#if tree.ungrouped.length === 0}
@@ -1535,8 +1579,7 @@
     color: var(--text-5);
   }
 
-  .tnew-ok,
-  .tnew-x {
+  .tnew-ok {
     flex: 0 0 auto;
     height: 30px;
     padding: 0 8px;
@@ -1559,10 +1602,6 @@
   .tnew-ok:disabled {
     opacity: 0.55;
     cursor: default;
-  }
-
-  .tnew-x:hover {
-    color: var(--text-1);
   }
 
   /**
