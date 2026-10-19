@@ -409,6 +409,7 @@ export const zh = {
     drag: {
       done: "已移动",
       noTarget: "没落在任何分组上",
+      noTargetShort: "无处可放",
       failed: "移动失败",
     },
     /** 废纸篓 —— ⚠️ 它是个 well-known 分组，不是"另一张表" */

@@ -254,7 +254,7 @@
    * ⚠️ **这不是装饰**：没有它，用户完全不知道"我正在拖东西"。
    * HTML5 DnD 自带这个 ghost，换成 Pointer Events 之后就**得自己画**。
    */
-  let dragGhost = $state<{ name: string; x: number; y: number } | null>(null);
+  let dragGhost = $state<{ name: string; target: string | null; x: number; y: number } | null>(null);
 
   /**
    * 拖拽结果的短暂提示。
@@ -300,10 +300,15 @@
       draggingListId = s.id;
     }
 
-    // 更新 ghost 位置（走到这里说明已经进入拖拽）
-    dragGhost = { name: s.name, x: e.clientX, y: e.clientY };
-
-    dropTargetGroupId = findDropTarget(e.clientX, e.clientY);
+    // ⭐ 先算落点，再更新 ghost —— ghost 上要显示"会落到哪"
+    const target = findDropTarget(e.clientX, e.clientY);
+    dropTargetGroupId = target;
+    dragGhost = {
+      name: s.name,
+      target: target === UNGROUPED_ZONE ? t().todo.sections.ungrouped : groupNameOf(target),
+      x: e.clientX,
+      y: e.clientY,
+    };
   }
 
   /**
@@ -323,15 +328,48 @@
    *
    * ⚠️ 组是垂直排列的，矩形互不重叠 ⇒ 不用考虑"谁在最上面"。
    */
+  /** 组 id → 名字（给 ghost 显示用；找不到返回 null） */
+  function groupNameOf(id: string | null): string | null {
+    if (!id) return null;
+    return todoStore.groups.find((g) => g.id === id)?.name ?? null;
+  }
+
   function findDropTarget(x: number, y: number): string | null {
-    const zones = document.querySelectorAll("[data-group-id]");
-    for (const z of Array.from(zones)) {
-      const r = z.getBoundingClientRect();
-      if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
-        return z.getAttribute("data-group-id");
-      }
+    const zones = Array.from(document.querySelectorAll("[data-group-id]"));
+    const rects = zones.map((z) => ({
+      id: z.getAttribute("data-group-id")!,
+      r: z.getBoundingClientRect(),
+    }));
+
+    // ① 精确命中（鼠标真的在某个组的矩形里）
+    for (const { id, r } of rects) {
+      if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return id;
     }
-    return null;
+
+    /**
+     * ② ⭐ **容错**：没精确命中，就取**垂直距离最近**的那个组。
+     *
+     * ## 为什么需要（2026-10-19 慢通道发现）
+     *
+     * 煊实测："拖到有 list 的组能进去，**空组不行**"。
+     * 空组只有一个组行的高度（~32px），**鼠标稍微偏一点点就落空** ——
+     * 而空组恰恰是最需要拖进去的地方（新建的空组就等着放列表）。
+     *
+     * ⇒ 只要鼠标在**组的水平范围**内，且垂直距离在**一个组行高度**之内，
+     *    就算命中最近的组。这比"必须精确压在 32px 里"宽容得多，符合直觉：
+     *    用户往那儿拖，意思就是"放进这附近那个组"。
+     *
+     * ⚠️ 约束：只在水平范围内才算（不然左右拖到面板外也会乱命中）。
+     */
+    let best: { id: string; dist: number } | null = null;
+    for (const { id, r } of rects) {
+      if (x < r.left || x > r.right) continue;
+      const dist = y < r.top ? r.top - y : y > r.bottom ? y - r.bottom : 0;
+      // 最多容忍一个组行的高度（32px）—— 再远就不是"想放这里"了
+      if (dist > 40) continue;
+      if (!best || dist < best.dist) best = { id, dist };
+    }
+    return best?.id ?? null;
   }
 
   function onWindowMouseUp(e: MouseEvent) {
@@ -686,6 +724,13 @@
   >
     <span class="ic">{@html LIST_ICON}</span>
     <span class="nm">{dragGhost.name}</span>
+    <!-- ⭐ 显示"松手会落到哪"：没有它，拖拽对用户就是个黑盒 -->
+    <span class="to">→</span>
+    {#if dragGhost.target}
+      <span class="tg">{dragGhost.target}</span>
+    {:else}
+      <span class="tg none">{t().todo.drag.noTargetShort}</span>
+    {/if}
   </div>
 {/if}
 
@@ -698,7 +743,7 @@
       ⚠️ 滚动的责任下沉到 `.tnav`：`.tree` 自己不再滚，
       否则底部按钮会跟着列表一起被滚走（MS To Do 里它是钉住的）。
     -->
-    <nav class="tree" aria-label={t().todo.title}>
+    <nav class="tree" class:drag-active={draggingListId !== null} aria-label={t().todo.title}>
       <div class="tnav">
       <div class="tsec">{t().todo.sections.views}</div>
       {#each smartViews as v (v)}
@@ -1540,10 +1585,25 @@
    */
   .ungrouped-zone {
     border-radius: var(--r-sm);
-    min-height: 8px;
+    /**
+     * ⚠️ 最小高度 = **一个组行那么高**（2026-10-19 调大）。
+     *
+     * 原来是 8px —— 那是"占位不塌"，但作为**拖放目标**根本够不着：
+     * 用户想把列表拖出分组，得用鼠标精准压进 8px 里，实际不可能。
+     *
+     * 拖拽时再临时放大（`.tree.dragging-active`），让目标更好命中。
+     */
+    min-height: 32px;
     display: flex;
     flex-direction: column;
     align-items: stretch;
+  }
+
+  /* 拖拽进行中：未分组区临时"长大"，方便把列表拖出来 */
+  .tree.drag-active .ungrouped-zone {
+    min-height: 56px;
+    outline: 1px dashed var(--border);
+    outline-offset: -1px;
   }
 
   .ungrouped-zone.drop-on {
@@ -2371,5 +2431,18 @@
     color: var(--text-1);
     font-size: var(--fs-meta);
     white-space: nowrap;
+  }
+
+  .drag-ghost .to {
+    color: var(--text-5);
+  }
+
+  .drag-ghost .tg {
+    color: var(--accent);
+  }
+
+  /** 没命中任何组：明确显示"松手不会生效"，别让用户以为成了 */
+  .drag-ghost .tg.none {
+    color: var(--text-5);
   }
 </style>

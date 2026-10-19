@@ -287,6 +287,7 @@ export const en: Messages = {
     drag: {
       done: "Moved",
       noTarget: "Not dropped on a group",
+      noTargetShort: "nowhere",
       failed: "Move failed",
     },
     trash: {
