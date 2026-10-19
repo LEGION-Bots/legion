@@ -31,38 +31,45 @@ export function toSnake(cmd: string): string {
 }
 
 /**
- * ⭐ **参数名也转** camelCase → snake_case（2026-10-18 慢通道实测发现的坑）。
+ * ⚠️⚠️ **参数名不要转**（2026-10-19 慢通道实测定案）。
  *
- * ## 为什么需要
+ * ## 事实（Tauri 官方文档）
  *
- * `toSnake` 只处理**命令名**。Tauri 2 同样**不转参数名**：
- * Rust 侧 `fn list_todo_items(list_id: String, include_done: bool)` 要的是
- * `{ list_id, include_done }`，而前端（按 TS 习惯）传的是
- * `{ listId, includeDone }` ⇒ **缺必需参数，命令直接报错**。
+ * > The arg name on the JS side is the **camelCase** form of the Rust parameter name,
+ * > and that is the default: `#[tauri::command]` builds its wrapper with
+ * > `rename_all = "camelCase"`.
+ * > To accept `snake_case` keys instead, opt in per command with
+ * > `#[tauri::command(rename_all = "snake_case")]`.
  *
- * ## ⚠️ 为什么**只转顶层**
+ * 也就是：Rust `fn foo(group_id: ...)`，前端传 `{ groupId }` ——
+ * **Tauri 自己会转**。我们再手动转成 `group_id`，反而让它找不到。
  *
- * Tauri 的参数是**平铺**的（`invoke("cmd", { name, age })`），所以顶层 key
- * 必须跟 Rust 函数参数名一致。但**嵌套对象里的字段不归 Tauri 管** ——
- * 它们由 Rust 侧的 `#[serde(rename_all = "camelCase")]` 负责。
+ * ## 为什么这个 bug 藏了这么久
  *
- * 如果递归转所有 key，就会把 `input.listId` 也转成 `list_id`，
- * 而 serde 期望的正是 `listId` ⇒ **反而弄坏**。
+ * 项目里**几乎所有**参数都是**单词**（`id` / `name` / `view` / `query` / `input`），
+ * 单词的 camelCase 和 snake_case 长得一模一样 ⇒ 转不转都对。
  *
- * 判据：**翻译发生在边界，边界只到顶层。**
+ * 直到 `moveTodoList(id, groupId)` 出现 —— **第一个真正的双词参数**。
  *
- * ## 为什么在适配器里转，而不是把契约改成 snake_case
+ * ## ⚠️⚠️ 为什么它错得毫无声息
  *
- * 跟 `toSnake` 同一条理由：契约是前端的语言，Rust 是 core 的语言，
- * 翻译只该在适配器（AGENTS.md：适配器只做翻译，不做决策）。
+ * Rust 侧是 `group_id: Option<String>`。Tauri 找不到 key ⇒ 当没传 ⇒ `None`。
+ * 而 `None` 在我们的语义里**是合法值**（"移到未分组"）：
+ * **不报错、返回 `ok: true`、写进去的结果是错的。**
+ *
+ * 实测（用户拖到组里）：
+ * ```
+ * commit moveList {listId, groupId: "t18dfd..."}   ← 前端传了
+ * moveList returned {ok: true}                      ← 后端说成功
+ * ```
+ * 数据库里却是 `group_id = NULL`，而 `sort_order` 被改成 39/41（乱序）。
+ *
+ * ## 判据
+ *
+ * **`Option` 参数的"缺失"和"显式 None"必须能区分。** 分不开时：
+ * - 要么参数改非 Option（缺失就报错，别静默）
+ * - 要么保证参数名绝对传对
+ *
+ * ⇒ 现在只保留 `toSnake`（**命令名**要转，因为 Rust 函数名是 `list_todo_items`
+ *   而前端契约是 `listTodoItems`）。**参数名原样透传。**
  */
-export function toSnakeArgs(
-  args: Record<string, unknown> | undefined | null,
-): Record<string, unknown> {
-  if (!args) return {};
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(args)) {
-    out[toSnake(k)] = v; // ⚠️ 值原样传（嵌套对象不动）
-  }
-  return out;
-}
