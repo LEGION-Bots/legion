@@ -210,29 +210,37 @@
   let dropTargetGroupId = $state<string | null>(null);
 
   /**
-   * ⭐⭐ **拖拽用 Pointer Events 自己实现，不用 HTML5 DnD**（2026-10-19 慢通道实测后改）
+   * ⭐⭐ **拖拽用 Mouse Events 自己实现**（2026-10-19，慢通道踩了两次之后定下来）
    *
-   * ## 为什么把 HTML5 拖放整个换掉
+   * ## 为什么不用 HTML5 DnD
    *
    * 现象（煊人肉在真 Tauri 窗口里验的）：**能拖起来、目标组会高亮，但松手不生效**。
-   *
    * 高亮说明 `dragstart` + `dragover` + `preventDefault()` 全都走到了
-   * —— 也就是我们代码没错，是 **WKWebView+Tauri 没有派发 `drop` 事件**。
+   * —— 我们代码没错，是 **WKWebView+Tauri 不派发 `drop` 事件**。
    *
-   * 试过 `dragDropEnabled: false` 无效（那是 **Windows** 上才需要的开关；
-   * macOS 上 Tauri 的 `onDragDropEvent` 根本没实现，所以它也不是这次的原因）。
+   * `dragDropEnabled: false` 试过无效 —— 查文档：那是 **Windows** 才需要的开关，
+   * macOS 上 Tauri 的 `onDragDropEvent` **根本没实现**。
    *
-   * ⇒ 不再跟 HTML5 DnD 纠缠。Pointer Events 是**纯鼠标坐标**，
-   *    不碰 `draggable` / `dataTransfer` / 任何 DnD 机制，
-   *    跟 WKWebView、Tauri、浏览器都无关。
+   * ## 为什么也不用 Pointer Events
+   *
+   * 理论上 Pointer Events 更现代（还能兼容触摸/笔），**但 Safari/WKWebView
+   * 对 pointer 的鼠标支持有不确定性** —— 上一版就是 Pointer Events，实测没拖起来。
+   *
+   * ⇒ **Mouse Events 是 WebKit 里最稳的一条路**，桌面应用也不需要触摸支持。
+   *
+   * ## ⚠️ 换成自己实现之后，有一样东西必须自己补
+   *
+   * **HTML5 DnD 自带那个"跟着鼠标的 ghost"，现在没了** ——
+   * 所以上面 `dragGhost` 不是装饰，没有它用户根本不知道自己在拖东西。
    *
    * ## 附带的大好处：**这个能用真实鼠标事件验**
    *
-   * 以前用合成 `DragEvent` 测（自己骗自己），现在 CDP 的
-   * `mousePressed/mouseMoved/mouseReleased` 就能真验 —— 快通道能真测慢通道的行为。
+   * 以前用合成 `DragEvent` 测（自己骗自己）；现在 CDP 的
+   * `mousePressed/mouseMoved/mouseReleased` 走的是同一条路 —— 快通道能真测。
    */
   type DragState = {
     id: string;
+    name: string;
     startX: number;
     startY: number;
     /** 是否已经超过阈值、进入真正的拖拽（否则只是普通点击） */
@@ -240,19 +248,28 @@
   };
   let dragState = $state<DragState | null>(null);
 
+  /**
+   * 跟随鼠标的小卡片（"ghost"）。
+   *
+   * ⚠️ **这不是装饰**：没有它，用户完全不知道"我正在拖东西"。
+   * HTML5 DnD 自带这个 ghost，换成 Pointer Events 之后就**得自己画**。
+   */
+  let dragGhost = $state<{ name: string; x: number; y: number } | null>(null);
+
   /** 移动超过这个像素才算"拖"，否则当点击 —— 否则手一抖就把行拖走了 */
   const DRAG_THRESHOLD_PX = 5;
 
   /** 「未分组」区的特殊落点 id（不是真组，用一个不会撞的哨兵值） */
   const UNGROUPED_ZONE = "__ungrouped__";
 
-  function onListPointerDown(e: PointerEvent, listId: string) {
+  function onListDown(e: MouseEvent, listId: string, name: string) {
     // 只响应左键（右键要留给菜单）
     if (e.button !== 0) return;
-    dragState = { id: listId, startX: e.clientX, startY: e.clientY, active: false };
+    dragState = { id: listId, name, startX: e.clientX, startY: e.clientY, active: false };
+
   }
 
-  function onWindowPointerMove(e: PointerEvent) {
+  function onWindowMouseMove(e: MouseEvent) {
     const s = dragState;
     if (!s) return;
 
@@ -262,22 +279,24 @@
       // 越过阈值 ⇒ 正式进入拖拽
       dragState = { ...s, active: true };
       draggingListId = s.id;
-      // ⚠️ 拖拽过程中禁止选中文字 —— 否则拖动会顺手选中一串列表名
-      document.body.style.userSelect = "none";
     }
 
+    // 更新 ghost 位置（走到这里说明已经进入拖拽）
+    dragGhost = { name: s.name, x: e.clientX, y: e.clientY };
+
     // 找鼠标下面的落点：离开组就清高亮
+    //
+    // ⚠️ ghost 元素必须是 `pointer-events: none`，否则 `elementFromPoint`
+    //    永远返回它自己，落点永远找不到（这是拖拽预览的经典坑）。
     const el = document.elementFromPoint(e.clientX, e.clientY);
     const zone = el instanceof Element ? el.closest("[data-group-id]") : null;
     dropTargetGroupId = zone?.getAttribute("data-group-id") ?? null;
   }
 
-  function onWindowPointerUp() {
+  function onWindowMouseUp() {
     const s = dragState;
     dragState = null;
-
-    // ⚠️ 无论有没有拖成，都要恢复选择 —— 不然一次拖拽之后整个界面选不中文字了
-    document.body.style.userSelect = "";
+    dragGhost = null;
 
     // 没拖起来 ⇒ 就是一次普通点击，什么都不做（onclick 会自己跑）
     if (!s || !s.active) return;
@@ -596,7 +615,23 @@
   ⭐ 拖拽的**全局**监听（Pointer Events 方案）—— 必须挂在 window 上，不能挂行上：
   否则鼠标一移出行就收不到 move/up，拖拽会"卡住"。
 -->
-<svelte:window onpointermove={onWindowPointerMove} onpointerup={onWindowPointerUp} />
+<svelte:window onmousemove={onWindowMouseMove} onmouseup={onWindowMouseUp} />
+
+<!--
+  ⭐ 拖拽 ghost：跟着鼠标走的小卡片。
+  ⚠️ `pointer-events: none` **绝对不能省** —— 否则 elementFromPoint 永远返回它自己，
+     落点就永远找不到（拖拽预览的经典坑）。
+-->
+{#if dragGhost}
+  <div
+    class="drag-ghost"
+    style="left:{dragGhost.x}px; top:{dragGhost.y}px"
+    aria-hidden="true"
+  >
+    <span class="ic">{@html LIST_ICON}</span>
+    <span class="nm">{dragGhost.name}</span>
+  </div>
+{/if}
 
 <PlatformPanel title={t().todo.title}>
 
@@ -704,7 +739,7 @@
                   class="titem child"
                   class:on={isActive({ kind: "list", id: l.id })}
                   class:dragging={draggingListId === l.id}
-                  onpointerdown={(e) => onListPointerDown(e, l.id)}
+                  onmousedown={(e) => onListDown(e, l.id, l.name)}
                   onclick={() => todoStore.select({ kind: "list", id: l.id })}
                   ondblclick={() => beginRename("list", l.id, l.name)}
                   oncontextmenu={(e) => openCtxMenu(e, "list", l.id, l.name)}
@@ -758,7 +793,7 @@
                 class="titem"
                 class:on={isActive({ kind: "list", id: l.id })}
                 class:dragging={draggingListId === l.id}
-                onpointerdown={(e) => onListPointerDown(e, l.id)}
+                onmousedown={(e) => onListDown(e, l.id, l.name)}
                 onclick={() => todoStore.select({ kind: "list", id: l.id })}
                 ondblclick={() => beginRename("list", l.id, l.name)}
                 oncontextmenu={(e) => openCtxMenu(e, "list", l.id, l.name)}
@@ -2206,5 +2241,59 @@
 
   .btn.danger:hover {
     background: var(--danger-bg);
+  }
+
+  /* ═══════ 拖拽 ghost（跟随鼠标）═══════ */
+
+  /**
+   * ⚠️ `pointer-events: none` 是关键（见模板里的说明）。
+   * `translate(-50%, -50%)` + 往右下偏一点，让卡片不正好压住光标。
+   */
+  .drag-ghost {
+    position: fixed;
+    z-index: 2000;
+    pointer-events: none;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 200px;
+    padding: 5px 10px;
+    border: 1px solid var(--accent-line);
+    border-radius: var(--r-sm);
+    background: var(--sunken);
+    box-shadow: var(--shadow-card);
+    color: var(--text-1);
+    font-size: var(--fs-meta);
+    opacity: 0.95;
+    transform: translate(8px, 8px);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .drag-ghost .ic {
+    display: grid;
+    place-items: center;
+    color: var(--text-3);
+  }
+
+  .drag-ghost :global(svg) {
+    width: 14px;
+    height: 14px;
+  }
+
+  .drag-ghost .nm {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /**
+   * ⚠️ 列表行常驻 `user-select: none`（不是拖着的时候才加）。
+   * 拖动时浏览器会启动"选择文字"，那会打断 pointer 事件流 ——
+   * 事后补 `userSelect` 已经晚了（事件已经断过）。
+   */
+  .titem {
+    user-select: none;
+    -webkit-user-select: none;
   }
 </style>
