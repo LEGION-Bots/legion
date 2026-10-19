@@ -257,6 +257,26 @@
   let dragGhost = $state<{ name: string; target: string | null; x: number; y: number } | null>(null);
 
   /**
+   * ⭐ **拖拽诊断日志**（2026-10-19 临时加，排查空组 drop 不进去）
+   *
+   * 为什么要做成界面上的一块：**Tauri 窗口里我读不到 console**，
+   * 快通道（浏览器）又没有 WKWebView 的那些差异。
+   * 所以把日志画在界面上，人肉眼截图给我，比人肉抄 console 快。
+   *
+   * ⚠️ 排查完要删（或收进 `{#if DEV_MODE}`）。
+   */
+  let dragLog = $state<string[]>([]);
+  function dlog(...parts: unknown[]) {
+    const line = parts
+      .map((p) => (typeof p === "string" ? p : JSON.stringify(p)))
+      .join(" ");
+    const ts = new Date().toISOString().slice(11, 23);
+    dragLog = [...dragLog.slice(-40), `${ts} ${line}`];
+    // console 也打一份，万一你愿意抄终端
+    console.log("[drag]", line);
+  }
+
+  /**
    * 拖拽结果的短暂提示。
    *
    * ⚠️ **这不是调试代码，是必需的反馈**：拖拽是"盲操作"，
@@ -282,6 +302,7 @@
   const UNGROUPED_ZONE = "__ungrouped__";
 
   function onListDown(e: MouseEvent, listId: string, name: string) {
+    dlog("mousedown", { listId, name, button: e.button, x: e.clientX, y: e.clientY });
     // 只响应左键（右键要留给菜单）
     if (e.button !== 0) return;
     dragState = { id: listId, name, startX: e.clientX, startY: e.clientY, active: false };
@@ -343,7 +364,9 @@
 
     // ① 精确命中（鼠标真的在某个组的矩形里）
     for (const { id, r } of rects) {
-      if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return id;
+      if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
+        return id;
+      }
     }
 
     /**
@@ -377,8 +400,35 @@
     dragState = null;
     dragGhost = null;
 
+    // ⭐ 诊断：把所有 [data-group-id] 的矩形跟松手坐标一起打出来
+    const snapshot = Array.from(document.querySelectorAll("[data-group-id]")).map((z) => {
+      const r = z.getBoundingClientRect();
+      return {
+        id: z.getAttribute("data-group-id"),
+        top: Math.round(r.top),
+        bottom: Math.round(r.bottom),
+        left: Math.round(r.left),
+        right: Math.round(r.right),
+        h: Math.round(r.height),
+        inX: e.clientX >= r.left && e.clientX <= r.right,
+        inY: e.clientY >= r.top && e.clientY <= r.bottom,
+      };
+    });
+    dlog("mouseup", {
+      x: e.clientX,
+      y: e.clientY,
+      hadState: !!s,
+      active: s?.active,
+      dragId: s?.id,
+      lastTarget: dropTargetGroupId,
+    });
+    dlog("zones", snapshot);
+
     // 没拖起来 ⇒ 就是一次普通点击，什么都不做（onclick 会自己跑）
-    if (!s || !s.active) return;
+    if (!s || !s.active) {
+      dlog("abort: not in drag state (active=false)");
+      return;
+    }
 
     /**
      * ⚠️ **用 mouseup 自己的坐标重算一次**，不要只信最后一次 mousemove 存的值。
@@ -396,17 +446,24 @@
     // 没落在任何组上 ⇒ 什么都不发生（**不要**把它当成"拖出去变孤儿"：
     // 那样用户随手拖到空白处就意外解组了。要解组请拖到「未分组」区）
     if (target === null) {
+      dlog("abort: findDropTarget returned null");
       showDragToast(t().todo.drag.noTarget);
       return;
     }
 
+    dlog("commit moveList", { listId, groupId: target === UNGROUPED_ZONE ? null : target });
     void dropInto(listId, target === UNGROUPED_ZONE ? null : target);
   }
 
   async function dropInto(listId: string, groupId: string | null) {
-    if (!listId) return;
+    dlog("dropInto start", { listId, groupId });
+    if (!listId) {
+      dlog("dropInto abort: empty listId");
+      return;
+    }
     try {
-      await todoStore.moveList(listId, groupId);
+      const ok = await todoStore.moveList(listId, groupId);
+      dlog("moveList returned", { ok, listId, groupId });
       writeError = null;
       showDragToast(t().todo.drag.done);
     } catch (e) {
@@ -714,6 +771,21 @@
 -->
 {#if dragToast}
   <div class="drag-toast" role="status">{dragToast}</div>
+{/if}
+
+<!--
+  ⚠️⚠️ **临时诊断面板**（2026-10-19，排查空组 drop 不进去）
+  Tauri 窗口里读不到 console ⇒ 把日志画在界面上，用户截图即可。
+  **排查完必须删掉（或收进 `{#if DEV_MODE}`）**。
+-->
+{#if dragLog.length > 0}
+  <div class="drag-log">
+    <div class="dl-head">
+      <span>DRAG LOG ({dragLog.length})</span>
+      <button class="dl-clear" onclick={() => (dragLog = [])}>clear</button>
+    </div>
+    <pre class="dl-body">{dragLog.join("\n")}</pre>
+  </div>
 {/if}
 
 {#if dragGhost}
@@ -2444,5 +2516,54 @@
   /** 没命中任何组：明确显示"松手不会生效"，别让用户以为成了 */
   .drag-ghost .tg.none {
     color: var(--text-5);
+  }
+
+  /* ⚠️⚠️ 临时诊断面板（排查完删） */
+  .drag-log {
+    position: fixed;
+    right: 12px;
+    bottom: 12px;
+    z-index: 3000;
+    width: 420px;
+    max-height: 45vh;
+    display: flex;
+    flex-direction: column;
+    border: 1px solid var(--danger-line);
+    border-radius: var(--r-sm);
+    background: var(--sunken);
+    box-shadow: var(--shadow-card);
+    font-size: var(--fs-label);
+  }
+
+  .dl-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--border-soft);
+    color: var(--text-3);
+  }
+
+  .dl-clear {
+    border: 1px solid var(--border);
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--text-3);
+    font: inherit;
+    font-size: var(--fs-label);
+    padding: 2px 8px;
+    cursor: pointer;
+  }
+
+  .dl-body {
+    margin: 0;
+    padding: 8px 10px;
+    overflow: auto;
+    color: var(--text-1);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    word-break: break-all;
   }
 </style>
