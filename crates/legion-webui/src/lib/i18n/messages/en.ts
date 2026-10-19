@@ -288,6 +288,7 @@ export const en: Messages = {
       done: "Moved",
       noTarget: "Not dropped on a group",
       noTargetShort: "nowhere",
+      dropHere: "Drop here to remove from a group",
       failed: "Move failed",
     },
     trash: {

@@ -753,19 +753,27 @@
     -->
     <nav class="tree" class:drag-active={draggingListId !== null} aria-label={t().todo.title}>
       <div class="tnav">
-      <div class="tsec">{t().todo.sections.views}</div>
-      {#each smartViews as v (v)}
-        <button
-          class="titem"
-          class:on={isActive({ kind: "smart", view: v })}
-          onclick={() => todoStore.select({ kind: "smart", view: v })}
-        >
-          <!-- ⚠️ 图标是设计稿的一部分（v10 §2）；用 {@html} 因为它是受信静态常量 -->
-          <span class="ic">{@html SMART_ICONS[v]}</span>
-          <span class="nm">{t().todo.views[v]}</span>
-        </button>
-      {/each}
+      <!-- ⭐ 智能视图区：固定高、**不滚**（就 4 行，永远看得见） -->
+      <div class="smart-views">
+        <div class="tsec">{t().todo.sections.views}</div>
+        {#each smartViews as v (v)}
+          <button
+            class="titem"
+            class:on={isActive({ kind: "smart", view: v })}
+            onclick={() => todoStore.select({ kind: "smart", view: v })}
+          >
+            <!-- ⚠️ 图标是设计稿的一部分（v10 §2）；用 {@html} 因为它是受信静态常量 -->
+            <span class="ic">{@html SMART_ICONS[v]}</span>
+            <span class="nm">{t().todo.views[v]}</span>
+          </button>
+        {/each}
+      </div>
 
+      <!--
+        ⭐ 「已分组」区：**吃掉剩余空间、内部自己滚**（煊 2026-10-19：不设 height）。
+        靠 `flex: 1 + min-height: 0` 撑开 —— 内容多了它自己滚，不会把未分组区顶走。
+      -->
+      <div class="groups-scroll">
       {#if tree.groups.length > 0}
         <div class="tsec">{t().todo.sections.groups}</div>
         {#each tree.groups as entry (entry.group.id)}
@@ -866,6 +874,7 @@
           </div>
         {/each}
       {/if}
+      </div>
 
       <!--
         ⭐ 「未分组」区 = **拖出来的落点**（把列表拖到这里就脱离所有组）。
@@ -878,8 +887,16 @@
         class:drop-on={dropTargetGroupId === UNGROUPED_ZONE}
         data-group-id={UNGROUPED_ZONE}
       >
+        <!--
+          ⭐ 标题**常显**（2026-10-19）：这一区固定占 5 条高度，
+          空的时候如果没有标题，就是一大块没标识的空白 —— 用户看不出这是拖放区。
+        -->
+        <div class="tsec">{t().todo.sections.ungrouped}</div>
+        {#if tree.ungrouped.length === 0}
+          <!-- 空态：说清这块地是干什么用的（它是"拖出去"的落点） -->
+          <div class="zone-hint">{t().todo.drag.dropHere}</div>
+        {/if}
         {#if tree.ungrouped.length > 0}
-          <div class="tsec">{t().todo.sections.ungrouped}</div>
           {#each tree.ungrouped as l (l.id)}
             {#if renaming?.kind === "list" && renaming.id === l.id}
               <div class="titem editing">
@@ -1331,9 +1348,40 @@
     min-height: 0;
   }
 
-  /** 可滚动的树（占满剩余高度）。同样要是 flex column + stretch（同上那条坑）。 */
+  /**
+   * 左树容器 —— ⚠️ **它自己不再滚动**（2026-10-19 改）。
+   *
+   * 现在滚动责任下放到两个子区（`smart-views` 不滚 / `groups-scroll` 滚 /
+   * `ungrouped-zone` 滚）。要让子区各自滚，父容器必须是 `overflow: hidden`：
+   * 否则父容器自己先滚，子区永远拿不到"被压缩"的约束 ⇒ `overflow-y: auto` 不触发。
+   */
   .tnav {
     flex: 1;
+    min-height: 0;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  /** 智能视图区：4 行固定，**永不滚** —— 它得一直在，用户随时能点过去 */
+  .smart-views {
+    flex: 0 0 auto;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  /**
+   * 「已分组」区：**吃掉剩余空间、内部滚动**（煊 2026-10-19："不设 height"）。
+   *
+   * ⚠️ 不设 height 也能滚，靠的是 `flex: 1` + `min-height: 0`：
+   * 父容器（.tnav）有确定高度 ⇒ 这一块被压缩到"剩下的空间" ⇒ 内容超出就滚。
+   * `min-height: 0` 不能省 —— flex 子项默认 `min-height: auto`，
+   * 那会让它拒绝收缩到内容以下，滚动就永远不触发（经典坑）。
+   */
+  .groups-scroll {
+    flex: 1 1 auto;
     min-height: 0;
     overflow-y: auto;
     display: flex;
@@ -1591,25 +1639,47 @@
    * ⚠️ 它必须有高度才能接住拖放，但**没有未分组列表时不该占一大块空白**：
    * 给个最小高度（有内容时自然撑开）。
    */
+  /**
+   * 「未分组」区 —— 固定占 **5 条列表的高度**，内容多了自己滚（煊 2026-10-19）。
+   *
+   * ## 为什么固定 5 条
+   *
+   * 它是**拖拽的落点**（把列表拖出来变孤儿）。落点必须有稳定的、够大的面积 ——
+   * 之前 `min-height: 32px`（一条）太小，之后又靠"拖拽时临时放大"打补丁，
+   * 都是治标：**用户得先知道去哪拖**，区域本身就该一直那么大。
+   *
+   * ## 为什么不是 min-height
+   *
+   * 只给 min-height ⇒ 内容多了它会跟着长高，把上面「已分组」区挤走，
+   * 而且永远不会触发滚动。要"占 5 条 + 溢出就滚"必须是**固定高度**。
+   *
+   * ⚠️ `min-height: 96px`（3 条）是保底：窗口极矮时允许被压缩，
+   *    否则两块加起来超过可用高度就会溢出到面板外面。
+   */
   .ungrouped-zone {
-    border-radius: var(--r-sm);
     /**
-     * ⚠️ 最小高度 = **一个组行那么高**（2026-10-19 调大）。
+     * ⚠️ **`flex: 0 0 auto`（不许被压缩）** —— 实测踩到：写成 `0 1 auto` 时，
+     * 组一多（12 个组）这块被挤到 127px，就不是"5 条"了。
      *
-     * 原来是 8px —— 那是"占位不塌"，但作为**拖放目标**根本够不着：
-     * 用户想把列表拖出分组，得用鼠标精准压进 8px 里，实际不可能。
-     *
-     * 拖拽时再临时放大（`.tree.dragging-active`），让目标更好命中。
+     * 它是**拖拽落点**，面积必须稳定：用户看着它在那儿才敢往里拖。
+     * 组多了该让 `groups-scroll` 缩（它自己滚），不是挤这里。
      */
-    min-height: 32px;
+    flex: 0 0 auto;
+    /**
+     * 5 条 × 32px（实测行高）= 160px。
+     * ⚠️ 别改成 em/百分比 —— 行高是固定的 32px（`6px` padding + `18px` 内容 + `1px` 边框），
+     *    用 px 才跟行高严格对齐（少一条或多半条都会看着别扭）。
+     */
+    height: 160px;
+    overflow-y: auto;
+    border-radius: var(--r-sm);
     display: flex;
     flex-direction: column;
     align-items: stretch;
   }
 
-  /* 拖拽进行中：未分组区临时"长大"，方便把列表拖出来 */
+  /* 拖拽进行中：给未分组区一个可见边框（它现在够大了，不用再放大） */
   .tree.drag-active .ungrouped-zone {
-    min-height: 56px;
     outline: 1px dashed var(--border);
     outline-offset: -1px;
   }
@@ -1627,7 +1697,20 @@
 
   /* ═══════ 改名（双击 / 点 ✎）═══════ */
 
-  /** 就地改名时那一行长成输入框的样子（不再是 button） */
+  /**
+   * 编辑态那一行 —— **必须跟正常行同高同对齐**（2026-10-19 煊：双击后尺寸变了，别扭）。
+   *
+   * 实测差别（改之前）：
+   * | | 高 | padding |
+   * |---|---|---|
+   * | 正常行 | 32px | `6px 8px` |
+   * | 编辑态 | **24px** | **`3px 6px`** |
+   *
+   * 差 8px 高 + 左边少 2px ⇒ 一进输入框整棵树"抖一下"。
+   *
+   * ⚠️ 所以这里**照抄正常行的盒模型**（`padding: 6px 8px`、`gap: 8px`、`border: 1px`），
+   *    只把 transparent 边框换成 accent 色 —— 尺寸一个像素都不许变。
+   */
   .titem.editing,
   .tgrp.editing {
     width: 100%;
@@ -1635,23 +1718,33 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 3px 6px;
+    padding: 6px 8px;
     border-radius: var(--r-sm);
     border: 1px solid var(--accent-line);
     background: var(--sunken);
   }
 
-  /** 左树里的改名输入框：无边框（外面那层已经画了框） */
+  /**
+   * 左树里的改名输入框：无边框、无背景（外面那层已经画了框）。
+   *
+   * ⚠️ **`height` 必须钉死 18px** —— 这是正常行内容区的高度：
+   *    `32(行高) - 6×2(padding) - 1×2(border) = 18px`
+   * 不钉的话 input 会用自己的行高（实测 14.5px），整行就矮一截。
+   *
+   * ⚠️ `padding: 0 2px` 是给文字留的呼吸 —— 不加的话字紧贴边框。
+   */
   .rename-input {
     flex: 1;
     min-width: 0;
+    height: 18px;
     border: 0;
     background: transparent;
     color: var(--text-1);
     font: inherit;
     font-size: var(--fs-name);
+    line-height: 18px;
     outline: none;
-    padding: 0;
+    padding: 0 2px;
   }
 
   /**
@@ -2455,4 +2548,12 @@
   }
 
 
+
+  /** 「未分组」空态提示：浅色小字，说清这块地是干嘛的 */
+  .zone-hint {
+    padding: 6px 8px 10px;
+    color: var(--text-5);
+    font-size: var(--fs-label);
+    user-select: none;
+  }
 </style>
