@@ -227,7 +227,7 @@ tauri-utils-2.10.1/src/config.rs:2124
 | 启动真 binary | 直接跑 exe / 由脚本拉起 |
 | 读 DOM、断言渲染 | `document.title` / 元素存在性 / 文本内容 |
 | **真实点击 / 输入** | CDP `Input.dispatchMouseEvent`（浏览器层面真实输入，比 JS `.click()` 可靠） |
-| **调真 IPC** | `window.__TAURI_INTERNALS__.invoke(cmd, args)` |
+| **调真 IPC** | `window.__TAURI_INTERNALS__.invoke(cmd, args)` —— ⚠️ **命令名和参数名都要自己转 snake_case**，Tauri 不转（见 §5.5） |
 | 读前端 console | CDP `Log` 域 / `Runtime.consoleAPICalled` |
 | 读网络请求 | CDP `Network` 域 |
 | 截图 | `Page.captureScreenshot` |
@@ -243,6 +243,24 @@ tauri-utils-2.10.1/src/config.rs:2124
 | CI（纯 headless） | 需要真实桌面会话 | Windows runner 一般有 |
 
 **一句话判据**：**CDP 给的是「前端视角」；OS 层的东西它看不到。**
+
+### 5.5 ⚠️ 调 IPC 之前：三层名字，Tauri 一层都不转
+
+> 出处：`053cb27`（2026-10-18 慢通道实测，煊踩出来的）。
+
+| 层 | 前端习惯写 | Rust 要求 | 谁负责转 | 漏了会怎样 |
+|---|---|---|---|---|
+| 命令名 | `listTodoItems` | `list_todo_items` | `naming.ts` 的 `toSnake` | 命令不存在 |
+| **参数名** | `{ listId, includeDone }` | `{ list_id, include_done }` | `toSnakeArgs`（**只转顶层**） | 「必需参数缺失」，命令直接报错 |
+| **DTO 字段** | `item.listId` | `list_id` | Rust 侧 `#[serde(rename_all = "camelCase")]` | 前端读到 `undefined`，**界面一片空白**（不报错，最难查） |
+
+⚠️ **参数只转顶层，不递归**：Tauri 的参数是平铺的，嵌套对象归 serde 管。
+递归转会把 `input.listId` 变成 `input.list_id`，而 serde 期望的正是 `listId` ⇒ **反而弄坏**。
+判据：**翻译发生在边界，边界只到顶层。**
+
+⛔ **快通道永远发现不了这一层**：mock 是手写的 JS 对象，天然 camelCase，天然"对"。
+能钉住它的只有**契约测试**——Rust 侧验序列化形状，前端侧验 `toSnakeArgs`。
+两条都要做**反向验证**：去掉 `rename_all`、或把转换改成递归，测试必须立刻挂。
 
 ---
 
@@ -277,6 +295,15 @@ window.__TAURI_INTERNALS__.invoke('greet', { name: 'e2e' })
 ```
 
 ✅ **agent 在真窗口里调通真 Rust 命令。**
+
+> ⚠️ **但这个样本的证明力有限，别照抄结论**：`greet` 是**单字命令**，`name` 是**单字参数**
+> —— 一枪正好从「Tauri 不转命令名」和「Tauri 不转参数名」两个坑**中间穿过去了**。
+> 所以它只能证明**链路是通的**，不能证明**命名契约是平的**。
+>
+> 命名那层是 `053cb27`（2026-10-18 晚）才炸出来的，见 **§5.5**。
+>
+> **教训：`n=1` 的「实测通过」只能声明「存在一条通路」，不能外推成「这条路没有坑」。**
+> 写结论时要么说明样本形状，要么把结论收窄到样本本身。
 
 ---
 
