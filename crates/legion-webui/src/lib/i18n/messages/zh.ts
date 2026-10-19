@@ -388,6 +388,13 @@ export const zh = {
       openDataDir: "打开数据目录",
       includeDone: "显示已完成",
       onlyOpen: "只看未完成",
+      /** 左栏底部：新建列表 / 新建组 */
+      newList: "新建列表",
+      newGroup: "新建组",
+      newListPlaceholder: "列表名称，回车确认",
+      newGroupPlaceholder: "组名称，回车确认",
+      createConfirm: "新建",
+      createCancel: "取消",
     },
     /** 空态 —— 一句话说清这是什么 + 一个明确的第一个动作 */
     empty: {
@@ -399,6 +406,8 @@ export const zh = {
     },
     /** 列表为空（有列表但没条目）*/
     emptyList: "这个列表还是空的",
+    /** 智能视图为空（不是"你还没有待办" —— 那是全局空态的事） */
+    emptySmart: "这里没有符合条件的待办",
     /** 读不到（⚠️ 跟"空"是两件事）*/
     errorTitle: "读不到待办",
     errorHint: "数据还在，只是这次没读上来。",

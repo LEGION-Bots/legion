@@ -40,7 +40,7 @@
     type TodoSmartView,
   } from "./model";
   import { todoStore, type TodoSelection } from "./store.svelte";
-  import { GROUP_ICON, LIST_ICON, SMART_ICONS } from "./icons";
+  import { GROUP_ICON, LIST_ICON, NEW_GROUP_ICON, SMART_ICONS } from "./icons";
 
   // ⚠️ 「现在」只在挂载时取一次，别在渲染里反复取系统时间（会让 dueLabel 抖动）
   let nowMs = $state(Date.now());
@@ -50,6 +50,51 @@
   });
 
   const tree = $derived(buildTree(todoStore.groups, todoStore.lists));
+
+  // ── 左树底部的「新建」区（MS To Do 的做法）──
+  //
+  // 判据：**新建列表/组是低频动作，不配常驻输入框**（跟「新建条目」不同 ——
+  // 那是高频的，所以底部常驻一个输入框）。这里是「点一下 → 就地变输入框」。
+  let creating = $state<"list" | "group" | null>(null);
+  // ⚠️ 变量名别叫 `draft` —— 底部「新建条目」的输入内容已经叫这个了（重名会 svelte-check 报错）
+  let newName = $state("");
+  /** 提交中：防连点 + 按钮禁用（新建是写库，重复提交会造出两条同名） */
+  let submitting = $state(false);
+  /**
+   * 写库失败的原文。
+   *
+   * ⚠️ **不许静默失败**：成功是常态，所以错误只在真出错时出现；
+   * 但一旦出错必须让人看见 —— 点了没反应 = 用户反复点 = 造出重复数据。
+   */
+  let writeError = $state<string | null>(null);
+
+  function beginCreate(kind: "list" | "group") {
+    creating = kind;
+    newName = "";
+  }
+
+  function cancelCreate() {
+    creating = null;
+    newName = "";
+  }
+
+  async function submitCreate() {
+    const name = newName.trim();
+    if (!name || submitting) return;
+    submitting = true;
+    try {
+      if (creating === "list") await todoStore.createList(name);
+      else if (creating === "group") await todoStore.createGroup(name);
+      // ⚠️ 提交后**不退出输入态**，清空接着录 —— 跟底部新建条目保持一致
+      newName = "";
+      writeError = null;
+    } catch (e) {
+      // ⚠️ 保留 `newName`（不清空）：用户刚打的字不能白费
+      writeError = e instanceof Error ? e.message : String(e);
+    } finally {
+      submitting = false;
+    }
+  }
 
   /** 当前选中项的标题（内容区头部用） */
   const currentTitle = $derived.by(() => {
@@ -156,13 +201,20 @@
     const content = draft.trim();
     if (!content) return;
 
-    await todoStore.createItem({
-      content,
-      listId: targetListId(),
-    });
-    draft = "";
-    // ⚠️ 不清焦点：连着录是常见动作，每次都点一下输入框很烦
-    draftEl?.focus();
+    try {
+      await todoStore.createItem({
+        content,
+        listId: targetListId(),
+      });
+      draft = "";
+      writeError = null;
+      // ⚠️ 不清焦点：连着录是常见动作，每次都点一下输入框很烦
+      draftEl?.focus();
+    } catch (e) {
+      // ⚠️ 不许静默失败：写库失败时用户点了没反应 ⇒ 会反复点、造重复数据。
+      // 保留草稿（不清空），否则用户刚打的字白费。
+      writeError = e instanceof Error ? e.message : String(e);
+    }
   }
 
   function onDraftKey(e: KeyboardEvent) {
@@ -191,7 +243,13 @@
 
   <div class="tbody">
     <!-- ═══════ 左树（244px）══════ -->
+    <!--
+      左栏 = 「可滚的树」+「固定的新建区」。
+      ⚠️ 滚动的责任下沉到 `.tnav`：`.tree` 自己不再滚，
+      否则底部按钮会跟着列表一起被滚走（MS To Do 里它是钉住的）。
+    -->
     <nav class="tree" aria-label={t().todo.title}>
+      <div class="tnav">
       <div class="tsec">{t().todo.sections.views}</div>
       {#each smartViews as v (v)}
         <button
@@ -258,6 +316,59 @@
           </button>
         {/each}
       {/if}
+      </div>
+      <!-- ═══ 底部新建区（学 MS To Do：钉在左栏最下面）═══
+           [＋ 新建列表] [⊞]
+           ⚠️ 点一下就地变输入框，不弹窗、不跳页 —— 新建这种动作越轻越好 -->
+      <div class="tnew">
+        {#if creating}
+          <div class="tnew-in">
+            <input
+              class="tnew-input"
+              type="text"
+              bind:value={newName}
+              placeholder={creating === "list"
+                ? t().todo.actions.newListPlaceholder
+                : t().todo.actions.newGroupPlaceholder}
+              aria-label={creating === "list"
+                ? t().todo.actions.newList
+                : t().todo.actions.newGroup}
+              onkeydown={(e) => {
+                if (e.key === "Enter") void submitCreate();
+                else if (e.key === "Escape") cancelCreate();
+              }}
+            />
+            <button
+              class="tnew-ok"
+              disabled={!newName.trim() || submitting}
+              onclick={() => void submitCreate()}
+              title="Enter"
+            >
+              {t().todo.actions.createConfirm}
+            </button>
+            <button class="tnew-x" onclick={cancelCreate} title="Esc">
+              {t().todo.actions.createCancel}
+            </button>
+          </div>
+        {:else}
+          <button class="tnew-btn" onclick={() => beginCreate("list")}>
+            <span class="plus">＋</span>{t().todo.actions.newList}
+          </button>
+          <!-- 组：图标按钮（宽度紧，跟 MS To Do 一样只用图标 + 无障碍名） -->
+          <button
+            class="tnew-btn icon"
+            onclick={() => beginCreate("group")}
+            title={t().todo.actions.newGroup}
+            aria-label={t().todo.actions.newGroup}
+          >
+            {@html NEW_GROUP_ICON}
+          </button>
+        {/if}
+        {#if writeError}
+          <!-- ⚠️ 写库失败必须看得见（点完没反应 = 用户会反复点，造出重复数据） -->
+          <div class="tnew-err" role="alert">{writeError}</div>
+        {/if}
+      </div>
     </nav>
 
     <!-- ═══════ 内容区 ══════ -->
@@ -315,15 +426,29 @@
       {:else if todoStore.state === "loading" && todoStore.items.length === 0}
         <div class="loading">{t().todo.loading}</div>
       {:else if todoStore.items.length === 0}
-        <!-- 空态：一句话 + 一个动作（⚠️ 不画灰色假列表） -->
+        <!--
+          空态：一句话 + 一个动作（⚠️ 不画灰色假列表）。
+
+          ⭐ 2026-10-19：**三种空不是一回事**，别用同一句话糊弄：
+          1. 全局一条都没有 ⇒ 教用户怎么开始（引导跟 agent 说）
+          2. 某个列表是空的 ⇒ 「这个列表还是空的」（用户刚新建完就是这个）
+          3. 智能视图没有命中 ⇒ 「这里没有符合条件的」（不是"你没有待办"）
+        -->
         <div class="empty">
-          <h3>{t().todo.empty.title}</h3>
-          <p>{t().todo.empty.body}</p>
-          <div class="hint">
-            {t().todo.empty.hint}<br />
-            <code>{t().todo.empty.example}</code><br />
-            {t().todo.empty.hintTail}
-          </div>
+          {#if todoStore.selection.kind === "list"}
+            <h3>{t().todo.emptyList}</h3>
+            <p>{t().todo.actions.submitHint}</p>
+          {:else if todoStore.selection.view !== "all"}
+            <h3>{t().todo.emptySmart}</h3>
+          {:else}
+            <h3>{t().todo.empty.title}</h3>
+            <p>{t().todo.empty.body}</p>
+            <div class="hint">
+              {t().todo.empty.hint}<br />
+              <code>{t().todo.empty.example}</code><br />
+              {t().todo.empty.hintTail}
+            </div>
+          {/if}
         </div>
       {:else if todoStore.viewMode === "board"}
         <!-- ═══ 看板视图（点 group）═══ -->
@@ -421,6 +546,10 @@
         ⚠️ ↑ 按钮**必须真能点** —— 点了没反应是欺骗。它是「Enter 的鼠标版」。
         Enter 这个提示放在 `title` 里（hover 才出），不占视觉位置。
       -->
+      {#if writeError}
+        <!-- ⚠️ 新建条目失败也得看得见 —— 用户注意力在内容区底部，别只在左栏报 -->
+        <div class="write-err" role="alert">{writeError}</div>
+      {/if}
       <div class="compose">
         <input
           bind:this={draftEl}
@@ -460,15 +589,159 @@
     flex: 0 0 244px;
     border-right: 1px solid var(--border-soft);
     padding: 10px 8px;
-    overflow-y: auto;
     /**
      * ⚠️ 必须是 flex 容器 —— 里面的条目要「撑满整行」（点击区域够大、选中背景拉满）。
      * 不是 flex 容器时 `flex: 1` 完全无效，button 退化成内容宽度，
      * 点右边空白处点不中（实测踩过）。
+     *
+     * ⚠️ 2026-10-19：**滚动责任下沉到 `.tnav`**（底部新建区要钉住不滚）。
+     * `.tree` 自己不再 `overflow-y: auto` —— 否则底部按钮会跟着树一起被滚走。
      */
     display: flex;
     flex-direction: column;
     align-items: stretch;
+    min-height: 0;
+  }
+
+  /** 可滚动的树（占满剩余高度）。同样要是 flex column + stretch（同上那条坑）。 */
+  .tnav {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  /* ═══ 左树底部：新建列表 / 新建组 ═══
+     学 MS To Do：钉在最下面，不随树滚动。
+     ⚠️ 留白只归这一处（padding-top + margin-top），别在 `.tnav` 上再加 padBottom。 */
+  .tnew {
+    flex: 0 0 auto;
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border-soft);
+    display: flex;
+    /* ⚠️ wrap 是为了让错误提示独占一行（不然它会挤在按钮右边，把按钮压扁） */
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+  }
+
+  /** 写库失败：占满整行，红字。**不许静默** —— 只在真出错时出现 */
+  .tnew-err {
+    flex: 1 0 100%;
+    font-size: var(--fs-label);
+    color: var(--danger);
+    line-height: 1.4;
+    padding: 2px 2px 0;
+    word-break: break-word;
+  }
+
+  .tnew-btn {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 30px;
+    padding: 0 8px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-3);
+    font: inherit;
+    font-size: var(--fs-meta);
+    cursor: pointer;
+    min-width: 0;
+  }
+
+  .tnew-btn:hover {
+    background: var(--hover);
+    color: var(--text-1);
+  }
+
+  /* 列表按钮吃掉剩余宽度；组按钮只占图标宽 */
+  .tnew-btn:not(.icon) {
+    flex: 1;
+  }
+
+  .tnew-btn.icon {
+    flex: 0 0 auto;
+    width: 30px;
+    justify-content: center;
+    padding: 0;
+  }
+
+  .tnew-btn :global(svg) {
+    width: 15px;
+    height: 15px;
+  }
+
+  .tnew-btn .plus {
+    font-size: 15px;
+    line-height: 1;
+    /* ＋ 是文字符号，需要微调基线才对得上图标 */
+    transform: translateY(-0.5px);
+  }
+
+  /* 输入态：就地展开，不弹窗、不跳页 */
+  .tnew-in {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    width: 100%;
+  }
+
+  .tnew-input {
+    flex: 1;
+    min-width: 0;
+    height: 30px;
+    padding: 0 8px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    /* ⚠️ 跟聊天输入框/底部新建一致：不造"框里的输入框"那套重样式 */
+    background: var(--sunken);
+    color: var(--text-1);
+    font: inherit;
+    font-size: var(--fs-meta);
+    outline: none;
+  }
+
+  .tnew-input:focus {
+    border-color: var(--accent-line);
+  }
+
+  .tnew-input::placeholder {
+    color: var(--text-5);
+  }
+
+  .tnew-ok,
+  .tnew-x {
+    flex: 0 0 auto;
+    height: 30px;
+    padding: 0 8px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--sunken);
+    color: var(--text-3);
+    font: inherit;
+    font-size: var(--fs-meta);
+    cursor: pointer;
+  }
+
+  .tnew-ok {
+    background: var(--accent-soft);
+    border-color: var(--accent-line);
+    color: var(--accent);
+  }
+
+  /* ⚠️ 禁用的按钮不能太淡 —— 它主要作用是被看见（skill 里记过 opacity .4 的问题） */
+  .tnew-ok:disabled {
+    opacity: 0.55;
+    cursor: default;
+  }
+
+  .tnew-x:hover {
+    color: var(--text-1);
   }
 
   .tsec {
@@ -709,6 +982,21 @@
     margin-top: 12px;
     padding: 12px 18px 16px;
     border-top: 1px solid var(--border-soft);
+  }
+
+  /**
+   * 新建条目失败时的红字。
+   *
+   * ⚠️ 它跟 `.compose` 挤在一起，所以**自己带 padding**（compose 的 padding 在它下面）。
+   * 不占位（无错误时 `{#if}` 不渲染）⇒ 平时零影响。
+   */
+  .write-err {
+    flex: 0 0 auto;
+    font-size: var(--fs-label);
+    color: var(--danger);
+    padding: 6px 18px 0;
+    line-height: 1.4;
+    word-break: break-word;
   }
 
   /* ⚠️ **无边框** —— 融进面板背景，不要"框里的输入框" */

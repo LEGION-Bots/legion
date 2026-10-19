@@ -226,12 +226,16 @@ export const todoMockHandlers = {
   },
 
   createTodoGroup: async ({ name }: { name: string }) => {
+    // ⚠️ 写操作也要走 assertReadable：数据库坏了读写**都会失败**，
+    //    只在读上模拟错误 ⇒ 界面的写失败路径永远测不到（2026-10-19 补）
+    assertReadable();
     const g: TodoGroup = { id: nid("g"), name, sortOrder: state.groups.length, createdAt: nowIso() };
     state.groups.push(g);
     return { ...g };
   },
 
   createTodoList: async ({ name, groupId }: { name: string; groupId?: string }) => {
+    assertReadable();
     const l: TodoList = {
       id: nid("l"),
       name,
@@ -245,6 +249,7 @@ export const todoMockHandlers = {
   },
 
   createTodoItem: async ({ input }: { input: TodoItemInput }) => {
+    assertReadable();
     const ts = nowIso();
     const it: TodoItem = {
       id: nid("i"),

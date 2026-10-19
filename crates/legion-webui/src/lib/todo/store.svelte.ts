@@ -151,6 +151,24 @@ function createTodoStore() {
     await refresh();
   }
 
+  /**
+   * 新建列表。
+   *
+   * ⚠️ `groupId` 不传 ⇒ 落到「未分组」。这是 MS To Do 的行为（新列表永远出现在
+   * 底部未分组区，要归组得自己拖）—— 学它就学全，别自作聪明猜「用户大概想放进当前组」。
+   */
+  async function createList(name: string, groupId?: string) {
+    const created = await ipc.call("createTodoList", { name, groupId });
+    await refresh();
+    return created;
+  }
+
+  async function createGroup(name: string) {
+    const created = await ipc.call("createTodoGroup", { name });
+    await refresh();
+    return created;
+  }
+
   async function patchItem(id: string, patch: TodoItemPatch) {
     await ipc.call("updateTodoItem", { id, patch });
     await refresh();
@@ -198,6 +216,8 @@ function createTodoStore() {
     setViewMode,
     setIncludeDone,
     createItem,
+    createList,
+    createGroup,
     patchItem,
     toggleDone,
     deleteItem,
