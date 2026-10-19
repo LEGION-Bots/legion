@@ -563,7 +563,16 @@ export interface Commands {
   };
   /** 物理删除 —— ⚠️ **只给用户**；agent 要用 `cancelled`（软删除）。 */
   deleteTodoItem: { args: { id: string }; result: boolean };
+  /**
+   * 删列表 = ⭐ **扔进废纸篓**（不是物理删除，数据一行不丢）。
+   *
+   * 语义实现上就是 `moveTodoList(id, "trash")` —— 废纸篓是个 well-known 分组。
+   * item 的 `listId` 不变，只是 `queryTodoItems` 不再返回它们。
+   */
   deleteTodoList: { args: { id: string }; result: boolean };
+  /** 从废纸篓恢复到「未分组」。 */
+  restoreTodoList: { args: { id: string }; result: boolean };
+  /** 删组 = 组里列表全部变「未分组」，组本身消失（MS To Do 的做法）。 */
   deleteTodoGroup: { args: { id: string }; result: boolean };
 
   // ============ ⭐ 日志（崩溃留痕）============
@@ -599,6 +608,14 @@ export interface Commands {
   logSessionId: { args: Record<string, never>; result: string };
   /** 日志目录（设置界面「打开日志目录」用）。 */
   logDir: { args: Record<string, never>; result: string };
+  /** 废纸篓里的列表（正常读路径都看不见它们）。 */
+  trashTodoLists: { args: Record<string, never>; result: TodoList[] };
+  /**
+   * 清空废纸篓 = **软删除**：只标记 `deleted_at`，一行都不删。
+   *
+   * 返回标记了几个列表（用于反馈「已清空 N 个列表」）。
+   */
+  emptyTodoTrash: { args: Record<string, never>; result: number };
 }
 
 // ---------- 事件流 ----------

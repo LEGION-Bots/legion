@@ -279,7 +279,20 @@ export const en: Messages = {
       createCancel: "Cancel",
       renameList: "Rename list",
       renameGroup: "Rename group",
-      renameHint: "Double-click to rename · drag to move between groups",
+      renameHint: "Double-click to rename · drag between groups · right-click for more",
+      moveOut: "Remove from group",
+      deleteList: "Delete list (move to trash)",
+      deleteGroup: "Delete group",
+    },
+    trash: {
+      title: "Trash",
+      count: (n: number) => (n === 1 ? "1 list" : `${n} lists`),
+      empty: "Empty trash",
+      emptyConfirm:
+        "Empty the trash? These lists and their todos will stop showing up (data stays on this device).",
+      emptyTitle: "Trash is empty",
+      emptyBody: "Deleted lists land here first.",
+      restore: "Restore",
     },
     empty: {
       title: "No todos yet",

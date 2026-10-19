@@ -510,6 +510,10 @@ fn main() {
             todo_cmds::rename_todo_list,
             todo_cmds::rename_todo_group,
             todo_cmds::move_todo_list,
+            // 废纸篓（2026-10-19）：删=扔进废纸篓组，清空=软删除
+            todo_cmds::restore_todo_list,
+            todo_cmds::trash_todo_lists,
+            todo_cmds::empty_todo_trash,
             todo_cmds::create_todo_group,
             todo_cmds::create_todo_list,
             todo_cmds::create_todo_item,

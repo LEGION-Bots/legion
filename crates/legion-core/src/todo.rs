@@ -28,7 +28,9 @@ use rusqlite::{params, OptionalExtension, Row};
 
 /// schema 版本 —— 加字段时 +1，并在 [`MIGRATIONS`] 里追加一段。
 pub const MODULE: &str = "todo";
-pub const SCHEMA_VERSION: i64 = 1;
+/// ⚠️ **加迁移就必须改这里** —— 它跟 `MIGRATIONS` 的最后一项是同一个数。
+/// 忘了改 ⇒ `migrate_is_idempotent` 会挂（它断言库里版本 == 这个常量）。
+pub const SCHEMA_VERSION: i64 = 2;
 
 /// v1：三张表 + 索引。
 ///
@@ -81,8 +83,42 @@ CREATE INDEX IF NOT EXISTS idx_todo_item_due      ON todo_item(due_at);
 CREATE INDEX IF NOT EXISTS idx_todo_list_group    ON todo_list(group_id);
 ";
 
+/// ⭐ **废纸篓 = 一个 well-known 组**（不是新表、不是新字段）。
+///
+/// ## 为什么是"组"而不是 `deleted` 字段
+///
+/// 煊 2026-10-19：**把「家里」扔进废纸篓 = 把它的分组改成「废纸篓」**。
+///
+/// 这一下省掉了一整串代价：不用给每张表加 `deleted_at`、
+/// 不用在**每条查询**上都记得补 `AND deleted_at IS NULL`（漏一个就是幽灵数据）、
+/// 也不用改 schema —— 删列表就是现成的 [`move_list`]。
+///
+/// ⚠️ item 一条都不死：`list_id` 不变，只是这个 list 现在归「废纸篓」组。
+pub const TRASH_GROUP_ID: &str = "trash";
+
+/// v2：软删除标记 + 废纸篓组。
+///
+/// ## `deleted_at` 只给 `todo_list` 用
+///
+/// 废纸篓**本身**是分组（见 [`TRASH_GROUP_ID`]），不需要字段。
+/// 这个字段只服务「**清空废纸篓**」那一个动作：把它标记成"用户已经决定不要了"，
+/// 于是连废纸篓视图也不再显示 —— 但**数据一行都不删**。
+///
+/// 判据（煊）：todo 数据一辈子装不满 10MB，物理删除没有收益，只有风险。
+///
+/// ## `trash` 组用固定 id 而不是 uuid
+///
+/// 它要能被代码找到（`WHERE group_id = 'trash'`），不靠名字匹配 ——
+/// 名字会被翻译/改名，id 不会。
+const V2: &str = "
+ALTER TABLE todo_list ADD COLUMN deleted_at TEXT;
+
+INSERT OR IGNORE INTO todo_group (id, name, sort_order, created_at)
+VALUES ('trash', 'trash', 9007199254740991, strftime('%Y-%m-%dT%H:%M:%fZ','now'));
+";
+
 /// 迁移表 —— 追加版本时在这里加一行 `(2, V2)`。
-const MIGRATIONS: &[(i64, &str)] = &[(1, V1)];
+const MIGRATIONS: &[(i64, &str)] = &[(1, V1), (2, V2)];
 
 /// 确保 schema 到位（幂等，每次启动都可以调）。
 ///
@@ -140,8 +176,14 @@ fn row_to_item(r: &Row) -> rusqlite::Result<TodoItem> {
 /// 全部组（按 sort_order）。
 pub fn groups(db: &Db) -> Result<Vec<TodoGroup>, DbError> {
     db.with(|c| {
-        let mut stmt = c.prepare("SELECT * FROM todo_group ORDER BY sort_order, created_at")?;
-        let rows = stmt.query_map([], row_to_group)?;
+        // ⚠️ **排除废纸篓** —— 它是 well-known 组（[`TRASH_GROUP_ID`]），
+        //    但**不该出现在左树里当普通分组画**：左树是"活的东西"的导航，
+        //    废纸篓有自己固定的入口（点它内容区切成废纸篓视图）。
+        //    不排除的话，用户会看到一个叫 trash 的组，还能往里拖东西。
+        let mut stmt = c.prepare(
+            "SELECT * FROM todo_group WHERE id <> ?1 ORDER BY sort_order, created_at",
+        )?;
+        let rows = stmt.query_map([TRASH_GROUP_ID], row_to_group)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     })
 }
@@ -161,9 +203,15 @@ pub fn lists(db: &Db) -> Result<Vec<TodoList>, DbError> {
                       WHERE i.list_id = l.id
                         AND i.status IN ('pending','doing')) AS open_count
                FROM todo_list l
+              WHERE l.deleted_at IS NULL
+                AND (l.group_id IS NULL OR l.group_id <> ?1)
               ORDER BY l.sort_order, l.created_at",
         )?;
-        let rows = stmt.query_map([], row_to_list)?;
+        // ⚠️ 两个条件都得有：
+        //   `deleted_at IS NULL` ⇒ 清空废纸篓后的不显示
+        //   `group_id <> 'trash'` ⇒ **扔进废纸篓的也不显示**
+        // 只写前一个的话，废纸篓里的列表会照样出现在左树里（写这条测试时真踩到了）
+        let rows = stmt.query_map([TRASH_GROUP_ID], row_to_list)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     })
 }
@@ -190,6 +238,24 @@ pub fn query_items(db: &Db, q: &TodoQuery) -> Result<Vec<TodoItem>, DbError> {
 
     let mut wheres: Vec<&str> = Vec::new();
     let mut args: Vec<Value> = Vec::new();
+
+    // ⭐⭐ **废纸篓里的条目一律查不出来**（煊 2026-10-19）。
+    //
+    // 这是**唯一**需要为废纸篓加的过滤，加在这儿就够了 ——
+    // 因为读条目只有一个出口（本函数）。⚠️ 要是散在好几处，
+    // 漏一个就是"删掉的东西还出现在「任务」视图里"，看着像没删干净。
+    //
+    // 两种"不在正常视图里"的情况：
+    //   - 所在 list 在**废纸篓组**里（用户扔进去的）
+    //   - 所在 list 被**清空废纸篓标记成 deleted_at**（用户连废纸篓都不要了）
+    //
+    // ⚠️ **孤儿 item（`list_id IS NULL`）必须留着** —— 它们是"没有列表的待办"，
+    //    不是"被删掉的待办"。不加 `list_id IS NULL` 这个分支，它们会跟着一起消失。
+    wheres.push(
+        "(list_id IS NULL OR list_id NOT IN \
+          (SELECT id FROM todo_list WHERE group_id = ? OR deleted_at IS NOT NULL))",
+    );
+    args.push(Value::Text(TRASH_GROUP_ID.to_string()));
 
     if let Some(list_id) = &q.list_id {
         wheres.push("list_id = ?");
@@ -261,7 +327,7 @@ pub fn list(db: &Db, id: &str) -> Result<Option<TodoList>, DbError> {
                     (SELECT count(*) FROM todo_item i
                       WHERE i.list_id = l.id
                         AND i.status IN ('pending','doing')) AS open_count
-               FROM todo_list l WHERE l.id = ?1",
+               FROM todo_list l WHERE l.id = ?1 AND l.deleted_at IS NULL",
             [id],
             row_to_list,
         )
@@ -286,9 +352,12 @@ pub fn group(db: &Db, id: &str) -> Result<Option<TodoGroup>, DbError> {
 /// ⚠️ `sort_order` 同理：取最大值 + 1（新建的排最后）。
 pub fn create_group(db: &Db, name: &str) -> Result<TodoGroup, DbError> {
     let next_order: i64 = db.with(|c| {
+        // ⚠️ **排除废纸篓** —— 它的 sort_order 是个极大值（就为了永远排最后）。
+        //    不排除的话，新建的第一个组会拿到 `9007199254740992` 这种数字，
+        //    整个组序列从此被污染（踩过：`new_groups_append_at_the_end` 挂了）。
         Ok(c.query_row(
-            "SELECT coalesce(max(sort_order), -1) + 1 FROM todo_group",
-            [],
+            "SELECT coalesce(max(sort_order), -1) + 1 FROM todo_group WHERE id <> ?1",
+            [TRASH_GROUP_ID],
             |r| r.get(0),
         )?)
     })?;
@@ -399,6 +468,98 @@ pub fn move_list(db: &Db, id: &str, group_id: Option<&str>) -> Result<bool, DbEr
             "UPDATE todo_list SET group_id = ?2, sort_order = ?3 WHERE id = ?1",
             params![id, group_id, next_order],
         )? > 0)
+    })
+}
+
+/// 把列表**扔进废纸篓** —— 就是 `move_list(list, "trash")`，没有别的动作。
+///
+/// ⚠️ 条目一条都不死：`list_id` 不变，数据都在。只是 [`query_items`] 不再返回它们。
+pub fn delete_list(db: &Db, id: &str) -> Result<bool, DbError> {
+    move_list(db, id, Some(TRASH_GROUP_ID))
+}
+
+/// 从废纸篓**恢复**到「未分组」。
+///
+/// ⚠️ 恢复到「未分组」而不是"原来的组"——原来的组可能已经不存在了
+/// （用户可能在同一时间删了那个组）。猜一个不存在的组 = 静默丢数据。
+pub fn restore_list(db: &Db, id: &str) -> Result<bool, DbError> {
+    move_list(db, id, None)
+}
+
+/// 删除组 = **组里的列表全部变成「未分组」，组本身消失**。
+///
+/// MS To Do 就是这么做的（煊 2026-10-19）：组只是个容器，删容器不该连内容一起毁。
+///
+/// ⚠️ 所以「删组」**不进废纸篓** —— 组没有内容可回收，
+/// 需要回收的是里面的列表，而它们全都好好地活着（只是没了归属）。
+///
+/// ⚠️ 废纸篓组本身不许删（它是 well-known 的），删了会让整个机制失去锚点。
+pub fn delete_group(db: &Db, id: &str) -> Result<bool, DbError> {
+    if id == TRASH_GROUP_ID {
+        return Ok(false);
+    }
+    db.with(|c| {
+        // 先把里面的列表放回未分组（ON DELETE SET NULL 也会这么干，
+        // 但显式写出来更清楚：这是**有意的行为**，不是外键的副作用）
+        c.execute("UPDATE todo_list SET group_id = NULL WHERE group_id = ?1", [id])?;
+        Ok(c.execute("DELETE FROM todo_group WHERE id = ?1", [id])? > 0)
+    })
+}
+
+/// 废纸篓里的列表（**含**它们的未完成计数）。
+///
+/// 单独一个函数，因为它是"反面视图"：正常读路径都排除废纸篓，
+/// 只有这个入口能看见它们。
+pub fn trash_lists(db: &Db) -> Result<Vec<TodoList>, DbError> {
+    db.with(|c| {
+        let mut stmt = c.prepare(
+            "SELECT l.*,
+                    (SELECT count(*) FROM todo_item i
+                      WHERE i.list_id = l.id
+                        AND i.status IN ('pending','doing')) AS open_count
+               FROM todo_list l
+              WHERE l.group_id = ?1 AND l.deleted_at IS NULL
+              ORDER BY l.sort_order, l.created_at",
+        )?;
+        let rows = stmt.query_map([TRASH_GROUP_ID], row_to_list)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    })
+}
+
+/// 清空废纸篓 = 给里面的列表打上 `deleted_at` —— **软删除，一行都不删**。
+///
+/// 打上之后：不在废纸篓里显示、[`query_items`] 也查不到。
+/// 但数据还在库里（煊：todo 一辈子装不满 10MB，物理删除只有风险没有收益）。
+///
+/// 返回：这次标记了几个列表。
+pub fn empty_trash(db: &Db) -> Result<usize, DbError> {
+    db.with(|c| {
+        Ok(c.execute(
+            "UPDATE todo_list SET deleted_at = ?2
+              WHERE group_id = ?1 AND deleted_at IS NULL",
+            params![TRASH_GROUP_ID, crate::domain::todo::now()],
+        )?)
+    })
+}
+
+/// 这条待办所在的列表**是不是在废纸篓里**。
+///
+/// ⚠️ 用途是给 agent 的 hint（「这条已进废纸篓」），**不是用来过滤**：
+/// 按 id 操作（mark / update）**照样生效**，只是要告诉 agent 一声。
+///
+/// 判据（煊）：按 id 操作和按 id 查询是两件事 ——
+/// 让 mark 悄悄失败，agent 会误判"改成功了"或"改失败了"，两个都错。
+pub fn item_in_trash(db: &Db, item_id: &str) -> Result<bool, DbError> {
+    db.with(|c| {
+        Ok(c.query_row(
+            "SELECT 1 FROM todo_item i
+               JOIN todo_list l ON l.id = i.list_id
+              WHERE i.id = ?1 AND (l.group_id = ?2 OR l.deleted_at IS NOT NULL)",
+            params![item_id, TRASH_GROUP_ID],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
     })
 }
 
@@ -516,15 +677,12 @@ pub fn delete_item(db: &Db, id: &str) -> Result<bool, DbError> {
     db.with(|c| Ok(c.execute("DELETE FROM todo_item WHERE id = ?1", [id])? > 0))
 }
 
-/// 删列表 —— ⚠️ **条目不会跟着删**（`ON DELETE SET NULL`），它们变成孤儿落进「任务」视图。
-pub fn delete_list(db: &Db, id: &str) -> Result<bool, DbError> {
-    db.with(|c| Ok(c.execute("DELETE FROM todo_list WHERE id = ?1", [id])? > 0))
-}
-
-/// 删组 —— 同理，列表变「不属于任何组」。
-pub fn delete_group(db: &Db, id: &str) -> Result<bool, DbError> {
-    db.with(|c| Ok(c.execute("DELETE FROM todo_group WHERE id = ?1", [id])? > 0))
-}
+// ⚠️ 2026-10-19：**删掉了物理删除版**的 `delete_list` / `delete_group`
+// （原本是 `DELETE FROM todo_list`）。
+//
+// 煊的判据：todo 数据一辈子装不满 10MB，物理删除**没有收益，只有风险**。
+// 现在删列表 = 扔进废纸篓组（[`delete_list`]），删组 = 列表回未分组（[`delete_group`]）。
+// 两个函数名没变，但语义从"毁掉"变成了"挪走" —— 数据一行都不丢。
 
 // ───────────────────────── 测试 ─────────────────────────
 
@@ -628,22 +786,163 @@ mod tests {
         assert!(back.completed_at.is_none(), "改回 pending 必须清掉 completed_at");
     }
 
+    /// ⭐⭐ 删列表 = **扔进废纸篓组**，不是物理删除。
+    ///
+    /// 关键断言：`list_id` **不变**（item 还在原来的列表里），
+    /// 但 `query_items` **查不到**它了。
     #[test]
-    fn deleting_a_list_keeps_its_items_as_orphans() {
-        // ⭐ 这条是「用户数据不该被级联删掉」的直接验证
+    fn deleting_a_list_moves_it_to_trash_and_hides_its_items() {
         let db = fresh();
-        let l = create_list(&db, "会没的列表", None).unwrap();
+        let l = create_list(&db, "会进废纸篓的列表", None).unwrap();
         let it = create_item(&db, input("别把我弄丢", Some(&l.id))).unwrap();
+
+        // 删之前查得到
+        assert!(query_items(&db, &TodoQuery::default())
+            .unwrap()
+            .iter()
+            .any(|x| x.id == it.id));
 
         assert!(delete_list(&db, &l.id).unwrap());
 
+        // ① item 还在，而且 **list_id 没变**（不是变孤儿）
         let still = item(&db, &it.id).unwrap().unwrap();
-        assert!(still.list_id.is_none(), "孤儿 item 的 list_id 应该被置空");
+        assert_eq!(
+            still.list_id.as_deref(),
+            Some(l.id.as_str()),
+            "item 不该变孤儿 —— 它还在那个列表里，只是列表进了废纸篓"
+        );
         assert_eq!(still.content, "别把我弄丢");
 
-        // 而且能在「任务」视图（= 不限 list_id 的 query）里找到
-        let all = query_items(&db, &TodoQuery::default()).unwrap();
-        assert!(all.iter().any(|x| x.id == it.id), "孤儿 item 必须还能被找到");
+        // ② 但正常视图查不到了（含「任务」这种不限 list_id 的）
+        assert!(
+            !query_items(&db, &TodoQuery::default())
+                .unwrap()
+                .iter()
+                .any(|x| x.id == it.id),
+            "废纸篓里的条目不该出现在任何正常视图"
+        );
+
+        // ③ 列表本身也不在 lists() 里了，但**在废纸篓里**
+        assert!(!lists(&db).unwrap().iter().any(|x| x.id == l.id));
+        assert!(trash_lists(&db).unwrap().iter().any(|x| x.id == l.id));
+
+        // ④ 按 id 查还查得到（agent 的 hint 靠这个）
+        assert!(item_in_trash(&db, &it.id).unwrap());
+    }
+
+    /// ⭐ 从废纸篓恢复 ⇒ 条目重新出现在正常视图里。
+    #[test]
+    fn restoring_a_list_brings_its_items_back() {
+        let db = fresh();
+        let l = create_list(&db, "来回折腾", None).unwrap();
+        let it = create_item(&db, input("会回来的", Some(&l.id))).unwrap();
+
+        delete_list(&db, &l.id).unwrap();
+        assert!(!query_items(&db, &TodoQuery::default())
+            .unwrap()
+            .iter()
+            .any(|x| x.id == it.id));
+
+        assert!(restore_list(&db, &l.id).unwrap());
+        assert!(
+            query_items(&db, &TodoQuery::default())
+                .unwrap()
+                .iter()
+                .any(|x| x.id == it.id),
+            "恢复之后必须回来"
+        );
+        // 恢复到「未分组」
+        assert!(list(&db, &l.id).unwrap().unwrap().group_id.is_none());
+        assert!(!trash_lists(&db).unwrap().iter().any(|x| x.id == l.id));
+    }
+
+    /// ⭐⭐ 清空废纸篓 = **软删除**：一行都不删，只是谁都不显示。
+    #[test]
+    fn emptying_trash_soft_deletes_without_losing_data() {
+        let db = fresh();
+        let l = create_list(&db, "要被清空的", None).unwrap();
+        let it = create_item(&db, input("数据还在", Some(&l.id))).unwrap();
+        delete_list(&db, &l.id).unwrap();
+
+        assert_eq!(empty_trash(&db).unwrap(), 1, "应该标记了 1 个列表");
+
+        // ① 废纸篓里也不显示了
+        assert!(!trash_lists(&db).unwrap().iter().any(|x| x.id == l.id));
+
+        // ② 正常视图更查不到
+        assert!(!query_items(&db, &TodoQuery::default())
+            .unwrap()
+            .iter()
+            .any(|x| x.id == it.id));
+
+        // ③ ⭐ 但数据一行都没少 —— 直接查库验证（绕过所有业务过滤）
+        let raw_list: i64 = db
+            .with(|c| Ok(c.query_row("SELECT count(*) FROM todo_list WHERE id = ?1", [&l.id], |r| r.get(0))?))
+            .unwrap();
+        let raw_item: i64 = db
+            .with(|c| Ok(c.query_row("SELECT count(*) FROM todo_item WHERE id = ?1", [&it.id], |r| r.get(0))?))
+            .unwrap();
+        assert_eq!(raw_list, 1, "列表数据必须还在（软删除）");
+        assert_eq!(raw_item, 1, "条目数据必须还在（软删除）");
+    }
+
+    /// ⭐ 删组 = 组消失、列表全部变「未分组」（MS To Do 的做法）。
+    /// **列表不进废纸篓** —— 组只是容器，删容器不该毁内容。
+    #[test]
+    fn deleting_a_group_just_ungroups_its_lists() {
+        let db = fresh();
+        let g = create_group(&db, "要删的组").unwrap();
+        let a = create_list(&db, "里面的 A", Some(&g.id)).unwrap();
+        let b = create_list(&db, "里面的 B", Some(&g.id)).unwrap();
+        let it = create_item(&db, input("A 里的条目", Some(&a.id))).unwrap();
+
+        assert!(delete_group(&db, &g.id).unwrap());
+
+        // ① 组没了
+        assert!(!groups(&db).unwrap().iter().any(|x| x.id == g.id));
+
+        // ② 两个列表都活着，而且都在「未分组」
+        for l in [&a, &b] {
+            let got = list(&db, &l.id).unwrap().unwrap();
+            assert!(got.group_id.is_none(), "删组之后列表应该变未分组");
+        }
+
+        // ③ 条目也活着，而且照常能查到（没进废纸篓）
+        assert!(query_items(&db, &TodoQuery::default())
+            .unwrap()
+            .iter()
+            .any(|x| x.id == it.id));
+        assert!(!item_in_trash(&db, &it.id).unwrap());
+    }
+
+    /// ⚠️ 废纸篓组本身不许删 —— 删了整套机制就没有锚点了。
+    #[test]
+    fn trash_group_cannot_be_deleted() {
+        let db = fresh();
+        assert!(!delete_group(&db, TRASH_GROUP_ID).unwrap());
+    }
+
+    /// 废纸篓组不出现在 `groups()` 里（它是固定入口，不是普通分组）。
+    #[test]
+    fn trash_group_is_hidden_from_normal_tree() {
+        let db = fresh();
+        assert!(!groups(&db).unwrap().iter().any(|g| g.id == TRASH_GROUP_ID));
+    }
+
+    /// ⚠️ 孤儿条目（没有列表）**必须留在「任务」视图里** ——
+    /// 它们不是"被删掉的"，只是"没有归属"。
+    /// （废纸篓过滤要是写成 `list_id NOT IN (...)` 而不带 `IS NULL` 分支，它们会一起消失）
+    #[test]
+    fn orphan_items_survive_the_trash_filter() {
+        let db = fresh();
+        let orphan = create_item(&db, input("没有列表的待办", None)).unwrap();
+        assert!(
+            query_items(&db, &TodoQuery::default())
+                .unwrap()
+                .iter()
+                .any(|x| x.id == orphan.id),
+            "孤儿条目不该被废纸篓过滤误伤"
+        );
     }
 
     #[test]

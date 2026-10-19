@@ -399,7 +399,22 @@ export const zh = {
       renameList: "重命名列表",
       renameGroup: "重命名组",
       /** 挂在 title 上：告诉用户"可以双击改名"（不占视觉位置） */
-      renameHint: "双击可改名 · 拖动可移入/移出分组",
+      renameHint: "双击可改名 · 拖动可移入/移出分组 · 右键更多",
+      /** 右键菜单 */
+      moveOut: "移出分组",
+      deleteList: "删除列表（移到废纸篓）",
+      deleteGroup: "删除分组",
+    },
+    /** 废纸篓 —— ⚠️ 它是个 well-known 分组，不是"另一张表" */
+    trash: {
+      title: "废纸篓",
+      count: (n: number) => `${n} 个列表`,
+      empty: "清空废纸篓",
+      /** ⚠️ 这是全流程唯一不可逆的一步（界面上再也看不见了）⇒ 必须说清楚 */
+      emptyConfirm: "清空废纸篓？这些列表和它们的待办都不会再显示（数据仍保留在本地）。",
+      emptyTitle: "废纸篓是空的",
+      emptyBody: "删掉的列表会先来这里。",
+      restore: "恢复",
     },
     /** 空态 —— 一句话说清这是什么 + 一个明确的第一个动作 */
     empty: {

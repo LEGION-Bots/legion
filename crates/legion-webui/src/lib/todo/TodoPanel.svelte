@@ -40,7 +40,15 @@
     type TodoSmartView,
   } from "./model";
   import { todoStore, type TodoSelection } from "./store.svelte";
-  import { EDIT_ICON, GROUP_ICON, LIST_ICON, NEW_GROUP_ICON, SMART_ICONS } from "./icons";
+  import {
+    EDIT_ICON,
+    GROUP_ICON,
+    LIST_ICON,
+    NEW_GROUP_ICON,
+    RESTORE_ICON,
+    SMART_ICONS,
+    TRASH_ICON,
+  } from "./icons";
 
   // ⚠️ 「现在」只在挂载时取一次，别在渲染里反复取系统时间（会让 dueLabel 抖动）
   let nowMs = $state(Date.now());
@@ -151,6 +159,86 @@
     }
   }
 
+  // ── 右键菜单（危险动作藏在这儿，煊 2026-10-19）──
+  //
+  // 判据：删除是危险动作 ⇒ 不摆在明面上。但**也不用做得特别吓人** ——
+  // 「删列表」现在是扔进废纸篓，完全可逆；真正不可逆的是「清空废纸篓」。
+  let ctxMenu = $state<{
+    kind: "list" | "group";
+    id: string;
+    name: string;
+    x: number;
+    y: number;
+  } | null>(null);
+
+  function openCtxMenu(e: MouseEvent, kind: "list" | "group", id: string, name: string) {
+    e.preventDefault();
+    ctxMenu = { kind, id, name, x: e.clientX, y: e.clientY };
+  }
+
+  function closeCtxMenu() {
+    ctxMenu = null;
+  }
+
+  /**
+   * 点菜单项。
+   *
+   * ⚠️ 先关菜单再执行 —— 否则异步操作完成后菜单还挂在那儿，
+   * 而且被删的那个对象已经没了，菜单点第二次就会报错。
+   */
+  async function ctxRename() {
+    const m = ctxMenu;
+    closeCtxMenu();
+    if (!m) return;
+    beginRename(m.kind, m.id, m.name);
+  }
+
+  async function ctxMoveOut() {
+    const m = ctxMenu;
+    closeCtxMenu();
+    if (!m || m.kind !== "list") return;
+    try {
+      await todoStore.moveList(m.id, null);
+      writeError = null;
+    } catch (e) {
+      writeError = e instanceof Error ? e.message : String(e);
+    }
+  }
+
+  async function ctxDelete() {
+    const m = ctxMenu;
+    closeCtxMenu();
+    if (!m) return;
+    try {
+      if (m.kind === "list") await todoStore.deleteList(m.id);
+      else await todoStore.deleteGroup(m.id);
+      writeError = null;
+    } catch (e) {
+      writeError = e instanceof Error ? e.message : String(e);
+    }
+  }
+
+  // ── 废纸篓 ──
+
+  /** 清空废纸篓：软删除，但界面上就再也看不见了 ⇒ 给一次确认 */
+  async function emptyTrash() {
+    try {
+      await todoStore.emptyTrash();
+      writeError = null;
+    } catch (e) {
+      writeError = e instanceof Error ? e.message : String(e);
+    }
+  }
+
+  async function restoreFromTrash(id: string) {
+    try {
+      await todoStore.restoreList(id);
+      writeError = null;
+    } catch (e) {
+      writeError = e instanceof Error ? e.message : String(e);
+    }
+  }
+
   async function submitCreate() {
     const name = newName.trim();
     if (!name || submitting) return;
@@ -173,6 +261,9 @@
   const currentTitle = $derived.by(() => {
     const sel = todoStore.selection;
     if (sel.kind === "smart") return t().todo.views[sel.view];
+    // ⚠️ trash 有自己的一套头部（见 chead 里的分支），走不到这里；
+    //    但类型上必须穷尽，否则 TS 不放过 `sel.id`。
+    if (sel.kind === "trash") return t().todo.trash.title;
     return todoStore.lists.find((l) => l.id === sel.id)?.name ?? "?";
   });
 
@@ -417,6 +508,8 @@
                 class:closed={!isOpen}
                 onclick={() => toggleGroup(entry.group.id)}
                 ondblclick={() => beginRename("group", entry.group.id, entry.group.name)}
+                oncontextmenu={(e) =>
+                  openCtxMenu(e, "group", entry.group.id, entry.group.name)}
                 aria-expanded={isOpen}
                 title={t().todo.actions.renameHint}
               >
@@ -460,6 +553,7 @@
                   }}
                   onclick={() => todoStore.select({ kind: "list", id: l.id })}
                   ondblclick={() => beginRename("list", l.id, l.name)}
+                  oncontextmenu={(e) => openCtxMenu(e, "list", l.id, l.name)}
                   title={t().todo.actions.renameHint}
                 >
                   <span class="ic" style="color:var({groupColorVar(entry.group.id)})">
@@ -531,6 +625,7 @@
                 }}
                 onclick={() => todoStore.select({ kind: "list", id: l.id })}
                 ondblclick={() => beginRename("list", l.id, l.name)}
+                oncontextmenu={(e) => openCtxMenu(e, "list", l.id, l.name)}
                 title={t().todo.actions.renameHint}
               >
                 <span class="ic">{@html LIST_ICON}</span>
@@ -588,6 +683,16 @@
           >
             {@html NEW_GROUP_ICON}
           </button>
+          <!-- ⭐ 废纸篓入口：固定的，不是数据驱动的组（core 的 groups() 已排除它） -->
+          <button
+            class="tnew-btn icon"
+            class:on={todoStore.selection.kind === "trash"}
+            onclick={() => todoStore.select({ kind: "trash" })}
+            title={t().todo.trash.title}
+            aria-label={t().todo.trash.title}
+          >
+            {@html TRASH_ICON}
+          </button>
         {/if}
         {#if writeError}
           <!-- ⚠️ 写库失败必须看得见（点完没反应 = 用户会反复点，造出重复数据） -->
@@ -601,6 +706,29 @@
       <!-- 内容头 —— ⚠️ 操作放这里（不是面板头）：筛选和新建**作用于当前列表**，
            放在面板头会让按钮离内容很远（v10 设计稿就是这么分的） -->
       <div class="chead">
+        {#if todoStore.selection.kind === "trash"}
+          <!--
+            ⭐ 废纸篓头部：**没有视图切换/筛选**。
+            它显示的是"被扔掉的列表"，不是条目 —— 切 list/board、切已完成与否都无意义。
+          -->
+          <span class="ct">{t().todo.trash.title}</span>
+          {#if todoStore.trashLists.length > 0}
+            <span class="cc">{t().todo.trash.count(todoStore.trashLists.length)}</span>
+          {/if}
+          <span class="sp"></span>
+          {#if todoStore.trashLists.length > 0}
+            <!-- ⚠️ 这是全流程里**唯一不可逆**的一步（虽然底层是软删除，但界面上再也看不见了）
+                 ⇒ 给一次确认 -->
+            <button
+              class="btn danger"
+              onclick={() => {
+                if (confirm(t().todo.trash.emptyConfirm)) void emptyTrash();
+              }}
+            >
+              {t().todo.trash.empty}
+            </button>
+          {/if}
+        {:else}
         {#if dotVar}<span class="cd" style="background:var({dotVar})"></span>{/if}
         <!--
           ⭐ 标题 + 改名按钮（煊 2026-10-19：`开发 ✎`，点 ✎ 就能改）。
@@ -662,6 +790,7 @@
             {t().todo.actions.includeDone}
           </button>
         </div>
+        {/if}
       </div>
 
       <!-- ⚠️ 内容区两种模式：
@@ -669,7 +798,29 @@
            看板 ⇒ 不滚，撑满（board-mode 把 overflow 关掉，让 .board 的 height:100% 生效）
            不做这个区分，看板就会"挂在半空中"（v10 踩过） -->
       <div class="cbody" class:board-mode={todoStore.viewMode === "board" && todoStore.state !== "error"}>
-      {#if todoStore.state === "error"}
+      {#if todoStore.selection.kind === "trash"}
+        <!-- ⭐ 废纸篓视图：列出"被扔掉的列表"，每行可恢复。
+             ⚠️ 这里显示的是**列表**不是条目 —— 废纸篓归档的单位就是列表。 -->
+        {#if todoStore.trashLists.length === 0}
+          <div class="empty">
+            <h3>{t().todo.trash.emptyTitle}</h3>
+            <p>{t().todo.trash.emptyBody}</p>
+          </div>
+        {:else}
+          <div class="trash-list">
+            {#each todoStore.trashLists as l (l.id)}
+              <div class="trash-row">
+                <span class="ic">{@html LIST_ICON}</span>
+                <span class="nm">{l.name}</span>
+                <span class="n">{l.openCount}</span>
+                <button class="trash-restore" onclick={() => void restoreFromTrash(l.id)}>
+                  <span class="ic">{@html RESTORE_ICON}</span>{t().todo.trash.restore}
+                </button>
+              </div>
+            {/each}
+          </div>
+        {/if}
+      {:else if todoStore.state === "error"}
         <!-- ⚠️ 错误态：如实报错 + 重试。**绝不假装成空列表** -->
         <div class="err">
           <div class="eh">{t().todo.errorTitle}</div>
@@ -694,7 +845,7 @@
           {#if todoStore.selection.kind === "list"}
             <h3>{t().todo.emptyList}</h3>
             <p>{t().todo.actions.submitHint}</p>
-          {:else if todoStore.selection.view !== "all"}
+          {:else if todoStore.selection.kind === "smart" && todoStore.selection.view !== "all"}
             <h3>{t().todo.emptySmart}</h3>
           {:else}
             <h3>{t().todo.empty.title}</h3>
@@ -806,6 +957,9 @@
         <!-- ⚠️ 新建条目失败也得看得见 —— 用户注意力在内容区底部，别只在左栏报 -->
         <div class="write-err" role="alert">{writeError}</div>
       {/if}
+      <!-- ⚠️ 废纸篓视图**不给新建输入框** —— 你不能往废纸篓里"加待办"，
+           那是语义错误（废纸篓装的是被扔掉的列表，不是待办） -->
+      {#if todoStore.selection.kind !== "trash"}
       <div class="compose">
         <input
           bind:this={draftEl}
@@ -825,8 +979,42 @@
           ↑
         </button>
       </div>
+      {/if}
     </div>
   </div>
+
+<!--
+  ⭐ 右键菜单（危险动作藏在这儿）。
+  ⚠️ 用 `position:fixed` 而不是 absolute —— absolute 会被左树的 `overflow:auto` 裁掉，
+     菜单会在边缘被切一半（浮层定位的老坑）。
+-->
+{#if ctxMenu}
+  <!-- 透明遮罩：点外面任意处关闭（比 document 级监听好收拾，不留全局副作用） -->
+  <div
+    class="ctx-backdrop"
+    role="presentation"
+    onclick={closeCtxMenu}
+    oncontextmenu={(e) => {
+      e.preventDefault();
+      closeCtxMenu();
+    }}
+  ></div>
+  <div class="ctx-menu" style="left:{ctxMenu.x}px; top:{ctxMenu.y}px" role="menu">
+    <button class="ctx-item" role="menuitem" onclick={() => void ctxRename()}>
+      {ctxMenu.kind === "list" ? t().todo.actions.renameList : t().todo.actions.renameGroup}
+    </button>
+    {#if ctxMenu.kind === "list"}
+      <button class="ctx-item" role="menuitem" onclick={() => void ctxMoveOut()}>
+        {t().todo.actions.moveOut}
+      </button>
+    {/if}
+    <div class="ctx-sep"></div>
+    <button class="ctx-item danger" role="menuitem" onclick={() => void ctxDelete()}>
+      {ctxMenu.kind === "list" ? t().todo.actions.deleteList : t().todo.actions.deleteGroup}
+    </button>
+  </div>
+{/if}
+
 </PlatformPanel>
 
 <style>
@@ -1735,5 +1923,148 @@
     text-align: center;
     font-size: var(--fs-meta);
     color: var(--text-5);
+  }
+
+  /* ═══════ 右键菜单（危险动作藏在这儿）═══════ */
+
+  /**
+   * ⚠️ `position: fixed` —— 因为左树有 `overflow-y: auto`，
+   * absolute 定位会被裁掉（菜单在边缘只剩一半）。
+   */
+  .ctx-menu {
+    position: fixed;
+    z-index: 1000;
+    min-width: 184px;
+    padding: 4px;
+    border: 1px solid var(--border);
+    border-radius: var(--r-sm);
+    background: var(--sunken);
+    box-shadow: var(--shadow-card);
+    display: flex;
+    flex-direction: column;
+  }
+
+  .ctx-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 999;
+    /* 透明但能接点击 —— 点外面就关 */
+    background: transparent;
+  }
+
+  .ctx-item {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    padding: 7px 10px;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--text-1);
+    font: inherit;
+    font-size: var(--fs-meta);
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .ctx-item:hover {
+    background: var(--hover);
+  }
+
+  /** 危险项：文字用警示色，但**不加红底** —— 它还没有不可逆（删列表 = 进废纸篓） */
+  .ctx-item.danger {
+    color: var(--danger);
+  }
+
+  .ctx-item.danger:hover {
+    background: var(--danger-bg);
+  }
+
+  .ctx-sep {
+    height: 1px;
+    margin: 4px 6px;
+    background: var(--border-soft);
+  }
+
+  /* ═══════ 废纸篓视图 ═══════ */
+
+  .trash-list {
+    display: flex;
+    flex-direction: column;
+    padding: 4px 0;
+  }
+
+  .trash-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 6px;
+    border-radius: var(--r-sm);
+  }
+
+  .trash-row:hover {
+    background: var(--hover);
+  }
+
+  .trash-row .ic {
+    display: grid;
+    place-items: center;
+    color: var(--text-5);
+  }
+
+  .trash-row .nm {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-3);
+    font-size: var(--fs-name);
+    /* 死数据：用删除线提示"它已经不在正常视图里了" */
+    text-decoration: line-through;
+  }
+
+  .trash-row .n {
+    font-size: var(--fs-label);
+    color: var(--text-5);
+  }
+
+  .trash-restore {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 8px;
+    border: 1px solid var(--border);
+    border-radius: var(--r-sm);
+    background: var(--sunken);
+    color: var(--text-3);
+    font: inherit;
+    font-size: var(--fs-label);
+    cursor: pointer;
+  }
+
+  .trash-restore:hover {
+    color: var(--text-1);
+    border-color: var(--accent-line);
+  }
+
+  .trash-restore .ic {
+    display: grid;
+    place-items: center;
+  }
+
+  .trash-restore :global(svg) {
+    width: 13px;
+    height: 13px;
+  }
+
+  /** 清空废纸篓 —— 唯一不可逆的一步，用警示色 */
+  .btn.danger {
+    color: var(--danger);
+    border-color: var(--danger-line);
+  }
+
+  .btn.danger:hover {
+    background: var(--danger-bg);
   }
 </style>

@@ -137,14 +137,35 @@ pub fn delete_todo_item(db: State<'_, TodoDb>, id: String) -> Result<bool, Strin
     todo::delete_item(db.get()?, &id).map_err(err)
 }
 
+/// 删列表 = **扔进废纸篓**（不是物理删除；数据一行不丢）。
 #[tauri::command]
 pub fn delete_todo_list(db: State<'_, TodoDb>, id: String) -> Result<bool, String> {
     todo::delete_list(db.get()?, &id).map_err(err)
 }
 
+/// 从废纸篓恢复到「未分组」。
+#[tauri::command]
+pub fn restore_todo_list(db: State<'_, TodoDb>, id: String) -> Result<bool, String> {
+    todo::restore_list(db.get()?, &id).map_err(err)
+}
+
+/// 删组 = 组里列表全部变「未分组」，组本身消失（MS To Do 的做法）。
 #[tauri::command]
 pub fn delete_todo_group(db: State<'_, TodoDb>, id: String) -> Result<bool, String> {
     todo::delete_group(db.get()?, &id).map_err(err)
+}
+
+/// 废纸篓里的列表。
+#[tauri::command]
+pub fn trash_todo_lists(db: State<'_, TodoDb>) -> Result<Vec<serde_json::Value>, String> {
+    let rows = todo::trash_lists(db.get()?).map_err(err)?;
+    to_json_vec(rows)
+}
+
+/// 清空废纸篓 = **软删除**（标记 `deleted_at`，数据还在）。返回标记了几个列表。
+#[tauri::command]
+pub fn empty_todo_trash(db: State<'_, TodoDb>) -> Result<usize, String> {
+    todo::empty_trash(db.get()?).map_err(err)
 }
 
 // ───────────────────── 内部 ─────────────────────

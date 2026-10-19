@@ -36,7 +36,15 @@ import type {
  */
 export type TodoSelection =
   | { kind: "smart"; view: TodoSmartView }
-  | { kind: "list"; id: string };
+  | { kind: "list"; id: string }
+  /**
+   * ⭐ 废纸篓是**第三种选中态**（不是列表）。
+   *
+   * ⚠️ 它跟「智能视图」的区别：智能视图查的是**活条目**，
+   * 废纸篓查的是**被扔掉的列表**（另一个数据源 `trashTodoLists`）。
+   * 所以它不能塞进 `TodoQuery` —— 那套 query 明确排除废纸篓。
+   */
+  | { kind: "trash" };
 
 /**
  * ⭐ **同一个列表的两种呈现方式**。
@@ -72,6 +80,14 @@ function createTodoStore() {
 
   // ── 当前内容 ──
   let items = $state<TodoItem[]>([]);
+  /**
+   * 废纸篓里的列表。
+   *
+   * ⚠️ 跟 `lists` **分开存**，不是"在 lists 里加个标记"：
+   * `lists` 是左树画的活数据（废纸篓里的已被 core 过滤掉），
+   * 这里是"死数据"，只有选中废纸篓时才拉。
+   */
+  let trashLists = $state<TodoList[]>([]);
   let state = $state<LoadState>("idle");
   /** 读失败的原因 —— **如实显示**，不假装成空 */
   let error = $state<string | null>(null);
@@ -94,9 +110,11 @@ function createTodoStore() {
    */
   function currentQuery(): TodoQuery {
     const sel = selection;
-    return sel.kind === "smart"
-      ? smartViewQuery(sel.view, includeDone)
-      : { listId: sel.id, includeDone };
+    if (sel.kind === "smart") return smartViewQuery(sel.view, includeDone);
+    // ⚠️ trash 走另一条数据源（见 `loadContent`），这个分支**不会被用到**。
+    //    但类型上必须穷尽，否则 TS 不放过 `sel.id`。
+    if (sel.kind === "trash") return { includeDone };
+    return { listId: sel.id, includeDone };
   }
 
   /** 载入当前选中项的内容。 */
@@ -104,6 +122,14 @@ function createTodoStore() {
     state = "loading";
     error = null;
     try {
+      // ⚠️ 废纸篓走**另一条数据源**：它要的是"被扔掉的列表"，
+      //    不是"条目"。`queryTodoItems` 明确排除废纸篓里的东西，所以不能复用它。
+      if (selection.kind === "trash") {
+        trashLists = await ipc.call("trashTodoLists", {});
+        items = [];
+        state = "ready";
+        return;
+      }
       items = await ipc.call("queryTodoItems", { query: currentQuery() });
       state = "ready";
     } catch (e) {
@@ -198,6 +224,49 @@ function createTodoStore() {
     return ok;
   }
 
+  // ── 废纸篓 ──────────────────────────────────────────────
+  //
+  // ⭐ 废纸篓**不是一张表**，是个 well-known 分组（跟「工作」「生活」一样的组）。
+  // 所以"删列表"只是把它的 groupId 改成 trash —— 条目一条都不死。
+
+  /**
+   * 把列表扔进废纸篓。
+   *
+   * ⚠️ 如果当前选中的就是它 ⇒ 回到「任务」视图。
+   * 否则用户会盯着一个已经删掉的列表看（它已经不在左树里了）。
+   */
+  async function deleteList(id: string) {
+    const ok = await ipc.call("deleteTodoList", { id });
+    if (!ok) return false;
+    const sel = selection;
+    if (sel.kind === "list" && sel.id === id) {
+      selection = { kind: "smart", view: "all" };
+    }
+    await refresh();
+    return true;
+  }
+
+  /** 删组 = 组里列表全部变「未分组」，组本身消失。 */
+  async function deleteGroup(id: string) {
+    const ok = await ipc.call("deleteTodoGroup", { id });
+    if (ok) await refresh();
+    return ok;
+  }
+
+  /** 从废纸篓恢复（回到「未分组」）。 */
+  async function restoreList(id: string) {
+    const ok = await ipc.call("restoreTodoList", { id });
+    if (ok) await refresh();
+    return ok;
+  }
+
+  /** 清空废纸篓（软删除）。返回标记了几个列表。 */
+  async function emptyTrash() {
+    const n = await ipc.call("emptyTodoTrash", {});
+    await refresh();
+    return n;
+  }
+
   async function patchItem(id: string, patch: TodoItemPatch) {
     await ipc.call("updateTodoItem", { id, patch });
     await refresh();
@@ -226,6 +295,9 @@ function createTodoStore() {
     get items() {
       return items;
     },
+    get trashLists() {
+      return trashLists;
+    },
     get state() {
       return state;
     },
@@ -250,6 +322,10 @@ function createTodoStore() {
     renameList,
     renameGroup,
     moveList,
+    deleteList,
+    deleteGroup,
+    restoreList,
+    emptyTrash,
     patchItem,
     toggleDone,
     deleteItem,

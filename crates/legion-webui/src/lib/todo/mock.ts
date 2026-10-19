@@ -55,10 +55,24 @@ type State = {
   groups: TodoGroup[];
   lists: TodoList[];
   items: TodoItem[];
+  /**
+   * 被「清空废纸篓」软删除的列表 id。
+   *
+   * ⚠️ **list 对象本身留在 `lists` 里不动** —— 这才是"软删除"的意思：
+   * 数据还在，只是谁都不显示。跟 core 的 `deleted_at` 对齐。
+   */
+  deletedListIds: Set<string>;
 };
 
+/**
+ * 废纸篓组的固定 id —— ⚠️ 跟 `legion-core` 的 `TRASH_GROUP_ID` **必须一致**。
+ *
+ * 它是 well-known 组：不靠名字匹配（名字会翻译/改名），靠 id。
+ */
+export const TRASH_GROUP_ID = "trash";
+
 function seed(scenario: TodoScenario): State {
-  if (scenario === "empty") return { groups: [], lists: [], items: [] };
+  if (scenario === "empty") return { groups: [], lists: [], items: [], deletedListIds: new Set() };
 
   const t = (d: number) => {
     const dt = new Date(Date.now() + d * 86_400_000);
@@ -144,7 +158,12 @@ function seed(scenario: TodoScenario): State {
     it("i10", "这条被取消了（软删除）", lHome.id, { status: "cancelled" }),
   ];
 
-  const state: State = { groups: [gWork, gLife], lists: [lDesign, lDev, lHome], items };
+  const state: State = {
+    groups: [gWork, gLife],
+    lists: [lDesign, lDev, lHome],
+    items,
+    deletedListIds: new Set(),
+  };
   recomputeCounts(state);
   return state;
 }
@@ -176,6 +195,7 @@ export function todoMockState(): State {
     groups: state.groups.map((g) => ({ ...g })),
     lists: state.lists.map((l) => ({ ...l })),
     items: state.items.map((i) => ({ ...i })),
+    deletedListIds: new Set(state.deletedListIds),
   };
 }
 
@@ -195,8 +215,19 @@ const assertReadable = () => {
  * ⚠️ **mock 的职责是"形状对"，不是"行为永远对"** ——
  * 真实行为最终以 `cargo test -p legion-core` 为准（那边有 28 条测试）。
  */
+/** 某个列表是不是"看不见"（进了废纸篓 or 被清空废纸篓软删除）。 */
+function isHiddenList(listId: string | null): boolean {
+  if (listId === null) return false; // 孤儿条目不是"被删的"，是"没归属的"
+  const l = state.lists.find((x) => x.id === listId);
+  if (!l) return false;
+  return l.groupId === TRASH_GROUP_ID || state.deletedListIds.has(l.id);
+}
+
 function queryItems(q: TodoQuery): TodoItem[] {
   return state.items
+    // ⭐ 跟 core 的 `query_items` 一致：废纸篓里的条目一律查不出来。
+    //    ⚠️ 孤儿条目（listId = null）不受影响 —— `isHiddenList(null)` 返回 false。
+    .filter((i) => !isHiddenList(i.listId))
     .filter((i) => (q.listId === undefined ? true : i.listId === q.listId))
     .filter((i) => (q.starred === undefined ? true : i.starred === q.starred))
     .filter((i) => (q.hasDue === undefined ? true : (i.dueAt !== null) === q.hasDue))
@@ -214,8 +245,12 @@ export const todoMockHandlers = {
     assertReadable();
     recomputeCounts(state);
     return {
-      groups: state.groups.map((g) => ({ ...g })),
-      lists: state.lists.map((l) => ({ ...l })),
+      // ⚠️ 两个条件跟 core 的 `lists()` 一致：
+      //   进废纸篓的、被软删除的，**都不出现在左树里**
+      groups: state.groups.filter((g) => g.id !== TRASH_GROUP_ID).map((g) => ({ ...g })),
+      lists: state.lists
+        .filter((l) => l.groupId !== TRASH_GROUP_ID && !state.deletedListIds.has(l.id))
+        .map((l) => ({ ...l })),
     };
   },
 
@@ -332,22 +367,54 @@ export const todoMockHandlers = {
     return state.items.length < before;
   },
 
+  /**
+   * 删列表 = **扔进废纸篓组**（跟 core 的 `delete_list` 一致）。
+   *
+   * ⚠️ 条目不删、`listId` 也不改 —— 只是这个 list 现在归 trash 组，
+   *    于是 `queryItems` 不再返回它的条目。
+   */
   deleteTodoList: async ({ id }: { id: string }) => {
-    const before = state.lists.length;
-    state.lists = state.lists.filter((l) => l.id !== id);
-    if (state.lists.length === before) return false;
-    // ⚠️ 跟 Rust 一致：条目不删，只变孤儿
-    for (const i of state.items) if (i.listId === id) i.listId = null;
+    const l = state.lists.find((x) => x.id === id);
+    if (!l) return false;
+    l.groupId = TRASH_GROUP_ID;
+    recomputeCounts(state);
+    return true;
+  },
+
+  restoreTodoList: async ({ id }: { id: string }) => {
+    const l = state.lists.find((x) => x.id === id && x.groupId === TRASH_GROUP_ID);
+    if (!l) return false;
+    // 恢复到「未分组」（不猜原来的组 —— 那个组可能已经没了）
+    l.groupId = null;
     recomputeCounts(state);
     return true;
   },
 
   deleteTodoGroup: async ({ id }: { id: string }) => {
+    // ⚠️ 废纸篓组不许删（跟 core 一致）
+    if (id === TRASH_GROUP_ID) return false;
     const before = state.groups.length;
     state.groups = state.groups.filter((g) => g.id !== id);
     if (state.groups.length === before) return false;
-    // ⚠️ 列表不删，只变"没组"
+    // ⚠️ 列表不删，只变"没组"（MS To Do：删容器不该毁内容）
     for (const l of state.lists) if (l.groupId === id) l.groupId = null;
     return true;
+  },
+
+  trashTodoLists: async () => {
+    assertReadable();
+    return state.lists
+      .filter((l) => l.groupId === TRASH_GROUP_ID && !state.deletedListIds.has(l.id))
+      .map((l) => ({ ...l }));
+  },
+
+  /** 清空废纸篓 = 软删除：只记 id，list 对象本身留在 state 里（模拟"数据还在"）。 */
+  emptyTodoTrash: async () => {
+    assertReadable();
+    const targets = state.lists.filter(
+      (l) => l.groupId === TRASH_GROUP_ID && !state.deletedListIds.has(l.id),
+    );
+    for (const l of targets) state.deletedListIds.add(l.id);
+    return targets.length;
   },
 };

@@ -57,5 +57,16 @@ export const NEW_GROUP_ICON = `<svg ${SVG_ATTRS}><rect x="3" y="3" width="6" hei
  */
 export const EDIT_ICON = `<svg ${SVG_ATTRS}><path d="M12.5 4.5l3 3L7 16H4v-3l8.5-8.5z"/><path d="M11 6l3 3"/></svg>`;
 
+/**
+ * 废纸篓：桶 + 盖子 + 两条竖线。
+ *
+ * ⚠️ 别画成"垃圾桶 + 一堆碎屑"那种复杂图标 —— 15px 下看不清，
+ * 会退化成一团黑块。
+ */
+export const TRASH_ICON = `<svg ${SVG_ATTRS}><path d="M4 7h16"/><path d="M9 7V5h6v2"/><path d="M6 7l1 12h10l1-12"/><path d="M10 11v5M14 11v5"/></svg>`;
+
+/** 恢复（逆时针箭头）—— 废纸篓里每项的「恢复」用。 */
+export const RESTORE_ICON = `<svg ${SVG_ATTRS}><path d="M4 10a8 8 0 1 0 2.5-5.5"/><path d="M4 4v6h6"/></svg>`;
+
 // ⚠️ 折叠箭头**没有**放在这里：它现在是 `.tgrp::after` 用 CSS 画的
 // （2026-10-18：原本是个 17px 的小按钮，点不到；改成整行可点 + 伪元素画箭头）。
