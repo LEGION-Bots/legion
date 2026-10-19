@@ -405,6 +405,12 @@ export const zh = {
       deleteList: "删除列表（移到废纸篓）",
       deleteGroup: "删除分组",
     },
+    /** 拖拽结果提示（拖拽是盲操作，必须告诉用户成没成） */
+    drag: {
+      done: "已移动",
+      noTarget: "没落在任何分组上",
+      failed: "移动失败",
+    },
     /** 废纸篓 —— ⚠️ 它是个 well-known 分组，不是"另一张表" */
     trash: {
       title: "废纸篓",

@@ -256,6 +256,25 @@
    */
   let dragGhost = $state<{ name: string; x: number; y: number } | null>(null);
 
+  /**
+   * 拖拽结果的短暂提示。
+   *
+   * ⚠️ **这不是调试代码，是必需的反馈**：拖拽是"盲操作"，
+   * 用户松手之后必须知道"到底成没成、进了哪个组"。
+   * 没有它的话，一次失败的拖拽看起来跟"什么都没发生"一模一样。
+   */
+  let dragToast = $state<string | null>(null);
+  let dragToastTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function showDragToast(msg: string) {
+    dragToast = msg;
+    if (dragToastTimer) clearTimeout(dragToastTimer);
+    dragToastTimer = setTimeout(() => {
+      dragToast = null;
+      dragToastTimer = null;
+    }, 2200);
+  }
+
   /** 移动超过这个像素才算"拖"，否则当点击 —— 否则手一抖就把行拖走了 */
   const DRAG_THRESHOLD_PX = 5;
 
@@ -284,16 +303,38 @@
     // 更新 ghost 位置（走到这里说明已经进入拖拽）
     dragGhost = { name: s.name, x: e.clientX, y: e.clientY };
 
-    // 找鼠标下面的落点：离开组就清高亮
-    //
-    // ⚠️ ghost 元素必须是 `pointer-events: none`，否则 `elementFromPoint`
-    //    永远返回它自己，落点永远找不到（这是拖拽预览的经典坑）。
-    const el = document.elementFromPoint(e.clientX, e.clientY);
-    const zone = el instanceof Element ? el.closest("[data-group-id]") : null;
-    dropTargetGroupId = zone?.getAttribute("data-group-id") ?? null;
+    dropTargetGroupId = findDropTarget(e.clientX, e.clientY);
   }
 
-  function onWindowMouseUp() {
+  /**
+   * ⭐ **用几何矩形判断落点，不用 `elementFromPoint`**（2026-10-19 第二次慢通道实测后改）
+   *
+   * ## 为什么放弃 elementFromPoint
+   *
+   * 它依赖浏览器的**命中测试**，而那条路在 WKWebView 里不可靠：
+   * ghost 的渲染层、`transform`、合成层都可能让它返回意外的元素。
+   * 慢通道现象就是"ghost 跟手、目标组也高亮了，但松手不入组" ——
+   * 说明计算落点那一步拿到的是 `null`。
+   *
+   * ## 几何判断为什么更可靠
+   *
+   * `getBoundingClientRect()` 是**纯数学**：拿每个组/区的矩形，看鼠标在不在里面。
+   * 不碰命中测试、不碰渲染层，任何引擎表现都一样。
+   *
+   * ⚠️ 组是垂直排列的，矩形互不重叠 ⇒ 不用考虑"谁在最上面"。
+   */
+  function findDropTarget(x: number, y: number): string | null {
+    const zones = document.querySelectorAll("[data-group-id]");
+    for (const z of Array.from(zones)) {
+      const r = z.getBoundingClientRect();
+      if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
+        return z.getAttribute("data-group-id");
+      }
+    }
+    return null;
+  }
+
+  function onWindowMouseUp(e: MouseEvent) {
     const s = dragState;
     dragState = null;
     dragGhost = null;
@@ -301,7 +342,14 @@
     // 没拖起来 ⇒ 就是一次普通点击，什么都不做（onclick 会自己跑）
     if (!s || !s.active) return;
 
-    const target = dropTargetGroupId;
+    /**
+     * ⚠️ **用 mouseup 自己的坐标重算一次**，不要只信最后一次 mousemove 存的值。
+     *
+     * 两个理由：
+     * 1. 用户可能"停在组上不动然后松手"，那时最后一次 mousemove 可能发生在进入组之前
+     * 2. mousemove 的频率跟渲染帧挂钩，**最后一次 mousemove 不等于松手位置**
+     */
+    const target = findDropTarget(e.clientX, e.clientY) ?? dropTargetGroupId;
     // ⚠️ 先存 id 再清状态 —— 顺序反了就传不进 dropInto 了
     const listId = s.id;
     draggingListId = null;
@@ -309,7 +357,10 @@
 
     // 没落在任何组上 ⇒ 什么都不发生（**不要**把它当成"拖出去变孤儿"：
     // 那样用户随手拖到空白处就意外解组了。要解组请拖到「未分组」区）
-    if (target === null) return;
+    if (target === null) {
+      showDragToast(t().todo.drag.noTarget);
+      return;
+    }
 
     void dropInto(listId, target === UNGROUPED_ZONE ? null : target);
   }
@@ -319,6 +370,7 @@
     try {
       await todoStore.moveList(listId, groupId);
       writeError = null;
+      showDragToast(t().todo.drag.done);
     } catch (e) {
       writeError = e instanceof Error ? e.message : String(e);
     }
@@ -622,6 +674,10 @@
   ⚠️ `pointer-events: none` **绝对不能省** —— 否则 elementFromPoint 永远返回它自己，
      落点就永远找不到（拖拽预览的经典坑）。
 -->
+{#if dragToast}
+  <div class="drag-toast" role="status">{dragToast}</div>
+{/if}
+
 {#if dragGhost}
   <div
     class="drag-ghost"
@@ -2295,5 +2351,25 @@
   .titem {
     user-select: none;
     -webkit-user-select: none;
+  }
+
+  /* ═══════ 拖拽结果提示（拖拽是盲操作，必须告诉用户成没成）═══════ */
+
+  .drag-toast {
+    position: fixed;
+    left: 50%;
+    bottom: 28px;
+    transform: translateX(-50%);
+    z-index: 2001;
+    /* ⚠️ 它只是提示，不该挡住任何交互 */
+    pointer-events: none;
+    padding: 7px 16px;
+    border: 1px solid var(--border);
+    border-radius: var(--r-md);
+    background: var(--sunken);
+    box-shadow: var(--shadow-card);
+    color: var(--text-1);
+    font-size: var(--fs-meta);
+    white-space: nowrap;
   }
 </style>

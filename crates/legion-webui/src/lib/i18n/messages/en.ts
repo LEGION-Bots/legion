@@ -284,6 +284,11 @@ export const en: Messages = {
       deleteList: "Delete list (move to trash)",
       deleteGroup: "Delete group",
     },
+    drag: {
+      done: "Moved",
+      noTarget: "Not dropped on a group",
+      failed: "Move failed",
+    },
     trash: {
       title: "Trash",
       count: (n: number) => (n === 1 ? "1 list" : `${n} lists`),
