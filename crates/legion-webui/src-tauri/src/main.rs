@@ -487,8 +487,8 @@ fn main() {
             read_mcp_ui_resource,
             // ⭐ Todo（平台模块第一个真实现）
             todo_cmds::list_todo_tree,
-            todo_cmds::list_todo_smart,
-            todo_cmds::list_todo_items,
+            // ⭐ 读条目只有一个入口：智能视图 / 列表视图都是它（query 参数不同而已）
+            todo_cmds::query_todo_items,
             todo_cmds::create_todo_group,
             todo_cmds::create_todo_list,
             todo_cmds::create_todo_item,

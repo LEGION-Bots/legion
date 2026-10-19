@@ -11,7 +11,16 @@
  */
 
 import { ipc } from "$lib/ipc";
-import type { TodoGroup, TodoItem, TodoItemInput, TodoItemPatch, TodoList, TodoSmartView } from "./model";
+import { smartViewQuery } from "./model";
+import type {
+  TodoGroup,
+  TodoItem,
+  TodoItemInput,
+  TodoItemPatch,
+  TodoList,
+  TodoQuery,
+  TodoSmartView,
+} from "./model";
 
 /**
  * 左树的选中项 —— **只有两种**：智能视图 / 列表。
@@ -53,7 +62,12 @@ function createTodoStore() {
   // ── 当前选中（v9：切走再切回要回到原处）──
   let selection = $state<TodoSelection>({ kind: "smart", view: "all" });
 
-  // ── 视图模式（list / board）—— **只对列表有意义**，智能视图恒为 list ──
+  // ── 视图模式（list / board）—— ⭐ **所有视图共用一份**（2026-10-19 统一）──
+  //
+  // 曾经智能视图被强制归位成 list，理由是「跨列表分列会让人困惑」。
+  // 但那是**用视图类型做判断**，一旦「智能视图 = 一个预置 query」，
+  // 这个区分就不存在了 —— 两者都是同一批 todo_item，凭什么一个能切一个不能。
+  // ⇒ 现在的规矩：**选了看板就一直看板**，切视图不重置。
   let viewMode = $state<TodoViewMode>("list");
 
   // ── 当前内容 ──
@@ -72,17 +86,25 @@ function createTodoStore() {
     lists = tree.lists;
   }
 
+  /**
+   * 把「选中的是谁」翻译成 query —— ⭐ **唯一的翻译点**。
+   *
+   * 智能视图和列表视图在这里收敛成同一个 `TodoQuery`，
+   * 之后走同一条 IPC、同一样的分组、同一样的呈现。
+   */
+  function currentQuery(): TodoQuery {
+    const sel = selection;
+    return sel.kind === "smart"
+      ? smartViewQuery(sel.view, includeDone)
+      : { listId: sel.id, includeDone };
+  }
+
   /** 载入当前选中项的内容。 */
   async function loadContent() {
     state = "loading";
     error = null;
     try {
-      const sel = selection;
-      if (sel.kind === "smart") {
-        items = await ipc.call("listTodoSmart", { view: sel.view });
-      } else {
-        items = await ipc.call("listTodoItems", { listId: sel.id, includeDone });
-      }
+      items = await ipc.call("queryTodoItems", { query: currentQuery() });
       state = "ready";
     } catch (e) {
       // ⚠️ 不把 items 清空 —— 清空就等于"你还没有待办"，
@@ -97,11 +119,15 @@ function createTodoStore() {
     await Promise.all([loadTree(), loadContent()]);
   }
 
+  /**
+   * 切换选中项。
+   *
+   * ⚠️ **不再重置 `viewMode` / `includeDone`**（2026-10-19 改）：
+   * 它们描述的是「**我要怎么看这批条目**」，跟「看的是哪批」无关。
+   * 切个列表就把看板切回列表 = 用户刚选好的视角被抢走。
+   */
   async function select(next: TodoSelection) {
     selection = next;
-    // ⚠️ 智能视图**没有看板**（「任务」「重要」这些是跨列表的，
-    // 分列展示只会让人困惑）⇒ 切过去时把模式归位
-    if (next.kind === "smart") viewMode = "list";
     await loadContent();
   }
 

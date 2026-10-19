@@ -14,6 +14,56 @@ export type TodoStatus = "pending" | "doing" | "done" | "cancelled";
 /** 智能视图 —— **四个全是查询，不是字段**。 */
 export type TodoSmartView = "all" | "starred" | "planned" | "assigned";
 
+/**
+ * ⭐ **对 `todo_item` 的唯一查询** —— 跟 Rust 的 `TodoQuery` 一一对应。
+ *
+ * ## 核心判据（2026-10-19，Redmine 模型）
+ *
+ * **`todo_item` 是唯一实体，视图只是「一次 query 的结果」。**
+ *
+ * - 「任务 / 重要 / 计划内 / 已分配」= 一组预置条件（[`smartViewQuery`]）
+ * - 「某个列表」= 条件 `listId = X`
+ *
+ * 两者**结构上完全等价** ⇒ 界面逻辑一套通吃，**没有第二种视图**。
+ *
+ * ## 字段语义
+ *
+ * - `undefined` = 不限制；`true` / `false` = 要求等于该值
+ * - `includeDone = false` ⇒ 只含 `pending` / `doing`
+ * - `includeDone = true` ⇒ **`done` 和 `cancelled` 都返回**（前端负责显示）
+ */
+export type TodoQuery = {
+  /** 限定某个列表；不填 = 不限（**孤儿 item 也在结果里**） */
+  listId?: string;
+  /** 只看星标（`true`）/ 只看没星标的（`false`）/ 不限 */
+  starred?: boolean;
+  /** 只看有截止日期的 */
+  hasDue?: boolean;
+  /** 只看已分配的 */
+  assigned?: boolean;
+  /** 是否包含已结束（`done` + `cancelled`） */
+  includeDone: boolean;
+};
+
+/**
+ * 把「智能视图」翻译成一个预置 query —— **这就是智能视图的全部实现**。
+ *
+ * ⚠️ 加一个「今天到期」视图 = 在这里加一条 + 加个 i18n 文案，
+ * **core / IPC / 组件一行都不用动**。
+ */
+export function smartViewQuery(view: TodoSmartView, includeDone: boolean): TodoQuery {
+  switch (view) {
+    case "all":
+      return { includeDone };
+    case "starred":
+      return { starred: true, includeDone };
+    case "planned":
+      return { hasDue: true, includeDone };
+    case "assigned":
+      return { assigned: true, includeDone };
+  }
+}
+
 export type TodoGroup = {
   id: string;
   name: string;
@@ -118,22 +168,32 @@ export function groupForListView(items: TodoItem[]): {
   doing: TodoItem[];
   pending: TodoItem[];
   done: TodoItem[];
+  cancelled: TodoItem[];
 } {
   return {
     doing: items.filter((i) => i.status === "doing"),
     pending: items.filter((i) => i.status === "pending"),
     done: items.filter((i) => i.status === "done"),
+    // ⚠️ 必须有这一组：`includeDone=true` 时 core 会把 cancelled 一起查出来，
+    // 前端若不分组就会「查到了却画不出来」= 静默丢弃（2026-10-19 修）。
+    cancelled: items.filter((i) => i.status === "cancelled"),
   };
 }
 
 /**
- * 条目**在该不该显示在列表里**。
+ * 条目**该不该显示在列表里**。
  *
  * ⚠️ 注意「空列表」和「筛选后为空」是两件事 —— 调用方要能分开：
  * 空 = 真的没有；筛选后空 = 有但被藏了。
+ *
+ * ⭐ **判据跟查询层保持一致**（`query_items` 的 `include_done`）：
+ * - `includeDone = false` ⇒ 只有 `pending` / `doing`
+ * - `includeDone = true` ⇒ **全都要显示，包括 `cancelled`**
+ *
+ * ⚠️ 曾经这里写死 `cancelled → false`，导致 core 查出来了却被前端丢掉 ——
+ * **查了不显示 = 对着数据撒谎**。现在两头口径一致。
  */
 export function isVisible(item: TodoItem, includeDone: boolean): boolean {
-  if (item.status === "cancelled") return false;
   if (includeDone) return true;
   return item.status === "pending" || item.status === "doing";
 }

@@ -359,6 +359,8 @@ export const zh = {
       doing: "进行中",
       pending: "待办",
       done: "已完成",
+      /** 只在「看全部」时出现 —— 查到了就得画，藏起来等于对数据撒谎 */
+      cancelled: "已取消",
     },
     /** 看板三列 */
     boardColumns: {

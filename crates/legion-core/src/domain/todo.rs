@@ -126,18 +126,42 @@ pub struct TodoItem {
     pub sort_order: i64,
 }
 
-/// 智能视图 —— **全是查询，不是实体字段**。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SmartView {
-    /// 任务：所有未完成的（**孤儿 item 全抓这里**）
-    All,
-    /// 重要：星标的
-    Starred,
-    /// 计划内：有截止日期的
-    Planned,
-    /// 已分配：分给某个 agent 的
-    Assigned,
+/// ⭐ **对 `todo_item` 的唯一查询** —— 所有视图都是它，没有第二种。
+///
+/// ## 为什么不是 `enum SmartView`
+///
+/// Redmine 的模型：**issue 是唯一实体，视图只是"一次 query 的结果"**。
+///
+/// - 「任务 / 重要 / 计划内 / 已分配」= 一组预置条件
+/// - 「某个列表」= 条件 `list_id = X`
+///
+/// 两者**结构上完全等价** ⇒ 没有理由做成两个入口。
+/// 加一个「今天到期」视图 = 前端填一个新的 `TodoQuery`，**不用碰 Rust**。
+///
+/// ## 字段语义
+///
+/// - `None` = 不限制；`Some(v)` = 要求等于 v（所以 `starred: Some(false)` 是"只看没星标的"）
+/// - `include_done = false` ⇒ 只返回 `pending` / `doing`
+/// - `include_done = true` ⇒ **不按状态过滤，`done` 和 `cancelled` 都返回**
+///   （⚠️ 查出来就交给前端显示，**不许中途丢掉** —— 那是对数据撒谎）
+///
+/// ## 排序
+///
+/// **一律按 `created_at DESC`**（2026-10-19 定：不做特殊处理，少一个维度就少一处漂移）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TodoQuery {
+    /// 限定某个列表；`None` = 不限（**孤儿 item 也在结果里**）
+    pub list_id: Option<String>,
+    /// 只看星标（`Some(true)`）/ 只看没星标的（`Some(false)`）/ 不限（`None`）
+    pub starred: Option<bool>,
+    /// 只看有截止日期的
+    pub has_due: Option<bool>,
+    /// 只看已分配的
+    pub assigned: Option<bool>,
+    /// 是否包含已结束（`done` + `cancelled`）
+    #[serde(default)]
+    pub include_done: bool,
 }
 
 /// 新建/更新条目时的入参。

@@ -33,7 +33,7 @@ import type {
   TodoItemInput,
   TodoItemPatch,
   TodoList,
-  TodoSmartView,
+  TodoQuery,
 } from "../todo/model";
 
 /** 场景：空 / 有内容 / 读不到。`?todo=empty` 等。 */
@@ -139,6 +139,9 @@ function seed(scenario: TodoScenario): State {
     it("i8", "买猫粮", lHome.id),
     // ⭐ 孤儿 item：没有列表 —— 必须能在「任务」视图里找到
     it("i9", "这条没有列表（孤儿）", null, { starred: true }),
+    // ⭐ 已取消的 —— **夹具必须带这个状态**，否则「看全部时画不出 cancelled」这个 bug
+    //    在快通道里永远看不见（好看的假数据会把问题藏起来，2026-10-19 补）
+    it("i10", "这条被取消了（软删除）", lHome.id, { status: "cancelled" }),
   ];
 
   const state: State = { groups: [gWork, gLife], lists: [lDesign, lDev, lHome], items };
@@ -183,20 +186,25 @@ const assertReadable = () => {
   }
 };
 
-function smartFilter(view: TodoSmartView): TodoItem[] {
-  const open = state.items.filter((i) => i.status === "pending" || i.status === "doing");
-  switch (view) {
-    case "all":
-      return state.items.filter((i) => i.status === "pending");
-    case "starred":
-      return open.filter((i) => i.starred);
-    case "planned":
-      return open
-        .filter((i) => i.dueAt)
-        .sort((a, b) => (a.dueAt ?? "").localeCompare(b.dueAt ?? ""));
-    case "assigned":
-      return open.filter((i) => i.assignee);
-  }
+/**
+ * ⭐ mock 的 query —— **照着 core 的 `query_items` 实现**，包括排序。
+ *
+ * ⚠️ 这里曾经按视图分别写（`all` 只取 pending、`includeDone` 时剔掉 cancelled）——
+ * 跟真实现一起漂出了同样的两个 bug。现在一份逻辑，跟 Rust 那边一一对应。
+ *
+ * ⚠️ **mock 的职责是"形状对"，不是"行为永远对"** ——
+ * 真实行为最终以 `cargo test -p legion-core` 为准（那边有 28 条测试）。
+ */
+function queryItems(q: TodoQuery): TodoItem[] {
+  return state.items
+    .filter((i) => (q.listId === undefined ? true : i.listId === q.listId))
+    .filter((i) => (q.starred === undefined ? true : i.starred === q.starred))
+    .filter((i) => (q.hasDue === undefined ? true : (i.dueAt !== null) === q.hasDue))
+    .filter((i) => (q.assigned === undefined ? true : (i.assignee !== null) === q.assigned))
+    // 跟 core 一致：不 include_done 时只挡 done/cancelled，**doing 要留着**
+    .filter((i) => (q.includeDone ? true : i.status === "pending" || i.status === "doing"))
+    // 排序一律 created_at DESC（跟 core 一致）
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
 // ───────────────────── 处理器 ─────────────────────
@@ -211,17 +219,10 @@ export const todoMockHandlers = {
     };
   },
 
-  listTodoSmart: async ({ view }: { view: TodoSmartView }) => {
+  /** ⭐ 唯一的读入口 —— 智能视图和列表视图都走它。 */
+  queryTodoItems: async ({ query }: { query: TodoQuery }) => {
     assertReadable();
-    return smartFilter(view).map((i) => ({ ...i }));
-  },
-
-  listTodoItems: async ({ listId, includeDone }: { listId: string; includeDone: boolean }) => {
-    assertReadable();
-    return state.items
-      .filter((i) => i.listId === listId)
-      .filter((i) => (includeDone ? i.status !== "cancelled" : i.status === "pending" || i.status === "doing"))
-      .map((i) => ({ ...i }));
+    return queryItems(query).map((i) => ({ ...i }));
   },
 
   createTodoGroup: async ({ name }: { name: string }) => {

@@ -31,6 +31,7 @@ import type {
   TodoItemInput,
   TodoItemPatch,
   TodoList,
+  TodoQuery,
   TodoSmartView,
 } from "../todo/model";
 export type {
@@ -39,6 +40,7 @@ export type {
   TodoItemInput,
   TodoItemPatch,
   TodoList,
+  TodoQuery,
   TodoSmartView,
 };
 
@@ -502,11 +504,17 @@ export interface Commands {
   //
   // Rust 侧 `legion_core::todo` 里每个函数就是这里的一条命令，**只转发不判断**。
   //
-  // ## ⚠️ 智能视图是参数不是命令
+  // ## ⭐⭐ 条目只有**一个**读入口
   //
-  // 「任务 / 重要 / 计划内 / 已分配」**共用一条** `listTodoSmart`，
-  // 差别只在 `view` 这个参数。理由：四个视图是同一个查询的不同 where，
-  // 拆成四条命令等于把那份 where 抄四遍。
+  // 2026-10-19 定（Redmine 模型）：**`todo_item` 是唯一实体，视图只是「一次 query」**。
+  //
+  // - 「任务 / 重要 / 计划内 / 已分配」= 一组预置条件
+  // - 「某个列表」= 条件 `listId = X`
+  //
+  // 两者结构上完全等价 ⇒ 共用 `queryTodoItems`，**没有 `listTodoSmart` / `listTodoItems` 之分**。
+  // （曾经是两条，结果 where 逻辑抄两遍然后漂移：`all` 漏了 `doing`。）
+  //
+  // ⇒ 加一个「今天到期」视图 = 前端拼一个新的 `TodoQuery`，**Rust 一行都不用动**。
   /**
    * 左树的全量数据：所有组 + 所有列表（列表带未完成计数）。
    *
@@ -517,19 +525,14 @@ export interface Commands {
     args: Record<string, never>;
     result: { groups: TodoGroup[]; lists: TodoList[] };
   };
-  /** 智能视图（任务 / 重要 / 计划内 / 已分配）—— 点左树上半部分时用。 */
-  listTodoSmart: {
-    args: { view: TodoSmartView };
-    result: TodoItem[];
-  };
   /**
-   * 某个列表下的条目 —— **列表视图和看板视图吃的是同一批数据**。
+   * ⭐ **查条目 —— 唯一的读入口**。智能视图和列表视图都走它。
    *
    * ⚠️ 没有单独的 `listTodoBoard`（2026-10-18 删）：看板不过是同一批 items
    * 换一种画法，多一条命令等于把同一份查询写两遍。
    */
-  listTodoItems: {
-    args: { listId: string; includeDone: boolean };
+  queryTodoItems: {
+    args: { query: TodoQuery };
     result: TodoItem[];
   };
   createTodoGroup: { args: { name: string }; result: TodoGroup };

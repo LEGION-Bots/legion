@@ -20,7 +20,7 @@
 //! `tauri-adapter.ts` 用 `toSnake()` 转成 snake_case。
 //! （这个坑踩过：漏了这步真环境报 `Command not found`，而快通道不报。）
 
-use legion_core::domain::todo::{SmartView, TodoItemInput, TodoItemPatch};
+use legion_core::domain::todo::{TodoItemInput, TodoItemPatch, TodoQuery};
 use legion_core::todo;
 use tauri::State;
 
@@ -41,36 +41,23 @@ fn err<E: std::fmt::Display>(e: E) -> String {
 pub fn list_todo_tree(db: State<'_, TodoDb>) -> Result<serde_json::Value, String> {
     let db = db.get()?;
     let groups = todo::groups(db).map_err(err)?;
-    let lists = todo::lists(&db).map_err(err)?;
+    let lists = todo::lists(db).map_err(err)?;
     Ok(serde_json::json!({ "groups": groups, "lists": lists }))
 }
 
-/// 智能视图。`view` 是 `all` / `starred` / `planned` / `assigned`。
+/// ⭐ **查条目 —— 唯一的读入口**。
 ///
-/// ⚠️ 未知取值 ⇒ 报错而不是猜一个。**静默兜底会让"我点的重要怎么变成了任务"这种 bug 极难查。**
+/// 「智能视图」和「某个列表」**共用这一条**：前者不填 `listId`，
+/// 后者填 `listId`。视图的差别只是 query 参数不同，不是不同命令。
+///
+/// ⚠️ 将来加「今天到期」这类视图 ⇒ **改前端就够了，不用动 Rust**。
 #[tauri::command]
-pub fn list_todo_smart(db: State<'_, TodoDb>, view: String) -> Result<Vec<serde_json::Value>, String> {
-    let v = match view.as_str() {
-        "all" => SmartView::All,
-        "starred" => SmartView::Starred,
-        "planned" => SmartView::Planned,
-        "assigned" => SmartView::Assigned,
-        other => return Err(format!("未知的智能视图：{other}")),
-    };
-    let db = db.get()?;
-    let items = todo::smart_view(db, v).map_err(err)?;
-    to_json_vec(items)
-}
-
-/// 某个列表下的条目（列表视图）。
-#[tauri::command]
-pub fn list_todo_items(
+pub fn query_todo_items(
     db: State<'_, TodoDb>,
-    list_id: String,
-    include_done: bool,
+    query: TodoQuery,
 ) -> Result<Vec<serde_json::Value>, String> {
     let db = db.get()?;
-    let items = todo::items_in_list(db, &list_id, include_done).map_err(err)?;
+    let items = todo::query_items(db, &query).map_err(err)?;
     to_json_vec(items)
 }
 

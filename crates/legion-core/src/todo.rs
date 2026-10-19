@@ -21,7 +21,7 @@
 //! `v1` 一次性把三张表建好。将来加字段走 `v2`（`ALTER TABLE`），**不跳版**。
 
 use super::domain::todo::{
-    new_id, now, SmartView, TodoGroup, TodoItem, TodoItemInput, TodoItemPatch, TodoList, TodoStatus,
+    new_id, now, TodoGroup, TodoItem, TodoItemInput, TodoItemPatch, TodoList, TodoQuery, TodoStatus,
 };
 use super::db::{Db, DbError};
 use rusqlite::{params, OptionalExtension, Row};
@@ -168,20 +168,65 @@ pub fn lists(db: &Db) -> Result<Vec<TodoList>, DbError> {
     })
 }
 
-/// 某个列表下的条目（列表视图）。`include_done = false` 时不显示已完成/已取消。
-pub fn items_in_list(db: &Db, list_id: &str, include_done: bool) -> Result<Vec<TodoItem>, DbError> {
-    let filter = if include_done {
-        ""
+/// ⭐ **对 `todo_item` 的唯一查询** —— 列表视图、智能视图、将来的自定义视图，全是它。
+///
+/// ## 为什么只有一个
+///
+/// Redmine 的模型：**issue 是唯一实体，视图只是"一次 query 的结果"**。
+/// `list_id = ?` 和 `starred = 1` 本来就是同一个 WHERE 里的两个条件，
+/// 做成两个函数 = 同一份拼 SQL 的逻辑写两遍，然后各自漂移（**已经漂过一次**：
+/// 旧的 `smart_view` 里 `All` 漏了 `doing`，导致"正在进行"的条目从「任务」视图消失）。
+///
+/// ## ⚠️ 两个不能省的细节
+///
+/// 1. 不加条件时**不要写 `WHERE status <> 'x'` 这种补丁** —— 空 where 就是全抓，
+///    `include_done = true` 时 `done` / `cancelled` 都要返回，**由前端负责显示**。
+///    查出来再丢掉 = 对着数据撒谎。
+/// 2. `include_done = false` 只挡 `done` / `cancelled`，
+///    **`doing` 必须留着** —— 它是"正在做"，不是"做完了"。
+pub fn query_items(db: &Db, q: &TodoQuery) -> Result<Vec<TodoItem>, DbError> {
+    use rusqlite::params_from_iter;
+    use rusqlite::types::Value;
+
+    let mut wheres: Vec<&str> = Vec::new();
+    let mut args: Vec<Value> = Vec::new();
+
+    if let Some(list_id) = &q.list_id {
+        wheres.push("list_id = ?");
+        args.push(Value::Text(list_id.clone()));
+    }
+    if let Some(starred) = q.starred {
+        wheres.push(if starred { "starred = 1" } else { "starred = 0" });
+    }
+    if let Some(has_due) = q.has_due {
+        wheres.push(if has_due {
+            "due_at IS NOT NULL"
+        } else {
+            "due_at IS NULL"
+        });
+    }
+    if let Some(assigned) = q.assigned {
+        wheres.push(if assigned {
+            "assignee IS NOT NULL"
+        } else {
+            "assignee IS NULL"
+        });
+    }
+    if !q.include_done {
+        wheres.push("status IN ('pending','doing')");
+    }
+
+    let where_clause = if wheres.is_empty() {
+        String::new()
     } else {
-        "AND status IN ('pending','doing')"
+        format!(" WHERE {}", wheres.join(" AND "))
     };
-    let sql = format!(
-        "SELECT * FROM todo_item WHERE list_id = ?1 {filter}
-         ORDER BY sort_order, created_at"
-    );
+    // ⚠️ 排序**一律 created_at DESC**（2026-10-19 定：不做特殊处理）
+    let sql = format!("SELECT * FROM todo_item{where_clause} ORDER BY created_at DESC");
+
     db.with(|c| {
         let mut stmt = c.prepare(&sql)?;
-        let rows = stmt.query_map([list_id], row_to_item)?;
+        let rows = stmt.query_map(params_from_iter(args.iter()), row_to_item)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     })
 }
@@ -190,33 +235,9 @@ pub fn items_in_list(db: &Db, list_id: &str, include_done: bool) -> Result<Vec<T
 // 「组不是看板，看板不过是同一个 list 的另一种画法」（煊）。
 // 没人用的查询就是死代码，留着会让下一个读代码的人以为"组也能当视图"。
 
-/// 智能视图 —— **四个全是查询**。
-///
-/// ⚠️ 特别注意 `SmartView::All`：`todo_item.list_id IS NULL` 的孤儿条目**也在这里** ——
-/// 否则删了一个列表，里面的条目就"消失了"（数据还在，但用户找不到）。
-pub fn smart_view(db: &Db, view: SmartView) -> Result<Vec<TodoItem>, DbError> {
-    let (where_clause, order) = match view {
-        SmartView::All => ("status = 'pending'", "created_at DESC"),
-        SmartView::Starred => (
-            "starred = 1 AND status IN ('pending','doing')",
-            "created_at DESC",
-        ),
-        SmartView::Planned => (
-            "due_at IS NOT NULL AND status IN ('pending','doing')",
-            "due_at ASC",
-        ),
-        SmartView::Assigned => (
-            "assignee IS NOT NULL AND status IN ('pending','doing')",
-            "created_at DESC",
-        ),
-    };
-    let sql = format!("SELECT * FROM todo_item WHERE {where_clause} ORDER BY {order}");
-    db.with(|c| {
-        let mut stmt = c.prepare(&sql)?;
-        let rows = stmt.query_map([], row_to_item)?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
-    })
-}
+// ⚠️ 曾经有个 `smart_view(db, SmartView)` —— 2026-10-19 **删掉**了。
+// 「智能视图 = 一次 query 的预置条件」，跟列表视图是同一个查询（见 `query_items`）。
+// 留着它 = 同一份 where 逻辑两个入口，然后各自漂移（`All` 漏 `doing` 就是这么来的）。
 
 /// 单条（找不到 = `None`，不是错误）。
 pub fn item(db: &Db, id: &str) -> Result<Option<TodoItem>, DbError> {
@@ -526,8 +547,8 @@ mod tests {
         assert!(still.list_id.is_none(), "孤儿 item 的 list_id 应该被置空");
         assert_eq!(still.content, "别把我弄丢");
 
-        // 而且能在「任务」视图里找到
-        let all = smart_view(&db, SmartView::All).unwrap();
+        // 而且能在「任务」视图（= 不限 list_id 的 query）里找到
+        let all = query_items(&db, &TodoQuery::default()).unwrap();
         assert!(all.iter().any(|x| x.id == it.id), "孤儿 item 必须还能被找到");
     }
 
@@ -543,8 +564,9 @@ mod tests {
         assert!(target.group_id.is_none(), "删组后列表应该变成无组");
     }
 
+    /// 「任务 / 重要 / 计划内 / 已分配」现在只是**不同的 TodoQuery**，不是不同的函数。
     #[test]
-    fn smart_views_filter_correctly() {
+    fn query_conditions_filter_correctly() {
         let db = fresh();
         let a = create_item(&db, input("普通", None)).unwrap();
         let b = create_item(
@@ -572,22 +594,69 @@ mod tests {
         )
         .unwrap();
 
-        let ids = |v: SmartView| -> Vec<String> {
-            smart_view(&db, v).unwrap().into_iter().map(|x| x.id).collect()
+        let ids = |q: TodoQuery| -> Vec<String> {
+            query_items(&db, &q)
+                .unwrap()
+                .into_iter()
+                .map(|x| x.id)
+                .collect()
         };
 
-        let all = ids(SmartView::All);
+        // 「任务」= 什么都不填
+        let all = ids(TodoQuery::default());
         for x in [&a, &b, &c, &d] {
             assert!(all.contains(&x.id), "pending 的都应该在「任务」里");
         }
 
-        assert_eq!(ids(SmartView::Starred), vec![b.id.clone()]);
-        assert_eq!(ids(SmartView::Assigned), vec![c.id.clone()]);
-        assert_eq!(ids(SmartView::Planned), vec![d.id.clone()]);
+        // 「重要 / 已分配 / 计划内」= 只多一个条件
+        assert_eq!(
+            ids(TodoQuery {
+                starred: Some(true),
+                ..Default::default()
+            }),
+            vec![b.id.clone()]
+        );
+        assert_eq!(
+            ids(TodoQuery {
+                assigned: Some(true),
+                ..Default::default()
+            }),
+            vec![c.id.clone()]
+        );
+        assert_eq!(
+            ids(TodoQuery {
+                has_due: Some(true),
+                ..Default::default()
+            }),
+            vec![d.id.clone()]
+        );
+    }
+
+    /// ⭐ 回归测试：`doing` 必须留在默认视图里。
+    ///
+    /// 旧实现 `SmartView::All => "status = 'pending'"` **漏了 doing**，
+    /// 导致「正在进行」的条目不翼而飞（而其它三个视图都有 doing —— 四个视图各自硬编码的代价）。
+    #[test]
+    fn doing_items_stay_visible_by_default() {
+        let db = fresh();
+        let it = create_item(&db, input("正在做", None)).unwrap();
+        update_item(
+            &db,
+            &it.id,
+            TodoItemPatch {
+                status: Some(TodoStatus::Doing),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let all = query_items(&db, &TodoQuery::default()).unwrap();
+        assert_eq!(all.len(), 1, "doing 不是\"做完了\"，不该被默认视图过滤掉");
+        assert_eq!(all[0].id, it.id);
     }
 
     #[test]
-    fn done_items_drop_out_of_smart_views() {
+    fn done_items_drop_out_by_default() {
         let db = fresh();
         let it = create_item(
             &db,
@@ -597,7 +666,12 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(smart_view(&db, SmartView::Starred).unwrap().len(), 1);
+
+        let starred = TodoQuery {
+            starred: Some(true),
+            ..Default::default()
+        };
+        assert_eq!(query_items(&db, &starred).unwrap().len(), 1);
 
         update_item(
             &db,
@@ -608,12 +682,19 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(smart_view(&db, SmartView::Starred).unwrap().len(), 0);
-        assert_eq!(smart_view(&db, SmartView::All).unwrap().len(), 0);
+        assert_eq!(query_items(&db, &starred).unwrap().len(), 0);
+        assert_eq!(
+            query_items(&db, &TodoQuery::default()).unwrap().len(),
+            0
+        );
     }
 
+    /// ⭐ `include_done = true` ⇒ **cancelled 也要返回**。
+    ///
+    /// 旧实现查出来了但前端静默丢掉 —— 查了不显示 = 对着数据撒谎。
+    /// 现在约定：**查出来就交给前端显示**（前端补「已取消」分组）。
     #[test]
-    fn cancelled_also_drops_out() {
+    fn include_done_keeps_cancelled_visible() {
         let db = fresh();
         let it = create_item(&db, input("取消我", None)).unwrap();
         update_item(
@@ -625,17 +706,31 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(smart_view(&db, SmartView::All).unwrap().len(), 0);
+
+        // 默认（只看未结束）⇒ 看不见
+        assert_eq!(query_items(&db, &TodoQuery::default()).unwrap().len(), 0);
+
+        // 看全部 ⇒ cancelled 必须看得见
+        let with_done = TodoQuery {
+            include_done: true,
+            ..Default::default()
+        };
+        let rows = query_items(&db, &with_done).unwrap();
+        assert_eq!(rows.len(), 1, "include_done=true 时 cancelled 不许被丢掉");
+        assert_eq!(rows[0].status, TodoStatus::Cancelled);
+
         // 但没被删除（软删除）
         assert!(item(&db, &it.id).unwrap().is_some());
     }
 
     #[test]
-    fn items_in_list_hides_done_by_default() {
+    fn list_filter_and_done_toggle() {
         let db = fresh();
         let l = create_list(&db, "L", None).unwrap();
+        let other = create_list(&db, "别的列表", None).unwrap();
         let a = create_item(&db, input("未完", Some(&l.id))).unwrap();
         let b = create_item(&db, input("完成", Some(&l.id))).unwrap();
+        let outsider = create_item(&db, input("别处", Some(&other.id))).unwrap();
         update_item(
             &db,
             &b.id,
@@ -646,12 +741,53 @@ mod tests {
         )
         .unwrap();
 
-        let open = items_in_list(&db, &l.id, false).unwrap();
+        let open = query_items(
+            &db,
+            &TodoQuery {
+                list_id: Some(l.id.clone()),
+                include_done: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
         assert_eq!(open.len(), 1);
         assert_eq!(open[0].id, a.id);
 
-        let all = items_in_list(&db, &l.id, true).unwrap();
+        let all = query_items(
+            &db,
+            &TodoQuery {
+                list_id: Some(l.id.clone()),
+                include_done: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
         assert_eq!(all.len(), 2);
+        assert!(
+            !all.iter().any(|x| x.id == outsider.id),
+            "list_id 是硬隔离，别的列表的条目不许混进来"
+        );
+    }
+
+    /// 排序：**一律 created_at DESC**（不做特殊处理）。
+    #[test]
+    fn ordering_is_always_created_at_desc() {
+        let db = fresh();
+        let first = create_item(&db, input("先建", None)).unwrap();
+        // 造一点时间差（created_at 精度到秒/毫秒都可能有，这里直接改库更稳）
+        db.with(|c| {
+            c.execute(
+                "UPDATE todo_item SET created_at = '2020-01-01T00:00:00Z' WHERE id = ?1",
+                [&first.id],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let second = create_item(&db, input("后建", None)).unwrap();
+
+        let rows = query_items(&db, &TodoQuery::default()).unwrap();
+        let ids: Vec<&str> = rows.iter().map(|x| x.id.as_str()).collect();
+        assert_eq!(ids, vec![second.id.as_str(), first.id.as_str()], "新建的排前面");
     }
 
     #[test]

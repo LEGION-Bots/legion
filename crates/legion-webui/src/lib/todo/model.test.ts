@@ -9,6 +9,7 @@ import {
   isAgentAssign,
   isOverdue,
   isVisible,
+  smartViewQuery,
   type TodoGroup,
   type TodoItem,
   type TodoList,
@@ -101,9 +102,12 @@ describe("groupForListView", () => {
     expect(r.pending.map((x) => x.id)).toEqual(["p"]);
   });
 
-  it("已取消的不进任何一组", () => {
+  it("已取消的单独成一组（查到了就得画，不许静默丢弃）", () => {
     const r = groupForListView([item({ id: "x", status: "cancelled" })]);
     expect(r.doing.length + r.pending.length + r.done.length).toBe(0);
+    // ⭐ 2026-10-19 改：以前 cancelled 不进任何组 = 查到了却画不出来。
+    //    现在有独立一组，`includeDone=true` 时能看到它。
+    expect(r.cancelled.map((x) => x.id)).toEqual(["x"]);
   });
 });
 
@@ -115,8 +119,17 @@ describe("isVisible", () => {
     expect(isVisible(item({ status: "done" }), true)).toBe(true);
   });
 
-  it("已取消的永远不显示（要看它得走筛选）", () => {
-    expect(isVisible(item({ status: "cancelled" }), true)).toBe(false);
+  /**
+   * ⭐ 2026-10-19 改：口径跟**查询层**（core 的 `include_done`）保持一致。
+   *
+   * 旧规则「cancelled 永远不显示」+ core「include_done=true 时查出来」=
+   * **查了又丢掉**，用户看不到自己取消过的东西，而且没人报错。
+   */
+  it("看起来像空列表，其实是被藏了 —— 现在不藏了", () => {
+    // 只看未结束 ⇒ 已取消的不显示
+    expect(isVisible(item({ status: "cancelled" }), false)).toBe(false);
+    // 看全部 ⇒ 已取消的也要显示（跟 core 返回的数据对齐）
+    expect(isVisible(item({ status: "cancelled" }), true)).toBe(true);
   });
 });
 
@@ -241,5 +254,41 @@ describe("buildTree", () => {
     // localeCompare 对中文的顺序依实现而定，这里只断言"稳定且两边一致"
     expect(t.ungrouped).toHaveLength(2);
     expect(new Set(t.ungrouped.map((l) => l.id))).toEqual(new Set(["l1", "l2"]));
+  });
+});
+
+// ───────────── 智能视图 = 预置 query ─────────────
+
+/**
+ * ⭐ 核心判据（2026-10-19，Redmine 模型）：
+ * **「任务 / 重要 / …」不是另一种视图，只是一个填好的 `TodoQuery`。**
+ *
+ * ⇒ 这组测试钉住的是：智能视图除了「多一个条件」之外，
+ *   **跟「某个列表」完全一样**（同样能带 includeDone、同样返回 TodoQuery）。
+ */
+describe("smartViewQuery", () => {
+  it("任务 = 不加任何条件", () => {
+    expect(smartViewQuery("all", false)).toEqual({ includeDone: false });
+  });
+
+  it("重要 / 计划内 / 已分配 = 各多一个条件", () => {
+    expect(smartViewQuery("starred", false)).toEqual({ starred: true, includeDone: false });
+    expect(smartViewQuery("planned", false)).toEqual({ hasDue: true, includeDone: false });
+    expect(smartViewQuery("assigned", false)).toEqual({ assigned: true, includeDone: false });
+  });
+
+  it("includeDone 原样透传 —— 智能视图也能「看全部」", () => {
+    // ⚠️ 旧实现做不到这点：listTodoSmart 根本没有 includeDone 参数
+    for (const v of ["all", "starred", "planned", "assigned"] as const) {
+      expect(smartViewQuery(v, true).includeDone).toBe(true);
+    }
+  });
+
+  it("返回的形状跟「列表视图」的 query 是同一个类型（都有 includeDone、key 可共存）", () => {
+    const smart = smartViewQuery("all", false);
+    const list = { listId: "l1", includeDone: false };
+    // 两者都能塞进同一个 TodoQuery（结构上等价，这才是"一套逻辑"的意思）
+    expect({ ...smart, includeDone: false }).toEqual({ includeDone: false });
+    expect({ ...list, includeDone: false }).toEqual({ listId: "l1", includeDone: false });
   });
 });

@@ -59,13 +59,18 @@
   });
 
   /**
-   * ⭐ **能不能切看板？**
+   * ⭐ **所有视图都能切 list / board、都能切「只看未结束 / 看全部」**。
    *
-   * 判据（煊 2026-10-18）：「board 不过是 todo-list 的 board 呈现 / list 呈现」
-   * ⇒ 只有**选中一个列表**时才有两种呈现方式。
-   * 智能视图（任务/重要/计划内/已分配）没有「同一批内容的另一种画法」这回事。
+   * ## 为什么不再区分（2026-10-19 改，原本 `= selection.kind === "list"`）
+   *
+   * 旧的判据是「只有选中列表时才有两种呈现方式，智能视图是跨列表的」。
+   * 但按 Redmine 模型：**`todo_item` 是唯一实体，视图只是「一次 query」** ——
+   * 「任务」不过是 `/all` 那个 query，「某个列表」不过是 `/list_id=X` 那个 query，
+   * **返回的是同一种东西（TodoItem[]）**，凭什么一个能看板一个不能。
+   *
+   * ⇒ 现在**一份逻辑通吃**：分组、看板、筛选对任何 query 结果都成立。
+   * 组件里因此**不需要知道"选中的是什么类型"** —— 少一个分支就少一处漂移。
    */
-  const canToggleView = $derived(todoStore.selection.kind === "list");
 
   /**
    * 内容头的**分组色点** —— 同一个分组在树上和头上是同一个颜色，一眼能对上。
@@ -264,39 +269,39 @@
         <span class="ct">{currentTitle}</span>
         {#if countText}<span class="cc">{countText}</span>{/if}
         <span class="sp"></span>
-        {#if canToggleView}
-          <!-- ⭐ 视图切换（v9 规范：操作归内容头）——
-               看板是**同一个列表的另一种画法**，不是另一个实体 -->
-          <div class="seg">
-            <button
-              class:on={todoStore.viewMode === "list"}
-              onclick={() => todoStore.setViewMode("list")}
-            >
-              {t().todo.viewsMode.list}
-            </button>
-            <button
-              class:on={todoStore.viewMode === "board"}
-              onclick={() => todoStore.setViewMode("board")}
-            >
-              {t().todo.viewsMode.board}
-            </button>
-          </div>
-          <div class="seg">
-            <button class:on={!todoStore.includeDone} onclick={() => todoStore.setIncludeDone(false)}>
-              {t().todo.actions.onlyOpen}
-            </button>
-            <button class:on={todoStore.includeDone} onclick={() => todoStore.setIncludeDone(true)}>
-              {t().todo.actions.includeDone}
-            </button>
-          </div>
-        {/if}
+        <!-- ⭐ 视图切换 + 筛选 —— **任何视图都有**（v9 规范：操作归内容头）
+             ⚠️ 不再 `{#if canToggleView}` 包起来：按 Redmine 模型，
+                「任务」和「某个列表」返回的是同一种东西（TodoItem[]），
+                凭什么一个能切看板一个不能。一份逻辑通吃。 -->
+        <div class="seg">
+          <button
+            class:on={todoStore.viewMode === "list"}
+            onclick={() => todoStore.setViewMode("list")}
+          >
+            {t().todo.viewsMode.list}
+          </button>
+          <button
+            class:on={todoStore.viewMode === "board"}
+            onclick={() => todoStore.setViewMode("board")}
+          >
+            {t().todo.viewsMode.board}
+          </button>
+        </div>
+        <div class="seg">
+          <button class:on={!todoStore.includeDone} onclick={() => todoStore.setIncludeDone(false)}>
+            {t().todo.actions.onlyOpen}
+          </button>
+          <button class:on={todoStore.includeDone} onclick={() => todoStore.setIncludeDone(true)}>
+            {t().todo.actions.includeDone}
+          </button>
+        </div>
       </div>
 
       <!-- ⚠️ 内容区两种模式：
            列表/空/错误/加载 ⇒ 自己滚（cbody 有 overflow-y）
            看板 ⇒ 不滚，撑满（board-mode 把 overflow 关掉，让 .board 的 height:100% 生效）
            不做这个区分，看板就会"挂在半空中"（v10 踩过） -->
-      <div class="cbody" class:board-mode={todoStore.viewMode === "board" && canToggleView && todoStore.state !== "error"}>
+      <div class="cbody" class:board-mode={todoStore.viewMode === "board" && todoStore.state !== "error"}>
       {#if todoStore.state === "error"}
         <!-- ⚠️ 错误态：如实报错 + 重试。**绝不假装成空列表** -->
         <div class="err">
@@ -320,7 +325,7 @@
             {t().todo.empty.hintTail}
           </div>
         </div>
-      {:else if todoStore.viewMode === "board" && canToggleView}
+      {:else if todoStore.viewMode === "board"}
         <!-- ═══ 看板视图（点 group）═══ -->
         {@const cols = groupByStatus(todoStore.items)}
         <div class="board">
@@ -354,13 +359,15 @@
           {/each}
         </div>
       {:else}
-        <!-- ═══ 列表视图（点 smart / list）═══ -->
+        <!-- ═══ 列表视图（点 smart / list —— 同一套）═══ -->
         {@const g = groupForListView(todoStore.items)}
-        {#each [{ key: "doing", items: g.doing }, { key: "pending", items: g.pending }, { key: "done", items: g.done }] as grp (grp.key)}
+        <!-- ⚠️ 四组都要列出来。`cancelled` 只有在「看全部」时才查得到，
+             但**查到了就必须画**（否则就是查了不显示 = 静默丢弃） -->
+        {#each [{ key: "doing", items: g.doing }, { key: "pending", items: g.pending }, { key: "done", items: g.done }, { key: "cancelled", items: g.cancelled }] as grp (grp.key)}
           {#if grp.items.length > 0}
             <div class="grp">
               <div class="grp-h">
-                {t().todo.groupHeadings[grp.key as "doing" | "pending" | "done"]}
+                {t().todo.groupHeadings[grp.key as "doing" | "pending" | "done" | "cancelled"]}
                 <span class="n">{grp.items.length}</span>
                 <span class="ln"></span>
               </div>

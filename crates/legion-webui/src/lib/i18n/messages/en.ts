@@ -248,6 +248,7 @@ export const en: Messages = {
       doing: "In progress",
       pending: "To do",
       done: "Done",
+      cancelled: "Cancelled",
     },
     boardColumns: {
       pending: "To do",

@@ -292,13 +292,9 @@ export const mockHandlers: MockHandlers = {
     await maybeDelay();
     return todoMockHandlers.listTodoTree();
   },
-  listTodoSmart: async (args) => {
+  queryTodoItems: async (args) => {
     await maybeDelay();
-    return todoMockHandlers.listTodoSmart(args);
-  },
-  listTodoItems: async (args) => {
-    await maybeDelay();
-    return todoMockHandlers.listTodoItems(args);
+    return todoMockHandlers.queryTodoItems(args);
   },
   createTodoGroup: async (args) => {
     await maybeDelay();
