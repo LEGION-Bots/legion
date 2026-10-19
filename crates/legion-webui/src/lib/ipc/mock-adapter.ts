@@ -336,6 +336,20 @@ export const mockHandlers: MockHandlers = {
     await maybeDelay();
     return todoMockHandlers.deleteTodoGroup(args);
   },
+
+  // ---------- ⭐ 日志 ----------
+  //
+  // ⚠️ mock 里**没有文件**，所以这三条只保证「快通道不会炸」。
+  //    真写盘只有慢通道能验 —— 这也是「mock 不是真后端」的典型。
+  //    所以 mock 侧把日志打到 console（**开发期看得见就够了**）。
+  logWrite: async (args) => {
+    // ⚠️ **这里绝不能用 `console.error` / `console.warn`** ——
+    //    它们会被 `logger` 重写成「转发到 logWrite」⇒ 死循环。
+    //    用 `console.info`（不转发）或者直接不打。
+    console.info(`[log:${args.level}]`, args.msg, args.fields ?? "");
+  },
+  logSessionId: async () => "mock-session",
+  logDir: async () => "(mock 模式没有日志目录 —— 走 `npm run tauri dev` 才真写盘)",
 };
 
 // ---------- MCP 夹具 ----------

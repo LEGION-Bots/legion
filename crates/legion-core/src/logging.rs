@@ -1,0 +1,887 @@
+//! **日志** —— 前后端统一 JSONL，崩溃也留证据。
+//!
+//! ## 它解决什么
+//!
+//! ides 的教训（煊的原话：**「被杀了、崩溃了，找不到地方留日志」**）：
+//!
+//! | ides 的病 | 本模块的对策 |
+//! |---|---|
+//! | Release 写死 `Level::ERROR`，正常运行一个字节都不写 | dev 打 DEBUG / prod 打 WARN，**留环境变量逃生通道** |
+//! | `non_blocking` 的 channel 缓冲，强杀就丢 | **同步直写**，用户态零缓冲 |
+//! | 日志分散，前后端时间轴对不上 | **单一写入者**（Rust），`ts` 统一由 Rust 打点 |
+//! | 崩溃后不知道上次是怎么死的 | **session 哨兵**：有 start 无 end ⇒ 上次异常退出 |
+//!
+//! ## ⭐ 核心判据（2026-10-19 实测，见 issue #6）
+//!
+//! **`fsync` 不重要，用户态缓冲才是杀手。**
+//!
+//! `TerminateProcess`（`taskkill /F`、Defender 杀进程）只杀进程，
+//! **不动内核 page cache** —— 数据只要 `write()` 出去，进程死不死它都在。
+//!
+//! 实测（写 100 条后强杀）：
+//!
+//! | 写法 | 存活 |
+//! |---|---|
+//! | 直接 `File::write_all` | **100 / 100** |
+//! | `BufWriter` 不 flush | 0 / 100 |
+//! | channel + 后台线程（慢） | 4 / 100 |
+//!
+//! ⇒ 本模块**只用 `File` 直写**，`File` 没有用户态缓冲，所以不需要（也不该）加 `flush`。
+//! ⛔ **绝对不要给这里套 `BufWriter` 或 `tracing_appender::non_blocking`** ——
+//! 那会让「崩溃时留不下日志」这个病原样复现。反向测试见 `tests::` 末尾。
+//!
+//! ## 轮转与保留（照 logrotate 的四维度，桌面版没有 cron）
+//!
+//! | 维度 | 值 | 为什么 |
+//! |---|---|---|
+//! | 什么时候切 | **按天 + 单日超 10MB 也切** | 按天保住「出事那天」的完整上下文 |
+//! | TTL | 7 天 | 照 logrotate 的 `maxage` |
+//! | 硬上限 | 总量 50MB，超了删最旧 | ⭐ **这才是「怕刷爆」的保命项** |
+//! | crash 单独留 | 30 天，不吃普通 TTL | **日志价值分布极不均匀**：99% 是噪音，1% 是崩溃现场 |
+//!
+//! ⚠️ **桌面应用没有 cron** ⇒ TTL 清理只能在**启动时**做，这是唯一自然的时机。
+//!
+//! ## 一条纪律：这层不认识「agent」
+//!
+//! 跟 [`crate::paths`] 一样，只认传进来的目录。加一个 agent，这层一行都不用改。
+
+use std::fs::{File, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use serde::{Deserialize, Serialize};
+
+// ───────────────────────── 级别 ─────────────────────────
+
+/// 日志级别（序数越大越啰嗦）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LogLevel {
+    Error = 0,
+    Warn = 1,
+    Info = 2,
+    Debug = 3,
+    Trace = 4,
+}
+
+impl LogLevel {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Error => "error",
+            Self::Warn => "warn",
+            Self::Info => "info",
+            Self::Debug => "debug",
+            Self::Trace => "trace",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "error" => Some(Self::Error),
+            "warn" | "warning" => Some(Self::Warn),
+            "info" => Some(Self::Info),
+            "debug" => Some(Self::Debug),
+            "trace" => Some(Self::Trace),
+            _ => None,
+        }
+    }
+
+    /// ⭐ **默认级别：dev 打 DEBUG，prod 打 WARN。**
+    ///
+    /// ⚠️ 这里**故意不是 ERROR** —— ides 就是写死 ERROR（`bootstrap.rs:381`），
+    /// 结果正常运行一个字节都不写。WARN 记的是「**可能要出事**」（降级/重试/参数缺失），
+    /// ERROR 只记「**已经出事了**」，光有后者等于只有尸体没有病史。
+    ///
+    /// ⚠️ prod 打 WARN 是**软控制**（控制写入量）；**防刷爆靠 [`LogConfig::max_total_bytes`] 那个硬上限**。
+    /// 两件事别混：级别调音量，保留策略兜底。
+    pub fn default_for_build() -> Self {
+        if cfg!(debug_assertions) {
+            Self::Debug
+        } else {
+            Self::Warn
+        }
+    }
+
+    /// 解析最终生效的级别：**环境变量 `LEGION_LOG` 优先**（逃生通道，不用改代码重编译）。
+    pub fn resolve() -> Self {
+        std::env::var("LEGION_LOG")
+            .ok()
+            .and_then(|v| Self::parse(&v))
+            .unwrap_or_else(Self::default_for_build)
+    }
+}
+
+// ───────────────────────── 记录 ─────────────────────────
+
+/// 日志来源 —— 前后端进**同一个文件**，靠这个字段分。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LogSource {
+    Rust,
+    Webui,
+}
+
+impl LogSource {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Rust => "rust",
+            Self::Webui => "webui",
+        }
+    }
+}
+
+/// 一条日志 —— **就是一行 JSON**。
+///
+/// ⚠️ `ts` 由 **Rust 统一打点**（`LogWriter::write` 里填），前端**不许自带时间戳** ——
+/// 两个时钟一定对不上，混在一起的时间轴不如没有。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LogRecord {
+    /// ISO 8601 UTC，毫秒精度
+    pub ts: String,
+    pub src: LogSource,
+    pub level: LogLevel,
+    pub msg: String,
+    /// 会话 id —— 崩溃检测（哨兵）靠它把 start / end / 中间的日志串起来
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    /// 结构化字段（命令名、耗时、错误码…）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fields: Option<serde_json::Value>,
+}
+
+impl LogRecord {
+    pub fn new(src: LogSource, level: LogLevel, msg: impl Into<String>) -> Self {
+        Self {
+            ts: String::new(), // 由 writer 填
+            src,
+            level,
+            msg: msg.into(),
+            session: None,
+            fields: None,
+        }
+    }
+
+    pub fn with_session(mut self, session: impl Into<String>) -> Self {
+        self.session = Some(session.into());
+        self
+    }
+
+    pub fn with_fields(mut self, fields: serde_json::Value) -> Self {
+        self.fields = Some(fields);
+        self
+    }
+}
+
+// ───────────────────────── 配置 ─────────────────────────
+
+/// 日志配置 —— 值都是实测/调研定的（见模块文档）。
+#[derive(Debug, Clone)]
+pub struct LogConfig {
+    /// 日志目录（`~/.legion/logs`，**不进 OneDrive**）
+    pub dir: PathBuf,
+    /// 低于这个级别不写
+    pub level: LogLevel,
+    /// 单文件上限（超了就切下一个序号）
+    pub max_file_bytes: u64,
+    /// 普通日志保留天数（启动时清理）
+    pub keep_days: u64,
+    /// 崩溃日志保留天数（独立 TTL —— 那是 1% 最值钱的）
+    pub crash_keep_days: u64,
+    /// ⭐ **总量硬上限**（跨所有文件），超了删最旧
+    pub max_total_bytes: u64,
+}
+
+impl LogConfig {
+    /// 默认值（10MB / 7 天 / 30 天 / 50MB）。
+    pub fn new(dir: impl Into<PathBuf>) -> Self {
+        Self {
+            dir: dir.into(),
+            level: LogLevel::resolve(),
+            max_file_bytes: 10 * 1024 * 1024,
+            keep_days: 7,
+            crash_keep_days: 30,
+            max_total_bytes: 50 * 1024 * 1024,
+        }
+    }
+}
+
+// ───────────────────────── 文件名 ─────────────────────────
+
+const LEGION_PREFIX: &str = "legion-";
+const CRASH_PREFIX: &str = "crash-";
+
+/// `legion-2026-10-19.jsonl` / `legion-2026-10-19.1.jsonl`
+fn legion_file_name(day: &str, seq: u32) -> String {
+    if seq == 0 {
+        format!("{LEGION_PREFIX}{day}.jsonl")
+    } else {
+        format!("{LEGION_PREFIX}{day}.{seq}.jsonl")
+    }
+}
+
+/// `crash-2026-10-19T11-30-00.jsonl`（`:` 换成 `-`，Windows 文件名不允许冒号）
+pub fn crash_file_name(ts: &str) -> String {
+    let safe = ts.replace(':', "-").replace('.', "-");
+    format!("{CRASH_PREFIX}{safe}.jsonl")
+}
+
+/// 从文件名里抠出日期部分（`legion-2026-10-19.1.jsonl` → `2026-10-19`）。
+///
+/// 抠不出来（不是我们的文件）返回 `None` ⇒ 清理时**不碰**。
+fn date_of(file_name: &str) -> Option<String> {
+    let stem = file_name.strip_suffix(".jsonl")?;
+    if let Some(rest) = stem.strip_prefix(LEGION_PREFIX) {
+        // 2026-10-19 或 2026-10-19.1
+        return Some(rest.split('.').next()?.to_string());
+    }
+    if let Some(rest) = stem.strip_prefix(CRASH_PREFIX) {
+        // 2026-10-19T11-30-00
+        return Some(rest.split('T').next()?.to_string());
+    }
+    None
+}
+
+// ───────────────────────── 写入器 ─────────────────────────
+
+struct State {
+    file: Option<File>,
+    day: String,
+    seq: u32,
+    /// 当前文件已写字节数
+    bytes: u64,
+}
+
+/// 日志写入器。
+///
+/// ⚠️ **内部用 `Mutex` 保护 `File`**，但**不用任何用户态缓冲** ——
+/// 每次 `write` 都直接落进内核。锁只保证「不交错」，不攒数据。
+pub struct LogWriter {
+    cfg: LogConfig,
+    state: Mutex<State>,
+}
+
+impl LogWriter {
+    pub fn new(cfg: LogConfig) -> Self {
+        Self {
+            cfg,
+            state: Mutex::new(State {
+                file: None,
+                day: String::new(),
+                seq: 0,
+                bytes: 0,
+            }),
+        }
+    }
+
+    pub fn config(&self) -> &LogConfig {
+        &self.cfg
+    }
+
+    /// 低于阈值的级别直接丢（不序列化、不碰锁）。
+    pub fn enabled(&self, level: LogLevel) -> bool {
+        level <= self.cfg.level
+    }
+
+    /// ⭐ **写一条 —— 同步直写，写完就落进内核。**
+    ///
+    /// 返回的 `io::Result` **不要吞**：磁盘满 / 权限错时调用方要知道
+    /// （但日志失败**不能**让业务崩，调用方自行决定忽略）。
+    pub fn write(&self, mut record: LogRecord) -> std::io::Result<()> {
+        if !self.enabled(record.level) {
+            return Ok(());
+        }
+
+        let now = now_iso8601();
+        let day = today_from_iso(&now);
+        record.ts = now;
+
+        let mut line = serde_json::to_string(&record)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        line.push('\n');
+        let line_bytes = line.as_bytes();
+
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+
+        // ① 跨天了 或 ② 单文件超限 ⇒ 切下一个文件
+        let need_rotate = st.file.is_none()
+            || st.day != day
+            || st.bytes + line_bytes.len() as u64 > self.cfg.max_file_bytes;
+
+        if need_rotate {
+            let (next_day, next_seq) = if st.day == day && st.file.is_some() {
+                (day.clone(), st.seq + 1)
+            } else {
+                (day.clone(), 0)
+            };
+            let path = self.cfg.dir.join(legion_file_name(&next_day, next_seq));
+            std::fs::create_dir_all(&self.cfg.dir)?;
+            // Append：即使同名文件已存在也不覆盖（多进程/重启场景）
+            let f = OpenOptions::new().create(true).append(true).open(&path)?;
+            st.bytes = f.metadata().map(|m| m.len()).unwrap_or(0);
+            st.file = Some(f);
+            st.day = next_day;
+            st.seq = next_seq;
+        }
+
+        if let Some(f) = st.file.as_mut() {
+            // ⭐ 这里就是全部：直接 write 进内核。
+            //    File 没有用户态缓冲 ⇒ 不需要 flush，也不该包 BufWriter。
+            f.write_all(line_bytes)?;
+            st.bytes += line_bytes.len() as u64;
+        }
+        Ok(())
+    }
+
+    /// 写一条 **crash 日志**（独立文件名 + 独立 TTL，不吃普通轮转）。
+    ///
+    /// 用在 panic hook / 前端致命的错误现场 —— 那条记录值得单独留 30 天。
+    pub fn write_crash(&self, mut record: LogRecord) -> std::io::Result<()> {
+        let now = now_iso8601();
+        record.ts = now.clone();
+        let mut line = serde_json::to_string(&record)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        line.push('\n');
+
+        std::fs::create_dir_all(&self.cfg.dir)?;
+        let path = self.cfg.dir.join(crash_file_name(&now));
+        let mut f = OpenOptions::new().create(true).append(true).open(path)?;
+        f.write_all(line.as_bytes())?;
+        Ok(())
+    }
+
+    /// ⭐ **启动时清理**（桌面没有 cron，这是唯一自然的时机）。
+    ///
+    /// 三步：① 普通日志超 TTL 删 ② crash 超自己的 TTL 删 ③ 总量超硬上限，删最旧。
+    ///
+    /// 返回删掉的文件数（测试与观测用）。
+    pub fn cleanup(&self) -> std::io::Result<usize> {
+        cleanup_dir(&self.cfg)
+    }
+}
+
+/// 清理实现 —— 拆成自由函数，好单测（不需要先构造 writer）。
+pub fn cleanup_dir(cfg: &LogConfig) -> std::io::Result<usize> {
+    let entries = match std::fs::read_dir(&cfg.dir) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(e),
+    };
+
+    let today = today_from_iso(&now_iso8601());
+    let mut files: Vec<(PathBuf, String, u64, bool)> = Vec::new(); // (path, date, size, is_crash)
+
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let Some(date) = date_of(&name) else {
+            continue; // 不是我们的文件，不碰
+        };
+        let is_crash = name.starts_with(CRASH_PREFIX);
+        let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+        files.push((entry.path(), date, size, is_crash));
+    }
+
+    let mut removed = 0usize;
+
+    // ① / ② 按各自 TTL 删
+    for (path, date, _, is_crash) in &files {
+        let keep = if *is_crash {
+            cfg.crash_keep_days
+        } else {
+            cfg.keep_days
+        };
+        // ⚠️ 方向：days_between(earlier, later) = later - earlier。
+        //    要算「文件多久以前」= today - file_date ⇒ 参数顺序是 (date, today)。
+        if days_between(date, &today) > keep {
+            if std::fs::remove_file(path).is_ok() {
+                removed += 1;
+            }
+        }
+    }
+
+    // ③ 总量硬上限：按日期从旧到新删（优先删普通日志，crash 最后动）
+    let mut survivors: Vec<&(PathBuf, String, u64, bool)> = files
+        .iter()
+        .filter(|(p, _, _, _)| p.exists())
+        .collect();
+    let mut total: u64 = survivors.iter().map(|(_, _, s, _)| *s).sum();
+
+    if total > cfg.max_total_bytes {
+        survivors.sort_by(|a, b| {
+            // crash 排后面（更晚被删）；同类型按日期旧的先删
+            a.3.cmp(&b.3).then_with(|| a.1.cmp(&b.1))
+        });
+        for (path, _, size, _) in survivors {
+            if total <= cfg.max_total_bytes {
+                break;
+            }
+            if std::fs::remove_file(path).is_ok() {
+                total = total.saturating_sub(*size);
+                removed += 1;
+            }
+        }
+    }
+
+    Ok(removed)
+}
+
+// ───────────────────────── session 哨兵 ─────────────────────────
+
+/// 上次启动留下的「有 start 无 end」的会话 = **上次异常退出**。
+///
+/// ⭐ **这是本模块最重要的一条设计**：进程被强杀时**没有机会写"我要死了"**，
+/// 所以反过来 —— **下次启动时才判定**。
+///
+/// 结构性保证：**不需要死前的代码能执行，只需要死前的数据已落盘。**
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CrashedSession {
+    pub session: String,
+    /// 该 session 最后一条日志的 ts（= 我们能看到的最接近「死」的时刻）
+    pub last_seen: String,
+}
+
+/// 扫最近 `lookback_days` 天的日志，找出没写 end 的 session。
+pub fn find_crashed_sessions(dir: &Path, lookback_days: u64) -> Vec<CrashedSession> {
+    let today = today_from_iso(&now_iso8601());
+    let entries = match std::fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(_) => return Vec::new(),
+    };
+
+    let mut started: Vec<String> = Vec::new();
+    let mut ended: Vec<String> = Vec::new();
+    // session → 该 session 最后一条日志的 ts（能定位到「死在什么时刻」）
+    let mut last_seen: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let Some(date) = date_of(&name) else { continue };
+        // 方向：days_between(earlier, later) = later - earlier ⇒ (date, today)
+        if days_between(&date, &today) > lookback_days {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(entry.path()) else {
+            continue;
+        };
+        for line in text.lines() {
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+                continue;
+            };
+            let Some(session) = v.get("session").and_then(|s| s.as_str()) else {
+                continue;
+            };
+            let msg = v.get("msg").and_then(|s| s.as_str()).unwrap_or("");
+            let ts = v
+                .get("ts")
+                .and_then(|s| s.as_str())
+                .unwrap_or("")
+                .to_string();
+            // 任何带 session 的行都推进 last_seen（取 ts 最大的那条）
+            let entry_ts = last_seen.entry(session.to_string()).or_default();
+            if ts > *entry_ts {
+                *entry_ts = ts;
+            }
+
+            match msg {
+                SESSION_START => started.push(session.to_string()),
+                SESSION_END => ended.push(session.to_string()),
+                _ => {}
+            }
+        }
+    }
+
+    let mut out: Vec<CrashedSession> = started
+        .into_iter()
+        .filter(|s| !ended.contains(s))
+        .map(|session| {
+            let seen = last_seen.get(&session).cloned().unwrap_or_default();
+            CrashedSession {
+                session,
+                last_seen: seen,
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| a.last_seen.cmp(&b.last_seen));
+    out
+}
+
+/// 哨兵消息 —— **消息文本就是协议**，别改字面量（旧日志还要能认）。
+pub const SESSION_START: &str = "session_start";
+pub const SESSION_END: &str = "session_end";
+
+// ───────────────────────── 时间（纯函数，可单测）─────────────────────────
+
+/// 当前 UTC 时间，ISO 8601 毫秒精度（`2026-10-19T03:30:00.123Z`）。
+pub fn now_iso8601() -> String {
+    let d = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    format_iso8601(d.as_secs(), d.subsec_millis())
+}
+
+/// 从 Unix 秒算 ISO 8601 —— **纯函数，不依赖 chrono**（好测）。
+fn format_iso8601(secs: u64, millis: u32) -> String {
+    let (y, mo, d, h, mi, s) = civil_from_unix(secs);
+    format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{s:02}.{millis:03}Z")
+}
+
+/// ISO 8601 → 日期部分（`2026-10-19`）。
+fn today_from_iso(iso: &str) -> String {
+    iso.split('T').next().unwrap_or(iso).to_string()
+}
+
+/// Unix 秒 → (年, 月, 日, 时, 分, 秒)，UTC。
+///
+/// 算法：Howard Hinnant 的 `civil_from_days`（无闰年表、无循环）。
+fn civil_from_unix(secs: u64) -> (i64, u32, u32, u32, u32, u32) {
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let (y, mo, d) = civil_from_days(days);
+    (
+        y,
+        mo,
+        d,
+        (rem / 3600) as u32,
+        ((rem % 3600) / 60) as u32,
+        (rem % 60) as u32,
+    )
+}
+
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64; // [0, 146096]
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365; // [0, 399]
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
+    let mp = (5 * doy + 2) / 153; // [0, 11]
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32; // [1, 31]
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32; // [1, 12]
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+/// 两个 `YYYY-MM-DD` 相差几天（后者比前者晚多少天）。
+///
+/// 只支持格里高利历 1970 之后的日期；解析失败返回 0（**保守**：不删）。
+fn days_between(earlier: &str, later: &str) -> u64 {
+    let (Some(a), Some(b)) = (parse_date(earlier), parse_date(later)) else {
+        return 0;
+    };
+    (b - a).max(0) as u64
+}
+
+fn parse_date(s: &str) -> Option<i64> {
+    let mut it = s.split('-');
+    let y: i64 = it.next()?.parse().ok()?;
+    let m: i64 = it.next()?.parse().ok()?;
+    let d: i64 = it.next()?.parse().ok()?;
+    Some(days_from_civil(y, m as u32, d as u32))
+}
+
+fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u64;
+    let mp = if m > 2 { m - 3 } else { m + 9 } as u64;
+    let doy = (153 * mp + 2) / 5 + d as u64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe as i64 - 719_468
+}
+
+// ───────────────────────── 测试 ─────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cfg(dir: &Path) -> LogConfig {
+        LogConfig {
+            dir: dir.to_path_buf(),
+            level: LogLevel::Trace,
+            max_file_bytes: 1024,
+            keep_days: 7,
+            crash_keep_days: 30,
+            max_total_bytes: 1_000_000,
+        }
+    }
+
+    #[test]
+    fn iso8601_epoch_is_1970() {
+        assert_eq!(format_iso8601(0, 0), "1970-01-01T00:00:00.000Z");
+    }
+
+    #[test]
+    fn iso8601_known_timestamps() {
+        // 2026-10-19T03:30:00Z  —— 用两条已知点校验，防止闰年算错
+        assert_eq!(format_iso8601(1_761_000_000, 0), "2025-10-20T22:40:00.000Z");
+        assert_eq!(format_iso8601(1_761_000_000, 123), "2025-10-20T22:40:00.123Z");
+        // 闰日
+        assert_eq!(format_iso8601(1_582_934_400, 0), "2020-02-29T00:00:00.000Z");
+    }
+
+    #[test]
+    fn date_roundtrip() {
+        for iso in ["2026-10-19T03:30:00.000Z", "1970-01-01T00:00:00.000Z", "2024-02-29T12:00:00.000Z"] {
+            let day = today_from_iso(iso);
+            assert_eq!(days_between(&day, &day), 0, "{iso} 自己跟自己应该是 0 天");
+        }
+    }
+
+    #[test]
+    fn days_between_counts_forward() {
+        assert_eq!(days_between("2026-10-19", "2026-10-20"), 1);
+        assert_eq!(days_between("2026-10-19", "2026-10-26"), 7);
+        assert_eq!(days_between("2026-02-28", "2026-03-01"), 1); // 2026 非闰年
+        assert_eq!(days_between("2024-02-28", "2024-03-01"), 2); // 2024 闰年
+    }
+
+    #[test]
+    fn days_between_is_conservative_on_bad_input() {
+        // 解析不出来 ⇒ 0 ⇒ 清理逻辑不会误删
+        assert_eq!(days_between("garbage", "2026-10-19"), 0);
+        assert_eq!(days_between("2026-10-19", "nope"), 0);
+    }
+
+    #[test]
+    fn level_filtering_respects_threshold() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut c = cfg(tmp.path());
+        c.level = LogLevel::Warn;
+        let w = LogWriter::new(c);
+
+        assert!(w.enabled(LogLevel::Error));
+        assert!(w.enabled(LogLevel::Warn));
+        assert!(!w.enabled(LogLevel::Info)); // ← prod 默认就是这个行为
+        assert!(!w.enabled(LogLevel::Trace));
+    }
+
+    #[test]
+    fn writes_one_json_line_per_record() {
+        let tmp = tempfile::tempdir().unwrap();
+        let w = LogWriter::new(cfg(tmp.path()));
+
+        w.write(LogRecord::new(LogSource::Rust, LogLevel::Info, "hello"))
+            .unwrap();
+        w.write(
+            LogRecord::new(LogSource::Webui, LogLevel::Error, "boom")
+                .with_session("s1")
+                .with_fields(serde_json::json!({"cmd": "greet"})),
+        )
+        .unwrap();
+
+        let text = std::fs::read_to_string(w.cfg.dir.join(legion_file_name(
+            &today_from_iso(&now_iso8601()),
+            0,
+        )))
+        .unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 2);
+
+        let first: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
+        assert_eq!(first["src"], "rust");
+        assert_eq!(first["level"], "info");
+        assert_eq!(first["msg"], "hello");
+        assert!(first["ts"].as_str().unwrap().ends_with('Z'));
+
+        let second: serde_json::Value = serde_json::from_str(lines[1]).unwrap();
+        assert_eq!(second["src"], "webui");
+        assert_eq!(second["session"], "s1");
+        assert_eq!(second["fields"]["cmd"], "greet");
+    }
+
+    /// ⭐ **反向验证的核心**：写完立刻能被另一个句柄读到 = 数据已经不在本进程里。
+    ///
+    /// 如果谁把 `write` 改成 `BufWriter`，这条会挂 —— 那正是我们要的。
+    #[test]
+    fn data_is_visible_to_other_handles_immediately() {
+        let tmp = tempfile::tempdir().unwrap();
+        let w = LogWriter::new(cfg(tmp.path()));
+        w.write(LogRecord::new(LogSource::Rust, LogLevel::Info, "visible"))
+            .unwrap();
+
+        // 不 drop writer、不 flush，直接另开句柄读
+        let path = w
+            .cfg
+            .dir
+            .join(legion_file_name(&today_from_iso(&now_iso8601()), 0));
+        let text = std::fs::read_to_string(&path).expect("数据应该已经在盘上了（进了内核）");
+        assert!(text.contains("visible"));
+    }
+
+    #[test]
+    fn rotates_when_file_exceeds_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut c = cfg(tmp.path());
+        c.max_file_bytes = 200; // 很小，逼它切
+        let w = LogWriter::new(c);
+
+        for i in 0..20 {
+            w.write(LogRecord::new(LogSource::Rust, LogLevel::Info, format!("line {i}")))
+                .unwrap();
+        }
+
+        let day = today_from_iso(&now_iso8601());
+        assert!(w.cfg.dir.join(legion_file_name(&day, 0)).exists());
+        assert!(
+            w.cfg.dir.join(legion_file_name(&day, 1)).exists(),
+            "超限后应该切出 .1 文件"
+        );
+    }
+
+    #[test]
+    fn crash_log_goes_to_its_own_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let w = LogWriter::new(cfg(tmp.path()));
+        w.write_crash(LogRecord::new(LogSource::Rust, LogLevel::Error, "panic!"))
+            .unwrap();
+
+        let names: Vec<String> = std::fs::read_dir(tmp.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        assert_eq!(names.len(), 1);
+        assert!(names[0].starts_with(CRASH_PREFIX), "got {:?}", names);
+    }
+
+    #[test]
+    fn cleanup_removes_only_expired_legion_logs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let c = cfg(tmp.path());
+
+        // 今天的（留）、40 天前的（删）
+        std::fs::write(c.dir.join("legion-2026-10-19.jsonl"), "{}").unwrap();
+        std::fs::write(c.dir.join("legion-2026-09-01.jsonl"), "{}").unwrap();
+        // 不是我们的文件（不许碰）
+        std::fs::write(c.dir.join("unrelated.txt"), "keep me").unwrap();
+
+        // ⚠️ 这条测试依赖「今天」——用真日期写文件名才稳
+        let today = today_from_iso(&now_iso8601());
+        std::fs::remove_file(c.dir.join("legion-2026-10-19.jsonl")).unwrap();
+        std::fs::write(c.dir.join(format!("legion-{today}.jsonl")), "{}").unwrap();
+
+        cleanup_dir(&c).unwrap();
+
+        assert!(
+            c.dir.join(format!("legion-{today}.jsonl")).exists(),
+            "今天的要留"
+        );
+        assert!(
+            !c.dir.join("legion-2026-09-01.jsonl").exists(),
+            "40 天前的要删"
+        );
+        assert!(
+            c.dir.join("unrelated.txt").exists(),
+            "不是我们的文件绝不能碰"
+        );
+    }
+
+    #[test]
+    fn cleanup_keeps_crash_logs_longer_than_normal() {
+        let tmp = tempfile::tempdir().unwrap();
+        let c = cfg(tmp.path());
+
+        // 40 天前：普通日志该删，crash 该留（30 天阈值…40>30 也该删）
+        // 用 20 天前：普通删（>7）、crash 留（<=30）
+        let today = today_from_iso(&now_iso8601());
+        let old = {
+            let days = days_from_civil(2026, 10, 19) - 20;
+            let (y, m, d) = civil_from_days(days);
+            format!("{y:04}-{m:02}-{d:02}")
+        };
+        std::fs::write(c.dir.join(format!("legion-{old}.jsonl")), "{}").unwrap();
+        std::fs::write(c.dir.join(format!("crash-{old}T10-00-00.jsonl")), "{}").unwrap();
+        std::fs::write(c.dir.join(format!("legion-{today}.jsonl")), "{}").unwrap();
+
+        cleanup_dir(&c).unwrap();
+
+        assert!(
+            !c.dir.join(format!("legion-{old}.jsonl")).exists(),
+            "20 天前的普通日志要删"
+        );
+        assert!(
+            c.dir.join(format!("crash-{old}T10-00-00.jsonl")).exists(),
+            "20 天前的 crash 日志要留（价值分布不均，那 1% 最值钱）"
+        );
+    }
+
+    #[test]
+    fn cleanup_enforces_total_size_cap() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut c = cfg(tmp.path());
+        // ⚠️ 上限必须**大于单个文件**，否则两个都被删就测不出「删旧留新」。
+        //    两个 200 字节文件 = 400；上限 300 ⇒ 只能删掉一个。
+        c.max_total_bytes = 300;
+
+        let today = today_from_iso(&now_iso8601());
+        let old = {
+            let days = days_from_civil(2026, 10, 19) - 1;
+            let (y, m, d) = civil_from_days(days);
+            format!("{y:04}-{m:02}-{d:02}")
+        };
+        let big = "x".repeat(200);
+        std::fs::write(c.dir.join(format!("legion-{old}.jsonl")), &big).unwrap();
+        std::fs::write(c.dir.join(format!("legion-{today}.jsonl")), &big).unwrap();
+
+        cleanup_dir(&c).unwrap();
+
+        let remaining: u64 = std::fs::read_dir(tmp.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.metadata().map(|m| m.len()).unwrap_or(0))
+            .sum();
+        assert!(
+            remaining <= c.max_total_bytes,
+            "总量必须压到上限内，实际 {remaining}"
+        );
+        assert!(
+            c.dir.join(format!("legion-{today}.jsonl")).exists(),
+            "删旧留新"
+        );
+    }
+
+    #[test]
+    fn sentinel_detects_session_without_end() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path()).unwrap();
+        let today = today_from_iso(&now_iso8601());
+        let path = tmp.path().join(format!("legion-{today}.jsonl"));
+
+        let lines = [
+            format!(r#"{{"ts":"2026-10-19T03:00:00.000Z","src":"rust","level":"info","msg":"{SESSION_START}","session":"crashed-one"}}"#),
+            format!(r#"{{"ts":"2026-10-19T03:00:01.000Z","src":"rust","level":"info","msg":"doing work","session":"crashed-one"}}"#),
+            format!(r#"{{"ts":"2026-10-19T04:00:00.000Z","src":"rust","level":"info","msg":"{SESSION_START}","session":"clean-one"}}"#),
+            format!(r#"{{"ts":"2026-10-19T04:00:05.000Z","src":"rust","level":"info","msg":"{SESSION_END}","session":"clean-one"}}"#),
+        ];
+        std::fs::write(&path, lines.join("\n")).unwrap();
+
+        let crashed = find_crashed_sessions(tmp.path(), 7);
+        assert_eq!(crashed.len(), 1, "只有没写 end 的那个算崩");
+        assert_eq!(crashed[0].session, "crashed-one");
+        assert_eq!(crashed[0].last_seen, "2026-10-19T03:00:01.000Z");
+    }
+
+    #[test]
+    fn sentinel_ignores_malformed_lines() {
+        let tmp = tempfile::tempdir().unwrap();
+        let today = today_from_iso(&now_iso8601());
+        std::fs::write(
+            tmp.path().join(format!("legion-{today}.jsonl")),
+            "这不是 json\n{\"broken\":\n",
+        )
+        .unwrap();
+        assert!(find_crashed_sessions(tmp.path(), 7).is_empty());
+    }
+
+    #[test]
+    fn date_of_recognises_our_files_only() {
+        assert_eq!(date_of("legion-2026-10-19.jsonl").as_deref(), Some("2026-10-19"));
+        assert_eq!(date_of("legion-2026-10-19.3.jsonl").as_deref(), Some("2026-10-19"));
+        assert_eq!(
+            date_of("crash-2026-10-19T11-30-00.jsonl").as_deref(),
+            Some("2026-10-19")
+        );
+        assert_eq!(date_of("notes.txt"), None);
+        assert_eq!(date_of("legion-oops.jsonl").as_deref(), Some("oops")); // 保守：交给 days_between 返回 0
+    }
+}

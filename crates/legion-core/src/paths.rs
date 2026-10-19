@@ -120,6 +120,17 @@ impl Roots {
         self.data.join("cron")
     }
 
+    /// ⭐ 日志目录（`~/.legion/logs`）。
+    ///
+    /// ⚠️ **必须落在 `~/.legion`，不能落 `~/Documents/legion`** ——
+    /// 后者是 OneDrive 同步目录：①会触发云同步 ②会产生同步冲突
+    /// ③可能把日志里的路径/token 传到云上。
+    ///
+    /// 按 v5 判据：日志属于「**卸载后不会想念的**」⇒ 归机器资产。
+    pub fn logs(&self) -> PathBuf {
+        self.data.join("logs")
+    }
+
     // ─────────── 用户资产（~/Documents/legion）───────────
 
     /// ⭐ 资料库（公共区，用户和所有 agent 共用）
@@ -151,6 +162,7 @@ impl Roots {
             self.profiles(),
             self.attachments(),
             self.cron(),
+            self.logs(),
             self.documents.clone(),
             self.library(),
             self.skills(),
@@ -186,6 +198,15 @@ mod tests {
         assert_eq!(r.build_dir("adai"), Path::new("/home/tester/.legion/build/adai"));
         assert_eq!(r.attachments(), Path::new("/home/tester/.legion/attachments"));
         assert_eq!(r.cron(), Path::new("/home/tester/.legion/cron"));
+        assert_eq!(r.logs(), Path::new("/home/tester/.legion/logs"));
+    }
+
+    #[test]
+    fn logs_never_live_in_the_synced_documents_tree() {
+        // 日志会被写得很勤、可能含路径/token ⇒ 绝不能进 OneDrive 同步目录
+        let r = roots();
+        assert!(r.logs().starts_with(r.data()));
+        assert!(!r.logs().starts_with(r.documents()));
     }
 
     #[test]

@@ -565,6 +565,40 @@ export interface Commands {
   deleteTodoItem: { args: { id: string }; result: boolean };
   deleteTodoList: { args: { id: string }; result: boolean };
   deleteTodoGroup: { args: { id: string }; result: boolean };
+
+  // ============ ⭐ 日志（崩溃留痕）============
+
+  /**
+   * 前端日志入口 —— **前端不自己写文件，交给 Rust 单点写**。
+   *
+   * ## 为什么不让前端直接写
+   *
+   * | 前端写 | Rust 单点写 |
+   * |---|---|
+   * | 两个写入者 ⇒ 行会交错 | 只有一个人写 |
+   * | 两个时钟 ⇒ 时间轴对不上 | `ts` 由 Rust 统一打 |
+   * | 浏览器里没有 fs | —— |
+   *
+   * ## ⚠️ `msg` 必须是**字符串**
+   *
+   * `Error` 对象的 `message` / `stack` 是**不可枚举属性**，JSON 序列化会直接丢掉
+   * （实测：`JSON.stringify(new Error('x'))` → `"{}"`）。
+   * ⇒ 调用方必须先用 `formatError()` 展开（见 `lib/logger/index.ts`）。
+   *
+   * ⚠️ 日志写失败**不会**让这条命令报错 —— 记日志不该把业务搞挂。
+   */
+  logWrite: {
+    args: {
+      level: "error" | "warn" | "info" | "debug" | "trace";
+      msg: string;
+      fields?: Record<string, unknown>;
+    };
+    result: void;
+  };
+  /** 当前会话 id（Rust 生成，`pid-时间戳`）—— 崩溃检测靠它串起 start/end。 */
+  logSessionId: { args: Record<string, never>; result: string };
+  /** 日志目录（设置界面「打开日志目录」用）。 */
+  logDir: { args: Record<string, never>; result: string };
 }
 
 // ---------- 事件流 ----------

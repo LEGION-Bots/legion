@@ -4,6 +4,17 @@ import App from "./App.svelte";
 import ViewerApp from "./ViewerApp.svelte";
 import { initLocale } from "$lib/i18n/index.svelte";
 import { initTheme } from "$lib/theme/theme.svelte";
+import { installLogger } from "$lib/logger";
+
+// ⭐ **日志最早装** —— 装晚了，启动阶段的错误就漏了。
+//
+// 做两件事：① 重写 console.error/warn 顺手落盘 ② 接 `error` / `unhandledrejection`
+// 两个全局钩子（后者才是前端真崩的主要来源）。
+//
+// ⚠️ 前端只做「尽力而为」：IPC 异步 ⇒ 崩的那一瞬途中的日志会丢，
+//    而且 Tauri 捕获不到 WebView2 渲染进程崩溃。**有比没有强**（2026-10-19 煊定）。
+//    真正的兜底是后端的 session 哨兵（有 start 无 end ⇒ 上次异常退出）。
+installLogger();
 
 // ⭐ 语言：**默认跟随系统**（第一版没有切换入口 —— 设置工作台还没做）
 //

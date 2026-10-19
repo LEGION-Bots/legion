@@ -445,9 +445,19 @@ fn init_db() -> Result<Db, String> {
     Ok(db)
 }
 
+mod logging_bridge;
 mod todo_cmds;
 
 fn main() {
+    // ⭐ **日志最先装配** —— 后面每一步（包括持久化层起不来）都该留下证据。
+    //
+    // 这是 ides 的教训：它把粒度写死成 ERROR，正常跑一个字节都不写，
+    // 出事时**根本无从查起**。这里反着来：先有日志，再谈别的。
+    let roots = legion_core::Roots::detect();
+    let session = logging_bridge::new_session_id();
+    let log = logging_bridge::init(&roots, &session);
+    logging_bridge::install_panic_hook(log.clone(), session.clone());
+
     // ⭐ 持久化层：一个实例，模块共用（v6 纪律①）
     let db = match init_db() {
         Ok(db) => TodoDb::Ready(db),
@@ -465,7 +475,14 @@ fn main() {
             mcp: Arc::new(Mutex::new(McpManager::new())),
         })
         .manage(db)
+        // ⭐ 日志（IPC 命令要用 —— 前端不自己写文件，单一写入者）
+        .manage(logging_bridge::AppLog(log.clone()))
+        .manage(logging_bridge::SessionId(session.clone()))
         .invoke_handler(tauri::generate_handler![
+            // ⭐ 日志（前端 console 的 error/warn 走这里落盘）
+            logging_bridge::log_write,
+            logging_bridge::log_session_id,
+            logging_bridge::log_dir,
             greet,
             get_version,
             list_agents,
@@ -543,7 +560,13 @@ fn main() {
         }
     }
 
-    app.run(|_app, _event| {
+    app.run(move |_app, event| {
+            // ⭐ **正常退出才写 `session_end`** —— 没有这条，下次启动会把它当崩溃。
+            //    反过来说：这里**永远不会**在「被强杀」时执行，那正是哨兵能工作的前提。
+            if let tauri::RunEvent::Exit = event {
+                logging_bridge::write_session_end(&log, &session);
+            }
+
             // ⭐ **不跟浏览器窗口的生命周期对齐**（2026-10-17 煊定）。
             //
             // > 「浏览器进程没必要纠结跟 legion 生命周期对齐。**让用户自己关吧。**」

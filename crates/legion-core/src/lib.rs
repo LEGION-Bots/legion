@@ -66,6 +66,14 @@ pub mod ports;
 pub mod db;
 pub mod paths;
 
+/// ⭐ **日志** —— 前后端统一 JSONL，崩溃也留证据。
+///
+/// 判据：**崩溃诊断是平台能力**（所有 agent / 所有模块都要），而且必须能单测 ——
+/// 放壳里就等于放弃验证「强杀时不丢」这件事（那正是 ides 的病）。
+///
+/// ⚠️ 内部只用 `File` 直写，**绝不包 `BufWriter` / `non_blocking`**（见模块文档）。
+pub mod logging;
+
 /// ⭐ **Todo** —— 用户的待办（本地「用户 + 多 agent」协作看板）。
 ///
 /// 三层实体 `group → list → item`；四个智能视图**全是查询不是字段**。
