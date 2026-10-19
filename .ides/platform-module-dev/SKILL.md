@@ -257,7 +257,8 @@ type Selection =
 | **i18n 校验挂了** | 夹具假数据（"买猫粮"）被当成 UI 文案 | 登记进 `scripts/check-i18n.mjs` 的 `EXEMPT_FILES`；⚠️ 只豁免 `mock.ts`，组件不豁免 |
 | **纯函数里写中文** | `dueLabel` 直接返回「今天」 | 改成**注入文案参数**（`labels: DueLabels`），纯函数不碰 i18n |
 | ⭐⭐ **"点了没反应"**（输入框闪一下就没了） | 真实点击后**浏览器做自己的焦点转移**：click 里把 button 换成 input，原 button 没了 ⇒ 焦点被移走 ⇒ input 刚 focus 就 blur ⇒ `onblur` 触发提交（名字没变）⇒ 自动关闭。**全程 3ms，肉眼看不见** | ① 触发按钮加 `onmousedown={e => e.preventDefault()}` 阻止焦点转移；② `onblur` 加 **200ms 保护期**（刚打开就被 blur = 浏览器抢焦点，忽略）；③ `focusOnMount` 用 `setTimeout(focus, 0)` 补第二枪 |
-| ⭐⭐ **Tauri 里 HTML5 拖放完全不触发** | `tauri.conf.json` 的 `dragDropEnabled` **默认 true** —— Tauri 把 OS 级拖放接管了，web 的 `dragstart`/`drop` 根本不派发 | 加 `"dragDropEnabled": false`。⚠️ 副作用：从 Finder 拖文件进窗口失效（legion 目前没这功能） |
+| ⭐⭐⭐ **Tauri 里能拖、能高亮，但松手不生效** | **WKWebView 不派发 `drop`**（`dragstart`/`dragover`/`preventDefault` 全走到了，就是没 drop）。⚠️ `dragDropEnabled: false` **在 macOS 上无效** —— 那是 **Windows** 才需要的开关；macOS 的 `onDragDropEvent` 根本没实现 | ⭐ **改用 Pointer Events 自己实现**：`pointerdown` 记起点 → 移动超 5px 进拖拽（否则算点击）→ `pointermove` 用 `elementFromPoint` + `[data-group-id]` 找落点 → `pointerup` 提交。不碰 `draggable`/`dataTransfer`，跟引擎无关。⭐ **附带好处：这个能用 CDP 真实鼠标事件测** |
+| ⭐⭐ **双击改名，输入框聚焦失败**（点 ✎ 却能成） | `renaming` 一个状态**同时驱动两个输入框**（左树 `.rename-input` + 内容区 `.title-input`），两个都 `focusOnMount` ⇒ **互相抢焦点**，来回拉锯 4 次，通常标题那个赢 | `renaming` 加 `focus: "tree" \| "title"`，**只有触发源那一个**允许抢焦点，另一个完全不碰 |
 
 ---
 
@@ -306,8 +307,17 @@ el.dispatchEvent(new DragEvent("dragstart"))  // ❌ 直接送达 handler，被�
 **判据**：这个功能**依赖焦点 / 拖放 / 命中测试**吗？
 依赖 ⇒ 必须真实点击。只验"状态变了没有" ⇒ 合成事件够用。
 
-⚠️ 还有一层：**Tauri 专属的行为（拖放拦截、原生菜单、窗口事件）快通道结构上验不了**，
-必须人肉慢通道。别拿快通道的绿当交付凭据。
+### ⭐ 破局：用 Pointer Events，让快通道能真测
+
+HTML5 拖放在 WKWebView 里不可靠，而且**合成 `DragEvent` 测不出来**。
+改 Pointer Events 之后，CDP 的 `Input.dispatchMouseEvent`（mousePressed/mouseMoved/mouseReleased）
+**跟用户真实拖拽走同一条路径** —— 快通道就能真验慢通道的行为。
+
+⇒ **遇到"慢通道专有行为"时，先想能不能换个技术实现让它变成"通用行为"**，
+比"每次都要人肉验"划算得多。
+
+⚠️ 但仍有结构上限：**Tauri 专属行为（原生菜单、窗口事件、文件对话框）快通道验不了**，
+那部分必须人肉。别拿快通道的绿当交付凭据。
 
 ⚠️ **慢通道（真 SQLite + 文件系统）agent 验不了**（macOS WKWebView 无 CDP）——
 那是人肉活，要明说。
