@@ -105,6 +105,7 @@ docs/research/
 | 2026-10-13 | `market/` | [活体案例 aredink.com](market/2026-10-13-aredink-case.md) | 注册资本 50 万 / 社保 0 人 / 只持营业执照，在卖 ¥23.99 月会员 —— 标准路径是通的 |
 | 2026-10-13 | `legal/` | [DeepSeek 商用条款](legal/2026-10-13-deepseek-upstream-terms.md) | 明文允许「应用集成、服务外部用户」；禁止「转售 API 能力本身」 |
 | 2026-10-13 | `legal/` | [中国合规三条线](legal/2026-10-13-china-compliance-three-lines.md) | 电信业务自营只需备案；生成式 AI 走「登记」；支付只要商户号 |
+| 2026-10-19 | `tech/` | [Thunderbird ISPDB / autoconfig](tech/2026-10-19-thunderbird-autoconfig-ispdb.md) | 解决「配置发现」不解决「认证」：填邮箱地址 ⇒ 自动给 IMAP/SMTP 配置，省掉裸表单 |
 
 ## 7. 与 business.md 的关系（2026-10-19 拆分完成）
 
