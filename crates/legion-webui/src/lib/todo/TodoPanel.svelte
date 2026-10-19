@@ -45,6 +45,7 @@
     GROUP_ICON,
     LIST_ICON,
     NEW_GROUP_ICON,
+    NEW_LIST_ICON,
     RESTORE_ICON,
     SMART_ICONS,
     TRASH_ICON,
@@ -775,7 +776,46 @@
       -->
       <div class="groups-scroll">
       {#if tree.groups.length > 0}
-        <div class="tsec">{t().todo.sections.groups}</div>
+        <!--
+          ⭐ 标题 = 这一区的管理者 ⇒ 「新建」按钮就长在标题旁（煊 2026-10-19）。
+          «分组» 管的是组 ⇒ 这里是「新建组」。
+          ⚠️ 之前挪到底栏，用户看到的是"左栏底下的按钮"，认知对不上哪一区。
+        -->
+        <div class="tsec">
+          <span>{t().todo.sections.groups}</span>
+          <button
+            class="tsec-add"
+            onclick={() => beginCreate("group")}
+            title={t().todo.actions.newGroup}
+            aria-label={t().todo.actions.newGroup}
+          >
+            {@html NEW_GROUP_ICON}
+          </button>
+        </div>
+        {#if creating === "group"}
+          <div class="tnew-in inset">
+            <input
+              class="tnew-input"
+              type="text"
+              bind:value={newName}
+              placeholder={t().todo.actions.newGroupPlaceholder}
+              aria-label={t().todo.actions.newGroup}
+              onkeydown={(e) => {
+                if (e.key === "Enter") void submitCreate();
+                else if (e.key === "Escape") cancelCreate();
+              }}
+            />
+            <button
+              class="tnew-ok"
+              disabled={!newName.trim() || submitting}
+              onclick={() => void submitCreate()}
+              title="Enter">{t().todo.actions.createConfirm}</button
+            >
+            <button class="tnew-x" onclick={cancelCreate} title="Esc">
+              {t().todo.actions.createCancel}
+            </button>
+          </div>
+        {/if}
         {#each tree.groups as entry (entry.group.id)}
           {@const isOpen = !collapsed.has(entry.group.id)}
           <!--
@@ -888,10 +928,45 @@
         data-group-id={UNGROUPED_ZONE}
       >
         <!--
-          ⭐ 标题**常显**（2026-10-19）：这一区固定占 5 条高度，
+          ⭐ 标题**常显**（2026-10-19）：这一区有 5 条的最小高度，
           空的时候如果没有标题，就是一大块没标识的空白 —— 用户看不出这是拖放区。
+          ⭐ «未分组» 管的是没归属的 list ⇒ 这里的「+」= 新建列表（新建的本来就进未分组）。
         -->
-        <div class="tsec">{t().todo.sections.ungrouped}</div>
+        <div class="tsec">
+          <span>{t().todo.sections.ungrouped}</span>
+          <button
+            class="tsec-add"
+            onclick={() => beginCreate("list")}
+            title={t().todo.actions.newList}
+            aria-label={t().todo.actions.newList}
+          >
+            {@html NEW_LIST_ICON}
+          </button>
+        </div>
+        {#if creating === "list"}
+          <div class="tnew-in inset">
+            <input
+              class="tnew-input"
+              type="text"
+              bind:value={newName}
+              placeholder={t().todo.actions.newListPlaceholder}
+              aria-label={t().todo.actions.newList}
+              onkeydown={(e) => {
+                if (e.key === "Enter") void submitCreate();
+                else if (e.key === "Escape") cancelCreate();
+              }}
+            />
+            <button
+              class="tnew-ok"
+              disabled={!newName.trim() || submitting}
+              onclick={() => void submitCreate()}
+              title="Enter">{t().todo.actions.createConfirm}</button
+            >
+            <button class="tnew-x" onclick={cancelCreate} title="Esc">
+              {t().todo.actions.createCancel}
+            </button>
+          </div>
+        {/if}
         {#if tree.ungrouped.length === 0}
           <!-- 空态：说清这块地是干什么用的（它是"拖出去"的落点） -->
           <div class="zone-hint">{t().todo.drag.dropHere}</div>
@@ -934,63 +1009,21 @@
         {/if}
       </div>
       </div>
-      <!-- ═══ 底部新建区（学 MS To Do：钉在左栏最下面）═══
-           [＋ 新建列表] [⊞]
-           ⚠️ 点一下就地变输入框，不弹窗、不跳页 —— 新建这种动作越轻越好 -->
-      <div class="tnew">
-        {#if creating}
-          <div class="tnew-in">
-            <input
-              class="tnew-input"
-              type="text"
-              bind:value={newName}
-              placeholder={creating === "list"
-                ? t().todo.actions.newListPlaceholder
-                : t().todo.actions.newGroupPlaceholder}
-              aria-label={creating === "list"
-                ? t().todo.actions.newList
-                : t().todo.actions.newGroup}
-              onkeydown={(e) => {
-                if (e.key === "Enter") void submitCreate();
-                else if (e.key === "Escape") cancelCreate();
-              }}
-            />
-            <button
-              class="tnew-ok"
-              disabled={!newName.trim() || submitting}
-              onclick={() => void submitCreate()}
-              title="Enter"
-            >
-              {t().todo.actions.createConfirm}
-            </button>
-            <button class="tnew-x" onclick={cancelCreate} title="Esc">
-              {t().todo.actions.createCancel}
-            </button>
-          </div>
-        {:else}
-          <button class="tnew-btn" onclick={() => beginCreate("list")}>
-            <span class="plus">＋</span>{t().todo.actions.newList}
-          </button>
-          <!-- 组：图标按钮（宽度紧，跟 MS To Do 一样只用图标 + 无障碍名） -->
-          <button
-            class="tnew-btn icon"
-            onclick={() => beginCreate("group")}
-            title={t().todo.actions.newGroup}
-            aria-label={t().todo.actions.newGroup}
-          >
-            {@html NEW_GROUP_ICON}
-          </button>
-          <!-- ⭐ 废纸篓入口：固定的，不是数据驱动的组（core 的 groups() 已排除它） -->
-          <button
-            class="tnew-btn icon"
-            class:on={todoStore.selection.kind === "trash"}
-            onclick={() => todoStore.select({ kind: "trash" })}
-            title={t().todo.trash.title}
-            aria-label={t().todo.trash.title}
-          >
-            {@html TRASH_ICON}
-          </button>
-        {/if}
+      <!--
+        ═══ 底栏 = **独立功能区**（煊 2026-10-19）═══
+        ⚠️ 「新建列表 / 新建组」已经挪到各自的区块标题旁 ——
+           那两件事属于「分组」「未分组」这两个区，不属于底栏。
+        这里只放**不属于任何一区**的独立功能（废纸篓，将来还有别的）。
+      -->
+      <div class="tfoot">
+        <button
+          class="tfoot-btn"
+          class:on={todoStore.selection.kind === "trash"}
+          onclick={() => todoStore.select({ kind: "trash" })}
+          title={t().todo.trash.title}
+        >
+          <span class="ic">{@html TRASH_ICON}</span>{t().todo.trash.title}
+        </button>
         {#if writeError}
           <!-- ⚠️ 写库失败必须看得见（点完没反应 = 用户会反复点，造出重复数据） -->
           <div class="tnew-err" role="alert">{writeError}</div>
@@ -1406,7 +1439,13 @@
   /* ═══ 左树底部：新建列表 / 新建组 ═══
      学 MS To Do：钉在最下面，不随树滚动。
      ⚠️ 留白只归这一处（padding-top + margin-top），别在 `.tnav` 上再加 padBottom。 */
-  .tnew {
+  /**
+   * 底栏 = **独立功能区**（煊 2026-10-19）。
+   *
+   * ⚠️ 这里**不放**「新建列表 / 新建组」—— 它们属于各自区块，按钮在区块标题上。
+   * 只放不属于任何一区的独立功能：废纸篓，将来还有别的。
+   */
+  .tfoot {
     flex: 0 0 auto;
     margin-top: 8px;
     padding-top: 8px;
@@ -1418,6 +1457,43 @@
     align-items: center;
   }
 
+  /** 功能栏按钮：图标 + 文字，整行可点 */
+  .tfoot-btn {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    padding: 6px 8px;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--text-3);
+    font: inherit;
+    font-size: var(--fs-meta);
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .tfoot-btn:hover {
+    background: var(--hover);
+    color: var(--text-1);
+  }
+
+  .tfoot-btn.on {
+    background: var(--accent-soft);
+    color: var(--text-1);
+  }
+
+  .tfoot-btn .ic {
+    display: grid;
+    place-items: center;
+  }
+
+  .tfoot-btn :global(svg) {
+    width: 15px;
+    height: 15px;
+  }
+
   /** 写库失败：占满整行，红字。**不许静默** —— 只在真出错时出现 */
   .tnew-err {
     flex: 1 0 100%;
@@ -1426,51 +1502,6 @@
     line-height: 1.4;
     padding: 2px 2px 0;
     word-break: break-word;
-  }
-
-  .tnew-btn {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    height: 30px;
-    padding: 0 8px;
-    border: 0;
-    border-radius: 6px;
-    background: transparent;
-    color: var(--text-3);
-    font: inherit;
-    font-size: var(--fs-meta);
-    cursor: pointer;
-    min-width: 0;
-  }
-
-  .tnew-btn:hover {
-    background: var(--hover);
-    color: var(--text-1);
-  }
-
-  /* 列表按钮吃掉剩余宽度；组按钮只占图标宽 */
-  .tnew-btn:not(.icon) {
-    flex: 1;
-  }
-
-  .tnew-btn.icon {
-    flex: 0 0 auto;
-    width: 30px;
-    justify-content: center;
-    padding: 0;
-  }
-
-  .tnew-btn :global(svg) {
-    width: 15px;
-    height: 15px;
-  }
-
-  .tnew-btn .plus {
-    font-size: 15px;
-    line-height: 1;
-    /* ＋ 是文字符号，需要微调基线才对得上图标 */
-    transform: translateY(-0.5px);
   }
 
   /* 输入态：就地展开，不弹窗、不跳页 */
@@ -1534,11 +1565,66 @@
     color: var(--text-1);
   }
 
+  /**
+   * 区块标题 —— ⭐ 现在它是**这一区的管理行**（煊 2026-10-19）：
+   * 左边是区名，右边是「新建」按钮（分组 → 新建组，未分组 → 新建列表）。
+   *
+   * 判据：**标题管这一区，按钮就该长在标题上。**
+   * 之前把按钮放底栏，用户看到的是"左栏底下的按钮"，认知对不上哪一区。
+   */
   .tsec {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
     font-size: var(--fs-label);
     color: var(--text-5);
     letter-spacing: 0.06em;
     padding: 10px 8px 5px;
+  }
+
+  /**
+   * 标题旁的「+」—— flat、平时很淡、hover 才明显。
+   * ⚠️ 它常驻在标题行上，做得太重会抢标题的视觉重量；
+   *    但也不能太淡（`.45` 是下限，再淡就等于没这个功能）。
+   */
+  .tsec-add {
+    flex: 0 0 auto;
+    display: grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    /**
+     * ⚠️ 这是**用户要用的功能入口**，不是装饰（2026-10-19 截图复核后调深）。
+     *
+     * 一开始写 `color: --text-5` + `opacity: .45` ——
+     * 小区标题本身就是淡灰，再加一层透明度叠加，实测截图里**几乎看不见**。
+     *
+     * 现在的做法：颜色用 `--text-3`（比标题深一档），不额外降透明度。
+     * 这样"平时看得见、不抢标题"，hover 时才变深 + 出背景。
+     */
+    color: var(--text-3);
+    cursor: pointer;
+    transition: background 120ms ease, color 120ms ease;
+  }
+
+  .tsec-add:hover {
+    background: var(--hover);
+    color: var(--text-1);
+  }
+
+  .tsec-add :global(svg) {
+    width: 14px;
+    height: 14px;
+  }
+
+  /** 就地创建输入框（在区块里，左右跟列表行对齐） */
+  .tnew-in.inset {
+    padding: 2px 8px 6px;
   }
 
   /**

@@ -50,6 +50,14 @@ export const LIST_ICON = `<svg ${SVG_ATTRS}><path d="M8 6h13M8 12h13M8 18h13"/><
 export const NEW_GROUP_ICON = `<svg ${SVG_ATTRS}><rect x="3" y="3" width="6" height="6" rx="1.2"/><rect x="12.5" y="3" width="6" height="6" rx="1.2"/><rect x="3" y="12.5" width="6" height="6" rx="1.2"/><path d="M15.5 15.5v5M13 18h5"/></svg>`;
 
 /**
+ * 新建列表：三条横线 + 加号。
+ *
+ * ⚠️ 跟 [`NEW_GROUP_ICON`] 形状分明（那个是"多个方块 + 加号"）——
+ * 两个按钮挨在不同区块的标题上，图标一样就分不清点哪个。
+ */
+export const NEW_LIST_ICON = `<svg ${SVG_ATTRS}><path d="M8 6h13M8 12h13M8 18h9"/><path d="M15.5 15.5v5M13 18h5"/></svg>`;
+
+/**
  * 改名（铅笔）。
  *
  * ⚠️ 放在内容区标题右边，是 **flat** 按钮（无底无边，平时很淡）——
