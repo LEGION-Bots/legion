@@ -1,0 +1,786 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>legion UI · email/v1 · 极简邮箱客户端（timeline 卡片流）</title>
+<!--
+  ════════════════════════════════════════════════════════════════
+  email/v1 · 极简邮箱客户端 —— md 作前端层
+
+  ## 这一稿要验什么
+
+    1. 三栏：左侧（写邮件 + 文件夹 + 联系人）｜ 中间（timeline 卡片流）｜ 右侧（全文详情）
+    2. 联系人视图 = timeline 卡片流（daisyUI timeline-vertical 风格）
+       ⚠️ 最新在上、最旧在下 —— 这是**收件箱顺序**，不是聊天流
+    3. 文件夹视图 = 把邮件当 md 原文看
+    4. 写邮件 = md 编辑器（front matter 承接收件人 / H1 作 subject）
+    5. 每个 card 点 detail → 回到全文
+
+  ## 已定的判据（煊 10-19 拍）
+
+    ⭐ md 只是【用户体验前端层】 —— 不是存储原语，不参与举证
+    ⭐ 发送时：解析 front matter → H1 兜底 subject → 正文 md 渲染成 HTML
+    ⭐ H1 留在正文里不去掉（重复一次不难看，少一步处理少一处出错）
+    ⭐ @handle 只在前置元数据区解析，正文里的 @ 是纯文本
+
+  ## 底子
+    token 抄自 crates/legion-webui/src/app.css；
+    timeline 结构参考 daisyUI timeline-vertical（start / middle / end + box）。
+  ════════════════════════════════════════════════════════════════
+-->
+<style>
+:root{
+  color-scheme: light dark;
+  --bg: light-dark(#e6e6ea, #08080a);
+  --sunken-2: light-dark(#ebebee, #0d0d11);
+  --sunken: light-dark(#f0f0f3, #101015);
+  --app-bg: light-dark(#f4f4f7, #0f0f13);
+  --pane: light-dark(#f9f9fb, #14141a);
+  --pane-2: light-dark(#ffffff, #1c1c23);
+  --hover: light-dark(#eef0f4, #23232b);
+  --border-soft: light-dark(#ededf0, #202027);
+  --border: light-dark(#e2e2e7, #232329);
+  --border-strong: light-dark(#d4d4da, #2a2a33);
+  --border-hi: light-dark(#b8b8c2, #3a3a45);
+  --text-1: light-dark(#16161c, #e6e6ec);
+  --text-2: light-dark(#4a4a55, #a5a5b1);
+  --text-3: light-dark(#6b6b75, #8f8f99);
+  --text-4: light-dark(#8a8a94, #6b6b75);
+  --text-5: light-dark(#a8a8b2, #4d4d57);
+  --accent: light-dark(#9c6400, #f5a524);
+  --accent-soft: light-dark(rgba(156,100,0,.12), rgba(245,165,36,.14));
+  --accent-hi: light-dark(rgba(156,100,0,.2), rgba(245,165,36,.18));
+  --accent-line: light-dark(rgba(156,100,0,.45), rgba(245,165,36,.45));
+  --ok: light-dark(#1e7a44, #6fae86);
+  --ok-bg: light-dark(rgba(30,122,68,.09), rgba(111,174,134,.1));
+  --ok-line: light-dark(rgba(30,122,68,.35), #2b4536);
+  --danger: light-dark(#c0392b, #e06c75);
+  --danger-bg: light-dark(rgba(192,57,43,.08), rgba(224,108,117,.1));
+  --danger-line: light-dark(rgba(192,57,43,.35), #452b2b);
+  --info: light-dark(#1a6f9c, #8fc6e0);
+  --info-bg: light-dark(rgba(26,111,156,.07), rgba(143,198,224,.08));
+  --info-line: light-dark(rgba(26,111,156,.35), #2c3a45);
+  --purple: light-dark(#7c4dbb, #b28fe8);
+  --purple-bg: light-dark(rgba(124,77,187,.09), rgba(178,143,232,.1));
+  --purple-line: light-dark(rgba(124,77,187,.32), #3a2d4d);
+  --shadow-pop: light-dark(0 10px 28px rgba(0,0,0,.18), 0 10px 28px rgba(0,0,0,.55));
+  --shadow-card: light-dark(0 12px 32px rgba(0,0,0,.1), 0 18px 48px rgba(0,0,0,.45));
+  --r-win:14px; --r-pane:12px; --r-item:10px; --r-sm:8px; --r-bubble:12px;
+  --fs-base:13px; --font-sans:-apple-system,BlinkMacSystemFont,"PingFang SC","Helvetica Neue",Arial,sans-serif;
+  --font-mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  --fw-normal:400; --fw-medium:500; --fw-strong:600;
+}
+:root[data-theme="light"]{ color-scheme:light; }
+:root[data-theme="dark"]{ color-scheme:dark; }
+
+*{ box-sizing:border-box; margin:0; padding:0; }
+body{ background:var(--bg); color:var(--text-1); font-family:var(--font-sans); font-size:var(--fs-base); -webkit-font-smoothing:antialiased; }
+.page{ max-width:1560px; margin:0 auto; padding:30px 34px 90px; }
+
+.phead{ margin-bottom:24px; }
+.kicker{ display:inline-block; font-size:11px; letter-spacing:.08em; color:var(--accent); background:var(--accent-soft); border:1px solid var(--accent-line); padding:3px 9px; border-radius:99px; margin-bottom:12px; }
+.phead h1{ font-size:22px; font-weight:var(--fw-strong); letter-spacing:-.01em; }
+.phead .sub{ margin-top:9px; font-size:13px; color:var(--text-2); line-height:1.7; max-width:1000px; }
+.phead .sub b{ color:var(--text-1); font-weight:var(--fw-strong); }
+.theme-bar{ display:flex; gap:8px; align-items:center; margin-top:14px; }
+.theme-bar span{ font-size:11.5px; color:var(--text-4); }
+.theme-bar button{ padding:5px 12px; border-radius:var(--r-sm); border:1px solid var(--border-strong); background:var(--pane); color:var(--text-2); font:inherit; font-size:11.5px; cursor:pointer; }
+.theme-bar button.on{ background:var(--accent-soft); color:var(--accent); border-color:var(--accent-line); font-weight:var(--fw-strong); }
+
+section{ margin-top:40px; }
+.sec-h{ display:flex; align-items:baseline; gap:12px; margin-bottom:6px; }
+.sec-n{ width:22px; height:22px; flex:0 0 22px; border-radius:7px; display:grid; place-items:center; font-size:11.5px; font-weight:var(--fw-strong); background:var(--accent-soft); color:var(--accent); border:1px solid var(--accent-line); }
+.sec-h h2{ font-size:16px; font-weight:var(--fw-strong); }
+.sec-sub{ font-size:12.5px; color:var(--text-3); line-height:1.7; margin:0 0 16px 34px; max-width:1080px; }
+.sec-sub b{ color:var(--text-1); }
+code{ font-family:var(--font-mono); font-size:11.5px; }
+.sec-sub code{ background:var(--sunken); border:1px solid var(--border); border-radius:5px; padding:1px 5px; color:var(--text-2); }
+
+/* ══════════ 窗口壳 ══════════ */
+.win{ border-radius:var(--r-win); overflow:hidden; background:var(--app-bg); box-shadow:var(--shadow-card), 0 0 0 1px var(--border-strong); }
+.win-bar{ height:34px; display:flex; align-items:center; gap:8px; padding:0 12px; background:var(--sunken); border-bottom:1px solid var(--border); }
+.win-bar .dots{ display:flex; gap:6px; }
+.win-bar .dots i{ width:11px; height:11px; border-radius:50%; display:block; }
+.win-bar .dots i:nth-child(1){ background:#ff5f57; }
+.win-bar .dots i:nth-child(2){ background:#febc2e; }
+.win-bar .dots i:nth-child(3){ background:#28c840; }
+.win-bar .title{ font-size:11.5px; color:var(--text-3); margin-left:6px; }
+.win-bar .spacer{ flex:1; }
+.win-bar .badge{ font-size:10.5px; color:var(--text-4); border:1px solid var(--border-strong); border-radius:99px; padding:2px 8px; }
+
+/* ══════════ 三栏 ══════════ */
+.app{ display:grid; grid-template-columns:216px 396px minmax(0,1fr); height:660px; }
+
+/* ── 左栏 ── */
+.rail{ border-right:1px solid var(--border); background:var(--sunken); display:flex; flex-direction:column; overflow:hidden; }
+.rail-top{ padding:12px; }
+.btn-write{ width:100%; display:flex; align-items:center; justify-content:center; gap:7px; padding:9px 10px; border-radius:var(--r-item); border:1px solid var(--accent-line); background:var(--accent-soft); color:var(--accent); font:inherit; font-size:12.5px; font-weight:var(--fw-strong); cursor:pointer; }
+.btn-write:hover{ background:var(--accent-hi); }
+.rail-sec{ padding:0 8px; margin-top:6px; }
+.rail-cap{ font-size:10px; letter-spacing:.09em; color:var(--text-5); padding:0 6px 6px; text-transform:uppercase; }
+.folder{ display:flex; align-items:center; gap:8px; padding:6px 8px; border-radius:7px; font-size:12px; color:var(--text-2); cursor:pointer; }
+.folder:hover{ background:var(--hover); }
+.folder.on{ background:var(--pane-2); color:var(--text-1); font-weight:var(--fw-medium); box-shadow:0 1px 2px rgba(0,0,0,.06); }
+.folder .ic{ width:14px; text-align:center; color:var(--text-4); font-size:11px; }
+.folder .cnt{ margin-left:auto; font-size:10.5px; color:var(--text-4); }
+.folder.on .cnt{ color:var(--accent); }
+
+.rail-div{ height:1px; background:var(--border); margin:10px 12px; }
+
+.contacts{ flex:1; overflow-y:auto; padding:0 8px 12px; }
+.person{ display:flex; align-items:center; gap:9px; padding:6px 8px; border-radius:8px; cursor:pointer; }
+.person:hover{ background:var(--hover); }
+.person.on{ background:var(--pane-2); box-shadow:0 1px 2px rgba(0,0,0,.06); }
+.av{ width:26px; height:26px; flex:0 0 26px; border-radius:50%; display:grid; place-items:center; font-size:11px; font-weight:var(--fw-strong); color:#fff; }
+.pn{ min-width:0; flex:1; }
+.pn b{ display:block; font-size:12px; font-weight:var(--fw-medium); color:var(--text-1); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.pn span{ display:block; font-size:10.5px; color:var(--text-4); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; margin-top:1px; }
+.person .dot-unread{ width:6px; height:6px; border-radius:50%; background:var(--accent); flex:0 0 6px; }
+
+/* ── 中栏 ── */
+.mid{ border-right:1px solid var(--border); background:var(--pane); display:flex; flex-direction:column; overflow:hidden; }
+.mid-head{ padding:11px 14px; border-bottom:1px solid var(--border); display:flex; align-items:center; gap:9px; }
+.mid-head .who{ display:flex; align-items:center; gap:8px; min-width:0; }
+.mid-head .who b{ font-size:13px; font-weight:var(--fw-strong); }
+.mid-head .who span{ font-size:11px; color:var(--text-4); }
+.mid-head .tabs{ margin-left:auto; display:flex; gap:2px; background:var(--sunken); border-radius:7px; padding:2px; }
+.mid-head .tabs button{ border:0; background:transparent; font:inherit; font-size:10.5px; color:var(--text-4); padding:3px 8px; border-radius:5px; cursor:pointer; }
+.mid-head .tabs button.on{ background:var(--pane-2); color:var(--text-1); font-weight:var(--fw-medium); box-shadow:0 1px 2px rgba(0,0,0,.07); }
+
+.stream{ flex:1; overflow-y:auto; padding:16px 16px 16px 10px; }
+
+/* ══════════ timeline（daisyUI timeline-vertical 风格）══════════ */
+.tl{ list-style:none; display:flex; flex-direction:column; }
+.tl li{ display:grid; grid-template-columns:52px 22px minmax(0,1fr); align-items:start; }
+.tl-time{ font-size:10.5px; color:var(--text-4); text-align:right; padding-top:11px; padding-right:4px; line-height:1.4; letter-spacing:-.01em; }
+.tl-time b{ display:block; color:var(--text-3); font-weight:var(--fw-medium); font-size:11px; }
+.tl-mid{ position:relative; align-self:stretch; display:flex; justify-content:center; }
+.tl-mid::before{ content:""; position:absolute; top:0; bottom:0; left:50%; width:2px; margin-left:-1px; background:var(--border-strong); }
+.tl li:first-child .tl-mid::before{ top:15px; }
+.tl li:last-child .tl-mid::before{ bottom:calc(100% - 15px); }
+.tl-dot{ position:relative; z-index:1; width:11px; height:11px; margin-top:10px; border-radius:50%; background:var(--pane); border:2.5px solid var(--border-hi); }
+.tl li.unread .tl-dot{ border-color:var(--accent); box-shadow:0 0 0 3px var(--accent-soft); }
+.tl li.mine .tl-dot{ border-color:var(--purple); }
+
+.tl-box{ margin:0 0 12px 8px; border:1px solid var(--border); background:var(--pane-2); border-radius:var(--r-bubble); padding:10px 12px; cursor:pointer; transition:border-color .12s, box-shadow .12s; }
+.tl-box:hover{ border-color:var(--border-hi); box-shadow:0 2px 8px rgba(0,0,0,.06); }
+.tl li.on .tl-box{ border-color:var(--accent-line); box-shadow:0 0 0 2px var(--accent-soft); }
+.tlb-top{ display:flex; align-items:center; gap:7px; margin-bottom:4px; }
+.tlb-top b{ font-size:11.5px; font-weight:var(--fw-strong); color:var(--text-1); }
+.tlb-top .at{ font-size:10.5px; color:var(--text-4); }
+.tlb-top .flags{ margin-left:auto; display:flex; gap:4px; align-items:center; }
+.tlb-sub{ font-size:12px; font-weight:var(--fw-medium); color:var(--text-1); margin-bottom:3px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.tlb-body{ font-size:11.5px; color:var(--text-3); line-height:1.55; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+.tlb-foot{ display:flex; gap:6px; margin-top:7px; flex-wrap:wrap; }
+.tagx{ font-size:10px; padding:1.5px 6px; border-radius:5px; border:1px solid var(--border); color:var(--text-4); background:var(--sunken); }
+.tagx.att{ color:var(--info); border-color:var(--info-line); background:var(--info-bg); }
+.tagx.imp{ color:var(--danger); border-color:var(--danger-line); background:var(--danger-bg); }
+.detail-btn{ margin-left:auto; font-size:10px; color:var(--text-4); border:1px solid var(--border); background:var(--pane); border-radius:5px; padding:1px 7px; cursor:pointer; font-family:inherit; }
+.detail-btn:hover{ color:var(--accent); border-color:var(--accent-line); }
+
+/* ── 右栏：全文 ── */
+.detail{ background:var(--pane); display:flex; flex-direction:column; overflow:hidden; }
+.d-head{ padding:13px 18px; border-bottom:1px solid var(--border); }
+.d-h1{ font-size:15px; font-weight:var(--fw-strong); letter-spacing:-.01em; margin-bottom:8px; }
+.d-meta{ display:flex; align-items:center; gap:8px; font-size:11px; color:var(--text-4); flex-wrap:wrap; }
+.d-meta .chip{ display:inline-flex; align-items:center; gap:4px; border:1px solid var(--border); background:var(--sunken); border-radius:99px; padding:1.5px 8px; font-size:10.5px; color:var(--text-3); }
+.d-meta .chip.h{ color:var(--accent); border-color:var(--accent-line); background:var(--accent-soft); font-family:var(--font-mono); }
+.d-body{ flex:1; overflow-y:auto; padding:18px 22px 26px; }
+
+/* 渲染后的邮件正文（模拟邮件里看到的样子） */
+.mailbody{ font-size:12.5px; line-height:1.72; color:var(--text-2); max-width:640px; }
+.mailbody h1{ font-size:18px; color:var(--text-1); font-weight:var(--fw-strong); padding-bottom:7px; border-bottom:1px solid var(--border); margin:0 0 14px; }
+.mailbody h2{ font-size:14px; color:var(--text-1); font-weight:var(--fw-strong); margin:20px 0 8px; }
+.mailbody p{ margin:0 0 11px; }
+.mailbody b{ color:var(--text-1); }
+.mailbody a{ color:var(--accent); text-decoration:none; border-bottom:1px solid var(--accent-line); }
+.mailbody ul{ margin:0 0 11px; padding-left:20px; }
+.mailbody li{ margin-bottom:4px; }
+.mailbody table{ border-collapse:collapse; margin:12px 0; font-size:11.5px; }
+.mailbody th,.mailbody td{ border:1px solid var(--border-strong); padding:5px 11px; text-align:left; }
+.mailbody th{ background:var(--sunken); font-weight:var(--fw-strong); color:var(--text-1); }
+.mailbody blockquote{ margin:14px 0; padding:8px 13px; border-left:3px solid var(--border-hi); background:var(--sunken); color:var(--text-3); font-size:11.5px; border-radius:0 6px 6px 0; }
+.mailbody hr{ border:0; border-top:1px solid var(--border); margin:18px 0; }
+.mailbody .sig{ color:var(--text-4); font-size:11.5px; }
+
+/* 原文/渲染切换 */
+.srcview{ font-family:var(--font-mono); font-size:11.5px; line-height:1.75; color:var(--text-2); white-space:pre-wrap; word-break:break-word; }
+.srcview .fm{ color:var(--purple); }
+.srcview .at{ color:var(--accent); }
+.srcview .h1{ color:var(--ok); }
+.srcview .fence{ color:var(--text-5); }
+.viewtoggle{ display:flex; gap:2px; background:var(--sunken); border-radius:7px; padding:2px; margin-left:auto; }
+.viewtoggle button{ border:0; background:transparent; font:inherit; font-size:10.5px; color:var(--text-4); padding:3px 9px; border-radius:5px; cursor:pointer; }
+.viewtoggle button.on{ background:var(--pane-2); color:var(--text-1); font-weight:var(--fw-medium); box-shadow:0 1px 2px rgba(0,0,0,.07); }
+
+/* ══════════ 写邮件 / md 编辑器 ══════════ */
+.compose{ display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); height:520px; }
+.cp-pane{ display:flex; flex-direction:column; overflow:hidden; border-right:1px solid var(--border); }
+.cp-pane:last-child{ border-right:0; background:var(--pane); }
+.cp-bar{ padding:9px 14px; border-bottom:1px solid var(--border); display:flex; align-items:center; gap:8px; font-size:11px; color:var(--text-4); }
+.cp-bar b{ color:var(--text-2); font-weight:var(--fw-medium); }
+.cp-bar .right{ margin-left:auto; display:flex; gap:6px; }
+.cp-bar .right button{ font:inherit; font-size:10.5px; padding:3px 10px; border-radius:5px; border:1px solid var(--border-strong); background:var(--pane); color:var(--text-3); cursor:pointer; }
+.cp-bar .right button.pri{ background:var(--accent-soft); border-color:var(--accent-line); color:var(--accent); font-weight:var(--fw-strong); }
+.editor{ flex:1; overflow-y:auto; padding:14px 16px; font-family:var(--font-mono); font-size:12px; line-height:1.85; white-space:pre-wrap; word-break:break-word; color:var(--text-1); }
+.editor .fm{ color:var(--purple); }
+.editor .at{ color:var(--accent); font-weight:var(--fw-strong); }
+.editor .h1{ color:var(--ok); font-weight:var(--fw-strong); }
+.editor .dim{ color:var(--text-4); }
+
+/* front matter 解析结果 */
+.chips{ display:flex; flex-wrap:wrap; gap:6px; padding:10px 14px; border-bottom:1px solid var(--border); background:var(--sunken); align-items:center; }
+.chips .lbl{ font-size:10px; color:var(--text-5); letter-spacing:.06em; }
+.chip-at{ display:inline-flex; align-items:center; gap:4px; font-size:11px; padding:2px 9px; border-radius:99px; border:1px solid var(--accent-line); background:var(--accent-soft); color:var(--accent); font-weight:var(--fw-medium); }
+.chip-at i{ font-style:normal; font-size:10px; opacity:.65; }
+.chip-at .addr{ color:var(--text-4); font-weight:var(--fw-normal); font-family:var(--font-mono); font-size:10px; }
+
+/* ══════════ 说明卡 ══════════ */
+.notes{ margin-top:22px; display:grid; grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); gap:14px; }
+.note{ border:1px solid var(--border); background:var(--pane); border-radius:var(--r-pane); padding:14px 16px; }
+.note h4{ font-size:12.5px; font-weight:var(--fw-strong); margin-bottom:8px; display:flex; align-items:center; gap:6px; }
+.note p{ font-size:11.5px; color:var(--text-3); line-height:1.72; }
+.note p + p{ margin-top:7px; }
+.note b{ color:var(--text-1); }
+.note code{ background:var(--sunken); border:1px solid var(--border); border-radius:5px; padding:1px 5px; color:var(--text-2); }
+.note.warn{ border-color:var(--danger-line); background:var(--danger-bg); }
+.note.warn h4{ color:var(--danger); }
+.note.ok{ border-color:var(--ok-line); background:var(--ok-bg); }
+.note.ok h4{ color:var(--ok); }
+.note.info{ border-color:var(--info-line); background:var(--info-bg); }
+.note.info h4{ color:var(--info); }
+</style>
+</head>
+<body>
+<div class="page">
+
+  <div class="phead">
+    <span class="kicker">legion design · feature / email</span>
+    <h1>v1 · 极简邮箱客户端 —— md 作前端层</h1>
+    <div class="sub">
+      三栏：<b>左（写邮件 + 文件夹 + 联系人）｜ 中（timeline 卡片流）｜ 右（全文详情）</b>。
+      md 只是<b>写邮件时的输入法</b>，发送时转成标准 HTML 邮件 —— 邮件栈一行不用改。
+    </div>
+    <div class="theme-bar">
+      <span>主题</span>
+      <button id="btn-light" onclick="setTheme('light')">浅色</button>
+      <button id="btn-dark" onclick="setTheme('dark')">深色</button>
+      <button id="btn-auto" class="on" onclick="setTheme('auto')">跟随系统</button>
+    </div>
+  </div>
+
+  <!-- ══════════ 1. 联系人视图（timeline 卡片流）══════════ -->
+  <section>
+    <div class="sec-h"><span class="sec-n">1</span><h2>联系人视图 —— timeline 卡片流</h2></div>
+    <div class="sec-sub">
+      daisyUI <code>timeline-vertical</code> 的结构：<code>start</code>（时间）/ <code>middle</code>（节点 + 连线）/ <code>end</code>（卡片）。
+      <b>最新在上、最旧在下</b> —— 这是<b>收件箱顺序</b>，不是聊天流（聊天是新消息在下、往下滚）。
+    </div>
+
+    <div class="win">
+      <div class="win-bar">
+        <div class="dots"><i></i><i></i><i></i></div>
+        <div class="title">legion · 邮件</div>
+        <div class="spacer"></div>
+        <div class="badge">joe@acme.com · IMAP 已连接</div>
+      </div>
+
+      <div class="app">
+        <!-- ── 左栏 ── -->
+        <div class="rail">
+          <div class="rail-top">
+            <button class="btn-write" onclick="document.getElementById('compose-sec').scrollIntoView({behavior:'smooth'})">
+              <span>✎</span> 写邮件
+            </button>
+          </div>
+
+          <div class="rail-sec">
+            <div class="rail-cap">文件夹</div>
+            <div class="folder"><span class="ic">▤</span> 收件箱 <span class="cnt">12</span></div>
+            <div class="folder"><span class="ic">✦</span> 星标 <span class="cnt">3</span></div>
+            <div class="folder"><span class="ic">➤</span> 已发送</div>
+            <div class="folder"><span class="ic">✎</span> 草稿 <span class="cnt">2</span></div>
+            <div class="folder"><span class="ic">▣</span> 归档</div>
+          </div>
+
+          <div class="rail-div"></div>
+
+          <div class="rail-sec" style="padding-bottom:4px">
+            <div class="rail-cap">联系人</div>
+          </div>
+          <div class="contacts">
+            <div class="person on">
+              <div class="av" style="background:light-dark(#2f6fbf,#4a7fbf)">J</div>
+              <div class="pn"><b>Joe Smith</b><span>后天下午的会</span></div>
+              <div class="dot-unread"></div>
+            </div>
+            <div class="person">
+              <div class="av" style="background:light-dark(#8a5cc4,#7b5aa8)">B</div>
+              <div class="pn"><b>Boss</b><span>Q3 报告已收到</span></div>
+            </div>
+            <div class="person">
+              <div class="av" style="background:light-dark(#1e7a44,#3d7f57)">A</div>
+              <div class="pn"><b>Alice Chen</b><span>Re: 合同条款</span></div>
+            </div>
+            <div class="person">
+              <div class="av" style="background:light-dark(#b0731a,#a37b3a)">T</div>
+              <div class="pn"><b>Tom Wang</b><span>下周的排期</span></div>
+            </div>
+            <div class="person">
+              <div class="av" style="background:light-dark(#6b6b75,#565660)">S</div>
+              <div class="pn"><b>Support</b><span>自动发送，请勿回复</span></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- ── 中栏：timeline ── -->
+        <div class="mid">
+          <div class="mid-head">
+            <div class="who">
+              <div class="av" style="width:22px;height:22px;flex:0 0 22px;font-size:10px;background:light-dark(#2f6fbf,#4a7fbf)">J</div>
+              <b>Joe Smith</b>
+              <span>· 7 封</span>
+            </div>
+            <div class="tabs">
+              <button class="on">全部</button>
+              <button>附件</button>
+            </div>
+          </div>
+
+          <div class="stream">
+            <ul class="tl">
+
+              <li class="unread on">
+                <div class="tl-time"><b>10:24</b>今天</div>
+                <div class="tl-mid"><span class="tl-dot"></span></div>
+                <div class="tl-box">
+                  <div class="tlb-top"><b>Joe Smith</b><span class="at">joe@acme.com</span>
+                    <span class="flags"><span class="tagx imp">重要</span></span>
+                  </div>
+                  <div class="tlb-sub">Re: 后天下午的会</div>
+                  <div class="tlb-body">那就 14:00，我订了公司对面的咖啡厅。合同副本我带纸质版。</div>
+                  <div class="tlb-foot">
+                    <span class="tagx">收件人 我</span>
+                    <button class="detail-btn">detail ↗</button>
+                  </div>
+                </div>
+              </li>
+
+              <li class="mine">
+                <div class="tl-time"><b>09:58</b>今天</div>
+                <div class="tl-mid"><span class="tl-dot"></span></div>
+                <div class="tl-box">
+                  <div class="tlb-top"><b>我</b><span class="at">xuan@legion.local</span></div>
+                  <div class="tlb-sub">Re: 后天下午的会</div>
+                  <div class="tlb-body">14:00 或 15:30 都行，看你的档期。顺便把上次的报价单带过来。</div>
+                  <div class="tlb-foot">
+                    <span class="tagx">已发送</span>
+                    <button class="detail-btn">detail ↗</button>
+                  </div>
+                </div>
+              </li>
+
+              <li>
+                <div class="tl-time"><b>昨天</b>18:02</div>
+                <div class="tl-mid"><span class="tl-dot"></span></div>
+                <div class="tl-box">
+                  <div class="tlb-top"><b>Joe Smith</b><span class="at">joe@acme.com</span></div>
+                  <div class="tlb-sub">Re: 后天下午的会</div>
+                  <div class="tlb-body">那我们先定下午。上午我还有个供应商会，可能拖堂。</div>
+                  <div class="tlb-foot">
+                    <span class="tagx">收件人 我</span>
+                    <button class="detail-btn">detail ↗</button>
+                  </div>
+                </div>
+              </li>
+
+              <li>
+                <div class="tl-time"><b>昨天</b>17:40</div>
+                <div class="tl-mid"><span class="tl-dot"></span></div>
+                <div class="tl-box">
+                  <div class="tlb-top"><b>我</b><span class="at">xuan@legion.local</span></div>
+                  <div class="tlb-sub">后天下午的会</div>
+                  <div class="tlb-body">Hi Joe：我想约你后天下午见面谈生意，在公司对面的咖啡厅。</div>
+                  <div class="tlb-foot">
+                    <span class="tagx">已发送</span>
+                    <span class="tagx att">📎 报价单.pdf</span>
+                    <button class="detail-btn">detail ↗</button>
+                  </div>
+                </div>
+              </li>
+
+              <li>
+                <div class="tl-time"><b>10-17</b>11:20</div>
+                <div class="tl-mid"><span class="tl-dot"></span></div>
+                <div class="tl-box">
+                  <div class="tlb-top"><b>Joe Smith</b><span class="at">joe@acme.com</span></div>
+                  <div class="tlb-sub">Re: 合同条款</div>
+                  <div class="tlb-body">法务那边过了，只有第 4.2 条想再确认一下付款节点。</div>
+                  <div class="tlb-foot">
+                    <span class="tagx">收件人 我</span>
+                    <span class="tagx att">📎 合同_v3.docx</span>
+                    <button class="detail-btn">detail ↗</button>
+                  </div>
+                </div>
+              </li>
+
+              <li>
+                <div class="tl-time"><b>10-17</b>09:05</div>
+                <div class="tl-mid"><span class="tl-dot"></span></div>
+                <div class="tl-box">
+                  <div class="tlb-top"><b>我</b><span class="at">xuan@legion.local</span></div>
+                  <div class="tlb-sub">合同条款</div>
+                  <div class="tlb-body">附件是修订后的 v3，付款节点按上次电话里说的改了。</div>
+                  <div class="tlb-foot">
+                    <span class="tagx">已发送</span>
+                    <button class="detail-btn">detail ↗</button>
+                  </div>
+                </div>
+              </li>
+
+            </ul>
+          </div>
+        </div>
+
+        <!-- ── 右栏：全文详情 ── -->
+        <div class="detail">
+          <div class="d-head">
+            <div class="d-h1">Re: 后天下午的会</div>
+            <div class="d-meta">
+              <span class="chip">Joe Smith &lt;joe@acme.com&gt;</span>
+              <span>→</span>
+              <span class="chip">我</span>
+              <span>· 今天 10:24</span>
+              <div class="viewtoggle">
+                <button class="on">渲染</button>
+                <button>md 原文</button>
+              </div>
+            </div>
+          </div>
+          <div class="d-body">
+            <div class="mailbody">
+              <h1>后天下午的会</h1>
+              <p>那就 <b>14:00</b>，我订了公司对面的咖啡厅。</p>
+
+              <table>
+                <thead><tr><th>时间</th><th>备注</th></tr></thead>
+                <tbody>
+                  <tr><td>14:00</td><td>已订位</td></tr>
+                  <tr><td>15:30</td><td>如推迟则用这个</td></tr>
+                </tbody>
+              </table>
+
+              <p>合同副本我带<b>纸质版</b>，你带签字页就行。</p>
+
+              <blockquote>
+                2026-10-19 09:58 你写道：<br>
+                14:00 或 15:30 都行，看你的档期。顺便把上次的报价单带过来。
+              </blockquote>
+
+              <hr>
+              <p class="sig">Joe Smith · Acme Corp.<br>joe@acme.com · +86 138 **** 2231</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="notes">
+      <div class="note info">
+        <h4>◆ timeline 是这个视图的关键</h4>
+        <p>连线把一封封邮件串成<b>一条时间轴</b>，但不合并它们 —— 每张卡片仍是<b>一封独立的邮件</b>（可单点 detail）。</p>
+        <p>这正是「视觉折叠、数据原子」：<b>折叠只发生在渲染层</b>。</p>
+      </div>
+      <div class="note">
+        <h4>◆ 节点颜色 = 方向</h4>
+        <p>灰点 = 收到（对方发来）｜<b style="color:var(--accent)">琥珀点</b> = 未读｜<b style="color:var(--purple)">紫点</b> = 我发出。</p>
+        <p>右侧卡片就是「这一封」的摘要，不是会话摘要 —— 所以永远不会出现「这条摘要指的是哪封」的歧义。</p>
+      </div>
+      <div class="note warn">
+        <h4>⚠ 同一封邮件会出现在多个联系人视图</h4>
+        <p>一封 <code>To: Joe / Cc: Boss</code> 的邮件，在 Joe 的视图和 Boss 的视图里<b>都会出现</b>。</p>
+        <p>这不是 bug（它确实同时属于两个人），但要让人不困惑 —— 所以卡片上标了「收件人 / 抄送」，说明<b>以什么身份收到的</b>。</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══════════ 2. 文件夹视图（md 原文）══════════ -->
+  <section>
+    <div class="sec-h"><span class="sec-n">2</span><h2>文件夹视图 —— 把邮件当 md 看</h2></div>
+    <div class="sec-sub">
+      文件夹是<b>按存储位置</b>看：一封封，不按人聚合。<b>这里能直接看到 md 原文</b> —— 因为收到的邮件会生成一份 md 视图（原始 MIME 另存，随时可展开）。
+    </div>
+
+    <div class="win">
+      <div class="win-bar">
+        <div class="dots"><i></i><i></i><i></i></div>
+        <div class="title">legion · 邮件 · 收件箱</div>
+        <div class="spacer"></div>
+        <div class="badge">12 封未读</div>
+      </div>
+
+      <div class="app">
+        <div class="rail">
+          <div class="rail-top">
+            <button class="btn-write"><span>✎</span> 写邮件</button>
+          </div>
+          <div class="rail-sec">
+            <div class="rail-cap">文件夹</div>
+            <div class="folder on"><span class="ic">▤</span> 收件箱 <span class="cnt">12</span></div>
+            <div class="folder"><span class="ic">✦</span> 星标 <span class="cnt">3</span></div>
+            <div class="folder"><span class="ic">➤</span> 已发送</div>
+            <div class="folder"><span class="ic">✎</span> 草稿 <span class="cnt">2</span></div>
+            <div class="folder"><span class="ic">▣</span> 归档</div>
+          </div>
+          <div class="rail-div"></div>
+          <div class="rail-sec" style="padding-bottom:4px"><div class="rail-cap">联系人</div></div>
+          <div class="contacts">
+            <div class="person"><div class="av" style="background:light-dark(#2f6fbf,#4a7fbf)">J</div><div class="pn"><b>Joe Smith</b><span>后天下午的会</span></div></div>
+            <div class="person"><div class="av" style="background:light-dark(#8a5cc4,#7b5aa8)">B</div><div class="pn"><b>Boss</b><span>Q3 报告已收到</span></div></div>
+            <div class="person"><div class="av" style="background:light-dark(#1e7a44,#3d7f57)">A</div><div class="pn"><b>Alice Chen</b><span>Re: 合同条款</span></div></div>
+          </div>
+        </div>
+
+        <!-- 文件列表 -->
+        <div class="mid">
+          <div class="mid-head">
+            <div class="who"><b>收件箱</b><span>· 按时间</span></div>
+            <div class="tabs"><button class="on">全部</button><button>未读</button></div>
+          </div>
+          <div class="stream" style="padding:8px">
+            <div class="tl-box on" style="margin:0 0 4px">
+              <div class="tlb-top"><b>Joe Smith</b><span class="at">今天 10:24</span><span class="flags"><span class="tagx imp">重要</span></span></div>
+              <div class="tlb-sub">Re: 后天下午的会</div>
+              <div class="tlb-body">那就 14:00，我订了公司对面的咖啡厅…</div>
+            </div>
+            <div class="tl-box" style="margin:0 0 4px">
+              <div class="tlb-top"><b>Boss</b><span class="at">今天 09:12</span></div>
+              <div class="tlb-sub">Q3 报告已收到</div>
+              <div class="tlb-body">收下了，本周例会上简单过一下重点…</div>
+            </div>
+            <div class="tl-box" style="margin:0 0 4px">
+              <div class="tlb-top"><b>Alice Chen</b><span class="at">昨天 20:31</span></div>
+              <div class="tlb-sub">Re: 合同条款</div>
+              <div class="tlb-body">第 4.2 条我同意你们的改法…</div>
+              <div class="tlb-foot"><span class="tagx att">📎 合同_v3_signed.pdf</span></div>
+            </div>
+            <div class="tl-box" style="margin:0 0 4px">
+              <div class="tlb-top"><b>Support</b><span class="at">昨天 03:00</span></div>
+              <div class="tlb-sub">Q3 报告已发布</div>
+              <div class="tlb-body">各位好，Q3 数据已更新，请查看…</div>
+            </div>
+            <div class="tl-box" style="margin:0 0 4px">
+              <div class="tlb-top"><b>Tom Wang</b><span class="at">10-17 15:44</span></div>
+              <div class="tlb-sub">下周的排期</div>
+              <div class="tlb-body">排期表更新了，你那边周四空吗…</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- md 原文 -->
+        <div class="detail">
+          <div class="d-head">
+            <div class="d-h1">Re: 后天下午的会</div>
+            <div class="d-meta">
+              <span class="chip">Joe Smith &lt;joe@acme.com&gt;</span>
+              <span>· 今天 10:24</span>
+              <div class="viewtoggle">
+                <button>渲染</button>
+                <button class="on">md 原文</button>
+                <button>原始 MIME</button>
+              </div>
+            </div>
+          </div>
+          <div class="d-body">
+<div class="srcview"><span class="fm">---
+from: Joe Smith &lt;joe@acme.com&gt;
+to: 我 &lt;xuan@legion.local&gt;
+date: 2026-10-19T10:24:00+08:00
+subject: "Re: 后天下午的会"
+labels: [work, 约见]
+---</span>
+
+<span class="h1"># 后天下午的会</span>
+
+那就 **14:00**，我订了公司对面的咖啡厅。
+
+| 时间 | 备注 |
+|---|---|
+| 14:00 | 已订位 |
+| 15:30 | 如推迟则用这个 |
+
+合同副本我带**纸质版**，你带签字页就行。
+
+&gt; 2026-10-19 09:58 你写道：
+&gt; 14:00 或 15:30 都行，看你的档期。
+
+---
+
+Joe Smith · Acme Corp.
+joe@acme.com · +86 138 **** 2231</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="notes">
+      <div class="note ok">
+        <h4>✓ 收到的邮件也长这样 —— 但底下还压着原始 MIME</h4>
+        <p>md 是我们<b>生成的视图</b>，不是存储格式。点「原始 MIME」随时能看到完整 header：<code>Message-ID</code> / <code>In-Reply-To</code> / <code>References</code> / <code>DKIM-Signature</code>。</p>
+        <p>对账、举证、审计只认那一层。</p>
+      </div>
+      <div class="note info">
+        <h4>◆ 两种视图，同一份数据</h4>
+        <p><b>联系人视图</b> = 按人聚合的时间轴（timeline）<br>
+           <b>文件夹视图</b> = 按存储位置，一封封</p>
+        <p>切换视图不改变任何数据，只是换个排序和分组。</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══════════ 3. 写邮件 · md 编辑器 ══════════ -->
+  <section id="compose-sec">
+    <div class="sec-h"><span class="sec-n">3</span><h2>写邮件 —— md 编辑器</h2></div>
+    <div class="sec-sub">
+      左边写 md，右边实时看到<b>对方收到的样子</b>。front matter 承接收件人 / 抄送，<b>H1 自动作 subject</b>（也可在 front matter 显式覆盖）。
+    </div>
+
+    <div class="win">
+      <div class="win-bar">
+        <div class="dots"><i></i><i></i><i></i></div>
+        <div class="title">legion · 写邮件</div>
+        <div class="spacer"></div>
+        <div class="badge">md → HTML · 发送时转换</div>
+      </div>
+
+      <div class="compose">
+        <!-- 编辑区 -->
+        <div class="cp-pane">
+          <div class="cp-bar">
+            <b>未命名.md</b>
+            <span>· 草稿已自动保存</span>
+            <div class="right"><button>存草稿</button><button class="pri">发送</button></div>
+          </div>
+          <div class="chips">
+            <span class="lbl">解析结果</span>
+            <span class="chip-at">@joe <span class="addr">Joe Smith &lt;joe@acme.com&gt;</span></span>
+            <span class="chip-at" style="color:var(--purple);border-color:var(--purple-line);background:var(--purple-bg)">cc @boss <span class="addr">Boss &lt;boss@acme.com&gt;</span></span>
+            <span class="chip-at" style="color:var(--info);border-color:var(--info-line);background:var(--info-bg)">bcc @wife <span class="addr">Wife &lt;wife@home.com&gt;</span></span>
+          </div>
+          <div class="editor"><span class="fm">---
+to:
+  - "<span class="at">@joe</span>"
+cc:
+  - "<span class="at">@boss</span>"
+bcc:
+  - "<span class="at">@wife</span>"
+---</span>
+
+<span class="h1"># 后天下午的会</span>
+
+Hi Joe:
+
+我想约你后天下午见面谈生意，在公司对面的咖啡厅。
+
+| 时间 | 备注 |
+|---|---|
+| 14:00 | 首选 |
+| 15:30 | 备选 |
+
+**请带上合同副本。**
+
+<span class="dim">&gt; 引用 2026-10-18 Joe 的原话：
+&gt; 那我们先定下午。</span>
+
+祝好，
+煊
+          </div>
+        </div>
+
+        <!-- 预览 -->
+        <div class="cp-pane">
+          <div class="cp-bar">
+            <b>预览</b>
+            <span>· 已套主题 CSS 并内联</span>
+            <div class="right" style="font-size:10px;color:var(--text-5)">Outlook / Gmail 安全区</div>
+          </div>
+          <div class="d-body" style="flex:1;overflow-y:auto">
+            <div class="mailbody">
+              <h1>后天下午的会</h1>
+              <p>Hi Joe:</p>
+              <p>我想约你后天下午见面谈生意，在公司对面的咖啡厅。</p>
+              <table>
+                <thead><tr><th>时间</th><th>备注</th></tr></thead>
+                <tbody>
+                  <tr><td>14:00</td><td>首选</td></tr>
+                  <tr><td>15:30</td><td>备选</td></tr>
+                </tbody>
+              </table>
+              <p><b>请带上合同副本。</b></p>
+              <blockquote>引用 2026-10-18 Joe 的原话：<br>那我们先定下午。</blockquote>
+              <p class="sig">祝好，<br>煊</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="notes">
+      <div class="note">
+        <h4>◆ 为什么 md 里 front matter 的值要加引号</h4>
+        <p><code>subject: Re: 后天下午的会</code> 会让 YAML 炸 —— 冒号被当成 mapping。</p>
+        <p>⇒ <b>所有字符串值强制加引号</b>（实测踩过）。</p>
+      </div>
+      <div class="note info">
+        <h4>◆ @ 只在前置区解析</h4>
+        <p>front matter 里的 <code>@joe</code> 变成收件人（高亮成 chip）；<b>正文里的 <code>@Joe</code> 是纯文本</b>，不会变收件人。</p>
+        <p>⚠️ 视觉上必须区分开，否则用户会以为两处是一回事。</p>
+      </div>
+      <div class="note warn">
+        <h4>⚠ 表格必须套 inline style</h4>
+        <p>md 渲染出来是裸 <code>&lt;table&gt;</code>，在 Outlook 里会挤成一坨。发送前要过一遍 CSS 内联（外链 CSS 会被邮件客户端剥离）。</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══════════ 4. 设计说明 ══════════ -->
+  <section>
+    <div class="sec-h"><span class="sec-n">4</span><h2>这一稿的分层与边界</h2></div>
+    <div class="notes" style="margin-top:14px">
+      <div class="note ok">
+        <h4>✓ md 只是前端层</h4>
+        <p><code>md 编辑器</code> → 发送时转换 → <code>标准 HTML 邮件</code>。</p>
+        <p>md <b>不参与传输、不参与举证</b>，只是「写邮件时的输入法」。邮件栈一行不用改，外部世界完全无感。</p>
+      </div>
+      <div class="note">
+        <h4>◆ 三个视图，一份数据</h4>
+        <p><b>联系人视图</b>：timeline 时间轴（按人聚合）<br>
+           <b>文件夹视图</b>：按存储位置，一封封<br>
+           <b>全文详情</b>：这一封的完整内容</p>
+        <p>切换不改数据，只换排序 / 分组 / 粒度。</p>
+      </div>
+      <div class="note warn">
+        <h4>⚠ 待拍的三个问题</h4>
+        <p>① <b>@handle 要固化</b>：发送后把解析出的真实地址存进那封邮件，否则联系人一改，旧邮件收件人就变了。</p>
+        <p>② <b>引用别人的 HTML</b>：回复时原 HTML 要原样包住、不改写，md 编辑器里当只读引用区。</p>
+        <p>③ <b>同一封邮件跨联系人重复</b>：卡片要标清「以什么身份收到（to / cc / bcc）」。</p>
+      </div>
+    </div>
+  </section>
+
+</div>
+
+<script>
+function setTheme(mode){
+  const root = document.documentElement;
+  if(mode === 'auto'){ root.removeAttribute('data-theme'); }
+  else { root.setAttribute('data-theme', mode); }
+  ['light','dark','auto'].forEach(m => {
+    document.getElementById('btn-' + m).classList.toggle('on', m === mode);
+  });
+}
+// 默认跟随系统
+setTheme('auto');
+</script>
+</body>
+</html>
