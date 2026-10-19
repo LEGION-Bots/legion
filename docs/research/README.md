@@ -106,6 +106,7 @@ docs/research/
 | 2026-10-13 | `legal/` | [DeepSeek 商用条款](legal/2026-10-13-deepseek-upstream-terms.md) | 明文允许「应用集成、服务外部用户」；禁止「转售 API 能力本身」 |
 | 2026-10-13 | `legal/` | [中国合规三条线](legal/2026-10-13-china-compliance-three-lines.md) | 电信业务自营只需备案；生成式 AI 走「登记」；支付只要商户号 |
 | 2026-10-19 | `tech/` | [Thunderbird ISPDB / autoconfig](tech/2026-10-19-thunderbird-autoconfig-ispdb.md) | 解决「配置发现」不解决「认证」：填邮箱地址 ⇒ 自动给 IMAP/SMTP 配置，省掉裸表单 |
+| 2026-10-19 | `tech/` | [md 邮件的渲染管线](tech/2026-10-19-md-email-render-pipeline.md) | 邮件不能外链 CSS；写一份主题 CSS + 发送前 premailer 内联，实测全通 |
 
 ## 7. 与 business.md 的关系（2026-10-19 拆分完成）
 
