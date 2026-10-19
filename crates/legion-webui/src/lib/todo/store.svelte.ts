@@ -169,6 +169,35 @@ function createTodoStore() {
     return created;
   }
 
+  /**
+   * 改名。返回 `false` = 没改成（空名字 / id 不存在）。
+   *
+   * ⚠️ 空名字不该报错弹窗 —— 用户点确认时名字是空的，期望就是"算了"。
+   * 但**也不能写进库**（左树会多一条空白行）。
+   */
+  async function renameList(id: string, name: string) {
+    const ok = await ipc.call("renameTodoList", { id, name });
+    if (ok) await refresh();
+    return ok;
+  }
+
+  async function renameGroup(id: string, name: string) {
+    const ok = await ipc.call("renameTodoGroup", { id, name });
+    if (ok) await refresh();
+    return ok;
+  }
+
+  /**
+   * 把列表移进某个组；`groupId = null` ⇒ 变成孤儿列表。
+   *
+   * ⚠️ 这是**事后治理**：只做归属，不做组内排序、不做右键菜单（煊 2026-10-19）。
+   */
+  async function moveList(id: string, groupId: string | null) {
+    const ok = await ipc.call("moveTodoList", { id, groupId });
+    if (ok) await refresh();
+    return ok;
+  }
+
   async function patchItem(id: string, patch: TodoItemPatch) {
     await ipc.call("updateTodoItem", { id, patch });
     await refresh();
@@ -218,6 +247,9 @@ function createTodoStore() {
     createItem,
     createList,
     createGroup,
+    renameList,
+    renameGroup,
+    moveList,
     patchItem,
     toggleDone,
     deleteItem,

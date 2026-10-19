@@ -296,6 +296,18 @@ export const mockHandlers: MockHandlers = {
     await maybeDelay();
     return todoMockHandlers.queryTodoItems(args);
   },
+  renameTodoList: async (args) => {
+    await maybeDelay();
+    return todoMockHandlers.renameTodoList(args);
+  },
+  renameTodoGroup: async (args) => {
+    await maybeDelay();
+    return todoMockHandlers.renameTodoGroup(args);
+  },
+  moveTodoList: async (args) => {
+    await maybeDelay();
+    return todoMockHandlers.moveTodoList(args);
+  },
   createTodoGroup: async (args) => {
     await maybeDelay();
     return todoMockHandlers.createTodoGroup(args);

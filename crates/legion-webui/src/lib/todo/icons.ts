@@ -49,5 +49,13 @@ export const LIST_ICON = `<svg ${SVG_ATTRS}><path d="M8 6h13M8 12h13M8 18h13"/><
  */
 export const NEW_GROUP_ICON = `<svg ${SVG_ATTRS}><rect x="3" y="3" width="6" height="6" rx="1.2"/><rect x="12.5" y="3" width="6" height="6" rx="1.2"/><rect x="3" y="12.5" width="6" height="6" rx="1.2"/><path d="M15.5 15.5v5M13 18h5"/></svg>`;
 
+/**
+ * 改名（铅笔）。
+ *
+ * ⚠️ 放在内容区标题右边，是 **flat** 按钮（无底无边，平时很淡）——
+ * 它常驻在那儿，做得太重会跟标题抢视觉重量。
+ */
+export const EDIT_ICON = `<svg ${SVG_ATTRS}><path d="M12.5 4.5l3 3L7 16H4v-3l8.5-8.5z"/><path d="M11 6l3 3"/></svg>`;
+
 // ⚠️ 折叠箭头**没有**放在这里：它现在是 `.tgrp::after` 用 CSS 画的
 // （2026-10-18：原本是个 17px 的小按钮，点不到；改成整行可点 + 伪元素画箭头）。

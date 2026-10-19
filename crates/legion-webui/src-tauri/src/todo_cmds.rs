@@ -45,6 +45,34 @@ pub fn list_todo_tree(db: State<'_, TodoDb>) -> Result<serde_json::Value, String
     Ok(serde_json::json!({ "groups": groups, "lists": lists }))
 }
 
+/// 给列表改名。返回 `false` = 没改（空名字 / id 不存在）。
+#[tauri::command]
+pub fn rename_todo_list(db: State<'_, TodoDb>, id: String, name: String) -> Result<bool, String> {
+    let db = db.get()?;
+    todo::rename_list(db, &id, &name).map_err(err)
+}
+
+/// 给组改名。同上。
+#[tauri::command]
+pub fn rename_todo_group(db: State<'_, TodoDb>, id: String, name: String) -> Result<bool, String> {
+    let db = db.get()?;
+    todo::rename_group(db, &id, &name).map_err(err)
+}
+
+/// 把列表移到某个组；`groupId = null` ⇒ **变成孤儿列表**。
+///
+/// ⚠️ 「不改归属」不需要用这条命令表达 —— 调用方**不调它**就是不改。
+/// 所以这里没有第三态，`Option` 只表示「进哪组 / 变孤儿」。
+#[tauri::command]
+pub fn move_todo_list(
+    db: State<'_, TodoDb>,
+    id: String,
+    group_id: Option<String>,
+) -> Result<bool, String> {
+    let db = db.get()?;
+    todo::move_list(db, &id, group_id.as_deref()).map_err(err)
+}
+
 /// ⭐ **查条目 —— 唯一的读入口**。
 ///
 /// 「智能视图」和「某个列表」**共用这一条**：前者不填 `listId`，

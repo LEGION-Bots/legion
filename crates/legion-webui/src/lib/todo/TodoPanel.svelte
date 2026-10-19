@@ -40,7 +40,7 @@
     type TodoSmartView,
   } from "./model";
   import { todoStore, type TodoSelection } from "./store.svelte";
-  import { GROUP_ICON, LIST_ICON, NEW_GROUP_ICON, SMART_ICONS } from "./icons";
+  import { EDIT_ICON, GROUP_ICON, LIST_ICON, NEW_GROUP_ICON, SMART_ICONS } from "./icons";
 
   // ⚠️ 「现在」只在挂载时取一次，别在渲染里反复取系统时间（会让 dueLabel 抖动）
   let nowMs = $state(Date.now());
@@ -78,6 +78,79 @@
     newName = "";
   }
 
+  // ── 改名（双击左树条目 / 点标题旁的 ✎）──
+  //
+  // ⚠️ 用一个状态表达「哪一项正在改名」，左树和内容区标题**共用它** ——
+  // 所以在左树双击改名时，内容区标题也跟着变输入框，反之亦然。
+  // 拆成两个状态一定会出现"两处同时可编辑"（同一份数据两个输入框）。
+  let renaming = $state<{ kind: "list" | "group"; id: string } | null>(null);
+  let renameDraft = $state("");
+
+  function beginRename(kind: "list" | "group", id: string, current: string) {
+    renaming = { kind, id };
+    renameDraft = current;
+  }
+
+  function cancelRename() {
+    renaming = null;
+    renameDraft = "";
+  }
+
+  /**
+   * 提交改名。
+   *
+   * ⚠️ 名字没变 ⇒ **什么都不做**（不写库、不刷新）。
+   * 否则每双击一下就触发一次写 + 一次全量刷新，纯浪费，而且会让左树闪。
+   */
+  async function submitRename(current: string) {
+    const target = renaming;
+    if (!target) return;
+    const name = renameDraft.trim();
+    if (!name || name === current) {
+      cancelRename();
+      return;
+    }
+    try {
+      if (target.kind === "list") await todoStore.renameList(target.id, name);
+      else await todoStore.renameGroup(target.id, name);
+      writeError = null;
+    } catch (e) {
+      writeError = e instanceof Error ? e.message : String(e);
+    } finally {
+      cancelRename();
+    }
+  }
+
+  // ── 拖拽入组（事后治理，只改归属）──
+  //
+  // 判据（煊 2026-10-19）：**拖一下就够，不给右键菜单**。
+  // 拖到某个组 ⇒ 入组；拖到空白处（未分组区 / 树底部）⇒ 变孤儿列表。
+  let draggingListId = $state<string | null>(null);
+  /** 当前拖到哪个组上（只用来画高亮，不影响数据） */
+  let dropTargetGroupId = $state<string | null>(null);
+
+  function onDragStart(e: DragEvent, listId: string) {
+    draggingListId = listId;
+    if (e.dataTransfer) {
+      e.dataTransfer.effectAllowed = "move";
+      // ⚠️ Firefox 必须 setData 才会真的开始拖（不设就静默不动）
+      e.dataTransfer.setData("text/plain", listId);
+    }
+  }
+
+  async function dropInto(groupId: string | null) {
+    const id = draggingListId;
+    draggingListId = null;
+    dropTargetGroupId = null;
+    if (!id) return;
+    try {
+      await todoStore.moveList(id, groupId);
+      writeError = null;
+    } catch (e) {
+      writeError = e instanceof Error ? e.message : String(e);
+    }
+  }
+
   async function submitCreate() {
     const name = newName.trim();
     if (!name || submitting) return;
@@ -102,6 +175,30 @@
     if (sel.kind === "smart") return t().todo.views[sel.view];
     return todoStore.lists.find((l) => l.id === sel.id)?.name ?? "?";
   });
+
+  /**
+   * 当前选中的是列表时拿它的 id，否则 `null`。
+   *
+   * ⚠️ 「能不能改名」就看它 —— 智能视图是预置 query，没有名字可改。
+   */
+  const currentListId = $derived.by(() => {
+    const sel = todoStore.selection;
+    return sel.kind === "list" ? sel.id : null;
+  });
+
+  /**
+   * 改名输入框挂载即聚焦 + 全选。
+   *
+   * ⚠️ 光 `autofocus` 不可靠（Svelte 里动态插入的 input 拿不到焦点）。
+   * 全选是为了"直接打字就替换旧名字"—— 双击改名的常见意图就是"整个换掉"。
+   */
+  function focusOnMount(node: HTMLInputElement) {
+    // 等一帧：元素刚插入时还在布局阶段，立刻 focus 有时不生效
+    requestAnimationFrame(() => {
+      node.focus();
+      node.select();
+    });
+  }
 
   /**
    * ⭐ **所有视图都能切 list / board、都能切「只看未结束 / 看全部」**。
@@ -272,50 +369,178 @@
             箭头由 `::after` 画在**最右端**，只是视觉指示 ——
             不再是一个 17px 的小按钮（那种"点不到"的体验很差）。
           -->
-          <button
-            class="tgrp"
-            class:closed={!isOpen}
-            onclick={() => toggleGroup(entry.group.id)}
-            aria-expanded={isOpen}
+          <!--
+            ⭐ 组行 = 点击展开/收起 + **拖放目标**（把列表拖进来就入组）。
+            ⚠️ 拖放用 ondragover/ondrop，**不影响 onclick**（drag 不会触发 click）。
+          -->
+          <div
+            class="grow"
+            class:drop-on={dropTargetGroupId === entry.group.id}
+            role="groupdrop"
+            ondragover={(e) => {
+              if (!draggingListId) return;
+              // ⚠️ 不 preventDefault 就不算"可放下"，drop 永远不会触发
+              e.preventDefault();
+              if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+              dropTargetGroupId = entry.group.id;
+            }}
+            ondragleave={() => {
+              if (dropTargetGroupId === entry.group.id) dropTargetGroupId = null;
+            }}
+            ondrop={(e) => {
+              e.preventDefault();
+              void dropInto(entry.group.id);
+            }}
           >
-            <span class="ic" style="color:var({groupColorVar(entry.group.id)})">
-              {@html GROUP_ICON}
-            </span>
-            <span class="nm">{entry.group.name}</span>
-            <span class="n">{entry.lists.length}</span>
-          </button>
-          {#if isOpen}
-            {#each entry.lists as l (l.id)}
+            {#if renaming?.kind === "group" && renaming.id === entry.group.id}
+              <!-- 双击组名 ⇒ 就地改名 -->
+              <div class="tgrp editing">
+                <span class="ic" style="color:var({groupColorVar(entry.group.id)})">
+                  {@html GROUP_ICON}
+                </span>
+                <input
+                  class="rename-input"
+                  type="text"
+                  bind:value={renameDraft}
+                  aria-label={t().todo.actions.renameGroup}
+                  onkeydown={(e) => {
+                    if (e.key === "Enter") void submitRename(entry.group.name);
+                    else if (e.key === "Escape") cancelRename();
+                  }}
+                  onblur={() => void submitRename(entry.group.name)}
+                  use:focusOnMount
+                />
+              </div>
+            {:else}
               <button
-                class="titem child"
-                class:on={isActive({ kind: "list", id: l.id })}
-                onclick={() => todoStore.select({ kind: "list", id: l.id })}
+                class="tgrp"
+                class:closed={!isOpen}
+                onclick={() => toggleGroup(entry.group.id)}
+                ondblclick={() => beginRename("group", entry.group.id, entry.group.name)}
+                aria-expanded={isOpen}
+                title={t().todo.actions.renameHint}
               >
                 <span class="ic" style="color:var({groupColorVar(entry.group.id)})">
-                  {@html LIST_ICON}
+                  {@html GROUP_ICON}
                 </span>
-                <span class="nm">{l.name}</span>
-                <span class="n">{l.openCount}</span>
+                <span class="nm">{entry.group.name}</span>
+                <span class="n">{entry.lists.length}</span>
               </button>
+            {/if}
+          {#if isOpen}
+            {#each entry.lists as l (l.id)}
+              {#if renaming?.kind === "list" && renaming.id === l.id}
+                <div class="titem child editing">
+                  <span class="ic" style="color:var({groupColorVar(entry.group.id)})">
+                    {@html LIST_ICON}
+                  </span>
+                  <input
+                    class="rename-input"
+                    type="text"
+                    bind:value={renameDraft}
+                    aria-label={t().todo.actions.renameList}
+                    onkeydown={(e) => {
+                      if (e.key === "Enter") void submitRename(l.name);
+                      else if (e.key === "Escape") cancelRename();
+                    }}
+                    onblur={() => void submitRename(l.name)}
+                    use:focusOnMount
+                  />
+                </div>
+              {:else}
+                <button
+                  class="titem child"
+                  class:on={isActive({ kind: "list", id: l.id })}
+                  class:dragging={draggingListId === l.id}
+                  draggable="true"
+                  ondragstart={(e) => onDragStart(e, l.id)}
+                  ondragend={() => {
+                    draggingListId = null;
+                    dropTargetGroupId = null;
+                  }}
+                  onclick={() => todoStore.select({ kind: "list", id: l.id })}
+                  ondblclick={() => beginRename("list", l.id, l.name)}
+                  title={t().todo.actions.renameHint}
+                >
+                  <span class="ic" style="color:var({groupColorVar(entry.group.id)})">
+                    {@html LIST_ICON}
+                  </span>
+                  <span class="nm">{l.name}</span>
+                  <span class="n">{l.openCount}</span>
+                </button>
+              {/if}
             {/each}
           {/if}
+          </div>
         {/each}
       {/if}
 
-      {#if tree.ungrouped.length > 0}
-        <div class="tsec">{t().todo.sections.ungrouped}</div>
-        {#each tree.ungrouped as l (l.id)}
-          <button
-            class="titem"
-            class:on={isActive({ kind: "list", id: l.id })}
-            onclick={() => todoStore.select({ kind: "list", id: l.id })}
-          >
-            <span class="ic">{@html LIST_ICON}</span>
-            <span class="nm">{l.name}</span>
-            <span class="n">{l.openCount}</span>
-          </button>
-        {/each}
-      {/if}
+      <!--
+        ⭐ 「未分组」区 = **拖出来的落点**（把列表拖到这里就脱离所有组）。
+        ⚠️ 即使**一个未分组列表都没有**，这一区也要存在 —— 否则用户没法把列表拖出来
+        （拖到空白处得有块地能接）。所以它不受 `ungrouped.length > 0` 限制，
+        只是空的时候没有标题。
+      -->
+      <div
+        class="ungrouped-zone"
+        class:drop-on={dropTargetGroupId === "__ungrouped__"}
+        role="groupdrop"
+        ondragover={(e) => {
+          if (!draggingListId) return;
+          e.preventDefault();
+          if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+          dropTargetGroupId = "__ungrouped__";
+        }}
+        ondragleave={() => {
+          if (dropTargetGroupId === "__ungrouped__") dropTargetGroupId = null;
+        }}
+        ondrop={(e) => {
+          e.preventDefault();
+          void dropInto(null);
+        }}
+      >
+        {#if tree.ungrouped.length > 0}
+          <div class="tsec">{t().todo.sections.ungrouped}</div>
+          {#each tree.ungrouped as l (l.id)}
+            {#if renaming?.kind === "list" && renaming.id === l.id}
+              <div class="titem editing">
+                <span class="ic">{@html LIST_ICON}</span>
+                <input
+                  class="rename-input"
+                  type="text"
+                  bind:value={renameDraft}
+                  aria-label={t().todo.actions.renameList}
+                  onkeydown={(e) => {
+                    if (e.key === "Enter") void submitRename(l.name);
+                    else if (e.key === "Escape") cancelRename();
+                  }}
+                  onblur={() => void submitRename(l.name)}
+                  use:focusOnMount
+                />
+              </div>
+            {:else}
+              <button
+                class="titem"
+                class:on={isActive({ kind: "list", id: l.id })}
+                class:dragging={draggingListId === l.id}
+                draggable="true"
+                ondragstart={(e) => onDragStart(e, l.id)}
+                ondragend={() => {
+                  draggingListId = null;
+                  dropTargetGroupId = null;
+                }}
+                onclick={() => todoStore.select({ kind: "list", id: l.id })}
+                ondblclick={() => beginRename("list", l.id, l.name)}
+                title={t().todo.actions.renameHint}
+              >
+                <span class="ic">{@html LIST_ICON}</span>
+                <span class="nm">{l.name}</span>
+                <span class="n">{l.openCount}</span>
+              </button>
+            {/if}
+          {/each}
+        {/if}
+      </div>
       </div>
       <!-- ═══ 底部新建区（学 MS To Do：钉在左栏最下面）═══
            [＋ 新建列表] [⊞]
@@ -377,7 +602,38 @@
            放在面板头会让按钮离内容很远（v10 设计稿就是这么分的） -->
       <div class="chead">
         {#if dotVar}<span class="cd" style="background:var({dotVar})"></span>{/if}
-        <span class="ct">{currentTitle}</span>
+        <!--
+          ⭐ 标题 + 改名按钮（煊 2026-10-19：`开发 ✎`，点 ✎ 就能改）。
+          ⚠️ 只有**列表**能改名 —— 智能视图（任务/重要…）是预置 query，没有名字可改。
+          ⚠️ 按钮是 flat 的（无边框、平时很淡，hover 才明显）：它常驻在标题旁，
+             做得太重会抢「标题」本身的视觉重量。
+        -->
+        {#if renaming?.kind === "list" && renaming.id === currentListId}
+          <input
+            class="title-input"
+            type="text"
+            bind:value={renameDraft}
+            aria-label={t().todo.actions.renameList}
+            onkeydown={(e) => {
+              if (e.key === "Enter") void submitRename(currentTitle);
+              else if (e.key === "Escape") cancelRename();
+            }}
+            onblur={() => void submitRename(currentTitle)}
+            use:focusOnMount
+          />
+        {:else}
+          <span class="ct">{currentTitle}</span>
+          {#if currentListId}
+            <button
+              class="title-edit"
+              onclick={() => beginRename("list", currentListId!, currentTitle)}
+              title={t().todo.actions.renameList}
+              aria-label={t().todo.actions.renameList}
+            >
+              {@html EDIT_ICON}
+            </button>
+          {/if}
+        {/if}
         {#if countText}<span class="cc">{countText}</span>{/if}
         <span class="sp"></span>
         <!-- ⭐ 视图切换 + 筛选 —— **任何视图都有**（v9 规范：操作归内容头）
@@ -834,6 +1090,131 @@
      ⚠️ 没有 `.tgrp.on` —— 点分组是**展开/收起**，不是「选中」（2026-10-18 煊定）。
      分组不需要"当前选中"的视觉，因为它不是一种视图了。
   */
+
+  /* ═══════ 拖拽入组 / 拖出来变孤儿（2026-10-19）═══════ */
+
+  /**
+   * 组块 = 组行 + 它的子列表。
+   *
+   * ⚠️ 必须是 flex column + stretch —— 子项要撑满整行（跟 `.tree` 同一条坑：
+   * 不是 flex 容器时 `width:100%` 里的 `flex:1` 会失效，点击区域缩成文字宽）。
+   */
+  .grow {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    border-radius: var(--r-sm);
+  }
+
+  /** 拖到这块上 ⇒ 整块高亮，告诉用户"松手就进这里" */
+  .grow.drop-on {
+    background: var(--accent-soft);
+    outline: 1px dashed var(--accent-line);
+    outline-offset: -1px;
+  }
+
+  /**
+   * 「未分组」区 —— **拖出来的落点**。
+   *
+   * ⚠️ 它必须有高度才能接住拖放，但**没有未分组列表时不该占一大块空白**：
+   * 给个最小高度（有内容时自然撑开）。
+   */
+  .ungrouped-zone {
+    border-radius: var(--r-sm);
+    min-height: 8px;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .ungrouped-zone.drop-on {
+    background: var(--accent-soft);
+    outline: 1px dashed var(--accent-line);
+    outline-offset: -1px;
+  }
+
+  /** 正在被拖的那一行：变淡（告诉用户"它正在移动") */
+  .titem.dragging {
+    opacity: 0.45;
+  }
+
+  /* ═══════ 改名（双击 / 点 ✎）═══════ */
+
+  /** 就地改名时那一行长成输入框的样子（不再是 button） */
+  .titem.editing,
+  .tgrp.editing {
+    width: 100%;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 3px 6px;
+    border-radius: var(--r-sm);
+    border: 1px solid var(--accent-line);
+    background: var(--sunken);
+  }
+
+  /** 左树里的改名输入框：无边框（外面那层已经画了框） */
+  .rename-input {
+    flex: 1;
+    min-width: 0;
+    border: 0;
+    background: transparent;
+    color: var(--text-1);
+    font: inherit;
+    font-size: var(--fs-name);
+    outline: none;
+    padding: 0;
+  }
+
+  /**
+   * 内容区标题旁的 ✎ 按钮 —— **flat**：无底无边，平时很淡。
+   *
+   * ⚠️ 它常驻在标题旁边，做得太重会跟标题抢视觉重量。
+   * 但要保证**可发现**（`.55` 而不是 `.3`）—— 太淡等于没有这个功能。
+   */
+  .title-edit {
+    flex: 0 0 auto;
+    display: grid;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--text-3);
+    opacity: 0.55;
+    cursor: pointer;
+    transition: opacity 120ms ease, background 120ms ease;
+  }
+
+  .title-edit:hover {
+    opacity: 1;
+    background: var(--hover);
+    color: var(--text-1);
+  }
+
+  .title-edit :global(svg) {
+    width: 14px;
+    height: 14px;
+  }
+
+  /** 内容区标题的改名输入框：跟标题同样的字号/字重，看起来就是"标题变成可编辑" */
+  .title-input {
+    flex: 0 1 auto;
+    min-width: 80px;
+    max-width: 320px;
+    padding: 1px 6px;
+    border: 1px solid var(--accent-line);
+    border-radius: var(--r-sm);
+    background: var(--sunken);
+    color: var(--text-1);
+    font: inherit;
+    font-size: var(--fs-title);
+    font-weight: var(--fw-strong);
+    outline: none;
+  }
 
   /**
    * 列表比分组缩进一级 —— 层级一眼看得出。

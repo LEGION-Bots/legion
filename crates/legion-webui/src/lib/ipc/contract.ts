@@ -536,6 +536,20 @@ export interface Commands {
     result: TodoItem[];
   };
   createTodoGroup: { args: { name: string }; result: TodoGroup };
+  /**
+   * 给列表改名。`false` = 没改（空名字 / id 不存在）——
+   * ⚠️ 空名字**不写库**：那会造出一条左树里认不出的空白行。
+   */
+  renameTodoList: { args: { id: string; name: string }; result: boolean };
+  /** 给组改名。同上。 */
+  renameTodoGroup: { args: { id: string; name: string }; result: boolean };
+  /**
+   * 把列表移到某个组；`groupId = null` ⇒ **变成孤儿列表**。
+   *
+   * ⚠️ 「不改归属」不需要表达 —— **不调这条命令**就是不改。
+   * 所以这里没有三态，`groupId` 只回答「进哪组 / 变孤儿」。
+   */
+  moveTodoList: { args: { id: string; groupId: string | null }; result: boolean };
   createTodoList: {
     args: { name: string; groupId?: string };
     result: TodoList;

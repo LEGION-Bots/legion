@@ -489,6 +489,10 @@ fn main() {
             todo_cmds::list_todo_tree,
             // ⭐ 读条目只有一个入口：智能视图 / 列表视图都是它（query 参数不同而已）
             todo_cmds::query_todo_items,
+            // 改名 / 移动归属（2026-10-19）
+            todo_cmds::rename_todo_list,
+            todo_cmds::rename_todo_group,
+            todo_cmds::move_todo_list,
             todo_cmds::create_todo_group,
             todo_cmds::create_todo_list,
             todo_cmds::create_todo_item,

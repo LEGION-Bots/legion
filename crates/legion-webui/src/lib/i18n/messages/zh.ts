@@ -395,6 +395,11 @@ export const zh = {
       newGroupPlaceholder: "组名称，回车确认",
       createConfirm: "新建",
       createCancel: "取消",
+      /** 改名（双击左树条目 / 点标题旁的 ✎） */
+      renameList: "重命名列表",
+      renameGroup: "重命名组",
+      /** 挂在 title 上：告诉用户"可以双击改名"（不占视觉位置） */
+      renameHint: "双击可改名 · 拖动可移入/移出分组",
     },
     /** 空态 —— 一句话说清这是什么 + 一个明确的第一个动作 */
     empty: {

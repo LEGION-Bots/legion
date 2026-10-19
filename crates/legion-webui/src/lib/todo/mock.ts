@@ -225,6 +225,38 @@ export const todoMockHandlers = {
     return queryItems(query).map((i) => ({ ...i }));
   },
 
+  renameTodoList: async ({ id, name }: { id: string; name: string }) => {
+    assertReadable();
+    const trimmed = name.trim();
+    // ⚠️ 跟 core 一致：空名字**不写库**（否则左树多一条认不出的空白行）
+    if (!trimmed) return false;
+    const l = state.lists.find((x) => x.id === id);
+    if (!l) return false;
+    l.name = trimmed;
+    return true;
+  },
+
+  renameTodoGroup: async ({ id, name }: { id: string; name: string }) => {
+    assertReadable();
+    const trimmed = name.trim();
+    if (!trimmed) return false;
+    const g = state.groups.find((x) => x.id === id);
+    if (!g) return false;
+    g.name = trimmed;
+    return true;
+  },
+
+  moveTodoList: async ({ id, groupId }: { id: string; groupId: string | null }) => {
+    assertReadable();
+    const l = state.lists.find((x) => x.id === id);
+    if (!l) return false;
+    l.groupId = groupId;
+    // 跟 core 一致：移到目标组后取组内 max+1，避免 sortOrder 撞号
+    const inTarget = state.lists.filter((x) => x.groupId === groupId && x.id !== id);
+    l.sortOrder = inTarget.length;
+    return true;
+  },
+
   createTodoGroup: async ({ name }: { name: string }) => {
     // ⚠️ 写操作也要走 assertReadable：数据库坏了读写**都会失败**，
     //    只在读上模拟错误 ⇒ 界面的写失败路径永远测不到（2026-10-19 补）

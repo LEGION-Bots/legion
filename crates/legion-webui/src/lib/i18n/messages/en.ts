@@ -277,6 +277,9 @@ export const en: Messages = {
       newGroupPlaceholder: "Group name, Enter to confirm",
       createConfirm: "Create",
       createCancel: "Cancel",
+      renameList: "Rename list",
+      renameGroup: "Rename group",
+      renameHint: "Double-click to rename · drag to move between groups",
     },
     empty: {
       title: "No todos yet",

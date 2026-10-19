@@ -247,6 +247,38 @@ pub fn item(db: &Db, id: &str) -> Result<Option<TodoItem>, DbError> {
     })
 }
 
+/// 单条列表（找不到 = `None`，不是错误）。
+///
+/// 改名/移动之后用它回读——**别让调用方自己去 `lists()` 里 find**：
+/// 那等于把「怎么查一条列表」的逻辑抄到每个调用点上。
+pub fn list(db: &Db, id: &str) -> Result<Option<TodoList>, DbError> {
+    db.with(|c| {
+        // ⚠️ `open_count` 不是列，是**算出来的** —— `SELECT *` 会拿不到它
+        //    （`row_to_list` 读这个字段，直接 `SELECT *` 会报 InvalidColumnName）。
+        //    子查询必须跟 `lists()` 里那份保持一致。
+        Ok(c.query_row(
+            "SELECT l.*,
+                    (SELECT count(*) FROM todo_item i
+                      WHERE i.list_id = l.id
+                        AND i.status IN ('pending','doing')) AS open_count
+               FROM todo_list l WHERE l.id = ?1",
+            [id],
+            row_to_list,
+        )
+        .optional()?)
+    })
+}
+
+/// 单条组（同 [`list`]）。
+pub fn group(db: &Db, id: &str) -> Result<Option<TodoGroup>, DbError> {
+    db.with(|c| {
+        Ok(
+            c.query_row("SELECT * FROM todo_group WHERE id = ?1", [id], row_to_group)
+                .optional()?,
+        )
+    })
+}
+
 // ───────────────────────── 写 ─────────────────────────
 
 /// 建组。
@@ -306,6 +338,68 @@ pub fn create_list(db: &Db, name: &str, group_id: Option<&str>) -> Result<TodoLi
         Ok(())
     })?;
     Ok(l)
+}
+
+/// 给组改名。返回 `false` = **没改**（空名字，或者 id 不存在）。
+///
+/// ⚠️ 空名字**不写库**：用户把名字删光点确认，期望是"没改成"。
+/// 真写进去就是"没有名字的组"（左树多一条空白行，谁也认不出那是什么）。
+pub fn rename_group(db: &Db, id: &str, name: &str) -> Result<bool, DbError> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Ok(false);
+    }
+    db.with(|c| {
+        Ok(c.execute(
+            "UPDATE todo_group SET name = ?2 WHERE id = ?1",
+            params![id, name],
+        )? > 0)
+    })
+}
+
+/// 给列表改名。（空名字同 [`rename_group`]，不生效）
+pub fn rename_list(db: &Db, id: &str, name: &str) -> Result<bool, DbError> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Ok(false);
+    }
+    db.with(|c| {
+        Ok(c.execute(
+            "UPDATE todo_list SET name = ?2 WHERE id = ?1",
+            params![id, name],
+        )? > 0)
+    })
+}
+
+/// 把列表移到某个组；`group_id = None` ⇒ **变成孤儿列表**（脱离所有组）。
+///
+/// ## 为什么单独一个函数，而不是塞进 `update_list(patch)`
+///
+/// 「改归属」天生是**三态**：不动 / 进某组 / 变孤儿。
+/// 塞进 patch 就得用 `Option<Option<String>>` 表达，而 serde 里
+/// **`null` 和"字段缺失"都会变成 `None`** —— 分不开，结果就是"拖出来变孤儿"
+/// 静默失效（拖了没反应）。拆成独立函数没有这个歧义。
+///
+/// ## sort_order 会被重排
+///
+/// 移过去之后取**目标组内的 max + 1**，否则它在目标组里可能跟别人撞号，
+/// 顺序变成随机的（跟 `create_list` 同一个理由）。
+pub fn move_list(db: &Db, id: &str, group_id: Option<&str>) -> Result<bool, DbError> {
+    // ⚠️ 不用先查"这个列表存不存在" —— 下面的 UPDATE 影响 0 行就已经表达了
+    //    "没这条"。多查一次只是白跑，不改变任何结果（2026-10-19 删）。
+    let next_order: i64 = db.with(|c| {
+        Ok(c.query_row(
+            "SELECT coalesce(max(sort_order), -1) + 1 FROM todo_list WHERE group_id IS ?1",
+            [group_id],
+            |r| r.get(0),
+        )?)
+    })?;
+    db.with(|c| {
+        Ok(c.execute(
+            "UPDATE todo_list SET group_id = ?2, sort_order = ?3 WHERE id = ?1",
+            params![id, group_id, next_order],
+        )? > 0)
+    })
 }
 
 /// 新建条目。
@@ -880,5 +974,103 @@ mod tests {
         assert!(it.list_id.is_none());
         assert!(it.assignee.is_none());
         assert_eq!(it.created_by, "user");
+    }
+
+    // ───────────── 改名 / 移动归属（2026-10-19）─────────────
+
+    #[test]
+    fn rename_list_and_group() {
+        let db = fresh();
+        let g = create_group(&db, "旧组名").unwrap();
+        let l = create_list(&db, "旧列表名", Some(&g.id)).unwrap();
+
+        assert!(rename_list(&db, &l.id, "  新列表名  ").unwrap());
+        assert!(rename_group(&db, &g.id, "新组名").unwrap());
+
+        // ⚠️ 前后空白被 trim 掉（粘贴名字时常带空格）
+        assert_eq!(list(&db, &l.id).unwrap().unwrap().name, "新列表名");
+        assert_eq!(
+            groups(&db).unwrap().iter().find(|x| x.id == g.id).unwrap().name,
+            "新组名"
+        );
+    }
+
+    /// ⚠️ 空名字**不写库** —— 否则左树会多一条认不出的空白行。
+    #[test]
+    fn rename_with_blank_name_is_a_noop() {
+        let db = fresh();
+        let g = create_group(&db, "有名字").unwrap();
+        let l = create_list(&db, "也有名字", Some(&g.id)).unwrap();
+
+        assert!(!rename_list(&db, &l.id, "   ").unwrap());
+        assert!(!rename_group(&db, &g.id, "").unwrap());
+
+        assert_eq!(list(&db, &l.id).unwrap().unwrap().name, "也有名字");
+        assert_eq!(
+            groups(&db).unwrap().iter().find(|x| x.id == g.id).unwrap().name,
+            "有名字"
+        );
+    }
+
+    #[test]
+    fn rename_missing_id_reports_false() {
+        let db = fresh();
+        assert!(!rename_list(&db, "nope", "x").unwrap());
+        assert!(!rename_group(&db, "nope", "x").unwrap());
+    }
+
+    /// ⭐ 拖进组 / 拖出来 —— 「列表可以脱离所有组」是这个功能的重点。
+    #[test]
+    fn move_list_in_and_out_of_group() {
+        let db = fresh();
+        let g = create_group(&db, "组").unwrap();
+        let orphan = create_list(&db, "开始是孤儿", None).unwrap();
+        assert!(orphan.group_id.is_none());
+
+        // 拖进组
+        assert!(move_list(&db, &orphan.id, Some(&g.id)).unwrap());
+        assert_eq!(
+            list(&db, &orphan.id).unwrap().unwrap().group_id.as_deref(),
+            Some(g.id.as_str())
+        );
+
+        // 拖出来 ⇒ 变孤儿（**不是删除，数据还在**）
+        assert!(move_list(&db, &orphan.id, None).unwrap());
+        assert!(list(&db, &orphan.id).unwrap().unwrap().group_id.is_none());
+
+        // 组还在，只是空了
+        assert!(groups(&db).unwrap().iter().any(|x| x.id == g.id));
+    }
+
+    /// 移过去之后 sort_order 取**目标组内**的 max+1，不跟组里的人撞号。
+    #[test]
+    fn move_list_gets_a_fresh_sort_order_inside_target_group() {
+        let db = fresh();
+        let g = create_group(&db, "组").unwrap();
+        let _a = create_list(&db, "组内一", Some(&g.id)).unwrap();
+        let _b = create_list(&db, "组内二", Some(&g.id)).unwrap();
+        let outside = create_list(&db, "外面", None).unwrap();
+
+        move_list(&db, &outside.id, Some(&g.id)).unwrap();
+
+        let moved = list(&db, &outside.id).unwrap().unwrap();
+        assert_eq!(moved.sort_order, 2, "组内已有 0/1，移进来的应该是 2");
+        // 组内没有重复的 sort_order
+        let mut orders: Vec<i64> = lists(&db)
+            .unwrap()
+            .into_iter()
+            .filter(|l| l.group_id.as_deref() == Some(g.id.as_str()))
+            .map(|l| l.sort_order)
+            .collect();
+        let n = orders.len();
+        orders.sort_unstable();
+        orders.dedup();
+        assert_eq!(orders.len(), n, "组内 sort_order 不许重复");
+    }
+
+    #[test]
+    fn move_missing_list_reports_false() {
+        let db = fresh();
+        assert!(!move_list(&db, "nope", None).unwrap());
     }
 }
