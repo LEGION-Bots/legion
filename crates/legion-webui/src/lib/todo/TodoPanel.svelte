@@ -93,15 +93,57 @@
   // 拆成两个状态一定会出现"两处同时可编辑"（同一份数据两个输入框）。
   let renaming = $state<{ kind: "list" | "group"; id: string } | null>(null);
   let renameDraft = $state("");
+  /**
+   * 改名输入框被打开的时刻（毫秒）。
+   *
+   * ## ⚠️ 这个字段是为了修一个**真实交互才暴露的 bug**（2026-10-19 慢通道实测）
+   *
+   * 现象：点 ✎ / 双击列表，**输入框闪一下就没了**（肉眼看不见），
+   * 表现为「点了没反应」。
+   *
+   * 原因：真实的鼠标点击之后，**浏览器会做它的默认焦点处理** ——
+   * 而我们在这个 click 里把 button 换成了 input，原来那个 button 没了，
+   * 浏览器就把焦点移走 ⇒ input 刚 focus 上就被 blur ⇒
+   * `onblur` 触发 `submitRename`（名字没改）⇒ `cancelRename()` ⇒ 输入框关闭。
+   *
+   * 实测时序（Chromium 内部只有 3ms，人眼完全看不到）：
+   * ```
+   * click on BUTTON.title-edit
+   * 出现 .title-input
+   * focusin  ← 聚焦成功
+   * blur     ← 1ms 后立刻失焦
+   * 消失 .title-input
+   * ```
+   *
+   * ⚠️ **为什么快通道测不出来**：我用 `element.click()` / `dispatchEvent(new MouseEvent('dblclick'))`
+   * 派发合成事件，**绕过了浏览器的真实焦点转移流程** ⇒ 假阳性。
+   * 教训：**合成事件 ≠ 真交互**，涉及焦点的东西必须用真实点击验。
+   *
+   * 修法：blur 时如果「刚打开不到 200ms」，判定为浏览器抢焦点，**忽略这次 blur**。
+   */
+  let renameOpenedAt = 0;
+  const RENAME_BLUR_GRACE_MS = 200;
 
   function beginRename(kind: "list" | "group", id: string, current: string) {
     renaming = { kind, id };
     renameDraft = current;
+    renameOpenedAt = Date.now();
   }
 
   function cancelRename() {
     renaming = null;
     renameDraft = "";
+  }
+
+  /**
+   * 失焦时提交 —— **但打开后的头 200ms 不算**（见 `renameOpenedAt` 的说明）。
+   *
+   * ⚠️ 这个保护期不是"防手抖"，是防**浏览器自己的焦点转移**。
+   * 去掉它输入框就会闪退，功能等于不存在。
+   */
+  function onRenameBlur(current: string) {
+    if (Date.now() - renameOpenedAt < RENAME_BLUR_GRACE_MS) return;
+    void submitRename(current);
   }
 
   /**
@@ -284,11 +326,23 @@
    * 全选是为了"直接打字就替换旧名字"—— 双击改名的常见意图就是"整个换掉"。
    */
   function focusOnMount(node: HTMLInputElement) {
-    // 等一帧：元素刚插入时还在布局阶段，立刻 focus 有时不生效
-    requestAnimationFrame(() => {
+    const grab = () => {
+      if (!node.isConnected) return;
       node.focus();
       node.select();
-    });
+    };
+    // 第一枪：等一帧（元素刚插入时还在布局阶段）
+    requestAnimationFrame(grab);
+    /**
+     * 第二枪：**必须补**（2026-10-19 慢通道教训）。
+     *
+     * 真实鼠标点击之后，浏览器还会做一次自己的焦点处理。
+     * 它可能发生在我们 `grab()` **之后**，把焦点又夺走 ——
+     * 那一枪就白打了，用户看到输入框在那儿却打不了字。
+     *
+     * 所以再补一次，排在浏览器那一轮之后。
+     */
+    setTimeout(grab, 0);
   }
 
   /**
@@ -498,7 +552,7 @@
                     if (e.key === "Enter") void submitRename(entry.group.name);
                     else if (e.key === "Escape") cancelRename();
                   }}
-                  onblur={() => void submitRename(entry.group.name)}
+                  onblur={() => onRenameBlur(entry.group.name)}
                   use:focusOnMount
                 />
               </div>
@@ -536,7 +590,7 @@
                       if (e.key === "Enter") void submitRename(l.name);
                       else if (e.key === "Escape") cancelRename();
                     }}
-                    onblur={() => void submitRename(l.name)}
+                    onblur={() => onRenameBlur(l.name)}
                     use:focusOnMount
                   />
                 </div>
@@ -608,7 +662,7 @@
                     if (e.key === "Enter") void submitRename(l.name);
                     else if (e.key === "Escape") cancelRename();
                   }}
-                  onblur={() => void submitRename(l.name)}
+                  onblur={() => onRenameBlur(l.name)}
                   use:focusOnMount
                 />
               </div>
@@ -746,14 +800,18 @@
               if (e.key === "Enter") void submitRename(currentTitle);
               else if (e.key === "Escape") cancelRename();
             }}
-            onblur={() => void submitRename(currentTitle)}
+            onblur={() => onRenameBlur(currentTitle)}
             use:focusOnMount
           />
         {:else}
           <span class="ct">{currentTitle}</span>
           {#if currentListId}
+            <!-- ⭐ `onmousedown` preventDefault = **阻止浏览器转移焦点**（治本）：
+                 button 被换成 input 之后浏览器会把焦点移到别处 ⇒ input 立刻 blur ⇒ 闪退。
+                 列表行那边不能这么干（会干扰拖拽），那边靠 onRenameBlur 的保护期兜底。 -->
             <button
               class="title-edit"
+              onmousedown={(e) => e.preventDefault()}
               onclick={() => beginRename("list", currentListId!, currentTitle)}
               title={t().todo.actions.renameList}
               aria-label={t().todo.actions.renameList}
