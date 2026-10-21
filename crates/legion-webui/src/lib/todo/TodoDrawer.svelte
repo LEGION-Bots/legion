@@ -278,14 +278,18 @@
         {:else}
           {#each item.notes as note (note.id)}
             <div class="note-item">
+              <!--
+                ⚠️ 笔记的作者用 `#`，**不是 `@`**。
+                `#` = 谁写的（author）· `@` = 派给谁（assignee）——
+                笔记没有"归属"这个概念，它只有作者。用 @ 会让用户以为
+                "这条笔记派给我了 / 这个人在做这件事"。
+              -->
               <div class="nh">
-                {#if note.author === "user"}
-                  <span class="mk assignee me"><span class="sig">@</span>{myName}</span>
-                {:else}
-                  <span class="mk assignee"
-                    ><span class="sig">@</span>{note.author.replace(/^agent:/, "")}</span
-                  >
-                {/if}
+                <span class="mk author" class:me={note.author === "user"}>
+                  <span class="sig">#</span>{note.author === "user"
+                    ? myName
+                    : note.author.replace(/^agent:/, "")}
+                </span>
                 <span class="sp"></span>
               </div>
               <div class="nb">
@@ -754,13 +758,21 @@
     color: var(--text-4);
   }
 
-  .mk.assignee {
-    color: var(--text-2);
-  }
-
+  /**
+   * ⚠️ 「我」不管在哪个位置都是蓝的。
+   *
+   * 在列表行里「我」通常出现在 `@`（归属）位；在笔记卡片头里它出现在 `#`（作者）位。
+   * 两边都要能一眼认出「这段是我自己写的」，所以 `.me` 不属于某一个符号，
+   * 它属于**人名本身**。
+   */
+  .mk.author.me,
   .mk.assignee.me {
     color: var(--info);
     font-weight: var(--fw-medium);
+  }
+
+  .mk.assignee {
+    color: var(--text-2);
   }
 
   .tag {

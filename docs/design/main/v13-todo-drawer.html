@@ -289,6 +289,13 @@ code{ font-family:var(--font-mono); font-size:11.5px; }
 .note-item .nb strong{ color:var(--text-1); font-weight:600; }
 .note-item .nb ul{ margin:4px 0 6px 18px; }
 .note-item .nb li{ margin:2px 0; }
+/* ⭐ #作者 @归属（v12 定的符号语义；笔记的作者也用 #，不是 @） */
+.mk{ display:inline-flex; align-items:center; font-size:9.5px; white-space:nowrap; }
+.mk .sig{ opacity:.55; margin-right:.5px; font-weight:500; }
+.mk.author{ color:var(--text-4); }
+.mk.author.me{ color:var(--info); font-weight:500; }
+.mk.assignee{ color:var(--text-2); }
+.mk.assignee.me{ color:var(--info); font-weight:500; }
 /* ⭐ 链接卡片（issue #15 定案：md + link 渲染成卡片，不加结构化产出字段） */
 .linkcard{ display:flex; align-items:center; gap:8px; margin-top:8px; padding:7px 9px; border-radius:var(--r-sm);
   background:var(--pane); border:1px solid var(--border); font-size:11px; color:var(--info); }
@@ -512,7 +519,7 @@ table.t td.y{ color:var(--ok); } table.t td.n{ color:var(--danger); }
                       <div class="d-notes">
                         <div class="d-notes-h">笔记<span class="n">2</span></div>
                         <div class="note-item">
-                          <div class="nh">阿呆<span class="sp"></span>10月20日 14:32</div>
+                          <div class="nh"><span class="mk author"><span class="sig">#</span>阿呆</span><span class="sp"></span>10月20日 14:32</div>
                           <div class="nb">
                             <p>v10 的<b>实体模型已经废了</b>（10-19 那批提交改的），照它改会画出「看着对、点下去不对」的稿。</p>
                             <p>所以 v11 改成<b>照实现重画</b>：</p>
@@ -524,7 +531,7 @@ table.t td.y{ color:var(--ok); } table.t td.n{ color:var(--danger); }
                           </div>
                         </div>
                         <div class="note-item">
-                          <div class="nh">煊<span class="sp"></span>10月21日 08:14</div>
+                          <div class="nh"><span class="mk author me"><span class="sig">#</span>煊</span><span class="sp"></span>10月21日 08:14</div>
                           <div class="nb"><p>左树尾部那个「分组 ＋」看着跟展开箭头和数字没对齐，强迫症受不了 —— 微调一下。</p></div>
                         </div>
                       </div>
@@ -572,11 +579,11 @@ table.t td.y{ color:var(--ok); } table.t td.n{ color:var(--danger); }
               <div class="d-notes">
                 <div class="d-notes-h">笔记<span class="n">2</span></div>
                 <div class="note-item">
-                  <div class="nh">阿呆<span class="sp"></span>10月20日 14:32</div>
+                  <div class="nh"><span class="mk author"><span class="sig">#</span>阿呆</span><span class="sp"></span>10月20日 14:32</div>
                   <div class="nb"><p>v10 的实体模型已经废了，所以 v11 照实现重画。</p></div>
                 </div>
                 <div class="note-item">
-                  <div class="nh">煊<span class="sp"></span>10月21日 08:14</div>
+                  <div class="nh"><span class="mk author me"><span class="sig">#</span>煊</span><span class="sp"></span>10月21日 08:14</div>
                   <div class="nb"><p>那个「分组 ＋」没对齐，微调一下。</p></div>
                 </div>
               </div>
@@ -609,6 +616,8 @@ table.t td.y{ color:var(--ok); } table.t td.n{ color:var(--danger); }
         ⚠️ <b>但「状态」这一行不可改</b>（只读，不画 ▾）—— 状态只能在列表里点圆圈改。
         MS To Do 也是这么做的。判据：<b>已经在别处养成的习惯，不要在新地方再教一遍。</b></div>
       <div class="legend good"><b>③ 笔记（唯一滚动的区域）</b>每条一张卡片：<b>谁写的 + 时间</b>在头，正文渲染 md。
+        ⚠️ 作者用 <code>#</code>（<b>不是 <code>@</code></b>）—— <code>#</code> = 谁写的，<code>@</code> = 派给谁。
+        笔记没有"归属"这个概念，它只有作者。
         ⚠️ <b>链接渲染成卡片</b>（issue #15 定案：md + link 卡片，不加任何结构化产出字段）。</div>
       <div class="legend"><b>④ 底（钉住）</b>追加笔记的输入框。<b>永远在</b> —— 这是抽屉里最高频的动作。
         <code>⌘⏎</code> 提交、<code>Esc</code> 关闭。</div>
@@ -662,7 +671,7 @@ table.t td.y{ color:var(--ok); } table.t td.n{ color:var(--danger); }
             <div class="d-notes">
               <div class="d-notes-h">笔记<span class="n">1</span></div>
               <div class="note-item">
-                <div class="nh">煊<span class="sp"></span>10月20日 17:05</div>
+                <div class="nh"><span class="mk author me"><span class="sig">#</span>煊</span><span class="sp"></span>10月20日 17:05</div>
                 <div class="nb">
                   <p>回完了。要点：上报只带元数据、本地留痕必须可见、能不能关等他和法务确认。</p>
                   <div class="linkcard"><span class="ico">📄</span><span class="p">docs/telemetry.md</span></div>
@@ -687,10 +696,10 @@ table.t td.y{ color:var(--ok); } table.t td.n{ color:var(--danger); }
             <div class="d-sep"></div>
             <div class="d-notes" style="overflow-y:auto">
               <div class="d-notes-h">笔记<span class="n">5</span></div>
-              <div class="note-item"><div class="nh">阿呆<span class="sp"></span>10月19日</div><div class="nb"><p>测了三种情况：删 list、删 group、删 item。list 是 SET NULL（孤儿落「任务」），item 是 CASCADE（笔记跟着走）。</p></div></div>
-              <div class="note-item"><div class="nh">煊<span class="sp"></span>10月20日</div><div class="nb"><p>所以删 group 的时候列表会回未分组，这个行为要在 UI 上说清楚。</p></div></div>
-              <div class="note-item"><div class="nh">阿呆<span class="sp"></span>10月20日</div><div class="nb"><p>已经在 v11 稿 §4 写了「删除的两种结果」。</p></div></div>
-              <div class="note-item"><div class="nh">煊<span class="sp"></span>10月21日</div><div class="nb"><p>还要补一条：恢复的时候回未分组，不是回原来的组。</p></div></div>
+              <div class="note-item"><div class="nh"><span class="mk author"><span class="sig">#</span>阿呆</span><span class="sp"></span>10月19日</div><div class="nb"><p>测了三种情况：删 list、删 group、删 item。list 是 SET NULL（孤儿落「任务」），item 是 CASCADE（笔记跟着走）。</p></div></div>
+              <div class="note-item"><div class="nh"><span class="mk author me"><span class="sig">#</span>煊</span><span class="sp"></span>10月20日</div><div class="nb"><p>所以删 group 的时候列表会回未分组，这个行为要在 UI 上说清楚。</p></div></div>
+              <div class="note-item"><div class="nh"><span class="mk author"><span class="sig">#</span>阿呆</span><span class="sp"></span>10月20日</div><div class="nb"><p>已经在 v11 稿 §4 写了「删除的两种结果」。</p></div></div>
+              <div class="note-item"><div class="nh"><span class="mk author me"><span class="sig">#</span>煊</span><span class="sp"></span>10月21日</div><div class="nb"><p>还要补一条：恢复的时候回未分组，不是回原来的组。</p></div></div>
               <!-- ⚠️ 滚动区底部要有渐隐 —— 否则"被裁一半"看着像渲染 bug，而不是"还能往下滚"。
                    sticky 而不是 absolute：d-foot 高度会变，absolute 的 bottom 会飘。 -->
               <div style="position:sticky;bottom:0;height:44px;margin-top:-44px;pointer-events:none;
@@ -716,7 +725,7 @@ table.t td.y{ color:var(--ok); } table.t td.n{ color:var(--danger); }
             <div class="d-sep"></div>
             <div class="d-notes">
               <div class="d-notes-h">笔记<span class="n">1</span></div>
-              <div class="note-item"><div class="nh">阿呆<span class="sp"></span>10月18日</div><div class="nb"><p>收到取消请求，已经停了。</p></div></div>
+              <div class="note-item"><div class="nh"><span class="mk author"><span class="sig">#</span>阿呆</span><span class="sp"></span>10月18日</div><div class="nb"><p>收到取消请求，已经停了。</p></div></div>
             </div>
             <div class="d-foot" style="border-top-color:var(--border-soft)">
               <div class="d-input" style="opacity:.6"><span class="ta">已取消的条目不能再加笔记</span><span class="send">↑</span></div>
