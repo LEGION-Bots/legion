@@ -870,8 +870,8 @@ table.t td.n{ color:var(--danger); }
 
   <!-- ══════════════ §7 ══════════════ -->
   <section>
-    <div class="sec-h"><span class="sec-n">7</span><h2>这一稿顺手发现的一个坑</h2></div>
-    <div class="sec-sub">不是这一稿引入的，是照代码看出来的。</div>
+    <div class="sec-h"><span class="sec-n">7</span><h2>这一稿顺手发现的三个坑</h2></div>
+    <div class="sec-sub">不是这一稿引入的，是照代码看出来的。<b>第 3 条已被这一稿的 <code>#</code>/<code>@</code> 方案顺手解决。</b></div>
     <div class="tbl-wrap">
       <table class="t">
         <tr><th style="width:22%">问题</th><th style="width:34%">现状</th><th>后果</th></tr>
@@ -881,9 +881,18 @@ table.t td.n{ color:var(--danger); }
           <td class="n">「已取消」的条目圆圈跟「待办」<b>长得一模一样</b>，只有分组标题不同</td>
         </tr>
         <tr>
+          <td><b><code>cancelled</code> 的交互整个搁置</b></td>
+          <td>⚠️ 它不是"能直接设置的状态"，是一条发给 agent 的消息；<br>
+              真正改状态的是<b>收到通知的 agent 自己</b>。<br>
+              而传呼中心 / 邮件通道还没实现（issue #16）</td>
+          <td class="n">中间那跳是空的 ⇒ 现在做 UI 只能做个"点了没反应"的按钮<br>
+              <b>→ issue #19 搁置，等通道就位</b></td>
+        </tr>
+        <tr>
           <td><b>「记录者」和「归属」并排</b></td>
           <td><code>.asg</code> + <code>.by</code> 两个 badge 同时出现<br>（截图里 <code>adai</code> 和 <code>adai记的</code>）</td>
-          <td class="n">分不清哪个是「谁负责」、哪个是「谁记的」 —— 归属位同时挂了两个 badge</td>
+          <td class="n">分不清哪个是「谁负责」、哪个是「谁记的」 —— 归属位同时挂了两个 badge<br>
+              <span style="color:var(--ok)"><b>✅ 已被这一稿解决</b>：<code>#作者 @归属</code>，符号区分角色</span></td>
         </tr>
       </table>
     </div>
@@ -912,8 +921,12 @@ table.t td.n{ color:var(--danger); }
               ⚠️ <b>但这需要一个「用户名」来源</b> —— 现在 <code>createdBy</code> 只有
               <code>"user"</code> / <code>"agent:阿呆"</code>，<b>没有人类的真名</b>。
               实现时要决定：从账户信息取？还是就写死「我」？</li>
-          <li><b>B. <code>cancelled</code> 要不要一起修？</b> 我倾向顺手修（给 <code>.ck</code> 加一个类 + 几行 CSS），
-              但它是独立 bug，也可以单开。</li>
+          <li><b>B. <code>cancelled</code> 的交互 → 已搁置（issue #19）</b>
+              煊 2026-10-21 拍板：<b>等传呼中心 + agent 接入后再做</b>。<br>
+              理由不是设计没想清楚，是<b>依赖的基础设施没到位</b> ——
+              cancelled 是一条发给 agent 的消息，真正改状态的是 agent 自己，
+              而那条通道（issue #16）还没落地。
+              <br>⚠️ 但<b>只补样式</b>这件小事不依赖通道，可以顺手做。</li>
           <li><b>C. 标签能不能用 <code>#</code> 前缀？</b> ⚠️ <b>这一稿的答案是「不能」</b> ——
               作者已经占了 <code>#</code>（<code>#煊</code>）。标签再用就分不清了。
               这条要写死进规范：<b>标签永不加 <code>#</code>，靠背景 pill 的形状区分。</b></li>
