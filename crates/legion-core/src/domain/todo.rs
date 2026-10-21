@@ -196,6 +196,25 @@ pub struct TodoItem {
     pub group_name: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TodoStats {
+    /// 未在废纸篓里的条目总数
+    pub total: i64,
+    /// 按状态分（`pending` / `doing` / `done` / `cancelled` **四种都出现**，
+    /// 没有的给 0 —— 别让调用方自己补）
+    pub by_status: std::collections::BTreeMap<String, i64>,
+    /// 按归属分（`"user"` / `"agent:阿呆"` / `""` = 未指派）
+    pub by_assignee: std::collections::BTreeMap<String, i64>,
+    /// 活着的列表数（不含废纸篓、不含已清空的）
+    pub lists: i64,
+    /// 分组数（不含废纸篓那个 well-known 组）
+    pub groups: i64,
+    /// 废纸篓里的列表数 —— **必须报**：
+    /// 它既是「该不该提醒用户清理」的依据，也是「id 找不到，可能被删了」的事实基础
+    pub trash: i64,
+}
+
 /// ⭐ **对 `todo_item` 的唯一查询** —— 所有视图都是它，没有第二种。
 ///
 /// ## 为什么不是 `enum SmartView`
@@ -229,6 +248,18 @@ pub struct TodoQuery {
     pub has_due: Option<bool>,
     /// 只看已分配的
     pub assigned: Option<bool>,
+    /// ⭐ 按**归属者**筛：`Some("agent:阿呆")` = 只看派给阿呆的
+    ///
+    /// ## ⚠️ 「未指派」**不用这个字段**表达
+    ///
+    /// 用 `assigned: Some(false)` —— 它已经能表达这件事了。
+    ///
+    /// 如果这里也约定「空串 = 未指派」，就出现了**两套说同一件事的约定**
+    /// （`assigned: Some(false)` 和 `assignee: Some("")`），
+    /// 迟早有人用一套、有人用另一套，而它们的行为要一直保持一致。
+    ///
+    /// ⇒ 这里只有两种意思：`None` = 不限，`Some(v)` = 等于 v。
+    pub assignee: Option<String>,
     /// 是否包含已结束（`done` + `cancelled`）
     #[serde(default)]
     pub include_done: bool,

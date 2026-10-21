@@ -22,7 +22,7 @@
 
 use super::domain::todo::{
     new_id, now, TodoGroup, TodoItem, TodoItemInput, TodoItemPatch, TodoList, TodoNote, TodoQuery,
-    TodoStatus,
+    TodoStats, TodoStatus,
 };
 use super::db::{Db, DbError};
 use rusqlite::{params, OptionalExtension, Row};
@@ -442,6 +442,98 @@ pub fn lists(db: &Db) -> Result<Vec<TodoList>, DbError> {
     })
 }
 
+/// 一个模块的**计数快照**（`legion_todo_status` 的数据源）。
+///
+/// ## ⭐ 为什么是独立一个函数，而不是「让 query_items 多回一个 total」
+///
+/// 明细和概览是**两种读取意图**：
+///
+/// | | `query_items` | `stats` |
+/// |---|---|---|
+/// | 回什么 | 条目**正文** | 只有**数字** |
+/// | 体量 | 随条数线性增长（一条带笔记 ≈ 200 token） | 恒定（十几个计数） |
+/// | 受 limit 约束 | 是 | **否** —— 根本没有"条数"这个概念 |
+///
+/// ⇒ 用同一个函数兼，就得在"要不要截断"上纠结。分开之后
+/// **全貌永远可见**，而明细才需要 limit（见 `docs/tool-design.md` §0.5.2）。
+///
+/// ## ⚠️ 不复用 `query_items` 再在内存里数
+///
+/// 那是"把 200 条正文读出来只为了数一下" —— 白花 IO 和内存。
+/// 这里直接 `COUNT(*) GROUP BY`，数据库干它擅长的事。
+/// 统计整个模块（`legion_todo_status` 的 `scope: "all"`）。
+pub fn stats(db: &Db) -> Result<TodoStats, DbError> {
+    let mut st = TodoStats::default();
+
+    db.with(|c| {
+        // ⚠️ 过滤条件必须跟 `query_items` **一致** —— 否则「status 说 42 条、
+        //    list 只给 40 条」就是两套真相。废纸篓那套条件抄过来。
+        const VISIBLE: &str = "list_id IS NULL OR list_id NOT IN \
+             (SELECT id FROM todo_list WHERE group_id = 'trash' OR deleted_at IS NOT NULL)";
+
+        // ① 总数
+        st.total = c.query_row(
+            &format!("SELECT count(*) FROM todo_item WHERE {VISIBLE}"),
+            [],
+            |r| r.get(0),
+        )?;
+
+        // ② 按状态 —— ⚠️ 四种状态**全部预置 0**，不让调用方判断"字段在不在"
+        for s in ["pending", "doing", "done", "cancelled"] {
+            st.by_status.insert(s.to_string(), 0);
+        }
+        {
+            let mut stmt = c.prepare(&format!(
+                "SELECT status, count(*) FROM todo_item WHERE {VISIBLE} GROUP BY status"
+            ))?;
+            let rows = stmt.query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+            })?;
+            for row in rows {
+                let (k, n) = row?;
+                st.by_status.insert(k, n);
+            }
+        }
+
+        // ③ 按归属 —— `assignee IS NULL` 归到 `""`（未指派）
+        {
+            let mut stmt = c.prepare(&format!(
+                "SELECT coalesce(assignee, ''), count(*) FROM todo_item WHERE {VISIBLE} GROUP BY 1"
+            ))?;
+            let rows = stmt.query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+            })?;
+            for row in rows {
+                let (k, n) = row?;
+                st.by_assignee.insert(k, n);
+            }
+        }
+
+        // ④ 列表 / 分组 / 废纸篓
+        st.lists = c.query_row(
+            "SELECT count(*) FROM todo_list
+              WHERE deleted_at IS NULL AND (group_id IS NULL OR group_id <> 'trash')",
+            [],
+            |r| r.get(0),
+        )?;
+        st.groups = c.query_row(
+            "SELECT count(*) FROM todo_group WHERE id <> 'trash'",
+            [],
+            |r| r.get(0),
+        )?;
+        st.trash = c.query_row(
+            "SELECT count(*) FROM todo_list
+              WHERE deleted_at IS NULL AND group_id = 'trash'",
+            [],
+            |r| r.get(0),
+        )?;
+
+        Ok(())
+    })?;
+
+    Ok(st)
+}
+
 /// ⭐ **对 `todo_item` 的唯一查询** —— 列表视图、智能视图、将来的自定义视图，全是它。
 ///
 /// ## 为什么只有一个
@@ -503,6 +595,14 @@ pub fn query_items(db: &Db, q: &TodoQuery) -> Result<Vec<TodoItem>, DbError> {
         } else {
             "assignee IS NULL"
         });
+    }
+    // ⭐ 按归属者筛（`legion_todo_my` 靠它）
+    //
+    // ⚠️ 只做「等于」，不在这里表达「未指派」—— 那用 `assigned: Some(false)`。
+    //    两个字段各管一件事，语义不重叠（见 `TodoQuery.assignee` 的注释）。
+    if let Some(who) = &q.assignee {
+        wheres.push("assignee = ?");
+        args.push(Value::Text(who.clone()));
     }
     if !q.include_done {
         wheres.push("status IN ('pending','doing')");
@@ -1138,6 +1238,85 @@ mod tests {
         let it = create_item(&db, input("x", Some(&l.id))).unwrap();
         assert_eq!(it.list_name.as_deref(), Some("散装列表"));
         assert!(it.group_name.is_none(), "没归组的列表不该有 group_name");
+    }
+
+    /// ⭐ 按归属者筛（`legion_todo_my` 的地基）。
+    ///
+    /// 钉三件事：
+    /// ① 只返回那个人的
+    /// ② **跟 `assigned` 不打架** —— 两个字段各管一件事，组合起来语义清楚
+    /// ③ `Some("")` 不会意外匹配到未指派的（`assignee = ''` 谁都不等）
+    #[test]
+    fn query_filters_by_assignee() {
+        let db = fresh();
+        let me = create_item(&db, input("我的", None)).unwrap();
+        let other = create_item(&db, input("别人的", None)).unwrap();
+        let free = create_item(&db, input("没人的", None)).unwrap();
+
+        update_item(&db, &me.id, TodoItemPatch { assignee: Some("agent:阿呆".into()), ..Default::default() }).unwrap();
+        update_item(&db, &other.id, TodoItemPatch { assignee: Some("agent:小月".into()), ..Default::default() }).unwrap();
+
+        // ① 按人筛
+        let mine = query_items(&db, &TodoQuery { assignee: Some("agent:阿呆".into()), ..Default::default() }).unwrap();
+        assert_eq!(mine.len(), 1);
+        assert_eq!(mine[0].id, me.id);
+
+        // ② 跟 assigned 组合：只看某人 + 只要未指派的 ⇒ 空（不打架）
+        let combo = query_items(&db, &TodoQuery {
+            assignee: Some("agent:阿呆".into()),
+            assigned: Some(false),
+            ..Default::default()
+        }).unwrap();
+        assert!(combo.is_empty(), "既有 assignee 又要 assigned=false，必然为空");
+
+        // ③ 空串不等于未指派（未指派的 assignee 是 NULL，不是 ''）
+        let empty = query_items(&db, &TodoQuery { assignee: Some(String::new()), ..Default::default() }).unwrap();
+        assert!(empty.is_empty(), "空串不该匹配到未指派的条目");
+        let unassigned = query_items(&db, &TodoQuery { assigned: Some(false), ..Default::default() }).unwrap();
+        assert_eq!(unassigned.len(), 1);
+        assert_eq!(unassigned[0].id, free.id);
+    }
+
+    /// ⭐ `stats()` —— `legion_todo_status` 的数据源。
+    ///
+    /// 钉三件事（都是"让 agent 看清全貌"的前提）：
+    /// ① 四种状态**全部出现**（没有的给 0），调用方不用补
+    /// ② 废纸篓里的**不计入** total（跟 `query_items` 一致，不能两套真相）
+    /// ③ `trash` 单独报（"id 找不到可能被删了"的事实基础）
+    #[test]
+    fn stats_counts_by_status_and_assignee() {
+        let db = fresh();
+        let a = create_item(&db, input("待办甲", None)).unwrap();
+        let b = create_item(&db, input("待办乙", None)).unwrap();
+        let c = create_item(&db, input("待办丙", None)).unwrap();
+        update_item(&db, &b.id, TodoItemPatch { status: Some(TodoStatus::Doing), assignee: Some("agent:阿呆".into()), ..Default::default() }).unwrap();
+        update_item(&db, &c.id, TodoItemPatch { status: Some(TodoStatus::Done), ..Default::default() }).unwrap();
+
+        let st = stats(&db).unwrap();
+        assert_eq!(st.total, 3);
+        // ① 四种全在
+        for k in ["pending", "doing", "done", "cancelled"] {
+            assert!(st.by_status.contains_key(k), "缺状态 {k} —— 调用方就得自己补 0");
+        }
+        assert_eq!(st.by_status["pending"], 1);
+        assert_eq!(st.by_status["doing"], 1);
+        assert_eq!(st.by_status["done"], 1);
+        assert_eq!(st.by_status["cancelled"], 0);
+        // ② 未指派归到 ""
+        assert_eq!(st.by_assignee[""], 2);
+        assert_eq!(st.by_assignee["agent:阿呆"], 1);
+
+        // ③ 扔进废纸篓的列表 ⇒ 它的条目不计入 total
+        let l = create_list(&db, "要删的", None).unwrap();
+        let in_trash = create_item(&db, input("跟着进去的", Some(&l.id))).unwrap();
+        let before = stats(&db).unwrap().total;
+        delete_list(&db, &l.id).unwrap();
+        let after = stats(&db).unwrap();
+        assert_eq!(after.total, before - 1, "废纸篓里的列表，其条目不该计入 total");
+        assert_eq!(after.trash, 1, "废纸篓里应该有 1 个列表");
+        assert_eq!(after.lists, 0, "活着列表数不该包含废纸篓里的");
+        assert!(item(&db, &in_trash.id).unwrap().is_some(), "软删除：条目数据还在");
+        let _ = a;
     }
 
     #[test]
