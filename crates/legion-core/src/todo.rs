@@ -31,7 +31,7 @@ use rusqlite::{params, OptionalExtension, Row};
 pub const MODULE: &str = "todo";
 /// ⚠️ **加迁移就必须改这里** —— 它跟 `MIGRATIONS` 的最后一项是同一个数。
 /// 忘了改 ⇒ `migrate_is_idempotent` 会挂（它断言库里版本 == 这个常量）。
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 /// v1：三张表 + 索引。
 ///
@@ -167,8 +167,37 @@ SELECT 'migrated-' || i.id, i.id, i.note, i.updated_at, 0
    AND NOT EXISTS (SELECT 1 FROM todo_note n WHERE n.item_id = i.id);
 ";
 
-/// 迁移表 —— 追加版本时在这里加一行 `(3, V3)`。
-const MIGRATIONS: &[(i64, &str)] = &[(1, V1), (2, V2), (3, V3)];
+/// v4：给笔记补 `author`（谁写的）。
+///
+/// ## 为什么需要它（煊 2026-10-21 拍板）
+///
+/// issue #15 的定案里明写：
+/// > 用户打开 detail 看到 **agent 最后的评论**，可以从评论里点开跳转他的产物
+///
+/// 而 v3 的 `todo_note` 只有 `body / created_at / sort_order` —— **显示不出"谁说的"**。
+/// 详情抽屉里每条笔记的卡片头都要「谁写的 + 时间」，没有 author 就只剩时间。
+///
+/// ## 取值编码跟 `todo_item.created_by` **同一套**
+///
+/// `"user"` / `"agent:<name>"` —— 同一件事在两个字段上用两套编码，
+/// 迟早要在某处写转换代码，然后漏一处。
+///
+/// ## ⚠️ 为什么是 `NOT NULL DEFAULT 'user'` 而不是可空
+///
+/// SQLite 的 `ALTER TABLE ADD COLUMN` **不允许** `NOT NULL` 不带 `DEFAULT`
+/// （除非表是空的）。既然必须给默认值，`'user'` 是唯一合理的：
+///
+/// - v3 之前只有人类会写 note（agent 的 todo 工具还没做）⇒ 旧数据本来就是人写的
+/// - 迁移时真库 **0 条笔记**（2026-10-21 实测），所以这个推断即使错了也不影响任何数据
+///
+/// ⚠️ 代价：将来若有代码 `INSERT` 忘了带 author，会**静默**变成 `'user'`。
+/// 这条风险靠"SQL 只在 `todo.rs` 一处"这条纪律兜着（见文件头）。
+const V4: &str = "
+ALTER TABLE todo_note ADD COLUMN author TEXT NOT NULL DEFAULT 'user';
+";
+
+/// 迁移表 —— 追加版本时在这里加一行 `(4, V4)`。
+const MIGRATIONS: &[(i64, &str)] = &[(1, V1), (2, V2), (3, V3), (4, V4)];
 
 /// 确保 schema 到位（幂等，每次启动都可以调）。
 ///
@@ -207,6 +236,8 @@ fn row_to_note(r: &Row) -> rusqlite::Result<TodoNote> {
         id: r.get("id")?,
         item_id: r.get("item_id")?,
         body: r.get("body")?,
+        // v4 起有这个列；迁移给旧数据补的默认值是 'user'
+        author: r.get("author")?,
         created_at: r.get("created_at")?,
         sort_order: r.get("sort_order")?,
     })
@@ -726,6 +757,7 @@ pub fn create_item(db: &Db, input: TodoItemInput) -> Result<TodoItem, DbError> {
         sort_order: 0,
     };
 
+    // ⚠️ author 沿用 created_by —— 我建的条目，第一段正文必然是我写的
     let first_note = input
         .note
         .filter(|s| !s.trim().is_empty())
@@ -733,6 +765,7 @@ pub fn create_item(db: &Db, input: TodoItemInput) -> Result<TodoItem, DbError> {
             id: new_id(),
             item_id: it.id.clone(),
             body,
+            author: it.created_by.clone(),
             created_at: it.created_at.clone(),
             sort_order: 0,
         });
@@ -760,10 +793,21 @@ pub fn create_item(db: &Db, input: TodoItemInput) -> Result<TodoItem, DbError> {
             ],
         )?;
         if let Some(n) = &first_note {
+            // ⚠️ 首条正文的 author **直接沿用 `created_by`**，不另开一个入参：
+            //    「我建的条目，顺手写的第一段正文」——作者必然是创建者。
+            //    多一个参数就多一个可以填错的地方（还会造出
+            //    created_by=user 但 note.author=agent:xxx 这种怪状态）。
             tx.execute(
-                "INSERT INTO todo_note (id, item_id, body, created_at, sort_order)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![n.id, n.item_id, n.body, n.created_at, n.sort_order],
+                "INSERT INTO todo_note (id, item_id, body, author, created_at, sort_order)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    n.id,
+                    n.item_id,
+                    n.body,
+                    n.author,
+                    n.created_at,
+                    n.sort_order
+                ],
             )?;
         }
         for tag in &tags {
@@ -861,17 +905,24 @@ pub fn update_item(db: &Db, id: &str, patch: TodoItemPatch) -> Result<Option<Tod
         )?;
 
         // ── 追加一条笔记 ──
-        if let Some(body) = &patch.add_note {
-            if !body.trim().is_empty() {
+        if let Some(input) = &patch.add_note {
+            if !input.body.trim().is_empty() {
                 let next_order: i64 = tx.query_row(
                     "SELECT coalesce(max(sort_order), -1) + 1 FROM todo_note WHERE item_id = ?1",
                     [id],
                     |r| r.get(0),
                 )?;
                 tx.execute(
-                    "INSERT INTO todo_note (id, item_id, body, created_at, sort_order)
-                     VALUES (?1, ?2, ?3, ?4, ?5)",
-                    params![new_id(), id, body, now(), next_order],
+                    "INSERT INTO todo_note (id, item_id, body, author, created_at, sort_order)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![
+                        new_id(),
+                        id,
+                        input.body,
+                        input.author,
+                        now(),
+                        next_order
+                    ],
                 )?;
             }
         }
@@ -932,12 +983,20 @@ pub fn delete_item(db: &Db, id: &str) -> Result<bool, DbError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::todo::TodoNoteUpdate;
+    use crate::domain::todo::{TodoNoteInput, TodoNoteUpdate};
 
     fn fresh() -> Db {
         let db = Db::open_in_memory().unwrap();
         migrate(&db).unwrap();
         db
+    }
+
+    /// 测试用：造一条笔记（默认"我写的"）。
+    fn note(body: &str) -> TodoNoteInput {
+        TodoNoteInput {
+            body: body.to_string(),
+            author: "user".to_string(),
+        }
     }
 
     fn input(content: &str, list: Option<&str>) -> TodoItemInput {
@@ -1001,11 +1060,16 @@ mod tests {
         .unwrap();
 
         db.migrate(MODULE, 3, V3).unwrap();
+        // ⚠️ 读路径要读 `author` 列（v4 加的）—— 所以还得跑 v4 才能调 item()。
+        //    **搬值本身是 v3 干的**，这里只是把 schema 补齐好读出来。
+        db.migrate(MODULE, 4, V4).unwrap();
 
         let got = item(&db, "i1").unwrap().unwrap();
         assert_eq!(got.notes.len(), 1, "旧 note 列没搬进 todo_note");
         assert_eq!(got.notes[0].body, "这是旧的正文");
         assert_eq!(got.notes[0].sort_order, 0);
+        // v4 的 DEFAULT 给旧笔记补了 "user"（v3 之前只有人类会写 note）
+        assert_eq!(got.notes[0].author, "user");
 
         let blank = item(&db, "i2").unwrap().unwrap();
         assert!(blank.notes.is_empty(), "空白正文不该变成一条笔记");
@@ -1032,6 +1096,80 @@ mod tests {
         assert_eq!(got.notes.len(), 1);
     }
 
+    /// ⭐ v4：笔记要知道「谁写的」—— 否则详情抽屉里显示不出「agent 说了什么」。
+    #[test]
+    fn note_remembers_who_wrote_it() {
+        let db = fresh();
+        let it = create_item(&db, input("x", None)).unwrap();
+
+        // 人类写一条
+        let a = update_item(
+            &db,
+            &it.id,
+            TodoItemPatch {
+                add_note: Some(TodoNoteInput {
+                    body: "我写的".into(),
+                    author: "user".into(),
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(a.notes[0].author, "user");
+
+        // agent 写一条
+        let b = update_item(
+            &db,
+            &it.id,
+            TodoItemPatch {
+                add_note: Some(TodoNoteInput {
+                    body: "阿呆写的".into(),
+                    author: "agent:阿呆".into(),
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(b.notes.len(), 2);
+        assert_eq!(b.notes[1].author, "agent:阿呆");
+
+        // 重读一遍（不是内存里编的）
+        let got = item(&db, &it.id).unwrap().unwrap();
+        assert_eq!(got.notes[0].author, "user");
+        assert_eq!(got.notes[1].author, "agent:阿呆");
+    }
+
+    /// ⭐ 新建时顺手写的第一段正文，作者**必然是创建者**（不另开参数）。
+    #[test]
+    fn initial_note_author_follows_created_by() {
+        let db = fresh();
+
+        let by_me = create_item(
+            &db,
+            TodoItemInput {
+                content: "我建的".into(),
+                note: Some("正文".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(by_me.notes[0].author, "user", "不填 created_by 默认是 user");
+
+        let by_agent = create_item(
+            &db,
+            TodoItemInput {
+                content: "agent 建的".into(),
+                note: Some("正文".into()),
+                created_by: Some("agent:阿呆".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(by_agent.notes[0].author, "agent:阿呆");
+    }
+
     #[test]
     fn notes_add_then_update_then_delete() {
         let db = fresh();
@@ -1042,7 +1180,7 @@ mod tests {
             &db,
             &it.id,
             TodoItemPatch {
-                add_note: Some("第一条".into()),
+                add_note: Some(note("第一条")),
                 ..Default::default()
             },
         )
@@ -1054,7 +1192,7 @@ mod tests {
             &db,
             &it.id,
             TodoItemPatch {
-                add_note: Some("第二条".into()),
+                add_note: Some(note("第二条")),
                 ..Default::default()
             },
         )

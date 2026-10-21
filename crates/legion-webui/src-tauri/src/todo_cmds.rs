@@ -120,12 +120,28 @@ pub fn create_todo_item(
 }
 
 /// 改条目 —— 前端传 `patch`（只带要改的字段）。
+///
+/// ## ⚠️ 笔记的 `author` 在这里被**强制覆盖**成 `"user"`
+///
+/// 这条 IPC 的调用方**只有人类界面**（Tauri command 是给 webview 用的）。
+/// 如果放任前端自报 `author`，就等于 agent 将来可以冒充人类写笔记 ——
+/// 虽然现在没有恶意动机，但**「身份的来源只该有一处」**：
+///
+/// | 谁在写 | 从哪进来 | author 由谁定 |
+/// |---|---|---|
+/// | 人类 | **本命令**（webview） | **这里写死 `user`** |
+/// | agent | 平台 tool（将来） | 那条路自己注入 `agent:<name>` |
+///
+/// ⇒ 前端**不需要**、也**不应该**关心 author 填什么。
 #[tauri::command]
 pub fn update_todo_item(
     db: State<'_, TodoDb>,
     id: String,
-    patch: TodoItemPatch,
+    mut patch: TodoItemPatch,
 ) -> Result<serde_json::Value, String> {
+    if let Some(note) = patch.add_note.as_mut() {
+        note.author = "user".to_string();
+    }
     let db = db.get()?;
     let it = todo::update_item(db, &id, patch).map_err(err)?;
     serde_json::to_value(it).map_err(err)

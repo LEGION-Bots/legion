@@ -95,8 +95,30 @@ export type TodoNote = {
   itemId: string;
   /** md 正文（⚠️ 不是 html —— 渲染在读的时候做） */
   body: string;
+  /**
+   * ⭐ **谁写的**（v4 加）—— `"user"` / `"agent:<name>"`
+   *
+   * ⚠️ 编码跟 `TodoItem.createdBy` 同一套。
+   * 详情抽屉里每条笔记的卡片头要显示「谁写的 + 时间」——
+   * 没有这个字段就只能显示时间，看不出「这是 agent 说的」。
+   */
+  author: string;
   createdAt: string;
   sortOrder: number;
+};
+
+/** 追加一条笔记的入参。 */
+export type TodoNoteInput = {
+  /** md 正文 */
+  body: string;
+  /**
+   * 谁写的。
+   *
+   * ⚠️ **前端不用操心这个值**：Tauri 命令 `update_todo_item` 会强制覆盖成
+   * `"user"`（webview 的调用方只可能是人类）。这里留着是因为契约要完整，
+   * 但传什么都一样。
+   */
+  author: string;
 };
 
 export type TodoItem = {
@@ -158,8 +180,8 @@ export type TodoNoteUpdate = {
  */
 export type TodoItemPatch = {
   content?: string;
-  /** 追加一条笔记（正文） */
-  addNote?: string;
+  /** 追加一条笔记（正文 + 作者） */
+  addNote?: TodoNoteInput;
   /** 改某一条笔记 */
   updateNote?: TodoNoteUpdate;
   /** 删某一条笔记（id） */

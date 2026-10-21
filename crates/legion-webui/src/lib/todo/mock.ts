@@ -369,6 +369,8 @@ export const todoMockHandlers = {
           id: nid("n"),
           itemId: it.id,
           body: input.note,
+          // ⚠️ 跟 Rust 一致：首条正文的作者 = 创建者
+          author: it.createdBy,
           createdAt: ts,
           sortOrder: 0,
         },
@@ -387,14 +389,16 @@ export const todoMockHandlers = {
     if (patch.content !== undefined) cur.content = patch.content;
 
     // ── 笔记三个动作（⚠️ 跟 Rust 一致：空正文不写）──
-    if (patch.addNote !== undefined && patch.addNote.trim() !== "") {
+    if (patch.addNote !== undefined && patch.addNote.body.trim() !== "") {
       const nextOrder = cur.notes.reduce((m, n) => Math.max(m, n.sortOrder), -1) + 1;
       cur.notes = [
         ...cur.notes,
         {
           id: nid("n"),
           itemId: cur.id,
-          body: patch.addNote,
+          body: patch.addNote.body,
+          // ⚠️ 跟壳一致：mock 里也强制 "user"（webview 的调用方只可能是人类）
+          author: "user",
           createdAt: nowIso(),
           sortOrder: nextOrder,
         },

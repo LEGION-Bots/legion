@@ -115,6 +115,16 @@ pub struct TodoNote {
     pub item_id: String,
     /// md 正文
     pub body: String,
+    /// ⭐ **谁写的**（v4 加）—— `"user"` / `"agent:<name>"`
+    ///
+    /// ⚠️ 编码跟 [`TodoItem::created_by`] **同一套**。
+    /// 同一件事在两个字段上用两套编码，迟早要在某处写转换、然后漏一处。
+    ///
+    /// 加它的理由（煊 2026-10-21，issue #15 定案）：
+    /// > 用户打开 detail 看到 **agent 最后的评论**，可以从评论里点开跳转他的产物
+    ///
+    /// 没有这个字段，抽屉里只能显示「一条笔记」，显示不出「谁说的」。
+    pub author: String,
     pub created_at: String,
     pub sort_order: i64,
 }
@@ -227,6 +237,27 @@ pub struct TodoNoteUpdate {
     pub body: String,
 }
 
+/// 追加一条笔记（`addNote` 动作的入参）。
+///
+/// ⚠️ 从「只给正文的字符串」升级成结构体，因为 v4 起要带 `author`。
+///
+/// ## 为什么 `author` 不做成 `Option`
+///
+/// 漏写 author ⇒ 笔记变成"匿名"，而这正是 v4 要解决的问题。
+/// 做成必填，编译器帮你在所有调用点查一遍 —— **不用靠人记得**。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TodoNoteInput {
+    /// md 正文
+    pub body: String,
+    /// 谁写的 —— `"user"` / `"agent:<name>"`
+    ///
+    /// ⚠️ **不让前端凭空填**：这个值必须是壳/适配器注入的（它知道当前是谁在调）。
+    /// 前端自报 `"user"` 就等于 agent 能冒充人类 —— 虽然目前没有恶意动机，
+    /// 但"身份的来源"只该有一处。
+    pub author: String,
+}
+
 /// 更新条目 —— **只带要改的字段**（`None` = 不改）。
 ///
 /// ## ⚠️ 为什么笔记拆成三个动作，而不是一个 `note: Option<String>`
@@ -245,8 +276,8 @@ pub struct TodoNoteUpdate {
 #[serde(rename_all = "camelCase")]
 pub struct TodoItemPatch {
     pub content: Option<String>,
-    /// 追加一条笔记（正文）
-    pub add_note: Option<String>,
+    /// 追加一条笔记（正文 + 作者）
+    pub add_note: Option<TodoNoteInput>,
     /// 改某一条笔记（id + 新正文）
     pub update_note: Option<TodoNoteUpdate>,
     /// 删某一条笔记（id）
@@ -462,13 +493,15 @@ mod tests {
     #[test]
     fn patch_note_actions_deserialize_from_camel_case() {
         let patch: TodoItemPatch = serde_json::from_value(serde_json::json!({
-            "addNote": "追加一条",
+            "addNote": { "body": "追加一条", "author": "user" },
             "updateNote": { "id": "n1", "body": "改这条" },
             "deleteNote": "n2",
             "tags": ["a", "b"]
         }))
         .unwrap();
-        assert_eq!(patch.add_note.as_deref(), Some("追加一条"));
+        let an = patch.add_note.as_ref().expect("addNote 没解进来");
+        assert_eq!(an.body, "追加一条");
+        assert_eq!(an.author, "user");
         let nu = patch.update_note.as_ref().expect("updateNote 没解进来");
         assert_eq!(nu.id, "n1");
         assert_eq!(nu.body, "改这条");
@@ -493,6 +526,7 @@ mod tests {
                 id: "n1".into(),
                 item_id: "i1".into(),
                 body: "正文".into(),
+                author: "agent:阿呆".into(),
                 created_at: "2026-10-21T00:00:00Z".into(),
                 sort_order: 0,
             }],
