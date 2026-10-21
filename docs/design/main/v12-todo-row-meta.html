@@ -1,0 +1,786 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>legion UI · v12 · 待办条目行（元信息行 + 圆圈四态）</title>
+<!--
+  ════════════════════════════════════════════════════════════════
+  v12 · 待办条目行
+
+  ## 这一稿解决什么
+
+  1. **元信息行**重排成 `[归属] [标签…] …… [截止日期]`
+     —— 左边「谁的事 + 什么类」，右边「什么时候」。
+     tags 用 **flex-wrap 自动换行**（不截断、不 "+N"，纯 CSS）。
+
+  2. **状态不用文字**：`进行中` 靠圆圈自己说（转动的弧），
+     把「阿呆 正在做」那句话删掉。
+
+  ## ⚠️ 两条判据
+
+  ① **标签换行，日期不换行。** tags 是唯一可以被压缩的东西，
+     但它不该"被压没" —— 让它换行，日期靠 flex 钉在右边。
+     一个位置在改版里「可以牺牲」，另一个「绝对不能丢」，这个区别要画出来。
+
+  ② **动画不能是唯一的状态信号。** ← 这条最要紧
+     只靠旋转表示「正在做」，在三种情况下信息全丢：
+       · `prefers-reduced-motion` 用户（动画被关掉）
+       · 静态截图 / 打印
+       · 一屏十几行，转得慢的那几个你根本注意不到
+     ⇒ 所以弧本身要有**静态差异**（琥珀色 + 缺口），旋转只是"它还活着"。
+        这一稿 §4 有个「冻结动画」开关，你可以按一下看静止时长什么样。
+
+  ## 底子
+  token 抄自 crates/legion-webui/src/app.css。
+  实现位置：crates/legion-webui/src/lib/todo/TodoPanel.svelte 的 .row / .rm / .ck
+
+  ## 署名
+  阿呆（tckm.dai）· 2026-10-21
+  ════════════════════════════════════════════════════════════════
+-->
+<style>
+:root{
+  color-scheme: light dark;
+  --bg: light-dark(#e6e6ea, #08080a);
+  --pane: light-dark(#f9f9fb, #14141a);
+  --pane-2: light-dark(#ffffff, #1c1c23);
+  --sunken: light-dark(#f0f0f3, #101015);
+  --hover: light-dark(#eef0f4, #23232b);
+  --border-soft: light-dark(#ededf0, #202027);
+  --border: light-dark(#e2e2e7, #232329);
+  --border-strong: light-dark(#d4d4da, #2a2a33);
+  --border-hi: light-dark(#b8b8c2, #3a3a45);
+  --text-1: light-dark(#16161c, #e6e6ec);
+  --text-2: light-dark(#4a4a55, #a5a5b1);
+  --text-3: light-dark(#6b6b75, #8f8f99);
+  --text-4: light-dark(#8a8a94, #6b6b75);
+  --text-5: light-dark(#a8a8b2, #4d4d57);
+  --accent: light-dark(#9c6400, #f5a524);
+  --accent-soft: light-dark(rgba(156,100,0,.12), rgba(245,165,36,.14));
+  --accent-line: light-dark(rgba(156,100,0,.45), rgba(245,165,36,.45));
+  --ok: light-dark(#1e7a44, #6fae86);
+  --ok-bg: light-dark(rgba(30,122,68,.09), rgba(111,174,134,.1));
+  --ok-line: light-dark(rgba(30,122,68,.35), #2b4536);
+  --danger: light-dark(#c0392b, #e06c75);
+  --danger-bg: light-dark(rgba(192,57,43,.08), rgba(224,108,117,.1));
+  --danger-line: light-dark(rgba(192,57,43,.35), #452b2b);
+  --info: light-dark(#1a6f9c, #8fc6e0);
+  --info-bg: light-dark(rgba(26,111,156,.07), rgba(143,198,224,.08));
+  --info-line: light-dark(rgba(26,111,156,.3), rgba(143,198,224,.25));
+  --shadow-card: light-dark(0 12px 32px rgba(0,0,0,.1), 0 18px 48px rgba(0,0,0,.45));
+  --card-hi: light-dark(rgba(255,255,255,.7), rgba(255,255,255,.045));
+  --r-pane:12px; --r-item:10px; --r-sm:8px;
+  --fs-base:13px; --fs-body:var(--fs-base);
+  --fs-meta:calc(var(--fs-base) - 2px);
+  --fs-label:calc(var(--fs-base) - 4px);
+  --font-sans:-apple-system,BlinkMacSystemFont,"PingFang SC","Helvetica Neue",Arial,sans-serif;
+  --font-mono:ui-monospace,SFMono-Regular,Menlo,monospace;
+}
+:root[data-theme="light"]{ color-scheme:light; }
+:root[data-theme="dark"]{ color-scheme:dark; }
+
+*{ box-sizing:border-box; margin:0; padding:0; }
+body{ background:var(--bg); color:var(--text-1); font-family:var(--font-sans); font-size:var(--fs-body); -webkit-font-smoothing:antialiased; }
+.page{ max-width:1280px; margin:0 auto; padding:32px 40px 100px; }
+
+/* ── 页头 ── */
+.phead{ margin-bottom:26px; }
+.kicker{ display:inline-block; font-size:11px; letter-spacing:.08em; color:var(--accent); background:var(--accent-soft); border:1px solid var(--accent-line); padding:3px 9px; border-radius:99px; margin-bottom:12px; }
+.phead h1{ font-size:22px; font-weight:600; letter-spacing:-.01em; }
+.phead .sub{ margin-top:9px; font-size:13px; color:var(--text-2); line-height:1.75; }
+.phead .sub b{ color:var(--text-1); font-weight:600; }
+.theme-bar{ display:flex; gap:8px; align-items:center; margin-top:14px; flex-wrap:wrap; }
+.theme-bar > span{ font-size:11.5px; color:var(--text-4); }
+.theme-bar button{ padding:5px 12px; border-radius:var(--r-sm); border:1px solid var(--border-strong); background:var(--pane); color:var(--text-2); font:inherit; font-size:11.5px; cursor:pointer; }
+.theme-bar button.on{ background:var(--accent-soft); color:var(--accent); border-color:var(--accent-line); font-weight:600; }
+
+/* ── 章节 ── */
+section{ margin-top:44px; }
+.sec-h{ display:flex; align-items:baseline; gap:12px; margin-bottom:6px; }
+.sec-n{ width:22px; height:22px; flex:0 0 22px; border-radius:7px; display:grid; place-items:center; font-size:11.5px; font-weight:600; background:var(--accent-soft); color:var(--accent); border:1px solid var(--accent-line); }
+.sec-h h2{ font-size:16px; font-weight:600; }
+.sec-sub{ font-size:12.5px; color:var(--text-3); line-height:1.75; margin:0 0 16px 34px; }
+.sec-sub b{ color:var(--text-1); }
+code{ font-family:var(--font-mono); font-size:11.5px; }
+.sec-sub code, .note code, table code{ background:var(--sunken); border:1px solid var(--border); border-radius:5px; padding:1px 5px; color:var(--text-2); }
+
+/* ── 面板容器 ── */
+.card{ background:var(--pane); border:1px solid var(--border); border-radius:var(--r-pane); box-shadow:var(--shadow-card), inset 0 1px 0 var(--card-hi); overflow:hidden; }
+.card-h{ display:flex; align-items:center; gap:8px; padding:10px 16px; border-bottom:1px solid var(--border-soft); font-size:11.5px; color:var(--text-2); }
+.card-h b{ color:var(--text-1); font-weight:600; }
+.card-h .tagx{ margin-left:auto; font-size:10px; letter-spacing:.05em; padding:2px 7px; border-radius:4px; }
+.card-h .tagx.bad{ background:var(--danger-bg); color:var(--danger); }
+.card-h .tagx.good{ background:var(--ok-bg); color:var(--ok); }
+.card-b{ padding:6px 10px 10px; }
+.grid2{ display:grid; grid-template-columns:1fr 1fr; gap:18px; align-items:start; }
+
+/* ══════════ 条目行（这一稿的主角） ══════════ */
+
+/**
+ * ⚠️ 关键结构：.rm 是 flex，但 **flex-wrap 不在 .rm 上**，
+ * 而在内部的 .meta-lead 上。
+ *
+ * 如果 .rm 自己 wrap，日期会被挤到第二行去（那日期就不在右边了）。
+ * 现在：.meta-lead 内部换行，.meta-tail（日期）是 flex 兄弟，
+ * 永远钉在右上角。
+ */
+.row{
+  position:relative;                 /* 星标绝对定位的锚点 */
+  display:flex; align-items:flex-start; gap:11px;
+  padding:10px 10px; border-radius:var(--r-item);
+  border:1px solid transparent; cursor:pointer;
+}
+.row:hover{ background:var(--hover); border-color:var(--border); }
+.row + .row{ margin-top:2px; }
+
+/* ── 圆圈：四个状态 ── */
+.ck{
+  position:relative;
+  width:17px; height:17px; flex:0 0 17px; margin-top:2px;
+  border-radius:50%;
+  border:1.5px solid var(--border-hi);
+  background:transparent;
+  display:grid; place-items:center;
+  font-size:10px; color:transparent;
+  cursor:pointer; padding:0;
+}
+.ck.done{ background:var(--ok); border-color:var(--ok); color:var(--pane); }
+
+/**
+ * ⭐ 进行中 = 一圈「有缺口的琥珀色弧」在慢转。
+ *
+ * 静态信号（关掉动画也看得见）：
+ *   ① 颜色变了（灰 → 琥珀）
+ *   ② 形状变了（整圈 → 只画 180°，留缺口）
+ * 动态信号（只负责"它还活着"）：
+ *   ③ 慢转 2.4s / 圈
+ *
+ * ⚠️ 为什么是 2.4s 不是 0.7s：快转 = "加载中，等等我"；
+ *    慢转 = "还在做，不用等"。列表里可能有五条同时在做，
+ *    五个快转圈会让人以为整页卡住了。
+ */
+/* ⚠️ 不填底色：之前用 conic-gradient 铺了一层 accent-soft，
+   结果整圈变成"淡色圆盘"，琥珀弧反而被洗白、看不出来。只留轨道 + 弧。 */
+.ck.doing{
+  border-color:transparent;
+  background:transparent;
+}
+/**
+ * ⚠️ 弧宽 2px，比待办状态的 1.5px 边框**粗一点** —— 这是故意的：
+ * 实测 1.5px 的琥珀色在 17px 的小圆圈上只有 ~20 个 CSS 像素的可见弧，
+ * 眯一眼是「灰圈有个缺口」，认不出"琥珀"。
+ * 加粗 + 保留缺口，两个静态信号才都立得住。
+ */
+.ck.doing::before{
+  content:""; position:absolute; inset:-2px; border-radius:50%;
+  border:2px solid light-dark(rgba(0,0,0,.06), rgba(255,255,255,.07));
+  border-top-color:var(--accent);
+  border-right-color:var(--accent);
+  animation:spinslow 2.4s linear infinite;
+}
+@keyframes spinslow{ to{ transform:rotate(360deg); } }
+
+.ck.cancelled{
+  background:var(--sunken);
+  border-color:var(--border);
+  color:var(--text-5);
+}
+
+/* ── 标题 ── */
+.rx{ flex:1; min-width:0; }
+/* ⚠️ 右边留出星标的位置 —— 否则长标题会跑到星星底下 */
+.rt{ font-size:var(--fs-body); color:var(--text-1); line-height:1.5; padding-right:24px; }
+.rt.done{ color:var(--text-4); text-decoration:line-through; }
+.rt.cancelled{ color:var(--text-5); text-decoration:line-through; }
+
+/* ── 元信息行 ── */
+.rm{
+  display:flex;
+  align-items:flex-start;   /* ⚠️ 不是 center：tags 换行后，日期要贴第一行 */
+  gap:10px;
+  margin-top:5px;
+  font-size:var(--fs-meta);
+  color:var(--text-4);
+}
+.meta-lead{
+  flex:1;
+  min-width:0;
+  display:flex;
+  flex-wrap:wrap;            /* ⭐ 换行只发生在这里 */
+  align-items:center;
+  gap:5px 6px;
+}
+.meta-tail{
+  flex:0 0 auto;             /* ⭐ 日期不参与换行、不被挤 */
+  display:flex;
+  align-items:center;
+  gap:6px;
+  padding-top:1px;
+  font-variant-numeric:tabular-nums;
+}
+.overdue{ color:var(--danger); }
+
+/* ── 归属 badge ──
+   ⚠️ 不做「首字方块 + 名字」：CJK 名字多是 2 字，头像显示首字 ⇒
+      "阿" + "阿呆" 读起来是「阿阿呆」，重复了。这是这一稿自己踩的坑。
+      光靠颜色区分「我 / agent」就够了（我的判断：2 字名字读起来是瞬时的，
+      不需要"按形状认"那一层）。 */
+.asg{
+  display:inline-flex; align-items:center;
+  padding:1px 8px;
+  border-radius:99px;
+  background:var(--sunken);
+  border:1px solid var(--border);
+  font-size:var(--fs-label);
+  color:var(--text-2);
+  white-space:nowrap;
+}
+/* 我 = 蓝（跟我有关、要我动手） */
+.asg.me{ background:var(--info-bg); border-color:var(--info-line); color:var(--info); }
+/* 记录者 = 虚线边（"这条不是我负责，只是有人记的" —— 靠边框区分，不靠第二个 badge 并排） */
+.asg.who{ background:transparent; border-style:dashed; border-color:var(--border-strong); color:var(--text-3); }
+
+/* ── 标签 ── */
+.tag{
+  display:inline-flex; align-items:center;
+  padding:1px 7px;
+  border-radius:5px;
+  background:var(--sunken);
+  border:1px solid var(--border);
+  font-size:var(--fs-label);
+  color:var(--text-3);
+  white-space:nowrap;
+  max-width:190px;
+  overflow:hidden; text-overflow:ellipsis;
+}
+
+/* ── 行尾星标 ── */
+/**
+ * ⭐ 星标**绝对定位**，不占 .rx 的宽度。
+ *
+ * 为什么：它是 flex 兄弟的话，`.rx` 会永远短 33px，
+ * 右对齐的日期就贴不到内容右边缘 —— 看着像"浮着没对齐"（实测差 44px）。
+ * 绝对定位之后日期真正贴右，星星压在标题行的右端（标题已留 24px 避让）。
+ */
+.row-star{
+  position:absolute; right:8px; top:7px;
+  width:22px; height:22px;
+  display:grid; place-items:center;
+  padding:0; border:0; border-radius:5px;
+  background:transparent; color:var(--text-5);
+  font-size:13px; line-height:1; cursor:pointer;
+  opacity:0; transition:opacity 120ms ease, color 120ms ease;
+}
+.row:hover .row-star{ opacity:1; }
+.row-star.on{ opacity:1; color:var(--accent); }
+
+/* ══════════ 老样子（对照组） ══════════ */
+.old .rm{ display:flex; align-items:center; gap:8px; flex-wrap:nowrap; overflow:hidden; }
+.old .doing-tag{
+  padding:1px 7px; border-radius:99px;
+  border:1px solid var(--accent-line); background:var(--accent-soft);
+  color:var(--accent); font-size:var(--fs-label); white-space:nowrap;
+}
+.old .asg{ padding:1px 7px; }
+.old .by{
+  padding:1px 7px; border-radius:99px;
+  background:var(--sunken); border:1px solid var(--border);
+  color:var(--text-4); font-size:var(--fs-label); white-space:nowrap;
+}
+
+/* ══════════ 解剖图 ══════════ */
+.anat{ position:relative; padding:18px 22px; background:var(--pane); border-radius:var(--r-pane); border:1px solid var(--border); }
+.zone{ position:absolute; border:1px dashed var(--accent-line); border-radius:6px; }
+.num{ position:absolute; z-index:2; width:18px; height:18px; border-radius:50%; display:grid; place-items:center; font-size:10.5px; font-weight:600; background:var(--accent); color:light-dark(#fff,#1a1207); box-shadow:0 0 0 3px var(--pane); }
+.legends{ display:flex; flex-direction:column; gap:8px; margin-top:16px; }
+.legend{ font-size:12px; color:var(--text-2); line-height:1.7; background:var(--pane); padding:9px 12px; border-radius:var(--r-sm); border:1px solid var(--border); border-left:2px solid var(--accent-line); }
+.legend > b:first-child{ color:var(--text-1); font-weight:600; display:block; margin-bottom:2px; }
+.legend.warn{ border-left-color:var(--danger-line); }
+.legend.warn > b:first-child{ color:var(--danger); }
+.legend.good{ border-left-color:var(--ok-line); }
+.legend.good > b:first-child{ color:var(--ok); }
+
+/* ══════════ 圆圈状态墙 ══════════ */
+.states{ display:grid; grid-template-columns:repeat(4,1fr); gap:14px; }
+.st{ background:var(--pane); border:1px solid var(--border); border-radius:var(--r-pane); padding:16px 16px 14px; text-align:center; }
+.st .big{ display:grid; place-items:center; height:56px; }
+.st .big .ck{ width:26px; height:26px; margin:0; font-size:14px; }
+.st .big .ck::before{ inset:-1.5px; }
+.st .nm{ margin-top:10px; font-size:12.5px; font-weight:600; }
+.st .ds{ margin-top:5px; font-size:11px; color:var(--text-4); line-height:1.6; }
+.st.frozen{ background:var(--sunken); }
+
+/* ══════════ 状态墙（五种形态） ══════════ */
+.form-wall{ display:flex; flex-direction:column; gap:14px; }
+.form-item{ border:1px solid var(--border-soft); border-radius:var(--r-sm); padding:2px; }
+.form-item .cap{ font-size:11px; color:var(--text-4); padding:5px 10px 3px; }
+
+/* ══════════ 表格 / 备注 ══════════ */
+table.t{ width:100%; border-collapse:collapse; font-size:12.5px; }
+table.t th{ text-align:left; font-size:11px; letter-spacing:.04em; color:var(--text-4); font-weight:500; padding:8px 12px; border-bottom:1px solid var(--border); }
+table.t td{ padding:9px 12px; border-bottom:1px solid var(--border-soft); vertical-align:top; line-height:1.65; }
+table.t tr:last-child td{ border-bottom:0; }
+table.t td.y{ color:var(--ok); }
+table.t td.n{ color:var(--danger); }
+.tbl-wrap{ background:var(--pane); border:1px solid var(--border); border-radius:var(--r-pane); padding:2px 6px 4px; }
+
+.note{ background:var(--pane); border:1px solid var(--border-strong); border-left:3px solid var(--accent); border-radius:var(--r-pane); padding:16px 20px; }
+.note .nh{ font-size:13px; font-weight:600; }
+.note li{ margin:9px 0 0 18px; font-size:12.5px; color:var(--text-2); line-height:1.78; }
+.note li b{ color:var(--text-1); }
+
+@media (max-width:980px){
+  .grid2{ grid-template-columns:1fr; }
+  .states{ grid-template-columns:repeat(2,1fr); }
+}
+</style>
+</head>
+<body>
+<div class="page">
+
+  <div class="phead">
+    <div class="kicker">main / v12 · 2026-10-21</div>
+    <h1>待办条目行 —— 元信息行重排 + 圆圈四态</h1>
+    <div class="sub">
+      左边「<b>谁的事 + 什么类</b>」，右边「<b>什么时候</b>」。
+      状态不用文字，<b>圆圈自己说</b> —— 把「阿呆 正在做」那句话删掉。
+      <div class="theme-bar">
+        <span>主题：</span>
+        <button data-mode="auto">自动</button><button data-mode="light">浅色</button><button data-mode="dark" class="on">深色</button>
+        <span style="margin-left:14px">动画：</span>
+        <button id="anim-toggle">⏸ 冻结（看静止时长什么样）</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ══════════════ §1 ══════════════ -->
+  <section>
+    <div class="sec-h"><span class="sec-n">1</span><h2>老 vs 新 —— 同一批数据</h2></div>
+    <div class="sec-sub">
+      数据完全一样，只有排布变了。注意右边那行：<b>标签换到第二行，日期仍然钉在右边</b>。
+    </div>
+    <div class="grid2">
+      <div class="card old">
+        <div class="card-h"><b>老</b>· <code style="font-size:10.5px">.rm</code> 全是左对齐，日期跟着文字跑<span class="tagx bad">改</span></div>
+        <div class="card-b">
+          <div class="row">
+            <button class="ck doing"></button>
+            <div class="rx">
+              <div class="rt">把 v10 待办设计稿过一遍</div>
+              <div class="rm">
+                <span class="doing-tag">阿呆 正在做</span>
+                <span>今天</span>
+              </div>
+            </div>
+            <button class="row-star on">★</button>
+          </div>
+          <div class="row">
+            <button class="ck"></button>
+            <div class="rx">
+              <div class="rt">持久化层文档补 SQLite 选型理由</div>
+              <div class="rm">
+                <span class="asg">阿呆</span>
+                <span class="by">阿呆 记的</span>
+                <span>2 天后</span>
+              </div>
+            </div>
+            <button class="row-star">★</button>
+          </div>
+          <div class="row">
+            <button class="ck"></button>
+            <div class="rx">
+              <div class="rt">检查 todo 表的外键级联会不会误删</div>
+              <div class="rm"><span>昨天</span></div>
+            </div>
+            <button class="row-star">★</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-h"><b>新</b>· 日期右对齐 · 状态交给圆圈<span class="tagx good">这一稿</span></div>
+        <div class="card-b">
+          <div class="row">
+            <button class="ck doing"></button>
+            <div class="rx">
+              <div class="rt">把 v10 待办设计稿过一遍</div>
+              <div class="rm">
+                <div class="meta-lead">
+                  <span class="asg">阿呆</span>
+                  <span class="tag">设计稿</span>
+                  <span class="tag">v10</span>
+                </div>
+                <div class="meta-tail"><span>今天</span></div>
+              </div>
+            </div>
+            <button class="row-star on">★</button>
+          </div>
+          <div class="row">
+            <button class="ck"></button>
+            <div class="rx">
+              <div class="rt">持久化层文档补 SQLite 选型理由</div>
+              <div class="rm">
+                <div class="meta-lead">
+                  <span class="asg">阿呆</span>
+                  <span class="tag">文档</span>
+                  <span class="tag">sqlite</span>
+                  <span class="tag">选型</span>
+                  <span class="tag">持久化</span>
+                </div>
+                <div class="meta-tail"><span>2 天后</span></div>
+              </div>
+            </div>
+            <button class="row-star">★</button>
+          </div>
+          <div class="row">
+            <button class="ck"></button>
+            <div class="rx">
+              <div class="rt">检查 todo 表的外键级联会不会误删</div>
+              <div class="rm">
+                <div class="meta-lead">
+                  <span class="asg me">我</span>
+                  <span class="tag">危险操作</span>
+                </div>
+                <div class="meta-tail"><span class="overdue">昨天</span></div>
+              </div>
+            </div>
+            <button class="row-star">★</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══════════════ §2 ══════════════ -->
+  <section>
+    <div class="sec-h"><span class="sec-n">2</span><h2>元信息行的结构 —— 换行只发生在一处</h2></div>
+    <div class="sec-sub">
+      这是这一稿唯一的技术要点：<b><code>flex-wrap</code> 不在 <code>.rm</code> 上，在 <code>.meta-lead</code> 上。</b>
+      如果 <code>.rm</code> 自己 wrap，日期会被挤到第二行去 —— 那日期就不在右边了。
+    </div>
+    <div class="card">
+      <div class="card-b" style="padding:14px 16px">
+        <div class="anat" style="padding:22px 24px 46px">
+          <div class="row" style="padding:4px 4px">
+            <button class="ck"></button>
+            <div class="rx">
+              <div class="rt">持久化层文档补 SQLite 选型理由</div>
+              <div class="rm">
+                <div class="meta-lead">
+                  <span class="asg">阿呆</span>
+                  <span class="tag">文档</span>
+                  <span class="tag">sqlite</span>
+                  <span class="tag">选型</span>
+                  <span class="tag">持久化</span>
+                  <span class="tag">架构</span>
+                </div>
+                <div class="meta-tail"><span>2 天后</span></div>
+              </div>
+            </div>
+          </div>
+          <!-- ⚠️ 坐标是**实测**的（不是手估的）：lead 58→1006 / tail 1016→1048 -->
+          <div class="zone" style="left:54px;top:49px;width:956px;height:24px"></div>
+          <div class="zone" style="left:1012px;top:49px;width:40px;height:24px"></div>
+          <div style="position:absolute;left:53px;top:73px;width:1px;height:5px;background:var(--accent-line)"></div>
+          <div style="position:absolute;left:1011px;top:73px;width:1px;height:5px;background:var(--accent-line)"></div>
+          <div class="num" style="left:45px;top:78px">1</div>
+          <div class="num" style="left:1003px;top:78px">2</div>
+        </div>
+        <div class="legends">
+          <div class="legend"><b>① .meta-lead — flex:1 / min-width:0 / flex-wrap:wrap</b>
+            badge + 标签都在这里。<code>min-width: 0</code> 不能省 —— 否则 flex 子项拒绝收缩，永远不换行。<br>
+            <b>标签是唯一可以被压缩的东西</b>，但它不该"被压没" ⇒ 让它换行。</div>
+          <div class="legend warn"><b>② .meta-tail — flex:0 0 auto</b>
+            截止日期。<b>绝对不能丢</b>（丢了会误期）⇒ 不参与换行、不被挤、<code>tabular-nums</code> 让数字等宽好扫。
+            ⚠️ <code>.rm</code> 必须是 <code>align-items: flex-start</code>：<code>center</code> 会让日期在标签换行后掉到中间。</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══════════════ §3 ══════════════ -->
+  <section>
+    <div class="sec-h"><span class="sec-n">3</span><h2>五种真实形态</h2></div>
+    <div class="sec-sub">
+      ⚠️ 每一行都可能缺东西，缺的时候<b>不能留一个空洞</b>，也不能让后面整排错位。
+    </div>
+    <div class="form-wall card" style="padding:8px">
+      <div class="form-item">
+        <div class="cap">① 齐全：归属 + 标签 + 日期</div>
+        <div class="row">
+          <button class="ck"></button>
+          <div class="rx">
+            <div class="rt">持久化层文档补 SQLite 选型理由</div>
+            <div class="rm">
+              <div class="meta-lead"><span class="asg">阿呆</span><span class="tag">文档</span><span class="tag">sqlite</span></div>
+              <div class="meta-tail"><span>2 天后</span></div>
+            </div>
+          </div>
+          <button class="row-star">★</button>
+        </div>
+      </div>
+      <div class="form-item">
+        <div class="cap">② 没有标签：日期还是右边（不留洞）</div>
+        <div class="row">
+          <button class="ck"></button>
+          <div class="rx">
+            <div class="rt">买猫粮</div>
+            <div class="rm">
+              <div class="meta-lead"><span class="asg me">我</span></div>
+              <div class="meta-tail"><span>明天</span></div>
+            </div>
+          </div>
+          <button class="row-star">★</button>
+        </div>
+      </div>
+      <div class="form-item">
+        <div class="cap">③ 标签很多：<b>换行</b>，日期留在右上
+          <span style="color:var(--text-5)">— ⚠️ 实测：面板宽 ~1650px 时，<b>要 ~20 个才真的换行</b>。
+          所以这个风险比想象中小得多（原来我担心"8 个就挤掉日期"，实测是错的）</span></div>
+        <div class="row">
+          <button class="ck"></button>
+          <div class="rx">
+            <div class="rt">把 v10 待办设计稿过一遍，重点看左树滚动的责任分摊</div>
+            <div class="rm">
+              <div class="meta-lead">
+                <span class="asg">阿呆</span>
+                <span class="tag">设计稿</span><span class="tag">v10</span><span class="tag">滚动</span>
+                <span class="tag">左树</span><span class="tag">对齐</span><span class="tag">待定项</span>
+                <span class="tag">强迫症</span><span class="tag">分组</span><span class="tag">chevron</span>
+                <span class="tag">flex-gap</span><span class="tag">padding</span><span class="tag">视觉重心</span>
+                <span class="tag">数据列</span><span class="tag">动作列</span><span class="tag">实测</span>
+                <span class="tag">CDP</span><span class="tag">探针</span><span class="tag">回归</span>
+                <span class="tag">像素级</span><span class="tag">对齐线</span><span class="tag">规范</span>
+              </div>
+              <div class="meta-tail"><span>今天</span></div>
+            </div>
+          </div>
+          <button class="row-star on">★</button>
+        </div>
+      </div>
+      <div class="form-item">
+        <div class="cap">④ 没有归属（只有人记的）：badge 位让给「记录者」，不并排两个</div>
+        <div class="row">
+          <button class="ck"></button>
+          <div class="rx">
+            <div class="rt">给 ten 回邮件说埋点端点的事</div>
+            <div class="rm">
+              <div class="meta-lead"><span class="asg who">阿呆 记的</span><span class="tag">邮件</span></div>
+              <div class="meta-tail"><span>10月18日</span></div>
+            </div>
+          </div>
+          <button class="row-star">★</button>
+        </div>
+      </div>
+      <div class="form-item">
+        <div class="cap">⑤ 没有日期、没有归属、没有标签：<b>元信息行整行不渲染</b>（不是留白）</div>
+        <div class="row">
+          <button class="ck"></button>
+          <div class="rx"><div class="rt">这条没有列表（孤儿）</div></div>
+          <button class="row-star">★</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══════════════ §4 ══════════════ -->
+  <section>
+    <div class="sec-h"><span class="sec-n">4</span><h2>圆圈四态 —— 动画只是"它还活着"</h2></div>
+    <div class="sec-sub">
+      ⚠️ <b>别让动画成为唯一的状态信号。</b>按下顶部「⏸ 冻结」看右下角那张 ——
+      动画停了，但状态<b>照样看得出来</b>（琥珀色 + 缺口）。这就是判据。
+    </div>
+    <div class="states">
+      <div class="st">
+        <div class="big"><button class="ck"></button></div>
+        <div class="nm">待办</div>
+        <div class="ds">灰圈 · 整圈实线<br>点一下 = 完成</div>
+      </div>
+      <div class="st">
+        <div class="big"><button class="ck doing"></button></div>
+        <div class="nm">进行中</div>
+        <div class="ds"><b>琥珀 + 缺口 + 慢转</b><br>2.4s / 圈（不是 0.7s）</div>
+      </div>
+      <div class="st">
+        <div class="big"><button class="ck done">✓</button></div>
+        <div class="nm">已完成</div>
+        <div class="ds">绿底 + 勾<br>标题划线</div>
+      </div>
+      <div class="st">
+        <div class="big"><button class="ck cancelled">–</button></div>
+        <div class="nm">已取消</div>
+        <div class="ds">灰底 + 短横<br>⚠️ 现在没渲染，是个坑</div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:16px">
+      <div class="card-h"><b>为什么 2.4 秒，不是 0.7 秒</b><span class="tagx good">判据</span></div>
+      <div class="card-b" style="padding:12px 16px;display:flex;gap:36px;flex-wrap:wrap">
+        <div style="display:flex;align-items:center;gap:12px">
+          <button class="ck" style="width:26px;height:26px;margin:0;border-color:transparent;background:conic-gradient(from 0deg,var(--accent-soft) 0 360deg)">
+            <span style="position:absolute;inset:-1.5px;border-radius:50%;border:1.5px solid transparent;border-top-color:var(--accent);border-right-color:var(--accent);animation:spinslow .7s linear infinite"></span>
+          </button>
+          <div><div style="font-size:12.5px;font-weight:600">0.7s —— 别用</div>
+            <div style="font-size:11px;color:var(--text-4);margin-top:3px">快转 = 「加载中，等我」。<br>五条同时在做 ⇒ 像整页卡死。</div></div>
+        </div>
+        <div style="display:flex;align-items:center;gap:12px">
+          <button class="ck doing" style="width:26px;height:26px;margin:0"></button>
+          <div><div style="font-size:12.5px;font-weight:600">2.4s —— 这个 ✓</div>
+            <div style="font-size:11px;color:var(--text-4);margin-top:3px">慢转 = 「还在做，不用等」。<br>扫一眼知道谁在动，不抢注意力。</div></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══════════════ §5 ══════════════ -->
+  <section>
+    <div class="sec-h"><span class="sec-n">5</span><h2>极端情况 —— 标签到底能有多少</h2></div>
+    <div class="sec-sub">
+      换行的代价是<b>行高会长</b>。这里把三种量级摆在一起，你看能不能接受。
+    </div>
+    <div class="grid2">
+      <div class="card">
+        <div class="card-h"><b>3 个</b>· 一行放下<span class="tagx good">正常</span></div>
+        <div class="card-b">
+          <div class="row">
+            <button class="ck"></button>
+            <div class="rx">
+              <div class="rt">检查 todo 表的外键级联会不会误删</div>
+              <div class="rm">
+                <div class="meta-lead"><span class="asg me">我</span><span class="tag">危险操作</span><span class="tag">sqlite</span><span class="tag">外键</span></div>
+                <div class="meta-tail"><span class="overdue">昨天</span></div>
+              </div>
+            </div>
+            <button class="row-star">★</button>
+          </div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-h"><b>13 个</b>· 两行，日期仍在右上<span class="tagx bad">极端</span></div>
+        <div class="card-b">
+          <div class="row">
+            <button class="ck"></button>
+            <div class="rx">
+              <div class="rt">检查 todo 表的外键级联会不会误删</div>
+              <div class="rm">
+                <div class="meta-lead">
+                  <span class="asg me">我</span>
+                  <span class="tag">危险操作</span><span class="tag">sqlite</span><span class="tag">外键</span>
+                  <span class="tag">级联</span><span class="tag">删除</span><span class="tag">数据安全</span>
+                  <span class="tag">迁移</span><span class="tag">v3</span><span class="tag">边界</span>
+                  <span class="tag">回归</span><span class="tag">测试</span><span class="tag">待补</span>
+                  <span class="tag">优先级高</span>
+                </div>
+                <div class="meta-tail"><span class="overdue">昨天</span></div>
+              </div>
+            </div>
+            <button class="row-star">★</button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="legends" style="margin-left:0">
+      <div class="legend good"><b>决定：让它换行，不截断、不做 "+N"</b>
+        纯 CSS，零逻辑。截断要 JS 量宽度或写死条数，那是给一个「用户自己打了 13 个标签」的情况加机制。
+        <b>行变高是诚实的代价</b> —— 它如实告诉你"这条信息很多"。</div>
+      <div class="legend warn"><b>⚠️ 但有一个真实风险要知道</b>
+        行高由最长的那条决定 ⇒ <b>列表密度会不均匀</b>，一屏能看到的条数会变少。
+        如果实际用下来觉得太散，再加一条结构性约束（比如标签区 <code>max-height: 2 行</code> + 溢出部分渐隐），
+        但那要等真用起来再定，<b>现在不预先设计</b>。</div>
+    </div>
+  </section>
+
+  <!-- ══════════════ §6 ══════════════ -->
+  <section>
+    <div class="sec-h"><span class="sec-n">6</span><h2>这一稿顺手发现的一个坑</h2></div>
+    <div class="sec-sub">不是这一稿引入的，是照代码看出来的。</div>
+    <div class="tbl-wrap">
+      <table class="t">
+        <tr><th style="width:22%">问题</th><th style="width:34%">现状</th><th>后果</th></tr>
+        <tr>
+          <td><b><code>cancelled</code> 没有样式</b></td>
+          <td>模板只给了 <code>class:done</code> 和 <code>class:doing</code>；<br><code>.ck</code> 没有取消态</td>
+          <td class="n">「已取消」的条目圆圈跟「待办」<b>长得一模一样</b>，只有分组标题不同</td>
+        </tr>
+        <tr>
+          <td><b>「记录者」和「归属」并排</b></td>
+          <td><code>.asg</code> + <code>.by</code> 两个 badge 同时出现<br>（截图里 <code>adai</code> 和 <code>adai记的</code>）</td>
+          <td class="n">分不清哪个是「谁负责」、哪个是「谁记的」 —— 归属位同时挂了两个 badge</td>
+        </tr>
+      </table>
+    </div>
+  </section>
+
+  <!-- ══════════════ §7 ══════════════ -->
+  <section>
+    <div class="sec-h"><span class="sec-n">7</span><h2>决定 + 待拍</h2></div>
+    <div class="note">
+      <div class="nh">这一稿要你签的</div>
+      <ul>
+        <li><b>① 元信息行</b>：<code>[归属] [标签…]</code> 左、<code>[日期]</code> 右，中间留白。不画竖线（一行三根竖线会让列表变栅格）。</li>
+        <li><b>② 标签</b>：<code>flex-wrap</code> 自动换行，不截断、不做 <code>+N</code>。</li>
+        <li><b>③ 状态</b>：删掉「阿呆 正在做」文字，<b>圆圈自己说</b>。
+            归属本来就在 badge 里 ⇒ 那句文字是<b>冗余的</b>（它把「谁」和「什么状态」塞进一个字符串，才不得不抢 badge 的位置）。</li>
+        <li><b>④ 进行中</b>：琥珀弧 + 缺口 + 慢转 2.4s。<b>静态也要能认出</b>（这是硬要求，不是装饰）。</li>
+        <li><b>⑤ 归属位只放一个 badge</b>：有归属显示归属；没归属才显示「记录者」（虚线边 + <code>记的</code> 字样区分）。</li>
+      </ul>
+      <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border-soft)">
+        <div style="font-size:12.5px;font-weight:600;color:var(--accent)">待拍（这一稿没答案）</div>
+        <ul>
+          <li><b>A. ~~badge 要不要首字方块？~~ → 已经否掉了（这一稿自己踩的坑）</b>
+              我一开始画的是「首字方块 + 名字」，实测读出来是 <b>「阿阿呆」</b> ——
+              CJK 名字多是 2 字，头像显示首字就跟名字的首字重复了。
+              ⇒ <b>纯文字 pill，靠颜色区分「我（蓝）/ agent（灰）」</b>。
+              「按形状认人」那套是给英文名设计的，中文 2 字读起来本来就是瞬时的。</li>
+          <li><b>B. <code>cancelled</code> 要不要一起修？</b> 我倾向顺手修（给 <code>.ck</code> 加一个类 + 几行 CSS），
+              但它是独立 bug，也可以单开。</li>
+          <li><b>C. 标签要不要显示 <code>#</code> 前缀？</b> 这一稿没加。加了更像"分类"，不加更像"便签"。</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+</div>
+
+<script>
+  const root = document.documentElement;
+
+  // 主题
+  document.querySelectorAll('.theme-bar button[data-mode]').forEach(b => {
+    b.addEventListener('click', () => {
+      document.querySelectorAll('.theme-bar button[data-mode]').forEach(x => x.classList.remove('on'));
+      b.classList.add('on');
+      const m = b.dataset.mode;
+      if (m === 'auto') root.removeAttribute('data-theme');
+      else root.setAttribute('data-theme', m);
+    });
+  });
+
+  /**
+   * 冻结动画 —— 让"静态也能看出状态"这件事可以被亲眼验一遍。
+   * ⚠️ 这不是排版花活：它就是 §4 那条判据的证据。
+   */
+  let frozen = false;
+  const animBtn = document.getElementById('anim-toggle');
+  animBtn.addEventListener('click', () => {
+    frozen = !frozen;
+    // 一个全局 class 关掉所有旋转 —— 弧和缺口都还在，只有"动"被拿掉
+    document.body.classList.toggle('frozen-anim', frozen);
+    animBtn.classList.toggle('on', frozen);
+    animBtn.textContent = frozen ? '▶ 恢复动画' : '⏸ 冻结（看静止时长什么样）';
+    const doingCard = document.querySelectorAll('.st')[1];
+    if (doingCard) doingCard.classList.toggle('frozen', frozen);
+  });
+</script>
+<style>
+  /* 冻结动画：旋转停住，但弧还在 ⇒ 证明状态不依赖动效 */
+  body.frozen-anim .ck.doing::before,
+  body.frozen-anim .ck .spinner-test { animation: none !important; }
+  body.frozen-anim [style*="animation:spinslow"] { animation: none !important; }
+
+  @media (prefers-reduced-motion: reduce){
+    .ck.doing::before{ animation: none; }
+  }
+</style>
+</body>
+</html>
