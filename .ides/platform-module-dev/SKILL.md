@@ -1,6 +1,6 @@
 ---
 name: platform-module-dev
-description: **给 legion 加一个「平台模块」（我的待办 / 我的日程 / 资料库 / 定时任务 / MCP / Skills）的完整开发指引**（2026-10-18 沉淀，todo 全链路已跑通：SQLite → core 仓储 → IPC → 界面）。含：⭐⭐**Tauri 参数名不能转 snake_case**（Option 参数静默变 None）· ⭐**合成事件 ≠ 真交互**（真实点击下输入框闪退 / Tauri 拖放被 dragDropEnabled 拦掉）· 这东西跟「平台工具」「工作台」怎么分 · 五步落地 · ⭐ PlatformPanel 外壳 + 注册表路由（加第七个模块只改一处）· store 该放什么 · 四态（空/有内容/加载/错误）· ⭐ 设计稿对齐清单（两层头部怎么分、token 必须先 grep）· 7 个真踩过的坑。**触发场景：要做/改任何平台模块的界面、要动 PlatformPanel.svelte / platform/registry.ts / App.svelte 的主区域分支、或遇到「面板底部一大片空白」「操作按钮离内容很远」「图标没出来」时 load。**
+description: **给 legion 加一个「平台模块」（我的待办 / 我的日程 / 资料库 / 定时任务 / MCP / Skills）的完整开发指引**（2026-10-18 沉淀，todo 全链路已跑通：SQLite → core 仓储 → IPC → 界面）。含：⭐⭐**Tauri 参数名不能转 snake_case**（Option 参数静默变 None）· ⭐**合成事件 ≠ 真交互**（真实点击下输入框闪退 / Tauri 拖放被 dragDropEnabled 拦掉）· 这东西跟「平台工具」「工作台」怎么分 · 五步落地 · ⭐ PlatformPanel 外壳 + 注册表路由（加第七个模块只改一处）· store 该放什么 · 四态（空/有内容/加载/错误）· ⭐⭐**数据变更 → 界面刷新**（Rust emit `domain:changed` → 前端 HANDLERS；加新模块=三步；**全量刷新≠界面重来**，靠状态分离保证抽屉/草稿/焦点不丢；refresh 要做 in-flight 合并）· ⭐ 设计稿对齐清单（两层头部怎么分、token 必须先 grep）· 7 个真踩过的坑。**触发场景：要做/改任何平台模块的界面、要动 PlatformPanel.svelte / platform/registry.ts / App.svelte 的主区域分支、要给模块加「数据变了通知前端刷新」、或遇到「面板底部一大片空白」「操作按钮离内容很远」「图标没出来」「agent 改了数据但界面没变」时 load。**
 ---
 
 # 平台模块开发指引（legion）
@@ -297,6 +297,144 @@ type Selection =
 
 ---
 
+## 4.5 ⭐⭐ 数据变更 → 界面刷新（2026-10-21 立，todo 首次落地）
+
+> 煊：「有副作用的 action 应该会触发业务层发出消息，供表现层订阅刷新自己。」
+> 「以后所有平台模块都涉及界面刷新。」
+
+### 为什么必须**跨进程**，不能只用前端事件总线
+
+**先判断数据住哪**，这决定走哪条路：
+
+| | `legion_theme` | `todo` |
+|---|---|---|
+| 数据住哪 | **前端**（DOM / localStorage） | **Rust**（SQLite） |
+| 改的人 | 前端 | 执行体在 Rust |
+| 前端 `lib/events/bus.ts` 够得着吗 | ✅ | ❌ **够不着** |
+
+⇒ **数据住 Rust 的模块必须走 Tauri emit**，前端总线救不了。
+
+⚠️ 忘了做这件事的后果不是报错，而是：**「agent 说它改了、用户看不见」——
+比没做还糟。**
+
+### 三处（缺一条就断）
+
+```
+① Rust   src-tauri/src/change_events.rs
+          emit_domain_changed(app, "todo", ChangedBy::Agent)
+
+② 契约   lib/ipc/contract.ts 的 Events
+          加 domain:changed  ← ⚠️ 只有这一条通用的，别每域开一条
+
+③ 前端   lib/platform/change-wire.ts
+          HANDLERS 表：哪个域 ⇒ 谁刷新
+```
+
+**Rust 侧统一收尾**（12 个写命令别各写一遍）：
+
+```rust
+fn notify_after<T>(app: &AppHandle, r: Result<T, String>) -> Result<T, String> {
+    if r.is_ok() { change_events::todo_changed(app, ChangedBy::User); }
+    r
+}
+// 每个写命令：notify_after(&app, todo::xxx(...).map_err(err))
+```
+
+⚠️ **为什么必须挤成一个函数**：12 个命令手写 `if ok { emit }` ⇒ **一定会漏一个**。
+漏了不报错，只表现为「用户改了但界面没变」，而且**只有真环境看得见**
+（快通道 mock 不走 Rust）。
+
+### ⭐ 加一个新的平台模块 = 三步
+
+1. `contract.ts` 的 `PlatformDomain` 加一项（如 `"mail"`）
+2. `change-wire.ts` 的 `HANDLERS` 加一行
+3. Rust 改完数据调 `emit_domain_changed(app, "mail", …)`
+
+**事件契约本身不用改** —— payload 里带了 `domain`，前端按它分发。
+
+### ⚠️ 为什么"全量刷新"而不是"增量更新"
+
+判据（煊）：**「数据量很小，直接刷新问题不大」**。
+
+带 `itemId` + 前端局部更新，要求前端维护一份增量逻辑 ——
+**那份逻辑一旦跟真实数据漂移，就是「界面显示的和库里不一样」**，
+是最难查的一类 bug。先简单，真慢了再说。
+
+### ⭐⭐ 但「全量刷新」**不等于**「界面重来」
+
+> 煊：「不能把用户体验打断，能够像 vue 那样动态刷进去最好。
+> 如果真的是闪一下、把界面刷没了重新点开来就太糟糕了。」
+
+**做到这点靠的是状态分离（§4），不是靠"刷新时小心一点"：**
+
+| 住哪 | 什么 | `refresh()` 会不会动它 |
+|---|---|---|
+| store | `items` / `groups` / `lists` | ✅ 换掉（**这是数据**） |
+| store | `selection` / `viewMode` / `openedId` | ❌ **不碰**（**这是 UI 状态**） |
+| 组件 `$state` | 展开收起 / 输入草稿 | ❌ 组件不重挂 ⇒ 不动 |
+
+⭐ **抽屉/详情记 `id` 不记对象** —— 这样 `refresh()` 换掉 `items` 后，
+`openedItem`（`$derived`）**自动拿到新数据**，而不是拿一份过期快照。
+
+### ⚠️ `refresh()` 必须做 in-flight 合并
+
+有**两条路**会触发刷新：前端自己改数据后手动刷 + 收到 `domain:changed` 事件
+（**包括自己刚触发的**）。两条同时来 ⇒ 两个 `refresh()` 并发 ⇒
+`state = "loading"` 跑两遍、`items` 设两次 ⇒ **用户看到闪一下**。
+
+```ts
+let refreshing = false, refreshPending = false;
+async function refresh() {
+  if (refreshing) { refreshPending = true; return; }
+  refreshing = true;
+  try {
+    do { refreshPending = false; await Promise.all([loadTree(), loadContent()]); }
+    while (refreshPending);
+  } finally { refreshing = false; }
+}
+```
+
+⚠️ **不能直接丢掉后来的请求**：第一次在飞的查询读的是**那一刻**的数据；
+丢掉可能对应更新改动的那次，界面就停在旧数据上，而且**不会自愈**。
+
+### ⚠️ 未知域要不吞、但也不抛
+
+`HANDLERS` 里没有的 `domain` ⇒ **打 warn**（通常是加了模块忘了登记）。
+**不抛错** —— 一个域刷不了不该连累别的域。
+
+⚠️ 但**别静默吞掉** —— 那就等于「界面永远不刷新」，而这种 bug 只有真环境才看得见。
+
+### 验证怎么做（含一个真踩过的假阳性）
+
+⭐ **必须用挂在 `window` 上的真实 store 实例**（`App.svelte` 里 `__TODO__`）：
+
+```js
+// ❌ 假阳性：import() 拿到的是**另一个模块实例**（Vite HMR 版本不同）
+const { todoStore } = await import('/src/lib/todo/store.svelte.ts');
+// ✅ 拿到组件真正用的那个
+const s = window.__TODO__;
+```
+
+**怎么识别假阳性**：`before` 的 `itemsCount` 是 0 就是信号
+（组件明明有数据）—— 而不是等 verdict ✓ 就收工。
+
+**三条必验**（做完再交付）：
+
+| 验什么 | 期望 |
+|---|---|
+| 抽屉开着时 `refresh()` | 抽屉还开着、还是同一条、选中项/视图/滚动都不变 |
+| 抽屉开着时改数据 | 抽屉没关，内容**就地更新**（如笔记 2→3 条立刻出现） |
+| ⭐ **正在编辑时 `refresh()`** | 输入框还在、**草稿还在**、焦点还在 |
+
+单测要覆盖**分发逻辑**（`makeDomainDispatcher`）：已知域调对刷新器 /
+未知域不抛错但要报 / 多域不互相连累。
+（抽成纯函数才能测 —— 判据：只能在浏览器里点着看的逻辑，该挪出来。）
+
+⚠️ **端到端（Rust emit → 前端 listen）agent 验不了** ——
+要真 Tauri IPC，是慢通道（macOS 人肉）。**如实说，别假装验过。**
+
+---
+
 ## 5. 四态：空 / 有内容 / 加载 / 错误
 
 ⚠️ **空 ≠ 错误。合并等于对用户撒谎。**
@@ -447,3 +585,17 @@ HTML5 拖放在 WKWebView 里不可靠，而且**合成 `DragEvent` 测不出来
   别靠「我看了一眼代码，写对了」。
 - **2026-10-18**：**HMR 会让人误判**。改了 CSS 但 DOM 结构还是旧的 ⇒
   先 `location.reload()` 再断言，否则你在验上一版。
+- **2026-10-21**：补 §4.5「数据变更 → 界面刷新」（`92fa69b`）。
+  **最贵的三条**：
+  ① **先判断数据住哪** —— `legion_theme` 住前端（前端总线够得着），
+     `todo` 住 Rust（**必须跨进程 emit**）。照 theme 的经验做 todo 会漏掉整整一层。
+  ② **「全量刷新」≠「界面重来」** —— 靠 §4 的状态分离保证，不是靠"刷新时小心点"。
+     实测最狠的一条：**用户在抽屉里打字时后台刷新，草稿和焦点都不该丢**。
+  ③ ⭐ **用 `import()` 拿 store 验刷新 = 假阳性** —— Vite HMR 下拿到的是
+     **另一个模块实例**，刷的是一份没人看的数据，组件根本没动。
+     信号：`before.itemsCount` 是 0（组件明明有数据）。
+     ⇒ 必须用挂在 `window.__TODO__` 上的真实例（同 `__BUS__` 那个做法）。
+- **2026-10-21**：§4.5 的验证分两段，**别混**：
+  「收到事件之后的分发 + 刷新不打断 UI」= 快通道能验（也必验）；
+  「Rust emit → 前端 listen」= **慢通道，agent 验不了，要如实说**。
+  别拿前一段的绿当成整条链路通了。
