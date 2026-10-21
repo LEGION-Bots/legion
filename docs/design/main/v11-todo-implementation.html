@@ -170,13 +170,17 @@ code{ font-family:var(--font-mono); font-size:11.5px; }
 .smart-views{ flex:0 0 auto; display:flex; flex-direction:column; padding:4px 8px 0; }
 .groups-scroll{ flex:0 1 auto; min-height:0; overflow-y:auto; display:flex; flex-direction:column; padding:0 8px; }
 .ungrouped-zone{ flex:1 1 auto; min-height:160px; overflow-y:auto; display:flex; flex-direction:column; padding:0 8px 8px; }
-.tsec{ display:flex; align-items:center; gap:6px; font-size:var(--fs-label); color:var(--text-5); letter-spacing:.06em; padding:10px 8px 5px; }
+/* ⭐ 右侧只留 2px：让 ＋ 的 svg 视觉中心落在 chevron 的中心线上（474.5）
+       —— 17px 容器里 12px svg 居中 ⇒ 右边缘 483、中心 474.5，与组行箭头同一条竖线 */
+.tsec{ display:flex; align-items:center; gap:6px; font-size:var(--fs-label); color:var(--text-5); letter-spacing:.06em; padding:10px 2px 5px 8px; }
 .tsec span{ flex:1; }
 .tsec-add{ width:17px; height:17px; flex:0 0 17px; display:grid; place-items:center; border:0; background:transparent; color:var(--text-5); border-radius:4px; cursor:pointer; }
 .tsec-add:hover{ background:var(--hover); color:var(--text-1); }
 .tsec-add svg{ width:12px; height:12px; }
 
-.titem{ width:100%; min-width:0; display:flex; align-items:center; gap:8px; padding:6px 8px; border-radius:var(--r-sm); border:1px solid transparent; background:transparent; color:var(--text-2); font:inherit; font-size:var(--fs-name); cursor:pointer; text-align:left; }
+/* ⭐ 右 padding 17px —— 组行和列表行**完全一样**，两列数字才在一条竖线上；
+       17px = 8（基准）+ 9（chevron 的视觉占位 + 呼吸），数字与箭头不至于贴脸 */
+.titem{ width:100%; min-width:0; display:flex; align-items:center; gap:8px; padding:6px 17px 6px 8px; border-radius:var(--r-sm); border:1px solid transparent; background:transparent; color:var(--text-2); font:inherit; font-size:var(--fs-name); cursor:pointer; text-align:left; }
 .titem:hover{ background:var(--hover); }
 .titem.on{ background:var(--accent-soft); border-color:var(--accent-line); color:var(--accent); font-weight:var(--fw-medium); }
 .titem .ic{ width:16px; height:16px; flex:0 0 16px; display:grid; place-items:center; }
@@ -187,15 +191,19 @@ code{ font-family:var(--font-mono); font-size:11.5px; }
 .titem.child{ padding-left:24px; }
 
 .grow{ display:flex; flex-direction:column; }
-.tgrp{ width:100%; min-width:0; display:flex; align-items:center; gap:8px; padding:6px 8px; border-radius:var(--r-sm); border:1px solid transparent; background:transparent; color:var(--text-2); font:inherit; font-size:var(--fs-name); cursor:pointer; text-align:left; }
+/* ⭐ 右 padding 17px = 跟 .titem 完全一致 ⇒ 两列数字落在同一条竖线上
+       （chevron 改成绝对定位，不再吃 flex 的 gap，也就不会把数字往左顶） */
+.tgrp{ position:relative; width:100%; min-width:0; display:flex; align-items:center; gap:8px; padding:6px 17px 6px 8px; border-radius:var(--r-sm); border:1px solid transparent; background:transparent; color:var(--text-2); font:inherit; font-size:var(--fs-name); cursor:pointer; text-align:left; }
 .tgrp:hover{ background:var(--hover); }
 .tgrp .ic{ width:16px; height:16px; flex:0 0 16px; display:grid; place-items:center; }
 .tgrp .ic svg{ width:14px; height:14px; }
 .tgrp .nm{ flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:var(--fw-medium); }
 .tgrp .n{ font-size:var(--fs-meta); color:var(--text-5); font-variant-numeric:tabular-nums; }
 /* ⭐ chevron 在最右端，只是个视觉指示（整行可点） */
-.tgrp::after{ content:""; width:5px; height:5px; flex:0 0 5px; margin-left:2px; border-right:1.5px solid currentColor; border-bottom:1.5px solid currentColor; transform:rotate(45deg) translate(-1px,-1px); opacity:.6; transition:transform 140ms ease; }
-.tgrp.closed::after{ transform:rotate(-45deg) translate(-1px,1px); }
+/* ⭐ chevron 绝对定位到右端（right:7px ⇒ 右边缘 477、中心 474.5）
+       —— 跟「分组」行的 ＋ 视觉中心同一条竖线；且它不再参与 flex 布局 */
+.tgrp::after{ content:""; position:absolute; right:7px; top:50%; width:5px; height:5px; border-right:1.5px solid currentColor; border-bottom:1.5px solid currentColor; transform:translateY(-50%) rotate(45deg); opacity:.6; transition:transform 140ms ease; }
+.tgrp.closed::after{ transform:translateY(-50%) rotate(-45deg); }
 
 .tfoot{ flex:0 0 auto; display:flex; flex-wrap:wrap; gap:4px; padding:6px 8px 8px; border-top:1px solid var(--border-soft); }
 .tfoot-btn{ display:flex; align-items:center; gap:7px; padding:6px 9px; border-radius:var(--r-sm); border:1px solid transparent; background:transparent; color:var(--text-3); font:inherit; font-size:var(--fs-name); cursor:pointer; }
@@ -966,6 +974,24 @@ table.t tr:last-child td{ border-bottom:0; }
             todo 左树在 <code>--pane</code> 里靠右边框分隔。两条左栏不分开 ⇒ 用户以为有两个导航。</li>
         <li><b>⑦ 待拍的（这一稿没答案）：</b> 看板卡片能不能点开详情？卡片能不能拖动改状态？
             条目能不能拖进别的列表？—— 代码里<b>三个都不能</b>，但这是"还没做"还是"不做"，等人拍。</li>
+        <li><b>⑧ ⭐ 左树尾部有两条对齐线，别混。</b> 这一稿之前它们是歪的（数字差 7px、＋ 差 2.5px）：
+          <ul style="margin:6px 0 0 16px">
+            <li><b>数据列（数字）：右边缘对齐</b> ⇒ <code>.tgrp</code> 和 <code>.titem</code> 的
+                <code>padding-right</code> <b>必须相同</b>。之前组行被 chevron 挤走 7px，两列数字差半格。</li>
+            <li><b>动作列（<code>＋</code> / 展开箭头）：视觉中心对齐</b> ⇒ 不是右边界对齐。
+                <code>＋</code> 是「17px 容器 + 居中 12px 图标」，它的右边界跟 5px 宽的 chevron 对齐时，
+                <b>视觉重心还差 2.5px</b>。</li>
+          </ul>
+        </li>
+        <li><b>⑨ 两个具体的坑（这次踩的）：</b>
+          <ul style="margin:6px 0 0 16px">
+            <li><b>chevron 参与 flex 布局 ⇒ flex 的 <code>gap</code> 也会算在它头上</b>（<code>.tgrp</code> 是
+                <code>gap:8px</code>，于是数字右边被吃掉 <code>8 + 2 + 5 = 15px</code>）。
+                改成 <code>position:absolute</code> 退出流，数字就只受 <code>padding</code> 支配。</li>
+            <li><b>数字与箭头之间要留呼吸。</b> 对上齐之后还得检查视觉间距 ——
+                数字右边缘到 chevron 视觉左缘只剩 2.5px 时会"贴脸"，这一稿留了 4.5px。</li>
+          </ul>
+        </li>
       </ul>
     </div>
   </section>
