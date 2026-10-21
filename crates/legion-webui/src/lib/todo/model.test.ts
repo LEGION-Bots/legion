@@ -6,7 +6,10 @@ import {
   dueLabel,
   groupByStatus,
   groupForListView,
+  assigneeCandidates,
+  dateInputToIso,
   isAgentAssign,
+  isoToDateInput,
   noteTimeLabel,
   ownerMarks,
   isOverdue,
@@ -371,5 +374,66 @@ describe("noteTimeLabel —— 笔记的时间戳", () => {
 
   it("非法值 ⇒ 空串（不抛错，也不显示 'Invalid Date'）", () => {
     expect(noteTimeLabel("不是时间", now)).toBe("");
+  });
+});
+
+/**
+ * ⭐ 截止日期的双向转换：ISO ⇄ `<input type="date">`。
+ *
+ * ⚠️ 坑在时区：存的是 UTC，input 吃的是**本地**日期。
+ * 用 `iso.slice(0,10)` 会在某些时刻差一天。
+ */
+describe("isoToDateInput / dateInputToIso —— 日期转换", () => {
+  it("ISO → 本地日期串", () => {
+    // 本地 2026-10-21 08:30
+    const iso = new Date(2026, 9, 21, 8, 30).toISOString();
+    expect(isoToDateInput(iso)).toBe("2026-10-21");
+  });
+
+  it("本地深夜不会掉到前一天（时区坑）", () => {
+    // 本地 2026-10-22 04:00 —— UTC 还是 10-21（东八区）
+    const iso = new Date(2026, 9, 22, 4, 0).toISOString();
+    expect(isoToDateInput(iso)).toBe("2026-10-22");
+  });
+
+  it("日期串 → 当天本地 00:00", () => {
+    const iso = dateInputToIso("2026-10-21");
+    expect(iso).not.toBeNull();
+    const d = new Date(iso!);
+    expect(d.getFullYear()).toBe(2026);
+    expect(d.getMonth()).toBe(9);
+    expect(d.getDate()).toBe(21);
+    expect(d.getHours()).toBe(0);
+  });
+
+  it("往返一致", () => {
+    const iso = new Date(2026, 9, 21).toISOString();
+    expect(dateInputToIso(isoToDateInput(iso))).toBe(iso);
+  });
+
+  it("空值 / 非法值 → 空串 / null（不抛错）", () => {
+    expect(isoToDateInput(null)).toBe("");
+    expect(isoToDateInput("乱码")).toBe("");
+    expect(dateInputToIso("")).toBeNull();
+    expect(dateInputToIso("2026-13-99")).toBeNull();
+  });
+});
+
+describe("assigneeCandidates —— 归属候选", () => {
+  it("从 createdBy / assignee 里收集 agent 名，去重排序", () => {
+    const items = [
+      item({ createdBy: "agent:阿呆", assignee: "agent:阿呆" }),
+      item({ createdBy: "user", assignee: "agent:小月" }),
+      item({ createdBy: "user", assignee: null }),
+    ];
+    expect(assigneeCandidates(items)).toEqual(["小月", "阿呆"]);
+  });
+
+  it("只有我自己时返回空（不把 user 当 agent）", () => {
+    expect(assigneeCandidates([item({ createdBy: "user", assignee: "user" })])).toEqual([]);
+  });
+
+  it("空列表 → 空", () => {
+    expect(assigneeCandidates([])).toEqual([]);
   });
 });

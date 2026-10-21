@@ -30,7 +30,16 @@
   import MarkdownView from "$lib/components/MarkdownView.svelte";
   import { t } from "$lib/i18n/index.svelte";
   import { todoStore } from "./store.svelte";
-  import { dueLabel, isOverdue, noteTimeLabel, ownerMarks, type TodoItem } from "./model";
+  import {
+    assigneeCandidates,
+    dateInputToIso,
+    dueLabel,
+    isOverdue,
+    isoToDateInput,
+    noteTimeLabel,
+    ownerMarks,
+    type TodoItem,
+  } from "./model";
   import { getAccountStore } from "$lib/account/store.svelte";
 
   let { nowMs }: { nowMs: number } = $props();
@@ -94,12 +103,33 @@
    * | 打开同一条 | **保留** |
    * | 打开另一条 | **清空** |
    */
+  /** 元信息编辑态（同一时刻只能编辑一项） */
+  type EditField = "due" | "assignee" | "tags" | null;
+  let editing = $state<EditField>(null);
+  let dueDraft = $state("");
+  let tagDraft = $state("");
+
   let lastId: string | null = null;
   $effect(() => {
     const cur = item?.id ?? null;
-    if (cur === null) return; // 关闭 —— 不动 draft
+
+    // 关闭：收起编辑态，但**草稿保留**（下次打开同一条还在）
+    if (cur === null) {
+      editing = null;
+      return;
+    }
+
+    // ⭐ 换了条目：**所有"属于这一条"的临时状态全清**
+    //
+    // ⚠️ 这里必须只有**一处**。曾经拆成两个 effect（一个清 draft、一个清 editing），
+    //    两个都读写 lastId —— 第一个更新完，第二个的条件永远为假，
+    //    结果「换条目时编辑态收不起来」（实测踩到）。
+    //    判据：**"换条目要重置什么"是一件事，集中在一处，加东西时才不会漏。**
     if (lastId !== null && cur !== lastId) {
-      draft = ""; // 换了条目 ⇒ 不跟过去
+      draft = "";
+      editing = null;
+      dueDraft = "";
+      tagDraft = "";
     }
     lastId = cur;
   });
@@ -157,6 +187,81 @@
     if (body === "") return;
     draft = "";
     await todoStore.addNote(cur.id, body);
+  }
+
+  // ════════════ 元信息编辑 ════════════
+  //
+  // ⚠️ **原地替换**，不弹浮层 —— 抽屉已经是一层，浮层会叠三层。
+  // ⚠️ 同一时刻只能编辑一项（一个 `editing` 变量）—— 两项同时开着，
+  //    用户不知道焦点在哪儿（跟抽屉"焦点只在一处"是同一个判据）。
+
+  /** 归属候选（从现有数据推导，见 model.assigneeCandidates 的说明） */
+  const candidates = $derived(assigneeCandidates(todoStore.items));
+
+  function startEditDue() {
+    dueDraft = isoToDateInput(item?.dueAt ?? null);
+    editing = "due";
+  }
+
+  /**
+   * 提交截止日期。
+   *
+   * ⚠️ 幂等保护：`onblur` 和 `Enter` 都会调它，改完 `editing = null`
+   * 之后再进来就什么都不做（否则会发两次 IPC）。
+   *
+   * ⚠️ 清空用**空串** `""`，不是 `null`/`undefined` ——
+   * 后两个在 serde 里都是 `None` = "不改"（见 `TodoItemPatch.dueAt` 注释）。
+   */
+  async function commitDue() {
+    const cur = item;
+    if (!cur || editing !== "due") return;
+    const next = dateInputToIso(dueDraft);
+    const curIso = cur.dueAt ?? null;
+
+    // 没变就不发请求（省一次 refresh，也避免界面闪一下）
+    const same =
+      (next === null && curIso === null) ||
+      (next !== null && curIso !== null && Date.parse(next) === Date.parse(curIso));
+    editing = null;
+    if (same) return;
+
+    await todoStore.patchItem(cur.id, { dueAt: next ?? "" });
+  }
+
+  async function clearDue() {
+    const cur = item;
+    if (!cur) return;
+    editing = null;
+    dueDraft = "";
+    await todoStore.patchItem(cur.id, { dueAt: "" });
+  }
+
+  async function setAssignee(v: string | null) {
+    const cur = item;
+    if (!cur) return;
+    editing = null;
+    // 空串 = 未指派（同上）
+    await todoStore.patchItem(cur.id, { assignee: v ?? "" });
+  }
+
+  async function addTag() {
+    const cur = item;
+    if (!cur) return;
+    const t = tagDraft.trim();
+    if (t === "") return;
+    if (cur.tags.includes(t)) {
+      tagDraft = ""; // 重复的不加，但也不报错（静默忽略比弹提示轻）
+      return;
+    }
+    tagDraft = "";
+    // ⚠️ tags 是**全量替换**（见 TodoItemPatch 注释）—— 所以要把旧的带上
+    await todoStore.patchItem(cur.id, { tags: [...cur.tags, t] });
+  }
+
+  async function removeTag(tag: string) {
+    const cur = item;
+    if (!cur) return;
+    await todoStore.patchItem(cur.id, { tags: cur.tags.filter((x) => x !== tag) });
   }
 
   /**
@@ -218,37 +323,118 @@
           {/if}
         </div>
 
-        <div class="d-field">
+        <!--
+          ⭐ 元信息**可编辑**（除了状态）。
+          ⚠️ 编辑态是**原地替换**，不是弹浮层 —— 抽屉已经是一层，再弹一层会叠三层。
+        -->
+        <div class="d-field" class:editing={editing === "due"}>
           <span class="k">{t().todo.drawer.due}</span>
-          {#if dueLabel(item.dueAt, nowMs, t().todo.due)}
-            <span class="v" class:overdue={isOverdue(item, nowMs)}>
-              {dueLabel(item.dueAt, nowMs, t().todo.due)}
-            </span>
+          {#if editing === "due"}
+            <input
+              class="e-date"
+              type="date"
+              bind:value={dueDraft}
+              onkeydown={(e) => {
+                if (e.key === "Enter") void commitDue();
+                if (e.key === "Escape") editing = null;
+              }}
+              onblur={() => void commitDue()}
+            />
+            <button
+              class="e-clear"
+              title={t().todo.drawer.clear}
+              onmousedown={(e) => e.preventDefault()}
+              onclick={() => void clearDue()}>✕</button
+            >
           {:else}
-            <span class="v empty">{t().todo.drawer.dueEmpty}</span>
+            <button class="v-btn" onclick={() => startEditDue()}>
+              {#if dueLabel(item.dueAt, nowMs, t().todo.due)}
+                <span class="v" class:overdue={isOverdue(item, nowMs)}>
+                  {dueLabel(item.dueAt, nowMs, t().todo.due)}
+                </span>
+              {:else}
+                <span class="v empty">{t().todo.drawer.dueEmpty}</span>
+              {/if}
+            </button>
           {/if}
         </div>
 
-        <div class="d-field">
+        <div class="d-field" class:editing={editing === "assignee"}>
           <span class="k">{t().todo.drawer.assignee}</span>
-          {#if marks(item).assignee !== null}
-            <span class="v">
-              <span class="mk assignee" class:me={marks(item).assigneeIsMe}>
-                <span class="sig">@</span>{marks(item).assignee}
-              </span>
-            </span>
+          {#if editing === "assignee"}
+            <!-- ⚠️ 内联下拉，不是浮层（浮层会盖住抽屉，叠三层） -->
+            <div class="e-menu">
+              <button class="e-opt" class:on={item.assignee === null} onclick={() => void setAssignee(null)}>
+                {t().todo.drawer.assigneeNone}
+              </button>
+              <button
+                class="e-opt"
+                class:on={item.assignee === "user"}
+                onclick={() => void setAssignee("user")}
+              >
+                <span class="mk assignee me"><span class="sig">@</span>{myName}</span>
+              </button>
+              {#each candidates as name (name)}
+                <button
+                  class="e-opt"
+                  class:on={item.assignee === `agent:${name}`}
+                  onclick={() => void setAssignee(`agent:${name}`)}
+                >
+                  <span class="mk assignee"><span class="sig">@</span>{name}</span>
+                </button>
+              {/each}
+            </div>
           {:else}
-            <span class="v empty">{t().todo.drawer.assigneeEmpty}</span>
+            <button class="v-btn" onclick={() => (editing = "assignee")}>
+              {#if marks(item).assignee !== null}
+                <span class="v">
+                  <span class="mk assignee" class:me={marks(item).assigneeIsMe}>
+                    <span class="sig">@</span>{marks(item).assignee}
+                  </span>
+                </span>
+              {:else}
+                <span class="v empty">{t().todo.drawer.assigneeEmpty}</span>
+              {/if}
+            </button>
           {/if}
         </div>
 
-        <div class="d-field">
+        <div class="d-field" class:editing={editing === "tags"}>
           <span class="k">{t().todo.drawer.tags}</span>
           <span class="v">
             {#each item.tags as tag (tag)}
-              <span class="tag">{tag}</span>
+              <span class="tag"
+                >{tag}<button
+                  class="tag-x"
+                  title={t().todo.drawer.removeTag}
+                  onclick={() => void removeTag(tag)}>✕</button
+                ></span
+              >
             {/each}
-            <span class="tag add">{t().todo.drawer.tagAdd}</span>
+            {#if editing === "tags"}
+              <input
+                class="e-tag"
+                bind:value={tagDraft}
+                placeholder={t().todo.drawer.tagPlaceholder}
+                onkeydown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void addTag();
+                  }
+                  if (e.key === "Escape") {
+                    editing = null;
+                    tagDraft = "";
+                  }
+                }}
+                onblur={() => {
+                  if (tagDraft.trim() === "") editing = null;
+                }}
+              />
+            {:else}
+              <button class="tag add" onclick={() => (editing = "tags")}>
+                {t().todo.drawer.tagAdd}
+              </button>
+            {/if}
           </span>
         </div>
 
@@ -536,6 +722,160 @@
 
   .d-field .muted2 {
     color: var(--text-4);
+  }
+
+  /* ══════════ 元信息编辑 ══════════ */
+
+  /**
+   * ⚠️ 可编辑的行用 **`<button>` 包住值**，不是给整个 `.d-field` 加 onclick。
+   *
+   * 为什么：`<button>` 天生可聚焦（Tab 能到）、`Enter`/`Space` 天生触发、
+   * 屏幕阅读器认得它是"可操作的"。用 `div` + onclick 这些全要手动补，
+   * 而"手动补的键盘支持"十次有八次会漏。
+   */
+  .v-btn {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .v-btn .v {
+    flex: 1;
+    min-width: 0;
+  }
+
+  /**
+   * 编辑态：**背景沉下去 + 一圈强边框**，明确"现在在改这一行"。
+   *
+   * ⚠️ 背景必须用 `--sunken`，不能用 `--pane-2` —— 抽屉本身的底色就是
+   * `--pane-2`（白），用了等于没变化，只剩一圈细边框（实测看不清）。
+   */
+  .d-field.editing {
+    background: var(--sunken);
+    box-shadow: inset 0 0 0 1px var(--border-strong);
+  }
+
+  .d-field.editing:hover {
+    background: var(--sunken);
+  }
+
+  /* 键盘用户：焦点在哪个控件上要看得见（编辑态里可能有输入框 / 一排按钮） */
+  .d-field.editing:focus-within {
+    box-shadow: inset 0 0 0 1px var(--accent);
+  }
+
+  .e-date,
+  .e-tag {
+    flex: 1;
+    min-width: 0;
+    padding: 3px 6px;
+    border-radius: 5px;
+    border: 1px solid var(--border-strong);
+    background: var(--pane-2);
+    color: var(--text-1);
+    font: inherit;
+    font-size: var(--fs-meta);
+    outline: none;
+  }
+
+  .e-date:focus,
+  .e-tag:focus {
+    border-color: var(--accent);
+  }
+
+  /* ⚠️ 日期选择器的原生指示器在深色主题下会变成黑块 —— 加 color-scheme 兜住 */
+  .e-date {
+    color-scheme: light dark;
+  }
+
+  .e-clear {
+    flex: 0 0 auto;
+    width: 20px;
+    height: 20px;
+    display: grid;
+    place-items: center;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-4);
+    font-size: var(--fs-label);
+    cursor: pointer;
+  }
+
+  .e-clear:hover {
+    background: var(--hover);
+    color: var(--danger);
+  }
+
+  /* 归属的内联下拉 —— ⚠️ 不定位浮层，就在这一行下面展开 */
+  .e-menu {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+
+  .e-opt {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 9px;
+    border-radius: 5px;
+    border: 1px solid var(--border);
+    background: var(--pane-2);
+    color: var(--text-2);
+    font: inherit;
+    font-size: var(--fs-label);
+    cursor: pointer;
+  }
+
+  .e-opt:hover {
+    background: var(--hover);
+  }
+
+  /* 当前选中的那个 —— 只加粗 + 变色，不加背景（背景留给 hover 和 editing 态） */
+  .e-opt.on {
+    border-color: var(--accent-line);
+    color: var(--accent);
+    font-weight: var(--fw-medium);
+  }
+
+  /* 标签上的删除小叉：默认半透明，hover 整个 tag 才亮出来（否则每个标签都挂个 ✕ 太吵） */
+  .tag-x {
+    display: inline-grid;
+    place-items: center;
+    width: 13px;
+    height: 13px;
+    margin-left: 3px;
+    padding: 0;
+    border: 0;
+    border-radius: 3px;
+    background: transparent;
+    color: var(--text-5);
+    font-size: 8px;
+    line-height: 1;
+    cursor: pointer;
+    opacity: 0;
+  }
+
+  .tag:hover .tag-x {
+    opacity: 1;
+  }
+
+  .tag-x:hover {
+    background: var(--danger-bg);
+    color: var(--danger);
   }
 
   .d-sep {

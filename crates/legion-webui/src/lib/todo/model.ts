@@ -195,8 +195,17 @@ export type TodoItemPatch = {
   tags?: string[];
   status?: TodoStatus;
   starred?: boolean;
+  /**
+   * 归属。⚠️ **空串 `""` = 清空（未指派）**，不是 `null`/`undefined`。
+   *
+   * 为什么：`undefined` / `null` 在 serde 里都变成 `None` = **不改**。
+   * 要「清空」必须给一个"有值但无意义"的值 —— 空串是这个契约的约定
+   * （见 `legion-core/src/todo.rs` 的 `if v.is_empty() { None }`）。
+   */
   assignee?: string;
+  /** 截止时间。⚠️ 空串 `""` = 清空（同上）。 */
   dueAt?: string;
+  /** 所属列表。⚠️ 空串 `""` = 清空（同上）。 */
   listId?: string;
 };
 
@@ -411,6 +420,88 @@ export function dueLabel(iso: string | null, nowMs: number, labels: DueLabels): 
   const mm = String(d.getUTCMonth() + 1).padStart(2, "0");
   const dd = String(d.getUTCDate()).padStart(2, "0");
   return sameYear ? `${mm}-${dd}` : `${d.getUTCFullYear()}-${mm}-${dd}`;
+}
+
+/**
+ * `dueAt`（ISO 时间戳）⇄ `<input type="date">` 的值（`YYYY-MM-DD`）。
+ *
+ * ## ⚠️ 为什么要这一对函数
+ *
+ * 存的是 **UTC RFC3339**（纪律定的），但 `<input type="date">` 吃的是
+ * **本地日期** `YYYY-MM-DD`。直接用 `iso.slice(0,10)` 会拿 UTC 的日期 ——
+ * 东八区晚上 8 点之后会**差一天**（比如本地 10-21 20:00 = UTC 10-21 12:00
+ * 还行，但本地 10-22 04:00 = UTC 10-21 20:00 就差了）。
+ *
+ * ⇒ 走 `Date` 的本地日期分量，不用字符串切。
+ */
+
+/** ISO 时间戳 → `YYYY-MM-DD`（本地）。没有 / 非法 → 空串（date input 的空值）。 */
+export function isoToDateInput(iso: string | null): string {
+  if (!iso) return "";
+  const t = Date.parse(iso);
+  if (Number.isNaN(t)) return "";
+  const d = new Date(t);
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  return `${d.getFullYear()}-${mm}-${dd}`;
+}
+
+/**
+ * `YYYY-MM-DD`（本地）→ ISO 时间戳。
+ *
+ * ⚠️ 落点是**当天本地 00:00**，不是"现在几点" ——
+ * 用户选的是"哪一天"，不是"哪一刻"。用 `new Date("2026-10-21")` 会被
+ * 当成 UTC 解析（规范如此），所以必须手动用本地分量构造。
+ *
+ * @returns 空串 → `null`（清空截止日期）
+ */
+export function dateInputToIso(v: string): string | null {
+  if (!v) return null;
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v);
+  if (!m) return null;
+
+  const y = Number(m[1]);
+  const mo = Number(m[2]) - 1;
+  const day = Number(m[3]);
+  const d = new Date(y, mo, day);
+
+  // ⚠️ **必须回读校验** —— `new Date(2026, 12, 99)` 不会抛错，
+  //    它会**静默进位**成 2027-04-09（实测）。不校验的话，
+  //    一个非法输入会悄悄变成一个合法的错日期。
+  if (
+    Number.isNaN(d.getTime()) ||
+    d.getFullYear() !== y ||
+    d.getMonth() !== mo ||
+    d.getDate() !== day
+  ) {
+    return null;
+  }
+  return d.toISOString();
+}
+
+/**
+ * 归属位的候选列表（「未指派 / 我 / 各 agent」）。
+ *
+ * ## ⚠️ 为什么从**现有数据**推导，而不是查 agent manager
+ *
+ * `managers.agents` 是**局部实例**（只在 ManagersPanel 里 create），
+ * todo 模块没有它。为了一个下拉去引一条跨模块依赖，成本高于收益。
+ *
+ * 判据：**够用优先**。能在 todo 里出现的 agent，必然已经在这批数据里出现过
+ * （要么它创建的、要么被指派过）。
+ *
+ * ⚠️ 已知限制：**选不到"从没在 todo 里出现过"的 agent**。
+ * 等真需要"凭空指派"时再引 manager（那时顺便解决数据源问题）。
+ */
+export function assigneeCandidates(items: TodoItem[]): string[] {
+  const seen = new Set<string>();
+  for (const it of items) {
+    for (const raw of [it.assignee, it.createdBy]) {
+      const name = raw ? assigneeAgentName(raw) : null;
+      if (name) seen.add(name);
+    }
+  }
+  return [...seen].sort();
 }
 
 /**

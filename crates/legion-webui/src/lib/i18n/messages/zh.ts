@@ -433,6 +433,10 @@ export const zh = {
       hintSubmit: "⌘⏎ 提交",
       hintClose: "Esc 关闭",
       /** 已取消的条目不能再加笔记 */
+      clear: "清空",
+      assigneeNone: "未指派",
+      tagPlaceholder: "标签名，回车添加",
+      removeTag: "移除这个标签",
       cancelledNoNote: "已取消的条目不能再加笔记",
     },
     /** 拖拽结果提示（拖拽是盲操作，必须告诉用户成没成） */
