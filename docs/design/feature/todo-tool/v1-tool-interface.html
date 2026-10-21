@@ -1,0 +1,658 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>legion · todo 平台工具接口设计</title>
+<!--
+  ════════════════════════════════════════════════════════════════
+  todo 平台工具（provider 注入，非 MCP）· 接口设计
+
+  ## 依据
+
+  - `docs/tool-design.md` §2.1 平铺 / §3.4 危险读写拆开
+  - `.ides/platform-module-dev/SKILL.md` §1（tool 薄包装，逻辑住 manager）
+  - 业务层现有 21 个公开函数（`crates/legion-core/src/todo.rs`）
+
+  ## 煊定的边界（2026-10-21）
+
+  | 能力 | 给不给 | 理由 |
+  |---|---|---|
+  | 删条目（软删除进废纸篓） | ✅ | 「有时候用户想清扫 item 得找 agent 帮忙」 |
+  | 清空废纸篓 | ❌ | <b>不可逆</b> |
+  | 列表 / 分组管理 ×6 | ❌ | 「这是用户自己管的」 |
+
+  ## 一条把"缺陷"翻成"特性"的判断
+
+  > 会，就是为了卡住，让用户知道「怎么这个 todo 一直在转，转了 2 天了，
+  > 我得去问问阿呆」。
+
+  ⇒ <b>doing 卡住是有意的可观测信号，不是要修的 bug。</b>
+    所以不做超时、不做自动回收 —— 那会把故障证据擦掉。
+
+  ## 署名
+  阿呆（tckm.dai）· 2026-10-21
+  ════════════════════════════════════════════════════════════════
+-->
+<style>
+:root{
+  color-scheme: light dark;
+  --bg: light-dark(#e6e6ea, #08080a);
+  --pane: light-dark(#f9f9fb, #14141a);
+  --pane-2: light-dark(#ffffff, #1c1c23);
+  --sunken: light-dark(#f0f0f3, #101015);
+  --sunken-2: light-dark(#ebebee, #0d0d11);
+  --hover: light-dark(#eef0f4, #23232b);
+  --border-soft: light-dark(#ededf0, #202027);
+  --border: light-dark(#e2e2e7, #232329);
+  --border-strong: light-dark(#d4d4da, #2a2a33);
+  --border-hi: light-dark(#b8b8c2, #3a3a45);
+  --text-1: light-dark(#16161c, #e6e6ec);
+  --text-2: light-dark(#4a4a55, #a5a5b1);
+  --text-3: light-dark(#6b6b75, #8f8f99);
+  --text-4: light-dark(#8a8a94, #6b6b75);
+  --text-5: light-dark(#a8a8b2, #4d4d57);
+  --accent: light-dark(#9c6400, #f5a524);
+  --accent-soft: light-dark(rgba(156,100,0,.12), rgba(245,165,36,.14));
+  --accent-line: light-dark(rgba(156,100,0,.45), rgba(245,165,36,.45));
+  --ok: light-dark(#1e7a44, #6fae86);
+  --ok-bg: light-dark(rgba(30,122,68,.09), rgba(111,174,134,.1));
+  --ok-line: light-dark(rgba(30,122,68,.35), #2b4536);
+  --danger: light-dark(#c0392b, #e06c75);
+  --danger-bg: light-dark(rgba(192,57,43,.08), rgba(224,108,117,.1));
+  --danger-line: light-dark(rgba(192,57,43,.35), #452b2b);
+  --info: light-dark(#1a6f9c, #8fc6e0);
+  --info-bg: light-dark(rgba(26,111,156,.07), rgba(143,198,224,.08));
+  --info-line: light-dark(rgba(26,111,156,.35), #29414d);
+  --shadow-card: light-dark(0 12px 32px rgba(0,0,0,.1), 0 18px 48px rgba(0,0,0,.45));
+  --card-hi: light-dark(rgba(255,255,255,.7), rgba(255,255,255,.045));
+  --r-pane:12px; --r-item:10px; --r-sm:8px;
+  --fs-base:13px; --fs-meta:11px; --fs-label:10px;
+  --font-sans:-apple-system,BlinkMacSystemFont,"PingFang SC","Helvetica Neue",Arial,sans-serif;
+  --font-mono:ui-monospace,SFMono-Regular,Menlo,monospace;
+  --fw-medium:500; --fw-strong:600;
+}
+:root[data-theme="light"]{ color-scheme:light; }
+:root[data-theme="dark"]{ color-scheme:dark; }
+
+*{ box-sizing:border-box; margin:0; padding:0; }
+body{ background:var(--bg); color:var(--text-1); font-family:var(--font-sans); font-size:var(--fs-base); -webkit-font-smoothing:antialiased; line-height:1.6; }
+.page{ max-width:1180px; margin:0 auto; padding:32px 40px 120px; }
+
+code{ font-family:var(--font-mono); font-size:11.5px; }
+
+.phead{ margin-bottom:28px; }
+.kicker{ display:inline-block; font-size:11px; letter-spacing:.08em; color:var(--accent); background:var(--accent-soft); border:1px solid var(--accent-line); padding:3px 9px; border-radius:99px; margin-bottom:12px; }
+.phead h1{ font-size:23px; font-weight:600; letter-spacing:-.01em; }
+.phead .sub{ margin-top:10px; font-size:13px; color:var(--text-2); line-height:1.8; max-width:820px; }
+.phead .sub b{ color:var(--text-1); font-weight:600; }
+.theme-bar{ display:flex; gap:8px; align-items:center; margin-top:14px; }
+.theme-bar > span{ font-size:11.5px; color:var(--text-4); }
+.theme-bar button{ padding:5px 12px; border-radius:var(--r-sm); border:1px solid var(--border-strong); background:var(--pane); color:var(--text-2); font:inherit; font-size:11.5px; cursor:pointer; }
+.theme-bar button.on{ background:var(--accent-soft); color:var(--accent); border-color:var(--accent-line); font-weight:600; }
+
+section{ margin-top:44px; }
+.sec-h{ display:flex; align-items:baseline; gap:12px; margin-bottom:6px; }
+.sec-n{ width:22px; height:22px; flex:0 0 22px; border-radius:7px; display:grid; place-items:center; font-size:11.5px; font-weight:600; background:var(--accent-soft); color:var(--accent); border:1px solid var(--accent-line); }
+.sec-h h2{ font-size:16.5px; font-weight:600; }
+.sec-sub{ font-size:12.5px; color:var(--text-3); line-height:1.8; margin:0 0 16px 34px; max-width:900px; }
+.sec-sub b{ color:var(--text-1); }
+.sec-sub code{ background:var(--sunken); border:1px solid var(--border); border-radius:5px; padding:1px 5px; color:var(--text-2); }
+
+/* ══════ tool 卡片 ══════ */
+.tool{ background:var(--pane); border:1px solid var(--border); border-radius:var(--r-pane); box-shadow:var(--shadow-card), inset 0 1px 0 var(--card-hi); overflow:hidden; margin-bottom:16px; }
+.tool + .tool{ margin-top:0; }
+.tool-h{ display:flex; align-items:center; gap:10px; padding:12px 16px; border-bottom:1px solid var(--border-soft); flex-wrap:wrap; }
+.tool-h .nm{ font-family:var(--font-mono); font-size:13px; font-weight:600; color:var(--text-1); }
+.tool-h .one{ font-size:12px; color:var(--text-3); }
+.tool-h .tags{ margin-left:auto; display:flex; gap:6px; }
+.pill{ font-size:9.5px; letter-spacing:.04em; padding:2px 8px; border-radius:99px; border:1px solid; }
+.pill.read{ background:var(--info-bg); color:var(--info); border-color:var(--info-line); }
+.pill.write{ background:var(--accent-soft); color:var(--accent); border-color:var(--accent-line); }
+.pill.danger{ background:var(--danger-bg); color:var(--danger); border-color:var(--danger-line); }
+.pill.inject{ background:var(--ok-bg); color:var(--ok); border-color:var(--ok-line); }
+.tool-b{ padding:14px 16px; }
+
+/* 参数表 */
+.pgrid{ display:grid; grid-template-columns: 130px 74px 1fr; gap:0; font-size:12px; }
+.pgrid .hd{ font-size:9.5px; letter-spacing:.06em; color:var(--text-5); padding:0 0 6px; border-bottom:1px solid var(--border-soft); }
+.pgrid .c{ padding:7px 0; border-bottom:1px solid var(--border-soft); }
+.pgrid .c.nm{ font-family:var(--font-mono); font-size:11.5px; color:var(--text-1); }
+.pgrid .c.ty{ font-family:var(--font-mono); font-size:10.5px; color:var(--text-4); }
+.pgrid .c.ds{ color:var(--text-2); line-height:1.6; }
+.pgrid .c.ds code{ background:var(--sunken); border:1px solid var(--border); border-radius:4px; padding:0 4px; font-size:10.5px; color:var(--text-3); }
+.pgrid > :nth-last-child(-n+3){ border-bottom:0; }
+.req{ color:var(--danger); font-size:9px; margin-left:5px; font-weight:500; vertical-align:super; }
+.opt{ color:var(--text-5); font-size:9px; margin-left:5px; vertical-align:super; }
+
+.ret{ margin-top:12px; display:flex; gap:8px; align-items:flex-start; font-size:11.5px; }
+.ret .lb{ flex:0 0 52px; color:var(--text-5); font-size:9.5px; letter-spacing:.06em; padding-top:1px; }
+.ret .vv{ flex:1; font-family:var(--font-mono); font-size:11px; color:var(--text-2); background:var(--sunken); border:1px solid var(--border); border-radius:6px; padding:6px 9px; }
+
+.notes{ margin-top:12px; }
+.nt{ font-size:11.5px; color:var(--text-2); line-height:1.7; padding:7px 10px; border-radius:6px; background:var(--sunken); border-left:2px solid var(--border-strong); margin-top:6px; }
+.nt b{ color:var(--text-1); }
+.nt.warn{ border-left-color:var(--danger-line); }
+.nt.warn b{ color:var(--danger); }
+.nt.good{ border-left-color:var(--ok-line); }
+.nt.good b{ color:var(--ok); }
+
+/* ══════ 状态机 ══════ */
+.fsm{ background:var(--pane); border:1px solid var(--border); border-radius:var(--r-pane); padding:22px 20px; }
+.fsm-row{ display:flex; align-items:center; gap:0; flex-wrap:wrap; }
+.node{ padding:8px 14px; border-radius:8px; font-size:11.5px; font-weight:500; border:1px solid; white-space:nowrap; }
+.node.pending{ background:var(--sunken); color:var(--text-2); border-color:var(--border-strong); }
+.node.doing{ background:var(--accent-soft); color:var(--accent); border-color:var(--accent-line); }
+.node.done{ background:var(--ok-bg); color:var(--ok); border-color:var(--ok-line); }
+.node.cancelled{ background:var(--danger-bg); color:var(--danger); border-color:var(--danger-line); opacity:.85; }
+.arrow{ display:flex; flex-direction:column; align-items:center; padding:0 10px; min-width:110px; }
+.arrow .ln{ width:100%; height:1px; background:var(--border-hi); position:relative; }
+.arrow .ln::after{ content:""; position:absolute; right:0; top:-3px; border-left:5px solid var(--border-hi); border-top:3.5px solid transparent; border-bottom:3.5px solid transparent; }
+.arrow .lb{ font-size:9.5px; color:var(--text-5); margin-bottom:3px; white-space:nowrap; }
+.arrow .who{ font-size:9px; color:var(--text-5); }
+
+/* ══════ 表格 ══════ */
+table.t{ width:100%; border-collapse:collapse; font-size:12px; }
+table.t th{ text-align:left; font-size:9.5px; letter-spacing:.06em; color:var(--text-5); font-weight:500; padding:8px 12px; border-bottom:1px solid var(--border); }
+table.t td{ padding:9px 12px; border-bottom:1px solid var(--border-soft); vertical-align:top; line-height:1.65; }
+table.t tr:last-child td{ border-bottom:0; }
+table.t code{ background:var(--sunken); border:1px solid var(--border); border-radius:4px; padding:0 4px; font-size:10.5px; color:var(--text-2); }
+.tbl-wrap{ background:var(--pane); border:1px solid var(--border); border-radius:var(--r-pane); overflow:hidden; }
+td.y{ color:var(--ok); font-weight:600; }
+td.n{ color:var(--danger); font-weight:600; }
+
+/* ══════ 待拍 ══════ */
+.pick{ background:var(--pane); border:1px solid var(--border-strong); border-left:3px solid var(--accent); border-radius:var(--r-pane); padding:16px 20px; margin-top:14px; }
+.pick .q{ font-size:13px; font-weight:600; }
+.pick .opts{ margin-top:10px; display:flex; flex-direction:column; gap:7px; }
+.opt-row{ display:flex; gap:9px; font-size:12px; color:var(--text-2); line-height:1.65; }
+.opt-row .k{ flex:0 0 20px; height:20px; border-radius:5px; display:grid; place-items:center; font-size:10px; font-weight:600; background:var(--sunken); color:var(--text-3); border:1px solid var(--border); }
+.opt-row.mine .k{ background:var(--accent-soft); color:var(--accent); border-color:var(--accent-line); }
+.opt-row.mine{ color:var(--text-1); }
+.opt-row b{ color:var(--text-1); }
+.pick .why{ margin-top:10px; font-size:11.5px; color:var(--text-3); line-height:1.7; padding-top:10px; border-top:1px solid var(--border-soft); }
+
+.legend{ font-size:12px; color:var(--text-2); line-height:1.75; background:var(--pane); padding:10px 13px; border-radius:var(--r-sm); border:1px solid var(--border); border-left:2px solid var(--accent-line); margin-top:8px; }
+.legend > b:first-child{ color:var(--text-1); font-weight:600; display:block; margin-bottom:2px; }
+.legend.warn{ border-left-color:var(--danger-line); } .legend.warn > b:first-child{ color:var(--danger); }
+.legend.good{ border-left-color:var(--ok-line); } .legend.good > b:first-child{ color:var(--ok); }
+</style>
+</head>
+<body>
+<div class="page">
+
+  <div class="phead">
+    <div class="kicker">platform tool · todo · 2026-10-21</div>
+    <h1>todo 平台工具接口设计</h1>
+    <div class="sub">
+      七个 tool，<b>平铺</b>不用大 switch（<code>legion_todo({action})</code>）。
+      理由不是省 schema，是<b>可加性</b>：以后加「移动条目」只是加一个 tool，不动已有的；
+      而且聚合会做不到「允许读、禁删」。
+      <div class="theme-bar">
+        <span>主题：</span>
+        <button data-mode="auto">自动</button><button data-mode="light">浅色</button><button data-mode="dark" class="on">深色</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ══════════ §1 总览 ══════════ -->
+  <section>
+    <div class="sec-h"><span class="sec-n">1</span><h2>七个 tool 一览</h2></div>
+    <div class="sec-sub">
+      「注入」列 = 这个参数<b>不给 agent 填</b>，由平台按当前调用者写死。
+    </div>
+    <div class="tbl-wrap">
+      <table class="t">
+        <tr>
+          <th style="width:26%">tool</th><th style="width:34%">语义</th>
+          <th style="width:18%">注入</th><th>给 agent 的理由</th>
+        </tr>
+        <tr>
+          <td><code>legion_todo_list</code></td><td>原始查询（不做 "my todo"）</td><td>—</td>
+          <td>agent 得先能看见有哪些事</td>
+        </tr>
+        <tr>
+          <td><code>legion_todo_my</code></td><td>便捷：<b>我</b>还没做完的</td><td>assignee</td>
+          <td>「我还有多少 todo 没做」——最高频的一句问</td>
+        </tr>
+        <tr>
+          <td><code>legion_todo_add</code></td><td>新建一条</td><td>createdBy</td>
+          <td>agent 干活时会顺手记一条</td>
+        </tr>
+        <tr>
+          <td><code>legion_todo_update</code></td><td>改一条（内容/状态/截止/标签/星标）</td><td>—</td>
+          <td>声明进度：设 doing / done</td>
+        </tr>
+        <tr>
+          <td><code>legion_todo_note</code></td><td>追加一条笔记</td><td>author</td>
+          <td>「我干了什么」——因果链事实</td>
+        </tr>
+        <tr>
+          <td><code>legion_todo_claim</code></td><td><b>认领</b>（= 设 assignee 给自己 + doing）</td><td>assignee</td>
+          <td>唯一必须注入身份的写操作（见 §5）</td>
+        </tr>
+        <tr>
+          <td><code>legion_todo_delete</code></td><td>删一条（进废纸篓，可恢复）</td><td>—</td>
+          <td>「用户想清扫 item 会找 agent 帮忙」</td>
+        </tr>
+      </table>
+    </div>
+
+    <div class="legend"><b>为什么 <code>my</code> 也算工具，而不是「<code>list</code> 加个参数」</b>
+      它确实是 <code>list({assignee: 自己, includeDone: false})</code> 的封装 ——
+      但要 agent 每次都自己拼这个组合，等于每次都要它记得「未完成要传 includeDone:false」。
+      <b>把高频查法固化成一个工具，是减少 agent 出错，不是多一个概念。</b>
+      判据跟 <code>legion_account</code> 的 <code>quotaLevel()</code> 同一个：<b>高频 + 易错 ⇒ 值得固化</b>。</div>
+  </section>
+
+  <!-- ══════════ §2 读 ══════════ -->
+  <section>
+    <div class="sec-h"><span class="sec-n">2</span><h2>读：list / my</h2></div>
+
+    <div class="tool">
+      <div class="tool-h">
+        <span class="nm">legion_todo_list</span>
+        <span class="one">原始查询 —— 不做任何"我的"逻辑</span>
+        <span class="tags"><span class="pill read">READ</span></span>
+      </div>
+      <div class="tool-b">
+        <div class="pgrid">
+          <div class="hd">参数</div><div class="hd">类型</div><div class="hd">说明</div>
+
+          <div class="c nm">listId<span class="opt">opt</span></div><div class="c ty">string</div>
+          <div class="c ds">限定某个列表。<b>不传 = 不限</b>（孤儿条目也会返回）</div>
+
+          <div class="c nm">assignee<span class="opt">opt</span></div><div class="c ty">string</div>
+          <div class="c ds">按归属筛：<code>"user"</code> / <code>"agent:阿呆"</code> / <code>""</code>（未指派）
+            <br>⚠️ <b>这个字段业务层现在没有</b>（见 §7 缺口一）</div>
+
+          <div class="c nm">starred<span class="opt">opt</span></div><div class="c ty">boolean</div>
+          <div class="c ds">只看星标 / 只看没星标的</div>
+
+          <div class="c nm">hasDue<span class="opt">opt</span></div><div class="c ty">boolean</div>
+          <div class="c ds">只看有截止日期的</div>
+
+          <div class="c nm">includeDone<span class="opt">opt</span></div><div class="c ty">boolean</div>
+          <div class="c ds">是否含已完成/已取消（<code>done</code> + <code>cancelled</code>）</div>
+        </div>
+        <div class="ret"><div class="lb">返回</div>
+          <div class="vv">TodoItem[] &nbsp;//&nbsp; 含 notes / tags / status / assignee / dueAt / createdBy</div></div>
+
+        <div class="notes">
+          <div class="nt"><b>description 要写死的三条</b>
+            ① 不做关键字搜索（没有这个能力，别浪费一次调用去试）<br>
+            ② 排序一律 <code>createdAt DESC</code>（不做「按截止日排」这种变体）<br>
+            ③ 「查派给我的」优先用 <code>legion_todo_my</code>，不用自己拼 <code>assignee</code></div>
+          <div class="nt warn"><b>空参行为要你拍</b>（§6-A）：全部未完成，还是全部（含已完成）？
+            业务层 <code>TodoQuery.include_done</code> 默认 <code>false</code>，但你说了「不要默认未完成」。</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="tool">
+      <div class="tool-h">
+        <span class="nm">legion_todo_my</span>
+        <span class="one">查<b>我</b>还没做完的</span>
+        <span class="tags"><span class="pill read">READ</span><span class="pill inject">注入 assignee</span></span>
+      </div>
+      <div class="tool-b">
+        <div class="pgrid">
+          <div class="hd">参数</div><div class="hd">类型</div><div class="hd">说明</div>
+          <div class="c nm">includeDone<span class="opt">opt</span></div><div class="c ty">boolean</div>
+          <div class="c ds">想看「我做完了哪些」时传 <code>true</code>。默认 <code>false</code></div>
+        </div>
+        <div class="ret"><div class="lb">返回</div>
+          <div class="vv">TodoItem[] &nbsp;//&nbsp; assignee == 当前 agent &amp;&amp; status ∉ {done, cancelled}</div></div>
+        <div class="notes">
+          <div class="nt good"><b>「我」是注入的，不是参数</b>
+            这个 tool <b>没有</b> <code>assignee</code> 参数 —— 它由平台按当前调用者填。
+            否则 agent 可以传 <code>"user"</code> 查人类的事。</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══════════ §3 写 ══════════ -->
+  <section>
+    <div class="sec-h"><span class="sec-n">3</span><h2>写：add / update / note</h2></div>
+
+    <div class="tool">
+      <div class="tool-h">
+        <span class="nm">legion_todo_add</span>
+        <span class="one">新建一条</span>
+        <span class="tags"><span class="pill write">WRITE</span><span class="pill inject">注入 createdBy</span></span>
+      </div>
+      <div class="tool-b">
+        <div class="pgrid">
+          <div class="hd">参数</div><div class="hd">类型</div><div class="hd">说明</div>
+
+          <div class="c nm">content<span class="req">必填</span></div><div class="c ty">string</div>
+          <div class="c ds">标题。<b>空串会被拒</b>（否则界面上是个看不见的空白行）</div>
+
+          <div class="c nm">listId<span class="opt">opt</span></div><div class="c ty">string</div>
+          <div class="c ds">放哪个列表。不传 = 未分组</div>
+
+          <div class="c nm">note<span class="opt">opt</span></div><div class="c ty">string</div>
+          <div class="c ds">顺手写的<b>第一段正文</b>（落成第一条笔记，md）</div>
+
+          <div class="c nm">tags<span class="opt">opt</span></div><div class="c ty">string[]</div>
+          <div class="c ds">自由标签（没有定义表）</div>
+
+          <div class="c nm">assignee<span class="opt">opt</span></div><div class="c ty">string</div>
+          <div class="c ds">派给谁。不传 = 未指派</div>
+
+          <div class="c nm">dueAt<span class="opt">opt</span></div><div class="c ty">string</div>
+          <div class="c ds">ISO 时间戳（UTC RFC3339）</div>
+        </div>
+        <div class="ret"><div class="lb">返回</div><div class="vv">TodoItem &nbsp;//&nbsp; 新建后的完整条目（含 id）</div></div>
+        <div class="notes">
+          <div class="nt"><b><code>createdBy</code> 不给参数</b> —— 平台注入。
+            跟 <code>assignee</code> 不同：<b>作者是事实，归属是指令</b>，两者都可以不给，但作者不能由调用方声明。</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="tool">
+      <div class="tool-h">
+        <span class="nm">legion_todo_update</span>
+        <span class="one">改一条</span>
+        <span class="tags"><span class="pill write">WRITE</span></span>
+      </div>
+      <div class="tool-b">
+        <div class="pgrid">
+          <div class="hd">参数</div><div class="hd">类型</div><div class="hd">说明</div>
+
+          <div class="c nm">id<span class="req">必填</span></div><div class="c ty">string</div>
+          <div class="c ds">改哪一条</div>
+
+          <div class="c nm">content<span class="opt">opt</span></div><div class="c ty">string</div>
+          <div class="c ds">改标题（空串 = 不改）</div>
+
+          <div class="c nm">status<span class="opt">opt</span></div><div class="c ty">enum</div>
+          <div class="c ds"><code>pending</code> / <code>doing</code> / <code>done</code> / <code>cancelled</code></div>
+
+          <div class="c nm">assignee<span class="opt">opt</span></div><div class="c ty">string</div>
+          <div class="c ds">改归属。<b>空串 = 清空（未指派）</b></div>
+
+          <div class="c nm">dueAt<span class="opt">opt</span></div><div class="c ty">string</div>
+          <div class="c ds">改截止。<b>空串 = 清空</b></div>
+
+          <div class="c nm">tags<span class="opt">opt</span></div><div class="c ty">string[]</div>
+          <div class="c ds"><b>全量替换</b>（不是追加）</div>
+
+          <div class="c nm">starred<span class="opt">opt</span></div><div class="c ty">boolean</div>
+          <div class="c ds">星标</div>
+        </div>
+        <div class="ret"><div class="lb">返回</div><div class="vv">TodoItem &nbsp;//&nbsp; 改完的完整条目</div></div>
+        <div class="notes">
+          <div class="nt warn"><b>「清空 = 空串」这条约定必须写进 description</b>
+            <code>null</code> / 不传在 serde 里都是「不改」。agent 想清空截止日期时
+            如果传 <code>null</code>，会<b>静默不生效</b> —— 它以为清了，实际没清。</div>
+          <div class="nt"><b>要不要限制「只能改自己认领的」？</b>（§6-C）</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="tool">
+      <div class="tool-h">
+        <span class="nm">legion_todo_note</span>
+        <span class="one">追加一条笔记（只能增）</span>
+        <span class="tags"><span class="pill write">WRITE</span><span class="pill inject">注入 author</span></span>
+      </div>
+      <div class="tool-b">
+        <div class="pgrid">
+          <div class="hd">参数</div><div class="hd">类型</div><div class="hd">说明</div>
+          <div class="c nm">id<span class="req">必填</span></div><div class="c ty">string</div>
+          <div class="c ds">给哪一条加笔记</div>
+          <div class="c nm">body<span class="req">必填</span></div><div class="c ty">string</div>
+          <div class="c ds">正文，<b>支持 markdown</b>。空串不写</div>
+        </div>
+        <div class="ret"><div class="lb">返回</div><div class="vv">TodoItem &nbsp;//&nbsp; 含新笔记的完整条目</div></div>
+        <div class="notes">
+          <div class="nt good"><b>没有 update / delete 的对应工具 —— 这是有意的</b>
+            笔记是<b>因果链事实</b>：「能改的就不是事实了，是观点。」
+            业务层保留能力（<code>update_note</code> / <code>delete_note</code>），但<b>不开给 agent</b>。
+            <br>⇒ 分层职责：<b>业务层提供能力，表现层/tool 层决定给不给入口。</b></div>
+          <div class="nt"><b>description 要教它写什么</b>：
+            「写<b>做了什么、结论是什么、卡在哪</b>。别写「开始处理」这种没有信息量的话。」</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══════════ §4 claim / delete ══════════ -->
+  <section>
+    <div class="sec-h"><span class="sec-n">4</span><h2>认得下、删得掉</h2></div>
+
+    <div class="tool">
+      <div class="tool-h">
+        <span class="nm">legion_todo_claim</span>
+        <span class="one">认领（= 归属设成我 + 状态设 doing）</span>
+        <span class="tags"><span class="pill write">WRITE</span><span class="pill inject">注入 assignee</span></span>
+      </div>
+      <div class="tool-b">
+        <div class="pgrid">
+          <div class="hd">参数</div><div class="hd">类型</div><div class="hd">说明</div>
+          <div class="c nm">id<span class="req">必填</span></div><div class="c ty">string</div>
+          <div class="c ds">认领哪一条</div>
+          <div class="c nm">note<span class="opt">opt</span></div><div class="c ty">string</div>
+          <div class="c ds">认领时顺手说一句（落成笔记）</div>
+        </div>
+        <div class="ret"><div class="lb">返回</div><div class="vv">TodoItem &nbsp;//&nbsp; assignee=我 &amp; status=doing</div></div>
+        <div class="notes">
+          <div class="nt"><b>为什么要单独一个 tool，而不是 <code>update({assignee: 我, status: doing})</code></b>
+            ① 它是<b>唯一必须注入身份</b>的写操作 —— 有独立参数位才谈得上注入<br>
+            ② <b>两个字段必须一起改</b>。分两次调会出现「已归属但仍 pending」的中间态，
+               用户看到会觉得「阿呆接了但没在做」<br>
+            ③ 它是<b>一个语义动作</b>（认领），不是两个字段的巧合组合</div>
+          <div class="nt warn"><b>已经被人认领的条目，还能再认领吗？</b>（§6-D）</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="tool">
+      <div class="tool-h">
+        <span class="nm">legion_todo_delete</span>
+        <span class="one">删一条（进废纸篓，可恢复）</span>
+        <span class="tags"><span class="pill danger">DESTRUCTIVE</span></span>
+      </div>
+      <div class="tool-b">
+        <div class="pgrid">
+          <div class="hd">参数</div><div class="hd">类型</div><div class="hd">说明</div>
+          <div class="c nm">id<span class="req">必填</span></div><div class="c ty">string</div>
+          <div class="c ds">删哪一条</div>
+        </div>
+        <div class="ret"><div class="lb">返回</div><div class="vv">boolean &nbsp;//&nbsp; 是否真的删了（id 不存在 → false）</div></div>
+        <div class="notes">
+          <div class="nt"><b>description 必须写清它是软的</b>
+            「进废纸篓，用户可以在界面里恢复。<b>不是永久删除</b>。」
+            <br>不写清的话，agent 可能因为「怕删错」而不敢用，或者反过来以为删了就没了。</div>
+          <div class="nt good"><b>还有个更温和的选择没给它：<code>cancelled</code></b>
+            业务层注释里写着「<code>cancelled</code> 是软删除，agent 不给删除权，要消失就用这个」——
+            那是旧判断。现在给了 <code>delete</code>，两者分工要写进 description：
+            <b>「这条不需要做 / 记错了」用 delete；「这件事不做了但留着痕迹」用 <code>cancelled</code>。</b></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══════════ §5 身份 ══════════ -->
+  <section>
+    <div class="sec-h"><span class="sec-n">5</span><h2>身份注入：三个字段，一条规矩</h2></div>
+    <div class="sec-sub">
+      「<b>我是谁</b>」不能是参数。给了参数，agent 就能填 <code>"user"</code> 冒充人类。
+    </div>
+    <div class="tbl-wrap">
+      <table class="t">
+        <tr><th style="width:16%">字段</th><th style="width:22%">写在哪</th><th style="width:16%">取值</th><th>为什么不能给 agent 填</th></tr>
+        <tr><td><code>createdBy</code></td><td>add</td><td><code>agent:阿呆</code></td>
+          <td>作者是<b>事实</b>。填错 = 历史是假的</td></tr>
+        <tr><td><code>author</code></td><td>note</td><td><code>agent:阿呆</code></td>
+          <td>同上（今天已经做过的那个洞，别在新地方再开一个）</td></tr>
+        <tr><td><code>assignee</code></td><td>claim / my</td><td><code>agent:阿呆</code></td>
+          <td>归属是<b>指令</b>，但「谁在认领」是事实</td></tr>
+      </table>
+    </div>
+    <div class="legend warn"><b>⚠️ 这个机制现在还不存在</b>
+      平台 tool 的执行体（<code>legion-ides</code> 适配器）还没建 —— 三个现有 tool
+      只有定义、没有实现。所以「调用时能不能拿到当前 agent 身份」现在是未知数。<br>
+      ⇒ <b>写执行体时必须设计成注入</b>，不能等出问题再补。这是这个 tool 设计的地基。</div>
+  </section>
+
+  <!-- ══════════ §6 状态机 ══════════ -->
+  <section>
+    <div class="sec-h"><span class="sec-n">6</span><h2>状态机：agent 自己声明，用户不能改 agent 的 doing</h2></div>
+
+    <div class="fsm">
+      <div class="fsm-row">
+        <div class="node pending">pending<br><span style="font-size:9px;opacity:.7">待办</span></div>
+        <div class="arrow"><span class="lb">认领 / 开始做</span><span class="who">agent</span><div class="ln"></div></div>
+        <div class="node doing">doing<br><span style="font-size:9px;opacity:.7">进行中 · 锁定</span></div>
+        <div class="arrow"><span class="lb">干完了</span><span class="who">agent</span><div class="ln"></div></div>
+        <div class="node done">done<br><span style="font-size:9px;opacity:.7">已完成</span></div>
+      </div>
+      <div class="fsm-row" style="margin-top:22px">
+        <div class="node pending" style="opacity:.6">pending</div>
+        <div class="arrow"><span class="lb">不做了 / 记错了</span><span class="who">agent · delete</span><div class="ln"></div></div>
+        <div class="node cancelled">cancelled<br><span style="font-size:9px;opacity:.7">已取消 · 软删除</span></div>
+      </div>
+    </div>
+
+    <div class="legend good"><b>⭐ <code>doing</code> 卡住是特性，不是 bug</b>
+      煊：「会，就是为了卡住，让用户知道『怎么这个 todo 一直在转，转了 2 天了，
+      我得去问问阿呆』。」<br>
+      ⇒ <b>不做超时、不做自动回收、不弹「是否放弃」</b> —— 那会把故障证据擦掉。
+      这跟「静默失败是最坏的失败」是同一条。<br>
+      ⚠️ 只靠 <b>description 写清纪律</b>：「认领后立刻设 doing；干完立刻设 done 并写笔记说明。
+      <b>别只认领不更新。</b>」</div>
+
+    <div class="legend warn"><b>由此带出：人类不能点 <code>doing</code> 的圆圈（要改代码）</b>
+      煊：「用户不能改 agent doing 的 todo，因为证明这个 todo 被 agent 认领并执行了。<b>锁定了。</b>
+      如果用户不小心点了，他就不知道原来这个 todo agent 没做完，或者因为故障而终止了。」<br>
+      ⇒ 现在界面上<b>人类能点任何条目的圆圈</b>，要加拦截。<b>怎么拦</b>见 §7-B。</div>
+  </section>
+
+  <!-- ══════════ §7 缺口 + 待拍 ══════════ -->
+  <section>
+    <div class="sec-h"><span class="sec-n">7</span><h2>三个缺口 + 四个待拍</h2></div>
+
+    <div class="tbl-wrap">
+      <table class="t">
+        <tr><th style="width:20%">缺口</th><th style="width:44%">现状</th><th>影响</th></tr>
+        <tr>
+          <td><b>① <code>TodoQuery</code> 没有 assignee 筛选项</b></td>
+          <td>只有 <code>assigned: Option&lt;bool&gt;</code>（是否已分配），<b>不能按「谁」筛</b></td>
+          <td class="n"><code>legion_todo_my</code> 做不出来 ⇒ 要加一个字段</td>
+        </tr>
+        <tr>
+          <td><b>② <code>ToolDescriptor</code> 没有 schema 字段</b></td>
+          <td>只有 <code>name</code> / <code>description</code> / <code>ui_resource</code></td>
+          <td class="n">7 个 tool 的参数靠 description 手写 ⇒ agent 迟早传错</td>
+        </tr>
+        <tr>
+          <td><b>③ tool 执行体不存在</b></td>
+          <td><code>crates/</code> 里没有 <code>legion-ides</code>；三个现有 tool 也是「只有定义」</td>
+          <td class="n">身份注入<b>无处可落</b></td>
+        </tr>
+      </table>
+    </div>
+
+    <div class="pick">
+      <div class="q">A · <code>legion_todo_list</code> 空参返回什么？</div>
+      <div class="opts">
+        <div class="opt-row"><span class="k">1</span><div><b>全部未完成</b>（<code>includeDone: false</code>，跟业务层默认一致）——<span style="color:var(--accent)">我倾向</span></div></div>
+        <div class="opt-row"><span class="k">2</span><div>全部（含已完成），让 agent 自己筛。你说过「不要默认未完成」</div></div>
+      </div>
+      <div class="why">你说「最好不要默认是未完成的，应该让 agent 自己 query」。
+        我理解是想让 tool 保持<b>原始</b>，但全量返回在条目多时会把 context 撑爆。
+        两种都能做，要你定。</div>
+    </div>
+
+    <div class="pick">
+      <div class="q">B · 人类点 <code>doing</code> 条目的圆圈，怎么拦？</div>
+      <div class="opts">
+        <div class="opt-row mine"><span class="k">A</span><div><b>圆圈不可点</b>（<code>cursor: default</code>，点了完全没反应）——我倾向</div></div>
+        <div class="opt-row"><span class="k">B</span><div>可点但无效果 + 提示一句「这条由阿呆在做」</div></div>
+        <div class="opt-row"><span class="k">C</span><div>可点，弹确认「确定标记完成吗？（阿呆还在做）」</div></div>
+      </div>
+      <div class="why">你的判据是「<b>锁定了</b>」，锁就该是锁 —— 不可点比「点了没反应」诚实，
+        比「弹确认」轻。但 B 的好处是<b>告诉用户为什么不能点</b>。</div>
+    </div>
+
+    <div class="pick">
+      <div class="q">C · <code>legion_todo_update</code> 要不要限制「只能改自己认领的」？</div>
+      <div class="opts">
+        <div class="opt-row mine"><span class="k">1</span><div><b>不限制</b>，但 description 写「改别人认领的先问用户」——我倾向</div></div>
+        <div class="opt-row"><span class="k">2</span><div>硬拦：只能改 <code>assignee == 自己</code> 或未指派的</div></div>
+      </div>
+      <div class="why">硬拦的问题是：用户让 agent「把那个取消掉」，agent 就改不了了。
+        <b>纪律性的事情靠纪律，不靠机制</b>——跟「不做复杂状态事件」一致。</div>
+    </div>
+
+    <div class="pick">
+      <div class="q">D · 已经被人认领的条目，agent 还能认领吗？</div>
+      <div class="opts">
+        <div class="opt-row mine"><span class="k">1</span><div><b>不能</b>，返回错误「已被阿呆认领」——我倾向</div></div>
+        <div class="opt-row"><span class="k">2</span><div>能，直接抢过来（覆盖 assignee）</div></div>
+      </div>
+      <div class="why">「认领」这个动作的语义是<b>宣告所有权</b>，能随便抢就等于没有所有权。
+        真要转交，应该走 <code>update({assignee})</code>（那是显式指派，不是静默抢占）。</div>
+    </div>
+  </section>
+
+  <!-- ══════════ §8 不做的 ══════════ -->
+  <section>
+    <div class="sec-h"><span class="sec-n">8</span><h2>明确不做的</h2></div>
+    <div class="tbl-wrap">
+      <table class="t">
+        <tr><th style="width:30%">不做</th><th>理由</th></tr>
+        <tr><td><code>empty_trash</code>（清空废纸篓）</td><td class="n"><b>不可逆。</b>工具能不能让 agent 动手，取决于这是不是人的动作</td></tr>
+        <tr><td>列表 / 分组管理 ×6（建、改名、移动、删）</td><td>「这是用户自己管的」</td></tr>
+        <tr><td>改笔记 / 删笔记</td><td>因果链事实，只能增</td></tr>
+        <tr><td>doing 超时回收 / 「是否放弃」提示</td><td><b>卡住是有意的信号</b>，清了就没证据</td></tr>
+        <tr><td>关键字搜索</td><td>业务层没有；不做「看起来能用其实没实现」的参数</td></tr>
+        <tr><td>「按截止日排序」等变体</td><td>排序一律 <code>createdAt DESC</code>，少一个维度少一处漂移</td></tr>
+      </table>
+    </div>
+  </section>
+
+  <!-- ══════════ §9 落地方案 ══════════ -->
+  <section>
+    <div class="sec-h"><span class="sec-n">9</span><h2>怎么落（建议分三步）</h2></div>
+    <div class="tbl-wrap">
+      <table class="t">
+        <tr><th style="width:12%">步</th><th style="width:30%">做什么</th><th>为什么先做这个</th></tr>
+        <tr>
+          <td><b>①</b></td><td><code>TodoQuery</code> 加 <code>assignee</code> 筛选 + 单测</td>
+          <td>业务层缺口，<code>my</code> 的前提。小改动、无风险</td>
+        </tr>
+        <tr>
+          <td><b>②</b></td><td><code>ToolDescriptor</code> 加 <code>input_schema</code>，三个现有 tool 补齐</td>
+          <td>地基层。不补的话 7 个 tool 只能靠 description 手写参数，agent 会传错</td>
+        </tr>
+        <tr>
+          <td><b>③</b></td><td><code>toolset.rs</code> 注册 7 个 tool（description 写透纪律）</td>
+          <td>形状定死。<b>执行体等 <code>legion-ides</code> 建起来再落</b></td>
+        </tr>
+      </table>
+    </div>
+    <div class="legend"><b>界面要不要做？</b>
+      按 skill 的门槛判据，最短路径是<b>只写 core</b> —— 这 7 个 tool 没有任何可配置项
+      （不像 <code>legion_theme</code> 有 mode 可调），所以<b>界面自动出通用卡，不写 Tool.svelte</b>。</div>
+  </section>
+
+</div>
+
+<script>
+  const root = document.documentElement;
+  document.querySelectorAll('.theme-bar button[data-mode]').forEach(b => {
+    b.addEventListener('click', () => {
+      document.querySelectorAll('.theme-bar button[data-mode]').forEach(x => x.classList.remove('on'));
+      b.classList.add('on');
+      const m = b.dataset.mode;
+      if (m === 'auto') root.removeAttribute('data-theme');
+      else root.setAttribute('data-theme', m);
+    });
+  });
+</script>
+</body>
+</html>

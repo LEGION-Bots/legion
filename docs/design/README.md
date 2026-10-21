@@ -250,7 +250,8 @@ v1 更早。三份都留档不删（版本只增不改）。
 > **署名**（便于溯源找人）：`main/` + `spec/` 由阿呆主笔；  
 > `feature/onboarding/` · `voice-visualizer/` · `ego-network/` 由 **er·迹** 出稿（2026-10-16）；  
 > `feature/tool-narrative/` 由 **小月** 出稿（2026-10-15）；  
-> `feature/email/` 由 **小月** 出稿（2026-10-19）。稿子右上角有署名，以稿内为准。
+> `feature/email/` 由 **小月** 出稿（2026-10-19）；  
+> `feature/todo-tool/` 由**阿呆**出稿（2026-10-21）。稿子右上角有署名，以稿内为准。
 
 ### 3.1 `onboarding/` —— 启动 / 入驻 ⭐ 已定稿
 
@@ -355,6 +356,28 @@ v1 更早。三份都留档不删（版本只增不改）。
 > · [`2026-10-19-thunderbird-autoconfig-ispdb.md`](../../research/tech/2026-10-19-thunderbird-autoconfig-ispdb.md)（配置自动发现）
 
 ---
+
+### 3.7 `todo-tool/` —— todo 的平台工具接口
+
+| 编号 | 日期 | 主题 | 状态 |
+|---|---|---|---|
+| [v1](./feature/todo-tool/v1-tool-interface.html) | 2026-10-21 | ⭐ **todo 平台工具接口设计**：7 个 tool 平铺（list / my / add / update / note / claim / delete）+ 身份注入的三个字段 + 状态机（**doing 卡住是特性**）+ 三个缺口 + 四个待拍 | 毛胚 · 待煊过定稿 |
+
+**v1 说明**：这是**接口设计稿**，不是界面稿 —— 画的是 tool 的签名、参数、返回值和 description 要写死什么。
+
+- ⭐ **七个平铺，不做 `legion_todo({action})`**：理由不是省 schema，是**可加性**；
+  而且聚合会做不到「允许读、禁删」（`docs/tool-design.md` §3.4）。
+- ⭐ **`legion_todo_my` 值得单独存在**：它是 `list({assignee: 自己, includeDone:false})` 的封装，
+  但让 agent 每次自己拼这个组合 = 每次都考它记不记得传 `includeDone:false`。
+  判据跟 `legion_account` 的 `quotaLevel()` 同：**高频 + 易错 ⇒ 值得固化**。
+- ⭐⭐ **`doing` 卡住是有意的可观测信号，不是 bug**（煊 2026-10-21）：
+  「就是为了卡住，让用户知道『怎么这个 todo 一直在转，转了 2 天了，我得去问问阿呆』」
+  ⇒ 不做超时、不做自动回收、不弹「是否放弃」—— 那会把故障证据擦掉。
+- ⚠️ **由此带出一个代码改动**：人类**不能**点 `doing` 条目的圆圈（「锁定了」）—— 现在能点，要拦。
+- **明确不给**：`empty_trash`（不可逆）· 列表/分组管理 ×6（用户自己管）· 改/删笔记（因果链事实）· 关键字搜索 · 排序变体。
+- **三个缺口**：① `TodoQuery` 没有 assignee 筛选项（`my` 做不出来）② `ToolDescriptor` 没有 `input_schema`
+  ③ tool 执行体（`legion-ides`）还不存在 ⇒ 身份注入无处可落。
+
 
 ## 4. 旧号 → 新号映射（2026-10-17 整理，一次性）
 
