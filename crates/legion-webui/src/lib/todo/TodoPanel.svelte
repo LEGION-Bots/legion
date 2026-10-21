@@ -27,6 +27,7 @@
    */
   import { onMount } from "svelte";
   import PlatformPanel from "$lib/components/PlatformPanel.svelte";
+  import TodoDrawer from "./TodoDrawer.svelte";
   import { getAccountStore } from "$lib/account/store.svelte";
   import { t } from "$lib/i18n/index.svelte";
   import {
@@ -1264,7 +1265,23 @@
               </div>
               <div class="col-cards scroll">
                 {#each cols[col] as item (item.id)}
-                  <div class="card" class:done={item.status === "done"}>
+                  <!-- ⭐ 看板卡片也能打开详情（v13）—— 星标已经 stopPropagation -->
+                  <div
+                    class="card"
+                    class:done={item.status === "done"}
+                    role="button"
+                    tabindex="0"
+                    onclick={(e) => {
+                      e.currentTarget.focus();
+                      todoStore.openItem(item);
+                    }}
+                    onkeydown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        todoStore.openItem(item);
+                      }
+                    }}
+                  >
                     <div class="ct2">{item.content}</div>
                     <div class="cm">
                       <!-- ⭐ 卡片上同一个入口（跟列表行共用一个语义 / 一个 store 方法） -->
@@ -1324,7 +1341,29 @@
                 <span class="ln"></span>
               </div>
               {#each grp.items as item (item.id)}
-                <div class="row">
+                <!--
+                  ⭐ 点整行 = 打开详情抽屉（v13）。
+                  ⚠️ 圆圈和星标要 `stopPropagation` —— 不然点勾选会把抽屉也打开。
+                -->
+                <div
+                  class="row"
+                  class:cur={todoStore.openedItem?.id === item.id}
+                  role="button"
+                  tabindex="0"
+                  onclick={(e) => {
+                    // ⚠️ 先手动聚焦这一行 —— **鼠标点 div 不会自动聚焦**
+                    //    （只有 button/a 会）。不聚焦的话抽屉关闭时无从"还焦点"，
+                    //    焦点会掉到 body，键盘用户就迷路了。
+                    e.currentTarget.focus();
+                    todoStore.openItem(item);
+                  }}
+                  onkeydown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      todoStore.openItem(item);
+                    }
+                  }}
+                >
                   <!--
                     ⭐ 圆圈四态（v12）—— **状态不用文字**，圆圈自己说。
                     「进行中」= 琥珀弧 + 缺口 + 慢转（弧的静态差异才是主信号，
@@ -1335,7 +1374,10 @@
                     class:done={item.status === "done"}
                     class:doing={item.status === "doing"}
                     class:cancelled={item.status === "cancelled"}
-                    onclick={() => todoStore.toggleDone(item)}
+                    onclick={(e) => {
+                      e.stopPropagation();
+                      void todoStore.toggleDone(item);
+                    }}
                     aria-label={item.content}
                   >
                     {#if item.status === "done"}✓{:else if item.status === "cancelled"}–{/if}
@@ -1440,6 +1482,12 @@
         </button>
       </div>
       {/if}
+
+      <!--
+        ⭐ 详情抽屉（v13）—— 挂在 `.content` 里，`position: absolute` 只盖内容区。
+        ⚠️ **不盖左树**：用户还要知道「我点的是哪个列表里的哪条」。
+      -->
+      <TodoDrawer {nowMs} />
     </div>
   </div>
 
@@ -2058,6 +2106,8 @@
   /* ⚠️ 自己**不滚** —— 滚动下沉到 .cbody。
      否则看板的 `height:100%` 会算在一个"内容高度"上，列就撑不满。 */
   .content {
+    /* ⚠️ 抽屉是 absolute —— 锚点必须是 .content，这样它只盖内容区、不盖左树 */
+    position: relative;
     flex: 1;
     min-width: 0;
     display: flex;
@@ -2275,6 +2325,18 @@
     padding: 11px 12px;
     border-radius: var(--r-item);
     border: 1px solid transparent;
+    cursor: pointer; /* 点整行 = 打开详情（v13） */
+  }
+
+  /* 当前打开的那一行 —— 抽屉关掉回来还能认出"刚才看的是这条" */
+  .row.cur {
+    background: var(--sunken);
+    border-color: var(--border);
+  }
+
+  .row:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
   }
 
   .row:hover {
@@ -2686,6 +2748,7 @@
   }
 
   .card {
+    cursor: pointer; /* 点卡片 = 打开详情（v13） */
     background: var(--pane-2);
     border: 1px solid var(--border);
     border-radius: var(--r-item);

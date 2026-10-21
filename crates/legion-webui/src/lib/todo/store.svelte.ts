@@ -272,6 +272,42 @@ function createTodoStore() {
     await refresh();
   }
 
+  // ════════════ 详情抽屉（v13）════════════
+  //
+  // ⚠️ 打开的详情**记的是 id 不是对象**：写操作之后 `refresh()` 会换掉整个
+  // `items` 数组，记对象就会拿到一份过期的快照（改完笔记，抽屉里还是旧的）。
+
+  let openedId = $state<string | null>(null);
+
+  /**
+   * 当前打开的那条（从最新的 `items` 里查）。
+   *
+   * ⚠️ 查不到就返回 null —— 用户可能在抽屉开着时把这条删了 / 切走了。
+   * 那种情况下抽屉应该自己关掉（用 `$effect` 收尾，别让界面停在半截状态）。
+   */
+  const openedItem = $derived(
+    openedId === null ? null : (items.find((i) => i.id === openedId) ?? null),
+  );
+
+  function openItem(item: TodoItem) {
+    openedId = item.id;
+  }
+
+  function closeItem() {
+    openedId = null;
+  }
+
+  /**
+   * 给抽屉里那条追加一条笔记。
+   *
+   * ⚠️ `author` 传什么都会被壳覆盖成 `"user"`（`todo_cmds.rs`）——
+   * 这里传 `"user"` 只是为了让契约完整、也为了快通道的 mock 跟真壳一致。
+   */
+  async function addNote(itemId: string, body: string) {
+    if (body.trim() === "") return;
+    await patchItem(itemId, { addNote: { body, author: "user" } });
+  }
+
   /** 勾选/取消勾选（最常用的一个动作，单独给个语义化的名字）。 */
   async function toggleDone(item: TodoItem) {
     await patchItem(item.id, { status: item.status === "done" ? "pending" : "done" });
@@ -343,6 +379,13 @@ function createTodoStore() {
     toggleDone,
     toggleStar,
     deleteItem,
+    // ── 详情抽屉 ──
+    get openedItem() {
+      return openedItem;
+    },
+    openItem,
+    closeItem,
+    addNote,
   };
 }
 

@@ -407,6 +407,34 @@ export const zh = {
       star: "标记重要",
       unstar: "取消重要",
     },
+    /**
+     * ⭐ 详情抽屉（v13）。
+     *
+     * ⚠️ 状态那一行**只读** —— 不给改状态的入口（MS To Do 也是：
+     * 状态只能在列表里点圆圈改）。所以这里有 `statusHint` 而没有「改状态」的文案。
+     */
+    drawer: {
+      close: "关闭",
+      status: "状态",
+      /** 只读时的提示（灰字跟在状态后面） */
+      statusHint: "在列表里点圆圈改",
+      due: "截止",
+      dueEmpty: "设置日期",
+      assignee: "归属",
+      assigneeEmpty: "指派给…",
+      tags: "标签",
+      tagAdd: "+ 添加",
+      created: "记录",
+      notes: "笔记",
+      notesEmpty: "还没有笔记",
+      notesEmptyHint: "在下面写一笔，或者让阿呆告诉你它做了什么",
+      notePlaceholder: "写点什么…（支持 markdown）",
+      send: "提交",
+      hintSubmit: "⌘⏎ 提交",
+      hintClose: "Esc 关闭",
+      /** 已取消的条目不能再加笔记 */
+      cancelledNoNote: "已取消的条目不能再加笔记",
+    },
     /** 拖拽结果提示（拖拽是盲操作，必须告诉用户成没成） */
     drag: {
       done: "已移动",
