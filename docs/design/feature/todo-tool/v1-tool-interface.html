@@ -248,6 +248,13 @@ td.n{ color:var(--danger); font-weight:600; }
       </table>
     </div>
 
+    <div class="legend good"><b>⭐ 所有写操作的返回都是 <code>{ item, changed:[{field,from,to}] }</code></b>
+      不只是 <code>ok: true</code> —— 光说"成功了"，agent 还得<b>再调一次读接口</b>才知道改成了什么。
+      一次写变两次调用，中间还有别人插手的窗口。<br>
+      <b>判据（煊）：</b>「关键在于态势 —— 他做了这个动作变化了什么，
+      省下自己去重新调 tool 查一遍是不是改到位了这一步。」<br>
+      ⚠️ <code>changed</code> <b>只报真变了的字段</b>（没改的不列，列了是噪音）。</div>
+
     <div class="legend"><b>为什么 <code>my</code> 也算工具，而不是「<code>list</code> 加个参数」</b>
       它确实是 <code>list({assignee: 自己, includeDone: false})</code> 的封装 ——
       但要 agent 每次都自己拼这个组合，等于每次都要它记得「未完成要传 includeDone:false」。
@@ -367,7 +374,14 @@ td.n{ color:var(--danger); font-weight:600; }
           <div class="c nm">dueAt<span class="opt">opt</span></div><div class="c ty">string</div>
           <div class="c ds">ISO 时间戳（UTC RFC3339）</div>
         </div>
-        <div class="ret"><div class="lb">返回</div><div class="vv">TodoItem &nbsp;//&nbsp; 新建后的完整条目（含 id）</div></div>
+        <div class="ret"><div class="lb">返回</div>
+          <div class="vv">{
+  item: TodoItem,   // 新建后的完整条目（含 id）
+  changed: [        // ⭐ 新建成 ⇒ 每一项都是 from: null
+    { field: "content",  from: null, to: "补 SQLite 选型" },
+    { field: "createdBy", from: null, to: "agent:阿呆" }
+  ]
+}</div></div>
         <div class="notes">
           <div class="nt"><b><code>createdBy</code> 不给参数</b> —— 平台注入。
             跟 <code>assignee</code> 不同：<b>作者是事实，归属是指令</b>，两者都可以不给，但作者不能由调用方声明。</div>
@@ -406,7 +420,13 @@ td.n{ color:var(--danger); font-weight:600; }
           <div class="c nm">starred<span class="opt">opt</span></div><div class="c ty">boolean</div>
           <div class="c ds">星标</div>
         </div>
-        <div class="ret"><div class="lb">返回</div><div class="vv">TodoItem &nbsp;//&nbsp; 改完的完整条目</div></div>
+        <div class="ret"><div class="lb">返回</div>
+          <div class="vv">{
+  item: TodoItem,   // 改完的完整条目
+  changed: [        // ⭐ 只列<b>真变了的</b>字段；没改的不列
+    { field: "status", from: "pending", to: "doing" }
+  ]
+}</div></div>
         <div class="notes">
           <div class="nt warn"><b>「清空 = 空串」这条约定必须写进 description</b>
             <code>null</code> / 不传在 serde 里都是「不改」。agent 想清空截止日期时
@@ -430,7 +450,11 @@ td.n{ color:var(--danger); font-weight:600; }
           <div class="c nm">body<span class="req">必填</span></div><div class="c ty">string</div>
           <div class="c ds">正文，<b>支持 markdown</b>。空串不写</div>
         </div>
-        <div class="ret"><div class="lb">返回</div><div class="vv">TodoItem &nbsp;//&nbsp; 含新笔记的完整条目</div></div>
+        <div class="ret"><div class="lb">返回</div>
+          <div class="vv">{
+  item: TodoItem,   // 含新笔记的完整条目
+  changed: [ { field: "notes", from: "2 条", to: "3 条" } ]
+}</div></div>
         <div class="notes">
           <div class="nt good"><b>没有 update / delete 的对应工具 —— 这是有意的</b>
             笔记是<b>因果链事实</b>：「能改的就不是事实了，是观点。」
@@ -461,14 +485,29 @@ td.n{ color:var(--danger); font-weight:600; }
           <div class="c nm">note<span class="opt">opt</span></div><div class="c ty">string</div>
           <div class="c ds">认领时顺手说一句（落成笔记）</div>
         </div>
-        <div class="ret"><div class="lb">返回</div><div class="vv">TodoItem &nbsp;//&nbsp; assignee=我 &amp; status=doing</div></div>
+        <div class="ret"><div class="lb">返回</div>
+          <div class="vv">{
+  item: TodoItem,
+  changed: [
+    // ⭐ 被别人认领过的话，from 必须写出原来是谁 —— 这就是「态势」
+    { field: "assignee", from: "agent:小月", to: "agent:阿呆" },
+    { field: "status",   from: "pending",    to: "doing" }
+  ]
+}
+// 已被自己认领 ⇒ 幂等：changed: []，不报错</div></div>
         <div class="notes">
           <div class="nt"><b>为什么要单独一个 tool，而不是 <code>update({assignee: 我, status: doing})</code></b>
             ① 它是<b>唯一必须注入身份</b>的写操作 —— 有独立参数位才谈得上注入<br>
             ② <b>两个字段必须一起改</b>。分两次调会出现「已归属但仍 pending」的中间态，
                用户看到会觉得「阿呆接了但没在做」<br>
             ③ 它是<b>一个语义动作</b>（认领），不是两个字段的巧合组合</div>
-          <div class="nt warn"><b>已经被人认领的条目，还能再认领吗？</b>（§6-D）</div>
+          <div class="nt good"><b>幂等 + 抢占：都允许，但必须说清变化</b>
+            · 已被<b>自己</b>认领 ⇒ 幂等，<code>changed: []</code>，不报错（重复调用是安全的）<br>
+            · 被<b>别人</b>认领 ⇒ <b>允许抢</b>，但 <code>changed</code> 里
+              <code>from</code> 必须是原来那个人 —— <b>「他影响了谁」也是态势</b></div>
+          <div class="nt"><b>为什么不限制抢</b>（煊）：
+            「gitea issue 其实就没限制任何用户自己去认领，我们不做多余的限制。
+            关键在于态势…… 领错了，agent 自己知道它会改回去。」</div>
         </div>
       </div>
     </div>
@@ -485,7 +524,12 @@ td.n{ color:var(--danger); font-weight:600; }
           <div class="c nm">id<span class="req">必填</span></div><div class="c ty">string</div>
           <div class="c ds">删哪一条</div>
         </div>
-        <div class="ret"><div class="lb">返回</div><div class="vv">boolean &nbsp;//&nbsp; 是否真的删了（id 不存在 → false）</div></div>
+        <div class="ret"><div class="lb">返回</div>
+          <div class="vv">{
+  deleted: true,    // id 不存在 ⇒ false
+  changed: [ { field: "trashed", from: false, to: true } ]
+}
+// ⚠️ 是<b>进废纸篓</b>，不是消失 —— changed 里也这么说</div></div>
         <div class="notes">
           <div class="nt"><b>description 必须写清它是软的</b>
             「进废纸篓，用户可以在界面里恢复。<b>不是永久删除</b>。」
@@ -663,7 +707,7 @@ td.n{ color:var(--danger); font-weight:600; }
 
   <!-- ══════════ §7 缺口 + 待拍 ══════════ -->
   <section>
-    <div class="sec-h"><span class="sec-n">9</span><h2>四个缺口 + 三个待拍</h2></div>
+    <div class="sec-h"><span class="sec-n">9</span><h2>四个缺口（待拍已清）</h2></div>
 
     <div class="tbl-wrap">
       <table class="t">
@@ -691,35 +735,41 @@ td.n{ color:var(--danger); font-weight:600; }
       </table>
     </div>
 
-    <div class="pick">
-      <div class="q">A · 人类点 <code>doing</code> 条目的圆圈，怎么拦？</div>
+    <div class="pick" style="border-left-color:var(--ok-line)">
+      <div class="q">A · 人类点 <code>doing</code> 条目的圆圈 —— <span style="color:var(--ok)">✅ 已定：不可点</span></div>
       <div class="opts">
-        <div class="opt-row mine"><span class="k">A</span><div><b>圆圈不可点</b>（<code>cursor: default</code>，点了完全没反应）——我倾向</div></div>
-        <div class="opt-row"><span class="k">B</span><div>可点但无效果 + 提示一句「这条由阿呆在做」</div></div>
-        <div class="opt-row"><span class="k">C</span><div>可点，弹确认「确定标记完成吗？（阿呆还在做）」</div></div>
+        <div class="opt-row mine"><span class="k">✓</span><div>
+          <b>现阶段直接不可点</b>（<code>cursor: default</code>，不响应点击）。<br>
+          将来做「跳转到 agent 的聊天」—— 让用户自己去打断、插嘴、或者问一句。<br>
+          ⚠️ <b>现阶段不做</b>：这需要真实体验后才知道该怎么设计，现在做就是过度设计。</div></div>
       </div>
-      <div class="why">你的判据是「<b>锁定了</b>」，锁就该是锁 —— 不可点比「点了没反应」诚实，
-        比「弹确认」轻。但 B 的好处是<b>告诉用户为什么不能点</b>。</div>
+      <div class="why">判据（煊）：「锁定了」—— 这个 todo 被 agent 认领并执行了，
+        用户随手点掉就不知道它其实没做完、或者因故障而终止了。</div>
     </div>
 
-    <div class="pick">
-      <div class="q">B · <code>legion_todo_update</code> 要不要限制「只能改自己认领的」？</div>
+    <div class="pick" style="border-left-color:var(--ok-line)">
+      <div class="q">B · <code>update</code> 要不要限制「只能改自己认领的」—— <span style="color:var(--ok)">✅ 已定：不限制</span></div>
       <div class="opts">
-        <div class="opt-row mine"><span class="k">1</span><div><b>不限制</b>，但 description 写「改别人认领的先问用户」——我倾向</div></div>
-        <div class="opt-row"><span class="k">2</span><div>硬拦：只能改 <code>assignee == 自己</code> 或未指派的</div></div>
+        <div class="opt-row mine"><span class="k">✓</span><div>
+          <b>不做限制。</b>「不做过多的设计，以后出情况再看要不要限制。」</div></div>
       </div>
-      <div class="why">硬拦的问题是：用户让 agent「把那个取消掉」，agent 就改不了了。
-        <b>纪律性的事情靠纪律，不靠机制</b>——跟「不做复杂状态事件」一致。</div>
+      <div class="why">硬拦的具体后果：用户说「把那个取消掉」，agent 却因为那条是别人认领的而改不了。
+        <b>纪律性的事情靠纪律（description），不靠机制</b>。</div>
     </div>
 
-    <div class="pick">
-      <div class="q">C · 已经被人认领的条目，agent 还能认领吗？</div>
+    <div class="pick" style="border-left-color:var(--ok-line)">
+      <div class="q">C · 已被人认领的还能再认领吗 —— <span style="color:var(--ok)">✅ 已定：允许，但必须 hint 出变化</span></div>
       <div class="opts">
-        <div class="opt-row mine"><span class="k">1</span><div><b>不能</b>，返回错误「已被阿呆认领」——我倾向</div></div>
-        <div class="opt-row"><span class="k">2</span><div>能，直接抢过来（覆盖 assignee）</div></div>
+        <div class="opt-row mine"><span class="k">✓</span><div>
+          <b>允许。</b>分两种情况：<br>
+          · 已被<b>自己</b>认领 ⇒ <b>幂等</b>（<code>changed: []</code>，不报错）<br>
+          · 被<b>别人</b>认领 ⇒ 允许抢，但返回的 <code>changed</code> 要写清
+            <code>from: "agent:小月" → to: "agent:阿呆"</code></div></div>
       </div>
-      <div class="why">「认领」这个动作的语义是<b>宣告所有权</b>，能随便抢就等于没有所有权。
-        真要转交，应该走 <code>update({assignee})</code>（那是显式指派，不是静默抢占）。</div>
+      <div class="why">判据（煊）：<b>「gitea issue 其实就没限制任何用户自己去认领，我们不做多余的限制。」</b><br>
+        <b>关键在于态势</b> —— 他做了这个动作<b>变化了什么</b>，
+        省下自己再调一次 tool 查「是不是改到位了」。<br>
+        领错了？agent 自己知道，它会改回去。</div>
     </div>
   </section>
 
