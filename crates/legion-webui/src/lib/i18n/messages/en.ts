@@ -282,6 +282,8 @@ export const en: Messages = {
       moveOut: "Remove from group",
       deleteList: "Delete list (move to trash)",
       deleteGroup: "Delete group",
+      star: "Mark as important",
+      unstar: "Remove from important",
     },
     drag: {
       done: "Moved",

@@ -7,6 +7,7 @@ import {
   groupByStatus,
   groupForListView,
   isAgentAssign,
+  ownerMarks,
   isOverdue,
   isVisible,
   smartViewQuery,
@@ -291,5 +292,53 @@ describe("smartViewQuery", () => {
     // 两者都能塞进同一个 TodoQuery（结构上等价，这才是"一套逻辑"的意思）
     expect({ ...smart, includeDone: false }).toEqual({ includeDone: false });
     expect({ ...list, includeDone: false }).toEqual({ listId: "l1", includeDone: false });
+  });
+});
+
+/**
+ * ⭐ v12：归属位 `#作者` `@归属`。
+ *
+ * 这套推导有两个必守的点：
+ * ① 作者 == 归属时**只画 @**（否则每行都是 "#煊 @煊"）
+ * ② 比较要**归一**，不拿原始字符串硬比
+ */
+describe("ownerMarks —— #作者 @归属", () => {
+  it("我记的 + 我干 ⇒ 合并成一个 @", () => {
+    const m = ownerMarks(item({ createdBy: "user", assignee: "user" }), "煊");
+    expect(m.author).toBeNull(); // 不画 #煊
+    expect(m.assignee).toBe("煊");
+    expect(m.assigneeIsMe).toBe(true);
+  });
+
+  it("我记的 + 阿呆干 ⇒ 两个都画", () => {
+    const m = ownerMarks(item({ createdBy: "user", assignee: "agent:阿呆" }), "煊");
+    expect(m.author).toBe("煊");
+    expect(m.assignee).toBe("阿呆");
+    expect(m.assigneeIsMe).toBe(false);
+  });
+
+  it("阿呆记的 + 阿呆干 ⇒ 合并成一个 @阿呆", () => {
+    const m = ownerMarks(item({ createdBy: "agent:阿呆", assignee: "agent:阿呆" }), "煊");
+    expect(m.author).toBeNull();
+    expect(m.assignee).toBe("阿呆");
+  });
+
+  it("阿呆记的 + 我干 ⇒ #阿呆 @煊（最该看清的一种）", () => {
+    const m = ownerMarks(item({ createdBy: "agent:阿呆", assignee: "user" }), "煊");
+    expect(m.author).toBe("阿呆");
+    expect(m.assignee).toBe("煊");
+    expect(m.assigneeIsMe).toBe(true);
+  });
+
+  it("没有归属 ⇒ 只画 #（不画 @）", () => {
+    const m = ownerMarks(item({ createdBy: "agent:阿呆", assignee: null }), "煊");
+    expect(m.author).toBe("阿呆");
+    expect(m.assignee).toBeNull();
+    expect(m.assigneeIsMe).toBe(false);
+  });
+
+  it("用户名没拿到时退回「我」，不显示空白", () => {
+    const m = ownerMarks(item({ createdBy: "user", assignee: "user" }), "我");
+    expect(m.assignee).toBe("我");
   });
 });

@@ -403,6 +403,9 @@ export const zh = {
       moveOut: "移出分组",
       deleteList: "删除列表（移到废纸篓）",
       deleteGroup: "删除分组",
+      /** ⭐ 打星 —— 行尾的星标按钮（hover 才显，打上了就常亮） */
+      star: "标记重要",
+      unstar: "取消重要",
     },
     /** 拖拽结果提示（拖拽是盲操作，必须告诉用户成没成） */
     drag: {

@@ -27,6 +27,7 @@
    */
   import { onMount } from "svelte";
   import PlatformPanel from "$lib/components/PlatformPanel.svelte";
+  import { getAccountStore } from "$lib/account/store.svelte";
   import { t } from "$lib/i18n/index.svelte";
   import {
     BOARD_COLUMNS,
@@ -36,6 +37,7 @@
     groupForListView,
     isAgentAssign,
     isOverdue,
+    ownerMarks,
     type TodoItem,
     type TodoSmartView,
   } from "./model";
@@ -750,6 +752,20 @@
     return name;
   }
 
+  /**
+   * ⭐ 归属位要画什么（`#作者` `@归属`，v12）。
+   *
+   * ⚠️ **用户名从 account 取，不在 todo 里存** —— todo 只存 `"user"` 这个标识，
+   * 真名属于账户域（判据：同一个"我"，在 todo / 聊天 / 设置里必须显示同一个名字）。
+   * 没登录 / 没拿到名字时退回 `#我`（i18n 的 `badge.me`），不显示空白。
+   */
+  const account = getAccountStore();
+  const myName = $derived(account.info.name ?? t().todo.badge.me);
+
+  function marks(item: TodoItem) {
+    return ownerMarks(item, myName);
+  }
+
   const smartViews: TodoSmartView[] = ["all", "starred", "planned", "assigned"];
 
 </script>
@@ -1251,8 +1267,34 @@
                   <div class="card" class:done={item.status === "done"}>
                     <div class="ct2">{item.content}</div>
                     <div class="cm">
-                      {#if item.starred}<span class="star">★</span>{/if}
-                      {#if assigneeLabel(item)}<span class="asg">{assigneeLabel(item)}</span>{/if}
+                      <!-- ⭐ 卡片上同一个入口（跟列表行共用一个语义 / 一个 store 方法） -->
+                      <button
+                        class="card-star"
+                        class:on={item.starred}
+                        onclick={(e) => {
+                          e.stopPropagation();
+                          void todoStore.toggleStar(item);
+                        }}
+                        title={item.starred ? t().todo.actions.unstar : t().todo.actions.star}
+                        aria-label={item.starred ? t().todo.actions.unstar : t().todo.actions.star}
+                        aria-pressed={item.starred}
+                      >
+                        ★
+                      </button>
+                      <!-- ⚠️ 卡片比行窄：这里**不换行**，标签超出就省略（列表视图才是换行的地方） -->
+                      <span class="cm-lead">
+                        {#if marks(item).author !== null}
+                          <span class="mk author"><span class="sig">#</span>{marks(item).author}</span>
+                        {/if}
+                        {#if marks(item).assignee !== null}
+                          <span class="mk assignee" class:me={marks(item).assigneeIsMe}
+                            ><span class="sig">@</span>{marks(item).assignee}</span
+                          >
+                        {/if}
+                        {#each item.tags as tag (tag)}
+                          <span class="tag">{tag}</span>
+                        {/each}
+                      </span>
                       <span class="sp"></span>
                       {#if dueLabel(item.dueAt, nowMs, t().todo.due)}
                         <span class:overdue={isOverdue(item, nowMs)}>{dueLabel(item.dueAt, nowMs, t().todo.due)}</span>
@@ -1283,36 +1325,76 @@
               </div>
               {#each grp.items as item (item.id)}
                 <div class="row">
+                  <!--
+                    ⭐ 圆圈四态（v12）—— **状态不用文字**，圆圈自己说。
+                    「进行中」= 琥珀弧 + 缺口 + 慢转（弧的静态差异才是主信号，
+                    旋转只负责"它还活着"；reduced-motion / 静态截图下也不丢信息）。
+                  -->
                   <button
                     class="ck"
                     class:done={item.status === "done"}
                     class:doing={item.status === "doing"}
+                    class:cancelled={item.status === "cancelled"}
                     onclick={() => todoStore.toggleDone(item)}
                     aria-label={item.content}
                   >
-                    {#if item.status === "done"}✓{/if}
+                    {#if item.status === "done"}✓{:else if item.status === "cancelled"}–{/if}
                   </button>
                   <div class="rx">
-                    <div class="rt" class:done={item.status === "done"}>{item.content}</div>
-                    <div class="rm">
-                      {#if item.starred}<span class="star">★</span>{/if}
-                      {#if item.status === "doing" && isAgentAssign(item.assignee)}
-                        <span class="doing-tag">
-                          {t().todo.doingBy(assigneeLabel(item) ?? "")}
-                        </span>
-                      {:else if assigneeLabel(item)}
-                        <span class="asg">{assigneeLabel(item)}</span>
-                      {/if}
-                      {#if item.createdBy !== "user"}
-                        <span class="by">
-                          {t().todo.badge.createdByAgent(item.createdBy.replace(/^agent:/, ""))}
-                        </span>
-                      {/if}
-                      {#if dueLabel(item.dueAt, nowMs, t().todo.due)}
-                        <span class:overdue={isOverdue(item, nowMs)}>{dueLabel(item.dueAt, nowMs, t().todo.due)}</span>
-                      {/if}
+                    <div
+                      class="rt"
+                      class:done={item.status === "done"}
+                      class:cancelled={item.status === "cancelled"}
+                    >
+                      {item.content}
                     </div>
+                    <!--
+                      ⭐ 元信息行：左 [归属标记 + 标签] … 右 [截止日期]
+                      ⚠️ flex-wrap 只放在 .meta-lead 上 —— 放 .rm 上日期会被挤到第二行
+                    -->
+                    {#if marks(item).author !== null || marks(item).assignee !== null || item.tags.length > 0 || dueLabel(item.dueAt, nowMs, t().todo.due)}
+                      <div class="rm">
+                        <div class="meta-lead">
+                          {#if marks(item).author !== null}
+                            <span class="mk author"><span class="sig">#</span>{marks(item).author}</span>
+                          {/if}
+                          {#if marks(item).assignee !== null}
+                            <span class="mk assignee" class:me={marks(item).assigneeIsMe}
+                              ><span class="sig">@</span>{marks(item).assignee}</span
+                            >
+                          {/if}
+                          {#each item.tags as tag (tag)}
+                            <span class="tag">{tag}</span>
+                          {/each}
+                        </div>
+                        <div class="meta-tail">
+                          {#if dueLabel(item.dueAt, nowMs, t().todo.due)}
+                            <span class:overdue={isOverdue(item, nowMs)}
+                              >{dueLabel(item.dueAt, nowMs, t().todo.due)}</span
+                            >
+                          {/if}
+                        </div>
+                      </div>
+                    {/if}
                   </div>
+                  <!--
+                    ⭐ 打星（2026-10-21 补）—— 后端一直支持，缺的一直是**入口**。
+                    默认透明，hover 行才显（不占视觉位置）；已打星时常亮。
+                    ⚠️ `focus-visible` 也要亮 —— 键盘用户没有 hover。
+                  -->
+                  <button
+                    class="row-star"
+                    class:on={item.starred}
+                    onclick={(e) => {
+                      e.stopPropagation();
+                      void todoStore.toggleStar(item);
+                    }}
+                    title={item.starred ? t().todo.actions.unstar : t().todo.actions.star}
+                    aria-label={item.starred ? t().todo.actions.unstar : t().todo.actions.star}
+                    aria-pressed={item.starred}
+                  >
+                    ★
+                  </button>
                 </div>
               {/each}
             </div>
@@ -2186,6 +2268,7 @@
   }
 
   .row {
+    position: relative; /* ⭐ 星标绝对定位的锚点（见 .row-star） */
     display: flex;
     align-items: flex-start;
     gap: 11px;
@@ -2200,6 +2283,7 @@
   }
 
   .ck {
+    position: relative; /* ⭐ .ck.doing::before 的 absolute 锚点 */
     width: 17px;
     height: 17px;
     flex: 0 0 17px;
@@ -2221,9 +2305,63 @@
     color: var(--pane);
   }
 
+  /**
+   * ⭐ 进行中 = 一圈「有缺口的琥珀色弧」在慢转（v12）。
+   *
+   * ⚠️ **静态差异才是主信号**，旋转只负责「它还活着」：
+   *   reduced-motion 用户 / 静态截图 / 一屏十几行 —— 这三种情况动画都不起作用，
+   *   所以颜色（灰→琥珀）和形状（整圈→留缺口）必须**自己就能表达状态**。
+   *
+   * ⚠️ 弧宽 2px，比待办的 1.5px 粗一点：17px 的小圆圈上 1.5px 的琥珀
+   *    只有 ~20 个 CSS 像素可见弧，眯一眼认不出来（实测）。
+   */
   .ck.doing {
-    border-color: var(--accent);
-    border-style: dashed;
+    border-color: transparent;
+    background: transparent;
+  }
+
+  .ck.doing::before {
+    content: "";
+    position: absolute;
+    inset: -2px;
+    border-radius: 50%;
+    border: 2px solid var(--border);
+    border-top-color: var(--accent);
+    border-right-color: var(--accent);
+    animation: ck-spin 2.4s linear infinite;
+  }
+
+  /**
+   * ⚠️ 2.4s 不是 0.7s：快转 = 「加载中，等我」；慢转 = 「还在做，不用等」。
+   *    列表里可能有五条同时在做，五个快转圈会让人以为整页卡死了。
+   */
+  @keyframes ck-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .ck.doing::before {
+      animation: none;
+    }
+  }
+
+  /**
+   * ⭐ 已取消（v12 补的样式）。
+   *
+   * ⚠️ 之前 cancelled **完全没有 CSS** —— 渲染出来跟「待办」一模一样
+   *    （模板只给了 class:done / class:doing），只有分组标题不同。
+   *    这是照代码看出来的存量 bug，不是新引入的。
+   *
+   * ⚠️ 交互本身**搁置**（issue #19）：cancelled 不是能直接设置的状态，
+   *    它是一条发给 agent 的消息，真正改状态的是收到通知的 agent 自己。
+   *    所以这里只给样式，不给入口。
+   */
+  .ck.cancelled {
+    background: var(--sunken);
+    border-color: var(--border);
+    color: var(--text-5);
   }
 
   .rx {
@@ -2235,6 +2373,10 @@
     font-size: var(--fs-body);
     color: var(--text-1);
     line-height: 1.5;
+    /* ⚠️ 右边留出星标的位置 —— 否则长标题会跑到星星底下（星标是绝对定位的）。
+       12px = 让「文字右边缘」和「日期右边缘」「★ 墨迹右边缘」落在同一条竖线上：
+       row 自身 padding 12 + 这里 12 = 距行右 24，正好是 ★ 的墨迹线。 */
+    padding-right: 12px;
   }
 
   .rt.done {
@@ -2242,40 +2384,237 @@
     text-decoration: line-through;
   }
 
+  /* 取消比完成更淡：它不是"做到了"，是"不用做了" —— 两件事不该长得一样 */
+  .rt.cancelled {
+    color: var(--text-5);
+    text-decoration: line-through;
+  }
+
+  /**
+   * ⭐ 元信息行（v12）：左 `[归属标记] [标签…]` … 右 `[截止日期]`。
+   *
+   * ⚠️ **`flex-wrap` 不能放这里！** 放这里的话日期会被一起挤到第二行 ——
+   *    那日期就不在右边了（这一行的全部意义就是"日期钉在右边"）。
+   *    换行只发生在 `.meta-lead` 内部。
+   *
+   * ⚠️ `align-items: flex-start` 不是 center：标签换行后行高变大，
+   *    center 会让日期掉到垂直中间，看起来像"浮着"。
+   */
   .rm {
     display: flex;
-    align-items: center;
-    gap: 8px;
-    margin-top: 4px;
+    align-items: flex-start;
+    gap: 10px;
+    margin-top: 5px;
+    /* ⚠️ 跟 .rt 保持一致（12px）—— 否则日期和标题文字不在同一条竖线上，
+       「日期右对齐」实际上没和任何东西对齐，看着像浮在外面（实测差过 24px） */
+    padding-right: 12px;
     font-size: var(--fs-meta);
     color: var(--text-4);
   }
 
-  .star {
-    color: var(--accent);
+  /**
+   * ⭐ 标签区：**单行，水平超出就渐隐**（v12 修订，煊 2026-10-21）。
+   *
+   * ## ⚠️ 为什么不用 `text-overflow: ellipsis`
+   *
+   * `text-overflow` 只对**单个文本块的一行**生效。这里是**多个独立的 tag 元素**
+   * 组成的 flex 列表 —— 规范上就不适用（不是我们没实现对）。
+   *
+   * 要真显示 "…" 只有两条路：
+   *   ① 把 tags 改成一段纯文本 ⇒ 丢掉 pill 的形状（标签就不像"标签"了）
+   *   ② 用 JS 量 `scrollWidth > clientWidth` ⇒ 给一个边缘情况加机制
+   *
+   * 所以这里选**渐隐**：纯 CSS、零 JS、**且没有假信息** ——
+   * 没溢出时遮罩落在空白上，看不见；溢出时自然"淡出一个缺口"。
+   * （如果坚持要 "…"，见稿里 §6 的取舍说明。）
+   *
+   * ⚠️ `min-width: 0` 不能省 —— 否则 flex 子项拒绝收缩，`overflow` 永远不触发。
+   */
+  .meta-lead {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-wrap: nowrap; /* ⭐ 不换行（换了行高会变，"一条待办多高"就不可控了） */
+    align-items: center;
+    gap: 6px;
+    overflow: hidden;
+    /* ⚠️ 用 currentColor 而不是色值字面量：mask 只看 alpha，不看色相；
+       而 .meta-lead 的 color 是不透明的（--text-4），所以 alpha 恒为 1。
+       换成写死的纯黑色字面量会被 check:tokens 拦（而且没必要）。 */
+    -webkit-mask-image: linear-gradient(to right, currentColor calc(100% - 26px), transparent);
+    mask-image: linear-gradient(to right, currentColor calc(100% - 26px), transparent);
   }
 
-  .asg {
-    padding: 1px 7px;
-    border-radius: 99px;
-    background: var(--sunken);
-    border: 1px solid var(--border);
+  .meta-tail {
+    flex: 0 0 auto; /* ⭐ 日期不参与换行、不被挤 */
+    /* ⚠️ margin-left:auto 是**第二道保险**：不能只靠 .meta-lead 的 flex:1 撑开。
+       万一将来给 lead 加了 max-width（或内容少到没撑满），日期就会浮在中间 ——
+       实测过：lead 被压窄后日期偏左 228px。auto 让它「永远」贴右。 */
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding-top: 1px;
+    font-variant-numeric: tabular-nums; /* 数字等宽才好扫 */
+  }
+
+  /**
+   * ⭐ `#作者` `@归属`（v12，纯文本零装饰）。
+   *
+   * 符号本身就是语义：`#` = 这是谁的 · `@` = 派给谁。
+   * 不画 pill、不上图标、不分配颜色 —— 灰度 / 色弱 / 打印 全都一样。
+   */
+  .mk {
+    display: inline-flex;
+    align-items: center;
+    flex: 0 0 auto; /* 同 .tag：作者/归属标记绝不能被压窄（那是每行都有语义的信息） */
+    font-size: var(--fs-label);
+    white-space: nowrap;
+    line-height: 1.5;
+  }
+
+  .mk .sig {
+    opacity: 0.55;
+    margin-right: 0.5px;
+    font-weight: var(--fw-medium);
+  }
+
+  /* 作者：灰。「谁记的」是追溯信息，不用喊。 */
+  .mk.author {
+    color: var(--text-4);
+  }
+
+  /* 归属：默认灰；⚠️ 只有「我」用蓝 —— 一屏里唯一的高亮 = 这条要我现在动手 */
+  .mk.assignee {
     color: var(--text-2);
-    font-size: var(--fs-label);
   }
 
-  .doing-tag {
-    color: var(--accent);
-    font-size: var(--fs-label);
+  .mk.assignee.me {
+    color: var(--info);
+    font-weight: var(--fw-medium);
   }
 
-  .by {
-    padding: 0 5px;
-    border-radius: 4px;
+  /**
+   * 标签（v12）。
+   *
+   * ⚠️ **永不加 `#` 前缀** —— `#` 被作者占了（`#煊`），加了就分不清
+   *    哪个是作者、哪个是标签。两者靠**形状**区分：标记是纯文字，标签有底色块。
+   */
+  .tag {
+    display: inline-flex;
+    align-items: center;
+    /* ⚠️ 不许被压缩 —— 否则 flex 会把每个 tag 一起压窄，
+       变成"每个 tag 各自显示省略号"，那是十个小残缺，不是"末尾渐隐"。
+       要的是：前面几个**完整**，整体溢出交给 .meta-lead 的 mask。 */
+    flex: 0 0 auto;
+    padding: 1px 7px;
+    border-radius: 5px;
     background: var(--sunken);
     border: 1px solid var(--border);
     font-size: var(--fs-label);
+    color: var(--text-3);
+    white-space: nowrap;
+    max-width: 190px;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
+
+  /* 看板卡片上的元信息：**不换行**，超出省略（卡片比行窄得多） */
+  .cm-lead {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    overflow: hidden;
+  }
+
+  /**
+   * ⭐ 行尾的打星按钮（2026-10-21 补的**写入口**）。
+   *
+   * ⚠️ 默认 `opacity: 0` 不是"藏起来" —— 是**不占视觉噪音**：
+   * 一屏十几行，每个都挂一颗灰色星星会让列表变脏。
+   * hover / 已打星 / 键盘聚焦 三种情况都要亮，否则等于没这个入口。
+   */
+  .row-star {
+    /* ⚠️ 绝对定位，**不占 .rx 的宽度** —— 它是 flex 兄弟的话 .rx 会永远短 33px，
+       右对齐的日期就贴不到内容右边缘，看着像"浮着没对齐"（实测差 44px）。 */
+    position: absolute;
+    /* ⚠️ 19px 不是随手写的：★ 是 13px 字形居中在 22px 按钮里（左右各 4.5px），
+       要让**字形右边缘**落在距容器右 24px 那条线上（= 日期的右边缘），
+       按钮右边缘就得是 24 - 4.5 ≈ 19px。差一个像素都会看出来"没对齐"。 */
+    right: 19px;
+    top: 10px;
+    width: 22px;
+    height: 22px;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--text-5);
+    font-size: 13px;
+    line-height: 1;
+    cursor: pointer;
+    opacity: 0;
+    transition:
+      opacity 120ms ease,
+      color 120ms ease;
+  }
+
+  .row:hover .row-star,
+  .row-star:focus-visible {
+    opacity: 1;
+  }
+
+  .row-star.on {
+    opacity: 1;
+    color: var(--accent);
+  }
+
+  .row-star:hover {
+    background: var(--hover);
+    color: var(--accent);
+  }
+
+  /**
+   * 看板卡片上的同一个入口。
+   *
+   * ⚠️ 卡片比行窄（三列并排），所以**不给它 hover 才显** ——
+   * 卡片本来就小，少一个入口就少一个可点的地方。常驻，未打星时低对比。
+   */
+  .card-star {
+    width: 18px;
+    height: 18px;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-5);
+    font-size: 12px;
+    line-height: 1;
+    cursor: pointer;
+    opacity: 0.5;
+    transition:
+      opacity 120ms ease,
+      color 120ms ease;
+  }
+
+  .card-star.on {
+    opacity: 1;
+    color: var(--accent);
+  }
+
+  .card-star:hover {
+    opacity: 1;
+    background: var(--hover);
+    color: var(--accent);
+  }
+
+  /* ⚠️ .asg / .by / .doing-tag 已在 v12 删掉（被 #/@ 标记取代）。
+     留着就是死 CSS —— 下一个人会以为还有人在用。 */
 
   .overdue {
     color: var(--danger);

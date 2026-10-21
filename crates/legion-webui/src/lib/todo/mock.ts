@@ -136,20 +136,27 @@ function seed(scenario: TodoScenario): State {
       status: "doing",
       assignee: "agent:adai",
     }),
+    // ⭐ 夹具要带 tags —— 否则「标签换行」「标签和日期抢位」这些在快通道里看不见
     it("i2", "持久化层文档补 SQLite 选型理由", lDesign.id, {
       assignee: "agent:adai",
       createdBy: "agent:adai",
+      tags: ["文档", "sqlite", "选型"],
     }),
     it("i3", "检查 todo 表的外键级联会不会误删", lDesign.id, {
       starred: true,
       dueAt: t(2),
+      tags: ["危险操作", "外键"],
     }),
     it("i4", "把 v9 平台模块设计稿落 webui", lDesign.id, {
       status: "done",
       completedAt: t(-1),
     }),
     it("i5", "给 ten 回邮件说埋点端点的事", lDev.id, { dueAt: t(-1) }),
-    it("i6", "整理 v6 架构图的四个待定项", lDev.id, { assignee: "agent:adai" }),
+    it("i6", "整理 v6 架构图的四个待定项", lDev.id, {
+      assignee: "agent:adai",
+      // ⚠️ 故意打很多 —— 验「标签换行时日期还留在右上」
+      tags: ["架构", "待定项", "架构图", "滚动责任", "左树", "对齐", "规范", "回归", "像素级", "实测"],
+    }),
     it("i7", "持久化层 paths + db 实现", lDev.id, { status: "done", completedAt: t(-2) }),
     it("i8", "买猫粮", lHome.id),
     // ⭐ 孤儿 item：没有列表 —— 必须能在「任务」视图里找到

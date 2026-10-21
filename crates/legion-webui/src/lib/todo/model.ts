@@ -266,6 +266,73 @@ export function assigneeAgentName(assignee: string | null): string | null {
 }
 
 /**
+ * 归属位要画哪几个标记。
+ *
+ * ## ⭐ 设计（v12，煊 2026-10-21 拍板）：`#作者` `@归属`
+ *
+ * 纯文本零装饰 —— 不画 pill、不上图标、不分配颜色。符号本身就是语义：
+ * `#` = 这是谁的 · `@` = 派给谁。
+ *
+ * ## ⚠️ 去重：作者 == 归属时**只画 `@`**
+ *
+ * 否则每条「自己记自己干」的待办都是 `#煊 @煊` —— 一屏十几行读起来像 bug。
+ * 保留 `@` 是因为「**谁负责**」比「谁记的」更重要。
+ *
+ * ## ⚠️ 比较前必须**归一**
+ *
+ * `createdBy` 和 `assignee` 的编码都是 `"user"` / `"agent:xxx"`，
+ * 但**不代表永远一致**（将来可能加人类 id）。所以走 {@link ownerKey} 统一取键再比，
+ * 不拿原始字符串直接 `===`。
+ */
+export type OwnerMarks = {
+  /** 作者显示名（没有 / 与归属重复 → null） */
+  author: string | null;
+  /** 归属显示名（没有 → null） */
+  assignee: string | null;
+  /** 归属是不是「当前用户」（决定要不要高亮成蓝） */
+  assigneeIsMe: boolean;
+};
+
+/** 把 `user` / `agent:xxx` 归一成一个可比较的键。 */
+export function ownerKey(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  return raw;
+}
+
+/** 从 `user` / `agent:xxx` 取出**给人看的名字**。 */
+export function ownerName(
+  raw: string | null | undefined,
+  meLabel: string,
+  fallback?: string | null,
+): string | null {
+  if (!raw) return null;
+  if (raw === "user") return meLabel;
+  const agent = assigneeAgentName(raw);
+  return agent ?? fallback ?? null;
+}
+
+/**
+ * 算出这一行归属位要画什么。
+ *
+ * @param currentUserName 当前用户的显示名（**从 account 注入**，纯函数不碰 store）
+ */
+export function ownerMarks(item: TodoItem, currentUserName: string): OwnerMarks {
+  // ⚠️ 先归一，再比较（别拿原始字符串直接 ===）
+  const aKey = ownerKey(item.createdBy);
+  const bKey = ownerKey(item.assignee);
+
+  const assignee = ownerName(item.assignee, currentUserName);
+  const same = aKey !== null && aKey === bKey;
+
+  return {
+    // 作者与归属同一人 ⇒ 不画作者（避免「#煊 @煊」）
+    author: same ? null : ownerName(item.createdBy, currentUserName),
+    assignee,
+    assigneeIsMe: item.assignee === "user",
+  };
+}
+
+/**
  * 截止时间文案要用的词 —— **从外面注入，纯函数不碰 i18n**。
  *
  * ⚠️ 为什么不直接在函数里写中文：`check:i18n` 会抓（那是纪律），

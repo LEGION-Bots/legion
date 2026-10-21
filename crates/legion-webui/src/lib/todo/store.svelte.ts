@@ -277,6 +277,19 @@ function createTodoStore() {
     await patchItem(item.id, { status: item.status === "done" ? "pending" : "done" });
   }
 
+  /**
+   * 打星 / 取消打星。
+   *
+   * ⚠️ 后端一直支持（`TodoItemPatch.starred`），缺的一直是**入口** ——
+   * 之前 `starred` 只在界面上被读（画个 ★），从来没被写。
+   * 所以「重要」那个智能视图在界面上等于空壳：没有一条能被标成重要。
+   *
+   * ⚠️ 用 `!item.starred` 而不是写死 `true` —— 同一个按钮管开也管关。
+   */
+  async function toggleStar(item: TodoItem) {
+    await patchItem(item.id, { starred: !item.starred });
+  }
+
   async function deleteItem(id: string) {
     await ipc.call("deleteTodoItem", { id });
     await refresh();
@@ -328,6 +341,7 @@ function createTodoStore() {
     emptyTrash,
     patchItem,
     toggleDone,
+    toggleStar,
     deleteItem,
   };
 }
