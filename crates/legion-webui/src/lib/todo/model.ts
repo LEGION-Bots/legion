@@ -141,6 +141,19 @@ export type TodoItem = {
   createdAt: string;
   updatedAt: string;
   sortOrder: number;
+  /**
+   * 所在列表 / 分组的**名字** —— 由后端**读时 join**，不落库。
+   *
+   * ⭐ 为什么放在条目上而不是「嵌套的分组树」：
+   * `listId` 是 `l2a1b3c4d5` 这种随机串，拿到一串 id 等于拿到无法解读的信息 ——
+   * 没法说「『产品设计』里有 3 条」，只能说「l2a1b3c4d5 里有 3 条」。
+   *
+   * 分组树（`buildTree`）是**给人看的画法**；agent 一目十行，
+   * 嵌套结构只是多一层要走的路，它要的是**每条自解释**。
+   */
+  listName?: string | null;
+  /** 所属分组名。列表没归组 / 孤儿条目 ⇒ `null` */
+  groupName?: string | null;
 };
 
 /** 新建入参 —— ⚠️ 没有 id / 时间戳（那些由 Rust 独占赋值）。 */

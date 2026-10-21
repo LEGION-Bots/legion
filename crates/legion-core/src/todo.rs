@@ -265,10 +265,13 @@ fn row_to_item(r: &Row) -> rusqlite::Result<TodoItem> {
         created_at: r.get("created_at")?,
         updated_at: r.get("updated_at")?,
         sort_order: r.get("sort_order")?,
+        // 由 attach_children 补（**读时 join，不落库**）
+        list_name: None,
+        group_name: None,
     })
 }
 
-/// 给一批条目补上 `notes` / `tags`。
+/// 给一批条目补上 `notes` / `tags` / `list_name` / `group_name`。
 ///
 /// ## ⚠️ 为什么是「一次查完再分配」而不是「每条查一次」
 ///
@@ -315,12 +318,82 @@ fn attach_children(c: &rusqlite::Connection, items: &mut [TodoItem]) -> Result<(
         }
     }
 
+    // ── list_name / group_name（读时 join，不落库）──
+    //
+    // ⚠️ 跟 notes/tags 同一个手法：**一次 IN 查完再分桶**，不是每条查一次。
+    //    100 条待办 = 1 次查 list + 1 次查 group，不是 200 次。
+    //
+    // ⚠️ 为什么不在主查询里 LEFT JOIN：主查询只在 `query_items` 一处，
+    //    而 `item()`（单条）走另一条 SQL —— 两处 JOIN 就是两处会漂移的地方。
+    //    放在这里，**两个入口自动都覆盖**（这正是 attach_children 存在的理由）。
+    let mut list_name: std::collections::HashMap<String, (String, Option<String>)> =
+        std::collections::HashMap::new();
+    {
+        let list_ids: Vec<String> = items
+            .iter()
+            .filter_map(|i| i.list_id.clone())
+            .collect::<std::collections::HashSet<_>>()
+            .into_iter()
+            .collect();
+
+        if !list_ids.is_empty() {
+            let lph = vec!["?"; list_ids.len()].join(",");
+            let sql = format!("SELECT id, name, group_id FROM todo_list WHERE id IN ({lph})");
+            let mut stmt = c.prepare(&sql)?;
+            let rows = stmt.query_map(rusqlite::params_from_iter(list_ids.iter()), |r| {
+                Ok((
+                    r.get::<_, String>("id")?,
+                    r.get::<_, String>("name")?,
+                    r.get::<_, Option<String>>("group_id")?,
+                ))
+            })?;
+            for row in rows {
+                let (id, name, gid) = row?;
+                list_name.insert(id, (name, gid));
+            }
+        }
+    }
+
+    // ── group 名字（第二跳：条目 → list → group）──
+    //
+    // ⚠️ 只有真归了组的才查。全是孤儿 / 全没归组时这一跳直接跳过。
+    let group_ids: Vec<String> = list_name
+        .values()
+        .filter_map(|(_, gid)| gid.clone())
+        .collect::<std::collections::HashSet<_>>()
+        .into_iter()
+        .collect();
+    let mut group_name: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    if !group_ids.is_empty() {
+        let gph = vec!["?"; group_ids.len()].join(",");
+        let sql = format!("SELECT id, name FROM todo_group WHERE id IN ({gph})");
+        let mut stmt = c.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(group_ids.iter()), |r| {
+            Ok((r.get::<_, String>("id")?, r.get::<_, String>("name")?))
+        })?;
+        for row in rows {
+            let (id, name) = row?;
+            group_name.insert(id, name);
+        }
+    }
+
     for it in items.iter_mut() {
         if let Some(v) = by_item.remove(&it.id) {
             it.notes = v;
         }
         if let Some(v) = by_tag.remove(&it.id) {
             it.tags = v;
+        }
+        // ⚠️ 列表/分组**在废纸篓里也照样补名字** ——
+        //    查询已经把它们过滤掉了（除非显式查废纸篓），
+        //    这里的职责只是"能查到就补上"，不重复做权限判断。
+        if let Some(lid) = &it.list_id {
+            if let Some((name, gid)) = list_name.get(lid) {
+                it.list_name = Some(name.clone());
+                if let Some(g) = gid {
+                    it.group_name = group_name.get(g).cloned();
+                }
+            }
         }
     }
     Ok(())
@@ -755,6 +828,9 @@ pub fn create_item(db: &Db, input: TodoItemInput) -> Result<TodoItem, DbError> {
         created_at: ts.clone(),
         updated_at: ts,
         sort_order: 0,
+        // 由 attach_children 补（**读时 join，不落库**）
+        list_name: None,
+        group_name: None,
     };
 
     // ⚠️ author 沿用 created_by —— 我建的条目，第一段正文必然是我写的
@@ -822,6 +898,17 @@ pub fn create_item(db: &Db, input: TodoItemInput) -> Result<TodoItem, DbError> {
 
     it.notes = first_note.into_iter().collect();
     it.tags = tags;
+
+    // ⭐⭐ **让 create 的返回走同一个补全出口**（2026-10-21 修）。
+    //
+    // 原来这里是手动填 notes/tags，**绕过了 attach_children** ——
+    // 结果 create 返回的条目没有 list_name / group_name，
+    // 而 query_items 和 item() 有。同一个数据结构，三个入口三种完整度。
+    //
+    // 判据：**补全只能有一个出口**（跟"读条目只能有一个出口"是同一条）。
+    // 手动填 = 每加一个补全字段就要记得改三处，而人一定会漏。
+    db.with(|c| attach_children(c, std::slice::from_mut(&mut it)))?;
+
     Ok(it)
 }
 
@@ -1005,6 +1092,52 @@ mod tests {
             content: content.to_string(),
             ..Default::default()
         }
+    }
+
+    /// ⭐⭐ `list_name` / `group_name` 是**读时 join** 出来的。
+    ///
+    /// 钉住两件事：
+    /// ① 两个入口都给（`query_items` 和 `item()`）——
+    ///    否则会出现「列表里看得到名字，点开详情就没了」这种灵异现象。
+    /// ② **孤儿条目**（没列表）两个字段都是 `None`，不 panic、不瞎填。
+    #[test]
+    fn list_and_group_names_are_joined_on_read() {
+        let db = fresh();
+        let g = create_group(&db, "工作").unwrap();
+        let l = create_list(&db, "产品设计", Some(&g.id)).unwrap();
+
+        let in_list = create_item(&db, input("列表里的", Some(&l.id))).unwrap();
+        let orphan = create_item(&db, input("孤儿", None)).unwrap();
+
+        // ① create 的返回值也带上（它也走 attach_children）
+        assert_eq!(in_list.list_name.as_deref(), Some("产品设计"));
+        assert_eq!(in_list.group_name.as_deref(), Some("工作"));
+
+        // ② 列表查询
+        let all = query_items(&db, &TodoQuery::default()).unwrap();
+        let a = all.iter().find(|i| i.id == in_list.id).unwrap();
+        assert_eq!(a.list_name.as_deref(), Some("产品设计"));
+        assert_eq!(a.group_name.as_deref(), Some("工作"));
+
+        // ③ 单条查询 —— **必须跟列表一致**（这条防的是"点开就没了"）
+        let one = item(&db, &in_list.id).unwrap().unwrap();
+        assert_eq!(one.list_name.as_deref(), Some("产品设计"));
+        assert_eq!(one.group_name.as_deref(), Some("工作"));
+
+        // ④ 孤儿：两个都是 None
+        let o = item(&db, &orphan.id).unwrap().unwrap();
+        assert!(o.list_name.is_none());
+        assert!(o.group_name.is_none());
+    }
+
+    /// 列表没归组 ⇒ `group_name` 是 `None`，但 `list_name` 有。
+    #[test]
+    fn ungrouped_list_has_name_but_no_group_name() {
+        let db = fresh();
+        let l = create_list(&db, "散装列表", None).unwrap();
+        let it = create_item(&db, input("x", Some(&l.id))).unwrap();
+        assert_eq!(it.list_name.as_deref(), Some("散装列表"));
+        assert!(it.group_name.is_none(), "没归组的列表不该有 group_name");
     }
 
     #[test]

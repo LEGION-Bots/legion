@@ -166,6 +166,34 @@ pub struct TodoItem {
     pub created_at: String,
     pub updated_at: String,
     pub sort_order: i64,
+
+    // ══════════════════════════════════════════════════════════
+    // 下面两个是**读时补全**的，不落库（煊 2026-10-21）
+    // ══════════════════════════════════════════════════════════
+    /// 所在列表的名字（`list_id` 为 `None` 或列表已不存在 ⇒ `None`）
+    ///
+    /// ## ⭐ 为什么加在数据结构上，而不是让调用方自己查
+    ///
+    /// `list_id` 是 `l2a1b3c4d5` 这种随机串。agent 拿到一串 id
+    /// **等于拿到了无法解读的信息** —— 它没法说「『产品设计』里有 3 条」，
+    /// 只能说「l2a1b3c4d5 里有 3 条」。
+    ///
+    /// 人说"分组 JSON 更易理解"，但 agent 一目十行，**嵌套结构只是多一层要走的路**。
+    /// 它需要的是<b>每条自解释</b>：这条属于哪儿，名字直接写在旁边。
+    ///
+    /// ## ⚠️ 这不是"存了两份真相"
+    ///
+    /// 它**不进 `todo_item` 表**（`INSERT`/`UPDATE` 都不写），每次读的时候
+    /// 由 [`crate::todo::attach_children`] 从 `todo_list` 现场 join 出来。
+    /// 名字的唯一来源仍只有 `todo_list.name` 一处 —— 没有第二份可漂移。
+    #[serde(default)]
+    pub list_name: Option<String>,
+    /// 所属分组的名字（列表没归组 / 孤儿条目 ⇒ `None`）
+    ///
+    /// 同上：读时补全，不落库。多这一跳是因为**分组挂在列表上**，
+    /// 不在条目上 —— 条目自己并不"知道"它在哪个组。
+    #[serde(default)]
+    pub group_name: Option<String>,
 }
 
 /// ⭐ **对 `todo_item` 的唯一查询** —— 所有视图都是它，没有第二种。
@@ -442,6 +470,8 @@ mod tests {
             created_at: "2026-10-18T00:00:00Z".into(),
             updated_at: "2026-10-18T00:00:00Z".into(),
             sort_order: 0,
+            list_name: None,
+            group_name: None,
         };
         let v = serde_json::to_value(&it).unwrap();
         let obj = v.as_object().unwrap();
@@ -541,6 +571,8 @@ mod tests {
             created_at: "2026-10-21T00:00:00Z".into(),
             updated_at: "2026-10-21T00:00:00Z".into(),
             sort_order: 0,
+            list_name: None,
+            group_name: None,
         };
         let v = serde_json::to_value(&it).unwrap();
         assert_eq!(v["notes"][0]["itemId"], "i1");
