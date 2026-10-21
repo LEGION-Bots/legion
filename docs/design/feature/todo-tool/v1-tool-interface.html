@@ -126,7 +126,14 @@ section{ margin-top:44px; }
 
 .ret{ margin-top:12px; display:flex; gap:8px; align-items:flex-start; font-size:11.5px; }
 .ret .lb{ flex:0 0 52px; color:var(--text-5); font-size:9.5px; letter-spacing:.06em; padding-top:1px; }
-.ret .vv{ flex:1; font-family:var(--font-mono); font-size:11px; color:var(--text-2); background:var(--sunken); border:1px solid var(--border); border-radius:6px; padding:6px 9px; }
+/**
+ * 返回值 / 错误形态的代码块。
+ *
+ * ⚠️ 必须 `white-space: pre-wrap` —— 否则 JSON 里的换行会被 HTML 折叠，
+ * 一整个返回结构压成一行（实测踩到：截图里完全看不出层级）。
+ * `pre-wrap` 而不是 `pre`：长行要能自动折，不能横向溢出。
+ */
+.ret .vv{ flex:1; font-family:var(--font-mono); font-size:11px; color:var(--text-2); background:var(--sunken); border:1px solid var(--border); border-radius:6px; padding:7px 10px; white-space:pre-wrap; word-break:break-word; line-height:1.65; }
 
 .notes{ margin-top:12px; }
 .nt{ font-size:11.5px; color:var(--text-2); line-height:1.7; padding:7px 10px; border-radius:6px; background:var(--sunken); border-left:2px solid var(--border-strong); margin-top:6px; }
@@ -184,7 +191,7 @@ td.n{ color:var(--danger); font-weight:600; }
     <div class="kicker">platform tool · todo · 2026-10-21</div>
     <h1>todo 平台工具接口设计</h1>
     <div class="sub">
-      七个 tool，<b>平铺</b>不用大 switch（<code>legion_todo({action})</code>）。
+      八个 tool，<b>平铺</b>不用大 switch（<code>legion_todo({action})</code>）。
       理由不是省 schema，是<b>可加性</b>：以后加「移动条目」只是加一个 tool，不动已有的；
       而且聚合会做不到「允许读、禁删」。
       <div class="theme-bar">
@@ -196,7 +203,7 @@ td.n{ color:var(--danger); font-weight:600; }
 
   <!-- ══════════ §1 总览 ══════════ -->
   <section>
-    <div class="sec-h"><span class="sec-n">1</span><h2>七个 tool 一览</h2></div>
+    <div class="sec-h"><span class="sec-n">1</span><h2>八个 tool 一览</h2></div>
     <div class="sec-sub">
       「注入」列 = 这个参数<b>不给 agent 填</b>，由平台按当前调用者写死。
     </div>
@@ -208,7 +215,7 @@ td.n{ color:var(--danger); font-weight:600; }
         </tr>
         <tr>
           <td><code>legion_todo_list</code></td><td>原始查询（不做 "my todo"）</td><td>—</td>
-          <td>agent 得先能看见有哪些事</td>
+          <td>agent 得先能看见有哪些事（原始查询，不做 my 逻辑）</td>
         </tr>
         <tr>
           <td><code>legion_todo_my</code></td><td>便捷：<b>我</b>还没做完的</td><td>assignee</td>
@@ -233,6 +240,10 @@ td.n{ color:var(--danger); font-weight:600; }
         <tr>
           <td><code>legion_todo_delete</code></td><td>删一条（进废纸篓，可恢复）</td><td>—</td>
           <td>「用户想清扫 item 会找 agent 帮忙」</td>
+        </tr>
+        <tr style="background:var(--ok-bg)">
+          <td><code>legion_todo_status</code></td><td>⭐ <b>dashboard</b>：各项计数（模块的 + 我的）</td><td>assignee</td>
+          <td>「agent 有必要知道她不知道的事情」—— 全貌永远可见</td>
         </tr>
       </table>
     </div>
@@ -273,17 +284,30 @@ td.n{ color:var(--danger); font-weight:600; }
 
           <div class="c nm">includeDone<span class="opt">opt</span></div><div class="c ty">boolean</div>
           <div class="c ds">是否含已完成/已取消（<code>done</code> + <code>cancelled</code>）</div>
+
+          <div class="c nm">limit<span class="opt">opt</span></div><div class="c ty">number</div>
+          <div class="c ds">默认 <b>20</b>，上限 <b>200</b>。
+            ⚠️ 被截断时<b>一定</b>会告诉它（<code>hasMore</code> + <code>libraryTotal</code>）</div>
         </div>
         <div class="ret"><div class="lb">返回</div>
-          <div class="vv">TodoItem[] &nbsp;//&nbsp; 含 notes / tags / status / assignee / dueAt / createdBy</div></div>
+          <div class="vv">{
+  items: TodoItem[],     // 平铺！每条自带 listName / groupName（读时 join）
+  matched: number,       // ⭐ 你的条件筛出多少
+  libraryTotal: number,  // ⭐ 库里一共有多少（不受你的条件约束）
+  hasMore: boolean       // ⭐ 是否被 limit 截断
+}</div></div>
 
         <div class="notes">
           <div class="nt"><b>description 要写死的三条</b>
             ① 不做关键字搜索（没有这个能力，别浪费一次调用去试）<br>
             ② 排序一律 <code>createdAt DESC</code>（不做「按截止日排」这种变体）<br>
             ③ 「查派给我的」优先用 <code>legion_todo_my</code>，不用自己拼 <code>assignee</code></div>
-          <div class="nt warn"><b>空参行为要你拍</b>（§6-A）：全部未完成，还是全部（含已完成）？
-            业务层 <code>TodoQuery.include_done</code> 默认 <code>false</code>，但你说了「不要默认未完成」。</div>
+          <div class="nt good"><b>空参 = 原始查询，不默认「未完成」</b>（煊 2026-10-21 已定）
+            「这个 tool 他是很原始的查询，不做什么 my todo 的逻辑」——
+            要什么筛什么，<code>legion_todo_my</code> 才是那个便捷封装。</div>
+          <div class="nt warn"><b>⚠️ 但「原始」不等于「不带全貌」</b>
+            原始说的是<b>筛什么由你定</b>；<code>matched</code> / <code>libraryTotal</code>
+            仍然必须给 —— 否则 agent 筛出 0 条时，分不清「没事做」和「筛错了」（§0.5.1.1）。</div>
         </div>
       </div>
     </div>
@@ -475,9 +499,115 @@ td.n{ color:var(--danger); font-weight:600; }
     </div>
   </section>
 
+  <!-- ══════════ §4.5 status ══════════ -->
+  <section>
+    <div class="sec-h"><span class="sec-n">5</span><h2>⭐ status：态势感知的核心</h2></div>
+    <div class="sec-sub">
+      煊：「平台模块要提供 status 状态查询 tool，快速看整个模块的 dashboard，<b>和自己的 dashboard</b>。」
+    </div>
+
+    <div class="tool">
+      <div class="tool-h">
+        <span class="nm">legion_todo_status</span>
+        <span class="one">看全貌 —— 只回计数，不回正文</span>
+        <span class="tags"><span class="pill read">READ</span><span class="pill inject">注入 assignee</span></span>
+      </div>
+      <div class="tool-b">
+        <div class="pgrid">
+          <div class="hd">参数</div><div class="hd">类型</div><div class="hd">说明</div>
+          <div class="c nm">scope<span class="opt">opt</span></div><div class="c ty">enum</div>
+          <div class="c ds"><code>all</code>（默认，整个模块） / <code>mine</code>（只看派给我的）
+            <br>⚠️ <b>没有 <code>assignee</code> 字符串参数</b> —— 「我」是注入的</div>
+        </div>
+        <div class="ret"><div class="lb">返回</div>
+          <div class="vv">{
+  // ── 模块全貌（scope=all）──
+  total: 200,
+  byStatus: { pending: 42, doing: 2, done: 155, cancelled: 1 },
+  byAssignee: { "user": 180, "agent:阿呆": 20 },   // 谁手里有多少
+  lists: 6, groups: 3, trash: 4,                    // ⚠️ trash 也要说
+  // ── 我自己的（scope=mine，或恒带）──
+  mine: { pending: 3, doing: 1, done: 12, cancelled: 0 }
+}</div></div>
+
+        <div class="notes">
+          <div class="nt good"><b>⭐ 为什么必须是独立一个 tool，而不是「让 list 返回更多」</b>
+            明细和概览是<b>两种读取意图</b>。用同一个 tool 兼，就得在「要不要截断」上纠结 ——
+            截断了看不到全貌，不截断撑爆 context。<br>
+            <b>判据：<code>list</code> 负责「有哪些」，<code>status</code> 负责「有多少」。</b>
+            status 只回计数 ⇒ <b>天然不受 limit 约束 ⇒ 全貌不可能被截掉</b>。</div>
+
+          <div class="nt good"><b>⭐ 它顺手解决了「doing 卡住看不见」的问题</b>
+            <code>list({status:"doing"})</code> 加 <code>limit:20</code> + 固定
+            <code>createdAt DESC</code> 排序时，<b>最老的 doing 会被截掉</b> ——
+            而「挂了 2 天没人管」恰恰是最该被看见的。<br>
+            ⇒ <code>status.byStatus.doing = 2</code> <b>永远看得见</b>；
+            想看是哪两条，再 <code>list({status:"doing"})</code>（doing 通常就几条，不会被截）。<br>
+            <b>不需要给任何状态开 limit 特例。</b></div>
+
+          <div class="nt"><b><code>trash</code> 也要报</b>
+            「废纸篓里有多少」是 agent 判断「该不该提醒用户清理」的唯一依据，
+            也是「这条 id 找不到，可能被删了」那条 hint 的事实基础。</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══════════ 失败形态 ══════════ -->
+  <section>
+    <div class="sec-h"><span class="sec-n">6</span><h2>失败形态：不给 hint 等于让它瞎猜</h2></div>
+    <div class="sec-sub">
+      煊：「tool 如果失败不仅仅要给失败结果，还要给 <b>hint</b> 引导提示给 agent，
+      告诉他大概问题是什么、怎么解决。」<br>
+      ⚠️ <b>agent 没有眼睛</b> —— 它看不见界面、看不见日志，只能靠这行字自救。
+    </div>
+
+    <div class="tool">
+      <div class="tool-h"><span class="nm">统一错误形态</span>
+        <span class="one">7 个写操作 + 3 个读操作，失败都长这样</span></div>
+      <div class="tool-b">
+        <div class="ret"><div class="lb">形态</div>
+          <div class="vv">{
+  error: "todo_not_found",          // ⭐ 机器可判：agent 能分支处理
+  message: "id t18df... 不存在",     // 人话：可以直接转述给用户
+  hint: "可能已被删除（在废纸篓里，用 legion_todo_list({includeDone:true}) 查）。
+         也可能 id 记错了 —— 用 legion_todo_status() 看总数对不对。"
+}</div></div>
+
+        <div class="pgrid" style="margin-top:14px">
+          <div class="hd">错误码</div><div class="hd">场景</div><div class="hd">hint 该说什么</div>
+
+          <div class="c nm">todo_not_found</div><div class="c ty">id 不存在</div>
+          <div class="c ds">可能在废纸篓 / id 记错了 ⇒ <b>给出怎么确认的办法</b></div>
+
+          <div class="c nm">todo_already_claimed</div><div class="c ty">认领已被别人持有的</div>
+          <div class="c ds">「已被 <code>agent:阿呆</code> 认领。<b>要转交请用 update({assignee})</b>，
+            那是显式指派，不是静默抢占。」</div>
+
+          <div class="c nm">todo_empty_content</div><div class="c ty">标题为空</div>
+          <div class="c ds">「标题不能为空 —— 否则界面上会是一条看不见的空白行」</div>
+
+          <div class="c nm">todo_list_not_found</div><div class="c ty">listId 不存在</div>
+          <div class="c ds">「列表可能在废纸篓里。用 <code>legion_todo_lists()</code> 看现有列表」</div>
+
+          <div class="c nm">todo_limit_exceeded</div><div class="c ty">limit &gt; 200</div>
+          <div class="c ds">「上限 200。要全貌用 <code>legion_todo_status()</code>（只回计数，不受 limit 约束）」</div>
+        </div>
+
+        <div class="notes">
+          <div class="nt warn"><b>hint 要具体到下一步动作，不要写空话</b>
+            ❌「请检查输入」　❌「操作失败」　✅「用 xxx 重新找一遍」</div>
+          <div class="nt good"><b>⭐ 错误码 + message + hint 是三层，缺一层就瞎</b>
+            <b>error</b> 给机器判（分支）、<b>message</b> 给人读（转述）、
+            <b>hint</b> 给 agent 自救（没眼睛）。</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
   <!-- ══════════ §5 身份 ══════════ -->
   <section>
-    <div class="sec-h"><span class="sec-n">5</span><h2>身份注入：三个字段，一条规矩</h2></div>
+    <div class="sec-h"><span class="sec-n">7</span><h2>身份注入：三个字段，一条规矩</h2></div>
     <div class="sec-sub">
       「<b>我是谁</b>」不能是参数。给了参数，agent 就能填 <code>"user"</code> 冒充人类。
     </div>
@@ -500,7 +630,7 @@ td.n{ color:var(--danger); font-weight:600; }
 
   <!-- ══════════ §6 状态机 ══════════ -->
   <section>
-    <div class="sec-h"><span class="sec-n">6</span><h2>状态机：agent 自己声明，用户不能改 agent 的 doing</h2></div>
+    <div class="sec-h"><span class="sec-n">8</span><h2>状态机：agent 自己声明，用户不能改 agent 的 doing</h2></div>
 
     <div class="fsm">
       <div class="fsm-row">
@@ -533,7 +663,7 @@ td.n{ color:var(--danger); font-weight:600; }
 
   <!-- ══════════ §7 缺口 + 待拍 ══════════ -->
   <section>
-    <div class="sec-h"><span class="sec-n">7</span><h2>三个缺口 + 四个待拍</h2></div>
+    <div class="sec-h"><span class="sec-n">9</span><h2>四个缺口 + 三个待拍</h2></div>
 
     <div class="tbl-wrap">
       <table class="t">
@@ -553,22 +683,16 @@ td.n{ color:var(--danger); font-weight:600; }
           <td><code>crates/</code> 里没有 <code>legion-ides</code>；三个现有 tool 也是「只有定义」</td>
           <td class="n">身份注入<b>无处可落</b></td>
         </tr>
+        <tr>
+          <td><b>④ 业务层没有 <code>stats()</code></b></td>
+          <td>21 个公开函数里<b>没有任何 count / stats</b></td>
+          <td class="n"><code>legion_todo_status</code> 做不出来</td>
+        </tr>
       </table>
     </div>
 
     <div class="pick">
-      <div class="q">A · <code>legion_todo_list</code> 空参返回什么？</div>
-      <div class="opts">
-        <div class="opt-row"><span class="k">1</span><div><b>全部未完成</b>（<code>includeDone: false</code>，跟业务层默认一致）——<span style="color:var(--accent)">我倾向</span></div></div>
-        <div class="opt-row"><span class="k">2</span><div>全部（含已完成），让 agent 自己筛。你说过「不要默认未完成」</div></div>
-      </div>
-      <div class="why">你说「最好不要默认是未完成的，应该让 agent 自己 query」。
-        我理解是想让 tool 保持<b>原始</b>，但全量返回在条目多时会把 context 撑爆。
-        两种都能做，要你定。</div>
-    </div>
-
-    <div class="pick">
-      <div class="q">B · 人类点 <code>doing</code> 条目的圆圈，怎么拦？</div>
+      <div class="q">A · 人类点 <code>doing</code> 条目的圆圈，怎么拦？</div>
       <div class="opts">
         <div class="opt-row mine"><span class="k">A</span><div><b>圆圈不可点</b>（<code>cursor: default</code>，点了完全没反应）——我倾向</div></div>
         <div class="opt-row"><span class="k">B</span><div>可点但无效果 + 提示一句「这条由阿呆在做」</div></div>
@@ -579,7 +703,7 @@ td.n{ color:var(--danger); font-weight:600; }
     </div>
 
     <div class="pick">
-      <div class="q">C · <code>legion_todo_update</code> 要不要限制「只能改自己认领的」？</div>
+      <div class="q">B · <code>legion_todo_update</code> 要不要限制「只能改自己认领的」？</div>
       <div class="opts">
         <div class="opt-row mine"><span class="k">1</span><div><b>不限制</b>，但 description 写「改别人认领的先问用户」——我倾向</div></div>
         <div class="opt-row"><span class="k">2</span><div>硬拦：只能改 <code>assignee == 自己</code> 或未指派的</div></div>
@@ -589,7 +713,7 @@ td.n{ color:var(--danger); font-weight:600; }
     </div>
 
     <div class="pick">
-      <div class="q">D · 已经被人认领的条目，agent 还能认领吗？</div>
+      <div class="q">C · 已经被人认领的条目，agent 还能认领吗？</div>
       <div class="opts">
         <div class="opt-row mine"><span class="k">1</span><div><b>不能</b>，返回错误「已被阿呆认领」——我倾向</div></div>
         <div class="opt-row"><span class="k">2</span><div>能，直接抢过来（覆盖 assignee）</div></div>
@@ -601,7 +725,7 @@ td.n{ color:var(--danger); font-weight:600; }
 
   <!-- ══════════ §8 不做的 ══════════ -->
   <section>
-    <div class="sec-h"><span class="sec-n">8</span><h2>明确不做的</h2></div>
+    <div class="sec-h"><span class="sec-n">10</span><h2>明确不做的</h2></div>
     <div class="tbl-wrap">
       <table class="t">
         <tr><th style="width:30%">不做</th><th>理由</th></tr>
@@ -617,7 +741,7 @@ td.n{ color:var(--danger); font-weight:600; }
 
   <!-- ══════════ §9 落地方案 ══════════ -->
   <section>
-    <div class="sec-h"><span class="sec-n">9</span><h2>怎么落（建议分三步）</h2></div>
+    <div class="sec-h"><span class="sec-n">11</span><h2>怎么落（建议分四步）</h2></div>
     <div class="tbl-wrap">
       <table class="t">
         <tr><th style="width:12%">步</th><th style="width:30%">做什么</th><th>为什么先做这个</th></tr>
@@ -630,7 +754,11 @@ td.n{ color:var(--danger); font-weight:600; }
           <td>地基层。不补的话 7 个 tool 只能靠 description 手写参数，agent 会传错</td>
         </tr>
         <tr>
-          <td><b>③</b></td><td><code>toolset.rs</code> 注册 7 个 tool（description 写透纪律）</td>
+          <td><b>③</b></td><td>业务层加 <code>stats()</code>（按状态 / 按归属计数）+ 单测</td>
+          <td><code>legion_todo_status</code> 的前提。只回计数，不加新表</td>
+        </tr>
+        <tr>
+          <td><b>④</b></td><td><code>toolset.rs</code> 注册 8 个 tool（description 写透纪律 + 错误 hint）</td>
           <td>形状定死。<b>执行体等 <code>legion-ides</code> 建起来再落</b></td>
         </tr>
       </table>

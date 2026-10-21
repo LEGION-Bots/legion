@@ -361,7 +361,7 @@ v1 更早。三份都留档不删（版本只增不改）。
 
 | 编号 | 日期 | 主题 | 状态 |
 |---|---|---|---|
-| [v1](./feature/todo-tool/v1-tool-interface.html) | 2026-10-21 | ⭐ **todo 平台工具接口设计**：7 个 tool 平铺（list / my / add / update / note / claim / delete）+ 身份注入的三个字段 + 状态机（**doing 卡住是特性**）+ 三个缺口 + 四个待拍 | 毛胚 · 待煊过定稿 |
+| [v1](./feature/todo-tool/v1-tool-interface.html) | 2026-10-21 | ⭐ **todo 平台工具接口设计**：**8 个 tool** 平铺（list / my / add / update / note / claim / delete / **status**）+ **态势感知**（total/hasMore · libraryTotal · error+hint）+ 身份注入 + 状态机（**doing 卡住是特性**）+ 四个缺口 + 三个待拍 | 毛胚 · 待煊过定稿 |
 
 **v1 说明**：这是**接口设计稿**，不是界面稿 —— 画的是 tool 的签名、参数、返回值和 description 要写死什么。
 
