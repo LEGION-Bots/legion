@@ -94,6 +94,31 @@ pub struct TodoList {
     pub open_count: i64,
 }
 
+/// 一条**笔记** —— 挂在条目下面的正文片段。
+///
+/// ## ⚠️ 为什么是独立表，不是一个 JSON 列
+///
+/// 煊 2026-10-19 定的：
+/// - 塞进单列 JSON ⇒ **改一条要整组重写**（费 token）
+/// - 并发下更容易丢更新（两个 agent 同时追加，后写的覆盖前写的）
+/// - 独立表 = `INSERT` / `UPDATE` 一行，天然增量、天然并发安全
+///
+/// ## `body` 是 md，不是 html
+///
+/// 渲染在**读的时候**做（前端 `marked`）。存的如果是 html，
+/// 以后想换渲染器就得回头洗一遍历史数据 —— 而 md 是长期格式。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TodoNote {
+    pub id: String,
+    /// 属于哪条 item
+    pub item_id: String,
+    /// md 正文
+    pub body: String,
+    pub created_at: String,
+    pub sort_order: i64,
+}
+
 /// 一条待办。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -102,8 +127,15 @@ pub struct TodoItem {
     /// ⚠️ 可空 —— **孤儿 item 落在「任务」视图**（删了 list 也不该把 item 弄丢）
     pub list_id: Option<String>,
     pub content: String,
-    /// 详细描述（md）
-    pub note: Option<String>,
+    /// 正文片段（**独立表 `todo_note`**，按 `sort_order` 排好）
+    ///
+    /// ⚠️ 2026-10-21 从 `note: Option<String>` 改成独立表：
+    /// 单列改一条要整组重写，且并发下会丢更新。
+    #[serde(default)]
+    pub notes: Vec<TodoNote>,
+    /// 自由标签（**独立表 `todo_tag`**，⚠️ 没有定义表 —— 不用先建就能打）
+    #[serde(default)]
+    pub tags: Vec<String>,
     pub status: TodoStatus,
     /// 重要（★）
     pub starred: bool,
@@ -173,19 +205,58 @@ pub struct TodoQuery {
 pub struct TodoItemInput {
     pub list_id: Option<String>,
     pub content: String,
+    /// 初始正文 —— 有值就落成**第一条** `todo_note`
+    ///
+    /// ⚠️ 这里保留 `note`（单数）而不改成 `notes`：
+    /// 「新建时顺手写一段」和「往已有条目上追加」是两个动作，
+    /// 新建只会产生一条，用数组表达反而让调用方要自己造 id / 时间戳。
     pub note: Option<String>,
+    /// 初始标签（自由字符串，⚠️ 没有定义表）
+    pub tags: Option<Vec<String>>,
     pub starred: Option<bool>,
     pub assignee: Option<String>,
     pub due_at: Option<String>,
     pub created_by: Option<String>,
 }
 
+/// 改某一条笔记（`updateNote` 动作的入参）。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TodoNoteUpdate {
+    pub id: String,
+    pub body: String,
+}
+
 /// 更新条目 —— **只带要改的字段**（`None` = 不改）。
+///
+/// ## ⚠️ 为什么笔记拆成三个动作，而不是一个 `note: Option<String>`
+///
+/// 笔记已经是**独立表**了，一行一条。于是「改」这件事天生有三个语义：
+///
+/// | 动作 | 语义 | 为什么不能用同一个字段表达 |
+/// |---|---|---|
+/// | `add_note` | **追加**一条 | 只给正文，id / 时间戳由 repo 生成 |
+/// | `update_note` | 改**指定**那条 | 必须带 id，否则改谁？ |
+/// | `delete_note` | 删**指定**那条 | 只给 id，没有正文 |
+///
+/// 塞进一个 `Option<String>` 里就得靠约定（空串=删？），那是隐式协议 —— 迟早错。
+/// 拆成三个 `Option` 之后，**每个动作的参数形状都不一样**，编译器帮你查。
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TodoItemPatch {
     pub content: Option<String>,
-    pub note: Option<String>,
+    /// 追加一条笔记（正文）
+    pub add_note: Option<String>,
+    /// 改某一条笔记（id + 新正文）
+    pub update_note: Option<TodoNoteUpdate>,
+    /// 删某一条笔记（id）
+    pub delete_note: Option<String>,
+    /// 标签**全量替换**（`Some(vec![])` = 清空，`None` = 不动）
+    ///
+    /// ⚠️ 为什么是替换不是增量：标签是「这条待办现在有哪些标签」的**快照**，
+    /// 增量（加/删单个）会让调用方必须知道当前状态才能正确操作 —— 多一个会漂的真相。
+    /// 而且一屏标签就几个，全量的代价可以忽略。
+    pub tags: Option<Vec<String>>,
     pub status: Option<TodoStatus>,
     pub starred: Option<bool>,
     pub assignee: Option<String>,
@@ -328,7 +399,8 @@ mod tests {
             id: "i1".into(),
             list_id: Some("l1".into()),
             content: "x".into(),
-            note: None,
+            notes: vec![],
+            tags: vec![],
             status: TodoStatus::Pending,
             starred: false,
             assignee: None,
@@ -384,6 +456,83 @@ mod tests {
         assert_eq!(patch.status, Some(TodoStatus::Done));
         assert_eq!(patch.due_at.as_deref(), Some("2026-10-20T00:00:00Z"));
         assert_eq!(patch.list_id.as_deref(), Some("l2"));
+    }
+
+    /// ⭐ 笔记的三个动作 + 标签，前端按这些键名传 —— **少一个就是"点了没反应"**。
+    #[test]
+    fn patch_note_actions_deserialize_from_camel_case() {
+        let patch: TodoItemPatch = serde_json::from_value(serde_json::json!({
+            "addNote": "追加一条",
+            "updateNote": { "id": "n1", "body": "改这条" },
+            "deleteNote": "n2",
+            "tags": ["a", "b"]
+        }))
+        .unwrap();
+        assert_eq!(patch.add_note.as_deref(), Some("追加一条"));
+        let nu = patch.update_note.as_ref().expect("updateNote 没解进来");
+        assert_eq!(nu.id, "n1");
+        assert_eq!(nu.body, "改这条");
+        assert_eq!(patch.delete_note.as_deref(), Some("n2"));
+        assert_eq!(patch.tags, Some(vec!["a".to_string(), "b".to_string()]));
+
+        // ⚠️ 旧的 `note` 键**不该再被认识** —— 静默接受它 = 前端以为改了、其实没改
+        let legacy: TodoItemPatch = serde_json::from_value(serde_json::json!({
+            "note": "旧写法"
+        }))
+        .unwrap();
+        assert!(legacy.add_note.is_none());
+    }
+
+    #[test]
+    fn item_serializes_notes_and_tags() {
+        let it = TodoItem {
+            id: "i1".into(),
+            list_id: None,
+            content: "x".into(),
+            notes: vec![TodoNote {
+                id: "n1".into(),
+                item_id: "i1".into(),
+                body: "正文".into(),
+                created_at: "2026-10-21T00:00:00Z".into(),
+                sort_order: 0,
+            }],
+            tags: vec!["rust".into()],
+            status: TodoStatus::Pending,
+            starred: true,
+            assignee: None,
+            due_at: None,
+            my_day_at: None,
+            completed_at: None,
+            created_by: "user".into(),
+            created_at: "2026-10-21T00:00:00Z".into(),
+            updated_at: "2026-10-21T00:00:00Z".into(),
+            sort_order: 0,
+        };
+        let v = serde_json::to_value(&it).unwrap();
+        assert_eq!(v["notes"][0]["itemId"], "i1");
+        assert_eq!(v["notes"][0]["body"], "正文");
+        assert_eq!(v["notes"][0]["sortOrder"], 0);
+        assert_eq!(v["tags"][0], "rust");
+        assert!(!v.as_object().unwrap().contains_key("note"), "不该再吐 note 单列");
+    }
+
+    /// 旧后端吐的数据没有 notes / tags —— 前端读到 undefined 会炸。
+    /// `#[serde(default)]` 让它退化成空数组。
+    #[test]
+    fn item_tolerates_missing_children() {
+        let it: TodoItem = serde_json::from_value(serde_json::json!({
+            "id": "i1",
+            "content": "x",
+            "status": "pending",
+            "starred": false,
+            "createdBy": "user",
+            "createdAt": "2026-10-21T00:00:00Z",
+            "updatedAt": "2026-10-21T00:00:00Z",
+            "sortOrder": 0
+        }))
+        .unwrap();
+        assert!(it.notes.is_empty());
+        assert!(it.tags.is_empty());
     }
 
     #[test]

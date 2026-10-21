@@ -116,7 +116,8 @@ function seed(scenario: TodoScenario): State {
     id,
     listId,
     content,
-    note: null,
+    notes: [],
+    tags: [],
     status: "pending",
     starred: false,
     assignee: null,
@@ -166,6 +167,24 @@ function seed(scenario: TodoScenario): State {
   };
   recomputeCounts(state);
   return state;
+}
+
+/**
+ * 标签规范化：去空白、去空串、去重（保留输入顺序）。
+ *
+ * ⚠️ 跟 Rust 的 `normalize_tags` **必须一致** —— 否则快通道里看着对、
+ * 慢通道里变成另一个样子（这是跨语言共享不了的代价，只能靠注释纪律）。
+ *
+ * 不做大小写归一：`Rust` 和 `rust` 要不要合并是用户的语义，平台猜错更烦人。
+ */
+function normalizeTags(raw: string[]): string[] {
+  const out: string[] = [];
+  for (const t of raw) {
+    const s = t.trim();
+    if (s === "" || out.includes(s)) continue;
+    out.push(s);
+  }
+  return out;
 }
 
 /**
@@ -322,7 +341,8 @@ export const todoMockHandlers = {
       id: nid("i"),
       listId: input.listId && input.listId.length > 0 ? input.listId : null,
       content: input.content,
-      note: input.note ?? null,
+      notes: [],
+      tags: normalizeTags(input.tags ?? []),
       status: "pending",
       starred: input.starred ?? false,
       assignee: input.assignee && input.assignee.length > 0 ? input.assignee : null,
@@ -334,9 +354,23 @@ export const todoMockHandlers = {
       updatedAt: ts,
       sortOrder: 0,
     };
+
+    // ⚠️ 跟 Rust 一致：初始正文落成**第一条**笔记，空串不落
+    if (input.note && input.note.trim() !== "") {
+      it.notes = [
+        {
+          id: nid("n"),
+          itemId: it.id,
+          body: input.note,
+          createdAt: ts,
+          sortOrder: 0,
+        },
+      ];
+    }
+
     state.items.push(it);
     recomputeCounts(state);
-    return { ...it };
+    return { ...it, notes: it.notes.map((n) => ({ ...n })) };
   },
 
   updateTodoItem: async ({ id, patch }: { id: string; patch: TodoItemPatch }) => {
@@ -344,7 +378,32 @@ export const todoMockHandlers = {
     if (!cur) return null;
 
     if (patch.content !== undefined) cur.content = patch.content;
-    if (patch.note !== undefined) cur.note = patch.note;
+
+    // ── 笔记三个动作（⚠️ 跟 Rust 一致：空正文不写）──
+    if (patch.addNote !== undefined && patch.addNote.trim() !== "") {
+      const nextOrder = cur.notes.reduce((m, n) => Math.max(m, n.sortOrder), -1) + 1;
+      cur.notes = [
+        ...cur.notes,
+        {
+          id: nid("n"),
+          itemId: cur.id,
+          body: patch.addNote,
+          createdAt: nowIso(),
+          sortOrder: nextOrder,
+        },
+      ];
+    }
+    if (patch.updateNote !== undefined && patch.updateNote.body.trim() !== "") {
+      const target = cur.notes.find((n) => n.id === patch.updateNote!.id);
+      if (target) target.body = patch.updateNote.body;
+    }
+    if (patch.deleteNote !== undefined) {
+      cur.notes = cur.notes.filter((n) => n.id !== patch.deleteNote);
+    }
+
+    // ── 标签全量替换 ──
+    if (patch.tags !== undefined) cur.tags = normalizeTags(patch.tags);
+
     if (patch.starred !== undefined) cur.starred = patch.starred;
     if (patch.assignee !== undefined) cur.assignee = patch.assignee || null;
     if (patch.dueAt !== undefined) cur.dueAt = patch.dueAt || null;
@@ -357,7 +416,8 @@ export const todoMockHandlers = {
     }
     cur.updatedAt = nowIso();
     recomputeCounts(state);
-    return { ...cur };
+    // ⚠️ 深拷贝 notes —— 假数据也要守住「调用方拿到的是快照」
+    return { ...cur, notes: cur.notes.map((n) => ({ ...n })), tags: [...cur.tags] };
   },
 
   deleteTodoItem: async ({ id }: { id: string }) => {

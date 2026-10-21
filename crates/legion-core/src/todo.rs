@@ -21,7 +21,8 @@
 //! `v1` 一次性把三张表建好。将来加字段走 `v2`（`ALTER TABLE`），**不跳版**。
 
 use super::domain::todo::{
-    new_id, now, TodoGroup, TodoItem, TodoItemInput, TodoItemPatch, TodoList, TodoQuery, TodoStatus,
+    new_id, now, TodoGroup, TodoItem, TodoItemInput, TodoItemPatch, TodoList, TodoNote, TodoQuery,
+    TodoStatus,
 };
 use super::db::{Db, DbError};
 use rusqlite::{params, OptionalExtension, Row};
@@ -30,7 +31,7 @@ use rusqlite::{params, OptionalExtension, Row};
 pub const MODULE: &str = "todo";
 /// ⚠️ **加迁移就必须改这里** —— 它跟 `MIGRATIONS` 的最后一项是同一个数。
 /// 忘了改 ⇒ `migrate_is_idempotent` 会挂（它断言库里版本 == 这个常量）。
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 /// v1：三张表 + 索引。
 ///
@@ -117,8 +118,57 @@ INSERT OR IGNORE INTO todo_group (id, name, sort_order, created_at)
 VALUES ('trash', 'trash', 9007199254740991, strftime('%Y-%m-%dT%H:%M:%fZ','now'));
 ";
 
-/// 迁移表 —— 追加版本时在这里加一行 `(2, V2)`。
-const MIGRATIONS: &[(i64, &str)] = &[(1, V1), (2, V2)];
+/// v3：`note` 从单列拆成独立表 `todo_note`，并新增自由标签表 `todo_tag`。
+///
+/// ## 为什么要拆（煊 2026-10-19）
+///
+/// 单列 JSON / 单列文本改一条要**整组重写**，费 token，且并发下容易丢更新
+/// （两个 agent 同时追加，后写的覆盖前写的）。独立表是 `INSERT` / `UPDATE` 一行，
+/// 天然增量、天然并发安全。
+///
+/// ## ⚠️ 旧 `note` 列**留着不删**，值搬进 `todo_note` 第一条
+///
+/// 不 `DROP COLUMN` 的两个理由：
+/// 1. SQLite 的 `DROP COLUMN` 要 3.35+，旧库可能有更老的（迁移一旦失败，用户库打不开）
+/// 2. 万一搬值出问题，原数据还在 —— **用户数据不可逆操作一律不做**
+///
+/// 新代码不再读写这一列（`create_item` 写 NULL，`row_to_item` 不读它），
+/// 它就变成一块"历史化石"，占几十字节，无所谓。
+///
+/// ## ⚠️ `todo_tag` **没有定义表**
+///
+/// 判据（煊）：tag ≠ label。**不用先建一个 tag 才能打** ——
+/// 它就是个自由字符串，用来标记好找，也可以随手吐槽。
+/// 有定义表就要维护"未使用的 tag"、要处理重命名、要处理删除时级联 —— 全是白给的复杂度。
+const V3: &str = "
+CREATE TABLE IF NOT EXISTS todo_note (
+    id         TEXT PRIMARY KEY,
+    item_id    TEXT NOT NULL REFERENCES todo_item(id) ON DELETE CASCADE,
+    body       TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    sort_order INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_todo_note_item ON todo_note(item_id);
+
+CREATE TABLE IF NOT EXISTS todo_tag (
+    item_id TEXT NOT NULL REFERENCES todo_item(id) ON DELETE CASCADE,
+    tag     TEXT NOT NULL,
+    PRIMARY KEY (item_id, tag)
+);
+
+CREATE INDEX IF NOT EXISTS idx_todo_tag_tag ON todo_tag(tag);
+
+-- 把旧 note 列里已有的正文搬成第一条笔记（⚠️ 空串也跳过：空正文没有意义）
+INSERT INTO todo_note (id, item_id, body, created_at, sort_order)
+SELECT 'migrated-' || i.id, i.id, i.note, i.updated_at, 0
+  FROM todo_item i
+ WHERE i.note IS NOT NULL AND trim(i.note) <> ''
+   AND NOT EXISTS (SELECT 1 FROM todo_note n WHERE n.item_id = i.id);
+";
+
+/// 迁移表 —— 追加版本时在这里加一行 `(3, V3)`。
+const MIGRATIONS: &[(i64, &str)] = &[(1, V1), (2, V2), (3, V3)];
 
 /// 确保 schema 到位（幂等，每次启动都可以调）。
 ///
@@ -152,13 +202,27 @@ fn row_to_list(r: &Row) -> rusqlite::Result<TodoList> {
     })
 }
 
+fn row_to_note(r: &Row) -> rusqlite::Result<TodoNote> {
+    Ok(TodoNote {
+        id: r.get("id")?,
+        item_id: r.get("item_id")?,
+        body: r.get("body")?,
+        created_at: r.get("created_at")?,
+        sort_order: r.get("sort_order")?,
+    })
+}
+
+/// ⚠️ `row_to_item` **只读 `todo_item` 那一行** —— notes / tags 在别的表里，
+/// 由 [`attach_children`] 补。所以这里给它们空 vec 占位，别在这里写查询。
 fn row_to_item(r: &Row) -> rusqlite::Result<TodoItem> {
     let status: String = r.get("status")?;
     Ok(TodoItem {
         id: r.get("id")?,
         list_id: r.get("list_id")?,
         content: r.get("content")?,
-        note: r.get("note")?,
+        // 由 attach_children 填
+        notes: Vec::new(),
+        tags: Vec::new(),
         // ⚠️ 未知状态不 panic：退回 pending（宁可显示错一态，也不让整个列表打不开）
         status: TodoStatus::parse(&status).unwrap_or(TodoStatus::Pending),
         starred: r.get::<_, i64>("starred")? != 0,
@@ -171,6 +235,64 @@ fn row_to_item(r: &Row) -> rusqlite::Result<TodoItem> {
         updated_at: r.get("updated_at")?,
         sort_order: r.get("sort_order")?,
     })
+}
+
+/// 给一批条目补上 `notes` / `tags`。
+///
+/// ## ⚠️ 为什么是「一次查完再分配」而不是「每条查一次」
+///
+/// N+1：100 条待办就是 200 次查询。一次 `WHERE item_id IN (...)` 只要 2 次。
+///
+/// ## 为什么不做 join
+///
+/// join 会让「一条 item 有 3 条笔记」变 3 行，回来还得再去重 —— 去重逻辑比这里复杂。
+/// 分开查 + 内存里分桶更直白。
+fn attach_children(c: &rusqlite::Connection, items: &mut [TodoItem]) -> Result<(), DbError> {
+    if items.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<String> = items.iter().map(|i| i.id.clone()).collect();
+    let ph = vec!["?"; ids.len()].join(",");
+
+    // ── notes ──
+    let note_sql =
+        format!("SELECT * FROM todo_note WHERE item_id IN ({ph}) ORDER BY sort_order, created_at");
+    let mut by_item: std::collections::HashMap<String, Vec<TodoNote>> =
+        std::collections::HashMap::new();
+    {
+        let mut stmt = c.prepare(&note_sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(ids.iter()), row_to_note)?;
+        for n in rows {
+            let n = n?;
+            by_item.entry(n.item_id.clone()).or_default().push(n);
+        }
+    }
+
+    // ── tags ──
+    let mut by_tag: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
+    {
+        let tag_sql =
+            format!("SELECT item_id, tag FROM todo_tag WHERE item_id IN ({ph}) ORDER BY tag");
+        let mut stmt = c.prepare(&tag_sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(ids.iter()), |r| {
+            Ok((r.get::<_, String>("item_id")?, r.get::<_, String>("tag")?))
+        })?;
+        for row in rows {
+            let (item_id, tag) = row?;
+            by_tag.entry(item_id).or_default().push(tag);
+        }
+    }
+
+    for it in items.iter_mut() {
+        if let Some(v) = by_item.remove(&it.id) {
+            it.notes = v;
+        }
+        if let Some(v) = by_tag.remove(&it.id) {
+            it.tags = v;
+        }
+    }
+    Ok(())
 }
 
 /// 全部组（按 sort_order）。
@@ -291,9 +413,14 @@ pub fn query_items(db: &Db, q: &TodoQuery) -> Result<Vec<TodoItem>, DbError> {
     let sql = format!("SELECT * FROM todo_item{where_clause} ORDER BY created_at DESC");
 
     db.with(|c| {
-        let mut stmt = c.prepare(&sql)?;
-        let rows = stmt.query_map(params_from_iter(args.iter()), row_to_item)?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        // ⚠️ 先把 statement 用完再 drop —— 后面 attach_children 还要在同一个连接上 prepare
+        let mut items = {
+            let mut stmt = c.prepare(&sql)?;
+            let rows = stmt.query_map(params_from_iter(args.iter()), row_to_item)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        attach_children(c, &mut items)?;
+        Ok(items)
     })
 }
 
@@ -306,10 +433,19 @@ pub fn query_items(db: &Db, q: &TodoQuery) -> Result<Vec<TodoItem>, DbError> {
 // 留着它 = 同一份 where 逻辑两个入口，然后各自漂移（`All` 漏 `doing` 就是这么来的）。
 
 /// 单条（找不到 = `None`，不是错误）。
+///
+/// ⚠️ 跟 [`query_items`] **走同一条补全路径**（`attach_children`）——
+/// 否则会出现「列表里能看到笔记，点开详情就没了」这种灵异现象。
 pub fn item(db: &Db, id: &str) -> Result<Option<TodoItem>, DbError> {
     db.with(|c| {
-        Ok(c.query_row("SELECT * FROM todo_item WHERE id = ?1", [id], row_to_item)
-            .optional()?)
+        let got: Option<TodoItem> =
+            c.query_row("SELECT * FROM todo_item WHERE id = ?1", [id], row_to_item)
+                .optional()?;
+        let Some(mut it) = got else {
+            return Ok(None);
+        };
+        attach_children(c, std::slice::from_mut(&mut it))?;
+        Ok(Some(it))
     })
 }
 
@@ -564,13 +700,17 @@ pub fn item_in_trash(db: &Db, item_id: &str) -> Result<bool, DbError> {
 }
 
 /// 新建条目。
+///
+/// ⚠️ `note` 列**不再写**（v3 起是历史化石），初始正文落成第一条 `todo_note`。
+/// 整件事在一个事务里：条目建了但正文没落进去 = 数据悄悄少了半截。
 pub fn create_item(db: &Db, input: TodoItemInput) -> Result<TodoItem, DbError> {
     let ts = now();
-    let it = TodoItem {
+    let mut it = TodoItem {
         id: new_id(),
         list_id: input.list_id.filter(|s| !s.is_empty()),
         content: input.content,
-        note: input.note,
+        notes: Vec::new(),
+        tags: Vec::new(),
         status: TodoStatus::Pending,
         starred: input.starred.unwrap_or(false),
         assignee: input.assignee.filter(|s| !s.is_empty()),
@@ -585,17 +725,30 @@ pub fn create_item(db: &Db, input: TodoItemInput) -> Result<TodoItem, DbError> {
         updated_at: ts,
         sort_order: 0,
     };
+
+    let first_note = input
+        .note
+        .filter(|s| !s.trim().is_empty())
+        .map(|body| TodoNote {
+            id: new_id(),
+            item_id: it.id.clone(),
+            body,
+            created_at: it.created_at.clone(),
+            sort_order: 0,
+        });
+    let tags = normalize_tags(input.tags.unwrap_or_default());
+
     db.with(|c| {
-        c.execute(
+        let tx = c.unchecked_transaction()?;
+        tx.execute(
             "INSERT INTO todo_item
-                (id, list_id, content, note, status, starred, assignee, due_at,
+                (id, list_id, content, status, starred, assignee, due_at,
                  my_day_at, completed_at, created_by, created_at, updated_at, sort_order)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,NULL,NULL,?9,?10,?11,?12)",
+             VALUES (?1,?2,?3,?4,?5,?6,?7,NULL,NULL,?8,?9,?10,?11)",
             params![
                 it.id,
                 it.list_id,
                 it.content,
-                it.note,
                 it.status.as_str(),
                 it.starred as i64,
                 it.assignee,
@@ -606,37 +759,75 @@ pub fn create_item(db: &Db, input: TodoItemInput) -> Result<TodoItem, DbError> {
                 it.sort_order
             ],
         )?;
+        if let Some(n) = &first_note {
+            tx.execute(
+                "INSERT INTO todo_note (id, item_id, body, created_at, sort_order)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![n.id, n.item_id, n.body, n.created_at, n.sort_order],
+            )?;
+        }
+        for tag in &tags {
+            tx.execute(
+                "INSERT OR IGNORE INTO todo_tag (item_id, tag) VALUES (?1, ?2)",
+                params![it.id, tag],
+            )?;
+        }
+        tx.commit()?;
         Ok(())
     })?;
+
+    it.notes = first_note.into_iter().collect();
+    it.tags = tags;
     Ok(it)
+}
+
+/// 标签规范化：**去空白、去空串、去重**（保留输入顺序）。
+///
+/// ⚠️ 不做大小写归一 —— 中文没有大小写，英文标签要不要合并是用户的语义，
+/// 平台猜错（`Rust` 和 `rust` 被合并）比不猜更烦人。
+fn normalize_tags(raw: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for t in raw {
+        let t = t.trim().to_string();
+        if t.is_empty() || out.contains(&t) {
+            continue;
+        }
+        out.push(t);
+    }
+    out
 }
 
 /// 改条目（只改给了的字段）。
 ///
 /// ⚠️ `status` 改成 `done` 时**自动填 `completed_at`**，改回来时清掉 ——
 /// 这个规则住在这里，不住在调用方（否则前端和 agent 两条路要各写一遍）。
+///
+/// ## 笔记的三个动作在同一个事务里
+///
+/// `add_note` / `update_note` / `delete_note` / `tags` 跟字段更新一起提交：
+/// 要么全成，要么全不成。半截成功（条目改了、笔记没落）是最难查的那类 bug。
+///
+/// ⚠️ 删/改笔记都带 `AND item_id = ?` —— 防止「拿别人的 note id 来删」。
+/// 虽然 id 是随机生成的，但**输入检查不该靠 id 猜不到**。
 pub fn update_item(db: &Db, id: &str, patch: TodoItemPatch) -> Result<Option<TodoItem>, DbError> {
     let Some(mut cur) = item(db, id)? else {
         return Ok(None);
     };
 
-    if let Some(v) = patch.content {
-        cur.content = v;
-    }
-    if let Some(v) = patch.note {
-        cur.note = Some(v);
+    if let Some(v) = &patch.content {
+        cur.content = v.clone();
     }
     if let Some(v) = patch.starred {
         cur.starred = v;
     }
-    if let Some(v) = patch.assignee {
-        cur.assignee = if v.is_empty() { None } else { Some(v) };
+    if let Some(v) = &patch.assignee {
+        cur.assignee = if v.is_empty() { None } else { Some(v.clone()) };
     }
-    if let Some(v) = patch.due_at {
-        cur.due_at = if v.is_empty() { None } else { Some(v) };
+    if let Some(v) = &patch.due_at {
+        cur.due_at = if v.is_empty() { None } else { Some(v.clone()) };
     }
-    if let Some(v) = patch.list_id {
-        cur.list_id = if v.is_empty() { None } else { Some(v) };
+    if let Some(v) = &patch.list_id {
+        cur.list_id = if v.is_empty() { None } else { Some(v.clone()) };
     }
     if let Some(v) = patch.status {
         cur.status = v;
@@ -649,16 +840,17 @@ pub fn update_item(db: &Db, id: &str, patch: TodoItemPatch) -> Result<Option<Tod
 
     let updated = cur.clone();
     db.with(|c| {
-        c.execute(
+        let tx = c.unchecked_transaction()?;
+
+        tx.execute(
             "UPDATE todo_item SET
-                list_id = ?2, content = ?3, note = ?4, status = ?5, starred = ?6,
-                assignee = ?7, due_at = ?8, completed_at = ?9, updated_at = ?10
+                list_id = ?2, content = ?3, status = ?4, starred = ?5,
+                assignee = ?6, due_at = ?7, completed_at = ?8, updated_at = ?9
              WHERE id = ?1",
             params![
                 updated.id,
                 updated.list_id,
                 updated.content,
-                updated.note,
                 updated.status.as_str(),
                 updated.starred as i64,
                 updated.assignee,
@@ -667,9 +859,60 @@ pub fn update_item(db: &Db, id: &str, patch: TodoItemPatch) -> Result<Option<Tod
                 updated.updated_at
             ],
         )?;
+
+        // ── 追加一条笔记 ──
+        if let Some(body) = &patch.add_note {
+            if !body.trim().is_empty() {
+                let next_order: i64 = tx.query_row(
+                    "SELECT coalesce(max(sort_order), -1) + 1 FROM todo_note WHERE item_id = ?1",
+                    [id],
+                    |r| r.get(0),
+                )?;
+                tx.execute(
+                    "INSERT INTO todo_note (id, item_id, body, created_at, sort_order)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![new_id(), id, body, now(), next_order],
+                )?;
+            }
+        }
+
+        // ── 改指定那条 ──
+        if let Some(nu) = &patch.update_note {
+            // ⚠️ 空正文 = **不改成空**（跟改名同一个判据：删光点确认，期望是"没改成"）
+            if !nu.body.trim().is_empty() {
+                tx.execute(
+                    "UPDATE todo_note SET body = ?3 WHERE id = ?1 AND item_id = ?2",
+                    params![nu.id, id, nu.body],
+                )?;
+            }
+        }
+
+        // ── 删指定那条 ──
+        if let Some(nid) = &patch.delete_note {
+            tx.execute(
+                "DELETE FROM todo_note WHERE id = ?1 AND item_id = ?2",
+                params![nid, id],
+            )?;
+        }
+
+        // ── 标签全量替换 ──
+        if let Some(raw) = &patch.tags {
+            tx.execute("DELETE FROM todo_tag WHERE item_id = ?1", [id])?;
+            for tag in normalize_tags(raw.clone()) {
+                tx.execute(
+                    "INSERT OR IGNORE INTO todo_tag (item_id, tag) VALUES (?1, ?2)",
+                    params![id, tag],
+                )?;
+            }
+        }
+
+        tx.commit()?;
         Ok(())
     })?;
-    Ok(Some(updated))
+
+    // ⚠️ **回读**而不是返回 `updated`：notes / tags 是另外两张表算出来的，
+    //    拿内存里那份旧的返回，前端会以为"加了笔记但没显示"。
+    item(db, id)
 }
 
 /// 物理删除（**只给用户**；agent 要用 `cancelled`）。
@@ -689,6 +932,7 @@ pub fn delete_item(db: &Db, id: &str) -> Result<bool, DbError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::todo::TodoNoteUpdate;
 
     fn fresh() -> Db {
         let db = Db::open_in_memory().unwrap();
@@ -726,6 +970,273 @@ mod tests {
         let got = item(&db, &it.id).unwrap().unwrap();
         assert_eq!(got.content, "写 v10 稿");
         assert_eq!(got.list_id, Some(l.id));
+    }
+
+    // ═══════════════ v3：notes / tags（独立表）═══════════════
+
+    /// ⭐ **v2 的旧数据必须搬过来** —— 这是迁移里唯一会「碰到用户已有内容」的一步。
+    ///
+    /// 手法：只跑到 v2 ⇒ 插一条带 `note` 的旧数据 ⇒ 再跑 v3。
+    /// （直接 `migrate()` 会一口气跑到 v3，测不到中间态。）
+    #[test]
+    fn v3_moves_legacy_note_column_into_todo_note() {
+        let db = Db::open_in_memory().unwrap();
+        db.migrate(MODULE, 1, V1).unwrap();
+        db.migrate(MODULE, 2, V2).unwrap();
+
+        db.with(|c| {
+            c.execute(
+                "INSERT INTO todo_item (id, content, note, created_at, updated_at)
+                 VALUES ('i1', '旧待办', '这是旧的正文', '2026-10-01T00:00:00Z', '2026-10-02T00:00:00Z')",
+                [],
+            )?;
+            // 空正文那条：不该搬（空串没有意义）
+            c.execute(
+                "INSERT INTO todo_item (id, content, note, created_at, updated_at)
+                 VALUES ('i2', '只有空白', '   ', '2026-10-01T00:00:00Z', '2026-10-02T00:00:00Z')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        db.migrate(MODULE, 3, V3).unwrap();
+
+        let got = item(&db, "i1").unwrap().unwrap();
+        assert_eq!(got.notes.len(), 1, "旧 note 列没搬进 todo_note");
+        assert_eq!(got.notes[0].body, "这是旧的正文");
+        assert_eq!(got.notes[0].sort_order, 0);
+
+        let blank = item(&db, "i2").unwrap().unwrap();
+        assert!(blank.notes.is_empty(), "空白正文不该变成一条笔记");
+    }
+
+    #[test]
+    fn initial_note_becomes_first_todo_note() {
+        let db = fresh();
+        let it = create_item(
+            &db,
+            TodoItemInput {
+                content: "写稿".into(),
+                note: Some("正文".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        assert_eq!(it.notes.len(), 1);
+        assert_eq!(it.notes[0].body, "正文");
+
+        // 从库里重读也对（不是内存里编出来的）
+        let got = item(&db, &it.id).unwrap().unwrap();
+        assert_eq!(got.notes.len(), 1);
+    }
+
+    #[test]
+    fn notes_add_then_update_then_delete() {
+        let db = fresh();
+        let it = create_item(&db, input("x", None)).unwrap();
+        assert!(it.notes.is_empty());
+
+        let a = update_item(
+            &db,
+            &it.id,
+            TodoItemPatch {
+                add_note: Some("第一条".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(a.notes.len(), 1);
+
+        let b = update_item(
+            &db,
+            &it.id,
+            TodoItemPatch {
+                add_note: Some("第二条".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(b.notes.len(), 2);
+        assert_eq!(b.notes[1].body, "第二条");
+        assert!(
+            b.notes[1].sort_order > b.notes[0].sort_order,
+            "追加的笔记要排后面（sort_order 取 max+1）"
+        );
+
+        // 改第一条
+        let nid = b.notes[0].id.clone();
+        let c = update_item(
+            &db,
+            &it.id,
+            TodoItemPatch {
+                update_note: Some(TodoNoteUpdate {
+                    id: nid.clone(),
+                    body: "改过了".into(),
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(c.notes.len(), 2, "改不该改变条数");
+        assert_eq!(c.notes[0].body, "改过了");
+
+        // 删第一条
+        let d = update_item(
+            &db,
+            &it.id,
+            TodoItemPatch {
+                delete_note: Some(nid),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(d.notes.len(), 1);
+        assert_eq!(d.notes[0].body, "第二条");
+    }
+
+    /// ⚠️ 附录里那条纪律：**输入检查不该靠 id 猜不到**。
+    #[test]
+    fn cannot_touch_note_belonging_to_another_item() {
+        let db = fresh();
+        let a = create_item(
+            &db,
+            TodoItemInput {
+                content: "A".into(),
+                note: Some("A 的正文".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let b = create_item(&db, input("B", None)).unwrap();
+        let a_note_id = a.notes[0].id.clone();
+
+        // 拿 A 的 note id 去改 / 删 B
+        let after_update = update_item(
+            &db,
+            &b.id,
+            TodoItemPatch {
+                update_note: Some(TodoNoteUpdate {
+                    id: a_note_id.clone(),
+                    body: "被篡改".into(),
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert!(after_update.notes.is_empty());
+
+        update_item(
+            &db,
+            &b.id,
+            TodoItemPatch {
+                delete_note: Some(a_note_id.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let a_again = item(&db, &a.id).unwrap().unwrap();
+        assert_eq!(a_again.notes.len(), 1, "A 的笔记被别人删掉了");
+        assert_eq!(a_again.notes[0].body, "A 的正文");
+    }
+
+    #[test]
+    fn tags_are_replaced_wholesale_and_normalized() {
+        let db = fresh();
+        let it = create_item(
+            &db,
+            TodoItemInput {
+                content: "x".into(),
+                tags: Some(vec![
+                    "  rust ".into(),
+                    "".into(),
+                    "rust".into(),
+                    "待办".into(),
+                ]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(it.tags, vec!["rust".to_string(), "待办".to_string()]);
+
+        // 全量替换
+        let a = update_item(
+            &db,
+            &it.id,
+            TodoItemPatch {
+                tags: Some(vec!["只留这个".into()]),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(a.tags, vec!["只留这个".to_string()]);
+
+        // 空数组 = 清空
+        let b = update_item(
+            &db,
+            &it.id,
+            TodoItemPatch {
+                tags: Some(vec![]),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert!(b.tags.is_empty(), "空数组该清空标签");
+
+        // None = 不动
+        let c = update_item(
+            &db,
+            &it.id,
+            TodoItemPatch {
+                content: Some("改名".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert!(c.tags.is_empty());
+    }
+
+    /// ⚠️ 查询层和单条读必须给**同一份** notes / tags。
+    /// 不然会出现「列表里看得到笔记，点开详情没了」。
+    #[test]
+    fn query_and_item_agree_on_children() {
+        let db = fresh();
+        let l = create_list(&db, "L", None).unwrap();
+        let it = create_item(
+            &db,
+            TodoItemInput {
+                content: "x".into(),
+                list_id: Some(l.id.clone()),
+                note: Some("正文".into()),
+                tags: Some(vec!["t".into()]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let from_query = query_items(
+            &db,
+            &TodoQuery {
+                list_id: Some(l.id),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let q = from_query.iter().find(|x| x.id == it.id).unwrap();
+        let single = item(&db, &it.id).unwrap().unwrap();
+
+        assert_eq!(q.notes.len(), single.notes.len());
+        assert_eq!(q.tags, single.tags);
     }
 
     #[test]

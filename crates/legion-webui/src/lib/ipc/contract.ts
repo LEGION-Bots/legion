@@ -31,6 +31,8 @@ import type {
   TodoItemInput,
   TodoItemPatch,
   TodoList,
+  TodoNote,
+  TodoNoteUpdate,
   TodoQuery,
   TodoSmartView,
 } from "../todo/model";
@@ -40,6 +42,8 @@ export type {
   TodoItemInput,
   TodoItemPatch,
   TodoList,
+  TodoNote,
+  TodoNoteUpdate,
   TodoQuery,
   TodoSmartView,
 };

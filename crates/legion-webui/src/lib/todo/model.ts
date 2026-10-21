@@ -82,12 +82,32 @@ export type TodoList = {
   openCount: number;
 };
 
+/**
+ * 一条笔记 —— 挂在条目下面的正文片段（**独立表 `todo_note`**）。
+ *
+ * ⚠️ 2026-10-21 从 `note: string | null` 改成对象数组：
+ * 独立表带了 `createdAt` / `sortOrder`，所以「谁写的、什么时候写的、排第几」
+ * 才拿得到 —— 详情侧栏要显示这些。
+ */
+export type TodoNote = {
+  id: string;
+  /** 属于哪条 item */
+  itemId: string;
+  /** md 正文（⚠️ 不是 html —— 渲染在读的时候做） */
+  body: string;
+  createdAt: string;
+  sortOrder: number;
+};
+
 export type TodoItem = {
   id: string;
   /** ⚠️ 可空 —— 孤儿 item（列表被删了）落在「任务」视图 */
   listId: string | null;
   content: string;
-  note: string | null;
+  /** 正文片段（已按 sortOrder 排好） */
+  notes: TodoNote[];
+  /** 自由标签（⚠️ 没有定义表 —— 不用先建就能打） */
+  tags: string[];
   status: TodoStatus;
   starred: boolean;
   /** `'user'` / `'agent:<name>'` / `null`（未分配） */
@@ -105,17 +125,52 @@ export type TodoItem = {
 export type TodoItemInput = {
   content: string;
   listId?: string;
+  /** 初始正文 —— 有值就落成**第一条**笔记 */
   note?: string;
+  /** 初始标签 */
+  tags?: string[];
   starred?: boolean;
   assignee?: string;
   dueAt?: string;
   createdBy?: string;
 };
 
-/** 更新入参 —— **只带要改的**（`undefined` = 不改）。 */
+/** 改某一条笔记（`updateNote` 动作的入参）。 */
+export type TodoNoteUpdate = {
+  id: string;
+  body: string;
+};
+
+/**
+ * 更新入参 —— **只带要改的**（`undefined` = 不改）。
+ *
+ * ## ⚠️ 笔记为什么是三个动作，不是一个 `note?: string`
+ *
+ * 笔记是独立表，一行一条。于是「改」天生有三个语义，**参数形状都不一样**：
+ *
+ * | 动作 | 参数 | 语义 |
+ * |---|---|---|
+ * | `addNote` | `string` | 追加一条（id / 时间戳由 Rust 生成） |
+ * | `updateNote` | `{ id, body }` | 改指定那条 |
+ * | `deleteNote` | `string`（id） | 删指定那条 |
+ *
+ * 塞进一个字段就得靠约定（空串=删？），那是隐式协议 —— 迟早错。
+ */
 export type TodoItemPatch = {
   content?: string;
-  note?: string;
+  /** 追加一条笔记（正文） */
+  addNote?: string;
+  /** 改某一条笔记 */
+  updateNote?: TodoNoteUpdate;
+  /** 删某一条笔记（id） */
+  deleteNote?: string;
+  /**
+   * 标签**全量替换**（`[]` = 清空，`undefined` = 不动）。
+   *
+   * ⚠️ 为什么是全量不是增删单个：标签是「现在有哪些」的**快照**。
+   * 增量操作会让调用方必须先知道当前状态才能算对 —— 多一个会漂的真相。
+   */
+  tags?: string[];
   status?: TodoStatus;
   starred?: boolean;
   assignee?: string;
