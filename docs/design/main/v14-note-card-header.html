@@ -1,0 +1,554 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>legion UI · v14 · 笔记卡片头（样式区分）</title>
+<!--
+  ════════════════════════════════════════════════════════════════
+  v14 · 笔记卡片的 header 要不要做成"样式"
+
+  ## 问题
+
+  现在卡片头是纯文字：`#煊 ········· 09:53`，跟正文同一个平面。
+  没有视觉分层 ⇒ 快速滚动时**看不出"这段是谁说的"**，
+  得一行行读过去找 `#`。
+
+  ## 这一稿对比四种做法
+
+  | | 做法 | 代价 |
+  |---|---|---|
+  | A | header 铺一层淡底（横带） | 卡片变"重"，一个抽屉里可能十几张 |
+  | B | header 和正文之间一条细线 | 最轻，但区分度也最弱 |
+  | C | 只有 `#作者` 加 pill 背景 | 只强调作者，时间还是散文字 |
+  | D | 左侧竖条（作者色） | 像引用块，语义偏"引用别人的话" |
+  | E | B + 时间再淡一档 | —— |
+  | F | header 提到卡片**外面**（聊天记录式） | 卡片间距要变大 |
+
+  ## ⚠️ 一条硬判据
+
+  **header 是元信息，不是内容。** 它的任务是"让人不用读就知道是谁说的"，
+  不是"看起来更花哨"。
+  ⇒ 任何方案都不能让 header 的视觉重量**超过正文**。
+
+  ## 底子
+  token 抄自 crates/legion-webui/src/app.css；
+  结构跟 TodoDrawer.svelte 里 .note-item / .nh / .nb 一致。
+
+  ## 署名
+  阿呆（tckm.dai）· 2026-10-21
+  ════════════════════════════════════════════════════════════════
+-->
+<style>
+:root{
+  color-scheme: light dark;
+  --bg: light-dark(#e6e6ea, #08080a);
+  --pane: light-dark(#f9f9fb, #14141a);
+  --pane-2: light-dark(#ffffff, #1c1c23);
+  --sunken: light-dark(#f0f0f3, #101015);
+  --sunken-2: light-dark(#ebebee, #0d0d11);
+  --hover: light-dark(#eef0f4, #23232b);
+  --border-soft: light-dark(#ededf0, #202027);
+  --border: light-dark(#e2e2e7, #232329);
+  --border-strong: light-dark(#d4d4da, #2a2a33);
+  --text-1: light-dark(#16161c, #e6e6ec);
+  --text-2: light-dark(#4a4a55, #a5a5b1);
+  --text-3: light-dark(#6b6b75, #8f8f99);
+  --text-4: light-dark(#8a8a94, #6b6b75);
+  --text-5: light-dark(#a8a8b2, #4d4d57);
+  --info: light-dark(#1a6f9c, #8fc6e0);
+  --info-bg: light-dark(rgba(26,111,156,.07), rgba(143,198,224,.08));
+  --accent: light-dark(#9c6400, #f5a524);
+  --accent-soft: light-dark(rgba(156,100,0,.12), rgba(245,165,36,.14));
+  --accent-line: light-dark(rgba(156,100,0,.45), rgba(245,165,36,.45));
+  --danger: light-dark(#c0392b, #e06c75);
+  --danger-bg: light-dark(rgba(192,57,43,.08), rgba(224,108,117,.1));
+  --danger-line: light-dark(rgba(192,57,43,.35), #452b2b);
+  --ok: light-dark(#1e7a44, #6fae86);
+  --ok-bg: light-dark(rgba(30,122,68,.09), rgba(111,174,134,.1));
+  --ok-line: light-dark(rgba(30,122,68,.35), #2b4536);
+  --shadow-card: light-dark(0 12px 32px rgba(0,0,0,.1), 0 18px 48px rgba(0,0,0,.45));
+  --card-hi: light-dark(rgba(255,255,255,.7), rgba(255,255,255,.045));
+  --r-pane:12px; --r-item:10px; --r-sm:8px;
+  --fs-base:13px; --fs-body:var(--fs-base);
+  --fs-meta:calc(var(--fs-base) - 2px);
+  --fs-label:calc(var(--fs-base) - 4px);
+  --font-sans:-apple-system,BlinkMacSystemFont,"PingFang SC","Helvetica Neue",Arial,sans-serif;
+  --font-mono:ui-monospace,SFMono-Regular,Menlo,monospace;
+  --fw-medium:500; --fw-strong:600;
+}
+:root[data-theme="light"]{ color-scheme:light; }
+:root[data-theme="dark"]{ color-scheme:dark; }
+
+*{ box-sizing:border-box; margin:0; padding:0; }
+body{ background:var(--bg); color:var(--text-1); font-family:var(--font-sans); font-size:var(--fs-body); -webkit-font-smoothing:antialiased; }
+.page{ max-width:1180px; margin:0 auto; padding:32px 40px 100px; }
+
+.phead{ margin-bottom:26px; }
+.kicker{ display:inline-block; font-size:11px; letter-spacing:.08em; color:var(--accent); background:var(--accent-soft); border:1px solid var(--accent-line); padding:3px 9px; border-radius:99px; margin-bottom:12px; }
+.phead h1{ font-size:22px; font-weight:600; letter-spacing:-.01em; }
+.phead .sub{ margin-top:9px; font-size:13px; color:var(--text-2); line-height:1.75; }
+.phead .sub b{ color:var(--text-1); font-weight:600; }
+.theme-bar{ display:flex; gap:8px; align-items:center; margin-top:14px; flex-wrap:wrap; }
+.theme-bar > span{ font-size:11.5px; color:var(--text-4); }
+.theme-bar button{ padding:5px 12px; border-radius:var(--r-sm); border:1px solid var(--border-strong); background:var(--pane); color:var(--text-2); font:inherit; font-size:11.5px; cursor:pointer; }
+.theme-bar button.on{ background:var(--accent-soft); color:var(--accent); border-color:var(--accent-line); font-weight:600; }
+
+section{ margin-top:40px; }
+.sec-h{ display:flex; align-items:baseline; gap:12px; margin-bottom:6px; }
+.sec-n{ width:22px; height:22px; flex:0 0 22px; border-radius:7px; display:grid; place-items:center; font-size:11.5px; font-weight:600; background:var(--accent-soft); color:var(--accent); border:1px solid var(--accent-line); }
+.sec-h h2{ font-size:16px; font-weight:600; }
+.sec-sub{ font-size:12.5px; color:var(--text-3); line-height:1.75; margin:0 0 16px 34px; }
+.sec-sub b{ color:var(--text-1); }
+code{ font-family:var(--font-mono); font-size:11.5px; }
+.sec-sub code, .legend code, table code{ background:var(--sunken); border:1px solid var(--border); border-radius:5px; padding:1px 5px; color:var(--text-2); }
+
+/* 抽屉容器（模拟真实宽度 440px 的内容区） */
+.drawer-demo{
+  width:440px; background:var(--pane-2);
+  border:1px solid var(--border-strong); border-radius:var(--r-pane);
+  padding:14px 16px 16px; box-shadow:var(--shadow-card), inset 0 1px 0 var(--card-hi);
+}
+
+/* ── 笔记卡片（紧凑，跟实现一致）── */
+.note-item{
+  padding:8px 10px;
+  border-radius:var(--r-sm);
+  background:var(--sunken);
+  border:1px solid var(--border-soft);
+}
+.note-item + .note-item{ margin-top:6px; }
+.nh{
+  display:flex; align-items:center; gap:8px;
+  font-size:var(--fs-label); color:var(--text-5);
+  margin-bottom:4px; line-height:1.4;
+}
+.nh .sp{ flex:1; }
+.nh .ts{ flex:0 0 auto; font-variant-numeric:tabular-nums; }
+.nb{ font-size:var(--fs-body); color:var(--text-2); line-height:1.6; overflow-wrap:anywhere; }
+.nb p{ margin:0 0 6px; } .nb p:last-child{ margin-bottom:0; }
+.nb ul{ margin:4px 0 6px; padding-left:18px; }
+.nb li{ margin:2px 0; }
+.nb code{ background:var(--pane); border:1px solid var(--border); border-radius:4px; padding:0 4px; font-size:11px; }
+.nb strong{ color:var(--text-1); font-weight:600; }
+
+/* ── 标记 ── */
+.mk{ display:inline-flex; align-items:center; font-size:var(--fs-label); white-space:nowrap; }
+.mk .sig{ opacity:.55; margin-right:.5px; font-weight:var(--fw-medium); }
+.mk.author{ color:var(--text-4); }
+.mk.author.me{ color:var(--info); font-weight:var(--fw-medium); }
+
+/* ══════════ 四种方案 ══════════ */
+
+/* A：header 铺一层淡底（横向撑满卡片内边距）*/
+.v-a .note-item{ padding:0; overflow:hidden; }
+.v-a .nh{
+  margin:0; padding:6px 10px;
+  /* ⚠️ 用 --pane-2（比卡片亮）而不是 --sunken-2 —— 后者跟卡片只差 5 个灰阶，
+     浅色主题下等于没画（实测 bg 235 vs 卡 240）。 */
+  background:var(--pane-2);
+  border-bottom:1px solid var(--border);
+}
+.v-a .nb{ padding:8px 10px; }
+
+/* B：header 和正文之间一条细线（最轻）*/
+.v-b .nh{
+  margin-bottom:0; padding-bottom:5px;
+  border-bottom:1px solid var(--border-soft);
+}
+.v-b .nb{ padding-top:6px; }
+
+/* C：只有 #作者 加 pill 背景 */
+.v-c .mk.author{
+  padding:1px 7px 1px 6px;
+  border-radius:99px;
+  background:var(--pane);
+  border:1px solid var(--border);
+  color:var(--text-3);
+}
+.v-c .mk.author.me{
+  background:var(--info-bg);
+  border-color:var(--info);
+  border-color:color-mix(in srgb, var(--info) 30%, transparent);
+  color:var(--info);
+}
+
+/* D：左侧竖条（作者色）*/
+.v-d .note-item{
+  position:relative;
+  padding-left:14px;
+  /* 3px 不是 2px —— 2px 在低分屏上容易看成"卡片边框"，3px 才读得出是"色标" */
+  border-left:3px solid var(--border-strong);
+}
+.v-d .note-item.me{ border-left-color:var(--info); }
+.v-d .nh{ margin-bottom:5px; }
+
+/* F：header 提到卡片外面（"XX 说了"的标签感）*/
+.v-f .note-item{
+  background:transparent;
+  border:0;
+  padding:0;
+}
+.v-f .nh{
+  margin:0 0 3px 2px;
+  padding:0;
+  border:0;
+}
+.v-f .nb{
+  background:var(--sunken);
+  border:1px solid var(--border-soft);
+  border-radius:var(--r-sm);
+  padding:8px 10px;
+}
+.v-f .note-item + .note-item{ margin-top:10px; }
+
+/* ── 对照布局 ── */
+.grid2{ display:grid; grid-template-columns:1fr 1fr; gap:20px; align-items:start; }
+.cap{ font-size:11.5px; color:var(--text-2); margin-top:10px; line-height:1.7; }
+.cap b{ color:var(--text-1); font-weight:600; }
+.cap .dim{ color:var(--text-4); }
+.cap .bad{ color:var(--danger); }
+.cap .good{ color:var(--ok); }
+
+.legend{ font-size:12px; color:var(--text-2); line-height:1.7; background:var(--pane); padding:9px 12px; border-radius:var(--r-sm); border:1px solid var(--border); border-left:2px solid var(--accent-line); margin-top:8px; }
+.legend > b:first-child{ color:var(--text-1); font-weight:600; display:block; margin-bottom:2px; }
+.legend.warn{ border-left-color:var(--danger-line); } .legend.warn > b:first-child{ color:var(--danger); }
+.legend.good{ border-left-color:var(--ok-line); } .legend.good > b:first-child{ color:var(--ok); }
+
+table.t{ width:100%; border-collapse:collapse; font-size:12.5px; }
+table.t th{ text-align:left; font-size:11px; letter-spacing:.04em; color:var(--text-4); font-weight:500; padding:8px 12px; border-bottom:1px solid var(--border); }
+table.t td{ padding:9px 12px; border-bottom:1px solid var(--border-soft); vertical-align:top; line-height:1.65; }
+table.t tr:last-child td{ border-bottom:0; }
+.tbl-wrap{ background:var(--pane); border:1px solid var(--border); border-radius:var(--r-pane); padding:2px 6px 4px; }
+
+.note{ background:var(--pane); border:1px solid var(--border-strong); border-left:3px solid var(--accent); border-radius:var(--r-pane); padding:16px 20px; margin-top:16px; }
+.note .nh2{ font-size:13px; font-weight:600; }
+.note li{ margin:9px 0 0 18px; font-size:12.5px; color:var(--text-2); line-height:1.78; }
+.note li b{ color:var(--text-1); }
+
+@media (max-width:950px){ .grid2{ grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+<div class="page">
+
+  <div class="phead">
+    <div class="kicker">main / v14 · 2026-10-21</div>
+    <h1>笔记卡片的 header —— 要不要做成"样式"</h1>
+    <div class="sub">
+      现在头部是纯文字，跟正文同一平面。<b>快速滚动时看不出"这段是谁说的"</b>，得一行行读找 <code>#</code>。
+      <br>四种区分方式摆在一起对比，都按真实宽度 440px 画。
+      <div class="theme-bar">
+        <span>主题：</span>
+        <button data-mode="auto">自动</button><button data-mode="light">浅色</button><button data-mode="dark" class="on">深色</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ══════════ 现状 ══════════ -->
+  <section>
+    <div class="sec-h"><span class="sec-n">0</span><h2>现状 —— 没有分层</h2></div>
+    <div class="sec-sub">
+      <code>#煊</code> 和正文都是一个平面的文字。作者和时间都"飘"在内容上方。
+    </div>
+    <div class="drawer-demo">
+      <div class="note-item">
+        <div class="nh">
+          <span class="mk author me"><span class="sig">#</span>煊</span>
+          <span class="sp"></span><span class="ts">09:53</span>
+        </div>
+        <div class="nb">
+          <p>这条要补一句：<strong>恢复的时候回未分组</strong>，不是回原来的组。</p>
+          <p>因为删组之后那个组已经不存在了，回溯不了。</p>
+        </div>
+      </div>
+      <div class="note-item">
+        <div class="nh">
+          <span class="mk author"><span class="sig">#</span>阿呆</span>
+          <span class="sp"></span><span class="ts">10:12</span>
+        </div>
+        <div class="nb">
+          <p>已经在 v11 稿 §4 写了「删除的两种结果」，含这条：</p>
+          <ul><li>删 list ⇒ SET NULL，条目落「任务」</li><li>删 group ⇒ 列表回未分组</li></ul>
+        </div>
+      </div>
+    </div>
+    <div class="cap"><b>问题</b>：两条笔记的作者、时间、正文全在同一个视觉层，
+      <span class="bad">扫一眼分不出"哪段是谁写的"</span> —— 而这正是笔记卡片存在的意义。</div>
+  </section>
+
+  <!-- ══════════ A / B ══════════ -->
+  <section>
+    <div class="sec-h"><span class="sec-n">1</span><h2>A 淡底横带　vs　B 一条细线</h2></div>
+    <div class="sec-sub">
+      两个都是「把 header 和正文分开」，区别在<b>用面还是用线</b>。
+    </div>
+    <div class="grid2">
+      <div>
+        <div class="drawer-demo v-a">
+          <div class="note-item">
+            <div class="nh"><span class="mk author me"><span class="sig">#</span>煊</span><span class="sp"></span><span class="ts">09:53</span></div>
+            <div class="nb">
+              <p>这条要补一句：<strong>恢复的时候回未分组</strong>，不是回原来的组。</p>
+              <p>因为删组之后那个组已经不存在了，回溯不了。</p>
+            </div>
+          </div>
+          <div class="note-item">
+            <div class="nh"><span class="mk author"><span class="sig">#</span>阿呆</span><span class="sp"></span><span class="ts">10:12</span></div>
+            <div class="nb">
+              <p>已经在 v11 稿 §4 写了「删除的两种结果」：</p>
+              <ul><li>删 list ⇒ SET NULL</li><li>删 group ⇒ 回未分组</li></ul>
+            </div>
+          </div>
+        </div>
+        <div class="cap"><b>A · 淡底横带</b> —— header 铺底 + 下边框。<br>
+          <span class="dim">分区最明确，但卡片会变"重"。抽屉里可能十几张，每条都顶一条带子。</span><br>
+          <span class="bad">⚠️ 第一版我用 <code>--sunken-2</code> 做底色，实测跟卡片只差 5 个灰阶
+          （235 vs 240）—— <b>等于没画</b>。要真看出分区，底色必须比卡片亮一档（<code>--pane-2</code>）。
+          这就是"淡底"这条路的问题：<b>要看得见就得够对比，够对比就已经不淡了</b>。</span></div>
+      </div>
+
+      <div>
+        <div class="drawer-demo v-b">
+          <div class="note-item">
+            <div class="nh"><span class="mk author me"><span class="sig">#</span>煊</span><span class="sp"></span><span class="ts">09:53</span></div>
+            <div class="nb">
+              <p>这条要补一句：<strong>恢复的时候回未分组</strong>，不是回原来的组。</p>
+              <p>因为删组之后那个组已经不存在了，回溯不了。</p>
+            </div>
+          </div>
+          <div class="note-item">
+            <div class="nh"><span class="mk author"><span class="sig">#</span>阿呆</span><span class="sp"></span><span class="ts">10:12</span></div>
+            <div class="nb">
+              <p>已经在 v11 稿 §4 写了「删除的两种结果」：</p>
+              <ul><li>删 list ⇒ SET NULL</li><li>删 group ⇒ 回未分组</li></ul>
+            </div>
+          </div>
+        </div>
+        <div class="cap"><b>B · 一条细线</b> —— header 下方 <code>1px --border-soft</code>。<br>
+          <span class="dim">最轻，几乎不加重量。但区分度也最弱 —— 浅色主题下这条线要仔细看。</span></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══════════ C / D ══════════ -->
+  <section>
+    <div class="sec-h"><span class="sec-n">2</span><h2>C 作者 pill　vs　D 左侧竖条</h2></div>
+    <div class="sec-sub">
+      这两个不分区，而是<b>给"作者"这个元素单独加装饰</b> —— 时间还是散文字。
+    </div>
+    <div class="grid2">
+      <div>
+        <div class="drawer-demo v-c">
+          <div class="note-item">
+            <div class="nh"><span class="mk author me"><span class="sig">#</span>煊</span><span class="sp"></span><span class="ts">09:53</span></div>
+            <div class="nb">
+              <p>这条要补一句：<strong>恢复的时候回未分组</strong>，不是回原来的组。</p>
+              <p>因为删组之后那个组已经不存在了，回溯不了。</p>
+            </div>
+          </div>
+          <div class="note-item">
+            <div class="nh"><span class="mk author"><span class="sig">#</span>阿呆</span><span class="sp"></span><span class="ts">10:12</span></div>
+            <div class="nb">
+              <p>已经在 v11 稿 §4 写了「删除的两种结果」：</p>
+              <ul><li>删 list ⇒ SET NULL</li><li>删 group ⇒ 回未分组</li></ul>
+            </div>
+          </div>
+        </div>
+        <div class="cap"><b>C · 作者加 pill</b> —— 只有 <code>#名字</code> 有背景块和边框。<br>
+          <span class="dim">作者最醒目（一眼找到"谁说的"），但跟列表行的 <code>#作者</code>（纯文字）不一致了 ——
+          同一套符号在两个地方长两个样。</span></div>
+      </div>
+
+      <div>
+        <div class="drawer-demo v-d">
+          <div class="note-item me">
+            <div class="nh"><span class="mk author me"><span class="sig">#</span>煊</span><span class="sp"></span><span class="ts">09:53</span></div>
+            <div class="nb">
+              <p>这条要补一句：<strong>恢复的时候回未分组</strong>，不是回原来的组。</p>
+              <p>因为删组之后那个组已经不存在了，回溯不了。</p>
+            </div>
+          </div>
+          <div class="note-item">
+            <div class="nh"><span class="mk author"><span class="sig">#</span>阿呆</span><span class="sp"></span><span class="ts">10:12</span></div>
+            <div class="nb">
+              <p>已经在 v11 稿 §4 写了「删除的两种结果」：</p>
+              <ul><li>删 list ⇒ SET NULL</li><li>删 group ⇒ 回未分组</li></ul>
+            </div>
+          </div>
+        </div>
+        <div class="cap"><b>D · 左侧竖条</b> —— 我的笔记蓝条、agent 灰条。<br>
+          <span class="dim">扫一眼就知道"这段是我的"。但竖条在聊天/引用里通常代表 <b>引用别人的话</b> ——
+          语义会串（这里是"我写的"，不是"引用的"）。</span></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══════════ 混搭 ══════════ -->
+  <section>
+    <div class="sec-h"><span class="sec-n">3</span><h2>E 细线 + 时间淡一档</h2></div>
+    <div class="sec-sub">
+      <b>B 的线</b>（分区）+ 只把 <b>时间</b>调成更淡的灰（明确"这是元信息"），
+      作者保持纯文字 —— 不跟列表行的符号规矩打架。
+    </div>
+    <div class="grid2">
+      <div>
+        <div class="drawer-demo v-b">
+          <div class="note-item">
+            <div class="nh"><span class="mk author me"><span class="sig">#</span>煊</span><span class="sp"></span><span class="ts" style="color:var(--text-5);opacity:.75">09:53</span></div>
+            <div class="nb">
+              <p>这条要补一句：<strong>恢复的时候回未分组</strong>，不是回原来的组。</p>
+              <p>因为删组之后那个组已经不存在了，回溯不了。</p>
+            </div>
+          </div>
+          <div class="note-item">
+            <div class="nh"><span class="mk author"><span class="sig">#</span>阿呆</span><span class="sp"></span><span class="ts" style="color:var(--text-5);opacity:.75">10:12</span></div>
+            <div class="nb">
+              <p>已经在 v11 稿 §4 写了「删除的两种结果」：</p>
+              <ul><li>删 list ⇒ SET NULL</li><li>删 group ⇒ 回未分组</li></ul>
+            </div>
+          </div>
+        </div>
+        <div class="cap"><b>E · B + 时间再淡一档</b><br>
+          <span class="good">✓ 线做分区（不加重量）</span><br>
+          <span class="good">✓ 时间退到背景（它是"编号"不是"内容"）</span><br>
+          <span class="good">✓ 作者保持纯文字，跟列表行统一</span></div>
+      </div>
+
+      <div>
+        <div class="note">
+          <div class="nh2">E 的取舍</div>
+          <ul>
+            <li><b>为什么不用 A（淡底横带）</b>：抽屉里可能十几条笔记，
+                每条顶一条深色带子会让整个抽屉显得碎。线比面轻。</li>
+            <li><b>为什么不用 C（作者 pill）</b>：<code>#作者</code> 在列表行是纯文字，
+                在笔记卡片变成 pill ⇒ 同一个符号两副长相，规矩就散了。</li>
+            <li><b>为什么不用 D（左侧竖条）</b>：竖条在聊天/引用里代表"引用别人的话"，
+                而笔记是"我/agent 说的话"——语义会串。</li>
+            <li><b>为什么时间要更淡</b>：时间的作用是<b>排序参照</b>，不是给人读的信息。
+                它跟作者同等重量时，眼睛会两个都去读一遍。</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══════════ F ══════════ -->
+  <section>
+    <div class="sec-h"><span class="sec-n">4</span><h2>F 把 header 提到卡片<em>外面</em></h2></div>
+    <div class="sec-sub">
+      前四个方案都在"卡片内部"做文章。这一个换个思路：<b>header 不属于卡片，它是"谁说了这句话"的标签。</b>
+      正文才是卡片。
+    </div>
+    <div class="grid2">
+      <div>
+        <div class="drawer-demo v-f">
+          <div class="note-item">
+            <div class="nh"><span class="mk author me"><span class="sig">#</span>煊</span><span class="sp"></span><span class="ts" style="opacity:.75">09:53</span></div>
+            <div class="nb">
+              <p>这条要补一句：<strong>恢复的时候回未分组</strong>，不是回原来的组。</p>
+              <p>因为删组之后那个组已经不存在了，回溯不了。</p>
+            </div>
+          </div>
+          <div class="note-item">
+            <div class="nh"><span class="mk author"><span class="sig">#</span>阿呆</span><span class="sp"></span><span class="ts" style="opacity:.75">10:12</span></div>
+            <div class="nb">
+              <p>已经在 v11 稿 §4 写了「删除的两种结果」：</p>
+              <ul><li>删 list ⇒ SET NULL</li><li>删 group ⇒ 回未分组</li></ul>
+            </div>
+          </div>
+        </div>
+        <div class="cap"><b>F · header 在卡片外</b><br>
+          <span class="good">✓ 正文卡片更纯粹（它就是"话"本身）</span><br>
+          <span class="good">✓ 分区最彻底 —— 因为压根不在同一个盒子里</span><br>
+          <span class="good">✓ 天然支持"连续多条同一个人说的"（像聊天记录）</span></div>
+      </div>
+      <div>
+        <div class="note">
+          <div class="nh2">F 的取舍</div>
+          <ul>
+            <li><b>跟聊天记录同一个心智模型</b>：头像 + 昵称在气泡外，气泡里才是话。
+                用户已经会读这种东西了，不用教。</li>
+            <li><b>代价：卡片之间间距要变大</b>（header 占了地方），
+                一屏能看到的条数会少一点。</li>
+            <li>⚠️ 如果有<b>连续多条都是同一个人</b>说的，
+                可以考虑把后面的 header 省掉（只留时间）—— 但那是"再省一步"，
+                这一稿先不做。</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══════════ 汇总 ══════════ -->
+  <section>
+    <div class="sec-h"><span class="sec-n">5</span><h2>六种做法对照</h2></div>
+    <div class="tbl-wrap">
+      <table class="t">
+        <tr>
+          <th style="width:14%"></th><th style="width:22%">分区</th><th style="width:20%">视觉重量</th>
+          <th style="width:22%">跟列表行一致</th><th>风险</th>
+        </tr>
+        <tr>
+          <td><b>A 淡底横带</b></td><td>最明确</td><td>重</td><td>✓ 一致</td>
+          <td>十几条笔记 ⇒ 每条一条带子，抽屉显得碎</td>
+        </tr>
+        <tr>
+          <td><b>B 一条细线</b></td><td>有，但弱</td><td>最轻</td><td>✓ 一致</td>
+          <td>浅色主题下这条线几乎看不见</td>
+        </tr>
+        <tr>
+          <td><b>C 作者 pill</b></td><td>无</td><td>中</td><td class="n">✗ 不一致</td>
+          <td>同一个 <code>#作者</code> 两个地方两副长相</td>
+        </tr>
+        <tr>
+          <td><b>D 左侧竖条</b></td><td>无（整卡）</td><td>中</td><td>✓ 一致</td>
+          <td>竖条语义 = "引用别人的话"，会串</td>
+        </tr>
+        <tr>
+          <td><b>E = B + 时间更淡</b></td><td>有（线）</td><td>轻</td><td>✓ 一致</td>
+          <td>没有额外风险</td>
+        </tr>
+        <tr style="background:var(--ok-bg)">
+          <td><b>F header 在卡片外</b></td><td>最彻底</td><td>轻（但占地方）</td><td>✓ 一致</td>
+          <td>卡片间距要变大，一屏少看一两条</td>
+        </tr>
+      </table>
+    </div>
+  </section>
+
+  <!-- ══════════ 待拍 ══════════ -->
+  <section>
+    <div class="sec-h"><span class="sec-n">6</span><h2>待拍</h2></div>
+    <div class="note" style="margin-top:0">
+      <div class="nh2">要你选一个</div>
+      <ul>
+        <li><b>A</b> · 淡底横带 —— 分区最强，但卡片会变重</li>
+        <li><b>B</b> · 一条细线 —— 最轻</li>
+        <li><b>C</b> · 作者 pill —— 作者最醒目，但跟列表行不一致</li>
+        <li><b>D</b> · 左侧竖条 —— 用颜色区分"我的/agent 的"，但语义会串</li>
+        <li><b>E</b> · B + 时间再淡一档 —— 稳，但区分度也就一般</li>
+        <li><b>F</b> · header 提到卡片外 —— <b>我倾向这个</b>（分区最彻底，且跟聊天记录同一个心智模型）</li>
+      </ul>
+      <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border-soft);font-size:12.5px;color:var(--text-2);line-height:1.8">
+        <b style="color:var(--accent)">也可以组合</b>：比如 A + E（横带 + 时间淡），
+        或者 D + B（竖条 + 细线）。你说了我照做。
+      </div>
+    </div>
+  </section>
+
+</div>
+
+<script>
+  const root = document.documentElement;
+  document.querySelectorAll('.theme-bar button[data-mode]').forEach(b => {
+    b.addEventListener('click', () => {
+      document.querySelectorAll('.theme-bar button[data-mode]').forEach(x => x.classList.remove('on'));
+      b.classList.add('on');
+      const m = b.dataset.mode;
+      if (m === 'auto') root.removeAttribute('data-theme');
+      else root.setAttribute('data-theme', m);
+    });
+  });
+</script>
+</body>
+</html>
