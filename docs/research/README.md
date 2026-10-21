@@ -105,9 +105,12 @@ docs/research/
 | 2026-10-13 | `market/` | [活体案例 aredink.com](market/2026-10-13-aredink-case.md) | 注册资本 50 万 / 社保 0 人 / 只持营业执照，在卖 ¥23.99 月会员 —— 标准路径是通的 |
 | 2026-10-13 | `legal/` | [DeepSeek 商用条款](legal/2026-10-13-deepseek-upstream-terms.md) | 明文允许「应用集成、服务外部用户」；禁止「转售 API 能力本身」 |
 | 2026-10-13 | `legal/` | [中国合规三条线](legal/2026-10-13-china-compliance-three-lines.md) | 电信业务自营只需备案；生成式 AI 走「登记」；支付只要商户号 |
+| 2026-10-20 | `market/` | [影策：开源 + 供给侧赞助 + 白标下游](market/2026-10-20-yingce-oss-sponsor-model.md) | MIT 全开源不卖软件，靠 **9 家模型/API 供应商赞助**（含 UTM 渠道分成证据）+ 下游白标客户活着；护城河在 74 个 skill 不在 UI；⚠️ 转售条款是抄这条路的最大风险 |
 | 2026-10-19 | `tech/` | [Thunderbird ISPDB / autoconfig](tech/2026-10-19-thunderbird-autoconfig-ispdb.md) | 解决「配置发现」不解决「认证」：填邮箱地址 ⇒ 自动给 IMAP/SMTP 配置，省掉裸表单 |
 | 2026-10-19 | `tech/` | [md 邮件的渲染管线](tech/2026-10-19-md-email-render-pipeline.md) | 邮件不能外链 CSS；写一份主题 CSS + 发送前 premailer 内联，实测全通 |
+| 2026-10-20 | `tech/` | [予物创作画布技术溯源](tech/2026-10-20-yuwu-canvas-trace.md) | **予物 = MIT 开源的「影策」`ddcat-ai/open-ai-canvas` 的白标实例，就是开源二创**（线上 bundle 逐字命中仓库源码）；Agent 内核是 **pi**，74 个内置 skill；**B站 updream 与影策零代码重合，是独立实现**（本文件第一版结论错误，已重写，错误分析保留在 §8） |
 | 2026-10-21 | `tech/` | [影策 open-ai-canvas —— AIGC 画布工作台的外部实现](tech/2026-10-21-aigc-canvas-workbench.md) | 已有 41 万行 Go+React 的「AI 内容工厂」，画布只是最薄前台；内核极简（节点 8 字段/18 类型/26 协议/线性快照×20），审批能力做过但没做成门禁，agent 写入代码齐全但 README 写「只读」 |
+| 2026-10-21 | `tech/` | [跨 webview 通道实测](tech/2026-10-21-cross-webview-channel-bench.md) | 同源多 `WebviewWindow` 之间 **BroadcastChannel 可用**，比过 Rust 转发快 2×（延迟）~7×（吞吐）；**20KB × 100 条时 Rust 通道全丢**，BC 仍 0.23ms/条 —— 印证根因是 `emit` 内部 eval 新生成的 JS 源码。⚠️ 跨源 iframe 那层未测 |
 
 ## 7. 与 business.md 的关系（2026-10-19 拆分完成）
 
