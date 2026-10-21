@@ -529,6 +529,11 @@ export const MOCK_PLATFORM_TOOLS: ToolDescriptor[] = [
     },
   },
   {
+    name: "legion_todo_groups",
+    description: "看目录结构：有哪些分组、每个分组下有哪些列表、哪些列表没有分组。",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
     name: "legion_todo_add",
     description: "新建一条待办。",
     inputSchema: {

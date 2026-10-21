@@ -175,6 +175,60 @@ pub fn tools() -> Vec<ToolDescriptor> {
             })),
             ui_resource: None,
         },
+        ToolDescriptor {
+            name: "legion_todo_groups".to_string(),
+            description: Some(
+                "看**目录结构**：有哪些分组、每个分组下有哪些列表、哪些列表没有分组。\n\
+                 \n\
+                 ## 什么时候用（**这个比看起来重要**）\n\
+                 \n\
+                 · 用户说「给**产品设计**加一条」⇒ 你得先知道它的 `listId`\n\
+                 · 用户问「哪个列表最空 / 最满」⇒ `openCount` 直接告诉你\n\
+                 · 你要放一条待办，但不确定该放哪个列表\n\
+                 \n\
+                 ⚠️ **`legion_todo_list` 返回的条目里只有 `listName`，没有列表 id**。\n\
+                 要往某个列表里放东西，必须先从这里拿到 id。\n\
+                 \n\
+                 ⚠️ **空列表在这里看得见，在 `legion_todo_list` 里看不见**\n\
+                 （那边只回条目，空列表不产生任何条目）。\n\
+                 \n\
+                 ## 返回（统一信封）\n\
+                 \n\
+                 ```\n\
+                 {\n\
+                   groups: [\n\
+                     { id, name, lists: [{ id, name, openCount }] }\n\
+                   ],\n\
+                   ungrouped: [{ id, name, openCount }],   // ⚠️ 没归组的列表\n\
+                   status: { groupTotal, listTotal, ungroupedLists, emptyLists },\n\
+                   changed: []\n\
+                 }\n\
+                 ```\n\
+                 \n\
+                 ⚠️ **`ungrouped` 一定要看** —— 用户新建的列表默认就在这儿。\n\
+                 「没有组」不是什么特殊状态，就是「还没归组」。\n\
+                 \n\
+                 ⚠️ 组的 `lists` 是**空数组**说明这个组分好了但还没放列表，\n\
+                 不是「读不到」。\n\
+                 \n\
+                 ## ⚠️ 只能读，不能改\n\
+                 \n\
+                 建组 / 改名 / 移动 / 删 —— **这些不是工具，是用户自己的界面**。\n\
+                 别答应「我帮你建个分组」，你结构上做不到。\n\
+                 \n\
+                 ## 什么时候不用它\n\
+                 \n\
+                 · 想知道「有多少待办」⇒ 用 `legion_todo_status`（那个是计数）\n\
+                 · 想找某条待办 ⇒ 用 `legion_todo_list`（那个是条目）"
+                    .to_string(),
+            ),
+            input_schema: Some(serde_json::json!({
+                "type": "object",
+                "properties": {}
+                // 无参数：目录结构就那一份，没什么可筛的
+            })),
+            ui_resource: None,
+        },
         // ══════════════════════════════════════════════════════════
         // 写
         // ══════════════════════════════════════════════════════════
@@ -423,13 +477,13 @@ pub fn tools() -> Vec<ToolDescriptor> {
 mod tests {
     use super::*;
 
-    /// ⭐ 8 个工具，名字全对、不重名、都有 schema。
+    /// ⭐ 9 个工具，名字全对、不重名、都有 schema。
     ///
     /// 这条测试防的是**加工具时手滑**（复制粘贴忘改名字 ⇒ 两个同名工具）。
     #[test]
-    fn eight_todo_tools_with_unique_names_and_schema() {
+    fn nine_todo_tools_with_unique_names_and_schema() {
         let ts = tools();
-        assert_eq!(ts.len(), 8, "接口定稿是 8 个");
+        assert_eq!(ts.len(), 9, "8 个 + groups（2026-10-21 补的）");
 
         let mut names: Vec<&str> = ts.iter().map(|t| t.name.as_str()).collect();
         names.sort_unstable();
@@ -462,6 +516,7 @@ mod tests {
         assert!(req("legion_todo_list").is_empty(), "list 可以空参");
         assert!(req("legion_todo_my").is_empty(), "my 可以空参");
         assert!(req("legion_todo_status").is_empty(), "status 可以空参");
+        assert!(req("legion_todo_groups").is_empty(), "groups 可以空参（结构就那一份）");
         assert_eq!(req("legion_todo_add"), vec!["content"]);
         assert_eq!(req("legion_todo_update"), vec!["id"]);
         assert_eq!(req("legion_todo_note"), vec!["id", "body"]);

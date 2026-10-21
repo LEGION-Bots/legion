@@ -196,6 +196,66 @@ pub struct TodoItem {
     pub group_name: Option<String>,
 }
 
+/// ⭐ **目录树**：分组 + 各自的列表 + **散落的列表**（`legion_todo_groups` 的数据源）。
+///
+/// ## 为什么这个返回树形，而 `legion_todo_list` 返回平铺
+///
+/// 两个 tool 回答的是**不同的问题**：
+///
+/// | | `legion_todo_list` | `legion_todo_groups` |
+/// |---|---|---|
+/// | 问 | 「**有哪些事**」 | 「**事放在哪儿**」 |
+/// | 筛条件 | 有（status/assignee/…） | 无 |
+/// | 树形合适吗 | ❌ 筛完变**空壳森林** | ✅ **结构本身就是答案** |
+///
+/// 判据：**树形只在「问结构」时成立**。查条目时树形只会让人多走一层。
+///
+/// ## ⚠️ `ungrouped` 不能丢
+///
+/// 「没有组」和「未分组」是**同一件事**（煊 2026-10-21：「因为没 group
+/// = 未分组，一样能看到」）。所以不另开一个「未分组组」，
+/// 而是平铺在 `ungrouped` 这一栏。
+///
+/// 丢了它的后果：用户新建的列表（还没归组）在 agent 眼里**根本不存在**。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TodoTree {
+    /// 有归属的组（**可能 `lists` 是空的** —— 刚建的组，下面还没放列表）
+    pub groups: Vec<TodoGroupNode>,
+    /// 没有组 / 组的 id 已失效的列表 —— ⚠️ 必须有这一栏
+    pub ungrouped: Vec<TodoListBrief>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TodoGroupNode {
+    pub id: String,
+    pub name: String,
+    /// ⚠️ **空数组是正常值**（刚建的组就是这样），不是「没数据」
+    pub lists: Vec<TodoListBrief>,
+}
+
+/// 列表的**精简视图** —— 只给 agent 真正用得上的三样。
+///
+/// ## ⚠️ 为什么不直接返回 `TodoList`
+///
+/// `TodoList` 有 `sortOrder` / `createdAt` / `groupId`，对 agent 全是噪音
+/// （排序后端已经做了，`groupId` 在外层已经表达了）。
+/// 20 个列表 ⇒ 60 个它永远不会读的字段。
+///
+/// 判据：**这是 API 契约，该按「消费者需要什么」裁**，不是把内部结构直接倒出去。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TodoListBrief {
+    pub id: String,
+    pub name: String,
+    /// 这个列表里**还没做完**的条目数（`pending` + `doing`）
+    ///
+    /// ⭐ 这就是「态势」：agent 看列表时就该知道「哪个列表最满、哪个是空的」，
+    /// 不用它再逐个去查。
+    pub open_count: i64,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TodoStats {

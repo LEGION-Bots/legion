@@ -21,8 +21,8 @@
 //! `v1` 一次性把三张表建好。将来加字段走 `v2`（`ALTER TABLE`），**不跳版**。
 
 use super::domain::todo::{
-    new_id, now, TodoGroup, TodoItem, TodoItemInput, TodoItemPatch, TodoList, TodoNote, TodoQuery,
-    TodoStats, TodoStatus,
+    new_id, now, TodoGroup, TodoGroupNode, TodoItem, TodoItemInput, TodoItemPatch, TodoList,
+    TodoListBrief, TodoNote, TodoQuery, TodoStats, TodoStatus, TodoTree,
 };
 use super::db::{Db, DbError};
 use rusqlite::{params, OptionalExtension, Row};
@@ -439,6 +439,57 @@ pub fn lists(db: &Db) -> Result<Vec<TodoList>, DbError> {
         // 只写前一个的话，废纸篓里的列表会照样出现在左树里（写这条测试时真踩到了）
         let rows = stmt.query_map([TRASH_GROUP_ID], row_to_list)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    })
+}
+
+/// 组装目录树（`legion_todo_groups` 的数据源）。
+///
+/// ## ⚠️ 归桶规则跟前端 `buildTree()` **必须一致**
+///
+/// 前端 `model.ts` 里有一份同样逻辑（画左树用）。两份实现必然要人工对齐，
+/// 所以规则写死在这里，改的时候两边一起改：
+///
+/// 1. `group_id` 为空 ⇒ 未分组
+/// 2. `group_id` **指向一个已不存在的组** ⇒ 也算未分组
+///    （组被删了但列表还在 —— 不能让它凭空消失）
+/// 3. 顺序沿用 `groups()` / `lists()` 各自查出来的顺序（它们已经排好）
+pub fn tree(db: &Db) -> Result<TodoTree, DbError> {
+    let gs = groups(db)?;
+    let ls = lists(db)?;
+
+    let known: std::collections::HashSet<&str> = gs.iter().map(|g| g.id.as_str()).collect();
+    let mut by_group: std::collections::HashMap<String, Vec<TodoListBrief>> =
+        std::collections::HashMap::new();
+    let mut ungrouped: Vec<TodoListBrief> = Vec::new();
+
+    for l in ls {
+        let brief = TodoListBrief {
+            id: l.id.clone(),
+            name: l.name.clone(),
+            open_count: l.open_count,
+        };
+        match l.group_id.as_deref() {
+            // 规则 ①②：有组且组还活着 ⇒ 归组；否则 ⇒ 未分组
+            Some(gid) if known.contains(gid) => {
+                by_group.entry(gid.to_string()).or_default().push(brief);
+            }
+            _ => ungrouped.push(brief),
+        }
+    }
+
+    Ok(TodoTree {
+        groups: gs
+            .into_iter()
+            .map(|g| {
+                let lists = by_group.remove(&g.id).unwrap_or_default();
+                TodoGroupNode {
+                    id: g.id,
+                    name: g.name,
+                    lists,
+                }
+            })
+            .collect(),
+        ungrouped,
     })
 }
 
@@ -1317,6 +1368,53 @@ mod tests {
         assert_eq!(after.lists, 0, "活着列表数不该包含废纸篓里的");
         assert!(item(&db, &in_trash.id).unwrap().is_some(), "软删除：条目数据还在");
         let _ = a;
+    }
+
+    /// ⭐ `tree()` —— `legion_todo_groups` 的数据源。
+    ///
+    /// 钉四件事（前两条是**真会出事**的）：
+    /// ① 未分组的列表**不能消失**（丢了 ⇒ agent 眼里那个列表不存在）
+    /// ② 组被删了但列表还在 ⇒ 算未分组，**不能凭空消失**
+    /// ③ 空组要出现（刚建的组下面还没有列表，但它是存在的）
+    /// ④ openCount 只数没做完的（pending + doing），done/cancelled 不算
+    #[test]
+    fn tree_keeps_orphans_and_empty_groups() {
+        let db = fresh();
+
+        let g1 = create_group(&db, "工作").unwrap();
+        let l_in = create_list(&db, "组里的", Some(&g1.id)).unwrap();
+        let l_free = create_list(&db, "散装", None).unwrap();
+
+        // ④ openCount：3 条里只有 2 条没做完
+        let a = create_item(&db, input("甲", Some(&l_in.id))).unwrap();
+        let b = create_item(&db, input("乙", Some(&l_in.id))).unwrap();
+        let c = create_item(&db, input("丙", Some(&l_in.id))).unwrap();
+        update_item(&db, &c.id, TodoItemPatch { status: Some(TodoStatus::Done), ..Default::default() }).unwrap();
+
+        let t = tree(&db).unwrap();
+
+        // ① 未分组的在 ungrouped 里
+        assert_eq!(t.ungrouped.len(), 1, "未分组的列表必须出现在 ungrouped");
+        assert_eq!(t.ungrouped[0].name, "散装");
+
+        // ③ 空组照样出现
+        let g2 = create_group(&db, "空组").unwrap();
+        let t2 = tree(&db).unwrap();
+        let empty = t2.groups.iter().find(|g| g.id == g2.id).expect("空组必须出现");
+        assert!(empty.lists.is_empty(), "空组的 lists 是空数组（正常值，不是没数据）");
+
+        // ④ openCount 只数未做完
+        let g = t2.groups.iter().find(|g| g.id == g1.id).unwrap();
+        assert_eq!(g.lists[0].open_count, 2, "3 条里 done 了 1 条 ⇒ open 是 2");
+
+        // ② 组被删 ⇒ 它的列表掉进 ungrouped，不能消失
+        delete_group(&db, &g1.id).unwrap();
+        let t3 = tree(&db).unwrap();
+        let names: Vec<&str> = t3.ungrouped.iter().map(|l| l.name.as_str()).collect();
+        assert!(names.contains(&"组里的"), "组被删后，它的列表必须出现在 ungrouped：{names:?}");
+        assert_eq!(t3.ungrouped.len(), 2);
+
+        let _ = (a, b, l_free);
     }
 
     #[test]
