@@ -44,7 +44,6 @@
   } from "./model";
   import { todoStore, type TodoSelection } from "./store.svelte";
   import {
-    EDIT_ICON,
     GROUP_ICON,
     LIST_ICON,
     NEW_GROUP_ICON,
@@ -159,7 +158,7 @@
    *
    * ## ⚠️ 这个字段是为了修一个**真实交互才暴露的 bug**（2026-10-19 慢通道实测）
    *
-   * 现象：点 ✎ / 双击列表，**输入框闪一下就没了**（肉眼看不见），
+   * 现象：点标题 / 双击列表，**输入框闪一下就没了**（肉眼看不见），
    * 表现为「点了没反应」。
    *
    * 原因：真实的鼠标点击之后，**浏览器会做它的默认焦点处理** ——
@@ -169,7 +168,7 @@
    *
    * 实测时序（Chromium 内部只有 3ms，人眼完全看不到）：
    * ```
-   * click on BUTTON.title-edit
+   * click on BUTTON.ct        ← 标题（点它进编辑态）
    * 出现 .title-input
    * focusin  ← 聚焦成功
    * blur     ← 1ms 后立刻失焦
@@ -1141,20 +1140,28 @@
             use:focusOnMount={renaming?.focus === "title"}
           />
         {:else}
-          <span class="ct">{currentTitle}</span>
+          <!--
+            ⭐ 标题本身就是编辑入口（煊 2026-10-21）——
+            跟详情抽屉的标题编辑**同一套交互**：点文字就改，不要 ✎ 图标。
+
+            ⚠️ 为什么删掉 ✎：抽屉里点标题就能改，这里却要多点一个小图标 ——
+               同一个动作在两个地方两种操作方式，那才是真正的割裂。
+               图标还占 22px + 一笔 SVG 资源，换来的信息量是零
+               （用户看到标题就知道那是什么，不需要图标提醒"这能改"）。
+
+            ⚠️ 只有**列表**能改名 —— 智能视图（任务/重要…）是预置 query，没有名字可改。
+          -->
           {#if currentListId}
-            <!-- ⭐ `onmousedown` preventDefault = **阻止浏览器转移焦点**（治本）：
-                 button 被换成 input 之后浏览器会把焦点移到别处 ⇒ input 立刻 blur ⇒ 闪退。
-                 列表行那边不能这么干（会干扰拖拽），那边靠 onRenameBlur 的保护期兜底。 -->
             <button
-              class="title-edit"
+              class="ct"
               onmousedown={(e) => e.preventDefault()}
               onclick={() => beginRename("list", currentListId!, currentTitle, "title")}
               title={t().todo.actions.renameList}
-              aria-label={t().todo.actions.renameList}
             >
-              {@html EDIT_ICON}
+              {currentTitle}
             </button>
+          {:else}
+            <span class="ct">{currentTitle}</span>
           {/if}
         {/if}
         {#if countText}<span class="cc">{countText}</span>{/if}
@@ -2026,50 +2033,35 @@
   }
 
   /**
-   * 内容区标题旁的 ✎ 按钮 —— **flat**：无底无边，平时很淡。
+   * 标题编辑态。
    *
-   * ⚠️ 它常驻在标题旁边，做得太重会跟标题抢视觉重量。
-   * 但要保证**可发现**（`.55` 而不是 `.3`）—— 太淡等于没有这个功能。
+   * ⚠️ **跟详情抽屉的 `.d-title-input` 用同一套样式规则**（TodoDrawer.svelte）：
+   * 边框 `--accent` 实色 / 圆角 5px / `padding: 2px 6px` + `margin: -2px -6px`。
+   * 同一个动作（编辑标题）在两个地方两副长相，用户会觉得是两套东西。
+   * 那边改了这边也要改。
+   *
+   * ⚠️ **但字号必须跟随各自的标题**，不能硬抄对方的数值：
+   * 面板标题 15px / 抽屉标题 14px。硬抄会导致切换时字号跳。
+   * （实测踩到：这里原来用 `--fs-title` = 12.5px，而 `.ct` 是 15px ⇒ 一跳就跳 2.5px）
+   *
+   * ⚠️ `padding` + **负 margin** 是配套的：让输入框的**文字位置**跟静态标题
+   * 完全重合，切换时不跳（只多出一圈边框）。少了负 margin，标题会往右挪。
+   * ⚠️ 边框用 `--accent` 实色，不是 `--accent-line`（淡的）——
+   * 编辑态要明确"现在在改"，淡了就看不出。
    */
-  .title-edit {
-    flex: 0 0 auto;
-    display: grid;
-    place-items: center;
-    width: 22px;
-    height: 22px;
-    padding: 0;
-    border: 0;
-    border-radius: var(--r-sm);
-    background: transparent;
-    color: var(--text-3);
-    opacity: 0.55;
-    cursor: pointer;
-    transition: opacity 120ms ease, background 120ms ease;
-  }
-
-  .title-edit:hover {
-    opacity: 1;
-    background: var(--hover);
-    color: var(--text-1);
-  }
-
-  .title-edit :global(svg) {
-    width: 14px;
-    height: 14px;
-  }
-
-  /** 内容区标题的改名输入框：跟标题同样的字号/字重，看起来就是"标题变成可编辑" */
   .title-input {
     flex: 0 1 auto;
     min-width: 80px;
     max-width: 320px;
-    padding: 1px 6px;
-    border: 1px solid var(--accent-line);
-    border-radius: var(--r-sm);
+    padding: 2px 6px;
+    margin: -2px -6px;
+    border: 1px solid var(--accent);
+    border-radius: 5px;
     background: var(--sunken);
     color: var(--text-1);
     font: inherit;
-    font-size: var(--fs-title);
+    /* ⚠️ 15px 必须跟 `.ct` 一致 —— 用 --fs-title(12.5) 会比静态小 2.5px */
+    font-size: 15px;
     font-weight: var(--fw-strong);
     outline: none;
   }
@@ -2152,9 +2144,40 @@
     flex: 1;
   }
 
+  /**
+   * 内容区标题。
+   *
+   * ⚠️ 有列表时它是 `<button>`（点它进编辑态），所以必须**重置按钮默认样式** ——
+   * 否则会得到"居中 + 自带内边距 + 系统字体"的按钮，跟原来的标题长得不一样。
+   *
+   * ⚠️ `cursor: text` 不是 `pointer`：点下去是**变成输入框**，
+   * 手感上更像"点文字开始编辑"，不像"点按钮执行动作"（跟抽屉标题一致）。
+   */
   .ct {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--text-1);
+    font: inherit;
     font-size: 15px;
     font-weight: var(--fw-strong);
+    text-align: left;
+    border-radius: 4px;
+  }
+
+  button.ct {
+    cursor: text;
+  }
+
+  /* hover 给一点点底 —— 让"这里能点"是可发现的，但不打扰 */
+  button.ct:hover {
+    background: var(--hover);
+    box-shadow: 0 0 0 3px var(--hover);
+  }
+
+  button.ct:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
   }
 
   .cc {
