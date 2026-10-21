@@ -264,6 +264,12 @@ code{ font-family:var(--font-mono); font-size:11.5px; }
 .d-field .caret{ color:var(--text-5); font-size:10px; opacity:0; }
 .d-field:hover .caret{ opacity:1; }
 
+/* ⚠️ 状态这一行**只读** —— 不给 ▾、不 hover 高亮，明确"这里改不了"
+   （MS To Do 也是：状态只能在列表里点圆圈改） */
+.d-field.ro{ cursor:default; }
+.d-field.ro:hover{ background:transparent; }
+.d-field.ro .muted{ color:var(--text-5); font-size:10px; }
+
 .d-sep{ height:1px; background:var(--border-soft); margin:8px 16px; }
 
 /* 笔记区 */
@@ -496,7 +502,7 @@ table.t td.y{ color:var(--ok); } table.t td.n{ color:var(--danger); }
                         <button class="x">✕</button>
                       </div>
                       <div class="d-meta">
-                        <div class="d-field"><span class="k">状态</span><span class="v">进行中 · 阿呆在做</span><span class="caret">▾</span></div>
+                        <div class="d-field ro"><span class="k">状态</span><span class="v">进行中 · 阿呆在做</span></div>
                         <div class="d-field"><span class="k">截止</span><span class="v">今天 <span style="color:var(--text-5)">· 2026-10-21</span></span><span class="caret">▾</span></div>
                         <div class="d-field"><span class="k">归属</span><span class="v"><span class="mk assignee" style="font-size:11px"><span class="sig">@</span>阿呆</span></span><span class="caret">▾</span></div>
                         <div class="d-field"><span class="k">标签</span><span class="v"><span class="tag" style="font-size:10.5px">设计稿</span><span class="tag" style="font-size:10.5px">v10</span><span class="tag" style="font-size:10.5px;color:var(--text-5);border-style:dashed">+ 添加</span></span></div>
@@ -557,7 +563,7 @@ table.t td.y{ color:var(--ok); } table.t td.n{ color:var(--danger); }
                 <button class="x">✕</button>
               </div>
               <div class="d-meta">
-                <div class="d-field"><span class="k">状态</span><span class="v">进行中 · 阿呆在做</span><span class="caret">▾</span></div>
+                <div class="d-field ro"><span class="k">状态</span><span class="v">进行中 · 阿呆在做</span></div>
                 <div class="d-field"><span class="k">截止</span><span class="v">今天</span><span class="caret">▾</span></div>
                 <div class="d-field"><span class="k">归属</span><span class="v"><span class="mk assignee" style="font-size:11px"><span class="sig">@</span>阿呆</span></span><span class="caret">▾</span></div>
                 <div class="d-field"><span class="k">标签</span><span class="v"><span class="tag" style="font-size:10.5px">设计稿</span><span class="tag" style="font-size:10.5px;color:var(--text-5);border-style:dashed">+ 添加</span></span></div>
@@ -597,9 +603,11 @@ table.t td.y{ color:var(--ok); } table.t td.n{ color:var(--danger); }
     <div class="legends">
       <div class="legend"><b>① 头（钉住）</b>标题 + ✕。<b>标题就是标题，不是输入框</b> —— 点它才进编辑态
         （不然一进来光标就在闪，像在催你改）。</div>
-      <div class="legend"><b>② 元信息（钉住 · 可改）</b>状态 / 截止 / 归属 / 标签 / 记录。
+      <div class="legend"><b>② 元信息（钉住 · 部分可改）</b>状态 / 截止 / 归属 / 标签 / 记录。
         hover 整行才出现小箭头 <code>▾</code> —— 平时它看着就是<b>一行字</b>，不是五个表单控件。
-        ⚠️ 这正是 MS To Do 简练的原因：<b>能改，但不像表单</b>。</div>
+        ⚠️ 这正是 MS To Do 简练的原因：<b>能改，但不像表单</b>。<br>
+        ⚠️ <b>但「状态」这一行不可改</b>（只读，不画 ▾）—— 状态只能在列表里点圆圈改。
+        MS To Do 也是这么做的。判据：<b>已经在别处养成的习惯，不要在新地方再教一遍。</b></div>
       <div class="legend good"><b>③ 笔记（唯一滚动的区域）</b>每条一张卡片：<b>谁写的 + 时间</b>在头，正文渲染 md。
         ⚠️ <b>链接渲染成卡片</b>（issue #15 定案：md + link 卡片，不加任何结构化产出字段）。</div>
       <div class="legend"><b>④ 底（钉住）</b>追加笔记的输入框。<b>永远在</b> —— 这是抽屉里最高频的动作。
@@ -621,7 +629,7 @@ table.t td.y{ color:var(--ok); } table.t td.n{ color:var(--danger); }
           <div style="height:380px;display:flex;flex-direction:column;background:var(--pane-2);border-radius:0">
             <div class="d-head"><div class="grow"><div class="d-title">买猫粮</div></div><button class="x">✕</button></div>
             <div class="d-meta">
-              <div class="d-field"><span class="k">状态</span><span class="v">待办</span><span class="caret">▾</span></div>
+              <div class="d-field ro"><span class="k">状态</span><span class="v">待办</span><span class="muted">· 在列表里点圆圈改</span></div>
               <div class="d-field"><span class="k">截止</span><span class="v empty">设置日期</span><span class="caret">▾</span></div>
               <div class="d-field"><span class="k">归属</span><span class="v empty">指派给…</span><span class="caret">▾</span></div>
               <div class="d-field"><span class="k">标签</span><span class="v"><span class="tag" style="font-size:10.5px;color:var(--text-5);border-style:dashed">+ 添加</span></span></div>
@@ -647,7 +655,7 @@ table.t td.y{ color:var(--ok); } table.t td.n{ color:var(--danger); }
               <button class="x">✕</button>
             </div>
             <div class="d-meta">
-              <div class="d-field"><span class="k">状态</span><span class="v" style="color:var(--ok)">已完成 · 10月20日</span><span class="caret">▾</span></div>
+              <div class="d-field ro"><span class="k">状态</span><span class="v" style="color:var(--ok)">已完成 · 10月20日</span></div>
               <div class="d-field"><span class="k">归属</span><span class="v"><span class="mk assignee me" style="font-size:11px"><span class="sig">@</span>煊</span></span><span class="caret">▾</span></div>
             </div>
             <div class="d-sep"></div>
@@ -673,7 +681,7 @@ table.t td.y{ color:var(--ok); } table.t td.n{ color:var(--danger); }
           <div style="height:380px;display:flex;flex-direction:column;background:var(--pane-2);border-radius:0;position:relative">
             <div class="d-head"><div class="grow"><div class="d-title">检查 todo 表的外键级联会不会误删</div></div><button class="x">✕</button></div>
             <div class="d-meta">
-              <div class="d-field"><span class="k">状态</span><span class="v">待办</span><span class="caret">▾</span></div>
+              <div class="d-field ro"><span class="k">状态</span><span class="v">待办</span><span class="muted">· 在列表里点圆圈改</span></div>
               <div class="d-field"><span class="k">截止</span><span class="v overdue">昨天 · 已过期</span><span class="caret">▾</span></div>
             </div>
             <div class="d-sep"></div>
@@ -703,7 +711,7 @@ table.t td.y{ color:var(--ok); } table.t td.n{ color:var(--danger); }
               <button class="x">✕</button>
             </div>
             <div class="d-meta">
-              <div class="d-field"><span class="k">状态</span><span class="v" style="color:var(--text-4)">已取消</span><span class="caret">▾</span></div>
+              <div class="d-field ro"><span class="k">状态</span><span class="v" style="color:var(--text-4)">已取消</span></div>
             </div>
             <div class="d-sep"></div>
             <div class="d-notes">
@@ -850,8 +858,10 @@ table.t td.y{ color:var(--ok); } table.t td.n{ color:var(--danger); }
         <li><b>② 宽度 440px</b>，从右侧滑入。</li>
         <li><b>③ 四块结构</b>：头（钉住）/ 元信息（钉住，看着像一行字，hover 才有 ▾）/ 笔记（唯一滚动）/ 底（钉住，追加笔记）。</li>
         <li><b>④ 焦点陷阱是硬要求</b>：Tab 循环在抽屉内、打开时焦点落抽屉、关闭后焦点回原行。</li>
-        <li><b>⑤ 点列表别的行不切换</b>（被遮罩挡住）—— 这是抽屉相对真栏的核心收益。</li>
-        <li><b>⑥ 笔记的链接渲染成卡片</b>（issue #15 定案：md + link，不加结构化产出字段）。</li>
+        <li><b>⑤ 状态只读</b>：抽屉里不给改状态的入口（MS To Do 也不给）。
+            截止 / 归属 / 标签可以改，状态回列表点圆圈。</li>
+        <li><b>⑥ 点列表别的行不切换</b>（被遮罩挡住）—— 这是抽屉相对真栏的核心收益。</li>
+        <li><b>⑦ 笔记的链接渲染成卡片</b>（issue #15 定案：md + link，不加结构化产出字段）。</li>
       </ul>
       <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border-soft)">
         <div style="font-size:12.5px;font-weight:600;color:var(--accent)">待拍</div>
@@ -860,8 +870,12 @@ table.t td.y{ color:var(--ok); } table.t td.n{ color:var(--danger); }
               而 §7 说了 issue #15 的定案要求这个。我倾向<b>加</b>，但旧数据补什么值要你确认。</li>
           <li><b>B. 写笔记时点遮罩，保留草稿还是弹确认？</b> 我倾向<b>保留草稿</b>（下次打开还在），
               因为抽屉是"临时看一眼"，弹确认太重。</li>
-          <li><b>C. 抽屉里要不要能改「状态」？</b> 我倾向<b>能</b>（点状态那行弹个小菜单：待办 / 进行中 / 已完成）。
-              ⚠️ <b>但不给「已取消」</b> —— 那个搁置了（issue #19）。</li>
+          <li><b>C. 抽屉里要不要能改「状态」？ → 已定：<b>不能</b>（选 B）</b>
+              煊 2026-10-21：「其实 MS To Do 也不能抽屉里改状态 😂 用户只能在 todo-list 里点小圆圈」。
+              <br>⇒ <b>抽屉里「状态」是只读的</b>：不画 <code>▾</code>、不 hover 高亮，
+              空的时候补一句灰字「在列表里点圆圈改」。<br>
+              判据：<b>已经在别处养成的习惯，不要在新地方再教一遍</b>——
+              多一个入口就是多一个要学的东西，还多一处可能不同步的状态。</li>
           <li><b>D. 元信息五行的顺序</b>：状态 / 截止 / 归属 / 标签 / 记录。
               「记录」放最后（它是只读的追溯信息）。有意见就调。</li>
         </ul>
