@@ -36,7 +36,7 @@ use super::agent::ToolDescriptor;
 /// legion 内置的那一个平台工具集。
 ///
 /// ⚠️ **本集对所有 agent 免授权**（D8 准入线：不跨房间 ⇒ 无害）。
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct PlatformToolset {
     tools: Vec<ToolDescriptor>,
 }
@@ -52,7 +52,7 @@ impl PlatformToolset {
     /// 现在只有一条（`legion_theme`）。加新工具 = **往这个数组里加一条**，
     /// 不用改别的地方（前端从 IPC 读，不硬编码 —— 见 `listPlatformTools`）。
     pub fn legion_default() -> Self {
-        Self::new(vec![
+        let mut tools = vec![
             ToolDescriptor {
                 name: "legion_theme".to_string(),
                 description: Some(
@@ -60,6 +60,17 @@ impl PlatformToolset {
                      不带参数=读当前；带 mode 参数=切换（跟人在设置界面上点的是同一个实现）。"
                         .to_string(),
                 ),
+                input_schema: Some(serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "mode": {
+                            "type": "string",
+                            "enum": ["auto", "light", "dark"],
+                            "description": "要切到的模式。**不传 = 读当前值**"
+                        }
+                    }
+                    // 没有 required —— 空参是正当用法（资源型：空参 = 读）
+                })),
                 // ⚠️ 平台工具**没有界面** ⇒ 永远 None。
                 //    （`ui_resource` 是给**工作台**用的：MCP 那条路的工具才有。）
                 ui_resource: None,
@@ -96,6 +107,11 @@ impl PlatformToolset {
                      `quotaLevel` 是 ok / low / out / unknown 四档（平台算好的，直接用）。"
                         .to_string(),
                 ),
+                // 无参数（资源型：空参 = 读），但 schema 仍要显式声明是对象
+                input_schema: Some(serde_json::json!({
+                    "type": "object",
+                    "properties": {}
+                })),
                 ui_resource: None,
             },
             ToolDescriptor {
@@ -131,9 +147,25 @@ impl PlatformToolset {
                      适用场景：报告太长不适合刷屏聊天时，让用户自己看文档并标注重点。"
                         .to_string(),
                 ),
+                input_schema: Some(serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "path": {
+                            "type": "string",
+                            "description": "要展示给用户的文件路径。**不传 = 读回当前展示的是哪份 + 有哪些标注**"
+                        }
+                    }
+                })),
                 ui_resource: None,
             },
-        ])
+        ];
+
+        // ⭐⭐ todo 这一组（8 个）住在 `todo_tools.rs` ——
+        // 它们的 description 很长（agent 的说明书），混在这个文件里
+        // 会让"集的定义"变成杂物间。加新的模块工具 = 在这里 extend 一行。
+        tools.extend(super::todo_tools::tools());
+
+        Self::new(tools)
     }
 
     /// 这个集里有哪几条工具（前端列表 / 注册进 agent 时都读它）。

@@ -44,7 +44,7 @@ use std::path::PathBuf;
 /// 跟 D8「profile 发现」一致：**能发现就算胜利**，格式是内核的私事。
 ///
 /// ⇒ 将来换格式 / 加字段，**legion 一行不用改**。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct AgentSpec {
     /// agent 标识 = profile 名 = 房间名（1:1，同一个东西）
     pub id: String,
@@ -82,7 +82,7 @@ pub struct AgentSpec {
 /// 挂给一个 agent 的一个工作台。
 ///
 /// ⚠️ 它**不是**"一个 server 地址"，是**平台已经建好连接**之后交给 agent 的工具面。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct WorkbenchMount {
     /// 工作台 id = 它的名字（重名不允许装 —— D14 的防呆）
     pub id: String,
@@ -95,15 +95,46 @@ pub struct WorkbenchMount {
 /// 一条工具的形状。
 ///
 /// 判据（D8）：工具名 / 说明 / 参数 schema **必须保留** —— agent 靠它决定调不调。
-/// ⬜ 骨架期先只有名字 + 说明；**参数 schema 等接内核时补**（现在没人消费它）。
 ///
 /// ⚠️ `Serialize` 是给 **IPC 用的**：前端要列出平台工具（`listPlatformTools`），
 /// 而它是**消费者、不是定义者** —— 所以形状得能过线。
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+///
+/// ⚠️ **没有 `Eq`**（2026-10-21）：`input_schema` 是 `serde_json::Value`，
+/// 里面可能有浮点数，而 `f64` 不实现 `Eq` ⇒ 只能到 `PartialEq`。
+/// 查过了：没有任何地方把它当 `HashMap`/`HashSet` 的键，也没有结构要求 `Eq`。
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolDescriptor {
     pub name: String,
     pub description: Option<String>,
+    /// ⭐ 参数 schema（**JSON Schema**，跟 MCP 的 `inputSchema` 同一个形状）。
+    ///
+    /// ## 为什么必须有（2026-10-21 加的）
+    ///
+    /// 前面三个工具（`legion_theme` / `legion_account` / `legion_show`）参数都极简
+    /// （空参、一个 `mode`、一个 `path`），所以曾经只有 `description` 靠文字描述参数。
+    ///
+    /// **todo 这套不行**：`legion_todo_update` 有 7 个可选参数，
+    /// 靠 description 写参数表 ⇒ agent 迟早传错（拼错名字 / 类型错 / 该给的没给）。
+    ///
+    /// > **能靠结构约束的，别靠文字。** 参数表是结构，description 是散文 ——
+    /// > 散文能表达"大概"，schema 能保证"必须是这个"。
+    ///
+    /// ## 形状
+    ///
+    /// ```jsonc
+    /// {
+    ///   "type": "object",
+    ///   "properties": {
+    ///     "id": { "type": "string", "description": "改哪一条" }
+    ///   },
+    ///   "required": ["id"]
+    /// }
+    /// ```
+    ///
+    /// ⚠️ 平台工具**也要填** —— 虽然它不走 MCP 传输，但**形状照 MCP**
+    /// （D8：「省掉的是传输，省不掉的是形状」）。
+    pub input_schema: Option<serde_json::Value>,
     /// ⭐ 这条工具**带界面**时，界面的 `ui://` 地址（**MCP App** 的入口）。
     ///
     /// ## 为什么在这一格上（而不是另起一张表）

@@ -59,12 +59,27 @@ export type ToolCall = {
 /**
  * 一条工具的形状 —— 跟 `legion-core` 的 `ToolDescriptor` **对齐**。
  *
- * ⚠️ 骨架期只有 name + description；**参数 schema 还没加**
- * （core 侧注释：等接内核时补，现在没人消费）。
+ * ⚠️ 两边必须同时改：这是跨语言的结构，一边加了字段另一边不知道就是**静默丢数据**。
+ * （2026-10-21 加 `inputSchema` 时，前端这份就是靠这条注释提醒补的。）
  */
 export type ToolDescriptor = {
   name: string;
   description?: string;
+  /**
+   * ⭐ 参数 schema（**JSON Schema**，跟 MCP 的 `inputSchema` 同一个形状）。
+   *
+   * ## 为什么需要它
+   *
+   * 前面几个工具参数极简，靠 `description` 用文字说参数就够了。
+   * **todo 这套不行**：`legion_todo_update` 有 7 个可选参数，
+   * 靠散文写参数表 ⇒ agent 迟早传错（拼错名字 / 类型错 / 该给的没给）。
+   *
+   * > **能靠结构约束的，别靠文字。**
+   *
+   * ⚠️ 平台工具的 schema **也由平台定义**（不是前端）——
+   * 前端在这里只是消费者（`SettingsPanel` 显示用）。
+   */
+  inputSchema?: unknown;
   /**
    * ⭐ 这条工具**带界面**时，界面的 `ui://` 地址（**MCP App 的入口**）。
    *

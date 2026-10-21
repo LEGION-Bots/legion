@@ -147,6 +147,10 @@ impl McpClient {
                     .map(|t| ToolDescriptor {
                         name: t["name"].as_str().unwrap_or_default().to_string(),
                         description: t["description"].as_str().map(str::to_string),
+                        // ⭐ 照抄 server 自报的 `inputSchema`（MCP 标准字段）。
+                        // 之前没读它 —— 现在平台工具也有了 schema，
+                        // 两条来源（平台 / 工作台）在 agent 眼里必须同一个形状。
+                        input_schema: t.get("inputSchema").cloned(),
                         ui_resource: ui_resource_of(t),
                     })
                     .collect()

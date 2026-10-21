@@ -485,6 +485,109 @@ export const MOCK_PLATFORM_TOOLS: ToolDescriptor[] = [
     description:
       "把一份文档展示给用户看（PDF / markdown / HTML 报告），并读写上面的标注。不带参数=读回当前展示的文档与标注。",
   },
+
+  // ══════════ todo（8 个）══════════
+  //
+  // ⚠️ 这里的 description 跟 Rust（`domain/todo_tools.rs`）**故意不是逐字相同**：
+  // 完整版有几十行 markdown，抄进 mock 只会变成第二个会漂的真相。
+  //
+  // ⇒ mock 只保证**名字和参数集合**对得上（那是 UI 真正消费的部分），
+  //   description 给一句摘要。**完整说明书只有 Rust 那一处**（单一事实源）。
+  //
+  // ⚠️ 但**名字一个都不能少** —— 少了 SettingsPanel 就看不到那条工具，
+  //   而快通道里"看不到"会被当成 bug 去查实现。
+  {
+    name: "legion_todo_list",
+    description: "读取待办条目（原始查询，不预置「我的」逻辑）。空参=全部。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        listId: { type: "string" },
+        assignee: { type: "string" },
+        assigned: { type: "boolean" },
+        starred: { type: "boolean" },
+        hasDue: { type: "boolean" },
+        includeDone: { type: "boolean" },
+        limit: { type: "integer" },
+      },
+    },
+  },
+  {
+    name: "legion_todo_my",
+    description: "读取派给我、还没做完的待办。",
+    inputSchema: {
+      type: "object",
+      properties: { includeDone: { type: "boolean" } },
+    },
+  },
+  {
+    name: "legion_todo_status",
+    description: "看 todo 模块的全貌（只回计数，不受 limit 约束）。",
+    inputSchema: {
+      type: "object",
+      properties: { scope: { type: "string", enum: ["all", "mine"] } },
+    },
+  },
+  {
+    name: "legion_todo_add",
+    description: "新建一条待办。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        content: { type: "string" },
+        listId: { type: "string" },
+        note: { type: "string" },
+        tags: { type: "array", items: { type: "string" } },
+        assignee: { type: "string" },
+        dueAt: { type: "string" },
+      },
+      required: ["content"],
+    },
+  },
+  {
+    name: "legion_todo_update",
+    description: "修改一条待办。⚠️ 清空某字段要传空字符串，不是 null。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string" },
+        content: { type: "string" },
+        status: { type: "string", enum: ["pending", "doing", "done", "cancelled"] },
+        assignee: { type: "string" },
+        dueAt: { type: "string" },
+        tags: { type: "array", items: { type: "string" } },
+        starred: { type: "boolean" },
+      },
+      required: ["id"],
+    },
+  },
+  {
+    name: "legion_todo_note",
+    description: "给一条待办追加笔记（只能增，不能改也不能删）。",
+    inputSchema: {
+      type: "object",
+      properties: { id: { type: "string" }, body: { type: "string" } },
+      required: ["id", "body"],
+    },
+  },
+  {
+    name: "legion_todo_claim",
+    description: "认领一条待办（归属设成我 + 状态设 doing，两个一起改）。",
+    inputSchema: {
+      type: "object",
+      properties: { id: { type: "string" }, note: { type: "string" } },
+      required: ["id"],
+    },
+  },
+  {
+    name: "legion_todo_delete",
+    description: "删除一条待办（进废纸篓，不是永久删除）。",
+    inputSchema: {
+      type: "object",
+      properties: { id: { type: "string" } },
+      required: ["id"],
+    },
+  },
 ];
 
 /**

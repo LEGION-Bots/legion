@@ -81,7 +81,7 @@ pub struct McpServerConfig {
 // ============ ② 运行时状态（"跑起来是什么样"）============
 
 /// 一个 server 的**连接状态**。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum McpServerStatus {
     /// 没起（还没 start，或已经 shutdown）
     Stopped,
@@ -96,7 +96,7 @@ pub enum McpServerStatus {
 /// ⚠️ 它用 `ToolDescriptor`（**跟平台工具同一个形状**）——
 /// 这正是 D8「**在 agent 眼里形状一样**」的落地：
 /// 两列来源不同，但汇进 `AgentSpec` 时是同一个类型。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ServerCapability {
     /// server 自报的（`initialize` 的 `serverInfo`）—— 用于显示，**不用于决策**
     pub server_name: String,
