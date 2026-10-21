@@ -103,11 +103,28 @@
    * | 打开同一条 | **保留** |
    * | 打开另一条 | **清空** |
    */
-  /** 元信息编辑态（同一时刻只能编辑一项） */
-  type EditField = "due" | "assignee" | "tags" | null;
+  /** 编辑态（同一时刻只能编辑一项 —— 含标题） */
+  type EditField = "title" | "due" | "assignee" | "tags" | null;
   let editing = $state<EditField>(null);
   let dueDraft = $state("");
   let tagDraft = $state("");
+
+  // ── 标题编辑 ──
+  let titleDraft = $state("");
+  let titleEl = $state<HTMLInputElement | null>(null);
+  /**
+   * 打开标题编辑的时刻。
+   *
+   * ⚠️ `onblur` 在打开后的头 200ms 内**不算提交** —— 这不是防手抖，
+   * 是防**浏览器自己的焦点转移**（点标题 → 输入框出现 → 浏览器把焦点
+   * 挪走 → 立刻 blur → 输入框闪退）。
+   *
+   * ⚠️ 这个坑**快通道的合成事件测不出来**（合成 click 绕过真实焦点流程 ⇒ 假阳性）。
+   * 已有先例：TodoPanel 里左树改名踩过一模一样的坑，那里也有同样的 grace。
+   * 教训：**涉及焦点的东西，必须用真实点击验。**
+   */
+  let titleOpenedAt = 0;
+  const TITLE_BLUR_GRACE_MS = 200;
 
   let lastId: string | null = null;
   $effect(() => {
@@ -130,6 +147,7 @@
       editing = null;
       dueDraft = "";
       tagDraft = "";
+      titleDraft = "";
     }
     lastId = cur;
   });
@@ -187,6 +205,59 @@
     if (body === "") return;
     draft = "";
     await todoStore.addNote(cur.id, body);
+  }
+
+  // ════════════ 标题编辑 ════════════
+
+  function startEditTitle() {
+    const cur = item;
+    if (!cur) return;
+    titleDraft = cur.content;
+    titleOpenedAt = Date.now();
+    editing = "title";
+    // 等 input 挂上来再聚焦（否则 titleEl 还是 null）
+    queueMicrotask(() => {
+      titleEl?.focus();
+      titleEl?.select(); // 全选：改标题多半是重写，不是补字
+    });
+  }
+
+  function cancelTitle() {
+    editing = null;
+    titleDraft = "";
+  }
+
+  /**
+   * blur 提交（带 grace，见 `titleOpenedAt` 的说明）。
+   *
+   * ⚠️ 打开后 200ms 内的 blur 直接忽略 —— 但**不取消编辑态**
+   * （那是浏览器抢焦点，不是用户离开）。否则输入框会闪退。
+   */
+  function onTitleBlur() {
+    if (Date.now() - titleOpenedAt < TITLE_BLUR_GRACE_MS) return;
+    void commitTitle();
+  }
+
+  /**
+   * 提交标题。
+   *
+   * ⚠️ **空标题一律不提交** —— 业务层不校验（`cur.content = v.clone()` 直接写），
+   * 所以表现层必须拦住。否则用户清空后失焦，条目就变成一个看不见的空白行。
+   *
+   * ⚠️ 没变就不发请求（省一次 refresh，也避免界面闪）。
+   */
+  async function commitTitle() {
+    const cur = item;
+    if (!cur || editing !== "title") return;
+
+    const next = titleDraft.trim();
+    if (next === "" || next === cur.content) {
+      cancelTitle();
+      return;
+    }
+    editing = null;
+    titleDraft = "";
+    await todoStore.patchItem(cur.id, { content: next });
   }
 
   // ════════════ 元信息编辑 ════════════
@@ -294,13 +365,47 @@
       <!-- ── ① 头（钉住）── -->
       <div class="d-head">
         <div class="grow">
-          <div
-            class="d-title"
-            class:done={item.status === "done"}
-            class:cancelled={item.status === "cancelled"}
-          >
-            {item.content}
-          </div>
+          {#if editing === "title"}
+            <!--
+              ⭐ 标题可编辑（煊 2026-10-21）。
+              ⚠️ 用 `<input>` 不是 `<textarea>`：标题是**一句短话**，
+                 多行会让"它到底是标题还是正文"变模糊。
+              ⚠️ Enter 提交 / Esc 取消 / blur 提交（带 grace，见 titleOpenedAt）
+            -->
+            <input
+              class="d-title-input"
+              bind:this={titleEl}
+              bind:value={titleDraft}
+              onkeydown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  void commitTitle();
+                }
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  // ⚠️ 必须 stopPropagation —— 否则会冒泡到抽屉的 onKeydown，
+                  //    抽屉收到 Esc 就**整个关掉**（实测踩到：只想取消编辑，结果抽屉没了）
+                  e.stopPropagation();
+                  cancelTitle();
+                }
+              }}
+              onblur={() => onTitleBlur()}
+            />
+          {:else}
+            <!--
+              ⚠️ 用 `<button>` 包住标题，不是给 div 加 onclick ——
+                 button 天生可聚焦 / 可回车触发 / 屏幕阅读器认。
+            -->
+            <button
+              class="d-title"
+              class:done={item.status === "done"}
+              class:cancelled={item.status === "cancelled"}
+              onclick={() => startEditTitle()}
+              title={t().todo.drawer.editTitle}
+            >
+              {item.content}
+            </button>
+          {/if}
         </div>
         <button class="x" onclick={close} title={t().todo.drawer.close} aria-label={t().todo.drawer.close}>
           ✕
@@ -336,7 +441,11 @@
               bind:value={dueDraft}
               onkeydown={(e) => {
                 if (e.key === "Enter") void commitDue();
-                if (e.key === "Escape") editing = null;
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  e.stopPropagation(); // ⚠️ 同标题：否则抽屉被 Esc 关掉
+                  editing = null;
+                }
               }}
               onblur={() => void commitDue()}
             />
@@ -422,6 +531,8 @@
                     void addTag();
                   }
                   if (e.key === "Escape") {
+                    e.preventDefault();
+                    e.stopPropagation(); // ⚠️ 同上
                     editing = null;
                     tagDraft = "";
                   }
@@ -527,8 +638,15 @@
               onkeydown={(e) => {
                 if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
                   e.preventDefault();
+                  // ⚠️ stopPropagation —— 抽屉的 onKeydown 也处理 ⌘⏎，
+                  //    不拦就会 submit() 两次（现在靠"第二次草稿已空"侥幸不重复，
+                  //    但那是巧合，不是保证）
+                  e.stopPropagation();
                   void submit();
                 }
+                // ⚠️ Esc 在这里**不拦** —— 交给抽屉关掉（草稿会保留）。
+                //    跟标题/日期/标签不同：那些的 Esc 是"取消这次编辑"，
+                //    而 textarea 里的 Esc 没有局部语义。
               }}
             ></textarea>
             <button class="send" onclick={() => void submit()} disabled={draft.trim() === ""}>
@@ -611,12 +729,58 @@
     min-width: 0;
   }
 
+  /**
+   * 标题（可点击编辑）。
+   *
+   * ⚠️ 现在是 `<button>` —— 必须把按钮的默认样式**全部重置**，
+   * 否则会得到"居中 + 自带内边距 + 系统字体"的按钮，跟原来的标题长得完全不一样。
+   *
+   * ⚠️ `cursor: text` 不是 `pointer`：标题点下去**变成输入框**，
+   * 手感上更像"点文字开始编辑"，不像"点按钮执行动作"。
+   */
   .d-title {
+    display: block;
+    width: 100%;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    text-align: left;
+    font: inherit;
     font-size: 14px;
     font-weight: var(--fw-strong);
     line-height: 1.4;
     color: var(--text-1);
     word-break: break-word;
+    cursor: text;
+    border-radius: 4px;
+  }
+
+  /* hover 给一点点底 —— 让"这里能点"是可发现的，但不打扰 */
+  .d-title:hover {
+    background: var(--hover);
+    box-shadow: 0 0 0 3px var(--hover);
+  }
+
+  .d-title:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+
+  /* 编辑态：跟标题**同样的字号字重**，只多一圈边框（切换时不跳） */
+  .d-title-input {
+    display: block;
+    width: 100%;
+    padding: 2px 6px;
+    margin: -2px -6px;
+    border-radius: 5px;
+    border: 1px solid var(--accent);
+    background: var(--sunken);
+    color: var(--text-1);
+    font: inherit;
+    font-size: 14px;
+    font-weight: var(--fw-strong);
+    line-height: 1.4;
+    outline: none;
   }
 
   .d-title.done {

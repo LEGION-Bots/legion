@@ -303,6 +303,7 @@ export const en: Messages = {
       send: "Send",
       hintSubmit: "⌘⏎ to send",
       hintClose: "Esc to close",
+      editTitle: "Click to edit title",
       clear: "Clear",
       assigneeNone: "Unassigned",
       tagPlaceholder: "Tag name, Enter to add",
