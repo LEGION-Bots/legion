@@ -320,6 +320,15 @@ legion/
   ⚠️ **只看「用户看不见的工具」**（browser 已有画面 ⇒ 不用演）；
   ⭐ **是订阅者不是中间件**（tool 立刻返回，动画自己演，agent 不等它 —— 结构保证不阻塞）。
   详见 `docs/design.md` D15
+- ⭐⭐ **平台模块改完数据必须通知前端刷新**（2026-10-21 立，煊）：
+  数据住 Rust、界面在前端进程 ⇒ **改完不通知 = 「agent 说改了、用户看不见」，比没改还糟**。
+  机制：一条通用事件 `domain:changed`
+  （Rust `change_events::emit_domain_changed(app, "todo", …)` → 前端 `lib/platform/change-wire.ts`）。
+  ⚠️ 加新模块：`contract.ts` 的 `PlatformDomain` 加一项 + `change-wire.ts` 的 `HANDLERS` 登记一行，
+  **事件契约本身不用改**。
+  ⚠️ **刷新不许打断用户** —— 抽屉 / 编辑中的草稿 / 滚动位置 / 选中项都不能重置。
+  靠的是**状态分离**（数据在 store、UI 状态也在 store 但 refresh 不碰它），
+  不是靠"刷新时小心一点"。判据：**用户看到的是「内容就地更新」，不是「界面重来一遍」**。
 - ⭐ **UI 改动默认走快通道**（`npm run dev` + 浏览器），不要动不动开 tauri dev
 - ⭐ **组件不许 import `@tauri-apps/api`**，一切 IPC 走 `ipc.call(...)`
 - ⭐ **新命令三步走**：contract → mock → Rust

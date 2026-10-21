@@ -10,6 +10,8 @@
   import { registerDemoServers } from "$lib/workbench/demo-servers";
   import { getBus, eventLog, eventStats, clearEventLog } from "$lib/events/bus.svelte";
   import { wireEvents } from "$lib/events/wire";
+  import { wireDomainChanges } from "$lib/platform/change-wire";
+  import { todoStore } from "$lib/todo/store.svelte";
   import { setupTelemetry } from "$lib/telemetry";
   import { scenes } from "$lib/chat/fixtures";
 
@@ -70,6 +72,13 @@
 
   let unwire: (() => void) | null = null;
   let unwireTelemetry: (() => void) | null = null;
+  /**
+   * 「平台模块数据变了 → 界面刷新」的订阅句柄。
+   *
+   * ⚠️ 它是**跨进程**的（Rust emit → 前端 listen），跟上面 `wireEvents`
+   * 那条**进程内**总线不是一回事（详见 `lib/platform/change-wire.ts`）。
+   */
+  let unwireChanges: (() => void) | null = null;
 
   async function loadMessages(agentId: string) {
     // ⚠️ 按 agentId 取（不是 sessionId）—— 一个 agent 就是一段对话
@@ -88,6 +97,11 @@
       const runtimes = getWorkbenchRuntimes();
       unwire = wireEvents({ bus, chat, wb, say, loadMessages, runtimes });
 
+      // ⭐ 平台模块的数据变更（Rust → 前端）：agent 改完数据，面板要自己刷。
+      //   ⚠️ 必须 await —— `listen` 是异步注册的，不 await 就可能在
+      //      第一条事件到达时还没挂上监听（丢事件）。
+      unwireChanges = await wireDomainChanges();
+
       // ⭐ 埋点接线（**旁路**：只看不改状态 —— 见 telemetry/attach.ts）
       const telemetry = setupTelemetry(bus);
       unwireTelemetry = telemetry.detach;
@@ -97,6 +111,11 @@
         (window as unknown as { __BUS__?: unknown }).__BUS__ = bus;
         (window as unknown as { __WB__?: unknown }).__WB__ = wb;
         (window as unknown as { __TELEMETRY__?: unknown }).__TELEMETRY__ = telemetry;
+        // ⭐ todo store：CDP 里要断言「refresh 会不会打断 UI」——
+        //    ⚠️ **必须用这同一个实例**。`import('/src/lib/todo/store.svelte.ts')`
+        //    拿到的是**另一个模块实例**（Vite HMR 版本不同），
+        //    用它做验证会得出假阳性（改的是另一份数据，组件根本没动）。
+        (window as unknown as { __TODO__?: unknown }).__TODO__ = todoStore;
       }
 
       // ⭐ 把"要连哪些 MCP server"灌给 **Rust**（配置的临时落点，见 demo-servers.ts）。
@@ -128,6 +147,7 @@
     return () => {
       unwire?.();
       unwireTelemetry?.();
+      unwireChanges?.();
       chat.disconnect();
       if (timer) clearInterval(timer);
       if (toastTimer) clearTimeout(toastTimer);

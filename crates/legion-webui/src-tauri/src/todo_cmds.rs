@@ -24,6 +24,7 @@ use legion_core::domain::todo::{TodoItemInput, TodoItemPatch, TodoQuery};
 use legion_core::todo;
 use tauri::State;
 
+use crate::change_events;
 use crate::TodoDb;
 
 /// 把 core 的错误变成前端能读的字符串。
@@ -32,6 +33,34 @@ use crate::TodoDb;
 /// 直接转出去，前端显示原文比显示"操作失败"有用得多。
 fn err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
+}
+
+/// ⭐ **写操作的统一收尾**：成功才通知前端「todo 变了」。
+///
+/// ## 为什么挤成一个函数
+///
+/// 12 个写命令，每个都手写一遍 `if ok { emit }` ⇒ **一定会漏一个**。
+/// 漏了不会报错，只会表现为「用户改了但界面没变」，而且**只有真环境才看得见**
+/// （快通道 mock 不走 Rust）。
+///
+/// 挤成一个口还有第二个好处：将来要改「发什么事件」只改这里。
+///
+/// ## ⚠️ 失败不通知
+///
+/// 让前端白刷一次没有意义，还可能掩盖错误 —— 用户看到界面重置了，
+/// 却不知道操作其实失败了。
+///
+/// ## `by = User` 的理由
+///
+/// 这个文件是 **Tauri command**，调用方**只有人类界面**（webview）。
+/// agent 走的是另一条路（tool 执行体），那边会标记 `By::Agent`。
+/// ⇒ 身份不从参数来，从**入口**来（同一套纪律：`update_todo_item` 里
+/// 把笔记 author 写死成 `"user"` 也是这个原因）。
+fn notify_after<T>(app: &tauri::AppHandle, r: Result<T, String>) -> Result<T, String> {
+    if r.is_ok() {
+        change_events::todo_changed(app, change_events::ChangedBy::User);
+    }
+    r
 }
 
 // ───────────────────── 读 ─────────────────────
@@ -47,16 +76,26 @@ pub fn list_todo_tree(db: State<'_, TodoDb>) -> Result<serde_json::Value, String
 
 /// 给列表改名。返回 `false` = 没改（空名字 / id 不存在）。
 #[tauri::command]
-pub fn rename_todo_list(db: State<'_, TodoDb>, id: String, name: String) -> Result<bool, String> {
+pub fn rename_todo_list(
+    db: State<'_, TodoDb>,
+    app: tauri::AppHandle,
+    id: String,
+    name: String,
+) -> Result<bool, String> {
     let db = db.get()?;
-    todo::rename_list(db, &id, &name).map_err(err)
+    notify_after(&app, todo::rename_list(db, &id, &name).map_err(err))
 }
 
 /// 给组改名。同上。
 #[tauri::command]
-pub fn rename_todo_group(db: State<'_, TodoDb>, id: String, name: String) -> Result<bool, String> {
+pub fn rename_todo_group(
+    db: State<'_, TodoDb>,
+    app: tauri::AppHandle,
+    id: String,
+    name: String,
+) -> Result<bool, String> {
     let db = db.get()?;
-    todo::rename_group(db, &id, &name).map_err(err)
+    notify_after(&app, todo::rename_group(db, &id, &name).map_err(err))
 }
 
 /// 把列表移到某个组；`groupId = null` ⇒ **变成孤儿列表**。
@@ -66,11 +105,12 @@ pub fn rename_todo_group(db: State<'_, TodoDb>, id: String, name: String) -> Res
 #[tauri::command]
 pub fn move_todo_list(
     db: State<'_, TodoDb>,
+    app: tauri::AppHandle,
     id: String,
     group_id: Option<String>,
 ) -> Result<bool, String> {
     let db = db.get()?;
-    todo::move_list(db, &id, group_id.as_deref()).map_err(err)
+    notify_after(&app, todo::move_list(db, &id, group_id.as_deref()).map_err(err))
 }
 
 /// ⭐ **查条目 —— 唯一的读入口**。
@@ -92,31 +132,37 @@ pub fn query_todo_items(
 // ───────────────────── 写 ─────────────────────
 
 #[tauri::command]
-pub fn create_todo_group(db: State<'_, TodoDb>, name: String) -> Result<serde_json::Value, String> {
+pub fn create_todo_group(
+    db: State<'_, TodoDb>,
+    app: tauri::AppHandle,
+    name: String,
+) -> Result<serde_json::Value, String> {
     let db = db.get()?;
     let g = todo::create_group(db, &name).map_err(err)?;
-    serde_json::to_value(g).map_err(err)
+    notify_after(&app, serde_json::to_value(g).map_err(err))
 }
 
 #[tauri::command]
 pub fn create_todo_list(
     db: State<'_, TodoDb>,
+    app: tauri::AppHandle,
     name: String,
     group_id: Option<String>,
 ) -> Result<serde_json::Value, String> {
     let db = db.get()?;
     let l = todo::create_list(db, &name, group_id.as_deref()).map_err(err)?;
-    serde_json::to_value(l).map_err(err)
+    notify_after(&app, serde_json::to_value(l).map_err(err))
 }
 
 #[tauri::command]
 pub fn create_todo_item(
     db: State<'_, TodoDb>,
+    app: tauri::AppHandle,
     input: TodoItemInput,
 ) -> Result<serde_json::Value, String> {
     let db = db.get()?;
     let it = todo::create_item(db, input).map_err(err)?;
-    serde_json::to_value(it).map_err(err)
+    notify_after(&app, serde_json::to_value(it).map_err(err))
 }
 
 /// 改条目 —— 前端传 `patch`（只带要改的字段）。
@@ -136,6 +182,7 @@ pub fn create_todo_item(
 #[tauri::command]
 pub fn update_todo_item(
     db: State<'_, TodoDb>,
+    app: tauri::AppHandle,
     id: String,
     mut patch: TodoItemPatch,
 ) -> Result<serde_json::Value, String> {
@@ -144,31 +191,47 @@ pub fn update_todo_item(
     }
     let db = db.get()?;
     let it = todo::update_item(db, &id, patch).map_err(err)?;
-    serde_json::to_value(it).map_err(err)
+    notify_after(&app, serde_json::to_value(it).map_err(err))
 }
 
 /// 物理删除 —— ⚠️ **只给用户界面**；agent 要用 `cancelled`（软删除）。
 #[tauri::command]
-pub fn delete_todo_item(db: State<'_, TodoDb>, id: String) -> Result<bool, String> {
-    todo::delete_item(db.get()?, &id).map_err(err)
+pub fn delete_todo_item(
+    db: State<'_, TodoDb>,
+    app: tauri::AppHandle,
+    id: String,
+) -> Result<bool, String> {
+    notify_after(&app, todo::delete_item(db.get()?, &id).map_err(err))
 }
 
 /// 删列表 = **扔进废纸篓**（不是物理删除；数据一行不丢）。
 #[tauri::command]
-pub fn delete_todo_list(db: State<'_, TodoDb>, id: String) -> Result<bool, String> {
-    todo::delete_list(db.get()?, &id).map_err(err)
+pub fn delete_todo_list(
+    db: State<'_, TodoDb>,
+    app: tauri::AppHandle,
+    id: String,
+) -> Result<bool, String> {
+    notify_after(&app, todo::delete_list(db.get()?, &id).map_err(err))
 }
 
 /// 从废纸篓恢复到「未分组」。
 #[tauri::command]
-pub fn restore_todo_list(db: State<'_, TodoDb>, id: String) -> Result<bool, String> {
-    todo::restore_list(db.get()?, &id).map_err(err)
+pub fn restore_todo_list(
+    db: State<'_, TodoDb>,
+    app: tauri::AppHandle,
+    id: String,
+) -> Result<bool, String> {
+    notify_after(&app, todo::restore_list(db.get()?, &id).map_err(err))
 }
 
 /// 删组 = 组里列表全部变「未分组」，组本身消失（MS To Do 的做法）。
 #[tauri::command]
-pub fn delete_todo_group(db: State<'_, TodoDb>, id: String) -> Result<bool, String> {
-    todo::delete_group(db.get()?, &id).map_err(err)
+pub fn delete_todo_group(
+    db: State<'_, TodoDb>,
+    app: tauri::AppHandle,
+    id: String,
+) -> Result<bool, String> {
+    notify_after(&app, todo::delete_group(db.get()?, &id).map_err(err))
 }
 
 /// 废纸篓里的列表。
@@ -180,8 +243,11 @@ pub fn trash_todo_lists(db: State<'_, TodoDb>) -> Result<Vec<serde_json::Value>,
 
 /// 清空废纸篓 = **软删除**（标记 `deleted_at`，数据还在）。返回标记了几个列表。
 #[tauri::command]
-pub fn empty_todo_trash(db: State<'_, TodoDb>) -> Result<usize, String> {
-    todo::empty_trash(db.get()?).map_err(err)
+pub fn empty_todo_trash(
+    db: State<'_, TodoDb>,
+    app: tauri::AppHandle,
+) -> Result<usize, String> {
+    notify_after(&app, todo::empty_trash(db.get()?).map_err(err))
 }
 
 // ───────────────────── 内部 ─────────────────────

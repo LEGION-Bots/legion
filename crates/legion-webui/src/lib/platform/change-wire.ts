@@ -1,0 +1,112 @@
+/**
+ * ⭐ **平台模块的「数据变了 → 界面刷新」接线**。
+ *
+ * ## 它解决什么
+ *
+ * 数据住在 Rust（SQLite），界面在前端进程。**改了数据不会自动同步** ——
+ * agent 通过 tool 加了一条待办，用户正开着 todo 面板 ⇒ **他看不见**。
+ *
+ * > 「agent 说它加了、用户却看不到」**比没做还糟**。
+ *
+ * ## 为什么单独一个文件（不是塞进 `lib/events/wire.ts`）
+ *
+ * 两条通道**性质不同**，别混：
+ *
+ * | | `lib/events/wire.ts` | 本文件 |
+ * |---|---|---|
+ * | 谁发的 | **前端自己**（域之间解耦） | **Rust**（后端主动推） |
+ * | 走什么 | 进程内 `Bus` | Tauri `emit` / IPC |
+ * | 典型 | `workbench/say` → 落到某个会话 | `todo` 数据变了 → 面板刷新 |
+ *
+ * `legion_theme` 属于前者（数据住前端）；`todo` 属于后者（数据住 Rust）。
+ *
+ * ## ⭐ 加一个新的平台模块要做什么
+ *
+ * 1. `contract.ts` 的 `PlatformDomain` 加一项（如 `"mail"`）
+ * 2. **本文件**的 `HANDLERS` 里加一行
+ * 3. Rust 侧改完数据时调 `change_events::emit_domain_changed(app, "mail", ...)`
+ *
+ * ⚠️ **事件契约本身不用改** —— 只有一条通用的 `domain:changed`。
+ *
+ * ## ⚠️ 为什么一律「全量刷新」而不是「增量更新」
+ *
+ * 判据（煊 2026-10-21）：**数据量很小，直接刷新问题不大**。
+ *
+ * 增量更新要求前端维护一份「把某条 item 局部改掉」的逻辑 ——
+ * **那份逻辑一旦跟真实数据漂移，就是「界面显示的和库里不一样」**，
+ * 是最难查的一类 bug。
+ *
+ * ## ⚠️ 「全量刷新」不等于「界面重来」
+ *
+ * 这是最容易做错的地方，也是煊特意要求的：
+ *
+ * > 「不能把用户体验打断，能够像 vue 那样动态刷进去最好。
+ * > 如果真的是闪一下、把界面刷没了重新点开来就太糟糕了。」
+ *
+ * 做到这点靠的是**状态分离**（前端已经这么做对了，不是这里新加的）：
+ *
+ * | 住哪 | 什么状态 | `refresh()` 会动它吗 |
+ * |---|---|---|
+ * | `todo` store | `items` / `groups` / `lists` | ✅ 换掉（这是数据） |
+ * | `todo` store | `selection` / `viewMode` / `includeDone` / `openedId` | ❌ **不动**（这是 UI 状态） |
+ * | `TodoPanel` 组件 | 展开/收起、输入框草稿 | ❌ 组件不重挂，不动 |
+ * | `TodoDrawer` | 打开的是 `openedId`，内容从最新 `items` 里 `$derived` | ✅ **自动拿到新数据** |
+ *
+ * ⇒ 抽屉开着的时候 agent 改了那条待办，用户会**看到内容就地更新**，
+ *   而不是「抽屉关掉、要重新点开」。
+ */
+import { ipc, type UnlistenFn } from "$lib/ipc";
+import { todoStore } from "$lib/todo/store.svelte";
+
+/**
+ * 哪个域变了 ⇒ 谁来刷新。
+ *
+ * ⚠️ **只在实现里写一次**，别在每个组件里各订阅一遍
+ * （那样加一个模块要改 N 处，而且必然会漏）。
+ */
+const HANDLERS: Record<string, () => void> = {
+  todo: () => {
+    void todoStore.refresh();
+  },
+};
+
+/**
+ * 把一条变更事件分发给对应的刷新器。
+ *
+ * ⭐ **单独抽出来是为了能单测** —— `wireDomainChanges` 要真的挂 IPC，
+ * 在 vitest 里不好造；而"分发给谁"是纯逻辑，能完整覆盖。
+ *
+ * 判据：一段逻辑只能在浏览器里点着看、写不出单测 ⇒ 它该被挪出来。
+ */
+export function makeDomainDispatcher(
+  handlers: Record<string, () => void>,
+  onUnknown: (domain: string) => void = (domain) => {
+    // ⚠️ **不静默吞掉**：说明 Rust 发了一个前端不认识的域
+    //    （通常是加了新模块但忘了登记）。
+    //    打日志而不是抛错 —— 一个域刷不了不该连累别的域。
+    //
+    // ⚠️ 下面**故意写在一行**：`check:i18n` 是按行扫的，
+    //    多行 `console.warn(...)` 里的中文会被误判成硬编码 UI 文案。
+    //    这是开发者日志（不进界面、不需要翻译），不该为它套 `t()`。
+    // prettier-ignore
+    console.warn(`[change-wire] 收到未知域 "${domain}" 的变更事件，没有对应的刷新器。如果刚加了平台模块，记得在 lib/platform/change-wire.ts 的 HANDLERS 里登记。`);
+  },
+): (e: { domain: string }) => void {
+  return (e) => {
+    const h = handlers[e.domain];
+    if (!h) {
+      onUnknown(e.domain);
+      return;
+    }
+    h();
+  };
+}
+
+/**
+ * 订阅「某域数据变了」。
+ *
+ * @returns 取消订阅的句柄（`onMount` 的清理函数里调）
+ */
+export function wireDomainChanges(): Promise<UnlistenFn> {
+  return ipc.listen("domain:changed", makeDomainDispatcher(HANDLERS));
+}

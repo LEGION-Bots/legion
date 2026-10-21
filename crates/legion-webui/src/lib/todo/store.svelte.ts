@@ -140,9 +140,47 @@ function createTodoStore() {
     }
   }
 
-  /** 一起刷（改动后调它）。 */
+  /**
+   * 一起刷（改动后调它）。
+   *
+   * ## ⭐ 为什么要有 in-flight 合并（2026-10-21）
+   *
+   * 现在有**两条路**会触发刷新：
+   *
+   * | 触发源 | 时机 |
+   * |---|---|
+   * | 前端自己（写操作后手动调） | 人点了界面 |
+   * | ⭐ `domain:changed` 事件 | agent 通过 tool 改的（**也可能包括自己刚触发的**） |
+   *
+   * 两条同时来 ⇒ **两个 `refresh()` 并发** ⇒ `loadContent()` 的
+   * `state = "loading"` 被跑两遍、`items` 被设置两次。
+   * 用户看到的是**闪一下** —— 而这正是要避免的。
+   *
+   * ## 合并规则
+   *
+   * - 正在刷 + 又来了 ⇒ **不打并发，记一个 pending**
+   * - 刷完发现有 pending ⇒ **再刷一次**（不能直接丢掉：那次可能对应更新的数据）
+   *
+   * ⚠️ **为什么不能只丢掉后来的请求**：
+   * 第一次已经在飞的查询读的是**那一刻**的数据；如果第二次请求对应的是
+   * 更新的改动，丢掉它就等于**界面停在旧数据上**，而且不会自愈。
+   */
+  let refreshing = false;
+  let refreshPending = false;
   async function refresh() {
-    await Promise.all([loadTree(), loadContent()]);
+    if (refreshing) {
+      refreshPending = true;
+      return;
+    }
+    refreshing = true;
+    try {
+      do {
+        refreshPending = false;
+        await Promise.all([loadTree(), loadContent()]);
+      } while (refreshPending);
+    } finally {
+      refreshing = false;
+    }
   }
 
   /**

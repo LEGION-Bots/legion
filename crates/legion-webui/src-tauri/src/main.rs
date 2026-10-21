@@ -445,6 +445,7 @@ fn init_db() -> Result<Db, String> {
     Ok(db)
 }
 
+mod change_events;
 mod logging_bridge;
 mod todo_cmds;
 
