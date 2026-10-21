@@ -123,6 +123,40 @@ ToolDescriptor {
 }
 ```
 
+### ⭐⭐⭐ 返回值：统一信封（**每个 tool 都要填**）
+
+> 判据全文 → `docs/tool-design.md` §0.5.4。这里只留填空模板。
+
+```jsonc
+{
+  // ① 根字段 —— 这次调用的结果本身
+  items: [ ... ],
+
+  // ② status —— 态势：他原本不知道的整体信息
+  status: { matched: 3, libraryTotal: 200, hasMore: false },
+
+  // ③ changed —— 态势变化：这个动作改了什么
+  changed: [ { field: "assignee", from: "agent:小月", to: "agent:阿呆" } ]
+}
+```
+
+| 格 | 回答 | 三条硬规矩 |
+|---|---|---|
+| **根** | 「我要的东西是什么」 | **必须是对象**，不能是数组（否则后两格没处放） |
+| **`status`** | 「我原本不知道的整体是什么」 | 只放**汇总**，不放明细 |
+| **`changed`** | 「我刚做了什么、影响了谁」 | **只报真变了的**；读操作给 `[]` 不是省略 |
+
+⚠️ **写操作尤其不能省 `changed`** —— 光回 `{ ok: true }`，agent 还得再调一次读接口
+确认，一次写变两次调用，中间还有别人插手的窗口。
+
+⚠️ **失败也用这个信封**：`{ error, message, hint, status, changed: [] }`。
+
+⚠️ **别用业务字段的名字做信封键**：todo 的条目自己有 `status`（字符串），
+信封的 `status` 是对象 —— 层级不同不冲突，但读的时候容易串。
+写 description 时点明一下。
+
+---
+
 ### `description` 怎么写（agent 的眼睛）
 
 | 必须写清 | 反例 |
@@ -392,6 +426,7 @@ agent 用不上，给了只会出现在它写给用户的话里。
 □ 2. core 单测（自包含，自己造夹具 —— 别依赖 /tmp/xxx）
 □ 3. examples/ 手验工具，在**真实数据**上跑过（单测过了≠真文件没坏）
 □ 4. toolset.rs 加 ToolDescriptor（description 按 §3 写）
+□ 4b. ⭐⭐⭐ 返回值套统一信封：根字段（对象）+ status（汇总）+ changed（真变了的）
 □ 5. IPC command（只转发；重活进 spawn_blocking；注册进 generate_handler）
 □ 6. contract.ts 加命令 → 7. mock-adapter.ts 加夹具（TS 强制）
 □ 8. （可选）tools/<name>/Tool.svelte + registry 登记一行

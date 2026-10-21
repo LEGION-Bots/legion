@@ -298,10 +298,18 @@ td.n{ color:var(--danger); font-weight:600; }
         </div>
         <div class="ret"><div class="lb">返回</div>
           <div class="vv">{
-  items: TodoItem[],     // 平铺！每条自带 listName / groupName（读时 join）
-  matched: number,       // ⭐ 你的条件筛出多少
-  libraryTotal: number,  // ⭐ 库里一共有多少（不受你的条件约束）
-  hasMore: boolean       // ⭐ 是否被 limit 截断
+  // ① 根：结果本身（平铺，每条自带 listName / groupName）
+  items: TodoItem[],
+
+  // ② status：他原本不知道的整体
+  status: {
+    matched: 3,          // 你的条件筛出多少
+    libraryTotal: 200,   // 库里一共多少（不受你的条件约束）
+    hasMore: false       // 是否被 limit 截断
+  },
+
+  // ③ changed：读操作没有变化 ⇒ 空数组
+  changed: []
 }</div></div>
 
         <div class="notes">
@@ -332,7 +340,16 @@ td.n{ color:var(--danger); font-weight:600; }
           <div class="c ds">想看「我做完了哪些」时传 <code>true</code>。默认 <code>false</code></div>
         </div>
         <div class="ret"><div class="lb">返回</div>
-          <div class="vv">TodoItem[] &nbsp;//&nbsp; assignee == 当前 agent &amp;&amp; status ∉ {done, cancelled}</div></div>
+          <div class="vv">{
+  items: TodoItem[],     // assignee == 当前 agent && status ∉ {done, cancelled}
+  status: {
+    matched: 3,          // 派给我且没做完的
+    doneByMe: 12,        // ⭐ 我做完了多少（includeDone:false 时也能看到）
+    libraryTotal: 200,
+    hasMore: false
+  },
+  changed: []
+}</div></div>
         <div class="notes">
           <div class="nt good"><b>「我」是注入的，不是参数</b>
             这个 tool <b>没有</b> <code>assignee</code> 参数 —— 它由平台按当前调用者填。
@@ -376,9 +393,15 @@ td.n{ color:var(--danger); font-weight:600; }
         </div>
         <div class="ret"><div class="lb">返回</div>
           <div class="vv">{
-  item: TodoItem,   // 新建后的完整条目（含 id）
-  changed: [        // ⭐ 新建成 ⇒ 每一项都是 from: null
-    { field: "content",  from: null, to: "补 SQLite 选型" },
+  // ① 根：新建后的完整条目（含 id）
+  item: TodoItem,
+
+  // ② status：现在整体什么样
+  status: { total: 201, byStatus: { pending: 43, doing: 2 }, mine: { pending: 4 } },
+
+  // ③ changed：新建 ⇒ 每一项都是 from: null
+  changed: [
+    { field: "content",   from: null, to: "补 SQLite 选型" },
     { field: "createdBy", from: null, to: "agent:阿呆" }
   ]
 }</div></div>
@@ -453,7 +476,10 @@ td.n{ color:var(--danger); font-weight:600; }
         <div class="ret"><div class="lb">返回</div>
           <div class="vv">{
   item: TodoItem,   // 含新笔记的完整条目
-  changed: [ { field: "notes", from: "2 条", to: "3 条" } ]
+
+  status: { total: 201, notesAdded: 1 },   // 全局：这次加了 1 条笔记
+
+  changed: [ { field: "notes", from: 2, to: 3 } ]   // ⭐ 长度，不是全文
 }</div></div>
         <div class="notes">
           <div class="nt good"><b>没有 update / delete 的对应工具 —— 这是有意的</b>
@@ -488,6 +514,9 @@ td.n{ color:var(--danger); font-weight:600; }
         <div class="ret"><div class="lb">返回</div>
           <div class="vv">{
   item: TodoItem,
+
+  status: { total: 201, byStatus: { doing: 3 }, mine: { doing: 2 } },
+
   changed: [
     // ⭐ 被别人认领过的话，from 必须写出原来是谁 —— 这就是「态势」
     { field: "assignee", from: "agent:小月", to: "agent:阿呆" },
@@ -565,16 +594,24 @@ td.n{ color:var(--danger); font-weight:600; }
         </div>
         <div class="ret"><div class="lb">返回</div>
           <div class="vv">{
-  // ── 模块全貌（scope=all）──
+  // ① 根：这个 tool 的「结果本身」就是态势本身
   total: 200,
   byStatus: { pending: 42, doing: 2, done: 155, cancelled: 1 },
   byAssignee: { "user": 180, "agent:阿呆": 20 },   // 谁手里有多少
-  lists: 6, groups: 3, trash: 4,                    // ⚠️ trash 也要说
-  // ── 我自己的（scope=mine，或恒带）──
-  mine: { pending: 3, doing: 1, done: 12, cancelled: 0 }
+  lists: 6, groups: 3, trash: 4,                   // ⚠️ trash 也要说
+  mine: { pending: 3, doing: 1, done: 12, cancelled: 0 },
+
+  // ② status：⭐ 只能放「比根更多一层」的整体信息，没有就省略
+  status: { asOf: "2026-10-21T03:12:00Z" },   // 快照时刻（并发改动时有用）
+
+  // ③ changed：读操作 ⇒ 空
+  changed: []
 }</div></div>
 
         <div class="notes">
+          <div class="nt"><b>这个 tool 特殊：根字段本身就是「态势」</b>
+            其他 tool 的 <code>status</code> 是「附带告知的整体」；
+            而 <code>legion_todo_status</code> 的<b>主业就是态势</b> ⇒ 直接铺在根上。</div>
           <div class="nt good"><b>⭐ 为什么必须是独立一个 tool，而不是「让 list 返回更多」</b>
             明细和概览是<b>两种读取意图</b>。用同一个 tool 兼，就得在「要不要截断」上纠结 ——
             截断了看不到全貌，不截断撑爆 context。<br>
@@ -612,10 +649,17 @@ td.n{ color:var(--danger); font-weight:600; }
       <div class="tool-b">
         <div class="ret"><div class="lb">形态</div>
           <div class="vv">{
-  error: "todo_not_found",          // ⭐ 机器可判：agent 能分支处理
+  // ① 根：错误自身的信息
+  error: "todo_not_found",          // 机器可判：agent 能分支处理
   message: "id t18df... 不存在",     // 人话：可以直接转述给用户
   hint: "可能已被删除（在废纸篓里，用 legion_todo_list({includeDone:true}) 查）。
-         也可能 id 记错了 —— 用 legion_todo_status() 看总数对不对。"
+         也可能 id 记错了 —— 用 legion_todo_status() 看总数对不对。",
+
+  // ② status：⭐ 失败时也给态势 —— 让他判断是「记错了」还是「真没了」
+  status: { total: 200, trash: 4 },
+
+  // ③ changed：失败了 ⇒ 什么都没改
+  changed: []
 }</div></div>
 
         <div class="pgrid" style="margin-top:14px">
@@ -641,6 +685,11 @@ td.n{ color:var(--danger); font-weight:600; }
         <div class="notes">
           <div class="nt warn"><b>hint 要具体到下一步动作，不要写空话</b>
             ❌「请检查输入」　❌「操作失败」　✅「用 xxx 重新找一遍」</div>
+          <div class="nt good"><b>失败也用同一个信封</b>
+            <code>status</code> + <code>changed: []</code>。
+            <code>todo_not_found</code> 时带上 <code>{ total: 200, trash: 4 }</code>，
+            agent 立刻能判断「是我 id 记错了」还是「真被删了」——
+            <b>这正是态势感知在失败路径上的用法。</b></div>
           <div class="nt good"><b>⭐ 错误码 + message + hint 是三层，缺一层就瞎</b>
             <b>error</b> 给机器判（分支）、<b>message</b> 给人读（转述）、
             <b>hint</b> 给 agent 自救（没眼睛）。</div>
