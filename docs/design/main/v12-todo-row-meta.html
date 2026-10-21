@@ -220,7 +220,7 @@ code{ font-family:var(--font-mono); font-size:11.5px; }
 }
 .overdue{ color:var(--danger); }
 
-/* ── 归属 badge ──
+/* ── 归属位（旧 pill 样式，仅 §1「老」栏对照用）──
    ⚠️ 不做「首字方块 + 名字」：CJK 名字多是 2 字，头像显示首字 ⇒
       "阿" + "阿呆" 读起来是「阿阿呆」，重复了。这是这一稿自己踩的坑。
       光靠颜色区分「我 / agent」就够了（我的判断：2 字名字读起来是瞬时的，
@@ -237,8 +237,40 @@ code{ font-family:var(--font-mono); font-size:11.5px; }
 }
 /* 我 = 蓝（跟我有关、要我动手） */
 .asg.me{ background:var(--info-bg); border-color:var(--info-line); color:var(--info); }
-/* 记录者 = 虚线边（"这条不是我负责，只是有人记的" —— 靠边框区分，不靠第二个 badge 并排） */
+/* 记录者 pill（旧样式，仅 §1「老」栏对照用） */
 .asg.who{ background:transparent; border-style:dashed; border-color:var(--border-strong); color:var(--text-3); }
+
+
+
+/* ══════════ #作者 @归属（极简，纯文本零装饰） ══════════
+   ⭐ 判据：符号本身携带语义 —— @ 全世界都读作"派给谁"，
+      # 读作"这是谁的"。不靠颜色、不靠图标、不靠 pill 背景。
+      好处：一屏十几行不吵；灰度 / 色弱 / 打印 全都一样。 */
+
+.mk{
+  display:inline-flex; align-items:center;
+  font-size:var(--fs-label);
+  white-space:nowrap;
+  line-height:1.5;
+}
+.mk .sig{ opacity:.55; margin-right:.5px; font-weight:500; }
+
+/* 作者：灰（"谁记的"是追溯信息，不用喊） */
+.mk.author{ color:var(--text-4); }
+
+/* 归属：默认灰，⚠️ 只有「我」用蓝 —— 一屏里唯一的高亮 = 这条要我现在动手 */
+.mk.assignee{ color:var(--text-2); }
+.mk.assignee.me{ color:var(--info); font-weight:500; }
+
+/* ⚠️ 只用于 §4 左栏的「上一轮草稿」对照 —— 不是建议采用的样式 */
+.icon-badge{
+  display:inline-flex; align-items:center; gap:4px;
+  padding:1px 7px 1px 6px; border-radius:99px;
+  border:1px solid var(--border); background:var(--sunken);
+  font-size:var(--fs-label); color:var(--text-3); white-space:nowrap;
+  max-width:140px;
+}
+.icon-badge svg{ width:9px; height:9px; flex:0 0 9px; display:block; }
 
 /* ── 标签 ── */
 .tag{
@@ -406,7 +438,7 @@ table.t td.n{ color:var(--danger); }
               <div class="rt">把 v10 待办设计稿过一遍</div>
               <div class="rm">
                 <div class="meta-lead">
-                  <span class="asg">阿呆</span>
+                  <span class="mk author"><span class="sig">#</span>煊</span><span class="mk assignee"><span class="sig">@</span>阿呆</span>
                   <span class="tag">设计稿</span>
                   <span class="tag">v10</span>
                 </div>
@@ -421,7 +453,7 @@ table.t td.n{ color:var(--danger); }
               <div class="rt">持久化层文档补 SQLite 选型理由</div>
               <div class="rm">
                 <div class="meta-lead">
-                  <span class="asg">阿呆</span>
+                  <span class="mk author"><span class="sig">#</span>煊</span><span class="mk assignee"><span class="sig">@</span>阿呆</span>
                   <span class="tag">文档</span>
                   <span class="tag">sqlite</span>
                   <span class="tag">选型</span>
@@ -438,7 +470,7 @@ table.t td.n{ color:var(--danger); }
               <div class="rt">检查 todo 表的外键级联会不会误删</div>
               <div class="rm">
                 <div class="meta-lead">
-                  <span class="asg me">我</span>
+                  <span class="mk assignee me"><span class="sig">@</span>煊</span>
                   <span class="tag">危险操作</span>
                 </div>
                 <div class="meta-tail"><span class="overdue">昨天</span></div>
@@ -467,7 +499,7 @@ table.t td.n{ color:var(--danger); }
               <div class="rt">持久化层文档补 SQLite 选型理由</div>
               <div class="rm">
                 <div class="meta-lead">
-                  <span class="asg">阿呆</span>
+                  <span class="mk assignee"><span class="sig">@</span>阿呆</span>
                   <span class="tag">文档</span>
                   <span class="tag">sqlite</span>
                   <span class="tag">选型</span>
@@ -488,7 +520,7 @@ table.t td.n{ color:var(--danger); }
         </div>
         <div class="legends">
           <div class="legend"><b>① .meta-lead — flex:1 / min-width:0 / flex-wrap:wrap</b>
-            badge + 标签都在这里。<code>min-width: 0</code> 不能省 —— 否则 flex 子项拒绝收缩，永远不换行。<br>
+            <code>#</code>/<code>@</code> 标记 + 标签都在这里。<code>min-width: 0</code> 不能省 —— 否则 flex 子项拒绝收缩，永远不换行。<br>
             <b>标签是唯一可以被压缩的东西</b>，但它不该"被压没" ⇒ 让它换行。</div>
           <div class="legend warn"><b>② .meta-tail — flex:0 0 auto</b>
             截止日期。<b>绝对不能丢</b>（丢了会误期）⇒ 不参与换行、不被挤、<code>tabular-nums</code> 让数字等宽好扫。
@@ -512,7 +544,7 @@ table.t td.n{ color:var(--danger); }
           <div class="rx">
             <div class="rt">持久化层文档补 SQLite 选型理由</div>
             <div class="rm">
-              <div class="meta-lead"><span class="asg">阿呆</span><span class="tag">文档</span><span class="tag">sqlite</span></div>
+              <div class="meta-lead"><span class="mk assignee"><span class="sig">@</span>阿呆</span><span class="tag">文档</span><span class="tag">sqlite</span></div>
               <div class="meta-tail"><span>2 天后</span></div>
             </div>
           </div>
@@ -526,7 +558,7 @@ table.t td.n{ color:var(--danger); }
           <div class="rx">
             <div class="rt">买猫粮</div>
             <div class="rm">
-              <div class="meta-lead"><span class="asg me">我</span></div>
+              <div class="meta-lead"><span class="mk assignee me"><span class="sig">@</span>煊</span></div>
               <div class="meta-tail"><span>明天</span></div>
             </div>
           </div>
@@ -543,7 +575,7 @@ table.t td.n{ color:var(--danger); }
             <div class="rt">把 v10 待办设计稿过一遍，重点看左树滚动的责任分摊</div>
             <div class="rm">
               <div class="meta-lead">
-                <span class="asg">阿呆</span>
+                <span class="mk assignee"><span class="sig">@</span>阿呆</span>
                 <span class="tag">设计稿</span><span class="tag">v10</span><span class="tag">滚动</span>
                 <span class="tag">左树</span><span class="tag">对齐</span><span class="tag">待定项</span>
                 <span class="tag">强迫症</span><span class="tag">分组</span><span class="tag">chevron</span>
@@ -559,13 +591,13 @@ table.t td.n{ color:var(--danger); }
         </div>
       </div>
       <div class="form-item">
-        <div class="cap">④ 没有归属（只有人记的）：badge 位让给「记录者」，不并排两个</div>
+        <div class="cap">④ 没有归属（只有人记的）：只画 <code>#阿呆</code>，不画 <code>@</code></div>
         <div class="row">
           <button class="ck"></button>
           <div class="rx">
             <div class="rt">给 ten 回邮件说埋点端点的事</div>
             <div class="rm">
-              <div class="meta-lead"><span class="asg who">阿呆 记的</span><span class="tag">邮件</span></div>
+              <div class="meta-lead"><span class="mk author"><span class="sig">#</span>阿呆</span><span class="tag">邮件</span></div>
               <div class="meta-tail"><span>10月18日</span></div>
             </div>
           </div>
@@ -583,9 +615,155 @@ table.t td.n{ color:var(--danger); }
     </div>
   </section>
 
+
   <!-- ══════════════ §4 ══════════════ -->
   <section>
-    <div class="sec-h"><span class="sec-n">4</span><h2>圆圈四态 —— 动画只是"它还活着"</h2></div>
+    <div class="sec-h"><span class="sec-n">4</span><h2>归属位：#作者　@归属 —— 极简</h2></div>
+    <div class="sec-sub">
+      <b>纯文本，零装饰</b>。<code>#</code> = 这是谁的 · <code>@</code> = 派给谁。
+      不画 pill、不上图标、不分配颜色 —— 符号本身就是语义。
+      <br>⚠️ 但有一条<b>必须先定死</b>：<b>作者和归属是同一个人时，不能并排写两遍</b>。
+    </div>
+
+    <div class="card">
+      <div class="card-h"><b>四种组合 + 一条去重规则</b><span class="tagx good">方案</span></div>
+      <div class="card-b">
+        <div class="row">
+  <button class="ck"></button>
+  <div class="rx">
+    <div class="rt">① 煊记的 + 煊干（最常见）</div>
+    <div class="rm">
+      <div class="meta-lead"><span class="mk assignee me"><span class="sig">@</span>煊</span><span class="tag">设计稿</span></div>
+      <div class="meta-tail"><span>今天</span></div>
+    </div>
+  </div>
+  <button class="row-star on">★</button>
+</div>
+        <div style="font-size:11px;color:var(--text-4);padding:2px 10px 8px 42px">
+          合并成一个：<code>@煊</code> —— <b>自记自干不写两遍</b>，否则每行都是「#煊 @煊」</div>
+
+        <div class="row">
+  <button class="ck"></button>
+  <div class="rx">
+    <div class="rt">② 煊记的 + 阿呆干</div>
+    <div class="rm">
+      <div class="meta-lead"><span class="mk author"><span class="sig">#</span>煊</span><span class="mk assignee"><span class="sig">@</span>阿呆</span><span class="tag">文档</span><span class="tag">sqlite</span></div>
+      <div class="meta-tail"><span>今天</span></div>
+    </div>
+  </div>
+  <button class="row-star">★</button>
+</div>
+        <div style="font-size:11px;color:var(--text-4);padding:2px 10px 8px 42px">
+          两个都写：<code>#煊 @阿呆</code> —— 这句读作「煊记的，派给阿呆」</div>
+
+        <div class="row">
+  <button class="ck"></button>
+  <div class="rx">
+    <div class="rt">③ 阿呆记的 + 阿呆干</div>
+    <div class="rm">
+      <div class="meta-lead"><span class="mk assignee"><span class="sig">@</span>阿呆</span><span class="tag">自动生成</span></div>
+      <div class="meta-tail"><span>今天</span></div>
+    </div>
+  </div>
+  <button class="row-star">★</button>
+</div>
+        <div style="font-size:11px;color:var(--text-4);padding:2px 10px 8px 42px">
+          合并：<code>@阿呆</code></div>
+
+        <div class="row">
+  <button class="ck"></button>
+  <div class="rx">
+    <div class="rt">④ 阿呆记的 + 煊干</div>
+    <div class="rm">
+      <div class="meta-lead"><span class="mk author"><span class="sig">#</span>阿呆</span><span class="mk assignee me"><span class="sig">@</span>煊</span><span class="tag">待确认</span></div>
+      <div class="meta-tail"><span>昨天</span></div>
+    </div>
+  </div>
+  <button class="row-star">★</button>
+</div>
+        <div style="font-size:11px;color:var(--text-4);padding:2px 10px 8px 42px">
+          <code>#阿呆 @煊</code> —— <b>最该看清的一种</b>（它在等我动手，<code>@煊</code> 是蓝的）</div>
+
+        <div class="row">
+  <button class="ck"></button>
+  <div class="rx">
+    <div class="rt">⑤ 没有归属（只有人记的）</div>
+    <div class="rm">
+      <div class="meta-lead"><span class="mk author"><span class="sig">#</span>阿呆</span></div>
+      <div class="meta-tail"><span>今天</span></div>
+    </div>
+  </div>
+  <button class="row-star">★</button>
+</div>
+        <div style="font-size:11px;color:var(--text-4);padding:2px 10px 8px 42px">
+          只有 <code>#阿呆</code> —— 没人负责，不画 <code>@</code></div>
+      </div>
+    </div>
+
+    <div class="grid2" style="margin-top:18px">
+      <div class="card">
+        <div class="card-h"><b>图标 badge 方案</b>· 上一轮的草稿<span class="tagx bad">更重</span></div>
+        <div class="card-b">
+          <div class="row">
+  <button class="ck"></button>
+  <div class="rx">
+    <div class="rt">煊记的 + 阿呆干</div>
+    <div class="rm">
+      <div class="meta-lead"><span class="icon-badge"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M14 6l4 4"/></svg>煊</span><span class="icon-badge"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/></svg>阿呆</span><span class="tag">文档</span></div>
+      <div class="meta-tail"><span>今天</span></div>
+    </div>
+  </div>
+  <button class="row-star">★</button>
+</div>
+          <div style="font-size:11px;color:var(--text-4);padding:4px 10px;line-height:1.7">
+            多两种图形资源、多一层颜色分配（谁什么色？）、多两种 pill 样式。
+            <b>换来的信息量跟 <code>#煊 @阿呆</code> 一样。</b>
+          </div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-h"><b>#/@ 方案</b>· 这一稿<span class="tagx good">采纳</span></div>
+        <div class="card-b">
+          <div class="row">
+  <button class="ck"></button>
+  <div class="rx">
+    <div class="rt">煊记的 + 阿呆干</div>
+    <div class="rm">
+      <div class="meta-lead"><span class="mk author"><span class="sig">#</span>煊</span><span class="mk assignee"><span class="sig">@</span>阿呆</span><span class="tag">文档</span></div>
+      <div class="meta-tail"><span>今天</span></div>
+    </div>
+  </div>
+  <button class="row-star">★</button>
+</div>
+          <div style="font-size:11px;color:var(--text-4);padding:6px 10px;line-height:1.7">
+            零新增图形、零颜色分配、零 pill 样式。<b>灰度 / 色弱 / 打印 全都一样</b>。
+            一屏十几行也不吵 —— 因为它就是文字。
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="legends" style="margin-left:0;margin-top:16px">
+      <div class="legend warn"><b>⚠️ 唯一的真问题：<code>#</code> 会跟标签撞</b>
+        标签天然也想用 <code>#</code>（<code>#设计稿</code>）。如果将来给 tag 加 <code>#</code> 前缀，
+        就<b>分不清哪个是作者、哪个是标签</b>。<br>
+        ⇒ <b>写死一条：标签永不加 <code>#</code> 前缀</b>，保持背景 pill 的形态。
+        两者靠<b>形状</b>区分（<code>#煊</code> 是纯文字，<code>设计稿</code> 有底色块），不靠符号。</div>
+      <div class="legend good"><b>去重规则（实现要点）</b>
+        <code>author === assignee</code> ⇒ <b>只渲染 <code>@</code></b>（谁负责更重要），不写两遍。<br>
+        ⚠️ 但两个字段的编码不一样：<code>createdBy</code> 是 <code>"user"</code> / <code>"agent:阿呆"</code>，
+        <code>assignee</code> 是 <code>"user"</code> / <code>"agent:阿呆"</code> ——
+        <b>比较前要先归一</b>，别拿原始字符串直接比。</div>
+      <div class="legend"><b>「我」的颜色是唯一的高亮</b>
+        <code>@煊</code>（当前用户）= <b>蓝</b>，其余全灰。<br>
+        判据：<b>一屏里只有一类东西配拥有颜色 —— "这条要我现在动手"</b>。
+        作者、agent 归属、标签，全都不上色。</div>
+    </div>
+  </section>
+
+  <!-- ══════════════ §5 ══════════════ -->
+  <section>
+    <div class="sec-h"><span class="sec-n">5</span><h2>圆圈四态 —— 动画只是"它还活着"</h2></div>
     <div class="sec-sub">
       ⚠️ <b>别让动画成为唯一的状态信号。</b>按下顶部「⏸ 冻结」看右下角那张 ——
       动画停了，但状态<b>照样看得出来</b>（琥珀色 + 缺口）。这就是判据。
@@ -632,9 +810,9 @@ table.t td.n{ color:var(--danger); }
     </div>
   </section>
 
-  <!-- ══════════════ §5 ══════════════ -->
+  <!-- ══════════════ §6 ══════════════ -->
   <section>
-    <div class="sec-h"><span class="sec-n">5</span><h2>极端情况 —— 标签到底能有多少</h2></div>
+    <div class="sec-h"><span class="sec-n">6</span><h2>极端情况 —— 标签到底能有多少</h2></div>
     <div class="sec-sub">
       换行的代价是<b>行高会长</b>。这里把三种量级摆在一起，你看能不能接受。
     </div>
@@ -647,7 +825,7 @@ table.t td.n{ color:var(--danger); }
             <div class="rx">
               <div class="rt">检查 todo 表的外键级联会不会误删</div>
               <div class="rm">
-                <div class="meta-lead"><span class="asg me">我</span><span class="tag">危险操作</span><span class="tag">sqlite</span><span class="tag">外键</span></div>
+                <div class="meta-lead"><span class="mk assignee me"><span class="sig">@</span>煊</span><span class="tag">危险操作</span><span class="tag">sqlite</span><span class="tag">外键</span></div>
                 <div class="meta-tail"><span class="overdue">昨天</span></div>
               </div>
             </div>
@@ -664,7 +842,7 @@ table.t td.n{ color:var(--danger); }
               <div class="rt">检查 todo 表的外键级联会不会误删</div>
               <div class="rm">
                 <div class="meta-lead">
-                  <span class="asg me">我</span>
+                  <span class="mk assignee me"><span class="sig">@</span>煊</span>
                   <span class="tag">危险操作</span><span class="tag">sqlite</span><span class="tag">外键</span>
                   <span class="tag">级联</span><span class="tag">删除</span><span class="tag">数据安全</span>
                   <span class="tag">迁移</span><span class="tag">v3</span><span class="tag">边界</span>
@@ -690,9 +868,9 @@ table.t td.n{ color:var(--danger); }
     </div>
   </section>
 
-  <!-- ══════════════ §6 ══════════════ -->
+  <!-- ══════════════ §7 ══════════════ -->
   <section>
-    <div class="sec-h"><span class="sec-n">6</span><h2>这一稿顺手发现的一个坑</h2></div>
+    <div class="sec-h"><span class="sec-n">7</span><h2>这一稿顺手发现的一个坑</h2></div>
     <div class="sec-sub">不是这一稿引入的，是照代码看出来的。</div>
     <div class="tbl-wrap">
       <table class="t">
@@ -711,30 +889,34 @@ table.t td.n{ color:var(--danger); }
     </div>
   </section>
 
-  <!-- ══════════════ §7 ══════════════ -->
+  <!-- ══════════════ §8 ══════════════ -->
   <section>
-    <div class="sec-h"><span class="sec-n">7</span><h2>决定 + 待拍</h2></div>
+    <div class="sec-h"><span class="sec-n">8</span><h2>决定 + 待拍</h2></div>
     <div class="note">
       <div class="nh">这一稿要你签的</div>
       <ul>
         <li><b>① 元信息行</b>：<code>[归属] [标签…]</code> 左、<code>[日期]</code> 右，中间留白。不画竖线（一行三根竖线会让列表变栅格）。</li>
         <li><b>② 标签</b>：<code>flex-wrap</code> 自动换行，不截断、不做 <code>+N</code>。</li>
         <li><b>③ 状态</b>：删掉「阿呆 正在做」文字，<b>圆圈自己说</b>。
-            归属本来就在 badge 里 ⇒ 那句文字是<b>冗余的</b>（它把「谁」和「什么状态」塞进一个字符串，才不得不抢 badge 的位置）。</li>
+            归属本来就在 <code>@</code> 里 ⇒ 那句文字是<b>冗余的</b>（它把「谁」和「什么状态」塞进一个字符串，才不得不抢归属位）。</li>
         <li><b>④ 进行中</b>：琥珀弧 + 缺口 + 慢转 2.4s。<b>静态也要能认出</b>（这是硬要求，不是装饰）。</li>
-        <li><b>⑤ 归属位只放一个 badge</b>：有归属显示归属；没归属才显示「记录者」（虚线边 + <code>记的</code> 字样区分）。</li>
+        <li><b>⑤ 归属位用 <code>#作者</code> <code>@归属</code></b>：纯文本零装饰。
+            <b><code>author === assignee</code> 时只画 <code>@</code></b>，不写两遍。</li>
       </ul>
       <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border-soft)">
         <div style="font-size:12.5px;font-weight:600;color:var(--accent)">待拍（这一稿没答案）</div>
         <ul>
-          <li><b>A. ~~badge 要不要首字方块？~~ → 已经否掉了（这一稿自己踩的坑）</b>
-              我一开始画的是「首字方块 + 名字」，实测读出来是 <b>「阿阿呆」</b> ——
-              CJK 名字多是 2 字，头像显示首字就跟名字的首字重复了。
-              ⇒ <b>纯文字 pill，靠颜色区分「我（蓝）/ agent（灰）」</b>。
-              「按形状认人」那套是给英文名设计的，中文 2 字读起来本来就是瞬时的。</li>
+          <li><b>A. <code>#</code> 后面写什么？<code>#煊</code> 还是 <code>#我</code>？</b>
+              这一稿画的是<b>真名</b>（<code>#煊</code> / <code>@阿呆</code>），因为「<code>#我 @阿呆</code>」
+              里那个「我」跟 <code>@阿呆</code> 不对称，读起来怪。<br>
+              ⚠️ <b>但这需要一个「用户名」来源</b> —— 现在 <code>createdBy</code> 只有
+              <code>"user"</code> / <code>"agent:阿呆"</code>，<b>没有人类的真名</b>。
+              实现时要决定：从账户信息取？还是就写死「我」？</li>
           <li><b>B. <code>cancelled</code> 要不要一起修？</b> 我倾向顺手修（给 <code>.ck</code> 加一个类 + 几行 CSS），
               但它是独立 bug，也可以单开。</li>
-          <li><b>C. 标签要不要显示 <code>#</code> 前缀？</b> 这一稿没加。加了更像"分类"，不加更像"便签"。</li>
+          <li><b>C. 标签能不能用 <code>#</code> 前缀？</b> ⚠️ <b>这一稿的答案是「不能」</b> ——
+              作者已经占了 <code>#</code>（<code>#煊</code>）。标签再用就分不清了。
+              这条要写死进规范：<b>标签永不加 <code>#</code>，靠背景 pill 的形状区分。</b></li>
         </ul>
       </div>
     </div>
