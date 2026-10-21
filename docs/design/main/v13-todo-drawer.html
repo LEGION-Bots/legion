@@ -1,0 +1,887 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>legion UI · v13 · 待办详情抽屉</title>
+<!--
+  ════════════════════════════════════════════════════════════════
+  v13 · 待办详情「抽屉」
+
+  ## 煊的定调（2026-10-21）
+
+  > MS To Do 的详情栏其实非常简练，就是右边一个很小的弹出栏而已。
+  > 我觉得不如我们做<b>抽屉</b>，不要做真的栏。
+  > 同时也能拦住 todo view 的逻辑 —— 免得用户搞不明白这时候的 focus。
+
+  ## ⭐ 「抽屉」和「真栏」的差别（这一稿的全部意义）
+
+  | | 真栏（sidebar） | 抽屉（drawer）← 这一稿 |
+  |---|---|---|
+  | 和列表的关系 | <b>推开</b>内容，列表还在旁边 | <b>盖住</b>内容 + 遮罩 |
+  | 焦点 | 两处都活着 ⇒ 用户不知道在操作谁 | <b>只有抽屉活着</b> |
+  | 点列表别的行 | 切详情（但用户以为在操作列表） | 被遮罩挡住（要么关，要么先关） |
+
+  ⇒ 判据：<b>一条待办的详情是"局部"，不是"一部分布局"。</b>
+     它属于「这一条」，不属于「这个面板」。所以它该是盖子，不是柱子。
+
+  ## ⚠️ 但遮罩不能像 settings 那么重
+
+  settings 是<b>模态</b>（你不配完别干别的）；详情抽屉是<b>临时看一眼/写一笔</b>。
+  用同一档 `--scrim` 会让整个应用显得"被锁住"。
+  ⇒ 详情抽屉的遮罩要比 settings <b>淡一档</b>，用完就走。
+
+  ## 底子
+  - token / 面板骨架抄自 `v11-todo-implementation.html`
+  - 条目行照 v12 落地后的样子（`#作者 @归属` + 圆圈四态 + 日期钉右）
+  - 笔记的 md 渲染复用 `lib/components/MarkdownView.svelte`（`marked`）
+  - 覆盖层范式复用 `lib/components/SettingsPanel.svelte`（`--scrim` + 点遮罩关闭）
+
+  ## ⚠️ 一个必须先定的缺口
+
+  `TodoNote` <b>没有 `author` 字段</b>（v3 只做了 body / created_at / sort_order）。
+  于是分不出「我写的笔记」和「agent 写的笔记」——
+  而 issue #15 的定案里明写「用户打开 detail 看到 agent 最后的评论」。
+  ⇒ 见 §7，这一稿把它摊开但不擅自决定。
+
+  ## 署名
+  阿呆（tckm.dai）· 2026-10-21
+  ════════════════════════════════════════════════════════════════
+-->
+<style>
+:root{
+  color-scheme: light dark;
+  --bg: light-dark(#e6e6ea, #08080a);
+  --app-bg: light-dark(#f4f4f7, #0f0f13);
+  --pane: light-dark(#f9f9fb, #14141a);
+  --pane-2: light-dark(#ffffff, #1c1c23);
+  --sunken: light-dark(#f0f0f3, #101015);
+  --sunken-2: light-dark(#ebebee, #0d0d11);
+  --hover: light-dark(#eef0f4, #23232b);
+  --border-soft: light-dark(#ededf0, #202027);
+  --border: light-dark(#e2e2e7, #232329);
+  --border-strong: light-dark(#d4d4da, #2a2a33);
+  --border-hi: light-dark(#b8b8c2, #3a3a45);
+  --text-1: light-dark(#16161c, #e6e6ec);
+  --text-2: light-dark(#4a4a55, #a5a5b1);
+  --text-3: light-dark(#6b6b75, #8f8f99);
+  --text-4: light-dark(#8a8a94, #6b6b75);
+  --text-5: light-dark(#a8a8b2, #4d4d57);
+  --accent: light-dark(#9c6400, #f5a524);
+  --accent-soft: light-dark(rgba(156,100,0,.12), rgba(245,165,36,.14));
+  --accent-line: light-dark(rgba(156,100,0,.45), rgba(245,165,36,.45));
+  --ok: light-dark(#1e7a44, #6fae86);
+  --ok-bg: light-dark(rgba(30,122,68,.09), rgba(111,174,134,.1));
+  --ok-line: light-dark(rgba(30,122,68,.35), #2b4536);
+  --danger: light-dark(#c0392b, #e06c75);
+  --danger-bg: light-dark(rgba(192,57,43,.08), rgba(224,108,117,.1));
+  --danger-line: light-dark(rgba(192,57,43,.35), #452b2b);
+  --info: light-dark(#1a6f9c, #8fc6e0);
+  --info-bg: light-dark(rgba(26,111,156,.07), rgba(143,198,224,.08));
+  --scrim: light-dark(rgba(0,0,0,.32), rgba(0,0,0,.55));
+  /* ⚠️ 详情抽屉专用的<b>淡遮罩</b> —— 比 settings 那档轻（见文件头说明） */
+  --scrim-soft: light-dark(rgba(0,0,0,.12), rgba(0,0,0,.32));
+  --shadow-card: light-dark(0 12px 32px rgba(0,0,0,.1), 0 18px 48px rgba(0,0,0,.45));
+  --shadow-drawer: light-dark(-8px 0 32px rgba(0,0,0,.14), -12px 0 40px rgba(0,0,0,.5));
+  --card-hi: light-dark(rgba(255,255,255,.7), rgba(255,255,255,.045));
+  --r-win:14px; --r-pane:12px; --r-item:10px; --r-sm:8px;
+  --w-sidebar:236px; --h-titlebar:36px; --h-chathead:42px;
+  --w-drawer:440px;
+  --fs-base:13px; --fs-body:var(--fs-base);
+  --fs-meta:calc(var(--fs-base) - 2px);
+  --fs-label:calc(var(--fs-base) - 4px);
+  --font-sans:-apple-system,BlinkMacSystemFont,"PingFang SC","Helvetica Neue",Arial,sans-serif;
+  --font-mono:ui-monospace,SFMono-Regular,Menlo,monospace;
+}
+:root[data-theme="light"]{ color-scheme:light; }
+:root[data-theme="dark"]{ color-scheme:dark; }
+
+*{ box-sizing:border-box; margin:0; padding:0; }
+body{ background:var(--bg); color:var(--text-1); font-family:var(--font-sans); font-size:var(--fs-body); -webkit-font-smoothing:antialiased; }
+.page{ max-width:1400px; margin:0 auto; padding:32px 40px 100px; }
+
+.phead{ margin-bottom:26px; }
+.kicker{ display:inline-block; font-size:11px; letter-spacing:.08em; color:var(--accent); background:var(--accent-soft); border:1px solid var(--accent-line); padding:3px 9px; border-radius:99px; margin-bottom:12px; }
+.phead h1{ font-size:22px; font-weight:600; letter-spacing:-.01em; }
+.phead .sub{ margin-top:9px; font-size:13px; color:var(--text-2); line-height:1.75; }
+.phead .sub b{ color:var(--text-1); font-weight:600; }
+.theme-bar{ display:flex; gap:8px; align-items:center; margin-top:14px; flex-wrap:wrap; }
+.theme-bar > span{ font-size:11.5px; color:var(--text-4); }
+.theme-bar button{ padding:5px 12px; border-radius:var(--r-sm); border:1px solid var(--border-strong); background:var(--pane); color:var(--text-2); font:inherit; font-size:11.5px; cursor:pointer; }
+.theme-bar button.on{ background:var(--accent-soft); color:var(--accent); border-color:var(--accent-line); font-weight:600; }
+
+section{ margin-top:44px; }
+.sec-h{ display:flex; align-items:baseline; gap:12px; margin-bottom:6px; }
+.sec-n{ width:22px; height:22px; flex:0 0 22px; border-radius:7px; display:grid; place-items:center; font-size:11.5px; font-weight:600; background:var(--accent-soft); color:var(--accent); border:1px solid var(--accent-line); }
+.sec-h h2{ font-size:16px; font-weight:600; }
+.sec-sub{ font-size:12.5px; color:var(--text-3); line-height:1.75; margin:0 0 16px 34px; }
+.sec-sub b{ color:var(--text-1); }
+code{ font-family:var(--font-mono); font-size:11.5px; }
+.sec-sub code, .note code, table code, .legend code{ background:var(--sunken); border:1px solid var(--border); border-radius:5px; padding:1px 5px; color:var(--text-2); }
+
+/* ── 章节卡片 ── */
+.card{ background:var(--pane); border:1px solid var(--border); border-radius:var(--r-pane); box-shadow:var(--shadow-card), inset 0 1px 0 var(--card-hi); overflow:hidden; }
+.card-h{ display:flex; align-items:center; gap:8px; padding:10px 16px; border-bottom:1px solid var(--border-soft); font-size:11.5px; color:var(--text-2); }
+.card-h b{ color:var(--text-1); font-weight:600; }
+.card-h .tagx{ margin-left:auto; font-size:10px; letter-spacing:.05em; padding:2px 7px; border-radius:4px; }
+.card-h .tagx.bad{ background:var(--danger-bg); color:var(--danger); }
+.card-h .tagx.good{ background:var(--ok-bg); color:var(--ok); }
+.card-h .tagx.mid{ background:var(--info-bg); color:var(--info); }
+.card-b{ padding:10px 14px 14px; }
+
+/* ══════════════════════════════════════════
+   窗口模拟（整块 todo 面板）
+   ══════════════════════════════════════════ */
+.wins{ display:flex; gap:24px; align-items:flex-start; }
+.win-slot{ flex:1 1 0; min-width:0; overflow:hidden; }
+.win-slot .cap{ font-size:11.5px; color:var(--text-2); margin-top:10px; line-height:1.65; }
+.win-slot .cap b{ color:var(--text-1); font-weight:600; }
+.win-slot .cap .dim{ color:var(--text-4); }
+.win-frame{ position:relative; overflow:hidden; border-radius:var(--r-win); background:var(--app-bg);
+  box-shadow:0 24px 60px rgba(0,0,0,.35), 0 0 0 1px var(--border-strong); cursor:zoom-in; }
+.win-inner{ transform-origin:top left; }
+
+.app{ width:1500px; height:820px; display:flex; flex-direction:column; padding:6px; }
+.titlebar{ height:var(--h-titlebar); flex:0 0 var(--h-titlebar); display:flex; align-items:center; gap:8px; padding:0 10px; }
+.lights{ display:flex; gap:8px; }
+.lights i{ width:12px; height:12px; border-radius:50%; display:block; }
+.lights i:nth-child(1){ background:#ff5f57; }
+.lights i:nth-child(2){ background:#febc2e; }
+.lights i:nth-child(3){ background:#28c840; }
+.titlebar .t{ flex:1; text-align:center; font-size:12.5px; color:var(--text-3); }
+.body{ flex:1; min-height:0; display:flex; gap:8px; }
+
+/* 侧栏（外面的应用侧栏，简化） */
+.oside{ width:var(--w-sidebar); flex:0 0 var(--w-sidebar); display:flex; flex-direction:column; padding:0 2px; }
+.oside .si{ display:flex; align-items:center; gap:9px; padding:7px 10px; border-radius:var(--r-item); color:var(--text-2); font-size:12.5px; }
+.oside .si.on{ background:var(--accent-soft); color:var(--accent); font-weight:500; }
+.oside .si .dot{ width:16px; text-align:center; opacity:.8; }
+.oside .lab{ font-size:9px; color:var(--text-5); letter-spacing:.06em; padding:10px 10px 5px; }
+.oside .ag{ display:flex; align-items:center; gap:9px; padding:6px 8px; border-radius:var(--r-item); }
+.oside .ag .av{ width:26px; height:26px; border-radius:9px; display:grid; place-items:center; font-size:11px; font-weight:600; background:var(--accent-soft); color:var(--accent); }
+.oside .ag .nm{ font-size:12.5px; }
+.oside .ag .ls{ font-size:10.5px; color:var(--text-4); }
+
+/* 平台面板 */
+.stage{ flex:1; min-width:0; display:flex; overflow:hidden; border-radius:var(--r-pane); background:var(--pane); box-shadow:var(--shadow-card), inset 0 1px 0 var(--card-hi); position:relative; }
+.panel{ flex:1; min-width:0; display:flex; flex-direction:column; }
+.panel-head{ height:var(--h-chathead); flex:0 0 var(--h-chathead); display:flex; align-items:center; padding:0 18px; border-bottom:1px solid var(--border-soft); }
+.panel-head h2{ font-size:12.5px; font-weight:600; }
+.tbody{ flex:1; min-height:0; display:flex; }
+
+/* 左树（简化） */
+.tree{ width:230px; flex:0 0 230px; border-right:1px solid var(--border-soft); display:flex; flex-direction:column; padding:4px 8px 8px; overflow:hidden; }
+.tsec{ font-size:9px; color:var(--text-5); letter-spacing:.06em; padding:10px 8px 5px; }
+.titem{ display:flex; align-items:center; gap:8px; padding:6px 8px; border-radius:var(--r-sm); font-size:12.5px; color:var(--text-2); }
+.titem .ic{ width:16px; text-align:center; opacity:.55; font-size:11px; }
+.titem .nm{ flex:1; }
+.titem .n{ font-size:10.5px; color:var(--text-5); }
+.titem.on{ background:var(--accent-soft); color:var(--accent); font-weight:500; }
+.titem.child{ padding-left:24px; }
+.tgrp{ display:flex; align-items:center; gap:8px; padding:6px 8px; border-radius:var(--r-sm); font-size:12.5px; color:var(--text-2); font-weight:500; }
+.tgrp .nm{ flex:1; }
+.tgrp .n{ font-size:10.5px; color:var(--text-5); }
+.tgrp::after{ content:""; width:5px; height:5px; margin-left:2px; border-right:1.5px solid currentColor; border-bottom:1.5px solid currentColor; transform:rotate(45deg) translate(-1px,-1px); opacity:.5; }
+.tfoot{ margin-top:auto; padding-top:6px; border-top:1px solid var(--border-soft); display:flex; gap:4px; }
+.tfoot span{ display:flex; align-items:center; gap:6px; padding:6px 9px; border-radius:var(--r-sm); font-size:12.5px; color:var(--text-3); }
+
+/* 内容区 */
+.content{ flex:1; min-width:0; display:flex; flex-direction:column; overflow:hidden; position:relative; }
+.chead{ flex:0 0 auto; display:flex; align-items:center; gap:9px; padding:16px 18px 12px; }
+.cd{ width:8px; height:8px; border-radius:50%; }
+.chead .sp{ flex:1; }
+.ct{ font-size:14px; font-weight:600; }
+.cc{ font-size:11px; color:var(--text-4); }
+.seg{ display:flex; gap:2px; padding:2px; border-radius:var(--r-sm); background:var(--sunken); border:1px solid var(--border); }
+.seg span{ padding:3px 10px; border-radius:6px; font-size:11px; color:var(--text-3); }
+.seg span.on{ background:var(--pane-2); color:var(--text-1); font-weight:500; }
+.cbody{ flex:1; min-height:0; overflow-y:auto; padding:0 18px 8px; }
+
+.grp-h{ display:flex; align-items:center; gap:8px; font-size:9px; color:var(--text-4); letter-spacing:.04em; padding:8px 4px 4px; }
+.grp-h .n{ font-variant-numeric:tabular-nums; }
+.grp-h .ln{ flex:1; height:1px; background:var(--border-soft); }
+
+/* 条目行（v12 已落地的样子） */
+.row{ position:relative; display:flex; align-items:flex-start; gap:11px; padding:11px 12px; border-radius:var(--r-item); border:1px solid transparent; }
+.row:hover{ background:var(--hover); border-color:var(--border); }
+.row.cur{ background:var(--sunken); border-color:var(--border); }
+.row + .row{ margin-top:2px; }
+.ck{ position:relative; width:17px; height:17px; flex:0 0 17px; margin-top:2px; border-radius:50%; border:1.5px solid var(--border-hi); background:transparent; display:grid; place-items:center; font-size:10px; color:transparent; }
+.ck.done{ background:var(--ok); border-color:var(--ok); color:var(--pane); }
+.ck.doing{ border-color:transparent; }
+.ck.doing::before{ content:""; position:absolute; inset:-2px; border-radius:50%; border:2px solid var(--border); border-top-color:var(--accent); border-right-color:var(--accent); }
+.rx{ flex:1; min-width:0; }
+.rt{ font-size:12.5px; color:var(--text-1); line-height:1.5; padding-right:24px; }
+.rt.done{ color:var(--text-4); text-decoration:line-through; }
+.rm{ display:flex; align-items:flex-start; gap:10px; margin-top:5px; padding-right:12px; font-size:11px; color:var(--text-4); }
+.meta-lead{ flex:1; min-width:0; display:flex; flex-wrap:nowrap; align-items:center; gap:6px; overflow:hidden;
+  -webkit-mask-image: linear-gradient(to right, currentColor calc(100% - 26px), transparent);
+  mask-image: linear-gradient(to right, currentColor calc(100% - 26px), transparent); }
+.meta-tail{ flex:0 0 auto; margin-left:auto; display:flex; align-items:center; font-variant-numeric:tabular-nums; }
+.overdue{ color:var(--danger); }
+.mk{ display:inline-flex; align-items:center; flex:0 0 auto; font-size:9.5px; white-space:nowrap; }
+.mk .sig{ opacity:.55; margin-right:.5px; font-weight:500; }
+.mk.author{ color:var(--text-4); }
+.mk.assignee{ color:var(--text-2); }
+.mk.assignee.me{ color:var(--info); font-weight:500; }
+.tag{ display:inline-flex; align-items:center; flex:0 0 auto; padding:1px 7px; border-radius:5px; background:var(--sunken); border:1px solid var(--border); font-size:9.5px; color:var(--text-3); white-space:nowrap; }
+.row-star{ position:absolute; right:19px; top:10px; width:22px; height:22px; display:grid; place-items:center; color:var(--text-5); font-size:13px; opacity:0; }
+.row:hover .row-star{ opacity:1; }
+.row-star.on{ opacity:1; color:var(--accent); }
+
+.compose{ flex:0 0 auto; display:flex; align-items:center; gap:10px; padding:12px 18px 16px; border-top:1px solid var(--border-soft); }
+.compose .ph{ flex:1; font-size:12.5px; color:var(--text-5); }
+.compose .rnd{ width:26px; height:26px; border-radius:50%; border:1px solid var(--border); background:var(--sunken); display:grid; place-items:center; font-size:12px; color:var(--text-3); }
+
+/* ══════════════════════════════════════════
+   ⭐ 抽屉本体
+   ══════════════════════════════════════════ */
+.scrim{ position:absolute; inset:0; background:var(--scrim-soft); }
+.scrim.heavy{ background:var(--scrim); }
+
+.drawer{
+  position:absolute; right:0; top:0; bottom:0;
+  width:var(--w-drawer);
+  display:flex; flex-direction:column;
+  background:var(--pane-2);
+  border-left:1px solid var(--border-strong);
+  box-shadow:var(--shadow-drawer);
+}
+
+/* 抽屉头 */
+.d-head{ flex:0 0 auto; display:flex; align-items:flex-start; gap:10px; padding:14px 14px 10px 16px; }
+.d-head .grow{ flex:1; min-width:0; }
+.d-title{ font-size:14px; font-weight:600; line-height:1.4; color:var(--text-1); }
+.d-head .x{ flex:0 0 auto; width:24px; height:24px; display:grid; place-items:center; border:0; background:transparent; color:var(--text-4); font-size:13px; border-radius:5px; }
+
+/* 抽屉里的元信息（可以编辑的样子） */
+.d-meta{ flex:0 0 auto; display:flex; flex-direction:column; gap:1px; padding:0 16px 6px; }
+.d-field{ display:flex; align-items:center; gap:10px; padding:6px 8px; margin:0 -8px; border-radius:var(--r-sm); font-size:12px; }
+.d-field:hover{ background:var(--hover); }
+.d-field .k{ width:70px; flex:0 0 70px; color:var(--text-4); font-size:11px; }
+.d-field .v{ flex:1; min-width:0; color:var(--text-2); display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+.d-field .v.empty{ color:var(--text-5); }
+.d-field .v.overdue{ color:var(--danger); }
+.d-field .caret{ color:var(--text-5); font-size:10px; opacity:0; }
+.d-field:hover .caret{ opacity:1; }
+
+.d-sep{ height:1px; background:var(--border-soft); margin:8px 16px; }
+
+/* 笔记区 */
+.d-notes{ flex:1; min-height:0; overflow-y:auto; padding:2px 16px 12px; }
+.d-notes-h{ display:flex; align-items:center; gap:8px; font-size:9.5px; color:var(--text-5); letter-spacing:.06em; padding:2px 0 8px; }
+.d-notes-h .n{ font-variant-numeric:tabular-nums; }
+
+.note-item{ padding:10px 12px; border-radius:var(--r-item); background:var(--sunken); border:1px solid var(--border-soft); }
+.note-item + .note-item{ margin-top:8px; }
+.note-item .nh{ display:flex; align-items:center; gap:8px; font-size:9.5px; color:var(--text-4); margin-bottom:6px; }
+.note-item .nh .sp{ flex:1; }
+.note-item .nb{ font-size:12px; color:var(--text-2); line-height:1.7; }
+.note-item .nb h3{ font-size:12.5px; font-weight:600; color:var(--text-1); margin:8px 0 4px; }
+.note-item .nb p{ margin:0 0 6px; }
+.note-item .nb p:last-child{ margin-bottom:0; }
+.note-item .nb code{ background:var(--pane); border:1px solid var(--border); border-radius:4px; padding:0 4px; font-size:11px; }
+.note-item .nb strong{ color:var(--text-1); font-weight:600; }
+.note-item .nb ul{ margin:4px 0 6px 18px; }
+.note-item .nb li{ margin:2px 0; }
+/* ⭐ 链接卡片（issue #15 定案：md + link 渲染成卡片，不加结构化产出字段） */
+.linkcard{ display:flex; align-items:center; gap:8px; margin-top:8px; padding:7px 9px; border-radius:var(--r-sm);
+  background:var(--pane); border:1px solid var(--border); font-size:11px; color:var(--info); }
+.linkcard .ico{ width:14px; height:14px; display:grid; place-items:center; flex:0 0 14px; opacity:.8; }
+.linkcard .p{ flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-family:var(--font-mono); font-size:10.5px; }
+
+/* 抽屉底部：追加笔记 */
+.d-foot{ flex:0 0 auto; border-top:1px solid var(--border-soft); padding:10px 16px 12px; }
+.d-input{ display:flex; align-items:flex-end; gap:8px; padding:8px 10px; border-radius:var(--r-item); background:var(--sunken); border:1px solid var(--border); }
+.d-input .ta{ flex:1; min-height:18px; font-size:12px; color:var(--text-5); line-height:1.5; }
+.d-input .send{ width:24px; height:24px; flex:0 0 24px; border-radius:50%; background:var(--sunken-2); border:1px solid var(--border); display:grid; place-items:center; font-size:11px; color:var(--text-4); }
+.d-hint{ margin-top:7px; font-size:10px; color:var(--text-5); display:flex; gap:10px; }
+
+/* ══════════════════════════════════════════
+   解剖图
+   ══════════════════════════════════════════ */
+.anat{ position:relative; padding:0; background:var(--pane); border-radius:var(--r-pane); border:1px solid var(--border); overflow:hidden; }
+.zone{ position:absolute; border:1px dashed var(--accent-line); border-radius:6px; }
+.num{ position:absolute; z-index:3; width:18px; height:18px; border-radius:50%; display:grid; place-items:center; font-size:10.5px; font-weight:600; background:var(--accent); color:light-dark(#fff,#1a1207); box-shadow:0 0 0 3px var(--pane-2); }
+.legends{ display:flex; flex-direction:column; gap:8px; margin-top:14px; }
+.legend{ font-size:12px; color:var(--text-2); line-height:1.7; background:var(--pane); padding:9px 12px; border-radius:var(--r-sm); border:1px solid var(--border); border-left:2px solid var(--accent-line); }
+.legend > b:first-child{ color:var(--text-1); font-weight:600; display:block; margin-bottom:2px; }
+.legend.warn{ border-left-color:var(--danger-line); } .legend.warn > b:first-child{ color:var(--danger); }
+.legend.good{ border-left-color:var(--ok-line); } .legend.good > b:first-child{ color:var(--ok); }
+
+/* ══════════════════════════════════════════
+   对照（真栏 vs 抽屉）
+   ══════════════════════════════════════════ */
+.cmp2{ display:grid; grid-template-columns:1fr 1fr; gap:18px; }
+.mini{ position:relative; height:250px; background:var(--pane); border-radius:var(--r-pane); border:1px solid var(--border); overflow:hidden; }
+.mini .listzone{ position:absolute; inset:0; padding:12px; display:flex; flex-direction:column; gap:8px; }
+.mini .bar{ height:30px; border-radius:6px; background:var(--sunken); }
+.mini .bar.short{ width:62%; }
+.mini .bar.mid{ width:84%; }
+/* 真栏：内容被推开，列表只剩一条窄缝 */
+.mini.side .bar-col{ position:absolute; left:0; top:0; bottom:0; width:38%; padding:12px; display:flex; flex-direction:column; gap:8px; border-right:1px solid var(--border); }
+.mini.side .sidecol{ position:absolute; right:0; top:0; bottom:0; width:62%; background:var(--pane-2); border-left:1px solid var(--border-strong); padding:12px; display:flex; flex-direction:column; gap:10px; }
+/* 抽屉：盖住 */
+.mini.drawer .scrim-m{ position:absolute; inset:0; background:var(--scrim-soft); }
+.mini.drawer .dcol{ position:absolute; right:0; top:0; bottom:0; width:62%; background:var(--pane-2); border-left:1px solid var(--border-strong); box-shadow:var(--shadow-drawer); padding:12px; display:flex; flex-direction:column; gap:10px; }
+.mini .ln{ height:9px; border-radius:4px; background:var(--border); }
+.mini .ln.w40{ width:40%; } .mini .ln.w60{ width:60%; } .mini .ln.w80{ width:80%; }
+.mini .ln.accent{ background:var(--accent-soft); }
+.mini .lbl{ position:absolute; left:10px; bottom:8px; font-size:10px; color:var(--text-5); z-index:5; }
+.mini .focusmark{ position:absolute; inset:0; border:2px solid var(--accent); border-radius:var(--r-pane); pointer-events:none; z-index:6; }
+
+/* ══════════════════════════════════════════
+   表格 / 备注
+   ══════════════════════════════════════════ */
+table.t{ width:100%; border-collapse:collapse; font-size:12.5px; }
+table.t th{ text-align:left; font-size:11px; letter-spacing:.04em; color:var(--text-4); font-weight:500; padding:8px 12px; border-bottom:1px solid var(--border); }
+table.t td{ padding:9px 12px; border-bottom:1px solid var(--border-soft); vertical-align:top; line-height:1.65; }
+table.t tr:last-child td{ border-bottom:0; }
+table.t td.y{ color:var(--ok); } table.t td.n{ color:var(--danger); }
+.tbl-wrap{ background:var(--pane); border:1px solid var(--border); border-radius:var(--r-pane); padding:2px 6px 4px; }
+
+.note{ background:var(--pane); border:1px solid var(--border-strong); border-left:3px solid var(--accent); border-radius:var(--r-pane); padding:16px 20px; }
+.note .nh{ font-size:13px; font-weight:600; }
+.note li{ margin:9px 0 0 18px; font-size:12.5px; color:var(--text-2); line-height:1.78; }
+.note li b{ color:var(--text-1); }
+
+@media (max-width:1000px){ .cmp2{ grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+<div class="page">
+
+  <div class="phead">
+    <div class="kicker">main / v13 · 2026-10-21</div>
+    <h1>待办详情 —— 做抽屉，不做真栏</h1>
+    <div class="sub">
+      MS To Do 的详情栏很简练（右边一个小弹出栏）。但<b>真栏会留一个"两处都活着"的焦点</b>——
+      用户不知道自己在操作列表还是详情。<br>
+      ⇒ 用<b>抽屉</b>：盖住 + 淡遮罩 + 焦点只在一处。
+      <div class="theme-bar">
+        <span>主题：</span>
+        <button data-mode="auto">自动</button><button data-mode="light">浅色</button><button data-mode="dark" class="on">深色</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ══════════════ §1 ══════════════ -->
+  <section>
+    <div class="sec-h"><span class="sec-n">1</span><h2>为什么是抽屉，不是真栏</h2></div>
+    <div class="sec-sub">
+      两边的<b>内容完全一样</b>，差别只在「和列表的关系」——
+      而这一条决定了用户会不会搞不清楚焦点在哪。
+    </div>
+    <div class="cmp2">
+      <div class="card">
+        <div class="card-h"><b>真栏</b>· 推开内容<span class="tagx bad">焦点模糊</span></div>
+        <div class="card-b" style="padding:10px">
+          <div class="mini side">
+            <div class="bar-col">
+              <div class="ln w80"></div><div class="ln w60"></div><div class="ln w80"></div>
+              <div class="ln w40 accent"></div>
+            </div>
+            <div class="sidecol">
+              <div class="ln w60"></div><div class="ln w80"></div><div class="ln w80"></div><div class="ln w40"></div>
+            </div>
+            <div class="lbl">← 列表还在，还看得见 →</div>
+          </div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-h"><b>抽屉</b>· 盖住 + 淡遮罩<span class="tagx good">这一稿</span></div>
+        <div class="card-b" style="padding:10px">
+          <div class="mini drawer">
+            <div class="listzone">
+              <div class="bar"></div><div class="bar mid"></div><div class="bar short"></div>
+            </div>
+            <div class="scrim-m"></div>
+            <div class="dcol">
+              <div class="ln w60"></div><div class="ln w80"></div><div class="ln w80"></div><div class="ln w40"></div>
+            </div>
+            <div class="lbl" style="left:auto;right:calc(62% + 10px);z-index:7">列表被压暗</div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="legends">
+      <div class="legend"><b>判据：一条待办的详情是「局部」，不是「一部分布局」</b>
+        它属于「这一条」，不属于「这个面板」。所以它该是<b>盖子</b>，不是<b>柱子</b>。<br>
+        真栏一做出来，视觉上就在说「列表和详情是并列的两块」—— 但用户从没这么想过。</div>
+      <div class="legend warn"><b>⚠️ 但遮罩不能像 settings 那么重</b>
+        settings 是<b>模态</b>（你不配完别干别的）；详情抽屉只是<b>临时看一眼 / 写一笔</b>。
+        用同一档 <code>--scrim</code> 会让整个应用显得「被锁住」。<br>
+        ⇒ 详情抽屉用<b>淡一档</b>的遮罩（新增 <code>--scrim-soft</code>）。判据：
+        <b>能看见列表还在那儿，但知道自己不在操作它。</b></div>
+    </div>
+  </section>
+
+  <!-- ══════════════ §2 ══════════════ -->
+  <section>
+    <div class="sec-h"><span class="sec-n">2</span><h2>抽屉在面板里的真实位置</h2></div>
+    <div class="sec-sub">
+      ⚠️ 抽屉<b>只盖内容区，不盖左树</b> —— 用户还要能看见「我点的是哪个列表里的哪条」。
+      盖住左树等于把上下文也盖掉了。
+    </div>
+    <div class="wins">
+      <div class="win-slot">
+        <div class="win-frame"><div class="win-inner">
+          <div class="app">
+            <div class="titlebar"><div class="lights"><i></i><i></i><i></i></div><div class="t">legion</div></div>
+            <div class="body">
+              <div class="oside">
+                <div class="si on"><span class="dot">☑</span>我的待办</div>
+                <div class="si"><span class="dot">▤</span>我的日程</div>
+                <div class="si"><span class="dot">▣</span>资料库</div>
+                <div class="si"><span class="dot">◷</span>定时任务</div>
+                <div class="si"><span class="dot">⊞</span>MCP</div>
+                <div class="si"><span class="dot">◈</span>Skills</div>
+                <div class="lab">会话</div>
+                <div class="ag"><div class="av">阿</div><div><div class="nm">阿呆</div><div class="ls">正在查 CDP 端口的事…</div></div></div>
+                <div class="ag"><div class="av">月</div><div><div class="nm">小月</div><div class="ls">昨天的稿子我再看一遍</div></div></div>
+              </div>
+              <div class="stage"><div class="panel">
+                <div class="panel-head"><h2>我的待办</h2></div>
+                <div class="tbody">
+                  <div class="tree">
+                    <div class="tsec">智能视图</div>
+                    <div class="titem"><span class="ic">≡</span><span class="nm">任务</span></div>
+                    <div class="titem"><span class="ic">★</span><span class="nm">重要</span></div>
+                    <div class="titem"><span class="ic">◷</span><span class="nm">计划内</span></div>
+                    <div class="titem"><span class="ic">◎</span><span class="nm">已分配</span></div>
+                    <div class="tsec">分组</div>
+                    <div class="tgrp"><span class="ic">▦</span><span class="nm">工作</span><span class="n">2</span></div>
+                    <div class="titem child on"><span class="ic">☰</span><span class="nm">产品设计</span><span class="n">4</span></div>
+                    <div class="titem child"><span class="ic">☰</span><span class="nm">开发</span><span class="n">6</span></div>
+                    <div class="tsec">未分组</div>
+                    <div class="titem"><span class="ic">☰</span><span class="nm">报税材料</span><span class="n">1</span></div>
+                    <div class="tfoot"><span>🗑 废纸篓</span></div>
+                  </div>
+                  <div class="content">
+                    <div class="chead"><span class="cd" style="background:var(--info)"></span><span class="ct">产品设计</span><span class="cc">4 项</span><span class="sp"></span>
+                      <div class="seg"><span class="on">列表</span><span>看板</span></div>
+                      <div class="seg"><span class="on">未完成</span><span>全部</span></div>
+                    </div>
+                    <div class="cbody">
+                      <div class="grp-h">进行中<span class="n">1</span><span class="ln"></span></div>
+                      <div class="row cur">
+                        <button class="ck doing"></button>
+                        <div class="rx"><div class="rt">把 v10 待办设计稿过一遍</div>
+                          <div class="rm"><div class="meta-lead"><span class="mk author"><span class="sig">#</span>煊</span><span class="mk assignee"><span class="sig">@</span>阿呆</span><span class="tag">设计稿</span><span class="tag">v10</span></div><div class="meta-tail"><span>今天</span></div></div>
+                        </div>
+                        <button class="row-star on">★</button>
+                      </div>
+                      <div class="grp-h">待办<span class="n">2</span><span class="ln"></span></div>
+                      <div class="row">
+                        <button class="ck"></button>
+                        <div class="rx"><div class="rt">持久化层文档补 SQLite 选型理由</div>
+                          <div class="rm"><div class="meta-lead"><span class="mk assignee"><span class="sig">@</span>阿呆</span><span class="tag">文档</span><span class="tag">sqlite</span><span class="tag">选型</span></div><div class="meta-tail"><span>2 天后</span></div></div>
+                        </div>
+                        <button class="row-star">★</button>
+                      </div>
+                      <div class="row">
+                        <button class="ck"></button>
+                        <div class="rx"><div class="rt">检查 todo 表的外键级联会不会误删</div>
+                          <div class="rm"><div class="meta-lead"><span class="mk assignee me"><span class="sig">@</span>煊</span><span class="tag">危险操作</span></div><div class="meta-tail"><span class="overdue">昨天</span></div></div>
+                        </div>
+                        <button class="row-star">★</button>
+                      </div>
+                    </div>
+                    <div class="compose"><span class="ph">添加一项待办，回车提交</span><span class="rnd">↑</span></div>
+
+                    <!-- ⭐ 遮罩 + 抽屉 -->
+                    <div class="scrim"></div>
+                    <div class="drawer">
+                      <div class="d-head">
+                        <div class="grow"><div class="d-title">把 v10 待办设计稿过一遍</div></div>
+                        <button class="x">✕</button>
+                      </div>
+                      <div class="d-meta">
+                        <div class="d-field"><span class="k">状态</span><span class="v">进行中 · 阿呆在做</span><span class="caret">▾</span></div>
+                        <div class="d-field"><span class="k">截止</span><span class="v">今天 <span style="color:var(--text-5)">· 2026-10-21</span></span><span class="caret">▾</span></div>
+                        <div class="d-field"><span class="k">归属</span><span class="v"><span class="mk assignee" style="font-size:11px"><span class="sig">@</span>阿呆</span></span><span class="caret">▾</span></div>
+                        <div class="d-field"><span class="k">标签</span><span class="v"><span class="tag" style="font-size:10.5px">设计稿</span><span class="tag" style="font-size:10.5px">v10</span><span class="tag" style="font-size:10.5px;color:var(--text-5);border-style:dashed">+ 添加</span></span></div>
+                        <div class="d-field"><span class="k">记录</span><span class="v" style="color:var(--text-4)"><span class="mk author" style="font-size:11px"><span class="sig">#</span>煊</span> <span style="color:var(--text-5)">· 10月18日</span></span></div>
+                      </div>
+                      <div class="d-sep"></div>
+                      <div class="d-notes">
+                        <div class="d-notes-h">笔记<span class="n">2</span></div>
+                        <div class="note-item">
+                          <div class="nh">阿呆<span class="sp"></span>10月20日 14:32</div>
+                          <div class="nb">
+                            <p>v10 的<b>实体模型已经废了</b>（10-19 那批提交改的），照它改会画出「看着对、点下去不对」的稿。</p>
+                            <p>所以 v11 改成<b>照实现重画</b>：</p>
+                            <ul>
+                              <li>组不是实体，点组只做展开/收起</li>
+                              <li>看板 = 同一个列表的另一种画法</li>
+                            </ul>
+                            <div class="linkcard"><span class="ico">📄</span><span class="p">docs/design/main/v11-todo-implementation.html</span></div>
+                          </div>
+                        </div>
+                        <div class="note-item">
+                          <div class="nh">煊<span class="sp"></span>10月21日 08:14</div>
+                          <div class="nb"><p>左树尾部那个「分组 ＋」看着跟展开箭头和数字没对齐，强迫症受不了 —— 微调一下。</p></div>
+                        </div>
+                      </div>
+                      <div class="d-foot">
+                        <div class="d-input"><span class="ta">写点什么…（支持 markdown）</span><span class="send">↑</span></div>
+                        <div class="d-hint"><span>⌘⏎ 提交</span><span>Esc 关闭</span></div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div></div>
+            </div>
+          </div>
+        </div></div>
+        <div class="cap"><b>抽屉只盖内容区</b><br><span class="dim">左树还能看见（知道自己在哪个列表里）；列表被压暗但没消失（知道上下文）</span></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══════════════ §3 ══════════════ -->
+  <section>
+    <div class="sec-h"><span class="sec-n">3</span><h2>抽屉内部解剖</h2></div>
+    <div class="sec-sub">
+      四块：<b>头（标题 + 关）/ 元信息（可改）/ 笔记（滚）/ 底（追加）</b>。
+      ⚠️ 只有笔记区滚动，其余钉住 —— 写笔记时输入框不能滚走。
+    </div>
+
+    <div class="card">
+      <div class="card-b" style="padding:0">
+        <div class="anat" style="height:560px">
+          <div style="position:absolute;inset:0;display:flex">
+            <div style="flex:1;background:var(--sunken-2);display:grid;place-items:center;color:var(--text-5);font-size:11px">（列表被压暗）</div>
+            <div class="drawer" style="position:relative;--w-drawer:440px;flex:0 0 440px">
+              <div class="d-head">
+                <div class="grow"><div class="d-title">把 v10 待办设计稿过一遍</div></div>
+                <button class="x">✕</button>
+              </div>
+              <div class="d-meta">
+                <div class="d-field"><span class="k">状态</span><span class="v">进行中 · 阿呆在做</span><span class="caret">▾</span></div>
+                <div class="d-field"><span class="k">截止</span><span class="v">今天</span><span class="caret">▾</span></div>
+                <div class="d-field"><span class="k">归属</span><span class="v"><span class="mk assignee" style="font-size:11px"><span class="sig">@</span>阿呆</span></span><span class="caret">▾</span></div>
+                <div class="d-field"><span class="k">标签</span><span class="v"><span class="tag" style="font-size:10.5px">设计稿</span><span class="tag" style="font-size:10.5px;color:var(--text-5);border-style:dashed">+ 添加</span></span></div>
+              </div>
+              <div class="d-sep"></div>
+              <div class="d-notes">
+                <div class="d-notes-h">笔记<span class="n">2</span></div>
+                <div class="note-item">
+                  <div class="nh">阿呆<span class="sp"></span>10月20日 14:32</div>
+                  <div class="nb"><p>v10 的实体模型已经废了，所以 v11 照实现重画。</p></div>
+                </div>
+                <div class="note-item">
+                  <div class="nh">煊<span class="sp"></span>10月21日 08:14</div>
+                  <div class="nb"><p>那个「分组 ＋」没对齐，微调一下。</p></div>
+                </div>
+              </div>
+              <div class="d-foot">
+                <div class="d-input"><span class="ta">写点什么…（支持 markdown）</span><span class="send">↑</span></div>
+              </div>
+            </div>
+          </div>
+          <!-- ⚠️ 坐标是**实测**的（不是手估的）：
+               head 1→49 / meta 49→182（含分隔线）/ notes 182→494（含「笔记 N」标题）/ foot 494→559 -->
+          <div class="zone" style="left:calc(100% - 440px);top:1px;width:440px;height:48px"></div>
+          <div class="zone" style="left:calc(100% - 440px);top:49px;width:440px;height:133px"></div>
+          <div class="zone" style="left:calc(100% - 440px);top:182px;width:440px;height:312px"></div>
+          <div class="zone" style="left:calc(100% - 440px);top:494px;width:440px;height:65px"></div>
+          <!-- 编号取各框的垂直中心 -->
+          <div class="num" style="left:calc(100% - 472px);top:16px">1</div>
+          <div class="num" style="left:calc(100% - 472px);top:106px">2</div>
+          <div class="num" style="left:calc(100% - 472px);top:329px">3</div>
+          <div class="num" style="left:calc(100% - 472px);top:517px">4</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="legends">
+      <div class="legend"><b>① 头（钉住）</b>标题 + ✕。<b>标题就是标题，不是输入框</b> —— 点它才进编辑态
+        （不然一进来光标就在闪，像在催你改）。</div>
+      <div class="legend"><b>② 元信息（钉住 · 可改）</b>状态 / 截止 / 归属 / 标签 / 记录。
+        hover 整行才出现小箭头 <code>▾</code> —— 平时它看着就是<b>一行字</b>，不是五个表单控件。
+        ⚠️ 这正是 MS To Do 简练的原因：<b>能改，但不像表单</b>。</div>
+      <div class="legend good"><b>③ 笔记（唯一滚动的区域）</b>每条一张卡片：<b>谁写的 + 时间</b>在头，正文渲染 md。
+        ⚠️ <b>链接渲染成卡片</b>（issue #15 定案：md + link 卡片，不加任何结构化产出字段）。</div>
+      <div class="legend"><b>④ 底（钉住）</b>追加笔记的输入框。<b>永远在</b> —— 这是抽屉里最高频的动作。
+        <code>⌘⏎</code> 提交、<code>Esc</code> 关闭。</div>
+    </div>
+  </section>
+
+  <!-- ══════════════ §4 ══════════════ -->
+  <section>
+    <div class="sec-h"><span class="sec-n">4</span><h2>四种真实形态</h2></div>
+    <div class="sec-sub">
+      ⚠️ 抽屉打开时可能「什么都没有」—— 那才是最常遇到的情况（刚新建一条待办）。
+    </div>
+    <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:16px">
+
+      <div class="card">
+        <div class="card-h"><b>① 刚新建 · 什么都没有</b><span class="tagx good">最常见</span></div>
+        <div class="card-b" style="padding:0">
+          <div style="height:380px;display:flex;flex-direction:column;background:var(--pane-2);border-radius:0">
+            <div class="d-head"><div class="grow"><div class="d-title">买猫粮</div></div><button class="x">✕</button></div>
+            <div class="d-meta">
+              <div class="d-field"><span class="k">状态</span><span class="v">待办</span><span class="caret">▾</span></div>
+              <div class="d-field"><span class="k">截止</span><span class="v empty">设置日期</span><span class="caret">▾</span></div>
+              <div class="d-field"><span class="k">归属</span><span class="v empty">指派给…</span><span class="caret">▾</span></div>
+              <div class="d-field"><span class="k">标签</span><span class="v"><span class="tag" style="font-size:10.5px;color:var(--text-5);border-style:dashed">+ 添加</span></span></div>
+            </div>
+            <div class="d-sep"></div>
+            <!-- ⚠️ 空态用 padding 顶部对齐，不用 flex 居中 —— 居中会把文字顶出可视区（被裁一半） -->
+            <div class="d-notes" style="text-align:center;padding-top:26px">
+              <div style="font-size:12.5px;color:var(--text-3);margin-bottom:5px">还没有笔记</div>
+              <div style="font-size:10.5px;color:var(--text-5);line-height:1.7">在下面写一笔，<br>或者让阿呆告诉你它做了什么</div>
+            </div>
+            <div class="d-foot"><div class="d-input"><span class="ta">写点什么…（支持 markdown）</span><span class="send">↑</span></div></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-h"><b>② 已完成 · 有产出链接</b><span class="tagx mid">交付场景</span></div>
+        <div class="card-b" style="padding:0">
+          <div style="height:380px;display:flex;flex-direction:column;background:var(--pane-2);border-radius:0">
+            <div class="d-head">
+              <button class="ck done" style="margin-top:3px">✓</button>
+              <div class="grow"><div class="d-title" style="color:var(--text-4);text-decoration:line-through">给 ten 回邮件说埋点端点的事</div></div>
+              <button class="x">✕</button>
+            </div>
+            <div class="d-meta">
+              <div class="d-field"><span class="k">状态</span><span class="v" style="color:var(--ok)">已完成 · 10月20日</span><span class="caret">▾</span></div>
+              <div class="d-field"><span class="k">归属</span><span class="v"><span class="mk assignee me" style="font-size:11px"><span class="sig">@</span>煊</span></span><span class="caret">▾</span></div>
+            </div>
+            <div class="d-sep"></div>
+            <div class="d-notes">
+              <div class="d-notes-h">笔记<span class="n">1</span></div>
+              <div class="note-item">
+                <div class="nh">煊<span class="sp"></span>10月20日 17:05</div>
+                <div class="nb">
+                  <p>回完了。要点：上报只带元数据、本地留痕必须可见、能不能关等他和法务确认。</p>
+                  <div class="linkcard"><span class="ico">📄</span><span class="p">docs/telemetry.md</span></div>
+                  <div class="linkcard"><span class="ico">🔗</span><span class="p">…/issues/16</span></div>
+                </div>
+              </div>
+            </div>
+            <div class="d-foot"><div class="d-input"><span class="ta">再补一笔…</span><span class="send">↑</span></div></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-h"><b>③ 笔记很多 · 只有这里滚</b></div>
+        <div class="card-b" style="padding:0">
+          <div style="height:380px;display:flex;flex-direction:column;background:var(--pane-2);border-radius:0;position:relative">
+            <div class="d-head"><div class="grow"><div class="d-title">检查 todo 表的外键级联会不会误删</div></div><button class="x">✕</button></div>
+            <div class="d-meta">
+              <div class="d-field"><span class="k">状态</span><span class="v">待办</span><span class="caret">▾</span></div>
+              <div class="d-field"><span class="k">截止</span><span class="v overdue">昨天 · 已过期</span><span class="caret">▾</span></div>
+            </div>
+            <div class="d-sep"></div>
+            <div class="d-notes" style="overflow-y:auto">
+              <div class="d-notes-h">笔记<span class="n">5</span></div>
+              <div class="note-item"><div class="nh">阿呆<span class="sp"></span>10月19日</div><div class="nb"><p>测了三种情况：删 list、删 group、删 item。list 是 SET NULL（孤儿落「任务」），item 是 CASCADE（笔记跟着走）。</p></div></div>
+              <div class="note-item"><div class="nh">煊<span class="sp"></span>10月20日</div><div class="nb"><p>所以删 group 的时候列表会回未分组，这个行为要在 UI 上说清楚。</p></div></div>
+              <div class="note-item"><div class="nh">阿呆<span class="sp"></span>10月20日</div><div class="nb"><p>已经在 v11 稿 §4 写了「删除的两种结果」。</p></div></div>
+              <div class="note-item"><div class="nh">煊<span class="sp"></span>10月21日</div><div class="nb"><p>还要补一条：恢复的时候回未分组，不是回原来的组。</p></div></div>
+              <!-- ⚠️ 滚动区底部要有渐隐 —— 否则"被裁一半"看着像渲染 bug，而不是"还能往下滚"。
+                   sticky 而不是 absolute：d-foot 高度会变，absolute 的 bottom 会飘。 -->
+              <div style="position:sticky;bottom:0;height:44px;margin-top:-44px;pointer-events:none;
+                   background:linear-gradient(to bottom, transparent, var(--pane-2))"></div>
+            </div>
+            <div class="d-foot"><div class="d-input"><span class="ta">写点什么…</span><span class="send">↑</span></div><div class="d-hint"><span>上面 5 条 · 这里自己滚</span></div></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-h"><b>④ 已取消 · 只读感</b><span class="tagx bad">交互搁置 #19</span></div>
+        <div class="card-b" style="padding:0">
+          <div style="height:380px;display:flex;flex-direction:column;background:var(--pane-2);border-radius:0">
+            <div class="d-head">
+              <button class="ck" style="background:var(--sunken);border-color:var(--border);color:var(--text-5)">–</button>
+              <div class="grow"><div class="d-title" style="color:var(--text-5);text-decoration:line-through">旧版首页改造</div></div>
+              <button class="x">✕</button>
+            </div>
+            <div class="d-meta">
+              <div class="d-field"><span class="k">状态</span><span class="v" style="color:var(--text-4)">已取消</span><span class="caret">▾</span></div>
+            </div>
+            <div class="d-sep"></div>
+            <div class="d-notes">
+              <div class="d-notes-h">笔记<span class="n">1</span></div>
+              <div class="note-item"><div class="nh">阿呆<span class="sp"></span>10月18日</div><div class="nb"><p>收到取消请求，已经停了。</p></div></div>
+            </div>
+            <div class="d-foot" style="border-top-color:var(--border-soft)">
+              <div class="d-input" style="opacity:.6"><span class="ta">已取消的条目不能再加笔记</span><span class="send">↑</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+    </div>
+  </section>
+
+  <!-- ══════════════ §5 ══════════════ -->
+  <section>
+    <div class="sec-h"><span class="sec-n">5</span><h2>交互 —— 「拦住 todo view 的逻辑」具体怎么做</h2></div>
+    <div class="sec-sub">
+      这一节是<b>技术要求</b>，不是画法。煊说的「免得用户搞不明白 focus」在这里落成四条。
+    </div>
+    <div class="tbl-wrap">
+      <table class="t">
+        <tr><th style="width:22%">这件事</th><th style="width:38%">怎么做</th><th>为什么</th></tr>
+        <tr>
+          <td><b>① 怎么打开</b></td>
+          <td>点<b>整行</b>（圆圈 / 星标要 <code>stopPropagation</code>）</td>
+          <td>现在点行什么都不做 —— 入口本来就不存在。MS To Do 也是点整行</td>
+        </tr>
+        <tr>
+          <td><b>② 怎么关</b></td>
+          <td><b>三种</b>：<code>Esc</code> / 点遮罩 / 点 ✕</td>
+          <td>三种都要有。缺一种就会有人卡在里面</td>
+        </tr>
+        <tr>
+          <td><b>③ 焦点陷阱</b></td>
+          <td><code>Tab</code> 在抽屉内循环；打开时焦点落到<b>抽屉</b>（不是输入框）；
+              关闭后焦点<b>回到刚才那一行</b></td>
+          <td>⭐ <b>这就是「拦住 todo view 的逻辑」</b>：键盘用户不可能 Tab 到列表里去点别的行。<br>
+              关闭后回原行，不然焦点掉到 body，键盘用户就"迷路"了</td>
+        </tr>
+        <tr>
+          <td><b>④ 点列表别的行</b></td>
+          <td>被遮罩挡住 ⇒ <b>不切换</b></td>
+          <td>这一条是核心：<b>「在编辑这条」和「切到那条」不能是同一个动作。</b>
+              真栏做不到这个（列表还在，点了就切）</td>
+        </tr>
+        <tr>
+          <td><b>⑤ 编辑态的草稿</b></td>
+          <td>正在写笔记时点遮罩/按 Esc ⇒ <b>不弹确认，直接保留草稿</b>（下次打开还在）</td>
+          <td>⚠️ 待拍（§8-A）：也可以改成"弹确认"。但对「临时看一眼」的抽屉，
+              弹确认太重了</td>
+        </tr>
+        <tr>
+          <td><b>⑥ 滚动链</b></td>
+          <td>抽屉打开时<b>列表不跟着滚</b>（<code>overscroll-behavior: contain</code>）</td>
+          <td>不然在抽屉里滚到底，后面的列表会开始滚——用户会以为抽屉在动</td>
+        </tr>
+      </table>
+    </div>
+  </section>
+
+  <!-- ══════════════ §6 ══════════════ -->
+  <section>
+    <div class="sec-h"><span class="sec-n">6</span><h2>状态墙 —— 抽屉自己也会加载 / 失败</h2></div>
+    <div class="sec-sub">
+      ⚠️ 别把「抽屉打开时还没拿到详细数据」画成空笔记 —— 那是在撒谎。
+    </div>
+    <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:14px">
+      <div class="card">
+        <div class="card-h"><b>加载中</b><span class="tagx mid">loading</span></div>
+        <div class="card-b" style="height:150px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px">
+          <span style="width:16px;height:16px;border-radius:50%;border:2px solid var(--border-hi);border-top-color:var(--accent);display:block"></span>
+          <span style="font-size:11px;color:var(--text-5)">载入中…</span>
+          <span style="font-size:10px;color:var(--text-5);text-align:center;line-height:1.6">标题可以先显示<br>（列表里已经有了），笔记区转圈</span>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-h"><b>读失败</b><span class="tagx bad">error</span></div>
+        <div class="card-b" style="height:150px;display:flex;flex-direction:column;justify-content:center">
+          <div style="padding:10px 12px;border-radius:var(--r-sm);border:1px solid var(--danger-line);background:var(--danger-bg)">
+            <div style="font-size:12px;font-weight:600;color:var(--danger)">笔记没读到</div>
+            <div style="font-size:10.5px;color:var(--text-2);margin-top:5px;font-family:var(--font-mono)">todo db: disk I/O error</div>
+            <div style="margin-top:8px;font-size:10.5px;color:var(--text-3)">数据没丢，重试即可。</div>
+            <div style="margin-top:8px"><span style="padding:3px 10px;border:1px solid var(--border-strong);border-radius:5px;font-size:10.5px">重试</span></div>
+          </div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-h"><b>笔记为空</b><span class="tagx good">empty</span></div>
+        <div class="card-b" style="height:150px;display:flex;align-items:center;justify-content:center;text-align:center">
+          <div>
+            <div style="font-size:12.5px;color:var(--text-3);margin-bottom:5px">还没有笔记</div>
+            <div style="font-size:10.5px;color:var(--text-5);line-height:1.7">这不是错误 —— 新建的待办本来就没有</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══════════════ §7 ══════════════ -->
+  <section>
+    <div class="sec-h"><span class="sec-n">7</span><h2>⚠️ 一个必须先定的缺口：笔记没有「作者」</h2></div>
+    <div class="sec-sub">
+      这是照代码看出来的，<b>不是这一稿引入的</b>。但它卡住了详情栏的一个核心显示。
+    </div>
+    <div class="tbl-wrap">
+      <table class="t">
+        <tr><th style="width:30%">现状（实测）</th><th>后果</th></tr>
+        <tr>
+          <td><code>todo_note</code> 表只有<br><code>id / item_id / body / created_at / sort_order</code></td>
+          <td class="n">
+            <b>分不出「我写的」和「agent 写的」。</b><br>
+            而 issue #15 的定案里明写：<br>
+            <span style="color:var(--text-2)">「用户打开 detail 看到 <b>agent 最后的评论</b>，可以从评论里点开跳转他的产物」</span><br>
+            ⇒ 现在只能显示「一条笔记」，显示不出「谁说的」
+          </td>
+        </tr>
+      </table>
+    </div>
+    <div class="legends">
+      <div class="legend warn"><b>要解决就得加 v4 迁移</b>
+        <code>ALTER TABLE todo_note ADD COLUMN author TEXT</code>，
+        取值跟 <code>todo_item.created_by</code> 同一套编码（<code>"user"</code> / <code>"agent:xxx"</code>）。<br>
+        旧数据补 <code>"user"</code>（v3 之前只有人类会写 note）—— 但这句是推断，<b>要你确认</b>。</div>
+      <div class="legend good"><b>为什么这一稿还是画了「谁写的 + 时间」</b>
+        因为它决定了<b>布局</b>（卡片头一行），不是画完再补的东西。
+        加字段是后端的事，但如果不先画出来，实现时就会漏掉这块高度。<br>
+        ⚠️ <b>如果决定不加 author</b>，那 §3 的 ③ 就只剩时间，卡片头会瘦一半 —— 那是另一个样子，到时重画。</div>
+      <div class="legend"><b>顺带：<code>created_at</code> 也没有时区信息</b>
+        存的是 UTC RFC3339（纪律里定的，没问题）。显示时才转本地 —— 抽屉里显示成
+        <code>10月20日 14:32</code>（本地），不要直接把 ISO 串摆出来。</div>
+    </div>
+  </section>
+
+  <!-- ══════════════ §8 ══════════════ -->
+  <section>
+    <div class="sec-h"><span class="sec-n">8</span><h2>决定 + 待拍</h2></div>
+    <div class="note">
+      <div class="nh">这一稿要你签的</div>
+      <ul>
+        <li><b>① 抽屉，不是真栏</b>：只盖内容区（不盖左树），淡遮罩（<code>--scrim-soft</code>，比 settings 轻一档）。</li>
+        <li><b>② 宽度 440px</b>，从右侧滑入。</li>
+        <li><b>③ 四块结构</b>：头（钉住）/ 元信息（钉住，看着像一行字，hover 才有 ▾）/ 笔记（唯一滚动）/ 底（钉住，追加笔记）。</li>
+        <li><b>④ 焦点陷阱是硬要求</b>：Tab 循环在抽屉内、打开时焦点落抽屉、关闭后焦点回原行。</li>
+        <li><b>⑤ 点列表别的行不切换</b>（被遮罩挡住）—— 这是抽屉相对真栏的核心收益。</li>
+        <li><b>⑥ 笔记的链接渲染成卡片</b>（issue #15 定案：md + link，不加结构化产出字段）。</li>
+      </ul>
+      <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border-soft)">
+        <div style="font-size:12.5px;font-weight:600;color:var(--accent)">待拍</div>
+        <ul>
+          <li><b>A. 笔记要不要加 <code>author</code>（v4 迁移）？</b> 不加 ⇒ 分不出我写的 / agent 写的，
+              而 §7 说了 issue #15 的定案要求这个。我倾向<b>加</b>，但旧数据补什么值要你确认。</li>
+          <li><b>B. 写笔记时点遮罩，保留草稿还是弹确认？</b> 我倾向<b>保留草稿</b>（下次打开还在），
+              因为抽屉是"临时看一眼"，弹确认太重。</li>
+          <li><b>C. 抽屉里要不要能改「状态」？</b> 我倾向<b>能</b>（点状态那行弹个小菜单：待办 / 进行中 / 已完成）。
+              ⚠️ <b>但不给「已取消」</b> —— 那个搁置了（issue #19）。</li>
+          <li><b>D. 元信息五行的顺序</b>：状态 / 截止 / 归属 / 标签 / 记录。
+              「记录」放最后（它是只读的追溯信息）。有意见就调。</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+</div>
+
+<script>
+  const root = document.documentElement;
+  document.querySelectorAll('.theme-bar button[data-mode]').forEach(b => {
+    b.addEventListener('click', () => {
+      document.querySelectorAll('.theme-bar button[data-mode]').forEach(x => x.classList.remove('on'));
+      b.classList.add('on');
+      const m = b.dataset.mode;
+      if (m === 'auto') root.removeAttribute('data-theme');
+      else root.setAttribute('data-theme', m);
+    });
+  });
+</script>
+</body>
+</html>
