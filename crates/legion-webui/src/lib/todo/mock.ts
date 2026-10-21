@@ -141,6 +141,26 @@ function seed(scenario: TodoScenario): State {
       assignee: "agent:adai",
       createdBy: "agent:adai",
       tags: ["文档", "sqlite", "选型"],
+      // ⚠️ 夹具要同时有「agent 写的」和「我写的」笔记 ——
+      //    否则竖条的颜色区分在快通道里根本看不见（只能看到一种颜色）
+      notes: [
+        {
+          id: "n1",
+          itemId: "i2",
+          body: "查了 SQLite 官方文档，WAL 模式下读写不互斥，适合我们的场景。",
+          author: "agent:adai",
+          createdAt: t(-26),
+          sortOrder: 0,
+        },
+        {
+          id: "n2",
+          itemId: "i2",
+          body: "补一条：**迁移永不删列**，老版本 SQLite 迁不动就是用户库打不开。",
+          author: "user",
+          createdAt: t(-20),
+          sortOrder: 1,
+        },
+      ],
     }),
     it("i3", "检查 todo 表的外键级联会不会误删", lDesign.id, {
       starred: true,

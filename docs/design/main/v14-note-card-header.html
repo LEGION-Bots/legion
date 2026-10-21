@@ -177,7 +177,9 @@ code{ font-family:var(--font-mono); font-size:11.5px; }
   position:relative;
   padding-left:14px;
   /* 3px 不是 2px —— 2px 在低分屏上容易看成"卡片边框"，3px 才读得出是"色标" */
-  border-left:3px solid var(--border-strong);
+  /* ⚠️ --border-hi 不是 --border-strong —— 后者跟卡片底色只差 28 个灰阶，
+     截图里几乎看不见 ⇒「静态」这个信号对 agent 笔记失效 */
+  border-left:3px solid var(--border-hi);
 }
 .v-d .note-item.me{ border-left-color:var(--info); }
 .v-d .nh{ margin-bottom:5px; }
@@ -332,7 +334,7 @@ table.t tr:last-child td{ border-bottom:0; }
 
   <!-- ══════════ C / D ══════════ -->
   <section>
-    <div class="sec-h"><span class="sec-n">2</span><h2>C 作者 pill　vs　D 左侧竖条</h2></div>
+    <div class="sec-h"><span class="sec-n">2</span><h2>C 作者 pill　vs　D 左侧竖条 ← 定了 D</h2></div>
     <div class="sec-sub">
       这两个不分区，而是<b>给"作者"这个元素单独加装饰</b> —— 时间还是散文字。
     </div>
@@ -376,9 +378,11 @@ table.t tr:last-child td{ border-bottom:0; }
             </div>
           </div>
         </div>
-        <div class="cap"><b>D · 左侧竖条</b> —— 我的笔记蓝条、agent 灰条。<br>
-          <span class="dim">扫一眼就知道"这段是我的"。但竖条在聊天/引用里通常代表 <b>引用别人的话</b> ——
-          语义会串（这里是"我写的"，不是"引用的"）。</span></div>
+        <div class="cap"><b>D · 左侧竖条</b> —— <b style="color:var(--ok)">✅ 已定稿（煊 2026-10-21）</b><br>
+          我的笔记蓝条、agent 灰条。<br>
+          <span class="good">✓ 竖条 = 静态标记（这条不能编辑）· 颜色 = 归属</span><br>
+          <span class="dim">⚠️ 竖条在聊天/引用里通常代表"引用别人的话" ——
+          所以规范里写死：<b>竖条 = 不可互动</b>，将来做引用功能要另找特征。</span></div>
       </div>
     </div>
   </section>
@@ -501,8 +505,8 @@ table.t tr:last-child td{ border-bottom:0; }
           <td>同一个 <code>#作者</code> 两个地方两副长相</td>
         </tr>
         <tr>
-          <td><b>D 左侧竖条</b></td><td>无（整卡）</td><td>中</td><td>✓ 一致</td>
-          <td>竖条语义 = "引用别人的话"，会串</td>
+          <td><b>D 左侧竖条</b> <span style="color:var(--ok)">✅ 采用</span></td><td>无（整卡）</td><td>中</td><td>✓ 一致</td>
+          <td>竖条语义 = "引用别人的话" ⇒ 规范里写死"竖条=不可互动"，引用另找特征</td>
         </tr>
         <tr>
           <td><b>E = B + 时间更淡</b></td><td>有（线）</td><td>轻</td><td>✓ 一致</td>
@@ -518,16 +522,18 @@ table.t tr:last-child td{ border-bottom:0; }
 
   <!-- ══════════ 待拍 ══════════ -->
   <section>
-    <div class="sec-h"><span class="sec-n">6</span><h2>待拍</h2></div>
+    <div class="sec-h"><span class="sec-n">6</span><h2>结论</h2></div>
     <div class="note" style="margin-top:0">
-      <div class="nh2">要你选一个</div>
+      <div class="nh2">已定：D（左侧竖条）· 煊 2026-10-21</div>
       <ul>
         <li><b>A</b> · 淡底横带 —— 分区最强，但卡片会变重</li>
         <li><b>B</b> · 一条细线 —— 最轻</li>
         <li><b>C</b> · 作者 pill —— 作者最醒目，但跟列表行不一致</li>
-        <li><b>D</b> · 左侧竖条 —— 用颜色区分"我的/agent 的"，但语义会串</li>
+        <li><b>D</b> · 左侧竖条 —— <b style="color:var(--ok)">✅ 采用</b>。
+            它还有一个前面没想到的作用：<b>竖条的存在本身就是"静态"标记</b>
+            —— 不用点就知道这条不能编辑。</li>
         <li><b>E</b> · B + 时间再淡一档 —— 稳，但区分度也就一般</li>
-        <li><b>F</b> · header 提到卡片外 —— <b>我倾向这个</b>（分区最彻底，且跟聊天记录同一个心智模型）</li>
+        <li><b>F</b> · header 提到卡片外 —— 分区最彻底，但这一稿不采用</li>
       </ul>
       <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border-soft);font-size:12.5px;color:var(--text-2);line-height:1.8">
         <b style="color:var(--accent)">也可以组合</b>：比如 A + E（横带 + 时间淡），
