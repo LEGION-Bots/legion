@@ -413,6 +413,41 @@ export function dueLabel(iso: string | null, nowMs: number, labels: DueLabels): 
   return sameYear ? `${mm}-${dd}` : `${d.getUTCFullYear()}-${mm}-${dd}`;
 }
 
+/**
+ * 把时间戳格式化成**笔记卡片头**用的短标签。
+ *
+ * | 什么时候 | 显示 | 为什么 |
+ * |---|---|---|
+ * | 今天 | `14:32` | 今天的事，日子没意义 |
+ * | 今年 | `10-20 14:32` | 日期比年份重要 |
+ * | 往年 | `2025-10-20` | 时间点不重要了，年份才是关键 |
+ *
+ * ⚠️ **不显示"3 分钟前"** —— 相对时间会随时间变化（截图/打印就对不上了），
+ * 而笔记是**因果链事实**，时间戳必须是**绝对的、不会变的**那个值。
+ *
+ * ⚠️ 用 `nowMs` 参数而不是内部取系统时间 —— 这样能单测。
+ * ⚠️ 用本地时区显示（存的是 UTC，给人看要转本地）。
+ */
+export function noteTimeLabel(iso: string, nowMs: number): string {
+  const t = Date.parse(iso);
+  if (Number.isNaN(t)) return "";
+
+  const d = new Date(t);
+  const now = new Date(nowMs);
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+
+  const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  if (sameDay) return hm;
+
+  const mmdd = `${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  if (d.getFullYear() === now.getFullYear()) return `${mmdd} ${hm}`;
+
+  return `${d.getFullYear()}-${mmdd}`;
+}
+
 /** 是否逾期（有截止 + 已过 + 还没完成）。 */
 export function isOverdue(item: TodoItem, nowMs: number): boolean {
   if (!item.dueAt) return false;

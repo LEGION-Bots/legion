@@ -7,6 +7,7 @@ import {
   groupByStatus,
   groupForListView,
   isAgentAssign,
+  noteTimeLabel,
   ownerMarks,
   isOverdue,
   isVisible,
@@ -340,5 +341,35 @@ describe("ownerMarks —— #作者 @归属", () => {
   it("用户名没拿到时退回「我」，不显示空白", () => {
     const m = ownerMarks(item({ createdBy: "user", assignee: "user" }), "我");
     expect(m.assignee).toBe("我");
+  });
+});
+
+/**
+ * ⭐ 笔记卡片头的时间标签。
+ *
+ * 判据：**绝对时间，不是相对时间** —— 笔记是因果链事实，
+ * 「3 分钟前」会随时间变化（截图/打印就对不上了）。
+ */
+describe("noteTimeLabel —— 笔记的时间戳", () => {
+  // 2026-10-21 14:32 本地时间
+  const now = new Date(2026, 9, 21, 16, 0, 0).getTime();
+
+  it("今天 ⇒ 只显示时分", () => {
+    const iso = new Date(2026, 9, 21, 14, 32).toISOString();
+    expect(noteTimeLabel(iso, now)).toBe("14:32");
+  });
+
+  it("今年别的日子 ⇒ 月-日 + 时分", () => {
+    const iso = new Date(2026, 9, 20, 8, 5).toISOString();
+    expect(noteTimeLabel(iso, now)).toBe("10-20 08:05");
+  });
+
+  it("往年 ⇒ 只显示年月日（时间点不重要了）", () => {
+    const iso = new Date(2025, 9, 20, 23, 59).toISOString();
+    expect(noteTimeLabel(iso, now)).toBe("2025-10-20");
+  });
+
+  it("非法值 ⇒ 空串（不抛错，也不显示 'Invalid Date'）", () => {
+    expect(noteTimeLabel("不是时间", now)).toBe("");
   });
 });

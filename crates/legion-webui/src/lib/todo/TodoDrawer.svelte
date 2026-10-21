@@ -30,7 +30,7 @@
   import MarkdownView from "$lib/components/MarkdownView.svelte";
   import { t } from "$lib/i18n/index.svelte";
   import { todoStore } from "./store.svelte";
-  import { dueLabel, isOverdue, ownerMarks, type TodoItem } from "./model";
+  import { dueLabel, isOverdue, noteTimeLabel, ownerMarks, type TodoItem } from "./model";
   import { getAccountStore } from "$lib/account/store.svelte";
 
   let { nowMs }: { nowMs: number } = $props();
@@ -284,6 +284,17 @@
                 笔记没有"归属"这个概念，它只有作者。用 @ 会让用户以为
                 "这条笔记派给我了 / 这个人在做这件事"。
               -->
+              <!--
+                ⭐⭐ **表现层不给"改笔记 / 删笔记"的入口**（煊 2026-10-21）。
+                笔记是**因果链事实**：记的是「当时发生了什么」，
+                允许改，历史就变成"最后一次编辑时的样子"，追溯价值归零。
+
+                ⚠️ 但**业务逻辑层保留** `update_note` / `delete_note` 的能力 ——
+                分层职责：**业务层提供能力，表现层决定给不给入口。**
+                不因为 UI 现在不用就把后端拆掉（将来要用又得重写一遍）。
+              -->
+              <!-- 卡片头：#作者（左）…… 时间（右）。⚠️ 时间用 createdAt ——
+                   笔记只能追加，没有 updatedAt（那是"能改"的暗示） -->
               <div class="nh">
                 <span class="mk author" class:me={note.author === "user"}>
                   <span class="sig">#</span>{note.author === "user"
@@ -291,6 +302,7 @@
                     : note.author.replace(/^agent:/, "")}
                 </span>
                 <span class="sp"></span>
+                <span class="ts">{noteTimeLabel(note.createdAt, nowMs)}</span>
               </div>
               <div class="nb">
                 <MarkdownView source={note.body} />
@@ -558,34 +570,55 @@
     line-height: 1.7;
   }
 
+  /**
+   * ⭐ **紧凑卡片**（煊 2026-10-21）。
+   *
+   * 之前是 `padding: 10px 12px` + `margin-top: 8px` —— 一段两行的笔记
+   * 占掉 90 多 px，一屏只看得到三四条。
+   *
+   * 收紧的三处：
+   * - 内边距 10/12 → 8/10（贴着文字，不空一圈）
+   * - 卡片间距 8 → 6（卡片自己有边框，不需要那么大的缝来分隔）
+   * - 头（author + 时间）margin-bottom 6 → 4
+   *
+   * ⚠️ 但**不把它压成一行纯文本**：卡片的意义是"一条笔记是一个独立的发言"。
+   * 压成列表项就分不清哪句是谁说的了。
+   */
   .note-item {
-    padding: 10px 12px;
-    border-radius: var(--r-item);
+    padding: 8px 10px;
+    border-radius: var(--r-sm);
     background: var(--sunken);
     border: 1px solid var(--border-soft);
   }
 
   .note-item + .note-item {
-    margin-top: 8px;
+    margin-top: 6px;
   }
 
+  /* 卡片头：`#作者`（左）…… 时间（右）。用 .sp 撑开，永远两端对齐 */
   .note-item .nh {
     display: flex;
     align-items: center;
     gap: 8px;
     font-size: var(--fs-label);
-    color: var(--text-4);
-    margin-bottom: 6px;
+    color: var(--text-5);
+    margin-bottom: 4px;
+    line-height: 1.4;
   }
 
   .note-item .nh .sp {
     flex: 1;
   }
 
+  .note-item .nh .ts {
+    flex: 0 0 auto;
+    font-variant-numeric: tabular-nums; /* 时间等宽，几条并排时右边缘齐 */
+  }
+
   .note-item .nb {
     font-size: var(--fs-body);
     color: var(--text-2);
-    line-height: 1.7;
+    line-height: 1.6;
     /* ⚠️ md 渲染出来的内容可能很宽（表格/长 url）—— 在抽屉里必须换行 */
     overflow-wrap: anywhere;
   }
