@@ -33,7 +33,8 @@ docs/design/
     ├── email/                 #   邮箱客户端（md 作前端层）
     ├── todo-tool/             #   todo 的平台工具接口（接口设计稿）
     ├── film-studio/           #   影视工作台（嵌入予物/影策画布）
-    └── rich-editor/           #   富文本输入框（内联附件，可跑原型）
+    ├── rich-editor/           #   富文本输入框（内联附件，可跑原型）
+    └── timeline/              #   ⭐ 消息时间线（turn → iter → thinking/tool/message）
 ```
 
 ## 规矩
@@ -254,7 +255,7 @@ v1 更早。三份都留档不删（版本只增不改）。
 > `feature/onboarding/` · `voice-visualizer/` · `ego-network/` 由 **er·迹** 出稿（2026-10-16）；  
 > `feature/tool-narrative/` 由 **小月** 出稿（2026-10-15）；  
 > `feature/email/` 由 **小月** 出稿（2026-10-19）；  
-> `feature/todo-tool/` · `feature/film-studio/` · `feature/rich-editor/` 由**阿呆**出稿（2026-10-21 / 10-20 / 10-22）。稿子右上角有署名，以稿内为准。
+> `feature/todo-tool/` · `feature/film-studio/` · `feature/rich-editor/` · `feature/timeline/` 由**阿呆**出稿（2026-10-21 / 10-20 / 10-22 / 10-22）。稿子右上角有署名，以稿内为准。
 
 ### 3.1 `onboarding/` —— 启动 / 入驻 ⭐ 已定稿
 
@@ -476,6 +477,44 @@ v1 更早。三份都留档不删（版本只增不改）。
 
 **外部调研**（不是判据）：`docs/research/tech/2026-10-20-yuwu-canvas-trace.md`（予物 = 影策 `ddcat-ai/open-ai-canvas` 白标）、
 `docs/research/tech/2026-10-21-aigc-canvas-workbench.md`、`docs/research/market/2026-10-20-yingce-oss-sponsor-model.md`。
+
+
+### 3.10 `timeline/` —— ⭐ 消息时间线（turn → iter → thinking/tool/message）
+
+**问题**：legion 现在**没有思维链**。`ChatMessage` 是 `content: string` + `toolCalls: ToolCall[]`
+两个**平行字段 —— 顺序丢了**，画不出「思考 → 工具 → 正文」的真实先后。
+
+**结构**（煊 2026-10-22 定）：聊天用 timeline 串起**一个 turn 的每个 iter**，带思维链块：
+
+```
+[assistant]            ← 一个 turn
+  |- thinking          ← 这一轮想过什么
+  |- toolcall          ← 因此调了什么
+  |- message           ← 最后说了什么
+```
+
+| 编号 | 日期 | 主题 | 状态 |
+|---|---|---|---|
+| [v1](./feature/timeline/v1-message-timeline.html) | 2026-10-22 | ⭐ **消息时间线**：turn → iter 分段（左侧竖线 + 圆点）+ thinking 虚线框 / tool 虚线框（橙）/ 正文，按真实先后排；含「只有思维链就被打断」场景；深/浅双主题 | 毛胚 · 待煊过定稿 |
+
+**这版稿的来源与两条教训：**
+
+- ⭐ **视觉语言不是我发明的** —— 煊提醒「我记得你有一个版本是有这个结构的」，找到 ides 的
+  `crates/hermes-webui/preview/preview_chat_redesign.html`（v3 thread + 时间 + 虚线边框）。
+  我第一版自己造了实线竖线 + 圆点的另一套语言，**该抄的已经定了**。
+- ⚠️ **ides 那版 preview 是示意图**：它把多个 iter 摊平成了一个 turn-group
+  （`thinking → t-thread(多个工具) → message`）。**真实实现是按 iter 分块** ——
+  `Chat.svelte:137 computeTurnBlocks` 用 `blockId = t{turn_id}-i{iteration_id}` 归组。
+  摊平会丢掉「哪个 thinking 导致了哪次工具调用」的配对关系，**所以必须按 iter 分段**。
+
+**⚠️ 落地必须一起做的代码改动**（不是画法问题）：
+
+| 改什么 | 为什么 |
+|---|---|
+| `ChatMessage` 换成有序 `parts[]` | `content` + `toolCalls[]` 两个平行字段，顺序信息不存在 |
+| 契约加 `reasoning` | core 有 `DeltaSink::on_reasoning`，legion 全仓 `reasoning` 零命中 |
+| 用 `IterStart{iter}` / `IterDone{has_message}` | core `cac91db` 刚加，`messageId` 不用自己数 |
+| 空消息判据 = `has_message=false` | ⚠️ **`has_message=true` 但正文空时不能删** —— 那是「只有思维链」，删了用户什么都看不见 |
 
 
 ## 4. 旧号 → 新号映射（2026-10-17 整理，一次性）
