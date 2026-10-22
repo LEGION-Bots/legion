@@ -27,7 +27,7 @@
    * MS To Do 也是这么做的 —— 状态只能在列表里点圆圈。
    * 判据：**已经在别处养成的习惯，不要在新地方再教一遍。**
    */
-  import MarkdownView from "$lib/components/MarkdownView.svelte";
+  import MarkdownBody from "$lib/components/MarkdownBody.svelte";
   import MarkdownInput, { type MarkdownInputApi } from "$lib/components/MarkdownInput.svelte";
   import { t } from "$lib/i18n/index.svelte";
   import { todoStore } from "./store.svelte";
@@ -634,7 +634,16 @@
                 <span class="ts">{noteTimeLabel(note.createdAt, nowMs)}</span>
               </div>
               <div class="nb">
-                <MarkdownView source={note.body} />
+                <!--
+                  ⭐ 用 `MarkdownBody`（跟聊天气泡**同一个组件**），不用 `MarkdownView`。
+                  后者是**文档查看器**（820px 宽 / 40px padding / 大标题），
+                  塞进 440px 的便条卡片里必须靠一堆 `:global(.md ...)` 覆盖压回来
+                  —— 而且它**没有**聊天气泡那些增强（图片失效占位 / 附件卡片 /
+                  点击打开 / 悬停预览），所以附件会显示成浏览器的破图。
+
+                  判据：**同一个东西在两处就该长一个样。**
+                -->
+                <MarkdownBody source={note.body} />
               </div>
             </div>
           {/each}
@@ -1189,79 +1198,6 @@
     line-height: 1.6;
     /* ⚠️ md 渲染出来的内容可能很宽（表格/长 url）—— 在抽屉里必须换行 */
     overflow-wrap: anywhere;
-  }
-
-  /**
-   * ⚠️ **必须覆盖 MarkdownView 的样式** —— 那一份是给「文档阅读」设计的：
-   * `max-width: 820px` / `padding: 40px 32px 120px` / `font-size: 15px` / `h2: 21px`。
-   *
-   * 塞进 440px 的抽屉卡片里，那套尺寸会撑出一大块空白、标题比抽屉标题还大。
-   * 判据：**同一个渲染器，两种场景（文档 / 便条）要用两套尺度** ——
-   * 所以这里逐条压回"便条尺度"，而不是改 MarkdownView（那会毁掉文档阅读）。
-   */
-  .note-item .nb :global(.md) {
-    max-width: none;
-    margin: 0;
-    padding: 0;
-    font-size: var(--fs-body);
-    line-height: 1.7;
-    color: inherit;
-  }
-
-  .note-item .nb :global(.md h1),
-  .note-item .nb :global(.md h2),
-  .note-item .nb :global(.md h3) {
-    font-size: var(--fs-body);
-    font-weight: var(--fw-strong);
-    color: var(--text-1);
-    margin: 10px 0 4px;
-    padding: 0;
-    border: 0;
-  }
-
-  .note-item .nb :global(.md h1:first-child),
-  .note-item .nb :global(.md h2:first-child),
-  .note-item .nb :global(.md h3:first-child) {
-    margin-top: 0;
-  }
-
-  .note-item .nb :global(.md p) {
-    margin: 0 0 6px;
-  }
-
-  .note-item .nb :global(.md p:last-child) {
-    margin-bottom: 0;
-  }
-
-  .note-item .nb :global(.md ul),
-  .note-item .nb :global(.md ol) {
-    margin: 4px 0 6px;
-    padding-left: 18px;
-  }
-
-  .note-item .nb :global(.md li) {
-    margin: 2px 0;
-  }
-
-  .note-item .nb :global(.md code) {
-    font-size: var(--fs-label);
-    padding: 1px 4px;
-  }
-
-  .note-item .nb :global(.md pre) {
-    padding: 8px 10px;
-    margin: 0 0 6px;
-    border-radius: 6px;
-  }
-
-  .note-item .nb :global(.md pre code) {
-    font-size: var(--fs-label);
-  }
-
-  .note-item .nb :global(.md blockquote) {
-    margin: 0 0 6px;
-    padding-left: 10px;
-    border-left: 2px solid var(--border);
   }
 
   /**
