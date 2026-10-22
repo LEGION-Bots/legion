@@ -641,33 +641,39 @@
         {/if}
       </div>
 
-      <!-- ── ④ 底（钉住 · 追加笔记）── -->
-      <div class="d-foot">
+      <!--
+        ── ④ 底（钉住 · 追加笔记）──
+        ⭐ `data-resize-edge` —— 输入框拖拽手柄贴到这条 `border-top` 上
+        （跟聊天 `.composer` 完全一致的做法：一个边界只留一个视觉表现）。
+      -->
+      <div class="d-foot" data-resize-edge>
         {#if item.status === "cancelled"}
           <div class="d-disabled">{t().todo.drawer.cancelledNoNote}</div>
         {:else}
-          <div class="d-input">
-            <!--
-              ⭐ 通用 markdown 输入框 —— 跟聊天 / todo 新建共用同一个。
-              `cmd-enter`：裸 Enter 换行（笔记要多行），⌘⏎ 才提交。
-              ⚠️ **不传 `onescape`** —— 让 Esc 冒泡给抽屉去关自己
-                 （原先那层 `e.stopPropagation()` 是为了防 ⌘⏎ 冒泡重复提交，
-                  现在 Enter 语义收在组件的 handleKeyDown 里，PM 自己 preventDefault，
-                  不再需要手写 stopPropagation）。
-            -->
-            <MarkdownInput
-              placeholder={t().todo.drawer.notePlaceholder}
-              mode="rich"
-              variant="note"
-              layout="inline"
-              submitMode="cmd-enter"
-              resizable
-              initialValue={noteDraft}
-              onchange={(md) => (noteDraft = md)}
-              onsubmit={(md) => void submit(md)}
-              onapi={(a) => (noteApi = a)}
-            />
-          </div>
+          <!--
+            ⭐ 通用 markdown 输入框 —— 跟聊天用**同一个组件 + 同一套风格**：
+            · `layout="stack"`（工具栏在下面一行，不再是按钮挤在右侧）
+            · **没有圆角框**（原来那层 `.d-input` 的下沉背景 + 四边 border 已去掉）
+              ⇒ 跟聊天一样：靠 `.d-foot` 的 `border-top` 一条线分隔
+
+            为什么去掉框：同一个输入组件，两处长得不一样 = 用户要重新认一遍。
+            判据：**同一个东西在两处就该长一个样**（差别只在尺寸档）。
+
+            `cmd-enter`：裸 Enter 换行（笔记要多行），⌘⏎ 才提交。
+            ⚠️ **不传 `onescape`** —— 让 Esc 冒泡给抽屉去关自己。
+          -->
+          <MarkdownInput
+            placeholder={t().todo.drawer.notePlaceholder}
+            mode="rich"
+            variant="note"
+            layout="stack"
+            submitMode="cmd-enter"
+            resizable
+            initialValue={noteDraft}
+            onchange={(md) => (noteDraft = md)}
+            onsubmit={(md) => void submit(md)}
+            onapi={(a) => (noteApi = a)}
+          />
           <div class="d-hint">
             <span>{t().todo.drawer.hintSubmit}</span>
             <span>{t().todo.drawer.hintClose}</span>
@@ -1258,25 +1264,22 @@
     border-left: 2px solid var(--border);
   }
 
-  /* ── ④ 底 ── */
+  /**
+   * ── ④ 底 ──
+   *
+   * ⚠️ `position: relative` 必须留着 —— 输入框的拖拽手柄要绝对定位到这条
+   * `border-top` 上（跟聊天 `.composer` 完全一样）。去掉这行手柄会跑飞。
+   *
+   * 原来这里还套了一层 `.d-input`（下沉背景 + 圆角 + 四边 border），
+   * 2026-10-22 去掉：**同一个输入组件在两处长得不一样**，用户要重新认一遍。
+   * 现在跟聊天一致：**一条分隔线 + 无框容器**。
+   */
   .d-foot {
+    position: relative;
     flex: 0 0 auto;
     border-top: 1px solid var(--border-soft);
     padding: 10px 16px 12px;
   }
-
-  .d-input {
-    display: flex;
-    align-items: flex-end;
-    gap: 8px;
-    padding: 8px 10px;
-    border-radius: var(--r-item);
-    background: var(--sunken);
-    border: 1px solid var(--border);
-  }
-
-  /* 输入框本体与↑按钮的样式**搬到 `MarkdownInput.svelte`** 了。
-     `.d-input` 只留「一个下沉的框」这层外壳。 */
 
   .d-hint {
     margin-top: 7px;
