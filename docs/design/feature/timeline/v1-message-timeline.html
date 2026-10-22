@@ -328,6 +328,15 @@ body {
 }
 .interrupted .ico { font-size: var(--fs-label); color: var(--danger); }
 
+/* 只有思考、没有正文（Completed）：**不是错误**，是模型自己想完就完了。
+   ⇒ 不能标红、不能说"被打断"，只给一句极淡的说明，让人知道"正文不是丢了" */
+.no-content-hint {
+  font-size: var(--fs-label);
+  color: var(--text-5);
+  font-style: italic;
+  padding-top: 1px;
+}
+
 /* ── 分隔（场景之间） ── */
 .divider {
   border: 0;
@@ -504,7 +513,16 @@ map 会把所有匹配项都改掉。
           </div>
         </div>
 
-        <!-- ── iter 3：只有思维链就被打断 ── -->
+        <!-- ══════════════════════════════════════════════════════════
+             ⭐ 只有 thinking、没有正文 —— **这是常态，不是异常**
+
+             两种情况必须分开画（判据 = IterDone.reason）：
+               Aborted   → 用户打断，可以说"你打断了它"
+               Completed → LLM 自己想完就完了，**没有人打断它**
+                           —— 这时候 thinking 就是这一轮的产出，不许说"被打断"
+             ══════════════════════════════════════════════════════════ -->
+
+        <!-- ── iter 3：只有思考，被用户打断（Aborted） ── -->
         <div class="iter">
           <div class="parts">
 
@@ -520,8 +538,29 @@ map 会把所有匹配项都改掉。
 
             <div class="interrupted">
               <span class="ico">⏹</span>
-              <span>你打断了它（还没有输出正文）</span>
+              <span>你打断了它</span>
             </div>
+
+          </div>
+        </div>
+
+        <!-- ── iter 4：只有思考，LLM 自己想完就完了（Completed） ── -->
+        <div class="iter">
+          <div class="parts">
+
+            <details class="thinking" open>
+              <summary>
+                <span class="arrow">▶</span>
+                <span class="dot"></span>
+                <span>思考</span>
+                <span class="think-time">08:01:25</span>
+              </summary>
+              <div class="thinking-body">不需要再改了，刚才那两处已经是全部。
+用户问的是并发会不会串，答完了。</div>
+            </details>
+
+            <!-- ⚠️ 没有正文 ⇒ **thinking 就是内容** ⇒ 必须展开、而且不加任何"被打断"的提示 -->
+            <div class="no-content-hint">（这一轮没有输出正文）</div>
 
           </div>
         </div>
@@ -579,13 +618,26 @@ map 会把所有匹配项都改掉。
     <ul>
       <li><b>① thinking 默认展开还是折叠？</b>
         —— 场景 1 的 iter1 是展开、iter2 是折叠。我倾向<b>默认折叠</b>（省空间），
-        <span class="warn">但「打断且只有思维链」那种（iter3）必须展开</span>，否则用户真的什么都看不见。</li>
+        <span class="warn">但规则要分档</span>：<b>有正文 ⇒ 可折叠；没正文 ⇒ 必须展开</b>
+        （iter3 iter4 都是没正文的，展开着）。否则用户真的什么都看不见。</li>
       <li><b>② iter 之间要不要那条竖线 + 圆点？</b>
         —— 现在有。它让「跑了几轮」一眼可见；如果你觉得吵，去掉也不影响信息（靠间距分组）。</li>
       <li><b>③ 工具块要不要显示时间戳？</b>
         —— ides 那版有。我认为有用（能看出哪个工具卡了多久），但用户可能不关心。</li>
-      <li><b>④ 「你打断了它（还没有输出正文）」这句要不要？</b>
-        —— 有它 = 用户知道“它想过但没说”；没有它 = iter3 只剩一个思维链框，更安静但也更莫名。</li>
+      <li><b>④ 「只有思考、没有正文」该怎么标？</b>
+        ⚠️ <b>这一条煊指出了我的一个错误假设</b>：我原来把它当成 abort 的边缘情况，
+        只写了「你打断了它」。实际它是<b>常态</b>（流式过程中每轮都经过；LLM 也可能自己想完不吐正文）。
+        ⇒ 必须<b>按 <code>IterDone.reason</code> 分档</b>：
+        <table style="margin:6px 0 0;font-size:inherit;border-collapse:collapse">
+          <tr><td style="padding:2px 10px 2px 0"><code>Aborted</code></td>
+              <td>用户打断 ⇒ 「⏹ 你打断了它」（可以这么说）</td></tr>
+          <tr><td style="padding:2px 10px 2px 0"><code>Completed</code></td>
+              <td><b>没人打断它</b> ⇒ 「（这一轮没有输出正文）」，不能标红、不能说"被打断"</td></tr>
+          <tr><td style="padding:2px 10px 2px 0"><code>MaxIterations</code></td>
+              <td>轮次用完 ⇒ 另给提示</td></tr>
+          <tr><td style="padding:2px 10px 2px 0"><code>Failed</code></td>
+              <td>报错 ⇒ 错误提示</td></tr>
+        </table></li>
     </ul>
 
     <h3>⚠️ 附带的代码改动（不是画法问题，但必须一起做）</h3>
@@ -598,8 +650,9 @@ map 会把所有匹配项都改掉。
       <li><b>iter 边界不用自己数了</b>：core 刚加 <code>IterStart{iter}</code> / <code>IterDone{has_message}</code>
         （<code>cac91db</code>），直接透传成 <code>messageId = "t{turn}-i{iter}"</code>。</li>
       <li><b>空消息判据</b>：<code>IterDone.has_message=false</code> ⇒ 前端删掉那个气泡；
-        但 <code>has_message=true</code> 且正文为空时，<b>不能删</b> —— 那是「只有思维链」，
-        删了用户就什么都看不见了。</li>
+        但 <code>has_message=true</code> 且正文为空时，<b>不能删</b> —— 那是「只有思维链」。
+        <br>⚠️ <b>不是边缘情况</b>：流式过程中每轮都经过这个状态，LLM 也可能自己想完不吐正文。
+        而且 core 已用测试钉住 <code>has_message</code> 的语义（`cb62fde`，改坏了三个测试会一起挂）。</li>
     </ul>
   </div>
 
