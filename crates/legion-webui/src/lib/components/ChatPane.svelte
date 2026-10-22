@@ -43,7 +43,12 @@
   }
 </script>
 
-<main class="chat" data-testid="chat">
+<!--
+  ⭐ `data-resize-host` —— 输入框拖拽调高度的**上限基准**（它高度的 1/3）。
+  标在这一层（整个聊天面板）而不是 `.composer`：
+  后者高度由内容决定，拿它算会形成循环（父高取决于子、子高取决于父）。
+-->
+<main class="chat" data-testid="chat" data-resize-host>
   <div class="chat-head">
     {#if agent}
       <span class="av-sm">{agent.avatar}</span>
@@ -112,6 +117,7 @@
       variant="chat"
       layout="stack"
       submitMode="send"
+      resizable
       disabled={!agent}
       onsubmit={submit}
       onapi={(a) => (inputApi = a)}

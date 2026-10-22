@@ -69,6 +69,8 @@ export const en: Messages = {
     imgBroken: "Missing",
     imgFailed: "File is missing or unreadable",
     openFailed: "Can't open this file",
+    resize: "Resize input height",
+    resizeHint: "Drag to resize, double-click to reset",
   },
 
   workbench: {

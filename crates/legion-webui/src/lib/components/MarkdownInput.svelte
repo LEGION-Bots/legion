@@ -132,6 +132,16 @@
      * 是浏览器自带的语义，不用自己造。
      */
     singleLine = false,
+    /**
+     * 能不能拖拽调高度。
+     *
+     * ⚠️ **默认 false** —— 单行的 title（todo 新建）拖高了也只显示一行，
+     * 给个手柄反而是误导。只在**多行**输入框上开（聊天 / 笔记）。
+     *
+     * 上限 = 最近 `[data-resize-host]` 祖先高度的 **1/3**
+     * （剩下 2/3 留给内容区，这是「输入框不该吃掉半屏」的判据）。
+     */
+    resizable = false,
     disabled = false,
     initialValue = "",
     onsubmit,
@@ -151,6 +161,7 @@
     layout?: Layout;
     submitMode?: SubmitMode;
     singleLine?: boolean;
+    resizable?: boolean;
     disabled?: boolean;
     initialValue?: string;
     onsubmit: (md: string) => void;
@@ -166,6 +177,142 @@
 
   /** 有没有内容 —— 驱动提交按钮的 disabled 态（两个内核共用） */
   let hasContent = $state(false);
+
+  /* ══════════════════════════════════════════════════════════
+     拖拽调高度
+     ══════════════════════════════════════════════════════════
+     ## 两态设计（关键）
+     · **auto**（`manualHeight === null`）：跟内容长，受 CSS min/max 约束
+       —— 这是**原有行为，完全不变**
+     · **manual**（拖过之后）：高度固定，内容超出就滚动
+
+     判据：不能因为加了「能调高度」就把「跟着内容长」搞坏 ——
+     后者才是默认该有的样子（大多数人不调，内容长到一定程度自己撑开）。
+
+     ## 为什么 max 要用 JS 算
+     `.composer` 的高度**由内容决定**（`flex: 0 0 auto`），
+     CSS 百分比 `max-height: 33%` 会形成「父高取决于子、子高取决于父」的循环 ⇒ 无效。
+     ⇒ 必须量真实像素：找最近的 `[data-resize-host]`（聊天面板 / 抽屉面板），
+       取它 `clientHeight / 3`。用 ResizeObserver 跟住它（窗口一缩，上限跟着变）。
+     ══════════════════════════════════════════════════════════ */
+
+  /** 手动高度（px）；`null` = auto 态 */
+  let manualHeight = $state<number | null>(null);
+  /** 上限（= 容器高 / 3）；容器找不到时退回视口 */
+  let maxDragHeight = $state(260);
+  /** 正在拖 */
+  let dragging = $state(false);
+  /** 内容容器（拖拽要改它的高度） */
+  let contentEl = $state<HTMLElement>();
+  /**
+   * 组件根元素 —— 用来往上找 `[data-resize-host]`。
+   * ⚠️ 用根元素而不是内容元素：plain 内核没有 `mountEl`，根元素**两个内核都有**。
+   */
+  let rootEl = $state<HTMLElement>();
+
+  /** auto 态的最小高度（拖拽的下限） */
+  const MIN_DRAG_HEIGHT = 40;
+  /** 上限比例 —— 输入框最多占容器 1/3，剩下 2/3 留给内容 */
+  const MAX_RATIO = 1 / 3;
+
+  /**
+   * 量「父容器」的高度并算出上限。
+   * 找不到 `[data-resize-host]` 就退回视口高度 —— 有兜底，不会算不出上限。
+   */
+  function measureMax() {
+    const host = rootEl?.closest<HTMLElement>("[data-resize-host]");
+    const h = host?.clientHeight || window.innerHeight;
+    maxDragHeight = Math.max(MIN_DRAG_HEIGHT, Math.round(h * MAX_RATIO));
+  }
+
+  onMount(() => {
+    if (!resizable) return;
+    measureMax();
+
+    // 容器尺寸变化（窗口缩放 / 侧栏收起）⇒ 上限跟着变，超了要夹回来
+    const host = rootEl?.closest<HTMLElement>("[data-resize-host]");
+    if (!host || typeof ResizeObserver === "undefined") return;
+
+    const ro = new ResizeObserver(() => {
+      measureMax();
+      if (manualHeight !== null && manualHeight > maxDragHeight) {
+        manualHeight = maxDragHeight;
+      }
+    });
+    ro.observe(host);
+    return () => ro.disconnect();
+  });
+
+  /** 拖拽开始（手柄上按下） */
+  function onHandleDown(e: PointerEvent) {
+    if (!resizable) return;
+    const el = contentEl;
+    if (!el) return;
+    e.preventDefault(); // 别让浏览器把它当文本选择
+
+    const startY = e.clientY;
+    const startH = el.getBoundingClientRect().height;
+    const pointerId = e.pointerId;
+    dragging = true;
+
+    // 拖的时候禁掉全局选中 —— 否则会顺手选中一片消息文字
+    document.body.style.userSelect = "none";
+    document.body.style.cursor = "ns-resize";
+
+    const onMove = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return; // 多指针（触屏）只跟按下的那一根
+      // 往上拖 = 变高
+      const next = startH - (ev.clientY - startY);
+      manualHeight = Math.round(Math.min(maxDragHeight, Math.max(MIN_DRAG_HEIGHT, next)));
+    };
+
+    const onUp = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      dragging = false;
+      document.body.style.userSelect = "";
+      document.body.style.cursor = "";
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+    };
+
+    /**
+     * ⚠️ 监听挂 **window**，不挂在手柄上（2026-10-22 实测踩到）。
+     *
+     * 一开始用 `setPointerCapture` + 监听挂手柄，理由是「拖出元素范围也能跟手」。
+     * 但 `setPointerCapture` **会抛 `NotFoundError`**（没有活跃指针时），
+     * 而异常直接打断了函数剩下的部分 ⇒ `dragging` 没置位、监听一个都没绑上
+     * ⇒ **整个拖拽完全失效，而且不报错**（只是"拖不动"）。
+     *
+     * ⇒ 挂 window 才是本质需求（拖到哪都要跟手），pointer capture 只是它的
+     *    一种实现手段，而且不可靠。挂 window 后不依赖任何捕获，行为一样稳。
+     */
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+  }
+
+  /** 双击手柄 ⇒ 回到 auto 态（跟内容长） */
+  function resetHeight() {
+    manualHeight = null;
+  }
+
+  /** 键盘可达：上下键也能调（无障碍；也方便精确微调） */
+  function onHandleKey(e: KeyboardEvent) {
+    if (!resizable) return;
+    const step = e.shiftKey ? 32 : 8;
+    const cur = manualHeight ?? contentEl?.getBoundingClientRect().height ?? MIN_DRAG_HEIGHT;
+    if (e.key === "ArrowUp") {
+      e.preventDefault();
+      manualHeight = Math.round(Math.min(maxDragHeight, cur + step));
+    } else if (e.key === "ArrowDown") {
+      e.preventDefault();
+      manualHeight = Math.round(Math.max(MIN_DRAG_HEIGHT, cur - step));
+    } else if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      resetHeight();
+    }
+  }
 
   /* ══════════════════════════════════════════════════════════
      plain 内核：原生 input / textarea
@@ -495,10 +642,52 @@
   data-variant={variant}
   data-layout={layout}
   data-disabled={disabled}
+  data-resizable={resizable}
+  data-manual={manualHeight !== null}
+  bind:this={rootEl}
   data-testid="markdown-input"
 >
+  {#if resizable}
+    <!--
+      ⭐ 拖拽手柄 —— 放在**上边缘**（往上拖 = 变高，符合直觉：输入框在底部）。
+      ⚠️ 不用 CSS `resize: vertical`：那是 `<textarea>` 专属，Milkdown 的
+         contenteditable 不支持；而且右下角那个三角样式不可控。
+      双击 / Enter / 空格 ⇒ 回到 auto（跟内容长）。
+    -->
+    <!--
+      ⚠️ `svelte-ignore` 的理由：Svelte 的 a11y 检查把 `<div role="separator">`
+      当成**静态分隔线**，据此禁止 tabindex / 事件监听。
+      但我们要的正是 ARIA 里的 **window splitter**（可聚焦、可用方向键调整的
+      分隔条）—— 规范允许 `separator` 带 tabindex + aria-valuenow，
+      而且这是它**唯一**的键盘可达方式（没有别的可聚焦点）。
+      ⇒ 抑制这两条检查，不是无视无障碍，恰恰是为了无障碍。
+    -->
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+    <div
+      class="lg-md-handle"
+      class:dragging
+      role="separator"
+      aria-orientation="horizontal"
+      aria-label={t().editor.resize}
+      aria-valuemin={MIN_DRAG_HEIGHT}
+      aria-valuemax={maxDragHeight}
+      aria-valuenow={manualHeight ?? undefined}
+      tabindex="0"
+      title={t().editor.resizeHint}
+      onpointerdown={onHandleDown}
+      ondblclick={resetHeight}
+      onkeydown={onHandleKey}
+    ></div>
+  {/if}
+
   {#if isRich}
-    <div class="lg-md-content" bind:this={mountEl}></div>
+    <div
+      class="lg-md-content"
+      bind:this={mountEl}
+      bind:this={contentEl}
+      style:height={manualHeight !== null ? `${manualHeight}px` : null}
+    ></div>
   {:else if singleLine}
     <!--
       ⚠️ 单行用 `<input>` 而不是 `<textarea>`：
@@ -519,6 +708,8 @@
     <textarea
       class="lg-plain lg-md-content"
       bind:this={plainEl}
+      bind:this={contentEl}
+      style:height={manualHeight !== null ? `${manualHeight}px` : null}
       bind:value={plainValue}
       oninput={onPlainInput}
       onkeydown={onPlainKeydown}
@@ -594,6 +785,48 @@
     overscroll-behavior: contain; /* 滚到底不带动外层 */
   }
 
+  /* ═══════════════════════════════════════════════════════════
+     ⭐ 拖拽手柄
+     ───────────────────────────────────────────────────────────
+     默认**看不见**（只占 6px 的一条），hover / 拖拽时才浮出一条短线 ——
+     常驻一条横线会让本来就紧凑的输入区显得更挤。
+     ═══════════════════════════════════════════════════════════ */
+  .lg-md-handle {
+    position: relative;
+    flex: 0 0 6px;
+    height: 6px;
+    margin: 0 0 2px;
+    cursor: ns-resize;
+    touch-action: none; /* 触屏拖拽不触发滚动 */
+  }
+
+  /* 上边缘那条可拖的线（宽一点更好点中，视觉上仍是细线） */
+  .lg-md-handle::before {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 1px;
+    transform: translateX(-50%);
+    width: 40px;
+    height: 3px;
+    border-radius: 2px;
+    background: var(--border-strong);
+    opacity: 0;
+    transition: opacity 0.12s ease;
+  }
+
+  .lg-md-handle:hover::before,
+  .lg-md-handle:focus-visible::before,
+  .lg-md-handle.dragging::before {
+    opacity: 1;
+  }
+
+  .lg-md-handle:focus-visible {
+    outline: 1px solid var(--accent);
+    outline-offset: 1px;
+    border-radius: 3px;
+  }
+
   .lg-md[data-layout="stack"] .lg-md-content {
     flex: 1 1 auto;
   }
@@ -617,6 +850,26 @@
   .lg-md[data-variant="note"] .lg-md-content {
     min-height: 3.6em;
     max-height: 420px;
+  }
+
+  /**
+   * ⭐ **manual 态**（用户拖过高度）：高度由用户说了算。
+   *
+   * ⚠️ **这段必须放在所有 variant 规则之后**（2026-10-22 踩到）。
+   * `.lg-md[data-manual] .lg-md-content` 和 `.lg-md[data-variant] .lg-md-content`
+   * **优先级完全相同**（都是 2 类 + 1 属性）⇒ **后定义的赢**。
+   * 一开始写在前面，结果 variant 的 `max-height: 260px` 把它盖掉：
+   * 拖到 280 只渲染出 260，而且**不报错、看着像"拖不过去"**。
+   *
+   * 判据：**auto 态一个像素都不动**（那是原有行为，也是默认该有的样子）。
+   * 只在拖过之后覆盖 —— 加功能不该把原来的行为搞坏。
+   */
+  .lg-md[data-manual="true"] .lg-md-content {
+    min-height: 0;
+    max-height: none;
+    /* ⚠️ `flex-grow` 也要收掉：不然设了 height 它还会继续长满剩余空间，
+       用户拖到哪儿就是哪儿 —— 这是拖拽的意义。 */
+    flex: 0 0 auto;
   }
 
   /* ═══════════════════════════════════════════════════════════

@@ -367,6 +367,7 @@
     role="presentation"
     onclick={(e) => e.target === e.currentTarget && close()}
   >
+    <!-- `data-resize-host` —— 笔记输入框拖拽调高度的上限基准（抽屉高度的 1/3） -->
     <div
       class="drawer"
       bind:this={panelEl}
@@ -374,6 +375,7 @@
       aria-modal="true"
       aria-label={item.content}
       tabindex="-1"
+      data-resize-host
       onkeydown={onKeydown}
     >
       <!-- ── ① 头（钉住）── -->
@@ -659,6 +661,7 @@
               variant="note"
               layout="inline"
               submitMode="cmd-enter"
+              resizable
               initialValue={noteDraft}
               onchange={(md) => (noteDraft = md)}
               onsubmit={(md) => void submit(md)}
