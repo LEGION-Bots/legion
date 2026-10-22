@@ -84,6 +84,19 @@ export const zh = {
   },
 
   /**
+   * 通用 markdown 输入框（`MarkdownInput.svelte`）—— 三处输入框共用。
+   *
+   * ⚠️ 只放「组件自己的」文案；**placeholder 由调用方传**，
+   * 因为三处的语义不同（聊天说「说点什么…」、todo 说「加一条待办」）。
+   */
+  editor: {
+    attach: "添加文件",
+    submit: "提交",
+    /** 图片断链时的 hover 提示（附件是引用不是副本，文件被删/移走就会断） */
+    imgFailed: "文件已失效或无法读取",
+  },
+
+  /**
    * 工作台栏（tab / blank 欢迎页）。
    *
    * ⚠️ 心智模型：这一栏 ≡ **`mcp manager` 的可视化界面**。

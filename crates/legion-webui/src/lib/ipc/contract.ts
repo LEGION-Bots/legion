@@ -436,6 +436,27 @@ export interface Commands {
     result: DocInfo;
   };
   /**
+   * ⭐ **弹文件选择框，拿回真实绝对路径** —— 给 MarkdownInput 的「＋」用。
+   *
+   * ## 为什么必须过 Rust（前端做不到）
+   *
+   * 浏览器的 `<input type="file">` **只给 `File` 对象，不给完整路径**
+   * （安全策略）。而我们的设计是「插进去的就是那个真实文件的路径」——
+   * 不落盘、不复制、不上传 ⇒ 没有路径这事就成立不了。
+   *
+   * ## 为什么 `multiple: true` 是默认
+   *
+   * 用户常一次选好几个（一组图纸）。多选是**能力**，单选是它的特例 ——
+   * 反过来做不到（选完再补一次很烦）。
+   *
+   * ⚠️ 「取消」返回**空数组**，不是错误 —— 用户关掉选择框是正常操作，不是故障。
+   * （同 ides 那条：#1086 剪贴板没文件时报错，我们的处理是降级成「没有」。）
+   */
+  pickFiles: {
+    args: { multiple?: boolean; filters?: { name: string; extensions: string[] }[] };
+    result: string[];
+  };
+  /**
    * ⭐ 读一份 PDF 的原始字节 —— **给 pdf.js 渲染用**。
    *
    * ⚠️ 返回的是**二进制**（Tauri 2 的 `ipc::Response`），不是 JSON。

@@ -180,6 +180,21 @@ export const mockHandlers: MockHandlers = {
     return { ...cur, annotations: cur.annotations.map((a) => ({ ...a })) };
   },
 
+  /**
+   * 文件选择框 —— 浏览器里**打不开真的**（没有原生 dialog）。
+   *
+   * ⚠️ 这里返回的是**明确标注的 mock 路径**，不是伪造的"真实选择"。
+   *   判据：宁可让人一眼看出是假路径，也不要让人误以为快通道验过原生 dialog。
+   *   真实选择只能在慢通道验（Rust 侧 `tauri_plugin_dialog`）。
+   *
+   * 返回两个不同类型的文件，正好在快通道里验「按扩展名分派」那条：
+   *   `.pdf` → 卡片 · `.png` → 图片节点。
+   */
+  pickFiles: async () => {
+    await maybeDelay();
+    return ["/Users/x/Desktop/合页总图.pdf", "/Users/x/Desktop/现场照片.png"];
+  },
+
   // ⚠️ **浏览器窗口在 mock 里开不出来**（浏览器环境没有子进程）。
   //    这里只回一个形状正确的假结果，让 UI 逻辑能走通；
   //    "真能拉起 Edge"只能慢通道验（`cargo run --example browser` 也行）。

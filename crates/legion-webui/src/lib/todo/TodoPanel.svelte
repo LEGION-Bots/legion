@@ -27,6 +27,7 @@
    */
   import { onMount } from "svelte";
   import PlatformPanel from "$lib/components/PlatformPanel.svelte";
+  import MarkdownInput, { type MarkdownInputApi } from "$lib/components/MarkdownInput.svelte";
   import TodoDrawer from "./TodoDrawer.svelte";
   import { getAccountStore } from "$lib/account/store.svelte";
   import { t } from "$lib/i18n/index.svelte";
@@ -714,8 +715,14 @@
     return sel.kind === "list" ? sel.id : undefined;
   }
 
-  async function submitDraft() {
-    const content = draft.trim();
+  /**
+   * ⚠️ 草稿真相在 `MarkdownInput` 内部（ProseMirror 持有文档），
+   * 这里只留一个命令式句柄 —— 清空 / 还焦点靠它。
+   */
+  let draftApi: MarkdownInputApi | null = $state(null);
+
+  async function submitDraft(md: string) {
+    const content = md.trim();
     if (!content) return;
 
     try {
@@ -723,24 +730,14 @@
         content,
         listId: targetListId(),
       });
-      draft = "";
+      draftApi?.clear();
       writeError = null;
       // ⚠️ 不清焦点：连着录是常见动作，每次都点一下输入框很烦
-      draftEl?.focus();
+      draftApi?.focus();
     } catch (e) {
       // ⚠️ 不许静默失败：写库失败时用户点了没反应 ⇒ 会反复点、造重复数据。
       // 保留草稿（不清空），否则用户刚打的字白费。
       writeError = e instanceof Error ? e.message : String(e);
-    }
-  }
-
-  function onDraftKey(e: KeyboardEvent) {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      void submitDraft();
-    } else if (e.key === "Escape") {
-      draft = "";
-      draftEl?.blur();
     }
   }
 
@@ -1470,23 +1467,25 @@
            那是语义错误（废纸篓装的是被扔掉的列表，不是待办） -->
       {#if todoStore.selection.kind !== "trash"}
       <div class="compose">
-        <input
-          bind:this={draftEl}
-          bind:value={draft}
-          onkeydown={onDraftKey}
+        <!--
+          ⭐ 通用 markdown 输入框 —— 跟聊天 / 笔记共用同一个（原来是 `<input>` 单行）。
+          `inline` 布局 = ↑ 按钮在右侧（比 stack 矮，符合「随时能加」的常驻感）。
+          `Esc` 交给组件回调：清空草稿 + 失焦。
+        -->
+        <MarkdownInput
           placeholder={t().todo.actions.addItem}
-          aria-label={t().todo.actions.addItem}
+          mode="plain"
+          singleLine
+          variant="todo"
+          layout="inline"
+          submitMode="send"
+          onsubmit={(md) => void submitDraft(md)}
+          onescape={() => {
+            draftApi?.clear();
+            draftApi?.focus();
+          }}
+          onapi={(a) => (draftApi = a)}
         />
-        <button
-          class="round"
-          class:armed={draft.trim().length > 0}
-          onclick={submitDraft}
-          disabled={draft.trim().length === 0}
-          aria-label={t().todo.actions.submit}
-          title={t().todo.actions.submitHint}
-        >
-          ↑
-        </button>
       </div>
       {/if}
 
@@ -2263,60 +2262,9 @@
     word-break: break-word;
   }
 
-  /* ⚠️ **无边框** —— 融进面板背景，不要"框里的输入框" */
-  .compose input {
-    flex: 1;
-    min-width: 0;
-    padding: 7px 0;
-    border: 0;
-    background: transparent;
-    color: var(--text-1);
-    font: inherit;
-    font-size: var(--fs-body);
-    outline: none;
-  }
-
-  .compose input::placeholder {
-    color: var(--text-5);
-  }
-
-  /* 圆形按钮 —— 照抄 ChatPane 的 `.round` / `.round.send` */
-  .round {
-    flex: 0 0 auto;
-    width: var(--sz-round);
-    height: var(--sz-round);
-    border-radius: 50%;
-    border: 1px solid var(--border);
-    background: var(--sunken);
-    color: var(--text-3);
-    font-size: var(--fs-body);
-    display: grid;
-    place-items: center;
-    cursor: pointer;
-    transition:
-      background 120ms ease,
-      border-color 120ms ease,
-      color 120ms ease;
-  }
-
-  /* 有草稿 ⇒ 亮起来（告诉用户"现在能提交了"） */
-  .round.armed {
-    background: var(--accent-soft);
-    border-color: var(--accent-line);
-    color: var(--accent);
-  }
-
-  /**
-   * 空闲态（没草稿）。
-   *
-   * ⚠️ **不能太淡** —— 这个按钮的**主要作用是提示「这里能新建、按 Enter 就行」**
-   * （煊 2026-10-18 要的）。`opacity: .4` 实测在深色面板上几乎看不见 ⇒ 提示失效。
-   * 取 .55：明显比 armed 暗，但轮廓清楚可见。`cursor: default` 表示"现在点了没用"。
-   */
-  .round:disabled {
-    opacity: 0.55;
-    cursor: default;
-  }
+  /* 输入框本体与圆按钮的样式**搬到 `MarkdownInput.svelte`** 了 ——
+     原来这里靠注释「照抄 ChatPane 的 .round / .round.send」同步，
+     现在只有一份。`.compose` 只管外壳 padding 与分隔线。 */
 
   /* ═══════ 列表视图 ═══════ */
   .grp {

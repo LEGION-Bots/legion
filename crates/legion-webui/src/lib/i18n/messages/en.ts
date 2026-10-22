@@ -63,6 +63,12 @@ export const en: Messages = {
     expandWorkbench: "Expand workbench panel",
   },
 
+  editor: {
+    attach: "Add file",
+    submit: "Submit",
+    imgFailed: "File is missing or unreadable",
+  },
+
   workbench: {
     close: "Close (unmount)",
     unpin: "Unpin",

@@ -3,6 +3,7 @@
   import type { ChatMessage } from "$lib/chat/reducer";
   import type { Agent } from "$lib/workbench/model";
   import ChatView from "./ChatView.svelte";
+  import MarkdownInput, { type MarkdownInputApi } from "./MarkdownInput.svelte";
 
   /**
    * 聊天栏 —— ⭐ 2026-10-16 起它是**右侧那张融合 card 的左半**。
@@ -29,20 +30,16 @@
     onTogglePanel: () => void;
   } = $props();
 
-  let draft = $state("");
+  /**
+   * ⚠️ 草稿的真相在 `MarkdownInput` 内部（ProseMirror 持有文档状态），
+   * 这里只持有一个**命令式句柄**用来清空 —— 不做 `bind:value`。
+   * 提交时拿到的已经是 md 字符串，`onSend(text)` 契约不变。
+   */
+  let inputApi: MarkdownInputApi | null = $state(null);
 
-  function submit() {
-    const text = draft.trim();
-    if (!text) return;
-    onSend(text);
-    draft = "";
-  }
-
-  function onKeydown(e: KeyboardEvent) {
-    if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
-      submit();
-    }
+  function submit(md: string) {
+    onSend(md);
+    inputApi?.clear();
   }
 </script>
 
@@ -105,19 +102,20 @@
   </div>
 
   <div class="composer">
-    <textarea
-      class="input"
-      bind:value={draft}
-      onkeydown={onKeydown}
+    <!--
+      ⭐ 通用 markdown 输入框（三处共用）—— 见 MarkdownInput.svelte 的头部注释。
+      聊天这档：`stack`（工具栏在下）+ `send`（Enter 发送、Shift+Enter 换行）。
+    -->
+    <MarkdownInput
       placeholder={t().chat.placeholder}
-      rows="4"
+      mode="rich"
+      variant="chat"
+      layout="stack"
+      submitMode="send"
       disabled={!agent}
-    ></textarea>
-    <div class="composer-bar">
-      <button class="round" aria-label={t().chat.attach}>＋</button>
-      <span class="bar-spacer"></span>
-      <button class="round send" aria-label={t().chat.send} onclick={submit} disabled={!agent}>↑</button>
-    </div>
+      onsubmit={submit}
+      onapi={(a) => (inputApi = a)}
+    />
   </div>
 </main>
 
@@ -226,56 +224,6 @@
     border-top: 1px solid var(--border-soft);
   }
 
-  .input {
-    width: 100%;
-    height: calc(var(--h-composer) - 46px);
-    min-height: 40px;
-    background: transparent;
-    border: 0;
-    resize: none;
-    color: var(--text-1);
-    font: inherit;
-    font-size: var(--fs-body);
-    outline: none;
-  }
-
-  .input::placeholder {
-    color: var(--text-5);
-  }
-
-  .composer-bar {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin-top: 6px;
-  }
-
-  .round {
-    width: var(--sz-round);
-    height: var(--sz-round);
-    border-radius: 50%;
-    border: 1px solid var(--border);
-    background: var(--sunken);
-    color: var(--text-3);
-    font-size: var(--fs-body);
-    display: grid;
-    place-items: center;
-    cursor: pointer;
-  }
-
-  .round.send {
-    margin-left: auto;
-    background: var(--accent-soft);
-    border-color: var(--accent-line);
-    color: var(--accent);
-  }
-
-  .round:disabled {
-    opacity: 0.4;
-    cursor: default;
-  }
-
-  .bar-spacer {
-    flex: 1;
-  }
+  /* 输入框的样式（高度 / 圆按钮）搬进了 `MarkdownInput.svelte` ——
+     三处共用一份，不再靠注释同步。这里只剩外壳的 padding 与分隔线。 */
 </style>

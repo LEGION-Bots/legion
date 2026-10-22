@@ -28,6 +28,7 @@
    * 判据：**已经在别处养成的习惯，不要在新地方再教一遍。**
    */
   import MarkdownView from "$lib/components/MarkdownView.svelte";
+  import MarkdownInput, { type MarkdownInputApi } from "$lib/components/MarkdownInput.svelte";
   import { t } from "$lib/i18n/index.svelte";
   import { todoStore } from "./store.svelte";
   import {
@@ -52,7 +53,15 @@
   /** 抽屉根 —— 焦点陷阱和「关闭后回原行」都要它 */
   let rootEl = $state<HTMLDivElement | null>(null);
   /** 追加笔记的草稿（**内存级**，不落盘） */
-  let draft = $state("");
+  /**
+   * ⚠️ 笔记草稿的真相在 `MarkdownInput` 内部（ProseMirror 持有文档），
+   * 但那个组件在 `{#if item}` **里面** ⇒ 关掉抽屉就销毁。
+   *
+   * 所以「关掉再打开同一条，草稿还在」必须**靠外面这个变量承接**：
+   * 每次编辑 `onchange` 写回来，重建时用 `initialValue` 塞回去。
+   */
+  let noteDraft = $state("");
+  let noteApi: MarkdownInputApi | null = $state(null);
   /** 打开时记住「谁给了我焦点」，关闭时还回去 */
   let returnFocusTo: HTMLElement | null = null;
   let panelEl = $state<HTMLDivElement | null>(null);
@@ -143,7 +152,7 @@
     //    结果「换条目时编辑态收不起来」（实测踩到）。
     //    判据：**"换条目要重置什么"是一件事，集中在一处，加东西时才不会漏。**
     if (lastId !== null && cur !== lastId) {
-      draft = "";
+      noteDraft = "";
       editing = null;
       dueDraft = "";
       tagDraft = "";
@@ -166,12 +175,16 @@
       return;
     }
 
-    // ⌘⏎ / Ctrl+⏎ 提交草稿
-    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
-      e.preventDefault();
-      void submit();
-      return;
-    }
+    /**
+     * ⚠️ **⌘⏎ 的提交不在这里处理** —— 归 `MarkdownInput` 的 `submitMode="cmd-enter"`。
+     *
+     * 原因：Enter 的语义现在**只有一处定义**（组件的 `handleKeyDown`），
+     * 这正是抽组件的意义。这里再写一遍就是两处定义 ⇒ 焦点在输入框时按 ⌘⏎
+     * 会**提交两次**（组件一次 + 冒泡到这里再一次）。
+     *
+     * （另一层原因：草稿的正文在 ProseMirror 手里，这一层**根本读不到** ——
+     *   旧代码能 `void submit()` 是因为草稿变量当时住在本组件。）
+     */
 
     if (e.key !== "Tab") return;
     const panel = panelEl;
@@ -198,12 +211,13 @@
     }
   }
 
-  async function submit() {
+  async function submit(md: string) {
     const cur = item;
     if (!cur) return;
-    const body = draft.trim();
+    const body = md.trim();
     if (body === "") return;
-    draft = "";
+    noteDraft = "";
+    noteApi?.clear();
     await todoStore.addNote(cur.id, body);
   }
 
@@ -631,27 +645,25 @@
           <div class="d-disabled">{t().todo.drawer.cancelledNoNote}</div>
         {:else}
           <div class="d-input">
-            <textarea
-              bind:value={draft}
+            <!--
+              ⭐ 通用 markdown 输入框 —— 跟聊天 / todo 新建共用同一个。
+              `cmd-enter`：裸 Enter 换行（笔记要多行），⌘⏎ 才提交。
+              ⚠️ **不传 `onescape`** —— 让 Esc 冒泡给抽屉去关自己
+                 （原先那层 `e.stopPropagation()` 是为了防 ⌘⏎ 冒泡重复提交，
+                  现在 Enter 语义收在组件的 handleKeyDown 里，PM 自己 preventDefault，
+                  不再需要手写 stopPropagation）。
+            -->
+            <MarkdownInput
               placeholder={t().todo.drawer.notePlaceholder}
-              rows="1"
-              onkeydown={(e) => {
-                if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
-                  e.preventDefault();
-                  // ⚠️ stopPropagation —— 抽屉的 onKeydown 也处理 ⌘⏎，
-                  //    不拦就会 submit() 两次（现在靠"第二次草稿已空"侥幸不重复，
-                  //    但那是巧合，不是保证）
-                  e.stopPropagation();
-                  void submit();
-                }
-                // ⚠️ Esc 在这里**不拦** —— 交给抽屉关掉（草稿会保留）。
-                //    跟标题/日期/标签不同：那些的 Esc 是"取消这次编辑"，
-                //    而 textarea 里的 Esc 没有局部语义。
-              }}
-            ></textarea>
-            <button class="send" onclick={() => void submit()} disabled={draft.trim() === ""}>
-              ↑
-            </button>
+              mode="rich"
+              variant="note"
+              layout="inline"
+              submitMode="cmd-enter"
+              initialValue={noteDraft}
+              onchange={(md) => (noteDraft = md)}
+              onsubmit={(md) => void submit(md)}
+              onapi={(a) => (noteApi = a)}
+            />
           </div>
           <div class="d-hint">
             <span>{t().todo.drawer.hintSubmit}</span>
@@ -1260,46 +1272,8 @@
     border: 1px solid var(--border);
   }
 
-  .d-input textarea {
-    flex: 1;
-    min-width: 0;
-    min-height: 18px;
-    max-height: 96px;
-    border: 0;
-    background: transparent;
-    color: var(--text-1);
-    font: inherit;
-    font-size: var(--fs-body);
-    line-height: 1.5;
-    resize: none;
-    outline: none;
-  }
-
-  .d-input textarea::placeholder {
-    color: var(--text-5);
-  }
-
-  .d-input .send {
-    flex: 0 0 24px;
-    width: 24px;
-    height: 24px;
-    display: grid;
-    place-items: center;
-    border-radius: 50%;
-    border: 1px solid var(--border);
-    background: var(--pane-2);
-    color: var(--text-4);
-    font-size: var(--fs-body);
-    cursor: pointer;
-  }
-
-  /**
-   * ⚠️ 草稿为空时按钮是灰的 —— 变灰不是装饰，是「现在点也没用」的承诺。
-   */
-  .d-input .send:disabled {
-    opacity: 0.45;
-    cursor: default;
-  }
+  /* 输入框本体与↑按钮的样式**搬到 `MarkdownInput.svelte`** 了。
+     `.d-input` 只留「一个下沉的框」这层外壳。 */
 
   .d-hint {
     margin-top: 7px;

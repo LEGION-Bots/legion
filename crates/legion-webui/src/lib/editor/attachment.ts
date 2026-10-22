@@ -1,0 +1,220 @@
+/**
+ * 内联附件节点 —— markdown 里的 `![名](路径)` 渲染成卡片。
+ *
+ * ══════════════════════════════════════════════════════════════
+ * ⭐ 核心判据：**md 是数据，卡片是渲染**
+ * ══════════════════════════════════════════════════════════════
+ * 编辑器里看到的是一张卡片，存盘存的是
+ * `![合页总图.pdf](/Users/x/Desktop/合页总图.pdf)` —— 纯文本。
+ * ⇒ **存储层 / IPC 契约 / db schema 一个字都不用改**。
+ *
+ * 用 `![]()`（图片语法）而不是 `[]()`（链接语法）的理由：
+ *   · `![]()` 在 markdown 里本来就是 **inline 原子节点**，ProseMirror 天生支持
+ *     ⇒ 卡片 / 光标穿越 / 整卡删除全部免费
+ *   · `[]()` 是 **mark**（包在文字上的样式），做卡片很别扭
+ * 代价：PDF 用 `![]()` 语义略歪，看起来像图片。
+ * 跟 Obsidian 的 `![[file.pdf]]` 是同一个思路（表示**嵌入**）。
+ *
+ * 设计稿：docs/design/feature/rich-editor/v1-inline-attachment-input.html
+ */
+
+import { $nodeSchema, $view, $remark } from "@milkdown/kit/utils";
+
+/** 图片扩展名 —— 这些走 ProseMirror 内置 `image` 节点（缩略图） */
+const IMAGE_EXT = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "avif", "ico"]);
+
+/**
+ * 判断一个 src 是不是图片。
+ *
+ * ⚠️ **必须认 data URL**（踩过）：`data:image/png;base64,...` 没有扩展名，
+ * 只按扩展名判断会把它误判成文件卡片。
+ */
+export function isImagePath(p: string | null | undefined): boolean {
+  const s = (p ?? "").trim();
+  if (!s) return false;
+  // data URL：看 MIME（`data:` 之后、`;` 或 `,` 之前）
+  if (s.startsWith("data:")) {
+    return s.slice(5).split(/[;,]/, 1)[0].startsWith("image/");
+  }
+  const clean = s.split(/[?#]/)[0];
+  return IMAGE_EXT.has(clean.slice(clean.lastIndexOf(".") + 1).toLowerCase());
+}
+
+/**
+ * 从路径里取文件名（`/a/b/c.pdf` → `c.pdf`）。
+ * 兼 macOS / Windows 分隔符。
+ */
+export function baseName(path: string): string {
+  const s = (path ?? "").trim();
+  const i = Math.max(s.lastIndexOf("/"), s.lastIndexOf("\\"));
+  return i >= 0 ? s.slice(i + 1) : s;
+}
+
+/** 从路径取扩展名（小写，不带点） */
+export function extOf(path: string): string {
+  const name = baseName(path);
+  const i = name.lastIndexOf(".");
+  return i > 0 ? name.slice(i + 1).toLowerCase() : "";
+}
+
+/**
+ * 文件类型角标的配色。
+ *
+ * ⚠️ 这些是**数据不是样式** —— 表达「这是什么类型的文件」（PDF 红 / Excel 绿），
+ * 跟主题色无关，深色模式下也不该变。
+ * `check:tokens` 只查 `<style>` 块，写在 `<script>` 里的字符串不算样式
+ * （脚本自己的判据：「<script>/模板里的字符串不算 —— 那是数据不是样式」）。
+ * 所以这里刻意**不走 token**，走 token 反而是错的（主题切了文件类型色不该跟着切）。
+ */
+const EXT_COLOR: Record<string, string> = {
+  pdf: "#e0483f",
+  dxf: "#3b7ddd",
+  dwg: "#3b7ddd",
+  doc: "#2b579a",
+  docx: "#2b579a",
+  xls: "#217346",
+  xlsx: "#217346",
+  csv: "#217346",
+  ppt: "#d24726",
+  pptx: "#d24726",
+  zip: "#8a6d3b",
+  json: "#c47c00",
+  md: "#5a5a63",
+  txt: "#6a6a72",
+};
+
+export type AttachmentAttrs = {
+  /** 显示名（md 里的 alt） */
+  name: string;
+  /** 真实路径（md 里的 url）；插进去就是磁盘上的那个文件，不落盘不复制 */
+  href: string;
+  /** 可选的大小文字（如 `429.6K`）；空串 = 不显示 */
+  size: string;
+};
+
+/**
+ * `attachment` 节点：**inline + atom**。
+ *
+ * - `inline: true` ⇒ 能跟文字**混排同一行**（微信那个效果）
+ * - `atom: true` ⇒ 内部不可编辑，删除以「整块」为粒度
+ */
+export const attachmentSchema = $nodeSchema("attachment", () => ({
+  inline: true,
+  group: "inline",
+  atom: true,
+  selectable: true,
+  draggable: true,
+  marks: "",
+  attrs: {
+    name: { default: "" },
+    href: { default: "" },
+    size: { default: "" },
+  },
+  parseDOM: [
+    {
+      tag: "span[data-attachment]",
+      getAttrs: (dom) => {
+        const el = dom as HTMLElement;
+        return {
+          name: el.getAttribute("data-name") || "",
+          href: el.getAttribute("data-href") || "",
+          size: el.getAttribute("data-size") || "",
+        };
+      },
+    },
+  ],
+  toDOM: (node) => [
+    "span",
+    {
+      "data-attachment": "",
+      "data-name": node.attrs.name,
+      "data-href": node.attrs.href,
+      "data-size": node.attrs.size,
+    },
+  ],
+  parseMarkdown: {
+    // ⚠️ 只 match 已被 remark 改写好的 type —— 不要试图在这里跟内置 `image` 抢。
+    //    见下方 remarkAttachment 的注释（P1）。
+    match: (node) => node.type === "attachment",
+    runner: (state, node, type) => {
+      state.addNode(type, {
+        name: (node.alt as string) || "",
+        href: (node.url as string) || "",
+        size: "",
+      });
+    },
+  },
+  toMarkdown: {
+    match: (node) => node.type.name === "attachment",
+    runner: (state, node) => {
+      // 存回标准 markdown 图片语法
+      state.addNode("image", undefined, undefined, {
+        url: node.attrs.href,
+        alt: node.attrs.name,
+        title: "",
+      });
+    },
+  },
+}));
+
+/**
+ * ⭐ 坑 P1（实测）：**Milkdown 的 schema 匹配不看 `priority`**。
+ *
+ * transformer 的 `#matchTarget` 是 `Object.values(schema.nodes).find(...)` ——
+ * 按 key 顺序取第一个匹配，`priority: 1000` 完全不生效。
+ * ⇒ 想让自定义节点抢在内置 `image` 前面，在 schema 层注定失败。
+ *
+ * **正解：在 remark 层改 AST** —— 解析阶段就把非图片的 `image` 节点
+ * 改写成 `attachment`，两个 schema 各 match 各的，不冲突。
+ */
+export const remarkAttachment = $remark("remark-attachment", () => () => (ast: unknown) => {
+  const walk = (node: { type?: string; url?: string; children?: unknown[] } | null | undefined) => {
+    if (!node || typeof node !== "object") return;
+    if (node.type === "image" && !isImagePath(node.url)) {
+      node.type = "attachment";
+    }
+    if (Array.isArray(node.children)) node.children.forEach((c) => walk(c as typeof node));
+  };
+  walk(ast as Parameters<typeof walk>[0]);
+});
+
+/**
+ * 卡片长什么样（ProseMirror NodeView）。
+ *
+ * ⚠️ 用原生 DOM 拼装而不是 Svelte 组件：NodeView 的生命周期在 ProseMirror 手里，
+ * 塞一个 Svelte 实例进去要多管一层 mount/unmount，得不偿失。
+ * 这里只是**渲染**，没有业务逻辑。
+ */
+export const attachmentView = $view(attachmentSchema.node, () => (node) => {
+  const { name, href, size } = node.attrs as AttachmentAttrs;
+  const ext = extOf(name || href);
+  const color = EXT_COLOR[ext] ?? "#8b8b90";
+
+  const dom = document.createElement("span");
+  dom.className = "lg-att";
+  dom.setAttribute("data-attachment-card", "");
+  dom.title = href;
+
+  const ico = document.createElement("span");
+  ico.className = "lg-att-ico";
+  ico.style.background = color;
+  ico.textContent = (ext.slice(0, 4) || "FILE").toUpperCase();
+
+  const meta = document.createElement("span");
+  meta.className = "lg-att-meta";
+
+  const nameEl = document.createElement("span");
+  nameEl.className = "lg-att-name";
+  nameEl.textContent = name || baseName(href) || "未命名";
+  meta.appendChild(nameEl);
+
+  if (size) {
+    const sizeEl = document.createElement("span");
+    sizeEl.className = "lg-att-size";
+    sizeEl.textContent = size;
+    meta.appendChild(sizeEl);
+  }
+
+  dom.append(ico, meta);
+  return { dom };
+});

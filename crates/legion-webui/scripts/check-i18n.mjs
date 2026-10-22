@@ -97,6 +97,7 @@ for (const file of walk(SRC)) {
   let devDepth = 0; // `{#if ...isDev}` 区块嵌套深度
   let exemptBlock = false; // `i18n-exempt-start/end` 显式区块
   let inHtmlComment = false; // 多行 `<!-- ... -->` 注释（Svelte template 区）
+  let inBlockComment = false; // 多行 `/* ... */`（JS 块注释，含**无星号续行**的写法）
 
   for (let i = 0; i < lines.length; i++) {
     const raw = lines[i];
@@ -143,6 +144,20 @@ for (const file of walk(SRC)) {
     if (/<!--/.test(raw)) {
       // 同一行闭合 = 单行注释（本条已跳过，不进入状态）
       if (!/-->/.test(raw)) inHtmlComment = true;
+      continue;
+    }
+
+    // ⚠️ JS 块注释（`/* ... */`）——**整块跳过**。
+    // 坑（2026-10-22 踩到）：原来只判「整行以 `*` / `/*` 开头」，
+    // 于是**无星号续行**的块注释（合法写法，画框线的注释常这么写）中间行被当成文案 ⇒ 假阳性。
+    // 同上面 HTML 注释那条：假阳性会逼人加豁免或不敢写块注释 ⇒ 按注释处理。
+    // ⚠️ 只认「行首就是 `/*`」—— 行内有代码的 `const x = 1; /* 注 */` 不在此列。
+    if (inBlockComment) {
+      if (/\*\//.test(raw)) inBlockComment = false;
+      continue;
+    }
+    if (/^\s*\/\*/.test(raw)) {
+      if (!/\*\//.test(raw)) inBlockComment = true;
       continue;
     }
 
