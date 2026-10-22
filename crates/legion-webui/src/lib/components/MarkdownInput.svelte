@@ -205,10 +205,24 @@
   /** 内容容器（拖拽要改它的高度） */
   let contentEl = $state<HTMLElement>();
   /**
-   * 组件根元素 —— 用来往上找 `[data-resize-host]`。
+   * 组件根元素 —— 用来往上找 `[data-resize-host]` / `[data-resize-edge]`。
    * ⚠️ 用根元素而不是内容元素：plain 内核没有 `mountEl`，根元素**两个内核都有**。
    */
   let rootEl = $state<HTMLElement>();
+
+  /**
+   * 手柄的**嵌法**：
+   *  · `"edge"`   —— 父容器标了 `[data-resize-edge]`（有定位基准）⇒ 手柄**绝对定位贴到
+   *                  它的上边缘**，跟那条 border 合为一条线
+   *  · `"inline"` —— 没标注（兜底）⇒ 手柄在输入框内部，独立一条
+   *
+   * ⭐ 为什么要有 edge 模式（2026-10-22 煊指出）：
+   * 第一版手柄放在输入框内部，而 `.composer` 自己有一条 `border-top` ——
+   * 视觉上变成**上下两条平行的线**：用户会认为上面那条细的才是抓手，
+   * 我那条像是"突然多出来的一个独立把"。
+   * 判据：**一个边界只该有一个视觉表现。**
+   */
+  let dock = $state<"edge" | "inline">("inline");
 
   /** auto 态的最小高度（拖拽的下限） */
   const MIN_DRAG_HEIGHT = 40;
@@ -227,6 +241,8 @@
 
   onMount(() => {
     if (!resizable) return;
+    // 父容器有没有给我一个"边界"可以贴 —— 有就贴上去（跟它的 border 合成一条线）
+    dock = rootEl?.closest("[data-resize-edge]") ? "edge" : "inline";
     measureMax();
 
     // 容器尺寸变化（窗口缩放 / 侧栏收起）⇒ 上限跟着变，超了要夹回来
@@ -644,6 +660,7 @@
   data-disabled={disabled}
   data-resizable={resizable}
   data-manual={manualHeight !== null}
+  data-dock={dock}
   bind:this={rootEl}
   data-testid="markdown-input"
 >
@@ -807,6 +824,46 @@
     margin: 0 0 2px;
     cursor: ns-resize;
     touch-action: none; /* 触屏拖拽不触发滚动 */
+  }
+
+  /**
+   * ⭐ **edge 模式**（父容器有 `[data-resize-edge]` 且有定位基准）：
+   *
+   * 手柄**绝对定位贴到父容器的上边缘**，不再在输入框内部占一行 ——
+   * 这样视觉上只有**一条线**（父容器原本的 border），不会出现"两条平行的把手"。
+   *
+   * 位置算法：父容器 `top: 0` 就是它 border-top 的位置；
+   * 手柄高 8px、`top: -4px` ⇒ 手柄的**垂直中心**正好压在 border 上。
+   */
+  .lg-md[data-dock="edge"] .lg-md-handle {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: -4px;
+    height: 8px;
+    margin: 0;
+    z-index: 2; /* 压在 border 之上，hover 时才能盖住它 */
+  }
+
+  /* edge 模式：非 hover **完全不画线** —— 父容器那条 border 就是唯一的那条线 */
+  .lg-md[data-dock="edge"] .lg-md-handle::before {
+    top: 3px;
+    height: 2px;
+    opacity: 0;
+  }
+
+  .lg-md[data-dock="edge"] .lg-md-handle:hover::before,
+  .lg-md[data-dock="edge"] .lg-md-handle:focus-visible::before {
+    opacity: 1;
+    height: 3px;
+    top: 2.5px;
+  }
+
+  .lg-md[data-dock="edge"] .lg-md-handle.dragging::before {
+    opacity: 1;
+    background: var(--accent);
+    height: 3px;
+    top: 2.5px;
   }
 
   /* 整条横线 —— 宽度跟着手柄本身，不再固定 40px */

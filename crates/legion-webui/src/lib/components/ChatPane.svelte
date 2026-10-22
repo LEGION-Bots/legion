@@ -106,7 +106,12 @@
     {/if}
   </div>
 
-  <div class="composer">
+  <!--
+    ⭐ `data-resize-edge` —— 输入框的拖拽手柄要**贴在它的上边缘**上
+    （跟那条 `border-top` 合为一条线，不再多出一条独立的条）。
+    判据：一个边界只该有一个视觉表现 —— 两条平行的线会让人以为有俩抓手。
+  -->
+  <div class="composer" data-resize-edge>
     <!--
       ⭐ 通用 markdown 输入框（三处共用）—— 见 MarkdownInput.svelte 的头部注释。
       聊天这档：`stack`（工具栏在下）+ `send`（Enter 发送、Shift+Enter 换行）。
@@ -225,6 +230,9 @@
   }
 
   .composer {
+    /* ⚠️ 必须 relative —— 输入框的拖拽手柄要绝对定位到这个容器的顶边上
+       （跟 border-top 合为一条线）。去掉这行拖拽手柄会跑飞。 */
+    position: relative;
     flex: 0 0 auto;
     padding: 10px 12px 12px;
     border-top: 1px solid var(--border-soft);
