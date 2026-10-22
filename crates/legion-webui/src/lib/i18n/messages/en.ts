@@ -68,6 +68,7 @@ export const en: Messages = {
     submit: "Submit",
     imgBroken: "Missing",
     imgFailed: "File is missing or unreadable",
+    openFailed: "Can't open this file",
   },
 
   workbench: {

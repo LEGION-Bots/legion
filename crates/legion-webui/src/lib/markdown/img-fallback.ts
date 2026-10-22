@@ -112,6 +112,43 @@ export function attachFileCards(root: HTMLElement): number {
 }
 
 /**
+ * ⭐ 点卡片 ⇒ 用**系统默认程序**打开那个文件（**气泡侧**用）。
+ *
+ * ## 为什么只给气泡挂，不给输入框挂
+ *
+ * 同一个卡片组件，两处**语义不同**：
+ *  · **输入框里的卡片 = 编辑对象** —— 点了应该选中它 / 移动光标，
+ *    绝不能打开文件（用户只是想编辑内容，不是想开文件）
+ *  · **气泡里的卡片 = 已发出的内容** —— 点了是"我要打开这个文件"
+ *
+ * ⇒ 点击行为由**外层增强**挂（这里），不在 `createAttachmentCard` 里写死。
+ *    卡片工厂只管造 DOM，行为归场景 —— 这也是为什么它没绑 onclick。
+ *
+ * ## 事件委托
+ *
+ * 卡片是动态插入的（`attachFileCards` 换完就有），逐个挂监听在时序上很难对齐；
+ * 而且卡片会被替换（占位 → 卡片），逐个挂的监听会丢。
+ */
+export function attachCardClick(
+  root: HTMLElement,
+  open: (path: string) => void | Promise<void>
+): { dispose: () => void } {
+  const onClick = (e: Event) => {
+    const target = e.target;
+    if (!(target instanceof Element)) return;
+    const card = target.closest<HTMLElement>("[data-attachment-card]");
+    if (!card) return;
+    const href = card.dataset.href;
+    if (!href) return;
+    e.preventDefault();
+    void open(href);
+  };
+
+  root.addEventListener("click", onClick);
+  return { dispose: () => root.removeEventListener("click", onClick) };
+}
+
+/**
  * 给一个容器挂上「图片失效自动换占位」的监听（**气泡侧**用）。
  *
  * ⚠️ `error` 事件**不冒泡** ⇒ 必须用捕获阶段。

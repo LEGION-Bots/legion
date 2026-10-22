@@ -2,7 +2,13 @@
   import { t } from "$lib/i18n/index.svelte";
   import type { ChatMessage } from "$lib/chat/reducer";
   import { renderBubbleMarkdown } from "$lib/markdown/render-bubble";
-  import { attachImageFallback, attachFileCards } from "$lib/markdown/img-fallback";
+  import {
+    attachImageFallback,
+    attachFileCards,
+    attachCardClick,
+  } from "$lib/markdown/img-fallback";
+  import { attachCardPreview } from "$lib/markdown/card-preview";
+  import { ipc } from "$lib/ipc";
   // ⭐ md 渲染样式层（唯一事实源）—— 想改气泡里 md 的样子只改这个文件
   import "$lib/markdown/bubble.css";
 
@@ -89,6 +95,26 @@
       title: t().editor.imgFailed,
     }));
 
+    /**
+     * 点卡片 ⇒ 用**系统默认程序**打开。
+     *
+     * ⚠️ 打开失败必须让用户看见 —— 点了没反应会被当成「卡了」。
+     * （路径不存在时 Rust 侧会返回错误，这里把它冒出来）
+     */
+    const cardClick = attachCardClick(node, async (path) => {
+      try {
+        await ipc.call("openWithDefault", { path });
+      } catch (e) {
+        console.error("[openWithDefault]", e);
+        // 用原生 alert 是**下策**，但比静默失败好；
+        // 等平台的 toast 组件就位后换成它（这里先保证"看得见"）
+        alert(`${t().editor.openFailed}\n\n${path}`);
+      }
+    });
+
+    /** 悬停图片卡片 ⇒ 弹大图预览 */
+    const cardPreview = attachCardPreview(node);
+
     const run = () => {
       attachFileCards(node);
       imgFallback.sweep(); // 新渲染出来的图还没被检查过
@@ -107,7 +133,11 @@
      */
     return {
       update: run,
-      destroy: imgFallback.dispose,
+      destroy: () => {
+        imgFallback.dispose();
+        cardClick.dispose();
+        cardPreview.dispose();
+      },
     };
   }
 </script>

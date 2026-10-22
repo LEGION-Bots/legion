@@ -19,6 +19,7 @@
  */
 
 import { $nodeSchema, $view, $remark } from "@milkdown/kit/utils";
+import { assetUrl } from "$lib/ipc";
 
 /** 图片扩展名 —— 这些走 ProseMirror 内置 `image` 节点（缩略图） */
 const IMAGE_EXT = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "avif", "ico"]);
@@ -179,36 +180,44 @@ export const remarkAttachment = $remark("remark-attachment", () => () => (ast: u
 });
 
 /**
- * 卡片长什么样（ProseMirror NodeView）。
- *
- * ⚠️ 用原生 DOM 拼装而不是 Svelte 组件：NodeView 的生命周期在 ProseMirror 手里，
- * 塞一个 Svelte 实例进去要多管一层 mount/unmount，得不偿失。
- * 这里只是**渲染**，没有业务逻辑。
- */
-/**
  * ⭐ 造一张文件卡片（**唯一出口**）。
  *
  * 两处共用：
  *  · 输入框 —— `attachmentView`（ProseMirror NodeView）
- *  · 聊天气泡 —— `attachFileCards`（把渲染后的 `<a>` 换成卡片）
+ *  · 聊天气泡 —— `attachFileCards`（把渲染后的占位换成卡片）
  *
  * 判据：卡片长什么样只该有一个定义。两处各写一遍必然漂移
  * （「看起来像同一个控件，细节不一样」是最难查的一类不一致）。
+ *
+ * ## 图片类文件显示**缩略图**
+ *
+ * `png/jpg/...` 这类不再显示 `PNG` 文字角标，而是**真的把图缩小显示**
+ * （用户一眼能认出是哪张图）。文件格式角标缩到**左下角**保住类型信息 ——
+ * 光有缩略图分不清「这是原图还是预览稿」。
+ *
+ * ⚠️ 缩略图**加载失败**时退化成原来的文字角标（不能留破图，见 P7）。
  */
 export function createAttachmentCard(opts: AttachmentAttrs): HTMLSpanElement {
   const { name, href, size } = opts;
   const ext = extOf(name || href);
   const color = EXT_COLOR[ext] ?? "#8b8b90";
+  const isImage = isImagePath(href || name);
 
   const dom = document.createElement("span");
   dom.className = "lg-att";
   dom.setAttribute("data-attachment-card", "");
   dom.title = href;
+  // `data-href` 给点击处理器用（气泡那边靠它调 openWithDefault）
+  if (href) dom.setAttribute("data-href", href);
 
-  const ico = document.createElement("span");
-  ico.className = "lg-att-ico";
-  ico.style.background = color;
-  ico.textContent = (ext.slice(0, 4) || "FILE").toUpperCase();
+  /** 角标：图片缩到左下角，其他照旧占左边 */
+  const makeBadge = () => {
+    const ico = document.createElement("span");
+    ico.className = "lg-att-ico";
+    ico.style.background = color;
+    ico.textContent = (ext.slice(0, 4) || "FILE").toUpperCase();
+    return ico;
+  };
 
   const meta = document.createElement("span");
   meta.className = "lg-att-meta";
@@ -225,7 +234,34 @@ export function createAttachmentCard(opts: AttachmentAttrs): HTMLSpanElement {
     meta.appendChild(sizeEl);
   }
 
-  dom.append(ico, meta);
+  if (isImage) {
+    // 缩略图主体 + 左下角格式角标
+    const thumb = document.createElement("span");
+    thumb.className = "lg-att-thumb";
+
+    const img = document.createElement("img");
+    img.className = "lg-att-thumb-img";
+    img.alt = "";
+    img.loading = "lazy";
+    img.src = assetUrl(href);
+
+    // ⭐ 悬停预览用（`attachCardPreview` 靠这个属性认「这张卡有得预览」）
+    dom.setAttribute("data-preview-src", assetUrl(href));
+    // ⚠️ 加载失败 ⇒ 退回文字角标（不留破图）
+    img.onerror = () => {
+      thumb.replaceWith(makeBadge());
+    };
+    thumb.appendChild(img);
+
+    const badge = makeBadge();
+    badge.classList.add("lg-att-ico-corner");
+    thumb.appendChild(badge);
+
+    dom.append(thumb, meta);
+    return dom;
+  }
+
+  dom.append(makeBadge(), meta);
   return dom;
 }
 

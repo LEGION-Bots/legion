@@ -11,6 +11,17 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = [] }
+# ⭐ **用系统默认程序**打开文件/链接。
+#
+# 跟 `legion_core::browser::open`（`open_external` 命令）**语义不同，别混用**：
+#   · `browser::open`   = 用**我们指定的** Edge 打开（能 CDP、我们自己管窗口生命周期）
+#                      → 给「legion 自己要控制的窗口」
+#   · `opener::open_path` = 交给**系统默认程序**（用户平时看 pdf 的那个）
+#                      → 给「用户的文件」
+#
+# 判据：用户点一个 pdf 附件，期望的是「用我平时的程序打开」，
+# 不是「legion 再弹一个 Edge 窗口」。后者还要自己管生命周期，是白付出的代价。
+tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # 平台内核 —— 壳依赖它（反过来不行）。它**不依赖 tauri**，能单跑。

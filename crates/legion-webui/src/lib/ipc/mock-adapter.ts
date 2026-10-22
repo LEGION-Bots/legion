@@ -195,6 +195,17 @@ export const mockHandlers: MockHandlers = {
     return ["/Users/x/Desktop/合页总图.pdf", "/Users/x/Desktop/现场照片.png"];
   },
 
+  /**
+   * 用系统默认程序打开 —— 浏览器里**做不到**（没有原生应用概念）。
+   *
+   * ⚠️ 这里**不伪装成功**：控制台打一条明确的日志，让人知道快通道验不了这条。
+   * 判据：假成功比失败更糟 —— 它会让人以为「打开功能验过了」。
+   */
+  openWithDefault: async ({ path }) => {
+    await maybeDelay();
+    console.info("[mock] openWithDefault（快通道无原生程序，未真实打开）:", path);
+  },
+
   // ⚠️ **浏览器窗口在 mock 里开不出来**（浏览器环境没有子进程）。
   //    这里只回一个形状正确的假结果，让 UI 逻辑能走通；
   //    "真能拉起 Edge"只能慢通道验（`cargo run --example browser` 也行）。

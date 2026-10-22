@@ -1,6 +1,6 @@
 import { createHttpAdapter } from "./http-adapter";
 import { createMockAdapter, mockBus, mockConfig } from "./mock-adapter";
-import { createTauriAdapter } from "./tauri-adapter";
+import { createTauriAdapter, tauriAssetUrl } from "./tauri-adapter";
 import type { IpcAdapter } from "./types";
 
 /**
@@ -40,6 +40,19 @@ export const ipc: IpcAdapter = isTauri
   : isExternalViewer
     ? createHttpAdapter()
     : createMockAdapter();
+
+/**
+ * 本地绝对路径 → webview 能加载的 URL。
+ *
+ * - **Tauri 窗口**：`convertFileSrc` 拼 `asset://localhost/...`
+ * - **浏览器（快通道）**：原样返回 —— 注定 404，但这正好能验「失效占位」那条路
+ *
+ * ⚠️ 组件里**不许**自己 `import { convertFileSrc } from "@tauri-apps/api"`，
+ * 一律走这个函数（否则快通道就散架了）。
+ */
+export const assetUrl: (path: string) => string = isTauri
+  ? tauriAssetUrl
+  : (path) => path;
 
 // 暴露给测试/调试（仅浏览器环境）
 if (typeof window !== "undefined") {

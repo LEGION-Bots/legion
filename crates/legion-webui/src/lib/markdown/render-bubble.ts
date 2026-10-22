@@ -36,20 +36,59 @@
 import { marked, type Token, type Tokens } from "marked";
 import { isImagePath } from "$lib/editor/attachment";
 
-/** 允许的链接协议（相对路径 / 锚点也算安全） */
+/**
+ * 允许的**链接**协议（相对路径 / 锚点也算安全）。
+ *
+ * ⚠️ **不含 `data:`** —— `data:text/html,<script>` 这类是经典 XSS 载体。
+ * 但图片要放行 `data:image/*`，那是另一条判据，见 `isSafeImageSrc`。
+ */
 function isSafeHref(href: string): boolean {
   const h = (href ?? "").trim().toLowerCase();
   if (!h) return false;
-  // 有协议的：只认这几种
   const m = /^([a-z][a-z0-9+.-]*):/.exec(h);
   if (!m) return true; // 相对路径 / #锚点 / //host
   return ["http", "https", "mailto", "file"].includes(m[1]);
 }
 
-/** 危险协议 ⇒ 去掉链接（保留文字） */
+/**
+ * 允许的**图片**地址。
+ *
+ * 跟链接的区别就一条：**放行 `data:image/*`**。
+ *
+ * 为什么安全：`data:image/png;base64,...` 只会被当成图片解码，
+ * 不会执行脚本。真正危险的是 `data:text/html` / `data:image/svg+xml` 里嵌 script ——
+ * 前者不是 image/*，后者**确实是** image/* 但有脚本能力。
+ * ⇒ SVG 走 data URL 时按「不安全」处理（宁可这张图不显示，也不开这个口子）。
+ *
+ * ⚠️ 这个函数的存在本身就是个教训（2026-10-22 踩到）：
+ * 一开始让链接和图片共用 `isSafeHref`，结果 `data:` 被剥掉 ⇒
+ * **我们自己产出的 data URL 图片直接坏掉**（`data:image/png` → `image/png`）。
+ */
+function isSafeImageSrc(src: string): boolean {
+  const s = (src ?? "").trim().toLowerCase();
+  if (!s) return false;
+  if (s.startsWith("data:")) {
+    const mime = s.slice(5).split(/[;,]/, 1)[0];
+    // 只认位图；`svg+xml` 有脚本能力，拒绝
+    return ["image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp", "image/avif"].includes(
+      mime
+    );
+  }
+  const m = /^([a-z][a-z0-9+.-]*):/.exec(s);
+  if (!m) return true; // 相对路径
+  return ["http", "https", "file", "asset"].includes(m[1]);
+}
+
+/**
+ * 危险协议 ⇒ 去掉（保留文字）。
+ *
+ * ⚠️ **不含 `data:`**（2026-10-22 修正）：原来在这里把 `data:` 一起剥了，
+ * 结果**我们自己产出的 data URL 图片全坏**（`](data:image/png...)` → `](image/png...)`）。
+ * `data:` 的风险交给 `isSafeImageSrc` / `isSafeHref` **按用途**判 —— 图片放行位图、
+ * 链接一律不认。
+ */
 function defangLinks(md: string): string {
-  // 只处理 md 链接语法里的 http 变体，避免误伤正文
-  return md.replace(/\]\(\s*(javascript|data|vbscript):/gi, "](");
+  return md.replace(/\]\(\s*(javascript|vbscript):/gi, "](");
 }
 
 /**
@@ -116,9 +155,10 @@ function ensureMarked() {
          * 但 `data-href` 会被写进 DOM —— 将来万一有人给卡片加点击行为，
          * 这就是个现成的坑。**危险的路径根本不该进 DOM**。
          */
-        const href = isSafeHref(token.href) ? token.href : "";
-        // 路径不安全（`javascript:` 之类）⇒ **退化成纯文本**，不出图也不出卡片。
-        // 判据：信息（名字）要留住，危险的路径一点都不留。
+        // ⚠️ 用**图片**的白名单（放行 data:image/*），不是链接那条
+        const href = isSafeImageSrc(token.href) ? token.href : "";
+        // 路径不安全（`javascript:` / `data:image/svg+xml` 之类）⇒ **退化成纯文本**，
+        // 不出图也不出卡片。判据：信息（名字）要留住，危险的路径一点都不留。
         if (!href) return alt ? escapeHtml(alt) : "";
         if (isImagePath(href)) {
           // 真图片：正常渲染
@@ -130,13 +170,20 @@ function ensureMarked() {
       },
     },
   });
-  // 闸 2：链接协议过滤（对 image/a 都生效）
+  /**
+   * 闸 2：协议过滤 —— **按用途分开判**（链接 / 图片的白名单不一样）。
+   *
+   * ⚠️ 别图省事让两者共用一个函数：链接不能认 `data:`（XSS 载体），
+   *    图片必须认 `data:image/*`（我们自己就产出这个）。
+   *    共用过一次，结果 data URL 图片全坏（见 `isSafeImageSrc` 的注释）。
+   */
   marked.use({
     walkTokens(token: Token) {
       const t = token as Tokens.Link | Tokens.Image;
-      if (t.href && !isSafeHref(t.href)) {
-        t.href = "";
-      }
+      if (!t.href) return;
+      const isImage = (token as Token).type === "image";
+      const ok = isImage ? isSafeImageSrc(t.href) : isSafeHref(t.href);
+      if (!ok) t.href = "";
     },
   });
   configured = true;

@@ -457,6 +457,20 @@ export interface Commands {
     result: string[];
   };
   /**
+   * ⭐ 用**系统默认程序**打开文件或链接（用户点了附件卡片）。
+   *
+   * ⚠️ 跟 `openExternal` **语义不同，别混用**：
+   *  · `openExternal` = 用**我们指定的** Edge 开（能 CDP、我们管窗口生命周期）
+   *  · `openWithDefault`（本命令）= 交给**系统默认程序**（用户平时看 pdf 的那个）
+   *
+   * 判据：用户点一个 pdf 附件，期望的是「用我平时的程序打开」，
+   * 不是「legion 再弹一个 Edge 窗口」。
+   */
+  openWithDefault: {
+    args: { path: string };
+    result: void;
+  };
+  /**
    * ⭐ 读一份 PDF 的原始字节 —— **给 pdf.js 渲染用**。
    *
    * ⚠️ 返回的是**二进制**（Tauri 2 的 `ipc::Response`），不是 JSON。

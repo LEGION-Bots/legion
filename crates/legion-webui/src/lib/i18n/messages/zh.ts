@@ -96,6 +96,8 @@ export const zh = {
     imgBroken: "失效",
     /** 长解释，进 `title`（hover 才看得到） */
     imgFailed: "文件已失效或无法读取",
+    /** 点附件卡片打开失败时的提示 */
+    openFailed: "打不开这个文件",
   },
 
   /**

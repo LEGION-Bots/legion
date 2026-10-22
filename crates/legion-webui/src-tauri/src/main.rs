@@ -228,6 +228,33 @@ async fn open_external(path: String) -> Result<legion_core::browser::OpenedBrows
     .map_err(|e| format!("后台任务失败：{e}"))?
 }
 
+/// ⭐ 用**系统默认程序**打开一个文件或链接（用户点了聊天气泡里的附件卡片）。
+///
+/// ## 跟 `open_external` 的区别（别混用）
+///
+/// | 命令 | 谁打开 | 用在哪 |
+/// |---|---|---|
+/// | `open_external` | **我们指定的** Edge（能 CDP、我们管窗口） | legion 自己要控制的窗口 |
+/// | `open_with_default`（本命令） | **系统默认程序** | 用户的文件（点附件说"我要打开它"） |
+///
+/// 判据：用户点一个 pdf 附件，期望的是「用我平时看 pdf 的那个程序」，
+/// 不是「legion 再弹一个 Edge 窗口」。
+///
+/// ⚠️ 传的是**用户可见的路径** ⇒ 路径不存在要**明确报错**，
+/// 不能静默失败（用户点了没反应会以为是卡了）。
+#[tauri::command]
+async fn open_with_default(path: String) -> Result<(), String> {
+    // 链接（http/https）走 open_url，本地文件走 open_path —— 语义不同，
+    // 虽然 opener 内部可能殊途同归，但显式区分便于将来各自加策略。
+    if path.starts_with("http://") || path.starts_with("https://") {
+        return tauri_plugin_opener::open_url(&path, None::<&str>).map_err(|e| e.to_string());
+    }
+    if !std::path::Path::new(&path).exists() {
+        return Err(format!("文件不存在：{path}"));
+    }
+    tauri_plugin_opener::open_path(&path, None::<&str>).map_err(|e| e.to_string())
+}
+
 /// 判断一个文件该用哪种方式展示（`inline` = 内置 viewer / `external` = 浏览器窗口）。
 #[tauri::command]
 fn show_mode(path: String) -> String {
@@ -472,6 +499,8 @@ fn main() {
     };
 
     let app = tauri::Builder::default()
+        // ⭐ 用系统默认程序打开文件（点附件卡片）—— 见 `open_with_default` 的注释
+        .plugin(tauri_plugin_opener::init())
         .manage(PlatformState {
             mcp: Arc::new(Mutex::new(McpManager::new())),
         })
@@ -492,6 +521,7 @@ fn main() {
             show_doc,
             read_current_doc,
             open_external,
+            open_with_default,
             show_mode,
             doc_info,
             read_doc_file,

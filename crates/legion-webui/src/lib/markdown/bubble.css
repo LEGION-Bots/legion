@@ -204,6 +204,86 @@
   letter-spacing: 0.02em;
 }
 
+/* ══════════════════════════════════════════════════════════════
+   ⭐ 图片类文件：缩略图主体 + 左下角格式角标
+   ──────────────────────────────────────────────────────────────
+   判据：图片要能**一眼认出来是哪张**（所以给缩略图），
+        但格式信息不能丢（原图 / 预览稿长短一样、分不清）。
+   ══════════════════════════════════════════════════════════════ */
+.lg-att-thumb {
+  position: relative;
+  width: 40px;
+  height: 32px;
+  flex: 0 0 auto;
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--sunken-2);
+}
+
+.lg-att-thumb-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+/* 左下角的小角标：压住缩略图一角，字号比左侧角标更小 */
+.lg-att-thumb .lg-att-ico.lg-att-ico-corner {
+  position: absolute;
+  left: 2px;
+  bottom: 2px;
+  width: auto;
+  height: auto;
+  padding: 1px 3px;
+  border-radius: 3px;
+  font-size: calc(var(--fs-base) - 6px);
+  line-height: 1.2;
+  opacity: 0.92;
+}
+
+/* ══════════════════════════════════════════════════════════════
+   ⭐ 悬停预览层（`card-preview.ts` 生成，挂在 document.body 上）
+   ══════════════════════════════════════════════════════════════ */
+.lg-preview {
+  position: fixed;
+  z-index: 9999;
+  padding: 4px;
+  background: var(--pane-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: var(--shadow-strong);
+  pointer-events: auto; /* 允许鼠标移进来细看（移入会取消收起） */
+  transition:
+    opacity 0.12s ease,
+    visibility 0.12s ease;
+  max-width: 428px;
+}
+
+.lg-preview-img {
+  display: block;
+  max-width: 420px;
+  max-height: 420px;
+  width: auto;
+  height: auto;
+  border-radius: 5px;
+  object-fit: contain;
+}
+
+/**
+ * ⚠️ **只有气泡里的卡片可点**（能打开文件）。
+ *
+ * 输入框里的卡片是**编辑对象** —— 点了要选中/移动光标，不能打开文件。
+ * 用 `.md-body` 前缀区分：输入框的卡片没有这个祖先。
+ * （判据：同一个组件，两处语义不同 ⇒ 行为归场景，不归组件）
+ */
+.md-body .lg-att[data-href] {
+  cursor: pointer;
+}
+.md-body .lg-att[data-href]:hover {
+  background: var(--hover);
+  border-color: var(--border-strong);
+}
+
 .lg-att-meta {
   display: flex;
   flex-direction: column;
