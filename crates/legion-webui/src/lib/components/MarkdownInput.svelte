@@ -786,45 +786,60 @@
   }
 
   /* ═══════════════════════════════════════════════════════════
-     ⭐ 拖拽手柄
+     ⭐ 拖拽手柄（照 VS Code 面板分隔条 sash 的做法）
      ───────────────────────────────────────────────────────────
-     默认**看不见**（只占 6px 的一条），hover / 拖拽时才浮出一条短线 ——
-     常驻一条横线会让本来就紧凑的输入区显得更挤。
+     ## 第一版为什么别扭（2026-10-22 改）
+     实际可拖区域是**整条 772px**，但只画了中间 **40px** 的短线 ⇒
+     **视觉暗示了错误的行为范围**：用户以为只有中间那点能拖。
+     行为对、暗示错，用起来就一直别扭。
+
+     ## 改法：让视觉范围 = 行为范围
+     · 默认**完全不可见**（常驻横线让紧凑的输入区更挤）
+     · **hover 时整条高亮**（一条横跨的细线）—— 一眼看出"这整条都能拖"
+     · **拖拽中**换成 accent 色（明确的"正在生效"反馈）
+
+     判据：**能拖多大范围，就让多大范围显形。** 暗示和行为不一致比不好看更糟。
      ═══════════════════════════════════════════════════════════ */
   .lg-md-handle {
     position: relative;
-    flex: 0 0 6px;
-    height: 6px;
+    flex: 0 0 8px; /* 8px 比 6px 更好点中（VS Code 的 sash 约 4–6px，但那是鼠标精确定位场景） */
+    height: 8px;
     margin: 0 0 2px;
     cursor: ns-resize;
     touch-action: none; /* 触屏拖拽不触发滚动 */
   }
 
-  /* 上边缘那条可拖的线（宽一点更好点中，视觉上仍是细线） */
+  /* 整条横线 —— 宽度跟着手柄本身，不再固定 40px */
   .lg-md-handle::before {
     content: "";
     position: absolute;
-    left: 50%;
-    top: 1px;
-    transform: translateX(-50%);
-    width: 40px;
-    height: 3px;
-    border-radius: 2px;
+    left: 0;
+    right: 0;
+    top: 3px;
+    height: 2px;
+    border-radius: 1px;
     background: var(--border-strong);
     opacity: 0;
-    transition: opacity 0.12s ease;
+    transition:
+      opacity 0.12s ease,
+      background 0.12s ease;
   }
 
   .lg-md-handle:hover::before,
-  .lg-md-handle:focus-visible::before,
+  .lg-md-handle:focus-visible::before {
+    opacity: 0.85;
+  }
+
+  /* 拖拽中：整条变 accent，明确"正在生效" */
   .lg-md-handle.dragging::before {
     opacity: 1;
+    background: var(--accent);
+    height: 3px;
+    top: 2.5px;
   }
 
   .lg-md-handle:focus-visible {
-    outline: 1px solid var(--accent);
-    outline-offset: 1px;
-    border-radius: 3px;
+    outline: none; /* 用上面那条线表达焦点就够了，别再多一个框 */
   }
 
   .lg-md[data-layout="stack"] .lg-md-content {
