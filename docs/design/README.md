@@ -355,8 +355,8 @@ v1 更早。三份都留档不删（版本只增不改）。
 2. **引用别人的 HTML** —— 回复时原 HTML 原样包住、不改写，md 编辑器里当只读引用区
 3. **同一封邮件跨联系人重复** —— 卡片要标清「以什么身份收到（to / cc / bcc）」
 
-> 支持性调研：[`docs/research/tech/2026-10-19-md-email-render-pipeline.md`](../../research/tech/2026-10-19-md-email-render-pipeline.md)（CSS 内联）
-> · [`2026-10-19-thunderbird-autoconfig-ispdb.md`](../../research/tech/2026-10-19-thunderbird-autoconfig-ispdb.md)（配置自动发现）
+> 支持性调研：[`docs/research/tech/2026-10-19-md-email-render-pipeline.md`](../research/tech/2026-10-19-md-email-render-pipeline.md)（CSS 内联）
+> · [`2026-10-19-thunderbird-autoconfig-ispdb.md`](../research/tech/2026-10-19-thunderbird-autoconfig-ispdb.md)（配置自动发现）
 
 ---
 
