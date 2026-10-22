@@ -66,7 +66,7 @@ export function extOf(path: string): string {
  * （脚本自己的判据：「<script>/模板里的字符串不算 —— 那是数据不是样式」）。
  * 所以这里刻意**不走 token**，走 token 反而是错的（主题切了文件类型色不该跟着切）。
  */
-const EXT_COLOR: Record<string, string> = {
+export const EXT_COLOR: Record<string, string> = {
   pdf: "#e0483f",
   dxf: "#3b7ddd",
   dwg: "#3b7ddd",
@@ -185,8 +185,18 @@ export const remarkAttachment = $remark("remark-attachment", () => () => (ast: u
  * 塞一个 Svelte 实例进去要多管一层 mount/unmount，得不偿失。
  * 这里只是**渲染**，没有业务逻辑。
  */
-export const attachmentView = $view(attachmentSchema.node, () => (node) => {
-  const { name, href, size } = node.attrs as AttachmentAttrs;
+/**
+ * ⭐ 造一张文件卡片（**唯一出口**）。
+ *
+ * 两处共用：
+ *  · 输入框 —— `attachmentView`（ProseMirror NodeView）
+ *  · 聊天气泡 —— `attachFileCards`（把渲染后的 `<a>` 换成卡片）
+ *
+ * 判据：卡片长什么样只该有一个定义。两处各写一遍必然漂移
+ * （「看起来像同一个控件，细节不一样」是最难查的一类不一致）。
+ */
+export function createAttachmentCard(opts: AttachmentAttrs): HTMLSpanElement {
+  const { name, href, size } = opts;
   const ext = extOf(name || href);
   const color = EXT_COLOR[ext] ?? "#8b8b90";
 
@@ -205,7 +215,7 @@ export const attachmentView = $view(attachmentSchema.node, () => (node) => {
 
   const nameEl = document.createElement("span");
   nameEl.className = "lg-att-name";
-  nameEl.textContent = name || baseName(href) || "未命名";
+  nameEl.textContent = name || baseName(href) || "—";
   meta.appendChild(nameEl);
 
   if (size) {
@@ -216,5 +226,15 @@ export const attachmentView = $view(attachmentSchema.node, () => (node) => {
   }
 
   dom.append(ico, meta);
-  return { dom };
-});
+  return dom;
+}
+
+/**
+ * 输入框里的附件节点（ProseMirror NodeView）。
+ *
+ * ⚠️ NodeView 只负责**把节点交出去的 DOM 还回来**；卡片本身长什么样
+ * 由 `createAttachmentCard` 决定（跟气泡共用）。
+ */
+export const attachmentView = $view(attachmentSchema.node, () => (node) => ({
+  dom: createAttachmentCard(node.attrs as AttachmentAttrs),
+}));

@@ -53,38 +53,81 @@ function defangLinks(md: string): string {
 }
 
 /**
- * ⭐ 气泡**不做卡片**（煊 2026-10-22 定）：卡片是**输入框**的事，气泡里就渲染原味 md。
+ * ⭐ 附件在气泡里**也渲染成卡片**（2026-10-22 煊要的）。
  *
- * 但有一个必须处理的例外：**非图片文件的 `![]()`**。
+ * ## 问题
  *
  * `![合页总图.pdf](/x/a.pdf)` 是输入框插附件产出的语法 ——
- * 它表示「嵌入」，可 marked 会把它渲染成 `<img src="a.pdf">` ⇒ **破图**。
- * 破图是失控的失败态（用户分不清「坏了」还是「没加载完」）。
+ * 它表示「嵌入」，可 marked 会把它渲染成 `<img src="a.pdf">` ⇒ **破图**
+ * （pdf 不是图片，浏览器画不出来）。
  *
- * ⇒ 非图片扩展名的 `![]()` 降级成普通链接 `[]()`，渲染成 `<a>合页总图.pdf</a>`：
- *   · 可读（显示文件名）· 可点 · 不破图
- *   · 语义也更对 —— `![]()` 本意是「嵌入一张图」，而 pdf 本来就不是图
+ * ## 解法
  *
- * ⚠️ 真图片（png/jpg/…）和 data URL **原样保留**，该 `![]()` 还是 `![]()`。
+ * 非图片扩展名的 `![]()` 改成带标记的链接：
+ *   `![合页总图.pdf](/x/a.pdf)` → `<a href="/x/a.pdf" data-file-card="合页总图.pdf">…</a>`
+ *
+ * 然后 `attachFileCards()` 在 DOM 挂载后把它**换成卡片元素** ——
+ * 用的是 `createAttachmentCard`（跟输入框同一个工厂，视觉必然一致）。
+ *
+ * 为什么分两步（先渲染成 `<a>`、再换成卡片）而不是直接输出卡片 HTML：
+ *   · 卡片 DOM 的构造逻辑在 `attachment.ts` 里（单一事实源），
+ *     markdown 层不该复制一份
+ *   · 也更稳：万一增强那一步没跑（比如 SSR / 纯文本降级），
+ *     `<a>` 仍然是个能用的链接，不会什么都不显示
+ *
+ * ⚠️ 真图片（png/jpg/…）和 data URL **原样保留**，该 `<img>` 还是 `<img>`。
  */
 function normalizeFileEmbeds(md: string): string {
-  return md.replace(
-    /!\[([^\]]*)\]\(([^)\s]+)((?:\s+"[^"]*")?)\)/g,
-    (whole, alt: string, url: string, title: string) => {
-      if (isImagePath(url)) return whole;
-      const label = alt || url.split(/[\\/]/).pop() || url;
-      return `[${label}](${url}${title || ""})`;
-    }
-  );
+  // 什么都不做 —— 交给下面的 renderer.image 处理（那里能同时拿到 alt 和 url）。
+  // 保留这个函数是因为调用点不想改（降级路径仍然经过它）。
+  return md;
 }
+
+/**
+ * 标记属性：`attachFileCards()` 靠它认出「这个占位要换成卡片」。
+ */
+export const FILE_CARD_MARK = "data-file-card";
 
 let configured = false;
 function ensureMarked() {
   if (configured) return;
-  // 闸 1：丢原始 HTML
   marked.use({
     renderer: {
+      // 闸 1：丢原始 HTML
       html: () => "",
+
+      /**
+       * ⭐ `![]()` 分派：
+       *  · 真图片（png/jpg/…）⇒ 正常 `<img>`
+       *  · 非图片（pdf/dxf/zip…）⇒ 输出一个**卡片占位**，由 `attachFileCards()` 换成真卡片
+       *
+       * 为什么在这一层做：`![]()` 进来时 marked 已经把它解析成 image token，
+       * 这里能一次拿到 alt（显示名）和 href（路径），不用回头改 md 源。
+       *
+       * 为什么输出占位而不是直接输出卡片 HTML：
+       * 卡片的构造逻辑在 `attachment.ts` 的 `createAttachmentCard`（单一事实源），
+       * 这里复制一份必然漂移。
+       */
+      image(token) {
+        const { text: alt } = token;
+        /**
+         * ⚠️ 这里再挡一次协议（`walkTokens` 已经设过空，但**双保险**）：
+         * 卡片虽然渲染成 `<span>`（不是 `<a>`，点了不会跳），
+         * 但 `data-href` 会被写进 DOM —— 将来万一有人给卡片加点击行为，
+         * 这就是个现成的坑。**危险的路径根本不该进 DOM**。
+         */
+        const href = isSafeHref(token.href) ? token.href : "";
+        // 路径不安全（`javascript:` 之类）⇒ **退化成纯文本**，不出图也不出卡片。
+        // 判据：信息（名字）要留住，危险的路径一点都不留。
+        if (!href) return alt ? escapeHtml(alt) : "";
+        if (isImagePath(href)) {
+          // 真图片：正常渲染
+          return `<img src="${escapeAttr(href)}" alt="${escapeAttr(alt ?? "")}">`;
+        }
+        // 非图片 ⇒ 卡片占位（内容留空，交给 attachFileCards 填）
+        const name = alt || href.split(/[\\/]/).pop() || "—";
+        return `<span ${FILE_CARD_MARK}="${escapeAttr(name)}" data-href="${escapeAttr(href)}"></span>`;
+      },
     },
   });
   // 闸 2：链接协议过滤（对 image/a 都生效）
@@ -123,4 +166,18 @@ function escapeHtml(s: string): string {
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
+}
+
+/**
+ * 转义要放进 **HTML 属性值**（`"` 包裹）的内容。
+ *
+ * ⚠️ 必须做 —— 文件名里可能有 `"`（`报告"终版".pdf`），
+ * 不转义就直接**破坏属性边界**，轻则显示错乱重则注入。
+ */
+function escapeAttr(s: string): string {
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
 }

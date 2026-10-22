@@ -92,7 +92,9 @@ export const zh = {
   editor: {
     attach: "添加文件",
     submit: "提交",
-    /** 图片断链时的 hover 提示（附件是引用不是副本，文件被删/移走就会断） */
+    /** 图片断链占位上那个**短**标签（挤在角标旁边，要短） */
+    imgBroken: "失效",
+    /** 长解释，进 `title`（hover 才看得到） */
     imgFailed: "文件已失效或无法读取",
   },
 

@@ -13,9 +13,69 @@ import { $prose } from "@milkdown/kit/utils";
 import { Plugin, PluginKey } from "@milkdown/kit/prose/state";
 import { Decoration, DecorationSet } from "@milkdown/kit/prose/view";
 import { baseName, isImagePath } from "./attachment";
+import { createBrokenChip } from "$lib/markdown/img-fallback";
 
 /** Enter 的语义（三档，对应三个输入框） */
 export type SubmitMode = "send" | "newline" | "cmd-enter";
+
+/**
+ * 失效图片的渲染。
+ *
+ * ══════════════════════════════════════════════════════════════
+ * 为什么不能直接给 `<img>` 加样式（2026-10-22 实测）
+ * ══════════════════════════════════════════════════════════════
+ * `<img>` 是**替换元素**：加载失败时**浏览器自己画**「破图图标 + alt」，
+ * 我们的 CSS 盖不掉它；`img::after { content: "×" }` **根本不渲染**。
+ * 第一版就这么干，结果浏览器破图图标跟我的虚线框**叠在一起**，比不处理还难看。
+ *
+ * ══════════════════════════════════════════════════════════════
+ * 为什么用 Decoration 而不是 `img.replaceWith(...)`
+ * ══════════════════════════════════════════════════════════════
+ * ProseMirror 用 MutationObserver 盯着自己的 DOM —— 发现 DOM 跟文档状态不一致
+ * 就会把 DOM **恢复回去**，我们插的占位会被冲掉。
+ * ⇒ 必须走 PM 自己的机制，让**它**来渲染。
+ *
+ * 两层 decoration：
+ *  · **node decoration** ⇒ 给 image 节点加 class，CSS 里 `display:none` 藏掉它
+ *  · **widget decoration** ⇒ 在图片**前面**插一个占位元素（跟文件卡片同一套视觉）
+ *
+ * @param brokenSrcs 已确认加载失败的 src 集合（组件持有）
+ * @param getHint    失效文案（**函数** —— 切语言后要读最新值）
+ */
+export function makeBrokenImage(
+  brokenSrcs: Set<string>,
+  getText: () => { label: string; title: string }
+) {
+  return $prose(
+    () =>
+      new Plugin({
+        key: new PluginKey("lg-broken-image"),
+        props: {
+          decorations(state) {
+            if (brokenSrcs.size === 0) return null;
+            const decos: Decoration[] = [];
+            state.doc.descendants((node, pos) => {
+              if (node.type.name !== "image") return;
+              const src = node.attrs.src as string;
+              if (!brokenSrcs.has(src)) return;
+              decos.push(Decoration.node(pos, pos + node.nodeSize, { class: "lg-img-broken" }));
+              decos.push(
+                Decoration.widget(
+                  pos,
+                  () => {
+                    const { label, title } = getText();
+                    return createBrokenChip(src, label, title);
+                  },
+                  { side: -1, ignoreSelection: true }
+                )
+              );
+            });
+            return decos.length ? DecorationSet.create(state.doc, decos) : null;
+          },
+        },
+      })
+  );
+}
 
 /**
  * 空文档占位文字。

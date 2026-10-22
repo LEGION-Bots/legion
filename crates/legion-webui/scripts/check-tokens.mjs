@@ -46,7 +46,9 @@ function walk(dir) {
   for (const name of readdirSync(dir)) {
     const p = join(dir, name);
     if (statSync(p).isDirectory()) out.push(...walk(p));
-    else if (name.endsWith(".svelte")) out.push(p);
+    // ⚠️ `.css` 也要扫（2026-10-22 加）—— 否则「把样式抽到独立 CSS 文件」
+    // 就成了**绕过校验的后门**。规矩不该因为文件后缀而失效。
+    else if (name.endsWith(".svelte") || name.endsWith(".css")) out.push(p);
   }
   return out;
 }
@@ -56,6 +58,23 @@ let scanned = 0;
 
 for (const file of walk(SRC)) {
   const lines = readFileSync(file, "utf8").split("\n");
+
+  // ⚠️ `app.css` 是 **token 定义处**（那里写色值是本职），跳过。
+  // 组件级 `.css` 文件则整份都是样式 —— 直接扫全部行。
+  if (file.endsWith("app.css")) continue;
+  if (file.endsWith(".css")) {
+    for (let i = 0; i < lines.length; i++) {
+      const hits = lines[i].match(COLOR_RE);
+      if (!hits) continue;
+      let exempt = false;
+      for (let k = Math.max(0, i - 5); k <= i; k++) {
+        if (EXEMPT_RE.test(lines[k])) exempt = true;
+      }
+      if (!exempt) problems.push({ file, line: i + 1, text: lines[i].trim(), hits });
+    }
+    scanned += lines.length;
+    continue;
+  }
 
   // 只查 <style> 块（<script> / 模板里的字符串不算 —— 那是数据不是样式）
   let inStyle = false;

@@ -62,6 +62,8 @@
   import { clipboard } from "@milkdown/kit/plugin/clipboard";
   import { cursor } from "@milkdown/kit/plugin/cursor";
   import { trailing } from "@milkdown/kit/plugin/trailing";
+  // ⚠️ 不 import `$prose` / `$view` 等 `$` 开头的名字 —— Svelte 保留 `$` 前缀会直接报错。
+  //    用它们的插件工厂一律住在 `lib/editor/*.ts` 里。
   import { getMarkdown, replaceAll } from "@milkdown/kit/utils";
   import {
     attachmentSchema,
@@ -74,10 +76,13 @@
     makePlaceholder,
     makeSmartPaste,
     makeEnterBehavior,
+    makeBrokenImage,
     type SubmitMode,
   } from "$lib/editor/plugins";
   import { t } from "$lib/i18n/index.svelte";
   import { ipc } from "$lib/ipc";
+  // 失效占位（`.lg-broken`）的样式在这里 —— 跟气泡共用一套视觉
+  import "$lib/markdown/bubble.css";
 
   /**
    * 编辑内核。
@@ -363,18 +368,32 @@
    *
    * ⚠️ `error` 事件**不冒泡** ⇒ 必须用捕获阶段监听。
    */
+  /**
+   * 记录「哪些图片加载失败了」（按 src 认）。
+   *
+   * ⚠️ **不能直接 `img.replaceWith(...)`**（2026-10-22 想清楚才动的手）：
+   * ProseMirror 用 MutationObserver 盯着自己的 DOM，发现 DOM 跟文档状态不一致
+   * 就会把 DOM 恢复回去 ⇒ 我们的占位**会被冲掉**。
+   *
+   * ⇒ 正解是**走 ProseMirror 自己的机制**：记下失败的 src，
+   *   用 **Decoration** 让 PM 自己渲染「隐藏 img + 显示占位」（见 makeBrokenImage）。
+   */
+  const brokenSrcs = new Set<string>();
+
   function onImgError(e: Event) {
     const el = e.target as HTMLElement | null;
     if (!el || el.tagName !== "IMG") return;
     const img = el as HTMLImageElement;
-    if (img.dataset.lgFailed === "1") return; // 防重复处理
-    img.dataset.lgFailed = "1";
-    img.classList.add("lg-img-failed");
-    img.removeAttribute("src"); // 别继续显示破图图标
-    img.setAttribute("alt", "");
-    // ⚠️ 这是**用户看得见**的文案（hover 提示）⇒ 必须走 t()
-    img.setAttribute("title", t().editor.imgFailed);
+    const src = img.getAttribute("src") || img.getAttribute("alt") || "";
+    if (!src || brokenSrcs.has(src)) return;
+    brokenSrcs.add(src);
+    // 触发一次重算 decorations（内容没变，只是让 PM 重画）
+    withView((v) => v.dispatch(v.state.tr));
   }
+
+  /* 失效图片的渲染插件在 `$lib/editor/plugins.ts` 的 `makeBrokenImage` ——
+     ⚠️ 不能在这个文件里建：Svelte 禁止 import `$` 开头的名字（`$prose`），
+        所以凡是用 `$prose` / `$view` 的插件工厂都得住在普通 .ts 里。 */
 
   /* ══════════════════════════════════════════════════════════
      生命周期：只有 rich 内核需要建编辑器
@@ -412,6 +431,13 @@
         .use(attachmentSchema)
         .use(attachmentView)
         .use(makePlaceholder(() => latest.onPlaceholder()))
+        // 图片失效占位（Decoration，DOM 归 PM 管，不会被 MutationObserver 冲掉）
+        .use(
+          makeBrokenImage(brokenSrcs, () => ({
+            label: t().editor.imgBroken,
+            title: t().editor.imgFailed,
+          }))
+        )
         .use(
           makeSmartPaste({
             insertImage: (o) => api.insertImage(o),
@@ -730,39 +756,15 @@
   }
 
   /**
-   * ⭐ 图片加载失败后的样子 —— **显式失效**，不是破图。
+   * ⭐ 失效图片：**藏掉 img，让占位元素顶上**（`makeBrokenImage` 挂的两层
+   * decoration 的后半段 —— 占位元素本身的样子在 `markdown/bubble.css` 的 `.lg-broken`）。
    *
-   * 断链是设计要的（引用不复制，copy 会制造静默失效），
-   * 但「断」必须**看得见**且**含义明确** —— 用户要能一眼分清
-   * 「没加载完」「路径坏了」和「本来就没图」。
-   *
-   * ⚠️ 坑（2026-10-22 实测）：**`<img>` 是替换元素，`::after` 不渲染**。
-   *    第一版写 `::after { content: "×" }` 完全没效果（截图里是个空虚线框）。
-   *    ⇒ 改用 **linear-gradient 画两条对角线**（纯 CSS，且全走 token，
-   *      不放 data-URI —— 那里面塞色值会被 `check:tokens` 抓）。
+   * ⚠️ 为什么必须藏：`<img>` 是**替换元素**，加载失败时浏览器自己画
+   * 「破图图标 + alt」，我们的 CSS 盖不掉、`::after` 也不渲染。
+   * 第一版试图在 img 上画 ×，结果跟浏览器破图图标叠在一起，比不处理还难看。
    */
-  .lg-md :global(.ProseMirror img.lg-img-failed) {
-    width: 58px;
-    height: 58px;
-    object-fit: none;
-    border: 1px dashed var(--border-strong);
-    border-radius: 5px;
-    background:
-      linear-gradient(
-        45deg,
-        transparent 46%,
-        var(--border-strong) 46%,
-        var(--border-strong) 54%,
-        transparent 54%
-      ),
-      linear-gradient(
-        -45deg,
-        transparent 46%,
-        var(--border-strong) 46%,
-        var(--border-strong) 54%,
-        transparent 54%
-      ),
-      var(--sunken);
+  .lg-md :global(.ProseMirror img.lg-img-broken) {
+    display: none;
   }
 
   /* 选中态（atom 被选中时 ProseMirror 加这个类） */
@@ -772,58 +774,6 @@
     border-radius: 5px;
   }
 
-  /* ═══════════════════════════════════════════════════════════
-     文件卡片（NodeView，由 attachment.ts 生成）
-     ═══════════════════════════════════════════════════════════ */
-  .lg-md :global(.lg-att) {
-    display: inline-flex;
-    align-items: center;
-    gap: 7px;
-    padding: 3px 9px 3px 3px;
-    margin: 0 2px;
-    max-width: 250px;
-    background: var(--sunken);
-    border: 1px solid var(--border-soft);
-    border-radius: 7px;
-    vertical-align: middle;
-    user-select: none;
-    cursor: default;
-  }
-
-  .lg-md :global(.lg-att-ico) {
-    width: 26px;
-    height: 32px;
-    flex: 0 0 auto;
-    border-radius: 4px;
-    display: grid;
-    place-items: center;
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: calc(var(--fs-base) - 4.5px);
-    font-weight: var(--fw-strong);
-    line-height: 1;
-    color: var(--on-accent);
-    letter-spacing: 0.02em;
-  }
-
-  .lg-md :global(.lg-att-meta) {
-    display: flex;
-    flex-direction: column;
-    gap: 1px;
-    min-width: 0;
-  }
-
-  .lg-md :global(.lg-att-name) {
-    font-size: var(--fs-title);
-    color: var(--text-1);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .lg-md :global(.lg-att-size) {
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: var(--fs-meta);
-    line-height: 1;
-    color: var(--text-4);
-  }
+  /* 文件卡片的样式在 `$lib/markdown/bubble.css` 的 `.lg-att` ——
+     气泡和输入框共用同一个工厂（`createAttachmentCard`）+ 同一份样式，不会漂移。 */
 </style>

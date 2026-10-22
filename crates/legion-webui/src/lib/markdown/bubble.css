@@ -1,0 +1,285 @@
+/**
+ * ⭐ Markdown 渲染样式层（**唯一事实源**）
+ *
+ * ══════════════════════════════════════════════════════════════
+ * 为什么抽成独立文件
+ * ══════════════════════════════════════════════════════════════
+ * `marked` 输出的是**标准 HTML**（`<p> <strong> <a> <img> <ul>`…），
+ * CSS 全都管得到。真正麻烦的是**作用域**：
+ *   · Svelte 的 scoped CSS 管不到 `{@html}` 注入的节点 ⇒ 必须 `:global()`，
+ *     于是样式散在组件里、写满 `:global(...)`，很难改
+ *   · 每处 md 渲染（聊天气泡 / 将来的笔记预览 / 文档）都要重写一遍
+ *
+ * ⇒ 抽到这里，前缀 `.md-body` 限定范围，一处定义、处处可用、想改只改这里。
+ *
+ * ══════════════════════════════════════════════════════════════
+ * 怎么用
+ * ══════════════════════════════════════════════════════════════
+ * ```svelte
+ * <div class="md-body">{@html bodyHtml}</div>
+ * ```
+ * 组件里 `import "$lib/markdown/bubble.css";`（只在用到的地方引一次）。
+ *
+ * ⚠️ 全部走 token —— `check:tokens` 现在也扫 `.css` 文件了（别再走回头路）。
+ */
+
+/* ══════════════════════════════════════════════════════════════
+   排版：比文档级紧凑得多
+   判据：气泡宽度有限、信息密度高 —— 段落间距用 6px 不用 1em
+   ══════════════════════════════════════════════════════════════ */
+.md-body {
+  /* ⚠️ 必须是 normal：marked 输出的 HTML 里段落之间带 \n，
+     pre-wrap 会把它当换行渲染 ⇒ 段落间隙翻倍（实测踩过）。
+     纯文本的流式那路相反，必须 pre-wrap。 */
+  white-space: normal;
+  min-width: 0;
+  word-break: break-word;
+}
+
+.md-body > :first-child {
+  margin-top: 0;
+}
+.md-body > :last-child {
+  margin-bottom: 0;
+}
+
+.md-body p {
+  margin: 0;
+}
+.md-body p + p {
+  margin-top: 6px;
+}
+
+/* 硬换行（CommonMark `\` + 换行 → <br>）—— 别让它撑高行距 */
+.md-body br {
+  line-height: 1;
+}
+
+/* ══════════════════════════════════════════════════════════════
+   标题：气泡里不该出现 26px 的 h1 —— 压到跟正文同量级
+   ══════════════════════════════════════════════════════════════ */
+.md-body h1,
+.md-body h2,
+.md-body h3,
+.md-body h4,
+.md-body h5,
+.md-body h6 {
+  font-size: var(--fs-body);
+  font-weight: var(--fw-strong);
+  margin: 8px 0 4px;
+  line-height: 1.5;
+}
+.md-body h1 {
+  font-size: calc(var(--fs-base) + 2px);
+}
+.md-body h2 {
+  font-size: calc(var(--fs-base) + 1px);
+}
+
+/* ══════════════════════════════════════════════════════════════
+   列表 / 引用 / 分隔线
+   ══════════════════════════════════════════════════════════════ */
+.md-body ul,
+.md-body ol {
+  margin: 4px 0;
+  padding-left: 20px;
+}
+.md-body li {
+  margin: 2px 0;
+}
+.md-body li > p {
+  margin: 0;
+}
+
+.md-body blockquote {
+  margin: 6px 0;
+  padding-left: 10px;
+  border-left: 2px solid var(--border-strong);
+  color: var(--text-2);
+}
+
+.md-body hr {
+  border: 0;
+  border-top: 1px solid var(--border-soft);
+  margin: 10px 0;
+}
+
+/* ══════════════════════════════════════════════════════════════
+   代码
+   ══════════════════════════════════════════════════════════════ */
+.md-body code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: calc(var(--fs-body) - 1px);
+  background: var(--sunken);
+  padding: 1px 4px;
+  border-radius: 4px;
+}
+
+.md-body pre {
+  background: var(--sunken);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  padding: 8px 10px;
+  margin: 6px 0;
+  overflow-x: auto;
+}
+.md-body pre code {
+  background: none;
+  padding: 0;
+}
+
+/* ══════════════════════════════════════════════════════════════
+   链接 / 表格
+   ══════════════════════════════════════════════════════════════ */
+.md-body a {
+  color: var(--accent);
+  text-decoration: none;
+}
+.md-body a:hover {
+  text-decoration: underline;
+}
+
+.md-body table {
+  border-collapse: collapse;
+  margin: 6px 0;
+  font-size: var(--fs-title);
+}
+.md-body th,
+.md-body td {
+  border: 1px solid var(--border-soft);
+  padding: 4px 8px;
+  text-align: left;
+}
+.md-body th {
+  background: var(--sunken);
+  font-weight: var(--fw-medium);
+}
+
+/* ══════════════════════════════════════════════════════════════
+   图片：气泡里矮一点，别撑爆
+   （内联附件就是 `![]()`；真图片原样渲染，非图片文件在
+     render-bubble.ts 里被降级成链接 —— 见那个文件的说明）
+   ══════════════════════════════════════════════════════════════ */
+.md-body img {
+  max-width: 100%;
+  height: 58px;
+  vertical-align: middle;
+  border-radius: 5px;
+  object-fit: cover;
+}
+
+/* ══════════════════════════════════════════════════════════════
+   ⭐ 文件卡片（`createAttachmentCard` 生成 —— 输入框和气泡**共用**）
+   ──────────────────────────────────────────────────────────────
+   判据：「附件是内容的一部分」，不管在输入框里还是发出去了，
+        它都该是同一张卡片。两处各写一套样式必然漂移。
+   ══════════════════════════════════════════════════════════════ */
+.lg-att {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 3px 9px 3px 3px;
+  margin: 0 2px;
+  max-width: 250px;
+  vertical-align: middle;
+  background: var(--sunken);
+  border: 1px solid var(--border-soft);
+  border-radius: 7px;
+  user-select: none;
+  cursor: default;
+}
+
+.lg-att-ico {
+  width: 26px;
+  height: 32px;
+  flex: 0 0 auto;
+  border-radius: 4px;
+  display: grid;
+  place-items: center;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: calc(var(--fs-base) - 4.5px);
+  font-weight: var(--fw-strong);
+  line-height: 1;
+  color: var(--on-accent);
+  letter-spacing: 0.02em;
+}
+
+.lg-att-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.lg-att-name {
+  font-size: var(--fs-title);
+  color: var(--text-1);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lg-att-size {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: var(--fs-meta);
+  line-height: 1;
+  color: var(--text-4);
+}
+
+/* ══════════════════════════════════════════════════════════════
+   ⭐ 失效占位（`img-fallback.ts` 生成）
+   ──────────────────────────────────────────────────────────────
+   ⚠️ 为什么不能只给 `<img>` 上样式：img 是**替换元素**，
+      加载失败时浏览器自己画「破图图标 + alt」，我们盖不掉；
+      `img::after` 也不渲染。所以失效时**整个换掉这个元素**。
+   ══════════════════════════════════════════════════════════════ */
+.lg-broken {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 3px 9px 3px 3px;
+  margin: 0 2px;
+  max-width: 250px;
+  vertical-align: middle;
+  background: var(--sunken);
+  border: 1px dashed var(--border-strong);
+  border-radius: 7px;
+  user-select: none;
+}
+
+.lg-broken-ico {
+  width: 26px;
+  height: 32px;
+  flex: 0 0 auto;
+  border-radius: 4px;
+  display: grid;
+  place-items: center;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: calc(var(--fs-base) - 4.5px);
+  font-weight: var(--fw-strong);
+  line-height: 1;
+  color: var(--on-accent);
+  letter-spacing: 0.02em;
+}
+
+.lg-broken-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.lg-broken-name {
+  font-size: var(--fs-title);
+  color: var(--text-4);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lg-broken-state {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: var(--fs-meta);
+  line-height: 1;
+  color: var(--text-5);
+}

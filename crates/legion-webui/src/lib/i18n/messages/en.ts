@@ -66,6 +66,7 @@ export const en: Messages = {
   editor: {
     attach: "Add file",
     submit: "Submit",
+    imgBroken: "Missing",
     imgFailed: "File is missing or unreadable",
   },
 

@@ -2,6 +2,9 @@
   import { t } from "$lib/i18n/index.svelte";
   import type { ChatMessage } from "$lib/chat/reducer";
   import { renderBubbleMarkdown } from "$lib/markdown/render-bubble";
+  import { attachImageFallback, attachFileCards } from "$lib/markdown/img-fallback";
+  // ⭐ md 渲染样式层（唯一事实源）—— 想改气泡里 md 的样子只改这个文件
+  import "$lib/markdown/bubble.css";
 
   let {
     message,
@@ -59,6 +62,54 @@
    * ⇒ 只抹掉「会让人困惑的」那一个，不做半吊子渲染（半吊子渲染比不渲染更容易出错）。
    */
   const streamText = $derived(message.content ? message.content.replace(/\\\n/g, "\n") : "");
+
+  /**
+   * Svelte action：给渲染出来的 md 容器挂「图片失效自动换占位」。
+   *
+   * 用 action 而不是 `$effect` + `bind:this`：这段逻辑要跟着**元素的生命周期**走
+   * （元素在 `{:else}` 分支里，流式→定稿时会重建），action 的 `destroy` 天然对齐。
+   */
+  /**
+   * Svelte action：md 渲染后的**两处增强**（都在 DOM 挂载后做）。
+   *
+   *  ⚠️ 顺序**不能颠倒**：
+   *   1. `attachFileCards` —— 把 `<span data-file-card>` 占位换成真卡片
+   *   2. `attachImageFallback` —— 给 `<img>` 挂失效兜底（卡片里没有 img，互不干扰，
+   *      但先换卡片能少扫一遍，也避免将来卡片里真放了 img 时顺序出错）
+   */
+  function enhanceBubble(node: HTMLElement, _html: string) {
+    /**
+     * ⚠️ 监听**只挂一次**（这次 action 的生命周期内）。
+     *
+     * 不要在 `update` 里重新调 `attachImageFallback` —— 每次调用都创建**新闭包**，
+     * 函数引用不同 ⇒ 浏览器**不会去重** ⇒ 监听越积越多（每更新一次多一个）。
+     */
+    const imgFallback = attachImageFallback(node, () => ({
+      label: t().editor.imgBroken,
+      title: t().editor.imgFailed,
+    }));
+
+    const run = () => {
+      attachFileCards(node);
+      imgFallback.sweep(); // 新渲染出来的图还没被检查过
+    };
+    run();
+
+    /**
+     * ⚠️ **必须实现 update**（2026-10-22 想到才补的）。
+     *
+     * `{@html}` 更新时 Svelte 会**换掉 innerHTML 但复用同一个元素** ——
+     * 而 action 的 `update` **只在参数变化时**才调用。
+     * 不给参数的话，新渲染出的 `[data-file-card]` 占位永远不会被换成卡片
+     * （现象：「有的消息有卡片，后来更新过的消息没有」，极难查）。
+     *
+     * ⇒ 把 bodyHtml 当参数传进来，内容一变 update 就重跑。
+     */
+    return {
+      update: run,
+      destroy: imgFallback.dispose,
+    };
+  }
 </script>
 
 <!-- 左右分流：自己（user）靠右，对方（assistant）靠左 -->
@@ -92,7 +143,8 @@
       {#if isStreaming}
         <div class="body stream-body">{streamText}<span class="caret"></span></div>
       {:else}
-        <div class="body md-body">{@html bodyHtml}</div>
+        <!-- `use:` 的参数传 bodyHtml —— 内容变化时 action 的 update 才会跑（见脚本注释） -->
+        <div class="body md-body" use:enhanceBubble={bodyHtml}>{@html bodyHtml}</div>
       {/if}
     {:else if message.status === "streaming" && message.toolCalls.length === 0}
       <p class="body pending"><span class="caret"></span></p>
@@ -168,91 +220,28 @@
   }
 
   .body {
-    white-space: pre-wrap;
     margin: 0;
     min-width: 0;
   }
 
   /**
-   * ⚠️ 渲染成 md 之后要关掉 `pre-wrap`。
+   * 流式那路是**纯文本** ⇒ 必须 pre-wrap，用户看到的换行才保得住。
    *
-   * 原因：marked 输出的 HTML 里段落之间带 `\n`，`pre-wrap` 会把它**当换行渲染**
-   * ⇒ 段落之间多出一倍空隙（实测踩到：看着像行距莫名其妙变大了）。
-   * 纯文本那路（`.stream-body`）相反 —— **必须** pre-wrap，换行才保得住。
+   * ⚠️ 只给这一路 —— 渲染成 md 之后（`.md-body`）必须 `normal`，
+   * 否则 marked 输出里段落间的 `\n` 会被当换行渲染，段落间隙翻倍（实测踩过）。
+   * （`.md-body` 的规则在 `$lib/markdown/bubble.css`）
    */
-  .md-body {
-    white-space: normal;
+  .stream-body {
+    white-space: pre-wrap;
   }
 
   /**
-   * 气泡里的 markdown —— **比文档级 markdown 紧凑得多**。
+   * ⚠️ `md-body` 的样式**搬到 `$lib/markdown/bubble.css`** 了（唯一事实源）。
    *
-   * 为什么不复用 `MarkdownView.svelte`：那是文档查看器，
-   * 有 `max-width: 820px` + `padding: 40px 32px 120px` + 26px 的 h1 ——
-   * 塞进气泡会撑爆。这里只要「换行 / 代码 / 列表 / 链接」这几样排版能力。
-   *
-   * ⚠️ `:global()` 是因为这些节点由 `{@html}` 注入，不是 Svelte 编译的。
+   * 原因：Svelte 的 scoped CSS 管不到 `{@html}` 注入的节点，只能用 `:global()`；
+   * 攒在组件里既难读也**没法给别处复用**（笔记预览、文档都会要）。
+   * 抽成独立 css 后：一处定义、前缀 `.md-body` 限定范围、想改只改那一个文件。
    */
-  .md-body :global(p) {
-    margin: 0;
-  }
-  .md-body :global(p + p) {
-    margin-top: 6px;
-  }
-  .md-body :global(br) {
-    line-height: 1;
-  }
-  .md-body :global(ul),
-  .md-body :global(ol) {
-    margin: 4px 0;
-    padding-left: 20px;
-  }
-  .md-body :global(li) {
-    margin: 2px 0;
-  }
-  .md-body :global(code) {
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: calc(var(--fs-body) - 1px);
-    background: var(--sunken);
-    padding: 1px 4px;
-    border-radius: 4px;
-  }
-  .md-body :global(pre) {
-    background: var(--sunken);
-    border: 1px solid var(--border-subtle);
-    border-radius: 6px;
-    padding: 8px 10px;
-    margin: 6px 0;
-    overflow-x: auto;
-  }
-  .md-body :global(pre code) {
-    background: none;
-    padding: 0;
-  }
-  .md-body :global(blockquote) {
-    margin: 6px 0;
-    padding-left: 10px;
-    border-left: 2px solid var(--border-strong);
-    color: var(--text-2);
-  }
-  .md-body :global(a) {
-    color: var(--accent);
-    text-decoration: none;
-  }
-  .md-body :global(a:hover) {
-    text-decoration: underline;
-  }
-  /* 图片（内联附件是 `![]()`）—— 气泡里矮一点，别撑爆 */
-  .md-body :global(img) {
-    max-width: 100%;
-    height: 58px;
-    vertical-align: middle;
-    border-radius: 5px;
-    object-fit: cover;
-  }
-  .md-body :global(img.lg-img-failed) {
-    border: 1px dashed var(--border-strong);
-  }
 
   .pending {
     min-height: 1.2em;
