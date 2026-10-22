@@ -1,0 +1,529 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>legion UI · film-studio · v3 · 放进 legion（iframe 嵌入）</title>
+<style>
+/* ══════════════════════════════════════════════════════════════
+   token —— 抄自 crates/legion-webui/src/app.css（单一事实源）
+   骨架 —— 抄自 docs/design/main/v6-session-workbench.html（已定稿）
+   本稿只改一处：工作台栏的 wb-body 内容 → 真 iframe（yuwu）
+   ══════════════════════════════════════════════════════════════ */
+:root{
+  /* ⭐ 真实 legion 是 `color-scheme: light dark`（跟随系统），
+     稿子必须一致 —— 否则会出现「legion 深色 + 网站浅色」的假割裂。 */
+  color-scheme: light dark;
+  --bg:        light-dark(#e6e6ea, #08080a);
+  --sunken-2:  light-dark(#ebebee, #0d0d11);
+  --sunken:    light-dark(#f0f0f3, #101015);
+  --app-bg:    light-dark(#f4f4f7, #0f0f13);
+  --pane:      light-dark(#f9f9fb, #14141a);
+  --pane-2:    light-dark(#ffffff, #1c1c23);
+  --hover:     light-dark(#eef0f4, #23232b);
+  --border-soft:   light-dark(#ededf0, #202027);
+  --border:        light-dark(#e2e2e7, #232329);
+  --border-strong: light-dark(#d4d4da, #2a2a33);
+  --border-hi:     light-dark(#b8b8c2, #3a3a45);
+  --text-1: light-dark(#16161c, #e6e6ec);
+  --text-2: light-dark(#4a4a55, #a5a5b1);
+  --text-3: light-dark(#6b6b75, #8f8f99);
+  --text-4: light-dark(#8a8a94, #6b6b75);
+  --text-5: light-dark(#a8a8b2, #4d4d57);
+  --accent:      light-dark(#9c6400, #f5a524);
+  --accent-soft: light-dark(rgba(156,100,0,.12), rgba(245,165,36,.14));
+  --accent-hi:   light-dark(rgba(156,100,0,.2),  rgba(245,165,36,.18));
+  --accent-line: light-dark(rgba(156,100,0,.45), rgba(245,165,36,.45));
+  --ok:     light-dark(#1e7a44, #6fae86);
+  --danger: light-dark(#c0392b, #e06c75);
+  --info:   light-dark(#1a6f9c, #8fc6e0);
+  --mac-red:#ff5f57; --mac-yellow:#febc2e; --mac-green:#28c840;
+  --shadow-card: light-dark(0 12px 32px rgba(0,0,0,.10), 0 18px 48px rgba(0,0,0,.45));
+  --shadow-pop:  light-dark(0 10px 28px rgba(0,0,0,.18), 0 10px 28px rgba(0,0,0,.55));
+  --r-win:14px; --r-pane:12px; --r-item:10px; --r-sm:8px; --r-bubble:12px;
+  --font-sans:-apple-system,BlinkMacSystemFont,"PingFang SC","Helvetica Neue",Arial,sans-serif;
+  --fs-base:13px;
+}
+:root[data-theme="light"]{ color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+
+*{ box-sizing:border-box; margin:0; padding:0; }
+html,body{ height:100%; }
+body{
+  background:var(--bg); color:var(--text-1);
+  font-family:var(--font-sans); font-size:var(--fs-base);
+  -webkit-font-smoothing:antialiased; overflow:hidden;
+  display:grid; place-items:center;
+}
+svg{ display:block; }
+
+/* ════════════ 窗口 ════════════ */
+.app{
+  position:relative;
+  width:1929px; height:1004px;
+  background:var(--app-bg);
+  border-radius:var(--r-win);
+  overflow:hidden;
+  display:flex; flex-direction:column;
+  box-shadow:0 40px 120px rgba(0,0,0,.65), 0 0 0 1px var(--border);
+  transform-origin:center center;
+}
+
+/* ---- 标题栏 ---- */
+.titlebar{ height:36px; flex:0 0 36px; display:flex; align-items:center; gap:14px; padding:0 16px; }
+.lights{ display:flex; gap:8px; }
+.lights i{ width:12px; height:12px; border-radius:50%; }
+.lights i:nth-child(1){ background:var(--mac-red); }
+.lights i:nth-child(2){ background:var(--mac-yellow); }
+.lights i:nth-child(3){ background:var(--mac-green); }
+.app-title{ font-size:12.5px; color:var(--text-4); letter-spacing:.4px; }
+
+.app-body{ flex:1; min-height:0; display:flex; gap:12px; padding:0 8px 8px; }
+
+/* ════════════ 左栏 —— 无边框 ════════════ */
+.sidebar{ width:236px; flex:0 0 236px; display:flex; flex-direction:column; min-height:0; }
+.side-scroll{ flex:1; min-height:0; overflow:auto; padding:6px 0; }
+.side-scroll::-webkit-scrollbar{ width:0; }
+
+.sec-label{
+  display:flex; align-items:center; justify-content:space-between;
+  font-size:11px; color:var(--text-5);
+  padding:10px 10px 6px; letter-spacing:.6px;
+}
+.sec-add{ color:var(--text-4); cursor:pointer; font-size:14px; line-height:1; }
+.sec-add:hover{ color:var(--accent); }
+
+.side-item{
+  width:100%; display:flex; align-items:center; gap:10px;
+  padding:7px 10px; border:0; background:transparent; cursor:pointer;
+  color:var(--text-2); font-size:13px; font-family:inherit;
+  border-radius:var(--r-item); text-align:left;
+  transition:background .13s, color .13s;
+}
+.side-item svg{ width:16px; height:16px; flex:0 0 16px; opacity:.85; }
+.side-item:hover{ background:var(--hover); color:var(--text-1); }
+
+.agent{
+  width:100%; display:flex; align-items:center; gap:9px;
+  padding:6px; border:0; background:transparent; cursor:pointer;
+  border-radius:var(--r-item); text-align:left; font-family:inherit;
+  transition:background .13s;
+}
+.agent:hover{ background:var(--hover); }
+.agent.active{ background:var(--pane-2); }
+.agent .av{
+  width:30px; height:30px; flex:0 0 30px; border-radius:9px;
+  display:grid; place-items:center; font-size:12.5px; font-weight:600;
+  background:var(--accent-soft); color:var(--accent);
+}
+.agent .av.g2{ background:rgba(111,174,134,.16); color:var(--ok); }
+.agent .av.g3{ background:rgba(143,198,224,.14); color:var(--info); }
+.agent .meta{ flex:1; min-width:0; }
+.agent .nm{ font-size:12.5px; color:var(--text-1); }
+.agent .pv{ font-size:11px; color:var(--text-4); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.agent .wbs{ display:flex; gap:3px; flex:0 0 auto; }
+.agent .wbs i{
+  width:17px; height:17px; border-radius:5px;
+  display:grid; place-items:center; font-size:9px; font-style:normal;
+  background:var(--sunken); color:var(--text-3);
+  border:1px solid var(--border);
+}
+.agent .wbs i.on{ background:var(--accent-soft); color:var(--accent); border-color:var(--accent-line); }
+.agent .wbs i.none{ border-style:dashed; color:var(--text-5); }
+
+.side-foot{ flex:0 0 auto; padding:6px 0 2px; border-top:1px solid var(--border-soft); }
+
+/* ════════════ 右侧 stage（浮起的 card，内部双栏） ════════════ */
+.stage{
+  flex:1; min-width:0; min-height:0; display:flex;
+  background:var(--pane); border-radius:var(--r-pane);
+  box-shadow:var(--shadow-card), 0 0 0 1px var(--border), 0 1px 0 rgba(255,255,255,.045) inset;
+  overflow:hidden;
+}
+
+/* ---- 左：聊天栏 ---- */
+.chat{ flex:1; min-width:0; display:flex; flex-direction:column; }
+.chat-head{
+  height:42px; flex:0 0 42px;
+  display:flex; align-items:center; gap:9px;
+  padding:0 8px 0 12px;
+  border-bottom:1px solid var(--border-soft);
+}
+.chat-head .av-sm{
+  width:26px; height:26px; flex:0 0 26px; border-radius:8px;
+  display:grid; place-items:center; font-size:11.5px; font-weight:600;
+  background:var(--accent-soft); color:var(--accent);
+}
+.ch-title{ font-size:12.5px; color:var(--text-1); font-weight:500; }
+.ch-sub{ font-size:11px; color:var(--text-5); }
+.ch-spacer{ flex:1; }
+.ch-btn{
+  width:28px; height:28px; border:0; background:transparent; cursor:pointer;
+  border-radius:var(--r-sm); color:var(--text-3);
+  display:grid; place-items:center;
+  transition:background .13s, color .13s;
+}
+.ch-btn:hover{ background:var(--hover); color:var(--text-1); }
+.ch-btn svg{ width:16px; height:16px; }
+.ch-btn.panel.on{ color:var(--accent); background:var(--accent-soft); }
+
+.msgs{ flex:1; min-height:0; overflow:auto; padding:16px; display:flex; flex-direction:column; gap:14px; }
+.msgs::-webkit-scrollbar{ width:8px; }
+.msgs::-webkit-scrollbar-thumb{ background:var(--border-strong); border-radius:4px; }
+.msg{ display:flex; flex-direction:column; gap:5px; max-width:74%; }
+.msg.right{ align-self:flex-end; align-items:flex-end; }
+.msg .who{ font-size:11px; color:var(--text-5); padding:0 4px; }
+.msg .bubble{
+  background:var(--sunken); border:1px solid var(--border-soft);
+  padding:9px 12px; border-radius:var(--r-bubble);
+  font-size:13px; line-height:1.6; color:var(--text-1);
+}
+.msg.right .bubble{ background:var(--accent-soft); border-color:var(--accent-line); }
+.msg .bubble.wbmsg{ border-left:2px solid var(--accent); }
+
+.composer{ flex:0 0 auto; padding:10px 12px 12px; border-top:1px solid var(--border-soft); }
+.composer .ph{
+  background:var(--sunken); border:1px solid var(--border);
+  border-radius:var(--r-item); padding:9px 12px;
+  color:var(--text-5); font-size:13px;
+}
+.composer-bar{ display:flex; align-items:center; gap:8px; margin-top:8px; }
+.round{
+  width:26px; height:26px; border-radius:50%;
+  display:grid; place-items:center; font-size:14px;
+  background:var(--hover); color:var(--text-3); cursor:pointer;
+}
+.round.send{ margin-left:auto; background:var(--accent-soft); color:var(--accent); }
+
+/* ---- 右：工作台栏 ----
+   ⚠️ 宽度是变量：v6 定稿是 620px（通用工作台），
+   但影视创作是「视频/图像密集」型，620px 显挤、聊天区又空得慌 ⇒ 本稿给几档让你挑。 */
+:root{ --wb-w:760px; }
+.wb{
+  flex:0 0 var(--wb-w); min-width:0; display:flex; flex-direction:column;
+  border-left:1px solid var(--border-soft);
+  background:var(--pane);
+}
+.stage.collapsed .wb{ display:none; }
+
+.wb-tabs{
+  height:42px; flex:0 0 42px;
+  display:flex; align-items:center; gap:4px; padding:0 8px;
+  border-bottom:1px solid var(--border-soft);
+  background:var(--pane);
+  overflow:hidden;
+}
+.tab{
+  display:flex; align-items:center; gap:6px;
+  height:28px; padding:0 8px; max-width:190px;
+  border:1px solid transparent; border-radius:var(--r-sm);
+  background:transparent; cursor:pointer; font-family:inherit;
+  color:var(--text-3); font-size:12px;
+  transition:background .13s, color .13s, border-color .13s;
+}
+.tab:hover{ background:var(--hover); color:var(--text-1); }
+.tab.active{ background:var(--pane-2); color:var(--text-1); border-color:var(--border); }
+.tab .tico{
+  width:16px; height:16px; flex:0 0 16px; border-radius:4px;
+  display:grid; place-items:center; font-size:9px; font-weight:600;
+  background:var(--accent-soft); color:var(--accent);
+}
+.tab .tname{ white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.tab .tx{
+  width:14px; height:14px; flex:0 0 14px; border-radius:4px;
+  display:grid; place-items:center; font-size:10px; font-style:normal;
+  color:var(--text-5);
+}
+.tab .tx:hover{ background:var(--hover); color:var(--text-1); }
+.tab .pin{ width:13px; height:13px; flex:0 0 13px; color:var(--accent); }
+.tab-add{
+  width:28px; height:28px; flex:0 0 28px; border:0; background:transparent;
+  border-radius:var(--r-sm); color:var(--text-4); cursor:pointer;
+  display:grid; place-items:center; font-size:16px;
+}
+.tab-add:hover{ background:var(--hover); color:var(--text-1); }
+
+/* ═══ ⭐ 本稿唯一实质改动：wb-body 里放真 iframe ═══ */
+.wb-body{ flex:1; min-height:0; position:relative; background:var(--pane); }
+.wb-body iframe{
+  border:0; display:block; width:100%; height:100%;
+  background:var(--pane);
+}
+
+/* 加载骨架 —— 实测首次渲染 8–10s，不盖层就是「点了 tab 一片白」 */
+.wb-load{
+  position:absolute; inset:0; z-index:2;
+  background:var(--pane);
+  display:flex; flex-direction:column; align-items:center; justify-content:center; gap:13px;
+  transition:opacity .4s;
+}
+.wb-load.gone{ opacity:0; pointer-events:none; }
+.spin{
+  width:24px; height:24px; border-radius:50%;
+  border:2px solid var(--border-strong);
+  border-top-color:var(--accent);
+  animation:rot .85s linear infinite;
+}
+@keyframes rot{ to{ transform:rotate(360deg) } }
+.wb-load p{ font-size:11.5px; color:var(--text-4); }
+.wb-load small{ font-size:10.5px; color:var(--text-5); }
+
+/* 浮在 iframe 上的「实测标注」小条（不属于产品，只是让稿子能讲清楚） */
+.annot{
+  position:absolute; z-index:3; pointer-events:none;
+  font-size:10px; letter-spacing:.4px;
+  color:var(--accent);
+  background:rgba(8,8,10,.82);
+  border:1px solid var(--accent-line);
+  border-radius:5px; padding:2px 7px;
+  backdrop-filter:blur(6px);
+}
+.annot.a1{ left:10px; top:8px; }
+.annot.a2{ right:10px; top:8px; }
+
+/* ════════════ preview 控件 ════════════ */
+.ctrl{
+  position:fixed; left:50%; bottom:16px; transform:translateX(-50%);
+  display:flex; align-items:center; gap:6px; z-index:50;
+  background:rgba(8,8,10,.93);
+  border:1px solid var(--border); border-radius:999px; padding:5px 6px;
+  box-shadow:var(--shadow-pop);
+  backdrop-filter:blur(10px);
+}
+.ctrl button{
+  border:0; background:transparent; color:var(--text-3); cursor:pointer;
+  font-family:inherit; font-size:11.5px; padding:5px 11px; border-radius:999px;
+}
+.ctrl button:hover{ color:var(--text-1); background:var(--hover); }
+.ctrl button.active{ background:var(--accent-soft); color:var(--accent); }
+.ctrl .sep{ width:1px; height:16px; background:var(--border); margin:0 3px; }
+.ctrl-label{ font-size:11px; color:var(--text-5); padding-left:8px; }
+</style>
+</head>
+<body>
+
+<div class="app" id="app">
+  <header class="titlebar">
+    <div class="lights"><i></i><i></i><i></i></div>
+    <div class="app-title">legion</div>
+  </header>
+
+  <div class="app-body">
+    <!-- ═══ 左栏 ═══ -->
+    <aside class="sidebar">
+      <div class="side-scroll">
+        <div class="side-sec">
+          <div class="sec-label">系统</div>
+          <button class="side-item">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m3 17 2 2 4-4"/><path d="m3 7 2 2 4-4"/><path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/></svg>
+            <span>Todo</span>
+          </button>
+          <button class="side-item">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M16 2v4"/><path d="M8 2v4"/><path d="M3 10h18"/></svg>
+            <span>日程</span>
+          </button>
+          <button class="side-item">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/></svg>
+            <span>项目记忆</span>
+          </button>
+          <button class="side-item">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg>
+            <span>定时任务</span>
+          </button>
+          <button class="side-item">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>
+            <span>MCP</span>
+          </button>
+          <button class="side-item">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>
+            <span>Skills</span>
+          </button>
+        </div>
+
+        <div class="side-sec">
+          <div class="sec-label">会话 <span class="sec-add">＋</span></div>
+
+          <button class="agent active">
+            <div class="av">呆</div>
+            <div class="meta"><div class="nm">阿呆</div><div class="pv">嵌进去了，你看搭不搭</div></div>
+            <div class="wbs"><i class="on">影</i><i class="on">自</i></div>
+          </button>
+
+          <button class="agent">
+            <div class="av g2">er</div>
+            <div class="meta"><div class="nm">er</div><div class="pv">那个越界 bug 修完了</div></div>
+            <div class="wbs"><i class="on">网</i></div>
+          </button>
+
+          <button class="agent">
+            <div class="av g3">月</div>
+            <div class="meta"><div class="nm">小月</div><div class="pv">母版又改了一版</div></div>
+            <div class="wbs"><i class="none">—</i></div>
+          </button>
+        </div>
+      </div>
+
+      <div class="side-foot">
+        <button class="side-item">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>
+          <span>账户</span>
+        </button>
+        <button class="side-item">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0-2.73.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
+          <span>设置</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- ═══ stage ═══ -->
+    <div class="stage" id="stage">
+
+      <section class="chat">
+        <header class="chat-head">
+          <div class="av-sm">呆</div>
+          <div class="ch-title">阿呆</div>
+          <div class="ch-sub">在线</div>
+          <div class="ch-spacer"></div>
+          <button class="ch-btn" title="更多">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg>
+          </button>
+          <button class="ch-btn panel on" id="panelBtn" title="收起 / 展开工作台栏">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></svg>
+          </button>
+        </header>
+
+        <div class="msgs">
+          <div class="msg right">
+            <div class="who">煊</div>
+            <div class="bubble">把这个网站画成一个工作台 https://yuwu.huapaitech.cn/canvas/</div>
+          </div>
+          <div class="msg">
+            <div class="who">阿呆</div>
+            <div class="bubble">我先按 620px 重画了一版……不过它就是现成的 Web 应用，直接 iframe 嵌进来就行。现在嵌好了，你看搭不搭。</div>
+          </div>
+          <div class="msg right">
+            <div class="who">煊</div>
+            <div class="bubble">帮我放到 legion 里做个 preview</div>
+          </div>
+          <div class="msg">
+            <div class="who">阿呆</div>
+            <div class="bubble">就这份稿 —— 右边是真 iframe，不是我画的假界面。它的左栏在 620px 下会自动收起。</div>
+          </div>
+        </div>
+
+        <div class="composer">
+          <div class="ph">说点什么…</div>
+          <div class="composer-bar">
+            <div class="round">＋</div>
+            <div class="round send">↑</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 工作台栏 -->
+      <section class="wb" id="wb">
+        <div class="wb-tabs">
+          <button class="tab active">
+            <span class="tico">影</span>
+            <span class="tname">影视创作</span>
+            <svg class="pin" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a1 1 0 0 1 1 1v6.6l3.3 2.2a1 1 0 0 1 .45.83V14a1 1 0 0 1-1 1H13v6a1 1 0 0 1-2 0v-6H7.25a1 1 0 0 1-1-1v-1.37a1 1 0 0 1 .45-.83L10 9.6V3a1 1 0 0 1 1-1z"/></svg>
+          </button>
+          <button class="tab">
+            <span class="tico">自</span>
+            <span class="tname">自媒体</span>
+            <i class="tx">✕</i>
+          </button>
+          <button class="tab">
+            <span class="tico">网</span>
+            <span class="tname">网页设计</span>
+            <i class="tx">✕</i>
+          </button>
+          <button class="tab-add" title="打开工作台">＋</button>
+        </div>
+
+        <div class="wb-body" id="wbBody">
+          <div class="wb-load" id="ld">
+            <div class="spin"></div>
+            <p>正在加载工作台…</p>
+            <small>首次约 8–10s（它自己的后端在冷启动）</small>
+          </div>
+          <iframe id="wbf"
+            src="https://yuwu.huapaitech.cn/canvas/"
+            sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-downloads"
+            referrerpolicy="no-referrer"></iframe>
+        </div>
+      </section>
+    </div>
+  </div>
+</div>
+
+<div class="ctrl">
+  <span class="ctrl-label">工作台栏宽</span>
+  <button class="wbtn" data-w="620">620</button>
+  <button class="wbtn active" data-w="760">760</button>
+  <button class="wbtn" data-w="900">900</button>
+  <div class="sep"></div>
+  <button id="reload">重新加载</button>
+  <button id="panelBtn2">收起 / 展开</button>
+  <div class="sep"></div>
+  <button id="themeBtn">浅色</button>
+  <span class="ctrl-label">film-studio · v3 · 真 iframe 嵌进 legion</span>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const app = $('app');
+
+/* 自适应缩放（zoom，不用 scale —— scale 不改布局尺寸会裁掉右侧） */
+function fit(){
+  const s = Math.min(window.innerWidth/1949, window.innerHeight/1024);
+  app.style.zoom = s;
+}
+fit(); window.addEventListener('resize', fit);
+
+/* 加载骨架：iframe onload 触发 → 收起；兜底 15s */
+const f = $('wbf'), ld = $('ld');
+let done = false;
+function hideLoad(){ if(done) return; done = true; ld.classList.add('gone'); }
+f.addEventListener('load', () => setTimeout(hideLoad, 300));
+setTimeout(hideLoad, 15000);
+
+/* 重新加载 */
+$('reload').onclick = () => {
+  done = false;
+  ld.classList.remove('gone');
+  f.src = 'https://yuwu.huapaitech.cn/canvas/?t=' + Date.now();
+};
+
+/* 收起 / 展开 */
+function togglePanel(){
+  const c = $('stage').classList.toggle('collapsed');
+  $('panelBtn').classList.toggle('on', !c);
+}
+$('panelBtn').onclick = togglePanel;
+$('panelBtn2').onclick = togglePanel;
+
+/* 工作台栏宽档位 */
+document.querySelectorAll('.wbtn').forEach(b => {
+  b.onclick = () => {
+    document.documentElement.style.setProperty('--wb-w', b.dataset.w + 'px');
+    document.querySelectorAll('.wbtn').forEach(x => x.classList.toggle('active', x === b));
+  };
+});
+
+/* 主题：默认跟随系统（= 真实 legion）；点一下强制相反，再点回跟随。
+   ⚠️ 注意观察：`[data-theme]` 只影响 legion 自己，iframe 里的网站不跟 —— 这就是接缝。 */
+const mq = matchMedia('(prefers-color-scheme: light)');
+$('themeBtn').onclick = () => {
+  const cur = document.documentElement.getAttribute('data-theme');
+  if (cur === null) {
+    document.documentElement.setAttribute('data-theme', mq.matches ? 'dark' : 'light');
+    $('themeBtn').textContent = mq.matches ? '强制深' : '强制浅';
+  } else {
+    document.documentElement.removeAttribute('data-theme');
+    $('themeBtn').textContent = '强制主题';
+  }
+};
+$('themeBtn').textContent = '强制主题';
+</script>
+</body>
+</html>

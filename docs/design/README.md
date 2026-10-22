@@ -32,6 +32,7 @@ docs/design/
     ├── docviewer/             #   文档查看器（legion_show）
     ├── email/                 #   邮箱客户端（md 作前端层）
     ├── todo-tool/             #   todo 的平台工具接口（接口设计稿）
+    ├── film-studio/           #   影视工作台（嵌入予物/影策画布）
     └── rich-editor/           #   富文本输入框（内联附件，可跑原型）
 ```
 
@@ -253,7 +254,7 @@ v1 更早。三份都留档不删（版本只增不改）。
 > `feature/onboarding/` · `voice-visualizer/` · `ego-network/` 由 **er·迹** 出稿（2026-10-16）；  
 > `feature/tool-narrative/` 由 **小月** 出稿（2026-10-15）；  
 > `feature/email/` 由 **小月** 出稿（2026-10-19）；  
-> `feature/todo-tool/` · `feature/rich-editor/` 由**阿呆**出稿（2026-10-21 / 10-22）。稿子右上角有署名，以稿内为准。
+> `feature/todo-tool/` · `feature/film-studio/` · `feature/rich-editor/` 由**阿呆**出稿（2026-10-21 / 10-20 / 10-22）。稿子右上角有署名，以稿内为准。
 
 ### 3.1 `onboarding/` —— 启动 / 入驻 ⭐ 已定稿
 
@@ -447,6 +448,34 @@ v1 更早。三份都留档不删（版本只增不改）。
 2. **加内联附件** —— 节点 + NodeView + remark 改写 + 智能粘贴 + Tauri 剪贴板
 
 > ⚠️ 一步到位的话，光标或撤销栈一出问题往回退很痛，而且**三处同时坏分不清是谁的**。
+
+
+### 3.9 `film-studio/` —— 影视工作台（嵌入予物/影策画布）
+
+> ⚠️ **登记补于 2026-10-22**：三版稿子是 **2026-10-20** 出的，当时没登记，
+> 10-22 发现后补齐。**这是个教训不是笔误**：10-21 我就查出过这里没登记、还问过要不要修，
+> 然后就断了 —— 结果 10-22 我照着这组错信息，把这批稿子当成「别人的东西」报给了煊。
+> **发现了不修也不留档 = 下次自己再撞一遍。**
+
+| 编号 | 日期 | 主题 | 状态 |
+|---|---|---|---|
+| [v1](./feature/film-studio/v1-studio-workbench.html) | 2026-10-20 | 影视创作工作台**自绘概念稿**（620px、三态并排：空项目/生成中/成片）| ⚠️ **弯路，留作备选** |
+| [v2](./feature/film-studio/v2-embed.html) | 2026-10-20 | **iframe 直接嵌入** `yuwu.huapaitech.cn/canvas/`（620×840 + loading 骨架）| 已验 |
+| [v3](./feature/film-studio/v3-in-legion.html) | 2026-10-20 | ⭐ **放进 legion**：真 iframe 填工作台栏 + 620/760/900 三档宽度 | 已验 · 待煊拍 |
+
+**这族定的东西：**
+
+- ⭐⭐ **「它本来就是 Web 应用，直接嵌」**（煊 2026-10-20 原话「直接嵌入进去 iframe 就行了吧」）——
+  v1 是**我走弯路**：我按 620px 宽去重画人家的界面（砍整站导航、轮播改 2×2 网格、输入框语义收窄），
+  纯属自找。**教训：遇到现成 Web 应用，先问「能不能嵌」，再问「怎么画」**。
+- **能嵌**（实测）：`X-Frame-Options` 和 CSP `frame-ancestors` 都没设。代价是**首次 8–10 秒白屏**。
+- ⚠️ **纯 iframe 只有界面这一面，agent 摸不到** —— 缺工具面。
+  工作台的标准形态是 **MCP App**（工具面给 agent，界面面给人）。所以这一步只是「嵌进去看看」，**不是接好了**。
+- ⚠️ **主题接缝**：legion 跟系统深浅色，iframe 跨域**管不到内部 CSS**。
+  解法只有两条：网站自己跟 `prefers-color-scheme`，或它提供 `postMessage` / URL 参数传主题 —— **得对方配合**。
+
+**外部调研**（不是判据）：`docs/research/tech/2026-10-20-yuwu-canvas-trace.md`（予物 = 影策 `ddcat-ai/open-ai-canvas` 白标）、
+`docs/research/tech/2026-10-21-aigc-canvas-workbench.md`、`docs/research/market/2026-10-20-yingce-oss-sponsor-model.md`。
 
 
 ## 4. 旧号 → 新号映射（2026-10-17 整理，一次性）
