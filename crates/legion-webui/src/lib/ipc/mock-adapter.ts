@@ -679,6 +679,7 @@ export const mockMessages: Record<string, ChatMessage[]> = {
       status: "done",
       toolCalls: [
         {
+          callId: "call_fixture_1",
           name: "inspect_iframe",
           args: '{"selector":"iframe"}',
           result: 'sandbox="allow-forms allow-popups … allow-scripts"',

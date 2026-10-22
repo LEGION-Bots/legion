@@ -41,9 +41,16 @@ describe("reducer（纯函数状态机）", () => {
   it("tool_call → tool_result 状态流转 running → done", () => {
     const mid = run([
       { type: "start", messageId: MID },
-      { type: "tool_call", messageId: MID, name: "web_search", args: "{}" },
+      {
+        type: "tool_call",
+        messageId: MID,
+        callId: "c1",
+        name: "web_search",
+        args: "{}",
+      },
     ]);
     expect(mid.messages[0].toolCalls[0]).toMatchObject({
+      callId: "c1",
       name: "web_search",
       status: "running",
     });
@@ -51,6 +58,7 @@ describe("reducer（纯函数状态机）", () => {
     const done = applyEvent(mid, {
       type: "tool_result",
       messageId: MID,
+      callId: "c1",
       name: "web_search",
       result: "晴",
     });
@@ -58,6 +66,58 @@ describe("reducer（纯函数状态机）", () => {
       result: "晴",
       status: "done",
     });
+  });
+
+  it("⭐ 同名工具并发：按 callId 配对，结果不会互相污染", () => {
+    // 两个 read_file 同时跑（exec_tools 是 tokio::spawn 并发）。
+    // 曾经按 name 配对 ⇒ 前一个结果写进所有同名项，后一个结果被丢弃。
+    const mid = run([
+      { type: "start", messageId: MID },
+      { type: "tool_call", messageId: MID, callId: "cA", name: "read_file", args: '{"p":"a.rs"}' },
+      { type: "tool_call", messageId: MID, callId: "cB", name: "read_file", args: '{"p":"b.rs"}' },
+    ]);
+    expect(mid.messages[0].toolCalls).toHaveLength(2);
+
+    // ⚠️ 故意让后发起的先返回（真实并发就是这样）
+    const afterB = applyEvent(mid, {
+      type: "tool_result",
+      messageId: MID,
+      callId: "cB",
+      name: "read_file",
+      result: "B 的内容",
+    });
+    const afterA = applyEvent(afterB, {
+      type: "tool_result",
+      messageId: MID,
+      callId: "cA",
+      name: "read_file",
+      result: "A 的内容",
+    });
+
+    const [a, b] = afterA.messages[0].toolCalls;
+    expect(a).toMatchObject({ callId: "cA", result: "A 的内容", status: "done" });
+    expect(b).toMatchObject({ callId: "cB", result: "B 的内容", status: "done" });
+    // 关键断言：两个结果都在、且各归各的
+    expect(a.result).not.toBe(b.result);
+  });
+
+  it("tool_result 找不到对应 callId 时不动任何项（不误伤）", () => {
+    const mid = run([
+      { type: "start", messageId: MID },
+      { type: "tool_call", messageId: MID, callId: "cA", name: "read_file", args: "{}" },
+    ]);
+    const after = applyEvent(mid, {
+      type: "tool_result",
+      messageId: MID,
+      callId: "不存在的id",
+      name: "read_file",
+      result: "X",
+    });
+    expect(after.messages[0].toolCalls[0]).toMatchObject({
+      callId: "cA",
+      status: "running",
+    });
+    expect(after.messages[0].toolCalls[0].result).toBeUndefined();
   });
 
   it("done / error 置终态", () => {

@@ -50,6 +50,14 @@ export type {
 
 /** 一次工具调用 */
 export type ToolCall = {
+  /**
+   * 配对的**唯一**依据（来自 agent 的 `call_id`）。
+   *
+   * ⚠️ **不能用 `name` 配对**：同名工具会并发（`exec_tools` 是 tokio::spawn 并发跑、
+   * 按原序 gather），两个 `read_file` 同时跑时，靠 name 会把一个结果写进所有同名项
+   * （一个结果污染全部 + 另一个结果丢失）。
+   */
+  callId: string;
   name: string;
   args: string;
   result?: string;
@@ -682,8 +690,14 @@ export interface Commands {
 export type AgentStreamEvent =
   | { type: "start"; messageId: string }
   | { type: "delta"; messageId: string; text: string }
-  | { type: "tool_call"; messageId: string; name: string; args: string }
-  | { type: "tool_result"; messageId: string; name: string; result: string }
+  /**
+   * 工具开始执行。
+   *
+   * `callId` **必须**带上 —— 它是 `tool_result` 配对的唯一依据（同 `ToolCall.callId`）。
+   * `name` 只用来显示，不参与配对。
+   */
+  | { type: "tool_call"; messageId: string; callId: string; name: string; args: string }
+  | { type: "tool_result"; messageId: string; callId: string; name: string; result: string }
   | { type: "done"; messageId: string }
   | { type: "error"; messageId: string; detail: string };
 

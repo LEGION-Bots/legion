@@ -64,12 +64,14 @@ export const scenes: Record<string, Scene> = {
       {
         type: "tool_call",
         messageId: MID,
+        callId: "call_1",
         name: "web_search",
         args: '{"q":"北京天气"}',
       },
       {
         type: "tool_result",
         messageId: MID,
+        callId: "call_1",
         name: "web_search",
         result: "晴，18°C",
       },

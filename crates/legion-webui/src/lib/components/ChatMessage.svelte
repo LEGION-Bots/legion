@@ -31,7 +31,8 @@
 
   <div class="bubble">
     <!-- ⚠️ 变量名避开 `t` —— 别遮蔽 i18n 的 `t`（曾经踩过：`as t` 后 `t()` 就炸了）-->
-    {#each message.toolCalls as tc (tc.name + tc.args)}
+    <!-- key 用 callId：同名同参数的两个并发调用，name+args 会撞（都是唯一凭据的替代品） -->
+    {#each message.toolCalls as tc (tc.callId)}
       <div class="tool" data-tool-status={tc.status}>
         <span class="tool-name">⚙ {tc.name}</span>
         <code class="tool-args">{tc.args}</code>

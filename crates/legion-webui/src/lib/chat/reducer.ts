@@ -62,15 +62,24 @@ export function applyEvent(state: ChatState, e: AgentStreamEvent): ChatState {
         ...m,
         toolCalls: [
           ...m.toolCalls,
-          { name: e.name, args: e.args, status: "running" as const },
+          {
+            callId: e.callId,
+            name: e.name,
+            args: e.args,
+            status: "running" as const,
+          },
         ],
       }));
 
     case "tool_result":
       return mapMessage(state, e.messageId, (m) => ({
         ...m,
+        // ⚠️ **按 callId 精确定位，不能按 name** —— 同名工具会并发。
+        // 曾经写成 `map(t => t.name === e.name && t.status === "running")`：
+        // 两个 read_file 并发时，前一个的结果会写进**所有**同名项（污染全部），
+        // 后一个结果到达时全都已 done ⇒ 不匹配 ⇒ 直接丢弃。
         toolCalls: m.toolCalls.map((t) =>
-          t.name === e.name && t.status === "running"
+          t.callId === e.callId
             ? { ...t, result: e.result, status: "done" as const }
             : t,
         ),
