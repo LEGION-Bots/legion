@@ -1,0 +1,1072 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>富文本输入框 v1 —— 内联附件（预研档案）</title>
+<!--
+  ══════════════════════════════════════════════════════════════════
+  设计稿 v1 · feature/rich-editor
+  ══════════════════════════════════════════════════════════════════
+
+  这份不是静态图，是**能真跑的原型**：
+    直接双击用浏览器打开即可，Milkdown 从 esm.sh 取（不需要 npm/构建）。
+
+  ⭐ 它同时是三件东西：
+     ① 设计稿 —— 输入框该长什么样、点下去发生什么
+     ② 预研结论 —— 哪条判据过了、哪条没过（全部实测，有证据）
+     ③ 可复现的最小实现 —— 抄这一段就能接进 legion
+
+  ⚠️ 判据「过了」的标准是**我实测过**，不是「文档说支持」。
+     每条前面标了证据；没验的条目在 §5 明写出来。
+
+  出稿：阿呆 · 2026-10-22
+  状态：毛胚（待煊过定稿）
+  前情：docs/design/feature/email/v1-client.html（md 作前端层的同构判据）
+-->
+<style>
+/* ══════════════════════════════════════════════════════════════
+   调色板 —— 照 legion `app.css` 的 token 命名，`light-dark()` 双主题
+   （设计稿是独立单文件，不参与 check:tokens，但命名保持一致）
+   ══════════════════════════════════════════════════════════════ */
+:root{
+  color-scheme: light dark;
+  --bg:         light-dark(#e6e6ea, #08080a);
+  --app-bg:     light-dark(#f4f4f7, #0f0f13);
+  --pane:       light-dark(#f9f9fb, #14141a);
+  --pane-2:     light-dark(#ffffff, #1c1c23);
+  --sunken:     light-dark(#f0f0f3, #101015);
+  --hover:      light-dark(#eef0f4, #23232b);
+  --border-soft:light-dark(#ededf0, #202027);
+  --border:     light-dark(#e2e2e7, #232329);
+  --border-strong:light-dark(#d4d4da, #2a2a33);
+  --border-hi:  light-dark(#b8b8c2, #3a3a45);
+  --text-1:     light-dark(#16161c, #e6e6ec);
+  --text-2:     light-dark(#4a4a55, #a5a5b1);
+  --text-3:     light-dark(#6b6b75, #8f8f99);
+  --text-4:     light-dark(#8a8a94, #6b6b75);
+  --text-5:     light-dark(#a8a8b2, #4d4d57);
+  --accent:     light-dark(#9c6400, #f5a524);
+  --accent-soft:light-dark(rgba(156,100,0,.12), rgba(245,165,36,.14));
+  --accent-line:light-dark(rgba(156,100,0,.45), rgba(245,165,36,.45));
+  --on-accent:  light-dark(#ffffff, #1a1207);
+  --ok:         light-dark(#1e7a44, #6fae86);
+  --ok-bg:      light-dark(rgba(30,122,68,.09), rgba(111,174,134,.1));
+  --danger:     light-dark(#c0392b, #e06c75);
+  --danger-bg:  light-dark(rgba(192,57,43,.08), rgba(224,108,117,.1));
+  --info:       light-dark(#1a6f9c, #8fc6e0);
+  --info-bg:    light-dark(rgba(26,111,156,.07), rgba(143,198,224,.08));
+  --shadow-card:light-dark(0 12px 32px rgba(0,0,0,.1), 0 18px 48px rgba(0,0,0,.45));
+  --radius: 10px;
+  --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+}
+
+*{box-sizing:border-box}
+body{
+  margin:0; padding:0;
+  background:var(--bg); color:var(--text-1);
+  font:14px/1.6 -apple-system,"PingFang SC","Helvetica Neue",sans-serif;
+  -webkit-font-smoothing:antialiased;
+}
+.page{max-width:920px;margin:0 auto;padding:40px 28px 100px}
+
+/* ── 页头 ─────────────────────────────── */
+.doc-head{margin-bottom:34px}
+.kicker{
+  display:inline-flex;align-items:center;gap:8px;
+  font:600 11px/1 var(--mono);letter-spacing:.08em;text-transform:uppercase;
+  color:var(--accent);background:var(--accent-soft);
+  border:1px solid var(--accent-line);border-radius:99px;
+  padding:5px 10px;margin-bottom:14px;
+}
+h1{font-size:26px;line-height:1.3;margin:0 0 10px;letter-spacing:-.01em}
+.sub{color:var(--text-3);font-size:13.5px;margin:0 0 16px}
+.meta{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:12px;color:var(--text-4)}
+.meta b{color:var(--text-2);font-weight:600}
+
+/* ── 章节 ─────────────────────────────── */
+h2{
+  font-size:16px;margin:44px 0 6px;letter-spacing:-.005em;
+  display:flex;align-items:baseline;gap:10px;
+}
+h2 .n{font:600 11px/1 var(--mono);color:var(--text-5);letter-spacing:.06em}
+h2 + .lede{color:var(--text-3);font-size:13px;margin:0 0 18px}
+h3{font-size:13.5px;margin:24px 0 8px;color:var(--text-2)}
+p{margin:0 0 12px}
+
+/* ── 卡片 ─────────────────────────────── */
+.card{
+  background:var(--pane);border:1px solid var(--border);
+  border-radius:var(--radius);padding:16px 18px;margin:0 0 14px;
+}
+.card.flat{background:transparent;border-style:dashed}
+.card-h{padding:0 0 10px;margin:0 0 12px;border-bottom:1px solid var(--border-soft)}
+.card-h b{color:var(--text-1);font-weight:600}
+
+/* ── 结论块 ───────────────────────────── */
+.verdict{
+  background:var(--ok-bg);border:1px solid var(--border);
+  border-left:3px solid var(--ok);
+  border-radius:var(--radius);padding:16px 18px;margin:0 0 14px;
+}
+.verdict .big{font-size:15px;line-height:1.65;margin:0 0 6px}
+.verdict .big b{color:var(--ok)}
+
+/* ══════════════════════════════════════════════════════════════
+   ⭐ 输入框本体 —— 这就是要抽的那个组件
+   ══════════════════════════════════════════════════════════════ */
+.box{
+  background:var(--pane-2);border:1px solid var(--border);
+  border-radius:var(--radius);overflow:hidden;
+  transition:border-color .15s;
+}
+.box:focus-within{border-color:var(--border-hi)}
+.box .content{
+  padding:12px 14px;
+  overflow-y:auto;
+  overscroll-behavior:contain;   /* 滚到底不带动外层 */
+}
+.box .tools{
+  display:flex;align-items:center;gap:2px;
+  padding:6px 8px;border-top:1px solid var(--border-soft);
+}
+.box .tools button{
+  border:0;background:transparent;color:var(--text-3);
+  width:30px;height:30px;border-radius:7px;cursor:pointer;
+  display:grid;place-items:center;font-size:15px;line-height:1;
+  transition:background .12s,color .12s;
+}
+.box .tools button:hover{background:var(--hover);color:var(--text-1)}
+.box .tools .sp{flex:1}
+.box .tools .send{
+  width:auto;padding:0 14px;height:30px;
+  background:var(--accent);color:var(--on-accent);
+  font-size:12.5px;font-weight:600;
+}
+.box .tools .send:hover{filter:brightness(1.06);background:var(--accent)}
+.box .tools .send[disabled]{opacity:.35;cursor:not-allowed;filter:none}
+
+/* 三个尺寸档（同一组件，只改 min/max-height） */
+/* ⚠️ 全部用 min-height，**不用固定 height**：
+   附件是内容的一部分 ⇒ 内容变了高度就该跟着变。
+   实测踩过：todo 框锁死 38px 时塞进 40px 的卡片会被裁掉（scrollH 64 > clientH 38）。
+   min-height 38px = 空态单行感；max-height 防它吃光界面。 */
+.box.chat  .content{min-height:104px;max-height:260px}
+.box.todo  .content{min-height:38px; max-height:120px}
+.box.note  .content{min-height:180px;max-height:420px}
+
+/* ── Milkdown / ProseMirror ───────────── */
+.ProseMirror{outline:none;line-height:1.85;word-break:break-word;min-height:inherit}
+.ProseMirror p{margin:0}
+.ProseMirror p + p{margin-top:4px}
+.ProseMirror p.is-empty::before{
+  content:attr(data-placeholder);color:var(--text-5);
+  float:left;height:0;pointer-events:none;
+}
+.ProseMirror img{
+  max-width:100%;height:58px;vertical-align:middle;
+  border-radius:5px;object-fit:cover;
+}
+.ProseMirror-selectednode{outline:2px solid var(--accent);outline-offset:1px;border-radius:5px}
+
+/* ── 文件卡片（inline atom）────────────── */
+.att{
+  display:inline-flex;align-items:center;gap:7px;
+  padding:3px 9px 3px 3px;margin:0 2px;
+  background:var(--sunken);border:1px solid var(--border-soft);
+  border-radius:7px;vertical-align:middle;
+  max-width:250px;user-select:none;cursor:default;
+}
+.att .ico{
+  width:26px;height:32px;border-radius:4px;flex:none;
+  display:grid;place-items:center;
+  font:700 8.5px/1 var(--mono);color:#fff;letter-spacing:.02em;
+}
+.att .meta{display:flex;flex-direction:column;min-width:0;gap:1px}
+.att .nm{font-size:12.5px;color:var(--text-1);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.att .sz{font:11px/1 var(--mono);color:var(--text-4)}
+
+/* ── md 输出 ──────────────────────────── */
+.mdout{
+  background:var(--sunken);border:1px solid var(--border-soft);
+  border-radius:8px;padding:10px 12px;margin:10px 0 0;
+  font:12px/1.65 var(--mono);color:var(--text-2);
+  white-space:pre-wrap;word-break:break-all;
+  max-height:130px;overflow:auto;
+}
+.mdout .lbl{
+  display:flex;justify-content:space-between;align-items:center;
+  font:600 10.5px/1 var(--mono);letter-spacing:.06em;text-transform:uppercase;
+  color:var(--text-5);margin-bottom:7px;
+}
+.mdout .empty{color:var(--text-5);font-style:italic}
+
+/* ── 表格 ─────────────────────────────── */
+table{width:100%;border-collapse:collapse;font-size:12.5px;margin:0 0 6px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--border-soft);vertical-align:top}
+th{font-weight:600;color:var(--text-3);font-size:11px;letter-spacing:.05em;text-transform:uppercase}
+td:first-child{color:var(--text-2);white-space:nowrap}
+tr:last-child td{border-bottom:0}
+code{font:12px var(--mono);background:var(--sunken);padding:1.5px 5px;border-radius:4px;color:var(--text-2)}
+
+.tag{display:inline-block;font:600 10px/1 var(--mono);letter-spacing:.05em;
+  padding:3px 6px;border-radius:4px;text-transform:uppercase;white-space:nowrap}
+.tag.ok{background:var(--ok-bg);color:var(--ok)}
+.tag.no{background:var(--danger-bg);color:var(--danger)}
+.tag.wip{background:var(--info-bg);color:var(--info)}
+
+/* ── 坑 / 未验 ────────────────────────── */
+ol.pits{counter-reset:p;list-style:none;padding:0;margin:0}
+ol.pits li{
+  counter-increment:p;position:relative;
+  padding:12px 0 12px 34px;border-bottom:1px solid var(--border-soft);
+}
+ol.pits li:last-child{border-bottom:0}
+ol.pits li::before{
+  content:"P" counter(p);position:absolute;left:0;top:12px;
+  font:700 10px/1 var(--mono);color:var(--accent);
+  background:var(--accent-soft);border:1px solid var(--accent-line);
+  border-radius:4px;padding:4px 5px;
+}
+ol.pits b{color:var(--text-1)}
+ol.pits .why{display:block;color:var(--text-3);font-size:12.5px;margin-top:3px}
+
+ul.plain{padding-left:18px;margin:0}
+ul.plain li{margin:0 0 7px;color:var(--text-2);font-size:13px}
+ul.plain li b{color:var(--text-1)}
+
+/* ── 流程 ─────────────────────────────── */
+.flow{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 4px;font-size:12.5px}
+.flow .step{
+  background:var(--sunken);border:1px solid var(--border-soft);
+  border-radius:6px;padding:6px 10px;color:var(--text-2);
+}
+.flow .step b{color:var(--text-1)}
+.flow .arw{color:var(--text-5);font-size:11px}
+
+/* ── 主题切换 ─────────────────────────── */
+.theme-sw{
+  position:fixed;top:16px;right:16px;z-index:10;
+  display:flex;background:var(--pane);border:1px solid var(--border);
+  border-radius:8px;padding:3px;gap:2px;box-shadow:var(--shadow-card);
+}
+.theme-sw button{
+  border:0;background:transparent;color:var(--text-3);
+  font-size:11.5px;padding:4px 9px;border-radius:5px;cursor:pointer;
+}
+.theme-sw button.on{background:var(--accent-soft);color:var(--accent);font-weight:600}
+</style>
+</head>
+<body data-theme="auto">
+
+<div class="theme-sw">
+  <button data-theme-set="auto" class="on">自动</button>
+  <button data-theme-set="light">浅</button>
+  <button data-theme-set="dark">深</button>
+</div>
+
+<div class="page">
+
+<!-- ══════════ 页头 ══════════ -->
+<div class="doc-head">
+  <div class="kicker">设计稿 · v1 · feature/rich-editor</div>
+  <h1>富文本输入框 —— 内联附件</h1>
+  <p class="sub">一个 markdown 文本结构编辑器，取代「input-form + form-data」。附件不是字段，是内容的一部分。</p>
+  <div class="meta">
+    <span><b>出稿</b> 阿呆</span>
+    <span><b>日期</b> 2026-10-22</span>
+    <span><b>状态</b> 毛胚 · 待煊过定稿</span>
+    <span><b>性质</b> 可跑原型（不是静态图）</span>
+  </div>
+</div>
+
+<!-- ══════════ §0 结论 ══════════ -->
+<h2><span class="n">00</span> 一句话结论</h2>
+<div class="verdict">
+  <p class="big">Milkdown <b>能做到</b>微信那种效果：图片和文件卡片与文字<b>混排在同一行</b>，存盘是干净的 markdown，按一次删除键<b>整块消失</b>。</p>
+  <p style="margin:0;color:var(--text-3);font-size:12.5px">
+    成本从我原先估的「一周起 + ProseMirror 裸用」修正为 <b style="color:var(--text-1)">2–3 天 + Milkdown 直接用</b> ——
+    核心能力半天就跑通了（见下方原型）。理由：`![]()` 在 markdown 里本来就是 inline 原子节点，
+    ProseMirror 天生支持，卡片 / 光标穿越 / 整卡删除全部免费。
+  </p>
+</div>
+
+<!-- ══════════ §1 可跑原型 ══════════ -->
+<h2><span class="n">01</span> 可跑原型 · 同一组件的三个尺寸档</h2>
+<p class="lede">
+  三个输入框是<b>同一个组件</b>，只有 <code>min-height</code> / <code>Enter 行为</code> / <code>placeholder</code> 三处不同。
+  这就是「抽一个通用组件」的证据 —— 下面三处若长得不一样，说明抽错了。
+</p>
+
+<div class="card">
+  <div class="card-h"><b>① 聊天输入框</b> <span style="color:var(--text-4);font-size:12px">· Enter = 发送 · Shift+Enter = 换行</span></div>
+  <div class="box chat" id="box-chat">
+    <div class="content"></div>
+    <div class="tools">
+      <button data-act="file" title="添加文件">＋</button>
+      <button data-act="image" title="插入图片">🖼</button>
+      <span class="sp"></span>
+      <button class="send" data-act="send">发送</button>
+    </div>
+  </div>
+  <div class="mdout" id="md-chat"><div class="lbl"><span>md 输出</span><span class="len"></span></div><div class="body empty">(空)</div></div>
+</div>
+
+<div class="card">
+  <div class="card-h"><b>② Todo 新建框</b> <span style="color:var(--text-4);font-size:12px">· Enter = 新建一条 · 单行高</span></div>
+  <div class="box todo" id="box-todo">
+    <div class="content"></div>
+    <div class="tools">
+      <button data-act="file" title="添加文件">＋</button>
+      <span class="sp"></span>
+      <button class="send" data-act="send">新建</button>
+    </div>
+  </div>
+  <div class="mdout" id="md-todo"><div class="lbl"><span>md 输出</span><span class="len"></span></div><div class="body empty">(空)</div></div>
+</div>
+
+<div class="card">
+  <div class="card-h"><b>③ 笔记输入框</b> <span style="color:var(--text-4);font-size:12px">· Enter = 换行 · Cmd+Enter = 提交</span></div>
+  <div class="box note" id="box-note">
+    <div class="content"></div>
+    <div class="tools">
+      <button data-act="file" title="添加文件">＋</button>
+      <button data-act="image" title="插入图片">🖼</button>
+      <span class="sp"></span>
+      <button class="send" data-act="send">记下来</button>
+    </div>
+  </div>
+  <div class="mdout" id="md-note"><div class="lbl"><span>md 输出</span><span class="len"></span></div><div class="body empty">(空)</div></div>
+</div>
+
+<div class="card flat">
+  <b style="color:var(--text-2);font-size:12.5px">试这些</b>
+  <ul class="plain" style="margin-top:8px">
+    <li>点 <b>＋</b> 插一个 PDF 卡片，点 <b>🖼</b> 插一张图 —— 看它们是否<b>跟文字同一行</b></li>
+    <li>在卡片<b>右边</b>按一次 Backspace —— 应该<b>整块消失</b>，不是只掉一个字符</li>
+    <li>粘贴一段纯路径文本（如 <code>/Users/x/Desktop/合页总图.pdf</code>）—— 应该<b>自动变卡片</b></li>
+    <li>输入 <code>嘿嘿</code> 然后插卡片再输入 <code>内联</code> —— 复现微信那个混排</li>
+  </ul>
+</div>
+
+<!-- ══════════ §2 判据 ══════════ -->
+<h2><span class="n">02</span> 判据实测</h2>
+<p class="lede">
+  这张表是这份档案<b>最该留的部分</b>。每一行都标了证据来源 ——
+  「✅ 实测」= 我真跑出来看到的；「❌」= 跑出来不对的；「待」= 没验。
+</p>
+
+<div class="card">
+<table>
+<thead><tr><th style="width:32%">判据</th><th style="width:12%">结果</th><th>证据</th></tr></thead>
+<tbody>
+<tr>
+  <td>真 inline：卡片与文字混排</td>
+  <td><span class="tag ok">✅ 实测</span></td>
+  <td>DOM 是 <code>&lt;p&gt;嘿嘿&lt;span class=att&gt;…&lt;/span&gt;内联…&lt;/p&gt;</code> —— 在<b>同一个 p</b> 里</td>
+</tr>
+<tr>
+  <td>存盘是 markdown</td>
+  <td><span class="tag ok">✅ 实测</span></td>
+  <td><code>嘿嘿![合页总图.pdf](/x/a.pdf)内联![…dxf]…</code>，标准语法</td>
+</tr>
+<tr>
+  <td>round-trip（md→编辑器→md）</td>
+  <td><span class="tag ok">✅ 实测</span></td>
+  <td>前后逐字一致</td>
+</tr>
+<tr>
+  <td>原子删除：一次 Backspace 删整卡</td>
+  <td><span class="tag ok">✅ 实测</span></td>
+  <td>docSize 正好减 1（= 卡片 nodeSize）；煊也亲手验过</td>
+</tr>
+<tr>
+  <td>粘贴路径自动变卡片</td>
+  <td><span class="tag ok">✅ 实测</span></td>
+  <td>粘 <code>/Users/x/合页总图.pdf</code> 直接出卡片，md 正确</td>
+</tr>
+<tr>
+  <td>普通文本含斜杠不误判</td>
+  <td><span class="tag ok">✅ 实测</span></td>
+  <td><code>这是/一个/普通/文本</code> 保持原样，0 张卡片</td>
+</tr>
+<tr>
+  <td>中文输入</td>
+  <td><span class="tag ok">✅ 实测</span></td>
+  <td>走真实 input 链路插入，md 正确</td>
+</tr>
+<tr>
+  <td>空态 placeholder</td>
+  <td><span class="tag ok">✅ 实测</span></td>
+  <td>Decoration 挂在空 paragraph 上</td>
+</tr>
+<tr>
+  <td>Enter 行为四档</td>
+  <td><span class="tag ok">✅ 实测</span></td>
+  <td>聊天 <code>Enter</code>=发送（md <b>不新增段落</b>，证明 <code>preventDefault</code> 生效）· <code>Shift+Enter</code>=换行不发送 · 笔记 <code>Enter</code>=换行 · <code>Cmd+Enter</code>=发送</td>
+</tr>
+<tr>
+  <td>真实 IME 选字回车</td>
+  <td><span class="tag no">待</span></td>
+  <td>合成事件测不了。ides 踩过 WKWebView #165004（<code>compositionend</code> 早于 Enter keydown）</td>
+</tr>
+<tr>
+  <td>左／右箭头穿越卡片</td>
+  <td><span class="tag no">待</span></td>
+  <td>箭头靠浏览器默认行为，合成 keydown 无效，只能人肉</td>
+</tr>
+<tr>
+  <td><code>file://</code> 本地图片显示</td>
+  <td><span class="tag no">待</span></td>
+  <td>原型里只用 data URL。真机要靠 Tauri <code>assetProtocol</code> + <code>convertFileSrc</code></td>
+</tr>
+<tr>
+  <td>拖拽文件进编辑器</td>
+  <td><span class="tag no">待</span></td>
+  <td>未测</td>
+</tr>
+</tbody>
+</table>
+</div>
+
+<!-- ══════════ §3 核心判据：md 是数据，卡片是渲染 ══════════ -->
+<h2><span class="n">03</span> 核心判据：md 是数据，卡片是渲染</h2>
+<p class="lede">
+  这一条决定了「取代 form-data」到底取代了什么。搞错了会白走一大圈。
+</p>
+
+<div class="card">
+  <h3 style="margin-top:0">① 存的是纯文本，画的是卡片</h3>
+  <p style="color:var(--text-2)">
+    编辑器里看到 <span class="att" style="pointer-events:none"><span class="ico" style="background:#e0483f">PDF</span><span class="meta"><span class="nm">合页总图.pdf</span><span class="sz">429.6K</span></span></span>，
+    存盘存的却是 <code>![合页总图.pdf](/Users/x/Desktop/合页总图.pdf)</code>。
+  </p>
+  <p style="color:var(--text-3);font-size:12.5px;margin-bottom:0">
+    ⇒ <b style="color:var(--text-1)">存储层、IPC 契约、db schema 一个字都不用改</b>。
+    聊天消息还是 string，todo 备注还是 md，笔记还是 md。
+  </p>
+</div>
+
+<div class="card">
+  <h3 style="margin-top:0">② 取代的是「契约」，不是「UI」</h3>
+  <table style="margin:0">
+  <thead><tr><th style="width:22%"></th><th style="width:39%">form-data 思路</th><th>md 超链思路</th></tr></thead>
+  <tbody>
+  <tr>
+    <td>本质</td>
+    <td>文件是<b>表单的一个字段</b></td>
+    <td>文件是<b>内容的一部分</b></td>
+  </tr>
+  <tr>
+    <td>后端收什么</td>
+    <td><code>attachments: File[]</code></td>
+    <td>一段 md</td>
+  </tr>
+  <tr>
+    <td>agent 怎么拿</td>
+    <td>调专门的附件 API</td>
+    <td><b>读那个路径就行</b> —— 跟读代码读文档同一个动作</td>
+  </tr>
+  <tr>
+    <td>文件要不要先落盘</td>
+    <td>要（先上传再引用）</td>
+    <td><b>不用</b> —— 本来就是磁盘上的真实文件</td>
+  </tr>
+  </tbody>
+  </table>
+</div>
+
+<div class="card">
+  <h3 style="margin-top:0">③ 「要允许失效，更要显式失效」</h3>
+  <p style="color:var(--text-2);margin-bottom:8px">
+    引用原文件，<b>不复制</b>。文件被删/移走 ⇒ 链接断。
+  </p>
+  <p style="color:var(--text-3);font-size:12.5px;margin:0">
+    这是<b style="color:var(--text-1)">要的</b>，不是要躲的：copy 制造的是<b>静默失效</b> ——
+    文件删了副本还在，agent 拿着旧副本当根据还以为自己有据。
+    允许失效 ⇒ 链接断了 agent 就该反问「东西没了」，而不是从副本里捞过期内容。
+  </p>
+</div>
+
+<!-- ══════════ §4 点下去发生什么 ══════════ -->
+<h2><span class="n">04</span> 点下去发生什么</h2>
+<p class="lede">设计稿该画的是这个，不是静态截图。</p>
+
+<div class="card">
+  <h3 style="margin-top:0">点「＋」或「🖼」</h3>
+  <div class="flow">
+    <span class="step"><b>点按钮</b></span><span class="arw">→</span>
+    <span class="step">Tauri dialog 选文件<br><span style="color:var(--text-4);font-size:11.5px">返回<b>绝对路径</b>（web 的 <code>input[type=file]</code> 拿不到）</span></span>
+    <span class="arw">→</span>
+    <span class="step">按扩展名分派<br><span style="color:var(--text-4);font-size:11.5px">图片 → <code>image</code> 节点；其他 → <code>attachment</code> 节点</span></span>
+    <span class="arw">→</span>
+    <span class="step"><b>插到光标处</b><br><span style="color:var(--text-4);font-size:11.5px">前后各补一个空格，方便继续打字</span></span>
+  </div>
+  <p style="color:var(--text-3);font-size:12.5px;margin:12px 0 0">
+    ⚠️ 不落盘、不复制、不上传 —— 插进去的就是<b>那个真实文件的路径</b>。
+  </p>
+</div>
+
+<div class="card">
+  <h3 style="margin-top:0">粘贴（四种来源，只有一种要落盘）</h3>
+  <table style="margin:0">
+  <thead><tr><th style="width:26%">来源</th><th style="width:34%">剪贴板里是什么</th><th>怎么处理</th></tr></thead>
+  <tbody>
+  <tr><td>Finder 里复制文件</td><td><b>file URL</b></td><td>直接插路径，<b>不用落盘</b></td></tr>
+  <tr><td>截图</td><td>纯位图，<b>没有任何路径</b></td><td>⚠️ <b>必须落盘</b>才拿得到路径</td></tr>
+  <tr><td>网页右键复制图片</td><td>HTML + 位图，有时带原始 URL</td><td>有 URL 用 URL，没有就落盘</td></tr>
+  <tr><td>复制一段文字</td><td>纯文本</td><td>不适用。但若是<b>单条路径</b> ⇒ 自动变卡片</td></tr>
+  </tbody>
+  </table>
+  <p style="color:var(--text-3);font-size:12.5px;margin:12px 0 0">
+    ⚠️ macOS WKWebView 原生粘贴图片时，系统会自己写一个 <code>.tmpXXXX.png</code> 到
+    <code>/var/folders/…</code>，<b>路径不给 JS</b> ⇒ 原生粘贴拿不到路径，必须我们自己读剪贴板。
+    做法见 <code>ides</code> 的 <code>read_clipboard_image</code>（<code>clipboard-rs</code> + <code>tempfile.keep()</code>）。
+  </p>
+</div>
+
+<div class="card" style="border-left:3px solid var(--accent);background:var(--accent-soft)">
+  <h3 style="margin-top:0;color:var(--accent)">⚠️ 写稿时暴露的一个设计判据：高度必须用 <code>min-height</code></h3>
+  <p style="color:var(--text-2);margin-bottom:8px">
+    第一版我把 todo 新建框锁死在 <code>38px</code>（「单行」），结果塞进一张 40px 的卡片时
+    <b>直接被裁掉</b>（实测 <code>scrollH 64 &gt; clientH 38</code>）。
+  </p>
+  <p style="color:var(--text-3);font-size:12.5px;margin:0">
+    <b style="color:var(--text-1)">这不是实现 bug，是判据冲突</b>：既然「附件是内容的一部分」，
+    那内容变了高度就该跟着变 —— <b>锁死高度跟这条判据本身矛盾</b>。<br>
+    ⇒ 三档一律 <code>min-height</code>（空态高度）+ <code>max-height</code>（防吃光界面）。
+    <b>注意「单行」是一种空态观感，不是一个固定高度。</b>
+  </p>
+</div>
+
+<div class="card">
+  <h3 style="margin-top:0">删卡片</h3>
+  <div class="flow">
+    <span class="step">光标贴卡片<b>右侧</b>按 Backspace</span><span class="arw">→</span>
+    <span class="step">第一次：<b>整卡被选中</b></span><span class="arw">→</span>
+    <span class="step">第二次：<b>整块消失</b></span>
+  </div>
+  <p style="color:var(--text-3);font-size:12.5px;margin:12px 0 0">
+    因为它是 <code>atom: true</code> 节点 —— 内部不可编辑，删除以「整块」为粒度。这是免费得到的，不用写代码。
+  </p>
+</div>
+
+<!-- ══════════ §5 坑 ══════════ -->
+<h2><span class="n">05</span> 踩到的坑（都有实测证据）</h2>
+<p class="lede">这一段是<b>留给下一个人的</b> —— 不写下来，下一个人还得再撞一遍。</p>
+
+<div class="card">
+<ol class="pits">
+<li>
+  <b>Milkdown 的 schema 匹配<b>不看 priority</b></b>
+  <span class="why">
+    transformer 的 <code>#matchTarget</code> 是 <code>Object.values(schema.nodes).find(...)</code> ——
+    <b>按 key 顺序取第一个匹配</b>，<code>priority: 1000</code> 完全不生效。<br>
+    ⇒ 想让自定义节点抢在内置 <code>image</code> 前面，在 schema 层注定失败。<br>
+    <b>正解：在 remark 层改 AST</b> —— 解析阶段就把 <code>type</code> 从 <code>image</code> 改成 <code>attachment</code>，
+    两个 schema 各 match 各的，不冲突。
+  </span>
+</li>
+<li>
+  <b><code>isImagePath</code> 必须认 data URL</b>
+  <span class="why">
+    只按扩展名判断时，<code>data:image/png;base64,…</code> 会被误判成文件卡片。
+    正解：<code>startsWith("data:")</code> 时看 MIME（<code>data:</code> 之后、<code>;</code> 或 <code>,</code> 之前那段）是不是 <code>image/</code> 开头。
+  </span>
+</li>
+<li>
+  <b><code>selectNodeBackward</code> 传了 view 时读的是<b>真实 DOM 光标</b></b>
+  <span class="why">
+    源码依据（<code>prosemirror-commands</code>）：它判 <code>view.endOfTextblock("backward")</code>，不是 ProseMirror position。<br>
+    ⇒ 我用程序设 PM selection、DOM 选区没同步 ⇒ 永远返回 <code>false</code>，
+    <b>制造出假阴性</b>（以为卡片不能整块删，其实能）。<br>
+    <b>正解：用 <code>document.caretRangeFromPoint()</code> 设真实 DOM 光标</b>，立刻通过。
+  </span>
+</li>
+<li>
+  <b>合成输入后 ProseMirror 会异步同步，紧接着 dispatch 的 tr 基于旧 state</b>
+  <span class="why">
+    <code>execCommand('insertText')</code> 改完 DOM 就立刻 dispatch，
+    把刚输入的文字覆盖掉 —— 看起来像「输入的文字消失了」的错误，<b>其实是测试节奏问题（假 bug）</b>。<br>
+    ⇒ 每一步之间等一等、读回验证。
+  </span>
+</li>
+<li>
+  <b>Enter 要拦，只能走 ProseMirror 的 <code>handleKeyDown</code> prop，而且必须在<span style="color:var(--accent)">创建链</span>里注册</b>
+  <span class="why">
+    两层都踩过：<br>
+    ① 用 <code>view.dom.addEventListener("keydown")</code> —— PM 自己的 handler 也挂在<b>同一个 dom</b> 上、
+    且<b>先注册</b>，后加的 listener 跑在它之后，那时 <code>preventDefault</code> 已经晚了（新段落已经插进去了）。<br>
+    ② 用 <code>editor.use()</code> 在 <b>create 之后</b>补注册 —— 实测 <code>handleKeyDown</code> 拦住了 Enter
+    （md 没新增段落），但<b>回调没跑</b>（发送次数 0）。改到创建链 <code>.use()</code> 里就对了。<br>
+    ⇒ 正解：<code>.use(makeEnterPlugin(() =&gt; editor.action(getMarkdown()), onSend, mode))</code> ——
+    工厂在 <code>.use()</code> 时执行、<code>handleKeyDown</code> 运行时才调，闭包引用 editor 是安全的。<br>
+    <b>验过的四条</b>：聊天 Enter=发送（md 不新增段落）· Shift+Enter=换行不发送 ·
+    笔记 Enter=换行 · Cmd+Enter=发送。
+  </span>
+</li>
+<li>
+  <b><code>KeyboardEvent</code> 的 <code>keyCode</code> 在 Chrome 里只读，构造参数传了会丢</b>
+  <span class="why">
+    而 ProseMirror 的 <code>keyName()</code> 恰恰按 <code>keyCode</code> 查表
+    ⇒ 合成 keydown 到不了 keymap。<br>
+    ⇒ 必须 <code>Object.defineProperty(ev, 'keyCode', {get: () => 8})</code> 强写。
+    （这是测试设施的坑，不是产品的坑，但不知道会白折腾半小时。）
+  </span>
+</li>
+</ol>
+</div>
+
+<!-- ══════════ §6 未验 ══════════ -->
+<h2><span class="n">06</span> 没验的（明确交出去）</h2>
+<div class="card">
+<ul class="plain">
+  <li><b>真实 IME</b> —— 中文输入法选字时按回车。WKWebView 有已知 bug（WebKit #165004：<code>compositionend</code> 早于 Enter keydown，<code>e.isComposing</code> 已是 false）。ides 的解法是手动维护 composing 标志 + <code>keyCode === 229</code> 双保险，可直接抄。<b>这条必须人肉验</b>。</li>
+  <li><b><code>file://</code> 图片能不能显示</b> —— 原型里只用了 data URL。真机要看 Tauri <code>assetProtocol</code> 的 scope 配了没、<code>convertFileSrc</code> 转出来的 URL 对不对。<b>这是唯一能决定「图片退化成卡片」的一条，优先验。</b></li>
+  <li><b>左／右箭头穿越卡片</b> —— 靠浏览器默认行为，合成 keydown 驱动不了，只能人肉。</li>
+  <li><b>拖拽文件进编辑器</b> —— 完全没测。</li>
+  <li><b>Svelte 集成</b> —— Milkdown 是命令式 API，Svelte 是声明式，要一层适配。⚠️ 它不是受控组件：文档状态在它自己手里，所以 <code>onSend(text)</code> 要改成「从 <code>getMarkdown()</code> 取一次值再发」，<b>md 字符串仍是唯一真相</b>（正好符合「状态不能只活在组件里」）。</li>
+  <li><b><code>assetProtocol</code> 的 scope 该多大</b> —— ides 配的是 <code>["**"]</code>，等于放开<b>整盘</b> asset 读取。legion 要不要收紧到 cwd + 临时目录，是个待拍的独立问题。</li>
+</ul>
+</div>
+
+<!-- ══════════ §7 落地路径 ══════════ -->
+<h2><span class="n">07</span> 落地路径</h2>
+<p class="lede">建议分两步，别一步到位 —— 一步到位的话光标或撤销栈一出问题，往回退很痛，而且三处同时坏分不清是谁的。</p>
+
+<div class="card">
+  <h3 style="margin-top:0">第一步：三处换同一个组件，行为仍是纯文本</h3>
+  <p style="color:var(--text-2);margin-bottom:6px">
+    抽 <code>MarkdownInput.svelte</code>，替换掉：<br>
+    · 聊天 <code>ChatPane.svelte</code> 的 <code>&lt;textarea rows=4&gt;</code><br>
+    · Todo 新建 <code>TodoPanel.svelte</code> 的 <code>.compose input</code><br>
+    · 笔记 <code>TodoDrawer.svelte</code> 的 <code>.d-input textarea</code>
+  </p>
+  <p style="color:var(--text-3);font-size:12.5px;margin:0">
+    风险极低，马上能验。现状的证据：<code>TodoPanel</code> 的 CSS 注释里写着
+    「聊天那边是 <code>.input{border:0;background:transparent}</code> + <code>.round.send</code>，这里照抄」——
+    <b>靠注释同步三份样式，就是该抽组件最硬的凭证</b>。
+  </p>
+</div>
+
+<div class="card">
+  <h3 style="margin-top:0">第二步：内联附件</h3>
+  <p style="color:var(--text-2);margin-bottom:0">
+    <code>attachment</code> 节点 + NodeView 卡片 + <code>remark</code> 类型改写 + 智能粘贴 + Tauri 剪贴板命令。
+    代码就是本页 <code>&lt;script&gt;</code> 里那一份，已验证可跑。
+  </p>
+</div>
+
+<div class="card flat">
+  <b style="color:var(--text-2);font-size:12.5px">一个要拍板的语义问题</b>
+  <p style="color:var(--text-3);font-size:12.5px;margin:8px 0 0">
+    md 里用 <code>![名](路径)</code>（图片语法）而不是 <code>[名](路径)</code>（链接语法）。<br>
+    理由：<code>![]()</code> 本来就是 <b>inline 原子节点</b>，ProseMirror 天生支持，卡片 / 光标穿越 / 整卡删除全免费；
+    <code>[]()</code> 是 <b>mark</b>（包在文字上的样式），做卡片很别扭。<br>
+    <b>代价</b>：PDF 用 <code>![]()</code> 语义略歪，看起来像图片。跟 Obsidian 的 <code>![[file.pdf]]</code> 是同一个思路（表示<b>嵌入</b>）。
+  </p>
+</div>
+
+<div style="margin-top:44px;padding-top:18px;border-top:1px solid var(--border-soft);color:var(--text-5);font-size:11.5px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px">
+  <span>docs/design/feature/rich-editor/v1-inline-attachment-input.html</span>
+  <span>阿呆 · 2026-10-22 · 毛胚</span>
+</div>
+
+</div><!-- /.page -->
+
+<script type="module">
+/* ══════════════════════════════════════════════════════════════
+   Milkdown 从 esm.sh 取 —— 单文件自包含、双击就能跑、不需要构建
+   ⚠️ 需要联网。离线看静态部分（§0–§7）不受影响。
+   ══════════════════════════════════════════════════════════════ */
+const CDN = "https://esm.sh/@milkdown/kit@7.22.3";
+
+let Milkdown;
+try {
+  const [core, commonmarkMod, listenerMod, historyMod, clipboardMod,
+         cursorMod, trailingMod, utilsMod, stateMod, viewMod, cmdsMod] = await Promise.all([
+    import(`${CDN}/core`),
+    import(`${CDN}/preset/commonmark`),
+    import(`${CDN}/plugin/listener`),
+    import(`${CDN}/plugin/history`),
+    import(`${CDN}/plugin/clipboard`),
+    import(`${CDN}/plugin/cursor`),
+    import(`${CDN}/plugin/trailing`),
+    import(`${CDN}/utils`),
+    import(`${CDN}/prose/state`),
+    import(`${CDN}/prose/view`),
+    import(`${CDN}/prose/commands`),
+  ]);
+  Milkdown = { core, commonmarkMod, listenerMod, historyMod, clipboardMod,
+               cursorMod, trailingMod, utilsMod, stateMod, viewMod, cmdsMod };
+} catch (e) {
+  document.querySelectorAll(".box .content").forEach(el => {
+    el.innerHTML = `<div style="padding:12px 0;color:var(--danger);font-size:12.5px">
+      ⚠️ Milkdown 加载失败（需要联网）：${String(e.message || e).slice(0,120)}<br>
+      静态设计说明仍可阅读，但原型跑不起来。</div>`;
+  });
+  throw e;
+}
+
+const { Editor, rootCtx, defaultValueCtx, editorViewCtx } = Milkdown.core;
+const { commonmark } = Milkdown.commonmarkMod;
+const { listener, listenerCtx } = Milkdown.listenerMod;
+const { history } = Milkdown.historyMod;
+const { clipboard } = Milkdown.clipboardMod;
+const { cursor } = Milkdown.cursorMod;
+const { trailing } = Milkdown.trailingMod;
+const { $nodeSchema, $view, $prose, $remark, getMarkdown, replaceAll } = Milkdown.utilsMod;
+const { Plugin, PluginKey, Selection } = Milkdown.stateMod;
+const { Decoration, DecorationSet } = Milkdown.viewMod;
+
+/* ── 判据：什么算图片 ─────────────────────────────── */
+const IMAGE_EXT = new Set(["png","jpg","jpeg","gif","webp","svg","bmp","avif","ico"]);
+function isImagePath(p) {
+  const s = (p ?? "").trim();
+  // ⚠️ 坑 P2：data URL 没有扩展名，要看 MIME
+  if (s.startsWith("data:")) {
+    const mime = s.slice(5).split(/[;,]/)[0];
+    return mime.startsWith("image/");
+  }
+  const clean = s.split(/[?#]/)[0];
+  return IMAGE_EXT.has(clean.slice(clean.lastIndexOf(".") + 1).toLowerCase());
+}
+
+/* ── 自定义 inline 附件节点 ───────────────────────── */
+const attachmentSchema = $nodeSchema("attachment", () => ({
+  inline: true,          // ⭐ 真 inline
+  group: "inline",
+  atom: true,            // ⭐ 整体一个原子
+  selectable: true,
+  draggable: true,
+  marks: "",
+  attrs: {
+    name: { default: "" },
+    href: { default: "" },
+    size: { default: "" },
+  },
+  parseDOM: [{
+    tag: "span[data-attachment]",
+    getAttrs: (dom) => ({
+      name: dom.getAttribute("data-name") || "",
+      href: dom.getAttribute("data-href") || "",
+      size: dom.getAttribute("data-size") || "",
+    }),
+  }],
+  toDOM: (node) => ["span", {
+    "data-attachment": "",
+    "data-name": node.attrs.name,
+    "data-href": node.attrs.href,
+    "data-size": node.attrs.size,
+  }],
+  parseMarkdown: {
+    // ⚠️ 坑 P1：这里只能 match 已经被 remark 改好的 type，抢不过内置 image
+    match: (node) => node.type === "attachment",
+    runner: (state, node, type) => {
+      state.addNode(type, {
+        name: node.alt || "",
+        href: node.url || "",
+        size: "",
+      });
+    },
+  },
+  toMarkdown: {
+    match: (node) => node.type.name === "attachment",
+    runner: (state, node) => {
+      state.addNode("image", undefined, undefined, {
+        url: node.attrs.href,
+        alt: node.attrs.name,
+        title: "",
+      });
+    },
+  },
+}));
+
+/* ── 坑 P1 的正解：在 remark 层改 AST ─────────────── */
+const remarkAttachment = $remark("remark-attachment", () => () => (ast) => {
+  const walk = (node) => {
+    if (!node || typeof node !== "object") return;
+    if (node.type === "image" && !isImagePath(node.url ?? "")) {
+      node.type = "attachment";
+    }
+    if (Array.isArray(node.children)) node.children.forEach(walk);
+  };
+  walk(ast);
+});
+
+/* ── 卡片长相 ─────────────────────────────────────── */
+const EXT_COLOR = {
+  pdf:"#e0483f", dxf:"#3b7ddd", dwg:"#3b7ddd", doc:"#2b579a", docx:"#2b579a",
+  xls:"#217346", xlsx:"#217346", zip:"#8a6d3b", md:"#5a5a63", txt:"#6a6a72",
+  json:"#c47c00", csv:"#217346", ppt:"#d24726", pptx:"#d24726",
+};
+
+const attachmentView = $view(attachmentSchema.node, () => (node) => {
+  const { name, href, size } = node.attrs;
+  const ext = ((name || href).split(".").pop() || "").toLowerCase();
+  const color = EXT_COLOR[ext] || "#8b8b90";
+
+  const dom = document.createElement("span");
+  dom.className = "att";
+  dom.title = href;
+
+  const ico = document.createElement("span");
+  ico.className = "ico";
+  ico.style.background = color;
+  ico.textContent = (ext.slice(0,4) || "FILE").toUpperCase();
+
+  const meta = document.createElement("span");
+  meta.className = "meta";
+  const nm = document.createElement("span");
+  nm.className = "nm";
+  nm.textContent = name || (href.split("/").pop() || "未命名");
+  meta.appendChild(nm);
+  if (size) {
+    const sz = document.createElement("span");
+    sz.className = "sz";
+    sz.textContent = size;
+    meta.appendChild(sz);
+  }
+
+  dom.append(ico, meta);
+  return { dom };
+});
+
+/* ── placeholder ──────────────────────────────────── */
+const placeholderPlugin = $prose(() => new Plugin({
+  key: new PluginKey("ph"),
+  props: {
+    decorations(state) {
+      const { doc } = state;
+      if (doc.childCount !== 1) return null;
+      const first = doc.firstChild;
+      if (!first || first.type.name !== "paragraph" || first.content.size > 0) return null;
+      return DecorationSet.create(doc, [
+        Decoration.node(0, first.nodeSize, {
+          "data-placeholder": "输入内容，或粘贴 / 拖入文件…",
+        }),
+      ]);
+    },
+  },
+}));
+
+/* ── 智能粘贴：单条路径 ⇒ 卡片 ─────────────────────── */
+function asFilePath(text) {
+  const t = (text ?? "").trim();
+  if (!t || t.length > 1024 || /\n/.test(t)) return null;
+  const isPath = t.startsWith("/") || t.startsWith("~/") ||
+                 t.startsWith("file://") || /^[A-Za-z]:[\\/]/.test(t);
+  return isPath ? t.replace(/^file:\/\//, "") : null;
+}
+
+function makeSmartPaste(api) {
+  return $prose(() => new Plugin({
+    props: {
+      handlePaste(view, event) {
+        const dt = event.clipboardData;
+        if (!dt) return false;
+        if ((dt.files ?? []).length) return true;  // 真文件交给 Tauri 那层
+
+        const path = asFilePath(dt.getData("text/plain"));
+        if (!path) return false;
+
+        const name = path.split(/[\\/]/).pop() || path;
+        if (isImagePath(path)) api.insertImage({ src: path, alt: name });
+        else api.insertAttachment({ name, href: path });
+        return true;
+      },
+    },
+  }));
+}
+
+/* ══════════════════════════════════════════════════
+   ⭐ 组件工厂 —— 三处共用这一份
+   opts: { mount, minH, maxH, placeholder, onSend, sendLabel }
+   ══════════════════════════════════════════════════ */
+async function createMarkdownInput(opts) {
+  const mountEl = opts.mount.querySelector(".content");
+  const inner = document.createElement("div");
+  mountEl.appendChild(inner);
+
+  const mdPanel = document.getElementById(opts.mdOut);
+  const mdBody = mdPanel.querySelector(".body");
+  const mdLen = mdPanel.querySelector(".len");
+
+  // 每实例一个唯一 id，避免 rootCtx 撞车
+  const rootId = `md-${Math.random().toString(36).slice(2, 8)}`;
+  inner.id = rootId;
+
+  let editor;
+  const api = {
+    insertAttachment({ name, href, size = "" }) {
+      editor.action((ctx) => {
+        const type = attachmentSchema.type(ctx);
+        const node = type.create({ name, href, size });
+        const view = ctx.get(editorViewCtx);
+        view.dispatch(view.state.tr.replaceSelectionWith(node).scrollIntoView());
+        view.focus();
+      });
+    },
+    insertImage({ src, alt = "" }) {
+      editor.action((ctx) => {
+        const view = ctx.get(editorViewCtx);
+        const node = view.state.schema.nodes.image.create({ src, alt, title: "" });
+        view.dispatch(view.state.tr.replaceSelectionWith(node).scrollIntoView());
+        view.focus();
+      });
+    },
+    getMd: () => editor.action(getMarkdown()),
+    focus: () => editor.action((ctx) => ctx.get(editorViewCtx).focus()),
+  };
+
+  editor = await Editor.make()
+    .config((ctx) => {
+      ctx.set(rootCtx, `#${rootId}`);
+      ctx.set(defaultValueCtx, "");
+      ctx.get(listenerCtx).markdownUpdated((_, md) => {
+        const v = md.trim();
+        mdBody.textContent = v || "(空)";
+        mdBody.classList.toggle("empty", !v);
+        mdLen.textContent = v ? `${md.length} 字符` : "";
+        // 空内容时发送按钮变灰（能推导的别存状态）
+        const sendBtn = opts.mount.querySelector('[data-act="send"]');
+        if (sendBtn) sendBtn.disabled = !v;
+      });
+    })
+    .use(commonmark)
+    .use(remarkAttachment)
+    .use(attachmentSchema)
+    .use(attachmentView)
+    .use(placeholderPlugin)
+    .use(makeSmartPaste(api))
+    /* ⚠️ Enter 必须在这里注册（创建链），不能事后 editor.use() ——
+       plugin 工厂在 .use() 时执行，而 handleKeyDown 是运行时才调，
+       所以闭包里引用 editor 是安全的（那时它已赋值）。 */
+    .use(makeEnterPlugin(() => editor.action(getMarkdown()), opts.onSend, opts.enter))
+    .use(history)
+    .use(clipboard)
+    .use(cursor)
+    .use(trailing)
+    .use(listener)
+    .create();
+
+  /* ── 工具栏接线 ── */
+  opts.mount.querySelectorAll("[data-act]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const act = btn.dataset.act;
+      if (act === "file") {
+        // 真机上这里是 Tauri dialog；原型给个示例路径
+        api.insertAttachment({
+          name: "合页总图.pdf",
+          href: "/Users/x/Desktop/合页总图.pdf",
+          size: "429.6K",
+        });
+      } else if (act === "image") {
+        api.insertImage({ src: makePngDataUrl(), alt: "截图" });
+      } else if (act === "send") {
+        const md = api.getMd().trim();
+        if (md) opts.onSend(md);
+      }
+    });
+  });
+
+  // 初始按钮态
+  const sb = opts.mount.querySelector('[data-act="send"]');
+  if (sb) sb.disabled = true;
+
+  return api;
+}
+
+function makeEnterPlugin(getMd, onSend, mode) {
+  return $prose(() => new Plugin({
+    props: {
+      handleKeyDown(view, e) {
+        if (e.key !== "Enter") return false;
+        if (mode === "send") {
+          if (e.shiftKey) return false;            // Shift+Enter 换行
+          // ⚠️ 真机必须排除 IME 选字回车：WKWebView 的 e.isComposing 不可靠，
+          //    要接 ides 那套「手动 composing 标志 + keyCode === 229」双保险
+          if (e.isComposing || e.keyCode === 229) return false;
+          e.preventDefault();
+          const md = getMd().trim();
+          if (md) onSend(md);
+          return true;
+        }
+        if (mode === "submit") {
+          if (!(e.metaKey || e.ctrlKey)) return false;   // Enter 换行，Cmd+Enter 提交
+          e.preventDefault();
+          const md = getMd().trim();
+          if (md) onSend(md);
+          return true;
+        }
+        return false;
+      },
+    },
+  }));
+}
+
+
+
+function makePngDataUrl() {
+  const c = document.createElement("canvas");
+  c.width = 120; c.height = 80;
+  const g = c.getContext("2d");
+  g.fillStyle = "#e0483f"; g.fillRect(0, 0, 120, 80);
+  g.fillStyle = "#fff"; g.font = "15px sans-serif"; g.fillText("IMG", 44, 46);
+  return c.toDataURL("image/png");
+}
+
+/* ══════════════════════════════════════════════════
+   三个实例 —— 差异只有 enter 行为 / 尺寸 / 文案
+   ══════════════════════════════════════════════════ */
+const confirmMd = (label) => (md) => {
+  alert(`【${label}】将提交这段 md：\n\n${md}`);
+};
+
+const inputs = await Promise.all([
+  createMarkdownInput({
+    mount: document.getElementById("box-chat"),
+    mdOut: "md-chat",
+    enter: "send",
+    onSend: confirmMd("聊天发送"),
+  }),
+  createMarkdownInput({
+    mount: document.getElementById("box-todo"),
+    mdOut: "md-todo",
+    enter: "send",
+    onSend: confirmMd("新建 todo"),
+  }),
+  createMarkdownInput({
+    mount: document.getElementById("box-note"),
+    mdOut: "md-note",
+    enter: "submit",
+    onSend: confirmMd("记笔记"),
+  }),
+]);
+
+/* 给聊天框预置一个「微信同款混排」，打开就能看见效果 */
+inputs[0].insertAttachment({
+  name: "合页总图.pdf",
+  href: "/Users/x/Desktop/合页总图.pdf",
+  size: "429.6K",
+});
+
+/* ══════════════════════════════════════════════════
+   主题切换
+   ══════════════════════════════════════════════════ */
+document.querySelectorAll("[data-theme-set]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const v = btn.dataset.themeSet;
+    document.body.dataset.theme = v;
+    document.documentElement.style.colorScheme =
+      v === "auto" ? "light dark" : v;
+    document.querySelectorAll("[data-theme-set]").forEach(b =>
+      b.classList.toggle("on", b === btn));
+  });
+});
+
+/* 预研用：暴露给自动化测试 */
+window.__pre = { inputs };
+</script>
+</body>
+</html>

@@ -30,7 +30,9 @@ docs/design/
     ├── voice-visualizer/      #   AI 声音可视化小样墙（已选型）
     ├── ego-network/           #   EGO 关系网（试验未采用）
     ├── docviewer/             #   文档查看器（legion_show）
-    └── email/                 #   邮箱客户端（md 作前端层）
+    ├── email/                 #   邮箱客户端（md 作前端层）
+    ├── todo-tool/             #   todo 的平台工具接口（接口设计稿）
+    └── rich-editor/           #   富文本输入框（内联附件，可跑原型）
 ```
 
 ## 规矩
@@ -251,7 +253,7 @@ v1 更早。三份都留档不删（版本只增不改）。
 > `feature/onboarding/` · `voice-visualizer/` · `ego-network/` 由 **er·迹** 出稿（2026-10-16）；  
 > `feature/tool-narrative/` 由 **小月** 出稿（2026-10-15）；  
 > `feature/email/` 由 **小月** 出稿（2026-10-19）；  
-> `feature/todo-tool/` 由**阿呆**出稿（2026-10-21）。稿子右上角有署名，以稿内为准。
+> `feature/todo-tool/` · `feature/rich-editor/` 由**阿呆**出稿（2026-10-21 / 10-22）。稿子右上角有署名，以稿内为准。
 
 ### 3.1 `onboarding/` —— 启动 / 入驻 ⭐ 已定稿
 
@@ -377,6 +379,74 @@ v1 更早。三份都留档不删（版本只增不改）。
 - **明确不给**：`empty_trash`（不可逆）· 列表/分组管理 ×6（用户自己管）· 改/删笔记（因果链事实）· 关键字搜索 · 排序变体。
 - **三个缺口**：① `TodoQuery` 没有 assignee 筛选项（`my` 做不出来）② `ToolDescriptor` 没有 `input_schema`
   ③ tool 执行体（`legion-ides`）还不存在 ⇒ 身份注入无处可落。
+
+### 3.8 `rich-editor/` —— 富文本输入框（内联附件）
+
+**一句话**：一个 markdown 文本结构编辑器，**取代「input-form + form-data」**。
+附件不是表单字段，是**内容的一部分** —— 插进去的就是那个真实文件的路径。
+
+| 编号 | 日期 | 主题 | 状态 |
+|---|---|---|---|
+| [v1](./feature/rich-editor/v1-inline-attachment-input.html) | 2026-10-22 | ⭐ **内联附件输入框**：图片/文件卡片与文字**混排同一行**（微信效果）+ md 是唯一真相 + **可跑原型**（Milkdown，CDN 直取，双击就能跑）+ 判据实测表 + 6 个坑 + 未验清单 | 毛胚 · 待煊过定稿 |
+
+> ⚠️ **这一稿不是静态图，是能真跑的**：`file://` 直接打开，Milkdown 从 `esm.sh` 取（需联网）。
+> 离线也行 —— 静态部分（结论 / 判据 / 坑）照读，只是原型跑不起来。
+
+**这一稿定了什么：**
+
+- ⭐⭐ **它是「三处共用同一个组件」，不是「聊天框改一下」**：聊天 / todo 新建 / 笔记三处
+  本质是同一个东西，差异只有 `min-height` / `Enter 行为` / `placeholder` 三处。
+  （证据：`TodoPanel.svelte` 的 CSS 注释写着「聊天那边是 `.input{...}` + `.round.send`，这里照抄」
+  —— **靠注释同步三份样式，就是该抽组件最硬的凭证**）
+- ⭐⭐ **「md 是数据，卡片是渲染」**：存盘存 `![合页总图.pdf](/Users/x/Desktop/合页总图.pdf)`，
+  编辑器把它画成卡片 ⇒ **存储层 / IPC 契约 / db schema 一个字不用改**。
+- ⭐⭐ **取代的是「契约」不是「UI」**：form-data 里文件是字段（后端要 `File[]`）；
+  md 里文件是内容（后端只收一段 md）。对 agent 的收益：**读那个路径就行**，不需要专门附件 API ——
+  跟它读代码、读文档是同一个动作。
+- ⭐ **不用落盘、不用复制**（煊 2026-10-22 拍）：点是 `＋` 选文件、往光标处插一条超链，事情就结束了。
+  「文件落到哪」这个问题**根本不存在**（我第一版默认了「先上传再引用」，是 form-data 思路的残留）。
+- ⭐ **要允许失效，更要显式失效**：引用原文件、不复制。文件删了链接就断 ——
+  **这是要的**：copy 制造的是**静默失效**（副本还在，agent 拿着旧副本当依据还以为有据），
+  链接断了 agent 就该反问「东西没了」。
+- ⭐ **判据修正**：我原先估「一周起 + ProseMirror 裸用」→ 实测 **2–3 天 + Milkdown 直接用**
+  （核心能力**半天**跑通）。理由：`![]()` 在 markdown 里本来就是 inline 原子节点，ProseMirror 天生支持。
+- ⚠️ **写稿时暴露的一条设计判据**：todo 框锁死 `38px`（「单行」）塞进 40px 卡片会被裁掉
+  ⇒ **高度一律用 `min-height` 不用固定 `height`**。「单行」是**空态观感**，不是固定高度。
+
+**六个坑（全有实测证据，详见稿内 §5）：**
+
+| # | 坑 | 正解 |
+|---|---|---|
+| P1 | Milkdown 的 schema 匹配**不看 `priority`**（按 `schema.nodes` key 顺序取第一个） | **在 remark 层改 AST** 的 type |
+| P2 | `isImagePath` 只认扩展名 ⇒ `data:image/png;base64,…` 被误判成文件卡片 | `data:` 开头改看 MIME |
+| P3 | `selectNodeBackward` 传了 view 时读**真实 DOM 光标**，不是 PM position ⇒ 程序设 selection 会**假阴性** | 用 `caretRangeFromPoint()` 设真实 DOM 光标 |
+| P4 | `execCommand` 后 PM 异步同步，紧接着 dispatch 的 tr 基于旧 state ⇒ 覆盖刚输入的文字（**假 bug**） | 每步之间等一等、读回验证 |
+| P5 | Enter 用 `view.dom.addEventListener` 拦不住（PM 的 handler 先注册）；用 `editor.use()` 事后补注册 ⇒ **能拦但回调不跑** | **必须在创建链 `.use()` 里注册 `handleKeyDown`** |
+| P6 | `KeyboardEvent.keyCode` 在 Chrome 里只读，构造参数会丢；PM 的 `keyName()` 恰按 keyCode 查表 | `Object.defineProperty` 强写（测试设施的坑） |
+
+**Enter 行为（实测四条全过）**：聊天 `Enter`=发送（md 不新增段落）· `Shift+Enter`=换行 ·
+笔记 `Enter`=换行 · `Cmd+Enter`=发送。⚠️ 真机还要排除 IME 选字回车（`keyCode === 229`）。
+
+**没验的（明确交出去）：**
+
+- **真实 IME**（WKWebView #165004：`compositionend` 早于 Enter keydown）—— 合成事件测不了，必须人肉
+- ⚠️ **`file://` 本地图片能不能显示** —— 原型只用了 data URL；真机靠 Tauri `assetProtocol` + `convertFileSrc`。
+  **这是唯一能决定「图片退化成卡片」的一条，优先验**
+- 左／右箭头穿越卡片 · 拖拽文件进编辑器
+- **Svelte 集成**：Milkdown 不是受控组件（文档状态在它自己手里）⇒ `onSend(text)` 要改成
+  「从 `getMarkdown()` 取一次值再发」。**md 字符串仍是唯一真相**（正合「状态不能只活在组件里」）
+- ⚠️ `assetProtocol` 的 scope 该多大：ides 配 `["**"]` = 放开**整盘**读；legion 要不要收紧到 cwd + 临时目录，**待拍**
+
+> 参照实现：`ides` 的 `read_clipboard_files` / `read_clipboard_image`（`clipboard-rs` + `tempfile.keep()`）
+> 已把「拿到剪贴板里文件的路径」这条路走通，**卡片是新的部分，取路径那半可以照抄**。
+> ⚠️ macOS WKWebView 原生粘贴图片会自己写 `/var/folders/…/.tmpXXXX.png`，**路径不给 JS** ⇒ 必须自己读剪贴板。
+
+**落地建议（分两步，别一步到位）：**
+
+1. **三处换同一个组件，行为仍是纯文本** —— 风险极低，马上能验
+2. **加内联附件** —— 节点 + NodeView + remark 改写 + 智能粘贴 + Tauri 剪贴板
+
+> ⚠️ 一步到位的话，光标或撤销栈一出问题往回退很痛，而且**三处同时坏分不清是谁的**。
 
 
 ## 4. 旧号 → 新号映射（2026-10-17 整理，一次性）
