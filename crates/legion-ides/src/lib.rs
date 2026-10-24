@@ -23,5 +23,7 @@
 pub mod assembly;
 pub mod chat_adapter;
 
-pub use assembly::{assemble_agent, memory_db_path, open_memory, spawn_runtime, Assembled};
+pub use assembly::{
+    assemble_agent, memory_db_path, open_memory, open_memory_in_ram, spawn_runtime, Assembled,
+};
 pub use chat_adapter::ChatAdapter;

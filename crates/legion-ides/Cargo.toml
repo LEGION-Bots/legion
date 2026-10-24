@@ -16,33 +16,23 @@ anyhow = "1"
 # ⚠️ URL 用 http：本机 443 不通、80 通（2026-10-23 实测）。
 #    详见 ides-core/docs/downstream-integration.md「非 Windows / 匿名 http 场景」。
 #
-# 当前 rev = 953186a（2026-10-24）
+# 当前 rev = bcbec8c（2026-10-24）
 #   9a96fe3 → d2fc1a6：hook 接口改形状（正是 legion 加平台 hook 要用的）
 #     · with_hooks 从「替换整个表」改成「合并」—— 旧语义会静默冲掉记忆 hook
 #     · Hooks::add 从 &mut self 改成 &self —— Arc<Agent> 建好之后可热拔插
 #     · system prompt 分块，tag 由 core 自动加（自己拼 tag 会双层嵌套且不报错）
-#   d2fc1a6 → 953186a：补 gnm re-export（8 个类型改从 ides_core::gnm 拿）
-#   上游实测：353 tests / exit 0。
-ides-core = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "953186af1054840740d5f437f8417a91097bba71" }
+#   d2fc1a6 → 953186a：补 8 个 gnm 类型 re-export（按「签名里的类型」数的）
+#   953186a → bcbec8c：补 RedbStore + InMemoryStore（按「能实例化」数的）
+#     ⭐ 这条是 legion 提的需求：只有 Store trait 没法凭空造 Arc<dyn Store>，
+#        能落盘的实现必须可达，否则下游只能再拉一条 ides-gnm（依赖泄漏）。
+#     ⇒ 依赖少一条，要同步的 rev 从 3 个降到 2 个（ides-core / ides-llm-chat）。
+#   上游实测：353 tests / exit 0；clippy --all-features -D warnings = 0。
+ides-core = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "bcbec8c6bc6fcac1fdc23c39a15d5d61b93a57bb" }
 
 # ⚠️ 引它就必须在 **workspace 根** 有 [patch.crates-io] async-openai，否则编译失败。
 # ⚠️ rev 必须与 ides-core 完全相同 —— 否则 cargo 会拉两份，类型对不上。
-ides-llm-chat = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "953186af1054840740d5f437f8417a91097bba71" }
+ides-llm-chat = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "bcbec8c6bc6fcac1fdc23c39a15d5d61b93a57bb" }
 
-# ⚠️ 为什么还得多一条 ides-gnm（2026-10-24 实测，不是照抄）：
-#
-#   953186a 补的 8 个 re-export 是按「**公开面签名里的类型**」数的 ——
-#   `ides_core::gnm` 里有 Store trait，但**没有 RedbStore**（唯一落盘的实现）。
-#   而 GnmMemory::with_entity_personas 要的是 `Arc<dyn Store>`，
-#   不落盘就只能用 InMemoryStore —— 那不是 legion 要的。
-#
-#   证据：连 ides-core 自己的官方范本都得直连
-#         `ides-llm-chat/examples/gnm_demo.rs:44`
-#         use ides_gnm::storage::{MemoryQuery, RedbStore, Store};
-#
-#   ⇒ 签名齐了 ≠ 下游跑得起来。这条已报上游（等它把 RedbStore 也放进 ides_core::gnm）。
-# ⚠️ rev 同样必须一致。
-ides-gnm = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "953186af1054840740d5f437f8417a91097bba71" }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }

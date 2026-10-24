@@ -19,8 +19,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
+use ides_core::gnm::RedbStore;
 use ides_core::{Agent, AgentRuntime, GnmMemory, LlmClient};
-use ides_gnm::storage::RedbStore;
 
 use crate::chat_adapter::ChatAdapter;
 
@@ -74,11 +74,34 @@ pub fn open_memory(db_path: impl AsRef<Path>, llm: Arc<dyn LlmClient>) -> Result
 
     // ③ 记忆本体（store 与 chat 都是注入，GnmMemory 不认识路径也不认识具体 LLM）
     let memory = GnmMemory::with_entity_personas(
-        Arc::new(store) as Arc<dyn ides_gnm::storage::Store>,
+        Arc::new(store) as Arc<dyn ides_core::gnm::Store>,
         Arc::new(ChatAdapter(llm)),
     );
 
     Ok(Arc::new(memory))
+}
+
+/// 同上，但用**内存存储**（不落盘）。
+///
+/// # 什么时候用它
+///
+/// **验装配链 ≠ 验落盘**，是两件事：
+///
+/// | 你要验的 | 用哪个 |
+/// |---|---|
+/// | 类型接得上、hook 装得进、召回语义对不对 | ⭐ 这个（快、无磁盘残留、无需清理） |
+/// | 重启后记忆还在不在 | [`open_memory`]（必须真 redb） |
+///
+/// ⚠️ 别用它去验「落盘」—— 内存存储**永远不会写文件**，
+/// 那种测试会假装通过，而实际什么都没落。
+/// （这就是「测量工具不对」的典型：用错了尺子，量出来还是个数。）
+pub fn open_memory_in_ram(llm: Arc<dyn LlmClient>) -> Arc<GnmMemory> {
+    let store = ides_core::gnm::InMemoryStore::new();
+    let memory = GnmMemory::with_entity_personas(
+        Arc::new(store) as Arc<dyn ides_core::gnm::Store>,
+        Arc::new(ChatAdapter(llm)),
+    );
+    Arc::new(memory)
 }
 
 /// 组装一个带记忆的 agent。

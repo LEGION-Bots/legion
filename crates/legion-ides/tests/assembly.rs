@@ -18,7 +18,7 @@ use async_trait::async_trait;
 use ides_core::hook::Stage;
 use ides_core::{FakeLlm, Hook, Memory, TurnCtx};
 
-use legion_ides::{assemble_agent, memory_db_path, open_memory};
+use legion_ides::{assemble_agent, memory_db_path, open_memory, open_memory_in_ram};
 
 /// 测试用的假 hook：只记「我被调了几次」。
 struct CountingHook {
@@ -62,12 +62,10 @@ fn memory_db_path_is_one_per_profile() {
 
 #[tokio::test]
 async fn memory_recall_on_empty_db_is_ok_none() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = memory_db_path(dir.path());
-
-    // ① 空目录也能建库（父目录自动创建）
-    let memory = open_memory(&db, fake_llm()).expect("空目录应当能建库");
-    assert!(db.exists(), "库文件应当在磁盘上真的出现了");
+    // ⭐ 这条验的是「召回语义」，不是「落盘」⇒ 用内存存储就够。
+    //    分开的好处：磁盘那条路径单独由 real_llm_end_to_end_writes_memory 守，
+    //    这条不为它付 tempfile 的开销和清理责任。
+    let memory = open_memory_in_ram(fake_llm());
 
     // ② 空库召回 = Ok(None)，**不是 Err**
     //    ⚠️ 这条是语义断言：调用方要能区分「召回空」和「召回失败」。
@@ -81,8 +79,8 @@ async fn memory_recall_on_empty_db_is_ok_none() {
 
 #[tokio::test]
 async fn hooks_are_hot_swappable_without_clobbering_memory() {
-    let dir = tempfile::tempdir().unwrap();
-    let memory = open_memory(memory_db_path(dir.path()), fake_llm()).unwrap();
+    // ⭐ 同样只验 hook 装配，不验磁盘 ⇒ 内存存储。
+    let memory = open_memory_in_ram(fake_llm());
 
     let assembled = assemble_agent(fake_llm(), "测试用 system prompt", memory);
 

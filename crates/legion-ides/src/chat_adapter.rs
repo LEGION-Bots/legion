@@ -37,7 +37,7 @@ impl std::fmt::Debug for ChatAdapter {
 }
 
 #[async_trait]
-impl ides_gnm::chat::Chat for ChatAdapter {
+impl ides_core::gnm::Chat for ChatAdapter {
     async fn chat(&self, system: &str, user: &str) -> anyhow::Result<String> {
         let msgs = vec![Message::system(system), Message::user(user)];
         // ⚠️ 工具传空：gnm 提炼是纯文本任务，见模块注释。
