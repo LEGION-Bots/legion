@@ -16,7 +16,7 @@ use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
 
 use legion_core::domain::agent::{AgentEvent as LegionEvent, AgentSpec, HostError};
-use legion_core::{AgentEventSink, AgentHost, WorkbenchMount};
+use legion_core::{AgentEventSink, AgentHost, CredentialSource, WorkbenchMount};
 
 use legion_ides::IdesAgentHost;
 
@@ -160,18 +160,25 @@ fn tool_events_are_translated() {
 /// 真 DeepSeek 端到端 —— 没 key 就跳过（不 fail）。
 #[test]
 fn real_llm_end_to_end_via_host() {
-    if std::env::var("IDES_API_KEY")
-        .map(|k| k.is_empty())
-        .unwrap_or(true)
-    {
-        eprintln!("⏭  跳过：没配 IDES_API_KEY（这条要真 LLM）");
+    // ⚠️ **必须先用 FakeAccount 问一次**，别直接读 env。
+    //
+    //   `FakeAccount::new()` 才会去加载 `.env`（往进程环境注入）。
+    //   如果先 `std::env::var(...)` 判断、后构造 FakeAccount，
+    //   判断那一刻 `.env` 还没加载 ⇒ **永远跳过**，dotenv 等于白做。
+    //   （2026-10-24 实测踩到：加了 dotenv 之后测试还是跳的。）
+    //
+    //   ⭐ 而且「能问到凭据吗」比「环境变量在不在」语义更准 ——
+    //      它同时覆盖了「没配」和「配了但 base_url 空」两种情况。
+    let account = legion_ides::FakeAccount::new();
+    if let Err(e) = account.llm_credentials() {
+        eprintln!("⏭  跳过：{e}（这条要真 LLM）");
         return;
     }
 
     let dir = tempfile::tempdir().unwrap();
     let spec = spec_in(dir.path(), "real");
 
-    let host = IdesAgentHost::new().expect("建 host");
+    let host = IdesAgentHost::new(Arc::new(account)).expect("建 host");
     let handle = host.create(&spec).expect("create");
 
     let deltas: RefCell<Vec<String>> = RefCell::new(Vec::new());

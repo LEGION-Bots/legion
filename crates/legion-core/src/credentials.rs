@@ -1,0 +1,133 @@
+//! **凭据从哪来** —— 平台域的能力，用 trait 表达，不碰具体实现。
+//!
+//! # 为什么单独一层
+//!
+//! 同一个问题「`api_key` / `base_url` 从哪拿」，三个阶段的答案完全不同：
+//!
+//! | 场景 | 从哪来 | 谁实现 |
+//! |---|---|---|
+//! | 本地开发 / 测试 | `.env` 文件 | `FakeAccount`（在 legion-ides） |
+//! | 生产 | 云服务登录下发（new-api 临时 sk） | `DgcAccount`（在账号适配器） |
+//!
+//! ⇒ **组装方只认 trait，不认来源。** 换来源不动装配逻辑。
+//!
+//! # ⚠️ 两条硬约束（都来自 tckm.ten 的机制说明）
+//!
+//! 1. **不落盘** —— key 是登录态下发的**临时** sk，进程关掉就失效。
+//!    ⇒ 只有内存持有，**任何磁盘文件里都不该出现**（包括 `config.toml`、profile 目录）。
+//! 2. **不缓存跨进程** —— 下次起来重新登录、重新取。
+//!
+//! 为什么这两条要紧：`config.toml` 在 **agent 的房间**里（agent 能读自己的 profile）。
+//! 凭据是**物业**的东西（平台的），agent 结构上不该碰到。
+//!
+//! # ⭐ 一个附带的好处：测试不用真 key
+//!
+//! host 只认 `Arc<dyn CredentialSource>` ⇒ 测试塞个假的就能验完整装配链，
+//! 不联网、不花钱、不需要环境变量。
+//! （判据：**能靠替身验的，别押在外部服务上**。）
+
+use std::fmt;
+
+/// 一次请求要用的凭据。
+///
+/// ⚠️ 刻意**不含 `model`** —— 模型是 agent 级的选择（profile / 前端持久化），
+/// 凭据是**平台级**的（登录态给的）。两者生命周期和归属都不同，混在一起会分叉。
+#[derive(Clone, PartialEq, Eq)]
+pub struct LlmCredentials {
+    /// 上游网关的令牌。
+    ///
+    /// ⚠️ 生产环境里这是 **new-api 发的临时 sk**，不是上游供应商的真 key ——
+    /// 它带额度上限和模型限制，泄露损失可控、可吊销。
+    pub api_key: String,
+    /// 网关地址（生产由云服务下发，不是用户填的）。
+    pub base_url: String,
+}
+
+/// ⚠️ **手写 `Debug` 遮蔽 key** —— 防止「日志里打出凭据」这类事故。
+///
+/// 这是**结构性防护**：只要用 `{:?}`，密钥永远显示成 `sk-…abcd`。
+/// 靠「记得别打日志」是拦不住的（迟早有人打）。
+impl fmt::Debug for LlmCredentials {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LlmCredentials")
+            .field("api_key", &mask(&self.api_key))
+            .field("base_url", &self.base_url)
+            .finish()
+    }
+}
+
+/// 只露尾巴 `sk-…abcd`，中间全遮。
+///
+/// ⚠️ 别「只露前 8 位」—— 有些 key 前缀是固定的（如 `sk-proj-`），
+/// 露前缀等于没遮。**露尾巴**才能让人认出是哪个 key，又不泄露内容。
+fn mask(secret: &str) -> String {
+    let chars: Vec<char> = secret.chars().collect();
+    if chars.len() <= 8 {
+        return "****".to_string();
+    }
+    let head: String = chars[..3].iter().collect();
+    let tail: String = chars[chars.len() - 4..].iter().collect();
+    format!("{head}…{tail}")
+}
+
+/// 取凭据时出的错。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CredentialError {
+    /// 没登录（生产）/ 没配 `.env`（开发）。
+    NotAvailable(String),
+    /// 取凭据的过程本身失败（网络、云服务返回错误）。
+    Failed(String),
+}
+
+impl fmt::Display for CredentialError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotAvailable(why) => write!(f, "拿不到凭据：{why}"),
+            Self::Failed(why) => write!(f, "取凭据失败：{why}"),
+        }
+    }
+}
+
+impl std::error::Error for CredentialError {}
+
+/// **凭据从哪来** —— 组装方只问这一句，不关心谁回答。
+///
+/// ⚠️ 每次 `create` 都会问一次（**不缓存**）——
+/// 因为生产环境的 key 是登录态下发的临时令牌，缓存就等于用过期凭据。
+/// 「每次问一次」的开销是内存读，可以忽略。
+pub trait CredentialSource: Send + Sync {
+    fn llm_credentials(&self) -> Result<LlmCredentials, CredentialError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_never_reveals_the_key() {
+        let c = LlmCredentials {
+            api_key: "sk-1234567890abcdefghij".into(),
+            base_url: "https://api.example.com".into(),
+        };
+        let shown = format!("{c:?}");
+
+        assert!(
+            !shown.contains("1234567890"),
+            "Debug 输出泄露了 key 正文：{shown}"
+        );
+        // 尾巴 4 位 = "ghij"（`sk-1234567890abcdefghij` 的最后 4 个字符）
+        assert!(shown.contains("ghij"), "应当露出尾巴便于辨认：{shown}");
+    }
+
+    #[test]
+    fn short_secrets_are_fully_masked() {
+        let c = LlmCredentials {
+            api_key: "abc".into(),
+            base_url: "u".into(),
+        };
+        assert!(
+            !format!("{c:?}").contains("abc"),
+            "短 key 应当整个遮掉（露头露尾就没剩什么了）"
+        );
+    }
+}

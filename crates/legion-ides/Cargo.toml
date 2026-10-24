@@ -57,6 +57,16 @@ ides-core = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-f
 # ⚠️ rev 必须与 ides-core 完全相同 —— 否则 cargo 会拉两份，类型对不上。
 ides-llm-chat = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "695308ce84eba904bfd3f900c23bc3a68d1d268b" }
 
+# ⚠️ 只在 `FakeAccount` 里用（开发/测试读 .env）。
+#
+#   **生产不走这条** —— 生产用 `DgcAccount` 走云服务登录态下发。
+#   而且这不是靠 `if` 判断，是**结构上**保证：
+#   `FakeAccount` 是唯一 import dotenvy 的类型，生产路径里根本不构造它，
+#   所以 `.env` 加载这件事在生产里**不可能发生**。
+#
+#   ⚠️ 反过来，靠 `if cfg!(debug_assertions) { dotenv() }` 是**判断式禁用** ——
+#      一旦有人漏判一次就漏了。结构式禁用漏不了。
+dotenvy = "0.15"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }

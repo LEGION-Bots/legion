@@ -53,6 +53,11 @@ pub mod document;
 pub mod domain;
 pub mod fs_profile_store;
 pub mod mcp;
+/// ⭐ **凭据从哪来** —— trait 表达，不碰具体实现（同 [`ports`] 的手法）。
+///
+/// 判据：同一句「拿 api_key / base_url」，开发（`.env`）和生产（云服务下发）
+/// 答案完全不同 ⇒ 组装方只认 trait，不认来源。
+pub mod credentials;
 pub mod ports;
 
 /// ⭐ **持久化层** —— 两个原语，就这两个（`docs/arch/v6-persistence.html`）。
@@ -98,6 +103,7 @@ pub use domain::mcp::{
     UiResource,
 };
 pub use domain::toolset::PlatformToolset;
+pub use credentials::{CredentialError, CredentialSource, LlmCredentials};
 pub use domain::{AgentProfile, ProfileError};
 pub use fs_profile_store::FsProfileStore;
 pub use mcp::{McpClient, McpManager};

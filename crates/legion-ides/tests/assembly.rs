@@ -135,16 +135,20 @@ async fn hooks_are_hot_swappable_without_clobbering_memory() {
 
 #[tokio::test]
 async fn real_llm_end_to_end_writes_memory() {
-    // ⚠️ 没 key 就跳过，**不 fail** —— 这条验的是外部服务，不该卡住本地开发。
-    let Ok(api_key) = std::env::var("IDES_API_KEY") else {
-        eprintln!("⏭  跳过：没配 IDES_API_KEY（这条要真 LLM）");
-        return;
+    // ⚠️ 没凭据就跳过，**不 fail** —— 这条验的是外部服务，不该卡住本地开发。
+    //
+    // ⚠️ 必须**先问 FakeAccount**（它才会加载 `.env`），不能先读 env 再构造 ——
+    //    见 `tests/host.rs` 里那段说明（2026-10-24 实测踩到）。
+    use legion_core::CredentialSource;
+    let account = legion_ides::FakeAccount::new();
+    let creds = match account.llm_credentials() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("⏭  跳过：{e}（这条要真 LLM）");
+            return;
+        }
     };
-    if api_key.is_empty() {
-        eprintln!("⏭  跳过：IDES_API_KEY 是空的");
-        return;
-    }
-    let base_url = std::env::var("IDES_BASE_URL").unwrap_or_default();
+    let (api_key, base_url) = (creds.api_key, creds.base_url);
     let model = std::env::var("IDES_MODEL").unwrap_or_else(|_| "deepseek-chat".into());
 
     let chat = Arc::new(

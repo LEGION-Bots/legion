@@ -156,6 +156,11 @@ type LlmFactory =
 pub struct IdesAgentHost {
     rt: tokio::runtime::Runtime,
     agents: Mutex<HashMap<String, Entry>>,
+    /// 造 LLM client 的工厂。
+    ///
+    /// ⚠️ 凭据来源**不单独存字段**，它被这个工厂闭包捕获了 ——
+    /// 因为凭据的唯一用途就是「造 client」，没有别的地方要用它。
+    /// 多存一份字段只会变成「两个地方都持有凭据」。
     llm_factory: Box<LlmFactory>,
 }
 
@@ -163,8 +168,10 @@ impl IdesAgentHost {
     /// 建一个 host（内部持有一个 tokio runtime，供异步的 ides 侧跑）。
     ///
     /// LLM 客户端**从环境读**（`IDES_API_KEY` / `IDES_BASE_URL` / `IDES_MODEL`）。
-    pub fn new() -> Result<Self, HostError> {
-        Self::with_llm_factory(build_llm)
+    pub fn new(credentials: Arc<dyn legion_core::CredentialSource>) -> Result<Self, HostError> {
+        Self::with_credentials_and_factory(credentials, |creds, spec, role| {
+            build_llm(creds, spec, role)
+        })
     }
 
     /// 用自定义的 LLM 工厂建 host（测试用：换成 `FakeLlm` 就不联网、不花钱）。
@@ -179,15 +186,41 @@ impl IdesAgentHost {
             + Sync
             + 'static,
     {
+        // 测试用：给了工厂就不再需要凭据（工厂自己造 client）。
+        // ⚠️ 用一个「永远报错」的凭据来源 —— 如果谁不小心走到真路径，
+        //    会立刻看到明确错误，而不是静默用了一个假的。
+        Self::with_credentials_and_factory(
+            Arc::new(crate::account::NeverUsedCredentials),
+            move |_creds, spec, role| factory(spec, role),
+        )
+    }
+
+    /// 用指定的凭据来源 + 工厂建 host。
+    pub fn with_credentials_and_factory<F>(
+        credentials: Arc<dyn legion_core::CredentialSource>,
+        factory: F,
+    ) -> Result<Self, HostError>
+    where
+        F: Fn(
+                &dyn legion_core::CredentialSource,
+                &AgentSpec,
+                LlmRole,
+            ) -> Result<Arc<dyn ides_core::LlmClient>, HostError>
+            + Send
+            + Sync
+            + 'static,
+    {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
             .build()
             .map_err(|e| HostError::Kernel(format!("建 tokio runtime 失败: {e}")))?;
+        // 工厂需要读凭据，但 `Arc` 又要留在结构体里 —— 各留一份 clone。
+        let creds_for_factory = credentials.clone();
         Ok(Self {
             rt,
             agents: Mutex::new(HashMap::new()),
-            llm_factory: Box::new(factory),
+            llm_factory: Box::new(move |spec, role| factory(&*creds_for_factory, spec, role)),
         })
     }
 
@@ -391,15 +424,32 @@ impl AgentHost for IdesAgentHost {
 ///
 /// TODO: 等 ides-core 提供「从 config 建 client」，这里换成读 `spec.config`。
 ///       在那之前 env 是唯一可行路径 —— 把它写在这里，比藏在别处好找。
-fn build_llm(spec: &AgentSpec, role: LlmRole) -> Result<Arc<dyn ides_core::LlmClient>, HostError> {
+fn build_llm(
+    credentials: &dyn legion_core::CredentialSource,
+    spec: &AgentSpec,
+    role: LlmRole,
+) -> Result<Arc<dyn ides_core::LlmClient>, HostError> {
     // ⭐ 走上游导出的 `types` 模块 —— 不再直接依赖 async-openai。
     // （`695308c` 补的；之前那个缺口让我多引了一条依赖，现已删除。）
     use ides_llm_chat::types::ReasoningEffort;
     use ides_llm_chat::ChatConfig;
 
-    let key = std::env::var("IDES_API_KEY")
-        .map_err(|_| HostError::Kernel("没配 IDES_API_KEY（见 .env.example）".into()))?;
-    let base = std::env::var("IDES_BASE_URL").unwrap_or_default();
+    // ⭐ 凭据从 `CredentialSource` 拿 —— **不在这里读 env**。
+    //
+    //   这是「凭据是物业的，不是房间的」那条的落地：
+    //   组装方只问「凭据是什么」，不问「它从哪来」。
+    //   开发时是 `FakeAccount`（读 .env），生产是 `DgcAccount`（云服务下发）。
+    //
+    // ⚠️ 每次 create 都问一次，**不缓存** —— 生产的 key 是临时令牌，
+    //    缓存等于用过期凭据。
+    let creds = credentials
+        .llm_credentials()
+        .map_err(|e| HostError::Kernel(format!("拿不到 LLM 凭据: {e}")))?;
+    let (key, base) = (creds.api_key, creds.base_url);
+
+    // ⚠️ 模型是 **agent 级**选择，不是凭据（生命周期和归属都不同）。
+    //    现在还没有 profile 承载它，先用平台默认（env）。
+    //    TODO: 等 `AgentSpec` 有 model 字段，改成 `spec.model.unwrap_or(默认)`。
     let model = std::env::var("IDES_MODEL").unwrap_or_else(|_| "deepseek-chat".into());
 
     let cfg = match role {

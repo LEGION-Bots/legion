@@ -20,10 +20,12 @@
 //!
 //! 详见 `tests/`（探针从 `/tmp/legion-multiagent-probe` 搬来，2026-10-24）。
 
+pub mod account;
 pub mod assembly;
 pub mod chat_adapter;
 pub mod host;
 
+pub use account::FakeAccount;
 pub use assembly::{
     assemble_agent, assemble_streaming, memory_db_path, open_memory, open_memory_in_ram,
     spawn_runtime, Assembled, LlmRole,
