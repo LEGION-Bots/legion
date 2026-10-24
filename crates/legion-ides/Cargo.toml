@@ -21,46 +21,41 @@ legion-core = { path = "../legion-core" }
 #    （legion-core 故意不引 tokio —— 它的契约是纯同步的，桥只存在于适配层。）
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 
-# ⚠️ 为什么 legion 要直接依赖 async-openai（2026-10-24）
-#
-#   `ides_llm_chat::ChatConfig::with_reasoning_effort(effort: ReasoningEffort)`
-#   的**参数类型没被 re-export**：
-#     · ides-llm-chat/src/lib.rs 只导 `ChatClient, ChatConfig`
-#     · ides-core 里 0 处
-#   ⇒ 下游（外部 crate）拿不到 `ReasoningEffort`，那个方法就**调不了**。
-#
-#   而 shi 给的范本里直接写 `ReasoningEffort::Low` —— 那是**在 ides-core 仓库内**
-#   写 example（能 use async_openai），下游照抄会编译失败。
-#
-#   ⇒ 已提需求给上游：`ides_llm_chat` 里加一行
-#       `pub use async_openai::types::chat::ReasoningEffort;`
-#     等他补了，**这一条依赖就可以删掉**（跟 ides-gnm 那次一样）。
-#
-# ⚠️ 版本号写 "0.41" 让 **workspace 根** 的 [patch.crates-io] 接管 ——
-#    别在这里自己写 git URL，否则跟 patch 的源不一致会拉两份。
-async-openai = "0.41"
 # ⚠️ rev 写死到 40 位 hash —— 上游是活的（2026-10-23 一晚 10 个 commit），
 #    写 branch 会让「今天能编、明天不能编」随机发生。
 #    升级是显式动作：改 hash → 跑本 crate 的测试 → 绿了才提交。
 # ⚠️ URL 用 http：本机 443 不通、80 通（2026-10-23 实测）。
 #    详见 ides-core/docs/downstream-integration.md「非 Windows / 匿名 http 场景」。
 #
-# 当前 rev = bcbec8c（2026-10-24）
+# 当前 rev = 695308c（2026-10-24），按时间顺序：
+#
 #   9a96fe3 → d2fc1a6：hook 接口改形状（正是 legion 加平台 hook 要用的）
 #     · with_hooks 从「替换整个表」改成「合并」—— 旧语义会静默冲掉记忆 hook
 #     · Hooks::add 从 &mut self 改成 &self —— Arc<Agent> 建好之后可热拔插
 #     · system prompt 分块，tag 由 core 自动加（自己拼 tag 会双层嵌套且不报错）
+#
 #   d2fc1a6 → 953186a：补 8 个 gnm 类型 re-export（按「签名里的类型」数的）
+#
 #   953186a → bcbec8c：补 RedbStore + InMemoryStore（按「能实例化」数的）
-#     ⭐ 这条是 legion 提的需求：只有 Store trait 没法凭空造 Arc<dyn Store>，
-#        能落盘的实现必须可达，否则下游只能再拉一条 ides-gnm（依赖泄漏）。
-#     ⇒ 依赖少一条，要同步的 rev 从 3 个降到 2 个（ides-core / ides-llm-chat）。
-#   上游实测：353 tests / exit 0；clippy --all-features -D warnings = 0。
-ides-core = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "86bfd5cd9dc0abc0ff1db4c198a03c41a8d3d186" }
+#     ⭐ legion 提的需求：只有 Store trait 没法凭空造 Arc<dyn Store>，
+#        能落盘的实现必须可达，否则下游只能再拉一条 ides-gnm。
+#     ⇒ 依赖少一条。
+#
+#   bcbec8c → 86bfd5c：补 with_reasoning_effort / with_thinking / with_json_schema
+#     ⭐ 提炼器 effort 定案（两个 client），详见 assembly.rs 的 LlmRole。
+#
+#   86bfd5c → 695308c：导出 types 模块
+#        ChatThinking / ChatThinkingType / ReasoningEffort / ResponseFormat
+#     ⭐ 也是 legion 提的需求：with_reasoning_effort 的**参数类型**没导出，
+#        下游为调那个方法只能直接依赖 async-openai。
+#     ⇒ async-openai 依赖已删（现在只剩它的传递依赖）。
+#
+#   上游实测（695308c）：357 tests / exit 0；clippy 0 warning。
+ides-core = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "695308ce84eba904bfd3f900c23bc3a68d1d268b" }
 
 # ⚠️ 引它就必须在 **workspace 根** 有 [patch.crates-io] async-openai，否则编译失败。
 # ⚠️ rev 必须与 ides-core 完全相同 —— 否则 cargo 会拉两份，类型对不上。
-ides-llm-chat = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "86bfd5cd9dc0abc0ff1db4c198a03c41a8d3d186" }
+ides-llm-chat = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "695308ce84eba904bfd3f900c23bc3a68d1d268b" }
 
 
 [dev-dependencies]

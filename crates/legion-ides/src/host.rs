@@ -392,7 +392,9 @@ impl AgentHost for IdesAgentHost {
 /// TODO: 等 ides-core 提供「从 config 建 client」，这里换成读 `spec.config`。
 ///       在那之前 env 是唯一可行路径 —— 把它写在这里，比藏在别处好找。
 fn build_llm(spec: &AgentSpec, role: LlmRole) -> Result<Arc<dyn ides_core::LlmClient>, HostError> {
-    use async_openai::types::chat::ReasoningEffort;
+    // ⭐ 走上游导出的 `types` 模块 —— 不再直接依赖 async-openai。
+    // （`695308c` 补的；之前那个缺口让我多引了一条依赖，现已删除。）
+    use ides_llm_chat::types::ReasoningEffort;
     use ides_llm_chat::ChatConfig;
 
     let key = std::env::var("IDES_API_KEY")
