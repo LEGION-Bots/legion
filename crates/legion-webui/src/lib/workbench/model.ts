@@ -172,9 +172,15 @@ export function toAgent(profile: DiscoveredAgent): Agent {
 /**
  * 头像文字：取名字的**第一个字**（中文）或前两个字符（拉丁字母）。
  *
- * 为什么派生而不存：`id` 和 `name` 是唯一事实源，
- * 头像只是它的**渲染**。存一份就等于给同一个东西开第二个事实源，
- * 改名字时就会不同步。
+ * 为什么**派生**而不存：
+ *
+ * ① `name` 本身**不是独立字段** —— 它就是 profile 目录名（= agent id），
+ *    见 AGENTS.md「`profile 目录名` = `agent id`」。所以头像也没有独立的源。
+ * ② 存一份头像字符串 = 给同一个东西开第二个事实源，两边迟早不同步。
+ *
+ * ⚠️ 别指望这里"支持改名"：**id 不可改**（id 已经进了记忆，
+ * agent 醒来第一条记忆就是拿目录名自我介绍的）。将来若加「昵称」，
+ * 那是**记忆层/显示层**的另一个字段，不是改这里的输入。
  */
 export function avatarOf(name: string): string {
   if (!name) return "?";
