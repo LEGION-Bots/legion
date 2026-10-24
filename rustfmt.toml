@@ -1,0 +1,46 @@
+# legion 的格式规则 —— **显式固定，不靠"我记得默认是多少"**
+#
+# ⭐ 为什么要有这个文件（2026-10-24 实测的教训）
+#
+#   我跑了一次 `cargo fmt -p legion-core`，结果**改动了 40 个文件、1196 行** ——
+#   而那些绝大多数是别人写的代码（todo.rs / mcp/client.rs / logging.rs …）。
+#   根因不是「配置不一致」，是**这套代码从来没跑过格式化**：
+#     · git log 里一条 fmt 提交都没有
+#     · 还有 8 行用 Tab 缩进
+#     · 有 4 行超长（有人为了中文对齐手工调过缩进）
+#
+#   ⇒ 有了这个文件，「按什么规则格式」是**写下来的**，不是各人环境里的默认值。
+#
+# ⚠️ 但它解决不了「已经不一致的 161 处」—— 那需要跑一次全量 fmt（见 README/issue）。
+#
+# ⚠️ 只写 **stable 支持的**选项。nightly-only 的（如 `group_imports` /
+#    `imports_granularity` / `format_code_in_doc_comments`）在 stable 上会被忽略并警告，
+#    团队里有人用 stable 就等于「配了不生效」，比不配更误导。
+
+edition = "2021"
+
+# ⭐ 这一条是**防漂移**的核心：
+#    rustfmt 的默认风格会随 edition 变（2024 edition 用新的 style edition）。
+#    写死 2021 ⇒ 将来有人把 crate 升到 edition 2024，格式**不会**跟着变，
+#    避免「升个 edition 就产生几千行格式化 diff」。
+#
+#    ⚠️ 实测对照（2026-10-24，rustfmt 1.9.0-stable）：
+#        style_edition=2021 → 161 hunk / 1196 行
+#        style_edition=2024 → 192 hunk / 1332 行   ← 现在切过去只会更乱
+style_edition = "2021"
+
+# 下面的值 = 当前默认。**写出来是为了锁住**，不是为了改。
+max_width = 100
+hard_tabs = false
+tab_spaces = 4
+newline_style = "Unix"
+use_small_heuristics = "Default"
+
+# ⚠️ 有意**不**设的东西，以及为什么：
+#
+#   reorder_imports / reorder_modules （默认 true）
+#       —— 保持默认。但注意：它只在**同一组**内重排，不会跨空行重排，
+#          所以有人用空行分组 import 的习惯不会被破坏。
+#
+#   format_strings （默认 false）
+#       —— 不设 true。代码里有大量中文长字符串，强拆会破坏可读性。
