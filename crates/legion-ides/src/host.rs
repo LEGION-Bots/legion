@@ -121,6 +121,11 @@ impl ides_core::event::EventSink for Emitter {
 
 /// 一个已创建 agent 的运行态。
 struct Entry {
+    /// 这个 agent 的房间（`AgentSpec.home` 的副本）。
+    ///
+    /// ⚠️ 存下来是为了**检测重复**：两个 agent 用同一个 home 会抢 `memory.redb`
+    /// 的文件锁。`spec` 本身传完就没留，所以得自己记一份。
+    home: std::path::PathBuf,
     agent: Arc<Agent>,
     emitter: Arc<Emitter>,
     /// 后台维护循环（记忆提炼）。
@@ -180,6 +185,19 @@ impl IdesAgentHost {
         })
     }
 
+    /// 有没有别的 agent 已经占了这个 home？
+    ///
+    /// 判据用**路径相等**（不做 canonify）：
+    /// 同一个 `AgentSpec.home` 字面值重复已经能拦住真实错误；
+    /// canonify 会碰磁盘（O(n) 次 syscall）且对不存在的路径会失败。
+    fn same_home_agent(&self, spec: &AgentSpec) -> Option<String> {
+        let guard = self.lock();
+        guard
+            .iter()
+            .find(|(id, e)| id.as_str() != spec.id && e.home == spec.home)
+            .map(|(id, _)| id.clone())
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Entry>> {
         // ⚠️ 用 `unwrap_or_else(|e| e.into_inner())` 而不是 `unwrap()`：
         //    某个线程 panic 带着锁死了，不该让整个 host 跟着不可用
@@ -196,7 +214,29 @@ impl AgentHost for IdesAgentHost {
         // ── ① LLM：经工厂拿（默认从 env 读；测试可注入 FakeLlm）──
         let llm = (self.llm_factory)(spec)?;
 
-        // ── ② 记忆库：<home>/memory.redb ──
+        // ── ② 防御：同一个 home 不能给两个 agent ──
+        //
+        // ⚠️ home 是「房间」，里面有 `memory.redb`，而 redb **有文件锁**：
+        //    第二个 agent 用同一个 home 会报
+        //    `Database already open. Cannot acquire lock.`
+        //
+        //    那句话对「两个 agent 共用一个房间」这个错误**毫无解释力** ——
+        //    用户/开发者看到只会以为「库坏了」。
+        //    ⇒ 在这里先拦一道，把错误说成人话。
+        //
+        //    （2026-10-24 我自己写测试时就撞了这个，当时的报错完全没提「共用 home」。）
+        if let Some(dup) = self.same_home_agent(spec) {
+            return Err(HostError::Kernel(format!(
+                "agent「{}」和「{}」用了同一个 home（{}）。\
+                 一个 home 只能给一个 agent —— 里面是 memory.redb，redb 有文件锁，\
+                 共用会在第二次打开时失败。给每个 agent 一个独立目录。",
+                spec.id,
+                dup,
+                spec.home.display()
+            )));
+        }
+
+        // ── ③ 记忆库：<home>/memory.redb ──
         //
         // ⚠️ 用 `spec.home` 而不是自己去算 `~/.legion/profiles/<id>` ——
         //    home 是**契约给的**，由平台决定（可能被测试指到临时目录）。
@@ -240,6 +280,7 @@ impl AgentHost for IdesAgentHost {
         self.lock().insert(
             spec.id.clone(),
             Entry {
+                home: spec.home.clone(),
                 agent: assembled.agent,
                 emitter,
                 _maintenance: maintenance,
