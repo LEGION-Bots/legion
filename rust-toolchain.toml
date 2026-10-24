@@ -1,0 +1,34 @@
+# legion 的工具链版本 —— **锁死 1.99.0**
+#
+# ⭐ 为什么必须锁（2026-10-24）
+#
+#   `.gitea/workflows/fmt.yaml` 里 CI 装的是 **1.99.0**（rustfmt 1.10.0）。
+#   本机如果跑别的版本，`cargo fmt --check` 可能「本地绿、CI 红」——
+#   而代码一行没改。
+#
+#   rustfmt 的默认风格随版本漂（1.9 → 1.10 已经变过，2024 style edition 又是一次）。
+#   只锁 `rustfmt.toml` 的 `style_edition` **不够** —— 那只锁「风格档位」，
+#   不锁「rustfmt 程序的版本」。
+#
+# ⚠️ 两份配置的分工（别混）
+#
+#   | 文件 | 锁什么 |
+#   |---|---|
+#   | `rustfmt.toml`        | **怎么格式化**（max_width / style_edition …） |
+#   | `rust-toolchain.toml` | **用哪个版本的 rustfmt 来格式化** |
+#
+#   两个都锁，本地和 CI 才**结构上不可能**不一致。
+#
+# ⚠️ 升级步骤（必须一起做，别只改一头）
+#
+#   1. 改这里 + `.gitea/workflows/fmt.yaml` 的 `dtolnay/rust-toolchain@X`
+#   2. 本地 `cargo fmt --all` 看有没有新差异
+#   3. 有差异就单独一笔格式化提交（别混功能改动）
+#   4. 顺手更新这份注释里的版本号
+
+[toolchain]
+channel = "1.99.0"
+
+# 四件套：rustc / cargo 由 channel 决定，这两个必须显式列出，
+# 否则 `rustup` 只装 rustc，`cargo fmt` / `cargo clippy` 会报缺组件。
+components = ["rustfmt", "clippy"]
