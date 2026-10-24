@@ -16,7 +16,10 @@ use legion_core::domain::toolset::PlatformToolset;
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let only = args.iter().position(|a| a == "--name").and_then(|i| args.get(i + 1));
+    let only = args
+        .iter()
+        .position(|a| a == "--name")
+        .and_then(|i| args.get(i + 1));
 
     let ts = PlatformToolset::legion_default();
     let tools = ts.tools();

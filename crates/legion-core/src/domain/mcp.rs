@@ -183,7 +183,11 @@ mod tests {
     use super::*;
 
     fn res(uri: &str) -> ResourceRef {
-        ResourceRef { uri: uri.into(), mime: None, name: None }
+        ResourceRef {
+            uri: uri.into(),
+            mime: None,
+            name: None,
+        }
     }
 
     /// ⭐ `is_ui()` 是 **D11 责任②的判据** —— 它认错，host 就会把

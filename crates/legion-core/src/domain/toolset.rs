@@ -178,5 +178,3 @@ impl PlatformToolset {
         self.tools.is_empty()
     }
 }
-
-

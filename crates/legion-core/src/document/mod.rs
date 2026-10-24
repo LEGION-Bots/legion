@@ -407,7 +407,10 @@ pub enum DocError {
     /// 文件打不开 / 不是 PDF
     Open(String),
     /// 页码越界
-    BadPage { page: u32, pages: u32 },
+    BadPage {
+        page: u32,
+        pages: u32,
+    },
     /// 没有任何有效矩形
     NoRects,
     /// 外部浏览器窗口开不起来（找不到浏览器 / 启动失败 / CDP 超时）

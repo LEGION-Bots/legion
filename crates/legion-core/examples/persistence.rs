@@ -19,17 +19,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let detected = Roots::detect();
     println!("① 检测到的两棵树");
     println!("   机器资产  data      = {}", detected.data().display());
-    println!("   用户资产  documents = {}", detected.documents().display());
+    println!(
+        "   用户资产  documents = {}",
+        detected.documents().display()
+    );
     println!();
     println!("   派生路径：");
     println!("     legion_db        = {}", detected.legion_db().display());
     println!("     profiles         = {}", detected.profiles().display());
-    println!("     profile(adai)    = {}", detected.profile("adai").display());
-    println!("     build_dir(adai)  = {}", detected.build_dir("adai").display());
-    println!("     attachments      = {}", detected.attachments().display());
+    println!(
+        "     profile(adai)    = {}",
+        detected.profile("adai").display()
+    );
+    println!(
+        "     build_dir(adai)  = {}",
+        detected.build_dir("adai").display()
+    );
+    println!(
+        "     attachments      = {}",
+        detected.attachments().display()
+    );
     println!("     cron             = {}", detected.cron().display());
     println!("     library          = {}", detected.library().display());
-    println!("     workspace(adai)  = {}", detected.workspace("adai").display());
+    println!(
+        "     workspace(adai)  = {}",
+        detected.workspace("adai").display()
+    );
     println!("     skills           = {}", detected.skills().display());
     println!();
 
@@ -100,7 +115,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             [],
         )?;
         let content: String =
-            c.query_row("SELECT content FROM todo WHERE id='demo-1'", [], |r| r.get(0))?;
+            c.query_row("SELECT content FROM todo WHERE id='demo-1'", [], |r| {
+                r.get(0)
+            })?;
         println!("\n⑤ 写读验证：{content}");
         Ok(())
     })?;

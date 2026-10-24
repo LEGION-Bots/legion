@@ -52,9 +52,18 @@ fn main() {
 
     println!("\n=== 2. 各端点 ===");
     for (label, path) in [
-        ("viewer 页面", format!("/doc?file={}&token={}", enc(&target), tok)),
-        ("docMeta", format!("/api/docMeta?file={}&token={}", enc(&target), tok)),
-        ("docBytes", format!("/api/docBytes?file={}&token={}", enc(&target), tok)),
+        (
+            "viewer 页面",
+            format!("/doc?file={}&token={}", enc(&target), tok),
+        ),
+        (
+            "docMeta",
+            format!("/api/docMeta?file={}&token={}", enc(&target), tok),
+        ),
+        (
+            "docBytes",
+            format!("/api/docBytes?file={}&token={}", enc(&target), tok),
+        ),
     ] {
         let (code, len, ctype) = curl(&format!("{base}{path}"));
         println!("  {label:12} → {code}  {len} bytes  {ctype}");
@@ -62,9 +71,18 @@ fn main() {
 
     println!("\n=== 3. 安全闸（这些**必须**被挡）===");
     let cases = [
-        ("无 token", format!("{base}/api/docMeta?file={}", enc(&target))),
-        ("错 token", format!("{base}/api/docMeta?file={}&token=wrong", enc(&target))),
-        ("错 Host（DNS rebinding）", format!("{base}/api/docMeta?file={}&token={}", enc(&target), tok)),
+        (
+            "无 token",
+            format!("{base}/api/docMeta?file={}", enc(&target)),
+        ),
+        (
+            "错 token",
+            format!("{base}/api/docMeta?file={}&token=wrong", enc(&target)),
+        ),
+        (
+            "错 Host（DNS rebinding）",
+            format!("{base}/api/docMeta?file={}&token={}", enc(&target), tok),
+        ),
     ];
     for (i, (label, url)) in cases.iter().enumerate() {
         let extra = if i == 2 {
@@ -84,7 +102,11 @@ fn main() {
         enc(&target),
         tok
     ));
-    for want in ["Referrer-Policy: no-referrer", "X-Frame-Options: DENY", "Cache-Control: no-store"] {
+    for want in [
+        "Referrer-Policy: no-referrer",
+        "X-Frame-Options: DENY",
+        "Cache-Control: no-store",
+    ] {
         let ok = hdrs.to_lowercase().contains(&want.to_lowercase());
         println!("  {} {want}", if ok { "✅" } else { "❌" });
     }
@@ -118,7 +140,14 @@ fn enc(s: &str) -> String {
 
 fn curl(url: &str) -> (String, usize, String) {
     let out = std::process::Command::new("curl")
-        .args(["-s", "-o", "/tmp/ls-body", "-w", "%{http_code}|%{size_download}|%{content_type}", url])
+        .args([
+            "-s",
+            "-o",
+            "/tmp/ls-body",
+            "-w",
+            "%{http_code}|%{size_download}|%{content_type}",
+            url,
+        ])
         .output();
     match out {
         Ok(o) => {
@@ -135,7 +164,13 @@ fn curl(url: &str) -> (String, usize, String) {
 }
 
 fn curl_with(url: &str, extra: &[&str]) -> (String, usize, String) {
-    let mut args = vec!["-s", "-o", "/tmp/ls-body2", "-w", "%{http_code}|%{size_download}|%{content_type}"];
+    let mut args = vec![
+        "-s",
+        "-o",
+        "/tmp/ls-body2",
+        "-w",
+        "%{http_code}|%{size_download}|%{content_type}",
+    ];
     args.extend_from_slice(extra);
     args.push(url);
     let out = std::process::Command::new("curl").args(&args).output();

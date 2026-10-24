@@ -151,8 +151,15 @@ fn create把平台工具也一起交过去() {
     host.create(&一份规格()).unwrap();
 
     let got = host.created.borrow();
-    let names: Vec<&str> = got[0].platform_tools.iter().map(|t| t.name.as_str()).collect();
-    assert!(names.contains(&"legion_theme"), "平台工具没交过去：{names:?}");
+    let names: Vec<&str> = got[0]
+        .platform_tools
+        .iter()
+        .map(|t| t.name.as_str())
+        .collect();
+    assert!(
+        names.contains(&"legion_theme"),
+        "平台工具没交过去：{names:?}"
+    );
 }
 
 #[test]
@@ -169,7 +176,10 @@ fn 平台工具和工作台工具是两列_来源分得开() {
         .map(|t| t.name.as_str())
         .collect();
 
-    assert!(!wb_tools.contains(&"legion_theme"), "平台工具漏进工作台那一列了");
+    assert!(
+        !wb_tools.contains(&"legion_theme"),
+        "平台工具漏进工作台那一列了"
+    );
 
     // ⚠️ 断言**语义**（哪些工具在），不写死数量 ——
     //    数量会随「加一条平台工具」而变，那不是回归，是这个集在长大。
@@ -211,10 +221,20 @@ fn run的过程走信号_终态走返回值() {
     assert_eq!(
         sink.events,
         vec![
-            AgentEvent::Delta { text: "我看看…".into() },
-            AgentEvent::ToolCall { name: "get-time".into(), args: "{}".into() },
-            AgentEvent::ToolResult { name: "get-time".into(), result: "2026-10-14".into() },
-            AgentEvent::Delta { text: "现在是 2026-10-14。".into() },
+            AgentEvent::Delta {
+                text: "我看看…".into()
+            },
+            AgentEvent::ToolCall {
+                name: "get-time".into(),
+                args: "{}".into()
+            },
+            AgentEvent::ToolResult {
+                name: "get-time".into(),
+                result: "2026-10-14".into()
+            },
+            AgentEvent::Delta {
+                text: "现在是 2026-10-14。".into()
+            },
         ]
     );
 }
@@ -239,7 +259,12 @@ fn 事件里没有done和error_终态由返回值表达() {
 
     for e in &sink.events {
         assert!(
-            matches!(e, AgentEvent::Delta { .. } | AgentEvent::ToolCall { .. } | AgentEvent::ToolResult { .. }),
+            matches!(
+                e,
+                AgentEvent::Delta { .. }
+                    | AgentEvent::ToolCall { .. }
+                    | AgentEvent::ToolResult { .. }
+            ),
             "不该出现终态类事件：{e:?}"
         );
     }

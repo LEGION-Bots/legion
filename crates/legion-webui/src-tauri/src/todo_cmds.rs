@@ -110,7 +110,10 @@ pub fn move_todo_list(
     group_id: Option<String>,
 ) -> Result<bool, String> {
     let db = db.get()?;
-    notify_after(&app, todo::move_list(db, &id, group_id.as_deref()).map_err(err))
+    notify_after(
+        &app,
+        todo::move_list(db, &id, group_id.as_deref()).map_err(err),
+    )
 }
 
 /// ⭐ **查条目 —— 唯一的读入口**。
@@ -243,10 +246,7 @@ pub fn trash_todo_lists(db: State<'_, TodoDb>) -> Result<Vec<serde_json::Value>,
 
 /// 清空废纸篓 = **软删除**（标记 `deleted_at`，数据还在）。返回标记了几个列表。
 #[tauri::command]
-pub fn empty_todo_trash(
-    db: State<'_, TodoDb>,
-    app: tauri::AppHandle,
-) -> Result<usize, String> {
+pub fn empty_todo_trash(db: State<'_, TodoDb>, app: tauri::AppHandle) -> Result<usize, String> {
     notify_after(&app, todo::empty_trash(db.get()?).map_err(err))
 }
 
@@ -259,5 +259,3 @@ fn to_json_vec<T: serde::Serialize>(v: Vec<T>) -> Result<Vec<serde_json::Value>,
         .map(|x| serde_json::to_value(x).map_err(err))
         .collect()
 }
-
-

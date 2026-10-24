@@ -20,11 +20,11 @@
 //!
 //! `v1` 一次性把三张表建好。将来加字段走 `v2`（`ALTER TABLE`），**不跳版**。
 
+use super::db::{Db, DbError};
 use super::domain::todo::{
     new_id, now, TodoGroup, TodoGroupNode, TodoItem, TodoItemInput, TodoItemPatch, TodoList,
     TodoListBrief, TodoNote, TodoQuery, TodoStats, TodoStatus, TodoTree,
 };
-use super::db::{Db, DbError};
 use rusqlite::{params, OptionalExtension, Row};
 
 /// schema 版本 —— 加字段时 +1，并在 [`MIGRATIONS`] 里追加一段。
@@ -363,7 +363,8 @@ fn attach_children(c: &rusqlite::Connection, items: &mut [TodoItem]) -> Result<(
         .collect::<std::collections::HashSet<_>>()
         .into_iter()
         .collect();
-    let mut group_name: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut group_name: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
     if !group_ids.is_empty() {
         let gph = vec!["?"; group_ids.len()].join(",");
         let sql = format!("SELECT id, name FROM todo_group WHERE id IN ({gph})");
@@ -406,9 +407,8 @@ pub fn groups(db: &Db) -> Result<Vec<TodoGroup>, DbError> {
         //    但**不该出现在左树里当普通分组画**：左树是"活的东西"的导航，
         //    废纸篓有自己固定的入口（点它内容区切成废纸篓视图）。
         //    不排除的话，用户会看到一个叫 trash 的组，还能往里拖东西。
-        let mut stmt = c.prepare(
-            "SELECT * FROM todo_group WHERE id <> ?1 ORDER BY sort_order, created_at",
-        )?;
+        let mut stmt =
+            c.prepare("SELECT * FROM todo_group WHERE id <> ?1 ORDER BY sort_order, created_at")?;
         let rows = stmt.query_map([TRASH_GROUP_ID], row_to_group)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     })
@@ -537,9 +537,7 @@ pub fn stats(db: &Db) -> Result<TodoStats, DbError> {
             let mut stmt = c.prepare(&format!(
                 "SELECT status, count(*) FROM todo_item WHERE {VISIBLE} GROUP BY status"
             ))?;
-            let rows = stmt.query_map([], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
-            })?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
             for row in rows {
                 let (k, n) = row?;
                 st.by_status.insert(k, n);
@@ -551,9 +549,7 @@ pub fn stats(db: &Db) -> Result<TodoStats, DbError> {
             let mut stmt = c.prepare(&format!(
                 "SELECT coalesce(assignee, ''), count(*) FROM todo_item WHERE {VISIBLE} GROUP BY 1"
             ))?;
-            let rows = stmt.query_map([], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
-            })?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
             for row in rows {
                 let (k, n) = row?;
                 st.by_assignee.insert(k, n);
@@ -631,7 +627,11 @@ pub fn query_items(db: &Db, q: &TodoQuery) -> Result<Vec<TodoItem>, DbError> {
         args.push(Value::Text(list_id.clone()));
     }
     if let Some(starred) = q.starred {
-        wheres.push(if starred { "starred = 1" } else { "starred = 0" });
+        wheres.push(if starred {
+            "starred = 1"
+        } else {
+            "starred = 0"
+        });
     }
     if let Some(has_due) = q.has_due {
         wheres.push(if has_due {
@@ -693,9 +693,9 @@ pub fn query_items(db: &Db, q: &TodoQuery) -> Result<Vec<TodoItem>, DbError> {
 /// 否则会出现「列表里能看到笔记，点开详情就没了」这种灵异现象。
 pub fn item(db: &Db, id: &str) -> Result<Option<TodoItem>, DbError> {
     db.with(|c| {
-        let got: Option<TodoItem> =
-            c.query_row("SELECT * FROM todo_item WHERE id = ?1", [id], row_to_item)
-                .optional()?;
+        let got: Option<TodoItem> = c
+            .query_row("SELECT * FROM todo_item WHERE id = ?1", [id], row_to_item)
+            .optional()?;
         let Some(mut it) = got else {
             return Ok(None);
         };
@@ -892,7 +892,10 @@ pub fn delete_group(db: &Db, id: &str) -> Result<bool, DbError> {
     db.with(|c| {
         // 先把里面的列表放回未分组（ON DELETE SET NULL 也会这么干，
         // 但显式写出来更清楚：这是**有意的行为**，不是外键的副作用）
-        c.execute("UPDATE todo_list SET group_id = NULL WHERE group_id = ?1", [id])?;
+        c.execute(
+            "UPDATE todo_list SET group_id = NULL WHERE group_id = ?1",
+            [id],
+        )?;
         Ok(c.execute("DELETE FROM todo_group WHERE id = ?1", [id])? > 0)
     })
 }
@@ -1153,14 +1156,7 @@ pub fn update_item(db: &Db, id: &str, patch: TodoItemPatch) -> Result<Option<Tod
                 tx.execute(
                     "INSERT INTO todo_note (id, item_id, body, author, created_at, sort_order)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                    params![
-                        new_id(),
-                        id,
-                        input.body,
-                        input.author,
-                        now(),
-                        next_order
-                    ],
+                    params![new_id(), id, input.body, input.author, now(), next_order],
                 )?;
             }
         }
@@ -1304,26 +1300,70 @@ mod tests {
         let other = create_item(&db, input("别人的", None)).unwrap();
         let free = create_item(&db, input("没人的", None)).unwrap();
 
-        update_item(&db, &me.id, TodoItemPatch { assignee: Some("agent:阿呆".into()), ..Default::default() }).unwrap();
-        update_item(&db, &other.id, TodoItemPatch { assignee: Some("agent:小月".into()), ..Default::default() }).unwrap();
+        update_item(
+            &db,
+            &me.id,
+            TodoItemPatch {
+                assignee: Some("agent:阿呆".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        update_item(
+            &db,
+            &other.id,
+            TodoItemPatch {
+                assignee: Some("agent:小月".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
 
         // ① 按人筛
-        let mine = query_items(&db, &TodoQuery { assignee: Some("agent:阿呆".into()), ..Default::default() }).unwrap();
+        let mine = query_items(
+            &db,
+            &TodoQuery {
+                assignee: Some("agent:阿呆".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
         assert_eq!(mine.len(), 1);
         assert_eq!(mine[0].id, me.id);
 
         // ② 跟 assigned 组合：只看某人 + 只要未指派的 ⇒ 空（不打架）
-        let combo = query_items(&db, &TodoQuery {
-            assignee: Some("agent:阿呆".into()),
-            assigned: Some(false),
-            ..Default::default()
-        }).unwrap();
-        assert!(combo.is_empty(), "既有 assignee 又要 assigned=false，必然为空");
+        let combo = query_items(
+            &db,
+            &TodoQuery {
+                assignee: Some("agent:阿呆".into()),
+                assigned: Some(false),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            combo.is_empty(),
+            "既有 assignee 又要 assigned=false，必然为空"
+        );
 
         // ③ 空串不等于未指派（未指派的 assignee 是 NULL，不是 ''）
-        let empty = query_items(&db, &TodoQuery { assignee: Some(String::new()), ..Default::default() }).unwrap();
+        let empty = query_items(
+            &db,
+            &TodoQuery {
+                assignee: Some(String::new()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
         assert!(empty.is_empty(), "空串不该匹配到未指派的条目");
-        let unassigned = query_items(&db, &TodoQuery { assigned: Some(false), ..Default::default() }).unwrap();
+        let unassigned = query_items(
+            &db,
+            &TodoQuery {
+                assigned: Some(false),
+                ..Default::default()
+            },
+        )
+        .unwrap();
         assert_eq!(unassigned.len(), 1);
         assert_eq!(unassigned[0].id, free.id);
     }
@@ -1340,14 +1380,34 @@ mod tests {
         let a = create_item(&db, input("待办甲", None)).unwrap();
         let b = create_item(&db, input("待办乙", None)).unwrap();
         let c = create_item(&db, input("待办丙", None)).unwrap();
-        update_item(&db, &b.id, TodoItemPatch { status: Some(TodoStatus::Doing), assignee: Some("agent:阿呆".into()), ..Default::default() }).unwrap();
-        update_item(&db, &c.id, TodoItemPatch { status: Some(TodoStatus::Done), ..Default::default() }).unwrap();
+        update_item(
+            &db,
+            &b.id,
+            TodoItemPatch {
+                status: Some(TodoStatus::Doing),
+                assignee: Some("agent:阿呆".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        update_item(
+            &db,
+            &c.id,
+            TodoItemPatch {
+                status: Some(TodoStatus::Done),
+                ..Default::default()
+            },
+        )
+        .unwrap();
 
         let st = stats(&db).unwrap();
         assert_eq!(st.total, 3);
         // ① 四种全在
         for k in ["pending", "doing", "done", "cancelled"] {
-            assert!(st.by_status.contains_key(k), "缺状态 {k} —— 调用方就得自己补 0");
+            assert!(
+                st.by_status.contains_key(k),
+                "缺状态 {k} —— 调用方就得自己补 0"
+            );
         }
         assert_eq!(st.by_status["pending"], 1);
         assert_eq!(st.by_status["doing"], 1);
@@ -1363,10 +1423,17 @@ mod tests {
         let before = stats(&db).unwrap().total;
         delete_list(&db, &l.id).unwrap();
         let after = stats(&db).unwrap();
-        assert_eq!(after.total, before - 1, "废纸篓里的列表，其条目不该计入 total");
+        assert_eq!(
+            after.total,
+            before - 1,
+            "废纸篓里的列表，其条目不该计入 total"
+        );
         assert_eq!(after.trash, 1, "废纸篓里应该有 1 个列表");
         assert_eq!(after.lists, 0, "活着列表数不该包含废纸篓里的");
-        assert!(item(&db, &in_trash.id).unwrap().is_some(), "软删除：条目数据还在");
+        assert!(
+            item(&db, &in_trash.id).unwrap().is_some(),
+            "软删除：条目数据还在"
+        );
         let _ = a;
     }
 
@@ -1389,7 +1456,15 @@ mod tests {
         let a = create_item(&db, input("甲", Some(&l_in.id))).unwrap();
         let b = create_item(&db, input("乙", Some(&l_in.id))).unwrap();
         let c = create_item(&db, input("丙", Some(&l_in.id))).unwrap();
-        update_item(&db, &c.id, TodoItemPatch { status: Some(TodoStatus::Done), ..Default::default() }).unwrap();
+        update_item(
+            &db,
+            &c.id,
+            TodoItemPatch {
+                status: Some(TodoStatus::Done),
+                ..Default::default()
+            },
+        )
+        .unwrap();
 
         let t = tree(&db).unwrap();
 
@@ -1400,8 +1475,15 @@ mod tests {
         // ③ 空组照样出现
         let g2 = create_group(&db, "空组").unwrap();
         let t2 = tree(&db).unwrap();
-        let empty = t2.groups.iter().find(|g| g.id == g2.id).expect("空组必须出现");
-        assert!(empty.lists.is_empty(), "空组的 lists 是空数组（正常值，不是没数据）");
+        let empty = t2
+            .groups
+            .iter()
+            .find(|g| g.id == g2.id)
+            .expect("空组必须出现");
+        assert!(
+            empty.lists.is_empty(),
+            "空组的 lists 是空数组（正常值，不是没数据）"
+        );
 
         // ④ openCount 只数未做完
         let g = t2.groups.iter().find(|g| g.id == g1.id).unwrap();
@@ -1411,7 +1493,10 @@ mod tests {
         delete_group(&db, &g1.id).unwrap();
         let t3 = tree(&db).unwrap();
         let names: Vec<&str> = t3.ungrouped.iter().map(|l| l.name.as_str()).collect();
-        assert!(names.contains(&"组里的"), "组被删后，它的列表必须出现在 ungrouped：{names:?}");
+        assert!(
+            names.contains(&"组里的"),
+            "组被删后，它的列表必须出现在 ungrouped：{names:?}"
+        );
         assert_eq!(t3.ungrouped.len(), 2);
 
         let _ = (a, b, l_free);
@@ -1842,7 +1927,10 @@ mod tests {
         )
         .unwrap()
         .unwrap();
-        assert!(back.completed_at.is_none(), "改回 pending 必须清掉 completed_at");
+        assert!(
+            back.completed_at.is_none(),
+            "改回 pending 必须清掉 completed_at"
+        );
     }
 
     /// ⭐⭐ 删列表 = **扔进废纸篓组**，不是物理删除。
@@ -1936,10 +2024,22 @@ mod tests {
 
         // ③ ⭐ 但数据一行都没少 —— 直接查库验证（绕过所有业务过滤）
         let raw_list: i64 = db
-            .with(|c| Ok(c.query_row("SELECT count(*) FROM todo_list WHERE id = ?1", [&l.id], |r| r.get(0))?))
+            .with(|c| {
+                Ok(c.query_row(
+                    "SELECT count(*) FROM todo_list WHERE id = ?1",
+                    [&l.id],
+                    |r| r.get(0),
+                )?)
+            })
             .unwrap();
         let raw_item: i64 = db
-            .with(|c| Ok(c.query_row("SELECT count(*) FROM todo_item WHERE id = ?1", [&it.id], |r| r.get(0))?))
+            .with(|c| {
+                Ok(c.query_row(
+                    "SELECT count(*) FROM todo_item WHERE id = ?1",
+                    [&it.id],
+                    |r| r.get(0),
+                )?)
+            })
             .unwrap();
         assert_eq!(raw_list, 1, "列表数据必须还在（软删除）");
         assert_eq!(raw_item, 1, "条目数据必须还在（软删除）");
@@ -2135,10 +2235,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(query_items(&db, &starred).unwrap().len(), 0);
-        assert_eq!(
-            query_items(&db, &TodoQuery::default()).unwrap().len(),
-            0
-        );
+        assert_eq!(query_items(&db, &TodoQuery::default()).unwrap().len(), 0);
     }
 
     /// ⭐ `include_done = true` ⇒ **cancelled 也要返回**。
@@ -2239,7 +2336,11 @@ mod tests {
 
         let rows = query_items(&db, &TodoQuery::default()).unwrap();
         let ids: Vec<&str> = rows.iter().map(|x| x.id.as_str()).collect();
-        assert_eq!(ids, vec![second.id.as_str(), first.id.as_str()], "新建的排前面");
+        assert_eq!(
+            ids,
+            vec![second.id.as_str(), first.id.as_str()],
+            "新建的排前面"
+        );
     }
 
     #[test]
@@ -2248,7 +2349,10 @@ mod tests {
         let db = fresh();
         let it = create_item(&db, input("x", None)).unwrap();
         db.with(|c| {
-            c.execute("UPDATE todo_item SET status='archived' WHERE id=?1", [&it.id])?;
+            c.execute(
+                "UPDATE todo_item SET status='archived' WHERE id=?1",
+                [&it.id],
+            )?;
             Ok(())
         })
         .unwrap();
@@ -2348,7 +2452,12 @@ mod tests {
         // ⚠️ 前后空白被 trim 掉（粘贴名字时常带空格）
         assert_eq!(list(&db, &l.id).unwrap().unwrap().name, "新列表名");
         assert_eq!(
-            groups(&db).unwrap().iter().find(|x| x.id == g.id).unwrap().name,
+            groups(&db)
+                .unwrap()
+                .iter()
+                .find(|x| x.id == g.id)
+                .unwrap()
+                .name,
             "新组名"
         );
     }
@@ -2365,7 +2474,12 @@ mod tests {
 
         assert_eq!(list(&db, &l.id).unwrap().unwrap().name, "也有名字");
         assert_eq!(
-            groups(&db).unwrap().iter().find(|x| x.id == g.id).unwrap().name,
+            groups(&db)
+                .unwrap()
+                .iter()
+                .find(|x| x.id == g.id)
+                .unwrap()
+                .name,
             "有名字"
         );
     }

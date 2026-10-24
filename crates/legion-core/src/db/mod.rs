@@ -145,10 +145,7 @@ impl Db {
     ///
     /// 闭包拿到的是 `&Connection` —— 想开事务的话用 `conn.unchecked_transaction()`
     /// 或者让上层用 [`Db::with_mut`]。
-    pub fn with<T>(
-        &self,
-        f: impl FnOnce(&Connection) -> Result<T, DbError>,
-    ) -> Result<T, DbError> {
+    pub fn with<T>(&self, f: impl FnOnce(&Connection) -> Result<T, DbError>) -> Result<T, DbError> {
         let guard = self
             .conn
             .lock()

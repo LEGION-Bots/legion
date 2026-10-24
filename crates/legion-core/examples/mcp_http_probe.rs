@@ -51,21 +51,23 @@ fn sse_data(body: &str) -> Result<Value, String> {
             }
         }
     }
-    Err(format!("响应里没有可解析的 data: 行 —— 原文前 200 字：{}", &body[..body.len().min(200)]))
+    Err(format!(
+        "响应里没有可解析的 data: 行 —— 原文前 200 字：{}",
+        &body[..body.len().min(200)]
+    ))
 }
 
 /// 发一轮 JSON-RPC over HTTP，返回 (响应头里的 session id, 解析出的 JSON)。
-fn rpc(
-    session: Option<&str>,
-    payload: &Value,
-) -> Result<(Option<String>, Value), String> {
+fn rpc(session: Option<&str>, payload: &Value) -> Result<(Option<String>, Value), String> {
     let mut req = ureq::post(URL)
         .header("Content-Type", "application/json")
         .header("Accept", "application/json, text/event-stream");
     if let Some(s) = session {
         req = req.header("mcp-session-id", s);
     }
-    let mut res = req.send(payload.to_string().as_str()).map_err(|e| format!("请求失败: {e}"))?;
+    let mut res = req
+        .send(payload.to_string().as_str())
+        .map_err(|e| format!("请求失败: {e}"))?;
 
     let sid = res
         .headers()
@@ -112,7 +114,9 @@ fn main() -> Result<(), String> {
             .as_str(),
     ) {
         Ok(r) => println!("   ✅ 已发（HTTP {}）", r.status()),
-        Err(ureq::Error::StatusCode(c)) => println!("   ✅ 已发（HTTP {c} —— notification 本来就没响应体）"),
+        Err(ureq::Error::StatusCode(c)) => {
+            println!("   ✅ 已发（HTTP {c} —— notification 本来就没响应体）")
+        }
         Err(e) => return Err(format!("{e}")),
     }
 
@@ -148,7 +152,10 @@ fn main() -> Result<(), String> {
     if v.get("error").is_some() {
         println!("   ⚠️ error: {}", v["error"]);
     } else {
-        println!("   ✅ 返回: {}", serde_json::to_string(&v["result"]["content"]).unwrap_or_default());
+        println!(
+            "   ✅ 返回: {}",
+            serde_json::to_string(&v["result"]["content"]).unwrap_or_default()
+        );
     }
 
     // ── ⑤ resources/list —— ⭐ 找 `ui://` 资源（MCP App 的 UI 来源）──
@@ -160,7 +167,10 @@ fn main() -> Result<(), String> {
         Some(&sid),
         &json!({ "jsonrpc": "2.0", "id": 4, "method": "resources/list", "params": {} }),
     )?;
-    let rs = v["result"]["resources"].as_array().cloned().unwrap_or_default();
+    let rs = v["result"]["resources"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
     println!("   ✅ 收到 {} 条资源", rs.len());
     let mut ui = 0;
     for r in &rs {

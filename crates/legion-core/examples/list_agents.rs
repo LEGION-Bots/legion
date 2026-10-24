@@ -10,7 +10,12 @@ fn main() {
         Ok(agents) if agents.is_empty() => println!("  （一个都没有）"),
         Ok(agents) => {
             for a in agents {
-                println!("  ✓ id={:<8} name={:<8} home={}", a.id, a.name, a.home.display());
+                println!(
+                    "  ✓ id={:<8} name={:<8} home={}",
+                    a.id,
+                    a.name,
+                    a.home.display()
+                );
             }
         }
         Err(e) => println!("  ✗ {e}"),

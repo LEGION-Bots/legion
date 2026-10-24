@@ -18,13 +18,14 @@ fn main() {
 
     let info = document::annotations::info(path).expect("读 info 失败");
     println!("文件: {}", info.name);
-    println!("页数: {} · 大小: {:.1} MB", info.pages, info.size as f64 / 1048576.0);
+    println!(
+        "页数: {} · 大小: {:.1} MB",
+        info.pages,
+        info.size as f64 / 1048576.0
+    );
 
     let heights = document::annotations::page_heights(path).expect("读页高失败");
-    println!(
-        "页高: {:?} …",
-        heights.iter().take(3).collect::<Vec<_>>()
-    );
+    println!("页高: {:?} …", heights.iter().take(3).collect::<Vec<_>>());
 
     if mode == "write" {
         let hl = NewHighlight {

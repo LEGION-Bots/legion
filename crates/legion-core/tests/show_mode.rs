@@ -24,7 +24,11 @@ fn show_mode_is_always_external_now() {
 #[test]
 fn pdf_and_md_use_our_viewer() {
     for p in ["/tmp/a.pdf", "/tmp/A.PDF", "/tmp/a.md", "/tmp/a.markdown"] {
-        assert_eq!(document::renderer_for(p), document::Renderer::OurViewer, "{p}");
+        assert_eq!(
+            document::renderer_for(p),
+            document::Renderer::OurViewer,
+            "{p}"
+        );
     }
 }
 
@@ -41,8 +45,17 @@ fn markdown_must_not_go_to_browser() {
 /// HTML 交给浏览器 —— 那是它的本职。
 #[test]
 fn html_uses_browser_native_rendering() {
-    for p in ["/tmp/report.html", "/tmp/R.HTML", "/tmp/a.png", "/tmp/a.txt"] {
-        assert_eq!(document::renderer_for(p), document::Renderer::Browser, "{p}");
+    for p in [
+        "/tmp/report.html",
+        "/tmp/R.HTML",
+        "/tmp/a.png",
+        "/tmp/a.txt",
+    ] {
+        assert_eq!(
+            document::renderer_for(p),
+            document::Renderer::Browser,
+            "{p}"
+        );
     }
 }
 

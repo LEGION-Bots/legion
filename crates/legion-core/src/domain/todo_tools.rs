@@ -492,13 +492,27 @@ mod tests {
         assert_eq!(names.len(), before, "有重名工具：{names:?}");
 
         for t in &ts {
-            assert!(t.name.starts_with("legion_todo_"), "命名前缀不对: {}", t.name);
-            assert!(t.description.as_ref().is_some_and(|d| d.len() > 100),
-                "{} 的 description 太短 —— agent 靠它决定调不调", t.name);
-            let sc = t.input_schema.as_ref().unwrap_or_else(|| panic!("{} 没有 schema", t.name));
+            assert!(
+                t.name.starts_with("legion_todo_"),
+                "命名前缀不对: {}",
+                t.name
+            );
+            assert!(
+                t.description.as_ref().is_some_and(|d| d.len() > 100),
+                "{} 的 description 太短 —— agent 靠它决定调不调",
+                t.name
+            );
+            let sc = t
+                .input_schema
+                .as_ref()
+                .unwrap_or_else(|| panic!("{} 没有 schema", t.name));
             assert_eq!(sc["type"], "object", "{} 的 schema 必须是 object", t.name);
             // ⚠️ 平台工具永远没有界面
-            assert!(t.ui_resource.is_none(), "{} 是平台工具，不该有 ui_resource", t.name);
+            assert!(
+                t.ui_resource.is_none(),
+                "{} 是平台工具，不该有 ui_resource",
+                t.name
+            );
         }
     }
 
@@ -510,13 +524,20 @@ mod tests {
             let t = ts.iter().find(|t| t.name == name).unwrap();
             t.input_schema.as_ref().unwrap()["required"]
                 .as_array()
-                .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
                 .unwrap_or_default()
         };
         assert!(req("legion_todo_list").is_empty(), "list 可以空参");
         assert!(req("legion_todo_my").is_empty(), "my 可以空参");
         assert!(req("legion_todo_status").is_empty(), "status 可以空参");
-        assert!(req("legion_todo_groups").is_empty(), "groups 可以空参（结构就那一份）");
+        assert!(
+            req("legion_todo_groups").is_empty(),
+            "groups 可以空参（结构就那一份）"
+        );
         assert_eq!(req("legion_todo_add"), vec!["content"]);
         assert_eq!(req("legion_todo_update"), vec!["id"]);
         assert_eq!(req("legion_todo_note"), vec!["id", "body"]);
@@ -536,16 +557,26 @@ mod tests {
         for name in ["legion_todo_my", "legion_todo_claim", "legion_todo_status"] {
             let t = ts.iter().find(|t| t.name == name).unwrap();
             let props = &t.input_schema.as_ref().unwrap()["properties"];
-            assert!(props.get("assignee").is_none(),
-                "{name} 不能有 assignee 参数 —— 否则 agent 能自称别人");
+            assert!(
+                props.get("assignee").is_none(),
+                "{name} 不能有 assignee 参数 —— 否则 agent 能自称别人"
+            );
             assert!(props.get("createdBy").is_none(), "{name} 不能有 createdBy");
             assert!(props.get("author").is_none(), "{name} 不能有 author");
         }
         // 全组都不许出现 createdBy / author
         for t in &ts {
             let props = &t.input_schema.as_ref().unwrap()["properties"];
-            assert!(props.get("createdBy").is_none(), "{} 不能有 createdBy（平台注入）", t.name);
-            assert!(props.get("author").is_none(), "{} 不能有 author（平台注入）", t.name);
+            assert!(
+                props.get("createdBy").is_none(),
+                "{} 不能有 createdBy（平台注入）",
+                t.name
+            );
+            assert!(
+                props.get("author").is_none(),
+                "{} 不能有 author（平台注入）",
+                t.name
+            );
         }
     }
 }

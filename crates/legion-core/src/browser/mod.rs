@@ -196,7 +196,10 @@ impl std::fmt::Display for BrowserError {
             Self::NotFound(s) => write!(f, "{s}"),
             Self::Launch(s) => write!(f, "启动浏览器失败：{s}"),
             Self::CdpTimeout { port, seconds } => {
-                write!(f, "CDP 端口 {port} 在 {seconds}s 内没就绪（浏览器可能没起来）")
+                write!(
+                    f,
+                    "CDP 端口 {port} 在 {seconds}s 内没就绪（浏览器可能没起来）"
+                )
             }
             Self::Cdp(s) => write!(f, "CDP 请求失败：{s}"),
             Self::BadTarget(s) => write!(f, "{s}"),
@@ -225,9 +228,7 @@ pub type BrowserResult<T> = Result<T, BrowserError>;
 /// ⚠️ **找不到就直接报错**，不兜底猜路径 ——
 /// 该由用户决定装哪个（同一个判据：我们不替用户做决策）。
 pub fn locate() -> BrowserResult<BrowserSpec> {
-    launch::locate_with(&[
-        "Edge", "Chrome", "Chromium", "Brave", "Opera", "Vivaldi",
-    ])
+    launch::locate_with(&["Edge", "Chrome", "Chromium", "Brave", "Opera", "Vivaldi"])
 }
 
 /// 同上，但**自定义优先级**（名字见 [`locate`] 注释的表）。

@@ -53,10 +53,7 @@ fn main() {
 
     println!("\n=== 4. 主页面（page()）===");
     match opened.page() {
-        Ok(Some(t)) => println!(
-            "  ✅ title={:?}\n     url={}",
-            t.title, t.url
-        ),
+        Ok(Some(t)) => println!("  ✅ title={:?}\n     url={}", t.title, t.url),
         Ok(None) => println!("  ⚠️ 没有 page target"),
         Err(e) => println!("  ❌ {e}"),
     }

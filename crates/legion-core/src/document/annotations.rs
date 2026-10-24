@@ -9,9 +9,7 @@ use std::path::Path;
 
 use lopdf::{Dictionary, Document, Object, ObjectId, StringFormat};
 
-use super::{
-    AnnotationKind, DocAnnotation, DocError, DocInfo, DocResult, NewHighlight,
-};
+use super::{AnnotationKind, DocAnnotation, DocError, DocInfo, DocResult, NewHighlight};
 
 /// agent 写的标注在 PDF 里带的标记（`/Contents` 里加前缀，或用 `/NM`）。
 ///
@@ -101,12 +99,7 @@ fn to_our_rect(v: &[f32], page_h: f32) -> [f32; 4] {
     ]
 }
 
-fn parse_annot(
-    d: &Dictionary,
-    aid: ObjectId,
-    page: u32,
-    page_h: f32,
-) -> Option<DocAnnotation> {
+fn parse_annot(d: &Dictionary, aid: ObjectId, page: u32, page_h: f32) -> Option<DocAnnotation> {
     let subtype = d.get(b"Subtype").ok()?.as_name().ok()?;
     let kind = AnnotationKind::from_pdf_name(&String::from_utf8_lossy(subtype))?;
 
@@ -220,12 +213,10 @@ pub fn add_highlight(path: &str, hl: &NewHighlight) -> DocResult<Vec<DocAnnotati
     let mut doc = load_mut(path)?;
     let pages = doc.get_pages();
     let total = pages.len() as u32;
-    let pid = *pages
-        .get(&hl.page)
-        .ok_or(DocError::BadPage {
-            page: hl.page,
-            pages: total,
-        })?;
+    let pid = *pages.get(&hl.page).ok_or(DocError::BadPage {
+        page: hl.page,
+        pages: total,
+    })?;
 
     let page_h = doc
         .get_object(pid)

@@ -16,7 +16,10 @@ fn 内置集不是空的() {
 fn 内置集里有legion_theme() {
     let set = PlatformToolset::legion_default();
     let names: Vec<&str> = set.tools().iter().map(|t| t.name.as_str()).collect();
-    assert!(names.contains(&"legion_theme"), "缺 legion_theme，有的是：{names:?}");
+    assert!(
+        names.contains(&"legion_theme"),
+        "缺 legion_theme，有的是：{names:?}"
+    );
 }
 
 #[test]

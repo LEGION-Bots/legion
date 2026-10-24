@@ -150,14 +150,12 @@ fn preflight_is_answered_for_allowed_origin() {
         r.headers
     );
     assert!(
-        r.headers.contains("access-control-allow-methods")
-            && r.headers.contains("post"),
+        r.headers.contains("access-control-allow-methods") && r.headers.contains("post"),
         "预检必须允许 POST：{}",
         r.headers
     );
     assert!(
-        r.headers.contains("access-control-allow-headers")
-            && r.headers.contains("content-type"),
+        r.headers.contains("access-control-allow-headers") && r.headers.contains("content-type"),
         "预检必须允许 content-type（我们发的就是这个）：{}",
         r.headers
     );

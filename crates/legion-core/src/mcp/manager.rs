@@ -72,7 +72,11 @@ impl McpManager {
         }
         self.servers.insert(
             config.id.clone(),
-            Entry { config, status: McpServerStatus::Stopped, client: None },
+            Entry {
+                config,
+                status: McpServerStatus::Stopped,
+                client: None,
+            },
         );
         Ok(())
     }
@@ -168,9 +172,10 @@ impl McpManager {
             .servers
             .get_mut(id)
             .ok_or_else(|| McpError::NoSuchServer(id.to_string()))?;
-        let client = entry.client.as_mut().ok_or_else(|| {
-            McpError::NoSuchServer(format!("{id}（没启动，或启动失败）"))
-        })?;
+        let client = entry
+            .client
+            .as_mut()
+            .ok_or_else(|| McpError::NoSuchServer(format!("{id}（没启动，或启动失败）")))?;
         client.call_tool(tool, args)
     }
 
@@ -182,9 +187,10 @@ impl McpManager {
             .servers
             .get_mut(id)
             .ok_or_else(|| McpError::NoSuchServer(id.to_string()))?;
-        let client = entry.client.as_mut().ok_or_else(|| {
-            McpError::NoSuchServer(format!("{id}（没启动，或启动失败）"))
-        })?;
+        let client = entry
+            .client
+            .as_mut()
+            .ok_or_else(|| McpError::NoSuchServer(format!("{id}（没启动，或启动失败）")))?;
         client.read_resource(uri)
     }
 
@@ -250,7 +256,10 @@ mod tests {
         m.register(cfg("broken")).unwrap();
         let e = m.start("broken").unwrap_err();
         assert!(matches!(e, McpError::Spawn(_)), "应是 Spawn 错，得到 {e:?}");
-        assert!(matches!(m.status("broken"), Some(McpServerStatus::Failed { .. })));
+        assert!(matches!(
+            m.status("broken"),
+            Some(McpServerStatus::Failed { .. })
+        ));
     }
 
     /// ⭐ **没就绪时 mount 要报错**（不能给个空工作台）——

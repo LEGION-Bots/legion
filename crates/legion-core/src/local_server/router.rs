@@ -111,10 +111,19 @@ fn serve_view(req: Request, ctx: &Arc<Ctx>, q: &Q, cors: Option<String>) {
     // ⚠️ 每次打开都开一份新副本（旧的在 /tmp 里，系统会清）。
     //    这是「用户可能在别处改过原文件」的代价 —— 缓存副本才是第二份真相。
     let file = if raw.to_ascii_lowercase().ends_with(".pdf") {
-        match crate::document::shown::copy_for_edit(raw, std::path::Path::new(crate::document::shown::COPY_ROOT)) {
+        match crate::document::shown::copy_for_edit(
+            raw,
+            std::path::Path::new(crate::document::shown::COPY_ROOT),
+        ) {
             Ok(p) => p.to_string_lossy().to_string(),
             Err(e) => {
-                return reply(req, 500, "text/plain", format!("开副本失败：{e}").into_bytes(), cors)
+                return reply(
+                    req,
+                    500,
+                    "text/plain",
+                    format!("开副本失败：{e}").into_bytes(),
+                    cors,
+                )
             }
         }
     } else {
@@ -156,7 +165,13 @@ fn serve_view(req: Request, ctx: &Arc<Ctx>, q: &Q, cors: Option<String>) {
                 token_json = serde_json::to_string(&ctx.token).unwrap_or_default(),
                 next_json = serde_json::to_string(&next).unwrap_or_default(),
             );
-            reply(req, 200, "text/html; charset=utf-8", html.into_bytes(), cors)
+            reply(
+                req,
+                200,
+                "text/html; charset=utf-8",
+                html.into_bytes(),
+                cors,
+            )
         }
         // prod：给内嵌的 index.html
         AssetSource::Embedded(get) => match get("/index.html") {
@@ -218,14 +233,24 @@ fn serve_bytes(req: Request, q: &Q, cors: Option<String>) {
     };
     let (code, mime, body) = match std::fs::read(file) {
         Ok(bytes) => (200, "application/octet-stream", bytes),
-        Err(e) => (404, "text/plain", format!("读不到 {file}：{e}").into_bytes()),
+        Err(e) => (
+            404,
+            "text/plain",
+            format!("读不到 {file}：{e}").into_bytes(),
+        ),
     };
     reply(req, code, mime, body, cors);
 }
 
 fn serve_annotations(req: Request, q: &Q, cors: Option<String>) {
     let Some(file) = q.get("file") else {
-        return reply(req, 400, "application/json", br#"{"error":"missing file"}"#.to_vec(), cors);
+        return reply(
+            req,
+            400,
+            "application/json",
+            br#"{"error":"missing file"}"#.to_vec(),
+            cors,
+        );
     };
     match crate::document::annotations::read(file) {
         Ok(list) => reply(
@@ -239,8 +264,11 @@ fn serve_annotations(req: Request, q: &Q, cors: Option<String>) {
             req,
             400,
             "application/json",
-            format!(r#"{{"error":{}}}"#, serde_json::to_string(&e.to_string()).unwrap_or_default())
-                .into_bytes(),
+            format!(
+                r#"{{"error":{}}}"#,
+                serde_json::to_string(&e.to_string()).unwrap_or_default()
+            )
+            .into_bytes(),
             cors,
         ),
     }
@@ -250,7 +278,13 @@ fn serve_annotations(req: Request, q: &Q, cors: Option<String>) {
 fn serve_highlight(mut req: Request, cors: Option<String>) {
     let mut body = String::new();
     if req.as_reader().read_to_string(&mut body).is_err() {
-        return reply(req, 400, "application/json", r#"{"error":"读不到请求体"}"#.as_bytes().to_vec(), cors);
+        return reply(
+            req,
+            400,
+            "application/json",
+            r#"{"error":"读不到请求体"}"#.as_bytes().to_vec(),
+            cors,
+        );
     }
 
     #[derive(serde::Deserialize)]
@@ -260,7 +294,13 @@ fn serve_highlight(mut req: Request, cors: Option<String>) {
     }
 
     let Ok(input) = serde_json::from_str::<In>(&body) else {
-        return reply(req, 400, "application/json", r#"{"error":"JSON 格式不对"}"#.as_bytes().to_vec(), cors);
+        return reply(
+            req,
+            400,
+            "application/json",
+            r#"{"error":"JSON 格式不对"}"#.as_bytes().to_vec(),
+            cors,
+        );
     };
 
     match crate::document::annotations::add_highlight(&input.file, &input.highlight) {
@@ -275,8 +315,11 @@ fn serve_highlight(mut req: Request, cors: Option<String>) {
             req,
             400,
             "application/json",
-            format!(r#"{{"error":{}}}"#, serde_json::to_string(&e.to_string()).unwrap_or_default())
-                .into_bytes(),
+            format!(
+                r#"{{"error":{}}}"#,
+                serde_json::to_string(&e.to_string()).unwrap_or_default()
+            )
+            .into_bytes(),
             cors,
         ),
     }

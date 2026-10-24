@@ -7,9 +7,7 @@
 //! 每条都对应 D8 / 本次讨论里定下的一条规矩。规矩变了，测试就该变 ——
 //! 如果测试只是"跟着代码写的"，它就没有价值。
 
-use legion_core::{
-    AuthorityTable, Principal, Reason, ToolHints, ToolPolicy, ToolRef,
-};
+use legion_core::{AuthorityTable, Principal, Reason, ToolHints, ToolPolicy, ToolRef};
 
 fn t(wb: &str, tool: &str) -> ToolRef {
     ToolRef::new(wb, tool)
@@ -51,7 +49,9 @@ fn 表里没这个人也没这条工具_一样拒绝() {
     // 人不对
     assert!(table.decide("er", &发布).denied());
     // 工具不对
-    assert!(table.decide("adai", &t("自媒体工作台", "delete_all")).denied());
+    assert!(table
+        .decide("adai", &t("自媒体工作台", "delete_all"))
+        .denied());
 }
 
 // ============ 二、三态 ============
@@ -148,7 +148,10 @@ fn 委派不可传递_是结构上没有这个操作() {
         table.decide("er", &发布).denied(),
         "er 不该因为阿呆的操作拿到任何东西"
     );
-    assert!(table.decide("adai", &发布).needs_consent(), "阿呆自己那条不变");
+    assert!(
+        table.decide("adai", &发布).needs_consent(),
+        "阿呆自己那条不变"
+    );
 }
 
 // ============ 四、工具地址（workbench 是本质，不只是防撞名）============
@@ -166,7 +169,9 @@ fn 同名工具在不同工作台互不影响() {
         )
         .unwrap();
 
-    assert!(table.decide("adai", &t("股票工作台", "export")).needs_consent());
+    assert!(table
+        .decide("adai", &t("股票工作台", "export"))
+        .needs_consent());
     assert!(
         table.decide("adai", &t("自媒体工作台", "export")).denied(),
         "另一个工作台的同名工具不该被顺带放行"
@@ -209,9 +214,7 @@ fn 同一条重复授权是覆盖不留两行() {
 #[test]
 fn 收回之后就回到缺省拒绝() {
     let (mut table, 发布, _) = 场景();
-    table
-        .revoke(&Principal::Human, "adai", &发布)
-        .unwrap();
+    table.revoke(&Principal::Human, "adai", &发布).unwrap();
     let d = table.decide("adai", &发布);
     assert!(d.denied());
     assert_eq!(d.reason, Reason::Default);

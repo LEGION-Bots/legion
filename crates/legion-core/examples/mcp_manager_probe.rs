@@ -55,15 +55,28 @@ fn main() {
     match m.start("everything") {
         Ok(()) => {
             let cap = m.capability("everything").expect("刚 start 完应该有能力面");
-            println!("   ✅ 握手成功：{} v{}（协议 {}）",
-                cap.server_name, cap.server_version, cap.protocol_version);
-            println!("   ✅ 工具 {} 条；资源 {} 条", cap.tools.len(), cap.resources.len());
-            println!("   ✅ 通道：{}", m.describe("everything").unwrap_or_default());
+            println!(
+                "   ✅ 握手成功：{} v{}（协议 {}）",
+                cap.server_name, cap.server_version, cap.protocol_version
+            );
+            println!(
+                "   ✅ 工具 {} 条；资源 {} 条",
+                cap.tools.len(),
+                cap.resources.len()
+            );
+            println!(
+                "   ✅ 通道：{}",
+                m.describe("everything").unwrap_or_default()
+            );
 
             // ⭐ mount = "注册给 agent"（v3 图那条线）
             let mount = m.mount("everything").expect("mount 失败");
-            println!("   ⭐ mount → WorkbenchMount{{ id: {}, name: {}, tools: {} }}",
-                mount.id, mount.name, mount.tools.len());
+            println!(
+                "   ⭐ mount → WorkbenchMount{{ id: {}, name: {}, tools: {} }}",
+                mount.id,
+                mount.name,
+                mount.tools.len()
+            );
             println!("      ⇒ 这就是要汇进 AgentSpec.workbenches 的那一列");
 
             // 真调一个工具
@@ -77,7 +90,10 @@ fn main() {
                 Err(e) => println!("   ⚠️ 调 echo 失败（可能参数名不同）：{e}"),
             }
             m.shutdown("everything").ok();
-            println!("   ✅ shutdown（进程收了）→ 状态 {:?}", m.status("everything"));
+            println!(
+                "   ✅ shutdown（进程收了）→ 状态 {:?}",
+                m.status("everything")
+            );
         }
         Err(e) => println!("   ❌ 起不来：{e}"),
     }
@@ -98,13 +114,22 @@ fn main() {
                 // ⚠️ 先把要用的东西**拷出来** —— `capability()` 借住 `m`（不可变），
                 //    而 `read_ui` 要 `&mut m`。这是借用检查器逼出来的正确写法，
                 //    也正好说明：**"读能力面"和"读资源内容"是两次不同的访问**。
-                let (server_name, server_version, tool_count, ui): (String, String, usize, Vec<String>) = {
+                let (server_name, server_version, tool_count, ui): (
+                    String,
+                    String,
+                    usize,
+                    Vec<String>,
+                ) = {
                     let cap = m.capability("cesium").unwrap();
                     (
                         cap.server_name.clone(),
                         cap.server_version.clone(),
                         cap.tools.len(),
-                        cap.resources.iter().filter(|r| r.is_ui()).map(|r| r.uri.clone()).collect(),
+                        cap.resources
+                            .iter()
+                            .filter(|r| r.is_ui())
+                            .map(|r| r.uri.clone())
+                            .collect(),
                     )
                 };
                 println!("   ✅ {server_name} v{server_version} ｜ 工具 {tool_count} 条");
@@ -114,14 +139,21 @@ fn main() {
                 }
                 if let Some(first) = ui.first() {
                     match m.read_ui("cesium", first) {
-                        Ok(u) => println!("   ✅ read_ui → **{} 字节**（{}）—— host 要交给 iframe 的就是它",
-                            u.html.len(), u.mime),
+                        Ok(u) => println!(
+                            "   ✅ read_ui → **{} 字节**（{}）—— host 要交给 iframe 的就是它",
+                            u.html.len(),
+                            u.mime
+                        ),
                         Err(e) => println!("   ❌ read_ui 失败：{e}"),
                     }
                 }
                 // mount 也要认它（工作台得知道它有哪些工具）
                 let mount = m.mount("cesium").unwrap();
-                println!("   ⭐ mount → {}（{} 条工具）", mount.name, mount.tools.len());
+                println!(
+                    "   ⭐ mount → {}（{} 条工具）",
+                    mount.name,
+                    mount.tools.len()
+                );
                 m.shutdown("cesium").ok();
             }
             Err(e) => println!("   ❌ 起不来：{e}"),
@@ -145,7 +177,11 @@ fn main() {
     match m.start("remote") {
         Ok(()) => {
             let cap = m.capability("remote").unwrap();
-            println!("   ✅ HTTP 也通：{} ｜ 工具 {} 条", cap.server_name, cap.tools.len());
+            println!(
+                "   ✅ HTTP 也通：{} ｜ 工具 {} 条",
+                cap.server_name,
+                cap.tools.len()
+            );
             m.shutdown("remote").ok();
         }
         Err(e) => println!("   ⏭ 跳过（server 没起？）：{e}"),
@@ -163,6 +199,8 @@ fn main() {
     }
 
     println!("\n═══ 结论 ═══");
-    println!("McpManager 真能跑：注册 → 启动（spawn 真进程）→ 握手拉能力面 → mount 给 agent → 收进程。");
+    println!(
+        "McpManager 真能跑：注册 → 启动（spawn 真进程）→ 握手拉能力面 → mount 给 agent → 收进程。"
+    );
     println!("stdio 与 HTTP 都走通了同一条抽象（单测里用假传输，这儿是真进程）。");
 }

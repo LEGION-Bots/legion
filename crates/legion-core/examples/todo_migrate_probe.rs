@@ -68,10 +68,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // ④ 数据确认：每个条目都读一遍，统计 notes / tags
-    let items = todo::query_items(&db, &TodoQuery { include_done: true, ..Default::default() })?;
+    let items = todo::query_items(
+        &db,
+        &TodoQuery {
+            include_done: true,
+            ..Default::default()
+        },
+    )?;
     let notes: usize = items.iter().map(|i| i.notes.len()).sum();
     let tags: usize = items.iter().map(|i| i.tags.len()).sum();
-    println!("④ 条目 {} 条 · 笔记 {} 条 · 标签 {} 个", items.len(), notes, tags);
+    println!(
+        "④ 条目 {} 条 · 笔记 {} 条 · 标签 {} 个",
+        items.len(),
+        notes,
+        tags
+    );
 
     for it in &items {
         let n = it.notes.len();
@@ -101,7 +112,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     })?;
     println!(
         "⑤ 旧 note 列：{}（留着不删 = 出问题还能回退）",
-        if has_note_col { "在" } else { "被删了 ⚠️" }
+        if has_note_col {
+            "在"
+        } else {
+            "被删了 ⚠️"
+        }
     );
 
     println!();

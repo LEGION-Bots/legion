@@ -85,8 +85,14 @@ impl StdioTransport {
         let mut child = cmd
             .spawn()
             .map_err(|e| McpError::Spawn(format!("{command}: {e}")))?;
-        let stdin = child.stdin.take().ok_or_else(|| McpError::Spawn("拿不到 stdin".into()))?;
-        let stdout = child.stdout.take().ok_or_else(|| McpError::Spawn("拿不到 stdout".into()))?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| McpError::Spawn("拿不到 stdin".into()))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| McpError::Spawn("拿不到 stdout".into()))?;
         Ok(Self {
             child,
             stdin,
@@ -106,7 +112,9 @@ impl StdioTransport {
         self.stdin
             .write_all(s.as_bytes())
             .map_err(|e| McpError::Transport(format!("写管道失败：{e}")))?;
-        self.stdin.flush().map_err(|e| McpError::Transport(format!("flush 失败：{e}")))
+        self.stdin
+            .flush()
+            .map_err(|e| McpError::Transport(format!("flush 失败：{e}")))
     }
 
     /// 读一条 **id 匹配**的响应；路过的其它消息（notification）**记下来但不当响应**。
@@ -184,7 +192,11 @@ pub struct HttpTransport {
 
 impl HttpTransport {
     pub fn new(url: &str, headers: Vec<(String, String)>) -> Self {
-        Self { url: url.to_string(), headers, session: None }
+        Self {
+            url: url.to_string(),
+            headers,
+            session: None,
+        }
     }
 
     /// 发给 server 的公共头。

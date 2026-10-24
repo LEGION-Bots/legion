@@ -80,11 +80,12 @@ pub fn migrate(conn: &Connection, module: &str, version: i64, sql: &str) -> Resu
     // ⚠️ `unchecked_transaction` 只要 `&Connection`（普通 `transaction()` 要 `&mut`）。
     // 调用方（`Db`）已经独占 `Mutex` ⇒ 此刻确实没有第二个写者。
     let tx = conn.unchecked_transaction()?;
-    tx.execute_batch(sql).map_err(|e| DbError::MigrationFailed {
-        module: module.to_string(),
-        version,
-        source: e,
-    })?;
+    tx.execute_batch(sql)
+        .map_err(|e| DbError::MigrationFailed {
+            module: module.to_string(),
+            version,
+            source: e,
+        })?;
     tx.execute(
         "INSERT INTO _schema (module, version, applied_at)
          VALUES (?1, ?2, datetime('now'))
@@ -112,8 +113,12 @@ mod tests {
     #[test]
     fn migrate_applies_and_records() {
         let db = Db::open_in_memory().unwrap();
-        db.migrate("todo", 1, "CREATE TABLE todo (id TEXT PRIMARY KEY, content TEXT)")
-            .unwrap();
+        db.migrate(
+            "todo",
+            1,
+            "CREATE TABLE todo (id TEXT PRIMARY KEY, content TEXT)",
+        )
+        .unwrap();
         assert_eq!(db.schema_version("todo").unwrap(), 1);
     }
 
@@ -131,9 +136,15 @@ mod tests {
     fn migrate_refuses_to_skip_versions() {
         let db = Db::open_in_memory().unwrap();
         // 没跑过 1 就想上 2 ⇒ 必须报错，不许"聪明地"跳过去
-        let err = db.migrate("demo", 2, "CREATE TABLE t2 (id TEXT)").unwrap_err();
+        let err = db
+            .migrate("demo", 2, "CREATE TABLE t2 (id TEXT)")
+            .unwrap_err();
         match err {
-            DbError::MigrationOutOfOrder { module, current, attempted } => {
+            DbError::MigrationOutOfOrder {
+                module,
+                current,
+                attempted,
+            } => {
                 assert_eq!(module, "demo");
                 assert_eq!(current, 0);
                 assert_eq!(attempted, 2);
@@ -145,7 +156,8 @@ mod tests {
     #[test]
     fn versions_are_per_module() {
         let db = Db::open_in_memory().unwrap();
-        db.migrate("todo", 1, "CREATE TABLE todo (id TEXT)").unwrap();
+        db.migrate("todo", 1, "CREATE TABLE todo (id TEXT)")
+            .unwrap();
         db.migrate("schedule", 1, "CREATE TABLE schedule (id TEXT)")
             .unwrap();
         db.migrate("todo", 2, "ALTER TABLE todo ADD COLUMN done INTEGER")
@@ -193,7 +205,8 @@ mod tests {
     fn downgrade_run_is_a_noop() {
         let db = Db::open_in_memory().unwrap();
         db.migrate("demo", 1, "CREATE TABLE d (id TEXT)").unwrap();
-        db.migrate("demo", 2, "ALTER TABLE d ADD COLUMN x TEXT").unwrap();
+        db.migrate("demo", 2, "ALTER TABLE d ADD COLUMN x TEXT")
+            .unwrap();
         // 拿旧二进制（只认到 v1）跑：不该报错、不该倒退
         db.migrate("demo", 1, "CREATE TABLE d (id TEXT)").unwrap();
         assert_eq!(db.schema_version("demo").unwrap(), 2);

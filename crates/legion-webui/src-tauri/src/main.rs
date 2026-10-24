@@ -85,7 +85,11 @@ fn view_of(cfg: &McpServerConfig, st: &McpServerStatus) -> McpServerView {
             v.ui_resources = cap
                 .resources
                 .iter()
-                .map(|r| UiResourceView { uri: r.uri.clone(), mime: r.mime.clone(), name: r.name.clone() })
+                .map(|r| UiResourceView {
+                    uri: r.uri.clone(),
+                    mime: r.mime.clone(),
+                    name: r.name.clone(),
+                })
                 .collect();
         }
         McpServerStatus::Failed { why } => v.error = Some(why.clone()),
@@ -346,7 +350,10 @@ async fn register_mcp_server(
     config: McpServerConfig,
     state: tauri::State<'_, PlatformState>,
 ) -> Result<(), String> {
-    with_mcp(&state, move |m| m.register(config).map_err(|e| e.to_string())).await
+    with_mcp(&state, move |m| {
+        m.register(config).map_err(|e| e.to_string())
+    })
+    .await
 }
 
 /// 列出注册表（有哪些 server + 各自状态 + 就绪时的工具/界面资源）。
@@ -355,7 +362,10 @@ async fn list_mcp_servers(
     state: tauri::State<'_, PlatformState>,
 ) -> Result<Vec<McpServerView>, String> {
     with_mcp(&state, |m| {
-        Ok(m.list().iter().map(|(_, cfg, st)| view_of(cfg, st)).collect())
+        Ok(m.list()
+            .iter()
+            .map(|(_, cfg, st)| view_of(cfg, st))
+            .collect())
     })
     .await
 }
@@ -383,10 +393,7 @@ async fn start_mcp_server(
 
 /// 停一个 server（收进程 / 断连接）。配置**留着**（下次还能起）。
 #[tauri::command]
-async fn stop_mcp_server(
-    id: String,
-    state: tauri::State<'_, PlatformState>,
-) -> Result<(), String> {
+async fn stop_mcp_server(id: String, state: tauri::State<'_, PlatformState>) -> Result<(), String> {
     with_mcp(&state, move |m| m.shutdown(&id).map_err(|e| e.to_string())).await
 }
 
@@ -400,7 +407,10 @@ async fn call_mcp_tool(
     args: serde_json::Value,
     state: tauri::State<'_, PlatformState>,
 ) -> Result<serde_json::Value, String> {
-    with_mcp(&state, move |m| m.call_tool(&id, &tool, args).map_err(|e| e.to_string())).await
+    with_mcp(&state, move |m| {
+        m.call_tool(&id, &tool, args).map_err(|e| e.to_string())
+    })
+    .await
 }
 
 /// ⭐ 读一份界面资源（`ui://` → HTML）—— **host 要交给 iframe 的就是它**。
@@ -420,7 +430,10 @@ async fn read_mcp_ui_resource(
 ) -> Result<UiHtml, String> {
     with_mcp(&state, move |m| {
         let u = m.read_ui(&id, &uri).map_err(|e| e.to_string())?;
-        Ok(UiHtml { html: u.html, mime: u.mime })
+        Ok(UiHtml {
+            html: u.html,
+            mime: u.mime,
+        })
     })
     .await
 }
@@ -596,26 +609,26 @@ fn main() {
     }
 
     app.run(move |_app, event| {
-            // ⭐ **正常退出才写 `session_end`** —— 没有这条，下次启动会把它当崩溃。
-            //    反过来说：这里**永远不会**在「被强杀」时执行，那正是哨兵能工作的前提。
-            if let tauri::RunEvent::Exit = event {
-                logging_bridge::write_session_end(&log, &session);
-            }
+        // ⭐ **正常退出才写 `session_end`** —— 没有这条，下次启动会把它当崩溃。
+        //    反过来说：这里**永远不会**在「被强杀」时执行，那正是哨兵能工作的前提。
+        if let tauri::RunEvent::Exit = event {
+            logging_bridge::write_session_end(&log, &session);
+        }
 
-            // ⭐ **不跟浏览器窗口的生命周期对齐**（2026-10-17 煊定）。
-            //
-            // > 「浏览器进程没必要纠结跟 legion 生命周期对齐。**让用户自己关吧。**」
-            // > 「僵尸了就不帮用户管了，他自己会关。」
-            //
-            // ⇒ 退出时不关、启动时也不清。
-            //
-            // | 情况 | 谁负责 |
-            // |---|---|
-            // | 用户还开着窗口 | 他自己关 |
-            // | 进程死了变残留 | 他自己关窗口 / 系统回收 |
-            //
-            // ⚠️ 我们只保证**一件事**：spawn 之后 `wait` 一次
-            //    （`registry` 里做）—— 那是**不产生**僵尸，
-            //    不是"产生后清理"。成本一次系统调用，不该省。
-        });
+        // ⭐ **不跟浏览器窗口的生命周期对齐**（2026-10-17 煊定）。
+        //
+        // > 「浏览器进程没必要纠结跟 legion 生命周期对齐。**让用户自己关吧。**」
+        // > 「僵尸了就不帮用户管了，他自己会关。」
+        //
+        // ⇒ 退出时不关、启动时也不清。
+        //
+        // | 情况 | 谁负责 |
+        // |---|---|
+        // | 用户还开着窗口 | 他自己关 |
+        // | 进程死了变残留 | 他自己关窗口 / 系统回收 |
+        //
+        // ⚠️ 我们只保证**一件事**：spawn 之后 `wait` 一次
+        //    （`registry` 里做）—— 那是**不产生**僵尸，
+        //    不是"产生后清理"。成本一次系统调用，不该省。
+    });
 }

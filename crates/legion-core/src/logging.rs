@@ -400,10 +400,8 @@ pub fn cleanup_dir(cfg: &LogConfig) -> std::io::Result<usize> {
     }
 
     // ③ 总量硬上限：按日期从旧到新删（优先删普通日志，crash 最后动）
-    let mut survivors: Vec<&(PathBuf, String, u64, bool)> = files
-        .iter()
-        .filter(|(p, _, _, _)| p.exists())
-        .collect();
+    let mut survivors: Vec<&(PathBuf, String, u64, bool)> =
+        files.iter().filter(|(p, _, _, _)| p.exists()).collect();
     let mut total: u64 = survivors.iter().map(|(_, _, s, _)| *s).sum();
 
     if total > cfg.max_total_bytes {
@@ -614,14 +612,21 @@ mod tests {
     fn iso8601_known_timestamps() {
         // 2026-10-19T03:30:00Z  —— 用两条已知点校验，防止闰年算错
         assert_eq!(format_iso8601(1_761_000_000, 0), "2025-10-20T22:40:00.000Z");
-        assert_eq!(format_iso8601(1_761_000_000, 123), "2025-10-20T22:40:00.123Z");
+        assert_eq!(
+            format_iso8601(1_761_000_000, 123),
+            "2025-10-20T22:40:00.123Z"
+        );
         // 闰日
         assert_eq!(format_iso8601(1_582_934_400, 0), "2020-02-29T00:00:00.000Z");
     }
 
     #[test]
     fn date_roundtrip() {
-        for iso in ["2026-10-19T03:30:00.000Z", "1970-01-01T00:00:00.000Z", "2024-02-29T12:00:00.000Z"] {
+        for iso in [
+            "2026-10-19T03:30:00.000Z",
+            "1970-01-01T00:00:00.000Z",
+            "2024-02-29T12:00:00.000Z",
+        ] {
             let day = today_from_iso(iso);
             assert_eq!(days_between(&day, &day), 0, "{iso} 自己跟自己应该是 0 天");
         }
@@ -669,10 +674,11 @@ mod tests {
         )
         .unwrap();
 
-        let text = std::fs::read_to_string(w.cfg.dir.join(legion_file_name(
-            &today_from_iso(&now_iso8601()),
-            0,
-        )))
+        let text = std::fs::read_to_string(
+            w.cfg
+                .dir
+                .join(legion_file_name(&today_from_iso(&now_iso8601()), 0)),
+        )
         .unwrap();
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 2);
@@ -716,8 +722,12 @@ mod tests {
         let w = LogWriter::new(c);
 
         for i in 0..20 {
-            w.write(LogRecord::new(LogSource::Rust, LogLevel::Info, format!("line {i}")))
-                .unwrap();
+            w.write(LogRecord::new(
+                LogSource::Rust,
+                LogLevel::Info,
+                format!("line {i}"),
+            ))
+            .unwrap();
         }
 
         let day = today_from_iso(&now_iso8601());
@@ -848,14 +858,20 @@ mod tests {
         let path = tmp.path().join(format!("legion-{today}.jsonl"));
 
         let lines = [
-            format!(r#"{{"ts":"2026-10-19T03:00:00.000Z","src":"rust","level":"info","msg":"{SESSION_START}","session":"crashed-one"}}"#),
+            format!(
+                r#"{{"ts":"2026-10-19T03:00:00.000Z","src":"rust","level":"info","msg":"{SESSION_START}","session":"crashed-one"}}"#
+            ),
             // 无占位符 ⇒ 别用 format!（clippy::useless_format）；注意此时**不再是**
             // format 模板，花括号必须是单个的，否则 JSON 里会多出一层 `{{`。
             String::from(
                 r#"{"ts":"2026-10-19T03:00:01.000Z","src":"rust","level":"info","msg":"doing work","session":"crashed-one"}"#,
             ),
-            format!(r#"{{"ts":"2026-10-19T04:00:00.000Z","src":"rust","level":"info","msg":"{SESSION_START}","session":"clean-one"}}"#),
-            format!(r#"{{"ts":"2026-10-19T04:00:05.000Z","src":"rust","level":"info","msg":"{SESSION_END}","session":"clean-one"}}"#),
+            format!(
+                r#"{{"ts":"2026-10-19T04:00:00.000Z","src":"rust","level":"info","msg":"{SESSION_START}","session":"clean-one"}}"#
+            ),
+            format!(
+                r#"{{"ts":"2026-10-19T04:00:05.000Z","src":"rust","level":"info","msg":"{SESSION_END}","session":"clean-one"}}"#
+            ),
         ];
         std::fs::write(&path, lines.join("\n")).unwrap();
 
@@ -879,8 +895,14 @@ mod tests {
 
     #[test]
     fn date_of_recognises_our_files_only() {
-        assert_eq!(date_of("legion-2026-10-19.jsonl").as_deref(), Some("2026-10-19"));
-        assert_eq!(date_of("legion-2026-10-19.3.jsonl").as_deref(), Some("2026-10-19"));
+        assert_eq!(
+            date_of("legion-2026-10-19.jsonl").as_deref(),
+            Some("2026-10-19")
+        );
+        assert_eq!(
+            date_of("legion-2026-10-19.3.jsonl").as_deref(),
+            Some("2026-10-19")
+        );
         assert_eq!(
             date_of("crash-2026-10-19T11-30-00.jsonl").as_deref(),
             Some("2026-10-19")

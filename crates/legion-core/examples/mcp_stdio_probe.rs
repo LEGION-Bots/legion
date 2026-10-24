@@ -64,7 +64,10 @@ fn read_response(reader: &mut impl BufRead, want_id: i64) -> Result<Value, Strin
             return Ok(v);
         }
         // 其它（notification / 别人的响应）—— 打出来看看，但不消费
-        let m = v.get("method").and_then(Value::as_str).unwrap_or("(no method)");
+        let m = v
+            .get("method")
+            .and_then(Value::as_str)
+            .unwrap_or("(no method)");
         println!("   [跳过一条] method={m}");
     }
 }
@@ -93,7 +96,11 @@ fn server_cmd() -> (String, Vec<String>) {
     if a.is_empty() {
         (
             "npx".into(),
-            vec!["-y".into(), "@modelcontextprotocol/server-everything".into(), "stdio".into()],
+            vec![
+                "-y".into(),
+                "@modelcontextprotocol/server-everything".into(),
+                "stdio".into(),
+            ],
         )
     } else {
         (a[0].clone(), a[1..].to_vec())
@@ -116,7 +123,10 @@ fn main() -> Result<(), String> {
         .spawn()
         .map_err(|e| format!("spawn 失败: {e}"))?;
     let pid = child.id();
-    println!("   ✅ 起来了 pid={pid}（{:.0}ms）", t0.elapsed().as_millis() as f64);
+    println!(
+        "   ✅ 起来了 pid={pid}（{:.0}ms）",
+        t0.elapsed().as_millis() as f64
+    );
 
     let mut stdin = child.stdin.take().ok_or("拿不到 stdin")?;
     let stdout = child.stdout.take().ok_or("拿不到 stdout")?;
@@ -158,7 +168,10 @@ fn main() -> Result<(), String> {
         &json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} }),
     )?;
     let resp = read_response(&mut reader, 2)?;
-    let tools = resp["result"]["tools"].as_array().cloned().unwrap_or_default();
+    let tools = resp["result"]["tools"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
     println!("   ✅ 拿到 {} 条工具：", tools.len());
     for t in tools.iter().take(6) {
         println!("       · {}", t["name"].as_str().unwrap_or("?"));
@@ -189,7 +202,10 @@ fn main() -> Result<(), String> {
         println!("   ⚠️ 返回 error（可能是参数名不对）：{}", resp["error"]);
     } else {
         let c = &resp["result"]["content"];
-        println!("   ✅ 工具返回: {}", serde_json::to_string(c).unwrap_or_default());
+        println!(
+            "   ✅ 工具返回: {}",
+            serde_json::to_string(c).unwrap_or_default()
+        );
     }
 
     // ── ⑥ resources/list —— ⭐ 找 `ui://`（MCP App 要渲染的那份 HTML）──
@@ -202,7 +218,10 @@ fn main() -> Result<(), String> {
         &json!({ "jsonrpc": "2.0", "id": 4, "method": "resources/list", "params": {} }),
     )?;
     let resp = read_response(&mut reader, 4)?;
-    let rs = resp["result"]["resources"].as_array().cloned().unwrap_or_default();
+    let rs = resp["result"]["resources"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
     println!("   收到 {} 条资源", rs.len());
     let ui: Vec<&Value> = rs
         .iter()
@@ -221,11 +240,18 @@ fn main() -> Result<(), String> {
             &json!({ "jsonrpc": "2.0", "id": 5, "method": "resources/read", "params": { "uri": uri } }),
         )?;
         let resp = read_response(&mut reader, 5)?;
-        let contents = resp["result"]["contents"].as_array().cloned().unwrap_or_default();
+        let contents = resp["result"]["contents"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
         for c in &contents {
             let mime = c["mimeType"].as_str().unwrap_or("?");
             match c["text"].as_str() {
-                Some(t) => println!("   ✅ 拿到 {} 字节（mime={}）—— host 要渲染的就是它", t.len(), mime),
+                Some(t) => println!(
+                    "   ✅ 拿到 {} 字节（mime={}）—— host 要渲染的就是它",
+                    t.len(),
+                    mime
+                ),
                 None => println!("   ✅ 拿到（blob/base64，mime={}）", mime),
             }
         }

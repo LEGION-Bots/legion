@@ -23,9 +23,15 @@ fn main() {
     let 买入 = ToolRef::new("股票工作台", "buy"); // 危险不可逆 ✓
     let 删草稿 = ToolRef::new("自媒体工作台", "delete_draft"); // 房间内，房东不管 ✗
 
-    table.grant(&Principal::Human, 阿呆, 发布.clone(), ToolPolicy::Ask).unwrap();
-    table.grant(&Principal::Human, 阿呆, 看行情.clone(), ToolPolicy::Allow).unwrap();
-    table.grant(&Principal::Human, 阿呆, 买入.clone(), ToolPolicy::Ask).unwrap();
+    table
+        .grant(&Principal::Human, 阿呆, 发布.clone(), ToolPolicy::Ask)
+        .unwrap();
+    table
+        .grant(&Principal::Human, 阿呆, 看行情.clone(), ToolPolicy::Allow)
+        .unwrap();
+    table
+        .grant(&Principal::Human, 阿呆, 买入.clone(), ToolPolicy::Ask)
+        .unwrap();
     // ⚠️ 故意**不给**「删草稿」配 —— 它也**不该**配（房间内的事）
 
     println!("\n⭐ 授权表（谁 + 哪条工作台工具 → 允许/审批/禁止）\n");
@@ -42,7 +48,11 @@ fn main() {
         ("只读行情   → 放行", 阿呆, &看行情),
         ("危险不可逆 → 要审批", 阿呆, &买入),
         ("房间内的活（不配就是不给）→ 拒绝", 阿呆, &删草稿),
-        ("没配过的台 → 拒绝", 阿呆, &ToolRef::new("某个第三方台", "something")),
+        (
+            "没配过的台 → 拒绝",
+            阿呆,
+            &ToolRef::new("某个第三方台", "something"),
+        ),
         ("换个人     → 拒绝", "er", &发布),
     ] {
         println!("  {:<34} {}", label, table.decide(agent, tool));
@@ -56,14 +66,14 @@ fn main() {
         发布.clone(),
         ToolPolicy::Allow,
     );
-	println!(
-		"  管家想给自己开「发布」→ {}",
-		match r {
-			Ok(()) => "居然成功了（不该发生！）".to_string(),
-			Err(e) => e.to_string(),
-		}
-	);
-	println!("  结果：{}", table.decide(管家, &发布));
+    println!(
+        "  管家想给自己开「发布」→ {}",
+        match r {
+            Ok(()) => "居然成功了（不该发生！）".to_string(),
+            Err(e) => e.to_string(),
+        }
+    );
+    println!("  结果：{}", table.decide(管家, &发布));
 
     println!("\n⭐ server 自报的提示：只影响「建议默认值」，不进决策\n");
     line();
@@ -71,8 +81,16 @@ fn main() {
         read_only_hint: Some(true),
         destructive_hint: Some(false),
     };
-  println!("一个工具自称 readOnlyHint=true → 建议默认值 = {}", 自称只读.suggest_default());
-    println!("但表里没写 ⇒ 判定仍然是 {}", table.decide(阿呆, &ToolRef::new("第三方台", "read_x")).policy);
+    println!(
+        "一个工具自称 readOnlyHint=true → 建议默认值 = {}",
+        自称只读.suggest_default()
+    );
+    println!(
+        "但表里没写 ⇒ 判定仍然是 {}",
+        table
+            .decide(阿呆, &ToolRef::new("第三方台", "read_x"))
+            .policy
+    );
     println!("（标准原文：这些全是 hints，**绝不能**据此做工具使用决策）");
 
     println!();

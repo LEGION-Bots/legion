@@ -47,7 +47,9 @@ pub const CLIENT_INFO: (&str, &str) = ("legion", env!("CARGO_PKG_VERSION"));
 fn ui_resource_of(tool: &Value) -> Option<String> {
     let meta = tool.get("_meta")?;
     // 新写法优先，旧的兜底（顺序跟官方一致）
-    let raw = meta.pointer("/ui/resourceUri").or_else(|| meta.get("ui/resourceUri"))?;
+    let raw = meta
+        .pointer("/ui/resourceUri")
+        .or_else(|| meta.get("ui/resourceUri"))?;
     match raw.as_str() {
         Some(uri) if uri.starts_with("ui://") => Some(uri.to_string()),
         other => {
@@ -67,7 +69,10 @@ pub struct McpClient {
 
 impl McpClient {
     pub fn new(transport: Box<dyn Transport>) -> Self {
-        Self { transport, next_id: 1 }
+        Self {
+            transport,
+            next_id: 1,
+        }
     }
 
     pub fn describe(&self) -> String {
@@ -112,16 +117,22 @@ impl McpClient {
         )?;
         let res = Self::take_result(res, "initialize")?;
 
-        let server_name = res["serverInfo"]["name"].as_str().unwrap_or("(未知名)").to_string();
-        let server_version =
-            res["serverInfo"]["version"].as_str().unwrap_or("(未知版本)").to_string();
+        let server_name = res["serverInfo"]["name"]
+            .as_str()
+            .unwrap_or("(未知名)")
+            .to_string();
+        let server_version = res["serverInfo"]["version"]
+            .as_str()
+            .unwrap_or("(未知版本)")
+            .to_string();
         let protocol_version = res["protocolVersion"]
             .as_str()
             .unwrap_or(PROTOCOL_VERSION)
             .to_string();
 
         // ② 握手收尾（通知，没有响应）
-        self.transport.notify("notifications/initialized", Value::Null)?;
+        self.transport
+            .notify("notifications/initialized", Value::Null)?;
 
         // ③ 拉能力面 —— ⚠️ 拉不到**不算连不上**（server 可以没有工具/资源）
         let tools = self.list_tools().unwrap_or_default();
@@ -179,7 +190,9 @@ impl McpClient {
     /// 读一份资源的内容 —— ⭐ **host 要交给 iframe 的那份 HTML 就从这儿来**。
     pub fn read_resource(&mut self, uri: &str) -> Result<UiResource, McpError> {
         let id = self.id();
-        let v = self.transport.request(id, "resources/read", json!({ "uri": uri }))?;
+        let v = self
+            .transport
+            .request(id, "resources/read", json!({ "uri": uri }))?;
         let res = Self::take_result(v, "resources/read")?;
         let first = res["contents"]
             .as_array()
@@ -187,7 +200,10 @@ impl McpClient {
             .ok_or_else(|| McpError::Protocol("resources/read: contents 是空的".into()))?;
         Ok(UiResource {
             uri: first["uri"].as_str().unwrap_or(uri).to_string(),
-            mime: first["mimeType"].as_str().unwrap_or("text/html").to_string(),
+            mime: first["mimeType"]
+                .as_str()
+                .unwrap_or("text/html")
+                .to_string(),
             html: first["text"].as_str().unwrap_or_default().to_string(),
         })
     }
@@ -202,11 +218,9 @@ impl McpClient {
     /// 要文本的地方（比如日志）自己从 `content` 里取。
     pub fn call_tool(&mut self, name: &str, args: Value) -> Result<Value, McpError> {
         let id = self.id();
-        let v = self.transport.request(
-            id,
-            "tools/call",
-            json!({ "name": name, "arguments": args }),
-        )?;
+        let v =
+            self.transport
+                .request(id, "tools/call", json!({ "name": name, "arguments": args }))?;
         Self::take_result(v, &format!("tools/call({name})"))
     }
 }
@@ -289,8 +303,14 @@ mod tests {
         // ⭐ 认得出"这是界面"（D11 责任②的判据）
         assert!(cap.resources[0].is_ui());
         // 顺序：initialize → tools/list → resources/list，中间夹一条 initialized 通知
-        assert_eq!(&*sent_log.lock().unwrap(), &["initialize", "tools/list", "resources/list"]);
-        assert_eq!(&*notified_log.lock().unwrap(), &["notifications/initialized"]);
+        assert_eq!(
+            &*sent_log.lock().unwrap(),
+            &["initialize", "tools/list", "resources/list"]
+        );
+        assert_eq!(
+            &*notified_log.lock().unwrap(),
+            &["notifications/initialized"]
+        );
     }
 
     /// ⚠️ 有的 server **没有工具 / 没有资源**（或没实现这两个方法）——
@@ -298,7 +318,9 @@ mod tests {
     #[test]
     fn connect_survives_server_without_tools_or_resources() {
         let t = Scripted::new(vec![
-            ok(json!({ "protocolVersion": "2025-06-18", "serverInfo": { "name": "bare", "version": "0" } })),
+            ok(
+                json!({ "protocolVersion": "2025-06-18", "serverInfo": { "name": "bare", "version": "0" } }),
+            ),
             // 两步都回 error（方法没实现）
             json!({"jsonrpc":"2.0","id":2,"error":{"message":"method not found"}}),
             json!({"jsonrpc":"2.0","id":3,"error":{"message":"method not found"}}),
@@ -318,7 +340,10 @@ mod tests {
         })]);
         let mut c = McpClient::new(Box::new(t));
         let e = c.connect().unwrap_err();
-        assert!(matches!(e, McpError::Protocol(_)), "应是 Protocol 错，得到 {e:?}");
+        assert!(
+            matches!(e, McpError::Protocol(_)),
+            "应是 Protocol 错，得到 {e:?}"
+        );
         assert!(format!("{e}").contains("bad version"));
     }
 

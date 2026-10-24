@@ -275,7 +275,9 @@ fn find_free_port() -> BrowserResult<u16> {
 /// - 已经是 `http(s)://` / `file://` ⇒ 原样返回
 /// - 本地路径 ⇒ 转绝对路径 + `file://`（Windows 反斜杠转正斜杠）
 pub(super) fn to_file_url(target: &str) -> String {
-    if target.starts_with("http://") || target.starts_with("https://") || target.starts_with("file://")
+    if target.starts_with("http://")
+        || target.starts_with("https://")
+        || target.starts_with("file://")
     {
         return target.to_string();
     }

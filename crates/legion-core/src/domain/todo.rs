@@ -569,13 +569,28 @@ mod tests {
 
         // 前端按这些名字读 —— 少一个就是"界面上一片空白"
         for k in [
-            "listId", "dueAt", "myDayAt", "completedAt", "createdBy", "createdAt",
-            "updatedAt", "sortOrder",
+            "listId",
+            "dueAt",
+            "myDayAt",
+            "completedAt",
+            "createdBy",
+            "createdAt",
+            "updatedAt",
+            "sortOrder",
         ] {
-            assert!(obj.contains_key(k), "序列化缺字段 {k}（前端读到 undefined）");
+            assert!(
+                obj.contains_key(k),
+                "序列化缺字段 {k}（前端读到 undefined）"
+            );
         }
         // 不能再出现 snake_case 的键
-        for k in ["list_id", "due_at", "created_by", "created_at", "sort_order"] {
+        for k in [
+            "list_id",
+            "due_at",
+            "created_by",
+            "created_at",
+            "sort_order",
+        ] {
             assert!(!obj.contains_key(k), "不该出现 snake_case 键 {k}");
         }
     }
@@ -592,7 +607,11 @@ mod tests {
         .unwrap();
 
         assert_eq!(input.content, "帮我记一下");
-        assert_eq!(input.list_id.as_deref(), Some("l1"), "listId 没解进来 ⇒ 变成孤儿");
+        assert_eq!(
+            input.list_id.as_deref(),
+            Some("l1"),
+            "listId 没解进来 ⇒ 变成孤儿"
+        );
         assert_eq!(input.due_at.as_deref(), Some("2026-10-20T00:00:00Z"));
         assert_eq!(input.created_by.as_deref(), Some("agent:adai"));
     }
@@ -670,7 +689,10 @@ mod tests {
         assert_eq!(v["notes"][0]["body"], "正文");
         assert_eq!(v["notes"][0]["sortOrder"], 0);
         assert_eq!(v["tags"][0], "rust");
-        assert!(!v.as_object().unwrap().contains_key("note"), "不该再吐 note 单列");
+        assert!(
+            !v.as_object().unwrap().contains_key("note"),
+            "不该再吐 note 单列"
+        );
     }
 
     /// 旧后端吐的数据没有 notes / tags —— 前端读到 undefined 会炸。

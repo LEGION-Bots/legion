@@ -54,7 +54,10 @@ pub enum ProfileError {
     /// 根目录不存在 / 读不了
     Root(std::io::Error),
     /// 某个条目读不出元信息
-    Entry { path: PathBuf, source: std::io::Error },
+    Entry {
+        path: PathBuf,
+        source: std::io::Error,
+    },
 }
 
 impl std::fmt::Display for ProfileError {

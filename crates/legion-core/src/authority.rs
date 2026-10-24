@@ -25,9 +25,7 @@
 //! 授权表是**人会去读、去审**的东西（审计环节）。`Vec` 保序 ⇒ 存成 JSON 后
 //! **diff 是可读的**。这个规模（几个 agent × 几个工作台 × 几十个工具）线性查找毫无压力。
 
-use crate::domain::capability::{
-    AuthorityError, Decision, Principal, Reason, ToolPolicy, ToolRef,
-};
+use crate::domain::capability::{AuthorityError, Decision, Principal, Reason, ToolPolicy, ToolRef};
 
 /// 表里的一行。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -113,7 +111,8 @@ impl AuthorityTable {
         self.require_owner(by)?;
         let agent = agent.into();
         // 同 key 再写 = 覆盖（人改主意很正常，不留两行打架）
-        self.grants.retain(|g| !(g.agent == agent && g.tool == tool));
+        self.grants
+            .retain(|g| !(g.agent == agent && g.tool == tool));
         self.grants.push(Grant {
             agent,
             tool,
@@ -130,7 +129,8 @@ impl AuthorityTable {
         tool: &ToolRef,
     ) -> Result<(), AuthorityError> {
         self.require_owner(by)?;
-        self.grants.retain(|g| !(g.agent == agent && &g.tool == tool));
+        self.grants
+            .retain(|g| !(g.agent == agent && &g.tool == tool));
         Ok(())
     }
 

@@ -194,9 +194,18 @@ mod tests {
         let r = roots();
         assert_eq!(r.legion_db(), Path::new("/home/tester/.legion/legion.db"));
         assert_eq!(r.profiles(), Path::new("/home/tester/.legion/profiles"));
-        assert_eq!(r.profile("adai"), Path::new("/home/tester/.legion/profiles/adai"));
-        assert_eq!(r.build_dir("adai"), Path::new("/home/tester/.legion/build/adai"));
-        assert_eq!(r.attachments(), Path::new("/home/tester/.legion/attachments"));
+        assert_eq!(
+            r.profile("adai"),
+            Path::new("/home/tester/.legion/profiles/adai")
+        );
+        assert_eq!(
+            r.build_dir("adai"),
+            Path::new("/home/tester/.legion/build/adai")
+        );
+        assert_eq!(
+            r.attachments(),
+            Path::new("/home/tester/.legion/attachments")
+        );
         assert_eq!(r.cron(), Path::new("/home/tester/.legion/cron"));
         assert_eq!(r.logs(), Path::new("/home/tester/.legion/logs"));
     }
@@ -212,12 +221,18 @@ mod tests {
     #[test]
     fn user_assets_live_under_documents() {
         let r = roots();
-        assert_eq!(r.library(), Path::new("/home/tester/Documents/legion/library"));
+        assert_eq!(
+            r.library(),
+            Path::new("/home/tester/Documents/legion/library")
+        );
         assert_eq!(
             r.workspace("adai"),
             Path::new("/home/tester/Documents/legion/workspace/adai")
         );
-        assert_eq!(r.skills(), Path::new("/home/tester/Documents/legion/skills"));
+        assert_eq!(
+            r.skills(),
+            Path::new("/home/tester/Documents/legion/skills")
+        );
     }
 
     #[test]
