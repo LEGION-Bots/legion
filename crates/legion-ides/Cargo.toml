@@ -51,11 +51,11 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 #     ⇒ async-openai 依赖已删（现在只剩它的传递依赖）。
 #
 #   上游实测（695308c）：357 tests / exit 0；clippy 0 warning。
-ides-core = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "695308ce84eba904bfd3f900c23bc3a68d1d268b" }
+ides-core = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "6120b4cd72a72c5359d64e508082eed5cc80012e" }
 
 # ⚠️ 引它就必须在 **workspace 根** 有 [patch.crates-io] async-openai，否则编译失败。
 # ⚠️ rev 必须与 ides-core 完全相同 —— 否则 cargo 会拉两份，类型对不上。
-ides-llm-chat = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "695308ce84eba904bfd3f900c23bc3a68d1d268b" }
+ides-llm-chat = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "6120b4cd72a72c5359d64e508082eed5cc80012e" }
 
 # ⚠️ 只在 `FakeAccount` 里用（开发/测试读 .env）。
 #

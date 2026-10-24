@@ -2116,7 +2116,7 @@ checksum = "b9e0384b61958566e926dc50660321d12159025e767c18e043daf26b70104c39"
 [[package]]
 name = "ides-core"
 version = "0.1.0"
-source = "git+http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git?rev=695308ce84eba904bfd3f900c23bc3a68d1d268b#695308ce84eba904bfd3f900c23bc3a68d1d268b"
+source = "git+http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git?rev=6120b4cd72a72c5359d64e508082eed5cc80012e#6120b4cd72a72c5359d64e508082eed5cc80012e"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2127,7 +2127,7 @@ dependencies = [
 [[package]]
 name = "ides-gnm"
 version = "0.1.0"
-source = "git+http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git?rev=695308ce84eba904bfd3f900c23bc3a68d1d268b#695308ce84eba904bfd3f900c23bc3a68d1d268b"
+source = "git+http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git?rev=6120b4cd72a72c5359d64e508082eed5cc80012e#6120b4cd72a72c5359d64e508082eed5cc80012e"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2142,7 +2142,7 @@ dependencies = [
 [[package]]
 name = "ides-llm-chat"
 version = "0.1.0"
-source = "git+http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git?rev=695308ce84eba904bfd3f900c23bc3a68d1d268b#695308ce84eba904bfd3f900c23bc3a68d1d268b"
+source = "git+http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git?rev=6120b4cd72a72c5359d64e508082eed5cc80012e#6120b4cd72a72c5359d64e508082eed5cc80012e"
 dependencies = [
  "anyhow",
  "async-openai",
