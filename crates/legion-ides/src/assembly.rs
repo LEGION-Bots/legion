@@ -24,6 +24,31 @@ use ides_core::{Agent, AgentRuntime, GnmMemory, LlmClient};
 
 use crate::chat_adapter::ChatAdapter;
 
+/// **一个 LlmClient 是给谁用的** —— 这决定了它该怎么配。
+///
+/// # 为什么要分成两个（不是优化，是隔离）
+///
+/// 同一个 client 干两件事，会带来三个具体问题（都不是理论担忧）：
+///
+/// | 问题 | 后果 |
+/// |---|---|
+/// | **effort 分不开** | 对话要 `high`（想得深）、提炼要 `low`（快、别写小作文）—— 一个 client 只能二选一 |
+/// | **连接池互相占** | 提炼是长请求，会占住共享连接 ⇒ **主对话排队等它**（hermes-rs-ides #516 的事故记录） |
+/// | **超时不同** | 对话可以短（用户等着），提炼得长（跑完才准） |
+///
+/// ⚠️ 2026-10-24 实测（DeepSeek `deepseek-v4-pro`）：**不显式设 effort ≠ 默认档，
+///    而是最重档**。同一道题，不传 = reasoning 169 字符；设 `low` = 86 字符。
+///    所以提炼**必须显式设 low**，否则「慢 + 写小作文 + 卡代谢队列」。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LlmRole {
+    /// 跟用户对话：要思考深度、要流式。
+    Chat,
+    /// gnm 记忆提炼：要快、要省钱、要避免写小作文。
+    ///
+    /// ⚠️ 它是 tick 驱动的**后台低频任务**，跑慢会卡住代谢队列。
+    Refine,
+}
+
 /// 记忆库文件名 —— 一个 profile 一个库。
 ///
 /// ⚠️ **一个 profile 一个库不是惯例，是硬约束**：redb 自己有文件锁，
@@ -59,6 +84,15 @@ pub struct Assembled {
 /// 1. 确保父目录存在（redb 不会替你建目录）
 /// 2. `RedbStore::open` —— 真正的磁盘句柄
 /// 3. `GnmMemory::with_entity_personas` —— 装上 `GraphCanon`（人物关系投影）
+///
+/// # ⚠️ `llm` 必须是**提炼专用**的那个 client
+///
+/// 它只被 gnm 拿去做 REM/SELF 提炼（经 `ChatAdapter`），**不参与对话**。
+/// ⇒ 调用方要传 [`LlmRole::Refine`] 造出来的那个（effort 锁 `low`）。
+///
+/// 传错成对话 client 的后果：**提炼跟着对话的 effort 走** ——
+/// 用户把对话调成 `high`，提炼也跟着 `high`，于是「慢 + 写小作文 + 卡代谢队列」。
+/// 这不是性能问题，是 `hermes-rs-ides` 有过完整事故记录的那类毛病。
 pub fn open_memory(db_path: impl AsRef<Path>, llm: Arc<dyn LlmClient>) -> Result<Arc<GnmMemory>> {
     let db_path = db_path.as_ref();
 

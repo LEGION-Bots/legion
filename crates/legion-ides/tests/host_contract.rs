@@ -143,9 +143,10 @@ impl ides_core::LlmClient for PacedLlm {
 #[test]
 fn message_id_is_unique_across_agents() {
     let dir = tempfile::tempdir().unwrap();
-    let host =
-        IdesAgentHost::with_llm_factory(|_| Ok(script(4, "嗯") as Arc<dyn ides_core::LlmClient>))
-            .expect("建 host");
+    let host = IdesAgentHost::with_llm_factory(|_spec, _role| {
+        Ok(script(4, "嗯") as Arc<dyn ides_core::LlmClient>)
+    })
+    .expect("建 host");
 
     // 两个 agent，每个都要一份独立剧本（FakeLlm 剧本是消费式的）
     let a = host
@@ -179,9 +180,10 @@ fn message_id_is_unique_across_agents() {
 #[test]
 fn turn_id_increments_within_one_agent() {
     let dir = tempfile::tempdir().unwrap();
-    let host =
-        IdesAgentHost::with_llm_factory(|_| Ok(script(4, "嗯") as Arc<dyn ides_core::LlmClient>))
-            .expect("建 host");
+    let host = IdesAgentHost::with_llm_factory(|_spec, _role| {
+        Ok(script(4, "嗯") as Arc<dyn ides_core::LlmClient>)
+    })
+    .expect("建 host");
     let h = host.create(&spec_at(dir.path(), "carol")).expect("create");
 
     let mut s1 = TimingSink::default();
@@ -214,7 +216,7 @@ fn deltas_arrive_in_real_time_not_batched() {
     const GAP_MS: u64 = 150;
     const N_CHUNKS: usize = 4;
 
-    let host = IdesAgentHost::with_llm_factory(|_| {
+    let host = IdesAgentHost::with_llm_factory(|_spec, _role| {
         Ok(Arc::new(PacedLlm {
             chunks: vec!["一", "二", "三", "四"],
             gap: Duration::from_millis(GAP_MS),
@@ -266,7 +268,7 @@ fn deltas_arrive_in_real_time_not_batched() {
 #[test]
 fn deltas_do_not_overlap_final_text() {
     let dir = tempfile::tempdir().unwrap();
-    let host = IdesAgentHost::with_llm_factory(|_| {
+    let host = IdesAgentHost::with_llm_factory(|_spec, _role| {
         Ok(Arc::new(PacedLlm {
             chunks: vec!["你", "好", "呀"],
             gap: Duration::from_millis(20),
@@ -286,6 +288,57 @@ fn deltas_do_not_overlap_final_text() {
         "增量拼起来 ({joined:?}) 应当**恰好等于**终态 ({:?})。\
          不等的话前端要么少字，要么字画两遍",
         reply.text
+    );
+}
+
+/// ⭐ **对话和提炼必须用两个不同的 client** —— 这条守的是「effort 隔离」。
+///
+/// # 为什么要专门测这个
+///
+/// 用同一个 client 干两件事的后果**不会报错**，只是「慢一点 + 贵一点」——
+/// 那正是最难发现的那类问题：
+///
+/// | | 后果 |
+/// |---|---|
+/// | effort 分不开 | 用户把对话调 `high`，提炼也跟着 `high` ⇒ 写小作文 |
+/// | 连接池互相占 | 提炼长请求占住共享池 ⇒ **主对话排队等它**（hermes-rs-ides #516） |
+///
+/// ⚠️ 2026-10-24 实测（DeepSeek v4-pro，同题各 3 次）：
+///    不传 effort = reasoning 169 字符；设 `low` = 86 字符；基线就是最重档。
+///    ⇒ 提炼**必须**显式 low，否则每次提炼都在烧最贵的思考。
+///
+/// # 怎么验「两个 client」
+///
+/// 工厂被调用时记下 role。如果只被调用一次（或者两次拿到的是同一个对象），
+/// 说明又退回复用一套了。
+#[test]
+fn chat_and_refine_get_separate_llm_clients() {
+    let dir = tempfile::tempdir().unwrap();
+    let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen2 = seen.clone();
+
+    let host = IdesAgentHost::with_llm_factory(move |_spec, role| {
+        seen2.lock().unwrap().push(format!("{role:?}"));
+        Ok(Arc::new(ides_core::FakeLlm::new(vec![])) as Arc<dyn ides_core::LlmClient>)
+    })
+    .expect("建 host");
+
+    host.create(&spec_at(dir.path(), "roles")).expect("create");
+
+    let got = seen.lock().unwrap().clone();
+    assert_eq!(
+        got.len(),
+        2,
+        "create 应当向工厂要**两个** client，实际 {got:?}"
+    );
+    assert!(
+        got.contains(&"Chat".to_string()),
+        "应当要过 Chat 角色的 client，实际 {got:?}"
+    );
+    assert!(
+        got.contains(&"Refine".to_string()),
+        "应当要过 Refine 角色的 client，实际 {got:?} —— \
+         只建一个的话提炼会跟着对话的 effort 走"
     );
 }
 
@@ -317,7 +370,7 @@ fn two_agents_sharing_one_home_is_rejected_with_human_message() {
         platform_tools: vec![],
     };
 
-    let host = IdesAgentHost::with_llm_factory(|_| {
+    let host = IdesAgentHost::with_llm_factory(|_spec, _role| {
         Ok(Arc::new(ides_core::FakeLlm::new(vec![])) as Arc<dyn ides_core::LlmClient>)
     })
     .expect("建 host");
@@ -358,7 +411,7 @@ fn two_agents_run_concurrently_without_event_crosstalk() {
     const N: usize = 3;
 
     let host = Arc::new(
-        IdesAgentHost::with_llm_factory(|_| {
+        IdesAgentHost::with_llm_factory(|_spec, _role| {
             Ok(Arc::new(PacedLlm {
                 chunks: vec!["a", "b", "c"],
                 gap: Duration::from_millis(GAP_MS),

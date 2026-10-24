@@ -26,7 +26,7 @@ pub mod host;
 
 pub use assembly::{
     assemble_agent, assemble_streaming, memory_db_path, open_memory, open_memory_in_ram,
-    spawn_runtime, Assembled,
+    spawn_runtime, Assembled, LlmRole,
 };
 pub use chat_adapter::ChatAdapter;
 pub use host::IdesAgentHost;

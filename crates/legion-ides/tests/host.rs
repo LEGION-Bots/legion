@@ -56,8 +56,10 @@ fn spec_in(dir: &std::path::Path, id: &str) -> AgentSpec {
 #[test]
 fn unknown_handle_is_no_such_agent() {
     // ⚠️ 这条连 create 都不做 —— 验的是「没这个 agent 时报 NoSuchAgent 而不是 panic」。
-    let host = IdesAgentHost::with_llm_factory(|_| Ok(Arc::new(ides_core::FakeLlm::new(vec![]))))
-        .expect("建 host");
+    let host = IdesAgentHost::with_llm_factory(|_spec, _role| {
+        Ok(Arc::new(ides_core::FakeLlm::new(vec![])))
+    })
+    .expect("建 host");
 
     let mut sink = CollectSink::default();
     let err = host
@@ -76,7 +78,7 @@ fn create_then_run_translates_text_reply() {
     let spec = spec_in(dir.path(), "alice");
 
     // 剧本：一句话说完（没有工具调用 ⇒ 循环结束）
-    let host = IdesAgentHost::with_llm_factory(|_| {
+    let host = IdesAgentHost::with_llm_factory(|_spec, _role| {
         Ok(Arc::new(ides_core::FakeLlm::new(vec![
             ides_core::AssistantReply::text("你好，我是 alice。"),
         ])))
@@ -116,7 +118,7 @@ fn tool_events_are_translated() {
     // ⚠️ FakeLlm 只会「返回 tool_calls」，真正执行工具的是 agent 的 ToolSet。
     //    这里没注册任何工具 ⇒ 工具会失败，但 ToolStart/ToolComplete 事件仍会冒出来
     //    （这正是要验的：**翻译层认不认得这两种事件**）。
-    let host = IdesAgentHost::with_llm_factory(|_| {
+    let host = IdesAgentHost::with_llm_factory(|_spec, _role| {
         Ok(Arc::new(ides_core::FakeLlm::new(vec![
             ides_core::AssistantReply::calls(
                 "",

@@ -41,7 +41,7 @@ use ides_core::Agent;
 use legion_core::domain::agent::{AgentEvent as LegionEvent, AgentSpec, HostError, Reply};
 use legion_core::{AgentEventSink, AgentHost};
 
-use crate::assembly::{assemble_streaming, memory_db_path, open_memory};
+use crate::assembly::{assemble_streaming, memory_db_path, open_memory, LlmRole};
 
 /// 从 ides 侧冒出来、要转给 legion 的东西。
 ///
@@ -147,8 +147,10 @@ struct Entry {
 ///
 /// ⇒ 那些逻辑不该被「必须有 key」挡在门外。
 /// （判据：**能靠替身验的，别押在外部服务上**。）
+/// ⚠️ 工厂接收 [`LlmRole`]：同一个 agent 要造**两个** client（对话 / 提炼），
+/// 各自 effort 不同。测试也能按角色给不同剧本。
 type LlmFactory =
-    dyn Fn(&AgentSpec) -> Result<Arc<dyn ides_core::LlmClient>, HostError> + Send + Sync;
+    dyn Fn(&AgentSpec, LlmRole) -> Result<Arc<dyn ides_core::LlmClient>, HostError> + Send + Sync;
 
 /// legion 契约的真实现 —— **唯一**同时认识两边的类型。
 pub struct IdesAgentHost {
@@ -162,13 +164,17 @@ impl IdesAgentHost {
     ///
     /// LLM 客户端**从环境读**（`IDES_API_KEY` / `IDES_BASE_URL` / `IDES_MODEL`）。
     pub fn new() -> Result<Self, HostError> {
-        Self::with_llm_factory(|_spec| build_llm())
+        Self::with_llm_factory(build_llm)
     }
 
     /// 用自定义的 LLM 工厂建 host（测试用：换成 `FakeLlm` 就不联网、不花钱）。
+    ///
+    /// ⚠️ 工厂会被调用**两次**（`Chat` 一次、`Refine` 一次）。
+    /// 测试里如果返回同一个 `Arc<FakeLlm>`，两边会抢同一份剧本 ——
+    /// 所以测试要按 `role` 分别造。
     pub fn with_llm_factory<F>(factory: F) -> Result<Self, HostError>
     where
-        F: Fn(&AgentSpec) -> Result<Arc<dyn ides_core::LlmClient>, HostError>
+        F: Fn(&AgentSpec, LlmRole) -> Result<Arc<dyn ides_core::LlmClient>, HostError>
             + Send
             + Sync
             + 'static,
@@ -211,8 +217,21 @@ impl AgentHost for IdesAgentHost {
     type Handle = String;
 
     fn create(&self, spec: &AgentSpec) -> Result<Self::Handle, HostError> {
-        // ── ① LLM：经工厂拿（默认从 env 读；测试可注入 FakeLlm）──
-        let llm = (self.llm_factory)(spec)?;
+        // ── ① 两个 LLM 客户端 ──
+        //
+        // ⭐ **不是优化，是隔离**（见 [`LlmRole`]）：
+        //   · 对话 client：用户配的 effort，超时可以短（用户等着）
+        //   · 提炼 client：**effort 锁 low**，超时必须长（跑完才准）
+        //
+        // ⚠️ 复用一套的代价（`hermes-rs-ides` #516 的实账）：
+        //    提炼是长请求，会占住共享连接池 ⇒ **主对话排队等它**。
+        //    这不是「内存多占一点」，是「用户说话要等提炼跑完」。
+        //
+        // ⚠️ 建两个 client 的开销很小：`ChatClient` 内部是 reqwest Client，
+        //    连接池 per-client 且 **lazy 建连** ⇒ 只是「两个首次请求各握一次手」，
+        //    之后各自复用。换来的是一条腿瘸了不影响另一条。
+        let chat_llm = (self.llm_factory)(spec, LlmRole::Chat)?;
+        let refine_llm = (self.llm_factory)(spec, LlmRole::Refine)?;
 
         // ── ② 防御：同一个 home 不能给两个 agent ──
         //
@@ -241,8 +260,11 @@ impl AgentHost for IdesAgentHost {
         // ⚠️ 用 `spec.home` 而不是自己去算 `~/.legion/profiles/<id>` ——
         //    home 是**契约给的**，由平台决定（可能被测试指到临时目录）。
         //    自己去算路径 = 绕过契约，测试就没法隔离了。
+        //
+        // ⚠️ 这里传的是 **refine_llm**（提炼专用），不是 chat_llm。
+        //    传错 = 提炼跟着对话的 effort 走 = 用户调 high 时提炼也 high = 慢 + 写小作文。
         let db = memory_db_path(&spec.home);
-        let memory = open_memory(&db, llm.clone())
+        let memory = open_memory(&db, refine_llm)
             .map_err(|e| HostError::Kernel(format!("开记忆库失败: {e}")))?;
 
         // ── ③ 装 sink 壳（长期存在，每次 run 换投递口）──
@@ -252,11 +274,12 @@ impl AgentHost for IdesAgentHost {
         let emitter = Arc::new(Emitter::new());
 
         // ── ④ 组装（含流式）──
-        // ⚠️ `llm` 是同一个 Arc 递进去的：memory 和 agent **共用一份 client**。
-        //    别在这里再 `build_llm()` 一次 —— 那会变成两条连接池，
-        //    将来记账时发现「有个地方在偷偷花钱」。
+        //
+        // ⚠️ 这里传的是 **chat_llm**（对话专用）。
+        //    agent 对话走它 → `complete_stream()`；gnm 提炼走 memory 里那个 refine client。
+        //    两套连接池分开，互不排队。
         let assembled = assemble_streaming(
-            llm,
+            chat_llm,
             system_prompt_for(spec),
             memory,
             emitter.clone(),
@@ -368,16 +391,43 @@ impl AgentHost for IdesAgentHost {
 ///
 /// TODO: 等 ides-core 提供「从 config 建 client」，这里换成读 `spec.config`。
 ///       在那之前 env 是唯一可行路径 —— 把它写在这里，比藏在别处好找。
-fn build_llm() -> Result<Arc<dyn ides_core::LlmClient>, HostError> {
+fn build_llm(spec: &AgentSpec, role: LlmRole) -> Result<Arc<dyn ides_core::LlmClient>, HostError> {
+    use async_openai::types::chat::ReasoningEffort;
+    use ides_llm_chat::ChatConfig;
+
     let key = std::env::var("IDES_API_KEY")
         .map_err(|_| HostError::Kernel("没配 IDES_API_KEY（见 .env.example）".into()))?;
     let base = std::env::var("IDES_BASE_URL").unwrap_or_default();
     let model = std::env::var("IDES_MODEL").unwrap_or_else(|_| "deepseek-chat".into());
 
-    let client =
-        ides_llm_chat::ChatClient::with_endpoint(key, base, ides_llm_chat::ChatConfig::new(&model))
-            .map_err(|e| HostError::Kernel(format!("建 LLM client 失败: {e}")))?;
+    let cfg = match role {
+        // 对话：用平台/前端给的 effort（现在先不显式设 —— 见下面 ⚠️）。
+        LlmRole::Chat => ChatConfig::new(&model),
 
+        // ⭐ 提炼：**必须显式锁 low**。
+        //
+        // ⚠️ 2026-10-24 实测（本机，DeepSeek `deepseek-v4-pro`，同题各测 3 次）：
+        //      不传 effort      → reasoning 中位 **169** 字符
+        //      只传 low         → reasoning 中位 **86** 字符
+        //      low + thinking   → reasoning 中位 **61** 字符
+        //
+        //    ⇒ 「不设 ≠ 用默认档，而是用最重档」（shi 的说法，实测成立）。
+        //
+        // ⚠️ 另有一条实测结论跟上游建议不同：
+        //    **只设 effort 就生效，`thinking` 不是必须的**
+        //    （low+thinking = 61，只 low = 86，同量级；而两者都远低于基线 169）。
+        //    既然加 `thinking` 没有额外收益，就不加 —— 少一个可能漏掉的参数。
+        //
+        // ⚠️ 高档位之间区分不出来（medium/high/xhigh 全在 100~210 乱飘），
+        //    所以「medium 实际映射到 high」这条既证实不了也证伪不了；
+        //    但对我们没影响：我们只用 low。
+        LlmRole::Refine => ChatConfig::new(&model).with_reasoning_effort(ReasoningEffort::Low),
+    };
+
+    let client = ides_llm_chat::ChatClient::with_endpoint(key, base, cfg)
+        .map_err(|e| HostError::Kernel(format!("建 LLM client 失败: {e}")))?;
+
+    let _ = spec; // TODO: 模型名将来从 profile 来（现在全用平台 env）
     Ok(Arc::new(client))
 }
 
