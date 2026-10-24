@@ -50,6 +50,17 @@ const EVT_AGENT_STREAM: &str = "agent:stream";
 /// 该回去改 `AgentEvent` 的 serde 注解，而不是在这里补。
 struct TauriSink {
     app: AppHandle,
+    /// 这一轮（或累计）收到几段增量。
+    ///
+    /// ⚠️ **为什么要数它**：`done` 到达时能回答一个只有日志才能回答的问题 ——
+    /// **「字是真的一个字一个字冒的，还是憋到最后一次给完？」**
+    ///
+    /// 1 段 = 桥接把流式合并了（体验全废，但功能测试会全绿）
+    /// 多段 = 真流式
+    ///
+    /// （用 `AtomicUsize` 而不是 `Mutex<usize>`：只是加一，不值得上锁。
+    ///  而且它是 `&self` 的 —— 契约要求 `Send + Sync`，原子类型天然满足。）
+    delta_count: std::sync::atomic::AtomicUsize,
 }
 
 impl AgentEventSink for TauriSink {
@@ -62,7 +73,15 @@ impl AgentEventSink for TauriSink {
                 eprintln!("[agent] → start（{message_id}）")
             }
             AgentEvent::Done { message_id } => {
-                eprintln!("[agent] → done（{message_id}）")
+                // ⭐ 把增量段数一起打出来 —— 这是「真流式 vs 憋到最后」的唯一证据
+                let n = self.delta_count.load(std::sync::atomic::Ordering::Relaxed);
+                eprintln!("[agent] → done（{message_id}，共 {n} 段增量）");
+                self.delta_count
+                    .store(0, std::sync::atomic::Ordering::Relaxed);
+            }
+            AgentEvent::Delta { .. } => {
+                self.delta_count
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
             AgentEvent::Error { message_id, detail } => {
                 eprintln!("[agent] → error（{message_id}）：{detail}")
@@ -124,7 +143,10 @@ impl AgentService {
         if created.contains_key(&spec.id) {
             return Ok(());
         }
-        let sink: Arc<dyn AgentEventSink> = Arc::new(TauriSink { app: app.clone() });
+        let sink: Arc<dyn AgentEventSink> = Arc::new(TauriSink {
+            app: app.clone(),
+            delta_count: std::sync::atomic::AtomicUsize::new(0),
+        });
         eprintln!("[agent] create 开始（agent_id={}）", spec.id);
         self.host.create(spec, sink).map_err(|e: HostError| {
             // ⚠️ 失败必须留痕：create 会开 redb 文件锁、起后台循环，失败原因很值钱
