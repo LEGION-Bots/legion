@@ -184,7 +184,26 @@ pub struct ToolDescriptor {
 /// 所有事件 id 相同」这一个性质，不关心它长什么样。
 /// 将来真要全局唯一，改派生规则即可，契约不动。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(tag = "type", rename_all = "camelCase")]
+// ⚠️⚠️ **两个 rename_all 缺一不可**（2026-10-24 实测踩过）：
+//
+//   `rename_all`         → 只改变**变体名**（`Start` → `start`）
+//   `rename_all_fields`  → 才改变**变体内的字段名**（`message_id` → `messageId`）
+//
+// 只写第一个的后果（实测，不是推测）：
+//
+//   序列化出来是 {"type":"start","message_id":"adai#1"}
+//   而前端读的是 `e.messageId` ⇒ **永远是 undefined**
+//   ⇒ 每条 AI 消息的 key 都是 undefined
+//   ⇒ 第 1 条能显示（只有一条，Svelte 不查重）
+//   ⇒ 第 2 条 **duplicate key** ⇒ Svelte 整个渲染崩掉，界面像"没回复"
+//
+// ⚠️ 这个错 **TS 抓不到、Rust 也不报错**（两个语言各自都自洽）——
+//    只有真的跑起来才会暴露。所以下面用 `序列化形状钉住契约` 那组测试守住它。
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum AgentEvent {
     /// 一轮开始了
     Start { message_id: String },
