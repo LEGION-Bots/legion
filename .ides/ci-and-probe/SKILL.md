@@ -1,0 +1,264 @@
+---
+name: ci-and-probe
+description: **给 legion 加 CI 闸门 + 跨环境探测验证的完整指引**（2026-10-24 沉淀，闸门已合并进 main #25）。含：加闸门四条判据（只做 fmt 不做 build / rustfmt 直扫绕开 cargo metadata / 锁 rust 版本 / paths-ignore 优于白名单）· `.gitattributes` 修 Windows CRLF 坑 · ⭐**三层验证法**（正向真跑 / 负向必须报红 / 忽略必须零触发）· **跨环境探测的失败形态分流**（用报错方式区分「不通」还是「缺凭证」）· 假 token 验凭据格式 · **「响/不响」判据**（错误的是否会被反馈打脸）。**触发场景：要给 legion 加/改 workflow、要验 CI 是不是假绿、要探测 runner 的网络/凭证条件、遇到「本地绿 CI 红」或「CI 绿但构建不了」时 load。**
+---
+
+# CI 闸门 + 跨环境探测
+
+> 本文只讲**怎么做**。为什么这么设计（取舍）在 `AGENTS.md` §1/§5 与 issue #25/#28。
+
+---
+
+## 1. 加一个 CI 闸门：四条判据
+
+### 1.1 一个闸门只做一件事（别塞 build）
+
+**判据：闸门慢 = 没人开 = 等于没有。**
+
+| | 耗时 | 放哪 |
+|---|---|---|
+| `rustfmt --check` | 秒级 | ✅ 该进闸门 |
+| `cargo build` / `cargo test` | 分钟级 | ❌ 别塞进同一个 job |
+
+⚠️ **代价必须写在 yaml 文件头**：这个闸门绿 **≠ 项目能构建**。
+（legion 真实教训：fmt 闸门全绿的同时，CI 其实根本拉不到私有 git 依赖 —— 见 #28。）
+
+### 1.2 用 `rustfmt` 直扫，别用 `cargo fmt --all`
+
+`cargo fmt` 内部要跑 `cargo metadata` 解析 workspace。workspace 里有 **git 依赖**时，
+干净 runner 上没有那些仓库的 cargo git 缓存 ⇒ **可能卡在拉取/认证上**。
+
+纯排版检查不该依赖网络。
+
+```bash
+files=$(git ls-files '*.rs')
+rustfmt --check --edition 2021 $files
+```
+
+✅ 已验证两者结果一致（2026-10-24，66 个 `.rs`，输出都是空）。
+
+### 1.3 锁 rust 版本，不用 `@stable`
+
+```yaml
+- uses: dtolnay/rust-toolchain@1.99.0   # ✅ 锁
+# - uses: dtolnay/rust-toolchain@stable  # ❌ rust 一发版闸门就自己变红
+```
+
+rustfmt 的默认风格**随版本变**。用 `@stable`，代码一行没改闸门也会红 —— 没人受得了。
+
+升级步骤：**改 yaml 这一行 + 本地 `cargo fmt --all` 一起提交**，别只改一头。
+
+### 1.4 用 `paths-ignore`，不用 `paths` 白名单
+
+| | 漏列某个目录的后果 |
+|---|---|
+| `paths`（白名单） | **漏检查**（代码改了却不跑）← 最坏 |
+| `paths-ignore`（黑名单） | 多跑一次（秒级，无害） |
+
+⇒ 对「防止漏跑」这个目标，**黑名单结构上更安全**。
+
+legion 当前忽略：`docs/**` · `**.md` · `.ides/**` · `tmp/**`
+
+---
+
+## 2. `.gitattributes`：Windows 上的 CRLF 坑
+
+**症状**：`rustfmt --check` 在 Windows 上一片 `Incorrect newline style`，而代码明明是对的。
+
+**根因链**：
+```
+rustfmt.toml: newline_style = "Unix"  （要求 LF）
+        ×
+Windows: core.autocrlf = true         （checkout 变 CRLF）
+        ⇒ rustfmt 判定换行风格不对
+```
+
+**结构性解法**（不是纪律，纪律治不住）：
+
+```gitattributes
+* text=auto eol=lf
+*.rs   text eol=lf
+*.toml text eol=lf
+*.png  binary
+```
+
+⚠️ **加完要重新走一遍才生效**：
+
+```bash
+git rm --cached -r . && git reset --hard
+```
+
+✅ 实测：`browser.rs` 的 CRLF 从 **100 → 0**，newline 报错归 0。
+
+---
+
+## 3. ⭐ 三层验证法（本条最值钱）
+
+**只看 CI 的 `success` 不算验证。** 闸门必须过三关：
+
+| # | 验什么 | 怎么造 | 合格标准 |
+|---|---|---|---|
+| **① 正向** | 真的跑了，不是被静默跳过 | 正常提交 | 日志里有实际输出（「要检查 N 个文件 / ✅ 全部符合」） |
+| **② 负向** | 坏代码**能拦住** | 故意塞一个格式错的文件 | **failure** + 精确指到 `文件:行号` + 给出修复命令 |
+| **③ 忽略** | 该跳过的**真跳过** | 建临时分支，只改被忽略目录 | 针对该 commit 的 **run 数 = 0** |
+
+**验完必须清理**：删临时分支 + 删探针文件 + `git push --delete`。
+
+### ⚠️ 负向验证的一个陷阱：`set +e` 会让状态骗人
+
+探测 workflow 里为了不让 job 红，常写 `set +e` / `exit 0`。
+**这时 `success` 完全不可信**，必须下载日志看正文。
+
+```bash
+# 拉日志
+curl -H "Authorization: token $TOKEN" \
+  "$GITEA/api/v1/repos/$OWNER/$REPO/actions/jobs/$JOB_ID/logs" -o /tmp/job.log
+```
+
+### ⚠️ `pull_request` 的 paths 过滤看的是 PR 整体 diff
+
+不是单次 commit。所以「只改 docs 却触发了 CI」**不一定是 bug** ——
+只要该 PR 里别处有代码改动，整体命中就该触发。
+
+想验「忽略是否生效」，必须用一个**整体 diff 只有被忽略文件**的 PR。
+
+---
+
+## 4. 跨环境探测：用**失败形态**分流
+
+**判据：不要猜原因，让报错方式自己说。**
+
+| 报错 | 含义 |
+|---|---|
+| `could not resolve host` | **DNS** 挂 |
+| `timeout` | **网络**不通 |
+| `could not read Username` / `No such device or address` | **端口通，缺凭证** |
+| `Authentication failed` / `remote: Failed to authenticate user` | **凭据被用了**，只是无效 |
+
+**速度也能区分**：CORS 被拒是几十 ms，网络不可达是秒级。
+
+### 4.1 假 token 验凭据格式（不需要真凭证）
+
+想验 `~/.git-credentials` 的前缀写法对不对，**用一个假 token 就够了**：
+
+```bash
+# 写一条假凭据，看失败方式
+printf 'http://user:FAKETOKEN@host\n' > $TMP/.git-credentials
+git -c credential.helper= -c "credential.helper=store --file=$TMP/.git-credentials" \
+    ls-remote http://host/owner/repo.git HEAD
+```
+
+- 报 `could not read Username` ⇒ **前缀没匹配上**
+- 报 `Authentication failed` ⇒ **匹配上了**，只是 token 假 ⇒ **格式正确** ✅
+
+⚠️ `-c credential.helper=` 必须先**清空**，否则会被系统已配的 `manager` 等 helper 抢占（helper 会串联）。
+
+### 4.2 `insteadOf` 前缀必须与 Cargo.toml 里的地址**一字不差**
+
+否则 git **静默不重写**（不会告诉你「没匹配上」）。
+⚠️ 若同时端口也写错，两个错叠加 ⇒ 改前缀不通、查网络也查不出 ⇒ 极难定位。
+
+### 4.3 ⚠️ 本机通 ≠ 容器通（这条最容易犯）
+
+阿呆/我/shi 三方这轮全栽在同一个形状上：**拿自己机器的现状推全局**。
+
+| 本机看到 | 真实 |
+|---|---|
+| `git ls-remote` 成功 | 其实是 `credential.helper=manager` **缓存了凭证** |
+| `git remote -v` 是域名 | 那是**个人本地配置，不入库**，与 CI 的 clone 地址无关 |
+| 我测 HTTP 404 | 另一个人测 git 协议 401 —— **两条路径语义不同，都对** |
+
+**验证法**：强制匿名，看是否还通。
+
+```bash
+GIT_TERMINAL_PROMPT=0 git -c credential.helper= ls-remote <url> HEAD
+```
+
+---
+
+## 5. Gitea Actions 的两个已知事实
+
+### 5.1 「仓库能拉到、依赖拉不到」的机制
+
+| 谁去拉 | 怎么走 | 有凭证吗 |
+|---|---|---|
+| act_runner 拉**本仓库** | 准备阶段用 token 拉成本地 bare repo，job 里只 `git checkout` | ✅ 有 |
+| cargo 拉 **git 依赖** | **独立的网络请求**（`~/.cargo/git/db/…`） | ❌ 不继承 |
+
+⇒ **通用判据：CI 里凡是「进程自己访问网络」的步骤，都要单独解决认证。**
+
+### 5.2 secrets 会被 mask，但**不可靠**
+
+Gitea 会把日志里的 secret 子串替换成 `***`。但：
+
+| 失效原因 | 后果 |
+|---|---|
+| **多行文本**（SSH key） | 逐行输出 ⇒ 整块匹配失败 ⇒ **全文泄露** |
+| **字符变形** | 差一个字符就漏过 |
+
+⇒ 结论：**不要 echo secret**。理由不是「它不过滤」，而是「**它过滤得不可靠**」。
+
+---
+
+## 6. 坑表（真踩过的）
+
+| 坑 | 现象 | 解 |
+|---|---|---|
+| `credential.helper = store --file=C:\Users\...` | 反斜杠被 git config 当**转义符吃掉**，路径变 `C:Userskalul...` | 用**正斜杠** |
+| 写 `~/.git-credentials` 用了 Windows 默认换行 | store **静默返回空**，读不出来 | 必须以 **LF** 写（Python 用 `newline="\n"`） |
+| `cargo fmt` 在干净 runner 上 | 可能卡在拉 git 依赖 | 用 `rustfmt` 直扫 |
+| `@stable` rustfmt | rust 发版后闸门自己变红 | 锁具体版本 |
+| 只有 `success` 就下结论 | 假绿（尤其有 `set +e` 时） | 下日志看正文 |
+| `cargo +1.99.0` 报 `no such command` | 说明**不是 rustup shim** 在跑，`rust-toolchain.toml` 不生效 | 把 `~/.cargo/bin` 放进 PATH 最前 |
+
+### 6.1 `rust-toolchain.toml` 生效的前提
+
+**前提是 rustup shim 在 PATH 里。**
+
+如果 PATH 直接指向 `~/.rustup/toolchains/<tc>/bin`（toolchain 实体目录），
+配置**结构上不会被读**，且**不会有任何报错**。
+
+验法：
+
+```bash
+rustup show active-toolchain
+# 期望：1.99.0-x86_64-... (overridden by '.../rust-toolchain.toml')
+```
+
+---
+
+## 7. ⭐ 判据：「一个判断如果错了也不会有声音，就要额外去验它的理由」
+
+这轮复盘出来的，比具体技术点值钱。
+
+| 结构 | 后果 | 反馈 |
+|---|---|---|
+| 结论错 + 理由也错 | 当场被实测推翻 | **响** |
+| 结论**对** + 理由错 | 侥幸没事，理由会在别处反咬 | **不响** ← 更危险 |
+| 夸错了 | 对方甚至替你辩护 | **不响** |
+
+**为什么它难发现**：不是不够警觉，是**这个方向的反馈坏了**。
+
+真实案例：`.cargo/config.toml` 里写「git CLI 匿名拉是通的」——
+作者跑 `ls-remote` 成功（因为有凭证缓存），注释看起来对，
+**代码能编、测试能过、CI 能绿，两天里一次都没响过**。
+
+⇒ 直到在一个**没有凭证的环境**里跑，才响。
+
+**行动判据**：写完一条「为什么」，问一句——**如果我这个理由是错的，什么会响？**
+答不上来 ⇒ 主动去验。
+
+---
+
+## 8. legion 当前状态（2026-10-24）
+
+| 项 | 状态 |
+|---|---|
+| fmt 闸门 | ✅ 已合并（PR #25），锁 rust 1.99.0 |
+| `.gitattributes` | ✅ 已合并（LF） |
+| test / build job | ❌ **未加**，被 #28 阻塞 |
+| #28 CI 拉私有依赖 | ⏳ 三套方案待 shi/煊定（注入 token / deploy key / 改 internal） |
+| #27 Windows 测试 | ⏳ `browser.rs` 的 `/tmp` 硬编码，未修 |
+
+⏳ **将来加 test job 时要先过这一关**：确认 runner 能拉私有 git 依赖（#28）。
+端口 80 已验能到（容器内实测 401），**`Cargo.toml` 地址不用改，不需要 insteadOf**。
