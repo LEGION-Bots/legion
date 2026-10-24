@@ -76,6 +76,7 @@ export async function registerDemoServers(): Promise<void> {
 
   for (const cfg of DEMO_SERVERS) {
     if (known.has(cfg.id)) continue; // 已经有了 ⇒ 跳过（幂等）
-    await ipc.call("registerMcpServer", cfg);
+    // ⚠️ 包一层 `config`（对齐 Rust 形参名，见 contract.ts 的说明）
+    await ipc.call("registerMcpServer", { config: cfg });
   }
 }

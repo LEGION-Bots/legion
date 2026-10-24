@@ -125,7 +125,7 @@ async function boot() {
   const iframe = $("view") as HTMLIFrameElement;
 
   // ① 让 **Rust** 起 server（配置先灌进去，再 start）—— 产品代码
-  await ipc.call("registerMcpServer", SERVER_CONFIG);
+  await ipc.call("registerMcpServer", { config: SERVER_CONFIG });
   conn = await connectServer(SERVER_ID, onEvent);
   $("server").textContent = `${SERVER_ID} · ${conn.tools.length} 个工具`;
 

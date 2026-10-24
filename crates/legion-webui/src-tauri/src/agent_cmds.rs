@@ -54,6 +54,21 @@ struct TauriSink {
 
 impl AgentEventSink for TauriSink {
     fn emit(&self, event: AgentEvent) {
+        // ⚠️ 只打「第一类事件」的摘要，不打正文（正文已经在前端渲染了，
+        //    日志里再来一份既浪费又泄隐私）。这里要能回答的是：
+        //    **「事件到底有没有从 runtime 流出来」**
+        match &event {
+            AgentEvent::Start { message_id } => {
+                eprintln!("[agent] → start（{message_id}）")
+            }
+            AgentEvent::Done { message_id } => {
+                eprintln!("[agent] → done（{message_id}）")
+            }
+            AgentEvent::Error { message_id, detail } => {
+                eprintln!("[agent] → error（{message_id}）：{detail}")
+            }
+            _ => {}
+        }
         // ⚠️ 发不出去只记日志，**不 panic** —— 壳不该因为前端关了而崩。
         if let Err(e) = self.app.emit(EVT_AGENT_STREAM, &event) {
             eprintln!("[legion] agent 事件发不出去（前端可能已关）：{e}");
@@ -110,17 +125,29 @@ impl AgentService {
             return Ok(());
         }
         let sink: Arc<dyn AgentEventSink> = Arc::new(TauriSink { app: app.clone() });
-        self.host
-            .create(spec, sink)
-            .map_err(|e: HostError| e.to_string())?;
+        eprintln!("[agent] create 开始（agent_id={}）", spec.id);
+        self.host.create(spec, sink).map_err(|e: HostError| {
+            // ⚠️ 失败必须留痕：create 会开 redb 文件锁、起后台循环，失败原因很值钱
+            eprintln!("[agent] create 失败（agent_id={}）：{e}", spec.id);
+            e.to_string()
+        })?;
         created.insert(spec.id.clone(), ());
+        eprintln!("[agent] create 完成（agent_id={}）", spec.id);
         Ok(())
     }
 
     pub fn submit(&self, handle: &str, message: &str) -> Result<(), String> {
+        // ⚠️ 只打长度，**不打正文** —— 用户消息是隐私，日志不该带（§5.5）
+        eprintln!(
+            "[agent] submit（agent_id={handle}, {} 字）",
+            message.chars().count()
+        );
         self.host
             .submit(&handle.to_string(), message)
-            .map_err(|e: HostError| e.to_string())
+            .map_err(|e: HostError| {
+                eprintln!("[agent] submit 失败（agent_id={handle}）：{e}");
+                e.to_string()
+            })
     }
 
     pub fn is_busy(&self, handle: &str) -> bool {
@@ -163,6 +190,19 @@ pub struct SubmitResult {
 #[derive(Serialize)]
 pub struct BusyResult {
     pub busy: bool,
+}
+
+/// 一条聊天消息（跟前端 `ChatMessage` 对齐）。
+///
+/// ⚠️ 现在**没有**生产者 —— 历史存储还没做（见 `agent_get_messages`）。
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatMessage {
+    pub id: String,
+    pub role: String,
+    pub content: String,
+    pub status: String,
+    pub tool_calls: Vec<serde_json::Value>,
 }
 
 // ============ 命令 ============
@@ -208,6 +248,33 @@ pub fn agent_is_busy(
     Ok(BusyResult {
         busy: svc.is_busy(&agent_id),
     })
+}
+
+/// 某个 agent 的聊天记录。
+///
+/// # ⚠️ 现在**永远返回空数组** —— 因为历史存储还没做
+///
+/// `legion-core` 里没有 session / message 模块（核过：`ls src/` 没有，
+/// `ports.rs` 里也没有对应的 store）。所以这条**不是「漏了实现」，
+/// 是这个功能还没到**。
+///
+/// ## 为什么不干脆让命令不存在
+///
+/// 前端 `onMount` 会 `await getMessages(...)`，命令不存在 ⇒ **抛错** ⇒
+/// 后面 `chat.load()` 不执行 + console 一片红。用户看到的是「坏了」。
+///
+/// 返回空数组的语义是**诚实的**：「这个 agent 现在没有历史消息」——
+/// 因为确实没有（还没存过任何东西）。**这不是假绿**：
+/// 假绿是「有数据但我不告诉你」，这里是「本来就没有」。
+///
+/// ⚠️ **TODO(历史存储)**: 等 `legion-core` 有了 message store，这里改成真读。
+/// 那时代码会变成：从 `{profile}/sessions/*.jsonl` 读 → 转 `ChatMessage`。
+#[tauri::command]
+pub fn agent_get_messages(agent_id: String) -> Vec<ChatMessage> {
+    // 参数现在没用上，但**保留** —— 将来读历史要靠它路由到具体 agent 的房间。
+    // 提前删掉会让「接存储」那次改动多一行 diff，而这行本来就是契约的一部分。
+    let _ = agent_id;
+    Vec::new()
 }
 
 // ============ 装配细节 ============

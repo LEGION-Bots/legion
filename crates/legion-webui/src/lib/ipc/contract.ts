@@ -370,9 +370,9 @@ export interface Commands {
    * ## 为什么参数里要 `agentId`
    *
    * 「一个 agent = 一段对话」（见上方注释），而命令必须能路由到具体 agent。
-   * ⚠️ 这跟 `getMessages` 的 `agentId` 是**同一个 id**，不是两套。
+   * ⚠️ 这跟 `agentGetMessages` 的 `agentId` 是**同一个 id**，不是两套。
    */
-  agentSendMessage: {
+  agentSubmitMessage: {
     args: { agentId: string; text: string };
     result: { accepted: boolean };
   };
@@ -393,7 +393,7 @@ export interface Commands {
    * ⚠️ 参数是 `agentId`，**不是 `sessionId`** —— 一个 agent 就是一段对话，
    * 不需要"会话 id"来定位（见 `Agent` 上方注释）。
    */
-  getMessages: {
+  agentGetMessages: {
     args: { agentId: string };
     result: ChatMessage[];
   };
@@ -553,8 +553,25 @@ export interface Commands {
   // 现在 `tauri-adapter` 的 `toSnakeArgs` 会在边界统一转（只转顶层），
   // 所以新命令**不必再用单字规避** —— 按前端习惯写 camelCase 就行。
   /** 登记一个 MCP server 的配置（**不启动**）。配置从哪来是未决问题（todo）。 */
+  /**
+   * 注册一个 MCP server（只记配置，不启动）。
+   *
+   * # ⚠️ 2026-10-24 修：args 要包一层 `config`
+   *
+   * Tauri 2 **按参数名**把 JS 对象映射到 Rust 形参：
+   * Rust 是 `fn register_mcp_server(config: McpServerConfig, ...)`，
+   * 所以 JS 必须传 `{ config: {...} }`。
+   *
+   * 之前写的是扁平的 `args: McpServerConfig`（传 `{id, name, transport}`）
+   * ⇒ Rust 报 `missing required key config` ⇒ **整个初始化被中断**
+   * （它前面没有 try/catch，后面的 `chat.connect` / `loadMessages` 全没跑）。
+   *
+   * ⚠️ **TS 抓不到这个错**：`invoke(cmd, args)` 的 args 是 `unknown`，
+   * 形状对不对只有运行时和 Rust 知道 ⇒ 只能靠实测（这正是 #24 的教训：
+   * 「mock 全绿掩盖了它」）。
+   */
   registerMcpServer: {
-    args: McpServerConfig;
+    args: { config: McpServerConfig };
     result: void;
   };
   /** 注册表：有哪些 server + 各自状态（就绪时带工具/界面资源）。 */

@@ -70,7 +70,7 @@ export const mockHandlers: MockHandlers = {
       })),
     };
   },
-  agentSendMessage: async ({ agentId, text }) => {
+  agentSubmitMessage: async ({ agentId, text }) => {
     await maybeDelay();
     // ⚠️ 真后端这里**立刻返回**（投进 runtime 队列），事件随后自己流出来。
     //    mock 侧没有 runtime ⇒ 只回 accepted，事件由「场景播放器」显式推
@@ -96,7 +96,14 @@ export const mockHandlers: MockHandlers = {
     return { busy: false };
   },
   // ⚠️ 参数名是 agentId（不是 sessionId）—— 一个 agent 就是一段对话
-  getMessages: async ({ agentId }) => {
+  //
+  // ⚠️ **mock 有假历史、真实现没有** —— 这是**有意的不一致**：
+  //    - mock 的假历史是给「快通道调 UI」用的（没有它就没法看渲染）
+  //    - 真实现的 `agent_get_messages` 现在返回空（历史存储还没做）
+  //
+  //    ⇒ 快通道看起来「有历史」而慢通道「没历史」**不是 bug**，
+  //      但**别拿快通道的观感去判断真环境** —— 这正是「mock 会掩盖真实现」那条。
+  agentGetMessages: async ({ agentId }) => {
     await maybeDelay();
     return mockMessages[agentId] ?? [];
   },
@@ -294,7 +301,7 @@ export const mockHandlers: MockHandlers = {
   // 下面有个极简的小状态（register/start/stop 会改）——那是**命令的夹具**，
   // 不是"靠交互自己长"的模拟器（初始值每次都一样）。
 
-  registerMcpServer: async (cfg) => {
+  registerMcpServer: async ({ config: cfg }) => {
     await maybeDelay();
     mockMcpRegistry.set(cfg.id, { config: cfg, status: "stopped" });
   },

@@ -87,7 +87,7 @@
     //    `agentSendMessage` 必须带 agentId（后端要按 agent 找 runtime），
     //    而那个 id 的唯一来源是这里（切换会话时定的）。
     chat.setAgent(agentId);
-    const msgs = await ipc.call("getMessages", { agentId });
+    const msgs = await ipc.call("agentGetMessages", { agentId });
     chat.load(msgs);
   }
 
@@ -97,6 +97,17 @@
   //    **永远不被调用**（等于没清理），TS 也报 "No overload matches this call"。
   //    正确写法：回调**同步** + 里面用 async IIFE 干异步活。
   onMount(() => {
+    // ⭐⚠️ **第一件事就设 agentId**（2026-10-24）—— 它是**同步可得**的
+    //    (`wb.view.agent` 是 store 初始值)，不该被下面任何一个 `await` 挡住。
+    //
+    //    踩过的坑：原来只在 `loadMessages()` 里设，而 `loadMessages` 位于
+    //    `await registerDemoServers()` 之后 —— 那个 demo 注册一失败（#24 契约错位），
+    //    `loadMessages` 就永远不执行 ⇒ `agentId` 一直是空
+    //    ⇒ 用户发消息时静默丢弃（只在 console 里一行红字）。
+    //
+    //    判据：**关键状态别挂在非关键路径的后面。**
+    chat.setAgent(wb.view.agent.id);
+
     void (async () => {
       // ⭐ 接线：事件 → 各域（**唯一**一处知道"谁关心什么**）
       const runtimes = getWorkbenchRuntimes();
@@ -123,9 +134,22 @@
         (window as unknown as { __TODO__?: unknown }).__TODO__ = todoStore;
       }
 
-      // ⭐ 把"要连哪些 MCP server"灌给 **Rust**（配置的临时落点，见 demo-servers.ts）。
-      //    ⚠️ **要 await** —— 不然用户点开工作台时，Rust 还不知道有这个 server。
-      await registerDemoServers();
+      // ⚠️ **可选初始化**（骨架期临时物，见 demo-servers.ts）—— 失败不致命。
+      //
+      // 为什么要 catch：2026-10-24 实测，这条失败（`register_mcp_server` 契约错位，
+      // 见 issue #24）把后面 **chat.connect / loadMessages 全干掉了**
+      // ⇒ 聊天整个不可用，而用户只看到 console 里一行红字。
+      //
+      // 判据：**一个「附加功能」的失败，不该让「主功能」起不来。**
+      // ⚠️ 但错误**必须留在日志里**（不是静默吞掉）—— MCP 面板会显示它的真实状态。
+      try {
+        await registerDemoServers();
+      } catch (e) {
+        console.warn(
+          "[legion] demo MCP server 注册失败（不影响聊天；见 issue #24）：",
+          e,
+        );
+      }
 
       await chat.connect();
       await loadMessages(wb.view.agent.id);

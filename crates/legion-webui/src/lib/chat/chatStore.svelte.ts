@@ -52,7 +52,7 @@ export function createChatStore() {
       return;
     }
     // 真后端会以事件流回应；mock 下事件由播放器显式推
-    void ipc.call("agentSendMessage", { agentId, text });
+    void ipc.call("agentSubmitMessage", { agentId, text });
   }
 
   /** 切换 agent（App 在会话切换时调）。 */
