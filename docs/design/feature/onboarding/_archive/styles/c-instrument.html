@@ -1,0 +1,498 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>booting · 风格 C · 工业仪表</title>
+<!--
+  ══════════════════════════════════════════════════════════════════
+  booting 风格探索 · C · 工业仪表（Instrument Panel / Avionics）
+  2026-10-22 · er·迹
+
+  ── 这一版的平面设计语言 ──────────────────────────────────────────
+
+  跟 A / B 都不同：A 是排版，B 是终端，C 是【图形化读数】。
+
+  参考语汇：飞机驾驶舱、核电站控制台、示波器面板。
+  核心信念：**信息以「仪表」的形式呈现，让你一眼看出"量"，而不只是"字"。**
+
+  具体做法：
+    1. 底色用仪表外壳的深灰 #17191b（不是纯黑 —— 纯黑像屏幕，深灰像机器）
+    2. 中央一个大圆环仪表：刻度（60 格）+ 进度弧 + 中心大号读数
+    3. 刻度分长短：每 5 格一根长刻度 —— 这是仪表盘的基本语法
+    4. 四角 L 形框标（crop marks）—— 印刷/工程图纸的对位标记
+    5. 五个阶段做成【指示灯阵列】，方框 + 编号，亮/灭就是状态
+    6. 唯一强调色：琥珀 #d99a2b，**只给进度弧**（读数本身），不给文字
+
+  ⚠️ 这一版的「环」不是音效环。
+     它是【仪表盘】—— 有刻度、有读数、有量程（0–100%）。
+     音效环表示「它在听」，仪表盘表示「它走到了哪」。两回事。
+  ══════════════════════════════════════════════════════════════════
+-->
+<style>
+:root {
+  color-scheme: dark;
+
+  --case:   #17191b;      /* 仪表外壳 */
+  --panel:  #1e2124;      /* 面板 */
+  --fg:     #c9cdd1;
+  --dim:    #6a7076;
+  --faint:  #34393d;
+  --amber:  #d99a2b;      /* 唯一强调色，只给读数 */
+  --amberD: #6a4a12;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; overflow: hidden; }
+
+body {
+  background: var(--case);
+  color: var(--fg);
+  font-family: "Inter", "Segoe UI", -apple-system, "Microsoft YaHei", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 外壳纹理：极淡的横向扫描线，模拟面板的拉丝金属
+   （只在深灰上才看得出来，不喧哗） */
+body::before {
+  content: "";
+  position: fixed; inset: 0;
+  background: repeating-linear-gradient(
+    to bottom, rgba(255,255,255,.014) 0 1px, transparent 1px 3px
+  );
+  pointer-events: none;
+}
+
+/* ══════════════════════════════════════════════════════════════
+   画面 = 面板
+   ══════════════════════════════════════════════════════════════ */
+.panel {
+  position: fixed; inset: 0;
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  padding: 28px 34px;
+}
+
+/* ── 四角 L 形框标（工程图纸的对位标记）──────────────────────
+   它们的作用是【框定画面边界】。没有它们，内容会显得浮在虚空里。 */
+.crop { position: fixed; width: 16px; height: 16px; pointer-events: none; }
+.crop::before, .crop::after {
+  content: ""; position: absolute; background: #4a5055;
+}
+.crop::before { width: 16px; height: 1px; }
+.crop::after  { width: 1px; height: 16px; }
+.crop.tl { left: 18px; top: 18px; }
+.crop.tr { right: 18px; top: 18px; }
+.crop.tr::before { right: 0; }
+.crop.tr::after  { right: 0; }
+.crop.bl { left: 18px; bottom: 18px; }
+.crop.bl::before { bottom: 0; }
+.crop.bl::after  { bottom: 0; }
+.crop.br { right: 18px; bottom: 18px; }
+.crop.br::before { right: 0; bottom: 0; }
+.crop.br::after  { right: 0; bottom: 0; }
+
+/* ══════════════════════════════════════════════════════════════
+   顶栏
+   ══════════════════════════════════════════════════════════════ */
+.top {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--faint);
+}
+.top .id {
+  font-size: 13px; letter-spacing: .24em; text-transform: uppercase;
+  color: var(--fg);
+}
+.top .id b { color: #fff; font-weight: 600; }
+.top .meta {
+  display: flex; gap: 28px;
+  font-size: 10.5px; letter-spacing: .18em; text-transform: uppercase;
+  color: var(--dim);
+}
+.top .meta span b { color: var(--fg); font-weight: 500; }
+
+/* ══════════════════════════════════════════════════════════════
+   主区：左仪表 / 中仪表 / 右数据
+   ══════════════════════════════════════════════════════════════ */
+.core {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  /* ⚠️ 必须 stretch，不能 center。
+     center 会让 .side 收缩到内容高度 —— 那样 space-between 完全失效，
+     三组数据还是挤在中间一小团（实测就是这样）。
+     stretch 撑满整行高，数据栏才能真正从上到下分布。 */
+  align-items: stretch;
+  gap: 40px;
+  padding: 10px 0;
+}
+
+/* 仪表自己居中，不跟着拉伸 */
+.dial { align-self: center; }
+
+/* ── 左右两侧的数据栏 ── */
+.side {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 22px;
+  padding: 4vh 0;
+}
+.side.right { align-items: flex-end; text-align: right; }
+
+.gauge {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.gauge .k {
+  font-size: 9.5px; letter-spacing: .22em; text-transform: uppercase;
+  color: var(--dim);
+}
+.gauge .v {
+  font-family: "Cascadia Mono", Consolas, monospace;
+  font-size: 17px; letter-spacing: .04em;
+  color: var(--fg);
+}
+
+/* 水平小刻度条 —— 表示 0-100 的量，不是装饰 */
+.minibar {
+  width: 100%; max-width: 170px;
+  height: 3px; background: var(--faint);
+  position: relative; margin-top: 3px;
+}
+.minibar i {
+  position: absolute; left: 0; top: 0; bottom: 0;
+  background: var(--dim);
+}
+
+/* ══════════════════════════════════════════════════════════════
+   中央大仪表
+   ══════════════════════════════════════════════════════════════
+   用 SVG 画：外圈 / 刻度 / 进度弧 / 中心读数。
+   ⭐ 刻度是仪表盘的灵魂 —— 没有刻度就是个圈，有了刻度才有「量程」。 */
+.dial {
+  position: relative;
+  width: clamp(280px, 42vmin, 460px);
+  height: clamp(280px, 42vmin, 460px);
+}
+.dial svg { display: block; width: 100%; height: 100%; overflow: visible; }
+
+/* 中心读数 */
+.readout {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  pointer-events: none;
+}
+.readout .pct {
+  font-family: "Cascadia Mono", Consolas, monospace;
+  font-size: clamp(38px, 5.6vmin, 62px);
+  font-weight: 300;
+  letter-spacing: -.02em;
+  color: #fff;
+  line-height: 1;
+}
+.readout .pct i {
+  font-style: normal;
+  font-size: .38em;
+  color: var(--dim);
+  margin-left: .12em;
+}
+.readout .stage {
+  margin-top: 8px;
+  font-size: 11px;
+  letter-spacing: .30em;
+  text-transform: uppercase;
+  color: var(--amber);
+}
+
+/* ══════════════════════════════════════════════════════════════
+   底部：五个指示灯
+   ══════════════════════════════════════════════════════════════
+   ⭐ 用「灯」而不是「文字列表」——
+      指示灯是仪表语言里表达「阶段状态」的标准件。 */
+.steps {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 10px;
+  border-top: 1px solid var(--faint);
+  padding-top: 16px;
+}
+
+.step {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 10.5px;
+  letter-spacing: .14em;
+  text-transform: uppercase;
+  color: var(--faint);
+  transition: color 260ms ease;
+}
+
+/* 灯：方框 + 内芯。
+   ⚠️ 必须同时有「外框」和「内芯」——
+      只有方块看着像色块，有内外两层的才像灯。 */
+.step .led {
+  width: 13px; height: 13px;
+  border: 1px solid var(--faint);
+  position: relative;
+  flex: none;
+  transition: border-color 260ms ease;
+}
+.step .led::before {
+  content: "";
+  position: absolute;
+  inset: 2px;
+  background: transparent;
+  transition: background 260ms ease;
+}
+
+/* 完成：灯芯点亮（琥珀） */
+.step.done { color: var(--dim); }
+.step.done .led { border-color: var(--amberD); }
+.step.done .led::before { background: var(--amberD); }
+
+/* 当前：灯芯琥珀 + 呼吸（用 steps 让它是「闪」不是「渐变」） */
+.step.active { color: var(--fg); }
+.step.active .led { border-color: var(--amber); }
+.step.active .led::before {
+  background: var(--amber);
+  animation: led 1.15s steps(1) infinite;
+}
+@keyframes led { 0%,49.99% { opacity: 1 } 50%,100% { opacity: .28 } }
+
+.step .n {
+  font-family: "Cascadia Mono", Consolas, monospace;
+  font-size: 9.5px;
+  color: var(--faint);
+}
+
+/* ── 底栏 ── */
+.bottom {
+  display: flex;
+  justify-content: space-between;
+  padding-top: 12px;
+  font-family: "Cascadia Mono", Consolas, monospace;
+  font-size: 10.5px;
+  letter-spacing: .14em;
+  color: var(--dim);
+}
+.bottom b { color: var(--fg); font-weight: 400; }
+</style>
+</head>
+<body>
+
+<div class="crop tl"></div><div class="crop tr"></div>
+<div class="crop bl"></div><div class="crop br"></div>
+
+<div class="panel">
+
+  <!-- 顶栏 -->
+  <div class="top">
+    <div class="id"><b>LEGION</b> · BOOT SEQUENCE</div>
+    <div class="meta">
+      <span>UNIT <b>0.8.15</b></span>
+      <span>MODE <b>AUTO</b></span>
+      <span id="clk">--:--:--</span>
+    </div>
+  </div>
+
+  <!-- 主区 -->
+  <div class="core">
+
+    <!-- 左：加载量 -->
+    <div class="side">
+      <div class="gauge">
+        <span class="k">Memory Records</span>
+        <span class="v" id="gMem">9,898</span>
+        <div class="minibar"><i style="width: 82%"></i></div>
+      </div>
+      <div class="gauge">
+        <span class="k">Tool Registry</span>
+        <span class="v" id="gTools">47</span>
+        <div class="minibar"><i style="width: 64%"></i></div>
+      </div>
+      <div class="gauge">
+        <span class="k">MCP Servers</span>
+        <span class="v" id="gMcp">3 / 3</span>
+        <div class="minibar"><i style="width: 100%"></i></div>
+      </div>
+    </div>
+
+    <!-- 中：大仪表 -->
+    <div class="dial">
+      <svg viewBox="0 0 400 400" id="svg">
+        <!-- 外圈（固定的量程框） -->
+        <circle cx="200" cy="200" r="176" fill="none"
+                stroke="#34393d" stroke-width="1"/>
+
+        <!-- 刻度：由 JS 生成（60 格，每 5 格加长） -->
+        <g id="ticks"></g>
+
+        <!-- ⚠️ 底槽必须在进度弧【之前】。
+             SVG 是后画的压先画的 —— 底槽写后面会把琥珀弧整个盖掉
+             （第一版就是这么错的：读数 20% 但一根琥珀弧都看不见）。 -->
+        <circle cx="200" cy="200" r="152" fill="none"
+                stroke="#24282b" stroke-width="6"
+                stroke-dasharray="716 9999"
+                transform="rotate(-225 200 200)"
+                style="pointer-events:none"/>
+
+        <!-- 进度弧（琥珀）：270° 圆弧，从 -225° 起 -->
+        <circle id="arc" cx="200" cy="200" r="152" fill="none"
+                stroke="#d99a2b" stroke-width="6" stroke-linecap="butt"
+                stroke-dasharray="0 9999"
+                transform="rotate(-225 200 200)"/>
+      </svg>
+
+      <div class="readout">
+        <div class="pct"><span id="pctNum">0</span><i>%</i></div>
+        <div class="stage" id="stageTxt">STANDBY</div>
+      </div>
+    </div>
+
+    <!-- 右：连接信息 -->
+    <div class="side right">
+      <div class="gauge">
+        <span class="k">Provider</span>
+        <span class="v" id="gProv">deepseek</span>
+      </div>
+      <div class="gauge">
+        <span class="k">Endpoint</span>
+        <span class="v">api.deepseek.com</span>
+      </div>
+      <div class="gauge">
+        <span class="k">Link</span>
+        <span class="v" id="gLink">TLS 1.3</span>
+        <div class="minibar"><i style="width: 100%"></i></div>
+      </div>
+    </div>
+
+  </div>
+
+  <!-- 底部：指示灯 -->
+  <div class="steps" id="steps">
+    <div class="step"><span class="led"></span><span class="n">01</span><span>Wake</span></div>
+    <div class="step"><span class="led"></span><span class="n">02</span><span>Config</span></div>
+    <div class="step"><span class="led"></span><span class="n">03</span><span>Connect</span></div>
+    <div class="step"><span class="led"></span><span class="n">04</span><span>Tools</span></div>
+    <div class="step"><span class="led"></span><span class="n">05</span><span>Memory</span></div>
+  </div>
+
+  <div class="bottom">
+    <span>STATUS <b id="stTxt">STANDBY</b></span>
+    <span>SEQ <b id="stSeq">000 / 005</b></span>
+  </div>
+
+</div>
+
+<script>
+(() => {
+'use strict';
+
+/* ══════════════════════════════════════════════════════════
+   刻度盘：60 格，每 5 格加长、加亮
+   ══════════════════════════════════════════════════════════
+   ⭐ 这是仪表盘的语法：长刻度 = 主刻度（指示大刻度值），
+      短刻度 = 次刻度。没有这个层次，一圈线就是装饰。 */
+const ticksG = document.getElementById('ticks');
+const N = 60, R_OUT = 176, R_MAJOR = 166, R_MINOR = 171;
+const SPAN = 270;                    // 圆弧跨度（度）
+const START = -225;                  // 起始角
+
+for (let i = 0; i < N; i++) {
+  const major = i % 5 === 0;
+  const a = (START + (i / (N - 1)) * SPAN) * Math.PI / 180;
+  const rIn = major ? R_MAJOR : R_MINOR;
+  const x1 = 200 + Math.cos(a) * rIn;
+  const y1 = 200 + Math.sin(a) * rIn;
+  const x2 = 200 + Math.cos(a) * R_OUT;
+  const y2 = 200 + Math.sin(a) * R_OUT;
+
+  const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+  line.setAttribute('x1', x1.toFixed(1));
+  line.setAttribute('y1', y1.toFixed(1));
+  line.setAttribute('x2', x2.toFixed(1));
+  line.setAttribute('y2', y2.toFixed(1));
+  line.setAttribute('stroke', major ? '#6a7076' : '#2c3135');
+  line.setAttribute('stroke-width', major ? '1.8' : '1');
+  ticksG.appendChild(line);
+}
+
+/* 弧长：2πr × (270/360) */
+const ARC_LEN = 2 * Math.PI * 152 * (SPAN / 360);
+
+const arc = document.getElementById('arc');
+const pctNum = document.getElementById('pctNum');
+const stageTxt = document.getElementById('stageTxt');
+const steps = [...document.querySelectorAll('.step')];
+const stTxt = document.getElementById('stTxt');
+const stSeq = document.getElementById('stSeq');
+const clk = document.getElementById('clk');
+
+/* ⭐ 读数插值：仪表指针不会瞬移，它会「走」到该到的地方。
+   这跟 A/B 两版的「硬切」是相反的做法 —— 因为这里是【读数】不是【剪辑】。 */
+let shown = 0;
+let target = 0;
+
+function tick() {
+  if (Math.abs(target - shown) > .05) {
+    shown += (target - shown) * .18;
+    if (Math.abs(target - shown) < .05) shown = target;
+    arc.setAttribute('stroke-dasharray', (ARC_LEN * shown / 100).toFixed(1) + ' 9999');
+    pctNum.textContent = Math.round(shown);
+  }
+  requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
+
+const STAGE_NAMES = ['WAKE', 'CONFIG', 'CONNECT', 'TOOLS', 'MEMORY'];
+
+let i = 0;
+function render() {
+  steps.forEach((s, k) => {
+    s.classList.remove('done', 'active');
+    if (k < i) s.classList.add('done');
+    else if (k === i) s.classList.add('active');
+  });
+  stSeq.textContent = String(i).padStart(3, '0') + ' / 005';
+
+  if (i >= steps.length) {
+    target = 100;
+    stageTxt.textContent = 'READY';
+    stTxt.textContent = 'READY';
+    steps.forEach(s => { s.classList.remove('active'); s.classList.add('done'); });
+    stSeq.textContent = '005 / 005';
+  } else {
+    target = (i / steps.length) * 100;
+    stageTxt.textContent = STAGE_NAMES[i];
+    stTxt.textContent = 'RUNNING';
+  }
+}
+
+setInterval(() => {
+  const d = new Date();
+  clk.textContent = [d.getHours(), d.getMinutes(), d.getSeconds()]
+    .map(n => String(n).padStart(2, '0')).join(':');
+}, 1000);
+
+setInterval(() => {
+  i++;
+  if (i > steps.length) i = 0;
+  render();
+}, 1100);
+
+render();
+})();
+</script>
+</body>
+</html>

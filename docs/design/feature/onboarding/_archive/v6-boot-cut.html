@@ -1,0 +1,537 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>legion · onboarding/v6 preview · booting = 分镜 cut（PPT 的形 + 真实的骨）</title>
+<!--
+  ╔══════════════════════════════════════════════════════════════════╗
+  ║ ⚠️ 已弃用，留档。不要照这个实现。                                ║
+  ║                                                                  ║
+  ║ 原因：这一版是在 v4 的骨架上改的（保留音效环 / 琥珀色 / 黑底），  ║
+  ║ 改完发现手脚被绑住 —— 「环 + 琥珀 + 黑底」本身就是「一个一直在   ║
+  ║ 动的发光开机动画」，跟分镜 cut 需要的「静」互相打架。            ║
+  ║                                                                  ║
+  ║ 煊 2026-10-22：「你基于原来的改 有点束缚了手脚。」                ║
+  ║ ⇒ 推倒重来，见 v7（静态分镜板）+ v8（动态演示）。               ║
+  ╚══════════════════════════════════════════════════════════════════╝
+
+  legion 设计稿 onboarding/v6 · booting screen（分镜版）
+  2026-10-22 · er·迹
+
+  ══════════════════════════════════════════════════════════════════
+  ⭐ 这一版跟 v4 的根本差别：**不是动画，是剪辑**
+  ══════════════════════════════════════════════════════════════════
+
+  v4 的思路是「一个 3 秒的动画」：环自转 + LEGION 正弦弹跳，连续演进。
+
+  v6 的思路是「**几页自动播放的 PPT**」（煊的原话，比我的分析准确）：
+  排一张镜头表，镜头之间**硬切**，没有淡入淡出，没有缓动曲线。
+
+  ── 灵感来源：莱茵生命档案终端（ol 复刻 LBEILC/RhineLabUI）──────────
+  实测它的 booting（2026-10-22，CDP 采样 497 帧）：
+    · 8 个字幕层，全部 position:absolute 叠在同一片 70px 带里
+    · transition-duration: 0s  ← 这就是 cut
+    · 打字速度分档 26 / 65 / 85 ms/字
+    · 每段之间必停 1.6s / 1s / 1.3s
+    · 全程只有 2 个颜色：暖灰白 rgb(232,229,225) + 近黑 rgb(8,10,8)
+    · 99.45% 的像素是底色 —— 它是真的「空」
+
+  ── 我们学什么、不学什么 ────────────────────────────────────────
+  ✅ 学：分镜结构 · 硬切 · 字速分档 · 段落间停顿 · 极简到只剩两层信息
+  ❌ 不学：它那套编出来的字幕（ACCESS PERMISSION REQUIRED / ID CONFIRMED
+          : JOYCE MOORE）—— 那些字指不回任何真实状态，纯氛围。
+
+  ⭐ **PPT 的形 + 真实的骨**：每一条字幕都指回一次真实的启动步骤。
+     同样的仪式感，但没有一句是假的。这是比莱茵高一层的地方。
+
+  ══════════════════════════════════════════════════════════════════
+  ⚠️ 实现前必读：这一版的时长是【示意】，不能照抄
+  ══════════════════════════════════════════════════════════════════
+  稿子里每镜的 hold 是写死的（为了能演示节奏）。但真实实现时：
+
+      ⛔ 不许写死时长 —— 那会变成「真加载 1 秒、硬演 6 秒」= 另一种编造
+      ✅ 每镜的「停留」由【真实事件】驱动：profile 读完才切下一镜
+
+  判据还是那条：**指得回真实状态的是叙事，指不回去的是编造。**
+  时长一旦脱离真实进度，这套东西就从「叙事」退化成「演」。
+
+  ══════════════════════════════════════════════════════════════════
+  跟 v4 的继承关系（没废，反而更强）
+  ══════════════════════════════════════════════════════════════════
+  v4 的判据「boot screen 不是新组件，是音效环的另一个档」在分镜结构下更成立：
+      **环 = 舞台**（一直在，可以静）
+      **字幕 = 分镜**（一层层盖上去，硬切）
+  舞台不换，只换镜头。环的代码直接沿用 v4（drawRing / drawRays / drawDot）。
+
+  这一版给环加了第三个职责：**它是进度条**。
+  射线长度 + 环亮度 = 真实进度 0→1。不是装饰，是读数。
+-->
+<style>
+:root {
+  color-scheme: dark;
+
+  /* ── 颜色：只有两层（沿用 v4）─────────────────────────────
+     琥珀 #f5a524 是【唯一强调色】，只给环。
+     它不参与文字 —— 文字只用白/灰，靠字号和字距分层。
+     （莱茵那边琥珀只出现在三维模型圆环上，同理：强调色给「物」，不给「字」。） */
+  --bg: #000;
+  --text: #f2f2f5;
+  --dim: #55555f;
+  --amber: 245, 165, 36;
+  --amber-hi: 255, 214, 140;
+
+  /* ⭐ 徽记尺寸 = wizard（onboarding/v3）的 --viz-size，【一模一样】
+     ⇒ boot → wizard 交接时环不跳尺寸，只换档。 */
+  --boot-emblem: clamp(240px, 44vmin, 560px);
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; overflow: hidden; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.6 -apple-system, "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* ══════════════════════════════════════════════════════════
+   舞台
+   ══════════════════════════════════════════════════════════ */
+.boot {
+  position: fixed; inset: 0;
+  display: flex; flex-direction: column;
+  align-items: center; justify-content: center;
+  gap: clamp(14px, 2.4vmin, 28px);
+  /* 视觉重心略高于几何中心 —— 完全居中看着会「往下坠」。
+     这是排版常识，不是玄学。 */
+  padding-bottom: 4vmin;
+}
+
+/* ⚠️ canvas 四周有一圈【视觉留白】（射线伸不到那么远），
+   不处理的话环和 LEGION 之间会空出一大块，整个画面显得散。
+   负 margin 把那圈空白吃掉 —— 环的大小一点没变，只是不再占位。 */
+.emblem {
+  width: var(--boot-emblem); height: var(--boot-emblem);
+  flex: none;
+  margin-bottom: calc(var(--boot-emblem) * -0.11);
+}
+.emblem canvas { display: block; width: 100%; height: 100%; }
+
+/* ── 台标 LEGION ───────────────────────────────────────────
+   ⚠️ 跟 v4 的差别：**去掉正弦弹跳**。
+   分镜结构里，舞台上的东西要「稳」—— 只有字幕在切。
+   台标要是也在动，眼睛就不知道该看谁了。 */
+.brand {
+  display: flex; align-items: baseline;
+  font-size: clamp(22px, 3.6vmin, 44px); font-weight: 600;
+  letter-spacing: .30em; text-indent: .30em;
+  opacity: 0;
+  transition: opacity 700ms cubic-bezier(0.23, 1, 0.32, 1);
+  user-select: none;
+}
+.brand.on { opacity: 1; }
+
+/* ══════════════════════════════════════════════════════════
+   ⭐ 字幕位 —— 分镜的落点
+   ══════════════════════════════════════════════════════════
+
+   这里是整个稿子最关键的一处 CSS：
+
+       .shot { opacity: 0; transition: none; }
+       .shot.on { opacity: 1; }
+
+   transition:none 就是「硬切」。不是懒得写过渡 —— 是**不能**有过渡。
+   淡入淡出会把「这几句是分开的」这个意思磨掉，变成一锅粥。
+
+   ⚠️ 高度固定：切镜头时不能推着别的元素跳（布局跳动是硬伤）。
+      这里用 min-height 锁死，字幕长短都不影响外部。 */
+.stage {
+  position: relative;
+  min-height: 3.4em;              /* 锁高，防跳动 */
+  display: flex; align-items: center; justify-content: center;
+}
+.shot {
+  position: absolute;             /* 全部叠在同一处 —— 跟莱茵那 8 层一个手法 */
+  inset: 0;
+  display: flex; align-items: center; justify-content: center;
+  gap: .9em;
+  opacity: 0;
+  transition: none;               /* ⭐ 硬切 */
+  font-family: "SF Mono", "Cascadia Code", Consolas, "Courier New", monospace;
+  font-size: clamp(12.5px, 1.7vmin, 16px);
+  letter-spacing: .14em;
+  white-space: nowrap;
+}
+.shot.on { opacity: 1; }
+
+/* 序号 —— 指回真实进度（第几步就是第几步），不是装饰。
+   ⚠️ 用灰色不用琥珀：琥珀只给环，破了这条就成花了。 */
+.shot .idx { color: var(--dim); font-size: .88em; }
+
+/* ⭐ 层次只靠【颜色深浅】区分，不靠字号变大变小 ——
+   字号一变，切换时眼睛会跟着跳。这也是莱茵的做法。 */
+.shot .lab { color: var(--dim); }          /* 标签：灰（次要） */
+.shot .val { color: var(--text); }         /* 打字内容：白（主体） */
+
+/* 光标 —— 打字时跟随。用 steps(1) 眨眼，不用淡入淡出（那也是动画） */
+.caret {
+  display: inline-block;
+  width: .5em; height: 1.05em;
+  margin-left: .12em;
+  background: var(--text);
+  vertical-align: -0.16em;
+  opacity: 0;
+}
+.caret.on { animation: blink .8s steps(1) infinite; }
+@keyframes blink { 0%, 50% { opacity: 1; } 50.01%, 100% { opacity: 0; } }
+
+/* ══════════════════════════════════════════════════════════
+   角标 —— 只放真实读数
+   ══════════════════════════════════════════════════════════
+   莱茵四角有一堆编号，大多是氛围。我们只留两个，且都是真的：
+     左下 = 版本号（真）
+     右下 = 镜号 01/05（真，= 启动进度） */
+.corner {
+  position: fixed;
+  font-family: "SF Mono", "Cascadia Code", Consolas, monospace;
+  font-size: 10.5px; letter-spacing: .18em; color: var(--dim);
+  user-select: none;
+}
+.corner.bl { left: 24px; bottom: 20px; }
+.corner.br { right: 24px; bottom: 20px; font-variant-numeric: tabular-nums; }
+
+/* ══════════════════════════════════════════════════════════
+   评审 HUD（仅 preview 用，不进产品）
+   ══════════════════════════════════════════════════════════
+   ⭐ 这是「对照页」思路的落地：爹要能停下来逐镜看，
+      而不是只能眼睁睁看完一遍再回想哪里不对。 */
+.hud {
+  position: fixed; right: 20px; top: 18px; z-index: 20;
+  display: flex; align-items: center; gap: 4px; padding: 5px 7px;
+  background: rgba(18,18,22,.82); backdrop-filter: blur(10px);
+  border: 1px solid #26262e; border-radius: 999px;
+  opacity: .28; transition: opacity 200ms ease;
+}
+.hud:hover { opacity: 1; }
+.hud button {
+  background: transparent; border: none; color: #8f8f99; font: inherit;
+  font-family: "SF Mono", Consolas, monospace;
+  font-size: 11.5px; padding: 4px 9px; border-radius: 999px; cursor: pointer;
+}
+.hud button:hover { color: #e6e6ec; background: #22222a; }
+.hud .note { font-size: 10.5px; color: #4d4d57; padding: 0 8px; user-select: none; }
+</style>
+</head>
+<body>
+
+<div class="boot">
+  <div class="emblem" id="emblem"><canvas id="cv"></canvas></div>
+  <div class="brand" id="brand">LEGION</div>
+  <div class="stage" id="stage"><!-- 镜头由 JS 注入 --></div>
+</div>
+
+<div class="corner bl">LEGION v0.8.15</div>
+<div class="corner br" id="counter">00 / 00</div>
+
+<nav class="hud">
+  <button id="prev">◀</button>
+  <button id="replay">↻ 重播</button>
+  <button id="next">▶</button>
+  <span class="note" id="hudnote">逐镜看</span>
+</nav>
+
+<script>
+(() => {
+'use strict';
+
+const TAU = Math.PI * 2;
+const AMBER = '245,165,36', AMBER_HI = '255,214,140';
+const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/* ══════════════════════════════════════════════════════════════════
+   ⭐⭐ 镜头表 —— 这条路子的全部核心
+   ══════════════════════════════════════════════════════════════════
+
+   每一镜 = { 序号, 字幕, 打字速度, 停留, 环进度 }
+
+   ⚠️ 三处必须讲清楚：
+
+   ① 打字速度（cps = ms/字）**分档**，不是匀速。
+      快的（20ms）像刷屏，慢的（65ms）是重点。
+      这跟电影剪辑里「镜头长度按重要性分配」是同一件事。
+
+   ② 停留（hold）**每镜之间必停**。
+      不停 = 连着打完 = 眼睛跟不上 = 白打。
+      莱茵实测是 1.6s / 1s / 1.3s，我们短一些（工具不能拖）。
+
+   ③ 环进度（ring 0→1）**这是真的读数**，不是装饰。
+      射线变长 + 环变亮 = 启动真的在推进。
+
+   ⛔ 真实实现时 hold 要改成「等真实事件」，不能照抄这里的数字。
+      见文件头「实现前必读」。 */
+const SHOTS = [
+  { idx: '01', text: 'LOADING PROFILE',               cps: 20, hold: 380, ring: 0.16 },
+  { idx: '02', label: 'PROFILE',  text: 'er·迹',       cps: 58, hold: 520, ring: 0.38 },
+  { idx: '03', label: 'PROVIDER', text: 'deepseek',    cps: 24, hold: 360, ring: 0.58 },
+  { idx: '04', label: 'MCP',      text: '3 CONNECTED', cps: 34, hold: 400, ring: 0.78 },
+  { idx: '05', label: 'SESSION',  text: 'READY',       cps: 62, hold: 700, ring: 1.00 },
+];
+
+/* 门厅停留：台标 + 环先亮相，再进第一镜 */
+const HALL_HOLD = 620;
+
+/* ══════════════════════════════════════════════════════════════════
+   环 —— 代码沿用 v4（drawRing / drawRays / drawDot 的算法没动）
+   ══════════════════════════════════════════════════════════════════ */
+const cv = document.getElementById('cv');
+const ctx = cv.getContext('2d');
+const emblem = document.getElementById('emblem');
+let W = 0, H = 0, R = 0, CX = 0, CY = 0;
+
+function resize() {
+  const dpr = Math.min(devicePixelRatio || 1, 2);
+  W = emblem.clientWidth; H = emblem.clientHeight;
+  cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  CX = W / 2; CY = H / 2; R = Math.min(W, H) / 2;
+}
+
+/* 翻牌：一个圆环绕屏幕内的轴旋转，正交投影下就是椭圆。
+   沿轴方向不变，垂直方向按 cosθ 压扁（v4 的招，数学上就是对的）。 */
+const FLIP_DUR = 0.5, FLIP_INT = 0.5;
+const RING_BIG = 0.56, RING_SMALL = 0.35;
+const flips = [{ t: 1, axis: 0 }, { t: 1, axis: 0 }];
+let flipIdx = 0, clock = 0;
+
+function startFlip(i) {
+  flips[i].t = 0;
+  flips[i].axis = Math.random() * Math.PI;
+}
+function updateFlips(dt) {
+  if (reduced) return;
+  clock += dt;
+  while (clock >= FLIP_INT) {
+    clock -= FLIP_INT;
+    startFlip(flipIdx);
+    flipIdx = (flipIdx + 1) % flips.length;
+  }
+  for (const f of flips) if (f.t < 1) f.t = Math.min(1, f.t + dt / FLIP_DUR);
+}
+const squashOf = (t) => Math.abs(Math.cos(Math.PI * t));
+
+function drawRing(radius, squash, axis, alpha, lw) {
+  if (alpha <= 0.01) return;
+  ctx.globalAlpha = alpha;
+  ctx.strokeStyle = `rgb(${AMBER})`;
+  ctx.lineWidth = lw;
+  ctx.beginPath();
+  ctx.ellipse(CX, CY, radius, Math.max(radius * squash, 0.01), axis, 0, TAU);
+  ctx.stroke();
+}
+
+/* 射线 = 刻度盘 = ⭐ 进度条。固定不翻（只有环在翻）。
+   ringP (0→1) 决定射线的基础长度：启动越深，刻度越长。 */
+function drawRays(radius, amp, ringP) {
+  const N = 90;
+  ctx.strokeStyle = `rgb(${AMBER})`;
+  ctx.lineWidth = 1.6;
+  ctx.lineCap = 'round';
+  for (let i = 0; i < N; i++) {
+    const a = (i / N) * TAU - Math.PI / 2;
+    const v = Math.sin(a * 3) * 0.45 + Math.sin(a * 7) * 0.30 + Math.sin(a * 13) * 0.18;
+    const b = Math.max(0, amp * (0.5 + 0.62 * v));
+    /* ⚠️ 长度必须留余量：环半径 0.56R，射线伸到 0.56R + L，
+       R 是半画布 ⇒ L 超过 0.4R 就会【超出画布被裁】（四个正方向最先秃）。
+       所以长度收敛、主要靠【亮度】表达进度 —— 亮度不会被裁。 */
+    const L = 4 + (b * 0.26 + ringP * 0.24) * R;
+    const r0 = radius + 4, r1 = radius + 4 + L;
+    ctx.globalAlpha = Math.min(0.95, 0.08 + (b * 0.35 + ringP * 0.50));
+    ctx.beginPath();
+    ctx.moveTo(CX + Math.cos(a) * r0, CY + Math.sin(a) * r0);
+    ctx.lineTo(CX + Math.cos(a) * r1, CY + Math.sin(a) * r1);
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawDot(t, alpha) {
+  const pulse = 1 + Math.sin(t * 2.6) * 0.12;
+  ctx.globalAlpha = alpha;
+  ctx.fillStyle = `rgb(${AMBER})`;
+  ctx.beginPath(); ctx.arc(CX, CY, 3.6 * pulse, 0, TAU); ctx.fill();
+  ctx.globalAlpha = alpha * 0.45;
+  ctx.fillStyle = `rgb(${AMBER_HI})`;
+  ctx.beginPath(); ctx.arc(CX, CY, 1.5 * pulse, 0, TAU); ctx.fill();
+  ctx.globalAlpha = 1;
+}
+
+/* 当前环进度（由镜头表驱动，做平滑追赶 —— 唯一允许有过渡的地方，
+   因为它是「读数」不是「剪辑」，读数跳变反而读不出来） */
+let ringTarget = 0, ringNow = 0;
+
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min((now - last) / 1000, 0.05); last = now;
+  const t = now / 1000;
+  updateFlips(dt);
+
+  ringNow += (ringTarget - ringNow) * Math.min(1, dt * 6);
+
+  ctx.clearRect(0, 0, W, H);
+
+  const bob = reduced ? 1 : 1;
+  const amp = reduced ? 0.14 : 0.15 + 0.05 * Math.sin(t * 1.6);
+
+  drawRays(R * RING_BIG, amp, ringNow);
+
+  const b = flips[0];
+  const bSq = reduced ? 0.55 : squashOf(b.t);
+  const bAx = reduced ? 0 : b.axis;
+  drawRing(R * RING_BIG, bSq, bAx, (0.30 + 0.28 * ringNow + 0.20 * (1 - bSq)) * bob, 1.4);
+
+  const s = flips[1];
+  const sSq = reduced ? 0.55 : squashOf(s.t);
+  const sAx = reduced ? Math.PI / 3 : s.axis;
+  drawRing(R * RING_SMALL, sSq, sAx, (0.22 + 0.32 * ringNow + 0.30 * (1 - sSq)) * bob, 1.2);
+
+  drawDot(t, (0.55 + 0.45 * ringNow) * bob);
+
+  requestAnimationFrame(frame);
+}
+
+/* ══════════════════════════════════════════════════════════════════
+   分镜播放器
+   ══════════════════════════════════════════════════════════════════ */
+const stage = document.getElementById('stage');
+const brand = document.getElementById('brand');
+const counter = document.getElementById('counter');
+const hudnote = document.getElementById('hudnote');
+
+/* 建 5 个字幕层（全部叠在同一位置，靠 opacity 硬切） */
+SHOTS.forEach((s, i) => {
+  const d = document.createElement('div');
+  d.className = 'shot';
+  d.dataset.i = String(i);
+
+  const idx = document.createElement('span');
+  idx.className = 'idx';
+  idx.textContent = s.idx;
+  d.appendChild(idx);
+
+  /* label 只有存在时才渲染 —— 否则 flex 的 gap 会在空节点两侧都占位，
+     字幕前面会多出一段莫名其妙的白。 */
+  if (s.label) {
+    const lab = document.createElement('span');
+    lab.className = 'lab';
+    lab.textContent = s.label;
+    d.appendChild(lab);
+  }
+
+  /* 打字内容 + 光标放在同一个 span 里，光标才能【紧跟文字】
+     （用 text node 而不是 textContent，这样光标节点不会被冲掉） */
+  const val = document.createElement('span');
+  val.className = 'val';
+  const tn = document.createTextNode('');
+  val.appendChild(tn);
+  const caret = document.createElement('span');
+  caret.className = 'caret';
+  val.appendChild(caret);
+  d.appendChild(val);
+
+  stage.appendChild(d);
+});
+
+const shotEls = [...stage.querySelectorAll('.shot')];
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+let runToken = 0;   // 用来取消上一轮播放（重播/逐镜时打断）
+
+/* ⭐ 硬切：直接改 opacity，不加任何过渡。
+   这是整套东西的骨头 —— 换成淡入淡出，就不是分镜了。 */
+function cutTo(i) {
+  shotEls.forEach((el, k) => {
+    el.classList.toggle('on', k === i);
+  });
+  counter.textContent = String(i + 1).padStart(2, '0') + ' / ' + String(SHOTS.length).padStart(2, '0');
+  ringTarget = SHOTS[i].ring;
+}
+
+/* 打字机：逐字。速度就是这个镜头的 cps。 */
+async function typeInto(el, text, cps, token) {
+  const caret = el.querySelector('.caret');
+  const tn = el.querySelector('.val').firstChild;   // 就是那个 text node
+  tn.nodeValue = '';
+  caret.classList.add('on');
+  for (let i = 0; i <= text.length; i++) {
+    if (token !== runToken) return;
+    tn.nodeValue = text.slice(0, i);
+    await sleep(cps);
+  }
+  caret.classList.remove('on');
+}
+
+/* 播一镜：切 → 打字 → 停 */
+async function playShot(i, token) {
+  cutTo(i);
+  const s = SHOTS[i];
+  await typeInto(shotEls[i], s.text, s.cps, token);
+  if (token !== runToken) return;
+  await sleep(s.hold);
+}
+
+async function play() {
+  const token = ++runToken;
+  brand.classList.remove('on');
+  shotEls.forEach(el => el.classList.remove('on'));
+  ringTarget = 0; ringNow = 0;
+  counter.textContent = '00 / ' + String(SHOTS.length).padStart(2, '0');
+
+  await sleep(120);
+  if (token !== runToken) return;
+
+  // 门厅：环 + 台标亮相
+  brand.classList.add('on');
+  await sleep(HALL_HOLD);
+  if (token !== runToken) return;
+
+  for (let i = 0; i < SHOTS.length; i++) {
+    await playShot(i, token);
+    if (token !== runToken) return;
+  }
+
+  hudnote.textContent = '播完';
+}
+
+/* ── 逐镜控制（评审用）───────────────────────────────────
+   直接跳到某一镜的「完成态」，让人能停下来读。
+   这是给爹的眼睛用的，不是产品功能。 */
+function jumpTo(i) {
+  runToken++;                        // 掐掉正在跑的播放
+  i = Math.max(0, Math.min(SHOTS.length - 1, i));
+  brand.classList.add('on');
+  cutTo(i);
+  const s = SHOTS[i];
+  const el = shotEls[i];
+  el.querySelector('.caret').classList.remove('on');
+  el.querySelector('.val').firstChild.nodeValue = s.text;   // 直接给完成态
+  ringTarget = s.ring;
+  hudnote.textContent = '第 ' + (i + 1) + ' 镜';
+  return i;
+}
+
+let curShot = -1;
+document.getElementById('replay').addEventListener('click', () => { curShot = -1; play(); });
+document.getElementById('next').addEventListener('click', () => { curShot = jumpTo(curShot + 1); });
+document.getElementById('prev').addEventListener('click', () => { curShot = jumpTo(curShot - 1 < 0 ? 0 : curShot - 1); });
+
+/* ── 启动 ─────────────────────────────────────────────── */
+resize();
+addEventListener('resize', () => { resize(); });
+startFlip(0);
+requestAnimationFrame((ts) => { last = ts; frame(ts); });
+play();
+})();
+</script>
+</body>
+</html>

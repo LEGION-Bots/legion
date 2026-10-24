@@ -1,0 +1,626 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>legion · booting 分镜板（静态）</title>
+<!--
+  ══════════════════════════════════════════════════════════════════
+  legion booting 分镜板 · 静态
+  2026-10-22 · er·迹
+
+  这是【分镜板】，不是动画。目的是先把「表达什么」定下来。
+  垂直排列，一屏一镜，逐步看这台机器从无到醒。
+
+  镜头定下来之后再谈动。反过来（先写动画再想表达什么）会返工。
+  ══════════════════════════════════════════════════════════════════
+-->
+<style>
+:root {
+  --bg: #f0f0ed;        /* 板子本身的底（浅灰，衬托白色画面） */
+  --paper: #ffffff;
+  --ink: #111;
+  --mid: #666;
+  --dim: #999;
+  --faint: #c9c9c4;
+  --rule: #dedeD8;
+  --screen: #fafaf9;    /* 画面里的纸白 —— 跟真实稿一致 */
+  --track: #e2e2df;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font-family: -apple-system, "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+  font-size: 14px;
+  line-height: 1.7;
+  -webkit-font-smoothing: antialiased;
+  padding: 56px 32px 120px;
+}
+
+.wrap { max-width: 1000px; margin: 0 auto; }
+
+/* ══════════════════════════════════════════════════
+   页头
+   ══════════════════════════════════════════════════ */
+.head { margin-bottom: 44px; }
+.head .kicker {
+  font-family: "SF Mono", Consolas, monospace;
+  font-size: 11px; letter-spacing: .22em; color: var(--dim);
+  text-transform: uppercase; margin-bottom: 10px;
+}
+.head h1 {
+  font-size: 27px; font-weight: 700; letter-spacing: -.01em;
+  margin-bottom: 14px;
+}
+.head p { color: var(--mid); max-width: 62ch; font-size: 14.5px; }
+.head p + p { margin-top: 10px; }
+.head strong { color: var(--ink); font-weight: 600; }
+
+/* 三条设计决定 */
+.decisions {
+  display: grid; grid-template-columns: repeat(3, 1fr);
+  gap: 1px; background: var(--rule);
+  border: 1px solid var(--rule);
+  margin: 30px 0 0;
+}
+.decisions div {
+  background: var(--paper); padding: 16px 18px;
+}
+.decisions dt {
+  font-family: "SF Mono", Consolas, monospace;
+  font-size: 10.5px; letter-spacing: .16em; color: var(--dim);
+  margin-bottom: 6px;
+}
+.decisions dd { font-size: 13px; color: var(--mid); line-height: 1.65; }
+.decisions dd b { color: var(--ink); font-weight: 600; }
+
+/* ══════════════════════════════════════════════════
+   镜头
+   ══════════════════════════════════════════════════ */
+.shot { margin-bottom: 54px; }
+
+/* 镜头头：编号 + 标题 + 时长 */
+.shot-head {
+  display: flex; align-items: baseline; gap: 14px;
+  padding-bottom: 10px; margin-bottom: 0;
+  border-bottom: 1px solid var(--rule);
+}
+.shot-head .no {
+  font-family: "SF Mono", Consolas, monospace;
+  font-size: 11px; letter-spacing: .12em; color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+.shot-head .name { font-size: 15px; font-weight: 600; }
+.shot-head .time {
+  margin-left: auto;
+  font-family: "SF Mono", Consolas, monospace;
+  font-size: 11px; color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── 画面框（16:10，模拟真实屏幕）────────────────── */
+.frame {
+  background: var(--screen);
+  border: 1px solid var(--rule);
+  border-top: none;             /* 跟 shot-head 的下边框接上 */
+  /* ⚠️ 真实屏幕是 16:10，这里压扁成 16:6.5。
+     分镜板是【示意图】不是像素级模拟 —— 压扁是为了能连续看到几镜，
+     同时更突出「中间一行字、上下大量留白」这个事实。 */
+  aspect-ratio: 16 / 6.5;
+  position: relative;
+  display: flex; align-items: center; justify-content: center;
+  overflow: hidden;
+}
+
+/* 画面里的内容区：宽度跟真实稿一致（约 68vmin 换算） */
+.stagebox {
+  width: 62%;
+  position: relative;
+  height: 58px;                 /* 锁死：字幕 + 间距 + 线 */
+}
+
+/* 一行字幕 —— 跟真实稿同一套结构 */
+.row {
+  display: flex; align-items: baseline; gap: .75em;
+  /* ⭐ 居中，不是左对齐。
+     内容长度差异大（er·迹 短 / 3 CONNECTED 长），左对齐会让
+     视觉重心每切一镜就左右晃一次。居中则重心始终在屏幕中线。 */
+  justify-content: center;
+  white-space: nowrap;
+  font-family: "SF Mono", "Cascadia Code", Consolas, "Microsoft YaHei", monospace;
+  font-size: 15px;
+  position: absolute; left: 0; right: 0;
+  transform: translateY(-50%);
+}
+.row .idx {
+  color: var(--dim); font-size: .84em; font-variant-numeric: tabular-nums;
+}
+.row.done .idx { color: var(--ink); font-weight: 700; }
+.row .lab { color: var(--dim); letter-spacing: .12em; }
+.row .val { color: var(--ink); letter-spacing: .04em; }
+.row.final .val { font-weight: 700; letter-spacing: .10em; }
+
+/* 光标 */
+.caret {
+  display: inline-block;
+  width: .48em; height: 1.06em;
+  margin-left: .04em;
+  background: var(--ink);
+  vertical-align: -0.17em;
+}
+.caret.blink { opacity: .35; }   /* 静态稿里用半透明表示「还在闪」 */
+.caret.solid { opacity: 1; }
+
+/* 进度线 */
+.ruler {
+  height: 1px; background: var(--track);
+  position: relative;
+}
+.ruler .fill {
+  position: absolute; left: 0; top: 0; bottom: 0;
+  background: var(--ink);
+}
+
+/* 空镜（什么都没有）的提示 —— 只在分镜板上显示，不是画面的一部分 */
+.emptyhint {
+  position: absolute; right: 14px; bottom: 12px;
+  font-family: "SF Mono", Consolas, monospace;
+  font-size: 10px; letter-spacing: .14em; color: var(--faint);
+}
+
+/* ── 说明区 ──────────────────────────────────────── */
+.meta {
+  display: grid; grid-template-columns: 1fr 1fr;
+  gap: 0; background: var(--rule);
+  border: 1px solid var(--rule); border-top: none;
+}
+.meta > div {
+  background: var(--paper); padding: 14px 18px;
+}
+.meta dt {
+  font-family: "SF Mono", Consolas, monospace;
+  font-size: 10px; letter-spacing: .16em; color: var(--dim);
+  margin-bottom: 5px;
+}
+.meta dd { font-size: 13px; color: var(--mid); line-height: 1.62; }
+.meta dd b { color: var(--ink); font-weight: 600; }
+.meta dd code {
+  font-family: "SF Mono", Consolas, monospace;
+  font-size: 12px; background: #f4f4f1; padding: 1px 5px;
+  border-radius: 2px; color: var(--ink);
+}
+
+/* ══════════════════════════════════════════════════
+   节奏条 —— 一眼看出快慢
+   ══════════════════════════════════════════════════ */
+.timeline { margin-top: 20px; }
+.timeline h2 {
+  font-size: 16px; font-weight: 600; margin-bottom: 6px;
+}
+.timeline .sub {
+  font-size: 13px; color: var(--mid); margin-bottom: 20px; max-width: 64ch;
+}
+
+.bars { display: flex; flex-direction: column; gap: 5px; }
+.bar-row {
+  display: grid; grid-template-columns: 68px 1fr 66px;
+  align-items: center; gap: 12px;
+}
+.bar-row .lbl {
+  font-family: "SF Mono", Consolas, monospace;
+  font-size: 11px; color: var(--dim); text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.bar-track { height: 18px; background: #eaeae5; position: relative; }
+.bar-fill {
+  position: absolute; left: 0; top: 0; bottom: 0;
+  background: var(--ink);
+}
+/* ⚠️ 三层必须分得开。
+   停顿段是这套设计的【核心】（停下来让眼睛读完），
+   如果它跟轨道背景一个色，节奏条就等于什么都没说。 */
+.bar-fill.soft { background: #8e8e87; }   /* 打字段：中灰 */
+.bar-fill.hold { background: #c4c4bc; }   /* 停顿段：浅灰但要看得见 */
+.bar-row .ms {
+  font-family: "SF Mono", Consolas, monospace;
+  font-size: 11px; color: var(--dim); font-variant-numeric: tabular-nums;
+}
+
+.legend {
+  display: flex; gap: 20px; margin-top: 14px;
+  font-family: "SF Mono", Consolas, monospace;
+  font-size: 10.5px; color: var(--dim);
+}
+.legend i {
+  display: inline-block; width: 10px; height: 10px;
+  vertical-align: -1px; margin-right: 5px;
+}
+.legend .k1 { background: var(--ink); }
+.legend .k2 { background: #b9b9b2; }
+.legend .k3 { background: #e0e0da; }
+
+/* ══════════════════════════════════════════════════
+   判据区
+   ══════════════════════════════════════════════════ */
+.principle {
+  margin-top: 56px; padding: 26px 28px;
+  background: var(--paper); border: 1px solid var(--rule);
+}
+.principle h2 { font-size: 16px; font-weight: 600; margin-bottom: 12px; }
+.principle p { font-size: 13.5px; color: var(--mid); max-width: 70ch; }
+.principle p + p { margin-top: 10px; }
+.principle .quote {
+  margin-top: 18px; padding-left: 16px;
+  border-left: 2px solid var(--ink);
+  font-size: 14px; color: var(--ink);
+}
+.principle .warn {
+  margin-top: 18px; padding: 12px 16px;
+  background: #fdf6e8; border: 1px solid #f0e0c0;
+  font-size: 13px; color: #7a5a20;
+}
+.principle .warn b { color: #5c4213; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<!-- ══════════════════ 页头 ══════════════════ -->
+<header class="head">
+  <div class="kicker">legion · onboarding · storyboard</div>
+  <h1>booting 分镜</h1>
+  <p>
+    这不是一个开机动画，是<strong>几页硬切的画面</strong>——这台机器在开机时
+    <strong>认真确认自己能不能工作</strong>。
+  </p>
+  <p>
+    它不可爱、不炫、不发光。它只做一件事：把「我准备好了」这件事，
+    一句一句说清楚。所以它必须<strong>空</strong>——空到每一行字都有重量。
+  </p>
+
+  <div class="decisions">
+    <div>
+      <dt>决定 01</dt>
+      <dd><b>不要音效环</b><br>环是「它在听」的符号。但开机时没有任何声音输入，环转给谁看？那是没有真实状态的动。</dd>
+    </div>
+    <div>
+      <dt>决定 02</dt>
+      <dd><b>纸白底，不是黑底</b><br>黑底上发光的东西容易显得酷，那是廉价的好看。白底藏不住多余的东西。</dd>
+    </div>
+    <div>
+      <dt>决定 03</dt>
+      <dd><b>零强调色</b><br>只有黑 #111 和灰 #888。最后一句的强调用<b>字重</b>，不用颜色。</dd>
+    </div>
+  </div>
+</header>
+
+<!-- ══════════════════ 镜 0 ══════════════════ -->
+<section class="shot">
+  <div class="shot-head">
+    <span class="no">SHOT 00</span>
+    <span class="name">空白</span>
+    <span class="time">380ms</span>
+  </div>
+  <div class="frame">
+    <div class="emptyhint">— 什么都没有 —</div>
+  </div>
+  <dl class="meta">
+    <div>
+      <dt>呈现什么</dt>
+      <dd>纯白。什么都不出现。连光标都没有。</dd>
+    </div>
+    <div>
+      <dt>为什么必须有这一镜</dt>
+      <dd>从「没有」到「有」需要一个<code>落差</code>。没有这段空白，第一行字就像是本来就长在那儿的，没有「开机」这个动作。</dd>
+    </div>
+  </dl>
+</section>
+
+<!-- ══════════════════ 镜 1 ══════════════════ -->
+<section class="shot">
+  <div class="shot-head">
+    <span class="no">SHOT 01</span>
+    <span class="name">线出现 · 我是谁</span>
+    <span class="time">500 + 680ms</span>
+  </div>
+  <div class="frame">
+    <div class="stagebox">
+      <div class="row" style="top: 30%;">
+        <span class="idx">01</span>
+        <span class="lab">PROFILE</span>
+        <span class="val">er·迹</span>
+        <span class="caret solid"></span>
+      </div>
+      <div class="ruler" style="position:absolute; left:0; right:0; bottom:0;">
+        <div class="fill" style="width: 22%;"></div>
+      </div>
+    </div>
+  </div>
+  <dl class="meta">
+    <div>
+      <dt>呈现什么</dt>
+      <dd>
+        先出现一条 1px 细线（从左往右生长约 260ms），<b>然后</b>字才出来。<br>
+        序号 <code>01</code> · 标签 <code>PROFILE</code> · 值 <code>er·迹</code> · 光标停住。<br>
+        线走到 <b>22%</b>（1/5 弱）。
+      </dd>
+    </div>
+    <div>
+      <dt>为什么这样排</dt>
+      <dd>
+        <b>线先立，字后落</b>——体系先在场，内容才有所依附。<br>
+        第一个真值必须是<b>名字</b>。名字一出现，机器就有了身份，不再是一个通用程序。<br>
+        打字速度 <b>56ms/字</b>（慢）：这是全套里最需要被读进去的一句。
+      </dd>
+    </div>
+  </dl>
+</section>
+
+<!-- ══════════════════ 镜 2 ══════════════════ -->
+<section class="shot">
+  <div class="shot-head">
+    <span class="no">SHOT 02</span>
+    <span class="name">我能连哪</span>
+    <span class="time">480ms</span>
+  </div>
+  <div class="frame">
+    <div class="stagebox">
+      <div class="row" style="top: 30%;">
+        <span class="idx">02</span>
+        <span class="lab">PROVIDER</span>
+        <span class="val">deepseek</span>
+        <span class="caret solid"></span>
+      </div>
+      <div class="ruler" style="position:absolute; left:0; right:0; bottom:0;">
+        <div class="fill" style="width: 44%;"></div>
+      </div>
+    </div>
+  </div>
+  <dl class="meta">
+    <div>
+      <dt>呈现什么</dt>
+      <dd>
+        <b>第一行整行消失</b>（硬切，不是淡出），第二行出现。<br>
+        序号 <code>02</code> · 标签 <code>PROVIDER</code> · 值 <code>deepseek</code>。<br>
+        线走到 <b>44%</b>。
+      </dd>
+    </div>
+    <div>
+      <dt>为什么这样排</dt>
+      <dd>
+        速度转<b>快</b>（22ms/字）——这是机器在念参数，不需要情绪。<br>
+        <b>快慢交替本身就是叙事</b>：上一句慢、这一句快，观众能感觉到「这句不重要」。<br>
+        用速度区分轻重，而不是用字号或颜色。
+      </dd>
+    </div>
+  </dl>
+</section>
+
+<!-- ══════════════════ 镜 3 ══════════════════ -->
+<section class="shot">
+  <div class="shot-head">
+    <span class="no">SHOT 03</span>
+    <span class="name">我有哪些工具</span>
+    <span class="time">650ms</span>
+  </div>
+  <div class="frame">
+    <div class="stagebox">
+      <div class="row" style="top: 30%;">
+        <span class="idx">03</span>
+        <span class="lab">MCP</span>
+        <span class="val">3 CONNECTED</span>
+        <span class="caret solid"></span>
+      </div>
+      <div class="ruler" style="position:absolute; left:0; right:0; bottom:0;">
+        <div class="fill" style="width: 66%;"></div>
+      </div>
+    </div>
+  </div>
+  <dl class="meta">
+    <div>
+      <dt>呈现什么</dt>
+      <dd>
+        序号 <code>03</code> · 标签 <code>MCP</code> · 值 <code>3 CONNECTED</code>。<br>
+        线走到 <b>66%</b>。<br>
+        速度 <b>30ms/字</b>（中）。
+      </dd>
+    </div>
+    <div>
+      <dt>为什么是这一项</dt>
+      <dd>
+        工具数量是 agent <b>能力边界</b>的诚实体检结果。<br>
+        这里必须放<b>真实数字</b>——如果实际是 0 个，就该写 <code>0 CONNECTED</code>。
+        <b>显示真话，哪怕它不好看。</b> 这才叫「指得回真实状态」。
+      </dd>
+    </div>
+  </dl>
+</section>
+
+<!-- ══════════════════ 镜 4 ══════════════════ -->
+<section class="shot">
+  <div class="shot-head">
+    <span class="no">SHOT 04</span>
+    <span class="name">我记得多少</span>
+    <span class="time">630ms</span>
+  </div>
+  <div class="frame">
+    <div class="stagebox">
+      <div class="row" style="top: 30%;">
+        <span class="idx">04</span>
+        <span class="lab">MEMORY</span>
+        <span class="val">9,898 ITEMS</span>
+        <span class="caret solid"></span>
+      </div>
+      <div class="ruler" style="position:absolute; left:0; right:0; bottom:0;">
+        <div class="fill" style="width: 86%;"></div>
+      </div>
+    </div>
+  </div>
+  <dl class="meta">
+    <div>
+      <dt>呈现什么</dt>
+      <dd>
+        序号 <code>04</code> · 标签 <code>MEMORY</code> · 值 <code>9,898 ITEMS</code>。<br>
+        线走到 <b>86%</b>。<br>
+        速度 <b>26ms/字</b>（中快）。
+      </dd>
+    </div>
+    <div>
+      <dt>为什么要有这一项</dt>
+      <dd>
+        这是<b>整套分镜里唯一说「我不是第一次活」的一句</b>。<br>
+        上面三项（profile / provider / MCP）任何软件都能报；只有记忆条数是
+        agent 特有的——它说明<b>我带着过去醒来</b>。<br>
+        没有这一项，这就是一个通用程序的启动画面，不是 legion。
+      </dd>
+    </div>
+  </dl>
+</section>
+
+<!-- ══════════════════ 镜 5 ══════════════════ -->
+<section class="shot">
+  <div class="shot-head">
+    <span class="no">SHOT 05</span>
+    <span class="name">我醒了</span>
+    <span class="time">950ms</span>
+  </div>
+  <div class="frame">
+    <div class="stagebox">
+      <div class="row final" style="top: 30%;">
+        <span class="idx">05</span>
+        <span class="lab">SESSION</span>
+        <span class="val">READY</span>
+        <span class="caret solid"></span>
+      </div>
+      <div class="ruler" style="position:absolute; left:0; right:0; bottom:0;">
+        <div class="fill" style="width: 100%;"></div>
+      </div>
+    </div>
+  </div>
+  <dl class="meta">
+    <div>
+      <dt>呈现什么</dt>
+      <dd>
+        序号 <code>05</code> · 标签 <code>SESSION</code> · 值 <code>READY</code>（<b>加粗</b>）。<br>
+        线走满 <b>100%</b>。<br>
+        速度 <b>62ms/字</b>（最慢）。停 640ms 后硬切进主界面。
+      </dd>
+    </div>
+    <div>
+      <dt>为什么这样收</dt>
+      <dd>
+        全套<b>最慢</b>的一句。前面越快，这一下越重。<br>
+        强调用<b>字重</b>不用颜色——因为这套设计里根本没有第二个颜色。
+        加粗是唯一还能加的东西。<br>
+        收尾用<b>硬切</b>（不是淡出）——跟开头呼应：整个 booting 就是
+        一叠硬切的画面，进出都一样。
+      </dd>
+    </div>
+  </dl>
+</section>
+
+<!-- ══════════════════ 节奏条 ══════════════════ -->
+<section class="timeline">
+  <h2>节奏</h2>
+  <p class="sub">
+    整套约 <strong>4.3 秒</strong>。深灰是打字，浅灰是停顿。
+    ——哪一段留得久，观众就知道哪一句重要。<b>节奏就是强调。</b><br>
+    <span style="font-size:12.5px;color:#999;">
+      注：「切」本身是瞬时的，没有时长，所以这条里没有它。它只发生在每行开头那一刹那。
+    </span>
+  </p>
+
+  <div class="bars">
+    <div class="bar-row">
+      <span class="lbl">00 空白</span>
+      <div class="bar-track"><div class="bar-fill hold" style="width: 8.8%;"></div></div>
+      <span class="ms">380</span>
+    </div>
+    <div class="bar-row">
+      <span class="lbl">01 线</span>
+      <div class="bar-track"><div class="bar-fill hold" style="width: 11.7%;"></div></div>
+      <span class="ms">500</span>
+    </div>
+    <div class="bar-row">
+      <span class="lbl">01 PROFILE</span>
+      <div class="bar-track">
+        <div class="bar-fill soft" style="width: 6.5%;"></div>
+        <div class="bar-fill hold" style="left: 6.5%; width: 9.3%;"></div>
+      </div>
+      <span class="ms">680</span>
+    </div>
+    <div class="bar-row">
+      <span class="lbl">02 PROVIDER</span>
+      <div class="bar-track">
+        <div class="bar-fill soft" style="width: 4.1%;"></div>
+        <div class="bar-fill hold" style="left: 4.1%; width: 7.0%;"></div>
+      </div>
+      <span class="ms">476</span>
+    </div>
+    <div class="bar-row">
+      <span class="lbl">03 MCP</span>
+      <div class="bar-track">
+        <div class="bar-fill soft" style="width: 7.7%;"></div>
+        <div class="bar-fill hold" style="left: 7.7%; width: 7.4%;"></div>
+      </div>
+      <span class="ms">650</span>
+    </div>
+    <div class="bar-row">
+      <span class="lbl">04 MEMORY</span>
+      <div class="bar-track">
+        <div class="bar-fill soft" style="width: 6.7%;"></div>
+        <div class="bar-fill hold" style="left: 6.7%; width: 7.9%;"></div>
+      </div>
+      <span class="ms">626</span>
+    </div>
+    <div class="bar-row">
+      <span class="lbl">05 READY</span>
+      <div class="bar-track">
+        <div class="bar-fill soft" style="width: 7.2%;"></div>
+        <div class="bar-fill hold" style="left: 7.2%; width: 14.9%;"></div>
+      </div>
+      <span class="ms">950</span>
+    </div>
+  </div>
+
+  <div class="legend">
+    <span><i class="k2"></i>打字</span>
+    <span><i class="k3"></i>停顿（让眼睛读完）</span>
+  </div>
+</section>
+
+<!-- ══════════════════ 判据 ══════════════════ -->
+<section class="principle">
+  <h2>这套东西唯一的判据</h2>
+  <p>
+    参考对象（莱茵生命那个档案终端）打的是
+    <code>ACCESS PERMISSION REQUIRED</code> / <code>ID CONFIRMED : JOYCE MOORE</code>。
+    那几句是<strong>编的</strong>——JOYCE MOORE 是个虚构访客名，指不回任何真实状态。
+    它做的是氛围，而且做得很好。
+  </p>
+  <p>
+    但形式可以学，内容不能抄。上面每一行的值——
+    <code>er·迹</code> / <code>deepseek</code> / <code>3 CONNECTED</code> / <code>9,898 ITEMS</code>
+    ——都是开机时<strong>真的读到的东西</strong>。
+  </p>
+  <div class="quote">
+    同样的仪式感，但每一句都有据。<br>
+    —— 这是这套分镜比它高一层的地方。
+  </div>
+
+  <div class="warn">
+    <b>⚠️ 实现时必须改一处：</b>
+    上面每镜标的时长是<strong>示意</strong>，为了让人看出节奏。<br>
+    真实实现时不能照抄——如果真加载只用 1 秒却硬演 4.3 秒，
+    那就变成另一种编造了。<br>
+    <b>每一镜的「停留」必须由真实事件驱动</b>：profile 真读完了才切下一镜。
+    时长脱离真实进度，这套东西就从「叙事」退化成「演」。
+  </div>
+</section>
+
+</div>
+</body>
+</html>

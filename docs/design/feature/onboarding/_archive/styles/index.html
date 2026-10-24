@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>legion · booting 四种风格对照</title>
+<!--
+  ══════════════════════════════════════════════════════════════════
+  booting 风格对照墙 · 四种平面设计语言
+  2026-10-22 · er·迹
+
+  目的：不是选一个"好看"，是看【同一组内容在四种语言里长什么样】。
+
+  为什么做这个：
+    煊 2026-10-22：「你设计几种不同风格的 booting 给我看看，
+                     我看你是不是脑子被污染了，只懂一种风格了。」
+    ⇒ 光说"我能做不同风格"没有意义，得摆出来。
+
+  ⚠️ 四版的【内容完全相同】（五个启动阶段），只有设计语言不同。
+     这样对比才是公平的：差异全部来自语言，不来自内容。
+  ══════════════════════════════════════════════════════════════════
+-->
+<style>
+:root {
+  --bg: #141518;
+  --card: #1c1e22;
+  --line: #2c2f34;
+  --fg: #e6e8ea;
+  --dim: #8a9098;
+  --faint: #5a6068;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { scrollbar-gutter: stable; }
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font-family: "Inter", -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  padding: 44px 40px 80px;
+}
+
+.wrap { max-width: 1520px; margin: 0 auto; }
+
+header { margin-bottom: 34px; }
+.kicker {
+  font-size: 10.5px; letter-spacing: .24em; text-transform: uppercase;
+  color: var(--faint); margin-bottom: 10px;
+}
+h1 { font-size: 26px; font-weight: 600; letter-spacing: -.01em; margin-bottom: 12px; }
+header p { color: var(--dim); font-size: 14px; max-width: 74ch; line-height: 1.7; }
+header p + p { margin-top: 8px; }
+header b { color: var(--fg); font-weight: 600; }
+
+/* ══════════════════════════════════════════════════════
+   四格墙
+   ══════════════════════════════════════════════════════
+   每个格子是一个 iframe 缩略 —— 用 transform: scale 缩小。
+   ⚠️ 不能用 width: 25% 直接塞 iframe：iframe 里的媒体查询、
+      vh/vw 都按 iframe 自身尺寸算，缩小后会全乱。
+      所以 iframe 保持真实尺寸再整体 scale —— 这样它内部
+      看到的还是「一个真实的屏幕」。 */
+.grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 22px;
+}
+
+.card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  transition: border-color 200ms ease;
+}
+.card:hover { border-color: #454a52; }
+
+/* 预览窗口：固定比例，内部 iframe 缩放 */
+.thumb {
+  position: relative;
+  aspect-ratio: 16 / 10;
+  overflow: hidden;
+  background: #0c0d0f;
+  border-bottom: 1px solid var(--line);
+}
+.thumb iframe {
+  position: absolute;
+  top: 0; left: 0;
+  width: 1280px; height: 800px;
+  border: 0;
+  transform-origin: top left;
+  /* scale 由 JS 按容器宽度计算（写死会在不同屏幕上错位） */
+  pointer-events: none;   /* 缩略图不接收点击，点卡片本身跳转 */
+}
+
+/* 文字区 */
+.info { padding: 16px 18px 18px; }
+.title-row {
+  display: flex; align-items: baseline; gap: 10px; margin-bottom: 8px;
+}
+.code {
+  font-family: "Cascadia Mono", Consolas, monospace;
+  font-size: 11px; letter-spacing: .1em;
+  color: var(--faint);
+  border: 1px solid var(--line);
+  padding: 1px 6px;
+}
+.title-row h2 { font-size: 16px; font-weight: 600; }
+.title-row .en {
+  font-size: 10.5px; letter-spacing: .14em; text-transform: uppercase;
+  color: var(--faint); margin-left: auto;
+}
+
+.desc { font-size: 13px; color: var(--dim); line-height: 1.65; }
+.desc b { color: var(--fg); font-weight: 600; }
+
+.spec {
+  margin-top: 12px; padding-top: 12px;
+  border-top: 1px solid var(--line);
+  display: flex; flex-wrap: wrap; gap: 6px;
+}
+.tag {
+  font-family: "Cascadia Mono", Consolas, monospace;
+  font-size: 10px; letter-spacing: .06em;
+  color: var(--faint);
+  background: #23262b;
+  padding: 2px 7px;
+}
+
+.open {
+  display: inline-block;
+  margin-top: 14px;
+  font-size: 12.5px;
+  color: var(--dim);
+  text-decoration: none;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 1px;
+}
+.open:hover { color: #fff; border-color: #fff; }
+
+footer {
+  margin-top: 44px;
+  padding-top: 24px;
+  border-top: 1px solid var(--line);
+  font-size: 12.5px;
+  color: var(--faint);
+  line-height: 1.8;
+}
+footer b { color: var(--dim); }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header>
+    <div class="kicker">legion · onboarding · style exploration</div>
+    <h1>booting 的四种平面设计语言</h1>
+    <p>
+      同一组内容（五个启动阶段），<b>四种完全不同的设计语言</b>。
+      内容固定，只换语言 —— 差异才全部来自设计本身。
+    </p>
+    <p>
+      这不是「选一个最好看的」。是看同一件事在不同语汇里能变成什么：
+      <b>海报 · 终端 · 仪表 · 书</b>。
+    </p>
+  </header>
+
+  <div class="grid">
+
+    <!-- A -->
+    <div class="card">
+      <div class="thumb"><iframe src="a-swiss.html" loading="lazy"></iframe></div>
+      <div class="info">
+        <div class="title-row">
+          <span class="code">A</span>
+          <h2>瑞士国际主义</h2>
+          <span class="en">Swiss</span>
+        </div>
+        <p class="desc">
+          秩序即美。超大标题（<b>236px vs 10px 元信息</b>）· 三栏对齐的阶段行 ·
+          极细分割线 · 零装饰。<b>主角只有一个，进度藏在底部五格。</b>
+        </p>
+        <div class="spec">
+          <span class="tag">白底黑字</span>
+          <span class="tag">无衬线</span>
+          <span class="tag">底部五格进度</span>
+          <span class="tag">左对齐</span>
+        </div>
+        <p class="desc" style="margin-top:10px;font-size:12px;color:#6a7078;">
+          ⚠️ 另有一版 <a href="a-swiss-table.html" target="_blank" style="color:#8a9098;">a-swiss-table.html</a>：
+          把五个阶段全展开成表。<b>对比着看就知道为什么这版更好</b>——
+          摊开 = 五个东西一起抢注意力。
+        </p>
+        <a class="open" href="a-swiss.html" target="_blank">打开 ↗</a>
+      </div>
+    </div>
+
+    <!-- B -->
+    <div class="card">
+      <div class="thumb"><iframe src="b-brutal-bios.html" loading="lazy"></iframe></div>
+      <div class="info">
+        <div class="title-row">
+          <span class="code">B</span>
+          <h2>粗野终端</h2>
+          <span class="en">Brutalist</span>
+        </div>
+        <p class="desc">
+          力量即美。<b>双线框</b>、全等宽、点线引导、字符进度条
+          <b>[████░░░░]</b>、滚动日志刷屏。故意「不好看」——
+          它不讨好你，只告诉你机器在干什么。
+        </p>
+        <div class="spec">
+          <span class="tag">黑底</span>
+          <span class="tag">等宽全大写</span>
+          <span class="tag">双线框</span>
+          <span class="tag">行内反白</span>
+        </div>
+        <a class="open" href="b-brutal-bios.html" target="_blank">打开 ↗</a>
+      </div>
+    </div>
+
+    <!-- C -->
+    <div class="card">
+      <div class="thumb"><iframe src="c-instrument.html" loading="lazy"></iframe></div>
+      <div class="info">
+        <div class="title-row">
+          <span class="code">C</span>
+          <h2>工业仪表</h2>
+          <span class="en">Instrument</span>
+        </div>
+        <p class="desc">
+          量感。中央大圆环：<b>60 格刻度 + 270° 进度弧 + 中心读数</b>。
+          两侧数据栏、底部五枚指示灯、四角 L 形框标。
+          唯一强调色琥珀<b>只给读数</b>，不给文字。
+        </p>
+        <div class="spec">
+          <span class="tag">深灰外壳</span>
+          <span class="tag">SVG 刻度盘</span>
+          <span class="tag">琥珀单色</span>
+          <span class="tag">读数插值</span>
+        </div>
+        <a class="open" href="c-instrument.html" target="_blank">打开 ↗</a>
+      </div>
+    </div>
+
+    <!-- D -->
+    <div class="card">
+      <div class="thumb"><iframe src="d-editorial.html" loading="lazy"></iframe></div>
+      <div class="info">
+        <div class="title-row">
+          <span class="code">D</span>
+          <h2>编辑排版</h2>
+          <span class="en">Editorial</span>
+        </div>
+        <p class="desc">
+          语调。它假装自己是一本<b>书的扉页</b>：米黄纸、衬线体、斜体副题、
+          中间断开的饰线、底部五栏目录当进度。
+          <b>书不会说「读到 40%」，书说「第 3 章」。</b>
+        </p>
+        <div class="spec">
+          <span class="tag">米黄纸</span>
+          <span class="tag">衬线 / 宋体</span>
+          <span class="tag">居中</span>
+          <span class="tag">目录代进度</span>
+        </div>
+        <a class="open" href="d-editorial.html" target="_blank">打开 ↗</a>
+      </div>
+    </div>
+
+  </div>
+
+  <footer>
+    <b>说明</b>：四个 iframe 是真实运行的页面（缩略显示），点卡片里的「打开」可以看全尺寸版本。<br>
+    <b>共同内容</b>：唤醒 / 载入配置 / 连接模型 / 装载工具 / 恢复记忆 —— 五版完全相同。<br>
+    <b>这是风格探索，不是定稿。</b>定稿要走 docs/design/ 的正式流程（编号 + README 登记 + 人过）。
+  </footer>
+
+</div>
+
+<script>
+/* ══════════════════════════════════════════════════════════
+   缩略图缩放
+   ══════════════════════════════════════════════════════════
+   ⚠️ scale 必须按【容器实际宽度】算，不能写死 ——
+      不同屏幕宽度下写死的值会让缩略图错位（要么溢出要么留白）。 */
+function fit() {
+  document.querySelectorAll('.thumb').forEach(t => {
+    const f = t.querySelector('iframe');
+    if (!f) return;
+    const scale = t.clientWidth / 1280;
+    f.style.transform = `scale(${scale})`;
+    f.style.height = (t.clientHeight / scale) + 'px';
+  });
+}
+addEventListener('resize', fit);
+addEventListener('load', fit);
+fit();
+</script>
+</body>
+</html>

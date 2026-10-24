@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>booting · 风格 A · 瑞士国际主义</title>
+<!--
+  ══════════════════════════════════════════════════════════════════
+  booting 风格探索 · A · 瑞士国际主义（Swiss / International Typographic）
+  2026-10-22 · er·迹
+
+  ⭐ 这一版的结构：**主角只有一个，进度藏在底部。**
+
+     煊 2026-10-22：「A 瑞士国际主义 最开始下面进度条 那版我很喜欢。
+                     现在改成列表 反而有点太抢眼了。」
+
+  ⇒ 记下这条判断：**把五个阶段全摊开成表 = 五个东西一起抢注意力。**
+     进度应该「在，但不喊」—— 底部五格，一眼能数，不占主体。
+
+  ── 平面设计语言 ──────────────────────────────────────────────────
+  祖师爷：Josef Müller-Brockmann《Grid Systems》。
+  核心信念：**秩序本身就是美，不需要任何装饰。**
+
+    1. 严格网格，所有元素落在栏线上
+    2. 大页边距 —— 版心不是满屏，是有边界的
+    3. 字号对比拉到极限（主标题 200px+ vs 元信息 10px）
+    4. 层级只靠【字号 + 位置】，不用颜色
+    5. 极细分割线（1px）做视觉重音
+    6. 零圆角 / 零阴影 / 零渐变 / 零色块
+
+  ── 关于「空」──────────────────────────────────────────────────
+  ⚠️ 我中途一度觉得这版太空，把五个阶段全展开成表来填。
+     那是【用加法解决构图问题】，反而让画面失去主次。
+     瑞士派本来就靠留白 —— 空不是缺点，**只要主体够重、结构够稳**。
+     所以这一版：靠主标题的字号和版心的比例撑住画面，不加内容。
+  ══════════════════════════════════════════════════════════════════
+-->
+<style>
+:root {
+  color-scheme: light;
+
+  --paper: #ffffff;
+  --ink:   #000000;
+  --gray:  #9a9a9a;
+  --pale:  #d8d8d8;
+
+  --gutter:  20px;
+  --marginL: 7.2vw;
+  --marginR: 7.2vw;
+  --marginT: 8vh;
+  --marginB: 6vh;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; overflow: hidden; }
+
+body {
+  background: var(--paper);
+  color: var(--ink);
+  font-family: "Helvetica Neue", "Inter", "Segoe UI", -apple-system,
+               "Microsoft YaHei", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  font-feature-settings: "tnum" 1;
+}
+
+/* ══════════════════════════════════════════════════════════════
+   版心
+   ══════════════════════════════════════════════════════════════
+   ⚠️ 所有东西都锚在这个框里 —— 这是跟「内容飘在屏幕正中」的根本区别。 */
+.page {
+  position: fixed;
+  inset: var(--marginT) var(--marginR) var(--marginB) var(--marginL);
+  display: flex;
+  flex-direction: column;
+}
+
+/* ── 顶部横线（视觉重音）──────────────────────────────────── */
+.rule-top {
+  height: 1px;
+  background: var(--ink);
+  transform-origin: left center;
+  transform: scaleX(0);
+  animation: drawX .85s cubic-bezier(.22,.68,.36,1) .1s forwards;
+}
+@keyframes drawX { to { transform: scaleX(1); } }
+
+/* ── 元信息：极小字，衬托主体的巨大 ──────────────────────────
+   瑞士派典型手法。四栏对齐（12 栏网格的 3 / 3 / 3 / 3）。 */
+.meta-row {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: var(--gutter);
+  padding: 11px 0 0;
+  font-size: 10px;
+  letter-spacing: .15em;
+  text-transform: uppercase;
+  color: var(--gray);
+}
+.meta-row span:last-child { text-align: right; font-variant-numeric: tabular-nums; }
+.meta-row b { color: var(--ink); font-weight: 500; }
+
+/* ══════════════════════════════════════════════════════════════
+   主体
+   ══════════════════════════════════════════════════════════════ */
+/* ⭐ 内容靠上，不居中。
+   居中会把留白平分到上下两边 —— 上下各一小片，哪边都撑不起「气口」。
+   靠上则下方留出一整片空白，画面立刻有了呼吸。
+
+   ⚠️ 我中途把这里改成 center 是错的 —— 居中 = 没有留白，
+      只有「上下各空一点」。留白要成片，才有力量。 */
+.main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  padding-top: 3.5vh;
+}
+
+/* 品牌名 —— 极大，左对齐，紧字距（大字要收紧，小字才放松） */
+.brand {
+  font-size: clamp(72px, 13.5vw, 236px);
+  font-weight: 700;
+  line-height: .80;
+  letter-spacing: -0.055em;
+  text-transform: uppercase;
+  /* 与下方阶段行之间留一道大呼吸 —— 这是画面的气口 */
+  margin-bottom: 7.5vh;
+}
+
+/* ── 当前阶段：三栏对齐（序号 / 名称 / 状态）──────────────
+   只显示【这一步】，不列全表。
+   ⭐ 这是爹要的：主角一个，进度在底部。 */
+.phase {
+  display: grid;
+  /* ⚠️ 第一栏用 em 不用 vw：序号是小字（11~13px），
+     给 4.4vw 在宽屏下会撑到 96px 反而空、在窄屏下又挤。
+     序号本身 2 个字符，2.4em 正好。
+
+     ⚠️ gap 必须放大：原来统一 20px，对 11px 序号 + 50px 阶段名来说太挤，
+        视觉上序号和阶段名会黏成一片（实测截图就是这样）。
+        瑞士派这里要留出明确的空隙 —— 大小字的间距要按大字算，不按小字算。 */
+  grid-template-columns: 2.4em 1fr auto;
+  column-gap: clamp(18px, 2.6vw, 52px);
+  align-items: baseline;
+  border-top: 1px solid var(--ink);
+  padding-top: 15px;
+}
+
+/* 序号：等宽数字，右对齐到栏线（瑞士派的洁癖） */
+.phase .no {
+  font-size: clamp(11px, .82vw, 13px);
+  font-weight: 500;
+  letter-spacing: .08em;
+  color: var(--gray);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+/* 阶段名：中号，跟品牌名形成第二层级 */
+.phase .name {
+  font-size: clamp(24px, 3.1vw, 50px);
+  font-weight: 400;
+  line-height: 1.12;
+  letter-spacing: -0.012em;
+}
+
+/* 状态：小号全大写，右对齐 —— 跟序号形成左右两个信息柱 */
+.phase .stat {
+  font-size: clamp(10px, .78vw, 12.5px);
+  letter-spacing: .19em;
+  text-transform: uppercase;
+  color: var(--gray);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  padding-bottom: .35em;   /* 视觉基线对齐到大字 */
+}
+
+/* ══════════════════════════════════════════════════════════════
+   ⭐ 底部五格进度带 —— 这一版的核心
+   ══════════════════════════════════════════════════════════════
+   为什么它不是进度条：
+     进度条只告诉你「还剩多少」；五格告诉你 **「做到哪一步了」**——
+     有位置感，且不占主体。
+
+   ⚠️ 关键是它要【安静】：
+      - пand 高度小（8px 顶条 + 一行小字）
+      - 字号只有 9.5px
+      - 完成态用黑顶条，未完成用浅灰
+      - 不画边框、不加背景色、不用彩色
+      ⇒ 它在，但不喊。 */
+.ledger {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  border-top: 1px solid var(--ink);
+}
+
+.cell {
+  position: relative;
+  padding: 13px 0 0;
+  border-right: 1px solid var(--pale);
+  /* ⚠️ 字号必须跟随屏幕：写死 9.5px 在 4K 宽屏（2552 css px）上
+     截图缩放后几乎读不出来 —— 「安静」直接变成「看不见」，
+     那就失去了「一眼数出做到第几步」的功能。
+     clamp 让它在大屏上略放大，小屏上不缩到读不了。 */
+  font-size: clamp(9.5px, .62vw, 12px);
+  letter-spacing: .13em;
+  text-transform: uppercase;
+  color: var(--pale);
+  transition: color 280ms ease;
+}
+.cell:last-child { border-right: none; }
+
+/* 每格顶层一小段实心条 = 状态标记。
+   ⭐ 只有 3px，一眼能数出做到第几步，但不喧哗。 */
+.cell::before {
+  content: "";
+  position: absolute;
+  left: 0; top: 0;
+  width: 100%; height: 3px;
+  background: #ececec;
+  transition: background 280ms ease;
+}
+
+/* 未完成：浅灰 */
+.cell { color: var(--pale); }
+
+/* 已完成 */
+.cell.done { color: var(--ink); }
+.cell.done::before { background: var(--ink); }
+
+/* 正在做：黑字 + 黑条 + 呼吸（steps，不是渐变） */
+.cell.current { color: var(--ink); }
+.cell.current::before {
+  background: var(--ink);
+  animation: pulseBar 1.15s steps(1) infinite;
+}
+@keyframes pulseBar { 0%,49.99% { opacity: 1 } 50%,100% { opacity: .3 } }
+
+/* ══════════════════════════════════════════════════════════════
+   页脚
+   ══════════════════════════════════════════════════════════════ */
+.foot {
+  display: flex;
+  justify-content: space-between;
+  padding-top: 15px;
+  font-size: 9.5px;
+  letter-spacing: .17em;
+  text-transform: uppercase;
+  color: var(--gray);
+}
+.foot .r { font-variant-numeric: tabular-nums; color: var(--ink); }
+
+/* ══════════════════════════════════════════════════════════════
+   左侧竖排小字 —— 填充左侧页边距，不抢眼
+   ══════════════════════════════════════════════════════════════
+   ⭐ 瑞士海报常这么做：在页边距里竖着一行极小的信息，
+      平衡画面左右重量，同时不动主体。
+      内容是【真】的：日期 + 序列号。 */
+.side-note {
+  position: fixed;
+  left: calc(var(--marginL) / 3.2);
+  top: 50%;
+  transform: translateY(-50%);
+  writing-mode: vertical-rl;
+  font-size: 9px;
+  letter-spacing: .34em;
+  text-transform: uppercase;
+  color: var(--pale);
+  user-select: none;
+}
+</style>
+</head>
+<body>
+
+<div class="side-note">Boot Sequence · Legion</div>
+
+<div class="page">
+
+  <!-- 顶部 -->
+  <div class="rule-top"></div>
+  <div class="meta-row">
+    <span>Legion <b>v0.8.15</b></span>
+    <span>Boot Sequence</span>
+    <span>Sequence <b>001 — 005</b></span>
+    <span id="clock">00:00:00</span>
+  </div>
+
+  <!-- 主体：主角一个 -->
+  <div class="main">
+    <div class="brand">Legion</div>
+
+    <div class="phase">
+      <span class="no" id="pNo">03</span>
+      <span class="name" id="pName">连接模型</span>
+      <span class="stat" id="pStat">In progress</span>
+    </div>
+  </div>
+
+  <!-- ⭐ 底部五格 = 进度 -->
+  <div class="ledger" id="ledger">
+    <div class="cell done">01 唤醒</div>
+    <div class="cell done">02 载入配置</div>
+    <div class="cell current">03 连接模型</div>
+    <div class="cell">04 装载工具</div>
+    <div class="cell">05 恢复记忆</div>
+  </div>
+
+  <!-- 页脚 -->
+  <div class="foot">
+    <span>System Check</span>
+    <span class="r" id="footR">003 / 005</span>
+  </div>
+
+</div>
+
+<script>
+(() => {
+'use strict';
+
+const PHASES = ['唤醒', '载入配置', '连接模型', '装载工具', '恢复记忆'];
+
+const elNo   = document.getElementById('pNo');
+const elName = document.getElementById('pName');
+const elStat = document.getElementById('pStat');
+const cells  = [...document.querySelectorAll('.cell')];
+const footR  = document.getElementById('footR');
+const clock  = document.getElementById('clock');
+
+let i = 2;
+
+function render() {
+  elNo.textContent   = String(i + 1).padStart(2, '0');
+  elName.textContent = PHASES[i];
+  elStat.textContent = 'In progress';
+  cells.forEach((c, k) => {
+    c.classList.toggle('done', k < i);
+    c.classList.toggle('current', k === i);
+  });
+  footR.textContent = String(i + 1).padStart(3, '0') + ' / 005';
+}
+
+function finished() {
+  elNo.textContent = '05';
+  elName.textContent = 'READY';
+  elStat.textContent = 'Complete';
+  cells.forEach(c => { c.classList.add('done'); c.classList.remove('current'); });
+  footR.textContent = '005 / 005';
+}
+
+/* 时钟 —— 真的在走，不是装饰 */
+setInterval(() => {
+  const d = new Date();
+  clock.textContent = [d.getHours(), d.getMinutes(), d.getSeconds()]
+    .map(n => String(n).padStart(2, '0')).join(':');
+}, 1000);
+
+/* 演示：循环推进 */
+setInterval(() => {
+  i++;
+  if (i === PHASES.length) { finished(); setTimeout(() => { i = 0; render(); }, 1600); return; }
+  if (i > PHASES.length) { i = 0; }
+  render();
+}, 1200);
+
+render();
+})();
+</script>
+</body>
+</html>

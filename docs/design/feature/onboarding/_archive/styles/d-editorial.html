@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>booting · 风格 D · 编辑排版</title>
+<!--
+  ══════════════════════════════════════════════════════════════════
+  booting 风格探索 · D · 编辑排版（Editorial / Print）
+  2026-10-22 · er·迹
+
+  ── 这一版的平面设计语言 ──────────────────────────────────────────
+
+  前面三版都是「屏幕」：A 是海报、B 是终端、C 是仪表。
+  D 是【印刷品】—— 它假装自己是一本书的扉页。
+
+  核心信念：**留白不是空的，留白是"呼吸"；排版不是布局，是"语调"。**
+
+  具体做法：
+    1. 米黄纸色 #f6f2e9（不是纯白 —— 纯白是屏幕，米黄是纸）
+    2. 衬线字体：英文 Georgia，中文宋体。**这套的骨头就是衬线**
+    3. 大量居中（书是居中的，海报是左对齐的 —— 这是根本区别）
+    4. 饰线用「中间断开 + 菱形印记」的装饰线，不用实线
+    5. 底部五栏像目录，不用进度条
+    6. 页码、册号、斜体副题 —— 全是印刷品的语法
+
+  ⚠️ 这一版最不像"软件启动"，但正因如此它最像"一件东西"。
+     一台机器醒来，可以像一本书被翻开。
+
+  ── 关于「进度」的表达 ────────────────────────────────────────────
+  ⭐ 不用进度条，用【目录】。
+     书不会告诉你"读到 40%"，书告诉你"第 3 章"。
+     章节编号本身就是位置感。
+  ══════════════════════════════════════════════════════════════════
+-->
+<style>
+:root {
+  color-scheme: light;
+
+  --paper:  #f6f2e9;   /* 米黄纸 */
+  --ink:    #23201c;   /* 墨（不是纯黑 —— 印刷的墨是暖的） */
+  --soft:   #6d675d;
+  --faint:  #a9a294;
+  --rule:   #c9c2b4;
+
+  --serif: Georgia, "Times New Roman", "Songti SC", "SimSun", serif;
+  --serifCn: "Songti SC", "SimSun", "宋体", Georgia, serif;
+  --sans: "Inter", "Segoe UI", -apple-system, sans-serif;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; overflow: hidden; }
+
+body {
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--serif);
+  -webkit-font-smoothing: antialiased;
+  /* 纸的质感：极淡的暖色斑，模拟纸张纤维。
+     ⚠️ alpha 必须 < .05，浓一点就变成"脏"，不是"纸"。 */
+  background-image:
+    radial-gradient(circle at 18% 22%, rgba(180,160,120,.05) 0%, transparent 42%),
+    radial-gradient(circle at 82% 78%, rgba(180,160,120,.045) 0%, transparent 46%);
+}
+
+/* ══════════════════════════════════════════════════════════════
+   页面
+   ══════════════════════════════════════════════════════════════
+   书页的版心比屏幕窄很多 —— 一行太宽读起来会累。
+   这是印刷排版的基本原则，也是跟「贴满全屏」的根本区别。 */
+.page {
+  position: fixed; inset: 0;
+  display: flex; flex-direction: column; align-items: center;
+  padding: 6.5vh 8vw 4vh;
+}
+
+.inner {
+  width: min(62ch, 74vw);
+  flex: 1;
+  display: flex; flex-direction: column; align-items: center;
+  text-align: center;
+}
+
+/* ── 页眉 ── */
+.head {
+  width: 100%;
+  display: flex; justify-content: space-between; align-items: baseline;
+  font-family: var(--sans);
+  font-size: 9.5px; letter-spacing: .30em; text-transform: uppercase;
+  color: var(--faint);
+  padding-bottom: 10px;
+}
+
+/* ── 饰线：中间断开的装饰线 + 菱形印记 ──────────────────────
+   ⭐ 书籍扉页的经典元素。实线太硬，断开才有"排版感"。 */
+.ornament { width: 100%; height: 9px; position: relative; }
+.ornament::before, .ornament::after {
+  content: ""; position: absolute; top: 50%;
+  height: 1px; background: var(--rule);
+  width: calc(50% - 22px);
+}
+.ornament::before { left: 0; }
+.ornament::after  { right: 0; }
+.ornament i {
+  position: absolute; left: 50%; top: 50%;
+  width: 5px; height: 5px; background: var(--rule);
+  transform: translate(-50%, -50%) rotate(45deg);
+}
+
+/* ══════════════════════════════════════════════════════════════
+   书名页
+   ══════════════════════════════════════════════════════════════ */
+.main {
+  flex: 1;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  padding-bottom: 5vh;
+}
+
+.overline {
+  font-family: var(--sans);
+  font-size: 10px; letter-spacing: .42em; text-transform: uppercase;
+  color: var(--faint);
+  margin-bottom: 3.2vh;
+}
+
+/* ⭐ 书名：本版绝对主角。
+   衬线大写 + 极宽字距 —— 衬线体的衬脚本身就是装饰，
+   挤在一起会糊，要「松」。这是跟无衬线大标题的核心差别。 */
+.title {
+  font-family: var(--serif);
+  font-size: clamp(44px, 7.4vw, 116px);
+  font-weight: 400;
+  letter-spacing: .12em; text-indent: .12em;
+  line-height: 1;
+  color: var(--ink);
+}
+
+/* 斜体副题 —— 书籍扉页的标准配置 */
+.subtitle {
+  font-family: var(--serif);
+  font-style: italic;
+  font-size: clamp(13px, 1.25vw, 19px);
+  letter-spacing: .04em;
+  color: var(--soft);
+  margin-top: 2.6vh;
+}
+
+.short-rule {
+  width: 60px; height: 1px; background: var(--rule);
+  margin: 4.6vh 0 4.2vh;
+}
+
+/* ══════════════════════════════════════════════════════════════
+   当前章节
+   ══════════════════════════════════════════════════════════════
+   把「启动步骤」翻译成「书的章节」—— 同一件事，另一种语调。 */
+.chapter { display: flex; flex-direction: column; align-items: center; gap: 1.5vh; }
+
+.chapter .no {
+  font-family: var(--sans);
+  font-size: 9.5px; letter-spacing: .40em; text-transform: uppercase;
+  color: var(--faint);
+}
+
+/* 章名：中文走宋体（这一版里中文才是主体，英文是辅助） */
+.chapter .name {
+  font-family: var(--serifCn);
+  font-size: clamp(20px, 2.5vw, 36px);
+  font-weight: 400;
+  letter-spacing: .26em; text-indent: .26em;
+  color: var(--ink);
+  line-height: 1.3;
+}
+
+/* 页边注 —— 夹在正文旁的小字说明 */
+.chapter .note {
+  font-family: var(--serif);
+  font-style: italic;
+  font-size: clamp(11px, .92vw, 13.5px);
+  letter-spacing: .03em;
+  color: var(--soft);
+  max-width: 36ch;
+}
+
+/* ══════════════════════════════════════════════════════════════
+   目录（= 进度）
+   ══════════════════════════════════════════════════════════════
+   ⭐ 完成的章节：空心圆变实心圆。
+      ⚠️ 不用对勾、不用彩色 —— 印刷品只用「点」表示"这章有内容"。 */
+.contents {
+  width: 100%;
+  border-top: 1px solid var(--rule);
+  padding-top: 18px;
+  display: grid; grid-template-columns: repeat(5, 1fr); gap: 2px;
+}
+
+.item {
+  display: flex; flex-direction: column; align-items: center; gap: 4px;
+  font-family: var(--serif);
+  font-size: 10.5px; letter-spacing: .06em;
+  color: var(--faint);
+  transition: color 300ms ease;
+}
+
+.item .dot {
+  width: 5px; height: 5px; border-radius: 50%;
+  border: 1px solid var(--rule);
+  background: transparent;
+  transition: all 300ms ease;
+}
+
+.item .num {
+  font-family: var(--sans);
+  font-size: 8.5px; letter-spacing: .18em;
+  color: var(--faint);
+}
+
+.item.done { color: var(--soft); }
+.item.done .dot { background: var(--soft); border-color: var(--soft); }
+
+.item.active { color: var(--ink); }
+.item.active .dot {
+  background: var(--ink); border-color: var(--ink);
+  /* 当前章：外圈多一道环 —— 像书里标记「在此处」的印 */
+  box-shadow: 0 0 0 3px var(--paper), 0 0 0 4px var(--ink);
+}
+
+/* ── 页码 ── */
+.folio {
+  width: 100%;
+  display: flex; justify-content: space-between;
+  padding-top: 22px;
+  font-family: var(--serif);
+  font-size: 10.5px; font-style: italic;
+  color: var(--faint); letter-spacing: .04em;
+}
+.folio .center {
+  letter-spacing: .30em; font-style: normal;
+  font-family: var(--sans); font-size: 9px; text-transform: uppercase;
+}
+</style>
+</head>
+<body>
+
+<div class="page">
+  <div class="inner">
+
+    <div class="head">
+      <span>Legion</span>
+      <span>Vol. 0.8.15</span>
+    </div>
+    <div class="ornament"><i></i></div>
+
+    <div class="main">
+      <div class="overline">Boot Sequence</div>
+      <div class="title">Legion</div>
+      <div class="subtitle">being an account of a machine waking</div>
+      <div class="short-rule"></div>
+
+      <div class="chapter">
+        <div class="no" id="chNo">Chapter III</div>
+        <div class="name" id="chName">连接</div>
+        <div class="note" id="chNote">establishing a line to the language model</div>
+      </div>
+    </div>
+
+    <div class="contents" id="contents">
+      <div class="item"><span class="dot"></span><span class="num">I</span><span>唤醒</span></div>
+      <div class="item"><span class="dot"></span><span class="num">II</span><span>载入</span></div>
+      <div class="item"><span class="dot"></span><span class="num">III</span><span>连接</span></div>
+      <div class="item"><span class="dot"></span><span class="num">IV</span><span>工具</span></div>
+      <div class="item"><span class="dot"></span><span class="num">V</span><span>记忆</span></div>
+    </div>
+
+    <div class="folio">
+      <span id="folioL">Chapter III</span>
+      <span class="center">Legion</span>
+      <span id="folioR">iii / v</span>
+    </div>
+
+  </div>
+</div>
+
+<script>
+(() => {
+'use strict';
+
+const ROMAN  = ['I', 'II', 'III', 'IV', 'V'];
+const LOWER  = ['i', 'ii', 'iii', 'iv', 'v'];
+const NAMES  = ['唤醒', '载入', '连接', '工具', '记忆'];
+const NOTES  = [
+  'the machine stirs, and remembers that it has a name',
+  'reading what was left for it',
+  'establishing a line to the language model',
+  'taking stock of what it can reach',
+  'restoring the record of everything that came before',
+];
+
+const chNo   = document.getElementById('chNo');
+const chName = document.getElementById('chName');
+const chNote = document.getElementById('chNote');
+const items  = [...document.querySelectorAll('.item')];
+const folioL = document.getElementById('folioL');
+const folioR = document.getElementById('folioR');
+
+let i = 2;
+
+function render() {
+  if (i >= NAMES.length) {          // 收尾：Finis
+    chNo.textContent   = 'Finis';
+    chName.textContent = '就绪';
+    chNote.textContent = 'the machine is awake, and the page turns';
+    folioL.textContent = 'Finis';
+    folioR.textContent = 'v / v';
+    items.forEach(it => { it.classList.remove('active'); it.classList.add('done'); });
+    return;
+  }
+
+  chNo.textContent   = 'Chapter ' + ROMAN[i];
+  chName.textContent = NAMES[i];
+  chNote.textContent = NOTES[i];
+  folioL.textContent = 'Chapter ' + ROMAN[i];
+  folioR.textContent = LOWER[i] + ' / v';
+
+  items.forEach((it, k) => {
+    it.classList.remove('done', 'active');
+    if (k < i) it.classList.add('done');
+    else if (k === i) it.classList.add('active');
+  });
+}
+
+setInterval(() => {
+  i++;
+  if (i > NAMES.length) i = 0;
+  render();
+}, 1250);
+
+render();
+})();
+</script>
+</body>
+</html>

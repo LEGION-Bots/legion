@@ -1,0 +1,537 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>legion · booting 动态演示 v10（累积式）</title>
+<!--
+  ══════════════════════════════════════════════════════════════════
+  legion booting 动态演示 · v10「累积式」
+  2026-10-22 · er·迹
+
+  ⚠️ 阶段内容是【编的】，用来练机制。等真实启动流程定了再换。
+     （煊 2026-10-22：「你可以胡编乱功能 反正用来练习」）
+
+  ── 机制（比内容重要）──────────────────────────────────────────
+     累积，不是替换。
+     每完成一步，它就【左移 + 缩小 + 变灰】归档，新的一步上来当主角。
+     清单越来越长 = 进度在推进。
+     ⭐ 清单就是进度条，一根线都不用画。
+
+  ── 三个手法，各管一件事 ──────────────────────────────────────
+     位移 → 「在动」+「往哪动」（下方升起 = 新的一步；左移 = 办完了）
+     淡出 → 「降级」不是「消失」（变灰但仍在 = 证据不能擦）
+     字号 → 侧重（20px 当前 / 13px 归档 / 24px 结论，不靠颜色）
+
+  ⚠️ 真实实现时每个 hold 必须由【真实事件】驱动，不能照抄这里的毫秒数。
+     分镜数 = 真实阶段数。多了是编造，少了是隐瞒。
+  ══════════════════════════════════════════════════════════════════
+-->
+<style>
+:root {
+  color-scheme: light;
+  --bg: #fafaf9;
+  --ink: #111;
+  --mid: #555;
+  --dim: #999;
+  --faint: #c4c4bf;
+
+  /* 位移时长 —— 这一段决定「质感」。
+     太快（<300ms）像抽搐，太慢（>650ms）像卡了。
+     420ms + 这条曲线 = 有重量但利落。 */
+  --move: 420ms;
+  --moveEase: cubic-bezier(.22, .68, .36, 1);
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; overflow: hidden; }
+
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font-family: "SF Mono", "Cascadia Code", "JetBrains Mono", Consolas,
+               "Microsoft YaHei", monospace;
+  /* 基准字号：整套几何都按 em 算，改这一个数就是整体缩放。
+     13px 在 1280 高的屏上只有屏幕宽度的 12%，像角落里的小字，没有仪式感。 */
+  font-size: 16px;
+  -webkit-font-smoothing: antialiased;
+}
+
+.boot {
+  position: fixed; inset: 0;
+  display: flex; align-items: center; justify-content: center;
+}
+
+/* ══════════════════════════════════════════════════════
+   舞台
+   ══════════════════════════════════════════════════════
+   所有行共用这一个坐标系。
+   行的位置全部由 transform 控制 —— 走 GPU，不触发 layout，
+   5 行同时动也不会卡。 */
+.stage {
+  position: relative;
+  width: min(46ch, 62vmin);
+  height: 15em;
+}
+
+/* ══════════════════════════════════════════════════════
+   一行
+   ══════════════════════════════════════════════════════
+   基准字号 13px；三个状态只改 transform / opacity / color，
+   【不改 font-size】—— font-size 会触发 layout，一改整屏重排。
+
+   ⭐ 用 scale 代替改字号：
+      scale 是合成层变换，不重排，且视觉上就是「字变大」。 */
+.line {
+  position: absolute;
+  left: 0; top: 0;
+  display: flex; align-items: baseline;
+  gap: .7em;
+  white-space: nowrap;
+  font-size: 1em;              /* 继承 body 的 16px；所有 em 几何随之缩放 */
+  letter-spacing: .10em;
+  transform-origin: left top;
+
+  /* 三个属性一起过渡 = 一个动作里同时有位移、缩放、淡出 */
+  transition:
+    transform var(--move) var(--moveEase),
+    opacity var(--move) var(--moveEase),
+    color var(--move) var(--moveEase);
+}
+
+.line .n {
+  font-size: .82em;
+  font-variant-numeric: tabular-nums;
+  color: var(--faint);
+  letter-spacing: .04em;
+  transition: color var(--move) var(--moveEase);
+}
+
+/* 复位专用：临时掐掉所有过渡，让状态瞬间归位（重播时不残留滑动） */
+.no-anim, .no-anim * { transition: none !important; }
+
+/* ── 状态 A：藏着（还没轮到它）── */
+.line.hidden {
+  opacity: 0;
+  color: var(--dim);
+}
+
+/* ── 状态 B：当前（主角）──
+   ⭐ scale 1.54 ≈ 20px。用缩放不用改字号，见上面。 */
+/* ⚠️ 顺序必须是 translate 在前、scale 在后。
+   写成 scale() translate() 的话，位移量会被缩放一起放大（×1.54），
+   位置会飘到算好的地方之外 —— 这是 transform 的经典陷阱。 */
+.line.current {
+  opacity: 1;
+  color: var(--ink);
+  transform: translate(var(--cx), var(--cy)) scale(1.54);
+}
+.line.current .n { color: var(--dim); }
+
+/* ── 状态 C：归档（办完了，退到背景）──
+   ⭐ 这是关键状态：它还在屏幕上，只是变小变灰。
+      「擦掉」等于抹掉证据；「留着但退后」才是记录。 */
+.line.archived {
+  opacity: 1;
+  color: var(--dim);
+  transform: translate(var(--ax), var(--ay)) scale(1);
+}
+.line.archived .n { color: var(--faint); }
+
+/* ── 状态 D：归档且变淡（收尾时全部退成背景）── */
+.line.faded {
+  opacity: 1;
+  color: var(--faint);
+  transform: translate(var(--ax), var(--ay)) scale(1);
+}
+.line.faded .n { color: var(--faint); }
+
+/* ══════════════════════════════════════════════════════
+   结论 READY
+   ══════════════════════════════════════════════════════
+   最大最黑。它是唯一「不需要编号」的行 —— 因为它不是一步，
+   是结论。 */
+.verdict {
+  position: absolute;
+  left: 50%; top: 74%;
+  transform: translate(-50%, -50%) scale(.94);
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: .20em;
+  text-indent: .20em;
+  color: var(--ink);
+  opacity: 0;
+  transition:
+    opacity 380ms ease,
+    transform 380ms var(--moveEase);
+}
+.verdict.on {
+  opacity: 1;
+  transform: translate(-50%, -50%) scale(1);
+}
+
+/* ══════════════════════════════════════════════════════
+   光标 —— 跟在当前行末尾
+   ══════════════════════════════════════════════════════
+   闪 = 还在弄；变实心 = 这一项弄完了。
+   这样「完成」这个信号由光标自己给，不用另画东西。 */
+.caret {
+  display: inline-block;
+  width: .44em; height: 1.05em;
+  margin-left: .16em;
+  background: currentColor;
+  vertical-align: -0.16em;
+  opacity: 0;
+}
+.caret.live { animation: blink .76s steps(1) infinite; }
+.caret.solid { opacity: 1; }
+@keyframes blink { 0%,49.99% { opacity:1 } 50%,100% { opacity:0 } }
+
+/* ══════════════════════════════════════════════════════
+   评审 HUD（仅 preview）
+   ══════════════════════════════════════════════════════ */
+.hud {
+  position: fixed; right: 20px; top: 18px; z-index: 20;
+  display: flex; align-items: center; gap: 2px; padding: 4px 6px;
+  background: rgba(255,255,255,.86);
+  backdrop-filter: blur(8px);
+  border: 1px solid #e6e6e2; border-radius: 999px;
+  opacity: .2; transition: opacity 200ms ease;
+}
+.hud:hover { opacity: 1; }
+.hud button {
+  background: transparent; border: none; cursor: pointer;
+  font-family: "SF Mono", Consolas, monospace;
+  font-size: 11.5px; color: #999; padding: 4px 9px; border-radius: 999px;
+}
+.hud button:hover { color: var(--ink); background: #f0f0ec; }
+.hud .note {
+  font-size: 10.5px; color: #bbb; padding: 0 7px;
+  user-select: none; font-variant-numeric: tabular-nums;
+}
+
+/* 慢放开关 —— 看不见动态是我的盲区，必须能拉慢了看 */
+.hud .slow { color: #c08040; }
+.hud .slow.on { color: #fff; background: #c08040; }
+</style>
+</head>
+<body>
+
+<div class="boot">
+  <div class="stage" id="stage"></div>
+</div>
+
+<nav class="hud">
+  <button id="prev">◀</button>
+  <button id="replay">↻</button>
+  <button id="next">▶</button>
+  <button id="slow" class="slow">慢放</button>
+  <span class="note" id="note">—</span>
+</nav>
+
+<script>
+(() => {
+'use strict';
+
+/* ══════════════════════════════════════════════════════════════════
+   ⭐ 阶段表
+
+   ⚠️ 内容是【编的】，用来练机制。真实流程定下来后换掉。
+      阶段词留中英文两种形态：英文是「机器语言」，中文是「人话」。
+      实际产品里二选一，这里都放上只是为了看排版差异。
+   ══════════════════════════════════════════════════════════════════ */
+const STAGES = [
+  { n: '01', text: '唤醒',    cps: 66, hold: 300 },
+  { n: '02', text: '载入配置', cps: 40, hold: 260 },
+  { n: '03', text: '连接模型', cps: 34, hold: 260 },
+  { n: '04', text: '装载工具', cps: 30, hold: 240 },
+  { n: '05', text: '恢复记忆', cps: 56, hold: 320 },
+];
+
+/* 节奏参数（全部可调，改这里就能试不同手感） */
+const T = {
+  blank:    420,   // 开头空着 —— 从「没有」到「有」的落差
+  rise:     500,   // 新行升起来（跟归档动作并行，取较长者）
+  archive:  420,   // 归档位移（= --move）
+  verdict:  380,   // READY 出现
+  tail:     820,   // 播完停一下再停住
+};
+
+/* 几何（单位 em，跟基准字号 13px 绑）
+   ⚠️ 这些是排版参数，不是魔法数：
+      归档行距 2.35em —— 13px × 2.35 ≈ 30.5px，行间留得开但不散。 */
+const GEO = {
+  /* ⚠️ 这几个数必须算过，不能拍脑袋：
+       归档 5 行 = 0 → 4 × 2.05em = 8.2em
+       当前行放 11em ⇒ 留 2.8em 空隙，两区【不重叠】。
+       上一版 cy=8.4 / ayStep=2.35 就重叠了（第 5 行归档落在 8.8em，
+       比当前行还低），所以改这里。 */
+  /* ⚠️ 左对齐，不用居中。
+     试过 translate(50% - 1.9em) 想居中 —— 但 translate 的百分比是相对
+     【元素自身】宽度，不是容器，位置会偏。要真的居中得用 left:50% +
+     translateX(-50%)，那要混 layout 和合成属性，过渡会不顺。
+     ⭐ 而且列表本来就该左对齐：归档行和当前行在同一条垂直轴线上，
+        才读得出「这是一个清单」。 */
+  cx: '0em',    cy: '11em',    // 当前行：左对齐，偏下
+  ax: '0em',    ay0: '0em',    // 归档：从容器顶部起
+  ayStep: '2.05em',            // 每归档一行往下挪（≈27px）
+};
+
+const stage = document.getElementById('stage');
+const note  = document.getElementById('note');
+
+/* ── 建行 ───────────────────────────────────────────────
+   一行 = [序号] [文字+光标]
+   光标跟文字放同一个 span 里，才能紧跟文字末尾。 */
+const rows = STAGES.map((s, i) => {
+  const el = document.createElement('div');
+  el.className = 'line hidden';
+  el.dataset.i = String(i);
+
+  const n = document.createElement('span');
+  n.className = 'n';
+  n.textContent = s.n;
+  el.appendChild(n);
+
+  const body = document.createElement('span');
+  const tn = document.createTextNode('');
+  body.appendChild(tn);
+  const caret = document.createElement('span');
+  caret.className = 'caret';
+  body.appendChild(caret);
+  el.appendChild(body);
+
+  /* 当前行的「居中」：靠 --cx / --cy 控制 translate 的量。
+     这里先把变量写上，状态类负责给值。 */
+  el.style.setProperty('--cx', '0em');
+  el.style.setProperty('--cy', GEO.cy);
+  el.style.setProperty('--ax', GEO.ax);
+  el.style.setProperty('--ay', '-99em');   // 初始藏在上方，避免第一帧闪
+
+  stage.appendChild(el);
+  return { el, n, body, tn, caret };
+});
+
+/* READY */
+const verdict = document.createElement('div');
+verdict.className = 'verdict';
+verdict.textContent = 'READY';
+stage.appendChild(verdict);
+
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+let token = 0;
+
+/* 慢放倍率（评审用）：把时间拉长，人眼才看得清位移和淡出 */
+let rate = 1;
+const wait = (ms) => sleep(ms * rate);
+
+/* ══════════════════════════════════════════════════════════
+   归档：给第 i 行算它在清单里的位置
+   ══════════════════════════════════════════════════════════
+   ⭐ 位置是「相对当前行往上数」，不是「相对容器顶部往下数」。
+
+   为什么：如果用固定位置（第 i 行永远在 i × 26px），
+   那当只有 1~2 行归档时，它们跟当前行之间会空出一大段
+   （实测第 2 镜时两者相距 116px，画面很散）。
+
+   改成紧贴当前行往上排 ⇒ 无论进行到第几步，间距都一样。
+   代价是已归档的行会随进度整体下移 —— 那正是「日志在滚动」的感觉
+   （跟终端输出一个道理），不算副作用。 */
+function archiveAt(i, fade, currentIdx) {
+  const r = rows[i];
+  const up = (currentIdx - i);                       // 距当前行几格
+  const y = 11 - up * 2.05;                          // 11em = current 所在
+  r.el.style.setProperty('--ay', `${y}em`);
+  r.el.classList.remove('current', 'hidden');
+  r.el.classList.add(fade ? 'faded' : 'archived');
+  r.caret.className = 'caret';
+}
+
+/* ══════════════════════════════════════════════════════════
+   打字机
+   ══════════════════════════════════════════════════════════ */
+async function typeIn(r, text, cps, tk) {
+  r.tn.nodeValue = '';
+  r.caret.className = 'caret live';
+  for (let i = 0; i <= text.length; i++) {
+    if (tk !== token) return;
+    r.tn.nodeValue = text.slice(0, i);
+    await wait(cps);
+  }
+  /* 写完：光标从「闪」变「常亮」= 这一项办完了 */
+  r.caret.className = 'caret solid';
+}
+
+/* ══════════════════════════════════════════════════════════
+   ⭐ 播一镜
+   ══════════════════════════════════════════════════════════
+   顺序很讲究：
+
+     ① 先把【上一行】推去归档（左移缩小变灰）
+     ② 同时【新行】从下方升起来当主角
+     ③ 打字
+     ④ 停
+
+   ①和② 是并行的一条动作 —— 一个人上去、一个人下来，
+   像是交接班。如果串行（先归档完再起来），会有 0.4 秒的空屏，
+   节奏就断了。
+   ══════════════════════════════════════════════════════════ */
+async function playStage(i, tk) {
+  const s = STAGES[i];
+  const r = rows[i];
+
+  /* ① 上一行归档（跟 ② 并行，不 await） */
+  if (i > 0) archiveAt(i - 1, false, i);
+
+  /* ② 新行：先放到下方（hidden 位），下一帧切 current 触发升起 */
+  r.el.style.setProperty('--cy', 'calc(11em + 1.8em)');
+  r.el.classList.remove('hidden');
+  r.el.classList.add('current');
+  // 强制一次样式计算，确保起始位置生效（否则浏览器会合并成一步跳跃）
+  void r.el.offsetWidth;
+  r.el.style.setProperty('--cy', GEO.cy);
+
+  await wait(T.rise);
+  if (tk !== token) return;
+
+  /* ③ 打字 */
+  await typeIn(r, s.text, s.cps, tk);
+  if (tk !== token) return;
+
+  /* ④ 停 */
+  await wait(s.hold);
+}
+
+/* ══════════════════════════════════════════════════════════
+   完整播放
+   ══════════════════════════════════════════════════════════ */
+/* ══════════════════════════════════════════════════════════
+   让舞台宽度贴合内容
+   ══════════════════════════════════════════════════════════
+   ⚠️ 不这么做的话：stage 固定 min(46ch, 62vmin) ≈ 359px，
+      而列表实际只占 ~130px ⇒ 列表贴着 stage 左边缘，
+      在屏幕上看起来严重偏左（右边一大片空）。
+
+   做法：临时把所有行摆成归档态填满内容 → 量最宽的那行 →
+         按它乘放大倍数定舞台宽度 → 复位。
+   ⭐ 舞台居中 ⇒ 列表居中。列表内部仍然左对齐（读起来才像清单）。 */
+function fitStage() {
+  rows.forEach((r, i) => {
+    r.el.classList.add('no-anim');
+    r.el.className = 'line archived no-anim';
+    r.el.style.setProperty('--ay', '0em');
+    r.tn.nodeValue = STAGES[i].text;
+  });
+  void stage.offsetWidth;
+
+  let maxW = 0;
+  rows.forEach(r => { maxW = Math.max(maxW, r.el.getBoundingClientRect().width); });
+
+  /* 当前行会放大 1.54 倍，舞台宽度按放大后的算，再留一点呼吸位 */
+  stage.style.width = Math.ceil(maxW * 1.54 + 16) + 'px';
+
+  rows.forEach(r => {
+    r.el.className = 'line hidden no-anim';
+    r.tn.nodeValue = '';
+    r.el.style.setProperty('--ay', '-99em');
+  });
+}
+
+async function play() {
+  const tk = ++token;
+
+  fitStage();
+
+  /* ⭐ 复位。【必须临时禁用过渡】——
+     否则上一轮结束时的位置会「平滑滑回」初始位置，
+     重播时观众会看到旧内容在屏幕上滑走（实测 t=36~386 有残留滑动）。
+     先加 no-anim 改状态、强制重排、再去掉，位置就是瞬间归位。 */
+  rows.forEach((r) => r.el.classList.add('no-anim'));
+  rows.forEach((r, i) => {
+    r.el.className = 'line hidden no-anim';
+    r.tn.nodeValue = '';
+    r.caret.className = 'caret';
+    r.el.style.setProperty('--ay', '-99em');
+    r.el.style.setProperty('--cy', GEO.cy);
+  });
+  verdict.classList.remove('on');
+  note.textContent = '播放中';
+
+  /* ⚠️ 必须等浏览器【真的渲染了一帧】再摘掉 no-anim。
+     只写 void offsetWidth 不够 —— 那是强制同步布局计算，
+     但渲染帧还没出，摘掉 no-anim 后过渡会重新生效，
+     结果就是「残留内容一边淡出一边滑走」（实测 t=38~108 仍在滑）。
+     双 rAF = 等两个渲染帧，确保归位这一帧已经画出来了。 */
+  await new Promise(res => requestAnimationFrame(() => requestAnimationFrame(res)));
+  rows.forEach((r) => r.el.classList.remove('no-anim'));
+
+  /* ① 先空着 */
+  await wait(T.blank);
+  if (tk !== token) return;
+
+  /* ② 逐项 */
+  for (let i = 0; i < STAGES.length; i++) {
+    await playStage(i, tk);
+    if (tk !== token) return;
+  }
+
+  /* ③ 收尾：最后一项归档 + 全部变淡 + READY 出现 */
+  const last = STAGES.length - 1;
+  const lastRow = rows[last];
+
+  /* 最后一项不「归档变小」，而是跟其他行一起退成背景。
+     这样清单保持完整，只是颜色退下去。 */
+  rows.forEach((r, i) => { archiveAt(i, true, STAGES.length); });
+
+  await wait(340);
+  if (tk !== token) return;
+
+  verdict.classList.add('on');
+  note.textContent = '完';
+  await wait(T.tail);
+}
+
+/* ══════════════════════════════════════════════════════════
+   逐镜（评审用）—— 直接跳到某一镜的完成态，方便停下来读
+   ══════════════════════════════════════════════════════════ */
+function jumpTo(i) {
+  token++;
+  i = Math.max(0, Math.min(STAGES.length - 1, i));
+  verdict.classList.remove('on');
+
+  rows.forEach((r, k) => {
+    r.tn.nodeValue = '';
+    r.caret.className = 'caret';
+    if (k < i) {
+      r.tn.nodeValue = STAGES[k].text;
+      archiveAt(k, false, i);
+    } else if (k === i) {
+      r.el.style.setProperty('--cy', GEO.cy);
+      r.el.classList.remove('hidden');
+      r.el.classList.add('current');
+      r.tn.nodeValue = STAGES[k].text;
+      r.caret.className = 'caret solid';
+    } else {
+      r.el.className = 'line hidden';
+      r.el.style.setProperty('--ay', '-99em');
+    }
+  });
+  note.textContent = `第 ${i + 1} / ${STAGES.length}`;
+  return i;
+}
+
+let cur = -1;
+document.getElementById('replay').onclick = () => { cur = -1; play(); };
+document.getElementById('next').onclick   = () => { cur = jumpTo(cur + 1); };
+document.getElementById('prev').onclick   = () => { cur = jumpTo(cur - 1 < 0 ? 0 : cur - 1); };
+document.getElementById('slow').onclick = (e) => {
+  rate = rate === 1 ? 2.6 : 1;
+  e.target.classList.toggle('on', rate !== 1);
+  e.target.textContent = rate === 1 ? '慢放' : '慢放 ×2.6';
+};
+
+play();
+})();
+</script>
+</body>
+</html>

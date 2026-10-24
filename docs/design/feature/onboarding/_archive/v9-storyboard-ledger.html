@@ -1,0 +1,667 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>legion · booting 分镜板 v9（累积式）</title>
+<!--
+  ══════════════════════════════════════════════════════════════════
+  legion booting 分镜板 · v9「累积式」
+  2026-10-22 · er·迹
+
+  ── 这一版改了什么 ────────────────────────────────────────────────
+
+  v7 的思路是「一镜换一行」：上一行消失，下一行出现。
+  煊指出一个更准的理解：
+
+     「莱茵的 booting 可以理解为【隐藏了进度条】，
+       用几个分镜代表不同的进度。」
+
+  ⭐ 那就不该「换」，该【累积】。
+     每完成一步，它就退到旁边归档，新的一步上来当主角。
+     屏幕上的清单越来越长 = 进度在推进。
+     ⭐ 清单本身就是进度条，而且一根线都不用画。
+
+  ── 三个视觉手法（煊提的：纯 2D PPT 的位移 / 淡出 / 字号侧重）──
+     ① 位移   当前行从下方升起，完成后左移归档
+     ② 淡出   归档的行变小、变灰，退到背景
+     ③ 字号   当前行 20px 黑；归档行 13px 灰 —— 侧重靠大小不靠颜色
+
+  ── 关于「诚实」，我修正了一个错误理解 ────────────────────────────
+
+  v7 我以为诚实 = 必须打出真实数字（MCP 3 CONNECTED / 9,898 ITEMS）。
+
+  错了。莱茵的假不在「没显示数字」，而在【分镜跟真实进度无关】：
+  JOYCE MOORE 是编的，那几个镜头演多久跟后台干没干活毫无关系。
+
+  ⭐ 真机制是：**分镜 = 被隐藏的进度条**。
+     只要第 3 镜真的对应后台第 3 步，它不报数字也是诚实的。
+
+  ⚠️⚠️ 所以这一版的硬约束是：
+      【分镜数量 = 真实启动阶段数量】，一个不能多，一个不能少。
+      多了 = 演给观众看的多余镜头 = 编造
+      少了 = 吞掉真实发生的步骤 = 隐瞒
+      —— 这才是这版设计的生死线，不是「要不要显示数据」。
+
+  ── 阶段词是占位，等流程定了再换 ──────────────────────────────────
+      煊：「legion 现在的启动流程其实也没完全确定。」
+      所以下面 5 个阶段用的是通用词（唤醒/载入/连接/自检/就绪），
+      等真实流程定下来，按实际阶段替换 + 增减镜数。
+      ⛔ 不要为了凑这 5 镜去造阶段。
+  ══════════════════════════════════════════════════════════════════
+-->
+<style>
+:root {
+  --bg: #f0f0ed;
+  --paper: #ffffff;
+  --screen: #fafaf9;
+  --ink: #111;
+  --mid: #666;
+  --dim: #999;
+  --faint: #c9c9c4;
+  --rule: #deded8;
+  --track: #eaeae5;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font-family: -apple-system, "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+  font-size: 14px; line-height: 1.7;
+  -webkit-font-smoothing: antialiased;
+  padding: 56px 32px 120px;
+}
+.wrap { max-width: 1020px; margin: 0 auto; }
+
+/* ══════════ 页头 ══════════ */
+.head { margin-bottom: 42px; }
+.kicker {
+  font-family: "SF Mono", Consolas, monospace;
+  font-size: 11px; letter-spacing: .22em; color: var(--dim);
+  text-transform: uppercase; margin-bottom: 10px;
+}
+.head h1 { font-size: 27px; font-weight: 700; letter-spacing: -.01em; margin-bottom: 14px; }
+.head p { color: var(--mid); max-width: 64ch; font-size: 14.5px; }
+.head p + p { margin-top: 10px; }
+.head b { color: var(--ink); font-weight: 600; }
+
+/* 核心机制条 */
+.core {
+  margin: 28px 0 0; padding: 20px 24px;
+  background: var(--paper); border: 1px solid var(--rule);
+  border-left: 3px solid var(--ink);
+}
+.core .t {
+  font-family: "SF Mono", Consolas, monospace;
+  font-size: 10.5px; letter-spacing: .18em; color: var(--dim);
+  margin-bottom: 8px;
+}
+.core p { font-size: 14px; color: var(--mid); }
+.core p + p { margin-top: 8px; }
+.core b { color: var(--ink); }
+
+/* ══════════ 镜头 ══════════ */
+.shot { margin-bottom: 50px; }
+.shot-head {
+  display: flex; align-items: baseline; gap: 14px;
+  padding-bottom: 10px; border-bottom: 1px solid var(--rule);
+}
+.shot-head .no {
+  font-family: "SF Mono", Consolas, monospace;
+  font-size: 11px; letter-spacing: .12em; color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+.shot-head .name { font-size: 15px; font-weight: 600; }
+.shot-head .time {
+  margin-left: auto;
+  font-family: "SF Mono", Consolas, monospace;
+  font-size: 11px; color: var(--dim); font-variant-numeric: tabular-nums;
+}
+
+/* ── 画面框 ── */
+.frame {
+  background: var(--screen);
+  border: 1px solid var(--rule); border-top: none;
+  aspect-ratio: 16 / 6.5;
+  position: relative; overflow: hidden;
+}
+
+/* ⭐ 归档区：左对齐的清单，逐行往上堆。
+   位置固定 —— 新行永远是「加在最下面」，旧的不会重新排版。
+   这样观众看到的是「清单在变长」，不是「文字在乱跳」。 */
+.ledger {
+  position: absolute;
+  left: 14%; top: 20%;
+  display: flex; flex-direction: column;
+  gap: 7px;
+  font-family: "SF Mono", "Cascadia Code", Consolas, "Microsoft YaHei", monospace;
+}
+.ledger .li {
+  display: flex; align-items: baseline; gap: .7em;
+  font-size: 13px; letter-spacing: .10em;
+  color: var(--dim);
+  white-space: nowrap;
+}
+.ledger .li .n { color: var(--faint); font-size: .85em; font-variant-numeric: tabular-nums; }
+.ledger .li.fresh { color: var(--mid); }   /* 刚归档的那一行，还留着一点存在感 */
+
+/* ⭐ 当前行：居中偏下，大字，黑。
+   完成之后它会【左移 + 缩小 + 变灰】进上面的 ledger ——
+   这个位移本身就是在说「这一项办完了」。 */
+.current {
+  position: absolute;
+  left: 50%; top: 66%;
+  transform: translate(-50%, -50%);
+  display: flex; align-items: baseline; gap: .65em;
+  font-family: "SF Mono", "Cascadia Code", Consolas, "Microsoft YaHei", monospace;
+  font-size: 20px; letter-spacing: .06em;
+  color: var(--ink);
+  white-space: nowrap;
+}
+.current .n {
+  font-size: .72em; color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 收尾：整份清单留下，READY 单独大字 */
+.final-ledger { top: 26%; }
+.final-ledger .li { color: var(--faint); }
+
+.emptyhint {
+  position: absolute; right: 14px; bottom: 12px;
+  font-family: "SF Mono", Consolas, monospace;
+  font-size: 10px; letter-spacing: .14em; color: var(--faint);
+}
+
+/* ── 说明 ── */
+.meta {
+  display: grid; grid-template-columns: 1fr 1fr;
+  background: var(--rule); border: 1px solid var(--rule); border-top: none;
+}
+.meta > div { background: var(--paper); padding: 14px 18px; }
+.meta dt {
+  font-family: "SF Mono", Consolas, monospace;
+  font-size: 10px; letter-spacing: .16em; color: var(--dim); margin-bottom: 5px;
+}
+.meta dd { font-size: 13px; color: var(--mid); line-height: 1.62; }
+.meta dd b { color: var(--ink); font-weight: 600; }
+.meta dd code {
+  font-family: "SF Mono", Consolas, monospace;
+  font-size: 12px; background: #f4f4f1; padding: 1px 5px; color: var(--ink);
+}
+
+/* ══════════ 机制分解 ══════════ */
+.mech { margin-top: 60px; }
+.mech h2 { font-size: 17px; font-weight: 600; margin-bottom: 6px; }
+.mech .sub { font-size: 13px; color: var(--mid); margin-bottom: 22px; max-width: 66ch; }
+
+.mech-grid {
+  display: grid; grid-template-columns: repeat(3, 1fr);
+  gap: 1px; background: var(--rule);
+  border: 1px solid var(--rule);
+}
+.mech-grid > div { background: var(--paper); padding: 18px 20px; }
+.mech-grid .k {
+  font-family: "SF Mono", Consolas, monospace;
+  font-size: 10.5px; letter-spacing: .16em; color: var(--dim); margin-bottom: 8px;
+}
+.mech-grid .v { font-size: 13.5px; color: var(--mid); line-height: 1.65; }
+.mech-grid .v b { color: var(--ink); }
+
+/* ══════════ 节奏条 ══════════ */
+.timeline { margin-top: 46px; }
+.timeline h2 { font-size: 17px; font-weight: 600; margin-bottom: 6px; }
+.timeline .sub { font-size: 13px; color: var(--mid); margin-bottom: 20px; max-width: 64ch; }
+.bars { display: flex; flex-direction: column; gap: 5px; }
+.bar-row { display: grid; grid-template-columns: 92px 1fr 56px; align-items: center; gap: 12px; }
+.bar-row .lbl {
+  font-family: "SF Mono", Consolas, monospace;
+  font-size: 11px; color: var(--dim); text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.bar-track { height: 18px; background: var(--track); position: relative; }
+.bar-fill { position: absolute; left: 0; top: 0; bottom: 0; background: #8e8e87; }
+.bar-fill.hold { background: #c4c4bc; }
+.bar-row .ms {
+  font-family: "SF Mono", Consolas, monospace;
+  font-size: 11px; color: var(--dim); font-variant-numeric: tabular-nums;
+}
+.legend {
+  display: flex; gap: 20px; margin-top: 14px;
+  font-family: "SF Mono", Consolas, monospace;
+  font-size: 10.5px; color: var(--dim);
+}
+.legend i { display: inline-block; width: 10px; height: 10px; vertical-align: -1px; margin-right: 5px; }
+.legend .k2 { background: #8e8e87; }
+.legend .k3 { background: #c4c4bc; }
+
+/* ══════════ 判据 ══════════ */
+.principle { margin-top: 56px; padding: 26px 28px; background: var(--paper); border: 1px solid var(--rule); }
+.principle h2 { font-size: 17px; font-weight: 600; margin-bottom: 12px; }
+.principle p { font-size: 13.5px; color: var(--mid); max-width: 72ch; }
+.principle p + p { margin-top: 10px; }
+.principle b { color: var(--ink); }
+.principle code {
+  font-family: "SF Mono", Consolas, monospace;
+  font-size: 12.5px; background: #f4f4f1; padding: 1px 5px; color: var(--ink);
+}
+.principle .warn {
+  margin-top: 18px; padding: 14px 18px;
+  background: #fdf6e8; border: 1px solid #f0e0c0;
+  font-size: 13px; color: #7a5a20;
+}
+.principle .warn b { color: #5c4213; }
+.principle .warn code { background: #f6ead0; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<!-- ═══════════ 页头 ═══════════ -->
+<header class="head">
+  <div class="kicker">legion · onboarding · storyboard v9</div>
+  <h1>booting 分镜 · 累积式</h1>
+  <p>
+    每完成一步，它就<b>退到旁边归档</b>，新的一步上来当主角。
+    屏幕上的清单越来越长 —— <b>这就是进度。</b>
+  </p>
+
+  <div class="core">
+    <div class="t">核 心 机 制</div>
+    <p>
+      不是「一镜换一行」，而是<b>累积</b>。清单本身就承担了进度条的作用，
+      <b>一根线都不用画</b>。
+    </p>
+    <p>
+      ⭐ 而且这样天然诚实：<b>走了几步，屏幕上就有几行。</b>
+      多一行就是编造，少一行就是隐瞒。
+    </p>
+  </div>
+</header>
+
+<!-- ═══════════ SHOT 00 ═══════════ -->
+<section class="shot">
+  <div class="shot-head">
+    <span class="no">SHOT 00</span>
+    <span class="name">空</span>
+    <span class="time">380ms</span>
+  </div>
+  <div class="frame">
+    <div class="emptyhint">— 什么都没有 —</div>
+  </div>
+  <dl class="meta">
+    <div>
+      <dt>呈现什么</dt>
+      <dd>纯白。连光标都没有。</dd>
+    </div>
+    <div>
+      <dt>为什么</dt>
+      <dd>从「没有」到「有」需要<b>落差</b>。没有这段空白，第一行字会像本来就长在那儿的。</dd>
+    </div>
+  </dl>
+</section>
+
+<!-- ═══════════ SHOT 01 ═══════════ -->
+<section class="shot">
+  <div class="shot-head">
+    <span class="no">SHOT 01</span>
+    <span class="name">第一步 · 它上来了</span>
+    <span class="time">660ms</span>
+  </div>
+  <div class="frame">
+    <div class="current">
+      <span class="n">01</span><span>唤醒</span>
+    </div>
+  </div>
+  <dl class="meta">
+    <div>
+      <dt>呈现什么</dt>
+      <dd>
+        一行大字从下方升起（<b>位移</b> + 淡入），落在屏幕中央偏下。<br>
+        20px，黑色。<br>
+        <b>没有清单</b>——因为什么都还没完成。
+      </dd>
+    </div>
+    <div>
+      <dt>为什么这么排</dt>
+      <dd>
+        <b>从下往上</b>：从下到上是「升起」，符合「开机」这个动作的方向感。<br>
+        位置放在<b>偏下</b>（66%）而不是正中 —— 给上面的归档区留出空间，
+        这样它之后「往上走」有地方去。
+      </dd>
+    </div>
+  </dl>
+</section>
+
+<!-- ═══════════ SHOT 02 ═══════════ -->
+<section class="shot">
+  <div class="shot-head">
+    <span class="no">SHOT 02</span>
+    <span class="name">第二步 · 第一项归档</span>
+    <span class="time">560ms</span>
+  </div>
+  <div class="frame">
+    <div class="ledger">
+      <div class="li fresh"><span class="n">01</span><span>唤醒</span></div>
+    </div>
+    <div class="current">
+      <span class="n">02</span><span>载入</span>
+    </div>
+  </div>
+  <dl class="meta">
+    <div>
+      <dt>呈现什么</dt>
+      <dd>
+        <b>「唤醒」左移 + 缩小 + 变灰</b>，落到左上角的清单第一行。<br>
+        同时「载入」从下方升上来，占住中央偏下的位置。<br>
+        一个动作里同时有<b>位移、淡出、字号变化</b>。
+      </dd>
+    </div>
+    <div>
+      <dt>关键</dt>
+      <dd>
+        ⭐ <b>左移这个动作本身就是在说「这一项办完了」。</b>
+        不需要打勾、不需要变色、不需要任何符号。<br>
+        往旁边一站，就是归档。
+      </dd>
+    </div>
+  </dl>
+</section>
+
+<!-- ═══════════ SHOT 03 ═══════════ -->
+<section class="shot">
+  <div class="shot-head">
+    <span class="no">SHOT 03</span>
+    <span class="name">第三步 · 清单变长</span>
+    <span class="time">600ms</span>
+  </div>
+  <div class="frame">
+    <div class="ledger">
+      <div class="li"><span class="n">01</span><span>唤醒</span></div>
+      <div class="li fresh"><span class="n">02</span><span>载入</span></div>
+    </div>
+    <div class="current">
+      <span class="n">03</span><span>连接</span>
+    </div>
+  </div>
+  <dl class="meta">
+    <div>
+      <dt>呈现什么</dt>
+      <dd>
+        清单现在有 <b>2 行</b>了。第三行「连接」在中央。<br>
+        每次归档，清单就往下<b>加一行</b>，不会重排、不会跳。
+      </dd>
+    </div>
+    <div>
+      <dt>为什么要有「累积」</dt>
+      <dd>
+        ⭐ <b>清单越来越长 = 进度在推进。</b><br>
+        这比画一根进度条更强：进度条只告诉你「还剩多少」，
+        清单告诉你<b>「已经做完了哪些」</b>——信息多一层，且不用额外画东西。
+      </dd>
+    </div>
+  </dl>
+</section>
+
+<!-- ═══════════ SHOT 04 ═══════════ -->
+<section class="shot">
+  <div class="shot-head">
+    <span class="no">SHOT 04</span>
+    <span class="name">第四步</span>
+    <span class="time">590ms</span>
+  </div>
+  <div class="frame">
+    <div class="ledger">
+      <div class="li"><span class="n">01</span><span>唤醒</span></div>
+      <div class="li"><span class="n">02</span><span>载入</span></div>
+      <div class="li fresh"><span class="n">03</span><span>连接</span></div>
+    </div>
+    <div class="current">
+      <span class="n">04</span><span>自检</span>
+    </div>
+  </div>
+  <dl class="meta">
+    <div>
+      <dt>呈现什么</dt>
+      <dd>清单 3 行。「自检」在中央。节奏稳定下来，不再需要新花样。</dd>
+    </div>
+    <div>
+      <dt>注意</dt>
+      <dd>
+        中段<b>不要加新动作</b>。同一个手法重复 ——
+        观众这时候已经学会怎么读了，多给一个花样反而打断节奏。<br>
+        <b>重复不是偷懒，是让观众安心。</b>
+      </dd>
+    </div>
+  </dl>
+</section>
+
+<!-- ═══════════ SHOT 05 ═══════════ -->
+<section class="shot">
+  <div class="shot-head">
+    <span class="no">SHOT 05</span>
+    <span class="name">最后一步 · 清单齐了</span>
+    <span class="time">650ms</span>
+  </div>
+  <div class="frame">
+    <div class="ledger">
+      <div class="li"><span class="n">01</span><span>唤醒</span></div>
+      <div class="li"><span class="n">02</span><span>载入</span></div>
+      <div class="li"><span class="n">03</span><span>连接</span></div>
+      <div class="li fresh"><span class="n">04</span><span>自检</span></div>
+    </div>
+    <div class="current">
+      <span class="n">05</span><span>就绪</span>
+    </div>
+  </div>
+  <dl class="meta">
+    <div>
+      <dt>呈现什么</dt>
+      <dd>
+        清单 4 行，加上中央的「就绪」= <b>全部 5 项都在屏幕上了</b>。<br>
+        这是整段最"满"的一刻。
+      </dd>
+    </div>
+    <div>
+      <dt>为什么这一刻重要</dt>
+      <dd>
+        到这里<b>整份记录写完了</b>。观众看到的是一个完整的清单，
+        而不是「最后一句字」。<br>
+        —— <b>「完成」的感觉来自「都齐了」，不来自某句话。</b>
+      </dd>
+    </div>
+  </dl>
+</section>
+
+<!-- ═══════════ SHOT 06 ═══════════ -->
+<section class="shot">
+  <div class="shot-head">
+    <span class="no">SHOT 06</span>
+    <span class="name">收 · 只剩 READY</span>
+    <span class="time">820ms</span>
+  </div>
+  <div class="frame">
+    <div class="ledger final-ledger">
+      <div class="li"><span class="n">01</span><span>唤醒</span></div>
+      <div class="li"><span class="n">02</span><span>载入</span></div>
+      <div class="li"><span class="n">03</span><span>连接</span></div>
+      <div class="li"><span class="n">04</span><span>自检</span></div>
+      <div class="li"><span class="n">05</span><span>就绪</span></div>
+    </div>
+    <div class="current" style="top: 68%; font-size: 24px; font-weight: 700; letter-spacing: .18em;">
+      <span>READY</span>
+    </div>
+  </div>
+  <dl class="meta">
+    <div>
+      <dt>呈现什么</dt>
+      <dd>
+        清单 <b>5 行全部变淡</b>（退成背景），
+        <code>READY</code> 单独出现在下方，<b>最大最黑</b>。<br>
+        停 820ms，硬切进主界面。
+      </dd>
+    </div>
+    <div>
+      <dt>为什么这么收</dt>
+      <dd>
+        ⭐ <b>把整份记录留着，不擦掉。</b>
+        它是「我检查过了」的证据 —— 擦掉就变成「我说我好了」。<br>
+        但全部变淡、<code>READY</code> 变重：<b>记录在场但退居次要</b>，
+        该说话的是结论。<br>
+        <b>强调靠字号和字重，不靠颜色</b>——这套设计里没有第二个颜色。
+      </dd>
+    </div>
+  </dl>
+</section>
+
+<!-- ═══════════ 机制分解 ═══════════ -->
+<section class="mech">
+  <h2>三个手法，各管一件事</h2>
+  <p class="sub">
+    煊说的「纯 2D 的 PPT 位移 / 淡出 / 不同大小的文字侧重」——
+    拆开看，每个手法对应一个明确的信息，不重叠、不浪费。
+  </p>
+
+  <div class="mech-grid">
+    <div>
+      <div class="k">位 移</div>
+      <div class="v">
+        <b>从下升上来</b> = 新的一步开始了<br>
+        <b>左移</b> = 这一项办完了<br>
+        <br>
+        位移负责说「在动」，方向负责说「往哪动」。
+      </div>
+    </div>
+    <div>
+      <div class="k">淡 出</div>
+      <div class="v">
+        <b>完成后变灰</b> = 它不是主角了<br>
+        <b>但仍留在屏上</b> = 它是证据，不能擦<br>
+        <br>
+        淡出负责「降级」，不负责「消失」。
+      </div>
+    </div>
+    <div>
+      <div class="k">字 号</div>
+      <div class="v">
+        <b>20px</b> = 当前<br>
+        <b>13px</b> = 已归档<br>
+        <b>24px 加粗</b> = 结论<br>
+        <br>
+        侧重只靠大小和字重，不靠颜色。
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ═══════════ 节奏 ═══════════ -->
+<section class="timeline">
+  <h2>节奏</h2>
+  <p class="sub">
+    整套约 <b>4.3 秒</b>。深灰是「这一句在动」，浅灰是停顿。
+    停顿留得越久，观众越知道这一句重要 —— <b>节奏就是强调</b>。
+  </p>
+
+  <div class="bars">
+    <div class="bar-row">
+      <span class="lbl">00 空</span>
+      <div class="bar-track"><div class="bar-fill hold" style="width: 8.8%;"></div></div>
+      <span class="ms">380</span>
+    </div>
+    <div class="bar-row">
+      <span class="lbl">01 唤醒</span>
+      <div class="bar-track">
+        <div class="bar-fill" style="width: 6.9%;"></div>
+        <div class="bar-fill hold" style="left: 6.9%; width: 8.4%;"></div>
+      </div>
+      <span class="ms">660</span>
+    </div>
+    <div class="bar-row">
+      <span class="lbl">02 载入</span>
+      <div class="bar-track">
+        <div class="bar-fill" style="width: 6.5%;"></div>
+        <div class="bar-fill hold" style="left: 6.5%; width: 6.5%;"></div>
+      </div>
+      <span class="ms">560</span>
+    </div>
+    <div class="bar-row">
+      <span class="lbl">03 连接</span>
+      <div class="bar-track">
+        <div class="bar-fill" style="width: 6.8%;"></div>
+        <div class="bar-fill hold" style="left: 6.8%; width: 7.1%;"></div>
+      </div>
+      <span class="ms">600</span>
+    </div>
+    <div class="bar-row">
+      <span class="lbl">04 自检</span>
+      <div class="bar-track">
+        <div class="bar-fill" style="width: 6.6%;"></div>
+        <div class="bar-fill hold" style="left: 6.6%; width: 7.0%;"></div>
+      </div>
+      <span class="ms">590</span>
+    </div>
+    <div class="bar-row">
+      <span class="lbl">05 就绪</span>
+      <div class="bar-track">
+        <div class="bar-fill" style="width: 7.2%;"></div>
+        <div class="bar-fill hold" style="left: 7.2%; width: 7.8%;"></div>
+      </div>
+      <span class="ms">650</span>
+    </div>
+    <div class="bar-row">
+      <span class="lbl">06 READY</span>
+      <div class="bar-track">
+        <div class="bar-fill" style="width: 6.4%;"></div>
+        <div class="bar-fill hold" style="left: 6.4%; width: 12.7%;"></div>
+      </div>
+      <span class="ms">820</span>
+    </div>
+  </div>
+
+  <div class="legend">
+    <span><i class="k2"></i>这一句在动（位移/淡出/打字）</span>
+    <span><i class="k3"></i>停顿（让眼睛读完）</span>
+  </div>
+</section>
+
+<!-- ═══════════ 判据 ═══════════ -->
+<section class="principle">
+  <h2>这版唯一的生死线</h2>
+
+  <p>
+    我上一版（v7）以为「诚实」的意思是<b>必须打出真实数字</b>——
+    <code>MCP 3 CONNECTED</code>、<code>9,898 ITEMS</code>。
+    <b>这个理解是错的。</b>
+  </p>
+  <p>
+    莱茵生命那个 booting 的假，<b>不在于它没显示数字</b>，
+    而在于它的分镜跟真实进度<b>毫无关系</b>：
+    <code>JOYCE MOORE</code> 是编的，几个镜头演多久跟后台干没干活没有对应。
+  </p>
+  <p>
+    ⭐ 真正的机制是：<b>分镜 = 被隐藏起来的进度条。</b>
+    只要第 3 镜真的对应后台第 3 步，它一秒钟数字都不报，仍然是诚实的。
+  </p>
+
+  <div class="quote" style="margin-top:18px;padding-left:16px;border-left:2px solid var(--ink);font-size:14px;color:var(--ink);">
+    分镜数量 = 真实阶段数量。<br>
+    多一镜 = 演给观众看的多余镜头 = 编造<br>
+    少一镜 = 吞掉真实发生的步骤 = 隐瞒
+  </div>
+
+  <div class="warn">
+    <b>⚠️ 所以这一版必须晚于流程确定才能定稿。</b><br>
+    上面 5 个阶段（唤醒 / 载入 / 连接 / 自检 / 就绪）是<b>占位词</b>——
+    因为 legion 的启动流程还没定（煊 2026-10-22 说的）。<br>
+    <b>等真实流程定下来，按实际阶段替换 + 增减镜数。</b>
+    千万不要为了凑够这 5 镜去造阶段 —— 那就正好掉进这版想躲开的坑里。<br><br>
+    同理，上面标的时长全是<b>示意</b>：真实实现时每一镜必须由<b>真实事件</b>驱动
+    （这一步真完成了才切下一镜），不能照抄这些毫秒数。
+  </div>
+</section>
+
+</div>
+</body>
+</html>

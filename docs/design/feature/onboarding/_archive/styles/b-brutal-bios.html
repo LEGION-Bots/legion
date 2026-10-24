@@ -1,0 +1,397 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>booting · 风格 B · 粗野终端 BIOS</title>
+<!--
+  ══════════════════════════════════════════════════════════════════
+  booting 风格探索 · B · 粗野终端（Brutalist / BIOS POST）
+  2026-10-22 · er·迹
+
+  ── 这一版的平面设计语言 ──────────────────────────────────────────
+
+  跟 A（瑞士）走完全相反的路：
+    A 是「秩序即美」—— 留白、无框、优雅、克制
+    B 是「力量即美」—— 满框、粗线、等宽、密集、拒绝修饰
+
+  具体做法：
+    1. 纯黑底 #000，浅灰字 #d8d8d8（不用绿色 —— 黑客片那套太俗）
+    2. 粗边框：2px 实线 + 双线框（border + outline 错位）
+    3. 全等宽字体，全大写
+    4. 点线引导（"WAKE ......... OK"）—— 这是终端表格的语法
+    5. 方括号进度条 [██████░░░░] —— 不用平滑条，用字符
+    6. 高密度：端口号、时间戳、校验值，全是真的会在 POST 里出现的东西
+    7. 零圆角、零渐变、零阴影、零动画缓动（全部 steps 或直接切）
+
+  ⚠️ 这一版故意「不好看」——粗野主义的美学就是这样：
+     它不讨好你，它只告诉你机器在干什么。
+
+  ── 内容 ──────────────────────────────────────────────────────────
+  15 行 POST 式自检，五行是真实阶段，其余是环境信息（占位）。
+  ══════════════════════════════════════════════════════════════════
+-->
+<style>
+:root {
+  color-scheme: dark;
+
+  --bg:    #000000;
+  --fg:    #d8d8d8;
+  --dim:   #6b6b6b;
+  --faint: #333333;
+  --line:  #d8d8d8;
+  --hl:    #ffffff;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; overflow: hidden; }
+
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font-family: "Cascadia Mono", "Consolas", "DejaVu Sans Mono",
+               "Courier New", monospace;
+  font-size: 16px;
+  line-height: 1.75;
+  -webkit-font-smoothing: antialiased;
+  /* 等宽字体必须开这个，否则数字宽度不一致，表格会歪 */
+  font-variant-numeric: tabular-nums;
+}
+
+/* ══════════════════════════════════════════════════════════════
+   外框 —— 双线框
+   ══════════════════════════════════════════════════════════════
+   border + outline 错位 = 双线。这是老终端的经典边框，
+   也是粗野主义的标志：边框不隐藏，反而加重。 */
+.shell {
+  position: fixed;
+  inset: 22px;
+  border: 2px solid var(--line);
+  outline: 1px solid var(--faint);
+  outline-offset: 4px;
+  padding: 22px 26px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* ── 标题栏 ────────────────────────────────────────────────── */
+.bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  border-bottom: 1px solid var(--faint);
+  padding-bottom: 8px;
+  margin-bottom: 14px;
+  font-size: 13px;
+  letter-spacing: .04em;
+  color: var(--dim);
+}
+.bar b { color: var(--hl); font-weight: 700; letter-spacing: .10em; }
+.bar .r { font-variant-numeric: tabular-nums; }
+
+/* ══════════════════════════════════════════════════════════════
+   自检表
+   ══════════════════════════════════════════════════════════════
+   每行 = 序号 + 名称 + 点线 + 状态。
+   ⭐ 点线（leader dots）是终端排版的灵魂：
+      它把左右两端连起来，让眼睛知道「这两个信息是一组的」。 */
+.console {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+
+/* ⭐ 进度条推到底部：中间的空缺就被「表格 ↔ 进度」这条大间距吸收，
+   而不是全堆在顶部、下面一大片死黑。 */
+.prog { margin-top: auto; }
+
+.ln {
+  display: flex;
+  align-items: baseline;
+  white-space: pre;
+  font-size: 14.5px;
+  letter-spacing: .02em;
+  transition: none;        /* ⚠️ 粗野派不用过渡：状态就是切换，不是渐变 */
+}
+
+.ln .no   { color: var(--faint); width: 3.4em; flex: none; }
+.ln .nm   { color: var(--dim); flex: none; }
+.ln .dots {
+  flex: 1;
+  overflow: hidden;
+  margin: 0 .7em;
+  height: 1em;
+  /* ⚠️ 必须用 radial-gradient 画【圆点】。
+     用 repeating-linear-gradient(1px 实线) 画出来是一堆密集竖条纹 ——
+     在等宽字体旁边看着像噪点，完全不是终端那种「点线引导」。
+     间距 7px：太密（4px）会糊成一条虚线，太疏（12px）就断了。 */
+  background-image: radial-gradient(circle, var(--faint) 1.1px, transparent 1.1px);
+  background-size: 7px 7px;
+  background-repeat: repeat-x;
+  background-position: left bottom .34em;
+}
+.ln .st { flex: none; text-align: right; min-width: 14em; }
+
+/* ── 状态：PENDING（还没轮到）── */
+.ln.pending .nm { color: #3d3d3d; }
+.ln.pending .st { color: #3d3d3d; }
+
+/* ── 状态：DONE ── */
+.ln.done .nm { color: var(--fg); }
+.ln.done .st { color: var(--fg); }
+
+/* ── 状态：ACTIVE（正在做）──
+   用反白块标记，不看颜色看形态 —— 黑底上白底黑字最刺眼，
+   这一行是全场唯一的反白，视线必然落上去。 */
+.ln.active {
+  background: var(--hl);
+  color: #000;
+}
+.ln.active .no,
+.ln.active .nm,
+.ln.active .st { color: #000; }
+.ln.active .dots {
+  background-image: radial-gradient(circle, #000 1.1px, transparent 1.1px);
+  background-size: 7px 7px;
+}
+
+/* ── 分隔线 ── */
+.sep {
+  border-top: 1px solid var(--faint);
+  margin: 10px 0;
+}
+
+/* ══════════════════════════════════════════════════════════════
+   进度条（字符式）
+   ══════════════════════════════════════════════════════════════
+   ⭐ 用 █ 和 ░ 拼，不用 CSS 画条。
+      理由：字符式进度在等宽字体里天然对齐，而且它是「终端语法」的一部分。
+      画一条 div 进度条会立刻变成现代 Web 组件，破坏整个语感。 */
+.prog {
+  display: flex;
+  align-items: baseline;
+  gap: 1em;
+  margin-top: auto;     /* ⭐ 推到底部（之前的 14px 会被后面的规则覆盖，务必留 auto） */
+  padding-top: 16px;
+  font-size: 15px;
+}
+.prog .label { color: var(--dim); letter-spacing: .06em; }
+.prog .bar   { color: var(--hl); letter-spacing: .06em; }
+.prog .bar .empty { color: var(--faint); }
+.prog .pct   { color: var(--hl); font-variant-numeric: tabular-nums; margin-left: auto; }
+
+/* ══════════════════════════════════════════════════════════════
+   滚动日志
+   ══════════════════════════════════════════════════════════════
+   ⭐ 这不是装饰。真实的 POST 屏在等待硬件响应时，就是一直在往外吐日志。
+      没有这一段，中间一大片纯黑 —— 那是「空屏」，不是「在干活」。
+      有了它，黑屏变成「深色的背景，上面有字在流」，
+      而且它填满了中间，让整屏的密度均匀。 */
+.log {
+  flex: 1;
+  overflow: hidden;
+  margin-top: 12px;
+  font-size: 13px;
+  line-height: 1.72;
+  color: #5c5c5c;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;   /* 新的从底部出现，旧的自然往上顶出画面 */
+}
+.log .l { white-space: pre; }
+.log .l .ts { color: #3a3a3a; }
+.log .l .ok { color: #8a8a8a; }
+.log .l .cur { color: var(--fg); }
+
+/* ── 底部状态栏 ── */
+.status {
+  display: flex;
+  justify-content: space-between;
+  border-top: 1px solid var(--faint);
+  margin-top: 14px;
+  padding-top: 8px;
+  font-size: 12.5px;
+  color: var(--dim);
+  letter-spacing: .04em;
+}
+.status .key { color: var(--faint); }
+
+/* 光标：块状，闪 = steps（不用渐变，终端的光标就是硬开关） */
+.cursor {
+  display: inline-block;
+  width: .58em; height: 1.05em;
+  background: var(--hl);
+  vertical-align: -.16em;
+  margin-left: .15em;
+  animation: blink 1.06s steps(1) infinite;
+}
+@keyframes blink { 0%,49.99% { opacity: 1 } 50%,100% { opacity: 0 } }
+</style>
+</head>
+<body>
+
+<div class="shell">
+
+  <div class="bar">
+    <span><b>LEGION</b> BIOS v0.8.15</span>
+    <span>POST DIAGNOSTIC</span>
+    <span class="r" id="clk">--:--:--</span>
+  </div>
+
+  <div class="console" id="console">
+
+    <div class="ln"><span class="no">CPU</span><span class="nm">AGENT CORE</span><span class="dots"></span><span class="st">1 THREAD</span></div>
+    <div class="ln"><span class="no">MEM</span><span class="nm">GNM REM STORE</span><span class="dots"></span><span class="st">9898 ITEMS</span></div>
+    <div class="ln"><span class="no">NET</span><span class="nm">TAILSCALE</span><span class="dots"></span><span class="st">100.117.100.30</span></div>
+
+    <div class="sep"></div>
+
+    <div class="ln" data-k="0"><span class="no">[01]</span><span class="nm">WAKE</span><span class="dots"></span><span class="st">PENDING</span></div>
+    <div class="ln" data-k="1"><span class="no">[02]</span><span class="nm">LOAD CONFIG</span><span class="dots"></span><span class="st">PENDING</span></div>
+    <div class="ln" data-k="2"><span class="no">[03]</span><span class="nm">CONNECT MODEL</span><span class="dots"></span><span class="st">PENDING</span></div>
+    <div class="ln" data-k="3"><span class="no">[04]</span><span class="nm">LOAD TOOLS</span><span class="dots"></span><span class="st">PENDING</span></div>
+    <div class="ln" data-k="4"><span class="no">[05]</span><span class="nm">RESTORE MEMORY</span><span class="dots"></span><span class="st">PENDING</span></div>
+
+    <div class="sep"></div>
+
+    <div class="log" id="log"></div>
+
+    <div class="prog">
+      <span class="label">BOOT</span>
+      <span class="bar" id="bar"></span>
+      <span class="pct" id="pct">0%</span>
+    </div>
+
+  </div>
+
+  <div class="status">
+    <span><span class="key">STATUS:</span> <span id="stTxt">DIAGNOSING</span><span class="cursor"></span></span>
+    <span><span class="key">SEQ:</span> <span id="stSeq">000 / 005</span></span>
+  </div>
+
+</div>
+
+<script>
+(() => {
+'use strict';
+
+const ROWS = [...document.querySelectorAll('.ln[data-k]')];
+const bar  = document.getElementById('bar');
+const pct  = document.getElementById('pct');
+const stTxt = document.getElementById('stTxt');
+const stSeq = document.getElementById('stSeq');
+const clk   = document.getElementById('clk');
+
+const TOTAL = 10;    // 进度条格数
+
+/* 字符式进度条：填满用 █，空用 ░ */
+function drawBar(done, total) {
+  const filled = Math.round(TOTAL * done / total);
+  bar.innerHTML = '█'.repeat(filled) + `<span class="empty">${'░'.repeat(TOTAL - filled)}</span>`;
+  pct.textContent = Math.round(done / total * 100) + '%';
+}
+
+/* ══════════════════════════════════════════════════════════
+   滚动日志 —— 模拟 POST 过程中的真实输出
+   ⚠️ 内容是编的（练习用），但格式照着真终端走：
+      时间戳 + 动作 + 结果。没有一句是"装饰性文字"。
+   ══════════════════════════════════════════════════════════ */
+const LOG_LINES = [
+  ['probe',    'pci bus scan ................ 0 devices'],
+  ['open',     '/var/lib/legion/profiles/er/identity.toml'],
+  ['read',     '  agent_id = "er.trace"'],
+  ['read',     '  display  = "er·迹"'],
+  ['verify',   'identity sha256 7f3a91c4 ........ OK'],
+  ['open',     '/var/lib/legion/profiles/er/config.toml'],
+  ['parse',    'provider = deepseek  base = api.deepseek.com'],
+  ['resolve',  'api.deepseek.com:443 -> 104.18.xx.xx'],
+  ['tls',      'handshake TLSv1.3 .............. OK'],
+  ['auth',     'bearer token accepted ........... OK'],
+  ['scan',     '/var/lib/legion/profiles/er/mcp/*.toml'],
+  ['load',     'mcp:gitea  mcp:filesystem  mcp:search'],
+  ['handshake','3/3 servers responded ........... OK'],
+  ['mount',    'tool registry ................... 47 tools'],
+  ['open',     '/var/lib/legion/profiles/er/memory.db'],
+  ['integrity','sqlite quick_check .............. OK'],
+  ['count',    'rem records ..................... 9898'],
+  ['replay',   'last session context ............ restored'],
+];
+
+const logEl = document.getElementById('log');
+let logCursor = 0;
+
+function pushLog() {
+  if (logCursor >= LOG_LINES.length) {
+    logCursor = 0;    // 整轮重放一遍（真终端刷屏也是这个观感，比重复最后几行自然）
+  }
+  const [tag, text] = LOG_LINES[logCursor];
+  const d = new Date();
+  const ts = [d.getHours(), d.getMinutes(), d.getSeconds()]
+    .map(n => String(n).padStart(2, '0')).join(':');
+
+  const div = document.createElement('div');
+  div.className = 'l';
+  div.innerHTML = `<span class="ts">${ts}</span>  <span class="ok">[${tag}]</span>  ${text}`;
+  logEl.appendChild(div);
+
+  // 只留最近 34 行 —— 多出来的从顶部丢掉（真终端就是这样滚的）
+  while (logEl.children.length > 34) logEl.removeChild(logEl.firstChild);
+  logCursor++;
+}
+
+// 每 180ms 吐一行
+setInterval(pushLog, 180);
+for (let k = 0; k < 20; k++) pushLog();   // 先垫满，别从空屏开始
+
+let i = 0;
+function render() {
+  ROWS.forEach((r, k) => {
+    r.classList.remove('done', 'active', 'pending');
+    if (k < i) {
+      r.classList.add('done');
+      r.querySelector('.st').textContent = 'OK';
+    } else if (k === i) {
+      r.classList.add('active');
+      r.querySelector('.st').textContent = '......';
+    } else {
+      r.classList.add('pending');
+      r.querySelector('.st').textContent = 'PENDING';
+    }
+  });
+  drawBar(i, ROWS.length);
+  stSeq.textContent = String(i).padStart(3, '0') + ' / 005';
+  stTxt.textContent = i >= ROWS.length ? 'READY' : 'DIAGNOSING';
+}
+
+/* 时钟 —— 真的在走 */
+setInterval(() => {
+  const d = new Date();
+  clk.textContent = [d.getHours(), d.getMinutes(), d.getSeconds()]
+    .map(n => String(n).padStart(2, '0')).join(':');
+}, 1000);
+
+/* 循环演示 */
+setInterval(() => {
+  i++;
+  if (i > ROWS.length) { i = 0; }
+  if (i === ROWS.length) {
+    ROWS.forEach(r => {
+      r.classList.remove('active', 'pending');
+      r.classList.add('done');
+      r.querySelector('.st').textContent = 'OK';
+    });
+    drawBar(ROWS.length, ROWS.length);
+    stSeq.textContent = '005 / 005';
+    stTxt.textContent = 'READY';
+    setTimeout(() => { i = 0; render(); }, 1600);
+    return;
+  }
+  render();
+}, 900);
+
+render();
+})();
+</script>
+</body>
+</html>

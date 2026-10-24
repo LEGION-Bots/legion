@@ -1,0 +1,492 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>legion · onboarding/v11 · booting screen（瑞士国际主义）</title>
+<!--
+  ══════════════════════════════════════════════════════════════════
+  legion 设计稿 onboarding/v11 · booting screen
+  瑞士国际主义 · 定稿版
+  2026-10-22 · er·迹
+  ══════════════════════════════════════════════════════════════════
+
+  【来历】
+  从 styles/a-swiss.html（风格对照墙 A 版）提升为正式稿。
+  煊 2026-10-22 逐条拍板后定稿，判断链见下。
+
+  ══════════════════════════════════════════════════════════════════
+  一、这一版是什么
+  ══════════════════════════════════════════════════════════════════
+
+  开机时的一屏。不是动画，是一页「平面设计」。
+
+  它的结构就三块：
+      ① 顶部    极细横线 + 四栏元信息（版本 / 序列 / 时钟）
+      ② 主体    LEGION 巨标题 + 当前一步（序号 / 名称 / 状态）
+      ③ 底部    五格进度带 + 页脚
+
+  ⭐ 主角只有一个。屏幕上真正在"说话"的，只有 LEGION 和当前那一步。
+
+  ══════════════════════════════════════════════════════════════════
+  二、三条被煊拍板的判断（这是定稿的依据，别绕过）
+  ══════════════════════════════════════════════════════════════════
+
+  ① 进度的形态：底部五格，不是摊开的列表
+     煊：「最开始下面进度条那版我很喜欢。现在改成列表 反而有点太抢眼了。」
+     ⇒ 把五个阶段全摊开成表 = 五个东西一起抢注意力。
+        进度要「在，但不喊」。
+     ⚠️ 对照物：styles/a-swiss-table.html（表格版），并排看就知道差别。
+
+  ② 内容的位置：靠上，不居中
+     煊：「LEGION / 01 唤醒 靠上而不是居中 会更好。放中间留白没有了。」
+     ⇒ 居中会把留白平分到上下两边 —— 上下各一小片，哪边都撑不起气口。
+        靠上则下方留出一整片空白。
+     ⚠️ 我中途把它改成 center 是判断错误：看见"中间空"就想改，
+        以为那是"死白"。**留白是否成片**才是判据，不是"空不空"。
+
+  ③ 留白的价值：这是设计，不是没填满
+     煊：「你对留白可能没感觉，但是我觉得这种留白更好。」
+     ⇒ 记下这个分工：**留白和动态由人的眼睛判断，agent 负责翻译成数值。**
+        写在代码里的每个间距都是这条判断的实现，不是随手写的。
+
+  ══════════════════════════════════════════════════════════════════
+  三、平面设计语言（瑞士国际主义）
+  ══════════════════════════════════════════════════════════════════
+
+  祖师爷：Josef Müller-Brockmann《Grid Systems in Graphic Design》。
+  核心信念：**秩序本身就是美，不需要任何装饰。**
+
+    1. 严格网格，所有元素落在栏线上
+    2. 大页边距（左右 7.2vw / 上 8vh / 下 6vh）—— 版心不是满屏，是有边界的
+    3. 字号对比拉到极限：主标题 236px vs 元信息 10px（差 23 倍）
+    4. 层级只靠【字号 + 位置】，不用颜色
+    5. 极细分割线（1px 纯黑）做视觉重音
+    6. 零圆角 / 零阴影 / 零渐变 / 零色块 / 零图标
+
+  ⚠️ 全程只有两个颜色：#000 和 #9a9a9a（再加一个 #d8d8d8 做未完成态）。
+     瑞士派连"强调色"都不要 —— 强调靠字号，不靠颜色。
+
+  ══════════════════════════════════════════════════════════════════
+  四、每个元素指回什么真实状态
+  ══════════════════════════════════════════════════════════════════
+
+  判据：指得回真实状态的是叙事，指不回去的是编造。
+
+      版本号 v0.8.15    → 真（构建版本）
+      时钟               → 真（现在几点，每秒走）
+      序号 01–05         → 真（第几步就是第几步）
+      阶段名             → 真（真实启动步骤）
+      状态 In progress   → 真（当前进度）
+      五格顶条           → 真（完成态填黑，未完成留浅灰）
+      序列 001–005       → 真（同上）
+      左侧竖排小字        → 真（Boot Sequence · Legion，是这屏的用途）
+
+  ⚠️ 五格里的阶段名目前是**占位词**（唤醒/载入配置/连接模型/装载工具/恢复记忆），
+     因为 legion 启动流程还没定（煊 2026-10-22 说的）。
+     流程定下来后按实际阶段替换 —— **不要为了凑五格去造阶段。**
+     ⭐ 硬约束：**格数 = 真实阶段数。多一格是编造，少一格是隐瞒。**
+
+  ══════════════════════════════════════════════════════════════════
+  五、实现注意（做 webui 时必读）
+  ══════════════════════════════════════════════════════════════════
+
+  ⛔ 不要给这屏加任何"动效演出"。
+     它是平面设计，不是动画。页面上只有三处会随时间变化：
+       · 时钟（每秒）
+       · 当前阶段推进（切到下一步）
+       · 进度带的呼吸条（steps 闪烁，不是渐变）
+     除此之外全部静止。
+
+  ⛔ 不要加音效环 / 粒子 / 扫描线 / 光晕。
+     环是「它在听」的符号，但开机时没有音频输入 —— 环转给谁看？
+     那是一个没有真实状态的动。环属于「进会话之后」。
+
+  ⚠️ 转换时机不能写死时长，必须由真实事件驱动
+     （这一步真完成了才切下一格），否则从「叙事」退化成「演」。
+
+  ⚠️ 字号全部用 clamp，不要写死 px。
+     写死 9.5px 在 4K 宽屏（实测 2552 css px）上截图缩放后读不出来 ——
+     「安静」直接变成「看不见」，就失去了「一眼数出做到第几步」的功能。
+
+  ⚠️ 颜色必须换成 token（违反 AGENTS.md 硬约束 2）：
+     现已写死 #000 / #9a9a9a / #d8d8d8 / #ececec，
+     实现时改成 var(--x)，接入 app.css 的调色板。
+  ══════════════════════════════════════════════════════════════════
+-->
+<style>
+:root {
+  color-scheme: light;
+
+  /* ⚠️ 实现时这三个色值要换成 token（见文件头「实现注意」）。
+     现在写死是因为这是设计稿，不是产品代码。 */
+  --paper: #ffffff;
+  --ink:   #000000;
+  --gray:  #9a9a9a;
+  --pale:  #d8d8d8;
+
+  --gutter:  20px;
+  --marginL: 7.2vw;
+  --marginR: 7.2vw;
+  --marginT: 8vh;
+  --marginB: 6vh;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; overflow: hidden; }
+
+body {
+  background: var(--paper);
+  color: var(--ink);
+  /* Helvetica 是瑞士派的母语。中文回落系统无衬线 —— 不用宋体，
+     宋体会让这一版滑动到 D（编辑排版）的语汇里去。 */
+  font-family: "Helvetica Neue", "Inter", "Segoe UI", -apple-system,
+               "Microsoft YaHei", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  /* 等宽数字：时钟和序号跳动时不会左右晃 */
+  font-feature-settings: "tnum" 1;
+}
+
+/* ══════════════════════════════════════════════════════════════
+   版心
+   ══════════════════════════════════════════════════════════════
+   ⚠️ 所有东西都锚在这个框里 —— 这是跟「内容飘在屏幕正中」的根本区别。
+      页边距不是留白，是【边界】：它告诉眼睛"画面到这里为止"。 */
+.page {
+  position: fixed;
+  inset: var(--marginT) var(--marginR) var(--marginB) var(--marginL);
+  display: flex;
+  flex-direction: column;
+}
+
+/* ── 顶部横线（视觉重音）────────────────────────────────────
+   开场时从左往右"拉"出来 —— 这是全屏唯一的入场动作，
+   它同时是"画面开始了"这个信号。 */
+.rule-top {
+  height: 1px;
+  background: var(--ink);
+  transform-origin: left center;
+  transform: scaleX(0);
+  animation: drawX .85s cubic-bezier(.22,.68,.36,1) .1s forwards;
+}
+@keyframes drawX { to { transform: scaleX(1); } }
+
+/* ── 元信息：极小字，衬托主体的巨大 ──────────────────────────
+   瑞士派典型手法：用 10px 的字去"称"236px 的字。
+   四栏等分对齐，右栏数字用 tabular-nums 保证不晃。 */
+.meta-row {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: var(--gutter);
+  padding: 11px 0 0;
+  font-size: 10px;
+  letter-spacing: .15em;
+  text-transform: uppercase;
+  color: var(--gray);
+}
+.meta-row span:last-child { text-align: right; font-variant-numeric: tabular-nums; }
+.meta-row b { color: var(--ink); font-weight: 500; }
+
+/* ══════════════════════════════════════════════════════════════
+   主体
+   ══════════════════════════════════════════════════════════════
+
+   ⭐ 内容靠上，不居中。（煊 2026-10-22 拍板）
+
+   居中会把留白平分到上下两边 —— 上下各一小片，哪边都撑不起「气口」。
+   靠上则下方留出一整片空白，画面立刻有了呼吸。
+
+   ⚠️ 我中途把这里改成 center 是错的：看见"中间空"就想改，
+      把成片的留白误判成"死白"。
+      判据是【留白是否成片】，不是"空不空"。
+      —— 这条记在心里：留白由人的眼睛判断，我负责翻译成数值。 */
+.main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  padding-top: 3.5vh;
+}
+
+/* 品牌名 —— 极大，左对齐，紧字距。
+   ⚠️ 大字要收紧（-.055em），小字才放松（元信息 .15em）——
+      因为字越大，字间默认留白在视觉上越显宽。这是排版的常识，不是玄学。 */
+.brand {
+  font-size: clamp(72px, 13.5vw, 236px);
+  font-weight: 700;
+  line-height: .80;
+  letter-spacing: -0.055em;
+  text-transform: uppercase;
+  /* 与下方阶段行之间留一道大呼吸 —— 这是画面内部的气口 */
+  margin-bottom: 7.5vh;
+}
+
+/* ── 当前阶段：三栏对齐（序号 / 名称 / 状态）──────────────
+   只显示【这一步】，不列全表。
+   ⭐ 主角一个，进度在底部—— 这是定稿的核心结构。 */
+.phase {
+  display: grid;
+
+  /* ⚠️ 第一栏用 em 不用 vw：
+     序号是小字（11~13px），给 4.4vw 在 4K 宽屏下会撑到 96px 反而空、
+     在窄屏下又挤。序号本身 2 个字符，2.4em 正好。
+
+     ⚠️ 列间距必须单独放大（原来统一 20px）：
+     对 13px 序号 + 50px 阶段名来说太挤，视觉上会黏成一片（实测截图如此）。
+     实测改后文字实际间距 = 52px ≈ 一个大字宽，这才分得开。
+     判据：大小字混排时，间距要按【大字】算，不按小字算。 */
+  grid-template-columns: 2.4em 1fr auto;
+  column-gap: clamp(18px, 2.6vw, 52px);
+  align-items: baseline;
+  border-top: 1px solid var(--ink);
+  padding-top: 15px;
+}
+
+/* 序号：等宽数字，右对齐到栏线（瑞士派的对齐洁癖） */
+.phase .no {
+  font-size: clamp(11px, .82vw, 13px);
+  font-weight: 500;
+  letter-spacing: .08em;
+  color: var(--gray);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+/* 阶段名：中号，跟品牌名形成第二层级 */
+.phase .name {
+  font-size: clamp(24px, 3.1vw, 50px);
+  font-weight: 400;
+  line-height: 1.12;
+  letter-spacing: -0.012em;
+}
+
+/* 状态：小号全大写，右对齐。
+   ⚠️ 跟序号形成左右两个信息柱，把主体夹在中间 —— 这是三栏结构的意义：
+      不是"三段文字"，是"两个小柱夹一个大字"，画面才立得住。 */
+.phase .stat {
+  font-size: clamp(10px, .78vw, 12.5px);
+  letter-spacing: .19em;
+  text-transform: uppercase;
+  color: var(--gray);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  padding-bottom: .35em;   /* 视觉基线对齐到大字 */
+}
+
+/* ══════════════════════════════════════════════════════════════
+   ⭐ 底部五格进度带 —— 这一版的核心
+   ══════════════════════════════════════════════════════════════
+
+   为什么是五格而不是进度条：
+     进度条只告诉你「还剩多少」；五格告诉你「**做到哪一步了**」——
+     有位置感，而且它同时是一条横贯画面的实线，
+     **在视觉上压住画面底部**（不然靠上的内容会飘起来）。
+
+   ⚠️ 关键是它要【安静】（煊：「改成列表 反而有点太抢眼了」）：
+      · 顶条只有 3px
+      · 字号 9.5~12px
+      · 完成黑 / 未完成极浅灰
+      · 不画边框、不加背景色、不用彩色
+      ⇒ 它在，但不喊。 */
+.ledger {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  border-top: 1px solid var(--ink);
+}
+
+.cell {
+  position: relative;
+  padding: 13px 0 0;
+  border-right: 1px solid var(--pale);
+  /* ⚠️ 字号必须跟随屏幕：写死 9.5px 在 4K 宽屏（实测 2552 css px）上
+     截图缩放后几乎读不出来 —— 「安静」直接变成「看不见」，
+     那就失去了「一眼数出做到第几步」的功能。 */
+  font-size: clamp(9.5px, .62vw, 12px);
+  letter-spacing: .13em;
+  text-transform: uppercase;
+  color: var(--pale);
+  transition: color 280ms ease;
+}
+.cell:last-child { border-right: none; }
+
+/* 每格顶层一小段实心条 = 状态标记。
+   ⭐ 只有 3px —— 一眼能数出做到第几步，但不喧哗。 */
+.cell::before {
+  content: "";
+  position: absolute;
+  left: 0; top: 0;
+  width: 100%; height: 3px;
+  background: #ececec;
+  transition: background 280ms ease;
+}
+
+/* 已完成：黑字 + 黑条 */
+.cell.done { color: var(--ink); }
+.cell.done::before { background: var(--ink); }
+
+/* 正在做：黑字 + 黑条 + 呼吸
+   ⚠️ 用 steps(1) 不用渐变 —— 这是「闪」，不是「呼吸渐隐」。
+      渐变会显得像现代 Web 组件，破坏这套语汇的克制。 */
+.cell.current { color: var(--ink); }
+.cell.current::before {
+  background: var(--ink);
+  animation: pulseBar 1.15s steps(1) infinite;
+}
+@keyframes pulseBar { 0%,49.99% { opacity: 1 } 50%,100% { opacity: .3 } }
+
+/* ══════════════════════════════════════════════════════════════
+   页脚
+   ══════════════════════════════════════════════════════════════ */
+.foot {
+  display: flex;
+  justify-content: space-between;
+  padding-top: 15px;
+  font-size: 9.5px;
+  letter-spacing: .17em;
+  text-transform: uppercase;
+  color: var(--gray);
+}
+.foot .r { font-variant-numeric: tabular-nums; color: var(--ink); }
+
+/* ══════════════════════════════════════════════════════════════
+   左侧竖排小字
+   ══════════════════════════════════════════════════════════════
+   ⭐ 瑞士海报常这么做：在页边距里竖着一行极小的信息，
+      平衡画面左右重量，同时不动主体。
+      它填充了左侧页边距，让"边界"这个事实看得见。
+
+   内容是真的：这屏是什么（Boot Sequence · Legion），不是装饰词。 */
+.side-note {
+  position: fixed;
+  left: calc(var(--marginL) / 3.2);
+  top: 50%;
+  transform: translateY(-50%);
+  writing-mode: vertical-rl;
+  font-size: 9px;
+  letter-spacing: .34em;
+  text-transform: uppercase;
+  color: var(--pale);
+  user-select: none;
+}
+</style>
+</head>
+<body>
+
+<div class="side-note">Boot Sequence · Legion</div>
+
+<div class="page">
+
+  <!-- ① 顶部：横线 + 元信息 -->
+  <div class="rule-top"></div>
+  <div class="meta-row">
+    <span>Legion <b>v0.8.15</b></span>
+    <span>Boot Sequence</span>
+    <span>Sequence <b>001 — 005</b></span>
+    <span id="clock">00:00:00</span>
+  </div>
+
+  <!-- ② 主体：主角一个 -->
+  <div class="main">
+    <div class="brand">Legion</div>
+
+    <div class="phase">
+      <span class="no" id="pNo">01</span>
+      <span class="name" id="pName">唤醒</span>
+      <span class="stat" id="pStat">In progress</span>
+    </div>
+  </div>
+
+  <!-- ③ 底部：五格 = 进度 -->
+  <div class="ledger" id="ledger">
+    <div class="cell current">01 唤醒</div>
+    <div class="cell">02 载入配置</div>
+    <div class="cell">03 连接模型</div>
+    <div class="cell">04 装载工具</div>
+    <div class="cell">05 恢复记忆</div>
+  </div>
+
+  <!-- 页脚 -->
+  <div class="foot">
+    <span>System Check</span>
+    <span class="r" id="footR">001 / 005</span>
+  </div>
+
+</div>
+
+<script>
+(() => {
+'use strict';
+
+/* ══════════════════════════════════════════════════════════
+   ⚠️ 占位阶段 —— 等 legion 启动流程定下来后替换
+   ══════════════════════════════════════════════════════════
+   硬约束：**数组长度 = 真实启动阶段数**。
+   多了是编造，少了是隐瞒。不要为了凑数去造阶段。 */
+const PHASES = ['唤醒', '载入配置', '连接模型', '装载工具', '恢复记忆'];
+
+const elNo   = document.getElementById('pNo');
+const elName = document.getElementById('pName');
+const elStat = document.getElementById('pStat');
+const cells  = [...document.querySelectorAll('.cell')];
+const footR  = document.getElementById('footR');
+const clock  = document.getElementById('clock');
+
+let i = 0;
+
+function render() {
+  elNo.textContent   = String(i + 1).padStart(2, '0');
+  elName.textContent = PHASES[i];
+  elStat.textContent = 'In progress';
+  cells.forEach((c, k) => {
+    c.classList.toggle('done', k < i);
+    c.classList.toggle('current', k === i);
+  });
+  footR.textContent = String(i + 1).padStart(3, '0') + ' / '
+                    + String(PHASES.length).padStart(3, '0');
+}
+
+function finished() {
+  elNo.textContent   = String(PHASES.length).padStart(2, '0');
+  elName.textContent = 'READY';
+  elStat.textContent = 'Complete';
+  cells.forEach(c => { c.classList.add('done'); c.classList.remove('current'); });
+  footR.textContent  = String(PHASES.length).padStart(3, '0') + ' / '
+                     + String(PHASES.length).padStart(3, '0');
+}
+
+/* ══════════════════════════════════════════════════════════
+   时钟 —— 真的在走，不是装饰
+   ══════════════════════════════════════════════════════════ */
+setInterval(() => {
+  const d = new Date();
+  clock.textContent = [d.getHours(), d.getMinutes(), d.getSeconds()]
+    .map(n => String(n).padStart(2, '0')).join(':');
+}, 1000);
+
+/* ══════════════════════════════════════════════════════════
+   ⚠️ 演示用的推进 —— 产品实现时删掉
+   ══════════════════════════════════════════════════════════
+   真实实现里，这一步必须由 Rust 侧的真实事件驱动：
+
+       profile 真的读完了  → 才切到第 2 格
+       provider 真的连上了 → 才切到第 3 格
+       ...
+
+   写死时长的后果：真加载 1 秒却演 5 秒 = 另一种编造。
+   判据：**时长脱离真实进度，这套东西就从「叙事」退化成「演」。** */
+setInterval(() => {
+  i++;
+  if (i === PHASES.length) {
+    finished();
+    setTimeout(() => { i = 0; render(); }, 1800);
+    return;
+  }
+  if (i > PHASES.length) i = 0;
+  render();
+}, 1400);
+
+render();
+})();
+</script>
+</body>
+</html>
