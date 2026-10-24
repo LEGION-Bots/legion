@@ -84,17 +84,31 @@
 #        `url."${SERVER}/".insteadOf "https://tachikoma-homebase.tailb3b369.ts.net/"`
 #      而 legion 的地址是 **`http://`**（端口 80），前缀对不上，重写不触发。
 #
-#      ⇒ legion 加 test job 时，规则要改成（如果容器确实只有 3000）：
-#        `url."http://192.168.0.16:3000/".insteadOf "http://tachikoma-homebase.tailb3b369.ts.net/"`
+#      ⇒ 通用判据：`insteadOf` 的前缀必须跟 `Cargo.toml` 里的地址**一字不差**，
+#        否则 git 静默不重写（不会告诉你「没匹配上」）。
+#        ⚠️ 但 legion **这次用不上** —— 容器能到 80，见下面「已验」那节。
 #
-# ⚠️ **但「CI 容器能不能到 80」我没验** —— 那是 runner 侧的事，我手上没有容器。
-#    本机 80 通，不能推容器也通（这正是本轮反复犯的错）。
-#    加 test job 前，请在 runner 上实测这一条：
+# ✅ **已验：CI 容器能到 80**（er 在 e3-runner 容器内实测，2026-10-24）
 #
-#        curl -sS -o /dev/null -w '%{http_code}\n' \
-#          http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git/info/refs?service=git-upload-pack
+# | 目标（**容器内**） | 结果 |
+# |---|---|
+# | `http://域名/` （80） | **200**，39ms |
+# | `https://域名/` （443） | Failed to connect，**3ms 拒绝** |
+# | `http://192.168.0.16:3000/` | 200，20ms |
 #
-#    401 = 通（只是要认证）；000 = 不通（要改用 3000 + insteadOf）。
+# 跟本机的三态完全一致 —— 但这次是**容器里**的结果，不是推的。
+#
+# git 层的失败方式也印证了「端口通、缺凭证」：
+#
+#     fatal: could not read Username for 'http://tachikoma-homebase…'
+#     ↑ 不是 Could not resolve host / timeout
+#
+# ⇒ **结论：`Cargo.toml` 的地址不用改，也不需要 insteadOf 重写到 3000。**
+#    唯一要解决的是**认证**（见 issue #28）。
+#
+# ⚠️ 附带一条：443 是**3ms 就拒绝**（端口没监听）。
+#    所以如果有人照着 `https://` 前缀的 insteadOf 抄，不只是**前缀对不上**，
+#    **目标端口本身也是死的** —— 两个错叠在一起，症状是「怎么配都不生效」。
 #
 # ⚠️ 这一行**仍然要保留**：它解决的是「libgit2 vs git CLI」，
 #    对**开发机**（有凭证缓存）是必需的。只是它解决不了认证本身。
