@@ -102,7 +102,8 @@ pub fn install_panic_hook(log: Arc<LogWriter>, session: String) {
 
 /// 正常退出时写 `session_end` —— **没有这条，下次启动就会把它当崩溃**。
 pub fn write_session_end(log: &LogWriter, session: &str) {
-    let _ = log.write(LogRecord::new(LogSource::Rust, LogLevel::Info, SESSION_END).with_session(session));
+    let _ = log
+        .write(LogRecord::new(LogSource::Rust, LogLevel::Info, SESSION_END).with_session(session));
 }
 
 // ───────────────────────── IPC ─────────────────────────
@@ -128,8 +129,7 @@ pub fn log_write(
     log: tauri::State<'_, AppLog>,
 ) -> Result<(), String> {
     let lv = LogLevel::parse(&level).unwrap_or(LogLevel::Info);
-    let mut rec = LogRecord::new(LogSource::Webui, lv, msg)
-        .with_session(session.0.clone());
+    let mut rec = LogRecord::new(LogSource::Webui, lv, msg).with_session(session.0.clone());
     if let Some(f) = fields {
         rec = rec.with_fields(f);
     }
