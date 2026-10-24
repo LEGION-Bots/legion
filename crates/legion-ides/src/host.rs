@@ -153,6 +153,24 @@ type LlmFactory =
     dyn Fn(&AgentSpec, LlmRole) -> Result<Arc<dyn ides_core::LlmClient>, HostError> + Send + Sync;
 
 /// legion 契约的真实现 —— **唯一**同时认识两边的类型。
+///
+/// # ⚠️ 它是 **agent 管理器**，不是一个 agent
+///
+/// 一个 `IdesAgentHost` 持有 **N 个** agent（`agents: HashMap<id, Entry>`），
+/// 所有 agent **共享同一个 tokio runtime**。这跟 hypervisor / MCP Host 的语义一样：
+/// **host 是宿主，guest 是复数**。
+///
+/// 所以：
+/// - 单 agent 场景 = 只 `create` 一次（**不用退回 `Option`**，结构天然支持 N）
+/// - 多 agent = 多 `create` 几次，`run` 时用 handle 区分跟谁说话
+///
+/// 已经验过的事（`tests/host_contract.rs`）：
+/// - 两个 agent **真并发**（427ms，串行下界 600ms），事件不串台
+/// - `message_id` 跨 agent 不撞（`turn_id` 是实例内自增，必须拼 agent id）
+/// - 两个 agent 抢同一个 home 会被拦下（redb 文件锁）
+///
+/// ⚠️ **缺的是生命周期管理，不是容量**：没有 close/destroy（契约有意为之），
+/// 「谁负责建 / 关掉谁清理 / 崩了怎么办」等真跑出痛点再定。
 pub struct IdesAgentHost {
     rt: tokio::runtime::Runtime,
     agents: Mutex<HashMap<String, Entry>>,
