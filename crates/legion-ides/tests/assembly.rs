@@ -1,0 +1,198 @@
+//! 装配链的契约测试。
+//!
+//! # 这批测试守什么
+//!
+//! 守的是「legion 侧接 ides-core 的**姿势**对不对」——不是 core 的行为（那是上游的测试）。
+//! 一旦上游改接口形状，这里会红；红了说明**契约变了，要重新对齐**，不是「测试过时了」。
+//!
+//! # 为什么前两个不用真 LLM
+//!
+//! 装配链不需要「模型会说话」，只需要「类型接得上、hook 装得进」。
+//! 用 `FakeLlm` 就能验，不联网、不花钱、跑得快。
+//! ⭐ 真 LLM 那条单独放在最后，且有 key 才跑 —— 两件事分开验，坏了能分清是哪层。
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use ides_core::hook::Stage;
+use ides_core::{FakeLlm, Hook, Memory, TurnCtx};
+
+use legion_ides::{assemble_agent, memory_db_path, open_memory};
+
+/// 测试用的假 hook：只记「我被调了几次」。
+struct CountingHook {
+    name: &'static str,
+    hits: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl Hook for CountingHook {
+    fn name(&self) -> &str {
+        self.name
+    }
+
+    fn stage(&self) -> Stage {
+        Stage::TurnStart
+    }
+
+    async fn apply(&self, _ctx: &mut TurnCtx) -> anyhow::Result<()> {
+        self.hits.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+fn fake_llm() -> Arc<FakeLlm> {
+    // 空剧本：这批测试不该真的向 LLM 要回复。
+    Arc::new(FakeLlm::new(vec![]))
+}
+
+#[test]
+fn memory_db_path_is_one_per_profile() {
+    // 纯函数，不碰磁盘。
+    let p = memory_db_path("/home/u/.legion/profiles/alice");
+    assert_eq!(
+        p,
+        std::path::Path::new("/home/u/.legion/profiles/alice/memory.redb")
+    );
+    // ⚠️ 文件名是契约的一部分：一个 profile 一个库是 redb 文件锁的硬约束，
+    //    改了这里等于改了「哪些 agent 能同时跑」。
+    assert_eq!(p.file_name().unwrap(), "memory.redb");
+}
+
+#[tokio::test]
+async fn memory_recall_on_empty_db_is_ok_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = memory_db_path(dir.path());
+
+    // ① 空目录也能建库（父目录自动创建）
+    let memory = open_memory(&db, fake_llm()).expect("空目录应当能建库");
+    assert!(db.exists(), "库文件应当在磁盘上真的出现了");
+
+    // ② 空库召回 = Ok(None)，**不是 Err**
+    //    ⚠️ 这条是语义断言：调用方要能区分「召回空」和「召回失败」。
+    let recalled = memory.recall("随便问点什么").await.expect("不该报错");
+    assert!(recalled.is_none(), "空库应当返回 None（正常降级）");
+
+    // ③ 常驻注入同理
+    let exps = memory.recent_experiences().await.expect("不该报错");
+    assert!(exps.is_none(), "空库没有自画像，应当 None");
+}
+
+#[tokio::test]
+async fn hooks_are_hot_swappable_without_clobbering_memory() {
+    let dir = tempfile::tempdir().unwrap();
+    let memory = open_memory(memory_db_path(dir.path()), fake_llm()).unwrap();
+
+    let assembled = assemble_agent(fake_llm(), "测试用 system prompt", memory);
+
+    // ① with_memory 装进去的 hook 在
+    let names_before = assembled.agent.hooks().names();
+    assert!(
+        names_before.iter().any(|n| n == "memory-recall"),
+        "记忆召回 hook 应当已装上，实际: {names_before:?}"
+    );
+    assert!(
+        names_before.iter().any(|n| n == "memory-record"),
+        "记忆记录 hook 应当已装上，实际: {names_before:?}"
+    );
+
+    // ② 热拔插：拿到 Arc<Agent> 之后还能加（这是 &self 的意义）
+    let hits = Arc::new(AtomicUsize::new(0));
+    assembled.agent.hooks().add(Arc::new(CountingHook {
+        name: "legion-test-probe",
+        hits: hits.clone(),
+    }));
+
+    let names_after = assembled.agent.hooks().names();
+    assert!(
+        names_after.iter().any(|n| n == "legion-test-probe"),
+        "自己的 hook 应当加进去了，实际: {names_after:?}"
+    );
+
+    // ③ ⭐ 核心断言：加自己的东西**不能**弄掉别人的
+    //    这正是 `with_hooks` 从「替换」改成「合并」要解决的那件事。
+    for keep in ["memory-recall", "memory-record"] {
+        assert!(
+            names_after.iter().any(|n| n == keep),
+            "加自己的 hook 之后 {keep} 被冲掉了！实际: {names_after:?}"
+        );
+    }
+
+    // ④ 反向验证：同名才会覆盖（「想接管某个关注点」才用同名）
+    let removed = assembled.agent.hooks().add(Arc::new(CountingHook {
+        name: "legion-test-probe",
+        hits: Arc::new(AtomicUsize::new(0)),
+    }));
+    assert!(
+        removed.is_some(),
+        "同名 add 应当把旧的顶回来（返回 Some），否则热替换无法观测"
+    );
+    assert_eq!(
+        assembled.agent.hooks().len(),
+        names_after.len(),
+        "同名覆盖不该让 hook 总数变多"
+    );
+}
+
+#[tokio::test]
+async fn real_llm_end_to_end_writes_memory() {
+    // ⚠️ 没 key 就跳过，**不 fail** —— 这条验的是外部服务，不该卡住本地开发。
+    let Ok(api_key) = std::env::var("IDES_API_KEY") else {
+        eprintln!("⏭  跳过：没配 IDES_API_KEY（这条要真 LLM）");
+        return;
+    };
+    if api_key.is_empty() {
+        eprintln!("⏭  跳过：IDES_API_KEY 是空的");
+        return;
+    }
+    let base_url = std::env::var("IDES_BASE_URL").unwrap_or_default();
+    let model = std::env::var("IDES_MODEL").unwrap_or_else(|_| "deepseek-chat".into());
+
+    let chat = Arc::new(
+        ides_llm_chat::ChatClient::with_endpoint(
+            &api_key,
+            &base_url,
+            ides_llm_chat::ChatConfig::new(&model),
+        )
+        .expect("建 ChatClient 失败"),
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = memory_db_path(dir.path());
+    let memory = open_memory(&db, chat.clone()).unwrap();
+    let assembled = assemble_agent(chat, "你是一个简洁的助手。", memory.clone());
+    let rt = legion_ides::spawn_runtime(&assembled);
+
+    // 灌一句「值得被记住」的话
+    rt.submit(ides_core::Input::user("我叫煊，最近在做 legion 这个项目。"));
+    // ⚠️ 生成是流式的，得等；这里用固定等待，不稳但够用（真要精确等见 gnm_demo 的轮询法）
+    tokio::time::sleep(std::time::Duration::from_secs(12)).await;
+
+    // 关键断言：库里真的落了东西。
+    //
+    // ⚠️⚠️ 这里**不能** `RedbStore::open(&db)` 重开一次来读 ——
+    //    redb 有文件锁，`memory` 还活着时再开同一路径会
+    //    `Database already open. Cannot acquire lock.`
+    //    （2026-10-24 我写第一版时就这么错了，而 gnm_demo 的注释里早写着这条）
+    //    ⇒ 要用**同一个句柄**查，也就是走 `Memory` 自己的接口。
+    //
+    // ⭐ 两条路一起看，因为它们对应记忆的两个层次：
+    //    `recent_turns` = raw（短期窗口，刚聊完就在）
+    //    `overview`     = REM（长期，后台提炼后才有）
+    //    只查 REM 会误判「没落盘」（提炼是异步的）；只查 raw 会漏掉已提炼的部分。
+    let turns = memory.recent_turns().await.expect("读 raw 失败");
+    let ov = memory.overview(1).await.expect("读 overview 失败");
+    eprintln!(
+        "📊 落盘: raw_turns={}, rem_recent={}",
+        turns.len(),
+        ov.recent.len()
+    );
+
+    assert!(
+        !turns.is_empty() || !ov.recent.is_empty(),
+        "聊完之后库里应当有东西（raw={}, rem={}）",
+        turns.len(),
+        ov.recent.len()
+    );
+}

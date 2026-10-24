@@ -19,3 +19,9 @@
 //! # 契约由本 crate 的集成测试钉住
 //!
 //! 详见 `tests/`（探针从 `/tmp/legion-multiagent-probe` 搬来，2026-10-24）。
+
+pub mod assembly;
+pub mod chat_adapter;
+
+pub use assembly::{assemble_agent, memory_db_path, open_memory, spawn_runtime, Assembled};
+pub use chat_adapter::ChatAdapter;
