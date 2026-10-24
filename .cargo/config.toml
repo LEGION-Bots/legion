@@ -62,6 +62,40 @@
 #    不能指望「runner 能拉到仓库」这件事顺带解决。
 #    （同一类：`cargo` / `npm` / `submodule` / 脚本里的 `curl`）
 #
+# ─────────────────────────────────────────────────────────────
+# ⚠️⚠️ 端口：**443 根本没开**（2026-10-24 本机实测，与 shi 的假设不符）
+#
+# shi 说「CI 容器内 443 不通、只有 3000 通」，并推断「你 macOS 走 443 是通的」。
+# **后半句不成立** —— 我本机也没开 443：
+#
+# | 端口 | 本机实测 | 说明 |
+# |---|---|---|
+# | **80** | `http=401`（通，要认证） | ⭐ **legion 实际用的就是这个** |
+# | 443 | `http=000`（5ms 拒绝） | 端口根本没监听，不是"哪儿不通" |
+# | 3000 | `http=401`（通，要认证） | shi 的 CI 用的那个 |
+#
+# ⇒ 两个纠正：
+#
+#   1. **443 不是"CI 容器特有的问题"** —— 这台机器（以及大概整个部署）都没起
+#      https。所以「改仓库地址会修好一个弄坏一个」这个担心**不存在**：
+#      仓库里本来就没有 `https://` 的地址（`grep -c https://tachikoma` = 0）。
+#
+#   2. ⚠️ **shi 给的 `insteadOf` 规则对 legion 不生效** —— 他写的是
+#        `url."${SERVER}/".insteadOf "https://tachikoma-homebase.tailb3b369.ts.net/"`
+#      而 legion 的地址是 **`http://`**（端口 80），前缀对不上，重写不触发。
+#
+#      ⇒ legion 加 test job 时，规则要改成（如果容器确实只有 3000）：
+#        `url."http://192.168.0.16:3000/".insteadOf "http://tachikoma-homebase.tailb3b369.ts.net/"`
+#
+# ⚠️ **但「CI 容器能不能到 80」我没验** —— 那是 runner 侧的事，我手上没有容器。
+#    本机 80 通，不能推容器也通（这正是本轮反复犯的错）。
+#    加 test job 前，请在 runner 上实测这一条：
+#
+#        curl -sS -o /dev/null -w '%{http_code}\n' \
+#          http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git/info/refs?service=git-upload-pack
+#
+#    401 = 通（只是要认证）；000 = 不通（要改用 3000 + insteadOf）。
+#
 # ⚠️ 这一行**仍然要保留**：它解决的是「libgit2 vs git CLI」，
 #    对**开发机**（有凭证缓存）是必需的。只是它解决不了认证本身。
 [net]

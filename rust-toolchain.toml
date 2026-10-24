@@ -19,6 +19,29 @@
 #
 #   两个都锁，本地和 CI 才**结构上不可能**不一致。
 #
+# ⚠️⚠️ **生效前提：rustup 必须是「提供 rustc/cargo 的那一层」**
+#
+#   这个文件靠 rustup 拦截 `cargo` / `rustc` 才能切版本。
+#   **如果环境绕过了 shim（PATH 里没有 `~/.cargo/bin`），本文件完全无效，而且不报错。**
+#
+#   实测两种环境（同一份文件）：
+#
+#   | 环境 | `which rustc` | 本文件 |
+#   |---|---|---|
+#   | macOS 标准安装（本机） | `~/.cargo/bin/rustc`（= rustup 软链） | ✅ 生效 |
+#   | shi / er 那台（PATH 直接指 toolchain 实体目录） | `~/.rustup/toolchains/…/bin/rustc` | ❌ **静默无效** |
+#
+#   ⚠️ 危险就在「静默」：那台机器本来就装着 1.99.0，所以**结果对得上**——
+#      但那是巧合，不是文件起作用。
+#
+#   ⇒ 判据：**结果正确 ≠ 机制生效。要验的不是版本号，是「谁在提供那个版本」。**
+#
+#   检查命令（本机该显示 `…/overridden by rust-toolchain.toml`）：
+#
+#       rustup show active-toolchain
+#
+#   ⚠️ CI 里不受影响 —— `dtolnay/rust-toolchain@1.99.0` 自己装 toolchain，不走这条。
+#
 # ⚠️ 升级步骤（必须一起做，别只改一头）
 #
 #   1. 改这里 + `.gitea/workflows/fmt.yaml` 的 `dtolnay/rust-toolchain@X`
