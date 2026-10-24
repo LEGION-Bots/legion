@@ -84,7 +84,7 @@ export type WorkbenchDemo = {
  * `Agent` / `AgentInstance` 都在说同一个东西）。
  */
 export type { Agent } from "$lib/ipc/contract";
-import type { Agent } from "$lib/ipc/contract";
+import type { Agent, DiscoveredAgent } from "$lib/ipc/contract";
 
 /**
  * 界面状态（store 持有；纯数据，便于测试）。
@@ -106,7 +106,17 @@ export type UiState = {
 
 /** 推导结果：组件要渲染的一切 */
 export type View = {
-  agent: Agent;
+  /**
+   * 当前选中的 agent —— **可能是 `null`**。
+   *
+   * ⭐ 2026-10-24 改：agent 列表不再来自夹具，而是**真扫 profiles 目录**。
+   * 那个目录**可以是空的**（新装、或者只是还没建）。
+   * ⇒ 空的时候**没有 agent**，组件要显示空态，不能编一个出来。
+   *
+   * ⚠️ 曾经是 `Agent`（非空）—— 因为那时候数据是写死的 3 个假 agent，
+   * 永远不可能为空。接了真数据就必须承认这个可能性。
+   */
+  agent: Agent | null;
   /** 这个会话打开着的工作台（已排序：**pin 的在前**） */
   tabs: Workbench[];
   /** 其中 pin 了的工作台 id（tab 渲染要据此决定"有没有 ✕"） */
@@ -118,6 +128,64 @@ export type View = {
   /** 右栏是否收起（收起 = 不渲染，聊天区撑满） */
   collapsed: boolean;
 };
+
+/**
+ * ⭐ **真实 profile → 界面要的 `Agent`** —— 这个函数是「诚实」的落点。
+ *
+ * # 为什么需要它
+ *
+ * Rust 的 `AgentProfile` 只有三个字段（`id` / `name` / `home`），
+ * 而界面上的 `Agent` 有七个。**缺的那四个怎么办，就是这里要回答的问题。**
+ *
+ * # 原则：没有数据源的字段，**宁可空着也不编**
+ *
+ * | 字段 | 从哪来 | 没有数据源时 |
+ * |---|---|---|
+ * | `id` / `name` | profile 真实值 | — |
+ * | `avatar` | 从 `name` **派生**（首字） | 纯函数，可测 |
+ * | `preview` | 最后一条消息 | **`""`**（聊天记录存储还没做，见 issue #29） |
+ * | `online` | 真实在线状态 | **`undefined`**（不知道就不显示，不编「在线」） |
+ * | `openTabs` / `pinnedTabs` | 会话状态 | **`[]`**（真的还没开任何工作台） |
+ *
+ * ⚠️ 特别注意 `online`：假数据里写死 `online: true` 让界面好看，
+ * 但那是**编的**。真状态要么来自 `agent_is_busy`（那只说明忙/闲，不是在线），
+ * 要么等将来有连接状态。在那之前**不显示**比显示假的强。
+ *
+ * ⚠️ `preview` 同理：写「v6 稿我出好了」很好看，但那是别人的对话内容。
+ * 真做过之后（#29）才有得显示 —— 现在**空着**。
+ */
+export function toAgent(profile: DiscoveredAgent): Agent {
+  return {
+    id: profile.id,
+    name: profile.name,
+    avatar: avatarOf(profile.name),
+    // ⚠️ 没有数据源 ⇒ 空字符串（不是编一句话）
+    preview: "",
+    // ⚠️ 没有数据源 ⇒ 不设（不编「在线」）
+    online: undefined,
+    // ⚠️ 真实状态：这个会话还没打开任何工作台
+    openTabs: [],
+    pinnedTabs: [],
+  };
+}
+
+/**
+ * 头像文字：取名字的**第一个字**（中文）或前两个字符（拉丁字母）。
+ *
+ * 为什么派生而不存：`id` 和 `name` 是唯一事实源，
+ * 头像只是它的**渲染**。存一份就等于给同一个东西开第二个事实源，
+ * 改名字时就会不同步。
+ */
+export function avatarOf(name: string): string {
+  if (!name) return "?";
+  // 中文/日文/韩文：取第一个字（"阿呆" → "阿"）
+  // 拉丁：取前两个字符（"er" → "er"）
+  const first = [...name][0];
+  if (/[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/.test(first)) {
+    return first;
+  }
+  return [...name].slice(0, 2).join("");
+}
 
 const byId = <T extends { id: string }>(xs: T[], id: string | null) =>
   id === null ? null : (xs.find((x) => x.id === id) ?? null);
@@ -146,7 +214,21 @@ export function deriveView(
   agents: Agent[],
   workbenches: Workbench[],
 ): View {
-  const agent = byId(agents, ui.activeAgentId) ?? agents[0];
+  const agent = byId(agents, ui.activeAgentId) ?? agents[0] ?? null;
+
+  // ⚠️ **没有 agent 是合法状态**（profiles 目录为空）。
+  //    这里返回一个「空视图」，让组件去显示空态 ——
+  //    绝不能掉进下面的 `agent.id`（那是 undefined 崩溃）。
+  if (agent === null) {
+    return {
+      agent: null,
+      tabs: [],
+      pinnedIds: [],
+      active: null,
+      blank: true,
+      collapsed: !ui.wbOpen,
+    };
+  }
 
   const openIds = ui.openTabs[agent.id] ?? [];
   const pinnedIds = (ui.pinnedTabs[agent.id] ?? []).filter((id) => openIds.includes(id));

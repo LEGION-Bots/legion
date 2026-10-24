@@ -172,6 +172,17 @@ for (const file of walk(SRC)) {
     // 纯调试日志（`log(...)` / `console.*`）不算 —— 但 `throw new Error` 算
     if (/\b(log|console\.\w+)\(/.test(code) && !/throw new Error/.test(code))
       continue;
+    // ⚠️ **多行调用**（2026-10-24 修）：上面那条只检查**当前行**，
+    // 所以这种写法的第二行会被误判成 UI 文案：
+    //
+    //     console.warn(
+    //       "字符串在这行",        ← 这行没有 `console.`，旧逻辑判它是 UI 文案
+    //     );
+    //
+    // 判据：上一行以 `console.xxx(` **结尾**（调用开了头还没收）⇒ 本行仍是日志内容。
+    // ⚠️ 只认「以调用开头结尾」这个形状（`console.warn(` 后面什么都没有），
+    //    不做括号配对 —— 那需要真解析器，代价不值得。
+    if (i > 0 && /\b(log|console\.\w+)\(\s*$/.test(lines[i - 1])) continue;
 
     const exempt =
       EXEMPT_RE.test(raw) ||

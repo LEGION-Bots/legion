@@ -18,31 +18,47 @@
  * 因为工作台实例属于会话，切会话要看到各自的那套。
  */
 
+import { ipc } from "$lib/ipc";
 import {
   deriveView,
   openCandidates,
   pinnedBadges,
+  toAgent,
   type Agent,
   type UiState,
   type Workbench,
 } from "./model";
-import { AGENTS, WORKBENCHES } from "./fixtures";
+import { WORKBENCHES } from "./fixtures";
 
 export function createWorkbenchStore() {
-  // ---- 原始状态（就这 5 个）----
-  let activeAgentId = $state<string>(AGENTS[0].id);
+  // ---- 原始状态 ----
+  /**
+   * ⭐ **真实的 agent 列表** —— 从 `~/.legion/profiles/` 扫出来的。
+   *
+   * ⚠️ 2026-10-24 之前这里是 `AGENTS`（fixtures 里写死的 3 个假 agent：
+   * 阿呆 / er / **小月**）。但真实 profiles 目录里**只有 adai 和 er** ——
+   * 也就是说界面在**编一个不存在的伙伴**。
+   *
+   * ⇒ 现在改成启动时 `loadAgents()` 真扫。
+   *
+   * 初始是**空数组**（还没扫）；`deriveView` 会返回 `agent: null`，
+   * 界面显示空态而不是崩掉。
+   */
+  let agents = $state<Agent[]>([]);
+  /** profiles 根目录 —— 显示出来，方便人确认「它在看哪儿」 */
+  let profilesRoot = $state<string>("");
+  /** 扫完了没（区分「还在扫」和「扫出来是空的」） */
+  let agentsLoaded = $state(false);
+  /** 扫失败的原因（为空 = 没失败） */
+  let agentsError = $state<string>("");
+
+  let activeAgentId = $state<string>("");
   let wbOpen = $state(true); // 右栏展开？
 
   // ⚠️ 用**不可变更新**（每次都换新对象）—— 避开「$effect 里读写同一个 $state」那个坑
-  let openTabs = $state<Record<string, string[]>>(
-    Object.fromEntries(AGENTS.map((a) => [a.id, [...a.openTabs]])),
-  );
-  let pinnedTabs = $state<Record<string, string[]>>(
-    Object.fromEntries(AGENTS.map((a) => [a.id, [...a.pinnedTabs]])),
-  );
-  let activeTabByAgent = $state<Record<string, string | null>>(
-    Object.fromEntries(AGENTS.map((a) => [a.id, a.openTabs[0] ?? null])),
-  );
+  let openTabs = $state<Record<string, string[]>>({});
+  let pinnedTabs = $state<Record<string, string[]>>({});
+  let activeTabByAgent = $state<Record<string, string | null>>({});
 
   // ---- 推导（全部来自 model.ts，不是在这里算的）----
   const ui = $derived<UiState>({
@@ -52,13 +68,42 @@ export function createWorkbenchStore() {
     pinnedTabs,
     activeTabByAgent,
   });
-  const view = $derived(deriveView(ui, AGENTS, WORKBENCHES));
+  const view = $derived(deriveView(ui, agents, WORKBENCHES));
 
-  const nameOf = (id: string) => AGENTS.find((a) => a.id === id)?.name ?? id;
+  const nameOf = (id: string) => agents.find((a) => a.id === id)?.name ?? id;
 
   // ---- 动作（组件只调这些）----
 
-  /** 切会话（点左栏会话行） */
+  /**
+   * ⭐ **真扫 profiles 目录**，拿真实 agent 列表。
+   *
+   * 调用时机：`App.svelte` 的 `onMount`（一次）。
+   *
+   * # 失败怎么办
+   *
+   * **不兜底造假数据** —— 记下错误，让界面显示「扫不出来：<原因>」。
+   * （判据：假数据比空界面危险，用户会以为那就是真实情况。）
+   */
+  async function loadAgents() {
+    try {
+      const r = await ipc.call("listAgents", {});
+      profilesRoot = r.root;
+      agents = r.agents.map(toAgent);
+      agentsLoaded = true;
+
+      // 选第一个（如果还没选过，或者选中的那个已经不存在了）
+      const stillThere = agents.some((a) => a.id === activeAgentId);
+      if (!stillThere) {
+        activeAgentId = agents[0]?.id ?? "";
+      }
+    } catch (e) {
+      // ⚠️ 明确记下来（不是静默吞掉）—— 界面会显示它
+      agentsError = e instanceof Error ? e.message : String(e);
+      agentsLoaded = true;
+    }
+  }
+
+  /** 切伙伴（点左栏那一行） */
   function selectAgent(id: string) {
     activeAgentId = id;
   }
@@ -131,8 +176,20 @@ export function createWorkbenchStore() {
   return {
     // 数据
     get agents(): Agent[] {
-      return AGENTS;
+      return agents;
     },
+    /** profiles 根目录（界面可显示，方便确认扫的是哪儿） */
+    get profilesRoot(): string {
+      return profilesRoot;
+    },
+    get agentsLoaded(): boolean {
+      return agentsLoaded;
+    },
+    /** 扫失败的原因（空 = 没失败） */
+    get agentsError(): string {
+      return agentsError;
+    },
+    loadAgents,
     get workbenches(): Workbench[] {
       return WORKBENCHES;
     },

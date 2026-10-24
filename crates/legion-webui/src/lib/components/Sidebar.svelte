@@ -24,12 +24,20 @@
    * ⚠️ 工作台图标**不在这里了**（范式修订）：工作台属于会话，
    * 入口在**会话内**（右侧工作台栏 / blank 欢迎页）。
    *
-   * ⚠️ **UI 上叫「会话」，模型上是「agent」** —— 不矛盾：
-   * 一个 agent = 永远同一个会话（见 `lib/ipc/contract.ts` 的 `Agent` 注释）。
+   * ⭐ **UI 文案叫「伙伴」，模型上是 `Agent`**（2026-10-24 煊改的，曾叫「会话」）。
+   *
+   * 为什么改：叫「会话」会让人以为一个 agent 能有多段会话（那是已否掉的误解：
+   * 一个 profile = 一个 agent = 永远同一个会话）。
+   * ⇒ **界面词和代码名不必一致**：界面说「伙伴」（人话），代码写 `Agent`（领域模型）。
+   *
+   * ⚠️ 这一列是**真扫 profiles 目录**来的（`store.loadAgents()`），
+   * 不再是夹具里的假 agent。⇒ 它**可以是空的**，也可以扫失败。
    */
   let {
     agents,
     activeId,
+    loaded,
+    error,
     onSelect,
     badgesOf,
     activeNav,
@@ -37,7 +45,12 @@
     onOpenAccount,
   }: {
     agents: Agent[];
-    activeId: string;
+    /** null = 还没选中任何伙伴（列表为空时） */
+    activeId: string | null;
+    /** 扫完了没（区分「还在扫」和「扫出来是空的」） */
+    loaded: boolean;
+    /** 扫失败的原因（空 = 没失败） */
+    error: string;
     onSelect: (id: string) => void;
     /** 会话行右侧的招牌：这个 agent **pin** 的工作台 badge */
     badgesOf: (a: Agent) => string[];
@@ -92,12 +105,27 @@
       {/each}
     </div>
 
-    <!-- ② 下：agent 会话列表 -->
+    <!-- ② 下：伙伴列表（真扫 profiles 目录） -->
     <div class="sec">
       <div class="sec-label">
-        {t().sessions.title}
-        <button class="sec-add" aria-label={t().sessions.newSession}>＋</button>
+        {t().partners.title}
+        <button class="sec-add" aria-label={t().partners.newPartner}>＋</button>
       </div>
+
+      <!-- ⚠️ 三种状态分开显示，**不能都画成"空列表"**：
+           还在扫 ≠ 扫出来是空的 ≠ 扫失败了。三者含义完全不同。 -->
+      {#if !loaded}
+        <p class="sec-note">{t().partners.loading}</p>
+      {:else if error}
+        <!-- ⚠️ 把错误原文显示出来（不是笼统的"加载失败"）—— 能直接看出哪里的问题 -->
+        <p class="sec-note err" title={error}>{t().partners.loadFailed}：{error}</p>
+      {:else if agents.length === 0}
+        <p class="sec-note">
+          {t().partners.empty}
+          <br />
+          <span class="hint">{t().partners.emptyHint}</span>
+        </p>
+      {/if}
 
       {#each agents as a (a.id)}
         <button
@@ -289,6 +317,28 @@
   .sec {
     display: flex;
     flex-direction: column;
+  }
+
+  /**
+   * ⚠️ 列表的三种非正常态（还在扫 / 扫失败 / 扫出来是空的）。
+   * 用**同一套样式**但内容不同 —— 因为它们的共同点是「这一列现在没有可点的行」，
+   * 区别在文字里说清。错误态额外上警告色（只有它需要人动手）。
+   */
+  .sec-note {
+    margin: 0;
+    padding: 8px 10px 10px;
+    font-size: var(--fs-meta);
+    line-height: 1.5;
+    color: var(--text-5);
+  }
+
+  .sec-note .hint {
+    font-size: var(--fs-meta);
+    opacity: 0.75;
+  }
+
+  .sec-note.err {
+    color: var(--warn, var(--text-4));
   }
 
   .sec-label {

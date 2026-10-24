@@ -62,10 +62,29 @@ export const zh = {
     pinnedWorkbench: "它 pin 的工作台",
   },
 
-  /** 会话列表 */
-  sessions: {
-    title: "会话",
-    newSession: "新建会话",
+  /**
+   * 伙伴列表（左栏那一列）
+   *
+   * ⭐ 2026-10-24 煊定：**UI 文案改叫「伙伴」**（曾叫「会话」）。
+   *
+   * 为什么改：agent 是**住户**，不是一段对话 —— 叫「会话」会让人以为
+   * 一个 agent 能有多段会话（那正是 D8 已经否掉的误解：
+   * 一个 profile = 一个 agent = 永远同一个会话）。
+   * 「伙伴」既说清了它的身份，也不会暗示「能开新的」。
+   *
+   * ⚠️ 但**内部名仍是 `Agent`**（`AgentList` / `agents`）——
+   * 界面词和代码名不必一致，代码名要跟领域模型对齐。
+   */
+  partners: {
+    title: "伙伴",
+    newPartner: "新建伙伴",
+    /** 列表为空时（profiles 目录里什么都没有） */
+    empty: "还没有伙伴",
+    emptyHint: "profiles 目录里没有扫到任何 agent",
+    /** 扫失败 */
+    loadFailed: "扫不到伙伴列表",
+    /** 还在扫 */
+    loading: "正在扫 profiles…",
   },
 
   /** 聊天区 */
@@ -74,7 +93,7 @@ export const zh = {
     placeholder: "说点什么…",
     attach: "附件",
     send: "发送",
-    noSelection: "未选择会话",
+    noSelection: "未选择伙伴",
     me: "我",
     toolRunning: "运行中…",
     /** 聊天头右边那两个按钮 */

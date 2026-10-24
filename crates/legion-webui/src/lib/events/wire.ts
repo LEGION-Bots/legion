@@ -34,7 +34,12 @@ export type WireDeps = {
   wb: {
     view: {
       blank: boolean;
-      agent: { id: string; name: string };
+      /**
+       * ⚠️ **可能是 `null`**（2026-10-24）：agent 列表改成真扫 profiles 目录了，
+       * 那个目录可以是空的。⇒ 下面每个用到它的 handler 都要自己判空，
+       * 不能假设"一定有当前伙伴"。
+       */
+      agent: { id: string; name: string } | null;
       collapsed: boolean;
       tabs: { id: string; name: string }[];
       active: { id: string; name: string } | null;
@@ -78,11 +83,12 @@ export function wireEvents(deps: WireDeps): () => void {
   // 选会话：改状态 + 拉历史（两件事，一个订阅者做完）
   offs.push(
     bus.on("agent/select", ({ agentId }) => {
-      const prev = wb.view.agent.id;
+      const prev = wb.view.agent?.id;
       if (agentId === prev) return;
       wb.selectAgent(agentId);
       // ⭐ 切走时释放**旧会话**的实例 DOM 引用（状态保留，切回来还在）
-      runtimes.releaseAgent(prev);
+      // ⚠️ `prev` 可能是 undefined（上一次没有任何伙伴）—— 那时没什么可释放的
+      if (prev) runtimes.releaseAgent(prev);
       void loadMessages(agentId);
     }),
   );
@@ -92,7 +98,9 @@ export function wireEvents(deps: WireDeps): () => void {
     bus.on("workbench/open", ({ workbenchId }) => {
       const name = nameOfWb(workbenchId);
       wb.openTab(workbenchId);
-      say(t().workbenchEvent.opened(name, wb.view.agent.name));
+      // ⚠️ 没有当前伙伴时不说这句话（说"打开了 X 给 undefined"是错的）
+      const who = wb.view.agent?.name;
+      if (who) say(t().workbenchEvent.opened(name, who));
     }),
   );
 
@@ -100,11 +108,13 @@ export function wireEvents(deps: WireDeps): () => void {
   offs.push(
     bus.on("workbench/close", ({ workbenchId }) => {
       const name = nameOfWb(workbenchId);
-      const agentId = wb.view.agent.id;
+      const cur = wb.view.agent;
+      // ⚠️ 没有当前伙伴 ⇒ 没有工作台实例挂在那儿，什么都不用做
+      if (!cur) return;
       wb.closeTab(workbenchId);
       // ⭐ 连同**运行态**一起关（不清的话 iframe 引用 + 连接一直挂着）
-      runtimes.close(agentId, workbenchId);
-      say(t().workbenchEvent.closed(name, wb.view.agent.name));
+      runtimes.close(cur.id, workbenchId);
+      say(t().workbenchEvent.closed(name, cur.name));
     }),
   );
 
@@ -154,7 +164,7 @@ export function wireEvents(deps: WireDeps): () => void {
    */
   offs.push(
     bus.on("workbench/say", ({ agentId, workbenchId, text }) => {
-      if (agentId !== wb.view.agent.id) {
+      if (agentId !== wb.view.agent?.id) {
         // 别的会话的实例在说话 —— 现在只有当前会话的 View 挂载着，
         // 理论上到不了这（防御 + 将来后台会话也能说话时的落点）。
         say(t().workbenchEvent.otherSession(wb.nameOf(agentId)));

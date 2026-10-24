@@ -97,18 +97,29 @@
   //    **永远不被调用**（等于没清理），TS 也报 "No overload matches this call"。
   //    正确写法：回调**同步** + 里面用 async IIFE 干异步活。
   onMount(() => {
-    // ⭐⚠️ **第一件事就设 agentId**（2026-10-24）—— 它是**同步可得**的
-    //    (`wb.view.agent` 是 store 初始值)，不该被下面任何一个 `await` 挡住。
-    //
-    //    踩过的坑：原来只在 `loadMessages()` 里设，而 `loadMessages` 位于
-    //    `await registerDemoServers()` 之后 —— 那个 demo 注册一失败（#24 契约错位），
-    //    `loadMessages` 就永远不执行 ⇒ `agentId` 一直是空
-    //    ⇒ 用户发消息时静默丢弃（只在 console 里一行红字）。
-    //
-    //    判据：**关键状态别挂在非关键路径的后面。**
-    chat.setAgent(wb.view.agent.id);
-
     void (async () => {
+      // ⭐⭐ **第一件事：真扫 profiles 目录**（2026-10-24 改）
+      //
+      // ⚠️ 这跟「关键状态别挂在非关键路径后面」是同一条判据的**两次应用**：
+      //     上一次（同一天早些）是为了不让 `registerDemoServers` 挡住 agentId；
+      //     这次是**agentId 的来源本身变成了异步** —— 列表要靠扫目录才知道。
+      //
+      // 所以正确的顺序是：**先拿到 agent，再设 agentId**。
+      // `loadAgents` 内部自己吞错误（记在 `wb.agentsError`），不会抛。
+      await wb.loadAgents();
+      // ⚠️ 扫出来是空的（profiles 目录没东西）⇒ 没有 agent 可设，如实留空。
+      //    界面会显示空态（Sidebar），主体区给「没有伙伴」提示。
+      const first = wb.view.agent;
+      if (first) chat.setAgent(first.id);
+
+      // ⚠️ 没有 agent 时，下面这些**没意义**（聊天没有对话对象、demo server 无所谓）。
+      //    直接 return —— 不是"跳过就算"，是"这个状态下不该做"。
+      if (!first) {
+        console.warn(
+          "[legion] 没有扫到任何 agent（profiles 目录是空的？）—— 跳过聊天初始化",
+        );
+        return;
+      }
       // ⭐ 接线：事件 → 各域（**唯一**一处知道"谁关心什么**）
       const runtimes = getWorkbenchRuntimes();
       unwire = wireEvents({ bus, chat, wb, say, loadMessages, runtimes });
@@ -152,7 +163,9 @@
       }
 
       await chat.connect();
-      await loadMessages(wb.view.agent.id);
+      // ⚠️ 重新读一次 view（上面那些 await 可能已经改过 activeAgentId）
+      const cur = wb.view.agent;
+      if (cur) await loadMessages(cur.id);
 
       // ---- 工作台来的信号 → 转成领域事件（宿主只 emit，不认识任何 store）----
       //
@@ -257,7 +270,9 @@
 <AppShell>
   <Sidebar
     agents={wb.agents}
-    activeId={view.agent.id}
+    activeId={view.agent?.id ?? null}
+    loaded={wb.agentsLoaded}
+    error={wb.agentsError}
     onSelect={(id) => bus.emit({ type: "agent/select", agentId: id })}
     badgesOf={wb.badgesOf}
     activeNav={shell.activeNav}
@@ -338,8 +353,31 @@
   {:else}
     <!-- ⭐⭐ 右侧：**一张浮起的 card**，内部左右两栏（聊天 + 工作台） -->
     <div class="stage" class:collapsed={view.collapsed} data-testid="stage">
+      <!-- ⚠️ 没有 agent（profiles 目录空 / 扫失败）⇒ **不渲染聊天区**。
+           编一个假 agent 让界面「看起来完整」是最坏的选择：
+           用户会对着一个不存在的伙伴说话。 -->
+      {#if !view.agent}
+        <div class="no-agent" data-testid="no-agent">
+          {#if wb.agentsError}
+            <p class="na-title">{t().partners.loadFailed}</p>
+            <p class="na-hint">{wb.agentsError}</p>
+          {:else if !wb.agentsLoaded}
+            <p class="na-title">{t().partners.loading}</p>
+          {:else}
+            <p class="na-title">{t().partners.empty}</p>
+            <p class="na-hint">
+              {t().partners.emptyHint}
+              {#if wb.profilesRoot}<code>{wb.profilesRoot}</code>{/if}
+            </p>
+          {/if}
+        </div>
+      {:else}
+      <!-- Svelte 5 的模板里，类型收窄**不跨嵌套 `{#if}`** ——
+           后面 `{#if !view.collapsed}` 里的 `view.agent.id` 仍然会被判定为可能 null。
+           `{@const}` 把它固定成非空值，一次收窄管到底。 -->
+      {@const agent = view.agent}
       <ChatPane
-        agent={view.agent}
+        agent={agent}
         messages={chat.messages}
         onSend={(text) => bus.emit({ type: "chat/send", text, source: "user" })}
         panelOpen={!view.collapsed}
@@ -349,7 +387,7 @@
       <!-- 收起 = 不渲染（聊天区自然撑满） -->
       {#if !view.collapsed}
         <WorkbenchPane
-          agentId={view.agent.id}
+          agentId={agent.id}
           tabs={view.tabs}
           active={view.active}
           pinnedIds={view.pinnedIds}
@@ -362,11 +400,12 @@
           onAsk={(text) =>
             bus.emit({
               type: "workbench/say",
-              agentId: view.agent.id,
+              agentId: agent.id,
               workbenchId: view.active?.id ?? "",
               text,
             })}
         />
+      {/if}
       {/if}
     </div>
   {/if}
@@ -396,6 +435,43 @@
   /* ⭐⭐ 右侧 stage —— **一张浮起的 card**（v6 的视觉语言：左栏平 / 右侧浮）。
      内部左右两栏（聊天 + 工作台）共用这一个背景 + 圆角 + 阴影，
      只靠一条分隔线分栏 ⇒ 看起来是**同一张 card**。 */
+  /**
+   * ⚠️ **没有伙伴**时的整块空态（profiles 目录空 / 扫失败）。
+   *
+   * 刻意不做成"看起来像聊天界面"的样子 —— 那会让人以为可以发消息。
+   * 就是一块**说明**：为什么这里没有东西、该去哪看。
+   */
+  .no-agent {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 32px;
+    text-align: center;
+    color: var(--text-5);
+  }
+
+  .no-agent .na-title {
+    margin: 0;
+    font-size: var(--fs-body);
+    color: var(--text-4);
+  }
+
+  .no-agent .na-hint {
+    margin: 0;
+    font-size: var(--fs-meta);
+    line-height: 1.6;
+    max-width: 42ch;
+  }
+
+  .no-agent code {
+    font-family: var(--font-mono, monospace);
+    font-size: var(--fs-meta);
+    opacity: 0.85;
+  }
+
   .stage {
     flex: 1;
     min-width: 0;

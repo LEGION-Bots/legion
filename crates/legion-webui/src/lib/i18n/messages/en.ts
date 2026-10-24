@@ -45,9 +45,13 @@ export const en: Messages = {
     pinnedWorkbench: "Its pinned workbench",
   },
 
-  sessions: {
-    title: "Sessions",
-    newSession: "New session",
+  partners: {
+    title: "Partners",
+    newPartner: "New partner",
+    empty: "No partners yet",
+    emptyHint: "Nothing found in the profiles directory",
+    loadFailed: "Couldn't load partners",
+    loading: "Scanning profiles…",
   },
 
   chat: {
@@ -55,7 +59,7 @@ export const en: Messages = {
     placeholder: "Say something…",
     attach: "Attach",
     send: "Send",
-    noSelection: "No session selected",
+    noSelection: "No partner selected",
     me: "Me",
     toolRunning: "Running…",
     more: "More",

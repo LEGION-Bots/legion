@@ -53,7 +53,14 @@
     {#if agent}
       <span class="av-sm">{agent.avatar}</span>
       <span class="chat-title">{agent.name}</span>
-      <span class="chat-sub">{agent.online ? t().agent.online : t().agent.offline}</span>
+      <!-- ⚠️ **三态**，不是二态（2026-10-24）：
+           真扫 profile 拿到的 `online` 是 `undefined` —— **我们不知道它在线否**。
+           这时**什么都不显示**，而不是显示"离线"。
+           （编一个"离线"跟编一个"在线"一样是假的，而且更容易误导：
+             用户会以为 agent 真的掉线了。） -->
+      {#if agent.online !== undefined}
+        <span class="chat-sub">{agent.online ? t().agent.online : t().agent.offline}</span>
+      {/if}
     {:else}
       <span class="chat-title muted">{t().chat.noSelection}</span>
     {/if}

@@ -1,0 +1,118 @@
+/**
+ * **真实 profile → 界面 Agent** 的单测。
+ *
+ * # 这组测试守的不是"功能能跑"，而是一条**诚实纪律**
+ *
+ * 从前伙伴列表来自写死的夹具（3 个假 agent，其中「小月」磁盘上根本不存在）。
+ * 现在改成真扫 `~/.legion/profiles/`。⇒ 界面上每一项都必须能指回一个真实目录。
+ *
+ * ⚠️ 而"诚实"这件事**很容易在后续改动里被悄悄破坏**：
+ * 有人为了让界面好看，往 `toAgent` 里加一句 `preview: "（示例）"`、
+ * 或者 `online: true` —— 编译通过、测试全绿、界面更好看，
+ * 但那就是**又开始编了**。
+ *
+ * ⇒ 下面几条测试就拿"缺数据源时必须留空"钉住它。
+ */
+
+import { describe, expect, it } from "vitest";
+import { avatarOf, deriveView, toAgent, type Agent, type UiState } from "./model";
+import type { DiscoveredAgent } from "$lib/ipc/contract";
+
+const profile = (over: Partial<DiscoveredAgent> = {}): DiscoveredAgent => ({
+  id: "adai",
+  name: "阿呆",
+  home: "/Users/x/.legion/profiles/adai",
+  ...over,
+});
+
+describe("toAgent —— 真实 profile 转界面对象", () => {
+  it("id / name 原样带过来（不做任何改写）", () => {
+    const a = toAgent(profile({ id: "er", name: "er" }));
+    expect(a.id).toBe("er");
+    expect(a.name).toBe("er");
+  });
+
+  it("⚠️ preview 必须空 —— 聊天记录存储还没做（#29），没有数据源", () => {
+    const a = toAgent(profile({ id: "er", name: "er" }));
+    expect(a.preview).toBe("");
+  });
+
+  it("⚠️ online 必须是 undefined（不知道），不能编成 true 或 false", () => {
+    // 这是本文件最重要的一条：
+    // 编 `true` 会让界面显示「在线」；编 `false` 会显示「离线」。
+    // **两个都是假的**，而后者更危险 —— 用户会去排查一个不存在的问题。
+    const a = toAgent(profile());
+    expect(a.online).toBeUndefined();
+  });
+
+  it("openTabs / pinnedTabs 都是空的（真的还没开任何工作台）", () => {
+    const a = toAgent(profile());
+    expect(a.openTabs).toEqual([]);
+    expect(a.pinnedTabs).toEqual([]);
+  });
+
+  it("⚠️ 不认识的字段就是没有 —— 不许从 home 之类的地方猜", () => {
+    const a = toAgent(profile({ home: "/a/b/c/an-agent" }));
+    // 只给三个字段，就别指望变出别的
+    expect(Object.keys(a).sort()).toEqual(
+      ["avatar", "id", "name", "online", "openTabs", "pinnedTabs", "preview"].sort(),
+    );
+  });
+});
+
+describe("avatarOf —— 头像文字是从 name 派生的（不是存的）", () => {
+  it("中文取第一个字", () => {
+    expect(avatarOf("阿呆")).toBe("阿");
+    expect(avatarOf("小月")).toBe("小");
+  });
+
+  it("拉丁字母取前两个字符", () => {
+    expect(avatarOf("er")).toBe("er");
+    expect(avatarOf("tckm.dai")).toBe("tc");
+  });
+
+  it("空名字给个兜底（不会渲染成空白）", () => {
+    expect(avatarOf("")).toBe("?");
+  });
+
+  it("单字名字就是它自己", () => {
+    expect(avatarOf("煊")).toBe("煊");
+  });
+});
+
+describe("⚠️ 没有 agent 时 deriveView 不许崩", () => {
+  const ui = (p: Partial<UiState> = {}): UiState => ({
+    activeAgentId: "",
+    wbOpen: true,
+    openTabs: {},
+    pinnedTabs: {},
+    activeTabByAgent: {},
+    ...p,
+  });
+
+  it("agent 列表为空 ⇒ 返回 agent: null（而不是 undefined 崩掉）", () => {
+    // 真实场景：新装的机器，`~/.legion/profiles/` 还没建
+    const v = deriveView(ui(), [], []);
+    expect(v.agent).toBeNull();
+    expect(v.tabs).toEqual([]);
+    expect(v.active).toBeNull();
+    expect(v.blank).toBe(true);
+  });
+
+  it("activeAgentId 指向一个不存在的 agent ⇒ 回落到第一个", () => {
+    const agents: Agent[] = [
+      { id: "adai", name: "阿呆", avatar: "阿", preview: "", openTabs: [], pinnedTabs: [] },
+    ];
+    const v = deriveView(ui({ activeAgentId: "已经删掉的" }), agents, []);
+    expect(v.agent?.id).toBe("adai");
+  });
+
+  it("有 agent 但没开工作台 ⇒ blank（右侧欢迎页），不是 null", () => {
+    const agents: Agent[] = [
+      { id: "adai", name: "阿呆", avatar: "阿", preview: "", openTabs: [], pinnedTabs: [] },
+    ];
+    const v = deriveView(ui({ activeAgentId: "adai" }), agents, []);
+    expect(v.agent?.id).toBe("adai");
+    expect(v.blank).toBe(true);
+  });
+});
