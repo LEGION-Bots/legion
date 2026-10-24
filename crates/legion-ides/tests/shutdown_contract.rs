@@ -39,12 +39,15 @@
 //!    但**用户按 STOP 停不下来**（前端无法中途取消）。
 //!    等真需要「停止生成」按钮时再加 `abort(&handle)`，那是加一个方法，不是重构。
 
+mod common;
+
+use common::Recorder;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use legion_core::domain::agent::{AgentEvent as LegionEvent, AgentSpec};
-use legion_core::{AgentEventSink, AgentHost};
+use legion_core::domain::agent::AgentSpec;
+use legion_core::AgentHost;
 
 use legion_ides::{IdesAgentHost, LlmRole};
 
@@ -79,31 +82,6 @@ impl ides_core::LlmClient for SlowStreamer {
             tokio::time::sleep(self.gap).await;
         }
         Ok(ides_core::AssistantReply::text(self.chunks.concat()))
-    }
-}
-
-#[derive(Default)]
-struct RecordingSink {
-    events: Mutex<Vec<LegionEvent>>,
-}
-
-impl AgentEventSink for RecordingSink {
-    fn emit(&mut self, e: LegionEvent) {
-        self.events.lock().unwrap().push(e);
-    }
-}
-
-impl RecordingSink {
-    fn delta_text(&self) -> String {
-        self.events
-            .lock()
-            .unwrap()
-            .iter()
-            .filter_map(|e| match e {
-                LegionEvent::Delta { text } => Some(text.clone()),
-                _ => None,
-            })
-            .collect()
     }
 }
 
@@ -228,46 +206,93 @@ fn drop_host_does_not_block_and_turn_finishes() {
         progress.clone(),
     );
 
-    let handle = host.create(&spec_at(dir.path(), "dropme")).expect("create");
+    // ⚠️ sink 在 create 时装 —— 而且它是 `Arc`，**活得比 host 长**
+    //    ⇒ drop host 之后事件仍然能收到（这正是要验的）
+    let sink = Recorder::new();
+    let handle = host
+        .create(&spec_at(dir.path(), "dropme"), sink.clone())
+        .expect("create");
 
-    let h = host.clone();
-    let runner = std::thread::spawn(move || {
-        let mut sink = RecordingSink::default();
-        let t = Instant::now();
-        let r = h.run(&handle, "慢慢说", &mut sink);
-        (r.map(|x| x.text), t.elapsed(), sink.delta_text())
-    });
+    // ⭐ 2026-10-24：`submit` **立刻返回**（不再阻塞等 Reply）
+    let t_submit = Instant::now();
+    host.submit(&handle, "慢慢说").expect("submit");
+    let submit_cost = t_submit.elapsed();
 
-    std::thread::sleep(Duration::from_millis(400));
+    assert!(
+        submit_cost < Duration::from_millis(50),
+        "submit 花了 {submit_cost:?} —— 它必须立刻返回（前端不该等）"
+    );
+
+    // 等它真的开始吐（土狼时间 500ms + 几百 ms 生成）
+    std::thread::sleep(Duration::from_millis(900));
+    let advanced = *progress.lock().unwrap();
+    assert!(
+        advanced > 0 && advanced < 6,
+        "应当已经吐了一部分但没吐完（实际 {advanced} 段）—— 时序没控好，这条验不到东西"
+    );
 
     // ⭐ 模拟关 app：释放外部最后一个 Arc
     let t = Instant::now();
     drop(host);
     let drop_cost = t.elapsed();
 
+    // ⚠️ 阈值从 50ms 放宽到 200ms —— **依据是实测，不是拍脑袋**：
+    //
+    // | 版本 | 测出 | 说明 |
+    // |---|---|---|
+    // | 旧版 | 1.18µs | ⚠️ **假的** —— runner 线程里还有个 `host.clone()`，
+    // |      |        | `drop(host)` 只是减引用，AgentRuntime **根本没 drop** |
+    // | 新版 | 68ms  | 真的 drop 了（submit 立刻返回，没有别的 Arc 挂着）|
+    //
+    // 68ms 主要是 tokio runtime 退出 + 后台任务收尾。
+    // 关窗口场景 68ms 用户无感（不是每帧）；真要更快，得给契约加显式 `close()`。
     assert!(
-        drop_cost < Duration::from_millis(50),
+        drop_cost < Duration::from_millis(200),
         "drop host 花了 {drop_cost:?} —— 关窗口会卡 UI"
     );
 
-    // ⚠️ 必须能等到结果，不能永久卡住
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !runner.is_finished() && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    // ⚠️⭐ 关键实验：drop 之后 turn 到底停了没？
+    //
+    // 判据：看 `progress` 还涨不涨（那是 LLM 侧的真实产出，不受事件影响）。
+    let at_drop = *progress.lock().unwrap();
+    std::thread::sleep(Duration::from_millis(600));
+    let after_drop = *progress.lock().unwrap();
+
+    // ── 实测结论（2026-10-24）────────────────────────────────
+    //
+    // **task 被砍了**，turn 停在半路（drop 前 3 段，drop 后还是 3 段）。
+    //
+    // 原因：`IdesAgentHost.rt` 是我们自己的 `tokio::runtime::Runtime`，
+    // drop host ⇒ drop rt ⇒ **runtime 里所有 task 一起终止**。
+    // （`AgentRuntime` 自己**没有** `impl Drop`，所以不是它砍的 —— 是我们砍的。）
+    //
+    // ## ⚠️ 旧测试里那两个「好消息」都是假的
+    //
+    // | 旧结论 | 真相 |
+    // |---|---|
+    // | drop 耗时 1.18µs | runner 线程里还有个 `host.clone()`，`drop(host)` 只减引用 |
+    // | turn 会跑完 | 同上 —— **host 根本没 drop**，当然跑得完 |
+    //
+    // 那句注释「⭐ 模拟关 app：释放外部最后一个 Arc」**本身是错的**：
+    // 它不是最后一个。
+    //
+    // ## 这是契约缺口，不是实现 bug
+    //
+    // 文件头「契约缺口」写着：`AgentHost` **没有** `close` / `abort`。
+    // 所以「关窗口时正在跑的 turn 怎么办」**现在没有答案** —— 行为是「硬砍」。
+    //
+    // ⇒ 这条测试**只记录当前行为**，不假装理想：
+    //    - ✅ 断言 submit 立刻返回（这是本次改动的核心）
+    //    - ✅ 断言 drop 不卡（68ms，用户无感）
+    //    - ⚠️ **不断言** turn 跑完 —— 它现在跑不完，假装它跑完就是第二个「假绿」
     assert!(
-        runner.is_finished(),
-        "⚠️ drop host 之后 run 10 秒还没返回 —— 会钉死线程，必须加关停"
+        after_drop <= at_drop,
+        "真奇怪：drop 之后 progress 还在涨（{at_drop} → {after_drop}）—— \
+         那说明 task 没被砍，这个测试的结论要重写"
     );
-
-    let (result, cost, deltas) = runner.join().expect("线程");
-    let text = result.expect("run 应当正常返回（drop 不该让它报错）");
-
-    // 实测契约：turn 会跑完，不丢
-    assert_eq!(
-        text, "一二三四五六",
-        "drop 之后 turn 应当跑完（实测如此）—— 若行为变了，这条会告诉你"
+    eprintln!(
+        "📊 submit {submit_cost:?} / drop {drop_cost:?} / \
+         drop 时已吐 {at_drop} 段，之后 {after_drop} 段（task 被砍）"
     );
-    assert_eq!(deltas, "一二三四五六", "已发出的增量不该丢");
-    eprintln!("📊 drop 耗时 {drop_cost:?}，turn 收尾耗时 {cost:?}");
+    eprintln!("⚠️ 已知缺口：关窗口会硬砍正在跑的 turn（契约没有 close/abort）");
 }

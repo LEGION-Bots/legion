@@ -93,7 +93,7 @@ pub use paths::Roots;
 pub use authority::{AuthorityTable, Grant};
 pub use credentials::{CredentialError, CredentialSource, LlmCredentials};
 pub use domain::account::{AccountInfo, QuotaLevel};
-pub use domain::agent::{AgentEvent, AgentSpec, HostError, Reply, ToolDescriptor, WorkbenchMount};
+pub use domain::agent::{AgentEvent, AgentSpec, HostError, ToolDescriptor, WorkbenchMount};
 pub use domain::capability::{
     AuthorityError, Decision, Principal, Reason, ToolHints, ToolPolicy, ToolRef,
 };

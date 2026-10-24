@@ -2,98 +2,130 @@
 //!
 //! # 这个文件在干什么（一句话）
 //!
-//! 把 ides-core 的「**异步 + `&self` sink + 流式**」翻译成 legion 契约的
-//! 「**同步阻塞 + `&mut` sink + 返回终态**」。
+//! 把 ides-core 的事件翻译成 legion 的事件，**一路直通，不挡道**。
 //!
-//! # 三处形状冲突，各自的解法
+//! # ⚠️ 2026-10-24 大改：从「同步桥接」改成「事件直通」
 //!
-//! | | legion 契约 | ides-core | 怎么接 |
+//! ## 旧版怎么做的（已经删掉，留着当反面教材）
+//!
+//! | | legion 契约（旧） | ides-core | 旧版怎么接 |
 //! |---|---|---|---|
-//! | 同步性 | `run()` **同步阻塞** | `Agent::run()` 是 `async` | 自有 tokio runtime 做桥 |
-//! | sink 可变性 | `&mut dyn` | `&self`（要 `Send + Sync`） | 事件走 channel，回到调用线程再 `emit` |
-//! | 终态 | 返回值 | `TurnOutcome` | 翻译成 `Reply` |
+//! | 同步性 | `run()` **同步阻塞** | `Agent::run()` 是 `async` | 自有 tokio runtime + channel 桥 |
+//! | sink 可变性 | `&mut dyn` | `&self` + `Send + Sync` | 事件走 channel，回到调用线程再 emit |
+//! | 终态 | 返回值 `Reply` | `TurnOutcome` | 翻译成 Reply 返回 |
 //!
-//! ## ⚠️ 为什么不把 sink 直接塞给 ides-core
+//! 那版还专门造了一个「电话总机」`Emitter`（`Mutex<Option<Sender>>`，
+//! 每次 `run` 换投递口），以及一整套 `Bridged` 中间枚举、`rt.spawn` + `rx.recv()`。
 //!
-//! 因为两侧对它**可变性的要求是相反的**：
+//! ## 为什么删（煊一句话点破）
 //!
-//! - legion：`emit(&mut self, …)` —— 单线程顺序调用，`&mut` 够用且最省
-//! - ides：`emit(&self, …)` + `Send + Sync` —— 因为工具可能并发执行，
-//!   回调会在多个线程上同时发生
+//! > webui 发消息 → agent run → ides-core runtime submit，**不需要阻塞**，
+//! > 因为我们**不需要等 turn end** —— agent runtime 是事件驱动的。
 //!
-//! `&mut dyn AgentEventSink` **不是 `Send`** ⇒ 它**物理上**进不了 ides 的 sink。
-//! 所以只能「ides 侧往 channel 里扔，legion 侧在调用线程收回来再 emit」。
+//! 核对上游后确认：
+//! - `AgentRuntime::submit` 文档原文：「**立刻返回，不等回复**」
+//! - `ides_core::event::EventSink: Send + Sync`，`emit(&self, …)`
+//! - 事件出口在 `Agent::with_event_sink` 装**一次**（builder）
 //!
-//! ⚠️ 这不是绕路，这是**两侧并发模型不同的必然结果**。
-//! 硬要把 legion 的 sink 改成 `&self + Send + Sync`，等于让契约去迁就实现 —— 方向反了。
+//! ⇒ **上游本来就是「投完就走、事件自己流」**，是我们的契约把它压成了同步阻塞。
 //!
-//! ## ⚠️ 一个必须知道的代价：流式是「跨线程转手」的
+//! ⚠️ 旧注释里那句「硬要把 legion 的 sink 改成 `&self + Send + Sync`，
+//! 等于让契约去迁就实现 —— 方向反了」**是错的**：
+//! 方向恰恰相反 —— `&mut` 才是迁就，因为前端和上游**都是事件驱动的**。
 //!
-//! 增量从 runtime 线程发出 → channel → 调用线程 emit。
-//! 每条增量多一次线程间传递。**不用锁、不阻塞生产者**（无界 channel），
-//! 但**消费者（调用线程）如果慢，事件会堆在内存里** —— 这是有意的取舍：
-//! 宁可堆着，也不要让 LLM 的输出被 UI 拖慢。
+//! ## 现在（直通）
+//!
+//! ```text
+//! webui ──submit()──> AgentRuntime::submit(Input::user)   ← 立刻返回
+//!                            │
+//!                       consume_loop
+//!                            │
+//!                       Agent::with_event_sink  ──Arc<dyn EventSink>──┐
+//!                            │                                      │
+//!                      Emitter（本文件） ◄───────────────────────────┘
+//!                            │ 翻译 ides 事件 → legion 事件
+//!                            ▼
+//!                      Arc<dyn AgentEventSink>  ← create 时装的那个（壳给的）
+//!                            │
+//!                      app.emit("agent:stream")
+//! ```
+//!
+//! **零 channel、零阻塞、零额外线程**（runtime 本来就要有）。
+//!
+//! # 一个仍然存在的翻译差异
+//!
+//! `DeltaSink::on_content(text)` **不带 `turn_id`** —— 只能靠最近一次
+//! `TurnStart` 记下当前 turn，用它拼 `message_id`。这是上游形状决定的，
+//! 不是我们偷懒（见 [`Emitter::current_turn`]）。
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use ides_core::Agent;
-use legion_core::domain::agent::{AgentEvent as LegionEvent, AgentSpec, HostError, Reply};
+use ides_core::nc::Input;
+use ides_core::AgentRuntime;
+use legion_core::domain::agent::{AgentEvent as LegionEvent, AgentSpec, HostError};
 use legion_core::{AgentEventSink, AgentHost};
 
 use crate::assembly::{assemble_streaming, memory_db_path, open_memory, LlmRole};
 
-/// 从 ides 侧冒出来、要转给 legion 的东西。
+/// 挂到 ides agent 上的**翻译官**（ides 事件 → legion 事件）。
 ///
-/// ⚠️ `Done` **也走 channel** —— 这是刻意的：
-/// 如果终态走另一条路（比如 oneshot），调用线程就得同时等两个通道，
-/// 一旦其中一条永远不来，就会**卡死**。让终态走同一条流，
-/// 「收到 Done 就结束」是个**单调**的判据，不会歧义。
-enum Bridged {
-    Delta(String),
-    ToolCall { name: String, args: String },
-    ToolResult { name: String, result: String },
-    Done(Result<ides_core::TurnOutcome, String>),
-}
-
-/// 挂到 ides agent 上的**固定** sink —— 它活得比一次 `run` 长。
+/// # ⚠️ 2026-10-24：不再是「电话总机」
 ///
-/// ## ⚠️ 为什么需要「可替换的投递口」
+/// 旧版持有 `Mutex<Option<Sender>>`，每次 `run` 换投递口 —— 因为那时 legion 的
+/// sink 是**每次调用传进来**的。现在 sink 在 `create` 时装、跟 agent 同生命周期，
+/// **投递口不需要换**，那层 Mutex 连同 `Bridged` 中间枚举一起删了。
 ///
-/// ides 用 builder 模式装 sink（`with_delta_sink(self) -> Self`），
-/// **只能在 `create` 时装一次**；而 legion 的 `sink` 是**每次 `run` 传进来的**。
-///
-/// ⇒ 这里做一个长期存在的壳，里面那个 `Sender` 每次 `run` 时换掉。
-///
-/// （很像电话总机：线路是固定的，每次接哪个分机可以换。）
+/// ⇒ 它现在只做一件事：**翻译 + 直接转发**。
 struct Emitter {
-    tx: Mutex<Option<std::sync::mpsc::Sender<Bridged>>>,
+    /// agent 标识 —— 用来拼 `message_id`。
+    ///
+    /// ⚠️ `turn_id` 是**实例内**自增的（不是全局），所以必须拼上 agent id，
+    /// 否则两个 agent 的 `#1` 会撞。`tests/host_contract.rs` 验过这条。
+    agent_id: String,
+    /// 壳给的事件出口（`create` 时装进来）。
+    ///
+    /// ⚠️ 它是 `Arc<dyn AgentEventSink>`（`Send + Sync`）—— 所以可以**直接**
+    /// 从 runtime 的任意线程调到壳里，不需要 channel 转运。
+    sink: Arc<dyn AgentEventSink>,
+    /// 最近一次 `TurnStart` 的 turn_id。
+    ///
+    /// ⚠️ **为什么需要这个状态**：`DeltaSink::on_content(text)` **只给文本，
+    /// 不给 turn_id** —— 而上游保证 `TurnStart` 在本次 turn 的所有增量之前发出，
+    /// 所以「记住最近一次的 turn_id」就够用。
+    ///
+    /// （这是上游形状的产物，不是我们偷懒。等 `on_content` 带 turn_id 就能删。）
+    current_turn: AtomicU64,
 }
 
 impl Emitter {
-    fn new() -> Self {
+    fn new(agent_id: impl Into<String>, sink: Arc<dyn AgentEventSink>) -> Self {
         Self {
-            tx: Mutex::new(None),
+            agent_id: agent_id.into(),
+            sink,
+            current_turn: AtomicU64::new(0),
         }
     }
 
-    /// 设上本次 `run` 的投递口；`None` = 收工（之后的增量直接丢）。
-    fn set(&self, tx: Option<std::sync::mpsc::Sender<Bridged>>) {
-        *self.tx.lock().unwrap_or_else(|e| e.into_inner()) = tx;
+    /// `message_id` = `"{agent_id}#{turn_id}"`。
+    fn mid(&self, turn_id: u64) -> String {
+        format!("{}#{}", self.agent_id, turn_id)
     }
 
-    fn send(&self, item: Bridged) {
-        let guard = self.tx.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(tx) = guard.as_ref() {
-            // 发送失败 = 调用方已经不听了（比如 panic）⇒ 丢掉，不报错。
-            let _ = tx.send(item);
-        }
+    fn send(&self, ev: LegionEvent) {
+        self.sink.emit(ev);
     }
 }
 
 impl ides_core::DeltaSink for Emitter {
     fn on_content(&self, text: &str) {
-        self.send(Bridged::Delta(text.to_string()));
+        // 读当前 turn（`TurnStart` 一定已经先到过）
+        let turn = self.current_turn.load(Ordering::Relaxed);
+        self.send(LegionEvent::Delta {
+            message_id: self.mid(turn),
+            text: text.to_string(),
+        });
     }
     // on_reasoning 用默认空实现：legion 的 AgentEvent 里没有「思维链」这一档。
     // ⚠️ 将来要显示 thinking，是**给 legion 契约加变体**，不是在这里偷偷塞。
@@ -103,17 +135,57 @@ impl ides_core::event::EventSink for Emitter {
     fn emit(&self, event: ides_core::event::AgentEvent) {
         use ides_core::event::AgentEvent as E;
         match event {
-            E::ToolStart { name, args, .. } => {
-                self.send(Bridged::ToolCall { name, args });
+            E::TurnStart { turn_id, .. } => {
+                // ⚠️ 先记下来 —— 后面的 `on_content` 要靠它拼 message_id
+                self.current_turn.store(turn_id, Ordering::Relaxed);
+                self.send(LegionEvent::Start {
+                    message_id: self.mid(turn_id),
+                });
             }
-            E::ToolComplete { name, result, .. } => {
-                self.send(Bridged::ToolResult { name, result });
+            E::ToolStart {
+                turn_id,
+                call_id,
+                name,
+                args,
+            } => {
+                self.send(LegionEvent::ToolCall {
+                    message_id: self.mid(turn_id),
+                    call_id,
+                    name,
+                    args,
+                });
             }
-            // ⚠️ 以下都是**有意丢弃**的，因为 legion 契约里没有对应变体：
-            //    TurnStart / Done / Error  → 终态走 `run` 的返回值
-            //    IterStart                 → legion 不区分 iter 层
-            //    其余                        → 同上
-            // 这不是「漏了」，是**契约只认三样**。要加就改契约，别在这里塞。
+            E::ToolComplete {
+                turn_id,
+                call_id,
+                name,
+                result,
+                ..
+            } => {
+                self.send(LegionEvent::ToolResult {
+                    message_id: self.mid(turn_id),
+                    call_id,
+                    name,
+                    result,
+                });
+            }
+            E::Done { turn_id, .. } => {
+                // ⚠️ **不转发 `text`** —— 它已经逐字经 `Delta` 流过了。
+                //    前端契约的 `done` 只带 messageId；再发一遍全文 = 前端渲染两遍。
+                self.send(LegionEvent::Done {
+                    message_id: self.mid(turn_id),
+                });
+            }
+            E::Error { turn_id, message } => {
+                self.send(LegionEvent::Error {
+                    message_id: self.mid(turn_id),
+                    detail: message,
+                });
+            }
+            // ⚠️ 有意丢弃的：
+            //    IterStart / IterDone → legion 契约不区分 iter 层（一次 turn = 一条消息）
+            //    其余变体              → 同上
+            // 这不是「漏了」—— 要加就在 legion 契约里加**变体**，别在这里偷偷塞。
             _ => {}
         }
     }
@@ -126,15 +198,27 @@ struct Entry {
     /// ⚠️ 存下来是为了**检测重复**：两个 agent 用同一个 home 会抢 `memory.redb`
     /// 的文件锁。`spec` 本身传完就没留，所以得自己记一份。
     home: std::path::PathBuf,
-    agent: Arc<Agent>,
-    emitter: Arc<Emitter>,
-    /// 后台维护循环（记忆提炼）。
+    // ⚠️ 这里**不存** `Emitter` —— 它已经被 ides-core 持有
+    //    （`Agent::with_event_sink(Arc<dyn EventSink>)`），agent 活着它就活着。
+    //    存第二份 = 两个地方持有同一个投递口，将来想换就不知道该换哪个。
+    /// ⭐ **事件驱动的 runtime** —— 三件事全靠它：
     ///
-    /// ⚠️ **不能省**：`GnmMemory` 的提炼（raw → REM）靠它推进。
-    /// 但对话**不走它的 `submit`** —— 我们直接调 `Agent::run()` 拿返回值
-    /// （runtime 的 consume_loop 只负责后台那套，两边不抢：
-    ///  不 submit 它就一直空等，这是它的正常待机态）。
-    _maintenance: ides_core::AgentRuntime,
+    /// | 用途 | 方法 |
+    /// |---|---|
+    /// | 投消息（立刻返回） | [`AgentRuntime::submit`] |
+    /// | 忙不忙（UI 状态） | [`AgentRuntime::is_busy`] |
+    /// | 后台维护（记忆提炼 raw → REM） | 它内部自己跑 |
+    ///
+    /// # ⚠️ 2026-10-24：它原来是 `_maintenance`（只当后台循环的把手）
+    ///
+    /// 旧注释写着「对话**不走它的 `submit`** —— 我们直接调 `Agent::run()` 拿返回值」。
+    /// **那句是错的**：绕开 consume_loop 正是「必须阻塞」的根源。
+    ///
+    /// 走 `submit` 之后：投完立刻返回，事件从 `EventSink` 流出来 —— 全程不阻塞。
+    /// 而且 `agent` 字段也不再需要了（`submit` 不需要 `Arc<Agent>`）。
+    /// ⚠️ 用 `Arc` 包着：`AgentRuntime` 不是 `Clone`（内含 `JoinHandle`），
+    /// 而 `submit` 要在**锁外**调（持锁调外部方法容易埋死锁）。
+    runtime: Arc<AgentRuntime>,
 }
 
 /// 「怎么给一个 agent 造 LLM 客户端」—— 抽成可注入的，**主要为了测试**。
@@ -267,7 +351,11 @@ impl AgentHost for IdesAgentHost {
     /// handle = agent id（= profile 名 = 房间名，三者 1:1）。
     type Handle = String;
 
-    fn create(&self, spec: &AgentSpec) -> Result<Self::Handle, HostError> {
+    fn create(
+        &self,
+        spec: &AgentSpec,
+        sink: Arc<dyn AgentEventSink>,
+    ) -> Result<Self::Handle, HostError> {
         // ── ① 两个 LLM 客户端 ──
         //
         // ⭐ **不是优化，是隔离**（见 [`LlmRole`]）：
@@ -322,7 +410,7 @@ impl AgentHost for IdesAgentHost {
         //
         // ⚠️ 必须在装 agent **之前**建好 —— builder 是消费 `self` 的，
         //    一旦 `Arc::new(agent)` 之后就再也装不上了。
-        let emitter = Arc::new(Emitter::new());
+        let emitter = Arc::new(Emitter::new(spec.id.clone(), sink));
 
         // ── ④ 组装（含流式）──
         //
@@ -355,77 +443,44 @@ impl AgentHost for IdesAgentHost {
             spec.id.clone(),
             Entry {
                 home: spec.home.clone(),
-                agent: assembled.agent,
-                emitter,
-                _maintenance: maintenance,
+                runtime: Arc::new(maintenance),
             },
         );
 
         Ok(spec.id.clone())
     }
 
-    fn run(
-        &self,
-        handle: &Self::Handle,
-        message: &str,
-        sink: &mut dyn AgentEventSink,
-    ) -> Result<Reply, HostError> {
-        // ── ① 取运行态 ──
-        let (agent, emitter) = {
+    fn submit(&self, handle: &Self::Handle, message: &str) -> Result<(), HostError> {
+        // ── ① 取运行态（锁内只做查表 + clone Arc，早点放锁）──
+        let runtime = {
             let guard = self.lock();
-            let entry = guard
+            guard
                 .get(handle)
-                .ok_or_else(|| HostError::NoSuchAgent(handle.clone()))?;
-            (entry.agent.clone(), entry.emitter.clone())
+                .ok_or_else(|| HostError::NoSuchAgent(handle.clone()))?
+                .runtime
+                .clone()
         };
 
-        // ── ② 开一条本次 run 专用的管道 ──
-        let (tx, rx) = std::sync::mpsc::channel::<Bridged>();
-        emitter.set(Some(tx));
-
-        // ── ③ 把这一轮丢到 runtime 上跑（**不阻塞调用线程**）──
-        let msg = message.to_string();
-        let em = emitter.clone();
-        self.rt.spawn(async move {
-            let out = agent.run(msg).await;
-            em.send(Bridged::Done(out.map_err(|e| e.to_string())));
-        });
-
-        // ── ④ 阻塞收，逐条翻译成 legion 事件 ──
+        // ── ② 投进队列，**立刻返回** ──
         //
-        // ⚠️ 这里的 `sink` 活在**调用线程**，从头到尾没跨线程 ——
-        //    这正是「`&mut` 不能 Send」的绕法（不是妥协，是唯一正确形状）。
-        let outcome = loop {
-            match rx.recv() {
-                Ok(Bridged::Delta(text)) => sink.emit(LegionEvent::Delta { text }),
-                Ok(Bridged::ToolCall { name, args }) => {
-                    sink.emit(LegionEvent::ToolCall { name, args })
-                }
-                Ok(Bridged::ToolResult { name, result }) => {
-                    sink.emit(LegionEvent::ToolResult { name, result })
-                }
-                Ok(Bridged::Done(out)) => break out,
-                // 所有发送端都没了却还没收到 Done ⇒ 任务被意外终止（panic 等）
-                Err(_) => {
-                    emitter.set(None);
-                    return Err(HostError::Kernel(
-                        "agent 跑完但没给终态（内部任务可能 panic 了）".into(),
-                    ));
-                }
-            }
-        };
+        // ⭐ 这就是全部了。旧版这里是「rt.spawn + channel + rx.recv() 阻塞收」，
+        //    三十多行绕法，全部因为一个错误的契约形状。
+        //
+        // ⚠️ 投完之后**没有返回值可等** —— 回复经 `EventSink` 一条条流出来
+        //    （`Start` → 若干 `Delta`/`ToolCall`/`ToolResult` → `Done`）。
+        runtime.submit(Input::user(message));
+        Ok(())
+    }
 
-        // ── ⑤ 收工：摘掉投递口，免得下一轮的增量串到这里 ──
-        emitter.set(None);
-
-        // ── ⑥ 翻译终态 ──
-        let outcome = outcome.map_err(HostError::Kernel)?;
-        Ok(Reply {
-            // ⚠️ message_id 用 `turn_id` 而不是 uuid：**它就是同一件事**（一轮 = 一条回复），
-            //    再造一个 id 只会让「哪个 turn 对应哪条回复」多一层要维护的映射。
-            message_id: format!("{}-{}", handle, outcome.turn_id),
-            text: outcome.text,
-        })
+    fn is_busy(&self, handle: &Self::Handle) -> bool {
+        let guard = self.lock();
+        match guard.get(handle) {
+            // ⚠️ 读内核的真实状态，**不靠事件重建**（上游明确要求）
+            Some(e) => e.runtime.is_busy(),
+            // 没有这个 agent ⇒ 「不忙」是诚实的答案（不是「忙」，也不是错误）。
+            // 前端问「它在忙吗」拿到 false，比拿到一个 Err 更好处理。
+            None => false,
+        }
     }
 }
 

@@ -9,8 +9,10 @@
 //!
 //! **好处**：core 不认识文件系统/Tauri；将来换实现（远程 profile / 加密存储）**不动领域**。
 
-use crate::domain::agent::{AgentEvent, AgentSpec, HostError, Reply};
+use crate::domain::agent::{AgentEvent, AgentSpec, HostError};
 use crate::domain::{AgentProfile, ProfileError};
+
+use std::sync::Arc;
 
 /// 读 agent profile 的地方。
 ///
@@ -34,11 +36,23 @@ pub trait ProfileStore {
 
 // ============ agent 运行时（D10 说的那个「门」）============
 
-/// 事件的去处 —— **谁调 `run`，谁提供**（一般就是壳，它转成 IPC 事件）。
+/// 事件的去处 —— **`create` 时装一次，长期存在**（一般就是壳，它转成 IPC 事件）。
 ///
 /// 用 trait 而不是闭包：实现方能决定"怎么接"（攒起来 / 直接转发 IPC / 记日志）。
-pub trait AgentEventSink {
-    fn emit(&mut self, event: AgentEvent);
+///
+/// # ⚠️ 2026-10-24：`&mut self` → `&self` + `Send + Sync`
+///
+/// **这是接 Tauri 时暴露出来的**：`&mut dyn` **不能 `Send`**，
+/// 所以事件只能留在调用线程，调用方被迫**阻塞等**（`legion-ides` 为此写了
+/// 一整套 channel 桥 + `rt.spawn` 绕法，还专门造了个「电话总机」）。
+///
+/// 而上游 `ides_core::event::EventSink` 是 **`Send + Sync` + `&self`** ——
+/// 事件天然能跨线程直接推到 `app.emit()`。
+///
+/// ⇒ 改成 `&self` 之后：**channel 桥、阻塞、电话总机全部消失**。
+/// 实现方要可变状态就自己上 `Mutex`（那是实现细节，不该由契约替它决定）。
+pub trait AgentEventSink: Send + Sync {
+    fn emit(&self, event: AgentEvent);
 }
 
 /// ⭐ **agent 运行时** —— 跟 agent 之间的**全部约定**（进出口只有两个）。
@@ -87,17 +101,39 @@ pub trait AgentHost {
     /// 一次实例化产出的把手（实现自己决定是什么：id / `Arc<Agent>` / …）
     type Handle;
 
-    /// ① **实例化** —— 组装并起一个 agent（[`AgentSpec`] 见下）。
-    fn create(&self, spec: &AgentSpec) -> Result<Self::Handle, HostError>;
-
-    /// ② **进出** —— 给一条消息，等它的回复。
+    /// ① **实例化** —— 组装并起一个 agent（[`AgentSpec`] 见下），**并装好事件出口**。
     ///
-    /// 过程（逐字 / 工具调用）经 `sink` 冒出来；**终态**走返回值。
-    /// agent loop 怎么跑、怎么调工具 —— **已经在里面了**（那是内核的事，legion 不管）。
-    fn run(
+    /// ⚠️ `sink` 在这里给，不是每次发消息给 —— 这是**上游的模型**
+    /// （`Agent::with_event_sink` 是 builder，装一次）。
+    /// 好处：事件出口跟 agent 同生命周期，**不会出现「这一轮还没收完、下一轮就来了」的串台**。
+    fn create(
         &self,
-        handle: &Self::Handle,
-        message: &str,
-        sink: &mut dyn AgentEventSink,
-    ) -> Result<Reply, HostError>;
+        spec: &AgentSpec,
+        sink: Arc<dyn AgentEventSink>,
+    ) -> Result<Self::Handle, HostError>;
+
+    /// ② **投一条消息，立刻返回** —— **不等回复**。
+    ///
+    /// 回复（逐字 / 工具调用 / 终态）全部经 `create` 时装的 `sink` 冒出来。
+    ///
+    /// # ⚠️ 为什么不是 `run(...) -> Result<Reply>`
+    ///
+    /// 旧签名**强制调用方阻塞到 turn 结束**。但：
+    /// - 前端是事件驱动的（`agent:stream` 一条条收），本来就不等
+    /// - 上游 `AgentRuntime::submit` 就是「立刻返回，不等回复」
+    /// - 阻塞还带来一串并发症（放哪个线程？会不会冻 UI？）
+    ///
+    /// ⇒ **没人需要那个返回值**，它只是把异步模型压成同步的代价。
+    ///
+    /// agent loop 怎么跑、怎么调工具 —— **已经在里面了**（那是内核的事，legion 不管）。
+    fn submit(&self, handle: &Self::Handle, message: &str) -> Result<(), HostError>;
+
+    /// ③ **有没有 turn 正在跑** —— UI 状态展示读这个。
+    ///
+    /// ⚠️ 上游原话（`AgentRuntime::is_busy`）：
+    /// 「**不要靠事件维护** —— 万一 `Done` 因为任何原因没发出去，
+    /// 靠事件重建的状态会永久失真；这里读的是内核的真实状态。」
+    ///
+    /// ⇒ 壳在前端问「它在忙吗」时**直接转发**，别自己拿事件拼一个。
+    fn is_busy(&self, handle: &Self::Handle) -> bool;
 }

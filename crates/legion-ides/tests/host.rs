@@ -12,31 +12,15 @@
 //! ⚠️ 判据：**能靠替身验的，别押在外部服务上。**
 //! host 里有大量逻辑（handle 查找、事件翻译、终态映射）跟 LLM 一点关系没有。
 
-use std::cell::RefCell;
-use std::sync::{Arc, Mutex};
+mod common;
 
+use std::sync::Arc;
+
+use common::Recorder;
 use legion_core::domain::agent::{AgentEvent as LegionEvent, AgentSpec, HostError};
-use legion_core::{AgentEventSink, AgentHost, CredentialSource, WorkbenchMount};
+use legion_core::{AgentHost, CredentialSource, WorkbenchMount};
 
 use legion_ides::IdesAgentHost;
-
-/// 收集事件，供断言。
-#[derive(Default)]
-struct CollectSink {
-    events: Mutex<Vec<LegionEvent>>,
-}
-
-impl AgentEventSink for CollectSink {
-    fn emit(&mut self, event: LegionEvent) {
-        self.events.lock().unwrap().push(event);
-    }
-}
-
-impl CollectSink {
-    fn take(&self) -> Vec<LegionEvent> {
-        self.events.lock().unwrap().clone()
-    }
-}
 
 /// 造一个最小 spec（home 指向临时目录，隔离）。
 fn spec_in(dir: &std::path::Path, id: &str) -> AgentSpec {
@@ -61,9 +45,8 @@ fn unknown_handle_is_no_such_agent() {
     })
     .expect("建 host");
 
-    let mut sink = CollectSink::default();
     let err = host
-        .run(&"nobody".to_string(), "喂", &mut sink)
+        .submit(&"nobody".to_string(), "喂")
         .expect_err("不存在的 agent 应当报错");
 
     match err {
@@ -85,21 +68,23 @@ fn create_then_run_translates_text_reply() {
     })
     .expect("建 host");
 
-    let handle = host.create(&spec).expect("create 应当成功");
+    // ⚠️ sink 在 create 时装（跟 agent 同生命周期）
+    let sink = Recorder::new();
+    let handle = host.create(&spec, sink.clone()).expect("create 应当成功");
     assert_eq!(handle, "alice", "handle 应当就是 agent id");
 
-    let mut sink = CollectSink::default();
-    let reply = host
-        .run(&handle, "你是谁？", &mut sink)
-        .expect("run 应当成功");
+    host.submit(&handle, "你是谁？").expect("submit 应当成功");
+    assert!(sink.wait(30), "应当在 30s 内收到终态");
 
-    // ① 终态走返回值
-    assert_eq!(reply.text, "你好，我是 alice。");
-    // ② message_id 里含 turn_id（前端拿它做增量渲染锚点）
+    // ① 文本经 Delta 流出来（不再有返回值）
+    assert_eq!(sink.text(), "你好，我是 alice。");
+    // ② 有且只有一个 message_id（一条消息 = 一个 id）
+    let ids = sink.message_ids();
+    assert_eq!(ids.len(), 1, "一轮只该有一个 message_id，实际: {ids:?}");
     assert!(
-        reply.message_id.starts_with("alice-"),
+        ids[0].starts_with("alice#"),
         "message_id 应当带 agent 前缀，实际: {}",
-        reply.message_id
+        ids[0]
     );
 
     // ③ 记忆库真的建起来了（一个 profile 一个库）
@@ -133,14 +118,15 @@ fn tool_events_are_translated() {
     })
     .expect("建 host");
 
-    let handle = host.create(&spec).expect("create");
-    let mut sink = CollectSink::default();
-    let reply = host.run(&handle, "调个工具", &mut sink).expect("run");
+    let sink = Recorder::new();
+    let handle = host.create(&spec, sink.clone()).expect("create");
+    host.submit(&handle, "调个工具").expect("submit");
+    assert!(sink.wait(30), "应当收到终态");
 
-    assert_eq!(reply.text, "工具不给力，但我答完了。");
+    assert_eq!(sink.text(), "工具不给力，但我答完了。");
 
     // ⭐ 核心断言：ides 的 ToolStart/ToolComplete 被翻成了 legion 的 ToolCall/ToolResult
-    let events = sink.take();
+    let events = sink.events();
     let has_call = events
         .iter()
         .any(|e| matches!(e, LegionEvent::ToolCall { name, .. } if name == "no_such_tool"));
@@ -179,35 +165,26 @@ fn real_llm_end_to_end_via_host() {
     let spec = spec_in(dir.path(), "real");
 
     let host = IdesAgentHost::new(Arc::new(account)).expect("建 host");
-    let handle = host.create(&spec).expect("create");
+    let sink = Recorder::new();
+    let handle = host.create(&spec, sink.clone()).expect("create");
 
-    let deltas: RefCell<Vec<String>> = RefCell::new(Vec::new());
-    struct DeltaGrab<'a>(&'a RefCell<Vec<String>>);
-    impl AgentEventSink for DeltaGrab<'_> {
-        fn emit(&mut self, event: LegionEvent) {
-            if let LegionEvent::Delta { text } = event {
-                self.0.borrow_mut().push(text);
-            }
-        }
-    }
-    let mut sink = DeltaGrab(&deltas);
+    host.submit(&handle, "用一句话介绍你自己。")
+        .expect("submit");
+    assert!(sink.wait(60), "应当在 60s 内收到终态");
 
-    let reply = host
-        .run(&handle, "用一句话介绍你自己。", &mut sink)
-        .expect("run");
-
-    let chunks = deltas.borrow();
+    let text = sink.text();
+    let chunks = sink.count_delta();
     eprintln!(
         "📊 Delta 分片 {} 段，最终文本 {} 字",
-        chunks.len(),
-        reply.text.chars().count()
+        chunks,
+        text.chars().count()
     );
 
-    assert!(!reply.text.trim().is_empty(), "应当有回复文本");
+    assert!(!text.trim().is_empty(), "应当有回复文本");
     // ⭐ 流式断言：真 LLM 应当是多段增量，不是一次给完
     assert!(
-        chunks.len() > 1,
+        chunks > 1,
         "流式应当分多段到达，实际只有 {} 段 —— 可能桥接把增量合并了",
-        chunks.len()
+        chunks
     );
 }

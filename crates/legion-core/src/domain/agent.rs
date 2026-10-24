@@ -158,30 +158,60 @@ pub struct ToolDescriptor {
 
 // ============ ② 进出的形状 ============
 
-/// agent 跑的时候**冒出来**的过程事件（自下而上）。
+/// agent 跑的时候**冒出来**的事件（自下而上）。
 ///
-/// ⚠️ 这里**没有** `done` / `error` —— 终态走 [`AgentHost::run`] 的返回值。
-/// （两个消费者不同：事件流给"看过程"，返回值给"要结果"。不冗余。）
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// # ⚠️ 2026-10-24 改：从「4 个过程事件 + 返回值终态」改成「6 个事件含终态」
+///
+/// **为什么改**（煊一句话点破）：
+///
+/// > webui 发消息 → agent run → ides-core runtime submit，**不需要阻塞**，
+/// > 因为我们**不需要等 turn end** —— agent runtime 是事件驱动的。
+///
+/// 旧设计（终态走 `run` 的返回值）**强制调用方阻塞等到结束**。
+/// 而 `ides_core::AgentRuntime::submit` 明确写着「**立刻返回，不等回复**」，
+/// 事件从 `Arc<dyn EventSink>`（`Send + Sync`）出 —— 上游本来就是事件驱动的。
+///
+/// ⇒ 我们照抄上游的形状，而不是把它压成同步。
+///
+/// # 形状 = 前端契约（1:1）
+///
+/// 这 6 个变体跟 `contract.ts` 的 `AgentStreamEvent` **完全对齐**，
+/// 字段名也一致（`camelCase` 序列化）⇒ **壳只做纯转发，一个字段都不用改**。
+///
+/// ## ⚠️ `message_id` 是谁
+///
+/// 现在用 **`turn_id` 派生**（`"{agent_id}#{turn_id}"`）—— 前端只要「同一条消息的
+/// 所有事件 id 相同」这一个性质，不关心它长什么样。
+/// 将来真要全局唯一，改派生规则即可，契约不动。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
 pub enum AgentEvent {
+    /// 一轮开始了
+    Start { message_id: String },
     /// 又吐了一小段（逐字）
-    Delta { text: String },
+    Delta { message_id: String, text: String },
     /// 它要调一个工具
-    ToolCall { name: String, args: String },
+    ToolCall {
+        message_id: String,
+        /// 跟 `ToolResult` 配对的**唯一**依据（不是 `name`）
+        call_id: String,
+        name: String,
+        args: String,
+    },
     /// 工具回来了
-    ToolResult { name: String, result: String },
+    ToolResult {
+        message_id: String,
+        call_id: String,
+        name: String,
+        result: String,
+    },
+    /// 这一轮**正常**结束了（含「被用户打断」—— 前端要收尾）
+    Done { message_id: String },
+    /// 出错了（内核失败 / LLM 报错 / panic）
+    Error { message_id: String, detail: String },
 }
 
 // （`AgentEventSink` 是 trait，放 `ports.rs` —— 跟 `AgentHost` 一起。）
-
-/// `run` 的**终态**。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Reply {
-    /// 这一轮回复的 id（前端要拿它做增量渲染的锚点）
-    pub message_id: String,
-    /// 最终文本
-    pub text: String,
-}
 
 /// agent 契约上的错误。
 #[derive(Debug, Clone, PartialEq, Eq)]

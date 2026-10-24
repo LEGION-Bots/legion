@@ -13,73 +13,104 @@
 //! 每次跑结果一样 —— 跟 AGENTS.md §2.1 的 mock 哲学一致。
 
 use std::cell::RefCell;
+use std::sync::{Arc, Mutex};
 
 use legion_core::{
-    AgentEvent, AgentEventSink, AgentHost, AgentSpec, HostError, PlatformToolset, Reply,
-    ToolDescriptor, WorkbenchMount,
+    AgentEvent, AgentEventSink, AgentHost, AgentSpec, HostError, PlatformToolset, ToolDescriptor,
+    WorkbenchMount,
 };
 
 // ============ 桩：一个不聪明的 agent 内核 ============
 
-/// 记下收到的每个 `AgentSpec`，并对 `run` 吐固定的事件序列。
+/// 记下收到的每个 `AgentSpec`；`submit` 时按剧本吐一串事件。
+///
+/// ⚠️ 2026-10-24：`create` 时装 sink（不再每次 `run` 传），
+/// `submit` 立刻返回（不再有 `Reply` 返回值）—— 跟真实实现同一个形状。
 #[derive(Default)]
 struct FakeHost {
     created: RefCell<Vec<AgentSpec>>,
+    /// 每个 agent 一个事件出口（`create` 时装进来的）
+    sinks: RefCell<std::collections::HashMap<String, Arc<dyn AgentEventSink>>>,
+    /// 有没有 turn 在跑（`is_busy` 的假实现）
+    busy: RefCell<std::collections::HashSet<String>>,
 }
 
 impl AgentHost for FakeHost {
     type Handle = String;
 
-    fn create(&self, spec: &AgentSpec) -> Result<Self::Handle, HostError> {
+    fn create(
+        &self,
+        spec: &AgentSpec,
+        sink: Arc<dyn AgentEventSink>,
+    ) -> Result<Self::Handle, HostError> {
         self.created.borrow_mut().push(spec.clone());
+        self.sinks.borrow_mut().insert(spec.id.clone(), sink);
         Ok(spec.id.clone())
     }
 
-    fn run(
-        &self,
-        handle: &Self::Handle,
-        message: &str,
-        sink: &mut dyn AgentEventSink,
-    ) -> Result<Reply, HostError> {
-        if !self.created.borrow().iter().any(|s| &s.id == handle) {
-            return Err(HostError::NoSuchAgent(handle.clone()));
-        }
-        // 假装跑了一轮：先想 → 调个工具 → 再吐字
+    fn submit(&self, handle: &Self::Handle, message: &str) -> Result<(), HostError> {
+        let sink = self
+            .sinks
+            .borrow()
+            .get(handle)
+            .cloned()
+            .ok_or_else(|| HostError::NoSuchAgent(handle.clone()))?;
+
+        let mid = "adai#1".to_string();
+        // 假装跑了一轮：开始 → 想 → 调个工具 → 再吐字 → 结束
+        sink.emit(AgentEvent::Start {
+            message_id: mid.clone(),
+        });
         sink.emit(AgentEvent::Delta {
-            text: "我看看…".into(),
+            message_id: mid.clone(),
+            text: format!("（收到：{message}）"),
         });
         sink.emit(AgentEvent::ToolCall {
+            message_id: mid.clone(),
+            call_id: "c1".into(),
             name: "get-time".into(),
             args: "{}".into(),
         });
         sink.emit(AgentEvent::ToolResult {
+            message_id: mid.clone(),
+            call_id: "c1".into(),
             name: "get-time".into(),
             result: "2026-10-14".into(),
         });
         sink.emit(AgentEvent::Delta {
+            message_id: mid.clone(),
             text: "现在是 2026-10-14。".into(),
         });
-        Ok(Reply {
-            message_id: "m1".into(),
-            text: format!("（收到：{message}）现在是 2026-10-14。"),
-        })
+        sink.emit(AgentEvent::Done { message_id: mid });
+        Ok(())
+    }
+
+    fn is_busy(&self, handle: &Self::Handle) -> bool {
+        self.busy.borrow().contains(handle)
     }
 }
 
 /// 把所有事件按顺序攒起来（测试用）
 #[derive(Default)]
+/// ⚠️ 用 `Mutex` 而不是 `RefCell`：契约要求 `Send + Sync`（事件可能跨线程来），
+/// `RefCell` **不是 `Sync`** ⇒ 塞不进 `Arc<dyn AgentEventSink>`。
+/// 这正是「实现方自己上锁」那句话的体现。
 struct Collector {
-    events: Vec<AgentEvent>,
+    events: Mutex<Vec<AgentEvent>>,
     /// 顺便验一件事：sink 能不能在过程中做副作用（真实实现要往 IPC 转发）
-    seen_deltas: usize,
+    seen_deltas: Mutex<usize>,
 }
 
 impl AgentEventSink for Collector {
-    fn emit(&mut self, event: AgentEvent) {
-        if matches!(event, AgentEvent::Delta { .. }) {
-            self.seen_deltas += 1;
+    fn emit(&self, event: AgentEvent) {
+        // ⚠️ 2026-10-24：`&self` 了 —— 要实现方自己上锁（契约不该替实现决定）
+        let is_delta = matches!(event, AgentEvent::Delta { .. });
+        let mut ev = self.events.lock().unwrap_or_else(|e| e.into_inner());
+        ev.push(event);
+        drop(ev);
+        if is_delta {
+            *self.seen_deltas.lock().unwrap_or_else(|e| e.into_inner()) += 1;
         }
-        self.events.push(event);
     }
 }
 
@@ -118,7 +149,7 @@ fn create收到的是房间名_路径_和三样东西() {
     let host = FakeHost::default();
     let spec = 一份规格();
 
-    let handle = host.create(&spec).unwrap();
+    let handle = host.create(&spec, Arc::new(Collector::default())).unwrap();
     assert_eq!(handle, "adai");
 
     let got = host.created.borrow();
@@ -133,7 +164,8 @@ fn create收到的是房间名_路径_和三样东西() {
 fn create把工作台的工具面一起交过去() {
     // 只有"工作台 id"是不够的 —— agent 得知道它有哪些工具（靠名字/说明决定调不调，D8）
     let host = FakeHost::default();
-    host.create(&一份规格()).unwrap();
+    host.create(&一份规格(), Arc::new(Collector::default()))
+        .unwrap();
 
     let got = host.created.borrow();
     let wb = &got[0].workbenches[0];
@@ -148,7 +180,8 @@ fn create把平台工具也一起交过去() {
     // ⭐ 平台工具（legion 自己的，非 MCP）跟工作台**并列**交给 agent ——
     // 在 agent 眼里两者形状一样（都是 ToolDescriptor），差别只在来源/传输。
     let host = FakeHost::default();
-    host.create(&一份规格()).unwrap();
+    host.create(&一份规格(), Arc::new(Collector::default()))
+        .unwrap();
 
     let got = host.created.borrow();
     let names: Vec<&str> = got[0]
@@ -167,7 +200,8 @@ fn 平台工具和工作台工具是两列_来源分得开() {
     // ⚠️ 为什么不把它们混成一列：**来源**是信息（将来审计/授权要用）。
     // 混了之后"这条工具是谁给的"就查不出来了。
     let host = FakeHost::default();
-    host.create(&一份规格()).unwrap();
+    host.create(&一份规格(), Arc::new(Collector::default()))
+        .unwrap();
 
     let got = host.created.borrow();
     let wb_tools: Vec<&str> = got[0].workbenches[0]
@@ -198,86 +232,145 @@ fn 同一个房间可以被重建_但每次都是新的把手() {
     // 现在不规定"重复 create 算不算错"（还没这个需求）——
     // 但**必须能重复调**（比如崩溃后重建），不能炸
     let host = FakeHost::default();
-    assert!(host.create(&一份规格()).is_ok());
-    assert!(host.create(&一份规格()).is_ok());
+    assert!(host
+        .create(&一份规格(), Arc::new(Collector::default()))
+        .is_ok());
+    assert!(host
+        .create(&一份规格(), Arc::new(Collector::default()))
+        .is_ok());
     assert_eq!(host.created.borrow().len(), 2);
 }
 
-// ============ ② run ============
+// ============ ② submit ============
 
 #[test]
-fn run的过程走信号_终态走返回值() {
+fn submit的过程和终态都走同一串事件() {
     let host = FakeHost::default();
-    let h = host.create(&一份规格()).unwrap();
-    let mut sink = Collector::default();
+    let sink = Arc::new(Collector::default());
+    let h = host.create(&一份规格(), sink.clone()).unwrap();
 
-    let reply = host.run(&h, "现在几点", &mut sink).unwrap();
+    host.submit(&h, "现在几点").unwrap();
 
-    // 终态
-    assert_eq!(reply.message_id, "m1");
-    assert!(reply.text.contains("2026-10-14"));
-
-    // 过程：顺序 + 内容
+    // ⚠️ 2026-10-24：终态也在事件流里（`Done`），**不再有返回值**
     assert_eq!(
-        sink.events,
+        sink.events.lock().unwrap().clone(),
         vec![
+            AgentEvent::Start {
+                message_id: "adai#1".into()
+            },
             AgentEvent::Delta {
-                text: "我看看…".into()
+                message_id: "adai#1".into(),
+                text: "（收到：现在几点）".into()
             },
             AgentEvent::ToolCall {
+                message_id: "adai#1".into(),
+                call_id: "c1".into(),
                 name: "get-time".into(),
                 args: "{}".into()
             },
             AgentEvent::ToolResult {
+                message_id: "adai#1".into(),
+                call_id: "c1".into(),
                 name: "get-time".into(),
                 result: "2026-10-14".into()
             },
             AgentEvent::Delta {
+                message_id: "adai#1".into(),
                 text: "现在是 2026-10-14。".into()
+            },
+            AgentEvent::Done {
+                message_id: "adai#1".into()
             },
         ]
     );
 }
 
 #[test]
+fn submit立刻返回_不等turn跑完() {
+    // ⭐ 这条是 2026-10-24 那次大改的**根本理由**：
+    //    旧契约 `run(...) -> Result<Reply>` 强制调用方阻塞到 turn 结束，
+    //    而前端是事件驱动的，根本不需要等。
+    let host = FakeHost::default();
+    let sink = Arc::new(Collector::default());
+    let h = host.create(&一份规格(), sink.clone()).unwrap();
+
+    let t0 = std::time::Instant::now();
+    host.submit(&h, "x").unwrap();
+    let cost = t0.elapsed();
+
+    // FakeHost 是同步吐完的，所以这条在假实现上只能验「签名是 ()」
+    // （真实现的「立刻返回」由 legion-ides 的 `submit 立刻返回` 那条测试守）
+    assert!(
+        cost < std::time::Duration::from_millis(50),
+        "submit 花了 {cost:?}"
+    );
+
+    // 而事件**已经全到了**（假实现是同步的）—— 说明不需要等返回值
+    assert_eq!(*sink.seen_deltas.lock().unwrap(), 2);
+}
+
+#[test]
 fn sink能在过程中做副作用_不必等run返回() {
     // 这条是流式的**根本理由**：UI 要"一个字一个字出来"，不能等 run 返回才有内容
     let host = FakeHost::default();
-    let h = host.create(&一份规格()).unwrap();
-    let mut sink = Collector::default();
-    host.run(&h, "x", &mut sink).unwrap();
-    assert_eq!(sink.seen_deltas, 2, "过程里就该能收到增量，而不是攒到最后");
+    let sink = Arc::new(Collector::default());
+    let h = host.create(&一份规格(), sink.clone()).unwrap();
+    host.submit(&h, "x").unwrap();
+    assert_eq!(
+        *sink.seen_deltas.lock().unwrap(),
+        2,
+        "过程里就该能收到增量，而不是攒到最后"
+    );
 }
 
 #[test]
-fn 事件里没有done和error_终态由返回值表达() {
-    // 设计选择：事件流给"看过程"，返回值给"要结果" —— 不冗余
+fn 终态也在事件流里_但done不带正文() {
+    // ⚠️ 2026-10-24 改设计：旧版是「过程走事件，终态走返回值」，
+    // 那强制调用方阻塞到 turn 结束。现在终态也走事件（`Done` / `Error`）。
+    //
+    // ⭐ 但 `Done` **不带正文** —— 正文已经逐字经 `Delta` 流过了，
+    // 再发一遍 = 前端要么渲染两遍，要么得自己去重。契约层就把它掐掉。
     let host = FakeHost::default();
-    let h = host.create(&一份规格()).unwrap();
-    let mut sink = Collector::default();
-    let _ = host.run(&h, "x", &mut sink).unwrap();
+    let sink = Arc::new(Collector::default());
+    let h = host.create(&一份规格(), sink.clone()).unwrap();
+    host.submit(&h, "x").unwrap();
 
-    for e in &sink.events {
-        assert!(
-            matches!(
-                e,
-                AgentEvent::Delta { .. }
-                    | AgentEvent::ToolCall { .. }
-                    | AgentEvent::ToolResult { .. }
-            ),
-            "不该出现终态类事件：{e:?}"
-        );
+    let events = sink.events.lock().unwrap().clone();
+
+    // ① 有且只有一个 Done，而且是最后一个
+    let done_at: Vec<usize> = events
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| matches!(e, AgentEvent::Done { .. }))
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(done_at.len(), 1, "一轮应当恰好一个 Done");
+    assert_eq!(done_at[0], events.len() - 1, "Done 必须是最后一个事件");
+
+    // ② Done 只带 message_id —— 结构上就没有 text 字段
+    //    （如果将来有人给它加 text，这条会编译失败，比运行时断言更早挡住）
+    match &events[events.len() - 1] {
+        AgentEvent::Done { message_id } => assert_eq!(message_id, "adai#1"),
+        other => panic!("最后应当是 Done，实际: {other:?}"),
     }
+
+    // ③ 正文只经 Delta 到达，且拼起来就是全文
+    let text: String = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::Delta { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(text, "（收到：x）现在是 2026-10-14。");
 }
 
 #[test]
-fn 没创建的agent不能run() {
+fn 没创建的agent不能submit() {
     let host = FakeHost::default();
-    let mut sink = Collector::default();
-    let err = host.run(&"不存在".to_string(), "x", &mut sink).unwrap_err();
+    let err = host.submit(&"不存在".to_string(), "x").unwrap_err();
 
     assert_eq!(err, HostError::NoSuchAgent("不存在".into()));
-    assert!(sink.events.is_empty(), "失败了就不该吐事件");
 }
 
 #[test]
@@ -291,30 +384,46 @@ fn 内核失败能被表达出来() {
 // ============ ③ 这个契约为什么"够用" ============
 
 #[test]
-fn 进出口只有两个_不需要更多() {
+fn 进出口只有三个_不需要更多() {
     // 这条测试是**文档**：如果有人想往 AgentHost 上加方法，
-    // 先回答"这是第三个进出口吗？" —— 煊说过「进出口没那么多」。
+    // 先回答"这是第几个进出口？" —— 煊说过「进出口没那么多」。
     //
-    // 现在的两个：create（实例化）/ run（进出）。
+    // 现在三个：create（实例化 + 装事件出口）/ submit（投消息）/ is_busy（读忙闲）。
     // 没有 stop / destroy / list / status —— 没有需求就别加。
     //
-    // 实现上怎么保证？靠**review**，不靠测试（下面是形式化的提醒）。
-    let _ = "AgentHost 只有 create 和 run";
+    // ⚠️ `is_busy` 是 2026-10-24 加的第二个读方法，理由：
+    //    上游明确说「**不要靠事件维护忙闲状态**」（万一 `Done` 没发出去，
+    //    靠事件重建的状态会永久失真）⇒ 必须能直接读内核真实状态。
+    //
+    // 实现上怎么保证？靠 **review**，不靠测试。
+    let _ = "AgentHost 只有 create / submit / is_busy";
 }
 
 #[test]
 fn 契约不预设并发模型() {
-    // 语义是阻塞的（给消息 → 等回复），但**内部怎么不阻塞不归契约管**。
-    // 这条用"能连续跑两轮"来侧面证明 handle 是可复用的（不是一次性消耗品）。
+    // ⚠️ 2026-10-24 改：契约**语义不再是阻塞的**（`submit` 立刻返回），
+    //    所以「能连续跑两轮」现在验的是：**handle 可复用 + 事件不串台**。
     let host = FakeHost::default();
-    let h = host.create(&一份规格()).unwrap();
+    let sink = Arc::new(Collector::default());
+    let h = host.create(&一份规格(), sink.clone()).unwrap();
 
-    let mut a = Collector::default();
-    let mut b = Collector::default();
-    let r1 = host.run(&h, "第一句", &mut a).unwrap();
-    let r2 = host.run(&h, "第二句", &mut b).unwrap();
+    host.submit(&h, "第一句").unwrap();
+    host.submit(&h, "第二句").unwrap();
 
-    assert!(r1.text.contains("第一句"));
-    assert!(r2.text.contains("第二句"));
-    assert_eq!(a.events.len(), b.events.len(), "两轮各自独立");
+    let all = sink.events.lock().unwrap().clone();
+    let done = all
+        .iter()
+        .filter(|e| matches!(e, AgentEvent::Done { .. }))
+        .count();
+    assert_eq!(done, 2, "两轮各有一个 Done");
+    // 两轮的正文都能在事件流里找到
+    let text: String = all
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::Delta { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(text.contains("第一句"), "实际: {text}");
+    assert!(text.contains("第二句"), "实际: {text}");
 }

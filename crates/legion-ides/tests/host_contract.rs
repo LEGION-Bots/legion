@@ -14,44 +14,20 @@
 //!
 //! ⇒ 这批测试守的是**翻译这一层**，不是 core。
 
+mod common;
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use legion_core::domain::agent::{AgentEvent as LegionEvent, AgentSpec};
-use legion_core::{AgentEventSink, AgentHost};
+use common::Recorder;
+use legion_core::domain::agent::AgentSpec;
+use legion_core::AgentHost;
 
 use legion_ides::IdesAgentHost;
 
 // ============ 工具 ============
-
-/// 记下「收到事件」的时刻 —— 用来验流式是不是**真的实时**。
-#[derive(Default)]
-struct TimingSink {
-    /// (收到时刻, 事件)
-    hits: Mutex<Vec<(Instant, LegionEvent)>>,
-}
-
-impl AgentEventSink for TimingSink {
-    fn emit(&mut self, event: LegionEvent) {
-        self.hits.lock().unwrap().push((Instant::now(), event));
-    }
-}
-
-impl TimingSink {
-    fn deltas(&self) -> Vec<(Instant, String)> {
-        self.hits
-            .lock()
-            .unwrap()
-            .iter()
-            .filter_map(|(t, e)| match e {
-                LegionEvent::Delta { text } => Some((*t, text.clone())),
-                _ => None,
-            })
-            .collect()
-    }
-}
 
 /// 造 spec。
 ///
@@ -149,31 +125,34 @@ fn message_id_is_unique_across_agents() {
     .expect("建 host");
 
     // 两个 agent，每个都要一份独立剧本（FakeLlm 剧本是消费式的）
+    // ⚠️ sink 在 create 时装 —— 每个 agent 一个 Recorder
+    let s1 = Recorder::new();
+    let s2 = Recorder::new();
     let a = host
-        .create(&spec_at(dir.path(), "alice"))
+        .create(&spec_at(dir.path(), "alice"), s1.clone())
         .expect("create alice");
     let b = host
-        .create(&spec_at(dir.path(), "bob"))
+        .create(&spec_at(dir.path(), "bob"), s2.clone())
         .expect("create bob");
 
     // ⚠️ 这里关键是「各自第一轮」—— 如果 turn_id 是全局唯一，这条测不出问题；
     //    正因为它是实例内自增，两个 agent 的第一轮 turn_id **都是 1**。
-    let mut s1 = TimingSink::default();
-    let mut s2 = TimingSink::default();
+    host.submit(&a, "第一问").expect("alice submit");
+    host.submit(&b, "第一问").expect("bob submit");
+    assert!(s1.wait(30), "alice 应当收到终态");
+    assert!(s2.wait(30), "bob 应当收到终态");
 
-    // FakeLlm 空剧本 ⇒ 回复为空，但 turn_id 仍然会被分配
-    let r1 = host.run(&a, "第一问", &mut s1).expect("alice run");
-    let r2 = host.run(&b, "第一问", &mut s2).expect("bob run");
+    let id1 = s1.first_message_id().expect("alice 有 message_id");
+    let id2 = s2.first_message_id().expect("bob 有 message_id");
 
     assert_ne!(
-        r1.message_id, r2.message_id,
-        "两个 agent 的第一轮撞了 message_id（都变成 {:?}）—— \
-         turn_id 是实例内自增的，必须拼上 agent id 才能当唯一 key",
-        r1.message_id
+        id1, id2,
+        "两个 agent 的第一轮撞了 message_id（都变成 {id1:?}）—— \
+         turn_id 是实例内自增的，必须拼上 agent id 才能当唯一 key"
     );
     // 明确断言前缀，让失败信息自解释
-    assert!(r1.message_id.starts_with("alice-"));
-    assert!(r2.message_id.starts_with("bob-"));
+    assert!(id1.starts_with("alice#"), "实际: {id1}");
+    assert!(id2.starts_with("bob#"), "实际: {id2}");
 }
 
 /// 同一个 agent 连跑两轮，turn_id 应当自增（不是每轮都从 1 开始）。
@@ -184,19 +163,32 @@ fn turn_id_increments_within_one_agent() {
         Ok(script(4, "嗯") as Arc<dyn ides_core::LlmClient>)
     })
     .expect("建 host");
-    let h = host.create(&spec_at(dir.path(), "carol")).expect("create");
+    // ⚠️ 同一个 sink 收两轮 —— 靠 message_id 区分
+    let sink = Recorder::new();
+    let h = host
+        .create(&spec_at(dir.path(), "carol"), sink.clone())
+        .expect("create");
 
-    let mut s1 = TimingSink::default();
-    let mut s2 = TimingSink::default();
-    let r1 = host.run(&h, "一", &mut s1).expect("run 1");
-    let r2 = host.run(&h, "二", &mut s2).expect("run 2");
+    // ⚠️ 必须**串行**：第一轮等完再投第二轮。
+    //    如果两轮挤在一起，ides-core 的土狼时间（0.5s）会把它们合并成一个 turn。
+    host.submit(&h, "一").expect("submit 1");
+    assert!(sink.wait_for(1, 30), "第一轮应当收到终态");
+    host.submit(&h, "二").expect("submit 2");
+    assert!(sink.wait_for(2, 30), "第二轮应当收到终态");
 
-    assert_ne!(
-        r1.message_id, r2.message_id,
-        "同一 agent 两轮的 id 不该相同"
-    );
-    let n1: u64 = r1.message_id.rsplit('-').next().unwrap().parse().unwrap();
-    let n2: u64 = r2.message_id.rsplit('-').next().unwrap().parse().unwrap();
+    // 两轮的 Start 各一个 ⇒ 用它们取 turn_id
+    let starts: Vec<String> = sink
+        .events()
+        .into_iter()
+        .filter_map(|e| match e {
+            legion_core::domain::agent::AgentEvent::Start { message_id } => Some(message_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(starts.len(), 2, "应当有两轮的 Start，实际: {starts:?}");
+    assert_ne!(starts[0], starts[1], "同一 agent 两轮的 id 不该相同");
+    let n1: u64 = starts[0].rsplit('#').next().unwrap().parse().unwrap();
+    let n2: u64 = starts[1].rsplit('#').next().unwrap().parse().unwrap();
     assert_eq!(n2, n1 + 1, "turn_id 应当逐轮 +1，实际 {n1} → {n2}");
 }
 
@@ -224,10 +216,13 @@ fn deltas_arrive_in_real_time_not_batched() {
     })
     .expect("建 host");
 
-    let h = host.create(&spec_at(dir.path(), "paced")).expect("create");
-    let mut sink = TimingSink::default();
+    let sink = Recorder::new();
+    let h = host
+        .create(&spec_at(dir.path(), "paced"), sink.clone())
+        .expect("create");
     let t0 = Instant::now();
-    let reply = host.run(&h, "慢慢说", &mut sink).expect("run");
+    host.submit(&h, "慢慢说").expect("submit");
+    assert!(sink.wait(30), "应当收到终态");
     let total = t0.elapsed();
 
     let deltas = sink.deltas();
@@ -254,7 +249,8 @@ fn deltas_arrive_in_real_time_not_batched() {
         "所有增量挤在 {span:?} 内到达 —— 中间那段等待被吞掉了，说明是批量送不是逐条送"
     );
 
-    assert_eq!(reply.text, "一二三四");
+    // ③ 增量拼起来就是全文（终态不再带 text）
+    assert_eq!(sink.text(), "一二三四");
 }
 
 /// 流式增量拼起来，必须和终态文本**一致**。
@@ -276,19 +272,26 @@ fn deltas_do_not_overlap_final_text() {
     })
     .expect("建 host");
 
+    let sink = Recorder::new();
     let h = host
-        .create(&spec_at(dir.path(), "overlap"))
+        .create(&spec_at(dir.path(), "overlap"), sink.clone())
         .expect("create");
-    let mut sink = TimingSink::default();
-    let reply = host.run(&h, "hi", &mut sink).expect("run");
+    host.submit(&h, "hi").expect("submit");
+    assert!(sink.wait(30), "应当收到终态");
 
+    // ⚠️ 2026-10-24 改：终态**不再带 text**（`Done` 只有 message_id），
+    //    所以「delta 拼起来 == 终态文本」这条结构上不可能重复了。
+    //    现在守的是：delta 拼起来**就是**全文，一段不多一段不少。
     let joined: String = sink.deltas().iter().map(|(_, t)| t.as_str()).collect();
-    assert_eq!(
-        joined, reply.text,
-        "增量拼起来 ({joined:?}) 应当**恰好等于**终态 ({:?})。\
-         不等的话前端要么少字，要么字画两遍",
-        reply.text
-    );
+    assert_eq!(joined, "你好呀", "增量拼起来应当恰好是全文");
+
+    // 而且 `Done` 只有一个，且不带正文 —— 前端不会把字画两遍
+    let done_count = sink
+        .events()
+        .iter()
+        .filter(|e| matches!(e, legion_core::domain::agent::AgentEvent::Done { .. }))
+        .count();
+    assert_eq!(done_count, 1, "一轮应当只有一个 Done");
 }
 
 /// ⭐ **对话和提炼必须用两个不同的 client** —— 这条守的是「effort 隔离」。
@@ -323,7 +326,8 @@ fn chat_and_refine_get_separate_llm_clients() {
     })
     .expect("建 host");
 
-    host.create(&spec_at(dir.path(), "roles")).expect("create");
+    host.create(&spec_at(dir.path(), "roles"), Recorder::new())
+        .expect("create");
 
     let got = seen.lock().unwrap().clone();
     assert_eq!(
@@ -375,10 +379,11 @@ fn two_agents_sharing_one_home_is_rejected_with_human_message() {
     })
     .expect("建 host");
 
-    host.create(&mk("first")).expect("第一个应当成功");
+    host.create(&mk("first"), Recorder::new())
+        .expect("第一个应当成功");
 
     let err = host
-        .create(&mk("second"))
+        .create(&mk("second"), Recorder::new())
         .expect_err("共用 home 的第二个 agent 必须被拒");
 
     let msg = format!("{err:?}");
@@ -420,52 +425,68 @@ fn two_agents_run_concurrently_without_event_crosstalk() {
         .expect("建 host"),
     );
 
+    // ⚠️ 每个 agent 一个 sink（create 时装），跨线程要用 Arc
+    let sa = Recorder::new();
+    let sb = Recorder::new();
     let ha = host
-        .create(&spec_at(dir.path(), "left"))
+        .create(&spec_at(dir.path(), "left"), sa.clone())
         .expect("create left");
     let hb = host
-        .create(&spec_at(dir.path(), "right"))
+        .create(&spec_at(dir.path(), "right"), sb.clone())
         .expect("create right");
 
     let t0 = Instant::now();
-    let mut sink_a = TimingSink::default();
-    let mut sink_b = TimingSink::default();
 
-    // 两个线程同时跑（host 是 &self，用 Arc 跨线程共享）
+    // 两个线程同时投（host 是 &self，用 Arc 跨线程共享）
+    // ⚠️ 现在线程里只做 `submit`（立刻返回），**不等** —— 等待放在外面。
     let (h1, ha2) = (host.clone(), ha.clone());
     let ta = std::thread::spawn(move || {
-        let mut s = TimingSink::default();
-        let r = h1.run(&ha2, "左边", &mut s).expect("left run");
-        (r, s.deltas().len())
+        h1.submit(&ha2, "左边").expect("left submit");
     });
     let (h2, hb2) = (host.clone(), hb.clone());
     let tb = std::thread::spawn(move || {
-        let mut s = TimingSink::default();
-        let r = h2.run(&hb2, "右边", &mut s).expect("right run");
-        (r, s.deltas().len())
+        h2.submit(&hb2, "右边").expect("right submit");
     });
+    ta.join().expect("left 线程");
+    tb.join().expect("right 线程");
 
-    let (ra, na) = ta.join().expect("left 线程");
-    let (rb, nb) = tb.join().expect("right 线程");
+    assert!(sa.wait(30), "left 应当收到终态");
+    assert!(sb.wait(30), "right 应当收到终态");
     let elapsed = t0.elapsed();
 
     eprintln!("📊 并发跑两个 agent 耗时 {elapsed:?}");
 
     // ① 事件不串台：各自只收到自己的
+    let na = sa.count_delta();
+    let nb = sb.count_delta();
     assert_eq!(na, N, "left 应当收到 {N} 段");
     assert_eq!(nb, N, "right 应当收到 {N} 段");
-    assert!(ra.message_id.starts_with("left-"));
-    assert!(rb.message_id.starts_with("right-"));
+    assert!(sa.first_message_id().unwrap().starts_with("left#"));
+    assert!(sb.first_message_id().unwrap().starts_with("right#"));
 
-    // ② 真并发：串行跑要 2×N×GAP，并发应当显著更短
-    let serial_lower_bound = Duration::from_millis(GAP_MS * N as u64 * 2);
+    // ② 真并发：看**两边的第一个增量到达时刻之差**
+    //
+    // ⚠️ 为什么不用「总耗时 < 串行下界」（旧判据）：
+    //    `AgentRuntime` 有 **500ms 土狼时间**（合并连续输入的窗口）。
+    //    两个 agent 各等 500ms 是**并行**的，但总耗时 = 500ms + 生成时间，
+    //    旧判据（600ms 下界）会被这 500ms 顶破，从而**误报"并发没了"**。
+    //
+    //    真正能证明「并发」的是：**两边的字几乎同时开始冒**。
+    let da = sa.deltas();
+    let db = sb.deltas();
+    assert!(!da.is_empty() && !db.is_empty(), "两边都应当有增量");
+    let skew = if da[0].0 > db[0].0 {
+        da[0].0.duration_since(db[0].0)
+    } else {
+        db[0].0.duration_since(da[0].0)
+    };
+    eprintln!("📊 两边首字相差 {skew:?}（总耗时 {elapsed:?}，其中 500ms 是土狼时间）");
     assert!(
-        elapsed < serial_lower_bound,
-        "两个 agent 像是串行跑的（耗时 {elapsed:?} ≥ 串行下界 {serial_lower_bound:?}）—— \
-         host 里的锁或 runtime 把并发弄没了"
+        skew < Duration::from_millis(GAP_MS),
+        "两个 agent 的首字相差 {skew:?}（≥ 单段间隔 {GAP_MS}ms）—— \
+         说明是一个跑完另一个才开始，并发没了"
     );
 
     // 顺便消掉未用告警
-    let _ = (&mut sink_a, &mut sink_b);
     let _ = AtomicUsize::new(0).fetch_add(0, Ordering::SeqCst);
 }
