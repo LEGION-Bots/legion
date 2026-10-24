@@ -2464,6 +2464,7 @@ name = "legion-webui"
 version = "0.1.0"
 dependencies = [
  "legion-core",
+ "legion-ides",
  "serde",
  "serde_json",
  "tauri",

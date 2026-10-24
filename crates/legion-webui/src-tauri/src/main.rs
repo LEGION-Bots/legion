@@ -485,6 +485,7 @@ fn init_db() -> Result<Db, String> {
     Ok(db)
 }
 
+mod agent_cmds;
 mod change_events;
 mod logging_bridge;
 mod todo_cmds;
@@ -511,6 +512,20 @@ fn main() {
         }
     };
 
+    // ⭐ agent 服务（2026-10-24）—— 跟 db 同一个取舍（`TodoDb::Ready/Broken`）：
+    //    **起不来不兜底**，也不 panic（其他功能还能用），而是记下来让命令报错。
+    //
+    // ⚠️ 为什么不 panic：没有 API key 时整个 app 打不开，用户连 Todo 都用不了 ——
+    //    代价太大。为什么不造个假服务：那会让前端「已投递」成功，实际啥也没发生，
+    //    比明确报错危险得多（同一个理由见 `TodoDb::Broken` 那段注释）。
+    let agent_state = match agent_cmds::AgentService::new() {
+        Ok(svc) => agent_cmds::AgentState::Ready(Arc::new(svc)),
+        Err(e) => {
+            eprintln!("[legion] agent 服务起不来：{e}");
+            agent_cmds::AgentState::Broken(e)
+        }
+    };
+
     let app = tauri::Builder::default()
         // ⭐ 用系统默认程序打开文件（点附件卡片）—— 见 `open_with_default` 的注释
         .plugin(tauri_plugin_opener::init())
@@ -518,6 +533,9 @@ fn main() {
             mcp: Arc::new(Mutex::new(McpManager::new())),
         })
         .manage(db)
+        // ⭐ agent 服务（2026-10-24 接上）—— 起不来说明适配器/凭据有问题，
+        //    但**不让整个 app 起不来**（用户还能用别的功能，且能看到日志）。
+        .manage(agent_state)
         // ⭐ 日志（IPC 命令要用 —— 前端不自己写文件，单一写入者）
         .manage(logging_bridge::AppLog(log.clone()))
         .manage(logging_bridge::SessionId(session.clone()))
@@ -529,6 +547,9 @@ fn main() {
             greet,
             get_version,
             list_agents,
+            // ⭐ agent（2026-10-24）—— 发消息 + 读忙闲
+            agent_cmds::agent_submit_message,
+            agent_cmds::agent_is_busy,
             list_platform_tools,
             get_account,
             show_doc,

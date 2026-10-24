@@ -70,11 +70,30 @@ export const mockHandlers: MockHandlers = {
       })),
     };
   },
-  sendMessage: async ({ text }) => {
+  agentSendMessage: async ({ agentId, text }) => {
     await maybeDelay();
-    // 真后端这里会启动一轮推理并推 agent:stream；mock 只回一个 id，
-    // 事件由「场景播放器」显式驱动（见 $lib/chat/fixtures）
-    return { messageId: `m-${text.length}-${Date.now()}` };
+    // ⚠️ 真后端这里**立刻返回**（投进 runtime 队列），事件随后自己流出来。
+    //    mock 侧没有 runtime ⇒ 只回 accepted，事件由「场景播放器」显式推
+    //    （见 $lib/chat/fixtures 的播放器）。
+    //
+    // ⚠️ 这跟真实现的**语义**一致（都是「投完就走」），只是这里投进了虚空。
+    //    如果 mock 回了 `{ accepted: true }` 但没人推事件，界面上就是
+    //    「气泡出现、没有回复」—— 那恰好是真后端卡住时的样子，不是假象。
+    void agentId; // mock 不区分 agent（fixtures 是同一套）
+    void text;
+    return { accepted: true };
+  },
+
+  /**
+   * mock 的忙闲 —— **永远 false**。
+   *
+   * ⚠️ 为什么不做成「正在播事件时为 true」：mock 的播放器是同步推完的，
+   * 没有真实的「忙」这个状态。假造一个只会让快通道的行为跟真环境不同
+   * （真环境里 `is_busy` 读的是 runtime）。
+   */
+  agentIsBusy: async () => {
+    await maybeDelay();
+    return { busy: false };
   },
   // ⚠️ 参数名是 agentId（不是 sessionId）—— 一个 agent 就是一段对话
   getMessages: async ({ agentId }) => {

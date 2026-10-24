@@ -18,6 +18,14 @@ import {
 export function createChatStore() {
   let state = $state<ChatState>(emptyState);
   let unlisten: UnlistenFn | null = null;
+  /**
+   * 这段对话属于哪个 agent。
+   *
+   * ⚠️ 「一个 agent = 一段对话」⇒ chat store 必须知道 agentId，
+   * 否则 `agentSendMessage` 没法路由（后端要按 agent 找 runtime）。
+   * 由 `App.svelte` 在切换 agent 时设置。
+   */
+  let agentId = $state<string>("");
 
   async function connect() {
     if (unlisten) return;
@@ -32,9 +40,24 @@ export function createChatStore() {
   }
 
   function send(text: string) {
+    // ⭐ **气泡先生成**（2026-10-24 煊定）：用户点发送那一刻界面就要有反应。
+    //    后端 `submit` 只是投进队列，runtime 什么时候真的跑那一轮不归前端管
+    //    （它有土狼时间合并连续输入）—— 所以不能等 `start` 事件才画气泡。
     state = appendUser(state, text, `u-${Date.now()}`);
-    // 真后端会以事件流回应；mock 下事件由播放器显式推（见 StateWall）
-    void ipc.call("sendMessage", { text });
+
+    if (!agentId) {
+      // ⚠️ 没有 agent 就没有对话对象 —— 说出来，别静默丢弃。
+      //    （静默丢弃 = 用户以为发了，实际啥也没发生）
+      console.error("[chat] send 被调用但没有 agentId —— 消息没有投递");
+      return;
+    }
+    // 真后端会以事件流回应；mock 下事件由播放器显式推
+    void ipc.call("agentSendMessage", { agentId, text });
+  }
+
+  /** 切换 agent（App 在会话切换时调）。 */
+  function setAgent(id: string) {
+    agentId = id;
   }
 
   /** 从事件流直接吃一个事件（mock 回放 / 测试用） */
@@ -52,6 +75,10 @@ export function createChatStore() {
   }
 
   return {
+    get agentId() {
+      return agentId;
+    },
+    setAgent,
     get messages() {
       return state.messages;
     },

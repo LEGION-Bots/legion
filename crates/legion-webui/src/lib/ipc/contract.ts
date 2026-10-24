@@ -353,10 +353,39 @@ export interface Commands {
     args: Record<string, never>;
     result: { agents: DiscoveredAgent[]; root: string };
   };
-  /** 发一条用户消息；后端随后以 agent:stream 事件流回应（Rust 待实现） */
-  sendMessage: {
-    args: { text: string };
-    result: { messageId: string };
+  /**
+   * ⭐ 发一条用户消息 —— **立刻返回**，不等 agent 跑完。
+   *
+   * 回复经 `agent:stream` 事件流回来（`start` → 若干 `delta`/`toolCall`/… → `done`）。
+   *
+   * # ⚠️ 为什么 result 里**没有** `messageId`
+   *
+   * 因为 `submit` 只是「投进队列」，runtime 什么时候真的跑那一轮是它的事
+   * （它有土狼时间合并连续输入）。`messageId` 由 runtime 分配，只在
+   * `agent:stream` 的第一条 `start` 事件里出现。
+   *
+   * ⇒ **前端要在点击那一刻先生成气泡**（用户不该看到「按了没反应」），
+   *    收到 `start` 之后再把气泡和 `messageId` 绑上。
+   *
+   * ## 为什么参数里要 `agentId`
+   *
+   * 「一个 agent = 一段对话」（见上方注释），而命令必须能路由到具体 agent。
+   * ⚠️ 这跟 `getMessages` 的 `agentId` 是**同一个 id**，不是两套。
+   */
+  agentSendMessage: {
+    args: { agentId: string; text: string };
+    result: { accepted: boolean };
+  };
+
+  /**
+   * 这个 agent 现在有没有 turn 在跑。
+   *
+   * ⚠️ 读的是**内核真实状态**（`AgentRuntime::is_busy`），不是前端拿事件拼的。
+   * 上游明确说过理由：「万一 `Done` 因为任何原因没发出去，靠事件重建的状态会永久失真」。
+   */
+  agentIsBusy: {
+    args: { agentId: string };
+    result: { busy: boolean };
   };
   /**
    * 某个 agent 的聊天记录。

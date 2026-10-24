@@ -82,6 +82,11 @@
 
   async function loadMessages(agentId: string) {
     // ⚠️ 按 agentId 取（不是 sessionId）—— 一个 agent 就是一段对话
+    //
+    // ⭐ 同时告诉 chat store「这段对话属于谁」：
+    //    `agentSendMessage` 必须带 agentId（后端要按 agent 找 runtime），
+    //    而那个 id 的唯一来源是这里（切换会话时定的）。
+    chat.setAgent(agentId);
     const msgs = await ipc.call("getMessages", { agentId });
     chat.load(msgs);
   }
