@@ -104,6 +104,41 @@ pub fn open_memory_in_ram(llm: Arc<dyn LlmClient>) -> Arc<GnmMemory> {
     Arc::new(memory)
 }
 
+/// 组装一个带记忆、**带流式**的 agent。
+///
+/// # 跟 [`assemble_agent`] 的区别
+///
+/// | | `assemble_agent` | 这个 |
+/// |---|---|---|
+/// | 记忆 | ✅ | ✅ |
+/// | 逐字增量（`DeltaSink`） | ❌ | ✅ |
+/// | 工具事件（`EventSink`） | ❌ | ✅ |
+/// | 用在哪 | 测试 / 不需要流式的场景 | **真 host**（UI 要看着字往外冒） |
+///
+/// ## ⚠️ 为什么 sink 在这里装，而不是 host 里自己 `Agent::new`
+///
+/// 因为「一个 agent 由哪几件东西组成」是**装配层的事**，不是适配层的事。
+/// 让 host 自己拼，等于同一条装配链有两份写法，迟早漂移。
+///
+/// ⚠️ **`llm` 必须和 `open_memory` 拿到的是同一个 Arc** ——
+/// 建两个 client 会变成两条独立连接池，将来记账会发现「有两个地方在花钱」。
+pub fn assemble_streaming(
+    llm: Arc<dyn LlmClient>,
+    system_prompt: impl Into<String>,
+    memory: Arc<GnmMemory>,
+    delta: Arc<dyn ides_core::DeltaSink>,
+    events: Arc<dyn ides_core::event::EventSink>,
+) -> Assembled {
+    let agent = Agent::new(llm, system_prompt)
+        .with_memory(memory.clone())
+        .with_delta_sink(delta)
+        .with_event_sink(events);
+    Assembled {
+        agent: Arc::new(agent),
+        memory,
+    }
+}
+
 /// 组装一个带记忆的 agent。
 ///
 /// # ⚠️ 这里有个容易漏的点

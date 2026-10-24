@@ -10,6 +10,16 @@ description = "ides-core 适配器：impl AgentHost，内部持有 ides_core::Ag
 [dependencies]
 async-trait = "0.1"
 anyhow = "1"
+
+# legion-core = 我们的契约（AgentHost / AgentEvent / Reply）。
+# ⚠️ 依赖方向：legion-ides → legion-core + ides-core，两边都不认识对方，
+#    只有这里同时认识。**绝不让 ides-core 依赖 legion-core**（方向反了就废）。
+legion-core = { path = "../legion-core" }
+
+# ⚠️ tokio 是**普通依赖**不是 dev-dep：`AgentHost::run` 是同步签名，
+#    而 ides-core 是异步的 ⇒ 这个 crate 必须自带一个 runtime 做桥。
+#    （legion-core 故意不引 tokio —— 它的契约是纯同步的，桥只存在于适配层。）
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 # ⚠️ rev 写死到 40 位 hash —— 上游是活的（2026-10-23 一晚 10 个 commit），
 #    写 branch 会让「今天能编、明天不能编」随机发生。
 #    升级是显式动作：改 hash → 跑本 crate 的测试 → 绿了才提交。

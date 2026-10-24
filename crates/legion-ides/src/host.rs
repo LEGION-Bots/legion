@@ -1,0 +1,352 @@
+//! `impl AgentHost` —— legion 契约 ← → ides-core 的**唯一**接触点。
+//!
+//! # 这个文件在干什么（一句话）
+//!
+//! 把 ides-core 的「**异步 + `&self` sink + 流式**」翻译成 legion 契约的
+//! 「**同步阻塞 + `&mut` sink + 返回终态**」。
+//!
+//! # 三处形状冲突，各自的解法
+//!
+//! | | legion 契约 | ides-core | 怎么接 |
+//! |---|---|---|---|
+//! | 同步性 | `run()` **同步阻塞** | `Agent::run()` 是 `async` | 自有 tokio runtime 做桥 |
+//! | sink 可变性 | `&mut dyn` | `&self`（要 `Send + Sync`） | 事件走 channel，回到调用线程再 `emit` |
+//! | 终态 | 返回值 | `TurnOutcome` | 翻译成 `Reply` |
+//!
+//! ## ⚠️ 为什么不把 sink 直接塞给 ides-core
+//!
+//! 因为两侧对它**可变性的要求是相反的**：
+//!
+//! - legion：`emit(&mut self, …)` —— 单线程顺序调用，`&mut` 够用且最省
+//! - ides：`emit(&self, …)` + `Send + Sync` —— 因为工具可能并发执行，
+//!   回调会在多个线程上同时发生
+//!
+//! `&mut dyn AgentEventSink` **不是 `Send`** ⇒ 它**物理上**进不了 ides 的 sink。
+//! 所以只能「ides 侧往 channel 里扔，legion 侧在调用线程收回来再 emit」。
+//!
+//! ⚠️ 这不是绕路，这是**两侧并发模型不同的必然结果**。
+//! 硬要把 legion 的 sink 改成 `&self + Send + Sync`，等于让契约去迁就实现 —— 方向反了。
+//!
+//! ## ⚠️ 一个必须知道的代价：流式是「跨线程转手」的
+//!
+//! 增量从 runtime 线程发出 → channel → 调用线程 emit。
+//! 每条增量多一次线程间传递。**不用锁、不阻塞生产者**（无界 channel），
+//! 但**消费者（调用线程）如果慢，事件会堆在内存里** —— 这是有意的取舍：
+//! 宁可堆着，也不要让 LLM 的输出被 UI 拖慢。
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use ides_core::Agent;
+use legion_core::domain::agent::{AgentEvent as LegionEvent, AgentSpec, HostError, Reply};
+use legion_core::{AgentEventSink, AgentHost};
+
+use crate::assembly::{assemble_streaming, memory_db_path, open_memory};
+
+/// 从 ides 侧冒出来、要转给 legion 的东西。
+///
+/// ⚠️ `Done` **也走 channel** —— 这是刻意的：
+/// 如果终态走另一条路（比如 oneshot），调用线程就得同时等两个通道，
+/// 一旦其中一条永远不来，就会**卡死**。让终态走同一条流，
+/// 「收到 Done 就结束」是个**单调**的判据，不会歧义。
+enum Bridged {
+    Delta(String),
+    ToolCall { name: String, args: String },
+    ToolResult { name: String, result: String },
+    Done(Result<ides_core::TurnOutcome, String>),
+}
+
+/// 挂到 ides agent 上的**固定** sink —— 它活得比一次 `run` 长。
+///
+/// ## ⚠️ 为什么需要「可替换的投递口」
+///
+/// ides 用 builder 模式装 sink（`with_delta_sink(self) -> Self`），
+/// **只能在 `create` 时装一次**；而 legion 的 `sink` 是**每次 `run` 传进来的**。
+///
+/// ⇒ 这里做一个长期存在的壳，里面那个 `Sender` 每次 `run` 时换掉。
+///
+/// （很像电话总机：线路是固定的，每次接哪个分机可以换。）
+struct Emitter {
+    tx: Mutex<Option<std::sync::mpsc::Sender<Bridged>>>,
+}
+
+impl Emitter {
+    fn new() -> Self {
+        Self {
+            tx: Mutex::new(None),
+        }
+    }
+
+    /// 设上本次 `run` 的投递口；`None` = 收工（之后的增量直接丢）。
+    fn set(&self, tx: Option<std::sync::mpsc::Sender<Bridged>>) {
+        *self.tx.lock().unwrap_or_else(|e| e.into_inner()) = tx;
+    }
+
+    fn send(&self, item: Bridged) {
+        let guard = self.tx.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(tx) = guard.as_ref() {
+            // 发送失败 = 调用方已经不听了（比如 panic）⇒ 丢掉，不报错。
+            let _ = tx.send(item);
+        }
+    }
+}
+
+impl ides_core::DeltaSink for Emitter {
+    fn on_content(&self, text: &str) {
+        self.send(Bridged::Delta(text.to_string()));
+    }
+    // on_reasoning 用默认空实现：legion 的 AgentEvent 里没有「思维链」这一档。
+    // ⚠️ 将来要显示 thinking，是**给 legion 契约加变体**，不是在这里偷偷塞。
+}
+
+impl ides_core::event::EventSink for Emitter {
+    fn emit(&self, event: ides_core::event::AgentEvent) {
+        use ides_core::event::AgentEvent as E;
+        match event {
+            E::ToolStart { name, args, .. } => {
+                self.send(Bridged::ToolCall { name, args });
+            }
+            E::ToolComplete { name, result, .. } => {
+                self.send(Bridged::ToolResult { name, result });
+            }
+            // ⚠️ 以下都是**有意丢弃**的，因为 legion 契约里没有对应变体：
+            //    TurnStart / Done / Error  → 终态走 `run` 的返回值
+            //    IterStart                 → legion 不区分 iter 层
+            //    其余                        → 同上
+            // 这不是「漏了」，是**契约只认三样**。要加就改契约，别在这里塞。
+            _ => {}
+        }
+    }
+}
+
+/// 一个已创建 agent 的运行态。
+struct Entry {
+    agent: Arc<Agent>,
+    emitter: Arc<Emitter>,
+    /// 后台维护循环（记忆提炼）。
+    ///
+    /// ⚠️ **不能省**：`GnmMemory` 的提炼（raw → REM）靠它推进。
+    /// 但对话**不走它的 `submit`** —— 我们直接调 `Agent::run()` 拿返回值
+    /// （runtime 的 consume_loop 只负责后台那套，两边不抢：
+    ///  不 submit 它就一直空等，这是它的正常待机态）。
+    _maintenance: ides_core::AgentRuntime,
+}
+
+/// 「怎么给一个 agent 造 LLM 客户端」—— 抽成可注入的，**主要为了测试**。
+///
+/// ## ⚠️ 为什么必须有这个口子
+///
+/// 如果 `create` 里写死 `build_llm()`（读 env），那**任何**测 host 的测试
+/// 都得联网、都得花钱、都得有 key —— 而 host 有大量逻辑（handle 管理、
+/// 事件翻译、终态映射）**跟 LLM 一点关系都没有**。
+///
+/// ⇒ 那些逻辑不该被「必须有 key」挡在门外。
+/// （判据：**能靠替身验的，别押在外部服务上**。）
+type LlmFactory =
+    dyn Fn(&AgentSpec) -> Result<Arc<dyn ides_core::LlmClient>, HostError> + Send + Sync;
+
+/// legion 契约的真实现 —— **唯一**同时认识两边的类型。
+pub struct IdesAgentHost {
+    rt: tokio::runtime::Runtime,
+    agents: Mutex<HashMap<String, Entry>>,
+    llm_factory: Box<LlmFactory>,
+}
+
+impl IdesAgentHost {
+    /// 建一个 host（内部持有一个 tokio runtime，供异步的 ides 侧跑）。
+    ///
+    /// LLM 客户端**从环境读**（`IDES_API_KEY` / `IDES_BASE_URL` / `IDES_MODEL`）。
+    pub fn new() -> Result<Self, HostError> {
+        Self::with_llm_factory(|_spec| build_llm())
+    }
+
+    /// 用自定义的 LLM 工厂建 host（测试用：换成 `FakeLlm` 就不联网、不花钱）。
+    pub fn with_llm_factory<F>(factory: F) -> Result<Self, HostError>
+    where
+        F: Fn(&AgentSpec) -> Result<Arc<dyn ides_core::LlmClient>, HostError>
+            + Send
+            + Sync
+            + 'static,
+    {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .map_err(|e| HostError::Kernel(format!("建 tokio runtime 失败: {e}")))?;
+        Ok(Self {
+            rt,
+            agents: Mutex::new(HashMap::new()),
+            llm_factory: Box::new(factory),
+        })
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Entry>> {
+        // ⚠️ 用 `unwrap_or_else(|e| e.into_inner())` 而不是 `unwrap()`：
+        //    某个线程 panic 带着锁死了，不该让整个 host 跟着不可用
+        //    （数据可能不一致，但「永久卡死」比「可能不一致」更糟）。
+        self.agents.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl AgentHost for IdesAgentHost {
+    /// handle = agent id（= profile 名 = 房间名，三者 1:1）。
+    type Handle = String;
+
+    fn create(&self, spec: &AgentSpec) -> Result<Self::Handle, HostError> {
+        // ── ① LLM：经工厂拿（默认从 env 读；测试可注入 FakeLlm）──
+        let llm = (self.llm_factory)(spec)?;
+
+        // ── ② 记忆库：<home>/memory.redb ──
+        //
+        // ⚠️ 用 `spec.home` 而不是自己去算 `~/.legion/profiles/<id>` ——
+        //    home 是**契约给的**，由平台决定（可能被测试指到临时目录）。
+        //    自己去算路径 = 绕过契约，测试就没法隔离了。
+        let db = memory_db_path(&spec.home);
+        let memory = open_memory(&db, llm.clone())
+            .map_err(|e| HostError::Kernel(format!("开记忆库失败: {e}")))?;
+
+        // ── ③ 装 sink 壳（长期存在，每次 run 换投递口）──
+        //
+        // ⚠️ 必须在装 agent **之前**建好 —— builder 是消费 `self` 的，
+        //    一旦 `Arc::new(agent)` 之后就再也装不上了。
+        let emitter = Arc::new(Emitter::new());
+
+        // ── ④ 组装（含流式）──
+        // ⚠️ `llm` 是同一个 Arc 递进去的：memory 和 agent **共用一份 client**。
+        //    别在这里再 `build_llm()` 一次 —— 那会变成两条连接池，
+        //    将来记账时发现「有个地方在偷偷花钱」。
+        let assembled = assemble_streaming(
+            llm,
+            system_prompt_for(spec),
+            memory,
+            emitter.clone(),
+            emitter.clone(),
+        );
+
+        // ── ⑤ 后台维护（记忆提炼 raw → REM）──
+        //
+        // ⚠️ **必须先进 runtime 的 context**：`spawn_with_maintenance` 内部要
+        //    `tokio::spawn`，而 `create` 本身是**同步**方法（不在 runtime 里）。
+        //    不 enter 就会 panic：「there is no reactor running」。
+        //  （2026-10-24 实测踩到。这不是 ides-core 的 bug —— 它明说了要异步上下文。）
+        let maintenance = {
+            let _guard = self.rt.enter();
+            ides_core::AgentRuntime::spawn_with_maintenance(
+                assembled.agent.clone(),
+                assembled.memory.clone(),
+            )
+        };
+
+        self.lock().insert(
+            spec.id.clone(),
+            Entry {
+                agent: assembled.agent,
+                emitter,
+                _maintenance: maintenance,
+            },
+        );
+
+        Ok(spec.id.clone())
+    }
+
+    fn run(
+        &self,
+        handle: &Self::Handle,
+        message: &str,
+        sink: &mut dyn AgentEventSink,
+    ) -> Result<Reply, HostError> {
+        // ── ① 取运行态 ──
+        let (agent, emitter) = {
+            let guard = self.lock();
+            let entry = guard
+                .get(handle)
+                .ok_or_else(|| HostError::NoSuchAgent(handle.clone()))?;
+            (entry.agent.clone(), entry.emitter.clone())
+        };
+
+        // ── ② 开一条本次 run 专用的管道 ──
+        let (tx, rx) = std::sync::mpsc::channel::<Bridged>();
+        emitter.set(Some(tx));
+
+        // ── ③ 把这一轮丢到 runtime 上跑（**不阻塞调用线程**）──
+        let msg = message.to_string();
+        let em = emitter.clone();
+        self.rt.spawn(async move {
+            let out = agent.run(msg).await;
+            em.send(Bridged::Done(out.map_err(|e| e.to_string())));
+        });
+
+        // ── ④ 阻塞收，逐条翻译成 legion 事件 ──
+        //
+        // ⚠️ 这里的 `sink` 活在**调用线程**，从头到尾没跨线程 ——
+        //    这正是「`&mut` 不能 Send」的绕法（不是妥协，是唯一正确形状）。
+        let outcome = loop {
+            match rx.recv() {
+                Ok(Bridged::Delta(text)) => sink.emit(LegionEvent::Delta { text }),
+                Ok(Bridged::ToolCall { name, args }) => {
+                    sink.emit(LegionEvent::ToolCall { name, args })
+                }
+                Ok(Bridged::ToolResult { name, result }) => {
+                    sink.emit(LegionEvent::ToolResult { name, result })
+                }
+                Ok(Bridged::Done(out)) => break out,
+                // 所有发送端都没了却还没收到 Done ⇒ 任务被意外终止（panic 等）
+                Err(_) => {
+                    emitter.set(None);
+                    return Err(HostError::Kernel(
+                        "agent 跑完但没给终态（内部任务可能 panic 了）".into(),
+                    ));
+                }
+            }
+        };
+
+        // ── ⑤ 收工：摘掉投递口，免得下一轮的增量串到这里 ──
+        emitter.set(None);
+
+        // ── ⑥ 翻译终态 ──
+        let outcome = outcome.map_err(HostError::Kernel)?;
+        Ok(Reply {
+            // ⚠️ message_id 用 `turn_id` 而不是 uuid：**它就是同一件事**（一轮 = 一条回复），
+            //    再造一个 id 只会让「哪个 turn 对应哪条回复」多一层要维护的映射。
+            message_id: format!("{}-{}", handle, outcome.turn_id),
+            text: outcome.text,
+        })
+    }
+}
+
+// ============ 组装细节 ============
+
+/// 造一个真 LLM 客户端（从环境读配置）。
+///
+/// ⚠️ **契约差异（今天先用 env 顶着）**：
+/// `AgentSpec.config` 的注释说「内核的配置文件**路径**，legion 不读它，只递过去」——
+/// 但 ides-core 的 `Agent::new` **根本不接受 config**，它要的是一个已建好的 `LlmClient`。
+///
+/// ⇒ 现状：legion 侧得自己把「配置」变成 `LlmClient`。
+/// 这一步**本该是内核的事**（「解析配置文件是客人的事」），但 ides-core 目前没这层。
+///
+/// TODO: 等 ides-core 提供「从 config 建 client」，这里换成读 `spec.config`。
+///       在那之前 env 是唯一可行路径 —— 把它写在这里，比藏在别处好找。
+fn build_llm() -> Result<Arc<dyn ides_core::LlmClient>, HostError> {
+    let key = std::env::var("IDES_API_KEY")
+        .map_err(|_| HostError::Kernel("没配 IDES_API_KEY（见 .env.example）".into()))?;
+    let base = std::env::var("IDES_BASE_URL").unwrap_or_default();
+    let model = std::env::var("IDES_MODEL").unwrap_or_else(|_| "deepseek-chat".into());
+
+    let client =
+        ides_llm_chat::ChatClient::with_endpoint(key, base, ides_llm_chat::ChatConfig::new(&model))
+            .map_err(|e| HostError::Kernel(format!("建 LLM client 失败: {e}")))?;
+
+    Ok(Arc::new(client))
+}
+
+/// system prompt。
+///
+/// ⚠️ 现在是**占位**：真东西应该来自 profile 配置（`spec.config`）。
+///    但 ides-core 还没有「读 config」这层（见 `build_llm` 的说明）。
+fn system_prompt_for(spec: &AgentSpec) -> String {
+    format!(
+        "你是 legion 里的一个 agent（id={}）。回答简洁、准确。",
+        spec.id
+    )
+}

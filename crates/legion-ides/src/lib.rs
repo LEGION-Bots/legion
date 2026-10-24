@@ -22,8 +22,11 @@
 
 pub mod assembly;
 pub mod chat_adapter;
+pub mod host;
 
 pub use assembly::{
-    assemble_agent, memory_db_path, open_memory, open_memory_in_ram, spawn_runtime, Assembled,
+    assemble_agent, assemble_streaming, memory_db_path, open_memory, open_memory_in_ram,
+    spawn_runtime, Assembled,
 };
 pub use chat_adapter::ChatAdapter;
+pub use host::IdesAgentHost;
