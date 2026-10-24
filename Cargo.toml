@@ -3,6 +3,8 @@ resolver = "2"
 members = [
     # legion-core = 合租房的框架（**不依赖 tauri**，能单跑 —— 见 AGENTS.md 铁律）
     "crates/legion-core",
+    # legion-ides = ides-core 适配器（impl AgentHost，内部持有 ides_core::Agent）
+    "crates/legion-ides",
     # webui = Tauri 桌面应用（前端 + src-tauri）
     "crates/legion-webui/src-tauri",
 ]
@@ -13,6 +15,18 @@ edition = "2021"
 authors = ["kaluluosi"]
 license = "LicenseRef-proprietary"
 rust-version = "1.86"
+
+# ⚠️⚠️ 这份 patch 必须写在 **workspace 根**，写在 member crate 里会被忽略
+#      （cargo 会给 warning，但 error 落在别人源码里，人滚屏只看得到 error）。
+#      原因：ides-llm-chat 用到 async-openai-ides 才有的 reasoning_content 字段，
+#      而 [patch] **不随 git 依赖传递** ⇒ 下游必须自己重复一份。
+#      详见 ides-core/docs/downstream-integration.md
+#
+# ⚠️ 已知浮动点：这不是我们的仓库，锁不了 rev —— legion 依赖图里**只有这一格是浮动的**。
+#      哪天 ten push 个 breaking change，我们「什么都没改，突然编不过」。
+#      要锁得找 ten 要 tag / commit。
+[patch.crates-io]
+async-openai = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/async-openai-ides.git", branch = "main" }
 
 [profile.release]
 lto = "thin"

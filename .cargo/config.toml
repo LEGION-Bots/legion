@@ -1,0 +1,14 @@
+# legion 的 cargo 配置（项目级，只影响本仓库，不动全局 ~/.cargo/config.toml）
+#
+# ⚠️ 为什么需要这一行：
+# 本机没有全局 cargo 配置；legion 走 http 匿名拉 ides-core 时，
+# cargo 自带的 libgit2 **认证失败**（实测 2026-10-24）：
+#
+#   failed to fetch into: ~/.cargo/git/db/ides-core-475d656cdc86738e
+#     * attempted to find username/password via git's `credential.helper` support, but failed
+#     if the git CLI succeeds then `net.git-fetch-with-cli` may help here
+#
+# 而 git CLI 匿名拉是通的（git ls-remote 成功）⇒ 让 cargo 改用 git CLI。
+# 详见 ides-core/docs/downstream-integration.md「② 必须配 net.git-fetch-with-cli = true」
+[net]
+git-fetch-with-cli = true

@@ -1,0 +1,21 @@
+//! legion ⇄ ides-core 适配器。
+//!
+//! # 这一层只做翻译，不做决策
+//!
+//! 判据（AGENTS.md §3「壳归壳」）：这里每一行都应该是
+//! **格式转换 / 生命周期管理**。一旦出现业务 `if`，就越线了。
+//! 每个 `if` 都要问一句：「这是格式问题，还是业务问题？」
+//!
+//! # 依赖方向（不能反）
+//!
+//! ```text
+//! legion-core  ←  legion-ides  →  ides-core
+//! （我们的 trait）   （只有这里同时认识两边）
+//! ```
+//!
+//! ⚠️ **不让 `ides-core` 实现我们的 trait** —— 那会反过来依赖 legion-core。
+//! 我们写代理包住它：`impl AgentHost`，内部持有 `ides_core::Agent`。
+//!
+//! # 契约由本 crate 的集成测试钉住
+//!
+//! 详见 `tests/`（探针从 `/tmp/legion-multiagent-probe` 搬来，2026-10-24）。
