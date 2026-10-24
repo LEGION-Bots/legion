@@ -1,14 +1,47 @@
 # legion 的 cargo 配置（项目级，只影响本仓库，不动全局 ~/.cargo/config.toml）
 #
 # ⚠️ 为什么需要这一行：
-# 本机没有全局 cargo 配置；legion 走 http 匿名拉 ides-core 时，
-# cargo 自带的 libgit2 **认证失败**（实测 2026-10-24）：
+#
+# `ides-core` 是 **private 仓库**（匿名访问 401），所以拉它必须带凭证。
+# cargo 默认用 **libgit2** 拉，它不会走系统 git 的凭证机制 ⇒ 认证失败：
 #
 #   failed to fetch into: ~/.cargo/git/db/ides-core-475d656cdc86738e
 #     * attempted to find username/password via git's `credential.helper` support, but failed
 #     if the git CLI succeeds then `net.git-fetch-with-cli` may help here
 #
-# 而 git CLI 匿名拉是通的（git ls-remote 成功）⇒ 让 cargo 改用 git CLI。
+# 加上这行之后 cargo 改用 **git CLI**，而 CLI 能走系统的凭证缓存
+# （本机 `credential.helper = osxkeychain`）⇒ 开发机上能拉到。
+#
 # 详见 ides-core/docs/downstream-integration.md「② 必须配 net.git-fetch-with-cli = true」
+#
+# ─────────────────────────────────────────────────────────────
+# ⚠️⚠️ 更正（2026-10-24，er 在 e3-runner 上实测后我复核）
+#
+# 这段注释原来写的是「**而 git CLI 匿名拉是通的（git ls-remote 成功）**」——
+# **那是错的**，我把「有凭证缓存的成功」当成了「匿名成功」。
+#
+# 实测（本机，同一条命令，唯一变量是凭证 helper）：
+#
+#   git ls-remote <ides-core 地址>                              → ✅ 成功
+#   git -c credential.helper= ls-remote <ides-core 地址>         → ❌ exit=128
+#        fatal: could not read Username for 'http://…': …
+#
+#   curl 匿名访问 /info/refs?service=git-upload-pack            → 401
+#
+# ⇒ **匿名不通，一直是靠凭证缓存。** 本机和 e3-runner 的差别不在网络，在**有没有凭证**。
+#
+# ⚠️ 所以在 CI 里，**这一行不够** ——
+#    runner 上没有 osxkeychain / manager 缓存，git CLI 同样会报
+#    `could not read Username`（CI 无 TTY，直接 fatal）。
+#
+#    ⇒ 加 **test job**（要拉依赖的那些）之前，必须另外解决认证：
+#      注入 credential / 用 deploy key / 或把 ides-core 设成 internal。
+#      见 Gitea issue **#28**。
+#
+# ⚠️ 为什么这事一直没暴露：**fmt 闸门不 build、不拉依赖** —— 结构性掩盖。
+#    这也说明了「只做 fmt 不做 build」那个取舍的代价（仍然是对的取舍，只是要知道盲区）。
+#
+# ⚠️ 这一行**仍然要保留**：它解决的是「libgit2 vs git CLI」，
+#    对**开发机**（有凭证缓存）是必需的。只是它解决不了认证本身。
 [net]
 git-fetch-with-cli = true
