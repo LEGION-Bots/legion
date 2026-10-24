@@ -1,0 +1,845 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>world.execute(me) 的工作方式 · 图解</title>
+<!--
+  ══════════════════════════════════════════════════════════════════
+  图解：world.execute(me); MV 那批 repo 的工作方式
+  2026-10-22 · er·迹
+
+  材料来源（全部实测，不是推断）：
+    · GitHub API 拉取的完整目录树（Nyankomintsu/world-execute-me-lyric-mv）
+    · docs/README.md（提示词与制作文档总纲）
+    · docs/v4/KIT.md（如何写一段 · 验收标准 · 检查方法）
+    · README.md（对外说明）
+
+  ⚠️ 这个图解只讲【流程】，不讲作品本身。
+     目的是回答：他们是靠什么把「AI 写代码」变成「能出片」的。
+  ══════════════════════════════════════════════════════════════════
+-->
+<style>
+:root {
+  color-scheme: light;
+
+  --paper: #ffffff;
+  --ink:   #111111;
+  --soft:  #5c5c5c;
+  --gray:  #8e8e8e;
+  --pale:  #d4d4d0;
+  --hair:  #e6e6e2;
+  --wash:  #f7f7f5;
+
+  /* 唯一的强调色 —— 只给「人的批审」，因为那是整条链上最稀缺的资源 */
+  --human: #c2410c;
+
+  --serif: "Source Han Serif SC", "Songti SC", "SimSun", Georgia, serif;
+  --sans: "Inter", "Segoe UI", -apple-system, "Microsoft YaHei", sans-serif;
+  --mono: "Cascadia Mono", "SF Mono", Consolas, "Courier New", monospace;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+body {
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: 15px;
+  line-height: 1.75;
+  -webkit-font-smoothing: antialiased;
+  padding: 72px 40px 140px;
+}
+
+.wrap { max-width: 1080px; margin: 0 auto; }
+
+/* ══════════════════════════════════════════════════════
+   页头
+   ══════════════════════════════════════════════════════ */
+.kicker {
+  font-family: var(--mono);
+  font-size: 10.5px; letter-spacing: .24em; text-transform: uppercase;
+  color: var(--gray);
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--ink);
+  display: flex; justify-content: space-between;
+}
+h1 {
+  font-size: clamp(30px, 4.2vw, 52px);
+  font-weight: 700;
+  line-height: 1.16;
+  letter-spacing: -0.022em;
+  margin: 26px 0 18px;
+  max-width: 22ch;
+  /* ⚠️ 中文断行会断在奇怪的地方（"变 / 成"）。
+     balance 让两行长度接近，断点自然落在词组之间。 */
+  text-wrap: balance;
+}
+.lede {
+  font-size: 17px;
+  line-height: 1.75;
+  color: var(--soft);
+  /* ⚠️ 不要用 word-break: keep-all —— 它会把整段连续中文当成一个整体，
+     结果每行都断得极碎（实测变成 4 行短句）。
+     中文本来就可以在字间断行，加宽行宽让断点分布均匀就够了。 */
+  max-width: 58ch;
+  text-wrap: pretty;
+}
+.lede b { color: var(--ink); font-weight: 600; }
+
+/* 一句话结论 */
+.thesis {
+  margin: 40px 0 0;
+  padding: 24px 28px;
+  background: var(--wash);
+  border-left: 3px solid var(--human);
+}
+.thesis .t {
+  font-family: var(--mono);
+  font-size: 10px; letter-spacing: .2em; text-transform: uppercase;
+  color: var(--gray); margin-bottom: 8px;
+}
+.thesis p { font-size: 16px; line-height: 1.7; }
+.thesis b { font-weight: 700; }
+.thesis .no { color: var(--soft); }
+
+/* ══════════════════════════════════════════════════════
+   区块
+   ══════════════════════════════════════════════════════ */
+section { margin-top: 76px; }
+
+.sec-head {
+  display: flex; align-items: baseline; gap: 16px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--ink);
+  margin-bottom: 32px;
+}
+.sec-head .n {
+  font-family: var(--mono);
+  font-size: 11px; letter-spacing: .14em; color: var(--gray);
+  font-variant-numeric: tabular-nums;
+}
+.sec-head h2 {
+  font-size: 22px; font-weight: 650; letter-spacing: -0.01em;
+}
+.sec-head .note {
+  margin-left: auto;
+  font-size: 12.5px; color: var(--gray);
+  font-family: var(--mono);
+}
+
+/* ══════════════════════════════════════════════════════
+   1. 双循环图
+   ══════════════════════════════════════════════════════ */
+.loop-figure {
+  border: 1px solid var(--hair);
+  background: var(--wash);
+  padding: 34px 30px 26px;
+}
+.loop-figure svg { display: block; width: 100%; height: auto; }
+
+.loop-legend {
+  display: flex; gap: 28px; flex-wrap: wrap;
+  margin-top: 22px; padding-top: 18px;
+  border-top: 1px solid var(--pale);
+  font-family: var(--mono);
+  font-size: 11px; color: var(--soft);
+  letter-spacing: .04em;
+}
+.loop-legend span { display: flex; align-items: center; gap: 8px; }
+.loop-legend i {
+  display: inline-block; width: 26px; height: 0;
+  border-top: 2px solid var(--human);
+}
+.loop-legend i.ai { border-top: 2px dashed var(--ink); }
+.loop-legend i.file {
+  height: 11px; border: 1px solid var(--ink); background: var(--paper);
+}
+
+/* ══════════════════════════════════════════════════════
+   2. 文档三层
+   ══════════════════════════════════════════════════════ */
+.stack { display: flex; flex-direction: column; }
+
+.layer {
+  display: grid;
+  grid-template-columns: 132px 1fr 190px;
+  gap: 24px;
+  padding: 22px 0;
+  border-bottom: 1px solid var(--hair);
+  align-items: start;
+}
+.layer:first-child { border-top: 2px solid var(--ink); }
+.layer:last-child { border-bottom: 2px solid var(--ink); }
+
+.layer .tag {
+  font-family: var(--mono);
+  font-size: 10.5px; letter-spacing: .16em; text-transform: uppercase;
+  color: var(--gray);
+  padding-top: 3px;
+}
+.layer .body h3 {
+  font-size: 16px; font-weight: 650; margin-bottom: 6px;
+}
+.layer .body p { font-size: 13.5px; color: var(--soft); line-height: 1.68; }
+.layer .body .files {
+  margin-top: 10px;
+  display: flex; flex-wrap: wrap; gap: 6px;
+}
+.layer .body .files code {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  background: var(--wash);
+  border: 1px solid var(--hair);
+  padding: 1px 7px;
+  color: var(--ink);
+}
+.layer .who {
+  font-size: 12.5px;
+  color: var(--soft);
+  line-height: 1.6;
+}
+.layer .who b { color: var(--ink); font-weight: 600; }
+.layer .who .role {
+  font-family: var(--mono);
+  font-size: 10px; letter-spacing: .14em; text-transform: uppercase;
+  color: var(--gray);
+  display: block; margin-bottom: 4px;
+}
+.layer .who .human { color: var(--human); font-weight: 600; }
+
+/* ══════════════════════════════════════════════════════
+   3. 版本链
+   ══════════════════════════════════════════════════════ */
+.chain {
+  display: flex; align-items: stretch; gap: 0;
+  flex-wrap: wrap;
+  font-family: var(--mono);
+}
+.chain .ver {
+  flex: 1 1 0;
+  min-width: 150px;
+  padding: 16px 18px;
+  border: 1px solid var(--hair);
+  border-right: none;
+  position: relative;
+}
+.chain .ver:last-child { border-right: 1px solid var(--hair); }
+.chain .ver .k {
+  font-size: 10px; letter-spacing: .14em; text-transform: uppercase;
+  color: var(--gray); margin-bottom: 6px;
+}
+.chain .ver .d {
+  font-family: var(--sans);
+  font-size: 13px; color: var(--soft); line-height: 1.6;
+}
+.chain .ver.approved {
+  background: var(--ink);
+  color: var(--paper);
+}
+.chain .ver.approved .k { color: #9a9a9a; }
+.chain .ver.approved .d { color: #e0e0e0; }
+.chain .ver .mark {
+  position: absolute; right: 10px; top: 8px;
+  font-size: 13px;
+}
+
+/* ══════════════════════════════════════════════════════
+   4. 检查工具链
+   ══════════════════════════════════════════════════════ */
+table.tools {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13.5px;
+}
+table.tools th {
+  text-align: left;
+  font-family: var(--mono);
+  font-size: 10px; letter-spacing: .16em; text-transform: uppercase;
+  color: var(--gray); font-weight: 400;
+  padding: 0 12px 10px 0;
+  border-bottom: 1px solid var(--ink);
+}
+table.tools td {
+  padding: 13px 12px 13px 0;
+  border-bottom: 1px solid var(--hair);
+  vertical-align: top;
+  color: var(--soft);
+  line-height: 1.62;
+}
+table.tools td:first-child { width: 168px; }
+table.tools code {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--ink);
+}
+table.tools td b { color: var(--ink); font-weight: 600; }
+table.tools .why { color: var(--soft); font-size: 12.5px; }
+
+/* ══════════════════════════════════════════════════════
+   5. 验收 8 条
+   ══════════════════════════════════════════════════════ */
+.bar-list {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 1px;
+  background: var(--hair);
+  border: 1px solid var(--hair);
+}
+.bar-list > div {
+  background: var(--paper);
+  padding: 18px 20px;
+  display: flex; gap: 14px;
+}
+.bar-list .i {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--gray);
+  flex: none;
+  padding-top: 2px;
+  font-variant-numeric: tabular-nums;
+}
+.bar-list .c { font-size: 13.5px; line-height: 1.65; color: var(--soft); }
+.bar-list .c b { color: var(--ink); font-weight: 650; }
+.bar-list .c code {
+  font-family: var(--mono); font-size: 12px;
+  background: var(--wash); padding: 0 4px; color: var(--ink);
+}
+
+/* ══════════════════════════════════════════════════════
+   6. 三条最值钱的
+   ══════════════════════════════════════════════════════ */
+.takeaways { display: flex; flex-direction: column; gap: 1px; background: var(--hair); border: 1px solid var(--hair); }
+.tk {
+  background: var(--paper);
+  padding: 26px 30px;
+  display: grid;
+  grid-template-columns: 40px 1fr;
+  gap: 20px;
+}
+.tk .num {
+  font-family: var(--mono);
+  font-size: 12px; color: var(--human);
+  font-weight: 600;
+  padding-top: 4px;
+}
+.tk h3 { font-size: 17px; font-weight: 650; margin-bottom: 8px; }
+.tk p { font-size: 14px; color: var(--soft); line-height: 1.72; max-width: 64ch; }
+.tk p + p { margin-top: 8px; }
+.tk b { color: var(--ink); font-weight: 650; }
+.tk code {
+  font-family: var(--mono); font-size: 12.5px;
+  background: var(--wash); padding: 1px 5px; color: var(--ink);
+}
+.tk .quote {
+  margin-top: 12px; padding-left: 14px;
+  border-left: 2px solid var(--pale);
+  font-family: var(--serif);
+  font-size: 14px; color: var(--ink);
+  font-style: italic;
+}
+
+/* ══════════════════════════════════════════════════════
+   页脚
+   ══════════════════════════════════════════════════════ */
+footer {
+  margin-top: 72px; padding-top: 22px;
+  border-top: 1px solid var(--ink);
+  font-size: 12.5px; color: var(--gray);
+  line-height: 1.8;
+}
+footer b { color: var(--soft); }
+footer code {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  background: var(--wash); padding: 0 5px; color: var(--soft);
+}
+
+/* 小屏兜底 */
+@media (max-width: 760px) {
+  body { padding: 44px 22px 80px; }
+  .layer { grid-template-columns: 1fr; gap: 10px; }
+  .bar-list { grid-template-columns: 1fr; }
+  .chain { flex-direction: column; }
+  .chain .ver { border-right: 1px solid var(--hair); border-bottom: none; }
+  .chain .ver:last-child { border-bottom: 1px solid var(--hair); }
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <!-- ══════════ 页头 ══════════ -->
+  <div class="kicker">
+    <span>图解 · 制作流程</span>
+    <span>2026-10-22</span>
+  </div>
+
+  <h1>他们是怎么把「AI 写代码」变成「一支能出片的 MV」的</h1>
+
+  <p class="lede">
+    以 <b>Nyankomintsu/world-execute-me-lyric-mv</b> 为主要样本（另有 dsh-pv、ascii 等几条独立线）。
+    下面所有内容都来自仓库里的真实文件：<b>目录树</b>、<b>KIT.md</b>、<b>README</b>。
+  </p>
+
+  <div class="thesis">
+    <div class="t">一句话结论</div>
+    <p>
+      这<b>不是</b>一个「一次性提示词」。
+      <span class="no">也</span><b>不是</b>一个「skill」或「模板」。
+      它是三件套：<b>规格层</b>（PLAN + KIT）+ <b>回归基准</b>（base/regress/compare）+ <b>交接说明</b>（PROMPT）。
+    </p>
+  </div>
+
+  <!-- ══════════ 1. 双循环 ══════════ -->
+  <section>
+    <div class="sec-head">
+      <span class="n">01</span>
+      <h2>两个循环，靠文件咬合</h2>
+      <span class="note">人负责判断，AI 负责实现</span>
+    </div>
+
+    <div class="loop-figure">
+      <svg viewBox="0 0 1000 460" role="img" aria-label="人与 AI 的双循环流程图">
+        <!-- ── 左：人的循环 ── -->
+        <text x="24" y="30" font-family="Cascadia Mono, Consolas, monospace"
+              font-size="11" letter-spacing="2" fill="#c2410c">HUMAN LOOP · 人的循环</text>
+
+        <!-- 四个步骤，顺时针 -->
+        <g font-family="Inter, Microsoft YaHei, sans-serif">
+          <!-- 节点 1 -->
+          <rect x="24" y="52" width="196" height="58" fill="#fff" stroke="#c2410c" stroke-width="1.6"/>
+          <text x="40" y="76" font-size="13" font-weight="600" fill="#111">① 看片</text>
+          <text x="40" y="95" font-size="11" fill="#5c5c5c">contact sheet / 全片预览</text>
+
+          <!-- 节点 2 -->
+          <rect x="24" y="146" width="196" height="58" fill="#fff" stroke="#c2410c" stroke-width="1.6"/>
+          <text x="40" y="170" font-size="13" font-weight="600" fill="#111">② 判断</text>
+          <text x="40" y="189" font-size="11" fill="#5c5c5c">对不对 / 哪里不对</text>
+
+          <!-- 节点 3 -->
+          <rect x="24" y="240" width="196" height="58" fill="#fff" stroke="#c2410c" stroke-width="1.6"/>
+          <text x="40" y="264" font-size="13" font-weight="600" fill="#111">③ 写要求</text>
+          <text x="40" y="283" font-size="11" fill="#5c5c5c">PROMPT_vX.md（约 2.3 万字）</text>
+
+          <!-- 节点 4 -->
+          <rect x="24" y="334" width="196" height="58" fill="#fff" stroke="#c2410c" stroke-width="1.6"/>
+          <text x="40" y="358" font-size="13" font-weight="600" fill="#111">④ 交给新对话</text>
+          <text x="40" y="377" font-size="11" fill="#5c5c5c">不清空上下文就不算新轮</text>
+        </g>
+
+        <!-- 左侧下行箭头 -->
+        <g stroke="#c2410c" stroke-width="1.6" fill="none">
+          <path d="M122 110 L122 146"/>
+          <path d="M122 204 L122 240"/>
+          <path d="M122 298 L122 334"/>
+        </g>
+        <g fill="#c2410c">
+          <polygon points="122,146 118,138 126,138"/>
+          <polygon points="122,240 118,232 126,232"/>
+          <polygon points="122,334 118,326 126,326"/>
+        </g>
+
+        <!-- 回环箭头：④ → ①（左侧外圈） -->
+        <path d="M24 363 L4 363 L4 81 L24 81" fill="none" stroke="#c2410c" stroke-width="1.6" stroke-dasharray="0"/>
+        <polygon points="24,81 16,77 16,85" fill="#c2410c"/>
+
+        <!-- ── 中：交接点 ── -->
+        <g>
+          <!-- PROMPT 文件 -->
+          <rect x="288" y="240" width="120" height="58" fill="#111"/>
+          <text x="348" y="264" font-size="11" font-family="Cascadia Mono, Consolas, monospace"
+                fill="#fff" text-anchor="middle">PROMPT</text>
+          <text x="348" y="282" font-size="10" font-family="Cascadia Mono, Consolas, monospace"
+                fill="#9a9a9a" text-anchor="middle">.md</text>
+
+          <!-- 从③到 PROMPT -->
+          <path d="M220 269 L288 269" stroke="#c2410c" stroke-width="2" fill="none"/>
+          <polygon points="288,269 280,265 280,273" fill="#c2410c"/>
+
+          <!-- 从 PROMPT 到右侧 -->
+          <path d="M408 269 L468 269" stroke="#111" stroke-width="2" stroke-dasharray="6 4" fill="none"/>
+          <polygon points="468,269 460,265 460,273" fill="#111"/>
+
+          <!-- 说明：交接说明不是配方 -->
+          <text x="348" y="322" font-size="10.5" fill="#c2410c" text-anchor="middle"
+                font-family="Inter, Microsoft YaHei, sans-serif">这是「交接说明」</text>
+          <text x="348" y="338" font-size="10.5" fill="#8e8e8e" text-anchor="middle"
+                font-family="Inter, Microsoft YaHei, sans-serif">不是一键复现的配方</text>
+        </g>
+
+        <!-- ── 右：AI 的循环 ── -->
+        <text x="486" y="30" font-family="Cascadia Mono, Consolas, monospace"
+              font-size="11" letter-spacing="2" fill="#111">AI LOOP · 每轮</text>
+
+        <g font-family="Inter, Microsoft YaHei, sans-serif">
+          <!-- 节点 1 -->
+          <rect x="486" y="52" width="220" height="58" fill="#fff" stroke="#111" stroke-width="1.4" stroke-dasharray="5 3"/>
+          <text x="502" y="76" font-size="13" font-weight="600" fill="#111">① 读规则</text>
+          <text x="502" y="95" font-size="11" fill="#5c5c5c">PLAN + KIT + maps/ 分析</text>
+
+          <!-- 节点 2 -->
+          <rect x="486" y="146" width="220" height="58" fill="#fff" stroke="#111" stroke-width="1.4" stroke-dasharray="5 3"/>
+          <text x="502" y="170" font-size="13" font-weight="600" fill="#111">② 写一段</text>
+          <text x="502" y="189" font-size="11" fill="#5c5c5c">scene 文件 · render 是纯函数</text>
+
+          <!-- 节点 3 -->
+          <rect x="486" y="240" width="220" height="58" fill="#fff" stroke="#111" stroke-width="1.4" stroke-dasharray="5 3"/>
+          <text x="502" y="264" font-size="13" font-weight="600" fill="#111">③ 自检（反复看帧）</text>
+          <text x="502" y="283" font-size="11" fill="#5c5c5c">sheet / lab / luma / flash</text>
+
+          <!-- 节点 4 -->
+          <rect x="486" y="334" width="220" height="58" fill="#fff" stroke="#111" stroke-width="1.4" stroke-dasharray="5 3"/>
+          <text x="502" y="358" font-size="13" font-weight="600" fill="#111">④ 回归比对</text>
+          <text x="502" y="377" font-size="11" fill="#5c5c5c">没打算改的必须一模一样</text>
+        </g>
+
+        <!-- 右侧下行 -->
+        <g stroke="#111" stroke-width="1.4" fill="none" stroke-dasharray="6 4">
+          <path d="M596 110 L596 146"/>
+          <path d="M596 204 L596 240"/>
+          <path d="M596 298 L596 334"/>
+        </g>
+        <g fill="#111">
+          <polygon points="596,146 592,138 600,138"/>
+          <polygon points="596,240 592,232 600,232"/>
+          <polygon points="596,334 592,326 600,326"/>
+        </g>
+
+        <!-- 回环：④ → ① -->
+        <path d="M706 363 L728 363 L728 81 L706 81" fill="none" stroke="#111" stroke-width="1.4" stroke-dasharray="6 4"/>
+        <polygon points="706,81 714,77 714,85" fill="#111"/>
+
+        <!-- ── 交付物：PROGRESS ── -->
+        <rect x="790" y="240" width="186" height="58" fill="#fff" stroke="#111" stroke-width="1.4"/>
+        <text x="806" y="264" font-size="12" font-weight="600"
+              font-family="Inter, Microsoft YaHei, sans-serif" fill="#111">PROGRESS.md</text>
+        <text x="806" y="282" font-size="10.5"
+              font-family="Inter, Microsoft YaHei, sans-serif" fill="#5c5c5c">约 4 万字 · 做了什么</text>
+
+        <path d="M766 269 L790 269" stroke="#111" stroke-width="1.4" fill="none"/>
+        <polygon points="790,269 782,265 782,273" fill="#111"/>
+
+        <!-- PROGRESS 回到人的① -->
+        <path d="M883 298 L883 420 L122 420 L122 392" fill="none" stroke="#c2410c" stroke-width="1.4" stroke-dasharray="6 4"/>
+        <polygon points="122,392 118,400 126,400" fill="#c2410c"/>
+        <text x="500" y="440" font-size="10.5" fill="#8e8e8e" text-anchor="middle"
+              font-family="Inter, Microsoft YaHei, sans-serif">人下一次看片时，读到的是这份「哪里没照要求做、为什么」</text>
+      </svg>
+
+      <div class="loop-legend">
+        <span><i></i>人的路径（判断 · 批审）</span>
+        <span><i class="ai"></i>AI 的路径（实现 · 自检）</span>
+        <span><i class="file"></i>唯一跨越两个循环的东西：文件</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══════════ 2. 文档三层 ══════════ -->
+  <section>
+    <div class="sec-head">
+      <span class="n">02</span>
+      <h2>文档分三层，各有各的读者</h2>
+      <span class="note">docs/README.md 明确分了</span>
+    </div>
+
+    <div class="stack">
+
+      <div class="layer">
+        <div class="tag">第一层<br>要求</div>
+        <div class="body">
+          <h3>PROMPT —— 人给 AI 的要求</h3>
+          <p>
+            全片逐段的要求，约 <b>2.3 万字</b>：三种画面、三色剪影用法、每段设计方向、
+            闪光安全、自查清单、交付顺序。分三次对话执行完。
+          </p>
+          <p style="margin-top:6px;color:#8e8e8e;font-size:12.5px;">
+            ⚠️ 仓库自己写明：「<b>它们不是一键复现的配方</b>」——
+            <code>PROMPT_v4.md</code> 开头就说第三版已通过，并引用 v3 的规则和
+            <code>v4/maps/</code> 的分析。<b>单独交给一个空白对话，做不出这支影片。</b>
+          </p>
+          <div class="files">
+            <code>v4/PROMPT_v4.md</code>
+            <code>v4/PROMPT_v4_fix.md</code>
+          </div>
+        </div>
+        <div class="who">
+          <span class="role">谁写 / 谁读</span>
+          <span class="human">人写</span> → AI 读<br>
+          起草时有 AI 协助
+        </div>
+      </div>
+
+      <div class="layer">
+        <div class="tag">第二层<br>规则</div>
+        <div class="body">
+          <h3>PLAN + KIT —— 从要求里整理出的约定</h3>
+          <p>
+            <b>PLAN</b>：叙事、三种画面、<b>颜色语义</b>、质感标准、分段、闪光安全。<br>
+            <b>KIT</b>：<b>如何写一个段落</b> —— 镜头定义、可用组件清单、验收标准、检查方法。
+          </p>
+          <p style="margin-top:6px;">
+            这是整条链上最关键的一份：<b>它把「要求」翻译成「可执行的形状」</b>。
+            每个段落文件长什么样、<code>render()</code> 必须是什么、什么算过，都写死在这儿。
+          </p>
+          <div class="files">
+            <code>v4/PLAN.md</code>
+            <code>v4/KIT.md</code>
+            <code>v3/PLAN.md</code>
+            <code>v3/KIT.md</code>
+          </div>
+        </div>
+        <div class="who">
+          <span class="role">谁写 / 谁读</span>
+          <span class="human">人定</span>（据要求整理）<br>
+          AI 每次写代码前读<br>
+          <span style="color:#8e8e8e;">英文写的</span>
+        </div>
+      </div>
+
+      <div class="layer">
+        <div class="tag">第三层<br>记录</div>
+        <div class="body">
+          <h3>PROGRESS + maps + WANTED_ART —— 每一轮实际做了什么</h3>
+          <p>
+            <b>PROGRESS.md</b>（约 <b>4 万字</b>）：做完了什么、量到的数字、
+            <b>每一处没有照要求做的地方及原因</b>。
+          </p>
+          <p>
+            <b>maps/</b>：动手做第四版之前，对第三版逐段做的分析 —— 镜头清单、
+            关键词与重鼓点的实测时间、剪影逐张测量、<b>引擎的能力与缺口</b>。
+          </p>
+          <p>
+            <b>WANTED_ART.md</b>：做完之后列「<b>还想要的图</b>」——
+            因为没那张图而只能绕过去的地方。
+          </p>
+          <div class="files">
+            <code>v4/PROGRESS.md</code>
+            <code>v4/maps/*.json</code>
+            <code>v4/WANTED_ART.md</code>
+            <code>STORYBOARD.md</code>
+          </div>
+        </div>
+        <div class="who">
+          <span class="role">谁写 / 谁读</span>
+          AI 写 → <span class="human">人读</span><br>
+          <code style="font-family:var(--mono);font-size:11px;">STORYBOARD</code>
+          由<code style="font-family:var(--mono);font-size:11px;">npm run storyboard</code>自动生成
+        </div>
+      </div>
+
+    </div>
+
+    <p style="margin-top:20px;font-size:13px;color:#8e8e8e;line-height:1.7;">
+      注意第三层的用途：<b>PROGRESS 不是汇报，是人下一轮判断的输入。</b>
+      「哪里没照要求做、为什么」比「做完了什么」重要得多 —— 它让人能只读差异，
+      不用把整片重看一遍。
+    </p>
+  </section>
+
+  <!-- ══════════ 3. 版本链 ══════════ -->
+  <section>
+    <div class="sec-head">
+      <span class="n">03</span>
+      <h2>不是一次做对，是五代</h2>
+      <span class="note">v1–v3 的要求没存成文件</span>
+    </div>
+
+    <div class="chain">
+      <div class="ver">
+        <div class="k">v1 · v2 · v3</div>
+        <div class="d">要求当时直接贴在对话里，<b>没存成文件</b>。</div>
+      </div>
+      <div class="ver approved">
+        <div class="mark">✓</div>
+        <div class="k">v3</div>
+        <div class="d"><b>通过</b>。<code style="background:none;color:#fff;">v3/PLAN + KIT</code> 成了 v4 的起点。</div>
+      </div>
+      <div class="ver">
+        <div class="k">v4 · maps</div>
+        <div class="d">动手前先<b>逐段分析 v3</b>：镜头、鼓点时间、剪影测量、引擎缺口。</div>
+      </div>
+      <div class="ver">
+        <div class="k">v4 · 精修</div>
+        <div class="d">2.3 万字要求，<b>分三次对话</b>执行完。</div>
+      </div>
+      <div class="ver">
+        <div class="k">v4 · fix</div>
+        <div class="d">看过 <b>1080p 预览</b>后的三项修改：踩点跟人声、末段镜头重做、光更强。</div>
+      </div>
+    </div>
+
+    <p style="margin-top:18px;font-size:13px;color:#8e8e8e;line-height:1.7;">
+      <b>关键：v4 的起点是「已通过的 v3 + 对 v3 的逐段分析」，不是 v3 的成品。</b>
+      每一轮都从「上一轮做对了什么、缺什么」出发 —— 这才是不返工的原因。
+    </p>
+  </section>
+
+  <!-- ══════════ 4. 检查工具链 ══════════ -->
+  <section>
+    <div class="sec-head">
+      <span class="n">04</span>
+      <h2>工具链：把「好不好看」拆成能机械比对的东西</h2>
+      <span class="note">12 个脚本，全在 tools/</span>
+    </div>
+
+    <table class="tools">
+      <thead>
+        <tr>
+          <th>工具</th>
+          <th>干什么</th>
+          <th>为什么必须有</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>export.mjs --sheet</code></td>
+          <td>按指定歌曲时间点，一次导出多帧成 <b>contact sheet</b>。</td>
+          <td class="why">人一眼看完一刀、一个关键词、一次转场。省掉逐帧拉进度条。</td>
+        </tr>
+        <tr>
+          <td><code>export.mjs --lab</code></td>
+          <td>导出 <b>check cards</b>：单独一张图，<b>不带歌词、不带上下文</b>，过真管道。</td>
+          <td class="why">强制「单帧拉出来能不能看」。这就是我自己缺的那一步。</td>
+        </tr>
+        <tr>
+          <td><code>base_sheets</code><br><code>regress_sheets</code><br><code>compare_sheets.py</code></td>
+          <td>改共享文件<b>前后各生成一遍</b>，逐格比对。<br>
+              每拍一帧（0–59s / 103–121s / 125–148s），副歌到结尾每半拍一帧。</td>
+          <td class="why"><b>核心纪律：</b>「没打算改的东西必须一模一样」。<br>
+              只要一处变红，就知道改坏了什么。</td>
+        </tr>
+        <tr>
+          <td><code>luma.py</code></td>
+          <td>量每一帧的亮度：最亮的那帧，以及每一处亮度在镜头内<b>回落</b>的地方。</td>
+          <td class="why">高潮的光是个<b>棘轮</b>（只增不减）。这是唯一能证明它不是噪音的办法。</td>
+        </tr>
+        <tr>
+          <td><code>check_flash.py</code></td>
+          <td>WCAG 2.3.1 闪光安全检测（60fps 逐帧）。</td>
+          <td class="why">「一段做完就查，不是最后才查」。<br>这一点很多人会漏。</td>
+        </tr>
+        <tr>
+          <td><code>storyboard.mjs</code></td>
+          <td>从代码里的镜头清单<b>自动生成</b> STORYBOARD.md，<br>并报四类问题。</td>
+          <td class="why">报：覆盖率 / 是否落在网格上 / <b>缺 moment</b> / 用了 fallback。</td>
+        </tr>
+        <tr>
+          <td><code>measure_cues.py</code></td>
+          <td>把测到的 onset 打在每一个不在网格上的时间点旁边。</td>
+          <td class="why">保证 <code>cue()</code> 里的每个数都有来源（实测 / 审核 / 初始）。</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ══════════ 5. 验收 8 条 ══════════ -->
+  <section>
+    <div class="sec-head">
+      <span class="n">05</span>
+      <h2>验收标准（KIT §3，原文就写「review 会逐条查这些」）</h2>
+      <span class="note">The bar</span>
+    </div>
+
+    <div class="bar-list">
+      <div><span class="i">01</span><span class="c"><b>Moment</b> —— 每个镜头必须是「对话的一个时刻」。plate 是一个词，踩着拍子进，被用户或界面的某个动作结束。不能是「好看的画面」。</span></div>
+      <div><span class="i">02</span><span class="c"><b>三层</b> —— 每一张图里都必须有三层。</span></div>
+      <div><span class="i">03</span><span class="c"><b>每句歌词可读</b> —— 整句演唱时长内都在屏幕上、都读得清。关键词是它那一句的视觉顶点。</span></div>
+      <div><span class="i">04</span><span class="c"><b>按规则用色</b> —— 橙＝我，奶白＝你，红＝错误，灰＝缺席。129.34s 前不许出现红。</span></div>
+      <div><span class="i">05</span><span class="c"><b>没有填充文字</b> —— 每个字要么是歌词，要么是为这一刻写的文案。</span></div>
+      <div><span class="i">06</span><span class="c"><b>具体图像一眼可读</b> —— 第一帧就有干净轮廓、大面积色块、靠第二层墨或影版做出深度。<b>不许线框图标，不许像 emoji。</b></span></div>
+      <div><span class="i">07</span><span class="c"><b>脸永不扭曲</b> —— 不用代码画、不撕不扭。黑墨背后必须有纸、光或描边。</span></div>
+      <div><span class="i">08</span><span class="c"><b>运动</b> —— 有缓动、有错位、有次级运动；<b>不能只是透明度淡入淡出</b>。切点落在网格上。</span></div>
+    </div>
+  </section>
+
+  <!-- ══════════ 6. 三条最值钱的 ══════════ -->
+  <section>
+    <div class="sec-head">
+      <span class="n">06</span>
+      <h2>对我们最值钱的三条</h2>
+      <span class="note">我的判断，不是他们的原话</span>
+    </div>
+
+    <div class="takeaways">
+
+      <div class="tk">
+        <div class="num">01</div>
+        <div>
+          <h3>「审美」不是靠提示词解决的，是靠规格层 + 回归基准</h3>
+          <p>
+            他们说清楚了一件事：<b>PROMPT 单独交给空白对话，做不出这支影片。</b>
+            真正管用的是 PLAN（什么算对）+ KIT（怎么算过）+ compare_sheets（哪里被改坏了）。
+          </p>
+          <p>
+            <b>这正好回答了我今天的困境</b>：我给不出「好看的判据」，
+            所以一直在打转。他们不是给出了判据 —— 他们<b>把判据拆成了可机械比对的东西</b>：
+            逐格 diff、亮度曲线、闪光次数、覆盖率、有没有缺 moment。
+          </p>
+          <p>
+            ⚠️ 但要注意边界：这些工具<b>能判「错了」，不能判「不好」</b>。
+            「这一刀好不好看」还是人的事。
+          </p>
+        </div>
+      </div>
+
+      <div class="tk">
+        <div class="num">02</div>
+        <div>
+          <h3>颜色是状态，不是风格</h3>
+          <p>
+            他们的 KIT 里，<code>palette</code> 只能填 <code>'on'</code> / <code>'warm'</code> /
+            <code>'off'</code> / <code>'error'</code> / <code>'ash'</code> / <code>'dead'</code>
+            —— <b>不许写 hex</b>。
+          </p>
+          <p>
+            六个状态，每一个对应一个真实事件：<br>
+            灰阶（未启动）→ 火花亮起（<b>全片第一次有颜色</b>）→ 对话升温 → 错误红 → 灰烬 → 熄灭。
+          </p>
+          <p>
+            <b>这跟我今天一直在讲的「指得回真实状态」是同一条判据</b>，
+            但他们做到了系统性、可执行的程度：<b>让违规在编译期就不可能</b>，
+            而不是靠事后检查「这个颜色对不对」。
+          </p>
+          <div class="quote">
+            挑颜色的时候不是在挑好看，是在标注「现在是什么状态」。
+          </div>
+        </div>
+      </div>
+
+      <div class="tk">
+        <div class="num">03</div>
+        <div>
+          <h3>最贵的资源是「人看片」，所以要让它读得省</h3>
+          <p>
+            整套文档设计都在服务一件事：<b>让人只看该看的那几帧</b>。
+          </p>
+          <p>
+            · <code>--sheet</code> 一次给 3~6 帧，人不用拉进度条<br>
+            · <code>--lab</code> 把图从上下文里剥出来，判断不被歌词带跑<br>
+            · <code>PROGRESS</code> 只列「哪里没照要求做」<br>
+            · <code>compare_sheets</code> 直接指出「你改坏了第几秒」
+          </p>
+          <p>
+            <b>这就是我今天撞的那堵墙的另一面</b>：审片是瓶颈，
+            那么工程上能做的不是「让 AI 更好看」，而是<b>把人的判断成本压到最低</b>。
+          </p>
+        </div>
+      </div>
+
+    </div>
+  </section>
+
+  <footer>
+    <b>材料来源</b>：GitHub API 目录树 · <code>docs/README.md</code> · <code>docs/v4/KIT.md</code> · 仓库 README，
+    全部于 2026-10-22 实读，非凭印象。<br>
+    <b>样本</b>：以 <code>Nyankomintsu/world-execute-me-lyric-mv</code> 为主（文档最全）。
+    另有 <code>MisakaZentai/world-execute-me-dsh-pv</code>（TUI 风格 PV）、
+    <code>yym8224961/world.execute-me-ascii</code> 等独立实现，共享同一套架构思路。<br>
+    <b>⚠️ 提醒</b>：本文是<b>流程分析</b>，不评价作品好坏。
+    「他们怎么做的」和「做得好不好」是两件事。
+  </footer>
+
+</div>
+</body>
+</html>
