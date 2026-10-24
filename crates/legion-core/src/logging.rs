@@ -222,7 +222,8 @@ fn legion_file_name(day: &str, seq: u32) -> String {
 
 /// `crash-2026-10-19T11-30-00.jsonl`（`:` 换成 `-`，Windows 文件名不允许冒号）
 pub fn crash_file_name(ts: &str) -> String {
-    let safe = ts.replace(':', "-").replace('.', "-");
+    // clippy::collapsible_str_replace —— 一次 replace 传字符集合，少一次中间 String 分配
+    let safe = ts.replace([':', '.'], "-");
     format!("{CRASH_PREFIX}{safe}.jsonl")
 }
 
@@ -392,10 +393,9 @@ pub fn cleanup_dir(cfg: &LogConfig) -> std::io::Result<usize> {
         };
         // ⚠️ 方向：days_between(earlier, later) = later - earlier。
         //    要算「文件多久以前」= today - file_date ⇒ 参数顺序是 (date, today)。
-        if days_between(date, &today) > keep {
-            if std::fs::remove_file(path).is_ok() {
-                removed += 1;
-            }
+        // 短路语义与原来一致：只有超了 TTL 才去删文件
+        if days_between(date, &today) > keep && std::fs::remove_file(path).is_ok() {
+            removed += 1;
         }
     }
 
@@ -849,7 +849,11 @@ mod tests {
 
         let lines = [
             format!(r#"{{"ts":"2026-10-19T03:00:00.000Z","src":"rust","level":"info","msg":"{SESSION_START}","session":"crashed-one"}}"#),
-            format!(r#"{{"ts":"2026-10-19T03:00:01.000Z","src":"rust","level":"info","msg":"doing work","session":"crashed-one"}}"#),
+            // 无占位符 ⇒ 别用 format!（clippy::useless_format）；注意此时**不再是**
+            // format 模板，花括号必须是单个的，否则 JSON 里会多出一层 `{{`。
+            String::from(
+                r#"{"ts":"2026-10-19T03:00:01.000Z","src":"rust","level":"info","msg":"doing work","session":"crashed-one"}"#,
+            ),
             format!(r#"{{"ts":"2026-10-19T04:00:00.000Z","src":"rust","level":"info","msg":"{SESSION_START}","session":"clean-one"}}"#),
             format!(r#"{{"ts":"2026-10-19T04:00:05.000Z","src":"rust","level":"info","msg":"{SESSION_END}","session":"clean-one"}}"#),
         ];
