@@ -1,0 +1,46 @@
+# 换行统一 LF —— 不靠「各人记得设 autocrlf」
+#
+# ## 为什么必须有这个文件（2026-10-24 实测）
+#
+# 仓库的 rustfmt.toml 写了 `newline_style = "Unix"`（即 LF）。
+# 但 Windows 默认 `core.autocrlf = true`，checkout 时把工作区文件变成 CRLF
+# ⇒ rustfmt 认为「换行风格不对」，**Windows 本地跑 fmt 闸门永远红**。
+#
+# 实测（新克隆 · Windows · rustc 1.99.0）：
+#   加本文件前：browser.rs 有 100 处 CRLF，rustfmt 报一片 Incorrect newline style
+#   加本文件后：CRLF 归 0，Incorrect newline style 归 0
+#
+# ⇒ 这是结构性问题，靠纪律（「记得设 autocrlf=false」）治不住，得靠这个文件。
+#
+# ## 为什么 git 内部本来存的就是 LF
+#
+# git 仓库里一直是 LF，问题只出在 checkout。`eol=lf` 让 Windows 也 checkout
+# 成 LF，工作区、git 内部、rustfmt 三方就一致了。
+#
+# ⚠️ 加了这个文件后，已 checkout 的旧文件需要重新走一遍才能生效：
+#     git rm --cached -r . && git reset --hard
+#   （或删掉重 clone）
+
+* text=auto eol=lf
+
+# 代码：rustfmt 明确要求 Unix 换行
+*.rs    text eol=lf
+*.toml  text eol=lf
+*.yaml  text eol=lf
+*.yml   text eol=lf
+*.json  text eol=lf
+
+# 文档
+*.md    text eol=lf
+*.html  text eol=lf
+*.css   text eol=lf
+*.ts    text eol=lf
+*.js    text eol=lf
+*.svelte text eol=lf
+
+# 二进制：别让 git 碰
+*.png   binary
+*.jpg   binary
+*.ico   binary
+*.woff  binary
+*.woff2 binary

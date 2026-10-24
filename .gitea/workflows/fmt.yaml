@@ -1,0 +1,93 @@
+# legion 的格式闸门
+#
+# 只做一件事：**检查 rust 代码是否符合 rustfmt**。
+#
+# ## 为什么不做 build（煊 2026-10-24 定）
+#
+# fmt 是秒级的，build 是分钟级的。把它俩塞进同一个 job，改一行注释也要等
+# 编译跑完 —— 闸门一旦慢，就没人愿意开，最后被 skip 掉等于没有。
+# 分工：这里只管「格式」这一件确定性的事，编译交给 PR 评审时手动跑。
+#
+# ## 为什么不写 `cargo fmt --all`
+#
+# `cargo fmt` 内部要跑 `cargo metadata` 解析 workspace，而本 workspace 的
+# legion-ides 依赖 ides-core（**git 依赖**）。干净 runner 上没有那个仓库的
+# cargo git 缓存，可能卡在拉取上 —— 一个纯排版检查不该依赖网络。
+#
+# rustfmt 逐文件扫是零依赖的。两者结果已验证完全一致：
+#   2026-10-24 实测 66 个 .rs 文件，`cargo fmt --all --check` 与
+#   `rustfmt --check --edition 2021 <files>` 输出都是空。
+#
+# ## 关于 `--edition 2021`（冗余，但有意保留）
+#
+# rustfmt.toml 里已经有 `edition = "2021"`，且**确认生效**
+# （`rustfmt --print-config current <file>` 输出 edition = "2021"，
+#   rustfmt 1.10.0-stable，无 warning）。
+# 实测这批代码在 edition 2015 / 2021 / 2024 三种下 Diff 都是 0
+# ⇒ 命令行这个参数目前**不影响结果**。
+#
+# 仍然写出来的理由：防御性。万一 rustfmt.toml 被误删或被改，命令行
+# 仍保证按 2021 解析；同时它与 Cargo.toml 的 [workspace.package] edition
+# 显式对齐，读 yaml 的人不用再去推断「到底按哪个 edition」。
+#
+# ## 为什么用 paths-ignore 而不是 paths 白名单
+#
+# 白名单**漏列**某个目录 = 漏检查（代码改了却不跑，这是最坏的情况）；
+# 黑名单**漏列** = 多跑一次（秒级，无害）。
+# ⇒ 对「防止漏跑」这个目标，黑名单结构上更安全。
+
+name: fmt
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'docs/**'        # 设计稿 / 调研 / 架构图 —— 纯文档
+      - '**.md'          # 仓库根与各处的 markdown
+      - '.ides/**'       # 项目 skill（文档）
+      - 'tmp/**'         # 临时目录
+  pull_request:
+    paths-ignore:
+      - 'docs/**'
+      - '**.md'
+      - '.ides/**'
+      - 'tmp/**'
+
+jobs:
+  rustfmt:
+    name: rustfmt --check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: 取代码
+        uses: actions/checkout@v4
+
+      # ⚠️ **锁版本，不用 @stable**
+      #
+      # rustfmt 的默认风格随版本变（1.9 → 1.10 已经有过差异，
+      # 2024 style edition 又是一次）。用 @stable 的话，rust 一发版
+      # 闸门就可能**自己变红**，而代码一行没改 —— 没人能受得了这种闸门。
+      #
+      # 这里的 1.99.0 与主要开发机（PC-DENGXUAN，rustc 1.99.0 /
+      # rustfmt 1.10.0）对齐。升级步骤：改这一行 + 本地 `cargo fmt --all`
+      # 一起提交，别只改一头。
+      - name: 装 rustfmt 1.99.0
+        uses: dtolnay/rust-toolchain@1.99.0
+        with:
+          components: rustfmt
+
+      - name: 检查格式
+        run: |
+          set -euo pipefail
+          files=$(git ls-files '*.rs')
+          n=$(printf '%s\n' "$files" | wc -l)
+          echo "要检查 $n 个 .rs 文件"
+          if ! rustfmt --check --edition 2021 $files; then
+            echo ""
+            echo "❌ 有文件不符合 rustfmt。本地修："
+            echo "     cargo fmt --all"
+            echo "   或只想修某个文件："
+            echo "     rustfmt --edition 2021 <路径>"
+            exit 1
+          fi
+          echo "✅ 全部符合 rustfmt"
