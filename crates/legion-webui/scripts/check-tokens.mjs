@@ -1,32 +1,47 @@
 #!/usr/bin/env node
 /**
- * 色值字面量校验 —— 拦「组件里写死颜色」。
+ * 间距字面量校验 —— 拦「组件里写死间距」。
  *
- * ## 为什么要有这个脚本
+ * ## 为什么要有这个（2026-10-25 加）
  *
- * 2026-10-15 实测：全项目 185 处硬编码色值里，**只有 11 处在走 token** ——
- * `app.css` 的 token 表是「理想值」，组件是照设计稿**肉眼配的近似值**，
- * 配着散、散着又配，最后同一件事有 97 种值。
+ * 普查发现：组件里 `padding/margin/gap` **共 328 处**，
+ * 实际用到的值有 **12 种**（1, 2, 4, 5, 6, 7, 8, 9, 10, 12, 14, 20）。
  *
- * 那次归并（97 → 36 token）是**一次性**的。但**人会继续写新的** ——
- * 归并做完不加校验，三个月后又是 185 处。
- * 所以规矩必须能**自动执行**，而不是写在文档里靠自觉。
- * （同「TS 强制 mock adapter 同步」的手法：让工具挡住，别靠记性。）
+ * ⇒ 那是 **有词汇、没语法**：每个组件都在即兴决定间距，
+ *    造出来都不违法，但不构成一种语言。换设计风格时就得逐处改。
  *
- * ## 判据
+ * ## ⚠️ 为什么用「基线」而不是直接全拦
  *
- * - **规则**（`display:flex` / `gap:6px`）归组件 —— 随便写
- * - **值**（颜色）必须来自 `app.css` —— 一律 `var(--token)`
+ * 328 处全拦 = **当天全红**，谁也不会有动力修（规矩一开始就把人挡住，
+ * 人第一反应是关掉规矩）。
+ *
+ * ⇒ 记下**当前的欠债数**（`spacing-baseline.json`），之后：
+ *   - 某个文件的间距字面量 **超过基线** ⇒ ❌ 报错（新增的不许有）
+ *   - **少于基线** ⇒ ✅ 变好了，提示更新基线
+ *
+ * ⭐ 判据：**重做时痛不痛，取决于欠债是在停止增长，还是在持续增长。**
+ *    现在停止增长，成本就是固定的。
+ *
+ * ## 规则
+ *
+ * ```css
+ * gap: var(--sp-2);      // ✅ 走 token
+ * gap: 10px;             // ❌ 新增会被拦
+ * margin: 0;             // ✅ 0 和 auto 允许
+ * ```
+ *
+ * ⚠️ 上面示例故意用 `//` 而不是 CSS 注释 —— **JSDoc 里嵌 `*` + `/` 会提前结束块注释**。
+ *    同类坑：2026-10-25 在 YAML 的 `run: |` 里写反斜杠 n 被转义成真换行，把块切断了。
+ *    判据：**在「字符串里的字符串」外面写东西，先想转义/终止符。**
  *
  * ## 豁免
  *
- * 行内（或紧邻上一行）写 `token-exempt: <理由>` 注释即可。
- * 目前只有一处：iframe 的默认白底（表达的是「web 的默认底」，不是我们的主题色）。
+ * 行内或上方 5 行内写 `spacing-exempt: <理由>`。
  *
  * 用法：`npm run check:tokens`
  */
 
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { readFileSync, readdirSync, statSync, writeFileSync, existsSync } from "node:fs";
 import { join, relative } from "node:path";
 // ⚠️ Windows: `new URL(...).pathname` 给出 `/C:/...`（带前导斜杠），
 //    拼上 join 就变 `C:\C:\...` ⇒ 这两个闸门在 Windows 上从来没真跑过。
@@ -34,94 +49,183 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const SRC = join(ROOT, "src");
+const BASELINE = join(ROOT, "scripts", "spacing-baseline.json");
 
 /** 色值字面量：hex / rgb() / rgba() / hsl() */
 const COLOR_RE = /#[0-9a-fA-F]{3,8}\b|\brgba?\([^)]*\)|\bhsla?\([^)]*\)/g;
 
-/** 豁免标记（行内或上一行） */
-const EXEMPT_RE = /token-exempt/;
+/**
+ * 间距字面量：`padding: 10px` / `margin-top: 6px` / `gap: 8px` 等。
+ *
+ * ⚠️ 只认 `px` 数值 —— `0` / `auto` / `inherit` / `var(...)` 不算。
+ * ⚠️ `calc()` 里含 px 也算（那同样是硬编码的值）。
+ */
+// ⚠️ **不锚行首** —— 第一版写了 `^\s*padding`，结果 `.a { padding: 10px; }`
+//    这种「一行里既有选择器又有声明」的写法**全都漏掉了**（实测扫了 6514 行却报通过）。
+//    ⇒ 判据：**闸门必须做负向验证**（故意写个违规的，看它红不红），
+//      否则「扫了多少行」看着很正常，实际一条都没匹配上。
+const SPACING_RE =
+  /\b(?:padding|margin|gap|row-gap|column-gap)(?:-(?:top|right|bottom|left|inline|block)(?:-(?:start|end))?)?\s*:\s*([^;{}]+);/g;
+
+/** 一行间距值里有没有「写死的 px」 */
+function hasHardcodedPx(value) {
+  // 去掉 var(...) 引用（`var(--sp-2)` 是走 token 的，不算）
+  const withoutVars = value.replace(/var\([^)]*\)/g, "");
+  return /\b\d+(?:\.\d+)?px\b/.test(withoutVars);
+}
+
+/** 豁免标记 */
+const EXEMPT_RE = /(?:token-exempt|spacing-exempt)/;
 
 function walk(dir) {
   const out = [];
   for (const name of readdirSync(dir)) {
     const p = join(dir, name);
     if (statSync(p).isDirectory()) out.push(...walk(p));
-    // ⚠️ `.css` 也要扫（2026-10-22 加）—— 否则「把样式抽到独立 CSS 文件」
-    // 就成了**绕过校验的后门**。规矩不该因为文件后缀而失效。
+    // ⚠️ `.css` 也要扫 —— 否则「把样式抽到独立 CSS 文件」就成了**绕过校验的后门**。
     else if (name.endsWith(".svelte") || name.endsWith(".css")) out.push(p);
   }
   return out;
 }
 
-const problems = [];
+// ────────────────────────────────────────────────────────────
+// ① 色值（硬规则，从 2026-10-15 起就是 0 容忍）
+// ────────────────────────────────────────────────────────────
+const colorProblems = [];
 let scanned = 0;
+
+// ────────────────────────────────────────────────────────────
+// ② 间距（基线制，只拦「新增」）
+// ────────────────────────────────────────────────────────────
+const spacingCounts = {};
+const spacingDetails = [];
 
 for (const file of walk(SRC)) {
   const lines = readFileSync(file, "utf8").split("\n");
+  const rel = relative(ROOT, file);
 
-  // ⚠️ `app.css` 是 **token 定义处**（那里写色值是本职），跳过。
-  // 组件级 `.css` 文件则整份都是样式 —— 直接扫全部行。
+  // ⚠️ `app.css` 是 **token 定义处**（那里写色值/间距是本职），跳过。
   if (file.endsWith("app.css")) continue;
-  if (file.endsWith(".css")) {
-    for (let i = 0; i < lines.length; i++) {
-      const hits = lines[i].match(COLOR_RE);
-      if (!hits) continue;
-      let exempt = false;
-      for (let k = Math.max(0, i - 5); k <= i; k++) {
-        if (EXEMPT_RE.test(lines[k])) exempt = true;
-      }
-      if (!exempt) problems.push({ file, line: i + 1, text: lines[i].trim(), hits });
-    }
-    scanned += lines.length;
-    continue;
-  }
 
-  // 只查 <style> 块（<script> / 模板里的字符串不算 —— 那是数据不是样式）
-  let inStyle = false;
+  const isCss = file.endsWith(".css");
+  let inStyle = isCss; // 纯 .css 文件整份都是样式
+  let count = 0;
+
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    if (/<style[^>]*>/.test(line)) inStyle = true;
-    if (inStyle) {
-      const hits = line.match(COLOR_RE);
-      if (hits) {
-        // 豁免注释可能在**多行注释**里 → 往上找 5 行内有没有这个标记
-        let exempt = false;
-        for (let k = Math.max(0, i - 5); k <= i; k++) {
-          if (EXEMPT_RE.test(lines[k])) {
-            exempt = true;
-            break;
-          }
-        }
-        if (!exempt) {
-          problems.push({
-            file: relative(ROOT, file),
-            line: i + 1,
-            value: hits.join(", "),
-            text: line.trim(),
-          });
-        }
-      }
-      scanned++;
+
+    if (!isCss) {
+      if (/<style[^>]*>/.test(line)) inStyle = true;
+      if (/<\/style>/.test(line)) inStyle = false;
     }
-    if (/<\/style>/.test(line)) inStyle = false;
+    if (!inStyle) continue;
+
+    scanned++;
+
+    // 豁免检查（往上 5 行）
+    let exempt = false;
+    for (let k = Math.max(0, i - 5); k <= i; k++) {
+      if (EXEMPT_RE.test(lines[k])) {
+        exempt = true;
+        break;
+      }
+    }
+
+    // ① 色值
+    const colorHits = line.match(COLOR_RE);
+    if (colorHits && !exempt) {
+      colorProblems.push({ file: rel, line: i + 1, value: colorHits.join(", "), text: line.trim() });
+    }
+
+    // ② 间距（一行可能有多个声明 ⇒ 全找）
+    for (const m of line.matchAll(SPACING_RE)) {
+      if (hasHardcodedPx(m[1]) && !exempt) {
+        count++;
+        spacingDetails.push({ file: rel, line: i + 1, text: line.trim() });
+        break; // 同一行只记一次（够用来报位置）
+      }
+    }
+
+    if (!isCss && /<\/style>/.test(line)) inStyle = false;
   }
+
+  if (count > 0) spacingCounts[rel] = count;
 }
 
-if (problems.length === 0) {
-  console.log(`✅ 色值校验通过（扫了 ${scanned} 行样式代码，无字面量）`);
-  process.exit(0);
-}
+// ────────────────────────────────────────────────────────────
+// 报告
+// ────────────────────────────────────────────────────────────
+let failed = false;
 
-console.error(`\n❌ 发现 ${problems.length} 处色值字面量 —— 必须走 token\n`);
-for (const p of problems) {
-  console.error(`  ${p.file}:${p.line}  ${p.value}`);
-  console.error(`      ${p.text}`);
-}
-console.error(`
+// ① 色值
+if (colorProblems.length > 0) {
+  failed = true;
+  console.error(`\n❌ 发现 ${colorProblems.length} 处色值字面量 —— 必须走 token\n`);
+  for (const p of colorProblems) {
+    console.error(`  ${p.file}:${p.line}  ${p.value}`);
+    console.error(`      ${p.text}`);
+  }
+  console.error(`
 怎么改：把色值换成 \`var(--token)\`（token 表见 src/app.css）。
 确有必要保留字面量：在该行（或上一行）加注释 \`/* token-exempt: 理由 */\`。
-
-为什么：散落的色值 = 换肤时「底子换了、组件还穿着旧衣服」。
-      2026-10-15 实测过：185 处里只有 11 处走 token。
 `);
-process.exit(1);
+} else {
+  console.log(`✅ 色值校验通过（扫了 ${scanned} 行样式代码，无字面量）`);
+}
+
+// ② 间距（基线制）
+//
+// ⚠️ **首次运行（没有基线文件）⇒ 生成基线并直接通过** ——
+//    那是「初始化」，不是「回归」。否则第一次跑就全红，规矩一开始就把人挡住。
+const isFirstRun = !existsSync(BASELINE);
+if (isFirstRun) {
+  writeFileSync(BASELINE, JSON.stringify(spacingCounts, null, 2) + "\n");
+  const total = Object.values(spacingCounts).reduce((a, b) => a + b, 0);
+  console.log(
+    `📝 已生成间距基线：scripts/spacing-baseline.json` +
+      `（${Object.keys(spacingCounts).length} 个文件 / ${total} 处）`
+  );
+  console.log(`   ⚠️ 这是**初始化**，之后新代码必须走 var(--sp-N)。`);
+}
+
+const baseline = isFirstRun
+  ? spacingCounts
+  : JSON.parse(readFileSync(BASELINE, "utf8"));
+const regressions = []; // 超过基线的文件
+const improved = []; // 比基线少的文件
+
+for (const [file, n] of Object.entries(spacingCounts)) {
+  const base = baseline[file] ?? 0;
+  if (n > base) regressions.push({ file, got: n, base, over: n - base });
+  else if (n < base) improved.push({ file, got: n, base });
+}
+
+if (regressions.length > 0) {
+  failed = true;
+  console.error(`\n❌ 间距字面量增长 —— 新代码必须走 \`var(--sp-N)\`\n`);
+  for (const r of regressions) {
+    console.error(`  ${r.file}: ${r.base} → ${r.got}（多了 ${r.over} 处）`);
+    const details = spacingDetails.filter((d) => d.file === r.file).slice(-r.over);
+    for (const d of details) console.error(`      L${d.line}  ${d.text}`);
+  }
+  console.error(`
+阶梯：--sp-1(4) --sp-2(8) --sp-3(12) --sp-4(16) --sp-5(24) --sp-6(32)
+允许不 token 的：0 / auto / inherit
+确有必要（如某个第三方组件迁就原尺寸）：加注释 \`/* spacing-exempt: 理由 */\`
+
+为什么：328 处间距用了 12 种值 = 有词汇没语法，换设计风格时得逐处改。
+      规矩不拦住「新增」，欠债就会一直涨，「最后统一整一遍」的那个「最后」永远在远处。
+`);
+} else {
+  const total = Object.values(spacingCounts).reduce((a, b) => a + b, 0);
+  console.log(`✅ 间距校验通过（现有基线 ${total} 处，无增长）`);
+}
+
+// ③ 变好时提示更新基线（不失败）
+if (improved.length > 0) {
+  console.log(`\n💡 ${improved.length} 个文件的间距欠债少了 —— 可以更新基线：`);
+  for (const i of improved) console.log(`   ${i.file}: ${i.base} → ${i.got}`);
+  console.log(`   npm run token:baseline`);
+}
+
+process.exit(failed ? 1 : 0);
