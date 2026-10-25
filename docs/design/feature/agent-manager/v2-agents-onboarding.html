@@ -266,31 +266,58 @@ body{
 .astate{ margin-left:8px; font-size:10.5px; color:var(--text-5); }
 .astate.set{ color:var(--accent); }
 
-/* 评价标签（2026-10-25 煊：改成用户自己加标签，最多 5 个，每个 ≤5 字） */
-.taglist{ display:flex; flex-wrap:wrap; gap:6px; }
-.taglist:empty{ display:none; }
-.taglist:not(:empty){ margin-bottom:6px; }
+/* ══════════ 评价标签 = Tag Input / Chips Input ══════════
+   ## ⚠️⚠️ 这是**标准组件模式**，不是我想出来的（2026-10-25 煊：「感觉是我们自己瞎掰的」）
 
-.tag{ display:inline-flex; align-items:center; gap:5px; font-size:11.5px;
-      padding:3px 8px 3px 10px; border-radius:999px;
+   我第一版做成「标签列表 + 独立输入框 + 加号按钮」—— 四个东西拼在一起，
+   **不是任何设计系统的模式**。
+
+   ## 业界标准（UI Anatomy #tag-input / Web Awesome wa-tag-input / Material Chips）
+
+   | 契约 | 说明 |
+   |---|---|
+   | **标签和输入框是一体的** | 一个外框，标签 inline，光标跟在最后一个标签后面 |
+   | **Enter / 分隔符加标签** | 不用点按钮 —— 所以**没有「+」按钮** |
+   | ⭐ **Backspace 空输入时删最后一个** | 官方原话：`The most-overlooked APG-aligned behaviour`，也最常写错 |
+   | 点 × 删 | 每个 × 是**真 `<button>`**，带 `aria-label="删除 X"` |
+   | 粘贴按逗号/分号/换行拆分 | 用户粘 "a, b, c" 期望三个标签 |
+   | 列表用 `<ul>` / `role="list"` | 屏幕阅读器按列表项导航 |
+
+   ⚠️ 常见错误（**我全犯了**）：没有键盘操作、Backspace 不删标签、多一个加号按钮。 */
+
+/* 外框 = 输入框本体。标签和 text input 都在里面，整体只有一个边框。 */
+.chips{ display:flex; flex-wrap:wrap; align-items:center; gap:6px;
+        min-height:34px; padding:4px 8px; width:280px;
+        border-radius:var(--r-sm); border:1px solid var(--border-strong); background:var(--pane); }
+/* focus 时整块高亮（不是只有里面那个 input） */
+.chips:focus-within{ border-color:var(--accent); box-shadow:0 0 0 3px var(--accent-soft); }
+.chips.bad{ border-color:var(--danger); box-shadow:0 0 0 3px var(--danger-soft); }
+
+/* 标签列表 —— 用 ul 保证屏幕阅读器能按列表项念 */
+.chips-list{ display:flex; flex-wrap:wrap; gap:5px; list-style:none; margin:0; padding:0; }
+.chips-list:empty{ display:none; }
+
+.tag{ display:inline-flex; align-items:center; gap:4px; font-size:11.5px;
+      padding:2px 4px 2px 9px; border-radius:999px;
       background:var(--accent-soft); border:1px solid var(--accent-line); color:var(--accent); }
-/* ⚠️ 删除用单色 SVG ×（不用 emoji） */
-.tag-x{ display:flex; align-items:center; justify-content:center; width:14px; height:14px;
-        padding:0; border:0; background:none; color:inherit; opacity:.6; cursor:pointer; border-radius:50%; }
+/* ⚠️ 删除用单色 SVG ×（不用 emoji）；⚠️ 是**真 button** 且有 aria-label */
+.tag-x{ display:flex; align-items:center; justify-content:center; width:15px; height:15px;
+        padding:0; border:0; background:none; color:inherit; opacity:.55;
+        cursor:pointer; border-radius:50%; }
 .tag-x:hover{ opacity:1; background:var(--accent-hi); }
+.tag-x:focus-visible{ outline:2px solid var(--accent); outline-offset:1px; }
 .tag-x svg{ width:8px; height:8px; display:block; }
 
-.tag-add{ display:flex; align-items:center; gap:8px; }
-.tag-add .input{ width:140px; font-family:var(--font-sans); }
-.count{ font-size:11px; color:var(--text-4); font-variant-numeric:tabular-nums; }
-.count.err{ color:var(--danger); }
+/* 里面那个真正的输入框：无边框、透明底，跟标签并排 */
+.chips-entry{ flex:1; min-width:76px; border:0; outline:none; background:none;
+              font:inherit; font-family:var(--font-sans); font-size:12.5px;
+              color:var(--text-1); padding:3px 2px; }
+.chips-entry::placeholder{ color:var(--text-5); }
 
-/* 「+」按钮 —— 加不了的时候是灰的（不是隐藏，用户要知道"能加，只是到上限了"） */
-.tag-btn{ width:26px; height:26px; flex:0 0 26px; border-radius:var(--r-sm); cursor:pointer;
-          border:1px solid var(--border-strong); background:var(--pane-2); color:var(--text-2);
-          font-size:15px; line-height:1; display:flex; align-items:center; justify-content:center; padding:0; }
-.tag-btn:hover:not(:disabled){ border-color:var(--accent-line); color:var(--accent); background:var(--accent-soft); }
-.tag-btn:disabled{ opacity:.4; cursor:not-allowed; }
+/* 提示**不常驻** —— 空的时候什么都不显示，超长/到上限才出字（常驻提示是设计噪音） */
+.chips-hint{ font-size:11px; color:var(--text-4); margin-top:5px; }
+.chips-hint:empty{ display:none; }
+.chips-hint.err{ color:var(--danger); }
 
 /* 签署栏 */
 .doc-foot{ display:flex; align-items:center; gap:14px; padding:9px 20px;
@@ -474,16 +501,16 @@ body{
                 <div class="row">
                   <div class="rk">标签</div>
                   <div class="rv">
-                    <!-- 已加的标签 -->
-                    <div class="taglist" id="taglist"></div>
-
-                    <!-- 追加一个新标签 -->
-                    <div class="tag-add" id="tag-add">
-                      <input class="input sans" id="in-tag" placeholder="比如 记性好" autocomplete="off">
-                      <span class="count" id="count">0 / 5</span>
-                      <button class="tag-btn" id="btn-add-tag" title="加一个标签">+</button>
+                    <!-- ⭐ 标准 Tag Input：标签和输入框**同一个外框**，光标跟在最后一个标签后面。
+                         Enter / 逗号 加，Backspace（空输入时）删最后一个，点 × 删。
+                         ⚠️ 没有「+」按钮 —— 那是我想出来的，不是标准。 -->
+                    <div class="chips" id="chips">
+                      <ul class="chips-list" id="taglist" role="list"></ul>
+                      <input class="chips-entry" id="in-tag" placeholder="输入后按 Enter"
+                             autocomplete="off" aria-label="评价标签">
                     </div>
-                    <div class="hint" id="tag-hint">最多 5 个标签，每个不超过 5 个字。</div>
+                    <!-- 提示不常驻：空的时候不显示，超长/到上限才出字 -->
+                    <div class="chips-hint" id="tag-hint"></div>
                   </div>
                 </div>
               </div>
@@ -655,14 +682,13 @@ function renderWall(){
       </div>`;
   }).join('');
 
-  wall.innerHTML = `${cards}
-    <button class="bcard new" id="btn-new2">
-      <span class="plus">+</span>
-      <span class="lbl">新建伙伴</span>
-    </button>`;
+  // ⚠️ 这里原来还有一个「+ 新建伙伴」虚线格子 —— 跟右上角那个按钮**重复**了（煊指出）。
+  //    去掉墙里这个，保留右上角：页面主操作放头部是通用位置（Material / Ant 都这样），
+  //    而且墙里的格子会让「这面墙有几个人」视觉上错乱（4 格 3 人），
+  //    人多了还会被挤到最后要滚动才看到。
+  wall.innerHTML = cards;
 
   document.getElementById('nav-count').textContent = people.length;
-  document.getElementById('btn-new2').onclick = showCreate;
 
   // 删除入口
   wall.querySelectorAll('[data-del]').forEach(b => {
@@ -800,17 +826,28 @@ function validateId(){
   return ok;
 }
 
-/* ══════════ 评价标签（2026-10-25 煊：用户自己加，最多 5 个，每个 ≤5 字）══════════ */
-const CUSTOM_MAX = 5;   // 单个标签的字数上限
-const TAG_MAX = 5;      // 标签个数上限
+/* ══════════ 评价标签 —— 标准 Tag Input 实现 ══════════
+   按 UI Anatomy #tag-input / Web Awesome wa-tag-input 的契约实现：
 
-let tags = [];          // ⭐ 已加的标签
+   | 键 | 行为 |
+   |---|---|
+   | Enter | 把输入的文字变成标签 |
+   | `,` `，` `;` `；` | 同上（分隔符，粘贴时也按这些拆） |
+   | Backspace（输入框**空**时） | 删掉最后一个标签 |
+   | 点 × | 删那个标签 |
 
-const tagList   = document.getElementById('taglist');
-const tagInput  = document.getElementById('in-tag');
-const countEl   = document.getElementById('count');
-const tagHint   = document.getElementById('tag-hint');
-const btnAddTag = document.getElementById('btn-add-tag');
+   ⚠️ **Backspace 那条是官方点名的「最常被忽略」**，也是键盘用户**唯一**能删标签的路 ——
+   没有它，不会用鼠标的人加错了就没办法了。
+*/
+const TAG_ONE_MAX = 5;   // 单个标签字数上限
+const TAG_MAX = 5;       // 标签个数上限
+
+let tags = [];
+
+const chips      = document.getElementById('chips');
+const tagList    = document.getElementById('taglist');
+const tagInput   = document.getElementById('in-tag');
+const tagHint    = document.getElementById('tag-hint');
 
 /** ⚠️ 单色 SVG ×（不用 emoji，也不用「×」字符 —— 字符在不同字体下大小不一） */
 const X_SVG = `<svg viewBox="0 0 8 8" fill="none" stroke="currentColor" stroke-width="1.6"
@@ -818,56 +855,128 @@ const X_SVG = `<svg viewBox="0 0 8 8" fill="none" stroke="currentColor" stroke-w
 
 function renderTags(){
   tagList.innerHTML = tags.map((t, i) => `
-    <span class="tag">${t}<button class="tag-x" data-rm="${i}" title="去掉这个">${X_SVG}</button></span>
+    <li class="tag">${t}<button class="tag-x" data-rm="${i}"
+        aria-label="删除 ${t}" title="删除 ${t}">${X_SVG}</button></li>
   `).join('');
   tagList.querySelectorAll('[data-rm]').forEach(b => {
-    b.onclick = () => { tags.splice(+b.dataset.rm, 1); renderTags(); checkTag(); updateBadge(); };
+    b.onclick = () => { tags.splice(+b.dataset.rm, 1); commitTags(); };
   });
 }
 
-/**
- * 校验**待添加**的那个标签。
- * ⚠️ **不预截断**（煊：哪有输完帮用户截断的）—— 用户打第 6 个字就该看到那个字，
- * 同时看到计数器变红，他自己删。
- */
-function checkTag(){
-  const n = [...tagInput.value].length;
-  const over = n > CUSTOM_MAX;
-  const full = tags.length >= TAG_MAX;
-
-  countEl.textContent = `${n} / ${CUSTOM_MAX}`;
-  countEl.classList.toggle('err', over);
-
-  // 「+」按钮：满了 / 空的 / 超长 → 都禁用（但**不隐藏**，用户要知道"能加，只是到上限了"）
-  btnAddTag.disabled = full || n === 0 || over;
-
-  if (full){
-    tagHint.className = 'hint';
-    tagHint.textContent = `已经 ${TAG_MAX} 个了 —— 想去掉哪个就点它右边的 ×`;
-  } else if (over){
-    tagHint.className = 'hint err';
-    tagHint.textContent = `超了 ${n - CUSTOM_MAX} 个字，删掉几个`;
-  } else {
-    tagHint.className = 'hint';
-    tagHint.textContent = `还可以加 ${TAG_MAX - tags.length} 个，每个不超过 ${CUSTOM_MAX} 个字。`;
-  }
-  return !over && !full && n > 0;
-}
-
-function addTag(){
-  if (!checkTag()) return;
-  const t = tagInput.value.trim();
-  if (!t) return;
-  if (tags.includes(t)){ tagInput.value = ''; checkTag(); return; }  // 去重，静默
-  tags.push(t);
-  tagInput.value = '';
-  renderTags(); checkTag(); updateBadge();
+/** 标签有变化后统一走这里（重绘 + 更新工牌 + 刷新提示） */
+function commitTags(){
+  renderTags();
+  updateBadge();
+  refreshTagHint();
+  // 加/删完把焦点还给输入框 —— 用户可以接着打（标准行为）
   tagInput.focus();
 }
 
-btnAddTag.onclick = addTag;
+/**
+ * 提示**不常驻**：正常情况一个字都不显示。
+ * 只有「超长」或「到上限」才出字 —— 常驻两行提示是设计噪音。
+ */
+function refreshTagHint(){
+  const n = [...tagInput.value].length;
+  const over = n > TAG_ONE_MAX;
+  const full = tags.length >= TAG_MAX;
+
+  chips.classList.toggle('bad', over);
+
+  if (over){
+    tagHint.className = 'chips-hint err';
+    tagHint.textContent = `一个标签最多 ${TAG_ONE_MAX} 个字，现在 ${n} 个 —— 删掉 ${n - TAG_ONE_MAX} 个`;
+  } else if (full){
+    tagHint.className = 'chips-hint';
+    tagHint.textContent = `已经 ${TAG_MAX} 个了 —— 想删就点标签上的 ×，或按 Backspace`;
+  } else {
+    tagHint.className = 'chips-hint';
+    tagHint.textContent = '';   // 空 ⇒ CSS 隐藏
+  }
+
+  // 到上限后输入框禁用（不是隐藏）—— 用户要知道「能加，只是到上限了」
+  tagInput.disabled = full;
+  tagInput.placeholder = full ? '已达上限' : '输入后按 Enter';
+  return !over && !full;
+}
+
+/**
+ * 提交当前输入框里的文字为标签。
+ * ⚠️ **不预截断**（煊：哪有输完帮用户截断的）—— 超长就在提示里说，让用户自己删。
+ */
+function commitTag(){
+  const t = tagInput.value.trim();
+  if (!t) return false;
+
+  // 超长 / 到上限 ⇒ 不提交，提示已经有了
+  if ([...t].length > TAG_ONE_MAX || tags.length >= TAG_MAX){
+    refreshTagHint();
+    return false;
+  }
+
+  // 重复 ⇒ 静默拒绝是反模式，要给反馈
+  if (tags.includes(t)){
+    tagHint.className = 'chips-hint err';
+    tagHint.textContent = `「${t}」已经加过了`;
+    return false;
+  }
+
+  tags.push(t);
+  tagInput.value = '';
+  commitTags();
+  return true;
+}
+
+/* ── 键盘 ── */
 tagInput.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter'){ e.preventDefault(); addTag(); }
+  // ⭐ Enter 加标签。⚠️ 中文输入法组词中的 Enter 不算（isComposing）
+  if (e.key === 'Enter' && !e.isComposing){
+    e.preventDefault();
+    commitTag();
+    return;
+  }
+
+  // ⭐ Backspace 在**空输入**时删最后一个标签 —— 官方点名的「最常被忽略」那条
+  if (e.key === 'Backspace' && tagInput.value === '' && tags.length > 0){
+    e.preventDefault();
+    tags.pop();
+    commitTags();
+  }
+});
+
+/* ── 分隔符：打字打到逗号就直接变标签 ── */
+tagInput.addEventListener('input', () => {
+  const v = tagInput.value;
+  const m = v.match(/[,，;；]/);
+  if (m){
+    // 分隔符前的部分当标签提交
+    tagInput.value = v.slice(0, m.index);
+    commitTag();
+  } else {
+    refreshTagHint();
+  }
+});
+
+/* ── 粘贴：按逗号/分号/换行拆分（用户粘 "a, b, c" 期望三个标签） ── */
+tagInput.addEventListener('paste', (e) => {
+  const text = (e.clipboardData || window.clipboardData).getData('text');
+  if (!/[,，;；\n]/.test(text)) return;   // 没有分隔符就走默认
+  e.preventDefault();
+  const parts = text.split(/[,，;；\n]+/).map(x => x.trim()).filter(Boolean);
+  let added = 0, skipped = 0;
+  for (const part of parts){
+    if (tags.length >= TAG_MAX) { skipped++; continue; }
+    if ([...part].length > TAG_ONE_MAX) { skipped++; continue; }
+    if (tags.includes(part)) { skipped++; continue; }
+    tags.push(part); added++;
+  }
+  tagInput.value = '';
+  commitTags();
+  // ⚠️ 跳过的部分要**说出来**，不能静默吞掉
+  if (skipped){
+    tagHint.className = 'chips-hint err';
+    tagHint.textContent = `加了 ${added} 个，跳过 ${skipped} 个（重复 / 超长 / 到上限）`;
+  }
 });
 
 /* ══════════ 视图切换 ══════════ */
@@ -879,7 +988,7 @@ function showCreate(){
   viewCreate.hidden = false;
   document.getElementById('doc-no').textContent =
     'No. ' + new Date().toISOString().slice(0,10).replace(/-/g,'') + '-01';
-  validateId(); renderTags(); checkTag(); updateBadge();
+  validateId(); renderTags(); refreshTagHint(); updateBadge();
   idInput.focus();
   refreshSubmit();
 }
@@ -889,7 +998,7 @@ function showList(){
   idInput.value = ''; document.getElementById('in-nick').value = '';
   tagInput.value = ''; tags = [];
   for (const k of Object.keys(picked)) picked[k] = null;
-  renderAxes(); renderTags(); updateBadge(); checkTag();
+  renderAxes(); renderTags(); updateBadge(); refreshTagHint();
 }
 
 function refreshSubmit(){
@@ -956,14 +1065,13 @@ document.getElementById('sub-ok').onclick = () => {
 /* ══════════ 绑定 ══════════ */
 idInput.addEventListener('input', () => { refreshSubmit(); updateBadge(); });
 document.getElementById('in-nick').addEventListener('input', updateBadge);
-tagInput.addEventListener('input', () => { checkTag(); updateBadge(); });
 
 /* 初始 */
 renderWall();
 renderAxes();
 renderTags();
 updateBadge();
-checkTag();
+refreshTagHint();
 </script>
 </body>
 </html>
