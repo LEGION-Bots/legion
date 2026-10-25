@@ -217,6 +217,52 @@ Gitea 会把日志里的 secret 子串替换成 `***`。但：
 
 ⇒ 结论：**不要 echo secret**。理由不是「它不过滤」，而是「**它过滤得不可靠**」。
 
+### 5.3 ⭐⭐ 接私有依赖认证之前，**先看隔壁仓库的 CI**
+
+**这条是 2026-10-25 用两天时间换来的教训。**
+
+legion 的 #28（CI 拉不到私有 git 依赖）查了 DNS、端口、`insteadOf`、
+失败形态分流，全都排除了，就是找不到出路。
+
+**答案一直躺在 `hermes-rs-ides/.gitea/workflows/ci.yaml` 里** ——
+同一个组织、同一个 Gitea、同一个 runner 池，它的 lint / test 两个 job
+**早就写了**「Configure git credentials for private deps」，
+实测 2026-08-13 就在跑（job 6564，195+20+69+7+7+3+4 个测试全过）。
+
+```yaml
+- name: Configure git credentials for private deps
+  env:
+    CI_TOKEN: ${{ secrets.CI_TOKEN }}
+  run: |
+    git config --global credential.helper store
+    echo "https://tckm.er:${CI_TOKEN}@tachikoma-homebase.tailb3b369.ts.net" > ~/.git-credentials
+    chmod 600 ~/.git-credentials
+```
+
+配 `.cargo/config.toml` 的 `git-fetch-with-cli = true`。
+
+### 判据：**「我这边缺的」很可能「隔壁已经有了」**
+
+排查前先问一句：
+
+| 问 | 为什么 |
+|---|---|
+| 有没有**同组织 / 同技术栈**的兄弟仓库？ | 他们有同样的私有依赖问题，且大概率已经解决 |
+| 他们的 CI 跑成功过吗？（**下日志看正文**，别只看 yaml） | yaml 写了 ≠ 跑通过 |
+| 我的条件跟他们**差在哪**？ | 差异点才是要改的地方，其余照抄 |
+
+⚠️ **照抄不等于无脑复制**，必须逐项对齐（下面三条都是 legion 与
+hermes-rs-ides 的真实差异）：
+
+| 差异 | 症状 | 处理 |
+|---|---|---|
+| **`https://` vs `http://`** | credential-store 按 `scheme://host` **前缀匹配**，写错 scheme ⇒ 静默不匹配，症状是「配了凭证还是 401」 | 按**自己** `Cargo.toml` 的地址写 |
+| **端口** | legion 的 443 **根本没监听**（3ms 拒绝）；hermes 用 https 能通 | 别抄端口，先测自己的 |
+| **`rust-toolchain.toml`** | hermes **没有**这个文件，直接用镜像里的 rust（实测 1.97.1）；legion **有**，锁 1.99.0 ⇒ 要么自动下载（慢/依赖外网）、要么被绕过（静默按 1.97 编） | **显式装** `dtolnay/rust-toolchain@<version>`，与自家 fmt 闸门同版本 |
+
+⚠️ 前两天的排查**不是白做** —— 正因为验掉了「不是 DNS / 不是端口 /
+不是 insteadOf」，照抄时才敢确定只改一处。**排除法的价值是让照抄变安全。**
+
 ---
 
 ## 6. 坑表（真踩过的）
@@ -229,6 +275,9 @@ Gitea 会把日志里的 secret 子串替换成 `***`。但：
 | `@stable` rustfmt | rust 发版后闸门自己变红 | 锁具体版本 |
 | 只有 `success` 就下结论 | 假绿（尤其有 `set +e` 时） | 下日志看正文 |
 | `cargo +1.99.0` 报 `no such command` | 说明**不是 rustup shim** 在跑，`rust-toolchain.toml` 不生效 | 把 `~/.cargo/bin` 放进 PATH 最前 |
+| 容器里写 `set -euo pipefail` | **`sh`（dash）不支持 `-o pipefail`** ⇒ 整步秒挂：`set: Illegal option -o pipefail`（PR #49 首跑 21 秒撞的） | 只用 `set -eu`；或显式 `shell: bash` |
+| 用 `grep "Compiling tauri"` 查编译覆盖 | **ANSI 颜色码**挡在中间（`Compiling\x1b[0m tauri`）⇒ **零命中**，容易误判「没编译 = 假绿」 | 先 `sed 's/\x1b\[[0-9;]*m//g'` 去色再 grep |
+| `set -e` 下的 `cat x \| grep y` | grep 匹配不到返回 1 ⇒ 把**正步带红**（假失败） | 单条 grep + `\|\| true` |
 
 ### 6.1 `rust-toolchain.toml` 生效的前提
 
