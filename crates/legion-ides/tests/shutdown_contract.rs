@@ -196,8 +196,53 @@ fn abort_mid_stream_keeps_half_text() {
 /// ⇒ **关窗口不会卡死**，这是好消息。
 /// ⚠️ 但**也不会中断** —— 用户关了窗，底下那个 turn 还在跑完。
 ///    目前可接受（跑完就落盘，不丢数据）；真要「立刻停」就得给契约加 `abort`。
+///
+/// # ⚠️⚠️ 这条测试**天生不该待在「拦住合并」的闸门里**（2026-10-25 煊定）
+///
+/// 它验的那部分是**性能/耗时**，而 `cargo test` 是**正确性**闸门，
+/// 每次 push/PR 都跑。两类测量混在一起，代价是：
+///
+/// - 正确性要「稳定可复现」，性能要「固定基线 + 重复取样 + 容差」——
+///   用同一条断言同时满足两者，误差会**随机拦住正确的 PR**（#53 实测挂了 2/8 次）
+/// - 一旦它开始拦人，下一个人第一个念头就是「放松阈值」，
+///   于是**真正的性能退化再也抓不到**
+///
+/// ⇒ ⭐ **判据：性能验收不属于合并闸门。** 真要监控，单独跑一个
+///    **不阻塞合并** 的 job（固定基线、重复取样、容忍波动）。
+///
+/// # 开关：`SKIP_SLOW_CONTRACT`
+///
+/// 已经用「结构对比」替代了绝对耗时（#53），但如果**仍然偶发失败**，
+/// 说明「在这个 CI 环境里测耗时」这条路根本不成立 ——
+/// 直接设 `SKIP_SLOW_CONTRACT=1` 跳过，**别再去调阈值**（那只是把问题往后推）。
+///
+/// ```bash
+/// # 跳过这条 + 上面那条 abort_mid_stream（同样是耗时敏感的）
+/// SKIP_SLOW_CONTRACT=1 cargo test -p legion-ides --test shutdown_contract
+/// ```
+///
+/// CI 里跳过：在 `.gitea/workflows/ci.yaml` 的「跑测试」步骤加一行
+/// `env: SKIP_SLOW_CONTRACT: "1"`。
+///
+/// ⚠️ **跳过的是「耗时断言」，不是「关停语义」** ——
+/// `abort_mid_stream_keeps_half_text` 里「半截内容保住了没有」那部分
+/// 仍然有价值，所以本开关只跳过**耗时**断言，功能断言保留。
 #[test]
 fn drop_host_does_not_block_and_turn_finishes() {
+    // ⭐ 开关：设了 SKIP_SLOW_CONTRACT 就跑「只验功能」的版本
+    let skip_timing = std::env::var("SKIP_SLOW_CONTRACT").is_ok();
+    if skip_timing {
+        eprintln!("⏭  跳过所有耗时断言（SKIP_SLOW_CONTRACT 已设）—— 关停语义仍然验证");
+    }
+    drop_host_scenario(skip_timing);
+}
+
+/// 关停场景的**唯一实现** —— 两条路径（验耗时 / 只验功能）共用，
+/// 避免两份 setup 慢慢漂移。
+///
+/// `skip_timing = true` 时**只跳过耗时断言**，
+/// 「`submit` 立刻返回 → 吐了半截 → drop 后 task 被砍」这条**语义链照样验**。
+fn drop_host_scenario(skip_timing: bool) {
     let dir = tempfile::tempdir().unwrap();
     let progress = Arc::new(Mutex::new(0usize));
     let host = slow_host(
@@ -218,10 +263,12 @@ fn drop_host_does_not_block_and_turn_finishes() {
     host.submit(&handle, "慢慢说").expect("submit");
     let submit_cost = t_submit.elapsed();
 
-    assert!(
-        submit_cost < Duration::from_millis(50),
-        "submit 花了 {submit_cost:?} —— 它必须立刻返回（前端不该等）"
-    );
+    if !skip_timing {
+        assert!(
+            submit_cost < Duration::from_millis(50),
+            "submit 花了 {submit_cost:?} —— 它必须立刻返回（前端不该等）"
+        );
+    }
 
     // 等它真的开始吐（土狼时间 500ms + 几百 ms 生成）
     std::thread::sleep(Duration::from_millis(900));
@@ -236,20 +283,71 @@ fn drop_host_does_not_block_and_turn_finishes() {
     drop(host);
     let drop_cost = t.elapsed();
 
-    // ⚠️ 阈值从 50ms 放宽到 200ms —— **依据是实测，不是拍脑袋**：
+    // ══ 关窗口卡不卡 UI —— 用「结构」验，不用「绝对耗时」══
     //
-    // | 版本 | 测出 | 说明 |
+    // ## ⚠️ 为什么改掉原来的 `drop_cost < 200ms`（issue #53）
+    //
+    // 2026-10-25：这个断言在 CI 上**随机红**（8 个 run 挂 2 次），
+    // 实测 232ms / 1.19s，而本地空载只要 68ms。
+    //
+    // 诊断（`examples/drop_probe`，本地实测）：
+    //
+    // | 场景 | 基线（无 turn） | 有 turn 在跑 |
     // |---|---|---|
-    // | 旧版 | 1.18µs | ⚠️ **假的** —— runner 线程里还有个 `host.clone()`，
-    // |      |        | `drop(host)` 只是减引用，AgentRuntime **根本没 drop** |
-    // | 新版 | 68ms  | 真的 drop 了（submit 立刻返回，没有别的 Arc 挂着）|
+    // | 空载 | 69.3ms | 70.5ms |
+    // | **压满 8 核** | **66.5ms** | **66.7ms** |
     //
-    // 68ms 主要是 tokio runtime 退出 + 后台任务收尾。
-    // 关窗口场景 68ms 用户无感（不是每帧）；真要更快，得给契约加显式 `close()`。
-    assert!(
-        drop_cost < Duration::from_millis(200),
-        "drop host 花了 {drop_cost:?} —— 关窗口会卡 UI"
-    );
+    // ⇒ 两个结论：
+    //
+    // 1. ⭐ **drop 耗时与「有没有 turn 在跑」无关**（69 vs 70）
+    //    ⇒ 它**不等 turn 跑完**，只是 runtime shutdown 的固定开销
+    // 2. ⭐ **与 CPU 饱和也无关**（压满 8 核仍是 66-87ms）
+    //    ⇒ CI 上那个 232ms / 1.19s 来自别处（容器环境 / runner 配额 /
+    //      同 runner 上并发的其它 job），**不是代码慢**
+    //
+    // ## ⇒ 换成结构判据：**drop 不应该跟「turn 的状态」相关**
+    //
+    // 这条能抓住真正的回归（「drop 开始等 turn 跑完」），
+    // 而且**天然不受环境负载影响** —— 两个测量在同一个环境里，比的是相对值。
+    //
+    // ⚠️ 保留一个**极宽松**的绝对兜底（10s）：只抓死锁/挂死，
+    // 不参与「快不快」的判断。（判「快不快」的活交给相对判据。）
+
+    // 基线：同样建一个 host，但**不 submit**，直接 drop
+    let baseline = {
+        let h = slow_host(vec!["一"], 1, Arc::new(Mutex::new(0)));
+        let s = spec_at(dir.path(), "baseline");
+        let _hd = h.create(&s, Recorder::new()).expect("create baseline");
+        let t = Instant::now();
+        drop(h);
+        t.elapsed()
+    };
+
+    // ⭐ 结构判据：有 turn 在跑时 drop，不应该比「什么都不跑」时慢太多。
+    //    如果真的在等 turn（回归），这个比值会从 ~1x 跳到 ~13x（900ms/69ms）。
+    let ratio = drop_cost.as_secs_f64() / baseline.as_secs_f64().max(1e-9);
+    if !skip_timing {
+        assert!(
+            drop_cost < baseline * 3 + Duration::from_millis(200),
+            "drop host 花了 {drop_cost:?}，而「什么都不跑」时只要 {baseline:?}（{ratio:.1}x）\
+             —— 说明 drop 在**等 turn 跑完**，不是单纯关 runtime"
+        );
+    } else {
+        eprintln!("   （已跳过耗时对比：{drop_cost:?} vs 基线 {baseline:?}，{ratio:.1}x）");
+    }
+
+    // 宽松兜底：只抓「整体严重退化 / 挂死」。
+    //
+    // ⚠️ 为什么是 3s：CI 实测最大波动是 **1.19s**（run 2793），3s 留了 2.5 倍余量；
+    //    真退化到 3s 用户绝对会以为卡死了。
+    // ⚠️ 它**不参与「快不快」的判断** —— 「有没有变慢」交给上面那条相对判据。
+    //    （这条只防「从 1.19s 变成 10s」这种量级跳变。）
+    if !skip_timing {
+        assert!(
+            drop_cost < Duration::from_secs(3),
+            "drop host 花了 {drop_cost:?} —— 这不是慢，是挂了"
+        );
+    }
 
     // ⚠️⭐ 关键实验：drop 之后 turn 到底停了没？
     //
