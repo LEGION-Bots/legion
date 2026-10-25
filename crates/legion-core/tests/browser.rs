@@ -18,8 +18,19 @@ fn http_urls_pass_through_untouched() {
 
 #[test]
 fn absolute_path_becomes_file_url() {
-    let got = browser::to_file_url("/tmp/report.html");
-    assert_eq!(got, "file:///tmp/report.html");
+    // ⚠️ 输入必须**两个平台都算绝对路径**：`/tmp/x` 在 Windows 不是绝对路径
+    //    （Windows 的绝对路径要有盘符或 UNC 前缀），于是走 current_dir().join()
+    //    被换成当前盘符根 ⇒ `C:\tmp\x`。这是测试输入的毛病，不是 to_file_url 的。
+    //    用 temp_dir() 既真实存在，又**不锁死平台前缀**（见 issue #27）。
+    let file = std::env::temp_dir().join("report.html");
+    let got = browser::to_file_url(&file.to_string_lossy());
+
+    // 断言的是**这件事本身**（绝对路径 → file URL），不是某个平台的前缀长什么样。
+    // 顺序按**根因在前**排：反斜杠没归一时 `ends_with("/report.html")` 也会挂，
+    // 但那是症状，先报出来的必须是根因，否则失败信息会把人带去查错地方。
+    assert!(!got.contains('\\'), "反斜杠没归一：{got}");
+    assert!(got.starts_with("file:///"), "必须是 file scheme：{got}");
+    assert!(got.ends_with("/report.html"), "路径尾丢了：{got}");
 }
 
 #[test]
@@ -35,8 +46,11 @@ fn relative_path_is_made_absolute() {
 fn path_with_spaces_is_kept_as_is() {
     // ⚠️ 不做百分号编码：Edge/Chrome 自己会处理带空格的文件 URL
     //    （实测：编码了反而找不到文件）
-    let got = browser::to_file_url("/tmp/my report.html");
-    assert!(got.contains("my report.html"), "实际：{got}");
+    // 同一条道理：`/tmp/...` 在 Windows 不算绝对路径，换成 temp_dir() 才平台中立
+    let file = std::env::temp_dir().join("my report.html");
+    let got = browser::to_file_url(&file.to_string_lossy());
+    assert!(got.ends_with("my report.html"), "文件名丢了：{got}");
+    assert!(!got.contains("%20"), "不该做百分号编码：{got}");
 }
 
 #[test]
