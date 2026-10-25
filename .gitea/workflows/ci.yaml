@@ -96,11 +96,16 @@ jobs:
       #    写成 https 会静默匹配不上 —— 见文件头。
       # ⚠️ 不写端口、不写路径：credential-store 按「scheme://host」前缀匹配，
       #    带了路径就只对那个路径生效。
+      # ⚠️ 容器里默认 shell 是 **`sh`（dash）**，不是 bash
+      #    ⇒ **不能写 `set -o pipefail`**，dash 会直接报
+      #      `/var/run/act/workflow/1.sh: 2: set: Illegal option -o pipefail`
+      #      然后整步失败（实测 PR #49 首跑就撞这）。
+      #    只写 `set -eu`（POSIX，bash/dash 都有）。
       - name: 注入私有依赖凭证
         env:
           CI_TOKEN: ${{ secrets.CI_TOKEN }}
         run: |
-          set -euo pipefail
+          set -eu
           if [ -z "${CI_TOKEN}" ]; then
             echo "❌ CI_TOKEN 是空的 —— 检查组织级 secret 是否注入"
             exit 1
@@ -121,13 +126,15 @@ jobs:
 
       # 探针：认证通了但 cargo 还是拉不到时，这两行能把「凭证没匹配上」
       # 和「cargo 没用 git CLI」区分开。
+      # 同样只用 `set -eu`（见上）。注意 `set -e` 下 grep 匹配不到会返回 1
+      # 把整步带红，所以末尾补 `|| true`。
       - name: 验私有依赖可达性
         run: |
-          set -euo pipefail
+          set -eu
           git ls-remote http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git HEAD > /dev/null
-          echo "✅ 私有依赖可匿名带凭证访问"
+          echo "✅ 私有依赖带凭证可访问"
           echo "cargo 配置："
-          cat .cargo/config.toml | grep -v '^#' | grep -v '^$'
+          grep -vE '^[[:space:]]*(#|$)' .cargo/config.toml || true
 
       - name: 跑测试
         run: cargo test --workspace
