@@ -1,0 +1,131 @@
+# legion 的前端闸门
+#
+# 只做四件事：**类型 / 色值 token / i18n 文案 / 单测**。
+#
+# ## ⚠️ 这个闸门绿 ≠ 项目能构建
+#
+# 它不装 rust、不跑 cargo、不跑 `vite build`（这是刻意的取舍，见下）。
+# **千万别拿它的绿灯当作「前端能构建」「app 能起」的证据** —— 两者没有关系。
+# 同 fmt.yaml 的分工原则：这里只管「秒级的确定性检查」，构建验证交给慢通道。
+#
+# ## 为什么一行 cargo 都不许有（issue #32）
+#
+# #28 说的是「ides-core 是私有仓，CI 拉不到」，那阻塞的是**后端** build/test。
+# 而这四条闸门**只需要 node**：
+#
+#   test           vitest run                     → node
+#   typecheck      tsc --noEmit && svelte-check   → node
+#   check:tokens   node scripts/check-tokens.mjs  → node
+#   check:i18n     node scripts/check-i18n.mjs    → node
+#
+# `@tauri-apps/*` 都是 **npm 包**（不是 git 依赖）⇒ `npm ci` 碰不到 #28 那个坑。
+# 一旦在这个 job 里加上 cargo，就会撞 #28，**整个 job 恒红**，等于这个闸门不存在。
+#
+# ⛔ 同理**不要加 `vite build`**：它要打 tauri 壳，属于慢通道，且会撞 #28。
+#
+# ## 为什么 `typecheck` 里有 `svelte-check`（2026-10-25，issue #32）
+#
+# `tsc` **抓不到 Svelte 编译错误**（它不编译 `.svelte`，只看由预处理器产出的 TS）。
+# AGENTS.md §1.3 记着踩过两次：`View.agent` 改可空后 `tsc` 全绿、`svelte-check`
+# 报 7 处 `possibly null`。
+#
+# 之所以**并进 `typecheck` 脚本**（而不是 CI 里多跑一步）：本地和 CI 跑**同一条命令**，
+# 「我在本地跑过了」才开始等于「CI 会过」。判据 —— **靠位置 > 靠记性**。
+#
+# ⚠️ `svelte-check` 必须是 **devDependencies 里的显式依赖**（2026-10-25 已加），
+# 不能用 `npx svelte-check`：`npx` 在干净 runner 上会现下包，慢 + 版本漂移。
+#
+# ⚠️ 现有的 22 条 a11y / unused-CSS **warning 不拦闸门**，这是**有意的**：
+# 它们都是存量、且不影响行为。把 warning 也设成红 = 上线即恒红 = 又变成没人看的闸门。
+#
+# ⚠️ **别把这件事记到 `--threshold error` 头上**（2026-10-25 实测澄清）：
+# `--threshold` 只过滤**显示**，**不改退出码**。实测：
+#
+#     npx svelte-check                    → EXIT=0（22 warnings）
+#     npx svelte-check --threshold error  → EXIT=0（22 warnings）
+#     npx svelte-check --fail-on-warnings → EXIT=1 ← 只有这个才让 warning 变红
+#
+# ⇒ 真正决定「warning 不拦」的是 `--fail-on-warnings` **默认 false**。
+# 写在这里是为了防止将来有人看到 warning 数没变而以为 `--threshold` 没生效，
+# 或者反过来「顺手加个 --fail-on-warnings 让它更严格」—— 那会让闸门立刻恒红。
+# （`--threshold error` 仍有价值：日志里只剩 errors，红的时候不用翻 22 行噪音。）
+#
+# ## 为什么用 paths-ignore 而不是 paths 白名单
+#
+# 白名单**漏列**某个目录 = 漏检查（代码改了却不跑，这是最坏的情况）；
+# 黑名单**漏列** = 多跑一次（秒级，无害）。
+# ⇒ 对「防止漏跑」这个目标，黑名单结构上更安全。
+#
+# 忽略列表照抄 fmt.yaml（只忽略**不可能影响前端闸门**的路径：文档 / 设计稿 / skill）。
+# ⚠️ **不忽略 `crates/legion-core` 等 Rust 目录** —— `paths-ignore` 写不出
+# 「排除 `crates/**` 里除 webui 以外的部分」这种条件。宁可 Rust 改动多跑一次前端
+# 闸门（几十秒），也不冒「规则写复杂了把自己漏掉」的险。
+# 判据单一路径：**只往这个列表里加「改了一定不影响前端」的东西**。
+
+name: frontend
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'docs/**'        # 设计稿 / 调研 / 架构图 —— 纯文档
+      - '**.md'          # 仓库根与各处的 markdown
+      - '.ides/**'       # 项目 skill（文档）
+      - 'tmp/**'         # 临时目录
+  pull_request:
+    paths-ignore:
+      - 'docs/**'
+      - '**.md'
+      - '.ides/**'
+      - 'tmp/**'
+
+jobs:
+  frontend:
+    name: 前端四闸门（typecheck/tokens/i18n/test）
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    # 所有 step 都在 webui 目录里跑 —— 那里才有 package.json
+    defaults:
+      run:
+        working-directory: crates/legion-webui
+
+    steps:
+      - name: 取代码
+        uses: actions/checkout@v4
+
+      # ⚠️ **锁 node 版本**
+      #
+      # 用 `--version` 显式指定而不是 `node-version-file`：仓库里没有 .nvmrc，
+      # 加一个只会多一处要同步的地方。选 22 = 当前 LTS。
+      #
+      # ⚠️ **没开 `cache: npm`**（有意）：那依赖 Gitea 的 cache 服务，
+      # 而本仓库此前**只有 fmt 一个 job、从没用过 cache** —— 它在 act_runner 上
+      # 能不能用没实测过（2026-10-25 查 runner 列表 API 返回空，查不到实例细节）。
+      # 一个「省几十秒」的优化不值得成为闸门恒红的未知来源。
+      # 想加的话：先单开一个探针 PR 验证，绿了再合进来。
+      - name: 装 node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      # `npm ci` 而不是 `npm install`：前者严格按 lockfile 装，且会**报错**如果
+      # package.json 和 lock 不一致 —— 那正是我们想在 CI 里知道的事。
+      - name: 装依赖
+        run: npm ci
+
+      # 类型：tsc（TS 层）+ svelte-check（Svelte 编译层）—— 一条命令管全
+      - name: typecheck（tsc + svelte-check）
+        run: npm run typecheck
+
+      # 颜色必须走 token（AGENTS.md §1.3 硬约束 2）
+      - name: check:tokens
+        run: npm run check:tokens
+
+      # 文案必须走 t()（AGENTS.md §1.3 硬约束 3）
+      - name: check:i18n
+        run: npm run check:i18n
+
+      # 单测（纯函数 / store 状态机，L1 层）
+      - name: test
+        run: npm test
