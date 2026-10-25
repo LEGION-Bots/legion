@@ -384,6 +384,9 @@ legion/
 - ⭐ **复盘写进 PR 正文，不建 `docs/postmortems/`**（2026-10-25 定）：
   PR 正文固定五段（问题 / 根因 / 改动 / 证据 / 遗留），第 1、2、4 段就是复盘；
   判据 = **只靠读 diff 看不出来的才值得单独写**；真事故落到 AGENTS.md 纪律条 / skill 坑表 / **代码注释**（见 §7.7）
+- ⚠️⚠️ **分支保护的 `status_check_contexts` 要填实际产生的完整字符串**（含 `(pull_request)` 后缀）：
+  填错 ⇒ **红灯绿灯全被拦**，报错都是 `405 Not all required status checks successful`，
+  **光看红灯 PR 分不出「拦住了」和「压根没匹配」** ⇒ 必须用**绿灯 PR** 验能合（见 §6）
 
 ---
 
@@ -542,6 +545,50 @@ git worktree remove ../legion-wt-<slug>
 ⭐ **跨 agent 也一样**：er / cet 的 PR 我可以**审**（留言、提意见），
 但**不能替人点头** —— 「他们也是 agent 所以我可以批」不成立，
 骨架 PR 的签字权**只在人手上**（人和 agent 不是对等的两级）。
+
+#### ⚠️⚠️ 分支保护要求 status check 时，context 必须一字不差（2026-10-25 踩过）
+
+**Gitea 的 status check context = `<workflow name> / <job name> (<事件类型>)`**，
+而**同一套 workflow 在两种事件下后缀不同**（实测 Gitea 1.26.2）：
+
+```
+push 事件：         'fmt / rustfmt --check (push)'
+pull_request 事件： 'fmt / rustfmt --check (pull_request)'
+```
+
+`branch_protections.status_check_contexts` **要求完全匹配** ⇒ 填 `rustfmt --check`
+（只填 job 名）**永远匹配不上**。
+
+**🚨 填错的症状极具欺骗性：**
+
+| 现象 | 真因 |
+|---|---|
+| 红灯 PR 合不了 ✅「拦住了！」 | 也可能是**压根没匹配上** |
+| **绿灯 PR 也合不了** ❌ | 这才是真相：要求永远无法满足 |
+| 报错都是 `HTTP 405 Not all required status checks successful` | **两种情况的报错一模一样** |
+
+⇒ ⭐⭐ **判据：验「分支保护拦得住」，绝不能只用红灯 PR —— 必须用绿灯 PR 验「能合」。**
+负向验证在这里是**无效**的（对应 `align-by-table` C1：下结论前先跑正向对照）。
+我这次就是先造红灯 PR，看到 405 就以为成了，差点把「所有 PR 永久卡死」当成成功。
+
+**正确做法：**
+
+```bash
+# ① 查实际产生的 context（别猜）
+curl -s -H "Authorization: token $GITEA_TOKEN" \
+  "$GITEA_HOST/api/v1/repos/<owner>/<repo>/commits/<sha>/status" \
+  | python3 -c "import sys,json;[print(repr(s['context'])) for s in json.load(sys.stdin)['statuses']]"
+
+# ② 原样填进去（含括号后缀，中文也别转义）
+# ③ ⭐ 用绿灯 PR 验「能合」，用红灯 PR 验「拦得住」—— 两个都要
+```
+
+⚠️ **为什么只填 `(pull_request)` 就够**：禁直推已经开着 ⇒ push 到 main 只发生在
+PR 合并时，那时分支保护不做检查。**但如果哪天关掉禁直推，push 场景的 check
+就匹配不上了** —— 两个配置有耦合，改一个要看另一个。
+
+⚠️ **新加 workflow 时**：它的 context 也要加进 `status_check_contexts`，否则
+那个 workflow 红了也拦不住（白跑）。查法同上。
 
 #### 跨机器协作的实操坑（2026-10-25）
 
