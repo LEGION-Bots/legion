@@ -160,12 +160,37 @@ fn list_agents() -> Result<AgentsResult, String> {
 #[tauri::command]
 fn create_agent(
     id: String,
-    nickname: Option<String>,
+    // ⚠️ **昵称必填**（2026-10-25 煊定）：工牌和左栏头像都取它。
+    // 不是 `Option` —— 让类型就挡住「不填昵称」这条，别指望前端记得校验。
+    nickname: String,
     personality: Option<legion_core::domain::Personality>,
 ) -> Result<AgentProfile, String> {
     let store = FsProfileStore::new(default_profiles_root());
     store
-        .create(&id, nickname.as_deref(), personality)
+        .create(&id, &nickname, personality)
+        .map_err(|e| e.to_string())
+}
+
+/// 让一个 agent 离开 —— ⭐ **移进回收站，不是 `rm -rf`**。
+///
+/// ## ⚠️ 为什么这条必须是「移走」不是「删掉」
+///
+/// profile 目录里是 `memory.redb` —— **它的记忆 = 它的人格**，删了不可重建。
+///
+/// 项目里已有先例：todo 的删除是软删除（可 restore）。这里是同一套思路的
+/// 文件系统版：`<profiles>/<id>/` → `<legion>/trash/profiles/<id>-<时间戳>/`。
+///
+/// 返回回收站里的落点（前端用它说「还能找回来」，但**不显示路径** ——
+/// 技术细节不上 UI，见 2026-10-25 煊的判据）。
+///
+/// ⚠️ 跟 `create_agent` 一样：**这是平台 UI 动作，不是工具**，
+/// 不要把它注册进 PlatformToolset —— agent 结构上不该能删掉同伴。
+#[tauri::command]
+fn delete_agent(id: String) -> Result<String, String> {
+    let store = FsProfileStore::new(default_profiles_root());
+    store
+        .delete(&id)
+        .map(|p| p.display().to_string())
         .map_err(|e| e.to_string())
 }
 
@@ -577,6 +602,7 @@ fn main() {
             get_version,
             list_agents,
             create_agent,
+            delete_agent,
             // ⭐ agent（2026-10-24）—— 发消息 + 读忙闲
             agent_cmds::agent_submit_message,
             agent_cmds::agent_get_messages,

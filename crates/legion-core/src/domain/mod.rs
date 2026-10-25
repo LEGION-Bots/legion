@@ -53,6 +53,14 @@ pub struct AgentProfile {
     /// ⚠️ `None` = **用户没起昵称**（老 profile 也没有）。
     /// 不要回填成 `id` —— 那会让「没起」和「起了个跟 id 一样的」分不开。
     pub nickname: Option<String>,
+    /// **入职日期** —— 这个 profile 目录的创建时间（`YYYY-MM-DD`）。
+    ///
+    /// ⭐ 纯显示层（工牌上那一行）。**从目录的创建时间读**，不写进 `legion.toml` ——
+    /// 一个事实只存一处（磁盘本来就有这个信息，别抄一份到配置里，抄了就会不一致）。
+    ///
+    /// ⚠️ 拿不到创建时间（某些文件系统不支持）⇒ `None`，UI 就**不显示这一行**，
+    /// **不要编一个「今天」** —— 那是编数据。
+    pub joined: Option<String>,
     /// 个性底色（出生时设定，**创建后不可改**）。
     ///
     /// ⚠️ `None` = **从没设定过**（老 profile）。UI 显示「未设定」，
@@ -159,6 +167,10 @@ pub enum ProfileError {
     Write(std::io::Error),
     /// `legion.toml` 存在但读/解析失败
     BadConfig { path: PathBuf, source: String },
+    /// 找不到这个 agent（要删的人不存在）
+    NotFound(String),
+    /// 昵称必填（2026-10-25 煊定：工牌和左栏头像都取它，没有就认不出谁是谁）
+    NicknameRequired,
 }
 
 impl std::fmt::Display for ProfileError {
@@ -172,6 +184,8 @@ impl std::fmt::Display for ProfileError {
             Self::InvalidId(why) => write!(f, "id 不合法：{why}"),
             Self::CustomTooLong(s) => write!(f, "自定义标签最多 5 个字，收到「{s}」"),
             Self::Write(e) => write!(f, "创建失败：{e}"),
+            Self::NotFound(id) => write!(f, "找不到这个伙伴：{id}"),
+            Self::NicknameRequired => write!(f, "昵称必填 —— 工牌和左栏头像都取这个名字"),
             Self::BadConfig { path, source } => {
                 write!(f, "读不了 {}：{source}", path.display())
             }

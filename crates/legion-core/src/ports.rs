@@ -12,6 +12,7 @@
 use crate::domain::agent::{AgentEvent, AgentSpec, HostError};
 use crate::domain::{AgentProfile, ProfileError};
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 /// 读 / 建 agent profile 的地方。
@@ -46,9 +47,31 @@ pub trait ProfileStore {
     fn create(
         &self,
         id: &str,
-        nickname: Option<&str>,
+        nickname: &str,
         personality: Option<crate::domain::Personality>,
     ) -> Result<AgentProfile, ProfileError>;
+
+    /// 让一个 agent 离开（= 把它的房间整个挪走）。
+    ///
+    /// ## ⭐⭐ 语义：**移进回收站，不是 `rm -rf`**（2026-10-25 煊定）
+    ///
+    /// 一个 profile 目录里是 **`memory.redb`** —— 那是这个 agent 的记忆，
+    /// 也就是它的**人格**。删掉**不可重建**。
+    ///
+    /// 项目里已有先例：todo 的删除是**软删除**（`deleted_at`，可 restore，
+    /// 「清空废纸篓」也只是再标记一次）。**同一套思路**：
+    ///
+    /// ```text
+    /// 删除 → <root>/../trash/profiles/<id>-<时间戳>/
+    /// ```
+    ///
+    /// ⭐ 判据：**用户数据是用户资产。** 让用户有后悔的机会 ——
+    /// 代价只是一个 `rename`，不是 `rm`。
+    ///
+    /// ⚠️ 这里**不提供「彻底删除」**。要彻底删，让用户自己去删那个目录。
+    ///
+    /// 返回：回收站里的落点路径（给 UI 用来说「还能找回来」）。
+    fn delete(&self, id: &str) -> Result<PathBuf, ProfileError>;
 
     /// 取某一个（`None` = 没有这个人）。
     ///

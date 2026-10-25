@@ -38,6 +38,8 @@ use crate::ports::ProfileStore;
 
 /// legion 自己的 profile 元数据文件名（**不是** ides-core 的 `config.toml`）
 const LEGION_TOML: &str = "legion.toml";
+/// 回收站目录名（跟 `profiles/` 平级，**不在里面** —— 见 `delete` 的注释）
+const TRASH_DIR: &str = "trash";
 
 /// 自定义标签的码点上限
 const CUSTOM_MAX_CHARS: usize = 5;
@@ -162,11 +164,15 @@ impl ProfileStore for FsProfileStore {
             let nickname = meta.as_ref().and_then(|m| m.nickname.clone());
             let personality = meta.and_then(|m| m.personality);
 
+            // ⭐ 入职日期 = 目录创建时间（**不写进 legion.toml** —— 一个事实只存一处）
+            let joined = created_date(&path);
+
             out.push(AgentProfile {
                 id: name.to_string(),
                 // 显示名：有昵称用昵称，没有退化成 id
                 name: nickname.clone().unwrap_or_else(|| name.to_string()),
                 home: path,
+                joined,
                 nickname,
                 personality,
             });
@@ -180,10 +186,16 @@ impl ProfileStore for FsProfileStore {
     fn create(
         &self,
         id: &str,
-        nickname: Option<&str>,
+        nickname: &str,
         personality: Option<Personality>,
     ) -> Result<AgentProfile, ProfileError> {
         Self::validate_id(id)?;
+
+        // ⚠️ **昵称必填**（2026-10-25 煊定）：工牌和左栏头像都取它。
+        //    没有昵称，左栏一排 id 根本看不出谁是谁。
+        if nickname.trim().is_empty() {
+            return Err(ProfileError::NicknameRequired);
+        }
 
         // 自定义标签长度：**按码点算**（不是字节、不是 UTF-16 码元）
         if let Some(p) = &personality {
@@ -209,13 +221,11 @@ impl ProfileStore for FsProfileStore {
         // ⚠️ `personality` 一个都没设 ⇒ **不写这一段**（空对象 ≠ 没设定）
         let personality = personality.filter(|p| !p.is_empty());
         let meta = LegionMeta {
-            nickname: nickname
-                .filter(|n| !n.trim().is_empty())
-                .map(str::to_string),
+            nickname: Some(nickname.trim().to_string()),
             personality,
         };
 
-        // 昵称和个性都为空 ⇒ 不写文件（老 profile 形态，list 时会得到 None）
+        // 昵称必填 ⇒ 这个文件**一定写**（老 profile 没有它是历史包袱，新建的一律有）
         if meta.nickname.is_some() || meta.personality.is_some() {
             let text = toml::to_string_pretty(&meta).map_err(|e| ProfileError::BadConfig {
                 path: home.join(LEGION_TOML),
@@ -228,6 +238,106 @@ impl ProfileStore for FsProfileStore {
         self.get(id)?
             .ok_or_else(|| ProfileError::AlreadyExists(id.to_string()))
     }
+
+    /// 让一个 agent 离开 —— **移进回收站，不是 `rm -rf`**。
+    ///
+    /// ## ⚠️ 为什么必须是 move 不是 rm
+    ///
+    /// 这个目录里有 `memory.redb` —— **它的记忆 = 它的人格**。删了不可重建
+    /// （重聊一遍补不回：记忆是「犯错被纠正后才长出的判据」，不是可补的存量）。
+    ///
+    /// 项目里已有先例：todo 的删除是软删除（`deleted_at`，可 restore）。
+    /// 这里用**同一个思路**，只是载体从数据库行变成了文件系统：
+    ///
+    /// ```text
+    /// <root>/<id>/  →  <root>/../trash/profiles/<id>-<YYYYMMDD-HHMMSS>/
+    /// ```
+    ///
+    /// ## ⭐ 为什么回收站放在 `profiles/` **外面**
+    ///
+    /// `list()` 是「扫子目录 = 一个人」。回收站要是放在 `profiles/` 里面，
+    /// 被删的人会**继续出现在列表里**（或者得在每个读的地方都记得过滤 `trash`）。
+    ///
+    /// ⇒ 放外面，**结构上就扫不到**。这比「记得过滤」可靠。
+    fn delete(&self, id: &str) -> Result<PathBuf, ProfileError> {
+        let home = self.root.join(id);
+
+        // 不存在 ⇒ 报错（不是静默成功 —— 「删了个不存在的」和「删成功了」要分得开）
+        if !home.is_dir() {
+            return Err(ProfileError::NotFound(id.to_string()));
+        }
+
+        // 回收站 = 跟 profiles 平级的 trash/profiles/
+        let trash_root = self
+            .root
+            .parent()
+            .map(|p| p.join(TRASH_DIR))
+            .unwrap_or_else(|| self.root.join(TRASH_DIR));
+        let trash_dir = trash_root.join("profiles");
+        std::fs::create_dir_all(&trash_dir).map_err(ProfileError::Write)?;
+
+        // 落点名带时间戳。
+        //
+        // ⚠️ **秒级不够**：同一个人在同一秒内被删两次（测试里就是这样）会撞路径
+        //    ⇒ 第二次 rename 会把第一次挤出回收站（或直接失败）。
+        //    用**毫秒**，并且**撞了就加序号**（时间源精度不保证，不能赌）。
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let mut dest = trash_dir.join(format!("{id}-{stamp}"));
+        let mut seq = 1;
+        while dest.exists() {
+            dest = trash_dir.join(format!("{id}-{stamp}-{seq}"));
+            seq += 1;
+            // 保险：极端情况下别死循环
+            if seq > 1000 {
+                return Err(ProfileError::Write(std::io::Error::other(
+                    "回收站里同名落点太多，放弃",
+                )));
+            }
+        }
+
+        // ⚠️ 用 `rename`（同一文件系统内是原子操作）。
+        //    跨设备会失败 —— 那时才退化成「拷贝 + 删」，但 legions 的 profiles
+        //    和 trash 都在同一个家目录下，正常不会跨设备。
+        std::fs::rename(&home, &dest).map_err(ProfileError::Write)?;
+
+        Ok(dest)
+    }
+}
+
+/// 目录的创建时间 → `YYYY-MM-DD`（工牌上那一行「加入」）。
+///
+/// ⚠️ **拿不到就返回 `None`**，不要编「今天」—— 那是编数据。
+/// （某些文件系统不记 birth time；也有平台限制。）
+fn created_date(path: &Path) -> Option<String> {
+    let created = std::fs::metadata(path).ok()?.created().ok()?;
+    let secs = created
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs();
+    Some(unix_to_ymd(secs))
+}
+
+/// Unix 秒 → `YYYY-MM-DD`（UTC）。
+///
+/// 自己算而不是拉 `chrono`：只要一个日期格式化，不值得为它加依赖。
+/// 算法是 Howard Hinnant 的 `civil_from_days`（公历，处理闰年）。
+fn unix_to_ymd(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    // civil_from_days：把「1970-01-01 起的天数」转成年月日
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64; // [0, 146096]
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365; // [0, 399]
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
+    let mp = (5 * doy + 2) / 153; // [0, 11]
+    let d = doy - (153 * mp + 2) / 5 + 1; // [1, 31]
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }; // [1, 12]
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{y:04}-{m:02}-{d:02}")
 }
 
 #[cfg(test)]
@@ -250,9 +360,7 @@ mod tests {
             custom: Some("较真".into()),
             ..Default::default()
         };
-        let created = s
-            .create("adai", Some("阿呆"), Some(p))
-            .expect("create 应该成功");
+        let created = s.create("adai", "阿呆", Some(p)).expect("create 应该成功");
 
         assert_eq!(created.id, "adai");
         assert_eq!(created.nickname.as_deref(), Some("阿呆"));
@@ -274,20 +382,119 @@ mod tests {
         let (_d, s) = store();
         // 一个都不设 ⇒ 语义上是"没设定"，不是"设了一组空的"
         let p = Personality::default();
-        let created = s.create("bare", None, Some(p)).expect("create");
+        let created = s.create("bare", "小裸", Some(p)).expect("create");
         assert!(
             created.personality.is_none(),
             "空 personality 必须存成 None"
         );
-        assert!(created.nickname.is_none());
+        // ⚠️ 昵称**必填**（2026-10-25），所以这里有值；要验的是**个性**没被写
+        assert_eq!(created.nickname.as_deref(), Some("小裸"));
+    }
+
+    // ══════════ 昵称必填（2026-10-25 煊定）══════════
+
+    #[test]
+    fn empty_nickname_is_rejected() {
+        let (_d, s) = store();
+        for bad in ["", "   ", "\t\n"] {
+            let err = s.create("adai", bad, None).unwrap_err();
+            assert!(
+                matches!(err, ProfileError::NicknameRequired),
+                "空昵称 {bad:?} 应该被拒，得到 {err:?}"
+            );
+        }
+        // 但不能留垃圾目录（拒绝要发生在建目录**之前**）
+        assert!(!s.root().join("adai").exists(), "被拒的创建不该留下目录");
+    }
+
+    // ══════════ 删除 = 移进回收站（2026-10-25）══════════
+
+    #[test]
+    fn delete_moves_to_trash_not_removes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let s = FsProfileStore::new(dir.path().join("profiles"));
+        s.create("adai", "阿呆", None).expect("create");
+
+        // 造一个「记忆」文件，证明**内容也没丢**
+        let memory = s.root().join("adai").join("memory.redb");
+        std::fs::write(&memory, b"fake memory bytes").expect("写记忆");
+
+        let dest = s.delete("adai").expect("delete");
+        let dest = dest.as_path();
+
+        // ① 从列表里消失
+        assert!(s.list().expect("list").is_empty(), "删完不该还在列表里");
+
+        // ② 但**磁盘上还在**（在回收站里）—— 这是这条语义的核心
+        assert!(dest.exists(), "回收站里的目录必须还在：{dest:?}");
+        assert_eq!(
+            std::fs::read(dest.join("memory.redb")).expect("读回收站里的记忆"),
+            b"fake memory bytes",
+            "记忆必须原样保留 —— 删的是位置，不是内容"
+        );
+
+        // ③ 回收站放在 profiles **外面**（否则 list 会扫到它）
+        assert!(
+            !dest.starts_with(s.root()),
+            "回收站必须在 profiles 外面，否则会被 list 扫出来"
+        );
+    }
+
+    #[test]
+    fn delete_missing_is_an_error_not_silent_success() {
+        let (_d, s) = store();
+        let err = s.delete("nobody").unwrap_err();
+        assert!(
+            matches!(err, ProfileError::NotFound(_)),
+            "删不存在的要报错，不能静默成功（得到 {err:?}）"
+        );
+    }
+
+    #[test]
+    fn deleting_same_id_twice_does_not_overwrite_trash() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let s = FsProfileStore::new(dir.path().join("profiles"));
+
+        s.create("adai", "第一代", None).expect("first");
+        let d1 = s.delete("adai").expect("delete 1");
+
+        s.create("adai", "第二代", None).expect("second");
+        let d2 = s.delete("adai").expect("delete 2");
+
+        // 两次落点必须不同 —— 否则第二次会覆盖第一次的回收站
+        assert_ne!(d1, d2, "两次删除的回收站路径不能相同");
+        assert!(d1.exists() && d2.exists(), "两次的都要留着");
+    }
+
+    // ══════════ 入职日期（从目录创建时间读）══════════
+
+    #[test]
+    fn joined_date_comes_from_directory_creation() {
+        let (_d, s) = store();
+        let p = s.create("adai", "阿呆", None).expect("create");
+        let joined = p.joined.expect("新建的目录应该有创建时间");
+        // 格式必须是 YYYY-MM-DD（不能是空串/时间戳）
+        assert_eq!(joined.len(), 10, "日期格式应是 YYYY-MM-DD，得到 {joined:?}");
+        assert_eq!(joined.chars().filter(|c| *c == '-').count(), 2);
+        assert!(joined.starts_with("20"), "应该是 20xx 年，得到 {joined:?}");
+    }
+
+    #[test]
+    fn unix_to_ymd_known_dates() {
+        // 2026-10-25 00:00:00 UTC = 1792886400
+        assert_eq!(unix_to_ymd(1_792_886_400), "2026-10-25");
+        // 1970-01-01
+        assert_eq!(unix_to_ymd(0), "1970-01-01");
+        // 2024-02-29（闰日）
+        assert_eq!(unix_to_ymd(1_709_164_800), "2024-02-29");
     }
 
     #[test]
     fn duplicate_id_is_rejected_not_overwritten() {
         let (_d, s) = store();
-        s.create("adai", Some("阿呆"), None).expect("first");
+        s.create("adai", "阿呆", None).expect("first");
         // ⚠️ 这条最关键：重名必须拒，覆盖会毁掉记忆
-        let err = s.create("adai", Some("别人的阿呆"), None).unwrap_err();
+        let err = s.create("adai", "别人的阿呆", None).unwrap_err();
         assert!(
             matches!(err, ProfileError::AlreadyExists(_)),
             "得到 {err:?}"
@@ -302,14 +509,14 @@ mod tests {
     fn invalid_ids_are_rejected() {
         let (_d, s) = store();
         for bad in ["a", "Abc", "ad ai", "阿呆", "con", "ad-ai"] {
-            let err = s.create(bad, None, None).unwrap_err();
+            let err = s.create(bad, "阿呆", None).unwrap_err();
             assert!(
                 matches!(err, ProfileError::InvalidId(_)),
                 "{bad} 应该被拒，得到 {err:?}"
             );
         }
         // 合法的要过
-        assert!(s.create("adai_bot_2026", None, None).is_ok());
+        assert!(s.create("adai_bot_2026", "阿呆", None).is_ok());
     }
 
     #[test]
@@ -319,7 +526,7 @@ mod tests {
             custom: Some("一二三四五六".into()), // 6 个码点
             ..Default::default()
         };
-        let err = s.create("six_char", None, Some(p)).unwrap_err();
+        let err = s.create("six_char", "阿呆", Some(p)).unwrap_err();
         assert!(
             matches!(err, ProfileError::CustomTooLong(_)),
             "得到 {err:?}"
@@ -330,7 +537,7 @@ mod tests {
             custom: Some("一二三四五".into()),
             ..Default::default()
         };
-        assert!(s.create("five_char", None, Some(ok)).is_ok());
+        assert!(s.create("five_char", "阿呆", Some(ok)).is_ok());
     }
 
     #[test]
