@@ -79,12 +79,26 @@ export function createReporter(deps: ReporterDeps): Reporter {
     const event: TelemetryEvent = {
       name,
       props: {
+        // ⚠️⚠️ **`...props` 必须在前面**（issue #66）
+        //
+        // 原先它展开在**最后** ⇒ 后写的赢 ⇒ 调用点传 `install_id` / `os`
+        // 就能覆盖掉环境事实。实测（#66）三个字段全能被覆盖：
+        //
+        //   report("evil", { os: "伪造OS", install_id: "伪造id" })
+        //   → {"install_id":"伪造id","app_version":"伪造版本","os":"伪造OS"}
+        //
+        // `install_id` 是后台算 DAU / 留存 / 漏斗分组的**唯一锚点**
+        // （docs/telemetry.md §4.1），被污染 = 当天留存数据作废，
+        // **而且埋点数据是一次性的，发现时补不回来**。
+        //
+        // ⇒ 这是**结构性保证**，不是靠「记得别传」的约定：
+        //   环境字段写在后面，永远赢。（AGENTS.md：结构性保证 > 纪律）
+        ...props,
         install_id: installId, // ⭐ 每个事件都带（后台分组的锚点）
         app_version: appVersion,
         // OS 维度（issue #2）—— SDK 的 systemProps 里没有，只能我们自己带
         os,
         // ⚠️ 时间戳不在这里 —— 协议层（aptabase body 顶层）自带（见文件头）
-        ...props,
       },
     };
 
