@@ -298,6 +298,9 @@ export const en: Messages = {
       deleteGroup: "Delete group",
       star: "Mark as important",
       unstar: "Remove from important",
+      /** aria-label for the checkbox circle (#14) — says the ACTION, not just the content */
+      markDone: (name: string) => `Mark as done: ${name}`,
+      unmarkDone: (name: string) => `Mark as not done: ${name}`,
     },
     drawer: {
       close: "Close",

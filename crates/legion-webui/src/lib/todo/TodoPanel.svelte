@@ -1373,7 +1373,9 @@
                       e.stopPropagation();
                       void todoStore.toggleDone(item);
                     }}
-                    aria-label={item.content}
+                    aria-label={item.status === "done"
+                      ? t().todo.actions.unmarkDone(item.content)
+                      : t().todo.actions.markDone(item.content)}
                   >
                     {#if item.status === "done"}✓{:else if item.status === "cancelled"}–{/if}
                   </button>
@@ -2386,6 +2388,47 @@
     background: var(--sunken);
     border-color: var(--border);
     color: var(--text-5);
+  }
+
+  /**
+   * ⭐ 勾选圈的 hover 反馈（#14）。
+   *
+   * 起因：`.ck` 原来只有「状态」样式，一个 `:hover` 都没有 ——
+   * 空心圈 + `cursor: pointer`，鼠标移上去**视觉零变化**，看不出这是个能点的按钮
+   * （煊 2026-10-19 体验时提的）。
+   *
+   * ⚠️ **四态各有各的视觉身份，hover 不能把它们抹平**：
+   *
+   *   pending    空心圈            → 边框转 accent + 淡琥珀底（"这个圈能点"）
+   *   done       `--ok` 实心填充   → **只加外圈微光，不改填充**
+   *                                 （改填充色 = 跟"完成"这个语义混掉，
+   *                                   而 hover 只该说"可点"，不该说"状态变了"）
+   *   doing      主边框 transparent、弧在 `::before` 上 → **不动**
+   *                                 （弧已经在动，再叠一根琥珀实线边框 = 两条边打架；
+   *                                   而且它本身就在"活着"，不需要额外证明）
+   *   cancelled  `--sunken` 底、很淡 → **只提边框色，不换底色**
+   *                                 （琥珀底会被误读成"进行中"）
+   *
+   * ⚠️ **用 `:not()` 精确限定，不靠规则先后顺序**。
+   *    靠顺序的那种写法（`.ck:hover` 写在 `.ck.done` 前面）改一行就悄悄失效，
+   *    而且失效时**不报错**，只有肉眼才看得出来 —— 这类静默失效最难查。
+   */
+  .ck:not(.done):not(.doing):not(.cancelled):hover {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+  }
+
+  .ck.done:hover {
+    box-shadow: 0 0 0 2px var(--accent-hi);
+  }
+
+  .ck.doing:hover {
+    border-color: transparent;
+    background: transparent;
+  }
+
+  .ck.cancelled:hover {
+    border-color: var(--accent);
   }
 
   .rx {
