@@ -98,6 +98,65 @@
   //    正确写法：回调**同步** + 里面用 async IIFE 干异步活。
   onMount(() => {
     void (async () => {
+      // ══════════════════════════════════════════════════════════════
+      // ① 旁路初始化 —— **不依赖 agent，必须在任何 `return` 之前**
+      // ══════════════════════════════════════════════════════════════
+      //
+      // ⚠️⚠️ 为什么单独一块（issue #69）
+      //
+      // 这一块原先混在下面「业务初始化」里，于是被 `if (!first) return` 一起拦掉了。
+      // 后果：**新用户第一次启动（还没有 agent）时，埋点完全不通** ——
+      // `app_started` / 首次启动事件全丢，而那恰恰是拉新和首次留存最值钱的数据。
+      //
+      // 旧版本更糟：即使**有** agent，也要等 `loadAgents` + `wireDomainChanges`
+      // 全部 await 完才挂上总线 —— 启动头几百毫秒的事件同样丢。
+      //
+      // 判据：**旁路的东西不该被主路径的早退拦住。**
+      // 埋点（`attach.ts` 明写「只看不改状态」）和 dev 调试句柄都属于旁路。
+
+      // ⭐ 埋点：只依赖 `bus`（上面第 40 行就建好了），**不依赖 agent**。
+      //   ⚠️ 用 `.then` 而不是 await：让它和下面的业务初始化**并行**跑，
+      //      既不阻塞启动，也不受后面 `return` 影响。
+      //   （`setupTelemetry` 内部对 IPC 失败做了降级，不会 reject。）
+      void setupTelemetry(bus).then((telemetry) => {
+        unwireTelemetry = telemetry.detach;
+        if (import.meta.env.DEV) {
+          (window as unknown as { __TELEMETRY__?: unknown }).__TELEMETRY__ = telemetry;
+        }
+
+        // ⭐ 生命周期：**启动就报，不管有没有 agent**（issue #69）
+        //
+        // 这两条是 `docs/telemetry.md` §5.2-A/B 定义的：
+        //   `app_started` —— DAU 的分母
+        //   `first_run`   —— 新手漏斗的**起点**（靠本地标记判首次）
+        //
+        // ⚠️ 之前**一条都没实现**（全仓 grep 只有注释），所以即使修好初始化，
+        //    启动事件照样发不出去 —— 而「新用户第一次启动」恰恰是漏斗最值钱的
+        //    那一步（`default_agent_created` / `first_message_sent` 都排在它后面）。
+        //
+        // ⚠️ 位置就在 `setupTelemetry` 成功之后：**绑定上就立刻报**，
+        //    不等业务初始化（那些要 agent，而启动事件不需要）。
+        telemetry.reporter.report("app_started");
+        // `once` = 本地有标记就静默跳过（`report.ts` 的 storage 机制），
+        // 所以多次启动只会有第一条 `first_run`。
+        telemetry.reporter.report("first_run", {}, { once: "first_run" });
+      });
+
+      // dev 调试句柄（CDP 断言用）—— 同一类问题：没有 agent 时也该能调试。
+      if (import.meta.env.DEV) {
+        (window as unknown as { __BUS__?: unknown }).__BUS__ = bus;
+        (window as unknown as { __WB__?: unknown }).__WB__ = wb;
+        // ⭐ todo store：CDP 里要断言「refresh 会不会打断 UI」——
+        //    ⚠️ **必须用这同一个实例**。`import('/src/lib/todo/store.svelte.ts')`
+        //    拿到的是**另一个模块实例**（Vite HMR 版本不同），
+        //    用它做验证会得出假阳性（改的是另一份数据，组件根本没动）。
+        (window as unknown as { __TODO__?: unknown }).__TODO__ = todoStore;
+      }
+
+      // ══════════════════════════════════════════════════════════════
+      // ② 业务初始化 —— 需要 agent
+      // ══════════════════════════════════════════════════════════════
+
       // ⭐⭐ **第一件事：真扫 profiles 目录**（2026-10-24 改）
       //
       // ⚠️ 这跟「关键状态别挂在非关键路径后面」是同一条判据的**两次应用**：
@@ -129,24 +188,8 @@
       //      第一条事件到达时还没挂上监听（丢事件）。
       unwireChanges = await wireDomainChanges();
 
-      // ⭐ 埋点接线（**旁路**：只看不改状态 —— 见 telemetry/attach.ts）
-      //   ⚠️ **必须 await** —— 环境（版本/OS）要先从壳拿到，
-      //      否则挂上总线后的头几条事件会带降级值发出去（追不回来）。
-      //      同上面 `wireDomainChanges` 的理由：不 await 就会丢东西。
-      const telemetry = await setupTelemetry(bus);
-      unwireTelemetry = telemetry.detach;
-
-      // 开发期把总线 / 埋点挂到 window（调试/CDP 断言用；**仅 dev**）
-      if (import.meta.env.DEV) {
-        (window as unknown as { __BUS__?: unknown }).__BUS__ = bus;
-        (window as unknown as { __WB__?: unknown }).__WB__ = wb;
-        (window as unknown as { __TELEMETRY__?: unknown }).__TELEMETRY__ = telemetry;
-        // ⭐ todo store：CDP 里要断言「refresh 会不会打断 UI」——
-        //    ⚠️ **必须用这同一个实例**。`import('/src/lib/todo/store.svelte.ts')`
-        //    拿到的是**另一个模块实例**（Vite HMR 版本不同），
-        //    用它做验证会得出假阳性（改的是另一份数据，组件根本没动）。
-        (window as unknown as { __TODO__?: unknown }).__TODO__ = todoStore;
-      }
+      // 埋点与 dev 句柄已在 ① 块里启动（issue #69）——
+      // 它们不依赖 agent，所以不在这里，也就不会被上面的 `return` 拦住。
 
       // ⚠️ **可选初始化**（骨架期临时物，见 demo-servers.ts）—— 失败不致命。
       //
