@@ -20,6 +20,10 @@ serde = { version = "1", features = ["derive"] }
 # MCP 协议是 JSON-RPC ⇒ 必须能解 JSON
 serde_json = "1"
 tempfile = "3"
+# ⭐ `legion.toml` 的读写（profile 自己的元数据：昵称 + 个性底色）。
+#    ⚠️ 已经在 Cargo.lock 里（tauri 拖进来的传递依赖）⇒ 升为直接依赖**不会新增下载**。
+#    ⚠️ 不用 serde_json：这个文件是**给人看的**（"目录就是配置"），toml 更合适。
+toml = "0.8"
 tiny_http = "0.12.0"
 # ⭐ 上游 tracing 桥（issue #31）。
 #    判据：**上游用的是 `tracing`，宿主不装 subscriber 就等于让它们全哑**

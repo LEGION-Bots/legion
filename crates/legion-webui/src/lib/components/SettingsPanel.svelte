@@ -28,13 +28,14 @@
   import { toolComponentFor } from "$lib/tools/registry";
   import { formatCredits, quotaLevel, quotaRatio } from "$lib/account/model";
   import { getAccountStore } from "$lib/account/store.svelte";
+  import PartnersSection from "$lib/components/settings/PartnersSection.svelte";
 
   /**
    * 设置里有哪几节（**类型即清单** —— 加一节 TS 会强制 `$effect` 那处认它）。
    *
    * ⚠️ 顺序不在这里定：nav 的顺序看模板（账户组在最上，煊 10-18 拍）。
    */
-  type SettingsSection = "account" | "appearance" | "tools";
+  type SettingsSection = "account" | "partners" | "appearance" | "tools";
 
   /**
    * `section`：**从外部指定打开时落在哪一节**（2026-10-18 加）。
@@ -139,6 +140,12 @@
             data-testid="nav-account"
             onclick={() => (activeSection = "account")}
           ><span class="ic">●</span>{t().settings.navAccount}</button>
+          <button
+            class="item"
+            class:on={activeSection === "partners"}
+            data-testid="nav-partners"
+            onclick={() => (activeSection = "partners")}
+          ><span class="ic">◎</span>{t().settings.navPartners}</button>
 
           <div class="grp">{t().settings.groupInterface}</div>
           <button
@@ -167,7 +174,9 @@
 
         <!-- 右：内容 -->
         <div class="main">
-          {#if activeSection === "account"}
+          {#if activeSection === "partners"}
+          <PartnersSection />
+          {:else if activeSection === "account"}
           <h2>{t().account.title}</h2>
           <p class="sub">{t().account.subtitle}</p>
 

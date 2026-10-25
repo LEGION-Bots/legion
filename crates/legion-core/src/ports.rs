@@ -14,16 +14,41 @@ use crate::domain::{AgentProfile, ProfileError};
 
 use std::sync::Arc;
 
-/// 读 agent profile 的地方。
+/// 读 / 建 agent profile 的地方。
 ///
-/// ⚠️ **只有"读"**（骨架期）。"写"（创建 / 删改）属**分配档** ——
-/// 按 D8「管理拆两半」那是**人类**的事，等真做管理功能时再开。
+/// ⚠️ **「写」只有"创建"，没有"改"和"删"** —— 这不是还没做，是**故意不做**：
+///
+/// | 动作 | 为什么 |
+/// |---|---|
+/// | **创建** | 房东决定楼里有没有这个房间 ⇒ 人类动作（本 trait 提供） |
+/// | **改 id** | `id` = 目录名，**已经进了记忆**（agent 醒来就用它自我介绍）。改目录名只是搬家，记忆里那句还是旧的 ⇒ **永久不做** |
+/// | **改个性** | 出生纸。要变就让 SELF 去长（那是运行时的事，不是配置的事） |
+/// | **删除** | 删的是**人格**（`memory.redb`），不是配置。语义（二次确认/备份/谁清理）还没定 ⇒ 不提供 |
+///
+/// ⭐ 判据（design.md D8 / AGENTS.md 2026-10-24）：**能改的是昵称，不是 id**。
+/// 昵称是纯显示层，不刻入上下文，所以它有单独的更新路径（后续再加）。
 pub trait ProfileStore {
     /// 列出全部 agent。
     ///
     /// 语义：**扫出来的** —— 根目录下每个子目录 = 一个 agent。
     /// 根目录不存在时返回**空列表**（不是错误）—— 第一次跑还没有 profiles 是正常状态。
     fn list(&self) -> Result<Vec<AgentProfile>, ProfileError>;
+
+    /// 创建一个 agent（= 建一个房间）。
+    ///
+    /// ## 语义
+    ///
+    /// 1. **id 已存在 ⇒ 报 `AlreadyExists`**，绝不覆盖 —— 覆盖等于毁掉别人的记忆
+    /// 2. 目录 + `legion.toml` 一起建；`personality` 为空则**不写** `[personality]` 段
+    ///    （空对象和"没设定"在语义上不同）
+    /// 3. 返回**建好之后重新读出来的** profile（不是把入参原样回显 ——
+    ///    那样返回值就不代表磁盘真相了）
+    fn create(
+        &self,
+        id: &str,
+        nickname: Option<&str>,
+        personality: Option<crate::domain::Personality>,
+    ) -> Result<AgentProfile, ProfileError>;
 
     /// 取某一个（`None` = 没有这个人）。
     ///

@@ -140,6 +140,35 @@ fn list_agents() -> Result<AgentsResult, String> {
     })
 }
 
+/// ⭐ **创建一个 agent**（= 建一个房间）。
+///
+/// ## 这个命令的形状（同 `list_agents`）
+///
+/// **不含逻辑**：叫 core 建 + 把结果转出去。校验（id 格式 / 保留名 / 重名 /
+/// 标签长度）**全在 core 里**，且已单测。
+///
+/// ## ⚠️ 为什么校验**不写在壳里**
+///
+/// 壳里写一遍，前端再写一遍，将来加个 CLI 又写一遍 ⇒ 三份规则慢慢漂移。
+/// ⭐ 判据：**校验规则的单一事实源在领域层**，别处只能调它。
+/// （前端那份是**即时反馈**用的，不是权威 —— 权威永远在 core。）
+///
+/// ## ⚠️ 这是「分配」不是「运维」（design.md D8）
+///
+/// 创建 agent **不是工具**，是平台 UI 动作 ⇒ agent 结构上够不到。
+/// 这条命令只给前端用，**不要顺手把它也注册进 PlatformToolset**。
+#[tauri::command]
+fn create_agent(
+    id: String,
+    nickname: Option<String>,
+    personality: Option<legion_core::domain::Personality>,
+) -> Result<AgentProfile, String> {
+    let store = FsProfileStore::new(default_profiles_root());
+    store
+        .create(&id, nickname.as_deref(), personality)
+        .map_err(|e| e.to_string())
+}
+
 /// ⭐ **列出平台工具**（D8 的「平台工具集」）—— legion 自己给 agent 的能力。
 ///
 /// ## 这个命令的形状（同 `list_agents`）
@@ -547,6 +576,7 @@ fn main() {
             greet,
             get_version,
             list_agents,
+            create_agent,
             // ⭐ agent（2026-10-24）—— 发消息 + 读忙闲
             agent_cmds::agent_submit_message,
             agent_cmds::agent_get_messages,

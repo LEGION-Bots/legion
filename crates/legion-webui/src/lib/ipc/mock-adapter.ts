@@ -3,6 +3,7 @@ import { todoMockHandlers } from "../todo/mock";
 import type {
   Agent,
   ChatMessage,
+  DiscoveredAgent,
   McpServerConfig,
   McpServerView,
   ToolDescriptor,
@@ -61,14 +62,34 @@ export const mockHandlers: MockHandlers = {
    */
   listAgents: async () => {
     await maybeDelay();
-    return {
-      root: "~/.legion/profiles（mock）",
-      agents: mockAgents.map((a) => ({
-        id: a.id,
-        name: a.name,
-        home: `~/.legion/profiles/${a.id}`,
-      })),
+    return { root: MOCK_PROFILES_ROOT, agents: mockDiscovered.map((a) => ({ ...a })) };
+  },
+  /**
+   * ⭐ mock 版的「创建 agent」。
+   *
+   * ⚠️ **有状态**（往 `mockDiscovered` 里 push）—— 这样快通道能验「创建后列表多一个」。
+   * 刷新页面就重置，这是对的：**mock 不是数据库**，它只需要证明交互链路通。
+   *
+   * ⚠️ 重复 id 要**真的抛错**，不能静默成功 ——
+   * 否则前端「idTaken」那条分支永远测不到，真环境才发现。
+   */
+  createAgent: async ({ id, nickname, personality }) => {
+    await maybeDelay();
+
+    if (mockDiscovered.some((a) => a.id === id)) {
+      // 跟真实现一样：重名要拒。文案由 UI 决定，这里只给原因。
+      throw new Error(`agent "${id}" already exists`);
+    }
+
+    const created: DiscoveredAgent = {
+      id,
+      name: nickname || id,
+      home: `${MOCK_PROFILES_ROOT}/${id}`,
+      ...(nickname ? { nickname } : {}),
+      ...(personality ? { personality } : {}),
     };
+    mockDiscovered.push(created);
+    return { agent: { ...created } };
   },
   agentSubmitMessage: async ({ agentId, text }) => {
     await maybeDelay();
@@ -671,15 +692,40 @@ export const mockAgents: Agent[] = [
     openTabs: ["wb-web"],
     pinnedTabs: ["wb-web"],
   },
-  {
-    id: "yue",
-    name: "小月",
-    avatar: "月",
-    preview: "母版又改了一版",
-    openTabs: [],
-    pinnedTabs: [],
-  },
+  // ⚠️ 删掉的第三条「小月 / yue」（2026-10-25 阿呆对齐 fixtures）：
+  //    磁盘 `~/.legion/profiles/` 上根本没有这个 profile，而 `workbench/fixtures.ts`
+  //    早在 10-24 就删了它 —— 只有这里漏删 ⇒ 设置里的伙伴列表和左栏列表**对不上**。
+  //    ⭐ 判据：**界面绝不编数据**。显示一个磁盘上不存在的伙伴，比显示空列表糟得多。
 ];
+
+/** mock 的 profiles 根目录 —— 只用于拼 `home`，界面**不显示**它（技术细节不上 UI） */
+const MOCK_PROFILES_ROOT = "~/.legion/profiles";
+
+/**
+ * ⭐ mock 的「磁盘」—— `listAgents` 返回的就是它，`createAgent` 往它里面 push。
+ *
+ * ⚠️ 形状是 `DiscoveredAgent`（= 扫描到的事实），**不是 `Agent`**（= 列表要显示的行）。
+ * 两者不是一回事：前者是「找到的那个人」，后者还要拼 preview / workbench。
+ *
+ * ⚠️ **老 profile 故意不带 `personality`** —— 用来验「未设定时显示『未设定』，
+ * 而不是编一组默认标签」这条。改这里时别手贱给它们补上。
+ */
+const mockDiscovered: DiscoveredAgent[] = mockAgents.map((a, i) => ({
+  id: a.id,
+  name: a.name,
+  home: `${MOCK_PROFILES_ROOT}/${a.id}`,
+  // 第二个（er）故意带个性，第一个（adai）故意不带 —— 两种状态都能在快通道看到
+  ...(i === 1
+    ? {
+        nickname: "er",
+        personality: {
+          expressiveness: "terse" as const,
+          thinking: "rigorous" as const,
+          custom: "较真",
+        },
+      }
+    : {}),
+}));
 
 /** 假聊天记录（按 agent id 索引；**它只是一个日志**，不是"会话"） */
 export const mockMessages: Record<string, ChatMessage[]> = {

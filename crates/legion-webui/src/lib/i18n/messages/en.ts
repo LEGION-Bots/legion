@@ -234,6 +234,78 @@ export const en: Messages = {
     noDebugYet: "(No debug entry for this tool yet)",
 
     toolsSub: "Capabilities legion itself gives to agents. Every agent inherits them — nothing to install.",
+
+    /* ── Partners (4th section) — list + create agent ── */
+    navPartners: "Partners",
+    partnersSub: "Agents living on this machine",
+
+    partnersLoading: "Looking…",
+    partnersEmpty: "No partners yet.",
+    partnersError: (why: string) => `Couldn't load partners: ${why}`,
+    partnersRetry: "Try again",
+
+    newPartner: "New partner",
+    personalityUnset: "No personality set",
+    hasMemory: "Has memory",
+    noMemory: "No memory yet",
+
+    createTitle: "New partner",
+    createSub: "Once set, the id and personality can't be changed",
+    back: "Back",
+    cancel: "Cancel",
+
+    idSection: "① Its id",
+    idDesc: "Its name, and where it lives in this home.",
+    idPlaceholder: "e.g. adai",
+    idHint: "Lowercase letters, digits, underscore",
+    idTooShort: "At least 2 characters",
+    idTooLong: "At most 24 characters",
+    idNoUpper: "No uppercase — use lowercase",
+    idNoChinese: "No Chinese characters — this is its name",
+    idNoSpace: "No spaces",
+    idBadChars: "Only lowercase letters, digits, underscore",
+    idReserved: (v: string) => `"${v}" is a reserved name, pick another`,
+    idTaken: "A partner with this id already exists",
+
+    nickLabel: "Nickname (optional)",
+    nickPlaceholder: "e.g. Addy",
+    nickHint: "What you call it. Can be changed later.",
+
+    personalitySection: "② Personality",
+    personalityDesc: "Pick a few strokes. Leaving them unset is fine — let it grow.",
+    notSet: "Not set",
+    isSet: "Set",
+
+    axisExpressiveness: "Expressiveness",
+    axisThinking: "Thinking",
+    axisPosture: "Posture",
+    axisTemperament: "Temperament",
+    terse: "Terse", verbose: "Talkative",
+    rigorous: "Rigorous", divergent: "Divergent",
+    proactive: "Proactive", easygoing: "Easygoing",
+    calm: "Calm", warm: "Warm",
+
+    customSection: "③ One more stroke (optional)",
+    customDesc: "If the presets miss it, add a phrase. Five characters max.",
+    customPlaceholder: "e.g. meticulous",
+
+    badgeCaption: "This badge is what it wakes up with",
+    badgeUnnamed: "Unnamed",
+    badgeTraits: "Traits",
+    badgeJoined: "Joined",
+    badgeToday: "Today",
+
+    confirmTitle: "Create this partner?",
+    confirmBody: "The following can't be changed after creation:",
+    confirmId: (id: string) => `id: ${id}`,
+    confirmNick: (nick: string) => `Nickname: ${nick}`,
+    confirmTraits: (traits: string) => `Personality: ${traits}`,
+    confirmTraitsUnset: "Personality: (not set)",
+    confirmWarn: "To change it you'd have to delete and recreate it — all its memory would be gone.",
+    confirmThinkAgain: "Let me reconsider",
+    confirmOk: "Create",
+    creating: "Creating…",
+    createFailed: (why: string) => `Create failed: ${why}`,
   },
 
   /**

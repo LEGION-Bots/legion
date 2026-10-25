@@ -361,6 +361,95 @@ export const zh = {
     noDebugYet: "（这个工具还没有调试入口）",
     /** 平台工具这一栏的副标题 */
     toolsSub: "legion 自己提供给 agent 的能力。全体 agent 默认继承，不需要装。",
+
+    /* ══════════════════════════════════════════════════════════
+       伙伴（第 4 节）—— 列表 + 创建 agent
+       ══════════════════════════════════════════════════════════
+
+       ⚠️ **界面上不出现技术细节**（2026-10-25 煊定）：
+       不写 `~/.legion/profiles/` 这种路径、不写「字节数」、不写「房间」（域模型术语）。
+       用户只需要知道「我身边有谁」和「新建一个伙伴要填什么」。
+       */
+    navPartners: "伙伴",
+    partnersSub: "住在这台机器上的伙伴",
+
+    /* ── 列表状态：三种必须分开，不能合并成一个空列表 ── */
+    partnersLoading: "正在找……",
+    partnersEmpty: "还没有伙伴。",
+    partnersError: (why: string) => `找不到伙伴列表：${why}`,
+    partnersRetry: "重新找",
+
+    newPartner: "新建伙伴",
+    /* 老 profile 没有个性设定 —— ⚠️ 显示「未设定」，不编默认值 */
+    personalityUnset: "未设定个性底色",
+    hasMemory: "有记忆",
+    noMemory: "还没有记忆",
+
+    /* ── 创建表单 ── */
+    createTitle: "新建伙伴",
+    createSub: "id 和个性底色一旦确定，就不能再改",
+    back: "返回",
+    cancel: "取消",
+
+    /* ① id */
+    idSection: "① 它的 id",
+    idDesc: "这是它的名字，也是它在这个家的位置。",
+    idPlaceholder: "例如 adai",
+    idHint: "英文小写字母、数字、下划线",
+    idTooShort: "至少 2 个字符",
+    idTooLong: "最多 24 个字符",
+    idNoUpper: "不能有大写字母 —— 用小写",
+    idNoChinese: "不能用中文 —— 这是它的名字",
+    idNoSpace: "不能有空格",
+    idBadChars: "只能用小写字母、数字、下划线",
+    idReserved: (v: string) => `「${v}」是系统保留名，换一个`,
+    idTaken: "已经有同名伙伴了",
+
+    /* 昵称 */
+    nickLabel: "昵称（可选）",
+    nickPlaceholder: "例如 阿呆",
+    nickHint: "你平时怎么叫它。以后可以改。",
+
+    /* ② 个性底色 */
+    personalitySection: "② 个性底色",
+    personalityDesc: "挑几笔就好。不选也行 —— 让它自己长。",
+    notSet: "不预设",
+    isSet: "已设定",
+
+    /* 四个轴 */
+    axisExpressiveness: "表达量",
+    axisThinking: "思维",
+    axisPosture: "姿态",
+    axisTemperament: "情绪",
+    terse: "话少", verbose: "话多",
+    rigorous: "严谨", divergent: "发散",
+    proactive: "主动", easygoing: "随和",
+    calm: "冷静", warm: "热忱",
+
+    /* ③ 自定义 */
+    customSection: "③ 再加一笔（可选）",
+    customDesc: "预设覆盖不到的话，用一句话补上。最多 5 个字。",
+    customPlaceholder: "例如 较真",
+
+    /* 工牌 */
+    badgeCaption: "它会带着这张牌子醒来",
+    badgeUnnamed: "未命名",
+    badgeTraits: "个性",
+    badgeJoined: "加入",
+    badgeToday: "今天",
+
+    /* 二次确认 */
+    confirmTitle: "确定要创建吗？",
+    confirmBody: "以下内容创建后无法修改：",
+    confirmId: (id: string) => `id：${id}`,
+    confirmNick: (nick: string) => `昵称：${nick}`,
+    confirmTraits: (traits: string) => `个性底色：${traits}`,
+    confirmTraitsUnset: "个性底色：（未设定）",
+    confirmWarn: "要改只能删掉它重建 —— 届时它的全部记忆会一起消失。",
+    confirmThinkAgain: "再想想",
+    confirmOk: "确认创建",
+    creating: "正在创建……",
+    createFailed: (why: string) => `创建失败：${why}`,
   },
 
   /**

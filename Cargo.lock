@@ -2448,6 +2448,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tiny_http",
+ "toml 0.8.2",
  "tracing",
  "tracing-subscriber",
  "ureq",

@@ -281,6 +281,48 @@ export type DiscoveredAgent = {
   name: string;
   /** 它的房间在哪（隔离落点） */
   home: string;
+  /**
+   * 昵称 —— 用户平时怎么叫它（**可选**，纯显示层）。
+   *
+   * ⭐ 跟 `id` 是**两套机制**（AGENTS.md 2026-10-24 立）：
+   * `id` = 目录名 = **已进记忆**，不能改；
+   * 昵称 = 用户打的备注，**纯显示、可改、不刻入 agent 上下文**。
+   *
+   * ⚠️ 缺省（老 profile 没有 `legion.toml`）= `undefined`，
+   * **不要回填成 id** —— 「用户没起昵称」和「昵称恰好等于 id」是两件事。
+   */
+  nickname?: string;
+  /**
+   * 个性底色（4 轴 + 1 自定义）—— 出生时设定的，**创建后不可改**。
+   *
+   * ⚠️ 缺省 = **没有设定过**（老 profile）。UI 要显示「未设定」，
+   * **绝不能编一组默认值** —— 那等于平台替它决定「你是谁」。
+   */
+  personality?: Personality;
+};
+
+/**
+ * 个性底色：**4 个对立轴**（每轴取一端或不选）+ 1 个自定义标签。
+ *
+ * ## ⭐ 为什么是对立轴，不是"最多勾 10 个标签"
+ *
+ * 限定数量**解决不了自我矛盾** —— 10 个里放「内向 + 话痨」照样打架。
+ * 人格本来就是按**维度**给的，一个维度只取一端 ⇒ **结构上不可能矛盾**。
+ * 「不选」是有意义的选项（= 没有先验设定，全靠 SELF 长），不是漏填。
+ *
+ * ⚠️ 每一轴的值只能取枚举里那一个，**不许自由文本** —— 自由文本就退回矛盾了。
+ */
+export type Personality = {
+  /** 表达量：话少 / 话多 */
+  expressiveness?: "terse" | "verbose";
+  /** 思维：严谨 / 发散 */
+  thinking?: "rigorous" | "divergent";
+  /** 姿态：主动 / 随和 */
+  posture?: "proactive" | "easygoing";
+  /** 情绪：冷静 / 热忱 */
+  temperament?: "calm" | "warm";
+  /** 自定义标签：**≤ 5 个码点**（不是字节、不是 UTF-16 码元） */
+  custom?: string;
 };
 
 /**
@@ -359,6 +401,40 @@ export interface Commands {
   listAgents: {
     args: Record<string, never>;
     result: { agents: DiscoveredAgent[]; root: string };
+  };
+  /**
+   * ⭐ **创建一个 agent**（= 在 `~/.legion/profiles/` 下建一个新房间）。
+   *
+   * ## ⚠️ 这是「分配」，不是「运维」（design.md D8，2026-10-16 定）
+   *
+   * 创建 / 改门牌 / 装工作台 **压根不是工具，是平台 UI 动作** ⇒
+   * **agent 结构上够不到**（没有对应的 platform tool）。
+   * 这里只是一条 IPC，**不要顺手把它也做成 tool**。
+   *
+   * ## ⚠️ 创建后不可改
+   *
+   * `id` 和 `personality` 会写进 `legion.toml`，并且 `id` 进 prompt
+   * ⇒ 想改只能**删掉重建，连同记忆一起消失**。
+   * UI 必须二次确认，且**不能承诺"以后可以改"**。
+   *
+   * ⚠️ 但 `nickname` **可以改**（纯显示层，不刻入上下文）。
+   *
+   * ## 校验（前端必须先挡，后端再挡一次）
+   *
+   * - `id`：`^[a-z0-9_]{2,24}$`，且**不含 Windows 保留名**（`con` / `prn` / `aux` /
+   *   `nul` / `com1-9` / `lpt1-9`），不以点或空格结尾 —— 它是**目录名**
+   * - `custom`：**≤ 5 个码点**（`[...s].length`，不是 `.length`）
+   *
+   * 契约层不写校验逻辑（那是实现的事），但**校验规则写在这儿**，
+   * 免得前端和后端各写一套、慢慢漂移。
+   */
+  createAgent: {
+    args: {
+      id: string;
+      nickname?: string;
+      personality?: Personality;
+    };
+    result: { agent: DiscoveredAgent };
   };
   /**
    * ⭐ 发一条用户消息 —— **立刻返回**，不等 agent 跑完。
