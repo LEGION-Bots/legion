@@ -1,0 +1,829 @@
+<!DOCTYPE html>
+<!--
+  ════════════════ legion UI · feature/agent-manager · v2 ════════════════
+  设置「伙伴」第二版 —— 工牌墙 + 入职申请表 + 可恢复的删除
+
+  ## 这一版改了什么（煊 2026-10-25 提的三条）
+
+  1. **列表改成工牌样式**（原先是横条行）—— 每个伙伴是一张 mini 工牌，
+     排成一面「工牌墙」。人一眼看到的是「我身边有谁」，不是一串列表项。
+  2. **加删除** —— ⚠️ 删的是**人格**（`memory.redb`），不是配置。见下方「删除」一节。
+  3. **创建改成「入职申请表」** —— 填表的感觉，比一个普通表单更有分量。
+
+  ## 怎么试
+
+  - 左 nav 点「伙伴」→ 看工牌墙
+  - 鼠标移到某张工牌上 → 出现「⋯」菜单 → 删除
+  - 点「+ 新建伙伴」→ 看入职申请表
+  - 填 id / 昵称 / 划四个轴 → 右侧工牌实时变
+  - 点「提交申请」→ 二次确认
+
+  ## ⚠️ 三个判断（要看，别只看样子）
+
+  ### ① 删除 = **移进回收站**，不是 rm -rf
+
+  磁盘上 `~/.legion/profiles/t1/` 里是 **`memory.redb` 69,952 字节** ——
+  那是这个 agent 的记忆，也就是它的**人格**。删掉不可重建。
+
+  项目里已有先例：todo 的删除是**软删除**（`deleted_at`，可 restore、
+  「清空废纸篓」也只是再标记一次）。**同一套思路用在这里**：
+
+  ```
+  删除 → 移到 ~/.legion/trash/profiles/<id>-<时间戳>/
+  ```
+
+  这样误删能救回来。而 `profiles/` 的扫描逻辑本来就跳过 `~/.` 开头的目录
+  （且 trash 放在 profiles **外面**），所以回收站里的人和活人不会混。
+
+  ⭐ 判据：**用户数据是用户资产。** 删的时候要让用户有后悔的机会 ——
+  代价只是一个 move，不是 rm。
+
+  ### ② 确认要「输入 id」，不是点「确定」
+
+  删人格的严重程度，跟删一个待办不是一个量级。只点一下「确定」太轻了。
+
+  但也不能学某些产品搞「输入 DELETE」这种英文 —— 那是**防着用户**的口吻。
+  ⇒ 输入它的 id（本来就是你取的，好记），并**明说会进回收站、可以恢复**。
+
+  ### ③ 入职申请表：是「填一张表」，不是「塞满一个表单」
+
+  差别在**信息的组织**：表格有行、有栏目、有编号、有签署栏。
+  用户填的时候知道自己在「办一件事」，不是在「改设置」。
+
+  ⚠️ 但**别为了像表而加无用字段**（工号、部门、入职日期这些对人类员工成立、
+  对 agent 不成立）。这张表只有三样真东西：**它叫什么、你怎么叫它、它什么样**。
+
+  ## 本稿不做
+  - ⛔ 改 id / 改个性底线（创建后不可改，永久）
+  - ⛔ 编辑现成的伙伴（同上）
+  - ✅ 可以做的只有：**建新的** 和 **删除（进回收站）**
+-->
+
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>legion UI · feature/agent-manager · v2 · 工牌墙 + 入职申请表</title>
+<style>
+:root{
+  color-scheme: light dark;
+  --bg:        light-dark(#e6e6ea, #08080a);
+  --sunken-2:  light-dark(#ebebee, #0d0d11);
+  --sunken:    light-dark(#f0f0f3, #101015);
+  --app-bg:    light-dark(#f4f4f7, #0f0f13);
+  --pane:      light-dark(#f9f9fb, #14141a);
+  --pane-2:    light-dark(#ffffff, #1c1c23);
+  --hover:     light-dark(#eef0f4, #23232b);
+  --border-soft:   light-dark(#ededf0, #202027);
+  --border:        light-dark(#e2e2e7, #232329);
+  --border-strong: light-dark(#d4d4da, #2a2a33);
+  --border-hi:     light-dark(#b8b8c2, #3a3a45);
+  --text-1: light-dark(#16161c, #e6e6ec);
+  --text-2: light-dark(#4a4a55, #a5a5b1);
+  --text-3: light-dark(#6b6b75, #8f8f99);
+  --text-4: light-dark(#8a8a94, #6b6b75);
+  --text-5: light-dark(#a8a8b2, #4d4d57);
+  --accent:      light-dark(#9c6400, #f5a524);
+  --accent-soft: light-dark(rgba(156,100,0,.12), rgba(245,165,36,.14));
+  --accent-hi:   light-dark(rgba(156,100,0,.2),  rgba(245,165,36,.18));
+  --accent-line: light-dark(rgba(156,100,0,.45), rgba(245,165,36,.45));
+  --ok:     light-dark(#1e7a44, #6fae86);
+  --danger: light-dark(#c0392b, #e06c75);
+  --danger-soft: light-dark(rgba(192,57,43,.10), rgba(224,108,117,.12));
+  --danger-line: light-dark(rgba(192,57,43,.35), rgba(224,108,117,.35));
+  --shadow-card: light-dark(0 12px 32px rgba(0,0,0,.10), 0 18px 48px rgba(0,0,0,.45));
+  --shadow-pop:  light-dark(0 10px 28px rgba(0,0,0,.18), 0 10px 28px rgba(0,0,0,.55));
+  --r-win:14px; --r-pane:12px; --r-item:10px; --r-sm:8px;
+  --font-sans:-apple-system,BlinkMacSystemFont,"PingFang SC","Helvetica Neue",Arial,sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{
+  font-family:var(--font-sans); font-size:13px; color:var(--text-1);
+  background: radial-gradient(900px 500px at 20% 0%, var(--accent-soft), transparent 70%), var(--bg);
+  display:flex; align-items:center; justify-content:center; padding:24px;
+}
+
+/* ══════════ 覆盖层（v7 定稿：1120×720）══════════ */
+.scrim{ position:fixed; inset:0; background:rgba(0,0,0,.42); backdrop-filter:blur(4px); display:flex; align-items:center; justify-content:center; }
+.sheet{ width:1120px; height:720px; border-radius:var(--r-win); background:var(--pane);
+        border:1px solid var(--border); box-shadow:var(--shadow-card); display:flex; overflow:hidden; }
+
+/* ══════════ 左 nav ══════════ */
+.nav{ width:196px; flex:0 0 196px; background:var(--sunken); border-right:1px solid var(--border-soft);
+      padding:14px 10px; display:flex; flex-direction:column; gap:1px; overflow-y:auto; }
+.nav-grp{ font-size:11px; font-weight:600; color:var(--text-4); letter-spacing:.06em; padding:14px 10px 6px; }
+.nav-item{ display:flex; align-items:center; gap:8px; width:100%; text-align:left; background:none; border:0;
+           font:inherit; color:var(--text-2); padding:7px 10px; border-radius:var(--r-sm); cursor:pointer; }
+.nav-item:hover{ background:var(--hover); color:var(--text-1); }
+.nav-item.on{ background:var(--accent-soft); color:var(--accent); font-weight:600; }
+.nav-item.dim{ color:var(--text-5); cursor:default; }
+.nav-item.dim:hover{ background:none; color:var(--text-5); }
+.nav-count{ margin-left:auto; font-size:11px; color:var(--text-4); font-variant-numeric:tabular-nums; }
+.nav-item.on .nav-count{ color:var(--accent); }
+
+/* ══════════ 主区 ══════════ */
+.main{ flex:1; min-width:0; min-height:0; display:flex; flex-direction:column; background:var(--pane); }
+.view{ flex:1; min-height:0; display:flex; flex-direction:column; }
+.view[hidden]{ display:none; }
+
+.head{ display:flex; align-items:center; gap:12px; padding:18px 26px 14px;
+       border-bottom:1px solid var(--border-soft); flex:0 0 auto; }
+.head h1{ font-size:16px; font-weight:650; margin:0; letter-spacing:-.01em; }
+.head .sub{ font-size:12px; color:var(--text-3); }
+.head-actions{ margin-left:auto; display:flex; gap:8px; }
+
+.btn{ font:inherit; padding:7px 14px; border-radius:var(--r-sm); cursor:pointer;
+      border:1px solid var(--border-strong); background:var(--pane-2); color:var(--text-1); }
+.btn:hover{ background:var(--hover); border-color:var(--border-hi); }
+.btn.primary{ background:var(--accent); border-color:var(--accent); color:light-dark(#fff,#1a1206); font-weight:600; }
+.btn.primary:hover{ filter:brightness(1.06); }
+.btn.primary:disabled{ opacity:.45; cursor:not-allowed; filter:none; }
+.btn.ghost{ background:none; border-color:transparent; color:var(--text-2); }
+.btn.ghost:hover{ background:var(--hover); color:var(--text-1); }
+.btn.danger{ color:var(--danger); border-color:var(--danger-line); background:var(--danger-soft); }
+.btn.danger:hover{ background:var(--danger-soft); filter:brightness(1.05); }
+
+.body{ flex:1; min-height:0; overflow-y:auto; padding:20px 26px 24px; }
+
+/* ══════════ ① 工牌墙 ══════════
+   ⭐ 列表 = 一面墙。每张 mini 工牌是这个人的「样子」，不是一行字。
+   ⚠️ 尺寸算过：可用宽 872；4 列 ⇒ 每列 (872 - 3×14) / 4 ≈ 207。 */
+.wall{ display:grid; grid-template-columns:repeat(4, 1fr); gap:14px; align-content:start; }
+
+/* ⚠️ flex column + .bc-body{flex:1} —— 让 LEGION 色带**贴底**。
+   不这么做的话，卡片被 grid 拉到等高时，多出来的空白会落在色带**下面**（很难看）。 */
+.bcard{ position:relative; display:flex; flex-direction:column; border-radius:12px; overflow:hidden;
+        background:var(--pane-2); border:1px solid var(--border); cursor:pointer; }
+.bcard:hover{ border-color:var(--accent-line); box-shadow:var(--shadow-card); transform:translateY(-1px); }
+
+/* 顶部（头像 + 名字） */
+.bc-top{ padding:16px 12px 11px; text-align:center;
+         background:linear-gradient(180deg, var(--accent-soft), transparent);
+         border-bottom:1px solid var(--border-soft); }
+.bc-av{ width:42px; height:42px; border-radius:50%; margin:0 auto 8px;
+        display:flex; align-items:center; justify-content:center;
+        font-size:17px; font-weight:600; color:var(--accent);
+        background:var(--pane); border:1.5px solid var(--accent-line); }
+.bc-nick{ font-size:13px; font-weight:650; line-height:1.3; word-break:break-word; }
+.bc-nick.empty{ color:var(--text-5); font-weight:400; font-style:italic; }
+.bc-id{ font-family:var(--font-mono); font-size:10.5px; color:var(--text-4); margin-top:2px; word-break:break-all; }
+
+/* 下半（个性） */
+.bc-body{ padding:9px 12px 11px; min-height:52px; flex:1; }
+.bc-k{ font-size:10px; color:var(--text-5); letter-spacing:.04em; }
+.bc-traits{ font-size:11.5px; line-height:1.5; margin-top:2px; word-break:break-word; }
+.bc-traits.empty{ color:var(--text-5); font-style:italic; }
+
+/* 底部色带 */
+.bc-foot{ background:var(--accent); color:light-dark(#fff,#1a1206);
+          font-size:8px; font-weight:700; letter-spacing:.22em; text-align:center; padding:4px 0; }
+
+/* ⭐ 悬停才出现的删除入口 —— 平时不占视觉 */
+.bc-del{ position:absolute; top:8px; right:8px; width:24px; height:24px; border-radius:50%;
+         border:1px solid var(--border-strong); background:var(--pane-2); color:var(--text-3);
+         cursor:pointer; font-size:13px; line-height:1; display:flex; align-items:center; justify-content:center;
+         opacity:0; transition:opacity .12s ease; }
+.bcard:hover .bc-del{ opacity:1; }
+.bc-del:hover{ color:var(--danger); border-color:var(--danger-line); background:var(--danger-soft); }
+
+/* ⭐ 「新建」也占一格（跟着墙的节奏，而不是孤零零一个按钮） */
+.bcard.new{ display:flex; flex-direction:column; align-items:center; justify-content:center;
+            gap:8px; border-style:dashed; border-color:var(--border-strong); min-height:186px;
+            color:var(--text-3); background:none; }
+.bcard.new:hover{ color:var(--accent); border-color:var(--accent-line); background:var(--accent-soft); }
+.bcard.new .plus{ font-size:22px; font-weight:300; line-height:1; }
+.bcard.new .lbl{ font-size:12px; }
+
+/* 空态
+   ⚠️ 类名是 `.wall-empty` 不是 `.empty` —— 工牌里用了 `.bc-nick.empty` /
+   `.bc-traits.empty`，如果这里叫 `.empty`，那 48px 上下内边距会**一起加到工牌上**
+   （实测每张卡被撑高 96px）。⭐ 判据：**通用类名会撞车，尤其 empty/none/on 这种。** */
+.wall-empty{ padding:48px 0; text-align:center; color:var(--text-3); font-size:13px; }
+.wall-empty .hint{ font-size:12px; color:var(--text-5); margin-top:6px; }
+
+/* ══════════ ② 入职申请表 ══════════
+   ⚠️ 表格线是这张表的核心视觉 —— 但不能为了像表而加无用字段。
+   这张表只有三样真东西：它叫什么、你怎么叫它、它什么样。 */
+.apply{ display:flex; gap:28px; align-items:flex-start; }
+
+.doc{ flex:1; min-width:0; border:1px solid var(--border-strong); border-radius:6px;
+      background:var(--pane-2); overflow:hidden; }
+
+.doc-head{ display:flex; align-items:flex-end; gap:12px; padding:13px 20px 10px;
+           border-bottom:2px solid var(--border-strong); }
+.doc-title{ font-size:19px; font-weight:700; letter-spacing:.12em; }
+.doc-sub{ font-size:11px; color:var(--text-4); letter-spacing:.06em; padding-bottom:3px; }
+.doc-no{ margin-left:auto; font-family:var(--font-mono); font-size:11px; color:var(--text-4); }
+
+.doc-sec{ border-bottom:1px solid var(--border-soft); }
+.doc-sec:last-child{ border-bottom:0; }
+.doc-sec-h{ padding:9px 20px 0; font-size:10.5px; font-weight:700; letter-spacing:.1em; color:var(--accent); }
+
+/* 表行：左栏标题 + 右栏内容（像真表格） */
+.row{ display:flex; align-items:flex-start; gap:14px; padding:7px 20px; }
+.row + .row{ border-top:1px dashed var(--border-soft); }
+.rk{ flex:0 0 72px; font-size:12px; color:var(--text-3); padding-top:7px; }
+.rk .req{ color:var(--accent); }
+.rv{ flex:1; min-width:0; }
+
+.input{ font:inherit; font-family:var(--font-mono); font-size:13px; padding:7px 10px;
+        width:210px; border-radius:var(--r-sm); border:1px solid var(--border-strong);
+        background:var(--pane); color:var(--text-1); }
+.input:focus{ outline:none; border-color:var(--accent); box-shadow:0 0 0 3px var(--accent-soft); }
+.input.bad{ border-color:var(--danger); box-shadow:0 0 0 3px var(--danger-soft); }
+.input.sans{ font-family:var(--font-sans); }
+.rv .hint{ font-size:11px; color:var(--text-4); margin-top:4px; }
+.rv .hint.err{ color:var(--danger); }
+.rv .hint.ok{ color:var(--ok); }
+
+/* 四个轴：表格式（每轴一行，三态） */
+.axes{ display:flex; flex-direction:column; gap:1px; }
+.axis{ display:flex; align-items:center; gap:10px; padding:3px 0; }
+.aname{ flex:0 0 52px; font-size:12px; color:var(--text-3); }
+.aopts{ display:flex; gap:5px; }
+.opt{ font:inherit; font-size:11.5px; padding:4px 12px; border-radius:999px; cursor:pointer;
+      border:1px solid var(--border-strong); background:var(--pane-2); color:var(--text-2); }
+.opt:hover{ border-color:var(--border-hi); color:var(--text-1); }
+.opt.on{ background:var(--accent-soft); border-color:var(--accent); color:var(--accent); font-weight:600; }
+.astate{ margin-left:8px; font-size:10.5px; color:var(--text-5); }
+.astate.set{ color:var(--accent); }
+
+/* 自定义 */
+.custom-row{ display:flex; align-items:center; gap:9px; }
+.custom-row .input{ width:150px; font-family:var(--font-sans); }
+.count{ font-size:11px; color:var(--text-4); font-variant-numeric:tabular-nums; }
+.count.err{ color:var(--danger); }
+.count-err{ font-size:11px; color:var(--danger); margin-top:4px; }
+
+/* 签署栏 */
+.doc-foot{ display:flex; align-items:center; gap:14px; padding:12px 20px;
+           border-top:2px solid var(--border-strong); background:var(--sunken); }
+.doc-note{ font-size:11px; color:var(--text-3); line-height:1.6; }
+.doc-sign{ margin-left:auto; font-size:11px; color:var(--text-4); text-align:right; line-height:1.6; }
+
+/* 右侧：工牌预览 */
+.badge-col{ flex:0 0 300px; position:sticky; top:0; display:flex; flex-direction:column;
+            align-items:center; gap:10px; padding-top:2px; perspective:900px; }
+.badge{ width:300px; border-radius:16px; overflow:hidden; position:relative;
+        background:var(--pane-2); border:1px solid var(--border-strong); box-shadow:var(--shadow-card);
+        transform:rotateX(var(--rx,0deg)) rotateY(var(--ry,0deg)); transform-style:preserve-3d;
+        will-change:transform; transition:transform .45s cubic-bezier(.22,.61,.36,1), box-shadow .45s ease; }
+.badge.tilting{ transition:transform .06s linear, box-shadow .2s ease; box-shadow:var(--shadow-pop); }
+.badge.tilting .shine{ opacity:1; }
+.shine{ position:absolute; inset:0; pointer-events:none; z-index:3; opacity:0; transition:opacity .3s ease;
+        background:radial-gradient(420px circle at var(--mx,50%) var(--my,0%), rgba(255,255,255,.16), transparent 55%); }
+.hole{ position:absolute; top:13px; left:50%; transform:translateX(-50%); width:44px; height:10px;
+       border-radius:999px; background:var(--bg); border:1px solid var(--border-strong);
+       box-shadow:inset 0 1px 3px rgba(0,0,0,.28); z-index:2; }
+.bf{ padding:28px 20px 16px; text-align:center;
+     background:linear-gradient(180deg, var(--accent-soft), transparent);
+     border-bottom:1px solid var(--border-soft); }
+.bav{ width:80px; height:80px; border-radius:50%; margin:0 auto 12px;
+      display:flex; align-items:center; justify-content:center;
+      font-size:36px; font-weight:600; color:var(--accent);
+      background:var(--pane); border:2px solid var(--accent-line); }
+.bnick{ font-size:19px; font-weight:650; line-height:1.3; word-break:break-word; }
+.bnick.empty{ color:var(--text-5); font-weight:400; font-style:italic; }
+.bid{ font-family:var(--font-mono); font-size:12px; color:var(--text-4); margin-top:5px; word-break:break-all; }
+.bid.empty{ color:var(--text-5); }
+.bb{ padding:14px 20px 15px; display:flex; flex-direction:column; gap:9px; }
+.brow{ display:flex; gap:10px; font-size:13px; line-height:1.55; }
+.bk{ flex:0 0 32px; color:var(--text-4); }
+.bv{ flex:1; min-width:0; word-break:break-word; }
+.bv.empty{ color:var(--text-5); }
+.bfoot{ background:var(--accent); color:light-dark(#fff,#1a1206); font-size:10px; font-weight:700;
+        letter-spacing:.26em; text-align:center; padding:7px 0; }
+.bcaption{ font-size:11px; color:var(--text-4); text-align:center; }
+
+@media (prefers-reduced-motion: reduce){
+  .badge{ transform:none !important; transition:none !important; }
+  .shine{ display:none; }
+  .bcard:hover{ transform:none; }
+}
+
+/* ══════════ 底部按钮 ══════════ */
+.foot{ flex:0 0 auto; display:flex; justify-content:flex-end; align-items:center; gap:10px;
+       padding:12px 26px 14px; border-top:1px solid var(--border-soft); background:var(--pane); }
+.foot .err{ margin-right:auto; font-size:12px; color:var(--danger); }
+
+/* ══════════ 弹窗 ══════════ */
+.mscrim{ position:fixed; inset:0; background:rgba(0,0,0,.5); backdrop-filter:blur(3px);
+         display:flex; align-items:center; justify-content:center; z-index:10; }
+.mscrim[hidden]{ display:none; }
+.modal{ width:440px; border-radius:var(--r-pane); background:var(--pane-2);
+        border:1px solid var(--border); box-shadow:var(--shadow-pop); padding:22px 24px 18px; }
+.modal h2{ font-size:14px; margin:0 0 10px; }
+.modal p{ font-size:12px; color:var(--text-2); line-height:1.7; margin:0 0 8px; }
+.modal .who{ font-family:var(--font-mono); font-size:12px; background:var(--sunken);
+             border:1px solid var(--border); border-radius:var(--r-sm); padding:9px 11px;
+             margin:12px 0; line-height:1.7; white-space:pre-wrap; }
+.modal-actions{ display:flex; justify-content:flex-end; gap:8px; margin-top:16px; }
+.modal .danger-note{ color:var(--danger); }
+.modal .safe-note{ font-size:11.5px; color:var(--text-3); background:var(--sunken);
+                   border-radius:var(--r-sm); padding:9px 11px; margin-top:10px; line-height:1.65; }
+.confirm-input{ font:inherit; font-family:var(--font-mono); font-size:13px; padding:7px 10px; width:100%;
+                border-radius:var(--r-sm); border:1px solid var(--border-strong);
+                background:var(--pane); color:var(--text-1); margin-top:8px; }
+.confirm-input:focus{ outline:none; border-color:var(--danger); box-shadow:0 0 0 3px var(--danger-soft); }
+</style>
+</head>
+<body>
+
+<div class="scrim">
+  <div class="sheet">
+
+    <!-- ══════════ 左 nav ══════════ -->
+    <nav class="nav">
+      <button class="nav-item">账户</button>
+      <button class="nav-item on">伙伴 <span class="nav-count" id="nav-count">3</span></button>
+
+      <div class="nav-grp">界面</div>
+      <button class="nav-item">外观</button>
+      <button class="nav-item dim">快捷键</button>
+      <button class="nav-item dim">通用</button>
+
+      <div class="nav-grp">平台</div>
+      <button class="nav-item">平台工具</button>
+      <button class="nav-item dim">模型</button>
+      <button class="nav-item dim">授权</button>
+
+      <div class="nav-grp">关于</div>
+      <button class="nav-item dim">关于 legion</button>
+    </nav>
+
+    <main class="main">
+
+      <!-- ───────── 视图 1：工牌墙 ───────── -->
+      <div class="view" id="view-list">
+        <div class="head">
+          <h1>伙伴</h1>
+          <span class="sub">住在这台机器上的伙伴</span>
+          <div class="head-actions">
+            <button class="btn primary" id="btn-new">+ 新建伙伴</button>
+          </div>
+        </div>
+
+        <div class="body">
+          <div class="wall" id="wall"><!-- JS 生成 --></div>
+        </div>
+      </div>
+
+      <!-- ───────── 视图 2：入职申请表 ───────── -->
+      <div class="view" id="view-create" hidden>
+        <div class="head">
+          <h1>新伙伴登记</h1>
+          <span class="sub">提交后 id 和个性底色就不能改了</span>
+          <div class="head-actions">
+            <button class="btn ghost" id="btn-back">返回</button>
+          </div>
+        </div>
+
+        <div class="body">
+          <div class="apply">
+
+            <!-- 表格本体 -->
+            <div class="doc">
+              <div class="doc-head">
+                <div class="doc-title">入职申请</div>
+                <div class="doc-sub">LEGION · 伙伴登记</div>
+                <div class="doc-no" id="doc-no">No. —</div>
+              </div>
+
+              <!-- 一、身份 -->
+              <div class="doc-sec">
+                <div class="doc-sec-h">一 · 身份</div>
+
+                <div class="row">
+                  <div class="rk">id <span class="req">*</span></div>
+                  <div class="rv">
+                    <input class="input" id="in-id" placeholder="adai" autocomplete="off" spellcheck="false">
+                    <div class="hint" id="id-hint">英文小写字母、数字、下划线</div>
+                  </div>
+                </div>
+
+                <div class="row">
+                  <div class="rk">昵称</div>
+                  <div class="rv">
+                    <input class="input sans" id="in-nick" placeholder="阿呆" autocomplete="off">
+                    <div class="hint">你平时怎么叫它。这个以后能改。</div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 二、个性底色 -->
+              <div class="doc-sec">
+                <div class="doc-sec-h">二 · 个性底色</div>
+                <div class="row">
+                  <div class="rk"></div>
+                  <div class="rv">
+                    <div class="hint" style="margin:0 0 6px">挑几笔就好。不选也行 —— 让它自己长。</div>
+                    <div class="axes" id="axes"><!-- JS 生成 --></div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 三、补充 -->
+              <div class="doc-sec">
+                <div class="doc-sec-h">三 · 补充</div>
+                <div class="row">
+                  <div class="rk">再加一笔</div>
+                  <div class="rv">
+                    <div class="custom-row">
+                      <input class="input sans" id="in-custom" placeholder="较真" autocomplete="off">
+                      <span class="count" id="count">0 / 5</span>
+                    </div>
+                    <div class="hint" id="custom-hint">预设覆盖不到的话，一句话补上。最多 5 个字。</div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 签署栏 -->
+              <div class="doc-foot">
+                <div class="doc-note">
+                  创建后 <b>id 和个性底色不能改</b>；<br>
+                  昵称可以。
+                </div>
+                <div class="doc-sign">
+                  申请人：你<br>
+                  日期：今天
+                </div>
+              </div>
+            </div>
+
+            <!-- 工牌预览 -->
+            <aside class="badge-col">
+              <div class="badge" id="badge">
+                <div class="shine"></div>
+                <div class="hole"></div>
+                <div class="bf">
+                  <div class="bav" id="b-av">?</div>
+                  <div class="bnick empty" id="b-nick">未命名</div>
+                  <div class="bid empty" id="b-id">id —</div>
+                </div>
+                <div class="bb">
+                  <div class="brow">
+                    <span class="bk">个性</span>
+                    <span class="bv empty" id="b-traits">未设定</span>
+                  </div>
+                  <div class="brow">
+                    <span class="bk">加入</span>
+                    <span class="bv">今天</span>
+                  </div>
+                </div>
+                <div class="bfoot">LEGION</div>
+              </div>
+              <div class="bcaption">它会带着这张牌子醒来</div>
+            </aside>
+
+          </div>
+        </div>
+
+        <div class="foot">
+          <span class="err" id="create-err"></span>
+          <button class="btn" id="btn-cancel">取消</button>
+          <button class="btn primary" id="btn-submit" disabled>提交申请</button>
+        </div>
+      </div>
+
+    </main>
+  </div>
+</div>
+
+<!-- ══════════ 删除确认 ══════════ -->
+<div class="mscrim" id="m-del" hidden>
+  <div class="modal">
+    <h2>让 <span id="del-name">—</span> 离开？</h2>
+    <p>它会从伙伴列表里消失。它的全部记忆（<span id="del-size">—</span>）会一起离开。</p>
+
+    <!-- ⭐ 不搞「输入 DELETE」那种英文，输入它自己的 id（本来就是用户取的） -->
+    <p style="margin-top:12px">确认的话，输入它的 id：</p>
+    <input class="confirm-input" id="del-confirm" placeholder="输入 id" autocomplete="off" spellcheck="false">
+
+    <!-- ⭐ 明说可以反悔 —— 用户数据是用户资产。
+         ⚠️ 但**不写路径**（2026-10-25 煊定：技术性 tips 不上 UI）——
+         用户不需要知道东西被挪到磁盘哪儿去了，只需要知道「还能找回来」。 -->
+    <div class="safe-note">
+      ✅ <b>会进回收站</b>，之后还能找回来。
+    </div>
+
+    <div class="modal-actions">
+      <button class="btn" id="del-cancel">算了</button>
+      <button class="btn danger" id="del-ok" disabled>删除</button>
+    </div>
+  </div>
+</div>
+
+<!-- ══════════ 提交确认 ══════════ -->
+<div class="mscrim" id="m-submit" hidden>
+  <div class="modal">
+    <h2>确定要提交吗？</h2>
+    <p>以下内容<b>提交后无法修改</b>：</p>
+    <div class="who" id="sub-who"></div>
+    <p class="danger-note">要改只能让它离开再重新建 —— 届时它的全部记忆会一起消失。</p>
+    <div class="modal-actions">
+      <button class="btn" id="sub-cancel">再想想</button>
+      <button class="btn primary" id="sub-ok">确认提交</button>
+    </div>
+  </div>
+</div>
+
+<script>
+/* ══════════ 数据 ══════════ */
+const AXES = [
+  { key:'expressiveness', name:'表达量', left:{v:'terse', label:'话少'},    right:{v:'verbose',  label:'话多'} },
+  { key:'thinking',       name:'思维',   left:{v:'rigorous',label:'严谨'},  right:{v:'divergent',label:'发散'} },
+  { key:'posture',        name:'姿态',   left:{v:'proactive',label:'主动'}, right:{v:'easygoing',label:'随和'} },
+  { key:'temperament',    name:'情绪',   left:{v:'calm',   label:'冷静'},   right:{v:'warm',     label:'热忱'} },
+];
+
+// 假数据（稿子演示用）—— 第三个故意没有个性，用来验「未设定不编默认值」
+let people = [
+  { id:'adai', nick:'阿呆', traits:['话少','主动','较真'], size:'—' },
+  { id:'er',   nick:'er',   traits:['严谨','冷静'],       size:'—' },
+  { id:'t1',   nick:'',     traits:[],                    size:'69,952 字节' },
+];
+
+const picked = Object.fromEntries(AXES.map(a => [a.key, null]));
+
+/* ══════════ 工牌墙 ══════════ */
+const wall = document.getElementById('wall');
+
+function renderWall(){
+  const cards = people.map(p => {
+    const nick = p.nick || p.id;
+    const traits = p.traits.length ? p.traits.join('、') : '未设定';
+    // ⚠️ 没昵称时**不重复**：大字已经是 id 了，小字就别再写一遍 id
+    //（第一版出现过「t1 / t1」两行一模一样）
+    const idLine = p.nick ? `<div class="bc-id">${p.id}</div>` : '';
+    return `
+      <div class="bcard" data-id="${p.id}">
+        <button class="bc-del" data-del="${p.id}" title="删除">⋯</button>
+        <div class="bc-top">
+          <div class="bc-av">${(nick[0] || '?').toUpperCase()}</div>
+          <div class="bc-nick ${p.nick ? '' : 'empty'}">${nick}</div>
+          ${idLine}
+        </div>
+        <div class="bc-body">
+          <div class="bc-k">个性</div>
+          <div class="bc-traits ${p.traits.length ? '' : 'empty'}">${traits}</div>
+        </div>
+        <div class="bc-foot">LEGION</div>
+      </div>`;
+  }).join('');
+
+  wall.innerHTML = `${cards}
+    <button class="bcard new" id="btn-new2">
+      <span class="plus">+</span>
+      <span class="lbl">新建伙伴</span>
+    </button>`;
+
+  document.getElementById('nav-count').textContent = people.length;
+  document.getElementById('btn-new2').onclick = showCreate;
+
+  // 删除入口
+  wall.querySelectorAll('[data-del]').forEach(b => {
+    b.onclick = (e) => { e.stopPropagation(); openDelete(b.dataset.del); };
+  });
+}
+
+/* ══════════ 轴 ══════════ */
+const axesEl = document.getElementById('axes');
+
+function renderAxes(){
+  axesEl.innerHTML = '';
+  for (const ax of AXES){
+    const row = document.createElement('div');
+    row.className = 'axis';
+
+    const nm = document.createElement('div');
+    nm.className = 'aname';
+    nm.textContent = ax.name;
+    row.appendChild(nm);
+
+    const opts = document.createElement('div');
+    opts.className = 'aopts';
+    for (const side of ['left','right']){
+      const b = document.createElement('button');
+      b.className = 'opt' + (picked[ax.key] === side ? ' on' : '');
+      b.textContent = ax[side].label;
+      b.onclick = () => {
+        picked[ax.key] = (picked[ax.key] === side) ? null : side;
+        renderAxes(); updateBadge();
+      };
+      opts.appendChild(b);
+    }
+    row.appendChild(opts);
+
+    const st = document.createElement('span');
+    const isSet = picked[ax.key] !== null;
+    st.className = 'astate' + (isSet ? ' set' : '');
+    st.textContent = isSet ? '已设定' : '不预设';
+    row.appendChild(st);
+
+    axesEl.appendChild(row);
+  }
+}
+
+/* ══════════ 工牌 ══════════ */
+function pickedTraits(){
+  const out = [];
+  for (const ax of AXES){
+    const s = picked[ax.key];
+    if (s) out.push(ax[s].label);
+  }
+  const c = document.getElementById('in-custom').value.trim();
+  if (c) out.push(c);
+  return out;
+}
+
+function updateBadge(){
+  const id = document.getElementById('in-id').value.trim();
+  const nick = document.getElementById('in-nick').value.trim();
+
+  document.getElementById('b-av').textContent = id ? id[0].toUpperCase() : '?';
+
+  const nEl = document.getElementById('b-nick');
+  if (nick){ nEl.textContent = nick; nEl.classList.remove('empty'); }
+  else if (id){ nEl.textContent = id; nEl.classList.remove('empty'); }
+  else { nEl.textContent = '未命名'; nEl.classList.add('empty'); }
+
+  const iEl = document.getElementById('b-id');
+  iEl.textContent = id ? `id ${id}` : 'id —';
+  iEl.classList.toggle('empty', !id);
+
+  const traits = pickedTraits();
+  const tEl = document.getElementById('b-traits');
+  if (traits.length){ tEl.textContent = traits.join('、'); tEl.classList.remove('empty'); }
+  else { tEl.textContent = '未设定'; tEl.classList.add('empty'); }
+}
+
+/* ══════════ 3D 倾斜 ══════════ */
+(() => {
+  const badge = document.getElementById('badge');
+  const MAX = 12;
+  const reduce = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  badge.addEventListener('mouseenter', () => { if (!reduce()) badge.classList.add('tilting'); });
+  badge.addEventListener('mousemove', (e) => {
+    if (reduce()) return;
+    const r = badge.getBoundingClientRect();
+    const px = (e.clientX - r.left) / r.width;
+    const py = (e.clientY - r.top) / r.height;
+    badge.style.setProperty('--rx', (-(py - .5) * 2 * MAX).toFixed(2) + 'deg');
+    badge.style.setProperty('--ry', ( (px - .5) * 2 * MAX).toFixed(2) + 'deg');
+    badge.style.setProperty('--mx', (px * 100).toFixed(1) + '%');
+    badge.style.setProperty('--my', (py * 100).toFixed(1) + '%');
+  });
+  badge.addEventListener('mouseleave', () => {
+    badge.classList.remove('tilting');
+    ['--rx','--ry','--mx','--my'].forEach(v => badge.style.removeProperty(v));
+  });
+})();
+
+/* ══════════ id 校验 ══════════ */
+const RESERVED = new Set([
+  'con','prn','aux','nul',
+  ...Array.from({length:9},(_,i)=>`com${i+1}`),
+  ...Array.from({length:9},(_,i)=>`lpt${i+1}`),
+]);
+
+const idInput = document.getElementById('in-id');
+const idHint  = document.getElementById('id-hint');
+const btnSubmit = document.getElementById('btn-submit');
+
+function validateId(){
+  const v = idInput.value.trim();
+  let ok = false, msg = '英文小写字母、数字、下划线', cls = '';
+
+  if (!v){ ok = false; }
+  else if (/[A-Z]/.test(v)){ msg = '不能有大写字母 —— 用小写'; cls = 'err'; }
+  else if (/[\u4e00-\u9fa5]/.test(v)){ msg = '不能用中文 —— 这是它的名字'; cls = 'err'; }
+  else if (/\s/.test(v)){ msg = '不能有空格'; cls = 'err'; }
+  else if (!/^[a-z0-9_]+$/.test(v)){ msg = '只能用小写字母、数字、下划线'; cls = 'err'; }
+  else if (RESERVED.has(v)){ msg = `「${v}」是系统保留名，换一个`; cls = 'err'; }
+  else if (v.length < 2){ msg = '至少 2 个字符'; cls = 'err'; }
+  else if (v.length > 24){ msg = '最多 24 个字符'; cls = 'err'; }
+  else if (people.some(p => p.id === v)){ msg = '已经有同名伙伴了'; cls = 'err'; }
+  else { ok = true; msg = '可以用'; cls = 'ok'; }
+
+  idInput.classList.toggle('bad', cls === 'err');
+  idHint.className = 'hint ' + cls;
+  idHint.textContent = msg;
+  return ok;
+}
+
+/* ══════════ 自定义长度（⚠️ 不预截断）══════════ */
+const customInput = document.getElementById('in-custom');
+const countEl = document.getElementById('count');
+const customHint = document.getElementById('custom-hint');
+const CUSTOM_MAX = 5;
+
+function checkCustom(){
+  const n = [...customInput.value].length;
+  const over = n > CUSTOM_MAX;
+  countEl.textContent = `${n} / ${CUSTOM_MAX}`;
+  countEl.classList.toggle('err', over);
+  // ⭐ 不吞用户的字 —— 只是告诉他超了
+  customHint.className = 'hint' + (over ? ' err' : '');
+  customHint.textContent = over
+    ? `超了 ${n - CUSTOM_MAX} 个字，删掉几个`
+    : '预设覆盖不到的话，一句话补上。最多 5 个字。';
+  return !over;
+}
+
+/* ══════════ 视图切换 ══════════ */
+const viewList = document.getElementById('view-list');
+const viewCreate = document.getElementById('view-create');
+
+function showCreate(){
+  viewList.hidden = true;
+  viewCreate.hidden = false;
+  document.getElementById('doc-no').textContent =
+    'No. ' + new Date().toISOString().slice(0,10).replace(/-/g,'') + '-01';
+  validateId(); checkCustom(); updateBadge();
+  idInput.focus();
+  refreshSubmit();
+}
+function showList(){
+  viewList.hidden = false;
+  viewCreate.hidden = true;
+  idInput.value = ''; document.getElementById('in-nick').value = '';
+  document.getElementById('in-custom').value = '';
+  for (const k of Object.keys(picked)) picked[k] = null;
+  renderAxes(); updateBadge(); checkCustom();
+}
+
+function refreshSubmit(){
+  btnSubmit.disabled = !(idInput.value.trim() && validateId() && checkCustom());
+}
+
+document.getElementById('btn-new').onclick = showCreate;
+document.getElementById('btn-back').onclick = showList;
+document.getElementById('btn-cancel').onclick = showList;
+
+/* ══════════ 删除 ══════════ */
+const mDel = document.getElementById('m-del');
+const delConfirm = document.getElementById('del-confirm');
+const delOk = document.getElementById('del-ok');
+let deletingId = null;
+
+function openDelete(id){
+  deletingId = id;
+  const p = people.find(x => x.id === id);
+  document.getElementById('del-name').textContent = p.nick || p.id;
+  document.getElementById('del-size').textContent = p.size === '—' ? '还没有记忆' : p.size;
+  delConfirm.value = '';
+  delOk.disabled = true;
+  mDel.hidden = false;
+  delConfirm.focus();
+}
+
+delConfirm.addEventListener('input', () => {
+  delOk.disabled = delConfirm.value.trim() !== deletingId;
+});
+
+document.getElementById('del-cancel').onclick = () => { mDel.hidden = true; };
+delOk.onclick = () => {
+  people = people.filter(p => p.id !== deletingId);
+  mDel.hidden = true;
+  renderWall();
+};
+
+/* ══════════ 提交 ══════════ */
+const mSubmit = document.getElementById('m-submit');
+
+btnSubmit.onclick = () => {
+  const id = idInput.value.trim();
+  const nick = document.getElementById('in-nick').value.trim();
+  const traits = pickedTraits();
+  document.getElementById('sub-who').textContent =
+    `id：${id}\n` +
+    (nick ? `昵称：${nick}\n` : '') +
+    (traits.length ? `个性底色：${traits.join('、')}` : '个性底色：（未设定）');
+  mSubmit.hidden = false;
+};
+
+document.getElementById('sub-cancel').onclick = () => { mSubmit.hidden = true; };
+document.getElementById('sub-ok').onclick = () => {
+  const id = idInput.value.trim();
+  const nick = document.getElementById('in-nick').value.trim();
+  people.push({ id, nick, traits: pickedTraits(), size: '—' });
+  mSubmit.hidden = true;
+  showList();
+  renderWall();
+};
+
+/* ══════════ 绑定 ══════════ */
+idInput.addEventListener('input', () => { refreshSubmit(); updateBadge(); });
+document.getElementById('in-nick').addEventListener('input', updateBadge);
+customInput.addEventListener('input', () => { refreshSubmit(); updateBadge(); });
+
+/* 初始 */
+renderWall();
+renderAxes();
+updateBadge();
+checkCustom();
+</script>
+</body>
+</html>
