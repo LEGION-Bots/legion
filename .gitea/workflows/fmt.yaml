@@ -91,10 +91,25 @@ jobs:
       - name: 检查格式
         run: |
           set -euo pipefail
-          files=$(git ls-files '*.rs')
-          n=$(printf '%s\n' "$files" | wc -l)
+
+          # ⚠️ 用 `-z` / `xargs -0` 传文件名，**不用 `$files` 展开**（2026-10-25 实测踩到）。
+          #
+          # 原来的写法 `rustfmt --check --edition 2021 $files` 里 `$files` **不加引号**，
+          # 会按空格分词 ⇒ 只要有一个文件名带空格（例如 `shutdown_contract 2.rs`），
+          # 就被切成两个不存在的路径，报：
+          #
+          #     Error: file `crates/legion-ides/tests/shutdown_contract` does not exist
+          #     Error: file `2.rs` does not exist
+          #
+          # ⭐ **这个错误信息完全指错方向** —— 看日志的人会以为「文件丢了」，
+          #    而真相是「文件名里有空格」。为这个查了半天日志，才决定改掉它。
+          #
+          # ⭐ 判据：**`$var` 不加引号 = 按空格分词**，在处理**文件名**时永远要用
+          #    `-z`/`-0`（文件名可以含空格、换行、引号 —— 用换行符分隔也不安全）。
+          n=$(git ls-files -z '*.rs' | tr -cd '\0' | wc -c)
           echo "要检查 $n 个 .rs 文件"
-          if ! rustfmt --check --edition 2021 $files; then
+          # `-r` = 没有文件时不执行（xargs 的 GNU 扩展，runner 是 ubuntu）
+          if ! git ls-files -z '*.rs' | xargs -0 -r rustfmt --check --edition 2021; then
             echo ""
             echo "❌ 有文件不符合 rustfmt。本地修："
             echo "     cargo fmt --all"
