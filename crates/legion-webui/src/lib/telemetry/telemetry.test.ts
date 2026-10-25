@@ -4,6 +4,7 @@ import type { DomainEvent } from "$lib/events/events";
 import { attachTelemetry } from "./attach";
 import { newInstallId } from "./install-id";
 import { toFirstTime, toTelemetry } from "./map";
+import { pickTelemetryEnv } from "./env";
 import { createReporter, memoryStorage } from "./report";
 import { memoryTransport, type TelemetryEvent } from "./types";
 
@@ -11,7 +12,12 @@ import { memoryTransport, type TelemetryEvent } from "./types";
 function harness() {
   const { transport, sent } = memoryTransport();
   const storage = memoryStorage();
-  const reporter = createReporter({ transport, storage, appVersion: "9.9.9" });
+  const reporter = createReporter({
+    transport,
+    storage,
+    appVersion: "9.9.9",
+    os: "test-os",
+  });
   return { reporter, sent, storage };
 }
 
@@ -50,6 +56,20 @@ describe("report", () => {
     expect(sent[0].props.workbench).toBe("wb-web");
   });
 
+  /**
+   * OS 维度（issue #2）。
+   *
+   * ⚠️ 为什么这条必须存在：`os` 是 SDK `systemProps` **拿不到**的字段
+   * （JS SDK 在浏览器/Tauri 里不发 UA）—— 一旦它没进 props，
+   * 「平台分布 / 按平台看留存」就永远做不了，而且**不会有任何报错**。
+   */
+  it("⭐ 自动补 os（OS 维度 —— SDK 拿不到，只能我们自己带）", () => {
+    const { reporter, sent } = harness();
+    reporter.report("app_started");
+
+    expect(sent[0].props.os).toBe("test-os");
+  });
+
   it("⚠️ props **不**带时间戳（用协议层那个 —— 2026-10-16 煊拍，别加回来）", () => {
     const { reporter, sent } = harness();
     reporter.report("app_started");
@@ -70,7 +90,7 @@ describe("report", () => {
 
     // 换个 reporter 但**同一个 storage**（模拟重启）→ 仍不重报
     const { transport, sent: sent2 } = memoryTransport();
-    const r2 = createReporter({ transport, storage, appVersion: "9.9.9" });
+    const r2 = createReporter({ transport, storage, appVersion: "9.9.9", os: "test-os" });
     r2.report("first_run", {}, { once: "first_run" });
     expect(sent2).toHaveLength(0);
   });
@@ -82,6 +102,7 @@ describe("report", () => {
       },
       storage: memoryStorage(),
       appVersion: "9.9.9",
+      os: "test-os",
     });
     expect(() => reporter.report("app_started")).not.toThrow();
   });
@@ -213,5 +234,57 @@ describe("attachTelemetry", () => {
     const detach = attachTelemetry(bus, reporter);
     detach();
     expect(bus.total()).toBe(0);
+  });
+});
+
+// ============ 环境降级（issue #2）============
+
+describe("pickTelemetryEnv —— 从壳拿的环境值怎么挑", () => {
+  const ok = <T,>(v: T) => ({ status: "fulfilled", value: v }) as const;
+  const fail = (e: unknown) => ({ status: "rejected", reason: e }) as const;
+
+  it("都成功 ⇒ 原样用上", () => {
+    const env = pickTelemetryEnv(ok("1.2.3"), ok({ osName: "windows", arch: "x86_64" }));
+    expect(env).toEqual({ appVersion: "1.2.3", os: "windows" });
+  });
+
+  it("⭐ osInfo 失败（外部 viewer 走的就是这条）⇒ os 降级 unknown，版本不受连累", () => {
+    const env = pickTelemetryEnv(ok("1.2.3"), fail(new Error("不支持")));
+    expect(env).toEqual({ appVersion: "1.2.3", os: "unknown" });
+  });
+
+  it("版本失败 ⇒ 只有版本降级，os 照常", () => {
+    const env = pickTelemetryEnv(fail(new Error("boom")), ok({ osName: "macos", arch: "aarch64" }));
+    expect(env).toEqual({ appVersion: "0.0.0-dev", os: "macos" });
+  });
+
+  it("都失败 ⇒ 两个都降级（不抛）", () => {
+    const env = pickTelemetryEnv(fail(new Error("a")), fail(new Error("b")));
+    expect(env).toEqual({ appVersion: "0.0.0-dev", os: "unknown" });
+  });
+
+  /**
+   * ⚠️ 这条是**跨语言字段名的第二道闸门**。
+   *
+   * 后端要是漏了 `#[serde(rename_all = "camelCase")]`，这里拿到的就是
+   * `{ os_name: "windows" }` —— TS 类型声明是手写的，**编译期看不出来**。
+   * 不防的话 `os` 会变成 `undefined`，JSON 序列化时字段整个消失，
+   * 分析里就成了「没采集」而不是「采集错了」——**查都不知道从哪查**。
+   */
+  it("⚠️ 后端字段名写错（snake_case）⇒ 降级，不把 undefined 塞进 props", () => {
+    const env = pickTelemetryEnv(ok("1.2.3"), ok({ os_name: "windows" } as { osName?: unknown }));
+    expect(env.os).toBe("unknown");
+    expect(env.os).not.toBeUndefined();
+  });
+
+  it("⚠️ osName 是空串 / null ⇒ 降级（空值不能当成有效值）", () => {
+    expect(pickTelemetryEnv(ok("1"), ok({ osName: "" })).os).toBe("unknown");
+    expect(pickTelemetryEnv(ok("1"), ok({ osName: null })).os).toBe("unknown");
+    expect(pickTelemetryEnv(ok("1"), ok(null)).os).toBe("unknown");
+    expect(pickTelemetryEnv(ok("1"), ok(undefined)).os).toBe("unknown");
+  });
+
+  it("⚠️ 版本是空串 ⇒ 降级（别把空版本号报上去）", () => {
+    expect(pickTelemetryEnv(ok(""), ok({ osName: "linux" })).appVersion).toBe("0.0.0-dev");
   });
 });

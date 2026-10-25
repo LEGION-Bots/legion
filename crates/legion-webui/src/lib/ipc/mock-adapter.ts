@@ -55,6 +55,17 @@ export const mockHandlers: MockHandlers = {
     return APP_VERSION;
   },
   /**
+   * 平台信息原语（issue #2）。
+   *
+   * ⚠️ **故意返回跟本机不同的值**（`"mock"`）——理由同 `MOCK_PROFILES_ROOT`：
+   * 夹具要是长得像真数据，快通道里就分不清「读到了真平台」还是「走了 mock」。
+   * 真值只在慢通道出现。
+   */
+  osInfo: async () => {
+    await maybeDelay();
+    return { osName: "mock", arch: "mock" };
+  },
+  /**
    * ⭐ mock 版的「发现 agent」—— **模拟扫目录的结果**。
    *
    * 真实现扫 `~/.legion/profiles/`（`legion-core`）；这里返回夹具，

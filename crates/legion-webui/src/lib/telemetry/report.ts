@@ -36,6 +36,17 @@ export type ReporterDeps = {
   storage: IdStorage;
   /** 应用版本（塞进每个事件，便于按版本切分数据） */
   appVersion: string;
+  /**
+   * OS 名（`windows` / `macos` / `linux`）。
+   *
+   * ⭐ 来自壳开的原语 `osInfo`（issue #2）—— SDK 的 `systemProps` 里**没有**它
+   * （JS SDK 在浏览器/Tauri 里不发 UA，见 `docs/telemetry.md` §4.1）。
+   *
+   * ⚠️ **兜底值是 `"unknown"`，不是省略这个字段**：
+   * 缺字段和「知道了但值是 unknown」在分析时含义不同 ——
+   * 前者是**我们漏采**，后者是**确实拿不到**。埋点里这两种必须能区分。
+   */
+  os: string;
 };
 
 export type ReportOptions = {
@@ -54,7 +65,7 @@ export type Reporter = {
 };
 
 export function createReporter(deps: ReporterDeps): Reporter {
-  const { transport, storage, appVersion } = deps;
+  const { transport, storage, appVersion, os } = deps;
   const installId = getInstallId(storage);
 
   function report(name: string, props: Props = {}, opts: ReportOptions = {}): void {
@@ -70,6 +81,8 @@ export function createReporter(deps: ReporterDeps): Reporter {
       props: {
         install_id: installId, // ⭐ 每个事件都带（后台分组的锚点）
         app_version: appVersion,
+        // OS 维度（issue #2）—— SDK 的 systemProps 里没有，只能我们自己带
+        os,
         // ⚠️ 时间戳不在这里 —— 协议层（aptabase body 顶层）自带（见文件头）
         ...props,
       },

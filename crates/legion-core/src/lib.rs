@@ -58,6 +58,12 @@ pub mod fs_profile_store;
 /// 当前服务 viewer，将来服务「内置 MCP app 自己的 server/端口」。
 pub mod local_server;
 pub mod mcp;
+/// ⭐ **平台信息原语**（issue #2）—— 「壳开原语」的模板。
+///
+/// 判据（`AGENTS.md` §3「壳归壳」）：**壳只给原语，判断在前端**。
+/// 这里只回答「平台是什么」（纯 `std::env::consts`，零依赖、无 Tauri），
+/// 报不报、报哪个字段全在前端。壳那边只做一行转发。
+pub mod platform;
 pub mod ports;
 
 /// ⭐ **持久化层** —— 两个原语，就这两个（`docs/arch/v6-persistence.html`）。

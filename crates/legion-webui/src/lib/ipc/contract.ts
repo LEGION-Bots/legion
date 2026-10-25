@@ -48,6 +48,22 @@ export type {
   TodoSmartView,
 };
 
+/**
+ * 平台信息 —— 跟 `legion-core` 的 `platform::OsInfo` **对齐**（issue #2）。
+ *
+ * ⚠️ 两边必须同时改：跨语言结构，一边加字段另一边不知道就是**静默丢数据**。
+ *
+ * ⚠️ 字段名是 **camelCase**（Rust 侧有 `#[serde(rename_all = "camelCase")]`）。
+ * 忘了那行 ⇒ 运行值是 `undefined` 而 **TS 类型检查全绿**（最典型的假绿）。
+ * Rust 侧 `platform::tests::serializes_to_camel_case` 就是钉这个的。
+ */
+export type OsInfo = {
+  /** OS 名 —— `windows` / `macos` / `linux` */
+  osName: string;
+  /** CPU 架构 —— `x86_64` / `aarch64` / `x86` 等 */
+  arch: string;
+};
+
 /** 一次工具调用 */
 export type ToolCall = {
   /**
@@ -411,6 +427,30 @@ export interface Commands {
   getVersion: {
     args: Record<string, never>;
     result: string;
+  };
+  /**
+   * ⭐ **平台信息原语**（issue #2）—— 「壳开原语」的模板。
+   *
+   * 壳只回答「平台是什么」，**报不报、报哪个字段由前端决定**
+   * （`AGENTS.md` §3「壳归壳」）。
+   *
+   * ## 为什么需要它
+   *
+   * JS 埋点 SDK（`@aptabase/web`）在浏览器 / Tauri 里 `isInBrowser === true`
+   * ⇒ **不发 User-Agent** ⇒ SDK 的 `systemProps` 里**没有 `osName` / `osVersion`**
+   * （`docs/telemetry.md` §4.1 有对照表）。
+   *
+   * ⚠️ **别改用 `navigator.userAgent` 解析代替**：Windows 11 报 `NT 10.0`
+   * （和 Win10 分不开）、macOS 的版本号被 UA reduction 冻结。**不可靠**。
+   *
+   * ## 字段
+   *
+   * ⚠️ 是**编译期常量**（`std::env::consts`），不是运行时探测 ——
+   * 交叉编译时反映**目标平台**（「这个二进制在哪跑」），正是我们要的语义。
+   */
+  osInfo: {
+    args: Record<string, never>;
+    result: OsInfo;
   };
   /**
    * ⭐ **列出所有 agent** —— 扫 `~/.legion/profiles/` **发现**（不是编的）。
