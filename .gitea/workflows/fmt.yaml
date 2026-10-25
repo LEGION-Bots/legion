@@ -39,28 +39,31 @@
 # 仍保证按 2021 解析；同时它与 Cargo.toml 的 [workspace.package] edition
 # 显式对齐，读 yaml 的人不用再去推断「到底按哪个 edition」。
 #
-# ## 为什么用 paths-ignore 而不是 paths 白名单
+# ## ⭐ 为什么不加 paths-ignore（2026-10-25 改，推翻旧做法）
 #
-# 白名单**漏列**某个目录 = 漏检查（代码改了却不跑，这是最坏的情况）；
-# 黑名单**漏列** = 多跑一次（秒级，无害）。
-# ⇒ 对「防止漏跑」这个目标，黑名单结构上更安全。
+# **旧做法**：`paths-ignore` 掉 `docs/**` `**.md` `.ides/**` `tmp/**`，纯文档改动不跑。
+# 当时的判据是「白名单漏列 = 漏检查（最坏）；黑名单漏列 = 多跑一次（无害）」。
+#
+# **那条判据仍然对，但它只管「漏跑」，没管「跑不跑得出来」。**
+# 2026-10-25 上分支保护（main 要求 status check 绿）之后，多了一个新事实：
+# **workflow 被 paths-ignore 跳过 ⇒ 根本不会创建 run ⇒ 那个 status check 永远不会出现
+# ⇒ PR 永久 pending、永远合不了。**
+#
+# ⇒ 判据从「多跑一次（无害）」变成「**PR 卡死（致命）**」。前提变了，选择就该反转。
+# ⚠️ 这个坑不是理论：PR #37（只改 `AGENTS.md`）实测**0 个 run**。
+#
+# 代价：纯文档 PR 也跑一次 fmt（装工具链 + 扫文件，约半分钟）。
+# 换来：**每个 PR 都有确定的 check 结果**，分支保护才立得住。
+#
+# ⚠️ 如果哪天要重新加回 paths-ignore，**必须同时关掉分支保护的 status check**
+# —— 两者不可兼得，这是结构性的。
 
 name: fmt
 
 on:
   push:
     branches: [main]
-    paths-ignore:
-      - 'docs/**'        # 设计稿 / 调研 / 架构图 —— 纯文档
-      - '**.md'          # 仓库根与各处的 markdown
-      - '.ides/**'       # 项目 skill（文档）
-      - 'tmp/**'         # 临时目录
   pull_request:
-    paths-ignore:
-      - 'docs/**'
-      - '**.md'
-      - '.ides/**'
-      - 'tmp/**'
 
 jobs:
   rustfmt:
