@@ -19,6 +19,7 @@
  */
 
 import { ipc } from "$lib/ipc";
+import type { DiscoveredAgent } from "$lib/ipc/contract";
 import {
   deriveView,
   openCandidates,
@@ -45,6 +46,21 @@ export function createWorkbenchStore() {
    * 界面显示空态而不是崩掉。
    */
   let agents = $state<Agent[]>([]);
+  /**
+   * ⭐ **扫描到的原始 profile**（`DiscoveredAgent`）—— 列表的**唯一事实源**。
+   *
+   * ⚠️ 为什么留两份而不是只留 `agents`：
+   * `Agent` 是「左栏要显示的那一行」（裁掉了 personality / nickname），
+   * 而设置里的「伙伴」要显示个性底色 ⇒ 它需要**原始形状**。
+   *
+   * ⭐ 但**只有一份数据**（都由 `loadAgents()` 填），
+   * ⇒ `agents` 是 `profiles` 的**派生**，不是另一次 IPC。
+   *
+   * 2026-10-25 踩过：`PartnersSection` 自己又调了一次 `listAgents`，
+   * 结果创建完只刷新了自己那份，**左栏还是旧的**
+   * （「一个值两个事实源就是错」的现场版）。
+   */
+  let profiles = $state<DiscoveredAgent[]>([]);
   /** profiles 根目录 —— 显示出来，方便人确认「它在看哪儿」 */
   let profilesRoot = $state<string>("");
   /** 扫完了没（区分「还在扫」和「扫出来是空的」） */
@@ -88,7 +104,9 @@ export function createWorkbenchStore() {
     try {
       const r = await ipc.call("listAgents", {});
       profilesRoot = r.root;
-      agents = r.agents.map(toAgent);
+      // ⭐ 先存原始形状，再派生给左栏 —— **一次 IPC，两处都用它**
+      profiles = r.agents;
+      agents = profiles.map(toAgent);
       agentsLoaded = true;
 
       // 选第一个（如果还没选过，或者选中的那个已经不存在了）
@@ -181,6 +199,13 @@ export function createWorkbenchStore() {
     /** profiles 根目录（界面可显示，方便确认扫的是哪儿） */
     get profilesRoot(): string {
       return profilesRoot;
+    },
+    /**
+     * 扫描到的原始 profile（含 nickname / personality）——
+     * 设置「伙伴」读它，**不要再自己发一次 `listAgents`**。
+     */
+    get profiles(): DiscoveredAgent[] {
+      return profiles;
     },
     get agentsLoaded(): boolean {
       return agentsLoaded;

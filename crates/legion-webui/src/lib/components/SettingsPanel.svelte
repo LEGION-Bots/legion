@@ -48,10 +48,18 @@
     open,
     onClose,
     section,
+    wb,
   }: {
     open: boolean;
     onClose: () => void;
     section?: SettingsSection;
+    /**
+     * 工作台 store —— ⭐ 「伙伴」那一节要它，因为**列表的唯一事实源在 store 里**。
+     *
+     * ⚠️ 不要为了省事让 `PartnersSection` 自己再发一次 `listAgents`：
+     * 那样创建完只刷新它自己，**左栏还是旧的**（2026-10-25 实测）。
+     */
+    wb: ReturnType<typeof import("$lib/workbench/store.svelte").createWorkbenchStore>;
   } = $props();
 
   const theme = getThemeStore();
@@ -175,7 +183,7 @@
         <!-- 右：内容 -->
         <div class="main">
           {#if activeSection === "partners"}
-          <PartnersSection />
+          <PartnersSection {wb} />
           {:else if activeSection === "account"}
           <h2>{t().account.title}</h2>
           <p class="sub">{t().account.subtitle}</p>

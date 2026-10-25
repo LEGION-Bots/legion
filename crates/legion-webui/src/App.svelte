@@ -419,6 +419,7 @@
     open={shell.activeNav === "settings"}
     onClose={() => shell.selectNav("")}
     section={settingsSection}
+    {wb}
   />
 
   <!-- ⭐ 这里**故意没有文档查看器**（2026-10-18 煊定）。

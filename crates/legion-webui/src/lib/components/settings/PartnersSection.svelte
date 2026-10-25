@@ -31,6 +31,20 @@
   import { t } from "$lib/i18n/index.svelte";
   import type { DiscoveredAgent, Personality } from "$lib/ipc/contract";
 
+  /**
+   * ⭐ **列表的唯一事实源在 workbench store 里**，本组件不发 `listAgents`。
+   *
+   * ## ⚠️ 2026-10-25 修的 bug
+   *
+   * 原来这里自己 `ipc.call("listAgents")` 拿一份 —— 于是**一个值有两个事实源**：
+   * 创建完只刷新了这里的列表，**左栏（Sidebar）还是旧的**，用户看到「创建成功但
+   * 主界面没这个人」。
+   *
+   * ⇒ 现在读 `wb.profiles`，创建完调 `wb.loadAgents()` 刷新**同一份**。
+   */
+  let { wb }: { wb: ReturnType<typeof import("$lib/workbench/store.svelte").createWorkbenchStore> } =
+    $props();
+
   /* ══════════ 个性底色：4 个对立轴 ══════════
      ⚠️ 「不选」是有意义的选项（= 没有先验设定，全靠 SELF 长），**不是漏填**。
      所以每轴是三态（左 / 不选 / 右），不是 radio。 */
@@ -107,9 +121,10 @@
   let view = $state<View>("list");
 
   // 列表三态：加载中 / 有数据 / 出错。⚠️ 三者互斥，不能合并。
-  let agents = $state<DiscoveredAgent[]>([]);
-  let loaded = $state(false);
-  let loadError = $state<string | null>(null);
+  // ⭐ 全部来自 store（**不自己发 IPC**）
+  const agents = $derived(wb.profiles);
+  const loaded = $derived(wb.agentsLoaded);
+  const loadError = $derived(wb.agentsError || null);
 
   // 创建表单
   let newId = $state("");
@@ -127,24 +142,10 @@
 
   /* ══════════ 加载 ══════════ */
 
-  async function load() {
-    loaded = false;
-    loadError = null;
-    try {
-      const r = await ipc.call("listAgents", {});
-      agents = r.agents;
-    } catch (e) {
-      // ⚠️ 读失败要**如实说**，不能假装「一个都没有」（那是编数据）
-      loadError = e instanceof Error ? e.message : String(e);
-    } finally {
-      loaded = true;
-    }
+  /** 重新扫一遍（⚠️ 刷的是 store，左栏和这里同时更新） */
+  async function reload() {
+    await wb.loadAgents();
   }
-
-  // 打开面板时拉一次（组件挂载即视为"要显示"）
-  $effect(() => {
-    if (!loaded && !loadError) void load();
-  });
 
   /* ══════════ id 校验 ══════════
      ⚠️ 规则跟 `contract.ts` 里 `createAgent` 的注释保持一致 ——
@@ -172,7 +173,6 @@
     return null;
   });
 
-  const canSubmit = $derived(newId.trim().length > 0 && idError === null);
 
   /* ══════════ 自定义标签（按码点算，不是 UTF-16 码元）══════════ */
 
@@ -180,13 +180,22 @@
 
   const customLen = $derived([...custom].length);
 
-  function onCustomInput(e: Event) {
-    const el = e.currentTarget as HTMLInputElement;
-    const chars = [...el.value];
-    // 超了就硬截断 —— 让用户看到"满了"，而不是让他打完再报错
-    custom = chars.slice(0, CUSTOM_MAX).join("");
-    if (el.value !== custom) el.value = custom;
-  }
+  /**
+   * ⚠️ **不预截断**（2026-10-25 煊：哪有输完帮用户截断的）。
+   *
+   * 用户往框里打字，打到第 6 个字**就该看到那个字**，同时看到「6 / 5」变红
+   * —— 他才知道自己超了、才能自己删。
+   * 偷偷吞掉输入 = 用户以为自己打进去了，实际没有（**最糟的一种**：
+   * 既没提示，结果又和他想的不一样）。
+   *
+   * ⇒ 只在**提交前**挡（`canSubmit`），输入过程一个字都不动。
+   */
+  const customTooLong = $derived(customLen > CUSTOM_MAX);
+
+  /** 能提交吗 —— id 合法 + 自定义没超长 */
+  const canSubmit = $derived(
+    newId.trim().length > 0 && idError === null && !customTooLong,
+  );
 
   /* ══════════ 工牌实时数据 ══════════ */
 
@@ -294,7 +303,8 @@
       });
       confirmOpen = false;
       backToList();
-      await load();
+      // ⭐ 刷 store —— 左栏和本节列表是**同一份数据**，一次刷新两处都更新
+      await wb.loadAgents();
     } catch (e) {
       createError = e instanceof Error ? e.message : String(e);
     } finally {
@@ -320,7 +330,7 @@
     <!-- ② 找失败了 —— 如实说，别装成"没有" -->
     <div class="state err" data-testid="partners-error">
       {t().settings.partnersError(loadError)}
-      <button class="btn" onclick={() => void load()}>{t().settings.partnersRetry}</button>
+      <button class="btn" onclick={() => void reload()}>{t().settings.partnersRetry}</button>
     </div>
   {:else if agents.length === 0}
     <!-- ③ 真的一个都没有 -->
@@ -430,12 +440,11 @@
           <input
             class="input custom"
             data-testid="in-custom"
-            value={custom}
-            oninput={onCustomInput}
+            bind:value={custom}
             placeholder={t().settings.customPlaceholder}
             autocomplete="off"
           />
-          <span class="count" class:err={customLen >= CUSTOM_MAX}>{customLen} / {CUSTOM_MAX}</span>
+          <span class="count" class:err={customTooLong}>{customLen} / {CUSTOM_MAX}</span>
         </div>
       </section>
     </div>
