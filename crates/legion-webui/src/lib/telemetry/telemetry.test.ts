@@ -70,6 +70,67 @@ describe("report", () => {
     expect(sent[0].props.os).toBe("test-os");
   });
 
+  // ============ 环境字段不可被调用点覆盖（issue #66）============
+  //
+  // ⚠️ 这组的判据：**环境事实由出口说了算**，调用点无权改。
+  //    原先 `...props` 展开在最后 ⇒ 后写的赢 ⇒ 三字段全能被覆盖（实测过）。
+  //    `install_id` 是后台算留存的**唯一锚点**，被污染 = 当天数据作废，
+  //    而埋点数据一次性，发现时补不回来。
+
+  it("⚠️ 调用点传 install_id 覆盖不了环境值（留存锚点不可污染）", () => {
+    const { reporter, sent } = harness();
+    reporter.report("app_started", { install_id: "伪造id" });
+
+    expect(sent[0].props.install_id).toBe(reporter.installId());
+    expect(sent[0].props.install_id).not.toBe("伪造id");
+  });
+
+  it("⚠️ 调用点传 app_version 覆盖不了环境值", () => {
+    const { reporter, sent } = harness();
+    reporter.report("app_started", { app_version: "伪造版本" });
+
+    expect(sent[0].props.app_version).toBe("9.9.9");
+  });
+
+  it("⚠️ 调用点传 os 覆盖不了环境值", () => {
+    const { reporter, sent } = harness();
+    reporter.report("app_started", { os: "伪造OS" });
+
+    expect(sent[0].props.os).toBe("test-os");
+  });
+
+  it("⚠️ 三个一起传也覆盖不了（#66 的原始复现用例）", () => {
+    const { reporter, sent } = harness();
+    reporter.report("evil", {
+      os: "伪造OS",
+      install_id: "伪造id",
+      app_version: "伪造版本",
+    });
+
+    expect(sent[0].props).toEqual({
+      install_id: reporter.installId(),
+      app_version: "9.9.9",
+      os: "test-os",
+    });
+  });
+
+  it("⭐ 但**业务字段**照常传得进去（修复不能把 props 一锅端）", () => {
+    const { reporter, sent } = harness();
+    reporter.report("workbench_opened", {
+      workbench: "wb-web",
+      count: 3,
+      isFirst: true,
+      os: "伪造OS", // 环境字段被拒
+    });
+
+    // 业务字段原样保留
+    expect(sent[0].props.workbench).toBe("wb-web");
+    expect(sent[0].props.count).toBe(3);
+    expect(sent[0].props.isFirst).toBe(true);
+    // 环境字段仍是环境值
+    expect(sent[0].props.os).toBe("test-os");
+  });
+
   it("⚠️ props **不**带时间戳（用协议层那个 —— 2026-10-16 煊拍，别加回来）", () => {
     const { reporter, sent } = harness();
     reporter.report("app_started");
