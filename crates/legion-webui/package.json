@@ -3,13 +3,14 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "check:tokens": "node scripts/check-tokens.mjs",
+    "token:baseline": "rm -f scripts/spacing-baseline.json && node scripts/check-tokens.mjs",
     "dev": "node scripts/sync-pdfjs-assets.mjs && vite",
     "build": "node scripts/sync-pdfjs-assets.mjs && vite build",
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit && svelte-check --threshold error",
-    "check:tokens": "node scripts/check-tokens.mjs",
     "check:i18n": "node scripts/check-i18n.mjs",
     "sync:pdfjs": "node scripts/sync-pdfjs-assets.mjs",
     "tauri": "tauri"
