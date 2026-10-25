@@ -102,7 +102,11 @@ const spacingDetails = [];
 
 for (const file of walk(SRC)) {
   const lines = readFileSync(file, "utf8").split("\n");
-  const rel = relative(ROOT, file);
+  // ⚠️ Windows: `relative()` 给的是**反斜杠**（`src\App.svelte`），
+  //    而基线 JSON 里存的是正斜杠 ⇒ key 对不上 ⇒ 每个文件都被当成「基线 0 → 新增 N」⇒ 全红。
+  //    （这不是假设：cet 在 #47 / check-i18n.mjs:97 修过**同一个病**，
+  //      我重写这个脚本时没照抄他的修法 —— 2026-10-25 自纠。）
+  const rel = relative(ROOT, file).split("\\").join("/");
 
   // ⚠️ `app.css` 是 **token 定义处**（那里写色值/间距是本职），跳过。
   if (file.endsWith("app.css")) continue;
