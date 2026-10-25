@@ -394,9 +394,92 @@ npx svelte-check         # ⚠️ 这条 tsc 替代不了
 ⚠️ **`npm run typecheck` 过了 ≠ Svelte 编译通过**（实测踩过两次：`bind:value` 用法错、
 删代码时误删函数，`tsc` 都不报，`svelte-check` 才报）。改 Svelte 组件后**必须跑 svelte-check**。
 
+### 8.1 ⚠️ 在 Windows 上：闸门报红先怀疑闸门自己，别急着改代码
+
+**症状**：`check:i18n` 报「发现 331 处硬编码 UI 文案」，但列出的文件是
+`lib\i18n\messages\zh.ts`、`lib\todo\mock.ts`、`lib\components\ManagersPanel.svelte` ——
+**这些全在 `EXEMPT_FILES` 豁免表里**。
+
+**根因（2026-10-25 实证）**：
+
+```js
+const rel = relative(SRC, file);     // Windows: "lib\i18n\messages\zh.ts"（反斜杠）
+EXEMPT_FILES = ["lib/i18n/", ...]    // 豁免表全是正斜杠
+rel.includes("lib/i18n/")            // ❌ 永远 false
+```
+
+⇒ **整个豁免机制在 Windows 上完全失效**，把所有豁免文件的中文都报成"硬编码"。
+实测 331 处**全是假阳性**（250 处来自消息表本身 —— 消息表当然是中文！）。
+
+**判据：先 stash 掉自己的改动在干净基线上对跑，看数字变不变。**
+
+```bash
+npm run check:i18n 2>&1 | grep -oE "发现 [0-9]+ 处"   # 基线
+git stash -u && npm run check:i18n ... && git stash pop
+```
+
+- 基线也红 ⇒ **是闸门的问题，不是你的**（别改代码去"修"它）
+- 你的改动让它 +2 ⇒ 先看清这 2 处**是不是真的在你改的组件里**（用
+  `grep -i <你的组件名>` 精确筛，别用行号 comm 对比 —— 你加注释会让行号整体位移，对比失真）
+
+**修法**：`relative(SRC, file).split("\\").join("/")` 归一化。
+`check-tokens.mjs` 里同一处 Windows 坑的注释早就写着「这两个闸门在 Windows 上从来没真跑过」——
+**2026-10-25 是第一次实证**。
+
+⚠️ **别默默绕过它**（`--force` / 无视报错）。假阳性会让人习惯性无视闸门 ⇒ 劣币驱逐良币，
+将来真问题也看不见了。修闸门是一行的事，比养成坏习惯便宜。
+
+### 8.2 `npm run dev` 起不来：`EACCES ::1:1420`
+
+**症状**：`Error: listen EACCES: permission denied ::1:1420`，但 `netstat` 看 1420 **没人占**。
+
+**根因**：Win10/11 的 Hyper-V / WSL 会**动态保留**一段 TCP 端口，落在里面的端口
+绑定直接 EACCES，且**不表现为"被占用"**。查：
+
+```bash
+netsh interface ipv4 show excludedportrange protocol=tcp
+# 实测这台机器： 1372 – 1471   ← 1420 正好在里面
+```
+
+**对策**：换端口，别去改系统保留段（会影响 WSL/Hyper-V）：
+
+```bash
+npm run dev -- --port 5201 --host 127.0.0.1
+```
+
+⚠️ 这是**机器环境问题，不是代码问题** —— PR 里如实写清，别让人以为是你的改动弄坏了 dev server。
+⚠️ 但也别默不作声：如果你改了端口，**别人按文档敲 `npm run dev` 会撞同一面墙**，
+至少告诉对方你用了哪个端口验的。
+
+### 8.3 验 `:hover` / `:focus` 这类伪类，必须用真鼠标
+
+**合成事件测不出 `:hover`** —— CSS 伪类由浏览器的**命中测试**驱动，
+`el.dispatchEvent(new MouseEvent('mouseover'))` 和 `el.click()` 都绕过那一层。
+实测栽过（2026-10-19）：功能全坏而测试全绿。
+
+**做法**：CDP `Input.dispatchMouseEvent` 的 `mouseMoved`（**连节点中心坐标**，不是元素引用）：
+
+```js
+const r = el.getBoundingClientRect();
+await send("Input.dispatchMouseEvent", {
+  type: "mouseMoved", x: r.x + r.width / 2, y: r.y + r.height / 2, buttons: 0,
+});
+await sleep(150);   // 给浏览器一帧去应用 :hover
+const cs = getComputedStyle(el);   // 再读 computed style
+```
+
+配套**必须做负向验证**：故意把规则写坏（比如边框改成跟原值一样），
+确认检测**如实报"没变"** —— 否则你测的是恒真断言。
+
 ---
 
 ## NOTE
+
+- **2026-10-25**：新增 §8.1 / §8.2 / §8.3 三个 Windows 实战坑（#14 勾选圈 hover 沉淀）。
+  一句话：**闸门报红先怀疑闸门自己**（`check:i18n` 因路径分隔符在 Windows 上豁免全失效，
+  331 处全是假阳性）· **1420 被 Windows 保留段挡住**（`EACCES` 但 netstat 没人占）·
+  **验 `:hover` 必须真鼠标**（合成事件绕不过命中测试）。
+  ⚠️ 三条的共同点：**"报错了"≠"我做错了"**，先分清账挂在哪。
 
 - **2026-10-18**：新增 §3.5「数据源还没有时怎么把界面做对」（账户域沉淀）。
   一句话：**界面先行不是先做个假的** —— `null` 不冒充 0、模型只存事实
