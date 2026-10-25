@@ -1,0 +1,140 @@
+# legion 的**真**闸门：`cargo test --workspace`
+#
+# 另两个 workflow 刻意「不构建」：
+#   - fmt.yaml      只管格式（不 build、不拉依赖）
+#   - frontend.yaml 只管 node 那四件事（一行 cargo 都没有）
+# 两个文件头都写了同一句警告：**它们的绿 ≠ 项目能构建**。
+# 本文件就是那个被 #28 卡住很久的「能构建」验证。
+#
+# ## 为什么以前做不了（#28）
+#
+# `ides-core` / `async-openai-ides` 是**私有仓**，匿名访问 401。
+# 而 act_runner 准备阶段预拉的是 **legion 这个仓库**，cargo 拉依赖是
+# **另一个独立网络请求**，runner 的 token 不会跟过去 ⇒ 认证失败。
+#
+# 已排除的因素（2026-10-24 实测，别再重查一遍）：
+#   - 不是 DNS（`getent` / `nslookup` 都通）
+#   - 不是端口不通（容器内 curl 到 80 返回 401 = 通，只是要凭证）
+#   - 不是 insteadOf 前缀写错（`Cargo.toml` 的地址不用改）
+#   - 443 **没监听**（3ms 拒绝），所以照抄 hermes-rs-ides 的 `https://` 会失败
+#
+# ## 做法照 hermes-rs-ides（跑通过两个多月的方案）
+#
+# `hermes-rs-ides/.gitea/workflows/ci.yaml` 的 lint / test 两个 job 都有
+# 同一段「Configure git credentials for private deps」，配 `.cargo/config.toml`
+# 的 `git-fetch-with-cli = true`（legion 已有这行）。实测其 test job
+# （2026-08-13，job 6564）真跑通了 195+20+69+7+7+3+4 个测试。
+#
+# ⚠️ **唯一的改动：`https://` → `http://`**
+#
+#   | 仓库 | Cargo.toml 里的依赖地址 |
+#   |---|---|
+#   | hermes-rs-ides | `https://tachikoma-homebase...` |
+#   | **legion** | **`http://tachikoma-homebase...`（默认 80 端口）** |
+#
+#   credential-store 的行是**前缀匹配**：写 `https://` 而依赖是 `http://`
+#   就匹配不上，症状是「配了凭证却还是 401」，极难查。
+#
+# ## `CI_TOKEN` 是**组织级** secret，legion 不用另配
+#
+# 实测 `GET /api/v1/orgs/tachikoma-big-family/actions/secrets` 有 `CI_TOKEN`
+# （2026-08-10 建），legion 在同一个组织下 ⇒ 直接引用即可，不需要新建
+# secret、不需要 deploy key、不需要改 ides-core 可见性（#28 的另外两套方案）。
+#
+# ## ⚠️ 绝对不要 echo token
+#
+# 不是「Gitea 不过滤日志」——**它会 mask**，但**过滤得不可靠**：
+# 多行 secret（如 SSH key）逐行输出会整块匹配失败；shell 解析后差一个
+# 字符就漏；secret 太短还会误伤别的文本。
+# 结论不变：**能不让它进 stdout 就别让**。本文件只有一条写入路径
+# （重定向到文件），全程没有 echo。
+#
+# ## 为什么不加 paths-ignore（跟 fmt.yaml 同一理由，但更硬）
+#
+# workflow 被 paths-ignore 跳过 ⇒ **根本不创建 run** ⇒ 那个 status check
+# 永远不出现 ⇒ PR 在分支保护下**永久 pending**。实测过：PR #37（只改
+# AGENTS.md）0 个 run。
+# 代价是纯文档 PR 也要编译一遍；换来「每个 PR 都有确定的 check 结果」。
+#
+# ## ⚠️ 关于 rust 版本（legion 比 hermes-rs-ides 多一道坑）
+#
+# hermes-rs-ides **没有** `rust-toolchain.toml`，直接用镜像里那个 rust。
+# legion **有**，锁 1.99.0（为了和 fmt.yaml 的 rustfmt 1.10.0 对齐）。
+# 而 ci-runner 镜像里实测是 **1.97.1**（2026-08-13 的日志）。
+#
+# 两个版本不一致时有两种可能，都很讨厌：
+#   - 镜像里 rustup 生效 ⇒ 自动去下载 1.99.0（慢，且依赖外网）
+#   - 镜像里绕过 rustup ⇒ `rust-toolchain.toml` **静默无效**，按 1.97.1 编
+#
+# ⇒ 所以这里**显式装**，跟 fmt.yaml 用同一个 action + 同一个版本号。
+# 版本升级时两处要一起改（见 rust-toolchain.toml 的升级步骤）。
+
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    name: cargo test
+    runs-on: ubuntu-latest
+    # tauri 在 linux 上编译要 webkit2gtk / gtk-3 / librsvg 等系统库，
+    # 这些由 ci-runner 镜像预装（hermes-rs-ides 同镜像跑通过含 src-tauri 的
+    # `cargo test --workspace`）。裸 ubuntu-latest 上得自己 apt 装一堆。
+    container: tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ci-runner:latest
+    # 首跑要编整个 tauri 依赖树。目前**没上 rust-cache**（先让通路成立，
+    # 一次只加一个变量）；等这版稳定再谈缓存，届时注意
+    # 「装 toolchain 与 restore cache 谁先」是个取舍（阿呆记过 shi 撞了四轮）。
+    timeout-minutes: 40
+    steps:
+      - name: 取代码
+        uses: actions/checkout@v4
+
+      # ⚠️ 前缀必须是 http://（legion 的 Cargo.toml 就是 http，默认 80）
+      #    写成 https 会静默匹配不上 —— 见文件头。
+      # ⚠️ 不写端口、不写路径：credential-store 按「scheme://host」前缀匹配，
+      #    带了路径就只对那个路径生效。
+      # ⚠️ 容器里默认 shell 是 **`sh`（dash）**，不是 bash
+      #    ⇒ **不能写 `set -o pipefail`**，dash 会直接报
+      #      `/var/run/act/workflow/1.sh: 2: set: Illegal option -o pipefail`
+      #      然后整步失败（实测 PR #49 首跑就撞这）。
+      #    只写 `set -eu`（POSIX，bash/dash 都有）。
+      - name: 注入私有依赖凭证
+        env:
+          CI_TOKEN: ${{ secrets.CI_TOKEN }}
+        run: |
+          set -eu
+          if [ -z "${CI_TOKEN}" ]; then
+            echo "❌ CI_TOKEN 是空的 —— 检查组织级 secret 是否注入"
+            exit 1
+          fi
+          git config --global credential.helper store
+          printf 'http://tckm.er:%s@tachikoma-homebase.tailb3b369.ts.net\n' "${CI_TOKEN}" > ~/.git-credentials
+          chmod 600 ~/.git-credentials
+          echo "✅ 凭证已写入 ~/.git-credentials（内容不打印）"
+
+      # 显式装，不依赖镜像里那个版本（见文件头）。与 fmt.yaml 的版本号**必须一致**。
+      - name: 装 rust 1.99.0
+        uses: dtolnay/rust-toolchain@1.99.0
+
+      - name: 报版本（失败时用来对比环境）
+        run: |
+          rustc --version
+          cargo --version
+
+      # 探针：认证通了但 cargo 还是拉不到时，这两行能把「凭证没匹配上」
+      # 和「cargo 没用 git CLI」区分开。
+      # 同样只用 `set -eu`（见上）。注意 `set -e` 下 grep 匹配不到会返回 1
+      # 把整步带红，所以末尾补 `|| true`。
+      - name: 验私有依赖可达性
+        run: |
+          set -eu
+          git ls-remote http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git HEAD > /dev/null
+          echo "✅ 私有依赖带凭证可访问"
+          echo "cargo 配置："
+          grep -vE '^[[:space:]]*(#|$)' .cargo/config.toml || true
+
+      - name: 跑测试
+        run: cargo test --workspace
