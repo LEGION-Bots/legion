@@ -53,6 +53,7 @@
     SMART_ICONS,
     TRASH_ICON,
   } from "./icons";
+  import { hitTest, type ZoneRect } from "./geometry";
 
   // ⚠️ 「现在」只在挂载时取一次，别在渲染里反复取系统时间（会让 dueLabel 抖动）
   let nowMs = $state(Date.now());
@@ -347,7 +348,15 @@
     };
   }
 
+  /** 组 id → 名字（给 ghost 显示用；找不到返回 null） */
+  function groupNameOf(id: string | null): string | null {
+    if (!id) return null;
+    return todoStore.groups.find((g) => g.id === id)?.name ?? null;
+  }
+
   /**
+   * 鼠标位置 → 落点 id（`UNGROUPED_ZONE` / 组 id / `null`）。
+   *
    * ⭐ **用几何矩形判断落点，不用 `elementFromPoint`**（2026-10-19 第二次慢通道实测后改）
    *
    * ## 为什么放弃 elementFromPoint
@@ -364,50 +373,32 @@
    *
    * ⚠️ 组是垂直排列的，矩形互不重叠 ⇒ 不用考虑"谁在最上面"。
    */
-  /** 组 id → 名字（给 ghost 显示用；找不到返回 null） */
-  function groupNameOf(id: string | null): string | null {
-    if (!id) return null;
-    return todoStore.groups.find((g) => g.id === id)?.name ?? null;
-  }
-
   function findDropTarget(x: number, y: number): string | null {
+    // ⚠️ 这一段是 **DOM 边界**：读元素、拿视口矩形。**留在这里，别搬进纯函数**
+    // （搬过去就得 mock DOM ⇒ 那就不可单测了，同 `document/geometry.ts` 的做法）。
     const zones = Array.from(document.querySelectorAll("[data-group-id]"));
-    const rects = zones.map((z) => ({
-      id: z.getAttribute("data-group-id")!,
-      r: z.getBoundingClientRect(),
-    }));
+    const rects: ZoneRect[] = zones.map((z) => {
+      const r = z.getBoundingClientRect();
+      return {
+        id: z.getAttribute("data-group-id")!,
+        left: r.left,
+        right: r.right,
+        top: r.top,
+        bottom: r.bottom,
+      };
+    });
 
-    // ① 精确命中（鼠标真的在某个组的矩形里）
-    for (const { id, r } of rects) {
-      if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
-        return id;
-      }
-    }
-
-    /**
-     * ② ⭐ **容错**：没精确命中，就取**垂直距离最近**的那个组。
-     *
-     * ## 为什么需要（2026-10-19 慢通道发现）
-     *
-     * 煊实测："拖到有 list 的组能进去，**空组不行**"。
-     * 空组只有一个组行的高度（~32px），**鼠标稍微偏一点点就落空** ——
-     * 而空组恰恰是最需要拖进去的地方（新建的空组就等着放列表）。
-     *
-     * ⇒ 只要鼠标在**组的水平范围**内，且垂直距离在**一个组行高度**之内，
-     *    就算命中最近的组。这比"必须精确压在 32px 里"宽容得多，符合直觉：
-     *    用户往那儿拖，意思就是"放进这附近那个组"。
-     *
-     * ⚠️ 约束：只在水平范围内才算（不然左右拖到面板外也会乱命中）。
-     */
-    let best: { id: string; dist: number } | null = null;
-    for (const { id, r } of rects) {
-      if (x < r.left || x > r.right) continue;
-      const dist = y < r.top ? r.top - y : y > r.bottom ? y - r.bottom : 0;
-      // 最多容忍一个组行的高度（32px）—— 再远就不是"想放这里"了
-      if (dist > 40) continue;
-      if (!best || dist < best.dist) best = { id, dist };
-    }
-    return best?.id ?? null;
+    // ⭐ 落点判断（精确命中 +「取垂直最近」的容错）已抽到 `./geometry.ts`。
+    //
+    // ## 为什么要抽（issue #33）
+    //
+    // 那段容错是**为 2026-10-19 慢通道发现的真实 bug 写的**：
+    // 「拖到有 list 的组能进去，**空组不行**」—— 空组只有 32px 高，鼠标偏一点就落空。
+    //
+    // 但它此前**只有注释在守**：谁重构删了那段循环，代码照样编译、其它测试照样绿、
+    // 快通道照样点得动 —— 只有真去拖一个空组才会发现。
+    // 现在由 `geometry.test.ts` 钉住（那条用例的注释里写着原话）。
+    return hitTest(rects, x, y);
   }
 
   function onWindowMouseUp(e: MouseEvent) {
