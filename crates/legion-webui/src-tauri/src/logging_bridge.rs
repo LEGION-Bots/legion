@@ -3,19 +3,43 @@
 //! ⚠️ 这里**只做装配**（谁在什么时候调哪个函数），**不含业务判断**。
 //! 日志怎么写、怎么轮转、怎么清理，全在 `legion_core::logging`（可单测）。
 //!
-//! ## 三件事
+//! ## 四件事
 //!
-//! 1. **启动**：建 writer → 清理过期日志 → 报告上次崩溃 → 写 `session_start`
+//! 1. **启动**：建 writer → **装 tracing subscriber**（接住上游日志）→ 清理过期日志
+//!    → 报告上次崩溃 → 写 `session_start`
 //! 2. **panic**：hook 里写一条 **crash 日志**（独立文件，留 30 天）
 //! 3. **IPC**：前端把 console 的 error/warn 发过来，由这里落盘（**单一写入者**）
+//! 4. **上游**：`ides-*` 的 `tracing` 事件由 Layer 桥接下来，写进同一个文件（`src: "upstream"`）
 //!
-//! ## ⚠️ 为什么不引 tracing
+//! ## ⭐ 为什么现在引 tracing（issue #31，2026-10-25 修订）
 //!
-//! legion 现在 Rust 侧几乎没有业务日志，引 `tracing` + `tracing-subscriber`
-//! 是为了「写日志方便」，但**核心诉求是崩溃留痕** —— 那靠 panic hook + 哨兵 + 前端日志就够了。
+//! **原来那条判据：**「legion 自己几乎不用 tracing ⇒ 依赖没解决我们自己解决不了的问题就不加。」
 //!
-//! 判据（KISS）：**依赖没解决我们自己解决不了的问题就不加。**
-//! 将来 Rust 侧日志多起来再引，那时是**加实现，不是改契约**（`LogWriter::write` 的形状不变）。
+//! **它错了，错在只看了自己。** 上游 `ides-gnm` **本来就用 `tracing` 打日志**
+//! （实测 `695308c`：8 处 `warn!/info!`；`ides-core` / `ides-llm-chat` 目前 0 处，
+//! 但 Layer 接的是全局 subscriber，将来谁开始用都自动接住），
+//! 而 `tracing::warn!` 在**没有 subscriber 时是 no-op** —— 连「我丢了一条」都不会说。
+//!
+//! 实测代价（2026-10-24，t1 出生那天）：`ides-gnm/src/loop_.rs:253` 那条
+//! 「REM 提炼失败 —— 哪条 raw / 什么错」的 `warn!` **整条消失**，
+//! 我们只知道「有 N 条失败」（计数器），不知道是网络、超时还是解析。
+//! 而那条日志是上游**专门为了定位**写的（@tckm.shi 的判据级注释：「卡住得被看见」）。
+//!
+//! ⇒ 这不是「写日志方便不方便」的问题，是**宿主有没有把上游的可定位信息接进来**的问题。
+//! 宿主该适配上游，不该让上游迁就宿主（issue #31 里方案 C 已被否决）。
+//!
+//! ## 边界在哪（引了依赖，但只引一小块）
+//!
+//! | 做 | 不做 |
+//! |---|---|
+//! | `registry` + 自己的 Layer（[`legion_core::logging::tracing_bridge`]）| ❌ `fmt` / `ansi` / `json` / `env-filter` feature（那是打印到终端用的，我们落文件） |
+//! | 上游日志写进**同一个** JSONL（`src: "upstream"`）| ❌ 另起一套日志系统 / 第二个文件 |
+//! | 同步直写（复用 `LogWriter`）| ❌ `tracing_appender::non_blocking`（`logging.rs` 明令禁止，#6 实测强杀后 0/100） |
+//! | 只接 `event` | ❌ span 上的字段（本 Layer 不存 span，`#[instrument]` 的字段采不到） |
+//!
+//! ⚠️ **legion 自己的代码要不要改用 `tracing`？不用。** `LogWriter::write` +
+//! `LogSource::Rust` 那条路照旧 —— 它比 `tracing` 少了「没有 subscriber 就静默丢」这个坑。
+//! `tracing` 这条通道是**给上游的**，不是给我们的。
 
 use std::sync::Arc;
 
@@ -41,12 +65,22 @@ pub fn new_session_id() -> String {
     format!("{pid}-{ms}")
 }
 
-/// 初始化日志：清理 → 报上次崩溃 → 写本次 start。
+/// 初始化日志：装 subscriber → 清理 → 报上次崩溃 → 写本次 start。
 ///
 /// ⭐ **即使这里全失败，也不能让 app 起不来**（日志不该是单点故障）。
 pub fn init(roots: &Roots, session: &str) -> Arc<LogWriter> {
     let cfg = LogConfig::new(roots.logs());
     let writer = Arc::new(LogWriter::new(cfg));
+
+    // ⓪ ⭐ **装 tracing subscriber，把上游日志接进来**（issue #31）。
+    //
+    // 为什么排第一：上游 agent 一启动就可能打日志（加载 profile / 扫 MCP / 连 LLM），
+    // 装晚一步就丢一段。**它是"尽早"而不是"顺便"** —— 这里丢的是启动期那段最值得看的东西。
+    //
+    // ⚠️ 失败不 panic：日志不该是单点故障（`install` 内部已 eprintln，返回值只是给调用方知情）。
+    if !legion_core::logging::tracing_bridge::install(writer.clone(), session) {
+        eprintln!("[legion] 上游 tracing 日志未接入（其余日志照常）");
+    }
 
     // ① 启动时清理（桌面没有 cron，这是唯一自然的时机）
     match writer.cleanup() {

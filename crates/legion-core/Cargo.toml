@@ -21,6 +21,17 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
 tiny_http = "0.12.0"
+# ⭐ 上游 tracing 桥（issue #31）。
+#    判据：**上游用的是 `tracing`，宿主不装 subscriber 就等于让它们全哑**
+#    （`tracing::warn!` 在没有 subscriber 时是 no-op，连「我丢了一条」都不说）。
+#    ⇒ 这里不是「为了写日志方便」，是把上游已经写好的可定位信息接进来。
+#
+# ⚠️ 依赖要轻：只要 `registry`（拼 Layer 用），**不开** fmt / ansi / json / env-filter
+#    —— 那些是「打印到终端」用的，我们落文件，一行都用不上。
+#    ⚠️ `tracing` 版本必须跟 ides-*/tracing-subscriber 解析到同一份
+#    （都在 0.1.x / 0.3.x，同一个 crate 版本 ⇒ 事件类型是同一个类型，不会各打各的）。
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry"] }
 # ⭐ HTTP 传输（MCP 的另一种传输方式；stdio 走 std::process，不需要库）。
 #    判据：**传输层必须在 Rust**（stdio 前端物理做不到）⇒ 两种传输都得在这儿。
 #    ⚠️ 它是【阻塞】客户端 —— 骨架期够用（MCP 是请求-响应）。

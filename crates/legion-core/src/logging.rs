@@ -41,6 +41,19 @@
 //!
 //! ⚠️ **桌面应用没有 cron** ⇒ TTL 清理只能在**启动时**做，这是唯一自然的时机。
 //!
+//! ## 三个来源，一个文件
+//!
+//! | `src` | 谁在打 | 怎么进来的 |
+//! |---|---|---|
+//! | `rust` | legion 自己的 Rust | 直接 `write(LogRecord)` |
+//! | `webui` | 前端 JS | `logWrite` IPC → [`crate::logging::LogWriter::write`] |
+//! | `upstream` | `ides-*` 的 `tracing::*!` | [`tracing_bridge::LegionLayer`] |
+//!
+//! ⚠️ **`upstream` 那条是本模块的一部分，不是第二套日志系统** ——
+//! 同一把锁、同一个文件、同一套轮转和保留策略。
+//! （issue #31：没有 subscriber 时，上游专门为定位写的日志**整条消失**，
+//! 连「我丢了一条」都不会说。）
+//!
 //! ## 一条纪律：这层不认识「agent」
 //!
 //! 跟 [`crate::paths`] 一样，只认传进来的目录。加一个 agent，这层一行都不用改。
@@ -51,6 +64,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
+
+/// ⭐ **上游 tracing 桥**（issue #31）—— 把 `ides-*` 的 `tracing` 事件写进本模块的 JSONL。
+///
+/// ⚠️ 它**复用**本模块的写入器（同步直写、轮转、级别过滤全都一样），
+/// 只是多了一个 `LogSource::Upstream` 的入口 —— **不是第二套日志系统**。
+pub mod tracing_bridge;
 
 // ───────────────────────── 级别 ─────────────────────────
 
@@ -118,8 +137,16 @@ impl LogLevel {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LogSource {
+    /// legion 自己的 Rust 代码
     Rust,
+    /// 前端 JS（经 `logWrite` IPC 转发）
     Webui,
+    /// ⭐ 上游 crate 的 `tracing` 事件（当前实测只有 `ides-gnm` 在用：
+    /// `695308c` 上 8 处 `warn!/info!`）—— 由 [`tracing_bridge`] 的 Layer 桥进来（issue #31）。
+    ///
+    /// ⚠️ **不按 `target` 拆成多个 source**：那会让 `LogSource` 随上游模块增长，
+    /// 而「是不是上游」才是排障时第一层要分的东西；具体哪条 crate 看 `fields.target`。
+    Upstream,
 }
 
 impl LogSource {
@@ -127,6 +154,7 @@ impl LogSource {
         match self {
             Self::Rust => "rust",
             Self::Webui => "webui",
+            Self::Upstream => "upstream",
         }
     }
 }
