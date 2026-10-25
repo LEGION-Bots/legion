@@ -88,7 +88,13 @@ const problems = [];
 let scanned = 0;
 
 for (const file of walk(SRC)) {
-  const rel = relative(SRC, file);
+  // ⚠️ Windows: `relative()` 给的是**反斜杠**（`lib\i18n\messages\zh.ts`），
+  //    而下面的 `EXEMPT_FILES` 全写成**正斜杠**（`lib/i18n/`）⇒ `includes` 永远不匹配
+  //    ⇒ **整个豁免机制在 Windows 上完全失效**，把所有豁免文件的中文全报成"硬编码"。
+  //    实测（2026-10-25）：331 处全都是假阳性，其中 250 处来自 `lib/i18n/messages/zh.ts`
+  //    （消息表本身就是中文！），其余是 mock.ts / ManagersPanel / probe/*——**全在豁免表里**。
+  //    假阳性会让人习惯性无视这个闸门（劣币驱逐良币）⇒ 归一化成 `/` 再比。
+  const rel = relative(SRC, file).split("\\").join("/");
   if (rel.includes(".test.")) continue;
   if (EXEMPT_FILES.some((e) => rel.includes(e))) continue;
 

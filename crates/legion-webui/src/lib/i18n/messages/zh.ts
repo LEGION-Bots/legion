@@ -446,6 +446,15 @@ export const zh = {
       /** ⭐ 打星 —— 行尾的星标按钮（hover 才显，打上了就常亮） */
       star: "标记重要",
       unstar: "取消重要",
+      /**
+       * ⭐ 勾选圈的 aria-label（#14）。
+       *
+       * ⚠️ 原来写的是 `aria-label={item.content}` —— 读屏用户听到的只是任务内容，
+       * 不知道这是个**可以勾的按钮**，也不知道勾下去会发生什么。
+       * 文案要说出「动作」：能做什么，而不只是「这是什么」。
+       */
+      markDone: (name: string) => `标记完成：${name}`,
+      unmarkDone: (name: string) => `取消完成：${name}`,
     },
     /**
      * ⭐ 详情抽屉（v13）。
