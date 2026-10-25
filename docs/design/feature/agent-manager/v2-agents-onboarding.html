@@ -148,48 +148,65 @@ body{
 
 /* ══════════ ① 工牌墙 ══════════
    ⭐ 列表 = 一面墙。每张 mini 工牌是这个人的「样子」，不是一行字。
-   ⚠️ 尺寸算过：可用宽 872；4 列 ⇒ 每列 (872 - 3×14) / 4 ≈ 207。 */
-.wall{ display:grid; grid-template-columns:repeat(4, 1fr); gap:14px; align-content:start; }
+
+   ## ⚠️ 比例是**标准证件比例**（2026-10-25 煊：标准比例好看点）
+
+   竖版工牌 = CR80 证件尺寸 **54mm × 86mm** ⇒ 宽高比 **0.628**。
+   原来卡片是宽扁的（1.1 左右），看着不像工牌，像卡片。
+
+   尺寸算过：可用宽 1120 − 196(nav) − 52(padding) = 872
+   - **5 列**：每张 (872 − 4×10) / 5 = **166 宽**，高 166/0.628 = **265**
+   - body 高约 602 ⇒ 能放 **2 行**（10 个伙伴）
+   - 4 列的话是 209×333，只能放 1 行（4 个）—— 墙的实用性好过单张的大 */
+.wall{ display:grid; grid-template-columns:repeat(5, 1fr); gap:10px; align-content:start; }
 
 /* ⚠️ flex column + .bc-body{flex:1} —— 让 LEGION 色带**贴底**。
    不这么做的话，卡片被 grid 拉到等高时，多出来的空白会落在色带**下面**（很难看）。 */
+/* ⚠️ `aspect-ratio: 54 / 86` —— **比例由 CSS 锁死，不靠内容撑**。
+   靠内容撑的话，内容少了卡片就矮（实测 252 而不是 265，比例漂成 0.659）。 */
 .bcard{ position:relative; display:flex; flex-direction:column; border-radius:12px; overflow:hidden;
+        aspect-ratio: 54 / 86;
         background:var(--pane-2); border:1px solid var(--border); cursor:pointer; }
 .bcard:hover{ border-color:var(--accent-line); box-shadow:var(--shadow-card); transform:translateY(-1px); }
 
 /* 顶部（头像 + 名字） */
-.bc-top{ padding:16px 12px 11px; text-align:center;
+.bc-top{ padding:18px 10px 12px; text-align:center;
          background:linear-gradient(180deg, var(--accent-soft), transparent);
-         border-bottom:1px solid var(--border-soft); }
-.bc-av{ width:42px; height:42px; border-radius:50%; margin:0 auto 8px;
+         border-bottom:1px solid var(--border-soft); flex:0 0 auto; }
+.bc-av{ width:40px; height:40px; border-radius:50%; margin:0 auto 8px;
         display:flex; align-items:center; justify-content:center;
         font-size:17px; font-weight:600; color:var(--accent);
         background:var(--pane); border:1.5px solid var(--accent-line); }
-.bc-nick{ font-size:13px; font-weight:650; line-height:1.3; word-break:break-word; }
+.bc-nick{ font-size:12.5px; font-weight:650; line-height:1.3; word-break:break-word; }
 .bc-nick.empty{ color:var(--text-5); font-weight:400; font-style:italic; }
-.bc-id{ font-family:var(--font-mono); font-size:10.5px; color:var(--text-4); margin-top:2px; word-break:break-all; }
+.bc-id{ font-family:var(--font-mono); font-size:10px; color:var(--text-4); margin-top:2px; word-break:break-all; }
 
-/* 下半（个性） */
-.bc-body{ padding:9px 12px 11px; min-height:52px; flex:1; }
-.bc-k{ font-size:10px; color:var(--text-5); letter-spacing:.04em; }
-.bc-traits{ font-size:11.5px; line-height:1.5; margin-top:2px; word-break:break-word; }
-.bc-traits.empty{ color:var(--text-5); font-style:italic; }
+/* 下半：个性 / 评价 / 加入 —— 三行把标准比例的高度填满
+   （⚠️ 不填满的话下半会空一大块，煊就是看到这个说「太空」） */
+.bc-body{ padding:10px 11px; flex:1; display:flex; flex-direction:column; gap:7px; }
+.bc-row{ display:flex; flex-direction:column; gap:1px; }
+.bc-k{ font-size:9.5px; color:var(--text-5); letter-spacing:.04em; }
+.bc-v{ font-size:11px; line-height:1.45; word-break:break-word; }
+.bc-v.empty{ color:var(--text-5); font-style:italic; }
 
 /* 底部色带 */
 .bc-foot{ background:var(--accent); color:light-dark(#fff,#1a1206);
           font-size:8px; font-weight:700; letter-spacing:.22em; text-align:center; padding:4px 0; }
 
 /* ⭐ 悬停才出现的删除入口 —— 平时不占视觉 */
-.bc-del{ position:absolute; top:8px; right:8px; width:24px; height:24px; border-radius:50%;
+/* ⚠️ 用**垃圾桶图形**，不用「⋯」（2026-10-25 煊：这不是删除图标）。
+   ⚠️ 而且用**单色 SVG**（currentColor），不用 emoji。 */
+.bc-del{ position:absolute; top:7px; right:7px; width:24px; height:24px; border-radius:var(--r-sm);
          border:1px solid var(--border-strong); background:var(--pane-2); color:var(--text-3);
-         cursor:pointer; font-size:13px; line-height:1; display:flex; align-items:center; justify-content:center;
-         opacity:0; transition:opacity .12s ease; }
+         cursor:pointer; display:flex; align-items:center; justify-content:center;
+         opacity:0; transition:opacity .12s ease; padding:0; }
+.bc-del svg{ width:13px; height:13px; display:block; }
 .bcard:hover .bc-del{ opacity:1; }
 .bc-del:hover{ color:var(--danger); border-color:var(--danger-line); background:var(--danger-soft); }
 
 /* ⭐ 「新建」也占一格（跟着墙的节奏，而不是孤零零一个按钮） */
 .bcard.new{ display:flex; flex-direction:column; align-items:center; justify-content:center;
-            gap:8px; border-style:dashed; border-color:var(--border-strong); min-height:186px;
+            gap:7px; border-style:dashed; border-color:var(--border-strong);
             color:var(--text-3); background:none; }
 .bcard.new:hover{ color:var(--accent); border-color:var(--accent-line); background:var(--accent-soft); }
 .bcard.new .plus{ font-size:22px; font-weight:300; line-height:1; }
@@ -210,7 +227,7 @@ body{
 .doc{ flex:1; min-width:0; border:1px solid var(--border-strong); border-radius:6px;
       background:var(--pane-2); overflow:hidden; }
 
-.doc-head{ display:flex; align-items:flex-end; gap:12px; padding:13px 20px 10px;
+.doc-head{ display:flex; align-items:flex-end; gap:12px; padding:10px 20px 8px;
            border-bottom:2px solid var(--border-strong); }
 .doc-title{ font-size:19px; font-weight:700; letter-spacing:.12em; }
 .doc-sub{ font-size:11px; color:var(--text-4); letter-spacing:.06em; padding-bottom:3px; }
@@ -218,10 +235,10 @@ body{
 
 .doc-sec{ border-bottom:1px solid var(--border-soft); }
 .doc-sec:last-child{ border-bottom:0; }
-.doc-sec-h{ padding:9px 20px 0; font-size:10.5px; font-weight:700; letter-spacing:.1em; color:var(--accent); }
+.doc-sec-h{ padding:7px 20px 0; font-size:10.5px; font-weight:700; letter-spacing:.1em; color:var(--accent); }
 
 /* 表行：左栏标题 + 右栏内容（像真表格） */
-.row{ display:flex; align-items:flex-start; gap:14px; padding:7px 20px; }
+.row{ display:flex; align-items:flex-start; gap:14px; padding:5px 20px; }
 .row + .row{ border-top:1px dashed var(--border-soft); }
 .rk{ flex:0 0 72px; font-size:12px; color:var(--text-3); padding-top:7px; }
 .rk .req{ color:var(--accent); }
@@ -239,7 +256,7 @@ body{
 
 /* 四个轴：表格式（每轴一行，三态） */
 .axes{ display:flex; flex-direction:column; gap:1px; }
-.axis{ display:flex; align-items:center; gap:10px; padding:3px 0; }
+.axis{ display:flex; align-items:center; gap:10px; padding:2px 0; }
 .aname{ flex:0 0 52px; font-size:12px; color:var(--text-3); }
 .aopts{ display:flex; gap:5px; }
 .opt{ font:inherit; font-size:11.5px; padding:4px 12px; border-radius:999px; cursor:pointer;
@@ -249,23 +266,45 @@ body{
 .astate{ margin-left:8px; font-size:10.5px; color:var(--text-5); }
 .astate.set{ color:var(--accent); }
 
-/* 自定义 */
-.custom-row{ display:flex; align-items:center; gap:9px; }
-.custom-row .input{ width:150px; font-family:var(--font-sans); }
+/* 评价标签（2026-10-25 煊：改成用户自己加标签，最多 5 个，每个 ≤5 字） */
+.taglist{ display:flex; flex-wrap:wrap; gap:6px; }
+.taglist:empty{ display:none; }
+.taglist:not(:empty){ margin-bottom:6px; }
+
+.tag{ display:inline-flex; align-items:center; gap:5px; font-size:11.5px;
+      padding:3px 8px 3px 10px; border-radius:999px;
+      background:var(--accent-soft); border:1px solid var(--accent-line); color:var(--accent); }
+/* ⚠️ 删除用单色 SVG ×（不用 emoji） */
+.tag-x{ display:flex; align-items:center; justify-content:center; width:14px; height:14px;
+        padding:0; border:0; background:none; color:inherit; opacity:.6; cursor:pointer; border-radius:50%; }
+.tag-x:hover{ opacity:1; background:var(--accent-hi); }
+.tag-x svg{ width:8px; height:8px; display:block; }
+
+.tag-add{ display:flex; align-items:center; gap:8px; }
+.tag-add .input{ width:140px; font-family:var(--font-sans); }
 .count{ font-size:11px; color:var(--text-4); font-variant-numeric:tabular-nums; }
 .count.err{ color:var(--danger); }
-.count-err{ font-size:11px; color:var(--danger); margin-top:4px; }
+
+/* 「+」按钮 —— 加不了的时候是灰的（不是隐藏，用户要知道"能加，只是到上限了"） */
+.tag-btn{ width:26px; height:26px; flex:0 0 26px; border-radius:var(--r-sm); cursor:pointer;
+          border:1px solid var(--border-strong); background:var(--pane-2); color:var(--text-2);
+          font-size:15px; line-height:1; display:flex; align-items:center; justify-content:center; padding:0; }
+.tag-btn:hover:not(:disabled){ border-color:var(--accent-line); color:var(--accent); background:var(--accent-soft); }
+.tag-btn:disabled{ opacity:.4; cursor:not-allowed; }
 
 /* 签署栏 */
-.doc-foot{ display:flex; align-items:center; gap:14px; padding:12px 20px;
+.doc-foot{ display:flex; align-items:center; gap:14px; padding:9px 20px;
            border-top:2px solid var(--border-strong); background:var(--sunken); }
 .doc-note{ font-size:11px; color:var(--text-3); line-height:1.6; }
 .doc-sign{ margin-left:auto; font-size:11px; color:var(--text-4); text-align:right; line-height:1.6; }
 
 /* 右侧：工牌预览 */
+/* ⚠️ 大工牌也走**标准证件比例**：300 宽 ⇒ 300 / 0.628 = 478 高（煊：标准比例好看点）
+   内容 3 行（个性/评价/加入）刚好把版面填满，不会下半空一大块。 */
 .badge-col{ flex:0 0 300px; position:sticky; top:0; display:flex; flex-direction:column;
             align-items:center; gap:10px; padding-top:2px; perspective:900px; }
-.badge{ width:300px; border-radius:16px; overflow:hidden; position:relative;
+.badge{ width:300px; height:478px; display:flex; flex-direction:column;
+        border-radius:16px; overflow:hidden; position:relative;
         background:var(--pane-2); border:1px solid var(--border-strong); box-shadow:var(--shadow-card);
         transform:rotateX(var(--rx,0deg)) rotateY(var(--ry,0deg)); transform-style:preserve-3d;
         will-change:transform; transition:transform .45s cubic-bezier(.22,.61,.36,1), box-shadow .45s ease; }
@@ -276,18 +315,22 @@ body{
 .hole{ position:absolute; top:13px; left:50%; transform:translateX(-50%); width:44px; height:10px;
        border-radius:999px; background:var(--bg); border:1px solid var(--border-strong);
        box-shadow:inset 0 1px 3px rgba(0,0,0,.28); z-index:2; }
-.bf{ padding:28px 20px 16px; text-align:center;
-     background:linear-gradient(180deg, var(--accent-soft), transparent);
+/* ⚠️ 脸区 `flex:1` + 内容垂直居中 —— 实测原来脸 187 / 身 264，
+   身里内容只占 84px ⇒ **下半空 180px**（煊说的「太空」就是这个）。
+   让脸区吃掉多余空间，头像+名字垂直居中，才像真工牌（照片区占大半）。 */
+.bf{ padding:24px 20px; text-align:center; flex:1;
+     display:flex; flex-direction:column; align-items:center; justify-content:center;
+     background:linear-gradient(180deg, var(--accent-soft) 0%, transparent 85%);
      border-bottom:1px solid var(--border-soft); }
-.bav{ width:80px; height:80px; border-radius:50%; margin:0 auto 12px;
+.bav{ width:108px; height:108px; border-radius:50%; margin:0 auto 16px;
       display:flex; align-items:center; justify-content:center;
-      font-size:36px; font-weight:600; color:var(--accent);
+      font-size:42px; font-weight:600; color:var(--accent);
       background:var(--pane); border:2px solid var(--accent-line); }
-.bnick{ font-size:19px; font-weight:650; line-height:1.3; word-break:break-word; }
+.bnick{ font-size:21px; font-weight:650; line-height:1.3; word-break:break-word; }
 .bnick.empty{ color:var(--text-5); font-weight:400; font-style:italic; }
-.bid{ font-family:var(--font-mono); font-size:12px; color:var(--text-4); margin-top:5px; word-break:break-all; }
+.bid{ font-family:var(--font-mono); font-size:12.5px; color:var(--text-4); margin-top:6px; word-break:break-all; }
 .bid.empty{ color:var(--text-5); }
-.bb{ padding:14px 20px 15px; display:flex; flex-direction:column; gap:9px; }
+.bb{ padding:16px 20px 18px; display:flex; flex-direction:column; gap:11px; flex:0 0 auto; }
 .brow{ display:flex; gap:10px; font-size:13px; line-height:1.55; }
 .bk{ flex:0 0 32px; color:var(--text-4); }
 .bv{ flex:1; min-width:0; word-break:break-word; }
@@ -423,17 +466,24 @@ body{
                 </div>
               </div>
 
-              <!-- 三、补充 -->
+              <!-- 三、评价
+                   ⚠️ 从「补充 + 单个自定义标签」改成「评价 + 多个标签」（2026-10-25 煊）：
+                   一个小输入框表达不了「这个人给我什么感觉」，标签更合适。 -->
               <div class="doc-sec">
-                <div class="doc-sec-h">三 · 补充</div>
+                <div class="doc-sec-h">三 · 评价</div>
                 <div class="row">
-                  <div class="rk">再加一笔</div>
+                  <div class="rk">标签</div>
                   <div class="rv">
-                    <div class="custom-row">
-                      <input class="input sans" id="in-custom" placeholder="较真" autocomplete="off">
+                    <!-- 已加的标签 -->
+                    <div class="taglist" id="taglist"></div>
+
+                    <!-- 追加一个新标签 -->
+                    <div class="tag-add" id="tag-add">
+                      <input class="input sans" id="in-tag" placeholder="比如 记性好" autocomplete="off">
                       <span class="count" id="count">0 / 5</span>
+                      <button class="tag-btn" id="btn-add-tag" title="加一个标签">+</button>
                     </div>
-                    <div class="hint" id="custom-hint">预设覆盖不到的话，一句话补上。最多 5 个字。</div>
+                    <div class="hint" id="tag-hint">最多 5 个标签，每个不超过 5 个字。</div>
                   </div>
                 </div>
               </div>
@@ -466,9 +516,15 @@ body{
                     <span class="bk">个性</span>
                     <span class="bv empty" id="b-traits">未设定</span>
                   </div>
+                  <!-- ⭐ 评价：自己加的标签。煊说「工卡太空」⇒ 多一行把版面填满 -->
+                  <div class="brow">
+                    <span class="bk">评价</span>
+                    <span class="bv empty" id="b-tags">未填</span>
+                  </div>
+                  <!-- ⭐ 入职日期：真实工牌都有，也让版面不空 -->
                   <div class="brow">
                     <span class="bk">加入</span>
-                    <span class="bv">今天</span>
+                    <span class="bv" id="b-joined">今天</span>
                   </div>
                 </div>
                 <div class="bfoot">LEGION</div>
@@ -493,7 +549,10 @@ body{
 <!-- ══════════ 删除确认 ══════════ -->
 <div class="mscrim" id="m-del" hidden>
   <div class="modal">
-    <h2>让 <span id="del-name">—</span> 离开？</h2>
+    <h2>删除 <span id="del-name">—</span>？</h2>
+    <!-- ⚠️ 单位用 **MB**，不用字节（2026-10-25 煊：不要用字节单位，用 mb 更好）——
+         「69,952 字节」用户没法一眼判断大小；「0.07 MB」至少能比。
+         ⚠️ 但**不写磁盘路径**（技术细节不上 UI）。 -->
     <p>它会从伙伴列表里消失。它的全部记忆（<span id="del-size">—</span>）会一起离开。</p>
 
     <!-- ⭐ 不搞「输入 DELETE」那种英文，输入它自己的 id（本来就是用户取的） -->
@@ -503,8 +562,11 @@ body{
     <!-- ⭐ 明说可以反悔 —— 用户数据是用户资产。
          ⚠️ 但**不写路径**（2026-10-25 煊定：技术性 tips 不上 UI）——
          用户不需要知道东西被挪到磁盘哪儿去了，只需要知道「还能找回来」。 -->
+    <!-- ⚠️ 不用彩色 emoji（2026-10-25 煊：用了颜色文字）——
+         ✅ 这种 emoji 在深色主题下颜色会跳出来，跟界面其他部分不是一个调子。
+         要强调就用**字重**，不用颜色和图形。 -->
     <div class="safe-note">
-      ✅ <b>会进回收站</b>，之后还能找回来。
+      <b>不会真的删掉</b> —— 会进回收站，之后还能找回来。
     </div>
 
     <div class="modal-actions">
@@ -538,10 +600,13 @@ const AXES = [
 ];
 
 // 假数据（稿子演示用）—— 第三个故意没有个性，用来验「未设定不编默认值」
+// 假数据（稿子演示用）
+// ⚠️ 第三个故意没有个性 / 没有评价 —— 验「未设定时不编默认值」
+// ⚠️ size 用 **MB**（2026-10-25 煊：不要字节单位，用 MB 更好）
 let people = [
-  { id:'adai', nick:'阿呆', traits:['话少','主动','较真'], size:'—' },
-  { id:'er',   nick:'er',   traits:['严谨','冷静'],       size:'—' },
-  { id:'t1',   nick:'',     traits:[],                    size:'69,952 字节' },
+  { id:'adai', nick:'阿呆', traits:['话少','主动','较真'], tags:['记性好','爱较真'], joined:'10-24', size:'0.07 MB' },
+  { id:'er',   nick:'er',   traits:['严谨','冷静'],       tags:[],              joined:'10-20', size:'0.31 MB' },
+  { id:'t1',   nick:'',     traits:[],                    tags:[],              joined:'10-25', size:'0.07 MB' },
 ];
 
 const picked = Object.fromEntries(AXES.map(a => [a.key, null]));
@@ -556,17 +621,35 @@ function renderWall(){
     // ⚠️ 没昵称时**不重复**：大字已经是 id 了，小字就别再写一遍 id
     //（第一版出现过「t1 / t1」两行一模一样）
     const idLine = p.nick ? `<div class="bc-id">${p.id}</div>` : '';
+    const tags = p.tags && p.tags.length ? p.tags.join('、') : '未填';
     return `
       <div class="bcard" data-id="${p.id}">
-        <button class="bc-del" data-del="${p.id}" title="删除">⋯</button>
+        <button class="bc-del" data-del="${p.id}" title="删除这张工牌">
+          <!-- ⚠️ 单色 SVG 垃圾桶 —— 不用「⋯」（煊：这不是删除图标），也不用 emoji -->
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"
+               stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M2.5 4h11M6 2.5h4M4 4l.7 9.2a1 1 0 0 0 1 .8h4.6a1 1 0 0 0 1-.8L12 4"/>
+            <path d="M6.6 7v4M9.4 7v4"/>
+          </svg>
+        </button>
         <div class="bc-top">
           <div class="bc-av">${(nick[0] || '?').toUpperCase()}</div>
           <div class="bc-nick ${p.nick ? '' : 'empty'}">${nick}</div>
           ${idLine}
         </div>
         <div class="bc-body">
-          <div class="bc-k">个性</div>
-          <div class="bc-traits ${p.traits.length ? '' : 'empty'}">${traits}</div>
+          <div class="bc-row">
+            <div class="bc-k">个性</div>
+            <div class="bc-v ${p.traits.length ? '' : 'empty'}">${traits}</div>
+          </div>
+          <div class="bc-row">
+            <div class="bc-k">评价</div>
+            <div class="bc-v ${p.tags && p.tags.length ? '' : 'empty'}">${tags}</div>
+          </div>
+          <div class="bc-row">
+            <div class="bc-k">加入</div>
+            <div class="bc-v">${p.joined || '今天'}</div>
+          </div>
         </div>
         <div class="bc-foot">LEGION</div>
       </div>`;
@@ -626,14 +709,13 @@ function renderAxes(){
 }
 
 /* ══════════ 工牌 ══════════ */
+/** 四个轴选出来的标签（**不含**「评价」里自己加的 —— 那是另一栏） */
 function pickedTraits(){
   const out = [];
   for (const ax of AXES){
     const s = picked[ax.key];
     if (s) out.push(ax[s].label);
   }
-  const c = document.getElementById('in-custom').value.trim();
-  if (c) out.push(c);
   return out;
 }
 
@@ -656,6 +738,11 @@ function updateBadge(){
   const tEl = document.getElementById('b-traits');
   if (traits.length){ tEl.textContent = traits.join('、'); tEl.classList.remove('empty'); }
   else { tEl.textContent = '未设定'; tEl.classList.add('empty'); }
+
+  // 评价（自己加的标签）
+  const gEl = document.getElementById('b-tags');
+  if (tags.length){ gEl.textContent = tags.join('、'); gEl.classList.remove('empty'); }
+  else { gEl.textContent = '未填'; gEl.classList.add('empty'); }
 }
 
 /* ══════════ 3D 倾斜 ══════════ */
@@ -713,24 +800,75 @@ function validateId(){
   return ok;
 }
 
-/* ══════════ 自定义长度（⚠️ 不预截断）══════════ */
-const customInput = document.getElementById('in-custom');
-const countEl = document.getElementById('count');
-const customHint = document.getElementById('custom-hint');
-const CUSTOM_MAX = 5;
+/* ══════════ 评价标签（2026-10-25 煊：用户自己加，最多 5 个，每个 ≤5 字）══════════ */
+const CUSTOM_MAX = 5;   // 单个标签的字数上限
+const TAG_MAX = 5;      // 标签个数上限
 
-function checkCustom(){
-  const n = [...customInput.value].length;
+let tags = [];          // ⭐ 已加的标签
+
+const tagList   = document.getElementById('taglist');
+const tagInput  = document.getElementById('in-tag');
+const countEl   = document.getElementById('count');
+const tagHint   = document.getElementById('tag-hint');
+const btnAddTag = document.getElementById('btn-add-tag');
+
+/** ⚠️ 单色 SVG ×（不用 emoji，也不用「×」字符 —— 字符在不同字体下大小不一） */
+const X_SVG = `<svg viewBox="0 0 8 8" fill="none" stroke="currentColor" stroke-width="1.6"
+  stroke-linecap="round" aria-hidden="true"><path d="M1.5 1.5l5 5M6.5 1.5l-5 5"/></svg>`;
+
+function renderTags(){
+  tagList.innerHTML = tags.map((t, i) => `
+    <span class="tag">${t}<button class="tag-x" data-rm="${i}" title="去掉这个">${X_SVG}</button></span>
+  `).join('');
+  tagList.querySelectorAll('[data-rm]').forEach(b => {
+    b.onclick = () => { tags.splice(+b.dataset.rm, 1); renderTags(); checkTag(); updateBadge(); };
+  });
+}
+
+/**
+ * 校验**待添加**的那个标签。
+ * ⚠️ **不预截断**（煊：哪有输完帮用户截断的）—— 用户打第 6 个字就该看到那个字，
+ * 同时看到计数器变红，他自己删。
+ */
+function checkTag(){
+  const n = [...tagInput.value].length;
   const over = n > CUSTOM_MAX;
+  const full = tags.length >= TAG_MAX;
+
   countEl.textContent = `${n} / ${CUSTOM_MAX}`;
   countEl.classList.toggle('err', over);
-  // ⭐ 不吞用户的字 —— 只是告诉他超了
-  customHint.className = 'hint' + (over ? ' err' : '');
-  customHint.textContent = over
-    ? `超了 ${n - CUSTOM_MAX} 个字，删掉几个`
-    : '预设覆盖不到的话，一句话补上。最多 5 个字。';
-  return !over;
+
+  // 「+」按钮：满了 / 空的 / 超长 → 都禁用（但**不隐藏**，用户要知道"能加，只是到上限了"）
+  btnAddTag.disabled = full || n === 0 || over;
+
+  if (full){
+    tagHint.className = 'hint';
+    tagHint.textContent = `已经 ${TAG_MAX} 个了 —— 想去掉哪个就点它右边的 ×`;
+  } else if (over){
+    tagHint.className = 'hint err';
+    tagHint.textContent = `超了 ${n - CUSTOM_MAX} 个字，删掉几个`;
+  } else {
+    tagHint.className = 'hint';
+    tagHint.textContent = `还可以加 ${TAG_MAX - tags.length} 个，每个不超过 ${CUSTOM_MAX} 个字。`;
+  }
+  return !over && !full && n > 0;
 }
+
+function addTag(){
+  if (!checkTag()) return;
+  const t = tagInput.value.trim();
+  if (!t) return;
+  if (tags.includes(t)){ tagInput.value = ''; checkTag(); return; }  // 去重，静默
+  tags.push(t);
+  tagInput.value = '';
+  renderTags(); checkTag(); updateBadge();
+  tagInput.focus();
+}
+
+btnAddTag.onclick = addTag;
+tagInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter'){ e.preventDefault(); addTag(); }
+});
 
 /* ══════════ 视图切换 ══════════ */
 const viewList = document.getElementById('view-list');
@@ -741,7 +879,7 @@ function showCreate(){
   viewCreate.hidden = false;
   document.getElementById('doc-no').textContent =
     'No. ' + new Date().toISOString().slice(0,10).replace(/-/g,'') + '-01';
-  validateId(); checkCustom(); updateBadge();
+  validateId(); renderTags(); checkTag(); updateBadge();
   idInput.focus();
   refreshSubmit();
 }
@@ -749,13 +887,13 @@ function showList(){
   viewList.hidden = false;
   viewCreate.hidden = true;
   idInput.value = ''; document.getElementById('in-nick').value = '';
-  document.getElementById('in-custom').value = '';
+  tagInput.value = ''; tags = [];
   for (const k of Object.keys(picked)) picked[k] = null;
-  renderAxes(); updateBadge(); checkCustom();
+  renderAxes(); renderTags(); updateBadge(); checkTag();
 }
 
 function refreshSubmit(){
-  btnSubmit.disabled = !(idInput.value.trim() && validateId() && checkCustom());
+  btnSubmit.disabled = !(idInput.value.trim() && validateId());
 }
 
 document.getElementById('btn-new').onclick = showCreate;
@@ -772,7 +910,7 @@ function openDelete(id){
   deletingId = id;
   const p = people.find(x => x.id === id);
   document.getElementById('del-name').textContent = p.nick || p.id;
-  document.getElementById('del-size').textContent = p.size === '—' ? '还没有记忆' : p.size;
+  document.getElementById('del-size').textContent = p.size;
   delConfirm.value = '';
   delOk.disabled = true;
   mDel.hidden = false;
@@ -800,7 +938,8 @@ btnSubmit.onclick = () => {
   document.getElementById('sub-who').textContent =
     `id：${id}\n` +
     (nick ? `昵称：${nick}\n` : '') +
-    (traits.length ? `个性底色：${traits.join('、')}` : '个性底色：（未设定）');
+    (traits.length ? `个性底色：${traits.join('、')}\n` : '个性底色：（未设定）\n') +
+    (tags.length ? `评价：${tags.join('、')}` : '评价：（未填）');
   mSubmit.hidden = false;
 };
 
@@ -808,7 +947,7 @@ document.getElementById('sub-cancel').onclick = () => { mSubmit.hidden = true; }
 document.getElementById('sub-ok').onclick = () => {
   const id = idInput.value.trim();
   const nick = document.getElementById('in-nick').value.trim();
-  people.push({ id, nick, traits: pickedTraits(), size: '—' });
+  people.push({ id, nick, traits: pickedTraits(), tags: [...tags], joined: '今天', size: '0.01 MB' });
   mSubmit.hidden = true;
   showList();
   renderWall();
@@ -817,13 +956,14 @@ document.getElementById('sub-ok').onclick = () => {
 /* ══════════ 绑定 ══════════ */
 idInput.addEventListener('input', () => { refreshSubmit(); updateBadge(); });
 document.getElementById('in-nick').addEventListener('input', updateBadge);
-customInput.addEventListener('input', () => { refreshSubmit(); updateBadge(); });
+tagInput.addEventListener('input', () => { checkTag(); updateBadge(); });
 
 /* 初始 */
 renderWall();
 renderAxes();
+renderTags();
 updateBadge();
-checkCustom();
+checkTag();
 </script>
 </body>
 </html>
