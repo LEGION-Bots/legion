@@ -252,28 +252,64 @@ body{
 .ag-count.err{ color:var(--danger); }
 
 /* ══════════ 左右分栏：左表单 / 右工牌 ══════════ */
-.ag-split{ display:flex; gap:32px; align-items:flex-start; }
-.ag-form{ flex:1; min-width:0; max-width:560px; display:flex; flex-direction:column; gap:18px; }
+/* ⚠️ 尺寸是算过的：sheet 1120 - nav 196 - padding 52 = 872 可用；
+   表单 500 + gap 28 + 工牌 300 = 828，留 44 余量。
+   改任何一边都要重算，否则会挤（挤的时候 flex 会压表单，输入框先变形）。 */
+.ag-split{ display:flex; gap:28px; align-items:flex-start; }
+.ag-form{ flex:1; min-width:0; display:flex; flex-direction:column; gap:18px; }
 
 /* ⭐ 右侧工牌列：sticky 跟着滚，永远看得见 */
 .ag-badge-col{
-  flex:0 0 224px; position:sticky; top:0;
-  display:flex; flex-direction:column; align-items:center; gap:10px;
+  flex:0 0 300px; position:sticky; top:0;
+  display:flex; flex-direction:column; align-items:center; gap:12px;
   padding-top:2px;
+  /* 3D 透视要放在父层 —— 放在卡片自己身上不会生效
+     （perspective 只对**子元素**的 3D 变换起作用） */
+  perspective:900px;
 }
 
 /* ⭐ 工牌本体 —— 模仿真实员工证件：竖版卡片 + 顶部挂绳孔 + 底部色带 */
 .ag-badge{
-  width:224px; border-radius:14px; overflow:hidden; position:relative;
+  width:300px; border-radius:16px; overflow:hidden; position:relative;
   background:var(--pane-2);
   border:1px solid var(--border-strong);
   box-shadow:var(--shadow-card);
+
+  /* ⭐ 3D 倾斜：默认回正，鼠标移动时由 JS 改 --rx / --ry */
+  transform: rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg));
+  transform-style: preserve-3d;
+  will-change: transform;
+  /* 只有回正时需要过渡（鼠标移动中要跟手，不能有延迟） */
+  transition: transform .45s cubic-bezier(.22,.61,.36,1), box-shadow .45s ease;
+}
+/* 鼠标进入后关掉过渡 —— 否则每次 mousemove 都在追一个 0.45s 的动画，会有橡皮筋感 */
+.ag-badge.tilting{
+  transition: transform .06s linear, box-shadow .2s ease;
+  box-shadow:var(--shadow-pop);
+}
+
+/* 高光：跟着倾斜角度移动，让 3D 感更真 */
+.ag-badge-shine{
+  position:absolute; inset:0; pointer-events:none; z-index:3;
+  background: radial-gradient(
+    420px circle at var(--mx, 50%) var(--my, 0%),
+    rgba(255,255,255,.16),
+    transparent 55%
+  );
+  opacity:0; transition:opacity .3s ease;
+}
+.ag-badge.tilting .ag-badge-shine{ opacity:1; }
+
+/* ⚠️ 尊重「减少动效」偏好 —— 这是无障碍硬要求，不是可选项 */
+@media (prefers-reduced-motion: reduce){
+  .ag-badge{ transform:none !important; transition:none !important; }
+  .ag-badge-shine{ display:none; }
 }
 
 /* 挂绳孔：工牌最标志性的特征 —— 顶部一个细长圆角凹槽，看起来是"打穿"的 */
 .ag-badge-hole{
-  position:absolute; top:10px; left:50%; transform:translateX(-50%);
-  width:34px; height:8px; border-radius:999px;
+  position:absolute; top:13px; left:50%; transform:translateX(-50%);
+  width:44px; height:10px; border-radius:999px;
   background:var(--bg);
   border:1px solid var(--border-strong);
   box-shadow:inset 0 1px 3px rgba(0,0,0,.28);
@@ -282,40 +318,40 @@ body{
 
 /* 上半：头像 + 昵称 + id */
 .ag-badge-face{
-  padding:26px 16px 14px; text-align:center;
+  padding:34px 20px 20px; text-align:center;
   background:linear-gradient(180deg, var(--accent-soft), transparent);
   border-bottom:1px solid var(--border-soft);
 }
 .ag-badge-avatar{
-  width:66px; height:66px; border-radius:50%; margin:0 auto 10px;
+  width:88px; height:88px; border-radius:50%; margin:0 auto 14px;
   display:flex; align-items:center; justify-content:center;
-  font-size:26px; font-weight:600; color:var(--accent);
+  font-size:36px; font-weight:600; color:var(--accent);
   background:var(--pane); border:2px solid var(--accent-line);
   box-shadow:0 2px 8px rgba(0,0,0,.08);
   transition:none;
 }
 .ag-badge-nick{
-  font-size:15px; font-weight:650; letter-spacing:-.01em; line-height:1.3;
+  font-size:19px; font-weight:650; letter-spacing:-.01em; line-height:1.3;
   word-break:break-word;
 }
 .ag-badge-nick.empty{ color:var(--text-5); font-weight:400; font-style:italic; }
 .ag-badge-id{
-  font-family:var(--mono); font-size:11px; color:var(--text-4); margin-top:3px;
+  font-family:var(--mono); font-size:12px; color:var(--text-4); margin-top:5px;
   word-break:break-all;
 }
 
 /* 下半：属性表 */
-.ag-badge-body{ padding:12px 16px 14px; display:flex; flex-direction:column; gap:8px; }
-.ag-badge-row{ display:flex; gap:8px; font-size:11.5px; line-height:1.55; }
-.ag-badge-k{ flex:0 0 28px; color:var(--text-4); }
+.ag-badge-body{ padding:16px 20px 18px; display:flex; flex-direction:column; gap:11px; }
+.ag-badge-row{ display:flex; gap:10px; font-size:13px; line-height:1.55; }
+.ag-badge-k{ flex:0 0 32px; color:var(--text-4); }
 .ag-badge-v{ flex:1; min-width:0; color:var(--text-1); word-break:break-word; }
 .ag-badge-v.empty{ color:var(--text-5); }
 
 /* 底部色带（像真工牌上的公司标识条） */
 .ag-badge-foot{
   background:var(--accent); color:light-dark(#fff,#1a1206);
-  font-size:9px; font-weight:700; letter-spacing:.22em;
-  text-align:center; padding:5px 0;
+  font-size:10px; font-weight:700; letter-spacing:.26em;
+  text-align:center; padding:7px 0;
 }
 
 .ag-badge-caption{
@@ -506,6 +542,7 @@ body{
           <!-- ⭐ 右侧：工牌（实时反映左边填的内容） -->
           <aside class="ag-badge-col">
             <div class="ag-badge" id="badge">
+              <div class="ag-badge-shine"></div>
               <div class="ag-badge-hole"></div>
               <div class="ag-badge-face">
                 <div class="ag-badge-avatar" id="badge-avatar">?</div>
@@ -776,6 +813,48 @@ document.getElementById('modal-ok').onclick = () => {
 idInput.addEventListener('input', () => { btnCreate.disabled = !validateId(); updateBadge(); });
 document.getElementById('in-nick').addEventListener('input', updateBadge);
 customInput.addEventListener('input', () => { updateCount(); updateBadge(); });
+
+/* ══════════ 3D 倾斜（鼠标跟随）══════════ */
+/* ⭐ 为什么用 CSS 变量而不是直接设 style.transform：
+   保留「默认回正」是一个纯 CSS 状态（--rx/--ry 不设就是 0），
+   JS 只管写入变量，不负责"恢复"—— 少一处状态就少一处忘掉恢复的 bug。 */
+(() => {
+  const badge = document.getElementById('badge');
+  if (!badge) return;
+
+  // 无障碍：用户要求减少动效时，完全不接管
+  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)');
+  if (reduce.matches) return;
+
+  const MAX = 12;   // 最大倾斜角（度）—— 超过 15 会有"果冻感"，失真
+
+  function onMove(e){
+    const r = badge.getBoundingClientRect();
+    // 归一化到 -1..1（0 = 正中）
+    const px = (e.clientX - r.left) / r.width;
+    const py = (e.clientY - r.top) / r.height;
+
+    // 鼠标在右边 → 卡片右边被"压下去" → rotateY 为正
+    const ry = (px - 0.5) * 2 * MAX;
+    // 鼠标在上边 → 卡片上边翘起 → rotateX 为负（屏幕坐标 y 向下）
+    const rx = -(py - 0.5) * 2 * MAX;
+
+    badge.style.setProperty('--rx', rx.toFixed(2) + 'deg');
+    badge.style.setProperty('--ry', ry.toFixed(2) + 'deg');
+    // 高光跟着鼠标位置
+    badge.style.setProperty('--mx', (px * 100).toFixed(1) + '%');
+    badge.style.setProperty('--my', (py * 100).toFixed(1) + '%');
+  }
+
+  badge.addEventListener('mouseenter', () => badge.classList.add('tilting'));
+  badge.addEventListener('mousemove', onMove);
+  badge.addEventListener('mouseleave', () => {
+    badge.classList.remove('tilting');
+    // 回正：清空变量 ⇒ CSS 的默认值 0deg 生效，过渡负责动画
+    badge.style.removeProperty('--rx');
+    badge.style.removeProperty('--ry');
+  });
+})();
 
 /* 初始 */
 renderAxes();
