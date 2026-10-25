@@ -1,0 +1,706 @@
+<!DOCTYPE html>
+<!--
+  ════════════════ legion UI · feature/agent-manager · v1 ════════════════
+  设置面板 · 第四节「伙伴」—— 列出 agent + 创建 agent（含人格标签）
+
+  ## 这版要过什么
+
+  1. **「伙伴」放 settings 左 nav 哪一组** —— 本稿：新建一组放在「账户」下面
+     （理由：伙伴是「我身边有谁」，跟「我是谁」挨着最自然）
+  2. **列表长什么样** —— 数据来自真扫 `~/.legion/profiles/`，不是夹具
+  3. ⭐ **创建表单**：id + 4 个对立轴 + 1 个自定义标签
+  4. ⭐ **「创建后不可改」怎么表达** —— 这是本稿最要紧的一屏
+
+  ## 怎么试
+
+  - 左 nav 点「伙伴」→ 看列表
+  - 点右上「+ 新建伙伴」→ 进创建表单
+  - 在表单里：改 id（试试中文 / 大写 / 保留字 con）、点四个轴、填自定义标签
+  - ⭐ 看右下「它会收到什么」—— **实时显示拼出来的 system prompt**
+  - 点「创建」→ 看二次确认（不可撤销警告）
+
+  ## ⚠️ 设计上的三个判断（要看，别只看样子）
+
+  ### ① 轴是「三态」，不是「二选一」
+  每个轴有：左端 / **不选** / 右端。**默认全不选。**
+  「不选」= 没有先验设定，全靠 SELF 长 —— 这是有意义的选项，不是「漏填」。
+  ⇒ 所以 UI 上不能做成必选的 radio，要能取消。
+
+  ### ② 标签写「底色」，不写「你的性格是」
+  system prompt 里最终是：「你的个性底色：冷静、严谨、话少」。
+  ⚠️ **底色 ≠ 当前结论** —— ides-gnm 有 SELF.md 自画像机制，会从经历里
+  提炼「你是谁」并不断演化。用「底色」措辞，SELF 后来长出「你其实话不少」
+  时不打架，反而像人物弧光。**两张纸（出生纸 / 自画像）都可以是真的。**
+
+  ### ③ 老 profile 没有标签 ⇒ 显示「未设定」，不编
+  磁盘上现有的 t1 / t2 是 `legion.toml` 出现之前建的，没有标签。
+  ⚠️ **绝不为了好看给它们编一组默认标签** —— 那等于平台替它决定「你是谁」。
+
+  ## 本稿不做的（issue #50 已定）
+
+  - ⛔ 改 id（id = 目录名，已进记忆 ⇒ 永久不做）
+  - ⛔ 改标签（煊定：创建后不可改）
+  - ⛔ 启停 / 删除（语义未定；删除删的是人格不是配置）
+  - ⛔ 走 manager（SettingsPanel 现在直接 ipc.call，是既有问题，另开 issue）
+
+  ## 底子
+  token 抄自 `crates/legion-webui/src/app.css`（单一事实源），
+  视觉语言沿用 `docs/design/main/v7-settings-panel.html`（1120×720 覆盖层）。
+  类名统一 `ag-` 前缀，避免跟 v6/v7 的类撞（v7 踩过 `.row` 撞名）。
+-->
+
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>legion UI · feature/agent-manager · v1 · 设置「伙伴」+ 创建 agent</title>
+<style>
+/* ══════════ token —— 抄自 crates/legion-webui/src/app.css ══════════ */
+:root{
+  color-scheme: light dark;
+  --bg:        light-dark(#e6e6ea, #08080a);
+  --sunken-2:  light-dark(#ebebee, #0d0d11);
+  --sunken:    light-dark(#f0f0f3, #101015);
+  --app-bg:    light-dark(#f4f4f7, #0f0f13);
+  --pane:      light-dark(#f9f9fb, #14141a);
+  --pane-2:    light-dark(#ffffff, #1c1c23);
+  --hover:     light-dark(#eef0f4, #23232b);
+  --border-soft:   light-dark(#ededf0, #202027);
+  --border:        light-dark(#e2e2e7, #232329);
+  --border-strong: light-dark(#d4d4da, #2a2a33);
+  --border-hi:     light-dark(#b8b8c2, #3a3a45);
+  --text-1: light-dark(#16161c, #e6e6ec);
+  --text-2: light-dark(#4a4a55, #a5a5b1);
+  --text-3: light-dark(#6b6b75, #8f8f99);
+  --text-4: light-dark(#8a8a94, #6b6b75);
+  --text-5: light-dark(#a8a8b2, #4d4d57);
+  --accent:      light-dark(#9c6400, #f5a524);
+  --accent-soft: light-dark(rgba(156,100,0,.12), rgba(245,165,36,.14));
+  --accent-hi:   light-dark(rgba(156,100,0,.2),  rgba(245,165,36,.18));
+  --accent-line: light-dark(rgba(156,100,0,.45), rgba(245,165,36,.45));
+  --ok:     light-dark(#1e7a44, #6fae86);
+  --danger: light-dark(#c0392b, #e06c75);
+  --danger-soft: light-dark(rgba(192,57,43,.10), rgba(224,108,117,.12));
+  --info:   light-dark(#1a6f9c, #8fc6e0);
+  --shadow-card: light-dark(0 12px 32px rgba(0,0,0,.10), 0 18px 48px rgba(0,0,0,.45));
+  --shadow-pop:  light-dark(0 10px 28px rgba(0,0,0,.18), 0 10px 28px rgba(0,0,0,.55));
+  --r-win:14px; --r-pane:12px; --r-item:10px; --r-sm:8px;
+  --font-sans:-apple-system,BlinkMacSystemFont,"PingFang SC","Helvetica Neue",Arial,sans-serif;
+  --fs-base:13px;
+  --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{
+  font-family:var(--font-sans); font-size:var(--fs-base); color:var(--text-1);
+  background:
+    radial-gradient(900px 500px at 20% 0%, var(--accent-soft), transparent 70%),
+    var(--bg);
+  display:flex; align-items:center; justify-content:center; padding:24px;
+}
+
+/* ══════════ 覆盖层容器（v7 定稿：1120×720，不按内容自适应）══════════ */
+.ag-scrim{ position:fixed; inset:0; background:rgba(0,0,0,.42); backdrop-filter:blur(4px); display:flex; align-items:center; justify-content:center; }
+.ag-sheet{
+  width:1120px; height:720px; border-radius:var(--r-win);
+  background:var(--pane); border:1px solid var(--border);
+  box-shadow:var(--shadow-card); display:flex; overflow:hidden;
+}
+
+/* ══════════ 左侧 nav ══════════ */
+.ag-nav{
+  width:196px; flex:0 0 196px; background:var(--sunken); border-right:1px solid var(--border-soft);
+  padding:14px 10px; display:flex; flex-direction:column; gap:1px; overflow-y:auto;
+}
+.ag-nav-grp{ font-size:11px; font-weight:600; color:var(--text-4); letter-spacing:.06em; padding:14px 10px 6px; }
+.ag-nav-grp:first-child{ padding-top:2px; }
+.ag-nav-item{
+  display:flex; align-items:center; gap:8px; width:100%; text-align:left;
+  background:none; border:0; font:inherit; color:var(--text-2);
+  padding:7px 10px; border-radius:var(--r-sm); cursor:pointer;
+}
+.ag-nav-item:hover{ background:var(--hover); color:var(--text-1); }
+.ag-nav-item.on{ background:var(--accent-soft); color:var(--accent); font-weight:600; }
+.ag-nav-item.dim{ color:var(--text-5); cursor:default; }
+.ag-nav-item.dim:hover{ background:none; color:var(--text-5); }
+.ag-nav-count{ margin-left:auto; font-size:11px; color:var(--text-4); font-variant-numeric:tabular-nums; }
+.ag-nav-item.on .ag-nav-count{ color:var(--accent); }
+
+/* ══════════ 右侧主区 ══════════ */
+/* ⚠️ min-height:0 是必须的 —— flex item 默认 min-height:auto，
+   内容一多就把容器撑开，导致里面的 overflow-y:auto **静默失效**
+   （本稿第一版就踩了：.ag-body 撑到 901px，超出 sheet 的 720px，预览区被截断） */
+.ag-main{ flex:1; min-width:0; min-height:0; display:flex; flex-direction:column; background:var(--pane); }
+
+.ag-head{
+  display:flex; align-items:center; gap:12px; padding:18px 26px 14px;
+  border-bottom:1px solid var(--border-soft); flex:0 0 auto;
+}
+.ag-head h1{ font-size:16px; font-weight:650; margin:0; letter-spacing:-.01em; }
+.ag-head .sub{ font-size:12px; color:var(--text-3); }
+.ag-head-actions{ margin-left:auto; display:flex; gap:8px; }
+
+.ag-btn{
+  font:inherit; padding:7px 14px; border-radius:var(--r-sm); cursor:pointer;
+  border:1px solid var(--border-strong); background:var(--pane-2); color:var(--text-1);
+}
+.ag-btn:hover{ background:var(--hover); border-color:var(--border-hi); }
+.ag-btn.primary{ background:var(--accent); border-color:var(--accent); color:light-dark(#fff,#1a1206); font-weight:600; }
+.ag-btn.primary:hover{ filter:brightness(1.06); }
+.ag-btn.primary:disabled{ opacity:.45; cursor:not-allowed; filter:none; }
+.ag-btn.ghost{ background:none; border-color:transparent; color:var(--text-2); }
+.ag-btn.ghost:hover{ background:var(--hover); color:var(--text-1); }
+.ag-btn.danger{ color:var(--danger); border-color:var(--danger-soft); background:var(--danger-soft); }
+
+/* ⚠️ 两级 flex 都要 min-height:0 —— 只给 .ag-main 加不够！
+   链条是 .ag-main(flex column) → .ag-view(flex item) → .ag-body(flex:1 + overflow)。
+   中间那层 .ag-view 不设 min-height:0，它就会先被内容撑到 947px，
+   底下 .ag-body 的 overflow-y:auto 依然是死的。
+   ⭐ 判据：flex 里要滚动的那个，**从它往上每一层 flex item 都要 min-height:0**。 */
+.ag-view{ flex:1; min-height:0; display:flex; flex-direction:column; }
+.ag-view[hidden]{ display:none; }
+.ag-body{ flex:1; min-height:0; overflow-y:auto; padding:16px 26px 18px; }
+
+/* ══════════ 列表 ══════════ */
+.ag-root-hint{
+  font-size:11px; color:var(--text-4); margin:-4px 0 14px;
+  display:flex; align-items:center; gap:6px;
+}
+.ag-root-hint code{ font-family:var(--mono); font-size:11px; color:var(--text-3); }
+
+.ag-cards{ display:flex; flex-direction:column; gap:10px; }
+.ag-card{
+  display:flex; align-items:center; gap:14px; padding:14px 16px;
+  border:1px solid var(--border); border-radius:var(--r-item);
+  background:var(--pane-2); cursor:pointer;
+}
+.ag-card:hover{ border-color:var(--border-hi); }
+.ag-avatar{
+  width:38px; height:38px; flex:0 0 38px; border-radius:50%;
+  display:flex; align-items:center; justify-content:center;
+  font-size:15px; font-weight:600; color:var(--accent);
+  background:var(--accent-soft); border:1px solid var(--accent-line);
+}
+.ag-card-main{ min-width:0; flex:1; }
+.ag-card-name{ font-size:14px; font-weight:600; display:flex; align-items:center; gap:8px; }
+.ag-card-id{ font-family:var(--mono); font-size:11px; color:var(--text-4); }
+.ag-card-meta{ font-size:12px; color:var(--text-3); margin-top:3px; display:flex; gap:12px; flex-wrap:wrap; }
+
+.ag-tags{ display:flex; gap:5px; flex-wrap:wrap; margin-top:7px; }
+.ag-tag{
+  font-size:11px; padding:2px 8px; border-radius:999px;
+  background:var(--sunken); border:1px solid var(--border); color:var(--text-2);
+}
+.ag-tag.none{ color:var(--text-5); border-style:dashed; background:none; }
+.ag-tag.custom{ border-color:var(--accent-line); color:var(--accent); background:var(--accent-soft); }
+
+.ag-state{
+  font-size:11px; padding:2px 8px; border-radius:999px; white-space:nowrap;
+  border:1px solid var(--border); color:var(--text-3);
+}
+.ag-state.empty{ color:var(--text-4); border-style:dashed; }
+.ag-state.ok{ color:var(--ok); border-color:light-dark(rgba(30,122,68,.3), rgba(111,174,134,.3)); }
+
+/* ══════════ 创建表单 ══════════ */
+.ag-form{ max-width:660px; display:flex; flex-direction:column; gap:18px; }
+
+.ag-sec-title{ font-size:12px; font-weight:650; color:var(--text-2); letter-spacing:.02em; margin-bottom:4px; }
+.ag-sec-desc{ font-size:12px; color:var(--text-3); margin-bottom:9px; line-height:1.6; }
+
+.ag-field{ display:flex; flex-direction:column; gap:7px; }
+.ag-label{ font-size:12px; font-weight:600; color:var(--text-2); }
+.ag-input{
+  font:inherit; font-family:var(--mono); font-size:13px;
+  padding:9px 12px; border-radius:var(--r-sm);
+  border:1px solid var(--border-strong); background:var(--pane-2); color:var(--text-1);
+  width:220px;
+}
+.ag-input:focus{ outline:none; border-color:var(--accent); box-shadow:0 0 0 3px var(--accent-soft); }
+.ag-input.bad{ border-color:var(--danger); box-shadow:0 0 0 3px var(--danger-soft); }
+.ag-hint{ font-size:11px; color:var(--text-4); }
+.ag-hint.err{ color:var(--danger); }
+.ag-hint.ok{ color:var(--ok); }
+
+/* 维度轴 */
+.ag-axes{ display:flex; flex-direction:column; gap:2px; }
+.ag-axis{
+  display:flex; align-items:center; gap:12px; padding:6px 12px;
+  border-radius:var(--r-sm); border:1px solid transparent;
+}
+.ag-axis:hover{ background:var(--sunken); }
+.ag-axis-name{ width:56px; flex:0 0 56px; font-size:12px; color:var(--text-3); }
+.ag-axis-opts{ display:flex; gap:6px; }
+.ag-opt{
+  font:inherit; font-size:12px; padding:5px 14px; border-radius:999px; cursor:pointer;
+  border:1px solid var(--border-strong); background:var(--pane-2); color:var(--text-2);
+  transition:none;
+}
+.ag-opt:hover{ border-color:var(--border-hi); color:var(--text-1); }
+.ag-opt.on{ background:var(--accent-soft); border-color:var(--accent); color:var(--accent); font-weight:600; }
+/* 紧跟选项 —— 不 margin-left:auto（那会拉开一大片空白，读起来像是另一列） */
+.ag-axis-state{ margin-left:10px; font-size:11px; color:var(--text-5); }
+.ag-axis-state.set{ color:var(--accent); }
+
+/* 自定义标签 */
+.ag-custom-row{ display:flex; align-items:center; gap:10px; }
+.ag-custom-input{
+  font:inherit; font-size:13px; padding:7px 12px; width:160px;
+  border-radius:var(--r-sm); border:1px solid var(--border-strong);
+  background:var(--pane-2); color:var(--text-1);
+}
+.ag-custom-input:focus{ outline:none; border-color:var(--accent); box-shadow:0 0 0 3px var(--accent-soft); }
+.ag-count{ font-size:11px; color:var(--text-4); font-variant-numeric:tabular-nums; }
+.ag-count.err{ color:var(--danger); }
+
+/* ⭐ 固定底栏：预览 + 警告 + 按钮 */
+.ag-dock{
+  flex:0 0 auto; display:flex; gap:16px; align-items:stretch;
+  padding:14px 26px 16px; border-top:1px solid var(--border-soft);
+  background:var(--pane);
+}
+.ag-dock-preview{ flex:1; min-width:0; display:flex; flex-direction:column; gap:6px; }
+.ag-dock-side{ flex:0 0 300px; display:flex; flex-direction:column; gap:10px; }
+.ag-dock-note{ font-size:11px; color:var(--text-4); line-height:1.6; }
+
+/* ⭐ 预览：它会收到什么 */
+.ag-preview{
+  border:1px solid var(--accent-line); border-radius:var(--r-item);
+  background:var(--accent-soft); padding:11px 14px;
+  flex:1;
+}
+.ag-preview-title{
+  font-size:11px; font-weight:650; color:var(--accent); letter-spacing:.04em;
+  display:flex; align-items:center; gap:6px; margin-bottom:9px;
+}
+.ag-preview pre{
+  margin:0; font-family:var(--mono); font-size:12px; line-height:1.75;
+  color:var(--text-1); white-space:pre-wrap; word-break:break-word;
+}
+.ag-preview .dim{ color:var(--text-4); }
+.ag-preview-note{ font-size:11px; color:var(--text-3); margin-top:9px; line-height:1.6; }
+
+/* 不可撤销警告 */
+.ag-warn{
+  display:flex; gap:10px; padding:12px 14px; border-radius:var(--r-item);
+  background:var(--danger-soft); border:1px solid light-dark(rgba(192,57,43,.28), rgba(224,108,117,.28));
+  font-size:12px; line-height:1.65; color:var(--text-1);
+}
+.ag-warn b{ color:var(--danger); }
+.ag-warn-icon{ flex:0 0 auto; font-size:14px; line-height:1.4; }
+
+.ag-form-actions{ display:flex; gap:10px; padding-top:4px; }
+
+/* ══════════ 二次确认弹窗 ══════════ */
+.ag-modal-scrim{
+  position:fixed; inset:0; background:rgba(0,0,0,.5); backdrop-filter:blur(3px);
+  display:flex; align-items:center; justify-content:center; z-index:10;
+}
+.ag-modal-scrim[hidden]{ display:none; }
+.ag-modal{
+  width:440px; border-radius:var(--r-pane); background:var(--pane-2);
+  border:1px solid var(--border); box-shadow:var(--shadow-pop); padding:22px 24px 18px;
+}
+.ag-modal h2{ font-size:14px; margin:0 0 10px; }
+.ag-modal p{ font-size:12px; color:var(--text-2); line-height:1.7; margin:0 0 8px; }
+.ag-modal .who{
+  font-family:var(--mono); font-size:12px; background:var(--sunken);
+  border:1px solid var(--border); border-radius:var(--r-sm); padding:8px 10px;
+  margin:12px 0; color:var(--text-1); white-space:pre-wrap; line-height:1.6;
+}
+.ag-modal-actions{ display:flex; justify-content:flex-end; gap:8px; margin-top:16px; }
+</style>
+</head>
+<body>
+
+<div class="ag-scrim">
+  <div class="ag-sheet">
+
+    <!-- ══════════ 左 nav ══════════ -->
+    <nav class="ag-nav">
+      <div class="ag-nav-grp">账户</div>
+      <button class="ag-nav-item">账户</button>
+      <button class="ag-nav-item on" id="nav-agents">伙伴 <span class="ag-nav-count">2</span></button>
+
+      <div class="ag-nav-grp">界面偏好</div>
+      <button class="ag-nav-item">外观</button>
+      <button class="ag-nav-item dim">快捷键</button>
+      <button class="ag-nav-item dim">通用</button>
+
+      <div class="ag-nav-grp">平台</div>
+      <button class="ag-nav-item dim">模型</button>
+      <button class="ag-nav-item">平台工具</button>
+      <button class="ag-nav-item dim">授权</button>
+
+      <div class="ag-nav-grp">关于</div>
+      <button class="ag-nav-item dim">关于</button>
+    </nav>
+
+    <!-- ══════════ 主区 ══════════ -->
+    <main class="ag-main">
+
+      <!-- ─────── 视图 1：列表 ─────── -->
+      <div class="ag-view" id="view-list">
+        <div class="ag-head">
+          <h1>伙伴</h1>
+          <span class="sub">住在这台机器上的 agent</span>
+          <div class="ag-head-actions">
+            <button class="ag-btn primary" id="btn-new">+ 新建伙伴</button>
+          </div>
+        </div>
+
+        <div class="ag-body">
+          <div class="ag-root-hint">
+            <span>扫描自</span><code>~/.legion/profiles/</code>
+          </div>
+
+          <div class="ag-cards">
+            <!-- agent 1：有记忆 -->
+            <div class="ag-card">
+              <div class="ag-avatar">t</div>
+              <div class="ag-card-main">
+                <div class="ag-card-name">
+                  t1
+                  <span class="ag-card-id">id: t1</span>
+                </div>
+                <div class="ag-card-meta">
+                  <span>记忆 69,952 字节</span>
+                  <span>创建于 10-24 18:26</span>
+                </div>
+                <div class="ag-tags">
+                  <span class="ag-tag none">未设定个性底色</span>
+                </div>
+              </div>
+              <span class="ag-state ok">可对话</span>
+            </div>
+
+            <!-- agent 2：空目录 -->
+            <div class="ag-card">
+              <div class="ag-avatar">t</div>
+              <div class="ag-card-main">
+                <div class="ag-card-name">
+                  t2
+                  <span class="ag-card-id">id: t2</span>
+                </div>
+                <div class="ag-card-meta">
+                  <span>记忆 —（还没有经历）</span>
+                  <span>创建于 10-24 18:25</span>
+                </div>
+                <div class="ag-tags">
+                  <span class="ag-tag none">未设定个性底色</span>
+                </div>
+              </div>
+              <span class="ag-state empty">空房间</span>
+            </div>
+          </div>
+
+          <!-- 三种状态说明（设计稿专用，实做时不出现） -->
+          <div style="margin-top:22px;font-size:11px;color:var(--text-5);line-height:1.8;border-top:1px solid var(--border-soft);padding-top:14px">
+            <b>设计稿备注（实做不出现）：</b><br>
+            ① 上面两个都是<b>没有 <code style="font-family:var(--mono)">legion.toml</code> 的老 profile</b>
+            ⇒ 显示「未设定个性底色」，<b>不编一组默认标签</b>（那等于平台替它决定「你是谁」）。<br>
+            ② 「还在扫 / 扫出来是空的 / 扫失败了」三种状态要分开显示 ——<b>不能合并成一个空列表</b>。
+            本稿画的是「扫完了，有 2 个」。
+          </div>
+        </div>
+      </div>
+
+      <!-- ─────── 视图 2：创建 ─────── -->
+      <div class="ag-view" id="view-create" hidden>
+        <div class="ag-head">
+          <h1>新建伙伴</h1>
+          <span class="sub">id 和个性底色一旦确定，就不能再改</span>
+          <div class="ag-head-actions">
+            <button class="ag-btn ghost" id="btn-back">返回</button>
+          </div>
+        </div>
+
+        <div class="ag-body">
+          <div class="ag-form">
+
+            <!-- ① id -->
+            <section>
+              <div class="ag-sec-title">① 它的 id</div>
+              <div class="ag-sec-desc">
+                它就是这个 agent 的名字，也是它房间的门牌号。
+              </div>
+              <div class="ag-field">
+                <input class="ag-input" id="in-id" placeholder="例如 adai" autocomplete="off" spellcheck="false">
+                <div class="ag-hint" id="id-hint">只能用英文小写字母、数字、下划线</div>
+              </div>
+            </section>
+
+            <!-- ② 四个轴 -->
+            <section>
+              <div class="ag-sec-title">② 个性底色</div>
+              <div class="ag-sec-desc">
+                挑几笔底色就好。<b>不选 = 不预设</b>，让它自己长出来 —— 不选是正常选择，不是漏填。
+              </div>
+              <div class="ag-axes" id="axes">
+                <!-- 由 JS 生成 -->
+              </div>
+            </section>
+
+            <!-- ③ 自定义 -->
+            <section>
+              <div class="ag-sec-title">③ 再加一笔（可选）</div>
+              <div class="ag-sec-desc">
+                预设覆盖不到的话，用一句话补上。只有一个，最多 5 个字。
+              </div>
+              <div class="ag-custom-row">
+                <input class="ag-custom-input" id="in-custom" placeholder="例如 较真" autocomplete="off">
+                <span class="ag-count" id="custom-count">0 / 5</span>
+              </div>
+            </section>
+
+          </div>
+        </div>
+
+        <!-- ⭐ 固定底栏：预览 + 警告 + 按钮，永远可见
+             （不放在滚动区里 —— 那样用户改轴时看不到预览，而"实时反馈"正是它存在的理由） -->
+        <div class="ag-dock">
+          <div class="ag-dock-preview">
+            <div class="ag-preview">
+              <div class="ag-preview-title">◈ 它会收到什么</div>
+              <pre id="preview"></pre>
+            </div>
+            <div class="ag-dock-note">
+              用「<b>底色</b>」不用「你的性格是」—— 底色意味着上面还要再上色，
+              它以后会从经历里长出真正的自我认知（SELF）。<b>两张纸都可以是真的。</b>
+            </div>
+          </div>
+          <div class="ag-dock-side">
+            <div class="ag-warn">
+              <span class="ag-warn-icon">⚠️</span>
+              <div>
+                <b>创建后不能改。</b>
+                id 和个性底色会写死在它的记忆里 —— 以后想改只能删掉重建，
+                连同它记得的一切一起消失。
+              </div>
+            </div>
+            <div class="ag-form-actions">
+              <button class="ag-btn primary" id="btn-create" disabled>创建</button>
+              <button class="ag-btn ghost" id="btn-cancel">取消</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+    </main>
+  </div>
+</div>
+
+<!-- 二次确认 -->
+<div class="ag-modal-scrim" id="modal" hidden>
+  <div class="ag-modal">
+    <h2>确定要创建吗？</h2>
+    <p>以下内容<b>创建后无法修改</b>：</p>
+    <div class="who" id="modal-who"></div>
+    <p style="color:var(--danger)">要改只能删掉它重建 —— 届时它的全部记忆会一起消失。</p>
+    <div class="ag-modal-actions">
+      <button class="ag-btn ghost" id="modal-cancel">再想想</button>
+      <button class="ag-btn primary" id="modal-ok">确认创建</button>
+    </div>
+  </div>
+</div>
+
+<script>
+/* ══════════ 数据 ══════════ */
+
+// 四个对立轴（每轴：左端 / 不选 / 右端）
+const AXES = [
+  { key:'expressiveness', name:'表达量', left:{v:'terse',    label:'话少'},   right:{v:'verbose',  label:'话多'} },
+  { key:'thinking',       name:'思维',   left:{v:'rigorous', label:'严谨'},   right:{v:'divergent',label:'发散'} },
+  { key:'posture',        name:'姿态',   left:{v:'proactive',label:'主动'},   right:{v:'easygoing',label:'随和'} },
+  { key:'temperament',    name:'情绪',   left:{v:'calm',     label:'冷静'},   right:{v:'warm',     label:'热忱'} },
+];
+
+// 当前选择：key → 'left' | 'right' | null
+const picked = Object.fromEntries(AXES.map(a => [a.key, null]));
+
+/* ══════════ 渲染轴 ══════════ */
+const axesEl = document.getElementById('axes');
+
+function renderAxes(){
+  axesEl.innerHTML = '';
+  for (const ax of AXES){
+    const row = document.createElement('div');
+    row.className = 'ag-axis';
+
+    const nm = document.createElement('div');
+    nm.className = 'ag-axis-name';
+    nm.textContent = ax.name;
+    row.appendChild(nm);
+
+    const opts = document.createElement('div');
+    opts.className = 'ag-axis-opts';
+
+    for (const side of ['left','right']){
+      const b = document.createElement('button');
+      b.className = 'ag-opt' + (picked[ax.key] === side ? ' on' : '');
+      b.textContent = ax[side].label;
+      b.onclick = () => {
+        // 三态：再点一次取消
+        picked[ax.key] = (picked[ax.key] === side) ? null : side;
+        renderAxes(); updatePreview();
+      };
+      opts.appendChild(b);
+    }
+    row.appendChild(opts);
+
+    const st = document.createElement('span');
+    const isSet = picked[ax.key] !== null;
+    st.className = 'ag-axis-state' + (isSet ? ' set' : '');
+    st.textContent = isSet ? '已设定' : '不预设';
+    row.appendChild(st);
+
+    axesEl.appendChild(row);
+  }
+}
+
+/* ══════════ 拼 system prompt ══════════ */
+function buildPrompt(){
+  const id = document.getElementById('in-id').value.trim();
+  const custom = document.getElementById('in-custom').value.trim();
+
+  const tags = [];
+  for (const ax of AXES){
+    const side = picked[ax.key];
+    if (side) tags.push(ax[side].label);
+  }
+  if (custom) tags.push(custom);
+
+  if (!id){
+    return '<span class="dim">（先给它一个 id）</span>';
+  }
+
+  let out = `你是 legion agent，id 是 <b>${id}</b>。`;
+  if (tags.length){
+    out += `\n你的个性底色：${tags.join('、')}。`;
+  }
+  return out;
+}
+
+function updatePreview(){
+  document.getElementById('preview').innerHTML = buildPrompt();
+}
+
+/* ══════════ id 校验 ══════════ */
+// Windows 上非法（或会出问题）的目录名
+const RESERVED = new Set([
+  'con','prn','aux','nul',
+  ...Array.from({length:9},(_,i)=>`com${i+1}`),
+  ...Array.from({length:9},(_,i)=>`lpt${i+1}`),
+]);
+
+const idInput = document.getElementById('in-id');
+const idHint  = document.getElementById('id-hint');
+const btnCreate = document.getElementById('btn-create');
+
+function validateId(){
+  const v = idInput.value.trim();
+  let ok = false, msg = '只能用英文小写字母、数字、下划线', cls = '';
+
+  if (!v){
+    ok = false;
+    msg = '只能用英文小写字母、数字、下划线';
+  } else if (!/^[a-z0-9_]+$/.test(v)){
+    if (/[A-Z]/.test(v)) msg = '不能有大写字母 —— 用小写';
+    else if (/[\u4e00-\u9fa5]/.test(v)) msg = '不能用中文 —— 这是目录名';
+    else if (/\s/.test(v)) msg = '不能有空格';
+    else msg = '只能用小写字母、数字、下划线';
+    cls = 'err';
+  } else if (RESERVED.has(v.toLowerCase())){
+    msg = `「${v}」在 Windows 上是保留名，不能做目录名`;
+    cls = 'err';
+  } else if (v.length < 2){
+    msg = '至少 2 个字符';
+    cls = 'err';
+  } else if (v.length > 24){
+    msg = '最多 24 个字符';
+    cls = 'err';
+  } else {
+    ok = true;
+    msg = `房间会建在 ~/.legion/profiles/${v}/`;
+    cls = 'ok';
+  }
+
+  idInput.classList.toggle('bad', cls === 'err');
+  idHint.className = 'ag-hint ' + cls;
+  idHint.textContent = msg;
+  return ok;
+}
+
+/* ══════════ 自定义标签计数（按码点）══════════ */
+const customInput = document.getElementById('in-custom');
+const customCount = document.getElementById('custom-count');
+
+function updateCount(){
+  const v = customInput.value;
+  const n = [...v].length;          // ⭐ 按码点，不是 .length（UTF-16 码元）
+  customCount.textContent = `${n} / 5`;
+  const over = n > 5;
+  customCount.classList.toggle('err', over);
+  if (over){
+    // 硬截断到 5 码点
+    customInput.value = [...v].slice(0,5).join('');
+    customCount.textContent = '5 / 5';
+  }
+}
+
+/* ══════════ 视图切换 ══════════ */
+const viewList   = document.getElementById('view-list');
+const viewCreate = document.getElementById('view-create');
+
+function showCreate(){
+  viewList.hidden = true;
+  viewCreate.hidden = false;
+  validateId(); updatePreview(); updateCount();
+  idInput.focus();
+}
+function showList(){
+  viewCreate.hidden = true;
+  viewList.hidden = false;
+}
+
+document.getElementById('btn-new').onclick = showCreate;
+document.getElementById('btn-back').onclick = showList;
+document.getElementById('btn-cancel').onclick = showList;
+
+/* ══════════ 二次确认 ══════════ */
+const modal = document.getElementById('modal');
+
+document.getElementById('btn-create').onclick = () => {
+  const id = idInput.value.trim();
+  const custom = customInput.value.trim();
+  const tags = [];
+  for (const ax of AXES){
+    const side = picked[ax.key];
+    if (side) tags.push(`${ax.name}：${ax[side].label}`);
+  }
+  if (custom) tags.push(`自定义：${custom}`);
+
+  document.getElementById('modal-who').textContent =
+    `id：${id}\n` +
+    (tags.length ? `个性底色：\n  ${tags.join('\n  ')}` : '个性底色：（未设定 —— 让它自己长）') +
+    `\n\n房间：~/.legion/profiles/${id}/`;
+
+  modal.hidden = false;
+};
+
+document.getElementById('modal-cancel').onclick = () => { modal.hidden = true; };
+document.getElementById('modal-ok').onclick = () => {
+  modal.hidden = true;
+  alert('设计稿演示到此为止。\n\n实做时这里会：\n① 建 ~/.legion/profiles/<id>/\n② 写 legion.toml\n③ 刷新左栏列表');
+};
+
+/* ══════════ 事件绑定 ══════════ */
+idInput.addEventListener('input', () => { btnCreate.disabled = !validateId(); updatePreview(); });
+customInput.addEventListener('input', () => { updateCount(); updatePreview(); });
+
+/* 初始 */
+renderAxes();
+validateId();
+updatePreview();
+updateCount();
+</script>
+</body>
+</html>
