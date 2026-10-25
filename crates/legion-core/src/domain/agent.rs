@@ -77,6 +77,17 @@ pub struct AgentSpec {
     /// **创建 agent 的人**（= legion 平台）：`PlatformToolset::legion_default()` 的
     /// `tools()` 就是它的默认值。⇒ 加一条平台工具 = 改工具集**一处**，不用动这里。
     pub platform_tools: Vec<ToolDescriptor>,
+    /// ⭐ **它的个性底色 + 评价标签** —— 拼 system prompt 用。
+    ///
+    /// ## ⚠️ 为什么要放进 `AgentSpec`
+    ///
+    /// spec 的语义是「**创建这个 agent 需要知道的一切**」。个性显然属于它 ——
+    /// 没有它，`system_prompt_for()` 就拼不出「你是谁」，只能给一句通用的话。
+    ///
+    /// ⚠️ `None` = **从没设定过**（老 profile 没 legion.toml），
+    /// prompt 里就**不提个性这一段** —— **不要编一组默认值**
+    /// （那等于平台替它决定「你是谁」）。
+    pub personality: Option<crate::domain::Personality>,
 }
 
 /// 挂给一个 agent 的一个工作台。

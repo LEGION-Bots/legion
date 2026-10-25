@@ -27,7 +27,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use legion_core::domain::agent::{AgentEvent, AgentSpec, HostError};
-use legion_core::{AgentEventSink, AgentHost, PlatformToolset};
+use legion_core::{AgentEventSink, AgentHost, FsProfileStore, PlatformToolset, ProfileStore};
 use legion_ides::IdesAgentHost;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
@@ -315,11 +315,22 @@ fn spec_for(agent_id: &str) -> Result<AgentSpec, String> {
     if !home.exists() {
         return Err(format!("没有这个 agent：{agent_id}（{home:?} 不存在）"));
     }
+    // ⭐ **读它的个性底色 + 评价标签** —— 这是 system prompt 里「你 <tags>」的来源。
+    //
+    // ⚠️ 读失败不当错误（老 profile 可能没有 legion.toml / 文件坏了）：
+    //    拿不到 ⇒ `None` ⇒ prompt 里**不提个性这一段**，绝不编默认值。
+    let personality = FsProfileStore::new(roots.profiles())
+        .list()
+        .ok()
+        .and_then(|all| all.into_iter().find(|p| p.id == agent_id))
+        .and_then(|p| p.personality);
+
     Ok(AgentSpec {
         id: agent_id.to_string(),
         config: home.join("config.toml"),
         home,
         workbenches: Vec::new(),
         platform_tools: PlatformToolset::legion_default().tools().to_vec(),
+        personality,
     })
 }

@@ -40,9 +40,10 @@ use crate::ports::ProfileStore;
 const LEGION_TOML: &str = "legion.toml";
 /// 回收站目录名（跟 `profiles/` 平级，**不在里面** —— 见 `delete` 的注释）
 const TRASH_DIR: &str = "trash";
-
-/// 自定义标签的码点上限
+/// 单个评价标签的字数上限（**码点**）
 const CUSTOM_MAX_CHARS: usize = 5;
+/// 评价标签的**个数**上限
+const TAG_MAX_COUNT: usize = 5;
 
 /// Windows 保留名 —— 它们是**非法目录名**，创建会失败或行为诡异。
 ///
@@ -197,11 +198,23 @@ impl ProfileStore for FsProfileStore {
             return Err(ProfileError::NicknameRequired);
         }
 
-        // 自定义标签长度：**按码点算**（不是字节、不是 UTF-16 码元）
+        // 评价标签：**按码点算**（不是字节、不是 UTF-16 码元）
+        //
+        // ⚠️ 两条限制都在这儿挡（前端也挡，但**后端是最后一道**）：
+        //    单个 ≤ 5 码点 · 总共 ≤ 5 个
         if let Some(p) = &personality {
-            if let Some(c) = &p.custom {
-                if c.chars().count() > CUSTOM_MAX_CHARS {
-                    return Err(ProfileError::CustomTooLong(c.clone()));
+            if p.tags.len() > TAG_MAX_COUNT {
+                return Err(ProfileError::TooManyTags {
+                    got: p.tags.len(),
+                    max: TAG_MAX_COUNT,
+                });
+            }
+            for tag in &p.tags {
+                if tag.chars().count() > CUSTOM_MAX_CHARS {
+                    return Err(ProfileError::CustomTooLong(tag.clone()));
+                }
+                if tag.trim().is_empty() {
+                    return Err(ProfileError::EmptyTag);
                 }
             }
         }
@@ -357,7 +370,7 @@ mod tests {
         let p = Personality {
             expressiveness: Some(Expressiveness::Terse),
             thinking: Some(Thinking::Rigorous),
-            custom: Some("较真".into()),
+            tags: vec!["较真".into(), "记性好".into()],
             ..Default::default()
         };
         let created = s.create("adai", "阿呆", Some(p)).expect("create 应该成功");
@@ -372,8 +385,9 @@ mod tests {
         assert_eq!(all[0].id, "adai");
         assert_eq!(all[0].nickname.as_deref(), Some("阿呆"));
         assert_eq!(
-            all[0].personality.as_ref().and_then(|p| p.custom.clone()),
-            Some("较真".to_string())
+            all[0].personality.as_ref().map(|p| p.tags.clone()),
+            Some(vec!["较真".to_string(), "记性好".to_string()]),
+            "多个评价标签必须**全部**存下来（原来是单值 custom，其余会丢）"
         );
     }
 
@@ -523,7 +537,7 @@ mod tests {
     fn custom_tag_over_five_codepoints_is_rejected() {
         let (_d, s) = store();
         let p = Personality {
-            custom: Some("一二三四五六".into()), // 6 个码点
+            tags: vec!["一二三四五六".into()], // 6 个码点
             ..Default::default()
         };
         let err = s.create("six_char", "阿呆", Some(p)).unwrap_err();
@@ -534,7 +548,7 @@ mod tests {
 
         // 5 个码点（含 emoji 也只算 1 个）要过
         let ok = Personality {
-            custom: Some("一二三四五".into()),
+            tags: vec!["一二三四五".into()],
             ..Default::default()
         };
         assert!(s.create("five_char", "阿呆", Some(ok)).is_ok());

@@ -45,6 +45,7 @@ fn spec_at(root: &std::path::Path, id: &str) -> AgentSpec {
         config: home.join("config.toml"),
         workbenches: vec![],
         platform_tools: vec![],
+        personality: None,
     }
 }
 
@@ -372,6 +373,7 @@ fn two_agents_sharing_one_home_is_rejected_with_human_message() {
         config: shared_home.join("config.toml"),
         workbenches: vec![],
         platform_tools: vec![],
+        personality: None,
     };
 
     let host = IdesAgentHost::with_llm_factory(|_spec, _role| {
@@ -489,4 +491,102 @@ fn two_agents_run_concurrently_without_event_crosstalk() {
 
     // 顺便消掉未用告警
     let _ = AtomicUsize::new(0).fetch_add(0, Ordering::SeqCst);
+}
+
+// ══════════════════════════════════════════════════════════════
+// system prompt：个性底色 + 评价标签 ⇒ 「你 <tags>」（2026-10-25 煊定）
+// ══════════════════════════════════════════════════════════════
+//
+// ⭐ 设计原话：「个性底色 tags + 评价 tags = all tags 注入到
+//    『你是个 legion agent，id 是 xxx。你 <tags>。』」
+//
+// ⚠️ 它们**是同一类东西**（评价是个性底色的补充），所以拼成一句，
+//    不分两段、不加标题、不按来源分组。
+
+mod prompt {
+    use legion_core::domain::agent::AgentSpec;
+    use legion_core::domain::{Expressiveness, Personality, Posture, Temperament, Thinking};
+    use std::path::PathBuf;
+
+    fn spec_with(personality: Option<Personality>) -> AgentSpec {
+        AgentSpec {
+            id: "adai".into(),
+            home: PathBuf::from("/tmp/adai"),
+            config: PathBuf::from("/tmp/adai/config.toml"),
+            workbenches: vec![],
+            platform_tools: vec![],
+            personality,
+        }
+    }
+
+    /// ⭐ 4 轴 + 评价标签**拼成一句**，顺序是「先轴、后评价」
+    #[test]
+    fn personality_and_tags_become_one_sentence() {
+        let p = Personality {
+            expressiveness: Some(Expressiveness::Terse),
+            thinking: Some(Thinking::Rigorous),
+            posture: Some(Posture::Proactive),
+            temperament: Some(Temperament::Calm),
+            tags: vec!["记性好".into(), "爱较真".into()],
+        };
+
+        let prompt = legion_ides::system_prompt_for_test(&spec_with(Some(p)));
+
+        assert_eq!(
+            prompt,
+            "你是 legion 里的一个 agent（id=adai）。你话少、严谨、主动、冷静、记性好、爱较真。"
+        );
+    }
+
+    /// ⚠️ **没设个性 ⇒ 不提个性这一段**，绝不编默认值
+    #[test]
+    fn no_personality_means_no_trait_sentence() {
+        let prompt = legion_ides::system_prompt_for_test(&spec_with(None));
+        assert_eq!(prompt, "你是 legion 里的一个 agent（id=adai）。");
+        assert!(!prompt.contains("你话少"), "不能编个性");
+    }
+
+    /// 空的 Personality（一个都没选）跟「没有」等价
+    #[test]
+    fn empty_personality_is_same_as_none() {
+        let empty = Personality {
+            expressiveness: None,
+            thinking: None,
+            posture: None,
+            temperament: None,
+            tags: vec![],
+        };
+        let with_empty = legion_ides::system_prompt_for_test(&spec_with(Some(empty)));
+        let with_none = legion_ides::system_prompt_for_test(&spec_with(None));
+        assert_eq!(with_empty, with_none);
+    }
+
+    /// 只有评价标签、没选轴 ⇒ 也能拼（评价是**独立可用的**补充）
+    #[test]
+    fn tags_alone_are_enough() {
+        let p = Personality {
+            expressiveness: None,
+            thinking: None,
+            posture: None,
+            temperament: None,
+            tags: vec!["记性好".into()],
+        };
+        let prompt = legion_ides::system_prompt_for_test(&spec_with(Some(p)));
+        assert_eq!(prompt, "你是 legion 里的一个 agent（id=adai）。你记性好。");
+    }
+
+    /// ⚠️ 枚举渲染成**人文案**，不是 `terse` / `rigorous`
+    #[test]
+    fn enums_render_as_human_labels_not_variants() {
+        let p = Personality {
+            expressiveness: Some(Expressiveness::Terse),
+            thinking: None,
+            posture: None,
+            temperament: None,
+            tags: vec![],
+        };
+        let prompt = legion_ides::system_prompt_for_test(&spec_with(Some(p)));
+        assert!(prompt.contains("话少"), "应该是中文标签：{prompt}");
+        assert!(!prompt.contains("terse"), "不能把枚举名拼进去：{prompt}");
+    }
 }

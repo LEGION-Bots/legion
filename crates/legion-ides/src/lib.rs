@@ -31,4 +31,4 @@ pub use assembly::{
     spawn_runtime, Assembled, LlmRole,
 };
 pub use chat_adapter::ChatAdapter;
-pub use host::IdesAgentHost;
+pub use host::{system_prompt_for, system_prompt_for_test, IdesAgentHost};

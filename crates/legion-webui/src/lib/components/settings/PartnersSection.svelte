@@ -113,7 +113,8 @@
       const v = p[k];
       if (v) out.push(AXIS_LABELS[v]?.() ?? v);
     }
-    if (p.custom) out.push(p.custom);
+    // ⭐ 评价标签**全都要**（原来只取第一个，其余会丢）
+    if (p.tags?.length) out.push(...p.tags);
     return out;
   }
 
@@ -482,11 +483,12 @@
         (p as Record<string, string>)[ax.key] = side === "left" ? ax.left.v : ax.right.v;
       }
     }
-    // ⚠️ 后端目前只有 `personality.custom` 一个字段能存「评价」。
-    // v2 的设计是**多个**标签，但把这句改成 tags[0] 只是权宜 —— 真正要动的是
-    // 给 `Personality` 加 `tags: Vec<String>`（或在 legion.toml 单开一段）。
-    // 这里先存第一个，注释标清楚，别让人以为无限制。
-    if (tags.length > 0) p.custom = tags[0];
+    // ⭐ 评价标签 —— **全部**传过去（后端 `Personality.tags: Vec<String>`）。
+    //
+    // 2026-10-25 煊澄清：评价是**个性底色的补充**，
+    // 「个性底色 tags + 评价 tags = all tags」都注入 system prompt 的「你 <tags>」。
+    // ⇒ 它跟 4 轴是同一类东西，只是填法不同（挑 vs 自由输入）。
+    if (tags.length > 0) p.tags = [...tags];
     // ⚠️ 一个都没选 ⇒ 返回 undefined（"没有设定"），不是空对象
     return Object.keys(p).length > 0 ? p : undefined;
   }
@@ -573,9 +575,11 @@
             </div>
             <div class="bc-row">
               <div class="bc-k">{t().settings.badgeTags}</div>
-              <!-- ⚠️ 评价存在 personality.custom 里（一个标签），没有就显示「未填」 -->
-              <div class="bc-v" class:empty={!a.personality?.custom}>
-                {a.personality?.custom || t().settings.badgeUntagged}
+              <!-- ⭐ 评价标签（个性底色的补充）—— 没有就显示「未填」，不编内容 -->
+              <div class="bc-v" class:empty={!a.personality?.tags?.length}>
+                {a.personality?.tags?.length
+                  ? a.personality.tags.join("、")
+                  : t().settings.badgeUntagged}
               </div>
             </div>
             <div class="bc-row">

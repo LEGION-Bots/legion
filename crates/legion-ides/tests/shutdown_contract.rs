@@ -94,6 +94,7 @@ fn spec_at(root: &std::path::Path, id: &str) -> AgentSpec {
         config: home.join("config.toml"),
         workbenches: vec![],
         platform_tools: vec![],
+        personality: None,
     }
 }
 

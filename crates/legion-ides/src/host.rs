@@ -560,9 +560,58 @@ fn build_llm(
 ///
 /// ⚠️ 现在是**占位**：真东西应该来自 profile 配置（`spec.config`）。
 ///    但 ides-core 还没有「读 config」这层（见 `build_llm` 的说明）。
-fn system_prompt_for(spec: &AgentSpec) -> String {
-    format!(
-        "你是 legion 里的一个 agent（id={}）。回答简洁、准确。",
-        spec.id
-    )
+/// 拼这个 agent 的 system prompt。
+///
+/// ## ⭐ 形如（2026-10-25 煊定）
+///
+/// ```text
+/// 你是 legion 里的一个 agent（id=adai）。你话少、严谨、主动、冷静、记性好、爱较真。
+/// ```
+///
+/// 那句「你 <tags>」里的 tags = **个性底色（4 轴）+ 评价标签**，
+/// 它们是**同一类东西**（煊：「评价其实是个性底色的补充」），拼在一起注入。
+///
+/// ## ⚠️ 两条不做
+///
+/// 1. **没设个性就不提这一段** —— 不编「你严谨」这种默认值。
+///    那等于平台替它决定「你是谁」（同 D14 的判据：身份靠自己长出来，不靠外部注入）。
+/// 2. **不加「回答简洁、准确」这类指令** —— 那是**通用行为要求**，不是「你是谁」，
+///    混进身份句会把两件事粘在一起（将来做「行为配置」时拆不开）。
+/// 测试用入口 —— 生产代码请直接用 `system_prompt_for`。
+#[doc(hidden)]
+pub fn system_prompt_for_test(spec: &AgentSpec) -> String {
+    system_prompt_for(spec)
+}
+
+pub fn system_prompt_for(spec: &AgentSpec) -> String {
+    let mut tags: Vec<String> = Vec::new();
+
+    if let Some(p) = &spec.personality {
+        // 4 轴：枚举 → 人类可读的标签文案（渲染成「话少」而不是 `terse`）
+        if let Some(v) = p.expressiveness {
+            tags.push(v.label().to_string());
+        }
+        if let Some(v) = p.thinking {
+            tags.push(v.label().to_string());
+        }
+        if let Some(v) = p.posture {
+            tags.push(v.label().to_string());
+        }
+        if let Some(v) = p.temperament {
+            tags.push(v.label().to_string());
+        }
+        // 评价标签 —— 直接拼在后面（同一类东西，不分段）
+        tags.extend(p.tags.iter().cloned());
+    }
+
+    if tags.is_empty() {
+        // 一个都没设 ⇒ 只报身份，**不编个性**
+        format!("你是 legion 里的一个 agent（id={}）。", spec.id)
+    } else {
+        format!(
+            "你是 legion 里的一个 agent（id={}）。你{}。",
+            spec.id,
+            tags.join("、")
+        )
+    }
 }

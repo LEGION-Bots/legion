@@ -328,8 +328,20 @@ export type Personality = {
   posture?: "proactive" | "easygoing";
   /** 情绪：冷静 / 热忱 */
   temperament?: "calm" | "warm";
-  /** 自定义标签：**≤ 5 个码点**（不是字节、不是 UTF-16 码元） */
-  custom?: string;
+  /**
+   * ⭐ **评价标签** —— 个性底色的**补充**（2026-10-25 煊：「评价其实是个性底色的补充」）。
+   *
+   * 渲染 system prompt 时**合在一起**：
+   * ```
+   * 个性底色 tags + 评价 tags = all tags
+   * ⇒ "你是 legion 里的一个 agent（id=adai）。你话少、严谨、记性好、爱较真。"
+   * ```
+   * ⇒ 它跟上面 4 轴是**同一类东西**，只是填法不同（挑 vs 自由输入）。
+   *
+   * 限制：每个 **≤ 5 码点**（`[...s].length`，不是 `.length`），最多 **5 个**。
+   * ⚠️ 老 profile 没这个字段 ⇒ 空数组，不用迁移。
+   */
+  tags?: string[];
 };
 
 /**

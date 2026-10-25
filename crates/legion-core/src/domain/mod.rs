@@ -99,9 +99,26 @@ pub struct Personality {
     /// 情绪
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub temperament: Option<Temperament>,
-    /// 自定义标签（≤ 5 个**码点**）。
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    pub custom: Option<String>,
+    /// **评价标签** —— 个性底色的**补充**（2026-10-25 煊：「评价其实是个性底色的补充」）。
+    ///
+    /// ## ⭐ 它跟上面 4 轴是**同一类东西**
+    ///
+    /// 渲染 system prompt 时合在一起：
+    ///
+    /// ```text
+    /// 个性底色 tags + 评价 tags = all tags
+    /// ⇒ "你是 legion 里的一个 agent（id=adai）。你话少、严谨、记性好、爱较真。"
+    /// ```
+    ///
+    /// 区别只在**怎么填**：4 轴是从预设里挑（有枚举语义），这里是自由输入。
+    /// 落到磁盘上，它们共同构成「这个 agent 是什么样」。
+    ///
+    /// ⚠️ 原来是 `custom: Option<String>` 只存**一个** —— 那样多写的标签会丢。
+    /// 改成 `Vec` 是**同一件事的完整版**，不是新概念。
+    ///
+    /// ⚠️ 老 profile 没有这个字段 ⇒ 空数组（`#[serde(default)]`），不用迁移。
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub tags: Vec<String>,
 }
 
 impl Personality {
@@ -111,7 +128,7 @@ impl Personality {
             && self.thinking.is_none()
             && self.posture.is_none()
             && self.temperament.is_none()
-            && self.custom.is_none()
+            && self.tags.is_empty()
     }
 }
 
@@ -122,6 +139,18 @@ pub enum Expressiveness {
     Terse,
     Verbose,
 }
+impl Expressiveness {
+    /// 人类可读的标签文案（渲染 system prompt / UI 都用它）。
+    ///
+    /// ⚠️ **枚举是给代码看的，文案是给人（和 agent）看的** ——
+    /// 这层映射必须只有一处，否则 prompt 里一套、界面上一套，迟早不一致。
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Terse => "话少",
+            Self::Verbose => "话多",
+        }
+    }
+}
 
 /// 思维：严谨 / 发散
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -129,6 +158,18 @@ pub enum Expressiveness {
 pub enum Thinking {
     Rigorous,
     Divergent,
+}
+impl Thinking {
+    /// 人类可读的标签文案（渲染 system prompt / UI 都用它）。
+    ///
+    /// ⚠️ **枚举是给代码看的，文案是给人（和 agent）看的** ——
+    /// 这层映射必须只有一处，否则 prompt 里一套、界面上一套，迟早不一致。
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Rigorous => "严谨",
+            Self::Divergent => "发散",
+        }
+    }
 }
 
 /// 姿态：主动 / 随和
@@ -138,6 +179,18 @@ pub enum Posture {
     Proactive,
     Easygoing,
 }
+impl Posture {
+    /// 人类可读的标签文案（渲染 system prompt / UI 都用它）。
+    ///
+    /// ⚠️ **枚举是给代码看的，文案是给人（和 agent）看的** ——
+    /// 这层映射必须只有一处，否则 prompt 里一套、界面上一套，迟早不一致。
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Proactive => "主动",
+            Self::Easygoing => "随和",
+        }
+    }
+}
 
 /// 情绪：冷静 / 热忱
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -145,6 +198,18 @@ pub enum Posture {
 pub enum Temperament {
     Calm,
     Warm,
+}
+impl Temperament {
+    /// 人类可读的标签文案（渲染 system prompt / UI 都用它）。
+    ///
+    /// ⚠️ **枚举是给代码看的，文案是给人（和 agent）看的** ——
+    /// 这层映射必须只有一处，否则 prompt 里一套、界面上一套，迟早不一致。
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Calm => "冷静",
+            Self::Warm => "热忱",
+        }
+    }
 }
 
 /// 领域错误 —— **不依赖任何框架的错误类型**（壳负责把它转成它能懂的）。
@@ -171,6 +236,10 @@ pub enum ProfileError {
     NotFound(String),
     /// 昵称必填（2026-10-25 煊定：工牌和左栏头像都取它，没有就认不出谁是谁）
     NicknameRequired,
+    /// 评价标签太多（最多 5 个）
+    TooManyTags { got: usize, max: usize },
+    /// 空标签（只打了空格就当标签提交）
+    EmptyTag,
 }
 
 impl std::fmt::Display for ProfileError {
@@ -186,6 +255,8 @@ impl std::fmt::Display for ProfileError {
             Self::Write(e) => write!(f, "创建失败：{e}"),
             Self::NotFound(id) => write!(f, "找不到这个伙伴：{id}"),
             Self::NicknameRequired => write!(f, "昵称必填 —— 工牌和左栏头像都取这个名字"),
+            Self::TooManyTags { got, max } => write!(f, "评价标签最多 {max} 个，现在 {got} 个"),
+            Self::EmptyTag => write!(f, "标签不能是空的"),
             Self::BadConfig { path, source } => {
                 write!(f, "读不了 {}：{source}", path.display())
             }

@@ -32,6 +32,7 @@ fn spec_in(dir: &std::path::Path, id: &str) -> AgentSpec {
         config: dir.join("config.toml"),
         workbenches: Vec::<WorkbenchMount>::new(),
         platform_tools: Vec::new(),
+        personality: None,
     }
 }
 
