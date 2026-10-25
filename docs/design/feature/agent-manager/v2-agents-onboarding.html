@@ -473,10 +473,10 @@ body{
                 </div>
 
                 <div class="row">
-                  <div class="rk">昵称</div>
+                  <div class="rk">昵称 <span class="req">*</span></div>
                   <div class="rv">
                     <input class="input sans" id="in-nick" placeholder="阿呆" autocomplete="off">
-                    <div class="hint">你平时怎么叫它。这个以后能改。</div>
+                    <div class="hint" id="nick-hint">你平时怎么叫它 —— 工牌和左栏头像都取这个名字。</div>
                   </div>
                 </div>
               </div>
@@ -618,6 +618,29 @@ body{
 </div>
 
 <script>
+/* ══════════ 头像规则 —— ⚠️ **必须和主界面一致** ══════════
+   源头是 `lib/workbench/model.ts` 的 `avatarOf()`：
+
+   | 名字 | 头像 |
+   |---|---|
+   | 中文/日文/韩文 | **第一个字**（「阿呆」→「阿」）|
+   | 拉丁字母 | **前两个字符**（「er」→「er」）|
+   | 空 | `?` |
+
+   ⚠️ 我第一版写的是 `nick[0].toUpperCase()` —— 那样「er」会显示「E」，
+   而主界面显示「er」。**同一个 agent 在两个地方长得不一样**，是明显的 bug。
+
+   ⭐ 判据：**头像不是"取首字母"，是"取一个能认出这个人的最短前缀"。**
+   中文一个字就够认；拉丁要两个（「e」认不出「er」和「ed」）。
+   落地时这个函数应该**从 model.ts 导出来共用**，不要两边各写一份。 */
+function avatarOf(name){
+  if (!name) return '?';
+  const first = [...name][0];
+  // 中文 / 日文假名 / 韩文
+  if (/[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/.test(first)) return first;
+  return [...name].slice(0, 2).join('');
+}
+
 /* ══════════ 数据 ══════════ */
 const AXES = [
   { key:'expressiveness', name:'表达量', left:{v:'terse', label:'话少'},    right:{v:'verbose',  label:'话多'} },
@@ -643,6 +666,8 @@ const wall = document.getElementById('wall');
 
 function renderWall(){
   const cards = people.map(p => {
+    // ⚠️ 昵称**必填**（2026-10-25 煊定）⇒ 不再回退到 id。
+    //    老数据没有昵称的，显示 id 当名字（但那是历史包袱，新的一律必填）。
     const nick = p.nick || p.id;
     const traits = p.traits.length ? p.traits.join('、') : '未设定';
     // ⚠️ 没昵称时**不重复**：大字已经是 id 了，小字就别再写一遍 id
@@ -660,7 +685,7 @@ function renderWall(){
           </svg>
         </button>
         <div class="bc-top">
-          <div class="bc-av">${(nick[0] || '?').toUpperCase()}</div>
+          <div class="bc-av">${avatarOf(nick)}</div>
           <div class="bc-nick ${p.nick ? '' : 'empty'}">${nick}</div>
           ${idLine}
         </div>
@@ -749,11 +774,12 @@ function updateBadge(){
   const id = document.getElementById('in-id').value.trim();
   const nick = document.getElementById('in-nick').value.trim();
 
-  document.getElementById('b-av').textContent = id ? id[0].toUpperCase() : '?';
+  // ⭐ 头像取**昵称**（昵称必填），规则和主界面一致
+  const displayName = nick || id;
+  document.getElementById('b-av').textContent = avatarOf(displayName);
 
   const nEl = document.getElementById('b-nick');
-  if (nick){ nEl.textContent = nick; nEl.classList.remove('empty'); }
-  else if (id){ nEl.textContent = id; nEl.classList.remove('empty'); }
+  if (displayName){ nEl.textContent = displayName; nEl.classList.remove('empty'); }
   else { nEl.textContent = '未命名'; nEl.classList.add('empty'); }
 
   const iEl = document.getElementById('b-id');
@@ -823,6 +849,35 @@ function validateId(){
   idInput.classList.toggle('bad', cls === 'err');
   idHint.className = 'hint ' + cls;
   idHint.textContent = msg;
+  return ok;
+}
+
+/* ══════════ 昵称（必填）══════════ */
+const nickInput = document.getElementById('in-nick');
+const nickHint  = document.getElementById('nick-hint');
+
+/**
+ * ⚠️ **昵称必填**（2026-10-25 煊定）。
+ *
+ * 为什么必填：工牌和左栏头像都取这个名字 —— **没有昵称，人认不出它是谁**。
+ * 原来允许空（回退显示 id），但那样「阿呆」和「adai」两套名字并存，
+ * 左栏一排 id 看不出谁是谁。
+ */
+function validateNick(){
+  const v = nickInput.value.trim();
+  let ok = false, msg = '你平时怎么叫它 —— 工牌和左栏头像都取这个名字。', cls = '';
+
+  if (!v){
+    ok = false;
+  } else if ([...v].length > 12){
+    msg = '昵称最多 12 个字'; cls = 'err';
+  } else {
+    ok = true; msg = `头像会显示「${avatarOf(v)}」`; cls = 'ok';
+  }
+
+  nickInput.classList.toggle('bad', cls === 'err');
+  nickHint.className = 'hint ' + cls;
+  nickHint.textContent = msg;
   return ok;
 }
 
@@ -988,21 +1043,22 @@ function showCreate(){
   viewCreate.hidden = false;
   document.getElementById('doc-no').textContent =
     'No. ' + new Date().toISOString().slice(0,10).replace(/-/g,'') + '-01';
-  validateId(); renderTags(); refreshTagHint(); updateBadge();
+  validateId(); validateNick(); renderTags(); refreshTagHint(); updateBadge();
   idInput.focus();
   refreshSubmit();
 }
 function showList(){
   viewList.hidden = false;
   viewCreate.hidden = true;
-  idInput.value = ''; document.getElementById('in-nick').value = '';
+  idInput.value = ''; nickInput.value = '';
   tagInput.value = ''; tags = [];
   for (const k of Object.keys(picked)) picked[k] = null;
   renderAxes(); renderTags(); updateBadge(); refreshTagHint();
 }
 
 function refreshSubmit(){
-  btnSubmit.disabled = !(idInput.value.trim() && validateId());
+  // ⚠️ id 合法 **且** 昵称填了 才让提交
+  btnSubmit.disabled = !(idInput.value.trim() && validateId() && validateNick());
 }
 
 document.getElementById('btn-new').onclick = showCreate;
@@ -1064,7 +1120,7 @@ document.getElementById('sub-ok').onclick = () => {
 
 /* ══════════ 绑定 ══════════ */
 idInput.addEventListener('input', () => { refreshSubmit(); updateBadge(); });
-document.getElementById('in-nick').addEventListener('input', updateBadge);
+nickInput.addEventListener('input', () => { updateBadge(); refreshSubmit(); });
 
 /* 初始 */
 renderWall();
