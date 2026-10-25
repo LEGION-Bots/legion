@@ -161,6 +161,20 @@ jobs:
         env:
           SKIP_SLOW_CONTRACT: "1"
 
+      # ⭐ 专门验「那个跳过开关真的生效了」。
+      #
+      # ⚠️ 为什么需要这一步：`cargo test` **默认捕获成功测试的 stdout/stderr**，
+      #    所以主测试那一步里看不到「⏭ 跳过所有耗时断言」那行 ——
+      #    **看不到 ≠ 没生效，但也 ≠ 生效了**。
+      #
+      #    ⭐ 今天已经踩过三次「闸门看起来配好了、其实没在工作」：
+      #    分支保护 context 填错 / clippy 步骤没跑到 / 验证分支压根没带 clippy。
+      #    ⇒ **给它加一步 `--nocapture`，把跳过标记打进 CI 日志**，一眼可查。
+      - name: 确认慢测开关生效（打日志用）
+        run: cargo test -p legion-ides --test shutdown_contract -- --nocapture
+        env:
+          SKIP_SLOW_CONTRACT: "1"
+
       # ⭐ clippy —— 2026-10-25 加（issue #36 修完后才敢加）。
       #
       # ⚠️ **为什么以前没加**：`cargo clippy --all-targets -D warnings` 在 main 上
