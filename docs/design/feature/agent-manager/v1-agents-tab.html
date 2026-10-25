@@ -251,43 +251,84 @@ body{
 .ag-count{ font-size:11px; color:var(--text-4); font-variant-numeric:tabular-nums; }
 .ag-count.err{ color:var(--danger); }
 
-/* ⭐ 固定底栏：预览 + 警告 + 按钮 */
-.ag-dock{
-  flex:0 0 auto; display:flex; gap:16px; align-items:stretch;
-  padding:14px 26px 16px; border-top:1px solid var(--border-soft);
+/* ══════════ 左右分栏：左表单 / 右工牌 ══════════ */
+.ag-split{ display:flex; gap:32px; align-items:flex-start; }
+.ag-form{ flex:1; min-width:0; max-width:560px; display:flex; flex-direction:column; gap:18px; }
+
+/* ⭐ 右侧工牌列：sticky 跟着滚，永远看得见 */
+.ag-badge-col{
+  flex:0 0 224px; position:sticky; top:0;
+  display:flex; flex-direction:column; align-items:center; gap:10px;
+  padding-top:2px;
+}
+
+/* ⭐ 工牌本体 —— 模仿真实员工证件：竖版卡片 + 顶部挂绳孔 + 底部色带 */
+.ag-badge{
+  width:224px; border-radius:14px; overflow:hidden; position:relative;
+  background:var(--pane-2);
+  border:1px solid var(--border-strong);
+  box-shadow:var(--shadow-card);
+}
+
+/* 挂绳孔：工牌最标志性的特征 —— 顶部一个细长圆角凹槽，看起来是"打穿"的 */
+.ag-badge-hole{
+  position:absolute; top:10px; left:50%; transform:translateX(-50%);
+  width:34px; height:8px; border-radius:999px;
+  background:var(--bg);
+  border:1px solid var(--border-strong);
+  box-shadow:inset 0 1px 3px rgba(0,0,0,.28);
+  z-index:2;
+}
+
+/* 上半：头像 + 昵称 + id */
+.ag-badge-face{
+  padding:26px 16px 14px; text-align:center;
+  background:linear-gradient(180deg, var(--accent-soft), transparent);
+  border-bottom:1px solid var(--border-soft);
+}
+.ag-badge-avatar{
+  width:66px; height:66px; border-radius:50%; margin:0 auto 10px;
+  display:flex; align-items:center; justify-content:center;
+  font-size:26px; font-weight:600; color:var(--accent);
+  background:var(--pane); border:2px solid var(--accent-line);
+  box-shadow:0 2px 8px rgba(0,0,0,.08);
+  transition:none;
+}
+.ag-badge-nick{
+  font-size:15px; font-weight:650; letter-spacing:-.01em; line-height:1.3;
+  word-break:break-word;
+}
+.ag-badge-nick.empty{ color:var(--text-5); font-weight:400; font-style:italic; }
+.ag-badge-id{
+  font-family:var(--mono); font-size:11px; color:var(--text-4); margin-top:3px;
+  word-break:break-all;
+}
+
+/* 下半：属性表 */
+.ag-badge-body{ padding:12px 16px 14px; display:flex; flex-direction:column; gap:8px; }
+.ag-badge-row{ display:flex; gap:8px; font-size:11.5px; line-height:1.55; }
+.ag-badge-k{ flex:0 0 28px; color:var(--text-4); }
+.ag-badge-v{ flex:1; min-width:0; color:var(--text-1); word-break:break-word; }
+.ag-badge-v.empty{ color:var(--text-5); }
+
+/* 底部色带（像真工牌上的公司标识条） */
+.ag-badge-foot{
+  background:var(--accent); color:light-dark(#fff,#1a1206);
+  font-size:9px; font-weight:700; letter-spacing:.22em;
+  text-align:center; padding:5px 0;
+}
+
+.ag-badge-caption{
+  font-size:11px; color:var(--text-4); text-align:center;
+}
+
+/* 底部按钮条 */
+.ag-foot{
+  flex:0 0 auto; display:flex; justify-content:flex-end;
+  padding:12px 26px 14px; border-top:1px solid var(--border-soft);
   background:var(--pane);
 }
-.ag-dock-preview{ flex:1; min-width:0; display:flex; flex-direction:column; gap:6px; }
-.ag-dock-side{ flex:0 0 300px; display:flex; flex-direction:column; gap:10px; }
-.ag-dock-note{ font-size:11px; color:var(--text-4); line-height:1.6; }
-
-/* ⭐ 预览：它会收到什么 */
-.ag-preview{
-  border:1px solid var(--accent-line); border-radius:var(--r-item);
-  background:var(--accent-soft); padding:11px 14px;
-  flex:1;
-}
-.ag-preview-title{
-  font-size:11px; font-weight:650; color:var(--accent); letter-spacing:.04em;
-  display:flex; align-items:center; gap:6px; margin-bottom:9px;
-}
-.ag-preview pre{
-  margin:0; font-family:var(--mono); font-size:12px; line-height:1.75;
-  color:var(--text-1); white-space:pre-wrap; word-break:break-word;
-}
-.ag-preview .dim{ color:var(--text-4); }
-.ag-preview-note{ font-size:11px; color:var(--text-3); margin-top:9px; line-height:1.6; }
-
-/* 不可撤销警告 */
-.ag-warn{
-  display:flex; gap:10px; padding:12px 14px; border-radius:var(--r-item);
-  background:var(--danger-soft); border:1px solid light-dark(rgba(192,57,43,.28), rgba(224,108,117,.28));
-  font-size:12px; line-height:1.65; color:var(--text-1);
-}
-.ag-warn b{ color:var(--danger); }
-.ag-warn-icon{ flex:0 0 auto; font-size:14px; line-height:1.4; }
-
-.ag-form-actions{ display:flex; gap:10px; padding-top:4px; }
+.ag-form-actions{ display:flex; gap:10px; }
 
 /* ══════════ 二次确认弹窗 ══════════ */
 .ag-modal-scrim{
@@ -316,22 +357,24 @@ body{
 
     <!-- ══════════ 左 nav ══════════ -->
     <nav class="ag-nav">
-      <div class="ag-nav-grp">账户</div>
+      <!-- ⚠️ 第一组不带组标题：「账户」「伙伴」天然就是最上面那组。
+           原先写了 <div class="ag-nav-grp">账户</div> + <button>账户</button> ⇒ 同一个词连着出现两次。
+           ⭐ 判据：组标题跟组内第一个条目同名 = 标题没提供任何信息，该删。 -->
       <button class="ag-nav-item">账户</button>
       <button class="ag-nav-item on" id="nav-agents">伙伴 <span class="ag-nav-count">2</span></button>
 
-      <div class="ag-nav-grp">界面偏好</div>
+      <div class="ag-nav-grp">界面</div>
       <button class="ag-nav-item">外观</button>
       <button class="ag-nav-item dim">快捷键</button>
       <button class="ag-nav-item dim">通用</button>
 
       <div class="ag-nav-grp">平台</div>
-      <button class="ag-nav-item dim">模型</button>
       <button class="ag-nav-item">平台工具</button>
+      <button class="ag-nav-item dim">模型</button>
       <button class="ag-nav-item dim">授权</button>
 
       <div class="ag-nav-grp">关于</div>
-      <button class="ag-nav-item dim">关于</button>
+      <button class="ag-nav-item dim">关于 legion</button>
     </nav>
 
     <!-- ══════════ 主区 ══════════ -->
@@ -414,6 +457,8 @@ body{
         </div>
 
         <div class="ag-body">
+          <div class="ag-split">
+
           <div class="ag-form">
 
             <!-- ① id -->
@@ -425,6 +470,11 @@ body{
               <div class="ag-field">
                 <input class="ag-input" id="in-id" placeholder="例如 adai" autocomplete="off" spellcheck="false">
                 <div class="ag-hint" id="id-hint">只能用英文小写字母、数字、下划线</div>
+              </div>
+              <div class="ag-field" style="margin-top:14px">
+                <label class="ag-label" for="in-nick">昵称（可选）</label>
+                <input class="ag-input" id="in-nick" placeholder="例如 阿呆" autocomplete="off">
+                <div class="ag-hint">你平时叫它的名字。⭐ 跟 id 不是一回事：<b>昵称以后可以改</b>，id 不能。</div>
               </div>
             </section>
 
@@ -452,34 +502,41 @@ body{
             </section>
 
           </div>
+
+          <!-- ⭐ 右侧：工牌（实时反映左边填的内容） -->
+          <aside class="ag-badge-col">
+            <div class="ag-badge" id="badge">
+              <div class="ag-badge-hole"></div>
+              <div class="ag-badge-face">
+                <div class="ag-badge-avatar" id="badge-avatar">?</div>
+                <div class="ag-badge-nick" id="badge-nick">未命名</div>
+                <div class="ag-badge-id" id="badge-id">id —</div>
+              </div>
+              <div class="ag-badge-body">
+                <div class="ag-badge-row">
+                  <span class="ag-badge-k">个性</span>
+                  <span class="ag-badge-v" id="badge-traits">—</span>
+                </div>
+                <div class="ag-badge-row">
+                  <span class="ag-badge-k">加入</span>
+                  <span class="ag-badge-v" id="badge-since">今天</span>
+                </div>
+              </div>
+              <div class="ag-badge-foot">LEGION</div>
+            </div>
+            <div class="ag-badge-caption">它会带着这张牌子醒来</div>
+          </aside>
+
+        </div>
         </div>
 
-        <!-- ⭐ 固定底栏：预览 + 警告 + 按钮，永远可见
-             （不放在滚动区里 —— 那样用户改轴时看不到预览，而"实时反馈"正是它存在的理由） -->
-        <div class="ag-dock">
-          <div class="ag-dock-preview">
-            <div class="ag-preview">
-              <div class="ag-preview-title">◈ 它会收到什么</div>
-              <pre id="preview"></pre>
-            </div>
-            <div class="ag-dock-note">
-              用「<b>底色</b>」不用「你的性格是」—— 底色意味着上面还要再上色，
-              它以后会从经历里长出真正的自我认知（SELF）。<b>两张纸都可以是真的。</b>
-            </div>
-          </div>
-          <div class="ag-dock-side">
-            <div class="ag-warn">
-              <span class="ag-warn-icon">⚠️</span>
-              <div>
-                <b>创建后不能改。</b>
-                id 和个性底色会写死在它的记忆里 —— 以后想改只能删掉重建，
-                连同它记得的一切一起消失。
-              </div>
-            </div>
-            <div class="ag-form-actions">
-              <button class="ag-btn primary" id="btn-create" disabled>创建</button>
-              <button class="ag-btn ghost" id="btn-cancel">取消</button>
-            </div>
+        <!-- ⭐ 底部只放按钮（原来这里有 system prompt 原文预览，2026-10-25 煊看稿后去掉：
+             prompt 原文是给开发者看的，用户不该看到那一层。工牌替它承担「实时反馈」的职责，
+             而且工牌本身是用户看得懂的东西 —— ⭐ 判据：**给用户看结果，不给用户看实现**。 -->
+        <div class="ag-foot">
+          <div class="ag-form-actions">
+            <button class="ag-btn primary" id="btn-create" disabled>创建</button>
+            <button class="ag-btn ghost" id="btn-cancel">取消</button>
           </div>
         </div>
       </div>
@@ -540,7 +597,7 @@ function renderAxes(){
       b.onclick = () => {
         // 三态：再点一次取消
         picked[ax.key] = (picked[ax.key] === side) ? null : side;
-        renderAxes(); updatePreview();
+        renderAxes(); updateBadge();
       };
       opts.appendChild(b);
     }
@@ -556,31 +613,54 @@ function renderAxes(){
   }
 }
 
-/* ══════════ 拼 system prompt ══════════ */
-function buildPrompt(){
-  const id = document.getElementById('in-id').value.trim();
+/* ══════════ 工牌：实时反映左边填的内容 ══════════ */
+/* ⚠️ 这里原来拼的是 system prompt 原文给用户看（「你会收到什么」），
+   2026-10-25 煊看稿后去掉：**prompt 原文是给开发者看的，用户不该看到那一层。**
+   改用工牌承担「实时反馈」—— 工牌是用户看得懂的东西。
+   ⭐ 判据：给用户看结果，不给用户看实现。 */
+function updateBadge(){
+  const id     = document.getElementById('in-id').value.trim();
+  const nick   = document.getElementById('in-nick').value.trim();
   const custom = document.getElementById('in-custom').value.trim();
 
-  const tags = [];
+  // 头像：有 id 就用首字母，没有就画个问号占位
+  const avatar = document.getElementById('badge-avatar');
+  avatar.textContent = id ? id[0].toUpperCase() : '?';
+
+  // 昵称：没填就退化成 id（工牌上不能空着一块）
+  const nickEl = document.getElementById('badge-nick');
+  if (nick){
+    nickEl.textContent = nick;
+    nickEl.classList.remove('empty');
+  } else if (id){
+    nickEl.textContent = id;
+    nickEl.classList.remove('empty');
+  } else {
+    nickEl.textContent = '未命名';
+    nickEl.classList.add('empty');
+  }
+
+  // id 行
+  const idEl = document.getElementById('badge-id');
+  idEl.textContent = id ? `id ${id}` : 'id —';
+  idEl.classList.toggle('empty', !id);
+
+  // 个性：4 轴 + 自定义
+  const traits = [];
   for (const ax of AXES){
     const side = picked[ax.key];
-    if (side) tags.push(ax[side].label);
+    if (side) traits.push(ax[side].label);
   }
-  if (custom) tags.push(custom);
+  if (custom) traits.push(custom);
 
-  if (!id){
-    return '<span class="dim">（先给它一个 id）</span>';
+  const trEl = document.getElementById('badge-traits');
+  if (traits.length){
+    trEl.textContent = traits.join('、');
+    trEl.classList.remove('empty');
+  } else {
+    trEl.textContent = '未设定';   // ⚠️ 不编默认标签 —— 没设定就是没设定
+    trEl.classList.add('empty');
   }
-
-  let out = `你是 legion agent，id 是 <b>${id}</b>。`;
-  if (tags.length){
-    out += `\n你的个性底色：${tags.join('、')}。`;
-  }
-  return out;
-}
-
-function updatePreview(){
-  document.getElementById('preview').innerHTML = buildPrompt();
 }
 
 /* ══════════ id 校验 ══════════ */
@@ -653,7 +733,7 @@ const viewCreate = document.getElementById('view-create');
 function showCreate(){
   viewList.hidden = true;
   viewCreate.hidden = false;
-  validateId(); updatePreview(); updateCount();
+  validateId(); updateBadge(); updateCount();
   idInput.focus();
 }
 function showList(){
@@ -693,13 +773,14 @@ document.getElementById('modal-ok').onclick = () => {
 };
 
 /* ══════════ 事件绑定 ══════════ */
-idInput.addEventListener('input', () => { btnCreate.disabled = !validateId(); updatePreview(); });
-customInput.addEventListener('input', () => { updateCount(); updatePreview(); });
+idInput.addEventListener('input', () => { btnCreate.disabled = !validateId(); updateBadge(); });
+document.getElementById('in-nick').addEventListener('input', updateBadge);
+customInput.addEventListener('input', () => { updateCount(); updateBadge(); });
 
 /* 初始 */
 renderAxes();
 validateId();
-updatePreview();
+updateBadge();
 updateCount();
 </script>
 </body>
