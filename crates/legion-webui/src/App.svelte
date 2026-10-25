@@ -130,7 +130,10 @@
       unwireChanges = await wireDomainChanges();
 
       // ⭐ 埋点接线（**旁路**：只看不改状态 —— 见 telemetry/attach.ts）
-      const telemetry = setupTelemetry(bus);
+      //   ⚠️ **必须 await** —— 环境（版本/OS）要先从壳拿到，
+      //      否则挂上总线后的头几条事件会带降级值发出去（追不回来）。
+      //      同上面 `wireDomainChanges` 的理由：不 await 就会丢东西。
+      const telemetry = await setupTelemetry(bus);
       unwireTelemetry = telemetry.detach;
 
       // 开发期把总线 / 埋点挂到 window（调试/CDP 断言用；**仅 dev**）

@@ -112,6 +112,38 @@ fn get_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
 }
 
+/// ⭐ **平台信息原语**（issue #2）—— **「壳开原语」的模板**。
+///
+/// ## 这个函数为什么长这样
+///
+/// 它**只有一行**，而且是故意的：
+///
+/// ```ignore
+/// fn os_info() -> legion_core::platform::OsInfo { legion_core::platform::os_info() }
+/// ```
+///
+/// 这是「壳归壳」（`AGENTS.md` §3）在「壳开原语」上的具体形状：
+///
+/// | 谁 | 负责什么 |
+/// |---|---|
+/// | `legion-core` | **知道答案**（纯 `std::env::consts`，零依赖，能单跑） |
+/// | 壳（这里） | **只转发**（翻译：core 类型 → IPC 序列化） |
+/// | 前端 | **做判断**（报不报、报哪个字段、怎么分析） |
+///
+/// ## ⚠️ 别往这里加东西
+///
+/// 判据（阿呆，issue #2）：**壳里出现的第一行 `if` 都要问
+/// 「这是格式问题还是业务问题？」** —— 业务就搬出去。
+///
+/// 反面例子（都不许加进来）：
+/// - ❌ `if os == "windows" { 上报成 "win" }`     ← 字段怎么起名是前端的事
+/// - ❌ `if !is_telemetry_enabled { return None }` ← 要不要报是前端的事
+/// - ❌ 往这里塞 `osVersion` 的平台探测分支        ← 那是 core 的实现细节
+#[tauri::command]
+fn os_info() -> legion_core::platform::OsInfo {
+    legion_core::platform::os_info()
+}
+
 /// ⭐ **列出所有 agent** —— 扫 `~/.legion/profiles/` 发现（`legion-core`）。
 ///
 /// ## 这个命令的形状
@@ -600,6 +632,8 @@ fn main() {
             logging_bridge::log_dir,
             greet,
             get_version,
+            // ⭐ 平台信息原语（issue #2）—— 「壳开原语」的模板
+            os_info,
             list_agents,
             create_agent,
             delete_agent,
