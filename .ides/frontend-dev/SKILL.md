@@ -495,3 +495,51 @@ const cs = getComputedStyle(el);   // 再读 computed style
 - **2026-10-17**：`typecheck` 过了 ≠ Svelte 编进过。踩过两次，都是 `tsc` 不报、`svelte-check` 才报。
 - **2026-10-17**：改过 `npm install` 后必须重启 dev server（删 `node_modules/.vite`），
   否则会出现"旧代码的错误遮罩"这种幽灵问题。
+
+- **2026-10-25（伙伴 v2 落地，一天反复栽的三样）**：
+  ① ⚠️⚠️ **macOS 的「 2」副本文件今天咬了三次** —— 一次混进 commit（`git add -A`
+  把 `shutdown_contract 2.rs` 带上去）、一次让 `tsc` 报 `Cannot find type
+  definition file for 'chai 2'`（`node_modules/@types/` 里有 10 个副本）、
+  一次让 **CI 的 fmt 报假错误**（`$files` 不加引号 → 文件名带空格被切成两个不存在的路径）。
+  ⇒ **提交前必看 `git status` 全貌**；本地 typecheck 报「找不到 xxx 2」先清
+  `find node_modules -name "* 2" -type d -exec rm -rf {} +`。
+  ⇒ 泛化：**文件名可以含空格/换行/引号，处理文件名永远用 `-z`/`-0`，
+  连「按换行符分隔」都不安全。**
+
+  ② ⚠️ **通用类名会撞车**：我定义了全局空态 `.empty{padding:48px 0}`，工牌里也用了
+  `.bc-nick.empty` ⇒ 那 48px 上下内边距**一起加到工牌上**，每张卡被撑高 96px。
+  同一天还撞了 `.tag`（待办列表的标签 vs 评价 chips，测试选择器抓出一堆「以后」）。
+  ⇒ 组件内类名加前缀（`.bc-*` / `.chips-*`），**`empty`/`none`/`on`/`tag` 这种词尤其危险**。
+  ⇒ 写 CDP 断言时用**精确选择器**（`.chips .tag` 不是 `.tag`）。
+
+  ③ ⭐ **别自己瞎掰组件**：评价标签我第一版做成「标签列表 + 独立输入框 + 加号按钮」
+  —— 四个东西拼在一起，**不是任何设计系统的模式**（煊：「感觉是我们自己瞎掰的」）。
+  标准叫 **Tag Input / Chips Input**（UI Anatomy `#tag-input` / Material Chips）。
+  核心契约：**标签和输入框同一外框** · Enter/逗号加 · **Backspace 空输入删最后一个**
+  （官方原话 `the most-overlooked APG-aligned behaviour`，**键盘用户唯一的删除路径**）·
+  点 × 删（真 `<button>` + `aria-label`）· **没有「+」按钮** · 列表用 `<ul>`。
+  ⇒ 判据：**动手前先问「这东西的标准叫法是什么」**，搜到规范再写。
+
+- **2026-10-25（工牌比例）**：`aspect-ratio` **锁死**比例，别靠内容撑高度 ——
+  靠内容撑实测 252 而不是 265，比例漂成 0.659（目标 CR80 54:86 = 0.628）。
+  ⇒ 领一条：**「看起来差不多」的比例，量出来就能发现是错的。**
+  同理：大工牌 `300 × 478`，脸区 `flex:1` + 垂直居中，否则标准比例下**下半空 180px**。
+
+- **2026-10-25（滚动容器）**：`.main` 是 `overflow:auto` 时，**footer 会被内容推走**
+  （用户要滚才看见提交按钮）。正解：包一层 `flex column` + 内层 `.scroll{flex:1;
+  min-height:0; overflow-y:auto}` + `.foot{flex:0 0 auto}`。
+  ⚠️ 另：`position: sticky` 在 `overflow-y:auto` 容器里会把**下面的说明文字裁掉一半**
+  —— 内容不高时直接去掉 sticky。
+
+- **2026-10-25（一个值两个事实源 · 现场版）**：`PartnersSection` 自己调
+  `ipc.call("listAgents")`，而左栏读 store ⇒ 创建完只刷新自己那份，**左栏不更新**
+  （用户看到「创建成功但主界面没这个人」）。
+  ⇒ 修法：store 存**原始形状**（`profiles`），`agents` 从它**派生**，
+  创建完调一次 `wb.loadAgents()`，**一处刷新两处都更新**。
+  ⚠️ 同类：`avatarOf` 必须在 `model.ts` 里**共用一份**，别在别处写 `name[0].toUpperCase()`
+  —— 那样「er」显示「E」而主界面显示「er」，**同一个 agent 两个样子**。
+
+- **2026-10-25（渲染 vs 描述）**：给 agent 拼 system prompt 时，
+  **「你是谁」（身份+个性）和「怎么做事」（回答简洁、准确）要分开** ——
+  混成一句将来拆不开。且**没设个性就不提这一段**，绝不编默认值
+  （那等于平台替它决定「你是谁」）。
