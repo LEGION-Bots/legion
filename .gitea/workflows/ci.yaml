@@ -138,3 +138,19 @@ jobs:
 
       - name: 跑测试
         run: cargo test --workspace
+
+      # ⭐ clippy —— 2026-10-25 加（issue #36 修完后才敢加）。
+      #
+      # ⚠️ **为什么以前没加**：`cargo clippy --all-targets -D warnings` 在 main 上
+      #    一直是红的（`agent_event_contract.rs` 里一个中文测试函数名触发
+      #    `non_snake_case`）⇒ 加了也只会一直红，等于没有这条闸门。
+      #    #36 把函数名改成英文后，全 workspace 干净，才补上。
+      #
+      # ⭐ 判据：**一条永远红的闸门 = 没有闸门**（还会训练人忽略它）。
+      #    加闸门的前提是"它现在能绿"。
+      #
+      # ⚠️ `--all-targets` 包含测试和 example —— 那正是 #36 那个问题所在，
+      #    别为了让它绿而缩到 `--lib`（那会漏掉一半代码）。
+      # ⚠️ 放在「跑测试」之后：测试挂了先看测试，别被 lint 噪音盖住。
+      - name: clippy
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
