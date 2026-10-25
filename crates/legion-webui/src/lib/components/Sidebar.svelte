@@ -43,6 +43,7 @@
     activeNav,
     onSelectNav,
     onOpenAccount,
+    onNewPartner,
   }: {
     agents: Agent[];
     /** null = 还没选中任何伙伴（列表为空时） */
@@ -58,6 +59,13 @@
     onSelectNav: (item: NavItem) => void;
     /** ⭐ 点账户条目 = **跳进设置的 account 节**（不是切视图） */
     onOpenAccount: () => void;
+    /**
+     * 点伙伴列表右上角的 `＋` —— **直接打开 settings/伙伴**（2026-10-25 煊定）。
+     *
+     * ⚠️ 不在这里弹简化版创建框：创建需要工牌实时预览 + 二次确认，那是一整块界面。
+     * 弹两套 = 迟早漂移。⇒ 把用户送到**唯一的那一处**。
+     */
+    onNewPartner: () => void;
   } = $props();
 
   const isActive = (id: string) => activeNav === id;
@@ -109,7 +117,13 @@
     <div class="sec">
       <div class="sec-label">
         {t().partners.title}
-        <button class="sec-add" aria-label={t().partners.newPartner}>＋</button>
+        <button
+          class="sec-add"
+          data-testid="side-new-partner"
+          aria-label={t().partners.newPartner}
+          title={t().partners.newPartner}
+          onclick={onNewPartner}
+        >＋</button>
       </div>
 
       <!-- ⚠️ 三种状态分开显示，**不能都画成"空列表"**：

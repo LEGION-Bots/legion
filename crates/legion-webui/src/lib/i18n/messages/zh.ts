@@ -386,13 +386,24 @@ export const zh = {
     noMemory: "还没有记忆",
 
     /* ── 创建表单 ── */
-    createTitle: "新建伙伴",
-    createSub: "id 和个性底色一旦确定，就不能再改",
+    createTitle: "新伙伴登记",
+    /* 入职申请表（v2 稿的视觉：表格线 / 编号 / 签署栏）
+       ⚠️ 不为像表而加无用字段 —— 工号/部门对 agent 不成立 */
+    docTitle: "入职申请",
+    docSub: "LEGION · 伙伴登记",
+    docNo: (n: string) => `No. ${n}`,
+    docFootNote: "提交后 id 和个性底色不能再改；昵称可以。",
+    docApplyBy: "申请人：你",
+    docApplyDate: "日期：今天",
+    rowId: "id",
+    rowNick: "昵称",
+    rowTags: "标签",
+    createSub: "提交后 id 和个性底色就不能改了",
     back: "返回",
     cancel: "取消",
 
     /* ① id */
-    idSection: "① 它的 id",
+    idSection: "一 · 身份",
     idDesc: "这是它的名字，也是它在这个家的位置。",
     idPlaceholder: "例如 adai",
     idHint: "英文小写字母、数字、下划线",
@@ -406,12 +417,15 @@ export const zh = {
     idTaken: "已经有同名伙伴了",
 
     /* 昵称 */
-    nickLabel: "昵称（可选）",
+    nickLabel: "昵称",
     nickPlaceholder: "例如 阿呆",
-    nickHint: "你平时怎么叫它。以后可以改。",
+    nickRequired: "必填",
+    nickTooLong: "昵称最多 12 个字",
+    nickAvatarHint: (a: string) => `头像会显示「${a}」`,
+    nickHint: "你平时怎么叫它 —— 工牌和左栏头像都取这个名字。",
 
     /* ② 个性底色 */
-    personalitySection: "② 个性底色",
+    personalitySection: "二 · 个性底色",
     personalityDesc: "挑几笔就好。不选也行 —— 让它自己长。",
     notSet: "不预设",
     isSet: "已设定",
@@ -427,29 +441,57 @@ export const zh = {
     calm: "冷静", warm: "热忱",
 
     /* ③ 自定义 */
-    customSection: "③ 再加一笔（可选）",
-    customDesc: "预设覆盖不到的话，用一句话补上。最多 5 个字。",
-    customPlaceholder: "例如 较真",
+    customSection: "三 · 评价",
+    customDesc: "用一个词说说它给你什么感觉。",
+    customPlaceholder: "输入后按 Enter",
+    /* ⚠️ 标准 Tag Input 的提示语：只在超长/到上限/重复时才出现，不常驻 */
+    tagLimitHint: (left: number, max: number) => `还可以加 ${left} 个，每个不超过 ${max} 个字。`,
+    tagTooLong: (over: number) => `超了 ${over} 个字，删掉几个`,
+    tagFull: (max: number) => `已经 ${max} 个了 —— 想删就点标签上的 ×，或按 Backspace`,
+    tagDuplicate: (v: string) => `「${v}」已经加过了`,
+    tagRemove: (v: string) => `删除 ${v}`,
+    tagPasteReport: (added: number, skipped: number) =>
+      `加了 ${added} 个，跳过 ${skipped} 个（重复 / 超长 / 到上限）`,
 
     /* 工牌 */
-    badgeCaption: "它会带着这张牌子醒来",
     badgeUnnamed: "未命名",
     badgeTraits: "个性",
+    badgeTags: "评价",
     badgeJoined: "加入",
+    badgeUnset: "未设定",
+    badgeUntagged: "未填",
     badgeToday: "今天",
+    badgeNeverJoins: "—",
+
+    /* 删除（⚠️ 移进回收站，不是真删） */
+    deleteTitle: (name: string) => `删除 ${name}？`,
+    deleteBody: (size: string) => `它会从伙伴列表里消失。它的全部记忆（${size}）会一起离开。`,
+    deleteConfirmPrompt: "确认的话，输入它的 id：",
+    deleteConfirmPlaceholder: "输入 id",
+    deleteSafeNote: "不会真的删掉 —— 会进回收站，之后还能找回来。",
+    deleteCancel: "算了",
+    deleteConfirm: "删除",
+    deleteNoMemory: "还没有记忆",
+    /* 归档里的「记忆大小」用 MB —— 字节用户没法一眼判断大小 */
+    memoryMb: (mb: string) => `${mb} MB`,
+    toastDeleted: (name: string) => `${name} 已移进回收站`,
+    deleteFailed: (why: string) => `删除失败：${why}`,
 
     /* 二次确认 */
-    confirmTitle: "确定要创建吗？",
-    confirmBody: "以下内容创建后无法修改：",
+    confirmTitle: "确定要提交吗？",
+    confirmBody: "以下内容提交后无法修改：",
     confirmId: (id: string) => `id：${id}`,
     confirmNick: (nick: string) => `昵称：${nick}`,
     confirmTraits: (traits: string) => `个性底色：${traits}`,
     confirmTraitsUnset: "个性底色：（未设定）",
-    confirmWarn: "要改只能删掉它重建 —— 届时它的全部记忆会一起消失。",
+    confirmTags: (tags: string) => `评价：${tags}`,
+    confirmTagsUnset: "评价：（未填）",
+    confirmWarn: "要改只能让它离开再重新建 —— 届时它的全部记忆会一起消失。",
     confirmThinkAgain: "再想想",
-    confirmOk: "确认创建",
-    creating: "正在创建……",
-    createFailed: (why: string) => `创建失败：${why}`,
+    confirmOk: "确认提交",
+    submitApply: "提交申请",
+    creating: "正在提交……",
+    createFailed: (why: string) => `没建成：${why}`,
   },
 
   /**

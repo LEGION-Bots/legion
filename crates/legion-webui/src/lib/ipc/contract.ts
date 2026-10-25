@@ -299,6 +299,13 @@ export type DiscoveredAgent = {
    * **绝不能编一组默认值** —— 那等于平台替它决定「你是谁」。
    */
   personality?: Personality;
+  /**
+   * **入职日期**（`YYYY-MM-DD`）—— 那个 profile 目录的创建时间。
+   *
+   * ⚠️ 纯显示层（工牌上那一行「加入」）。
+   * ⚠️ 拿不到 ⇒ `undefined`，UI **不显示这一行**，**不要编「今天」**。
+   */
+  joined?: string;
 };
 
 /**
@@ -431,10 +438,30 @@ export interface Commands {
   createAgent: {
     args: {
       id: string;
-      nickname?: string;
+      /**
+       * ⚠️ **必填**（2026-10-25 煊定）—— 不是 `nickname?:`。
+       * 工牌和左栏头像都取它；没有它左栏一排 id 看不出谁是谁。
+       * 让类型挡住这条，不指望调用方记得校验。
+       */
+      nickname: string;
       personality?: Personality;
     };
     result: { agent: DiscoveredAgent };
+  };
+  /**
+   * 让一个 agent 离开 —— ⭐ **移进回收站，不是删除**。
+   *
+   * profile 目录里是 `memory.redb`（它的记忆 = 它的人格），删了不可重建。
+   * 后端做的是 `<profiles>/<id>/` → `<legion>/trash/profiles/<id>-<时间戳>/`。
+   *
+   * 返回回收站里的落点路径（**不要显示给用户** —— 技术细节不上 UI，
+   * 只要告诉他「会进回收站，之后还能找回来」）。
+   *
+   * ⚠️ 这是平台 UI 动作，不是工具 —— 不注册进 PlatformToolset。
+   */
+  deleteAgent: {
+    args: { id: string };
+    result: { trashPath: string };
   };
   /**
    * ⭐ 发一条用户消息 —— **立刻返回**，不等 agent 跑完。

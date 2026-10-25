@@ -252,11 +252,23 @@
    * ⚠️ 默认值必须是 `appearance`（不是 undefined）—— 否则第一次点「设置」
    * 会继承面板内部的上次状态，出现"我只点了设置，怎么跳到账户去了"。
    */
-  let settingsSection = $state<"account" | "appearance" | "tools">("appearance");
+  let settingsSection = $state<"account" | "appearance" | "tools" | "partners">("appearance");
 
   /** 点侧栏账户条目：落到账户节 */
   function openAccountSettings() {
     settingsSection = "account";
+    shell.selectNav("settings");
+  }
+
+  /**
+   * 点主界面伙伴列表右上角的 `＋`：**直接打开 settings/伙伴**（2026-10-25 煊定）。
+   *
+   * ⭐ 为什么不在这里弹「新建」对话框：创建表单需要工牌实时预览 + 二次确认，
+   * 那是一整块界面（入职申请表）。在主界面弹一个简化版 = **两套创建流程**，
+   * 迟早漂移。⇒ 把用户送到**唯一的那一处**去建。
+   */
+  function openPartnerSettings() {
+    settingsSection = "partners";
     shell.selectNav("settings");
   }
 
@@ -278,6 +290,7 @@
     activeNav={shell.activeNav}
     onSelectNav={onSelectNav}
     onOpenAccount={openAccountSettings}
+    onNewPartner={openPartnerSettings}
   />
 
   <!-- ⭐ 调试界面 —— **只在 dev 构建里存在**（生产包连这块代码都不进）

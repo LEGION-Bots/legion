@@ -91,6 +91,23 @@ export const mockHandlers: MockHandlers = {
     mockDiscovered.push(created);
     return { agent: { ...created } };
   },
+
+  /**
+   * 删除 = **移进回收站**（mock 里就是从数组移走 + 记一笔）。
+   *
+   * ⚠️ mock 的语义要跟真实现**对齐**：真实现返回回收站落点路径，
+   * 而且**不真删文件**。mock 里没法模拟「文件还在」，但返回路径这件事要照做
+   * —— 否则前端拿到的形状跟真环境不一样（快通道就成了假绿）。
+   */
+  deleteAgent: async ({ id }) => {
+    await maybeDelay();
+    const i = mockDiscovered.findIndex((a) => a.id === id);
+    if (i < 0) {
+      throw new Error(`agent "${id}" not found`);
+    }
+    mockDiscovered.splice(i, 1);
+    return { trashPath: `${MOCK_PROFILES_ROOT}/../trash/profiles/${id}-${Date.now()}` };
+  },
   agentSubmitMessage: async ({ agentId, text }) => {
     await maybeDelay();
     // ⚠️ 真后端这里**立刻返回**（投进 runtime 队列），事件随后自己流出来。
