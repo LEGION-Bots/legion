@@ -27,7 +27,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 # ⚠️ URL 用 http：本机 443 不通、80 通（2026-10-23 实测）。
 #    详见 ides-core/docs/downstream-integration.md「非 Windows / 匿名 http 场景」。
 #
-# 当前 rev = 6060c52（2026-10-26），按时间顺序：
+# 当前 rev = aec6257（2026-10-26），按时间顺序：
 #
 #   9a96fe3 → d2fc1a6：hook 接口改形状（正是 legion 加平台 hook 要用的）
 #     · with_hooks 从「替换整个表」改成「合并」—— 旧语义会静默冲掉记忆 hook
@@ -80,15 +80,47 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 #        原来 `DeltaSink` 只给文本、工具事件不带 iter ⇒ 只能记「最近一次」猜着标；
 #        现在归属是**事件给的**，不用猜。详见 host.rs 文件头。
 
-#   本地实测（2026-10-26，升级到 6060c52 后）：
+#   6060c52 → aec6257：🔴 **修「历史每轮翻倍」（core#11，煊实测发现）**
+#
+#     ⚠️ `6120b4c` 补 memory-history hook 时引入的回归 —— **legion 撞上的第一个真炸**
+#        它修的是「隔一条就忘」，但把「注入的历史」也存回了 raw：
+#
+#          MemoryHistoryHook(TurnStart) → 注入 recent_raw(N) 进 ctx.messages
+#          MemoryRecordHook(TurnEnd)    → record_turn(ctx.messages)  ← 整段存回
+#          ⇒ raw[k] 含 raw[0..k-1] ⇒ **n[k] = 2·n[k-1] − 1**
+#
+#        实测（legion 的 t1，17 轮后）：raw[16] = 134,400 条 / 5,580,436 字符
+#        ⇒ 请求 1,698,631 token > 模型上限 1,048,576 ⇒ **400 直接不可用**
+#
+#     修法：`record_turn(ctx.own_messages())` —— 只存本轮，刨掉注入的历史。
+#     ⭐ 判据：**raw 记的是「这一轮发生了什么」，不是「这一轮看到了什么」。**
+#
+#     · ffff287  修翻倍（5 条测试 + 3 处破坏验证）
+#     · b98c71e  提炼后保留期 30 天 → **8 小时**（煊拍板）+ 关配置入口
+#                ⚠️ 待提炼的 raw **永不过期**（expiry=0）—— 两个分支刻意不对称：
+#                   append_raw → 0（还没提炼，丢了就真没了）
+#                   mark_refined → now+8h（提炼完了，原文可以走）
+#     · aec6257  端到端守卫「提炼输入 = 本轮新增，注入的 raw 不提炼」
+#
+#     ⚠️ **升级后旧库不会自愈**：已经炸掉的那条 raw 还是 pending（永不过期），
+#        558 万字符必然超 context ⇒ 提炼永远失败 ⇒ 永远卡着。
+#        legion 这边是**删库重建**（测试 agent，没多少内容）。
+#        真用户场景需要清理接口 —— 已报 ides-core#12。
+#        临时方案（已验证保人格）：`crates/ides-gnm/examples/purge_raw.rs`
+#
+#     ⚠️ 另一个要知道的副作用：raw 8 小时过期，而 `recent_raw` 注入的
+#        「最近 20 轮」是从 raw 读的 ⇒ **早上聊的、下午继续（间隔 >8h），原话没了**，
+#        只剩提炼出来的 REM。煊说这是他测出来的最优值，**别当 bug 报**。
+
+#   本地实测（2026-10-26，升级到 aec6257 后）：
 #     cargo check --workspace    → exit 0 / 0 warning
 #     cargo test --workspace     → exit 0，全绿（同 scripts/gate.sh）
 #     legion-ides 明细           → assembly 5 / host 4 / host_contract 12 / shutdown 2
-ides-core = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "6060c52e257a5a8c212367c084a6bae48771dfbd" }
+ides-core = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "aec625765ab22bd0232e1f8ef93292f8833484d9" }
 
 # ⚠️ 引它就必须在 **workspace 根** 有 [patch.crates-io] async-openai，否则编译失败。
 # ⚠️ rev 必须与 ides-core 完全相同 —— 否则 cargo 会拉两份，类型对不上。
-ides-llm-chat = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "6060c52e257a5a8c212367c084a6bae48771dfbd" }
+ides-llm-chat = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "aec625765ab22bd0232e1f8ef93292f8833484d9" }
 
 # ⚠️ 只在 `FakeAccount` 里用（开发/测试读 .env）。
 #
