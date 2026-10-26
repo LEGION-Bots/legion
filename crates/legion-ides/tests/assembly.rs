@@ -133,11 +133,14 @@ async fn hooks_are_hot_swappable_without_clobbering_memory() {
     );
 }
 
-/// 什么都不做的 `DeltaSink` —— 这条测试不关心流式。
+/// 什么都不做的 `ScopedDeltaSink` —— 这条测试不关心流式。
+///
+/// ⚠️ 是 `ScopedDeltaSink` 而不是老的 `DeltaSink`：装配层现在装的是
+/// `with_scoped_delta_sink`（老接口拿不到归属，用它就得再记一次状态）。
 struct NoopDelta;
 
-impl ides_core::DeltaSink for NoopDelta {
-    fn on_content(&self, _text: &str) {}
+impl ides_core::agent::ScopedDeltaSink for NoopDelta {
+    fn on_content(&self, _turn_id: u64, _iter: usize, _text: &str) {}
 }
 
 /// ⭐ **守一个前提，不是守行为**：`Agent::new` 默认装「工具大输出落盘器」。

@@ -160,12 +160,15 @@ pub fn assemble_streaming(
     llm: Arc<dyn LlmClient>,
     system_prompt: impl Into<String>,
     memory: Arc<GnmMemory>,
-    delta: Arc<dyn ides_core::DeltaSink>,
+    delta: Arc<dyn ides_core::agent::ScopedDeltaSink>,
     events: Arc<dyn ides_core::event::EventSink>,
 ) -> Assembled {
     let agent = Agent::new(llm, system_prompt)
         .with_memory(memory.clone())
-        .with_delta_sink(delta)
+        // ⭐ `with_scoped_delta_sink`（不是 `with_delta_sink`）：
+        //   老接口只给文本，拿不到 turn_id/iter ⇒ 想标对就只能**再记一次状态**。
+        //   新接口直接给 `(turn_id, iter, text)`，不用猜。
+        .with_scoped_delta_sink(delta)
         .with_event_sink(events)
         // ⭐ 平台工具集（2026-10-26）：让 agent 真能调工具。
         //    ⚠️ 之前 `with_tools` 全仓 0 命中 ⇒ `ToolCall`/`ToolResult` 事件
