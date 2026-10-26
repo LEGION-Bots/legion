@@ -27,7 +27,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 # ⚠️ URL 用 http：本机 443 不通、80 通（2026-10-23 实测）。
 #    详见 ides-core/docs/downstream-integration.md「非 Windows / 匿名 http 场景」。
 #
-# 当前 rev = 695308c（2026-10-24），按时间顺序：
+# 当前 rev = f72c4f6（2026-10-26），按时间顺序：
 #
 #   9a96fe3 → d2fc1a6：hook 接口改形状（正是 legion 加平台 hook 要用的）
 #     · with_hooks 从「替换整个表」改成「合并」—— 旧语义会静默冲掉记忆 hook
@@ -50,12 +50,30 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 #        下游为调那个方法只能直接依赖 async-openai。
 #     ⇒ async-openai 依赖已删（现在只剩它的传递依赖）。
 #
-#   上游实测（695308c）：357 tests / exit 0；clippy 0 warning。
-ides-core = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "6120b4cd72a72c5359d64e508082eed5cc80012e" }
+#   695308c → 6120b4c：`with_memory` 补上 memory-history hook
+#     ⚠️ 修的是「隔一条就忘」—— 之前那个 hook 只在首轮装上。
+#     （这段之前漏记了，注释的「当前 rev」也一直停在 695308c 没跟上，2026-10-26 补）
+#
+#   6120b4c → 027c37f → f72c4f6：⭐ **工具大输出防爆（spill，见 legion#75）**
+#     · `TurnCtx::push_tool_result` 成为**唯一收口点**：超 32KiB 落临时文件，
+#       上下文里只留「元信息 + 最后 200 行 / ≤8KB」，原始 output 照旧全量走
+#       `ToolComplete` 给 UI
+#     · f72c4f6 起认出 base64 / 二进制 ⇒ **不给尾部预览**（那截是随机数据，
+#       零信息量，给了等于污染上下文）
+#     ⚠️ **`Agent::new` 默认就装** ⇒ legion 装配链**一行都不用改**。
+#        这个「隐式获得」是脆的（上游哪天改成默认关，legion 会静默失去防护），
+#        所以 `tests/assembly.rs::agent_ships_with_tool_output_spill_enabled`
+#        钉住了「两条装配路径都必须有 store」。
+#
+#   本地实测（2026-10-26，升级到 f72c4f6 后）：
+#     cargo check --workspace    → exit 0 / 18.99s / 0 warning
+#     cargo test --workspace     → exit 0，全绿
+#     legion-ides 明细           → assembly 5 / host 4 / host_contract 12 / shutdown 2
+ides-core = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "f72c4f602031858c7ba0402a614791b9304c0057" }
 
 # ⚠️ 引它就必须在 **workspace 根** 有 [patch.crates-io] async-openai，否则编译失败。
 # ⚠️ rev 必须与 ides-core 完全相同 —— 否则 cargo 会拉两份，类型对不上。
-ides-llm-chat = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "6120b4cd72a72c5359d64e508082eed5cc80012e" }
+ides-llm-chat = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "f72c4f602031858c7ba0402a614791b9304c0057" }
 
 # ⚠️ 只在 `FakeAccount` 里用（开发/测试读 .env）。
 #
