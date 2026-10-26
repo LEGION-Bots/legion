@@ -600,9 +600,9 @@ impl Tool for BashTool {
                 return Ok(json!({
                     "error": "timeout",
                     "message": format!(
-                        "命令超过 {timeout_secs} 秒还没结束，**已终止该进程组**"
+                        "命令超过 {timeout_secs} 秒还没结束，已终止该进程组"
                     ),
-                    "hint": "换个更快的做法，或者把 timeout_secs 给大一点。                             ⚠️ 别盲目重试同样的命令 —— 它会再超时一次。",
+                    "hint": "换个更快的做法，或者把 timeout_secs 给大一点。⚠️ 别盲目重试同样的命令 —— 它会再超时一次。",
                     "cwd": cwd.display().to_string(),
                     "status": { "killed": true, "timeoutSecs": timeout_secs },
                     "changed": []

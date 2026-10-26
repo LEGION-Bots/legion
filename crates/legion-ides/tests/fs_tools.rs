@@ -302,6 +302,51 @@ async fn bash_timeout_is_explicit() {
     assert_eq!(out["status"]["killed"], true);
 }
 
+/// ⭐ **JSON 字段里不该混排版标记**（2026-10-26）。
+///
+/// # 为什么
+///
+/// 这份返回是给 agent 读的 **JSON 数据**，不是给人看的终端输出。
+/// 原来有两处污染：
+///
+/// - `message` 写成 `**已终止该进程组**` —— 解析 markdown 的渲染层变粗体，
+///   不解析的漏出星号。**同一份数据两种呈现，取决于谁在读。**
+/// - `hint` 里「。」和「⚠️」之间夹了 **29 个空格**，像按终端宽度算的 padding，
+///   在 JSON 里没有任何排版作用，只是白占 token（每轮都进上下文）。
+///
+/// 判据：**数据归数据，样式归样式。** 要强调让渲染层决定，别写进值里。
+#[tokio::test]
+async fn bash_timeout_json_has_no_markup() {
+    let (_d, scope) = setup();
+    let out = call(
+        &BashTool::new(scope),
+        serde_json::json!({ "command": "sleep 5", "timeout_secs": 1 }),
+    )
+    .await;
+
+    let message = out["message"].as_str().unwrap();
+    let hint = out["hint"].as_str().unwrap();
+
+    // 弄坏方式：把 `**已终止该进程组**` 加回去 ⇒ 这条变红
+    assert!(
+        !message.contains("**"),
+        "message 里混了 markdown 标记: {message:?}"
+    );
+    assert!(!hint.contains("**"), "hint 里混了 markdown 标记: {hint:?}");
+
+    // 弄坏方式：把那段 padding 空格加回去 ⇒ 这条变红
+    assert!(
+        !hint.contains("  "),
+        "hint 里有连续空格（疑似终端 padding 漏进 JSON）: {hint:?}"
+    );
+
+    // 「已终止」这句话本身必须还在 —— 否则 agent 以为有东西在后台跑
+    assert!(
+        message.contains("已终止"),
+        "必须说清进程已被终止: {message:?}"
+    );
+}
+
 /// ⭐⭐⭐ **超时必须真的把进程杀掉**（2026-10-26 慢通道发现的缺陷）。
 ///
 /// # 原来错在哪
