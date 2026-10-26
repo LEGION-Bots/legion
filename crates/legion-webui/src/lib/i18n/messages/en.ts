@@ -62,6 +62,8 @@ export const en: Messages = {
     noSelection: "No partner selected",
     me: "Me",
     toolRunning: "Running…",
+    toolFailed: "Failed",
+    thinking: "Thinking",
     more: "More",
     collapseWorkbench: "Collapse workbench panel",
     expandWorkbench: "Expand workbench panel",

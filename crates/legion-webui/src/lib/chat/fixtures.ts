@@ -32,6 +32,15 @@ export function spell(text: string): AgentStreamEvent[] {
   }));
 }
 
+/** 同上，但是思维链（`thinking_delta`）—— 两个变体刻意分开，见契约注释 */
+export function spellThinking(text: string): AgentStreamEvent[] {
+  return [...text].map((ch) => ({
+    type: "thinking_delta" as const,
+    messageId: MID,
+    text: ch,
+  }));
+}
+
 export const scenes: Record<string, Scene> = {
   plain: {
     label: "普通对话",
@@ -74,8 +83,85 @@ export const scenes: Record<string, Scene> = {
         callId: "call_1",
         name: "web_search",
         result: "晴，18°C",
+        ok: true,
+        elapsedMs: 842,
       },
       ...spell(" 今天北京晴，18 度。"),
+      { type: "done", messageId: MID },
+    ],
+  },
+
+  /**
+   * ⭐ **这个场景才是 `parts[]` 存在的理由** —— 交错顺序。
+   *
+   * 老形状（`content: string` + `toolCalls: []`）只能渲染成
+   * 「所有工具，然后一整段正文」，而这个场景真实的顺序是：
+   *
+   * ```
+   * 正文「我先看代码」 → tool(read) → 正文「发现 bug」 → tool(bash) → 正文「修好了」
+   * ```
+   *
+   * 老结构渲染出来会变成「read、bash、我先看代码发现 bug 修好了」——
+   * **顺序全错，而且看起来不像错**（因为它总能蒙对「一轮一个工具」的简单情况）。
+   */
+  interleaved: {
+    label: "交错：正文 / 工具 / 正文",
+    userText: "看看这个 bug 是怎么来的",
+    frames: [
+      { type: "start", messageId: MID },
+      ...spell("我先看一眼代码。"),
+      {
+        type: "tool_call",
+        messageId: MID,
+        callId: "call_read",
+        name: "read",
+        args: '{"path":"src/lib/chat/reducer.ts","offset":40,"limit":20}',
+      },
+      {
+        type: "tool_result",
+        messageId: MID,
+        callId: "call_read",
+        name: "read",
+        result: "  40→  const last = parts[parts.length - 1];\n  41→  if (last && …",
+        ok: true,
+        elapsedMs: 180,
+      },
+      ...spell("找到了 —— 判据里少了 `status === \"streaming\"`。"),
+      {
+        type: "tool_call",
+        messageId: MID,
+        callId: "call_bash",
+        name: "bash",
+        args: '{"command":"npm test -- reducer"}',
+      },
+      {
+        type: "tool_result",
+        messageId: MID,
+        callId: "call_bash",
+        name: "bash",
+        result: "✓ 12 passed (1.2s)",
+        ok: true,
+        elapsedMs: 1284,
+      },
+      ...spell("修好了，测试全绿。"),
+      { type: "done", messageId: MID },
+    ],
+  },
+
+  /**
+   * ⭐ **只有思考、没有正文** —— 煊 2026-10-22 定的：这是**常态**（不是故障），
+   * 而且「碰到空不显示是最好的」。
+   *
+   * 在 `parts[]` 结构下这个场景**不需要任何特殊处理**：没有 text part 就天然不渲染。
+   * 老结构里得渲染一个空 `<p>` 再想办法藏起来。
+   */
+  thinkingOnly: {
+    label: "只有思考，没吐正文",
+    userText: "你觉得呢",
+    frames: [
+      { type: "start", messageId: MID },
+      ...spellThinking("嗯……他问的是「我觉得」，不是在问事实。"),
+      ...spellThinking("这种问题给一堆分析反而像在躲。简短点。"),
       { type: "done", messageId: MID },
     ],
   },

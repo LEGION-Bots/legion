@@ -22,12 +22,33 @@
     return scene.frames.slice(0, n);
   }
 
+  /**
+   * ⚠️ 格子的**帧数必须正好停在想展示的那个状态**，多一帧少一帧就是别的状态。
+   *
+   * 曾经写 `upTo(scenes.tool, 4)` 想要「工具调用中」，但那 4 帧只是
+   * `start` + 3 个正文字 —— **根本没到 tool_call**，格子里看不到工具。
+   * （这种错不会报错，只会让人以为「工具块没做出来」）
+   * ⇒ 现在用 `interleaved` 的帧数，写在下面就地标注。
+   */
   const samples: { label: string; user: string; events: AgentStreamEvent[] }[] = [
     { label: "普通对话", user: scenes.plain.userText, events: scenes.plain.frames },
     { label: "流式吐一半", user: scenes.plain.userText, events: upTo(scenes.plain, 4) },
     { label: "超长文本", user: scenes.long.userText, events: scenes.long.frames },
-    { label: "工具调用中", user: scenes.tool.userText, events: upTo(scenes.tool, 4) },
+    // interleaved：1 帧 start + 8 帧正文（"我先看一眼代码。"）+ 1 帧 tool_call = 10
+    { label: "工具调用中", user: scenes.interleaved.userText, events: upTo(scenes.interleaved, 10) },
     { label: "工具调用完", user: scenes.tool.userText, events: scenes.tool.frames },
+    // ⭐ 这格是 `parts[]` 的**验收格子**：五段交错，老形状渲染不出这个顺序
+    {
+      label: "交错（正文/工具/正文）",
+      user: scenes.interleaved.userText,
+      events: scenes.interleaved.frames,
+    },
+    // ⭐ 只有思考、没有正文 —— 「碰到空不显示」，不该出现空气泡
+    {
+      label: "只有思考",
+      user: scenes.thinkingOnly.userText,
+      events: scenes.thinkingOnly.frames,
+    },
     { label: "报错态", user: scenes.error.userText, events: scenes.error.frames },
     { label: "空态", user: "", events: [] },
   ];

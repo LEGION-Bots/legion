@@ -96,6 +96,10 @@ export const zh = {
     noSelection: "未选择伙伴",
     me: "我",
     toolRunning: "运行中…",
+    /** 工具失败 / 超时 / 被中断，且上游没给具体原因时的兜底文案 */
+    toolFailed: "失败",
+    /** 思维链块的标题 */
+    thinking: "思考",
     /** 聊天头右边那两个按钮 */
     more: "更多",
     collapseWorkbench: "收起工作台栏",
