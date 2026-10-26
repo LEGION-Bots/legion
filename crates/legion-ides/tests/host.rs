@@ -348,15 +348,57 @@ fn real_llm_calls_tool_and_produces_multiple_iters() {
         iters
     );
 
-    // ── ③ 工具事件落在**正确的** iter 里 ──
-    // ⚠️ 这是 Emitter 那两个 Atomic 的核心断言：标错了不报错，只让圆点归错轮。
+    // ── ③ 工具事件必须落在**它所在那一轮**的 iter 里 ──
+    //
+    // ⚠️ 这一条原来写的是**范围断言**（`1 <= iter <= iters.len()`），
+    //    **它抓不住「标错一轮」** —— shi 2026-10-26 指出，我实测确认了：
+    //
+    //      注入「ToolCall 的 iter 强制 +1」⇒ 本测试**仍然绿**（1+1=2 在 1..=2 内）
+    //
+    //    而「标错一轮」恰恰是唯一**不报错**的那种错（只让圆点归错轮、
+    //    气泡放错层）—— 也就是这条断言最该抓的东西。
+    //
+    // ⇒ 正确判据：**把工具事件绑到它之前最后一个 `IterStart`**，
+    //   而不是绑到「范围」。范围断言只抓得住 iter=0 和越界两种。
+    //
+    // | 断言 | iter=1（对） | 1 标成 2 | 2 标成 1 |
+    // |---|---|---|---|
+    // | `1 <= iter <= len` | ✅ | ✅ **漏** | ✅ **漏** |
+    // | `iter == current_iter` | ✅ | ❌ 红 | ❌ 红 |
+    //
+    // 而且这个写法在任意 iter 数量下都成立，不依赖 `iters.len()`。
+    // 同一判据推广到**所有带 iter 的事件**：不只是工具，delta / thinkingDelta
+    // 也一样 —— 它们全靠 Emitter 的 `current_iter` 补，标错了同样是静默的。
+    let mut current_iter = 0usize;
     for e in &events {
-        if let LE::ToolCall { iter, .. } | LE::ToolResult { iter, .. } = e {
-            assert!(
-                *iter >= 1 && *iter <= iters.len(),
-                "工具事件的 iter={iter} 不在 1..={} 之内 —— 打标错了",
-                iters.len()
-            );
+        match e {
+            // 上游按序发：`IterStart(i)` → 该轮的 delta / 工具 → `IterDone(i)`
+            LE::IterStart { iter, .. } => current_iter = *iter,
+
+            LE::ToolCall { iter, name, .. } | LE::ToolResult { iter, name, .. } => {
+                assert_eq!(
+                    *iter, current_iter,
+                    "⚠️ 工具 `{name}` 的 iter={iter}，但它所在那一轮是 \
+                     IterStart={current_iter} —— 打标错了。\n\
+                     后果不是报错，是前端圆点归错轮、工具块放错层。"
+                );
+            }
+
+            LE::Delta { iter, text, .. } | LE::ThinkingDelta { iter, text, .. } => {
+                assert_eq!(
+                    *iter,
+                    current_iter,
+                    "⚠️ 增量（{}）的 iter={iter}，但它所在那一轮是 \
+                     IterStart={current_iter} —— 打标错了。\n\
+                     文字：{text:?}",
+                    if matches!(e, LE::Delta { .. }) {
+                        "正文"
+                    } else {
+                        "思维链"
+                    }
+                );
+            }
+            _ => {}
         }
     }
 
