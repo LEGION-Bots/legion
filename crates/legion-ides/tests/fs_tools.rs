@@ -459,6 +459,35 @@ async fn bash_does_not_wait_for_background_daemon() {
     );
 }
 
+/// ⭐ **普通命令不能白等**（2026-10-26 自查抓到）。
+///
+/// 修「等 daemon」那个 bug 的第一版是无条件 `sleep(200ms)` 再 abort ——
+/// 能修好，但代价是**每条命令都白等 200ms**：
+/// 实测 `echo hi` 从几毫秒变成 **206ms**。
+///
+/// ⇒ 正确语义：读任务结束了就**立刻**返回；只有它还在等
+/// （后台进程还持有管道）才用宽限兜底。
+///
+/// 这条测试守的就是这个：`echo` 必须快到毫秒级。
+#[tokio::test]
+async fn bash_fast_command_does_not_pay_a_drain_penalty() {
+    let (_d, scope) = setup();
+    let started = std::time::Instant::now();
+
+    let out = call(
+        &BashTool::new(scope),
+        serde_json::json!({ "command": "echo hi" }),
+    )
+    .await;
+
+    let elapsed = started.elapsed();
+    assert_eq!(out["stdout"].as_str().unwrap().trim(), "hi");
+    assert!(
+        elapsed < std::time::Duration::from_millis(100),
+        "⚠️ `echo hi` 花了 {elapsed:?} —— 不该有固定等待（宽限只在读任务         还挂着时才用）。实测过：无条件 sleep(200ms) 会让它变成 206ms。"
+    );
+}
+
 /// 同一件事的**反面对照**：不带 `cd … &&` 时本来就不会卡。
 ///
 /// ⚠️ 这条不是多余的 —— 它记录「为什么原来的测试没抓到」：

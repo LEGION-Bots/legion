@@ -509,8 +509,8 @@ impl Tool for BashTool {
         let (tx_out, mut rx_out) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
         let (tx_err, mut rx_err) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
 
-        let read_out = tokio::spawn(pump(stdout_pipe, tx_out));
-        let read_err = tokio::spawn(pump(stderr_pipe, tx_err));
+        let mut read_out = tokio::spawn(pump(stdout_pipe, tx_out));
+        let mut read_err = tokio::spawn(pump(stderr_pipe, tx_err));
 
         let wait = tokio::time::timeout(Duration::from_secs(timeout_secs), child.wait()).await;
 
@@ -539,11 +539,25 @@ impl Tool for BashTool {
                 //
                 // ⚠️ 为什么宽限是安全的：输出超过管道缓冲（64KB）时，shell 写会阻塞，
                 //    而我们在并发读 ⇒ shell 退出时管道里剩的必然 ≤ 64KB，读完是毫秒级。
-                // 给读任务一小段时间，把「shell 退出前写的」都读出来；
-                // 然后 abort（不等那些还活着的后台进程），把 channel 里已有的收走。
-                tokio::time::sleep(PIPE_DRAIN_GRACE).await;
-                read_out.abort();
-                read_err.abort();
+                // ⚠️⚠️ **不能无条件 `sleep(宽限)`**（2026-10-26 自查抓到）
+                //
+                // 第一版是 `sleep(PIPE_DRAIN_GRACE)` 然后 abort —— 能修好
+                // 「等 daemon」的 bug，但代价是**每条命令都白等 200ms**：
+                // 实测 `echo hi` 从几毫秒变成 **206ms**。
+                //
+                // ⇒ 正确语义：**读任务结束了就不等了**；只有它还在等（后台进程
+                //   还持有管道）才用宽限兜底。
+                //
+                //   普通命令：shell 退出 + 管道 EOF ⇒ 读任务立刻结束 ⇒ 零等待
+                //   有 daemon：shell 退出但管道没 EOF ⇒ 读任务挂着 ⇒ 宽限后 abort
+                for task in [&mut read_out, &mut read_err] {
+                    if tokio::time::timeout(PIPE_DRAIN_GRACE, &mut *task)
+                        .await
+                        .is_err()
+                    {
+                        task.abort();
+                    }
+                }
                 std::process::Output {
                     status,
                     stdout: drain_chunks(&mut rx_out),
