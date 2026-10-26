@@ -325,6 +325,11 @@
 
   /* 竖线：串起所有 iter 的圆点。
    *
+   * ⚠️ **线宽和圆点大小都从 `--x-timeline`（中心线）推导**，不各写各的 `left`。
+   *    踩过两次：8px 圆点配 `left:0` 正好对齐（4px=4px），
+   *    改成 6px 后中心变 3px，线还在 4px ⇒ **立刻偏 1px**。
+   *    「碰巧对上」不是对齐，**同源才算对齐**。
+   *
    * ⭐ 2026-10-26 修「圆点悬空」（煊人肉画红框标出来的）
    *
    * 原来是 `top: 15px`（从**自己圆点下方**开始）+ `:last-child { display: none }`。
@@ -351,40 +356,73 @@
   .iter::before {
     content: "";
     position: absolute;
-    left: 3.5px;
+    /* 中心线 − 半线宽。`--bw-timeline-line` 改了线会自动跟着居中 */
+    left: calc(var(--x-timeline-line) - var(--bw-timeline-line) / 2);
     top: 0;
     bottom: 0;
-    width: 1px;
+    width: var(--bw-timeline-line);
     background: var(--border-hi);
   }
 
-  /* 第一个：不往上伸（6px = 圆点顶 `top: 6px`） */
+  /* 第一个：不往上伸。起点 = 圆点顶（圆点不透明，会遮掉圆点中段） */
   .iter:first-child::before {
-    top: 6px;
+    top: var(--top-timeline-dot);
   }
 
-  /* 最后一个：**只画到圆点**，不拖尾巴。
+  /* 最后一个：**只画到圆点底部**，不拖尾巴。
      ⚠️ 不能像原来那样 `display: none` —— 那样最后一个圆点上方就是空的，
         看起来孤立悬空（正是用户画红框标出来的那一处）。 */
   .iter:last-child::before {
     top: 0;
     bottom: auto;
-    height: 8px;
+    height: calc(var(--top-timeline-dot) + var(--sz-timeline-dot));
+  }
+
+  /* ⭐⭐ 只有一个 iter 的 turn：**完全不画线**。
+   *
+   * 上面的 `:first-child` 和 `:last-child` 会**同时命中**同一元素，
+   * 后写的 `:last-child` 赢 ⇒ 线从 0 画到圆点底部，
+   * 于是圆点**上方**露出一小截 6px 的线头（煊截图里那个悬空的短线）。
+   *
+   * ⚠️ 这条必须在两个单数选择子**之后**写，否则被它们覆盖。
+   *    判据：单点时间线本来就不成「线」，画了只会像残留。 */
+  .iter:first-child:last-child::before {
+    display: none;
   }
 
   /* 节点圆点 */
+  /* 圆点（iter 节点）
+   *
+   * ⭐ 2026-10-26 修「圆圈和线偏了」（煊人肉看出来的）
+   *
+   * ⚠️ **`* { box-sizing: border-box }` 匹配不到伪元素。**
+   *    实测：真实元素 `border-box`，`::before` / `::after` 都是 **`content-box`**。
+   *    （`*` 只匹配元素，伪元素走自己的初始值。）
+   *
+   *    后果：`width: 8px` + `border: 1.5px` ⇒ 实际外径 **11px**，
+   *    而 `left: 0` ⇒ 中心在 **5.5px**；竖线中心在 **4px**
+   *    ⇒ **圆圈比线偏右 1.5px**，肉眼可见的「没挂住」。
+   *
+   *    修法：**在伪元素上显式写 `box-sizing: border-box`**，
+   *    让它和 `*` 覆盖的元素同一套盒模型 —— 8px 就是外径，中心 4px，跟线对齐。
+   *
+   *    ⇒ 判据：**任何依赖「尺寸 = 外径」的伪元素，都必须自己写 `box-sizing`。**
+   *      这条踩过一次，别在别的伪元素上再踩。
+   */
   .iter::after {
     content: "";
     position: absolute;
-    left: 0;
-    top: 6px;
-    width: 8px;
-    height: 8px;
+    /* 中心线 − 半个圆点 ⇒ 圆心落在线上（改大小也不会偏） */
+    left: calc(var(--x-timeline-line) - var(--sz-timeline-dot) / 2);
+    top: var(--top-timeline-dot);
+    box-sizing: border-box;
+    width: var(--sz-timeline-dot);
+    height: var(--sz-timeline-dot);
     border-radius: 50%;
     /* ⚠️ 必须是**面板底色**（不是 transparent）—— 否则竖线会从圆点中间穿过去，
        看起来像「线穿圆圈」而不是「圆点盖住线」。token 名是 --pane，不是 --pane-1。 */
     background: var(--pane);
-    border: 1.5px solid var(--border-hi);
+    border: var(--bw-timeline-dot) solid var(--border-hi);
   }
 
   .iter.is-active::after {
