@@ -56,32 +56,53 @@ impl AgentHost for FakeHost {
             .cloned()
             .ok_or_else(|| HostError::NoSuchAgent(handle.clone()))?;
 
-        let mid = "adai#1".to_string();
-        // 假装跑了一轮：开始 → 想 → 调个工具 → 再吐字 → 结束
-        sink.emit(AgentEvent::Start {
-            message_id: mid.clone(),
+        let tid = "adai#1".to_string();
+        // 假装跑了一轮（**含 iter 层**，跟真实形状一致）：
+        //   turn_start → iter 1（正文 → 工具 → 正文）→ iter_done → done
+        sink.emit(AgentEvent::TurnStart {
+            turn_id: tid.clone(),
+        });
+        sink.emit(AgentEvent::IterStart {
+            turn_id: tid.clone(),
+            iter: 1,
         });
         sink.emit(AgentEvent::Delta {
-            message_id: mid.clone(),
+            turn_id: tid.clone(),
+            iter: 1,
             text: format!("（收到：{message}）"),
         });
         sink.emit(AgentEvent::ToolCall {
-            message_id: mid.clone(),
+            turn_id: tid.clone(),
+            iter: 1,
             call_id: "c1".into(),
             name: "get-time".into(),
             args: "{}".into(),
         });
         sink.emit(AgentEvent::ToolResult {
-            message_id: mid.clone(),
+            turn_id: tid.clone(),
+            iter: 1,
             call_id: "c1".into(),
             name: "get-time".into(),
             result: "2026-10-14".into(),
+            ok: true,
+            elapsed_ms: 12,
+            detail: String::new(),
         });
         sink.emit(AgentEvent::Delta {
-            message_id: mid.clone(),
+            turn_id: tid.clone(),
+            iter: 1,
             text: "现在是 2026-10-14。".into(),
         });
-        sink.emit(AgentEvent::Done { message_id: mid });
+        sink.emit(AgentEvent::IterDone {
+            turn_id: tid.clone(),
+            iter: 1,
+            has_message: true,
+            end_reason: None,
+        });
+        sink.emit(AgentEvent::Done {
+            turn_id: tid,
+            elapsed_ms: None,
+        });
         Ok(())
     }
 
@@ -256,31 +277,49 @@ fn submit的过程和终态都走同一串事件() {
     assert_eq!(
         sink.events.lock().unwrap().clone(),
         vec![
-            AgentEvent::Start {
-                message_id: "adai#1".into()
+            AgentEvent::TurnStart {
+                turn_id: "adai#1".into()
+            },
+            AgentEvent::IterStart {
+                turn_id: "adai#1".into(),
+                iter: 1
             },
             AgentEvent::Delta {
-                message_id: "adai#1".into(),
+                turn_id: "adai#1".into(),
+                iter: 1,
                 text: "（收到：现在几点）".into()
             },
             AgentEvent::ToolCall {
-                message_id: "adai#1".into(),
+                turn_id: "adai#1".into(),
+                iter: 1,
                 call_id: "c1".into(),
                 name: "get-time".into(),
                 args: "{}".into()
             },
             AgentEvent::ToolResult {
-                message_id: "adai#1".into(),
+                turn_id: "adai#1".into(),
+                iter: 1,
                 call_id: "c1".into(),
                 name: "get-time".into(),
-                result: "2026-10-14".into()
+                result: "2026-10-14".into(),
+                ok: true,
+                elapsed_ms: 12,
+                detail: String::new()
             },
             AgentEvent::Delta {
-                message_id: "adai#1".into(),
+                turn_id: "adai#1".into(),
+                iter: 1,
                 text: "现在是 2026-10-14。".into()
             },
+            AgentEvent::IterDone {
+                turn_id: "adai#1".into(),
+                iter: 1,
+                has_message: true,
+                end_reason: None
+            },
             AgentEvent::Done {
-                message_id: "adai#1".into()
+                turn_id: "adai#1".into(),
+                elapsed_ms: None
             },
         ]
     );
@@ -348,10 +387,17 @@ fn 终态也在事件流里_但done不带正文() {
     assert_eq!(done_at.len(), 1, "一轮应当恰好一个 Done");
     assert_eq!(done_at[0], events.len() - 1, "Done 必须是最后一个事件");
 
-    // ② Done 只带 message_id —— 结构上就没有 text 字段
-    //    （如果将来有人给它加 text，这条会编译失败，比运行时断言更早挡住）
+    // ② Done 只带 turn_id（+ 可选耗时）—— 结构上就没有 text 字段
+    //    ⚠️ 这条用**模式匹配穷举**而不是 `..`：将来有人给 Done 加字段，
+    //       这里会编译失败，比运行时断言更早挡住。
     match &events[events.len() - 1] {
-        AgentEvent::Done { message_id } => assert_eq!(message_id, "adai#1"),
+        AgentEvent::Done {
+            turn_id,
+            elapsed_ms,
+        } => {
+            assert_eq!(turn_id, "adai#1");
+            assert_eq!(*elapsed_ms, None, "适配器不掐表，耗时由前端算");
+        }
         other => panic!("最后应当是 Done，实际: {other:?}"),
     }
 

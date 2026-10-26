@@ -171,34 +171,47 @@ pub struct ToolDescriptor {
 
 /// agent 跑的时候**冒出来**的事件（自下而上）。
 ///
-/// # ⚠️ 2026-10-24 改：从「4 个过程事件 + 返回值终态」改成「6 个事件含终态」
+/// # 三层结构：turn ⊃ iter ⊃（delta / tool）
 ///
-/// **为什么改**（煊一句话点破）：
+/// 这与上游 `ides_core::AgentEvent` **同构**，不多不少：
 ///
-/// > webui 发消息 → agent run → ides-core runtime submit，**不需要阻塞**，
-/// > 因为我们**不需要等 turn end** —— agent runtime 是事件驱动的。
+/// ```text
+/// TurnStart{turn_id}
+///   IterStart{turn_id, iter}
+///     Delta / ThinkingDelta / ToolCall / ToolComplete
+///   IterDone{turn_id, iter, has_message, reason}
+///   IterStart{turn_id, iter+1}
+///   ...
+/// Done{turn_id}
+/// ```
 ///
-/// 旧设计（终态走 `run` 的返回值）**强制调用方阻塞等到结束**。
-/// 而 `ides_core::AgentRuntime::submit` 明确写着「**立刻返回，不等回复**」，
-/// 事件从 `Arc<dyn EventSink>`（`Send + Sync`）出 —— 上游本来就是事件驱动的。
-///
-/// ⇒ 我们照抄上游的形状，而不是把它压成同步。
+/// ⚠️ **不能压平**（2026-10-26 踩过）：之前用 `mid(turn_id)` 当 `message_id`，
+/// 一个 turn 压成一条消息 ⇒ 「跑了几轮」这个信息丢了 ⇒ 前端画不出时间线的
+/// 竖线和圆点。顺序信息在 parts[] 里，但**分段信息在 iter 层**，两者不能互替。
 ///
 /// # 形状 = 前端契约（1:1）
 ///
-/// 这 6 个变体跟 `contract.ts` 的 `AgentStreamEvent` **完全对齐**，
+/// 这 9 个变体跟 `contract.ts` 的 `AgentStreamEvent` **完全对齐**，
 /// 字段名也一致（`camelCase` 序列化）⇒ **壳只做纯转发，一个字段都不用改**。
 ///
-/// ## ⚠️ `message_id` 是谁
+/// ⚠️ **2026-10-26 修的一处真 bug**：前端原来写的是 `tool_call` / `tool_result`，
+/// 而 serde 这边 `rename_all = "camelCase"` 出的是 `toolCall` / `toolResult`。
+/// 这个不一致**一直没暴露**，因为 legion 一个工具都没有 ⇒ 那两个事件从来不发。
+/// 现在对齐到 **camelCase**（Rust 侧是被测试钉住的一边）。
 ///
-/// 现在用 **`turn_id` 派生**（`"{agent_id}#{turn_id}"`）—— 前端只要「同一条消息的
-/// 所有事件 id 相同」这一个性质，不关心它长什么样。
-/// 将来真要全局唯一，改派生规则即可，契约不动。
+/// ⇒ 教训：`tests/agent_event_contract.rs` 那条测试名叫「跟前端一致」，
+///   其实只验了 Rust 自己。**跨语言的形状，"两边各自自洽" 不等于 "两边对得上"。**
+///
+/// ## ⚠️ `turn_id` 是谁
+///
+/// 值是 **`"{agent_id}#{turn_id}"`**（`host.rs` 的 `Mid`）——
+/// 上游的 `turn_id` 是**实例内**自增，不全局唯一，所以必须拼上 agent 身份。
+/// 前端只要「同一轮的所有事件 turnId 相同」这一个性质。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 // ⚠️⚠️ **两个 rename_all 缺一不可**（2026-10-24 实测踩过）：
 //
-//   `rename_all`         → 只改变**变体名**（`Start` → `start`）
-//   `rename_all_fields`  → 才改变**变体内的字段名**（`message_id` → `messageId`）
+//   `rename_all`         → 只改变**变体名**（`ToolCall` → `toolCall`）
+//   `rename_all_fields`  → 才改变**变体内的字段名**（`turn_id` → `turnId`）
 //
 // 只写第一个的后果（实测，不是推测）：
 //
@@ -216,29 +229,95 @@ pub struct ToolDescriptor {
     rename_all_fields = "camelCase"
 )]
 pub enum AgentEvent {
-    /// 一轮开始了
-    Start { message_id: String },
-    /// 又吐了一小段（逐字）
-    Delta { message_id: String, text: String },
+    /// 一轮开始（已经收齐输入、正在跑 hook）
+    TurnStart { turn_id: String },
+    /// 一次迭代开始（= 一次 LLM 调用 + 它要求的工具全部跑完）
+    IterStart { turn_id: String, iter: usize },
+    /// 正文增量（逐字）
+    Delta {
+        turn_id: String,
+        iter: usize,
+        text: String,
+    },
+    /// 思维链增量（DeepSeek thinking mode 等）
+    ///
+    /// ⚠️ **单独一个变体，不塞进 `Delta` 加个 `kind` 字段** —— 两者渲染完全不同，
+    /// 而且关系是**并列**不是「主+附」：LLM 只思考不回答是常态。
+    ThinkingDelta {
+        turn_id: String,
+        iter: usize,
+        text: String,
+    },
     /// 它要调一个工具
     ToolCall {
-        message_id: String,
+        turn_id: String,
+        iter: usize,
         /// 跟 `ToolResult` 配对的**唯一**依据（不是 `name`）
         call_id: String,
         name: String,
         args: String,
     },
-    /// 工具回来了
+    /// 工具回来了（成功 / 失败 / 被中断都发）
     ToolResult {
-        message_id: String,
+        turn_id: String,
+        iter: usize,
         call_id: String,
         name: String,
         result: String,
+        /// `false` = 执行失败 / 未知工具 / 被用户中断
+        ok: bool,
+        /// 真实耗时（毫秒）。**这个数是真的** —— 叙事化可以演慢，不能编。
+        elapsed_ms: u64,
+        /// 短原因（超时 / 被中断 / 未知工具）。`ok = true` 时前端不显示。
+        detail: String,
     },
-    /// 这一轮**正常**结束了（含「被用户打断」—— 前端要收尾）
-    Done { message_id: String },
+    /// 一次迭代结束
+    IterDone {
+        turn_id: String,
+        iter: usize,
+        /// 这次迭代**产出 assistant 消息了吗**
+        ///
+        /// ⚠️ `false` 时前端不该留气泡；但**已经产生的 thinking part 不能删**
+        /// （只有思维链时 `has_message` 仍为 true，删了用户什么都看不见）。
+        has_message: bool,
+        /// 怎么结束的。`None` = 正常收尾（前端**不显示任何提示**）。
+        ///
+        /// ⚠️ `skip_serializing_if` 不能省：`Option` 默认序列化成 `null`，
+        /// 而前端写的是 `endReason?: ...`（可缺席，不是 `| null`）。
+        /// 留个 `null` 进去会在 TS 里构成类型违约 —— 虽然有测试跑得过，
+        /// 但下一个读代码的人不会知道该按哪个处理。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        end_reason: Option<IterEndReason>,
+    },
+    /// 这一轮结束了（含「被用户打断」—— 前端要收尾）
+    Done {
+        turn_id: String,
+        /// 本轮总耗时（毫秒）。由**掐表方**填（legion 的 chatStore 用自己时钟），
+        /// 缺席 = 历史消息（没有这个数）⇒ 前端不显示。
+        ///
+        /// ⚠️ 同样要 `skip_serializing_if`：缺席和 `null` 在前端是两回事
+        /// （`elapsedMs?: number` vs `number | null`）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        elapsed_ms: Option<u64>,
+    },
     /// 出错了（内核失败 / LLM 报错 / panic）
-    Error { message_id: String, detail: String },
+    Error { turn_id: String, detail: String },
+}
+
+/// 一次迭代**非正常**结束的原因。
+///
+/// ⚠️ 正常收尾（上游 `TurnEndReason::Completed`）**不在这里** ——
+/// 它对应 `IterDone.end_reason = None`，前端不显示任何提示。
+/// 「这一轮没有输出」也不能加提示：LLM 感到尴尬就不吐正文，那不是故障。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IterEndReason {
+    /// 用户按了 STOP
+    Aborted,
+    /// 迭代到上限（⚠️ 前端**必须显式提示** —— 否则用户以为它还在想）
+    MaxIterations,
+    /// 本轮出错中断
+    Failed,
 }
 
 // （`AgentEventSink` 是 trait，放 `ports.rs` —— 跟 `AgentHost` 一起。）

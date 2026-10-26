@@ -143,8 +143,8 @@ fn message_id_is_unique_across_agents() {
     assert!(s1.wait(30), "alice 应当收到终态");
     assert!(s2.wait(30), "bob 应当收到终态");
 
-    let id1 = s1.first_message_id().expect("alice 有 message_id");
-    let id2 = s2.first_message_id().expect("bob 有 message_id");
+    let id1 = s1.first_turn_id().expect("alice 有 message_id");
+    let id2 = s2.first_turn_id().expect("bob 有 message_id");
 
     assert_ne!(
         id1, id2,
@@ -182,7 +182,7 @@ fn turn_id_increments_within_one_agent() {
         .events()
         .into_iter()
         .filter_map(|e| match e {
-            legion_core::domain::agent::AgentEvent::Start { message_id } => Some(message_id),
+            legion_core::domain::agent::AgentEvent::TurnStart { turn_id } => Some(turn_id),
             _ => None,
         })
         .collect();
@@ -463,8 +463,8 @@ fn two_agents_run_concurrently_without_event_crosstalk() {
     let nb = sb.count_delta();
     assert_eq!(na, N, "left 应当收到 {N} 段");
     assert_eq!(nb, N, "right 应当收到 {N} 段");
-    assert!(sa.first_message_id().unwrap().starts_with("left#"));
-    assert!(sb.first_message_id().unwrap().starts_with("right#"));
+    assert!(sa.first_turn_id().unwrap().starts_with("left#"));
+    assert!(sb.first_turn_id().unwrap().starts_with("right#"));
 
     // ② 真并发：看**两边的第一个增量到达时刻之差**
     //

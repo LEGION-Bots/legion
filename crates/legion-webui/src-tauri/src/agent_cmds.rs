@@ -69,13 +69,18 @@ impl AgentEventSink for TauriSink {
         //    日志里再来一份既浪费又泄隐私）。这里要能回答的是：
         //    **「事件到底有没有从 runtime 流出来」**
         match &event {
-            AgentEvent::Start { message_id } => {
-                eprintln!("[agent] → start（{message_id}）")
+            AgentEvent::TurnStart { turn_id } => {
+                eprintln!("[agent] → turnStart（{turn_id}）")
             }
-            AgentEvent::Done { message_id } => {
+            AgentEvent::IterStart { turn_id, iter } => {
+                // ⭐ iter 层是 2026-10-26 才接的。打出来才能回答
+                //    「一轮里到底跑了几次迭代」—— 那是时间线竖线/圆点的数据来源。
+                eprintln!("[agent] → iterStart（{turn_id} iter={iter}）")
+            }
+            AgentEvent::Done { turn_id, .. } => {
                 // ⭐ 把增量段数一起打出来 —— 这是「真流式 vs 憋到最后」的唯一证据
                 let n = self.delta_count.load(std::sync::atomic::Ordering::Relaxed);
-                eprintln!("[agent] → done（{message_id}，共 {n} 段增量）");
+                eprintln!("[agent] → done（{turn_id}，共 {n} 段增量）");
                 self.delta_count
                     .store(0, std::sync::atomic::Ordering::Relaxed);
             }
@@ -83,9 +88,12 @@ impl AgentEventSink for TauriSink {
                 self.delta_count
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
-            AgentEvent::Error { message_id, detail } => {
-                eprintln!("[agent] → error（{message_id}）：{detail}")
+            AgentEvent::Error { turn_id, detail } => {
+                eprintln!("[agent] → error（{turn_id}）：{detail}")
             }
+            // ⚠️ 用 `_ =>` 是**有意**的：这里只是日志摘要，不是契约。
+            //    契约由 `legion-core/tests/agent_event_contract.rs` 守，
+            //    新变体不进日志不会导致错，只少一条可观测性。
             _ => {}
         }
         // ⚠️ 发不出去只记日志，**不 panic** —— 壳不该因为前端关了而崩。

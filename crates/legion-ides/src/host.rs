@@ -52,14 +52,26 @@
 //!
 //! **零 channel、零阻塞、零额外线程**（runtime 本来就要有）。
 //!
-//! # 一个仍然存在的翻译差异
+//! # ⚠️ 两处「靠时序推」的地方（上游形状决定的，不是偷懒）
 //!
-//! `DeltaSink::on_content(text)` **不带 `turn_id`** —— 只能靠最近一次
-//! `TurnStart` 记下当前 turn，用它拼 `message_id`。这是上游形状决定的，
-//! 不是我们偷懒（见 [`Emitter::current_turn`]）。
+//! | 上游没给的 | 我们怎么补 |
+//! |---|---|
+//! | `DeltaSink::on_content(text)` 不带 turn_id | 记最近一次 `TurnStart` |
+//! | `ToolStart` / `ToolComplete` 不带 iter | 记最近一次 `IterStart` |
+//!
+//! 这两条**今天成立**，靠的是上游的两个实现事实：
+//! 1. `IterStart` 在 `ask_llm` **之前**发 ⇒ delta 一定落在正确的 iter 里
+//! 2. `exec_tools` 把每个 handle **await 完**才返回 ⇒ 工具事件一定在 `IterDone` 之前
+//!
+//! ⚠️ 但它们是**实现细节，不是对外承诺**。上游一旦支持工具流式返回 / 后台长任务，
+//! 这里就会标错 —— 而且**标错不会报错**，只会让前端的圆点归错轮。
+//!
+//! 已向 shi 提了两处契约补强（`ToolStart/ToolComplete` 加 `iter`、
+//! `DeltaSink` 走 `ScopedDeltaSink` 适配器）。他改完之后，
+//! 下面这两个 `Atomic` **整个可以删掉**（纯减法）。
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ides_core::nc::Input;
@@ -79,9 +91,9 @@ use crate::assembly::{assemble_streaming, memory_db_path, open_memory, LlmRole};
 ///
 /// ⇒ 它现在只做一件事：**翻译 + 直接转发**。
 struct Emitter {
-    /// agent 标识 —— 用来拼 `message_id`。
+    /// agent 标识 —— 用来拼 `turn_id`。
     ///
-    /// ⚠️ `turn_id` 是**实例内**自增的（不是全局），所以必须拼上 agent id，
+    /// ⚠️ 上游的 `turn_id` 是**实例内**自增（不是全局），所以必须拼上 agent id，
     /// 否则两个 agent 的 `#1` 会撞。`tests/host_contract.rs` 验过这条。
     agent_id: String,
     /// 壳给的事件出口（`create` 时装进来）。
@@ -91,12 +103,16 @@ struct Emitter {
     sink: Arc<dyn AgentEventSink>,
     /// 最近一次 `TurnStart` 的 turn_id。
     ///
-    /// ⚠️ **为什么需要这个状态**：`DeltaSink::on_content(text)` **只给文本，
-    /// 不给 turn_id** —— 而上游保证 `TurnStart` 在本次 turn 的所有增量之前发出，
-    /// 所以「记住最近一次的 turn_id」就够用。
-    ///
-    /// （这是上游形状的产物，不是我们偷懒。等 `on_content` 带 turn_id 就能删。）
+    /// ⚠️ **为什么需要**：`DeltaSink::on_content(text)` **只给文本**，
+    /// 既没有 turn_id 也没有 iter。而上游保证 `TurnStart` 在本次 turn
+    /// 的所有增量之前发出 ⇒「记住最近一次」就够用。
     current_turn: AtomicU64,
+    /// 最近一次 `IterStart` 的 iter。
+    ///
+    /// ⚠️ **为什么需要**：`DeltaSink` 不带 iter，`ToolStart`/`ToolComplete` 也不带。
+    /// 靠「`IterStart` 在 `ask_llm` 之前发」+「`exec_tools` await 完才返回」才推得出来。
+    /// **那是实现细节，不是契约** —— 详细说明见文件头。
+    current_iter: AtomicUsize,
 }
 
 impl Emitter {
@@ -105,12 +121,24 @@ impl Emitter {
             agent_id: agent_id.into(),
             sink,
             current_turn: AtomicU64::new(0),
+            current_iter: AtomicUsize::new(0),
         }
     }
 
-    /// `message_id` = `"{agent_id}#{turn_id}"`。
-    fn mid(&self, turn_id: u64) -> String {
+    /// 前端的 `turnId` = `"{agent_id}#{turn_id}"`。
+    ///
+    /// 为什么拼 agent id：上游 `turn_id` 只在实例内唯一。
+    fn turn_key(&self, turn_id: u64) -> String {
         format!("{}#{}", self.agent_id, turn_id)
+    }
+
+    /// 当前 turn（给 `DeltaSink` 用 —— 那条通道不带 id）。
+    fn cur_turn(&self) -> String {
+        self.turn_key(self.current_turn.load(Ordering::Relaxed))
+    }
+
+    fn cur_iter(&self) -> usize {
+        self.current_iter.load(Ordering::Relaxed)
     }
 
     fn send(&self, ev: LegionEvent) {
@@ -120,26 +148,47 @@ impl Emitter {
 
 impl ides_core::DeltaSink for Emitter {
     fn on_content(&self, text: &str) {
-        // 读当前 turn（`TurnStart` 一定已经先到过）
-        let turn = self.current_turn.load(Ordering::Relaxed);
+        // ⚠️ 这条通道**既没有 turn_id 也没有 iter** —— 只能读刚记下的那两个。
         self.send(LegionEvent::Delta {
-            message_id: self.mid(turn),
+            turn_id: self.cur_turn(),
+            iter: self.cur_iter(),
             text: text.to_string(),
         });
     }
-    // on_reasoning 用默认空实现：legion 的 AgentEvent 里没有「思维链」这一档。
-    // ⚠️ 将来要显示 thinking，是**给 legion 契约加变体**，不是在这里偷偷塞。
+
+    /// ⭐ 思维链。上游一直有这条通道，legion 从 2026-10-26 起接。
+    ///
+    /// ⚠️ 之前这里是默认空实现 —— 后果是**思维链静默消失**：
+    /// 不报错、不警告，用户只看到「AI 想了一会儿，什么都没说」。
+    fn on_reasoning(&self, text: &str) {
+        self.send(LegionEvent::ThinkingDelta {
+            turn_id: self.cur_turn(),
+            iter: self.cur_iter(),
+            text: text.to_string(),
+        });
+    }
 }
 
 impl ides_core::event::EventSink for Emitter {
     fn emit(&self, event: ides_core::event::AgentEvent) {
         use ides_core::event::AgentEvent as E;
+        use ides_core::TurnEndReason as R;
+        use legion_core::domain::agent::IterEndReason;
+
         match event {
             E::TurnStart { turn_id, .. } => {
-                // ⚠️ 先记下来 —— 后面的 `on_content` 要靠它拼 message_id
+                // ⚠️ 先记下来 —— `on_content` / `on_reasoning` 要靠它
                 self.current_turn.store(turn_id, Ordering::Relaxed);
-                self.send(LegionEvent::Start {
-                    message_id: self.mid(turn_id),
+                self.send(LegionEvent::TurnStart {
+                    turn_id: self.turn_key(turn_id),
+                });
+            }
+            E::IterStart { turn_id, iter } => {
+                // ⚠️ 同样先记 —— delta / 工具事件靠它标 iter
+                self.current_iter.store(iter, Ordering::Relaxed);
+                self.send(LegionEvent::IterStart {
+                    turn_id: self.turn_key(turn_id),
+                    iter,
                 });
             }
             E::ToolStart {
@@ -149,7 +198,8 @@ impl ides_core::event::EventSink for Emitter {
                 args,
             } => {
                 self.send(LegionEvent::ToolCall {
-                    message_id: self.mid(turn_id),
+                    turn_id: self.turn_key(turn_id),
+                    iter: self.cur_iter(),
                     call_id,
                     name,
                     args,
@@ -160,33 +210,60 @@ impl ides_core::event::EventSink for Emitter {
                 call_id,
                 name,
                 result,
-                ..
+                ok,
+                elapsed_ms,
+                detail,
             } => {
                 self.send(LegionEvent::ToolResult {
-                    message_id: self.mid(turn_id),
+                    turn_id: self.turn_key(turn_id),
+                    iter: self.cur_iter(),
                     call_id,
                     name,
                     result,
+                    ok,
+                    elapsed_ms,
+                    detail,
+                });
+            }
+            E::IterDone {
+                turn_id,
+                iter,
+                has_message,
+                reason,
+            } => {
+                self.send(LegionEvent::IterDone {
+                    turn_id: self.turn_key(turn_id),
+                    iter,
+                    has_message,
+                    // ⚠️ `Completed` ⇒ `None`（前端不显示任何提示）。
+                    //    「这一轮没有输出」也**不能**转成提示：LLM 感到尴尬
+                    //    就不吐正文，那不是故障（煊 2026-10-22）。
+                    end_reason: match reason {
+                        R::Completed => None,
+                        R::Aborted => Some(IterEndReason::Aborted),
+                        R::MaxIterations => Some(IterEndReason::MaxIterations),
+                        R::Failed => Some(IterEndReason::Failed),
+                    },
                 });
             }
             E::Done { turn_id, .. } => {
                 // ⚠️ **不转发 `text`** —— 它已经逐字经 `Delta` 流过了。
-                //    前端契约的 `done` 只带 messageId；再发一遍全文 = 前端渲染两遍。
+                //    再发一遍全文 = 前端渲染两遍。
+                //
+                // ⚠️ `elapsed_ms: None` —— 耗时由**前端**（chatStore 用自己时钟）掐表填。
+                //    core / 适配器再掐一份 = 一个值两个事实源。历史消息本来就没有这个数，
+                //    所以 `None` 是正常状态，不是缺失。
                 self.send(LegionEvent::Done {
-                    message_id: self.mid(turn_id),
+                    turn_id: self.turn_key(turn_id),
+                    elapsed_ms: None,
                 });
             }
             E::Error { turn_id, message } => {
                 self.send(LegionEvent::Error {
-                    message_id: self.mid(turn_id),
+                    turn_id: self.turn_key(turn_id),
                     detail: message,
                 });
             }
-            // ⚠️ 有意丢弃的：
-            //    IterStart / IterDone → legion 契约不区分 iter 层（一次 turn = 一条消息）
-            //    其余变体              → 同上
-            // 这不是「漏了」—— 要加就在 legion 契约里加**变体**，别在这里偷偷塞。
-            _ => {}
         }
     }
 }

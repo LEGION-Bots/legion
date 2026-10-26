@@ -1,0 +1,89 @@
+{
+  "_note": [
+    "legion agent 流式事件的**线格式**（wire format）——单一事实源。",
+    "",
+    "两边都必须与这个文件一致：",
+    "  · Rust: crates/legion-core/tests/agent_event_contract.rs（serde 序列化出来逐字段比对）",
+    "  · TS  : crates/legion-webui/src/lib/ipc/agent-event-wire.test.ts（联合类型的 type 集合比对）",
+    "",
+    "⚠️ 为什么需要它（2026-10-26 真踩过）：",
+    "  Rust 侧 rename_all=camelCase 出的是 `toolCall`，而前端契约写的是 `tool_call`。",
+    "  两边各自都自洽、各自测试都绿，**但对不上**。一直没暴露是因为 legion",
+    "  一个工具都没有 ⇒ 那两个事件从来不发。工具一接上就是「工具块静默不显示」。",
+    "",
+    "  ⇒ 判据：**跨语言的形状，「两边各自自洽」不等于「两边对得上」。**",
+    "     要一个两边都读的同一个文件来钉，不能靠两个副本各自的测试。",
+    "",
+    "改这里 = 改协议。改完两边的测试都会红，逼你两边一起改。"
+  ],
+  "types": [
+    "turnStart",
+    "iterStart",
+    "delta",
+    "thinkingDelta",
+    "toolCall",
+    "toolResult",
+    "iterDone",
+    "done",
+    "error"
+  ],
+  "samples": {
+    "turnStart": {
+      "type": "turnStart",
+      "turnId": "adai#1"
+    },
+    "iterStart": {
+      "type": "iterStart",
+      "turnId": "adai#1",
+      "iter": 1
+    },
+    "delta": {
+      "type": "delta",
+      "turnId": "adai#1",
+      "iter": 1,
+      "text": "t"
+    },
+    "thinkingDelta": {
+      "type": "thinkingDelta",
+      "turnId": "adai#1",
+      "iter": 1,
+      "text": "t"
+    },
+    "toolCall": {
+      "type": "toolCall",
+      "turnId": "adai#1",
+      "iter": 1,
+      "callId": "c",
+      "name": "n",
+      "args": "{}"
+    },
+    "toolResult": {
+      "type": "toolResult",
+      "turnId": "adai#1",
+      "iter": 1,
+      "callId": "c",
+      "name": "n",
+      "result": "r",
+      "ok": true,
+      "elapsedMs": 7,
+      "detail": ""
+    },
+    "iterDone": {
+      "type": "iterDone",
+      "turnId": "adai#1",
+      "iter": 1,
+      "hasMessage": true,
+      "endReason": "max_iterations"
+    },
+    "done": {
+      "type": "done",
+      "turnId": "adai#1",
+      "elapsedMs": 72000
+    },
+    "error": {
+      "type": "error",
+      "turnId": "adai#1",
+      "detail": "d"
+    }
+  }
+}
