@@ -77,6 +77,18 @@ if [ "$MODE" != "fast" ]; then
 
   if [ "$TEST_RC" -ne 0 ] || grep -q "test result: FAILED" "$TEST_LOG"; then
     printf '\033[31m❌ cargo test --workspace\033[0m\n'
+    # ⚠️⚠️ **必须打印是哪个测试红了、为什么红**（2026-10-26 修）
+    #
+    # 原来这里只打一行 `❌ cargo test --workspace`，然后下面 `rm -f` 把日志删了
+    # ⇒ **你知道红了，但不知道为啥红，而且证据被销毁**。
+    # 真踩过：有一次 gate 报 `294 passed / 1 failed`，重跑 7 次都没复现，
+    # 而日志已经没了 ⇒ 那次失败永远查不清。
+    #
+    # 判据：**红了要能当场看出是哪个测试**，不是让人再跑一次碰运气。
+    echo "──── 失败详情 ────"
+    grep -E "^test .* FAILED|^failures:|panicked at|^---- .* stdout ----|assertion" "$TEST_LOG" \
+      | head -40 || true
+    echo "──── 完整日志：$TEST_LOG ────"
     FAIL=1
   else
     printf '\033[32m✅ cargo test --workspace\033[0m\n'
@@ -85,7 +97,8 @@ if [ "$MODE" != "fast" ]; then
   # ⭐ 第二条：跑过的闸门真的在测东西吗？（防「空壳」）
   step "闸门体检（每段都真的在测东西吗）" \
     python3 scripts/check-gate-coverage.py "$TEST_LOG"
-  rm -f "$TEST_LOG"
+  # ⚠️ **只在成功时删日志** —— 失败时保留，那是唯一证据（见上面的注释）
+  [ "$FAIL" -eq 0 ] && rm -f "$TEST_LOG"
 fi
 
 step "cargo fmt --all -- --check" cargo fmt --all -- --check

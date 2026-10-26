@@ -42,6 +42,7 @@ fn spec_at(root: &std::path::Path, id: &str) -> AgentSpec {
     AgentSpec {
         id: id.into(),
         home: home.clone(),
+        workspace: home.join("workspace"),
         config: home.join("config.toml"),
         workbenches: vec![],
         platform_tools: vec![],
@@ -370,6 +371,7 @@ fn two_agents_sharing_one_home_is_rejected_with_human_message() {
     let mk = |id: &str| AgentSpec {
         id: id.into(),
         home: shared_home.clone(),
+        workspace: shared_home.join("workspace"),
         config: shared_home.join("config.toml"),
         workbenches: vec![],
         platform_tools: vec![],
@@ -512,6 +514,7 @@ mod prompt {
         AgentSpec {
             id: "adai".into(),
             home: PathBuf::from("/tmp/adai"),
+            workspace: PathBuf::from("/tmp/legion-workspace/adai"),
             config: PathBuf::from("/tmp/adai/config.toml"),
             workbenches: vec![],
             platform_tools: vec![],
@@ -532,9 +535,14 @@ mod prompt {
 
         let prompt = legion_ides::system_prompt_for_test(&spec_with(Some(p)));
 
-        assert_eq!(
-            prompt,
-            "你是 legion 里的一个 agent（id=adai）。你话少、严谨、主动、冷静、记性好、爱较真。"
+        // ⚠️ 用 `starts_with` 不是 `assert_eq!` —— prompt 末尾还有「你在哪」那一段
+        //    （2026-10-26 加的位置信息）。这条测试要验的是**身份句怎么拼**，
+        //    不该被后面追加的段落拴住。
+        assert!(
+            prompt.starts_with(
+                "你是 legion 里的一个 agent（id=adai）。你话少、严谨、主动、冷静、记性好、爱较真。"
+            ),
+            "身份句不对：{prompt}"
         );
     }
 
@@ -542,7 +550,10 @@ mod prompt {
     #[test]
     fn no_personality_means_no_trait_sentence() {
         let prompt = legion_ides::system_prompt_for_test(&spec_with(None));
-        assert_eq!(prompt, "你是 legion 里的一个 agent（id=adai）。");
+        assert!(
+            prompt.starts_with("你是 legion 里的一个 agent（id=adai）。"),
+            "身份句不对：{prompt}"
+        );
         assert!(!prompt.contains("你话少"), "不能编个性");
     }
 
@@ -572,7 +583,43 @@ mod prompt {
             tags: vec!["记性好".into()],
         };
         let prompt = legion_ides::system_prompt_for_test(&spec_with(Some(p)));
-        assert_eq!(prompt, "你是 legion 里的一个 agent（id=adai）。你记性好。");
+        assert!(
+            prompt.starts_with("你是 legion 里的一个 agent（id=adai）。你记性好。"),
+            "身份句不对：{prompt}"
+        );
+    }
+
+    /// ⭐⭐ **「你在哪」必须在 prompt 里**（2026-10-26）
+    ///
+    /// 这是 legion 在隔离这件事上**唯一**要做的事（煊：沙箱是系统层的事）。
+    /// 少了它，agent 不知道自己的家在哪 —— `bash` 会打在进程启动目录，
+    /// `read` 的相对路径会指到 legion 源码里。
+    #[test]
+    fn prompt_tells_agent_where_it_is() {
+        let spec = spec_with(None);
+        let prompt = legion_ides::system_prompt_for_test(&spec);
+
+        // 家（cwd）
+        assert!(
+            prompt.contains(&spec.workspace.display().to_string()),
+            "prompt 里没有「家」的路径：{prompt}"
+        );
+        // 本体（记忆库）—— 让它知道别乱动
+        assert!(
+            prompt.contains(&spec.home.display().to_string()),
+            "prompt 里没有「本体」的路径：{prompt}"
+        );
+        // 资料库（从家推出来）
+        assert!(
+            prompt.contains("library"),
+            "prompt 里没有「资料库」：{prompt}"
+        );
+
+        // ⚠️ 不能写成「你不能出去」那种假禁令 —— 没有沙箱，写了不生效
+        assert!(
+            prompt.contains("这不是沙箱"),
+            "要如实说清「没有沙箱」，别写假禁令：{prompt}"
+        );
     }
 
     /// ⚠️ 枚举渲染成**人文案**，不是 `terse` / `rigorous`

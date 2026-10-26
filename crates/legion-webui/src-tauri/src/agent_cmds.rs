@@ -196,6 +196,11 @@ impl AgentService {
             delta_count: legion_core::delta_counter::DeltaCounter::new(),
             reasoning_count: legion_core::delta_counter::DeltaCounter::new(),
         });
+        // ⭐ 先确保**家**存在 —— read/write/bash 的 cwd 就是它，不存在会报 no_cwd。
+        //    幂等；只建家不建本体（本体由 profile store 负责）。
+        legion_core::paths::Roots::detect()
+            .ensure_agent_workspace(&spec.id)
+            .map_err(|e| format!("建家目录失败（agent_id={}）：{e}", spec.id))?;
         eprintln!("[agent] create 开始（agent_id={}）", spec.id);
         self.host.create(spec, sink).map_err(|e: HostError| {
             // ⚠️ 失败必须留痕：create 会开 redb 文件锁、起后台循环，失败原因很值钱
@@ -410,6 +415,8 @@ fn spec_for(agent_id: &str) -> Result<AgentSpec, String> {
         id: agent_id.to_string(),
         config: home.join("config.toml"),
         home,
+        // ⭐ 家 = 工具干活的地方（跟本体分开）
+        workspace: roots.workspace(agent_id),
         workbenches: Vec::new(),
         platform_tools: PlatformToolset::legion_default().tools().to_vec(),
         personality,

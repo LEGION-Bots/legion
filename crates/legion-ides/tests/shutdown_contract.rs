@@ -91,6 +91,7 @@ fn spec_at(root: &std::path::Path, id: &str) -> AgentSpec {
     AgentSpec {
         id: id.into(),
         home: home.clone(),
+        workspace: home.join("workspace"),
         config: home.join("config.toml"),
         workbenches: vec![],
         platform_tools: vec![],
@@ -145,7 +146,12 @@ fn abort_mid_stream_keeps_half_text() {
     });
 
     let memory = legion_ides::open_memory_in_ram(Arc::new(ides_core::FakeLlm::new(vec![])));
-    let assembled = legion_ides::assemble_agent(llm, "测试", memory);
+    let assembled = legion_ides::assemble_agent(
+        llm,
+        "测试",
+        memory,
+        std::env::temp_dir().join("legion-test-ws"),
+    );
     let abort = assembled.agent.abort_handle();
 
     let agent = assembled.agent.clone();

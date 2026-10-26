@@ -48,8 +48,26 @@ use std::path::PathBuf;
 pub struct AgentSpec {
     /// agent 标识 = profile 名 = 房间名（1:1，同一个东西）
     pub id: String,
-    /// 它的房间在哪（隔离落点）
+    /// 它的**本体**在哪（gnm 记忆 / 配置）—— `~/.legion/profiles/<agent>/`
+    ///
+    /// ⚠️ **这不是「家」**（AGENTS.md「本体 ≠ 家」）：
+    /// 本体是命门（记忆库 = agent 的人格），**不该让 agent 随便动**；
+    /// 家是它干活的地方，见 [`Self::workspace`]。
     pub home: PathBuf,
+    /// ⭐ 它的**家** —— `~/Documents/legion_home/workspace/<agent>/`
+    ///
+    /// ## 为什么单独一个字段（2026-10-26 加）
+    ///
+    /// 因为 `read` / `write` / `bash` 三个工具需要一个「干活的地方」：
+    /// · 相对路径的基准
+    /// · `bash` 的 cwd
+    ///
+    /// ⇒ 必须是**家**，不是本体。绑成本体会让 `rm -rf *`
+    /// 直接打在记忆库上（那是 agent 的人格，删了就没了）。
+    ///
+    /// ⚠️ **它不是沙箱** —— agent 仍能 `cd /` 出去。这里只保证
+    /// 「默认落在自己家里」，不保证「出不去」（2026-10-26 煊：不做沙箱）。
+    pub workspace: PathBuf,
     /// 内核的配置文件**路径**（legion 不读它，只递过去）
     pub config: PathBuf,
     /// ⭐ 属于它的工作台 —— **平台已经连好的那份**（见文件头「约定二」）

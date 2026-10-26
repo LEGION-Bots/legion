@@ -274,13 +274,16 @@ legion/
   由他统一治理。⚠️ **别自己顺手大改别人的文档**（判断/取舍是作者的，见 §7.5）；
   但**共用命名空间里的不一致（死链、路径断了、标识与文件矛盾）该你修** —— 那是工程 bug
 - ⭐⭐ **用户数据是用户资产，卸载也不删**（2026-10-18 立，见 [`docs/arch/v5-data-layout.html`](./docs/arch/v5-data-layout.html)）：
-  判据 —— **卸载后用户会想念的 → `~/Documents/legion`；不会想念的 → `~/.legion`**。
+  判据 —— **卸载后用户会想念的 → `~/Documents/legion_home`；不会想念的 → `~/.legion`**。
   ⚠️ **安装器 / 卸载脚本里不写任何删除逻辑**，连 `~/.legion` 也不动 ——
   `profiles/` 里是 **gnm 记忆体 = agent 的人格**，不是安装器的财产。
   想省空间给「清理缓存」按钮（只清 `build/` `index/`）；**删数据永远是用户的动作，不是卸载的副作用**。
   ⚠️ **本体 ≠ 家**：`cwd` 是所有工具的默认目标（`rm -rf *` / `git clean -fdx` 全打在这），
   本体放 cwd 等于把命门摆在默认目标上 ⇒ 本体在 `~/.legion/profiles/<agent>/`，
-  家（cwd）在 `~/Documents/legion/workspace/<agent>/`
+  家（cwd）在 `~/Documents/legion_home/workspace/<agent>/`
+  ⚠️ **产品数据目录不要用产品名本身**（2026-10-26 踩）：原来叫 `~/Documents/legion`，
+  而开发时源码仓库恰好就在同一个路径 ⇒ `git clean -fdx` 会连用户数据一起删。
+  改叫 `legion_home` 后，源码在 `legion`、数据在 `legion_home`，**天然分开**
 - ⭐⭐ **`profile 目录名` = `agent id`**（2026-10-24 煊立；⚠️ **它是 id，不是「名字」**）：
   **不提供「改 id」的功能**。判据 —— **id 已经进了记忆**：
   agent 醒来第一条记忆就是拿这个目录名自我介绍，实测 `strings memory.redb`

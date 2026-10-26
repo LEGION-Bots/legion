@@ -150,6 +150,7 @@ fn 一份规格() -> AgentSpec {
     AgentSpec {
         id: "adai".into(),
         home: "/tmp/legion/adai".into(),
+        workspace: "/tmp/legion/workspace/adai".into(),
         config: "/tmp/legion/adai/config.toml".into(),
         workbenches: vec![WorkbenchMount {
             id: "自媒体工作台".into(),

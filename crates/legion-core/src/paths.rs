@@ -13,7 +13,7 @@
 //! | 树 | 根 | 是什么 |
 //! |---|---|---|
 //! | **机器资产** | `~/.legion` | 本体 / db / 构建产物 / 索引（不进云同步，卸载也不删） |
-//! | **用户资产** | `~/Documents/legion` | 资料库 / agent 工作空间（云同步是特性） |
+//! | **用户资产** | `~/Documents/legion_home` | 资料库 / agent 工作空间（云同步是特性） |
 //!
 //! 判据（v5）：**卸载后用户会想念的 → Documents；不会想念的 → `~/.legion`**。
 //!
@@ -41,7 +41,7 @@ use std::path::{Path, PathBuf};
 pub struct Roots {
     /// 机器资产根（`~/.legion`）
     data: PathBuf,
-    /// 用户资产根（`~/Documents/legion`）
+    /// 用户资产根（`~/Documents/legion_home`）
     documents: PathBuf,
 }
 
@@ -50,7 +50,20 @@ impl Roots {
     pub fn from_home(home: &Path) -> Self {
         Self {
             data: home.join(".legion"),
-            documents: home.join("Documents").join("legion"),
+            // ⚠️⚠️ **不能叫 `legion`**（2026-10-26 改）——
+            //    开发时源码仓库恰好就在 `~/Documents/legion`，
+            //    跟「用户资产根」撞成同一个目录。后果：
+            //    `git clean -fdx` / `rm -rf` 会**连用户数据一起删**
+            //    （workspace 是 agent 的家，library 是用户的资料库）。
+            //
+            //    ⇒ 改叫 `legion_home`：**产品的数据目录不要用产品名本身**。
+            //       源码在 `legion`，数据在 `legion_home`，天然分开 ——
+            //       dev 环境不再需要环境变量覆盖。
+            //
+            // ⚠️ 这也跟「agent 的家」形成一致的隐喻：
+            //    agent 的家 = `legion_home/workspace/<id>/`
+            //    legion 的家 = `~/Documents/legion_home`
+            documents: home.join("Documents").join("legion_home"),
         }
     }
 
@@ -80,7 +93,7 @@ impl Roots {
         &self.data
     }
 
-    /// 用户资产根（`~/Documents/legion`）
+    /// 用户资产根（`~/Documents/legion_home`）
     pub fn documents(&self) -> &Path {
         &self.documents
     }
@@ -122,7 +135,7 @@ impl Roots {
 
     /// ⭐ 日志目录（`~/.legion/logs`）。
     ///
-    /// ⚠️ **必须落在 `~/.legion`，不能落 `~/Documents/legion`** ——
+    /// ⚠️ **必须落在 `~/.legion`，不能落 `~/Documents/legion_home`** ——
     /// 后者是 OneDrive 同步目录：①会触发云同步 ②会产生同步冲突
     /// ③可能把日志里的路径/token 传到云上。
     ///
@@ -131,7 +144,7 @@ impl Roots {
         self.data.join("logs")
     }
 
-    // ─────────── 用户资产（~/Documents/legion）───────────
+    // ─────────── 用户资产（~/Documents/legion_home）───────────
 
     /// ⭐ 资料库（公共区，用户和所有 agent 共用）
     pub fn library(&self) -> PathBuf {
@@ -149,6 +162,24 @@ impl Roots {
     }
 
     // ─────────── 造目录（显式动作）───────────
+
+    /// ⭐ 确保**某个 agent 的家**存在（幂等）—— `~/Documents/legion_home/workspace/<agent>/`
+    ///
+    /// ## 为什么单独一个入口
+    ///
+    /// [`Self::ensure_dirs`] 明确**不建 agent 的子目录**（「那些由创建 agent 那个动作负责」）。
+    /// 但 `read` / `write` / `bash` 需要一个真实存在的 cwd，否则第一个 `bash` 就报 `no_cwd`。
+    ///
+    /// ⇒ 这是「创建 agent」那个动作该调的一个幂等补全，不是「算路径」的一部分
+    ///   （算路径仍然只有 [`Self::workspace`] 一处）。
+    ///
+    /// ⚠️ 只建**家**，不建**本体** —— 本体由 `FsProfileStore::create` 负责，
+    /// 两者的语义不同（家是干活的地方，本体是命门）。
+    pub fn ensure_agent_workspace(&self, agent: &str) -> std::io::Result<PathBuf> {
+        let dir = self.workspace(agent);
+        std::fs::create_dir_all(&dir)?;
+        Ok(dir)
+    }
 
     /// 把「这层该有的目录」建出来（幂等）。
     ///
@@ -186,7 +217,10 @@ mod tests {
     fn two_trees_from_home() {
         let r = roots();
         assert_eq!(r.data(), Path::new("/home/tester/.legion"));
-        assert_eq!(r.documents(), Path::new("/home/tester/Documents/legion"));
+        assert_eq!(
+            r.documents(),
+            Path::new("/home/tester/Documents/legion_home")
+        );
     }
 
     #[test]
@@ -218,20 +252,40 @@ mod tests {
         assert!(!r.logs().starts_with(r.documents()));
     }
 
+    /// ⚠️⚠️ **用户资产根不能叫 `legion`**（2026-10-26 踩过，用测试钉死）。
+    ///
+    /// 开发时源码仓库恰好就在 `~/Documents/legion` —— 如果数据目录也叫
+    /// `legion`，两者就是**同一个目录** ⇒ `git clean -fdx` / `rm -rf`
+    /// 会连用户数据（agent 的家、资料库）一起删。
+    ///
+    /// ⇒ 判据：**产品的数据目录不要用产品名本身**。
+    #[test]
+    fn user_assets_dir_must_not_be_named_after_the_product() {
+        let r = Roots::from_home(Path::new("/home/tester"));
+        let name = r.documents().file_name().unwrap().to_string_lossy();
+
+        assert_ne!(
+            name, "legion",
+            "⚠️ 数据目录叫 `legion` 会跟源码仓库撞同一个目录 —— \
+             开发时 `git clean -fdx` 会连用户数据一起删。改叫 `legion_home`。"
+        );
+        assert_eq!(name, "legion_home", "数据目录名是约定，别随手改");
+    }
+
     #[test]
     fn user_assets_live_under_documents() {
         let r = roots();
         assert_eq!(
             r.library(),
-            Path::new("/home/tester/Documents/legion/library")
+            Path::new("/home/tester/Documents/legion_home/library")
         );
         assert_eq!(
             r.workspace("adai"),
-            Path::new("/home/tester/Documents/legion/workspace/adai")
+            Path::new("/home/tester/Documents/legion_home/workspace/adai")
         );
         assert_eq!(
             r.skills(),
-            Path::new("/home/tester/Documents/legion/skills")
+            Path::new("/home/tester/Documents/legion_home/skills")
         );
     }
 

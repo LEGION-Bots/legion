@@ -516,6 +516,7 @@ impl AgentHost for IdesAgentHost {
             memory,
             emitter.clone(),
             emitter.clone(),
+            spec.workspace.clone(),
         );
 
         // ── ⑤ 后台维护（记忆提炼 raw → REM）──
@@ -740,6 +741,59 @@ pub fn system_prompt_for_test(spec: &AgentSpec) -> String {
     system_prompt_for(spec)
 }
 
+/// ⭐ **告诉 agent「你在哪」** —— 这是 legion 在隔离这件事上唯一要做的。
+///
+/// 2026-10-26 煊定的方向：
+///
+/// > 「沙箱应该是**系统层**的，而不是 legion 这个应用要管的。
+/// >  legion 唯一要做的是告诉 agent 你在哪、哪些文件夹在哪。没了。」
+///
+/// ## 为什么不写「你不能出去」
+///
+/// 因为那是**假的**（没有沙箱拦，写了也不生效）。写一堆禁令进去，
+/// agent 要么当噪音忽略，要么过度拘谨 —— 两种都比「如实说清位置」差。
+///
+/// ## 给的是**位置**，不是规则
+///
+/// | 给什么 | 为什么 |
+/// |---|---|
+/// | 家（cwd） | 相对路径基准 + bash 落点 |
+/// | 本体 | 让它知道自己的人格存在哪（**别乱动**，但这是建议不是墙） |
+/// | 资料库 | 用户共享的资料，需要时去读 |
+/// | 平台根 | 让它能理解相对位置（不至于以为世界只有家那么大） |
+fn whereabouts(spec: &AgentSpec) -> String {
+    let mut s = String::from("\n## 你在哪\n\n");
+    s.push_str(&format!(
+        "· **你的家**（`read`/`write` 的相对路径基准，`bash` 的 cwd）：\n  `{}`\n",
+        spec.workspace.display()
+    ));
+    s.push_str(&format!(
+        "· **你的本体**（记忆库 / 配置，不是干活的地方）：\n  `{}`\n",
+        spec.home.display()
+    ));
+
+    // ⚠️ 资料库 / 平台根从**家**推出来（不另外传一份，否则两个事实源）
+    //    家 = <documents>/workspace/<agent> ⇒ 上两级就是 documents
+    if let Some(documents) = spec.workspace.parent().and_then(|p| p.parent()) {
+        s.push_str(&format!(
+            "· **资料库**（用户和所有 agent 共用，只读为主）：\n  `{}`\n",
+            documents.join("library").display()
+        ));
+        s.push_str(&format!(
+            "· **平台根**（`workspace/` 下是各个 agent 的家）：\n  `{}`\n",
+            documents.display()
+        ));
+    }
+
+    s.push_str(
+        "\n家是你的地方，随便改。家外面的东西 —— \
+         **先想清楚再动，不确定就问用户**。\n\
+         \n⚠️ 这不是沙箱：技术上你能去到别的地方，但**别去**。\
+         别人的家、系统目录、`~/.ssh` 这类地方，动了就是事故。",
+    );
+    s
+}
+
 pub fn system_prompt_for(spec: &AgentSpec) -> String {
     let mut tags: Vec<String> = Vec::new();
 
@@ -761,7 +815,7 @@ pub fn system_prompt_for(spec: &AgentSpec) -> String {
         tags.extend(p.tags.iter().cloned());
     }
 
-    if tags.is_empty() {
+    let identity = if tags.is_empty() {
         // 一个都没设 ⇒ 只报身份，**不编个性**
         format!("你是 legion 里的一个 agent（id={}）。", spec.id)
     } else {
@@ -770,5 +824,8 @@ pub fn system_prompt_for(spec: &AgentSpec) -> String {
             spec.id,
             tags.join("、")
         )
-    }
+    };
+
+    // ⭐ 身份 + **位置**（2026-10-26）—— 「你在哪」是 legion 唯一要交代的隔离信息
+    format!("{identity}{}", whereabouts(spec))
 }
