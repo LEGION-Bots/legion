@@ -133,6 +133,64 @@ async fn hooks_are_hot_swappable_without_clobbering_memory() {
     );
 }
 
+/// 什么都不做的 `DeltaSink` —— 这条测试不关心流式。
+struct NoopDelta;
+
+impl ides_core::DeltaSink for NoopDelta {
+    fn on_content(&self, _text: &str) {}
+}
+
+/// ⭐ **守一个前提，不是守行为**：`Agent::new` 默认装「工具大输出落盘器」。
+///
+/// # 为什么这条值得单独存在
+///
+/// legion 的**全部**工具（今天的 `read` / `write` / `bash`，将来的 `fetch`）
+/// 都靠 ides-core 的 spill 防爆。而 legion 侧**一行装配代码都没写** ——
+/// 这条防线是「升级依赖就自动获得」的。
+///
+/// ⇒ 它是**隐式契约**：上游哪天把默认值从 `Some(store)` 改成 `None`
+/// （比如「落盘该由下游显式开启」这种合理诉求），
+/// legion 会**静默失去防护** —— 编译过、测试绿、等到某次 `cat` 了二进制
+/// 把请求打爆才发现。
+///
+/// 这条测试就是那个哨兵：上游改默认值时它会红，
+/// 红了的意思是「**现在必须由 legion 自己显式装了**」，不是「测试过时了」。
+///
+/// # 为什么不断言阈值 / 预览行数
+///
+/// 那些是**上游的实现选择**（`with_threshold` 明确可调）。
+/// 把 32KiB 写进 legion 的测试 = 用我们的测试锁死别人能改的东西。
+/// 只锁「有没有」，不锁「多少」。
+#[tokio::test]
+async fn agent_ships_with_tool_output_spill_enabled() {
+    // ① 非流式装配路径
+    let memory = open_memory_in_ram(fake_llm());
+    let plain = assemble_agent(fake_llm(), "测试用 system prompt", memory);
+    assert!(
+        plain.agent.tool_output().is_some(),
+        "`assemble_agent` 造出来的 agent 没有落盘器！\
+         这意味着 legion 的所有工具都没有大输出防爆（#75）—— \
+         上游大概改了 `Agent::new` 的默认值，legion 需要自己 `.with_tool_output(Some(..))` 了"
+    );
+
+    // ② 流式装配路径（真 host 走这条）—— 两条都得有，
+    //    因为它们是两份独立的 builder 链，一条漏了就是「开发环境好好的，
+    //    真 host 一跑就爆」。
+    let memory = open_memory_in_ram(fake_llm());
+    let streaming = legion_ides::assemble_streaming(
+        fake_llm(),
+        "测试用 system prompt",
+        memory,
+        Arc::new(NoopDelta),
+        Arc::new(ides_core::event::NullSink),
+    );
+    assert!(
+        streaming.agent.tool_output().is_some(),
+        "`assemble_streaming`（真 host 走的路）没有落盘器！\
+         非流式那条有、这条没有 = 测试环境验不出、生产一跑就爆"
+    );
+}
+
 #[tokio::test]
 async fn real_llm_end_to_end_writes_memory() {
     // ⚠️ 没凭据就跳过，**不 fail** —— 这条验的是外部服务，不该卡住本地开发。
