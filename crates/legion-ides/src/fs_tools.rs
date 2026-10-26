@@ -357,6 +357,45 @@ fn kill_process_group(pid: Option<u32>) {
     }
 }
 
+/// shell 退出后，给读任务多少宽限把已缓冲的输出读干净。
+///
+/// ⚠️ 这只是「排空」，**不是**「等输出结束」—— 见 `bash` 里那段长注释：
+/// 后台进程会继承管道写端，等 EOF 会一直等到它死。
+const PIPE_DRAIN_GRACE: Duration = Duration::from_millis(200);
+
+/// 把一个管道**分块**送进 channel（不攒到最后）。
+///
+/// 为什么不 `read_to_end` 然后返回整块：那个函数只在 EOF 时返回，
+/// 而我们要在「shell 退出但后台进程还持有管道」时 abort 它 ——
+/// 数据如果只在任务局部变量里，abort 就丢了（实测 stdout 变空）。
+async fn pump<R>(mut pipe: Option<R>, tx: tokio::sync::mpsc::UnboundedSender<Vec<u8>>)
+where
+    R: tokio::io::AsyncRead + Unpin,
+{
+    let mut buf = [0u8; 8192];
+    if let Some(p) = pipe.as_mut() {
+        loop {
+            match p.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if tx.send(buf[..n].to_vec()).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// 把 channel 里已经到达的块收成一个 Vec。
+fn drain_chunks(rx: &mut tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>) -> Vec<u8> {
+    let mut out = Vec::new();
+    while let Ok(chunk) = rx.try_recv() {
+        out.extend_from_slice(&chunk);
+    }
+    out
+}
+
 fn truncate_bytes(s: &str, max: usize) -> (String, bool) {
     if s.len() <= max {
         return (s.to_string(), false);
@@ -457,34 +496,58 @@ impl Tool for BashTool {
         //   这样 killpg 执行时 child 仍然活着，进程组一定有效。
         //
         // 代价：输出管道要**并发读**，否则子进程写满管道缓冲会卡死。
-        let mut stdout_pipe = child.stdout.take();
-        let mut stderr_pipe = child.stderr.take();
+        let stdout_pipe = child.stdout.take();
+        let stderr_pipe = child.stderr.take();
 
-        let read_out = tokio::spawn(async move {
-            let mut buf = Vec::new();
-            if let Some(p) = stdout_pipe.as_mut() {
-                let _ = p.read_to_end(&mut buf).await;
-            }
-            buf
-        });
-        let read_err = tokio::spawn(async move {
-            let mut buf = Vec::new();
-            if let Some(p) = stderr_pipe.as_mut() {
-                let _ = p.read_to_end(&mut buf).await;
-            }
-            buf
-        });
+        // ⚠️ 读任务**分块读 + channel 送出来**，不要 `read_to_end` 后返回整块。
+        //
+        // 因为：`read_to_end` 会一直读到 EOF，而**后台进程持有管道写端**时
+        // EOF 永远不来 ⇒ 我们必须在 shell 退出后 abort 它。
+        // 但如果数据在任务的局部变量里，abort 就**丢了**（实测：stdout 变空）。
+        //
+        // ⇒ 分块送 channel：abort 只是「不再等」，**已经读到的块还在**。
+        let (tx_out, mut rx_out) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+        let (tx_err, mut rx_err) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+
+        let read_out = tokio::spawn(pump(stdout_pipe, tx_out));
+        let read_err = tokio::spawn(pump(stderr_pipe, tx_err));
 
         let wait = tokio::time::timeout(Duration::from_secs(timeout_secs), child.wait()).await;
 
         let out = match wait {
             Ok(Ok(status)) => {
-                let stdout = read_out.await.unwrap_or_default();
-                let stderr = read_err.await.unwrap_or_default();
+                // ⚠️⚠️ **不能 `read_out.await` 等 EOF**（2026-10-26 慢通道抓到的 bug）
+                //
+                // 现象（agent 报的）：`timeout_secs: 10`，命令体是后台起 daemon
+                // + 立刻 echo，但工具跑了 **60027ms**，而且 `exitCode: 0`、没超时。
+                //
+                // 根因：**`sh` 退出 ≠ 输出结束**。
+                //   `cd /tmp && nohup sleep 60 & echo hi`
+                //   `&` 作用于整个 `cd … && …` 列表 ⇒ 会开一个**子 shell**
+                //   ⇒ 子 shell **继承了 stdout 管道** ⇒ 它哪怕一个字都不写，
+                //     也**持有写端** ⇒ `read_to_end` 等不到 EOF ⇒ 一直等到它死。
+                //
+                // 实测（同一台机器，`sleep 2` 做对照）：
+                //   `sleep 2 >/dev/null & echo hi`              → 0.01s ✅
+                //   `cd /tmp && sleep 2 >/dev/null & echo hi`   → 2.02s ❌
+                //   `nohup sleep 2 >/dev/null & echo hi`        → 0.01s ✅
+                //   `cd /tmp && nohup sleep 2 … & echo hi`      → 2.02s ❌（截图原样）
+                //
+                // ⇒ 语义应该是：**shell 退出 = 命令结束**。
+                //   管道里剩下的东西读**一小段宽限**就够（shell 退出时它写的输出
+                //   一定已经在管道缓冲里），读不完就 abort —— 绝不等 daemon 死。
+                //
+                // ⚠️ 为什么宽限是安全的：输出超过管道缓冲（64KB）时，shell 写会阻塞，
+                //    而我们在并发读 ⇒ shell 退出时管道里剩的必然 ≤ 64KB，读完是毫秒级。
+                // 给读任务一小段时间，把「shell 退出前写的」都读出来；
+                // 然后 abort（不等那些还活着的后台进程），把 channel 里已有的收走。
+                tokio::time::sleep(PIPE_DRAIN_GRACE).await;
+                read_out.abort();
+                read_err.abort();
                 std::process::Output {
                     status,
-                    stdout,
-                    stderr,
+                    stdout: drain_chunks(&mut rx_out),
+                    stderr: drain_chunks(&mut rx_err),
                 }
             }
             Ok(Err(e)) => {

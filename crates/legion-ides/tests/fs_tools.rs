@@ -396,6 +396,94 @@ fn process_state(pid: i32) -> Option<String> {
     }
 }
 
+/// ⭐⭐⭐ **命令立刻结束，就不能等后台进程**（2026-10-26 慢通道抓到的 bug）。
+///
+/// # 现象（agent 报的）
+///
+/// `timeout_secs: 10`，命令是「后台起 daemon + 立刻 echo」，
+/// 但工具跑了 **60027ms**，而且 `exitCode: 0`、**没有超时**。
+///
+/// # 根因
+///
+/// `sh` 退出 ≠ 输出结束。`cd /tmp && cmd &` 里 `&` 作用于整个列表
+/// ⇒ 开一个**子 shell** ⇒ 它**继承了 stdout 管道** ⇒ 哪怕一个字都不写，
+/// 也持有写端 ⇒ `read_to_end` 等不到 EOF ⇒ 一直等到它死。
+///
+/// 实测对照（`sleep 2`）：
+///   `sleep 2 >/dev/null & echo hi`            → 0.01s ✅
+///   `cd /tmp && sleep 2 >/dev/null & echo hi` → 2.02s ❌  ← 就是这种
+///
+/// # 判据
+///
+/// 命令体是「立刻返回」的，所以工具必须在**远小于**后台进程寿命的时间内返回。
+/// 这里后台睡 30 秒，超时给 10 秒 —— 如果实现错了，就会**等到 30 秒**。
+#[tokio::test]
+async fn bash_does_not_wait_for_background_daemon() {
+    let (_d, scope) = setup();
+    let started = std::time::Instant::now();
+
+    // ⚠️ `cd .` 是刻意的：`cd xxx && … &` 这个形状才会开子 shell 继承管道。
+    //    去掉 `cd . &&` 就复现不了（那是另一种「恰好没事」）。
+    let out = call(
+        &BashTool::new(scope),
+        serde_json::json!({
+            "command": "cd . && sleep 30 > /dev/null 2>&1 & echo started",
+            "timeout_secs": 10
+        }),
+    )
+    .await;
+
+    let elapsed = started.elapsed();
+
+    // ① 命令本身成功了（不是超时）
+    assert_eq!(out["exitCode"], 0, "命令该正常结束：{out}");
+    assert!(out.get("error").is_none(), "不该报错：{out}");
+    assert!(
+        out["stdout"].as_str().unwrap().contains("started"),
+        "该拿到命令的输出：{out}"
+    );
+
+    // ② ⭐ 关键：不能等到后台的 30 秒
+    assert!(
+        elapsed < std::time::Duration::from_secs(5),
+        "⚠️ 命令立刻结束，但工具等了 {elapsed:?} —— 它在等后台 daemon！\n\
+         根因：`sh` 退出 ≠ 输出结束，后台进程继承了 stdout 管道写端，\n\
+         `read_to_end` 等不到 EOF。修法：shell 退出后只给宽限排空，然后 abort。"
+    );
+
+    // ③ durationMs 要反映**命令的真实耗时**，不是等 daemon 的时间
+    let reported = out["durationMs"].as_u64().unwrap_or(99_999);
+    assert!(
+        reported < 5_000,
+        "durationMs={reported} —— 报的该是命令耗时，不是等 daemon 的时间"
+    );
+}
+
+/// 同一件事的**反面对照**：不带 `cd … &&` 时本来就不会卡。
+///
+/// ⚠️ 这条不是多余的 —— 它记录「为什么原来的测试没抓到」：
+/// 我原来只测了简单的 `sleep`，没测过「子 shell 继承管道」这个形状。
+#[tokio::test]
+async fn bash_simple_background_was_always_fine() {
+    let (_d, scope) = setup();
+    let started = std::time::Instant::now();
+
+    let out = call(
+        &BashTool::new(scope),
+        serde_json::json!({
+            "command": "sleep 30 > /dev/null 2>&1 & echo started",
+            "timeout_secs": 10
+        }),
+    )
+    .await;
+
+    assert_eq!(out["exitCode"], 0);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "这个形状本来就不该卡（后台进程没继承管道）"
+    );
+}
+
 #[tokio::test]
 async fn bash_missing_cwd_is_platform_fault_not_agents() {
     let dir = tempfile::tempdir().unwrap();

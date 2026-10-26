@@ -384,6 +384,8 @@ npm run tauri dev
 | `legion_theme` | 资源型形状（空参=读/带参=写）；人机两个入口一个实现 |
 | `legion_show` | **一律开副本**（谁要写谁拿副本）；状态住进程内；中文 UTF-16BE；真实 PDF 有读不出的标注必须容错 |
 | `legion_account` | ⭐ **只读工具**的完整形状（见下）—— 同样空参=读，但**写侧压根不存在** |
+| `read` / `write` / `bash` | ⭐ **需要「上下文」的工具**：`call()` 拿不到 turn 信息 ⇒ **scope 必须在构造时绑死**；超时要真杀进程（见 §10） |
+
 
 ### 9.1 ⭐ `legion_account`：**只读工具**该长什么样
 
@@ -418,6 +420,97 @@ agent 用不上，给了只会出现在它写给用户的话里。
 
 ---
 
+
+## 10. ⚠️ 需要「上下文」的工具：scope 绑在构造时
+
+`ides_core::tool::Tool` 的签名是：
+
+```rust
+async fn call(&self, arguments: &str) -> Result<String>;   // ← 没有 ctx 参数
+```
+
+⇒ **工具拿不到 turn 上下文**（谁在调、家在哪个目录、第几轮）。
+所以「这个 agent 的家在哪」这类信息 **必须在构造时绑死**：
+
+```rust
+let scope = FsScope::new(spec.workspace.clone());
+set.add(Arc::new(ReadTool::new(scope.clone())));
+set.add(Arc::new(WriteTool::new(scope.clone())));
+set.add(Arc::new(BashTool::new(scope)));
+```
+
+### ⭐ 绑了 scope 之后，「给全体 agent」不构成跨房间
+
+判据（D8 准入线是「不跨房间」）：
+
+| 形状 | 跨房间？ | 能进平台工具集？ |
+|---|---|---|
+| 无参 `legion_toolset()`，全体共享一份实例 | ✅ 跨 | ❌ |
+| `legion_toolset(scope)`，每人一份 | ❌ 不跨 | ✅ |
+
+⇒ **不是「加个参数」那么简单** —— 是**实例化时绑**。
+
+### ⚠️ 三条实现坑（2026-10-26 真踩，CI 抓的）
+
+**① `tokio::time::timeout` 只是「放弃等待」，不杀子进程**
+
+tokio 文档明说：
+
+> a spawned process will, by default, **continue to execute even after
+> the `Child` handle has been dropped**
+
+后果比「进程没死」更严重：**agent 以为它结束了**，实际它可能还在写文件、占端口。
+
+修法：`process_group(0)`（让 sh 成为新进程组组长）+ 超时时 `killpg(-pid)`（杀整组）。
+⚠️ **光 `kill_on_drop(true)` 不够** —— `sh -c 'a; sleep 20'` 里 `sleep` 是**孙进程**，
+杀 sh 会让它变孤儿。
+
+**② ⚠️⚠️ `child.wait_with_output()` 会消费 `child`**
+
+超时时 future 被 drop ⇒ child 被 drop ⇒ `kill_on_drop` 先杀了它**并回收 pid**
+⇒ 等轮到 `killpg(-pid)` 时进程组已失效。
+
+⇒ 用 `child.wait()`（借 `&mut self`，不消费）+ **并发读管道**
+（不并发读的话，子进程写满管道缓冲会卡死）。
+
+⚠️ **这个 bug 在 macOS 本地 5 轮全过，Linux CI 上才挂** —— 时序差异。
+
+**③ 超时后裸 `child.wait().await` 会阻塞到命令自己结束**
+
+killpg 万一没生效，`sleep 30` 就等 30 秒 ⇒ **「超时」变成「等更久」，比不超时还糟**。
+
+⇒ 回收僵尸只给 **2 秒**（够 SIGKILL 生效，不够任何长命令自然跑完）。
+
+### ⭐⭐ 测试判据：`kill -0` 判不出「僵尸」
+
+`kill -0 <pid>` 对**僵尸进程**也返回成功 —— 而僵尸**恰恰说明 SIGKILL 已经送到了**
+（正是我们要验的）。
+
+Linux 容器里孙进程被 kill 后，父进程（sh）已死 ⇒ 挂到 PID 1 名下，
+而容器 PID 1 未必及时回收 ⇒ 僵尸 ⇒ `kill -0` 成功 ⇒ **测试误判成「还活着」**。
+
+⇒ 判据要看**进程状态**（`ps -o state=`）：
+
+| `ps` 结果 | 含义 | 算死？ |
+|---|---|---|
+| 查不到 | 没了 | ✅ |
+| `Z…` | 僵尸（已死，等回收） | ✅ |
+| `R` / `S` / `D` | **真的还活着** | ❌ |
+
+### ⚠️⚠️ 负向验证必须看「失败时的**表现**」，不能只看「它红了」
+
+这次踩的：
+
+| 破坏 | 我以为的 | 实际的 |
+|---|---|---|
+| 拿掉 `killpg` | 测试红 ✅ | **测试绿**，但耗时 1.3s → **30.33s** |
+
+它等到 `sleep 30` 自然结束才去查进程状态，当然「看不到活着的进程」。
+**如果不是盯着耗时，我会以为「负向验证通过」并把带 bug 的代码交出去。**
+
+⇒ 判据：负向验证要同时看 **① 红不红 ② 多久红 ③ 报什么**。
+耗时异常往往比红色更早暴露问题。
+
 ## 附：完整检查表（复制到你的 todo，逐条勾）
 
 ```
@@ -442,6 +535,12 @@ agent 用不上，给了只会出现在它写给用户的话里。
 ---
 
 ## NOTE
+
+- **2026-10-26**：加 §10「需要上下文的工具」—— `Tool::call()` 拿不到 turn 信息，
+  scope 必须**构造时绑**。含三个 tokio 进程管理坑（超时不杀进程 /
+  `wait_with_output` 消费 child / 裸 wait 阻塞到命令结束）+ `kill -0` 判不出僵尸。
+  ⭐ 最重要一条：**负向验证要看「失败时的表现」**，我第一次负向「绿了但慢了 30 秒」，
+  差点以为验过了。
 
 - **2026-10-17**：本 skill 是平台工具开发的**唯一指引**（原来的 `docs/guidance/platform-tool.md`
   已合并进来并删除）。**单一事实源 = 不会漂移。**
