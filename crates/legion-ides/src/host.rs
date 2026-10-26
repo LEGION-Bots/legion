@@ -616,7 +616,24 @@ fn build_llm(
     // ⚠️ 模型是 **agent 级**选择，不是凭据（生命周期和归属都不同）。
     //    现在还没有 profile 承载它，先用平台默认（env）。
     //    TODO: 等 `AgentSpec` 有 model 字段，改成 `spec.model.unwrap_or(默认)`。
-    let model = std::env::var("IDES_MODEL").unwrap_or_else(|_| "deepseek-chat".into());
+    //
+    // ⚠️ 2026-10-26 改默认值：`deepseek-chat` → `deepseek-v4-pro`
+    //
+    // **`deepseek-chat` 不产生思维链**（它返回的 `reasoning_content` 永远是空）。
+    // 实测（直接调 DeepSeek 流式接口，带 tools，各 3 次）：
+    //
+    // | 模型 | reasoning 字符 | 工具调用 |
+    // |---|---|---|
+    // | `deepseek-chat` | **0 / 0 / 0** | ✅ |
+    // | `deepseek-reasoner` | 36 / **0** / 44（不稳） | ✅ |
+    // | `deepseek-v4-pro` | 90 / 23 / 126 | ✅ |
+    //
+    // ⇒ 拿 `deepseek-chat` 当默认，**每个新环境都会踩「看不到思维链」**，
+    //   而且从界面和日志上都看不出来为什么（`ThinkingDelta` 当时还不进日志）。
+    //
+    // ⚠️ 别再退回 `deepseek-chat` —— 它是「安静地少一个功能」，
+    //    不是「便宜一点的等价选择」。
+    let model = std::env::var("IDES_MODEL").unwrap_or_else(|_| "deepseek-v4-pro".into());
 
     let cfg = match role {
         // 对话：用平台/前端给的 effort（现在先不显式设 —— 见下面 ⚠️）。
