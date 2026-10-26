@@ -260,3 +260,165 @@ fn real_llm_end_to_end_via_host() {
         _ => unreachable!(),
     }
 }
+
+// ============ 真层：工具 / 多 iter（2026-10-26 新增） ============
+
+/// ⭐⭐ **工具真的被调用了吗？多 iter 真的发生了吗？**
+///
+/// 这条测试守的是**时间线（legion#79）的数据前提**：
+/// 前端的竖线 + 圆点靠 `IterStart` / `IterDone` 画，工具的块靠 `ToolCall` /
+/// `ToolResult` 画。而在此之前 `with_tools` 全仓 0 命中 ⇒ 这些事件**从不发出** ⇒
+/// 那条时间线只在假 fixtures 上验过。
+///
+/// ⚠️ 断言的核心是 **iter ≥ 2**：
+/// 一轮里如果模型调了工具，必然是
+/// `iter1（决定调工具）→ 工具跑 → iter2（看结果给答案）`。
+/// 只有一个 iter 说明工具**没被调用**，或者 iter 层没转发。
+#[test]
+fn real_llm_calls_tool_and_produces_multiple_iters() {
+    use legion_core::domain::agent::AgentEvent as LE;
+
+    let account = legion_ides::FakeAccount::new();
+    if let Err(e) = account.llm_credentials() {
+        eprintln!("⏭  跳过：{e}（这条要真 LLM）");
+        return;
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let spec = spec_in(dir.path(), "realtool");
+
+    let host = IdesAgentHost::new(Arc::new(account)).expect("建 host");
+    let sink = Recorder::new();
+    let handle = host.create(&spec, sink.clone()).expect("create");
+
+    // 明确指着工具问 —— 模型不调就没法回答
+    host.submit(
+        &handle,
+        "用 legion_theme 工具查一下当前主题是什么，只回答主题名，不要做别的。",
+    )
+    .expect("submit");
+    assert!(sink.wait(120), "应当在 120s 内收到终态");
+
+    let events = sink.events();
+    eprintln!("📊 事件序列：{events:#?}");
+
+    // ── ① 工具真的被调了 ──
+    let calls: Vec<&LE> = events
+        .iter()
+        .filter(|e| matches!(e, LE::ToolCall { .. }))
+        .collect();
+    assert!(
+        !calls.is_empty(),
+        "模型应当调用 legion_theme，实际没看到 ToolCall。\n\
+         ⚠️ 两种可能：(a) 装配没装工具；(b) prompt 里没带工具说明。\n\
+         事件：{events:#?}"
+    );
+
+    let results: Vec<&LE> = events
+        .iter()
+        .filter(|e| matches!(e, LE::ToolResult { .. }))
+        .collect();
+    assert_eq!(
+        calls.len(),
+        results.len(),
+        "ToolCall 和 ToolResult 必须成对（一个没回 = UI 上那个块永远转圈）"
+    );
+
+    // 工具名和成功标志
+    match results[0] {
+        LE::ToolResult { name, ok, .. } => {
+            assert_eq!(name, "legion_theme");
+            assert!(*ok, "查主题不该失败");
+        }
+        _ => unreachable!(),
+    }
+
+    // ── ② ⭐⭐ 多个 iter ──
+    let iters = sink.iters();
+    assert!(
+        iters.len() >= 2,
+        "调了工具就该有 ≥2 个 iter（iter1 决定调工具 → 工具跑 → iter2 看结果回答），\n\
+         实际只有 {:?} —— 说明 iter 层没转发，或者模型没真调工具",
+        iters
+    );
+    assert_eq!(iters[0], 1, "iter 编号从 1 开始");
+    assert!(
+        iters.windows(2).all(|w| w[1] == w[0] + 1),
+        "iter 编号必须连续递增，实际 {:?}",
+        iters
+    );
+
+    // ── ③ 工具事件必须落在**它所在那一轮**的 iter 里 ──
+    //
+    // ⚠️ 这一条原来写的是**范围断言**（`1 <= iter <= iters.len()`），
+    //    **它抓不住「标错一轮」** —— shi 2026-10-26 指出，我实测确认了：
+    //
+    //      注入「ToolCall 的 iter 强制 +1」⇒ 本测试**仍然绿**（1+1=2 在 1..=2 内）
+    //
+    //    而「标错一轮」恰恰是唯一**不报错**的那种错（只让圆点归错轮、
+    //    气泡放错层）—— 也就是这条断言最该抓的东西。
+    //
+    // ⇒ 正确判据：**把工具事件绑到它之前最后一个 `IterStart`**，
+    //   而不是绑到「范围」。范围断言只抓得住 iter=0 和越界两种。
+    //
+    // | 断言 | iter=1（对） | 1 标成 2 | 2 标成 1 |
+    // |---|---|---|---|
+    // | `1 <= iter <= len` | ✅ | ✅ **漏** | ✅ **漏** |
+    // | `iter == current_iter` | ✅ | ❌ 红 | ❌ 红 |
+    //
+    // 而且这个写法在任意 iter 数量下都成立，不依赖 `iters.len()`。
+    // 同一判据推广到**所有带 iter 的事件**：不只是工具，delta / thinkingDelta
+    // 也一样 —— 它们全靠 Emitter 的 `current_iter` 补，标错了同样是静默的。
+    let mut current_iter = 0usize;
+    for e in &events {
+        match e {
+            // 上游按序发：`IterStart(i)` → 该轮的 delta / 工具 → `IterDone(i)`
+            LE::IterStart { iter, .. } => current_iter = *iter,
+
+            LE::ToolCall { iter, name, .. } | LE::ToolResult { iter, name, .. } => {
+                assert_eq!(
+                    *iter, current_iter,
+                    "⚠️ 工具 `{name}` 的 iter={iter}，但它所在那一轮是 \
+                     IterStart={current_iter} —— 打标错了。\n\
+                     后果不是报错，是前端圆点归错轮、工具块放错层。"
+                );
+            }
+
+            LE::Delta { iter, text, .. } | LE::ThinkingDelta { iter, text, .. } => {
+                assert_eq!(
+                    *iter,
+                    current_iter,
+                    "⚠️ 增量（{}）的 iter={iter}，但它所在那一轮是 \
+                     IterStart={current_iter} —— 打标错了。\n\
+                     文字：{text:?}",
+                    if matches!(e, LE::Delta { .. }) {
+                        "正文"
+                    } else {
+                        "思维链"
+                    }
+                );
+            }
+            _ => {}
+        }
+    }
+
+    // 工具调用之后必须还有正文（模型看了结果才回答）
+    let last_tool_pos = events
+        .iter()
+        .rposition(|e| matches!(e, LE::ToolResult { .. }))
+        .unwrap();
+    let has_text_after = events[last_tool_pos..]
+        .iter()
+        .any(|e| matches!(e, LE::Delta { text, .. } if !text.trim().is_empty()));
+    assert!(
+        has_text_after,
+        "工具跑完之后模型应当给出回答，实际没看到 delta"
+    );
+
+    // ── ④ 一轮仍然只有一个 turn_id ──
+    assert_eq!(
+        sink.turn_ids().len(),
+        1,
+        "多 iter 仍是一轮，只该有一个 turn_id"
+    );
+}

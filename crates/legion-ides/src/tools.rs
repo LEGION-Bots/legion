@@ -1,0 +1,157 @@
+//! legion 侧的工具**执行体**。
+//!
+//! # 分工（别搞混）
+//!
+//! | 谁 | 管什么 | 在哪 |
+//! |---|---|---|
+//! | **声明**（名字 / 说明 / schema） | 平台 | `legion_core::PlatformToolset` |
+//! | **执行体** | 适配层 | **本文件** |
+//!
+//! ⚠️ **声明不许在这里抄第二份。** 本文件从 `PlatformToolset` 读，读不到就 panic ——
+//! 一个工具的描述若有两处写法，迟早变成「模型看到的说明和实际行为不一致」。
+//!
+//! # ⚠️ 当前的诚实状态（2026-10-26）
+//!
+//! `legion_theme` 的**权威数据住在前端**（DOM / localStorage），
+//! 见 `legion-webui/src-tauri/src/change_events.rs` 的分工表。
+//!
+//! 而工具的执行体在 Rust 侧 ⇒ **Rust 拿不到 DOM**。
+//! 所以这一版是**镜像实现**：
+//!
+//! - 读：返回 Rust 侧记的值（默认 `auto`）
+//! - 写：改 Rust 侧的值，并**在返回文本里明确说清「界面不会变」**
+//!
+//! ⇒ **绝不让 agent 以为它改了界面。** 「界面编数据」是最不能接受的一类错，
+//!    而一个说谎的工具会让 agent 顺理成章地告诉用户「已切换」。
+//!
+//! ⭐ 这一版存在的目的是让 `ToolStart` / `ToolComplete` 事件**真的跑起来**
+//!    （验证多 iter 的时间线）。接真实现要一条 Rust → 前端的反向通道，
+//!    那是新机制，得单独定。
+
+use std::sync::{Arc, RwLock};
+
+use anyhow::Result;
+use async_trait::async_trait;
+use ides_core::tool::{Tool, ToolSpec};
+use legion_core::PlatformToolset;
+
+/// 主题模式。取值必须和 `PlatformToolset` 里 `legion_theme` 的 enum 一致。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThemeMode {
+    Auto,
+    Light,
+    Dark,
+}
+
+impl ThemeMode {
+    fn as_str(self) -> &'static str {
+        match self {
+            ThemeMode::Auto => "auto",
+            ThemeMode::Light => "light",
+            ThemeMode::Dark => "dark",
+        }
+    }
+
+    fn parse(s: &str) -> Result<Self> {
+        match s {
+            "auto" => Ok(ThemeMode::Auto),
+            "light" => Ok(ThemeMode::Light),
+            "dark" => Ok(ThemeMode::Dark),
+            // 明确报错而不是静默回落 —— 静默回落会让 agent 以为切换成功了
+            other => anyhow::bail!("未知主题模式 `{other}`，只能是 auto / light / dark"),
+        }
+    }
+}
+
+/// `legion_theme` 的执行体。
+pub struct LegionThemeTool {
+    /// Rust 侧的镜像值（**不是**权威值 —— 权威在前端）。
+    mode: Arc<RwLock<ThemeMode>>,
+}
+
+impl Default for LegionThemeTool {
+    fn default() -> Self {
+        Self {
+            mode: Arc::new(RwLock::new(ThemeMode::Auto)),
+        }
+    }
+}
+
+impl LegionThemeTool {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+/// 从平台声明里取一个工具的 spec（**单一事实源**）。
+///
+/// ⚠️ 找不到就 panic：那说明名字拼错了，或者 `PlatformToolset` 里真的没有 ——
+/// 两种情况都该在启动时炸，而不是让 agent 面对一个没有说明的工具。
+fn platform_spec(name: &str) -> ToolSpec {
+    let set = PlatformToolset::legion_default();
+    let d = set
+        .tools()
+        .iter()
+        .find(|t| t.name == name)
+        .unwrap_or_else(|| {
+            let have: Vec<&str> = set.tools().iter().map(|t| t.name.as_str()).collect();
+            panic!("平台工具集里没有 `{name}`，有的是：{have:?}")
+        });
+
+    ToolSpec {
+        name: d.name.clone(),
+        description: d.description.clone().unwrap_or_default(),
+        // schema 原样转成字符串（内核不解析、直接喂 LLM）
+        parameters: d
+            .input_schema
+            .as_ref()
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| r#"{"type":"object","properties":{}}"#.to_string()),
+    }
+}
+
+#[async_trait]
+impl Tool for LegionThemeTool {
+    fn spec(&self) -> ToolSpec {
+        platform_spec("legion_theme")
+    }
+
+    async fn call(&self, arguments: &str) -> Result<String> {
+        // 空参数是**正当用法**（资源型：空参 = 读当前值），不能当错误
+        let args: serde_json::Value = if arguments.trim().is_empty() {
+            serde_json::json!({})
+        } else {
+            serde_json::from_str(arguments)
+                .map_err(|e| anyhow::anyhow!("参数不是合法 JSON：{e}（收到：{arguments}）"))?
+        };
+
+        match args.get("mode").and_then(|m| m.as_str()) {
+            // ── 读 ──
+            None => {
+                let cur = *self.mode.read().expect("主题锁中毒");
+                Ok(format!("当前主题：{}", cur.as_str()))
+            }
+            // ── 写 ──
+            Some(m) => {
+                let new = ThemeMode::parse(m)?;
+                *self.mode.write().expect("主题锁中毒") = new;
+                Ok(format!(
+                    "已记录主题：{}。\n\
+                     ⚠️ 注意：这是 Rust 侧的镜像，**界面还没跟着变** —— \
+                     切换主题的执行端在前端（DOM），反向通道尚未接通。",
+                    new.as_str()
+                ))
+            }
+        }
+    }
+}
+
+/// 造一个「legion 内置平台工具集」的 `ToolSet`（带执行体）。
+///
+/// ⚠️ 现在只装了 `legion_theme`。加新工具 = 在这里多 `add` 一条 +
+/// 在 `PlatformToolset` 里多一条声明。
+pub fn legion_toolset() -> ides_core::tool::ToolSet {
+    let set = ides_core::tool::ToolSet::new();
+    set.add(Arc::new(LegionThemeTool::new()));
+    set
+}

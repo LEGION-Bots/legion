@@ -166,7 +166,11 @@ pub fn assemble_streaming(
     let agent = Agent::new(llm, system_prompt)
         .with_memory(memory.clone())
         .with_delta_sink(delta)
-        .with_event_sink(events);
+        .with_event_sink(events)
+        // ⭐ 平台工具集（2026-10-26）：让 agent 真能调工具。
+        //    ⚠️ 之前 `with_tools` 全仓 0 命中 ⇒ `ToolCall`/`ToolResult` 事件
+        //    从来不发 ⇒ 时间线的工具块、多 iter 的圆点**一直没在真数据上验过**。
+        .with_tools(crate::tools::legion_toolset());
     Assembled {
         agent: Arc::new(agent),
         memory,
@@ -185,7 +189,11 @@ pub fn assemble_agent(
     system_prompt: impl Into<String>,
     memory: Arc<GnmMemory>,
 ) -> Assembled {
-    let agent = Agent::new(llm, system_prompt).with_memory(memory.clone());
+    let agent = Agent::new(llm, system_prompt)
+        .with_memory(memory.clone())
+        // ⚠️ 两条装配路径都要装 —— 只装一条会让「用哪条路径建的 agent」
+        //    悄悄决定它有没有工具（`tests/assembly.rs` 的哨兵测试守这个类问题）。
+        .with_tools(crate::tools::legion_toolset());
     Assembled {
         agent: Arc::new(agent),
         memory,
