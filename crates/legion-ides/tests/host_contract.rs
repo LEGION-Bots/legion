@@ -622,6 +622,46 @@ mod prompt {
         );
     }
 
+    /// ⭐⭐ **「tool calls 是并行的」必须在 prompt 里**（2026-10-26，issue #95）
+    ///
+    /// # 为什么这条要守
+    ///
+    /// legion 的 `exec_tools()` 是**无条件并行**（`ides-core/src/agent.rs:865`
+    /// 每个 tool call 各 `tokio::spawn`），而**绝大多数 agent 架构是串行的**。
+    ///
+    /// 模型按训练习惯写「先 mkdir 再 write」，实际两个同时跑 ⇒ `write`
+    /// 可能先执行 ⇒ 报 `no_parent` ⇒ **agent 困惑**（它明明按顺序写的）。
+    ///
+    /// ⇒ 这是「平台特有、agent 训练里学不到、不写就会错」的事实。
+    ///   它不属于任何一个工具（放 `description` 里不对），
+    ///   也不是装配数据（不该进 `AgentSpec`）⇒ 归 `guidance()`。
+    #[test]
+    fn prompt_tells_agent_that_tool_calls_run_in_parallel() {
+        let prompt = legion_ides::system_prompt_for_test(&spec_with(None));
+
+        assert!(
+            prompt.contains("同时执行") || prompt.contains("并行"),
+            "prompt 里没告诉 agent「tool calls 是并行的」—— \
+             它会按串行习惯写有依赖的调用，然后被 `no_parent` 搞懵：{prompt}"
+        );
+
+        // ⚠️ 光说「是并行的」不够 —— 还要告诉它**该怎么办**，
+        //    否则它知道事实但不改变行为。
+        assert!(
+            prompt.contains("两轮") || prompt.contains("分轮"),
+            "只说了事实没说对策 —— agent 知道了也不会改行为：{prompt}"
+        );
+
+        // ⚠️ 文案规矩（t1 的实测教训）：给 agent 读的要短、无装饰。
+        //    这一段不该有 emoji 轰炸 —— 连成串的 emoji 等于没有。
+        let guidance_start = prompt.find("关于工具调用").expect("该有 guidance 段");
+        let guidance = &prompt[guidance_start..];
+        assert!(
+            !guidance.contains("⚠️"),
+            "guidance 段不该塞 warning emoji（t1 抱怨过「眼睛都花了」）：{guidance}"
+        );
+    }
+
     /// ⚠️ 枚举渲染成**人文案**，不是 `terse` / `rigorous`
     #[test]
     fn enums_render_as_human_labels_not_variants() {
