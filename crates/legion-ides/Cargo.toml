@@ -27,7 +27,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 # ⚠️ URL 用 http：本机 443 不通、80 通（2026-10-23 实测）。
 #    详见 ides-core/docs/downstream-integration.md「非 Windows / 匿名 http 场景」。
 #
-# 当前 rev = f72c4f6（2026-10-26），按时间顺序：
+# 当前 rev = 6060c52（2026-10-26），按时间顺序：
 #
 #   9a96fe3 → d2fc1a6：hook 接口改形状（正是 legion 加平台 hook 要用的）
 #     · with_hooks 从「替换整个表」改成「合并」—— 旧语义会静默冲掉记忆 hook
@@ -65,15 +65,30 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 #        所以 `tests/assembly.rs::agent_ships_with_tool_output_spill_enabled`
 #        钉住了「两条装配路径都必须有 store」。
 #
-#   本地实测（2026-10-26，升级到 f72c4f6 后）：
-#     cargo check --workspace    → exit 0 / 18.99s / 0 warning
-#     cargo test --workspace     → exit 0，全绿
+#   f72c4f6 → 6060c52：⭐ **工具事件补归属 + 增量补归属（纯减法的前提）**
+#     · 2597000：`ToolStart` / `ToolComplete` 补 `iter` 字段
+#                + 新增 `ScopedDeltaSink`（`on_content(turn_id, iter, text)`）
+#                ⚠️ 是**加**不是改 —— 老的 `DeltaSink` 一个字没动，两条可同时装
+#     · f9b6c95：`examples/event_contract.rs` —— 下游契约的**活守卫**
+#                （CI 编译它 ⇒ re-export 漏一行 / 字段改名，CI 直接红。
+#                  crate 内部测试证明不了「下游能用」，这个补上了那一格）
+#     · 9671f40：abort 路径下两个 delta sink 必须收到**同一批半截字**
+#     · a094c45：spill 落盘成功/失败都留痕（之前 spill 完全不可观测）
+#     · 中间若干 docs(skill) —— 不影响 API
+#
+#     ⭐ **这次升级让 legion 可以删掉两个 `Atomic`**（`current_turn` / `current_iter`）：
+#        原来 `DeltaSink` 只给文本、工具事件不带 iter ⇒ 只能记「最近一次」猜着标；
+#        现在归属是**事件给的**，不用猜。详见 host.rs 文件头。
+
+#   本地实测（2026-10-26，升级到 6060c52 后）：
+#     cargo check --workspace    → exit 0 / 0 warning
+#     cargo test --workspace     → exit 0，全绿（同 scripts/gate.sh）
 #     legion-ides 明细           → assembly 5 / host 4 / host_contract 12 / shutdown 2
-ides-core = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "f72c4f602031858c7ba0402a614791b9304c0057" }
+ides-core = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "6060c52e257a5a8c212367c084a6bae48771dfbd" }
 
 # ⚠️ 引它就必须在 **workspace 根** 有 [patch.crates-io] async-openai，否则编译失败。
 # ⚠️ rev 必须与 ides-core 完全相同 —— 否则 cargo 会拉两份，类型对不上。
-ides-llm-chat = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "f72c4f602031858c7ba0402a614791b9304c0057" }
+ides-llm-chat = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "6060c52e257a5a8c212367c084a6bae48771dfbd" }
 
 # ⚠️ 只在 `FakeAccount` 里用（开发/测试读 .env）。
 #

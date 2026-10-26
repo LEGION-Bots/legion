@@ -52,26 +52,39 @@
 //!
 //! **零 channel、零阻塞、零额外线程**（runtime 本来就要有）。
 //!
-//! # ⚠️ 两处「靠时序推」的地方（上游形状决定的，不是偷懒）
+//! # ⭐ 2026-10-26：两处「靠时序推」已经消掉了（纯减法）
 //!
-//! | 上游没给的 | 我们怎么补 |
+//! **之前**这里有两条靠时序推的补丁（记 `Atomic`）：
+//!
+//! | 上游没给的 | 当时的补法 |
 //! |---|---|
-//! | `DeltaSink::on_content(text)` 不带 turn_id | 记最近一次 `TurnStart` |
+//! | `DeltaSink::on_content(text)` 不带 turn_id / iter | 记最近一次 `TurnStart` / `IterStart` |
 //! | `ToolStart` / `ToolComplete` 不带 iter | 记最近一次 `IterStart` |
 //!
-//! 这两条**今天成立**，靠的是上游的两个实现事实：
-//! 1. `IterStart` 在 `ask_llm` **之前**发 ⇒ delta 一定落在正确的 iter 里
-//! 2. `exec_tools` 把每个 handle **await 完**才返回 ⇒ 工具事件一定在 `IterDone` 之前
+//! 那两条**当时成立**，但靠的是上游的**实现事实**而非承诺：
+//! 1. `IterStart` 在 `ask_llm` 之前发
+//! 2. `exec_tools` 把每个 handle await 完才返回
 //!
-//! ⚠️ 但它们是**实现细节，不是对外承诺**。上游一旦支持工具流式返回 / 后台长任务，
-//! 这里就会标错 —— 而且**标错不会报错**，只会让前端的圆点归错轮。
+//! ⚠️ 上游一旦支持工具流式返回 / 后台长任务，这里就会标错 ——
+//! 而且**标错不会报错**，只会让前端的圆点归错轮。
 //!
-//! 已向 shi 提了两处契约补强（`ToolStart/ToolComplete` 加 `iter`、
-//! `DeltaSink` 走 `ScopedDeltaSink` 适配器）。他改完之后，
-//! 下面这两个 `Atomic` **整个可以删掉**（纯减法）。
+//! **现在上游补齐了**（ides-core@2597000）：
+//!
+//! | 上游改动 | legion 侧的后果 |
+//! |---|---|
+//! | `ToolStart` / `ToolComplete` 补 `iter` 字段 | 直接读事件，**不猜** |
+//! | 新增 `ScopedDeltaSink`（带 `turn_id` + `iter`） | 增量也**不猜** |
+//!
+//! ⇒ **两个 `Atomic` 连同 `cur_turn()` / `cur_iter()` 一起删掉了。**
+//! 这不是「优化」，是把**猜**换成了**事实** —— 数据源从「我记得的」变成「事件给的」。
+//!
+//! ⚠️ 判断这次减法做对了没有，靠的是**测试的行为**（见 `tests/host.rs`
+//! 的 `real_llm_calls_tool_and_produces_multiple_iters`）：
+//! 它把工具/增量事件绑到「它之前最后一个 `IterStart`」。
+//! · 仍绿 ⇒ 它守的是**结果对不对**，不依赖实现细节 ✅
+//! · 红了 ⇒ 说明它其实依赖 Atomic，需要重写
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ides_core::nc::Input;
@@ -101,18 +114,14 @@ struct Emitter {
     /// ⚠️ 它是 `Arc<dyn AgentEventSink>`（`Send + Sync`）—— 所以可以**直接**
     /// 从 runtime 的任意线程调到壳里，不需要 channel 转运。
     sink: Arc<dyn AgentEventSink>,
-    /// 最近一次 `TurnStart` 的 turn_id。
-    ///
-    /// ⚠️ **为什么需要**：`DeltaSink::on_content(text)` **只给文本**，
-    /// 既没有 turn_id 也没有 iter。而上游保证 `TurnStart` 在本次 turn
-    /// 的所有增量之前发出 ⇒「记住最近一次」就够用。
-    current_turn: AtomicU64,
-    /// 最近一次 `IterStart` 的 iter。
-    ///
-    /// ⚠️ **为什么需要**：`DeltaSink` 不带 iter，`ToolStart`/`ToolComplete` 也不带。
-    /// 靠「`IterStart` 在 `ask_llm` 之前发」+「`exec_tools` await 完才返回」才推得出来。
-    /// **那是实现细节，不是契约** —— 详细说明见文件头。
-    current_iter: AtomicUsize,
+    // ⭐ 2026-10-26：这里原来有 `current_turn` / `current_iter` 两个 `AtomicU64` /
+    //   `AtomicUsize`，用来「记最近一次 TurnStart / IterStart」，因为当时上游的
+    //   `DeltaSink` 和工具事件都不带归属。
+    //
+    //   上游补齐后（ides-core@2597000）：`ScopedDeltaSink` 直接给 turn_id + iter，
+    //   `ToolStart`/`ToolComplete` 也带了 iter ⇒ **这两个字段整个不需要了**。
+    //
+    //   ⇒ 删掉的不是「优化空间」，是**一处会静默标错的猜测**。
 }
 
 impl Emitter {
@@ -120,25 +129,19 @@ impl Emitter {
         Self {
             agent_id: agent_id.into(),
             sink,
-            current_turn: AtomicU64::new(0),
-            current_iter: AtomicUsize::new(0),
         }
     }
 
     /// 前端的 `turnId` = `"{agent_id}#{turn_id}"`。
     ///
-    /// 为什么拼 agent id：上游 `turn_id` 只在实例内唯一。
+    /// 为什么拼 agent id：上游 `turn_id` 只在实例内唯一
+    /// （ides-core 的 `ScopedDeltaSink` 文档原文：「**实例内唯一**，跨 agent 会重复」）。
+    ///
+    /// ⚠️ **上游声明了「会重复」，不等于 legion 拼对了** ——
+    /// 那一步是自己的责任，`tests/host_contract.rs` 有一条专门验
+    /// 「两个 agent 的 #1 不撞」。
     fn turn_key(&self, turn_id: u64) -> String {
         format!("{}#{}", self.agent_id, turn_id)
-    }
-
-    /// 当前 turn（给 `DeltaSink` 用 —— 那条通道不带 id）。
-    fn cur_turn(&self) -> String {
-        self.turn_key(self.current_turn.load(Ordering::Relaxed))
-    }
-
-    fn cur_iter(&self) -> usize {
-        self.current_iter.load(Ordering::Relaxed)
     }
 
     fn send(&self, ev: LegionEvent) {
@@ -146,12 +149,20 @@ impl Emitter {
     }
 }
 
-impl ides_core::DeltaSink for Emitter {
-    fn on_content(&self, text: &str) {
-        // ⚠️ 这条通道**既没有 turn_id 也没有 iter** —— 只能读刚记下的那两个。
+/// ⭐ **走 `ScopedDeltaSink`，不走 `DeltaSink`。**
+///
+/// | 通道 | 带什么 | legion 用不用 |
+/// |---|---|---|
+/// | `DeltaSink::on_content(text)` | 只有文本 | ❌ 不用（拿不到归属） |
+/// | **`ScopedDeltaSink::on_content(turn_id, iter, text)`** | 文本 + 归属 | ✅ **就用这个** |
+///
+/// ⚠️ 之所以不能两条都 impl 然后「猜一个」：`DeltaSink` 那条路根本没有归属信息，
+/// 想用它就只能**再记一次状态** —— 那就是刚删掉的那两个 `Atomic`。
+impl ides_core::agent::ScopedDeltaSink for Emitter {
+    fn on_content(&self, turn_id: u64, iter: usize, text: &str) {
         self.send(LegionEvent::Delta {
-            turn_id: self.cur_turn(),
-            iter: self.cur_iter(),
+            turn_id: self.turn_key(turn_id),
+            iter,
             text: text.to_string(),
         });
     }
@@ -160,10 +171,10 @@ impl ides_core::DeltaSink for Emitter {
     ///
     /// ⚠️ 之前这里是默认空实现 —— 后果是**思维链静默消失**：
     /// 不报错、不警告，用户只看到「AI 想了一会儿，什么都没说」。
-    fn on_reasoning(&self, text: &str) {
+    fn on_reasoning(&self, turn_id: u64, iter: usize, text: &str) {
         self.send(LegionEvent::ThinkingDelta {
-            turn_id: self.cur_turn(),
-            iter: self.cur_iter(),
+            turn_id: self.turn_key(turn_id),
+            iter,
             text: text.to_string(),
         });
     }
@@ -177,24 +188,16 @@ impl ides_core::event::EventSink for Emitter {
 
         match event {
             E::TurnStart { turn_id, .. } => {
-                // ⚠️ 先记下来 —— `on_content` / `on_reasoning` 要靠它
-                self.current_turn.store(turn_id, Ordering::Relaxed);
+                // ⭐ 纯减法：这里原来有一个 `current_turn.store(turn_id)`。
+                //   现在不记了 —— `ScopedDeltaSink::on_content` 直接把 turn_id 给过来。
                 self.send(LegionEvent::TurnStart {
                     turn_id: self.turn_key(turn_id),
                 });
             }
             E::IterStart { turn_id, iter } => {
-                // ⚠️ 同样先记 —— delta / 工具事件靠它标 iter
-                //
-                // ⚠️ **不要据此认为「store 和 send 顺序无关」**（2026-10-26 实测过）：
-                //    把这一行挪到 `send` 之后，测试**仍然绿** ——
-                //    但那只是因为 `send()` 目前只是 `sink.emit()`，**不会同步回调
-                //    `on_content`**。如果哪天 `sink` 换成会同步派发的实现
-                //    （UI 框架里很常见），这个顺序立刻变错。
-                //
-                //    ⇒ 「挪到后面无害」是对**当下实现**的快照，不是契约。
-                //      保持「先记后发」，别拿那次实测当一般结论。
-                self.current_iter.store(iter, Ordering::Relaxed);
+                // ⭐ 纯减法：原来这里有 `current_iter.store(iter)`。
+                //   现在不记了 —— 增量走 `ScopedDeltaSink`（带 iter），
+                //   工具事件读自己的 `iter` 字段。
                 self.send(LegionEvent::IterStart {
                     turn_id: self.turn_key(turn_id),
                     iter,
@@ -202,13 +205,16 @@ impl ides_core::event::EventSink for Emitter {
             }
             E::ToolStart {
                 turn_id,
+                iter,
                 call_id,
                 name,
                 args,
             } => {
+                // ⭐ 用**事件自带的** `iter`，不再 `cur_iter()`。
+                //   这是这次纯减法的核心：数据源从「我记得的」变成「事件给的」。
                 self.send(LegionEvent::ToolCall {
                     turn_id: self.turn_key(turn_id),
-                    iter: self.cur_iter(),
+                    iter,
                     call_id,
                     name,
                     args,
@@ -216,6 +222,7 @@ impl ides_core::event::EventSink for Emitter {
             }
             E::ToolComplete {
                 turn_id,
+                iter,
                 call_id,
                 name,
                 result,
@@ -225,7 +232,7 @@ impl ides_core::event::EventSink for Emitter {
             } => {
                 self.send(LegionEvent::ToolResult {
                     turn_id: self.turn_key(turn_id),
-                    iter: self.cur_iter(),
+                    iter,
                     call_id,
                     name,
                     result,
