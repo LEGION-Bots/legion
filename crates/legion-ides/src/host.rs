@@ -617,23 +617,43 @@ fn build_llm(
     //    现在还没有 profile 承载它，先用平台默认（env）。
     //    TODO: 等 `AgentSpec` 有 model 字段，改成 `spec.model.unwrap_or(默认)`。
     //
-    // ⚠️ 2026-10-26 改默认值：`deepseek-chat` → `deepseek-v4-pro`
+    // ⚠️ 2026-10-26 改默认值：`deepseek-chat` → **`deepseek-flash`**
     //
     // **`deepseek-chat` 不产生思维链**（它返回的 `reasoning_content` 永远是空）。
-    // 实测（直接调 DeepSeek 流式接口，带 tools，各 3 次）：
+    // 实测（直接调流式接口，带 tools）：
     //
     // | 模型 | reasoning 字符 | 工具调用 |
     // |---|---|---|
     // | `deepseek-chat` | **0 / 0 / 0** | ✅ |
     // | `deepseek-reasoner` | 36 / **0** / 44（不稳） | ✅ |
+    // | **`deepseek-flash`** | **52 / 56 / 71 / 75（中位 63.5）** | ✅ |
     // | `deepseek-v4-pro` | 90 / 23 / 126 | ✅ |
     //
     // ⇒ 拿 `deepseek-chat` 当默认，**每个新环境都会踩「看不到思维链」**，
     //   而且从界面和日志上都看不出来为什么（`ThinkingDelta` 当时还不进日志）。
     //
+    // ## 为什么默认是 `deepseek-flash` 而不是 `deepseek-v4-pro`
+    //
+    // 三个都够用时选**便宜的 + 能力多的**。`/models` 实测字段：
+    //
+    // | | `deepseek-flash` | `deepseek-v4-pro` |
+    // |---|---|---|
+    // | 显示名 | **DeepSeek-V4.1-Flash** | DeepSeek-V4-Pro |
+    // | `input_modalities` | **`["text","image"]`** ⭐ | `["text"]` |
+    // | context / max_output | 1M / 393K | 1M / 393K |
+    // | effort | low/high/max（默认 high） | 同 |
+    //
+    // ⇒ `deepseek-flash` **是这里唯一支持图片输入的**，而且测试阶段更便宜。
+    //   `deepseek-v4-pro` 反而不支持 image。
+    //
+    // ⚠️ **模型名要用 `id`，不是 `name`。**
+    //    `id` = `deepseek-flash`，`name` = `DeepSeek-V4.1-Flash`。
+    //    拿 name 当 model 参数会 **400 Bad Request**（实测：
+    //    `deepseek-v4.1-flash` / `deepseek-v4.1-flash-vision` 都是 400）。
+    //
     // ⚠️ 别再退回 `deepseek-chat` —— 它是「安静地少一个功能」，
     //    不是「便宜一点的等价选择」。
-    let model = std::env::var("IDES_MODEL").unwrap_or_else(|_| "deepseek-v4-pro".into());
+    let model = std::env::var("IDES_MODEL").unwrap_or_else(|_| "deepseek-flash".into());
 
     let cfg = match role {
         // 对话：用平台/前端给的 effort（现在先不显式设 —— 见下面 ⚠️）。
