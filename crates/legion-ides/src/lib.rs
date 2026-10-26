@@ -23,6 +23,7 @@
 pub mod account;
 pub mod assembly;
 pub mod chat_adapter;
+pub mod fs_tools;
 pub mod host;
 pub mod tools;
 

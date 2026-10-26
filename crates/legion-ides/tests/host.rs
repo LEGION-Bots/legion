@@ -27,6 +27,7 @@ fn spec_in(dir: &std::path::Path, id: &str) -> AgentSpec {
     AgentSpec {
         id: id.into(),
         home: dir.to_path_buf(),
+        workspace: dir.join("workspace"),
         // ⚠️ 目前 ides-core 不吃 config（见 host.rs 的「契约差异」），
         //    但契约要求给，所以给个占位路径。
         config: dir.join("config.toml"),

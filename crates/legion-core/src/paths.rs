@@ -150,6 +150,24 @@ impl Roots {
 
     // ─────────── 造目录（显式动作）───────────
 
+    /// ⭐ 确保**某个 agent 的家**存在（幂等）—— `~/Documents/legion/workspace/<agent>/`
+    ///
+    /// ## 为什么单独一个入口
+    ///
+    /// [`Self::ensure_dirs`] 明确**不建 agent 的子目录**（「那些由创建 agent 那个动作负责」）。
+    /// 但 `read` / `write` / `bash` 需要一个真实存在的 cwd，否则第一个 `bash` 就报 `no_cwd`。
+    ///
+    /// ⇒ 这是「创建 agent」那个动作该调的一个幂等补全，不是「算路径」的一部分
+    ///   （算路径仍然只有 [`Self::workspace`] 一处）。
+    ///
+    /// ⚠️ 只建**家**，不建**本体** —— 本体由 `FsProfileStore::create` 负责，
+    /// 两者的语义不同（家是干活的地方，本体是命门）。
+    pub fn ensure_agent_workspace(&self, agent: &str) -> std::io::Result<PathBuf> {
+        let dir = self.workspace(agent);
+        std::fs::create_dir_all(&dir)?;
+        Ok(dir)
+    }
+
     /// 把「这层该有的目录」建出来（幂等）。
     ///
     /// ⚠️ **不建 agent 的子目录** —— 那些由「创建 agent」那个动作负责。

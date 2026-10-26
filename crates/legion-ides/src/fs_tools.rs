@@ -1,0 +1,443 @@
+//! `read` / `write` / `bash` 的**执行体**。
+//!
+//! 声明在 `legion_core::domain::fs_tools`（单一事实源），这里只管执行。
+//!
+//! # ⚠️ 三个工具共用一个 `FsScope`
+//!
+//! `Tool::call(&self, arguments)` **拿不到 turn 上下文** ⇒ scope 必须在
+//! **构造时绑死**，每个 agent 一份实例：
+//!
+//! ```text
+//! let scope = FsScope::new(paths.workspace(&spec.id));
+//! set.add(Arc::new(ReadTool::new(scope.clone())));
+//! set.add(Arc::new(WriteTool::new(scope.clone())));
+//! set.add(Arc::new(BashTool::new(scope)));
+//! ```
+//!
+//! ⇒ 这不是「全局工具」，是「绑了房间的工具」—— 所以给全体 agent 不构成跨房间。
+//!
+//! # ⚠️ 不拦
+//!
+//! 2026-10-26 煊拍的板：**默认给，不拦**。拦是另一层（`GuardedTool` wrap `call`），
+//! 形状已经定好（`legion_core::domain::capability`），**实现还没接**。
+//! ⇒ 别在这里加「先问用户」—— 那会把两层搅在一起。
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use async_trait::async_trait;
+use ides_core::tool::{Tool, ToolSpec};
+use serde_json::{json, Value};
+
+use crate::tools::platform_spec;
+
+/// 文件系统的**作用域** —— 一个 agent 的家。
+///
+/// ⚠️ 用它做「相对路径的基准」和「bash 的 cwd」，**不是沙箱**：
+/// 绝对路径仍然能出去（那是刻意的 —— 「默认给，不拦」）。
+#[derive(Debug, Clone)]
+pub struct FsScope {
+    root: PathBuf,
+}
+
+impl FsScope {
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// 相对路径 ⇒ 以家为基准；绝对路径 ⇒ 原样（不拦）。
+    fn resolve(&self, p: &str) -> PathBuf {
+        let path = Path::new(p);
+        if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            self.root.join(path)
+        }
+    }
+}
+
+/// 解析工具参数（空串 = 空对象，**不当错误**）。
+fn parse_args(arguments: &str) -> anyhow::Result<Value> {
+    if arguments.trim().is_empty() {
+        return Ok(json!({}));
+    }
+    serde_json::from_str(arguments)
+        .map_err(|e| anyhow::anyhow!("参数不是合法 JSON：{e}（收到：{arguments}）"))
+}
+
+/// 统一的失败信封。
+///
+/// ⚠️ **失败也要给结构**（判据见 `docs/tool-design.md` §0.5.4）：
+/// agent 需要知道「为什么失败、下一步怎么办」，不是一坨字符串。
+fn err_envelope(code: &str, message: &str, hint: &str) -> String {
+    json!({
+        "error": code,
+        "message": message,
+        "hint": hint,
+        "changed": []
+    })
+    .to_string()
+}
+
+// ══════════════════════════════════════════════════════════════
+//  read
+// ══════════════════════════════════════════════════════════════
+
+/// 默认最多读多少行 —— 2 千行对上下文来说是安全量级（约 6–8 万字符）。
+const READ_DEFAULT_LIMIT: usize = 2000;
+/// 二进制嗅探：开头这么多字节里有 `\0` 就当二进制。
+const BINARY_SNIFF_BYTES: usize = 8192;
+
+pub struct ReadTool {
+    scope: FsScope,
+}
+
+impl ReadTool {
+    pub fn new(scope: FsScope) -> Self {
+        Self { scope }
+    }
+}
+
+#[async_trait]
+impl Tool for ReadTool {
+    fn spec(&self) -> ToolSpec {
+        platform_spec("read")
+    }
+
+    async fn call(&self, arguments: &str) -> anyhow::Result<String> {
+        let args = parse_args(arguments)?;
+        let Some(path) = args.get("path").and_then(|v| v.as_str()) else {
+            return Ok(err_envelope(
+                "missing_path",
+                "read 需要 path 参数",
+                "传一个文件路径，例如 {\"path\":\"notes.md\"}",
+            ));
+        };
+        let abs = self.scope.resolve(path);
+
+        // ── 分页参数 ──
+        let offset = args.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+        let limit = args
+            .get("limit")
+            .and_then(|v| v.as_u64())
+            .map(|n| n as usize)
+            .unwrap_or(READ_DEFAULT_LIMIT);
+
+        // ── 元信息 ──
+        let meta = match tokio::fs::metadata(&abs).await {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(err_envelope(
+                    "not_found",
+                    &format!("文件不存在：{}", abs.display()),
+                    "确认路径拼对了。要看目录内容请用 bash 的 ls。",
+                ))
+            }
+            Err(e) => {
+                return Ok(err_envelope(
+                    "metadata_failed",
+                    &format!("读不了元信息：{e}"),
+                    "可能是权限问题，或者路径中间某一级不是目录。",
+                ))
+            }
+        };
+
+        if meta.is_dir() {
+            return Ok(err_envelope(
+                "is_a_directory",
+                &format!("这是一个目录，不是文件：{}", abs.display()),
+                "看目录请用 bash：ls / find / tree",
+            ));
+        }
+
+        // ── 二进制嗅探 ──
+        // ⚠️ 不嗅探的话，agent 会把一张 PNG 当文本读，得到一堆乱码，
+        //    然后可能试图「理解」它 —— 那是纯粹的浪费。
+        let head = match tokio::fs::read(&abs).await {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                return Ok(err_envelope(
+                    "read_failed",
+                    &format!("读不了文件：{e}"),
+                    "可能是权限问题，或者文件被独占锁住了。",
+                ))
+            }
+        };
+
+        let snout = &head[..head.len().min(BINARY_SNIFF_BYTES)];
+        if snout.contains(&0) {
+            return Ok(json!({
+                "path": abs.display().to_string(),
+                "error": "binary",
+                "message": "这是二进制文件（图片 / PDF / 可执行等），不是文本",
+                "hint": "别当文本读。要展示给用户看请用 legion_show；要处理请用 bash 调专门工具。",
+                "bytes": head.len(),
+                "changed": []
+            })
+            .to_string());
+        }
+
+        let text = String::from_utf8_lossy(&head);
+        let all_lines: Vec<&str> = text.lines().collect();
+        let total = all_lines.len();
+
+        // 越界 offset ⇒ 如实说「没有那么多行」，别静默返回空
+        if offset >= total && total > 0 {
+            return Ok(err_envelope(
+                "offset_out_of_range",
+                &format!("offset={offset} 超出范围（文件只有 {total} 行）"),
+                &format!("offset 从 0 开始，最大是 {}", total.saturating_sub(1)),
+            ));
+        }
+
+        let end = (offset + limit).min(total);
+        let slice = &all_lines[offset.min(total)..end];
+
+        // 带行号（cat -n 风格）—— agent 引用行号时不会数错
+        let numbered: String = slice
+            .iter()
+            .enumerate()
+            .map(|(i, l)| format!("{:>6}\t{}", offset + i + 1, l))
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        Ok(json!({
+            "path": abs.display().to_string(),
+            "content": numbered,
+            "lines": slice.len(),
+            "totalLines": total,
+            "truncated": end < total,
+            "status": {
+                "offset": offset,
+                "limit": limit,
+                "encoding": "utf-8",
+                "bytes": head.len()
+            },
+            // 读操作没有 changed —— 给 `[]` 不省略（agent 不用猜「是没变还是没报」）
+            "changed": []
+        })
+        .to_string())
+    }
+}
+
+// ══════════════════════════════════════════════════════════════
+//  write
+// ══════════════════════════════════════════════════════════════
+
+pub struct WriteTool {
+    scope: FsScope,
+}
+
+impl WriteTool {
+    pub fn new(scope: FsScope) -> Self {
+        Self { scope }
+    }
+}
+
+#[async_trait]
+impl Tool for WriteTool {
+    fn spec(&self) -> ToolSpec {
+        platform_spec("write")
+    }
+
+    async fn call(&self, arguments: &str) -> anyhow::Result<String> {
+        let args = parse_args(arguments)?;
+        let (Some(path), Some(content)) = (
+            args.get("path").and_then(|v| v.as_str()),
+            args.get("content").and_then(|v| v.as_str()),
+        ) else {
+            return Ok(err_envelope(
+                "missing_params",
+                "write 需要 path 和 content 两个参数",
+                "例如 {\"path\":\"a.txt\",\"content\":\"hello\"}",
+            ));
+        };
+        let abs = self.scope.resolve(path);
+
+        // ── 目标已存在？→ 这次是**覆盖**，必须回显 ──
+        // 判据：写操作必须回显 changed。光回 {ok:true}，
+        // agent 还得再调一次 read 才能确认自己干了什么。
+        let before = tokio::fs::metadata(&abs).await.ok();
+        if let Some(m) = &before {
+            if m.is_dir() {
+                return Ok(err_envelope(
+                    "is_a_directory",
+                    &format!("目标是目录，不能写文件：{}", abs.display()),
+                    "换一个文件路径。",
+                ));
+            }
+        }
+        let old_bytes = before.as_ref().map(|m| m.len()).unwrap_or(0);
+        let overwritten = before.is_some();
+
+        // ── 父目录必须存在（不替 agent 猜「要不要建目录」）──
+        if let Some(parent) = abs.parent() {
+            if !parent.exists() {
+                return Ok(err_envelope(
+                    "no_parent",
+                    &format!("父目录不存在：{}", parent.display()),
+                    "先用 bash 的 mkdir -p 建目录，再回来写文件。",
+                ));
+            }
+        }
+
+        if let Err(e) = tokio::fs::write(&abs, content.as_bytes()).await {
+            return Ok(err_envelope(
+                "write_failed",
+                &format!("写不进去：{e}"),
+                "可能是权限问题，或者磁盘满了。",
+            ));
+        }
+
+        Ok(json!({
+            "path": abs.display().to_string(),
+            "bytes": content.len(),
+            "created": !overwritten,
+            // ⚠️ 这个字段很重要：agent 不该在不知情的情况下毁掉别人的文件
+            "overwritten": overwritten,
+            "status": { "totalBytes": content.len() },
+            "changed": if overwritten {
+                // 只报真变了的：长度没变也可能是内容变了，所以两个都报
+                json!([{ "field": "content", "from": format!("<{old_bytes} 字节>"), "to": format!("<{} 字节>", content.len()) }])
+            } else {
+                json!([{ "field": "created", "from": null, "to": abs.display().to_string() }])
+            }
+        })
+        .to_string())
+    }
+}
+
+// ══════════════════════════════════════════════════════════════
+//  bash
+// ══════════════════════════════════════════════════════════════
+
+/// 默认超时。长任务可以给更大，但**别给超大值**（卡住的命令会白占一整轮）。
+const BASH_DEFAULT_TIMEOUT: u64 = 120;
+/// stdout / stderr 各截断到多少字节。
+const BASH_MAX_OUTPUT: usize = 32 * 1024;
+
+pub struct BashTool {
+    scope: FsScope,
+}
+
+impl BashTool {
+    pub fn new(scope: FsScope) -> Self {
+        Self { scope }
+    }
+}
+
+fn truncate_bytes(s: &str, max: usize) -> (String, bool) {
+    if s.len() <= max {
+        return (s.to_string(), false);
+    }
+    // ⚠️ 按字节切可能切在 UTF-8 中间 —— `from_utf8_lossy` 兜住
+    let cut = &s.as_bytes()[..max];
+    (String::from_utf8_lossy(cut).to_string(), true)
+}
+
+#[async_trait]
+impl Tool for BashTool {
+    fn spec(&self) -> ToolSpec {
+        platform_spec("bash")
+    }
+
+    async fn call(&self, arguments: &str) -> anyhow::Result<String> {
+        let args = parse_args(arguments)?;
+        let Some(command) = args.get("command").and_then(|v| v.as_str()) else {
+            return Ok(err_envelope(
+                "missing_command",
+                "bash 需要 command 参数",
+                "例如 {\"command\":\"ls -la\"}",
+            ));
+        };
+        let timeout_secs = args
+            .get("timeout_secs")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(BASH_DEFAULT_TIMEOUT);
+
+        // ⭐ cwd 绑到 agent 自己的家 —— **不是沙箱**，是挡「最常见的一次事故」：
+        //    `rm -rf *` / `git clean -fdx` / `npm init` 应该打在**家**里，
+        //    不是打在 legion 源码根目录（进程启动目录）。
+        //    agent 仍然能 `cd /` 跑掉 —— 那是刻意的（不拦）。
+        let cwd = self.scope.root().to_path_buf();
+        if !cwd.is_dir() {
+            return Ok(json!({
+                "error": "no_cwd",
+                "message": format!("家目录不存在：{}", cwd.display()),
+                "hint": "这是平台侧的问题（创建 agent 时该建好家），不是你的错 —— 告诉用户。",
+                "changed": []
+            })
+            .to_string());
+        }
+
+        let started = Instant::now();
+        let fut = tokio::process::Command::new("sh")
+            .arg("-c")
+            .arg(command)
+            .current_dir(&cwd)
+            .output();
+
+        let out = match tokio::time::timeout(Duration::from_secs(timeout_secs), fut).await {
+            Ok(Ok(o)) => o,
+            Ok(Err(e)) => {
+                return Ok(err_envelope(
+                    "spawn_failed",
+                    &format!("起不了进程：{e}"),
+                    "可能是 sh 不在 PATH，或者 cwd 不可访问。",
+                ))
+            }
+            Err(_) => {
+                // ⚠️ 超时**不是命令失败**，是「它还在跑，我不等了」——
+                //    要说清楚，否则 agent 会以为命令报错了、然后去修一个没坏的东西。
+                return Ok(json!({
+                    "error": "timeout",
+                    "message": format!("命令超过 {timeout_secs} 秒还没结束，已放弃等待"),
+                    "hint": "它可能还在后台跑。换个更快的做法，或者把 timeout_secs 给大一点。⚠️ 别盲目重试同样的命令。",
+                    "cwd": cwd.display().to_string(),
+                    "changed": []
+                })
+                .to_string());
+            }
+        };
+
+        let duration_ms = started.elapsed().as_millis() as u64;
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let (stdout_t, cut_out) = truncate_bytes(&stdout, BASH_MAX_OUTPUT);
+        let (stderr_t, cut_err) = truncate_bytes(&stderr, BASH_MAX_OUTPUT);
+
+        // ⚠️ 退出码非 0 **不算工具失败**（`grep` 没匹配到就是 1）。
+        //    工具失败只有：超时 / 起不了进程 / cwd 不存在。
+        Ok(json!({
+            "exitCode": out.status.code(),
+            "stdout": stdout_t,
+            "stderr": stderr_t,
+            "cwd": cwd.display().to_string(),
+            "durationMs": duration_ms,
+            "status": {
+                "truncatedStdout": cut_out,
+                "truncatedStderr": cut_err,
+                "signaled": out.status.code().is_none()
+            },
+            "changed": []
+        })
+        .to_string())
+    }
+}
+
+/// 造**绑了 scope** 的三个工具（read / write / bash）。
+///
+/// ⚠️ 每个 agent 调一次 —— 家不同，实例就不同。
+/// 它们不是「全局工具」，所以给全体 agent 不构成跨房间。
+pub fn scoped_tools(scope: FsScope) -> Vec<Arc<dyn Tool>> {
+    vec![
+        Arc::new(ReadTool::new(scope.clone())),
+        Arc::new(WriteTool::new(scope.clone())),
+        Arc::new(BashTool::new(scope)),
+    ]
+}

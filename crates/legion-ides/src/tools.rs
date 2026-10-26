@@ -35,6 +35,8 @@ use async_trait::async_trait;
 use ides_core::tool::{Tool, ToolSpec};
 use legion_core::PlatformToolset;
 
+use crate::fs_tools::FsScope;
+
 /// 主题模式。取值必须和 `PlatformToolset` 里 `legion_theme` 的 enum 一致。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThemeMode {
@@ -87,7 +89,7 @@ impl LegionThemeTool {
 ///
 /// ⚠️ 找不到就 panic：那说明名字拼错了，或者 `PlatformToolset` 里真的没有 ——
 /// 两种情况都该在启动时炸，而不是让 agent 面对一个没有说明的工具。
-fn platform_spec(name: &str) -> ToolSpec {
+pub(crate) fn platform_spec(name: &str) -> ToolSpec {
     let set = PlatformToolset::legion_default();
     let d = set
         .tools()
@@ -148,10 +150,29 @@ impl Tool for LegionThemeTool {
 
 /// 造一个「legion 内置平台工具集」的 `ToolSet`（带执行体）。
 ///
-/// ⚠️ 现在只装了 `legion_theme`。加新工具 = 在这里多 `add` 一条 +
-/// 在 `PlatformToolset` 里多一条声明。
-pub fn legion_toolset() -> ides_core::tool::ToolSet {
+/// # ⚠️ 为什么需要 `scope`
+///
+/// `Tool::call(&self, arguments)` **拿不到 turn 上下文** ⇒ 「这个 agent 的家在哪」
+/// 必须在**构造时绑死**。所以每个 agent 一份实例，不是全局共享一份。
+///
+/// ⭐ 这不是「跨房间」：绑了 scope 之后，每个人拿到的是**自己房间里的一份**
+/// （D8 准入线「不跨房间」因此没破）。
+///
+/// # 装了哪些
+///
+/// | 工具 | 需要 scope | 说明 |
+/// |---|---|---|
+/// | `legion_theme` | ❌ | 全局状态，跟房间无关 |
+/// | `read` / `write` / `bash` | ✅ | 相对路径基准 + bash 的 cwd |
+///
+/// ⚠️ 加新工具 = 这里多 `add` 一条 + `PlatformToolset` 里多一条声明。
+/// **声明不许在这里抄第二份**（`platform_spec` 会去平台集里取）。
+pub fn legion_toolset(scope: FsScope) -> ides_core::tool::ToolSet {
     let set = ides_core::tool::ToolSet::new();
     set.add(Arc::new(LegionThemeTool::new()));
+    // 三个绑了 scope 的文件系统工具
+    for tool in crate::fs_tools::scoped_tools(scope) {
+        set.add(tool);
+    }
     set
 }

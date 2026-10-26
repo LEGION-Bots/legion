@@ -165,6 +165,12 @@ impl PlatformToolset {
         // 会让"集的定义"变成杂物间。加新的模块工具 = 在这里 extend 一行。
         tools.extend(super::todo_tools::tools());
 
+        // ⭐⭐ 文件系统三件套（read / write / bash）住在 `fs_tools.rs`。
+        //
+        // ⚠️ **默认全给，不拦**（2026-10-26 煊）：拦是调用时那一层的事
+        //    （`GuardedTool` wrap `call`），不是这里。**别在声明层加审批逻辑。**
+        tools.extend(super::fs_tools::tools());
+
         Self::new(tools)
     }
 
