@@ -64,6 +64,31 @@ struct TauriSink {
     ///    症状是「第二轮 6 段、第三轮 9 段」，**看起来像数据，实际是没清零**。
     ///    ⇒ 壳里只留「拿数 + 打日志」，业务判断一个不留（AGENTS.md §3「壳归壳」）。
     delta_count: legion_core::delta_counter::DeltaCounter,
+    /// 这一轮收到几段**思维链**增量。
+    ///
+    /// ⚠️ **2026-10-26 补：为什么必须单独数它**
+    ///
+    /// 原来 `ThinkingDelta` 走 `_ => {}`（只转发、不打日志）。
+    /// 结果：用户问「agent 有没有思维链，你看看日志」——**从日志上分不出来**：
+    ///
+    /// | 可能 | 日志长什么样 |
+    /// |---|---|
+    /// | 模型压根没吐 reasoning | 和不数它时**完全一样** |
+    /// | 吐了但事件没转发 | 和不数它时**完全一样** |
+    ///
+    /// ⇒ **一个「分不出来」的日志比没有日志更坏**：它让人以为查过了。
+    ///
+    /// 实测（2026-10-26，直接调 DeepSeek 流式接口，各 3 次）：
+    ///
+    /// | 模型 | reasoning 字符 | 工具调用 |
+    /// |---|---|---|
+    /// | `deepseek-chat` | **0 / 0 / 0** | ✅ |
+    /// | `deepseek-reasoner` | 36 / **0** / 44（不稳） | ✅ |
+    /// | `deepseek-v4-pro` | 90 / 23 / 126 | ✅ |
+    ///
+    /// ⇒ `.env` 的 `IDES_MODEL=deepseek-chat` 就是「看不到思维链」的**根因**
+    ///   （不是 UI，不是链路）。已改 `deepseek-v4-pro`。
+    reasoning_count: legion_core::delta_counter::DeltaCounter,
 }
 
 impl AgentEventSink for TauriSink {
@@ -86,11 +111,22 @@ impl AgentEventSink for TauriSink {
                 // ⚠️ 「现有」不是「唯一」：严格判据是「增量分散在 turn 期间
                 //    而不是 Done 前一刻全到」，那需要记录相对时刻，
                 //    留待 `ides-core#10` 一起做（见 `DeltaCounter` 的文件头）。
+                // ⭐ 正文 / 思维链分开报 —— 合起来一个数就答不了
+                //    「模型到底有没有思考」（见 `reasoning_count` 的注释）。
                 let n = self.delta_count.take();
-                eprintln!("[agent] → done（{turn_id}，共 {n} 段增量）");
+                let r = self.reasoning_count.take();
+                eprintln!(
+                    "[agent] → done（{turn_id}，共 {} 段增量：正文 {n} / 思维链 {r}）",
+                    n + r
+                );
             }
             AgentEvent::Delta { .. } => {
                 self.delta_count.bump();
+            }
+            AgentEvent::ThinkingDelta { .. } => {
+                // 只计数，不逐条打日志（每段一行会淹掉真信息），
+                // 汇总在 `Done` 里报。
+                self.reasoning_count.bump();
             }
             AgentEvent::Error { turn_id, detail } => {
                 eprintln!("[agent] → error（{turn_id}）：{detail}")
@@ -158,6 +194,7 @@ impl AgentService {
         let sink: Arc<dyn AgentEventSink> = Arc::new(TauriSink {
             app: app.clone(),
             delta_count: legion_core::delta_counter::DeltaCounter::new(),
+            reasoning_count: legion_core::delta_counter::DeltaCounter::new(),
         });
         eprintln!("[agent] create 开始（agent_id={}）", spec.id);
         self.host.create(spec, sink).map_err(|e: HostError| {
