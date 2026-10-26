@@ -50,7 +50,7 @@ const EVT_AGENT_STREAM: &str = "agent:stream";
 /// 该回去改 `AgentEvent` 的 serde 注解，而不是在这里补。
 struct TauriSink {
     app: AppHandle,
-    /// 这一轮（或累计）收到几段增量。
+    /// 这一轮收到几段增量。
     ///
     /// ⚠️ **为什么要数它**：`done` 到达时能回答一个只有日志才能回答的问题 ——
     /// **「字是真的一个字一个字冒的，还是憋到最后一次给完？」**
@@ -58,9 +58,12 @@ struct TauriSink {
     /// 1 段 = 桥接把流式合并了（体验全废，但功能测试会全绿）
     /// 多段 = 真流式
     ///
-    /// （用 `AtomicUsize` 而不是 `Mutex<usize>`：只是加一，不值得上锁。
-    ///  而且它是 `&self` 的 —— 契约要求 `Send + Sync`，原子类型天然满足。）
-    delta_count: std::sync::atomic::AtomicUsize,
+    /// ⚠️ **计数逻辑本身住在 `legion_core::DeltaCounter`**（2026-10-26 抽出去的）。
+    ///    原因：它原来就住在这儿，而 **`src-tauri` 没有测试目录** ⇒
+    ///    「读完之后清零」这条语义零断言守着 —— 删掉 `store(0)` 编译一切正常，
+    ///    症状是「第二轮 6 段、第三轮 9 段」，**看起来像数据，实际是没清零**。
+    ///    ⇒ 壳里只留「拿数 + 打日志」，业务判断一个不留（AGENTS.md §3「壳归壳」）。
+    delta_count: legion_core::delta_counter::DeltaCounter,
 }
 
 impl AgentEventSink for TauriSink {
@@ -78,15 +81,16 @@ impl AgentEventSink for TauriSink {
                 eprintln!("[agent] → iterStart（{turn_id} iter={iter}）")
             }
             AgentEvent::Done { turn_id, .. } => {
-                // ⭐ 把增量段数一起打出来 —— 这是「真流式 vs 憋到最后」的唯一证据
-                let n = self.delta_count.load(std::sync::atomic::Ordering::Relaxed);
+                // ⭐ 增量段数 —— 「真流式 vs 憋到最后」的**现有**证据。
+                //
+                // ⚠️ 「现有」不是「唯一」：严格判据是「增量分散在 turn 期间
+                //    而不是 Done 前一刻全到」，那需要记录相对时刻，
+                //    留待 `ides-core#10` 一起做（见 `DeltaCounter` 的文件头）。
+                let n = self.delta_count.take();
                 eprintln!("[agent] → done（{turn_id}，共 {n} 段增量）");
-                self.delta_count
-                    .store(0, std::sync::atomic::Ordering::Relaxed);
             }
             AgentEvent::Delta { .. } => {
-                self.delta_count
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                self.delta_count.bump();
             }
             AgentEvent::Error { turn_id, detail } => {
                 eprintln!("[agent] → error（{turn_id}）：{detail}")
@@ -153,7 +157,7 @@ impl AgentService {
         }
         let sink: Arc<dyn AgentEventSink> = Arc::new(TauriSink {
             app: app.clone(),
-            delta_count: std::sync::atomic::AtomicUsize::new(0),
+            delta_count: legion_core::delta_counter::DeltaCounter::new(),
         });
         eprintln!("[agent] create 开始（agent_id={}）", spec.id);
         self.host.create(spec, sink).map_err(|e: HostError| {

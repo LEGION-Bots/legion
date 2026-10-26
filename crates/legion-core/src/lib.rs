@@ -47,6 +47,7 @@ pub mod browser;
 /// 判据：同一句「拿 api_key / base_url」，开发（`.env`）和生产（云服务下发）
 /// 答案完全不同 ⇒ 组装方只认 trait，不认来源。
 pub mod credentials;
+pub mod delta_counter;
 /// ⭐ **文档域**：PDF 标注的读写（供 `legion_show` 用）。
 /// 判据：文件 IO 在 Rust 一次做完，只把标注 JSON 传给前端。
 pub mod document;
