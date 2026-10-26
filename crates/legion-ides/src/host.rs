@@ -827,5 +827,27 @@ pub fn system_prompt_for(spec: &AgentSpec) -> String {
     };
 
     // ⭐ 身份 + **位置**（2026-10-26）—— 「你在哪」是 legion 唯一要交代的隔离信息
-    format!("{identity}{}", whereabouts(spec))
+    //        + **平台特性**（2026-10-26）—— agent 从训练里学不到的事实（issue #95）
+    format!("{identity}{}{}", whereabouts(spec), guidance())
+}
+
+/// legion 自己的**平台特性** —— agent 从训练里学不到、又必须知道的事实。
+///
+/// ⭐ **为什么需要这一层**（issue #95）：
+/// 有一类知识**不属于任何一个工具**，但 agent 不知道就会做错。
+/// 放工具 `description` 里不行（它是**单个工具**的说明书），
+/// 放 `AgentSpec` 字段也不对（那是**装配数据**，不是 prompt 内容）。
+/// ⇒ 它是 `system_prompt_for` 的第三个组成部分，跟 `whereabouts()` 并列。
+///
+/// ⚠️ **只放「不写就会错」的**。这里每多一行，agent 就多一行要读的，
+///    重要的话反而被稀释。现在只有一条，**别急着做成注册表**。
+fn guidance() -> String {
+    // ⚠️ 文案规矩（t1 的实测教训，2026-10-26）：
+    //    给 agent 读的文本要**短、无装饰**。emoji 连成串等于没有，
+    //    markdown 星号在纯文本里就是噪音。
+    "\n## 关于工具调用\n\n\
+     同一轮里调多个 tool，它们**同时执行，不保证先后顺序**\
+     （大多数 agent 是串行的，别按那个习惯写）。\n\
+     有依赖的操作分两轮：先拿到前一个的结果，再发下一个。\n"
+        .to_string()
 }
