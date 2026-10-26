@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>legion 图标 v1 · 蜂巢·蜂后</title>
+<style>
+  :root{
+    --amber:#f5a524;
+    --amber-lt:#ffc45c;
+    --bg:#121218;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0;padding:44px 52px 60px;
+    background:var(--bg);color:#d8d8e0;
+    font:14px/1.65 -apple-system,"Segoe UI",system-ui,sans-serif;
+    -webkit-font-smoothing:antialiased;
+  }
+  .sig{
+    position:fixed;top:18px;right:24px;
+    font-size:11px;color:#4e4e5c;letter-spacing:.05em;
+  }
+  h1{font-size:20px;font-weight:600;margin:0 0 6px;color:#fff;letter-spacing:.01em}
+  .sub{color:#6e6e7e;font-size:12.5px;margin-bottom:8px}
+  .meta{color:#4e4e5c;font-size:11.5px;margin-bottom:38px}
+
+  .hero{
+    display:flex;gap:44px;align-items:center;
+    background:#191921;border:1px solid #24242e;border-radius:16px;
+    padding:34px 38px;margin-bottom:44px;
+  }
+  .hero .text{max-width:440px}
+  .hero h2{font-size:16px;margin:0 0 10px;color:#fff;font-weight:600}
+  .hero p{margin:0 0 10px;font-size:13px;color:#a8a8b8;line-height:1.75}
+  .hero p:last-child{margin:0}
+  .hero .kicker{color:var(--amber);font-weight:600}
+
+  h3{
+    font-size:13.5px;color:#fff;font-weight:600;
+    margin:0 0 4px;display:flex;align-items:center;gap:9px;
+  }
+  h3 .n{
+    width:19px;height:19px;border-radius:5px;flex:none;
+    background:rgba(245,165,36,.14);color:var(--amber);
+    display:grid;place-items:center;font-size:11px;font-weight:700;
+  }
+  .note{color:#5e5e70;font-size:12px;margin:0 0 16px}
+
+  .shelf{
+    display:flex;align-items:flex-end;gap:34px;flex-wrap:wrap;
+    background:#191921;border:1px solid #24242e;border-radius:14px;
+    padding:28px 34px 22px;margin-bottom:40px;
+  }
+  .cell{text-align:center}
+  .cell .cap{font-size:10.5px;color:#55556a;margin-top:9px;letter-spacing:.03em}
+
+  /* 任务栏模拟 */
+  .trayrow{display:flex;gap:26px;flex-wrap:wrap;margin-bottom:40px}
+  .tray{
+    display:flex;align-items:center;gap:3px;
+    background:#000;border-radius:9px;padding:5px 8px;
+  }
+  .tray.light{background:#e9ecf2}
+  .tray .slot{
+    width:26px;height:26px;display:grid;place-items:center;
+  }
+  .tray .fake{
+    width:22px;height:22px;border-radius:5px;
+    background:#22222c;display:grid;place-items:center;
+    font-size:9px;color:#4a4a58;
+  }
+  .tray.light .fake{background:#d2d7e0;color:#9aa0ad}
+  .traycap{font-size:10.5px;color:#55556a;margin-top:10px;text-align:center}
+
+  table{border-collapse:collapse;font-size:12.5px;width:100%;max-width:720px}
+  th,td{text-align:left;padding:9px 14px 9px 0;border-bottom:1px solid #22222c;vertical-align:top}
+  th{color:#6a6a7c;font-weight:500;font-size:11.5px}
+  td{color:#b0b0c0}
+  code{font-family:ui-monospace,"Cascadia Code",monospace;font-size:11.5px;color:var(--amber-lt)}
+
+  .verdict{
+    margin-top:44px;padding:22px 26px;border-radius:12px;
+    background:rgba(245,165,36,.06);border:1px solid rgba(245,165,36,.18);
+    font-size:13px;line-height:1.8;color:#c8c8d4;
+  }
+  .verdict b{color:var(--amber)}
+</style>
+</head>
+<body>
+
+<div class="sig">小月 · 2026-10-26</div>
+
+<h1>legion 图标 · v1 蜂巢 · 蜂后</h1>
+<div class="sub">侧栏 / 任务栏 / 安装包 应用图标</div>
+<div class="meta">琥珀金 #f5a524（取自 app.css --accent）· 深色圆角底 · 六边形巢室 + 蜂后居中 + 三工蜂环绕</div>
+
+<div class="hero">
+  <div id="hero-icon"></div>
+  <div class="text">
+    <h2>为什么是蜂巢</h2>
+    <p><span class="kicker">军团 → 蜂群。</span>「军团」是自上而下的命令链，把 agent 说成被指挥的工具；<b>蜂群没有中央指挥也能协同</b> —— 这才是多 agent 该长的样子。</p>
+    <p><span class="kicker">蜂后居中，工蜂环绕。</span>对应 legion 的结构：<b>平台唯一，agent 多个</b>。六边形是巢室（容器），节点是住户。</p>
+    <p>蜂群本身就是自然界的分布式智能原型，<b>这个隐喻不需要解释</b>。</p>
+  </div>
+</div>
+
+<h3><span class="n">1</span>各尺寸（深色底）</h3>
+<p class="note">基准 512 × 8 倍超采样，LANCZOS 逐档缩落。</p>
+<div class="shelf" id="shelf-dark"></div>
+
+<h3><span class="n">2</span>各尺寸（浅色底）</h3>
+<p class="note">浅色主题下缩略图仍要可辨 —— 图标外轮廓不能依赖底色。</p>
+<div class="shelf" id="shelf-light" style="background:#eef0f4;border-color:#d8dce4"></div>
+
+<h3><span class="n">3</span>真实任务栏（24px / 32px）</h3>
+<p class="note">Windows 任务栏实际渲染尺寸。左右为其它应用占位。</p>
+<div class="trayrow">
+  <div>
+    <div class="tray" id="tray-dark"></div>
+    <div class="traycap">深色主题</div>
+  </div>
+  <div>
+    <div class="tray light" id="tray-light"></div>
+    <div class="traycap">浅色主题</div>
+  </div>
+</div>
+
+<h3><span class="n">4</span>参数表</h3>
+<p class="note">所有数值为 512 基准的相对比例，落地时直接换成矢量。</p>
+<table>
+  <tr><th>元素</th><th>参数</th><th>说明</th></tr>
+  <tr><td>画布</td><td><code>512 × 512</code></td><td>圆角矩形 <code>r = 112</code>（22%）</td></tr>
+  <tr><td>底色</td><td><code>#101015 → #0b0b10</code></td><td>垂直渐变</td></tr>
+  <tr><td>六边形</td><td><code>r = 0.320</code> · 描边 <code>0.080</code></td><td>平顶，顶点朝上下</td></tr>
+  <tr><td>蜂后</td><td><code>r = 0.126</code></td><td>实心圆，居中</td></tr>
+  <tr><td>工蜂</td><td><code>r = 0.046</code> · 距离 <code>0.252</code></td><td>三个，-90° / 30° / 150°（对齐六边形尖角）</td></tr>
+  <tr><td>主色</td><td><code>#f5a524</code></td><td>渐变 <code>#ffcd75 → #dd8b06</code></td></tr>
+</table>
+
+<div class="verdict">
+  <b>已定：单一图标，不分尺寸版。</b><br>
+  16px 下工蜂会消失，只剩「中心亮 + 外圈」——<b>这是物理限制，不是设计缺陷</b>：16×16 个像素装不下两层结构。<br>
+  但 20px 以上完整保留「蜂后 + 三工蜂」，而 Windows 任务栏实际是 <b>24px / 32px</b>，16px 已属罕见场景。<br>
+  为极少数场景单独维护一版，会带来两版切换的视觉跳动 —— <b>不划算</b>。
+</div>
+
+<script>
+const AMBER = '#f5a524';
+
+// 蜂后参数（Q3）
+const Q = { stroke:0.080, hexr:0.320, queen:0.126, worker:0.046, wdist:0.252 };
+
+function hexPts(cx, cy, r){
+  const pts=[];
+  for(let i=0;i<6;i++){
+    const a = (-90 + i*60) * Math.PI/180;
+    pts.push([cx + r*Math.cos(a), cy + r*Math.sin(a)]);
+  }
+  return pts.map(p=>p.join(',')).join(' ');
+}
+
+function svgIcon(id, size){
+  const S=512, c=S/2;
+  const hx = Q.hexr*S, sw = Q.stroke*S, qr = Q.queen*S, wr = Q.worker*S, wd = Q.wdist*S;
+  let workers='';
+  [-90,30,150].forEach(deg=>{
+    const a=deg*Math.PI/180;
+    const px=c+wd*Math.cos(a), py=c+wd*Math.sin(a);
+    workers += `<circle cx="${px.toFixed(2)}" cy="${py.toFixed(2)}" r="${wr.toFixed(2)}" fill="${AMBER}"/>`;
+  });
+  const outer = hexPts(c,c,hx+sw/2);
+  const inner = hexPts(c,c,hx-sw/2);
+  return `<svg width="${size}" height="${size}" viewBox="0 0 512 512" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <linearGradient id="bg-${id}" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0" stop-color="#1a1a24"/>
+        <stop offset="1" stop-color="#0b0b10"/>
+      </linearGradient>
+      <linearGradient id="am-${id}" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0" stop-color="#ffcd75"/>
+        <stop offset="1" stop-color="#dd8b06"/>
+      </linearGradient>
+    </defs>
+    <rect width="512" height="512" rx="112" fill="url(#bg-${id})"/>
+    <polygon points="${outer}" fill="url(#am-${id})"/>
+    <polygon points="${inner}" fill="#0b0b10"/>
+    <circle cx="${c}" cy="${c}" r="${qr}" fill="url(#am-${id})"/>
+    ${workers}
+  </svg>`;
+}
+
+// ── hero
+document.getElementById('hero-icon').innerHTML = svgIcon('hero', 132);
+
+// ── 各尺寸
+const DARK_SIZES  = [256,128,64,48,32,24,16];
+const LIGHT_SIZES = [256,128,64,48,32,24,16];
+
+document.getElementById('shelf-dark').innerHTML =
+  DARK_SIZES.map(s=>`<div class="cell">${svgIcon('d'+s,s)}<div class="cap">${s}</div></div>`).join('');
+
+document.getElementById('shelf-light').innerHTML =
+  LIGHT_SIZES.map(s=>`<div class="cell">${svgIcon('l'+s,s)}<div class="cap">${s}</div></div>`).join('');
+
+// ── 任务栏
+function traySVG(prefix){
+  return `
+    <div class="fake">⊞</div>
+    <div class="fake">⌕</div>
+    <div class="slot">${svgIcon(prefix+'24',24)}</div>
+    <div class="slot">${svgIcon(prefix+'32',32)}</div>
+    <div class="fake">✉</div>
+    <div class="fake">⚙</div>`;
+}
+document.getElementById('tray-dark').innerHTML  = traySVG('td');
+document.getElementById('tray-light').innerHTML = traySVG('tl');
+</script>
+</body>
+</html>
