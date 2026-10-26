@@ -96,6 +96,7 @@ step "cargo clippy --workspace --all-targets -D warnings" \
 cd "$ROOT/crates/legion-webui"
 step "check:tokens" npm run -s check:tokens
 step "check:i18n" npm run -s check:i18n
+step "check:hljs" npm run -s check:hljs
 step "tsc --noEmit" npx tsc --noEmit
 step "svelte-check" npx svelte-check --threshold error
 step "vitest run" npx vitest run

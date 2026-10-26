@@ -48,6 +48,9 @@ const EXEMPT_RE = /i18n-exempt/;
 const EXEMPT_FILES = [
   // 开发工具（试验台）
   "probe/",
+  // 代码块查证页（2026-10-26）—— 跟 probe/ 同性质：**不进产品包**，
+  // 里面全是「打印测量结果给开发者看」的中文，不是 UI 文案。
+  "code-probe.ts",
   // 开发期界面
   "lib/components/StateWall.svelte",
   "lib/components/ManagersPanel.svelte",

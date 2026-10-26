@@ -132,10 +132,31 @@
   border-radius: 4px;
 }
 
+/**
+ * 代码块 —— **静态卡**（设计稿 `feature/timeline/v4-static-card-bar.html` 的 E″）。
+ *
+ * 判据：**code 块天然就是「不可编辑的成品」**，它比正文更该穿一张卡。
+ * （E″ = 定稿版：有卡、**不加竖条** —— 卡片自己的圆角+浮起底+边框已经够了，
+ *   竖条在聊天里没有对照物，属于第四次说同一件事。）
+ *
+ * # ⚠️ 这里修了一个静默 bug（2026-10-26 实测）
+ *
+ * 原来写的是 `border: 1px solid var(--border-subtle)` —— 但 **`--border-subtle`
+ * 在 app.css 里根本不存在**。`var()` 无 fallback 且变量未定义 ⇒ 整条声明在
+ * 计算值阶段失效 ⇒ 浏览器回退到 `border-style: none`。
+ *
+ * 后果（实测 computed style）：`borderStyle: none` / `borderWidth: 0px` /
+ * `backgroundColor` **跟消息区完全同色** ⇒ **代码块没有任何可见边界**，
+ * 跟正文糊成一片。
+ *
+ * ⚠️ 这种错**不会报错、不会掉样式表**，只是「看起来有点闷」——
+ *    最难查的那一类。`check:tokens` 只查**字面量**，查不到「引用了不存在的 token」。
+ */
 .md-body pre {
-  background: var(--sunken);
-  border: 1px solid var(--border-subtle);
-  border-radius: 6px;
+  /* 浮起一档（消息区是 --sunken，卡片是 --pane-2）—— 这是主要的区分手段 */
+  background: var(--pane-2);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--r-sm);
   padding: 8px 10px;
   margin: 6px 0;
   overflow-x: auto;
@@ -143,6 +164,108 @@
 .md-body pre code {
   background: none;
   padding: 0;
+}
+
+/* 内联 code 保持下沉底（它嵌在正文里，不该浮起来） */
+.md-body :not(pre) > code {
+  border: 1px solid var(--border-soft);
+}
+
+/* ══════════════════════════════════════════════════════════════
+   语法高亮（highlight.js 的 class → 我们的 token）
+
+   ⚠️ **不引 hljs 自带主题**（`highlight.js/styles/*.css`）：
+      那会带一整套自己的色值字面量，绕过 token 规矩，
+      而且深色/浅色要换文件（跟我们 `light-dark()` 一套变量走两个主题相反）。
+
+   取值在 app.css 的 `--hl-*`（专用 token，不借用 --ok/--info，
+   否则调 UI 语义色会意外改到代码配色）。
+   ══════════════════════════════════════════════════════════════ */
+.md-body .hljs-keyword,
+.md-body .hljs-selector-tag,
+.md-body .hljs-literal,
+.md-body .hljs-section,
+.md-body .hljs-doctag {
+  color: var(--hl-kw);
+}
+
+.md-body .hljs-string,
+.md-body .hljs-regexp,
+.md-body .hljs-addition,
+.md-body .hljs-attribute,
+.md-body .hljs-meta .hljs-string {
+  color: var(--hl-str);
+}
+
+.md-body .hljs-number,
+.md-body .hljs-symbol,
+.md-body .hljs-bullet,
+.md-body .hljs-variable,
+.md-body .hljs-template-variable,
+.md-body .hljs-link,
+.md-body .hljs-selector-attr {
+  color: var(--hl-num);
+}
+
+.md-body .hljs-title,
+.md-body .hljs-title.function_,
+.md-body .hljs-title.class_,
+.md-body .hljs-selector-id,
+.md-body .hljs-selector-class {
+  color: var(--hl-fn);
+}
+
+.md-body .hljs-type,
+.md-body .hljs-built_in,
+.md-body .hljs-attr,
+.md-body .hljs-property,
+.md-body .hljs-params {
+  color: var(--hl-type);
+}
+
+/* HTML / XML 的标签名 —— 结构，跟 keyword 同类
+   ⚠️ 这两个（`tag` / `name`）漏了会让**整个 HTML 块看起来没高亮**
+      （2026-10-26 实测发现：`<div class="x">` 全是正文色）。
+      漏的原因是凭记忆补 class —— 正确的是**把各语言真正产出的 class 收集起来对差集**。 */
+.md-body .hljs-tag,
+.md-body .hljs-name {
+  color: var(--hl-kw);
+}
+
+/* bash 的 `$var` 变量替换 */
+.md-body .hljs-subst {
+  color: var(--hl-num);
+}
+
+/* bash 的 `$(cmd)` 命令替换 */
+.md-body .hljs-code {
+  color: var(--hl-type);
+}
+
+/* 函数（部分语言单独用这个 class，不是 title.function_） */
+.md-body .hljs-function {
+  color: var(--hl-fn);
+}
+
+.md-body .hljs-comment,
+.md-body .hljs-quote,
+.md-body .hljs-deletion {
+  color: var(--hl-comment);
+  font-style: italic;
+}
+
+/* ⚠️ **故意不定义**：`.hljs-operator`（`+` `=` `=>`）、`.hljs-punctuation`（尖括号 / 逗号）。
+   它们该保持正文色 —— 染色会让代码块「每个字符都有颜色」，噪音压过结构。
+   漏了不是错，别看到名单里有就顺手补上。 */
+
+/* ⚠️ `hljs-emphasis` / `hljs-strong` 只出现在 markdown 语言的块里（`*斜*` / `**粗**`），
+   它们**不该被染色** —— 代码块里出现粗体已经是内容本身的语义，再叠一层颜色就是噪音。
+   保留粗体，不保留斜体（等宽字体的斜体很难看）。 */
+.md-body .hljs-strong {
+  font-weight: 600;
+}
+.md-body .hljs-emphasis {
+  font-style: normal;
 }
 
 /* ══════════════════════════════════════════════════════════════
@@ -268,7 +391,10 @@
   background: var(--pane-2);
   border: 1px solid var(--border);
   border-radius: 8px;
-  box-shadow: var(--shadow-strong);
+  /* ⚠️ 原写 `var(--shadow-strong)` —— **app.css 里没有这个 token**，
+     整条 box-shadow 静默失效（浮层没阴影，贴在内容上分不出层次）。
+     换成真实存在的 `--shadow-pop`（弹层专用，语义正好）。 */
+  box-shadow: var(--shadow-pop);
   pointer-events: auto; /* 允许鼠标移进来细看（移入会取消收起） */
   transition:
     opacity 0.12s ease,

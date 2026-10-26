@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<title>代码块 probe —— marked 真渲染</title>
+<style>
+  /* 变量全部来自 app.css（下面 <link> 引入）—— 单一事实源 */
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 20px;
+    background: var(--pane); color: var(--text-1);
+    font: var(--fs-body)/1.6 -apple-system, "PingFang SC", sans-serif;
+  }
+  .wrap { max-width: 820px; margin: 0 auto; }
+
+  h1 { font-size: 16px; margin: 0 0 4px; }
+  .sub { color: var(--text-3); font-size: 11px; margin: 0 0 16px; }
+
+  .modes { display: flex; gap: 6px; margin-bottom: 16px; }
+  .modes button {
+    font: inherit; font-size: 11px; cursor: pointer; padding: 4px 12px;
+    border-radius: 99px; border: 1px solid var(--border);
+    background: var(--pane-2); color: var(--text-3);
+  }
+  .modes button[aria-pressed="true"] { border-color: var(--accent-line); color: var(--accent); }
+
+  /* ⭐ 关键：把消息区的真实底色套上（--sunken），因为 code 块要放在这里 */
+  .msgs {
+    background: var(--sunken);
+    padding: 16px;
+    border-radius: var(--r-sm);
+    display: flex; flex-direction: column; gap: 16px;
+  }
+
+  .case-box {
+    border: 1px solid var(--border);
+    border-radius: var(--r-sm);
+    overflow: hidden;
+  }
+  .case-head {
+    font-size: 11px; padding: 6px 10px; color: var(--text-3);
+    border-bottom: 1px solid var(--border);
+    background: var(--pane);
+  }
+  .case-head b { color: var(--text-1); }
+  .case-body { padding: 14px; }
+
+  /* 气泡（照 ChatMessage 的 .bubble）*/
+  .bubble {
+    max-width: 100%;
+    padding: 8px 12px;
+    border-radius: var(--r-bubble);
+    background: var(--accent-soft);
+    border: 1px solid var(--accent-line);
+    color: var(--text-1);
+  }
+
+  .probe-out {
+    margin-top: 18px; padding: 10px 12px;
+    border: 1px solid var(--border); border-radius: var(--r-sm);
+    font: 11px/1.7 ui-monospace, Menlo, monospace;
+    color: var(--text-3); white-space: pre-wrap; word-break: break-all;
+  }
+</style>
+<!-- ⭐ 真实样式表 —— 不抄，直接引 -->
+<link rel="stylesheet" href="/src/app.css" />
+<link rel="stylesheet" href="/src/lib/markdown/bubble.css" />
+</head>
+<body>
+<div class="wrap">
+  <h1>代码块 probe —— marked 真渲染</h1>
+  <p class="sub">用项目自己的 <code>renderBubbleMarkdown()</code> + 真的 <code>bubble.css</code>，不是手抄样式。</p>
+
+  <div class="modes">
+    <button aria-pressed="true" onclick="setTheme('dark', this)">深色</button>
+    <button aria-pressed="false" onclick="setTheme('light', this)">浅色</button>
+  </div>
+
+  <!-- 案例 1：现状 -->
+  <div class="case-box" style="margin-bottom:16px">
+    <div class="case-head"><b>现状</b> —— 就是今天代码里的样子（消息区底色 = --sunken）</div>
+    <div class="case-body">
+      <div class="msgs">
+        <div class="md-body" id="case-now"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 案例 2：静态卡（浮起底）-->
+  <div class="case-box" style="margin-bottom:16px">
+    <div class="case-head"><b>改法 A</b> —— code 块用 <code>--pane-2</code> 浮起底 + <code>r-sm</code> 圆角 + <code>border-soft</code></div>
+    <div class="case-body">
+      <div class="msgs">
+        <div class="md-body probe-a" id="case-a"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 案例 3：静态卡 + 语言标签 -->
+  <div class="case-box">
+    <div class="case-head"><b>改法 B</b> —— 上面那套 + 语言标签（marked 的 code token 本来就带 lang）</div>
+    <div class="case-body">
+      <div class="msgs">
+        <div class="md-body probe-b" id="case-b"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="probe-out" id="out">测量中…</div>
+</div>
+
+<style>
+  /* ══════════ 改法 A：code 块当静态卡（浮起） ══════════ */
+  .probe-a pre {
+    background: var(--pane-2);
+    border: 1px solid var(--border-soft);
+    border-radius: var(--r-sm);
+  }
+  .probe-a pre code { background: none; }
+
+  /* ══════════ 改法 B：+ 语言标签 ══════════ */
+  .probe-b pre {
+    background: var(--pane-2);
+    border: 1px solid var(--border-soft);
+    border-radius: var(--r-sm);
+    padding: 22px 10px 8px;   /* 顶上留出标签的位置 */
+    position: relative;
+  }
+  .probe-b pre code { background: none; }
+  .probe-b pre::before {
+    content: attr(data-lang);
+    position: absolute; top: 5px; left: 10px;
+    font-size: 9px; letter-spacing: .4px; text-transform: uppercase;
+    color: var(--text-3); font-family: ui-monospace, Menlo, monospace;
+  }
+</style>
+
+<script type="module" src="/src/code-probe.ts"></script>
+</body>
+</html>
