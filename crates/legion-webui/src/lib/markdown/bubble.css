@@ -34,6 +34,23 @@
   white-space: normal;
   min-width: 0;
   word-break: break-word;
+
+  /* ⭐ 2026-10-26：**行高在这里定，不在调用方定。**
+   *
+   * 原来没设 ⇒ 用 `normal`（13px 字号下约 15.6px），
+   * 而用户气泡是 `var(--lh-body)` = 20.8px
+   * ⇒ **同一个聊天里两种行高**：左右两栏文字密度不同，视线来回跳。
+   *
+   * ⚠️ 为什么不能写在 `ChatMessage.svelte` 的 `.body` 里：
+   *    那个 class 是**传给子组件的 prop**（`<MarkdownBody class="body">`），
+   *    Svelte 静态分析看不到 ⇒ 报 `Unused CSS selector` 并**把规则删掉**。
+   *    实测：写在那边等于没写，`computed line-height` 一直是 `normal`。
+   *    ⇒ **Svelte 组件里给子组件传的 class，样式要写在那子组件的样式表里。**
+   *
+   * 顺带：`.av` 的「对齐首行中心」公式依赖这个值折算出的像素高度。
+   * 这里一旦回退成 `normal`，助手侧头像会重新偏下 ~5px，且不会报错。
+   */
+  line-height: var(--lh-body);
 }
 
 .md-body > :first-child {

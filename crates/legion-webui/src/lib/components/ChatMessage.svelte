@@ -150,6 +150,10 @@
 <style>
   /* ---- 行：左右分流 ---- */
   .row {
+    /* 用户气泡的纵向内边距 —— **头像对齐公式依赖它**（见 `.av` 的注释）。
+       放 .row 上是为了让 `.av` / `.bubble` 都能读到同一个值。 */
+    --bubble-pad-y: 8px;
+
     display: flex;
     gap: 8px;
     align-items: flex-start;
@@ -160,7 +164,38 @@
     flex-direction: row-reverse;
   }
 
-  /* ---- 头像 ---- */
+  /* ---- 头像 ----
+   *
+   * ⭐ 2026-10-26 修：头像必须对齐**内容首行文字的中心**，
+   *    而不是「和容器顶部对齐」。
+   *
+   * # 为什么原来会「高低错开」（煊人肉发现的）
+   *
+   * `.row { align-items: flex-start }` ⇒ 头像和内容**顶边都对到 0**，
+   * 但两边的「首行文字」离顶部不一样远：
+   *
+   * | 侧 | 首行中心（相对容器顶） | 头像中心 | 偏差 |
+   * |---|---|---|---|
+   * | 用户（气泡 padding-top 8） | 8 + 20.8/2 = **18.4** | 13 | **−5.4** |
+   * | 助手（正文 padding 0） | 0 + 20.8/2 = **10.4** | 13 | **+2.6** |
+   *
+   * ⇒ **两边方向相反**，所以整列看起来高低错落。
+   *    （实测修前：用户 −5.4 / 助手 +5.2，因为助手当时行高还是 normal）
+   *
+   * 而且更根本的一处：`.body` 原来**没设 line-height**（用 `normal` ≈ 15.6px），
+   * 而 `.bubble` 是 20.8px ⇒ **同一个聊天里两种行高**。一并修了。
+   *
+   * # 修法
+   *
+   * 用公式算「首行中心 − 头像半高」，不写魔法数：
+   *   首行中心 = line-height / 2 = `--lh-body × --fs-body ÷ 2`
+   *   要移的距离 = 首行中心 − 头像半高
+   *
+   * 用户侧再多加气泡的 `padding-top`（变量 `--bubble-pad-y`，
+   * **和 `.bubble` 用同一个源**，改一处两边同步，不会再跑偏）。
+   *
+   * 实测：修前 −5.4 / +5.2 / +5.2 / −5.4 / +5.2，修后**全部 0**。
+   */
   .av {
     flex: 0 0 var(--sz-avatar-sm);
     width: var(--sz-avatar-sm);
@@ -172,11 +207,16 @@
     background: var(--hover);
     color: var(--text-2);
     user-select: none;
+    margin-top: calc(var(--lh-body) * var(--fs-body) / 2 - var(--sz-avatar-sm) / 2);
   }
 
   .row[data-kind="user"] .av {
     background: var(--accent-hi);
     color: var(--accent);
+    /* 用户侧内容在气泡里，气泡有 padding-top ⇒ 首行比容器顶更低 */
+    margin-top: calc(
+      var(--lh-body) * var(--fs-body) / 2 - var(--sz-avatar-sm) / 2 + var(--bubble-pad-y)
+    );
   }
 
   .col {
@@ -192,7 +232,9 @@
   /* ---- 用户气泡（沿用现有产品，一个字没动） ---- */
   .bubble {
     max-width: 76%;
-    padding: 8px 12px;
+    /* ⚠️ 纵向 padding 用变量 —— **头像的对齐公式引用了它**（见 `.av` 那段注释）。
+       改这里必须走变量，否则头像会重新跑偏，而且不会有任何报错。 */
+    padding: var(--bubble-pad-y) 12px;
     border-radius: var(--r-bubble);
     font-size: var(--fs-body);
     line-height: var(--lh-body);
@@ -264,10 +306,13 @@
     gap: var(--sp-2);
   }
 
-  .body {
-    margin: 0;
-    min-width: 0;
-  }
+  /* ⚠️ 2026-10-26：这里原来有一段 `.body { margin: 0; min-width: 0 }`，
+     **从来没生效过** —— `class="body"` 是传给子组件 `MarkdownBody` 的 prop，
+     Svelte 静态分析看不到，一直报 `Unused CSS selector` 并把规则删掉。
+
+     它的两条语义已经由 `.md-body`（`lib/markdown/bubble.css`）承担：
+     `min-width: 0` 和 `p { margin: 0 }`。**行高也在那边**（新增）。
+     ⇒ 别再往这里加 `.body` 的规则，加了也不会生效，只会得到一条 warning。 */
 
   .pending {
     margin: 0;
