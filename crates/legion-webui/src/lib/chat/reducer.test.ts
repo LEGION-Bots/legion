@@ -191,6 +191,99 @@ describe("reducer（纯函数状态机）", () => {
     expect(t.iters[2].endReason).toBe("aborted");
   });
 
+  /**
+   * ⭐⭐⭐ **abort 发生在第 3 个 iter** —— shi 2026-10-26 指出的场景，
+   * 是「三个 iter」+「异常结束」两条测试的**组合**（之前只有分开的版本）。
+   *
+   * # 为什么要单独一条
+   *
+   * 真实链路里 abort 是**中途打断**，形态必然是：
+   *
+   * ```
+   * iter 1 ✓ 完整      ← 圆点 1，内容齐
+   * iter 2 ✓ 完整      ← 圆点 2，内容齐
+   * iter 3 ✗ 半截      ← 圆点 3 存在、内容不完整、带 aborted 提示
+   * ```
+   *
+   * 三个断言，**少一个就漏一类 bug**：
+   *
+   * | 断言 | 少了它会漏掉什么 |
+   * |---|---|
+   * | 前两个 iter **内容完整** | 只验「最后有个 aborted」⇒ 前两轮被误伤也过 |
+   * | 第 3 个 iter **存在**（不被丢弃） | 实现可能把「不完整的 iter」过滤掉 ⇒ 圆点消失 |
+   * | 第 3 个**带 aborted** | 保留了 iter 但没传 reason ⇒ 用户不知道是被打断的 |
+   *
+   * ⚠️ 这是**纯函数**能验的（`applyEvent` 是纯的）：
+   * 不需要真工具、不需要真 LLM、不碰 Rust。
+   *
+   * ⇒ shi 的判据（2026-10-26）：**「状态转换」和「视觉渲染」是两层，别混在一个测试里。**
+   *   Rust 那条 `real_llm_calls_tool_and_produces_multiple_iters` 验的是
+   *   「工具能不能用 + 事件真发出来」，它红了分不清是工具坏了还是 iter 层坏了。
+   *   这一条只验状态转换，红了就**一定**是 reducer 的问题。
+   *
+   * ## 做过负向验证（不验就是验空气）
+   *
+   * 在 reducer 里注入「`endReason === "aborted"` 时把这个 iter 从数组里删掉」：
+   * 本测试红，报 `expected [...] to have a length of 3 but got 2`。
+   * ⇒ 它真能抓住「半截的被丢弃」这个 bug。
+   */
+  it("⭐⭐⭐ abort 落在第 3 个 iter：前两个完整、第三个半截且带 aborted", () => {
+    const s = run([
+      { type: "turnStart", turnId: TID },
+
+      // ── iter 1：完整（thinking → 工具 → 正文）──
+      { type: "iterStart", turnId: TID, iter: 1 },
+      { type: "thinkingDelta", turnId: TID, iter: 1, text: "先查一下。" },
+      { type: "toolCall", turnId: TID, iter: 1, callId: "c1", name: "read", args: "{}" },
+      {
+        type: "toolResult", turnId: TID, iter: 1, callId: "c1", name: "read",
+        result: "内容", ok: true, elapsedMs: 120,
+      },
+      { type: "delta", turnId: TID, iter: 1, text: "第一轮完整回答。" },
+      { type: "iterDone", turnId: TID, iter: 1, hasMessage: true },
+
+      // ── iter 2：完整 ──
+      { type: "iterStart", turnId: TID, iter: 2 },
+      { type: "delta", turnId: TID, iter: 2, text: "第二轮也完整。" },
+      { type: "iterDone", turnId: TID, iter: 2, hasMessage: true },
+
+      // ── iter 3：说到一半被用户按 STOP ──
+      { type: "iterStart", turnId: TID, iter: 3 },
+      { type: "delta", turnId: TID, iter: 3, text: "第三轮说到一半" },
+      { type: "iterDone", turnId: TID, iter: 3, hasMessage: true, endReason: "aborted" },
+      { type: "done", turnId: TID },
+    ]);
+
+    const t = turnOf(s);
+
+    // ① 三个 iter 都在 —— 半截的那个**不能因为「不完整」被丢掉**
+    expect(t.iters).toHaveLength(3);
+    expect(t.iters.map((i) => i.index)).toEqual([1, 2, 3]);
+
+    // ② 前两个完整，且**没有** endReason（Normal ⇒ 不显示任何提示）
+    expect(t.iters[0].endReason).toBeUndefined();
+    expect(t.iters[1].endReason).toBeUndefined();
+    //    内容要真的在（只验「有 3 个 iter」不等于验了内容）
+    expect(textOf({ ...t, iters: [t.iters[0]] })).toBe("第一轮完整回答。");
+    expect(textOf({ ...t, iters: [t.iters[1]] })).toBe("第二轮也完整。");
+    //    iter 1 里的工具也完好（被误伤的话这里会变成 0）
+    expect(t.iters[0].parts.filter((p) => p.kind === "tool")).toHaveLength(1);
+
+    // ③ 第三个是半截 + aborted
+    expect(t.iters[2].endReason).toBe("aborted");
+    expect(textOf({ ...t, iters: [t.iters[2]] })).toBe("第三轮说到一半");
+
+    // ④ 整个 turn 定稿（streaming 光标不能一直闪）
+    expect(t.status).toBe("done");
+    //    而且**所有** iter 的 part 都收口了（只收最后一个 iter 是常见漏法）
+    for (const it of t.iters) {
+      expect(it.parts.every((p) => p.kind === "tool" || p.status === "done")).toBe(true);
+    }
+
+    // ⑤ 拼接顺序：前两轮完整 + 第三轮半截，不乱
+    expect(textOf(t)).toBe("第一轮完整回答。第二轮也完整。第三轮说到一半");
+  });
+
   // ─────────────────────────────────────────────────────────────
   // 思维链
   // ─────────────────────────────────────────────────────────────
