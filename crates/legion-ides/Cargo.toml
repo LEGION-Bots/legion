@@ -86,6 +86,9 @@ ides-llm-chat = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-b
 #      一旦有人漏判一次就漏了。结构式禁用漏不了。
 dotenvy = "0.15"
 
+# 只用工具执行体里解析 args（`legion_theme` 的 `{"mode":"dark"}`）。
+serde_json = "1"
+
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
 tempfile = "3"

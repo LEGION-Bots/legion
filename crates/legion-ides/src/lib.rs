@@ -24,6 +24,7 @@ pub mod account;
 pub mod assembly;
 pub mod chat_adapter;
 pub mod host;
+pub mod tools;
 
 pub use account::FakeAccount;
 pub use assembly::{
@@ -32,3 +33,4 @@ pub use assembly::{
 };
 pub use chat_adapter::ChatAdapter;
 pub use host::{system_prompt_for, system_prompt_for_test, IdesAgentHost};
+pub use tools::{legion_toolset, LegionThemeTool, ThemeMode};
