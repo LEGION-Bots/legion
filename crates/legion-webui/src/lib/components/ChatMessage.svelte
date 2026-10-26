@@ -323,19 +323,53 @@
     padding-bottom: 0;
   }
 
-  /* 竖线：从节点延伸到下一个 iter。最后一个不画（避免悬空线） */
+  /* 竖线：串起所有 iter 的圆点。
+   *
+   * ⭐ 2026-10-26 修「圆点悬空」（煊人肉画红框标出来的）
+   *
+   * 原来是 `top: 15px`（从**自己圆点下方**开始）+ `:last-child { display: none }`。
+   * 后果：跨 iter 时，前一个 iter 的线画到它自己底部，下一个 iter 的圆点在 6px，
+   * **中间 6px 是空的** —— 实测精确复现：每处相邻 iter 缺口 `6.00px`。
+   * 最后一个圆点更惨：它是 `:last-child`，线全禁 ⇒ **完全孤立悬空**。
+   *
+   * 修法（三个选择子，各管一段）：
+   *
+   * | 选择子 | top | bottom | 效果 |
+   * |---|---|---|---|
+   * | 默认 | 0 | 0 | 从顶部贯到底，**穿过自己的圆点**（圆点背景 `--pane` 不透明，遮住中段 ⇒ 看起来挂在线上） |
+   * | `:first-child` | 6px | 0 | 不往上伸（6px = 圆点顶） |
+   * | `:last-child` | 0 | auto + height 8px | **只画到圆点**，不拖尾巴 |
+   *
+   * ⚠️ 设计稿（`v2-message-timeline.html`）里的 CSS **也有同样的 6px 缺口** ——
+   *    稿子是示意，这张图要的是「圆点连成线」这个**意图**，
+   *    缺口是 `top:15px` 这个实现的副作用，不是设计意图。
+   *    ⇒ 实现在这里比稿子更正确；**改稿要开 v3，不能覆盖 v2**（design/README 的规矩）。
+   *
+   * ⚠️ 竖线颜色 `--border-hi` 在深色下约 1.9:1（偏淡）。**那是另一个问题**
+   *    （视觉权重，要人拍板），别和这个缺口混在一起改。
+   */
   .iter::before {
     content: "";
     position: absolute;
     left: 3.5px;
-    top: 15px;
+    top: 0;
     bottom: 0;
     width: 1px;
     background: var(--border-hi);
   }
 
+  /* 第一个：不往上伸（6px = 圆点顶 `top: 6px`） */
+  .iter:first-child::before {
+    top: 6px;
+  }
+
+  /* 最后一个：**只画到圆点**，不拖尾巴。
+     ⚠️ 不能像原来那样 `display: none` —— 那样最后一个圆点上方就是空的，
+        看起来孤立悬空（正是用户画红框标出来的那一处）。 */
   .iter:last-child::before {
-    display: none;
+    top: 0;
+    bottom: auto;
+    height: 8px;
   }
 
   /* 节点圆点 */
