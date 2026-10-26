@@ -464,6 +464,7 @@
         agent={agent}
         messages={chat.messages}
         onSend={(text) => bus.emit({ type: "chat/send", text, source: "user" })}
+        onStop={() => bus.emit({ type: "chat/stop" })}
         panelOpen={!view.collapsed}
         onTogglePanel={() => bus.emit({ type: "workbench/toggle" })}
       />

@@ -228,6 +228,40 @@ export function allParts(message: ChatMessage): MessagePart[] {
   return message.kind === "user" ? [] : message.iters.flatMap((it) => it.parts);
 }
 
+/**
+ * 有没有 turn 正在生成（决定 STOP 按钮出不出现）。
+ *
+ * # ⚠️ 必须找**最后一条 assistant**，不能用 `messages[last]`
+ *
+ * 因为**用户可以在生成中插嘴**：`send()` 是乐观追加（点发送立刻画气泡），
+ * 所以插嘴之后数组长这样：
+ *
+ * ```text
+ * [..., {kind:"assistant", status:"streaming"}, {kind:"user"}]
+ *                                             ↑ last 是 user
+ * ```
+ *
+ * 只看 `messages[last]` 会得出「没在生成」⇒ **STOP 按钮在 agent 还在干活时消失**，
+ * 而用户这时候恰恰最需要它。
+ *
+ * 这个 bug 会表现得像「偶尔点不到 STOP」，最难查 —— 所以钉一条测试。
+ *
+ * # 为什么不问 `agentIsBusy`
+ *
+ * 那是「内核忙不忙」的**另一个事实源**。前端已经有 `AssistantTurn.status`
+ * （事件驱动、跟渲染同一个源），再引一个就会出现「按钮说在跑、气泡说完了」。
+ * **一个值两个事实源就是错。**
+ */
+export function isStreaming(messages: ChatMessage[]): boolean {
+  // 从后往前找第一条 assistant —— 用户消息可能追加在它后面（插嘴）
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.kind === "assistant") return m.status === "streaming";
+  }
+  // 一条 assistant 都没有 = 还没开始生成
+  return false;
+}
+
 function mapTurn(
   state: ChatState,
   id: string,

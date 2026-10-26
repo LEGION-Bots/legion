@@ -575,6 +575,33 @@ impl AgentHost for IdesAgentHost {
             None => false,
         }
     }
+
+    fn abort(&self, handle: &Self::Handle) -> Result<(), HostError> {
+        // ── ① 锁内只做查表 + clone Arc，早点放锁 ──
+        //
+        // ⚠️ `abort()` 必须在**锁外**调：持锁调外部方法容易埋死锁
+        //    （跟 `submit` 同一个理由，见它的注释）。
+        let runtime = {
+            let guard = self.lock();
+            guard.get(handle).map(|e| e.runtime.clone())
+        };
+
+        // ── ② 没有这个 agent ⇒ 报错（跟 `is_busy` 不同！）──
+        //
+        // ⚠️ **这里为什么不像 `is_busy` 那样安静返回 false**：
+        //    `is_busy` 问的是「状态」，没有 agent 就是「不忙」，是诚实的。
+        //    但 `abort` 是**动作** —— 「停止一个不存在的 agent」是调用方的 bug，
+        //    静默成功会让前端以为「STOP 生效了」，而实际上什么都没发生。
+        //    判据：**查询可以兜底，动作不能假装。**
+        let runtime = runtime.ok_or_else(|| HostError::NoSuchAgent(handle.clone()))?;
+
+        // ── ③ 只是「请求打断」，立刻返回 ──
+        //
+        // 内核在下一个检查点发现 → 收尾 → emit `Done(aborted)`。
+        // **不在这里等**，也不改任何状态（状态归事件管）。
+        runtime.abort();
+        Ok(())
+    }
 }
 
 // ============ 组装细节 ============

@@ -665,6 +665,26 @@ export interface Commands {
     result: { busy: boolean };
   };
   /**
+   * 用户按 STOP —— 请求打断当前这一轮。
+   *
+   * # ⚠️ 返回 `ok` **不代表已经停了**
+   *
+   * 它只表示「请求送到了内核」。内核在下一个检查点才发现，
+   * 然后收尾并 emit `done`（`endReason: "aborted"`）。
+   *
+   * ⇒ **必须等 `done` 事件**才把「生成中」转成终态。
+   * 别在 await 之后自己置状态 —— 那期间还可能有 `delta` 涌出来，
+   * 会跟真实状态打架。判据：**状态由事件驱动，不由命令的返回驱动。**
+   *
+   * # 当前没有 turn 在跑也算成功
+   *
+   * 「按了 STOP 但正好已经跑完」是正常竞态，不是错误。
+   */
+  agentAbort: {
+    args: { agentId: string };
+    result: void;
+  };
+  /**
    * 某个 agent 的聊天记录。
    *
    * ⚠️ 参数是 `agentId`，**不是 `sessionId`** —— 一个 agent 就是一段对话，

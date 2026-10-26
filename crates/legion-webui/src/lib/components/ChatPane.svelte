@@ -1,6 +1,6 @@
 <script lang="ts">
   import { t } from "$lib/i18n/index.svelte";
-  import type { ChatMessage } from "$lib/chat/reducer";
+  import { isStreaming, type ChatMessage } from "$lib/chat/reducer";
   import type { Agent } from "$lib/workbench/model";
   import ChatView from "./ChatView.svelte";
   import MarkdownInput, { type MarkdownInputApi } from "./MarkdownInput.svelte";
@@ -19,16 +19,31 @@
     agent,
     messages,
     onSend,
+    onStop,
     panelOpen,
     onTogglePanel,
   }: {
     agent: Agent | null;
     messages: ChatMessage[];
     onSend: (text: string) => void;
+    /** 用户按 STOP —— 只是「请求打断」，状态由 `done` 事件改 */
+    onStop: () => void;
     /** 工作台栏是否展开（决定 `[|]` 按钮的高亮） */
     panelOpen: boolean;
     onTogglePanel: () => void;
   } = $props();
+
+  /**
+   * 正在生成吗 —— **由最后一条消息的状态推**，不调 `agentIsBusy`。
+   *
+   * ⭐ 为什么不用 `agentIsBusy`：
+   *   它是「内核忙不忙」的**另一个事实源**。前端已经有 `AssistantTurn.status`
+   *   （事件驱动、跟渲染同一个源），再引一个就会「按钮说在跑，气泡说完了」。
+   *   **一个值两个事实源就是错。**
+   *
+   * ⚠️ 只认**最后一条** assistant：中间那些 `done` 才是常态。
+   */
+  const streaming = $derived(isStreaming(messages));
 
   /**
    * ⚠️ 草稿的真相在 `MarkdownInput` 内部（ProseMirror 持有文档状态），
@@ -105,7 +120,9 @@
     </button>
   </div>
 
-  <div class="msgs scroll" data-testid="msgs">
+  <!-- ⚠️ 生成中多留一段底部内边距 —— 给浮着的 STOP 让位（否则它压住最后一行字）。
+       判据：**浮层遮挡的问题用「给被遮的东西让位」解，不靠挪浮层**（挪走了就不就近了）。 -->
+  <div class="msgs scroll" class:streaming data-testid="msgs">
     {#if messages.length === 0}
       <p class="empty">{t().chat.empty}</p>
     {:else}
@@ -119,6 +136,29 @@
     判据：一个边界只该有一个视觉表现 —— 两条平行的线会让人以为有俩抓手。
   -->
   <div class="composer" data-resize-edge>
+    <!--
+      ⭐ STOP（设计稿 `feature/timeline/v3-stop-button.html` 的 **C′**）。
+
+      为什么浮在输入框上沿、而不是塞进它的工具栏（煊 2026-10-26）：
+        「暂停的是聊天窗**里面**的工作，浮在聊天里合理。」
+        ⇒ STOP 控制一块区域，就该出现在那块区域上；
+          输入框工具栏管的是「我要说什么」，不是「那边在干什么」。
+
+      ⚠️ **发送键必须永远在**：ides-agent 干活时还能插嘴（消息进队列）。
+         如果 STOP 占了发送键，就变成「必须先打断才能说话」，那是错的语义。
+
+      为什么只在 `streaming` 时渲染：
+        没在跑的时候没有可停的东西。**渲染了但禁用**比**压根不渲染**更容易骗人
+        （用户会去点它、然后纳闷为什么没反应）。
+    -->
+    {#if streaming}
+      <button class="stop-float" onclick={onStop} title={t().chat.stop}>
+        <!-- 方块用 CSS 画，不用字符 ■ —— 字符在不同字体下大小差很多 -->
+        <span class="stop-sq" aria-hidden="true"></span>
+        <span class="stop-text">{t().chat.stop}</span>
+      </button>
+    {/if}
+
     <!--
       ⭐ 通用 markdown 输入框（三处共用）—— 见 MarkdownInput.svelte 的头部注释。
       聊天这档：`stack`（工具栏在下）+ `send`（Enter 发送、Shift+Enter 换行）。
@@ -146,6 +186,11 @@
     display: flex;
     flex-direction: column;
     overflow: hidden;
+
+    /* STOP 浮条的**唯一高度来源** —— `.stop-float` 的 height 和
+       `.msgs.streaming` 的让位内边距都从这里读，不许各写一个。
+       28 = --fs-meta(11) × 1.6 行高 ≈ 17.6 + --sp-1×2 上下内边距 8 + 边框 2。 */
+    --stop-float-h: 28px;
   }
 
   .chat-head {
@@ -230,6 +275,18 @@
     gap: var(--gap-msgs);
   }
 
+  /* ⚠️ 生成中给浮着的 STOP 让位 —— 否则它压住最后一行字。
+     判据：**浮层遮挡的问题用「给被遮的东西让位」解，不靠挪浮层**（挪走了就不就近了）。
+
+     ⭐ 让位高度**从浮条高度派生**，不写死：
+        写死等于同一个值有两个事实源 —— 哪天浮条变高（换字号 / 加图标），
+        这里不会跟着变，又压住字了，而且**看起来只是「有时候会盖住」**，最难查。 */
+  .msgs.streaming {
+    padding-bottom: calc(
+      var(--sp-msgs) + var(--stop-float-h) + var(--sp-2)
+    );
+  }
+
   .empty {
     color: var(--text-4);
     font-size: var(--fs-body);
@@ -238,11 +295,62 @@
 
   .composer {
     /* ⚠️ 必须 relative —— 输入框的拖拽手柄要绝对定位到这个容器的顶边上
-       （跟 border-top 合为一条线）。去掉这行拖拽手柄会跑飞。 */
+       （跟 border-top 合为一条线）。去掉这行拖拽手柄会跑飞。
+       （STOP 浮条也靠它定位，见 .stop-float） */
     position: relative;
     flex: 0 0 auto;
     padding: 10px 12px 12px;
     border-top: 1px solid var(--border-soft);
+  }
+
+  /* ── STOP 浮条（C′）────────────────────────────────────────────
+     位置：贴在输入框**上沿**，靠右对齐（跟发送键同侧，视线不用横跳）。
+     ⚠️ `bottom: 100%` = 贴到 `.composer` 的上边界之上 ——
+        所以它浮在**聊天区**里，而不是压在输入框内部。
+        `+ 8px` 是跟那条 border-top 留的呼吸。 */
+  .stop-float {
+    position: absolute;
+    right: var(--sp-3);
+    /* 贴在 `.composer` 上边界之上 = 浮在**聊天区**里（不是压在输入框内部） */
+    bottom: calc(100% + var(--sp-2));
+    z-index: 2;
+
+    /* 高度走单一来源（见 `.chat` 的 --stop-float-h）——
+       `.msgs.streaming` 的让位内边距靠它算，改这里两处一起变 */
+    height: var(--stop-float-h);
+    box-sizing: border-box;
+
+    display: inline-flex;
+    align-items: center;
+    /* ⚠️ 间距一律走 `var(--sp-N)` —— 设计稿写的 7px / 5px 是独立 HTML 的自定值，
+       落地时归到最近的阶梯（8 / 4），别把新字面量带进代码
+       （`check:tokens` 会拦住增长，而且这个债会一直涨）。 */
+    gap: var(--sp-2);
+    padding: var(--sp-1) var(--sp-3);
+    border-radius: 99px;
+
+    /* 用 --pane-2（面板内浮起）而不是透明：它浮在消息上，要有底挡住字 */
+    background: var(--pane-2);
+    border: 1px solid var(--accent-line);
+    color: var(--accent);
+    box-shadow: var(--shadow-pop);
+
+    font: inherit;
+    font-size: var(--fs-meta);
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .stop-float:hover {
+    background: var(--accent-soft);
+  }
+
+  .stop-sq {
+    width: 7px;
+    height: 7px;
+    border-radius: 2px;
+    background: currentColor;
+    flex: none;
   }
 
   /* 输入框的样式（高度 / 圆按钮）搬进了 `MarkdownInput.svelte` ——

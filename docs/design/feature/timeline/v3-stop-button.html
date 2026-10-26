@@ -1,0 +1,442 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>STOP 按钮 · 三个方案</title>
+<style>
+  /* ⚠️ 这份稿子**自带**变量表，跟 app.css 是同一组值（逐个对过）。
+     别指望它能共享 —— 设计稿是独立 HTML，改动要靠人工同步。 */
+  :root {
+    --pane: light-dark(#f9f9fb, #14141a);
+    --pane-2: light-dark(#ffffff, #1c1c23);
+    --border-soft: light-dark(#ededf0, #202027);
+    --border: light-dark(#e2e2e7, #232329);
+    --border-strong: light-dark(#d4d4da, #2a2a33);
+    --border-hi: light-dark(#b8b8c2, #3a3a45);
+    --text-1: light-dark(#16161c, #e6e6ec);
+    --text-2: light-dark(#4a4a55, #a5a5b1);
+    --text-3: light-dark(#6b6b75, #8f8f99);
+    --text-5: light-dark(#a8a8b2, #4d4d57);
+    --accent: light-dark(#9c6400, #f5a524);
+    --accent-soft: light-dark(rgba(156,100,0,.12), rgba(245,165,36,.14));
+    --accent-hi: light-dark(rgba(156,100,0,.2), rgba(245,165,36,.18));
+    --accent-line: light-dark(rgba(156,100,0,.45), rgba(245,165,36,.45));
+    --r-pane: 12px;
+    --r-sm: 8px;
+    --sz-round: 26px;
+    --fs-base: 13px;
+    --fs-meta: 11px;
+
+    color-scheme: light dark;
+    --bg-page: light-dark(#f4f4f7, #0e0e12);
+  }
+
+  * { box-sizing: border-box; }
+
+  body {
+    margin: 0;
+    padding: 32px 24px 64px;
+    background: var(--bg-page);
+    color: var(--text-1);
+    font: var(--fs-base)/1.6 -apple-system, "PingFang SC", "Helvetica Neue", sans-serif;
+  }
+
+  .wrap { max-width: 980px; margin: 0 auto; }
+
+  header { margin-bottom: 8px; }
+  h1 { font-size: 19px; margin: 0 0 6px; letter-spacing: -.2px; }
+  .sub { color: var(--text-3); font-size: 12px; margin: 0 0 4px; }
+  .sig {
+    color: var(--text-5); font-size: var(--fs-meta);
+    border-top: 1px solid var(--border); padding-top: 8px; margin-top: 14px;
+  }
+
+  .modes { display: flex; gap: 8px; margin: 18px 0 26px; }
+  .modes button {
+    font: inherit; font-size: 12px; cursor: pointer;
+    padding: 5px 14px; border-radius: 99px;
+    border: 1px solid var(--border); background: var(--pane);
+    color: var(--text-2);
+  }
+  .modes button[aria-pressed="true"] {
+    border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent);
+  }
+
+  .opts { display: grid; gap: 22px; }
+
+  .opt {
+    border: 1px solid var(--border);
+    border-radius: var(--r-pane);
+    background: var(--pane);
+    overflow: hidden;
+  }
+  .opt-head {
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--border-soft);
+    display: flex; align-items: baseline; gap: 10px;
+  }
+  .opt-tag {
+    font-size: 10px; font-weight: 700; letter-spacing: .6px;
+    color: var(--accent); background: var(--accent-soft);
+    border: 1px solid var(--accent-line); border-radius: 4px;
+    padding: 1px 6px; flex: none;
+  }
+  .opt-title { font-size: 13px; font-weight: 600; }
+  .opt-note { font-size: var(--fs-meta); color: var(--text-3); margin-left: auto; }
+
+  .opt-body { padding: 20px 16px; }
+
+  /* ── 假输入框（照抄 ChatPane 的形状，只留需要的部分） ── */
+  .fake-input {
+    border: 1px solid var(--border);
+    border-radius: var(--r-pane);
+    background: var(--pane-2);
+    padding: 10px 8px 8px;
+  }
+  .fake-text {
+    min-height: 22px;
+    padding: 0 6px 6px;
+    color: var(--text-2);
+    font-size: var(--fs-base);
+    display: flex; align-items: center; gap: 4px;
+  }
+  .caret {
+    display: inline-block; width: 1.5px; height: 14px;
+    background: var(--accent); border-radius: 1px;
+    animation: blink 1.1s steps(1) infinite;
+  }
+  @keyframes blink { 50% { opacity: 0; } }
+
+  .fake-tools {
+    display: flex; align-items: center; gap: 8px;
+    padding: 0 2px;
+  }
+  .sp { flex: 1; }
+
+  .rbtn {
+    width: var(--sz-round); height: var(--sz-round);
+    border-radius: 50%;
+    border: 1px solid var(--border);
+    background: var(--pane-2);
+    color: var(--text-3);
+    display: grid; place-items: center;
+    font-size: 14px;
+    flex: none;
+    padding: 0;
+  }
+  .rbtn--send {
+    background: var(--accent-soft);
+    border-color: var(--accent-line);
+    color: var(--accent);
+    font-size: 15px;
+  }
+  .rbtn--stop {
+    background: var(--accent-soft);
+    border-color: var(--accent-line);
+    color: var(--accent);
+  }
+  .rbtn--ghost {
+    opacity: .55;
+  }
+
+  /* STOP 的方块：用 CSS 画，不用字符 —— 字符 ■ 在不同字体下大小差很多 */
+  .sq {
+    width: 8px; height: 8px;
+    border-radius: 2px;
+    background: currentColor;
+  }
+
+  /* ── 方案 B 的两个按钮 ── */
+  .pair { display: flex; gap: 6px; align-items: center; }
+
+  /* ── 方案 C 的浮动 ── */
+  .rel { position: relative; }
+  .float-stop {
+    position: absolute;
+    right: 0; bottom: calc(100% + 8px);
+    display: flex; align-items: center; gap: 6px;
+    padding: 5px 12px 5px 10px;
+    border-radius: 99px;
+    border: 1px solid var(--accent-line);
+    background: var(--pane-2);
+    color: var(--accent);
+    font-size: var(--fs-meta);
+    box-shadow: 0 2px 10px rgb(0 0 0 / .18);
+    white-space: nowrap;
+  }
+  .float-stop .sq { width: 7px; height: 7px; }
+
+  /* ── 说明块 ── */
+  .why {
+    margin-top: 16px;
+    padding: 10px 12px;
+    border-radius: var(--r-sm);
+    background: var(--pane);
+    border: 1px solid var(--border-soft);
+    font-size: var(--fs-meta);
+    color: var(--text-3);
+    line-height: 1.7;
+  }
+  .why b { color: var(--text-2); font-weight: 600; }
+  .why code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 10.5px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    padding: 0 4px; border-radius: 3px;
+  }
+  .good { color: light-dark(#1a7f4b, #4ade80); }
+  .bad  { color: light-dark(#b91c1c, #f87171); }
+
+  .state-label {
+    font-size: 10px; letter-spacing: .4px; font-weight: 600;
+    color: var(--text-5); text-transform: uppercase;
+    margin-bottom: 6px;
+  }
+  .stack { display: grid; gap: 14px; }
+
+  footer {
+    margin-top: 28px; padding-top: 14px;
+    border-top: 1px solid var(--border);
+    font-size: var(--fs-meta); color: var(--text-3);
+  }
+  footer ul { margin: 6px 0 0; padding-left: 18px; }
+  footer li { margin: 3px 0; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header>
+    <h1>STOP 按钮 —— 三个方案</h1>
+    <p class="sub">用户按 STOP 打断当前 turn。协议层已完成（trait / command / 契约 / mock），这里只定<b>按钮长什么样</b>。</p>
+    <p class="sub">前提：前端已经有「生成中」这个态 —— 最后一条 assistant 消息 <code style="font-family:ui-monospace,monospace;font-size:11px;color:var(--accent)">status === "streaming"</code>，不用再调 <code style="font-family:ui-monospace,monospace;font-size:11px;color:var(--accent)">agentIsBusy</code>。</p>
+  </header>
+
+  <div class="modes">
+    <button aria-pressed="true" onclick="setTheme('dark', this)">深色</button>
+    <button aria-pressed="false" onclick="setTheme('light', this)">浅色</button>
+  </div>
+
+  <div class="opts">
+
+    <!-- ═══ A ═══ -->
+    <section class="opt">
+      <div class="opt-head">
+        <span class="opt-tag">A</span>
+        <span class="opt-title">发送键变 STOP</span>
+        <span class="opt-note">ChatGPT / Claude / Copilot 都是这个</span>
+      </div>
+      <div class="opt-body">
+        <div class="stack">
+          <div>
+            <div class="state-label">空闲 —— 发送</div>
+            <div class="fake-input">
+              <div class="fake-text">想说点什么…</div>
+              <div class="fake-tools">
+                <button class="rbtn" disabled>＋</button>
+                <span class="sp"></span>
+                <button class="rbtn rbtn--send">↑</button>
+              </div>
+            </div>
+          </div>
+          <div>
+            <div class="state-label">生成中 —— STOP</div>
+            <div class="fake-input">
+              <div class="fake-text">它正在说，字一个个往上冒<span class="caret"></span></div>
+              <div class="fake-tools">
+                <button class="rbtn rbtn--ghost" disabled>＋</button>
+                <span class="sp"></span>
+                <button class="rbtn rbtn--stop"><span class="sq"></span></button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="why">
+          <b>❌ 已否（煊 2026-10-26）—— 判据是「插嘴」</b><br>
+          我原本倾向它，理由是「位置不跳 / 零新增元素 / 行业惯例」。<b>但那些都是纯视觉的判据，漏了一个功能事实：</b><br>
+          <br>
+          ides-agent 干活时<b>你还能说话</b>（消息进队列，这轮完就听到）。<br>
+          A 让发送键在生成中变成 STOP ⇒ <b>用户必须先打断才能说话</b> —— 把一个本来有的能力挡住了。<br>
+          <br>
+          · <span class="good">位置不跳</span>（这条仍然成立）<br>
+          · <span class="bad">否掉的真实原因</span>：<b>语义错了</b> —— 「停止」和「让人说话」是两件事，不该抢同一个按钮<br>
+          · 教训：<b>「行业惯例」不能当判据</b> —— ChatGPT 那个形态的前提是「生成中不许插嘴」，我们的前提不一样
+        </div>
+      </div>
+    </section>
+
+    <!-- ═══ B ═══ -->
+    <section class="opt">
+      <div class="opt-head">
+        <span class="opt-tag">B</span>
+        <span class="opt-title">两个按钮并排</span>
+        <span class="opt-note">发送键保留，STOP 挨着它</span>
+      </div>
+      <div class="opt-body">
+        <div class="stack">
+          <div>
+            <div class="state-label">空闲 —— 只有发送</div>
+            <div class="fake-input">
+              <div class="fake-text">想说点什么…</div>
+              <div class="fake-tools">
+                <button class="rbtn" disabled>＋</button>
+                <span class="sp"></span>
+                <button class="rbtn rbtn--send">↑</button>
+              </div>
+            </div>
+          </div>
+          <div>
+            <div class="state-label">生成中 —— 发送变灰 + STOP 出现</div>
+            <div class="fake-input">
+              <div class="fake-text">它正在说，字一个个往上冒<span class="caret"></span></div>
+              <div class="fake-tools">
+                <button class="rbtn rbtn--ghost" disabled>＋</button>
+                <span class="sp"></span>
+                <div class="pair">
+                  <button class="rbtn rbtn--ghost" disabled>↑</button>
+                  <button class="rbtn rbtn--stop"><span class="sq"></span></button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="why">
+          <b>它跟 C 的差别只在位置：</b>B 把 STOP 放在发送键<b>右边</b>（同一组），C 放在<b>左边</b>（另一组）<br>
+          · <span class="good">两个动作用时都在</span><br>
+          · <span class="bad">代价</span>：生成中工具栏从 2 个钮变 3 个，<b>发送键会往左跳一下</b> —— 位置不稳定<br>
+          · <span class="bad">代价</span>：一个灰着的「↑」在旁边是噪音（点不了的东西不该占位）
+        </div>
+      </div>
+    </section>
+
+    <!-- ═══ C ═══ -->
+    <section class="opt">
+      <div class="opt-head">
+        <span class="opt-tag">C</span>
+        <span class="opt-title">STOP 独立占位 —— 工具栏左侧</span>
+        <span class="opt-note">❌ 已否（煊 2026-10-26）· 留档</span>
+      </div>
+      <div class="opt-body">
+        <div class="stack">
+          <div>
+            <div class="state-label">空闲 —— 只有 ＋ 和 ↑</div>
+            <div class="fake-input">
+              <div class="fake-text">想说点什么…</div>
+              <div class="fake-tools">
+                <button class="rbtn" disabled>＋</button>
+                <span class="sp"></span>
+                <button class="rbtn rbtn--send">↑</button>
+              </div>
+            </div>
+          </div>
+          <div>
+            <div class="state-label">生成中 —— 左侧多一个 STOP，发送键原地不动</div>
+            <div class="fake-input">
+              <div class="fake-text">它正在说，字一个个往上冒<span class="caret"></span></div>
+              <div class="fake-tools">
+                <button class="rbtn" disabled>＋</button>
+                <button class="rbtn rbtn--stop" title="停止生成"><span class="sq"></span></button>
+                <span class="sp"></span>
+                <button class="rbtn rbtn--send">↑</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="why">
+          <b>⭐ 为什么这个方向对（煊的判据，比我的硬）：</b><br>
+          ides-agent <b>支持插嘴</b> —— 它干活的时候你还能说话（消息进队列，这轮完就听到）。
+          如果 STOP 占了发送键，就变成<b>「只能先打断才能说话」</b>，那是错的语义。<br>
+          ⇒ <b>发送键必须永远在，STOP 必须另占一个位置。</b><br><br>
+
+          <b>这一版改了什么（解掉原方案的两个缺点）：</b><br>
+          · <span class="good">不遮挡内容</span> —— 从「悬浮在输入框上沿（浮层）」改成「工具栏里的方块钮」，
+            不再压住最后一行字<br>
+          · <span class="good">发送键位置完全不跳</span> —— 它一直在右下，STOP 出现在左边<br>
+          · <span class="good">不再是新控件形态</span> —— 跟 ＋ 一样是个圆钮，同一套视觉<br>
+          · <span class="bad">仍要 i18n</span>：`aria-label` / `title` 需要一条文案（「停止生成」）<br><br>
+
+          <b>⚠️ 一个副作用要知道：</b>生成中工具栏从 2 个钮变 3 个，
+          左边的 ＋ 会被挤开一点点（因为它本来在左边缘，STOP 插到它右边）。
+          但 <b>＋ 和 ↑ 都是用户不常盯的钮</b>，且 ↑ 的位置绝对不动 —— 比 B 方案「发送键往左跳」温和得多。
+        </div>
+      </div>
+    </section>
+
+    <!-- ═══ C 原版（留档） ═══ -->
+    <section class="opt">
+      <div class="opt-head">
+        <span class="opt-tag">C′ ⭐</span>
+        <span class="opt-title">悬浮在输入框上沿</span>
+        <span class="opt-note">煊 2026-10-26 定稿</span>
+      </div>
+      <div class="opt-body">
+        <div class="stack">
+          <div>
+            <div class="state-label">生成中 —— 上沿浮一条（会压住上面的字）</div>
+            <div class="rel">
+              <div class="fake-input" style="padding-top:14px">
+                <div class="fake-text">它正在说，字一个个往上冒<span class="caret"></span></div>
+                <div class="fake-tools">
+                  <button class="rbtn rbtn--ghost" disabled>＋</button>
+                  <span class="sp"></span>
+                  <button class="rbtn rbtn--ghost" disabled>↑</button>
+                </div>
+              </div>
+              <div class="float-stop"><span class="sq"></span>停止生成</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="why">
+          <b>⭐⭐ 为什么选它（煊 2026-10-26 的原话）：</b><br>
+          「暂停的是聊天窗<b>里面</b>的工作，浮在聊天里合理。」<br>
+          ⇒ <b>STOP 控制的是一块区域，它就该出现在那块区域上</b>，而不是塞进输入框的工具栏
+          （那里管的是「我要说什么」，不是「那边在干什么」）。<br><br>
+
+          <b>它同时满足三条硬约束：</b><br>
+          · <span class="good">发送键永远在</span> —— 插嘴不被迫先打断（这是 C 系列共同的前提）<br>
+          · <span class="good">位置就近</span> —— 眼睛看着聊天区，停止按钮也在聊天区<br>
+          · <span class="good">不跟输入区抢地方</span> —— 输入框工具栏保持两个钮<br><br>
+
+          <b>⚠️ 我原来指出的「遮挡」问题，解法在这里：</b><br>
+          不是把浮条挪走，而是<b>生成中给聊天区底部留出空间</b>：<br>
+          <code style="font-family:ui-monospace,monospace;font-size:10.5px">.chat-scroll { padding-bottom: 44px }</code>
+          只在 <code style="font-family:ui-monospace,monospace;font-size:10.5px">streaming</code> 时加。<br>
+          ⇒ 浮条照旧浮着，但<b>最后一行字能滚出来</b>，不会被压住。<br><br>
+
+          <b>待定的小事（实现时定，不影响拍板）：</b><br>
+          · 浮条文字：「停止生成」（要 i18n）· 也可以只有方块图标（`aria-label` 兜底）<br>
+          · 要不要挂时长（「已用 32s」）—— 那是另一个需求，**先不混进来**
+        </div>
+      </div>
+    </section>
+
+  </div>
+
+  <footer>
+    <b>三个方案共同的规矩（不论选哪个）：</b>
+    <ul>
+      <li>按了之后 <b>UI 不立刻变成「已停止」</b> —— 只发请求，等 <code style="font-family:ui-monospace,monospace;font-size:10.5px">done</code> 事件才收尾（那期间还可能有增量涌出来）</li>
+      <li>当前没在跑的时候按 ⇒ <b>不算错</b>（正常竞态），但不该让用户按得到 —— 按钮只在 <code style="font-family:ui-monospace,monospace;font-size:10.5px">streaming</code> 时出现</li>
+      <li>被打断之后怎么显示 → 沿用 v2 稿：<span style="color:var(--text-2)">⏹ 你打断了它</span>（中性灰，不带责备感）</li>
+    </ul>
+  </footer>
+
+  <p class="sig">稿：阿呆 · 2026-10-26 · 前三版时间线稿（v1 / v2）之后的交互补稿</p>
+
+</div>
+
+<script>
+  function setTheme(mode, btn) {
+    document.documentElement.dataset.theme = mode;
+    document.querySelectorAll('.modes button').forEach(b => b.setAttribute('aria-pressed', 'false'));
+    btn.setAttribute('aria-pressed', 'true');
+  }
+</script>
+</body>
+</html>

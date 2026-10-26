@@ -33,6 +33,8 @@ struct FakeHost {
     sinks: RefCell<std::collections::HashMap<String, Arc<dyn AgentEventSink>>>,
     /// 有没有 turn 在跑（`is_busy` 的假实现）
     busy: RefCell<std::collections::HashSet<String>>,
+    /// 收到过几次 abort（按 handle 数）—— 用来断言「STOP 真的送到了内核」
+    aborted: RefCell<std::collections::HashMap<String, usize>>,
 }
 
 impl AgentHost for FakeHost {
@@ -108,6 +110,15 @@ impl AgentHost for FakeHost {
 
     fn is_busy(&self, handle: &Self::Handle) -> bool {
         self.busy.borrow().contains(handle)
+    }
+
+    fn abort(&self, handle: &Self::Handle) -> Result<(), HostError> {
+        // 桩也遵守契约：**没有这个 agent 就报错，不假装成功**。
+        if !self.sinks.borrow().contains_key(handle) {
+            return Err(HostError::NoSuchAgent(handle.clone()));
+        }
+        *self.aborted.borrow_mut().entry(handle.clone()).or_insert(0) += 1;
+        Ok(())
     }
 }
 
@@ -473,4 +484,58 @@ fn 契约不预设并发模型() {
         .collect();
     assert!(text.contains("第一句"), "实际: {text}");
     assert!(text.contains("第二句"), "实际: {text}");
+}
+
+// ============ abort（用户按 STOP） ============
+
+/// STOP 必须真的送到内核 —— 不是「前端改个状态就算停了」。
+///
+/// ⚠️ 这条测的是**契约的形状**：`abort` 有没有到达实现。
+/// 真正的「打断之后 turn 怎么收尾」是内核的事，在 `ides-core` 那边测。
+#[test]
+fn abort把停止请求送到内核() {
+    let host = FakeHost::default();
+    let h = host
+        .create(&一份规格(), Arc::new(Collector::default()))
+        .unwrap();
+
+    host.abort(&h).unwrap();
+
+    let n = host.aborted.borrow().get(&h).copied().unwrap_or(0);
+    assert_eq!(n, 1, "内核应该收到一次 abort");
+}
+
+/// **反复按 STOP 不是错误** —— 用户连点几下很正常。
+///
+/// 内核那边重复 abort 就是重复置标志（幂等），不该报错。
+#[test]
+fn 重复abort不报错() {
+    let host = FakeHost::default();
+    let h = host
+        .create(&一份规格(), Arc::new(Collector::default()))
+        .unwrap();
+
+    for _ in 0..3 {
+        host.abort(&h).expect("重复 abort 不该报错");
+    }
+    assert_eq!(*host.aborted.borrow().get(&h).unwrap(), 3);
+}
+
+/// ⭐ **停止一个不存在的 agent 必须报错**（不能假装成功）。
+///
+/// 跟 `is_busy` 刻意不同：
+/// - `is_busy` 问「状态」⇒ 没有 agent 就是「不忙」，兜底是诚实的
+/// - `abort` 是「动作」⇒ 静默成功会让前端以为 STOP 生效了，实际什么都没发生
+///
+/// 判据：**查询可以兜底，动作不能假装。**
+#[test]
+fn abort一个不存在的agent要报错_不能假成功() {
+    let host = FakeHost::default();
+
+    let err = host.abort(&"没这个人".to_string()).unwrap_err();
+
+    match err {
+        HostError::NoSuchAgent(id) => assert_eq!(id, "没这个人"),
+        other => panic!("该报 NoSuchAgent，实际: {other:?}"),
+    }
 }

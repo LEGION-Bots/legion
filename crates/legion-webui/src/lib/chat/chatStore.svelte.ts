@@ -94,6 +94,24 @@ export function createChatStore() {
     void ipc.call("agentSubmitMessage", { agentId, text });
   }
 
+  /**
+   * 用户按 STOP —— **只发请求，不改状态**。
+   *
+   * ⚠️ 改状态是 `done` 事件的事：
+   *    内核在**下一个检查点**才发现这个请求，那期间还可能有增量涌进来。
+   *    这里要是顺手把 `status` 置成 `done`，就会出现「界面说停了，字还在冒」。
+   *
+   * 判据：**状态由事件驱动，不由本地动作驱动。**
+   */
+  function stop() {
+    if (!agentId) {
+      console.error("[chat] stop 被调用但没有 agentId —— 停止请求没有投递");
+      return;
+    }
+    // 当前没在跑时按也算成功（正常竞态），所以不用先查 agentIsBusy
+    void ipc.call("agentAbort", { agentId });
+  }
+
   /** 切换 agent（App 在会话切换时调）。 */
   function setAgent(id: string) {
     agentId = id;
@@ -125,6 +143,7 @@ export function createChatStore() {
     connect,
     disconnect,
     send,
+    stop,
     feed,
     reset,
     load,

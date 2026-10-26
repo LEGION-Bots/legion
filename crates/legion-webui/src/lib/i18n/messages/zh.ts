@@ -93,6 +93,13 @@ export const zh = {
     placeholder: "说点什么…",
     attach: "附件",
     send: "发送",
+    /**
+     * STOP（打断当前这一轮）。
+     *
+     * ⚠️ 措辞用「停止生成」不用「打断」—— 「打断」听着像责备它，
+     *    而用户只是「先放一放」。跟 `reasonAborted`（「你打断了它」）保持一致的中性口吻。
+     */
+    stop: "停止生成",
     noSelection: "未选择伙伴",
     me: "我",
     toolRunning: "运行中…",
