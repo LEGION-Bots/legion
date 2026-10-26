@@ -185,6 +185,15 @@ impl ides_core::event::EventSink for Emitter {
             }
             E::IterStart { turn_id, iter } => {
                 // ⚠️ 同样先记 —— delta / 工具事件靠它标 iter
+                //
+                // ⚠️ **不要据此认为「store 和 send 顺序无关」**（2026-10-26 实测过）：
+                //    把这一行挪到 `send` 之后，测试**仍然绿** ——
+                //    但那只是因为 `send()` 目前只是 `sink.emit()`，**不会同步回调
+                //    `on_content`**。如果哪天 `sink` 换成会同步派发的实现
+                //    （UI 框架里很常见），这个顺序立刻变错。
+                //
+                //    ⇒ 「挪到后面无害」是对**当下实现**的快照，不是契约。
+                //      保持「先记后发」，别拿那次实测当一般结论。
                 self.current_iter.store(iter, Ordering::Relaxed);
                 self.send(LegionEvent::IterStart {
                     turn_id: self.turn_key(turn_id),
