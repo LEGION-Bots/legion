@@ -29,6 +29,8 @@ export type WireDeps = {
   bus: Bus;
   chat: {
     send: (text: string) => void;
+    /** 请求打断当前这一轮（只发请求，状态由 `done` 事件改） */
+    stop: () => void;
     messages: unknown[];
   };
   wb: {
@@ -153,6 +155,11 @@ export function wireEvents(deps: WireDeps): () => void {
       if (source === "workbench") say(t().workbenchEvent.spokeForYou(text));
     }),
   );
+
+  // STOP：用户按了停止 —— **只发请求，不改状态**。
+  // 界面要等 `done` 事件（`endReason: "aborted"`）才收尾，
+  // 理由见 `chat.stop()` 的注释。
+  offs.push(bus.on("chat/stop", () => chat.stop()));
 
   // ============ ⭐ 自下而上的信号（来自 View）============
 

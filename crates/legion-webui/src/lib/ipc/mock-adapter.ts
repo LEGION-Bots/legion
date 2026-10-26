@@ -144,6 +144,16 @@ export const mockHandlers: MockHandlers = {
     await maybeDelay();
     return { busy: false };
   },
+  // ⭐ 快通道里按 STOP 怎么表现：
+  //
+  // **什么都不做，只让「等 done」这件事成立。** 因为真实现也是「立刻返回」——
+  // mock 要是自己把 UI 置成「已停止」，就等于教前端「按返回改状态」，
+  // 那正是真环境里会打架的写法。
+  //
+  // 要看「被打断」的界面长什么样 → 状态墙的 `aborted` 场景（喂帧，不靠这条命令）。
+  agentAbort: async () => {
+    await maybeDelay();
+  },
   // ⚠️ 参数名是 agentId（不是 sessionId）—— 一个 agent 就是一段对话
   //
   // ⚠️ **mock 有假历史、真实现没有** —— 这是**有意的不一致**：

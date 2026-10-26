@@ -224,6 +224,18 @@ impl AgentService {
     pub fn is_busy(&self, handle: &str) -> bool {
         self.host.is_busy(&handle.to_string())
     }
+
+    pub fn abort(&self, handle: &str) -> Result<(), String> {
+        // ⚠️ 打这行是**判据级**的：用户按 STOP 之后，日志里必须有一行证据
+        //    说「请求确实到了内核」。否则将来出现「按了没反应」时，
+        //    分不出是「前端没发」「IPC 断了」还是「内核没理」——
+        //    跟 `ThinkingDelta` 不进日志是同一类坑（看不见 ≠ 没发生）。
+        eprintln!("[agent] abort（agent_id={handle}）");
+        self.host.abort(&handle.to_string()).map_err(|e| {
+            eprintln!("[agent] abort 失败（agent_id={handle}）：{e}");
+            e.to_string()
+        })
+    }
 }
 
 /// agent 服务的**就绪状态** —— 跟 `TodoDb::Ready / Broken` 同一个形状。
@@ -319,6 +331,26 @@ pub fn agent_is_busy(
     Ok(BusyResult {
         busy: svc.is_busy(&agent_id),
     })
+}
+
+/// 用户按 STOP —— 请求打断当前这一轮。
+///
+/// # ⚠️ 返回 `Ok` 不代表「已经停了」
+///
+/// 它只表示「请求送到了内核」。内核在**下一个检查点**才发现，
+/// 然后收尾并 emit `done`（`end_reason = "aborted"`）。
+///
+/// ⇒ **前端必须等 `done` 事件**才把「生成中」转成终态。
+/// 别在这个命令返回后就自己置状态 —— 那期间还可能有增量涌出来，
+/// 会跟真实状态打架。判据：**状态由事件驱动，不由命令的返回驱动。**
+///
+/// # 当前没有 turn 在跑也算成功
+///
+/// 「按了 STOP 但正好已经跑完了」是正常竞态，不是错误。
+#[tauri::command]
+pub fn agent_abort(state: tauri::State<'_, AgentState>, agent_id: String) -> Result<(), String> {
+    let svc = state.get()?;
+    svc.abort(&agent_id)
 }
 
 /// 某个 agent 的聊天记录。

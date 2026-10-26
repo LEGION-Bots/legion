@@ -106,6 +106,7 @@ describe("⭐ 一处记全部（D13 的「没有统一 hook 点」答案）", ()
 function fakes() {
   const said: string[] = [];
   const sent: string[] = [];
+  const stopped: boolean[] = [];
   const calls: string[] = [];
   const bus = createBus();
   const pinned = new Set<string>();
@@ -114,6 +115,7 @@ function fakes() {
     bus,
     chat: {
       send: (text: string) => sent.push(text),
+      stop: () => stopped.push(true),
       messages: [] as unknown[],
     },
     wb: {

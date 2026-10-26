@@ -42,6 +42,16 @@ export type DomainEvent =
   | { type: "workbench/toggle" }
   /** 发一条消息进对话。source 区分「用户打的」和「工作台代说的」 */
   | { type: "chat/send"; text: string; source: "user" | "workbench" }
+  /**
+   * 用户按 STOP —— **请求**打断当前这一轮。
+   *
+   * ⚠️ 这个事件只表示「用户想停」，**不代表已经停了**。
+   * 真正的收尾由 `done` 事件（`endReason: "aborted"`）驱动 ——
+   * 别在 emit 之后自己把界面置成「已停止」（那期间还可能有增量涌出来）。
+   *
+   * 判据：**状态由事件驱动，不由本地动作驱动。**
+   */
+  | { type: "chat/stop" }
 
   // ============ ⭐ 自下而上：来自 View 的信号（**没有目标**）============
   //
@@ -86,6 +96,10 @@ export function describe(e: DomainEvent): Record<string, unknown> {
       return {};
     case "chat/send":
       return { from: e.source, text: e.text.slice(0, 40) };
+    // ⚠️ 没有 payload 也要有一行 —— `switch` 是**穷尽检查**，
+    //    漏一个 case 编译期就红（这是它的价值：加事件时强制你处理日志）。
+    case "chat/stop":
+      return {};
     case "workbench/say":
       return { wb: e.workbenchId, text: e.text.slice(0, 40) };
     case "workbench/context":

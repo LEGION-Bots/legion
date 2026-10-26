@@ -3,6 +3,7 @@ import {
   allParts,
   applyEvent,
   appendUser,
+  isStreaming,
   emptyState,
   hasPart,
   textOf,
@@ -468,5 +469,61 @@ describe("reducer（纯函数状态机）", () => {
     // user 消息没有 parts
     const u: ChatMessage = { kind: "user", id: "u", text: "x" };
     expect(allParts(u)).toEqual([]);
+  });
+});
+
+describe("isStreaming（STOP 按钮出不出现）", () => {
+  const start: AgentStreamEvent = { type: "turnStart", turnId: TID };
+  // 要有 iterStart + delta 才是「真的在生成」（只有 turnStart 还不够）
+  const iter: AgentStreamEvent = { type: "iterStart", turnId: TID, iter: 1 };
+  const delta: AgentStreamEvent = {
+    type: "delta",
+    turnId: TID,
+    iter: 1,
+    text: "说到一半",
+  };
+
+  it("空状态 = 没在生成", () => {
+    expect(isStreaming([])).toBe(false);
+  });
+
+  it("只有用户消息 = 还没开始生成", () => {
+    const s = appendUser(emptyState, "你好", "u1");
+    expect(isStreaming(s.messages)).toBe(false);
+  });
+
+  it("start 之后 = 生成中", () => {
+    const s = run([start, iter, delta]);
+    expect(isStreaming(s.messages)).toBe(true);
+  });
+
+  it("done 之后 = 不在生成", () => {
+    const s = run([start, iter, delta, { type: "done", turnId: TID }]);
+    expect(isStreaming(s.messages)).toBe(false);
+  });
+
+  /**
+   * ⭐⭐ 这条是防回归的**核心**：插嘴之后 STOP 按钮不能消失。
+   *
+   * 如果实现写成 `messages[messages.length-1].kind === "assistant"`，
+   * 插嘴消息追加在最后 ⇒ 判定成「没在生成」⇒ **agent 还在干活、按钮却没了**。
+   * 而这个 bug 的表现是「偶尔点不到 STOP」，最难查。
+   */
+  it("⭐⭐ 生成中插嘴（用户消息追加在最后）—— 仍然算生成中", () => {
+    const s = run([start, iter, delta]);
+    // 用户插嘴：send() 是乐观追加，user 消息排在 assistant 后面
+    const after = appendUser(s, "顺便看下空气质量", "u2");
+
+    // 前提：确实是「user 在最后」这个形状（否则这条测试在验别的东西）
+    expect(after.messages[after.messages.length - 1].kind).toBe("user");
+
+    expect(isStreaming(after.messages)).toBe(true);
+  });
+
+  it("⭐⭐ 插嘴后这一轮跑完 —— 才转成没在生成", () => {
+    const s = run([start, iter, delta]);
+    const after = appendUser(s, "插一句", "u2");
+    const done = applyEvent(after, { type: "done", turnId: TID });
+    expect(isStreaming(done.messages)).toBe(false);
   });
 });

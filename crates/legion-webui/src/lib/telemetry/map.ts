@@ -84,6 +84,13 @@ export function toTelemetry(e: DomainEvent): Mapped | null {
         props: { source: e.source },
       };
 
+    case "chat/stop":
+      // ⚠️ **暂不上报** —— 按 STOP 是有价值的产品信号（模型质量 / 体验），
+      //    但那是**新的一条埋点**，口径（abort 率怎么算、跟 turn 怎么配比）
+      //    得先跟煊定，不能顺手加。
+      //    判据同 `workbench/toggle`：**不上报的原因写在这儿**，别让它看起来像漏了。
+      return null;
+
     // ============ 来自 View 的信号 ============
 
     case "workbench/say":

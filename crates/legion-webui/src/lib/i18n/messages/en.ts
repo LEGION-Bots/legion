@@ -59,6 +59,7 @@ export const en: Messages = {
     placeholder: "Say something…",
     attach: "Attach",
     send: "Send",
+    stop: "Stop generating",
     noSelection: "No partner selected",
     me: "Me",
     toolRunning: "Running…",

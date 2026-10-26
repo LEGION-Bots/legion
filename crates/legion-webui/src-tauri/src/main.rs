@@ -646,6 +646,7 @@ fn main() {
             agent_cmds::agent_submit_message,
             agent_cmds::agent_get_messages,
             agent_cmds::agent_is_busy,
+            agent_cmds::agent_abort,
             list_platform_tools,
             get_account,
             show_doc,
