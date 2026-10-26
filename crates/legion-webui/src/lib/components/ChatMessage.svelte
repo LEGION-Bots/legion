@@ -44,6 +44,11 @@
    * ⚠️ 而且**缺席就不画** —— 历史消息从库里读回来没有这个数，
    *    不给兜底、不算一个猜的（宁可空着）。
    */
+  /**
+   * **turn 总耗时**：`X分X秒` 那套（< 60s 时整块不渲染，见 `showTotal`）。
+   *
+   * ⚠️ 别拿它显示工具耗时 —— 见 `formatToolElapsed`。
+   */
   function formatElapsed(ms: number): string {
     const total = Math.round(ms / 1000);
     const m = Math.floor(total / 60);
@@ -55,6 +60,28 @@
     if (m === 0) return fill(c.elapsedSec, { s });
     if (s === 0) return fill(c.elapsedMin, { m });
     return fill(c.elapsedMinSec, { m, s });
+  }
+
+  /**
+   * **工具耗时**：`180ms` / `1.3s` 那套。
+   *
+   * ⚠️ **为什么不能复用 `formatElapsed`**（2026-10-26 实测踩到）：
+   *
+   * | 谁 | 关心什么 | 合适格式 |
+   * |---|---|---|
+   * | turn 总耗时 | 「这轮跑了多久」 | `X分X秒`（粗粒度，人脑读） |
+   * | 单个工具 | 「这个快不快」 | `180ms` / `1.3s`（毫秒级） |
+   *
+   * 实测症状：工具跑了 0.4 秒，`formatElapsed` 四舍五入成**「0秒」** ——
+   * **一个显示为 0 的真实数据**，用户会以为工具没花时间（或者是假的）。
+   *
+   * 格式照设计稿 `v2-message-timeline.html`：
+   * `< 1s` → `{ms}ms`（整数）· `>= 1s` → `{秒}.{一位}s`
+   * 单位 `ms` / `s` 是国际符号，不翻译（中英文都这么显示）。
+   */
+  function formatToolElapsed(ms: number): string {
+    if (ms < 1000) return `${Math.round(ms)}ms`;
+    return `${(ms / 1000).toFixed(1)}s`;
   }
 
   const showTotal = $derived(
@@ -91,20 +118,52 @@
             <div class="parts">
               {#each it.parts as p, i (i)}
                 {#if p.kind === "tool"}
-                  <div class="tool" data-tool-status={p.status}>
-                    <span class="tool-name">⚙ {p.name}</span>
-                    <code class="tool-args">{p.args}</code>
-                    {#if p.status === "running"}
-                      <span class="tool-running">{t().chat.toolRunning}</span>
-                    {:else if p.status === "error"}
-                      <span class="tool-error">✕ {p.detail || t().chat.toolFailed}</span>
-                    {:else if p.result}
-                      <span class="tool-result">→ {p.result}</span>
-                    {/if}
-                    {#if p.elapsedMs !== undefined}
-                      <span class="tool-elapsed">{formatElapsed(p.elapsedMs)}</span>
-                    {/if}
-                  </div>
+                  <!-- ⭐ 2026-10-26 对齐设计稿 `v2-message-timeline.html`：
+                       原来是**平铺的 div**（args / result 全铺在一行），
+                       设计稿是 `<details>`：**默认折叠**，摘要行
+                       `▶ 名称 args提示 耗时 ✓`，展开才看 args / result 分块。
+
+                       ⚠️ 为什么必须折叠而不是「反正内容不长」：
+                       `read` 一个文件 result 几百行，平铺会把聊天整个冲掉。
+                       设计稿定稿（煊 2026-10-26 过）就是为了挡这个。 -->
+                  <details class="tool" data-tool-status={p.status}>
+                    <summary class="tool-head">
+                      <span class="tool-arrow">▶</span>
+                      <span class="tool-name">{p.name}</span>
+                      {#if p.args}
+                        <span class="tool-args-hint">{p.args}</span>
+                      {/if}
+                      {#if p.elapsedMs !== undefined}
+                        <span class="tool-elapsed">{formatToolElapsed(p.elapsedMs)}</span>
+                      {:else if p.status === "running"}
+                        <span class="tool-elapsed">{t().chat.toolRunning}</span>
+                      {/if}
+                      {#if p.status === "error"}
+                        <span class="tool-state err">✕</span>
+                      {:else if p.status === "running"}
+                        <span class="tool-state running">●</span>
+                      {:else}
+                        <span class="tool-state ok">✓</span>
+                      {/if}
+                    </summary>
+
+                    <div class="tool-body">
+                      {#if p.args}
+                        <div>
+                          <div class="tool-section-label">{t().chat.toolArgs}</div>
+                          <pre class="tool-code">{p.args}</pre>
+                        </div>
+                      {/if}
+                      <div>
+                        <div class="tool-section-label">
+                          {p.status === "error" ? t().chat.toolFailed : t().chat.toolResult}
+                        </div>
+                        <pre class="tool-code" class:is-err={p.status === "error"}>{p.detail ||
+                            p.result ||
+                            (p.status === "running" ? t().chat.toolRunning : "—")}</pre>
+                      </div>
+                    </div>
+                  </details>
                 {:else if p.kind === "thinking"}
                   <details class="thinking" open={!hasText}>
                     <summary class="thinking-head">{t().chat.thinking}</summary>
@@ -264,34 +323,106 @@
     padding-bottom: 0;
   }
 
-  /* 竖线：从节点延伸到下一个 iter。最后一个不画（避免悬空线） */
+  /* 竖线：串起所有 iter 的圆点。
+   *
+   * ⚠️ **线宽和圆点大小都从 `--x-timeline`（中心线）推导**，不各写各的 `left`。
+   *    踩过两次：8px 圆点配 `left:0` 正好对齐（4px=4px），
+   *    改成 6px 后中心变 3px，线还在 4px ⇒ **立刻偏 1px**。
+   *    「碰巧对上」不是对齐，**同源才算对齐**。
+   *
+   * ⭐ 2026-10-26 修「圆点悬空」（煊人肉画红框标出来的）
+   *
+   * 原来是 `top: 15px`（从**自己圆点下方**开始）+ `:last-child { display: none }`。
+   * 后果：跨 iter 时，前一个 iter 的线画到它自己底部，下一个 iter 的圆点在 6px，
+   * **中间 6px 是空的** —— 实测精确复现：每处相邻 iter 缺口 `6.00px`。
+   * 最后一个圆点更惨：它是 `:last-child`，线全禁 ⇒ **完全孤立悬空**。
+   *
+   * 修法（三个选择子，各管一段）：
+   *
+   * | 选择子 | top | bottom | 效果 |
+   * |---|---|---|---|
+   * | 默认 | 0 | 0 | 从顶部贯到底，**穿过自己的圆点**（圆点背景 `--pane` 不透明，遮住中段 ⇒ 看起来挂在线上） |
+   * | `:first-child` | 6px | 0 | 不往上伸（6px = 圆点顶） |
+   * | `:last-child` | 0 | auto + height 8px | **只画到圆点**，不拖尾巴 |
+   *
+   * ⚠️ 设计稿（`v2-message-timeline.html`）里的 CSS **也有同样的 6px 缺口** ——
+   *    稿子是示意，这张图要的是「圆点连成线」这个**意图**，
+   *    缺口是 `top:15px` 这个实现的副作用，不是设计意图。
+   *    ⇒ 实现在这里比稿子更正确；**改稿要开 v3，不能覆盖 v2**（design/README 的规矩）。
+   *
+   * ⚠️ 竖线颜色 `--border-hi` 在深色下约 1.9:1（偏淡）。**那是另一个问题**
+   *    （视觉权重，要人拍板），别和这个缺口混在一起改。
+   */
   .iter::before {
     content: "";
     position: absolute;
-    left: 3.5px;
-    top: 15px;
+    /* 中心线 − 半线宽。`--bw-timeline-line` 改了线会自动跟着居中 */
+    left: calc(var(--x-timeline-line) - var(--bw-timeline-line) / 2);
+    top: 0;
     bottom: 0;
-    width: 1px;
+    width: var(--bw-timeline-line);
     background: var(--border-hi);
   }
 
+  /* 第一个：不往上伸。起点 = 圆点顶（圆点不透明，会遮掉圆点中段） */
+  .iter:first-child::before {
+    top: var(--top-timeline-dot);
+  }
+
+  /* 最后一个：**只画到圆点底部**，不拖尾巴。
+     ⚠️ 不能像原来那样 `display: none` —— 那样最后一个圆点上方就是空的，
+        看起来孤立悬空（正是用户画红框标出来的那一处）。 */
   .iter:last-child::before {
+    top: 0;
+    bottom: auto;
+    height: calc(var(--top-timeline-dot) + var(--sz-timeline-dot));
+  }
+
+  /* ⭐⭐ 只有一个 iter 的 turn：**完全不画线**。
+   *
+   * 上面的 `:first-child` 和 `:last-child` 会**同时命中**同一元素，
+   * 后写的 `:last-child` 赢 ⇒ 线从 0 画到圆点底部，
+   * 于是圆点**上方**露出一小截 6px 的线头（煊截图里那个悬空的短线）。
+   *
+   * ⚠️ 这条必须在两个单数选择子**之后**写，否则被它们覆盖。
+   *    判据：单点时间线本来就不成「线」，画了只会像残留。 */
+  .iter:first-child:last-child::before {
     display: none;
   }
 
   /* 节点圆点 */
+  /* 圆点（iter 节点）
+   *
+   * ⭐ 2026-10-26 修「圆圈和线偏了」（煊人肉看出来的）
+   *
+   * ⚠️ **`* { box-sizing: border-box }` 匹配不到伪元素。**
+   *    实测：真实元素 `border-box`，`::before` / `::after` 都是 **`content-box`**。
+   *    （`*` 只匹配元素，伪元素走自己的初始值。）
+   *
+   *    后果：`width: 8px` + `border: 1.5px` ⇒ 实际外径 **11px**，
+   *    而 `left: 0` ⇒ 中心在 **5.5px**；竖线中心在 **4px**
+   *    ⇒ **圆圈比线偏右 1.5px**，肉眼可见的「没挂住」。
+   *
+   *    修法：**在伪元素上显式写 `box-sizing: border-box`**，
+   *    让它和 `*` 覆盖的元素同一套盒模型 —— 8px 就是外径，中心 4px，跟线对齐。
+   *
+   *    ⇒ 判据：**任何依赖「尺寸 = 外径」的伪元素，都必须自己写 `box-sizing`。**
+   *      这条踩过一次，别在别的伪元素上再踩。
+   */
   .iter::after {
     content: "";
     position: absolute;
-    left: 0;
-    top: 6px;
-    width: 8px;
-    height: 8px;
+    /* 中心线 − 半个圆点 ⇒ 圆心落在线上（改大小也不会偏） */
+    left: calc(var(--x-timeline-line) - var(--sz-timeline-dot) / 2);
+    top: var(--top-timeline-dot);
+    box-sizing: border-box;
+    width: var(--sz-timeline-dot);
+    height: var(--sz-timeline-dot);
     border-radius: 50%;
     /* ⚠️ 必须是**面板底色**（不是 transparent）—— 否则竖线会从圆点中间穿过去，
        看起来像「线穿圆圈」而不是「圆点盖住线」。token 名是 --pane，不是 --pane-1。 */
     background: var(--pane);
-    border: 1.5px solid var(--border-hi);
+    border: var(--bw-timeline-dot) solid var(--border-hi);
   }
 
   .iter.is-active::after {
@@ -374,43 +505,81 @@
     overflow-y: auto;
   }
 
-  /* ---- 工具块 ---- */
+  /* ---- 工具块 ----
+   *
+   * ⭐ 一律照 `docs/design/feature/timeline/v2-message-timeline.html`
+   *    （煊 2026-10-26 过定稿）。逐条对过，别自己发明：
+   *
+   * | 设计稿 | 这里 |
+   * |---|---|
+   * | `<details class="tool">` | 同（**默认折叠**） |
+   * | summary 一行：`▶ 名称 args提示 耗时 ✓` | 同 |
+   * | `.tool-args-hint` max-width 40% 省略号 | 同 |
+   * | `.tool-elapsed` `margin-left:auto` (右对齐) | 同 |
+   * | `.tool-body` 展开后 args / result 分两块 | 同 |
+   * | `.tool-code` 等宽 + max-height 120 滚动 | 同 |
+   *
+   * ⚠️ 原来是**平铺 div**（args/result 铺在一行）—— 那是没照稿子写的。
+   *    症状在 `read` 大文件时最明显：result 几百行，把聊天整个冲掉。
+   */
   .tool {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    align-items: baseline;
-    padding: 5px 8px;
-    background: var(--accent-soft);
     border: 1px dashed var(--accent-line);
     border-radius: var(--r-sm);
+    background: var(--accent-soft);
+    overflow: hidden;
     font-size: var(--fs-meta);
-    line-height: var(--lh-tight);
+  }
+
+  .tool-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 9px;
+    cursor: pointer;
+    list-style: none;
+    user-select: none;
+    color: var(--accent);
+    transition: background 0.1s;
+  }
+
+  /* 去掉浏览器默认的三角 —— 用自己那个 ▶（这样能跟着 [open] 转） */
+  .tool-head::-webkit-details-marker {
+    display: none;
+  }
+
+  .tool-head:hover {
+    background: var(--accent-hi);
+  }
+
+  .tool-arrow {
+    font-size: var(--fs-label);
+    color: var(--accent);
+    opacity: 0.7;
+    flex-shrink: 0;
+    transition: transform 0.15s;
+  }
+
+  .tool[open] .tool-arrow {
+    transform: rotate(90deg);
   }
 
   .tool-name {
-    color: var(--accent);
-    font-weight: var(--fw-medium);
-  }
-
-  .tool-args {
-    color: var(--text-3);
+    color: var(--text-2);
     font-family: var(--font-mono);
     font-size: var(--fs-meta);
+    flex-shrink: 0;
   }
 
-  .tool-result {
-    color: var(--ok);
+  /* args 提示：**必须截断**。参数可能很长（一个 patch 就上千字），
+     让它撑开摘要行会把耗时和状态挤出可视区。 */
+  .tool-args-hint {
     font-family: var(--font-mono);
-    font-size: var(--fs-meta);
-  }
-
-  .tool-running {
-    color: var(--text-4);
-  }
-
-  .tool-error {
-    color: var(--danger);
+    font-size: var(--fs-label);
+    color: var(--text-5);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 40%;
   }
 
   /* ⭐ 耗时：右对齐。真实数据（上游 elapsed_ms），演慢可以，编数不行 */
@@ -418,7 +587,63 @@
     margin-left: auto;
     color: var(--text-4);
     font-family: var(--font-mono);
+    font-size: var(--fs-label);
     font-variant-numeric: tabular-nums;
+    flex-shrink: 0;
+  }
+
+  .tool-state {
+    font-size: var(--fs-label);
+    flex-shrink: 0;
+  }
+
+  .tool-state.ok {
+    color: var(--ok);
+  }
+
+  .tool-state.err {
+    color: var(--danger);
+  }
+
+  .tool-state.running {
+    color: var(--accent);
+  }
+
+  .tool-body {
+    border-top: 1px dashed var(--border-soft);
+    padding: var(--sp-2) var(--sp-3) var(--sp-2);
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+  }
+
+  .tool-section-label {
+    font-size: var(--fs-label);
+    color: var(--text-5);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    margin-bottom: var(--sp-1);
+  }
+
+  .tool-code {
+    margin: 0;
+    background: var(--tool-bg);
+    border-radius: 3px;
+    padding: var(--sp-1) var(--sp-2);
+    font-family: var(--font-mono);
+    font-size: var(--fs-label);
+    line-height: var(--lh-tight);
+    color: var(--text-3);
+    white-space: pre-wrap;
+    word-break: break-word;
+    /* ⭐ 上限 120px + 滚动：result 可能是几 MB，
+       不设上限会让一个工具块占满整屏，聊天就没法看了 */
+    max-height: 120px;
+    overflow: auto;
+  }
+
+  .tool-code.is-err {
+    color: var(--danger);
   }
 
   /* ---- iter 结束原因（Normal 不出现） ---- */
