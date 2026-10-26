@@ -1,10 +1,13 @@
 import type {
   AgentStreamEvent,
+  AssistantTurn,
   ChatMessage,
+  Iter,
   MessagePart,
   TextPart,
   ThinkingPart,
   ToolPart,
+  UserMessage,
 } from "$lib/ipc";
 
 /**
@@ -14,11 +17,20 @@ import type {
  * runes 是「怎么让 UI 响应」，不该混进「收到事件后状态怎么变」。
  * 上层的 store（chatStore.svelte.ts）只负责把这里的返回值接到 $state 上。
  *
- * ⚠️ 消息类型（ChatMessage / MessagePart）定义在**契约**里（$lib/ipc/contract.ts）——
+ * ⚠️ 消息类型定义在**契约**里（`$lib/ipc/contract.ts`）——
  * 因为它是前后端共享的形状，契约是单一事实源。这里只 re-export 方便使用。
  */
 
-export type { ChatMessage, MessagePart, TextPart, ThinkingPart, ToolPart } from "$lib/ipc";
+export type {
+  AssistantTurn,
+  ChatMessage,
+  Iter,
+  MessagePart,
+  TextPart,
+  ThinkingPart,
+  ToolPart,
+  UserMessage,
+} from "$lib/ipc";
 
 export type ChatState = {
   messages: ChatMessage[];
@@ -28,17 +40,8 @@ export const emptyState: ChatState = { messages: [] };
 
 /** 追加一条用户消息（本地乐观插入，不等后端） */
 export function appendUser(state: ChatState, text: string, id: string): ChatState {
-  return {
-    messages: [
-      ...state.messages,
-      {
-        id,
-        role: "user",
-        parts: [{ kind: "text", text, status: "done" }],
-        status: "done",
-      },
-    ],
-  };
+  const msg: UserMessage = { kind: "user", id, text };
+  return { messages: [...state.messages, msg] };
 }
 
 /**
@@ -49,31 +52,45 @@ export function appendUser(state: ChatState, text: string, id: string): ChatStat
  */
 export function applyEvent(state: ChatState, e: AgentStreamEvent): ChatState {
   switch (e.type) {
-    case "start":
+    case "turn_start":
       return {
         messages: [
           ...state.messages,
-          { id: e.messageId, role: "assistant", parts: [], status: "streaming" },
+          {
+            kind: "assistant",
+            id: e.turnId,
+            iters: [],
+            status: "streaming",
+          },
         ],
       };
 
+    case "iter_start":
+      return mapTurn(state, e.turnId, (t) => ({
+        ...t,
+        // ⚠️ 用**上游给的 iter 编号**，不是 `iters.length + 1`。
+        //    自己数会在「某个 iter 没产生任何 part 被跳过」时错位，
+        //    而编号一旦和 upsteam 对不上，排查时就分不清是哪一轮。
+        iters: [...t.iters, { index: e.iter, parts: [] }],
+      }));
+
     case "delta":
-      return mapMessage(state, e.messageId, (m) => ({
-        ...m,
-        parts: appendDelta(m.parts, "text", e.text),
+      return mapIter(state, e.turnId, e.iter, (it) => ({
+        ...it,
+        parts: appendDelta(it.parts, "text", e.text),
       }));
 
     case "thinking_delta":
-      return mapMessage(state, e.messageId, (m) => ({
-        ...m,
-        parts: appendDelta(m.parts, "thinking", e.text),
+      return mapIter(state, e.turnId, e.iter, (it) => ({
+        ...it,
+        parts: appendDelta(it.parts, "thinking", e.text),
       }));
 
     case "tool_call":
-      return mapMessage(state, e.messageId, (m) => ({
-        ...m,
+      return mapIter(state, e.turnId, e.iter, (it) => ({
+        ...it,
         parts: [
-          ...m.parts,
+          ...it.parts,
           {
             kind: "tool" as const,
             callId: e.callId,
@@ -85,40 +102,62 @@ export function applyEvent(state: ChatState, e: AgentStreamEvent): ChatState {
       }));
 
     case "tool_result":
-      return mapMessage(state, e.messageId, (m) => ({
-        ...m,
+      return mapTurn(state, e.turnId, (t) => ({
+        ...t,
         // ⚠️ **按 callId 精确定位，不能按 name** —— 同名工具会并发。
         // 曾经写成 `map(t => t.name === e.name && t.status === "running")`：
         // 两个 read_file 并发时，前一个的结果会写进**所有**同名项（污染全部），
         // 后一个结果到达时全都已 done ⇒ 不匹配 ⇒ 直接丢弃。
-        parts: m.parts.map((p) =>
-          p.kind === "tool" && p.callId === e.callId
-            ? {
-                ...p,
-                result: e.result,
-                // `ok = false` = 执行失败 / 未知工具 / 被用户中断 —— 三种都不是「成功」
-                status: e.ok ? ("done" as const) : ("error" as const),
-                detail: e.detail || undefined,
-                // ⭐ 真耗时，叙事化呈现在 C 阶段会用它（演慢可以，编数不行）
-                elapsedMs: e.elapsedMs,
-              }
-            : p,
-        ),
+        //
+        // 也不按 `e.iter` 定位：工具可能跨 iter 返回吗？不会，但**按 callId 找是
+        // 唯一不依赖「事件顺序」的定位方式**，而事件到达顺序上游不保证
+        // （并发工具的 ToolStart 明确说「到达顺序不保证」）。
+        iters: t.iters.map((it) => ({
+          ...it,
+          parts: it.parts.map((p) =>
+            p.kind === "tool" && p.callId === e.callId
+              ? {
+                  ...p,
+                  result: e.result,
+                  // `ok = false` = 执行失败 / 未知工具 / 被用户中断 —— 三种都不是「成功」
+                  status: e.ok ? ("done" as const) : ("error" as const),
+                  detail: e.detail || undefined,
+                  // ⭐ 真耗时，叙事化呈现要用（演慢可以，编数不行）
+                  elapsedMs: e.elapsedMs,
+                }
+              : p,
+          ),
+        })),
+      }));
+
+    case "iter_done":
+      // ⚠️ 这里**不做任何删减**，只记 ending reason。
+      //    `hasMessage === false` 的含义是「上游没产出一条 assistant 消息」，
+      //    但这次迭代里**可能已经有 thinking part 了** —— 那是内容，不能丢。
+      //    「整个 iter 空 ⇒ 不渲染圆点」是**渲染层**的决定（结构上保留真实事件）。
+      //    （上游对本字段的注释也明确：`has_message=true` 但正文为空时不能删，
+      //      那是「只有思维链」，删了用户什么都看不见。）
+      return mapIter(state, e.turnId, e.iter, (it) => ({
+        ...it,
+        // 正常结束 = `endReason` 不出现（不显示任何提示）
+        endReason: e.endReason,
       }));
 
     case "done":
-      return mapMessage(state, e.messageId, (m) => ({
-        ...m,
-        // ⚠️ **收口所有还在流的 part**：消息定稿了，里面每一段都得定稿。
-        // 漏掉的话 text part 会永远停在 streaming ⇒ 光标一直闪（哪怕消息早结束了）。
-        parts: m.parts.map(closePart),
+      return mapTurn(state, e.turnId, (t) => ({
+        ...t,
+        // ⚠️ **收口所有还在流的 part**：这一轮定稿了，里面每一段都得定稿。
+        // 漏掉的话 text part 会永远停在 streaming ⇒ 光标一直闪（哪怕早结束了）。
+        iters: t.iters.map((it) => ({ ...it, parts: it.parts.map(closePart) })),
         status: "done" as const,
+        // 掐表的一方给的耗时。缺席（历史消息）= 不显示，不做兜底。
+        elapsedMs: e.elapsedMs,
       }));
 
     case "error":
-      return mapMessage(state, e.messageId, (m) => ({
-        ...m,
-        parts: m.parts.map(closePart),
+      return mapTurn(state, e.turnId, (t) => ({
+        ...t,
+        iters: t.iters.map((it) => ({ ...it, parts: it.parts.map(closePart) })),
         status: "error" as const,
         error: e.detail,
       }));
@@ -167,18 +206,48 @@ function closePart(p: MessagePart): MessagePart {
  * 用途：复制消息、调试面板、搜索；**渲染不要用它**（那会丢掉 tool / thinking）。
  */
 export function textOf(message: ChatMessage): string {
-  return message.parts
-    .filter((p): p is TextPart => p.kind === "text")
-    .map((p) => p.text)
-    .join("");
+  if (message.kind === "user") return message.text;
+  return message.iters.flatMap((it) => it.parts).filter(isText).map((p) => p.text).join("");
 }
 
-function mapMessage(
+function isText(p: MessagePart): p is TextPart {
+  return p.kind === "text";
+}
+
+/** 这条消息里是否存在这种 kind 的 part（渲染层决定 thinking 默认展开/折叠用） */
+export function hasPart(message: ChatMessage, kind: MessagePart["kind"]): boolean {
+  if (message.kind === "user") return false;
+  return message.iters.some((it) => it.parts.some((p) => p.kind === kind));
+}
+
+/**
+ * 消息里所有 part 的扁平视图（**渲染不要用它**）。
+ * 用途：调试面板回显、测试断言「整条消息的 part 顺序」。
+ */
+export function allParts(message: ChatMessage): MessagePart[] {
+  return message.kind === "user" ? [] : message.iters.flatMap((it) => it.parts);
+}
+
+function mapTurn(
   state: ChatState,
   id: string,
-  fn: (m: ChatMessage) => ChatMessage,
+  fn: (t: AssistantTurn) => AssistantTurn,
 ): ChatState {
   return {
-    messages: state.messages.map((m) => (m.id === id ? fn(m) : m)),
+    messages: state.messages.map((m) =>
+      m.kind === "assistant" && m.id === id ? fn(m) : m,
+    ),
   };
+}
+
+function mapIter(
+  state: ChatState,
+  turnId: string,
+  iter: number,
+  fn: (it: Iter) => Iter,
+): ChatState {
+  return mapTurn(state, turnId, (t) => ({
+    ...t,
+    iters: t.iters.map((it) => (it.index === iter ? fn(it) : it)),
+  }));
 }

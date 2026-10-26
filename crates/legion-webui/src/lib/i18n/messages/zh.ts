@@ -100,6 +100,19 @@ export const zh = {
     toolFailed: "失败",
     /** 思维链块的标题 */
     thinking: "思考",
+    /** turn 总耗时脚注的前缀（≥60s 才显示） */
+    totalElapsed: "总耗时",
+    /* ⚠️ 时间单位也是**文案**，不能拼在代码里 —— 语序由文案表决定，
+       否则加一门语言就要去改格式化函数（i18n 闸门抓到过） */
+    elapsedSec: "{s}秒",
+    elapsedMin: "{m}分",
+    elapsedMinSec: "{m}分{s}秒",
+    /** IterDone.reason —— Aborted：用户主动打断。中性措辞，不带责备感 */
+    reasonAborted: "⏹ 你打断了它",
+    /** ⚠️ MaxIterations **必须显式**：否则用户以为它还在想，其实已经放弃了 */
+    reasonMaxIterations: "⚠ 迭代到上限，已停止 —— 它不会自己继续了",
+    /** IterDone.reason —— Failed */
+    reasonFailed: "✕ 这一轮失败了",
     /** 聊天头右边那两个按钮 */
     more: "更多",
     collapseWorkbench: "收起工作台栏",

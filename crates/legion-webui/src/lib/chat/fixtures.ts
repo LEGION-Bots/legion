@@ -21,22 +21,25 @@ export type Scene = {
   frames: AgentStreamEvent[];
 };
 
-const MID = "m-fixture";
+/** turn id（= 上游 turn_id 的字符串形式） */
+const TID = "turn-1";
 
-/** 辅助：把一段文本切成逐帧吐字（模拟 token 流） */
-export function spell(text: string): AgentStreamEvent[] {
+/** 辅助：把一段文本切成逐帧吐字（模拟 token 流），落在第 `iter` 次迭代 */
+export function spell(text: string, iter = 1): AgentStreamEvent[] {
   return [...text].map((ch) => ({
     type: "delta" as const,
-    messageId: MID,
+    turnId: TID,
+    iter,
     text: ch,
   }));
 }
 
 /** 同上，但是思维链（`thinking_delta`）—— 两个变体刻意分开，见契约注释 */
-export function spellThinking(text: string): AgentStreamEvent[] {
+export function spellThinking(text: string, iter = 1): AgentStreamEvent[] {
   return [...text].map((ch) => ({
     type: "thinking_delta" as const,
-    messageId: MID,
+    turnId: TID,
+    iter,
     text: ch,
   }));
 }
@@ -46,21 +49,25 @@ export const scenes: Record<string, Scene> = {
     label: "普通对话",
     userText: "你好",
     frames: [
-      { type: "start", messageId: MID },
+      { type: "turn_start", turnId: TID },
+      { type: "iter_start", turnId: TID, iter: 1 },
       ...spell("你好，我是 legion。"),
-      { type: "done", messageId: MID },
+      { type: "iter_done", turnId: TID, iter: 1, hasMessage: true },
+      { type: "done", turnId: TID, elapsedMs: 3200 },
     ],
   },
 
   long: {
     label: "超长文本",
-    userText: "讲个长的",
+    userText: "讲个长点的",
     frames: [
-      { type: "start", messageId: MID },
+      { type: "turn_start", turnId: TID },
+      { type: "iter_start", turnId: TID, iter: 1 },
       ...spell(
-        "这是一段用来测试换行、滚动和容器撑开行为的长文本。".repeat(6),
+        "legion 是一个平台层，它和 ides 的关系不是「fork」，而是「下游」。".repeat(3),
       ),
-      { type: "done", messageId: MID },
+      { type: "iter_done", turnId: TID, iter: 1, hasMessage: true },
+      { type: "done", turnId: TID, elapsedMs: 8600 },
     ],
   },
 
@@ -68,18 +75,21 @@ export const scenes: Record<string, Scene> = {
     label: "工具调用",
     userText: "查一下天气",
     frames: [
-      { type: "start", messageId: MID },
+      { type: "turn_start", turnId: TID },
+      { type: "iter_start", turnId: TID, iter: 1 },
       ...spell("我先查一下。"),
       {
         type: "tool_call",
-        messageId: MID,
+        turnId: TID,
+        iter: 1,
         callId: "call_1",
         name: "web_search",
         args: '{"q":"北京天气"}',
       },
       {
         type: "tool_result",
-        messageId: MID,
+        turnId: TID,
+        iter: 1,
         callId: "call_1",
         name: "web_search",
         result: "晴，18°C",
@@ -87,7 +97,8 @@ export const scenes: Record<string, Scene> = {
         elapsedMs: 842,
       },
       ...spell(" 今天北京晴，18 度。"),
-      { type: "done", messageId: MID },
+      { type: "iter_done", turnId: TID, iter: 1, hasMessage: true },
+      { type: "done", turnId: TID, elapsedMs: 2140 },
     ],
   },
 
@@ -108,35 +119,40 @@ export const scenes: Record<string, Scene> = {
     label: "交错：正文 / 工具 / 正文",
     userText: "看看这个 bug 是怎么来的",
     frames: [
-      { type: "start", messageId: MID },
+      { type: "turn_start", turnId: TID },
+      { type: "iter_start", turnId: TID, iter: 1 },
       ...spell("我先看一眼代码。"),
       {
         type: "tool_call",
-        messageId: MID,
+        turnId: TID,
+        iter: 1,
         callId: "call_read",
         name: "read",
         args: '{"path":"src/lib/chat/reducer.ts","offset":40,"limit":20}',
       },
       {
         type: "tool_result",
-        messageId: MID,
+        turnId: TID,
+        iter: 1,
         callId: "call_read",
         name: "read",
         result: "  40→  const last = parts[parts.length - 1];\n  41→  if (last && …",
         ok: true,
         elapsedMs: 180,
       },
-      ...spell("找到了 —— 判据里少了 `status === \"streaming\"`。"),
+      ...spell('找到了 —— 判据里少了 `status === "streaming"`。'),
       {
         type: "tool_call",
-        messageId: MID,
+        turnId: TID,
+        iter: 1,
         callId: "call_bash",
         name: "bash",
         args: '{"command":"npm test -- reducer"}',
       },
       {
         type: "tool_result",
-        messageId: MID,
+        turnId: TID,
+        iter: 1,
         callId: "call_bash",
         name: "bash",
         result: "✓ 12 passed (1.2s)",
@@ -144,7 +160,84 @@ export const scenes: Record<string, Scene> = {
         elapsedMs: 1284,
       },
       ...spell("修好了，测试全绿。"),
-      { type: "done", messageId: MID },
+      { type: "iter_done", turnId: TID, iter: 1, hasMessage: true },
+      { type: "done", turnId: TID, elapsedMs: 5400 },
+    ],
+  },
+
+  /**
+   * ⭐⭐ **多 iter 场景** —— 时间线竖线 + 圆点存在的理由。
+   *
+   * 上游 `iter = 一次 LLM 调用 + 它要求的工具全部跑完`。
+   * 3 个 iter = 模型想了三轮、中间调了两次工具。
+   *
+   * 这个场景**画不出来**就是 ① 没做完 —— 一个 turn 压成一个消息时，
+   * 三个 iter 会被压成一条平铺的 parts，圆点数不出来。
+   */
+  multiIter: {
+    label: "多迭代（3 个 iter）",
+    userText: "帮我看下工具并发会不会串结果",
+    frames: [
+      { type: "turn_start", turnId: TID },
+
+      // ── iter 1：想一下 → 读文件 → 说一句 ──
+      { type: "iter_start", turnId: TID, iter: 1 },
+      ...spellThinking("先找 reducer 里怎么配对 tool_result 的。", 1),
+      {
+        type: "tool_call",
+        turnId: TID,
+        iter: 1,
+        callId: "c1",
+        name: "read_file",
+        args: '{"p":"reducer.ts"}',
+      },
+      {
+        type: "tool_result",
+        turnId: TID,
+        iter: 1,
+        callId: "c1",
+        name: "read_file",
+        result: "61: parts: [...it.parts, { kind: 'tool', ... }]",
+        ok: true,
+        elapsedMs: 180,
+      },
+      ...spell("先看一下 reducer.ts 里工具结果是怎么配对的。", 1),
+      { type: "iter_done", turnId: TID, iter: 1, hasMessage: true },
+
+      // ── iter 2：再想 → grep → 下结论 ──
+      { type: "iter_start", turnId: TID, iter: 2 },
+      ...spellThinking("确认了：用的不是 find，是按 callId 匹配。", 2),
+      {
+        type: "tool_call",
+        turnId: TID,
+        iter: 2,
+        callId: "c2",
+        name: "grep",
+        args: '{"q":"callId","p":"src/"}',
+      },
+      {
+        type: "tool_result",
+        turnId: TID,
+        iter: 2,
+        callId: "c2",
+        name: "grep",
+        result: "3 处命中",
+        ok: true,
+        elapsedMs: 63,
+      },
+      ...spell("确认没串：按 callId 精确定位，同名工具并发也不会互相污染。", 2),
+      { type: "iter_done", turnId: TID, iter: 2, hasMessage: true },
+
+      // ── iter 3：只有思考、没有正文（Normal）—— 「碰到空不显示」 ──
+      { type: "iter_start", turnId: TID, iter: 3 },
+      ...spellThinking(
+        "那我应该把 callId 加进 key…… 不过他没问这个，别多嘴。",
+        3,
+      ),
+      { type: "iter_done", turnId: TID, iter: 3, hasMessage: true },
+
+      // 4分38秒 ⇒ 考试 turn 总耗时脚注会显示
+      { type: "done", turnId: TID, elapsedMs: 278000 },
     ],
   },
 
@@ -159,10 +252,51 @@ export const scenes: Record<string, Scene> = {
     label: "只有思考，没吐正文",
     userText: "你觉得呢",
     frames: [
-      { type: "start", messageId: MID },
+      { type: "turn_start", turnId: TID },
+      { type: "iter_start", turnId: TID, iter: 1 },
       ...spellThinking("嗯……他问的是「我觉得」，不是在问事实。"),
       ...spellThinking("这种问题给一堆分析反而像在躲。简短点。"),
-      { type: "done", messageId: MID },
+      { type: "iter_done", turnId: TID, iter: 1, hasMessage: true },
+      { type: "done", turnId: TID, elapsedMs: 4100 },
+    ],
+  },
+
+  /**
+   * 三种非正常结束（`IterDone.reason`）。
+   * ⚠️ `maxIterations` 那档**必须显式提示** —— 否则用户以为它还在想，其实已经放弃了。
+   */
+  aborted: {
+    label: "被打断",
+    userText: "算了别跑了",
+    frames: [
+      { type: "turn_start", turnId: TID },
+      { type: "iter_start", turnId: TID, iter: 1 },
+      ...spellThinking("那我应该把 callId 加上……"),
+      { type: "iter_done", turnId: TID, iter: 1, hasMessage: true, endReason: "aborted" },
+      { type: "done", turnId: TID, elapsedMs: 15000 },
+    ],
+  },
+
+  maxIterations: {
+    label: "迭代到上限",
+    userText: "把那个循环调通",
+    frames: [
+      { type: "turn_start", turnId: TID },
+      { type: "iter_start", turnId: TID, iter: 1 },
+      ...spell("再试一次。", 1),
+      { type: "iter_done", turnId: TID, iter: 1, hasMessage: true },
+      { type: "iter_start", turnId: TID, iter: 2 },
+      // ⚠️ 必须显式传 iter=2 —— 忘了传就落到 iter 1，
+      //    而 iter 2 会变成空 iter 被渲染层过滤掉，于是「迭代到上限」这格什么都看不见
+      ...spell("还是不行，换个写法。", 2),
+      {
+        type: "iter_done",
+        turnId: TID,
+        iter: 2,
+        hasMessage: true,
+        endReason: "max_iterations",
+      },
+      { type: "done", turnId: TID, elapsedMs: 278000 },
     ],
   },
 
@@ -170,9 +304,10 @@ export const scenes: Record<string, Scene> = {
     label: "报错",
     userText: "触发个错误",
     frames: [
-      { type: "start", messageId: MID },
-      ...spell("正在处理"),
-      { type: "error", messageId: MID, detail: "模型返回 429：请求过于频繁" },
+      { type: "turn_start", turnId: TID },
+      { type: "iter_start", turnId: TID, iter: 1 },
+      ...spell("好的，我这就"),
+      { type: "error", turnId: TID, detail: "模型调用失败：429 Too Many Requests" },
     ],
   },
 };
