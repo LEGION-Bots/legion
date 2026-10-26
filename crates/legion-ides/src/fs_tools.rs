@@ -29,6 +29,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use ides_core::tool::{Tool, ToolSpec};
 use serde_json::{json, Value};
+use tokio::io::AsyncReadExt;
 
 use crate::tools::platform_spec;
 
@@ -430,7 +431,7 @@ impl Tool for BashTool {
         #[cfg(unix)]
         cmd.process_group(0); // 独立进程组 ⇒ 能整组杀
 
-        let child = match cmd.spawn() {
+        let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => {
                 return Ok(err_envelope(
@@ -440,26 +441,82 @@ impl Tool for BashTool {
                 ))
             }
         };
-        // 先记下 pid —— `wait_with_output()` 会消费 child，之后就拿不到了
+        // 先记下 pid —— 后面 killpg 要用
         let pid = child.id();
 
-        let out = match tokio::time::timeout(
-            Duration::from_secs(timeout_secs),
-            child.wait_with_output(),
-        )
-        .await
-        {
-            Ok(Ok(o)) => o,
+        // ⚠️⚠️ **不能用 `wait_with_output()`**（2026-10-26 CI 抓到的真 bug）
+        //
+        // 它**消费** `child`。超时的时候，future 被 drop ⇒ `child` 被 drop
+        // ⇒ `kill_on_drop(true)` 先把 `sh` 杀了**并回收 pid** ⇒ 等轮到
+        // `killpg(-pid)` 时，那个进程组已经失效了。
+        //
+        // 在 macOS 上碰巧赶上了（时序不同），**Linux CI 上没赶上** ——
+        // 测试直接报「孙进程还活着」。
+        //
+        // ⇒ 改用 `child.wait()`（借 `&mut self`，**不消费**），
+        //   这样 killpg 执行时 child 仍然活着，进程组一定有效。
+        //
+        // 代价：输出管道要**并发读**，否则子进程写满管道缓冲会卡死。
+        let mut stdout_pipe = child.stdout.take();
+        let mut stderr_pipe = child.stderr.take();
+
+        let read_out = tokio::spawn(async move {
+            let mut buf = Vec::new();
+            if let Some(p) = stdout_pipe.as_mut() {
+                let _ = p.read_to_end(&mut buf).await;
+            }
+            buf
+        });
+        let read_err = tokio::spawn(async move {
+            let mut buf = Vec::new();
+            if let Some(p) = stderr_pipe.as_mut() {
+                let _ = p.read_to_end(&mut buf).await;
+            }
+            buf
+        });
+
+        let wait = tokio::time::timeout(Duration::from_secs(timeout_secs), child.wait()).await;
+
+        let out = match wait {
+            Ok(Ok(status)) => {
+                let stdout = read_out.await.unwrap_or_default();
+                let stderr = read_err.await.unwrap_or_default();
+                std::process::Output {
+                    status,
+                    stdout,
+                    stderr,
+                }
+            }
             Ok(Err(e)) => {
+                read_out.abort();
+                read_err.abort();
                 return Ok(err_envelope(
                     "wait_failed",
                     &format!("等进程结束时出错：{e}"),
                     "进程可能被外部杀掉了。",
-                ))
+                ));
             }
             Err(_) => {
-                // ⭐ 杀**整个进程组**（不是只杀 sh）
+                // ⭐ 杀**整个进程组**（不是只杀 sh）—— 此刻 child 还活着，pgid 有效
                 kill_process_group(pid);
+
+                // ⚠️ 回收僵尸，但**绝不能无限等**。
+                //
+                // 原来的写法是裸 `child.wait().await` —— 如果 killpg 因为任何
+                // 原因没生效（权限 / 平台差异 / pgid 失效），sh 会一直跑到命令
+                // 自己结束（例：`sleep 30` 就等 30 秒）。
+                // ⇒ 「超时」变成了「等更久」，比不超时还糟。
+                //
+                // 实测证据（2026-10-26 负向验证）：拿掉 killpg 后那条测试
+                // **仍然通过**，但从 1.3 秒变成 **30.33 秒** —— 它就是等到
+                // sleep 自然结束才去检查进程状态，自然「看不到活着的进程」。
+                //
+                // ⇒ 只给 2 秒：够 SIGKILL 生效，不够任何长命令自然跑完。
+                let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+
+                // 管道会在进程组死后 EOF，读任务自然结束
+                read_out.abort();
+                read_err.abort();
 
                 // ⚠️ 超时**不是命令失败**，是「它跑太久了，我把它停了」——
                 //    要说清楚「已终止」，否则 agent 会以为有个东西还在后台跑。

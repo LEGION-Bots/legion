@@ -344,24 +344,56 @@ async fn bash_timeout_kills_the_whole_process_group() {
         .expect("命令该把 pid 写进文件（如果连这个都没写，说明命令根本没跑起来）");
     let pid: i32 = pid_txt.trim().parse().expect("pid 该是数字");
 
-    // 给 kill 一点时间生效（SIGKILL 是即时的，但状态回收要等）
+    // 给 kill 一点时间生效
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
 
-    // `kill -0 <pid>`：进程存在返回 0，不存在返回非 0
-    let alive = std::process::Command::new("kill")
-        .arg("-0")
-        .arg(pid.to_string())
-        .output()
-        .expect("该能跑 kill")
-        .status
-        .success();
+    // ⚠️⚠️ **不能用 `kill -0` 判断**（2026-10-26 CI 抓到）
+    //
+    // `kill -0` 对**僵尸进程**也返回成功 —— 而僵尸恰恰说明
+    // **SIGKILL 已经送到了**（正是我们要验的）。
+    //
+    // 在 Linux 容器里，孙子进程被 kill 后，父进程（sh）已死 ⇒ 它被挂到
+    // PID 1 名下，而容器的 PID 1 未必及时回收 ⇒ 它是僵尸
+    // ⇒ `kill -0` 成功 ⇒ 测试**误判成「还活着」**。
+    //
+    // ⇒ 判据改成看**进程状态**：
+    //   · 查不到进程   → 死了 ✅
+    //   · 状态是 Z     → 僵尸（已死，等回收）✅
+    //   · 状态是 R/S/D → **真的还活着** ❌
+    let state = process_state(pid);
+
+    let dead = match state.as_deref() {
+        None => true,                          // 查不到 ⇒ 没了
+        Some(s) if s.starts_with('Z') => true, // 僵尸 ⇒ 已死
+        Some(_) => false,                      // 还在跑
+    };
 
     assert!(
-        !alive,
-        "⚠️ 孙进程 {pid} 还活着！超时只杀了 sh，sleep 变孤儿继续跑 ——\n\
+        dead,
+        "⚠️ 孙进程 {pid} 还活着（状态 {state:?}）！超时只杀了 sh，\
+         sleep 变孤儿继续跑 ——\n\
          这正是慢通道里 agent 抓到的缺陷（PID 45984 状态 S+）。\n\
-         修法是 process_group(0) + killpg(-pid)。"
+         修法是 process_group(0) + killpg(-pid)，\
+         而且**必须在 child 还活着时调用**（不能先 wait_with_output 消费掉）。"
     );
+}
+
+/// 查进程状态（`ps -o state=`）。
+///
+/// 返回 `None` = 进程不存在；`Some("Z…")` = 僵尸；`Some("S")` = 在睡（活着）。
+///
+/// ⚠️ 不用 `kill -0` —— 它对僵尸也返回成功，判不出「已死但未回收」。
+fn process_state(pid: i32) -> Option<String> {
+    let out = std::process::Command::new("ps")
+        .args(["-o", "state=", "-p", &pid.to_string()])
+        .output()
+        .ok()?;
+    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if s.is_empty() {
+        None
+    } else {
+        Some(s)
+    }
 }
 
 #[tokio::test]
