@@ -475,6 +475,45 @@ const cs = getComputedStyle(el);   // 再读 computed style
 
 ## NOTE
 
+- **2026-10-26（markdown 渲染 / 代码高亮，一天踩了 5 个静默坑）**：
+
+  ① ⚠️⚠️ **`var(--x)` 引用了不存在的 token ⇒ 整条声明静默失效**。
+  `bubble.css` 写的 `border: 1px solid var(--border-subtle)`，但 `app.css` 里**没这个 token**
+  ⇒ 计算值阶段整条失效 ⇒ 浏览器回退 `border-style: none`。
+  实测：代码块 `borderStyle: "none"` / 背景 `rgb(16,16,21)` **跟消息区一模一样** ⇒ 一点边界都没有。
+  **`check:tokens` 抓不到**（它只查字面量，不查"引用了不存在的 token"）。
+  ⇒ 体检手法：`src/` 下所有 `var(--x)` 逐个对 `app.css`，无输出才算过（一次性也值得做）。
+
+  ② ⚠️ **别凭记忆列 hljs 的 class**。我列了一堆，漏了 `tag`/`name`
+  ⇒ **HTML 代码块整块看起来没高亮**（`<div>` 全是正文色），不报错、测试全绿。
+  ⇒ 正解是**对差集**（已做成闸门 `npm run check:hljs`）：各语言喂样本 → 收集真实产出的 class
+  → 对 CSS 实际定义的 → 差集必须空。**加语言时漏了会红。**
+
+  ③ ⚠️ **测一种语言 ≠ 测高亮机制**。我只测 typescript（用 keyword/title/params），
+  没测 HTML（用 tag/name）⇒ 漏配 CSS 也全绿。测试要跨语言采样。
+
+  ④ ⚠️ **vitest 把 CSS 文件 stub 成空字符串**（实测 `?raw` 和 `import.meta.glob` 都 `length: 0`）。
+  ⇒ 任何"要读 CSS 文本"的检查**只能放 `scripts/*.mjs`**，不能放 vitest。
+
+  ⑤ ⚠️ **检查脚本自己也会错**：第一版 `grep -oE "\.hljs-[a-z_-]+"` 扫 CSS，
+  **把注释里写的 `.hljs-operator` 也算成"已定义"** ⇒ 白名单形同虚设、假绿。
+  修法：先剥 `/* … */` 再抽。
+  ⇒ 同族：`check:i18n` 在 Windows 上因路径分隔符豁免全失效。
+  **闸门报绿不代表它验了东西 —— 新加的每条检查都要先让它红一次。**
+
+  ⑥ **验证 UI 要写最小挂载页，别远征操作主界面**（踩过第二次）。
+  改 code 块样式时，我一开始在 dev 面板里点来点去（进得去出不来），
+  正解是 `code-probe.html` + `src/code-probe.ts`：引**真的** `app.css` / `bubble.css`，
+  调**真的** `renderBubbleMarkdown()`，页面上直接打印 computed style。
+  ⚠️ 而且查证页**不能自己补 token / 不能自带对比底色** ——
+  我补了 `--border-subtle` 把待查的 bug 掩盖了；把 code 块放进橙底用户气泡
+  （assistant 是**没有气泡**的）就自带对比、看不出真问题。
+  **查证环境必须跟真环境同形，否则验的是别的东西。**
+
+  ⑦ **观感和数据矛盾时，先怀疑自己的眼睛**。截图看着"完全没颜色"，
+  computed style 说 `rgb(198,120,221)`。取像素：`(187,126,215)` = 紫。
+  原因是截图 2x DPR，缩略图上紫色不明显。**用脚本取像素，别用眼睛下结论。**
+
 - **2026-10-25**：新增 §8.1 / §8.2 / §8.3 三个 Windows 实战坑（#14 勾选圈 hover 沉淀）。
   一句话：**闸门报红先怀疑闸门自己**（`check:i18n` 因路径分隔符在 Windows 上豁免全失效，
   331 处全是假阳性）· **1420 被 Windows 保留段挡住**（`EACCES` 但 netstat 没人占）·
