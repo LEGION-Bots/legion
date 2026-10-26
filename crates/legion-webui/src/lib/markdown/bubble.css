@@ -223,12 +223,40 @@
   color: var(--hl-type);
 }
 
+/* HTML / XML 的标签名 —— 结构，跟 keyword 同类
+   ⚠️ 这两个（`tag` / `name`）漏了会让**整个 HTML 块看起来没高亮**
+      （2026-10-26 实测发现：`<div class="x">` 全是正文色）。
+      漏的原因是凭记忆补 class —— 正确的是**把各语言真正产出的 class 收集起来对差集**。 */
+.md-body .hljs-tag,
+.md-body .hljs-name {
+  color: var(--hl-kw);
+}
+
+/* bash 的 `$var` 变量替换 */
+.md-body .hljs-subst {
+  color: var(--hl-num);
+}
+
+/* bash 的 `$(cmd)` 命令替换 */
+.md-body .hljs-code {
+  color: var(--hl-type);
+}
+
+/* 函数（部分语言单独用这个 class，不是 title.function_） */
+.md-body .hljs-function {
+  color: var(--hl-fn);
+}
+
 .md-body .hljs-comment,
 .md-body .hljs-quote,
 .md-body .hljs-deletion {
   color: var(--hl-comment);
   font-style: italic;
 }
+
+/* ⚠️ **故意不定义**：`.hljs-operator`（`+` `=` `=>`）、`.hljs-punctuation`（尖括号 / 逗号）。
+   它们该保持正文色 —— 染色会让代码块「每个字符都有颜色」，噪音压过结构。
+   漏了不是错，别看到名单里有就顺手补上。 */
 
 /* ⚠️ `hljs-emphasis` / `hljs-strong` 只出现在 markdown 语言的块里（`*斜*` / `**粗**`），
    它们**不该被染色** —— 代码块里出现粗体已经是内容本身的语义，再叠一层颜色就是噪音。

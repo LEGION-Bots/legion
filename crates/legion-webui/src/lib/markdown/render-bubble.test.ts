@@ -71,4 +71,75 @@ describe("代码块语法高亮", () => {
     expect(html).toContain("<code>");
     expect(html).not.toContain("<pre>");
   });
+
+  /**
+   * ⭐⭐ 这条钉住一个**真实发生过的缺陷**（2026-10-26 慢通道截图发现）。
+   *
+   * 症状：HTML 代码块**整块看起来没高亮**（`<div class="x">` 全是正文色）。
+   * 根因：hljs 的 xml 语言产出 `hljs-tag` / `hljs-name`，
+   *      而 bubble.css 里**没有这两个 class 的规则** ⇒ 继承正文色。
+   *
+   * ⚠️ 为什么之前测不出来：我只测了 typescript（它用的是 keyword/title/params），
+   *    没测 HTML —— **测一种语言 ≠ 测高亮机制**。
+   *
+   * ⚠️ 教训：补 hljs class 不能**凭记忆**列举，
+   *    要把各语言真正产出的 class 收集起来对差集。
+   */
+  it("⭐⭐ HTML 块要真的高亮（产出 tag/name span，不是纯正文色）", () => {
+    const html = renderBubbleMarkdown('```html\n<div class="c">文本</div>\n```');
+    // 有 span（真进了高亮路径）
+    expect(html).toMatch(/<span class="hljs-/);
+    // ⭐ 关键：必须是 tag 或 name —— 这两个是 xml 语言的结构类
+    //    （bubble.css 里给它们配了 --hl-kw；漏了就是「看起来没高亮」）
+    expect(html).toMatch(/hljs-(tag|name)/);
+  });
+
+  /**
+   * ⭐⭐ 这条钉住上面那个缺陷的**渲染层**：HTML 必须产出 tag/name span。
+   *
+   * ⚠️ 它守不住「CSS 有没有给 tag/name 配颜色」—— 那是**样式层**，
+   *    vitest 不算样式，而且 vitest 会把 CSS 文件 stub 成空字符串
+   *    （实测 `?raw` / `import.meta.glob` 都拿到长度 0）。
+   *
+   *    样式层的守护放在 `scripts/check-hljs-coverage.mjs`（那脚本用 node，
+   *    能读文件，而且职责就跟 token 闸门同类）。
+   *
+   * ⚠️ 教训：**测一种语言 ≠ 测高亮机制**。
+   *    我原来只测 typescript（它用 keyword/title/params），
+   *    没测 HTML（它用 tag/name）⇒ 漏配了 CSS 也全绿。
+   */
+  it("⭐⭐ 每种语言都要真的产出 hljs span（凭记忆列举不够）", () => {
+    const cases = [
+      ["html", '<div class="c">x</div>'],
+      ["xml", "<a><b/></a>"],
+      ["python", "def f(): pass"],
+      ["rust", "fn main() {}"],
+      ["bash", "echo hi"],
+      ["json", '{"a":1}'],
+      ["css", ".a{color:red}"],
+      ["yaml", "a: 1"],
+      ["sql", "SELECT 1"],
+      ["go", "func main() {}"],
+      ["java", "class A {}"],
+      ["kotlin", "fun main() {}"],
+      ["swift", "let x = 1"],
+      ["markdown", "# H"],
+      ["diff", "+a\n-b"],
+      ["ini", "[s]\nk=1"],
+    ] as const;
+    for (const [lang, code] of cases) {
+      const html = renderBubbleMarkdown("```" + lang + "\n" + code + "\n```");
+      expect(html, `${lang} 没产出任何 hljs span`).toMatch(/<span class="hljs-/);
+    }
+  });
+
+  /**
+   * ⭐ HTML 特殊：必须是 `tag` 或 `name` —— 这两个是 xml 语言的结构类。
+   * 漏了就是「整块看起来没高亮」（真的发生过）。
+   */
+  it("⭐⭐ HTML 块的 span 必须是 tag/name（不是别的）", () => {
+    const html = renderBubbleMarkdown('```html\n<div class="c">文本</div>\n```');
+    expect(html).toMatch(/hljs-(tag|name)/);
+  });
+
 });

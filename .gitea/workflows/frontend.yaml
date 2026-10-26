@@ -17,6 +17,7 @@
 #   typecheck      tsc --noEmit && svelte-check   → node
 #   check:tokens   node scripts/check-tokens.mjs  → node
 #   check:i18n     node scripts/check-i18n.mjs    → node
+#   check:hljs     node scripts/check-hljs-coverage.mjs → node（要 highlight.js）
 #
 # `@tauri-apps/*` 都是 **npm 包**（不是 git 依赖）⇒ `npm ci` 碰不到 #28 那个坑。
 # 一旦在这个 job 里加上 cargo，就会撞 #28，**整个 job 恒红**，等于这个闸门不存在。
@@ -124,6 +125,9 @@ jobs:
       # 文案必须走 t()（AGENTS.md §1.3 硬约束 3）
       - name: check:i18n
         run: npm run check:i18n
+
+      - name: check:hljs
+        run: npm run check:hljs
 
       # 单测（纯函数 / store 状态机，L1 层）
       - name: test

@@ -13,7 +13,8 @@
     "typecheck": "tsc --noEmit && svelte-check --threshold error",
     "check:i18n": "node scripts/check-i18n.mjs",
     "sync:pdfjs": "node scripts/sync-pdfjs-assets.mjs",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "check:hljs": "node scripts/check-hljs-coverage.mjs"
   },
   "dependencies": {
     "@milkdown/kit": "^7.22.3",
