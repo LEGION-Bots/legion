@@ -96,6 +96,8 @@ export const zh = {
     noSelection: "未选择伙伴",
     me: "我",
     toolRunning: "运行中…",
+    toolArgs: "参数",
+    toolResult: "结果",
     /** 工具失败 / 超时 / 被中断，且上游没给具体原因时的兜底文案 */
     toolFailed: "失败",
     /** 思维链块的标题 */

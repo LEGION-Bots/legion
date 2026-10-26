@@ -44,6 +44,11 @@
    * ⚠️ 而且**缺席就不画** —— 历史消息从库里读回来没有这个数，
    *    不给兜底、不算一个猜的（宁可空着）。
    */
+  /**
+   * **turn 总耗时**：`X分X秒` 那套（< 60s 时整块不渲染，见 `showTotal`）。
+   *
+   * ⚠️ 别拿它显示工具耗时 —— 见 `formatToolElapsed`。
+   */
   function formatElapsed(ms: number): string {
     const total = Math.round(ms / 1000);
     const m = Math.floor(total / 60);
@@ -55,6 +60,28 @@
     if (m === 0) return fill(c.elapsedSec, { s });
     if (s === 0) return fill(c.elapsedMin, { m });
     return fill(c.elapsedMinSec, { m, s });
+  }
+
+  /**
+   * **工具耗时**：`180ms` / `1.3s` 那套。
+   *
+   * ⚠️ **为什么不能复用 `formatElapsed`**（2026-10-26 实测踩到）：
+   *
+   * | 谁 | 关心什么 | 合适格式 |
+   * |---|---|---|
+   * | turn 总耗时 | 「这轮跑了多久」 | `X分X秒`（粗粒度，人脑读） |
+   * | 单个工具 | 「这个快不快」 | `180ms` / `1.3s`（毫秒级） |
+   *
+   * 实测症状：工具跑了 0.4 秒，`formatElapsed` 四舍五入成**「0秒」** ——
+   * **一个显示为 0 的真实数据**，用户会以为工具没花时间（或者是假的）。
+   *
+   * 格式照设计稿 `v2-message-timeline.html`：
+   * `< 1s` → `{ms}ms`（整数）· `>= 1s` → `{秒}.{一位}s`
+   * 单位 `ms` / `s` 是国际符号，不翻译（中英文都这么显示）。
+   */
+  function formatToolElapsed(ms: number): string {
+    if (ms < 1000) return `${Math.round(ms)}ms`;
+    return `${(ms / 1000).toFixed(1)}s`;
   }
 
   const showTotal = $derived(
@@ -91,20 +118,52 @@
             <div class="parts">
               {#each it.parts as p, i (i)}
                 {#if p.kind === "tool"}
-                  <div class="tool" data-tool-status={p.status}>
-                    <span class="tool-name">⚙ {p.name}</span>
-                    <code class="tool-args">{p.args}</code>
-                    {#if p.status === "running"}
-                      <span class="tool-running">{t().chat.toolRunning}</span>
-                    {:else if p.status === "error"}
-                      <span class="tool-error">✕ {p.detail || t().chat.toolFailed}</span>
-                    {:else if p.result}
-                      <span class="tool-result">→ {p.result}</span>
-                    {/if}
-                    {#if p.elapsedMs !== undefined}
-                      <span class="tool-elapsed">{formatElapsed(p.elapsedMs)}</span>
-                    {/if}
-                  </div>
+                  <!-- ⭐ 2026-10-26 对齐设计稿 `v2-message-timeline.html`：
+                       原来是**平铺的 div**（args / result 全铺在一行），
+                       设计稿是 `<details>`：**默认折叠**，摘要行
+                       `▶ 名称 args提示 耗时 ✓`，展开才看 args / result 分块。
+
+                       ⚠️ 为什么必须折叠而不是「反正内容不长」：
+                       `read` 一个文件 result 几百行，平铺会把聊天整个冲掉。
+                       设计稿定稿（煊 2026-10-26 过）就是为了挡这个。 -->
+                  <details class="tool" data-tool-status={p.status}>
+                    <summary class="tool-head">
+                      <span class="tool-arrow">▶</span>
+                      <span class="tool-name">{p.name}</span>
+                      {#if p.args}
+                        <span class="tool-args-hint">{p.args}</span>
+                      {/if}
+                      {#if p.elapsedMs !== undefined}
+                        <span class="tool-elapsed">{formatToolElapsed(p.elapsedMs)}</span>
+                      {:else if p.status === "running"}
+                        <span class="tool-elapsed">{t().chat.toolRunning}</span>
+                      {/if}
+                      {#if p.status === "error"}
+                        <span class="tool-state err">✕</span>
+                      {:else if p.status === "running"}
+                        <span class="tool-state running">●</span>
+                      {:else}
+                        <span class="tool-state ok">✓</span>
+                      {/if}
+                    </summary>
+
+                    <div class="tool-body">
+                      {#if p.args}
+                        <div>
+                          <div class="tool-section-label">{t().chat.toolArgs}</div>
+                          <pre class="tool-code">{p.args}</pre>
+                        </div>
+                      {/if}
+                      <div>
+                        <div class="tool-section-label">
+                          {p.status === "error" ? t().chat.toolFailed : t().chat.toolResult}
+                        </div>
+                        <pre class="tool-code" class:is-err={p.status === "error"}>{p.detail ||
+                            p.result ||
+                            (p.status === "running" ? t().chat.toolRunning : "—")}</pre>
+                      </div>
+                    </div>
+                  </details>
                 {:else if p.kind === "thinking"}
                   <details class="thinking" open={!hasText}>
                     <summary class="thinking-head">{t().chat.thinking}</summary>
@@ -374,43 +433,81 @@
     overflow-y: auto;
   }
 
-  /* ---- 工具块 ---- */
+  /* ---- 工具块 ----
+   *
+   * ⭐ 一律照 `docs/design/feature/timeline/v2-message-timeline.html`
+   *    （煊 2026-10-26 过定稿）。逐条对过，别自己发明：
+   *
+   * | 设计稿 | 这里 |
+   * |---|---|
+   * | `<details class="tool">` | 同（**默认折叠**） |
+   * | summary 一行：`▶ 名称 args提示 耗时 ✓` | 同 |
+   * | `.tool-args-hint` max-width 40% 省略号 | 同 |
+   * | `.tool-elapsed` `margin-left:auto` (右对齐) | 同 |
+   * | `.tool-body` 展开后 args / result 分两块 | 同 |
+   * | `.tool-code` 等宽 + max-height 120 滚动 | 同 |
+   *
+   * ⚠️ 原来是**平铺 div**（args/result 铺在一行）—— 那是没照稿子写的。
+   *    症状在 `read` 大文件时最明显：result 几百行，把聊天整个冲掉。
+   */
   .tool {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    align-items: baseline;
-    padding: 5px 8px;
-    background: var(--accent-soft);
     border: 1px dashed var(--accent-line);
     border-radius: var(--r-sm);
+    background: var(--accent-soft);
+    overflow: hidden;
     font-size: var(--fs-meta);
-    line-height: var(--lh-tight);
+  }
+
+  .tool-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 9px;
+    cursor: pointer;
+    list-style: none;
+    user-select: none;
+    color: var(--accent);
+    transition: background 0.1s;
+  }
+
+  /* 去掉浏览器默认的三角 —— 用自己那个 ▶（这样能跟着 [open] 转） */
+  .tool-head::-webkit-details-marker {
+    display: none;
+  }
+
+  .tool-head:hover {
+    background: var(--accent-hi);
+  }
+
+  .tool-arrow {
+    font-size: var(--fs-label);
+    color: var(--accent);
+    opacity: 0.7;
+    flex-shrink: 0;
+    transition: transform 0.15s;
+  }
+
+  .tool[open] .tool-arrow {
+    transform: rotate(90deg);
   }
 
   .tool-name {
-    color: var(--accent);
-    font-weight: var(--fw-medium);
-  }
-
-  .tool-args {
-    color: var(--text-3);
+    color: var(--text-2);
     font-family: var(--font-mono);
     font-size: var(--fs-meta);
+    flex-shrink: 0;
   }
 
-  .tool-result {
-    color: var(--ok);
+  /* args 提示：**必须截断**。参数可能很长（一个 patch 就上千字），
+     让它撑开摘要行会把耗时和状态挤出可视区。 */
+  .tool-args-hint {
     font-family: var(--font-mono);
-    font-size: var(--fs-meta);
-  }
-
-  .tool-running {
-    color: var(--text-4);
-  }
-
-  .tool-error {
-    color: var(--danger);
+    font-size: var(--fs-label);
+    color: var(--text-5);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 40%;
   }
 
   /* ⭐ 耗时：右对齐。真实数据（上游 elapsed_ms），演慢可以，编数不行 */
@@ -418,7 +515,63 @@
     margin-left: auto;
     color: var(--text-4);
     font-family: var(--font-mono);
+    font-size: var(--fs-label);
     font-variant-numeric: tabular-nums;
+    flex-shrink: 0;
+  }
+
+  .tool-state {
+    font-size: var(--fs-label);
+    flex-shrink: 0;
+  }
+
+  .tool-state.ok {
+    color: var(--ok);
+  }
+
+  .tool-state.err {
+    color: var(--danger);
+  }
+
+  .tool-state.running {
+    color: var(--accent);
+  }
+
+  .tool-body {
+    border-top: 1px dashed var(--border-soft);
+    padding: var(--sp-2) var(--sp-3) var(--sp-2);
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+  }
+
+  .tool-section-label {
+    font-size: var(--fs-label);
+    color: var(--text-5);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    margin-bottom: var(--sp-1);
+  }
+
+  .tool-code {
+    margin: 0;
+    background: var(--tool-bg);
+    border-radius: 3px;
+    padding: var(--sp-1) var(--sp-2);
+    font-family: var(--font-mono);
+    font-size: var(--fs-label);
+    line-height: var(--lh-tight);
+    color: var(--text-3);
+    white-space: pre-wrap;
+    word-break: break-word;
+    /* ⭐ 上限 120px + 滚动：result 可能是几 MB，
+       不设上限会让一个工具块占满整屏，聊天就没法看了 */
+    max-height: 120px;
+    overflow: auto;
+  }
+
+  .tool-code.is-err {
+    color: var(--danger);
   }
 
   /* ---- iter 结束原因（Normal 不出现） ---- */

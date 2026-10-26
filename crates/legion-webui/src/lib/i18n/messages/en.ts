@@ -62,6 +62,8 @@ export const en: Messages = {
     noSelection: "No partner selected",
     me: "Me",
     toolRunning: "Running…",
+    toolArgs: "args",
+    toolResult: "result",
     toolFailed: "Failed",
     thinking: "Thinking",
     totalElapsed: "Total",
