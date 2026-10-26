@@ -10,7 +10,7 @@
 //!
 //! 原来这段逻辑住在 `legion-webui/src-tauri/src/agent_cmds.rs` 的 `TauriSink` 里：
 //!
-//! ```rust,ignore
+//! ```text
 //! let n = self.delta_count.load(Relaxed);
 //! eprintln!("… 共 {n} 段增量");
 //! self.delta_count.store(0, Relaxed);   // ← 读完清零

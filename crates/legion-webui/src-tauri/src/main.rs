@@ -118,9 +118,14 @@ fn get_version() -> String {
 ///
 /// 它**只有一行**，而且是故意的：
 ///
-/// ```ignore
+/// ```text
 /// fn os_info() -> legion_core::platform::OsInfo { legion_core::platform::os_info() }
 /// ```
+///
+/// ⚠️ 标 `text` 而不是 `ignore`：**这个 crate 是纯 bin，doc test 根本不跑**
+/// （没有 `[lib]` 段）⇒ `ignore` 连「豁免验证」都算不上，
+/// 它只会让人以为「这里有个待验证的示例」。`text` 才是诚实的话：
+/// **这是示意，不参与任何验证。**
 ///
 /// 这是「壳归壳」（`AGENTS.md` §3）在「壳开原语」上的具体形状：
 ///
