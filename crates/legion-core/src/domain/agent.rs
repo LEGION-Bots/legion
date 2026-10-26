@@ -54,7 +54,7 @@ pub struct AgentSpec {
     /// 本体是命门（记忆库 = agent 的人格），**不该让 agent 随便动**；
     /// 家是它干活的地方，见 [`Self::workspace`]。
     pub home: PathBuf,
-    /// ⭐ 它的**家** —— `~/Documents/legion/workspace/<agent>/`
+    /// ⭐ 它的**家** —— `~/Documents/legion_home/workspace/<agent>/`
     ///
     /// ## 为什么单独一个字段（2026-10-26 加）
     ///

@@ -212,7 +212,7 @@ fn bash() -> ToolDescriptor {
 
 ## 工作目录
 
-**你的家目录**（`~/Documents/legion/workspace/<你>/`）。
+**你的家目录**（`~/Documents/legion_home/workspace/<你>/`）。
 
 ⚠️ 这意味着 `rm -rf *` / `git clean -fdx` / `npm init`
 **都打在你的家里**，不会误伤 legion 本体或别人的房间。
