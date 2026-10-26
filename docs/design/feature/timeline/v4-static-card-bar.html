@@ -1,0 +1,659 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>聊天消息加「静态竖条」· 效果对比</title>
+<style>
+  /* ⚠️ 变量表跟 app.css 逐字对过（2026-10-26 取的）。设计稿是独立 HTML，
+     没法共享 —— 改动只能人工同步。 */
+  :root {
+    --pane: light-dark(#f9f9fb, #14141a);
+    --pane-2: light-dark(#ffffff, #1c1c23);
+    --sunken: light-dark(#f0f0f3, #101015);
+    --hover: light-dark(#eef0f4, #23232b);
+    --border-soft: light-dark(#ededf0, #202027);
+    --border: light-dark(#e2e2e7, #232329);
+    --border-hi: light-dark(#b8b8c2, #3a3a45);
+    --text-1: light-dark(#16161c, #e6e6ec);
+    --text-2: light-dark(#4a4a55, #a5a5b1);
+    --text-3: light-dark(#6b6b75, #8f8f99);
+    --text-4: light-dark(#8a8a94, #6b6b75);
+    --text-5: light-dark(#a8a8b2, #4d4d57);
+    --accent: light-dark(#9c6400, #f5a524);
+    --accent-soft: light-dark(rgba(156,100,0,.12), rgba(245,165,36,.14));
+    --accent-hi: light-dark(rgba(156,100,0,.2), rgba(245,165,36,.18));
+    --accent-line: light-dark(rgba(156,100,0,.45), rgba(245,165,36,.45));
+    --accent-text: light-dark(#8a5a00, #f1dcb9);
+    --info: light-dark(#1a6f9c, #8fc6e0);
+
+    --r-pane: 12px;
+    --r-sm: 8px;
+    --r-bubble: 12px;
+    --fs-base: 13px;
+    --fs-body: 13px;
+    --fs-meta: 11px;
+    --fs-label: 9px;
+    --lh-body: 1.6;
+    --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px;
+    --sz-avatar-sm: 26px;
+    --x-timeline-line: 4px;
+    --bw-timeline-line: 1px;
+    --sz-timeline-dot: 6px;
+    --bw-timeline-dot: 1px;
+    --top-timeline-dot: 6px;
+
+    color-scheme: light dark;
+    --bg-page: light-dark(#f4f4f7, #0e0e12);
+  }
+
+  * { box-sizing: border-box; }
+
+  body {
+    margin: 0; padding: 28px 20px 60px;
+    background: var(--bg-page); color: var(--text-1);
+    font: var(--fs-base)/1.6 -apple-system, "PingFang SC", "Helvetica Neue", sans-serif;
+  }
+  .wrap { max-width: 1080px; margin: 0 auto; }
+
+  h1 { font-size: 19px; margin: 0 0 6px; letter-spacing: -.2px; }
+  .sub { color: var(--text-3); font-size: 12px; margin: 0 0 4px; }
+
+  .modes { display: flex; gap: 8px; margin: 16px 0 22px; }
+  .modes button {
+    font: inherit; font-size: 12px; cursor: pointer;
+    padding: 5px 14px; border-radius: 99px;
+    border: 1px solid var(--border); background: var(--pane); color: var(--text-2);
+  }
+  .modes button[aria-pressed="true"] {
+    border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent);
+  }
+
+  .opts { display: grid; gap: 20px; }
+
+  .opt { border: 1px solid var(--border); border-radius: var(--r-pane); background: var(--pane); overflow: hidden; }
+  .opt-head {
+    padding: 10px 14px; border-bottom: 1px solid var(--border-soft);
+    display: flex; align-items: baseline; gap: 10px;
+  }
+  .tag {
+    font-size: 10px; font-weight: 700; letter-spacing: .5px;
+    color: var(--accent); background: var(--accent-soft);
+    border: 1px solid var(--accent-line); border-radius: 4px;
+    padding: 1px 6px; flex: none;
+  }
+  .opt-title { font-size: 13px; font-weight: 600; }
+  .opt-note { font-size: var(--fs-meta); color: var(--text-3); margin-left: auto; }
+  .opt-body { padding: 16px 14px; }
+
+  /* ══════════ 聊天场景（照 ChatMessage.svelte 的真实结构） ══════════ */
+  .chatbox {
+    display: flex; flex-direction: column; gap: 14px;
+    padding: 16px;
+    background: var(--sunken);
+    border-radius: var(--r-sm);
+  }
+
+  .row { display: flex; gap: 8px; align-items: flex-start; width: 100%; }
+  .row[data-kind="user"] { flex-direction: row-reverse; }
+
+  .av {
+    flex: 0 0 var(--sz-avatar-sm); width: var(--sz-avatar-sm); height: var(--sz-avatar-sm);
+    border-radius: 8px; display: grid; place-items: center;
+    font-size: var(--fs-meta); background: var(--hover); color: var(--text-2);
+    user-select: none;
+    margin-top: calc(var(--lh-body) * var(--fs-body) / 2 - var(--sz-avatar-sm) / 2);
+  }
+  .row[data-kind="user"] .av { background: var(--accent-hi); color: var(--accent); }
+
+  .col { min-width: 0; flex: 1; }
+  .row[data-kind="user"] .col { display: flex; justify-content: flex-end; }
+
+  .bubble {
+    max-width: 76%; padding: 8px 12px;
+    border-radius: var(--r-bubble); font-size: var(--fs-body); line-height: var(--lh-body);
+    overflow-wrap: anywhere; background: var(--accent-soft);
+    border: 1px solid var(--accent-line);
+    border-top-right-radius: 5px; color: var(--accent-text);
+  }
+
+  .turn { display: flex; flex-direction: column; }
+
+  /* iter 时间轴 —— 真实实现：线在 x=4px，1px 宽，圆点 6px */
+  .iter { position: relative; padding-left: 18px; padding-bottom: var(--sp-3); }
+  .iter:last-child { padding-bottom: 0; }
+
+  .iter::before {
+    content: ""; position: absolute;
+    left: calc(var(--x-timeline-line) - var(--bw-timeline-line) / 2);
+    top: 0; bottom: 0;
+    width: var(--bw-timeline-line);
+    background: var(--border-hi);
+  }
+  .iter:first-child::before { top: var(--top-timeline-dot); }
+  .iter:last-child::before { top: 0; bottom: auto; height: calc(var(--top-timeline-dot) + var(--sz-timeline-dot)); }
+  .iter:first-child:last-child::before { display: none; }
+
+  .iter::after {
+    content: ""; position: absolute;
+    left: calc(var(--x-timeline-line) - var(--sz-timeline-dot) / 2);
+    top: var(--top-timeline-dot);
+    box-sizing: border-box;
+    width: var(--sz-timeline-dot); height: var(--sz-timeline-dot);
+    border-radius: 50%; background: var(--sunken);
+    border: var(--bw-timeline-dot) solid var(--border-hi);
+  }
+
+  .parts { display: flex; flex-direction: column; gap: var(--sp-2); }
+  .body { margin: 0; line-height: var(--lh-body); font-size: var(--fs-body); }
+
+  /* 工具块（简化版，够表达层级） */
+  .tool {
+    border: 1px dashed var(--accent-line); border-radius: var(--r-sm);
+    background: var(--accent-soft); padding: 6px 10px;
+    font-size: var(--fs-meta); color: var(--text-2);
+    display: flex; align-items: center; gap: 6px;
+  }
+  .tool .nm { color: var(--accent); font-family: ui-monospace, Menlo, monospace; }
+  .tool .el { margin-left: auto; color: var(--text-4); }
+
+  .thinking {
+    border: 1px dashed var(--border); border-radius: var(--r-sm);
+    padding: 6px 10px; font-size: var(--fs-meta);
+    color: var(--text-3); font-style: italic;
+  }
+
+  /* ══════════ 四个方案各自加的竖条 ══════════ */
+
+  /* B：照规范全加 —— 3px，靠左贴边 */
+  .scheme-b .bubble.sbar,
+  .scheme-b .turnwrap.sbar {
+    border-left: 3px solid var(--border-hi);
+  }
+  .scheme-b .bubble.sbar { border-top-left-radius: 3px; border-bottom-left-radius: 3px; }
+
+  /* C：只给用户气泡加（气泡本来就长得像"可互动"） */
+  .scheme-c .bubble.sbar {
+    border-left: 3px solid var(--info);
+    border-top-left-radius: 3px; border-bottom-left-radius: 3px;
+  }
+
+  /* D：只给助手加（会跟 iter 竖线撞） */
+  .scheme-d .turnwrap.sbar {
+    border-left: 3px solid var(--border-hi);
+    padding-left: 10px;
+  }
+
+  /* ══════════ E：iter 里的正文本身变成静态卡 ══════════ */
+  /* 规范照抄 todo 的 .note-item：圆角 + 底色 + 边框 + 左边框 3px */
+  .scheme-e .text-card {
+    margin: 0;
+    padding: 9px 12px;
+    border-radius: var(--r-sm);
+    background: var(--pane-2);
+    border: 1px solid var(--border-soft);
+    border-left: 3px solid var(--border-hi);
+  }
+  /* E′ 变体：底色跟聊天区同下沉，只有边框把它分出来（更轻） */
+  .scheme-e2 .text-card {
+    margin: 0;
+    padding: 9px 12px;
+    border-radius: var(--r-sm);
+    background: var(--sunken);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--border-hi);
+  }
+
+  /* E″ 变体：有卡片，但**不加竖条** */
+  .scheme-e3 .text-card {
+    margin: 0;
+    padding: 9px 12px;
+    border-radius: var(--r-sm);
+    background: var(--pane-2);
+    border: 1px solid var(--border-soft);
+  }
+
+  /* ══════════ 说明块 ══════════ */
+  .why {
+    margin-top: 14px; padding: 10px 12px;
+    border-radius: var(--r-sm); background: var(--pane);
+    border: 1px solid var(--border-soft);
+    font-size: var(--fs-meta); color: var(--text-3); line-height: 1.75;
+  }
+  .why b { color: var(--text-2); font-weight: 600; }
+  .why code {
+    font-family: ui-monospace, Menlo, monospace; font-size: 10.5px;
+    background: var(--accent-soft); color: var(--accent);
+    padding: 0 4px; border-radius: 3px;
+  }
+  .good { color: light-dark(#1a7f4b, #4ade80); }
+  .bad  { color: light-dark(#b91c1c, #f87171); }
+  .warn { color: light-dark(#a16207, #fbbf24); }
+
+  .pain {
+    border: 1px solid light-dark(rgba(185,28,28,.3), rgba(248,113,113,.3));
+    background: light-dark(rgba(185,28,28,.05), rgba(248,113,113,.08));
+    border-radius: var(--r-sm); padding: 12px 14px; margin: 0 0 22px;
+    font-size: 12px; line-height: 1.85;
+  }
+  .pain b { color: light-dark(#b91c1c, #f87171); }
+  .pain ol { margin: 6px 0 0; padding-left: 20px; }
+  .pain li { margin: 5px 0; }
+
+  .sig {
+    color: var(--text-5); font-size: var(--fs-label);
+    border-top: 1px solid var(--border); padding-top: 8px; margin-top: 16px;
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <h1>聊天消息加「静态竖条」—— 效果对比</h1>
+  <p class="sub">#20 那条规范的推广。规范本身：<b>不可编辑的静态展示 = 圆角+底色+边框，<u>再加左侧竖条</u></b>（todo 的笔记卡片已落地）。</p>
+  <p class="sub">下面全是<b>真实聊天场景</b>（真的 iter 时间轴、真的气泡 token），不是示意方块。</p>
+
+  <div class="modes">
+    <button aria-pressed="true" onclick="setTheme('dark', this)">深色</button>
+    <button aria-pressed="false" onclick="setTheme('light', this)">浅色</button>
+  </div>
+
+  <div class="pain">
+    <b>⚠️ 先看两个真实冲突（这是我没直接照做的原因）</b>
+    <ol>
+      <li><b>助手消息已经有一条竖线了</b> —— iter 时间轴用的就是 <code>--border-hi</code>（1px，x=4px）。
+          再加一条 3px 的 <code>--border-hi</code> ⇒ <b>同色、平行，两条线并排</b>
+          （间隔约 38px，<u>不是重合</u> —— 我看渲染前以为是「线变粗」，看错了），
+          读起来像「框里又套了一条线」。</li>
+      <li><b>用户气泡本来就长得像「可互动」</b> —— 圆角 12px + 底色 <code>--accent-soft</code> + 边框 <code>--accent-line</code>。
+          按规范，这正是「<u>可互动</u>」那一档的样子，但它其实<b>不可编辑</b>。
+          ⇒ 加竖条反而把「可互动」的外观往「静态」拉，语义更乱。</li>
+    </ol>
+  </div>
+
+  <div class="opts">
+
+    <!-- ═══ A 现状 ═══ -->
+    <section class="opt scheme-a">
+      <div class="opt-head">
+        <span class="tag">A</span>
+        <span class="opt-title">现状（无竖条）—— 对照组</span>
+        <span class="opt-note">就是今天代码里的样子</span>
+      </div>
+      <div class="opt-body">
+        <div class="chatbox">
+          <div class="row" data-kind="user">
+            <div class="av">我</div>
+            <div class="col"><div class="bubble">帮我查一下杭州明天的天气，顺便看看空气质量</div></div>
+          </div>
+          <div class="row" data-kind="assistant">
+            <div class="av">阿</div>
+            <div class="col">
+              <div class="turn">
+                <div class="iter">
+                  <div class="parts">
+                    <div class="thinking">用户要查天气和空气质量，先调工具…</div>
+                    <div class="tool"><span>⚙</span><span class="nm">web_search</span><span>杭州明天天气</span><span class="el">1.2s</span></div>
+                  </div>
+                </div>
+                <div class="iter">
+                  <div class="parts">
+                    <div class="tool"><span>⚙</span><span class="nm">web_search</span><span>杭州空气质量</span><span class="el">0.8s</span></div>
+                  </div>
+                </div>
+                <div class="iter">
+                  <div class="parts">
+                    <p class="body">杭州明天多云转晴，18–26°C，东南风 2 级。空气质量 AQI 42，优。</p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="why">
+          <b>现在靠什么区分「我 / 它」：</b><br>
+          · <span class="good">左右分边</span>（我靠右、它靠左）<br>
+          · <span class="good">气泡有无</span>（我有气泡、它没有）<br>
+          · <span class="good">头像</span>（两边都有，颜色不同）<br>
+          <br>
+          ⇒ 三个信号已经在说「谁说的」。<b>竖条要表达的是另一件事（能不能编辑）</b> —— 那才是它该补的。
+        </div>
+      </div>
+    </section>
+
+    <!-- ═══ B 全加 ═══ -->
+    <section class="opt scheme-b">
+      <div class="opt-head">
+        <span class="tag">B</span>
+        <span class="opt-title">照规范全加（3px，两边都有）</span>
+        <span class="opt-note">最"统一"的做法 —— 看它有多吵</span>
+      </div>
+      <div class="opt-body">
+        <div class="chatbox">
+          <div class="row" data-kind="user">
+            <div class="av">我</div>
+            <div class="col"><div class="bubble sbar">帮我查一下杭州明天的天气，顺便看看空气质量</div></div>
+          </div>
+          <div class="row" data-kind="assistant">
+            <div class="av">阿</div>
+            <div class="col">
+              <div class="turnwrap sbar">
+                <div class="turn">
+                  <div class="iter">
+                    <div class="parts">
+                      <div class="thinking">用户要查天气和空气质量，先调工具…</div>
+                      <div class="tool"><span>⚙</span><span class="nm">web_search</span><span>杭州明天天气</span><span class="el">1.2s</span></div>
+                    </div>
+                  </div>
+                  <div class="iter">
+                    <div class="parts">
+                      <div class="tool"><span>⚙</span><span class="nm">web_search</span><span>杭州空气质量</span><span class="el">0.8s</span></div>
+                    </div>
+                  </div>
+                  <div class="iter">
+                    <div class="parts">
+                      <p class="body">杭州明天多云转晴，18–26°C，东南风 2 级。空气质量 AQI 42，优。</p>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="why">
+          <b>看出来的问题：</b><br>
+          · <span class="bad">助手那边并排两条竖线</span> —— 外面 3px 的「静态条」+ 里面 1px 的「iter 时间轴」，
+            同色（都是 <code>--border-hi</code>）。⚠️ <b>实测看：两条线隔约 38px，不重合</b>
+            —— 所以不是「线变粗」，而是<b>两条平行的线在说两件不同的事</b>（这条是边界、那条是时间），
+            视觉上像「框里套线」，<b>多了一层没必要的结构</b><br>
+          · <span class="bad">用户气泡的圆角被压歪了</span> —— 左上 / 左下要改成小圆角去接竖条，气泡形状变了<br>
+          · <span class="bad">整个聊天「左边缘全是竖条」</span> —— 每条消息都有，等于没有信号（噪音）<br>
+          · <span class="warn">而且规范自己写着</span>：「竖条的存在是第一信号，颜色是第二信号。<b>第一信号不能比第二信号还弱。</b>」
+            在聊天里，<code>--border-hi</code> 跟 iter 线同色同位置 ⇒ 第一信号直接失效
+        </div>
+      </div>
+    </section>
+
+    <!-- ═══ C 只给用户 ═══ -->
+    <section class="opt scheme-c">
+      <div class="opt-head">
+        <span class="tag">C</span>
+        <span class="opt-title">只给用户气泡加（蓝条 <code style="font-family:ui-monospace,monospace">--info</code>）</span>
+        <span class="opt-note">按 todo 的「我 = 蓝」同一套</span>
+      </div>
+      <div class="opt-body">
+        <div class="chatbox">
+          <div class="row" data-kind="user">
+            <div class="av">我</div>
+            <div class="col"><div class="bubble sbar">帮我查一下杭州明天的天气，顺便看看空气质量</div></div>
+          </div>
+          <div class="row" data-kind="assistant">
+            <div class="av">阿</div>
+            <div class="col">
+              <div class="turn">
+                <div class="iter">
+                  <div class="parts">
+                    <div class="thinking">用户要查天气和空气质量，先调工具…</div>
+                    <div class="tool"><span>⚙</span><span class="nm">web_search</span><span>杭州明天天气</span><span class="el">1.2s</span></div>
+                  </div>
+                </div>
+                <div class="iter">
+                  <div class="parts">
+                    <div class="tool"><span>⚙</span><span class="nm">web_search</span><span>杭州空气质量</span><span class="el">0.8s</span></div>
+                  </div>
+                </div>
+                <div class="iter">
+                  <div class="parts">
+                    <p class="body">杭州明天多云转晴，18–26°C，东南风 2 级。空气质量 AQI 42，优。</p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="why">
+          <b>我的看法：这条最像「值得做的半条」。</b><br>
+          · <span class="good">只有用户气泡变</span> ⇒ 不碰 iter 时间轴，没有双线打架<br>
+          · <span class="good">蓝条跟 todo 的「我 = 蓝」同一套语义</span> ⇒ 跨模块一致<br>
+          · <span class="good">视觉上确实更「沉稳」了一点</span>，气泡不再那么像按钮<br>
+          <br>
+          · <span class="bad">但逻辑是反的</span>：规范说竖条 = <b>静态 / 不可互动</b>，
+            可用户气泡加蓝条后，读起来更像「<b>这是我的</b>」而不是「<b>这个不能点</b>」
+            —— <b>颜色在说归属，位置在说静态，两个信号说两件事</b><br>
+          · <span class="warn">还有个问题</span>：只给用户加、不给助手加 = 规范不一致。
+            凭什么我的是静态、它的是别的？<b>其实两边都不可编辑</b>
+        </div>
+      </div>
+    </section>
+
+    <!-- ═══ D 只给助手 ═══ -->
+    <section class="opt scheme-d">
+      <div class="opt-head">
+        <span class="tag">D</span>
+        <span class="opt-title">只给助手整块加（3px）</span>
+        <span class="opt-note">用户气泡保留现状</span>
+      </div>
+      <div class="opt-body">
+        <div class="chatbox">
+          <div class="row" data-kind="user">
+            <div class="av">我</div>
+            <div class="col"><div class="bubble">帮我查一下杭州明天的天气，顺便看看空气质量</div></div>
+          </div>
+          <div class="row" data-kind="assistant">
+            <div class="av">阿</div>
+            <div class="col">
+              <div class="turnwrap sbar">
+                <div class="turn">
+                  <div class="iter">
+                    <div class="parts">
+                      <div class="thinking">用户要查天气和空气质量，先调工具…</div>
+                      <div class="tool"><span>⚙</span><span class="nm">web_search</span><span>杭州明天天气</span><span class="el">1.2s</span></div>
+                    </div>
+                  </div>
+                  <div class="iter">
+                    <div class="parts">
+                      <div class="tool"><span>⚙</span><span class="nm">web_search</span><span>杭州空气质量</span><span class="el">0.8s</span></div>
+                    </div>
+                  </div>
+                  <div class="iter">
+                    <div class="parts">
+                      <p class="body">杭州明天多云转晴，18–26°C，东南风 2 级。空气质量 AQI 42，优。</p>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="why">
+          <b>看出来的问题：</b><br>
+          · <span class="bad">跟 iter 竖线抢位置</span> —— 两条都是 <code>--border-hi</code>，
+            外面 3px、里面 1px，<b>实测间隔约 38px</b>，
+            读起来像「一个粗框里又套了一条线」<br>
+          · <span class="bad">整块助手回复被框起来</span> ⇒ 视觉重量突然变大，正文像被「装进盒子」<br>
+          · <span class="warn">而且它没说清新东西</span>：助手消息本来就没有气泡（已经在说「不是可互动的东西」），
+            加条是<b>重复表达</b> —— 正是 #20 自己预警的「别为了统一而统一」
+        </div>
+      </div>
+    </section>
+
+
+    <!-- ═══ E ═══ -->
+    <section class="opt scheme-e">
+      <div class="opt-head">
+        <span class="tag">E</span>
+        <span class="opt-title">iter 里的<b>正文</b>本身变成静态卡（浮起底）</span>
+        <span class="opt-note">你圈的那块 —— 这是我想的方向</span>
+      </div>
+      <div class="opt-body">
+        <div class="chatbox">
+          <div class="row" data-kind="user">
+            <div class="av">我</div>
+            <div class="col"><div class="bubble">帮我查一下杭州明天的天气，顺便看看空气质量</div></div>
+          </div>
+          <div class="row" data-kind="assistant">
+            <div class="av">阿</div>
+            <div class="col">
+              <div class="turn">
+                <div class="iter">
+                  <div class="parts">
+                    <div class="thinking">用户要查天气和空气质量，先调工具…</div>
+                    <div class="tool"><span>⚙</span><span class="nm">web_search</span><span>杭州明天天气</span><span class="el">1.2s</span></div>
+                  </div>
+                </div>
+                <div class="iter">
+                  <div class="parts">
+                    <div class="tool"><span>⚙</span><span class="nm">web_search</span><span>杭州空气质量</span><span class="el">0.8s</span></div>
+                  </div>
+                </div>
+                <div class="iter">
+                  <div class="parts">
+                    <p class="text-card">杭州明天多云转晴，18–26°C，东南风 2 级。空气质量 AQI 42，优。</p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="why">
+          <b>这一版在做什么：</b>不是框整块，而是给 <b>iter 里的正文（最终答案）</b>穿一件静态卡：<br>
+          <code>border-radius: r-sm</code> · <code>background: pane-2</code>（浮起）·
+          <code>border: 1px border-soft</code> · <code>border-left: 3px border-hi</code>
+          —— 跟 todo 的 <code>.note-item</code> 完全同一套。<br><br>
+          · <span class="good">三种 part 视觉统一了</span>：thinking 虚线框 / tool 橙虚线框 / <b>正文实线卡</b>
+            —— 以前正文是裸的，反而像"没装进任何东西"<br>
+          · <span class="good">正文浮起来 = 它是最该读的东西</span>，跟过程（思考/工具）分层<br>
+          · <span class="good">竖条只出现在正文上</span> ⇒ 不会被 iter 时间轴稀释（那些是过程，不是成品）<br>
+          · <span class="warn">要看</span>：浮起底 <code>--pane-2</code> 在深色下比聊天区亮一档，卡片很显眼 —— 会不会太抢？<br>
+          · <span class="warn">要看</span>：竖条（x=18px）跟 iter 时间轴（x=4px）都是 <code>--border-hi</code>，
+            之间隔 14px，会不会还是"两条线并排"
+        </div>
+      </div>
+    </section>
+
+    <!-- ═══ E′ ═══ -->
+    <section class="opt scheme-e2">
+      <div class="opt-head">
+        <span class="tag">E′</span>
+        <span class="opt-title">同上，但底色跟聊天区一致（更轻）</span>
+        <span class="opt-note">只有边框 + 竖条把它分出来</span>
+      </div>
+      <div class="opt-body">
+        <div class="chatbox">
+          <div class="row" data-kind="user">
+            <div class="av">我</div>
+            <div class="col"><div class="bubble">帮我查一下杭州明天的天气，顺便看看空气质量</div></div>
+          </div>
+          <div class="row" data-kind="assistant">
+            <div class="av">阿</div>
+            <div class="col">
+              <div class="turn">
+                <div class="iter">
+                  <div class="parts">
+                    <div class="thinking">用户要查天气和空气质量，先调工具…</div>
+                    <div class="tool"><span>⚙</span><span class="nm">web_search</span><span>杭州明天天气</span><span class="el">1.2s</span></div>
+                  </div>
+                </div>
+                <div class="iter">
+                  <div class="parts">
+                    <div class="tool"><span>⚙</span><span class="nm">web_search</span><span>杭州空气质量</span><span class="el">0.8s</span></div>
+                  </div>
+                </div>
+                <div class="iter">
+                  <div class="parts">
+                    <p class="text-card">杭州明天多云转晴，18–26°C，东南风 2 级。空气质量 AQI 42，优。</p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="why">
+          <b>跟 E 只差底色：</b>用 <code>--sunken</code>（跟聊天区同底）而不是 <code>--pane-2</code>。<br>
+          · <span class="good">更轻</span> —— 卡片不"飘"起来，只有边框和竖条在说"这是一块"<br>
+          · <span class="good">长回复时不至于每段都像弹窗</span><br>
+          · <span class="warn">看</span>：同底下边框能不能撑住"这是一张卡"的读感（todo 的卡片是放在
+            <code>--pane</code> 上的 <code>--sunken</code>，有底色差；这里两边同底）
+        </div>
+      </div>
+    </section>
+
+
+    <!-- ═══ E″ ═══ -->
+    <section class="opt scheme-e3">
+      <div class="opt-head">
+        <span class="tag">E″</span>
+        <span class="opt-title">同样的卡片，但<b>不加竖条</b></span>
+        <span class="opt-note">对照用 —— 看竖条到底有没有用</span>
+      </div>
+      <div class="opt-body">
+        <div class="chatbox">
+          <div class="row" data-kind="user">
+            <div class="av">我</div>
+            <div class="col"><div class="bubble">帮我查一下杭州明天的天气，顺便看看空气质量</div></div>
+          </div>
+          <div class="row" data-kind="assistant">
+            <div class="av">阿</div>
+            <div class="col">
+              <div class="turn">
+                <div class="iter">
+                  <div class="parts">
+                    <div class="thinking">用户要查天气和空气质量，先调工具…</div>
+                    <div class="tool"><span>⚙</span><span class="nm">web_search</span><span>杭州明天天气</span><span class="el">1.2s</span></div>
+                  </div>
+                </div>
+                <div class="iter">
+                  <div class="parts">
+                    <div class="tool"><span>⚙</span><span class="nm">web_search</span><span>杭州空气质量</span><span class="el">0.8s</span></div>
+                  </div>
+                </div>
+                <div class="iter">
+                  <div class="parts">
+                    <p class="text-card">杭州明天多云转晴，18–26°C，东南风 2 级。空气质量 AQI 42，优。</p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="why">
+          <b>跟 E 只差一条 3px 竖条。</b>把 E 和 E″ 上下对比着看 ——<br>
+          · <span class="warn">如果看不出区别</span> ⇒ <b>竖条是多余的</b>，删掉（更干净）<br>
+          · <span class="warn">如果竖条让它更像"这是成品"</span> ⇒ 留着，但要接受它跟 iter 时间轴同色并排<br><br>
+          <b>我的观察（你看图确认）：</b>卡片自己已经有<b>圆角 + 亮一档的底 + 一圈边框</b>，
+          这三样已经足够说「这是一块独立的东西」。再加竖条，
+          在聊天里**没有对照物可以区分**（iter 里 thinking / tool / 正文<b>全都是</b>不可编辑的），
+          所以竖条在这里没有信息量 —— 它只在 todo 那种「可点条目 vs 静态笔记」并排的场景里才有意义。
+        </div>
+      </div>
+    </section>
+
+  </div>
+
+  <div class="why" style="margin-top:24px">
+    <b>📌 看完之后我的倾向（供你拍，不是我定）</b><br><br>
+    <b>最保守：</b>不做（保持 A）。理由是 #20 自己写的判据 ——
+    「如果聊天消息已经靠别的特征表达了同一件事，那再加竖条就是冗余」。<br>
+    而「能不能编辑」这件事，聊天里<b>目前根本没有可编辑的对照物</b>
+    （todo 里是「笔记卡片 vs 可点的条目」并排，用户能对比）。
+    <b>只有一种东西的时候，标记「它是什么」没有意义 —— 因为没有另一种。</b><br><br>
+    <b>如果一定要做：</b>我倾向 <b>C（只给用户气泡加蓝条）</b>，
+    因为它不动 iter 时间轴、跟 todo 的「我=蓝」同源。但要接受它是<b>「归属标记」不是「静态标记」</b>
+    —— 那是把规范的语义换掉了，得明说。<br><br>
+    <b>最不建议：</b>B / D —— 助手侧会并排两条同色竖线（框 + 时间轴），
+    而「静态」这个信号本该是<b>唯一</b>的强信号，被 iter 时间轴稀释了。
+  </div>
+
+  <p class="sig">稿：阿呆 · 2026-10-26 · 对应 issue #20 · 真实 token 取自 app.css（逐字对过）</p>
+
+</div>
+
+<script>
+  function setTheme(mode, btn) {
+    document.documentElement.dataset.theme = mode;
+    document.querySelectorAll('.modes button').forEach(b => b.setAttribute('aria-pressed', 'false'));
+    btn.setAttribute('aria-pressed', 'true');
+  }
+</script>
+</body>
+</html>

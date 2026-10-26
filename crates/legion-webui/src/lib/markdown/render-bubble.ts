@@ -35,6 +35,117 @@
 
 import { marked, type Token, type Tokens } from "marked";
 import { isImagePath } from "$lib/editor/attachment";
+import hljs from "highlight.js/lib/core";
+
+/**
+ * 只注册**认识的**语言 —— 不整包引 `highlight.js`（那是 386 种语言 / 近 1MB）。
+ *
+ * ⚠️ 注册表就是白名单：没注册的语言走「转义 + 原样输出」，
+ *    不会报错、也不会整块消失（见 `codeBlock()`）。
+ * ⚠️ 加语言 = 在这里补一行 import + 一行 register（**按需**，别整包引）。
+ */
+import bash from "highlight.js/lib/languages/bash";
+import css from "highlight.js/lib/languages/css";
+import diff from "highlight.js/lib/languages/diff";
+import go from "highlight.js/lib/languages/go";
+import ini from "highlight.js/lib/languages/ini"; // toml 用它
+import java from "highlight.js/lib/languages/java";
+import javascript from "highlight.js/lib/languages/javascript";
+import json from "highlight.js/lib/languages/json";
+import kotlin from "highlight.js/lib/languages/kotlin";
+import markdown from "highlight.js/lib/languages/markdown";
+import python from "highlight.js/lib/languages/python";
+import rust from "highlight.js/lib/languages/rust";
+import sql from "highlight.js/lib/languages/sql";
+import swift from "highlight.js/lib/languages/swift";
+import typescript from "highlight.js/lib/languages/typescript";
+import xml from "highlight.js/lib/languages/xml"; // html
+import yaml from "highlight.js/lib/languages/yaml";
+
+/**
+ * ⭐ 语言别名 —— md 里写的是 ```` ```ts ````，但 hljs 的注册名是 `typescript`。
+ *
+ * 不映射的话，一个最常见的 ```ts 块会掉进「不认识 ⇒ 不高亮」那条路，
+ * 而用户看不出为什么有时候高亮有时候不高亮（**这最难查**）。
+ */
+const LANG_ALIASES: Record<string, string> = {
+  ts: "typescript",
+  tsx: "typescript",
+  js: "javascript",
+  jsx: "javascript",
+  sh: "bash",
+  shell: "bash",
+  zsh: "bash",
+  py: "python",
+  rs: "rust",
+  yml: "yaml",
+  md: "markdown",
+  toml: "ini",
+  html: "xml",
+  vue: "xml",
+  golang: "go",
+  kt: "kotlin",
+};
+
+function registerLanguages() {
+  const langs: [string, typeof typescript][] = [
+    ["bash", bash],
+    ["css", css],
+    ["diff", diff],
+    ["go", go],
+    ["ini", ini],
+    ["java", java],
+    ["javascript", javascript],
+    ["json", json],
+    ["kotlin", kotlin],
+    ["markdown", markdown],
+    ["python", python],
+    ["rust", rust],
+    ["sql", sql],
+    ["swift", swift],
+    ["typescript", typescript],
+    ["xml", xml],
+    ["yaml", yaml],
+  ];
+  for (const [name, def] of langs) hljs.registerLanguage(name, def);
+}
+
+/**
+ * 渲染一个代码块。
+ *
+ * # ⚠️ 降级路径比高亮路径更重要
+ *
+ * 语言不认识 / 高亮抛错 / 没写语言 ⇒ **转义后原样输出**。
+ * 绝不能让代码块消失或变成空白 —— 那是丢用户内容。
+ *
+ * # ⚠️ 这里的 `escapeHtml` 是安全底线
+ *
+ * 高亮路径下 `hljs.highlight()` 返回的 HTML 是**它自己转义好的**（可信）；
+ * 但降级路径下 `text` 是**原文**，不转义就直接进了 `{@html}`。
+ */
+function codeBlock(text: string, lang: string | undefined): string {
+  const raw = lang?.trim().toLowerCase() ?? "";
+  // 别名归一（ts → typescript）；不认识的保持原样，下面 getLanguage 会失败
+  const name = LANG_ALIASES[raw] ?? raw;
+
+  if (name && hljs.getLanguage(name)) {
+    try {
+      const { value } = hljs.highlight(text, {
+        language: name,
+        // 半截代码 / 语法没写完不能炸（agent 的输出经常不完整）
+        ignoreIllegals: true,
+      });
+      // ⚠️ `language-xxx` class 必须留：CSS 的语言标签要读它
+      return `<pre><code class="hljs language-${escapeAttr(name)}">${value}</code></pre>`;
+    } catch {
+      // 落到下面走纯文本 —— 高亮失败不该让整块代码消失
+    }
+  }
+  // 降级：不认识的语言 / 裸块 / 高亮失败
+  // ⚠️ 语言 class 仍然写出（如果原文有），CSS 标签照样能显示
+  const cls = name ? `hljs language-${escapeAttr(name)}` : "hljs";
+  return `<pre><code class="${cls}">${escapeHtml(text)}</code></pre>`;
+}
 
 /**
  * 允许的**链接**协议（相对路径 / 锚点也算安全）。
@@ -130,10 +241,30 @@ export const FILE_CARD_MARK = "data-file-card";
 let configured = false;
 function ensureMarked() {
   if (configured) return;
+  // ⚠️ 必须先注册语言，否则 `hljs.getLanguage()` 全返回 undefined
+  //    ⇒ 每个代码块都静默走降级路径 ⇒ **看起来只是"没高亮"，不报错**
+  //    （第一版就漏了这行，症状正是「class 对了但里面是纯文本」）
+  registerLanguages();
   marked.use({
     renderer: {
       // 闸 1：丢原始 HTML
       html: () => "",
+
+      /**
+       * 代码块 —— 语法高亮。
+       *
+       * ⭐ **只在这里跑，流式时不跑**：
+       *    `MarkdownBody` 在 `streaming` 时走纯文本路径，
+       *    `$derived` 惰性求值 ⇒ `renderBubbleMarkdown` **根本不会被调用**
+       *    （见 MarkdownBody.svelte 的 bodyHtml）。
+       *    ⇒ 高亮**每条消息只跑一次**（定稿那次），不是吐字时每帧跑。
+       *
+       * ⚠️ 别把高亮挪到「渲染后遍历 DOM 再高亮」——
+       *    那会在 `{@html}` 更新时重复跑，而且改完 DOM 还要跟 Svelte 抢控制权。
+       */
+      code(token) {
+        return codeBlock(token.text, token.lang);
+      },
 
       /**
        * ⭐ `![]()` 分派：
