@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { applyEvent, emptyState, type ChatState } from "./reducer";
-import { createPlayer, scenes, spell } from "./fixtures";
+import { applyEvent, emptyState, textOf, type ChatState, type ToolPart } from "./reducer";
+import { createPlayer, scenes, spell, spellThinking } from "./fixtures";
 
 const run = (events: Parameters<typeof applyEvent>[1][]) =>
   events.reduce<ChatState>(applyEvent, emptyState);
@@ -43,12 +43,36 @@ describe("fixtures（帧序列夹具）", () => {
     const plain = run(scenes.plain.frames);
     expect(plain.messages).toHaveLength(1);
     expect(plain.messages[0].status).toBe("done");
-    expect(plain.messages[0].content).toContain("legion");
+    expect(textOf(plain.messages[0])).toContain("legion");
 
     const err = run(scenes.error.frames);
     expect(err.messages[0].status).toBe("error");
 
-    const tool = run(scenes.tool.frames);
-    expect(tool.messages[0].toolCalls[0].status).toBe("done");
+    const tool = run(scenes.tool.frames).messages[0].parts;
+    const t = tool.find((p): p is ToolPart => p.kind === "tool");
+    expect(t?.status).toBe("done");
+  });
+
+  it("⭐ interleaved 场景真的产生了交错顺序（这个场景是 parts[] 的验收用例）", () => {
+    const parts = run(scenes.interleaved.frames).messages[0].parts;
+    expect(parts.map((p) => p.kind)).toEqual([
+      "text",
+      "tool",
+      "text",
+      "tool",
+      "text",
+    ]);
+    // 工具按发生顺序排列，不是「所有工具挤在一起」
+    const tools = parts.filter((p): p is ToolPart => p.kind === "tool");
+    expect(tools.map((t) => t.name)).toEqual(["read", "bash"]);
+    // 真耗时来自上游，不是编的
+    expect(tools.map((t) => t.elapsedMs)).toEqual([180, 1284]);
+  });
+
+  it("⭐ thinkingOnly 场景：有 thinking part、没有 text part", () => {
+    const parts = run(scenes.thinkingOnly.frames).messages[0].parts;
+    expect(parts.map((p) => p.kind)).toEqual(["thinking"]);
+    expect(textOf(run(scenes.thinkingOnly.frames).messages[0])).toBe("");
+    expect(spellThinking("ab")).toHaveLength(2);
   });
 });

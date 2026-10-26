@@ -64,8 +64,48 @@ export type OsInfo = {
   arch: string;
 };
 
+/**
+ * 一条消息里的一个**片段**。
+ *
+ * # 为什么是数组而不是 `content: string` + `toolCalls: []`
+ *
+ * 老形状有两个平行字段，渲染顺序**被结构写死**了（先所有 tool、再正文）。
+ * 而 agent 的真实顺序是交错的：
+ *
+ * ```
+ * 正文 → 工具 → 正文 → 工具 → 正文
+ * ```
+ *
+ * 结构表达不了 ⇒ 只能靠「恰好一轮一个工具」蒙对。**顺序必须记在数组里。**
+ *
+ * ⚠️ 这同时消掉了一个补丁：老形状里「没有正文」得渲染一个空 `<p>`（气泡是外壳），
+ * 需要「判空删气泡」的逻辑。`parts[]` 里 **没有 text part ⇒ 天然不渲染**，
+ * 不需要任何判断。（2026-10-22 煊定的：「碰到空不显示是最好的」）
+ */
+export type MessagePart = TextPart | ThinkingPart | ToolPart;
+
+/** 正文片段（一段连续的 assistant 输出） */
+export type TextPart = {
+  kind: "text";
+  text: string;
+  status: "streaming" | "done";
+};
+
+/**
+ * 思维链片段（DeepSeek thinking mode 等）。
+ *
+ * ⚠️ 它**不是**正文的附属品 —— LLM 完全可能「只思考不回答」（那是常态，不是故障）。
+ * 所以它是并列的 part，不是 text part 的一个字段。
+ */
+export type ThinkingPart = {
+  kind: "thinking";
+  text: string;
+  status: "streaming" | "done";
+};
+
 /** 一次工具调用 */
-export type ToolCall = {
+export type ToolPart = {
+  kind: "tool";
   /**
    * 配对的**唯一**依据（来自 agent 的 `call_id`）。
    *
@@ -77,7 +117,19 @@ export type ToolCall = {
   name: string;
   args: string;
   result?: string;
-  status: "running" | "done";
+  status: "running" | "done" | "error";
+  /**
+   * 失败原因 / 中断说明（`status = "error"` 时有意义）。
+   * 对应 ides-core 的 `ToolComplete.detail` —— 是**短原因**，不是结果文本。
+   */
+  detail?: string;
+  /**
+   * 真实耗时（毫秒）。**这个数字必须是真的** —— 叙事化呈现可以演慢，
+   * 但不能编耗时（编了就是「可观察性退化成表演」）。
+   *
+   * tool 还在跑时没有值。
+   */
+  elapsedMs?: number;
 };
 
 /**
@@ -277,9 +329,15 @@ export type McpServerView = {
 export type ChatMessage = {
   id: string;
   role: "user" | "assistant";
-  content: string;
+  /**
+   * 这条消息的全部内容，**按真实发生顺序**排列。
+   *
+   * ⚠️ 没有 `content: string` 这个字段了 —— 正文是其中一种 part（`kind: "text"`）。
+   * 要「全文本」时用 `textOf(message)`（reduce 出来，不是存一份）。
+   * **存两份 = 一个值两个事实源**，改一处忘一处就是静默不一致。
+   */
+  parts: MessagePart[];
   status: "streaming" | "done" | "error";
-  toolCalls: ToolCall[];
   error?: string;
 };
 
@@ -899,13 +957,49 @@ export type AgentStreamEvent =
   | { type: "start"; messageId: string }
   | { type: "delta"; messageId: string; text: string }
   /**
+   * 思维链增量（DeepSeek thinking mode 等）。
+   *
+   * ⚠️ **单独一个变体，不塞进 `delta` 加个 `kind` 字段** —— 两者渲染完全不同
+   * （正文黑、思考灰斜体折叠），而且它们的关系是**并列**不是「主+附」：
+   * LLM 完全可能只思考不回答（那是常态）。加了 `kind` 反而诱导人写成
+   * 「thinking 是 text 的属性」，那样「只有 thinking 没有正文」就表达不出来。
+   *
+   * 对应 ides-core `llm.rs` 的 `DeltaSink::on_reasoning`（上游已有，legion 侧
+   * Emitter 还没实现 —— 所以现在思维链是**静默消失**的，见 #22）。
+   */
+  | { type: "thinking_delta"; messageId: string; text: string }
+  /**
    * 工具开始执行。
    *
-   * `callId` **必须**带上 —— 它是 `tool_result` 配对的唯一依据（同 `ToolCall.callId`）。
+   * `callId` **必须**带上 —— 它是 `tool_result` 配对的唯一依据（同 `ToolPart.callId`）。
    * `name` 只用来显示，不参与配对。
    */
   | { type: "tool_call"; messageId: string; callId: string; name: string; args: string }
-  | { type: "tool_result"; messageId: string; callId: string; name: string; result: string }
+  /**
+   * 工具结束。
+   *
+   * 字段对齐 ides-core 的 `AgentEvent::ToolComplete`（**一一对应，别自己发明**）：
+   *
+   * | 这里 | 上游 |
+   * |---|---|
+   * | `ok` | `ok`（`false` = 执行失败 / 未知工具 / 被用户中断）|
+   * | `elapsedMs` | `elapsed_ms` |
+   * | `detail` | `detail`（**短原因**：超时 / 被中断 / 未知工具）|
+   * | `result` | `result`（完整返回值，上游**给全不截断**）|
+   *
+   * ⭐ `elapsedMs` 是**演叙事化呈现要用的真数据** —— 真耗时 180ms 人眼跟不上，
+   * 演慢成 2 秒是「演」；但**这个数字是真的**，不能编。
+   */
+  | {
+      type: "tool_result";
+      messageId: string;
+      callId: string;
+      name: string;
+      result: string;
+      ok: boolean;
+      elapsedMs: number;
+      detail?: string;
+    }
   | { type: "done"; messageId: string }
   | { type: "error"; messageId: string; detail: string };
 

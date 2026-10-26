@@ -13,15 +13,24 @@
   /** 自己（user）靠右，对方（assistant）靠左 */
   const isUser = $derived(message.role === "user");
 
-  /** 正在吐字（这条消息每帧都在变） */
-  const isStreaming = $derived(message.status === "streaming");
+  /**
+   * 这条消息里**有没有正文**。
+   *
+   * 用途只有一个：决定 thinking 块要不要折叠。
+   * （煊 2026-10-22：「有正文 ⇒ 可折叠省空间；没正文 ⇒ 必须展开，它就是内容」）
+   */
+  const hasText = $derived(message.parts.some((p) => p.kind === "text"));
 
   /*
    * 渲染 / 增强 / 流式性能**全部交给 `MarkdownBody`** —— 那是唯一出口。
-   * 这里只管「气泡长什么样」（头像、左右分流、气泡底色）。
+   * 这里只管「一段一段怎么排」（气泡外壳、头像、part 之间怎么放）。
    *
    * ⚠️ 别在这个组件里重新实现渲染逻辑：笔记那边用的是同一个 `MarkdownBody`，
    *    一旦分叉就是「同一个东西两处长得不一样」（2026-10-22 已经踩过一次）。
+   *
+   * ⭐ **按 `parts[]` 顺序渲染**，不要按 kind 分组：
+   *    分组会把「正文 → 工具 → 正文」压成「工具 → 正文正文」，
+   *    顺序一错，用户看到的因果链就是假的。
    */
 </script>
 
@@ -30,35 +39,56 @@
   <span class="av" aria-hidden="true">{isUser ? t().chat.me : peerAvatar}</span>
 
   <div class="bubble">
-    <!-- ⚠️ 变量名避开 `t` —— 别遮蔽 i18n 的 `t`（曾经踩过：`as t` 后 `t()` 就炸了）-->
-    <!-- key 用 callId：同名同参数的两个并发调用，name+args 会撞（都是唯一凭据的替代品） -->
-    {#each message.toolCalls as tc (tc.callId)}
-      <div class="tool" data-tool-status={tc.status}>
-        <span class="tool-name">⚙ {tc.name}</span>
-        <code class="tool-args">{tc.args}</code>
-        {#if tc.result}
-          <span class="tool-result">→ {tc.result}</span>
-        {:else}
-          <span class="tool-running">{t().chat.toolRunning}</span>
-        {/if}
-      </div>
+    {#each message.parts as p, i (i)}
+      {#if p.kind === "tool"}
+        <!--
+          ⚠️ 变量名避开 `t` —— 别遮蔽 i18n 的 `t`（曾经踩过：`as t` 后 `t()` 就炸了）
+          key 用 callId：同名同参数的两个并发调用，name+args 会撞
+        -->
+        <div class="tool" data-tool-status={p.status}>
+          <span class="tool-name">⚙ {p.name}</span>
+          <code class="tool-args">{p.args}</code>
+          {#if p.status === "running"}
+            <span class="tool-running">{t().chat.toolRunning}</span>
+          {:else if p.status === "error"}
+            <span class="tool-error">✕ {p.detail || t().chat.toolFailed}</span>
+          {:else if p.result}
+            <span class="tool-result">→ {p.result}</span>
+          {/if}
+        </div>
+      {:else if p.kind === "thinking"}
+        <!--
+          思维链：灰、斜、可折叠。
+          ⭐ 用原生 `<details>` 而不是自己写开关 —— `open` 只在**挂载时**生效，
+             正好就是「初始状态」语义：流式挂载（hasText 还是 false）⇒ 展开；
+             历史消息挂载（已有正文）⇒ 折叠。不需要额外状态。
+          ⚠️ 别把它折进正文里当附属：LLM 只思考不回答是常态，
+             那种情况下这个块**就是全部内容**，折了等于什么都不显示。
+        -->
+        <details class="thinking" open={!hasText}>
+          <summary class="thinking-head">{t().chat.thinking}</summary>
+          <div class="thinking-body">{p.text}</div>
+        </details>
+      {:else}
+        <!--
+          ⭐ 渲染全交给 `MarkdownBody`（跟笔记同一个组件）：
+            · 流式 ⇒ 纯文本（绕开 DOM 重建，实测便宜 32 倍）
+            · 定稿 ⇒ markdown + 附件卡片化 + 图片失效占位
+            · 安全 ⇒ 丢原始 HTML + 协议白名单（assistant 内容是不可信输入）
+
+          ⚠️ `streaming` 用 **part 自己的 status**，不是消息的 ——
+             一条消息里前一段早写完了、后一段还在流，用消息级别的会两段都当流式。
+        -->
+        <MarkdownBody source={p.text} streaming={p.status === "streaming"} class="body">
+          {#snippet tail()}
+            <span class="caret"></span>
+          {/snippet}
+        </MarkdownBody>
+      {/if}
     {/each}
 
-    {#if message.content}
-      <!--
-        ⭐ 渲染全交给 `MarkdownBody`（跟笔记同一个组件）：
-          · 流式 ⇒ 纯文本（绕开 DOM 重建，实测便宜 32 倍）
-          · 定稿 ⇒ markdown + 附件卡片化 + 图片失效占位
-          · 安全 ⇒ 丢原始 HTML + 协议白名单（assistant 内容是不可信输入）
-
-        气泡这层只用 `class="body"` 给点间距，**渲染细节一概不碰**。
-      -->
-      <MarkdownBody source={message.content} streaming={isStreaming} class="body">
-        {#snippet tail()}
-          <span class="caret"></span>
-        {/snippet}
-      </MarkdownBody>
-    {:else if message.status === "streaming" && message.toolCalls.length === 0}
+    {#if message.status === "streaming" && message.parts.length === 0}
+      <!-- 空消息占位：还没有任何 part（刚 start、一个字都没吐）-->
       <p class="body pending"><span class="caret"></span></p>
     {/if}
 
@@ -167,6 +197,48 @@
     }
   }
 
+  /* ---- 思维链块 ---- */
+  .thinking {
+    margin-bottom: var(--sp-2);
+    padding: var(--sp-1) var(--sp-2);
+    border-radius: var(--r-sm);
+    /* 虚线 = 「这不是结论，是过程」；跟工具的实线分开 */
+    border: 1px dashed var(--border-soft);
+    background: transparent;
+    font-size: var(--fs-meta);
+    line-height: var(--lh-tight);
+  }
+
+  .thinking-head {
+    cursor: pointer;
+    color: var(--text-3);
+    user-select: none;
+    list-style: none;
+  }
+
+  /* 自己画箭头（原生 marker 在不同浏览器里长得不一样） */
+  .thinking-head::before {
+    content: "▸";
+    display: inline-block;
+    margin-right: var(--sp-1);
+    transition: transform 0.12s;
+  }
+
+  .thinking[open] > .thinking-head::before {
+    transform: rotate(90deg);
+  }
+
+  .thinking-body {
+    margin-top: var(--sp-1);
+    padding-left: var(--sp-3);
+    color: var(--text-3);
+    font-style: italic;
+    white-space: pre-wrap;
+    /* 长思维链会很长 —— 给个上限，别把整屏撑爆 */
+    max-height: 240px;
+    overflow-y: auto;
+  }
+
   /* ---- 工具调用块 ---- */
   .tool {
     display: flex;
@@ -202,6 +274,14 @@
   .tool-running {
     color: var(--text-4);
   }
+
+  .tool-error {
+    color: var(--danger);
+  }
+
+  /* ⚠️ part 之间的间距**由每个块自己带**（.tool / .thinking 各有 margin-bottom），
+     不再加一条 `.bubble > * { margin-bottom }` —— 两条会叠起来，
+     而且「谁带间距」有两个事实源，改一处就错位。 */
 
   .err {
     margin: 5px 0 0;
