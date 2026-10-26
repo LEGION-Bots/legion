@@ -118,31 +118,64 @@ impl Recorder {
             .count()
     }
 
-    /// 第一个 `Start` 的 `message_id`（断言「同一条消息 id 一致」用）。
-    pub fn first_message_id(&self) -> Option<String> {
+    /// 第一个 `TurnStart` 的 `turn_id`（断言「同一轮 id 一致」用）。
+    pub fn first_turn_id(&self) -> Option<String> {
         self.events().iter().find_map(|e| match e {
-            AgentEvent::Start { message_id } => Some(message_id.clone()),
+            AgentEvent::TurnStart { turn_id } => Some(turn_id.clone()),
             _ => None,
         })
     }
 
-    /// 所有事件里的 `message_id` 集合（断言「一条消息只有一个 id」用）。
-    pub fn message_ids(&self) -> Vec<String> {
+    /// 所有事件里的 `turn_id` 集合（断言「一轮只有一个 id」用）。
+    ///
+    /// ⚠️ 这里**故意穷举所有变体**（不用 `_ =>`）：上游加新事件时编译器会红，
+    /// 逼你把新变体的 id 也纳进来。用 `_` 兜就漏了，而漏了不会报错。
+    pub fn turn_ids(&self) -> Vec<String> {
         let mut out = Vec::new();
         for e in self.events() {
             let id = match &e {
-                AgentEvent::Start { message_id }
-                | AgentEvent::Delta { message_id, .. }
-                | AgentEvent::ToolCall { message_id, .. }
-                | AgentEvent::ToolResult { message_id, .. }
-                | AgentEvent::Done { message_id }
-                | AgentEvent::Error { message_id, .. } => message_id,
+                AgentEvent::TurnStart { turn_id }
+                | AgentEvent::IterStart { turn_id, .. }
+                | AgentEvent::Delta { turn_id, .. }
+                | AgentEvent::ThinkingDelta { turn_id, .. }
+                | AgentEvent::ToolCall { turn_id, .. }
+                | AgentEvent::ToolResult { turn_id, .. }
+                | AgentEvent::IterDone { turn_id, .. }
+                | AgentEvent::Done { turn_id, .. }
+                | AgentEvent::Error { turn_id, .. } => turn_id,
             };
             if !out.contains(id) {
                 out.push(id.clone());
             }
         }
         out
+    }
+
+    /// 收到的 iter 编号序列（断言「iter 层真的转发出来了」用）。
+    #[allow(dead_code)]
+    pub fn iters(&self) -> Vec<usize> {
+        self.events()
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::IterStart { iter, .. } => Some(*iter),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// 每个事件都带 iter 的是哪几个（delta / thinking / tool）。
+    ///
+    /// 用来断言「delta 被正确标了 iter」—— 那是 Emitter 靠 `AtomicUsize` 补的，
+    /// 补错了不报错，只会让前端圆点归错轮。
+    #[allow(dead_code)]
+    pub fn delta_iters(&self) -> Vec<usize> {
+        self.events()
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::Delta { iter, .. } => Some(*iter),
+                _ => None,
+            })
+            .collect()
     }
 
     /// 收了几个工具调用（`ToolCall` 次数）。

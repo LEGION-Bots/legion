@@ -51,7 +51,7 @@ describe("reducer（纯函数状态机）", () => {
   });
 
   it("turn_start 创建空 turn（iters 为空数组，不是空 iter）", () => {
-    const s = run([{ type: "turn_start", turnId: TID }]);
+    const s = run([{ type: "turnStart", turnId: TID }]);
     expect(turnOf(s)).toMatchObject({ kind: "assistant", id: TID, status: "streaming" });
     // ⭐ 关键：**没有 iter** ≠ 「有一个空 iter」—— 前者天然不画圆点
     expect(turnOf(s).iters).toHaveLength(0);
@@ -59,9 +59,9 @@ describe("reducer（纯函数状态机）", () => {
 
   it("iter_start 追加一个 iter，编号用**上游给的**而不是自己数", () => {
     const s = run([
-      { type: "turn_start", turnId: TID },
-      { type: "iter_start", turnId: TID, iter: 1 },
-      { type: "iter_start", turnId: TID, iter: 2 },
+      { type: "turnStart", turnId: TID },
+      { type: "iterStart", turnId: TID, iter: 1 },
+      { type: "iterStart", turnId: TID, iter: 2 },
     ]);
     expect(turnOf(s).iters.map((i) => i.index)).toEqual([1, 2]);
   });
@@ -70,20 +70,20 @@ describe("reducer（纯函数状态机）", () => {
     // 自己数会导致「某个 iter 空被跳过后编号全错位」，
     // 而编号一旦和上游对不上，排查时分不清是哪一轮。
     const s = run([
-      { type: "turn_start", turnId: TID },
-      { type: "iter_start", turnId: TID, iter: 1 },
-      { type: "iter_start", turnId: TID, iter: 3 }, // 上游给了 3（2 被跳过）
+      { type: "turnStart", turnId: TID },
+      { type: "iterStart", turnId: TID, iter: 1 },
+      { type: "iterStart", turnId: TID, iter: 3 }, // 上游给了 3（2 被跳过）
     ]);
     expect(turnOf(s).iters.map((i) => i.index)).toEqual([1, 3]);
   });
 
   it("delta 逐帧追加到**对应 iter**（不串到别的 iter）", () => {
     const s = run([
-      { type: "turn_start", turnId: TID },
-      { type: "iter_start", turnId: TID, iter: 1 },
+      { type: "turnStart", turnId: TID },
+      { type: "iterStart", turnId: TID, iter: 1 },
       { type: "delta", turnId: TID, iter: 1, text: "第" },
       { type: "delta", turnId: TID, iter: 1, text: "一" },
-      { type: "iter_start", turnId: TID, iter: 2 },
+      { type: "iterStart", turnId: TID, iter: 2 },
       { type: "delta", turnId: TID, iter: 2, text: "第" },
       { type: "delta", turnId: TID, iter: 2, text: "二" },
     ]);
@@ -93,8 +93,8 @@ describe("reducer（纯函数状态机）", () => {
 
   it("delta 指向不存在的 iter 时不动任何东西（不误伤）", () => {
     const s = run([
-      { type: "turn_start", turnId: TID },
-      { type: "iter_start", turnId: TID, iter: 1 },
+      { type: "turnStart", turnId: TID },
+      { type: "iterStart", turnId: TID, iter: 1 },
       { type: "delta", turnId: TID, iter: 99, text: "野的" },
     ]);
     expect(partsOfIter(s, 1)).toHaveLength(0);
@@ -106,12 +106,12 @@ describe("reducer（纯函数状态机）", () => {
 
   it("⭐⭐ 正文 → 工具 → 正文 交错时，顺序原样保留（老形状做得到吗？做不到）", () => {
     const s = run([
-      { type: "turn_start", turnId: TID },
-      { type: "iter_start", turnId: TID, iter: 1 },
+      { type: "turnStart", turnId: TID },
+      { type: "iterStart", turnId: TID, iter: 1 },
       { type: "delta", turnId: TID, iter: 1, text: "我先看一眼。" },
-      { type: "tool_call", turnId: TID, iter: 1, callId: "c1", name: "read", args: '{"p":"a.ts"}' },
+      { type: "toolCall", turnId: TID, iter: 1, callId: "c1", name: "read", args: '{"p":"a.ts"}' },
       {
-        type: "tool_result", turnId: TID, iter: 1, callId: "c1", name: "read",
+        type: "toolResult", turnId: TID, iter: 1, callId: "c1", name: "read",
         result: "内容", ok: true, elapsedMs: 180,
       },
       { type: "delta", turnId: TID, iter: 1, text: "找到了。" },
@@ -124,8 +124,8 @@ describe("reducer（纯函数状态机）", () => {
 
   it("⚠️ 已 done 的 text part 不会被后续 delta「复活」续写", () => {
     const s = run([
-      { type: "turn_start", turnId: TID },
-      { type: "iter_start", turnId: TID, iter: 1 },
+      { type: "turnStart", turnId: TID },
+      { type: "iterStart", turnId: TID, iter: 1 },
       { type: "delta", turnId: TID, iter: 1, text: "第一段" },
       { type: "done", turnId: TID },
       { type: "delta", turnId: TID, iter: 1, text: "第二段" },
@@ -141,16 +141,16 @@ describe("reducer（纯函数状态机）", () => {
 
   it("⭐⭐ 三个 iter 各自独立成段（圆点数得出来）", () => {
     const s = run([
-      { type: "turn_start", turnId: TID },
-      { type: "iter_start", turnId: TID, iter: 1 },
+      { type: "turnStart", turnId: TID },
+      { type: "iterStart", turnId: TID, iter: 1 },
       { type: "delta", turnId: TID, iter: 1, text: "A" },
-      { type: "iter_done", turnId: TID, iter: 1, hasMessage: true },
-      { type: "iter_start", turnId: TID, iter: 2 },
-      { type: "tool_call", turnId: TID, iter: 2, callId: "c1", name: "read", args: "{}" },
-      { type: "iter_done", turnId: TID, iter: 2, hasMessage: true },
-      { type: "iter_start", turnId: TID, iter: 3 },
+      { type: "iterDone", turnId: TID, iter: 1, hasMessage: true },
+      { type: "iterStart", turnId: TID, iter: 2 },
+      { type: "toolCall", turnId: TID, iter: 2, callId: "c1", name: "read", args: "{}" },
+      { type: "iterDone", turnId: TID, iter: 2, hasMessage: true },
+      { type: "iterStart", turnId: TID, iter: 3 },
       { type: "delta", turnId: TID, iter: 3, text: "C" },
-      { type: "iter_done", turnId: TID, iter: 3, hasMessage: true },
+      { type: "iterDone", turnId: TID, iter: 3, hasMessage: true },
     ]);
 
     const t = turnOf(s);
@@ -162,28 +162,28 @@ describe("reducer（纯函数状态机）", () => {
 
   it("⭐ iter_done 只记 reason，不删 parts（只有 thinking 的 iter 不能丢）", () => {
     const s = run([
-      { type: "turn_start", turnId: TID },
-      { type: "iter_start", turnId: TID, iter: 1 },
-      { type: "thinking_delta", turnId: TID, iter: 1, text: "想了想" },
+      { type: "turnStart", turnId: TID },
+      { type: "iterStart", turnId: TID, iter: 1 },
+      { type: "thinkingDelta", turnId: TID, iter: 1, text: "想了想" },
       // ⚠️ 上游 has_message 的语义是「有没有产出 assistant 消息」，
       //    只有 reasoning 也算 true。即便给 false，我们也不该把 thinking 删掉。
-      { type: "iter_done", turnId: TID, iter: 1, hasMessage: true },
+      { type: "iterDone", turnId: TID, iter: 1, hasMessage: true },
     ]);
     expect(partsOfIter(s, 1).map((p) => p.kind)).toEqual(["thinking"]);
   });
 
   it("⭐ 三种异常结束各自记进对应的 iter（Normal 不记）", () => {
     const s = run([
-      { type: "turn_start", turnId: TID },
-      { type: "iter_start", turnId: TID, iter: 1 },
+      { type: "turnStart", turnId: TID },
+      { type: "iterStart", turnId: TID, iter: 1 },
       { type: "delta", turnId: TID, iter: 1, text: "a" },
-      { type: "iter_done", turnId: TID, iter: 1, hasMessage: true }, // Normal
-      { type: "iter_start", turnId: TID, iter: 2 },
+      { type: "iterDone", turnId: TID, iter: 1, hasMessage: true }, // Normal
+      { type: "iterStart", turnId: TID, iter: 2 },
       { type: "delta", turnId: TID, iter: 2, text: "b" },
-      { type: "iter_done", turnId: TID, iter: 2, hasMessage: true, endReason: "max_iterations" },
-      { type: "iter_start", turnId: TID, iter: 3 },
+      { type: "iterDone", turnId: TID, iter: 2, hasMessage: true, endReason: "max_iterations" },
+      { type: "iterStart", turnId: TID, iter: 3 },
       { type: "delta", turnId: TID, iter: 3, text: "c" },
-      { type: "iter_done", turnId: TID, iter: 3, hasMessage: true, endReason: "aborted" },
+      { type: "iterDone", turnId: TID, iter: 3, hasMessage: true, endReason: "aborted" },
     ]);
     const t = turnOf(s);
     expect(t.iters[0].endReason).toBeUndefined(); // Normal ⇒ 不显示任何提示
@@ -197,9 +197,9 @@ describe("reducer（纯函数状态机）", () => {
 
   it("thinking_delta 生成 thinking part，与 text part 并列（不混进正文）", () => {
     const s = run([
-      { type: "turn_start", turnId: TID },
-      { type: "iter_start", turnId: TID, iter: 1 },
-      { type: "thinking_delta", turnId: TID, iter: 1, text: "他问的是……" },
+      { type: "turnStart", turnId: TID },
+      { type: "iterStart", turnId: TID, iter: 1 },
+      { type: "thinkingDelta", turnId: TID, iter: 1, text: "他问的是……" },
       { type: "delta", turnId: TID, iter: 1, text: "我的看法是" },
     ]);
     expect(partsOfIter(s).map((p) => p.kind)).toEqual(["thinking", "text"]);
@@ -211,10 +211,10 @@ describe("reducer（纯函数状态机）", () => {
 
   it("⭐⭐ 只有思考、没有正文：结构上就成立，不需要任何特殊处理", () => {
     const s = run([
-      { type: "turn_start", turnId: TID },
-      { type: "iter_start", turnId: TID, iter: 1 },
-      { type: "thinking_delta", turnId: TID, iter: 1, text: "算了，不说了。" },
-      { type: "iter_done", turnId: TID, iter: 1, hasMessage: true },
+      { type: "turnStart", turnId: TID },
+      { type: "iterStart", turnId: TID, iter: 1 },
+      { type: "thinkingDelta", turnId: TID, iter: 1, text: "算了，不说了。" },
+      { type: "iterDone", turnId: TID, iter: 1, hasMessage: true },
       { type: "done", turnId: TID },
     ]);
     expect(partsOfIter(s).map((p) => p.kind)).toEqual(["thinking"]);
@@ -231,9 +231,9 @@ describe("reducer（纯函数状态机）", () => {
 
   it("tool_call → tool_result 状态流转 running → done，并带上真实耗时", () => {
     const mid = run([
-      { type: "turn_start", turnId: TID },
-      { type: "iter_start", turnId: TID, iter: 1 },
-      { type: "tool_call", turnId: TID, iter: 1, callId: "c1", name: "web_search", args: "{}" },
+      { type: "turnStart", turnId: TID },
+      { type: "iterStart", turnId: TID, iter: 1 },
+      { type: "toolCall", turnId: TID, iter: 1, callId: "c1", name: "web_search", args: "{}" },
     ]);
     expect(partsOfIter(mid)[0]).toMatchObject({
       kind: "tool",
@@ -242,7 +242,7 @@ describe("reducer（纯函数状态机）", () => {
     });
 
     const done = applyEvent(mid, {
-      type: "tool_result", turnId: TID, iter: 1, callId: "c1", name: "web_search",
+      type: "toolResult", turnId: TID, iter: 1, callId: "c1", name: "web_search",
       result: "晴", ok: true, elapsedMs: 842,
     });
     expect(partsOfIter(done)[0]).toMatchObject({
@@ -254,12 +254,12 @@ describe("reducer（纯函数状态机）", () => {
 
   it("⚠️ ok=false（失败 / 未知工具 / 被中断）⇒ status=error，且 detail 带原因", () => {
     const mid = run([
-      { type: "turn_start", turnId: TID },
-      { type: "iter_start", turnId: TID, iter: 1 },
-      { type: "tool_call", turnId: TID, iter: 1, callId: "c1", name: "bash", args: "{}" },
+      { type: "turnStart", turnId: TID },
+      { type: "iterStart", turnId: TID, iter: 1 },
+      { type: "toolCall", turnId: TID, iter: 1, callId: "c1", name: "bash", args: "{}" },
     ]);
     const after = applyEvent(mid, {
-      type: "tool_result", turnId: TID, iter: 1, callId: "c1", name: "bash",
+      type: "toolResult", turnId: TID, iter: 1, callId: "c1", name: "bash",
       result: "timeout", ok: false, elapsedMs: 30000, detail: "超时",
     });
     expect(partsOfIter(after)[0]).toMatchObject({ status: "error", detail: "超时" });
@@ -267,20 +267,20 @@ describe("reducer（纯函数状态机）", () => {
 
   it("⭐ 同名工具并发：按 callId 配对，结果不会互相污染", () => {
     const mid = run([
-      { type: "turn_start", turnId: TID },
-      { type: "iter_start", turnId: TID, iter: 1 },
-      { type: "tool_call", turnId: TID, iter: 1, callId: "cA", name: "read_file", args: '{"p":"a.rs"}' },
-      { type: "tool_call", turnId: TID, iter: 1, callId: "cB", name: "read_file", args: '{"p":"b.rs"}' },
+      { type: "turnStart", turnId: TID },
+      { type: "iterStart", turnId: TID, iter: 1 },
+      { type: "toolCall", turnId: TID, iter: 1, callId: "cA", name: "read_file", args: '{"p":"a.rs"}' },
+      { type: "toolCall", turnId: TID, iter: 1, callId: "cB", name: "read_file", args: '{"p":"b.rs"}' },
     ]);
     expect(partsOfIter(mid).filter((p) => p.kind === "tool")).toHaveLength(2);
 
     // ⚠️ 故意让后发起的先返回（真实并发就是这样）
     const afterB = applyEvent(mid, {
-      type: "tool_result", turnId: TID, iter: 1, callId: "cB", name: "read_file",
+      type: "toolResult", turnId: TID, iter: 1, callId: "cB", name: "read_file",
       result: "B 的内容", ok: true, elapsedMs: 10,
     });
     const afterA = applyEvent(afterB, {
-      type: "tool_result", turnId: TID, iter: 1, callId: "cA", name: "read_file",
+      type: "toolResult", turnId: TID, iter: 1, callId: "cA", name: "read_file",
       result: "A 的内容", ok: true, elapsedMs: 20,
     });
 
@@ -292,12 +292,12 @@ describe("reducer（纯函数状态机）", () => {
 
   it("tool_result 找不到对应 callId 时不动任何项（不误伤）", () => {
     const mid = run([
-      { type: "turn_start", turnId: TID },
-      { type: "iter_start", turnId: TID, iter: 1 },
-      { type: "tool_call", turnId: TID, iter: 1, callId: "cA", name: "read_file", args: "{}" },
+      { type: "turnStart", turnId: TID },
+      { type: "iterStart", turnId: TID, iter: 1 },
+      { type: "toolCall", turnId: TID, iter: 1, callId: "cA", name: "read_file", args: "{}" },
     ]);
     const after = applyEvent(mid, {
-      type: "tool_result", turnId: TID, iter: 1, callId: "不存在的id", name: "read_file",
+      type: "toolResult", turnId: TID, iter: 1, callId: "不存在的id", name: "read_file",
       result: "X", ok: true, elapsedMs: 1,
     });
     expect(partsOfIter(after)[0]).toMatchObject({ callId: "cA", status: "running" });
@@ -310,12 +310,12 @@ describe("reducer（纯函数状态机）", () => {
 
   it("⭐ done / error 会收口**所有 iter 的所有 part**（否则光标一直闪）", () => {
     const ended = run([
-      { type: "turn_start", turnId: TID },
-      { type: "iter_start", turnId: TID, iter: 1 },
+      { type: "turnStart", turnId: TID },
+      { type: "iterStart", turnId: TID, iter: 1 },
       { type: "delta", turnId: TID, iter: 1, text: "甲" },
-      { type: "iter_done", turnId: TID, iter: 1, hasMessage: true },
-      { type: "iter_start", turnId: TID, iter: 2 },
-      { type: "thinking_delta", turnId: TID, iter: 2, text: "乙" },
+      { type: "iterDone", turnId: TID, iter: 1, hasMessage: true },
+      { type: "iterStart", turnId: TID, iter: 2 },
+      { type: "thinkingDelta", turnId: TID, iter: 2, text: "乙" },
       { type: "done", turnId: TID },
     ]);
     expect(turnOf(ended).status).toBe("done");
@@ -325,8 +325,8 @@ describe("reducer（纯函数状态机）", () => {
     }
 
     const errored = run([
-      { type: "turn_start", turnId: TID },
-      { type: "iter_start", turnId: TID, iter: 1 },
+      { type: "turnStart", turnId: TID },
+      { type: "iterStart", turnId: TID, iter: 1 },
       { type: "delta", turnId: TID, iter: 1, text: "半截" },
       { type: "error", turnId: TID, detail: "429" },
     ]);
@@ -337,8 +337,8 @@ describe("reducer（纯函数状态机）", () => {
 
   it("⭐ done 带 elapsedMs 就存下来；不带就保持 undefined（历史消息不显示）", () => {
     const withMs = run([
-      { type: "turn_start", turnId: TID },
-      { type: "iter_start", turnId: TID, iter: 1 },
+      { type: "turnStart", turnId: TID },
+      { type: "iterStart", turnId: TID, iter: 1 },
       { type: "delta", turnId: TID, iter: 1, text: "x" },
       { type: "done", turnId: TID, elapsedMs: 278000 },
     ]);
@@ -346,8 +346,8 @@ describe("reducer（纯函数状态机）", () => {
 
     // ⭐ 历史消息：从没掐过表 ⇒ 没有这个数 ⇒ 渲染层「没有就不画」，不给兜底
     const noMs = run([
-      { type: "turn_start", turnId: TID },
-      { type: "iter_start", turnId: TID, iter: 1 },
+      { type: "turnStart", turnId: TID },
+      { type: "iterStart", turnId: TID, iter: 1 },
       { type: "delta", turnId: TID, iter: 1, text: "x" },
       { type: "done", turnId: TID },
     ]);
@@ -356,7 +356,7 @@ describe("reducer（纯函数状态机）", () => {
 
   it("事件指向未知 turn 时不炸、不乱改", () => {
     const s = run([
-      { type: "turn_start", turnId: TID },
+      { type: "turnStart", turnId: TID },
       { type: "delta", turnId: "不存在", iter: 1, text: "X" },
     ]);
     expect(s.messages).toHaveLength(1);
@@ -365,10 +365,10 @@ describe("reducer（纯函数状态机）", () => {
 
   it("allParts 是调试用的扁平视图（不是渲染路径）", () => {
     const s = run([
-      { type: "turn_start", turnId: TID },
-      { type: "iter_start", turnId: TID, iter: 1 },
+      { type: "turnStart", turnId: TID },
+      { type: "iterStart", turnId: TID, iter: 1 },
       { type: "delta", turnId: TID, iter: 1, text: "a" },
-      { type: "iter_start", turnId: TID, iter: 2 },
+      { type: "iterStart", turnId: TID, iter: 2 },
       { type: "delta", turnId: TID, iter: 2, text: "b" },
     ]);
     expect(allParts(turnOf(s))).toHaveLength(2);

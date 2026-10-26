@@ -27,11 +27,50 @@ export function createChatStore() {
    */
   let agentId = $state<string>("");
 
+  /**
+   * 每一轮的开始时刻（`turnId` → `performance.now()`）。
+   *
+   * ⚠️ **为什么这个时钟住在这里，而不是 reducer 或 Rust**：
+   *
+   * | 放哪 | 问题 |
+   * |---|---|
+   * | reducer（纯函数） | 它就不纯了 —— 测试没法「给定时钟断言结果」 |
+   * | Rust / Emitter | 一个值两个事实源（core 掐的和 UI 掐的会差几毫秒，冲突时不知信谁） |
+   * | **store（不纯的边界）** | ⭐ 对 —— store 本来就负责把纯逻辑接到现实世界上 |
+   *
+   * 所以：**store 掐表，塞进 `done` 事件，reducer 只负责存**。
+   *
+   * ⭐ 缺席 = 历史消息（从库里读回来的没有这个数）⇒ 前端不显示
+   * （煊 2026-10-26 定：历史消息不显示任何时间信息）。
+   */
+  const turnStartedAt = new Map<string, number>();
+
   async function connect() {
     if (unlisten) return;
     unlisten = await ipc.listen("agent:stream", (e) => {
-      state = applyEvent(state, e);
+      state = applyEvent(state, enrich(e));
     });
+  }
+
+  /**
+   * 给 `done` 补上「这一轮花了多久」。
+   *
+   * ⚠️ 用 `performance.now()` 而不是 `Date.now()`：后者会被系统时钟调整影响，
+   * 算出来可能是负数（真事）。`performance.now()` 是单调递增的。
+   */
+  function enrich(e: AgentStreamEvent): AgentStreamEvent {
+    if (e.type === "turnStart") {
+      turnStartedAt.set(e.turnId, performance.now());
+      return e;
+    }
+    if (e.type === "done") {
+      const t0 = turnStartedAt.get(e.turnId);
+      turnStartedAt.delete(e.turnId);
+      // 没记到起点（比如中途重连）⇒ 不编一个数，让它缺席
+      if (t0 === undefined) return e;
+      return { ...e, elapsedMs: Math.round(performance.now() - t0) };
+    }
+    return e;
   }
 
   function disconnect() {
@@ -62,11 +101,12 @@ export function createChatStore() {
 
   /** 从事件流直接吃一个事件（mock 回放 / 测试用） */
   function feed(e: AgentStreamEvent) {
-    state = applyEvent(state, e);
+    state = applyEvent(state, enrich(e));
   }
 
   function reset() {
     state = emptyState;
+    turnStartedAt.clear();
   }
 
   /** 用历史消息整体替换（切会话时用） */

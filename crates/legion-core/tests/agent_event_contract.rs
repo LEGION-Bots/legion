@@ -1,89 +1,193 @@
-//! **事件序列化形状** —— 钉住 Rust 与前端 `contract.ts` 之间的契约。
+//! legion agent 事件的**线格式契约**。
 //!
-//! # 为什么需要这组测试
+//! # 这批测试守什么
 //!
-//! `AgentEvent` 经 `app.emit()` 走 JSON 到前端。**两边各自都自洽**：
-//! - Rust 编译通过（`rename_all` 语法合法）
-//! - TS 编译通过（`AgentStreamEvent` 类型定义正确）
+//! 守「Rust 序列化出来的 JSON」和「`contracts/agent-event-wire.json`」**逐字段一致**。
 //!
-//! ⇒ **但它们可能对不上**，而且只有真跑起来才暴露。
+//! ## ⚠️ 为什么要有那个共享文件（2026-10-26 真踩过）
 //!
-//! 2026-10-24 实测踩过一次：`#[serde(rename_all = "camelCase")]` 在 enum 上
-//! **只改变体名**（`Start` → `start`），**不改变体内部的字段名** ——
-//! 序列化出来是 `{"type":"start","message_id":"…"}`，而前端读 `e.messageId`
-//! ⇒ 永远是 `undefined` ⇒ 第 2 条消息撞 Svelte 的 duplicate key ⇒ 界面崩。
+//! 之前的测试叫「六个变体的type名**跟前端一致**」，但**它只验了 Rust 自己** ——
+//! 前端那边写的是 `tool_call`，Rust 出的是 `toolCall`，两边各自都自洽、
+//! 各自测试都绿，**但对不上**。
 //!
-//! ⇒ 这组测试**不看 Rust 类型，只看 JSON 字符串** —— 因为跨过去的只有 JSON。
+//! 一直没暴露的原因是：legion 一个工具都没有 ⇒ `ToolCall`/`ToolResult` 从来不发。
+//! 工具一接上，症状就是「工具块静默不显示」，不报错。
+//!
+//! ⇒ 判据：**跨语言的形状，「两边各自自洽」不等于「两边对得上」。**
+//!    必须有一个**两边都读的同一份文件**，不能靠两份副本各自的测试。
+//!
+//! 现在 `contracts/agent-event-wire.json` 是单一事实源，
+//! Rust 这边验「序列化结果 == 它」，TS 那边验「联合类型 == 它」。
 
-use legion_core::domain::agent::AgentEvent;
+use legion_core::domain::agent::{AgentEvent, IterEndReason};
 
-fn json(e: &AgentEvent) -> serde_json::Value {
-    serde_json::to_value(e).expect("AgentEvent 必须能序列化成 JSON")
+/// 读共享契约文件。
+///
+/// ⚠️ 用 `CARGO_MANIFEST_DIR` 反推仓库根 —— `crates/legion-core` 往上两级。
+/// 这样不管在哪儿跑 `cargo test` 都找得到。
+fn wire() -> serde_json::Value {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../contracts/agent-event-wire.json");
+    let raw = std::fs::read_to_string(&path).unwrap_or_else(|e| {
+        panic!(
+            "读不到共享契约文件 {}：{e}\n\
+             ⚠️ 它是 Rust 和 TS 的共同事实源，**必须随仓库走**（`git ls-files contracts/`）",
+            path.display()
+        )
+    });
+    serde_json::from_str(&raw).expect("contracts/agent-event-wire.json 不是合法 JSON")
 }
 
-/// 每个变体的 `type` 值 —— 必须跟前端 `AgentStreamEvent` 的 `type` 字面量一致。
-#[test]
-fn 六个变体的type名跟前端一致() {
-    let cases = [
+fn json(e: &AgentEvent) -> serde_json::Value {
+    serde_json::to_value(e).expect("序列化不该失败")
+}
+
+/// 拿一个具体样本（用来验「变体 + 字段名 + 值」三者都对）。
+///
+/// ⚠️ 样本的**值**故意和 `contracts/agent-event-wire.json` 里的 `samples` 完全一致 ——
+/// 这样比对是整体相等，漏一个字段、多一个字段、类型不对，都会红。
+fn samples() -> Vec<(&'static str, AgentEvent)> {
+    vec![
         (
-            AgentEvent::Start {
-                message_id: "m".into(),
+            "turnStart",
+            AgentEvent::TurnStart {
+                turn_id: "adai#1".into(),
             },
-            "start",
         ),
         (
+            "iterStart",
+            AgentEvent::IterStart {
+                turn_id: "adai#1".into(),
+                iter: 1,
+            },
+        ),
+        (
+            "delta",
             AgentEvent::Delta {
-                message_id: "m".into(),
+                turn_id: "adai#1".into(),
+                iter: 1,
                 text: "t".into(),
             },
-            "delta",
         ),
         (
+            "thinkingDelta",
+            AgentEvent::ThinkingDelta {
+                turn_id: "adai#1".into(),
+                iter: 1,
+                text: "t".into(),
+            },
+        ),
+        (
+            "toolCall",
             AgentEvent::ToolCall {
-                message_id: "m".into(),
+                turn_id: "adai#1".into(),
+                iter: 1,
                 call_id: "c".into(),
                 name: "n".into(),
                 args: "{}".into(),
             },
-            "toolCall",
         ),
         (
+            "toolResult",
             AgentEvent::ToolResult {
-                message_id: "m".into(),
+                turn_id: "adai#1".into(),
+                iter: 1,
                 call_id: "c".into(),
                 name: "n".into(),
                 result: "r".into(),
+                ok: true,
+                elapsed_ms: 7,
+                detail: String::new(),
             },
-            "toolResult",
         ),
         (
-            AgentEvent::Done {
-                message_id: "m".into(),
+            "iterDone",
+            AgentEvent::IterDone {
+                turn_id: "adai#1".into(),
+                iter: 1,
+                has_message: true,
+                end_reason: Some(IterEndReason::MaxIterations),
             },
+        ),
+        (
             "done",
+            AgentEvent::Done {
+                turn_id: "adai#1".into(),
+                elapsed_ms: Some(72000),
+            },
         ),
         (
+            "error",
             AgentEvent::Error {
-                message_id: "m".into(),
+                turn_id: "adai#1".into(),
                 detail: "d".into(),
             },
-            "error",
         ),
-    ];
-
-    for (ev, expected) in cases {
-        assert_eq!(
-            json(&ev)["type"],
-            expected,
-            "变体的 type 名对不上（前端 switch 会走空分支）：{ev:?}"
-        );
-    }
+    ]
 }
 
-/// ⭐⭐ **这条是 2026-10-24 那个 bug 的守门人。**
+/// ⭐⭐⭐ **这条是整个契约的守门人。**
 ///
-/// 字段名必须是 `camelCase` —— 前端读的是 `e.messageId` / `e.callId`，
-/// 不是 `e.message_id`。
+/// 逐变体、逐字段、逐值与共享文件比对。任何一边改了形状而另一边没跟，这里就红。
+#[test]
+fn 序列化形状与共享契约逐字段一致() {
+    let w = wire();
+    let declared = w["types"].as_array().expect("types 必须是数组");
+
+    let mut actual_names: Vec<String> = Vec::new();
+
+    for (name, ev) in samples() {
+        let got = json(&ev);
+        let expected = w["samples"].get(name).unwrap_or_else(|| {
+            panic!("共享契约里没有 `{name}` 的样本 —— 改了契约定要同步 `samples`")
+        });
+
+        assert_eq!(
+            &got, expected,
+            "变体 `{name}` 的序列化结果和共享契约对不上。\n\
+             Rust 出的是：{got}\n\
+             契约要求的是：{expected}\n\
+             \n\
+             ⚠️ 如果你是**故意**改协议：先改 contracts/agent-event-wire.json，\n\
+                再改 TS 的 contract.ts（TS 那边有测试会一起红）。\n\
+                只改一边 = 两边对不上，而两边各自的测试都可能是绿的。"
+        );
+
+        actual_names.push(got["type"].as_str().unwrap().to_string());
+    }
+
+    let declared_names: Vec<String> = declared
+        .iter()
+        .map(|v| v.as_str().expect("types 里必须都是字符串").to_string())
+        .collect();
+
+    assert_eq!(
+        actual_names, declared_names,
+        "变体的 `type` 名集合/顺序和共享契约对不上"
+    );
+}
+
+/// ⭐ 契约里声明的每个 `type` 都必须有样本，反之亦然。
+///
+/// 防的是「加了变体但没加样本」—— 那样 `序列化形状…` 那条会漏掉它，静默通过。
+#[test]
+fn 每个type都有样本且没有多余样本() {
+    let w = wire();
+    let declared: Vec<&str> = w["types"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    let sampled: Vec<&str> = samples().iter().map(|(n, _)| *n).collect();
+
+    assert_eq!(
+        declared, sampled,
+        "`types` 和 `samples` 的键必须一一对应（顺序也一致，便于 diff）"
+    );
+}
+
+/// 字段名必须是 `camelCase` —— 前端读的是 `e.turnId`，不是 `e.turn_id`。
 ///
 /// ## ⚠️ 为什么函数名是英文（2026-10-25，issue #36）
 ///
@@ -91,106 +195,125 @@ fn 六个变体的type名跟前端一致() {
 /// ⇒ clippy 的 `non_snake_case` 报错 ⇒ `cargo clippy --all-targets -D warnings`
 /// **整条闸门直接红**，意味着这条检查实际上**用不了**（谁跑谁红）。
 ///
-/// ## ⭐ 根因不是「中文」，是「大写字母」（实测过，别搞错）
-///
-/// | 函数名 | clippy |
-/// |---|---|
-/// | `字段名用驼峰不是下划线`（纯中文） | ✅ 通过 |
-/// | `done不带正文`（中英混合，无大写） | ✅ 通过 |
-/// | `字段名是camelCase不是snake_case` | ❌ 触发 |
-///
-/// ⇒ **纯中文的函数名完全合法**。这个仓库里也大量在用（49/259 个测试是中文名），
-/// 所以「中文测试名」本身没问题，**只有夹带大写字母才会触发**。
-/// （issue #36 原本的标题说「中文测试函数名触发」是**错的**，
-/// 已经改正 —— 否则下一个人会把所有中文测试名白改一遍。）
-///
-/// 选「改英文名」而不是「加 `#[allow]`」的理由：
-/// 这个仓库里 210/259 个测试本来就是纯 ASCII 命名，英文名不破坏习惯；
-/// 而 `#[allow]` 是**局部关掉检查**，下一个人不知道自己也该 allow 还是该改名。
-///
-/// ⭐ 判据：**能被自动化检查的东西，别用注释表达。** 测试名要给 CI 读，
-/// 那就得是 CI 认得的形状。
+/// ⭐ 根因不是「中文」，是「大写字母」（实测过，别搞错）。
+/// ⇒ **纯中文的函数名完全合法**，只有夹带大写字母才会触发。
 #[test]
 fn field_names_are_camel_case_not_snake_case() {
-    let start = json(&AgentEvent::Start {
-        message_id: "m".into(),
+    let delta = json(&AgentEvent::Delta {
+        turn_id: "m".into(),
+        iter: 1,
+        text: "t".into(),
     });
     assert!(
-        start.get("messageId").is_some(),
-        "`start` 事件必须是 messageId。实际 JSON: {start}\n\
-         ⚠️ 如果是 message_id，说明 `rename_all_fields` 漏了 —— \
-         前端 `e.messageId` 会是 undefined，第二条消息就会撞 duplicate key"
+        delta.get("turnId").is_some(),
+        "必须是 turnId。实际 JSON: {delta}\n\
+         ⚠️ 如果是 turn_id，说明 `rename_all_fields` 漏了 —— \
+         前端 `e.turnId` 会是 undefined，第二条消息就会撞 duplicate key"
     );
     assert!(
-        start.get("message_id").is_none(),
-        "不该同时出现 snake_case 版本：{start}"
+        delta.get("turn_id").is_none(),
+        "不该同时出现 snake_case 版本：{delta}"
     );
 
     let call = json(&AgentEvent::ToolCall {
-        message_id: "m".into(),
+        turn_id: "m".into(),
+        iter: 2,
         call_id: "c1".into(),
         name: "n".into(),
         args: "{}".into(),
     });
-    assert!(
-        call.get("callId").is_some(),
-        "ToolCall 必须有 callId：{call}"
-    );
-    assert!(
-        call.get("messageId").is_some(),
-        "ToolCall 必须有 messageId：{call}"
-    );
+    for k in ["callId", "turnId", "iter", "name", "args"] {
+        assert!(call.get(k).is_some(), "ToolCall 缺 {k}：{call}");
+    }
 
     let res = json(&AgentEvent::ToolResult {
-        message_id: "m".into(),
+        turn_id: "m".into(),
+        iter: 1,
         call_id: "c1".into(),
         name: "n".into(),
         result: "r".into(),
+        ok: false,
+        elapsed_ms: 30,
+        detail: "超时".into(),
     });
+    // ⭐ 这三个字段是「工具叙事化」的数据来源，一个都不能少
+    for k in ["callId", "ok", "elapsedMs", "detail"] {
+        assert!(res.get(k).is_some(), "ToolResult 缺 {k}：{res}");
+    }
     assert!(
-        res.get("callId").is_some(),
-        "ToolResult 必须有 callId：{res}"
+        res.get("elapsed_ms").is_none(),
+        "不该出现 snake_case 版本：{res}"
     );
 
-    let err = json(&AgentEvent::Error {
-        message_id: "m".into(),
-        detail: "d".into(),
+    let iter_done = json(&AgentEvent::IterDone {
+        turn_id: "m".into(),
+        iter: 1,
+        has_message: false,
+        end_reason: Some(IterEndReason::Aborted),
     });
-    assert!(err.get("detail").is_some(), "Error 必须有 detail：{err}");
+    assert!(
+        iter_done.get("hasMessage").is_some(),
+        "IterDone 缺 hasMessage：{iter_done}"
+    );
+    assert_eq!(
+        iter_done["endReason"], "aborted",
+        "endReason 必须是 snake_case 的值（前端 union 就是这么写的）"
+    );
+}
+
+/// `IterEndReason` 三个值的字符串形式必须和前端 union 一致。
+///
+/// ⚠️ 这是 `rename_all = "snake_case"` 的事，跟外层的 camelCase 不冲突 ——
+/// 容易写错，所以单独钉一条。
+#[test]
+fn 结束原因的取值与前端联合类型一致() {
+    let cases = [
+        (IterEndReason::Aborted, "aborted"),
+        (IterEndReason::MaxIterations, "max_iterations"),
+        (IterEndReason::Failed, "failed"),
+    ];
+    for (reason, expected) in cases {
+        let v = serde_json::to_value(reason).unwrap();
+        assert_eq!(v, expected, "迭代结束原因的字符串形式变了");
+    }
+
+    // 正常收尾**不产生任何值**（前端不显示提示）
+    let normal = json(&AgentEvent::IterDone {
+        turn_id: "m".into(),
+        iter: 1,
+        has_message: true,
+        end_reason: None,
+    });
+    assert!(
+        normal.get("endReason").is_none(),
+        "正常收尾时 endReason 必须是 null/缺席，前端据此不显示提示：{normal}"
+    );
 }
 
 /// ⭐ `done` **不许带正文**。
 ///
 /// 正文已经逐字经 `Delta` 流过了。再发一遍 ⇒ 前端要么渲染两遍，要么得自己去重。
-/// 契约层就掐掉它（这也是「同一条信息只有一个来源」的体现）。
+/// 契约层就掐掉它（「同一条信息只有一个来源」）。
 #[test]
 fn done不带正文() {
     let done = json(&AgentEvent::Done {
-        message_id: "m".into(),
+        turn_id: "m".into(),
+        elapsed_ms: None,
     });
     assert!(
         done.get("text").is_none(),
         "`done` 不该带 text（正文已经过 Delta 流完了）：{done}"
     );
-    // 但它必须有 messageId —— 前端要拿它收尾那一条
-    assert!(
-        done.get("messageId").is_some(),
-        "`done` 必须有 messageId：{done}"
-    );
+    assert!(done.get("turnId").is_some(), "`done` 必须有 turnId：{done}");
 }
 
-/// 一条消息的所有事件共享同一个 `message_id`（前端靠它归组）。
-///
-/// ⚠️ 这条不是测 serde，是测**语义一致性**：`Emitter` 里所有事件都用
-/// `self.mid(turn_id)` 拼 id，一旦有人手滑写死一个字符串，这条会红。
+/// 反序列化也要能过 —— 契约是对称的。
 #[test]
-fn 同一条消息的字段能round_trip() {
-    // 反序列化也要能过（前端→Rust 方向目前没用到，但契约对称性值得守）
-    let original = AgentEvent::Delta {
-        message_id: "adai#3".into(),
-        text: "你好".into(),
-    };
-    let s = serde_json::to_string(&original).unwrap();
-    let back: AgentEvent = serde_json::from_str(&s).expect("必须能反序列化回来");
-    assert_eq!(back, original, "往返之后应当完全一致（JSON: {s}）");
+fn 往返之后完全一致() {
+    for (name, original) in samples() {
+        let s = serde_json::to_string(&original).unwrap();
+        let back: AgentEvent =
+            serde_json::from_str(&s).unwrap_or_else(|e| panic!("`{name}` 反序列化失败：{e}\n{s}"));
+        assert_eq!(back, original, "`{name}` 往返之后不一致（JSON: {s}）");
+    }
 }

@@ -80,7 +80,7 @@ fn create_then_run_translates_text_reply() {
     // ① 文本经 Delta 流出来（不再有返回值）
     assert_eq!(sink.text(), "你好，我是 alice。");
     // ② 有且只有一个 message_id（一条消息 = 一个 id）
-    let ids = sink.message_ids();
+    let ids = sink.turn_ids();
     assert_eq!(ids.len(), 1, "一轮只该有一个 message_id，实际: {ids:?}");
     assert!(
         ids[0].starts_with("alice#"),
@@ -188,4 +188,75 @@ fn real_llm_end_to_end_via_host() {
         "流式应当分多段到达，实际只有 {} 段 —— 可能桥接把增量合并了",
         chunks
     );
+
+    // ══════════════════════════════════════════════════════════════
+    // ⭐⭐ 2026-10-26 新增：**iter 层真的转发出来了**（时间线的数据来源）
+    // ══════════════════════════════════════════════════════════════
+    //
+    // 这一段守的是 Emitter 里那两个 `Atomic`（`current_turn` / `current_iter`）：
+    // 它们靠「`IterStart` 先到」+「`exec_tools` await 完才返回」才成立。
+    // ⚠️ 标错了**不会报错**，只会让前端的圆点归错轮 —— 所以必须实测断言。
+    let events = sink.events();
+    eprintln!("📊 事件序列：{events:?}");
+
+    let iters = sink.iters();
+    assert!(
+        !iters.is_empty(),
+        "应当至少有一个 IterStart（iter 层没转发？），实际事件: {events:?}"
+    );
+    assert_eq!(iters[0], 1, "iter 编号应当从 1 开始（1-based）");
+    // 这一轮没工具，模型一次就答完 ⇒ 恰好 1 个 iter
+    assert_eq!(
+        iters,
+        vec![1],
+        "「用一句话介绍自己」应当只跑 1 个 iter，实际 {iters:?}"
+    );
+
+    // ⭐ 所有 delta 都必须被标上 iter=1。标成 0 说明 `current_iter` 没被更新
+    //   （那正是「`IterStart` 没先到」或「Atomic 读错了」的症状）
+    let d_iters = sink.delta_iters();
+    assert!(!d_iters.is_empty(), "应当有 delta");
+    assert!(
+        d_iters.iter().all(|i| *i == 1),
+        "所有 delta 的 iter 都该是 1，实际 {:?} —— \n         ⚠️ 出现 0 说明 Emitter 的 `current_iter` 没被 `IterStart` 更新过",
+        d_iters
+    );
+
+    // ⭐ 一轮只有一个 turn_id（前端靠它归组）
+    let tids = sink.turn_ids();
+    assert_eq!(
+        tids.len(),
+        1,
+        "一轮的所有事件应当共享同一个 turn_id，实际 {:?}",
+        tids
+    );
+    assert!(
+        tids[0].starts_with("real#"),
+        "turn_id 应当拼了 agent 前缀，实际 {}",
+        tids[0]
+    );
+
+    // ⭐ 顺序：IterDone 必须在 Done 之前（前端靠这个顺序收尾）
+    use legion_core::domain::agent::AgentEvent as LE;
+    let pos_iter_done = events
+        .iter()
+        .position(|e| matches!(e, LE::IterDone { .. }))
+        .expect("必须有 IterDone");
+    let pos_done = events
+        .iter()
+        .position(|e| matches!(e, LE::Done { .. }))
+        .expect("必须有 Done");
+    assert!(
+        pos_iter_done < pos_done,
+        "IterDone 必须在 Done 之前（前端按序收尾），实际位置 {pos_iter_done} vs {pos_done}"
+    );
+
+    // ⭐ 适配器不掐表 —— 耗时由前端算（一个值一个来源）
+    match &events[pos_done] {
+        LE::Done { elapsed_ms, .. } => assert_eq!(
+            *elapsed_ms, None,
+            "Done.elapsedMs 应当缺席（前端掐表，core 不掐）"
+        ),
+        _ => unreachable!(),
+    }
 }

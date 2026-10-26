@@ -52,7 +52,7 @@ export function appendUser(state: ChatState, text: string, id: string): ChatStat
  */
 export function applyEvent(state: ChatState, e: AgentStreamEvent): ChatState {
   switch (e.type) {
-    case "turn_start":
+    case "turnStart":
       return {
         messages: [
           ...state.messages,
@@ -65,7 +65,7 @@ export function applyEvent(state: ChatState, e: AgentStreamEvent): ChatState {
         ],
       };
 
-    case "iter_start":
+    case "iterStart":
       return mapTurn(state, e.turnId, (t) => ({
         ...t,
         // ⚠️ 用**上游给的 iter 编号**，不是 `iters.length + 1`。
@@ -80,13 +80,13 @@ export function applyEvent(state: ChatState, e: AgentStreamEvent): ChatState {
         parts: appendDelta(it.parts, "text", e.text),
       }));
 
-    case "thinking_delta":
+    case "thinkingDelta":
       return mapIter(state, e.turnId, e.iter, (it) => ({
         ...it,
         parts: appendDelta(it.parts, "thinking", e.text),
       }));
 
-    case "tool_call":
+    case "toolCall":
       return mapIter(state, e.turnId, e.iter, (it) => ({
         ...it,
         parts: [
@@ -101,7 +101,7 @@ export function applyEvent(state: ChatState, e: AgentStreamEvent): ChatState {
         ],
       }));
 
-    case "tool_result":
+    case "toolResult":
       return mapTurn(state, e.turnId, (t) => ({
         ...t,
         // ⚠️ **按 callId 精确定位，不能按 name** —— 同名工具会并发。
@@ -130,7 +130,7 @@ export function applyEvent(state: ChatState, e: AgentStreamEvent): ChatState {
         })),
       }));
 
-    case "iter_done":
+    case "iterDone":
       // ⚠️ 这里**不做任何删减**，只记 ending reason。
       //    `hasMessage === false` 的含义是「上游没产出一条 assistant 消息」，
       //    但这次迭代里**可能已经有 thinking part 了** —— 那是内容，不能丢。

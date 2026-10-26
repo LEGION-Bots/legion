@@ -372,6 +372,18 @@ export type AssistantTurn = {
   elapsedMs?: number;
 };
 
+/**
+ * 一次迭代**非正常**结束的原因。
+ *
+ * ⚠️ 正常收尾**不在这里** —— 它对应 `endReason` 缺席，前端不显示任何提示。
+ * 「这一轮没有输出」也不能加提示：LLM 感到尴尬就不吐正文，那不是故障
+ * （煊 2026-10-22）。
+ *
+ * ⚠️ 取值必须和 `contracts/agent-event-wire.json` 一致 ——
+ * `agent-event-wire.test.ts` 用 `Record<IterEndReason, true>` 穷举守着。
+ */
+export type IterEndReason = "aborted" | "max_iterations" | "failed";
+
 /** 一次迭代（= 一次 LLM 调用 + 它要求的工具全部跑完）。 */
 export type Iter = {
   /** 第几次迭代，**从 1 开始**（跟上游 `IterStart.iter` 一致，跟「第几轮」的直觉一致） */
@@ -383,7 +395,7 @@ export type Iter = {
    *
    * ⚠️ `MaxIterations` 必须显式提示 —— 否则用户以为它还在想，其实已经放弃了。
    */
-  endReason?: "aborted" | "max_iterations" | "failed";
+  endReason?: IterEndReason;
 };
 
 /**
@@ -1021,9 +1033,9 @@ export interface Commands {
  */
 export type AgentStreamEvent =
   /** 一轮开始 —— 对应上游 `TurnStart` */
-  | { type: "turn_start"; turnId: string }
+  | { type: "turnStart"; turnId: string }
   /** 一次迭代开始 —— 对应上游 `IterStart`。**`iter` 从 1 开始** */
-  | { type: "iter_start"; turnId: string; iter: number }
+  | { type: "iterStart"; turnId: string; iter: number }
   /** 正文增量 —— 对应 `DeltaSink::on_content`（Emitter 补的 turnId/iter） */
   | { type: "delta"; turnId: string; iter: number; text: string }
   /**
@@ -1034,7 +1046,7 @@ export type AgentStreamEvent =
    * LLM 完全可能只思考不回答（那是常态）。加了 `kind` 反而诱导人写成
    * 「thinking 是 text 的属性」，那样「只有 thinking 没有正文」就表达不出来。
    */
-  | { type: "thinking_delta"; turnId: string; iter: number; text: string }
+  | { type: "thinkingDelta"; turnId: string; iter: number; text: string }
   /**
    * 工具开始执行 —— 对应 `ToolStart`。
    *
@@ -1042,7 +1054,7 @@ export type AgentStreamEvent =
    * `name` 只用来显示，不参与配对。
    */
   | {
-      type: "tool_call";
+      type: "toolCall";
       turnId: string;
       iter: number;
       callId: string;
@@ -1063,7 +1075,7 @@ export type AgentStreamEvent =
    * 演慢成 2 秒是「演」；但**这个数字是真的**，不能编。
    */
   | {
-      type: "tool_result";
+      type: "toolResult";
       turnId: string;
       iter: number;
       callId: string;
@@ -1083,12 +1095,12 @@ export type AgentStreamEvent =
    * 删了用户什么都看不见（实测过：只有 reasoning 的 abort 也算 `has_message = true`）。
    */
   | {
-      type: "iter_done";
+      type: "iterDone";
       turnId: string;
       iter: number;
       hasMessage: boolean;
-      /** 正常结束时上游给的 `TurnEndReason::Normal` ⇒ 这里**不出现**（不显示任何提示） */
-      endReason?: "aborted" | "max_iterations" | "failed";
+      /** 正常结束时上游给的 `TurnEndReason::Completed` ⇒ 这里**缺席**（不显示任何提示） */
+      endReason?: IterEndReason;
     }
   /**
    * 一轮结束 —— 对应上游 `Done`。
