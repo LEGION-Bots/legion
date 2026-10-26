@@ -298,6 +298,70 @@ async fn bash_timeout_is_explicit() {
         out["hint"].as_str().unwrap().contains("别盲目重试"),
         "要拦住 agent 的重试冲动"
     );
+    // 必须说清「已终止」，不是「还在跑」
+    assert_eq!(out["status"]["killed"], true);
+}
+
+/// ⭐⭐⭐ **超时必须真的把进程杀掉**（2026-10-26 慢通道发现的缺陷）。
+///
+/// # 原来错在哪
+///
+/// `tokio::time::timeout(dur, cmd.output())` 只是**放弃等待**，子进程照样跑。
+/// 实测证据（agent 自己验出来的）：
+///
+/// > `sleep 20` **仍在运行**（PID 45984，状态 `S+`，已运行 2 秒）。
+/// > 工具已经「超时放弃」了，但进程根本没有停
+///
+/// 更麻烦的是**孙进程**：`sh -c 'echo a; sleep 20'` 里 `sleep` 是 `sh` 的
+/// 子进程，只杀 `sh` 会让 `sleep` 变孤儿。
+///
+/// # 这条测试怎么验
+///
+/// 让命令把自己的 pid 写进文件，超时后检查**那个 pid 是否还活着**。
+/// ⚠️ 不用 `ps` 猜 —— 直接 `kill -0 <pid>`：进程在则退出码 0，不在则非 0。
+#[tokio::test]
+async fn bash_timeout_kills_the_whole_process_group() {
+    let (dir, scope) = setup();
+    let pid_file = dir.path().join("child.pid");
+
+    // `sh -c` 里再起一个 sleep ⇒ sleep 是**孙进程**
+    // （如果只 kill 直接子进程，sleep 会活下来）
+    let cmd = format!(
+        "sleep 30 >/dev/null 2>&1 & echo $! > {}; wait",
+        pid_file.display()
+    );
+
+    let out = call(
+        &BashTool::new(scope),
+        serde_json::json!({ "command": cmd, "timeout_secs": 1 }),
+    )
+    .await;
+
+    assert_eq!(out["error"], "timeout", "应该超时");
+
+    // 读出孙进程的 pid
+    let pid_txt = std::fs::read_to_string(&pid_file)
+        .expect("命令该把 pid 写进文件（如果连这个都没写，说明命令根本没跑起来）");
+    let pid: i32 = pid_txt.trim().parse().expect("pid 该是数字");
+
+    // 给 kill 一点时间生效（SIGKILL 是即时的，但状态回收要等）
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+
+    // `kill -0 <pid>`：进程存在返回 0，不存在返回非 0
+    let alive = std::process::Command::new("kill")
+        .arg("-0")
+        .arg(pid.to_string())
+        .output()
+        .expect("该能跑 kill")
+        .status
+        .success();
+
+    assert!(
+        !alive,
+        "⚠️ 孙进程 {pid} 还活着！超时只杀了 sh，sleep 变孤儿继续跑 ——\n\
+         这正是慢通道里 agent 抓到的缺陷（PID 45984 状态 S+）。\n\
+         修法是 process_group(0) + killpg(-pid)。"
+    );
 }
 
 #[tokio::test]

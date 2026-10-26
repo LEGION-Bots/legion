@@ -149,3 +149,8 @@ serde_json = "1"
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
 tempfile = "3"
+
+# ⚠️ 只为 `killpg` —— bash 超时时要杀**进程组**（见 src/fs_tools.rs 的注释）。
+#    不加的话 `sh -c 'echo a; sleep 20'` 超时后 sleep 会变孤儿进程继续跑。
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

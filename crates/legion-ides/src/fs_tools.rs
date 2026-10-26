@@ -331,6 +331,31 @@ impl BashTool {
     }
 }
 
+/// 杀掉整个**进程组**（`sh` + 它派生的一切）。
+///
+/// ⚠️ 为什么不是 `child.kill()`：那只杀 `sh` 本身。
+/// `sh -c 'echo a; sleep 20'` 里的 `sleep` 会变成孤儿继续跑 ——
+/// 实测过（agent 在慢通道里抓到的：工具报 timeout，`sleep` 的 PID 还在跑）。
+///
+/// 前提是子进程用 `process_group(0)` 起成了新进程组的组长（pgid = pid）。
+///
+/// Windows 上没有 `killpg` 这个概念 —— 那里退化成只杀直接子进程
+/// （⚠️ 已知不足：Windows 上的孙进程杀不掉。要彻底得用 Job Object，
+///   那是系统层的事，不在本次范围）。
+fn kill_process_group(pid: Option<u32>) {
+    let Some(pid) = pid else { return };
+    #[cfg(unix)]
+    unsafe {
+        // 负 pid = 「发给这个进程组」
+        libc::kill(-(pid as i32), libc::SIGKILL);
+    }
+    #[cfg(not(unix))]
+    {
+        // 兜底：只能靠 kill_on_drop 杀直接子进程
+        let _ = pid;
+    }
+}
+
 fn truncate_bytes(s: &str, max: usize) -> (String, bool) {
     if s.len() <= max {
         return (s.to_string(), false);
@@ -376,29 +401,76 @@ impl Tool for BashTool {
         }
 
         let started = Instant::now();
-        let fut = tokio::process::Command::new("sh")
-            .arg("-c")
+
+        // ⭐⭐ **超时必须真的把进程杀掉**（2026-10-26 慢通道发现的缺陷）
+        //
+        // 原来的写法是 `timeout(dur, cmd.output())` —— 那只是**放弃等待**，
+        // 子进程照样跑。实测证据（agent 自己验的）：
+        //
+        //   > `sleep 20` 仍在运行（PID 45984，状态 `S+`，已运行 2 秒）。
+        //   > 工具已经「超时放弃」了，但进程根本没有停
+        //
+        // `tokio` 的文档也明说：
+        //   > a spawned process will, by default, **continue to execute
+        //   > even after the `Child` handle has been dropped**
+        //
+        // 而且**光 `kill_on_drop` 不够**：`sh -c 'echo a; sleep 20'` 里
+        // `sleep` 是 `sh` 的**子进程**，杀掉 `sh` 之后 `sleep` 会变孤儿。
+        //
+        // ⇒ 两步：
+        //   ① `process_group(0)`：让 sh 成为**新进程组**的组长（pgid = pid）
+        //   ② 超时时 `killpg(-pid)`：把**整组**杀掉（sh + 它派生的一切）
+        let mut cmd = tokio::process::Command::new("sh");
+        cmd.arg("-c")
             .arg(command)
             .current_dir(&cwd)
-            .output();
+            .kill_on_drop(true) // 兜底：万一下面那条路没走到
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        #[cfg(unix)]
+        cmd.process_group(0); // 独立进程组 ⇒ 能整组杀
 
-        let out = match tokio::time::timeout(Duration::from_secs(timeout_secs), fut).await {
-            Ok(Ok(o)) => o,
-            Ok(Err(e)) => {
+        let child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
                 return Ok(err_envelope(
                     "spawn_failed",
                     &format!("起不了进程：{e}"),
                     "可能是 sh 不在 PATH，或者 cwd 不可访问。",
                 ))
             }
+        };
+        // 先记下 pid —— `wait_with_output()` 会消费 child，之后就拿不到了
+        let pid = child.id();
+
+        let out = match tokio::time::timeout(
+            Duration::from_secs(timeout_secs),
+            child.wait_with_output(),
+        )
+        .await
+        {
+            Ok(Ok(o)) => o,
+            Ok(Err(e)) => {
+                return Ok(err_envelope(
+                    "wait_failed",
+                    &format!("等进程结束时出错：{e}"),
+                    "进程可能被外部杀掉了。",
+                ))
+            }
             Err(_) => {
-                // ⚠️ 超时**不是命令失败**，是「它还在跑，我不等了」——
-                //    要说清楚，否则 agent 会以为命令报错了、然后去修一个没坏的东西。
+                // ⭐ 杀**整个进程组**（不是只杀 sh）
+                kill_process_group(pid);
+
+                // ⚠️ 超时**不是命令失败**，是「它跑太久了，我把它停了」——
+                //    要说清楚「已终止」，否则 agent 会以为有个东西还在后台跑。
                 return Ok(json!({
                     "error": "timeout",
-                    "message": format!("命令超过 {timeout_secs} 秒还没结束，已放弃等待"),
-                    "hint": "它可能还在后台跑。换个更快的做法，或者把 timeout_secs 给大一点。⚠️ 别盲目重试同样的命令。",
+                    "message": format!(
+                        "命令超过 {timeout_secs} 秒还没结束，**已终止该进程组**"
+                    ),
+                    "hint": "换个更快的做法，或者把 timeout_secs 给大一点。                             ⚠️ 别盲目重试同样的命令 —— 它会再超时一次。",
                     "cwd": cwd.display().to_string(),
+                    "status": { "killed": true, "timeoutSecs": timeout_secs },
                     "changed": []
                 })
                 .to_string());
