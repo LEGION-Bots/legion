@@ -325,20 +325,65 @@ export type McpServerView = {
   uiResources: McpUiResource[];
 };
 
-/** 一条聊天消息 */
-export type ChatMessage = {
+/**
+ * 一条消息。
+ *
+ * ⚠️ **是联合，不是带可选字段的同一个形状** —— user 和 assistant 的结构
+ * 本来就不一样：user 只有一段文字，assistant 是「若干次迭代」。
+ *
+ * 写成 `{ parts?, iters?, ... }` 会让「user 带 iters」「assistant 只有 parts」
+ * 这些**非法状态在类型上成立**，然后靠约定记着不去碰。用联合类型，
+ * 结构上就表达不出来 —— 判据：「用结构挡住错误，不靠记得」。
+ */
+export type ChatMessage = UserMessage | AssistantTurn;
+
+/** 用户说的话。只有一段文字，没有迭代概念。 */
+export type UserMessage = {
+  kind: "user";
   id: string;
-  role: "user" | "assistant";
-  /**
-   * 这条消息的全部内容，**按真实发生顺序**排列。
-   *
-   * ⚠️ 没有 `content: string` 这个字段了 —— 正文是其中一种 part（`kind: "text"`）。
-   * 要「全文本」时用 `textOf(message)`（reduce 出来，不是存一份）。
-   * **存两份 = 一个值两个事实源**，改一处忘一处就是静默不一致。
-   */
-  parts: MessagePart[];
+  text: string;
+};
+
+/**
+ * agent 的一轮输出 = 若干次迭代。
+ *
+ * # 为什么是两层（turn ⊃ iter），不是平铺的 parts[]
+ *
+ * 上游 `AgentEvent` 就是三层：`TurnStart` ⊃ `IterStart` ⊃ `ToolStart/ToolComplete`。
+ * 平铺会**丢掉「跑了几轮」这个信息** —— 而它正是时间线那条竖线 + 圆点在表达的东西。
+ *
+ * `iter = 一次 LLM 调用 + 它要求的工具全部跑完`（煊 2026-10-22 拍板 B 方案）。
+ */
+export type AssistantTurn = {
+  kind: "assistant";
+  /** = `turn_id` 的字符串形式（legion 侧 `mid(turn_id)` 生成） */
+  id: string;
+  /** 按发生顺序排列的迭代。空数组 = 刚开始、一个 iter 都没起来 */
+  iters: Iter[];
   status: "streaming" | "done" | "error";
   error?: string;
+  /**
+   * 这一轮总耗时（毫秒）。**只在本次会话内有效** ——
+   * 它是前端从 `turn_start` 到 `done` 掐的表，历史消息从库里读回来时**没有这个数**。
+   *
+   * ⭐ 煊 2026-10-26 定：**历史消息不显示任何时间信息**（时间戳也一样，上游根本没有）。
+   * 所以 `undefined` 是正常状态，不是缺失 —— 渲染层据此决定「没有就不画」。
+   */
+  elapsedMs?: number;
+};
+
+/** 一次迭代（= 一次 LLM 调用 + 它要求的工具全部跑完）。 */
+export type Iter = {
+  /** 第几次迭代，**从 1 开始**（跟上游 `IterStart.iter` 一致，跟「第几轮」的直觉一致） */
+  index: number;
+  /** 这次迭代里按真实顺序发生的片段 */
+  parts: MessagePart[];
+  /**
+   * 怎么结束的。**缺失 = 正常结束**（不显示任何提示）。
+   *
+   * ⚠️ `MaxIterations` 必须显式提示 —— 否则用户以为它还在想，其实已经放弃了。
+   */
+  endReason?: "aborted" | "max_iterations" | "failed";
 };
 
 /**
@@ -953,32 +998,59 @@ export interface Commands {
  * 用 discriminated union 而不是「一个大对象带可选字段」——
  * 这样 TS 能在 switch 里精确收窄，漏处理一种 case 编译期就报错。
  */
+/**
+ * 从 Rust 推给前端的流式事件。
+ *
+ * # 为什么叫 `turnId` 而不是 `messageId`
+ *
+ * 上游 `AgentEvent` 里根本没有 "message" 这一层 —— 它是
+ * `TurnStart` ⊃ `IterStart` ⊃ `ToolStart/ToolComplete`。
+ * 之前 legion 叫 `messageId`，实际装的是 `turn_id`
+ * （`host.rs:143` 的 `mid(turn_id)`）—— **名字骗人**，
+ * 于是「一个 turn = 一个消息」这个错误结构就顺着名字长了出来。
+ * 现在结构与上游对齐：turn ⊃ iter ⊃ part。
+ *
+ * # ⚠️ 为什么每个事件都带 `iter`
+ *
+ * 上游的 `ToolStart` / `ToolComplete` **不带 iter**（只有 `turn_id` + `call_id`），
+ * 而 `DeltaSink::on_content/on_reasoning` **连 turn_id 都没有** —— 那是另一条通道。
+ *
+ * ⇒ 「这个事件属于哪次迭代」上游不告诉我们，**只能由 Emitter 打标**：
+ *   `IterStart` 时记下 `(turn_id, iter)`，出站事件附上。
+ *   这是适配器该干的活（翻译，不决策）。
+ */
 export type AgentStreamEvent =
-  | { type: "start"; messageId: string }
-  | { type: "delta"; messageId: string; text: string }
+  /** 一轮开始 —— 对应上游 `TurnStart` */
+  | { type: "turn_start"; turnId: string }
+  /** 一次迭代开始 —— 对应上游 `IterStart`。**`iter` 从 1 开始** */
+  | { type: "iter_start"; turnId: string; iter: number }
+  /** 正文增量 —— 对应 `DeltaSink::on_content`（Emitter 补的 turnId/iter） */
+  | { type: "delta"; turnId: string; iter: number; text: string }
   /**
-   * 思维链增量（DeepSeek thinking mode 等）。
+   * 思维链增量 —— 对应 `DeltaSink::on_reasoning`。
    *
    * ⚠️ **单独一个变体，不塞进 `delta` 加个 `kind` 字段** —— 两者渲染完全不同
    * （正文黑、思考灰斜体折叠），而且它们的关系是**并列**不是「主+附」：
    * LLM 完全可能只思考不回答（那是常态）。加了 `kind` 反而诱导人写成
    * 「thinking 是 text 的属性」，那样「只有 thinking 没有正文」就表达不出来。
-   *
-   * 对应 ides-core `llm.rs` 的 `DeltaSink::on_reasoning`（上游已有，legion 侧
-   * Emitter 还没实现 —— 所以现在思维链是**静默消失**的，见 #22）。
    */
-  | { type: "thinking_delta"; messageId: string; text: string }
+  | { type: "thinking_delta"; turnId: string; iter: number; text: string }
   /**
-   * 工具开始执行。
+   * 工具开始执行 —— 对应 `ToolStart`。
    *
    * `callId` **必须**带上 —— 它是 `tool_result` 配对的唯一依据（同 `ToolPart.callId`）。
    * `name` 只用来显示，不参与配对。
    */
-  | { type: "tool_call"; messageId: string; callId: string; name: string; args: string }
+  | {
+      type: "tool_call";
+      turnId: string;
+      iter: number;
+      callId: string;
+      name: string;
+      args: string;
+    }
   /**
-   * 工具结束。
-   *
-   * 字段对齐 ides-core 的 `AgentEvent::ToolComplete`（**一一对应，别自己发明**）：
+   * 工具结束 —— 对应 `ToolComplete`，字段**一一对应，别自己发明**：
    *
    * | 这里 | 上游 |
    * |---|---|
@@ -992,7 +1064,8 @@ export type AgentStreamEvent =
    */
   | {
       type: "tool_result";
-      messageId: string;
+      turnId: string;
+      iter: number;
       callId: string;
       name: string;
       result: string;
@@ -1000,8 +1073,37 @@ export type AgentStreamEvent =
       elapsedMs: number;
       detail?: string;
     }
-  | { type: "done"; messageId: string }
-  | { type: "error"; messageId: string; detail: string };
+  /**
+   * 一次迭代结束 —— 对应 `IterDone`。**无条件发**（正常 / abort / 出错 / 迭代到顶都发）。
+   *
+   * ⚠️ `hasMessage === false` 时前端**不该留气泡** —— 那是上游自己说「这条是空的」，
+   * 不是让下游去数「字符数 == 0」。**那个补丁是在补 core 没闭环的洞**，现在 core 说清楚了。
+   *
+   * ⚠️ 但 `has_message = true` **且正文为空**时**不能删** —— 那是「只有思维链」，
+   * 删了用户什么都看不见（实测过：只有 reasoning 的 abort 也算 `has_message = true`）。
+   */
+  | {
+      type: "iter_done";
+      turnId: string;
+      iter: number;
+      hasMessage: boolean;
+      /** 正常结束时上游给的 `TurnEndReason::Normal` ⇒ 这里**不出现**（不显示任何提示） */
+      endReason?: "aborted" | "max_iterations" | "failed";
+    }
+  /**
+   * 一轮结束 —— 对应上游 `Done`。
+   *
+   * `elapsedMs` **可选**：由掐表的一方填（Emitter / host 层有 `Instant`），
+   * 上游 `Done` 本身**不带耗时**。
+   *
+   * ⭐ 缺席是**正常状态**，不是缺失：
+   * - 历史消息从库里读回来 ⇒ 从没掐过表 ⇒ 没有
+   * - 煊 2026-10-26 定：**历史消息不显示任何时间信息**（时间戳也一样）。
+   *   所以渲染层「没有就不画」，不给兜底值、不算一个猜的。
+   */
+  | { type: "done"; turnId: string; elapsedMs?: number }
+  /** 一轮失败 —— 对应上游 `Error` */
+  | { type: "error"; turnId: string; detail: string };
 
 export interface Events {
   "agent:stream": AgentStreamEvent;

@@ -34,8 +34,8 @@
     { label: "普通对话", user: scenes.plain.userText, events: scenes.plain.frames },
     { label: "流式吐一半", user: scenes.plain.userText, events: upTo(scenes.plain, 4) },
     { label: "超长文本", user: scenes.long.userText, events: scenes.long.frames },
-    // interleaved：1 帧 start + 8 帧正文（"我先看一眼代码。"）+ 1 帧 tool_call = 10
-    { label: "工具调用中", user: scenes.interleaved.userText, events: upTo(scenes.interleaved, 10) },
+    // interleaved 前 11 帧 = turn_start + iter_start + 8 字正文 + tool_call
+    { label: "工具调用中", user: scenes.interleaved.userText, events: upTo(scenes.interleaved, 11) },
     { label: "工具调用完", user: scenes.tool.userText, events: scenes.tool.frames },
     // ⭐ 这格是 `parts[]` 的**验收格子**：五段交错，老形状渲染不出这个顺序
     {
@@ -43,11 +43,24 @@
       user: scenes.interleaved.userText,
       events: scenes.interleaved.frames,
     },
+    // ⭐⭐ 这格是**时间线（①）的验收格子**：3 个 iter + 竖线圆点 + 总耗时
+    {
+      label: "多迭代（3 轮 + 总耗时）",
+      user: scenes.multiIter.userText,
+      events: scenes.multiIter.frames,
+    },
     // ⭐ 只有思考、没有正文 —— 「碰到空不显示」，不该出现空气泡
     {
       label: "只有思考",
       user: scenes.thinkingOnly.userText,
       events: scenes.thinkingOnly.frames,
+    },
+    // ⚠️ 三档异常结束 —— MaxIterations 必须显眼（不然用户以为它还在想）
+    { label: "被打断", user: scenes.aborted.userText, events: scenes.aborted.frames },
+    {
+      label: "迭代到上限",
+      user: scenes.maxIterations.userText,
+      events: scenes.maxIterations.frames,
     },
     { label: "报错态", user: scenes.error.userText, events: scenes.error.frames },
     { label: "空态", user: "", events: [] },

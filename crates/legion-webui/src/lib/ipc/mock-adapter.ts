@@ -758,85 +758,100 @@ const mockDiscovered: DiscoveredAgent[] = mockAgents.map((a, i) => ({
 /** 假聊天记录（按 agent id 索引；**它只是一个日志**，不是"会话"） */
 export const mockMessages: Record<string, ChatMessage[]> = {
   adai: [
+    { kind: "user", id: "a1", text: "legion 的三栏骨架搭好了吗？" },
     {
-      id: "a1",
-      role: "user",
-      parts: [{ kind: "text", text: "legion 的三栏骨架搭好了吗？", status: "done" }],
-      status: "done",
-    },
-    {
+      kind: "assistant",
       id: "a2",
-      role: "assistant",
-      parts: [{ kind: "text", text: "搭好了，四栏：图标栏 / 会话列表 / 会话主区 / 右栏工作台。", status: "done" }],
       status: "done",
-    },
-    {
-      id: "a3",
-      role: "assistant",
-      // ⭐ 顺序在这条里是**正文 → 工具**（老形状只能渲染成「工具 → 正文」，反的）
-      parts: [
+      iters: [
         {
-          kind: "text",
-          text: "顺手验证了一下工作台的 iframe 隔离：",
-          status: "done",
-        },
-        {
-          kind: "tool",
-          callId: "call_fixture_1",
-          name: "inspect_iframe",
-          args: '{"selector":"iframe"}',
-          result: 'sandbox="allow-forms allow-popups … allow-scripts"',
-          status: "done",
-          elapsedMs: 96,
+          index: 1,
+          parts: [
+            {
+              kind: "text",
+              text: "搭好了，四栏：图标栏 / 会话列表 / 会话主区 / 右栏工作台。",
+              status: "done",
+            },
+          ],
         },
       ],
-      status: "done",
     },
     {
-      id: "a4",
-      role: "user",
-      parts: [{ kind: "text", text: "搞定了，我们今天收工。", status: "done" }],
+      kind: "assistant",
+      id: "a3",
       status: "done",
+      iters: [
+        {
+          index: 1,
+          // ⭐ 顺序在这条里是**正文 → 工具**（老形状只能渲染成「工具 → 正文」，反的）
+          parts: [
+            {
+              kind: "text",
+              text: "顺手验证了一下工作台的 iframe 隔离：",
+              status: "done",
+            },
+            {
+              kind: "tool",
+              callId: "call_fixture_1",
+              name: "inspect_iframe",
+              args: '{"selector":"iframe"}',
+              result: 'sandbox="allow-forms allow-popups … allow-scripts"',
+              status: "done",
+              elapsedMs: 96,
+            },
+          ],
+        },
+      ],
     },
+    { kind: "user", id: "a4", text: "搞定了，我们今天收工。" },
     {
+      kind: "assistant",
       id: "a5",
-      role: "assistant",
-      parts: [{ kind: "text", text: "收工，晚安 煊", status: "done" }],
       status: "done",
+      iters: [
+        { index: 1, parts: [{ kind: "text", text: "收工，晚安 煊", status: "done" }] },
+      ],
     },
   ],
   er: [
+    { kind: "user", id: "e0", text: "上次说的那个方案，你看了吗？" },
     {
-      id: "e0",
-      role: "user",
-      parts: [{ kind: "text", text: "上次说的那个方案，你看了吗？", status: "done" }],
-      status: "done",
-    },
-    {
+      kind: "assistant",
       id: "e1",
-      role: "assistant",
-      parts: [{ kind: "text", text: "看了。我倾向先做只读那部分，写操作等权限模型定了再说。", status: "done" }],
       status: "done",
+      iters: [
+        {
+          index: 1,
+          parts: [
+            {
+              kind: "text",
+              text: "看了。我倾向先做只读那部分，写操作等权限模型定了再说。",
+              status: "done",
+            },
+          ],
+        },
+      ],
     },
-    {
-      id: "e2",
-      role: "user",
-      parts: [{ kind: "text", text: "行，那就这么定。", status: "done" }],
-      status: "done",
-    },
+    { kind: "user", id: "e2", text: "行，那就这么定。" },
   ],
   yue: [
+    { kind: "user", id: "y1", text: "母版又改了一版，你帮我看看间距" },
     {
-      id: "y1",
-      role: "user",
-      parts: [{ kind: "text", text: "母版又改了一版，你帮我看看间距", status: "done" }],
-      status: "done",
-    },
-    {
+      kind: "assistant",
       id: "y2",
-      role: "assistant",
-      parts: [{ kind: "text", text: "看了。你那个卡片间距是 12，旁边那组是 16，统一到 16 就齐了。", status: "done" }],
       status: "done",
+      iters: [
+        {
+          index: 1,
+          parts: [
+            {
+              kind: "text",
+              text: "看了。你那个卡片间距是 12，旁边那组是 16，统一到 16 就齐了。",
+              status: "done",
+            },
+          ],
+        },
+      ],
     },
   ],
 };

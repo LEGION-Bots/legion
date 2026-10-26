@@ -394,19 +394,30 @@
           <!--
             调试面板的迷你回显：**按 part 顺序**列出来，让「顺序错乱」一眼可见。
             （旧版只打 content，交错顺序坏了在这个面板上完全看不出来 —— 那正是要防的）
+
+            ⭐ 加了 iter 分隔符 `│`：这是**唯一能一眼看出「跑了几轮」的调试视图** ——
+            时间线那条竖线是给人看的，这个才是给我自己核对结构的。
           -->
-          <div class="mini" data-status={m.status}>
-            <b>{m.role}</b>
-            {#each m.parts as p}
-              {#if p.kind === "tool"}
-                <span class="mini-tool">⚙{p.name}</span>
-              {:else if p.kind === "thinking"}
-                <span class="mini-think">💭</span>
-              {:else}
-                {p.text}
-              {/if}
-            {/each}
-            {#if m.status === "streaming"}▍{/if}
+          <div class="mini" data-status={m.kind === "user" ? "done" : m.status}>
+            <b>{m.kind}</b>
+            {#if m.kind === "user"}
+              {m.text}
+            {:else}
+              {#each m.iters as it (it.index)}
+                {#if it !== m.iters[0]}<span class="mini-iter">│</span>{/if}
+                {#each it.parts as p}
+                  {#if p.kind === "tool"}
+                    <span class="mini-tool">⚙{p.name}</span>
+                  {:else if p.kind === "thinking"}
+                    <span class="mini-think">💭</span>
+                  {:else}
+                    {p.text}
+                  {/if}
+                {/each}
+                {#if it.endReason}<span class="mini-reason">{it.endReason}</span>{/if}
+              {/each}
+              {#if m.status === "streaming"}▍{/if}
+            {/if}
           </div>
         {/each}
         {#if chat.messages.length === 0}
@@ -713,12 +724,19 @@
 
   /* 调试面板里的 tool / thinking 标记 —— 只为「看见顺序」，不追视觉 */
   .mini-tool,
-  .mini-think {
+  .mini-think,
+  .mini-reason {
     margin: 0 var(--sp-1);
     padding: 0 var(--sp-1);
     border-radius: var(--r-sm);
     background: var(--tool-bg);
     font-size: var(--fs-meta);
+  }
+
+  /* iter 分隔符：一眼看出「跑了几轮」 */
+  .mini-iter {
+    margin: 0 var(--sp-1);
+    color: var(--text-4);
   }
 
   .empty {
