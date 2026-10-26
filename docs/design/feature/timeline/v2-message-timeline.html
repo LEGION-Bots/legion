@@ -1,0 +1,893 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>legion · 消息时间线 v2</title>
+<style>
+/* ══════════════════════════════════════════════════════════════════════
+   v2 · 相对 v1 的改动（每条都有数据依据，见页尾「决策」卡）
+
+   ① 补上用户头像 —— v1 漏了（产品里本来就有，稿子没画）
+   ② 删掉所有绝对时刻 —— 上游不给我们时间戳，编一个就是假数据
+   ③ 工具块显示「耗时」而不是「起止时刻」—— elapsed_ms 是真数据
+   ④ turn 尾部插入「总耗时」脚注（< 60s 不显示）
+   ⑤ IterDone.reason 四档全覆盖（v1 只画了 Aborted）
+
+   token 全部逐个核对过 crates/legion-webui/src/app.css（不许猜、不许自造）
+   视觉语言沿用 v1（虚线框 + 垂直时间轴），不重新发明
+   ══════════════════════════════════════════════════════════════════════ */
+:root {
+  color-scheme: light dark;
+
+  --bg: light-dark(#e6e6ea, #08080a);
+  --app-bg: light-dark(#f4f4f7, #0f0f13);
+  --pane: light-dark(#f9f9fb, #14141a);
+  --pane-2: light-dark(#ffffff, #1c1c23);
+  --sunken: light-dark(#f0f0f3, #101015);
+  --hover: light-dark(#eef0f4, #23232b);
+
+  --border-soft: light-dark(#ededf0, #202027);
+  --border: light-dark(#e2e2e7, #232329);
+  --border-strong: light-dark(#d4d4da, #2a2a33);
+  --border-hi: light-dark(#b8b8c2, #3a3a45);
+
+  --text-1: light-dark(#16161c, #e6e6ec);
+  --text-2: light-dark(#4a4a55, #a5a5b1);
+  --text-3: light-dark(#6b6b75, #8f8f99);
+  --text-4: light-dark(#8a8a94, #6b6b75);
+  --text-5: light-dark(#a8a8b2, #4d4d57);
+
+  --accent: light-dark(#9c6400, #f5a524);
+  --accent-soft: light-dark(rgba(156,100,0,.12), rgba(245,165,36,.14));
+  --accent-hi: light-dark(rgba(156,100,0,.2), rgba(245,165,36,.18));
+  --accent-line: light-dark(rgba(156,100,0,.45), rgba(245,165,36,.45));
+  --accent-text: light-dark(#8a5a00, #f1dcb9);
+
+  --ok: light-dark(#1e7a44, #6fae86);
+  --danger: light-dark(#c0392b, #e06c75);
+  --danger-bg: light-dark(rgba(192,57,43,.08), rgba(224,108,117,.1));
+  --danger-line: light-dark(rgba(192,57,43,.35), #452b2b);
+  --info: light-dark(#1a6f9c, #8fc6e0);
+  --info-bg: light-dark(rgba(26,111,156,.07), rgba(143,198,224,.08));
+  --info-line: light-dark(rgba(26,111,156,.35), #2c3a45);
+  /* ⚠️ 不自造 --warn：legion 的琥珀色（--accent）本身就是品牌色 + 警示色，
+     多造一个"警示色"就成了两个事实源。MaxIterations 用 accent 系即可。 */
+
+  --tool-bg: light-dark(rgba(0,0,0,.05), rgba(0,0,0,.28));
+
+  --r-pane: 12px; --r-item: 10px; --r-sm: 8px; --r-bubble: 12px;
+  --sz-avatar-sm: 26px;
+  --sp-msgs: 16px; --gap-msgs: 14px;
+
+  --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --fs-base: 13px;
+  --fs-body: var(--fs-base);
+  --fs-name: calc(var(--fs-base) - 0.5px);
+  --fs-meta: calc(var(--fs-base) - 2px);
+  --fs-label: calc(var(--fs-base) - 4px);
+
+  --lh-tight: 1.5; --lh-body: 1.6;
+}
+
+* { box-sizing: border-box; }
+body {
+  margin: 0; padding: 26px 24px 60px;
+  background: var(--bg);
+  font: var(--fs-body)/var(--lh-body) var(--font-sans);
+  color: var(--text-1);
+}
+.wrap { max-width: 880px; margin: 0 auto; }
+
+.page-title { font-size: 15px; font-weight: 600; margin: 0 0 3px; }
+.page-sub { color: var(--text-3); font-size: var(--fs-meta); margin-bottom: 22px; line-height: var(--lh-body); }
+.tag {
+  display: inline-block; font-size: var(--fs-label);
+  padding: 1px 5px; border-radius: 3px;
+  background: var(--accent-soft); color: var(--accent);
+  border: 1px solid var(--accent-line); vertical-align: middle; margin-left: 6px;
+}
+.tag.new { background: var(--ok); color: #fff; border-color: transparent; }
+
+/* ── 会话容器 ── */
+.chat {
+  background: var(--pane);
+  border: 1px solid var(--border);
+  border-radius: var(--r-pane);
+  overflow: hidden;
+}
+.chat-head {
+  padding: 8px 13px;
+  border-bottom: 1px solid var(--border-soft);
+  background: var(--sunken);
+  font-size: var(--fs-meta);
+  color: var(--text-3);
+  display: flex; justify-content: space-between; align-items: center;
+}
+.chat-body {
+  padding: var(--sp-msgs);
+  display: flex; flex-direction: column; gap: var(--gap-msgs);
+}
+
+/* ══════════════════════════════════════════════════════════════════════
+   行 = 头像 + 内容。左右分流。
+   ⭐ v2 改动：user 也有头像了（v1 漏画）
+   ══════════════════════════════════════════════════════════════════════ */
+.row { display: flex; gap: 8px; align-items: flex-start; width: 100%; }
+.row.is-user { flex-direction: row-reverse; }
+
+.av {
+  flex: 0 0 var(--sz-avatar-sm);
+  width: var(--sz-avatar-sm); height: var(--sz-avatar-sm);
+  border-radius: var(--r-sm);
+  display: grid; place-items: center;
+  font-size: var(--fs-label);
+  background: var(--hover); color: var(--text-2);
+  user-select: none;
+}
+.row.is-user .av { background: var(--accent-hi); color: var(--accent); }
+
+.body-col { min-width: 0; flex: 1; }
+.row.is-user .body-col { display: flex; justify-content: flex-end; }
+
+/* ── 用户气泡（沿用现有产品） ── */
+.user-bubble {
+  max-width: 76%;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-line);
+  border-radius: var(--r-bubble);
+  border-top-right-radius: 5px;
+  padding: 6px 11px;
+  font-size: var(--fs-body);
+  color: var(--accent-text);
+}
+
+/* ══════════════════════════════════════════════════════════════════════
+   turn → iter → parts(thinking / tool / message)
+   ══════════════════════════════════════════════════════════════════════ */
+.turn { display: flex; flex-direction: column; }
+
+/* 一个 iter：左侧留一线（时间轴），内部按序排 parts */
+.iter {
+  position: relative;
+  padding-left: 18px;
+  padding-bottom: 11px;
+}
+.iter:last-child { padding-bottom: 0; }
+
+/* 竖线：从节点延伸到下一个 iter。最后一个 iter 不画（避免悬空线） */
+.iter::before {
+  content: "";
+  position: absolute; left: 3.5px; top: 15px; bottom: 0;
+  width: 1px;
+  background: var(--border-hi);
+}
+.iter:last-child::before { display: none; }
+
+/* 节点圆点 */
+.iter::after {
+  content: "";
+  position: absolute; left: 0; top: 6px;
+  width: 8px; height: 8px;
+  border-radius: 50%;
+  background: var(--pane);
+  border: 1.5px solid var(--border-hi);
+}
+.iter.is-active::after {
+  border-color: var(--accent);
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.parts { display: flex; flex-direction: column; gap: 8px; }
+
+/* ── ① thinking：虚线框（沿用 ides 的 visual） ── */
+.thinking {
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--r-sm);
+  background: transparent;
+  overflow: hidden;
+}
+.thinking > summary {
+  display: flex; align-items: center; gap: 6px;
+  padding: 4px 9px;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  font-size: var(--fs-meta);
+  color: var(--text-3);
+  font-style: italic;
+  transition: background .1s, border-color .1s;
+}
+.thinking > summary::-webkit-details-marker { display: none; }
+.thinking > summary:hover { background: var(--hover); color: var(--text-2); }
+
+.thinking .arrow {
+  font-size: var(--fs-label); color: var(--text-5);
+  transition: transform .15s; flex-shrink: 0;
+}
+.thinking[open] .arrow { transform: rotate(90deg); }
+
+.thinking .dot {
+  width: 5px; height: 5px; border-radius: 50%;
+  background: var(--text-4); flex-shrink: 0;
+}
+.thinking.is-live .dot {
+  background: var(--accent);
+  animation: pulse 1.1s ease-in-out infinite;
+}
+@keyframes pulse { 0%,100% { opacity: .35; } 50% { opacity: 1; } }
+
+.thinking-body {
+  padding: 7px 10px 8px 24px;
+  font-size: var(--fs-meta);
+  line-height: var(--lh-body);
+  color: var(--text-3);
+  font-style: italic;
+  white-space: pre-wrap;
+  border-top: 1px dashed var(--border-soft);
+  margin-top: 2px;
+}
+
+/* ── ② tool：虚线框 + 耗时 + 折叠 args/result ── */
+.tool {
+  border: 1px dashed var(--accent-line);
+  border-radius: var(--r-sm);
+  background: var(--accent-soft);
+  overflow: hidden;
+}
+.tool > summary {
+  display: flex; align-items: center; gap: 6px;
+  padding: 4px 9px;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  font-size: var(--fs-meta);
+  color: var(--accent);
+  transition: background .1s;
+}
+.tool > summary::-webkit-details-marker { display: none; }
+.tool > summary:hover { background: var(--accent-hi); }
+
+.tool .arrow {
+  font-size: var(--fs-label);
+  color: var(--accent);
+  opacity: .7;
+  transition: transform .15s;
+  flex-shrink: 0;
+}
+.tool[open] .arrow { transform: rotate(90deg); }
+
+.tool .tool-name {
+  font-family: var(--font-mono);
+  color: var(--text-2);
+  font-size: var(--fs-meta);
+}
+.tool .tool-args-hint {
+  font-family: var(--font-mono);
+  font-size: var(--fs-label);
+  color: var(--text-5);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  max-width: 40%;
+}
+
+/* ⭐ v2：耗时（右对齐，替代 v1 的绝对时刻） */
+.tool .tool-elapsed {
+  margin-left: auto;
+  font-size: var(--fs-label);
+  color: var(--text-4);
+  font-family: var(--font-mono);
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+.tool .tool-state {
+  font-size: var(--fs-label);
+  flex-shrink: 0;
+}
+.tool .tool-state.running { color: var(--accent); }
+.tool .tool-state.ok { color: var(--ok); }
+.tool .tool-state.err { color: var(--danger); }
+
+.tool-body {
+  border-top: 1px dashed var(--border-soft);
+  padding: 7px 10px 8px;
+  display: flex; flex-direction: column; gap: 6px;
+}
+.tool-section-label {
+  font-size: var(--fs-label);
+  color: var(--text-5);
+  text-transform: uppercase;
+  letter-spacing: .04em;
+  margin-bottom: 2px;
+}
+.tool-code {
+  margin: 0;
+  background: var(--tool-bg);
+  border-radius: 3px;
+  padding: 5px 7px;
+  font-family: var(--font-mono);
+  font-size: var(--fs-label);
+  line-height: var(--lh-tight);
+  color: var(--text-3);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 120px;
+  overflow: auto;
+}
+.tool-code.is-err { color: var(--danger); }
+
+/* ── ③ message：正文 ── */
+.msg { font-size: var(--fs-body); line-height: var(--lh-body); color: var(--text-1); }
+.msg p { margin: 0 0 7px; }
+.msg p:last-child { margin-bottom: 0; }
+.msg code {
+  background: var(--tool-bg);
+  border-radius: 3px;
+  padding: 1px 4px;
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+}
+
+/* 流式光标 */
+.cursor {
+  display: inline-block;
+  width: 2px; height: 12px;
+  background: var(--accent);
+  vertical-align: text-bottom;
+  margin-left: 1px;
+  animation: blink 1.05s steps(2) infinite;
+}
+@keyframes blink { 50% { opacity: 0; } }
+
+/* ── iter 结束原因（IterDone.reason 四档） ── */
+/* ① Aborted：用户打断 —— 用中性灰，不带责备感 */
+.reason-aborted {
+  display: flex; align-items: center; gap: 5px;
+  font-size: var(--fs-meta);
+  color: var(--text-4);
+  padding-top: 1px;
+}
+.reason-aborted .ico { font-size: var(--fs-label); color: var(--danger); }
+
+/* ② MaxIterations：迭代到上限 —— ⚠️ 必须显式提示
+      否则用户以为它还在想，其实已经放弃了 */
+.reason-maxiter {
+  display: flex; align-items: center; gap: 5px;
+  font-size: var(--fs-meta);
+  color: var(--accent-text);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-line);
+  border-radius: var(--r-sm);
+  padding: 4px 9px;
+}
+
+/* ③ Failed：出错 */
+.reason-failed {
+  display: flex; align-items: center; gap: 5px;
+  font-size: var(--fs-meta);
+  color: var(--danger);
+  background: var(--danger-bg);
+  border: 1px solid var(--danger-line);
+  border-radius: var(--r-sm);
+  padding: 4px 9px;
+}
+
+/* ⚠️ ④ Normal + 没有正文 ⇒ **什么都不显示**（不加"这一轮没有输出"）
+   理由（煊）：「LLM 一旦感到尴尬和无语就可能不吐正文，全是心里话。
+             这不是故障，是完全没错的。碰到空不显示是最好的。」 */
+
+/* ══════════════════════════════════════════════════════════════════════
+   ⭐ v2 新增：turn 总耗时脚注（< 60s 不渲染）
+   ══════════════════════════════════════════════════════════════════════ */
+.turn-total {
+  display: flex; align-items: center; gap: 5px;
+  margin-top: 7px;
+  padding-left: 18px;      /* 对齐到竖线右侧，跟 iter 内容同列 */
+  font-size: var(--fs-label);
+  color: var(--text-5);
+  font-variant-numeric: tabular-nums;
+}
+.turn-total::before {
+  content: "·";
+  color: var(--text-5);
+}
+
+/* ── 分隔（场景之间） ── */
+.divider { border: 0; border-top: 1px dashed var(--border); margin: 16px 0; }
+
+/* ── 说明卡 ── */
+.card {
+  background: var(--info-bg);
+  border: 1px solid var(--info-line);
+  border-radius: var(--r-item);
+  padding: 12px 14px;
+  margin-top: 18px;
+  font-size: var(--fs-meta);
+  line-height: var(--lh-body);
+  color: var(--text-2);
+}
+.card h3 {
+  font-size: var(--fs-name); font-weight: 600;
+  color: var(--text-1); margin: 0 0 7px;
+}
+.card h3 + h3 { margin-top: 14px; }
+.card ul { margin: 5px 0 0; padding-left: 18px; }
+.card li { margin: 4px 0; }
+.card b { color: var(--text-1); }
+.card code {
+  background: var(--pane-2);
+  border-radius: 3px; padding: 1px 4px;
+  font-family: var(--font-mono); font-size: var(--fs-label);
+  color: var(--text-2);
+}
+.card table {
+  width: 100%; border-collapse: collapse;
+  margin-top: 7px; font-size: var(--fs-label);
+}
+.card th, .card td {
+  text-align: left; padding: 5px 7px;
+  border-bottom: 1px solid var(--info-line);
+  vertical-align: top;
+}
+.card th { color: var(--text-1); font-weight: 600; }
+.yes { color: var(--ok); font-weight: 600; }
+.no { color: var(--danger); font-weight: 600; }
+.warn-t { color: var(--accent-text); font-weight: 600; }
+
+/* 结构示意图 */
+.diagram {
+  font-family: var(--font-mono);
+  font-size: var(--fs-label);
+  line-height: 1.7;
+  background: var(--pane-2);
+  border-radius: var(--r-sm);
+  padding: 10px 12px;
+  color: var(--text-2);
+  white-space: pre;
+  overflow-x: auto;
+  margin-top: 8px;
+}
+
+/* 场景标注 */
+.scene-label {
+  font-size: var(--fs-meta);
+  color: var(--text-4);
+  margin: 22px 0 8px;
+  display: flex; align-items: center; gap: 7px;
+}
+.scene-label::after {
+  content: ""; flex: 1; height: 1px; background: var(--border-soft);
+}
+.scene-note { color: var(--text-5); font-size: var(--fs-label); }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="page-title">legion · 消息时间线 <span class="tag">v2 · 待定稿</span></div>
+  <div class="page-sub">
+    一个 <b>turn</b> = 若干 <b>iter</b>；每个 iter 按真实顺序串起 <b>thinking → toolcall → message</b>。
+    <br><b>v2 变更</b>：补用户头像 · 删绝对时刻 · 工具显示耗时 · turn 总耗时脚注 · reason 四档。
+  </div>
+
+  <!-- ══════════════════════════════════════════════════════════════ -->
+  <div class="card" style="margin-top:0">
+    <h3>结构（版面 2：不显示时刻）</h3>
+    <div class="diagram">[头像]  turn
+         │
+         ● iter 1
+         │    ├ thinking   ← 虚线框，有正文则折叠、无正文则展开
+         │    ├ tool       ← 显示耗时（真数据）
+         │    └ message    ← 正文
+         │
+         ● iter 2
+         │    └ …
+         │
+         · 总耗时 1分12秒   ← ≥60s 才显示；<60s 整块不渲染</div>
+    <ul style="margin-top:9px">
+      <li><b>user 也一样有头像</b>（靠右、暖色底）；v1 漏了，产品里本来就有。</li>
+      <li><b>turn 没有编号文字</b> —— 用户不关心"这是第几个 turn"，加编号是给调试看的。</li>
+      <li><b>iter 也没有编号文字</b> —— 靠竖线 + 圆点数得出来；编号要的话放 hover 的 title。</li>
+    </ul>
+  </div>
+
+  <!-- ══════════ 场景一：完整 turn（3 iter + 总耗时） ══════════ -->
+  <div class="scene-label">场景 1 · 一个 turn 跑了 3 个 iter<span class="scene-note">（含总耗时 1分12秒）</span></div>
+
+  <div class="chat">
+    <div class="chat-head"><span>阿呆</span><span>已完成</span></div>
+    <div class="chat-body">
+
+      <!-- ── user ── -->
+      <div class="row is-user">
+        <span class="av">我</span>
+        <div class="body-col">
+          <div class="user-bubble">帮我看下 legion 里工具并发会不会串结果</div>
+        </div>
+      </div>
+
+      <!-- ── assistant turn ── -->
+      <div class="row">
+        <span class="av">AI</span>
+        <div class="body-col">
+          <div class="turn">
+
+            <!-- iter 1 -->
+            <div class="iter">
+              <div class="parts">
+                <details class="thinking">
+                  <summary><span class="arrow">▶</span><span class="dot"></span><span>思考</span></summary>
+                  <div class="thinking-body">先找 reducer 里怎么配对 tool_result 的。
+如果按 name 配，两个同名工具同时跑就会打架。</div>
+                </details>
+
+                <details class="tool">
+                  <summary>
+                    <span class="arrow">▶</span>
+                    <span class="tool-name">read_file</span>
+                    <span class="tool-args-hint">{"p":"reducer.ts"}</span>
+                    <span class="tool-elapsed">180ms</span>
+                    <span class="tool-state ok">✓</span>
+                  </summary>
+                  <div class="tool-body">
+                    <div>
+                      <div class="tool-section-label">args</div>
+                      <pre class="tool-code">{"p": "reducer.ts"}</pre>
+                    </div>
+                    <div>
+                      <div class="tool-section-label">result</div>
+                      <pre class="tool-code">61: toolCalls: [
+62:   ...m.toolCalls,
+63:   { callId: e.callId, name: e.name, ... }</pre>
+                    </div>
+                  </div>
+                </details>
+
+                <div class="msg"><p>先看一下 <code>reducer.ts</code> 里工具结果是怎么配对的。</p></div>
+              </div>
+            </div>
+
+            <!-- iter 2 -->
+            <div class="iter">
+              <div class="parts">
+                <details class="thinking">
+                  <summary><span class="arrow">▶</span><span class="dot"></span><span>思考</span></summary>
+                  <div class="thinking-body">确认了：用的是 map，不是 find。
+map 会把所有匹配项都改掉。</div>
+                </details>
+
+                <details class="tool">
+                  <summary>
+                    <span class="arrow">▶</span>
+                    <span class="tool-name">grep</span>
+                    <span class="tool-args-hint">{"q":"callId","p":"src/"}</span>
+                    <span class="tool-elapsed">63ms</span>
+                    <span class="tool-state ok">✓</span>
+                  </summary>
+                </details>
+
+                <div class="msg"><p>确认是真 bug：<code>map</code> 会更新<b>所有</b>匹配项 —— 两个 <code>read_file</code> 并发时，<b>一个结果污染全部、另一个被丢弃</b>。</p></div>
+              </div>
+            </div>
+
+            <!-- iter 3：只有思考、没有正文（Normal） -->
+            <div class="iter">
+              <div class="parts">
+                <details class="thinking" open>
+                  <summary><span class="arrow">▶</span><span class="dot"></span><span>思考</span></summary>
+                  <div class="thinking-body">那我应该把 callId 加上，key 也换成 callId…… 不过这个改动要不要顺手把 StateWall 的帧数也修了？</div>
+                </details>
+                <!-- ⚠️ 没有正文 ⇒ 什么都不加。不写"这一轮没有输出" -->
+              </div>
+            </div>
+
+          </div>
+          <!-- ⭐ v2：总耗时 ≥60s 才显示 -->
+          <div class="turn-total">总耗时 1分12秒</div>
+        </div>
+      </div>
+
+    </div>
+  </div>
+
+  <!-- ══════════ 场景二：正文 / 工具 交错 ══════════ -->
+  <div class="scene-label">场景 2 · 正文与工具交错<span class="scene-note">（parts[] 存在的理由）</span></div>
+
+  <div class="chat">
+    <div class="chat-head"><span>阿呆</span><span>已完成</span></div>
+    <div class="chat-body">
+
+      <div class="row is-user">
+        <span class="av">我</span>
+        <div class="body-col">
+          <div class="user-bubble">看看这个 bug 是怎么来的</div>
+        </div>
+      </div>
+
+      <div class="row">
+        <span class="av">AI</span>
+        <div class="body-col">
+          <div class="turn">
+            <div class="iter">
+              <div class="parts">
+                <div class="msg"><p>我先看一眼代码。</p></div>
+                <details class="tool">
+                  <summary>
+                    <span class="arrow">▶</span>
+                    <span class="tool-name">read</span>
+                    <span class="tool-args-hint">{"path":"reducer.ts","offset":40}</span>
+                    <span class="tool-elapsed">180ms</span>
+                    <span class="tool-state ok">✓</span>
+                  </summary>
+                </details>
+                <div class="msg"><p>找到了 —— 判据里少了 <code>status === "streaming"</code>。</p></div>
+                <details class="tool">
+                  <summary>
+                    <span class="arrow">▶</span>
+                    <span class="tool-name">bash</span>
+                    <span class="tool-args-hint">{"command":"npm test -- reducer"}</span>
+                    <span class="tool-elapsed">1.3s</span>
+                    <span class="tool-state ok">✓</span>
+                  </summary>
+                </details>
+                <div class="msg"><p>修好了，测试全绿。</p></div>
+              </div>
+            </div>
+          </div>
+          <!-- <60s ⇒ 整块不渲染 -->
+        </div>
+      </div>
+
+    </div>
+  </div>
+
+  <!-- ══════════ 场景三：流式中 ══════════ -->
+  <div class="scene-label">场景 3 · 流式中<span class="scene-note">（当前 iter 圆点高亮）</span></div>
+
+  <div class="chat">
+    <div class="chat-head"><span>阿呆</span><span>流式中…</span></div>
+    <div class="chat-body">
+
+      <div class="row is-user">
+        <span class="av">我</span>
+        <div class="body-col">
+          <div class="user-bubble">跑一下全量测试</div>
+        </div>
+      </div>
+
+      <div class="row">
+        <span class="av">AI</span>
+        <div class="body-col">
+          <div class="turn">
+            <div class="iter is-active">
+              <div class="parts">
+                <details class="thinking is-live" open>
+                  <summary><span class="arrow">▶</span><span class="dot"></span><span>思考</span></summary>
+                  <div class="thinking-body">全量会跑很久，先看看有多少个测试文件……</div>
+                </details>
+
+                <details class="tool" open>
+                  <summary>
+                    <span class="arrow">▶</span>
+                    <span class="tool-name">bash</span>
+                    <span class="tool-args-hint">{"command":"npm test"}</span>
+                    <span class="tool-state running">执行中…</span>
+                  </summary>
+                  <div class="tool-body">
+                    <div>
+                      <div class="tool-section-label">args</div>
+                      <pre class="tool-code">{"command": "npm test"}</pre>
+                    </div>
+                  </div>
+                </details>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+    </div>
+  </div>
+
+  <!-- ══════════ 场景四：reason 的三档异常 ══════════ -->
+  <div class="scene-label">场景 4 · 结束原因的另外三档<span class="scene-note">（v1 只画了 Aborted）</span></div>
+
+  <div class="chat">
+    <div class="chat-head"><span>阿呆</span><span>三种结束方式</span></div>
+    <div class="chat-body">
+
+      <!-- 4a：Aborted -->
+      <div class="row is-user">
+        <span class="av">我</span>
+        <div class="body-col"><div class="user-bubble">算了别跑了</div></div>
+      </div>
+      <div class="row">
+        <span class="av">AI</span>
+        <div class="body-col">
+          <div class="turn">
+            <div class="iter">
+              <div class="parts">
+                <details class="thinking" open>
+                  <summary><span class="arrow">▶</span><span class="dot"></span><span>思考</span></summary>
+                  <div class="thinking-body">那我应该把 callId 加上……</div>
+                </details>
+                <div class="reason-aborted"><span class="ico">⏹</span><span>你打断了它</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <hr class="divider">
+
+      <!-- 4b：MaxIterations -->
+      <div class="row is-user">
+        <span class="av">我</span>
+        <div class="body-col"><div class="user-bubble">把那个循环调通</div></div>
+      </div>
+      <div class="row">
+        <span class="av">AI</span>
+        <div class="body-col">
+          <div class="turn">
+            <div class="iter">
+              <div class="parts">
+                <div class="msg"><p>再试一次。</p></div>
+                <div class="reason-maxiter"><span>⚠</span><span>迭代到上限，已停止 —— 它不会自己继续了</span></div>
+              </div>
+            </div>
+          </div>
+          <div class="turn-total">总耗时 4分38秒</div>
+        </div>
+      </div>
+
+      <hr class="divider">
+
+      <!-- 4c：Failed -->
+      <div class="row is-user">
+        <span class="av">我</span>
+        <div class="body-col"><div class="user-bubble">查下天气</div></div>
+      </div>
+      <div class="row">
+        <span class="av">AI</span>
+        <div class="body-col">
+          <div class="turn">
+            <div class="iter">
+              <div class="parts">
+                <details class="tool">
+                  <summary>
+                    <span class="arrow">▶</span>
+                    <span class="tool-name">web_search</span>
+                    <span class="tool-args-hint">{"q":"北京天气"}</span>
+                    <span class="tool-elapsed">30.0s</span>
+                    <span class="tool-state err">✕</span>
+                  </summary>
+                  <div class="tool-body">
+                    <div>
+                      <div class="tool-section-label">error</div>
+                      <pre class="tool-code is-err">请求超时（30s）</pre>
+                    </div>
+                  </div>
+                </details>
+                <div class="reason-failed"><span>✕</span><span>这一轮失败了：模型调用超时</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+    </div>
+  </div>
+
+  <!-- ══════════ 场景五：短 turn（不显示总耗时） ══════════ -->
+  <div class="scene-label">场景 5 · 短 turn<span class="scene-note">（&lt;60s ⇒ 没有总耗时那块）</span></div>
+
+  <div class="chat">
+    <div class="chat-head"><span>阿呆</span><span>已完成</span></div>
+    <div class="chat-body">
+      <div class="row is-user">
+        <span class="av">我</span>
+        <div class="body-col"><div class="user-bubble">在吗</div></div>
+      </div>
+      <div class="row">
+        <span class="av">AI</span>
+        <div class="body-col">
+          <div class="turn">
+            <div class="iter">
+              <div class="parts"><div class="msg"><p>在。</p></div></div>
+            </div>
+          </div>
+          <!-- 3.2 秒 ⇒ 不渲染 turn-total -->
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ══════════ 决策说明 ══════════ -->
+  <div class="card">
+    <h3>这版改了什么、为什么、数据从哪来</h3>
+    <table>
+      <tr>
+        <th style="width:20%">改动</th>
+        <th style="width:44%">判据</th>
+        <th style="width:36%">数据来源</th>
+      </tr>
+      <tr>
+        <td><b>补用户头像</b></td>
+        <td>v1 就是漏画了 —— 产品里 <code>ChatMessage.svelte</code> 本来就有
+            （<code>我</code> 方块、26px）。左右分流靠头像 + 底色共同表达，
+            只有气泡时「谁说的」弱一档。</td>
+        <td>已有（<code>--sz-avatar-sm</code>）</td>
+      </tr>
+      <tr>
+        <td><b>删掉绝对时刻</b></td>
+        <td>⚠️ 判据不是"多余"，是<b>没有数据</b>。上游 <code>AgentEvent</code> /
+            <code>ToolComplete</code> <b>不带任何时间戳</b>。要显示只能前端记"到达时刻"——
+            那是第二个事实源，刷新历史就没了，而且网络抖动会把它变成假数据。</td>
+        <td class="no">✗ 无</td>
+      </tr>
+      <tr>
+        <td><b>工具显示耗时</b></td>
+        <td>「哪个工具卡了多久」是<b>用户真会看</b>的信息，而且恰好有数据。
+            你原来的问法是"时间戳有没有用"，但时间戳答不了这个问题 —— 耗时才能。</td>
+        <td class="yes">✓ <code>ToolComplete.elapsed_ms</code></td>
+      </tr>
+      <tr>
+        <td><b>turn 总耗时</b></td>
+        <td>≥60s 才显示（你的判据）。<b>我这里加一条</b>：它是<b>前端实时算的</b>
+            （TurnStart → Done 的到达时间差），不是上游给的。</td>
+        <td class="warn-t">⚠ 前端算<br>历史消息没有</td>
+      </tr>
+      <tr>
+        <td><b>reason 四档</b></td>
+        <td><code>TurnEndReason</code> 有 Normal / Aborted / MaxIterations / Failed。
+            v1 只画了 Aborted。<b>MaxIterations 必须显式提示</b> ——
+            否则用户以为它还在想，其实已经放弃了。</td>
+        <td class="yes">✓ <code>IterDone.reason</code></td>
+      </tr>
+      <tr>
+        <td><b>竖线 + 圆点保留</b></td>
+        <td>它是"跑了几轮"的唯一可视化，去掉只能靠间距分组 —— 而分组看不出数量。</td>
+        <td>—</td>
+      </tr>
+      <tr>
+        <td><b>不显示 turn / iter 编号</b></td>
+        <td>用户不关心"这是第几个 turn"。编号是调试信息，放 hover 的 <code>title</code> 就够。</td>
+        <td>—</td>
+      </tr>
+      <tr>
+        <td><b>无正文不加任何提示</b></td>
+        <td>煊 10-22：「LLM 感到尴尬和无语就可能不吐正文，这不是故障，是完全没错的。
+            <b>碰到空不显示是最好的</b>」——不能再加"这一轮没有输出"，那是替模型解释它为什么没说话。</td>
+        <td>—</td>
+      </tr>
+    </table>
+
+    <h3 style="margin-top:16px">⚠️ 三件我要提前说清的事</h3>
+    <ul>
+      <li>
+        <b>⭐ 历史消息不显示任何时间戳、也不显示任何耗时</b>（煊 2026-10-26 定）。
+        理由：那些数字对<b>过去的消息</b>没有意义 —— 用户不会回头看三天前那轮跑了多久。
+        <br>而且拿不干净：时间戳上游根本没有；耗时只有<b>在线流式</b>时能掐表
+        （<code>TurnStart</code> → <code>Done</code>），从库里读回来的历史消息算不出来。
+        <b>宁可空着，也不显示一个猜的。</b>
+      </li>
+      <li>
+        <b>thinking 块不显示任何时间。</b>上游 <code>DeltaSink::on_reasoning</code> 只给文字增量，
+        没有耗时；硬算（首字到末字）测的是网络到达节奏，不是模型思考时间 —— 那是编。
+        <b>所以这个位置空着。</b>
+      </li>
+      <li>
+        <b>这套结构现在画不出来 —— 代码要改。</b>今天合进去的 PR #77 是
+        <code>ChatMessage.parts[]</code> 扁平一层；要画 turn → iter 两层的竖线，
+        结构得改成 <code>iters: Iter[]</code>，每个 iter 里再放 <code>parts[]</code>。
+        <br>根因：legion 现在把 <code>turn_id</code> 当 <code>message_id</code> 用
+        （<code>host.rs:143</code> 的 <code>mid(turn_id)</code>），<b>一个 turn 压成了一个消息</b>，
+        iter 分段丢了。这是 ① 的核心工作量。
+      </li>
+    </ul>
+  </div>
+
+</div>
+</body>
+</html>

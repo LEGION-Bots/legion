@@ -653,7 +653,8 @@ v1 更早。三份都留档不删（版本只增不改）。
 
 | 编号 | 日期 | 主题 | 状态 |
 |---|---|---|---|
-| [v1](./feature/timeline/v1-message-timeline.html) | 2026-10-22 | ⭐ **消息时间线**：turn → iter 分段（左侧竖线 + 圆点）+ thinking 虚线框 / tool 虚线框（橙）/ 正文，按真实先后排；含「只有思维链就被打断」场景；深/浅双主题 | 毛胚 · 待煊过定稿 |
+| [v1](./feature/timeline/v1-message-timeline.html) | 2026-10-22 | ⭐ **消息时间线**：turn → iter 分段（左侧竖线 + 圆点）+ thinking 虚线框 / tool 虚线框（橙）/ 正文，按真实先后排；含「只有思维链就被打断」场景；深/浅双主题 | 已被 v2 取代（留档） |
+| [v2](./feature/timeline/v2-message-timeline.html) | 2026-10-26 | ⭐ **时间线 v2（版面 2：不显示时刻）**：补用户头像 · 删掉绝对时刻（**上游无时间戳数据**）· 工具块显示**耗时** · turn 尾部「总耗时」脚注（≥60s 才显示）· `IterDone.reason` 四档全覆盖 · **历史消息不显示任何时间信息** | ✅ **已定稿**（煊 2026-10-26 过） |
 
 **这版稿的来源与两条教训：**
 
@@ -669,10 +670,14 @@ v1 更早。三份都留档不删（版本只增不改）。
 
 | 改什么 | 为什么 |
 |---|---|
-| `ChatMessage` 换成有序 `parts[]` | `content` + `toolCalls[]` 两个平行字段，顺序信息不存在 |
+| `ChatMessage` 换成有序 `parts[]` | ✅ 已做（PR #77）：`content` + `toolCalls[]` 两个平行字段，顺序信息不存在 |
 | 契约加 `reasoning` | core 有 `DeltaSink::on_reasoning`，legion 全仓 `reasoning` 零命中 |
+| ⭐ **turn / iter 两层结构不能压平** | ⚠️ **2026-10-26 踩到**：`host.rs:143` 用 `mid(turn_id)` 当 `message_id`，**一个 turn 压成了一个消息**。`parts[]` 保住了顺序，但 **iter 分段丢了** ⇒ 画不出竖线 + 圆点。结构得改成 `iters: Iter[]`，每个 iter 里再放 `parts[]`。 |
+| ⭐ delta 属于哪个 iter 要 Emitter 打标 | `DeltaSink::on_content/on_reasoning` **完全不带 id**（那是另一条通道）。只能在 `IterStart` 时把 `current_iter` 记下来，delta 出站时附上 —— 这是适配器该干的活（只翻译，不决策）。 |
 | 用 `IterStart{iter}` / `IterDone{has_message}` | core `cac91db` 刚加，`messageId` 不用自己数 |
 | 空消息判据 = `has_message=false` | ⚠️ **`has_message=true` 但正文空时不能删** —— 那是「只有思维链」，删了用户什么都看不见 |
+| 工具显示**耗时**不是时刻 | 上游 `ToolComplete` 只有 `elapsed_ms`，**没有任何时间戳**。要显示"什么时候跑的"只能前端记到达时刻 = 第二个事实源，刷新历史就没了。 |
+| turn 总耗时是**前端算**的 | `Done{turn_id, text, iterations, reason}` 也不带耗时。TurnStart → Done 掐表可得，但**历史消息没有**（除非存进 `chat_log`，属 #29）。 |
 
 
 ## 4. 旧号 → 新号映射（2026-10-17 整理，一次性）
