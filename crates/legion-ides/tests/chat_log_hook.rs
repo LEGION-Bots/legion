@@ -106,10 +106,19 @@ async fn a_real_turn_lands_in_chat_log() {
         "正常说完不该有结束原因（Completed → None）"
     );
 
-    // ── 断言 ⑤：elapsed_ms 留 None（前端才是唯一事实源）──
-    assert_eq!(
-        turn.elapsed_ms, None,
-        "适配器不该自己掐表（一个值两个事实源）"
+    // ── 断言 ⑤：elapsed_ms **有值**（2026-10-27 改）
+    //
+    // 之前这里断言 `None`，理由是「前端才是唯一事实源，适配器不掐第二份表」。
+    // 但那条判据的代价是**刷新后耗时永久消失**，而历史恰恰要展示它。
+    //
+    // 现在的立场：这不是第二份事实源，是**两个不同视角**——
+    // 前端从 submit 到 done 收到（含 IPC/渲染排队），
+    // 适配器从 TurnStart 到 TurnEnd（agent 真正在跑）。
+    // 历史只能用后者（前端的那个只活在会话里）。
+    let ms = turn.elapsed_ms.expect("适配器应当测出这一轮花了多久");
+    assert!(
+        ms >= 0,
+        "耗时不可能是负数（用了单调时钟 Instant，不是会被校时影响的 SystemTime）"
     );
 
     rt.shutdown().await;

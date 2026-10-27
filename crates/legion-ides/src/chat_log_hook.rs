@@ -58,9 +58,24 @@ use legion_core::domain::chat::{ChatMessage, ChatRole, ChatToolCall, ChatTurn, C
 
 /// 记「这一轮什么时候开始的」—— 两个实例共享。
 ///
-/// 存 `(turn_id, ISO 时间)`：只保留**最近一轮**。
-/// 不需要队列 —— 一个 agent 同一时刻只跑一轮（宿主层串行）。
-type Started = Arc<Mutex<Option<(u64, String)>>>;
+/// 只保留**最近一轮**：不需要队列 —— 一个 agent 同一时刻只跑一轮（宿主层串行）。
+struct StartedInfo {
+    turn_id: u64,
+    /// 给 `chat_turn.started_at` 用（UTC ISO8601，**存盘格式**）
+    iso: String,
+    /// 给「这轮花了多久」用（**单调时钟**，不受系统时间调整影响）
+    ///
+    /// ⚠️ 为什么不用 `SystemTime` 算差值：它是墙钟，用户校时/NTP 跳一下就
+    /// 可能算出负数或荒谬值。`Instant` 单调递增，只用来测间隔。
+    ///
+    /// ⚠️ 为什么这里可以自己掐表（而适配器**不该**从别处拿耗时）：
+    /// 这不是「第二份事实源」—— 那一轮只有这一个适配器实例，它测得的就是
+    /// 这一轮在 legion 里的真实时长。前端那份是**另一个进程的视角**
+    /// （含 IPC 和渲染排队），两者语义不同，各自诚实。
+    at: std::time::Instant,
+}
+
+type Started = Arc<Mutex<Option<StartedInfo>>>;
 
 pub struct ChatLogHook {
     db: Arc<Db>,
@@ -129,9 +144,12 @@ impl Hook for ChatLogHook {
     async fn apply(&self, ctx: &mut TurnCtx) -> anyhow::Result<()> {
         match self.stage {
             Stage::TurnStart => {
-                let iso = legion_core::logging::now_iso8601();
                 if let Ok(mut guard) = self.started.lock() {
-                    *guard = Some((ctx.turn_id, iso));
+                    *guard = Some(StartedInfo {
+                        turn_id: ctx.turn_id,
+                        iso: legion_core::logging::now_iso8601(),
+                        at: std::time::Instant::now(),
+                    });
                 }
                 Ok(())
             }
@@ -144,21 +162,28 @@ impl Hook for ChatLogHook {
 
 impl ChatLogHook {
     async fn apply_end(&self, ctx: &TurnCtx) -> anyhow::Result<()> {
-        // ── ① 拿开始时间 ──
+        // ── ① 拿开始时间 + 算耗时 ──
         //
-        // ⚠️ 兜底用**结束时间**并在日志里喊一声 —— 不静默假装准。
-        //    （正常情况一定会命中：TurnStart hook 在循环开始前跑。）
-        let started_at = {
+        // ⚠️ 兜底：没记到开始时间时，`started_at` 退化成结束时间、
+        //    `elapsed_ms` 留 `None`（**不编一个猜的数**），并在日志里喊一声。
+        //    正常情况一定会命中（TurnStart hook 在循环开始前跑）。
+        let (started_at, elapsed_ms) = {
             let mut guard = self.started.lock().ok();
             match guard.as_mut().and_then(|g| g.take()) {
-                Some((turn_id, iso)) if turn_id == ctx.turn_id => iso,
+                Some(info) if info.turn_id == ctx.turn_id => {
+                    // ⚠️ `as_millis()` 是 u128，转 i64 前先夹住 —— 超过
+                    //    i64::MAX 毫秒是 2.9 亿年，但别让转换溢出（panic）。
+                    let ms = info.at.elapsed().as_millis().min(i64::MAX as u128) as i64;
+                    (info.iso, Some(ms))
+                }
                 _ => {
                     tracing::warn!(
                         target: "legion::chat_log",
-                        "没记到 turn {} 的开始时间（TurnStart hook 没装？），退化成结束时间",
+                        "没记到 turn {} 的开始时间（TurnStart hook 没装？）—— \
+                         started_at 退化成结束时间，耗时留空（不编）",
                         ctx.turn_id
                     );
-                    legion_core::logging::now_iso8601()
+                    (legion_core::logging::now_iso8601(), None)
                 }
             }
         };
@@ -175,8 +200,16 @@ impl ChatLogHook {
             id: format!("{}#{}", self.agent_id, ctx.turn_id),
             agent_id: self.agent_id.clone(),
             started_at,
-            // ⚠️ None = 没测到。唯一事实源是前端，适配器不掐第二份表。
-            elapsed_ms: None,
+            // ⭐ 适配器自己测的「这一轮在 legion 里花了多久」。
+            //
+            // ⚠️ 这跟前端那个数**不是同一个东西**，别当成「重复事实源」：
+            //    - 前端：从 submit 到 done 收到（含 IPC、渲染排队）
+            //    - 这里：从 TurnStart 到 TurnEnd（agent 真正在跑）
+            //    历史消息只能用这个（前端那个刷新就没了）。
+            //
+            // ⚠️ 之前这里是写死的 `None` —— 于是刷新后耗时永远消失，
+            //    那个「耗时小戳」在历史消息上再也不出现。2026-10-27 修。
+            elapsed_ms,
             end_reason: ctx.end_reason.and_then(translate_end),
             // ⚠️ 错误详情 `TurnCtx` 里没有（`end_reason` 只说是 Failed，不说为什么）。
             //    留 None，不编。

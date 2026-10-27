@@ -318,9 +318,17 @@ pub struct TurnDto {
     pub agent_id: String,
     pub started_at: String,
     /// `None` = 没测到（不是 0）
+    //
+    // ⚠️ `skip_serializing_if` **必须有**：Rust 的 `None` 默认序列化成 `null`，
+    //    而前端契约用 `undefined` 表示「没测到」（`elapsedMs?: number`）。
+    //    `null !== undefined` 在 JS 里为 true ⇒ 前端会当成「有值 0」去渲染成 `0ms`。
+    //    加了它之后 `None` ⇒ **字段不存在** ⇒ 前端 `undefined`，语义才对得上。
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub elapsed_ms: Option<i64>,
-    /// `None` = 正常结束
+    /// `None` = 正常结束（同样不能变成 `null`）
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub end_reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     pub cursor: i64,
     pub messages: Vec<StoredMessageDto>,
@@ -336,8 +344,13 @@ pub struct StoredMessageDto {
     /// 多模态真身；空 = 纯文本
     pub parts: Vec<legion_core::domain::chat::ChatPart>,
     /// 思维链。`None` = 这轮没思考
+    //
+    // ⚠️ 同上：`null` 会被前端当成「有思维链」（`!== undefined` 为真），
+    //    然后渲染出一个内容为 null 的 thinking 块。
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<String>,
     pub tool_calls: Vec<ToolCallDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,
 }
 
@@ -357,7 +370,9 @@ pub struct TurnBriefDto {
     pub cursor: i64,
     pub agent_id: String,
     pub started_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub elapsed_ms: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub end_reason: Option<String>,
     pub preview: String,
     pub message_count: usize,
@@ -589,4 +604,138 @@ fn spec_for(agent_id: &str) -> Result<AgentSpec, String> {
         platform_tools: PlatformToolset::legion_default().tools().to_vec(),
         personality,
     })
+}
+
+#[cfg(test)]
+mod serialize_tests {
+    use super::*;
+
+    /// ⚠️⚠️ **`None` 必须序列化成一整个缺失的字段，不是 `null`。**
+    ///
+    /// 前端契约用 `undefined` 表示「没测到」（`elapsedMs?: number`），
+    /// 而 JS 里 `null !== undefined` 是 **true** ——
+    /// 所以 `null` 会被前端当成「有值」，渲染出 `0ms` 或空思维链。
+    ///
+    /// 这条测试守的是 serde 的 `skip_serializing_if`：
+    /// 谁把它删了（看着像无用的注解），这里会红。
+    #[test]
+    fn none_becomes_missing_field_not_null() {
+        let dto = StoredMessageDto {
+            role: "user".into(),
+            content: "hi".into(),
+            parts: vec![],
+            reasoning: None,
+            tool_calls: vec![],
+            tool_call_id: None,
+        };
+        let json = serde_json::to_string(&dto).unwrap();
+
+        assert!(
+            !json.contains("null"),
+            "不该出现 null：前端会把它当成「有值」。实际：{json}"
+        );
+        assert!(
+            !json.contains("reasoning"),
+            "None 的字段应当整个消失。实际：{json}"
+        );
+        assert!(json.contains("\"content\":\"hi\""));
+    }
+
+    /// `Some` 正常输出（别为了去 null 把有值的也丢了）。
+    #[test]
+    fn some_is_serialized_normally() {
+        let dto = StoredMessageDto {
+            role: "assistant".into(),
+            content: "".into(),
+            parts: vec![],
+            reasoning: Some("想一下".into()),
+            tool_calls: vec![],
+            tool_call_id: Some("c1".into()),
+        };
+        let json = serde_json::to_string(&dto).unwrap();
+        assert!(json.contains("\"reasoning\":\"想一下\""));
+        assert!(json.contains("\"toolCallId\":\"c1\""));
+    }
+
+    /// turn 的 elapsedMs 同理 —— 这就是「耗时小戳消失」那条链的一环。
+    #[test]
+    fn turn_elapsed_none_is_absent() {
+        let dto = TurnBriefDto {
+            id: "t1#1".into(),
+            cursor: 1,
+            agent_id: "t1".into(),
+            started_at: "2026-10-27T12:00:00Z".into(),
+            elapsed_ms: None,
+            end_reason: None,
+            preview: "q".into(),
+            message_count: 2,
+        };
+        let json = serde_json::to_string(&dto).unwrap();
+        assert!(!json.contains("elapsedMs"), "没测到就不该出现这个字段");
+        assert!(!json.contains("endReason"));
+        assert!(!json.contains("null"));
+    }
+
+    /// 有耗时时正常输出。
+    #[test]
+    fn turn_elapsed_some_is_present() {
+        let dto = TurnBriefDto {
+            id: "t1#1".into(),
+            cursor: 1,
+            agent_id: "t1".into(),
+            started_at: "2026-10-27T12:00:00Z".into(),
+            elapsed_ms: Some(1234),
+            end_reason: Some("aborted".into()),
+            preview: "q".into(),
+            message_count: 2,
+        };
+        let json = serde_json::to_string(&dto).unwrap();
+        assert!(json.contains("\"elapsedMs\":1234"));
+        assert!(json.contains("\"endReason\":\"aborted\""));
+    }
+
+    /// ⚠️ `TurnDto`（**一轮详情**）也必须有同样的语义。
+    ///
+    /// 第一次写这组测试时**漏了它** ⇒ 去掉 `skip_serializing_if` 测试照样绿。
+    /// 那是假闸门：详情页读到 `elapsedMs: null` 一样会渲染成 `0ms`。
+    /// 判据：**每个 Option 字段的 DTO 都要有一条**，不能只测「代表性」的那个。
+    #[test]
+    fn turn_dto_none_is_absent() {
+        let dto = TurnDto {
+            id: "t1#1".into(),
+            agent_id: "t1".into(),
+            started_at: "2026-10-27T12:00:00Z".into(),
+            elapsed_ms: None,
+            end_reason: None,
+            error: None,
+            cursor: 0,
+            messages: vec![],
+        };
+        let json = serde_json::to_string(&dto).unwrap();
+        assert!(!json.contains("elapsedMs"), "实际：{json}");
+        assert!(!json.contains("endReason"), "实际：{json}");
+        assert!(!json.contains("error"), "实际：{json}");
+        assert!(
+            !json.contains("null"),
+            "任何 null 都会被前端当成有值：{json}"
+        );
+    }
+
+    #[test]
+    fn turn_dto_some_is_present() {
+        let dto = TurnDto {
+            id: "t1#1".into(),
+            agent_id: "t1".into(),
+            started_at: "2026-10-27T12:00:00Z".into(),
+            elapsed_ms: Some(4200),
+            end_reason: Some("failed".into()),
+            error: Some("炸了".into()),
+            cursor: 0,
+            messages: vec![],
+        };
+        let json = serde_json::to_string(&dto).unwrap();
+        assert!(json.contains("\"elapsedMs\":4200"));
+        assert!(json.contains("\"endReason\":\"failed\""));
+        assert!(json.contains("\"error\":\"炸了\""));
+    }
 }

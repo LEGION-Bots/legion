@@ -803,6 +803,8 @@ export const mockTurns: Record<string, StoredTurn[]> = {
       id: "adai#1",
       agentId: "adai",
       startedAt: "2026-10-26T09:12:00Z",
+      // ⚠️ 覆盖「超过 1 分钟」档：验证 `X分Y秒` 格式
+      elapsedMs: 154000,
       cursor: 1,
       messages: [
         { role: "user", content: "legion 的三栏骨架搭好了吗？", parts: [], toolCalls: [] },
@@ -837,6 +839,8 @@ export const mockTurns: Record<string, StoredTurn[]> = {
       id: "adai#2",
       agentId: "adai",
       startedAt: "2026-10-26T21:40:00Z",
+      // ⚠️ 覆盖「< 1 秒」档：验证不显示成「0秒」，而是 `820ms`
+      elapsedMs: 820,
       cursor: 2,
       messages: [
         { role: "user", content: "搞定了，我们今天收工。", parts: [], toolCalls: [] },
