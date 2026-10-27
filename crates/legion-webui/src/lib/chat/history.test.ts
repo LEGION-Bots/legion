@@ -38,7 +38,7 @@ describe("turnToChatMessages", () => {
     expect(got[0]).toEqual({ kind: "user", id: "t1#1#u0", text: "你好" });
     expect(got[1]).toMatchObject({
       kind: "assistant",
-      id: "t1#1",
+      id: "hist:t1#1",
       status: "done",
       iters: [{ index: 1, parts: [{ kind: "text", text: "你好呀", status: "done" }] }],
     });
@@ -223,6 +223,50 @@ describe("turnToChatMessages", () => {
   });
 });
 
+describe("⚠️ id 唯一性（真 bug：each_key_duplicate 把聊天区整个搞崩）", () => {
+  it("历史的 assistant id 带 hist: 前缀（和实时的 turnId 分开）", () => {
+    const got = turnToChatMessages(
+      turn({
+        messages: [msg({ role: "user", content: "q" }), msg({ role: "assistant", content: "a" })],
+      }),
+    );
+    const a = got[1] as Extract<(typeof got)[number], { kind: "assistant" }>;
+    expect(a.id).toBe("hist:t1#1");
+  });
+
+  it("⭐ 历史 + 实时并存时 id 不撞（重启后 turn_id 又从 1 开始）", () => {
+    // 上次运行存下来的：t1#1
+    const historical = turnToChatMessages(
+      turn({
+        id: "t1#1",
+        messages: [msg({ role: "user", content: "上次的话" }), msg({ role: "assistant", content: "上次的答" })],
+      }),
+    );
+
+    // 重启后本次运行：turn_id 又从 1 开始 ⇒ 实时事件也带来 t1#1
+    const live: typeof historical = [
+      { kind: "user", id: "u-1730000000000", text: "这次的话" },
+      { kind: "assistant", id: "t1#1", iters: [], status: "streaming" },
+    ];
+
+    const all = [...historical, ...live];
+    const ids = all.map((m) => m.id);
+    expect(new Set(ids).size).toBe(ids.length);
+
+    // 具体点：如果历史不加前缀，这里就是两个 "t1#1"
+    expect(ids.filter((id) => id === "t1#1")).toHaveLength(1);
+  });
+
+  it("多轮之间 id 也不重复", () => {
+    const got = turnsToChatMessages([
+      turn({ id: "t1#1", messages: [msg({ role: "user", content: "a" }), msg({ role: "assistant", content: "x" })] }),
+      turn({ id: "t1#2", messages: [msg({ role: "user", content: "b" }), msg({ role: "assistant", content: "y" })] }),
+    ]);
+    const ids = got.map((m) => m.id);
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+});
+
 describe("turnsToChatMessages", () => {
   it("按输入顺序拼接（调用方负责排成时间正序）", () => {
     const got = turnsToChatMessages([
@@ -238,9 +282,9 @@ describe("turnsToChatMessages", () => {
 
     expect(got.map((m) => (m.kind === "user" ? m.text : m.id))).toEqual([
       "第一句",
-      "t1#1",
+      "hist:t1#1",
       "第二句",
-      "t1#2",
+      "hist:t1#2",
     ]);
   });
 });

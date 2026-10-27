@@ -373,13 +373,13 @@ type LlmFactory =
 pub struct IdesAgentHost {
     rt: tokio::runtime::Runtime,
     agents: Mutex<HashMap<String, Entry>>,
-    /// 聊天记录落盘的库。
+    /// 聊天记录落盘目标。
     ///
     /// ⚠️ `None` = 不落盘（测试路径默认如此）。
     /// 生产由壳调 [`Self::with_chat_log`] 装进来 ——
     /// 这样既不动现有构造函数签名，又不让「忘了装」变成静默丢历史：
     /// `tests/chat_log_hook.rs` 有哨兵测试守生产路径。
-    chat_log_db: Option<Arc<legion_core::db::Db>>,
+    chat_log: Option<ChatLogTarget>,
     /// 造 LLM client 的工厂。
     ///
     /// ⚠️ 凭据来源**不单独存字段**，它被这个工厂闭包捕获了 ——
@@ -445,7 +445,7 @@ impl IdesAgentHost {
             rt,
             agents: Mutex::new(HashMap::new()),
             // 默认不落盘；生产路径由壳显式调 `with_chat_log`
-            chat_log_db: None,
+            chat_log: None,
             llm_factory: Box::new(move |spec, role| factory(&*creds_for_factory, spec, role)),
         })
     }
@@ -457,7 +457,26 @@ impl IdesAgentHost {
     /// ⚠️ 为什么不放进 `new()` 的参数：那会改所有构造点（含 10+ 处测试），
     /// 而测试**本来就不该**写聊天记录。用 builder 让「要不要落盘」成为显式选择。
     pub fn with_chat_log(mut self, db: Arc<legion_core::db::Db>) -> Self {
-        self.chat_log_db = Some(db);
+        // ⚠️⚠️ **`run_id` 是必须的，不是锦上添花**（2026-10-27 真 bug）。
+        //
+        // 上游 `turn_id` 是**实例内自增**（`host.rs::turn_key` 注释写明）。
+        // 而 `chat_turn.id` 是 `{agent}#{turn_id}` ⇒ **重启后 turn_id 从 1 重来，
+        // id 和上次运行撞主键** ⇒ `append_turn` 的幂等逻辑认为「这轮存过了」
+        // ⇒ **静默丢弃整轮对话**（不报错、不写库）。
+        //
+        // ⇒ id 里加一个「本次运行」的标识。用启动毫秒时间戳，天然全局唯一。
+        //
+        // ⚠️ 聊天记录和工具审计**必须用同一个 run_id**，否则
+        // `chat_tool_call.turn_id` 关联不上 `chat_turn.id`。
+        let run_id = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis().to_string())
+            .unwrap_or_else(|_| "0".into());
+        self.chat_log = Some(ChatLogTarget {
+            db,
+            agent_id: String::new(), // 每个 agent 单独填（见 create）
+            run_id,
+        });
         self
     }
 
@@ -555,11 +574,13 @@ impl AgentHost for IdesAgentHost {
         //
         // ⚠️ 下游仍然是 `emitter` —— 装饰器**必须原样转发**，
         //    否则前端看不到工具卡片了。
-        let event_sink: Arc<dyn ides_core::event::EventSink> = match &self.chat_log_db {
-            Some(db) => Arc::new(crate::tool_audit::ToolAuditSink::new(
+        let event_sink: Arc<dyn ides_core::event::EventSink> = match &self.chat_log {
+            Some(t) => Arc::new(crate::tool_audit::ToolAuditSink::new(
                 emitter.clone(),
-                db.clone(),
+                t.db.clone(),
                 spec.id.clone(),
+                // ⚠️ 和聊天记录用同一个 run_id（关联靠它）
+                t.run_id.clone(),
             )),
             None => emitter.clone(),
         };
@@ -577,9 +598,12 @@ impl AgentHost for IdesAgentHost {
             event_sink,      // 事件过审计
             spec.workspace.clone(),
             // ⭐ 聊天记录落盘（生产路径靠它；`None` 时 hook 不装）
-            self.chat_log_db.as_ref().map(|db| ChatLogTarget {
-                db: db.clone(),
+            self.chat_log.as_ref().map(|t| ChatLogTarget {
+                db: t.db.clone(),
                 agent_id: spec.id.clone(),
+                // ⚠️ run_id 必须**原样透传**（同一个运行内所有 agent 共用），
+                //    否则聊天记录和工具审计的 turn_id 拼法不一致、关联不上。
+                run_id: t.run_id.clone(),
             }),
         );
 

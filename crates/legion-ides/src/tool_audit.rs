@@ -51,14 +51,23 @@ pub struct ToolAuditSink {
     inner: Arc<dyn EventSink>,
     db: Arc<Db>,
     agent_id: String,
+    /// 本次运行的标识 —— 必须和 `ChatLogHook` **同一个**
+    /// （否则 `chat_tool_call.turn_id` 关联不上 `chat_turn.id`）
+    run_id: String,
 }
 
 impl ToolAuditSink {
-    pub fn new(inner: Arc<dyn EventSink>, db: Arc<Db>, agent_id: impl Into<String>) -> Self {
+    pub fn new(
+        inner: Arc<dyn EventSink>,
+        db: Arc<Db>,
+        agent_id: impl Into<String>,
+        run_id: impl Into<String>,
+    ) -> Self {
         Self {
             inner,
             db,
             agent_id: agent_id.into(),
+            run_id: run_id.into(),
         }
     }
 
@@ -67,7 +76,9 @@ impl ToolAuditSink {
     /// ⚠️ 三处必须一致（`host.rs::turn_key` / 这里 / `chat_log_hook`）。
     /// 不一致的话审计记录和聊天记录就对不上号了。
     fn turn_key(&self, turn_id: u64) -> String {
-        format!("{}#{}", self.agent_id, turn_id)
+        // ⚠️ **必须和 `ChatLogHook` 拼法完全一致**（含 run_id）——
+        // 否则审计记录的 `turn_id` 关联不上 `chat_turn.id`。
+        format!("{}#{}#{}", self.agent_id, self.run_id, turn_id)
     }
 
     /// 写审计。失败只记日志 —— **绝不影响事件转发**。
@@ -224,7 +235,7 @@ mod tests {
     fn forwards_every_event_downstream() {
         let db = fresh();
         let spy = Arc::new(Spy(Mutex::new(vec![])));
-        let sink = ToolAuditSink::new(spy.clone(), db, "t1");
+        let sink = ToolAuditSink::new(spy.clone(), db, "t1", "run1");
 
         sink.emit(tool_start(1, "c1", "read", "{}"));
         sink.emit(tool_complete(1, "c1", true, 5, "ok"));
@@ -237,7 +248,7 @@ mod tests {
     fn records_start_then_complete() {
         let db = fresh();
         let spy = Arc::new(Spy(Mutex::new(vec![])));
-        let sink = ToolAuditSink::new(spy, db.clone(), "t1");
+        let sink = ToolAuditSink::new(spy, db.clone(), "t1", "run1");
 
         sink.emit(tool_start(7, "c1", "read", r#"{"path":"a.rs"}"#));
 
@@ -245,7 +256,10 @@ mod tests {
         let after_start = chat_log::list_tool_calls(&db, "t1", None, false, None).unwrap();
         assert_eq!(after_start.len(), 1);
         assert_eq!(after_start[0].ok, None, "还没结果 ⇒ NULL");
-        assert_eq!(after_start[0].turn_id, "t1#7", "turn_key 拼法要跟别处一致");
+        assert_eq!(
+            after_start[0].turn_id, "t1#run1#7",
+            "turn_key 拼法要跟 chat_log_hook 一致（含 run_id）"
+        );
         assert_eq!(after_start[0].arguments, r#"{"path":"a.rs"}"#);
 
         sink.emit(tool_complete(7, "c1", true, 42, "文件内容"));
@@ -263,7 +277,7 @@ mod tests {
     fn complete_without_start_does_not_create_a_row() {
         let db = fresh();
         let spy = Arc::new(Spy(Mutex::new(vec![])));
-        let sink = ToolAuditSink::new(spy, db.clone(), "t1");
+        let sink = ToolAuditSink::new(spy, db.clone(), "t1", "run1");
 
         sink.emit(tool_complete(1, "ghost", true, 1, "x"));
 
@@ -282,7 +296,7 @@ mod tests {
         // 没跑 migrate ⇒ 表不存在 ⇒ 写库必失败
         let db = Arc::new(Db::open_in_memory().unwrap());
         let spy = Arc::new(Spy(Mutex::new(vec![])));
-        let sink = ToolAuditSink::new(spy.clone(), db, "t1");
+        let sink = ToolAuditSink::new(spy.clone(), db, "t1", "run1");
 
         sink.emit(tool_start(1, "c1", "read", "{}"));
 
@@ -298,7 +312,7 @@ mod tests {
     fn same_call_id_in_different_turns_are_two_rows() {
         let db = fresh();
         let spy = Arc::new(Spy(Mutex::new(vec![])));
-        let sink = ToolAuditSink::new(spy, db.clone(), "t1");
+        let sink = ToolAuditSink::new(spy, db.clone(), "t1", "run1");
 
         sink.emit(tool_start(1, "c1", "read", "{}"));
         sink.emit(tool_start(2, "c1", "read", "{}"));

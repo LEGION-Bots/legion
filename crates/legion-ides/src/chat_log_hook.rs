@@ -84,6 +84,8 @@ pub struct ChatLogHook {
     /// ⚠️ `Hook::apply(&self, ctx)` 拿不到 agent 身份（`TurnCtx` 只有 turn_id），
     /// 所以只能在构造时绑。跟工具那边 `FsScope` 同一个道理。
     agent_id: String,
+    /// 本次运行的标识 —— 见 [`ChatLogTarget::run_id`] 的说明（防跨运行 id 撞车）
+    run_id: String,
     stage: Stage,
     started: Started,
 }
@@ -101,19 +103,26 @@ impl ChatLogHook {
     ///
     /// ⚠️ 两个都要装。只装 `end` 不会报错，但 `started_at` 会退化成「结束时间」
     /// （见 [`Self::apply_end`] 的兜底）。`tests/chat_log_hook.rs` 有哨兵测试。
-    pub fn pair(db: Arc<Db>, agent_id: impl Into<String>) -> (Self, Self) {
+    pub fn pair(
+        db: Arc<Db>,
+        agent_id: impl Into<String>,
+        run_id: impl Into<String>,
+    ) -> (Self, Self) {
         let started: Started = Arc::new(Mutex::new(None));
         let agent_id = agent_id.into();
+        let run_id = run_id.into();
         (
             Self {
                 db: db.clone(),
                 agent_id: agent_id.clone(),
+                run_id: run_id.clone(),
                 stage: Stage::TurnStart,
                 started: started.clone(),
             },
             Self {
                 db,
                 agent_id,
+                run_id,
                 stage: Stage::TurnEnd,
                 started,
             },
@@ -195,9 +204,14 @@ impl ChatLogHook {
         let messages: Vec<ChatMessage> = ctx.own_messages().iter().map(translate).collect();
 
         let turn = ChatTurn {
-            // 跟事件里的 turn_id 同构：前端 turnId 就是 "{agent_id}#{turn_id}"
-            // （`host.rs` 的 `turn_key` 同一个拼法，两处必须一致）
-            id: format!("{}#{}", self.agent_id, ctx.turn_id),
+            // ⚠️⚠️ **必带 run_id**（2026-10-27 真 bug）：
+            // 上游 `turn_id` 是实例内自增，重启后从 1 重来。
+            // 只用 `{agent}#{turn_id}` 会和上次运行的记录撞主键
+            // ⇒ `append_turn` 的幂等逻辑把新一轮当成「存过了」**静默丢弃**。
+            //
+            // ⚠️ 工具审计（`ToolAuditSink::turn_key`）必须用**同一个拼法**，
+            // 否则 `chat_tool_call.turn_id` 关联不上 `chat_turn.id`。
+            id: format!("{}#{}#{}", self.agent_id, self.run_id, ctx.turn_id),
             agent_id: self.agent_id.clone(),
             started_at,
             // ⭐ 适配器自己测的「这一轮在 legion 里花了多久」。
@@ -308,7 +322,7 @@ mod tests {
     fn two_instances_have_distinct_names() {
         let db = Arc::new(Db::open_in_memory().unwrap());
         chat_log::migrate(&db).unwrap();
-        let (start, end) = ChatLogHook::pair(db, "t1");
+        let (start, end) = ChatLogHook::pair(db, "t1", "run1");
         assert_ne!(
             Hook::name(&start),
             Hook::name(&end),
@@ -321,7 +335,7 @@ mod tests {
     #[test]
     fn stage_is_bound_at_construction() {
         let db = Arc::new(Db::open_in_memory().unwrap());
-        let (start, end) = ChatLogHook::pair(db, "t1");
+        let (start, end) = ChatLogHook::pair(db, "t1", "run1");
         assert!(matches!(start.stage(), Stage::TurnStart));
         assert!(matches!(end.stage(), Stage::TurnEnd));
     }

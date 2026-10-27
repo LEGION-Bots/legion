@@ -196,6 +196,18 @@ pub fn assemble_streaming(
 pub struct ChatLogTarget {
     pub db: Arc<legion_core::db::Db>,
     pub agent_id: String,
+    /// **本次运行**的标识（应用启动时生成一次）。
+    ///
+    /// ⚠️⚠️ 不是可选项（2026-10-27 真 bug）：
+    /// 上游 `turn_id` 是**实例内自增**，重启后从 1 重来。而 `chat_turn.id`
+    /// 是 `{agent}#{turn_id}` ⇒ 会和上次运行的记录撞主键 ⇒ 幂等逻辑
+    /// 把新一轮当成「存过了」**静默丢弃**。
+    ///
+    /// ⇒ id 必须带 run_id 才全局唯一：`{agent}#{run_id}#{turn_id}`。
+    ///
+    /// ⚠️ 聊天记录（`ChatLogHook`）和工具审计（`ToolAuditSink`）**必须用同一个**，
+    /// 否则 `chat_tool_call.turn_id` 关联不上 `chat_turn.id`。
+    pub run_id: String,
 }
 
 /// 把聊天记录 hook 装到 agent 上（`None` ⇒ 原样返回）。
@@ -211,7 +223,7 @@ pub struct ChatLogTarget {
 /// `tests/chat_log_hook.rs` 有哨兵测试守这条。
 fn install_chat_log(agent: Agent, target: Option<ChatLogTarget>) -> Agent {
     let Some(t) = target else { return agent };
-    let (start, end) = super::chat_log_hook::ChatLogHook::pair(t.db, t.agent_id);
+    let (start, end) = super::chat_log_hook::ChatLogHook::pair(t.db, t.agent_id, t.run_id);
 
     // ⚠️⚠️ `Hooks::add` 返回 `Option<被顶掉的那个>`：**`None` = 装成功了**。
     //    反直觉，我第一次写就把语义写反了（`.expect()` 直接 panic）。

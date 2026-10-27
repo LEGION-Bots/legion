@@ -26,6 +26,7 @@ fn audit_sink(db: Arc<Db>, agent: &str) -> Arc<dyn ides_core::event::EventSink> 
         Arc::new(ides_core::event::NullSink),
         db,
         agent,
+        "testrun",
     ))
 }
 
@@ -82,6 +83,7 @@ async fn a_real_tool_call_lands_in_audit_table() {
         Some(ChatLogTarget {
             db: db.clone(),
             agent_id: "t1".into(),
+            run_id: "testrun".into(),
         }),
     );
 
@@ -183,6 +185,7 @@ async fn ok_is_technical_success_not_business_success() {
         Some(ChatLogTarget {
             db: db.clone(),
             agent_id: "t1".into(),
+            run_id: "testrun".into(),
         }),
     );
 

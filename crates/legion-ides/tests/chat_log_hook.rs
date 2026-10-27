@@ -59,6 +59,7 @@ async fn a_real_turn_lands_in_chat_log() {
         Some(ChatLogTarget {
             db: db.clone(),
             agent_id: "t1".into(),
+            run_id: "testrun".into(),
         }),
     );
 
@@ -148,6 +149,7 @@ async fn failed_turn_stores_end_reason() {
         Some(ChatLogTarget {
             db: db.clone(),
             agent_id: "t1".into(),
+            run_id: "testrun".into(),
         }),
     );
 
@@ -176,6 +178,94 @@ async fn failed_turn_stores_end_reason() {
     );
 
     rt.shutdown().await;
+}
+
+/// ⚠️⚠️ **跨运行不丢数据** —— 2026-10-27 真 bug 的回归测试。
+///
+/// # 那条 bug
+///
+/// 上游 `turn_id` 是**实例内自增**（重启后从 1 重来）。而 `chat_turn.id`
+/// 原来是 `{agent}#{turn_id}` ⇒ **重启后第一轮和上次运行的记录撞主键**
+/// ⇒ `append_turn` 的幂等逻辑认为「这轮存过了」⇒ **静默丢弃整轮对话**。
+///
+/// 表现：聊了一晚上，重启后新说的几轮**库里一条都没有**，界面上还因为
+/// `each_key_duplicate` 整个聊天区渲染崩溃。
+///
+/// # 这条测试怎么验
+///
+/// 模拟「两次运行」：同一个库里，两个不同的 `run_id` 各跑一轮。
+/// 如果 id 里没有 run_id，第二次会被当成重复 ⇒ 库里只有 1 轮 ⇒ 红。
+#[tokio::test]
+async fn same_turn_id_in_two_runs_are_two_rows() {
+    let db = chat_db();
+
+    // ── 运行 A ──
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let memory = open_memory(memory_db_path(dir.path()), fake_llm()).unwrap();
+        let assembled = assemble_agent(
+            fake_llm(),
+            "测试",
+            memory,
+            Arc::new(ides_core::event::NullSink),
+            tmp_ws(),
+            Some(ChatLogTarget {
+                db: db.clone(),
+                agent_id: "t1".into(),
+                run_id: "run_A".into(),
+            }),
+        );
+        let rt = legion_ides::spawn_runtime(&assembled);
+        rt.submit(Input::user("第一次运行的对话"));
+        for _ in 0..100 {
+            if chat_log::count_turns(&db, "t1").unwrap() >= 1 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        rt.shutdown().await;
+    }
+
+    // ── 运行 B（模拟重启：turn_id 又从 1 开始，但 run_id 不同）──
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let memory = open_memory(memory_db_path(dir.path()), fake_llm()).unwrap();
+        let assembled = assemble_agent(
+            fake_llm(),
+            "测试",
+            memory,
+            Arc::new(ides_core::event::NullSink),
+            tmp_ws(),
+            Some(ChatLogTarget {
+                db: db.clone(),
+                agent_id: "t1".into(),
+                run_id: "run_B".into(),
+            }),
+        );
+        let rt = legion_ides::spawn_runtime(&assembled);
+        rt.submit(Input::user("重启之后的对话"));
+        for _ in 0..100 {
+            if chat_log::count_turns(&db, "t1").unwrap() >= 2 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        rt.shutdown().await;
+    }
+
+    let n = chat_log::count_turns(&db, "t1").unwrap();
+    assert_eq!(
+        n, 2,
+        "两次运行各一轮 ⇒ 库里必须 2 轮（实际 {n}）。\n\
+         如果只有 1 轮：说明 id 没带 run_id，重启后新一轮被幂等逻辑**静默丢弃**了 —— \
+         那是数据丢失，不是显示问题。"
+    );
+
+    // 两轮内容都要在（不能只剩一轮的内容）
+    let briefs = chat_log::list_turns(&db, "t1", None, None).unwrap();
+    let previews: Vec<&str> = briefs.iter().map(|b| b.preview.as_str()).collect();
+    assert!(previews.contains(&"重启之后的对话"), "实际：{previews:?}");
+    assert!(previews.contains(&"第一次运行的对话"), "实际：{previews:?}");
 }
 
 /// ⚠️⚠️ **哨兵**：不装 `ChatLogTarget` 时不该有任何写入。
@@ -228,6 +318,7 @@ async fn two_turns_are_two_rows() {
         Some(ChatLogTarget {
             db: db.clone(),
             agent_id: "t1".into(),
+            run_id: "testrun".into(),
         }),
     );
 
@@ -281,6 +372,7 @@ async fn injected_history_is_not_stored_again() {
         Some(ChatLogTarget {
             db: db.clone(),
             agent_id: "t1".into(),
+            run_id: "testrun".into(),
         }),
     );
 

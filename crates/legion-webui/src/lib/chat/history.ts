@@ -67,8 +67,29 @@ export function turnToChatMessages(turn: StoredTurn): ChatMessage[] {
     out.push({
       kind: "assistant",
       // ⚠️ 一个 turn 只产生**一个** `AssistantTurn`（里面装 N 个 iter）。
-      //    id 用 turn id，前端拿它当 key —— 所以不能给每个 iter 单独一个 turn。
-      id: turn.id,
+      //
+      // ## ⚠️⚠️ 为什么要加 `hist:` 前缀（2026-10-27 修，真 bug）
+      //
+      // `turn_id` 在**上游是实例内自增**（不是全局唯一）——见
+      // `host.rs::turn_key` 的注释：「上游的 turn_id 是实例内自增」。
+      //
+      // 后果：
+      // ```text
+      // 上次运行：库里存了 t1#1 … t1#8
+      // 重启后   ：turn_id 又从 1 开始 ⇒ 实时事件带来 t1#1
+      // ⇒ 数组里两个 id = "t1#1"
+      // ⇒ ChatView 的 `{#each messages as m (m.id)}` 直接抛
+      //    each_key_duplicate，**整个聊天区渲染崩溃，消息全看不见**
+      // ```
+      //
+      // ⇒ 历史侧加前缀，把「存过的轮次」和「本次运行的轮次」在 id 空间上分开。
+      //    这是**语义区分**，不是给 key 打补丁：它们确实是两种东西。
+      //
+      // ⚠️ 根治方案（待定，见 issue）：`turn_id` 本该全局唯一
+      //    （legion 自己的 `chat_turn.id` 现在是 `{agent}#{turn_id}`，同样
+      //    只在一次运行内唯一 —— 审计表 `(agent_id, turn_id, call_id)` 主键
+      //    也有跨运行撞车的风险）。那需要动存储或上游，不在这一笔里做。
+      id: `hist:${turn.id}`,
       iters: [...iters],
       // 历史消息不可能是 streaming：turn 已经结束了。
       status: turn.endReason === "failed" ? "error" : "done",
