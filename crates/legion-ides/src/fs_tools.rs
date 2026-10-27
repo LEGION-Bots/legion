@@ -227,6 +227,496 @@ impl Tool for ReadTool {
 }
 
 // ══════════════════════════════════════════════════════════════
+//  edit
+// ══════════════════════════════════════════════════════════════
+//
+// # ⚠️ 核心设计：**按字节偏移替换，不把文件切成行再拼回去**
+//
+// 这条不是风格偏好，是踩过的坑（见 `docs/research/tech/2026-10-27-agent-edit-tool-designs.md`）：
+// `str::lines()` 会吃掉行尾 `\r`，`join("\n")` 重建时行尾信息已经没了
+// ⇒ **CRLF 文件改一处，整个文件的行尾全变成 LF**。
+//
+// 所以这里全程用 `match_indices` 拿**原始字节偏移**，只拼接命中的区间，
+// 未编辑的字节（包括它的 `\r\n` / BOM / 末尾换行）一个字都不碰。
+//
+// # ⚠️ 两阶段：先全部校验，再写
+//
+// 任意一条 edit 不合法 ⇒ **一个字都不写**。
+// 边验证边写的话，第 2 条失败时第 1 条已经落盘了，agent 面对的是半新半旧的文件。
+
+pub struct EditTool {
+    scope: FsScope,
+}
+
+impl EditTool {
+    pub fn new(scope: FsScope) -> Self {
+        Self { scope }
+    }
+}
+
+/// 一条待执行的替换（已通过参数校验）。
+struct EditSpec<'a> {
+    index: usize,
+    old: &'a str,
+    new: &'a str,
+    /// `all: true` ⇒ 允许多处命中（必须有 `expect`）
+    expect: Option<u64>,
+}
+
+/// 一处已确定的替换。偏移**全部基于原始内容**。
+struct Hit {
+    start: usize,
+    end: usize,
+    repl: String,
+    edit_index: usize,
+}
+
+/// 字节偏移 ⇒ 1-indexed 行号。
+fn line_of(content: &str, byte_offset: usize) -> usize {
+    content[..byte_offset]
+        .bytes()
+        .filter(|b| *b == b'\n')
+        .count()
+        + 1
+}
+
+/// 最长公共子序列长度（只用来给「最接近的那行」打分）。
+fn lcs_len(a: &[char], b: &[char]) -> usize {
+    let mut prev = vec![0usize; b.len() + 1];
+    let mut cur = vec![0usize; b.len() + 1];
+    for i in 1..=a.len() {
+        for j in 1..=b.len() {
+            cur[j] = if a[i - 1] == b[j - 1] {
+                prev[j - 1] + 1
+            } else {
+                prev[j].max(cur[j - 1])
+            };
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    prev[b.len()]
+}
+
+fn similarity(a: &str, b: &str) -> f64 {
+    let (av, bv): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let max = av.len().max(bv.len());
+    if max == 0 {
+        return 1.0;
+    }
+    lcs_len(&av, &bv) as f64 / max as f64
+}
+
+/// 在文件里找「与 `needle` 最像的一行」。
+///
+/// ⭐ 这是给 `no_match` 用的：**回显文件里实际长什么样**，而不是只回显「我想找什么」。
+/// 否则 agent 打错一个空格，看着错误信息完全不知道哪里错了，只能整段重读。
+fn closest_line(content: &str, needle: &str) -> Option<(usize, String, f64)> {
+    // ⚠️ 只用首行做探针：多行锚点要在这里做块匹配，复杂度和收益不成比例。
+    // 对 agent 来说「最像的这一行」已经够它改对锚点了。
+    let probe = needle
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("")
+        .trim();
+    let probe_len = probe.chars().count();
+    if probe_len < 4 {
+        return None;
+    }
+
+    let mut best: Option<(usize, String, f64)> = None;
+    // ⚠️ 大文件里不可能对每行都跑 LCS（O(n×m)）。先按长度筛掉明显不是的，
+    // 再给前 300 个候选打分 —— 这是错误路径，不需要极致准确，但必须快。
+    let mut budget = 300usize;
+
+    for (i, line) in content.lines().enumerate() {
+        let t = line.trim();
+        let l = t.chars().count();
+        if l < 4 {
+            continue;
+        }
+        // 长度差太远 ⇒ 不可能是同一行（差一个字符仍会保留，这才是最常见的错法）
+        if l > probe_len * 2 + 10 || probe_len > l * 2 + 10 {
+            continue;
+        }
+        if budget == 0 {
+            break;
+        }
+        budget -= 1;
+
+        let sim = similarity(probe, t);
+        if best.as_ref().is_none_or(|(_, _, b)| sim > *b) {
+            best = Some((i + 1, line.to_string(), sim));
+        }
+    }
+
+    // 相似度太低说明「根本不是同一行」，报出来只会误导 agent 改错地方
+    best.filter(|(_, _, sim)| *sim >= 0.4)
+}
+
+/// 原子写：temp → fsync → rename。
+///
+/// ⚠️ 不能写成 `tokio::fs::write` —— 那是 `O_TRUNC` 原地覆盖，
+/// 中途被打断文件就剩半截，**原内容在 truncate 那一刻已经丢了**。
+async fn atomic_write(path: &Path, data: &[u8], mode: Option<u32>) -> std::io::Result<()> {
+    use tokio::io::AsyncWriteExt;
+
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let fname = path
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "file".to_string());
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = parent.join(format!(".{fname}.edit-{}-{nonce}.tmp", std::process::id()));
+
+    let written = async {
+        let mut f = tokio::fs::File::create(&tmp).await?;
+        f.write_all(data).await?;
+        f.sync_all().await?;
+        Ok::<(), std::io::Error>(())
+    }
+    .await;
+
+    if let Err(e) = written {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(e);
+    }
+
+    // 保留原文件权限（新文件默认 644，会悄悄改掉可执行位）
+    #[cfg(unix)]
+    if let Some(m) = mode {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = tokio::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(m)).await;
+    }
+
+    match tokio::fs::rename(&tmp, path).await {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            let _ = tokio::fs::remove_file(&tmp).await;
+            Err(e)
+        }
+    }
+}
+
+/// 把若干「相对于原内容的替换」应用到原文上。
+///
+/// 契约：`hits` 已按 `start` 升序、且已确认互不重叠。
+fn splice(content: &str, hits: &[Hit]) -> String {
+    let mut out = String::with_capacity(content.len() + 64);
+    let mut last = 0usize;
+    for h in hits {
+        out.push_str(&content[last..h.start]);
+        out.push_str(&h.repl);
+        last = h.end;
+    }
+    out.push_str(&content[last..]);
+    out
+}
+
+#[async_trait]
+impl Tool for EditTool {
+    fn spec(&self) -> ToolSpec {
+        platform_spec("edit")
+    }
+
+    async fn call(&self, arguments: &str) -> anyhow::Result<String> {
+        let args = parse_args(arguments)?;
+
+        let (Some(path), Some(edits_val)) = (
+            args.get("path").and_then(|v| v.as_str()),
+            args.get("edits").and_then(|v| v.as_array()),
+        ) else {
+            return Ok(err_envelope(
+                "missing_params",
+                "edit 需要 path（字符串）和 edits（数组）两个参数",
+                "例如 {\"path\":\"a.txt\",\"edits\":[{\"old\":\"x\",\"new\":\"y\"}]}",
+            ));
+        };
+        if edits_val.is_empty() {
+            return Ok(err_envelope(
+                "empty_edits",
+                "edits 是空数组，什么都不会改",
+                "至少给一条 {\"old\": ..., \"new\": ...}。",
+            ));
+        }
+
+        let abs = self.scope.resolve(path);
+
+        // ── 读原文（**字节**，不是行）──
+        let bytes = match tokio::fs::read(&abs).await {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(err_envelope(
+                    "not_found",
+                    &format!("文件不存在：{}", abs.display()),
+                    "先用 read 确认路径（相对路径以家目录为基准），或者用 write 新建。",
+                ));
+            }
+            Err(e) => {
+                return Ok(err_envelope(
+                    "read_failed",
+                    &format!("读不了：{e}"),
+                    "检查权限，或者它是不是目录。",
+                ));
+            }
+        };
+        if bytes.contains(&0) {
+            return Ok(err_envelope(
+                "binary",
+                &format!("这是二进制文件，edit 只处理文本：{}", abs.display()),
+                "二进制文件不要用 edit 改。",
+            ));
+        }
+        let content = match String::from_utf8(bytes) {
+            Ok(s) => s,
+            Err(_) => {
+                return Ok(err_envelope(
+                    "invalid_utf8",
+                    "文件不是合法 UTF-8，edit 会破坏它",
+                    "先确认文件编码，别用 edit 硬改。",
+                ));
+            }
+        };
+
+        // ── 解析 + 校验每条 edit（还没碰磁盘）──
+        let mut specs: Vec<EditSpec> = Vec::new();
+        for (i, v) in edits_val.iter().enumerate() {
+            let (Some(old), Some(new)) = (
+                v.get("old").and_then(|x| x.as_str()),
+                v.get("new").and_then(|x| x.as_str()),
+            ) else {
+                return Ok(err_envelope(
+                    "missing_params",
+                    &format!("第 {i} 条 edit 缺 old 或 new"),
+                    "每条 edit 都必须有 old 和 new 两个字符串字段。",
+                ));
+            };
+            if old.is_empty() {
+                return Ok(err_envelope(
+                    "empty_old",
+                    &format!("第 {i} 条 edit 的 old 是空串"),
+                    "空串会匹配文件里每一个位置。要追加内容请用 bash 的 echo >>。",
+                ));
+            }
+            if old == new {
+                return Ok(err_envelope(
+                    "no_change",
+                    &format!("第 {i} 条 edit 的 old 和 new 完全一样，改了等于没改"),
+                    "这条可以删掉。",
+                ));
+            }
+
+            let all = v.get("all").and_then(|x| x.as_bool()).unwrap_or(false);
+            let expect = v.get("expect").and_then(|x| x.as_u64());
+            match (all, expect) {
+                // all 必须配 expect
+                (true, None) => {
+                    return Ok(err_envelope(
+                        "expect_required",
+                        &format!("第 {i} 条 edit 写了 all: true，但没写 expect"),
+                        "all 只声明了「要全改」，没声明「我以为有几处」。加上 expect: N（你预期的命中次数），实际不符我会拒绝。",
+                    ));
+                }
+                // expect 不带 all：默认行为已经是「必须唯一」，这是多余参数
+                (false, Some(_)) => {
+                    return Ok(err_envelope(
+                        "expect_without_all",
+                        &format!("第 {i} 条 edit 写了 expect，但没写 all"),
+                        "不带 all 时默认要求唯一命中，不需要 expect。要批量改就同时写 all: true 和 expect: N。",
+                    ));
+                }
+                _ => {}
+            }
+
+            specs.push(EditSpec {
+                index: i,
+                old,
+                new,
+                expect,
+            });
+        }
+
+        // ── 计算所有命中（仍然不碰磁盘）──
+        let mut hits: Vec<Hit> = Vec::new();
+        let mut summaries: Vec<Value> = Vec::new();
+
+        for spec in &specs {
+            let positions: Vec<usize> = content.match_indices(spec.old).map(|(i, _)| i).collect();
+
+            // 0 处 ⇒ 拒绝，但给出「文件里最像的那行」
+            if positions.is_empty() {
+                let mut env = json!({
+                    "error": "no_match",
+                    "message": format!("第 {} 条 edit 找不到锚点（逐字节匹配）", spec.index),
+                    "searched": spec.old,
+                    "hint": "照着 closest 里的原文抄，不要凭记忆重猜。改不动就先 read 一遍。",
+                    "changed": [],
+                });
+                if let Some((line, text, sim)) = closest_line(&content, spec.old) {
+                    let mut c = json!({
+                        "line": line,
+                        "text": text,
+                        "similarity": (sim * 100.0).round() / 100.0,
+                    });
+                    // ⭐ 去掉空白后完全一致 ⇒ 差别**只可能在空白或行尾**。
+                    // 这是最高频的失败原因，必须说清楚差在哪，否则 agent 只会重读一遍再错一次。
+                    if sim >= 0.999 {
+                        c["note"] = json!(if content.contains("\r\n") {
+                            "这一行去掉首尾空白后和你给的完全一样 —— 文件是 CRLF(\\r\\n)，你的 old 里多半写的是 \\n。跨行锚点要把换行写成 \\r\\n，或者只取同一行里的片段。"
+                        } else {
+                            "这一行去掉首尾空白后和你给的完全一样 —— 差别在缩进或行内空白。照 closest.text 原样复制。"
+                        });
+                    }
+                    env["closest"] = c;
+                } else {
+                    env["closest"] = Value::Null;
+                    env["hint"] = json!(
+                        "文件里没有相似的行。可能是路径错了，或者这段内容根本不在这里 —— 先 read 确认。"
+                    );
+                }
+                return Ok(env.to_string());
+            }
+
+            // expect 给了 ⇒ 实际必须精确等于预期
+            if let Some(exp) = spec.expect {
+                if positions.len() as u64 != exp {
+                    return Ok(json!({
+                        "error": "expect_mismatch",
+                        "message": format!(
+                            "第 {} 条 edit 你预期 {} 处，实际命中 {} 处 —— 一个字都没改",
+                            spec.index, exp, positions.len()
+                        ),
+                        "expected": exp,
+                        "found": positions.len(),
+                        "lines": positions.iter().map(|p| line_of(&content, *p)).collect::<Vec<_>>(),
+                        "hint": "要么把 expect 改成实际数（确认这些地方都该改），要么把 old 写长让它唯一。",
+                        "changed": [],
+                    })
+                    .to_string());
+                }
+            } else if positions.len() > 1 {
+                // 默认必须唯一
+                return Ok(json!({
+                    "error": "ambiguous",
+                    "message": format!(
+                        "第 {} 条 edit 的锚点命中 {} 处，但没说全改 —— 一个字都没改",
+                        spec.index, positions.len()
+                    ),
+                    "found": positions.len(),
+                    "lines": positions.iter().map(|p| line_of(&content, *p)).collect::<Vec<_>>(),
+                    "hint": "把 old 写长一点（带上上下几行）让它唯一；确实要全改就加 all: true 和 expect: N。",
+                    "changed": [],
+                })
+                .to_string());
+            }
+
+            for &pos in &positions {
+                hits.push(Hit {
+                    start: pos,
+                    end: pos + spec.old.len(),
+                    repl: spec.new.to_string(),
+                    edit_index: spec.index,
+                });
+            }
+            summaries.push(json!({
+                "index": spec.index,
+                "matches": positions.len(),
+                "lines": positions.iter().map(|p| line_of(&content, *p)).collect::<Vec<_>>(),
+            }));
+        }
+
+        // ── 区间重叠检查 ──
+        // 两个 edit 改到同一段文本时，结果取决于执行顺序 ⇒ 直接拒绝
+        hits.sort_by_key(|h| h.start);
+        for w in hits.windows(2) {
+            if w[0].end > w[1].start {
+                return Ok(json!({
+                    "error": "overlapping",
+                    "message": format!(
+                        "第 {} 条和第 {} 条 edit 改到了同一段文本（行 {} 附近）",
+                        w[0].edit_index, w[1].edit_index, line_of(&content, w[0].start)
+                    ),
+                    "hint": "把这两条合并成一条，或者让它们的 old 不重叠。",
+                    "changed": [],
+                })
+                .to_string());
+            }
+        }
+
+        // ── 生成新内容 + diff（仍然不碰磁盘）──
+        let new_content = splice(&content, &hits);
+
+        let mut diff = String::new();
+        for spec in &specs {
+            let mine: Vec<&Hit> = hits.iter().filter(|h| h.edit_index == spec.index).collect();
+            let old_lines = spec.old.lines().count().max(1);
+            let new_lines = spec.new.lines().count().max(1);
+            for h in &mine {
+                let ln = line_of(&content, h.start);
+                diff.push_str(&format!("@@ -{ln},{old_lines} +{ln},{new_lines} @@\n"));
+                for l in spec.old.lines() {
+                    diff.push_str(&format!("-{l}\n"));
+                }
+                for l in spec.new.lines() {
+                    diff.push_str(&format!("+{l}\n"));
+                }
+            }
+        }
+
+        // ── 原子写 ──
+        #[cfg(unix)]
+        let mode = {
+            use std::os::unix::fs::PermissionsExt;
+            tokio::fs::metadata(&abs)
+                .await
+                .ok()
+                .map(|m| m.permissions().mode())
+        };
+        #[cfg(not(unix))]
+        let mode: Option<u32> = None;
+
+        if let Err(e) = atomic_write(&abs, new_content.as_bytes(), mode).await {
+            return Ok(err_envelope(
+                "write_failed",
+                &format!("写不进去：{e}"),
+                "原文件没有被修改。检查磁盘空间和权限。",
+            ));
+        }
+
+        // ── 返回信封 ──
+        let applied: usize = summaries
+            .iter()
+            .map(|s| s["matches"].as_u64().unwrap_or(0) as usize)
+            .sum();
+
+        Ok(json!({
+            "path": abs.display().to_string(),
+            "diff": diff,
+            "status": {
+                "applied": applied,
+                "edits": summaries,
+                "lines": {
+                    "from": content.lines().count(),
+                    "to": new_content.lines().count(),
+                },
+                "bytes": {
+                    "from": content.len(),
+                    "to": new_content.len(),
+                },
+            },
+            "changed": hits.iter().map(|h| json!({
+                "field": format!("line {}", line_of(&content, h.start)),
+                "from": content[h.start..h.end],
+                "to": h.repl,
+            })).collect::<Vec<_>>(),
+        })
+        .to_string())
+    }
+}
+
+// ══════════════════════════════════════════════════════════════
 //  write
 // ══════════════════════════════════════════════════════════════
 
@@ -643,6 +1133,7 @@ impl Tool for BashTool {
 pub fn scoped_tools(scope: FsScope) -> Vec<Arc<dyn Tool>> {
     vec![
         Arc::new(ReadTool::new(scope.clone())),
+        Arc::new(EditTool::new(scope.clone())),
         Arc::new(WriteTool::new(scope.clone())),
         Arc::new(BashTool::new(scope)),
     ]

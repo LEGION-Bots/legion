@@ -5,7 +5,7 @@
 //! ⚠️ 这些测试**自己造夹具**（`tempfile`），不依赖仓库外的文件。
 
 use ides_core::tool::Tool;
-use legion_ides::fs_tools::{scoped_tools, BashTool, FsScope, ReadTool, WriteTool};
+use legion_ides::fs_tools::{scoped_tools, BashTool, EditTool, FsScope, ReadTool, WriteTool};
 
 /// 造一个临时「家」+ 三个绑了它的工具。
 fn setup() -> (tempfile::TempDir, FsScope) {
@@ -28,10 +28,10 @@ async fn call<T: Tool>(tool: &T, args: serde_json::Value) -> serde_json::Value {
 fn specs_come_from_platform_toolset() {
     let (_d, scope) = setup();
     let tools = scoped_tools(scope);
-    assert_eq!(tools.len(), 3, "read / write / bash 三个");
+    assert_eq!(tools.len(), 4, "read / edit / write / bash 四个");
 
     let names: Vec<String> = tools.iter().map(|t| t.spec().name).collect();
-    assert_eq!(names, vec!["read", "write", "bash"]);
+    assert_eq!(names, vec!["read", "edit", "write", "bash"]);
 
     for t in &tools {
         let spec = t.spec();
@@ -634,5 +634,378 @@ async fn absolute_path_is_not_blocked() {
     assert!(
         out["content"].as_str().unwrap_or("").contains("外面的"),
         "绝对路径没被拦 —— 这是刻意的（不拦），拦是另一层的事"
+    );
+}
+
+// ══════════════════════════════════════════════════════════════
+//  edit —— 验收判据来自 t1（第一个用户）
+// ══════════════════════════════════════════════════════════════
+//
+// 对应 `docs/research/tech/2026-10-27-agent-edit-tool-designs.md` 附二 H 节那 9 条。
+// 每条都标「弄坏哪一处它会红」—— 不能失败的测试等于没有测试。
+
+/// 锚点带上下文才唯一时，**只改那一处**，别处的相同文本不动。
+///
+/// 弄坏它：把 `splice` 改成 `content.replace(old, new)`（全替换）⇒ 第 1 行的
+/// `x = 1;` 也被改了 ⇒ 红。
+#[tokio::test]
+async fn edit_replaces_unique_anchor_only() {
+    let (dir, scope) = setup();
+    let p = dir.path().join("a.txt");
+    std::fs::write(&p, "x = 1;\nkeep\nx = 1;\n").unwrap();
+
+    let out = call(
+        &EditTool::new(scope),
+        serde_json::json!({
+            "path": "a.txt",
+            "edits": [{ "old": "keep\nx = 1;", "new": "keep\nx = 2;" }]
+        }),
+    )
+    .await;
+
+    assert!(out["error"].is_null(), "不该失败：{out}");
+    assert_eq!(out["status"]["applied"], 1);
+    assert_eq!(
+        std::fs::read_to_string(&p).unwrap(),
+        "x = 1;\nkeep\nx = 2;\n",
+        "只有带上下文的那一处该变"
+    );
+}
+
+/// ⭐ 判据 1：锚点出现 2 次 ⇒ **拒绝**，并报出两处行号。
+///
+/// 弄坏它：多处时改成「改第一处」⇒ 文件被改了 + 没有 error ⇒ 红。
+#[tokio::test]
+async fn edit_refuses_ambiguous_anchor_and_reports_lines() {
+    let (dir, scope) = setup();
+    let p = dir.path().join("a.txt");
+    std::fs::write(&p, "x = 1;\nkeep\nx = 1;\n").unwrap();
+
+    let out = call(
+        &EditTool::new(scope),
+        serde_json::json!({
+            "path": "a.txt",
+            "edits": [{ "old": "x = 1;", "new": "x = 2;" }]
+        }),
+    )
+    .await;
+
+    assert_eq!(out["error"], "ambiguous");
+    assert_eq!(out["found"], 2);
+    assert_eq!(out["lines"], serde_json::json!([1, 3]));
+    assert_eq!(
+        std::fs::read_to_string(&p).unwrap(),
+        "x = 1;\nkeep\nx = 1;\n",
+        "拒绝时文件必须一个字都不动"
+    );
+}
+
+/// ⭐⭐ 判据 2：找不到时，返回里必须带**文件里真实的那行**（`closest`），
+/// 而不是只回显「我想找什么」。
+///
+/// 弄坏它：把 closest 那段删掉 ⇒ `out["closest"]["text"]` 是 Null ⇒ 红。
+#[tokio::test]
+async fn edit_no_match_returns_closest_real_text() {
+    let (dir, scope) = setup();
+    std::fs::write(dir.path().join("a.txt"), "let x = 1;\n    let y = 2;\n").unwrap();
+
+    let out = call(
+        &EditTool::new(scope),
+        serde_json::json!({
+            "path": "a.txt",
+            "edits": [{ "old": "let y = 3;", "new": "let y = 4;" }]
+        }),
+    )
+    .await;
+
+    assert_eq!(out["error"], "no_match");
+    assert_eq!(
+        out["closest"]["text"], "    let y = 2;",
+        "要回显文件里实际长什么样（含缩进），不是我想找的"
+    );
+    assert_eq!(out["closest"]["line"], 2);
+    assert!(!out["hint"].as_str().unwrap_or("").is_empty(), "得给下一步");
+}
+
+/// ⭐ 判据 3：3 个编辑里第 2 个不合法 ⇒ **文件一个字都不动**。
+///
+/// 弄坏它：改成边验证边写（第 1 条先落盘）⇒ 文件变成 "ALPHA\nbeta\n" ⇒ 红。
+#[tokio::test]
+async fn edit_any_invalid_edit_leaves_file_untouched() {
+    let (dir, scope) = setup();
+    let p = dir.path().join("a.txt");
+    std::fs::write(&p, "alpha\nbeta\n").unwrap();
+
+    let out = call(
+        &EditTool::new(scope),
+        serde_json::json!({
+            "path": "a.txt",
+            "edits": [
+                { "old": "alpha", "new": "ALPHA" },
+                { "old": "根本不存在", "new": "x" },
+                { "old": "beta", "new": "BETA" }
+            ]
+        }),
+    )
+    .await;
+
+    assert_eq!(out["error"], "no_match");
+    assert_eq!(
+        std::fs::read_to_string(&p).unwrap(),
+        "alpha\nbeta\n",
+        "第 2 条失败时，第 1 条也不能落盘"
+    );
+}
+
+/// ⭐⭐⭐ 判据 5（t1 最在意的一条）：**CRLF 文件改一处，其余行尾必须还是 `\r\n`**。
+///
+/// 弄坏它：把实现改成 `content.lines().collect()` + `join("\n")` 重建
+/// ⇒ 整个文件变成 LF ⇒ 红。这正是 `patch_tool.rs` 的 `fuzzy_replace` 踩过的坑。
+#[tokio::test]
+async fn edit_preserves_crlf_on_untouched_lines() {
+    let (dir, scope) = setup();
+    let p = dir.path().join("crlf.txt");
+    std::fs::write(&p, b"line1\r\nline2 target\r\nline3\r\n").unwrap();
+
+    let out = call(
+        &EditTool::new(scope),
+        serde_json::json!({
+            "path": "crlf.txt",
+            "edits": [{ "old": "line2 target", "new": "CHANGED" }]
+        }),
+    )
+    .await;
+
+    assert!(out["error"].is_null(), "不该失败：{out}");
+    let got = std::fs::read(&p).unwrap();
+    assert_eq!(
+        got, b"line1\r\nCHANGED\r\nline3\r\n",
+        "未编辑行的 \\r\\n 必须原样保留（整个文件不能变成 LF）"
+    );
+}
+
+/// ⭐ 判据 6：两个编辑改到同一段文本 ⇒ **拒绝**（结果会取决于执行顺序）。
+///
+/// 弄坏它：去掉重叠检查 ⇒ 会产出一个看执行顺序的结果 ⇒ 红。
+#[tokio::test]
+async fn edit_rejects_overlapping_edits() {
+    let (dir, scope) = setup();
+    let p = dir.path().join("a.txt");
+    std::fs::write(&p, "abcdef\n").unwrap();
+
+    let out = call(
+        &EditTool::new(scope),
+        serde_json::json!({
+            "path": "a.txt",
+            "edits": [
+                { "old": "abcd", "new": "X" },
+                { "old": "cdef", "new": "Y" }
+            ]
+        }),
+    )
+    .await;
+
+    assert_eq!(out["error"], "overlapping");
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "abcdef\n");
+}
+
+/// 判据 7：`old == new` ⇒ 拒绝（无意义编辑）。
+#[tokio::test]
+async fn edit_rejects_old_equals_new() {
+    let (dir, scope) = setup();
+    std::fs::write(dir.path().join("a.txt"), "same\n").unwrap();
+
+    let out = call(
+        &EditTool::new(scope),
+        serde_json::json!({
+            "path": "a.txt",
+            "edits": [{ "old": "same", "new": "same" }]
+        }),
+    )
+    .await;
+
+    assert_eq!(out["error"], "no_change");
+}
+
+/// ⭐⭐ 空 `old` 是最经典的陷阱：空串匹配一切位置。
+///
+/// 弄坏它：允许空 old ⇒ 每个字符之间都被插入 ⇒ 文件被毁 ⇒ 红。
+#[tokio::test]
+async fn edit_rejects_empty_old() {
+    let (dir, scope) = setup();
+    let p = dir.path().join("a.txt");
+    std::fs::write(&p, "abc\n").unwrap();
+
+    let out = call(
+        &EditTool::new(scope),
+        serde_json::json!({
+            "path": "a.txt",
+            "edits": [{ "old": "", "new": "X" }]
+        }),
+    )
+    .await;
+
+    assert_eq!(out["error"], "empty_old");
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "abc\n");
+}
+
+/// ⭐ 判据 9：`all: true` 但没写 `expect` ⇒ **拒绝**。
+///
+/// 理由：`all` 只声明「要全改」，没声明「我以为有几处」。
+/// 弄坏它：允许缺省 expect ⇒ 静默按实际命中数全改 ⇒ 红。
+#[tokio::test]
+async fn edit_rejects_all_without_expect() {
+    let (dir, scope) = setup();
+    let p = dir.path().join("a.txt");
+    std::fs::write(&p, "x\nx\nx\n").unwrap();
+
+    let out = call(
+        &EditTool::new(scope),
+        serde_json::json!({
+            "path": "a.txt",
+            "edits": [{ "old": "x", "new": "y", "all": true }]
+        }),
+    )
+    .await;
+
+    assert_eq!(out["error"], "expect_required");
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "x\nx\nx\n");
+}
+
+/// ⭐ 判据 8 正例：`all: true` + `expect: 3`，实际 3 处 ⇒ 全改。
+///
+/// 弄坏它：把 expect 校验改成「忽略」⇒ 这条仍然绿（它不是防缺省的，
+/// 上一条才是）；把它改成「expect 必须为 1」⇒ 红。
+#[tokio::test]
+async fn edit_all_with_matching_expect_replaces_all() {
+    let (dir, scope) = setup();
+    let p = dir.path().join("a.txt");
+    std::fs::write(&p, "x\nkeep\nx\nx\n").unwrap();
+
+    let out = call(
+        &EditTool::new(scope),
+        serde_json::json!({
+            "path": "a.txt",
+            "edits": [{ "old": "x", "new": "y", "all": true, "expect": 3 }]
+        }),
+    )
+    .await;
+
+    assert!(out["error"].is_null(), "不该失败：{out}");
+    assert_eq!(out["status"]["applied"], 3, "all 必须报实际改了几处");
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "y\nkeep\ny\ny\n");
+}
+
+/// ⭐ 判据 8 反例：`all: true` + `expect: 2`，实际 3 处 ⇒ **拒绝**，报 3 处行号。
+///
+/// 这是 t1 被煊问出来的漏洞：光有 all 会「静默多改」。
+/// 弄坏它：去掉 expect 与实际数的比较 ⇒ 静默改 3 处 ⇒ 红。
+#[tokio::test]
+async fn edit_all_expect_mismatch_refuses_and_reports_lines() {
+    let (dir, scope) = setup();
+    let p = dir.path().join("a.txt");
+    std::fs::write(&p, "x\nkeep\nx\nx\n").unwrap();
+
+    let out = call(
+        &EditTool::new(scope),
+        serde_json::json!({
+            "path": "a.txt",
+            "edits": [{ "old": "x", "new": "y", "all": true, "expect": 2 }]
+        }),
+    )
+    .await;
+
+    assert_eq!(out["error"], "expect_mismatch");
+    assert_eq!(out["expected"], 2);
+    assert_eq!(out["found"], 3);
+    assert_eq!(out["lines"], serde_json::json!([1, 3, 4]));
+    assert_eq!(
+        std::fs::read_to_string(&p).unwrap(),
+        "x\nkeep\nx\nx\n",
+        "预期不符时一个字都不能改"
+    );
+}
+
+/// 一次调用改多处（数组是刻意的：绕开「并行 tool call 打同一个文件」）。
+///
+/// 弄坏它：只处理 `edits[0]` ⇒ 只有第一处变 ⇒ 红。
+#[tokio::test]
+async fn edit_multiple_edits_in_one_call() {
+    let (dir, scope) = setup();
+    let p = dir.path().join("a.txt");
+    std::fs::write(&p, "alpha\nbeta\ngamma\n").unwrap();
+
+    let out = call(
+        &EditTool::new(scope),
+        serde_json::json!({
+            "path": "a.txt",
+            "edits": [
+                { "old": "alpha", "new": "A" },
+                { "old": "gamma", "new": "G" }
+            ]
+        }),
+    )
+    .await;
+
+    assert!(out["error"].is_null(), "不该失败：{out}");
+    assert_eq!(out["status"]["applied"], 2);
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "A\nbeta\nG\n");
+    // 成功要回显 diff，agent 不用再 read 一次
+    assert!(!out["diff"].as_str().unwrap_or("").is_empty());
+}
+
+/// 失败时目录里不能留临时文件（原子写的收尾）。
+///
+/// 弄坏它：temp 写完不清理 / rename 前失败不删 ⇒ 红。
+#[tokio::test]
+async fn edit_leaves_no_temp_files() {
+    let (dir, scope) = setup();
+    let p = dir.path().join("a.txt");
+    std::fs::write(&p, "alpha\n").unwrap();
+
+    let _ = call(
+        &EditTool::new(scope),
+        serde_json::json!({
+            "path": "a.txt",
+            "edits": [{ "old": "alpha", "new": "A" }]
+        }),
+    )
+    .await;
+
+    let leftovers: Vec<String> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .filter(|n| n.ends_with(".tmp"))
+        .collect();
+    assert!(leftovers.is_empty(), "留下了临时文件：{leftovers:?}");
+}
+
+/// ⭐ CRLF 文件 + 用 `\n` 写跨行锚点 ⇒ `no_match`，但**提示必须点出是行尾问题**。
+///
+/// 这个场景是从真实文件手验里发现的（`examples/edit_probe.rs`）：
+/// agent 脑子里是 `\n`，遇到 CRLF 文件会一直失败，而只说「第 114 行最接近」
+/// 等于没说 —— 它只会重读一遍再错一次。
+///
+/// 弄坏它：去掉 `closest.note` ⇒ 这条红。
+#[tokio::test]
+async fn edit_crlf_file_with_lf_anchor_explains_line_endings() {
+    let (dir, scope) = setup();
+    std::fs::write(dir.path().join("w.txt"), b"alpha\r\nbeta\r\ngamma\r\n").unwrap();
+
+    let out = call(
+        &EditTool::new(scope),
+        serde_json::json!({
+            "path": "w.txt",
+            "edits": [{ "old": "alpha\nbeta", "new": "X" }]
+        }),
+    )
+    .await;
+
+    assert_eq!(out["error"], "no_match", "精确匹配下这个锚点本来就该失败");
+    let note = out["closest"]["note"].as_str().unwrap_or("");
+    assert!(
+        note.contains("CRLF"),
+        "提示必须点出行尾差异，否则 agent 只会盲重试。实际 note：{note:?}"
     );
 }
