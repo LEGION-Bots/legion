@@ -1009,3 +1009,270 @@ async fn edit_crlf_file_with_lf_anchor_explains_line_endings() {
         "提示必须点出行尾差异，否则 agent 只会盲重试。实际 note：{note:?}"
     );
 }
+
+// ══════════════════════════════════════════════════════════════
+//  #101 —— 文件里「agent 看不见的属性」
+// ══════════════════════════════════════════════════════════════
+//
+// 事故链：read（`text.lines()` 吃掉 `\r`）→ agent 照着编辑 → write（整文件覆盖）
+// ⇒ CRLF 静默变 LF。
+//
+// 修法分两半：① `write` 改原子写（不原地 truncate）② `read` 把这些属性**明说**，
+// 让 agent 在动手之前就知道（而不是靠 edit 的 no_match 事后猜）。
+
+/// ⭐ `read` 必须告诉 agent「这个文件用 CRLF」。
+///
+/// 不说的后果：agent 以为行尾是 `\n`，用 `edit` 写跨行锚点必失败，
+/// 用 `write` 回写就把整个文件的行尾改掉。
+///
+/// 弄坏它：删掉 `status.lineEndings` ⇒ 这条红。
+#[tokio::test]
+async fn read_reports_crlf_line_endings() {
+    let (dir, scope) = setup();
+    std::fs::write(dir.path().join("w.txt"), b"alpha\r\nbeta\r\n").unwrap();
+
+    let out = call(
+        &ReadTool::new(scope),
+        serde_json::json!({ "path": "w.txt" }),
+    )
+    .await;
+
+    assert_eq!(out["status"]["lineEndings"], "crlf", "必须明说：{out}");
+    assert!(
+        out["notice"].as_str().unwrap_or("").contains("CRLF"),
+        "还得给一句人话，agent 不一定去看 status"
+    );
+}
+
+/// 纯 LF 文件也要报（agent 不该靠猜）。
+#[tokio::test]
+async fn read_reports_lf_line_endings() {
+    let (dir, scope) = setup();
+    std::fs::write(dir.path().join("u.txt"), b"alpha\nbeta\n").unwrap();
+
+    let out = call(
+        &ReadTool::new(scope),
+        serde_json::json!({ "path": "u.txt" }),
+    )
+    .await;
+
+    assert_eq!(out["status"]["lineEndings"], "lf");
+    assert!(out["notice"].is_null(), "LF 是常态，不用打扰 agent");
+}
+
+/// ⭐ 混用（部分 `\r\n` 部分 `\n`）最难发现 —— 必须报出来并给出各有多少行。
+///
+/// 弄坏它：把 mixed 当成 crlf 或 lf ⇒ 这条红。
+#[tokio::test]
+async fn read_reports_mixed_line_endings_with_counts() {
+    let (dir, scope) = setup();
+    std::fs::write(dir.path().join("m.txt"), b"a\r\nb\nc\r\n").unwrap();
+
+    let out = call(
+        &ReadTool::new(scope),
+        serde_json::json!({ "path": "m.txt" }),
+    )
+    .await;
+
+    assert_eq!(out["status"]["lineEndings"], "mixed");
+    assert_eq!(out["status"]["crlfLines"], 2);
+    assert_eq!(out["status"]["lfLines"], 1);
+}
+
+/// ⭐ UTF-8 BOM：`\ufeff` 会黏在第一行开头，agent **看不见**。
+/// 不说的话，它拿第一行做锚点会莫名其妙匹配不上。
+///
+/// 弄坏它：不检测 BOM ⇒ `status.bom` 缺失 ⇒ 红。
+#[tokio::test]
+async fn read_reports_utf8_bom() {
+    let (dir, scope) = setup();
+    std::fs::write(dir.path().join("b.txt"), b"\xef\xbb\xbfalpha\nbeta\n").unwrap();
+
+    let out = call(
+        &ReadTool::new(scope),
+        serde_json::json!({ "path": "b.txt" }),
+    )
+    .await;
+
+    assert_eq!(out["status"]["bom"], true, "必须报：{out}");
+    assert!(
+        out["notice"].as_str().unwrap_or("").contains("BOM"),
+        "给一句人话"
+    );
+}
+
+/// 没有 BOM 时如实说 false（`false` 和「不知道」是两件事）。
+#[tokio::test]
+async fn read_reports_no_bom_as_false() {
+    let (dir, scope) = setup();
+    std::fs::write(dir.path().join("n.txt"), b"alpha\n").unwrap();
+
+    let out = call(
+        &ReadTool::new(scope),
+        serde_json::json!({ "path": "n.txt" }),
+    )
+    .await;
+
+    assert_eq!(out["status"]["bom"], false);
+}
+
+/// ⭐⭐ `write` 必须是**原子写**，不能原地 `O_TRUNC`。
+///
+/// 判据：原子写走 `temp → rename`，**inode 一定会变**；
+/// 原地覆盖（`tokio::fs::write`）inode 不变。
+/// 这是能机械验证「不是 O_TRUNC」的唯一办法（中断行为测不出来）。
+///
+/// 弄坏它：把实现改回 `tokio::fs::write` ⇒ inode 不变 ⇒ 红。
+#[cfg(unix)]
+#[tokio::test]
+async fn write_replaces_file_atomically_not_truncating() {
+    use std::os::unix::fs::MetadataExt;
+
+    let (dir, scope) = setup();
+    let p = dir.path().join("a.txt");
+    std::fs::write(&p, "before\n").unwrap();
+    let ino_before = std::fs::metadata(&p).unwrap().ino();
+
+    let out = call(
+        &WriteTool::new(scope),
+        serde_json::json!({ "path": "a.txt", "content": "after\n" }),
+    )
+    .await;
+
+    assert!(out["error"].is_null(), "不该失败：{out}");
+    assert_eq!(std::fs::read_to_string(&p).unwrap(), "after\n");
+
+    let ino_after = std::fs::metadata(&p).unwrap().ino();
+    assert_ne!(
+        ino_before, ino_after,
+        "inode 没变 ⇒ 是原地 O_TRUNC 覆盖，中断会留下半截文件"
+    );
+}
+
+/// ⭐ 原子写不能把可执行位弄丢（新建的 temp 默认 644）。
+///
+/// 弄坏它：不把原 mode 应用给 temp ⇒ 755 变 644 ⇒ 红。
+#[cfg(unix)]
+#[tokio::test]
+async fn write_preserves_mode_bits() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (dir, scope) = setup();
+    let p = dir.path().join("run.sh");
+    std::fs::write(&p, "#!/bin/sh\necho hi\n").unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let out = call(
+        &WriteTool::new(scope),
+        serde_json::json!({ "path": "run.sh", "content": "#!/bin/sh\necho bye\n" }),
+    )
+    .await;
+
+    assert!(out["error"].is_null(), "不该失败：{out}");
+    let mode = std::fs::metadata(&p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o755, "可执行位被弄丢了");
+}
+
+/// 写失败（父目录只读）时：**原文件不能被毁**，且不留 temp。
+#[cfg(unix)]
+#[tokio::test]
+async fn write_failure_leaves_original_intact() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (dir, scope) = setup();
+    let ro = dir.path().join("ro");
+    std::fs::create_dir(&ro).unwrap();
+    let p = ro.join("keep.txt");
+    std::fs::write(&p, "original\n").unwrap();
+
+    // 目录设只读 ⇒ 创建 temp / rename 都会失败
+    std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+    let out = call(
+        &WriteTool::new(scope),
+        serde_json::json!({ "path": "ro/keep.txt", "content": "should not land\n" }),
+    )
+    .await;
+
+    // 还原权限，否则 tempdir 清理会失败
+    let _ = std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755));
+
+    assert_eq!(out["error"], "write_failed", "应该报写失败：{out}");
+    assert_eq!(
+        std::fs::read_to_string(&p).unwrap(),
+        "original\n",
+        "写失败时原文件必须完好"
+    );
+    let leftovers: Vec<String> = std::fs::read_dir(&ro)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .filter(|n| n.ends_with(".tmp"))
+        .collect();
+    assert!(leftovers.is_empty(), "留下了临时文件：{leftovers:?}");
+}
+
+/// ⭐ BOM 文件：agent 用**不带 BOM**的锚点（它看不见 BOM，自然也写不出来）必须能匹配，
+/// 且写回后 **BOM 要原样保留**。
+///
+/// ⚠️ 诚实说明这条测试守什么：它守的是**「BOM 没被弄丢/弄重」**，
+/// 不是「edit 有 BOM 剥离逻辑」—— 实测确认过 BOM 在文件最开头，
+/// 子串匹配本来就不受影响，剥不剥结果一样（所以实现里**故意**没做剥离）。
+///
+/// 弄坏它：写回时把 BOM 当普通内容处理掉（比如 `trim_start` 或用
+/// `from_utf8_lossy` 后重建）⇒ 文件变成无 BOM ⇒ 红。
+#[tokio::test]
+async fn edit_skips_but_preserves_bom() {
+    let (dir, scope) = setup();
+    let p = dir.path().join("b.txt");
+    // BOM + "alpha\nbeta\n"
+    std::fs::write(&p, b"\xef\xbb\xbfalpha\nbeta\n").unwrap();
+
+    // 锚点是第一行（也是 BOM 所在的那行），agent 写的是看不见 BOM 的版本
+    let out = call(
+        &EditTool::new(scope),
+        serde_json::json!({
+            "path": "b.txt",
+            "edits": [{ "old": "alpha", "new": "ALPHA" }]
+        }),
+    )
+    .await;
+
+    assert!(
+        out["error"].is_null(),
+        "agent 看不见 BOM，不该因此失配：{out}"
+    );
+    assert_eq!(
+        std::fs::read(&p).unwrap(),
+        b"\xef\xbb\xbfALPHA\nbeta\n",
+        "BOM 必须原样保留，否则会把文件编码搞坏"
+    );
+}
+
+/// ⚠️ Classic Mac 的 CR（`\r`）行尾：必须单独报，否则灾难性地被当成「一整行」。
+///
+/// `str::lines()` 只按 `\n` 切 —— CR 行尾的 10 行文件，read 会返回 1 行。
+/// agent 看到「totalLines: 1」会以为文件就一行，然后基于它做编辑。
+///
+/// 弄坏它：把 `"cr"` 分支去掉 ⇒ line_endings 变 "none" ⇒ 红。
+#[tokio::test]
+async fn read_reports_lone_cr_line_endings() {
+    let (dir, scope) = setup();
+    // Classic Mac 行尾：只有 \r，没有 \n
+    std::fs::write(dir.path().join("c.txt"), b"alpha\rbeta\rgamma\r").unwrap();
+
+    let out = call(
+        &ReadTool::new(scope),
+        serde_json::json!({ "path": "c.txt" }),
+    )
+    .await;
+
+    assert_eq!(out["status"]["lineEndings"], "cr", "必须报出来：{out}");
+    let note = out["notice"].as_str().unwrap_or("");
+    assert!(note.contains("CR"), "要说清是 CR 行尾，实际：{note:?}");
+    // 这条也是文档：确实只有 1 行 —— 别让 agent 以为是它读错了
+    assert_eq!(
+        out["totalLines"], 1,
+        "lines() 只按 \\n 切，CR 文件就是 1 行"
+    );
+}
