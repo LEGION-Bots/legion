@@ -110,7 +110,19 @@
 
   <div class="col">
     {#if message.kind === "user"}
-      <div class="bubble user">{message.text}</div>
+      <!-- ⚠️ user 消息**也必须走 markdown 渲染**（#98）。
+           这里原来是纯文本插值 `{message.text}`，2026-10-26 的 turn/iter 重构
+           （`652c649`）把 `9336a0b` 修好的渲染又退回成纯文本 ⇒
+           用户打的 `![名](路径)` 原样漏进气泡 = 「发附件给别人看」在 user 侧全坏。
+
+           ⚠️ 别用 `streaming={false}` 以外的写法：user 消息**没有流式态**
+           （`kind === "user"` 时 status 恒 done），不传 `streaming` 就走定稿渲染。
+           ⚠️ 也别在这里传 `class="body"` —— 那会把 Svelte 静态分析搞糊涂
+           （传给子组件的 class 它看不见，见 `.body` 那段注释），
+           间距/行高都由 `.md-body`（`lib/markdown/bubble.css`）承担。 -->
+      <div class="bubble user">
+        <MarkdownBody source={message.text} />
+      </div>
     {:else}
       <div class="turn">
         {#each visibleIters as it (it.index)}
