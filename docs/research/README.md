@@ -112,6 +112,7 @@ docs/research/
 | 2026-10-20 | `tech/` | [予物创作画布技术溯源](tech/2026-10-20-yuwu-canvas-trace.md) | **予物 = MIT 开源的「影策」`ddcat-ai/open-ai-canvas` 的白标实例，就是开源二创**（线上 bundle 逐字命中仓库源码）；Agent 内核是 **pi**，74 个内置 skill；**B站 updream 与影策零代码重合，是独立实现**（本文件第一版结论错误，已重写，错误分析保留在 §8） |
 | 2026-10-21 | `tech/` | [影策 open-ai-canvas —— AIGC 画布工作台的外部实现](tech/2026-10-21-aigc-canvas-workbench.md) | 已有 41 万行 Go+React 的「AI 内容工厂」，画布只是最薄前台；内核极简（节点 8 字段/18 类型/26 协议/线性快照×20），审批能力做过但没做成门禁，agent 写入代码齐全但 README 写「只读」 |
 | 2026-10-21 | `tech/` | [跨 webview 通道实测](tech/2026-10-21-cross-webview-channel-bench.md) | 同源多 `WebviewWindow` 之间 **BroadcastChannel 可用**，比过 Rust 转发快 2×（延迟）~7×（吞吐）；**20KB × 100 条时 Rust 通道全丢**，BC 仍 0.23ms/条 —— 印证根因是 `emit` 内部 eval 新生成的 JS 源码。⚠️ 跨源 iframe 那层未测 |
+| 2026-10-27 | `tech/` | [主流 agent 的 edit/patch 工具设计对比](tech/2026-10-27-agent-edit-tool-designs.md) | 全行业都在解「怎么让模型指准一个位置」：**字符串锚点派**（Claude Code/Pi/Anthropic API/Codex）vs **行号+哈希锚点派**（pi-hashline-edit）；两派共识 = **锚点唯一、多处就拒绝**、**对着同一快照校验 + 从后往前应用**；分歧 = 要不要容错（严格 vs Cline 4 层 / OpenCode 9 层 / pi-semantic-edit 10 层）。⚠️ **没有任何一家公布过真实仓库上的编辑成功率** |
 
 ## 7. 与 business.md 的关系（2026-10-19 拆分完成）
 

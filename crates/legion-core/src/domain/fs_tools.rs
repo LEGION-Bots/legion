@@ -40,9 +40,9 @@
 
 use super::agent::ToolDescriptor;
 
-/// 三个工具的声明。
+/// 四个工具的声明。
 pub fn tools() -> Vec<ToolDescriptor> {
-    vec![read(), write(), bash()]
+    vec![read(), edit(), write(), bash()]
 }
 
 fn read() -> ToolDescriptor {
@@ -54,7 +54,7 @@ fn read() -> ToolDescriptor {
 ## 什么时候用
 
 · 要看代码 / 配置 / 日志 / 文档 —— 任何「我需要知道文件里写了什么」的场合。
-· ⚠️ **要改文件就用 `write`**（或 `edit`），别用 `read` 读出全文再整体写回 ——
+· ⚠️ **要改文件就用 `edit`**（改几行）或 `write`（整文件重写），别用 `read` 读出全文再整体写回 ——
   那样中间别的进程改了文件，你会用陈旧的全文覆盖掉。
 
 ## 参数
@@ -111,6 +111,172 @@ fn read() -> ToolDescriptor {
     }
 }
 
+fn edit() -> ToolDescriptor {
+    ToolDescriptor {
+        name: "edit".to_string(),
+        description: Some(
+            r##"改文件的**几行**（找锚点 → 替换），不重写整个文件。
+
+## 什么时候用
+
+✅ 改已有文件的局部内容 —— 你只想改几行，文件其余部分应该原样不动。
+
+❌ 这些情况用别的工具：
+· 新建文件 → `write`
+· 你手上已经有**完整的新内容** / 改动超过文件一半 → `write`
+· 追加内容 → `bash` 的 `echo >>`（本工具**不做 append**）
+
+## ⭐ 为什么不用 `write` 整文件重写
+
+| | 改 1 行，在 500 行的文件里 |
+|---|---|
+| `write` | 你要把 500 行**全部重新输出一遍**（token 随文件大小线性增长） |
+| `edit` | 只输出**改动的那几行** |
+
+而且 `write` 是整文件覆盖：**少写一行 = 删掉一行**，中断还会留下半截文件。
+`edit` 只碰你指的那几行，其余字节原样保留（**包括 `\r\n` 行尾**）。
+
+## 参数
+
+· `path`（必填）：文件路径。**相对路径以你的家目录为基准**。
+· `edits`（必填，非空数组）：要做的替换，按数组顺序执行。
+
+```jsonc
+{
+  "path": "src/main.rs",
+  "edits": [
+    {"old": "fn main() {", "new": "fn main() -> Result<()> {"},
+    {"old": "    let x = 1;", "new": "    let x = 2;"}
+  ]
+}
+```
+
+每条 edit：
+
+| 字段 | 必填 | 说明 |
+|---|---|---|
+| `old` | ✅ | 要找到的原文，**必须逐字节精确**（空白、缩进、`\r` 都算）。**不能是空串** |
+| `new` | ✅ | 替换成什么（空串 = 删除这段） |
+| `all` | ⚠️ 与 `expect` 成对 | 允许多处命中并全部替换 |
+| `expect` | ⚠️ 与 `all` 成对 | 你**预期有几处** |
+
+## ⚠️ 匹配规则：`old` 必须**唯一命中**
+
+| 命中次数 | 行为 |
+|---|---|
+| 1 次 | ✅ 替换 |
+| 0 次 | ❌ 拒绝，返回 `closest`（文件里最像的那行 + 差在哪） |
+| ≥2 次 | ❌ 拒绝，返回**每一处的行号** |
+
+**为什么不多处都改**：`let x = 1;` 在文件里出现 5 次，你只想改 1 次，
+全改会直接改坏代码。**多处时把 `old` 写长一点**（带上上下几行），让它唯一。
+
+### 确实要批量改：`all` + `expect` 必须同时给
+
+```jsonc
+{"old": "unwrap()", "new": "expect(\"checked\")", "all": true, "expect": 3}
+```
+
+· `all: true` = 「我要全改」
+· `expect: 3` = 「我预期有 3 处」
+· **实际匹配数 ≠ 3 → 拒绝**，并报出实际出现的行号
+
+⚠️ **只写 `all` 不写 `expect` 会直接拒绝。**
+
+理由：光写 `all: true` 只声明了"要全改"，没声明"我以为有几处"。
+你以为是 2 处、实际有 7 处时，静默改 7 处 = **改对了地方、顺手多改别处**。
+`expect` 让工具**推翻你的预期**，而不是让你的预期悄悄通过。
+
+## 返回
+
+成功：
+
+```jsonc
+{
+  "path": "/abs/src/main.rs",        // 实际改的绝对路径
+  "diff": "@@ -41,3 +41,3 @@ ...",   // 改了什么（不用再 read 确认）
+
+  "status": {
+    "applied": 2,                     // 实际替换了多少次（all 会放大，必须看）
+    "edits": [{"index": 0, "matches": 1, "lines": [41]}],
+    "lines": {"from": 42, "to": 42},
+    "bytes": {"from": 1234, "to": 1238}
+  },
+
+  "changed": [{"field": "line 41", "from": "...", "to": "..."}]
+}
+```
+
+失败（**都带 `hint`，不要盲重试**）：
+
+| 情况 | `error` | 额外给你什么 |
+|---|---|---|
+| 找不到 | `no_match` | ⭐ `closest`：最像的那行 + 行号 + 差在哪 |
+| 多处命中 | `ambiguous` | 每一处的**行号** |
+| 两个 edit 改同一段 | `overlapping` | 冲突的两个 index |
+| `old` 是空串 | `empty_old` | — |
+| `old == new` | `no_change` | — |
+| `all` 没配 `expect` | `expect_required` | — |
+| `expect` 与实际不符 | `expect_mismatch` | 实际命中数 + 行号 |
+
+## ⚠️ 三条纪律
+
+1. **失败了先 `read` 一遍，照着 `closest` 抄原文。**
+   **不要为了凑匹配反复改锚点** —— 那是盲重试，越试越偏。
+2. **改完要验证**（编译 / 测试）。这个工具只保证「改在你指的那段上」，
+   **不保证改完代码是对的**。
+3. **`old` 里不要手打省略号或概括**（如 `// ... 这里 ...`）——
+   它逐字节匹配，概括的文本一定找不到。
+
+## 原子性
+
+一次调用里**所有 edit 先全部校验，任一条不合法则一个字都不写**；
+写入走 `temp → fsync → rename`，**中途被打断不会留下半截文件**。"##
+                .to_string(),
+        ),
+        input_schema: Some(serde_json::json!({
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "文件路径。相对路径以 agent 的家目录为基准。"
+                },
+                "edits": {
+                    "type": "array",
+                    "minItems": 1,
+                    "description": "要做的替换，按数组顺序应用。",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "old": {
+                                "type": "string",
+                                "minLength": 1,
+                                "description": "要找到的原文，必须逐字节精确且唯一命中（除非 all=true）。不能是空串。"
+                            },
+                            "new": {
+                                "type": "string",
+                                "description": "替换成什么。空串 = 删除这段。"
+                            },
+                            "all": {
+                                "type": "boolean",
+                                "description": "允许多处命中并全部替换。必须同时给 expect。"
+                            },
+                            "expect": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "description": "预期命中次数。与实际不符则整次调用拒绝。"
+                            }
+                        },
+                        "required": ["old", "new"]
+                    }
+                }
+            },
+            "required": ["path", "edits"]
+        })),
+        ui_resource: None,
+    }
+}
+
 fn write() -> ToolDescriptor {
     ToolDescriptor {
         name: "write".to_string(),
@@ -122,8 +288,9 @@ fn write() -> ToolDescriptor {
 · 新建文件。
 · 全文替换 —— 你手里有**完整的新内容**时。
 
-⚠️ **只想改几行就用 `bash` 的 `sed` / 或先 `read` 再精确替换** ——
+⚠️ **只想改几行就用 `edit`**（不用重写整个文件，也不会误删行）——
    `write` 是整文件覆盖，写少一行就是**删掉一行**。
+   （`bash` 的 `sed` 也能改，但正则转义和行尾处理更容易出错，优先用 `edit`。）
 
 ## ⚠️ 覆盖已存在的文件时，返回里会明确告诉你
 
