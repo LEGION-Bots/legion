@@ -1173,29 +1173,31 @@ async fn write_preserves_mode_bits() {
     assert_eq!(mode, 0o755, "可执行位被弄丢了");
 }
 
-/// 写失败（父目录只读）时：**原文件不能被毁**，且不留 temp。
+/// 写失败时：**原文件不能被毁**，且不留 temp。
+///
+/// ⚠️ 造「写失败」的方式有讲究 —— 这里**不能靠目录权限**。
+/// 我第一版把父目录设成 `0o555`，本地（普通用户）红、**CI（Docker 里是 root）绿**：
+/// root 无视权限位，照样能写进去 ⇒ 测试在 CI 上根本没验到东西。
+///
+/// ⇒ 改用**超长文件名**：`atomic_write` 的 temp 名是
+/// `.{原文件名}.edit-{pid}-{nonce}.tmp`，原文件名 240 字符时 temp 名必然超过
+/// 文件名长度上限（多数文件系统 255 字节）⇒ `File::create` 拿到 `ENAMETOOLONG`。
+/// 这条路**与权限和运行身份都无关**，任何环境都会失败。
+///
 #[cfg(unix)]
 #[tokio::test]
 async fn write_failure_leaves_original_intact() {
-    use std::os::unix::fs::PermissionsExt;
-
     let (dir, scope) = setup();
-    let ro = dir.path().join("ro");
-    std::fs::create_dir(&ro).unwrap();
-    let p = ro.join("keep.txt");
+    // 240 字符的文件名本身合法（< 255），但加前缀后缀后的 temp 名会超限
+    let long_name = format!("{}.txt", "a".repeat(236));
+    let p = dir.path().join(&long_name);
     std::fs::write(&p, "original\n").unwrap();
-
-    // 目录设只读 ⇒ 创建 temp / rename 都会失败
-    std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
 
     let out = call(
         &WriteTool::new(scope),
-        serde_json::json!({ "path": "ro/keep.txt", "content": "should not land\n" }),
+        serde_json::json!({ "path": long_name, "content": "should not land\n" }),
     )
     .await;
-
-    // 还原权限，否则 tempdir 清理会失败
-    let _ = std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755));
 
     assert_eq!(out["error"], "write_failed", "应该报写失败：{out}");
     assert_eq!(
@@ -1203,13 +1205,18 @@ async fn write_failure_leaves_original_intact() {
         "original\n",
         "写失败时原文件必须完好"
     );
-    let leftovers: Vec<String> = std::fs::read_dir(&ro)
-        .unwrap()
-        .filter_map(|e| e.ok())
-        .map(|e| e.file_name().to_string_lossy().to_string())
-        .filter(|n| n.ends_with(".tmp"))
-        .collect();
-    assert!(leftovers.is_empty(), "留下了临时文件：{leftovers:?}");
+
+    // ⚠️ 这里**故意不验「不留 temp」**。
+    //
+    //    我起初加了这条断言，然后做负向验证（把 `remove_file(&tmp)` 删掉），
+    //    结果**测试照样绿** —— 因为 ENAMETOOLONG 是在 `File::create` 阶段失败的，
+    //    那时 temp 根本没建出来，没有可清理的东西。
+    //
+    //    ⇒ 「不留 temp」在这个场景下是一条**永远成立的断言**，
+    //      而不可能失败的断言等于没有断言。删掉，别假装验过。
+    //
+    //    真正需要「清理 temp」的路径是「temp 建好了、后续失败」（比如 rename 失败），
+    //    那个用现有手段造不出来（rename 对同目录很少失败），暂时不硬凑。
 }
 
 /// ⭐ BOM 文件：agent 用**不带 BOM**的锚点（它看不见 BOM，自然也写不出来）必须能匹配，
