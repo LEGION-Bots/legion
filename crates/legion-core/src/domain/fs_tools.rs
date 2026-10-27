@@ -82,9 +82,31 @@ fn read() -> ToolDescriptor {
   "lines": 42,          // 这次读了几行
   "totalLines": 1200,   // 文件总行数
   "truncated": true,    // 是否还有没读的部分
-  "status": { "encoding": "utf-8" }
+
+  "status": {
+    "encoding": "utf-8",
+    "lineEndings": "crlf",   // "lf" / "crlf" / "mixed" / "none"
+    "bom": false,            // 文件开头有没有 UTF-8 BOM
+    "crlfLines": 2,          // 仅 mixed 时给：多少处 CRLF
+    "lfLines": 1             // 仅 mixed 时给：多少处 LF
+  },
+
+  "notice": "…"         // ⭐ 只在需要提醒时才出现（CRLF / mixed / BOM）
 }
 ```
+
+## ⭐ 注意 `notice` 和 `status.lineEndings`
+
+`content` 里的内容是**按行切好的**，所以 `\r\n` 的 `\r` 在里面看不见 ——
+这是正常的，你不用管。但如果 `notice` 出现了，**先读完再动手**：
+
+| notice 说 | 意思 | 你该怎么做 |
+|---|---|---|
+| CRLF | 文件用 `\r\n` 行尾 | 用 `edit` 时跨行锚点写 `\r\n`，**或者只取单行片段**（更稳） |
+| mixed | 混用两种行尾 | 尽量只取单行片段定位 |
+| BOM | 开头有 BOM | 不影响你，`edit` 照常写 |
+
+⚠️ **别忽略 notice 直接 `write` 回写** —— 那会把整个文件的行尾改掉。
 
 ⚠️ **超大文件不要硬读** —— 先看 `totalLines`，再决定读哪一段。"#
                 .to_string(),
@@ -298,6 +320,14 @@ fn write() -> ToolDescriptor {
 **你不会在不知情的情况下毁掉别人的文件**。
 
 如果返回里 `overwritten: true` 而且不是你预期的 —— 立刻停下来告诉用户。
+
+## 原子性
+
+写入是 `temp → fsync → rename`：**要么是新内容，要么还是旧内容，没有中间态**。
+中途被打断（超时 / 进程被杀）**不会**留下半截文件。
+
+⚠️ 代价：需要目标目录的**写权限**（要建临时文件）。
+所以「目录只读、但文件本身可写」这种情况会失败 —— 用 `bash` 加 `chmod` 处理。
 
 ## 参数
 

@@ -94,6 +94,59 @@ const READ_DEFAULT_LIMIT: usize = 2000;
 /// 二进制嗅探：开头这么多字节里有 `\0` 就当二进制。
 const BINARY_SNIFF_BYTES: usize = 8192;
 
+/// 文件里那些 **agent 眼睛看不见、但会决定精确匹配成败**的字节属性。
+///
+/// 为什么要单独检测：`read` 显示的是「按行切好的文本」，
+/// 而行尾（`\r\n` vs `\n`）和 BOM 在显示里**完全不可见**。
+/// agent 照着看不见的东西去写锚点，必然失败，而且**失败得毫无线索**。
+///
+/// ⇒ 判据：**能提前说的，别让它事后猜。**
+struct FileShape {
+    /// UTF-8 BOM 的长度（0 或 3）。BOM 会黏在第一行开头。
+    bom_len: usize,
+    /// `"lf"` / `"crlf"` / `"mixed"` / `"none"`（空文件或单行无换行）
+    line_endings: String,
+    crlf_lines: usize,
+    lf_lines: usize,
+}
+
+fn detect_shape(bytes: &[u8]) -> FileShape {
+    let bom_len = if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        3
+    } else {
+        0
+    };
+    let body = &bytes[bom_len..];
+
+    let crlf_lines = body.windows(2).filter(|w| w == b"\r\n").count();
+    let total_lf = body.iter().filter(|b| **b == b'\n').count();
+    let lf_lines = total_lf.saturating_sub(crlf_lines);
+    let total_cr = body.iter().filter(|b| **b == b'\r').count();
+    // 孤立的 `\r`（不带 `\n`）= Classic Mac 行尾。
+    // ⚠️ 这个必须单独判：`str::lines()` 只按 `\n` 切，
+    //    CR 行尾的文件会被当成**一整行**返回 —— 那才是灾难。
+    let lone_cr = total_cr.saturating_sub(crlf_lines);
+
+    let line_endings = if total_lf == 0 && lone_cr > 0 {
+        "cr"
+    } else if total_lf == 0 {
+        "none"
+    } else if lf_lines == 0 {
+        "crlf"
+    } else if crlf_lines == 0 {
+        "lf"
+    } else {
+        "mixed"
+    };
+
+    FileShape {
+        bom_len,
+        line_endings: line_endings.to_string(),
+        crlf_lines,
+        lf_lines,
+    }
+}
+
 pub struct ReadTool {
     scope: FsScope,
 }
@@ -183,7 +236,13 @@ impl Tool for ReadTool {
             .to_string());
         }
 
-        let text = String::from_utf8_lossy(&head);
+        let shape = detect_shape(&head);
+
+        // ⚠️ `lines()` 会把 `\r\n` 的 `\r` 吃掉 —— 这是**有意**的：
+        //    显示给 agent 看的内容应该是干净的行，不该带不可见字符。
+        //    但「文件实际用什么行尾」必须**另外说**（下面的 status + notice），
+        //    否则 agent 会以为行尾就是 `\n`，用它做锚点必然失败、回写必然改坏。
+        let text = String::from_utf8_lossy(&head[shape.bom_len..]);
         let all_lines: Vec<&str> = text.lines().collect();
         let total = all_lines.len();
 
@@ -207,22 +266,64 @@ impl Tool for ReadTool {
             .collect::<Vec<_>>()
             .join("\n");
 
-        Ok(json!({
+        // ── 把这些「看不见的属性」翻成人话 ──
+        // ⚠️ 不写这段的话，agent 永远不会去看 status 里的字段名。
+        let mut notes: Vec<String> = Vec::new();
+        match shape.line_endings.as_str() {
+            "crlf" => notes.push(
+                "这个文件用 CRLF（\\r\\n）行尾。用 edit 写跨行锚点时，换行要写成 \\r\\n；\
+                 或者只取同一行内的片段（更稳）。"
+                    .to_string(),
+            ),
+            "mixed" => notes.push(format!(
+                "这个文件混用了行尾：{} 处 CRLF、{} 处 LF。跨行锚点很容易对不上，\
+                 建议只取单行片段来定位。",
+                shape.crlf_lines, shape.lf_lines
+            )),
+            "cr" => notes.push(
+                "⚠️ 这个文件用的是 CR（\\r）行尾，很罕见。下面显示的内容会被挤成一行 —— \
+                 不是 read 坏了，是这种行尾只在 \\r 处换行。\
+                 建议先用 bash 的 `tr '\\r' '\\n'` 转换，再回来处理。"
+                    .to_string(),
+            ),
+            _ => {}
+        }
+        if shape.bom_len > 0 {
+            notes.push(
+                "文件开头有 UTF-8 BOM（已从下面显示的内容里剥掉，所以你看到的第一行是干净的）。\
+                 edit 不受影响：BOM 在文件最开头，不影响子串匹配，改完也会原样保留。"
+                    .to_string(),
+            );
+        }
+
+        let mut status = json!({
+            "offset": offset,
+            "limit": limit,
+            "encoding": "utf-8",
+            "bytes": head.len(),
+            // ⭐ 这三个字段是 #101 的核心：agent 光看 content 永远看不出行尾和 BOM
+            "lineEndings": shape.line_endings,
+            "bom": shape.bom_len > 0,
+        });
+        if shape.line_endings == "mixed" {
+            status["crlfLines"] = json!(shape.crlf_lines);
+            status["lfLines"] = json!(shape.lf_lines);
+        }
+
+        let mut out = json!({
             "path": abs.display().to_string(),
             "content": numbered,
             "lines": slice.len(),
             "totalLines": total,
             "truncated": end < total,
-            "status": {
-                "offset": offset,
-                "limit": limit,
-                "encoding": "utf-8",
-                "bytes": head.len()
-            },
+            "status": status,
             // 读操作没有 changed —— 给 `[]` 不省略（agent 不用猜「是没变还是没报」）
             "changed": []
-        })
-        .to_string())
+        });
+        if !notes.is_empty() {
+            out["notice"] = json!(notes.join("\n"));
+        }
+        Ok(out.to_string())
     }
 }
 
@@ -392,11 +493,38 @@ async fn atomic_write(path: &Path, data: &[u8], mode: Option<u32>) -> std::io::R
     }
 
     match tokio::fs::rename(&tmp, path).await {
-        Ok(()) => Ok(()),
+        Ok(()) => {
+            // ⚠️ 还要 fsync **父目录**，否则 rename 这个「目录项变更」可能只停在页缓存里
+            //    —— 断电后 rename 丢失，文件还是旧的（甚至看不见）。
+            //    这是 POSIX 上做原子替换的标准收尾，不是多余的保险。
+            //    （`sync_all` 只保证**文件内容**落盘，不保证目录项。）
+            sync_parent_dir(parent).await;
+            Ok(())
+        }
         Err(e) => {
             let _ = tokio::fs::remove_file(&tmp).await;
             Err(e)
         }
+    }
+}
+
+/// 把「目录项变更」（rename / create / unlink）刷到盘上。
+///
+/// Unix：`open(dir)` + `fsync(fd)`。目录 fd 上可以 fsync（Linux/macOS 都支持）。
+/// Windows：没有「fsync 目录」这个概念，这里不做（MoveFileEx 自带持久化语义）。
+async fn sync_parent_dir(dir: &Path) {
+    #[cfg(unix)]
+    {
+        // std 没有「打开目录拿 fd 并 fsync」的稳定 API，用 OpenOptions + sync_all
+        // ⚠️ 打不开（比如某些网络文件系统）就静默跳过 —— 不该因为收尾失败而报写失败，
+        //    那样 agent 会以为文件没写进去。
+        if let Ok(f) = std::fs::File::open(dir) {
+            let _ = f.sync_all();
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
     }
 }
 
@@ -469,7 +597,14 @@ impl Tool for EditTool {
                 "二进制文件不要用 edit 改。",
             ));
         }
-        let content = match String::from_utf8(bytes) {
+        // ⚠️ 关于 BOM：这里**不做剥离**，而且不需要。
+        //
+        //    实测确认过：BOM 只在文件最开头，`"alpha"` 这种子串照样能匹配上（BOM 在前面）。
+        //    剥离与不剥离在可观察行为上没有差异 —— 那就别为了「看起来严谨」多写
+        //    一段回填逻辑，回填本身才是新的 bug 面。
+        //
+        //    （`read` 那边剥了 BOM，是因为它要显示内容；这里是字节级替换，两回事。）
+        let content = match std::str::from_utf8(&bytes) {
             Ok(s) => s,
             Err(_) => {
                 return Ok(err_envelope(
@@ -554,7 +689,7 @@ impl Tool for EditTool {
                     "hint": "照着 closest 里的原文抄，不要凭记忆重猜。改不动就先 read 一遍。",
                     "changed": [],
                 });
-                if let Some((line, text, sim)) = closest_line(&content, spec.old) {
+                if let Some((line, text, sim)) = closest_line(content, spec.old) {
                     let mut c = json!({
                         "line": line,
                         "text": text,
@@ -590,7 +725,7 @@ impl Tool for EditTool {
                         ),
                         "expected": exp,
                         "found": positions.len(),
-                        "lines": positions.iter().map(|p| line_of(&content, *p)).collect::<Vec<_>>(),
+                        "lines": positions.iter().map(|p| line_of(content, *p)).collect::<Vec<_>>(),
                         "hint": "要么把 expect 改成实际数（确认这些地方都该改），要么把 old 写长让它唯一。",
                         "changed": [],
                     })
@@ -605,7 +740,7 @@ impl Tool for EditTool {
                         spec.index, positions.len()
                     ),
                     "found": positions.len(),
-                    "lines": positions.iter().map(|p| line_of(&content, *p)).collect::<Vec<_>>(),
+                    "lines": positions.iter().map(|p| line_of(content, *p)).collect::<Vec<_>>(),
                     "hint": "把 old 写长一点（带上上下几行）让它唯一；确实要全改就加 all: true 和 expect: N。",
                     "changed": [],
                 })
@@ -623,7 +758,7 @@ impl Tool for EditTool {
             summaries.push(json!({
                 "index": spec.index,
                 "matches": positions.len(),
-                "lines": positions.iter().map(|p| line_of(&content, *p)).collect::<Vec<_>>(),
+                "lines": positions.iter().map(|p| line_of(content, *p)).collect::<Vec<_>>(),
             }));
         }
 
@@ -636,7 +771,7 @@ impl Tool for EditTool {
                     "error": "overlapping",
                     "message": format!(
                         "第 {} 条和第 {} 条 edit 改到了同一段文本（行 {} 附近）",
-                        w[0].edit_index, w[1].edit_index, line_of(&content, w[0].start)
+                        w[0].edit_index, w[1].edit_index, line_of(content, w[0].start)
                     ),
                     "hint": "把这两条合并成一条，或者让它们的 old 不重叠。",
                     "changed": [],
@@ -646,7 +781,7 @@ impl Tool for EditTool {
         }
 
         // ── 生成新内容 + diff（仍然不碰磁盘）──
-        let new_content = splice(&content, &hits);
+        let new_content = splice(content, &hits);
 
         let mut diff = String::new();
         for spec in &specs {
@@ -654,7 +789,7 @@ impl Tool for EditTool {
             let old_lines = spec.old.lines().count().max(1);
             let new_lines = spec.new.lines().count().max(1);
             for h in &mine {
-                let ln = line_of(&content, h.start);
+                let ln = line_of(content, h.start);
                 diff.push_str(&format!("@@ -{ln},{old_lines} +{ln},{new_lines} @@\n"));
                 for l in spec.old.lines() {
                     diff.push_str(&format!("-{l}\n"));
@@ -707,7 +842,7 @@ impl Tool for EditTool {
                 },
             },
             "changed": hits.iter().map(|h| json!({
-                "field": format!("line {}", line_of(&content, h.start)),
+                "field": format!("line {}", line_of(content, h.start)),
                 "from": content[h.start..h.end],
                 "to": h.repl,
             })).collect::<Vec<_>>(),
@@ -777,11 +912,23 @@ impl Tool for WriteTool {
             }
         }
 
-        if let Err(e) = tokio::fs::write(&abs, content.as_bytes()).await {
+        // ⚠️ 必须原子写。`tokio::fs::write` 是 `O_TRUNC` 原地覆盖 ——
+        //    中途被打断（超时 / abort / 进程被杀）文件就剩半截，
+        //    而且**原内容在 truncate 那一刻已经没了**，救不回来。
+        //    原子写走 temp → fsync → rename：要么是全新的，要么还是全旧的。
+        #[cfg(unix)]
+        let mode = {
+            use std::os::unix::fs::PermissionsExt;
+            before.as_ref().map(|m| m.permissions().mode())
+        };
+        #[cfg(not(unix))]
+        let mode: Option<u32> = None;
+
+        if let Err(e) = atomic_write(&abs, content.as_bytes(), mode).await {
             return Ok(err_envelope(
                 "write_failed",
                 &format!("写不进去：{e}"),
-                "可能是权限问题，或者磁盘满了。",
+                "原文件没有被修改。可能是权限问题，或者磁盘满了。",
             ));
         }
 
