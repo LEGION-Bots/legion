@@ -493,11 +493,38 @@ async fn atomic_write(path: &Path, data: &[u8], mode: Option<u32>) -> std::io::R
     }
 
     match tokio::fs::rename(&tmp, path).await {
-        Ok(()) => Ok(()),
+        Ok(()) => {
+            // ⚠️ 还要 fsync **父目录**，否则 rename 这个「目录项变更」可能只停在页缓存里
+            //    —— 断电后 rename 丢失，文件还是旧的（甚至看不见）。
+            //    这是 POSIX 上做原子替换的标准收尾，不是多余的保险。
+            //    （`sync_all` 只保证**文件内容**落盘，不保证目录项。）
+            sync_parent_dir(parent).await;
+            Ok(())
+        }
         Err(e) => {
             let _ = tokio::fs::remove_file(&tmp).await;
             Err(e)
         }
+    }
+}
+
+/// 把「目录项变更」（rename / create / unlink）刷到盘上。
+///
+/// Unix：`open(dir)` + `fsync(fd)`。目录 fd 上可以 fsync（Linux/macOS 都支持）。
+/// Windows：没有「fsync 目录」这个概念，这里不做（MoveFileEx 自带持久化语义）。
+async fn sync_parent_dir(dir: &Path) {
+    #[cfg(unix)]
+    {
+        // std 没有「打开目录拿 fd 并 fsync」的稳定 API，用 OpenOptions + sync_all
+        // ⚠️ 打不开（比如某些网络文件系统）就静默跳过 —— 不该因为收尾失败而报写失败，
+        //    那样 agent 会以为文件没写进去。
+        if let Ok(f) = std::fs::File::open(dir) {
+            let _ = f.sync_all();
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
     }
 }
 
