@@ -26,6 +26,7 @@ pub mod chat_adapter;
 pub mod chat_log_hook;
 pub mod fs_tools;
 pub mod host;
+pub mod tool_audit;
 pub mod tools;
 
 pub use account::FakeAccount;

@@ -241,6 +241,15 @@ pub fn assemble_agent(
     llm: Arc<dyn LlmClient>,
     system_prompt: impl Into<String>,
     memory: Arc<GnmMemory>,
+    // ⭐ 事件出口（工具审计 / 工具卡片都靠它）。
+    //
+    // ⚠️⚠️ **这条参数是 2026-10-27 补的，之前没有** —— 于是
+    // 「用 `assemble_agent` 建的 agent 收不到任何工具事件」，
+    // 工具审计在那种路径下**静默失效**（不报错、就是查不到数据）。
+    //
+    // 跟 `with_tools` 是同一个坑：**只装一条路径 = 用哪条路建 agent
+    // 悄悄决定它有什么能力**。不想收事件就传 `NullSink`，但必须显式。
+    events: Arc<dyn ides_core::event::EventSink>,
     // ⭐ 这个 agent 的**家**（`read`/`write` 的基准 + `bash` 的 cwd）
     workspace: std::path::PathBuf,
     // ⭐ 聊天记录落盘目标（`None` = 不落盘，测试用）
@@ -249,6 +258,7 @@ pub fn assemble_agent(
     let agent = install_chat_log(
         Agent::new(llm, system_prompt)
             .with_memory(memory.clone())
+            .with_event_sink(events)
             // ⚠️ 两条装配路径都要装 —— 只装一条会让「用哪条路径建的 agent」
             //    悄悄决定它有没有工具（`tests/assembly.rs` 的哨兵测试守这个类问题）。
             //    ⚠️ 聊天记录 hook 同理：两条路径都走 `install_chat_log`。

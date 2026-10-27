@@ -547,6 +547,23 @@ impl AgentHost for IdesAgentHost {
         //    一旦 `Arc::new(agent)` 之后就再也装不上了。
         let emitter = Arc::new(Emitter::new(spec.id.clone(), sink));
 
+        // ⭐ 工具审计：包一层 sink 装饰器（把 ToolStart/ToolComplete 落库）。
+        //
+        // ⚠️ 只包 `EventSink`，不包 `ScopedDeltaSink` —— 审计只关心工具事件，
+        //    逐字增量照旧走 `emitter`（多包一层会让每个 delta 都过一道，
+        //    没有收益）。
+        //
+        // ⚠️ 下游仍然是 `emitter` —— 装饰器**必须原样转发**，
+        //    否则前端看不到工具卡片了。
+        let event_sink: Arc<dyn ides_core::event::EventSink> = match &self.chat_log_db {
+            Some(db) => Arc::new(crate::tool_audit::ToolAuditSink::new(
+                emitter.clone(),
+                db.clone(),
+                spec.id.clone(),
+            )),
+            None => emitter.clone(),
+        };
+
         // ── ④ 组装（含流式）──
         //
         // ⚠️ 这里传的是 **chat_llm**（对话专用）。
@@ -556,8 +573,8 @@ impl AgentHost for IdesAgentHost {
             chat_llm,
             system_prompt_for(spec),
             memory,
-            emitter.clone(),
-            emitter.clone(),
+            emitter.clone(), // delta（逐字）不过审计
+            event_sink,      // 事件过审计
             spec.workspace.clone(),
             // ⭐ 聊天记录落盘（生产路径靠它；`None` 时 hook 不装）
             self.chat_log_db.as_ref().map(|db| ChatLogTarget {

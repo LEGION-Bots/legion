@@ -89,7 +89,14 @@ async fn hooks_are_hot_swappable_without_clobbering_memory() {
     // ⭐ 同样只验 hook 装配，不验磁盘 ⇒ 内存存储。
     let memory = open_memory_in_ram(fake_llm());
 
-    let assembled = assemble_agent(fake_llm(), "测试用 system prompt", memory, tmp_ws(), None);
+    let assembled = assemble_agent(
+        fake_llm(),
+        "测试用 system prompt",
+        memory,
+        Arc::new(ides_core::event::NullSink),
+        tmp_ws(),
+        None,
+    );
 
     // ① with_memory 装进去的 hook 在
     let names_before = assembled.agent.hooks().names();
@@ -175,7 +182,14 @@ impl ides_core::agent::ScopedDeltaSink for NoopDelta {
 async fn agent_ships_with_tool_output_spill_enabled() {
     // ① 非流式装配路径
     let memory = open_memory_in_ram(fake_llm());
-    let plain = assemble_agent(fake_llm(), "测试用 system prompt", memory, tmp_ws(), None);
+    let plain = assemble_agent(
+        fake_llm(),
+        "测试用 system prompt",
+        memory,
+        Arc::new(ides_core::event::NullSink),
+        tmp_ws(),
+        None,
+    );
     assert!(
         plain.agent.tool_output().is_some(),
         "`assemble_agent` 造出来的 agent 没有落盘器！\
@@ -233,7 +247,14 @@ async fn real_llm_end_to_end_writes_memory() {
     let dir = tempfile::tempdir().unwrap();
     let db = memory_db_path(dir.path());
     let memory = open_memory(&db, chat.clone()).unwrap();
-    let assembled = assemble_agent(chat, "你是一个简洁的助手。", memory.clone(), tmp_ws(), None);
+    let assembled = assemble_agent(
+        chat,
+        "你是一个简洁的助手。",
+        memory.clone(),
+        Arc::new(ides_core::event::NullSink),
+        tmp_ws(),
+        None,
+    );
     let rt = legion_ides::spawn_runtime(&assembled);
 
     // 灌一句「值得被记住」的话

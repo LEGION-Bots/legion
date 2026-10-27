@@ -44,14 +44,17 @@
 //! `v1` 一次建好两张表。将来加字段走 `v2`（`ALTER`），**不跳版**。
 
 use super::db::{Db, DbError};
-use super::domain::chat::{ChatMessage, ChatRole, ChatTurn, ChatTurnBrief, ChatTurnEnd};
+use super::domain::chat::{
+    ChatMessage, ChatRole, ChatTurn, ChatTurnBrief, ChatTurnEnd, ToolCallRecord,
+};
 use rusqlite::{params, OptionalExtension, Row};
+use serde::{Deserialize, Serialize};
 
 /// 模块名 —— 也是迁移账本的键。
 pub const MODULE: &str = "chat";
 
 /// ⚠️ **加迁移就必须改这里** —— 它跟 [`MIGRATIONS`] 的最后一项是同一个数。
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 /// 列表页摘要最多留多少**字符**（不是字节）。
 ///
@@ -120,7 +123,90 @@ CREATE TABLE IF NOT EXISTS chat_message (
 );
 ";
 
-const MIGRATIONS: &[(i64, &str)] = &[(1, V1)];
+/// v2：工具调用流水（**审计日志**，不是聊天记录的一部分）。
+///
+/// ## 为什么单独一张表（不塞进 `chat_message.tool_calls`）
+///
+/// `chat_message.tool_calls` 是**模型的请求**（JSON 数组，模型视角）。
+/// 它**没有** `ok` / `elapsed_ms` —— 那两个值只在事件流里
+/// （`ToolComplete`），而 `TurnEnd` hook 拿到的 `TurnCtx` **根本没有工具信息**。
+///
+/// ⇒ 审计的正确数据源是**事件流**，不是 TurnEnd 快照。
+///
+/// | | `chat_message.tool_calls` | `chat_tool_call` |
+/// |---|---|---|
+/// | 来源 | `TurnCtx.own_messages()` | `ToolStart` + `ToolComplete` 事件 |
+/// | 时机 | TurnEnd（一次性） | **实时**（工具一跑完就写） |
+/// | 有 `ok` / 耗时 | ❌ | ✅ |
+/// | 轮次崩了 | **整轮丢** | **还在** |
+/// | 用途 | 回放上下文 / 渲染 | **审计**（agent 干过什么） |
+///
+/// ⚠️ `name` / `arguments` 两边都有 —— 这是**有意的冗余**，
+/// 但它们**同一个写入语义、不能两处独立改**：
+/// 一个是「模型说要调什么」，一个是「实际调了什么」。
+///
+/// ## ⚠️ 为什么用 `(agent_id, turn_id, call_id)` 而不是外键 `turn_seq`
+///
+/// 工具事件在**轮次中间**到达，而 `chat_turn.seq` 要 TurnEnd 才生成 ——
+/// 那时候还不存在，没法当外键。
+///
+/// **这反而是好事**：轮次崩了/被中断，工具记录**照样在**，
+/// 而那正是审计最需要看的场景（"它挂之前干了什么"）。
+///
+/// ## ⚠️ `ok` 三态，不是两态
+///
+/// | `ok` | 含义 |
+/// |---|---|
+/// | `NULL` | 请求了，**但没收到结果**（崩了 / 被中断 / 还在跑） |
+/// | `0` | 跑了，**失败** |
+/// | `1` | 跑了，成功 |
+///
+/// 把 `NULL` 和 `0` 混起来就分不清「失败了」和「不知道」——
+/// 而这俩对审计的意义完全相反。
+///
+/// ## ⚠️ `arguments` 存原始 JSON，不解析
+///
+/// 判据同 `chat_message`：**解析是不可逆的加工**。
+/// 代价是「操作了哪个文件」要自己写 `json_extract(arguments, '$.path')`，
+/// 而且**每个工具的参数形状不一样**（`read` 是 path、`bash` 是 cmd）。
+///
+/// ⭐ 接受这个代价：event log 是**给技术人看的诚实记录**，不是人类友好视图。
+/// 不做「统一目标字段」——那会给每个工具加一层必填约定，改动面大得多。
+const V2: &str = "
+CREATE TABLE IF NOT EXISTS chat_tool_call (
+    -- ⚠️ 没有外键到 chat_turn：工具事件在轮次**中间**到，那时 turn 还没写。
+    --    主键三元组就是这个约束的替代品。
+    agent_id    TEXT    NOT NULL,
+    turn_id     TEXT    NOT NULL,
+    call_id     TEXT    NOT NULL,
+    -- 第几次迭代（事件给的，1-based）
+    iter        INTEGER NOT NULL,
+    name        TEXT    NOT NULL,
+    -- 原始 JSON 参数（不解析、不美化、不截断）
+    arguments   TEXT    NOT NULL,
+    -- ⚠️ NULL = 没收到 ToolComplete（不是失败，是不知道）三态见模块文档
+    ok          INTEGER,
+    elapsed_ms  INTEGER,
+    -- 短原因：超时 / 被中断 / 未知工具 ……
+    detail      TEXT,
+    -- 结果多大（全文在 chat_message 里，这里只存大小给审计扫一眼）
+    result_size INTEGER,
+    -- ⚠️ sink 落盘时补记 —— 事件本身**没有**时间戳。
+    --    sink 是唯一知道「现在」的地方，所以这不算第二份事实源。
+    started_at  TEXT    NOT NULL,
+    PRIMARY KEY (agent_id, turn_id, call_id)
+);
+
+-- 审计主查询①：某个 agent 按工具统计
+CREATE INDEX IF NOT EXISTS idx_chat_tool_agent_name
+    ON chat_tool_call(agent_id, name);
+
+-- 审计主查询②：某段时间干了什么 / 失败清单
+CREATE INDEX IF NOT EXISTS idx_chat_tool_agent_time
+    ON chat_tool_call(agent_id, started_at DESC);
+";
+
+const MIGRATIONS: &[(i64, &str)] = &[(1, V1), (2, V2)];
 
 /// 建表（幂等，每次启动都可以无条件调）。
 pub fn migrate(db: &Db) -> Result<(), DbError> {
@@ -417,15 +503,207 @@ fn to_json_or_null<T: serde::Serialize>(v: &[T]) -> Result<Option<String>, DbErr
         .map_err(|e| DbError::Sqlite(rusqlite::Error::ToSqlConversionFailure(Box::new(e))))
 }
 
+// ─────────────── 工具调用流水（审计） ───────────────
+
+/// 记一次工具**开始执行**（`ok` 留 `NULL`）。
+///
+/// # ⚠️ 为什么是「开始」就写，不是「等结果一起写」
+///
+/// 如果只等到 `ToolComplete` 才写，那**崩掉/被强杀的那次调用永远没有记录** ——
+/// 而那恰恰是审计最需要看的：「它挂之前干了什么」。
+///
+/// 代价：成功的调用会写两次（INSERT + UPDATE），比一次写完慢一点。
+/// 判据：**宁可多写一次，不可漏掉崩的那次。**
+///
+/// # 幂等
+///
+/// 同一个 `(agent_id, turn_id, call_id)` 重复 start ⇒ `INSERT OR IGNORE`，
+/// **不覆盖已有记录**（既成事实不该被后来的写改动）。
+pub fn record_tool_start(db: &Db, rec: &ToolCallRecord) -> Result<(), DbError> {
+    db.with(|conn| {
+        conn.execute(
+            "INSERT OR IGNORE INTO chat_tool_call
+                 (agent_id, turn_id, call_id, iter, name, arguments, ok, started_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7)",
+            params![
+                rec.agent_id,
+                rec.turn_id,
+                rec.call_id,
+                rec.iter,
+                rec.name,
+                rec.arguments,
+                rec.started_at,
+            ],
+        )?;
+        Ok(())
+    })
+}
+
+/// 记一次工具**执行结果**（填 `ok` / 耗时 / 明细）。
+///
+/// # 返回值
+///
+/// `true` = 更新到了一行；`false` = **没有对应的 start 记录**。
+///
+/// ⚠️ `false` 不该被静默吞掉 —— 那说明 start 那次写入失败了（库坏了？），
+/// 调用方应当记一条日志。这里**不抛错**，因为丢一条审计不该让整轮出错。
+/// 一次工具调用的**结果**（喂给 [`record_tool_complete`]）。
+///
+/// ⚠️ 收成结构体不是为了好看 —— 8 个位置参数太容易传错。
+/// `agent_id` / `turn_id` / `call_id` 三个邻参都是 `&str`，
+/// **传反了编译不报错、数据静默写错行**（clippy 的 `too_many_arguments` 也是这个意思）。
+#[derive(Debug, Clone)]
+pub struct ToolCallOutcome<'a> {
+    pub agent_id: &'a str,
+    pub turn_id: &'a str,
+    pub call_id: &'a str,
+    pub ok: bool,
+    pub elapsed_ms: i64,
+    pub detail: &'a str,
+    pub result_size: i64,
+}
+
+pub fn record_tool_complete(db: &Db, out: &ToolCallOutcome) -> Result<bool, DbError> {
+    db.with(|conn| {
+        let n = conn.execute(
+            "UPDATE chat_tool_call
+                SET ok = ?4, elapsed_ms = ?5, detail = ?6, result_size = ?7
+              WHERE agent_id = ?1 AND turn_id = ?2 AND call_id = ?3",
+            params![
+                out.agent_id,
+                out.turn_id,
+                out.call_id,
+                out.ok,
+                out.elapsed_ms,
+                out.detail,
+                out.result_size
+            ],
+        )?;
+        Ok(n > 0)
+    })
+}
+
+/// 列某个 agent 的工具调用流水（**新的在前**）。
+///
+/// # 参数
+///
+/// - `name`：只看某个工具（`None` = 全部）
+/// - `only_failed`：只看失败 / 没结果的
+/// - `limit`：`None` 用 [`DEFAULT_PAGE_SIZE`]
+///
+/// # ⚠️ `only_failed` 的语义
+///
+/// 包括 **`ok IS NULL`**（请求了没结果）—— 从审计角度那也是「不正常」，
+/// 和 `ok = 0` 一样需要被看见。
+pub fn list_tool_calls(
+    db: &Db,
+    agent_id: &str,
+    name: Option<&str>,
+    only_failed: bool,
+    limit: Option<usize>,
+) -> Result<Vec<ToolCallRecord>, DbError> {
+    let limit = limit.filter(|n| *n > 0).unwrap_or(DEFAULT_PAGE_SIZE);
+
+    db.with(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT agent_id, turn_id, call_id, iter, name, arguments,
+                    ok, elapsed_ms, detail, result_size, started_at
+               FROM chat_tool_call
+              WHERE agent_id = ?1
+                AND (?2 IS NULL OR name = ?2)
+                AND (?3 = 0 OR ok IS NULL OR ok = 0)
+              ORDER BY started_at DESC, turn_id DESC, iter DESC
+              LIMIT ?4",
+        )?;
+
+        let rows = stmt
+            .query_map(
+                params![agent_id, name, only_failed as i64, limit as i64],
+                |r| {
+                    let ok: Option<i64> = r.get("ok")?;
+                    Ok(ToolCallRecord {
+                        agent_id: r.get("agent_id")?,
+                        turn_id: r.get("turn_id")?,
+                        call_id: r.get("call_id")?,
+                        iter: r.get::<_, i64>("iter")? as u32,
+                        name: r.get("name")?,
+                        arguments: r.get("arguments")?,
+                        // ⚠️ 三态：NULL 保持 None，不是 false
+                        ok: ok.map(|v| v != 0),
+                        elapsed_ms: r.get("elapsed_ms")?,
+                        detail: r.get("detail")?,
+                        result_size: r.get("result_size")?,
+                        started_at: r.get("started_at")?,
+                    })
+                },
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    })
+}
+
+/// 按工具分组统计（审计最常看的那张表）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolStat {
+    pub name: String,
+    /// 一共调用多少次
+    pub calls: i64,
+    /// 成功几次
+    pub ok: i64,
+    /// 失败几次（`ok = 0`）
+    pub failed: i64,
+    /// **没有结果**几次（`ok IS NULL` —— 崩了/被中断）
+    pub unknown: i64,
+    /// 平均耗时（只算有结果的）
+    pub avg_ms: Option<i64>,
+}
+
+/// 某个 agent 按工具分组统计。
+pub fn tool_stats(db: &Db, agent_id: &str) -> Result<Vec<ToolStat>, DbError> {
+    db.with(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT name,
+                    COUNT(*)                              AS calls,
+                    SUM(CASE WHEN ok = 1 THEN 1 ELSE 0 END) AS ok,
+                    SUM(CASE WHEN ok = 0 THEN 1 ELSE 0 END) AS failed,
+                    SUM(CASE WHEN ok IS NULL THEN 1 ELSE 0 END) AS unknown,
+                    CAST(AVG(elapsed_ms) AS INTEGER)      AS avg_ms
+               FROM chat_tool_call
+              WHERE agent_id = ?1
+              GROUP BY name
+              ORDER BY calls DESC, name ASC",
+        )?;
+        let rows = stmt
+            .query_map([agent_id], |r| {
+                Ok(ToolStat {
+                    name: r.get("name")?,
+                    calls: r.get("calls")?,
+                    ok: r.get("ok")?,
+                    failed: r.get("failed")?,
+                    unknown: r.get("unknown")?,
+                    avg_ms: r.get("avg_ms")?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    })
+}
+
 /// 删掉某个 agent 的全部聊天记录，返回删掉的轮数。
 ///
 /// ⚠️ **这是用户的动作，不是卸载/自动清理的副作用**（AGENTS.md：
 /// 用户数据是用户资产）。目前没有任何地方自动调它。
 pub fn delete_agent_history(db: &Db, agent_id: &str) -> Result<usize, DbError> {
     db.with(|conn| {
+        // ⚠️ 工具流水**没有外键**（工具事件在轮次中间到，那时 turn 还不存在），
+        //    所以 CASCADE 不会帮我们删，必须显式删。**顺序不能反**：
+        //    先删流水再删轮次（虽然没外键，但先删子数据更符合直觉，
+        //    也让「删一半崩了」停在「多留数据」而不是「多删数据」）。
+        conn.execute("DELETE FROM chat_tool_call WHERE agent_id = ?1", [agent_id])?;
         // 消息靠 CASCADE 跟着走（外键已 ON）
-        let n = conn.execute("DELETE FROM chat_turn WHERE agent_id = ?1", [agent_id])?;
-        Ok(n)
+        let turns = conn.execute("DELETE FROM chat_turn WHERE agent_id = ?1", [agent_id])?;
+        // 返回轮数（工具条数不混进返回值 —— 调用方问的是「删了几轮」）
+        Ok(turns)
     })
 }
 
@@ -748,6 +1026,332 @@ mod tests {
         assert!(get_turn(&db, "t1#1").unwrap().unwrap().messages[0]
             .parts
             .is_empty());
+    }
+
+    // ─────────── 工具调用流水（审计） ───────────
+
+    fn tool_rec(call_id: &str, name: &str) -> ToolCallRecord {
+        ToolCallRecord {
+            agent_id: "t1".into(),
+            turn_id: "t1#1".into(),
+            call_id: call_id.into(),
+            iter: 1,
+            name: name.into(),
+            arguments: r#"{"path":"/etc/a.rs"}"#.into(),
+            ok: None,
+            elapsed_ms: None,
+            detail: None,
+            result_size: None,
+            started_at: "2026-10-27T12:00:01Z".into(),
+        }
+    }
+
+    /// ⭐⭐⭐ **核心**：start 一写就有记录，`ok` 是 NULL（不是 false）。
+    ///
+    /// 这守的是「崩了/被强杀的那次调用也必须留下痕迹」——
+    /// 如果只等 complete 才写，崩溃场景就永远没记录，而那正是审计最要看的。
+    #[test]
+    fn tool_start_is_recorded_before_result_arrives() {
+        let db = fresh();
+        record_tool_start(&db, &tool_rec("c1", "read")).unwrap();
+
+        let got = list_tool_calls(&db, "t1", None, false, None).unwrap();
+        assert_eq!(got.len(), 1, "start 就该有一条记录");
+        assert_eq!(
+            got[0].ok, None,
+            "还没结果 ⇒ ok 必须是 None。存成 false 就把「不知道」说成「失败」了"
+        );
+        assert_eq!(got[0].elapsed_ms, None);
+    }
+
+    /// complete 把结果填进去（不新增行）。
+    #[test]
+    fn tool_complete_fills_the_same_row() {
+        let db = fresh();
+        record_tool_start(&db, &tool_rec("c1", "read")).unwrap();
+
+        let hit = record_tool_complete(
+            &db,
+            &ToolCallOutcome {
+                agent_id: "t1",
+                turn_id: "t1#1",
+                call_id: "c1",
+                ok: true,
+                elapsed_ms: 42,
+                detail: "",
+                result_size: 1024,
+            },
+        )
+        .unwrap();
+        assert!(hit, "应当更新到已有的那一行");
+
+        let got = list_tool_calls(&db, "t1", None, false, None).unwrap();
+        assert_eq!(
+            got.len(),
+            1,
+            "**不能变成两行**（complete 是 UPDATE 不是 INSERT）"
+        );
+        assert_eq!(got[0].ok, Some(true));
+        assert_eq!(got[0].elapsed_ms, Some(42));
+        assert_eq!(got[0].result_size, Some(1024));
+    }
+
+    /// ⚠️ 没有 start 就 complete ⇒ 返回 false（让调用方记日志），**不抛错**。
+    #[test]
+    fn complete_without_start_reports_missing() {
+        let db = fresh();
+        let hit = record_tool_complete(
+            &db,
+            &ToolCallOutcome {
+                agent_id: "t1",
+                turn_id: "t1#1",
+                call_id: "nope",
+                ok: true,
+                elapsed_ms: 1,
+                detail: "",
+                result_size: 0,
+            },
+        )
+        .unwrap();
+        assert!(!hit, "应当如实说「没更新到」");
+        assert_eq!(
+            list_tool_calls(&db, "t1", None, false, None).unwrap().len(),
+            0
+        );
+    }
+
+    /// ⚠️ 三态必须能区分：NULL（不知道）/ 0（失败）/ 1（成功）。
+    #[test]
+    fn ok_three_states_are_distinguishable() {
+        let db = fresh();
+        // c1: 成功
+        record_tool_start(&db, &tool_rec("c1", "read")).unwrap();
+        record_tool_complete(
+            &db,
+            &ToolCallOutcome {
+                agent_id: "t1",
+                turn_id: "t1#1",
+                call_id: "c1",
+                ok: true,
+                elapsed_ms: 5,
+                detail: "",
+                result_size: 10,
+            },
+        )
+        .unwrap();
+        // c2: 失败
+        record_tool_start(&db, &tool_rec("c2", "read")).unwrap();
+        record_tool_complete(
+            &db,
+            &ToolCallOutcome {
+                agent_id: "t1",
+                turn_id: "t1#1",
+                call_id: "c2",
+                ok: false,
+                elapsed_ms: 7,
+                detail: "权限不足",
+                result_size: 0,
+            },
+        )
+        .unwrap();
+        // c3: 只有 start（崩了）
+        record_tool_start(&db, &tool_rec("c3", "bash")).unwrap();
+
+        let got = list_tool_calls(&db, "t1", None, false, None).unwrap();
+        let by = |id: &str| got.iter().find(|r| r.call_id == id).unwrap();
+
+        assert_eq!(by("c1").ok, Some(true));
+        assert_eq!(by("c2").ok, Some(false));
+        assert_eq!(by("c2").detail.as_deref(), Some("权限不足"));
+        assert_eq!(by("c3").ok, None, "没结果 ≠ 失败");
+    }
+
+    /// start 重复写不覆盖既有事实。
+    #[test]
+    fn duplicate_start_does_not_overwrite() {
+        let db = fresh();
+        record_tool_start(&db, &tool_rec("c1", "read")).unwrap();
+        record_tool_complete(
+            &db,
+            &ToolCallOutcome {
+                agent_id: "t1",
+                turn_id: "t1#1",
+                call_id: "c1",
+                ok: true,
+                elapsed_ms: 9,
+                detail: "",
+                result_size: 1,
+            },
+        )
+        .unwrap();
+
+        // 模拟重放/重试：再来一次 start
+        record_tool_start(&db, &tool_rec("c1", "read")).unwrap();
+
+        let got = list_tool_calls(&db, "t1", None, false, None).unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].ok, Some(true), "既成事实不该被后来的 start 抹掉");
+        assert_eq!(got[0].elapsed_ms, Some(9));
+    }
+
+    /// only_failed 包括「没结果」（ok IS NULL），不只是 ok=0。
+    #[test]
+    fn only_failed_includes_unknown() {
+        let db = fresh();
+        record_tool_start(&db, &tool_rec("ok1", "read")).unwrap();
+        record_tool_complete(
+            &db,
+            &ToolCallOutcome {
+                agent_id: "t1",
+                turn_id: "t1#1",
+                call_id: "ok1",
+                ok: true,
+                elapsed_ms: 1,
+                detail: "",
+                result_size: 1,
+            },
+        )
+        .unwrap();
+
+        record_tool_start(&db, &tool_rec("bad1", "read")).unwrap();
+        record_tool_complete(
+            &db,
+            &ToolCallOutcome {
+                agent_id: "t1",
+                turn_id: "t1#1",
+                call_id: "bad1",
+                ok: false,
+                elapsed_ms: 2,
+                detail: "err",
+                result_size: 0,
+            },
+        )
+        .unwrap();
+
+        record_tool_start(&db, &tool_rec("ghost", "bash")).unwrap();
+
+        let got = list_tool_calls(&db, "t1", None, true, None).unwrap();
+        let ids: Vec<&str> = got.iter().map(|r| r.call_id.as_str()).collect();
+        assert!(ids.contains(&"bad1"), "失败的要进来");
+        assert!(
+            ids.contains(&"ghost"),
+            "没结果（崩溃）的也要进来 —— 审计角度那也是异常"
+        );
+        assert!(!ids.contains(&"ok1"), "成功的不该进来");
+    }
+
+    /// 按工具名过滤。
+    #[test]
+    fn filter_by_tool_name() {
+        let db = fresh();
+        record_tool_start(&db, &tool_rec("c1", "read")).unwrap();
+        record_tool_start(&db, &tool_rec("c2", "bash")).unwrap();
+
+        let got = list_tool_calls(&db, "t1", Some("read"), false, None).unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].name, "read");
+    }
+
+    /// 统计：成功/失败/不知道要分开数。
+    #[test]
+    fn stats_separate_unknown_from_failed() {
+        let db = fresh();
+        // read: 1 成功
+        record_tool_start(&db, &tool_rec("r1", "read")).unwrap();
+        record_tool_complete(
+            &db,
+            &ToolCallOutcome {
+                agent_id: "t1",
+                turn_id: "t1#1",
+                call_id: "r1",
+                ok: true,
+                elapsed_ms: 10,
+                detail: "",
+                result_size: 1,
+            },
+        )
+        .unwrap();
+
+        // bash: 1 失败 + 1 没结果
+        record_tool_start(&db, &tool_rec("b1", "bash")).unwrap();
+        record_tool_complete(
+            &db,
+            &ToolCallOutcome {
+                agent_id: "t1",
+                turn_id: "t1#1",
+                call_id: "b1",
+                ok: false,
+                elapsed_ms: 20,
+                detail: "timeout",
+                result_size: 0,
+            },
+        )
+        .unwrap();
+        record_tool_start(&db, &tool_rec("b2", "bash")).unwrap();
+
+        let stats = tool_stats(&db, "t1").unwrap();
+        let bash = stats.iter().find(|s| s.name == "bash").unwrap();
+        assert_eq!(bash.calls, 2);
+        assert_eq!(bash.failed, 1);
+        assert_eq!(
+            bash.unknown, 1,
+            "没结果要单独数 —— 和 failed 混起来就分不清「失败」和「不知道」"
+        );
+        assert_eq!(bash.ok, 0);
+
+        let read = stats.iter().find(|s| s.name == "read").unwrap();
+        assert_eq!(read.calls, 1);
+        assert_eq!(read.ok, 1);
+        assert_eq!(read.avg_ms, Some(10));
+    }
+
+    /// 删历史要**连工具流水一起删**（没外键，CASCADE 不会帮忙）。
+    #[test]
+    fn delete_history_also_clears_tool_calls() {
+        let db = fresh();
+        append_turn(&db, &turn("t1#1", "t1", "2026-10-27T12:00:00Z")).unwrap();
+        record_tool_start(&db, &tool_rec("c1", "read")).unwrap();
+
+        delete_agent_history(&db, "t1").unwrap();
+
+        assert_eq!(
+            list_tool_calls(&db, "t1", None, false, None).unwrap().len(),
+            0,
+            "工具流水必须跟着删 —— 它没有外键，不显式删就会变成永久孤儿"
+        );
+    }
+
+    #[test]
+    fn tool_calls_are_scoped_to_agent() {
+        let db = fresh();
+        record_tool_start(&db, &tool_rec("c1", "read")).unwrap();
+        let mut other = tool_rec("c2", "read");
+        other.agent_id = "t2".into();
+        record_tool_start(&db, &other).unwrap();
+
+        assert_eq!(
+            list_tool_calls(&db, "t1", None, false, None).unwrap().len(),
+            1
+        );
+        assert_eq!(
+            list_tool_calls(&db, "t2", None, false, None).unwrap().len(),
+            1
+        );
+        assert_eq!(
+            list_tool_calls(&db, "t3", None, false, None).unwrap().len(),
+            0
+        );
+    }
+
+    /// 同一个 turn 里两个不同 call_id 是两行（同名工具并发）。
+    #[test]
+    fn same_tool_same_turn_different_calls_are_two_rows() {
+        let db = fresh();
+        record_tool_start(&db, &tool_rec("c1", "read")).unwrap();
+        record_tool_start(&db, &tool_rec("c2", "read")).unwrap();
+
+        let got = list_tool_calls(&db, "t1", None, false, None).unwrap();
+        assert_eq!(got.len(), 2, "call_id 才是配对键，name 不是");
     }
 
     #[test]

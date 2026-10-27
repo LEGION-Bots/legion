@@ -53,6 +53,7 @@ async fn a_real_turn_lands_in_chat_log() {
         fake_llm(),
         "你是一个简洁的助手。",
         memory,
+        Arc::new(ides_core::event::NullSink),
         tmp_ws(),
         // ⭐ 装上落盘（这就是生产路径的形状，只是库在内存里）
         Some(ChatLogTarget {
@@ -133,6 +134,7 @@ async fn failed_turn_stores_end_reason() {
         fake_llm_failing(),
         "测试",
         memory,
+        Arc::new(ides_core::event::NullSink),
         tmp_ws(),
         Some(ChatLogTarget {
             db: db.clone(),
@@ -177,7 +179,14 @@ async fn without_target_nothing_is_written() {
     let memory = open_memory(memory_db_path(dir.path()), fake_llm_failing()).unwrap();
 
     let db = chat_db();
-    let assembled = assemble_agent(fake_llm_failing(), "测试", memory, tmp_ws(), None);
+    let assembled = assemble_agent(
+        fake_llm_failing(),
+        "测试",
+        memory,
+        Arc::new(ides_core::event::NullSink),
+        tmp_ws(),
+        None,
+    );
 
     let rt = legion_ides::spawn_runtime(&assembled);
     rt.submit(Input::user("这句不该被存"));
@@ -205,6 +214,7 @@ async fn two_turns_are_two_rows() {
         fake_llm(),
         "测试",
         memory,
+        Arc::new(ides_core::event::NullSink),
         tmp_ws(),
         Some(ChatLogTarget {
             db: db.clone(),
@@ -257,6 +267,7 @@ async fn injected_history_is_not_stored_again() {
         fake_llm(),
         "测试",
         memory,
+        Arc::new(ides_core::event::NullSink),
         tmp_ws(),
         Some(ChatLogTarget {
             db: db.clone(),

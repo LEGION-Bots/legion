@@ -269,6 +269,57 @@ pub struct ChatTurnBrief {
     pub message_count: usize,
 }
 
+/// 一次工具调用的**执行结果**（审计用）。
+///
+/// ⚠️ 三态 `ok`：`None` = 请求了但没拿到结果（崩了/被中断），
+/// `Some(false)` = 跑了但失败，`Some(true)` = 成功。
+///
+/// **把 `None` 和 `Some(false)` 混起来就分不清「失败了」和「不知道」** ——
+/// 而这两件事对审计的意义完全相反。
+///
+/// ## ⚠️⚠️ `ok = true` **不等于「业务操作成功」**
+///
+/// 上游的语义是 `ok: detail.is_none()`，而 `detail` 只在
+/// **工具返回 `Err`** 或 **被中断** 时才有值 ——
+/// 也就是说 **`ok` 回答的是「工具执行崩没崩」，不是「操作成没成」**。
+///
+/// 实例（2026-10-27 实测）：
+///
+/// ```text
+/// read {"path":"does-not-exist.txt"}
+///   → ok = true        （工具正常返回了，没崩）
+///   → arguments 正常
+///   → 但结果是 {"error":"not_found", ...}  ← 业务上失败
+/// ```
+///
+/// 这是**上游有意为之**：工具把业务错误包成信封 `Ok(...)` 返回，
+/// 让模型能看见错误并自己纠错；如果返回 `Err`，可能中断整轮。
+///
+/// ⇒ **审计界面想显示「操作失败」，不能只看 `ok`**，
+/// 还要看 `result_size` 和结果内容（或者给工具加结构化错误码）。
+/// 这条判据写在这里，是为了避免下一个看这张表的人被 `ok=true` 骗过去。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolCallRecord {
+    pub agent_id: String,
+    pub turn_id: String,
+    pub call_id: String,
+    /// 第几次迭代（1-based，事件给的）
+    pub iter: u32,
+    pub name: String,
+    /// 原始 JSON 参数（**不解析** —— 每个工具形状不同，`read` 是 `$.path`、
+    /// `bash` 是 `$.cmd`；要精确取自己写 `json_extract`）
+    pub arguments: String,
+    /// ⚠️ 三态，见上方说明
+    pub ok: Option<bool>,
+    pub elapsed_ms: Option<i64>,
+    /// 短原因（超时 / 被中断 / 未知工具）
+    pub detail: Option<String>,
+    /// 结果多大（**只存大小**，全文在 `chat_message` 里）
+    pub result_size: Option<i64>,
+    /// sink 落盘时补记 —— 事件本身没有时间戳
+    pub started_at: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
