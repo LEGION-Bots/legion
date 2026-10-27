@@ -162,7 +162,16 @@ pub struct AgentService {
 }
 
 impl AgentService {
-    pub fn new() -> Result<Self, String> {
+    /// # 参数
+    ///
+    /// `chat_log_db`：聊天记录落盘用哪个库。
+    ///
+    /// - `Some(db)` ⇒ 每个 agent 建的时候装上落盘 hook（**生产路径**）
+    /// - `None` ⇒ 不落盘。**只在两种情况下传 None**：
+    ///   库起不来（那 todo 也已经坏了），或者壳里的测试。
+    ///
+    /// ⚠️ 传 `None` 的后果是**静默丢历史** —— 所以调用方要清楚自己在做什么。
+    pub fn new(chat_log_db: Option<Arc<legion_core::db::Db>>) -> Result<Self, String> {
         // ⚠️⚠️ **开发期临时用 `FakeAccount`（读 `.env`）** —— 上线前必须换掉。
         //
         // 上游 `account.rs` 写得很清楚：
@@ -174,6 +183,16 @@ impl AgentService {
         //    TODO(上线前): 换成 `DgcAccount`，并让这里的 `FakeAccount` 编译不过。
         let account = Arc::new(legion_ides::FakeAccount::new());
         let host = IdesAgentHost::new(account).map_err(|e| format!("agent 适配器起不来：{e}"))?;
+        // ⭐ 同一个 Db 实例（不是新开连接）—— 见 `main.rs` 的 `TodoDb::arc()`。
+        let host = match chat_log_db {
+            Some(db) => host.with_chat_log(db),
+            None => {
+                // ⚠️ 不静默：库起不来时用户会看到「历史一直空的」，
+                //    这里留一条证据，排查时能对上。
+                eprintln!("[legion] 聊天记录不会落盘（持久化层不可用）");
+                host
+            }
+        };
         Ok(Self {
             host: Arc::new(host),
             created: Mutex::new(HashMap::new()),

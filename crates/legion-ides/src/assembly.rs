@@ -164,24 +164,70 @@ pub fn assemble_streaming(
     events: Arc<dyn ides_core::event::EventSink>,
     // ⭐ 这个 agent 的**家**（`read`/`write` 的基准 + `bash` 的 cwd）
     workspace: std::path::PathBuf,
+    // ⭐ 聊天记录落盘目标（`None` = 不落盘，测试用）
+    chat_log: Option<ChatLogTarget>,
 ) -> Assembled {
-    let agent = Agent::new(llm, system_prompt)
-        .with_memory(memory.clone())
-        // ⭐ `with_scoped_delta_sink`（不是 `with_delta_sink`）：
-        //   老接口只给文本，拿不到 turn_id/iter ⇒ 想标对就只能**再记一次状态**。
-        //   新接口直接给 `(turn_id, iter, text)`，不用猜。
-        .with_scoped_delta_sink(delta)
-        .with_event_sink(events)
-        // ⭐ 平台工具集（2026-10-26）：让 agent 真能调工具。
-        //    ⚠️ 之前 `with_tools` 全仓 0 命中 ⇒ `ToolCall`/`ToolResult` 事件
-        //    从来不发 ⇒ 时间线的工具块、多 iter 的圆点**一直没在真数据上验过**。
-        .with_tools(crate::tools::legion_toolset(crate::fs_tools::FsScope::new(
-            workspace.clone(),
-        )));
+    let agent = install_chat_log(
+        Agent::new(llm, system_prompt)
+            .with_memory(memory.clone())
+            // ⭐ `with_scoped_delta_sink`（不是 `with_delta_sink`）：
+            //   老接口只给文本，拿不到 turn_id/iter ⇒ 想标对就只能**再记一次状态**。
+            //   新接口直接给 `(turn_id, iter, text)`，不用猜。
+            .with_scoped_delta_sink(delta)
+            .with_event_sink(events)
+            // ⭐ 平台工具集（2026-10-26）：让 agent 真能调工具。
+            //    ⚠️ 之前 `with_tools` 全仓 0 命中 ⇒ `ToolCall`/`ToolResult` 事件
+            //    从来不发 ⇒ 时间线的工具块、多 iter 的圆点**一直没在真数据上验过**。
+            .with_tools(crate::tools::legion_toolset(crate::fs_tools::FsScope::new(
+                workspace.clone(),
+            ))),
+        chat_log,
+    );
     Assembled {
         agent: Arc::new(agent),
         memory,
     }
+}
+
+/// 聊天记录落盘的目标。
+///
+/// ⚠️ `agent_id` 必须**构造时**带上 —— `Hook::apply` 拿不到 agent 身份
+/// （`TurnCtx` 只有 turn_id）。
+pub struct ChatLogTarget {
+    pub db: Arc<legion_core::db::Db>,
+    pub agent_id: String,
+}
+
+/// 把聊天记录 hook 装到 agent 上（`None` ⇒ 原样返回）。
+///
+/// ## ⚠️ 为什么是**两个** hook
+///
+/// 需要「这一轮什么时候开始的」，只能在 `Stage::TurnStart` 记。
+/// 而 `Hook::stage()` 一次只返回一个值 ⇒ 注册两个实例，靠 `stage` 区分。
+///
+/// ⚠️ 两人的 `name()` 不同（`chat-log-start` / `chat-log-end`）——
+/// `Hooks::add` 是**按名字覆盖**的，同名会静默互相顶掉，
+/// 于是「开始时间」永远记不到而且**不报错**。
+/// `tests/chat_log_hook.rs` 有哨兵测试守这条。
+fn install_chat_log(agent: Agent, target: Option<ChatLogTarget>) -> Agent {
+    let Some(t) = target else { return agent };
+    let (start, end) = super::chat_log_hook::ChatLogHook::pair(t.db, t.agent_id);
+
+    // ⚠️⚠️ `Hooks::add` 返回 `Option<被顶掉的那个>`：**`None` = 装成功了**。
+    //    反直觉，我第一次写就把语义写反了（`.expect()` 直接 panic）。
+    //    既然它返回的是「被替换的旧 hook」，正好拿来做一次断言：
+    //    **顶掉了东西就是 bug**（说明名字撞了，比如两个都叫 chat-log）。
+    for hook in [Arc::new(start) as Arc<dyn ides_core::Hook>, Arc::new(end)] {
+        let hooked = hook.name().to_string();
+        if let Some(old) = agent.hooks().add(hook) {
+            panic!(
+                "装聊天记录 hook 时顶掉了同名的旧 hook（名字 = {hooked:?}，旧的是 {:?}）—— \
+                 两个 hook 名字撞了。这会静默丢功能，必须在名字上区分开。",
+                old.name()
+            );
+        }
+    }
+    agent
 }
 
 /// 组装一个带记忆的 agent。
@@ -197,14 +243,20 @@ pub fn assemble_agent(
     memory: Arc<GnmMemory>,
     // ⭐ 这个 agent 的**家**（`read`/`write` 的基准 + `bash` 的 cwd）
     workspace: std::path::PathBuf,
+    // ⭐ 聊天记录落盘目标（`None` = 不落盘，测试用）
+    chat_log: Option<ChatLogTarget>,
 ) -> Assembled {
-    let agent = Agent::new(llm, system_prompt)
-        .with_memory(memory.clone())
-        // ⚠️ 两条装配路径都要装 —— 只装一条会让「用哪条路径建的 agent」
-        //    悄悄决定它有没有工具（`tests/assembly.rs` 的哨兵测试守这个类问题）。
-        .with_tools(crate::tools::legion_toolset(crate::fs_tools::FsScope::new(
-            workspace.clone(),
-        )));
+    let agent = install_chat_log(
+        Agent::new(llm, system_prompt)
+            .with_memory(memory.clone())
+            // ⚠️ 两条装配路径都要装 —— 只装一条会让「用哪条路径建的 agent」
+            //    悄悄决定它有没有工具（`tests/assembly.rs` 的哨兵测试守这个类问题）。
+            //    ⚠️ 聊天记录 hook 同理：两条路径都走 `install_chat_log`。
+            .with_tools(crate::tools::legion_toolset(crate::fs_tools::FsScope::new(
+                workspace.clone(),
+            ))),
+        chat_log,
+    );
     Assembled {
         agent: Arc::new(agent),
         memory,

@@ -101,11 +101,46 @@ pub struct ChatToolCall {
     pub arguments: String,
 }
 
+/// 消息里的一个结构化片段（多模态）。
+///
+/// 对应 `ides_core::Part`，字段一一对应 —— **纯翻译**。
+///
+/// ## ⚠️ 为什么必须存（不能只存 `content`）
+///
+/// 上游 `Message` 有 `content`（文本视图）和 `parts`（结构化）**两个字段并存**：
+///
+/// ```text
+/// parts 为空   → 发纯文本          ← 99% 的消息
+/// parts 非空   → 发 Array(parts)   ← 带图的消息
+/// ```
+///
+/// `content` 只是**文本视图**，图片在 `parts` 里。
+/// 只存 `content` ⇒ **图片永久丢失**，而这是不可逆的
+/// （判据：写的时候别做不可逆的决定）。
+///
+/// ⚠️ 代价：`Image.url` 可能是 `data:` base64，一条消息几 MB。
+/// 存下来库会变大 —— 但**丢数据比库变大糟得多**，
+/// 而且删历史是用户随时能做的动作（不可逆的那一头不在我们手里）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ChatPart {
+    /// 一段文字（带图消息里文字也要作为数组元素发，所以有这个变体）
+    Text { text: String },
+    /// 一张图 —— URL 或 `data:` URL
+    Image { url: String },
+}
+
 /// 落盘的一条消息。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatMessage {
     pub role: ChatRole,
+    /// 文本视图（人读的 / 日志 / 提炼都用它）。
     pub content: String,
+    /// 结构化片段（多模态）。空 = 纯文本消息。
+    ///
+    /// ⚠️ **非空时以它为准**（上游语义：两者不一致时 `parts` 赢）。
+    #[serde(default)]
+    pub parts: Vec<ChatPart>,
     /// 思维链（thinking mode）。
     ///
     /// ⚠️ **`None` = 这轮没有思考**，不是「有但没存」。
@@ -270,6 +305,7 @@ mod tests {
                 ChatMessage {
                     role: ChatRole::User,
                     content: "改个 bug".into(),
+                    parts: vec![],
                     reasoning: None,
                     tool_calls: vec![],
                     tool_call_id: None,
@@ -277,6 +313,7 @@ mod tests {
                 ChatMessage {
                     role: ChatRole::Assistant,
                     content: "我看看".into(),
+                    parts: vec![],
                     reasoning: Some("要先读代码".into()),
                     tool_calls: vec![ChatToolCall {
                         id: "c1".into(),
@@ -288,6 +325,7 @@ mod tests {
                 ChatMessage {
                     role: ChatRole::Tool,
                     content: "fn main() {}".into(),
+                    parts: vec![],
                     reasoning: None,
                     tool_calls: vec![],
                     tool_call_id: Some("c1".into()),
@@ -295,6 +333,7 @@ mod tests {
                 ChatMessage {
                     role: ChatRole::Assistant,
                     content: "改好了".into(),
+                    parts: vec![],
                     reasoning: None,
                     tool_calls: vec![],
                     tool_call_id: None,

@@ -548,7 +548,9 @@ async fn read_mcp_ui_resource(
 /// ⚠️ 为什么不干脆用 `Option<Db>`：`Option` 的 `None` 读起来像"还没初始化"，
 /// 而这里是"初始化失败了，**原因**是这个"。带着原因，界面才能如实告诉用户。
 pub enum TodoDb {
-    Ready(Db),
+    /// ⚠️ 用 `Arc` 而不是裸 `Db`：**一个实例，模块共用**（v6 纪律①）。
+    /// 聊天记录落盘（agent 侧）要拿同一份 —— 再开一个连接就是两份事实源。
+    Ready(Arc<Db>),
     Broken(String),
 }
 
@@ -556,8 +558,19 @@ impl TodoDb {
     /// 拿 db；坏了就把**原因**抛给前端（而不是假装成空数据）。
     pub fn get(&self) -> Result<&Db, String> {
         match self {
-            Self::Ready(db) => Ok(db),
+            Self::Ready(db) => Ok(db.as_ref()),
             Self::Broken(e) => Err(format!("待办不可用：{e}")),
+        }
+    }
+
+    /// 拿 `Arc<Db>`（给需要 `'static` 持有者用，比如 agent 的落盘 hook）。
+    ///
+    /// ⚠️ 坏了的报错跟 [`Self::get`] **分开写**：这里不是「待办不可用」，
+    /// 是「持久化层不可用」—— 两句话对用户的意义不一样。
+    pub fn arc(&self) -> Result<Arc<Db>, String> {
+        match self {
+            Self::Ready(db) => Ok(db.clone()),
+            Self::Broken(e) => Err(format!("持久化层不可用：{e}")),
         }
     }
 }
@@ -572,6 +585,10 @@ fn init_db() -> Result<Db, String> {
         .map_err(|e| format!("打开数据库失败（{}）：{e}", roots.legion_db().display()))?;
 
     legion_core::todo::migrate(&db).map_err(|e| format!("todo 迁移失败：{e}"))?;
+    // ⭐ 聊天记录的表也在这里建 —— 同一个库、同一个实例（v6 纪律①）。
+    //    ⚠️ 忘了这行不会立刻报错：agent 一轮跑完后 `append_turn` 才炸，
+    //    而且错误被 catch 成一条日志 ⇒ 用户看到的是「历史一直空的」。
+    legion_core::chat_log::migrate(&db).map_err(|e| format!("chat 迁移失败：{e}"))?;
 
     Ok(db)
 }
@@ -593,7 +610,7 @@ fn main() {
 
     // ⭐ 持久化层：一个实例，模块共用（v6 纪律①）
     let db = match init_db() {
-        Ok(db) => TodoDb::Ready(db),
+        Ok(db) => TodoDb::Ready(Arc::new(db)),
         Err(e) => {
             eprintln!("[legion] 持久化层起不来：{e}");
             // ⭐ **不用内存库兜底** —— 那样 todo 命令会"成功返回空列表"，
@@ -609,7 +626,10 @@ fn main() {
     // ⚠️ 为什么不 panic：没有 API key 时整个 app 打不开，用户连 Todo 都用不了 ——
     //    代价太大。为什么不造个假服务：那会让前端「已投递」成功，实际啥也没发生，
     //    比明确报错危险得多（同一个理由见 `TodoDb::Broken` 那段注释）。
-    let agent_state = match agent_cmds::AgentService::new() {
+    // ⭐ 聊天记录落盘用**同一个库实例**（`db.arc()`）。
+    //    库坏了就不装 hook —— 但服务照起（跟上面「起不来不兜底、也不 panic」一致）。
+    let chat_log_db = db.arc().ok();
+    let agent_state = match agent_cmds::AgentService::new(chat_log_db) {
         Ok(svc) => agent_cmds::AgentState::Ready(Arc::new(svc)),
         Err(e) => {
             eprintln!("[legion] agent 服务起不来：{e}");

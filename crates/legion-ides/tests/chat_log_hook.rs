@@ -1,0 +1,302 @@
+//! **聊天记录落盘的端到端验收**。
+//!
+//! 判据：**别只验「hook 装上了」，要验「数据真落库了、内容对」**。
+//! 装上了但没写进去，跟没装是一样的 —— 只是更难发现。
+//!
+//! ⚠️ 这个文件里的测试**必须走真链路**：
+//! `spawn_runtime` → `submit` → LLM → `TurnEnd` hook → `chat_log::append_turn`。
+//! 不 mock hook、不直接调 `append_turn`（那样验的是存储层，不是接线）。
+
+use std::sync::Arc;
+
+use ides_core::{FakeLlm, Input};
+use legion_core::chat_log;
+use legion_core::db::Db;
+
+use legion_ides::{assemble_agent, memory_db_path, open_memory, ChatLogTarget};
+
+fn tmp_ws() -> std::path::PathBuf {
+    let d = std::env::temp_dir().join("legion-chatlog-test-ws");
+    std::fs::create_dir_all(&d).ok();
+    d
+}
+
+/// 空剧本的假 LLM —— 每次调用都失败（`end_reason = Failed`）。
+fn fake_llm_failing() -> Arc<FakeLlm> {
+    Arc::new(FakeLlm::new(vec![]))
+}
+
+/// 「说一句话就正常收尾」的假 LLM（不联网、不花钱）。
+fn fake_llm() -> Arc<FakeLlm> {
+    Arc::new(FakeLlm::new(vec![
+        ides_core::AssistantReply::text("收到"),
+        ides_core::AssistantReply::text("收到"),
+        ides_core::AssistantReply::text("收到"),
+        ides_core::AssistantReply::text("收到"),
+    ]))
+}
+
+fn chat_db() -> Arc<Db> {
+    let db = Arc::new(Db::open_in_memory().expect("开内存库"));
+    chat_log::migrate(&db).expect("建表");
+    db
+}
+
+/// ⭐⭐ 端到端：跑真一轮，验「库里有一轮对话，且内容对得上」。
+#[tokio::test]
+async fn a_real_turn_lands_in_chat_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let memory = open_memory(memory_db_path(dir.path()), fake_llm()).unwrap();
+
+    let db = chat_db();
+    let assembled = assemble_agent(
+        fake_llm(),
+        "你是一个简洁的助手。",
+        memory,
+        tmp_ws(),
+        // ⭐ 装上落盘（这就是生产路径的形状，只是库在内存里）
+        Some(ChatLogTarget {
+            db: db.clone(),
+            agent_id: "t1".into(),
+        }),
+    );
+
+    let rt = legion_ides::spawn_runtime(&assembled);
+    rt.submit(Input::user("你好呀"));
+
+    // 等这一轮跑完（FakeLlm 是空剧本，很快；但 TurnEnd hook 之后才落盘）
+    for _ in 0..100 {
+        if chat_log::count_turns(&db, "t1").unwrap() > 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+
+    // ── 断言 ①：真的落了一轮 ──
+    let n = chat_log::count_turns(&db, "t1").expect("数轮数");
+    assert_eq!(n, 1, "跑完一轮后，库里应当正好有 1 轮（实际 {n}）");
+
+    // ── 断言 ②：内容对得上 ──
+    let briefs = chat_log::list_turns(&db, "t1", None, None).unwrap();
+    let turn = chat_log::get_turn(&db, &briefs[0].id).unwrap().unwrap();
+
+    assert_eq!(turn.agent_id, "t1");
+    assert!(
+        turn.id.starts_with("t1#"),
+        "turn id 应当是 `{{agent_id}}#{{turn_id}}`（和前端 turnId 同构），实际 {:?}",
+        turn.id
+    );
+    assert_eq!(
+        turn.first_user_input(),
+        Some("你好呀"),
+        "用户那句话必须原样存下来"
+    );
+
+    // ── 断言 ③：`started_at` 不是空的、且是 ISO 格式 ──
+    assert!(
+        turn.started_at.ends_with('Z') && turn.started_at.contains('T'),
+        "started_at 应当是 UTC ISO8601，实际 {:?}",
+        turn.started_at
+    );
+
+    // ── 断言 ④：`end_reason` 正常收尾 = None（不是某个变体）──
+    assert_eq!(
+        turn.end_reason, None,
+        "正常说完不该有结束原因（Completed → None）"
+    );
+
+    // ── 断言 ⑤：elapsed_ms 留 None（前端才是唯一事实源）──
+    assert_eq!(
+        turn.elapsed_ms, None,
+        "适配器不该自己掐表（一个值两个事实源）"
+    );
+
+    rt.shutdown().await;
+}
+
+/// ⭐⭐ `end_reason` 真的接线通了（正向验证）。
+///
+/// 上游 `TurnCtx.end_reason` 是 2026-10-27 才加的（阿呆提的需求）。
+/// 这条测试的作用是：**如果上游哪天把这个字段又弄丢了，这里会红**。
+///
+/// 用空剧本的 FakeLlm ⇒ LLM 调用失败 ⇒ `TurnEndReason::Failed`
+/// ⇒ 落库时应当是 `Some(ChatTurnEnd::Failed)`，**不是 None**。
+#[tokio::test]
+async fn failed_turn_stores_end_reason() {
+    use legion_core::domain::chat::ChatTurnEnd;
+
+    let dir = tempfile::tempdir().unwrap();
+    let memory = open_memory(memory_db_path(dir.path()), fake_llm_failing()).unwrap();
+
+    let db = chat_db();
+    let assembled = assemble_agent(
+        fake_llm_failing(),
+        "测试",
+        memory,
+        tmp_ws(),
+        Some(ChatLogTarget {
+            db: db.clone(),
+            agent_id: "t1".into(),
+        }),
+    );
+
+    let rt = legion_ides::spawn_runtime(&assembled);
+    rt.submit(Input::user("这句会失败"));
+    for _ in 0..100 {
+        if chat_log::count_turns(&db, "t1").unwrap() > 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+
+    let briefs = chat_log::list_turns(&db, "t1", None, None).unwrap();
+    assert_eq!(
+        briefs.len(),
+        1,
+        "失败的一轮**也要存**（不然用户看到对话消失）"
+    );
+
+    let turn = chat_log::get_turn(&db, &briefs[0].id).unwrap().unwrap();
+    assert_eq!(
+        turn.end_reason,
+        Some(ChatTurnEnd::Failed),
+        "LLM 失败 ⇒ end_reason 必须是 Failed。\n\
+         如果是 None：说明 `ctx.end_reason` 没接上（上游字段丢了？）。"
+    );
+
+    rt.shutdown().await;
+}
+
+/// ⚠️⚠️ **哨兵**：不装 `ChatLogTarget` 时不该有任何写入。
+///
+/// 这条守的是反方向：如果哪天 hook 变成「无论如何都装」，
+/// 测试库会被污染、而且生产/测试的行为差异会消失。
+#[tokio::test]
+async fn without_target_nothing_is_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let memory = open_memory(memory_db_path(dir.path()), fake_llm_failing()).unwrap();
+
+    let db = chat_db();
+    let assembled = assemble_agent(fake_llm_failing(), "测试", memory, tmp_ws(), None);
+
+    let rt = legion_ides::spawn_runtime(&assembled);
+    rt.submit(Input::user("这句不该被存"));
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+
+    assert_eq!(
+        chat_log::count_turns(&db, "t1").unwrap(),
+        0,
+        "没给 ChatLogTarget 就不该落盘"
+    );
+
+    rt.shutdown().await;
+}
+
+/// ⭐ **多轮累积**：跑两轮，库里应该是 2 轮、且是分开的两条。
+///
+/// 守的是「幂等写错成覆盖」或「turn id 撞车」这类问题。
+#[tokio::test]
+async fn two_turns_are_two_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let memory = open_memory(memory_db_path(dir.path()), fake_llm()).unwrap();
+
+    let db = chat_db();
+    let assembled = assemble_agent(
+        fake_llm(),
+        "测试",
+        memory,
+        tmp_ws(),
+        Some(ChatLogTarget {
+            db: db.clone(),
+            agent_id: "t1".into(),
+        }),
+    );
+
+    let rt = legion_ides::spawn_runtime(&assembled);
+    rt.submit(Input::user("第一句"));
+    for _ in 0..100 {
+        if chat_log::count_turns(&db, "t1").unwrap() >= 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    rt.submit(Input::user("第二句"));
+    for _ in 0..100 {
+        if chat_log::count_turns(&db, "t1").unwrap() >= 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+
+    let n = chat_log::count_turns(&db, "t1").unwrap();
+    assert_eq!(n, 2, "两轮应当两条（实际 {n}）");
+
+    // 列表是新的在前
+    let briefs = chat_log::list_turns(&db, "t1", None, None).unwrap();
+    assert_eq!(briefs[0].preview, "第二句");
+    assert_eq!(briefs[1].preview, "第一句");
+
+    rt.shutdown().await;
+}
+
+/// ⚠️⚠️ **核心哨兵**：`own_messages()` 而不是 `messages`。
+///
+/// `TurnCtx.messages` 含从历史注入的消息。用错的话第二轮会把
+/// 「上一轮的注入 + 本轮」一起存进去 ⇒ **嵌套重复、每轮翻倍**
+/// （ides-core 实测 5 轮就到 32 条）。
+///
+/// 判据：**第 2 轮存下来的 user 消息只该有 1 条**（本轮那句），
+/// 不是 2 条（上轮 + 本轮）。
+#[tokio::test]
+async fn injected_history_is_not_stored_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let memory = open_memory(memory_db_path(dir.path()), fake_llm()).unwrap();
+
+    let db = chat_db();
+    let assembled = assemble_agent(
+        fake_llm(),
+        "测试",
+        memory,
+        tmp_ws(),
+        Some(ChatLogTarget {
+            db: db.clone(),
+            agent_id: "t1".into(),
+        }),
+    );
+
+    let rt = legion_ides::spawn_runtime(&assembled);
+
+    for (i, text) in ["第一句", "第二句", "第三句"].iter().enumerate() {
+        rt.submit(Input::user(*text));
+        for _ in 0..100 {
+            if chat_log::count_turns(&db, "t1").unwrap() > i {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }
+
+    let briefs = chat_log::list_turns(&db, "t1", None, None).unwrap();
+    assert_eq!(briefs.len(), 3, "三轮三条");
+
+    // 每一轮里的 user 消息**只能有一条**（就是本轮那句）
+    for b in &briefs {
+        let turn = chat_log::get_turn(&db, &b.id).unwrap().unwrap();
+        let user_count = turn.messages.iter().filter(|m| m.is_user()).count();
+        assert_eq!(
+            user_count, 1,
+            "轮 {} 里有 {user_count} 条 user 消息 —— \n\
+             说明用了 `ctx.messages`（含注入历史）而不是 `ctx.own_messages()`。\n\
+             后果：每轮把历史重存一遍，嵌套重复、越滚越大。",
+            b.id
+        );
+        // 而且那条必须**就是本轮**的话
+        assert_eq!(
+            turn.first_user_input(),
+            Some(b.preview.as_str()),
+            "存下来的 user 消息应当是本轮那句"
+        );
+    }
+
+    rt.shutdown().await;
+}

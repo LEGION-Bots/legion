@@ -92,7 +92,7 @@ use ides_core::AgentRuntime;
 use legion_core::domain::agent::{AgentEvent as LegionEvent, AgentSpec, HostError};
 use legion_core::{AgentEventSink, AgentHost};
 
-use crate::assembly::{assemble_streaming, memory_db_path, open_memory, LlmRole};
+use crate::assembly::{assemble_streaming, memory_db_path, open_memory, ChatLogTarget, LlmRole};
 
 /// 挂到 ides agent 上的**翻译官**（ides 事件 → legion 事件）。
 ///
@@ -262,6 +262,28 @@ impl ides_core::event::EventSink for Emitter {
                     },
                 });
             }
+            // ⚠️⚠️ **legion 目前还没接这条事件 —— 显式忽略，不是忘了**
+            //
+            // 上游语义（ides-core `event.rs`）：一个 turn 里用户输入可能并入**多次**，
+            // 这条事件说「这批输入将在 `iter` 这次迭代被看到」，发送时机在
+            // `IterStart { iter }` **之前**，两者 `iter` 同值。
+            //
+            // 上游为什么发它：没有它，前端画时间线只能**编** ——
+            // 用户 submit 时前端只能乐观追加到底部，但那时候它不知道
+            // 「这条会被当前 turn 吃掉，还是等 Done 后开新 turn」，也不知道落在哪个 iter 边界。
+            //
+            // ## 现在为什么可以忽略
+            //
+            // legion **还没有「迭代边界中途插嘴」这个功能** —— 一个 turn 只有一条输入，
+            // 而且一定是 turn 开头那条。这种情况下前端「submit 时追加到底部」的结果
+            // 和真实位置**一致**，不构成画错。
+            //
+            // ## ⚠️ 什么时候必须回来接
+            //
+            // **一旦 legion 支持中途插嘴（iter 级），这里必须实现**，
+            // 否则新消息会冒在用户那条消息**上方**，而且分不清「排队中」和「已送达」。
+            // 判据：`iterations > 1` 且期间有 submit 动作 ⇒ 必须靠这条事件定位。
+            E::UserInput { .. } => {}
             E::Done { turn_id, .. } => {
                 // ⚠️ **不转发 `text`** —— 它已经逐字经 `Delta` 流过了。
                 //    再发一遍全文 = 前端渲染两遍。
@@ -351,6 +373,13 @@ type LlmFactory =
 pub struct IdesAgentHost {
     rt: tokio::runtime::Runtime,
     agents: Mutex<HashMap<String, Entry>>,
+    /// 聊天记录落盘的库。
+    ///
+    /// ⚠️ `None` = 不落盘（测试路径默认如此）。
+    /// 生产由壳调 [`Self::with_chat_log`] 装进来 ——
+    /// 这样既不动现有构造函数签名，又不让「忘了装」变成静默丢历史：
+    /// `tests/chat_log_hook.rs` 有哨兵测试守生产路径。
+    chat_log_db: Option<Arc<legion_core::db::Db>>,
     /// 造 LLM client 的工厂。
     ///
     /// ⚠️ 凭据来源**不单独存字段**，它被这个工厂闭包捕获了 ——
@@ -415,8 +444,21 @@ impl IdesAgentHost {
         Ok(Self {
             rt,
             agents: Mutex::new(HashMap::new()),
+            // 默认不落盘；生产路径由壳显式调 `with_chat_log`
+            chat_log_db: None,
             llm_factory: Box::new(move |spec, role| factory(&*creds_for_factory, spec, role)),
         })
+    }
+
+    /// 装上「聊天记录落盘」—— 之后建的每个 agent 都会把每轮对话写进这个库。
+    ///
+    /// ⚠️ **必须在 `create` 之前调**。晚调不会追溯已有 agent（它们建的时候就定了）。
+    ///
+    /// ⚠️ 为什么不放进 `new()` 的参数：那会改所有构造点（含 10+ 处测试），
+    /// 而测试**本来就不该**写聊天记录。用 builder 让「要不要落盘」成为显式选择。
+    pub fn with_chat_log(mut self, db: Arc<legion_core::db::Db>) -> Self {
+        self.chat_log_db = Some(db);
+        self
     }
 
     /// 有没有别的 agent 已经占了这个 home？
@@ -517,6 +559,11 @@ impl AgentHost for IdesAgentHost {
             emitter.clone(),
             emitter.clone(),
             spec.workspace.clone(),
+            // ⭐ 聊天记录落盘（生产路径靠它；`None` 时 hook 不装）
+            self.chat_log_db.as_ref().map(|db| ChatLogTarget {
+                db: db.clone(),
+                agent_id: spec.id.clone(),
+            }),
         );
 
         // ── ⑤ 后台维护（记忆提炼 raw → REM）──

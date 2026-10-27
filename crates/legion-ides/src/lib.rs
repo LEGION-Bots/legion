@@ -23,6 +23,7 @@
 pub mod account;
 pub mod assembly;
 pub mod chat_adapter;
+pub mod chat_log_hook;
 pub mod fs_tools;
 pub mod host;
 pub mod tools;
@@ -30,7 +31,7 @@ pub mod tools;
 pub use account::FakeAccount;
 pub use assembly::{
     assemble_agent, assemble_streaming, memory_db_path, open_memory, open_memory_in_ram,
-    spawn_runtime, Assembled, LlmRole,
+    spawn_runtime, Assembled, ChatLogTarget, LlmRole,
 };
 pub use chat_adapter::ChatAdapter;
 pub use host::{system_prompt_for, system_prompt_for_test, IdesAgentHost};

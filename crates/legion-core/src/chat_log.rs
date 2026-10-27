@@ -109,6 +109,9 @@ CREATE TABLE IF NOT EXISTS chat_message (
     seq          INTEGER NOT NULL,
     role         TEXT    NOT NULL,
     content      TEXT    NOT NULL,
+    -- JSON 数组；NULL = 纯文本消息（99% 走这条）
+    -- ⚠️ 图片在 parts 里，content 只是文本视图。只存 content = 图片永久丢失。
+    parts        TEXT,
     reasoning    TEXT,
     -- JSON 数组；NULL = 没调工具
     tool_calls   TEXT,
@@ -153,8 +156,21 @@ struct TurnHead {
     error: Option<String>,
 }
 
+/// 库里的 JSON 列解析失败 —— 报错不吞（吞掉就是把「存坏了」伪装成「没这个数据」）。
+fn json_err(col: &str, detail: &str) -> rusqlite::Error {
+    rusqlite::Error::FromSqlConversionFailure(
+        0,
+        rusqlite::types::Type::Text,
+        Box::new(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("{col} 不是合法 JSON：{detail}"),
+        )),
+    )
+}
+
 fn row_to_message(r: &Row) -> rusqlite::Result<ChatMessage> {
     let role: String = r.get("role")?;
+    let parts: Option<String> = r.get("parts")?;
     let reasoning: Option<String> = r.get("reasoning")?;
     let tool_calls: Option<String> = r.get("tool_calls")?;
     let tool_call_id: Option<String> = r.get("tool_call_id")?;
@@ -172,6 +188,13 @@ fn row_to_message(r: &Row) -> rusqlite::Result<ChatMessage> {
             )
         })?,
         content: r.get("content")?,
+        // ⚠️ 解析失败**报错不吞** —— 静默变成空 vec 等于把「带图」伪装成「纯文本」
+        parts: match parts {
+            Some(json) => {
+                serde_json::from_str(&json).map_err(|e| json_err("parts", &e.to_string()))?
+            }
+            None => Vec::new(),
+        },
         reasoning,
         tool_calls: match tool_calls {
             // ⚠️ 解析失败**报错不吞**：工具参数是排查依据，静默变成空 vec
@@ -207,7 +230,7 @@ pub fn get_turn(db: &Db, id: &str) -> Result<Option<ChatTurn>, DbError> {
         let Some(head) = head else { return Ok(None) };
 
         let mut stmt = conn.prepare(
-            "SELECT role, content, reasoning, tool_calls, tool_call_id
+            "SELECT role, content, parts, reasoning, tool_calls, tool_call_id
              FROM chat_message WHERE turn_seq = ?1 ORDER BY seq ASC",
         )?;
         let messages = stmt
@@ -359,23 +382,19 @@ pub fn append_turn(db: &Db, turn: &ChatTurn) -> Result<i64, DbError> {
         {
             let mut stmt = tx.prepare(
                 "INSERT INTO chat_message
-                     (turn_seq, seq, role, content, reasoning, tool_calls, tool_call_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                     (turn_seq, seq, role, content, parts, reasoning, tool_calls, tool_call_id)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             )?;
             for (i, m) in turn.messages.iter().enumerate() {
                 // 空 vec 存 NULL（省空间，且读回来语义一样）
-                let tool_calls = if m.tool_calls.is_empty() {
-                    None
-                } else {
-                    Some(serde_json::to_string(&m.tool_calls).map_err(|e| {
-                        DbError::Sqlite(rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
-                    })?)
-                };
+                let parts = to_json_or_null(&m.parts)?;
+                let tool_calls = to_json_or_null(&m.tool_calls)?;
                 stmt.execute(params![
                     turn_seq,
                     i as i64,
                     m.role.as_str(),
                     m.content,
+                    parts,
                     m.reasoning,
                     tool_calls,
                     m.tool_call_id,
@@ -386,6 +405,16 @@ pub fn append_turn(db: &Db, turn: &ChatTurn) -> Result<i64, DbError> {
         tx.commit()?;
         Ok(turn_seq)
     })
+}
+
+/// 序列化成 JSON 列；空集合存 `NULL`（省空间，读回来语义一样）。
+fn to_json_or_null<T: serde::Serialize>(v: &[T]) -> Result<Option<String>, DbError> {
+    if v.is_empty() {
+        return Ok(None);
+    }
+    serde_json::to_string(v)
+        .map(Some)
+        .map_err(|e| DbError::Sqlite(rusqlite::Error::ToSqlConversionFailure(Box::new(e))))
 }
 
 /// 删掉某个 agent 的全部聊天记录，返回删掉的轮数。
@@ -423,6 +452,7 @@ mod tests {
         ChatMessage {
             role,
             content: content.into(),
+            parts: vec![],
             reasoning: None,
             tool_calls: vec![],
             tool_call_id: None,
@@ -462,6 +492,7 @@ mod tests {
             ChatMessage {
                 role: ChatRole::Assistant,
                 content: "我看看".into(),
+                parts: vec![],
                 reasoning: Some("需要先读文件".into()),
                 tool_calls: vec![ChatToolCall {
                     id: "c1".into(),
@@ -473,6 +504,7 @@ mod tests {
             ChatMessage {
                 role: ChatRole::Tool,
                 content: "fn main() {}".into(),
+                parts: vec![],
                 reasoning: None,
                 tool_calls: vec![],
                 tool_call_id: Some("c1".into()),
@@ -480,6 +512,7 @@ mod tests {
             ChatMessage {
                 role: ChatRole::Assistant,
                 content: "看完了".into(),
+                parts: vec![],
                 reasoning: None,
                 tool_calls: vec![],
                 tool_call_id: None,
@@ -660,6 +693,61 @@ mod tests {
             err.to_string().contains("hacker"),
             "应该报出那个不认识的角色，而不是静默降级：{err}"
         );
+    }
+
+    /// ⚠️ 图片在 `parts` 里，不在 `content` 里。
+    /// 只存 content 的话，用户的图**永久没了** —— 而这是不可逆的。
+    #[test]
+    fn multimodal_parts_survive_roundtrip() {
+        let db = fresh();
+        let mut t = turn("t1#1", "t1", "2026-10-27T12:00:00Z");
+        t.messages = vec![ChatMessage {
+            role: ChatRole::User,
+            // 文本视图（人读的那份）
+            content: "看看这张图".into(),
+            // 真身在这里
+            parts: vec![
+                crate::domain::chat::ChatPart::Text {
+                    text: "看看这张图".into(),
+                },
+                crate::domain::chat::ChatPart::Image {
+                    url: "data:image/png;base64,iVBORw0KGgo=".into(),
+                },
+            ],
+            reasoning: None,
+            tool_calls: vec![],
+            tool_call_id: None,
+        }];
+        append_turn(&db, &t).unwrap();
+
+        let got = get_turn(&db, "t1#1").unwrap().unwrap();
+        assert_eq!(
+            got.messages[0].parts, t.messages[0].parts,
+            "图片必须原样存回来 —— 否则就是永久丢失"
+        );
+    }
+
+    /// 纯文本消息的 parts 存 NULL、读回空 vec（语义一样，但省空间）。
+    #[test]
+    fn empty_parts_are_stored_as_null() {
+        let db = fresh();
+        append_turn(&db, &turn("t1#1", "t1", "2026-10-27T12:00:00Z")).unwrap();
+
+        let raw: Option<String> = db
+            .with(|c| {
+                // ⚠️ 不能只按 `seq = 0` 查 —— 主键是 `(turn_seq, seq)`，
+                //    seq 在不同轮里会重复。按 PK 全序取第一条才是确定的。
+                Ok(c.query_row(
+                    "SELECT parts FROM chat_message ORDER BY turn_seq, seq LIMIT 1",
+                    [],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(raw, None, "空 vec 应该存 NULL");
+        assert!(get_turn(&db, "t1#1").unwrap().unwrap().messages[0]
+            .parts
+            .is_empty());
     }
 
     #[test]
