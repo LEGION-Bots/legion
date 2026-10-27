@@ -2,11 +2,12 @@ import { MINIMAL_PDF, MOCK_DOC_ANNOTATIONS } from "../document/fixtures";
 import { todoMockHandlers } from "../todo/mock";
 import type {
   Agent,
-  ChatMessage,
   DiscoveredAgent,
   McpServerConfig,
   McpServerView,
+  StoredTurn,
   ToolDescriptor,
+  TurnBrief,
 } from "./contract";
 import type {
   CommandArgs,
@@ -162,9 +163,25 @@ export const mockHandlers: MockHandlers = {
   //
   //    ⇒ 快通道看起来「有历史」而慢通道「没历史」**不是 bug**，
   //      但**别拿快通道的观感去判断真环境** —— 这正是「mock 会掩盖真实现」那条。
-  agentGetMessages: async ({ agentId }) => {
+  agentGetMessages: async ({ agentId, beforeSeq, limit }) => {
     await maybeDelay();
-    return mockMessages[agentId] ?? [];
+    const all = (mockTurns[agentId] ?? [])
+      // 新的在前（跟真实现 `list_turns` 一致）
+      .slice()
+      .sort((a, b) => b.cursor - a.cursor)
+      .filter((t) => beforeSeq === undefined || t.cursor < beforeSeq);
+    const n = limit ?? 50;
+    return all.slice(0, n).map(toBrief);
+  },
+  agentGetTurn: async ({ agentId, turnId }) => {
+    await maybeDelay();
+    // ⚠️ 前缀校验跟真实现一致 —— 快通道也要能暴露「读串了 agent」这种错
+    if (!turnId.startsWith(`${agentId}#`)) return null;
+    return mockTurns[agentId]?.find((t) => t.id === turnId) ?? null;
+  },
+  agentCountTurns: async ({ agentId }) => {
+    await maybeDelay();
+    return mockTurns[agentId]?.length ?? 0;
   },
   /**
    * ⭐ **平台工具** —— mock 版。
@@ -765,106 +782,132 @@ const mockDiscovered: DiscoveredAgent[] = mockAgents.map((a, i) => ({
     : {}),
 }));
 
-/** 假聊天记录（按 agent id 索引；**它只是一个日志**，不是"会话"） */
-export const mockMessages: Record<string, ChatMessage[]> = {
+/**
+ * 假聊天记录 —— **存储形状**（跟库里一样），不是渲染形状。
+ *
+ * ⚠️ 2026-10-27 改：以前这里是 `ChatMessage[]`（渲染形状），
+ * 那是**旧契约的产物**（当时 `agentGetMessages` 直接吐渲染形状）。
+ * 现在真实现从库里读的是「扁平的 role 消息序列」，
+ * 如果 mock 还给渲染形状，**快通道验的就不是真链路**。
+ *
+ * ⇒ mock 也走存储形状，让 `history.ts` 真的被跑到。
+ *
+ * ⚠️ 这些夹具覆盖了渲染的几处要害，别随手简化：
+ * - `adai` 第 1 轮有 **2 个 iter**（第二次带工具调用）→ 验时间线多圆点
+ * - 工具结果靠 `toolCallId` 配回 → 验配对（不按 name）
+ * - `er` 最后一轮**只有 user 没有 assistant** → 验「问了没答」不产出空 turn
+ */
+export const mockTurns: Record<string, StoredTurn[]> = {
   adai: [
-    { kind: "user", id: "a1", text: "legion 的三栏骨架搭好了吗？" },
     {
-      kind: "assistant",
-      id: "a2",
-      status: "done",
-      iters: [
+      id: "adai#1",
+      agentId: "adai",
+      startedAt: "2026-10-26T09:12:00Z",
+      cursor: 1,
+      messages: [
+        { role: "user", content: "legion 的三栏骨架搭好了吗？", parts: [], toolCalls: [] },
         {
-          index: 1,
-          parts: [
-            {
-              kind: "text",
-              text: "搭好了，四栏：图标栏 / 会话列表 / 会话主区 / 右栏工作台。",
-              status: "done",
-            },
-          ],
+          role: "assistant",
+          content: "搭好了，四栏：图标栏 / 会话列表 / 会话主区 / 右栏工作台。",
+          parts: [],
+          toolCalls: [],
         },
-      ],
-    },
-    {
-      kind: "assistant",
-      id: "a3",
-      status: "done",
-      iters: [
         {
-          index: 1,
-          // ⭐ 顺序在这条里是**正文 → 工具**（老形状只能渲染成「工具 → 正文」，反的）
-          parts: [
+          role: "assistant",
+          content: "顺手验证了一下工作台的 iframe 隔离：",
+          parts: [],
+          toolCalls: [
             {
-              kind: "text",
-              text: "顺手验证了一下工作台的 iframe 隔离：",
-              status: "done",
-            },
-            {
-              kind: "tool",
-              callId: "call_fixture_1",
+              id: "call_fixture_1",
               name: "inspect_iframe",
-              args: '{"selector":"iframe"}',
-              result: 'sandbox="allow-forms allow-popups … allow-scripts"',
-              status: "done",
-              elapsedMs: 96,
+              arguments: '{"selector":"iframe"}',
             },
           ],
         },
+        {
+          role: "tool",
+          content: 'sandbox="allow-forms allow-popups … allow-scripts"',
+          parts: [],
+          toolCalls: [],
+          toolCallId: "call_fixture_1",
+        },
       ],
     },
-    { kind: "user", id: "a4", text: "搞定了，我们今天收工。" },
     {
-      kind: "assistant",
-      id: "a5",
-      status: "done",
-      iters: [
-        { index: 1, parts: [{ kind: "text", text: "收工，晚安 煊", status: "done" }] },
+      id: "adai#2",
+      agentId: "adai",
+      startedAt: "2026-10-26T21:40:00Z",
+      cursor: 2,
+      messages: [
+        { role: "user", content: "搞定了，我们今天收工。", parts: [], toolCalls: [] },
+        { role: "assistant", content: "收工，晚安 煊", parts: [], toolCalls: [] },
       ],
     },
   ],
   er: [
-    { kind: "user", id: "e0", text: "上次说的那个方案，你看了吗？" },
     {
-      kind: "assistant",
-      id: "e1",
-      status: "done",
-      iters: [
+      id: "er#1",
+      agentId: "er",
+      startedAt: "2026-10-25T14:00:00Z",
+      cursor: 3,
+      messages: [
+        { role: "user", content: "上次说的那个方案，你看了吗？", parts: [], toolCalls: [] },
         {
-          index: 1,
-          parts: [
-            {
-              kind: "text",
-              text: "看了。我倾向先做只读那部分，写操作等权限模型定了再说。",
-              status: "done",
-            },
-          ],
+          role: "assistant",
+          content: "看了。我倾向先做只读那部分，写操作等权限模型定了再说。",
+          parts: [],
+          toolCalls: [],
         },
       ],
     },
-    { kind: "user", id: "e2", text: "行，那就这么定。" },
+    {
+      id: "er#2",
+      agentId: "er",
+      startedAt: "2026-10-25T14:03:00Z",
+      cursor: 4,
+      messages: [{ role: "user", content: "行，那就这么定。", parts: [], toolCalls: [] }],
+    },
   ],
   yue: [
-    { kind: "user", id: "y1", text: "母版又改了一版，你帮我看看间距" },
     {
-      kind: "assistant",
-      id: "y2",
-      status: "done",
-      iters: [
+      id: "yue#1",
+      agentId: "yue",
+      startedAt: "2026-10-24T10:00:00Z",
+      cursor: 5,
+      messages: [
+        { role: "user", content: "母版又改了一版，你帮我看看间距", parts: [], toolCalls: [] },
         {
-          index: 1,
-          parts: [
-            {
-              kind: "text",
-              text: "看了。你那个卡片间距是 12，旁边那组是 16，统一到 16 就齐了。",
-              status: "done",
-            },
-          ],
+          role: "assistant",
+          content: "看了。你那个卡片间距是 12，旁边那组是 16，统一到 16 就齐了。",
+          parts: [],
+          toolCalls: [],
         },
       ],
     },
   ],
 };
+
+/** 摘要截断 —— **必须和 `legion-core::chat_log::BRIEF_PREVIEW_CHARS` 一致**。 */
+const BRIEF_PREVIEW_CHARS = 50;
+
+function toBrief(t: StoredTurn): TurnBrief {
+  const firstUser = t.messages.find((m) => m.role === "user")?.content ?? "";
+  const chars = [...firstUser];
+  const preview =
+    chars.length > BRIEF_PREVIEW_CHARS
+      ? chars.slice(0, BRIEF_PREVIEW_CHARS).join("") + "…"
+      : firstUser;
+  return {
+    id: t.id,
+    cursor: t.cursor,
+    agentId: t.agentId,
+    startedAt: t.startedAt,
+    ...(t.elapsedMs !== undefined ? { elapsedMs: t.elapsedMs } : {}),
+    ...(t.endReason !== undefined ? { endReason: t.endReason } : {}),
+    preview,
+    messageCount: t.messages.length,
+  };
+}
 
 // ---------- 事件总线（mock 的"后端主动推"）----------
 

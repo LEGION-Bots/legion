@@ -299,17 +299,121 @@ pub struct BusyResult {
     pub busy: bool,
 }
 
-/// 一条聊天消息（跟前端 `ChatMessage` 对齐）。
-///
-/// ⚠️ 现在**没有**生产者 —— 历史存储还没做（见 `agent_get_messages`）。
+// ============ 聊天记录（IPC 形状）============
+//
+// ⚠️ 这一层是**纯翻译**：`legion_core::domain::chat` → 前端契约。
+//    - 域类型加 `#[serde(rename_all = "camelCase")]` 是**污染**
+//      （域不该为某个下游的命名习惯负责）
+//    - 所以壳里定义 DTO + `From`，这跟 `BusyResult` 一个性质，不算业务逻辑
+//
+// ⚠️ 为什么**不**在壳里组装成前端的 `ChatMessage`（user + assistant(iters)）：
+//    那个组装要懂「第 N 条 assistant = iter N」「工具结果按 call_id 配对」
+//    —— 那是**渲染语义**，属于前端。壳只把事实原样递出去。
+
+/// 一轮对话（IPC 形状）—— 对应前端的 `StoredTurn`。
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ChatMessage {
+pub struct TurnDto {
     pub id: String,
+    pub agent_id: String,
+    pub started_at: String,
+    /// `None` = 没测到（不是 0）
+    pub elapsed_ms: Option<i64>,
+    /// `None` = 正常结束
+    pub end_reason: Option<String>,
+    pub error: Option<String>,
+    pub cursor: i64,
+    pub messages: Vec<StoredMessageDto>,
+}
+
+/// 一条消息（IPC 形状）—— 对应前端的 `StoredMessage`。
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredMessageDto {
+    /// `"user"` / `"assistant"` / `"tool"` / `"system"`
     pub role: String,
     pub content: String,
-    pub status: String,
-    pub tool_calls: Vec<serde_json::Value>,
+    /// 多模态真身；空 = 纯文本
+    pub parts: Vec<legion_core::domain::chat::ChatPart>,
+    /// 思维链。`None` = 这轮没思考
+    pub reasoning: Option<String>,
+    pub tool_calls: Vec<ToolCallDto>,
+    pub tool_call_id: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolCallDto {
+    pub id: String,
+    pub name: String,
+    pub arguments: String,
+}
+
+/// 分页列表用的一轮摘要（IPC 形状）—— 对应前端的 `TurnBrief`。
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnBriefDto {
+    pub id: String,
+    pub cursor: i64,
+    pub agent_id: String,
+    pub started_at: String,
+    pub elapsed_ms: Option<i64>,
+    pub end_reason: Option<String>,
+    pub preview: String,
+    pub message_count: usize,
+}
+
+impl From<legion_core::domain::chat::ChatTurn> for TurnDto {
+    fn from(t: legion_core::domain::chat::ChatTurn) -> Self {
+        Self {
+            id: t.id,
+            agent_id: t.agent_id,
+            started_at: t.started_at,
+            elapsed_ms: t.elapsed_ms,
+            end_reason: t.end_reason.map(|e| e.as_str().to_string()),
+            error: t.error,
+            // 详情读回来时没有游标概念（它是列表翻页用的）；填 0 表示「不适用」。
+            // ⚠️ 不能用 `-1` 之类当哨兵 —— 前端要做 `?? ` 判断时会被骗。
+            cursor: 0,
+            messages: t.messages.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl From<legion_core::domain::chat::ChatMessage> for StoredMessageDto {
+    fn from(m: legion_core::domain::chat::ChatMessage) -> Self {
+        Self {
+            role: m.role.as_str().to_string(),
+            content: m.content,
+            parts: m.parts,
+            reasoning: m.reasoning,
+            tool_calls: m
+                .tool_calls
+                .into_iter()
+                .map(|c| ToolCallDto {
+                    id: c.id,
+                    name: c.name,
+                    arguments: c.arguments,
+                })
+                .collect(),
+            tool_call_id: m.tool_call_id,
+        }
+    }
+}
+
+impl From<legion_core::domain::chat::ChatTurnBrief> for TurnBriefDto {
+    fn from(b: legion_core::domain::chat::ChatTurnBrief) -> Self {
+        Self {
+            id: b.id,
+            cursor: b.cursor,
+            agent_id: b.agent_id,
+            started_at: b.started_at,
+            elapsed_ms: b.elapsed_ms,
+            end_reason: b.end_reason.map(|e| e.as_str().to_string()),
+            preview: b.preview,
+            message_count: b.message_count,
+        }
+    }
 }
 
 // ============ 命令 ============
@@ -377,31 +481,76 @@ pub fn agent_abort(state: tauri::State<'_, AgentState>, agent_id: String) -> Res
     svc.abort(&agent_id)
 }
 
-/// 某个 agent 的聊天记录。
+/// 某个 agent 的聊天记录（**最近 `limit` 轮，新的在前**）。
 ///
-/// # ⚠️ 现在**永远返回空数组** —— 因为历史存储还没做
+/// 2026-10-27 起是**真读**了（之前返回空数组，因为历史存储还没做）。
 ///
-/// `legion-core` 里没有 session / message 模块（核过：`ls src/` 没有，
-/// `ports.rs` 里也没有对应的 store）。所以这条**不是「漏了实现」，
-/// 是这个功能还没到**。
+/// # 返回的是**事实**，不是渲染形状
 ///
-/// ## 为什么不干脆让命令不存在
+/// 每条 turn 带扁平的 `messages`（user / assistant / tool 序列）。
+/// 「第 N 条 assistant = iter N」「工具结果按 callId 配对」这类**渲染语义**
+/// 归前端 —— 壳不该知道时间线怎么画。
 ///
-/// 前端 `onMount` 会 `await getMessages(...)`，命令不存在 ⇒ **抛错** ⇒
-/// 后面 `chat.load()` 不执行 + console 一片红。用户看到的是「坏了」。
+/// # 翻页
 ///
-/// 返回空数组的语义是**诚实的**：「这个 agent 现在没有历史消息」——
-/// 因为确实没有（还没存过任何东西）。**这不是假绿**：
-/// 假绿是「有数据但我不告诉你」，这里是「本来就没有」。
+/// 传 `beforeSeq` = 上一页最后一条的 `cursor`。不传 = 第一页。
 ///
-/// ⚠️ **TODO(历史存储)**: 等 `legion-core` 有了 message store，这里改成真读。
-/// 那时代码会变成：从 `{profile}/sessions/*.jsonl` 读 → 转 `ChatMessage`。
+/// # 库坏了怎么办
+///
+/// 返回 `Err`，**不返回空数组**：空数组的语义是「这个 agent 确实没有历史」，
+/// 而库坏了是「读不到」—— 两件事混起来，用户会以为自己的对话丢了。
 #[tauri::command]
-pub fn agent_get_messages(agent_id: String) -> Vec<ChatMessage> {
-    // 参数现在没用上，但**保留** —— 将来读历史要靠它路由到具体 agent 的房间。
-    // 提前删掉会让「接存储」那次改动多一行 diff，而这行本来就是契约的一部分。
-    let _ = agent_id;
-    Vec::new()
+pub fn agent_get_messages(
+    db: tauri::State<'_, crate::TodoDb>,
+    agent_id: String,
+    before_seq: Option<i64>,
+    limit: Option<usize>,
+) -> Result<Vec<TurnBriefDto>, String> {
+    let db = db.arc()?;
+    let briefs = legion_core::chat_log::list_turns(&db, &agent_id, before_seq, limit)
+        .map_err(|e| format!("读聊天记录失败：{e}"))?;
+
+    // 列表只给摘要；正文要 `agent_get_turn` 一轮一轮取。
+    //
+    // ⚠️ 为什么不一次把正文全返回：一个 agent 攒到几百轮之后，
+    //    一次 IPC 传几 MB JSON 会让首屏卡住。50 轮摘要 ≈ 几 KB。
+    Ok(briefs.into_iter().map(Into::into).collect())
+}
+
+/// 读**一轮**的完整内容（含全部消息）。
+///
+/// 前端在列表页点开某一轮时调。
+///
+/// # `agentId` 为什么也要传
+///
+/// 防越权：`turn_id` 是 `{agent_id}#{n}` 形式，理论上能拼。显式传 agentId
+/// 并校验前缀，避免「A 的界面读到了 B 的对话」这种错误在这里悄悄发生。
+#[tauri::command]
+pub fn agent_get_turn(
+    db: tauri::State<'_, crate::TodoDb>,
+    agent_id: String,
+    turn_id: String,
+) -> Result<Option<TurnDto>, String> {
+    let db = db.arc()?;
+    let expected_prefix = format!("{agent_id}#");
+    if !turn_id.starts_with(&expected_prefix) {
+        return Err(format!(
+            "turn_id {turn_id:?} 不属于 agent {agent_id:?}（前缀应为 {expected_prefix:?}）"
+        ));
+    }
+    let turn = legion_core::chat_log::get_turn(&db, &turn_id)
+        .map_err(|e| format!("读聊天记录失败：{e}"))?;
+    Ok(turn.map(Into::into))
+}
+
+/// 某个 agent 一共多少轮（给「共 N 条」用）。
+#[tauri::command]
+pub fn agent_count_turns(
+    db: tauri::State<'_, crate::TodoDb>,
+    agent_id: String,
+) -> Result<usize, String> {
+    let db = db.arc()?;
+    legion_core::chat_log::count_turns(&db, &agent_id).map_err(|e| format!("数聊天记录失败：{e}"))
 }
 
 // ============ 装配细节 ============

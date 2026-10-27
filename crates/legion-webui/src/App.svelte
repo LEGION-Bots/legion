@@ -5,6 +5,7 @@
   import type { AgentStreamEvent } from "$lib/ipc";
   import { createShellStore } from "$lib/shell/shell.svelte";
   import { createChatStore } from "$lib/chat/chatStore.svelte";
+  import { turnsToChatMessages } from "$lib/chat/history";
   import { createWorkbenchStore } from "$lib/workbench/store.svelte";
   import { getWorkbenchRuntimes } from "$lib/workbench/runtimes.svelte";
   import { registerDemoServers } from "$lib/workbench/demo-servers";
@@ -87,8 +88,28 @@
     //    `agentSendMessage` 必须带 agentId（后端要按 agent 找 runtime），
     //    而那个 id 的唯一来源是这里（切换会话时定的）。
     chat.setAgent(agentId);
-    const msgs = await ipc.call("agentGetMessages", { agentId });
-    chat.load(msgs);
+
+    // ⚠️ 两步：先拿**摘要**（便宜的），再把每轮详情组装成渲染形状。
+    //
+    // 为什么不一次拿完：一个 agent 攒到几百轮后，一次 IPC 传几 MB JSON
+    // 会让首屏卡住。摘要 50 轮 ≈ 几 KB。
+    //
+    // ⚠️ 现在的做法是「拿 50 轮摘要 → 逐轮拉详情」= 51 次 IPC。
+    //    对首屏来说这是 N+1 查询，能接受是因为 limit 小（50）且都走本地 SQLite。
+    //    **如果以后看到这里慢**：改成 `agentGetMessages` 一次带回正文，
+    //    或者加一个「只拉最近 N 轮正文」的批量命令。
+    const briefs = await ipc.call("agentGetMessages", { agentId });
+
+    // 库里是「新的在前」（翻页方便），渲染要「老的在上」
+    const ordered = [...briefs].reverse();
+    const turns = await Promise.all(
+      ordered.map((b) => ipc.call("agentGetTurn", { agentId, turnId: b.id })),
+    );
+
+    // ⚠️ `agentGetTurn` 可能返回 null（那一轮刚好被删了 / 并发删历史）。
+    //    过滤掉而不是塞个空对象 —— 空 AssistantTurn 会渲染成一个空气泡。
+    const loaded = turns.filter((t): t is NonNullable<typeof t> => t !== null);
+    chat.load(turnsToChatMessages(loaded));
   }
 
   // ⚠️ **不能把 onMount 的回调写成 async**（2026-10-18 修）：
