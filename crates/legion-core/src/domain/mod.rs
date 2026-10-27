@@ -15,6 +15,7 @@
 pub mod account;
 pub mod agent;
 pub mod capability;
+pub mod chat;
 pub mod fs_tools;
 pub mod mcp;
 pub mod todo;

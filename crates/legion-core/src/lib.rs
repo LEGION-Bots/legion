@@ -86,6 +86,15 @@ pub mod paths;
 /// ⚠️ 内部只用 `File` 直写，**绝不包 `BufWriter` / `non_blocking`**（见模块文档）。
 pub mod logging;
 
+/// ⭐ **聊天记录** —— 一轮对话落盘（给用户回顾用，**不是** gnm 的 raw）。
+///
+/// 判据：**gnm raw 里没有 `reasoning`**（只有 role/content/tool_calls/tool_call_id），
+/// 而且它的目标读者是**提炼**不是人 ⇒ 从 raw 派生聊天记录会丢思维链。
+/// 两者同源（都来自 `TurnCtx.own_messages()`），不是双事实源。
+///
+/// 写的时候**只存事实不裁剪**（shi 2026-10-27 的判据：不可逆的决定留给读的时候）。
+pub mod chat_log;
+
 /// ⭐ **Todo** —— 用户的待办（本地「用户 + 多 agent」协作看板）。
 ///
 /// 三层实体 `group → list → item`；四个智能视图**全是查询不是字段**。
