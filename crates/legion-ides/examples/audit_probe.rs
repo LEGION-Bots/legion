@@ -50,7 +50,7 @@ async fn main() -> anyhow::Result<()> {
     {
         println!(
             "   seq={:<4} {:>5} ok={:<5} {}  args={}",
-            it["seq"], it["name"], it["ok"], it["started_at"], it["argsPreview"]
+            it["seq"], it["name"], it["ok"], it["startedAt"], it["argsPreview"]
         );
     }
 
