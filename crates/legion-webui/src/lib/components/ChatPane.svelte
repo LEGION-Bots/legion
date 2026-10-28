@@ -192,19 +192,59 @@
 
   <!-- ⚠️ 生成中多留一段底部内边距 —— 给浮着的 STOP 让位（否则它压住最后一行字）。
        判据：**浮层遮挡的问题用「给被遮的东西让位」解，不靠挪浮层**（挪走了就不就近了）。 -->
-  <!-- ⚠️ `bind:this` 给虚拟列表用 —— 它要读 `scrollTop` / `clientHeight` 算渲染区间 -->
-  <div class="msgs scroll" class:streaming data-testid="msgs" bind:this={msgsEl}>
-    <ChatView
-      {messages}
-      peerAvatar={agent?.avatar ?? "AI"}
-      scrollEl={msgsEl}
-      resetKey={agent?.id ?? ""}
-      bind:atBottom
-      bind:jumpToBottom
-      onLoadOlder={loadOlder}
-      hasOlder={hasOlder}
-      dayLabel={(key) => fmtDay(key, t().records.dateFull)}
-    />
+  <!--
+    ⭐⭐⭐ **消息区包一层 wrapper** —— 唯一的用途是给「回到最底」按钮一个
+    **跟消息区同尺寸**的定位上下文。
+
+    ⚠️ 踩过的两层坑：
+      ① 按钮放 `.msgs`（`overflow: auto`）**里面** ⇒ `position: absolute`
+         跟着内容一起滚走，滚到中间就消失（DOM 里有、看不见）。
+      ② 修完①之后放 `.chat` 上 ⇒ 定位上下文是**整个聊天面板**（含标题栏 +
+         输入框），`bottom: 74px` 得硬凑输入框高度 —— 窗口一变高就漂到
+         输入框里去了（煊截图打脸）。
+
+    ⇒ 判据：**浮层要贴谁，就 relative 到谁。** 按钮贴的是「消息区」，
+      那就让它 relative 到消息区，别 relative 到聊天面板再拿数字去凑。
+
+    这一层不改变任何布局：wrapper `flex: 1` 顶替原来 `.msgs` 的位置，
+    `.msgs` 在里面继续 `flex: 1`。
+  -->
+  <div class="msgs-wrap">
+    <!-- ⚠️ `bind:this` 给虚拟列表用 —— 它要读 `scrollTop` / `clientHeight` 算渲染区间 -->
+    <div class="msgs scroll" class:streaming data-testid="msgs" bind:this={msgsEl}>
+      <ChatView
+        {messages}
+        peerAvatar={agent?.avatar ?? "AI"}
+        scrollEl={msgsEl}
+        resetKey={agent?.id ?? ""}
+        bind:atBottom
+        bind:jumpToBottom
+        onLoadOlder={loadOlder}
+        hasOlder={hasOlder}
+        dayLabel={(key) => fmtDay(key, t().records.dateFull)}
+      />
+    </div>
+
+    <!-- ⭐ 回到最底：**瞬移**，不做动画。贴消息区右下角（不压输入框）。 -->
+    {#if !atBottom}
+      <button
+        class="jumpdown"
+        onclick={() => jumpToBottom()}
+        title={t().chat.jumpToLatest}
+        aria-label={t().chat.jumpToLatest}
+      >
+        <svg viewBox="0 0 16 16" aria-hidden="true">
+          <path
+            d="M8 3.2 V12.4 M3.8 8.2 L8 12.4 L12.2 8.2"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.7"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+        </svg>
+      </button>
+    {/if}
   </div>
 
   <!--
@@ -252,28 +292,6 @@
       onapi={(a) => (inputApi = a)}
     />
   </div>
-
-  <!-- ⭐ 回到最底：**瞬移**，不做动画。位置在输入框上方，不压输入框。
-       ⚠️ 必须在 `.msgs`（滚动容器）**外面** —— 否则会跟着内容滚走。 -->
-  {#if !atBottom}
-    <button
-      class="jumpdown"
-      onclick={() => jumpToBottom()}
-      title={t().chat.jumpToLatest}
-      aria-label={t().chat.jumpToLatest}
-    >
-      <svg viewBox="0 0 16 16" aria-hidden="true">
-        <path
-          d="M8 3.2 V12.4 M3.8 8.2 L8 12.4 L12.2 8.2"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.7"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-        />
-      </svg>
-    </button>
-  {/if}
 
   <!-- ⭐ 记录查询弹窗（状态住这里：菜单关掉它还得活着） -->
   {#if recordsOpen && agent}
@@ -377,6 +395,16 @@
     background: var(--accent-soft);
   }
 
+  /* 消息区 wrapper —— 只提供定位上下文，不改布局 */
+  .msgs-wrap {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    /* ⭐ 按钮 relative 到这一层 = 相对**消息区**，不是整个聊天面板 */
+    position: relative;
+  }
+
   .msgs {
     flex: 1;
     min-height: 0;
@@ -387,12 +415,13 @@
        容器再叠一个 gap 会让 spacer 计算和实际渲染对不上（越滚越偏）。 */
   }
 
-  /* ── 回到最底（浮层，挂在聊天面板上，不在滚动容器里）── */
+  /* ── 回到最底（浮层，贴**消息区**右下角）──
+     ⚠️ 不要写死 `bottom: 74px` 去凑输入框高度 —— 窗口一变高就漂了。
+        正确的定位上下文是 `.msgs-wrap`（跟消息区同尺寸）。 */
   .jumpdown {
     position: absolute;
     right: var(--sp-4);
-    /* 输入框高度 + 间距 —— 不能压输入框（点了会误触） */
-    bottom: 74px;
+    bottom: var(--sp-3);
     z-index: 20;
     width: 34px;
     height: 34px;

@@ -203,6 +203,14 @@
   const WARMUP_MAX = 200;
   let warmedUp = $state(false);
 
+  /**
+   * 上一次的容器宽度 —— 用来检测「折行变了」。
+   *
+   * ⚠️ 高度缓存 `heights` 只在**宽度不变**时有效（高度 = f(宽, 内容)）。
+   * 宽度一变全部作废，必须重新测量。
+   */
+  let lastWidth = 0;
+
   /** 估算参数（改字号/宽度要跟着调） */
   const EST = { charsPerLine: 40, lineHeight: 21, gap: GAP };
 
@@ -242,6 +250,29 @@
   function rawEstimateById(id: string): number {
     const m = messages.find((x) => x.id === id);
     return m ? rawEstimate(m) : 0;
+  }
+
+  /**
+   * ⭐ **等 DOM 更新后测量，并判定预热是否完成。**
+   *
+   * ⚠️ 必须 `await tick()`：`render()` 只改 `range`（`$state`），DOM 是下一帧才变的。
+   * 同步测量量到的是**上一次**的元素，`heights.size` 永远追不上 `messages.length`
+   * ⇒ 预热永远完不成（实测一直全量渲染 60 条）。
+   *
+   * 抽成函数是因为**两个地方都要用**：
+   * - 消息列表变了
+   * - 容器宽度变了（高度全部作废，要重新预热）
+   */
+  async function measureAndWarm() {
+    await tick();
+    if (!measure()) return;
+    render();
+    await tick();
+    if (!warmedUp && messages.length > 0 && heights.size >= messages.length) {
+      warmedUp = true;
+      render();
+      if (pinnedToBottom) void snapToBottom();
+    }
   }
 
   function measure() {
@@ -375,24 +406,7 @@
 
     render();
     if (pinnedToBottom) void snapToBottom();
-    // ⚠️⚠️ **测量必须等 DOM 更新**。
-    //
-    // `render()` 只是改了 `range`（`$state`），DOM 是**下一帧**才变的 ——
-    // 同步调 `measure()` 量到的是**上一次**的元素，`heights.size`
-    // 永远追不上 `messages.length` ⇒ 预热**永远完不成**（实测 `rendered` 一直是全部）。
-    void (async () => {
-      await tick();
-      if (!measure()) return;
-      render();
-      await tick();
-      // ⭐ 全部测量到了 ⇒ 预热完成，之后开始虚拟化
-      if (!warmedUp && messages.length > 0 && heights.size >= messages.length) {
-        warmedUp = true;
-        // 预热完立刻按虚拟化渲染（此刻 offsets 已经全是真实高度）
-        render();
-        if (pinnedToBottom) void snapToBottom();
-      }
-    })();
+    void measureAndWarm();
   });
 
   // 滚动 → 重渲染 + 触顶加载
@@ -427,10 +441,32 @@
     // ⭐ 冗余带跟着视口高度走（窗口拉伸 / 面板展开收起都要重算）
     const ro = new ResizeObserver(() => {
       overscan = Math.round(el.clientHeight * OVERSCAN_RATIO);
+
+      // ⚠️⚠️ **宽度变了必须清高度缓存**。
+      //
+      // 踩过的坑（煊最大化窗口时打脸）：
+      // 消息高度**取决于折行**，折行取决于宽度。窗口拉宽 ⇒ 每条都变矮，
+      // 但 `heights` 里存的还是旧宽度下量的值 ⇒ `offsets` 总高偏大
+      // ⇒ **底部 spacer 多撑出一大块空白**（红色框那个）。
+      //
+      // ⇒ 宽度变了就当「没测量过」，重新预热一遍。
+      const w = el.clientWidth;
+      if (lastWidth !== 0 && Math.abs(w - lastWidth) > 1) {
+        heights.clear();
+        estOf.clear();
+        estSum = 0;
+        realSum = 0;
+        warmedUp = false;
+      }
+      lastWidth = w;
+
       render();
+      // 宽度变了 ⇒ 刚清空了缓存 ⇒ 重新测量预热（否则 spacer 全是估算）
+      void measureAndWarm();
     });
     ro.observe(el);
     overscan = Math.round(el.clientHeight * OVERSCAN_RATIO);
+    lastWidth = el.clientWidth;
 
     return () => {
       el.removeEventListener("scroll", onScroll);
