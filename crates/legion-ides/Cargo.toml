@@ -37,7 +37,7 @@ tokio = { version = "1", features = [
 # ⚠️ URL 用 http：本机 443 不通、80 通（2026-10-23 实测）。
 #    详见 ides-core/docs/downstream-integration.md「非 Windows / 匿名 http 场景」。
 #
-# 当前 rev = aec6257（2026-10-26），按时间顺序：
+# 当前 rev = aab32bc（2026-10-28），按时间顺序：
 #
 #   9a96fe3 → d2fc1a6：hook 接口改形状（正是 legion 加平台 hook 要用的）
 #     · with_hooks 从「替换整个表」改成「合并」—— 旧语义会静默冲掉记忆 hook
@@ -122,15 +122,51 @@ tokio = { version = "1", features = [
 #        「最近 20 轮」是从 raw 读的 ⇒ **早上聊的、下午继续（间隔 >8h），原话没了**，
 #        只剩提炼出来的 REM。煊说这是他测出来的最优值，**别当 bug 报**。
 
-#   本地实测（2026-10-26，升级到 aec6257 后）：
+#   aec6257 → 6696158（2026-10-27，8 个 commit —— 上一轮升级漏记了，2026-10-28 补）
+#     · 48ae94f  补 **iter 级插嘴**（老 ides 有，shi 重写时整个丢了）
+#     · 7b9c345  加 **UserInput 事件** ⭐ legion 提的需求（没有它前端只能编）
+#                ⚠️ legion 侧当前是**空实现**（`host.rs` 的 `E::UserInput {..} => {}`）——
+#                   不崩，但前端还看不到「用户这一刻说了什么」的独立事件。
+#     · e5d118e  docs(skill) —— 不影响 API
+#     · 1377122  多模态：`Message` 能带图，工具能声明回流
+#                ⚠️ legion 侧**已接**：`chat_log_hook.rs` 的 `Part::Image → ChatPart::Image`
+#     · 40eddc4  recall 加四段日志（先能看见「命中了啥」）
+#     · a6f0164  recall 日志拆字段 —— 「无需剔除」和「剔光回退」不能长一样
+#     · 6696158  ⭐ `TurnCtx` 加 **`end_reason`** —— legion 提的需求
+#                （落盘的钩子终于能拿到「这轮怎么结束的」）；
+#                顺序保证：`ctx.settle(end_reason)` 在 `Stage::TurnEnd` hook **之前**
+#
+#   ✅ 6696158 → aab32bc（2026-10-28）—— **本次**
+#     · aab32bc  fix(gnm): **单字 token 不再走 DYM**
+#                 ⭐ 根因是算术必然，不是「有点乱」：
+#                    单字 maxd=1，而任意两个不同单字的编辑距离**恒等于 1**
+#                    ⇒ `d <= maxd` 对所有单字恒真 ⇒ 匹配条件与语义无关
+#                    ⇒ 单字这一档**不可能有任何正确输出**（唯一算对的「完全相同」被 `w != tok` 排掉）
+#                 实测（109 条库 / 1087 候选，候选池里只有 1 个单字「煊」）：
+#                    「狗」→[煊]  「猫」→[煊]  「书」→[煊]  「Z」→[煊]
+#                 ⇒ 那不是「记住了煊」，是**单字 token 的垃圾桶**。
+#                 ⭐ 底座原理（煊）：**词才有 meaning，词语的组合有 meaning 潜在关系，
+#                    单字毫无关系。** ⇒ 2 字 maxd=1 才是真正的「打错一个字」。
+#                 ⚠️ 代价实测为 0：邓煊/阿煊/煊哥/煊 四条查询全不受影响；
+#                    被拿掉的只有「别的单字虚词顺带把煊吐出来」这类噪音。
+#
+#     ⚠️ **这次升级 legion 侧零改动**：只动了 ides-gnm 的 `did_you_mean`，
+#        没有 API 变化 ⇒ 不需要改代码，只需 bump rev + 跑闸门。
+
+#   本地实测（2026-10-28，升级到 aab32bc 后）：
+#     cargo check -p legion-ides  → exit 0
+#     Cargo.lock                  → 钉住 aab32bc（ides-core / ides-llm-chat 各一份，没拉重复）
+#     cargo metadata              → 两份都指向 ides-core-475d656cdc86738e/aab32bc
+#
+#   历史实测（2026-10-26，升级到 aec6257 后）：
 #     cargo check --workspace    → exit 0 / 0 warning
 #     cargo test --workspace     → exit 0，全绿（同 scripts/gate.sh）
 #     legion-ides 明细           → assembly 5 / host 4 / host_contract 12 / shutdown 2
-ides-core = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "66961584ff125802774b0271a971cfb24828eeec" }
+ides-core = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "aab32bcb331a119860c8034b8c6b3d3368a4b532" }
 
 # ⚠️ 引它就必须在 **workspace 根** 有 [patch.crates-io] async-openai，否则编译失败。
 # ⚠️ rev 必须与 ides-core 完全相同 —— 否则 cargo 会拉两份，类型对不上。
-ides-llm-chat = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "66961584ff125802774b0271a971cfb24828eeec" }
+ides-llm-chat = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "aab32bcb331a119860c8034b8c6b3d3368a4b532" }
 
 # ⚠️ 只在 `FakeAccount` 里用（开发/测试读 .env）。
 #
