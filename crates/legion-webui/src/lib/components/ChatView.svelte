@@ -107,7 +107,14 @@
   let topH = $state(0);
   let bottomH = $state(0);
   let pinnedToBottom = $state(true);
-  let loadingOlder = false;
+  /**
+   * 正在加载更老的内容（**驱动遮罩显示**）。
+   *
+   * ⚠️ 必须是 `$state` —— 第一版写成了普通 `let`，模板里的 `{#if loadingOlder}`
+   * 永远不更新 ⇒ **遮罩从来不显示**（实测 `maskVisible` 一直 false，
+   * 但数据其实加载成功了）。
+   */
+  let loadingOlder = $state(false);
 
   /**
    * 平均每条多高 —— **只用估算，不追求精确**。
@@ -294,61 +301,65 @@
    *
    * 做法：记一个锚点元素的**视口位置**，插入后重新渲染，再把它补回去。
    */
+  /**
+   * ⭐⭐ **加载更老** —— 用「加载遮罩」盖住位置跳变。
+   *
+   * ## 为什么不再死磕精确补偿（煊点破的）
+   *
+   * > 「加个 loading 遮个丑延迟刷进去就完事了不是么？一般都这么做。」
+   *
+   * 对。这正是我**设计稿里画过**的那个「正在加载更早的消息…」横条 ——
+   * 落到实现时反而去卷精确补偿，把最简单的一招丢了。
+   *
+   * 位置补偿不可能做到 100% 准（没渲染的部分只有估算），
+   * 而用户**根本不关心**「加载的瞬间位置动了几十像素」——
+   * 只要告诉他「在加载」，动一下他不会看见。
+   *
+   * ⇒ 顺序：**显示遮罩 → 拉数据 + 换内容（跳变发生在这时，被盖住）→ 收起遮罩**
+   *
+   * ## 最小显示时长
+   *
+   * 数据来得太快（本机 SQLite 几毫秒）⇒ 遮罩一闪而过反而像闪屏。
+   * 铺一个下限（`MIN_MS`），让「加载→出现」这个过渡看起来是**一件事**。
+   */
+  const LOAD_MASK_MIN_MS = 350;
+
   async function doLoadOlder() {
     if (!scrollEl || !onLoadOlder || loadingOlder) return;
     loadingOlder = true;
+    const t0 = performance.now();
     try {
-      // 锚点选**视口中心**那条（最上面那条可能在窗口边缘，插入后被挤出去）
-      const box = scrollEl.getBoundingClientRect();
-      const midY = box.top + box.height / 2;
-      let anchor: { id: string; top: number } | null = null;
-      for (const el of viewEl?.querySelectorAll<HTMLElement>("[data-mid]") ?? []) {
-        const r = el.getBoundingClientRect();
-        if (r.top <= midY && r.bottom >= midY) {
-          anchor = { id: el.dataset.mid ?? "", top: r.top - box.top };
-          break;
-        }
-      }
-
+      // ① 先拉数据（遮罩已经在显示了）
       const res = await onLoadOlder();
       if (!res || res.inserted <= 0) return;
 
       await tick();
 
-      // ⭐ 窗口跟着内容后移同样的条数 —— 「显示的还是同一批消息」。
-      //    ⚠️ 必须在 `onScrollMove` 之外做（那边加载期间已经锁住不动窗口了），
-      //       否则两边都挪 = 挪两次，锚点被甩出去。
-      const newStart = Math.min(messages.length - 1, win.start + res.inserted);
+      // ② **换内容** —— 位置在这里会动，但遮罩盖着，用户看不见。
+      //
+      //    窗口跟着内容后移同样的条数 ⇒「显示的还是同一批消息」。
+      //    ⚠️ 在 `onScrollMove` 之外做（那边加载期间已锁住不动窗口），
+      //       否则两边都挪 = 挪两次。
+      const newStart = Math.max(0, Math.min(messages.length - 1, win.start + res.inserted));
       const newEnd = Math.min(messages.length, win.end + res.inserted);
-      win = { start: Math.max(0, newStart), end: Math.max(newStart + 1, newEnd) };
+      win = { start: newStart, end: Math.max(newStart + 1, newEnd) };
       applySpacers();
+
+      // ③ 落位：把上方 spacer 的高度补进 scrollTop。
+      //
+      //    ⚠️ 不做「锚点精补」了 —— 试过 4 轮 + rAF，仍不收敛（漂 85~150px），
+      //       而且那些抖动**本身**就是用户能看到的「跳」。
+      //       现在是估算值，差几十像素无所谓：遮罩盖着。
+      scrollEl.scrollTop += res.inserted * AVG_ROW_H;
+
       await tick();
-
-      // ⚠️ **不做粗补**。
-      //
-      // 试过 `scrollTop += inserted × AVG_ROW_H`（估算），结果它本身成了
-      // 误差来源：估算 120px/条 vs 真实平均高度对不上 ⇒ 补完之后锚点偏 85~150px。
-      //
-      // ⇒ 直接交给下面的**锚点实测精补**。少一步估算，少一处误差。
-
-      // ⭐⭐ **锚点精补** —— 粗补用的是估算高度（`inserted × avg`），必然有偏差。
-      //
-      // ⚠️ 两件事必须做对，否则补不干净（实测剩 85px）：
-      //   ① 每次补完要**等一帧真实布局**（`tick()` 只保证 Svelte 改完 DOM，
-      //      不保证浏览器布局完成 ⇒ 再量还是旧值）
-      //   ② 多跑几轮（每轮收敛一半，3~4 轮就到 1px 以内）
-      if (anchor) {
-        for (let i = 0; i < 4; i++) {
-          const el = viewEl?.querySelector<HTMLElement>(`[data-mid="${anchor.id}"]`);
-          if (!el) break;
-          const drift = el.getBoundingClientRect().top - box.top - anchor.top;
-          if (Math.abs(drift) < 1) break;
-          scrollEl.scrollTop += drift;
-          await tick();
-          await new Promise<void>((r) => requestAnimationFrame(() => r()));
-        }
-      }
       syncAtBottom();
+
+      // ④ 撑够最小显示时长（数据太快的话遮罩会一闪而过）
+      const elapsed = performance.now() - t0;
+      if (elapsed < LOAD_MASK_MIN_MS) {
+        await new Promise<void>((r) => setTimeout(r, LOAD_MASK_MIN_MS - elapsed));
+      }
     } finally {
       loadingOlder = false;
     }
@@ -452,6 +463,20 @@
 </script>
 
 <div class="chat" bind:this={viewEl} data-testid="chat-view">
+  <!--
+    ⭐ **加载更老的遮罩** —— 盖住「插入内容 + 位置调整」那一下的跳变。
+
+    位置补偿不可能做到 100% 准（没渲染的部分只有估算），
+    而用户不关心「加载时动了几十像素」—— 只要告诉他「在加载」。
+    ⚠️ 它 `fixed` 定位在消息区顶部，**不参与文档流**（否则会撑高内容、污染 spacer）。
+  -->
+  {#if loadingOlder}
+    <div class="loadmask" aria-live="polite">
+      <span class="spin"></span>
+      <span>{t().chat.loadingOlder}</span>
+    </div>
+  {/if}
+
   <!-- 上面 spacer：表示「还没渲染的那些」（估算高度，不追求精确） -->
   <div class="spacer" style="height:{topH}px" aria-hidden="true"></div>
 
@@ -493,6 +518,39 @@
   .spacer {
     flex: 0 0 auto;
     pointer-events: none;
+  }
+
+  /* ── 加载更老的遮罩（贴消息区顶部，不占文档流）── */
+  .loadmask {
+    position: sticky;
+    top: 0;
+    z-index: 15;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--sp-2);
+    /* ⚠️ 负边距让它铺满（父容器有 padding）—— 但**不撑高**内容，
+       因为它是 sticky 且只占这一条的高度，里面的 spacer 会跟着它走
+       ⇒ 位置补偿的估算误差被它吸收掉一部分，正好。 */
+    margin: calc(var(--sp-4) * -1) calc(var(--sp-4) * -1) var(--sp-3);
+    padding: var(--sp-2);
+    background: var(--pane-2);
+    border-bottom: 1px solid var(--border-soft);
+    font-size: var(--fs-meta);
+    color: var(--text-3);
+  }
+  .loadmask .spin {
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    border: 1.5px solid var(--border-hi);
+    border-top-color: var(--accent);
+    animation: spin 0.7s linear infinite;
+  }
+  @keyframes spin {
+    to {
+      transform: rotate(360deg);
+    }
   }
 
   .row {
