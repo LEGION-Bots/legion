@@ -161,13 +161,29 @@ impl Tool for LegionThemeTool {
 /// | 工具 | 需要 scope | 说明 |
 /// |---|---|---|
 /// | `legion_theme` | ❌ | 全局状态，跟房间无关 |
-/// | `read` / `write` / `bash` | ✅ | 相对路径基准 + bash 的 cwd |
+/// | `legion_account` | ❌ | 账户是**用户**的，全体共用 ⇒ 不跨房间 |
+/// | `legion_show` | ❌ | `document::show` 自己管副本根目录 |
+/// | `legion_audit` / `_detail` | ✅ | 「往哪个库查自己的流水」 |
+/// | `read` / `write` / `bash` / `edit` | ✅ | 相对路径基准 + bash 的 cwd |
 ///
 /// ⚠️ 加新工具 = 这里多 `add` 一条 + `PlatformToolset` 里多一条声明。
 /// **声明不许在这里抄第二份**（`platform_spec` 会去平台集里取）。
+///
+/// # ⚠️⚠️ 这条函数是「声明 ↔ 执行体」的唯一对账点
+///
+/// 2026-10-28 之前 `legion_account` / `legion_show` **只在 `PlatformToolset` 里有声明**，
+/// 这里没 `add` —— agent 看得到说明、调就失败（issue #105）。
+///
+/// ⇒ 判据：**声明数 == `legion_toolset()` 里的 add 数**。
+/// 多了少了都是病。`tests/toolset_coverage.rs` 把这条钉死，
+/// `examples/list_toolset.rs` 手验时也会喊。
 pub fn legion_toolset(scope: crate::scope::LegionScope) -> ides_core::tool::ToolSet {
     let set = ides_core::tool::ToolSet::new();
     set.add(Arc::new(LegionThemeTool::new()));
+    // 账户信息：只读，给全体 agent（用户一个账号）
+    set.add(Arc::new(crate::account_tool::LegionAccountTool::new()));
+    // 展示文档给用户看（全走外部浏览器，语义层在 core）
+    set.add(Arc::new(crate::show_tool::LegionShowTool::new(&scope)));
     // 三个绑了 scope 的文件系统工具
     for tool in crate::fs_tools::scoped_tools(scope.fs()) {
         set.add(tool);

@@ -21,6 +21,7 @@
 //! 详见 `tests/`（探针从 `/tmp/legion-multiagent-probe` 搬来，2026-10-24）。
 
 pub mod account;
+pub mod account_tool;
 pub mod assembly;
 pub mod audit_tool;
 pub mod chat_adapter;
@@ -28,6 +29,7 @@ pub mod chat_log_hook;
 pub mod fs_tools;
 pub mod host;
 pub mod scope;
+pub mod show_tool;
 pub mod tool_audit;
 pub mod tools;
 
