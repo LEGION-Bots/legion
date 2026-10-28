@@ -171,6 +171,97 @@ impl PlatformToolset {
         //    （`GuardedTool` wrap `call`），不是这里。**别在声明层加审批逻辑。**
         tools.extend(super::fs_tools::tools());
 
+        // ⭐⭐ 工具审计（列表 + 详情）—— 形状照 `docs/tool-design.md` §9。
+        //
+        // ⚠️ 两条分开而不是一个带 `detail: true`：流水账没有「当前值」，
+        //    布尔开关会把「空参读什么」变成歧义（§9.5）。
+        tools.push(ToolDescriptor {
+            name: "legion_audit".to_string(),
+            description: Some(
+                "查**你自己**干过什么（工具调用流水：读了哪些文件、跑了哪些命令）。\n\
+                 \n\
+                 `legion_audit()` = 最近 20 条；带参数就按参数筛。\n\
+                 \n\
+                 ⚠️ **只给摘要**。要看完整参数用 `legion_audit_detail({id})`，\n\
+                 把列表里的 `seq` 传进去。\n\
+                 \n\
+                 ⚠️ **关键词是子串匹配，不是语义搜索** —— 搜「文件」找不到 `path`，\n\
+                 搜近义词也找不到。要按工具筛请用 `name`。\n\
+                 \n\
+                 ⚠️ `ok` 是**技术成功**，不是业务成功：`read` 一个不存在的文件\n\
+                 也可能 `ok=true`（上游把业务错误包成正常返回，好让你自己纠错）。\n\
+                 \n\
+                 ⚠️ **不能删、不能清空** —— 这是只读接口。清理记录是用户的动作，\n\
+                 不是你能做的。\n\
+                 \n\
+                 翻页：返回里的 `nextCursor` 传给 `cursor`。**别用条数硬算偏移**，\n\
+                 流水一直在新增，那样会重复读或漏读。"
+                    .to_string(),
+            ),
+            input_schema: Some(serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "name": {
+                        "type": "string",
+                        "description": "只看某个工具（精确匹配，如 \"read\" / \"bash\"）"
+                    },
+                    "ok": {
+                        "type": "string",
+                        "enum": ["succeeded", "failed", "pending"],
+                        "description": "结果如何。succeeded = 跑了且成功；failed = 跑了但失败；pending = 请求了**没收到结果**（崩了/被中断/还在跑）"
+                    },
+                    "q": {
+                        "type": "string",
+                        "description": "关键字，**子串**匹配 name / arguments / detail"
+                    },
+                    "from": {
+                        "type": "string",
+                        "description": "时间下界（含），ISO 8601，如 2026-10-27T00:00:00Z"
+                    },
+                    "to": {
+                        "type": "string",
+                        "description": "时间上界（含），ISO 8601"
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 200,
+                        "description": "要几条，默认 20。超 200 会被截到 200 并在返回的 message 里说明"
+                    },
+                    "cursor": {
+                        "type": "integer",
+                        "description": "上一页返回的 nextCursor（不是 offset）"
+                    }
+                }
+            })),
+            ui_resource: None,
+        });
+
+        tools.push(ToolDescriptor {
+            name: "legion_audit_detail".to_string(),
+            description: Some(
+                "看某一次工具调用的**完整记录**（原始参数全文，一个字都不截）。\n\
+                 \n\
+                 用法：先用 `legion_audit` 拿到列表，把其中一条的 `seq` 传给这里的 `id`。\n\
+                 \n\
+                 ⚠️ **没有「不给参数就返回当前值」这种用法** —— 流水账没有「当前值」。\n\
+                 \n\
+                 ⚠️ 只能查**你自己的**。传别人的 id 会返回 null，不是报错。"
+                    .to_string(),
+            ),
+            input_schema: Some(serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "integer",
+                        "description": "列表里的 `seq`"
+                    }
+                },
+                "required": ["id"]
+            })),
+            ui_resource: None,
+        });
+
         Self::new(tools)
     }
 
