@@ -568,19 +568,23 @@ pub fn agent_get_messages(
 /// 「没记录的日子置灰」听着简单，但前端**得先知道哪些天有记录** ——
 /// 否则只能画一个全可点的日历，用户点了发现是空的，会以为坏了。
 ///
-/// # ⚠️ 时区
+/// # ⚠️ 时区（`tzOffsetMinutes` 必须传）
 ///
-/// `started_at` 存的是 UTC，这个接口按 **UTC 日期**分组。
-/// 现在都是 UTC+8，只有 08:00 前后会跨天 —— 真撞上了再解。
+/// `started_at` 存的是 UTC，但用户看的是**本地日期**。
+/// 前端算：`-new Date().getTimezoneOffset()`（东八区 = 480）。
+///
+/// ⚠️ **不传会用 0（= UTC）**，不会报错，只会让日历上「有记录的那天」错一格 ——
+/// 这是不报错的数据错，比崩溃难查。
 #[tauri::command]
 pub fn agent_get_active_days(
     db: tauri::State<'_, crate::TodoDb>,
     agent_id: String,
     year: i32,
     month: u32,
+    tz_offset_minutes: i32,
 ) -> Result<Vec<String>, String> {
     let db = db.arc()?;
-    legion_core::chat_log::days_with_turns(&db, &agent_id, year, month)
+    legion_core::chat_log::days_with_turns(&db, &agent_id, year, month, tz_offset_minutes)
         .map_err(|e| format!("读活跃日期失败：{e}"))
 }
 

@@ -4,6 +4,8 @@
   import type { Agent } from "$lib/workbench/model";
   import ChatView from "./ChatView.svelte";
   import MarkdownInput, { type MarkdownInputApi } from "./MarkdownInput.svelte";
+  import Menu, { type MenuItem } from "./Menu.svelte";
+  import RecordsDialog from "$lib/records/RecordsDialog.svelte";
 
   /**
    * 聊天栏 —— ⭐ 2026-10-16 起它是**右侧那张融合 card 的左半**。
@@ -32,6 +34,30 @@
     panelOpen: boolean;
     onTogglePanel: () => void;
   } = $props();
+
+  /**
+   * **记录查询弹窗**开着没。
+   *
+   * ⚠️ 状态住这里（不是住 `Menu` 里）—— 菜单关掉之后弹窗还得活着。
+   * 菜单只是「入口」，它自己不拥有弹窗的生命周期。
+   */
+  let recordsOpen = $state(false);
+
+  /** 菜单项。
+   *
+   * ⚠️ 现在**只有一项** —— 不为了填满而塞空功能。
+   * 项目里还没有「清空会话 / 重命名 / 删除 agent」这些能力（`contract.ts` 里都没有），
+   * 所以菜单就一项。**菜单项随「能力」增加，不是为凑数。**
+   * （硬塞空功能比只有一项更糟：用户点开发现是装饰，一样失去信任。）
+   */
+  const menuItems = $derived<MenuItem[]>([
+    {
+      id: "records",
+      label: t().records.menuEntry,
+      icon: "#i-log",
+      onSelect: () => (recordsOpen = true),
+    },
+  ]);
 
   /**
    * 正在生成吗 —— **由最后一条消息的状态推**，不调 `agentIsBusy`。
@@ -82,22 +108,36 @@
 
     <span class="head-spacer"></span>
 
-    <button class="ch-btn" aria-label={t().chat.more}>
-      <svg
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="2"
-        stroke-linecap="round"
-        stroke-linejoin="round"
-      >
-        <circle cx="5" cy="12" r="1" /><circle cx="12" cy="12" r="1" /><circle
-          cx="19"
-          cy="12"
-          r="1"
-        />
-      </svg>
-    </button>
+    <!-- ⭐ 2026-10-28：这个 `…` 之前是**假按钮**（有 aria-label 但没 onclick，
+         点了没反应）。现在接上「记录查询」—— 从死按钮变成真入口。 -->
+    <Menu items={menuItems}>
+      {#snippet trigger(open, toggle)}
+        <button
+          class="ch-btn"
+          class:on={open}
+          aria-label={t().chat.more}
+          aria-haspopup="menu"
+          aria-expanded={open}
+          data-testid="chat-more"
+          onclick={toggle}
+        >
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <circle cx="5" cy="12" r="1" /><circle cx="12" cy="12" r="1" /><circle
+              cx="19"
+              cy="12"
+              r="1"
+            />
+          </svg>
+        </button>
+      {/snippet}
+    </Menu>
 
     <!-- ⭐ [|] 工作台栏开合（经典侧边栏图标） -->
     <button
@@ -175,6 +215,15 @@
       onapi={(a) => (inputApi = a)}
     />
   </div>
+
+  <!-- ⭐ 记录查询弹窗（状态住这里：菜单关掉它还得活着） -->
+  {#if recordsOpen && agent}
+    <RecordsDialog
+      agentId={agent.id}
+      agentName={agent.name}
+      onClose={() => (recordsOpen = false)}
+    />
+  {/if}
 </main>
 
 <style>
@@ -260,7 +309,8 @@
     color: var(--text-1);
   }
 
-  /* [|] 开着时 = 强调态 */
+  /* 按钮「开着」时的强调态（`[|]` 展开 / `…` 菜单弹出都用它） */
+  .ch-btn.on,
   .ch-btn.panel.on {
     color: var(--accent);
     background: var(--accent-soft);

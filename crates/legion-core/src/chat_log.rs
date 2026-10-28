@@ -537,32 +537,51 @@ pub fn list_turns(db: &Db, agent_id: &str, q: &TurnQuery) -> Result<Vec<ChatTurn
 /// 「没记录的日子置灰」听着简单，但前端**得先知道哪些天有记录** ——
 /// 否则只能画一个全可点的日历，用户点了发现空的，会以为坏了。
 ///
-/// # ⚠️ 时区
+/// # ⚠️ 时区（`tz_offset_minutes`）
 ///
 /// 库里 `started_at` 存的是 **UTC**（`2026-10-28T01:40:00Z`）。
-/// 这个函数按 **UTC 日期**分组 —— 客户端要按本地时区显示的话，
-/// 边界那天（UTC 和本地不同天）需要客户端自己再算。
+/// 但**用户看的是本地日期** —— 这两件事会跨天：
 ///
-/// ⚠️ 这一版**没做时区转换**，理由：SQLite 没有内建时区库，
-/// 硬做要引入 `chrono-tz` 或让调用方传偏移。先把接口立起来，
-/// 时区问题等真的撞上了再解（现在都是 UTC+8，跨天只在 08:00 前后）。
+/// ```text
+/// 2026-10-27T20:00:00Z   UTC 日期 = 10-27
+///                       UTC+8 本地 = 10-28 04:00  ← 本地是 10-28
+/// ```
+///
+/// ⇒ 调用方必须传本地的时区偏移。前端算：
+///
+/// ```ts
+/// const tzOffsetMinutes = -new Date().getTimezoneOffset();  // 东八区 = 480
+/// ```
+///
+/// # ⚠️ 为什么这个参数不能省
+///
+/// 不传（或用 UTC）**不会报错**，只会让日历上「有记录的那天」错一格。
+/// 用户会看到「10月28日置灰但其实有消息」——
+/// **这是不报错的数据错，比崩溃难查得多。**
+///
+/// 2026-10-28 在真库上验过：当时 0 条跨天记录，所以看不出来。
+/// **但它是迟早的**（每天 08:00 之前的记录就会落进前一天）。
 pub fn days_with_turns(
     db: &Db,
     agent_id: &str,
     year: i32,
     month: u32,
+    tz_offset_minutes: i32,
 ) -> Result<Vec<String>, DbError> {
-    // 月份边界用字符串前缀匹配：`started_at` 是 ISO 8601，`2026-10-` 前缀直接可比。
     let prefix = format!("{year:04}-{month:02}-");
+    // ⚠️ `date(started_at, '+480 minutes')` —— SQLite 内建，不引时区库。
+    //    负偏移用 `-330 minutes`，SQLite 认这个写法。
+    let modifier = format!("{tz_offset_minutes:+} minutes");
+
     db.with(|conn| {
         let mut stmt = conn.prepare(
-            "SELECT DISTINCT substr(started_at, 1, 10) AS day
+            "SELECT DISTINCT date(started_at, ?2) AS day
                FROM chat_turn
-              WHERE agent_id = ?1 AND started_at LIKE ?2
+              WHERE agent_id = ?1 AND date(started_at, ?2) LIKE ?3
               ORDER BY day ASC",
         )?;
         let rows = stmt
-            .query_map(params![agent_id, format!("{prefix}%")], |r| {
+            .query_map(params![agent_id, modifier, format!("{prefix}%")], |r| {
                 r.get::<_, String>("day")
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -2303,7 +2322,7 @@ mod turn_query_tests {
         let db = fresh();
         seed3(&db); // 26 / 27 / 28 号，都在 10 月
 
-        let days = days_with_turns(&db, "t1", 2026, 10).unwrap();
+        let days = days_with_turns(&db, "t1", 2026, 10, 0).unwrap();
         assert_eq!(
             days,
             vec!["2026-10-26", "2026-10-27", "2026-10-28"],
@@ -2311,9 +2330,61 @@ mod turn_query_tests {
         );
 
         // 别的月份没有
-        assert!(days_with_turns(&db, "t1", 2026, 9).unwrap().is_empty());
+        assert!(days_with_turns(&db, "t1", 2026, 9, 0).unwrap().is_empty());
         // 别的 agent 没有
-        assert!(days_with_turns(&db, "t2", 2026, 10).unwrap().is_empty());
+        assert!(days_with_turns(&db, "t2", 2026, 10, 0).unwrap().is_empty());
+    }
+
+    /// ⚠️⚠️ **跨天记录必须按本地时区分组，不是 UTC。**
+    ///
+    /// 这个测试守的是「不报错但数据错」那类 bug：
+    /// 用 UTC 分组**不会崩**，只会让日历上「有记录的那天」错一格，
+    /// 用户看到「这天置灰但其实有消息」。
+    #[test]
+    fn days_with_turns_respects_timezone_offset() {
+        let db = fresh();
+        // UTC 10-27 20:00 = 东八区 10-28 04:00
+        seed(&db, "t1#1", "2026-10-27T20:00:00Z", "深夜的问题", "回复");
+
+        // 按 UTC 看：它是 10-27
+        assert_eq!(
+            days_with_turns(&db, "t1", 2026, 10, 0).unwrap(),
+            vec!["2026-10-27"],
+            "UTC 视角"
+        );
+
+        // 按东八区看：它是 10-28 ⭐
+        assert_eq!(
+            days_with_turns(&db, "t1", 2026, 10, 480).unwrap(),
+            vec!["2026-10-28"],
+            "⚠️ 东八区视角 —— 同一条记录落在不同的『天』"
+        );
+
+        // 西五区（-300）：20:00 UTC = 15:00 当天 ⇒ 还是 10-27
+        assert_eq!(
+            days_with_turns(&db, "t1", 2026, 10, -300).unwrap(),
+            vec!["2026-10-27"],
+            "西五区视角"
+        );
+    }
+
+    /// 跨月边界：UTC 10-31 20:00 = 东八区 11-01 04:00 ⇒ 查 11 月要能查到。
+    #[test]
+    fn days_with_turns_handles_month_boundary() {
+        let db = fresh();
+        seed(&db, "t1#1", "2026-10-31T20:00:00Z", "跨月", "好");
+
+        assert!(
+            days_with_turns(&db, "t1", 2026, 10, 480)
+                .unwrap()
+                .is_empty(),
+            "东八区下这条不在 10 月了"
+        );
+        assert_eq!(
+            days_with_turns(&db, "t1", 2026, 11, 480).unwrap(),
+            vec!["2026-11-01"],
+            "⚠️ 它在 11 月 1 日 —— UTC 分组会把它算进 10 月"
+        );
     }
 
     /// `limit` 超上限要 **clamp**（不是报错，也不是静默截）。

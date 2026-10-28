@@ -6,6 +6,9 @@ import type {
   McpServerConfig,
   McpServerView,
   StoredTurn,
+  ToolCallBrief,
+  ToolCallDetail,
+  ToolCallPage,
   ToolDescriptor,
   TurnBrief,
 } from "./contract";
@@ -187,15 +190,25 @@ export const mockHandlers: MockHandlers = {
    *
    * ⚠️ 跟真实现一样按 **UTC 日期**分组（`startedAt` 的前 10 个字符）。
    */
-  agentGetActiveDays: async ({ agentId, year, month }) => {
+  agentGetActiveDays: async ({ agentId, year, month, tzOffsetMinutes }) => {
     await maybeDelay();
     const prefix = `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-`;
+    // ⚠️ mock 也按**时区**算，别偷懒用 slice(0,10) ——
+    //    否则 mock 显示的天跟真实现不一致，快通道验不出时区 bug。
     const days = new Set(
       (mockTurns[agentId] ?? [])
-        .map((t) => t.startedAt.slice(0, 10))
+        .map((t) => shiftUtcDay(t.startedAt, tzOffsetMinutes))
         .filter((d) => d.startsWith(prefix)),
     );
     return [...days].sort();
+  },
+  agentGetToolCalls: async (args) => {
+    await maybeDelay();
+    return mockListToolCalls(args);
+  },
+  agentGetToolCall: async ({ agentId, seq }) => {
+    await maybeDelay();
+    return mockToolCallDetail(agentId, seq);
   },
   agentGetTurn: async ({ agentId, turnId }) => {
     await maybeDelay();
@@ -1020,5 +1033,119 @@ export function createMockAdapter(
       handlers[cmd](args)) as IpcAdapter["call"],
     listen: (async (event: string, handler: AnyHandler) =>
       mockBus.on(event, handler)) as IpcAdapter["listen"],
+  };
+
+
+}
+
+
+// ══════════════════════════════════════════════════════════════
+// 工具调用记录（记录查询 → 工具记录 tab）
+// ══════════════════════════════════════════════════════════════
+
+/**
+ * UTC ISO → 按指定时区偏移算出的**日期 key**。
+ *
+ * ⚠️ mock 也要按时区算，不能 `slice(0,10)` ——
+ * 否则快通道（mock）和慢通道（真实现）显示的天不一致，
+ * 而这一类不一致**不会报错**。
+ */
+function shiftUtcDay(iso: string, tzOffsetMinutes: number): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const shifted = new Date(d.getTime() + tzOffsetMinutes * 60_000);
+  return shifted.toISOString().slice(0, 10);
+}
+
+/**
+ * 假工具调用记录。
+ *
+ * ⚠️ 三态都要有样本（`ok: true` / `false` / `undefined`）——
+ * 「没结果」那一条是最容易被漏掉的显示分支。
+ */
+const mockToolCalls: Record<string, ToolCallBrief[]> = {
+  adai: [
+    { seq: 54, turnId: "adai#a3f8#12", callId: "call_aX9m2", iter: 3, name: "bash", ok: true, elapsedMs: 310400, resultSize: 1224, startedAt: "2026-10-26T09:12:20Z", argsPreview: '{"command": "cargo test --workspace"}', argsSize: 40 },
+    { seq: 53, turnId: "adai#a3f8#12", callId: "call_bY7n1", iter: 2, name: "read", ok: true, elapsedMs: 12, resultSize: 32768, startedAt: "2026-10-26T09:11:05Z", argsPreview: '{"path": "/Users/mima0000/Documents/legion/AGENTS.md"}', argsSize: 62 },
+    { seq: 52, turnId: "adai#a3f8#12", callId: "call_cZ3p4", iter: 1, name: "legion_audit", ok: true, elapsedMs: 8, resultSize: 891, startedAt: "2026-10-26T09:10:40Z", argsPreview: '{"limit": 5}', argsSize: 13 },
+    { seq: 51, turnId: "adai#a3f8#11", callId: "call_dW5q8", iter: 2, name: "read", ok: false, detail: "not_found", elapsedMs: 1, resultSize: 48, startedAt: "2026-10-26T09:06:12Z", argsPreview: '{"path": "does-not-exist.txt"}', argsSize: 31 },
+    { seq: 50, turnId: "adai#a3f8#11", callId: "call_eR2t6", iter: 1, name: "write", ok: true, elapsedMs: 24, resultSize: 22, startedAt: "2026-10-26T09:02:30Z", argsPreview: '{"path": "/tmp/probe.rs", "content": "fn main() {\\n    println!(...', argsSize: 412 },
+    { seq: 49, turnId: "adai#7b2c#9", callId: "call_fU9i3", iter: 4, name: "bash", ok: true, elapsedMs: 1840, resultSize: 512, startedAt: "2026-10-26T21:44:10Z", argsPreview: '{"command": "cargo clippy --workspace --all-targets"}', argsSize: 47 },
+    { seq: 48, turnId: "adai#7b2c#9", callId: "call_gO4s7", iter: 3, name: "bash", ok: true, elapsedMs: 2210, resultSize: 0, startedAt: "2026-10-26T21:43:02Z", argsPreview: '{"command": "cargo fmt --all -- --check"}', argsSize: 36 },
+    { seq: 47, turnId: "adai#7b2c#9", callId: "call_hP8d2", iter: 2, name: "edit", ok: true, elapsedMs: 6, resultSize: 40, startedAt: "2026-10-26T21:42:40Z", argsPreview: '{"path": "crates/legion-core/src/chat_log.rs"}', argsSize: 44 },
+    // ⚠️ 三态里的第三态：**没结果**（请求发出去了，但没有回来）
+    { seq: 46, turnId: "adai#7b2c#9", callId: "call_iL1f5", iter: 1, name: "legion_audit", elapsedMs: undefined, startedAt: "2026-10-26T21:41:15Z", argsPreview: '{"ok": "failed", "limit": 20}', argsSize: 30 },
+    { seq: 45, turnId: "adai#5a1b#3", callId: "call_j8k1", iter: 1, name: "bash", ok: true, elapsedMs: 2210, resultSize: 0, startedAt: "2026-10-25T14:01:50Z", argsPreview: '{"command": "cargo metadata --format-version 1"}', argsSize: 52 },
+  ],
+};
+
+const mockToolCallArgs: Record<number, string> = {
+  54: '{"command": "cargo test --workspace"}',
+  50: '{\n  "path": "/tmp/probe.rs",\n  "content": "fn main() {\\n    println!(\\"hello\\");\\n}\\n"\n}',
+  49: '{"command": "cargo clippy --workspace --all-targets"}',
+};
+
+function mockListToolCalls(args: {
+  agentId: string;
+  name?: string;
+  ok?: "succeeded" | "failed" | "pending";
+  q?: string;
+  from?: string;
+  to?: string;
+  limit?: number;
+  cursor?: number;
+}): ToolCallPage {
+  const all = mockToolCalls[args.agentId] ?? [];
+  const kw = args.q?.trim().toLowerCase();
+
+  const filtered = all
+    .slice()
+    .sort((a, b) => b.seq - a.seq)
+    // ⚠️ cursor **不参与筛选**，只决定「从哪往后看」
+    .filter((r) => args.cursor === undefined || r.seq < args.cursor)
+    .filter((r) => !args.name || r.name === args.name)
+    // ⚠️ 三态：`pending` 是 `ok === undefined`，不是 `=== false`
+    .filter((r) => {
+      if (!args.ok) return true;
+      if (args.ok === "succeeded") return r.ok === true;
+      if (args.ok === "failed") return r.ok === false;
+      return r.ok === undefined;
+    })
+    .filter((r) => {
+      if (!kw) return true;
+      return `${r.name} ${r.argsPreview} ${r.detail ?? ""}`.toLowerCase().includes(kw);
+    })
+    .filter((r) => !args.from || r.startedAt >= args.from)
+    .filter((r) => !args.to || r.startedAt <= args.to);
+
+  // ⚠️ `matched` 是「符合筛选的一共多少」，**不含 cursor**
+  const matched = filtered.length;
+  const limit = Math.min(Math.max(args.limit ?? 20, 1), 200);
+  const items = filtered.slice(0, limit);
+  const hasMore = filtered.length > limit;
+
+  return {
+    items,
+    status: { matched, scanned: all.length, hasMore },
+    ...(hasMore && items.length > 0 ? { nextCursor: items[items.length - 1].seq } : {}),
+  };
+}
+
+function mockToolCallDetail(agentId: string, seq: number): ToolCallDetail | null {
+  const brief = (mockToolCalls[agentId] ?? []).find((r) => r.seq === seq);
+  if (!brief) return null;
+  return {
+    seq: brief.seq,
+    turnId: brief.turnId,
+    callId: brief.callId,
+    iter: brief.iter,
+    name: brief.name,
+    // ⚠️ 全文；没有专门造样本的就用摘要（真实现一定给全文）
+    arguments: mockToolCallArgs[seq] ?? brief.argsPreview,
+    ...(brief.ok !== undefined ? { ok: brief.ok } : {}),
+    ...(brief.elapsedMs !== undefined ? { elapsedMs: brief.elapsedMs } : {}),
+    ...(brief.detail !== undefined ? { detail: brief.detail } : {}),
+    ...(brief.resultSize !== undefined ? { resultSize: brief.resultSize } : {}),
+    startedAt: brief.startedAt,
   };
 }

@@ -432,6 +432,75 @@ export type TurnBrief = {
   messageCount: number;
 };
 
+/**
+ * 一条**工具调用**的摘要（列表页用，不含参数全文）。
+ *
+ * ⚠️ 跟 agent 用的 `legion_audit` 工具返回**形状一致** —— 同一张表、同一批 core 函数。
+ */
+export type ToolCallBrief = {
+  /** 游标锚点（单调递增，拿它当下一页的 `cursor`） */
+  seq: number;
+  turnId: string;
+  callId: string;
+  /** 第几次迭代（1-based） */
+  iter: number;
+  name: string;
+  /**
+   * ⚠️ **三态**：
+   *
+   * | 值 | 含义 |
+   * |---|---|
+   * | `true` | 跑了且成功 |
+   * | `false` | 跑了但业务失败 |
+   * | `undefined` | **请求了但没收到结果**（崩了 / 被中断 / 还在跑）|
+   *
+   * `undefined` **不是失败** —— 别拿它当失败显示。
+   */
+  ok?: boolean;
+  /** 短原因（超时 / 被中断 / 未知工具） */
+  detail?: string;
+  elapsedMs?: number;
+  /** 结果多大（**只存大小**，全文在聊天记录里） */
+  resultSize?: number;
+  startedAt: string;
+  /** 参数的**摘要** —— 全文用 `agentGetToolCall` 按 seq 查 */
+  argsPreview: string;
+  /** `arguments` 的**原始字节数** —— 让你知道摘要丢了多少 */
+  argsSize: number;
+};
+
+/** 这一页的**态势** —— 「我原本不知道的整体是什么」。 */
+export type AuditStatus = {
+  /** 符合**当前筛选**的一共多少 */
+  matched: number;
+  /** 这个 agent **一共**多少（不带筛选） */
+  scanned: number;
+  hasMore: boolean;
+};
+
+export type ToolCallPage = {
+  items: ToolCallBrief[];
+  status: AuditStatus;
+  /** 下一页的游标（`status.hasMore === false` 时是 `undefined`） */
+  nextCursor?: number;
+};
+
+/** 一条工具调用的**完整记录**（详情抽屉用）。 */
+export type ToolCallDetail = {
+  seq: number;
+  turnId: string;
+  callId: string;
+  iter: number;
+  name: string;
+  /** ⭐ **参数全文**（不截断）—— 截多少字是渲染层的事 */
+  arguments: string;
+  ok?: boolean;
+  elapsedMs?: number;
+  detail?: string;
+  resultSize?: number;
+  startedAt: string;
+};
+
 /** 用户说的话。只有一段文字，没有迭代概念。 */
 export type UserMessage = {
   kind: "user";
@@ -828,8 +897,52 @@ export interface Commands {
    * ⚠️ 按 **UTC 日期**分组（`started_at` 存的是 UTC）。
    */
   agentGetActiveDays: {
-    args: { agentId: string; year: number; month: number };
+    args: {
+      agentId: string;
+      year: number;
+      /** 1-based（10 = 十月） */
+      month: number;
+      /**
+       * 本地时区偏移（分钟）。⚠️ **必须传**。
+       *
+       * `-new Date().getTimezoneOffset()`（东八区 = 480）。
+       *
+       * ⚠️ 不传会用 0（= UTC），**不会报错**，只会让日历上
+       * 「有记录的那天」错一格 —— 不报错的数据错，比崩溃难查。
+       */
+      tzOffsetMinutes: number;
+    };
     result: string[];
+  };
+  /**
+   * 查某个 agent 的**工具调用记录**（分页 + 筛选）。
+   *
+   * ⚠️ 这跟聊天记录是**两张表**（`chat_tool_call` vs `chat_turn`），
+   * 所以是两个独立的命令，不是同一个命令加个 `type` 参数。
+   */
+  agentGetToolCalls: {
+    args: {
+      agentId: string;
+      /** 只看某个工具（精确匹配） */
+      name?: string;
+      /** 三态筛选（不传 = 全部）。⚠️ `"pending"` = 没收到结果，不是失败 */
+      ok?: "succeeded" | "failed" | "pending";
+      /** 关键字，**子串**匹配 name / arguments / detail。⚠️ 不是语义搜索 */
+      q?: string;
+      /** 时间下界（含），ISO 8601 UTC */
+      from?: string;
+      /** 时间上界（含），ISO 8601 UTC */
+      to?: string;
+      limit?: number;
+      /** 上一页最后一条的 `seq`（**不是 offset**）*/
+      cursor?: number;
+    };
+    result: ToolCallPage;
+  };
+  /** 读**一条**工具调用的完整记录（含参数全文）。点开某一条才调。 */
+  agentGetToolCall: {
+    args: { agentId: string; seq: number };
+    result: ToolCallDetail | null;
   };
   /** 读**一轮**的完整内容（含全部消息）。点了某轮才调。 */
   agentGetTurn: {

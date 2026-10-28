@@ -138,6 +138,8 @@
   --shadow-pop: light-dark(0 10px 28px rgba(0, 0, 0, 0.18), 0 10px 28px rgba(0, 0, 0, 0.55));
   /* ⭐ 2026-10-16：右侧 stage 是**一张浮起的 card**（v6 视觉语言：左栏平 / 右侧浮） */
   --shadow-card: light-dark(0 12px 32px rgba(0, 0, 0, 0.1), 0 18px 48px rgba(0, 0, 0, 0.45));
+  /* 抽屉从**侧面**滑入 —— `--shadow-card` 是正下方投影，方向不对，硬套会像「浮起来」 */
+  --shadow-side: light-dark(-12px 0 32px rgba(0, 0, 0, 0.16), -12px 0 32px rgba(0, 0, 0, 0.5));
   /* 卡片上沿那圈极淡的高光边 —— 深色下只靠阴影浮不起来（实测） */
   --card-hi: light-dark(rgba(255, 255, 255, 0.7), rgba(255, 255, 255, 0.045));
 
