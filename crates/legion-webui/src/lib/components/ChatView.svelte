@@ -60,19 +60,73 @@
     hasOlder = false,
     /** 这一轮的日期文案（`{y}年{m}月{d}日`），由调用方从 `t()` 拿 */
     dayLabel = (key: string) => key,
+    /**
+     * ⭐ **会话身份**（`agent.id`）。
+     *
+     * 变了就**全部重置**：高度缓存、预热标记、吸底状态 + **瞬移到底**。
+     *
+     * ⚠️ 不重置的后果（煊实测报的第 3 个问题）：
+     * 切走再切回来，`pinnedToBottom` 还留着上次的 `false`
+     * ⇒ **停在上次滚到的位置**，而不是最新消息。
+     * 切会话是「打开一段对话」，不是「恢复现场」—— 用户要看的是最新。
+     *
+     * ⚠️ 再加上高度缓存不重置，不同会话的消息 id 混在一起，
+     * spacer 会算错（滚动条长度不对）。
+     */
+    resetKey = "",
+    atBottom = $bindable(true),
+    jumpToBottom = $bindable(() => {}),
   }: {
     messages: ChatMessage[];
     peerAvatar?: string;
     scrollEl?: HTMLElement | null;
+    resetKey?: string;
     onLoadOlder?: () => Promise<{ inserted: number; anchorId: string; anchorTop: number } | null>;
     hasOlder?: boolean;
     dayLabel?: (key: string) => string;
+    /**
+     * 是不是在底部（`$bindable`）—— 父组件据此显示「回到最底」按钮。
+     *
+     * ⚠️ 按钮**必须在父组件渲染**：它要是待在 `overflow: auto` 的滚动容器里，
+     * `position: absolute` 会跟着内容一起滚走（DOM 里有、屏幕上看不见）。
+     */
+    atBottom?: boolean;
+    /**
+     * 「回到最底」的实现（`$bindable`）—— 父组件的按钮调它。
+     *
+     * 为什么不干脆让父组件自己 `scrollTop = scrollHeight`：
+     * 那样 `pinnedToBottom`（吸底状态）不更新，之后来新消息不会自动跟。
+     */
+    jumpToBottom?: () => void;
   } = $props();
 
   /** 每条消息之间的间距（跟原 `.chat { gap }` 一致，现在算进每条的高度里） */
   const GAP = 16;
-  /** 视口上下各多渲染多少像素 */
-  const OVERSCAN = 300;
+  /**
+   * ⭐ 视口上下的**冗余带**（overscan）。
+   *
+   * ## 为什么不能是固定 300px（第一版就是，被煊指出来了）
+   *
+   * 视口 666px 时，上下各只多渲染 300px —— **一滚就露白 / 内容突然跳出来**。
+   * 虚拟列表的作用只是**避免性能问题**，不是为了「渲染得越少越好」。
+   *
+   * ## 取「一屏高」
+   *
+   * ```
+   * ┌─ 冗余（一屏）─┐   ← 这里才被隐藏/刷新
+   * ├── 聊天视口 ───┤   ← 用户实际看得到的
+   * └─ 冗余（一屏）─┘   ← 这里才被隐藏/刷新
+   * ```
+   *
+   * 视口能显示 n 条 ⇒ 总共渲染 ~3n 条。**滚动时几乎不可能撞到边界**，
+   * 视觉上和「全渲染」没区别，但 DOM 只有 1/3（甚至更少）。
+   *
+   * ⇒ 这是虚拟列表的常规做法：**用一屏的冗余换「永不在滚动中重算」**。
+   */
+  const OVERSCAN_RATIO = 1.0;   // 冗余带 = 视口高度 × 这个系数
+
+  /** 当前生效的 overscan（视口高度变了要跟着变） */
+  let overscan = $state(300);
   /** 距顶多少像素触发「加载更老」 */
   const LOAD_THRESHOLD = 200;
   /** 距底多少像素以上才显示「回到最底」 */
@@ -113,7 +167,7 @@
   let range = $state({ start: 0, end: 0 });
   let topH = $state(0);
   let bottomH = $state(0);
-  let atBottom = $state(true);
+
   let loadingOlder = false;
 
   /**
@@ -232,13 +286,28 @@
             offsets,
             scrollEl.scrollTop,
             scrollEl.clientHeight,
-            OVERSCAN,
+            overscan,
             messages.length,
           );
     range = r;
     const sp = spacerHeights(offsets, r);
     topH = sp.top;
     bottomH = sp.bottom;
+  }
+
+  /**
+   * ⭐ **单独更新「是不是在底部」**。
+   *
+   * ⚠️ 为什么不塞在 `render()` 里：`render()` 可能因为「渲染区间没变」而**什么都不做**
+   *    （虚拟列表的常规优化），但滚动位置变了 ⇒ `atBottom` 必须跟着变。
+   *    塞在一起会漏更新 —— 现象就是**滚上去之后「回到最底」按钮不出来**
+   *    （煊实测报的第 2 个问题）。
+   */
+  function syncAtBottom() {
+    if (!scrollEl) {
+      atBottom = true;
+      return;
+    }
     atBottom = isAtBottom(scrollEl.scrollTop, scrollEl.scrollHeight, scrollEl.clientHeight);
   }
 
@@ -274,6 +343,30 @@
     render();
   }
 
+  /**
+   * ⭐ **换会话就全部重置 + 瞬移到底**。
+   *
+   * 判据：**切会话是「打开一段对话」，不是「恢复现场」**——
+   * 用户想看的是最新消息，不是上次滚到的位置。
+   */
+  let lastResetKey = "";
+  $effect(() => {
+    const key = resetKey;
+    if (key === lastResetKey) return;
+    lastResetKey = key;
+
+    // 清掉上一个会话的所有缓存 —— 不清会让 spacer 算错
+    heights.clear();
+    estOf.clear();
+    estSum = 0;
+    realSum = 0;
+    warmedUp = false;
+
+    // 重新吸底（切过去要看最新）
+    pinnedToBottom = true;
+    void snapToBottom();
+  });
+
   // 消息变了 → 重算并渲染；本来就该在底部就顺带落位
   $effect(() => {
     // 主动读 messages.length / 内容，建立依赖
@@ -282,17 +375,24 @@
 
     render();
     if (pinnedToBottom) void snapToBottom();
-    // 渲染完测量真实高度，回填（下一次偏移就准了）
-    if (measure()) {
+    // ⚠️⚠️ **测量必须等 DOM 更新**。
+    //
+    // `render()` 只是改了 `range`（`$state`），DOM 是**下一帧**才变的 ——
+    // 同步调 `measure()` 量到的是**上一次**的元素，`heights.size`
+    // 永远追不上 `messages.length` ⇒ 预热**永远完不成**（实测 `rendered` 一直是全部）。
+    void (async () => {
+      await tick();
+      if (!measure()) return;
       render();
+      await tick();
       // ⭐ 全部测量到了 ⇒ 预热完成，之后开始虚拟化
       if (!warmedUp && messages.length > 0 && heights.size >= messages.length) {
         warmedUp = true;
-        // 预热完立刻重新按虚拟化渲染（此刻 offsets 已经全是真实高度）
+        // 预热完立刻按虚拟化渲染（此刻 offsets 已经全是真实高度）
         render();
         if (pinnedToBottom) void snapToBottom();
       }
-    }
+    })();
   });
 
   // 滚动 → 重渲染 + 触顶加载
@@ -302,6 +402,8 @@
 
     const onScroll = () => {
       render();
+      // ⭐ 滚动后**单独**更新「在不在底部」—— render 可能提前返回
+      syncAtBottom();
       if (
         hasOlder &&
         !loadingOlder &&
@@ -321,11 +423,21 @@
     for (const ev of ["wheel", "touchstart", "pointerdown", "keydown"]) {
       el.addEventListener(ev, onUserInput, { passive: true });
     }
+
+    // ⭐ 冗余带跟着视口高度走（窗口拉伸 / 面板展开收起都要重算）
+    const ro = new ResizeObserver(() => {
+      overscan = Math.round(el.clientHeight * OVERSCAN_RATIO);
+      render();
+    });
+    ro.observe(el);
+    overscan = Math.round(el.clientHeight * OVERSCAN_RATIO);
+
     return () => {
       el.removeEventListener("scroll", onScroll);
       for (const ev of ["wheel", "touchstart", "pointerdown", "keydown"]) {
         el.removeEventListener(ev, onUserInput);
       }
+      ro.disconnect();
     };
   });
 
@@ -417,11 +529,21 @@
     return { id, top: first.getBoundingClientRect().top - box.top, index };
   }
 
-  /** 「回到最底」—— **瞬移，不做动画**（煊 2026-10-28 定） */
-  export function jumpToBottom() {
+  /**
+   * 「回到最底」—— **瞬移，不做动画**（煊 2026-10-28 定）。
+   *
+   * ⚠️ 通过 `$bindable` 交给父组件 —— 因为**按钮要在父组件渲染**
+   * （它不能待在滚动容器里，否则 `position: absolute` 会跟着内容滚走）。
+   */
+  function doJumpToBottom() {
     pinnedToBottom = true;
     void snapToBottom();
   }
+
+  // 把实现挂到 bindable prop 上（父组件拿到的是这个函数）
+  $effect(() => {
+    jumpToBottom = doJumpToBottom;
+  });
 
   const visible = $derived(messages.slice(range.start, range.end));
 </script>
@@ -449,21 +571,10 @@
   {/if}
 </div>
 
-{#if scrollEl && !atBottom}
-  <!-- ⭐ 回到最底：**瞬移**，不滚动画。位置在输入框上方，不压输入框 -->
-  <button class="jumpdown" onclick={jumpToBottom} title={t().chat.jumpToLatest}>
-    <svg viewBox="0 0 16 16" aria-hidden="true">
-      <path
-        d="M8 3.2 V12.4 M3.8 8.2 L8 12.4 L12.2 8.2"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="1.7"
-        stroke-linecap="round"
-        stroke-linejoin="round"
-      />
-    </svg>
-  </button>
-{/if}
+<!-- ⚠️ 「回到最底」按钮**不在这里** —— 它挪到 `ChatPane` 了。
+     原因：`position: absolute` 在 `overflow: auto` 的滚动容器里会
+     **跟着内容一起滚走**（实测：DOM 里有、截图里看不见）。
+     判据：**浮层不能挂在会滚的容器里。** -->
 
 <style>
   .chat {

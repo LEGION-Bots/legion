@@ -59,6 +59,17 @@
   /** 滚动容器（虚拟列表要用） */
   let msgsEl = $state<HTMLElement | null>(null);
 
+  /**
+   * ⭐ 「回到最底」按钮的状态与动作 —— **由 `ChatView` 通过 `bindable` 提供**。
+   *
+   * ⚠️ 按钮在**这里**渲染，不在 `ChatView` 里。
+   * 原因：`ChatView` 的内容在 `.msgs`（`overflow: auto`）**内部**，
+   * `position: absolute` 会跟着内容一起滚走 —— 实测 DOM 里有、截图里看不见。
+   * 判据：**浮层不能挂在会滚的容器里。**
+   */
+  let atBottom = $state(true);
+  let jumpToBottom = $state<() => void>(() => {});
+
 
 
 
@@ -187,6 +198,9 @@
       {messages}
       peerAvatar={agent?.avatar ?? "AI"}
       scrollEl={msgsEl}
+      resetKey={agent?.id ?? ""}
+      bind:atBottom
+      bind:jumpToBottom
       onLoadOlder={loadOlder}
       hasOlder={hasOlder}
       dayLabel={(key) => fmtDay(key, t().records.dateFull)}
@@ -239,6 +253,28 @@
     />
   </div>
 
+  <!-- ⭐ 回到最底：**瞬移**，不做动画。位置在输入框上方，不压输入框。
+       ⚠️ 必须在 `.msgs`（滚动容器）**外面** —— 否则会跟着内容滚走。 -->
+  {#if !atBottom}
+    <button
+      class="jumpdown"
+      onclick={() => jumpToBottom()}
+      title={t().chat.jumpToLatest}
+      aria-label={t().chat.jumpToLatest}
+    >
+      <svg viewBox="0 0 16 16" aria-hidden="true">
+        <path
+          d="M8 3.2 V12.4 M3.8 8.2 L8 12.4 L12.2 8.2"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.7"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        />
+      </svg>
+    </button>
+  {/if}
+
   <!-- ⭐ 记录查询弹窗（状态住这里：菜单关掉它还得活着） -->
   {#if recordsOpen && agent}
     <RecordsDialog
@@ -258,6 +294,8 @@
     display: flex;
     flex-direction: column;
     overflow: hidden;
+    /* ⭐ 回底按钮的定位上下文（它挂在面板上，不在滚动容器里） */
+    position: relative;
 
     /* STOP 浮条的**唯一高度来源** —— `.stop-float` 的 height 和
        `.msgs.streaming` 的让位内边距都从这里读，不许各写一个。
@@ -347,8 +385,33 @@
     flex-direction: column;
     /* ⚠️ 不要 `gap` —— 虚拟列表把间距算进每条的高度里，
        容器再叠一个 gap 会让 spacer 计算和实际渲染对不上（越滚越偏）。 */
-    /* 回底按钮用 absolute 挂在聊天面板上 */
-    position: relative;
+  }
+
+  /* ── 回到最底（浮层，挂在聊天面板上，不在滚动容器里）── */
+  .jumpdown {
+    position: absolute;
+    right: var(--sp-4);
+    /* 输入框高度 + 间距 —— 不能压输入框（点了会误触） */
+    bottom: 74px;
+    z-index: 20;
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    border: 1px solid var(--border);
+    background: var(--pane-2);
+    color: var(--text-2);
+    box-shadow: var(--shadow-pop);
+    cursor: pointer;
+    display: grid;
+    place-items: center;
+  }
+  .jumpdown:hover {
+    background: var(--hover);
+    color: var(--text-1);
+  }
+  .jumpdown svg {
+    width: 15px;
+    height: 15px;
   }
 
   /* ⚠️ 生成中给浮着的 STOP 让位 —— 否则它压住最后一行字。
