@@ -128,9 +128,21 @@ impl Tool for LegionAuditTool {
             .context("审计查询任务挂了")??;
 
         // ── 统一信封（docs/tool-design.md §0.5.4）：根 / status / changed ──
+        //
+        // ⚠️⚠️ `available` **两种路径都必须有**。
+        //    第一版只在「没有库」时给 `available: false`，正常返回里没这个键 ——
+        //    于是 agent 读 `status.available` 拿到 `undefined`，
+        //    而 `if (status.available)` 对 `undefined` 是 **falsy** ⇒
+        //    **把「能查到」误判成「看不到」**。
+        //
+        // ⇒ 判据：**同一个字段，两条路都得有值**。只在一条分支给，
+        //   等于让另一条分支产生「缺省即否定」的歧义。
+        let mut status = serde_json::to_value(&page.status).unwrap_or_default();
+        status["available"] = serde_json::json!(true);
+
         let mut out = serde_json::json!({
             "items": page.items,
-            "status": page.status,
+            "status": status,
             "changed": [],   // ⭐ 读操作给 []，不是省略
             "nextCursor": page.next_cursor,
         });
@@ -208,5 +220,131 @@ impl Tool for LegionAuditDetailTool {
             })
             .to_string()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use legion_core::domain::chat::ToolCallRecord;
+    use std::sync::Arc;
+
+    fn db() -> Arc<legion_core::db::Db> {
+        let db = legion_core::db::Db::open_in_memory().unwrap();
+        chat_log::migrate(&db).unwrap();
+        Arc::new(db)
+    }
+
+    fn seed(db: &legion_core::db::Db, agent: &str) {
+        chat_log::record_tool_start(
+            db,
+            &ToolCallRecord {
+                agent_id: agent.into(),
+                turn_id: format!("{agent}#1"),
+                call_id: "c1".into(),
+                iter: 1,
+                name: "read".into(),
+                arguments: r#"{"path":"a.rs"}"#.into(),
+                ok: None,
+                elapsed_ms: None,
+                detail: None,
+                result_size: None,
+                started_at: "2026-10-28T01:00:00Z".into(),
+            },
+        )
+        .unwrap();
+    }
+
+    async fn call(tool: &LegionAuditTool, args: &str) -> serde_json::Value {
+        serde_json::from_str(&tool.call(args).await.unwrap()).unwrap()
+    }
+
+    /// ⭐⭐ `available` 两条路都得有 —— 只在一条分支给，
+    /// 另一条读出来是 `undefined`，而 `if (undefined)` 是 falsy ⇒ 误判成「看不到」。
+    #[tokio::test]
+    async fn available_is_present_on_both_paths() {
+        // ① 有库
+        let d = db();
+        seed(&d, "t1");
+        let ok = call(
+            &LegionAuditTool::new(&LegionScope::with_audit("/tmp", d, "t1")),
+            "",
+        )
+        .await;
+        assert_eq!(
+            ok["status"]["available"],
+            serde_json::json!(true),
+            "能查到时必须显式 available=true（不能靠缺省）"
+        );
+
+        // ② 没库
+        let none = call(&LegionAuditTool::new(&LegionScope::bare("/tmp")), "").await;
+        assert_eq!(none["status"]["available"], serde_json::json!(false));
+    }
+
+    /// 没库时**不能崩**，而且必须说「看不到」而不是「0 条」。
+    #[tokio::test]
+    async fn no_library_says_cannot_see_not_zero() {
+        let v = call(&LegionAuditTool::new(&LegionScope::bare("/tmp")), "").await;
+        let msg = v["message"].as_str().unwrap_or_default();
+        assert!(msg.contains("看不到"), "要说「看不到」，实际：{msg}");
+        assert!(
+            msg.contains("不是「0 条」"),
+            "要明确否认「0 条」的解读，实际：{msg}"
+        );
+        // matched/scanned 是 null，不是 0 —— 0 会被读成「确实没有」
+        assert!(v["status"]["matched"].is_null(), "未知必须是 null，不是 0");
+        assert!(v["status"]["scanned"].is_null());
+    }
+
+    /// `ok` 只认三个值，认不出来的**报错不猜**。
+    ///
+    /// ⚠️ 猜（比如把 `onlyFailed` 当成 `failed`）会让 agent 以为筛过了。
+    #[tokio::test]
+    async fn unknown_ok_value_is_an_error_not_a_guess() {
+        let d = db();
+        let tool = LegionAuditTool::new(&LegionScope::with_audit("/tmp", d, "t1"));
+        let err = tool.call(r#"{"ok":"onlyFailed"}"#).await.unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("succeeded"), "报错要说清合法值：{msg}");
+        assert!(msg.contains("pending"));
+    }
+
+    /// 详情 **必须**给 `id` —— 流水账没有「当前值」可读。
+    #[tokio::test]
+    async fn detail_requires_id() {
+        let d = db();
+        let tool = LegionAuditDetailTool::new(&LegionScope::with_audit("/tmp", d, "t1"));
+        let err = tool.call("{}").await.unwrap_err();
+        assert!(err.to_string().contains("id"));
+    }
+
+    /// 详情读不到时返回 `null` + 解释，**不报错**。
+    ///
+    /// ⚠️ 「不存在」和「越权」是两种可能，消息里都要提 ——
+    /// 否则 agent 会以为「这条记录没了」。
+    #[tokio::test]
+    async fn detail_missing_returns_null_with_explanation() {
+        let d = db();
+        let tool = LegionAuditDetailTool::new(&LegionScope::with_audit("/tmp", d, "t1"));
+        let v: serde_json::Value =
+            serde_json::from_str(&tool.call(r#"{"id":999}"#).await.unwrap()).unwrap();
+        assert!(v["item"].is_null());
+        let msg = v["message"].as_str().unwrap_or_default();
+        assert!(msg.contains("不存在"), "{msg}");
+        assert!(msg.contains("别的 agent"), "要提「可能是别人的」：{msg}");
+    }
+
+    /// 空参数串是**正当用法**（= 看最近几条），不是错误。
+    #[tokio::test]
+    async fn empty_arguments_is_valid() {
+        let d = db();
+        seed(&d, "t1");
+        let v = call(
+            &LegionAuditTool::new(&LegionScope::with_audit("/tmp", d, "t1")),
+            "",
+        )
+        .await;
+        assert_eq!(v["status"]["matched"], serde_json::json!(1));
     }
 }
