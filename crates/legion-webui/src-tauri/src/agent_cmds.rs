@@ -374,7 +374,13 @@ pub struct TurnBriefDto {
     pub elapsed_ms: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub end_reason: Option<String>,
-    pub preview: String,
+    /// 用户问题**全文**（不截断 —— 截多少字是渲染层的事，见 `ChatTurnBrief`）
+    pub first_user: String,
+    /// agent 这一轮的**结论段**（最后一条 assistant 消息的最后一个非空段）。
+    ///
+    /// `None` = 这轮没有 assistant 消息（中断了 / 还在跑）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_reply: Option<String>,
     pub message_count: usize,
 }
 
@@ -425,7 +431,8 @@ impl From<legion_core::domain::chat::ChatTurnBrief> for TurnBriefDto {
             started_at: b.started_at,
             elapsed_ms: b.elapsed_ms,
             end_reason: b.end_reason.map(|e| e.as_str().to_string()),
-            preview: b.preview,
+            first_user: b.first_user,
+            last_reply: b.last_reply,
             message_count: b.message_count,
         }
     }
@@ -510,6 +517,15 @@ pub fn agent_abort(state: tauri::State<'_, AgentState>, agent_id: String) -> Res
 ///
 /// 传 `beforeSeq` = 上一页最后一条的 `cursor`。不传 = 第一页。
 ///
+/// # 筛选（2026-10-28 加）
+///
+/// | 参数 | 含义 |
+/// |---|---|
+/// | `q` | 关键字，**子串**匹配这一轮里任意一条消息的内容（不是语义搜索） |
+/// | `from` / `to` | 时间范围（**闭区间**），ISO 8601 |
+///
+/// ⚠️ 三者都可以不传 = 原来的行为（最近 50 轮）。
+///
 /// # 库坏了怎么办
 ///
 /// 返回 `Err`，**不返回空数组**：空数组的语义是「这个 agent 确实没有历史」，
@@ -520,9 +536,20 @@ pub fn agent_get_messages(
     agent_id: String,
     before_seq: Option<i64>,
     limit: Option<usize>,
+    q: Option<String>,
+    from: Option<String>,
+    to: Option<String>,
 ) -> Result<Vec<TurnBriefDto>, String> {
     let db = db.arc()?;
-    let briefs = legion_core::chat_log::list_turns(&db, &agent_id, before_seq, limit)
+    let query = legion_core::domain::chat::TurnQuery {
+        // 空串当没给（前端的搜索框清空后是 `""`，不是 `null`）
+        q: q.filter(|s| !s.trim().is_empty()),
+        from: from.filter(|s| !s.trim().is_empty()),
+        to: to.filter(|s| !s.trim().is_empty()),
+        limit,
+        cursor: before_seq,
+    };
+    let briefs = legion_core::chat_log::list_turns(&db, &agent_id, &query)
         .map_err(|e| format!("读聊天记录失败：{e}"))?;
 
     // 列表只给摘要；正文要 `agent_get_turn` 一轮一轮取。
@@ -530,6 +557,31 @@ pub fn agent_get_messages(
     // ⚠️ 为什么不一次把正文全返回：一个 agent 攒到几百轮之后，
     //    一次 IPC 传几 MB JSON 会让首屏卡住。50 轮摘要 ≈ 几 KB。
     Ok(briefs.into_iter().map(Into::into).collect())
+}
+
+/// 某个月里**哪些天有聊天记录** —— 给日期选择器把「没消息的日子」置灰。
+///
+/// 返回 `["2026-10-27", "2026-10-28"]`（升序）。
+///
+/// # ⚠️ 为什么需要它
+///
+/// 「没记录的日子置灰」听着简单，但前端**得先知道哪些天有记录** ——
+/// 否则只能画一个全可点的日历，用户点了发现是空的，会以为坏了。
+///
+/// # ⚠️ 时区
+///
+/// `started_at` 存的是 UTC，这个接口按 **UTC 日期**分组。
+/// 现在都是 UTC+8，只有 08:00 前后会跨天 —— 真撞上了再解。
+#[tauri::command]
+pub fn agent_get_active_days(
+    db: tauri::State<'_, crate::TodoDb>,
+    agent_id: String,
+    year: i32,
+    month: u32,
+) -> Result<Vec<String>, String> {
+    let db = db.arc()?;
+    legion_core::chat_log::days_with_turns(&db, &agent_id, year, month)
+        .map_err(|e| format!("读活跃日期失败：{e}"))
 }
 
 /// 读**一轮**的完整内容（含全部消息）。
@@ -667,7 +719,8 @@ mod serialize_tests {
             started_at: "2026-10-27T12:00:00Z".into(),
             elapsed_ms: None,
             end_reason: None,
-            preview: "q".into(),
+            first_user: "q".into(),
+            last_reply: None,
             message_count: 2,
         };
         let json = serde_json::to_string(&dto).unwrap();
@@ -686,7 +739,8 @@ mod serialize_tests {
             started_at: "2026-10-27T12:00:00Z".into(),
             elapsed_ms: Some(1234),
             end_reason: Some("aborted".into()),
-            preview: "q".into(),
+            first_user: "q".into(),
+            last_reply: None,
             message_count: 2,
         };
         let json = serde_json::to_string(&dto).unwrap();
