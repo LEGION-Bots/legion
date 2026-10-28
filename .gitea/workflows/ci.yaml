@@ -68,6 +68,46 @@
 #
 # ⇒ 所以这里**显式装**，跟 fmt.yaml 用同一个 action + 同一个版本号。
 # 版本升级时两处要一起改（见 rust-toolchain.toml 的升级步骤）。
+#
+# ## ⭐ 为什么加 concurrency（issue #110）
+#
+# 实测（2026-10-28）：**同一个 PR 连续推两个 commit**，两个 ci run 的 cargo test
+# 会重叠，互相抢 CPU：
+#
+#   run 3199（cdb8425）ci: 435s   ← 单独跑只要 310s
+#   run 3202（81e83f7）ci: 485s
+#                     └─ 重叠 6 分 27 秒
+#
+# ⇒ 慢掉的 125s 就是被抢走的。**「三个 workflow 并行」不是问题**
+#   （fmt 67s / frontend 58s / ci 310s，墙钟 = max = 310s），
+#   「两个 cargo test 同时跑」才是。
+#
+# ### 实测到的 Gitea 1.26.2 行为（别靠文档推断 —— 它没写全）
+#
+# | 问题 | 实测结果 |
+# |---|---|
+# | 支不支持 concurrency | ✅ 支持 |
+# | `cancel-in-progress: true` 取消旧 run 吗 | ✅ 立即取消（旧 job 结束 10:42:32，新 job 起 10:42:36，**无重叠**） |
+# | 旧 sha 会永远 pending 吗 | ❌ 不会。commit status 变 **failure**，描述 `Has been cancelled` |
+# | `queue: max` 认不认 | ⚠️ **看不到效果** —— 任何时刻最多 1 个 pending，按「不支持」处理 |
+# | `cancel-in-progress: false` 能保住旧 run 吗 | ❌ **不能**。排队中的旧 run 照样被取消，只是「正在跑的」不被打断 |
+#
+# ⚠️ **唯一的副作用**：被取消的 sha，commit status 是 **failure**
+#    （Gitea 的 commit status 只有 pending/success/failure，没有「取消」这一档）。
+#    对 PR 的 head sha 没影响（被取消的永远是**旧** sha），
+#    但 `push: main` 上连续合并会让**前一个 main commit 显示红**。知情接受。
+#
+# ⚠️ **取消有个前提**：**旧 run 自己也得声明 concurrency**。
+#    没声明的那一版 run 是「游离」的，后来的 run 拿不掉它 —— 实测：新 run 起来后
+#    旧 run 照样跑，重叠 55 秒，一直拖到 **12m27s**（基线 310s）。
+#    合进 main 后所有新 run 都声明，正常情况受保护；
+#    但**过渡期**（分支是这个改动之前拉的、或某次推送的 yaml 里没有这一块）会漏。
+#
+# ⚠️ **group 里为什么带 `github.ref`**：不带的话 A 分支的 push 会取消 B 分支的 run
+#    —— 那会变成「别人推一下，我的 CI 就没了」。带上之后
+#    **跨 PR 的重叠仍然存在**（实测：PR #114 与 #115 的 ci 今天同时跑过），
+#    这是本方案的**已知成本**。要彻底消除得让 cargo test 全局串行，
+#    代价是任何人在等别人 —— 不划算。
 
 name: ci
 
@@ -75,6 +115,14 @@ on:
   push:
     branches: [main]
   pull_request:
+
+# ⭐ 同一个 workflow 的「旧 run 」让位给新 run（issue #110）
+#
+# 见文件头「为什么加 concurrency」一节。group 里带上 workflow 名和 ref，
+# 是为了只影响「同一个 workflow 在同一个分支上」的 run。
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:

@@ -65,6 +65,14 @@ on:
     branches: [main]
   pull_request:
 
+# ⭐ 同一个 workflow 的旧 run 让位给新 run（issue #110）
+#
+# 实测依据、`queue: max` 的结论、以及「被取消的 sha 会变 failure」这个副作用，
+# 全部记在 **ci.yaml 文件头**（那里是这条改动的单一事实源，别在这儿复制一份）。
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   rustfmt:
     name: rustfmt --check
