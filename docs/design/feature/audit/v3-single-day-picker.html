@@ -1,0 +1,995 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>legion · 记录查询（v3）</title>
+<style>
+  :root {
+    /* ── 跟 app.css 同一套 token（单一事实源） ── */
+    --bg: light-dark(#e6e6ea, #08080a);
+    --app-bg: light-dark(#f4f4f7, #0f0f13);
+    --sunken: light-dark(#f0f0f3, #101015);
+    --pane: light-dark(#f9f9fb, #14141a);
+    --pane-2: light-dark(#ffffff, #1c1c23);
+    --hover: light-dark(#eef0f4, #23232b);
+    --border-soft: light-dark(#ededf0, #202027);
+    --border: light-dark(#e2e2e7, #232329);
+    --border-hi: light-dark(#b8b8c2, #3a3a45);
+    --text-1: light-dark(#16161c, #e6e6ec);
+    --text-2: light-dark(#4a4a55, #a5a5b1);
+    --text-3: light-dark(#6b6b75, #8f8f99);
+    --text-4: light-dark(#8a8a94, #6b6b75);
+    --text-5: light-dark(#a8a8b2, #4d4d57);
+    --accent: light-dark(#9c6400, #f5a524);
+    --accent-soft: light-dark(rgba(156,100,0,.12), rgba(245,165,36,.14));
+    --accent-hi: light-dark(rgba(156,100,0,.2), rgba(245,165,36,.18));
+    --accent-line: light-dark(rgba(156,100,0,.45), rgba(245,165,36,.45));
+    --ok: light-dark(#1e7a44, #6fae86);
+    --ok-bg: light-dark(rgba(30,122,68,.09), rgba(111,174,134,.1));
+    --ok-line: light-dark(rgba(30,122,68,.35), #2b4536);
+    --danger: light-dark(#c0392b, #e06c75);
+    --danger-bg: light-dark(rgba(192,57,43,.08), rgba(224,108,117,.1));
+    --danger-line: light-dark(rgba(192,57,43,.35), #452b2b);
+    --info: light-dark(#1a6f9c, #8fc6e0);
+    --info-bg: light-dark(rgba(26,111,156,.07), rgba(143,198,224,.08));
+    --info-line: light-dark(rgba(26,111,156,.35), #2c3a45);
+    --grp-1: light-dark(#2f6fbf, #6fa8e8);
+    --grp-2: light-dark(#8a5cc4, #b28fe8);
+    --grp-3: light-dark(#1e7a44, #6fae86);
+    --grp-4: light-dark(#b0731a, #e0a95c);
+
+    --r-pane: 12px;
+    --r-sm: 8px;
+    --fs-base: 13px;
+    --fs-meta: 11px;
+    --fs-label: 10px;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text-1);
+    font: var(--fs-base)/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    display: flex; align-items: center; justify-content: center;
+    gap: 20px; padding: 20px; flex-wrap: wrap;
+    /* 模拟真环境的深色底，让 light-dark 跟随系统 */
+    color-scheme: light dark;
+  }
+
+  /* ══════════ 弹窗 ══════════ */
+  .modal {
+    width: 724px; max-width: 100%; height: 712px; max-height: 94vh; flex: 0 0 auto;
+    background: var(--pane);
+    border: 1px solid var(--border);
+    border-radius: var(--r-pane);
+    box-shadow: 0 24px 60px rgba(0,0,0,.28), 0 2px 8px rgba(0,0,0,.12);
+    display: flex; flex-direction: column; overflow: hidden;
+    position: relative;
+  }
+
+  /* ── 标题栏 ── */
+  .titlebar {
+    display: flex; align-items: center; gap: 10px;
+    padding: 14px 16px 10px;
+    flex: 0 0 auto;
+  }
+  .titlebar h2 { margin: 0; font-size: 14px; font-weight: 600; letter-spacing: .2px; }
+  .titlebar .who {
+    font-size: var(--fs-meta); color: var(--text-4);
+    font-family: var(--mono);
+  }
+  .titlebar .spacer { flex: 1; }
+  .icon-btn {
+    width: 26px; height: 26px; border: 0; border-radius: 6px;
+    background: transparent; color: var(--text-3);
+    cursor: pointer; display: grid; place-items: center; font-size: 15px;
+    transition: background .12s, color .12s;
+  }
+  .icon-btn:hover { background: var(--hover); color: var(--text-1); }
+
+  /* ── ① 筛选区 ── */
+  .filters { padding: 0 16px 10px; flex: 0 0 auto; }
+
+  /* 搜索框：日期 chip 内嵌（照微信那个形状） */
+  .searchrow { position: relative; display: flex; align-items: center; }
+  .searchbox {
+    flex: 1; display: flex; align-items: center; gap: 8px;
+    height: 34px; padding: 0 10px;
+    background: var(--sunken);
+    border: 1px solid var(--border);
+    border-radius: var(--r-sm);
+    transition: border-color .12s, background .12s;
+  }
+  .searchbox:focus-within { border-color: var(--border-hi); background: var(--pane-2); }
+  .searchbox .mag { color: var(--text-5); font-size: 13px; flex: 0 0 auto; }
+  .searchbox input {
+    flex: 1; min-width: 60px; border: 0; outline: 0; background: transparent;
+    color: var(--text-1); font: inherit; font-size: 12.5px;
+  }
+  .searchbox input::placeholder { color: var(--text-5); }
+
+  /* ⭐ 日期 chip：塞在搜索框**内部**，跟微信一致 */
+  .chip {
+    display: inline-flex; align-items: center; gap: 5px;
+    height: 22px; padding: 0 4px 0 7px;
+    background: var(--accent-soft); color: var(--accent);
+    border: 1px solid var(--accent-line); border-radius: 5px;
+    font-size: var(--fs-meta); font-weight: 500; white-space: nowrap;
+    flex: 0 0 auto;
+  }
+  .chip button {
+    border: 0; background: transparent; color: inherit; cursor: pointer;
+    font-size: 12px; line-height: 1; padding: 0 2px; opacity: .7;
+  }
+  .chip button:hover { opacity: 1; }
+  .searchbox .hintkey {
+    font-size: var(--fs-label); color: var(--text-5);
+    border: 1px solid var(--border); border-radius: 3px; padding: 1px 4px;
+    font-family: var(--mono); flex: 0 0 auto;
+  }
+
+  /* ── ② 态势 + 三态筛选（一行） ── */
+  .statusrow {
+    display: flex; align-items: center; gap: 6px;
+    margin-top: 10px; flex-wrap: wrap;
+  }
+  .seg {
+    display: inline-flex; align-items: center; gap: 5px;
+    height: 26px; padding: 0 9px;
+    background: transparent; border: 1px solid var(--border);
+    border-radius: 6px; cursor: pointer;
+    font: inherit; font-size: var(--fs-meta); font-weight: 500;
+    color: var(--text-2);
+    transition: background .12s, border-color .12s, color .12s;
+  }
+  .seg:hover { background: var(--hover); }
+  .seg .n {
+    font-family: var(--mono); font-size: var(--fs-label);
+    color: var(--text-4); font-weight: 600;
+  }
+  .seg.on { background: var(--accent-soft); border-color: var(--accent-line); color: var(--accent); }
+  .seg.on .n { color: var(--accent); }
+  .seg.on-ok { background: var(--ok-bg); border-color: var(--ok-line); color: var(--ok); }
+  .seg.on-ok .n { color: var(--ok); }
+  .seg.on-danger { background: var(--danger-bg); border-color: var(--danger-line); color: var(--danger); }
+  .seg.on-danger .n { color: var(--danger); }
+  .seg.on-info { background: var(--info-bg); border-color: var(--info-line); color: var(--info); }
+  .seg.on-info .n { color: var(--info); }
+
+  .statusrow .grow { flex: 1; }
+
+  /* 工具下拉（开放集合 ⇒ 不能用 tab） */
+  .select {
+    height: 26px; padding: 0 24px 0 9px;
+    background: var(--sunken); color: var(--text-2);
+    border: 1px solid var(--border); border-radius: 6px;
+    font: inherit; font-size: var(--fs-meta); font-weight: 500;
+    cursor: pointer; appearance: none;
+    background-image: linear-gradient(45deg, transparent 50%, currentColor 50%),
+                      linear-gradient(135deg, currentColor 50%, transparent 50%);
+    background-position: calc(100% - 13px) 11px, calc(100% - 9px) 11px;
+    background-size: 4px 4px, 4px 4px;
+    background-repeat: no-repeat;
+  }
+  .select:hover { border-color: var(--border-hi); }
+
+  /* ── ③ 列表 ── */
+  .list {
+    flex: 1; min-height: 0; overflow-y: auto;
+    border-top: 1px solid var(--border-soft);
+    overscroll-behavior: contain;  /* 滚到底别传染给外面 */
+  }
+  .list::-webkit-scrollbar { width: 10px; }
+  .list::-webkit-scrollbar-thumb {
+    background: var(--border-hi); border-radius: 5px;
+    border: 3px solid var(--pane); background-clip: padding-box;
+  }
+
+  .daygroup { position: sticky; top: 0; z-index: 2; }
+  .daylabel {
+    padding: 7px 16px 6px;
+    background: var(--pane);
+    font-size: var(--fs-meta); font-weight: 600; color: var(--text-3);
+    letter-spacing: .3px;
+    border-bottom: 1px solid var(--border-soft);
+  }
+
+  .row {
+    display: grid;
+    grid-template-columns: 62px 92px 18px 54px 1fr 16px;
+    align-items: center; gap: 10px;
+    padding: 8px 16px;
+    border-bottom: 1px solid var(--border-soft);
+    cursor: pointer;
+    transition: background .1s;
+  }
+  .row:hover { background: var(--hover); }
+  .row:focus-visible { outline: 2px solid var(--accent-line); outline-offset: -2px; }
+
+  .row .time {
+    font-family: var(--mono); font-size: var(--fs-meta);
+    color: var(--text-4); text-align: right; letter-spacing: -.2px;
+  }
+  /* 工具名：色块 + 等宽（扫读时靠颜色定位，不靠读字） */
+  .tname {
+    display: inline-flex; align-items: center; justify-content: center;
+    height: 20px; padding: 0 7px; border-radius: 4px;
+    font-family: var(--mono); font-size: var(--fs-label); font-weight: 600;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    background: var(--sunken); color: var(--text-2);
+    border: 1px solid var(--border);
+  }
+  .tname[data-t="bash"]   { background: rgba(111,168,232,.12); color: var(--grp-1); border-color: rgba(111,168,232,.3); }
+  .tname[data-t="read"]   { background: rgba(178,143,232,.12); color: var(--grp-2); border-color: rgba(178,143,232,.3); }
+  .tname[data-t="write"],
+  .tname[data-t="edit"]   { background: var(--accent-soft); color: var(--accent); border-color: var(--accent-line); }
+  .tname[data-t="legion_audit"],
+  .tname[data-t="legion_audit_detail"] { background: var(--info-bg); color: var(--info); border-color: var(--info-line); }
+
+  /* ⭐ 三态图标：这是审计区别于微信的核心 */
+  .ok { font-size: 12px; text-align: center; font-weight: 700; }
+  .ok[data-k="1"] { color: var(--ok); }
+  .ok[data-k="0"] { color: var(--danger); }
+  .ok[data-k="n"] { color: var(--text-5); }   /* NULL = 没结果，不是失败 */
+
+  .row .dur {
+    font-family: var(--mono); font-size: var(--fs-meta);
+    color: var(--text-3); text-align: right;
+  }
+  .row .dur.slow { color: var(--accent); }
+  .row .args {
+    font-family: var(--mono); font-size: var(--fs-meta);
+    color: var(--text-3);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .row .args .k { color: var(--text-4); }
+  .row .args .err { color: var(--danger); font-family: inherit; }
+  .row .go { color: var(--text-5); font-size: 12px; text-align: center; }
+  .row:hover .go { color: var(--text-3); }
+
+  /* 参数被截了要明说（不悄悄截断） */
+  .ellip { color: var(--text-5); }
+
+  /* ── 底部 ── */
+  .footer {
+    flex: 0 0 auto; display: flex; align-items: center; gap: 10px;
+    padding: 9px 16px;
+    border-top: 1px solid var(--border-soft);
+    background: var(--pane);
+    font-size: var(--fs-meta); color: var(--text-4);
+  }
+  .footer .count b { color: var(--text-2); font-family: var(--mono); font-weight: 600; }
+  .footer .spacer { flex: 1; }
+  .btn {
+    height: 26px; padding: 0 11px;
+    background: var(--sunken); color: var(--text-2);
+    border: 1px solid var(--border); border-radius: 6px;
+    font: inherit; font-size: var(--fs-meta); font-weight: 500;
+    cursor: pointer;
+  }
+  .btn:hover { background: var(--hover); color: var(--text-1); }
+  .btn.primary { background: var(--accent-soft); border-color: var(--accent-line); color: var(--accent); }
+  .btn.primary:hover { background: var(--accent-hi); }
+
+  /* ── 空态 ── */
+  .empty {
+    display: none; flex: 1; flex-direction: column; align-items: center; justify-content: center;
+    gap: 8px; padding: 56px 24px; text-align: center; color: var(--text-5);
+  }
+  .empty .big { font-size: 26px; opacity: .5; }
+  .empty .t1 { font-size: 13px; color: var(--text-3); font-weight: 500; }
+  .empty .t2 { font-size: var(--fs-meta); line-height: 1.7; }
+  .empty .t2 code {
+    font-family: var(--mono); background: var(--sunken);
+    padding: 1px 5px; border-radius: 3px; color: var(--text-3);
+  }
+
+  /* ══════════ 详情抽屉 ══════════ */
+  .scrim {
+    position: absolute; inset: 0; background: rgba(0,0,0,.42);
+    opacity: 0; pointer-events: none; transition: opacity .16s; z-index: 10;
+  }
+  .scrim.show { opacity: 1; pointer-events: auto; }
+
+  .drawer {
+    position: absolute; top: 0; right: 0; bottom: 0; width: 78%;
+    background: var(--pane-2);
+    border-left: 1px solid var(--border);
+    transform: translateX(100%);
+    transition: transform .2s cubic-bezier(.2,.8,.3,1);
+    z-index: 11; display: flex; flex-direction: column;
+    box-shadow: -12px 0 32px rgba(0,0,0,.18);
+  }
+  .drawer.show { transform: translateX(0); }
+
+  .dhead {
+    display: flex; align-items: center; gap: 9px;
+    padding: 13px 14px; border-bottom: 1px solid var(--border-soft);
+    flex: 0 0 auto; flex-wrap: wrap;
+  }
+  .dhead .ttl { font-size: 13px; font-weight: 600; }
+  .dhead .spacer { flex: 1; }
+  .dbody { flex: 1; overflow-y: auto; padding: 14px; overscroll-behavior: contain; }
+  .dbody::-webkit-scrollbar { width: 10px; }
+  .dbody::-webkit-scrollbar-thumb {
+    background: var(--border-hi); border-radius: 5px;
+    border: 3px solid var(--pane-2); background-clip: padding-box;
+  }
+
+  .meta { display: grid; grid-template-columns: 84px 1fr; gap: 6px 12px; margin-bottom: 16px; }
+  .meta dt { font-size: var(--fs-meta); color: var(--text-4); }
+  .meta dd { margin: 0; font-size: var(--fs-meta); color: var(--text-2); font-family: var(--mono); word-break: break-all; }
+
+  .sec { font-size: var(--fs-meta); font-weight: 600; color: var(--text-3); margin: 0 0 7px; letter-spacing: .2px; }
+  .code {
+    margin: 0 0 16px; padding: 11px 12px;
+    background: var(--sunken); border: 1px solid var(--border-soft);
+    border-radius: var(--r-sm);
+    font-family: var(--mono); font-size: 12px; line-height: 1.65;
+    color: var(--text-2);
+    white-space: pre-wrap; word-break: break-word;
+    max-height: 260px; overflow-y: auto;
+  }
+  .code .k { color: var(--grp-1); }
+  .code .s { color: var(--ok); }
+  .code .n { color: var(--accent); }
+
+  /* ══════════ 右侧说明（给煊看的判据） ══════════ */
+  .notes {
+    width: 392px; max-width: 100%;
+    background: var(--pane); border: 1px solid var(--border);
+    border-radius: var(--r-pane); padding: 18px 20px 20px;
+    font-size: 12.5px; line-height: 1.72; color: var(--text-2);
+    max-height: 712px; overflow-y: auto; flex: 0 0 auto;
+  }
+  .notes h1 { font-size: 14px; margin: 0 0 4px; color: var(--text-1); }
+  .notes .sub { font-size: var(--fs-meta); color: var(--text-4); margin-bottom: 16px; }
+  .notes h3 {
+    font-size: 12px; margin: 18px 0 7px; color: var(--text-1);
+    padding-bottom: 5px; border-bottom: 1px solid var(--border-soft);
+  }
+  .notes h3:first-of-type { margin-top: 4px; }
+  .notes p { margin: 0 0 8px; }
+  .notes ul { margin: 0 0 10px; padding-left: 17px; }
+  .notes li { margin-bottom: 5px; }
+  .notes code {
+    font-family: var(--mono); font-size: 11px;
+    background: var(--sunken); border: 1px solid var(--border-soft);
+    padding: 1px 5px; border-radius: 4px; color: var(--text-2);
+  }
+  .notes table { width: 100%; border-collapse: collapse; font-size: 11.5px; margin-bottom: 10px; }
+  .notes th, .notes td { text-align: left; padding: 5px 6px; border-bottom: 1px solid var(--border-soft); vertical-align: top; }
+  .notes th { color: var(--text-4); font-weight: 600; font-size: var(--fs-label); text-transform: uppercase; letter-spacing: .4px; }
+  .notes td:first-child { white-space: nowrap; }
+  .note-warn {
+    background: var(--danger-bg); border: 1px solid var(--danger-line);
+    border-radius: var(--r-sm); padding: 9px 11px; margin: 0 0 12px;
+    font-size: 11.5px; line-height: 1.65; color: var(--text-2);
+  }
+  .note-warn b { color: var(--danger); }
+  .note-tip {
+    background: var(--info-bg); border: 1px solid var(--info-line);
+    border-radius: var(--r-sm); padding: 9px 11px; margin: 0 0 12px;
+    font-size: 11.5px; line-height: 1.65; color: var(--text-2);
+  }
+  .note-tip b { color: var(--info); }
+  .sig {
+    margin-top: 20px; padding-top: 12px; border-top: 1px solid var(--border-soft);
+    font-size: var(--fs-meta); color: var(--text-5); text-align: right;
+  }
+
+  /* ══════════ v2 新增：tab ══════════ */
+  .tabs {
+    display: flex; align-items: center; gap: 2px;
+    padding: 0 16px; flex: 0 0 auto;
+    border-bottom: 1px solid var(--border);
+  }
+  .tab {
+    position: relative;
+    height: 34px; padding: 0 12px; margin-bottom: -1px;
+    background: transparent; border: 0; border-bottom: 2px solid transparent;
+    font: inherit; font-size: 12.5px; font-weight: 500;
+    color: var(--text-3); cursor: pointer;
+    transition: color .12s, border-color .12s;
+    display: inline-flex; align-items: center; gap: 6px;
+  }
+  .tab:hover { color: var(--text-2); }
+  .tab.on { color: var(--text-1); border-bottom-color: var(--accent); font-weight: 600; }
+  .tab .cnt { font-family: var(--mono); font-size: var(--fs-label); color: var(--text-4); font-weight: 600; }
+  .tab.on .cnt { color: var(--accent); }
+
+  /* ── 消息行（没有三态、没有耗时，所以列数不同） ── */
+  .mrow {
+    display: grid; grid-template-columns: 62px 1fr 62px 16px;
+    align-items: center; gap: 10px;
+    padding: 9px 16px;
+    border-bottom: 1px solid var(--border-soft);
+    cursor: pointer; transition: background .1s;
+  }
+  .mrow:hover { background: var(--hover); }
+  .mrow .time { font-family: var(--mono); font-size: var(--fs-meta); color: var(--text-4); text-align: right; letter-spacing: -.2px; }
+  .mrow .first { font-size: 12.5px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mrow .first .who { color: var(--text-4); font-size: var(--fs-meta); margin-right: 5px; }
+  .mrow .msgs { font-family: var(--mono); font-size: var(--fs-label); color: var(--text-4); text-align: right; }
+  .mrow .go { color: var(--text-5); font-size: 12px; text-align: center; }
+  .mrow:hover .go { color: var(--text-3); }
+
+  /* 后端还没有的能力：明确标出来，不假装能用 */
+  .locked {
+    display: inline-flex; align-items: center; gap: 4px;
+    font-size: var(--fs-label); color: var(--text-5);
+    border: 1px dashed var(--border-hi); border-radius: 4px;
+    padding: 2px 6px; white-space: nowrap;
+  }
+  .searchbox.disabled { opacity: .62; }
+  .searchbox.disabled input { cursor: not-allowed; }
+
+  /* ══════════ v3 修复 ══════════ */
+  /* ① 搜索框上边距（v2 贴着 tab 下边框，太挤） */
+  .filters { padding-top: 12px; }
+
+  /* ② 图标统一走 SVG，不用 emoji */
+  .ico { width: 14px; height: 14px; flex: 0 0 auto; display: block; }
+  .ico-sm { width: 11px; height: 11px; }
+  .searchbox .mag { display: flex; color: var(--text-5); }
+
+  /* ③ 消息行改成两行：主行=用户问题，副行=agent 回复摘要 */
+  .mrow {
+    grid-template-columns: 62px 1fr 62px 16px;
+    align-items: start; padding: 9px 16px 10px;
+  }
+  .mrow .body { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .mrow .ask {
+    font-size: 12.5px; color: var(--text-1); font-weight: 500;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .mrow .reply {
+    font-size: 11.5px; color: var(--text-4);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .mrow .msgs { padding-top: 1px; }
+  .mrow .go { padding-top: 2px; }
+  .mrow .tmark { display: inline-flex; color: var(--danger); margin-right: 4px; vertical-align: -1px; }
+
+  /* ④ 日期选择器（单日；没消息的日子置灰） */
+  .pop {
+    position: absolute; top: 40px; left: 0; z-index: 20;
+    width: 252px; padding: 12px;
+    background: var(--pane-2); border: 1px solid var(--border);
+    border-radius: 10px; box-shadow: 0 12px 32px rgba(0,0,0,.22);
+    display: none;
+  }
+  .pop.show { display: block; }
+  .pop .phead {
+    display: flex; align-items: center; gap: 6px;
+    margin-bottom: 9px; font-size: 12.5px; font-weight: 600; color: var(--text-1);
+  }
+  .pop .phead .spacer { flex: 1; }
+  .pop .nav {
+    width: 22px; height: 22px; border: 0; border-radius: 5px;
+    background: transparent; color: var(--text-3); cursor: pointer;
+    display: grid; place-items: center;
+  }
+  .pop .nav:hover { background: var(--hover); color: var(--text-1); }
+  .pop .wk, .pop .days {
+    /* ⚠️ 必须是 minmax(0, 1fr)，不能写 1fr ——
+       格子有 aspect-ratio: 1，它的「自动最小尺寸」会被传递成宽度
+       ⇒ 1fr 解出 112px × 7 = 796px，把容器（226px）撑爆。
+       实测：1fr 时 cellW=112px 而 daysW=226px，格子直接溢出日历外。 */
+    display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 3px;
+  }
+  .pop .wk span {
+    text-align: center; font-size: var(--fs-label);
+    color: var(--text-5); padding: 4px 0;
+  }
+  .pop .d {
+    aspect-ratio: 1; min-width: 0; min-height: 0;
+    border: 0; border-radius: 5px; background: transparent;
+    font: inherit; font-size: 11.5px; color: var(--text-2);
+    cursor: pointer; display: grid; place-items: center;
+    position: relative;
+  }
+  .pop .d:hover:not(:disabled) { background: var(--hover); }
+  .pop .d.sel { background: var(--accent); color: #fff; font-weight: 600; }
+  /* ⚠️ 没消息的日子置灰且不可点 —— 免得用户以为坏了 */
+  .pop .d:disabled { color: var(--text-5); opacity: .38; cursor: not-allowed; }
+  .pop .d.has::after {
+    content: ""; position: absolute; bottom: 3px; left: 50%; transform: translateX(-50%);
+    width: 3px; height: 3px; border-radius: 50%; background: var(--accent);
+  }
+  .pop .d.sel.has::after { background: #fff; }
+  .pop .d.empty { visibility: hidden; }
+  .pop .pfoot {
+    margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border-soft);
+    font-size: var(--fs-label); color: var(--text-5); text-align: center;
+  }
+</style>
+</head>
+<body>
+
+<!-- 图标定义（SVG，不用 emoji） -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="i-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.4" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M10.3 10.3 L13.6 13.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></symbol>
+    <symbol id="i-cal" viewBox="0 0 16 16"><rect x="2.2" y="3.4" width="11.6" height="10.4" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M2.2 6.6 H13.8" stroke="currentColor" stroke-width="1.4"/><path d="M5.4 2.2 V4.4 M10.6 2.2 V4.4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></symbol>
+    <symbol id="i-close" viewBox="0 0 16 16"><path d="M4.2 4.2 L11.8 11.8 M11.8 4.2 L4.2 11.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></symbol>
+    <symbol id="i-check" viewBox="0 0 16 16"><path d="M3.2 8.6 L6.4 11.8 L12.8 4.6" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-x" viewBox="0 0 16 16"><path d="M4.4 4.4 L11.6 11.6 M11.6 4.4 L4.4 11.6" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></symbol>
+    <symbol id="i-q" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M6.3 6.2a1.8 1.8 0 1 1 2.2 1.8c-.4.15-.5.5-.5.9" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><circle cx="8" cy="11.4" r=".85" fill="currentColor"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 16 16"><path d="M8 2.4 L14.2 13.2 H1.8 Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M8 6.2 V9.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="8" cy="11.3" r=".8" fill="currentColor"/></symbol>
+    <symbol id="i-chev" viewBox="0 0 16 16"><path d="M6 3.6 L10.4 8 L6 12.4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-prev" viewBox="0 0 16 16"><path d="M10 3.6 L5.6 8 L10 12.4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-next" viewBox="0 0 16 16"><path d="M6 3.6 L10.4 8 L6 12.4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  </defs>
+</svg>
+
+<div class="modal" id="modal">
+
+  <div class="titlebar">
+    <h2>记录查询</h2>
+    <span class="who">t1</span>
+    <span class="spacer"></span>
+    <button class="icon-btn" title="关闭"><svg class="ico"><use href="#i-close"/></svg></button>
+  </div>
+
+  <div class="tabs">
+    <button class="tab on" data-tab="msgs" onclick="setTab(this)">聊天记录 <span class="cnt" id="cntMsgs">6</span></button>
+    <button class="tab" data-tab="tools" onclick="setTab(this)">工具记录 <span class="cnt" id="cntTools">9</span></button>
+  </div>
+
+  <div class="filters">
+    <div class="searchrow" style="position:relative">
+
+      <!-- 聊天记录：关键字搜内容（后端待补 q/from/to） -->
+      <div class="searchbox" id="searchMsgs">
+        <span class="mag"><svg class="ico"><use href="#i-search"/></svg></span>
+        <span class="chip" onclick="togglePop(event)">
+          <svg class="ico ico-sm"><use href="#i-cal"/></svg>
+          <span id="chipLabel">10月28日</span>
+          <button title="清除日期" onclick="clearDate(event)"><svg class="ico ico-sm"><use href="#i-close"/></svg></button>
+        </span>
+        <input id="qm" placeholder="搜聊天内容…" oninput="applyMsgs()">
+        <span class="hintkey">⌘K</span>
+      </div>
+
+      <!-- 工具记录 -->
+      <div class="searchbox" id="searchTools" style="display:none">
+        <span class="mag"><svg class="ico"><use href="#i-search"/></svg></span>
+        <span class="chip" onclick="togglePop(event)">
+          <svg class="ico ico-sm"><use href="#i-cal"/></svg>
+          <span id="chipLabel2">10月28日</span>
+          <button title="清除日期" onclick="clearDate(event)"><svg class="ico ico-sm"><use href="#i-close"/></svg></button>
+        </span>
+        <input id="q" placeholder="搜工具名 / 参数 / 结果…" oninput="applyTools()">
+        <span class="hintkey">⌘K</span>
+      </div>
+
+      <!-- 日期选择器（单日；没消息的日子置灰） -->
+      <div class="pop" id="pop">
+        <div class="phead">
+          <button class="nav" onclick="shiftMonth(-1)"><svg class="ico ico-sm"><use href="#i-prev"/></svg></button>
+          <span id="popTitle">2026年10月</span>
+          <span class="spacer"></span>
+          <button class="nav" onclick="shiftMonth(1)"><svg class="ico ico-sm"><use href="#i-next"/></svg></button>
+        </div>
+        <div class="wk"><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span></div>
+        <div class="days" id="popDays"></div>
+        <div class="pfoot">只选一天 · 无记录的日子不可选</div>
+      </div>
+    </div>
+
+    <!-- 聊天记录筛选 -->
+    <div class="statusrow" id="rowMsgs">
+      <button class="seg on" onclick="setMsgFilter(this,'all')">全部</button>
+      <button class="seg" onclick="setMsgFilter(this,'abnormal')">非正常收尾</button>
+      <span class="grow"></span>
+    </div>
+
+    <!-- 工具记录筛选 -->
+    <div class="statusrow" id="rowTools" style="display:none">
+      <button class="seg on" data-ok="" onclick="setOk(this)">全部 <span class="n" id="nAll">9</span></button>
+      <button class="seg" data-ok="succeeded" onclick="setOk(this)">成功 <span class="n" id="nOk">7</span></button>
+      <button class="seg" data-ok="failed" onclick="setOk(this)">失败 <span class="n" id="nBad">1</span></button>
+      <button class="seg" data-ok="pending" onclick="setOk(this)">没结果 <span class="n" id="nPend">1</span></button>
+      <span class="grow"></span>
+      <select class="select" id="toolSel" onchange="applyTools()">
+        <option value="">全部工具</option>
+        <option value="bash">bash</option>
+        <option value="read">read</option>
+        <option value="write">write</option>
+        <option value="edit">edit</option>
+        <option value="legion_audit">legion_audit</option>
+      </select>
+    </div>
+  </div>
+
+  <div class="list" id="listMsgs"></div>
+  <div class="list" id="listTools" style="display:none"></div>
+
+  <div class="empty" id="empty">
+    <div class="big">🔍</div>
+    <div class="t1">这个条件下没有记录</div>
+    <div class="t2">换一天、换个关键词试试。</div>
+  </div>
+
+  <div class="footer">
+    <span class="count" id="footCount">显示 <b>6</b> / 共 <b>6</b> 条</span>
+    <span class="spacer"></span>
+    <button class="btn" id="moreBtn">加载更多</button>
+  </div>
+
+  <div class="scrim" id="scrim" onclick="closeDrawer()"></div>
+  <div class="drawer" id="drawer">
+    <div class="dhead">
+      <span class="tname" id="dTname" data-t="bash">bash</span>
+      <span class="ttl" id="dTime">10:14:23</span>
+      <span class="spacer"></span>
+      <button class="icon-btn" onclick="closeDrawer()" title="关闭（Esc）"><svg class="ico"><use href="#i-close"/></svg></button>
+    </div>
+    <div class="dbody">
+      <dl class="meta">
+        <dt>结果</dt><dd id="dOk" style="color:var(--ok)">成功</dd>
+        <dt>耗时</dt><dd id="dDur">310.4s</dd>
+        <dt>结果大小</dt><dd id="dSize">1224 B</dd>
+        <dt>序号 seq</dt><dd id="dSeq">54</dd>
+        <dt>turn</dt><dd id="dTurn">t1#a3f8#12 · iter 3</dd>
+        <dt>call id</dt><dd id="dCall">call_aX9m2</dd>
+      </dl>
+      <p class="sec">参数（全文，一个字都不截）</p>
+      <pre class="code" id="dArgs"></pre>
+      <p class="sec">结果</p>
+      <pre class="code" id="dResult"></pre>
+      <div class="note-tip">
+        <b>结果内容没有落库</b>，只存了字节数（<code>result_size</code>）。工具结果可能几 MB，落库不划算。
+      </div>
+      <div class="note-warn">
+        <b>这一版没有「跳到聊天」。</b>聊天界面还缺虚拟列表和历史分页（issue #117），
+        现在接进去等于接一个不存在的功能。两个界面<b>各自只做查询</b>。
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="notes">
+  <h1>记录查询 · v3</h1>
+  <div class="sub">2026-10-28 · 阿呆 · 按煊的三条反馈改</div>
+
+  <h3>v3 改了四件</h3>
+  <table>
+    <tr><th>煊说的</th><th>怎么改的</th></tr>
+    <tr><td>tab 叫「聊天记录 / 工具记录」</td><td>改了</td></tr>
+    <tr><td>消息搜索可以补后端</td><td>搜索框<b>启用</b>了；后端要补 <code>q/from/to</code></td></tr>
+    <tr><td>datetime 组件，只选一天，没消息置灰</td><td>做了日历 popover，无记录的日子不可点</td></tr>
+    <tr><td>搜索框上边距太挤</td><td><code>.filters</code> 加 <code>padding-top: 12px</code></td></tr>
+  </table>
+  <p>另外：<b>所有图标换成 inline SVG</b>，没有 emoji。</p>
+
+  <h3>⭐ 消息行为什么叫「两行」而不是「换成回复」</h3>
+  <p>煊问「摘要 agent 最后回复 200 字怎么样」。我的答案是：<b>加一行，不要替换</b>。</p>
+  <table>
+    <tr><th>行</th><th>放什么</th><th>作用</th></tr>
+    <tr><td>主行</td><td>你的问题</td><td><b>索引</b>：「跑一下 workspace 测试」7 个字就说清这轮干嘛</td></tr>
+    <tr><td>副行</td><td>agent 回复摘要</td><td><b>预览</b>：当时怎么答的</td></tr>
+  </table>
+  <p>两个分工不同，不是二选一。浏览记录时你通常先记得<b>自己问了什么</b>（问题是你想的）。</p>
+
+  <div class="note-warn">
+    <b>⚠️ 但「取前 200 字」有个坑。</b><br><br>
+    agent 回复<b>开头通常是清嗓子</b>：「好的，我来看看…」「接下来我…」。
+    取前 200 字，大概率全是铺垫，信息密度最低的地方。
+    <br><br>
+    更好的取法是「<b>结论段</b>」（最后一段），但那个要 LLM 参与，不能靠字符串截。
+    ⇒ 这一版先用<b>开头 200 字</b>，但<b>行内只显示一行</b>（约 50–60 字），
+    实测不好用的话再调（换末尾 / 找第一个非客套句）。
+  </div>
+
+  <div class="note-warn">
+    <b>⚠️ 更要命的问题：只有摘要 = 信息黑洞</b><br><br>
+    工具记录至少还有抽屉能看参数全文。聊天记录如果<b>只有</b>摘要、没有全文入口，
+    那剩下的内容<b>永远看不到</b>。
+    <br><br>
+    ⇒ 建议后续给聊天记录也加一个详情（用 <code>agentGetTurn(turnId)</code>，
+    这个接口<b>是存在的</b>，一次调用拿一整轮，不依赖聊天界面的虚拟列表）。
+    <b>但这版没加</b> —— 煊说了别加难度，先按最小形态。
+  </div>
+
+  <h3>⚠️ 日期选择器的隐藏依赖</h3>
+  <p>「没消息的日子置灰」听着简单，但前端<b>得先知道哪些天有消息</b>。</p>
+  <table>
+    <tr><th>需要什么</th><th>现在有吗</th></tr>
+    <tr><td>某月「哪些天有记录」</td><td>❌ <b>没有这个接口</b></td></tr>
+    <tr><td><code>list_turns</code> 的时间范围</td><td>❌ 只有 cursor + limit</td></tr>
+  </table>
+  <p>⇒ 要新加一个「按天聚合」的查询，比如
+     <code>chat_days(agentId, year, month) → ["2026-10-27", "2026-10-28"]</code>。
+     这跟 <code>legion_audit</code> 的 <code>status</code> 是一个思路：
+     <b>先给态势，再给明细</b>。</p>
+
+  <h3>后端要补的三件（一起做比较省事）</h3>
+  <ol>
+    <li><code>list_turns</code> 加 <code>q</code> / <code>from</code> / <code>to</code>
+        （照 <code>ToolCallQuery</code> 的形状）</li>
+    <li><code>ChatTurnBrief</code> 加 <code>lastReplyPreview</code>
+        （最后一条 assistant 消息，截 200 字）</li>
+    <li>新增按天聚合：某月哪些天有记录</li>
+  </ol>
+
+  <h3>v1/v2 的判据没变</h3>
+  <ul>
+    <li><b>三态用徽章不用下拉</b>（工具记录）—— 最高频的动作</li>
+    <li><b>列表一行不是卡片</b> —— 要扫的是「哪个工具、成没成、多快」</li>
+    <li><b>工具用下拉不用 tab</b> —— 工具名是<b>开放集合</b>，必溢出。
+        ⚠️ 最外层两个 tab 是<b>封闭的</b>（就两类记录），放得下</li>
+    <li><b>不做任何跳转</b> —— 两个界面各自只做查询</li>
+  </ul>
+
+  <h3>待拍</h3>
+  <ul>
+    <li>agent 回复摘要：先试「开头 200 字」，还是直接做成「结论段」</li>
+    <li>聊天记录要不要加详情抽屉（<code>agentGetTurn</code> 存在，但算加难度）</li>
+    <li>日期默认选「今天」还是「最近有记录的那天」</li>
+  </ul>
+
+  <div class="sig">legion · docs/design/feature/audit/v3-single-day-picker.html</div>
+</div>
+
+<script>
+const TOOLS = [
+  { seq: 54, day: "2026-10-28", time: "10:14:23", name: "bash", ok: true,  elapsedMs: 310400, argsPreview: '{"command": "cargo test --workspace"}', argsSize: 40, detail: null, turnId: "t1#a3f8#12", iter: 3, callId: "call_aX9m2", resultSize: 1224 },
+  { seq: 53, day: "2026-10-28", time: "10:09:01", name: "read", ok: true,  elapsedMs: 12, argsPreview: '{"path": "AGENTS.md"}', argsSize: 62, detail: null, turnId: "t1#a3f8#12", iter: 2, callId: "call_bY7n1", resultSize: 32768 },
+  { seq: 52, day: "2026-10-28", time: "10:08:55", name: "legion_audit", ok: true, elapsedMs: 8, argsPreview: '{"limit": 5}', argsSize: 13, detail: null, turnId: "t1#a3f8#12", iter: 1, callId: "call_cZ3p4", resultSize: 891 },
+  { seq: 51, day: "2026-10-28", time: "10:02:17", name: "read", ok: false, elapsedMs: 1, argsPreview: '{"path": "does-not-exist.txt"}', argsSize: 31, detail: "not_found", turnId: "t1#a3f8#11", iter: 2, callId: "call_dW5q8", resultSize: 48 },
+  { seq: 46, day: "2026-10-27", time: "22:05:02", name: "legion_audit", ok: null, elapsedMs: null, argsPreview: '{"ok": "failed", "limit": 20}', argsSize: 30, detail: null, turnId: "t1#7b2c#9", iter: 1, callId: "call_iL1f5", resultSize: null },
+  { seq: 45, day: "2026-10-27", time: "21:58:07", name: "bash", ok: true, elapsedMs: 1840, argsPreview: '{"command": "cargo clippy --workspace"}', argsSize: 47, detail: null, turnId: "t1#7b2c#8", iter: 4, callId: "call_j8k1", resultSize: 512 },
+  { seq: 44, day: "2026-10-27", time: "21:30:55", name: "edit", ok: true, elapsedMs: 6, argsPreview: '{"path": "crates/legion-core/src/chat_log.rs"}', argsSize: 44, detail: null, turnId: "t1#7b2c#7", iter: 2, callId: "call_hP8d2", resultSize: 40 },
+  { seq: 43, day: "2026-10-26", time: "19:12:33", name: "write", ok: true, elapsedMs: 24, argsPreview: '{"path": "/tmp/probe.rs", "content": "fn main() { …', argsSize: 412, detail: null, turnId: "t1#5a1b#3", iter: 1, callId: "call_eR2t6", resultSize: 22 },
+  { seq: 42, day: "2026-10-26", time: "19:08:10", name: "bash", ok: true, elapsedMs: 2210, argsPreview: '{"command": "cargo fmt --all -- --check"}', argsSize: 36, detail: null, turnId: "t1#5a1b#2", iter: 3, callId: "call_gO4s7", resultSize: 0 },
+];
+
+// ⭐ 两行：ask = 你的问题（索引），reply = agent 回复摘要（预览）
+const MSGS = [
+  { seq: 12, day: "2026-10-28", time: "10:14:02", ask: "跑一下 workspace 测试", reply: "跑完了，26 组测试全部通过，cargo test exit 0，没有失败。", msgCount: 7, endReason: null },
+  { seq: 11, day: "2026-10-28", time: "10:01:40", ask: "看一下那个不存在的文件", reply: "读不到，返回 not_found。这正好能说明 ok=true 只代表工具跑起来了，不代表业务成功。", msgCount: 5, endReason: null },
+  { seq: 10, day: "2026-10-28", time: "09:57:12", ask: "写个探针验一下", reply: "写好了，放在 /tmp/v3_probe.rs，跑了一遍确认 seq 是 1..54 连续唯一。", msgCount: 4, endReason: null },
+  { seq: 9,  day: "2026-10-27", time: "22:04:31", ask: "clippy 过了吗", reply: "过了，0 warning。顺便把那个多余的 n += 1 删了，改成每次从 binds.len() 现算。", msgCount: 9, endReason: null },
+  { seq: 8,  day: "2026-10-27", time: "21:58:07", ask: "改一下那个迁移", reply: "好了，V3 迁移在副本上验过：54 行一条不差，seq 连续，约束还在。", msgCount: 6, endReason: "max_iterations" },
+  { seq: 7,  day: "2026-10-27", time: "21:30:55", ask: "帮我看看 seq 那个表", reply: "看了，旧排序定不住行——54 条只有 39 个不同时间戳，翻页必重复。得加 seq。", msgCount: 11, endReason: null },
+];
+
+// 哪些天有记录（真实现由后端给，见说明区）
+const DAYS_WITH = ["2026-10-26", "2026-10-27", "2026-10-28"];
+
+let tab = "msgs";
+let curOk = "", curQ = "", curTool = "", msgFilter = "all";
+let selDay = "2026-10-28";
+let popMonth = { y: 2026, m: 9 };   // 0-based
+
+function pad(n){ return String(n).padStart(2,"0"); }
+function fmtDay(key){ const [y,m,d] = key.split("-").map(Number); return `${y}年${m}月${d}日`; }
+function dayKey(y,m,d){ return `${y}-${pad(m+1)}-${pad(d)}`; }
+
+function setTab(btn) {
+  tab = btn.dataset.tab;
+  document.querySelectorAll(".tab").forEach(b => b.classList.toggle("on", b === btn));
+  document.getElementById("listMsgs").style.display  = tab === "msgs"  ? "" : "none";
+  document.getElementById("listTools").style.display = tab === "tools" ? "" : "none";
+  document.getElementById("searchMsgs").style.display  = tab === "msgs"  ? "" : "none";
+  document.getElementById("searchTools").style.display = tab === "tools" ? "" : "none";
+  document.getElementById("rowMsgs").style.display  = tab === "msgs"  ? "" : "none";
+  document.getElementById("rowTools").style.display = tab === "tools" ? "" : "none";
+  closePop();
+  tab === "msgs" ? applyMsgs() : applyTools();
+}
+function setMsgFilter(btn, f) {
+  msgFilter = f;
+  document.querySelectorAll("#rowMsgs .seg").forEach(b => b.classList.remove("on"));
+  btn.classList.add("on");
+  applyMsgs();
+}
+function setOk(btn) {
+  document.querySelectorAll("#rowTools .seg").forEach(b => { b.className = "seg"; });
+  curOk = btn.dataset.ok;
+  btn.className = "seg on" + (curOk === "succeeded" ? " on-ok" : curOk === "failed" ? " on-danger" : curOk === "pending" ? " on-info" : "");
+  applyTools();
+}
+
+// ────────── 日期 popover ──────────
+function togglePop(e) {
+  e.stopPropagation();
+  const pop = document.getElementById("pop");
+  if (pop.classList.contains("show")) { closePop(); return; }
+  pop.classList.add("show");
+  renderCal();
+}
+function closePop() { document.getElementById("pop").classList.remove("show"); }
+function shiftMonth(d) {
+  popMonth.m += d;
+  if (popMonth.m < 0) { popMonth.m = 11; popMonth.y--; }
+  if (popMonth.m > 11) { popMonth.m = 0; popMonth.y++; }
+  renderCal();
+}
+function renderCal() {
+  const { y, m } = popMonth;
+  document.getElementById("popTitle").textContent = `${y}年${m+1}月`;
+
+  const first = new Date(y, m, 1);
+  let lead = first.getDay() - 1;             // 周一为第一列
+  if (lead < 0) lead = 6;
+  const daysInMonth = new Date(y, m + 1, 0).getDate();
+
+  let html = "";
+  for (let i = 0; i < lead; i++) html += `<span class="d empty"></span>`;
+  for (let d = 1; d <= daysInMonth; d++) {
+    const key = dayKey(y, m, d);
+    const has = DAYS_WITH.includes(key);
+    const sel = key === selDay;
+    // ⚠️ 没记录的日子 disabled —— 免得用户点了以为坏了
+    html += `<button class="d${has ? " has" : ""}${sel ? " sel" : ""}"
+              ${has ? "" : "disabled"}
+              title="${has ? key : key + "（这天没有记录）"}"
+              onclick="pickDay('${key}')">${d}</button>`;
+  }
+  document.getElementById("popDays").innerHTML = html;
+}
+function pickDay(key) {
+  selDay = key;
+  const [y, m, d] = key.split("-").map(Number);
+  const label = `${m}月${d}日`;
+  document.getElementById("chipLabel").textContent = label;
+  document.getElementById("chipLabel2").textContent = label;
+  closePop();
+  tab === "msgs" ? applyMsgs() : applyTools();
+}
+function clearDate(e) {
+  e.stopPropagation();
+  document.querySelectorAll(".chip").forEach(c => c.style.display = "none");
+  selDay = null;
+  tab === "msgs" ? applyMsgs() : applyTools();
+}
+document.addEventListener("click", (e) => {
+  if (!e.target.closest("#pop") && !e.target.closest(".chip")) closePop();
+});
+
+function fmtDur(ms) {
+  if (ms == null) return "—";
+  return ms >= 1000 ? (ms / 1000).toFixed(1) + "s" : ms + "ms";
+}
+function renderFooter(shown, total, hasMore) {
+  document.getElementById("footCount").innerHTML = `显示 <b>${shown}</b> / 共 <b>${total}</b> 条`;
+  const mb = document.getElementById("moreBtn");
+  mb.disabled = !hasMore;
+  mb.style.opacity = hasMore ? "1" : ".4";
+  mb.style.cursor = hasMore ? "pointer" : "not-allowed";
+}
+function toggleEmpty(show) {
+  document.getElementById("empty").style.display = show ? "flex" : "none";
+  if (show) document.getElementById(tab === "msgs" ? "listMsgs" : "listTools").style.display = "none";
+}
+
+// ────────── 聊天记录 ──────────
+function applyMsgs() {
+  const q = (document.getElementById("qm").value || "").toLowerCase().trim();
+  const rows = MSGS.filter(m => {
+    if (msgFilter === "abnormal" && !m.endReason) return false;
+    if (selDay && m.day !== selDay) return false;
+    if (q && !(m.ask + " " + m.reply).toLowerCase().includes(q)) return false;
+    return true;
+  });
+
+  let html = "", curDay = null;
+  for (const m of rows) {
+    if (m.day !== curDay) {
+      curDay = m.day;
+      html += `<div class="daygroup"><div class="daylabel">${fmtDay(m.day)}</div></div>`;
+    }
+    const warn = m.endReason
+      ? `<span class="tmark"><svg class="ico ico-sm"><use href="#i-alert"/></svg></span>` : "";
+    html += `<div class="mrow" tabindex="0">
+      <span class="time">${m.time}</span>
+      <span class="body">
+        <span class="ask">${warn}${m.ask}</span>
+        <span class="reply">${m.reply}</span>
+      </span>
+      <span class="msgs">${m.msgCount} 条</span>
+      <span class="go"><svg class="ico ico-sm"><use href="#i-chev"/></svg></span>
+    </div>`;
+  }
+  document.getElementById("listMsgs").innerHTML = html;
+  document.getElementById("cntMsgs").textContent = MSGS.length;
+  toggleEmpty(rows.length === 0);
+  renderFooter(rows.length, MSGS.length, MSGS.length >= 50);
+}
+
+// ────────── 工具记录 ──────────
+function applyTools() {
+  curQ = (document.getElementById("q").value || "").toLowerCase().trim();
+  curTool = document.getElementById("toolSel").value;
+
+  const rows = TOOLS.filter(r => {
+    if (selDay && r.day !== selDay) return false;
+    if (curOk === "succeeded" && r.ok !== true) return false;
+    if (curOk === "failed" && r.ok !== false) return false;
+    if (curOk === "pending" && r.ok !== null) return false;
+    if (curTool && r.name !== curTool) return false;
+    if (curQ) {
+      const hay = (r.name + " " + r.argsPreview + " " + (r.detail || "")).toLowerCase();
+      if (!hay.includes(curQ)) return false;
+    }
+    return true;
+  });
+
+  let html = "", curDay = null;
+  for (const r of rows) {
+    if (r.day !== curDay) {
+      curDay = r.day;
+      html += `<div class="daygroup"><div class="daylabel">${fmtDay(r.day)}</div></div>`;
+    }
+    const okIcon = r.ok === true ? "i-check" : r.ok === false ? "i-x" : "i-q";
+    const okKey  = r.ok === true ? "1" : r.ok === false ? "0" : "n";
+    const durCls = r.elapsedMs >= 1000 ? "dur slow" : "dur";
+    const truncated = r.argsPreview.length < r.argsSize - 4;
+    const args = r.argsPreview.replace(/"(\w+)":/g, '<span class="k">"$1"</span>:')
+      + (truncated ? '<span class="ellip">…</span>' : "")
+      + (r.detail ? ` <span class="err">${r.detail}</span>` : "");
+
+    html += `<div class="row" tabindex="0" onclick="openDrawer(${r.seq})" onkeydown="if(event.key==='Enter')openDrawer(${r.seq})">
+      <span class="time">${r.time}</span>
+      <span class="tname" data-t="${r.name}">${r.name}</span>
+      <span class="ok" data-k="${okKey}"><svg class="ico ico-sm"><use href="#${okIcon}"/></svg></span>
+      <span class="${durCls}">${fmtDur(r.elapsedMs)}</span>
+      <span class="args">${args}</span>
+      <span class="go"><svg class="ico ico-sm"><use href="#i-chev"/></svg></span>
+    </div>`;
+  }
+  document.getElementById("listTools").innerHTML = html;
+
+  document.getElementById("nAll").textContent = TOOLS.length;
+  document.getElementById("nOk").textContent = TOOLS.filter(r => r.ok === true).length;
+  document.getElementById("nBad").textContent = TOOLS.filter(r => r.ok === false).length;
+  document.getElementById("nPend").textContent = TOOLS.filter(r => r.ok === null).length;
+  document.getElementById("cntTools").textContent = TOOLS.length;
+  toggleEmpty(rows.length === 0);
+  renderFooter(rows.length, TOOLS.length, TOOLS.length >= 20);
+}
+
+function openDrawer(seq) {
+  const r = TOOLS.find(x => x.seq === seq);
+  if (!r) return;
+  const t = document.getElementById("dTname");
+  t.textContent = r.name; t.dataset.t = r.name;
+  document.getElementById("dTime").textContent = r.time;
+  const okEl = document.getElementById("dOk");
+  okEl.textContent = r.ok === true ? "成功" : r.ok === false ? "失败" : "没结果";
+  okEl.style.color = r.ok === true ? "var(--ok)" : r.ok === false ? "var(--danger)" : "var(--text-5)";
+  const dDurEl = document.getElementById("dDur");
+  dDurEl.textContent = fmtDur(r.elapsedMs);
+  dDurEl.style.color = r.elapsedMs >= 1000 ? "var(--accent)" : "";
+  document.getElementById("dSize").textContent = r.resultSize == null ? "—" : r.resultSize + " B";
+  document.getElementById("dSeq").textContent = r.seq;
+  document.getElementById("dTurn").textContent = r.turnId + " · iter " + r.iter;
+  document.getElementById("dCall").textContent = r.callId;
+  document.getElementById("dArgs").textContent = r.argsPreview;
+  document.getElementById("dResult").textContent = r.resultSize == null
+    ? "（没有收到结果 —— 请求发出后中断了）"
+    : `结果 ${r.resultSize} B —— 内容没落库，只有大小`;
+  document.getElementById("scrim").classList.add("show");
+  document.getElementById("drawer").classList.add("show");
+}
+function closeDrawer() {
+  document.getElementById("scrim").classList.remove("show");
+  document.getElementById("drawer").classList.remove("show");
+}
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") { closeDrawer(); closePop(); }
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+    e.preventDefault();
+    (tab === "msgs" ? document.getElementById("qm") : document.getElementById("q")).focus();
+  }
+});
+
+applyMsgs();
+document.getElementById("cntTools").textContent = TOOLS.length;
+</script>
+</body>
+</html>
