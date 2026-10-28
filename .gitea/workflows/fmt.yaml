@@ -57,6 +57,29 @@
 #
 # ⚠️ 如果哪天要重新加回 paths-ignore，**必须同时关掉分支保护的 status check**
 # —— 两者不可兼得，这是结构性的。
+#
+# ## ⭐⭐ 外网不该在关键路径上（2026-10-28，issue #123 改）
+#
+# 2026-10-28 一天之内这个闸门**红了两次，两次都是环境**：
+#
+#   run 3314 第一次 55s：`curl: (18) Transferred a partial file`
+#                       → rustup-init 下到一半断了
+#   同 run 重跑   6s：  `failed to resolve reference ...: EOF`
+#                       → **连 docker 镜像都没拉到，一个 step 都没跑**
+#
+# 而同一时刻代码是干净的（本地 98 个 .rs 文件、`rustfmt --check` 零输出）。
+#
+# ⇒ 判据：**一个只做本地确定事的闸门，不该把成败挂在三次外网往返上。**
+#   实测拆解见下面「把 rust 工具链指到 runner 的共享缓存卷」那一步的注释
+#   （9 秒的正事，裹了 100~145 秒的外网依赖）。
+#
+# 现在做了两件事：
+#   1. **把工具链放进共享缓存卷** ⇒ 最贵的那 71~87s 只在**第一次**花
+#   2. **失败时把「环境 vs 代码」的判据印在日志里** ⇒ 红点自己说清是哪一种
+#
+# ⚠️ 只做了能做的：`docker pull` / `git clone action` 这两次往返**没法从
+#    workflow 里消掉**（runner 的 `force_pull: true` 是全局配置，要改 e3 的
+#    act_runner 并重启，会影响所有 workflow —— 没有煊点头不动）。
 
 name: fmt
 
@@ -82,6 +105,68 @@ jobs:
       - name: 取代码
         uses: actions/checkout@v4
 
+      # ⭐⭐ 把 rust 工具链**放进 runner 的共享缓存卷**（issue #123）
+      #
+      # ## 为什么（实测数字，不是感觉）
+      #
+      # 2026-10-28 实测三次成功 run 的耗时拆解：
+      #
+      # | 阶段 | 耗时 | 需要外网？ |
+      # |---|---|---|
+      # | docker pull 镜像 | 5s ~ 43s | ✅ docker.gitea.com |
+      # | git clone actions（checkout / rust-toolchain） | ~2s | ✅ github.com（有本地缓存，仍会去问） |
+      # | **装 rust 1.99.0 + rustfmt** | **71s ~ 87s** | ✅ sh.rustup.rs + static.rust-lang.org |
+      # | **真正在检查格式** | **9s** | ❌ 纯本地 |
+      #
+      # ⇒ **9 秒的正事，外面裹了 100~145 秒的外网依赖。** 每一个都是红点来源。
+      #
+      # 而 e3 的 runner 本来就挂了一个**跨 job 持久**的共享卷 `act-toolcache`
+      # → 容器里的 `/opt/hostedtoolcache`（`docker volume ls` 能看到，含 node / uv）。
+      # `frontend.yaml` 的「装 node 22」之所以只要 **2 秒**，就是因为 node 在这个卷里。
+      # **同一个机制，fmt 这里没用。** 本步就是把它接上。
+      #
+      # ## 怎么生效的（不是猜，读的是 action 的源码逻辑）
+      #
+      # `dtolnay/rust-toolchain` 的第一步是：
+      #
+      #     if ! command -v rustup &>/dev/null; then
+      #       curl ... https://sh.rustup.rs | sh -s -- --default-toolchain none ...
+      #       echo "$CARGO_HOME/bin" >> $GITHUB_PATH
+      #     fi
+      #
+      # ⇒ 只要 `rustup` **已经在 PATH 上**，那 71 秒的下载就整个跳过；
+      #   后面的 `rustup toolchain install 1.99.0` 见到「已安装」也只是一次本地检查。
+      # 所以本步只做一件事：把 `RUSTUP_HOME` / `CARGO_HOME` 指到共享卷，并把 bin 塞进 PATH。
+      #
+      # ## ⚠️ 有两个前提，都做了兜底
+      #
+      # 1. **卷不可用时优雅退化**：不在 e3 上跑（别的 runner、本地 nektos/act）时
+      #    `/opt/hostedtoolcache` 可能不存在或不可写 ⇒ 本步什么都不设，
+      #    回到「装到容器内 HOME」的老路径 —— **慢，但仍然正确**。
+      # 2. **卷可能被 `docker volume prune` 清掉**：`act-toolcache` 大部分时间没容器引用，
+      #    属于「悬空卷」。被清之后本步仍然安全，只是下一次 run 重新装一遍（回到 71s）。
+      #    ⚠️ 所以：**别在 e3 上随手跑 `docker volume prune`**（`docker container prune` 安全）。
+      - name: 把 rust 工具链指到 runner 的共享缓存卷
+        run: |
+          set -euo pipefail
+
+          CACHE=/opt/hostedtoolcache
+          if [ -d "$CACHE" ] && [ -w "$CACHE" ]; then
+            echo "✅ 共享缓存卷可用 ⇒ rust 工具链跨 run 复用（省掉 71~87s 的外网下载）"
+            # ⚠️ **必须在装之前**判一次温/冷：装完之后 $CACHE/cargo/bin/rustup 一定存在，
+            #    再判就是「永远命中」—— 那是**假绿**，日志会撒谎。
+            #    2026-10-28 第一版就踩了这个：冷启动那次的日志也打「✅ 命中共享卷」。
+            if [ -x "$CACHE/cargo/bin/rustup" ]; then WARM=yes; else WARM=no; fi
+            echo "RUST_CACHE_WARM=$WARM" >> "$GITHUB_ENV"
+            echo "RUSTUP_HOME=$CACHE/rustup" >> "$GITHUB_ENV"
+            echo "CARGO_HOME=$CACHE/cargo" >> "$GITHUB_ENV"
+            echo "$CACHE/cargo/bin" >> "$GITHUB_PATH"
+            echo "本次是 $([ "$WARM" = yes ] && echo '温启动（缓存里有 rust）' || echo '冷启动（缓存里没有 rust，这一轮要装）')"
+          else
+            echo "⚠️ 共享缓存卷不可用（不在 e3 上？）⇒ 退回容器内 HOME，每次重装（慢但正确）"
+            echo "RUST_CACHE_WARM=no-cache" >> "$GITHUB_ENV"
+          fi
+
       # ⚠️ **锁版本，不用 @stable**
       #
       # rustfmt 的默认风格随版本变（1.9 → 1.10 已经有过差异，
@@ -99,6 +184,19 @@ jobs:
       - name: 检查格式
         run: |
           set -euo pipefail
+
+          # 把缓存命中情况打出来 —— 否则「这次是温的还是冷的」只能靠猜耗时，
+          # 而耗时又受机器负载影响（本仓库栽过：拿绝对时间当判据全是 flaky）。
+          echo "rustfmt: $(command -v rustfmt)"
+          echo "版本:    $(rustfmt --version)"
+          # 温/冷用**装之前**的记录（`RUST_CACHE_WARM`），不是事后看文件在不在 ——
+          # 事后判永远是「命中」，那是假绿。
+          case "${RUST_CACHE_WARM:-未记录}" in
+            yes)      echo "缓存:    ✅ 温启动（工具链来自共享卷，本轮没下载）" ;;
+            no)       echo "缓存:    ⚠️ 冷启动（共享卷里还没有，本轮刚装的）" ;;
+            no-cache) echo "缓存:    ⚠️ 无共享卷（退回容器内 HOME，每轮都重装）" ;;
+            *)        echo "缓存:    ❓ 未记录（setup 步骤没跑到？）" ;;
+          esac
 
           # ⚠️ 用 `-z` / `xargs -0` 传文件名，**不用 `$files` 展开**（2026-10-25 实测踩到）。
           #
@@ -126,3 +224,28 @@ jobs:
             exit 1
           fi
           echo "✅ 全部符合 rustfmt"
+
+      # ⭐ 让红点**自己说清是哪种红**（issue #123 的正题）
+      #
+      # 红点本身分不出「代码格式坏了」和「环境抽风了」——
+      # 而看红点的人只会看到 `failure`，然后去改代码（白改）。
+      #
+      # 本步在**任何一步失败**时跑，把判据直接印在日志里。
+      # ⚠️ 它**不能**把状态从 failure 改成别的（Gitea 的 commit status 只有
+      #    pending/success/failure，没有「环境错」这一档）——
+      #    所以这里的价值是**给人看**的，不是给机器看的。
+      - name: 失败时说明这是哪种红（环境 vs 代码）
+        if: failure()
+        run: |
+          echo "::error::本 run 失败了 —— 先判断是**环境**还是**代码**，别直接去改代码。"
+          echo ""
+          echo "判据只有一条：上面有没有出现 \`Diff in <文件>\`。"
+          echo ""
+          echo "  · 有 → 是真的格式问题 ⇒ 本地 \`cargo fmt --all\` 修，正常提交"
+          echo "  · 没有 → 是**环境准备**失败（拉镜像 / 装工具链 / 取代码）"
+          echo "          ⇒ 代码没问题，去重跑一次就行"
+          echo ""
+          echo "已知的环境失败长相（都是外网抖动，2026-10-28 各踩过一次）："
+          echo "  · Error response from daemon: failed to resolve reference ...: EOF     （docker 镜像拉不下来）"
+          echo "  · curl: (18) Transferred a partial file                               （rustup 下载中断）"
+          echo "  · git clone ... failed / non-fast-forward update                      （action 仓库取不到）"
