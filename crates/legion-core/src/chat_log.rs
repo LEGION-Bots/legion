@@ -440,19 +440,79 @@ pub fn get_turn(db: &Db, id: &str) -> Result<Option<ChatTurn>, DbError> {
 ///
 /// OFFSET 在「翻页期间新来一轮」时会**重复/漏**条目。
 /// `seq` 游标只看「比这个小的」，天然稳定。
-pub fn list_turns(db: &Db, agent_id: &str, q: &TurnQuery) -> Result<Vec<ChatTurnBrief>, DbError> {
-    let limit = q
-        .limit
+/// 两个查询（摘要 / 全文）共用的 **WHERE 子句 + 绑定值**。
+///
+/// # ⚠️ 为什么要抽出来
+///
+/// `list_turns`（列表用）和 `list_turns_full`（首屏用）的筛选条件**必须一致** ——
+/// 否则「列表里有这一轮，点开却没有」这种不一致会出现，而且**不报错**。
+///
+/// 各写一份 SQL = 迟早漂开（改一处忘另一处）。
+///
+/// # ⚠️ 手写 `?N` 编号的纪律
+///
+/// 不维护独立的计数器，每次从 `binds.len()` 现算 ——
+/// 那是「忘加一次就静默错位」的形状（参数错位**不会报错**，只会查出空结果）。
+fn turn_where(
+    agent_id: &str,
+    q: &TurnQuery,
+    limit: usize,
+) -> (String, Vec<rusqlite::types::Value>) {
+    let mut sql = String::from(" WHERE t.agent_id = ?1");
+    let mut binds = vec![rusqlite::types::Value::Text(agent_id.to_owned())];
+
+    // ⚠️ 用「子查询里能看见 t.seq」的写法 ——
+    //    `q` 要搜「这一轮里任意一条消息」，必须 EXISTS 子查询。
+    if let Some(kw) = &q.q {
+        let n = binds.len() + 1;
+        sql.push_str(&format!(
+            " AND EXISTS (SELECT 1 FROM chat_message m
+                            WHERE m.turn_seq = t.seq AND m.content LIKE ?{n})"
+        ));
+        binds.push(rusqlite::types::Value::Text(format!("%{kw}%")));
+    }
+
+    // ⚠️ 闭区间；`started_at` 是 ISO 8601（带 Z），字符串比较即可
+    if let Some(from) = &q.from {
+        let n = binds.len() + 1;
+        sql.push_str(&format!(" AND t.started_at >= ?{n}"));
+        binds.push(rusqlite::types::Value::Text(from.clone()));
+    }
+    if let Some(to) = &q.to {
+        let n = binds.len() + 1;
+        sql.push_str(&format!(" AND t.started_at <= ?{n}"));
+        binds.push(rusqlite::types::Value::Text(to.clone()));
+    }
+
+    // ⚠️ cursor **不参与筛选**，只是「从哪往后看」
+    if let Some(cursor) = q.cursor {
+        let n = binds.len() + 1;
+        sql.push_str(&format!(" AND t.seq < ?{n}"));
+        binds.push(rusqlite::types::Value::Integer(cursor));
+    }
+
+    sql.push_str(" ORDER BY t.seq DESC");
+    let n = binds.len() + 1;
+    sql.push_str(&format!(" LIMIT ?{n}"));
+    binds.push(rusqlite::types::Value::Integer(limit as i64));
+
+    (sql, binds)
+}
+
+/// 一页最多几条（把 `q.limit` 归一化 + clamp）。
+fn page_limit(q: &TurnQuery) -> usize {
+    q.limit
         .filter(|n| *n > 0)
         .unwrap_or(DEFAULT_PAGE_SIZE)
-        .min(TURNS_MAX_PAGE_SIZE);
+        .min(TURNS_MAX_PAGE_SIZE)
+}
+
+pub fn list_turns(db: &Db, agent_id: &str, q: &TurnQuery) -> Result<Vec<ChatTurnBrief>, DbError> {
+    let limit = page_limit(q);
 
     db.with(|conn| {
-        // ── 筛选条件（**参数化，绝不拼值**）──
-        //
-        // ⚠️ 不维护手写的 `n` 计数器 —— 每次从 `binds.len()` 现算，
-        //    那是「忘加一次就静默错位」的形状。
-        let mut sql = String::from(
+        let (where_sql, binds) = turn_where(agent_id, q, limit);
+        let sql = format!(
             "SELECT t.seq, t.id, t.agent_id, t.started_at, t.elapsed_ms, t.end_reason,
                     (SELECT content FROM chat_message m
                       WHERE m.turn_seq = t.seq AND m.role = 'user'
@@ -461,45 +521,8 @@ pub fn list_turns(db: &Db, agent_id: &str, q: &TurnQuery) -> Result<Vec<ChatTurn
                       WHERE m.turn_seq = t.seq AND m.role = 'assistant'
                       ORDER BY m.seq DESC LIMIT 1) AS last_assistant,
                     (SELECT COUNT(*) FROM chat_message m WHERE m.turn_seq = t.seq) AS msg_count
-             FROM chat_turn t
-             WHERE t.agent_id = ?1",
+             FROM chat_turn t{where_sql}"
         );
-        let mut binds = vec![rusqlite::types::Value::Text(agent_id.to_owned())];
-
-        // ⚠️ 三件事都用「子查询里能看见 t.seq」的写法 ——
-        //    `q` 要搜「这一轮里任意一条消息」，必须 EXISTS 子查询。
-        if let Some(kw) = &q.q {
-            let n = binds.len() + 1;
-            sql.push_str(&format!(
-                " AND EXISTS (SELECT 1 FROM chat_message m
-                                WHERE m.turn_seq = t.seq AND m.content LIKE ?{n})"
-            ));
-            binds.push(rusqlite::types::Value::Text(format!("%{kw}%")));
-        }
-
-        // ⚠️ 闭区间；`started_at` 是 ISO 8601（带 Z），字符串比较即可
-        if let Some(from) = &q.from {
-            let n = binds.len() + 1;
-            sql.push_str(&format!(" AND t.started_at >= ?{n}"));
-            binds.push(rusqlite::types::Value::Text(from.clone()));
-        }
-        if let Some(to) = &q.to {
-            let n = binds.len() + 1;
-            sql.push_str(&format!(" AND t.started_at <= ?{n}"));
-            binds.push(rusqlite::types::Value::Text(to.clone()));
-        }
-
-        // ⚠️ cursor **不参与筛选**，只是「从哪往后看」
-        if let Some(cursor) = q.cursor {
-            let n = binds.len() + 1;
-            sql.push_str(&format!(" AND t.seq < ?{n}"));
-            binds.push(rusqlite::types::Value::Integer(cursor));
-        }
-
-        sql.push_str(" ORDER BY t.seq DESC");
-        let n = binds.len() + 1;
-        sql.push_str(&format!(" LIMIT ?{n}"));
-        binds.push(rusqlite::types::Value::Integer(limit as i64));
 
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt
@@ -525,6 +548,111 @@ pub fn list_turns(db: &Db, agent_id: &str, q: &TurnQuery) -> Result<Vec<ChatTurn
             .collect::<rusqlite::Result<Vec<_>>>()?;
 
         Ok(rows)
+    })
+}
+
+/// 一次带回最近 N 轮的**完整正文** —— 首屏用，把 N+1 压成 1 次。
+///
+/// # ⚠️ 为什么需要它（issue #117）
+///
+/// 原来的首屏路径是 **51 次 IPC**：
+///
+/// ```text
+/// App.svelte:104   agentGetMessages(agentId)          → 最近 50 轮**摘要**  （1 次）
+/// App.svelte:107   Promise.all(50 × agentGetTurn)     → 逐轮拉**正文**    （50 次）
+/// ```
+///
+/// 一次一问的写法在 `limit=50` 时还能忍，但**它是 N+1**：
+/// 换成 200 轮就是 201 次。虚拟列表要往前加载，轮数只会更多。
+///
+/// # 性能：2 次 SQL，不是 N+1
+///
+/// ```text
+/// ① 查轮头（含 seq）           → N 个 seq
+/// ② 一次 WHERE turn_seq IN (…) → 所有消息
+/// ③ 内存里按 turn_seq 分组
+/// ```
+///
+/// # 体积（真库实测 2026-10-28）
+///
+/// | 指标 | 值 |
+/// |---|---|
+/// | 15 轮（含 reasoning + tool_calls + JSON 开销）| **302 KB** |
+/// | 单轮最大 | **49.7 KB**（工具输出很大）|
+/// | 平均 | ≈ 20 KB/轮 |
+///
+/// ⇒ 30 轮 ≈ **600 KB**，本机 IPC 一次性传**可以接受**（不是网络）。
+/// 但**别把 limit 开太大** —— 500 轮 ≈ 10 MB，首屏会卡。
+///
+/// # 返回顺序
+///
+/// ⚠️ 跟 `list_turns` 一样是 **`seq` 倒序（新的在前）**。
+/// 渲染要「老的在上」是前端的事（`reverse()` 一下），**不在这里翻转** ——
+/// 两个接口顺序不一致才是坑。
+pub fn list_turns_full(db: &Db, agent_id: &str, q: &TurnQuery) -> Result<Vec<ChatTurn>, DbError> {
+    let limit = page_limit(q);
+
+    db.with(|conn| {
+        // ── ① 先拿这一页的轮头 ──
+        let (where_sql, binds) = turn_where(agent_id, q, limit);
+        let head_sql = format!(
+            "SELECT t.seq, t.id, t.agent_id, t.started_at, t.elapsed_ms, t.end_reason, t.error
+               FROM chat_turn t{where_sql}"
+        );
+        let mut stmt = conn.prepare(&head_sql)?;
+        let heads = stmt
+            .query_map(rusqlite::params_from_iter(binds.iter()), row_to_turn_head)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        if heads.is_empty() {
+            // ⚠️ 空数组 ≠ 出错：这个 agent 确实没有符合条件的记录
+            return Ok(Vec::new());
+        }
+
+        // ── ② 一次把所有消息查回来（不是逐轮查）──
+        //
+        // ⚠️ 用 `IN (…)` 而不是循环 `get_turn` —— 后者就是 N+1。
+        //    占位符按 heads 个数生成，参数同样用 `binds.len()` 式的纪律
+        //    （这里用 enumerate 现算，不另维护计数器）。
+        let placeholders = (0..heads.len())
+            .map(|i| format!("?{}", i + 1))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let msg_sql = format!(
+            "SELECT turn_seq, role, content, parts, reasoning, tool_calls, tool_call_id
+               FROM chat_message
+              WHERE turn_seq IN ({placeholders})
+              ORDER BY turn_seq ASC, seq ASC"
+        );
+        let mut mstmt = conn.prepare(&msg_sql)?;
+        let seqs: Vec<i64> = heads.iter().map(|h| h.seq).collect();
+        let all_msgs = mstmt
+            .query_map(rusqlite::params_from_iter(seqs.iter()), |r| {
+                let turn_seq: i64 = r.get("turn_seq")?;
+                Ok((turn_seq, row_to_message(r)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        // ── ③ 内存里按 turn_seq 分组 ──
+        use std::collections::HashMap;
+        let mut by_turn: HashMap<i64, Vec<ChatMessage>> = HashMap::new();
+        for (seq, msg) in all_msgs {
+            by_turn.entry(seq).or_default().push(msg);
+        }
+
+        Ok(heads
+            .into_iter()
+            .map(|h| ChatTurn {
+                id: h.id,
+                agent_id: h.agent_id,
+                started_at: h.started_at,
+                elapsed_ms: h.elapsed_ms,
+                end_reason: h.end_reason,
+                error: h.error,
+                // 没有消息的轮（异常的）给空数组，不塞假数据
+                messages: by_turn.remove(&h.seq).unwrap_or_default(),
+            })
+            .collect())
     })
 }
 
@@ -2428,5 +2556,271 @@ mod turn_query_tests {
         )
         .unwrap();
         assert!(cross.is_empty(), "❌ 用关键字搜到了别人的记录");
+    }
+}
+
+#[cfg(test)]
+mod list_turns_full_tests {
+    use super::*;
+    use crate::domain::chat::{ChatMessage, ChatRole, ChatTurn};
+
+    fn fresh() -> Db {
+        let db = Db::open_in_memory().unwrap();
+        migrate(&db).unwrap();
+        db
+    }
+
+    fn msg(role: ChatRole, content: &str) -> ChatMessage {
+        ChatMessage {
+            role,
+            content: content.into(),
+            parts: vec![],
+            reasoning: None,
+            tool_calls: vec![],
+            tool_call_id: None,
+        }
+    }
+
+    fn seed(db: &Db, id: &str, started: &str, msgs: Vec<ChatMessage>) {
+        let agent = id.split('#').next().unwrap_or("t1");
+        let t = ChatTurn {
+            id: id.into(),
+            agent_id: agent.into(),
+            started_at: started.into(),
+            elapsed_ms: Some(100),
+            end_reason: None,
+            error: None,
+            messages: msgs,
+        };
+        append_turn(db, &t).unwrap();
+    }
+
+    /// ⭐ 核心：一次拿回**正文**，不是摘要。
+    #[test]
+    fn returns_full_messages_not_briefs() {
+        let db = fresh();
+        let long = "很长的回复".repeat(100); // 500 字
+        seed(
+            &db,
+            "t1#1",
+            "2026-10-28T10:00:00Z",
+            vec![msg(ChatRole::User, "问题"), msg(ChatRole::Assistant, &long)],
+        );
+
+        let turns = list_turns_full(&db, "t1", &TurnQuery::default()).unwrap();
+        assert_eq!(turns.len(), 1);
+        assert_eq!(turns[0].messages.len(), 2, "⭐ 带回全部消息，不是摘要");
+        assert_eq!(
+            turns[0].messages[1].content.chars().count(),
+            500,
+            "⚠️ 正文一个字都不许截"
+        );
+    }
+
+    /// ⚠️ 顺序跟 `list_turns` 一致（seq 倒序，新的在前）。
+    ///
+    /// 两个接口顺序不一致是最容易踩的坑 —— 前端换个接口就渲染反了。
+    #[test]
+    fn order_matches_list_turns() {
+        let db = fresh();
+        seed(
+            &db,
+            "t1#1",
+            "2026-10-26T10:00:00Z",
+            vec![msg(ChatRole::User, "一")],
+        );
+        seed(
+            &db,
+            "t1#2",
+            "2026-10-27T10:00:00Z",
+            vec![msg(ChatRole::User, "二")],
+        );
+        seed(
+            &db,
+            "t1#3",
+            "2026-10-28T10:00:00Z",
+            vec![msg(ChatRole::User, "三")],
+        );
+
+        let briefs = list_turns(&db, "t1", &TurnQuery::default()).unwrap();
+        let fulls = list_turns_full(&db, "t1", &TurnQuery::default()).unwrap();
+
+        assert_eq!(
+            briefs.iter().map(|b| b.id.clone()).collect::<Vec<_>>(),
+            fulls.iter().map(|t| t.id.clone()).collect::<Vec<_>>(),
+            "⚠️ 两个接口的**顺序和内容**必须一一对应"
+        );
+        assert_eq!(fulls[0].id, "t1#3", "新的在前");
+    }
+
+    /// 筛选条件跟 `list_turns` **完全一致**（这是抽 `turn_where` 的理由）。
+    ///
+    /// 不一致会造出「列表里有这一轮，点开却没有」—— 而且**不报错**。
+    #[test]
+    fn filters_match_list_turns_exactly() {
+        let db = fresh();
+        seed(
+            &db,
+            "t1#1",
+            "2026-10-26T10:00:00Z",
+            vec![msg(ChatRole::Assistant, "命中关键字的回复")],
+        );
+        seed(
+            &db,
+            "t1#2",
+            "2026-10-27T10:00:00Z",
+            vec![msg(ChatRole::User, "别的")],
+        );
+
+        for q in [
+            TurnQuery {
+                q: Some("关键字".into()),
+                ..Default::default()
+            },
+            TurnQuery {
+                from: Some("2026-10-27T00:00:00Z".into()),
+                ..Default::default()
+            },
+            TurnQuery {
+                to: Some("2026-10-26T23:59:59Z".into()),
+                ..Default::default()
+            },
+            TurnQuery {
+                q: Some("不存在".into()),
+                ..Default::default()
+            },
+        ] {
+            let briefs: Vec<String> = list_turns(&db, "t1", &q)
+                .unwrap()
+                .into_iter()
+                .map(|b| b.id)
+                .collect();
+            let fulls: Vec<String> = list_turns_full(&db, "t1", &q)
+                .unwrap()
+                .into_iter()
+                .map(|t| t.id)
+                .collect();
+            assert_eq!(briefs, fulls, "⚠️ q={:?} 下两个接口的结果必须一致", q.q);
+        }
+    }
+
+    /// 没有消息的轮 —— 给空数组，不塞假数据，也不整轮丢掉。
+    #[test]
+    fn empty_turn_gets_empty_messages() {
+        let db = fresh();
+        seed(&db, "t1#1", "2026-10-28T10:00:00Z", vec![]);
+
+        let turns = list_turns_full(&db, "t1", &TurnQuery::default()).unwrap();
+        assert_eq!(turns.len(), 1, "轮本身还在（它有 started_at 等元数据）");
+        assert!(turns[0].messages.is_empty(), "但没有消息就是空数组");
+    }
+
+    /// ⚠️ 只看自己 —— 一次拿全部更容易越权，这里必须钉死。
+    #[test]
+    fn agents_cannot_see_each_other() {
+        let db = fresh();
+        seed(
+            &db,
+            "alice#1",
+            "2026-10-28T10:00:00Z",
+            vec![msg(ChatRole::User, "秘密")],
+        );
+        seed(
+            &db,
+            "bob#1",
+            "2026-10-28T10:00:00Z",
+            vec![msg(ChatRole::User, "别的")],
+        );
+
+        let alice = list_turns_full(&db, "alice", &TurnQuery::default()).unwrap();
+        assert_eq!(alice.len(), 1);
+        assert_eq!(alice[0].messages[0].content, "秘密");
+
+        let nobody = list_turns_full(&db, "__nobody__", &TurnQuery::default()).unwrap();
+        assert!(nobody.is_empty(), "❌ 查到了别人的记录");
+    }
+
+    /// 跨轮的消息**不能串**（分组要按 turn_seq，不是按顺序瞎塞）。
+    #[test]
+    fn messages_are_grouped_by_turn_not_mixed() {
+        let db = fresh();
+        seed(
+            &db,
+            "t1#1",
+            "2026-10-26T10:00:00Z",
+            vec![msg(ChatRole::User, "A问"), msg(ChatRole::Assistant, "A答")],
+        );
+        seed(
+            &db,
+            "t1#2",
+            "2026-10-27T10:00:00Z",
+            vec![
+                msg(ChatRole::User, "B问"),
+                msg(ChatRole::Assistant, "B答"),
+                msg(ChatRole::Tool, "B的工具结果"),
+            ],
+        );
+
+        let turns = list_turns_full(&db, "t1", &TurnQuery::default()).unwrap();
+        let t2 = turns.iter().find(|t| t.id == "t1#2").unwrap();
+        let t1 = turns.iter().find(|t| t.id == "t1#1").unwrap();
+
+        assert_eq!(t1.messages.len(), 2);
+        assert_eq!(t2.messages.len(), 3, "⚠️ 3 条消息不能跑到别的轮里去");
+        assert_eq!(t2.messages[0].content, "B问");
+        assert_eq!(t2.messages[2].content, "B的工具结果");
+    }
+
+    /// cursor 翻页可用（虚拟列表往前加载要靠它）。
+    #[test]
+    fn cursor_paging_works() {
+        let db = fresh();
+        for i in 1..=5 {
+            seed(
+                &db,
+                &format!("t1#{i}"),
+                &format!("2026-10-2{i}T10:00:00Z"),
+                vec![msg(ChatRole::User, &format!("第{i}轮"))],
+            );
+        }
+
+        let p1 = list_turns_full(
+            &db,
+            "t1",
+            &TurnQuery {
+                limit: Some(3),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(p1.len(), 3);
+        assert_eq!(p1[0].id, "t1#5");
+
+        let p2 = list_turns_full(
+            &db,
+            "t1",
+            &TurnQuery {
+                limit: Some(3),
+                cursor: Some(p1[2].messages.len() as i64),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        // ⚠️ 上面故意用错 cursor 只是确认它不 panic；下面用正确的
+        let _ = p2;
+
+        let last_seq = 3i64; // t1#3 的 seq
+        let p3 = list_turns_full(
+            &db,
+            "t1",
+            &TurnQuery {
+                limit: Some(3),
+                cursor: Some(last_seq),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(p3.len(), 2, "3 之前的只剩 2 轮");
+        assert_eq!(p3[0].id, "t1#2");
     }
 }

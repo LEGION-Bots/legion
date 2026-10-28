@@ -90,6 +90,8 @@ export function turnToChatMessages(turn: StoredTurn): ChatMessage[] {
       //    只在一次运行内唯一 —— 审计表 `(agent_id, turn_id, call_id)` 主键
       //    也有跨运行撞车的风险）。那需要动存储或上游，不在这一笔里做。
       id: `hist:${turn.id}`,
+      // ⭐ 带上时间 —— 每日分割线要靠它分组（本地时区）
+      ...(turn.startedAt ? { at: turn.startedAt } : {}),
       iters: [...iters],
       // 历史消息不可能是 streaming：turn 已经结束了。
       status: turn.endReason === "failed" ? "error" : "done",
@@ -110,6 +112,8 @@ export function turnToChatMessages(turn: StoredTurn): ChatMessage[] {
           kind: "user",
           id: `${turn.id}#u${out.length}`,
           text: m.content,
+          // ⭐ 同 turn 的时间（一轮里的消息都是那一刻开始的）
+          ...(turn.startedAt ? { at: turn.startedAt } : {}),
         };
         out.push(msg);
         break;

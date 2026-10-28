@@ -75,6 +75,8 @@ export const en: Messages = {
     reasonMaxIterations: "⚠ Hit the iteration limit and stopped — it won't continue on its own",
     reasonFailed: "✕ This turn failed",
     more: "More",
+    jumpToLatest: "Jump to latest",
+    loadingOlder: "Loading earlier messages…",
     collapseWorkbench: "Collapse workbench panel",
     expandWorkbench: "Expand workbench panel",
   },

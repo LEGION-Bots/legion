@@ -35,10 +35,19 @@ describe("turnToChatMessages", () => {
     );
 
     expect(got).toHaveLength(2);
-    expect(got[0]).toEqual({ kind: "user", id: "t1#1#u0", text: "你好" });
+    // ⭐ `at` = 这一轮的开始时间（每日分割线要靠它分组）
+    expect(got[0]).toEqual({
+      kind: "user",
+      id: "t1#1#u0",
+      text: "你好",
+      at: "2026-10-27T12:00:00Z",
+    });
     expect(got[1]).toMatchObject({
       kind: "assistant",
       id: "hist:t1#1",
+      // ⭐ 同一个 turn 的 user 和 assistant **共享同一个 `at`** ——
+      //    分割线只认 turn 边界，一轮里翻不了天
+      at: "2026-10-27T12:00:00Z",
       status: "done",
       iters: [{ index: 1, parts: [{ kind: "text", text: "你好呀", status: "done" }] }],
     });

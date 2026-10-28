@@ -139,6 +139,17 @@ export function createChatStore() {
     state = { messages };
   }
 
+  /**
+   * 把更老的消息**插到前面**（虚拟列表「加载更老」用）。
+   *
+   * ⚠️ 不能直接用 `load([...older, ...messages])` 之外的写法：
+   * **必须换新数组**，Svelte 5 才认得出变了（原地 unshift 不触发更新）。
+   */
+  function prepend(older: ChatMessage[]) {
+    if (older.length === 0) return;
+    state = { messages: [...older, ...state.messages] };
+  }
+
   return {
     get agentId() {
       return agentId;
@@ -154,5 +165,6 @@ export function createChatStore() {
     feed,
     reset,
     load,
+    prepend,
   };
 }

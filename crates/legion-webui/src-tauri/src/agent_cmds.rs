@@ -614,6 +614,68 @@ pub fn agent_get_turn(
     Ok(turn.map(Into::into))
 }
 
+/// 一次带回最近 N 轮的**完整正文** —— 首屏用。
+///
+/// # ⚠️ 这条命令存在的原因：把 N+1 压成 1 次
+///
+/// 原来的首屏路径：
+///
+/// ```text
+/// agentGetMessages(agentId)                → 最近 50 轮**摘要**   （1 次）
+/// Promise.all(50 × agentGetTurn)           → 逐轮拉**正文**     （50 次）
+/// ```
+///
+/// ⇒ 一次一问在 50 轮时能忍，但**它是 N+1**（200 轮就是 201 次）。
+/// 虚拟列表还要往前加载，轮数只会更多。
+///
+/// # 体积（真库实测 2026-10-28）
+///
+/// | 指标 | 值 |
+/// |---|---|
+/// | 15 轮（含 reasoning + tool_calls + JSON 开销）| **302 KB** |
+/// | 单轮最大 | **49.7 KB**（工具输出大）|
+/// | 平均 | ≈ 20 KB/轮 |
+///
+/// ⇒ 默认 `limit = 30` ≈ **600 KB**，本机 IPC 一次性传**可以接受**（不是网络）。
+/// ⚠️ **别开太大** —— 500 轮 ≈ 10 MB，首屏会卡。
+/// 上限 200（`TURNS_MAX_PAGE_SIZE`），超了会被 clamp。
+///
+/// # 返回顺序
+///
+/// ⚠️ `seq` **倒序（新的在前）** —— 跟 `agentGetMessages` 一致。
+/// 「老的在上」是前端渲染的事。
+#[tauri::command]
+pub fn agent_get_recent_turns(
+    db: tauri::State<'_, crate::TodoDb>,
+    agent_id: String,
+    limit: Option<usize>,
+    before_seq: Option<i64>,
+    q: Option<String>,
+    from: Option<String>,
+    to: Option<String>,
+) -> Result<Vec<TurnDto>, String> {
+    let db = db.arc()?;
+    let query = legion_core::domain::chat::TurnQuery {
+        // 空串当没给（前端清空搜索框后是 `""`，不是 `null`）
+        q: q.filter(|s| !s.trim().is_empty()),
+        from: from.filter(|s| !s.trim().is_empty()),
+        to: to.filter(|s| !s.trim().is_empty()),
+        limit: Some(limit.unwrap_or(30)),
+        cursor: before_seq,
+    };
+    let turns = legion_core::chat_log::list_turns_full(&db, &agent_id, &query)
+        .map_err(|e| format!("读聊天记录失败：{e}"))?;
+
+    // ⚠️ 越权检查：库里按 `agent_id` 过滤了，但再核一遍返回的
+    //    —— 这是「别让一个 bug 变成数据泄露」的廉价保险。
+    let expected = format!("{agent_id}#");
+    if let Some(bad) = turns.iter().find(|t| !t.id.starts_with(&expected)) {
+        return Err(format!("数据异常：{} 不属于 agent {agent_id}", bad.id));
+    }
+
+    Ok(turns.into_iter().map(Into::into).collect())
+}
+
 /// 某个 agent 一共多少轮（给「共 N 条」用）。
 #[tauri::command]
 pub fn agent_count_turns(

@@ -210,6 +210,22 @@ export const mockHandlers: MockHandlers = {
     await maybeDelay();
     return mockToolCallDetail(agentId, seq);
   },
+  agentGetRecentTurns: async ({ agentId, limit, beforeSeq, q, from, to }) => {
+    await maybeDelay();
+    const kw = q?.trim().toLowerCase();
+    const all = (mockTurns[agentId] ?? [])
+      .slice()
+      .sort((a, b) => b.cursor - a.cursor)
+      .filter((t) => beforeSeq === undefined || t.cursor < beforeSeq)
+      .filter(
+        (t) =>
+          !kw || t.messages.some((m) => (m.content ?? "").toLowerCase().includes(kw)),
+      )
+      .filter((t) => !from || t.startedAt >= from)
+      .filter((t) => !to || t.startedAt <= to);
+    const n = Math.min(limit ?? 30, 200);
+    return all.slice(0, n);
+  },
   agentGetTurn: async ({ agentId, turnId }) => {
     await maybeDelay();
     // ⚠️ 前缀校验跟真实现一致 —— 快通道也要能暴露「读串了 agent」这种错
@@ -1038,6 +1054,69 @@ export function createMockAdapter(
 
 }
 
+
+// ══════════════════════════════════════════════════════════════
+// ⭐ **虚拟列表验证用**：批量造轮次（只在 mock 模式生效）
+// ══════════════════════════════════════════════════════════════
+//
+// 为什么需要：`mockTurns` 只有 2 轮（4 条消息），**不够一屏** ——
+// 看不出「500 条只渲染 20 个节点」，也测不到「加载更老位置不跳」。
+//
+// 用法：`http://localhost:1420/?seedTurns=200`
+//
+// ⚠️ 这不是产品行为，是**开发验证手段**。不给参数时一条也不加。
+
+function seedExtraTurns() {
+  if (typeof location === "undefined") return;
+  const n = Number(new URLSearchParams(location.search).get("seedTurns") ?? 0);
+  if (!Number.isFinite(n) || n <= 0) return;
+
+  const asks = [
+    "跑一下 workspace 测试",
+    "看一下那个不存在的文件",
+    "写个探针验一下",
+    "clippy 过了吗",
+    "改一下那个迁移",
+    "帮我看看 seq 那个表",
+  ];
+  const replies = [
+    "跑完了。26 组测试全部通过，exit 0，没有失败。",
+    "读不到，工具返回 `not_found`。这正好是个好例子：`ok=true` 只代表工具跑起来了。",
+    "写好了，放在 /tmp/probe.rs。跑了一遍，确认 seq 连续唯一。",
+    "过了，0 warning。顺手把手写的计数器改成从 binds.len() 现算。",
+    "好了，V3 迁移在副本上验过：54 行一条不差，seq 连续。",
+    "看了，旧排序定不住行：54 条只有 39 个不同时间戳，翻页必重复。",
+  ];
+
+  const out: StoredTurn[] = [];
+  // 从 2026-10-20 起，每天 40 轮，往前铺
+  const base = Date.UTC(2026, 9, 20, 1, 0, 0);
+  for (let i = 0; i < n; i++) {
+    const ts = new Date(base + i * 15 * 60 * 1000); // 每 15 分钟一轮
+    out.push({
+      id: `seed#${i + 1}`,
+      agentId: "adai",
+      startedAt: ts.toISOString(),
+      elapsedMs: 1200 + (i % 7) * 300,
+      cursor: 10000 + i,
+      messages: [
+        { role: "user", content: asks[i % asks.length], parts: [], toolCalls: [] },
+        {
+          role: "assistant",
+          content: replies[i % replies.length],
+          parts: [],
+          toolCalls: [],
+        },
+      ],
+    } as unknown as StoredTurn);
+  }
+
+  // ⚠️ 放在 `adai` 的**前面**（更老），保留原有的两条真夹具在最后
+  const existing = mockTurns.adai ?? [];
+  mockTurns.adai = [...out, ...existing];
+}
+
+seedExtraTurns();
 
 // ══════════════════════════════════════════════════════════════
 // 工具调用记录（记录查询 → 工具记录 tab）

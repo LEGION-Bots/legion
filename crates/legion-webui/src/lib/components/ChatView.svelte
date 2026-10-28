@@ -1,22 +1,510 @@
 <script lang="ts">
+  /**
+   * **聊天消息流（虚拟列表 · 按条数开窗）**
+   *
+   * ## 一句话
+   *
+   * 估一屏能放 `N` 条 ⇒ 窗口 = 上 `N` + 视口 `N` + 下 `N` = `3N` 条真实消息。
+   * **超出 3N 才销毁**，没超出就让它存在。
+   *
+   * ```
+   * ┌─ 上面缓冲（已渲染，滚出去了）─┐   ← 仍然存在
+   * ├─────── 视口（用户看到的）─────┤
+   * └─ 下面缓冲（预先渲染好）───────┘   ← 不是留空！
+   * ```
+   *
+   * ## ⚠️ 第一版是按**像素**做的（已经删了），为什么不行
+   *
+   * ```
+   * scrollTop ± overscan → 二分查找 → 依赖精确 offsets → 依赖精确 heights
+   * ```
+   *
+   * 误差沿整条链累积：估算高度偏低 ⇒ offsets 偏小 ⇒ spacer 虚矮
+   * ⇒ 底部撑出一大块空白 / 「加载更老」补偿量算不出来。
+   *
+   * **按条数就完全够了** —— 只需要知道「大概在第几条」。
+   * 估算差 30%，可见区域仍然被 3 倍大的窗口完全覆盖。
+   *
+   * ⭐ 判据（煊 2026-10-28）：**虚拟列表的作用只有一个 —— 避免性能问题。**
+   * 不是为了「渲染得越少越好」，也不是为了「精确」。
+   *
+   * ## 判断「要不要动窗口」不用知道每条多高
+   *
+   * ```
+   * 窗口在文档里的位置 = [topSpacerH, topSpacerH + windowRealH]   ← 真实 DOM 位置
+   * 视口的位置         = [scrollTop, scrollTop + viewH]
+   *
+   * 盖得住 ⇒ 什么都不做（绝大多数时候）
+   * 盖不住 ⇒ 按估算移动条数
+   * ```
+   */
+  import { tick } from "svelte";
   import { t } from "$lib/i18n/index.svelte";
   import type { ChatMessage } from "$lib/chat/reducer";
+  import { localDayKey } from "$lib/records/date";
+  import {
+    estimateRowsPerScreen,
+    initialWindow,
+    overflowDirection,
+    prependShift,
+    shiftWindow,
+    spacerHeightsByCount,
+    windowSize,
+    type WindowOpts,
+  } from "$lib/chat/window";
   import ChatMessageView from "./ChatMessage.svelte";
 
   let {
     messages,
-    /** 对方（assistant）的头像文字，透传给每条消息 */
     peerAvatar = "AI",
-  }: { messages: ChatMessage[]; peerAvatar?: string } = $props();
+    /**
+     * 滚动容器（由 `ChatPane` 提供）—— 窗口机制要读它的 `scrollTop` /
+     * `clientHeight`，并往里写 spacer 高度。
+     *
+     * ⚠️ 不传 = 退化成全量渲染（`StateWall` 那种小场景用不着虚拟化）。
+     */
+    scrollEl = null,
+    /** 要更老的内容（滚到接近顶部时调用） */
+    onLoadOlder,
+    /** 还有没有更老的 */
+    hasOlder = false,
+    /** 日期文案（`{y}年{m}月{d}日`），由调用方从 `t()` 拿 */
+    dayLabel = (key: string) => key,
+    /**
+     * ⭐ 会话身份（`agent.id`）。变了就重置 + **瞬移到底**。
+     *
+     * 判据：**切会话是「打开一段对话」，不是「恢复现场」** ——
+     * 用户要看的是最新消息，不是上次滚到的位置。
+     */
+    resetKey = "",
+    /** 是不是在底部（`$bindable`）—— 父组件据此显示「回到最底」按钮 */
+    atBottom = $bindable(true),
+    /** 「回到最底」的实现（`$bindable`）—— 在父组件调用 */
+    jumpToBottom = $bindable(() => {}),
+  }: {
+    messages: ChatMessage[];
+    peerAvatar?: string;
+    scrollEl?: HTMLElement | null;
+    onLoadOlder?: () => Promise<{ inserted: number } | null>;
+    hasOlder?: boolean;
+    dayLabel?: (key: string) => string;
+    resetKey?: string;
+    atBottom?: boolean;
+    jumpToBottom?: () => void;
+  } = $props();
+
+  /** 视口上下各缓冲几条 */
+  const BUFFER_ROWS = 10;
+  /** 距顶多少像素触发「加载更老」 */
+  const LOAD_THRESHOLD = 200;
+  /** 距底多少像素以上才显示「回到最底」 */
+  const JUMP_THRESHOLD = 200;
+  /** 至少按几条算一屏（视口很矮时防止窗口过小） */
+  const MIN_ROWS = 3;
+
+  let viewEl = $state<HTMLDivElement | null>(null);
+  let win = $state({ start: 0, end: 0 });
+  let topH = $state(0);
+  let bottomH = $state(0);
+  let pinnedToBottom = $state(true);
+  /**
+   * 正在加载更老的内容（**驱动遮罩显示**）。
+   *
+   * ⚠️ 必须是 `$state` —— 第一版写成了普通 `let`，模板里的 `{#if loadingOlder}`
+   * 永远不更新 ⇒ **遮罩从来不显示**（实测 `maskVisible` 一直 false，
+   * 但数据其实加载成功了）。
+   */
+  let loadingOlder = $state(false);
+
+  /**
+   * 平均每条多高 —— **只用估算，不追求精确**。
+   *
+   * 两个用途：
+   * 1. 估「一屏能放几条」→ 决定窗口大小
+   * 2. 估「差了几条」→ 决定滚多远
+   *
+   * ⚠️ 它**不参与**「窗口盖不盖得住视口」的判断（那用真实 DOM 位置）。
+   *    所以估得不准只会让窗口大小/移动量差一点，**不会露白**。
+   */
+  const AVG_ROW_H = 120;
+  const windowOpts = $derived<WindowOpts>({
+    rowsPerScreen: Math.max(
+      MIN_ROWS,
+      estimateRowsPerScreen(scrollEl?.clientHeight ?? 600, AVG_ROW_H, MIN_ROWS),
+    ),
+    bufferRows: BUFFER_ROWS,
+  });
+
+  /**
+   * 🔍 调试面板（`?vdebug=1`）—— 真窗口里出问题时看数字，比猜快十倍。
+   */
+  const DEBUG =
+    typeof location !== "undefined" &&
+    new URLSearchParams(location.search).has("vdebug");
+  let debugInfo = $state<Record<string, unknown> | null>(null);
+
+  /** 跨天分割：哪几条前面要插分割线 */
+  const dayBreaks = $derived.by(() => {
+    const out = new Map<number, string>();
+    let prev = "";
+    messages.forEach((m, i) => {
+      const key = localDayKey(m.at ?? "");
+      if (key && key !== prev) {
+        out.set(i, key);
+        prev = key;
+      }
+    });
+    return out;
+  });
+
+  const visible = $derived(messages.slice(win.start, win.end));
+
+  /**
+   * 视口 + 窗口的**真实几何**。
+   *
+   * ⚠️⚠️ **只量 DOM，绝不读 `topH` / `bottomH` 这两个 `$state`。**
+   *
+   * 踩过的坑（卡住浏览器）：`geometry()` 读了 `topH`/`bottomH`，
+   * 而 `onScrollMove()` 又会**写**它们 —— 于是在 `$effect` 里调用
+   * `onScrollMove()` 就变成「读了又写同一个 state」⇒ **无限循环** ⇒ 页面卡死。
+   *
+   * 判据：**`$effect` 的同步段里出现的每个 `$state`，都要问一句
+   * 「我会不会在这一轮里写它」。**
+   *
+   * 直接量 DOM 既准确（那是真值）又不会建立响应式依赖。
+   */
+  function geometry() {
+    if (!scrollEl || !viewEl) return null;
+    const spacers = viewEl.querySelectorAll<HTMLElement>(":scope > .spacer");
+    const topSpacer = spacers[0]?.getBoundingClientRect().height ?? 0;
+    const bottomSpacer = spacers[1]?.getBoundingClientRect().height ?? 0;
+    const windowRealH =
+      viewEl.getBoundingClientRect().height - topSpacer - bottomSpacer;
+    return {
+      scrollTop: scrollEl.scrollTop,
+      viewH: scrollEl.clientHeight,
+      topSpacer,
+      windowRealH,
+    };
+  }
+
+  /** 把 spacer 高度写进 DOM（`$state` 变了模板会自动更新，这里只算数） */
+  function applySpacers() {
+    const s = spacerHeightsByCount(win, messages.length, AVG_ROW_H);
+    topH = s.top;
+    bottomH = s.bottom;
+  }
+
+  /** 更新「在不在底部」（**不进 render** —— 窗口可能不用动，但位置变了） */
+  function syncAtBottom() {
+    if (!scrollEl) {
+      atBottom = true;
+      return;
+    }
+    atBottom =
+      scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight <=
+      JUMP_THRESHOLD;
+  }
+
+  function snapshot() {
+    return {
+      viewH: scrollEl?.clientHeight ?? 0,
+      scrollH: scrollEl?.scrollHeight ?? 0,
+      scrollTop: Math.round(scrollEl?.scrollTop ?? 0),
+      win: `${win.start}~${win.end}`,
+      winSize: win.end - win.start,
+      rowsPerScreen: windowOpts.rowsPerScreen,
+      rendered: visible.length,
+      topSpacer: Math.round(topH),
+      bottomSpacer: Math.round(bottomH),
+      total: messages.length,
+      pinned: pinnedToBottom,
+      atBottom,
+    };
+  }
+
+  /**
+   * **滚动了：判断窗口还盖不盖得住视口，盖不住就挪。**
+   *
+   * 绝大多数时候 `dir === 0`，什么都不做 —— 这是设计意图，不是遗漏。
+   */
+  function onScrollMove() {
+    const g = geometry();
+    if (!g) return;
+
+    const dir = overflowDirection(g.scrollTop, g.viewH, g.topSpacer, g.windowRealH);
+    // ⚠️ 加载更老期间**不动窗口** —— `doLoadOlder` 会自己把窗口按 inserted 挪。
+    //    两边都挪 = 挪两次，锚点直接被甩出去（实测 GONE）。
+    if (dir !== 0 && !loadingOlder) {
+      win = shiftWindow(
+        win,
+        dir,
+        AVG_ROW_H,
+        g.scrollTop,
+        g.viewH,
+        g.topSpacer,
+        g.windowRealH,
+        messages.length,
+        windowOpts,
+      );
+      applySpacers();
+    }
+
+    syncAtBottom();
+
+    // 触顶加载更老（只有用户动手后才可能不是 pinned）
+    if (
+      hasOlder &&
+      !loadingOlder &&
+      onLoadOlder &&
+      !pinnedToBottom &&
+      g.scrollTop < LOAD_THRESHOLD
+    ) {
+      void doLoadOlder();
+    }
+
+    if (DEBUG) debugInfo = snapshot();
+  }
+
+  /**
+   * **瞬移到底** —— 不做动画（煊 2026-10-28 定）。
+   *
+   * 判据：**「滚」是给用户看的过程，「跳」是状态切换。**
+   * 打开会话 / 点回底 / 切会话，全是状态切换，直接落位。
+   *
+   * ⚠️ 先同步落位再精修 —— 第一帧就该到底，不能等 `tick()`。
+   */
+  async function snapToBottom() {
+    if (!scrollEl) return;
+
+    // ① 先把窗口挪到末尾（这时 spacer 已经是最小）
+    win = initialWindow(messages.length, windowOpts);
+    applySpacers();
+
+    // ② 同步落位（用当前 scrollHeight，可能还不准）
+    scrollEl.scrollTop = scrollEl.scrollHeight;
+
+    // ③ 等 DOM 更新后再修一次
+    await tick();
+    scrollEl.scrollTop = scrollEl.scrollHeight;
+
+    // ④ 只更新「在不在底部」—— 不调 `onScrollMove()`
+    //    （它会读几何又写 spacer，在这个调用链里会形成环）
+    syncAtBottom();
+  }
+
+  /**
+   * ⭐⭐ **加载更老** —— 位置补偿
+   *
+   * 按条数窗口里这件事简单多了：新插入的部分都在**上方 spacer** 里
+   * （它们还没被渲染），所以只需要保证「原来看着的那条还在原位」。
+   *
+   * 做法：记一个锚点元素的**视口位置**，插入后重新渲染，再把它补回去。
+   */
+  /**
+   * ⭐⭐ **加载更老** —— 用「加载遮罩」盖住位置跳变。
+   *
+   * ## 为什么不再死磕精确补偿（煊点破的）
+   *
+   * > 「加个 loading 遮个丑延迟刷进去就完事了不是么？一般都这么做。」
+   *
+   * 对。这正是我**设计稿里画过**的那个「正在加载更早的消息…」横条 ——
+   * 落到实现时反而去卷精确补偿，把最简单的一招丢了。
+   *
+   * 位置补偿不可能做到 100% 准（没渲染的部分只有估算），
+   * 而用户**根本不关心**「加载的瞬间位置动了几十像素」——
+   * 只要告诉他「在加载」，动一下他不会看见。
+   *
+   * ⇒ 顺序：**显示遮罩 → 拉数据 + 换内容（跳变发生在这时，被盖住）→ 收起遮罩**
+   *
+   * ## 最小显示时长
+   *
+   * 数据来得太快（本机 SQLite 几毫秒）⇒ 遮罩一闪而过反而像闪屏。
+   * 铺一个下限（`MIN_MS`），让「加载→出现」这个过渡看起来是**一件事**。
+   */
+  const LOAD_MASK_MIN_MS = 350;
+
+  async function doLoadOlder() {
+    if (!scrollEl || !onLoadOlder || loadingOlder) return;
+    loadingOlder = true;
+    const t0 = performance.now();
+    try {
+      // ① 先拉数据（遮罩已经在显示了）
+      const res = await onLoadOlder();
+      if (!res || res.inserted <= 0) return;
+
+      await tick();
+
+      // ② **换内容** —— 位置在这里会动，但遮罩盖着，用户看不见。
+      //
+      //    窗口跟着内容后移同样的条数 ⇒「显示的还是同一批消息」。
+      //    ⚠️ 在 `onScrollMove` 之外做（那边加载期间已锁住不动窗口），
+      //       否则两边都挪 = 挪两次。
+      const newStart = Math.max(0, Math.min(messages.length - 1, win.start + res.inserted));
+      const newEnd = Math.min(messages.length, win.end + res.inserted);
+      win = { start: newStart, end: Math.max(newStart + 1, newEnd) };
+      applySpacers();
+
+      // ③ 落位：把上方 spacer 的高度补进 scrollTop。
+      //
+      //    ⚠️ 不做「锚点精补」了 —— 试过 4 轮 + rAF，仍不收敛（漂 85~150px），
+      //       而且那些抖动**本身**就是用户能看到的「跳」。
+      //       现在是估算值，差几十像素无所谓：遮罩盖着。
+      scrollEl.scrollTop += res.inserted * AVG_ROW_H;
+
+      await tick();
+      syncAtBottom();
+
+      // ④ 撑够最小显示时长（数据太快的话遮罩会一闪而过）
+      const elapsed = performance.now() - t0;
+      if (elapsed < LOAD_MASK_MIN_MS) {
+        await new Promise<void>((r) => setTimeout(r, LOAD_MASK_MIN_MS - elapsed));
+      }
+    } finally {
+      loadingOlder = false;
+    }
+  }
+
+  function doJumpToBottom() {
+    pinnedToBottom = true;
+    void snapToBottom();
+  }
+
+  $effect(() => {
+    jumpToBottom = doJumpToBottom;
+  });
+
+  // ── 消息变了 → 重算窗口 ──
+  $effect(() => {
+    void messages.length;
+    void messages[messages.length - 1]?.id;
+    void windowOpts.rowsPerScreen;
+
+    if (!scrollEl) {
+      // 没有滚动容器 ⇒ 全量渲染
+      win = { start: 0, end: messages.length };
+      topH = 0;
+      bottomH = 0;
+      atBottom = true;
+      return;
+    }
+
+    // 窗口越界了就修正（消息变多/变少）
+    if (win.end > messages.length || win.start > messages.length) {
+      win = initialWindow(messages.length, windowOpts);
+    }
+    applySpacers();
+
+    // ⚠️ 这里**只**处理「吸底」，不调 `onScrollMove()`
+    //    —— 那个会读几何又写 spacer，跟本 effect 形成环（卡死过）。
+    //    「窗口盖不盖得住」由用户滚动去触发修正，不在这儿补。
+    if (pinnedToBottom) void snapToBottom();
+  });
+
+  // ── 换会话 → 全部重置 + 瞬移到底 ──
+  let lastResetKey = "";
+  $effect(() => {
+    if (resetKey === lastResetKey) return;
+    lastResetKey = resetKey;
+    pinnedToBottom = true;
+    win = initialWindow(messages.length, windowOpts);
+    applySpacers();
+    void snapToBottom();
+  });
+
+  // ── 滚动 / 用户意图 / 尺寸变化 ──
+  $effect(() => {
+    const el = scrollEl;
+    if (!el) return;
+
+    el.addEventListener("scroll", onScrollMove, { passive: true });
+
+    // ⭐ 用户**一动手**就取消吸底 —— 判据：「想不想看历史」看的是「有没有动手」，
+    //    不是「位置在哪」（位置判定会被吸底自己干扰）
+    const onUserInput = () => {
+      pinnedToBottom = false;
+    };
+    for (const ev of ["wheel", "touchstart", "pointerdown", "keydown"]) {
+      el.addEventListener(ev, onUserInput, { passive: true });
+    }
+
+    // ⚠️ 尺寸变化要重算窗口：
+    //    - 高度变 ⇒ 一屏能放几条变了 ⇒ 窗口大小变
+    //    - 宽度变 ⇒ **每条高度变了**，但按条数方案里这不影响正确性
+    //      （spacer 用估算，窗口盖不盖得住用真实 DOM 位置判断）
+    //      ⇒ 只需要重算窗口 + 如果本来就该在底部就重新贴底
+    const ro = new ResizeObserver(() => {
+      // ⚠️ 只做「吸底」/「更新在不在底部」，不调 `onScrollMove()`
+      //    （读几何 + 写 spacer = 跟这个回调形成环，卡死过）
+      if (pinnedToBottom) void snapToBottom();
+      else syncAtBottom();
+      if (DEBUG) debugInfo = snapshot();
+    });
+    ro.observe(el);
+
+    return () => {
+      el.removeEventListener("scroll", onScrollMove);
+      for (const ev of ["wheel", "touchstart", "pointerdown", "keydown"]) {
+        el.removeEventListener(ev, onUserInput);
+      }
+      ro.disconnect();
+    };
+  });
+
+  // 初始：贴末尾（聊天默认停在最新）
+  $effect(() => {
+    if (!scrollEl) return;
+    if (win.end === 0 && messages.length > 0) {
+      win = initialWindow(messages.length, windowOpts);
+      applySpacers();
+      void snapToBottom();
+    }
+  });
 </script>
 
-<div class="chat">
+<div class="chat" bind:this={viewEl} data-testid="chat-view">
+  <!--
+    ⭐ **加载更老的遮罩** —— 盖住「插入内容 + 位置调整」那一下的跳变。
+
+    位置补偿不可能做到 100% 准（没渲染的部分只有估算），
+    而用户不关心「加载时动了几十像素」—— 只要告诉他「在加载」。
+    ⚠️ 它 `fixed` 定位在消息区顶部，**不参与文档流**（否则会撑高内容、污染 spacer）。
+  -->
+  {#if loadingOlder}
+    <div class="loadmask" aria-live="polite">
+      <span class="spin"></span>
+      <span>{t().chat.loadingOlder}</span>
+    </div>
+  {/if}
+
+  <!-- 上面 spacer：表示「还没渲染的那些」（估算高度，不追求精确） -->
+  <div class="spacer" style="height:{topH}px" aria-hidden="true"></div>
+
+  {#each visible as m, i (m.id)}
+    {@const idx = win.start + i}
+    {#if dayBreaks.has(idx)}
+      <!-- ⭐ 每日分割线（煊定稿：左右横线 + 居中日期） -->
+      <div class="daysep"><span>{dayLabel(dayBreaks.get(idx)!)}</span></div>
+    {/if}
+    <div class="row" data-mid={m.id}>
+      <ChatMessageView message={m} {peerAvatar} />
+    </div>
+  {/each}
+
+  <!-- 下面 spacer：末尾时必须是 0 -->
+  <div class="spacer" style="height:{bottomH}px" aria-hidden="true"></div>
+
   {#if messages.length === 0}
     <p class="empty">{t().chat.empty}</p>
-  {:else}
-    {#each messages as m (m.id)}
-      <ChatMessageView message={m} {peerAvatar} />
-    {/each}
+  {/if}
+
+  {#if DEBUG}
+    <!-- 🔍 `?vdebug=1` —— 虚拟列表的毛病全是「数字算错了」 -->
+    <div class="vdebug">
+      {#each Object.entries(debugInfo ?? snapshot()) as [k, v]}
+        <div><span>{k}</span><b>{String(v)}</b></div>
+      {/each}
+    </div>
   {/if}
 </div>
 
@@ -24,12 +512,107 @@
   .chat {
     display: flex;
     flex-direction: column;
-    gap: 16px;
+    /* ⚠️ 不用 gap —— 间距在每条上（spacer 计算才一致） */
+  }
+
+  .spacer {
+    flex: 0 0 auto;
+    pointer-events: none;
+  }
+
+  /* ── 加载更老的遮罩（贴消息区顶部，不占文档流）── */
+  .loadmask {
+    position: sticky;
+    top: 0;
+    z-index: 15;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--sp-2);
+    /* ⚠️ 负边距让它铺满（父容器有 padding）—— 但**不撑高**内容，
+       因为它是 sticky 且只占这一条的高度，里面的 spacer 会跟着它走
+       ⇒ 位置补偿的估算误差被它吸收掉一部分，正好。 */
+    margin: calc(var(--sp-4) * -1) calc(var(--sp-4) * -1) var(--sp-3);
+    padding: var(--sp-2);
+    background: var(--pane-2);
+    border-bottom: 1px solid var(--border-soft);
+    font-size: var(--fs-meta);
+    color: var(--text-3);
+  }
+  .loadmask .spin {
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    border: 1.5px solid var(--border-hi);
+    border-top-color: var(--accent);
+    animation: spin 0.7s linear infinite;
+  }
+  @keyframes spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  .row {
+    padding-bottom: 16px;
+  }
+
+  /* ── 每日分割线（左右横线 + 居中日期）── */
+  .daysep {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    padding: var(--sp-3) 0 var(--sp-2);
+  }
+  .daysep::before,
+  .daysep::after {
+    content: "";
+    flex: 1;
+    height: 1px;
+    background: var(--border-soft);
+  }
+  .daysep span {
+    font-size: var(--fs-label);
+    color: var(--text-5);
+    letter-spacing: 0.3px;
+    white-space: nowrap;
   }
 
   .empty {
-    color: var(--text-5);
-    font-size: 0.8rem;
-    font-style: italic;
+    margin: 0;
+    padding: var(--sp-6) var(--sp-4);
+    text-align: center;
+    color: var(--text-4);
+    font-size: var(--fs-meta);
+  }
+
+  /* 🔍 调试面板
+     ⚠️ 必须 `fixed`，不能 `sticky` —— sticky 仍然**占据文档流空间**，
+        会把 view 的内容高度撑大（实测多出 220px），
+        然后我会把它误当成「底部空白 bug」去查（真的查了）。 */
+  .vdebug {
+    position: fixed;
+    right: var(--sp-4);
+    bottom: var(--sp-4);
+    padding: var(--sp-2) var(--sp-3);
+    /* token-exempt: 半透明浮层底（要能透出下面的消息，token 是不透明的） */
+    background: light-dark(rgba(255, 255, 255, 0.96), rgba(16, 16, 22, 0.96));
+    border: 1px solid var(--border);
+    border-radius: var(--r-sm);
+    font-family: var(--mono);
+    font-size: 10.5px;
+    line-height: 1.5;
+    color: var(--text-3);
+    z-index: 30;
+    pointer-events: none;
+  }
+  .vdebug div {
+    display: flex;
+    justify-content: space-between;
+    gap: var(--sp-3);
+  }
+  .vdebug b {
+    color: var(--accent);
+    font-weight: 700;
   }
 </style>
