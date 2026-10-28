@@ -417,12 +417,13 @@ fn two_agents_sharing_one_home_is_rejected_with_human_message() {
 fn two_agents_run_concurrently_without_event_crosstalk() {
     let dir = tempfile::tempdir().unwrap();
     const GAP_MS: u64 = 100;
-    const N: usize = 3;
+    // ⚠️ N=5（不是 3）：见下面 ② 的注释 —— 窗口越宽，能容忍的**调度偏差**越大。
+    const N: usize = 5;
 
     let host = Arc::new(
         IdesAgentHost::with_llm_factory(|_spec, _role| {
             Ok(Arc::new(PacedLlm {
-                chunks: vec!["a", "b", "c"],
+                chunks: vec!["a", "b", "c", "d", "e"],
                 gap: Duration::from_millis(GAP_MS),
             }) as Arc<dyn ides_core::LlmClient>)
         })
@@ -468,27 +469,65 @@ fn two_agents_run_concurrently_without_event_crosstalk() {
     assert!(sa.first_turn_id().unwrap().starts_with("left#"));
     assert!(sb.first_turn_id().unwrap().starts_with("right#"));
 
-    // ② 真并发：看**两边的第一个增量到达时刻之差**
+    // ② 真并发：**两边的工作时间窗必须交叠**（结构性判据，不测绝对时间）
     //
-    // ⚠️ 为什么不用「总耗时 < 串行下界」（旧判据）：
+    // ⚠️ 旧判据是「两边首个增量的时刻差 < GAP_MS(100ms)」，
+    //    2026-10-28 CI 上实测 **145.9ms** 就被击穿（issue #110 / #112）。
+    //    但那**不是并发没了**：同一批代码单独跑 CI 全绿、本地空载 5 次全绿。
+    //    真因是 CI 机器忙（两个 `cargo test` 并行 6 分 27 秒），
+    //    某个 agent 的 task 被**晚调度**了 145ms。
+    //    ⇒ 「首字相差多少毫秒」测的是调度抖动，不是并发。
+    //
+    // ⭐ 新判据只问一个结构问题：**两边的时间窗有没有交集？**
+    //
+    //    串行（一个跑完另一个才开始）⇒ B 的窗口整个在 A 之后 ⇒ overlap ≤ 0
+    //    并发                        ⇒ 两边窗口必然交叠      ⇒ overlap > 0
+    //
+    //    这个判据**跟机器快慢无关** —— 机器慢只会让两边各自的窗口一起变宽，
+    //    不会把「交叠」变成「不交叠」。
+    //
+    // ⚠️ 为什么 N 从 3 提到 5：
+    //    能容忍的调度偏差 = 单边窗口宽度 = (N-1) × GAP_MS。
+    //    N=3 ⇒ 200ms（CI 上 145.9ms 的偏差已经吃掉大半余量，随时会假红）；
+    //    N=5 ⇒ 400ms（余量翻倍）。代价只是多跑 200ms 生成时间 —— 划算。
+    //
+    // ⚠️ 为什么不用「总耗时 < 串行下界」（更早的旧判据）：
     //    `AgentRuntime` 有 **500ms 土狼时间**（合并连续输入的窗口）。
     //    两个 agent 各等 500ms 是**并行**的，但总耗时 = 500ms + 生成时间，
-    //    旧判据（600ms 下界）会被这 500ms 顶破，从而**误报"并发没了"**。
-    //
-    //    真正能证明「并发」的是：**两边的字几乎同时开始冒**。
+    //    那条判据会被这 500ms 顶破，从而**误报"并发没了"**。
     let da = sa.deltas();
     let db = sb.deltas();
-    assert!(!da.is_empty() && !db.is_empty(), "两边都应当有增量");
-    let skew = if da[0].0 > db[0].0 {
-        da[0].0.duration_since(db[0].0)
-    } else {
-        db[0].0.duration_since(da[0].0)
-    };
-    eprintln!("📊 两边首字相差 {skew:?}（总耗时 {elapsed:?}，其中 500ms 是土狼时间）");
     assert!(
-        skew < Duration::from_millis(GAP_MS),
-        "两个 agent 的首字相差 {skew:?}（≥ 单段间隔 {GAP_MS}ms）—— \
-         说明是一个跑完另一个才开始，并发没了"
+        da.len() == N && db.len() == N,
+        "`deltas()` 拿到的段数不对：left {} / right {}（期望各 {N}）—— \
+         上面 `count_delta()` 数的是事件，这里数的是带时刻的增量，两者应当一致",
+        da.len(),
+        db.len()
+    );
+
+    let (a_first, a_last) = (da[0].0, da[N - 1].0);
+    let (b_first, b_last) = (db[0].0, db[N - 1].0);
+    let span_a = a_last.duration_since(a_first);
+    let span_b = b_last.duration_since(b_first);
+
+    // 交集：晚开始的那个起点 → 早结束的那个终点。
+    // 不交叠时 `saturating_duration_since` 给 0 —— 正好当「红」的信号。
+    let overlap = a_last
+        .min(b_last)
+        .saturating_duration_since(a_first.max(b_first));
+    let skew = a_first.max(b_first).duration_since(a_first.min(b_first));
+
+    eprintln!(
+        "📊 总耗时 {elapsed:?}（其中 500ms 是土狼时间）· 起点差 {skew:?} · \
+         left 窗口 {span_a:?} / right 窗口 {span_b:?} · 交叠 {overlap:?}"
+    );
+    assert!(
+        !overlap.is_zero(),
+        "两边的工作时间窗**没有交叠** ⇒ 是一个跑完另一个才开始，并发没了。\n\
+         left  窗口 {a_first:?} .. {a_last:?}（{span_a:?}）\n\
+         right 窗口 {b_first:?} .. {b_last:?}（{span_b:?}）\n\
+         起点差 {skew:?} —— 只有它 ≥ 单边窗口 ({span_a:?}/{span_b:?}) 才会不交叠；\n\
+         调度抖动远到不了这个量级。"
     );
 
     // 顺便消掉未用告警
