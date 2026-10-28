@@ -203,6 +203,26 @@ impl ChatLogHook {
         //    后者含注入的历史，会嵌套重复。见模块文档。
         let messages: Vec<ChatMessage> = ctx.own_messages().iter().map(translate).collect();
 
+        // ⚠️ 「为什么结束」有三种可能，落库只装得下两种 —— 先在类型上分开，
+        //    再看要不要报警。见 [`EndReason`] 的说明。
+        let end = resolve_end_reason(ctx.end_reason);
+        if end == EndReason::Unknown {
+            // ⭐ 这条 warn 就是「A 方案」的全部意义：
+            //    `NULL` 既可以表示「正常完成」也可以表示「不知道」，
+            //    光看数据库分不出来 ⇒ 只能靠这里留证据。
+            //
+            // ⚠️ 落库**仍然**是 NULL（不编一个假的 Completed 出来，
+            //    也不改成 Failed —— 我们不知道发生了什么，就说不知道）。
+            tracing::warn!(
+                target: "legion::chat_log",
+                agent_id = %self.agent_id,
+                turn_id = ctx.turn_id,
+                "聊天记录：这一轮结束时 ctx.end_reason 是 None —— \
+                 `ctx.settle()` 没跑，或者上游改了 settle/hook 的顺序。\
+                 落库的 end_reason 会是 NULL，但**这不代表正常完成**"
+            );
+        }
+
         let turn = ChatTurn {
             // ⚠️⚠️ **必带 run_id**（2026-10-27 真 bug）：
             // 上游 `turn_id` 是实例内自增，重启后从 1 重来。
@@ -224,7 +244,10 @@ impl ChatLogHook {
             // ⚠️ 之前这里是写死的 `None` —— 于是刷新后耗时永远消失，
             //    那个「耗时小戳」在历史消息上再也不出现。2026-10-27 修。
             elapsed_ms,
-            end_reason: ctx.end_reason.and_then(translate_end),
+            // ⚠️ 用 `end.to_db()`，**不是** `ctx.end_reason.and_then(translate_end)`
+            //    —— 后者把「正常完成」和「还没 settle」压成同一个 None。
+            //    Unknown 的 warn 在上面已经打过了。
+            end_reason: end.to_db(),
             // ⚠️ 错误详情 `TurnCtx` 里没有（`end_reason` 只说是 Failed，不说为什么）。
             //    留 None，不编。
             error: None,
@@ -312,6 +335,57 @@ fn translate_end(r: TurnEndReason) -> Option<ChatTurnEnd> {
     }
 }
 
+/// 「这一轮为什么结束」的**三种**可能。
+///
+/// ⚠️⚠️ 为什么要有这个 enum —— 落库只装得下**两种**值，三种语义会压扁：
+///
+/// | 实际 | `ctx.end_reason` | 落库 `end_reason` |
+/// |---|---|---|
+/// | 正常跑完 | `Some(Completed)` | `NULL` |
+/// | 中断/超迭代/失败 | `Some(Aborted/…)` | `'aborted'`/… |
+/// | ⚠️ **不知道怎么结束的** | **`None`**（settle 没跑） | **`NULL`** ← 跟「正常」撞了 |
+///
+/// `NULL` 在 schema 里的定义是**「不知道」**（见 `chat_log` 建表注释），
+/// 但「正常完成」也落 `NULL` ⇒ **光看数据库分不出这两者**。
+///
+/// ⇒ 判据：**值层面区分不了的，就在类型层面先分开**，
+/// 让「该 warn 的那条路」有地方可写，而不是靠注释提醒下一个人。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EndReason {
+    /// 正常跑完（`Completed`）→ 落库 `NULL`
+    Completed,
+    /// 异常结束 → 落库对应枚举字符串
+    Ended(ChatTurnEnd),
+    /// ⚠️ `ctx.end_reason` 是 `None` —— `ctx.settle()` 没跑，或上游改了顺序
+    Unknown,
+}
+
+impl EndReason {
+    /// 落库值。⭐ `Completed` 和 `Unknown` **都**是 `None` —— 所以调用方
+    /// 必须用 [`resolve_end_reason`] 的枚举值区分，不能拿这个函数的返回值区分。
+    fn to_db(self) -> Option<ChatTurnEnd> {
+        match self {
+            Self::Ended(e) => Some(e),
+            Self::Completed | Self::Unknown => None,
+        }
+    }
+}
+
+/// 把 `TurnCtx.end_reason` 解成三种可能。
+///
+/// ⚠️ **不要写成 `ctx.end_reason.and_then(translate_end)`** ——
+/// 那样「正常完成」和「还没 settle」会压成同一个 `None`，
+/// 「不知道」就被静默当成「正常完成」了。
+fn resolve_end_reason(raw: Option<TurnEndReason>) -> EndReason {
+    match raw {
+        Some(r) => match translate_end(r) {
+            Some(end) => EndReason::Ended(end),
+            None => EndReason::Completed,
+        },
+        None => EndReason::Unknown,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -393,5 +467,47 @@ mod tests {
         let got = translate(&m);
         assert_eq!(got.reasoning, None, "没有思考 ≠ 空字符串");
         assert!(got.tool_calls.is_empty());
+    }
+
+    // ── end_reason：三种可能不能在落库前被压扁 ──
+
+    #[test]
+    fn completed_is_completed_not_unknown() {
+        assert_eq!(
+            resolve_end_reason(Some(TurnEndReason::Completed)),
+            EndReason::Completed
+        );
+    }
+
+    /// ⭐ 这条是这次改动的**核心判据**。
+    ///
+    /// `None`（settle 没跑）和 `Some(Completed)`（正常跑完）落库**都是 NULL**，
+    /// 但语义完全相反。这一条断言它们在**类型层面**分得开 ——
+    /// 分不开就没法给「不知道」那条路打 warn。
+    #[test]
+    fn not_settled_is_unknown_not_completed() {
+        let unknown = resolve_end_reason(None);
+        assert_eq!(unknown, EndReason::Unknown, "None 必须是 Unknown");
+        assert_ne!(
+            unknown,
+            EndReason::Completed,
+            "⚠️ 「还没 settle」不能跟「正常完成」混成一种"
+        );
+
+        // 落库值确实一样（都是 None）—— 正因如此才必须靠类型区分
+        assert_eq!(unknown.to_db(), EndReason::Completed.to_db());
+    }
+
+    #[test]
+    fn abnormal_end_reasons_keep_their_variant() {
+        for (raw, want) in [
+            (TurnEndReason::Aborted, ChatTurnEnd::Aborted),
+            (TurnEndReason::MaxIterations, ChatTurnEnd::MaxIterations),
+            (TurnEndReason::Failed, ChatTurnEnd::Failed),
+        ] {
+            let got = resolve_end_reason(Some(raw));
+            assert_eq!(got, EndReason::Ended(want), "{raw:?} 不该被映射成别的");
+            assert_eq!(got.to_db(), Some(want), "{raw:?} 要真的落进库");
+        }
     }
 }
