@@ -424,6 +424,128 @@ REST 把 GET/POST 拆成两个 method，恰恰因为「**读是安全的**」这
 
 工具名 + description 是**契约的一部分**。改了它，agent 的调用方式可能就变了 ⇒ 当作**兼容性变更**对待。
 
+### 4.5 ⭐⭐ **schema 能表达清楚的，别在 description 里写散文**（2026-10-28 煊定）
+
+> 煊原话：「能用 Schema 语义表示清楚的，无需再 description 里面写长篇大论……太长了 有的 description。」
+
+#### 判据：写 description 前先问「这能不能放进 schema」
+
+| 内容 | 归属 | 说明 |
+|---|---|---|
+| 参数名 / 类型 / **枚举值** / 必填 / 范围 / 默认值 | ⭐ **schema** | 一个都不许在 description 里重复抄一遍 |
+| 「不传 = 读当前值」「不传 = 全部」 | **schema 的 `description` 子字段** | 写在那一个 property 上，不是整段工具描述里 |
+| 返回字段名 / 字段类型 / 档位枚举 | ⚠️ **默认不写**（只有写操作例外，见下） | 协议层没有 output schema；读操作靠 agent 试错，写操作才值得写 |
+| 什么时候该用 / 不该用 | **description** | 判断依据，schema 天生表达不了 |
+| 行为边界（「你不能充值」「原件不会被改」） | **description** | 结构上做不到的事，只能靠文字说 |
+| 失败返回什么 / 空结果的语义 | **description** | 同上 |
+
+⚠️ **反例（现在的真代码）**：`legion_account` 的 description **1166 字符**，
+而它的 `input_schema` 是 `{"type":"object","properties":{}}` —— 空对象。
+一半篇幅在描述**返回结构**（`signedIn` / `quotaLevel` 四档 / 余额字段为 null）。
+
+⚠️ **正例**：`legion_theme` 的 description **107 字符**就够，因为
+`"enum": ["auto","light","dark"]` 在 schema 里，"不传=读" 写在那个 property 的 `description` 上。
+
+#### 实测：长度和 schema 丰富度**反相关**
+
+| tool | description | input_schema 属性数 |
+|---|---|---|
+| `legion_theme` | 107 字符 | 1 |
+| `legion_account` | 1166 字符 | **0** |
+| `legion_show` | 1387 字符 | 1 |
+
+⇒ **不是写的人不自律，是结构里缺一格：schema 装不下的东西都往 description 里倒。**
+
+#### ⚠️ 为什么不能靠 output schema 解决（2026-10-28 核实）
+
+我第一版写的是「`ides_core::ToolSpec` 缺一格」—— **这是错的，已纠正。**
+
+**LLM 协议层根本没有 per-tool output schema 这个位置**：
+
+```rust
+// async-openai-0.41/src/types/shared/function_object.rs:12
+pub struct FunctionObject {
+    pub name: String,
+    pub description: Option<String>,
+    pub parameters: Option<serde_json::Value>,   // ← 只有 input schema
+    pub strict: Option<bool>,
+}
+```
+
+**四个字段，没有 output。** Anthropic 的 tool use 也一样，只有 `input_schema`。
+
+而 MCP 的 `outputSchema`（spec 2025-06-18）用途是：
+
+> Clients SHOULD validate structured results against this schema
+
+⇒ 它是**给 client 验证 `structuredContent`** 用的，**不是给 LLM 看的**。
+
+⭐⭐ **结论：让 agent 知道返回结构，这件事在协议层无解。**
+
+⇒ **所以 description 里的返回结构不是「过渡方案」，而是唯一的地方。**
+但写法要收敛：
+
+| ❌ 散文 | ✅ 短表 / 紧凑样例 |
+|---|---|
+| 「返回 signedIn 表示是否登录，如果没登录就是 false，额度字段会是 null，四档是...」 | `{signedIn, usedThisMonth, quotaLevel:"ok"\|"warn"\|"critical"\|"unknown"}` |
+
+⚠️ **真正的约束是：返回结构里只有「语义边界」值得写** ——
+「未登录返回 null ≠ 余额为 0」这种 agent 会误判的地方。
+字段名本身它调一次就知道，不用预先教。
+
+#### ⭐⭐ 返回结构到底写不写：**默认不写，只有写操作例外**（2026-10-28 shi 修正）
+
+我原来的判据是「返回结构一律不写」—— **过头了**。shi 给的版本更稳：
+
+> description 写：**干什么 / 什么时候用 / 边界 / 失败形态**。
+> 返回结构**默认不写**；**只在「猜错会有不可逆后果」的工具上写**。
+
+**为什么默认不写成立**（ReAct 语义）：工具调用失败是对话的一部分，
+agent 猜错字段名 ⇒ 读到报错 ⇒ 自己修正。**前提是试错代价低。**
+
+| 工具类型 | 猜错的代价 | 返回结构 |
+|---|---|---|
+| 读操作（查主题 / 看余额） | 多跑一轮 | **不写** |
+| **写操作（删 / 改 / 发 / 转账）** | 可能**不可逆** | ⭐ **必须写**，且要写清失败形态 |
+
+⭐ **为什么这个版本比「凭感觉判断重不重要」好**：它给了**唯一**的例外条件
+（会不会不可逆），不用每次靠人拍脑袋。
+
+#### ⚠️ 一条容易想错的事实：**「返回结构」在 core 层根本不是契约**
+
+shi 核实：`Tool::call(&self, arguments: &str) -> Result<String>`（`ides-core/src/tool.rs:74`）
+—— 返回值是**纯文本字符串**，内核原样塞进 `messages`。
+
+⇒ 「工具返回什么结构」**不是 core 的契约，是工具实现方（我们）的自述**。
+所以这件事上没人能替我们定，也没人藏着规矩（shi：零 `outputSchema`、零 `describe` 约定、零样本写法）。
+
+⚠️ **将来接 MCP 的 `structuredContent` 有一个真坑**（shi 提）：现在是「工具自己控制文本长度」，
+一旦结构化内容**自动落地**就没人管长度了 ⇒ 一条工具返回能把上下文撑爆。
+接的时候要跟 core 的 `spill.rs`（大内容外置）衔接上。
+
+#### ⚠️ `strict`：不是「少一格」，是**三条通道发育不齐**
+
+我上一版说「缺口是 `strict`」—— **定性也不准**。shi 核实：`strict` 我们**用过**，
+只是不在工具参数上。ides-core 有**三条** schema 通道，成熟度完全不同：
+
+| 通道 | 现状 | `strict` |
+|---|---|---|
+| **最终回复**（structured output） | ⭐ **已在用**（GNM 提炼走这条） | `Some(true)` |
+| **工具参数**（input schema） | 透传，不校验 | `None` 写死 |
+| **工具返回**（output schema） | 不存在 | 协议都没有 |
+
+⇒ **不是「另一个洞」，是同一条能力在三条通道上发育不齐。**
+
+⭐ **处置：先别动。** shi 给了三条理由（我核过，成立）：
+
+1. **会撞空 schema** —— `strict: true` 要求所有 properties 进 `required` + `additionalProperties: false`；
+   `legion_account` 那种 `{type:object, properties:{}}` 加了可能直接报错。
+2. **跟「不传=读」冲突** —— strict 限制模型省略可选参数，而我们的设计**靠「不传某字段」表达语义**
+   （`legion_theme` 就是「不传=读」）。
+3. 真要开，得先有「**哪些工具适合 strict**」的清单，不能是全局开关。
+
+⚠️ 这是**共享内核的形状**，不是我们单方面能改的。
+
 ---
 
 ## 5. 命名
@@ -574,6 +696,144 @@ i18n 靠 `const en: Messages` 强制同形状。**TS 就是校验器。**
 
 ⇒ **判据顺序：先保证「不渲染」，再谈「摇不摇得掉」。**
 生产 DOM 里 0 个调试元素 ⇒ 结构上不可能漏。
+
+---
+
+## 9. ⭐⭐ 流水账查询：**一类资源，一套形状**（2026-10-28 煊定）
+
+> 煊原话：「查询类 tool 我们得有个规范，不能每个查询都重新发明一套结构和 query 语法。」
+> 「流水账类查询本身也挺复杂：有关键字 / 有时间范围 / 海量条目要 limit /
+> 分页 + 态势 / 粗查列表 / 细查看详情。」
+> 「记忆查询工具还没做，到时候也会碰同样的 result 和 query 设计问题……大体是一样的。」
+
+### 9.1 准入判据：什么算「流水账」
+
+**三条都满足才算**（缺一条就不用照这套）：
+
+1. 有明确的**「条目」**概念（一行 = 一件发生过的事）
+2. **一直在新增**（是个流，不是定长集合）
+3. 用户/agent 通常**倒着看最近的**
+
+| ✅ 算 | ❌ 不算 |
+|---|---|
+| 工具调用日志（`legion_audit`） | `read`（文件内容，随机访问） |
+| 聊天记录 | `legion_theme`（单个值） |
+| **记忆记录**（将来） | `legion_todo_list`（定长集合，不是流） |
+
+⚠️ **别把读文件当成流水账查**：`read` 要的是「第几行到第几行」，那是**字节/行坐标**，
+不是「我要最近的 N 件事」。两种东西，别硬统一。
+
+### 9.2 参数：**4 个固定维度**
+
+| 维度 | 参数名（**全平台固定，不许改名**） | 说明 |
+|---|---|---|
+| ① 关键字 | `q` | ⭐ 搜**哪些字段**必须写进 description（`read` 搜 path、`bash` 搜 cmd？要明确） |
+| ② 时间范围 | `from` / `to` | ⭐ 必须写清：**时区**（ISO 8601 带 Z）+ **开闭区间** |
+| ③ 切片 | `limit` / `cursor` | 见 9.3、9.4 |
+| ④ 资源维度 | **各 tool 自定**（`name` / `ok` / `agent`） | ⚠️ **必须是枚举，不许布尔谓词**（§0.5.1.2） |
+
+⚠️ **不许每个 tool 发明自己的查询语法**（比如 `query: "name:read AND ok:false"`）——
+那是把 SQL 泄漏成 API，agent 还得先学一门 DSL。
+
+### 9.3 ⭐⭐ cursor vs offset：**唯一会出真事的一条**
+
+**判据：翻页期间会不会有新数据进来？会 ⇒ 必须 `cursor`。**
+
+| 用什么 | 什么时候 | 为什么 |
+|---|---|---|
+| **`cursor`** | 流水账（尾部追加、头部展示） | 锚在**行本身**上，新数据插进来不影响 |
+| `offset` | 稳定序列（文件内容、定长集合） | 位置是稳定坐标 |
+| 都不用 | 小集合（todo） | `limit` + `status.total` 够了 |
+
+⚠️ **offset 翻流水账 = 重复读 + 漏读，而且不报错**：
+`offset=20` 翻第二页时若新写了 3 条，`offset=20` 指向的位置**整体漂了 3 条**。
+
+#### ⚠️ cursor 必须**唯一定位一行** —— 这是实测踩出来的
+
+查 t1 真库（54 条工具调用）：
+
+| 现象 | 数据 |
+|---|---|
+| `ORDER BY started_at` **定不住顺序** | 54 条只有 **39 个不同时间戳**（28% 撞车） |
+| 同一 `turn_id + iter` 多条（**并行工具调用是常态**） | `t1#1 / iter=1` 有 **5 条** |
+
+⇒ 现有 `ORDER BY started_at DESC, turn_id DESC, iter DESC` **无法唯一定位一行**，
+那 5 条之间的先后由数据库随意决定 ⇒ 两次查询可能不一样 ⇒ 翻页必然重复/漏。
+
+**⭐ 结论：流水账表要有 `seq INTEGER PRIMARY KEY AUTOINCREMENT`。**
+cursor 就是上一页最后那条的 `seq`：
+
+```sql
+WHERE seq < :cursor ORDER BY seq DESC LIMIT :limit
+```
+
+| 备选 | 为什么不行 |
+|---|---|
+| 复合游标 `(started_at, turn_id, call_id)` | 序列化丑；撞车时要靠随机 `call_id` 串 tiebreak |
+| 隐式 `rowid` | ⚠️ `VACUUM` 会改它 ⇒ 清理一次库，翻页中途的 cursor 全失效 |
+
+⚠️ **代价要说清**：SQLite 改主键只能「新表 + INSERT SELECT + RENAME」⇒ **要 V3 迁移**。
+该动就动（煊 2026-10-28 拍板）——cursor 是地基，歪了后面每个查询工具都得绕。
+
+### 9.4 `limit` 超上限：**clamp，但必须明说**
+
+```
+请求 limit=1000，上限 200
+⇒ 给 200 条 + status.limitRequested=1000 + status.limitApplied=200
+```
+
+- ❌ **不许静默 clamp**（违反 §0.5.1：agent 会以为自己看全了）
+- ❌ **不许报错**（agent 会拿同一个值重试）
+
+### 9.5 两层：**粗查列表 / 细查看详情**
+
+| 层 | 形状 | 返回 |
+|---|---|---|
+| **列表（瘦）** | `legion_audit({q, from, to, limit, cursor})` | 每条：`id` + `时间` + **一行摘要** + `状态` |
+| **详情（胖）** | `legion_audit_detail({id})` | **全文**（`arguments` 原样，一个字不截） |
+
+#### ⭐⭐ 核心判据：**体积问题用两级解，不用截断解**
+
+| | 做法 | 为什么不行 / 行 |
+|---|---|---|
+| ❌ 截断 | `arguments_preview` 截到 500 字符 | 拿残缺的东西假装完整；「500 够不够」永远算不准 |
+| ✅ 两级 | 列表给指针，详情给全部 | 列表不占体积，详情**一个字都不截** |
+
+⚠️ **详情 tool 不能只给 `result_size`**：agent 要看内容就得能看到**全部**，
+否则「审计诚实」这条就废了（原文照存的价值就在于不加工）。
+
+### 9.6 态势：**报三个数**（§0.5.1 落到流水账）
+
+```jsonc
+status: {
+  matched: 12,      // 命中条件的有多少
+  scanned: 54,      // 这次一共扫了多少条
+  hasMore: false,   // 后面还有没有
+  limitApplied: 20
+}
+```
+
+⭐ **`scanned` 是关键**：只给 `matched`，agent 分不出
+「**真的只有 12 条**」还是「**筛条件太窄了**」—— 那是 §0.5.1.1
+「她不知道她不知道」那个病。
+
+### 9.7 关键字引擎：**先用 `LIKE`，但必须写清边界**
+
+| 方案 | 什么时候 |
+|---|---|
+| **`LIKE '%q%'`**（现状够用） | 量级小（54 条）。⚠️ **中文只能子串匹配：不分词、无语义** |
+| FTS5 + trigram | 需要中文分词/近义时才上；代价是虚表 + 同步触发器 + 盯 SQLite 版本 |
+
+⚠️ **无论用哪个，description 必须写清「这是子串匹配，不是语义搜索」** ——
+否则 agent 会拿近义词去搜，搜不到还以为「真的没有」。
+
+### 9.8 这条规范**不管**什么（防过度设计）
+
+❌ 不做通用 query DSL（`{where:{}, orderBy:[], select:[]}`）——
+那是把数据库 schema 泄漏成 API，每个 tool 都长一堆用不上的参数。
+
+✅ 规范的只是：**四个维度名** + **cursor 判据** + **两级返回** + **三个态势数**。
+筛选的**语义**（搜哪些字段、有哪些枚举值）永远是各 tool 自己的事。
 
 
 ## 附：已落地的例子
