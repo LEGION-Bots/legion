@@ -1,6 +1,6 @@
 ---
 name: platform-tool-dev
-description: **给 legion 加一个平台工具（provider 注入，非 MCP）的完整开发指引**（2026-10-17 沉淀；已实践：legion_theme / legion_account / legion_audit / legion_audit_detail / read·write·edit·bash。⚠️ legion_show 只有声明无执行体，见 issue #105）。含：归属判断 · 三步落地 · 三条结构性判据（界面自动生成不许改 SettingsPanel / 一个 tool 一个组件用 ToolCard 的槽 / `{#if DEV_MODE}` 只在框架层写）· `description` 怎么写（§4.5 schema 优先）· dev-prod 规矩 · 交付前四验（带命令）· 流水账查询工具的实现坑（§11）· 13 项检查表 · 9 种失败形态对照 · 十个真踩过的反例。**触发场景：要新增/修改一个平台工具（legion_xxx）、要给 agent 加一个能力、要动 toolset.rs / tools/registry.ts / tools/<name>/Tool.svelte、要写流水账查询/游标翻页/DB 迁移、或接到这类 issue 时 load。**
+description: **给 legion 加一个平台工具（provider 注入，非 MCP）的完整开发指引**（2026-10-17 沉淀；已实践 9 条：legion_theme / legion_show / legion_account / legion_audit / legion_audit_detail / read·write·edit·bash。声明↔执行体有闸门 `tests/toolset_coverage.rs`）。含：归属判断 · 三步落地 · 三条结构性判据（界面自动生成不许改 SettingsPanel / 一个 tool 一个组件用 ToolCard 的槽 / `{#if DEV_MODE}` 只在框架层写）· `description` 怎么写（§4.5 schema 优先）· dev-prod 规矩 · 交付前四验（带命令）· 流水账查询工具的实现坑（§11）· 13 项检查表 · 9 种失败形态对照 · 十个真踩过的反例。**触发场景：要新增/修改一个平台工具（legion_xxx）、要给 agent 加一个能力、要动 toolset.rs / tools/registry.ts / tools/<name>/Tool.svelte、要写流水账查询/游标翻页/DB 迁移、或接到这类 issue 时 load。**
 ---
 
 # 平台工具开发指引
@@ -8,7 +8,7 @@ description: **给 legion 加一个平台工具（provider 注入，非 MCP）�
 > **这是完整手册，不是速查。** 从零到可交付，照这个走，不用回来问。
 > 设计判据（什么算对/什么算错）→ `docs/tool-design.md` §0.5（**态势感知**）+ §1–§8
 >
-> 状态：**已实践 2 条工具**，本文里的坑都是真踩过的。
+> 状态：**已实践 9 条工具**（`examples/list_toolset.rs` 随时可复查），本文里的坑都是真踩过的。
 
 ---
 
@@ -635,6 +635,16 @@ assertion `left == right` failed: 17 条应当一条不多一条不少，实际 
   另外：`record_tool_start` 硬编码 `ok = NULL`，造三态样本必须 start+complete 配对。
   ⚠️ 同一天发现 skill 自己的 frontmatter 写着「已实践 legion_show」是**假的**
   （只有声明无执行体，issue #105）—— 已改。
+
+- **2026-10-28（同日晚）**：⚠️ **上面那条改动当天就腐化了** —— 上午把 frontmatter 改成
+  「legion_show 只有声明无执行体，见 #105」，**下午 #113 就把执行体补上了**
+  （`show_tool.rs` + `tools.rs:186` 的 `set.add`）。
+  ⇒ frontmatter 跟本文 §9「已实践案例」表格**自相矛盾**（§9 一直列着 `legion_show`）。
+  ⭐ 教训：**「缺口」这种状态最不耐久** —— 写「X 还没做」时，它下一秒就可能被做掉；
+  写「X 已做」反而稳。**要么写指针（`examples/list_toolset.rs` 随时复查）而不是写结论，
+  要么合的时候顺手回来删掉那句。**
+  ✅ 现在 frontmatter 不再罗列「谁缺执行体」，改成「已实践 9 条 + 有闸门 `tests/toolset_coverage.rs`」——
+  这种写法**不会因为别人干活而变假**。
 
 - **2026-10-26**：加 §10「需要上下文的工具」—— `Tool::call()` 拿不到 turn 信息，
   scope 必须**构造时绑**。含三个 tokio 进程管理坑（超时不杀进程 /
