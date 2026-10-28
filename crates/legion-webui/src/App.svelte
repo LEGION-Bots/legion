@@ -81,6 +81,61 @@
    */
   let unwireChanges: (() => void) | null = null;
 
+  /**
+   * 已加载的**最早一轮**的游标 —— 「加载更老」从它往前翻。
+   *
+   * ⚠️ `undefined` = 还没加载 / 已经到头（两种情况都不该再翻）。
+   */
+  let oldestCursor = $state<number | undefined>(undefined);
+
+  /** 还有没有更老的（由上一页是不是「拿满了」推断） */
+  let hasOlder = $state(false);
+
+  /**
+   * **加载更老**（虚拟列表滚到顶时调用）。
+   *
+   * 返回插入了几条 + 锚点信息 —— 位置补偿由 `ChatView` 做（它才有 offsets）。
+   *
+   * ⚠️ 为什么锚点在这里取：只有这一层知道「插进去的是什么」。
+   *    `ChatView` 只知道 `messages` 变长了。
+   */
+  async function loadOlder(): Promise<{
+    inserted: number;
+    anchorId: string;
+    anchorTop: number;
+  } | null> {
+    const agentId = chat.agentId;
+    if (!agentId || oldestCursor === undefined || !hasOlder) return null;
+
+    // ⭐ 锚点：插之前**视口里第一条**的 id + 它相对滚动容器的位置
+    //    （用 id 不引用 —— 重渲染会换掉节点）
+    const msgsEl = document.querySelector<HTMLElement>('[data-testid="msgs"]');
+    const view = document.querySelector<HTMLElement>('[data-testid="chat-view"]');
+    const firstVisible = view?.querySelector<HTMLElement>("[data-mid]");
+    const anchorId = firstVisible?.dataset.mid ?? "";
+    const anchorTop = firstVisible && msgsEl
+      ? firstVisible.getBoundingClientRect().top - msgsEl.getBoundingClientRect().top
+      : 0;
+
+    const turns = await ipc.call("agentGetRecentTurns", {
+      agentId,
+      limit: 30,
+      beforeSeq: oldestCursor,
+    });
+    if (turns.length === 0) {
+      hasOlder = false;
+      return null;
+    }
+
+    oldestCursor = turns[turns.length - 1].cursor;
+    hasOlder = turns.length >= 30;
+
+    const older = turnsToChatMessages([...turns].reverse());
+    chat.prepend(older);
+
+    return { inserted: older.length, anchorId, anchorTop };
+  }
+
   async function loadMessages(agentId: string) {
     // ⚠️ 按 agentId 取（不是 sessionId）—— 一个 agent 就是一段对话
     //
@@ -89,27 +144,32 @@
     //    而那个 id 的唯一来源是这里（切换会话时定的）。
     chat.setAgent(agentId);
 
-    // ⚠️ 两步：先拿**摘要**（便宜的），再把每轮详情组装成渲染形状。
+    // ⭐ **一次拿回最近 N 轮正文**（2026-10-28 改，issue #117）。
     //
-    // 为什么不一次拿完：一个 agent 攒到几百轮后，一次 IPC 传几 MB JSON
-    // 会让首屏卡住。摘要 50 轮 ≈ 几 KB。
+    // 原来这里是 **N+1**：
     //
-    // ⚠️ 现在的做法是「拿 50 轮摘要 → 逐轮拉详情」= 51 次 IPC。
-    //    对首屏来说这是 N+1 查询，能接受是因为 limit 小（50）且都走本地 SQLite。
-    //    **如果以后看到这里慢**：改成 `agentGetMessages` 一次带回正文，
-    //    或者加一个「只拉最近 N 轮正文」的批量命令。
-    const briefs = await ipc.call("agentGetMessages", { agentId });
+    // ```text
+    // agentGetMessages(agentId)                → 最近 50 轮**摘要**   （1 次）
+    // Promise.all(50 × agentGetTurn)           → 逐轮拉**正文**     （50 次）
+    // ```
+    //
+    // ⇒ 换成 `agentGetRecentTurns` 之后是 **1 次**。
+    //
+    // ⚠️ 体积（真库实测）：15 轮 ≈ 302 KB，单轮最大 49.7 KB。
+    //    30 轮 ≈ 600 KB，本机 IPC 可以接受（不是网络）。
+    //    **别开太大** —— 500 轮 ≈ 10 MB，首屏会卡。
+    const turns = await ipc.call("agentGetRecentTurns", { agentId, limit: 30 });
+    // 记住最早那一轮的游标 —— 「加载更老」要从它往前翻
+    oldestCursor = turns.length > 0 ? turns[turns.length - 1].cursor : undefined;
 
-    // 库里是「新的在前」（翻页方便），渲染要「老的在上」
-    const ordered = [...briefs].reverse();
-    const turns = await Promise.all(
-      ordered.map((b) => ipc.call("agentGetTurn", { agentId, turnId: b.id })),
-    );
+    // ⚠️ 库里是 `seq` 倒序（新的在前），渲染要「老的在上」。
+    //    这一步**必须在前端做** —— 两个接口顺序不一致才是坑，
+    //    所以后端统一给倒序，谁是「从上往下」由渲染侧决定。
+    const ordered = [...turns].reverse();
+    chat.load(turnsToChatMessages(ordered));
 
-    // ⚠️ `agentGetTurn` 可能返回 null（那一轮刚好被删了 / 并发删历史）。
-    //    过滤掉而不是塞个空对象 —— 空 AssistantTurn 会渲染成一个空气泡。
-    const loaded = turns.filter((t): t is NonNullable<typeof t> => t !== null);
-    chat.load(turnsToChatMessages(loaded));
+    // 只有「一页拿满了」才可能有更老的 —— 没拿满说明已经到头
+    hasOlder = turns.length >= 30;
   }
 
   // ⚠️ **不能把 onMount 的回调写成 async**（2026-10-18 修）：
@@ -488,6 +548,8 @@
         onStop={() => bus.emit({ type: "chat/stop" })}
         panelOpen={!view.collapsed}
         onTogglePanel={() => bus.emit({ type: "workbench/toggle" })}
+        {loadOlder}
+        {hasOlder}
       />
 
       <!-- 收起 = 不渲染（聊天区自然撑满） -->

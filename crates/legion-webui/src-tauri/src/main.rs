@@ -672,6 +672,7 @@ fn main() {
             audit_cmds::agent_get_tool_call,
             // ⭐ 2026-10-27：历史真读了（之前只有个返回空数组的占位）
             agent_cmds::agent_get_turn,
+            agent_cmds::agent_get_recent_turns,
             agent_cmds::agent_count_turns,
             agent_cmds::agent_is_busy,
             agent_cmds::agent_abort,

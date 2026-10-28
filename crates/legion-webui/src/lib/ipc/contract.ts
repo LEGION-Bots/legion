@@ -506,6 +506,15 @@ export type UserMessage = {
   kind: "user";
   id: string;
   text: string;
+  /**
+   * ⭐ **这一轮开始的时间**（ISO 8601，UTC）。
+   *
+   * 用途：**每日分割线**（`ChatView` 按本地时区分组）。
+   *
+   * ⚠️ 实时消息（刚发出去还没落库）**没有这个字段** ——
+   * 那就不知道是哪天，分割线不该凭空插一条。
+   */
+  at?: string;
 };
 
 /**
@@ -522,6 +531,13 @@ export type AssistantTurn = {
   kind: "assistant";
   /** = `turn_id` 的字符串形式（legion 侧 `mid(turn_id)` 生成） */
   id: string;
+  /**
+   * ⭐ **这一轮开始的时间**（ISO 8601，UTC）—— 每日分割线用。
+   *
+   * ⚠️ 跟同 turn 的 `UserMessage.at` **是同一个值**（都来自 `turn.startedAt`）。
+   * 分割线只认 turn 边界，不认「消息」（一轮里翻不了天）。
+   */
+  at?: string;
   /** 按发生顺序排列的迭代。空数组 = 刚开始、一个 iter 都没起来 */
   iters: Iter[];
   status: "streaming" | "done" | "error";
@@ -943,6 +959,45 @@ export interface Commands {
   agentGetToolCall: {
     args: { agentId: string; seq: number };
     result: ToolCallDetail | null;
+  };
+  /**
+   * ⭐ **一次带回最近 N 轮的正文** —— 首屏用。
+   *
+   * ## 为什么要有它（issue #117）
+   *
+   * 原来是 **N+1**：
+   *
+   * ```text
+   * agentGetMessages(agentId)         → 最近 50 轮**摘要**   （1 次）
+   * Promise.all(50 × agentGetTurn)    → 逐轮拉**正文**     （50 次）
+   * ```
+   *
+   * ⇒ 现在一次拿完。
+   *
+   * ## ⚠️ 体积（真库实测 2026-10-28）
+   *
+   * | 指标 | 值 |
+   * |---|---|
+   * | 15 轮 | **302 KB** |
+   * | 单轮最大 | **49.7 KB** |
+   * | 平均 | ≈ 20 KB/轮 |
+   *
+   * ⇒ 默认 30 轮 ≈ 600 KB，本机 IPC 可以接受。
+   * ⚠️ **别开太大** —— 500 轮 ≈ 10 MB，首屏会卡。
+   */
+  agentGetRecentTurns: {
+    args: {
+      agentId: string;
+      /** 要几轮（默认 30，上限 200） */
+      limit?: number;
+      /** 往前翻页：上一页最早那轮的 `cursor` */
+      beforeSeq?: number;
+      q?: string;
+      from?: string;
+      to?: string;
+    };
+    /** ⚠️ `seq` **倒序**（新的在前）—— 跟 `agentGetMessages` 一致 */
+    result: StoredTurn[];
   };
   /** 读**一轮**的完整内容（含全部消息）。点了某轮才调。 */
   agentGetTurn: {

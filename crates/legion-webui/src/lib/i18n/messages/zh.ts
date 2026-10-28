@@ -124,6 +124,7 @@ export const zh = {
     reasonFailed: "✕ 这一轮失败了",
     /** 聊天头右边那两个按钮 */
     more: "更多",
+    jumpToLatest: "回到最新",
     collapseWorkbench: "收起工作台栏",
     expandWorkbench: "展开工作台栏",
   },

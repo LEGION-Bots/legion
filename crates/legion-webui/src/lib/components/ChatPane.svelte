@@ -5,6 +5,7 @@
   import ChatView from "./ChatView.svelte";
   import MarkdownInput, { type MarkdownInputApi } from "./MarkdownInput.svelte";
   import Menu, { type MenuItem } from "./Menu.svelte";
+  import { fmtDay } from "$lib/records/date";
   import RecordsDialog from "$lib/records/RecordsDialog.svelte";
 
   /**
@@ -19,6 +20,10 @@
    */
   let {
     agent,
+    /** ⭐ 加载更老的聊天记录（虚拟列表滚到顶时调）—— 由 `App` 提供 */
+    loadOlder,
+    /** 还有没有更老的 */
+    hasOlder = false,
     messages,
     onSend,
     onStop,
@@ -26,6 +31,14 @@
     onTogglePanel,
   }: {
     agent: Agent | null;
+    /** ⭐ 加载更老的聊天记录 —— 返回「插入了几条 + 锚点」给虚拟列表做位置补偿 */
+    loadOlder?: () => Promise<{
+      inserted: number;
+      anchorId: string;
+      anchorTop: number;
+    } | null>;
+    /** 还有没有更老的 */
+    hasOlder?: boolean;
     messages: ChatMessage[];
     onSend: (text: string) => void;
     /** 用户按 STOP —— 只是「请求打断」，状态由 `done` 事件改 */
@@ -42,6 +55,12 @@
    * 菜单只是「入口」，它自己不拥有弹窗的生命周期。
    */
   let recordsOpen = $state(false);
+
+  /** 滚动容器（虚拟列表要用） */
+  let msgsEl = $state<HTMLElement | null>(null);
+
+
+
 
   /** 菜单项。
    *
@@ -162,12 +181,16 @@
 
   <!-- ⚠️ 生成中多留一段底部内边距 —— 给浮着的 STOP 让位（否则它压住最后一行字）。
        判据：**浮层遮挡的问题用「给被遮的东西让位」解，不靠挪浮层**（挪走了就不就近了）。 -->
-  <div class="msgs scroll" class:streaming data-testid="msgs">
-    {#if messages.length === 0}
-      <p class="empty">{t().chat.empty}</p>
-    {:else}
-      <ChatView {messages} peerAvatar={agent?.avatar ?? "AI"} />
-    {/if}
+  <!-- ⚠️ `bind:this` 给虚拟列表用 —— 它要读 `scrollTop` / `clientHeight` 算渲染区间 -->
+  <div class="msgs scroll" class:streaming data-testid="msgs" bind:this={msgsEl}>
+    <ChatView
+      {messages}
+      peerAvatar={agent?.avatar ?? "AI"}
+      scrollEl={msgsEl}
+      onLoadOlder={loadOlder}
+      hasOlder={hasOlder}
+      dayLabel={(key) => fmtDay(key, t().records.dateFull)}
+    />
   </div>
 
   <!--
@@ -322,7 +345,10 @@
     padding: var(--sp-msgs);
     display: flex;
     flex-direction: column;
-    gap: var(--gap-msgs);
+    /* ⚠️ 不要 `gap` —— 虚拟列表把间距算进每条的高度里，
+       容器再叠一个 gap 会让 spacer 计算和实际渲染对不上（越滚越偏）。 */
+    /* 回底按钮用 absolute 挂在聊天面板上 */
+    position: relative;
   }
 
   /* ⚠️ 生成中给浮着的 STOP 让位 —— 否则它压住最后一行字。
