@@ -163,15 +163,39 @@ export const mockHandlers: MockHandlers = {
   //
   //    ⇒ 快通道看起来「有历史」而慢通道「没历史」**不是 bug**，
   //      但**别拿快通道的观感去判断真环境** —— 这正是「mock 会掩盖真实现」那条。
-  agentGetMessages: async ({ agentId, beforeSeq, limit }) => {
+  agentGetMessages: async ({ agentId, beforeSeq, limit, q, from, to }) => {
     await maybeDelay();
+    const kw = q?.trim().toLowerCase();
     const all = (mockTurns[agentId] ?? [])
       // 新的在前（跟真实现 `list_turns` 一致）
       .slice()
       .sort((a, b) => b.cursor - a.cursor)
-      .filter((t) => beforeSeq === undefined || t.cursor < beforeSeq);
+      .filter((t) => beforeSeq === undefined || t.cursor < beforeSeq)
+      // ⚠️ 关键字搜「这一轮里**任意一条**消息」——跟真实现的 EXISTS 子查询一致
+      .filter(
+        (t) =>
+          !kw || t.messages.some((m) => (m.content ?? "").toLowerCase().includes(kw)),
+      )
+      // ⚠️ 闭区间（跟真实现一致）
+      .filter((t) => !from || t.startedAt >= from)
+      .filter((t) => !to || t.startedAt <= to);
     const n = limit ?? 50;
     return all.slice(0, n).map(toBrief);
+  },
+  /**
+   * 某月哪些天有记录 —— mock 版。
+   *
+   * ⚠️ 跟真实现一样按 **UTC 日期**分组（`startedAt` 的前 10 个字符）。
+   */
+  agentGetActiveDays: async ({ agentId, year, month }) => {
+    await maybeDelay();
+    const prefix = `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-`;
+    const days = new Set(
+      (mockTurns[agentId] ?? [])
+        .map((t) => t.startedAt.slice(0, 10))
+        .filter((d) => d.startsWith(prefix)),
+    );
+    return [...days].sort();
   },
   agentGetTurn: async ({ agentId, turnId }) => {
     await maybeDelay();
@@ -891,16 +915,43 @@ export const mockTurns: Record<string, StoredTurn[]> = {
   ],
 };
 
-/** 摘要截断 —— **必须和 `legion-core::chat_log::BRIEF_PREVIEW_CHARS` 一致**。 */
-const BRIEF_PREVIEW_CHARS = 50;
+/**
+ * 「够长」的阈值 —— 必须跟 `legion-core::domain::chat::CONCL_MIN_CHARS` 一致。
+ *
+ * ⚠️ 这个数字有真数据依据：真库里第一条回复的最后一段是「晚点见。」（4 字），
+ * 只取最后一段就取到它了 —— 那不是结论。
+ */
+const CONCL_MIN_CHARS = 20;
+
+/**
+ * 取**结论段** —— 必须和 `legion-core::domain::chat::conclusion_of` 一致。
+ *
+ * 规则：按空行切段，取最后一个非空段。
+ * ⚠️ agent 回复开头通常是清嗓子（「好的，我来看看…」），结论在最后。
+ */
+function conclusionOf(text: string): string | undefined {
+  const parts = text
+    .split("\n\n")
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+  if (parts.length === 0) return undefined;
+
+  // ⭐ 从后往前找第一个「够长」的段 —— 跳过「晚点见。」这类收尾客套
+  //    ⚠️ 阈值必须跟 `legion-core::domain::chat::CONCL_MIN_CHARS` 一致
+  for (let i = parts.length - 1; i >= 0; i--) {
+    if ([...parts[i]].length >= CONCL_MIN_CHARS) return parts[i];
+  }
+  return parts[parts.length - 1];
+}
 
 function toBrief(t: StoredTurn): TurnBrief {
   const firstUser = t.messages.find((m) => m.role === "user")?.content ?? "";
-  const chars = [...firstUser];
-  const preview =
-    chars.length > BRIEF_PREVIEW_CHARS
-      ? chars.slice(0, BRIEF_PREVIEW_CHARS).join("") + "…"
-      : firstUser;
+
+  // ⚠️ 最后一条 assistant 消息（不是最后一条消息 —— 工具结果在后面）
+  const assistantMsgs = t.messages.filter((m) => m.role === "assistant");
+  const lastAssistant = assistantMsgs[assistantMsgs.length - 1];
+  const lastReply = lastAssistant ? conclusionOf(lastAssistant.content) : undefined;
+
   return {
     id: t.id,
     cursor: t.cursor,
@@ -908,7 +959,9 @@ function toBrief(t: StoredTurn): TurnBrief {
     startedAt: t.startedAt,
     ...(t.elapsedMs !== undefined ? { elapsedMs: t.elapsedMs } : {}),
     ...(t.endReason !== undefined ? { endReason: t.endReason } : {}),
-    preview,
+    // ⚠️ **全文，不截断** —— 截多少字是渲染层的事（CSS），不是 mock 的事
+    firstUser,
+    ...(lastReply !== undefined ? { lastReply } : {}),
     messageCount: t.messages.length,
   };
 }

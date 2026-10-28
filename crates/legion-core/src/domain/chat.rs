@@ -199,6 +199,73 @@ impl ChatTurnEnd {
     }
 }
 
+/// 从一条 assistant 消息里取**结论段**（纯函数，好单测）。
+///
+/// # 规则
+///
+/// 按 `\n\n`（空行）切段，取**最后一个非空段**。
+///
+/// # 为什么是「最后一段」而不是「前 200 字」
+///
+/// agent 回复**开头通常是清嗓子**：
+///
+/// ```text
+/// 好的，我来看看那个文件。
+///                    ← 空行
+/// 读完了，问题是 xxx。修法是 yyy。
+/// ```
+///
+/// 前 200 字大概率全是铺垫，**信息密度最低**。结论在最后。
+///
+/// # ⚠️ 这个规则会失准
+///
+/// 如果最后一段是「还有什么需要我做的吗？」这种收尾客套，它就不是结论。
+/// 但这是**内容质量**问题，不是架构问题：
+///
+/// - 先按简单规则取，**能解释**
+/// - 实测不好再调（比如「取最后一个 > 40 字的段」）
+///
+/// **宁可规则简单，也不要一上来就上 LLM** —— 那会让这个查询变得有成本。
+pub fn conclusion_of(text: &str) -> Option<String> {
+    let all: Vec<&str> = text
+        .split("\n\n")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    // ⭐ 从后往前找第一个「够长」的段 —— 跳过「晚点见。」这类收尾客套
+    for p in all.iter().rev() {
+        if p.chars().count() >= CONCL_MIN_CHARS {
+            return Some((*p).to_owned());
+        }
+    }
+
+    // 全都短（比如整条回复就一句「好的」）⇒ 取最后一个，别返回 None
+    all.last().map(|s| (*s).to_owned())
+}
+
+/// 「够长」的阈值 —— 用来跳过收尾客套。
+///
+/// # ⚠️ 这个数字有实测依据，不是拍脑袋
+///
+/// 2026-10-28 在真库（t1，15 轮）上跑，**第一条就撞上失准**：
+///
+/// ```text
+/// 段1: "收尾确认：无残留进程、无 tmp 文件…"   （约 55 字）
+/// 段2: "我会把今天这两条写进交接卡片…"       （约 60 字）← 这才是结论
+/// 段3: "晚点见。"                          （4 字）   ← 只取最后一段就取到这个
+/// ```
+///
+/// ⇒ 「取最后一段」在真实对话上**不成立**：人结束前会说再见。
+///
+/// 取 20：能跳过「晚点见。」（4）、「还有什么需要吗？」（8）、「好了。」（3），
+/// 又不会跳过「所以没什么神秘的，就是：知道自己会忘，所以写下来。」（30）。
+///
+/// ⚠️ 它仍然是个**魔法数**。真跑一段时间如果还不够准，
+/// 就换成「取最后一个以句号结尾的段」之类的结构性判据 ——
+/// 但**别上 LLM**，那会把一个免费查询变成有成本的。
+pub const CONCL_MIN_CHARS: usize = 20;
+
 /// 一轮完整对话 —— **元数据 + 消息**。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatTurn {
@@ -241,11 +308,35 @@ impl ChatTurn {
     }
 }
 
+/// 聊天记录的查询参数 —— 照 `ToolCallQuery` 的形状（`docs/tool-design.md` §9.2）。
+///
+/// | 维度 | 字段 |
+/// |---|---|
+/// | 关键字 | [`Self::q`]（搜 `chat_message.content`，**子串匹配不是语义搜索**） |
+/// | 时间范围 | [`Self::from`] / [`Self::to`]（ISO 8601，**闭区间**） |
+/// | 切片 | [`Self::limit`] / [`Self::cursor`]（**seq**，不是 offset） |
+#[derive(Debug, Clone, Default)]
+pub struct TurnQuery {
+    /// 关键字：**子串**匹配这一轮里**任意一条消息**的内容。
+    ///
+    /// ⚠️ 不是只搜用户问题 —— 也搜 agent 回复和工具输出。
+    /// 但 50 轮一页的列表页，用户主要靠它找「我说过那句话的那一轮」。
+    pub q: Option<String>,
+    /// 时间下界（含），ISO 8601，如 `2026-10-28T00:00:00Z`
+    pub from: Option<String>,
+    /// 时间上界（含）
+    pub to: Option<String>,
+    pub limit: Option<usize>,
+    /// 游标：上一页最后一轮的 `cursor`
+    pub cursor: Option<i64>,
+}
+
 /// 分页列表用的一轮摘要 —— **不含消息正文**。
 ///
 /// 判据：50 条一页翻历史，列表页不需要每条的工具输出全文。
 /// 正文进详情才读。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ChatTurnBrief {
     pub id: String,
     /// ⭐ **翻页游标** —— 客户端下一页把它原样传回 `before_seq`。
@@ -260,11 +351,31 @@ pub struct ChatTurnBrief {
     pub started_at: String,
     pub elapsed_ms: Option<i64>,
     pub end_reason: Option<ChatTurnEnd>,
-    /// 用户输入的**摘要**（截断到 [`crate::chat_log::BRIEF_PREVIEW_CHARS`] 字符）。
+    /// 用户输入的**全文**（这一轮的第一条 user 消息）。
     ///
-    /// ⚠️ 这是**读的时候**才截的（写的时候存全文）——
-    /// 跟 shi 的判据一致：过滤留给读。
-    pub preview: String,
+    /// ⚠️⚠️ **不截断**（2026-10-28 改）。
+    ///
+    /// 原来这里 `truncate_chars(…, 50)`，注释还写着「读的时候才截」——
+    /// 但「读的时候截」跟「存的时候截」对**上层**是一样的：都拿不到全文。
+    /// 而且**截多少字取决于窗口宽度和字号**，后端算不出来。
+    ///
+    /// ⇒ **存全文、传全文、让 CSS 截**（`text-overflow: ellipsis`）。
+    /// 显示不下时浏览器自己画省略号，拉宽窗口自动多显示，**复制出来还是全文**。
+    ///
+    /// 防呆上限另说（防止某轮 10MB 把 IPC 塞爆），那是 Rust 的活，
+    /// 而且**超了必须标记**（`truncated: true`），不能静默。
+    pub first_user: String,
+    /// ⭐ **agent 这一轮最后说了什么**（结论段全文）。
+    ///
+    /// 取法：最后一条 `assistant` 消息，按 `\n\n` 切段，取**最后一个非空段**。
+    ///
+    /// ⚠️ 会失准：如果 agent 最后一句是「还有什么需要吗？」这种收尾客套，
+    /// 那「最后一段」就不是结论。这是**内容质量**问题，不是架构问题 ——
+    /// 先按规则取，实测不好再调（比如「取最后一个 > 40 字的段」）。
+    /// **宁可规则简单能解释，也不要一上来就上 LLM。**
+    ///
+    /// `None` = 这一轮没有 assistant 消息（中断了 / 还在跑）。
+    pub last_reply: Option<String>,
     /// 消息条数。
     pub message_count: usize,
 }
@@ -448,6 +559,61 @@ pub struct ToolCallPage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ─────────── 结论段（2026-10-28，有真数据依据）───────────
+
+    /// ⚠️⚠️ 这条规则的**来由就是真数据翻车**：
+    ///
+    /// 真库里第一条的 assistant 回复是：
+    ///   「收尾确认：…」/「我会把今天这两条写进交接卡片…」/「晚点见。」
+    /// 只取最后一段 ⇒ 取到「晚点见。」—— 那不是结论。
+    #[test]
+    fn conclusion_skips_short_closing_pleasantry() {
+        let text = "收尾确认：无残留进程、无 tmp 文件、工作区干净。\n\n\
+                    我会把今天这两条写进交接卡片：audit 工具验过，可信。\n\n\
+                    晚点见。";
+        assert_eq!(
+            conclusion_of(text).as_deref(),
+            Some("我会把今天这两条写进交接卡片：audit 工具验过，可信。"),
+            "⚠️ 「晚点见。」不是结论 —— 要跳过短收尾"
+        );
+    }
+
+    /// 只有一段 ⇒ 就是它。
+    #[test]
+    fn conclusion_with_single_paragraph() {
+        let text = "跑完了，26 组测试全部通过，exit 0，没有失败。";
+        assert_eq!(conclusion_of(text).as_deref(), Some(text));
+    }
+
+    /// 全是短段 ⇒ 取最后一个，**不能返回 None**。
+    ///
+    /// ⚠️ 返回 None 会被上层当成「这轮没有 assistant 消息」——
+    /// 而实际是**有回复、只是很短**。这两件事不能混。
+    #[test]
+    fn conclusion_falls_back_to_last_when_all_short() {
+        assert_eq!(
+            conclusion_of("好的。\n\n就这样。").as_deref(),
+            Some("就这样。")
+        );
+    }
+
+    /// 空串 / 全是空白 ⇒ None。
+    #[test]
+    fn conclusion_of_empty_is_none() {
+        assert_eq!(conclusion_of(""), None);
+        assert_eq!(conclusion_of("\n\n   \n\n"), None);
+    }
+
+    /// 首尾空段要忽略。
+    #[test]
+    fn conclusion_ignores_blank_paragraphs() {
+        let text = "\n\n第一段够长了，这里凑够二十个字以上才行。\n\n\n\n";
+        assert_eq!(
+            conclusion_of(text).as_deref(),
+            Some("第一段够长了，这里凑够二十个字以上才行。")
+        );
+    }
 
     #[test]
     fn role_roundtrip() {

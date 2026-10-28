@@ -413,8 +413,22 @@ export type TurnBrief = {
   startedAt: string;
   elapsedMs?: number;
   endReason?: IterEndReason;
-  /** 用户输入的摘要（**读的时候**才截到 50 字符） */
-  preview: string;
+  /**
+   * 用户问题**全文**（不截断）。
+   *
+   * ⚠️ 2026-10-28 改：原来叫 `preview` 且截到 50 字。
+   * 现在**后端一个字都不截** —— 截多少字取决于窗口宽度和字号，
+   * 那是渲染层的事（CSS `text-overflow: ellipsis`）。
+   *
+   * ⇒ 显示时用 `text-overflow: ellipsis` 自己截，**别再二次截字符串**。
+   */
+  firstUser: string;
+  /**
+   * ⭐ agent 这一轮的**结论段**（最后一条 assistant 消息的最后一个非空段）。
+   *
+   * `undefined` = 这一轮没有 assistant 消息（中断了 / 还在跑）。
+   */
+  lastReply?: string;
   messageCount: number;
 };
 
@@ -788,8 +802,34 @@ export interface Commands {
    * 和「读不到」混起来，用户会以为自己的对话丢了。
    */
   agentGetMessages: {
-    args: { agentId: string; beforeSeq?: number; limit?: number };
+    args: {
+      agentId: string;
+      /** 翻页游标：上一页最后一条的 `cursor` */
+      beforeSeq?: number;
+      limit?: number;
+      /**
+       * 关键字，**子串**匹配这一轮里**任意一条**消息的内容。
+       *
+       * ⚠️ 不是语义搜索 —— 搜「文件」找不到 `path`，搜近义词也找不到。
+       */
+      q?: string;
+      /** 时间下界（含），ISO 8601 */
+      from?: string;
+      /** 时间上界（含），ISO 8601 */
+      to?: string;
+    };
     result: TurnBrief[];
+  };
+  /**
+   * 某个月里**哪些天有聊天记录** —— 给日期选择器把「没记录的日子」置灰。
+   *
+   * 返回 `["2026-10-27", "2026-10-28"]`（升序）。
+   *
+   * ⚠️ 按 **UTC 日期**分组（`started_at` 存的是 UTC）。
+   */
+  agentGetActiveDays: {
+    args: { agentId: string; year: number; month: number };
+    result: string[];
   };
   /** 读**一轮**的完整内容（含全部消息）。点了某轮才调。 */
   agentGetTurn: {

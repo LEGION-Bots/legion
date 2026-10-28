@@ -665,6 +665,7 @@ fn main() {
             // ⭐ agent（2026-10-24）—— 发消息 + 读忙闲
             agent_cmds::agent_submit_message,
             agent_cmds::agent_get_messages,
+            agent_cmds::agent_get_active_days,
             // ⭐ 2026-10-27：历史真读了（之前只有个返回空数组的占位）
             agent_cmds::agent_get_turn,
             agent_cmds::agent_count_turns,

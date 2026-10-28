@@ -45,8 +45,8 @@
 
 use super::db::{Db, DbError};
 use super::domain::chat::{
-    AuditStatus, ChatMessage, ChatRole, ChatTurn, ChatTurnBrief, ChatTurnEnd, OkFilter,
-    ToolCallBrief, ToolCallPage, ToolCallQuery, ToolCallRecord,
+    conclusion_of, AuditStatus, ChatMessage, ChatRole, ChatTurn, ChatTurnBrief, ChatTurnEnd,
+    OkFilter, ToolCallBrief, ToolCallPage, ToolCallQuery, ToolCallRecord, TurnQuery,
 };
 use rusqlite::{params, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
@@ -72,11 +72,10 @@ pub const ARGS_PREVIEW_BYTES: usize = 120;
 pub const AUDIT_PAGE_SIZE: usize = 20;
 pub const AUDIT_MAX_PAGE_SIZE: usize = 200;
 
-/// 列表页摘要最多留多少**字符**（不是字节）。
+/// 聊天记录一页的上限。
 ///
-/// 判据：列表页只需要「这是哪轮对话」，不需要全文。
-/// 50 字大约一行到一行半，够认出来。
-pub const BRIEF_PREVIEW_CHARS: usize = 50;
+/// ⚠️ 超了会 **clamp**（不是报错，也不是静默截）—— 前端应当知道被夹了。
+pub const TURNS_MAX_PAGE_SIZE: usize = 200;
 
 /// 一页默认多少轮。
 ///
@@ -441,31 +440,72 @@ pub fn get_turn(db: &Db, id: &str) -> Result<Option<ChatTurn>, DbError> {
 ///
 /// OFFSET 在「翻页期间新来一轮」时会**重复/漏**条目。
 /// `seq` 游标只看「比这个小的」，天然稳定。
-pub fn list_turns(
-    db: &Db,
-    agent_id: &str,
-    before_seq: Option<i64>,
-    limit: Option<usize>,
-) -> Result<Vec<ChatTurnBrief>, DbError> {
-    let limit = limit.filter(|n| *n > 0).unwrap_or(DEFAULT_PAGE_SIZE);
+pub fn list_turns(db: &Db, agent_id: &str, q: &TurnQuery) -> Result<Vec<ChatTurnBrief>, DbError> {
+    let limit = q
+        .limit
+        .filter(|n| *n > 0)
+        .unwrap_or(DEFAULT_PAGE_SIZE)
+        .min(TURNS_MAX_PAGE_SIZE);
 
     db.with(|conn| {
-        let mut stmt = conn.prepare(
+        // ── 筛选条件（**参数化，绝不拼值**）──
+        //
+        // ⚠️ 不维护手写的 `n` 计数器 —— 每次从 `binds.len()` 现算，
+        //    那是「忘加一次就静默错位」的形状。
+        let mut sql = String::from(
             "SELECT t.seq, t.id, t.agent_id, t.started_at, t.elapsed_ms, t.end_reason,
-                    -- ⭐ 摘要**读的时候**才截（写的时候存全文）
                     (SELECT content FROM chat_message m
                       WHERE m.turn_seq = t.seq AND m.role = 'user'
                       ORDER BY m.seq ASC LIMIT 1) AS first_user,
+                    (SELECT content FROM chat_message m
+                      WHERE m.turn_seq = t.seq AND m.role = 'assistant'
+                      ORDER BY m.seq DESC LIMIT 1) AS last_assistant,
                     (SELECT COUNT(*) FROM chat_message m WHERE m.turn_seq = t.seq) AS msg_count
              FROM chat_turn t
-             WHERE t.agent_id = ?1 AND (?2 IS NULL OR t.seq < ?2)
-             ORDER BY t.seq DESC
-             LIMIT ?3",
-        )?;
+             WHERE t.agent_id = ?1",
+        );
+        let mut binds = vec![rusqlite::types::Value::Text(agent_id.to_owned())];
 
+        // ⚠️ 三件事都用「子查询里能看见 t.seq」的写法 ——
+        //    `q` 要搜「这一轮里任意一条消息」，必须 EXISTS 子查询。
+        if let Some(kw) = &q.q {
+            let n = binds.len() + 1;
+            sql.push_str(&format!(
+                " AND EXISTS (SELECT 1 FROM chat_message m
+                                WHERE m.turn_seq = t.seq AND m.content LIKE ?{n})"
+            ));
+            binds.push(rusqlite::types::Value::Text(format!("%{kw}%")));
+        }
+
+        // ⚠️ 闭区间；`started_at` 是 ISO 8601（带 Z），字符串比较即可
+        if let Some(from) = &q.from {
+            let n = binds.len() + 1;
+            sql.push_str(&format!(" AND t.started_at >= ?{n}"));
+            binds.push(rusqlite::types::Value::Text(from.clone()));
+        }
+        if let Some(to) = &q.to {
+            let n = binds.len() + 1;
+            sql.push_str(&format!(" AND t.started_at <= ?{n}"));
+            binds.push(rusqlite::types::Value::Text(to.clone()));
+        }
+
+        // ⚠️ cursor **不参与筛选**，只是「从哪往后看」
+        if let Some(cursor) = q.cursor {
+            let n = binds.len() + 1;
+            sql.push_str(&format!(" AND t.seq < ?{n}"));
+            binds.push(rusqlite::types::Value::Integer(cursor));
+        }
+
+        sql.push_str(" ORDER BY t.seq DESC");
+        let n = binds.len() + 1;
+        sql.push_str(&format!(" LIMIT ?{n}"));
+        binds.push(rusqlite::types::Value::Integer(limit as i64));
+
+        let mut stmt = conn.prepare(&sql)?;
         let rows = stmt
-            .query_map(params![agent_id, before_seq, limit as i64], |r| {
+            .query_map(rusqlite::params_from_iter(binds.iter()), |r| {
                 let first_user: Option<String> = r.get("first_user")?;
+                let last_assistant: Option<String> = r.get("last_assistant")?;
                 Ok(ChatTurnBrief {
                     id: r.get("id")?,
                     cursor: r.get("seq")?,
@@ -476,15 +516,56 @@ pub fn list_turns(
                         .get::<_, Option<String>>("end_reason")?
                         .as_deref()
                         .and_then(ChatTurnEnd::parse),
-                    preview: truncate_chars(
-                        first_user.as_deref().unwrap_or(""),
-                        BRIEF_PREVIEW_CHARS,
-                    ),
+                    // ⚠️ **全文，不截断** —— 截多少字是渲染层的事（见 `ChatTurnBrief`）
+                    first_user: first_user.unwrap_or_default(),
+                    last_reply: last_assistant.as_deref().and_then(conclusion_of),
                     message_count: r.get::<_, i64>("msg_count")? as usize,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
 
+        Ok(rows)
+    })
+}
+
+/// 某个 agent 在**指定月份**里，哪些天有记录（给日期选择器用）。
+///
+/// 返回本地日期字符串 `["2026-10-27", "2026-10-28"]`，**升序**。
+///
+/// # ⚠️ 为什么需要这个接口
+///
+/// 「没记录的日子置灰」听着简单，但前端**得先知道哪些天有记录** ——
+/// 否则只能画一个全可点的日历，用户点了发现空的，会以为坏了。
+///
+/// # ⚠️ 时区
+///
+/// 库里 `started_at` 存的是 **UTC**（`2026-10-28T01:40:00Z`）。
+/// 这个函数按 **UTC 日期**分组 —— 客户端要按本地时区显示的话，
+/// 边界那天（UTC 和本地不同天）需要客户端自己再算。
+///
+/// ⚠️ 这一版**没做时区转换**，理由：SQLite 没有内建时区库，
+/// 硬做要引入 `chrono-tz` 或让调用方传偏移。先把接口立起来，
+/// 时区问题等真的撞上了再解（现在都是 UTC+8，跨天只在 08:00 前后）。
+pub fn days_with_turns(
+    db: &Db,
+    agent_id: &str,
+    year: i32,
+    month: u32,
+) -> Result<Vec<String>, DbError> {
+    // 月份边界用字符串前缀匹配：`started_at` 是 ISO 8601，`2026-10-` 前缀直接可比。
+    let prefix = format!("{year:04}-{month:02}-");
+    db.with(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT DISTINCT substr(started_at, 1, 10) AS day
+               FROM chat_turn
+              WHERE agent_id = ?1 AND started_at LIKE ?2
+              ORDER BY day ASC",
+        )?;
+        let rows = stmt
+            .query_map(params![agent_id, format!("{prefix}%")], |r| {
+                r.get::<_, String>("day")
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     })
 }
@@ -501,14 +582,10 @@ pub fn count_turns(db: &Db, agent_id: &str) -> Result<usize, DbError> {
     })
 }
 
-/// 按**字符**截断（不是字节 —— 中文字符 3 字节，按字节切会把字劈开）。
-fn truncate_chars(s: &str, max: usize) -> String {
-    let mut out: String = s.chars().take(max).collect();
-    if s.chars().count() > max {
-        out.push('…');
-    }
-    out
-}
+// ⚠️ 2026-10-28 删掉了 `truncate_chars`：
+//    「截多少字」取决于窗口宽度和字号，后端算不出来。
+//    ⇒ 存全文、传全文、让 CSS 截（`text-overflow: ellipsis`）。
+//    防呆上限将来要做的话，要连带一个 `truncated: true` 标记，不能静默。
 
 // ───────────────────────── 写 ─────────────────────────
 
@@ -1121,27 +1198,61 @@ mod tests {
         }
 
         // 第一页：2 条，新的在前
-        let p1 = list_turns(&db, "t1", None, Some(2)).unwrap();
+        let p1 = list_turns(
+            &db,
+            "t1",
+            &TurnQuery {
+                limit: Some(2),
+                ..Default::default()
+            },
+        )
+        .unwrap();
         assert_eq!(p1.len(), 2);
         assert_eq!(p1[0].id, "t1#4");
         assert_eq!(p1[1].id, "t1#3");
 
         // 第二页：游标用**第一页最后一条返回的 cursor**（模拟客户端真实用法，
         // 不硬编码 —— 硬编码的话测的是我的算术，不是 API）
-        let p2 = list_turns(&db, "t1", Some(p1[1].cursor), Some(2)).unwrap();
+        let p2 = list_turns(
+            &db,
+            "t1",
+            &TurnQuery {
+                cursor: Some(p1[1].cursor),
+                limit: Some(2),
+                ..Default::default()
+            },
+        )
+        .unwrap();
         assert_eq!(p2.len(), 2);
         assert_eq!(p2[0].id, "t1#2");
         assert_eq!(p2[1].id, "t1#1");
 
         // 第三页：只剩 1 条
-        let p3 = list_turns(&db, "t1", Some(p2[1].cursor), Some(2)).unwrap();
+        let p3 = list_turns(
+            &db,
+            "t1",
+            &TurnQuery {
+                cursor: Some(p2[1].cursor),
+                limit: Some(2),
+                ..Default::default()
+            },
+        )
+        .unwrap();
         assert_eq!(p3.len(), 1);
         assert_eq!(p3[0].id, "t1#0");
 
         // 翻完了 ⇒ 空
-        assert!(list_turns(&db, "t1", Some(p3[0].cursor), Some(2))
-            .unwrap()
-            .is_empty());
+        assert!(list_turns(
+            &db,
+            "t1",
+            &TurnQuery {
+                cursor: Some(p3[0].cursor),
+                limit: Some(2),
+                ..Default::default()
+            }
+        )
+        .unwrap()
+        .is_empty());
 
         // 三页拼起来必须**不重不漏** —— 这才是翻页真正要保证的
         let all: Vec<String> = p1
@@ -1161,27 +1272,89 @@ mod tests {
         append_turn(&db, &turn("t1#1", "t1", "2026-10-27T12:00:00Z")).unwrap();
         append_turn(&db, &turn("t2#1", "t2", "2026-10-27T12:00:00Z")).unwrap();
 
-        assert_eq!(list_turns(&db, "t1", None, None).unwrap().len(), 1);
-        assert_eq!(list_turns(&db, "t2", None, None).unwrap().len(), 1);
-        assert_eq!(list_turns(&db, "t3", None, None).unwrap().len(), 0);
+        assert_eq!(
+            list_turns(&db, "t1", &TurnQuery::default()).unwrap().len(),
+            1
+        );
+        assert_eq!(
+            list_turns(&db, "t2", &TurnQuery::default()).unwrap().len(),
+            1
+        );
+        assert_eq!(
+            list_turns(&db, "t3", &TurnQuery::default()).unwrap().len(),
+            0
+        );
     }
 
+    /// ⭐⭐ **用户问题给全文，不截断**（2026-10-28 改）。
+    ///
+    /// 原来这里截到 50 字。改的理由：**截多少字取决于窗口宽度和字号**，
+    /// 后端算不出来 ⇒ 存全文、传全文、让 CSS 截。
+    ///
+    /// 这个测试守的就是「读了之后还是原件」——
+    /// 如果哪天有人又把 `truncate_chars` 加回来，它会红。
     #[test]
-    fn preview_truncates_by_chars_not_bytes() {
+    fn first_user_is_full_text_not_truncated() {
         let db = fresh();
         let long: String = "中".repeat(200);
         let mut t = turn("t1#1", "t1", "2026-10-27T12:00:00Z");
         t.messages = vec![msg(ChatRole::User, &long)];
         append_turn(&db, &t).unwrap();
 
-        let brief = &list_turns(&db, "t1", None, None).unwrap()[0];
+        let brief = &list_turns(&db, "t1", &TurnQuery::default()).unwrap()[0];
         assert_eq!(
-            brief.preview.chars().count(),
-            BRIEF_PREVIEW_CHARS + 1,
-            "50 字 + 一个省略号（按字符切，不能把中文劈成半个）"
+            brief.first_user.chars().count(),
+            200,
+            "⚠️ 必须是全文 200 字 —— 后端不替渲染层决定「显示多少」"
         );
-        assert!(brief.preview.ends_with('…'));
+        assert!(
+            !brief.first_user.ends_with('…'),
+            "⚠️ 不许加省略号 —— 那是 CSS 的活（text-overflow: ellipsis）"
+        );
         assert_eq!(brief.message_count, 1);
+    }
+
+    /// ⭐⭐ **结论段**：取最后一条 assistant 的最后一个非空段。
+    ///
+    /// 判据：agent 回复开头通常是清嗓子（「好的，我来看看…」），
+    /// 信息密度最低；结论在最后。
+    #[test]
+    fn last_reply_is_the_conclusion_paragraph() {
+        let db = fresh();
+        let mut t = turn("t1#1", "t1", "2026-10-27T12:00:00Z");
+        t.messages = vec![
+            msg(ChatRole::User, "跑一下测试"),
+            msg(ChatRole::Assistant, "好的，我来看看。"),
+            msg(ChatRole::Tool, "…"),
+            msg(
+                ChatRole::Assistant,
+                "跑完了。\n\n26 组测试全部通过，exit 0。",
+            ),
+        ];
+        append_turn(&db, &t).unwrap();
+
+        let brief = &list_turns(&db, "t1", &TurnQuery::default()).unwrap()[0];
+        assert_eq!(
+            brief.last_reply.as_deref(),
+            Some("26 组测试全部通过，exit 0。"),
+            "⚠️ 要的是**最后一条 assistant 的最后一个非空段**，不是第一条、不是前 200 字"
+        );
+        assert_eq!(brief.first_user, "跑一下测试", "first_user 仍是用户的问题");
+    }
+
+    /// 没有 assistant 消息 ⇒ `last_reply` 是 `None`，不是空串。
+    ///
+    /// ⚠️ 空串和 `None` 对上层意思不同：空串是「它说了但内容为空」，
+    /// `None` 是「它压根没说」（中断了 / 还在跑）。
+    #[test]
+    fn last_reply_is_none_when_no_assistant_message() {
+        let db = fresh();
+        let mut t = turn("t1#1", "t1", "2026-10-27T12:00:00Z");
+        t.messages = vec![msg(ChatRole::User, "在吗")];
+        append_turn(&db, &t).unwrap();
+
+        let brief = &list_turns(&db, "t1", &TurnQuery::default()).unwrap()[0];
+        assert_eq!(brief.last_reply, None, "没回复就该是 None，不是空串");
     }
 
     #[test]
@@ -1668,7 +1841,7 @@ mod tests {
     #[test]
     fn empty_agent_id_does_not_crash() {
         let db = fresh();
-        assert_eq!(list_turns(&db, "", None, None).unwrap().len(), 0);
+        assert_eq!(list_turns(&db, "", &TurnQuery::default()).unwrap().len(), 0);
         assert_eq!(count_turns(&db, "").unwrap(), 0);
     }
 
@@ -1969,5 +2142,220 @@ mod tests {
         let p = &page.items[0].args_preview;
         assert!(p.ends_with('…'));
         assert!(p.chars().count() > 1, "不该切成空串");
+    }
+}
+
+#[cfg(test)]
+mod turn_query_tests {
+    use super::*;
+    use crate::domain::chat::{ChatMessage, ChatRole, ChatTurn};
+
+    fn fresh() -> Db {
+        let db = Db::open_in_memory().unwrap();
+        migrate(&db).unwrap();
+        db
+    }
+
+    fn msg(role: ChatRole, content: &str) -> ChatMessage {
+        ChatMessage {
+            role,
+            content: content.into(),
+            parts: vec![],
+            reasoning: None,
+            tool_calls: vec![],
+            tool_call_id: None,
+        }
+    }
+
+    /// 造一轮；`id` 形如 `{agent}#{n}`，agent_id 从 id 前缀取。
+    ///
+    /// ⚠️ 第一版这里硬编码 `agent_id: "t1"`，结果越权测试验了个寂寞
+    /// （alice 查不到「自己的」那条，因为它的 agent_id 其实是 t1）。
+    fn seed(db: &Db, id: &str, started: &str, user: &str, reply: &str) {
+        let agent = id.split('#').next().unwrap_or("t1");
+        let t = ChatTurn {
+            id: id.into(),
+            agent_id: agent.into(),
+            started_at: started.into(),
+            elapsed_ms: Some(1),
+            end_reason: None,
+            error: None,
+            messages: vec![msg(ChatRole::User, user), msg(ChatRole::Assistant, reply)],
+        };
+        append_turn(db, &t).unwrap();
+    }
+
+    fn seed3(db: &Db) {
+        seed(
+            db,
+            "t1#1",
+            "2026-10-26T10:00:00Z",
+            "帮我看看 seq 那张表",
+            "看了，得加 seq。",
+        );
+        seed(
+            db,
+            "t1#2",
+            "2026-10-27T11:00:00Z",
+            "改一下那个迁移",
+            "好了，验过一条不差。",
+        );
+        seed(
+            db,
+            "t1#3",
+            "2026-10-28T12:00:00Z",
+            "跑一下 workspace 测试",
+            "26 组全过。",
+        );
+    }
+
+    /// ⭐ 关键字是**子串**匹配，而且是搜「这一轮里**任意一条**消息」。
+    ///
+    /// ⚠️ 不是只搜用户问题 —— 搜「一条不差」应该命中 #2 的 **assistant 回复**。
+    #[test]
+    fn keyword_searches_any_message_in_the_turn() {
+        let db = fresh();
+        seed3(&db);
+
+        let hits = |kw: &str| {
+            list_turns(
+                &db,
+                "t1",
+                &TurnQuery {
+                    q: Some(kw.into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .len()
+        };
+
+        assert_eq!(hits("迁移"), 1, "命中用户问题");
+        assert_eq!(
+            hits("一条不差"),
+            1,
+            "⭐ 命中 assistant 回复（不只搜用户问题）"
+        );
+        assert_eq!(
+            hits("seq"),
+            1,
+            "#1 的用户问题和 #2 的回复里都有『seq』—— 等等，只该有 1 条"
+        );
+        assert_eq!(hits("完全不存在的词"), 0);
+    }
+
+    /// 时间范围是**闭区间**。
+    #[test]
+    fn time_range_is_inclusive() {
+        let db = fresh();
+        seed3(&db);
+
+        let n = list_turns(
+            &db,
+            "t1",
+            &TurnQuery {
+                from: Some("2026-10-27T11:00:00Z".into()),
+                to: Some("2026-10-28T12:00:00Z".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .len();
+        assert_eq!(n, 2, "两端都算（闭区间）");
+    }
+
+    /// 关键字 + 时间 + cursor 一起用，互不干扰。
+    #[test]
+    fn filters_compose_with_cursor() {
+        let db = fresh();
+        seed3(&db);
+
+        let page1 = list_turns(
+            &db,
+            "t1",
+            &TurnQuery {
+                limit: Some(2),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(page1.len(), 2);
+        assert_eq!(page1[0].id, "t1#3", "最新在前");
+
+        // 翻下一页
+        let page2 = list_turns(
+            &db,
+            "t1",
+            &TurnQuery {
+                cursor: Some(page1[1].cursor),
+                limit: Some(2),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(page2.len(), 1);
+        assert_eq!(page2[0].id, "t1#1");
+    }
+
+    /// ⭐⭐ `days_with_turns`：某月哪些天有记录 —— 给日期选择器置灰用。
+    #[test]
+    fn days_with_turns_returns_only_days_that_have_records() {
+        let db = fresh();
+        seed3(&db); // 26 / 27 / 28 号，都在 10 月
+
+        let days = days_with_turns(&db, "t1", 2026, 10).unwrap();
+        assert_eq!(
+            days,
+            vec!["2026-10-26", "2026-10-27", "2026-10-28"],
+            "⚠️ 只有这三天有记录 —— 其余 28 天该被日历置灰"
+        );
+
+        // 别的月份没有
+        assert!(days_with_turns(&db, "t1", 2026, 9).unwrap().is_empty());
+        // 别的 agent 没有
+        assert!(days_with_turns(&db, "t2", 2026, 10).unwrap().is_empty());
+    }
+
+    /// `limit` 超上限要 **clamp**（不是报错，也不是静默截）。
+    #[test]
+    fn oversized_limit_is_clamped() {
+        let db = fresh();
+        seed3(&db);
+
+        let got = list_turns(
+            &db,
+            "t1",
+            &TurnQuery {
+                limit: Some(99999),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        // 只有 3 条数据，clamp 后当然还是 3 条 —— 这里验的是「不 panic、不出错」
+        assert_eq!(got.len(), 3);
+    }
+
+    /// ⭐ **只看自己**：A 读不到 B 的记录。
+    #[test]
+    fn agents_cannot_see_each_other() {
+        let db = fresh();
+        seed(&db, "alice#1", "2026-10-28T10:00:00Z", "我的秘密", "收到");
+        seed(&db, "bob#1", "2026-10-28T10:00:00Z", "bob 的问题", "好的");
+
+        let alice = list_turns(&db, "alice", &TurnQuery::default()).unwrap();
+        assert_eq!(alice.len(), 1);
+        assert_eq!(alice[0].first_user, "我的秘密");
+
+        // 关键字也越不过 agent 边界
+        let cross = list_turns(
+            &db,
+            "alice",
+            &TurnQuery {
+                q: Some("bob".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(cross.is_empty(), "❌ 用关键字搜到了别人的记录");
     }
 }

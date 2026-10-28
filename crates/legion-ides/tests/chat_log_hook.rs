@@ -79,7 +79,7 @@ async fn a_real_turn_lands_in_chat_log() {
     assert_eq!(n, 1, "跑完一轮后，库里应当正好有 1 轮（实际 {n}）");
 
     // ── 断言 ②：内容对得上 ──
-    let briefs = chat_log::list_turns(&db, "t1", None, None).unwrap();
+    let briefs = chat_log::list_turns(&db, "t1", &Default::default()).unwrap();
     let turn = chat_log::get_turn(&db, &briefs[0].id).unwrap().unwrap();
 
     assert_eq!(turn.agent_id, "t1");
@@ -162,7 +162,7 @@ async fn failed_turn_stores_end_reason() {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
 
-    let briefs = chat_log::list_turns(&db, "t1", None, None).unwrap();
+    let briefs = chat_log::list_turns(&db, "t1", &Default::default()).unwrap();
     assert_eq!(
         briefs.len(),
         1,
@@ -262,8 +262,8 @@ async fn same_turn_id_in_two_runs_are_two_rows() {
     );
 
     // 两轮内容都要在（不能只剩一轮的内容）
-    let briefs = chat_log::list_turns(&db, "t1", None, None).unwrap();
-    let previews: Vec<&str> = briefs.iter().map(|b| b.preview.as_str()).collect();
+    let briefs = chat_log::list_turns(&db, "t1", &Default::default()).unwrap();
+    let previews: Vec<&str> = briefs.iter().map(|b| b.first_user.as_str()).collect();
     assert!(previews.contains(&"重启之后的对话"), "实际：{previews:?}");
     assert!(previews.contains(&"第一次运行的对话"), "实际：{previews:?}");
 }
@@ -342,9 +342,9 @@ async fn two_turns_are_two_rows() {
     assert_eq!(n, 2, "两轮应当两条（实际 {n}）");
 
     // 列表是新的在前
-    let briefs = chat_log::list_turns(&db, "t1", None, None).unwrap();
-    assert_eq!(briefs[0].preview, "第二句");
-    assert_eq!(briefs[1].preview, "第一句");
+    let briefs = chat_log::list_turns(&db, "t1", &Default::default()).unwrap();
+    assert_eq!(briefs[0].first_user, "第二句");
+    assert_eq!(briefs[1].first_user, "第一句");
 
     rt.shutdown().await;
 }
@@ -388,7 +388,7 @@ async fn injected_history_is_not_stored_again() {
         }
     }
 
-    let briefs = chat_log::list_turns(&db, "t1", None, None).unwrap();
+    let briefs = chat_log::list_turns(&db, "t1", &Default::default()).unwrap();
     assert_eq!(briefs.len(), 3, "三轮三条");
 
     // 每一轮里的 user 消息**只能有一条**（就是本轮那句）
@@ -405,7 +405,7 @@ async fn injected_history_is_not_stored_again() {
         // 而且那条必须**就是本轮**的话
         assert_eq!(
             turn.first_user_input(),
-            Some(b.preview.as_str()),
+            Some(b.first_user.as_str()),
             "存下来的 user 消息应当是本轮那句"
         );
     }
