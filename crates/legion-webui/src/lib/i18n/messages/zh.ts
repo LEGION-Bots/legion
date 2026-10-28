@@ -526,6 +526,76 @@ export const zh = {
    * ⚠️ 标题用**第一人称**（「我的待办」）—— 廉价但有效的归属暗示：
    * 这是我的，不是它的（v9 规范）。
    */
+  /**
+   * **记录查询弹窗** —— 聊天记录 / 工具记录。
+   *
+   * ⚠️ 文案原则：**别在 UI 里教原理**。
+   * 「三态」「态势」这类词是给开发看的，用户看到的应该是
+   * 「成功 / 失败 / 没结果」这种一眼懂的词。
+   */
+  records: {
+    title: "记录查询",
+    /** 日期图案（`{y}` `{m}` `{d}` 会被替换）—— ⚠️ 纯函数 `fmtDay` 不含语言 */
+    dateFull: "{y}年{m}月{d}日",
+    dateShort: "{m}月{d}日",
+    /** 日历月份标题 */
+    monthTitle: "{y}年{m}月",
+    /** 周一为第一列 */
+    weekdays: ["一", "二", "三", "四", "五", "六", "日"],
+
+    close: "关闭",
+    menuEntry: "记录查询",
+    tabChat: "聊天记录",
+    tabTool: "工具记录",
+    searchChat: "搜聊天内容…",
+    searchTool: "搜工具名 / 参数 / 结果…",
+    toolNameFilter: "按工具名",
+    pickDay: "按日期查",
+    clearDay: "清除日期",
+    prevMonth: "上个月",
+    nextMonth: "下个月",
+    oneDayOnly: "只选一天 · 没记录的日子不可选",
+    noRecords: "没有记录",
+    chatHint: "按时间倒序",
+    all: "全部",
+    succeeded: "成功",
+    failed: "失败",
+    /** ⚠️ 不是「失败」—— 是「请求了但没收到结果」 */
+    pending: "没结果",
+    loading: "加载中…",
+    loadFailed: "读取失败：",
+    loadMore: "加载更多",
+    emptyChat: "这个条件下没有聊天记录",
+    emptyTool: "这个条件下没有工具调用",
+    emptyHint: "换一天、换个关键词试试",
+    /** `{n}` = 这个 agent 一共多少条（不带筛选） */
+    scanned: "这个 agent 一共 {n} 条工具调用",
+    /** `{n}` = 当前显示多少 */
+    showing: "显示 {n} 条",
+    /** `{m}` 显示 / `{n}` 符合条件 / `{s}` 全部 */
+    showingOf: "显示 {m} / 符合条件 {n} · 共 {s} 条",
+    toolDetail: "工具调用详情",
+    turnDetail: "这一轮的完整记录",
+    resultLabel: "结果",
+    elapsed: "耗时",
+    resultSize: "结果大小",
+    argsFull: "参数（全文）",
+    resultField: "结果",
+    noResult: "（没有收到结果 —— 请求发出后中断了）",
+    /** `{n}` = 字节数 */
+    resultNotStored: "结果 {n} B —— 内容没有落库，只存了大小",
+    resultNoteTitle: "结果内容没有落库",
+    resultNoteBody:
+      "工具结果可能有几 MB，落库不划算，所以只存了字节数。要看结果得回到聊天记录里那一条。",
+    /** `{d}` = 耗时 */
+    thisTurn: "这一轮 {d}",
+    abnormalEnd: "非正常收尾",
+    normalEnd: "正常收尾",
+    turnNotFound: "找不到这一轮（可能已经被清理）",
+    turnEmpty: "这一轮没有消息",
+    readonlyNote: "这是记录，不能在这里继续对话 —— 要接着说，回主界面。",
+  },
+
   todo: {
     title: "我的待办",
     /** 智能视图（左树上半部分）*/

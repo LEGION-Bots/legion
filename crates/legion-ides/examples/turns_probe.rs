@@ -112,7 +112,7 @@ fn main() -> anyhow::Result<()> {
         println!(
             "   2026-{:02} → {:?}",
             m,
-            chat_log::days_with_turns(&db, &agent, 2026, m)?
+            chat_log::days_with_turns(&db, &agent, 2026, m, 480)?
         );
     }
 

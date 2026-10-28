@@ -594,6 +594,7 @@ fn init_db() -> Result<Db, String> {
 }
 
 mod agent_cmds;
+mod audit_cmds;
 mod change_events;
 mod logging_bridge;
 mod todo_cmds;
@@ -666,6 +667,9 @@ fn main() {
             agent_cmds::agent_submit_message,
             agent_cmds::agent_get_messages,
             agent_cmds::agent_get_active_days,
+            // ⭐ 工具调用记录（记录查询弹窗的「工具记录」tab）
+            audit_cmds::agent_get_tool_calls,
+            audit_cmds::agent_get_tool_call,
             // ⭐ 2026-10-27：历史真读了（之前只有个返回空数组的占位）
             agent_cmds::agent_get_turn,
             agent_cmds::agent_count_turns,
