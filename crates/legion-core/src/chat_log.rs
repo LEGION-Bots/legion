@@ -45,7 +45,8 @@
 
 use super::db::{Db, DbError};
 use super::domain::chat::{
-    ChatMessage, ChatRole, ChatTurn, ChatTurnBrief, ChatTurnEnd, ToolCallRecord,
+    AuditStatus, ChatMessage, ChatRole, ChatTurn, ChatTurnBrief, ChatTurnEnd, OkFilter,
+    ToolCallBrief, ToolCallPage, ToolCallQuery, ToolCallRecord,
 };
 use rusqlite::{params, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
@@ -54,7 +55,22 @@ use serde::{Deserialize, Serialize};
 pub const MODULE: &str = "chat";
 
 /// ⚠️ **加迁移就必须改这里** —— 它跟 [`MIGRATIONS`] 的最后一项是同一个数。
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
+
+/// 审计列表里 `args_preview` 最多留多少**字节**。
+///
+/// ⚠️ 比聊天列表的 50 **字符**宽 —— 因为工具参数经常是 JSON，
+/// 50 字连一个路径都放不下，列表就白给了。
+///
+/// ⚠️⚠️ 这是**摘要**，不是「详情截断」：全文始终能用
+/// [`get_tool_call`] 按 id 拿到，一个字都不少（§9.5 两级方案）。
+pub const ARGS_PREVIEW_BYTES: usize = 120;
+
+/// 审计列表一页默认 / 上限。
+///
+/// 上限定 200：再大就违背「列表是索引」的定位了（要全文去查详情）。
+pub const AUDIT_PAGE_SIZE: usize = 20;
+pub const AUDIT_MAX_PAGE_SIZE: usize = 200;
 
 /// 列表页摘要最多留多少**字符**（不是字节）。
 ///
@@ -206,7 +222,86 @@ CREATE INDEX IF NOT EXISTS idx_chat_tool_agent_time
     ON chat_tool_call(agent_id, started_at DESC);
 ";
 
-const MIGRATIONS: &[(i64, &str)] = &[(1, V1), (2, V2)];
+/// v3：给 `chat_tool_call` 加 `seq INTEGER PRIMARY KEY AUTOINCREMENT`（游标翻页的锚）。
+///
+/// ## ⚠️ 为什么非加不可（实测，不是理论）
+///
+/// 翻页游标必须**唯一定位一行**。原来的排序是：
+///
+/// ```sql
+/// ORDER BY started_at DESC, turn_id DESC, iter DESC
+/// ```
+///
+/// 但 t1 的真库（54 条）实测：
+///
+/// | 现象 | 数据 |
+/// |---|---|
+/// | 时间戳撞车 | 54 条只有 **39 个不同** `started_at`（28% 撞车） |
+/// | 同轮同 iter 多条（**并行工具调用是常态**） | `t1#1 / iter=1` 有 **5 条** |
+///
+/// ⇒ 那 5 条之间的先后由数据库随意决定，两次查询可能不一样
+/// ⇒ **翻页必然重复读 / 漏读，而且不报错**。这是最难发现的那类 bug。
+///
+/// ## 为什么不用别的方案
+///
+/// | 备选 | 为什么不行 |
+/// |---|---|
+/// | 复合游标 `(started_at, turn_id, call_id)` | 序列化丑；撞车时要靠随机 `call_id` 串 tiebreak |
+/// | 隐式 `rowid` | ⚠️ **`VACUUM` 会改它** ⇒ 清理一次库，翻页中途的 cursor 全失效 |
+///
+/// ## ⚠️ SQLite 改主键只能「新表 + INSERT SELECT + RENAME」
+///
+/// 而且 `AUTOINCREMENT` 要求 `INTEGER PRIMARY KEY` **精确这个写法**。
+/// 原来的三元组主键降级成 `UNIQUE`（约束不丢，只是不再是主键）。
+///
+/// ⚠️ 回填时 `ORDER BY started_at ASC` —— 让 `seq` 的顺序**尽量**贴近时间顺序
+/// （撞车的那几条内部顺序无所谓，它们本来就不可区分）。
+///
+/// ⚠️ 索引也一起重建：`DROP TABLE` 会把旧索引连带删掉。
+const V3: &str = "
+CREATE TABLE chat_tool_call_v3 (
+    seq         INTEGER PRIMARY KEY AUTOINCREMENT,
+    agent_id    TEXT    NOT NULL,
+    turn_id     TEXT    NOT NULL,
+    call_id     TEXT    NOT NULL,
+    iter        INTEGER NOT NULL,
+    name        TEXT    NOT NULL,
+    arguments   TEXT    NOT NULL,
+    ok          INTEGER,
+    elapsed_ms  INTEGER,
+    detail      TEXT,
+    result_size INTEGER,
+    started_at  TEXT    NOT NULL,
+    -- 原来的三元组主键：约束不丢，只是不再是主键
+    UNIQUE (agent_id, turn_id, call_id)
+);
+
+INSERT INTO chat_tool_call_v3
+    (agent_id, turn_id, call_id, iter, name, arguments,
+     ok, elapsed_ms, detail, result_size, started_at)
+SELECT agent_id, turn_id, call_id, iter, name, arguments,
+       ok, elapsed_ms, detail, result_size, started_at
+  FROM chat_tool_call
+ ORDER BY started_at ASC;
+
+DROP TABLE chat_tool_call;
+
+ALTER TABLE chat_tool_call_v3 RENAME TO chat_tool_call;
+
+-- 游标翻页主查询：某 agent 的流水，seq 倒序
+CREATE INDEX IF NOT EXISTS idx_chat_tool_agent_seq
+    ON chat_tool_call(agent_id, seq DESC);
+
+-- 审计主查询①：某个 agent 按工具统计
+CREATE INDEX IF NOT EXISTS idx_chat_tool_agent_name
+    ON chat_tool_call(agent_id, name);
+
+-- 审计主查询②：某段时间干了什么 / 失败清单
+CREATE INDEX IF NOT EXISTS idx_chat_tool_agent_time
+    ON chat_tool_call(agent_id, started_at DESC);
+";
+
+const MIGRATIONS: &[(i64, &str)] = &[(1, V1), (2, V2), (3, V3)];
 
 /// 建表（幂等，每次启动都可以无条件调）。
 pub fn migrate(db: &Db) -> Result<(), DbError> {
@@ -598,27 +693,179 @@ pub fn record_tool_complete(db: &Db, out: &ToolCallOutcome) -> Result<bool, DbEr
 pub fn list_tool_calls(
     db: &Db,
     agent_id: &str,
-    name: Option<&str>,
-    only_failed: bool,
-    limit: Option<usize>,
-) -> Result<Vec<ToolCallRecord>, DbError> {
-    let limit = limit.filter(|n| *n > 0).unwrap_or(DEFAULT_PAGE_SIZE);
+    q: &ToolCallQuery,
+) -> Result<ToolCallPage, DbError> {
+    // ── 切片参数：默认 / clamp / **如实记账**（§9.4：不静默夹）──
+    let limit_requested = q.limit.filter(|n| *n > 0);
+    let limit_applied = limit_requested
+        .unwrap_or(AUDIT_PAGE_SIZE)
+        .min(AUDIT_MAX_PAGE_SIZE);
 
     db.with(|conn| {
-        let mut stmt = conn.prepare(
-            "SELECT agent_id, turn_id, call_id, iter, name, arguments,
-                    ok, elapsed_ms, detail, result_size, started_at
-               FROM chat_tool_call
-              WHERE agent_id = ?1
-                AND (?2 IS NULL OR name = ?2)
-                AND (?3 = 0 OR ok IS NULL OR ok = 0)
-              ORDER BY started_at DESC, turn_id DESC, iter DESC
-              LIMIT ?4",
+        // ── ① 筛选条件（**参数化，绝不拼值**）──
+        //
+        // ⚠️ `cursor` 不在这里 —— 它只是「从哪往后看」，不该影响 matched 总数。
+        let (filter_sql, filter_binds) = build_filter(agent_id, q);
+
+        // ── ② matched：**符合条件的一共多少**（不含 cursor）──
+        let matched: i64 = conn.query_row(
+            &format!("SELECT COUNT(*) FROM chat_tool_call{filter_sql}"),
+            rusqlite::params_from_iter(filter_binds.iter()),
+            |r| r.get(0),
         )?;
 
+        // ── ③ scanned：这个 agent 一共多少（不带任何筛选）──
+        //
+        // ⭐ 没有它，agent 分不出「真的只有 12 条」和「筛条件太窄了」。
+        let scanned: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM chat_tool_call WHERE agent_id = ?1",
+            [agent_id],
+            |r| r.get(0),
+        )?;
+
+        // ── ④ 主查询：**多取一条**用来判断 has_more（比再跑一次 COUNT 便宜）──
+        //
+        // ⚠️⚠️ 排序是 `seq DESC`，**不是** `started_at DESC, turn_id, iter`。
+        //   后者定不住一行（实测 54 条只有 39 个不同时间戳；同轮同 iter 最多 5 条）
+        //   ⇒ 翻页必然重复/漏，且不报错。
+        let mut sql = format!(
+            "SELECT seq, turn_id, call_id, iter, name, arguments,
+                    ok, elapsed_ms, detail, result_size, started_at
+               FROM chat_tool_call{filter_sql}"
+        );
+        let mut binds = filter_binds;
+        if let Some(cursor) = q.cursor {
+            sql.push_str(&format!(" AND seq < ?{}", binds.len() + 1));
+            binds.push(rusqlite::types::Value::Integer(cursor));
+        }
+        sql.push_str(&format!(" ORDER BY seq DESC LIMIT ?{}", binds.len() + 1));
+        binds.push(rusqlite::types::Value::Integer(limit_applied as i64 + 1));
+
+        let mut stmt = conn.prepare(&sql)?;
         let rows = stmt
-            .query_map(
-                params![agent_id, name, only_failed as i64, limit as i64],
+            .query_map(rusqlite::params_from_iter(binds.iter()), |r| {
+                let arguments: String = r.get("arguments")?;
+                let args_size = arguments.len();
+                let ok: Option<i64> = r.get("ok")?;
+                Ok(ToolCallBrief {
+                    seq: r.get("seq")?,
+                    turn_id: r.get("turn_id")?,
+                    call_id: r.get("call_id")?,
+                    iter: r.get::<_, i64>("iter")? as u32,
+                    name: r.get("name")?,
+                    // ⚠️ 三态：NULL 保持 None，不是 false
+                    ok: ok.map(|v| v != 0),
+                    detail: r.get("detail")?,
+                    elapsed_ms: r.get("elapsed_ms")?,
+                    result_size: r.get("result_size")?,
+                    started_at: r.get("started_at")?,
+                    args_preview: preview(&arguments, ARGS_PREVIEW_BYTES),
+                    args_size,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        // ── ⑤ 切掉「多取的那一条」，算出 has_more / next_cursor ──
+        let has_more = rows.len() > limit_applied;
+        let mut items = rows;
+        items.truncate(limit_applied);
+        let next_cursor = if has_more {
+            items.last().map(|i| i.seq)
+        } else {
+            None
+        };
+
+        Ok(ToolCallPage {
+            status: AuditStatus {
+                matched,
+                scanned,
+                returned: items.len(),
+                has_more,
+                limit_requested,
+                limit_applied,
+            },
+            items,
+            next_cursor,
+        })
+    })
+}
+
+/// 拼审计列表的 WHERE（不含 cursor）+ 它的绑定值。
+///
+/// ⚠️ **只拼 SQL 结构，不拼值** —— 每个动态值都走占位符。
+fn build_filter(agent_id: &str, q: &ToolCallQuery) -> (String, Vec<rusqlite::types::Value>) {
+    use rusqlite::types::Value;
+
+    // ⚠️ 不维护一个手写的 `n` 计数器 —— 那是「忘加一次就静默错位」的形状。
+    //    每次从 `binds.len()` 现算，加条件时**结构上**不可能错。
+    let mut sql = String::from(" WHERE agent_id = ?1");
+    let mut binds = vec![Value::Text(agent_id.to_owned())];
+
+    if let Some(name) = &q.name {
+        let n = binds.len() + 1;
+        sql.push_str(&format!(" AND name = ?{n}"));
+        binds.push(Value::Text(name.clone()));
+    }
+
+    // ⚠️ 三态筛选：`Failed` 不能把 `NULL` 一起捞进来（那两件事意义相反）
+    match q.ok {
+        Some(OkFilter::Succeeded) => sql.push_str(" AND ok = 1"),
+        Some(OkFilter::Failed) => sql.push_str(" AND ok = 0"),
+        Some(OkFilter::Pending) => sql.push_str(" AND ok IS NULL"),
+        None => {}
+    }
+
+    if let Some(kw) = &q.q {
+        // ⚠️ **子串匹配**，不是语义搜索（description 里必须写清）
+        //    同一个占位符用三次（SQLite 允许 `?N` 重复引用同一个绑定值）
+        let n = binds.len() + 1;
+        let like = format!("%{kw}%");
+        sql.push_str(&format!(
+            " AND (name LIKE ?{n} OR arguments LIKE ?{n} OR IFNULL(detail, '') LIKE ?{n})"
+        ));
+        binds.push(Value::Text(like));
+    }
+
+    // ⚠️ 闭区间；`started_at` 是 ISO 8601（带 Z），**字符串比较即可**
+    if let Some(from) = &q.from {
+        let n = binds.len() + 1;
+        sql.push_str(&format!(" AND started_at >= ?{n}"));
+        binds.push(Value::Text(from.clone()));
+    }
+    if let Some(to) = &q.to {
+        let n = binds.len() + 1;
+        sql.push_str(&format!(" AND started_at <= ?{n}"));
+        binds.push(Value::Text(to.clone()));
+    }
+
+    (sql, binds)
+}
+
+/// 摘一段预览；**被截了就明说**（末尾加 `…`，并让调用方给出原始大小）。
+fn preview(s: &str, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s.to_owned();
+    }
+    // ⚠️ 按字符边界切，别切断 UTF-8（中文 3 字节，硬切会 panic）
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &s[..end])
+}
+
+/// 读一条工具调用的**全文**（详情的活，列表不给全文）。
+///
+/// ⚠️ 必须同时给 `agent_id` —— 否则「A 的界面能读到 B 的工具流水」。
+pub fn get_tool_call(db: &Db, agent_id: &str, seq: i64) -> Result<Option<ToolCallRecord>, DbError> {
+    db.with(|conn| {
+        let row = conn
+            .query_row(
+                "SELECT agent_id, turn_id, call_id, iter, name, arguments,
+                        ok, elapsed_ms, detail, result_size, started_at
+                   FROM chat_tool_call
+                  WHERE agent_id = ?1 AND seq = ?2",
+                params![agent_id, seq],
                 |r| {
                     let ok: Option<i64> = r.get("ok")?;
                     Ok(ToolCallRecord {
@@ -628,7 +875,6 @@ pub fn list_tool_calls(
                         iter: r.get::<_, i64>("iter")? as u32,
                         name: r.get("name")?,
                         arguments: r.get("arguments")?,
-                        // ⚠️ 三态：NULL 保持 None，不是 false
                         ok: ok.map(|v| v != 0),
                         elapsed_ms: r.get("elapsed_ms")?,
                         detail: r.get("detail")?,
@@ -636,9 +882,9 @@ pub fn list_tool_calls(
                         started_at: r.get("started_at")?,
                     })
                 },
-            )?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows)
+            )
+            .optional()?;
+        Ok(row)
     })
 }
 
@@ -1055,7 +1301,9 @@ mod tests {
         let db = fresh();
         record_tool_start(&db, &tool_rec("c1", "read")).unwrap();
 
-        let got = list_tool_calls(&db, "t1", None, false, None).unwrap();
+        let got = list_tool_calls(&db, "t1", &ToolCallQuery::default())
+            .unwrap()
+            .items;
         assert_eq!(got.len(), 1, "start 就该有一条记录");
         assert_eq!(
             got[0].ok, None,
@@ -1085,7 +1333,9 @@ mod tests {
         .unwrap();
         assert!(hit, "应当更新到已有的那一行");
 
-        let got = list_tool_calls(&db, "t1", None, false, None).unwrap();
+        let got = list_tool_calls(&db, "t1", &ToolCallQuery::default())
+            .unwrap()
+            .items;
         assert_eq!(
             got.len(),
             1,
@@ -1115,7 +1365,10 @@ mod tests {
         .unwrap();
         assert!(!hit, "应当如实说「没更新到」");
         assert_eq!(
-            list_tool_calls(&db, "t1", None, false, None).unwrap().len(),
+            list_tool_calls(&db, "t1", &ToolCallQuery::default())
+                .unwrap()
+                .items
+                .len(),
             0
         );
     }
@@ -1157,7 +1410,9 @@ mod tests {
         // c3: 只有 start（崩了）
         record_tool_start(&db, &tool_rec("c3", "bash")).unwrap();
 
-        let got = list_tool_calls(&db, "t1", None, false, None).unwrap();
+        let got = list_tool_calls(&db, "t1", &ToolCallQuery::default())
+            .unwrap()
+            .items;
         let by = |id: &str| got.iter().find(|r| r.call_id == id).unwrap();
 
         assert_eq!(by("c1").ok, Some(true));
@@ -1188,15 +1443,22 @@ mod tests {
         // 模拟重放/重试：再来一次 start
         record_tool_start(&db, &tool_rec("c1", "read")).unwrap();
 
-        let got = list_tool_calls(&db, "t1", None, false, None).unwrap();
+        let got = list_tool_calls(&db, "t1", &ToolCallQuery::default())
+            .unwrap()
+            .items;
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].ok, Some(true), "既成事实不该被后来的 start 抹掉");
         assert_eq!(got[0].elapsed_ms, Some(9));
     }
 
-    /// only_failed 包括「没结果」（ok IS NULL），不只是 ok=0。
+    /// ⚠️⚠️ 三态**必须分开**：`failed` **不含** `ok IS NULL`。
+    ///
+    /// 旧的 `only_failed: bool` 是「`0` 或 `NULL` 一起捞」——
+    /// 那正是 §9.2 要废掉布尔谓词的原因：
+    /// 「跑了但错」和「不知道跑没跑」对审计意义**相反**，
+    /// 混一堆之后看审计的人分不清「工具坏了」还是「进程崩了」。
     #[test]
-    fn only_failed_includes_unknown() {
+    fn failed_filter_excludes_pending() {
         let db = fresh();
         record_tool_start(&db, &tool_rec("ok1", "read")).unwrap();
         record_tool_complete(
@@ -1230,14 +1492,34 @@ mod tests {
 
         record_tool_start(&db, &tool_rec("ghost", "bash")).unwrap();
 
-        let got = list_tool_calls(&db, "t1", None, true, None).unwrap();
-        let ids: Vec<&str> = got.iter().map(|r| r.call_id.as_str()).collect();
-        assert!(ids.contains(&"bad1"), "失败的要进来");
+        let ids_for = |f: OkFilter| -> Vec<String> {
+            list_tool_calls(
+                &db,
+                "t1",
+                &ToolCallQuery {
+                    ok: Some(f),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .items
+            .into_iter()
+            .map(|r| r.call_id)
+            .collect()
+        };
+
+        let failed = ids_for(OkFilter::Failed);
+        assert_eq!(failed, vec!["bad1"], "failed 只该有真失败的");
         assert!(
-            ids.contains(&"ghost"),
-            "没结果（崩溃）的也要进来 —— 审计角度那也是异常"
+            !failed.contains(&"ghost".to_string()),
+            "❌ 没结果的不算 failed —— 那是「不知道」，不是「失败」"
         );
-        assert!(!ids.contains(&"ok1"), "成功的不该进来");
+
+        let pending = ids_for(OkFilter::Pending);
+        assert_eq!(pending, vec!["ghost"], "pending 只该有没有结果的");
+
+        let succeeded = ids_for(OkFilter::Succeeded);
+        assert_eq!(succeeded, vec!["ok1"]);
     }
 
     /// 按工具名过滤。
@@ -1247,7 +1529,16 @@ mod tests {
         record_tool_start(&db, &tool_rec("c1", "read")).unwrap();
         record_tool_start(&db, &tool_rec("c2", "bash")).unwrap();
 
-        let got = list_tool_calls(&db, "t1", Some("read"), false, None).unwrap();
+        let got = list_tool_calls(
+            &db,
+            "t1",
+            &ToolCallQuery {
+                name: Some("read".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .items;
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].name, "read");
     }
@@ -1315,7 +1606,10 @@ mod tests {
         delete_agent_history(&db, "t1").unwrap();
 
         assert_eq!(
-            list_tool_calls(&db, "t1", None, false, None).unwrap().len(),
+            list_tool_calls(&db, "t1", &ToolCallQuery::default())
+                .unwrap()
+                .items
+                .len(),
             0,
             "工具流水必须跟着删 —— 它没有外键，不显式删就会变成永久孤儿"
         );
@@ -1330,15 +1624,24 @@ mod tests {
         record_tool_start(&db, &other).unwrap();
 
         assert_eq!(
-            list_tool_calls(&db, "t1", None, false, None).unwrap().len(),
+            list_tool_calls(&db, "t1", &ToolCallQuery::default())
+                .unwrap()
+                .items
+                .len(),
             1
         );
         assert_eq!(
-            list_tool_calls(&db, "t2", None, false, None).unwrap().len(),
+            list_tool_calls(&db, "t2", &ToolCallQuery::default())
+                .unwrap()
+                .items
+                .len(),
             1
         );
         assert_eq!(
-            list_tool_calls(&db, "t3", None, false, None).unwrap().len(),
+            list_tool_calls(&db, "t3", &ToolCallQuery::default())
+                .unwrap()
+                .items
+                .len(),
             0
         );
     }
@@ -1350,7 +1653,9 @@ mod tests {
         record_tool_start(&db, &tool_rec("c1", "read")).unwrap();
         record_tool_start(&db, &tool_rec("c2", "read")).unwrap();
 
-        let got = list_tool_calls(&db, "t1", None, false, None).unwrap();
+        let got = list_tool_calls(&db, "t1", &ToolCallQuery::default())
+            .unwrap()
+            .items;
         assert_eq!(got.len(), 2, "call_id 才是配对键，name 不是");
     }
 
@@ -1365,5 +1670,304 @@ mod tests {
         let db = fresh();
         assert_eq!(list_turns(&db, "", None, None).unwrap().len(), 0);
         assert_eq!(count_turns(&db, "").unwrap(), 0);
+    }
+
+    // ══════════════ 审计查询：docs/tool-design.md §9 的每条判据 ══════════════
+
+    /// 造 `n` 条流水。**故意让时间戳撞车**（真库里 28% 撞车），
+    /// 用来证明「cursor 靠 seq 不靠时间」。
+    fn seed_tools(db: &Db, agent: &str, n: usize) {
+        for i in 0..n {
+            let call_id = format!("c{i}");
+            let turn_id = format!("{agent}#{}", i / 3);
+            let mut r = tool_rec(&call_id, if i % 2 == 0 { "read" } else { "bash" });
+            r.agent_id = agent.into();
+            r.turn_id = turn_id.clone();
+            r.iter = (i % 3) as u32 + 1;
+            // ⚠️ 只有 5 个不同时间戳 ⇒ 大量撞车（真库同理）
+            r.started_at = format!("2026-10-27T12:00:{:02}Z", i % 5);
+            r.arguments = format!(r#"{{"path":"/tmp/f{i}.rs"}}"#);
+            record_tool_start(db, &r).unwrap();
+
+            // ⚠️ `record_tool_start` **硬编码** `ok = NULL`（start 时还没有结果），
+            //    所以要造出三态必须再补一条 complete。这本身就说明
+            //    「列不是一次写全的」—— 写对了。
+            match i % 3 {
+                0 => {
+                    record_tool_complete(
+                        db,
+                        &ToolCallOutcome {
+                            agent_id: agent,
+                            turn_id: &turn_id,
+                            call_id: &call_id,
+                            ok: true,
+                            elapsed_ms: 10,
+                            detail: "",
+                            result_size: 5,
+                        },
+                    )
+                    .unwrap();
+                }
+                1 => {
+                    record_tool_complete(
+                        db,
+                        &ToolCallOutcome {
+                            agent_id: agent,
+                            turn_id: &turn_id,
+                            call_id: &call_id,
+                            ok: false,
+                            elapsed_ms: 20,
+                            detail: "boom",
+                            result_size: 0,
+                        },
+                    )
+                    .unwrap();
+                }
+                // 2 ⇒ **不写 complete** ⇒ ok 保持 NULL（「不知道跑没跑」）
+                _ => {}
+            }
+        }
+    }
+
+    /// ⭐⭐⭐ **cursor 翻页不重复、不遗漏** —— 这是加 `seq` 的唯一理由。
+    ///
+    /// 反例（旧实现）：`ORDER BY started_at DESC, turn_id DESC, iter DESC`
+    /// 在这批数据上定不住一行（大量撞车），翻页会重复读。
+    #[test]
+    fn cursor_paging_has_no_duplicates_and_no_gaps() {
+        let db = fresh();
+        seed_tools(&db, "t1", 17);
+
+        let mut seen: Vec<i64> = vec![];
+        let mut cursor = None;
+        let mut rounds = 0;
+        loop {
+            rounds += 1;
+            assert!(rounds < 20, "翻页没收敛（死循环）");
+            let q = ToolCallQuery {
+                limit: Some(5),
+                cursor,
+                ..Default::default()
+            };
+            let page = list_tool_calls(&db, "t1", &q).unwrap();
+            seen.extend(page.items.iter().map(|i| i.seq));
+            match page.next_cursor {
+                Some(c) => cursor = Some(c),
+                None => break,
+            }
+        }
+
+        assert_eq!(
+            seen.len(),
+            17,
+            "17 条应当一条不多一条不少，实际 {}",
+            seen.len()
+        );
+        let mut uniq = seen.clone();
+        uniq.sort_unstable();
+        uniq.dedup();
+        assert_eq!(uniq.len(), 17, "❌ 翻页出现了重复行 —— cursor 没定住");
+        // 而且是**倒序**（最新在前）
+        assert!(seen.windows(2).all(|w| w[0] > w[1]), "应当严格倒序");
+    }
+
+    /// ⭐ `matched` / `scanned` 是两个数：只给一个就分不出
+    /// 「真的只有 3 条」和「筛条件太窄」。
+    #[test]
+    fn status_reports_both_matched_and_scanned() {
+        let db = fresh();
+        seed_tools(&db, "t1", 12);
+
+        let q = ToolCallQuery {
+            name: Some("read".into()),
+            ..Default::default()
+        };
+        let page = list_tool_calls(&db, "t1", &q).unwrap();
+        assert_eq!(page.status.matched, 6, "read 有 6 条");
+        assert_eq!(page.status.scanned, 12, "库里一共 12 条");
+    }
+
+    /// ⭐⭐ **三态筛选不许混**：`failed` 不能把 `ok IS NULL` 一起捞进来。
+    ///
+    /// 这正是 `only_failed: bool` 那个形状的病。
+    #[test]
+    fn ok_filter_keeps_three_states_apart() {
+        let db = fresh();
+        seed_tools(&db, "t1", 9); // 0/3/6 成功、1/4/7 失败、2/5/8 没结果
+
+        let count = |f: OkFilter| {
+            list_tool_calls(
+                &db,
+                "t1",
+                &ToolCallQuery {
+                    ok: Some(f),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .status
+            .matched
+        };
+
+        assert_eq!(count(OkFilter::Succeeded), 3);
+        assert_eq!(count(OkFilter::Failed), 3);
+        assert_eq!(count(OkFilter::Pending), 3);
+
+        // ⚠️ 加起来必须等于总数 —— 没有一条被两边同时算、也没有漏网
+        assert_eq!(
+            count(OkFilter::Succeeded) + count(OkFilter::Failed) + count(OkFilter::Pending),
+            9
+        );
+    }
+
+    /// 关键字是**子串**匹配，且三列都搜。
+    #[test]
+    fn keyword_searches_name_arguments_and_detail() {
+        let db = fresh();
+        let mut r = tool_rec("c1", "read");
+        r.arguments = r#"{"path":"/tmp/needle.rs"}"#.into();
+        record_tool_start(&db, &r).unwrap();
+        let mut r2 = tool_rec("c2", "bash");
+        r2.arguments = "{}".into();
+        record_tool_start(&db, &r2).unwrap();
+        // ⚠️ `detail` 只在 complete 时写（start 硬编码不写）⇒ 必须补一条
+        record_tool_complete(
+            &db,
+            &ToolCallOutcome {
+                agent_id: "t1",
+                turn_id: "t1#1",
+                call_id: "c2",
+                ok: false,
+                elapsed_ms: 1,
+                detail: "timed out on needle",
+                result_size: 0,
+            },
+        )
+        .unwrap();
+
+        let hit = |kw: &str| {
+            list_tool_calls(
+                &db,
+                "t1",
+                &ToolCallQuery {
+                    q: Some(kw.into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .status
+            .matched
+        };
+
+        assert_eq!(hit("needle"), 2, "arguments 和 detail 都该被搜到");
+        assert_eq!(hit("read"), 1, "name 也该被搜到");
+        assert_eq!(hit("完全不存在的词"), 0);
+    }
+
+    /// 时间范围是**闭区间**。
+    #[test]
+    fn time_range_is_inclusive() {
+        let db = fresh();
+        let mut a = tool_rec("c1", "read");
+        a.started_at = "2026-10-27T10:00:00Z".into();
+        record_tool_start(&db, &a).unwrap();
+        let mut b = tool_rec("c2", "read");
+        b.started_at = "2026-10-27T12:00:00Z".into();
+        record_tool_start(&db, &b).unwrap();
+
+        let page = list_tool_calls(
+            &db,
+            "t1",
+            &ToolCallQuery {
+                from: Some("2026-10-27T10:00:00Z".into()),
+                to: Some("2026-10-27T12:00:00Z".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(page.status.matched, 2, "两端都算（闭区间）");
+    }
+
+    /// ⭐ `limit` 超上限要 **clamp 且如实报**（§9.4：不静默夹）。
+    #[test]
+    fn oversized_limit_is_clamped_and_reported() {
+        let db = fresh();
+        seed_tools(&db, "t1", 5);
+
+        let page = list_tool_calls(
+            &db,
+            "t1",
+            &ToolCallQuery {
+                limit: Some(9999),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        assert_eq!(page.status.limit_requested, Some(9999));
+        assert_eq!(page.status.limit_applied, AUDIT_MAX_PAGE_SIZE);
+        assert!(
+            page.status.limit_clamped(),
+            "被夹了就必须能被调用方看出来 —— 不许静默"
+        );
+    }
+
+    /// ⭐⭐ **只看自己**：A 读不到 B 的流水。
+    #[test]
+    fn agents_cannot_see_each_other() {
+        let db = fresh();
+        seed_tools(&db, "alice", 3);
+        seed_tools(&db, "bob", 4);
+
+        let a = list_tool_calls(&db, "alice", &ToolCallQuery::default()).unwrap();
+        assert_eq!(a.status.scanned, 3, "alice 只有自己的 3 条");
+
+        // 拿 alice 的名义去读 bob 的 seq ⇒ 读不到
+        let b_first = list_tool_calls(&db, "bob", &ToolCallQuery::default())
+            .unwrap()
+            .items[0]
+            .seq;
+        assert!(
+            get_tool_call(&db, "alice", b_first).unwrap().is_none(),
+            "❌ 越权读到了别人的工具流水"
+        );
+    }
+
+    /// 列表给**摘要 + 原始大小**，详情给**全文** —— 两级，不是截断。
+    #[test]
+    fn list_gives_preview_detail_gives_everything() {
+        let db = fresh();
+        let big = "x".repeat(ARGS_PREVIEW_BYTES * 3);
+        let mut r = tool_rec("c1", "write");
+        r.arguments = big.clone();
+        r.started_at = "2026-10-27T12:00:00Z".into();
+        record_tool_start(&db, &r).unwrap();
+
+        let brief = &list_tool_calls(&db, "t1", &ToolCallQuery::default())
+            .unwrap()
+            .items[0];
+
+        assert!(brief.args_preview.len() < big.len(), "列表是摘要，不是全文");
+        assert!(brief.args_preview.ends_with('…'), "截了就要明说");
+        assert_eq!(brief.args_size, big.len(), "原始大小要如实给");
+
+        // ⭐ 详情一个字都不少
+        let full = get_tool_call(&db, "t1", brief.seq).unwrap().unwrap();
+        assert_eq!(full.arguments, big, "详情必须是全文");
+    }
+
+    /// 中文参数**不能按字节硬切**（3 字节/字，切断会 panic）。
+    #[test]
+    fn preview_does_not_split_utf8() {
+        let db = fresh();
+        let mut r = tool_rec("c1", "write");
+        r.arguments = "中文".repeat(ARGS_PREVIEW_BYTES); // 远超上限
+        r.started_at = "2026-10-27T12:00:00Z".into();
+        record_tool_start(&db, &r).unwrap();
+
+        let page = list_tool_calls(&db, "t1", &ToolCallQuery::default()).unwrap();
+        let p = &page.items[0].args_preview;
+        assert!(p.ends_with('…'));
+        assert!(p.chars().count() > 1, "不该切成空串");
     }
 }

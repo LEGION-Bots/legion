@@ -12,6 +12,7 @@ use std::sync::Arc;
 use ides_core::{AssistantReply, FakeLlm, Input, ToolCall};
 use legion_core::chat_log;
 use legion_core::db::Db;
+use legion_core::domain::chat::ToolCallQuery;
 
 use legion_ides::tool_audit::ToolAuditSink;
 use legion_ides::{assemble_agent, memory_db_path, open_memory, ChatLogTarget};
@@ -118,11 +119,11 @@ async fn a_real_tool_call_lands_in_audit_table() {
     // 换句话说：**这不是抖动，是测试自己的竞态**。
     wait_until(
         || {
-            let calls = chat_log::list_tool_calls(&db, "t1", None, false, None).unwrap();
+            let page = chat_log::list_tool_calls(&db, "t1", &ToolCallQuery::default()).unwrap();
             // ① 审计行有了（ToolStart）
-            calls.len() == 1
+            page.items.len() == 1
                 // ② 结果也回了（ToolComplete）
-                && calls[0].ok.is_some()
+                && page.items[0].ok.is_some()
                 // ③ 整轮落进聊天记录了（TurnEnd）—— 断言 ③ 依赖这个
                 && chat_log::count_turns(&db, "t1").unwrap() == 1
         },
@@ -131,19 +132,24 @@ async fn a_real_tool_call_lands_in_audit_table() {
     .await;
 
     // ── 断言 ①：审计表里有一条 read ──
-    let calls = chat_log::list_tool_calls(&db, "t1", None, false, None).unwrap();
+    let page = chat_log::list_tool_calls(&db, "t1", &ToolCallQuery::default()).unwrap();
     assert_eq!(
-        calls.len(),
+        page.items.len(),
         1,
         "应当有 1 条工具调用记录（实际 {}）",
-        calls.len()
+        page.items.len()
     );
 
-    let c = &calls[0];
+    let c = &page.items[0];
     assert_eq!(c.name, "read");
     assert_eq!(c.call_id, "call_read_1");
+    // ⚠️ 全文走**详情**取（列表只给摘要，见 docs/tool-design.md §9.5）——
+    //    「参数必须原文照存」这条判据验的是**详情里的那个字段**。
+    let full = chat_log::get_tool_call(&db, "t1", c.seq)
+        .unwrap()
+        .expect("这一行该在");
     assert_eq!(
-        c.arguments, r#"{"path":"hello.txt"}"#,
+        full.arguments, r#"{"path":"hello.txt"}"#,
         "参数必须原文照存（不解析、不美化）"
     );
     assert_eq!(c.iter, 1, "第一次迭代");
@@ -226,17 +232,17 @@ async fn ok_is_technical_success_not_business_success() {
     // 因为下面断言了 `calls.len() == 1`，条件要和它对齐（见 wait_until 的注释）。
     wait_until(
         || {
-            let calls = chat_log::list_tool_calls(&db, "t1", None, false, None).unwrap();
-            calls.len() == 1 && calls[0].ok.is_some()
+            let page = chat_log::list_tool_calls(&db, "t1", &ToolCallQuery::default()).unwrap();
+            page.items.len() == 1 && page.items[0].ok.is_some()
         },
         "审计表有 1 条 read，且 ok 已落定（不是 NULL）",
     )
     .await;
 
-    let calls = chat_log::list_tool_calls(&db, "t1", None, false, None).unwrap();
-    assert_eq!(calls.len(), 1);
+    let page = chat_log::list_tool_calls(&db, "t1", &ToolCallQuery::default()).unwrap();
+    assert_eq!(page.items.len(), 1);
     assert_eq!(
-        calls[0].ok,
+        page.items[0].ok,
         Some(true),
         "⚠️ 上游 `ok` = 技术成功（工具没崩），**不是业务成功**。\n\
          `read` 读不到文件时返回的是错误信封 `Ok(...)` ⇒ ok = true。\n\
@@ -245,7 +251,7 @@ async fn ok_is_technical_success_not_business_success() {
     );
     // ⚠️ 而「业务上失败」确实发生了 —— 结果里是**错误信封文本**（不是文件内容）。
     //    这正是「不能只看 ok」的证据：ok=true + 有结果 + 结果其实是错误。
-    let size = calls[0].result_size.unwrap_or(0);
+    let size = page.items[0].result_size.unwrap_or(0);
     assert!(
         size > 0,
         "错误信封也是有内容的（实测 219 字节），所以 result_size > 0\n\
@@ -299,8 +305,9 @@ async fn without_target_audit_table_stays_empty() {
     rt.shutdown().await;
 
     assert_eq!(
-        chat_log::list_tool_calls(&db, "t1", None, false, None)
+        chat_log::list_tool_calls(&db, "t1", &ToolCallQuery::default())
             .unwrap()
+            .items
             .len(),
         0,
         "没给 ChatLogTarget 就不该写审计"

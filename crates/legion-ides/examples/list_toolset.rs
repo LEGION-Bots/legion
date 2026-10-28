@@ -13,7 +13,7 @@ fn main() {
     let home = std::env::temp_dir().join("legion-toolset-probe");
     std::fs::create_dir_all(&home).expect("建临时家");
 
-    let set = legion_ides::tools::legion_toolset(legion_ides::fs_tools::FsScope::new(&home));
+    let set = legion_ides::tools::legion_toolset(legion_ides::scope::LegionScope::bare(&home));
 
     let specs = set.specs();
     println!("ExecuTorSet 里装了 {} 条工具：", specs.len());

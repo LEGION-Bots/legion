@@ -35,8 +35,6 @@ use async_trait::async_trait;
 use ides_core::tool::{Tool, ToolSpec};
 use legion_core::PlatformToolset;
 
-use crate::fs_tools::FsScope;
-
 /// 主题模式。取值必须和 `PlatformToolset` 里 `legion_theme` 的 enum 一致。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThemeMode {
@@ -167,12 +165,17 @@ impl Tool for LegionThemeTool {
 ///
 /// ⚠️ 加新工具 = 这里多 `add` 一条 + `PlatformToolset` 里多一条声明。
 /// **声明不许在这里抄第二份**（`platform_spec` 会去平台集里取）。
-pub fn legion_toolset(scope: FsScope) -> ides_core::tool::ToolSet {
+pub fn legion_toolset(scope: crate::scope::LegionScope) -> ides_core::tool::ToolSet {
     let set = ides_core::tool::ToolSet::new();
     set.add(Arc::new(LegionThemeTool::new()));
     // 三个绑了 scope 的文件系统工具
-    for tool in crate::fs_tools::scoped_tools(scope) {
+    for tool in crate::fs_tools::scoped_tools(scope.fs()) {
         set.add(tool);
     }
+    // 审计：**只看自己**（agent_id 在构造时绑死）
+    set.add(Arc::new(crate::audit_tool::LegionAuditTool::new(&scope)));
+    set.add(Arc::new(crate::audit_tool::LegionAuditDetailTool::new(
+        &scope,
+    )));
     set
 }

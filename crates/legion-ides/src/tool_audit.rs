@@ -187,6 +187,7 @@ impl EventSink for ToolAuditSink {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use legion_core::domain::chat::ToolCallQuery;
     use std::sync::Mutex;
 
     /// 收集所有转发过来的事件 —— 用来验证「装饰器没吞事件」。
@@ -253,23 +254,31 @@ mod tests {
         sink.emit(tool_start(7, "c1", "read", r#"{"path":"a.rs"}"#));
 
         // start 之后：已有记录，ok = None
-        let after_start = chat_log::list_tool_calls(&db, "t1", None, false, None).unwrap();
-        assert_eq!(after_start.len(), 1);
-        assert_eq!(after_start[0].ok, None, "还没结果 ⇒ NULL");
+        let after_start = chat_log::list_tool_calls(&db, "t1", &ToolCallQuery::default()).unwrap();
+        assert_eq!(after_start.items.len(), 1);
+        assert_eq!(after_start.items[0].ok, None, "还没结果 ⇒ NULL");
         assert_eq!(
-            after_start[0].turn_id, "t1#run1#7",
+            after_start.items[0].turn_id, "t1#run1#7",
             "turn_key 拼法要跟 chat_log_hook 一致（含 run_id）"
         );
-        assert_eq!(after_start[0].arguments, r#"{"path":"a.rs"}"#);
+        // ⚠️ 全文要**走详情**去取（列表只给 args_preview，见 docs/tool-design.md §9.5）
+        let full = chat_log::get_tool_call(&db, "t1", after_start.items[0].seq)
+            .unwrap()
+            .expect("这一行该在");
+        assert_eq!(full.arguments, r#"{"path":"a.rs"}"#);
 
         sink.emit(tool_complete(7, "c1", true, 42, "文件内容"));
 
-        let after_done = chat_log::list_tool_calls(&db, "t1", None, false, None).unwrap();
-        assert_eq!(after_done.len(), 1, "还是同一行（UPDATE 不是 INSERT）");
-        assert_eq!(after_done[0].ok, Some(true));
-        assert_eq!(after_done[0].elapsed_ms, Some(42));
+        let after_done = chat_log::list_tool_calls(&db, "t1", &ToolCallQuery::default()).unwrap();
+        assert_eq!(
+            after_done.items.len(),
+            1,
+            "还是同一行（UPDATE 不是 INSERT）"
+        );
+        assert_eq!(after_done.items[0].ok, Some(true));
+        assert_eq!(after_done.items[0].elapsed_ms, Some(42));
         // `文件内容` 是 4 个汉字 = 12 字节
-        assert_eq!(after_done[0].result_size, Some(12));
+        assert_eq!(after_done.items[0].result_size, Some(12));
     }
 
     /// ⚠️ 只发 ToolComplete（没 start）⇒ 留下 warn，但**不新增行**、不 panic。
@@ -282,8 +291,9 @@ mod tests {
         sink.emit(tool_complete(1, "ghost", true, 1, "x"));
 
         assert_eq!(
-            chat_log::list_tool_calls(&db, "t1", None, false, None)
+            chat_log::list_tool_calls(&db, "t1", &ToolCallQuery::default())
                 .unwrap()
+                .items
                 .len(),
             0,
             "没有 start 就不该凭空造一行（arguments 也不知道）"
@@ -317,7 +327,7 @@ mod tests {
         sink.emit(tool_start(1, "c1", "read", "{}"));
         sink.emit(tool_start(2, "c1", "read", "{}"));
 
-        let got = chat_log::list_tool_calls(&db, "t1", None, false, None).unwrap();
-        assert_eq!(got.len(), 2);
+        let got = chat_log::list_tool_calls(&db, "t1", &ToolCallQuery::default()).unwrap();
+        assert_eq!(got.items.len(), 2);
     }
 }

@@ -178,9 +178,17 @@ pub fn assemble_streaming(
             // ⭐ 平台工具集（2026-10-26）：让 agent 真能调工具。
             //    ⚠️ 之前 `with_tools` 全仓 0 命中 ⇒ `ToolCall`/`ToolResult` 事件
             //    从来不发 ⇒ 时间线的工具块、多 iter 的圆点**一直没在真数据上验过**。
-            .with_tools(crate::tools::legion_toolset(crate::fs_tools::FsScope::new(
-                workspace.clone(),
-            ))),
+            // ⭐ scope 一个结构体装下「这个 agent 的域信息」：
+            //    家（read/write/bash）+ 审计库（写进去的那份，读也读它）。
+            //    ⚠️ 审计的 db/agent_id 必须和 `ChatLogTarget` **同一个** ——
+            //       否则写进去的读不出来。
+            .with_tools(crate::tools::legion_toolset(
+                crate::scope::LegionScope::bare(workspace.clone()).audit(
+                    chat_log
+                        .as_ref()
+                        .map(|t| crate::scope::AuditTarget::new(t.db.clone(), t.agent_id.clone())),
+                ),
+            )),
         chat_log,
     );
     Assembled {
@@ -274,9 +282,17 @@ pub fn assemble_agent(
             // ⚠️ 两条装配路径都要装 —— 只装一条会让「用哪条路径建的 agent」
             //    悄悄决定它有没有工具（`tests/assembly.rs` 的哨兵测试守这个类问题）。
             //    ⚠️ 聊天记录 hook 同理：两条路径都走 `install_chat_log`。
-            .with_tools(crate::tools::legion_toolset(crate::fs_tools::FsScope::new(
-                workspace.clone(),
-            ))),
+            // ⭐ scope 一个结构体装下「这个 agent 的域信息」：
+            //    家（read/write/bash）+ 审计库（写进去的那份，读也读它）。
+            //    ⚠️ 审计的 db/agent_id 必须和 `ChatLogTarget` **同一个** ——
+            //       否则写进去的读不出来。
+            .with_tools(crate::tools::legion_toolset(
+                crate::scope::LegionScope::bare(workspace.clone()).audit(
+                    chat_log
+                        .as_ref()
+                        .map(|t| crate::scope::AuditTarget::new(t.db.clone(), t.agent_id.clone())),
+                ),
+            )),
         chat_log,
     );
     Assembled {

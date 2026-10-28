@@ -299,6 +299,10 @@ pub struct ChatTurnBrief {
 /// 还要看 `result_size` 和结果内容（或者给工具加结构化错误码）。
 /// 这条判据写在这里，是为了避免下一个看这张表的人被 `ok=true` 骗过去。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+// ⚠️ camelCase —— 和 `legion_audit` 的其它返回（`argsPreview` / `nextCursor`）保持一致。
+//    混用 snake/camel 是**真实的坑**：第一版 `next_cursor` 手动写成 `nextCursor`，
+//    而 `status.has_more` 还是 serde 默认的 snake_case ⇒ 同一个 JSON 里两种风格。
+#[serde(rename_all = "camelCase")]
 pub struct ToolCallRecord {
     pub agent_id: String,
     pub turn_id: String,
@@ -318,6 +322,127 @@ pub struct ToolCallRecord {
     pub result_size: Option<i64>,
     /// sink 落盘时补记 —— 事件本身没有时间戳
     pub started_at: String,
+}
+
+// ─────────────── 工具审计：查询形状（docs/tool-design.md §9）───────────────
+
+/// 「结果如何」的三态筛选。
+///
+/// ⚠️⚠️ **不是布尔**（§9.2：不许布尔谓词）。理由：`ok` 本来就是三态，
+/// `only_failed: true` 会把「失败（`0`）」和「没结果（`NULL`）」混成一堆，
+/// 而这两者对审计的意义**完全相反** —— 一个是「跑了但错」，一个是「不知道跑没跑」。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OkFilter {
+    /// `ok = 1` 跑了且成功
+    Succeeded,
+    /// `ok = 0` 跑了但失败
+    Failed,
+    /// `ok IS NULL` 请求了**没收到结果**（崩了 / 被中断 / 还在跑）
+    Pending,
+}
+
+impl OkFilter {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "succeeded" => Some(Self::Succeeded),
+            "failed" => Some(Self::Failed),
+            "pending" => Some(Self::Pending),
+            _ => None,
+        }
+    }
+}
+
+/// 列表查询参数 —— 严格照 `docs/tool-design.md` §9.2 的四个固定维度。
+///
+/// | 维度 | 字段 |
+/// |---|---|
+/// | ① 关键字 | [`Self::q`]（搜 `name` / `arguments` / `detail`，**子串匹配不是语义搜索**） |
+/// | ② 时间范围 | [`Self::from`] / [`Self::to`]（ISO 8601，**闭区间**，字符串比较） |
+/// | ③ 切片 | [`Self::limit`] / [`Self::cursor`] |
+/// | ④ 资源枚举 | [`Self::name`] / [`Self::ok`] |
+#[derive(Debug, Clone, Default)]
+pub struct ToolCallQuery {
+    /// 只看某个工具（精确匹配）
+    pub name: Option<String>,
+    /// 三态筛选
+    pub ok: Option<OkFilter>,
+    /// 关键字：**子串**匹配 `name` / `arguments` / `detail`。
+    /// ⚠️ 不是语义搜索 —— 搜「文件」找不到「path」，搜近义词找不到。
+    pub q: Option<String>,
+    /// 时间下界（含），ISO 8601，如 `2026-10-27T00:00:00Z`
+    pub from: Option<String>,
+    /// 时间上界（含）
+    pub to: Option<String>,
+    /// 要几条（超上限会被 clamp，`status` 里会如实报）
+    pub limit: Option<usize>,
+    /// 游标：上一页最后一条的 `seq`。**不是 offset** —— 流水一直在新增，
+    /// offset 会在翻页期间整体漂移，导致重复读/漏读且不报错。
+    pub cursor: Option<i64>,
+}
+
+/// 列表里的一条 —— **瘦**：够你认出「是这一条」，够点进详情。
+///
+/// ⚠️ `arguments` 的全文**不在这里**（那是详情的活）。这里只给摘要 + 大小，
+/// 且**明确标出「这是摘要」** —— 不静默截断（§9.5）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolCallBrief {
+    /// 游标锚点（单调递增，拿它当下一页的 `cursor`）
+    pub seq: i64,
+    pub turn_id: String,
+    pub call_id: String,
+    pub iter: u32,
+    pub name: String,
+    pub ok: Option<bool>,
+    /// 短原因（超时 / 被中断 / 未知工具）
+    pub detail: Option<String>,
+    pub elapsed_ms: Option<i64>,
+    pub result_size: Option<i64>,
+    pub started_at: String,
+    /// ⚠️ **摘要**（前若干字符），全文用 `get_tool_call` 按 id 查
+    pub args_preview: String,
+    /// `arguments` 的**原始字节数** —— 让你知道摘要丢了多少
+    pub args_size: usize,
+}
+
+/// 列表的态势（§9.6：三个数，`scanned` 是关键）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditStatus {
+    /// 命中条件的一共多少条（**不是**本页条数）
+    pub matched: i64,
+    /// 这个 agent 一共有多少条（不带任何筛选）
+    ///
+    /// ⭐ 只给 `matched` 的话，agent 分不出「真的只有 12 条」还是
+    /// 「筛条件太窄了」—— 那是「她不知道她不知道」那个病。
+    pub scanned: i64,
+    /// 本页几条
+    pub returned: usize,
+    /// 后面还有没有
+    pub has_more: bool,
+    /// 你请求的 limit（`None` = 你没指定）
+    pub limit_requested: Option<usize>,
+    /// 实际生效的 limit
+    pub limit_applied: usize,
+}
+
+impl AuditStatus {
+    /// limit 被 clamp 了吗？（被夹了必须在 description/返回里说清，不许静默）
+    pub fn limit_clamped(&self) -> bool {
+        self.limit_requested
+            .is_some_and(|n| n != self.limit_applied)
+    }
+}
+
+/// 一页结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolCallPage {
+    pub items: Vec<ToolCallBrief>,
+    pub status: AuditStatus,
+    /// 下一页的游标（`has_more == false` 时是 `None`）
+    pub next_cursor: Option<i64>,
 }
 
 #[cfg(test)]
