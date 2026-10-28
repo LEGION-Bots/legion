@@ -662,6 +662,7 @@
     <tr><td>消息搜索可以补后端</td><td>搜索框<b>启用</b>了；后端要补 <code>q/from/to</code></td></tr>
     <tr><td>datetime 组件，只选一天，没消息置灰</td><td>做了日历 popover，无记录的日子不可点</td></tr>
     <tr><td>搜索框上边距太挤</td><td><code>.filters</code> 加 <code>padding-top: 12px</code></td></tr>
+    <tr><td>结论段全给，HTML 自己截断</td><td>⭐ 后端给<b>结论段全文</b>，前端 <code>text-overflow: ellipsis</code></td></tr>
   </table>
   <p>另外：<b>所有图标换成 inline SVG</b>，没有 emoji。</p>
 
@@ -674,14 +675,45 @@
   </table>
   <p>两个分工不同，不是二选一。浏览记录时你通常先记得<b>自己问了什么</b>（问题是你想的）。</p>
 
+  <h3>⭐⭐ 判据：截断在哪一层做</h3>
+  <div class="note-tip">
+    <b>存全文 → 传全文 → 让 CSS 截。</b>不在 Rust 里截字。
+  </div>
+  <table>
+    <tr><th>做法</th><th>问题</th></tr>
+    <tr><td>存的时候截</td><td>❌ 数据丢了，永远拿不回来</td></tr>
+    <tr><td>读的时候在 Rust 截 50 字</td><td>⚠️ <b>现在就是这么干的</b>（<code>truncate_chars</code>）。
+        窗口宽的时候能显示 60 字，那 10 个字白丢了</td></tr>
+    <tr><td><b>传全文，CSS 截</b></td><td>✅ 随窗口宽度自适应；拉宽窗口自动多显示</td></tr>
+  </table>
+
+  <p>实测（137 字的结论段，520px 宽的一行）：</p>
+  <ul>
+    <li>DOM 里文本长度 = <b>137 字</b>（完整）</li>
+    <li>渲染宽度 520px，内容宽度 <b>1098px</b> ⇒ 浏览器画省略号</li>
+    <li>⭐ <b>复制出来是全文</b> —— 不是截断后的。这是 CSS 截断的额外好处</li>
+  </ul>
+
   <div class="note-warn">
-    <b>⚠️ 但「取前 200 字」有个坑。</b><br><br>
-    agent 回复<b>开头通常是清嗓子</b>：「好的，我来看看…」「接下来我…」。
-    取前 200 字，大概率全是铺垫，信息密度最低的地方。
+    <b>⚠️ 但「显示截断」和「防呆上限」是两件事，别混。</b><br><br>
+    显示截断：CSS 做，随窗口自适应 —— <b>这是上面说的</b>。<br>
+    防呆上限：防止某条消息 10MB 把 IPC 塞爆 —— <b>这个还得有</b>，
+    但阈值要宽（比如 4000 字符），而且超了要<b>标记出来</b>（<code>truncated: true</code>），
+    不能静默。
     <br><br>
-    更好的取法是「<b>结论段</b>」（最后一段），但那个要 LLM 参与，不能靠字符串截。
-    ⇒ 这一版先用<b>开头 200 字</b>，但<b>行内只显示一行</b>（约 50–60 字），
-    实测不好用的话再调（换末尾 / 找第一个非客套句）。
+    ⇒ 判据：<b>为了显示好看而截 = CSS；为了防止炸掉而截 = Rust + 标记。</b>
+  </div>
+
+  <h3>结论段怎么取</h3>
+  <p>最后一条 <code>assistant</code> 消息，按 <code>\n\n</code> 切段，取<b>最后一个非空段</b>。</p>
+  <div class="note-warn">
+    <b>⚠️ 这个规则会失准：</b>如果 agent 最后一句是「还有什么需要吗？」这种收尾客套，
+    那「最后一段」就不是结论。
+    <br><br>
+    但这是<b>内容质量</b>问题，不是架构问题 —— 先按规则取，实测不好再调
+    （比如「取最后一个长度 &gt; 40 字的段」）。
+    <br>
+    <b>宁可规则简单、能解释，也不要一上来就上 LLM。</b>
   </div>
 
   <div class="note-warn">
@@ -710,8 +742,10 @@
   <ol>
     <li><code>list_turns</code> 加 <code>q</code> / <code>from</code> / <code>to</code>
         （照 <code>ToolCallQuery</code> 的形状）</li>
-    <li><code>ChatTurnBrief</code> 加 <code>lastReplyPreview</code>
-        （最后一条 assistant 消息，截 200 字）</li>
+    <li>⭐ <code>ChatTurnBrief</code> 加 <code>lastReply</code> ——
+        <b>结论段全文</b>（不是「前 200 字」，也不在 Rust 里截）</li>
+    <li>顺手把 <code>preview</code> 的 <code>truncate_chars(…, 50)</code> 去掉 ——
+        那是同一类反例（读的时候截）</li>
     <li>新增按天聚合：某月哪些天有记录</li>
   </ol>
 
@@ -726,7 +760,7 @@
 
   <h3>待拍</h3>
   <ul>
-    <li>agent 回复摘要：先试「开头 200 字」，还是直接做成「结论段」</li>
+    <li>结论段的取法：先按「最后一段」试，还是直接上「最后一个 &gt; 40 字的段」</li>
     <li>聊天记录要不要加详情抽屉（<code>agentGetTurn</code> 存在，但算加难度）</li>
     <li>日期默认选「今天」还是「最近有记录的那天」</li>
   </ul>
@@ -749,10 +783,10 @@ const TOOLS = [
 
 // ⭐ 两行：ask = 你的问题（索引），reply = agent 回复摘要（预览）
 const MSGS = [
-  { seq: 12, day: "2026-10-28", time: "10:14:02", ask: "跑一下 workspace 测试", reply: "跑完了，26 组测试全部通过，cargo test exit 0，没有失败。", msgCount: 7, endReason: null },
-  { seq: 11, day: "2026-10-28", time: "10:01:40", ask: "看一下那个不存在的文件", reply: "读不到，返回 not_found。这正好能说明 ok=true 只代表工具跑起来了，不代表业务成功。", msgCount: 5, endReason: null },
+  { seq: 12, day: "2026-10-28", time: "10:14:02", ask: "跑一下 workspace 测试", reply: "跑完了。26 组测试全部通过，exit 0，没有失败。另外顺手确认了一件事：cargo metadata 里 ides-core 和 ides-llm-chat 各只有一份，都指向 ides-core-475d656cdc86738e/aab32bc，没拉出第二份重复依赖。", msgCount: 7, endReason: null },
+  { seq: 11, day: "2026-10-28", time: "10:01:40", ask: "看一下那个不存在的文件", reply: "读不到，工具返回 not_found。这正好是个好例子：ok=true 只代表工具跑起来了（没崩），不代表你要的事成了。所以审计里别拿 ok 筛业务失败，得看返回内容。", msgCount: 5, endReason: null },
   { seq: 10, day: "2026-10-28", time: "09:57:12", ask: "写个探针验一下", reply: "写好了，放在 /tmp/v3_probe.rs，跑了一遍确认 seq 是 1..54 连续唯一。", msgCount: 4, endReason: null },
-  { seq: 9,  day: "2026-10-27", time: "22:04:31", ask: "clippy 过了吗", reply: "过了，0 warning。顺便把那个多余的 n += 1 删了，改成每次从 binds.len() 现算。", msgCount: 9, endReason: null },
+  { seq: 9,  day: "2026-10-27", time: "22:04:31", ask: "clippy 过了吗", reply: "过了，0 warning。顺手改了一处：build_filter 里手写的 n 计数器删了，改成每次从 binds.len() 现算 —— 那是「忘加一次就静默错位」的形状，结构上不该靠记得。", msgCount: 9, endReason: null },
   { seq: 8,  day: "2026-10-27", time: "21:58:07", ask: "改一下那个迁移", reply: "好了，V3 迁移在副本上验过：54 行一条不差，seq 连续，约束还在。", msgCount: 6, endReason: "max_iterations" },
   { seq: 7,  day: "2026-10-27", time: "21:30:55", ask: "帮我看看 seq 那个表", reply: "看了，旧排序定不住行——54 条只有 39 个不同时间戳，翻页必重复。得加 seq。", msgCount: 11, endReason: null },
 ];
