@@ -36,14 +36,27 @@ fn chat_db() -> Arc<Db> {
     db
 }
 
-/// 走到 `count` 稳定（或超时）。
-async fn wait_until<F: Fn() -> usize>(f: F, want: usize) {
+/// 走到条件成立；**超时必须 panic**。
+///
+/// ⚠️⚠️ 上一版是「超时静默返回」，等于把真正的根因藏起来：
+/// 断言会报「应当有 1 条，实际 0 条」，而真相是**根本没等到**
+/// （链路断了 / 事件没发 / hook 没装）。报错指向症状，不指向根因。
+///
+/// ⇒ 判据：**等待函数的超时必须自己叫**，带着「等的是什么」一起叫。
+///
+/// ⚠️⚠️ 另一个坑（这条才是 CI 红的原因）：**条件必须覆盖所有断言的前置**。
+/// 见下面 `a_real_tool_call_lands_in_audit_table` 的注释 ——
+/// 只等「审计表有条记录」，是等不到「聊天记录落了一轮」的（两件事不同时机落库）。
+async fn wait_until<F: Fn() -> bool>(f: F, what: &str) {
     for _ in 0..200 {
-        if f() >= want {
+        if f() {
             return;
         }
         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     }
+    panic!(
+        "等了 5 秒仍未成立：{what}\n（这不是超时抖动，是链路断了 —— 往上查事件/hook 有没有接上）"
+    );
 }
 
 /// ⭐⭐ 真跑一轮工具调用，验审计表。
@@ -90,13 +103,30 @@ async fn a_real_tool_call_lands_in_audit_table() {
     let rt = legion_ides::spawn_runtime(&assembled);
     rt.submit(Input::user("读一下 hello.txt"));
 
+    // ⚠️⚠️ 等的东西必须**覆盖下面每一条断言的前置**，不能只等其中一件。
+    //
+    // 这里踩过一个真坑（CI 上红，本地绿）：
+    //   - `record_tool_start` 在 **ToolStart** 就落一行（ok = NULL）
+    //   - `append_turn` 要等 **TurnEnd**（整轮结束）才落 `chat_turn`
+    //   - 两者**不同时机**落库，ToolStart 严格更早
+    // ⇒ 只等「审计表有 1 条」，返回时 turn 很可能还没落
+    //   ⇒ 断言 ③ `count_turns == 1` 立刻红（left: 0）
+    //
+    // 本地大多绿、CI 红，是因为「wait 第一次检查时审计落库了没」这个先后
+    // 在两边不同：本地第一次检查通常**早于** ToolStart ⇒ 要 sleep 一轮，
+    // 25ms 后 turn 也好了；CI 上第一次检查撞在 ToolStart 之后 ⇒ 立刻返回 ⇒ 红。
+    // 换句话说：**这不是抖动，是测试自己的竞态**。
     wait_until(
         || {
-            chat_log::list_tool_calls(&db, "t1", None, false, None)
-                .unwrap()
-                .len()
+            let calls = chat_log::list_tool_calls(&db, "t1", None, false, None).unwrap();
+            // ① 审计行有了（ToolStart）
+            calls.len() == 1
+                // ② 结果也回了（ToolComplete）
+                && calls[0].ok.is_some()
+                // ③ 整轮落进聊天记录了（TurnEnd）—— 断言 ③ 依赖这个
+                && chat_log::count_turns(&db, "t1").unwrap() == 1
         },
-        1,
+        "审计表有 1 条带结果的 read，且同一轮已落进聊天记录",
     )
     .await;
 
@@ -192,14 +222,16 @@ async fn ok_is_technical_success_not_business_success() {
     let rt = legion_ides::spawn_runtime(&assembled);
     rt.submit(Input::user("读一下 does-not-exist.txt"));
 
-    // 等 ok 落定（不是 NULL 就算到）
-    for _ in 0..200 {
-        let calls = chat_log::list_tool_calls(&db, "t1", None, false, None).unwrap();
-        if calls.first().map(|c| c.ok.is_some()).unwrap_or(false) {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-    }
+    // 等 ok 落定（不是 NULL 就算到）；同样要求「只有 1 条」——
+    // 因为下面断言了 `calls.len() == 1`，条件要和它对齐（见 wait_until 的注释）。
+    wait_until(
+        || {
+            let calls = chat_log::list_tool_calls(&db, "t1", None, false, None).unwrap();
+            calls.len() == 1 && calls[0].ok.is_some()
+        },
+        "审计表有 1 条 read，且 ok 已落定（不是 NULL）",
+    )
+    .await;
 
     let calls = chat_log::list_tool_calls(&db, "t1", None, false, None).unwrap();
     assert_eq!(calls.len(), 1);
@@ -258,7 +290,13 @@ async fn without_target_audit_table_stays_empty() {
 
     let rt = legion_ides::spawn_runtime(&assembled);
     rt.submit(Input::user("读 a.txt"));
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+
+    // ⚠️ 断言「**不该有**」之前，必须先保证「该发生的都发生完了」。
+    //    原来是 `sleep(500ms)` 再断言空 —— 那是**假阴性**：
+    //    链路要是拖到 800ms，表也是空的，测试照样绿，
+    //    但它验的其实变成「还没写完」而不是「不该写」。
+    //    `shutdown()` 会等任务收尾（TurnEnd 之后）⇒ 此刻表还空，才是真的没写。
+    rt.shutdown().await;
 
     assert_eq!(
         chat_log::list_tool_calls(&db, "t1", None, false, None)
@@ -267,6 +305,4 @@ async fn without_target_audit_table_stays_empty() {
         0,
         "没给 ChatLogTarget 就不该写审计"
     );
-
-    rt.shutdown().await;
 }
