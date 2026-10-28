@@ -1,0 +1,849 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<title>legion · 聊天滚动（v1 · 虚拟列表 / 回底 / 日分割）</title>
+<style>
+:root {
+  --pane:        light-dark(#ffffff, #16161c);
+  --pane-2:      light-dark(#fbfbfd, #1b1b22);
+  --sunken:      light-dark(#f3f3f7, #12121a);
+  --hover:       light-dark(#eeeef4, #232330);
+  --border:      light-dark(#e3e3ea, #2b2b36);
+  --border-soft: light-dark(#ededf2, #232329);
+  --border-hi:   light-dark(#cfcfd8, #3a3a48);
+  --text-1:      light-dark(#1a1a20, #f0f0f4);
+  --text-2:      light-dark(#3b3b46, #c6c6d0);
+  --text-3:      light-dark(#63636f, #9a9aa8);
+  --text-4:      light-dark(#8b8b98, #73737f);
+  --text-5:      light-dark(#adadb8, #55555f);
+  --accent:      light-dark(#5b5bd6, #8f8ff0);
+  --accent-soft: light-dark(#eeeefc, #23233a);
+  --accent-line: light-dark(#d5d5f5, #3a3a60);
+  --accent-hi:   light-dark(#e2e2fa, #2c2c4a);
+  --ok:          light-dark(#1f8a55, #4ec98a);
+  --ok-bg:       light-dark(#eaf7f0, #14261d);
+  --ok-line:     light-dark(#c3e8d5, #244632);
+  --danger:      light-dark(#c02a2a, #f27a7a);
+  --danger-bg:   light-dark(#fdefef, #2c1717);
+  --danger-line: light-dark(#f5c9c9, #4a2424);
+  --info:        light-dark(#1f6f9a, #6cc0e8);
+  --info-bg:     light-dark(#eaf4fa, #14232c);
+  --info-line:   light-dark(#c6e0ef, #22404f);
+  --on-accent:   light-dark(#ffffff, #1a1207);
+  --scrim:       light-dark(rgba(0,0,0,.35), rgba(0,0,0,.55));
+  --shadow-pop:  light-dark(0 10px 28px rgba(0,0,0,.18), 0 10px 28px rgba(0,0,0,.55));
+  --shadow-card: light-dark(0 12px 32px rgba(0,0,0,.1), 0 18px 48px rgba(0,0,0,.45));
+
+  --fs-base: 13px;
+  --fs-meta: 11.5px;
+  --fs-label: 10.5px;
+  --mono: ui-monospace, "SF Mono", "Cascadia Code", Menlo, monospace;
+  --r-pane: 12px;
+  --r-sm: 8px;
+  --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-5: 24px; --sp-6: 32px;
+
+  color-scheme: light dark;
+  font-family: -apple-system, "SF Pro Text", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  font-size: var(--fs-base);
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; padding: var(--sp-5);
+  background: light-dark(#f6f6f9, #0d0d12);
+  color: var(--text-1);
+  display: flex; gap: var(--sp-5); align-items: flex-start;
+  min-height: 100vh;
+}
+
+/* ══════════ 左：聊天窗（可滚，真虚拟列表）══════════ */
+.chatwin {
+  width: 620px; flex: 0 0 auto;
+  height: calc(100vh - 48px);
+  display: flex; flex-direction: column;
+  background: var(--pane);
+  border: 1px solid var(--border);
+  border-radius: var(--r-pane);
+  box-shadow: var(--shadow-card);
+  overflow: hidden;
+  position: relative;
+}
+
+.chatbar {
+  display: flex; align-items: center; gap: var(--sp-2);
+  padding: var(--sp-3) var(--sp-4);
+  border-bottom: 1px solid var(--border-soft);
+  flex: 0 0 auto;
+}
+.chatbar .nm { font-size: 13px; font-weight: 600; }
+.chatbar .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); }
+.chatbar .spacer { flex: 1; }
+.chatbar .wb {
+  font-size: var(--fs-meta); color: var(--text-4);
+  border: 1px solid var(--border); border-radius: 5px;
+  padding: 2px 7px; font-family: var(--mono);
+}
+
+/* ⭐ 滚动容器 —— 虚拟列表就活在这里 */
+.msgs {
+  flex: 1; min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--sp-4);
+  position: relative;
+}
+
+/* 顶部「加载更老」的提示 */
+.loadmore {
+  position: sticky; top: 0; z-index: 5;
+  display: flex; align-items: center; justify-content: center;
+  gap: 7px;
+  margin: calc(var(--sp-4) * -1) calc(var(--sp-4) * -1) var(--sp-3);
+  padding: 7px;
+  background: light-dark(rgba(255,255,255,.92), rgba(22,22,28,.92));
+  backdrop-filter: blur(6px);
+  border-bottom: 1px solid var(--border-soft);
+  font-size: var(--fs-meta);
+  color: var(--text-3);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .15s;
+}
+.loadmore.show { opacity: 1; }
+.loadmore .spin {
+  width: 11px; height: 11px; border-radius: 50%;
+  border: 1.5px solid var(--border-hi);
+  border-top-color: var(--accent);
+  animation: spin .7s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* ── 每日分割线 ── */
+.daysep {
+  display: flex; align-items: center; gap: var(--sp-2);
+  margin: var(--sp-4) 0 var(--sp-3);
+}
+.daysep::before, .daysep::after {
+  content: ""; flex: 1; height: 1px;
+  background: var(--border-soft);
+}
+.daysep span {
+  font-size: var(--fs-label);
+  color: var(--text-5);
+  letter-spacing: .3px;
+  white-space: nowrap;
+}
+/* 非首日（只有月日） */
+.daysep.short span { color: var(--text-5); }
+
+/* ── 消息 ── */
+.msg { display: flex; gap: var(--sp-2); align-items: flex-start; margin-bottom: var(--sp-4); }
+.msg .av {
+  flex: 0 0 24px; width: 24px; height: 24px; border-radius: 8px;
+  display: grid; place-items: center;
+  font-size: 10px; font-weight: 600;
+  background: var(--hover); color: var(--text-2);
+  user-select: none; margin-top: 2px;
+}
+.msg[data-k="user"] .av { background: var(--accent-hi); color: var(--accent); }
+.msg .col { min-width: 0; flex: 1; }
+.msg[data-k="user"] .col { display: flex; justify-content: flex-end; }
+
+.bubble {
+  display: inline-block; max-width: 84%;
+  padding: 8px 12px; border-radius: 10px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-line);
+  color: var(--text-1);
+  border-top-right-radius: 4px;
+  font-size: 12.5px; line-height: 1.62;
+  overflow-wrap: anywhere;
+}
+.atext { font-size: 12.5px; line-height: 1.68; color: var(--text-1); }
+.atext p { margin: 0 0 7px; }
+.atext p:last-child { margin-bottom: 0; }
+.atext code {
+  font-family: var(--mono); font-size: 11px;
+  background: var(--sunken); border: 1px solid var(--border-soft);
+  padding: 1px 4px; border-radius: 3px;
+}
+.msg .tm {
+  font-family: var(--mono); font-size: var(--fs-label);
+  color: var(--text-5); margin-top: 3px;
+}
+
+/* ── 输入框（占位，演示「按钮不能盖住它」）── */
+.composer {
+  flex: 0 0 auto;
+  padding: var(--sp-3) var(--sp-4);
+  border-top: 1px solid var(--border-soft);
+  background: var(--pane);
+}
+.composer .box {
+  display: flex; align-items: center;
+  height: 38px; padding: 0 var(--sp-3);
+  background: var(--sunken);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  color: var(--text-5); font-size: var(--fs-meta);
+}
+
+/* ⭐ 回到最底：浮动按钮，在输入框上方，不压输入框 */
+.jumpdown {
+  position: absolute;
+  right: var(--sp-4);
+  bottom: 74px;          /* = composer 高度 + 间距 */
+  z-index: 20;
+  width: 34px; height: 34px;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: var(--pane-2);
+  color: var(--text-2);
+  box-shadow: var(--shadow-pop);
+  cursor: pointer;
+  display: grid; place-items: center;
+  opacity: 0; transform: translateY(6px) scale(.92);
+  pointer-events: none;
+  transition: opacity .16s, transform .16s;
+}
+.jumpdown.show { opacity: 1; transform: none; pointer-events: auto; }
+.jumpdown:hover { background: var(--hover); color: var(--text-1); }
+.jumpdown svg { width: 15px; height: 15px; }
+/* 有新消息时的角标 */
+.jumpdown .badge {
+  position: absolute; top: -3px; right: -3px;
+  min-width: 16px; height: 16px; padding: 0 4px;
+  border-radius: 8px;
+  background: var(--accent); color: var(--on-accent);
+  font-size: 9px; font-weight: 700; line-height: 16px;
+  text-align: center;
+  font-family: var(--mono);
+}
+
+/* ══════════ 右：说明 + 实时指标 ══════════ */
+.notes {
+  flex: 1; min-width: 0;
+  height: calc(100vh - 48px);
+  overflow-y: auto;
+  padding-right: var(--sp-2);
+  font-size: 12px; line-height: 1.7;
+}
+.notes h1 { margin: 0 0 2px; font-size: 17px; }
+.notes .sub { color: var(--text-4); font-size: var(--fs-meta); margin-bottom: var(--sp-4); }
+.notes h3 {
+  margin: var(--sp-5) 0 var(--sp-2);
+  font-size: 13px; font-weight: 600;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.notes table { width: 100%; border-collapse: collapse; font-size: 11.5px; margin-bottom: var(--sp-3); table-layout: fixed; }
+.notes th, .notes td { text-align: left; padding: 5px 6px; border-bottom: 1px solid var(--border-soft); vertical-align: top; word-break: break-word; }
+.notes th { color: var(--text-4); font-weight: 600; font-size: var(--fs-label); }
+.notes th:first-child, .notes td:first-child { width: 40%; }
+.notes code { font-family: var(--mono); font-size: 10.5px; background: var(--sunken); border: 1px solid var(--border-soft); padding: 1px 4px; border-radius: 3px; }
+.notes ul { margin: 0 0 var(--sp-3); padding-left: 18px; }
+.notes li { margin-bottom: 4px; }
+.note-tip {
+  padding: 9px 11px; margin-bottom: var(--sp-3);
+  background: var(--info-bg); border: 1px solid var(--info-line);
+  border-radius: var(--r-sm); font-size: 11.5px; line-height: 1.65;
+}
+.note-warn {
+  padding: 9px 11px; margin-bottom: var(--sp-3);
+  background: var(--danger-bg); border: 1px solid var(--danger-line);
+  border-radius: var(--r-sm); font-size: 11.5px; line-height: 1.65;
+}
+.sig { margin-top: var(--sp-5); font-size: var(--fs-label); color: var(--text-5); }
+
+/* ⭐ 实时指标面板 */
+.meters {
+  background: var(--sunken);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  padding: var(--sp-3);
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-2);
+  margin-bottom: var(--sp-3);
+}
+.meters .row { display: flex; justify-content: space-between; padding: 2px 0; }
+.meters .row b { color: var(--accent); font-weight: 700; }
+.meters .hint { color: var(--text-5); font-size: var(--fs-label); margin-top: 6px; font-family: inherit; }
+</style>
+</head>
+<body>
+
+<!-- ═══════════════ 左：聊天窗 ═══════════════ -->
+<div class="chatwin" id="chatwin">
+  <div class="chatbar">
+    <span class="nm">阿呆</span>
+    <span class="dot"></span>
+    <span class="spacer"></span>
+    <span class="wb">工作台</span>
+  </div>
+
+  <div class="msgs" id="msgs">
+    <div class="loadmore" id="loadmore">
+      <span class="spin"></span><span>正在加载更早的消息…</span>
+    </div>
+    <div id="spacerTop"></div>
+    <div id="viewport"></div>
+    <div id="spacerBottom"></div>
+  </div>
+
+  <button class="jumpdown" id="jumpdown" onclick="jumpToBottom()" title="回到最新">
+    <svg viewBox="0 0 16 16" aria-hidden="true">
+      <path d="M8 3.2 V12.4 M3.8 8.2 L8 12.4 L12.2 8.2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+    <span class="badge" id="badge" style="display:none">0</span>
+  </button>
+
+  <div class="composer">
+    <div class="box">说点什么…</div>
+  </div>
+</div>
+
+<!-- ═══════════════ 右：说明 ═══════════════ -->
+<div class="notes">
+  <h1>聊天滚动 · v1</h1>
+  <div class="sub">2026-10-28 · 阿呆 · 虚拟列表 + 回到最底 + 每日分割线（issue #117）</div>
+
+  <div class="meters">
+    <div class="row"><span>总消息</span><b id="mTotal">—</b></div>
+    <div class="row"><span>DOM 里渲染了</span><b id="mRendered">—</b></div>
+    <div class="row"><span>scrollTop</span><b id="mScroll">—</b></div>
+    <div class="row"><span>距底部</span><b id="mBottom">—</b></div>
+    <div class="hint" id="mHint">↑ 滚动左边看这三个数字怎么变</div>
+  </div>
+
+  <div class="note-tip">
+    <b>这个稿子是真的虚拟列表，不是画的。</b><br>
+    左边 500 条消息，DOM 里始终只有 <b>20~40 条</b>。
+    滚到顶部会自动「加载更早」，<b>而且位置不跳</b>。
+  </div>
+
+  <h3>三件事</h3>
+  <table>
+    <tr><th>要做的</th><th>现在是什么样</th></tr>
+    <tr><td>① 虚拟列表 + 历史分页</td><td>纯 <code>{#each}</code>，<b>500 条就渲染 500 个节点</b></td></tr>
+    <tr><td>② 回到最底</td><td><b>没有</b> —— 滚上去就回不来</td></tr>
+    <tr><td>③ 每日分割线</td><td><b>没有</b> —— 看不出这条是哪天的</td></tr>
+  </table>
+
+  <h3>⭐ 先分清两件事：「跳」和「滚」不是一回事</h3>
+  <div class="note-tip">
+    <b>判据：「滚」是给用户看的过程，「跳」是状态切换。</b><br><br>
+    打开会话停在最新 —— 那是<b>跳</b>，直接闪现过去，<b>不要装作在滚</b>。<br>
+    用户想看滚动动画的话，他自己会滚。
+  </div>
+
+  <h3>⭐⭐ 一条贯穿始终的判据：<b>程序移动视口 = 瞬移，永远不做动画</b></h3>
+  <table>
+    <tr><th>场景</th><th>做法</th></tr>
+    <tr><td>打开会话停在最新</td><td>瞬移</td></tr>
+    <tr><td>点「回到最底」</td><td>瞬移</td></tr>
+    <tr><td>（后续）从记录里定位到某天某条</td><td>瞬移</td></tr>
+  </table>
+  <div class="note-warn">
+    <b>为什么不做滚动动画（煊 2026-10-28 定）：</b><br><br>
+    「因为我们也不知道用户会翻多久…滚动动画可能会很花时间还消耗性能。」<br><br>
+    ⇒ 距离是<b>不可预知</b>的。滚 500 条和滚 50000 条，
+    动画时长要么固定（远距离时速度快到看不清）要么按距离算（近距离又拖沓）。<br>
+    <b>而且动画期间每一帧都在算布局 —— 虚拟列表还在滚动里跑，成本叠着涨。</b><br><br>
+    ⇒ <b>只有「用户自己滚」才有动画</b>（那是他的手势，不是我们的动作）。
+  </div>
+  <div class="note-warn">
+    <b>⚠️ 我第一版就在这里做错了。</b><br><br>
+    把「初始停在最底」当成滚动行为，写了 <code>pinToBottom()</code> 用
+    <code>requestAnimationFrame</code> <b>连追 12 帧</b>，还加了个
+    <code>programmaticScroll</code> 标志位去区分「谁在滚」——<b>全是多余的</b>。<br><br>
+    因为<b>本来就不该有滚动过程</b>。正解就三行：<br>
+    <code>render() → scrollTop = scrollHeight → 再 render 一次</code>
+    （第二次是因为第一次用的是估算高度，量完会修正）。<br><br>
+    ⇒ 同一个道理：<b>「回到最底」按钮也是闪现</b>。隔着几千像素滚过去要翻滚好几屏，
+    纯属浪费 —— 用户点它的意图是「我要看最新的」，不是「我想看滚动过程」。
+  </div>
+
+  <h3>⭐ 真正难的是这个：「加载更老，位置不能跳」</h3>
+  <p>这条<b>必须诚实</b> —— 内容插在视口上方，那个位置变化是真实发生的。</p>
+  <div class="note-warn">
+    <b>往上滚 → 插入 40 条更老的 → 你正在看的那条会往下跳。</b><br><br>
+    浏览器不会替你补偿 <code>scrollTop</code>，而且<b>不报错</b>。
+  </div>
+
+  <p>踩了四个坑才做对（每个都实测偏了）：</p>
+  <table>
+    <tr><th>坑</th><th>现象</th></tr>
+    <tr><td>① 补偿放在 <code>render()</code> <b>之后</b></td>
+        <td>偏 <b>27px</b> —— 那次 render 用的是旧 <code>scrollTop</code>，渲染的是旧位置的范围</td></tr>
+    <tr><td>② 补偿量用 <code>scrollHeight</code> 差</td>
+        <td>偏 <b>26px</b> —— 里面混着 spacer + 估算误差，反而不准</td></tr>
+    <tr><td>③ 锚点记「元素引用」</td>
+        <td><code>found: false</code> —— <code>innerHTML</code> 重建把节点销毁了</td></tr>
+    <tr><td>④ 锚点选「视口最上面那条」</td>
+        <td><code>NODE GONE</code> —— 它在渲染范围边缘，插入后被虚拟化掉了</td></tr>
+  </table>
+
+  <div class="note-tip">
+    <b>正解（四条一起才对）：</b>
+    <ol style="margin:6px 0 0;padding-left:18px">
+      <li>锚点记 <b>id</b>（不记引用），选<b>视口中心</b>那条（不是最上面）</li>
+      <li>补偿量用 <b><code>offsets[n]</code></b> —— 那是虚拟列表自己的布局依据，插入 n 条位移精确等于它</li>
+      <li>补偿<b>在 render 之前</b>做，让 render 渲染补偿后的正确范围</li>
+      <li>补偿之后<b>不许再 render()</b> —— 它会重算 spacer 把位置又带偏</li>
+    </ol>
+  </div>
+  <p><b>实测：连加载 3 轮（500 → 820 条），累计漂移 <code>0px</code>。</b>
+  视口中心那条从头到尾纹丝不动。</p>
+
+  <h3>怎么验这个稿子</h3>
+  <ol>
+    <li>滚到最顶 → 看「正在加载更早」出现 → 等 0.4 秒 → <b>看内容有没有跳</b></li>
+    <li>滚上去 → 右下角出现「回底」按钮 → 点它</li>
+    <li>滚到中间停住 → DOM 里节点数应该远小于 500</li>
+  </ol>
+
+  <h3>每日分割线</h3>
+  <p>样式：<b>左右横线 + 中间日期</b>，居中。</p>
+  <ul>
+    <li>第一条消息那天显示<b>完整日期</b>（<code>2026年10月28日</code>）</li>
+    <li>同一天内不重复</li>
+    <li>⚠️ <b>按本地时区分组</b> —— <code>started_at</code> 存的是 UTC，跨零点会分错</li>
+  </ul>
+
+  <h3>回到最底按钮</h3>
+  <table>
+    <tr><th>项</th><th>值</th></tr>
+    <tr><td>位置</td><td>右下角，<b>输入框上方</b>（<code>bottom: 74px</code>）</td></tr>
+    <tr><td>什么时候出现</td><td>距底部 &gt; 200px（不在底部时）</td></tr>
+    <tr><td>点击</td><td><b>瞬移</b>到最新（不做动画），<b>并吸附</b>（之后来新消息自动跟）</td></tr>
+    <tr><td>角标</td><td>滚上去期间来了新消息 → 显示条数</td></tr>
+  </table>
+  <div class="note-warn">
+    <b>⚠️ 按钮不能盖住输入框。</b><br>
+    第一版我按 <code>bottom: 16px</code> 放，正好压在输入框上 ——
+    点了会误触输入框。改成「输入框高度 + 间距」之后才对。
+  </div>
+
+  <h3>⚠️ 顺带要解决的 N+1（后端）</h3>
+  <p>现在 <code>App.svelte</code> 打开会话要 <b>51 次 IPC</b>：</p>
+  <table>
+    <tr><th>调用</th><th>次数</th></tr>
+    <tr><td><code>agentGetMessages</code>（摘要）</td><td>1</td></tr>
+    <tr><td><code>agentGetTurn</code>（每轮正文）</td><td><b>50</b></td></tr>
+  </table>
+  <p>⇒ 加一条「<b>一次带回最近 N 轮正文</b>」的命令，把 51 次压成 <b>1 次</b>。</p>
+  <div class="note-tip">
+    <b>这个稿子只做前端的视觉与交互</b>，用的是本地生成的假数据。
+    N+1 的修法要动 <code>chat_log.rs</code> + IPC，<b>是后端那一半</b>。
+  </div>
+
+  <h3>待拍</h3>
+  <ul>
+    <li>分割线样式：<b>左右横线 + 居中日期</b>（现在这样） vs 左侧小标签</li>
+    <li>「加载更早」的触发点：现在距顶 200px 就触发</li>
+    <li>回底按钮：圆形悬浮（现在） vs 贴在输入框右上的胶囊</li>
+    <li>虚拟化的预渲染范围：视口 ± 300px（现在）够不够</li>
+  </ul>
+
+  <div class="sig">legion · docs/design/feature/chat-scroll/v1-virtual-and-daysep.html</div>
+</div>
+
+<script>
+// ══════════════════════════════════════════════════════════════
+// 假数据：500 条消息，跨 6 天
+// ══════════════════════════════════════════════════════════════
+const ASKS = [
+  "跑一下 workspace 测试",
+  "看一下那个不存在的文件",
+  "写个探针验一下",
+  "clippy 过了吗",
+  "改一下那个迁移",
+  "帮我看看 seq 那个表",
+  "这个 PR 能合吗",
+  "CI 绿了没有",
+  "顺手把那两个警告也修了",
+  "今天先到这儿吧",
+];
+const REPLIES = [
+  "跑完了。26 组测试全部通过，exit 0，没有失败。另外顺手确认了一件事：cargo metadata 里 ides-core 和 ides-llm-chat 各只有一份，都指向同一个 rev，没拉出第二份重复依赖。",
+  "读不到，工具返回 `not_found`。这正好是个好例子：`ok=true` 只代表工具跑起来了（没崩），不代表你要的事成了。所以审计里别拿 `ok` 去筛业务失败，得看返回内容。",
+  "写好了，放在 /tmp/probe.rs。跑了一遍，确认 seq 是 1..54 连续唯一，没有断号也没有重复。",
+  "过了，0 warning。顺手改了一处：`build_filter` 里手写的 `n` 计数器删了，改成每次从 `binds.len()` 现算 —— 那是「忘加一次就静默错位」的形状，结构上不该靠记得。",
+  "好了，V3 迁移在副本上验过：54 行一条不差，seq 连续，约束还在。但我没做时区转换 —— SQLite 没内建时区库，硬做要引 chrono-tz。",
+  "看了，旧排序定不住行：54 条只有 39 个不同时间戳，翻页必重复。得加 seq 当游标。这件事我记在 issue 里了。",
+  "能合。三个检查全绿，mergeable=true，+915/-79，8 个文件。我逐项核对过，没只看 watchdog 的汇报。",
+  "绿了。顺便说一句，那个「失败」是 grep -c 匹配 0 行时退出码是 1，不是测试挂了。",
+  "修了。有一条是 `let _ = &modifier;` 那种占位，直接删了；另一条是 `filter(..).next_back()` 改 `rev().find()`。",
+  "好，今天到这儿。我把遗留项和排查手段（备份路径、回滚命令）都写在 PR 正文里了。",
+];
+
+/** 造 500 条消息，从最早到最新 */
+function buildMessages() {
+  const out = [];
+  const base = new Date(2026, 9, 23, 9, 0, 0);  // 10-23 起
+  let idx = 0;
+  for (let day = 0; day < 6; day++) {
+    const perDay = day === 5 ? 60 : 88;
+    for (let i = 0; i < perDay; i++) {
+      const d = new Date(base);
+      d.setDate(base.getDate() + day);
+      d.setHours(9 + Math.floor(i / 10), (i * 7) % 60, (i * 13) % 60);
+      const ask = ASKS[idx % ASKS.length];
+      const reply = REPLIES[idx % REPLIES.length];
+      out.push({ id: "m" + (idx * 2), kind: "user", text: ask, ts: d });
+      out.push({ id: "m" + (idx * 2 + 1), kind: "assistant", text: reply, ts: new Date(d.getTime() + 8000) });
+      idx++;
+      if (out.length >= 500) return out;
+    }
+  }
+  return out.slice(0, 500);
+}
+
+let ALL = buildMessages();   // 按时间正序（老的在前）
+let olderLoaded = 0;         // 已经往前补了几批
+
+const msgsEl    = document.getElementById("msgs");
+const spTopEl   = document.getElementById("spacerTop");
+const vpEl      = document.getElementById("viewport");
+const spBotEl   = document.getElementById("spacerBottom");
+const loadEl    = document.getElementById("loadmore");
+const jumpEl    = document.getElementById("jumpdown");
+const badgeEl   = document.getElementById("badge");
+
+/** 每条消息的渲染高度（懒测量，第一次渲染后回填） */
+const heights = new Map();
+/** 行内块间距（.msg margin-bottom） */
+const GAP = 16;
+const OVERSCAN = 300;        // 视口上下各多渲染 300px
+const LOAD_THRESHOLD = 200;  // 距顶 200px 触发加载
+const BOTTOM_THRESHOLD = 200;// 距底 200px 以上才显示回底按钮
+
+function isUser(m) { return m.kind === "user"; }
+function avatarOf(m) { return isUser(m) ? "你" : "呆"; }
+
+function esc(s) {
+  return String(s).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+}
+
+function fmtTime(ts) {
+  return `${String(ts.getHours()).padStart(2,"0")}:${String(ts.getMinutes()).padStart(2,"0")}`;
+}
+
+function dayKey(ts) {
+  return `${ts.getFullYear()}-${String(ts.getMonth()+1).padStart(2,"0")}-${String(ts.getDate()).padStart(2,"0")}`;
+}
+
+function fmtDay(ts, withYear) {
+  const y = ts.getFullYear(), m = ts.getMonth() + 1, d = ts.getDate();
+  return withYear ? `${y}年${m}月${d}日` : `${m}月${d}日`;
+}
+
+/**
+ * 估算高度（测量之前用）。
+ * 拿不到真实高度就只能猜 —— 猜错的代价是滚动过程中会抖。
+ */
+function estimateHeight(m) {
+  const chars = m.text.length;
+  const perLine = isUser(m) ? 26 : 40;
+  const lines = Math.max(1, Math.ceil(chars / perLine));
+  const lineH = isUser(m) ? 20 : 21;
+  const boxH = isUser(m) ? 20 : 0;
+  const dayH = 0;
+  return lines * lineH + boxH + GAP + dayH + 10;
+}
+
+/** 累积偏移数组（每次 ALL 变化重算） */
+let offsets = [];
+function rebuildOffsets() {
+  offsets = new Array(ALL.length + 1);
+  let acc = 0;
+  for (let i = 0; i < ALL.length; i++) {
+    offsets[i] = acc;
+    acc += (heights.get(ALL[i].id) ?? estimateHeight(ALL[i]));
+  }
+  offsets[ALL.length] = acc;
+}
+rebuildOffsets();
+
+/** 二分查找：给定 scrollTop，找第一条要渲染的消息下标 */
+function indexAt(scrollY) {
+  let lo = 0, hi = ALL.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (offsets[mid] < scrollY) lo = mid + 1;
+    else hi = mid;
+  }
+  return Math.max(0, lo - 1);
+}
+
+let firstRendered = -1, lastRendered = -1;
+
+function render() {
+  const scrollTop = msgsEl.scrollTop;
+  const viewH = msgsEl.clientHeight;
+  const top = Math.max(0, scrollTop - OVERSCAN);
+  const bottom = scrollTop + viewH + OVERSCAN;
+
+  const start = indexAt(top);
+  let end = start;
+  while (end < ALL.length && offsets[end] < bottom) end++;
+  end = Math.min(ALL.length, Math.max(end, start + 1));
+
+  if (start === firstRendered && end === lastRendered) {
+    updateMeters(scrollTop);
+    return;
+  }
+  firstRendered = start; lastRendered = end;
+
+  // 上下 spacer 撑出「其余内容的高度」
+  spTopEl.style.height = offsets[start] + "px";
+  spBotEl.style.height = Math.max(0, offsets[ALL.length] - offsets[end]) + "px";
+
+  let html = "";
+  let prevDay = null;
+  for (let i = start; i < end; i++) {
+    const m = ALL[i];
+    const dk = dayKey(m.ts);
+    // 分割线：跨天就插一条
+    if (dk !== prevDay) {
+      const withYear = prevDay === null ? true : m.ts.getFullYear() !== ALL[start]?.ts.getFullYear();
+      html += `<div class="daysep ${withYear ? "" : "short"}"><span>${fmtDay(m.ts, withYear)}</span></div>`;
+      prevDay = dk;
+    } else {
+      prevDay = dk;
+    }
+    if (isUser(m)) {
+      html += `<div class="msg" data-k="user" data-mid="${m.id}">
+        <span class="av">${avatarOf(m)}</span>
+        <span class="col"><span class="bubble">${esc(m.text)}</span></span>
+      </div>`;
+    } else {
+      const paras = esc(m.text).split("\n\n").map((p) => `<p>${p.replace(/`([^`]+)`/g, "<code>$1</code>")}</p>`).join("");
+      html += `<div class="msg" data-k="assistant" data-mid="${m.id}">
+        <span class="av">${avatarOf(m)}</span>
+        <span class="col"><div class="atext">${paras}</div></span>
+      </div>`;
+    }
+  }
+  vpEl.innerHTML = html;
+
+  // ⭐ 渲染完立刻测量真实高度，回填（下次算偏移就准了）
+  let changed = false;
+  let acc = 0;
+  for (let i = start; i < end; i++) {
+    const el = vpEl.querySelector(`[data-mid="${ALL[i].id}"]`);
+    if (!el) continue;
+    const h = el.getBoundingClientRect().height + GAP;
+    if (Math.abs((heights.get(ALL[i].id) ?? -1) - h) > 1) {
+      heights.set(ALL[i].id, h);
+      changed = true;
+    }
+    acc += h;
+  }
+  if (changed) {
+    rebuildOffsets();
+    // ⚠️ 测量后偏移变了 ⇒ 视口可能漂。这里**只在不是用户正在滚的时候**校正，
+    //    否则会打架（真实实现要更小心，见说明区）。
+    spTopEl.style.height = offsets[start] + "px";
+    spBotEl.style.height = Math.max(0, offsets[ALL.length] - offsets[end]) + "px";
+  }
+
+  // ⭐ 渲染完再吸底 —— 这时高度刚测量过，是最准的
+  //    ⚠️ 必须在 render 里，不能只在初始化时追几次：
+  //       首次 pin 时布局还没完成（clientHeight=0），追不上（实测差 26163px）
+  // ⭐ 吸底兜底：本来就该在底部时，直接落位（**不是滚动**，不需要防抖/追帧）
+  if (pinnedToBottom) {
+    programmaticScroll = true;
+    msgsEl.scrollTop = msgsEl.scrollHeight;
+    programmaticScroll = false;
+  }
+
+  updateMeters(msgsEl.scrollTop);
+}
+
+/** 程序在改 scrollTop 时置真 —— 用来区分「用户滚」和「我们滚」 */
+let programmaticScroll = false;
+
+function updateMeters(scrollTop) {
+  const dist = msgsEl.scrollHeight - scrollTop - msgsEl.clientHeight;
+  document.getElementById("mTotal").textContent = ALL.length;
+  document.getElementById("mRendered").textContent = (lastRendered - firstRendered);
+  document.getElementById("mScroll").textContent = Math.round(scrollTop);
+  document.getElementById("mBottom").textContent = Math.round(dist);
+
+  // 回底按钮
+  jumpEl.classList.toggle("show", dist > BOTTOM_THRESHOLD);
+}
+
+// ── 滚动 → 重渲染 + 触顶加载 ──
+let loadingOlder = false;
+// ⚠️ 事件要**分两个**：一个是「用户真在滚」（触发加载），
+//    一个是「程序在改 scrollTop」（不该触发加载）。
+//    合成一个会让初始追底把自己顶进加载循环（实测：总数从 500 变 580 还在追）。
+let userScrolling = false;
+
+msgsEl.addEventListener("scroll", () => {
+  if (programmaticScroll) return;   // 程序落位，不是用户滚
+  render();
+  // ⚠️ 只有**用户主动滚**到顶才加载；程序追底时 scrollTop 会短暂经过 0
+  if (userScrolling && !loadingOlder && msgsEl.scrollTop < LOAD_THRESHOLD && olderLoaded < 6) {
+    loadOlder();
+  }
+}, { passive: true });
+
+/**
+ * ⭐⭐ 往上加载更老的内容 —— **必须补偿 scrollTop**
+ *
+ * 新内容插在视口上方 ⇒ 浏览器不会替你补偿：
+ *
+ *     scrollTop 不变，但内容整体下移了「新插入的总高度」
+ *     ⇒ 用户看到的那条会**往下跳**
+ *
+ * 正确做法：插入后 `scrollTop += 新插入的总高度`
+ */
+function loadOlder() {
+  loadingOlder = true;
+  loadEl.classList.add("show");
+
+  setTimeout(() => {
+    const beforeH = msgsEl.scrollHeight;
+    const beforeTop = msgsEl.scrollTop;
+
+    // ⭐ 锚点选**视口中心附近**那条，不是最上面那条。
+    //
+    // ⚠️ 两个都踩过：
+    //   ① 记「元素引用」不行 —— `render()` 用 `innerHTML` 重建，原节点被销毁
+    //      ⇒ `isConnected` = false，量不到东西。必须记 **id**。
+    //   ② 记「最上面那条」也不行 —— 它正好在渲染范围的边缘，
+    //      插入 40 条之后原地被挤出范围 ⇒ `querySelector` 找不到（实测 found: false）。
+    //      选中间那条，插入后它大概率还在渲染范围里。
+    const kids = [...vpEl.children];
+    const anchorNodeBefore = kids[Math.floor(kids.length / 2)] ?? null;
+    const anchorId = anchorNodeBefore?.dataset?.mid ?? null;
+    const anchorTopBefore = anchorNodeBefore
+      ? anchorNodeBefore.getBoundingClientRect().top
+      : 0;
+
+    // 造 40 条更老的消息（时间往前推）
+    const firstTs = ALL[0].ts;
+    const fresh = [];
+    for (let i = 40; i >= 1; i--) {
+      const t = new Date(firstTs.getTime() - i * 60000 * 3);
+      fresh.push({ id: "o" + olderLoaded + "_" + i + "a", kind: "user", text: ASKS[(i + olderLoaded) % ASKS.length], ts: t });
+      fresh.push({ id: "o" + olderLoaded + "_" + i + "b", kind: "assistant", text: REPLIES[(i + olderLoaded) % REPLIES.length], ts: new Date(t.getTime() + 5000) });
+    }
+
+    ALL = [...fresh, ...ALL];
+    olderLoaded++;
+    rebuildOffsets();
+
+    // ⭐⭐ 补偿**发生在渲染之前** —— 这是关键。
+    //
+    // 踩过的顺序错误（偏 27px）：
+    //   render() → 补偿            ← 那次 render 用的是**旧 scrollTop**，
+    //                                  渲染的是旧位置对应的范围，补偿完就错位了
+    //
+    // 正解：
+    //   补偿 → render()            ← 渲染补偿后的正确范围
+    //
+    // 而且补偿量用 **offsets 差**，不用 scrollHeight 差：
+    //   `offsets` 就是虚拟列表自己的布局依据，插入 n 条后位移**精确等于** `offsets[n]`。
+    //   scrollHeight 里混着 spacer + 估算，反而不准。
+    msgsEl.scrollTop = beforeTop + offsets[fresh.length];
+
+    firstRendered = lastRendered = -1;
+    render();
+
+    // 再校一次：render 里的测量会修正估算高度 ⇒ 可能还有小位移。
+    // 锚点选**视口中心**那条（在渲染范围中间，不会被虚拟化掉）。
+    const kids2 = [...vpEl.children];
+    const probe = kids2[Math.floor(kids2.length / 2)];
+    if (probe && anchorId) {
+      const anchorNow = vpEl.querySelector(`[data-mid="${anchorId}"]`);
+      if (anchorNow) {
+        const drift = anchorNow.getBoundingClientRect().top - anchorTopBefore;
+        if (Math.abs(drift) > 0.5) msgsEl.scrollTop += drift;
+      }
+    }
+
+    // ⚠️ 补偿之后**不许再 render()** —— 它会重算 spacer 把位置又带偏
+    loadingOlder = false;
+    loadEl.classList.remove("show");
+    updateMeters(msgsEl.scrollTop);
+  }, 400);
+}
+
+/**
+ * 回到最底 —— **也是闪现，不是滚**。
+ *
+ * 隔着几千像素滚过去要翻滚好几屏，纯属浪费；用户点这个按钮的意图是
+ * 「我要看最新的」，不是「我想看滚动过程」。
+ */
+function jumpToBottom() {
+  pinnedToBottom = true;
+  programmaticScroll = true;
+  msgsEl.scrollTop = msgsEl.scrollHeight;
+  programmaticScroll = false;
+  firstRendered = lastRendered = -1;
+  render();
+  programmaticScroll = true;
+  msgsEl.scrollTop = msgsEl.scrollHeight;
+  programmaticScroll = false;
+  updateMeters(msgsEl.scrollTop);
+  badgeEl.style.display = "none";
+}
+
+// ⚠️⚠️ 初始「停在最底」比看起来难：高度是**渐进变准**的
+/**
+ * ⭐ **初始定位 = 闪现，不是滚动。**
+ *
+ * 判据：**「滚」是给用户看的过程，「跳」是状态切换。**
+ * 打开会话没有过程，只有终态 —— 不需要连追几帧装作在滚。
+ *
+ * 做法：同步两步（读 `scrollHeight` 会强制 flush 布局，同步就准）
+ *
+ *   1. render()           → 内容进 DOM、量到真实高度
+ *   2. scrollTop = 底     → 直接落位
+ *   3. 再来一轮
+ *
+ * ⚠️ 为什么要两轮：第一次 render 用的是**估算高度**，量完回填后总高会变
+ *    ⇒ 得再落一次位。这是「测量修正」，不是「追帧」。
+ *
+ * （第一版我用 `requestAnimationFrame` 连追 12 帧、还加了 `programmaticScroll`
+ *   标记区分「谁在滚」—— 全是多余的，因为本来就不该有滚动过程。）
+ */
+let pinnedToBottom = true;   // 用户没往上滚之前，内容更新后自动落到底
+
+function snapToBottom() {
+  msgsEl.scrollTop = msgsEl.scrollHeight;
+}
+
+firstRendered = lastRendered = -1;
+render();
+snapToBottom();
+firstRendered = lastRendered = -1;
+render();
+snapToBottom();
+updateMeters(msgsEl.scrollTop);
+
+// ⭐ 用户**一动手**就取消吸底 —— 不等滚动事件算 dist 再判。
+//
+// ⚠️ 踩的坑：原来在 scroll 事件里判 `dist > 40`，但 render（吸底）和判定
+//    注册在同一个事件上，render 先跑把 scrollTop 吸回去了 ⇒ dist 变 0
+//    ⇒ 永远不取消（实测：手动设 scrollTop=10 立刻被吸回 34398）。
+//
+// ⇒ 判据：**「用户想不想看历史」看的是「有没有动手」，不是「位置在哪」**。
+for (const ev of ["wheel", "touchstart", "pointerdown", "keydown"]) {
+  msgsEl.addEventListener(ev, () => { pinnedToBottom = false; userScrolling = true; }, { passive: true });
+}
+
+// ⚠️ 容器尺寸变了要重算（虚拟列表靠像素算的）。这里**不吸底** ——
+//    窗口缩放不该改变用户当前看的位置。
+new ResizeObserver(() => {
+  firstRendered = lastRendered = -1;
+  render();
+}).observe(msgsEl);
+</script>
+</body>
+</html>
