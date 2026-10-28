@@ -1,0 +1,714 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>legion · 工具调用记录（v1）</title>
+<style>
+  :root {
+    /* ── 跟 app.css 同一套 token（单一事实源） ── */
+    --bg: light-dark(#e6e6ea, #08080a);
+    --app-bg: light-dark(#f4f4f7, #0f0f13);
+    --sunken: light-dark(#f0f0f3, #101015);
+    --pane: light-dark(#f9f9fb, #14141a);
+    --pane-2: light-dark(#ffffff, #1c1c23);
+    --hover: light-dark(#eef0f4, #23232b);
+    --border-soft: light-dark(#ededf0, #202027);
+    --border: light-dark(#e2e2e7, #232329);
+    --border-hi: light-dark(#b8b8c2, #3a3a45);
+    --text-1: light-dark(#16161c, #e6e6ec);
+    --text-2: light-dark(#4a4a55, #a5a5b1);
+    --text-3: light-dark(#6b6b75, #8f8f99);
+    --text-4: light-dark(#8a8a94, #6b6b75);
+    --text-5: light-dark(#a8a8b2, #4d4d57);
+    --accent: light-dark(#9c6400, #f5a524);
+    --accent-soft: light-dark(rgba(156,100,0,.12), rgba(245,165,36,.14));
+    --accent-hi: light-dark(rgba(156,100,0,.2), rgba(245,165,36,.18));
+    --accent-line: light-dark(rgba(156,100,0,.45), rgba(245,165,36,.45));
+    --ok: light-dark(#1e7a44, #6fae86);
+    --ok-bg: light-dark(rgba(30,122,68,.09), rgba(111,174,134,.1));
+    --ok-line: light-dark(rgba(30,122,68,.35), #2b4536);
+    --danger: light-dark(#c0392b, #e06c75);
+    --danger-bg: light-dark(rgba(192,57,43,.08), rgba(224,108,117,.1));
+    --danger-line: light-dark(rgba(192,57,43,.35), #452b2b);
+    --info: light-dark(#1a6f9c, #8fc6e0);
+    --info-bg: light-dark(rgba(26,111,156,.07), rgba(143,198,224,.08));
+    --info-line: light-dark(rgba(26,111,156,.35), #2c3a45);
+    --grp-1: light-dark(#2f6fbf, #6fa8e8);
+    --grp-2: light-dark(#8a5cc4, #b28fe8);
+    --grp-3: light-dark(#1e7a44, #6fae86);
+    --grp-4: light-dark(#b0731a, #e0a95c);
+
+    --r-pane: 12px;
+    --r-sm: 8px;
+    --fs-base: 13px;
+    --fs-meta: 11px;
+    --fs-label: 10px;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text-1);
+    font: var(--fs-base)/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    display: flex; align-items: center; justify-content: center;
+    gap: 20px; padding: 20px; flex-wrap: wrap;
+    /* 模拟真环境的深色底，让 light-dark 跟随系统 */
+    color-scheme: light dark;
+  }
+
+  /* ══════════ 弹窗 ══════════ */
+  .modal {
+    width: 724px; max-width: 100%; height: 712px; max-height: 94vh; flex: 0 0 auto;
+    background: var(--pane);
+    border: 1px solid var(--border);
+    border-radius: var(--r-pane);
+    box-shadow: 0 24px 60px rgba(0,0,0,.28), 0 2px 8px rgba(0,0,0,.12);
+    display: flex; flex-direction: column; overflow: hidden;
+    position: relative;
+  }
+
+  /* ── 标题栏 ── */
+  .titlebar {
+    display: flex; align-items: center; gap: 10px;
+    padding: 14px 16px 10px;
+    flex: 0 0 auto;
+  }
+  .titlebar h2 { margin: 0; font-size: 14px; font-weight: 600; letter-spacing: .2px; }
+  .titlebar .who {
+    font-size: var(--fs-meta); color: var(--text-4);
+    font-family: var(--mono);
+  }
+  .titlebar .spacer { flex: 1; }
+  .icon-btn {
+    width: 26px; height: 26px; border: 0; border-radius: 6px;
+    background: transparent; color: var(--text-3);
+    cursor: pointer; display: grid; place-items: center; font-size: 15px;
+    transition: background .12s, color .12s;
+  }
+  .icon-btn:hover { background: var(--hover); color: var(--text-1); }
+
+  /* ── ① 筛选区 ── */
+  .filters { padding: 0 16px 10px; flex: 0 0 auto; }
+
+  /* 搜索框：日期 chip 内嵌（照微信那个形状） */
+  .searchrow { position: relative; display: flex; align-items: center; }
+  .searchbox {
+    flex: 1; display: flex; align-items: center; gap: 8px;
+    height: 34px; padding: 0 10px;
+    background: var(--sunken);
+    border: 1px solid var(--border);
+    border-radius: var(--r-sm);
+    transition: border-color .12s, background .12s;
+  }
+  .searchbox:focus-within { border-color: var(--border-hi); background: var(--pane-2); }
+  .searchbox .mag { color: var(--text-5); font-size: 13px; flex: 0 0 auto; }
+  .searchbox input {
+    flex: 1; min-width: 60px; border: 0; outline: 0; background: transparent;
+    color: var(--text-1); font: inherit; font-size: 12.5px;
+  }
+  .searchbox input::placeholder { color: var(--text-5); }
+
+  /* ⭐ 日期 chip：塞在搜索框**内部**，跟微信一致 */
+  .chip {
+    display: inline-flex; align-items: center; gap: 5px;
+    height: 22px; padding: 0 4px 0 7px;
+    background: var(--accent-soft); color: var(--accent);
+    border: 1px solid var(--accent-line); border-radius: 5px;
+    font-size: var(--fs-meta); font-weight: 500; white-space: nowrap;
+    flex: 0 0 auto;
+  }
+  .chip button {
+    border: 0; background: transparent; color: inherit; cursor: pointer;
+    font-size: 12px; line-height: 1; padding: 0 2px; opacity: .7;
+  }
+  .chip button:hover { opacity: 1; }
+  .searchbox .hintkey {
+    font-size: var(--fs-label); color: var(--text-5);
+    border: 1px solid var(--border); border-radius: 3px; padding: 1px 4px;
+    font-family: var(--mono); flex: 0 0 auto;
+  }
+
+  /* ── ② 态势 + 三态筛选（一行） ── */
+  .statusrow {
+    display: flex; align-items: center; gap: 6px;
+    margin-top: 10px; flex-wrap: wrap;
+  }
+  .seg {
+    display: inline-flex; align-items: center; gap: 5px;
+    height: 26px; padding: 0 9px;
+    background: transparent; border: 1px solid var(--border);
+    border-radius: 6px; cursor: pointer;
+    font: inherit; font-size: var(--fs-meta); font-weight: 500;
+    color: var(--text-2);
+    transition: background .12s, border-color .12s, color .12s;
+  }
+  .seg:hover { background: var(--hover); }
+  .seg .n {
+    font-family: var(--mono); font-size: var(--fs-label);
+    color: var(--text-4); font-weight: 600;
+  }
+  .seg.on { background: var(--accent-soft); border-color: var(--accent-line); color: var(--accent); }
+  .seg.on .n { color: var(--accent); }
+  .seg.on-ok { background: var(--ok-bg); border-color: var(--ok-line); color: var(--ok); }
+  .seg.on-ok .n { color: var(--ok); }
+  .seg.on-danger { background: var(--danger-bg); border-color: var(--danger-line); color: var(--danger); }
+  .seg.on-danger .n { color: var(--danger); }
+  .seg.on-info { background: var(--info-bg); border-color: var(--info-line); color: var(--info); }
+  .seg.on-info .n { color: var(--info); }
+
+  .statusrow .grow { flex: 1; }
+
+  /* 工具下拉（开放集合 ⇒ 不能用 tab） */
+  .select {
+    height: 26px; padding: 0 24px 0 9px;
+    background: var(--sunken); color: var(--text-2);
+    border: 1px solid var(--border); border-radius: 6px;
+    font: inherit; font-size: var(--fs-meta); font-weight: 500;
+    cursor: pointer; appearance: none;
+    background-image: linear-gradient(45deg, transparent 50%, currentColor 50%),
+                      linear-gradient(135deg, currentColor 50%, transparent 50%);
+    background-position: calc(100% - 13px) 11px, calc(100% - 9px) 11px;
+    background-size: 4px 4px, 4px 4px;
+    background-repeat: no-repeat;
+  }
+  .select:hover { border-color: var(--border-hi); }
+
+  /* ── ③ 列表 ── */
+  .list {
+    flex: 1; min-height: 0; overflow-y: auto;
+    border-top: 1px solid var(--border-soft);
+    overscroll-behavior: contain;  /* 滚到底别传染给外面 */
+  }
+  .list::-webkit-scrollbar { width: 10px; }
+  .list::-webkit-scrollbar-thumb {
+    background: var(--border-hi); border-radius: 5px;
+    border: 3px solid var(--pane); background-clip: padding-box;
+  }
+
+  .daygroup { position: sticky; top: 0; z-index: 2; }
+  .daylabel {
+    padding: 7px 16px 6px;
+    background: var(--pane);
+    font-size: var(--fs-meta); font-weight: 600; color: var(--text-3);
+    letter-spacing: .3px;
+    border-bottom: 1px solid var(--border-soft);
+  }
+
+  .row {
+    display: grid;
+    grid-template-columns: 62px 92px 18px 54px 1fr 16px;
+    align-items: center; gap: 10px;
+    padding: 8px 16px;
+    border-bottom: 1px solid var(--border-soft);
+    cursor: pointer;
+    transition: background .1s;
+  }
+  .row:hover { background: var(--hover); }
+  .row:focus-visible { outline: 2px solid var(--accent-line); outline-offset: -2px; }
+
+  .row .time {
+    font-family: var(--mono); font-size: var(--fs-meta);
+    color: var(--text-4); text-align: right; letter-spacing: -.2px;
+  }
+  /* 工具名：色块 + 等宽（扫读时靠颜色定位，不靠读字） */
+  .tname {
+    display: inline-flex; align-items: center; justify-content: center;
+    height: 20px; padding: 0 7px; border-radius: 4px;
+    font-family: var(--mono); font-size: var(--fs-label); font-weight: 600;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    background: var(--sunken); color: var(--text-2);
+    border: 1px solid var(--border);
+  }
+  .tname[data-t="bash"]   { background: rgba(111,168,232,.12); color: var(--grp-1); border-color: rgba(111,168,232,.3); }
+  .tname[data-t="read"]   { background: rgba(178,143,232,.12); color: var(--grp-2); border-color: rgba(178,143,232,.3); }
+  .tname[data-t="write"],
+  .tname[data-t="edit"]   { background: var(--accent-soft); color: var(--accent); border-color: var(--accent-line); }
+  .tname[data-t="legion_audit"],
+  .tname[data-t="legion_audit_detail"] { background: var(--info-bg); color: var(--info); border-color: var(--info-line); }
+
+  /* ⭐ 三态图标：这是审计区别于微信的核心 */
+  .ok { font-size: 12px; text-align: center; font-weight: 700; }
+  .ok[data-k="1"] { color: var(--ok); }
+  .ok[data-k="0"] { color: var(--danger); }
+  .ok[data-k="n"] { color: var(--text-5); }   /* NULL = 没结果，不是失败 */
+
+  .row .dur {
+    font-family: var(--mono); font-size: var(--fs-meta);
+    color: var(--text-3); text-align: right;
+  }
+  .row .dur.slow { color: var(--accent); }
+  .row .args {
+    font-family: var(--mono); font-size: var(--fs-meta);
+    color: var(--text-3);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .row .args .k { color: var(--text-4); }
+  .row .args .err { color: var(--danger); font-family: inherit; }
+  .row .go { color: var(--text-5); font-size: 12px; text-align: center; }
+  .row:hover .go { color: var(--text-3); }
+
+  /* 参数被截了要明说（不悄悄截断） */
+  .ellip { color: var(--text-5); }
+
+  /* ── 底部 ── */
+  .footer {
+    flex: 0 0 auto; display: flex; align-items: center; gap: 10px;
+    padding: 9px 16px;
+    border-top: 1px solid var(--border-soft);
+    background: var(--pane);
+    font-size: var(--fs-meta); color: var(--text-4);
+  }
+  .footer .count b { color: var(--text-2); font-family: var(--mono); font-weight: 600; }
+  .footer .spacer { flex: 1; }
+  .btn {
+    height: 26px; padding: 0 11px;
+    background: var(--sunken); color: var(--text-2);
+    border: 1px solid var(--border); border-radius: 6px;
+    font: inherit; font-size: var(--fs-meta); font-weight: 500;
+    cursor: pointer;
+  }
+  .btn:hover { background: var(--hover); color: var(--text-1); }
+  .btn.primary { background: var(--accent-soft); border-color: var(--accent-line); color: var(--accent); }
+  .btn.primary:hover { background: var(--accent-hi); }
+
+  /* ── 空态 ── */
+  .empty {
+    display: none; flex: 1; flex-direction: column; align-items: center; justify-content: center;
+    gap: 8px; padding: 56px 24px; text-align: center; color: var(--text-5);
+  }
+  .empty .big { font-size: 26px; opacity: .5; }
+  .empty .t1 { font-size: 13px; color: var(--text-3); font-weight: 500; }
+  .empty .t2 { font-size: var(--fs-meta); line-height: 1.7; }
+  .empty .t2 code {
+    font-family: var(--mono); background: var(--sunken);
+    padding: 1px 5px; border-radius: 3px; color: var(--text-3);
+  }
+
+  /* ══════════ 详情抽屉 ══════════ */
+  .scrim {
+    position: absolute; inset: 0; background: rgba(0,0,0,.42);
+    opacity: 0; pointer-events: none; transition: opacity .16s; z-index: 10;
+  }
+  .scrim.show { opacity: 1; pointer-events: auto; }
+
+  .drawer {
+    position: absolute; top: 0; right: 0; bottom: 0; width: 78%;
+    background: var(--pane-2);
+    border-left: 1px solid var(--border);
+    transform: translateX(100%);
+    transition: transform .2s cubic-bezier(.2,.8,.3,1);
+    z-index: 11; display: flex; flex-direction: column;
+    box-shadow: -12px 0 32px rgba(0,0,0,.18);
+  }
+  .drawer.show { transform: translateX(0); }
+
+  .dhead {
+    display: flex; align-items: center; gap: 9px;
+    padding: 13px 14px; border-bottom: 1px solid var(--border-soft);
+    flex: 0 0 auto; flex-wrap: wrap;
+  }
+  .dhead .ttl { font-size: 13px; font-weight: 600; }
+  .dhead .spacer { flex: 1; }
+  .dbody { flex: 1; overflow-y: auto; padding: 14px; overscroll-behavior: contain; }
+  .dbody::-webkit-scrollbar { width: 10px; }
+  .dbody::-webkit-scrollbar-thumb {
+    background: var(--border-hi); border-radius: 5px;
+    border: 3px solid var(--pane-2); background-clip: padding-box;
+  }
+
+  .meta { display: grid; grid-template-columns: 84px 1fr; gap: 6px 12px; margin-bottom: 16px; }
+  .meta dt { font-size: var(--fs-meta); color: var(--text-4); }
+  .meta dd { margin: 0; font-size: var(--fs-meta); color: var(--text-2); font-family: var(--mono); word-break: break-all; }
+
+  .sec { font-size: var(--fs-meta); font-weight: 600; color: var(--text-3); margin: 0 0 7px; letter-spacing: .2px; }
+  .code {
+    margin: 0 0 16px; padding: 11px 12px;
+    background: var(--sunken); border: 1px solid var(--border-soft);
+    border-radius: var(--r-sm);
+    font-family: var(--mono); font-size: 12px; line-height: 1.65;
+    color: var(--text-2);
+    white-space: pre-wrap; word-break: break-word;
+    max-height: 260px; overflow-y: auto;
+  }
+  .code .k { color: var(--grp-1); }
+  .code .s { color: var(--ok); }
+  .code .n { color: var(--accent); }
+
+  /* ══════════ 右侧说明（给煊看的判据） ══════════ */
+  .notes {
+    width: 392px; max-width: 100%;
+    background: var(--pane); border: 1px solid var(--border);
+    border-radius: var(--r-pane); padding: 18px 20px 20px;
+    font-size: 12.5px; line-height: 1.72; color: var(--text-2);
+    max-height: 712px; overflow-y: auto; flex: 0 0 auto;
+  }
+  .notes h1 { font-size: 14px; margin: 0 0 4px; color: var(--text-1); }
+  .notes .sub { font-size: var(--fs-meta); color: var(--text-4); margin-bottom: 16px; }
+  .notes h3 {
+    font-size: 12px; margin: 18px 0 7px; color: var(--text-1);
+    padding-bottom: 5px; border-bottom: 1px solid var(--border-soft);
+  }
+  .notes h3:first-of-type { margin-top: 4px; }
+  .notes p { margin: 0 0 8px; }
+  .notes ul { margin: 0 0 10px; padding-left: 17px; }
+  .notes li { margin-bottom: 5px; }
+  .notes code {
+    font-family: var(--mono); font-size: 11px;
+    background: var(--sunken); border: 1px solid var(--border-soft);
+    padding: 1px 5px; border-radius: 4px; color: var(--text-2);
+  }
+  .notes table { width: 100%; border-collapse: collapse; font-size: 11.5px; margin-bottom: 10px; }
+  .notes th, .notes td { text-align: left; padding: 5px 6px; border-bottom: 1px solid var(--border-soft); vertical-align: top; }
+  .notes th { color: var(--text-4); font-weight: 600; font-size: var(--fs-label); text-transform: uppercase; letter-spacing: .4px; }
+  .notes td:first-child { white-space: nowrap; }
+  .note-warn {
+    background: var(--danger-bg); border: 1px solid var(--danger-line);
+    border-radius: var(--r-sm); padding: 9px 11px; margin: 0 0 12px;
+    font-size: 11.5px; line-height: 1.65; color: var(--text-2);
+  }
+  .note-warn b { color: var(--danger); }
+  .note-tip {
+    background: var(--info-bg); border: 1px solid var(--info-line);
+    border-radius: var(--r-sm); padding: 9px 11px; margin: 0 0 12px;
+    font-size: 11.5px; line-height: 1.65; color: var(--text-2);
+  }
+  .note-tip b { color: var(--info); }
+  .sig {
+    margin-top: 20px; padding-top: 12px; border-top: 1px solid var(--border-soft);
+    font-size: var(--fs-meta); color: var(--text-5); text-align: right;
+  }
+</style>
+</head>
+<body>
+
+<!-- ═══════════════ 弹窗 ═══════════════ -->
+<div class="modal" id="modal">
+
+  <div class="titlebar">
+    <h2>工具调用记录</h2>
+    <span class="who">t1</span>
+    <span class="spacer"></span>
+    <button class="icon-btn" title="关闭">✕</button>
+  </div>
+
+  <div class="filters">
+    <!-- ① 搜索：日期 chip 内嵌在框里（照微信那个形状） -->
+    <div class="searchrow">
+      <div class="searchbox">
+        <span class="mag">🔍</span>
+        <span class="chip" id="dateChip">
+          <span>📅 最近 7 天</span>
+          <button title="清除时间筛选" onclick="clearDate(event)">✕</button>
+        </span>
+        <input id="q" placeholder="搜工具名 / 参数 / 结果…" oninput="apply()">
+        <span class="hintkey">⌘K</span>
+      </div>
+    </div>
+
+    <!-- ② 三态（徽章带数）+ 工具（下拉） -->
+    <div class="statusrow">
+      <button class="seg on" data-ok="" onclick="setOk(this)">全部 <span class="n" id="nAll">53</span></button>
+      <button class="seg" data-ok="succeeded" onclick="setOk(this)">✓ 成功 <span class="n" id="nOk">52</span></button>
+      <button class="seg" data-ok="failed" onclick="setOk(this)">✗ 失败 <span class="n" id="nBad">1</span></button>
+      <button class="seg" data-ok="pending" onclick="setOk(this)">? 没结果 <span class="n" id="nPend">0</span></button>
+      <span class="grow"></span>
+      <select class="select" id="toolSel" onchange="apply()">
+        <option value="">全部工具</option>
+        <option value="bash">bash</option>
+        <option value="read">read</option>
+        <option value="write">write</option>
+        <option value="edit">edit</option>
+        <option value="legion_audit">legion_audit</option>
+      </select>
+    </div>
+  </div>
+
+  <!-- ③ 列表 -->
+  <div class="list" id="list"></div>
+
+  <!-- 空态 -->
+  <div class="empty" id="empty">
+    <div class="big">🔍</div>
+    <div class="t1">这个条件下没有记录</div>
+    <div class="t2">
+      共 <b id="scanTotal">53</b> 条，当前筛出 0 条。<br>
+      试试换个关键词，或者点掉 <code>日期</code> 那个 chip。
+    </div>
+  </div>
+
+  <div class="footer">
+    <span class="count">显示 <b id="shown">9</b> / 共 <b id="total">53</b> 条</span>
+    <span class="spacer"></span>
+    <button class="btn" id="moreBtn" onclick="alert('加载更多（nextCursor 翻页）')">加载更多</button>
+  </div>
+
+  <!-- 详情抽屉 -->
+  <div class="scrim" id="scrim" onclick="closeDrawer()"></div>
+  <div class="drawer" id="drawer">
+    <div class="dhead">
+      <span class="tname" id="dTname" data-t="bash">bash</span>
+      <span class="ttl" id="dTime">10:14:23</span>
+      <span class="spacer"></span>
+      <button class="icon-btn" onclick="closeDrawer()" title="关闭（Esc）">✕</button>
+    </div>
+    <div class="dbody">
+      <dl class="meta">
+        <dt>结果</dt><dd id="dOk" style="color:var(--ok)">✓ 成功</dd>
+        <dt>耗时</dt><dd id="dDur">310s</dd>
+        <dt>结果大小</dt><dd id="dSize">1.2 KB</dd>
+        <dt>序号 seq</dt><dd id="dSeq">54</dd>
+        <dt>turn</dt><dd id="dTurn">t1#a3f8#12 · iter 3</dd>
+        <dt>call id</dt><dd id="dCall">call_aX9m2</dd>
+      </dl>
+
+      <p class="sec">参数（全文，一个字都不截）</p>
+      <pre class="code" id="dArgs">{<span class="k">"command"</span>: <span class="s">"cargo test --workspace"</span>}</pre>
+
+      <p class="sec">结果</p>
+      <pre class="code" id="dResult">（结果内容**没有**落库 —— 只存了大小）</pre>
+      <div class="note-tip">
+        <b>⚠️ 这是一个真实限制，不是没画完。</b><br>
+        <code>chat_tool_call</code> 只存结果的<b>字节数</b>（<code>result_size</code>），
+        <b>不存内容</b> —— 工具结果可能有几 MB，落库不划算。
+        <br>⇒ 要看结果得<b>回到聊天里那一条</b>。这也是为什么这一稿没做「定位到聊天位置」的代价：
+        目前只能看<b>参数</b>全文，看不到<b>结果</b>全文。
+      </div>
+
+      <div class="note-tip">
+        <b>为什么这里有全文、列表只有摘要？</b><br>
+        列表是<b>索引</b>（快速扫「哪次有问题」），详情是<b>事实</b>（那一次到底发生了什么）。
+        后端也是两级：<code>legion_audit</code> 给摘要，<code>legion_audit_detail</code> 给全文。
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ═══════════════ 说明 ═══════════════ -->
+<div class="notes">
+  <h1>工具调用记录 · v1</h1>
+  <div class="sub">2026-10-28 · 阿呆 · 弹窗形态（煊定：做弹窗就行）</div>
+
+  <h3>一句话</h3>
+  <p>
+    <b>态势条 + 一行筛选 + 扫读列表 + 抽屉详情。</b>
+    借鉴了微信的「搜索框内嵌日期 chip + 按日分组」，但<b>没有照抄它的 tab</b>。
+  </p>
+
+  <h3>⚠️ 为什么不能照抄微信的 tab</h3>
+  <table>
+    <tr><th></th><th>微信</th><th>我们的审计</th></tr>
+    <tr><td>tab 是什么</td><td>消息<b>类型</b></td><td>工具<b>名字</b></td></tr>
+    <tr><td>集合性质</td><td><b>封闭</b>（文件/图片/链接…就那几种）</td><td><b>开放</b>（现在 7 个，将来几十个）</td></tr>
+    <tr><td>能用 tab 吗</td><td>✅ 放得下</td><td>❌ 必溢出</td></tr>
+  </table>
+  <p>⇒ 工具用<b>下拉</b>，不用 tab。</p>
+
+  <h3>⭐ 三态用徽章，不用下拉</h3>
+  <p>
+    这是审计比聊天记录多出来的东西，也是<b>最高频</b>的动作（「哪个工具老失败」）。
+    下拉要点两下，徽章一下。
+  </p>
+  <div class="note-warn">
+    <b>三态必须分开。</b> 旧后端的 <code>onlyFailed: bool</code> 把「失败」和「没结果」
+    混成一堆 —— 但那是两件相反的事：一个是<b>跑了但错</b>，一个是<b>不知道跑没跑</b>。
+    <br>⇒ 现在后端已经是三态枚举，UI 必须跟上。
+  </div>
+
+  <h3>⭐ 列表一行，不是卡片</h3>
+  <p>
+    微信每条有头像 + 两行正文，因为消息的<b>内容本身</b>是你要看的东西。<br>
+    审计不是 —— 参数是次要信息，你要扫的是<b>哪个工具、成没成、多快</b>。
+  </p>
+  <table>
+    <tr><th>列</th><th>为什么在这个位置</th></tr>
+    <tr><td>时间</td><td>按时间倒序 ⇒ 时间就是坐标，放最左</td></tr>
+    <tr><td>工具</td><td><b>带颜色</b>：扫读靠色块定位，不靠读字</td></tr>
+    <tr><td>✓ ✗ ?</td><td>三态一眼可见</td></tr>
+    <tr><td>耗时</td><td>右对齐；异常慢的标成强调色</td></tr>
+    <tr><td>参数</td><td>一行，超长省略 —— <b>但明确标了省略号</b></td></tr>
+  </table>
+
+  <h3>抽屉详情复用 TodoDrawer 的判据</h3>
+  <p>
+    「一条的详情是<b>局部</b>，不是<b>一部分布局</b>」⇒ 该是盖子，不是柱子。<br>
+    所以：<code>Esc</code> / 点遮罩 / ✕ 三种都能关，焦点陷阱，关闭回原行。
+  </p>
+
+  <h3>⚠️ 一个必须说清的限制：这是「这个 agent 的」，不是「这次对话的」</h3>
+  <p>
+    后端 <code>chat_tool_call</code> 按 <code>agent_id</code> 存，
+    <code>turn_id</code> 里带 run_id（一次运行），<b>没有 session 维度</b>。
+  </p>
+  <p>
+    ⇒ 弹窗标题只能写「t1 的工具调用」，<b>不能</b>让人以为是「刚才这轮对话的」。
+  </p>
+  <div class="note-tip">
+    要做「按会话看」得先给表加 session 维度 —— 那是另一件事，不在这一稿。
+  </div>
+
+  <h3>⚠️ 一个真实限制：结果内容没落库</h3>
+  <p>
+    <code>chat_tool_call</code> 只存结果的<b>字节数</b>（<code>result_size</code>），
+    <b>不存内容</b> —— 工具结果可能几 MB，落库不划算。
+  </p>
+  <p>
+    ⇒ 审计能看<b>参数全文</b>，看不到<b>结果全文</b>。要看结果得回聊天里那一条。
+    这也让「定位到聊天位置」从「锦上添花」变成了<b>必要功能</b>。
+  </p>
+
+  <h3>这稿没做的</h3>
+  <ul>
+    <li>没做「点一条 → 跳到聊天里那条消息」（微信的「定位到聊天位置」）。
+        需要 <code>turn_id</code> → 聊天位置的反查，得先确认前端有没有这个能力。
+        <b>⚠️ 而且因为结果不落库，这个功能是必需的，不是可选的。</b></li>
+    <li>没做时间选择器本体（只画了 chip 的<b>结果态</b>）。
+        候选：预设（今天/7天/30天）+ 自定义区间。</li>
+    <li>没做「按 turn 分组」的视图。现在按<b>日</b>分组，够用。</li>
+  </ul>
+
+  <div class="sig">legion · docs/design/feature/audit/v1-tool-call-log.html</div>
+</div>
+
+<script>
+// ══════════ 假数据：形状照后端真返回（camelCase） ══════════
+// ⚠️ 字段名跟 legion_audit 的实际返回一致：seq / turnId / ok / elapsedMs / argsPreview / argsSize
+const DATA = [
+  { seq: 54, day: "2026年10月28日", time: "10:14:23", name: "bash", ok: true,  elapsedMs: 310400, argsPreview: '{"command": "cargo test --workspace"}', argsSize: 40, detail: null, turnId: "t1#a3f8#12", iter: 3, callId: "call_aX9m2", resultSize: 1224 },
+  { seq: 53, day: "2026年10月28日", time: "10:09:01", name: "read", ok: true,  elapsedMs: 12, argsPreview: '{"path": "/Users/mima0000/Documents/legion/AGENTS.md"}', argsSize: 62, detail: null, turnId: "t1#a3f8#12", iter: 2, callId: "call_bY7n1", resultSize: 32768 },
+  { seq: 52, day: "2026年10月28日", time: "10:08:55", name: "legion_audit", ok: true, elapsedMs: 8, argsPreview: '{"limit": 5}', argsSize: 13, detail: null, turnId: "t1#a3f8#12", iter: 1, callId: "call_cZ3p4", resultSize: 891 },
+  { seq: 51, day: "2026年10月28日", time: "10:02:17", name: "read", ok: false, elapsedMs: 1, argsPreview: '{"path": "does-not-exist.txt"}', argsSize: 31, detail: "not_found", turnId: "t1#a3f8#11", iter: 2, callId: "call_dW5q8", resultSize: 48 },
+  { seq: 50, day: "2026年10月28日", time: "09:58:43", name: "write", ok: true, elapsedMs: 24, argsPreview: '{"path": "/tmp/probe.rs", "content": "fn main() {\\n    println!(...', argsSize: 412, detail: null, turnId: "t1#a3f8#11", iter: 1, callId: "call_eR2t6", resultSize: 22 },
+  { seq: 49, day: "2026年10月27日", time: "22:09:23", name: "bash", ok: true, elapsedMs: 1840, argsPreview: '{"command": "cargo clippy --workspace --all-targets"}', argsSize: 47, detail: null, turnId: "t1#7b2c#9", iter: 4, callId: "call_fU9i3", resultSize: 512 },
+  { seq: 48, day: "2026年10月27日", time: "22:09:23", name: "bash", ok: true, elapsedMs: 2210, argsPreview: '{"command": "cargo fmt --all -- --check"}', argsSize: 36, detail: null, turnId: "t1#7b2c#9", iter: 3, callId: "call_gO4s7", resultSize: 0 },
+  { seq: 47, day: "2026年10月27日", time: "22:07:11", name: "edit", ok: true, elapsedMs: 6, argsPreview: '{"path": "crates/legion-core/src/chat_log.rs"}', argsSize: 44, detail: null, turnId: "t1#7b2c#9", iter: 2, callId: "call_hP8d2", resultSize: 40 },
+  { seq: 46, day: "2026年10月27日", time: "22:05:02", name: "legion_audit", ok: null, elapsedMs: null, argsPreview: '{"ok": "failed", "limit": 20}', argsSize: 30, detail: null, turnId: "t1#7b2c#9", iter: 1, callId: "call_iL1f5", resultSize: null },
+];
+
+let curOk = "";
+let curQ = "";
+let curTool = "";
+let dateOn = true;
+
+function setOk(btn) {
+  document.querySelectorAll(".seg").forEach(b => { b.className = "seg"; });
+  curOk = btn.dataset.ok;
+  btn.className = "seg on" + (curOk === "succeeded" ? " on-ok" : curOk === "failed" ? " on-danger" : curOk === "pending" ? " on-info" : "");
+  apply();
+}
+
+function clearDate(e) {
+  e.stopPropagation();
+  dateOn = false;
+  document.getElementById("dateChip").style.display = "none";
+  apply();
+}
+
+function apply() {
+  curQ = (document.getElementById("q").value || "").toLowerCase().trim();
+  curTool = document.getElementById("toolSel").value;
+
+  const rows = DATA.filter(r => {
+    if (curOk === "succeeded" && r.ok !== true) return false;
+    if (curOk === "failed" && r.ok !== false) return false;
+    if (curOk === "pending" && r.ok !== null) return false;
+    if (curTool && r.name !== curTool) return false;
+    if (curQ) {
+      const hay = (r.name + " " + r.argsPreview + " " + (r.detail || "")).toLowerCase();
+      if (!hay.includes(curQ)) return false;
+    }
+    return true;
+  });
+
+  const list = document.getElementById("list");
+  const empty = document.getElementById("empty");
+  list.style.display = rows.length ? "" : "none";
+  empty.style.display = rows.length ? "none" : "flex";
+  // 空态时「加载更多」禁用而不是隐藏（隐藏会让底栏高度跳动）
+  const mb = document.getElementById("moreBtn");
+  mb.disabled = rows.length === 0;
+  mb.style.opacity = rows.length === 0 ? ".4" : "1";
+  mb.style.cursor = rows.length === 0 ? "not-allowed" : "pointer";
+
+  // 按日分组
+  let html = "";
+  let curDay = null;
+  for (const r of rows) {
+    if (r.day !== curDay) {
+      curDay = r.day;
+      html += `<div class="daygroup"><div class="daylabel">${r.day}</div></div>`;
+    }
+    const okMark = r.ok === true ? "✓" : r.ok === false ? "✗" : "?";
+    const okKey  = r.ok === true ? "1" : r.ok === false ? "0" : "n";
+    const dur = r.elapsedMs == null ? "—"
+      : r.elapsedMs >= 1000 ? (r.elapsedMs / 1000).toFixed(1) + "s"
+      : r.elapsedMs + "ms";
+    const durCls = r.elapsedMs >= 1000 ? "dur slow" : "dur";
+    const truncated = r.argsPreview.length < r.argsSize - 4;
+    const args = r.argsPreview.replace(/"(\w+)":/g, '<span class="k">"$1"</span>:')
+      + (truncated ? '<span class="ellip">…</span>' : "")
+      + (r.detail ? ` <span class="err">${r.detail}</span>` : "");
+
+    html += `<div class="row" tabindex="0" onclick="openDrawer(${r.seq})" onkeydown="if(event.key==='Enter')openDrawer(${r.seq})">
+      <span class="time">${r.time}</span>
+      <span class="tname" data-t="${r.name}">${r.name}</span>
+      <span class="ok" data-k="${okKey}">${okMark}</span>
+      <span class="${durCls}">${dur}</span>
+      <span class="args">${args}</span>
+      <span class="go">›</span>
+    </div>`;
+  }
+  list.innerHTML = html;
+
+  // 态势数（假数据只演示形状，真实现接 status.matched / scanned）
+  document.getElementById("shown").textContent = rows.length;
+  document.getElementById("total").textContent = DATA.length;
+  document.getElementById("scanTotal").textContent = DATA.length;
+  document.getElementById("nAll").textContent = DATA.length;
+  document.getElementById("nOk").textContent = DATA.filter(r => r.ok === true).length;
+  document.getElementById("nBad").textContent = DATA.filter(r => r.ok === false).length;
+  document.getElementById("nPend").textContent = DATA.filter(r => r.ok === null).length;
+}
+
+function openDrawer(seq) {
+  const r = DATA.find(x => x.seq === seq);
+  if (!r) return;
+  document.getElementById("dTname").textContent = r.name;
+  document.getElementById("dTname").dataset.t = r.name;
+  document.getElementById("dTime").textContent = r.time;
+  document.getElementById("dOk").textContent = r.ok === true ? "✓ 成功" : r.ok === false ? "✗ 失败" : "? 没结果";
+  document.getElementById("dOk").style.color = r.ok === true ? "var(--ok)" : r.ok === false ? "var(--danger)" : "var(--text-5)";
+  const dDurEl = document.getElementById("dDur");
+  dDurEl.textContent = r.elapsedMs == null ? "—" : (r.elapsedMs >= 1000 ? (r.elapsedMs/1000).toFixed(1)+"s" : r.elapsedMs+"ms");
+  dDurEl.style.color = r.elapsedMs >= 1000 ? "var(--accent)" : "";
+  document.getElementById("dSize").textContent = r.resultSize == null ? "—" : r.resultSize + " B";
+  document.getElementById("dSeq").textContent = r.seq;
+  document.getElementById("dTurn").textContent = r.turnId + " · iter " + r.iter;
+  document.getElementById("dCall").textContent = r.callId;
+  document.getElementById("dArgs").textContent = r.argsPreview.length < r.argsSize - 4
+    ? r.argsPreview + "…（列表这里是摘要，这里应当给全文）"
+    : r.argsPreview;
+  document.getElementById("dResult").textContent = r.resultSize == null
+    ? "（没有收到结果 —— 请求发出后中断了，所以连大小都没有）"
+    : `结果 ${r.resultSize} B —— 内容没落库，只有大小`;
+  document.getElementById("scrim").classList.add("show");
+  document.getElementById("drawer").classList.add("show");
+}
+
+function closeDrawer() {
+  document.getElementById("scrim").classList.remove("show");
+  document.getElementById("drawer").classList.remove("show");
+}
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") closeDrawer();
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+    e.preventDefault();
+    document.getElementById("q").focus();
+  }
+});
+
+apply();
+</script>
+</body>
+</html>
