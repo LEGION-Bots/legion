@@ -504,6 +504,34 @@ async fn bash_does_not_wait_for_background_daemon() {
     );
 }
 
+/// 量「**这台机器此刻**跑一个极轻子进程」要多久 —— 当次机器速度的标尺。
+///
+/// # 为什么需要一把标尺（2026-10-28，issue #110 / #112）
+///
+/// `echo hi` 的**绝对耗时**会随机器忙不忙从 ~14ms 飘到 ~180ms。本机空载实测
+/// 30 轮里 3 次异常，其中一次**连基线自己都是 178ms** ⇒ 那是 Windows 上
+/// `sh -c` 起进程偶发变慢，**不是 `BashTool` 的错**，更不是「有固定白等」。
+///
+/// 所以判据不能问「快不快」，只能问「**比同一时刻的基线多花了多少**」——
+/// 固定白等（如无条件 `sleep(200ms)`）会让**每一次**都多 200ms，
+/// 而机器抖动是多多少少、时有时无。
+///
+/// ⚠️ 基线刻意跟 `BashTool` 走**同一条形状**（`sh -c` + 管道 + 读到 EOF），
+/// 只是不含它的额外逻辑（进程组、channel、timeout、JSON 包装）
+/// ⇒ 它天然是 `BashTool` 的**下界**，差值里不会混进无关开销。
+async fn light_subprocess_cost() -> std::time::Duration {
+    let started = std::time::Instant::now();
+    let _ = tokio::process::Command::new("sh")
+        .arg("-c")
+        .arg("echo hi")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .output()
+        .await
+        .expect("基线子进程（sh 不在 PATH？）");
+    started.elapsed()
+}
+
 /// ⭐ **普通命令不能白等**（2026-10-26 自查抓到）。
 ///
 /// 修「等 daemon」那个 bug 的第一版是无条件 `sleep(200ms)` 再 abort ——
@@ -513,23 +541,60 @@ async fn bash_does_not_wait_for_background_daemon() {
 /// ⇒ 正确语义：读任务结束了就**立刻**返回；只有它还在等
 /// （后台进程还持有管道）才用宽限兜底。
 ///
-/// 这条测试守的就是这个：`echo` 必须快到毫秒级。
+/// 这条测试守的就是这个：`echo` 必须**没有固定白等**。
 #[tokio::test]
 async fn bash_fast_command_does_not_pay_a_drain_penalty() {
+    // 允许的**额外开销**上界。
+    //
+    // 这个数不是「机器能跑多快」（那是基线的活），而是「**有没有一个固定的白等**」：
+    // 无条件 `sleep(200ms)` 那版实测 +200ms，这里留一倍余量。
+    const MAX_EXTRA: std::time::Duration = std::time::Duration::from_millis(100);
+
+    // 跑几轮。
+    //
+    // ⚠️ **为什么不是跑一次**：本机实测单轮的抖动能到 ~170ms（约 1/10 概率），
+    // 一次采样就会被击穿 —— 旧判据 `< 100ms` 在 Windows 上约 1/10 假红，
+    // 只是 CI 上更容易撞见。
+    //
+    // ⭐ 取**最小值**不是「放宽阈值」，是**区分两种慢**：
+    // - 固定白等 ⇒ **每一轮**都多 200ms ⇒ 最小值也带 200ms（**零衰减**）
+    // - 机器抖动 ⇒ 时有时无 ⇒ 最小值落在正常区间
+    //
+    // 所以这个组合对「真 bug」的检出力**比原来更强**（原来在慢机器上会漏），
+    // 对「环境噪声」免疫。7 轮是为了让「7 轮全被击穿」的概率低到可忽略。
+    const ROUNDS: usize = 7;
+
     let (_d, scope) = setup();
-    let started = std::time::Instant::now();
+    let mut min_gap = std::time::Duration::MAX;
+    let mut trace = String::new();
 
-    let out = call(
-        &BashTool::new(scope),
-        serde_json::json!({ "command": "echo hi" }),
-    )
-    .await;
+    for _ in 0..ROUNDS {
+        let baseline = light_subprocess_cost().await;
 
-    let elapsed = started.elapsed();
-    assert_eq!(out["stdout"].as_str().unwrap().trim(), "hi");
+        let started = std::time::Instant::now();
+        let out = call(
+            &BashTool::new(scope.clone()),
+            serde_json::json!({ "command": "echo hi" }),
+        )
+        .await;
+        let elapsed = started.elapsed();
+
+        assert_eq!(out["stdout"].as_str().unwrap().trim(), "hi");
+
+        let gap = elapsed.saturating_sub(baseline);
+        min_gap = min_gap.min(gap);
+        trace.push_str(&format!(
+            "  基线 {baseline:?} → bash {elapsed:?}（多花 {gap:?}）\n"
+        ));
+    }
+
     assert!(
-        elapsed < std::time::Duration::from_millis(100),
-        "⚠️ `echo hi` 花了 {elapsed:?} —— 不该有固定等待（宽限只在读任务         还挂着时才用）。实测过：无条件 sleep(200ms) 会让它变成 206ms。"
+        min_gap < MAX_EXTRA,
+        "⚠️ `echo hi` 比同形状的裸子进程**至少多花 {min_gap:?}**（{ROUNDS} 轮里的最小值，\
+         上界 {MAX_EXTRA:?}）—— 说明**每一条命令**都背上了一笔固定开销。\n\
+         实测过：无条件 `sleep(200ms)` 那版就是 +200ms。\n\
+         正确语义是「读任务结束了就立刻返回，只有它还挂着（后台进程持有管道）才用宽限兜底」。\n\
+         各轮（基线 → bash）：\n{trace}"
     );
 }
 
