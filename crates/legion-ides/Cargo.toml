@@ -126,11 +126,11 @@ tokio = { version = "1", features = [
 #     cargo check --workspace    → exit 0 / 0 warning
 #     cargo test --workspace     → exit 0，全绿（同 scripts/gate.sh）
 #     legion-ides 明细           → assembly 5 / host 4 / host_contract 12 / shutdown 2
-ides-core = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "aec625765ab22bd0232e1f8ef93292f8833484d9" }
+ides-core = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "66961584ff125802774b0271a971cfb24828eeec" }
 
 # ⚠️ 引它就必须在 **workspace 根** 有 [patch.crates-io] async-openai，否则编译失败。
 # ⚠️ rev 必须与 ides-core 完全相同 —— 否则 cargo 会拉两份，类型对不上。
-ides-llm-chat = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "aec625765ab22bd0232e1f8ef93292f8833484d9" }
+ides-llm-chat = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "66961584ff125802774b0271a971cfb24828eeec" }
 
 # ⚠️ 只在 `FakeAccount` 里用（开发/测试读 .env）。
 #
@@ -145,6 +145,10 @@ dotenvy = "0.15"
 
 # 只用工具执行体里解析 args（`legion_theme` 的 `{"mode":"dark"}`）。
 serde_json = "1"
+
+# 聊天记录落盘失败要留证据（legion 全栈用 tracing，不是 log）。
+# ⚠️ 用 `tracing::error!` 而不是静默吞 —— 否者「用户以为存了，其实没有」。
+tracing = "0.1"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }

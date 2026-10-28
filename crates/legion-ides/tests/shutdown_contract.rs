@@ -150,7 +150,9 @@ fn abort_mid_stream_keeps_half_text() {
         llm,
         "测试",
         memory,
+        Arc::new(ides_core::event::NullSink),
         std::env::temp_dir().join("legion-test-ws"),
+        None,
     );
     let abort = assembled.agent.abort_handle();
 

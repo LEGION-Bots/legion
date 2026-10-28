@@ -656,7 +656,8 @@ v1 更早。三份都留档不删（版本只增不改）。
 | 编号 | 日期 | 主题 | 状态 |
 |---|---|---|---|
 | [v1](./feature/timeline/v1-message-timeline.html) | 2026-10-22 | ⭐ **消息时间线**：turn → iter 分段（左侧竖线 + 圆点）+ thinking 虚线框 / tool 虚线框（橙）/ 正文，按真实先后排；含「只有思维链就被打断」场景；深/浅双主题 | 已被 v2 取代（留档） |
-| [v2](./feature/timeline/v2-message-timeline.html) | 2026-10-26 | ⭐ **时间线 v2（版面 2：不显示时刻）**：补用户头像 · 删掉绝对时刻（**上游无时间戳数据**）· 工具块显示**耗时** · turn 尾部「总耗时」脚注（≥60s 才显示）· `IterDone.reason` 四档全覆盖 · **历史消息不显示任何时间信息** | ✅ **已定稿**（煊 2026-10-26 过） |
+| [v2](./feature/timeline/v2-message-timeline.html) | 2026-10-26 | ⭐ **时间线 v2（版面 2：不显示时刻）**：补用户头像 · 删掉绝对时刻（**上游无时间戳数据**）· 工具块显示**耗时** · turn 尾部「总耗时」脚注（≥60s 才显示）· `IterDone.reason` 四档全覆盖 · **历史消息不显示任何时间信息** | ✅ 已定稿（煊 2026-10-26 过）· 被 v3 取代 |
+| [v3](./feature/timeline/v3-elapsed-no-threshold.html) | 2026-10-27 | ⭐ **去掉「总耗时 ≥60s 才显示」门槛**：有数据就显示；补 `< 1s` 毫秒档（原来 0.4s 会被四舍五入成「0秒」）。历史消息也能显示了（`chat_turn.elapsed_ms` 由适配器在 TurnStart→TurnEnd 之间测，见 #29） | ✅ **已定稿**（煊 2026-10-27 拍板：「不用留门槛，画蛇添足」） |
 | [v3](./feature/timeline/v3-stop-button.html) | 2026-10-26 | ⭐ **STOP 按钮**（v2 的**交互补稿**，不是新版面）。**煊拍的判据是「插嘴」**：ides-agent 干活时还能说话 ⇒ 发送键必须永远在，STOP 另占位置。⇒ **C′：悬浮在输入框上沿**（「暂停的是聊天窗**里面**的工作，浮在聊天里合理」——STOP 控制一块区域，就该出现在那块区域上）。遮挡用「生成中给聊天区留 `padding-bottom`」解，不移位置。A（发送键变 STOP）已否：会让「必须先打断才能说话」；B（右边并排）会让发送键往左跳；C（工具栏左侧）已否：把「那边在干什么」塞进了「我要说什么」的工具栏。附三条共同规矩（按了不立刻改状态 · 只在 streaming 时出现 · 打断后沿用 v2 的「⏹ 你打断了它」） | ✅ **已定稿（C′）** · 煊 2026-10-26 |
 
 **这版稿的来源与两条教训：**
@@ -680,7 +681,7 @@ v1 更早。三份都留档不删（版本只增不改）。
 | 用 `IterStart{iter}` / `IterDone{has_message}` | core `cac91db` 刚加，`messageId` 不用自己数 |
 | 空消息判据 = `has_message=false` | ⚠️ **`has_message=true` 但正文空时不能删** —— 那是「只有思维链」，删了用户什么都看不见 |
 | 工具显示**耗时**不是时刻 | 上游 `ToolComplete` 只有 `elapsed_ms`，**没有任何时间戳**。要显示"什么时候跑的"只能前端记到达时刻 = 第二个事实源，刷新历史就没了。 |
-| turn 总耗时是**前端算**的 | `Done{turn_id, text, iterations, reason}` 也不带耗时。TurnStart → Done 掐表可得，但**历史消息没有**（除非存进 `chat_log`，属 #29）。 |
+| turn 总耗时是**前端算**的 | `Done{turn_id, text, iterations, reason}` 也不带耗时。实时那条由前端 TurnStart → Done 掐表。<br>⭐ **2026-10-27 起历史消息也有了**：适配器在 `ChatLogHook` 的 TurnStart→TurnEnd 之间测，存进 `chat_turn.elapsed_ms`（#29 已落地）。<br>⚠️ 两个数语义不同：前端含 IPC/渲染排队，适配器只算 agent 真在跑的时间 —— **不是重复事实源**。 |
 
 
 ### 3.12 `icon/` —— ⭐ 应用图标（蜂巢 · 蜂后）

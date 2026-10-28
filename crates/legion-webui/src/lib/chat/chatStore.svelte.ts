@@ -40,8 +40,15 @@ export function createChatStore() {
    *
    * 所以：**store 掐表，塞进 `done` 事件，reducer 只负责存**。
    *
-   * ⭐ 缺席 = 历史消息（从库里读回来的没有这个数）⇒ 前端不显示
-   * （煊 2026-10-26 定：历史消息不显示任何时间信息）。
+   * ⚠️ 这里掐的只是**实时**那一条。历史消息的耗时来自库
+   * （`chat_turn.elapsed_ms`，适配器在 TurnStart→TurnEnd 之间测），
+   * 走 `history.ts` 的组装，**不经过这里**。
+   *
+   * 两个数语义不同（前端含 IPC/渲染排队，适配器只算 agent 在跑的时间），
+   * 各自诚实，**不是重复事实源**。
+   *
+   * ⚠️ 2026-10-27 变更：原来这里写「历史消息不显示任何时间信息」——
+   * 那时确实没数据。现在存下来了（#29），历史也显示。
    */
   const turnStartedAt = new Map<string, number>();
 

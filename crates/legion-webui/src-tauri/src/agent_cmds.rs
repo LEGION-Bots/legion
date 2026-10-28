@@ -162,7 +162,16 @@ pub struct AgentService {
 }
 
 impl AgentService {
-    pub fn new() -> Result<Self, String> {
+    /// # 参数
+    ///
+    /// `chat_log_db`：聊天记录落盘用哪个库。
+    ///
+    /// - `Some(db)` ⇒ 每个 agent 建的时候装上落盘 hook（**生产路径**）
+    /// - `None` ⇒ 不落盘。**只在两种情况下传 None**：
+    ///   库起不来（那 todo 也已经坏了），或者壳里的测试。
+    ///
+    /// ⚠️ 传 `None` 的后果是**静默丢历史** —— 所以调用方要清楚自己在做什么。
+    pub fn new(chat_log_db: Option<Arc<legion_core::db::Db>>) -> Result<Self, String> {
         // ⚠️⚠️ **开发期临时用 `FakeAccount`（读 `.env`）** —— 上线前必须换掉。
         //
         // 上游 `account.rs` 写得很清楚：
@@ -174,6 +183,16 @@ impl AgentService {
         //    TODO(上线前): 换成 `DgcAccount`，并让这里的 `FakeAccount` 编译不过。
         let account = Arc::new(legion_ides::FakeAccount::new());
         let host = IdesAgentHost::new(account).map_err(|e| format!("agent 适配器起不来：{e}"))?;
+        // ⭐ 同一个 Db 实例（不是新开连接）—— 见 `main.rs` 的 `TodoDb::arc()`。
+        let host = match chat_log_db {
+            Some(db) => host.with_chat_log(db),
+            None => {
+                // ⚠️ 不静默：库起不来时用户会看到「历史一直空的」，
+                //    这里留一条证据，排查时能对上。
+                eprintln!("[legion] 聊天记录不会落盘（持久化层不可用）");
+                host
+            }
+        };
         Ok(Self {
             host: Arc::new(host),
             created: Mutex::new(HashMap::new()),
@@ -280,17 +299,136 @@ pub struct BusyResult {
     pub busy: bool,
 }
 
-/// 一条聊天消息（跟前端 `ChatMessage` 对齐）。
-///
-/// ⚠️ 现在**没有**生产者 —— 历史存储还没做（见 `agent_get_messages`）。
+// ============ 聊天记录（IPC 形状）============
+//
+// ⚠️ 这一层是**纯翻译**：`legion_core::domain::chat` → 前端契约。
+//    - 域类型加 `#[serde(rename_all = "camelCase")]` 是**污染**
+//      （域不该为某个下游的命名习惯负责）
+//    - 所以壳里定义 DTO + `From`，这跟 `BusyResult` 一个性质，不算业务逻辑
+//
+// ⚠️ 为什么**不**在壳里组装成前端的 `ChatMessage`（user + assistant(iters)）：
+//    那个组装要懂「第 N 条 assistant = iter N」「工具结果按 call_id 配对」
+//    —— 那是**渲染语义**，属于前端。壳只把事实原样递出去。
+
+/// 一轮对话（IPC 形状）—— 对应前端的 `StoredTurn`。
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ChatMessage {
+pub struct TurnDto {
     pub id: String,
+    pub agent_id: String,
+    pub started_at: String,
+    /// `None` = 没测到（不是 0）
+    //
+    // ⚠️ `skip_serializing_if` **必须有**：Rust 的 `None` 默认序列化成 `null`，
+    //    而前端契约用 `undefined` 表示「没测到」（`elapsedMs?: number`）。
+    //    `null !== undefined` 在 JS 里为 true ⇒ 前端会当成「有值 0」去渲染成 `0ms`。
+    //    加了它之后 `None` ⇒ **字段不存在** ⇒ 前端 `undefined`，语义才对得上。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub elapsed_ms: Option<i64>,
+    /// `None` = 正常结束（同样不能变成 `null`）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end_reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub cursor: i64,
+    pub messages: Vec<StoredMessageDto>,
+}
+
+/// 一条消息（IPC 形状）—— 对应前端的 `StoredMessage`。
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredMessageDto {
+    /// `"user"` / `"assistant"` / `"tool"` / `"system"`
     pub role: String,
     pub content: String,
-    pub status: String,
-    pub tool_calls: Vec<serde_json::Value>,
+    /// 多模态真身；空 = 纯文本
+    pub parts: Vec<legion_core::domain::chat::ChatPart>,
+    /// 思维链。`None` = 这轮没思考
+    //
+    // ⚠️ 同上：`null` 会被前端当成「有思维链」（`!== undefined` 为真），
+    //    然后渲染出一个内容为 null 的 thinking 块。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<String>,
+    pub tool_calls: Vec<ToolCallDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolCallDto {
+    pub id: String,
+    pub name: String,
+    pub arguments: String,
+}
+
+/// 分页列表用的一轮摘要（IPC 形状）—— 对应前端的 `TurnBrief`。
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnBriefDto {
+    pub id: String,
+    pub cursor: i64,
+    pub agent_id: String,
+    pub started_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub elapsed_ms: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end_reason: Option<String>,
+    pub preview: String,
+    pub message_count: usize,
+}
+
+impl From<legion_core::domain::chat::ChatTurn> for TurnDto {
+    fn from(t: legion_core::domain::chat::ChatTurn) -> Self {
+        Self {
+            id: t.id,
+            agent_id: t.agent_id,
+            started_at: t.started_at,
+            elapsed_ms: t.elapsed_ms,
+            end_reason: t.end_reason.map(|e| e.as_str().to_string()),
+            error: t.error,
+            // 详情读回来时没有游标概念（它是列表翻页用的）；填 0 表示「不适用」。
+            // ⚠️ 不能用 `-1` 之类当哨兵 —— 前端要做 `?? ` 判断时会被骗。
+            cursor: 0,
+            messages: t.messages.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl From<legion_core::domain::chat::ChatMessage> for StoredMessageDto {
+    fn from(m: legion_core::domain::chat::ChatMessage) -> Self {
+        Self {
+            role: m.role.as_str().to_string(),
+            content: m.content,
+            parts: m.parts,
+            reasoning: m.reasoning,
+            tool_calls: m
+                .tool_calls
+                .into_iter()
+                .map(|c| ToolCallDto {
+                    id: c.id,
+                    name: c.name,
+                    arguments: c.arguments,
+                })
+                .collect(),
+            tool_call_id: m.tool_call_id,
+        }
+    }
+}
+
+impl From<legion_core::domain::chat::ChatTurnBrief> for TurnBriefDto {
+    fn from(b: legion_core::domain::chat::ChatTurnBrief) -> Self {
+        Self {
+            id: b.id,
+            cursor: b.cursor,
+            agent_id: b.agent_id,
+            started_at: b.started_at,
+            elapsed_ms: b.elapsed_ms,
+            end_reason: b.end_reason.map(|e| e.as_str().to_string()),
+            preview: b.preview,
+            message_count: b.message_count,
+        }
+    }
 }
 
 // ============ 命令 ============
@@ -358,31 +496,76 @@ pub fn agent_abort(state: tauri::State<'_, AgentState>, agent_id: String) -> Res
     svc.abort(&agent_id)
 }
 
-/// 某个 agent 的聊天记录。
+/// 某个 agent 的聊天记录（**最近 `limit` 轮，新的在前**）。
 ///
-/// # ⚠️ 现在**永远返回空数组** —— 因为历史存储还没做
+/// 2026-10-27 起是**真读**了（之前返回空数组，因为历史存储还没做）。
 ///
-/// `legion-core` 里没有 session / message 模块（核过：`ls src/` 没有，
-/// `ports.rs` 里也没有对应的 store）。所以这条**不是「漏了实现」，
-/// 是这个功能还没到**。
+/// # 返回的是**事实**，不是渲染形状
 ///
-/// ## 为什么不干脆让命令不存在
+/// 每条 turn 带扁平的 `messages`（user / assistant / tool 序列）。
+/// 「第 N 条 assistant = iter N」「工具结果按 callId 配对」这类**渲染语义**
+/// 归前端 —— 壳不该知道时间线怎么画。
 ///
-/// 前端 `onMount` 会 `await getMessages(...)`，命令不存在 ⇒ **抛错** ⇒
-/// 后面 `chat.load()` 不执行 + console 一片红。用户看到的是「坏了」。
+/// # 翻页
 ///
-/// 返回空数组的语义是**诚实的**：「这个 agent 现在没有历史消息」——
-/// 因为确实没有（还没存过任何东西）。**这不是假绿**：
-/// 假绿是「有数据但我不告诉你」，这里是「本来就没有」。
+/// 传 `beforeSeq` = 上一页最后一条的 `cursor`。不传 = 第一页。
 ///
-/// ⚠️ **TODO(历史存储)**: 等 `legion-core` 有了 message store，这里改成真读。
-/// 那时代码会变成：从 `{profile}/sessions/*.jsonl` 读 → 转 `ChatMessage`。
+/// # 库坏了怎么办
+///
+/// 返回 `Err`，**不返回空数组**：空数组的语义是「这个 agent 确实没有历史」，
+/// 而库坏了是「读不到」—— 两件事混起来，用户会以为自己的对话丢了。
 #[tauri::command]
-pub fn agent_get_messages(agent_id: String) -> Vec<ChatMessage> {
-    // 参数现在没用上，但**保留** —— 将来读历史要靠它路由到具体 agent 的房间。
-    // 提前删掉会让「接存储」那次改动多一行 diff，而这行本来就是契约的一部分。
-    let _ = agent_id;
-    Vec::new()
+pub fn agent_get_messages(
+    db: tauri::State<'_, crate::TodoDb>,
+    agent_id: String,
+    before_seq: Option<i64>,
+    limit: Option<usize>,
+) -> Result<Vec<TurnBriefDto>, String> {
+    let db = db.arc()?;
+    let briefs = legion_core::chat_log::list_turns(&db, &agent_id, before_seq, limit)
+        .map_err(|e| format!("读聊天记录失败：{e}"))?;
+
+    // 列表只给摘要；正文要 `agent_get_turn` 一轮一轮取。
+    //
+    // ⚠️ 为什么不一次把正文全返回：一个 agent 攒到几百轮之后，
+    //    一次 IPC 传几 MB JSON 会让首屏卡住。50 轮摘要 ≈ 几 KB。
+    Ok(briefs.into_iter().map(Into::into).collect())
+}
+
+/// 读**一轮**的完整内容（含全部消息）。
+///
+/// 前端在列表页点开某一轮时调。
+///
+/// # `agentId` 为什么也要传
+///
+/// 防越权：`turn_id` 是 `{agent_id}#{n}` 形式，理论上能拼。显式传 agentId
+/// 并校验前缀，避免「A 的界面读到了 B 的对话」这种错误在这里悄悄发生。
+#[tauri::command]
+pub fn agent_get_turn(
+    db: tauri::State<'_, crate::TodoDb>,
+    agent_id: String,
+    turn_id: String,
+) -> Result<Option<TurnDto>, String> {
+    let db = db.arc()?;
+    let expected_prefix = format!("{agent_id}#");
+    if !turn_id.starts_with(&expected_prefix) {
+        return Err(format!(
+            "turn_id {turn_id:?} 不属于 agent {agent_id:?}（前缀应为 {expected_prefix:?}）"
+        ));
+    }
+    let turn = legion_core::chat_log::get_turn(&db, &turn_id)
+        .map_err(|e| format!("读聊天记录失败：{e}"))?;
+    Ok(turn.map(Into::into))
+}
+
+/// 某个 agent 一共多少轮（给「共 N 条」用）。
+#[tauri::command]
+pub fn agent_count_turns(
+    db: tauri::State<'_, crate::TodoDb>,
+    agent_id: String,
+) -> Result<usize, String> {
+    let db = db.arc()?;
+    legion_core::chat_log::count_turns(&db, &agent_id).map_err(|e| format!("数聊天记录失败：{e}"))
 }
 
 // ============ 装配细节 ============
@@ -421,4 +604,138 @@ fn spec_for(agent_id: &str) -> Result<AgentSpec, String> {
         platform_tools: PlatformToolset::legion_default().tools().to_vec(),
         personality,
     })
+}
+
+#[cfg(test)]
+mod serialize_tests {
+    use super::*;
+
+    /// ⚠️⚠️ **`None` 必须序列化成一整个缺失的字段，不是 `null`。**
+    ///
+    /// 前端契约用 `undefined` 表示「没测到」（`elapsedMs?: number`），
+    /// 而 JS 里 `null !== undefined` 是 **true** ——
+    /// 所以 `null` 会被前端当成「有值」，渲染出 `0ms` 或空思维链。
+    ///
+    /// 这条测试守的是 serde 的 `skip_serializing_if`：
+    /// 谁把它删了（看着像无用的注解），这里会红。
+    #[test]
+    fn none_becomes_missing_field_not_null() {
+        let dto = StoredMessageDto {
+            role: "user".into(),
+            content: "hi".into(),
+            parts: vec![],
+            reasoning: None,
+            tool_calls: vec![],
+            tool_call_id: None,
+        };
+        let json = serde_json::to_string(&dto).unwrap();
+
+        assert!(
+            !json.contains("null"),
+            "不该出现 null：前端会把它当成「有值」。实际：{json}"
+        );
+        assert!(
+            !json.contains("reasoning"),
+            "None 的字段应当整个消失。实际：{json}"
+        );
+        assert!(json.contains("\"content\":\"hi\""));
+    }
+
+    /// `Some` 正常输出（别为了去 null 把有值的也丢了）。
+    #[test]
+    fn some_is_serialized_normally() {
+        let dto = StoredMessageDto {
+            role: "assistant".into(),
+            content: "".into(),
+            parts: vec![],
+            reasoning: Some("想一下".into()),
+            tool_calls: vec![],
+            tool_call_id: Some("c1".into()),
+        };
+        let json = serde_json::to_string(&dto).unwrap();
+        assert!(json.contains("\"reasoning\":\"想一下\""));
+        assert!(json.contains("\"toolCallId\":\"c1\""));
+    }
+
+    /// turn 的 elapsedMs 同理 —— 这就是「耗时小戳消失」那条链的一环。
+    #[test]
+    fn turn_elapsed_none_is_absent() {
+        let dto = TurnBriefDto {
+            id: "t1#1".into(),
+            cursor: 1,
+            agent_id: "t1".into(),
+            started_at: "2026-10-27T12:00:00Z".into(),
+            elapsed_ms: None,
+            end_reason: None,
+            preview: "q".into(),
+            message_count: 2,
+        };
+        let json = serde_json::to_string(&dto).unwrap();
+        assert!(!json.contains("elapsedMs"), "没测到就不该出现这个字段");
+        assert!(!json.contains("endReason"));
+        assert!(!json.contains("null"));
+    }
+
+    /// 有耗时时正常输出。
+    #[test]
+    fn turn_elapsed_some_is_present() {
+        let dto = TurnBriefDto {
+            id: "t1#1".into(),
+            cursor: 1,
+            agent_id: "t1".into(),
+            started_at: "2026-10-27T12:00:00Z".into(),
+            elapsed_ms: Some(1234),
+            end_reason: Some("aborted".into()),
+            preview: "q".into(),
+            message_count: 2,
+        };
+        let json = serde_json::to_string(&dto).unwrap();
+        assert!(json.contains("\"elapsedMs\":1234"));
+        assert!(json.contains("\"endReason\":\"aborted\""));
+    }
+
+    /// ⚠️ `TurnDto`（**一轮详情**）也必须有同样的语义。
+    ///
+    /// 第一次写这组测试时**漏了它** ⇒ 去掉 `skip_serializing_if` 测试照样绿。
+    /// 那是假闸门：详情页读到 `elapsedMs: null` 一样会渲染成 `0ms`。
+    /// 判据：**每个 Option 字段的 DTO 都要有一条**，不能只测「代表性」的那个。
+    #[test]
+    fn turn_dto_none_is_absent() {
+        let dto = TurnDto {
+            id: "t1#1".into(),
+            agent_id: "t1".into(),
+            started_at: "2026-10-27T12:00:00Z".into(),
+            elapsed_ms: None,
+            end_reason: None,
+            error: None,
+            cursor: 0,
+            messages: vec![],
+        };
+        let json = serde_json::to_string(&dto).unwrap();
+        assert!(!json.contains("elapsedMs"), "实际：{json}");
+        assert!(!json.contains("endReason"), "实际：{json}");
+        assert!(!json.contains("error"), "实际：{json}");
+        assert!(
+            !json.contains("null"),
+            "任何 null 都会被前端当成有值：{json}"
+        );
+    }
+
+    #[test]
+    fn turn_dto_some_is_present() {
+        let dto = TurnDto {
+            id: "t1#1".into(),
+            agent_id: "t1".into(),
+            started_at: "2026-10-27T12:00:00Z".into(),
+            elapsed_ms: Some(4200),
+            end_reason: Some("failed".into()),
+            error: Some("炸了".into()),
+            cursor: 0,
+            messages: vec![],
+        };
+        let json = serde_json::to_string(&dto).unwrap();
+        assert!(json.contains("\"elapsedMs\":4200"));
+        assert!(json.contains("\"endReason\":\"failed\""));
+        assert!(json.contains("\"error\":\"炸了\""));
+    }
 }

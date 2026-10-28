@@ -38,18 +38,28 @@
   }
 
   /**
-   * 总耗时格式化。
+   * **turn 总耗时**：`820ms` / `X秒` / `X分Y秒`。
    *
-   * ⭐ 煊 2026-10-26：**< 60s 不显示**（没啥意义）。
-   * ⚠️ 而且**缺席就不画** —— 历史消息从库里读回来没有这个数，
-   *    不给兜底、不算一个猜的（宁可空着）。
-   */
-  /**
-   * **turn 总耗时**：`X分X秒` 那套（< 60s 时整块不渲染，见 `showTotal`）。
+   * ⚠️ **缺席就不画** —— 历史消息从库里读回来可能没有这个数（`None` = 没测到），
+   *    不给兜底、不编一个（宁可空着）。见 `showTotal`。
    *
-   * ⚠️ 别拿它显示工具耗时 —— 见 `formatToolElapsed`。
+   * ## ⚠️ 为什么有 `< 1s` 这一档（2026-10-27 修）
+   *
+   * 原来这里没有毫秒档，于是 0.4 秒会被四舍五入成**「0秒」** ——
+   * **一个显示为 0 的真实数据**，用户会以为没花时间（或者是假的）。
+   *
+   * 当时的处理是「< 60s 整块不显示」把问题藏起来 —— 但那是
+   * **为了遮一个格式化缺陷而丢掉真数据**，煊 2026-10-27 拍板去掉：
+   * 「不用留门槛，画蛇添足」。
+   *
+   * ⇒ 现在补毫秒档，`< 1s` 显示 `820ms`，问题从根上没了，
+   * 也就不需要门槛。
+   *
+   * ⚠️ 别拿它显示工具耗时 —— 见 `formatToolElapsed`（那个是毫秒级、不要「分」）。
    */
   function formatElapsed(ms: number): string {
+    // < 1 秒：直接给毫秒，不四舍五入成「0秒」
+    if (ms < 1000) return `${Math.round(ms)}ms`;
     const total = Math.round(ms / 1000);
     const m = Math.floor(total / 60);
     const s = total % 60;
@@ -84,10 +94,20 @@
     return `${(ms / 1000).toFixed(1)}s`;
   }
 
+  /**
+   * 有耗时数据就显示 —— **没有门槛**。
+   *
+   * ⚠️ 唯一的条件是 `elapsedMs !== undefined`：
+   *    - `undefined` = **没测到**（历史消息从库里读回来可能是 `null`）
+   *    - `0` = 真的是 0 毫秒（不可能，但语义上该显示）
+   *
+   * 2026-10-27 之前这里是 `>= 60_000`，理由是「< 60s 没啥意义」。
+   * 实际效果是**大部分轮次都不显示**，信息和没做一样；
+   * 而且它遮的是一个格式化缺陷（< 1s 会显示「0秒」），
+   * 那个缺陷现在在 `formatElapsed` 里修掉了 ⇒ 门槛没有存在理由。
+   */
   const showTotal = $derived(
-    message.kind === "assistant" &&
-      message.elapsedMs !== undefined &&
-      message.elapsedMs >= 60_000,
+    message.kind === "assistant" && message.elapsedMs !== undefined,
   );
 
   /** IterDone.reason 的文案（Normal 不出现 ⇒ 不显示） */

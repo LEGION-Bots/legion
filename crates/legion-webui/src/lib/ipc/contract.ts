@@ -337,6 +337,87 @@ export type McpServerView = {
  */
 export type ChatMessage = UserMessage | AssistantTurn;
 
+// ══════════════════════════════════════════════════════════════════════
+// 从库里读回来的**事实**（不是渲染形状）
+// ══════════════════════════════════════════════════════════════════════
+//
+// ⚠️ 这几个类型和上面的 `ChatMessage` **不是一回事**：
+//
+// | | 上面那套 | 这一套 |
+// |---|---|---|
+// | 形状 | 渲染要什么（user + assistant(iters)） | 库里存了什么（扁平消息序列） |
+// | 谁组装 | — | 前端纯函数 `history.ts` |
+//
+// 为什么不干脆让后端组装好：**「第 N 条 assistant = iter N」是渲染语义**，
+// 不该让壳知道时间线怎么画。壳只把事实递出来。
+
+/** 消息角色。跟 `ides_core::Role` 一一对应。 */
+export type StoredRole = "system" | "user" | "assistant" | "tool";
+
+/**
+ * 一个结构化片段（多模态）。
+ *
+ * ⚠️ 图片在这里，不在 `content` —— `content` 只是文本视图。
+ */
+export type StoredPart = { kind: "text"; text: string } | { kind: "image"; url: string };
+
+export type StoredToolCall = {
+  id: string;
+  name: string;
+  /** 原始 JSON 字符串（不解析、不美化） */
+  arguments: string;
+};
+
+/** 库里的一条消息。 */
+export type StoredMessage = {
+  role: StoredRole;
+  content: string;
+  /** 多模态真身；空数组 = 纯文本消息 */
+  parts: StoredPart[];
+  /** 思维链。`undefined` = 这轮没思考（不是空串） */
+  reasoning?: string;
+  /** 空数组 = 没调工具 */
+  toolCalls: StoredToolCall[];
+  /** 只有 role="tool" 有 —— 对应哪次调用 */
+  toolCallId?: string;
+};
+
+/** 一轮对话的**完整内容**（`agentGetTurn` 的返回）。 */
+export type StoredTurn = {
+  id: string;
+  agentId: string;
+  /** UTC ISO8601 */
+  startedAt: string;
+  /**
+   * 这一轮总耗时（毫秒）。
+   *
+   * ⚠️ `undefined` = **没测到**，不是 0。
+   * 目前 ides-core 不产出 turn 级耗时，适配器也不掐第二份表 ⇒ 落库就是空。
+   */
+  elapsedMs?: number;
+  /** 非正常收尾的原因。`undefined` = 正常结束 */
+  endReason?: IterEndReason;
+  /** `endReason = "failed"` 时的错误详情 */
+  error?: string;
+  /** 详情读回来时是 0（游标只对列表有意义） */
+  cursor: number;
+  messages: StoredMessage[];
+};
+
+/** 一轮的**摘要**（`agentGetMessages` 的返回，列表页用）。 */
+export type TurnBrief = {
+  id: string;
+  /** ⭐ 翻页游标 —— 下一页把它原样传给 `beforeSeq` */
+  cursor: number;
+  agentId: string;
+  startedAt: string;
+  elapsedMs?: number;
+  endReason?: IterEndReason;
+  /** 用户输入的摘要（**读的时候**才截到 50 字符） */
+  preview: string;
+  messageCount: number;
+};
+
 /** 用户说的话。只有一段文字，没有迭代概念。 */
 export type UserMessage = {
   kind: "user";
@@ -363,11 +444,16 @@ export type AssistantTurn = {
   status: "streaming" | "done" | "error";
   error?: string;
   /**
-   * 这一轮总耗时（毫秒）。**只在本次会话内有效** ——
-   * 它是前端从 `turn_start` 到 `done` 掐的表，历史消息从库里读回来时**没有这个数**。
+   * 这一轮总耗时（毫秒）。
    *
-   * ⭐ 煊 2026-10-26 定：**历史消息不显示任何时间信息**（时间戳也一样，上游根本没有）。
-   * 所以 `undefined` 是正常状态，不是缺失 —— 渲染层据此决定「没有就不画」。
+   * 两个来源（**语义不同，不是重复事实源**）：
+   * - **实时**：前端从 `turn_start` 到 `done` 掐表（含 IPC / 渲染排队）
+   * - **历史**：从库里的 `chat_turn.elapsed_ms` 读（适配器在 TurnStart→TurnEnd 之间测）
+   *
+   * ⚠️ 2026-10-27 变了：原来这里写着「历史消息不显示任何时间信息」，
+   * 那是当时**没数据**的取舍。现在数据存下来了（#29），历史也显示。
+   *
+   * `undefined` 仍然可能（老数据 / 没测到）—— 渲染层「没有就不画」，不给兜底值。
    */
   elapsedMs?: number;
 };
@@ -690,9 +776,30 @@ export interface Commands {
    * ⚠️ 参数是 `agentId`，**不是 `sessionId`** —— 一个 agent 就是一段对话，
    * 不需要"会话 id"来定位（见 `Agent` 上方注释）。
    */
+  /**
+   * 某个 agent 的聊天记录摘要（**最近 `limit` 轮，新的在前**）。
+   *
+   * ⚠️ 2026-10-27 起返回的是**库里的真数据**（之前是个返回空数组的占位）。
+   *
+   * 返回 `TurnBrief[]`（摘要）而不是 `ChatMessage[]`：列表页不需要正文，
+   * 一次 IPC 传几百轮全文会让首屏卡住。点开某一轮再调 `agentGetTurn`。
+   *
+   * ⚠️ 库坏了会**抛错**，不是返回空数组 —— 空数组的语义是「确实没有历史」，
+   * 和「读不到」混起来，用户会以为自己的对话丢了。
+   */
   agentGetMessages: {
+    args: { agentId: string; beforeSeq?: number; limit?: number };
+    result: TurnBrief[];
+  };
+  /** 读**一轮**的完整内容（含全部消息）。点了某轮才调。 */
+  agentGetTurn: {
+    args: { agentId: string; turnId: string };
+    result: StoredTurn | null;
+  };
+  /** 某个 agent 一共多少轮（给「共 N 条」用）。 */
+  agentCountTurns: {
     args: { agentId: string };
-    result: ChatMessage[];
+    result: number;
   };
   /**
    * ⭐ **列出平台工具**（D8 的「平台工具集」）—— legion **自己**给 agent 的能力。
@@ -1128,10 +1235,10 @@ export type AgentStreamEvent =
    * `elapsedMs` **可选**：由掐表的一方填（Emitter / host 层有 `Instant`），
    * 上游 `Done` 本身**不带耗时**。
    *
-   * ⭐ 缺席是**正常状态**，不是缺失：
-   * - 历史消息从库里读回来 ⇒ 从没掐过表 ⇒ 没有
-   * - 煊 2026-10-26 定：**历史消息不显示任何时间信息**（时间戳也一样）。
-   *   所以渲染层「没有就不画」，不给兜底值、不算一个猜的。
+   * ⚠️ 缺席是**正常状态**，不是缺失（渲染层「没有就不画」，不给兜底值）：
+   * - 老数据 / 那一轮没测到 ⇒ 没有
+   * - ⭐ 2026-10-27：历史消息**也有**这个数了（来自 `chat_turn.elapsed_ms`），
+   *   不再是「历史一律没有时间信息」。
    */
   | { type: "done"; turnId: string; elapsedMs?: number }
   /** 一轮失败 —— 对应上游 `Error` */
