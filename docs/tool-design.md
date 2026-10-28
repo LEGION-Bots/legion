@@ -456,20 +456,46 @@ REST 把 GET/POST 拆成两个 method，恰恰因为「**读是安全的**」这
 
 ⇒ **不是写的人不自律，是结构里缺一格：schema 装不下的东西都往 description 里倒。**
 
-#### ⚠️ 已知缺口：**没有 output schema 这一格**
+#### ⚠️ 为什么不能靠 output schema 解决（2026-10-28 核实）
 
-MCP 标准**有** `outputSchema`（2025-06-18 spec 正式版起），但我们的链路两段都没有：
+我第一版写的是「`ides_core::ToolSpec` 缺一格」—— **这是错的，已纠正。**
 
+**LLM 协议层根本没有 per-tool output schema 这个位置**：
+
+```rust
+// async-openai-0.41/src/types/shared/function_object.rs:12
+pub struct FunctionObject {
+    pub name: String,
+    pub description: Option<String>,
+    pub parameters: Option<serde_json::Value>,   // ← 只有 input schema
+    pub strict: Option<bool>,
+}
 ```
-legion_core::ToolDescriptor   →  name / description / input_schema / ui_resource
-ides_core::ToolSpec           →  name / description / parameters（= input schema 的字符串）
-```
 
-⇒ 就算在 legion 侧加 `output_schema`，**也传不到 LLM**（上游 `ToolSpec` 没这一格）。
+**四个字段，没有 output。** Anthropic 的 tool use 也一样，只有 `input_schema`。
 
-⭐ **处置：这是「缺能力」，按纪律写清接口需求给对方，不用 trick 绕过**
-（把 JSON Schema 硬塞进 description 只会更乱）。
-在补上之前，返回结构**列成短表**写在 description 里 —— 是过渡，不是目标。
+而 MCP 的 `outputSchema`（spec 2025-06-18）用途是：
+
+> Clients SHOULD validate structured results against this schema
+
+⇒ 它是**给 client 验证 `structuredContent`** 用的，**不是给 LLM 看的**。
+
+⭐⭐ **结论：让 agent 知道返回结构，这件事在协议层无解。**
+
+⇒ **所以 description 里的返回结构不是「过渡方案」，而是唯一的地方。**
+但写法要收敛：
+
+| ❌ 散文 | ✅ 短表 / 紧凑样例 |
+|---|---|
+| 「返回 signedIn 表示是否登录，如果没登录就是 false，额度字段会是 null，四档是...」 | `{signedIn, usedThisMonth, quotaLevel:"ok"\|"warn"\|"critical"\|"unknown"}` |
+
+⚠️ **真正的约束是：返回结构里只有「语义边界」值得写** ——
+「未登录返回 null ≠ 余额为 0」这种 agent 会误判的地方。
+字段名本身它调一次就知道，不用预先教。
+
+⭐ **缺口仍然存在，但不是 output schema，是 `strict`**：`ides-llm-chat/src/convert.rs`
+的 `to_tool()` 把 `strict: None` 写死，OpenAI structured outputs（`strict: true`）
+用不上。⚠️ 那管的是 **input 参数**，不是返回 —— 别混。
 
 ---
 
