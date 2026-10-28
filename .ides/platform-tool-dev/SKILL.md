@@ -1,6 +1,6 @@
 ---
 name: platform-tool-dev
-description: **给 legion 加一个平台工具（provider 注入，非 MCP）的完整开发指引**（2026-10-17 沉淀，已实践 2 条工具：legion_theme / legion_show）。含：归属判断 · 三步落地 · 三条结构性判据（界面自动生成不许改 SettingsPanel / 一个 tool 一个组件用 ToolCard 的槽 / `{#if DEV_MODE}` 只在框架层写）· `description` 怎么写 · dev-prod 规矩 · 交付前四验（带命令）· 13 项检查表 · 9 种失败形态对照 · 十个真踩过的反例。**触发场景：要新增/修改一个平台工具（legion_xxx）、要给 agent 加一个能力、要动 toolset.rs / tools/registry.ts / tools/<name>/Tool.svelte、或接到这类 issue 时 load。**
+description: **给 legion 加一个平台工具（provider 注入，非 MCP）的完整开发指引**（2026-10-17 沉淀；已实践：legion_theme / legion_account / legion_audit / legion_audit_detail / read·write·edit·bash。⚠️ legion_show 只有声明无执行体，见 issue #105）。含：归属判断 · 三步落地 · 三条结构性判据（界面自动生成不许改 SettingsPanel / 一个 tool 一个组件用 ToolCard 的槽 / `{#if DEV_MODE}` 只在框架层写）· `description` 怎么写（§4.5 schema 优先）· dev-prod 规矩 · 交付前四验（带命令）· 流水账查询工具的实现坑（§11）· 13 项检查表 · 9 种失败形态对照 · 十个真踩过的反例。**触发场景：要新增/修改一个平台工具（legion_xxx）、要给 agent 加一个能力、要动 toolset.rs / tools/registry.ts / tools/<name>/Tool.svelte、要写流水账查询/游标翻页/DB 迁移、或接到这类 issue 时 load。**
 ---
 
 # 平台工具开发指引
@@ -385,6 +385,7 @@ npm run tauri dev
 | `legion_show` | **一律开副本**（谁要写谁拿副本）；状态住进程内；中文 UTF-16BE；真实 PDF 有读不出的标注必须容错 |
 | `legion_account` | ⭐ **只读工具**的完整形状（见下）—— 同样空参=读，但**写侧压根不存在** |
 | `read` / `write` / `bash` | ⭐ **需要「上下文」的工具**：`call()` 拿不到 turn 信息 ⇒ **scope 必须在构造时绑死**；超时要真杀进程（见 §10） |
+| `legion_audit` / `_detail` | ⭐ **流水账查询**（`docs/tool-design.md` §9 的落地实现）：seq 游标 / 三态枚举 / 两级返回 / 三个态势数；scope 收成 `LegionScope` 一个结构体（见 §11） |
 
 
 ### 9.1 ⭐ `legion_account`：**只读工具**该长什么样
@@ -511,6 +512,98 @@ Linux 容器里孙进程被 kill 后，父进程（sh）已死 ⇒ 挂到 PID 1 
 ⇒ 判据：负向验证要同时看 **① 红不红 ② 多久红 ③ 报什么**。
 耗时异常往往比红色更早暴露问题。
 
+## 11. ⭐ 流水账查询工具（`legion_audit` 的实现经验，2026-10-28）
+
+判据/规范全文 → `docs/tool-design.md` §9。这里只记**实现时真踩的**。
+
+### 11.1 ⚠️⚠️ **真数据手验**才能发现的问题：JSON 键混用 snake/camel
+
+第一版返回里同时有：
+
+```jsonc
+{ "nextCursor": 42,          // ← 手写的
+  "status": { "has_more": true } }   // ← serde 默认的 snake_case
+```
+
+**单测全绿也发现不了** —— 单测读的是 Rust 字段（`page.status.has_more`），
+不是 JSON 键。只有把 `serde_json::Value` 打出来看才暴露。
+
+⇒ **纪律**：一个工具的所有返回结构，**统一加 `#[serde(rename_all = "camelCase")]`**。
+前端/agent 读的契约是 **JSON 键**，不是 Rust 字段名。
+
+### 11.2 ⚠️ 改名会**静默**影响读取方
+
+同一件事的另一半：把 `started_at` 改成 `startedAt` 之后，手验探针还在读旧键：
+
+```rust
+it["started_at"]   // ← 键不存在 ⇒ 返回 Value::Null，**不报错**
+```
+
+输出结果：
+
+```
+seq=54 "bash" ok=true null  args=...     ← 时间列全 null
+```
+
+⇒ 判据：**`serde_json::Value` 索引不存在的键不报错**。
+用 `Value` 取字段的地方，改名后要**看输出**，不能靠编译器。
+
+### 11.3 ⚠️ 造测试数据：`record_tool_start` **硬编码** `ok = NULL`
+
+```
+record_tool_start()   → ok 恒为 NULL，detail 也不写（还没结果，对）
+record_tool_complete() → 才写 ok / elapsed_ms / detail / result_size
+```
+
+⇒ 想造「成功 / 失败 / 没结果」三态样本，**必须 start + complete 配对**：
+
+| 想要 | 怎么造 |
+|---|---|
+| succeeded | `start` + `complete(ok=true)` |
+| failed | `start` + `complete(ok=false)` |
+| pending | **只 `start`，不 `complete`** |
+
+我第一版直接给 `ToolCallRecord.ok` 赋值然后 `start` —— 结果全是 NULL，
+测试红了两条。**这是产品行为正确的表现**（列不是一次写全的），是我的夹具错了。
+
+### 11.4 ⭐ cursor 翻页的负向验证：看**条数**，不是看红不红
+
+把 `ORDER BY seq DESC` 改回 `ORDER BY started_at DESC, turn_id DESC, iter DESC`：
+
+```
+assertion `left == right` failed: 17 条应当一条不多一条不少，实际 20
+```
+
+**17 条数据翻页读出 20 条** —— 重复 3 条。这比「测试红了」有说服力得多：
+它直接量出了旧实现的后果。
+
+⇒ 纪律：cursor 类测试要**断言「读出的总条数 == 造的总条数」+「无重复」**，
+光断言 `has_more` 之类验不出重复读。
+
+### 11.5 `LegionScope`：域信息收成一个结构体
+
+`legion_toolset(workspace)` → `legion_toolset(LegionScope { workspace, audit })`。
+
+判据：**再加一个参数就要收成结构体**。
+理由不是「好看」，是 `legion_toolset(workspace, db, agent_id, …)` 里
+**全是同类型邻参，传反了编译不报错**。
+
+⚠️ `AuditTarget`（读）和 `ChatLogTarget`（写）**不复用**：名字是方向语义，
+但**必须指向同一个库 + 同一个 agent_id**，否则写进去的读不出来。
+
+### 11.6 真库迁移的 SOP
+
+```
+1. lsof <db>            → 确认没有进程占着
+2. cp <db> <db>.pre-vN-<ts>   → 再备份一次（老备份可能已过期）
+3. 确认 migrate 在事务里（unchecked_transaction + execute_batch + commit）
+4. 在**副本**上先跑一遍，验：行数 / 内容逐行 diff / seq 连续 / 约束还在 / 幂等
+5. 再对真库跑
+6. 真库跑完**再验一遍**（跟备份逐行 diff）
+```
+
+⚠️ 第 4 步不能跳。第 6 步也不能跳 —— 副本上过 ≠ 真库上过。
+
 ## 附：完整检查表（复制到你的 todo，逐条勾）
 
 ```
@@ -535,6 +628,13 @@ Linux 容器里孙进程被 kill 后，父进程（sh）已死 ⇒ 挂到 PID 1 
 ---
 
 ## NOTE
+
+- **2026-10-28**：加 §11「流水账查询工具」—— `legion_audit` 的实现经验。
+  ⭐ 最重要两条：**① 真数据手验才能发现 JSON 键混用 snake/camel**（单测读 Rust 字段，
+  验不出契约）；**② cursor 负向验证要看「读出 20 条 vs 造 17 条」，不是看红不红**。
+  另外：`record_tool_start` 硬编码 `ok = NULL`，造三态样本必须 start+complete 配对。
+  ⚠️ 同一天发现 skill 自己的 frontmatter 写着「已实践 legion_show」是**假的**
+  （只有声明无执行体，issue #105）—— 已改。
 
 - **2026-10-26**：加 §10「需要上下文的工具」—— `Tool::call()` 拿不到 turn 信息，
   scope 必须**构造时绑**。含三个 tokio 进程管理坑（超时不杀进程 /
