@@ -38,7 +38,10 @@
    * 盖不住 ⇒ 按估算移动条数
    * ```
    */
-  import { tick } from "svelte";
+  // `untrack`：在 effect 里「读某个 state 但不把它当依赖」。
+  // 用途见下面 `win` 那几处 —— 读了要写的 state 就会触发
+  // `effect_update_depth_exceeded`（2026-10-29 实测，切 agent 必报）。
+  import { tick, untrack } from "svelte";
   import { t } from "$lib/i18n/index.svelte";
   import type { ChatMessage } from "$lib/chat/reducer";
   import { localDayKey } from "$lib/records/date";
@@ -51,6 +54,7 @@
     spacerHeightsByCount,
     windowSize,
     type WindowOpts,
+    type WindowState,
   } from "$lib/chat/window";
   import ChatMessageView from "./ChatMessage.svelte";
 
@@ -188,9 +192,35 @@
     };
   }
 
-  /** 把 spacer 高度写进 DOM（`$state` 变了模板会自动更新，这里只算数） */
-  function applySpacers() {
-    const s = spacerHeightsByCount(win, messages.length, AVG_ROW_H);
+  /**
+   * 把 spacer 高度算出来（`$state` 变了模板会自动更新，这里只算数）。
+   *
+   * ⚠️⚠️ **`w` 是参数，不是直接读全局 `win`**（2026-10-29 修，见下）。
+   *
+   * # 为什么必须参数化
+   *
+   * 调用点几乎都在 `$effect` 的**同步段**里，而那些 effect 同时也会**写** `win`：
+   *
+   * ```js
+   * $effect(() => {
+   *   win = initialWindow(...);   // ← 写 win
+   *   applySpacers();             // ← 若这里读 win ⇒ 「读写同一块 state」
+   * });
+   * ```
+   *
+   * Svelte 5 对此直接抛 **`effect_update_depth_exceeded`**
+   * （"an effect reads and writes the same piece of state"），
+   * 并且**跳过后续更新** —— 表现就是界面卡住、刷屏报错。
+   *
+   * 实测触发条件（2026-10-29）：**切 agent**。切走时消息数骤减
+   * （40 → 4、4 → 0），`win.end` 必然越界 ⇒ 必然写 `win` ⇒ 必然报。
+   * 而一直聊同一个 agent 时消息只增、不越界，所以很少报 ——
+   * 这正是「一直在 t1 不觉得，一换 agent 就爆」的原因。
+   *
+   * ⇒ 传参 = 只读参数、不碰 `$state` ⇒ 不再把这个 effect 绑到 `win` 上。
+   */
+  function applySpacers(w: WindowState = win) {
+    const s = spacerHeightsByCount(w, messages.length, AVG_ROW_H);
     topH = s.top;
     bottomH = s.bottom;
   }
@@ -278,8 +308,14 @@
     if (!scrollEl) return;
 
     // ① 先把窗口挪到末尾（这时 spacer 已经是最小）
-    win = initialWindow(messages.length, windowOpts);
-    applySpacers();
+    //
+    // ⚠️ **用局部变量，写完再把同一份传给 `applySpacers`**
+    //    （2026-10-29）：如果写成 `win = ...; applySpacers()`，
+    //    后者会**读**刚写的 `win` ⇒ effect 里就是「读写同一块 state」
+    //    ⇒ `effect_update_depth_exceeded`。
+    const next = initialWindow(messages.length, windowOpts);
+    win = next;
+    applySpacers(next);
 
     // ② 同步落位（用当前 scrollHeight，可能还不准）
     scrollEl.scrollTop = scrollEl.scrollHeight;
@@ -390,10 +426,26 @@
     }
 
     // 窗口越界了就修正（消息变多/变少）
-    if (win.end > messages.length || win.start > messages.length) {
-      win = initialWindow(messages.length, windowOpts);
+    //
+    // ⚠️ **读 win 用 `untrack`**（2026-10-29）：
+    //
+    // 这个 effect 的**依赖应该只有 `messages.length`**（上面几行已经声明了）。
+    // 把 `win` 也当依赖是错的 —— `win` 主要由**用户滚动**改，
+    // 若它成了依赖，滚一下就会触发"重算窗口"，那不是本意。
+    //
+    // 更要命的是：读完 `win` 后这里还会**写** `win`（越界修正），
+    // Svelte 5 直接判「effect 读写同一块 state」⇒
+    // `effect_update_depth_exceeded` ⇒ **跳过后续更新，界面卡住**。
+    //
+    // 判据：**effect 里要读自己要写的 state，就必须 `untrack`**
+    //      （读它但不建立依赖）。
+    const cur = untrack(() => win);
+    let next = cur;
+    if (cur.end > messages.length || cur.start > messages.length) {
+      next = initialWindow(messages.length, windowOpts);
+      win = next;
     }
-    applySpacers();
+    applySpacers(next);
 
     // ⚠️ 这里**只**处理「吸底」，不调 `onScrollMove()`
     //    —— 那个会读几何又写 spacer，跟本 effect 形成环（卡死过）。
@@ -407,8 +459,21 @@
     if (resetKey === lastResetKey) return;
     lastResetKey = resetKey;
     pinnedToBottom = true;
-    win = initialWindow(messages.length, windowOpts);
-    applySpacers();
+
+    // ⚠️ **只写一次 win，用完就地传下去**（2026-10-29）
+    //
+    // 原写法：`win = initialWindow(...); applySpacers(); void snapToBottom();`
+    // 三个调用各自读写 `win` ⇒ 同一个 effect 内「读写同一块 state」
+    // ⇒ `effect_update_depth_exceeded`。
+    //
+    // 实测：**切 agent 必报**（resetKey 变 = 这个 effect 跑 = 必然越界写 win），
+    // 一直聊同一个 agent 时 resetKey 不变、这个 effect 根本不跑 ⇒ 不报。
+    //
+    // `snapToBottom()` 内部仍然会写一次 win（它要落位到底），
+    // 但那是 `await` 之后的异步段，且它自己用局部变量传给 applySpacers。
+    const next = initialWindow(messages.length, windowOpts);
+    win = next;
+    applySpacers(next);
     void snapToBottom();
   });
 
@@ -454,9 +519,14 @@
   // 初始：贴末尾（聊天默认停在最新）
   $effect(() => {
     if (!scrollEl) return;
-    if (win.end === 0 && messages.length > 0) {
-      win = initialWindow(messages.length, windowOpts);
-      applySpacers();
+    // ⚠️ 读 win 用 untrack（2026-10-29，同上面几处）：
+    //    这个 effect 的依赖是 `messages.length`，`win.end === 0` 只是个守卫。
+    //    直接读会让 `win` 成为依赖，然后下面又写 `win` ⇒ 读写同一块 state ⇒ 报错。
+    const cur = untrack(() => win);
+    if (cur.end === 0 && messages.length > 0) {
+      const next = initialWindow(messages.length, windowOpts);
+      win = next;
+      applySpacers(next);
       void snapToBottom();
     }
   });
