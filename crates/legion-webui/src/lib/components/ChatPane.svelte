@@ -109,6 +109,37 @@
   let inputApi: MarkdownInputApi | null = $state(null);
 
   function submit(md: string) {
+    // ⭐⭐ **发送 = 强制回到底**（issue #130）
+    //
+    // # 为什么必须在这里做
+    //
+    // `ChatView` 有一份吸底状态 `pinnedToBottom`：用户一动手（wheel /
+    // touchstart / pointerdown）就置 `false`，之后来新消息**不吸底**。
+    // 那是对的 —— 用户在看历史，别打断他。
+    //
+    // ⚠️ 但「**发送消息**」和「**滚上去看历史**」是相反的用户意图：
+    //    用户按下发送，意思就是「我要看这条消息」。
+    //    原来 `onSend` 没碰 `pinnedToBottom` ⇒ 完整的 bug 链是：
+    //
+    // ```text
+    // ① 用户往上滚看历史        → pinnedToBottom = false
+    // ② 用户在输入框发消息      → 只发事件，pinnedToBottom 还是 false
+    // ③ 消息 append 到 messages → effect 里 `if (pinnedToBottom) snapToBottom()`
+    //                          → false ⇒ 不滚 ⇒ **看不见自己刚发的消息**
+    // ④ agent 回复流式追加      → 同上，不跟 ⇒ 回复在下面长，视口不动
+    // ```
+    //
+    // ⇒ 两个现象是同一个根因。这里先 `jumpToBottom()`（它同时做两件事：
+    //   重置 `pinnedToBottom = true` + 瞬移到底），再发消息。
+    //
+    // ⚠️ **顺序不能反**：先回底再发，因为 `onSend` 会同步 append 用户气泡
+    //    （`chatStore.send` 里第一件事就是 `appendUser`），
+    //    那一刻 `pinnedToBottom` 必须已经是 `true`，effect 才会跟着滚。
+    //
+    // ⚠️ 用 `jumpToBottom()` 而不是自己写 `snapToBottom`：
+    //    它是 `ChatView` 通过 `$bindable` 暴露的**唯一入口**，
+    //    内部保证了「重置 pinned + 瞬移」两步都做。
+    jumpToBottom();
     onSend(md);
     inputApi?.clear();
   }
