@@ -840,6 +840,27 @@ export interface Commands {
   };
 
   /**
+   * ⭐ **预创建** agent（启动时调，2026-10-29 煊定，issue #131）。
+   *
+   * `create` 里唯一的重活是 `open_memory`：实测 130-350ms，且**与数据量无关**
+   * （41KB 的库和 708KB 的库耗时一样；全新空库首开也要 177ms）。
+   * 这是 redb 的冷启动地板价，优化不了。
+   *
+   * ⚠️ 问题不在它慢，在**它慢在用户点发送那一刻** ——
+   * legion 是「用到才建 agent」，而 open 就发生在 create 里。
+   *
+   * ⇒ 启动时后台预创建，把它挪出关键路径。
+   * 顺带：`open()` 内含 `maintain_disk`，所以**预创建 = 每次启动自动压缩一次**
+   * （不压的话长期不打开的 agent 记忆库会一直长）。
+   *
+   * ⚠️ **幂等**，重复调安全；**别 await**（要几百毫秒，等它就白搭了）。
+   */
+  agentPrewarm: {
+    args: { agentId: string };
+    result: void;
+  };
+
+  /**
    * 这个 agent 现在有没有 turn 在跑。
    *
    * ⚠️ 读的是**内核真实状态**（`AgentRuntime::is_busy`），不是前端拿事件拼的。

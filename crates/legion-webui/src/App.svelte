@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import { t } from "$lib/i18n/index.svelte";
   import { ipc } from "$lib/ipc";
   import type { AgentStreamEvent } from "$lib/ipc";
@@ -260,6 +260,44 @@
         );
         return;
       }
+
+      // ⭐⭐ **预创建全部 agent**（2026-10-29 煊定，issue #131）
+      //
+      // ## 治什么
+      //
+      // 实测：`create` 里唯一的重活是 `open_memory` —— 130-350ms，
+      // 且**与记忆库大小无关**（41KB 的库要 284ms，708KB 的要 345ms；
+      // 全新空库首开也要 177ms）。这是 redb 的冷启动地板价，优化不了。
+      //
+      // ⚠️ 问题不是它慢，是**它慢在用户点发送那一刻**：
+      // legion 是「用到才建 agent」⇒ 启动后第一次 `agent_submit_message`
+      // 才触发 `ensure_created` ⇒ 那 300ms+ 挡在投递前面
+      // ⇒ **实测症状：第一句话 enter 了要等 1 秒。**
+      //
+      // ## 为什么是「全部」而不是「当前选中的」
+      //
+      // `open()` 内部含 `maintain_disk`（purge + compact）。
+      // **不预创建的 agent，记忆库永远不压缩，会一直膨胀**（煊的判断）。
+      // ⇒ 全部预创建 = 每个 agent 每次启动都被整理一次，不用额外加定时任务。
+      //
+      // ## 三个「为什么这么写」
+      //
+      // - `tick()` 先让出：**首屏先渲染**，用户先看见界面，再开始这几百毫秒的活
+      // - **不 await 整体**：等它就白搭了（这正是要挪走的那段时间）
+      // - **串行** for：多个 compact 并行会抢磁盘，反而更慢
+      //
+      // ⚠️ **失败不致命**：`agent_submit_message` 里还有一次 `ensure_created`
+      //    （幂等），走现状路径照样能建起来 —— 只是回到「点发送要等」的旧行为。
+      void tick().then(async () => {
+        for (const a of wb.agents) {
+          try {
+            await ipc.call("agentPrewarm", { agentId: a.id });
+          } catch (e) {
+            console.warn(`[legion] 预创建 ${a.id} 失败（不致命）：`, e);
+          }
+        }
+      });
+
       // ⭐ 接线：事件 → 各域（**唯一**一处知道"谁关心什么**）
       const runtimes = getWorkbenchRuntimes();
       unwire = wireEvents({ bus, chat, wb, say, loadMessages, runtimes });
