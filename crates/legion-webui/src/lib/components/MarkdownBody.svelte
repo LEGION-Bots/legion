@@ -79,14 +79,13 @@
   } = $props();
 
   /**
-   * 流式期间显示的纯文本。
+   * ⚠️ 原来这里有一个 `streamText`（纯文本 + 手工处理 `\` 硬换行）。
    *
-   * ⚠️ 只处理一件 md 语法：**硬换行**（`\` + 换行 → 换行）。
-   * `\` 是 CommonMark 的换行标记，它**不该被看见**（用户会当成打错了字）；
-   * 而 `**`、`` ` `` 这些是**自解释**的 —— 人一眼能认出"这是 md 语法，还没渲染完"。
-   * ⇒ 只抹掉「会让人困惑的」那一个，不做半吊子渲染（半吊子比不渲染更容易出错）。
+   * 2026-10-29（issue #134）删掉了 —— 流式现在也走 md 渲染，
+   * **硬换行由 marked 自己处理**（`\` + 换行 → `<br>`），比手工替换更正确。
+   *
+   * 判据：**同一件事只有一个实现**。留着它 = 两条路径迟早漂移。
    */
-  const streamText = $derived(source ? source.replace(/\\\n/g, "\n") : "");
 
   /**
    * 渲染结果。
@@ -95,7 +94,9 @@
    * `$derived` 是**惰性**的：流式期间求值为 `""`，`renderBubbleMarkdown`
    * **根本不会被调用** ⇒ 连 marked 那 0.3ms 也省掉。
    */
-  const bodyHtml = $derived(streaming || !source ? "" : renderBubbleMarkdown(source));
+  const bodyHtml = $derived(
+    !source ? "" : renderBubbleMarkdown(source, { withHighlight: !streaming }),
+  );
 
   /**
    * Svelte action：DOM 挂载后的增强。
@@ -156,31 +157,29 @@
   }
 </script>
 
-{#if streaming}
-  <!--
-    流式：纯文本（`textContent` 更新，绕开 DOM 重建）
-    ⚠️ `.stream-body` 必须 pre-wrap —— 换行才保得住。
-       渲染成 md 之后（`.md-body`）相反必须 normal，否则段落间隙翻倍。
-  -->
-  <div class="md-stream {klass}">{streamText}{#if tail}{@render tail()}{/if}</div>
-{:else}
-  <!--
-    定稿：渲染 markdown
-    ⚠️ `{@html}` 的内容必须经 `renderBubbleMarkdown`（见脚本头部说明）
-  -->
-  <div class="md-body {klass}" use:enhance={bodyHtml}>{@html bodyHtml}</div>
-{/if}
+<!--
+  ⭐ **流式和定稿走同一条路**（2026-10-29 改，issue #134）
+
+  # 为什么不再分两个分支
+
+  原来流式走**纯文本**（`textContent` 更新，绕开 `{@html}`），代价是用户看到
+  `**粗体**`、```` ```rust ```` 这些**源码**，然后 done 那一刻整段突然变形
+  —— 视觉上「闪一下 / 跳一下」。
+
+  现在流式也渲染 md，只把 **hljs 关掉**（`withHighlight: !streaming`）。
+  实测单条流式渲染的成本：2 个代码块 0.32ms、超长消息（60 代码块）5.26ms，
+  一帧预算 16.7ms ⇒ 够。
+
+  # 为什么只用 `.md-body`（丢掉 `.md-stream` 的 pre-wrap）
+
+  marked 的输出里段落间带 `\n`，容器再 `pre-wrap` 会把它当换行
+  ⇒ **段落间隙翻倍**（实测踩过）。所以渲染路径必须是 `normal`。
+
+  ⚠️ `{@html}` 的内容必须经 `renderBubbleMarkdown`（见脚本头部说明）。
+
+  ⚠️ `tail`（流式光标）留在同一个容器里 —— 它要跟在正文末尾。
+-->
+<div class="md-body {klass}" use:enhance={bodyHtml}>{@html bodyHtml}{#if streaming && tail}{@render tail()}{/if}</div>
 
 <style>
-  /**
-   * 流式那路的容器。
-   *
-   * ⚠️ `pre-wrap` 只在**这一路** —— `.md-body` 必须 `normal`
-   * （marked 输出里段落间带 `\n`，pre-wrap 会把它当换行 ⇒ 段落间隙翻倍，实测踩过）。
-   */
-  .md-stream {
-    white-space: pre-wrap;
-    margin: 0;
-    min-width: 0;
-  }
 </style>
