@@ -103,8 +103,37 @@ pub fn open_memory(db_path: impl AsRef<Path>, llm: Arc<dyn LlmClient>) -> Result
     }
 
     // ② 真存储
-    let store = RedbStore::open(db_path)
-        .with_context(|| format!("打开记忆库失败: {}", db_path.display()))?;
+    //
+    // ⚠️ `RedbStore::open` 内部**自动做一次 maintain_disk**（purge + compact）。
+    //    实测（2026-10-29，issue #131）：
+    //
+    //    | 场景 | 耗时 |
+    //    |---|---|
+    //    | **全新空库**首开（0 条数据） | 177ms |
+    //    | 同一空库再开（热） | 45ms |
+    //    | 空库 maintain | 212ms |
+    //    | t1 真库（21MB 表观、热） | 75ms |
+    //
+    //    ⇒ **成本与数据量无关**（空库比真库还慢），是 redb 的冷启动地板价。
+    //    ⇒ 优化不了，只能**挪出用户的关键路径** —— 所以有了启动时预创建
+    //      （`agent_cmds::agent_prewarm`）。
+    //
+    //    ⚠️ 这 130-350ms 原本落在**用户点发送**那一刻（「用到才建 agent」），
+    //       这是「第一句话卡 1 秒」的根因。
+    let store = RedbStore::open(db_path).map_err(|e| {
+        // ⚠️ **打底层错误链**（`{:#}`），不是只打 context ——
+        //    「打开记忆库失败: /path/to/x.redb」这种日志答不了「为什么失败」。
+        //    而**文件锁冲突**（另一个 legion 实例还开着）是最常见的真实原因，
+        //    2026-10-29 实测踩过：旧 dev 进程没杀干净，四个 agent 全部 create 失败，
+        //    日志里只有路径、没有原因，查了一阵。
+        //
+        //    判据同 §5.5：**用户报 bug 时这条日志能帮我定位吗？不能就别打。**
+        eprintln!(
+            "[legion] 打开记忆库失败: {} —— 底层原因: {e:#}",
+            db_path.display()
+        );
+        anyhow::anyhow!("打开记忆库失败: {} —— {e:#}", db_path.display())
+    })?;
 
     // ③ 记忆本体（store 与 chat 都是注入，GnmMemory 不认识路径也不认识具体 LLM）
     let memory = GnmMemory::with_entity_personas(

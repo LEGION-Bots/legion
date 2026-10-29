@@ -664,6 +664,7 @@ fn main() {
             create_agent,
             delete_agent,
             // ⭐ agent（2026-10-24）—— 发消息 + 读忙闲
+            agent_cmds::agent_prewarm,
             agent_cmds::agent_submit_message,
             agent_cmds::agent_get_messages,
             agent_cmds::agent_get_active_days,

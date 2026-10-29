@@ -123,6 +123,13 @@ export const mockHandlers: MockHandlers = {
     mockDiscovered.splice(i, 1);
     return { trashPath: `${MOCK_PROFILES_ROOT}/../trash/profiles/${id}-${Date.now()}` };
   },
+  // mock 里没有「创建 agent」这一步（没有真内核）⇒ 预创建是空操作。
+  // ⚠️ 但仍要返回成功：前端的预创建是 fire-and-forget，
+  //    判据是「快通道里不该因为 mock 缺少实现就报错刷屏」。
+  agentPrewarm: async () => {
+    /* no-op：快通道没有真内核可建 */
+  },
+
   agentSubmitMessage: async ({ agentId, text }) => {
     await maybeDelay();
     // ⚠️ 真后端这里**立刻返回**（投进 runtime 队列），事件随后自己流出来。

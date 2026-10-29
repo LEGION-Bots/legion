@@ -440,6 +440,68 @@ impl From<legion_core::domain::chat::ChatTurnBrief> for TurnBriefDto {
 
 // ============ 命令 ============
 
+/// ⭐ **预创建 agent**（启动时调，2026-10-29 煊定）。
+///
+/// # 为什么要有这个命令（issue #131）
+///
+/// `create` 里唯一的重活是 `open_memory`。实测（真机、dev）：
+///
+/// | agent | 记忆库 | 开记忆耗时 |
+/// |---|---|---|
+/// | alex | 41 KB | 284ms |
+/// | t1 | 708 KB | 345ms |
+/// | t2 | 52 KB | 320ms |
+/// | t3 | 48 KB | 345ms |
+///
+/// **数据量差 200 倍，耗时几乎一样** —— 单独 bench 一个**全新空库**：
+/// 首开 **177ms**、再开 45ms、空库 maintain 212ms。
+/// ⇒ 这 130-350ms 是 **redb 的冷启动地板价**，跟数据量无关，**优化不了**。
+///
+/// ⚠️ **问题不在它慢，在它慢在哪儿**：
+/// 上游 `ides-gnm` 的 `open()` 文档写「几十毫秒，**启动时**完全无感」——
+/// 它假设 open 发生在进程启动。但 legion 是「**用到才建** agent」，
+/// 于是这 300ms+ 被推到了**用户点发送那一刻**，落在最不该阻塞的位置
+/// （同一份代码里 `main.rs:36` 自己写着「阻塞操作要 spawn_blocking，否则会卡住 IPC」）。
+///
+/// ⇒ 实测症状：**启动后第一句话，enter 了要等 1 秒才发出去。**
+///
+/// ⇒ 解法：启动时预创建，把它挪到后台。
+///
+/// # 顺带解决「记忆库不压缩会一直膨胀」
+///
+/// `open()` 内部包含 `maintain_disk`（purge + compact）。
+/// ⇒ **预创建 = 每次启动自动压缩一次**，不用额外加定时任务。
+/// ⚠️ 不预创建的话，长期不打开的 agent 记忆库**永远不压缩**，会一直长。
+///
+/// t1 实测：表观 21.13MB / 实占 1.63MB（**稀疏文件**）→ compact 后 0.69MB（不再稀疏）。
+/// 注意 `open` 的成本跟着**逻辑长度**走，不是跟实占走 —— 所以压缩对它有效。
+///
+/// # 幂等 & 不挡路
+///
+/// - `ensure_created` 本身幂等（日志里能看到重复调用只要 600-800µs）
+/// - 用户手速极快、预创建还没轮到时，`agent_submit_message` 里还有一次
+///   `ensure_created`，走现状路径，不会出错（只是回到「点发送要等」的旧行为）
+/// - 必须 `spawn_blocking`：这 300ms 是**同步阻塞**的，跑在 IPC 线程上就是原地卡界面
+#[tauri::command]
+pub async fn agent_prewarm(
+    app: AppHandle,
+    state: tauri::State<'_, AgentState>,
+    agent_id: String,
+) -> Result<(), String> {
+    let svc = state.get()?.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let spec = spec_for(&agent_id)?;
+        svc.ensure_created(&spec, &app)?;
+        // ⚠️ 这条日志要留：它是「预创建到底成了没」的唯一证据。
+        //    判据 §5.5 —— 用户报「第一句还是卡」时，有它才能分清
+        //    「预创建没跑」还是「预创建跑了但别的地方慢」。
+        eprintln!("[legion] 预创建完成（{agent_id}）");
+        Ok::<(), String>(())
+    })
+    .await
+    .map_err(|e| format!("预创建任务异常退出：{e}"))?
+}
+
 /// 发一条用户消息 —— **立刻返回**，不等 agent 跑完。
 ///
 /// 回复经 `agent:stream` 事件流回来（`start` → 若干 `delta`/`toolCall`/… → `done`）。
