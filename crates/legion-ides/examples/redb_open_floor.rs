@@ -45,7 +45,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         times.push(t.elapsed().as_secs_f64() * 1000.0);
         drop(s);
     }
-    println!("② 空库再开 5 次        {:?}", times.iter().map(|x| format!("{x:.1}")).collect::<Vec<_>>());
+    println!(
+        "② 空库再开 5 次        {:?}",
+        times.iter().map(|x| format!("{x:.1}")).collect::<Vec<_>>()
+    );
 
     // ── ③ 空库 maintain ──
     let mut s = RedbStore::open_without_maintenance(&path)?;

@@ -62,7 +62,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             })
             .sum();
 
-        let tag = if i == 0 { "首次(含预热)" } else { "稳态      " };
+        let tag = if i == 0 {
+            "首次(含预热)"
+        } else {
+            "稳态      "
+        };
         println!(
             "  {tag}  {:>7.2}ms   轮={:<3} 消息={:<4} 正文={:.1}KB",
             dt.as_secs_f64() * 1000.0,

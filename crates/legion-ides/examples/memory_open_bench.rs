@@ -49,7 +49,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "   maintain_disk            {:>8.1}ms   ← purge + compact",
         maintain.as_secs_f64() * 1000.0
     );
-    println!("   小计                     {:>8.1}ms", (open2 + maintain).as_secs_f64() * 1000.0);
+    println!(
+        "   小计                     {:>8.1}ms",
+        (open2 + maintain).as_secs_f64() * 1000.0
+    );
     println!("   维护报告: {report:?}");
     drop(store);
 
