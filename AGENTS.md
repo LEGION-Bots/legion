@@ -29,7 +29,7 @@
 `docs/research/` = **外部调研**（法条 / 竞品 / 市场 / 上游条款 —— ⚠️ **调研不是判据**）；
 `docs/tool-design.md` = **tool 怎么设计**（判据与规范）；
 `docs/mcp-app.md` = **内置 MCP App 怎么设计**（实现层判据 + 三条链路 + 已知缺口）；
-`docs/mcp-app-spike.md` = **MCP App 能力边界实测 + 感知层立项**（⚠️ 待提 issue 的草稿，转正后删）；
+`docs/mcp-app-spike.md` = **MCP App 能力边界实测 + 感知层立项**（⚠️ 已提 #145，**开工即删**）；
 `docs/e2e-dogfood.md` = **让 agent 自己验慢通道**（Tauri CDP dogfood 的做法与边界）；
 ⭐ **`.ides/<name>/SKILL.md`** = **开发指引 / cookbook** —— 干这类活之前先 `skill load`；
 `docs/design/` = **UI 设计稿**（按族分目录，编号族内递增）；`docs/arch/` = **架构图**（每版一编号）。
