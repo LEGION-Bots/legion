@@ -1,0 +1,302 @@
+---
+name: mcp-app-dev
+description: **给 legion 加一个内置 MCP App（工作台）的完整开发指引**（2026-10-30 端到端打通后沉淀，t1 真调 + 界面真双向同步已人肉验过）。含：内置 = 传输不同其余全同的判据 · 从零加一个内置 server 的 7 步 · 三条链路（agent 调 / 用户点 / 双向同步）的接法 · ⚠️ 一条形状约束（同步阻塞 ⇒ server 必须独立线程）· **四个真踩过的坑**（注释里的 URL 前提是错的 / HTML 不接 AppBridge 会卡死挂载 / mock 返回字符串给假绿灯 / 时序竞态）· 更新 vs 重新加载怎么验 · 已知缺口。**触发场景：要加/改内置工作台、要接 MCP App 的 UI、agent 调了工具但界面不动、工作台卡在「沙箱 5s 没报 ready」、或要决定「内置 vs 第三方 server」时 load。**
+---
+
+# 内置 MCP App 开发指引
+
+> **判据与设计理由**（什么算对、为什么这么设计）→ [`docs/mcp-app.md`](../../docs/mcp-app.md)
+> **本文只管**：怎么动手、命令、检查表、失败形态。**不复制理由。**
+
+---
+
+## 0. 先回答一个问题：这是「内置」还是「第三方」？
+
+| | 内置 | 第三方 |
+|---|---|---|
+| 传输 | 进程内 mpsc（`kind: "inprocess"`） | stdio / http |
+| 谁建连接 | 查表（`builtin::transport_for`） | spawn 子进程 / 连远程 |
+| 依赖 | **零**（不起进程、不连网） | 要 npx / 网络 |
+| 用在哪 | **验机制**（可控变量） | 接真实能力 |
+
+**顺序不能反**：先内置跑通机制，再接第三方验边界。内置炸了问题一定在 legion 侧。
+
+⚠️ 两者的差别**只有传输**。如果发现需要为「内置」写第二条 `call_tool` / `mount` 路径 —— 说明设计错了。
+
+---
+
+## 1. 从零加一个内置 MCP App（7 步）
+
+### ① core：写 server 本体
+
+`crates/legion-core/src/builtin/<name>.rs`
+
+```rust
+fn handle(method: &str, params: &Value, state: &Arc<Mutex<State>>) -> Result<Value, String> {
+    match method {
+        "initialize"    => /* protocolVersion + capabilities + serverInfo */,
+        "tools/list"    => /* 工具清单，带 UI 的加 _meta.ui.resourceUri */,
+        "resources/list"=> /* ui:// 资源清单 */,
+        "resources/read"=> /* 返回界面 HTML */,
+        "tools/call"    => /* 具体实现 */,
+        other => Err(format!("没实现这个方法：{other}")),
+    }
+}
+
+pub fn transport() -> InProcessTransport {
+    let state = Arc::new(Mutex::new(State::default()));
+    let handler: Handler = Arc::new(move |m, p| handle(m, p, &state));
+    InProcessTransport::spawn(handler)
+}
+```
+
+⚠️ **server 不做 `visibility` 过滤** —— 那是 Host 的责任。server 只管**声明**（`tools/list` 里带标记）。
+
+### ② core：登记名字
+
+`crates/legion-core/src/builtin/mod.rs`
+
+```rust
+pub fn transport_for(builtin: &str) -> Option<Box<dyn Transport>> {
+    match builtin {
+        "<name>" => Some(Box::new(<name>::transport())),
+        _ => None,   // ⚠️ 返回 None =「不认识这个名字」，不要静默给个空的
+    }
+}
+pub const NAMES: &[&str] = &[/* ... */];
+```
+
+### ③ core：确认 `McpTransport::InProcess` 有对应变体
+
+`crates/legion-core/src/domain/mcp.rs` —— 第一次加时已经建好了。
+⚠️ 它带 `#[serde(rename = "inprocess")]`（`rename_all = "camelCase"` 会拼成 `inProcess`，
+而前端契约是整词小写）。有测试钉住，别删。
+
+### ④ 前端：注册 + **注册完立刻 start**
+
+`crates/legion-webui/src/lib/workbench/demo-servers.ts`
+
+```ts
+{ id: "<name>", name: "…", transport: { kind: "inprocess", builtin: "<name>" } }
+```
+
+然后在这个文件的 `registerDemoServers()` 末尾：
+
+```ts
+for (const cfg of DEMO_SERVERS) {
+  if (cfg.transport.kind !== "inprocess") continue;   // 外部 server 不这么干
+  if (known.get(cfg.id) === "ready") continue;
+  await ipc.call("startMcpServer", { id: cfg.id });
+}
+```
+
+**为什么必须抢着起**：`AgentSpec.workbenches` 是建 agent 那一刻装配的，而 `create` 幂等。
+agent 先建好 ⇒ toolset 里永远没有工作台工具，**且不报错**。
+
+### ⑤ 前端：侧栏候选（当前是 fixture，见已知缺口）
+
+`crates/legion-webui/src/lib/workbench/fixtures.ts`
+
+```ts
+{
+  id: "wb-<name>", name: "…", badge: "字",
+  mcp: { serverId: "<name>", tool: "<工具名>" },  // ⚠️ 两处必须逐字一致
+}
+```
+
+同时改：`lib/shell/nav.ts` 的 `WB_ICON`、`lib/ipc/mock-adapter.ts` 的 `MOCK_UI_TOOL`。
+
+### ⑥ 写界面（`APP_HTML`）—— ⚠️ 必须接 AppBridge
+
+```html
+<script type="module">
+  const { App } = await import(
+    "https://esm.sh/@modelcontextprotocol/ext-apps@<ver>/app-with-deps"  // 自包含，不用解析依赖树
+  );
+  const app = new App({ name: "…", version: "0.1.0" });
+
+  app.ontoolresult = (r) => { /* 用 r.structuredContent 校准界面 */ };
+
+  await app.connect();   // 不传 transport ⇒ 默认走 window.parent
+</script>
+```
+
+**不接的后果不是「按钮不能点」，是整个挂载卡死。** 见 §3 坑②。
+
+### ⑦ 验：见 §4 检查表
+
+---
+
+## 2. 三条链路（缺一条都算没通）
+
+```
+① agent 调：agent → WorkbenchTool::call → McpManager::call_tool → Transport → server
+② 用户点：View → AppBridge.callServerTool → Host oncalltool → IPC → Rust → server
+③ 双向：  server 变 → AgentEvent::ToolResult → agent:stream → updateByTool → View.ontoolresult
+```
+
+### ③ 的接法（最容易漏）
+
+`crates/legion-webui/src/App.svelte`：
+
+```ts
+unwireAgentTools = await ipc.listen("agent:stream", (e) => {
+  if (e.type !== "toolResult") return;
+  if (!e.ok) return;                    // 失败不改服务端状态，推了白推
+  void getWorkbenchRuntimes().updateByTool(e.name).then(n => {
+    if (n > 0) console.debug(`[legion] ${e.name} 调完了，更新了 ${n} 个工作台`);
+  });
+});
+```
+
+⚠️ **单独存 `unwireAgentTools` 来退订** —— `chat.disconnect()` 退的是它自己那条监听，
+跟这条是两个独立的 `listen`。
+
+⚠️ **`updateTool` 要求 View 实现 `ontoolresult`**。没实现的 View 推了也不动，
+那种情况要退回 `reloadByTool`（重建 iframe，无要求但有闪烁）。
+
+---
+
+## 3. 四个真踩过的坑
+
+### ① ⭐⭐⭐ 注释里的 URL 前提可能是错的
+
+报错说「沙箱容器 5s 内没有报 ready」，看着像协议问题。实际：
+
+```bash
+lsof -nP -iTCP:1420 -sTCP:LISTEN     # → TCP 127.0.0.1:1420（只有 IPv4）
+curl -sS -o /dev/null -w "%{http_code}" http://[::1]:1420/sandbox.html   # → 000
+```
+
+⇒ **先证明入口是通的，再谈内部逻辑。** 入口不通和内部故障长得一模一样。
+（修复：`sandboxProxyUrl` 用 `127.0.0.1` 而不是 `[::1]`；两者同服务不同 origin，仍是 loopback。）
+
+### ② ⭐⭐ HTML 不接 AppBridge ⇒ 挂载卡在 `await initialized`
+
+正常握手 **4 条消息，缺一不可**：
+
+```text
+ui/notifications/sandbox-proxy-ready
+ui/initialize
+ui/notifications/initialized       ← 卡的就是这条
+ui/notifications/size-changed
+```
+
+**验法**：挂 window 消息探针，把 `postMessage` 逐条录下来。
+
+```js
+window.__MSGS__ = [];
+window.addEventListener('message', e => {
+  window.__MSGS__.push({ from: e.origin, method: e.data?.method ?? '(其它)' });
+});
+```
+
+有 1 条 vs 有 4 条，一眼分清「没起来」和「起来了没握上手」。
+
+### ③ ⭐⭐⭐ 日志说「已推送」≠ View 收到了
+
+`bridge.sendToolResult(result)` 里如果 `result` **形状不对**（比如是个字符串），
+View 侧 schema 校验不过 ⇒ **静默丢弃**，宿主日志照样绿。
+
+**判据：在 View 里放一个「收到 N 次」的计数器，只有它动才算真收到。**
+
+⚠️ 高发位置：`mock-adapter.ts` 的 `callMcpTool` 必须返回真的 `CallToolResult`：
+
+```ts
+return {
+  content: [{ type: "text", text: "…" }],
+  structuredContent: { … },
+};
+```
+
+### ④ ⭐ 时序竞态：注册必须在 `prewarm` 之前
+
+`App.svelte` 的初始化顺序：
+
+```text
+① registerDemoServers()  ← 必须在前（含内置 server 的 start）
+② agentPrewarm           ← 建 agent（装 workbenches 的时机）
+③ chat.connect
+```
+
+⚠️ `prewarm` 是 `void tick().then(...)` **不 await** —— 顺序错了就是赛跑。
+症状：**有时行有时不行**，最难查的一类。
+
+---
+
+## 4. 交付前检查表
+
+### 后端
+
+```bash
+cargo test -p legion-ides --test workbench_tool    # 必须 4 passed，且主验收是**真调**
+cargo run -p legion-core --example mcp_inprocess_probe   # 传输层前提
+```
+
+⚠️ 「工具在列表里」不算数 —— 要**真 call 一次**并断言状态真变（`toolset_coverage.rs` 守的那个病）。
+
+### 前端
+
+```bash
+cd crates/legion-webui
+npm run typecheck && npx svelte-check --threshold error
+npm test
+npm run check:tokens
+npm run check:i18n      # ⚠️ i18n-exempt 只能写在**上一行或上两行**，多行注释会被切断
+```
+
+### 人肉（慢通道）
+
+- [ ] agent 的工具列表里有这个工具，**调完状态真变**
+- [ ] 点开能渲染，按钮点了 **server 真的收到**（不是只动本地显示）
+- [ ] **双向**：agent 调完 → 界面跟着变
+- [ ] 负向：调**别的**工具，这个工作台**不动**
+
+---
+
+## 5. 更新 vs 重新加载：怎么验
+
+**别用「按钮文字变没变」当判据** —— 那个真值在 server 里，reload 后重新拉一次照样对，
+两种做法看起来一模一样。
+
+用这两个量（在 View 里加面板显示）：
+
+```js
+const IID = Math.random().toString(36).slice(2, 7);   // 每次加载新生成
+let rxCount = 0;                                       // 实例内累加
+app.ontoolresult = (r) => { rxCount++; /* 更新面板 */ };
+```
+
+| | reload | update |
+|---|---|---|
+| 实例 id | **新** | 同 |
+| 收到次数 | 重置为 1 | **累加** |
+
+判据设计第一问：**「换成另一种做法，这个量会不会一样？」会 = 换一个。**
+
+---
+
+## 6. 已知缺口（别当已实现）
+
+| 缺口 | 现状 |
+|---|---|
+| `visibility: ["app"]` | **全仓零实现** ⇒ app-only 工具会漏给 agent |
+| 侧栏候选 | 手写 fixture，没接 `host.ts` 已备好的 `uiTools` |
+| 热拔插 | 启动一次性全挂；所有 Ready 挂给所有 agent |
+| `onopenlink` | 零过滤 |
+| View 尺寸协商 | `size-changed` 收到了但界面没用它 |
+| 多 agent 各看各的 | 秒表状态一个进程一份，**未按 agent 分桶** |
+
+---
+
+## 7. 失败形态对照
+
+| 症状 | 先查 |
+|---|---|
+| 「沙箱容器 5s 内没有报 ready」 | `lsof` + `curl` 那个 URL（§3 坑①） |
+| 卡在「④ 把 HTML 交给沙箱」不动 | View 接没接 AppBridge（§3 坑②） |
+| 日志「已推送 tool-result」但界面没变 | View 有没有 `ontoolresult`；`callMcpTool` 返回形状（§3 坑③） |
+| agent 工具列表里没有工作台工具 | 终端有没有 `[legion] 装上工作台工具 n=N`；没有 = 没 mount 到；有但没工具 = 没进 toolset |
+| 「✓ View 握手完成」打印两遍 | `dispose` 有没有调 `AppBridge.close()` |
+| 刷新后 View 本地状态丢了 | 走到了 `reloadByTool` 而不是 `updateByTool` |
+| `kind=inprocess` 注册报错 | `#[serde(rename="inprocess")]` 还在不在 |
