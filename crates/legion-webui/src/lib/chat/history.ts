@@ -173,6 +173,44 @@ export function turnToChatMessages(turn: StoredTurn): ChatMessage[] {
   }
 
   flushAssistant();
+
+  // ⚠️⚠️ **turn 级的 `endReason` 要落到「最后一条 assistant 消息的最后一个 iter」上**
+  // （2026-10-31 修，真机反馈）。
+  //
+  // ## 为什么必须补这一步
+  //
+  // 两条路径的**层级不一致**：
+  //
+  // | 路径 | `endReason` 在哪 |
+  // |---|---|
+  // | **实时流** | `iterDone` 事件 ⇒ **iter 级**（`reducer.ts` 的 `case "iterDone"`） |
+  // | **存储** | `chat_turn.end_reason` ⇒ **turn 级**，从来没传给 iter |
+  //
+  // ⇒ 从库里加载的轮次，`it.endReason` 永远 `undefined`。
+  // 于是任何「按 iter 的 endReason 判断」的逻辑（比如 thinking 块该不该展开）
+  // **在历史消息上永远不生效** —— 而用户看到的绝大多数轮次都是历史消息。
+  //
+  // ⭐ **可复用判据**：同一份事实从两条路径进来时，要检查**层级是否一致**。
+  // 「实时能看见、刷新就没了」几乎都是这个原因。
+  //
+  // ## 为什么落到「最后一个」是诚实的
+  //
+  // 存储里确实不知道「是第几个 iter 断的」（见模块文档的已知缺口）。
+  // 但中断的语义是「**停在这里**」—— 后面不可能再有 iter 跑过。
+  // ⇒ 最后一个 iter 就是中断发生的位置。这比「不填」更接近事实。
+  if (turn.endReason !== undefined) {
+    for (let i = out.length - 1; i >= 0; i -= 1) {
+      const m = out[i];
+      if (m.kind !== "assistant" || m.iters.length === 0) continue;
+      const lastIdx = m.iters.length - 1;
+      m.iters = [
+        ...m.iters.slice(0, lastIdx),
+        { ...m.iters[lastIdx], endReason: turn.endReason },
+      ];
+      break;
+    }
+  }
+
   return out;
 }
 
