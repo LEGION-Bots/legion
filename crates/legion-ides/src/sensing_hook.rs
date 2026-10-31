@@ -63,9 +63,7 @@ use async_trait::async_trait;
 use ides_core::ctx::TurnCtx;
 use ides_core::hook::Stage;
 use ides_core::Hook;
-use legion_core::sensing::{
-    compose, HostnameSensor, PathSensor, PlatformSensor, Reading, Sensor, TimeSensor,
-};
+use legion_core::sensing::{compose, HostnameSensor, PlatformSensor, Reading, Sensor, TimeSensor};
 
 /// ⭐ 注入用的块名。
 ///
@@ -100,11 +98,13 @@ impl SensingHook {
     ///
     /// ⚠️ `session-focus` 需要 agent 身份和状态源，所以**不在**这里 ——
     /// 装配方自己构造并用 [`Self::with_session_focus`] 追加到末尾。
+    /// ⚠️ **不含路径** —— 身份锚（`host.rs::whereabouts`）已经给了
+    /// 「你的家 / 本体 / 资料库 / 平台根」，而且给的是 agent 视角。
+    /// 感知再报 `cwd`（进程从哪启动）会跟它打架，见 `sensing.rs` 模块文档。
     pub fn default_sensors() -> Vec<Arc<dyn Sensor>> {
         vec![
             Arc::new(PlatformSensor),
             Arc::new(HostnameSensor),
-            Arc::new(PathSensor),
             Arc::new(TimeSensor),
         ]
     }
@@ -397,7 +397,14 @@ mod tests {
         let sp = c.system_prompt();
         assert!(sp.contains("platform:"), "实际：{sp}");
         assert!(sp.contains("now_utc:"), "实际：{sp}");
-        assert!(sp.contains("cwd:"), "实际：{sp}");
+
+        // ⚠️ 默认清单**不该**有路径 —— 身份锚已经说过（t1 真机踩出来的坑）
+        for forbidden in ["cwd", "home"] {
+            assert!(
+                !sp.contains(forbidden),
+                "默认感知出现了 {forbidden:?}，会跟身份锚的「你的家」打架：{sp}"
+            );
+        }
     }
 
     /// ⚠️ 同一分钟内的读数必须**逐字节相同**（否则 prompt 缓存永远不命中）。

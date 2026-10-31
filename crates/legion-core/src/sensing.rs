@@ -2,7 +2,9 @@
 //!
 //! ## 它回答什么
 //!
-//! 「agent 现在处在什么环境里」—— 时间、平台、路径、**用户是不是在看它**。
+//! 「agent 现在处在什么环境里」—— 时间、平台、主机名、**用户是不是在看它**。
+//!
+//! ⚠️ **不管路径** —— 那是身份锚（`host.rs::whereabouts`）的活，见下「谁已经说过这件事」。
 //!
 //! 注入点在 `legion-ides` 的 `SensingHook`：`TurnStart` 时把所有 sensor 读一遍，
 //! 拼成纯内容后按**块名 `perception`** 注入 system prompt
@@ -10,7 +12,7 @@
 //!
 //! ## 为什么是「查询函数」而不是「事件」
 //!
-//! 因为**不需要记住任何事** —— 时间、平台、路径都是「此刻的事实」，
+//! 因为**不需要记住任何事** —— 时间、平台、主机名都是「此刻的事实」，
 //! 每轮重新问一遍就行（μs 级）。
 //!
 //! ⚠️ 反过来说，**需要记住的**（谁在跑、上次对话多久前）也要走 sensor，
@@ -20,7 +22,7 @@
 //!
 //! | 类 | 特征 | 实现 | 例子 |
 //! |---|---|---|---|
-//! | **① 纯查询** | 同步、μs、无状态 | 直接返回 | 时间、平台、路径 |
+//! | **① 纯查询** | 同步、μs、无状态 | 直接返回 | 时间、平台 |
 //! | **② 要缓存** | 慢 / 会失败 / 一辈子不变 | `OnceLock` | hostname（起子进程） |
 //! | **③ 外来数据** | 不是「读」，是**别人往里写** | **store + 通道** | 用户注意力（[`ActiveAgentSource`]） |
 //!
@@ -42,6 +44,22 @@
 //! | 用户在跟我聊，只是状态没同步 | agent **以为没人在看，就不跟用户说话了** ← 灾难 |
 //!
 //! ⇒ 判据（老账）：**值层面区分不了的，就在类型层面先分开。**
+//!
+//! ## ⚠️⚠️ 加 sensor 之前先问：**这件事是不是已经有人说过了？**
+//!
+//! 2026-10-31 t1 真机实测踩出来的（当时有个 `PathSensor`，报 `$HOME` 和进程 `cwd`）。
+//!
+//! | 感知给的 | 身份锚给的（`host.rs::whereabouts`） | 后果 |
+//! |---|---|---|
+//! | `cwd: .../legion`（**进程**从哪启动） | 「你的家」= `spec.workspace`，**bash 的 cwd** | **同名，值完全不同** |
+//! | `home: /Users/xxx`（**系统用户**的家） | 「你的本体」= agent profile 目录 | 同名不同义 |
+//!
+//! ⚠️ 第一条不只是「困惑」，是**安全隐患**：`cwd` 是所有工具的默认目标
+//! （`AGENTS.md` §5：`rm -rf *` / `git clean -fdx` 全打在这）。
+//! agent 若相信感知里的 cwd，会在**源码目录**里干活。
+//!
+//! ⭐ 判据：**重复的事实源一定会冲突，而冲突的表现是「agent 行为怪」，很难回溯到这。**
+//! 所以要加新 sensor 时，先去看身份锚 / 别的 section 是不是已经说过。
 //!
 //! ## ⚠️ 顺序即语义：稳定的放前面
 //!
@@ -315,56 +333,26 @@ impl Sensor for PlatformSensor {
     }
 }
 
-/// 路径：home + cwd。
-///
-/// ⚠️ 两个都要 —— agent 得知道「我在哪个工作目录」才能用相对路径，
-/// 也得知道「用户的家在哪」才能找配置。
-pub struct PathSensor;
-
-impl Sensor for PathSensor {
-    fn name(&self) -> &str {
-        "path"
-    }
-
-    fn read(&self) -> Vec<Reading> {
-        let mut out = Vec::new();
-
-        if let Some(home) = home_dir() {
-            out.push(("home".to_string(), home));
-        }
-        match std::env::current_dir() {
-            Ok(p) => out.push(("cwd".to_string(), p.to_string_lossy().into_owned())),
-            Err(e) => {
-                // ⚠️ 不编一个路径出来；缺了就是缺了，但要说一声
-                tracing::warn!(
-                    target: "legion::sensing",
-                    "拿不到 cwd：{e} —— 感知里不会有 cwd"
-                );
-            }
-        }
-        out
-    }
-}
-
-/// 跨平台的家目录。
-fn home_dir() -> Option<String> {
-    #[cfg(windows)]
-    {
-        std::env::var("USERPROFILE")
-            .ok()
-            .or_else(|| {
-                std::env::var("HOMEDRIVE")
-                    .ok()
-                    .zip(std::env::var("HOMEPATH").ok())
-                    .map(|(a, b)| format!("{a}{b}"))
-            })
-            .filter(|s| !s.is_empty())
-    }
-    #[cfg(not(windows))]
-    {
-        std::env::var("HOME").ok().filter(|s| !s.is_empty())
-    }
-}
+// ⚠️⚠️ 这里**故意没有**「路径」sensor —— 踩过，见下。
+//
+// 曾经有过 `PathSensor`，报 `home`（`$HOME`）和 `cwd`（`std::env::current_dir()`）。
+// 2026-10-31 由 **t1 真机实测**暴露：两条都跟身份锚打架。
+//
+// | 感知给的 | 身份锚给的（`host.rs::whereabouts`） | 后果 |
+// |---|---|---|
+// | `cwd: .../legion`（**进程**从哪启动） | 「你的家」= `spec.workspace`，**bash 的 cwd** | **同名，值完全不同** |
+// | `home: /Users/xxx`（**系统用户**的家） | 「你的本体」= agent profile 目录 | 同名不同义 |
+//
+// ⚠️ 第一条不只是「困惑」，是**安全隐患**：`cwd` 是所有工具的默认目标
+// （`AGENTS.md` §5：`rm -rf *` / `git clean -fdx` 全打在这）。
+// agent 若相信感知里的 cwd，会在**源码目录**里干活。
+//
+// ⇒ 结论：**路径这件事身份锚已经说过，而且说得更对**
+//   （agent 视角：我的家 / 我的本体 / 资料库 / 平台根 —— 而不是进程视角）。
+//   感知只管「身份锚给不了的」：时间、时区、平台、主机名、用户注意力。
+//
+// ⭐ 可复用判据：**加 sensor 之前先问「这件事是不是已经有人说过了」。**
+//    重复的事实源一定会冲突，而冲突的表现是「agent 行为怪」，很难回溯到这。
 
 /// 主机名。
 ///
@@ -588,13 +576,31 @@ mod tests {
         assert!(out.iter().all(|(_, v)| !v.is_empty()));
     }
 
+    /// ⚠️⚠️ **哨兵：感知里不许出现路径**（t1 真机实测出来的坑，见模块文档）。
+    ///
+    /// 身份锚（`host.rs::whereabouts`）已经给了「你的家 / 本体 / 资料库 / 平台根」，
+    /// 而且给的是 **agent 视角**。感知若再报 `cwd`（进程从哪启动）/ `home`（系统用户的家），
+    /// 就是**同名的第二个事实源** —— 冲突后果是 agent 在源码目录里干活。
+    ///
+    /// 将来谁想「顺手加个路径 sensor」，这条会红。
     #[test]
-    fn path_sensor_reports_cwd() {
-        let out = PathSensor.read();
-        assert!(
-            out.iter().any(|(k, _)| k == "cwd"),
-            "cwd 必须能拿到（测试进程总有工作目录）"
-        );
+    fn no_path_facts_in_perception() {
+        let src: Arc<dyn ActiveAgentSource> = Arc::new(MemoryActiveAgent::new());
+        let all: Vec<Box<dyn Sensor>> = vec![
+            Box::new(TimeSensor),
+            Box::new(PlatformSensor),
+            Box::new(HostnameSensor),
+            Box::new(SessionFocusSensor::new("t1", src)),
+        ];
+        let keys: Vec<String> = all.iter().flat_map(|s| s.read()).map(|(k, _)| k).collect();
+
+        for forbidden in ["cwd", "home", "path", "workspace"] {
+            assert!(
+                !keys.iter().any(|k| k == forbidden),
+                "感知里出现了 {forbidden:?} —— 身份锚已经说过这件事，\
+                 再来一份会跟它打架（见 sensing.rs 模块文档）。实际 keys: {keys:?}"
+            );
+        }
     }
 
     #[test]
@@ -603,7 +609,6 @@ mod tests {
         let all: Vec<Box<dyn Sensor>> = vec![
             Box::new(TimeSensor),
             Box::new(PlatformSensor),
-            Box::new(PathSensor),
             Box::new(HostnameSensor),
             Box::new(SessionFocusSensor::new("t1", src)),
         ];

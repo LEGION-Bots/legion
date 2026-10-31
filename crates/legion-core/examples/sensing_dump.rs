@@ -13,8 +13,8 @@
 //! 加新 sensor 时先跑这个，比读代码快。
 
 use legion_core::sensing::{
-    compose, HostnameSensor, MemoryActiveAgent, PathSensor, PlatformSensor, Sensor,
-    SessionFocusSensor, TimeSensor,
+    compose, HostnameSensor, MemoryActiveAgent, PlatformSensor, Sensor, SessionFocusSensor,
+    TimeSensor,
 };
 use std::sync::Arc;
 
@@ -25,7 +25,6 @@ fn main() {
     let sensors: Vec<Box<dyn Sensor>> = vec![
         Box::new(PlatformSensor),
         Box::new(HostnameSensor),
-        Box::new(PathSensor),
         Box::new(TimeSensor),
     ];
 
