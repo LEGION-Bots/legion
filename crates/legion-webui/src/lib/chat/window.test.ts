@@ -7,6 +7,7 @@ import {
   prependShift,
   shiftWindow,
   spacerHeightsByCount,
+  spacerHeightsByIds,
   windowSize,
   type WindowOpts,
 } from "./window";
@@ -237,6 +238,58 @@ describe("window", () => {
       expect(win.end - win.start).toBeGreaterThan(0);
       expect(win.start).toBeGreaterThanOrEqual(0);
       expect(win.end).toBeLessThanOrEqual(total);
+    });
+  });
+
+  describe("spacerHeightsByIds（按条实测高度求和，issue #160）", () => {
+    const ids = Array.from({ length: 100 }, (_, i) => `m${i}`);
+
+    it("只对未渲染的部分求和", () => {
+      const h = () => 100;
+      const s = spacerHeightsByIds({ start: 10, end: 40 }, ids, h);
+      expect(s.top).toBe(1000); // 前 10 条
+      expect(s.bottom).toBe(6000); // 后 60 条
+    });
+
+    it("⭐ 每条高度不同时，结果跟着每条走（单一均值做不到）", () => {
+      // 一条 1880 的巨消息 + 一堆 44 的短消息
+      const heightOf = (id: string) => (id === "m0" ? 1880 : 44);
+      const s = spacerHeightsByIds({ start: 3, end: 90 }, ids, heightOf);
+      expect(s.top).toBe(1880 + 44 + 44);
+      // 负向：拿单一均值算会是 3 × avg，差得远
+      const naive = spacerHeightsByIds({ start: 3, end: 90 }, ids, () => 242);
+      expect(s.top).not.toBe(naive.top);
+    });
+
+    it("渲染到末尾 ⇒ 底部 spacer 必须是 0", () => {
+      const s = spacerHeightsByIds({ start: 70, end: 100 }, ids, () => 100);
+      expect(s.bottom).toBe(0);
+    });
+
+    it("全部渲染 ⇒ 上下都是 0", () => {
+      const s = spacerHeightsByIds({ start: 0, end: 100 }, ids, () => 120);
+      expect(s).toEqual({ top: 0, bottom: 0 });
+    });
+
+    it("越界不崩、不返回负数", () => {
+      const s = spacerHeightsByIds({ start: 100, end: 200 }, ids.slice(0, 50), () => 100);
+      expect(s.top).toBeGreaterThanOrEqual(0);
+      expect(s.bottom).toBeGreaterThanOrEqual(0);
+      expect(Number.isFinite(s.top)).toBe(true);
+    });
+
+    it("负的/NaN 高度被当成 0（不能把总量算成负）", () => {
+      const heightOf = (id: string) => (id === "m0" ? -500 : NaN);
+      const s = spacerHeightsByIds({ start: 2, end: 50 }, ids, heightOf);
+      expect(s.top).toBe(0);
+      expect(s.bottom).toBe(0);
+    });
+
+    it("⭐ 同一个 state 反复算结果一样（缓存语义下必须幂等）", () => {
+      const heightOf = (id: string) => (Number(id.slice(1)) % 7) * 300;
+      const a = spacerHeightsByIds({ start: 10, end: 40 }, ids, heightOf);
+      for (let i = 0; i < 5; i++) spacerHeightsByIds({ start: 10, end: 40 }, ids, heightOf);
+      expect(spacerHeightsByIds({ start: 10, end: 40 }, ids, heightOf)).toEqual(a);
     });
   });
 });

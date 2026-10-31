@@ -202,11 +202,26 @@
 
       await afterFirstPaint(); // 浏览器布局 + 绘制（排版时间）
       const view = document.querySelector("[data-testid='chat-view']");
+      // ⚠️ **必须是 `:scope > .row`**（只数 ChatView 自己的行）。
+      //
+      //   `.row` 是**嵌套**的 —— 每个 ChatView 行里还包着一个 ChatMessage，
+      //   而 ChatMessage 的根也带 `.row`。直接用 `.row` 会数到两倍
+      //   （2026-11-01 实测：16 条消息数出 32 行），
+      //   以后看这个数字的人会误判窗口大小。
+      const rowEls = view ? [...view.querySelectorAll(":scope > .row")] : [];
       // i18n-exempt: 打点标签，只进 console 不上屏
       perf.mark("⑥ 首帧画完", {
         // 实际建了多少条消息 —— 对照虚拟列表的窗口大小（≈ 一屏 + 2×BUFFER_ROWS）
-        rows: view?.querySelectorAll(".row").length ?? 0,
+        rows: rowEls.length,
         nodes: view?.querySelectorAll("*").length ?? 0,
+        // ⭐ 最重的那一条占多少节点 —— 用来分辨热点在**条数**还是**单条复杂度**。
+        //   实测（2026-11-01）：16 条 1038 节点，但最重的一条就 572 个（55%），
+        //   即「62% 的节点集中在 2 条消息里」⇒ 热点是单条内部，不是条数。
+        //   这个比例高，说明调窗口大小治不了，得治折叠内容的渲染。
+        maxRowNodes: rowEls.reduce(
+          (m, r) => Math.max(m, r.querySelectorAll("*").length),
+          0,
+        ),
       });
 
       perf.done();

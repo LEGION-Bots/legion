@@ -51,11 +51,12 @@
     overflowDirection,
     prependShift,
     shiftWindow,
-    spacerHeightsByCount,
+    spacerHeightsByIds,
     windowSize,
     type WindowOpts,
     type WindowState,
   } from "$lib/chat/window";
+  import { RowHeightCache } from "$lib/chat/rowHeight";
   import ChatMessageView from "./ChatMessage.svelte";
 
   let {
@@ -100,11 +101,14 @@
   /**
    * 视口上下各缓冲几条。
    *
-   * ## 为什么是 5 而不是 10（2026-10-31 实测）
+   * ## 为什么是 12（= 30 条窗口，2026-11-01 从 5 退回）
    *
-   * 原来 10 ⇒ 窗口 = `rowsPerScreen(≈6) + 2×10` = **26 条**。
+   * 窗口 = `rowsPerScreen(实测≈5~6) + 2×12` ≈ **29~30 条**。
    *
-   * 实测代价（Chrome，同一份数据只改窗口大小）：
+   * ### 退回来的理由：省下的那点毫秒，不值得用「闪」去换
+   *
+   * 2026-10-31 曾从 10 砍到 5（窗口 26 → 16 条），依据是这张表
+   * （Chrome，`?windowRows=N` 强制窗口，同一份数据）：
    *
    * | 窗口 | DOM 节点 | ⑤ DOM 建 | ⑥ 首帧 | 总计 |
    * |---|---|---|---|---|
@@ -113,28 +117,39 @@
    * | 26 条（原值） | 1410 | 76.3ms | 22.4ms | **105ms** |
    * | 60 条（全渲染） | 3181 | 115.8ms | 24.3ms | 146ms |
    *
-   * ⇒ 26 → 15 省 **14ms（13%）**。
+   * ⇒ 26 → 15 只省 **14ms（13%）**。
    *
-   * ## ⚠️ 别指望这个数能解决卡顿
+   * **但砍小之后滚动开始跳变/闪烁**（issue #160）。而微信对照实验证明：
+   * 「切到长会话卡一下」是这类 UI 的固有代价（**认**），
+   * 「滚动闪烁」是我们自己的实现细节（**该修**）。
    *
-   * 曲线很平（6→60 条只涨 2.1 倍），因为**成本≈线性于节点数**。
-   * T1 真机真正的瓶颈在 **⑥ 首帧画 306ms**（Chrome 只要 22ms，差 13.6 倍）
-   * —— 那是 **paint**，跟**像素面积**有关，跟「渲染多少条」关系不大。
+   * ⭐ **判据：卡是固有代价，闪是 bug。用 14ms 换一次闪，是亏的。**
    *
-   * ⇒ 这次调整是**便宜且无害的收益**，不是解药。
-   *   真瓶颈要减少单条消息的像素面积（折叠长消息/工具块），那属于呈现层。
+   * ### ⚠️ 这仍然不是解药，别指望它治卡顿
    *
-   * ## 为什么砍到 5 是安全的
+   * 曲线很平（6→60 条只涨 2.1 倍），因为**成本≈线性于节点数**；
+   * 而真正的耗时集中在**单条消息内部**，不是条数 —— 2026-11-01 实测：
    *
-   * 原设计判据（作者注释）：「就算估算差 30%，可见区域仍然被 3 倍大小的
-   * 窗口完全覆盖」。改成 5 之后，窗口按估算高度算仍有 `16×120 = 1920px`
-   * ≈ **3.1 倍视口**（621px），仍满足这条判据。
-   * 而且真实行高远大于 120（实测平均 233~885px），实际覆盖更宽。
+   * ```text
+   * 16 条消息 / 1038 节点 / 43ms
+   *   ├─ 第 5 条   572 节点（40 个 tool 块 + 81 个 <pre>）← 占 55%
+   *   ├─ 第 11 条  208 节点                                  ← 占 20%
+   *   └─ 其余 14 条 6~35 节点                                 ← 占 25%
+   * ```
    *
-   * ⚠️ 代价：窗口移动频率变高（`overflowDirection` 更早判「盖不住」）。
-   *    但**移动是廉价的**（只重算条数 + 更新 spacer），渲染才是大头。
+   * **62% 的节点在 2 条消息里。** 那些 tool 块/思维链**折叠着也照样建 DOM**。
+   * ⇒ 真要治，得治「折叠内容的渲染」（呈现层），调窗口大小治不了。
+   *
+   * ### 覆盖判据（仍然成立）
+   *
+   * 原设计判据：「就算估算差 30%，可见区域仍然被 3 倍大小的窗口完全覆盖」。
+   * 30 条 × 120px 估算 = 3600px ≈ **5.8 倍视口**（621px），比 5 时的 3.1 倍更宽。
+   * 真实行高远大于 120（实测平均 233~885px），实际覆盖只会更宽。
+   *
+   * ⚠️ 代价：窗口移动频率变**低**（`overflowDirection` 更晚判「盖不住」）
+   * ⇒ 跨边界跳动次数减少，这正是闪烁减少的机制（见 issue #160 候选原因②）。
    */
-  const BUFFER_ROWS = 5;
+  const BUFFER_ROWS = 12;
   /** 距顶多少像素触发「加载更老」 */
   const LOAD_THRESHOLD = 200;
   /** 距底多少像素以上才显示「回到最底」 */
@@ -167,6 +182,21 @@
    *    所以估得不准只会让窗口大小/移动量差一点，**不会露白**。
    */
   const AVG_ROW_H = 120;
+
+  /**
+   * ⭐ **每条消息的实测高度缓存**（issue #160 根治）。
+   *
+   * spacer 不再用「一个全局均值 × 条数」，而是「把每条的真实高度加起来」。
+   *
+   * ⚠️ **必须是普通对象，不能是 `$state`** ——
+   * `record()` 是在 ResizeObserver 里被高频调用的，一旦它进响应式系统，
+   * 就会「写缓存 → 触发 effect → 又量 → 又写」自己转起来（这个文件里
+   * 已经因为「读写同一块 state」卡死过一次，见 `geometry()` 的注释）。
+   *
+   * 缓存与窗口位置无关 ⇒ 窗口怎么挪，同一条消息的高度都是同一个数 ⇒ 不会漂。
+   * 详见 `$lib/chat/rowHeight.ts` 文件头。
+   */
+  const rowHeights = new RowHeightCache(AVG_ROW_H);
 
   /**
    * 🔬 **测量专用**：`?windowRows=<n>` 强制窗口大小 / `?fullRender=1` 渲染全部。
@@ -279,7 +309,15 @@
    * ⇒ 传参 = 只读参数、不碰 `$state` ⇒ 不再把这个 effect 绑到 `win` 上。
    */
   function applySpacers(w: WindowState = win) {
-    const s = spacerHeightsByCount(w, messages.length, AVG_ROW_H);
+    // ⭐ 按每条消息的**实测高度**求和（issue #160 根治）。
+    //
+    // 原来是 `spacerHeightsByCount(w, total, AVG_ROW_H)` —— 单一均值 × 条数。
+    // 实测真实高度跨度近 90 倍（44px ~ 3884px），任何常量都会在部分位置错得
+    // 离谱，实测 `scrollHeight` 在滚动中漂 1435px ⇒ 滚动条跳 ⇒ 用户看到「闪」。
+    //
+    // 没量过的消息用 fallback（= 已缓存值的均值，早期 = AVG_ROW_H）。
+    const ids = messages.map((m) => m.id);
+    const s = spacerHeightsByIds(w, ids, (id) => rowHeights.get(id) ?? rowHeights.fallbackHeight());
     topH = s.top;
     bottomH = s.bottom;
   }
@@ -519,6 +557,11 @@
     lastResetKey = resetKey;
     pinnedToBottom = true;
 
+    // ⚠️ 高度缓存**必须跟着会话清空** —— 消息 id 只是「这个 agent 里的第几条」，
+    //    换个 agent 会有同名 id 但完全不同的高度。留着 = 用上一个会话的尺子
+    //    量这个会话，spacer 会错得离谱（而错得「看起来像对的」最难查）。
+    rowHeights.clear();
+
     // ⚠️ **只写一次 win，用完就地传下去**（2026-10-29）
     //
     // 原写法：`win = initialWindow(...); applySpacers(); void snapToBottom();`
@@ -534,6 +577,57 @@
     win = next;
     applySpacers(next);
     void snapToBottom();
+  });
+
+  // ── 量每条消息的真实高度（issue #160 根治的输入） ──
+  //
+  // ⚠️⚠️ **这里只写缓存，绝不重算 spacer。**
+  //
+  //   如果量完就去 `applySpacers()`：改 spacer 高度 ⇒ 布局变 ⇒ ResizeObserver 再触发
+  //   ⇒ 再量 ⇒ 再改 …… 正是 `window.ts` 那条注释警告的环。
+  //   本 effect 只做「记账」；真正用上这些数字的时机是**窗口移动**（滚到边界才发生）。
+  //
+  //   代价：刚渲染的一批消息，其高度要等**下一次窗口移动**才反映到 spacer 上。
+  //   可接受 —— 那时才会有一段「未渲染区域」需要这些数字。
+  $effect(() => {
+    const view = viewEl;
+    if (!view) return;
+    // 建立响应式依赖：窗口内容变了要重新 observe 新出现的那批行
+    void visible.length;
+
+    const ro = new ResizeObserver((entries) => {
+      for (const e of entries) {
+        const rowEl = e.target as HTMLElement;
+        const mid = rowEl.dataset.mid;
+        if (!mid) continue;
+        // `record()` 自己会丢弃 0 / 负数 / NaN（隐藏或未布局时量出 0 很常见）
+        rowHeights.record(mid, rowEl.getBoundingClientRect().height);
+      }
+
+      // ⭐ 首次量到东西了 ⇒ 把实测均值定格成 fallback。
+      //
+      // ⚠️ 为什么在这儿而不是 `tick().then(...)`：
+      //    `ResizeObserver` 的回调是**异步**的，`await tick()` 之后它可能还没跑，
+      //    那时缓存是空的 ⇒ 定格会早退，永远定格不上（实测踩过：topH 一直是 30×120）。
+      //    这里才是有数据的第一现场。
+      //
+      // ⚠️ 重算 spacer 推到 rAF：直接在 RO 回调里写 `topH/bottomH` 会
+      //    「改布局 → RO 再触发 → 再改」转起来（本文件被这个环卡死过一次）。
+      if (!rowHeights.isFrozen && rowHeights.size > 0) {
+        const before = rowHeights.fallbackHeight();
+        const after = rowHeights.freezeFallbackFromCache();
+        if (after !== before) {
+          requestAnimationFrame(() => applySpacers());
+        }
+      }
+
+      if (DEBUG) debugInfo = snapshot();
+    });
+
+    for (const r of view.querySelectorAll<HTMLElement>(":scope > .row")) {
+      ro.observe(r);
+    }
+    return () => ro.disconnect();
   });
 
   // ── 滚动 / 用户意图 / 尺寸变化 ──
