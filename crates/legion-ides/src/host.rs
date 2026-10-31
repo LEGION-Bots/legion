@@ -380,6 +380,21 @@ pub struct IdesAgentHost {
     /// 这样既不动现有构造函数签名，又不让「忘了装」变成静默丢历史：
     /// `tests/chat_log_hook.rs` 有哨兵测试守生产路径。
     chat_log: Option<ChatLogTarget>,
+    /// ⭐ **平台级**的「用户现在在看哪个 agent」（issue #145 §9.2）。
+    ///
+    /// ## 为什么它住在 host 里，而不是每个 agent 一份
+    ///
+    /// 「用户注意力在哪」是**全局唯一状态** —— t2 需要知道「用户正在跟 t1 聊」，
+    /// 这件事不可能由 t2 自己算出来。所有 agent 必须看**同一份**。
+    ///
+    /// ## 谁写它
+    ///
+    /// 壳的 IPC 命令（前端切 agent 时 `invoke('set_active_agent')`）。
+    /// 见 [`Self::set_active_agent`]。
+    ///
+    /// ⚠️ `None` 表示**不知道**（还没同步过），不是「用户不在」——
+    /// 边界由 `SessionFocus::Unknown` 兜住。
+    active_agent: Arc<legion_core::sensing::MemoryActiveAgent>,
     /// 造 LLM client 的工厂。
     ///
     /// ⚠️ 凭据来源**不单独存字段**，它被这个工厂闭包捕获了 ——
@@ -446,6 +461,12 @@ impl IdesAgentHost {
             agents: Mutex::new(HashMap::new()),
             // 默认不落盘；生产路径由壳显式调 `with_chat_log`
             chat_log: None,
+            // ⭐ 初始 = 「不知道」（`None`）。前端第一次切 agent 时才写入。
+            //
+            // ⚠️ 不要初始化成「第一个 agent」—— 那是**编**一个事实。
+            //    `Unknown` 时感知不注入任何 session 信息，agent 按默认行事（正常对话），
+            //    这才是安全的 fallback。
+            active_agent: Arc::new(legion_core::sensing::MemoryActiveAgent::new()),
             llm_factory: Box::new(move |spec, role| factory(&*creds_for_factory, spec, role)),
         })
     }
@@ -478,6 +499,47 @@ impl IdesAgentHost {
             run_id,
         });
         self
+    }
+
+    /// ⭐ 写入「用户现在在看哪个 agent」（issue #145 §9.2）。
+    ///
+    /// ## 谁调它
+    ///
+    /// 壳的 IPC 命令 `set_active_agent`（前端 `selectAgent` 时 `invoke`）。
+    ///
+    /// ## ⚠️ 为什么不存「当前位置」而是「当前 agent id」
+    ///
+    /// 因为 agent **不该知道别的 agent 是谁**（最小暴露，煊 2026-10-31 拍板）。
+    /// 它只需要回答一个问题：**用户是不是在我的会话里**。
+    /// 比较在这里做（`t2 != t1`），而不是把 t1 的名字递过去。
+    ///
+    /// ## ⚠️ 传 `None` = 「又不知道了」，不是「用户不在」
+    ///
+    /// （比如窗口失焦 —— 那一版还没接，但契约先留好。）
+    /// 两者后果相反：`Unknown` 时 agent 按默认行事（正常对话），
+    /// 若当成「不在」，正在跟用户聊天的 agent 会**不说话**。
+    pub fn set_active_agent(&self, agent_id: Option<impl Into<String>>) {
+        self.active_agent.set(agent_id.map(Into::into));
+        // ⚠️ 这条日志**必须留**：它是「前端上报真到了后端」的唯一证据。
+        //
+        // 前端 `invoke` 成功只说明命令送到了 —— 不代表这里收到了、存对了。
+        // 排查「为什么 t2 不知道用户不在」时，先看这行有没有打：
+        //   - 没打 ⇒ 前端没发 / IPC 断了
+        //   - 打了但值不对 ⇒ 前端传错了
+        //   - 打了且对 ⇒ 问题在 sensor 或注入侧
+        //
+        // （频率很低：用户切会话才一次，不是每轮都打。）
+        tracing::info!(
+            target: "legion::sensing",
+            active_agent = ?self.active_agent_id(),
+            "用户注意力切换"
+        );
+    }
+
+    /// 读当前「用户在看谁」（调试 / 测试用）。
+    pub fn active_agent_id(&self) -> Option<String> {
+        use legion_core::sensing::ActiveAgentSource;
+        self.active_agent.active_agent_id()
     }
 
     /// 有没有别的 agent 已经占了这个 home？
@@ -604,6 +666,14 @@ impl AgentHost for IdesAgentHost {
                 // ⚠️ run_id 必须**原样透传**（同一个运行内所有 agent 共用），
                 //    否则聊天记录和工具审计的 turn_id 拼法不一致、关联不上。
                 run_id: t.run_id.clone(),
+            }),
+            // ⭐ 感知：「用户是不是在看**这个** agent」（issue #145 §9.2）
+            //
+            // ⚠️ 状态源是**共享的**（`self.active_agent.clone()`）——
+            //    所有 agent 看同一份，否则 t2 永远不知道 t1 被选中。
+            Some(crate::assembly::SensingTarget {
+                agent_id: spec.id.clone(),
+                active_agent: self.active_agent.clone(),
             }),
         );
 

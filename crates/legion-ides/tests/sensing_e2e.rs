@@ -88,6 +88,8 @@ async fn perception_actually_reaches_the_model() {
         Arc::new(ides_core::event::NullSink),
         ws,
         None,
+        // 测试路径：不装 session-focus（需要 agent 身份 + 状态源）
+        None,
     );
 
     let rt = legion_ides::spawn_runtime(&assembled);

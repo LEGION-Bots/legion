@@ -132,6 +132,20 @@ export const mockHandlers: MockHandlers = {
     /* no-op：快通道没有真内核可建 */
   },
 
+  // ⭐ 感知层（issue #145 §9.2）：记录「用户在看谁」。
+  //
+  // ⚠️ **必须是真记录，不能是纯 no-op。**
+  //
+  // 因为这条链路的验收有个天然的坑：**「发出去了」不等于「收到了」**。
+  // 前端 `invoke` 调了，不代表 Rust 那边存到了 —— 而 macOS 上慢通道
+  // 只能人肉验。所以快通道至少要能证明**前半截**：
+  // 「用户点左栏时，我们确实上报了正确的 id」。
+  //
+  // ⇒ 记到 `window.__ACTIVE_AGENT__`，CDP 里可以直接读来断言。
+  setActiveAgent: async ({ agentId }) => {
+    (globalThis as { __ACTIVE_AGENT__?: string | null }).__ACTIVE_AGENT__ = agentId;
+  },
+
   agentSubmitMessage: async ({ agentId, text }) => {
     await maybeDelay();
     // ⚠️ 真后端这里**立刻返回**（投进 runtime 队列），事件随后自己流出来。

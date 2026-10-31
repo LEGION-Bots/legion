@@ -99,6 +99,8 @@ async fn a_real_tool_call_lands_in_audit_table() {
             agent_id: "t1".into(),
             run_id: "testrun".into(),
         }),
+        // 测试路径：不装 session-focus（需要 agent 身份 + 状态源）
+        None,
     );
 
     let rt = legion_ides::spawn_runtime(&assembled);
@@ -223,6 +225,8 @@ async fn ok_is_technical_success_not_business_success() {
             agent_id: "t1".into(),
             run_id: "testrun".into(),
         }),
+        // 测试路径：不装 session-focus（需要 agent 身份 + 状态源）
+        None,
     );
 
     let rt = legion_ides::spawn_runtime(&assembled);
@@ -291,6 +295,8 @@ async fn without_target_audit_table_stays_empty() {
         memory,
         Arc::new(ides_core::event::NullSink),
         ws,
+        None,
+        // 测试路径：不装 session-focus（需要 agent 身份 + 状态源）
         None,
     );
 

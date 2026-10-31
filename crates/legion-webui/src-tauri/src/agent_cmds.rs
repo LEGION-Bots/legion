@@ -199,6 +199,22 @@ impl AgentService {
         })
     }
 
+    /// ⭐ 把「用户在看谁」转给 host（issue #145 §9.2）。
+    ///
+    /// # ⚠️ 为什么这个状态**不**跟着 `created` 一起管
+    ///
+    /// 「用户在看谁」跟「某个 agent 建没建」**正交**：
+    ///
+    /// | 场景 | 该发生什么 |
+    /// |---|---|
+    /// | 用户切到一个还没预创建的 agent | 状态**照写**（预创建是性能优化，不是前置条件） |
+    /// | agent 还没创建时用户切走 | 也不该丢 —— 后来创建时 `create` 读到的是最新的 |
+    ///
+    /// ⇒ 直接写 host，**不等 create**。写早了不会被丢，写晚了才是 bug。
+    pub fn set_active_agent(&self, agent_id: Option<String>) {
+        self.host.set_active_agent(agent_id);
+    }
+
     /// 确保这个 agent 已经建好（**幂等**：建过就跳过）。
     ///
     /// # ⚠️ 为什么 create 要带 sink
@@ -784,6 +800,36 @@ fn spec_for(agent_id: &str) -> Result<AgentSpec, String> {
         platform_tools: PlatformToolset::legion_default().tools().to_vec(),
         personality,
     })
+}
+
+/// ⭐ **告诉平台：用户现在在看哪个 agent**（issue #145 §9.2）。
+///
+/// # 谁调它
+///
+/// 前端 `selectAgent(id)` —— 用户点左栏切会话时。
+///
+/// # ⚠️ 为什么这条命令是「写状态」而不是「查状态」
+///
+/// 「用户注意力在哪」是**平台级唯一事实**，权威必须在 Rust。
+/// 前端只是**显示**层 —— 它知道用户点了谁，但只有平台能把这个事实
+/// 分发给**所有** agent（t2 要能知道「用户正在跟 t1 聊」，这它自己算不出来）。
+///
+/// # ⚠️ 这是「壳归壳」允许的那一行
+///
+/// 只转发，不判断：不校验 id 是否合法、不决定「算不算切换」。
+/// 判断全在 `legion-ides` 的 `set_active_agent` 和 sensor 里。
+///
+/// # ⚠️ `agent_id = None` 表示「不知道了」
+///
+/// 不是「用户不在」。两者后果相反 —— 见 `MemoryActiveAgent::set` 的注释。
+#[tauri::command]
+pub fn set_active_agent(
+    state: tauri::State<'_, AgentState>,
+    agent_id: Option<String>,
+) -> Result<(), String> {
+    let svc = state.get()?;
+    svc.set_active_agent(agent_id);
+    Ok(())
 }
 
 #[cfg(test)]

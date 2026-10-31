@@ -153,6 +153,8 @@ fn abort_mid_stream_keeps_half_text() {
         Arc::new(ides_core::event::NullSink),
         std::env::temp_dir().join("legion-test-ws"),
         None,
+        // 测试路径：不装 session-focus（需要 agent 身份 + 状态源）
+        None,
     );
     let abort = assembled.agent.abort_handle();
 

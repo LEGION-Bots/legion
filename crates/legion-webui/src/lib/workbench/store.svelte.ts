@@ -113,6 +113,12 @@ export function createWorkbenchStore() {
       const stillThere = agents.some((a) => a.id === activeAgentId);
       if (!stillThere) {
         activeAgentId = agents[0]?.id ?? "";
+        // ⚠️ 这里**也要上报** —— 它是「自动选中」，没走 `selectAgent`。
+        //
+        // 漏了它的后果：应用启动后平台一直以为「用户没在看任何 agent」
+        // ⇒ 第一个 agent 会收到 `Elsewhere`（以为用户在看别人）⇒ 它不说话了。
+        // 状态"看起来有"、功能"实际上错"，而且很难查。
+        reportActiveAgent(activeAgentId);
       }
     } catch (e) {
       // ⚠️ 明确记下来（不是静默吞掉）—— 界面会显示它
@@ -121,9 +127,41 @@ export function createWorkbenchStore() {
     }
   }
 
+  /**
+   * ⭐ 把「用户在看谁」上报给平台（issue #145 §9.2）。
+   *
+   * # ⚠️ 为什么是「上报」不是「持有」
+   *
+   * 「用户注意力在哪」是**平台级唯一事实** —— 只有平台能把它分发给所有 agent
+   * （t2 要知道「用户正在跟 t1 聊」）。前端只是**知道的那一刻**，不是权威。
+   *
+   * # ⚠️ 这个坑要记着：「发出去了」不等于「收到了」
+   *
+   * `invoke` 返回成功只说明**命令送到了**，不说明 Rust 那边存到了、
+   * 更不说明 sensor 读到了。macOS 上慢通道只能人肉验。
+   *
+   * ⇒ 快通道能验的只有**前半截**：mock adapter 把 id 记到
+   *   `window.__ACTIVE_AGENT__`，CDP 读它断言「点左栏时确实上报了正确的 id」。
+   *   后半截（Rust 真存了、prompt 里真有）只能真机验。
+   *
+   * # ⚠️ fire-and-forget，但**错误要留痕**
+   *
+   * 不该因为上报失败就阻塞用户切会话（那是显示层的事）。
+   * 但也不能静默吞 —— 吞了之后「为什么 t2 不知道我在跟 t1 聊」就无从查起。
+   */
+  function reportActiveAgent(id: string) {
+    void ipc
+      .call("setActiveAgent", { agentId: id || null })
+      .catch((e: unknown) => {
+        console.warn("[legion] 上报「用户在看谁」失败（不影响切会话）：", e);
+      });
+  }
+
   /** 切伙伴（点左栏那一行） */
   function selectAgent(id: string) {
     activeAgentId = id;
+    // ⭐ 顺手告诉平台 —— 这一句就是「用户在场感知」的全部前端成本。
+    reportActiveAgent(id);
   }
 
   /** 聊天头的 `[|]`：收起 / 展开工作台栏 */
