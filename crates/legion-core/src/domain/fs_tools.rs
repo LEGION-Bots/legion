@@ -130,6 +130,7 @@ fn read() -> ToolDescriptor {
             "required": ["path"]
         })),
         ui_resource: None,
+        visibility: None,
     }
 }
 
@@ -296,6 +297,7 @@ fn edit() -> ToolDescriptor {
             "required": ["path", "edits"]
         })),
         ui_resource: None,
+        visibility: None,
     }
 }
 
@@ -373,6 +375,7 @@ fn write() -> ToolDescriptor {
             "required": ["path", "content"]
         })),
         ui_resource: None,
+        visibility: None,
     }
 }
 
@@ -452,5 +455,6 @@ fn bash() -> ToolDescriptor {
             "required": ["command"]
         })),
         ui_resource: None,
+        visibility: None,
     }
 }

@@ -74,6 +74,7 @@ impl PlatformToolset {
                 // ⚠️ 平台工具**没有界面** ⇒ 永远 None。
                 //    （`ui_resource` 是给**工作台**用的：MCP 那条路的工具才有。）
                 ui_resource: None,
+                visibility: None,
             },
             ToolDescriptor {
                 name: "legion_account".to_string(),
@@ -113,6 +114,7 @@ impl PlatformToolset {
                     "properties": {}
                 })),
                 ui_resource: None,
+                visibility: None,
             },
             ToolDescriptor {
                 name: "legion_show".to_string(),
@@ -157,6 +159,7 @@ impl PlatformToolset {
                     }
                 })),
                 ui_resource: None,
+                visibility: None,
             },
         ];
 
@@ -237,6 +240,7 @@ impl PlatformToolset {
                 }
             })),
             ui_resource: None,
+            visibility: None,
         });
 
         tools.push(ToolDescriptor {
@@ -262,6 +266,7 @@ impl PlatformToolset {
                 "required": ["id"]
             })),
             ui_resource: None,
+            visibility: None,
         });
 
         Self::new(tools)
