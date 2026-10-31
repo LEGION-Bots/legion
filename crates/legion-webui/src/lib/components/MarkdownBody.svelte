@@ -38,6 +38,7 @@
     attachCardClick,
   } from "$lib/markdown/img-fallback";
   import { attachCardPreview } from "$lib/markdown/card-preview";
+  import { attachLinkClick } from "$lib/markdown/link-click";
   import { t } from "$lib/i18n/index.svelte";
   import { ipc } from "$lib/ipc";
   import "$lib/markdown/bubble.css";
@@ -131,6 +132,30 @@
 
     const cardPreview = interactive ? attachCardPreview(node) : { dispose: () => {} };
 
+    /**
+     * ⭐ 点普通链接 ⇒ 系统 open（2026-10-31 加）。
+     *
+     * 之前前端**没有任何 `<a>` 点击拦截器** ⇒ 点一下就在主 webview 里真导航，
+     * 聊天界面直接被顶掉；相对路径导航到 `http://localhost:5173/...` 拿 404，
+     * 界面同样没了。现在所有链接统一走系统 open（跟附件卡片同一条路）。
+     *
+     * ⚠️ 失败时必须让用户看见，而且**相对路径要额外解释** ——
+     *    Rust 侧只会说「文件不存在」，但真实原因是路径按 legion 进程的 cwd
+     *    解析了（不是按 agent 的家目录）。不解释的话，人/agent 会去找一个
+     *    其实存在的文件，白查半天。
+     */
+    const linkClick = interactive
+      ? attachLinkClick(node, async (link) => {
+          try {
+            await ipc.call("openWithDefault", { path: link.target });
+          } catch (e) {
+            console.error("[openWithDefault]", link.kind, link.target, e);
+            const hint = link.kind === "relative" ? `\n\n${t().editor.linkRelative}` : "";
+            alert(`${t().editor.openFailed}\n\n${link.target}${hint}`);
+          }
+        })
+      : { dispose: () => {} };
+
     const run = () => {
       // 顺序：先换卡片，再扫图片失效（卡片里没有 img，互不干扰）
       attachFileCards(node);
@@ -152,6 +177,7 @@
         imgFallback.dispose();
         cardClick.dispose();
         cardPreview.dispose();
+        linkClick.dispose();
       },
     };
   }

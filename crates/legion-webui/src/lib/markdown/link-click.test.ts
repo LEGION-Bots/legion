@@ -1,0 +1,329 @@
+/**
+ * `classifyLinkHref` 的判据（2026-10-31）。
+ *
+ * # 这个文件守什么
+ *
+ * 改之前，「哪种 md 语法能打开文件」**取决于扩展名**（`[]()` 能、`![]()` 图片不能），
+ * 而且失败全静默（点了没反应 / 界面被顶掉 / 文件不存在）。
+ *
+ * 现在只有一条规则：**点任何链接或图片，都交给系统 open**。
+ * 这个纯函数负责判断「该往哪儿去」。
+ *
+ * ⚠️ **为什么测纯函数而不是测点击**：项目里没有 jsdom（不想为一条测试加依赖），
+ * 而 `classifyLinkHref` 特意抽成了不碰 DOM 的纯函数。DOM 那半截（事件委托）
+ * 用快通道 + CDP 验。
+ */
+
+import { describe, expect, it } from "vitest";
+import { assetSrcToLocalPath, classifyLinkHref } from "$lib/markdown/link-click";
+import { needsAssetScheme } from "$lib/markdown/render-bubble";
+
+describe("classifyLinkHref", () => {
+  // ───────────────────────── 页内锚点 ─────────────────────────
+  // 拦了的话目录跳转就废了 —— 这是**唯一**放行的情况
+
+  it("页内锚点不拦（交给浏览器）", () => {
+    expect(classifyLinkHref("#section").kind).toBe("anchor");
+    expect(classifyLinkHref("#").kind).toBe("anchor");
+  });
+
+  // ───────────────────────── URL ─────────────────────────
+
+  it("http / https / mailto 都当 URL 交给系统", () => {
+    expect(classifyLinkHref("https://example.com").kind).toBe("url");
+    expect(classifyLinkHref("http://example.com").kind).toBe("url");
+    expect(classifyLinkHref("mailto:a@b.c").kind).toBe("url");
+  });
+
+  /**
+   * ⚠️ **URL 不许解码**。
+   *
+   * `%20` / `%2F` 在 URL 里是**有语义的**（前者是空格，后者是路径分隔符），
+   * 解开之后再交给系统 open 就是另一个地址了。
+   */
+  it("URL 保持原样，不解码", () => {
+    const r = classifyLinkHref("https://x.com/a%20b");
+    expect(r.kind).toBe("url");
+    expect(r.target).toBe("https://x.com/a%20b");
+  });
+
+  // ───────────────────────── 绝对路径 ─────────────────────────
+
+  it("POSIX 绝对路径", () => {
+    const r = classifyLinkHref("/Users/x/a.md");
+    expect(r.kind).toBe("path");
+    expect(r.target).toBe("/Users/x/a.md");
+  });
+
+  it("file:// 转成本地路径", () => {
+    const r = classifyLinkHref("file:///Users/x/a.md");
+    expect(r.kind).toBe("path");
+    expect(r.target).toBe("/Users/x/a.md");
+  });
+
+  /** `file://localhost/...` 的 host 段要剥掉，否则会得到一个不存在的路径。 */
+  it("file://localhost 剥掉 host 段", () => {
+    const r = classifyLinkHref("file://localhost/Users/x/a.md");
+    expect(r.kind).toBe("path");
+    expect(r.target).toBe("/Users/x/a.md");
+  });
+
+  /** 中文/空格文件名会被 marked percent-encode，解码后才找得到。 */
+  it("file:// 里的 %20 要解码", () => {
+    const r = classifyLinkHref("file:///Users/x/a%20b.md");
+    expect(r.kind).toBe("path");
+    expect(r.target).toBe("/Users/x/a b.md");
+  });
+
+  /**
+   * ⭐ **Windows 盘符**（2026-10-31 抓出来的真 bug）。
+   *
+   * `C:` 里的 `C` 会被 `URL_SCHEME`（`^[a-z][a-z0-9+.-]*:`）匹配成 scheme `"c"`，
+   * 不在白名单 ⇒ 曾被判成 `empty` **直接丢弃**。
+   *
+   * 根因：`WINDOWS_DRIVE` 那行检查写在 scheme 判断**之后**，永远执行不到。
+   * ⇒ 现在盘符判断提到 scheme 之前（第 ⓪ 步）。
+   *
+   * ⚠️ 这条在 macOS 上跑，测的是**纯字符串逻辑**，跟真实平台无关。
+   */
+  it("Windows 盘符当路径，不当 scheme", () => {
+    expect(classifyLinkHref("C:\\x\\a.md").kind).toBe("path");
+    expect(classifyLinkHref("C:/x/a.md").kind).toBe("path");
+    // 单个字母 + 冒号但**没有斜杠** ⇒ 不是盘符（可能是别的东西）
+    expect(classifyLinkHref("C:weird").kind).not.toBe("path");
+  });
+
+  // ───────────────────────── 相对路径 ─────────────────────────
+
+  /**
+   * 相对路径是**已知会失败**的那一类。
+   *
+   * 它按 legion 进程的 cwd（`crates/legion-webui`）解析，不是按 agent 的家目录，
+   * 所以基本必然找不到。但仍然走 open（只有一条代码路径），
+   * 失败时由 UI 额外解释原因（`editor.linkRelative`）。
+   *
+   * ⇒ **这一条必须能被识别出来**，否则用户会看到一个没头没脑的「文件不存在」。
+   */
+  it("相对路径被识别成 relative", () => {
+    expect(classifyLinkHref("bench/a.md").kind).toBe("relative");
+    expect(classifyLinkHref("./a.md").kind).toBe("relative");
+    expect(classifyLinkHref("../a.md").kind).toBe("relative");
+  });
+
+  /**
+   * ⚠️ marked 会把中文 percent-encode（`报告.md` → `%E6%8A%A5%E5%91%8A.md`），
+   * 解码后才是人看得懂、且 Rust 找得到的路径。
+   */
+  it("相对路径里的中文要解码", () => {
+    const r = classifyLinkHref("%E6%8A%A5%E5%91%8A.md");
+    expect(r.kind).toBe("relative");
+    expect(r.target).toBe("报告.md");
+  });
+
+  /**
+   * ⚠️ **裸 `%` 会让 `decodeURIComponent` 抛 URIError**（`100%完成.md` 就是）。
+   * 抛出去的话整条点击链路断掉 ⇒ `safeDecode` 降级成原串。
+   *
+   * 判据：**不许抛异常**。抛了就是「点一下界面没反应，控制台一片红」。
+   */
+  it("裸 % 不抛异常（safeDecode 的崩溃点）", () => {
+    expect(() => classifyLinkHref("100%完成.md")).not.toThrow();
+    const r = classifyLinkHref("100%完成.md");
+    expect(r.kind).toBe("relative");
+    expect(r.target).toBe("100%完成.md"); // 解码失败就原样保留
+  });
+
+  /**
+   * ⚠️ 纠正交接文档的一处说法：`a%2Fb` 解码后是 `a/b`，**不以 `/` 开头**
+   * ⇒ 是 `relative`，不是 `path`。
+   *
+   * 只有 `%2Fxxx`（解码后以 `/` 开头）才是 `path`。
+   * 这条行为要钉住，否则将来有人会以为是 bug。
+   */
+  it("%2F 只在解码后以 / 开头时才算绝对路径", () => {
+    expect(classifyLinkHref("a%2Fb").kind).toBe("relative");
+    expect(classifyLinkHref("%2FUsers%2Fx").kind).toBe("path");
+    expect(classifyLinkHref("%2FUsers%2Fx").target).toBe("/Users/x");
+  });
+
+  // ───────────────────────── 不该打开的 ─────────────────────────
+
+  /**
+   * 危险 scheme 必须被挡掉。
+   *
+   * ⚠️ 这是**第二道闸** —— `render-bubble.ts` 的 `isSafeHref` 已经挡了一层
+   * （别让危险的 href 进 DOM），这里挡的是「别把它交给系统 open」。
+   */
+  it("危险 scheme 一律 empty", () => {
+    expect(classifyLinkHref("javascript:alert(1)").kind).toBe("empty");
+    expect(classifyLinkHref("data:text/html,<script>").kind).toBe("empty");
+    expect(classifyLinkHref("vbscript:x").kind).toBe("empty");
+  });
+
+  /**
+   * ⭐ `data:image/png;base64,...` 也判 `empty`（虽然它是**安全**的，渲染时放行）。
+   *
+   * 理由不是安全，是**它没有对应文件可以 open**。
+   * ⇒ 所以 CSS 里 `img:not([src^="data:"])` 才给 `cursor: pointer` ——
+   *   光标是承诺，别对做不到的事做承诺。
+   */
+  it("data:image 判 empty（没有文件可开，虽然渲染是安全的）", () => {
+    expect(classifyLinkHref("data:image/png;base64,iVBORw0KGgo=").kind).toBe("empty");
+    // 渲染白名单里它是**放行**的（那是另一条判据）
+  });
+
+  it("空值一律 empty", () => {
+    expect(classifyLinkHref("").kind).toBe("empty");
+    expect(classifyLinkHref("   ").kind).toBe("empty");
+    expect(classifyLinkHref(null).kind).toBe("empty");
+    expect(classifyLinkHref(undefined).kind).toBe("empty");
+  });
+
+  // ───────────────────────── 边界 ─────────────────────────
+
+  it("前后空白会被 trim", () => {
+    expect(classifyLinkHref("  /Users/x/a.md  ").kind).toBe("path");
+    expect(classifyLinkHref("  /Users/x/a.md  ").target).toBe("/Users/x/a.md");
+  });
+
+  /** `?query` / `#frag` 不属于文件路径，要切掉（否则会当成文件名的一部分）。 */
+  it("路径里的 ? 和 # 要切掉", () => {
+    expect(classifyLinkHref("/Users/x/a.md?v=1").target).toBe("/Users/x/a.md");
+    expect(classifyLinkHref("/Users/x/a.md#L10").target).toBe("/Users/x/a.md");
+  });
+});
+
+/**
+ * ⭐ **图片路径要不要转 `asset://`**（2026-10-31，t1 真机实测出来的 bug）。
+ *
+ * # 这个判断守什么
+ *
+ * 症状：`![x](/Users/.../real-shot.png)` 显示「失效」，**但文件明明存在**。
+ *
+ * 根因：webview 不允许页面直接加载 `/Users/x/a.png` —— 它会被当成
+ * **http 相对路径**去请求（dev 下 = `localhost:1420/Users/x/a.png`）⇒ 404。
+ * 而「文件不存在」也是 404 ⇒ **两种原因表现一模一样**，t1 用它自己的对照实验
+ * （真图 vs 不存在的图）证明了这个不可区分。
+ *
+ * 解法：本地绝对路径过 `convertFileSrc()` ⇒ `asset://localhost/...`。
+ *
+ * ⚠️ 单测只能验「**该不该转**」这个判断 —— `convertFileSrc` 在快通道里是
+ * 恒等变换（原样返回），所以「转完之后能不能加载」只能真机验。
+ * 这正是「判据要放在能区分两种做法的地方」那条：这里能区分的是**判断对不对**，
+ * 不是**协议通不通**。
+ */
+describe("needsAssetScheme", () => {
+  it("本地绝对路径要转", () => {
+    expect(needsAssetScheme("/Users/x/a.png")).toBe(true);
+    expect(needsAssetScheme("/tmp/shot.png")).toBe(true);
+  });
+
+  it("Windows 盘符要转（别被当成 scheme）", () => {
+    expect(needsAssetScheme("C:\\Users\\x\\a.png")).toBe(true);
+    expect(needsAssetScheme("D:/x/a.png")).toBe(true);
+  });
+
+  it("data URL 不转（自带数据，已经是可加载的 URL）", () => {
+    expect(needsAssetScheme("data:image/png;base64,iVBORw0KGgo=")).toBe(false);
+  });
+
+  it("远程图不转（浏览器直接能加载）", () => {
+    expect(needsAssetScheme("https://x.com/a.png")).toBe(false);
+    expect(needsAssetScheme("http://x.com/a.png")).toBe(false);
+  });
+
+  /** ⚠️ 幂等：已经转过的别再转一遍（否则会套成 `asset://localhost/asset://…`）。 */
+  it("已经转过的 asset:// 不重复转", () => {
+    expect(needsAssetScheme("asset://localhost/Users/x/a.png")).toBe(false);
+  });
+
+  /**
+   * ⚠️ 相对路径**不转** —— 诚实取舍。
+   *
+   * 它在气泡里本来就不工作（按 legion 进程的 cwd 解析，不是 agent 的家），
+   * 转成 `asset://` 只会得到一个更莫名其妙的失败。保持原样，让「失效」语义一致。
+   */
+  it("相对路径不转（本来就不工作，别换个方式失败）", () => {
+    expect(needsAssetScheme("bench/a.png")).toBe(false);
+    expect(needsAssetScheme("./a.png")).toBe(false);
+  });
+
+  it("空值不转", () => {
+    expect(needsAssetScheme("")).toBe(false);
+  });
+});
+
+/**
+ * ⭐ **`asset://` → 本地路径的还原**（2026-10-31，我自己踩的回归）。
+ *
+ * # 这个文件守什么
+ *
+ * 为了让图片显示，`render-bubble` 把 `src` 转成了 `asset://localhost/%2FUsers%2F…`。
+ * 但点击链路里 `SAFE_SCHEMES` 只认 `http/https/mailto` ⇒ `asset` 判成 `empty`
+ * ⇒ **图片显示出来了，但点了没反应**。
+ *
+ * ⚠️ 这个回归特别隐蔽：看到图片显示出来就会以为"改对了"，
+ * 不会再去点一下。**所以这两件事必须各有一条测试**：
+ *
+ * | 环节 | 测试 |
+ * |---|---|
+ * | 转（让图能显示） | `needsAssetScheme` |
+ * | **还原（让图能点开）** | ⭐ `assetSrcToLocalPath` |
+ *
+ * 格式来自 Rust 源码 `webview/mod.rs::convert_file_src`：
+ * `format!("{origin}/{percent_encode(path)}")`，不是猜的。
+ */
+describe("assetSrcToLocalPath", () => {
+  it("macOS 形态能还原", () => {
+    const p = "/Users/mima0000/Documents/legion_home/workspace/t1/probe/real-shot.png";
+    const url = `asset://localhost/${encodeURIComponent(p)}`;
+    expect(assetSrcToLocalPath(url)).toBe(p);
+  });
+
+  it("Windows 形态能还原（http://asset.localhost）", () => {
+    const p = "C:\\Users\\x\\a.png";
+    const url = `http://asset.localhost/${encodeURIComponent(p)}`;
+    expect(assetSrcToLocalPath(url)).toBe(p);
+  });
+
+  it("中文和空格路径能还原", () => {
+    const p = "/Users/x/报告 2026.png";
+    const url = `asset://localhost/${encodeURIComponent(p)}`;
+    expect(assetSrcToLocalPath(url)).toBe(p);
+  });
+
+  /**
+   * ⭐ **还原之后必须能被 `classifyLinkHref` 认成 path**。
+   *
+   * 这条是**端到端的那一步**：光"能还原"不够，还原出来的东西
+   * 必须能进 open 链路。少了这条，还原函数再对也没用。
+   */
+  it("还原后 classify 认得出是本地路径", () => {
+    const p = "/Users/x/a.png";
+    const url = `asset://localhost/${encodeURIComponent(p)}`;
+    const t = classifyLinkHref(assetSrcToLocalPath(url));
+    expect(t.kind).toBe("path");
+    expect(t.target).toBe(p);
+  });
+
+  /**
+   * ⚠️ **不还原会被判成 empty** —— 这就是 bug 的原貌。
+   * 把这条钉住，防止将来有人"简化"掉还原步骤。
+   */
+  it("不还原的话会被判成 empty（bug 原貌）", () => {
+    const url = `asset://localhost/${encodeURIComponent("/Users/x/a.png")}`;
+    expect(classifyLinkHref(url).kind, "asset 不在 SAFE_SCHEMES 里").toBe("empty");
+  });
+
+  it("非 asset 协议原样返回（幂等）", () => {
+    expect(assetSrcToLocalPath("/Users/x/a.png")).toBe("/Users/x/a.png");
+    expect(assetSrcToLocalPath("https://x.com/a.png")).toBe("https://x.com/a.png");
+    expect(assetSrcToLocalPath("data:image/png;base64,x")).toBe("data:image/png;base64,x");
+    expect(assetSrcToLocalPath("")).toBe("");
+  });
+
+  it("畸形 asset URL 不抛异常（原样返回）", () => {
+    expect(() => assetSrcToLocalPath("asset://")).not.toThrow();
+    expect(() => assetSrcToLocalPath("asset://localhost/%ZZ")).not.toThrow();
+  });
+});

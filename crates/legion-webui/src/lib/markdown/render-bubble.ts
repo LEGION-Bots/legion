@@ -35,6 +35,10 @@
 
 import { marked, type Token, type Tokens } from "marked";
 import { isImagePath } from "$lib/editor/attachment";
+// ⚠️ 走 `$lib/ipc` 的 `assetUrl`，**不许**直接 import `@tauri-apps/api`
+//    （组件的硬约束：那样快通道就散架了）。这个文件本来就间接依赖它
+//    （`attachment.ts` 已用），不是新依赖。
+import { assetUrl } from "$lib/ipc";
 import hljs from "highlight.js/lib/core";
 
 /**
@@ -255,6 +259,43 @@ function normalizeFileEmbeds(md: string): string {
  */
 export const FILE_CARD_MARK = "data-file-card";
 
+/**
+ * 这个 `src` 要不要转成 `asset://`？（2026-10-31）
+ *
+ * ## 为什么需要判断，不能无脑转
+ *
+ * | 输入 | 要不要转 | 为什么 |
+ * |---|---|---|
+ * | `/Users/x/a.png` | ✅ | **本地绝对路径** —— webview 加载不了，必须走 asset 协议 |
+ * | `C:\x\a.png` | ✅ | Windows 盘符，同上 |
+ * | `data:image/png;base64,…` | ❌ | 自带数据，已经是可加载的 URL |
+ * | `https://x.com/a.png` | ❌ | 远程图，浏览器直接能加载 |
+ * | `asset://localhost/…` | ❌ | 已经转过了（**幂等**，别转两遍） |
+ * | `bench/a.png` | ❌ | **相对路径** —— 转了也没用（它本来就解析不到），保留原样 |
+ *
+ * ⚠️ 最后一条是诚实的取舍：相对路径在气泡里**本来就不工作**
+ * （它按 legion 进程的 cwd 解析，不是 agent 的家）。转成 `asset://` 只会得到
+ * 一个更莫名其妙的失败。保持原样，让「失效」的语义简单一致。
+ *
+ * ⚠️ **纯函数** —— 好测（真正调 `convertFileSrc` 的那步在快通道里是恒等变换，
+ * 所以单测只能验「该不该转」这个判断；转换本身靠真机验）。
+ */
+export function needsAssetScheme(src: string): boolean {
+  if (!src) return false;
+
+  // Windows 盘符先判（`C:` 会被下面的 scheme 正则匹配成 scheme）
+  if (/^[a-zA-Z]:[\\/]/.test(src)) return true;
+
+  // 任何带 scheme 的（http(s)/data/asset/file/blob…）都不动
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(src)) return false;
+
+  // POSIX 绝对路径
+  if (src.startsWith("/")) return true;
+
+  // 相对路径：保留原样（见上面最后一条）
+  return false;
+}
+
 let configured = false;
 /**
  * 「这次渲染要不要跑 hljs」—— 给 marked 的 `code` renderer 读。
@@ -334,7 +375,19 @@ function ensureMarked() {
         if (!href) return alt ? escapeHtml(alt) : "";
         if (isImagePath(href)) {
           // 真图片：正常渲染
-          return `<img src="${escapeAttr(href)}" alt="${escapeAttr(alt ?? "")}">`;
+          //
+          // ⚠️⚠️ **本地绝对路径必须过 `assetUrl()`**（2026-10-31，t1 真机实测出来的）。
+          //
+          // 直接把 `/Users/x/a.png` 塞进 `src` 的话，webview 会把它当
+          // **http 相对路径**去请求（dev 下 = `localhost:1420/Users/x/a.png`）⇒ 404
+          // ⇒ `attachImageFallback` 把它换成「失效」chip。
+          // **文件明明存在，显示却是失效** —— 跟「文件真的不存在」表现一模一样。
+          //
+          // `convertFileSrc` 会拼成 `asset://localhost/...`（Tauri 注册的特殊协议）。
+          // 前提：Cargo.toml 有 `protocol-asset` feature + config 里
+          // `assetProtocol.enable = true` + `scope` 覆盖 —— **三样缺一样都是静默 404**。
+          const src = needsAssetScheme(href) ? assetUrl(href) : href;
+          return `<img src="${escapeAttr(src)}" alt="${escapeAttr(alt ?? "")}">`;
         }
         // 非图片 ⇒ 卡片占位（内容留空，交给 attachFileCards 填）
         const name = alt || href.split(/[\\/]/).pop() || "—";
