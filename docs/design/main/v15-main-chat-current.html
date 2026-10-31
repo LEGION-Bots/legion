@@ -1,0 +1,1174 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>legion 主界面与聊天区 · v15（照实现重画 · 2026-11-01）</title>
+<style>
+/* ════════════════════════════════════════════════════════════════
+   v15 · 主界面与聊天区 —— **照实现重画**（对账稿）
+   ────────────────────────────────────────────────────────────────
+   性质：画的全是代码里已经有且正在跑的东西，**一条新功能都没加**。
+   来源：`npm run dev` 快通道（mock）· 视口 1598×919 · 2026-11-01
+   取值：所有数字来自快通道实测（getBoundingClientRect + 组件 CSS），
+        颜色来自 `crates/legion-webui/src/app.css`（单一事实源）。
+   ⚠️ 这一稿的价值在「能预演」：想改什么，改这里看效果再动 webui。
+   ════════════════════════════════════════════════════════════════ */
+
+/* ─────────────────────────────────────────────────────────────
+   A. 稿子自己的外壳（**不是界面的一部分**）
+   ───────────────────────────────────────────────────────────── */
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+body {
+  background: #101014;
+  color: #d8d8de;
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+  font-size: 14px;
+  line-height: 1.6;
+  padding-bottom: 80px;
+}
+
+.doc {
+  max-width: 1720px;
+  margin: 0 auto;
+  padding: 28px 32px 20px;
+  border-bottom: 1px solid #232329;
+}
+.doc-kicker {
+  font-size: 11px;
+  letter-spacing: 1.4px;
+  text-transform: uppercase;
+  color: #6b6b75;
+  margin-bottom: 8px;
+}
+.doc h1 {
+  font-size: 25px;
+  font-weight: 600;
+  letter-spacing: -0.3px;
+  color: #f0f0f4;
+  margin-bottom: 10px;
+}
+.doc-sub {
+  font-size: 13.5px;
+  color: #8f8f99;
+  max-width: 76ch;
+  line-height: 1.75;
+}
+.doc-sub b { color: #c9c9d2; font-weight: 500; }
+.doc-sub code, .notes code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  background: #1c1c23;
+  border: 1px solid #2a2a33;
+  border-radius: 4px;
+  padding: 1px 5px;
+  color: #b9b9c4;
+}
+
+/* 工具条：场景 / 主题 / 缩放 */
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 18px;
+}
+.tb-group {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid #26262e;
+  border-radius: 9px;
+  background: #17171d;
+}
+.tb-group > .tb-lab {
+  font-size: 11px;
+  color: #5f5f6b;
+  padding: 0 8px 0 6px;
+  letter-spacing: 0.4px;
+}
+.tb-btn {
+  font: inherit;
+  font-size: 12px;
+  padding: 5px 11px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #8f8f99;
+  cursor: pointer;
+  transition: background .12s, color .12s;
+  white-space: nowrap;
+}
+.tb-btn:hover { background: #23232b; color: #d8d8de; }
+.tb-btn.on { background: #f5a524; color: #1a1207; font-weight: 600; }
+.tb-note { font-size: 11.5px; color: #5f5f6b; margin-left: 4px; }
+
+/* 设备框缩放容器 */
+.framewrap {
+  position: relative;
+  margin: 22px auto 0;
+  max-width: 1720px;
+  padding: 0 32px;
+  overflow: hidden;
+}
+.frame-outer {
+  position: relative;
+  border-radius: 12px;
+  overflow: hidden;
+  box-shadow: 0 24px 60px rgba(0,0,0,.55), 0 0 0 1px #2a2a33;
+}
+.frame {
+  width: 1598px;
+  height: 919px;
+  transform-origin: top left;
+  /* 界面本体 —— 下面这些都跟 webui 一致 */
+  color-scheme: dark;
+  color: var(--text-1);
+  background: var(--app-bg);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* ─────────────────────────────────────────────────────────────
+   B. token —— **照 app.css 原样搬**（light-dark 一份表两套主题）
+   ───────────────────────────────────────────────────────────── */
+.frame {
+  --bg: light-dark(#e6e6ea, #08080a);
+  --sunken-2: light-dark(#ebebee, #0d0d11);
+  --sunken: light-dark(#f0f0f3, #101015);
+  --app-bg: light-dark(#f4f4f7, #0f0f13);
+  --pane: light-dark(#f9f9fb, #14141a);
+  --pane-2: light-dark(#ffffff, #1c1c23);
+  --hover: light-dark(#eef0f4, #23232b);
+
+  --border-soft: light-dark(#ededf0, #202027);
+  --border: light-dark(#e2e2e7, #232329);
+  --border-strong: light-dark(#d4d4da, #2a2a33);
+  --border-hi: light-dark(#b8b8c2, #3a3a45);
+
+  --text-1: light-dark(#16161c, #e6e6ec);
+  --text-2: light-dark(#4a4a55, #a5a5b1);
+  --text-3: light-dark(#6b6b75, #8f8f99);
+  --text-4: light-dark(#8a8a94, #6b6b75);
+  --text-5: light-dark(#a8a8b2, #4d4d57);
+
+  --accent: light-dark(#9c6400, #f5a524);
+  --accent-soft: light-dark(rgba(156,100,0,.12), rgba(245,165,36,.14));
+  --accent-hi: light-dark(rgba(156,100,0,.2), rgba(245,165,36,.18));
+  --accent-line: light-dark(rgba(156,100,0,.45), rgba(245,165,36,.45));
+  --accent-text: light-dark(#8a5a00, #f1dcb9);
+  --on-accent: light-dark(#ffffff, #1a1207);
+
+  --ok: light-dark(#1e7a44, #6fae86);
+  --danger: light-dark(#c0392b, #e06c75);
+
+  --shadow-card: light-dark(0 12px 32px rgba(0,0,0,.1), 0 18px 48px rgba(0,0,0,.45));
+  --card-hi: light-dark(rgba(255,255,255,.7), rgba(255,255,255,.045));
+  --tool-bg: light-dark(rgba(0,0,0,.05), rgba(0,0,0,.28));
+
+  /* 圆角 */
+  --r-pane: 12px;
+  --r-item: 10px;
+  --r-sm: 8px;
+  --r-bubble: 12px;
+
+  /* 字体 */
+  --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --lh-tight: 1.5;
+  --lh-body: 1.6;
+  --lh-loose: 1.75;
+
+  /* 尺寸 */
+  --w-sidebar: 236px;
+  --w-workbench: 620px;
+  --h-titlebar: 36px;
+  --h-chathead: 42px;
+  --h-composer: 88px;
+  --sz-avatar-sm: 26px;
+  --sz-round: 26px;
+
+  /* 时间线 */
+  --x-timeline-line: 4px;
+  --bw-timeline-line: 1px;
+  --sz-timeline-dot: 6px;
+  --bw-timeline-dot: 1px;
+  --top-timeline-dot: 6px;
+
+  /* 字号 */
+  --fs-base: 13px;
+  --fs-body: var(--fs-base);
+  --fs-title: calc(var(--fs-base) - .5px);
+  --fs-name: calc(var(--fs-base) - .5px);
+  --fs-meta: calc(var(--fs-base) - 2px);
+  --fs-label: calc(var(--fs-base) - 4px);
+
+  /* 间距阶梯 */
+  --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-5: 24px; --sp-6: 32px;
+  --gap-app: 8px;
+  --pad-app: 6px;
+  --gap-sess: 6px;
+  --pad-sess: 6px;
+  --sp-msgs: 16px;
+  --gap-msgs: 14px;
+}
+
+/* ─────────────────────────────────────────────────────────────
+   C. 骨架：titlebar / app-body / sidebar / stage
+   ───────────────────────────────────────────────────────────── */
+.titlebar {
+  height: var(--h-titlebar);
+  flex: 0 0 var(--h-titlebar);
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 0 14px 0 0;
+}
+.lights-slot { flex: 0 0 78px; height: 100%; }
+.app-title { font-size: var(--fs-title); color: var(--text-4); letter-spacing: .4px; }
+
+.app-body {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  gap: var(--gap-app);
+  padding: 0 var(--pad-app) var(--pad-app);
+}
+
+/* ── 侧栏（**无边框**，融进 app-bg —— v6 定稿的视觉语言）── */
+.sidebar {
+  width: var(--w-sidebar);
+  flex: 0 0 var(--w-sidebar);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.side-scroll { flex: 1 1 0; min-height: 0; padding: 6px 0; }
+.sec { display: flex; flex-direction: column; }
+
+.sec-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: var(--fs-meta);
+  color: var(--text-5);
+  padding: 10px 10px 6px;
+  letter-spacing: .6px;
+}
+.sec-add {
+  border: 0; background: transparent; color: var(--text-4);
+  cursor: pointer; font-size: 14px; line-height: 1; padding: 0 2px;
+  font-family: inherit;
+}
+.sec-add:hover { color: var(--accent); }
+
+.side-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  color: var(--text-2);
+  font-size: var(--fs-body);
+  font-family: inherit;
+  border-radius: var(--r-item);
+  text-align: left;
+}
+.side-item svg { width: 16px; height: 16px; flex: 0 0 16px; opacity: .85; }
+.side-item:hover { background: var(--hover); color: var(--text-1); }
+.side-item.active { background: var(--hover); color: var(--text-1); }
+
+/* ⚠️ 照实现画：中文条目 33.3px、英文（MCP/Skills）30.2px —— 见稿底「不符点 1」 */
+
+/* 伙伴行 */
+.agent {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: var(--pad-sess);
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  border-radius: var(--r-item);
+  text-align: left;
+  font-family: inherit;
+  color: inherit;
+}
+.agent:hover { background: var(--hover); }
+.agent.active { background: var(--pane-2); }
+.agent .av {
+  width: 30px; height: 30px; flex: 0 0 30px; border-radius: 9px;
+  display: grid; place-items: center;
+  font-size: var(--fs-name); font-weight: 600;
+  background: var(--accent-soft); color: var(--accent);
+}
+.agent .meta { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; }
+.agent .nm { font-size: var(--fs-name); color: var(--text-1); }
+.agent .pv {
+  font-size: var(--fs-meta); color: var(--text-4);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+/* ⭐ 招牌 = 这个 agent **pin** 的工作台（不是"开了几个 tab"） */
+.wbs { display: flex; gap: 3px; flex: 0 0 auto; }
+.wbs i {
+  width: 17px; height: 17px; border-radius: 5px;
+  display: grid; place-items: center;
+  font-size: var(--fs-label); font-style: normal;
+  background: var(--sunken); color: var(--text-3);
+  border: 1px solid var(--border);
+}
+.wbs i.on { background: var(--accent-soft); color: var(--accent); border-color: var(--accent-line); }
+.wbs i.none { border-style: dashed; color: var(--text-5); }
+
+/* 底部：账户 / 设置 / 开发面板 */
+.side-foot {
+  flex: 0 0 auto;
+  padding: 6px 0 2px;
+  border-top: 1px solid var(--border-soft);
+}
+.acct {
+  width: 100%;
+  display: flex; align-items: center; gap: 8px;
+  padding: 6px 9px;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+}
+.acct:hover { background: var(--hover); border-color: var(--border); }
+.acct .ai { width: 16px; height: 16px; flex: 0 0 16px; display: grid; place-items: center; color: var(--text-3); }
+.acct .ai svg { width: 15px; height: 15px; display: block; }
+.acct .anm {
+  flex: 1 1 0; min-width: 0; font-size: var(--fs-body); color: var(--text-1);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.acct .pts {
+  flex: 0 0 auto; font-size: var(--fs-meta);
+  font-variant-numeric: tabular-nums; color: var(--text-4);
+}
+
+/* ── stage：**一张浮起的 card**（v6 视觉语言：左栏平 / 右侧浮）── */
+.stage {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  background: var(--pane);
+  border-radius: var(--r-pane);
+  box-shadow: var(--shadow-card), 0 0 0 1px var(--border), 0 1px 0 var(--card-hi) inset;
+  overflow: hidden;
+}
+
+/* ─────────────────────────────────────────────────────────────
+   D. 聊天栏
+   ───────────────────────────────────────────────────────────── */
+.chat {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  position: relative;
+}
+.chat-head {
+  height: var(--h-chathead);
+  flex: 0 0 var(--h-chathead);
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 0 8px 0 12px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.av-sm {
+  width: var(--sz-avatar-sm); height: var(--sz-avatar-sm);
+  flex: 0 0 var(--sz-avatar-sm);
+  border-radius: 8px;
+  background: var(--accent-hi); color: var(--accent);
+  display: grid; place-items: center;
+  font-size: var(--fs-name);
+}
+.chat-title { font-size: var(--fs-name); color: var(--text-1); font-weight: 500; }
+.chat-sub { font-size: var(--fs-meta); color: var(--text-5); }
+.head-spacer { flex: 1 1 0; }
+
+.ch-btn {
+  width: 28px; height: 28px;
+  border: 0; background: transparent; cursor: pointer;
+  border-radius: var(--r-sm); color: var(--text-3);
+  display: grid; place-items: center;
+}
+.ch-btn svg { width: 16px; height: 16px; }
+.ch-btn:hover { background: var(--hover); color: var(--text-1); }
+.ch-btn.panel.on { color: var(--accent); background: var(--accent-soft); }
+
+.msgs-wrap { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; position: relative; }
+.msgs {
+  flex: 1 1 0;
+  min-height: 0;
+  padding: var(--sp-msgs);
+  display: flex;
+  flex-direction: column;
+}
+
+/* 日期分割线 */
+.daysep { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-3) 0 var(--sp-2); }
+.daysep::before, .daysep::after {
+  content: ""; flex: 1 1 0; height: 1px; background: var(--border-soft);
+}
+.daysep span {
+  font-size: var(--fs-label); color: var(--text-5);
+  letter-spacing: .3px; white-space: nowrap;
+}
+
+/* 消息行 */
+.row-outer { padding-bottom: 16px; }
+.row { display: flex; gap: 8px; align-items: flex-start; width: 100%; }
+.row[data-kind="user"] { flex-direction: row-reverse; }
+.row .av-msg {
+  flex: 0 0 var(--sz-avatar-sm);
+  width: var(--sz-avatar-sm); height: var(--sz-avatar-sm);
+  border-radius: 8px;
+  display: grid; place-items: center;
+  font-size: var(--fs-meta);
+  background: var(--hover); color: var(--text-2);
+  user-select: none;
+  margin-top: calc(var(--lh-body) * var(--fs-body) / 2 - var(--sz-avatar-sm) / 2);
+}
+.row[data-kind="user"] .av-msg {
+  background: var(--accent-hi); color: var(--accent);
+  margin-top: calc(var(--lh-body) * var(--fs-body) / 2 - var(--sz-avatar-sm) / 2 + 8px);
+}
+.row .col { flex: 1 1 0; min-width: 0; }
+.row[data-kind="user"] .col { display: flex; justify-content: flex-end; }
+
+.bubble {
+  max-width: 76%;
+  padding: 8px 12px;
+  border-radius: var(--r-bubble);
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  overflow-wrap: anywhere;
+}
+.bubble.user {
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-line);
+  border-top-right-radius: 5px;
+  color: var(--accent-text);
+}
+
+/* ── agent：timeline（turn → iter）── */
+.turn { display: flex; flex-direction: column; }
+.iter { position: relative; padding-left: 18px; padding-bottom: var(--sp-3); }
+.iter:last-child { padding-bottom: 0; }
+.iter::before {
+  content: ""; position: absolute;
+  left: calc(var(--x-timeline-line) - var(--bw-timeline-line) / 2);
+  top: 0; bottom: 0;
+  width: var(--bw-timeline-line);
+  background: var(--border-hi);
+}
+.iter:first-child::before { top: var(--top-timeline-dot); }
+.iter:last-child::before {
+  top: 0; bottom: auto;
+  height: calc(var(--top-timeline-dot) + var(--sz-timeline-dot));
+}
+.iter:first-child:last-child::before { display: none; }
+.iter::after {
+  content: ""; position: absolute;
+  left: calc(var(--x-timeline-line) - var(--sz-timeline-dot) / 2);
+  top: var(--top-timeline-dot);
+  box-sizing: border-box;
+  width: var(--sz-timeline-dot); height: var(--sz-timeline-dot);
+  border-radius: 50%;
+  background: var(--pane);
+  border: var(--bw-timeline-dot) solid var(--border-hi);
+}
+.iter.is-active::after {
+  border-color: var(--accent); background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.parts { display: flex; flex-direction: column; gap: var(--sp-2); }
+
+/* 思维链（虚线框，默认折叠） */
+.thinking {
+  padding: var(--sp-1) var(--sp-2);
+  border-radius: var(--r-sm);
+  border: 1px dashed var(--border-soft);
+  background: transparent;
+  font-size: var(--fs-meta);
+  line-height: var(--lh-tight);
+}
+.thinking-head { cursor: pointer; color: var(--text-3); user-select: none; list-style: none; }
+.thinking-head::before {
+  content: "▸"; display: inline-block; margin-right: var(--sp-1);
+  transition: transform .12s;
+}
+.thinking[open] > .thinking-head::before { transform: rotate(90deg); }
+
+/* 工具块（橙色虚线，参数/结果分区） */
+.tool {
+  border: 1px dashed var(--accent-line);
+  border-radius: var(--r-sm);
+  background: var(--accent-soft);
+  overflow: hidden;
+  font-size: var(--fs-meta);
+}
+.tool-head {
+  display: flex; align-items: center; gap: 6px;
+  padding: 4px 9px; cursor: pointer; list-style: none; user-select: none;
+  color: var(--accent);
+}
+.tool-head::-webkit-details-marker { display: none; }
+.tool-arrow { font-size: var(--fs-label); color: var(--accent); opacity: .7; flex-shrink: 0; }
+.tool[open] .tool-arrow { transform: rotate(90deg); }
+.tool-name { color: var(--text-2); font-family: var(--font-mono); font-size: var(--fs-meta); flex-shrink: 0; }
+.tool-args-hint {
+  font-family: var(--font-mono); font-size: var(--fs-label); color: var(--text-5);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 40%;
+}
+.tool-elapsed {
+  margin-left: auto; color: var(--text-4);
+  font-family: var(--font-mono); font-size: var(--fs-label);
+  font-variant-numeric: tabular-nums; flex-shrink: 0;
+}
+.tool-state { font-size: var(--fs-label); flex-shrink: 0; }
+.tool-state.ok { color: var(--ok); }
+.tool-state.running { color: var(--accent); }
+.tool-body {
+  border-top: 1px dashed var(--border-soft);
+  padding: var(--sp-2) var(--sp-3);
+  display: flex; flex-direction: column; gap: var(--sp-2);
+}
+.tool-section-label {
+  font-size: var(--fs-label); color: var(--text-5);
+  text-transform: uppercase; letter-spacing: .04em; margin-bottom: var(--sp-1);
+}
+.tool-code {
+  margin: 0; background: var(--tool-bg); border-radius: 3px;
+  padding: var(--sp-1) var(--sp-2);
+  font-family: var(--font-mono); font-size: var(--fs-label); line-height: var(--lh-tight);
+  color: var(--text-3); white-space: pre-wrap; word-break: break-word;
+  max-height: 120px; overflow: auto;
+}
+
+/* 正文 */
+.md-body { white-space: normal; min-width: 0; word-break: break-word; line-height: var(--lh-body); }
+.md-body p { margin: 0; }
+.md-body p + p { margin-top: 6px; }
+.md-body code {
+  font-family: var(--font-mono); font-size: calc(var(--fs-body) - 1px);
+  background: var(--sunken); padding: 1px 4px; border-radius: 4px;
+  border: 1px solid var(--border-soft);
+}
+
+/* turn 总耗时（**无门槛**：有数据就显示） */
+.turn-total {
+  margin-top: var(--sp-2); padding-left: 18px;
+  font-size: var(--fs-meta); color: var(--text-4);
+  font-variant-numeric: tabular-nums;
+}
+.turn-total::before { content: "· "; }
+
+/* ── 输入区 ── */
+.composer {
+  position: relative;
+  flex: 0 0 auto;
+  padding: 10px 12px 12px;
+  border-top: 1px solid var(--border-soft);
+}
+.lg-md { display: flex; flex-direction: column; width: 100%; min-width: 0; min-height: 0; }
+.lg-md-content {
+  min-width: 0; min-height: calc(var(--h-composer) - 48px); max-height: 260px;
+  overflow-y: auto; overscroll-behavior: contain;
+}
+.lg-md .editor {
+  outline: none; line-height: 1.84; word-break: break-word;
+  font-size: var(--fs-body); color: var(--text-1);
+  white-space: pre-wrap;
+}
+.lg-md .editor p { margin: 0; }
+.lg-md .ph { color: var(--text-5); }
+.lg-md-tools { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; margin-top: 6px; }
+.lg-sp { flex: 1 1 0; }
+.lg-round {
+  width: var(--sz-round); height: var(--sz-round);
+  flex: 0 0 auto; border-radius: 50%;
+  border: 1px solid var(--border);
+  background: var(--sunken); color: var(--text-3);
+  font-size: var(--fs-body); line-height: 1;
+  display: grid; place-items: center; cursor: pointer;
+}
+.lg-send { background: var(--accent-soft); border-color: var(--accent-line); color: var(--accent); }
+.lg-round:disabled { opacity: .55; cursor: default; }
+
+/* ─────────────────────────────────────────────────────────────
+   E. 工作台栏（620px 固定）
+   ───────────────────────────────────────────────────────────── */
+.wb {
+  flex: 0 0 var(--w-workbench);
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--border-soft);
+  background: var(--pane);
+  overflow: hidden;
+}
+.wb-tabs {
+  height: var(--h-chathead); flex: 0 0 var(--h-chathead);
+  display: flex; align-items: center; gap: 4px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.wb-body { flex: 1 1 0; min-height: 0; position: relative; }
+
+.blank {
+  height: 100%;
+  display: flex; flex-direction: column;
+  align-items: center; justify-content: center;
+  gap: 6px; padding: 24px;
+}
+.bl-ring {
+  width: 46px; height: 46px; border-radius: 14px;
+  display: grid; place-items: center; margin-bottom: 6px;
+  border: 1px dashed var(--border-hi); color: var(--text-4);
+}
+.bl-ring svg { width: 22px; height: 22px; }
+.bl-title { font-size: var(--fs-body); color: var(--text-2); }
+.bl-desc {
+  font-size: var(--fs-meta); color: var(--text-5);
+  text-align: center; line-height: var(--lh-loose); max-width: 420px;
+}
+.bl-desc b { color: var(--text-3); }
+.bl-grid {
+  display: grid; grid-template-columns: repeat(3, 1fr);
+  gap: 8px; width: 100%; max-width: 460px; margin-top: 16px;
+}
+.bl-card {
+  display: flex; flex-direction: column; align-items: center; gap: 6px;
+  padding: 14px 8px; border-radius: var(--r-item);
+  cursor: pointer; font-family: inherit;
+  background: var(--pane-2); border: 1px solid var(--border-soft);
+}
+.bl-card:hover { border-color: var(--accent-line); }
+.bl-ico {
+  width: 32px; height: 32px; border-radius: 9px;
+  display: grid; place-items: center;
+  font-size: var(--fs-name); font-weight: 600;
+  background: var(--accent-soft); color: var(--accent);
+}
+.bl-nm { font-size: var(--fs-meta); color: var(--text-2); }
+.bl-sub { font-size: var(--fs-label); color: var(--text-5); }
+
+/* ─────────────────────────────────────────────────────────────
+   F. 无 agent（profiles 空 / 扫失败）—— **不编假 agent**
+   ───────────────────────────────────────────────────────────── */
+.no-agent {
+  flex: 1 1 0;
+  display: none;
+  flex-direction: column;
+  align-items: center; justify-content: center;
+  gap: 8px; padding: 32px; text-align: center;
+  color: var(--text-5);
+}
+.no-agent .na-title { font-size: var(--fs-body); color: var(--text-4); }
+.no-agent .na-hint { font-size: var(--fs-meta); line-height: 1.6; max-width: 42ch; }
+.no-agent code {
+  font-family: var(--font-mono); font-size: var(--fs-meta); opacity: .85;
+}
+
+/* ─────────────────────────────────────────────────────────────
+   G. 场景切换（body[data-scene]）
+   ───────────────────────────────────────────────────────────── */
+/* A 默认（暗·有工作台）—— 什么也不用写 */
+/* B 收起工作台：WorkbenchPane **不渲染**，聊天区自然撑满 */
+body[data-scene="B"] .wb { display: none; }
+/* C 浅色 */
+body[data-scene="C"] .frame { color-scheme: light; }
+/* D 无 agent */
+body[data-scene="D"] .chat,
+body[data-scene="D"] .wb { display: none; }
+body[data-scene="D"] .no-agent { display: flex; }
+
+/* ─────────────────────────────────────────────────────────────
+   H. 稿底的说明区（不是界面）
+   ───────────────────────────────────────────────────────────── */
+.notes { max-width: 1720px; margin: 0 auto; padding: 44px 32px 0; }
+.notes h2 {
+  font-size: 16px; font-weight: 600; color: #e8e8ee;
+  margin: 38px 0 14px; padding-top: 26px; border-top: 1px solid #232329;
+  letter-spacing: -.1px;
+}
+.notes h2:first-child { border-top: 0; padding-top: 0; margin-top: 0; }
+.notes p { font-size: 13px; color: #8f8f99; line-height: 1.8; max-width: 92ch; margin-bottom: 12px; }
+.notes p b { color: #c9c9d2; font-weight: 500; }
+.notes ol, .notes ul { margin: 0 0 14px 20px; }
+.notes li { font-size: 13px; color: #8f8f99; line-height: 1.8; margin-bottom: 8px; max-width: 90ch; }
+.notes li b { color: #c9c9d2; font-weight: 500; }
+.notes table { border-collapse: collapse; width: 100%; max-width: 1240px; margin: 6px 0 18px; }
+.notes th, .notes td {
+  border: 1px solid #26262e; padding: 7px 11px;
+  text-align: left; font-size: 12.5px; color: #9a9aa4;
+  vertical-align: top;
+}
+.notes th { background: #17171d; color: #b9b9c4; font-weight: 500; }
+.notes td b { color: #d8d8de; font-weight: 500; }
+.notes td code { font-size: 11.5px; }
+.warn { color: #e0a95c; }
+.bad { color: #e06c75; }
+.good { color: #6fae86; }
+</style>
+</head>
+<body data-scene="A">
+
+<header class="doc">
+  <div class="doc-kicker">docs/design/main · v15 · 2026-11-01</div>
+  <h1>主界面与聊天区 —— 照实现重画</h1>
+  <p class="doc-sub">
+    这是一份<b>对账稿</b>，不是改版稿。画的全是代码里<b>已经有、正在跑</b>的东西，<b>一条新功能都没加</b>。
+    <br><br>
+    为什么要出：<code>main/</code> 族最新一版是 <b>v6</b>（2026-10-16，说「左栏无边框 + 右侧一张 card + 工作台栏 620」）。
+    那之后 16 天界面长出很多东西 —— <b>消息时间线</b>（turn → iter）、<b>思维链折叠</b>、<b>工具块</b>、
+    <b>turn 总耗时</b>、<b>日期分割线</b>、<b>虚拟列表</b>、<b>伙伴列表的 pin 徽标</b>、<b>账户条目</b>、<b>开发面板</b>。
+    v6 已经不能拿来做预演了。
+    <br><br>
+    取值全部来自快通道实测：<code>npm run dev</code>（mock 数据）· 视口 <b>1598×919</b> ·
+    <code>getBoundingClientRect()</code> + 组件 CSS 原文 · 颜色来自 <code>src/app.css</code>（单一事实源）。
+  </p>
+
+  <div class="toolbar">
+    <div class="tb-group">
+      <span class="tb-lab">场景</span>
+      <button class="tb-btn on" data-set-scene="A">A · 默认（暗）</button>
+      <button class="tb-btn" data-set-scene="B">B · 收起工作台</button>
+      <button class="tb-btn" data-set-scene="C">C · 浅色</button>
+      <button class="tb-btn" data-set-scene="D">D · 无 agent</button>
+    </div>
+    <span class="tb-note">设备框 1598×919 · 自动缩放</span>
+  </div>
+</header>
+
+<div class="framewrap" id="framewrap">
+  <div class="frame-outer">
+    <div class="frame" id="frame">
+
+      <!-- ── 标题栏（36px，macOS 交通灯那条；交通灯由窗口管，稿里留空槽）── -->
+      <div class="titlebar">
+        <div class="lights-slot"></div>
+        <div class="app-title">legion</div>
+      </div>
+
+      <div class="app-body">
+
+        <!-- ═══════════ 左栏：系统 / 伙伴 / 账户·设置 ═══════════ -->
+        <aside class="sidebar">
+          <div class="side-scroll">
+
+            <!-- ① 系统功能入口（**平台界面**，不是工作台）-->
+            <div class="sec">
+              <div class="sec-label">系统</div>
+
+              <button class="side-item">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m3 17 2 2 4-4"/><path d="m3 7 2 2 4-4"/><path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/></svg>
+                <span>我的待办</span>
+              </button>
+
+              <button class="side-item">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M16 2v4"/><path d="M8 2v4"/><path d="M3 10h18"/></svg>
+                <span>我的日程</span>
+              </button>
+
+              <button class="side-item">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/></svg>
+                <span>资料库</span>
+              </button>
+
+              <button class="side-item">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg>
+                <span>定时任务</span>
+              </button>
+
+              <!-- ⚠️ 下面两项照实现画：**行高比上面 4 项矮 3px**（中英文行高度量差）—— 见「不符点 1」 -->
+              <button class="side-item">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>
+                <span>MCP</span>
+              </button>
+
+              <button class="side-item">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>
+                <span>Skills</span>
+              </button>
+            </div>
+
+            <!-- ② 伙伴（真扫 profiles 目录）-->
+            <div class="sec">
+              <div class="sec-label">
+                伙伴
+                <button class="sec-add" title="新建伙伴">＋</button>
+              </div>
+
+              <button class="agent active">
+                <span class="av">阿</span>
+                <span class="meta">
+                  <span class="nm">阿呆</span>
+                </span>
+                <span class="wbs"><i class="none" title="没有工作台">—</i></span>
+              </button>
+
+              <button class="agent">
+                <span class="av">er</span>
+                <span class="meta">
+                  <span class="nm">er</span>
+                </span>
+                <span class="wbs"><i class="none" title="没有工作台">—</i></span>
+              </button>
+            </div>
+          </div>
+
+          <!-- ③ 底：账户 / 设置 / 开发面板 -->
+          <div class="side-foot">
+            <button class="acct">
+              <span class="ai">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+              </span>
+              <span class="anm">煊</span>
+              <span class="pts">12,480</span>
+            </button>
+
+            <button class="side-item">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
+              <span>设置</span>
+            </button>
+
+            <!-- ⚠️ 开发面板**只在 dev 构建里渲染**（生产包里连按钮都没有，不是灰掉）-->
+            <button class="side-item">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+              <span>开发面板</span>
+            </button>
+          </div>
+        </aside>
+
+        <!-- ═══════════ 右侧：一张浮起的 card，内部两栏 ═══════════ -->
+        <div class="stage">
+
+          <!-- 没有 agent 时**不渲染聊天区**（编假 agent 让界面"看起来完整"是最坏的选择）-->
+          <div class="no-agent">
+            <p class="na-title">还没有伙伴</p>
+            <p class="na-hint">
+              点左栏「伙伴」右上角的 ＋ 创建一个。
+              <br>
+              <code>~/.legion/profiles</code>
+            </p>
+          </div>
+
+          <!-- 聊天栏 -->
+          <main class="chat">
+            <div class="chat-head">
+              <span class="av-sm">阿</span>
+              <span class="chat-title">阿呆</span>
+              <span class="head-spacer"></span>
+
+              <button class="ch-btn" title="更多">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg>
+              </button>
+
+              <button class="ch-btn panel on" title="收起工作台栏">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></svg>
+              </button>
+            </div>
+
+            <div class="msgs-wrap">
+              <div class="msgs">
+
+                <div class="daysep"><span>2026年10月26日</span></div>
+
+                <!-- 用户 -->
+                <div class="row-outer">
+                  <div class="row" data-kind="user">
+                    <span class="av-msg">我</span>
+                    <div class="col">
+                      <div class="bubble user">
+                        <div class="md-body"><p>legion 的三栏骨架搭好了吗？</p></div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- agent：两个 iter（**按 iter 分段**，不是把一个 turn 摊平）-->
+                <div class="row-outer">
+                  <div class="row" data-kind="assistant">
+                    <span class="av-msg">阿</span>
+                    <div class="col">
+                      <div class="turn">
+
+                        <div class="iter">
+                          <div class="parts">
+                            <div class="md-body">
+                              <p>搭好了，四栏：图标栏 / 会话列表 / 会话主区 / 右栏工作台。</p>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div class="iter">
+                          <div class="parts">
+                            <div class="md-body">
+                              <p>顺手验证了一下工作台的 iframe 隔离：</p>
+                            </div>
+
+                            <details class="tool">
+                              <summary class="tool-head">
+                                <span class="tool-arrow">▶</span>
+                                <span class="tool-name">inspect_iframe</span>
+                                <span class="tool-args-hint">{"selector":"iframe"}</span>
+                                <span class="tool-state ok">✓</span>
+                              </summary>
+                              <div class="tool-body">
+                                <div>
+                                  <div class="tool-section-label">参数</div>
+                                  <pre class="tool-code">{"selector":"iframe"}</pre>
+                                </div>
+                                <div>
+                                  <div class="tool-section-label">结果</div>
+                                  <pre class="tool-code">sandbox="allow-forms allow-popups … allow-scripts"</pre>
+                                </div>
+                              </div>
+                            </details>
+                          </div>
+                        </div>
+
+                      </div>
+                      <div class="turn-total">总耗时 2分34秒</div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="daysep"><span>2026年10月27日</span></div>
+
+                <div class="row-outer">
+                  <div class="row" data-kind="user">
+                    <span class="av-msg">我</span>
+                    <div class="col">
+                      <div class="bubble user">
+                        <div class="md-body"><p>搞定了，我们今天收工。</p></div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="row-outer">
+                  <div class="row" data-kind="assistant">
+                    <span class="av-msg">阿</span>
+                    <div class="col">
+                      <div class="turn">
+                        <div class="iter is-active">
+                          <div class="parts">
+                            <div class="md-body"><p>收工，晚安 煊</p></div>
+                          </div>
+                        </div>
+                      </div>
+                      <div class="turn-total">总耗时 820ms</div>
+                    </div>
+                  </div>
+                </div>
+
+              </div>
+            </div>
+
+            <!-- 输入区 -->
+            <div class="composer">
+              <div class="lg-md">
+                <div class="lg-md-content">
+                  <div class="editor"><p class="ph">说点什么…</p></div>
+                </div>
+                <div class="lg-md-tools">
+                  <button class="lg-round" title="添加文件">＋</button>
+                  <span class="lg-sp"></span>
+                  <button class="lg-round lg-send" title="提交" disabled>↑</button>
+                </div>
+              </div>
+            </div>
+          </main>
+
+          <!-- 工作台栏 -->
+          <section class="wb">
+            <div class="wb-tabs"></div>
+            <div class="wb-body">
+              <div class="blank">
+                <div class="bl-ring">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/></svg>
+                </div>
+                <div class="bl-title">打开一个工作台</div>
+                <div class="bl-desc">
+                  工作台是这个会话的「店」——<b>打开它，它就注册给这个会话</b>，agent 下一轮就有这些工具。<br>
+                  <b>关掉 = 卸载</b>（历史留着）。就像 mcp manager 里的 enable / disable。
+                </div>
+                <div class="bl-grid">
+                  <button class="bl-card"><span class="bl-ico">自</span><span class="bl-nm">自媒体工作台</span><span class="bl-sub">media-workbench</span></button>
+                  <button class="bl-card"><span class="bl-ico">网</span><span class="bl-nm">网页设计工作台</span><span class="bl-sub">webdesign-workbench</span></button>
+                  <button class="bl-card"><span class="bl-ico">股</span><span class="bl-nm">股票工作台</span><span class="bl-sub">stock-workbench</span></button>
+                  <button class="bl-card"><span class="bl-ico">时</span><span class="bl-nm">时间工作台</span><span class="bl-sub">官方 quickstart get-time</span></button>
+                </div>
+              </div>
+            </div>
+          </section>
+
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<section class="notes">
+
+  <h2>0. 这一稿画了什么 / 没画什么</h2>
+
+  <table>
+    <tr><th style="width:180px">画了</th><td>
+      主界面骨架（标题栏 / 左栏 / stage 卡片 / 聊天栏 / 工作台栏）·
+      聊天区的全部视觉语言（日期分割线 / 用户气泡 / agent 的 turn→iter 时间线 / 思维链虚线框 / 工具块 / turn 总耗时 / 输入区）
+    </td></tr>
+    <tr><th>没画（各有专稿）</th><td>
+      设置面板 → <code>main/v7</code> + <code>v8</code> ·
+      平台模块外壳 → <code>main/v9</code> ·
+      我的待办 → <code>main/v11~v13</code> ·
+      消息时间线细部 → <code>feature/timeline/v2·v3</code> ·
+      滚动行为 → <code>feature/chat-scroll/v1</code> ·
+      记录查询 → <code>feature/audit/v5</code> ·
+      创建伙伴 → <code>feature/agent-manager/v2</code>
+    </td></tr>
+    <tr><th>没画是因为<b>代码里还没有</b></th><td>
+      工具块的<b>运行中态</b>（<code>.tool-state.running</code> 样式在，但 mock 没数据）·
+      STOP 按钮的<b>实况位置</b>（<code>feature/timeline/v3-stop-button</code> 已定稿，落没落 webui 没验）·
+      工作台<b>有 tab</b> 时的样子（mock 的 <code>openTabs</code> 是空数组）
+      <br>⇒ <span class="warn">这几处本稿不画，别当成「不存在」</span>
+    </td></tr>
+  </table>
+
+  <h2>1. 尺寸实测（1598×919 视口）</h2>
+
+  <p>下面每个数字都是快通道里 <code>getBoundingClientRect()</code> 当场量的，不是估的。想改密度，改 <code>src/app.css</code> 的 token 块，别改组件。</p>
+
+  <table>
+    <tr><th style="width:210px">元素</th><th style="width:130px">实测值</th><th>来源 / 说明</th></tr>
+    <tr><td>窗口</td><td><b>1598 × 919</b></td><td>Edge 窗口 1620×1010 减边框</td></tr>
+    <tr><td>标题栏 <code>.titlebar</code></td><td><b>1598 × 36</b></td><td><code>--h-titlebar</code>；左侧留 78px 空槽给 macOS 交通灯</td></tr>
+    <tr><td>左栏 <code>.sidebar</code></td><td><b>236</b> 宽</td><td><code>--w-sidebar</code>；<b>无背景无边框</b>（直接是 <code>--app-bg</code>）</td></tr>
+    <tr><td>stage 卡片</td><td><b>1342 × 877</b>，圆角 <b>12</b></td><td>x=250（236 + 8 gap + 6 pad），<code>--r-pane</code></td></tr>
+    <tr><td>聊天栏</td><td><b>722</b>（flex:1）</td><td>1342 − 620 = 722</td></tr>
+    <tr><td>工作台栏</td><td><b>620</b> 固定</td><td><code>--w-workbench</code>（v6 定稿值，10-16 至今没动）</td></tr>
+    <tr><td>聊天头 <code>.chat-head</code></td><td><b>722 × 42</b></td><td><code>--h-chathead</code>；跟工作台 tab 栏同高 ⇒ 两栏看得出属于同一张 card</td></tr>
+    <tr><td>消息区 <code>.msgs</code></td><td>padding <b>16</b></td><td><code>--sp-msgs</code></td></tr>
+    <tr><td>消息行间距</td><td><b>16</b>（padding-bottom）</td><td><code>.row</code> 外层；不是 gap</td></tr>
+    <tr><td>用户气泡</td><td>padding <b>8 / 12</b>，圆角 <b>12，右上 5</b></td><td><code>--r-bubble</code>；右上角收小 = 说话方向；<code>max-width: 76%</code></td></tr>
+    <tr><td>消息头像</td><td><b>26 × 26</b>，圆角 8</td><td><code>--sz-avatar-sm</code>；<code>margin-top</code> 按行高算，跟首行文字对齐</td></tr>
+    <tr><td>iter 缩进 / 间距</td><td>padding-left <b>18</b>，padding-bottom <b>12</b></td><td>18 = 竖线让出的位置</td></tr>
+    <tr><td>时间线竖线</td><td>left <b>4</b>，宽 <b>1</b></td><td><code>--x-timeline-line</code> / <code>--bw-timeline-line</code></td></tr>
+    <tr><td>时间线圆点</td><td>直径 <b>6</b>，边框 <b>1</b>，距顶 <b>6</b></td><td>10-26 从 8px/1.5px 收下来的（煊：圆圈小一点）</td></tr>
+    <tr><td>日期分割线</td><td>padding <b>12 / 0 / 8</b>，字号 <b>9</b></td><td><code>--fs-label</code>；左右各一条 1px <code>--border-soft</code></td></tr>
+    <tr><td>思维链框</td><td>padding 4/8，圆角 8，<b>虚线</b> <code>--border-soft</code>，字号 11</td><td>默认 folded（<code>▸</code>）；展开正文 240px 上限 + 斜体</td></tr>
+    <tr><td>工具块</td><td>padding 4/9，圆角 8，<b>虚线</b> <code>--accent-line</code>，底 <code>--accent-soft</code></td><td>橙色 = 「这是它做的事」，跟正文区分</td></tr>
+    <tr><td>turn 总耗时</td><td>padding-left 18，字号 11，<code>· </code> 前缀</td><td><b>没有门槛</b>（v3 拍板：有数据就显示，「画蛇添足」门槛已删）</td></tr>
+    <tr><td>输入区 <code>.composer</code></td><td>padding <b>10 / 12 / 12</b>；内容区 min-height <b>40</b>、max <b>260</b></td><td><code>--h-composer: 88</code> − 48</td></tr>
+    <tr><td>圆按钮</td><td><b>26 × 26</b>，圆形</td><td><code>--sz-round</code>；发送键常驻，禁用态 55% 透明</td></tr>
+    <tr><td>左栏条目 <code>.side-item</code></td><td><b>236 × 33.3</b>（中文）/ <b>30.2</b>（MCP、Skills）</td><td><span class="bad">⚠️ 高度不等 —— 见下方「不符点 1」</span></td></tr>
+    <tr><td>伙伴行 <code>.agent</code></td><td><b>236 × 42</b>，头像 <b>30 × 30</b> 圆角 9</td><td>右边 <code>.wbs</code> 17×17 = pin 的工作台徽标</td></tr>
+    <tr><td>工作台空态卡片</td><td>3 列 grid，gap 8，max-width <b>460</b>；卡片 padding 14/8</td><td>4 张卡时第 4 张落在第二行第一列（左对齐，grid 不居中）</td></tr>
+  </table>
+
+  <h2>2. 跟 v6 的差（这 16 天界面长了什么）</h2>
+
+  <table>
+    <tr><th style="width:190px">v6（10-16）说的</th><th style="width:190px">现在</th><th>判据</th></tr>
+    <tr><td>左栏 = 系统功能 / agent 会话 / 账户·设置</td><td>同结构，但<b>每块长满</b></td><td>系统 6 项（待办/日程/资料库/定时任务/MCP/Skills）· 伙伴区带 ＋ 创建入口 · 底部 3 行</td></tr>
+    <tr><td>「会话列表」</td><td><b>伙伴列表</b></td><td>术语变了：一个 profile = 一个 agent，**没有 Session 这一层**（D8）。UI 文案仍叫「会话」是历史</td></tr>
+    <tr><td>右侧融合成一张 card（聊天 + 工作台双栏）</td><td><b>没变，落实了</b></td><td>stage 圆角 12 + <code>--shadow-card</code> + 1px 边框 + 内高光；左栏仍是平的</td></tr>
+    <tr><td>聊天 = 一条条消息</td><td><b>timeline：turn → iter</b></td><td>竖线 + 圆点按 <b>iter</b> 分段，不是按消息。因为一个 turn 里「想过什么 → 调了什么 → 说了什么」的顺序反了就没法读</td></tr>
+    <tr><td>无</td><td><b>思维链</b>（虚线框，默认折叠）</td><td>折叠规则：<b>被 abort 的轮次默认折叠</b>（#159）</td></tr>
+    <tr><td>无</td><td><b>工具块</b>（橙色虚线，参数/结果分区）</td><td>上游只有 <code>elapsed_ms</code>，<b>没有时间戳</b> ⇒ 显示耗时不是时刻</td></tr>
+    <tr><td>无</td><td><b>turn 总耗时</b></td><td>2026-10-27 去掉 ≥60s 门槛；<code>&lt; 1s</code> 走毫秒档（否则 0.4s 会显示成「0秒」）</td></tr>
+    <tr><td>无</td><td><b>日期分割线</b></td><td>左右横线 + 居中日期（chat-scroll/v1 定稿，已落）</td></tr>
+    <tr><td>无</td><td><b>虚拟列表 + 历史分页 + 回底</b></td><td>500 条只渲染 ~17 个 DOM 节点；程序移动视口<b>一律瞬移</b>，不做动画</td></tr>
+    <tr><td>无</td><td><b>伙伴行的 pin 徽标</b></td><td>徽标 = 这个 agent <b>pin 的工作台</b>，不是「开了几个 tab」。没有就画虚线 <code>—</code></td></tr>
+    <tr><td>无</td><td><b>开发面板</b>（只在 dev 构建）</td><td>生产包里<b>连按钮都没有</b>，不是灰掉</td></tr>
+  </table>
+
+  <h2>3. ⚠️ 画的时候发现的四处不符（<b>没改代码，只记下来</b>）</h2>
+
+  <p>对账稿的副作用：画一遍就会撞见几处「代码里就是这么写的，但它看起来不对」。按规矩，<b>超出本稿范围的一律不动手</b>，先摆在这里等人拍。</p>
+
+  <ol>
+    <li>
+      <b>左栏条目高度不等：中文 33.3px，英文（MCP / Skills）30.2px。</b>
+      根因不是字号（都是 13px），是 <code>line-height: normal</code> 下 CJK 的行高度量 ≈ 19.3px、拉丁 ≈ 15.6px，
+      而 <code>padding: 7px 10px</code> 是固定值 ⇒ 总高差 3.7px。
+      <span class="warn">⇒ 侧栏里 6 个条目本该等距，实际最后两项比上面紧 —— 一屏里看得出「这两行往上挤了」。</span>
+      两种常见解：给 <code>.side-item</code> 补 <code>line-height</code> 固定值，或 <code>min-height</code> 卡死。
+      <b>本稿照现状画（没偷偷修平）</b>。
+    </li>
+    <li>
+      <b>宽屏下聊天内容不设最大宽度。</b>收起工作台后 <code>.turn</code> 实测 <b>1276px</b> 宽，
+      一行能塞下 ~98 个中文字，眼睛得横扫。
+      <span class="warn">⇒ 收起工作台这个操作（本来就是「我想专心聊天」）反而让阅读变难。</span>
+      要不要给消息区加 <code>max-width</code>（比如 720px）+ 居中，<b>是设计决策，等煊拍</b>。
+    </li>
+    <li>
+      <b>工作台空态的 4 张卡在 3 列 grid 里，第 4 张孤零零落在第二行左侧</b>（截图里很明显）。
+      3 列是为了「一行放得下 3 个候选」，但候选是 4 个时就露出不平衡。
+      <span class="warn">⇒ 不是 bug，是「列数写死 vs 候选数不定」的取舍</span>。可选：改 2 列、或第 4 张跨列居中。
+    </li>
+    <li>
+      <b>输入框那个 <code>↑</code> 在空态是禁用（55% 透明），但它跟 <code>＋</code> 长得几乎一样</b>（同尺寸同心圆、只差琥珀底）。
+      <span class="warn">⇒ 两个圆按钮并排、语义完全不同（添加文件 vs 发送），靠颜色区分还不够。</span>
+      记录，不改。
+    </li>
+  </ol>
+
+  <h2>4. 用这一稿的方式</h2>
+
+  <ol>
+    <li><b>想改界面</b>：先在上面切到对应场景 → 改这份 HTML 的 CSS → 看效果 → 拍板 → <b>才动 webui</b>。</li>
+    <li><b>不确定某处取值</b>：看 §1 的表，那里的数字都是实测的；找不到就说「没量到」，别估。</li>
+    <li><b>发现稿跟真界面不一致</b>：<span class="warn">先怀疑本稿过时</span>（它是快照，代码会继续走），重跑一次 <code>npm run dev</code> 对一遍再改稿。</li>
+    <li><b>要加新状态</b>（比如 streaming、有 tab 的工作台）：加一个 <code>body[data-scene="E"]</code>，别改已有场景 —— 这一稿的四个场景是「当前实现能截到的四种」，不是设计空间。</li>
+  </ol>
+
+  <p style="margin-top:26px; padding-top:18px; border-top:1px solid #232329; color:#5f5f6b; font-size:12px;">
+    出稿：er·迹（2026-11-01）· 状态：<b style="color:#8f8f99">毛胚 · 待煊过定稿</b><br>
+    来源快照：<code>main @ 43a5eda</code> · 快通道 <code>npm run dev</code>（mock）· 视口 1598×919<br>
+    配色/尺寸单一事实源：<code>crates/legion-webui/src/app.css</code> · 组件 CSS：<code>Sidebar/ChatPane/ChatView/ChatMessage/WorkbenchPane/MarkdownInput</code>
+  </p>
+
+</section>
+
+<script>
+// ── 场景切换 ──
+const btns = [...document.querySelectorAll('[data-set-scene]')];
+btns.forEach(b => b.addEventListener('click', () => {
+  document.body.dataset.scene = b.dataset.setScene;
+  btns.forEach(x => x.classList.toggle('on', x === b));
+}));
+
+// ── 设备框自适应缩放（1598 宽铺不满就缩，绝不放大超过 1）──
+const wrap = document.getElementById('framewrap');
+const frame = document.getElementById('frame');
+function fit() {
+  const avail = wrap.clientWidth - 64; // 左右各 32 padding
+  const z = Math.min(1, avail / 1598);
+  frame.style.transform = 'scale(' + z + ')';
+  wrap.querySelector('.frame-outer').style.height = (919 * z) + 'px';
+}
+window.addEventListener('resize', fit);
+fit();
+</script>
+</body>
+</html>
