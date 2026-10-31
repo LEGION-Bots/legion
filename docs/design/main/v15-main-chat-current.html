@@ -167,6 +167,8 @@ body {
 
   --ok: light-dark(#1e7a44, #6fae86);
   --danger: light-dark(#c0392b, #e06c75);
+  --danger-bg: light-dark(rgba(192,57,43,.08), rgba(224,108,117,.1));
+  --danger-line: light-dark(rgba(192,57,43,.35), #452b2b);
 
   --shadow-card: light-dark(0 12px 32px rgba(0,0,0,.1), 0 18px 48px rgba(0,0,0,.45));
   --card-hi: light-dark(rgba(255,255,255,.7), rgba(255,255,255,.045));
@@ -181,6 +183,8 @@ body {
   /* 字体 */
   --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", "Helvetica Neue", Arial, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --fw-normal: 400;
+  --fw-strong: 600;
   --lh-tight: 1.5;
   --lh-body: 1.6;
   --lh-loose: 1.75;
@@ -419,7 +423,13 @@ body {
   padding: var(--sp-msgs);
   display: flex;
   flex-direction: column;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
 }
+.msgs::-webkit-scrollbar { width: 8px; }
+.msgs::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 4px; }
+.msgs::-webkit-scrollbar-track { background: transparent; }
 
 /* 日期分割线 */
 .daysep { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-3) 0 var(--sp-2); }
@@ -515,6 +525,15 @@ body {
   transition: transform .12s;
 }
 .thinking[open] > .thinking-head::before { transform: rotate(90deg); }
+.thinking-body {
+  margin-top: var(--sp-1);
+  padding-left: var(--sp-3);
+  color: var(--text-3);
+  font-style: italic;
+  white-space: pre-wrap;
+  max-height: 240px;
+  overflow-y: auto;
+}
 
 /* 工具块（橙色虚线，参数/结果分区） */
 .tool {
@@ -530,7 +549,8 @@ body {
   color: var(--accent);
 }
 .tool-head::-webkit-details-marker { display: none; }
-.tool-arrow { font-size: var(--fs-label); color: var(--accent); opacity: .7; flex-shrink: 0; }
+.tool-head:hover { background: var(--accent-hi); }
+.tool-arrow { font-size: var(--fs-label); color: var(--accent); opacity: .7; flex-shrink: 0; transition: transform .15s; }
 .tool[open] .tool-arrow { transform: rotate(90deg); }
 .tool-name { color: var(--text-2); font-family: var(--font-mono); font-size: var(--fs-meta); flex-shrink: 0; }
 .tool-args-hint {
@@ -544,6 +564,7 @@ body {
 }
 .tool-state { font-size: var(--fs-label); flex-shrink: 0; }
 .tool-state.ok { color: var(--ok); }
+.tool-state.err { color: var(--danger); }
 .tool-state.running { color: var(--accent); }
 .tool-body {
   border-top: 1px dashed var(--border-soft);
@@ -561,16 +582,63 @@ body {
   color: var(--text-3); white-space: pre-wrap; word-break: break-word;
   max-height: 120px; overflow: auto;
 }
+.tool-code.is-err { color: var(--danger); }
 
-/* 正文 */
+/* iter 结束原因（Normal 不出现）。⚠️ max_iterations 必须显眼 —— 否则用户以为它还在想 */
+.reason { font-size: var(--fs-meta); color: var(--text-4); }
+.reason[data-reason="max_iterations"] {
+  color: var(--accent-text); background: var(--accent-soft);
+  border: 1px solid var(--accent-line); border-radius: var(--r-sm);
+  padding: var(--sp-1) var(--sp-2);
+}
+.reason[data-reason="failed"] {
+  color: var(--danger); background: var(--danger-bg);
+  border: 1px solid var(--danger-line); border-radius: var(--r-sm);
+  padding: var(--sp-1) var(--sp-2);
+}
+
+/* 流式光标 */
+.caret {
+  display: inline-block; width: .5em; height: 1em;
+  margin-left: 2px; vertical-align: text-bottom;
+  background: var(--ok);
+  animation: blink 1s steps(2) infinite;
+}
+@keyframes blink { 50% { opacity: 0; } }
+.pending { margin: 0; min-height: 1.2em; }
+
+/* 正文（照 lib/markdown/bubble.css —— markdown 渲染样式的单一事实源） */
 .md-body { white-space: normal; min-width: 0; word-break: break-word; line-height: var(--lh-body); }
+.md-body > :first-child { margin-top: 0; }
+.md-body > :last-child { margin-bottom: 0; }
 .md-body p { margin: 0; }
 .md-body p + p { margin-top: 6px; }
+.md-body h1, .md-body h2, .md-body h3,
+.md-body h4, .md-body h5, .md-body h6 {
+  font-size: var(--fs-body); font-weight: var(--fw-strong);
+  margin: 8px 0 4px; line-height: 1.5;
+}
+.md-body h1 { font-size: calc(var(--fs-base) + 2px); }
+.md-body h2 { font-size: calc(var(--fs-base) + 1px); }
+.md-body ul, .md-body ol { margin: 4px 0; padding-left: 20px; }
+.md-body li { margin: 2px 0; }
+.md-body li > p { margin: 0; }
+.md-body blockquote {
+  margin: 6px 0; padding-left: 10px;
+  border-left: 2px solid var(--border-strong); color: var(--text-2);
+}
+.md-body hr { border: 0; border-top: 1px solid var(--border-soft); margin: 10px 0; }
 .md-body code {
   font-family: var(--font-mono); font-size: calc(var(--fs-body) - 1px);
   background: var(--sunken); padding: 1px 4px; border-radius: 4px;
-  border: 1px solid var(--border-soft);
 }
+.md-body :not(pre) > code { border: 1px solid var(--border-soft); }
+/* 代码块 = 静态卡（v4-static-card-bar 的 E″）：浮起一档、不加竖条 */
+.md-body pre {
+  background: var(--pane-2); border: 1px solid var(--border-soft);
+  border-radius: var(--r-sm); padding: 8px 10px; margin: 6px 0; overflow-x: auto;
+}
+.md-body pre code { background: none; padding: 0; border: 0; }
 
 /* turn 总耗时（**无门槛**：有数据就显示） */
 .turn-total {
@@ -890,96 +958,185 @@ body[data-scene="D"] .no-agent { display: flex; }
             <div class="msgs-wrap">
               <div class="msgs">
 
-                <div class="daysep"><span>2026年10月26日</span></div>
+                <div class="daysep"><span>2026年11月1日</span></div>
 
-                <!-- 用户 -->
+                <!-- ════════ 用户提问（真实内容取自 fixtures.multiIter）════════ -->
                 <div class="row-outer">
                   <div class="row" data-kind="user">
                     <span class="av-msg">我</span>
                     <div class="col">
                       <div class="bubble user">
-                        <div class="md-body"><p>legion 的三栏骨架搭好了吗？</p></div>
+                        <div class="md-body"><p>帮我看下工具并发会不会串结果</p></div>
                       </div>
                     </div>
                   </div>
                 </div>
 
-                <!-- agent：两个 iter（**按 iter 分段**，不是把一个 turn 摊平）-->
+                <!-- ════════ agent：一轮完整的活（时间线竖线 + 3 个圆点）════════
+                     ⚠️ 一个 iter = 一次 LLM 调用 + 它要求的工具全部跑完。
+
+                     ⭐ 这一轮的 parts 平铺顺序（**这就是真实形状，别把它想成分组**）：
+                        思维链 → 工具调用 → murmur
+                        思维链 → 工具调用
+                        工具调用(失败) → 工具调用(重跑成功) → **汇报**
+
+                     ⚠️ murmur = 中间那些过渡正文（「先看一眼配对逻辑长什么样」）。
+                        它跟「汇报」都是 text part，区别只在**内容**：
+                        murmur 是过程，汇报是结论。汇报**不是**另起一条消息。 -->
                 <div class="row-outer">
                   <div class="row" data-kind="assistant">
                     <span class="av-msg">阿</span>
                     <div class="col">
                       <div class="turn">
 
+                        <!-- ───── iter 1 ───── -->
                         <div class="iter">
                           <div class="parts">
-                            <div class="md-body">
-                              <p>搭好了，四栏：图标栏 / 会话列表 / 会话主区 / 右栏工作台。</p>
-                            </div>
-                          </div>
-                        </div>
+                            <!-- 思维链：这个 iter 有正文 ⇒ 默认**折叠** -->
+                            <details class="thinking">
+                              <summary class="thinking-head">思考</summary>
+                              <div class="thinking-body">先找 reducer 里怎么配对 tool_result 的。</div>
+                            </details>
 
-                        <div class="iter">
-                          <div class="parts">
-                            <div class="md-body">
-                              <p>顺手验证了一下工作台的 iframe 隔离：</p>
-                            </div>
-
-                            <details class="tool">
+                            <!-- 工具块 ①：成功（毫秒级） -->
+                            <details class="tool" data-tool-status="ok">
                               <summary class="tool-head">
                                 <span class="tool-arrow">▶</span>
-                                <span class="tool-name">inspect_iframe</span>
-                                <span class="tool-args-hint">{"selector":"iframe"}</span>
+                                <span class="tool-name">read</span>
+                                <span class="tool-args-hint">{"path":"src/lib/chat/reducer.ts","offset":40,"limit":20}</span>
+                                <span class="tool-elapsed">180ms</span>
                                 <span class="tool-state ok">✓</span>
                               </summary>
                               <div class="tool-body">
                                 <div>
                                   <div class="tool-section-label">参数</div>
-                                  <pre class="tool-code">{"selector":"iframe"}</pre>
+                                  <pre class="tool-code">{"path":"src/lib/chat/reducer.ts","offset":40,"limit":20}</pre>
                                 </div>
                                 <div>
                                   <div class="tool-section-label">结果</div>
-                                  <pre class="tool-code">sandbox="allow-forms allow-popups … allow-scripts"</pre>
+                                  <pre class="tool-code">  40→  const last = parts[parts.length - 1];
+  41→  if (last && last.kind === "tool" && last.callId === e.callId) …</pre>
+                                </div>
+                              </div>
+                            </details>
+
+                            <!-- murmur：中间那句过渡话（正文，但**不是结论**）-->
+                            <div class="md-body">
+                              <p>先看一眼配对逻辑长什么样。</p>
+                            </div>
+                          </div>
+                        </div>
+
+                        <!-- ───── iter 2 ───── -->
+                        <div class="iter">
+                          <div class="parts">
+                            <details class="thinking">
+                              <summary class="thinking-head">思考</summary>
+                              <div class="thinking-body">确认了：用的不是 find，是按 callId 匹配。</div>
+                            </details>
+
+                            <!-- 工具块 ②：成功（毫秒级） -->
+                            <details class="tool" data-tool-status="ok">
+                              <summary class="tool-head">
+                                <span class="tool-arrow">▶</span>
+                                <span class="tool-name">grep</span>
+                                <span class="tool-args-hint">{"q":"callId","p":"src/"}</span>
+                                <span class="tool-elapsed">63ms</span>
+                                <span class="tool-state ok">✓</span>
+                              </summary>
+                              <div class="tool-body">
+                                <div>
+                                  <div class="tool-section-label">参数</div>
+                                  <pre class="tool-code">{"q":"callId","p":"src/"}</pre>
+                                </div>
+                                <div>
+                                  <div class="tool-section-label">结果</div>
+                                  <pre class="tool-code">3 处命中
+  src/lib/chat/reducer.ts:118
+  src/lib/chat/reducer.ts:96
+  src/lib/chat/types.ts:41</pre>
                                 </div>
                               </div>
                             </details>
                           </div>
                         </div>
 
-                      </div>
-                      <div class="turn-total">总耗时 2分34秒</div>
-                    </div>
-                  </div>
-                </div>
-
-                <div class="daysep"><span>2026年10月27日</span></div>
-
-                <div class="row-outer">
-                  <div class="row" data-kind="user">
-                    <span class="av-msg">我</span>
-                    <div class="col">
-                      <div class="bubble user">
-                        <div class="md-body"><p>搞定了，我们今天收工。</p></div>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                <div class="row-outer">
-                  <div class="row" data-kind="assistant">
-                    <span class="av-msg">阿</span>
-                    <div class="col">
-                      <div class="turn">
+                        <!-- ───── iter 3：跑验证 → **汇报**（这一轮的最后一段 = 结论本身）─────
+                             ⚠️ 汇报**不是**另起一条消息、也不是用户再问一句才给 ——
+                                它就是这一轮 turn 的最后一个 text part，跟前面那些 murmur 同一条链路。
+                                区别只在内容：murmur 是过程，汇报是结论（判据在前、证据居中、遗留单列）。 -->
                         <div class="iter is-active">
                           <div class="parts">
-                            <div class="md-body"><p>收工，晚安 煊</p></div>
+                            <!-- 工具块 ③：**失败**（✕ + 红色结果）—— 参数写错了 -->
+                            <details class="tool" data-tool-status="error">
+                              <summary class="tool-head">
+                                <span class="tool-arrow">▶</span>
+                                <span class="tool-name">bash</span>
+                                <span class="tool-args-hint">{"command":"npm test -- reducer --concurrent"}</span>
+                                <span class="tool-elapsed">1.3s</span>
+                                <span class="tool-state err">✕</span>
+                              </summary>
+                              <div class="tool-body">
+                                <div>
+                                  <div class="tool-section-label">参数</div>
+                                  <pre class="tool-code">{"command":"npm test -- reducer --concurrent"}</pre>
+                                </div>
+                                <div>
+                                  <div class="tool-section-label">失败</div>
+                                  <pre class="tool-code is-err">Error: unknown option '--concurrent'
+  (vitest 没有这个 flag；并发是默认的)</pre>
+                                </div>
+                              </div>
+                            </details>
+
+                            <!-- 工具块 ④：改对参数重跑 → 成功 -->
+                            <details class="tool" data-tool-status="ok">
+                              <summary class="tool-head">
+                                <span class="tool-arrow">▶</span>
+                                <span class="tool-name">bash</span>
+                                <span class="tool-args-hint">{"command":"npm test -- reducer"}</span>
+                                <span class="tool-elapsed">12.4s</span>
+                                <span class="tool-state ok">✓</span>
+                              </summary>
+                              <div class="tool-body">
+                                <div>
+                                  <div class="tool-section-label">参数</div>
+                                  <pre class="tool-code">{"command":"npm test -- reducer"}</pre>
+                                </div>
+                                <div>
+                                  <div class="tool-section-label">结果</div>
+                                  <pre class="tool-code">✓ 12 passed (1.2s)
+  ✓ 并发：两条同名工具各归各位
+  ✓ 并发：结果不串到下一条</pre>
+                                </div>
+                              </div>
+                            </details>
+
+                            <!-- ⭐⭐ 汇报（这一轮的最后一段 = done） -->
+                            <div class="md-body">
+                              <p><b>结论：不会串。</b>它按 <code>callId</code> 精确定位配对，不是按工具名，也不是按 iter。</p>
+
+                              <p><b>根因</b>：<code>reducer.ts:118</code> 用 <code>p.callId === e.callId</code> 找目标 ——
+                                同名工具并发时，每个 <code>tool_result</code> 只认自己那一次调用的 id。</p>
+
+                              <p><b>证据</b></p>
+                              <ul>
+                                <li><code>grep callId src/</code> → 3 处命中，全部在配对逻辑上</li>
+                                <li>并发用例 <b>12 passed</b>，两条同名工具同时返回，结果各归各位</li>
+                              </ul>
+
+                              <p><b>遗留</b>：<code>--concurrent</code> 是我瞎写的 flag，vitest 没有；
+                                已去掉 —— 并发本来就是默认行为，不用开关。</p>
+                            </div>
                           </div>
                         </div>
+
                       </div>
-                      <div class="turn-total">总耗时 820ms</div>
+                      <div class="turn-total">总耗时 3分42秒</div>
                     </div>
                   </div>
                 </div>
+
 
               </div>
             </div>
@@ -1037,6 +1194,17 @@ body[data-scene="D"] .no-agent { display: flex; }
       主界面骨架（标题栏 / 左栏 / stage 卡片 / 聊天栏 / 工作台栏）·
       聊天区的全部视觉语言（日期分割线 / 用户气泡 / agent 的 turn→iter 时间线 / 思维链虚线框 / 工具块 / turn 总耗时 / 输入区）
     </td></tr>
+    <tr><th>聊天区示例的内容来源</th><td>
+      ⭐ 取材于 <code>src/lib/chat/fixtures.ts</code> 的 <b><code>multiIter</code> 场景</b>
+      （read → grep → bash 失败 → bash 重跑），那是开发当初为了证明「时间线画得出来」写的夹具。
+      <br>⭐ <b>这一轮 parts 的平铺顺序</b>（= 真实形状，不是分组）：
+      <br><code>思维链 → 工具调用 → murmur → 思维链 → 工具调用 → 工具调用(失败) → 工具调用(重跑) → 汇报</code>
+      <br>⚠️ <b>murmur 和汇报是同一种东西</b>（都是 text part），区别只在内容：
+      murmur 是过程（「先看一眼配对逻辑长什么样」），汇报是结论。
+      <b>汇报不是另起一条消息、也不是用户再追问一句才给</b> —— 它就是这一轮最后那一段。
+      <br>汇报照<b>骨架</b>写：<b>结论在前 → 根因 → 证据 → 遗留</b>
+      （<code>reducer.ts:118 按 callId 配对</code> 可查；<code>--concurrent</code> 那条遗留是真踩到过）。
+    </td></tr>
     <tr><th>没画（各有专稿）</th><td>
       设置面板 → <code>main/v7</code> + <code>v8</code> ·
       平台模块外壳 → <code>main/v9</code> ·
@@ -1047,10 +1215,15 @@ body[data-scene="D"] .no-agent { display: flex; }
       创建伙伴 → <code>feature/agent-manager/v2</code>
     </td></tr>
     <tr><th>没画是因为<b>代码里还没有</b></th><td>
-      工具块的<b>运行中态</b>（<code>.tool-state.running</code> 样式在，但 mock 没数据）·
       STOP 按钮的<b>实况位置</b>（<code>feature/timeline/v3-stop-button</code> 已定稿，落没落 webui 没验）·
-      工作台<b>有 tab</b> 时的样子（mock 的 <code>openTabs</code> 是空数组）
+      工作台<b>有 tab</b> 时的样子（mock 的 <code>openTabs</code> 是空数组）·
+      流式光标 <code>.caret</code>（绿竖条闪烁，样式已抄进本稿，但静态稿里不动 —— 会出现只是「没在流式」）
       <br>⇒ <span class="warn">这几处本稿不画，别当成「不存在」</span>
+    </td></tr>
+    <tr><th>⚠️ 聊天区<b>能滚</b></th><td>
+      这一条 turn（3 iter + 4 个工具块 + 汇报）<b>高于 877px</b> ⇒ 消息区有滚动条。
+      稿子默认停在<b>顶部</b>（先看工具块和思维链），<b>滚下去</b>才是汇报结尾。
+      <br>真界面打开历史会话是停在<b>底部</b>的 —— 这里停在顶部是<b>预演取舍</b>，不是实现。
     </td></tr>
   </table>
 
@@ -1075,8 +1248,13 @@ body[data-scene="D"] .no-agent { display: flex; }
     <tr><td>时间线竖线</td><td>left <b>4</b>，宽 <b>1</b></td><td><code>--x-timeline-line</code> / <code>--bw-timeline-line</code></td></tr>
     <tr><td>时间线圆点</td><td>直径 <b>6</b>，边框 <b>1</b>，距顶 <b>6</b></td><td>10-26 从 8px/1.5px 收下来的（煊：圆圈小一点）</td></tr>
     <tr><td>日期分割线</td><td>padding <b>12 / 0 / 8</b>，字号 <b>9</b></td><td><code>--fs-label</code>；左右各一条 1px <code>--border-soft</code></td></tr>
-    <tr><td>思维链框</td><td>padding 4/8，圆角 8，<b>虚线</b> <code>--border-soft</code>，字号 11</td><td>默认 folded（<code>▸</code>）；展开正文 240px 上限 + 斜体</td></tr>
-    <tr><td>工具块</td><td>padding 4/9，圆角 8，<b>虚线</b> <code>--accent-line</code>，底 <code>--accent-soft</code></td><td>橙色 = 「这是它做的事」，跟正文区分</td></tr>
+    <tr><td>思维链框</td><td>padding 4/8，圆角 8，<b>虚线</b> <code>--border-soft</code>，字号 <b>11</b>，行高 1.5</td><td>默认折叠（<code>▸</code> → 展开转 90°，0.12s）；<b>两档默认展开</b>：流式中还没吐正文 / 完成但只有思维链没正文。⚠️ <b>被 abort 一律折叠</b>（用户点了停止 = 他不想再看了）</td></tr>
+    <tr><td>思维链正文</td><td>padding-left <b>12</b>，<b>斜体</b>，上限 <b>240</b> + 滚动</td><td>颜色 <code>--text-3</code>；<code>white-space: pre-wrap</code>（保留模型换行）</td></tr>
+    <tr><td>工具块</td><td>padding 4/9，圆角 8，<b>虚线</b> <code>--accent-line</code>，底 <code>--accent-soft</code>，字号 11</td><td>橙色 = 「这是它做的事」，跟正文区分。<b>默认折叠</b>（<code>read</code> 一个文件几百行，平铺会把聊天冲掉）</td></tr>
+    <tr><td>工具摘要行</td><td>gap <b>6</b>；参数提示 <b>9px</b> / max-width <b>40%</b> 截断；耗时 <b>右对齐</b>（<code>margin-left:auto</code>）</td><td>顺序：<code>▶ 名称 参数提示 耗时 状态</code>。三种状态：<b>✓ 成功</b>（--ok）/ <b>✕ 失败</b>（--danger）/ <b>● 运行中</b>（--accent，且耗时位显示「运行中…」）</td></tr>
+    <tr><td>工具展开体</td><td>body padding 8/12；<code>.tool-code</code> padding 4/8、字号 <b>9</b>、上限 <b>120</b> + 滚动</td><td>参数 / 结果分两块，各有小标题。失败时标题变「失败」+ 内容转 <code>--danger</code></td></tr>
+    <tr><td>流式光标 <code>.caret</code></td><td><b>0.5em × 1em</b>，<code>--ok</code>，<code>blink 1s steps(2)</code></td><td>只在这一轮还在流式时出现；本稿静态 ⇒ 不画</td></tr>
+    <tr><td>iter 结束原因</td><td><code>--fs-meta</code>，<code>--text-4</code>；两种例外带底+框</td><td><code>max_iterations</code> = 琥珀底+框（<b>必须显眼</b>，否则用户以为它还在想）；<code>failed</code> = 红底+红框。Normal 不出现</td></tr>
     <tr><td>turn 总耗时</td><td>padding-left 18，字号 11，<code>· </code> 前缀</td><td><b>没有门槛</b>（v3 拍板：有数据就显示，「画蛇添足」门槛已删）</td></tr>
     <tr><td>输入区 <code>.composer</code></td><td>padding <b>10 / 12 / 12</b>；内容区 min-height <b>40</b>、max <b>260</b></td><td><code>--h-composer: 88</code> − 48</td></tr>
     <tr><td>圆按钮</td><td><b>26 × 26</b>，圆形</td><td><code>--sz-round</code>；发送键常驻，禁用态 55% 透明</td></tr>
@@ -1102,7 +1280,7 @@ body[data-scene="D"] .no-agent { display: flex; }
     <tr><td>无</td><td><b>开发面板</b>（只在 dev 构建）</td><td>生产包里<b>连按钮都没有</b>，不是灰掉</td></tr>
   </table>
 
-  <h2>3. ⚠️ 画的时候发现的四处不符（<b>没改代码，只记下来</b>）</h2>
+  <h2>3. ⚠️ 画的时候发现的五处不符（<b>没改代码，只记下来</b>）</h2>
 
   <p>对账稿的副作用：画一遍就会撞见几处「代码里就是这么写的，但它看起来不对」。按规矩，<b>超出本稿范围的一律不动手</b>，先摆在这里等人拍。</p>
 
@@ -1130,6 +1308,14 @@ body[data-scene="D"] .no-agent { display: flex; }
       <b>输入框那个 <code>↑</code> 在空态是禁用（55% 透明），但它跟 <code>＋</code> 长得几乎一样</b>（同尺寸同心圆、只差琥珀底）。
       <span class="warn">⇒ 两个圆按钮并排、语义完全不同（添加文件 vs 发送），靠颜色区分还不够。</span>
       记录，不改。
+    </li>
+    <li>
+      <b>工具块摘要行的参数提示只有 9px（<code>--fs-label</code> = <code>--fs-base</code> − 4px）。</b>
+      画的时候才看出来：<code>read {"path":"src/lib/chat/reducer.ts",…}</code> 那串灰字在高分屏上基本是「一片灰线」，
+      <b>读不出内容，只能当纹路看</b>。
+      <span class="warn">⇒ 摘要行塞了 4 样东西（名称 / 参数 / 耗时 / 状态），参数被压到最小号。</span>
+      这是<b>刻意截断</b>（参数可能上千字，撑开会把耗时和状态挤出可视区），不是失误；
+      但「参数提示到底该不该可读」是个真问题 —— <b>记录，等煊拍</b>。
     </li>
   </ol>
 
