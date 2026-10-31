@@ -1,0 +1,637 @@
+//! **感知层** —— agent 的 HUD（issue #145）。
+//!
+//! ## 它回答什么
+//!
+//! 「agent 现在处在什么环境里」—— 时间、平台、主机名、**用户是不是在看它**。
+//!
+//! ⚠️ **不管路径** —— 那是身份锚（`host.rs::whereabouts`）的活，见下「谁已经说过这件事」。
+//!
+//! 注入点在 `legion-ides` 的 `SensingHook`：`TurnStart` 时把所有 sensor 读一遍，
+//! 拼成纯内容后按**块名 `perception`** 注入 system prompt
+//! （标签由 ides-core 自动生成，见 [`compose`] 的说明）。
+//!
+//! ## 为什么是「查询函数」而不是「事件」
+//!
+//! 因为**不需要记住任何事** —— 时间、平台、主机名都是「此刻的事实」，
+//! 每轮重新问一遍就行（μs 级）。
+//!
+//! ⚠️ 反过来说，**需要记住的**（谁在跑、上次对话多久前）也要走 sensor，
+//! 只是它内部持有一个状态源 —— 而不是变成另一套机制。
+//!
+//! ## ⭐ 三类 sensor（判据：能不能「直接读」）
+//!
+//! | 类 | 特征 | 实现 | 例子 |
+//! |---|---|---|---|
+//! | **① 纯查询** | 同步、μs、无状态 | 直接返回 | 时间、平台 |
+//! | **② 要缓存** | 慢 / 会失败 / 一辈子不变 | `OnceLock` | hostname（起子进程） |
+//! | **③ 外来数据** | 不是「读」，是**别人往里写** | **store + 通道** | 用户注意力（[`ActiveAgentSource`]） |
+//!
+//! ## ⚠️ 失败怎么办：**跳过 + 留痕**，不是静默，也不是中断
+//!
+//! 一个 sensor 读失败（比如拿不到时区）**不该让整块感知消失**，
+//! 也不该编一个看起来合理的值。
+//!
+//! ⇒ 那个 key 直接不出现。⚠️ 但**必须 log**（`tracing::warn!`）——
+//! 「用户以为它在，其实没有」比「它不在」更糟。
+//!
+//! ## ⚠️⚠️ 「不知道」和「不在」是两件事 —— 在类型层面先分开
+//!
+//! [`SessionFocus::Unknown`]（前端还没同步）和 [`SessionFocus::Elsewhere`]
+//! （用户在别的 agent 那边）**行为后果完全相反**：
+//!
+//! | 实际 | 若被当成 Elsewhere |
+//! |---|---|
+//! | 用户在跟我聊，只是状态没同步 | agent **以为没人在看，就不跟用户说话了** ← 灾难 |
+//!
+//! ⇒ 判据（老账）：**值层面区分不了的，就在类型层面先分开。**
+//!
+//! ## ⚠️⚠️ 加 sensor 之前先问：**这件事是不是已经有人说过了？**
+//!
+//! 2026-10-31 t1 真机实测踩出来的（当时有个 `PathSensor`，报 `$HOME` 和进程 `cwd`）。
+//!
+//! | 感知给的 | 身份锚给的（`host.rs::whereabouts`） | 后果 |
+//! |---|---|---|
+//! | `cwd: .../legion`（**进程**从哪启动） | 「你的家」= `spec.workspace`，**bash 的 cwd** | **同名，值完全不同** |
+//! | `home: /Users/xxx`（**系统用户**的家） | 「你的本体」= agent profile 目录 | 同名不同义 |
+//!
+//! ⚠️ 第一条不只是「困惑」，是**安全隐患**：`cwd` 是所有工具的默认目标
+//! （`AGENTS.md` §5：`rm -rf *` / `git clean -fdx` 全打在这）。
+//! agent 若相信感知里的 cwd，会在**源码目录**里干活。
+//!
+//! ⭐ 判据：**重复的事实源一定会冲突，而冲突的表现是「agent 行为怪」，很难回溯到这。**
+//! 所以要加新 sensor 时，先去看身份锚 / 别的 section 是不是已经说过。
+//!
+//! ## ⚠️ 顺序即语义：稳定的放前面
+//!
+//! prompt caching 是**前缀匹配**。哪一行变了，它**之后的全都要重算**。
+//!
+//! ⇒ 装配顺序 = 输出顺序，**稳定项在前、易变项在后**（见 [`Sensor`] 的说明）。
+//! 这里刻意**不做自动排序** —— 那是加机制；顺序由装配方显式决定，一眼看得见。
+
+use std::sync::{Arc, RwLock};
+
+/// 一条感知读数：`(key, value)`。
+///
+/// ⚠️ 为什么是 `Vec<(String, String)>` 而不是一整段 `String`：
+///
+/// 1. **按行稳定** —— 哪个 sensor 变，只有那几行变（利于缓存）
+/// 2. **能按 sensor 粒度开关** —— 将来「这个 agent 不要某类感知」可按 key 过滤
+/// 3. **好测** —— 断言 `value == "macos"`，不用 `contains` 猜
+pub type Reading = (String, String);
+
+/// 一个感知器。
+///
+/// ⭐ **实现它通常就是一个查询函数** —— 不要为「感知」发明新概念。
+pub trait Sensor: Send + Sync {
+    /// 名字 —— 日志 / 测试断言 / 将来按名字开关都用它。
+    ///
+    /// ⚠️ **必须唯一**（同类判据见 `Hooks::add` 按名字静默覆盖那个坑）。
+    fn name(&self) -> &str;
+
+    /// 读一次。
+    ///
+    /// ⚠️ **不许 panic、不许阻塞太久**。读不到就返回空（调用方会跳过并留痕）。
+    fn read(&self) -> Vec<Reading>;
+}
+
+// ─────────────────────────── ③ 外来数据：状态源 ───────────────────────────
+
+/// 「用户注意力现在在哪」的**权威状态源**。
+///
+/// ## 为什么是 trait，不是直接读前端
+///
+/// 真正的权威在**平台**（Rust）——前端只是显示层。
+/// 但这个 crate 不碰 IPC（更不能碰 Tauri），所以只认 trait：
+///
+/// ```text
+/// 前端 selectAgent(id) ──IPC──> 平台写入 ──> impl ActiveAgentSource
+///                                                  │
+///                                        SessionFocusSensor 读它
+/// ```
+///
+/// ⚠️ **第一步只有内存实现**（[`MemoryActiveAgent`]），IPC 布线是下一轮的事。
+/// 这不影响 sensor 的形状 —— 换实现不改契约。
+pub trait ActiveAgentSource: Send + Sync {
+    /// 当前用户正在看的 agent id。
+    ///
+    /// ⚠️ **`None` 表示「不知道」，不是「没有」** —— 调用方必须映射成
+    /// [`SessionFocus::Unknown`]，绝不能当成「用户不在」。
+    fn active_agent_id(&self) -> Option<String>;
+}
+
+/// 内存版状态源（第一步用）。
+///
+/// ⚠️ 生产接线时由 IPC 写入；现在只给测试和将来的壳用。
+#[derive(Debug, Default)]
+pub struct MemoryActiveAgent {
+    inner: RwLock<Option<String>>,
+}
+
+impl MemoryActiveAgent {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 写「用户现在在看谁」。`None` = 又不知道了（比如窗口失去焦点）。
+    pub fn set(&self, agent_id: Option<impl Into<String>>) {
+        if let Ok(mut g) = self.inner.write() {
+            *g = agent_id.map(Into::into);
+        }
+    }
+}
+
+impl ActiveAgentSource for MemoryActiveAgent {
+    fn active_agent_id(&self) -> Option<String> {
+        self.inner.read().ok().and_then(|g| g.clone())
+    }
+}
+
+/// 用户注意力在不在**这个** agent 的会话里。
+///
+/// ⚠️ 三态，不是布尔。理由见模块文档「不知道 ≠ 不在」。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionFocus {
+    /// 用户正在看这个 agent 的会话 —— **默认常态**。
+    Mine,
+    /// 用户在别的 agent 那边 —— ⭐ 这是唯一需要改变行为的。
+    Elsewhere,
+    /// 不知道（状态源没同步 / 这一版还没布线）。
+    Unknown,
+}
+
+/// 用户注意力 sensor。
+///
+/// ## ⭐ 只在 [`SessionFocus::Elsewhere`] 时产出内容
+///
+/// `Mine` 是**默认常态** —— 对 agent 来说没有信息量，注入只会占 token、还破坏缓存。
+///
+/// 而 `Elsewhere` 才是「不告诉它就会做错事」的那种：
+/// t2 收到邮件时会**对空气输出一堆**，甚至问用户要怎么决策。
+///
+/// `Unknown` 也**不产出** —— 拿不准的时候不要替 agent 做判断
+/// （它按默认行事，也就是正常对话）。
+pub struct SessionFocusSensor {
+    agent_id: String,
+    source: Arc<dyn ActiveAgentSource>,
+}
+
+impl SessionFocusSensor {
+    pub fn new(agent_id: impl Into<String>, source: Arc<dyn ActiveAgentSource>) -> Self {
+        Self {
+            agent_id: agent_id.into(),
+            source,
+        }
+    }
+
+    /// 算当前焦点。⚠️ 这是**纯判断**，与 IO 分开 ⇒ 好测。
+    pub fn focus(&self) -> SessionFocus {
+        match self.source.active_agent_id() {
+            // ⚠️⚠️ None 是「不知道」，绝不能落到 Elsewhere
+            None => SessionFocus::Unknown,
+            Some(id) if id == self.agent_id => SessionFocus::Mine,
+            Some(_) => SessionFocus::Elsewhere,
+        }
+    }
+}
+
+impl Sensor for SessionFocusSensor {
+    fn name(&self) -> &str {
+        "session-focus"
+    }
+
+    fn read(&self) -> Vec<Reading> {
+        match self.focus() {
+            // 常态，不占 token
+            SessionFocus::Mine => vec![],
+            // 拿不准不替它判断
+            SessionFocus::Unknown => vec![],
+            SessionFocus::Elsewhere => vec![(
+                "session_focus".to_string(),
+                // ⚠️ **不说是谁**（煊 2026-10-31 拍板）：agent 不需要知道
+                //    别的 agent 是谁，只需要知道自己该不该对用户说话。
+                //    暴露身份是跨房间语义，要单独立规矩。
+                "user is in another agent's session (not this one) — they are NOT \
+                 watching this conversation. Don't ask them questions; finish the work \
+                 and report via a notification instead."
+                    .to_string(),
+            )],
+        }
+    }
+}
+
+// ─────────────────────────── ① 纯查询 sensor ───────────────────────────
+
+/// 时间 + 时区。
+///
+/// ## ⚠️ 为什么精确到**分钟**，不是毫秒
+///
+/// prompt caching 是前缀匹配 —— 毫秒级时间戳**每轮都变** ⇒ 它之后的所有内容
+/// 全部重新计费。而 agent 用时间只需要知道「现在几点」，分钟完全够。
+///
+/// ⇒ 一分钟内同一份感知是**逐字节相同**的，缓存能命中。
+pub struct TimeSensor;
+
+impl Sensor for TimeSensor {
+    fn name(&self) -> &str {
+        "time"
+    }
+
+    fn read(&self) -> Vec<Reading> {
+        let mut out = vec![("now_utc".to_string(), now_minute_utc())];
+        // ⚠️ 拿不到时区就**不出现**这个 key（不编 "UTC" 冒充）
+        if let Some(tz) = local_timezone_name() {
+            out.push(("timezone".to_string(), tz));
+        } else {
+            tracing::warn!(
+                target: "legion::sensing",
+                "拿不到本地时区 —— 感知里不会有 timezone，agent 只能按 UTC 理解时间"
+            );
+        }
+        out
+    }
+}
+
+/// 当前 UTC 时间，**分钟精度**（`2026-10-31T09:20Z`）。
+///
+/// 纯函数（入参是秒），好测。
+fn format_minute_utc(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let (y, mo, d) = crate::logging::civil_from_days(days);
+    format!(
+        "{y:04}-{mo:02}-{d:02}T{:02}:{:02}Z",
+        rem / 3600,
+        (rem % 3600) / 60
+    )
+}
+
+fn now_minute_utc() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    format_minute_utc(secs)
+}
+
+/// 本地时区的 IANA 名（`Asia/Shanghai`）。
+///
+/// ## 为什么没有 chrono 还能拿到
+///
+/// 不解析 TZif 二进制，只**读符号链接**：
+///
+/// ```text
+/// /etc/localtime -> /var/db/timezone/zoneinfo/Asia/Shanghai   (macOS)
+/// /etc/localtime -> /usr/share/zoneinfo/Asia/Shanghai          (Linux)
+/// ```
+///
+/// ⇒ 取 `zoneinfo/` 之后那段就是 IANA 名。
+///
+/// ⚠️ **已知局限（诚实记账）**：
+/// - Windows 没有这个链接 ⇒ 返回 `None`（那一版就只报 UTC）
+/// - 若 `/etc/localtime` 是**文件副本**（某些容器镜像）而不是链接 ⇒ 也返回 `None`
+///
+/// ⇒ **拿不到就说拿不到**，不编一个 "UTC" 冒充本地时间。
+fn local_timezone_name() -> Option<String> {
+    // ① 显式 TZ 优先（用户/容器常用它覆盖）
+    if let Ok(tz) = std::env::var("TZ") {
+        let tz = tz.trim().trim_start_matches(':');
+        if !tz.is_empty() && tz != "UTC" {
+            return Some(tz.to_string());
+        }
+    }
+
+    // ② 读 /etc/localtime 符号链接
+    let target = std::fs::read_link("/etc/localtime").ok()?;
+    let s = target.to_string_lossy();
+    // 取 zoneinfo/ 之后的部分（兼容 macOS 的 /var/db/timezone/zoneinfo/）
+    let idx = s.find("zoneinfo/")?;
+    let name = &s[idx + "zoneinfo/".len()..];
+    if name.is_empty() {
+        None
+    } else {
+        Some(name.to_string())
+    }
+}
+
+/// 平台（os / arch）。
+///
+/// ⭐ 直接复用 [`crate::platform::os_info`] —— **同一个事实只有一个来源**，
+/// 不要在感知层再探测一遍。
+pub struct PlatformSensor;
+
+impl Sensor for PlatformSensor {
+    fn name(&self) -> &str {
+        "platform"
+    }
+
+    fn read(&self) -> Vec<Reading> {
+        let info = crate::platform::os_info();
+        vec![
+            ("platform".to_string(), info.os_name),
+            ("arch".to_string(), info.arch),
+        ]
+    }
+}
+
+// ⚠️⚠️ 这里**故意没有**「路径」sensor —— 踩过，见下。
+//
+// 曾经有过 `PathSensor`，报 `home`（`$HOME`）和 `cwd`（`std::env::current_dir()`）。
+// 2026-10-31 由 **t1 真机实测**暴露：两条都跟身份锚打架。
+//
+// | 感知给的 | 身份锚给的（`host.rs::whereabouts`） | 后果 |
+// |---|---|---|
+// | `cwd: .../legion`（**进程**从哪启动） | 「你的家」= `spec.workspace`，**bash 的 cwd** | **同名，值完全不同** |
+// | `home: /Users/xxx`（**系统用户**的家） | 「你的本体」= agent profile 目录 | 同名不同义 |
+//
+// ⚠️ 第一条不只是「困惑」，是**安全隐患**：`cwd` 是所有工具的默认目标
+// （`AGENTS.md` §5：`rm -rf *` / `git clean -fdx` 全打在这）。
+// agent 若相信感知里的 cwd，会在**源码目录**里干活。
+//
+// ⇒ 结论：**路径这件事身份锚已经说过，而且说得更对**
+//   （agent 视角：我的家 / 我的本体 / 资料库 / 平台根 —— 而不是进程视角）。
+//   感知只管「身份锚给不了的」：时间、时区、平台、主机名、用户注意力。
+//
+// ⭐ 可复用判据：**加 sensor 之前先问「这件事是不是已经有人说过了」。**
+//    重复的事实源一定会冲突，而冲突的表现是「agent 行为怪」，很难回溯到这。
+
+/// 主机名。
+///
+/// ## ⚠️ 为什么需要缓存（唯一一个 ② 类）
+///
+/// `std` 里**没有** hostname。唯一省事的路是起子进程 `hostname` ——
+/// 实测 **5ms**，比其它 sensor 慢三个数量级（其它是 μs）。
+///
+/// 而主机名**一辈子不变** ⇒ 读一次就够。[`OnceLock`] 挡在中间，
+/// 之后每轮都是零成本。
+///
+/// ⚠️ 注意这里缓存的是 `Option<String>` —— **「读失败」也缓存**。
+/// 否则一个没有 `hostname` 命令的环境会**每轮**都付 5ms 去失败一次。
+pub struct HostnameSensor;
+
+impl Sensor for HostnameSensor {
+    fn name(&self) -> &str {
+        "hostname"
+    }
+
+    fn read(&self) -> Vec<Reading> {
+        static CACHE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+        let host = CACHE.get_or_init(|| {
+            let out = std::process::Command::new("hostname").output().ok();
+            match out {
+                Some(o) if o.status.success() => {
+                    let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                    if s.is_empty() {
+                        None
+                    } else {
+                        Some(s)
+                    }
+                }
+                _ => None,
+            }
+        });
+
+        match host {
+            Some(h) => vec![("hostname".to_string(), h.clone())],
+            None => {
+                tracing::warn!(
+                    target: "legion::sensing",
+                    "拿不到 hostname（hostname 命令不可用？）—— 感知里不会有它"
+                );
+                vec![]
+            }
+        }
+    }
+}
+
+// ─────────────────────────── 拼装（纯函数）───────────────────────────
+
+/// 把读数拼成一段**纯内容**（`key: value` 一行一个）。
+///
+/// ⚠️ **不包标签** —— 标签由 `ides-core` 按块名自动生成
+/// （`SystemPrompt::refresh()` 渲染成 `<{name}>\n{content}\n</{name}>`）。
+///
+/// 这个分工是刻意的：**`legion-core` 不该知道 `ides-core` 的渲染格式**。
+/// core 只管「有哪些事实」，怎么摆进 prompt 是适配器的事。
+///
+/// **纯函数** —— 没有 IO、没有时间，入参决定输出 ⇒ 好测。
+///
+/// 返回 `None` 表示**没有任何可注入的内容** ——
+/// 调用方据此**完全不注入**，而不是塞一个空块。空块只会浪费 token 并让模型困惑。
+pub fn compose(readings: &[Reading]) -> Option<String> {
+    if readings.is_empty() {
+        return None;
+    }
+    let lines: Vec<String> = readings.iter().map(|(k, v)| format!("{k}: {v}")).collect();
+    Some(lines.join("\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // ── compose（纯函数）──
+
+    #[test]
+    fn compose_renders_lines_in_order() {
+        let r = vec![
+            ("platform".to_string(), "macos".to_string()),
+            ("cwd".to_string(), "/tmp".to_string()),
+        ];
+        let out = compose(&r).unwrap();
+        // ⭐ 顺序必须**原样保留** —— 稳定项靠调用方放前面，这里不许重排
+        assert_eq!(out, "platform: macos\ncwd: /tmp");
+    }
+
+    /// ⚠️ core **不许**自己包标签 —— 那是 ides-core 的渲染格式。
+    /// 包了会变成 `<perception>\n<perception>...</perception>\n</perception>` 双份。
+    #[test]
+    fn compose_does_not_wrap_in_tags() {
+        let r = vec![("k".to_string(), "v".to_string())];
+        let out = compose(&r).unwrap();
+        assert!(!out.contains('<'), "core 不该生成标签，实际：{out}");
+    }
+
+    #[test]
+    fn compose_returns_none_when_empty() {
+        // ⚠️ 空的时候必须 None —— 注入空标签只是浪费 token
+        assert_eq!(compose(&[]), None);
+    }
+
+    // ── session focus：三态必须分得开 ──
+
+    fn sensor_with(source: Arc<dyn ActiveAgentSource>, me: &str) -> SessionFocusSensor {
+        SessionFocusSensor::new(me, source)
+    }
+
+    #[test]
+    fn focus_is_mine_when_active_agent_is_me() {
+        let src = Arc::new(MemoryActiveAgent::new());
+        src.set(Some("t1"));
+        assert_eq!(sensor_with(src, "t1").focus(), SessionFocus::Mine);
+    }
+
+    #[test]
+    fn focus_is_elsewhere_when_another_agent_is_active() {
+        let src = Arc::new(MemoryActiveAgent::new());
+        src.set(Some("t2"));
+        assert_eq!(sensor_with(src, "t1").focus(), SessionFocus::Elsewhere);
+    }
+
+    /// ⭐⭐ 这条是整个模块最要紧的断言。
+    ///
+    /// 「不知道」（状态源没同步）**绝不能**被当成「用户不在」——
+    /// 那会让正在跟用户聊天的 agent 突然不说话了。
+    #[test]
+    fn unknown_is_not_elsewhere() {
+        let src = Arc::new(MemoryActiveAgent::new()); // 没 set 过
+        let focus = sensor_with(src, "t1").focus();
+        assert_eq!(focus, SessionFocus::Unknown, "None 必须是 Unknown");
+        assert_ne!(
+            focus,
+            SessionFocus::Elsewhere,
+            "⚠️ 「不知道」不能跟「在别人那」混成一种"
+        );
+    }
+
+    #[test]
+    fn elsewhere_produces_a_reading_but_mine_does_not() {
+        let src = Arc::new(MemoryActiveAgent::new());
+
+        // 常态：不占 token
+        src.set(Some("t1"));
+        assert!(
+            sensor_with(src.clone(), "t1").read().is_empty(),
+            "Mine 不该产出内容（默认常态，没信息量）"
+        );
+
+        // 异常：这才是要注入的
+        src.set(Some("t2"));
+        let out = sensor_with(src, "t1").read();
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].0, "session_focus");
+        assert!(
+            out[0].1.contains("NOT watching"),
+            "要说清「没在看这场对话」，实际：{}",
+            out[0].1
+        );
+        assert!(
+            out[0].1.contains("notification"),
+            "要给出替代动作（干完发通知），实际：{}",
+            out[0].1
+        );
+    }
+
+    /// ⚠️ 负向：不得透露**是哪个** agent（煊 2026-10-31 拍板）。
+    #[test]
+    fn elsewhere_does_not_leak_which_agent() {
+        let src = Arc::new(MemoryActiveAgent::new());
+        src.set(Some("t2-secret-id"));
+        let out = sensor_with(src, "t1").read();
+        assert!(
+            !out[0].1.contains("t2-secret-id"),
+            "不该暴露别的 agent 身份，实际：{}",
+            out[0].1
+        );
+    }
+
+    #[test]
+    fn unknown_produces_nothing() {
+        let src = Arc::new(MemoryActiveAgent::new());
+        assert!(
+            sensor_with(src, "t1").read().is_empty(),
+            "拿不准的时候不注入，让 agent 按默认（正常对话）行事"
+        );
+    }
+
+    // ── 纯查询 sensor ──
+
+    #[test]
+    fn time_is_minute_precision_and_stable_within_a_minute() {
+        // 同一分钟内的两个时刻必须渲染成同一个字符串
+        // （1861919400 = 2028-12-31T09:10:00Z 附近，具体值不重要，只要同分钟）
+        let a = format_minute_utc(1_861_919_400);
+        let b = format_minute_utc(1_861_919_400 + 59);
+        assert_eq!(a, b, "同一分钟内必须逐字节相同，否则缓存永远不命中");
+        // 跨分钟必须变
+        let c = format_minute_utc(1_861_919_400 + 60);
+        assert_ne!(a, c);
+        assert!(a.ends_with('Z'), "要标明 UTC，实际：{a}");
+        assert_eq!(a.len(), 17, "形如 2028-12-31T09:10Z，实际：{a}");
+    }
+
+    #[test]
+    fn time_sensor_always_has_now_utc() {
+        let out = TimeSensor.read();
+        let key = out.iter().find(|(k, _)| k == "now_utc");
+        assert!(key.is_some(), "now_utc 是必须项");
+    }
+
+    #[test]
+    fn platform_sensor_reports_os_and_arch() {
+        let out = PlatformSensor.read();
+        let keys: Vec<&str> = out.iter().map(|(k, _)| k.as_str()).collect();
+        assert!(keys.contains(&"platform"));
+        assert!(keys.contains(&"arch"));
+        // 不能是空串
+        assert!(out.iter().all(|(_, v)| !v.is_empty()));
+    }
+
+    /// ⚠️⚠️ **哨兵：感知里不许出现路径**（t1 真机实测出来的坑，见模块文档）。
+    ///
+    /// 身份锚（`host.rs::whereabouts`）已经给了「你的家 / 本体 / 资料库 / 平台根」，
+    /// 而且给的是 **agent 视角**。感知若再报 `cwd`（进程从哪启动）/ `home`（系统用户的家），
+    /// 就是**同名的第二个事实源** —— 冲突后果是 agent 在源码目录里干活。
+    ///
+    /// 将来谁想「顺手加个路径 sensor」，这条会红。
+    #[test]
+    fn no_path_facts_in_perception() {
+        let src: Arc<dyn ActiveAgentSource> = Arc::new(MemoryActiveAgent::new());
+        let all: Vec<Box<dyn Sensor>> = vec![
+            Box::new(TimeSensor),
+            Box::new(PlatformSensor),
+            Box::new(HostnameSensor),
+            Box::new(SessionFocusSensor::new("t1", src)),
+        ];
+        let keys: Vec<String> = all.iter().flat_map(|s| s.read()).map(|(k, _)| k).collect();
+
+        for forbidden in ["cwd", "home", "path", "workspace"] {
+            assert!(
+                !keys.iter().any(|k| k == forbidden),
+                "感知里出现了 {forbidden:?} —— 身份锚已经说过这件事，\
+                 再来一份会跟它打架（见 sensing.rs 模块文档）。实际 keys: {keys:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn sensor_names_are_unique() {
+        let src: Arc<dyn ActiveAgentSource> = Arc::new(MemoryActiveAgent::new());
+        let all: Vec<Box<dyn Sensor>> = vec![
+            Box::new(TimeSensor),
+            Box::new(PlatformSensor),
+            Box::new(HostnameSensor),
+            Box::new(SessionFocusSensor::new("t1", src)),
+        ];
+        let mut names: Vec<&str> = all.iter().map(|s| s.name()).collect();
+        let n = names.len();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(
+            names.len(),
+            n,
+            "sensor 名字必须唯一（按名字开关/日志都靠它）"
+        );
+    }
+
+    // ── 状态源 ──
+
+    #[test]
+    fn memory_source_round_trips() {
+        let src = MemoryActiveAgent::new();
+        assert_eq!(src.active_agent_id(), None);
+        src.set(Some("t1"));
+        assert_eq!(src.active_agent_id().as_deref(), Some("t1"));
+        src.set(None::<String>);
+        assert_eq!(src.active_agent_id(), None, "清空后回到「不知道」");
+    }
+}

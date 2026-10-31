@@ -66,6 +66,15 @@ pub mod mcp;
 /// 报不报、报哪个字段全在前端。壳那边只做一行转发。
 pub mod platform;
 pub mod ports;
+/// ⭐ **感知层**（issue #145）—— agent 的 HUD：时间 / 平台 / 路径 / **用户是否在看它**。
+///
+/// 判据：**纯业务逻辑，零 UI，零 Tauri** ⇒ `cargo test -p legion-core` 能单跑。
+/// 注入点是 `legion-ides` 的 `SensingHook`（`TurnStart` → `push_section`）。
+///
+/// ⚠️ 核心一条：**「不知道」和「不在」必须在类型层面分开**
+/// （[`sensing::SessionFocus::Unknown`] vs `Elsewhere`）——
+/// 混了会让正在跟用户聊天的 agent 以为没人在看，然后不说话了。
+pub mod sensing;
 
 /// ⭐ **持久化层** —— 两个原语，就这两个（`docs/arch/v6-persistence.html`）。
 ///

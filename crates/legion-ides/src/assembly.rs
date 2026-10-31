@@ -220,6 +220,9 @@ pub fn assemble_streaming(
             )),
         chat_log,
     );
+    // ⚠️ 感知 hook **也必须两条路径都装**（跟 tools / chat_log 同一个教训：
+    //    「用哪条路径建 agent 悄悄决定它有什么能力」）。
+    let agent = install_sensing(agent);
     Assembled {
         agent: Arc::new(agent),
         memory,
@@ -279,6 +282,33 @@ fn install_chat_log(agent: Agent, target: Option<ChatLogTarget>) -> Agent {
     agent
 }
 
+/// 把感知 hook 装到 agent 上（issue #145）。
+///
+/// ## 现在装的是**默认清单**（时间 / 平台 / 路径 / 主机名）
+///
+/// `session-focus`（用户是不是在看它）**还没装** —— 它需要一个由 IPC 写入的
+/// 状态源，而 IPC 布线是下一步（#145 §9.2）。
+///
+/// ⚠️ 但 `SessionFocusSensor` 和它的单测**已经就绪**，接线时只是换一个
+/// `Arc<dyn ActiveAgentSource>` 实现 —— **结构不改，扩展是填空**。
+///
+/// ## ⚠️ 为什么要检查 `Hooks::add` 的返回值
+///
+/// 它返回的是 `Option<被顶掉的旧 hook>` —— **`None` 才表示装成功**（反直觉）。
+/// 真顶掉了说明名字撞了，那是 bug（会静默丢功能）。
+fn install_sensing(agent: Agent) -> Agent {
+    let hook: Arc<dyn ides_core::Hook> = Arc::new(super::sensing_hook::SensingHook::default());
+    let hooked = hook.name().to_string();
+    if let Some(old) = agent.hooks().add(hook) {
+        panic!(
+            "装感知 hook 时顶掉了同名的旧 hook（名字 = {hooked:?}，旧的是 {:?}）—— \
+             两个 hook 名字撞了。这会静默丢功能，必须在名字上区分开。",
+            old.name()
+        );
+    }
+    agent
+}
+
 /// 组装一个带记忆的 agent。
 ///
 /// # ⚠️ 这里有个容易漏的点
@@ -324,6 +354,8 @@ pub fn assemble_agent(
             )),
         chat_log,
     );
+    // ⚠️ 感知 hook 两条路径都装（同 tools / chat_log）。
+    let agent = install_sensing(agent);
     Assembled {
         agent: Arc::new(agent),
         memory,

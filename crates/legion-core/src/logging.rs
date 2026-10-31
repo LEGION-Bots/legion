@@ -573,7 +573,10 @@ fn civil_from_unix(secs: u64) -> (i64, u32, u32, u32, u32, u32) {
     )
 }
 
-fn civil_from_days(z: i64) -> (i64, u32, u32) {
+///
+/// ⚠️ `pub(crate)`：感知层（[`crate::sensing`]）也要算日期 —— **同一份算法只留一处**，
+/// 不要让第二个人再写一遍（写错了不会有人发现，因为两边都能"看起来正常"）。
+pub(crate) fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let z = z + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
     let doe = (z - era * 146_097) as u64; // [0, 146096]
