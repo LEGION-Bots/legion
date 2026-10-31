@@ -51,6 +51,11 @@ const EXEMPT_FILES = [
   // 代码块查证页（2026-10-26）—— 跟 probe/ 同性质：**不进产品包**，
   // 里面全是「打印测量结果给开发者看」的中文，不是 UI 文案。
   "code-probe.ts",
+  // 性能打点工具（2026-10-31）—— 同性质：阶段名只进 `console.table`，
+  // **一个字符都不上屏**。中文标签是给开发者读日志用的。
+  // ⚠️ 只豁免这一个文件；`App.svelte` 里的调用点**逐个注了 `i18n-exempt`**，
+  //    因为那个文件里其余文案都是真 UI。
+  "lib/perf.ts",
   // 开发期界面
   "lib/components/StateWall.svelte",
   "lib/components/ManagersPanel.svelte",
