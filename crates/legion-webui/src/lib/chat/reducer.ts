@@ -221,6 +221,44 @@ export function hasPart(message: ChatMessage, kind: MessagePart["kind"]): boolea
 }
 
 /**
+ * ⭐ **thinking（思维链）块该不该默认展开**（2026-10-31 修）。
+ *
+ * ## 三档判据
+ *
+ * | 场景 | `hasText` | `isAborted` | 展开? |
+ * |---|---|---|---|
+ * | 有正文 | true | 任意 | ❌ 折叠（默认形态） |
+ * | 流式中 / 只有思维链没正文 | false | false | ✅ 展开 |
+ * | ⚠️ **被 abort** | false | **true** | ❌ 折叠 |
+ *
+ * ⚠️ **`isAborted` 是消息级的，不是 iter 级的**（2026-10-31 第二次真机反馈）。
+ * abort 是 turn 级事实，但只落在最后一个 iter 上 —— 逐 iter 判会让
+ * 前几个思维链照旧摊着，看起来像"修了一半"。见调用方 `ChatMessage.svelte`
+ * 的 `isAborted` $derived。
+ *
+ * ## 为什么每一档是这样
+ *
+ * - **有正文就折叠**：思维链是过程，正文才是结果。摊开会把聊天冲掉。
+ * - **没正文要展开**：模型只给了 reasoning 没给正文时，折叠起来就是
+ *   一个**空白气泡**（用户什么都看不见，以为坏了）。
+ * - ⚠️ **abort 要折叠**：用户点「停止」= **他不想再看这轮了**。
+ *   还给他摊开一大块推理过程，反直觉。
+ *   （原来是「没正文就展开」，于是被 abort 的 turn 一直摊着 —— 真机反馈出来的。）
+ *
+ * ## 为什么是**消息级**的 `hasText`，不是逐 iter
+ *
+ * 一个 turn 可能有多个 iter。逐 iter 判「这一轮算不算空」会让
+ * 同一条消息里的思维链**折叠状态参差不齐**，看起来很奇怪。
+ * ⇒ 整条消息有任正文 ⇒ 全折叠。这是有意的。
+ */
+export function shouldExpandThinking(hasText: boolean, isAborted: boolean): boolean {
+  if (hasText) return false;
+  // ⚠️ 用户主动打断 ⇒ 折叠。判据不是"有没有内容"，是"用户还想不想看"。
+  if (isAborted) return false;
+  return true;
+}
+
+/**
  * 消息里所有 part 的扁平视图（**渲染不要用它**）。
  * 用途：调试面板回显、测试断言「整条消息的 part 顺序」。
  */

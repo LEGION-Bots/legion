@@ -6,6 +6,7 @@ import {
   isStreaming,
   emptyState,
   hasPart,
+  shouldExpandThinking,
   textOf,
   type AssistantTurn,
   type ChatState,
@@ -525,5 +526,63 @@ describe("isStreaming（STOP 按钮出不出现）", () => {
     const after = appendUser(s, "插一句", "u2");
     const done = applyEvent(after, { type: "done", turnId: TID });
     expect(isStreaming(done.messages)).toBe(false);
+  });
+});
+
+/**
+ * ⭐ **thinking 块该不该默认展开**（2026-10-31 真机反馈修的）。
+ *
+ * # 这个文件守什么
+ *
+ * 原来的判据只有 `!hasText` —— **没正文就展开**。
+ *
+ * 出发点是对的：模型只给了 reasoning 没给正文时，折叠起来就是**空白气泡**
+ * （用户什么都看不见，以为坏了）。
+ *
+ * ⚠️ 但它漏了一档：**被 abort 的 turn**。
+ * 用户点「停止」= 他不想再看这轮了，此时还给他摊开一大块推理过程，反直觉。
+ * 真机上的表现是「aborted 的那轮思维链一直摊着」，看着像"被持久化了"，
+ * 其实不是持久化 —— 是**每次渲染都用默认值把它打开**。
+ *
+ * ⭐ 判据：**默认值不是"有没有内容"，是"用户还想不想看"。**
+ */
+describe("shouldExpandThinking", () => {
+  it("有正文 ⇒ 折叠（默认形态）", () => {
+    expect(shouldExpandThinking(true, false)).toBe(false);
+    expect(shouldExpandThinking(true, true)).toBe(false);
+  });
+
+  /**
+   * ⚠️ 没正文 + 没 abort ⇒ **必须展开**。
+   *
+   * 这是原有的意图，不能因为修 abort 就一起改掉 ——
+   * 折叠起来用户看到的是个空白气泡，比展开更糟。
+   */
+  it("没正文、正常结束 ⇒ 展开（否则是空白气泡）", () => {
+    expect(shouldExpandThinking(false, false)).toBe(true);
+    // 流式中：还没结束，自然也不算 aborted
+    expect(shouldExpandThinking(false, false)).toBe(true);
+  });
+
+  /**
+   * ⭐ 这条是本次修的正主。
+   *
+   * ⚠️ **`isAborted` 是消息级的**：一个多 iter 的 turn 里，
+   * 只有最后一个 iter 带 `endReason`，前面几个是 `undefined`。
+   * 逐 iter 判的话前几个思维链照旧摊着（真机就是这样，看起来像"修了一半"）。
+   */
+  it("⭐ 没正文 + 被 abort ⇒ 折叠（用户主动打断，不想再看了）", () => {
+    expect(shouldExpandThinking(false, true)).toBe(false);
+  });
+
+  /**
+   * ⚠️ 别的异常结束**不**折叠。
+   *
+   * `max_iterations` / `failed` 都是「没跑完但不是用户喊停」——
+   * 那时内容对用户仍有价值，展开让他看到究竟发生了什么。
+   * （所以它们是 `isAborted = false`，走「没正文 ⇒ 展开」那一档。）
+   */
+  it("没正文 + 别的异常结束 ⇒ 仍然展开（不是用户喊停）", () => {
+    expect(shouldExpandThinking(false, false)).toBe(true);
   });
 });

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { t } from "$lib/i18n/index.svelte";
-  import type { AssistantTurn, ChatMessage, Iter } from "$lib/chat/reducer";
+  import { shouldExpandThinking, type AssistantTurn, type ChatMessage, type Iter } from "$lib/chat/reducer";
   import MarkdownBody from "./MarkdownBody.svelte";
 
   let {
@@ -30,6 +30,27 @@
   const hasText = $derived(
     message.kind === "assistant" &&
       message.iters.some((it) => it.parts.some((p) => p.kind === "text")),
+  );
+
+  /**
+   * ⭐ **这条消息有没有被用户打断**（`aborted`）—— 消息级判断。
+   *
+   * ## 为什么必须消息级，不能逐个 iter 判（2026-10-31 真机反馈）
+   *
+   * `abort` 是 **turn 级**的事实（用户点「停止」= 整轮停掉），
+   * 但它在 iter 上的落点只有**最后那一个**（不知道是第几个断的）。
+   *
+   * ⇒ 一个 turn 有 3 个 iter 时，前两个的 `endReason` 是 `undefined`。
+   * 逐 iter 判的话：只有最后一个折叠，**前面几个思维链照旧摊开着** ——
+   * 真机上就是这样：一条被中断的消息里，第一个思考块展开（还巨长）、
+   * 后两个折叠，看起来像"修了一半"。
+   *
+   * ⚠️ 别改成「给每个 iter 都填 `endReason`」—— 那个字段还兼着
+   * 显示「你打断了你」标记的职责（见下面 `{#if it.endReason}`），
+   * 每个 iter 都填会让标记重复出现 N 次。
+   */
+  const isAborted = $derived(
+    message.kind === "assistant" && message.iters.some((it) => it.endReason === "aborted"),
   );
 
   /** 是不是最后一个 iter（流式中给圆点加高亮） */
@@ -197,7 +218,24 @@
                     </div>
                   </details>
                 {:else if p.kind === "thinking"}
-                  <details class="thinking" open={!hasText}>
+                  <!--
+                    ⭐ 默认展开的两档（`!hasText` = 这一轮没有正文）：
+
+                    | 场景 | 该展开吗 | 为什么 |
+                    |---|---|---|
+                    | 流式中，还没吐正文 | ✅ | 让用户看到进度 |
+                    | 完成，模型只给了思维链没给正文 | ✅ | 否则就是个空白气泡 |
+                    | ⚠️ **被 abort** | ❌ | **用户主动打断 = 他不想再看了** |
+
+                    ⚠️ 第三档是 2026-10-31 的真机反馈补的：原来只有 `!hasText`，
+                    于是**被 abort 的 turn 一直摊开着**思维链 —— 用户点了"停止"，
+                    却得到一个展开的推理块，反直觉。
+
+                    ⚠️ `hasText` 是**消息级**（整条消息里有没有 text part），
+                    所以一个 turn 有多个 iter 时，只要任一 iter 有正文就全折叠。
+                    这是**有意的**（不该逐 iter 判定"这条算不算空"），别改成 iter 级。
+                  -->
+                  <details class="thinking" open={shouldExpandThinking(hasText, isAborted)}>
                     <summary class="thinking-head">{t().chat.thinking}</summary>
                     <div class="thinking-body">{p.text}</div>
                   </details>

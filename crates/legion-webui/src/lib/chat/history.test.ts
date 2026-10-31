@@ -297,3 +297,160 @@ describe("turnsToChatMessages", () => {
     ]);
   });
 });
+
+/**
+ * ⭐ **turn 级的 `endReason` 要传到 iter 上**（2026-10-31 修，真机反馈）。
+ *
+ * # 这个文件守什么
+ *
+ * 同一份事实从**两条路径**进来，层级不一致：
+ *
+ * | 路径 | `endReason` 在哪 |
+ * |---|---|
+ * | 实时流 | `iterDone` 事件 ⇒ **iter 级** |
+ * | 存储 | `chat_turn.end_reason` ⇒ **turn 级** |
+ *
+ * ⇒ 从库里加载的轮次，`it.endReason` 永远 `undefined`。
+ * 任何按 iter 判断的逻辑（thinking 块该不该展开）**在历史消息上永不生效** ——
+ * 而用户看到的绝大多数轮次都是历史消息。
+ *
+ * ⭐ 可复用判据：**同一份事实从两条路径进来时，要检查层级是否一致。**
+ * 「实时能看见、刷新就没了」几乎都是这个原因。
+ */
+describe("turn 级 endReason 下传到 iter", () => {
+  it("⭐ aborted 的 turn：最后一个 iter 带上 endReason", () => {
+    const got = turnToChatMessages(
+      turn({
+        endReason: "aborted",
+        messages: [
+          msg({ role: "user", content: "帮我查个东西" }),
+          // 只有思维链、没有正文 —— 就是真机上「一直展开」的那种
+          msg({ role: "assistant", content: "", reasoning: "我在想……" }),
+        ],
+      }),
+    );
+
+    const assistant = got.find((m) => m.kind === "assistant");
+    expect(assistant).toBeTruthy();
+    if (assistant?.kind !== "assistant") throw new Error("类型收窄");
+    expect(assistant.iters).toHaveLength(1);
+    expect(assistant.iters[assistant.iters.length - 1].endReason).toBe("aborted");
+  });
+
+  /** 多个 iter 时，落**最后**一个 —— 中断就是「停在这里」。 */
+  it("多个 iter：只落到最后一个", () => {
+    const got = turnToChatMessages(
+      turn({
+        endReason: "aborted",
+        messages: [
+          msg({ role: "user", content: "跑两步" }),
+          msg({ role: "assistant", content: "第一步" }),
+          msg({ role: "assistant", content: "", reasoning: "第二步想一半被打断" }),
+        ],
+      }),
+    );
+
+    const assistant = got.find((m) => m.kind === "assistant");
+    if (assistant?.kind !== "assistant") throw new Error("类型收窄");
+    expect(assistant.iters).toHaveLength(2);
+    expect(assistant.iters[0].endReason).toBeUndefined();
+    expect(assistant.iters[1].endReason).toBe("aborted");
+  });
+
+  /**
+   * ⚠️ 正常结束（`endReason` 缺席）**不许编一个值**。
+   *
+   * `undefined` 在契约里的语义是「正常收尾，不显示任何提示」——
+   * 兜底成别的值会让每条普通消息都挂上一个假的异常标记。
+   */
+  it("正常结束：不填（别编值）", () => {
+    const got = turnToChatMessages(
+      turn({
+        messages: [
+          msg({ role: "user", content: "你好" }),
+          msg({ role: "assistant", content: "你好呀" }),
+        ],
+      }),
+    );
+
+    const assistant = got.find((m) => m.kind === "assistant");
+    if (assistant?.kind !== "assistant") throw new Error("类型收窄");
+    expect(assistant.iters[0].endReason).toBeUndefined();
+  });
+
+  /** 没有 assistant 消息（只有 user）时不该崩。 */
+  it("没有 assistant 消息也不崩", () => {
+    const got = turnToChatMessages(
+      turn({ endReason: "aborted", messages: [msg({ role: "user", content: "只发了消息" })] }),
+    );
+    expect(got).toHaveLength(1);
+    expect(got[0].kind).toBe("user");
+  });
+});
+
+/**
+ * ⭐⭐ **多 iter 的消息，abort 要能"扩散"到整条消息**（2026-10-31 第二次真机反馈）。
+ *
+ * # 这个文件守什么
+ *
+ * `endReason` 只落在**最后一个** iter 上（存储里不知道是第几个断的）。
+ * 但组件判断「该不该折叠」用的是**消息级**的 `isAborted`：
+ *
+ * ```ts
+ * message.iters.some(it => it.endReason === "aborted")
+ * ```
+ *
+ * ⇒ 这条测试验的就是「用这个判据，从多 iter 的 aborted turn 里能不能拿到 true」。
+ *
+ * ⚠️ 真机上的 bug 长相：一条 3 个 iter 的被中断消息里，
+ * **第一个思考块展开（还巨长）、后两个折叠** —— 像"修了一半"。
+ * 根因就是逐 iter 判，而前两个 iter 的 `endReason` 是 `undefined`。
+ */
+describe("多 iter 的 abort 判定", () => {
+  it("⭐ 3 个 iter 被 abort：消息级判据能拿到 true", () => {
+    const got = turnToChatMessages(
+      turn({
+        endReason: "aborted",
+        messages: [
+          msg({ role: "user", content: "改个东西" }),
+          msg({ role: "assistant", content: "", reasoning: "第一步" }),
+          msg({ role: "assistant", content: "", reasoning: "第二步" }),
+          msg({ role: "assistant", content: "", reasoning: "第三步被打断" }),
+        ],
+      }),
+    );
+
+    const assistant = got.find((m) => m.kind === "assistant");
+    if (assistant?.kind !== "assistant") throw new Error("类型收窄");
+
+    // 逐 iter 看：只有最后一个是 aborted（前面两个是 undefined）
+    expect(assistant.iters.map((i) => i.endReason)).toEqual([
+      undefined,
+      undefined,
+      "aborted",
+    ]);
+
+    // 消息级判据（组件里用的就是这个）：能拿到 true
+    const isAborted = assistant.iters.some((i) => i.endReason === "aborted");
+    expect(isAborted, "← 多 iter 时必须能扩散到整条消息").toBe(true);
+  });
+
+  /** 对照：没被 abort 的多 iter 消息，消息级判据必须是 false。 */
+  it("3 个 iter 正常结束：消息级判据是 false", () => {
+    const got = turnToChatMessages(
+      turn({
+        messages: [
+          msg({ role: "user", content: "跑三步" }),
+          msg({ role: "assistant", content: "", reasoning: "一" }),
+          msg({ role: "assistant", content: "", reasoning: "二" }),
+          msg({ role: "assistant", content: "做完了" }),
+        ],
+      }),
+    );
+
+    const assistant = got.find((m) => m.kind === "assistant");
+    if (assistant?.kind !== "assistant") throw new Error("类型收窄");
+
+    expect(assistant.iters.some((i) => i.endReason === "aborted")).toBe(false);
+  });
+});
