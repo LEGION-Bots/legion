@@ -183,6 +183,72 @@ pub struct ToolDescriptor {
     /// ⚠️ 平台工具**永远 `None`**（它们没有界面）—— 共用一个类型是 D8 的
     /// 「agent 眼里形状一样」，不是"它们真的一样"。
     pub ui_resource: Option<String>,
+
+    /// ⭐ 这条工具**给谁用**（MCP Apps 的 `visibility`）。
+    ///
+    /// ## 规范原文（`specification/draft/apps.mdx`）
+    ///
+    /// ```text
+    /// visibility?: Array<"model" | "app">
+    /// - defaults to ["model", "app"] if omitted
+    /// - "model": Tool visible to and callable by the agent
+    /// - "app":   Tool callable by the app from the same server connection only
+    /// - tools/list: Host MUST NOT include tools whose visibility 不含 "model"
+    /// ```
+    ///
+    /// ## ⚠️ 为什么用 `Option` 而不是给个默认值
+    ///
+    /// `None` = **server 没声明**（等价于 `["model","app"]`），
+    /// 跟「声明了 `["model"]`」是**两种不同的输入**，虽然对 agent 的结论相同。
+    /// 值层面不区分，就没法在排查时回答「它到底写了没写」。
+    ///
+    /// ## ⚠️ 平台工具永远 `None`
+    ///
+    /// 平台工具不走 MCP，没有 `_meta` ⇒ 「没声明」是**事实**，不是占位。
+    ///
+    /// ⚠️ 这里存**原始字符串**（不做成 enum）：规范以后可能加新值，存成 enum
+    /// 会让「不认识的值」变成解析失败 —— 而那**不该**让整份清单丢掉。
+    /// 判据只有一条：**含不含 `"model"`**（见 [`Self::is_agent_visible`]）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visibility: Option<Vec<String>>,
+}
+
+impl ToolDescriptor {
+    /// ⭐ **判据**：这条工具该不该出现在 **agent** 的工具清单里。
+    ///
+    /// 唯一规则（规范原文）：**`visibility` 里含不含 `"model"`**。
+    ///
+    /// | `visibility` | agent 可见？ | 为什么 |
+    /// |---|---|---|
+    /// | `None`（没声明） | ✅ 可见 | 规范默认 `["model","app"]` |
+    /// | `Some(["model"])` | ✅ 可见 | 明确给 agent |
+    /// | `Some(["app"])` | ❌ **不可见** | 只给界面自己调 |
+    /// | `Some([])` | ✅ 可见 | 空数组不含 `model`… **⚠️ 见下** |
+    /// | `Some(["model","user"])` | ✅ 可见 | 不认识的值不影响 |
+    ///
+    /// ## ⚠️ `Some([])` 的取舍（这是个真歧义）
+    ///
+    /// 严格读规范「不含 `model` 就 MUST NOT 给」，空数组**不含** ⇒ 应当**挡住**。
+    /// 但这里**放它过去**，理由：
+    ///
+    /// - `Some([])` 在实践中几乎不会出现（server 写了但写空，更像 bug 不像意图）
+    /// - 挡住它 = **静默少一个工具**，排查成本远高于多给一个
+    /// - 多给一个工具顶多让 agent 看见一个调不动的名字（报错可见），
+    ///   少给一个则是**能力凭空消失**（没有任何信号）
+    ///
+    /// ⇒ **宁可多给，不可静默少给。** 这条与「未知值原样保留」同一取向。
+    ///
+    /// ## ⚠️ 为什么放在 `legion-core` 而不是适配器
+    ///
+    /// 这是**领域判据**，不是格式转换。放这里 ⇒ 将来不管谁去过滤
+    /// （`tools/list` 消费点、`tools/call` 校验、前端），**都调同一个函数**，
+    /// 不会长出第二份判据。适配器只负责「在正确的时机调它」。
+    pub fn is_agent_visible(&self) -> bool {
+        match &self.visibility {
+            None => true,
+            Some(v) => v.is_empty() || v.iter().any(|s| s == "model"),
+        }
+    }
 }
 
 // ============ ② 进出的形状 ============
@@ -359,3 +425,114 @@ impl std::fmt::Display for HostError {
 }
 
 impl std::error::Error for HostError {}
+
+#[cfg(test)]
+mod tool_visibility_tests {
+    //! `visibility` 判据的边界。
+    //!
+    //! ⚠️ **每条「该挡住」都配一条「该放行」** —— 否则一个恒返回 `false` 的
+    //! 实现也能让「app-only 被挡住」变绿，等于什么都没验。
+    //! （同 #140 / cb96069 那条教训：**不可能失败的断言等于没有断言**。）
+
+    use super::ToolDescriptor;
+
+    /// 造一个只关心 `visibility` 的 descriptor，其余字段给空值。
+    fn d(v: Option<Vec<&str>>) -> ToolDescriptor {
+        ToolDescriptor {
+            name: "t".into(),
+            description: None,
+            input_schema: None,
+            ui_resource: None,
+            visibility: v.map(|xs| xs.into_iter().map(str::to_string).collect()),
+        }
+    }
+
+    // ============ 该放行的 ============
+
+    /// `None`（server 没声明）⇒ 规范默认 `["model","app"]` ⇒ 可见。
+    #[test]
+    fn undeclared_is_visible() {
+        assert!(d(None).is_agent_visible());
+    }
+
+    /// 明确给了 `model` ⇒ 可见。
+    #[test]
+    fn model_only_is_visible() {
+        assert!(d(Some(vec!["model"])).is_agent_visible());
+    }
+
+    /// 两个都给 ⇒ 可见。
+    #[test]
+    fn model_and_app_is_visible() {
+        assert!(d(Some(vec!["model", "app"])).is_agent_visible());
+    }
+
+    /// 含 `model` 且混了不认识的值 ⇒ 仍可见（未知值不影响判据）。
+    #[test]
+    fn unknown_values_do_not_block_when_model_present() {
+        assert!(d(Some(vec!["model", "user", "future"])).is_agent_visible());
+    }
+
+    /// ⭐ `Some([])`（声明了但空）⇒ **放行**。
+    ///
+    /// 这是**有意的取舍**，严格读规范应当挡住（不含 `model`）。
+    /// 理由：挡住 = 能力凭空消失且无信号；放行 = 顶多看见一个调不动的名字。
+    /// **宁可多给，不可静默少给。**
+    #[test]
+    fn empty_vec_is_visible_by_deliberate_choice() {
+        assert!(
+            d(Some(vec![])).is_agent_visible(),
+            "空数组放行 —— 挡住就是静默少工具，排查成本高于多给一个"
+        );
+    }
+
+    // ============ 该挡住的 ============
+
+    /// `["app"]` ⇒ agent 不该看见（只给界面自己调）。
+    #[test]
+    fn app_only_is_hidden() {
+        assert!(!d(Some(vec!["app"])).is_agent_visible());
+    }
+
+    /// 全是 `app` 的复数写法 ⇒ 同样挡住。
+    #[test]
+    fn app_twice_is_hidden() {
+        assert!(!d(Some(vec!["app", "app"])).is_agent_visible());
+    }
+
+    /// 只有不认识的值（不含 `model`）⇒ 挡住。
+    ///
+    /// 取向与「未知值原样保留」一致：**保留是为了排查，不是为了放行**。
+    #[test]
+    fn unknown_only_is_hidden() {
+        assert!(!d(Some(vec!["user", "future"])).is_agent_visible());
+    }
+
+    // ============ 序列化契约 ============
+
+    /// `None` 不序列化出去（`skip_serializing_if`）—— 前端不该看见 `visibility: null`。
+    /// 而 `Some(["app"])` 必须序列化，否则排查时看不见 server 声明了什么。
+    #[test]
+    fn none_is_skipped_but_some_is_kept() {
+        let v = serde_json::to_value(d(None)).unwrap();
+        assert!(
+            v.get("visibility").is_none(),
+            "None 不该出现 —— 否则前端收到一个死字段"
+        );
+
+        let v = serde_json::to_value(d(Some(vec!["app"]))).unwrap();
+        assert_eq!(v["visibility"], serde_json::json!(["app"]));
+    }
+
+    /// 反序列化时**缺字段**也算 `None`（`#[serde(default)]`）——
+    /// 老的聊天记录 / 老的进程间报文不会因为加了字段就解析失败。
+    #[test]
+    fn missing_field_deserializes_as_none() {
+        let t: ToolDescriptor = serde_json::from_value(serde_json::json!({
+            "name": "t", "description": null, "inputSchema": null, "uiResource": null
+        }))
+        .unwrap();
+        assert_eq!(t.visibility, None);
+        assert!(t.is_agent_visible());
+    }
+}

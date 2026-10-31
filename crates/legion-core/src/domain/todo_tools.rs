@@ -87,6 +87,7 @@ pub fn tools() -> Vec<ToolDescriptor> {
                 }
             })),
             ui_resource: None,
+            visibility: None,
         },
         ToolDescriptor {
             name: "legion_todo_my".to_string(),
@@ -130,6 +131,7 @@ pub fn tools() -> Vec<ToolDescriptor> {
                 }
             })),
             ui_resource: None,
+            visibility: None,
         },
         ToolDescriptor {
             name: "legion_todo_status".to_string(),
@@ -174,6 +176,7 @@ pub fn tools() -> Vec<ToolDescriptor> {
                 }
             })),
             ui_resource: None,
+            visibility: None,
         },
         ToolDescriptor {
             name: "legion_todo_groups".to_string(),
@@ -228,6 +231,7 @@ pub fn tools() -> Vec<ToolDescriptor> {
                 // 无参数：目录结构就那一份，没什么可筛的
             })),
             ui_resource: None,
+            visibility: None,
         },
         // ══════════════════════════════════════════════════════════
         // 写
@@ -279,6 +283,7 @@ pub fn tools() -> Vec<ToolDescriptor> {
                 "required": ["content"]
             })),
             ui_resource: None,
+            visibility: None,
         },
         ToolDescriptor {
             name: "legion_todo_update".to_string(),
@@ -334,6 +339,7 @@ pub fn tools() -> Vec<ToolDescriptor> {
                 "required": ["id"]
             })),
             ui_resource: None,
+            visibility: None,
         },
         ToolDescriptor {
             name: "legion_todo_note".to_string(),
@@ -376,6 +382,7 @@ pub fn tools() -> Vec<ToolDescriptor> {
                 "required": ["id", "body"]
             })),
             ui_resource: None,
+            visibility: None,
         },
         ToolDescriptor {
             name: "legion_todo_claim".to_string(),
@@ -427,6 +434,7 @@ pub fn tools() -> Vec<ToolDescriptor> {
                 "required": ["id"]
             })),
             ui_resource: None,
+            visibility: None,
         },
         ToolDescriptor {
             name: "legion_todo_delete".to_string(),
@@ -469,6 +477,7 @@ pub fn tools() -> Vec<ToolDescriptor> {
                 "required": ["id"]
             })),
             ui_resource: None,
+            visibility: None,
         },
     ]
 }

@@ -61,6 +61,53 @@ fn ui_resource_of(tool: &Value) -> Option<String> {
     }
 }
 
+/// ⭐ 从一条工具的 `_meta` 里掏出它的 **`visibility`**（谁能调）。
+///
+/// ## 规范原文（`specification/draft/apps.mdx`）
+///
+/// ```text
+/// visibility?: Array<"model" | "app">
+/// - defaults to ["model", "app"] if omitted
+/// - "model": Tool visible to and callable by the agent
+/// - "app":   Tool callable by the app from the same server connection only
+/// - tools/list: Host MUST NOT include tools whose visibility 不含 "model"
+/// ```
+///
+/// ## 返回值语义
+///
+/// - `None` = **server 没声明**（等价于双方都能用）
+/// - `Some(v)` = server **明确声明了**（可能只含 `"app"` ⇒ agent 不该看见）
+///
+/// ⚠️ **两种写法都认**（跟 [`ui_resource_of`] 同一个道理）：
+/// `_meta.ui.visibility`（新）/ `_meta["ui/visibility"]`（旧）。
+///
+/// ⚠️ **不认识的值原样保留**，不报错、不丢弃 —— 规范以后可能加新值，
+/// 那时候不该让**整份工具清单**解析失败。
+///
+/// ⚠️ **形状不对时打警告但继续**：`visibility` 不是数组 ⇒ 当没声明。
+/// 理由同 [`ui_resource_of`]：一条工具的坏 meta，不该让整个 server 连不上。
+///
+/// ⚠️ **这里只负责"读懂"，不负责"过滤"**。判据在
+/// [`ToolDescriptor::is_agent_visible`]（`domain/agent.rs`），
+/// 免得解析和判断各写一份、日后漂移。
+fn visibility_of(tool: &Value) -> Option<Vec<String>> {
+    let meta = tool.get("_meta")?;
+    let raw = meta
+        .pointer("/ui/visibility")
+        .or_else(|| meta.get("ui/visibility"))?;
+    match raw.as_array() {
+        Some(arr) => Some(
+            arr.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect(),
+        ),
+        None => {
+            eprintln!("[legion] 忽略一条坏的工具 meta：visibility 不是数组（{raw:?}）");
+            None
+        }
+    }
+}
+
 /// 一个**连着的** MCP 会话 —— 传输 + 协议状态。
 pub struct McpClient {
     transport: Box<dyn Transport>,
@@ -163,6 +210,7 @@ impl McpClient {
                         // 两条来源（平台 / 工作台）在 agent 眼里必须同一个形状。
                         input_schema: t.get("inputSchema").cloned(),
                         ui_resource: ui_resource_of(t),
+                        visibility: visibility_of(t),
                     })
                     .collect()
             })
@@ -386,5 +434,96 @@ mod tests {
         assert_eq!(out["content"][1]["type"], "image");
         // 非 content 的字段也**没丢**
         assert_eq!(out["structuredContent"]["n"], 1);
+    }
+
+    // ============ `visibility` 解析 ============
+    //
+    // 守的是「server 声明 → legion 读懂」这一跳。
+    // ⚠️ 过滤判据本身在 `ToolDescriptor::is_agent_visible`（`domain/agent.rs`），
+    // 那边有独立的单测；这里只测**解析**。
+
+    /// 新写法 `_meta.ui.visibility` ⇒ 读得到。
+    #[test]
+    fn visibility_new_spelling_is_read() {
+        let t = json!({ "_meta": { "ui": { "visibility": ["app"] } } });
+        assert_eq!(visibility_of(&t), Some(vec!["app".to_string()]));
+    }
+
+    /// 旧写法 `_meta["ui/visibility"]` ⇒ 也读得到（跟 `ui_resource_of` 同一个判据）。
+    #[test]
+    fn visibility_legacy_spelling_is_read() {
+        let t = json!({ "_meta": { "ui/visibility": ["model"] } });
+        assert_eq!(visibility_of(&t), Some(vec!["model".to_string()]));
+    }
+
+    /// **没声明 ⇒ `None`**，不是 `Some([])`。
+    ///
+    /// 这两者**含义不同**：`None` = server 没写；`Some([])` = 写了但空。
+    /// 排查时「它到底声明了没」必须答得出来。
+    #[test]
+    fn visibility_absent_is_none_not_empty_vec() {
+        let t = json!({ "name": "x" });
+        assert_eq!(visibility_of(&t), None);
+        let t2 = json!({ "_meta": { "ui": { "resourceUri": "ui://x" } } });
+        assert_eq!(visibility_of(&t2), None, "有 ui 但没 visibility ⇒ None");
+    }
+
+    /// 形状不对（不是数组）⇒ `None` + 警告，**不 panic、不丢整个清单**。
+    ///
+    /// 判据同 `ui_resource_of`：一条工具的坏 meta，不该让整个 server 连不上。
+    #[test]
+    fn visibility_wrong_shape_falls_back_to_none() {
+        let t = json!({ "_meta": { "ui": { "visibility": "app" } } });
+        assert_eq!(visibility_of(&t), None, "字符串不是数组 ⇒ 当没声明");
+        let t2 = json!({ "_meta": { "ui": { "visibility": 42 } } });
+        assert_eq!(visibility_of(&t2), None);
+    }
+
+    /// 不认识的值**原样保留**（不报错、不丢弃）——
+    /// 规范以后可能加新值，那时候不该让整份清单解析失败。
+    #[test]
+    fn visibility_unknown_values_are_preserved() {
+        let t = json!({ "_meta": { "ui": { "visibility": ["model", "user", "future"] } } });
+        assert_eq!(
+            visibility_of(&t),
+            Some(vec![
+                "model".to_string(),
+                "user".to_string(),
+                "future".to_string()
+            ]),
+            "不认识的值也要留着 —— 丢掉就等于替 server 改声明"
+        );
+    }
+
+    /// 数组里混了非字符串 ⇒ 跳过那个，其余照收（不整条丢）。
+    #[test]
+    fn visibility_mixed_array_keeps_strings() {
+        let t = json!({ "_meta": { "ui": { "visibility": ["app", 123, null] } } });
+        assert_eq!(visibility_of(&t), Some(vec!["app".to_string()]));
+    }
+
+    /// ⭐ 端到端：`list_tools` 真把 `visibility` 填进 `ToolDescriptor`。
+    ///
+    /// 上面六条只测了 `visibility_of()` 这个纯函数；
+    /// **这条守的是「接线」** —— 解析函数写对了但忘了在 `list_tools` 里调，
+    /// 上面全绿、这里会红。（#140 那类"注释里知道但没接上"的坑）
+    #[test]
+    fn list_tools_fills_visibility_into_descriptor() {
+        // ⚠️ 不调 `connect()` —— 它会额外消耗 initialize / tools/list / resources/list
+        // 三条脚本响应（见 `connect` ③）。这条只想验 `list_tools` 的接线。
+        let t = Scripted::new(vec![ok(json!({ "tools": [
+            { "name": "app_only",  "_meta": { "ui": { "visibility": ["app"] } } },
+            { "name": "both",      "_meta": { "ui": { "visibility": ["model","app"] } } },
+            { "name": "undeclared" }
+        ]}))]);
+        let mut c = McpClient::new(Box::new(t));
+        let tools = c.list_tools().unwrap();
+
+        assert_eq!(tools.len(), 3);
+        assert_eq!(tools[0].visibility, Some(vec!["app".to_string()]));
+        assert!(!tools[0].is_agent_visible(), "app-only ⇒ agent 不该看见");
+        assert!(tools[1].is_agent_visible(), "含 model ⇒ 可见");
+        assert_eq!(tools[2].visibility, None, "没声明 ⇒ None");
+        assert!(tools[2].is_agent_visible(), "没声明 ⇒ 可见");
     }
 }
