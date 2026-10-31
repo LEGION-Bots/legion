@@ -337,11 +337,20 @@ async fn open_external(path: String) -> Result<legion_core::browser::OpenedBrows
 ///
 /// ⚠️ 传的是**用户可见的路径** ⇒ 路径不存在要**明确报错**，
 /// 不能静默失败（用户点了没反应会以为是卡了）。
+///
+/// ⚠️ **链接和本地文件是两条路，判据在前缀上**：
+/// 有 scheme 的（`http://` / `https://` / `mailto:`）走 `open_url`，
+/// 其余当本地路径走 `open_path`（先验存在）。
+///
+/// 为什么把 `mailto:` 也归进来：前端现在把**所有** `<a>` 点击都交到这里
+/// （`link-click.ts`），邮件链接也是超链。不归的话它会落到
+/// `Path::new("mailto:...").exists()` ⇒ 报「文件不存在」，误导性很大。
 #[tauri::command]
 async fn open_with_default(path: String) -> Result<(), String> {
-    // 链接（http/https）走 open_url，本地文件走 open_path —— 语义不同，
+    // 链接（http/https/mailto）走 open_url，本地文件走 open_path —— 语义不同，
     // 虽然 opener 内部可能殊途同归，但显式区分便于将来各自加策略。
-    if path.starts_with("http://") || path.starts_with("https://") {
+    const URL_SCHEMES: &[&str] = &["http://", "https://", "mailto:"];
+    if URL_SCHEMES.iter().any(|p| path.starts_with(p)) {
         return tauri_plugin_opener::open_url(&path, None::<&str>).map_err(|e| e.to_string());
     }
     if !std::path::Path::new(&path).exists() {
@@ -599,6 +608,147 @@ mod change_events;
 mod logging_bridge;
 mod todo_cmds;
 
+/// 建主窗口 —— **并且在 webview 层把导航拦死**。
+///
+/// # 为什么窗口不在 `tauri.conf.json` 里声明了（2026-10-31）
+///
+/// 因为**必须挂 `on_navigation`**，而它只在 [`tauri::WebviewWindowBuilder`] 上
+/// —— config 声明的窗口挂不了（`tauri::Builder` 上没有这个 hook，
+/// 只能构建期设，建完再设不行）。
+///
+/// ⇒ 把窗口从 config 挪到代码。**配置参数一个都没丢**，见下面逐行对应。
+/// （先例：IDES 也是代码建窗口，它的 `app.windows` 同样是空的。）
+///
+/// # ⚠️ 为什么必须拦
+///
+/// legion 是**单页应用**，而 webview 的**默认行为是允许导航**。
+/// 任何没被前端拦住的跳转，都会：
+///
+/// ```text
+/// 点一个链接 → webview 真的去加载那个页面 → legion 界面被整个换掉
+/// ```
+///
+/// ⇒ 用户看到的是「点一下链接，legion 没了」，而且**回不来**
+/// （地址栏都没有，没法后退）。
+///
+/// ## 前端拦了不够吗
+///
+/// 不够。`link-click.ts` 只覆盖「**左键点击 md 里的 `<a>`**」这一条路径：
+///
+/// | 路径 | 前端拦得住吗 |
+/// |---|---|
+/// | 左键点 md 里的链接 | ✅ |
+/// | 中键点击 | ❌ |
+/// | 右键「在新标签页打开」 | ❌ |
+/// | JS `location.href = ...` | ❌ |
+/// | 拖拽链接进窗口 | ❌ |
+/// | `interactive={false}` 时（拦截根本没挂） | ❌ |
+///
+/// ⇒ 前端是**功能实现**（决定去哪），这里是**安全网**（保证出不去）。
+///
+/// # 判据：只放行「本来就在 legion 里的」URL
+///
+/// ```text
+/// tauri://localhost / http://tauri.localhost   ← 生产：legion 自己的资源
+/// http://localhost:1420                        ← 开发：vite
+/// ```
+///
+/// ⚠️ **别的方案「拦外链、放内链」是反的** —— 白名单要写「内链长什么样」，
+/// 因为内链只有 2-3 个，外链无穷多。写成黑名单必然漏。
+fn build_main_window(app: &tauri::App) -> tauri::Result<tauri::WebviewWindow> {
+    use legion_core::logging::{LogLevel, LogRecord, LogSource};
+    use tauri::Manager;
+
+    let is_dev = cfg!(debug_assertions);
+    // ⚠️ clone 一份日志句柄进闭包 —— 壳里没有 `tracing`（只有 core 有），
+    //    而 `eprintln!` 在 release 下用户看不到 ⇒ 要进日志文件。
+    let log = app.state::<logging_bridge::AppLog>().0.clone();
+
+    let builder = tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::default())
+        // ↓ 以下对应原来 tauri.conf.json 的 app.windows[0]
+        .title("legion")
+        .inner_size(1280.0, 800.0)
+        .resizable(true)
+        .on_navigation(move |url| {
+            let ok = navigates_within_legion(url, is_dev);
+            if !ok {
+                // ⚠️ 这条 warn 要留：用户报「点链接界面没了 / 点了没反应」时，
+                //    它是唯一能说明「哪一次跳转被拦下」的证据。
+                let _ = log.write(
+                    LogRecord::new(
+                        LogSource::Rust,
+                        LogLevel::Warn,
+                        format!("拦下 webview 导航（不让外部页面顶掉 legion 界面）：{url}"),
+                    )
+                    .with_fields(serde_json::json!({ "url": url.as_str(), "dev": is_dev })),
+                );
+                // 终端也打一份 —— dev 时最方便（日志文件要翻）
+                eprintln!("[legion] 拦下导航：{url}");
+            }
+            ok
+        });
+
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .hidden_title(true)
+        .traffic_light_position(tauri::LogicalPosition::new(20.0, 17.0));
+
+    builder.build()
+}
+
+/// 这个 URL 是不是「还在 legion 自己里面」。
+///
+/// ## 为什么要按 scheme + host 判，而不是按路径前缀
+///
+/// 因为**开发和生产用的是不同的 origin**：
+///
+/// | 模式 | origin | 说明 |
+/// |---|---|---|
+/// | 生产 | `tauri://localhost` | Tauri 自定义协议（macOS/Linux） |
+/// | 生产（Win） | `http://tauri.localhost` | Windows 上用 http 主机的形式 |
+/// | 开发 | `http://localhost:1420` | vite dev server |
+///
+/// ⚠️ 路径判断不可靠：`/index.html`、`/assets/...` 之外还有前端路由。
+/// 而 origin 是**有限集合**，判它最省事也最不容易漏。
+///
+/// ⚠️ **页内锚点**（`#foo`）不会触发导航（同文档跳转），不用管。
+fn navigates_within_legion(url: &tauri::Url, is_dev: bool) -> bool {
+    // ① Tauri 自定义协议（生产，macOS / Linux）
+    if url.scheme() == "tauri" {
+        return true;
+    }
+
+    let Some(host) = url.host_str() else {
+        // 没有 host 的（`about:blank` / `data:` / `file:`）一律不放行 ——
+        // 那些都意味着「已经离开 legion 了」。
+        return false;
+    };
+
+    // ② Windows 的生产形态（`http://tauri.localhost/...`）
+    if host == "tauri.localhost" {
+        return true;
+    }
+
+    // ③ 开发：vite dev server
+    //
+    // ⚠️ **只在 dev 放行**。release 里如果也放行 localhost，等于给
+    //    「本地有个服务占了这个端口」开后门 —— 那可能不是 vite（是别的程序，也可能是攻击者）。
+    //
+    // ⚠️ 三个 host 都要放行 —— 它们**不是同一个 origin**（2026-10-30 踩过）：
+    //
+    //     `localhost:1420`  ≠  `127.0.0.1:1420`  ≠  `[::1]:1420`
+    //
+    //     vite 默认只听 IPv4 / 或只听 IPv6，取决于配置和系统。
+    //     只认 `localhost` 的话，某天 vite 换成 `127.0.0.1` 监听，
+    //     窗口就白屏了 —— 而报错是「导航被拦」，看起来像这段代码坏了。
+    if is_dev && url.port() == Some(1420) && matches!(host, "localhost" | "127.0.0.1" | "[::1]") {
+        return true;
+    }
+
+    false
+}
+
 fn main() {
     // ⭐ **日志最先装配** —— 后面每一步（包括持久化层起不来）都该留下证据。
     //
@@ -639,6 +789,12 @@ fn main() {
     };
 
     let app = tauri::Builder::default()
+        // ⭐ **主窗口在这里建**（不在 tauri.conf.json）—— 因为要挂 `on_navigation`。
+        //    见 `build_main_window` 的注释（为什么必须拦、拦什么）。
+        .setup(|app| {
+            build_main_window(app)?;
+            Ok(())
+        })
         // ⭐ 用系统默认程序打开文件（点附件卡片）—— 见 `open_with_default` 的注释
         .plugin(tauri_plugin_opener::init())
         .manage(PlatformState {
@@ -781,4 +937,100 @@ fn main() {
         //    （`registry` 里做）—— 那是**不产生**僵尸，
         //    不是"产生后清理"。成本一次系统调用，不该省。
     });
+}
+
+#[cfg(test)]
+mod navigation_tests {
+    use super::navigates_within_legion;
+    use tauri::Url;
+
+    fn u(s: &str) -> Url {
+        Url::parse(s).expect("测试里的 URL 必须合法")
+    }
+
+    /// ⭐ **生产：legion 自己的资源要放行**，否则窗口白屏、应用起不来。
+    ///
+    /// ⚠️ 这条最要紧：拦错的方向是「全拦」，那比「全放行」更糟 ——
+    /// 应用直接打不开，而且原因看起来像「窗口代码坏了」。
+    #[test]
+    fn allows_own_assets_in_production() {
+        // macOS / Linux：Tauri 自定义协议
+        assert!(navigates_within_legion(
+            &u("tauri://localhost/index.html"),
+            false
+        ));
+        assert!(navigates_within_legion(
+            &u("tauri://localhost/assets/app.js"),
+            false
+        ));
+        // Windows：http 形态
+        assert!(navigates_within_legion(
+            &u("http://tauri.localhost/index.html"),
+            false
+        ));
+    }
+
+    /// ⭐ **外部页面一律拦** —— 这是这个功能的全部目的。
+    #[test]
+    fn blocks_external_pages() {
+        for bad in [
+            "https://example.com",
+            "http://example.com/a",
+            "file:///etc/passwd",
+            "data:text/html,<h1>x</h1>",
+            "javascript:alert(1)",
+            "about:blank",
+        ] {
+            assert!(
+                !navigates_within_legion(&u(bad), false),
+                "外部页面必须拦下来，否则 legion 界面会被顶掉：{bad}"
+            );
+        }
+    }
+
+    /// ⚠️ **开发放行 vite**，但只在 dev。
+    #[test]
+    fn allows_vite_only_in_dev() {
+        for good in [
+            "http://localhost:1420/",
+            "http://127.0.0.1:1420/",
+            "http://[::1]:1420/",
+        ] {
+            assert!(
+                navigates_within_legion(&u(good), true),
+                "dev 下 vite 必须放行，否则窗口起不来：{good}"
+            );
+        }
+
+        // ⭐ release 下**不许**放行 localhost ——
+        //    那等于给「本地占了 1420 的任意程序」开后门。
+        for bad in ["http://localhost:1420/", "http://127.0.0.1:1420/"] {
+            assert!(
+                !navigates_within_legion(&u(bad), false),
+                "release 下不该信任 localhost（可能是别的程序占的）：{bad}"
+            );
+        }
+    }
+
+    /// ⚠️ 端口必须是 1420 —— 别的端口的本地服务不是我们的。
+    #[test]
+    fn rejects_other_local_ports_even_in_dev() {
+        assert!(!navigates_within_legion(&u("http://localhost:3000/"), true));
+        assert!(!navigates_within_legion(&u("http://127.0.0.1:8080/"), true));
+    }
+
+    /// ⚠️ `tauri.localhost` 只在**没有端口或标准端口**时成立；
+    /// 带端口的 `tauri.localhost:9999` 不是我们的（虽然现实里不会出现，
+    /// 但这说明判断是按 origin 而不是按 host 子串）。
+    #[test]
+    fn does_not_allow_lookalike_hosts() {
+        assert!(!navigates_within_legion(
+            &u("https://tauri.localhost.evil.com/"),
+            false
+        ));
+        assert!(!navigates_within_legion(
+            &u("https://localhost:1420/"),
+            false
+        ));
+    }
 }

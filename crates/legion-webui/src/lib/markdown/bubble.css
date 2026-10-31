@@ -308,6 +308,24 @@
   object-fit: cover;
 }
 
+/*
+ * ⭐ 图片能点开（2026-10-31 加，见 `link-click.ts` 的 `attachLinkClick`）。
+ *
+ * ⚠️ **只给真能点的加 `cursor: pointer`。**
+ *
+ * `data:image/...` 的图片**点不了** —— 它没有对应的文件，`classifyLinkHref`
+ * 会判成 `empty`，点了什么都不会发生。若也给它 pointer，用户会觉得
+ * 「能点但坏了」，比不可点更糟。
+ *
+ * ⇒ 判据：**光标本身就是承诺**，别对做不到的事做承诺。
+ *
+ * 用属性选择器而不是 JS 加 class：`[src]` 匹配的是 **attribute 原值**
+ * （不是解析后的 `.src` property），跟 `getAttribute("src")` 看到的一致。
+ */
+.md-body img:not([src^="data:"]) {
+  cursor: pointer;
+}
+
 /* ══════════════════════════════════════════════════════════════
    ⭐ 文件卡片（`createAttachmentCard` 生成 —— 输入框和气泡**共用**）
    ──────────────────────────────────────────────────────────────
