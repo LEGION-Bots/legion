@@ -519,7 +519,21 @@ impl IdesAgentHost {
     /// 两者后果相反：`Unknown` 时 agent 按默认行事（正常对话），
     /// 若当成「不在」，正在跟用户聊天的 agent 会**不说话**。
     pub fn set_active_agent(&self, agent_id: Option<impl Into<String>>) {
-        self.active_agent.set(agent_id);
+        self.active_agent.set(agent_id.map(Into::into));
+        // ⚠️ 这条日志**必须留**：它是「前端上报真到了后端」的唯一证据。
+        //
+        // 前端 `invoke` 成功只说明命令送到了 —— 不代表这里收到了、存对了。
+        // 排查「为什么 t2 不知道用户不在」时，先看这行有没有打：
+        //   - 没打 ⇒ 前端没发 / IPC 断了
+        //   - 打了但值不对 ⇒ 前端传错了
+        //   - 打了且对 ⇒ 问题在 sensor 或注入侧
+        //
+        // （频率很低：用户切会话才一次，不是每轮都打。）
+        tracing::info!(
+            target: "legion::sensing",
+            active_agent = ?self.active_agent_id(),
+            "用户注意力切换"
+        );
     }
 
     /// 读当前「用户在看谁」（调试 / 测试用）。
