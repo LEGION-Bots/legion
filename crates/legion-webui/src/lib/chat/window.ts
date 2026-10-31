@@ -164,6 +164,48 @@ export function spacerHeightsByCount(
 }
 
 /**
+ * 上下 spacer 的高度 —— **按每条消息的实测高度求和**（issue #160）。
+ *
+ * 跟 `spacerHeightsByCount`（单一均值）的区别，以及为什么单一均值治不了：
+ * 见 `rowHeight.ts` 文件头（真实高度跨度近 90 倍，实测 `scrollHeight`
+ * 在滚动中漂了 1435px ⇒ 滚动条跳 ⇒ 用户看到「闪」）。
+ *
+ * ## ⚠️ 为什么这个版本不会引发「测量 → 总高变 → 位置漂」的环
+ *
+ * `heightOf` 返回的是「**这条消息自己**多高」，**跟窗口当前在哪无关** ——
+ * 窗口怎么挪，同一条消息的高度都是同一个数 ⇒ 求和结果只跟 `state` 有关，
+ * 不会因为「上次算了多少」而反向影响这次。
+ *
+ * （`spacerHeightsByCount` 那条警告针对的是「拿当前窗口的实测均值当常量」，
+ * 那才会漂。按条缓存是另一回事。）
+ *
+ * @param heightOf 取某条消息的高度；没量过的话由调用方给 fallback
+ */
+export function spacerHeightsByIds(
+  state: WindowState,
+  ids: readonly string[],
+  heightOf: (id: string) => number,
+): { top: number; bottom: number } {
+  const safeEnd = Math.min(state.end, ids.length);
+  const safeStart = Math.min(Math.max(0, state.start), safeEnd);
+
+  // ⚠️ `Math.max(0, NaN)` 是 **NaN**，不是 0 —— 直接用会把整个 spacer 变成 NaN，
+  //    高度是 NaN 的元素布局直接崩（而且不报错，只是「什么都没了」）。
+  //    一次测量异常就能把整页搞坏，所以这里逐个兜。
+  const h = (id: string): number => {
+    const v = heightOf(id);
+    return Number.isFinite(v) && v > 0 ? v : 0;
+  };
+
+  let top = 0;
+  for (let i = 0; i < safeStart; i++) top += h(ids[i]);
+
+  let bottom = 0;
+  for (let i = Math.max(0, safeEnd); i < ids.length; i++) bottom += h(ids[i]);
+  return { top, bottom };
+}
+
+/**
  * 估算「一屏能放几条」。
  *
  * @param viewH     视口高度
