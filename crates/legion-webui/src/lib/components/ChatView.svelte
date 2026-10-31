@@ -97,8 +97,44 @@
     jumpToBottom?: () => void;
   } = $props();
 
-  /** 视口上下各缓冲几条 */
-  const BUFFER_ROWS = 10;
+  /**
+   * 视口上下各缓冲几条。
+   *
+   * ## 为什么是 5 而不是 10（2026-10-31 实测）
+   *
+   * 原来 10 ⇒ 窗口 = `rowsPerScreen(≈6) + 2×10` = **26 条**。
+   *
+   * 实测代价（Chrome，同一份数据只改窗口大小）：
+   *
+   * | 窗口 | DOM 节点 | ⑤ DOM 建 | ⑥ 首帧 | 总计 |
+   * |---|---|---|---|---|
+   * | 6 条 | 305 | 46.5ms | 15.6ms | 68ms |
+   * | 15 条 | 1050 | 65.6ms | 18.5ms | **91ms** |
+   * | 26 条（原值） | 1410 | 76.3ms | 22.4ms | **105ms** |
+   * | 60 条（全渲染） | 3181 | 115.8ms | 24.3ms | 146ms |
+   *
+   * ⇒ 26 → 15 省 **14ms（13%）**。
+   *
+   * ## ⚠️ 别指望这个数能解决卡顿
+   *
+   * 曲线很平（6→60 条只涨 2.1 倍），因为**成本≈线性于节点数**。
+   * T1 真机真正的瓶颈在 **⑥ 首帧画 306ms**（Chrome 只要 22ms，差 13.6 倍）
+   * —— 那是 **paint**，跟**像素面积**有关，跟「渲染多少条」关系不大。
+   *
+   * ⇒ 这次调整是**便宜且无害的收益**，不是解药。
+   *   真瓶颈要减少单条消息的像素面积（折叠长消息/工具块），那属于呈现层。
+   *
+   * ## 为什么砍到 5 是安全的
+   *
+   * 原设计判据（作者注释）：「就算估算差 30%，可见区域仍然被 3 倍大小的
+   * 窗口完全覆盖」。改成 5 之后，窗口按估算高度算仍有 `16×120 = 1920px`
+   * ≈ **3.1 倍视口**（621px），仍满足这条判据。
+   * 而且真实行高远大于 120（实测平均 233~885px），实际覆盖更宽。
+   *
+   * ⚠️ 代价：窗口移动频率变高（`overflowDirection` 更早判「盖不住」）。
+   *    但**移动是廉价的**（只重算条数 + 更新 spacer），渲染才是大头。
+   */
+  const BUFFER_ROWS = 5;
   /** 距顶多少像素触发「加载更老」 */
   const LOAD_THRESHOLD = 200;
   /** 距底多少像素以上才显示「回到最底」 */
@@ -131,12 +167,35 @@
    *    所以估得不准只会让窗口大小/移动量差一点，**不会露白**。
    */
   const AVG_ROW_H = 120;
+
+  /**
+   * 🔬 **测量专用**：`?windowRows=<n>` 强制窗口大小 / `?fullRender=1` 渲染全部。
+   *
+   * ⚠️ 只用于回答「去掉虚拟化要多久」这类问题，**不是产品行为**。
+   * 默认（不带参数）走正常逻辑，行为完全不变。
+   */
+  const MEASURE_ROWS =
+    typeof location !== "undefined"
+      ? Number(new URLSearchParams(location.search).get("windowRows") ?? NaN)
+      : NaN;
+  const FULL_RENDER =
+    typeof location !== "undefined" &&
+    new URLSearchParams(location.search).has("fullRender");
+
   const windowOpts = $derived<WindowOpts>({
-    rowsPerScreen: Math.max(
-      MIN_ROWS,
-      estimateRowsPerScreen(scrollEl?.clientHeight ?? 600, AVG_ROW_H, MIN_ROWS),
-    ),
-    bufferRows: BUFFER_ROWS,
+    rowsPerScreen: FULL_RENDER
+      ? 1e6 // 窗口 = 全部消息
+      : Number.isFinite(MEASURE_ROWS) && MEASURE_ROWS > 0
+        ? MEASURE_ROWS
+        : Math.max(
+            MIN_ROWS,
+            estimateRowsPerScreen(
+              scrollEl?.clientHeight ?? 600,
+              AVG_ROW_H,
+              MIN_ROWS,
+            ),
+          ),
+    bufferRows: FULL_RENDER || Number.isFinite(MEASURE_ROWS) ? 0 : BUFFER_ROWS,
   });
 
   /**
