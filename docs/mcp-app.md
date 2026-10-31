@@ -252,17 +252,24 @@ callMcpTool: async ({ tool }) => `【MOCK】${tool} 的结果`
 
 ## 8. 文件地图
 
-| 文件 | 干什么 |
-|---|---|
-| `crates/legion-core/src/mcp/inprocess.rs` | 进程内 Transport（两条 mpsc + server 线程 + 按 id 挑响应） |
-| `crates/legion-core/src/builtin/` | 内置 server 注册表（`transport_for` / `NAMES`）+ 秒表 |
-| `crates/legion-core/src/domain/mcp.rs` | `McpTransport::InProcess { builtin }`（⚠️ `#[serde(rename="inprocess")]`） |
-| `crates/legion-ides/src/workbench_tool.rs` | MCP 工具 → ides `Tool`（持 `Arc<Mutex<McpManager>>`，`spawn_blocking` 挪出 tokio worker） |
-| `crates/legion-ides/src/tools.rs` | `legion_toolset_with(scope, workbench_tools)` |
-| `crates/legion-webui/src/lib/workbench/host.ts` | 挂载链路 + `feedTool` + `sandboxProxyUrl` |
-| `crates/legion-webui/src/lib/workbench/runtimes.svelte.ts` | `startMount` / `reload` / `updateByTool` |
-| `crates/legion-webui/src/lib/workbench/demo-servers.ts` | 内置 server 注册（注册完**立刻 start**） |
-| `crates/legion-core/examples/mcp_inprocess_probe.rs` | B 方案可行性验证（McpClient 一行没改就跑通） |
+> ⚠️ **先看这一条**：带 🔬 的文件**只在预研分支 `exp/mcp-app-workbench` 上，`main` 上没有**。
+> 本文档记录的是**预研验证过的事实**，不是「main 上已有的实现」。
+> 正式做时**参照它重写，不复制**（判据见 [`#147`](http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/legion/issues/147)）——
+> 预研代码的价值在结论，不在代码；搬一半进 main 会让两边开始漂移。
+
+| 文件 | 干什么 | 在 main？ |
+|---|---|---|
+| 🔬 `crates/legion-core/src/mcp/inprocess.rs` | 进程内 Transport（两条 mpsc + server 线程 + 按 id 挑响应） | ❌ 预研分支 |
+| 🔬 `crates/legion-core/src/builtin/` | 内置 server 注册表（`transport_for` / `NAMES`）+ 秒表 | ❌ 预研分支 |
+| `crates/legion-core/src/domain/mcp.rs` | `McpTransport::InProcess { builtin }`（⚠️ `#[serde(rename="inprocess")]`） | ✅ |
+| 🔬 `crates/legion-ides/src/workbench_tool.rs` | MCP 工具 → ides `Tool`（持 `Arc<Mutex<McpManager>>`，`spawn_blocking` 挪出 tokio worker） | ❌ 预研分支 |
+| `crates/legion-ides/src/tools.rs` | `legion_toolset_with(scope, workbench_tools)` | ✅ |
+| `crates/legion-webui/src/lib/workbench/host.ts` | 挂载链路 + `feedTool` + `sandboxProxyUrl` | ✅ |
+| `crates/legion-webui/src/lib/workbench/runtimes.svelte.ts` | `startMount` / `reload` / `updateByTool` | ✅ |
+| `crates/legion-webui/src/lib/workbench/demo-servers.ts` | 内置 server 注册（注册完**立刻 start**） | ✅ |
+| 🔬 `crates/legion-core/examples/mcp_inprocess_probe.rs` | B 方案可行性验证（McpClient 一行没改就跑通） | ❌ 预研分支 |
+
+> 🔬 那四个 = **#147 里「实验代码不进 main」的那批**。它们现在是**参考手册**，不是合并候选。
 
 ---
 
