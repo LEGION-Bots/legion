@@ -5,6 +5,8 @@ import type {
   DiscoveredAgent,
   McpServerConfig,
   McpServerView,
+  StoredMessage,
+  StoredToolCall,
   StoredTurn,
   ToolCallBrief,
   ToolCallDetail,
@@ -1075,6 +1077,136 @@ export function createMockAdapter(
 
 function seedExtraTurns() {
   if (typeof location === "undefined") return;
+
+  // ⭐ **真实形态**（2026-10-31 加）：造出跟 T1 一样的「少数巨行 + 多数正常」分布。
+  //
+  // 为什么需要它：`?seedTurns=N` 造的全是纯文本消息（每条 ~80px），
+  // 测不出真实场景 —— 实测 T1 有 26 条里 8 条巨行（最大 5506px、
+  // 含 153 个工具调用块），占了 68% 的高度。
+  //
+  // 用法：`?seedReal=30`（轮数）→ 每轮 1~3 条消息，其中约 1/3 是巨行
+  //
+  // ⚠️ 这同样**不是产品行为**，是开发验证手段。
+  const realParam = new URLSearchParams(location.search).get("seedReal");
+  if (realParam) {
+    const turns = Math.max(1, Number(realParam) || 30);
+    const out: StoredTurn[] = [];
+    const base = Date.UTC(2026, 9, 1, 1, 0, 0);
+
+    const askList = [
+      "看一下这个模块的边界在哪",
+      "跑一遍 workspace 测试",
+      "这个报错你觉得根因是什么",
+      "帮我把这段逻辑拆出来",
+      "clippy 过了吗",
+    ];
+
+    for (let i = 0; i < turns; i++) {
+      const ts = new Date(base + i * 11 * 60 * 1000);
+      const msgs: StoredMessage[] = [
+        {
+          role: "user",
+          content: askList[i % askList.length],
+          parts: [],
+          toolCalls: [],
+        },
+      ];
+
+      // ⭐ **贴近 T1 真实分布**（2026-10-31 实测校准）：
+      //
+      // T1 的 26 条消息里 8 条巨行，高度分布是
+      //   [5506, 1821, 1771, 1755, 1501, 1243, 1213, 733]
+      // 其余 18 条正常（~60px）。关键：**高度主要来自长文本 + 少量工具块**，
+      // 不是靠堆几百个块 —— 前者占像素，后者占**节点数**。
+      //
+      // ⚠️ 节点数才是渲染成本的主因（实测 ~0.02ms/节点）。
+      //    所以这里用「长文本 + 中等数量工具块」，不要堆 150 个块。
+      const GIANT_TOOLS = [40, 12, 5, 8, 4, 3, 6, 2];
+      const isGiant = i % 3 === 0;
+      const toolCount = isGiant ? GIANT_TOOLS[(i / 3) % GIANT_TOOLS.length] : 2;
+
+      const toolCalls: StoredToolCall[] = [];
+      for (let k = 0; k < toolCount; k++) {
+        toolCalls.push({
+          id: `c${i}_${k}`,
+          name: k % 4 === 0 ? "bash" : k % 4 === 1 ? "read" : k % 4 === 2 ? "grep" : "ls",
+          arguments: JSON.stringify({
+            command:
+              k % 4 === 0
+                ? `cargo test -p legion-core --lib ${k}`
+                : `/Users/mima0000/Documents/legion/crates/legion-core/src/mod_${k}.rs`,
+          }),
+        });
+      }
+
+      msgs.push({
+        role: "assistant",
+        // ⭐ 巨行的主要高度来自**长文本**（跟 T1 一致），不是块数。
+        //    每段都是真实 markdown，渲染出来才有真实的高度/节点比。
+        content: isGiant
+          ? [
+              "要回答这个问题，得先确认本地到底有没有装东西。我先查证，不凭印象说。",
+              "",
+              "**第一件事**：`legion-core` 的边界在哪。这里有个容易搞错的地方 ——",
+              "`domain/` 是纯类型，`ports.rs` 是 trait，两者都不碰具体实现。",
+              "",
+              "```rust",
+              "pub trait AgentHost {",
+              "    fn spawn(&self, id: &AgentId) -> Result<Handle, Error>;",
+              "}",
+              "```",
+              "",
+              "**第二件事**：为什么不能反过来让 `ides-core` 实现我们的 trait。",
+              "那样依赖方向就反了。",
+              "",
+              "- 依赖方向必须是 legion → ides-core",
+              "- 适配器只做翻译，不做决策",
+              "- 一旦出现 `if` 判断业务就越线了",
+              "",
+              "> 判据：每个 `if` 问自己「这是格式问题还是业务问题？」",
+              "",
+              "**第三件事**：那条 5506px 的消息，里面 153 个块是真实现状。",
+              "虚拟列表管不了它 —— 它只管「载入多少条」，管不了「呈现有多长」。",
+              "",
+              "| 问题 | 谁管 |",
+              "|---|---|",
+              "| 渲染 26 条 vs 3 条 | 虚拟列表 |",
+              "| 单条 5506px | 呈现层 |",
+            ].join("\n")
+          : "跑完了，结果跟预期一致。",
+        reasoning: isGiant
+          ? "我先查证再回答。" + "这一步要确认几件事。".repeat(6)
+          : undefined,
+        parts: [],
+        toolCalls,
+      });
+
+      // 每个 toolCall 配一条结果消息 —— 渲染层靠它出工具块
+      for (const c of toolCalls) {
+        msgs.push({
+          role: "tool",
+          content: `exit 0\n${"output line\n".repeat(2)}`,
+          parts: [],
+          toolCalls: [],
+          toolCallId: c.id,
+        });
+      }
+
+      out.push({
+        id: `real#${i + 1}`,
+        agentId: "adai",
+        startedAt: ts.toISOString(),
+        elapsedMs: 1200 + (i % 7) * 300,
+        cursor: 20000 + i,
+        messages: msgs,
+      } as unknown as StoredTurn);
+    }
+
+    const prev = mockTurns.adai ?? [];
+    mockTurns.adai = [...out, ...prev];
+    return;
+  }
+
   const n = Number(new URLSearchParams(location.search).get("seedTurns") ?? 0);
   if (!Number.isFinite(n) || n <= 0) return;
 

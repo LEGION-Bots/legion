@@ -6,6 +6,7 @@
   import { createShellStore } from "$lib/shell/shell.svelte";
   import { createChatStore } from "$lib/chat/chatStore.svelte";
   import { turnsToChatMessages } from "$lib/chat/history";
+  import { perf, afterFirstPaint } from "$lib/perf";
   import { createWorkbenchStore } from "$lib/workbench/store.svelte";
   import { getWorkbenchRuntimes } from "$lib/workbench/runtimes.svelte";
   import { registerDemoServers } from "$lib/workbench/demo-servers";
@@ -144,6 +145,12 @@
     //    而那个 id 的唯一来源是这里（切换会话时定的）。
     chat.setAgent(agentId);
 
+    // ⭐ 性能打点（2026-10-31）：回答「打开对话卡在哪一层」。
+    //    ⚠️ 必须测到**首帧画完** —— 只测到 `chat.load()` 会得出「一点都不慢」
+    //    的错误结论（那时 DOM 还没建）。判据见 `perf.ts` 的注释。
+    // i18n-exempt: 打点标签，只进 console 不上屏
+    perf.begin("打开对话", { agentId });
+
     // ⭐ **一次拿回最近 N 轮正文**（2026-10-28 改，issue #117）。
     //
     // 原来这里是 **N+1**：
@@ -159,6 +166,8 @@
     //    30 轮 ≈ 600 KB，本机 IPC 可以接受（不是网络）。
     //    **别开太大** —— 500 轮 ≈ 10 MB，首屏会卡。
     const turns = await ipc.call("agentGetRecentTurns", { agentId, limit: 30 });
+    // i18n-exempt: 打点标签，只进 console 不上屏
+    perf.mark("① IPC 取 30 轮", { turns: turns.length });
     // 记住最早那一轮的游标 —— 「加载更老」要从它往前翻
     oldestCursor = turns.length > 0 ? turns[turns.length - 1].cursor : undefined;
 
@@ -166,10 +175,42 @@
     //    这一步**必须在前端做** —— 两个接口顺序不一致才是坑，
     //    所以后端统一给倒序，谁是「从上往下」由渲染侧决定。
     const ordered = [...turns].reverse();
-    chat.load(turnsToChatMessages(ordered));
+    // i18n-exempt: 打点标签，只进 console 不上屏
+    perf.mark("② reverse");
 
-    // 只有「一页拿满了」才可能有更老的 —— 没拿满说明已经到头
+    const msgs = turnsToChatMessages(ordered);
+    // i18n-exempt: 打点标签，只进 console 不上屏
+    perf.mark("③ 组装", { messages: msgs.length });
+
+    chat.load(msgs);
+    // i18n-exempt: 打点标签，只进 console 不上屏
+    perf.mark("④ 写状态（chat.load）");
+
+    // ⚠️ **业务先做完，再做打点的等待**。
+    //    否则 `hasOlder` 会被 `await` 推迟 16-32ms —— 打点改变了被测量对象，
+    //    那测出来的数字就不是用户的真实体验了。
     hasOlder = turns.length >= 30;
+
+    // ⚠️⚠️ 这两段是**卡顿真正发生的地方** —— 别在 ④ 就收工。
+    //
+    // ⚠️ 整个包在 `if (perf.enabled)` 里：关掉打点时**不能多等两帧**。
+    //    那 16-32ms 在正常路径上是白付的成本（打点不该改变被测量对象的性能）。
+    if (perf.enabled) {
+      await tick(); // Svelte 把 DOM 建出来（JS 时间）
+      // i18n-exempt: 打点标签，只进 console 不上屏
+      perf.mark("⑤ DOM 建完（tick）");
+
+      await afterFirstPaint(); // 浏览器布局 + 绘制（排版时间）
+      const view = document.querySelector("[data-testid='chat-view']");
+      // i18n-exempt: 打点标签，只进 console 不上屏
+      perf.mark("⑥ 首帧画完", {
+        // 实际建了多少条消息 —— 对照虚拟列表的窗口大小（≈ 一屏 + 2×BUFFER_ROWS）
+        rows: view?.querySelectorAll(".row").length ?? 0,
+        nodes: view?.querySelectorAll("*").length ?? 0,
+      });
+
+      perf.done();
+    }
   }
 
   // ⚠️ **不能把 onMount 的回调写成 async**（2026-10-18 修）：
