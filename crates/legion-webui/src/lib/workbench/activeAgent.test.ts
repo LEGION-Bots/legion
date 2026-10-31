@@ -95,12 +95,17 @@ describe("上报「用户在看谁」", () => {
     await store.loadAgents();
     const id = mockAgents[0]!.id;
 
-    // 制造一次失败：临时把 mock 的 setActiveAgent 换掉
+    // 制造一次失败：临时把 ipc.call 换成「setActiveAgent 一律 reject」。
+    //
+    // ⚠️ 用 `as typeof ipc.call` 一次断言，不要用 `@ts-expect-error` ——
+    //    那指令是「这里**应该**有类型错」，而这里只是**故意传不同类型**，
+    //    加了它反而会在类型能对上时误报「多余的指令」。
     const { ipc } = await import("$lib/ipc");
     const original = ipc.call;
-    // @ts-expect-error 测试里故意塞一个会 reject 的实现
-    ipc.call = (cmd: string) =>
-      cmd === "setActiveAgent" ? Promise.reject(new Error("模拟失败")) : original.call(ipc, cmd, {});
+    ipc.call = ((cmd: string, args: unknown) =>
+      cmd === "setActiveAgent"
+        ? Promise.reject(new Error("模拟失败"))
+        : original(cmd as never, args as never)) as typeof ipc.call;
 
     try {
       store.selectAgent(id);
