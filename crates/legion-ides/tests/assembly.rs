@@ -96,6 +96,8 @@ async fn hooks_are_hot_swappable_without_clobbering_memory() {
         Arc::new(ides_core::event::NullSink),
         tmp_ws(),
         None,
+        // 测试路径：不装 session-focus（需要 agent 身份 + 状态源）
+        None,
     );
 
     // ① with_memory 装进去的 hook 在
@@ -189,6 +191,8 @@ async fn agent_ships_with_tool_output_spill_enabled() {
         Arc::new(ides_core::event::NullSink),
         tmp_ws(),
         None,
+        // 测试路径：不装 session-focus（需要 agent 身份 + 状态源）
+        None,
     );
     assert!(
         plain.agent.tool_output().is_some(),
@@ -208,6 +212,8 @@ async fn agent_ships_with_tool_output_spill_enabled() {
         Arc::new(NoopDelta),
         Arc::new(ides_core::event::NullSink),
         tmp_ws(),
+        None,
+        // 测试路径：不装 session-focus（需要 agent 身份 + 状态源）
         None,
     );
     assert!(
@@ -253,6 +259,8 @@ async fn real_llm_end_to_end_writes_memory() {
         memory.clone(),
         Arc::new(ides_core::event::NullSink),
         tmp_ws(),
+        None,
+        // 测试路径：不装 session-focus（需要 agent 身份 + 状态源）
         None,
     );
     let rt = legion_ides::spawn_runtime(&assembled);
@@ -313,6 +321,8 @@ async fn both_assembly_paths_install_the_sensing_hook() {
         Arc::new(ides_core::event::NullSink),
         tmp_ws(),
         None,
+        // 测试路径：不装 session-focus（需要 agent 身份 + 状态源）
+        None,
     );
     let names = plain.agent.hooks().names();
     assert!(
@@ -329,6 +339,8 @@ async fn both_assembly_paths_install_the_sensing_hook() {
         Arc::new(NoopDelta),
         Arc::new(ides_core::event::NullSink),
         tmp_ws(),
+        None,
+        // 测试路径：不装 session-focus（需要 agent 身份 + 状态源）
         None,
     );
     let names = streaming.agent.hooks().names();

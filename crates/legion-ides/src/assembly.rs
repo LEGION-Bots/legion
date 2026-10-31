@@ -185,6 +185,15 @@ pub fn open_memory_in_ram(llm: Arc<dyn LlmClient>) -> Arc<GnmMemory> {
 ///
 /// ⚠️ **`llm` 必须和 `open_memory` 拿到的是同一个 Arc** ——
 /// 建两个 client 会变成两条独立连接池，将来记账会发现「有两个地方在花钱」。
+// ⚠️ `too_many_arguments`（8 个）—— **这不是噪音，是个真信号**：
+//    这个函数的「可选项」已经长到该打包了（`chat_log` / `sensing` 都是 Option）。
+//
+//    ⇒ 该做的重构是 `AssembleOpts { chat_log, sensing, .. }`，
+//    但那要动 20+ 个调用点，**不该混在「接 session-focus」这一件事里**。
+//    （判据：一个 PR 一件事；补丁超过两轮就停手盘点。）
+//
+//    TODO(#145 后续)：参数打包。
+#[allow(clippy::too_many_arguments)]
 pub fn assemble_streaming(
     llm: Arc<dyn LlmClient>,
     system_prompt: impl Into<String>,
@@ -195,6 +204,11 @@ pub fn assemble_streaming(
     workspace: std::path::PathBuf,
     // ⭐ 聊天记录落盘目标（`None` = 不落盘，测试用）
     chat_log: Option<ChatLogTarget>,
+    // ⭐ 「用户在看谁」的注入目标（`None` = 不装 session-focus，测试用路径）
+    //
+    // ⚠️ 为什么不给默认值：Rust 没有默认参数，而 `None` 必须是**显式**的 ——
+    //    跟 `events` 同一个判据（「不想收事件就传 NullSink，但必须显式」）。
+    sensing: Option<SensingTarget>,
 ) -> Assembled {
     let agent = install_chat_log(
         Agent::new(llm, system_prompt)
@@ -222,7 +236,7 @@ pub fn assemble_streaming(
     );
     // ⚠️ 感知 hook **也必须两条路径都装**（跟 tools / chat_log 同一个教训：
     //    「用哪条路径建 agent 悄悄决定它有什么能力」）。
-    let agent = install_sensing(agent);
+    let agent = install_sensing(agent, sensing);
     Assembled {
         agent: Arc::new(agent),
         memory,
@@ -282,22 +296,59 @@ fn install_chat_log(agent: Agent, target: Option<ChatLogTarget>) -> Agent {
     agent
 }
 
+/// 「用户在看谁」的注入目标（issue #145 §9.2）。
+///
+/// ## 为什么它跟 [`ChatLogTarget`] 长得像
+///
+/// 同样的理由：**`Hook::apply` 拿不到 agent 身份**（`TurnCtx` 只有 `turn_id`），
+/// 所以 `agent_id` 必须**构造时**带上。
+///
+/// ## ⚠️ 为什么状态源是共享的 `Arc`（不是每 agent 一份）
+///
+/// 「用户当前在看哪个 agent」是**平台级唯一状态** —— 所有 agent 看的是同一份。
+/// 每个 agent 一份的话，t2 永远不知道 t1 被选中。
+#[derive(Clone)]
+pub struct SensingTarget {
+    /// 这个 agent 自己的 id（用来跟 `active_agent_id` 比）
+    pub agent_id: String,
+    /// ⭐ 平台级共享的「用户在看谁」状态源。
+    ///
+    /// ⚠️ 生产由壳（IPC）写入；测试可以塞一个内存实现。
+    pub active_agent: Arc<dyn legion_core::sensing::ActiveAgentSource>,
+}
+
 /// 把感知 hook 装到 agent 上（issue #145）。
 ///
-/// ## 现在装的是**默认清单**（时间 / 平台 / 路径 / 主机名）
+/// ## 两档
 ///
-/// `session-focus`（用户是不是在看它）**还没装** —— 它需要一个由 IPC 写入的
-/// 状态源，而 IPC 布线是下一步（#145 §9.2）。
+/// | 传什么 | 装什么 |
+/// |---|---|
+/// | `sensing = None` | **默认清单**：platform / hostname / time |
+/// | `sensing = Some(t)` | 默认清单 **+ `session-focus`**（用户是不是在看它） |
 ///
-/// ⚠️ 但 `SessionFocusSensor` 和它的单测**已经就绪**，接线时只是换一个
-/// `Arc<dyn ActiveAgentSource>` 实现 —— **结构不改，扩展是填空**。
+/// ⚠️ `session-focus` 需要要 `agent_id` + 状态源，所以只能在有 `SensingTarget`
+/// 时装 —— 测试路径（`None`）拿不到 agent 身份。
 ///
 /// ## ⚠️ 为什么要检查 `Hooks::add` 的返回值
 ///
 /// 它返回的是 `Option<被顶掉的旧 hook>` —— **`None` 才表示装成功**（反直觉）。
 /// 真顶掉了说明名字撞了，那是 bug（会静默丢功能）。
-fn install_sensing(agent: Agent) -> Agent {
-    let hook: Arc<dyn ides_core::Hook> = Arc::new(super::sensing_hook::SensingHook::default());
+fn install_sensing(agent: Agent, sensing: Option<SensingTarget>) -> Agent {
+    let mut sensors = super::sensing_hook::SensingHook::default_sensors();
+
+    if let Some(t) = sensing {
+        // ⚠️ session-focus 放**最后** —— 它最容易变（用户随时可能切走），
+        //    而 prompt caching 是前缀匹配，易变的必须靠后。
+        sensors = super::sensing_hook::SensingHook::with_session_focus(
+            sensors,
+            Arc::new(legion_core::sensing::SessionFocusSensor::new(
+                t.agent_id,
+                t.active_agent,
+            )),
+        );
+    }
+
+    let hook: Arc<dyn ides_core::Hook> = Arc::new(super::sensing_hook::SensingHook::new(sensors));
     let hooked = hook.name().to_string();
     if let Some(old) = agent.hooks().add(hook) {
         panic!(
@@ -333,6 +384,8 @@ pub fn assemble_agent(
     workspace: std::path::PathBuf,
     // ⭐ 聊天记录落盘目标（`None` = 不落盘，测试用）
     chat_log: Option<ChatLogTarget>,
+    // ⭐ 「用户在看谁」的注入目标（真 host 走这条 ⇒ 生产**必须**传 `Some`）
+    sensing: Option<SensingTarget>,
 ) -> Assembled {
     let agent = install_chat_log(
         Agent::new(llm, system_prompt)
@@ -355,7 +408,7 @@ pub fn assemble_agent(
         chat_log,
     );
     // ⚠️ 感知 hook 两条路径都装（同 tools / chat_log）。
-    let agent = install_sensing(agent);
+    let agent = install_sensing(agent, sensing);
     Assembled {
         agent: Arc::new(agent),
         memory,

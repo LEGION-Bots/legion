@@ -61,6 +61,8 @@ async fn a_real_turn_lands_in_chat_log() {
             agent_id: "t1".into(),
             run_id: "testrun".into(),
         }),
+        // 测试路径：不装 session-focus（需要 agent 身份 + 状态源）
+        None,
     );
 
     let rt = legion_ides::spawn_runtime(&assembled);
@@ -151,6 +153,8 @@ async fn failed_turn_stores_end_reason() {
             agent_id: "t1".into(),
             run_id: "testrun".into(),
         }),
+        // 测试路径：不装 session-focus（需要 agent 身份 + 状态源）
+        None,
     );
 
     let rt = legion_ides::spawn_runtime(&assembled);
@@ -214,6 +218,8 @@ async fn same_turn_id_in_two_runs_are_two_rows() {
                 agent_id: "t1".into(),
                 run_id: "run_A".into(),
             }),
+            // 测试路径：不装 session-focus（需要 agent 身份 + 状态源）
+            None,
         );
         let rt = legion_ides::spawn_runtime(&assembled);
         rt.submit(Input::user("第一次运行的对话"));
@@ -241,6 +247,8 @@ async fn same_turn_id_in_two_runs_are_two_rows() {
                 agent_id: "t1".into(),
                 run_id: "run_B".into(),
             }),
+            // 测试路径：不装 session-focus（需要 agent 身份 + 状态源）
+            None,
         );
         let rt = legion_ides::spawn_runtime(&assembled);
         rt.submit(Input::user("重启之后的对话"));
@@ -285,6 +293,8 @@ async fn without_target_nothing_is_written() {
         Arc::new(ides_core::event::NullSink),
         tmp_ws(),
         None,
+        // 测试路径：不装 session-focus（需要 agent 身份 + 状态源）
+        None,
     );
 
     let rt = legion_ides::spawn_runtime(&assembled);
@@ -320,6 +330,8 @@ async fn two_turns_are_two_rows() {
             agent_id: "t1".into(),
             run_id: "testrun".into(),
         }),
+        // 测试路径：不装 session-focus（需要 agent 身份 + 状态源）
+        None,
     );
 
     let rt = legion_ides::spawn_runtime(&assembled);
@@ -374,6 +386,8 @@ async fn injected_history_is_not_stored_again() {
             agent_id: "t1".into(),
             run_id: "testrun".into(),
         }),
+        // 测试路径：不装 session-focus（需要 agent 身份 + 状态源）
+        None,
     );
 
     let rt = legion_ides::spawn_runtime(&assembled);
