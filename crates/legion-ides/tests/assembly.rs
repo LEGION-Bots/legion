@@ -289,3 +289,52 @@ async fn real_llm_end_to_end_writes_memory() {
         ov.recent.len()
     );
 }
+
+/// ⭐ **哨兵：两条装配路径都装了感知 hook**（issue #145）。
+///
+/// # 为什么这条值得单独存在
+///
+/// `assemble_agent` 和 `assemble_streaming` 是**两份独立的 builder 链**
+/// （真 host 走后者）。历史教训出现过三次同一个病：
+/// **「用哪条路径建 agent，悄悄决定它有什么能力」** ——
+/// tools、chat_log 都踩过，这里是第三个。
+///
+/// ⇒ 只装一条 = 开发环境好好的、生产一跑就瞎。
+///
+/// ⚠️ 这条红了的意思是「**两条路径漏了一条**」，不是「测试过时了」。
+#[tokio::test]
+async fn both_assembly_paths_install_the_sensing_hook() {
+    // ① 非流式
+    let memory = open_memory_in_ram(fake_llm());
+    let plain = assemble_agent(
+        fake_llm(),
+        "测试用 system prompt",
+        memory,
+        Arc::new(ides_core::event::NullSink),
+        tmp_ws(),
+        None,
+    );
+    let names = plain.agent.hooks().names();
+    assert!(
+        names.iter().any(|n| n == "sensing"),
+        "`assemble_agent` 造出来的 agent 没装感知 hook（实际有：{names:?}）"
+    );
+
+    // ② 流式（真 host 走这条）
+    let memory = open_memory_in_ram(fake_llm());
+    let streaming = legion_ides::assemble_streaming(
+        fake_llm(),
+        "测试用 system prompt",
+        memory,
+        Arc::new(NoopDelta),
+        Arc::new(ides_core::event::NullSink),
+        tmp_ws(),
+        None,
+    );
+    let names = streaming.agent.hooks().names();
+    assert!(
+        names.iter().any(|n| n == "sensing"),
+        "`assemble_streaming`（真 host 走的路）没装感知 hook（实际有：{names:?}）——\
+         非流式那条有、这条没有 = 测试环境验不出、真跑就瞎"
+    );
+}

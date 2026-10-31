@@ -1,0 +1,412 @@
+//! **SensingHook** —— 把感知层的内容注入 system prompt（issue #145）。
+//!
+//! ## 它做什么（就三步）
+//!
+//! ```text
+//! ① 遍历所有 sensor 读一遍
+//! ② 拼成纯内容（legion_core::sensing::compose）
+//! ③ ctx.push_section("perception", body)
+//! ```
+//!
+//! ⚠️ **就这三步。** 别在这里加判断 —— 判断都在 sensor 里（纯函数，好测）。
+//!
+//! ## ⭐ 幂等是**内核给的**，不用自己防
+//!
+//! `ides-core` 的 system prompt 是**结构化**的（`SystemPrompt = base + sections`），
+//! `push_section(name, content)` 的语义是：
+//!
+//! > **同名 ⇒ 替换内容，位置不动；不同名 ⇒ 追加。**
+//!
+//! ⇒ 同一个块注入两次**只有一份**。所以这里**不需要**「记住上一次渲染过没」那种状态。
+//! （`tests::does_not_accumulate_within_one_turn` 钉住这个假设 ——
+//! 内核若改成 append，那条会红。）
+//!
+//! ## ⚠️ 挂 `TurnStart`，不挂 `PerIteration`
+//!
+//! 虽然同名替换不会累积，但**每轮只需一次**：
+//! 一轮只有几秒到几十秒，「时间在 turn 中途变」没有信息量。
+//!
+//! 而且 `begin_turn` 每轮 `TurnCtx::new(..., system_prompt.clone())` ⇒ 全新 ctx，
+//! 天然不跨轮残留。
+//!
+//! ## ⚠️⚠️ 块名有校验，写错了会**静默失败**
+//!
+//! `SystemPrompt::put()` 里：
+//!
+//! ```text
+//! is_valid_name: 非空 && len <= 64 && 每个字符 ∈ [A-Za-z0-9_-]
+//! 不合法 ⇒ debug_assert!（dev/test 炸）+ 返回 false（release 静默不插）
+//! ```
+//!
+//! ⇒ **release 下名字写错 = agent 永远瞎着，且没有任何报错。**
+//! 所以这里**必须检查返回值并 warn**（见 [`SensingHook::apply`]）。
+//! 名字本身是常量 `"perception"`，合法。
+//!
+//! ## ⚠️ 失败怎么办
+//!
+//! | 情况 | 处理 |
+//! |---|---|
+//! | 某个 sensor 读不到 | 它自己返回空（`core` 侧已 log），这里照常拼剩下的 |
+//! | **全部 sensor 都空** | **完全不注入**（`compose` 返回 `None`）—— 不塞空块 |
+//! | `push_section` 返回 false | ⚠️ **warn**（名字非法/内容空）—— 这是唯一的静默失败点 |
+//!
+//! ## ⚠️ 名字必须唯一
+//!
+//! `Hooks::add` 是**按名字静默覆盖**的 —— 同名会顶掉前一个，且**不报错**。
+//! `chat_log_hook.rs` 里踩过（两个实例得叫 `chat-log-start` / `chat-log-end`）。
+//!
+//! `tests::hook_name_is_stable` 钉住这个名字，改它等于改契约。
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use ides_core::ctx::TurnCtx;
+use ides_core::hook::Stage;
+use ides_core::Hook;
+use legion_core::sensing::{
+    compose, HostnameSensor, PathSensor, PlatformSensor, Reading, Sensor, TimeSensor,
+};
+
+/// ⭐ 注入用的块名。
+///
+/// ⚠️ 必须是 `[A-Za-z0-9_-]`（内核 `is_valid_name` 的规则），且**全局唯一**
+/// —— 和别人用同名会互相替换内容。
+const SECTION_NAME: &str = "perception";
+
+/// 感知注入 hook。
+pub struct SensingHook {
+    /// ⚠️ **顺序 = 输出顺序**。
+    ///
+    /// 调用方负责把**稳定的放前面、易变的放后面**（prompt caching 是前缀匹配，
+    /// 前面的行一变，后面全部重算）。这里刻意**不自动排序** —— 那是加机制，
+    /// 而且排序规则藏在代码里，读的人看不见。
+    sensors: Vec<Arc<dyn Sensor>>,
+}
+
+impl SensingHook {
+    /// 用给定的 sensor 列表构造（**顺序即输出顺序**）。
+    pub fn new(sensors: Vec<Arc<dyn Sensor>>) -> Self {
+        Self { sensors }
+    }
+
+    /// 第一批默认 sensor（顺序按「稳定 → 易变」排好）。
+    ///
+    /// | 顺序 | sensor | 为什么在这个位置 |
+    /// |---|---|---|
+    /// | 1 | `platform` | 一辈子不变 |
+    /// | 2 | `hostname` | 一辈子不变（进程内缓存） |
+    /// | 3 | `path` | 一个进程内不变 |
+    /// | 4 | `time` | **每分钟变** → 靠后 |
+    ///
+    /// ⚠️ `session-focus` 需要 agent 身份和状态源，所以**不在**这里 ——
+    /// 装配方自己构造并用 [`Self::with_session_focus`] 追加到末尾。
+    pub fn default_sensors() -> Vec<Arc<dyn Sensor>> {
+        vec![
+            Arc::new(PlatformSensor),
+            Arc::new(HostnameSensor),
+            Arc::new(PathSensor),
+            Arc::new(TimeSensor),
+        ]
+    }
+
+    /// 在列表末尾追加 `session-focus`（最易变，所以放最后）。
+    pub fn with_session_focus(
+        mut sensors: Vec<Arc<dyn Sensor>>,
+        sensor: Arc<dyn Sensor>,
+    ) -> Vec<Arc<dyn Sensor>> {
+        sensors.push(sensor);
+        sensors
+    }
+
+    /// 读一遍所有 sensor（放开给测试与调试用）。
+    pub fn read_all(&self) -> Vec<Reading> {
+        // ⚠️ 故意**不加** catch_unwind：`Sensor` 的契约是「不许 panic」，
+        //    静默吞掉 panic 会让"写错的 sensor"永远不被发现。
+        //    （失败要返回空 + 自己 log，不是 panic。）
+        self.sensors.iter().flat_map(|s| s.read()).collect()
+    }
+}
+
+impl Default for SensingHook {
+    fn default() -> Self {
+        Self::new(Self::default_sensors())
+    }
+}
+
+#[async_trait]
+impl Hook for SensingHook {
+    /// ⚠️ 改这个名字等于改契约（同名会被 `Hooks::add` 静默覆盖）。
+    fn name(&self) -> &str {
+        "sensing"
+    }
+
+    fn stage(&self) -> Stage {
+        Stage::TurnStart
+    }
+
+    async fn apply(&self, ctx: &mut TurnCtx) -> anyhow::Result<()> {
+        // ── ① 读 ──
+        let readings = self.read_all();
+
+        // ── ② 拼（全空 ⇒ 什么都不注入）──
+        let Some(body) = compose(&readings) else {
+            return Ok(());
+        };
+
+        // ── ③ 注入 ──
+        //
+        // ⚠️⚠️ 必须检查返回值：`false` = 名字非法或内容为空 ⇒ **静默不插**。
+        //    这是整个链路唯一的静默失败点，不 warn 的话表现是
+        //    「agent 一直不知道现在几点」，而查不到任何错误。
+        let inserted = ctx.push_section(SECTION_NAME, body);
+        if !inserted {
+            tracing::error!(
+                target: "legion::sensing",
+                section = SECTION_NAME,
+                "感知注入被拒绝（块名非法或内容为空）—— 本轮的感知内容**没有进 system prompt**"
+            );
+        }
+
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use legion_core::sensing::{MemoryActiveAgent, SessionFocusSensor};
+
+    /// 造一个「永远产出固定行」的假 sensor（测注入链路本身，
+    /// 不掺真 sensor 的不确定性）。
+    struct FixedSensor {
+        name: &'static str,
+        lines: Vec<Reading>,
+    }
+
+    impl Sensor for FixedSensor {
+        fn name(&self) -> &str {
+            self.name
+        }
+        fn read(&self) -> Vec<Reading> {
+            self.lines.clone()
+        }
+    }
+
+    fn fixed(name: &'static str, k: &str, v: &str) -> Arc<dyn Sensor> {
+        Arc::new(FixedSensor {
+            name,
+            lines: vec![(k.to_string(), v.to_string())],
+        })
+    }
+
+    fn ctx() -> TurnCtx {
+        TurnCtx::new(1, "q", "BASE")
+    }
+
+    // ── 契约 ──
+
+    #[test]
+    fn hook_name_is_stable() {
+        // ⚠️ 改名字会让「注册两个 hook」互相覆盖。钉住它。
+        assert_eq!(SensingHook::default().name(), "sensing");
+    }
+
+    #[test]
+    fn stage_is_turn_start() {
+        assert_eq!(SensingHook::default().stage(), Stage::TurnStart);
+    }
+
+    /// ⚠️ 块名必须符合内核的 `is_valid_name`（`[A-Za-z0-9_-]`、≤64、非空）。
+    /// 不合法 ⇒ release 下**静默不插**。
+    #[test]
+    fn section_name_is_legal() {
+        assert!(!SECTION_NAME.is_empty());
+        assert!(SECTION_NAME.len() <= 64);
+        assert!(
+            SECTION_NAME
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'),
+            "块名非法，release 下会静默不插：{SECTION_NAME:?}"
+        );
+    }
+
+    // ── 注入 ──
+
+    #[tokio::test]
+    async fn injects_perception_block() {
+        let hook = SensingHook::new(vec![fixed("a", "platform", "macos")]);
+        let mut c = ctx();
+        hook.apply(&mut c).await.unwrap();
+
+        let sp = c.system_prompt();
+        assert!(
+            sp.starts_with("BASE"),
+            "不能把原来的 system prompt 弄丢，实际：{sp}"
+        );
+        // 标签是内核按块名生成的
+        assert!(sp.contains("<perception>"), "实际：{sp}");
+        assert!(sp.contains("platform: macos"), "实际：{sp}");
+        assert!(sp.contains("</perception>"), "实际：{sp}");
+    }
+
+    /// ⚠️ 不许双份标签（core 包了 + 内核又包一层）。
+    #[test]
+    fn no_double_wrapping() {
+        let hook = SensingHook::new(vec![fixed("a", "k", "v")]);
+        let body = compose(&hook.read_all()).unwrap();
+        assert!(!body.contains("<perception>"), "compose 不该带标签：{body}");
+    }
+
+    #[tokio::test]
+    async fn keeps_sensor_order() {
+        let hook = SensingHook::new(vec![
+            fixed("a", "platform", "macos"),
+            fixed("b", "now_utc", "2026-10-31T09:20Z"),
+        ]);
+        let mut c = ctx();
+        hook.apply(&mut c).await.unwrap();
+
+        let sp = c.system_prompt();
+        let p = sp.find("platform:").unwrap();
+        let t = sp.find("now_utc:").unwrap();
+        assert!(p < t, "顺序必须原样保留，实际：{sp}");
+    }
+
+    #[tokio::test]
+    async fn injects_nothing_when_all_sensors_empty() {
+        let hook = SensingHook::new(vec![]);
+        let mut c = ctx();
+        hook.apply(&mut c).await.unwrap();
+        assert_eq!(c.system_prompt(), "BASE", "空感知不该留下任何痕迹");
+    }
+
+    #[tokio::test]
+    async fn skips_empty_sensor_but_keeps_others() {
+        let empty: Arc<dyn Sensor> = Arc::new(FixedSensor {
+            name: "broken",
+            lines: vec![],
+        });
+        let hook = SensingHook::new(vec![empty, fixed("ok", "cwd", "/tmp")]);
+        let mut c = ctx();
+        hook.apply(&mut c).await.unwrap();
+
+        let sp = c.system_prompt();
+        assert!(
+            sp.contains("cwd: /tmp"),
+            "好的那个不能被坏的影响，实际：{sp}"
+        );
+    }
+
+    // ── ⭐ 幂等（依赖内核「同名替换」的语义）──
+
+    #[tokio::test]
+    async fn does_not_accumulate_within_one_turn() {
+        // 同一轮被调三次 —— 只该有一份
+        //
+        // ⚠️ 这条钉的是**内核的语义**（同名替换），不是我们的防御。
+        //    内核若改成 append，这里会红。
+        let hook = SensingHook::new(vec![fixed("a", "platform", "macos")]);
+        let mut c = ctx();
+        for _ in 0..3 {
+            hook.apply(&mut c).await.unwrap();
+        }
+        let count = c.system_prompt().matches("<perception>").count();
+        assert_eq!(count, 1, "同名块必须替换而不是追加：{}", c.system_prompt());
+    }
+
+    #[tokio::test]
+    async fn injects_again_on_a_new_turn() {
+        let hook = SensingHook::new(vec![fixed("a", "platform", "macos")]);
+
+        let mut c1 = ctx();
+        hook.apply(&mut c1).await.unwrap();
+        assert!(c1.system_prompt().contains("<perception>"));
+
+        let mut c2 = TurnCtx::new(2, "q2", "BASE");
+        hook.apply(&mut c2).await.unwrap();
+        assert!(
+            c2.system_prompt().contains("<perception>"),
+            "新的轮次必须重新注入（否则第二轮就瞎了）"
+        );
+    }
+
+    /// ⚠️ 内容变了要**跟着变**（同名替换 = 用新内容覆盖旧的）。
+    #[tokio::test]
+    async fn replaces_stale_content_on_next_turn() {
+        let hook = SensingHook::new(vec![fixed("a", "platform", "macos")]);
+        let mut c1 = ctx();
+        hook.apply(&mut c1).await.unwrap();
+
+        // 同一轮里内容变了（模拟状态源更新）—— 再调一次应覆盖
+        let hook2 = SensingHook::new(vec![fixed("a", "platform", "linux")]);
+        hook2.apply(&mut c1).await.unwrap();
+
+        let sp = c1.system_prompt();
+        assert!(sp.contains("linux"), "新内容要进，实际：{sp}");
+        assert!(!sp.contains("macos"), "旧内容要消失，实际：{sp}");
+    }
+
+    // ── 端到端：session focus 真的会改变注入内容 ──
+
+    #[tokio::test]
+    async fn elsewhere_changes_the_prompt() {
+        let src = Arc::new(MemoryActiveAgent::new());
+        src.set(Some("t2")); // 用户在别的 agent 那边
+
+        let sensors = SensingHook::with_session_focus(
+            vec![fixed("a", "platform", "macos")],
+            Arc::new(SessionFocusSensor::new("t1", src)),
+        );
+        let hook = SensingHook::new(sensors);
+        let mut c = ctx();
+        hook.apply(&mut c).await.unwrap();
+
+        let sp = c.system_prompt();
+        assert!(sp.contains("session_focus:"), "实际：{sp}");
+        assert!(sp.contains("NOT watching"), "实际：{sp}");
+    }
+
+    #[tokio::test]
+    async fn mine_does_not_add_session_focus() {
+        let src = Arc::new(MemoryActiveAgent::new());
+        src.set(Some("t1")); // 用户正在看 t1
+
+        let sensors = SensingHook::with_session_focus(
+            vec![fixed("a", "platform", "macos")],
+            Arc::new(SessionFocusSensor::new("t1", src)),
+        );
+        let hook = SensingHook::new(sensors);
+        let mut c = ctx();
+        hook.apply(&mut c).await.unwrap();
+
+        let sp = c.system_prompt();
+        assert!(
+            !sp.contains("session_focus"),
+            "常态不该占 token，实际：{sp}"
+        );
+    }
+
+    // ── 默认清单 ──
+
+    #[tokio::test]
+    async fn default_sensors_produce_a_usable_block() {
+        let hook = SensingHook::default();
+        let mut c = ctx();
+        hook.apply(&mut c).await.unwrap();
+
+        let sp = c.system_prompt();
+        assert!(sp.contains("platform:"), "实际：{sp}");
+        assert!(sp.contains("now_utc:"), "实际：{sp}");
+        assert!(sp.contains("cwd:"), "实际：{sp}");
+    }
+
+    /// ⚠️ 同一分钟内的读数必须**逐字节相同**（否则 prompt 缓存永远不命中）。
+    #[test]
+    fn time_readings_are_stable_within_a_minute() {
+        let s = TimeSensor;
+        let a = s.read();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let b = s.read();
+        assert_eq!(a, b, "同一分钟内感知必须完全一致");
+    }
+}
