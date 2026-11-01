@@ -52,44 +52,66 @@ import type {
 /**
  * 把一轮的扁平消息组装成「用户消息 + 助手回合」。
  *
- * 返回数组而不是单个对象，因为一轮里理论上有**多条** user 消息
- * （现在不会，但 iter 级中途插嘴后会 —— 那时这里不用改）。
+ * 返回数组而不是单个对象，因为一轮里**确实会有多条** user 消息 ——
+ * iter 级中途插嘴之后，一个 turn 里会夹着好几条 user（2026-11-01 实测：
+ * 一轮 10 个 sleep 的测试里插了 3 次嘴，落盘是 23 条消息里 4 条 user）。
+ *
+ * ⚠️ 所以这里**不只是「多条 user」**：一个 turn 会被切成**多段 assistant**。
+ *    id 必须能区分这些段，否则 `{#each}` 直接 `each_key_duplicate`
+ *    （见 `flushAssistant` 里 id 的来历）。
  */
 export function turnToChatMessages(turn: StoredTurn): ChatMessage[] {
   const out: ChatMessage[] = [];
   const iters: Iter[] = [];
 
+  /**
+   * 当前这段 assistant 的**起始消息下标**（`-1` = 还没开段）。
+   *
+   * ⭐ 用来生成**唯一且稳定**的 id —— 见下面 `flushAssistant` 的注释。
+   */
+  let segStart = -1;
+
   /** 当前 iter 里待填结果的工具调用（按 callId 索引） */
   let pendingTools = new Map<string, ToolPart>();
 
   const flushAssistant = () => {
-    if (iters.length === 0) return;
+    if (iters.length === 0) {
+      segStart = -1;
+      return;
+    }
     out.push({
       kind: "assistant",
-      // ⚠️ 一个 turn 只产生**一个** `AssistantTurn`（里面装 N 个 iter）。
+      // ## id 的来历（两次真 bug，都撞的是 `each_key_duplicate`）
       //
-      // ## ⚠️⚠️ 为什么要加 `hist:` 前缀（2026-10-27 修，真 bug）
+      // ### ① 2026-10-27：跨运行撞车 ⇒ 加 `hist:` 前缀
       //
-      // `turn_id` 在**上游是实例内自增**（不是全局唯一）——见
-      // `host.rs::turn_key` 的注释：「上游的 turn_id 是实例内自增」。
+      // `turn_id` 在**上游是实例内自增**（不是全局唯一）。重启后从 1 重来，
+      // 库里的 `hist` 和实时事件就有机会撞上同一个 id。
+      // ⇒ 前缀把「存过的轮次」和「本次运行的轮次」在 id 空间上分开。
       //
-      // 后果：
+      // ### ② 2026-11-01：**一个 turn 里有多段 assistant** ⇒ 加 `#m<下标>`
+      //
+      // 插嘴上线的当天就炸了（真机报 `each_key_duplicate`：
+      // `hist:t1#1793491516069#2` 在 indexes 1 和 3 重复）。
+      //
+      // 落盘是**一个 turn 一行**，`messages` 里塞着整轮的全部消息。
+      // 插嘴会在中途插入 user ⇒ 下面的 `case "user"` 会 `flushAssistant()`
+      // 把前面的助手内容封口。于是一个 turn 被切成**多段**：
+      //
       // ```text
-      // 上次运行：库里存了 t1#1 … t1#8
-      // 重启后   ：turn_id 又从 1 开始 ⇒ 实时事件带来 t1#1
-      // ⇒ 数组里两个 id = "t1#1"
-      // ⇒ ChatView 的 `{#each messages as m (m.id)}` 直接抛
-      //    each_key_duplicate，**整个聊天区渲染崩溃，消息全看不见**
+      // 库里：user / assistant / tool / assistant / user(插嘴) / assistant / …
+      // 组装：user │ assistant(段1) │ user(插嘴) │ assistant(段2) │ …
+      //        ↑ 只加 hist: 的话，段1 和段2 的 id 都是 `hist:<turn>` ⇒ 撞车
       // ```
       //
-      // ⇒ 历史侧加前缀，把「存过的轮次」和「本次运行的轮次」在 id 空间上分开。
-      //    这是**语义区分**，不是给 key 打补丁：它们确实是两种东西。
+      // ⇒ 用**这段在 `turn.messages` 里的起始下标**做后缀。
+      //    下标天生唯一、且只由数据决定（同一份数据怎么算都一样），
+      //    不依赖遍历状态 ⇒ 稳定。**这是 id 的语义：它标识「从哪条消息开始的这一段」。**
       //
-      // ⚠️ 根治方案（待定，见 issue）：`turn_id` 本该全局唯一
-      //    （legion 自己的 `chat_turn.id` 现在是 `{agent}#{turn_id}`，同样
-      //    只在一次运行内唯一 —— 审计表 `(agent_id, turn_id, call_id)` 主键
-      //    也有跨运行撞车的风险）。那需要动存储或上游，不在这一笔里做。
-      id: `hist:${turn.id}`,
+      // ⚠️ 根治方向（另议，不在这一笔）：`turn_id` 本该全局唯一
+      //    （`chat_turn.id` 现在是 `{agent}#{run}#{turn}`，同样只在一次运行内唯一）。
+      //    那需要动存储或上游。
+      id: `hist:${turn.id}#m${segStart}`,
       // ⭐ 带上时间 —— 每日分割线要靠它分组（本地时区）
       ...(turn.startedAt ? { at: turn.startedAt } : {}),
       iters: [...iters],
@@ -101,16 +123,22 @@ export function turnToChatMessages(turn: StoredTurn): ChatMessage[] {
       ...(turn.elapsedMs !== undefined ? { elapsedMs: turn.elapsedMs } : {}),
     });
     iters.length = 0;
+    segStart = -1;
   };
 
-  for (const m of turn.messages) {
+  for (let i = 0; i < turn.messages.length; i++) {
+    const m = turn.messages[i];
     switch (m.role) {
       case "user": {
         // 用户消息把前面的助手回合「封口」（多条 user = 多段对话）
         flushAssistant();
         const msg: UserMessage = {
           kind: "user",
-          id: `${turn.id}#u${out.length}`,
+          // 同 assistant：用**在 turn.messages 里的下标**做 id。
+          // 原来是 `${turn.id}#u${out.length}` —— 也能用，但它依赖 `out` 的长度，
+          // 是「遍历状态」而不是「数据本身」。统一成下标更直白，也不会因为
+          // 将来少 push 一个东西就错位。
+          id: `hist:${turn.id}#m${i}`,
           text: m.content,
           // ⭐ 同 turn 的时间（一轮里的消息都是那一刻开始的）
           ...(turn.startedAt ? { at: turn.startedAt } : {}),
@@ -121,6 +149,8 @@ export function turnToChatMessages(turn: StoredTurn): ChatMessage[] {
 
       case "assistant": {
         // ⭐ 一条 assistant = 一个 iter（见模块文档）
+        // 这一段的第一条 assistant 消息，记下它的下标当 id 后缀。
+        if (segStart < 0) segStart = i;
         const parts: MessagePart[] = [];
 
         // ① 思维链先出现：它是「在说之前想的」，顺序上在前

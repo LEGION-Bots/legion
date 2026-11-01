@@ -1247,7 +1247,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2122,7 +2122,7 @@ checksum = "b9e0384b61958566e926dc50660321d12159025e767c18e043daf26b70104c39"
 [[package]]
 name = "ides-core"
 version = "0.1.0"
-source = "git+http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git?rev=aab32bcb331a119860c8034b8c6b3d3368a4b532#aab32bcb331a119860c8034b8c6b3d3368a4b532"
+source = "git+http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git?rev=e6c02eff5a3479a7d293cd179492c1a52ff62255#e6c02eff5a3479a7d293cd179492c1a52ff62255"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2135,7 +2135,7 @@ dependencies = [
 [[package]]
 name = "ides-gnm"
 version = "0.1.0"
-source = "git+http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git?rev=aab32bcb331a119860c8034b8c6b3d3368a4b532#aab32bcb331a119860c8034b8c6b3d3368a4b532"
+source = "git+http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git?rev=e6c02eff5a3479a7d293cd179492c1a52ff62255#e6c02eff5a3479a7d293cd179492c1a52ff62255"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2150,7 +2150,7 @@ dependencies = [
 [[package]]
 name = "ides-llm-chat"
 version = "0.1.0"
-source = "git+http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git?rev=aab32bcb331a119860c8034b8c6b3d3368a4b532#aab32bcb331a119860c8034b8c6b3d3368a4b532"
+source = "git+http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git?rev=e6c02eff5a3479a7d293cd179492c1a52ff62255#e6c02eff5a3479a7d293cd179492c1a52ff62255"
 dependencies = [
  "anyhow",
  "async-openai",
@@ -3693,7 +3693,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4669,7 +4669,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5497,7 +5497,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

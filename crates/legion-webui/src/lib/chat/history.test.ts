@@ -38,13 +38,13 @@ describe("turnToChatMessages", () => {
     // ⭐ `at` = 这一轮的开始时间（每日分割线要靠它分组）
     expect(got[0]).toEqual({
       kind: "user",
-      id: "t1#1#u0",
+      id: "hist:t1#1#m0",
       text: "你好",
       at: "2026-10-27T12:00:00Z",
     });
     expect(got[1]).toMatchObject({
       kind: "assistant",
-      id: "hist:t1#1",
+      id: "hist:t1#1#m1",
       // ⭐ 同一个 turn 的 user 和 assistant **共享同一个 `at`** ——
       //    分割线只认 turn 边界，一轮里翻不了天
       at: "2026-10-27T12:00:00Z",
@@ -240,7 +240,7 @@ describe("⚠️ id 唯一性（真 bug：each_key_duplicate 把聊天区整个�
       }),
     );
     const a = got[1] as Extract<(typeof got)[number], { kind: "assistant" }>;
-    expect(a.id).toBe("hist:t1#1");
+    expect(a.id).toBe("hist:t1#1#m1");
   });
 
   it("⭐ 历史 + 实时并存时 id 不撞（重启后 turn_id 又从 1 开始）", () => {
@@ -291,9 +291,9 @@ describe("turnsToChatMessages", () => {
 
     expect(got.map((m) => (m.kind === "user" ? m.text : m.id))).toEqual([
       "第一句",
-      "hist:t1#1",
+      "hist:t1#1#m1",
       "第二句",
-      "hist:t1#2",
+      "hist:t1#2#m1",
     ]);
   });
 });
@@ -452,5 +452,87 @@ describe("多 iter 的 abort 判定", () => {
     if (assistant?.kind !== "assistant") throw new Error("类型收窄");
 
     expect(assistant.iters.some((i) => i.endReason === "aborted")).toBe(false);
+  });
+
+
+  it("⭐⭐⭐ 插嘴：一个 turn 里多段 assistant，id 必须各不相同（2026-11-01 真机炸的）", () => {
+    // 真实数据（库里的 t1#1793491516069#2）：一轮 10 个 sleep 的测试里插了 3 次嘴
+    const got = turnToChatMessages(
+      turn({
+        id: "t1#1793491516069#2",
+        messages: [
+          msg({ role: "user", content: "跑 10 个 sleep" }),        // 0
+          msg({ role: "assistant", content: "第 1 个" }),            // 1  ← 段1 起点
+          msg({ role: "tool", content: "{}", toolCallId: "c1" }),    // 2
+          msg({ role: "assistant", content: "第 3 个" }),            // 3
+          msg({ role: "user", content: "nih奥" }),                   // 4  ← 插嘴
+          msg({ role: "assistant", content: "看到了。" }),            // 5  ← 段2 起点
+          msg({ role: "tool", content: "{}", toolCallId: "c2" }),    // 6
+          msg({ role: "user", content: "哈哈" }),                    // 7  ← 插嘴
+          msg({ role: "assistant", content: "第 6 个" }),             // 8  ← 段3 起点
+          msg({ role: "user", content: "停下吧" }),                   // 9  ← 插嘴
+          msg({ role: "assistant", content: "停。" }),                // 10 ← 段4 起点
+        ],
+      }),
+    );
+
+    const ids = got.map((m) => m.id);
+    // ① 这是真 bug 的判据：Svelte 的 keyed each 见重复 key 直接抛错，
+    //    整块不渲染 —— 不是「显示得难看」，是**消息全没了**。
+    expect(new Set(ids).size).toBe(ids.length);
+
+    // ② 结构：4 条 user + 4 段 assistant 交替
+    expect(got.map((m) => m.kind)).toEqual([
+      "user", "assistant", "user", "assistant", "user", "assistant", "user", "assistant",
+    ]);
+
+    // ③ id 认得出「从哪条消息开始的一段」（下标即语义，不是随手编的序号）
+    expect(ids).toEqual([
+      "hist:t1#1793491516069#2#m0",
+      "hist:t1#1793491516069#2#m1", // 段1
+      "hist:t1#1793491516069#2#m4",
+      "hist:t1#1793491516069#2#m5", // 段2（插嘴之后）
+      "hist:t1#1793491516069#2#m7",
+      "hist:t1#1793491516069#2#m8", // 段3
+      "hist:t1#1793491516069#2#m9",
+      "hist:t1#1793491516069#2#m10", // 段4
+    ]);
+  });
+
+  it("插嘴的 user 消息文本要正确（不能串到别的段里去）", () => {
+    const got = turnToChatMessages(
+      turn({
+        messages: [
+          msg({ role: "user", content: "开始" }),
+          msg({ role: "assistant", content: "A1" }),
+          msg({ role: "user", content: "插一句" }),
+          msg({ role: "assistant", content: "A2" }),
+        ],
+      }),
+    );
+    expect(got.filter((m) => m.kind === "user").map((m) => (m as any).text)).toEqual([
+      "开始",
+      "插一句",
+    ]);
+    // 两段 assistant 各装自己的 iter，不能混
+    const asst = got.filter((m) => m.kind === "assistant") as any[];
+    expect(asst).toHaveLength(2);
+    expect(asst[0].iters[0].parts[0].text).toBe("A1");
+    expect(asst[1].iters[0].parts[0].text).toBe("A2");
+  });
+
+  it("⭐ 同一份数据算两次，id 完全一样（稳定，不依赖遍历状态）", () => {
+    const build = () =>
+      turn({
+        messages: [
+          msg({ role: "user", content: "q" }),
+          msg({ role: "assistant", content: "a1" }),
+          msg({ role: "user", content: "插" }),
+          msg({ role: "assistant", content: "a2" }),
+        ],
+      });
+    const a = turnToChatMessages(build()).map((m) => m.id);
+    const b = turnToChatMessages(build()).map((m) => m.id);
+    expect(a).toEqual(b);
   });
 });
