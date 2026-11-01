@@ -65,7 +65,64 @@ export function applyEvent(state: ChatState, e: AgentStreamEvent): ChatState {
         ],
       };
 
-    case "iterStart":
+    case "iterStart": {
+      // ⭐⭐ **中途插嘴 ⇒ 封口当前段、另起一个气泡**（2026-11-01）
+      //
+      // ## 问题
+      //
+      // 原来一个 turn 只用**一条** assistant 消息（id = turnId），所有 iter
+      // 往里追加。用户插嘴时 `appendUser` 把 user 消息插到了它后面，于是渲染出来是：
+      //
+      // ```text
+      // assistant 块：思考… / 跑第1个 / 跑第2个 /   ← 跨过 user 还在继续
+      //   user：「嘻嘻」
+      // assistant 块：第2个完成… / 第3个…          ← 还是同一个块
+      // ```
+      //
+      // 视觉上那条 user 像被夹在助手内容**中间**，读不出「这里是两段对话」。
+      //
+      // ## 判据：**数组里 user 的位置就是分界**，不需要额外字段
+      //
+      // `messages` 的顺序本身已经表达了「他插在哪儿」。所以只要在 `iterStart`
+      // 时问一句：**当前段后面还有没有 user 消息？**
+      //
+      // - 有 ⇒ 那一轮被插嘴切断了 ⇒ 新开一段
+      // - 没有 ⇒ 照旧往当前段追加
+      //
+      // ⚠️ 这也顺带保证了**实时和历史同形**：`history.ts` 组历史时，
+      //    `case "user"` 会 `flushAssistant()` 把前面的内容封口，切出来的
+      //    就是 user/assistant/user/assistant 交替。两边现在一致了。
+      const lastIdx = lastSegmentIndex(state.messages, e.turnId);
+      if (lastIdx < 0) {
+        // 没收到 turnStart 就先来了 iterStart —— 上游不会这样，但别崩
+        return state;
+      }
+      const cutByUser = state.messages
+        .slice(lastIdx + 1)
+        .some((m) => m.kind === "user");
+
+      if (cutByUser) {
+        return {
+          messages: [
+            // 前一段**收口**：它的输出到插嘴那一刻就结束了。
+            // 不收的话会一直显示「正在输入」，而它其实已经不再长了。
+            ...state.messages.slice(0, lastIdx),
+            sealTurn(state.messages[lastIdx] as AssistantTurn),
+            // ⚠️ 这一段是**用户插进来的那些消息**，不能丢 —— 它们本身就是分界。
+            ...state.messages.slice(lastIdx + 1),
+            {
+              kind: "assistant" as const,
+              // ⚠️ id 必须唯一（`{#each (m.id)}` 见重复 key 直接抛错，
+              //    2026-11-01 真机炸过一次 —— 那次是历史侧，同一个病）。
+              //    第一段沿用 turnId（保持既有行为），后续段才是 `#s{k}`。
+              id: segmentId(e.turnId, countSegments(state.messages, e.turnId)),
+              iters: [{ index: e.iter, parts: [] }],
+              status: "streaming" as const,
+            },
+          ],
+        };
+      }
+
       return mapTurn(state, e.turnId, (t) => ({
         ...t,
         // ⚠️ 用**上游给的 iter 编号**，不是 `iters.length + 1`。
@@ -73,6 +130,7 @@ export function applyEvent(state: ChatState, e: AgentStreamEvent): ChatState {
         //    而编号一旦和 upsteam 对不上，排查时就分不清是哪一轮。
         iters: [...t.iters, { index: e.iter, parts: [] }],
       }));
+    }
 
     case "delta":
       return mapIter(state, e.turnId, e.iter, (it) => ({
@@ -143,24 +201,43 @@ export function applyEvent(state: ChatState, e: AgentStreamEvent): ChatState {
         endReason: e.endReason,
       }));
 
-    case "done":
-      return mapTurn(state, e.turnId, (t) => ({
-        ...t,
-        // ⚠️ **收口所有还在流的 part**：这一轮定稿了，里面每一段都得定稿。
-        // 漏掉的话 text part 会永远停在 streaming ⇒ 光标一直闪（哪怕早结束了）。
-        iters: t.iters.map((it) => ({ ...it, parts: it.parts.map(closePart) })),
-        status: "done" as const,
-        // 掐表的一方给的耗时。缺席（历史消息）= 不显示，不做兜底。
-        elapsedMs: e.elapsedMs,
-      }));
+    case "done": {
+      // ⚠️ **收口这个 turn 的所有段**，不只是最后一段。
+      //
+      // 被插嘴切断的段通常在 `iterStart` 时就 seal 过了；但有一种情况 seal 不到：
+      // 用户插完嘴，agent **直接结束了 turn**（没有新的 iterStart）——
+      // 那段会永远停在 streaming，光标一直闪。
+      //
+      // 耗时只给**最后一段**：界面上它显示在整轮末尾，前面的段不该各带一个。
+      const last = lastSegmentIndex(state.messages, e.turnId);
+      return {
+        messages: state.messages.map((m, i) => {
+          if (m.kind !== "assistant" || !isSegmentOf(m.id, e.turnId)) return m;
+          const closed: AssistantTurn = {
+            ...m,
+            iters: m.iters.map((it) => ({ ...it, parts: it.parts.map(closePart) })),
+            status: "done" as const,
+          };
+          return i === last ? { ...closed, elapsedMs: e.elapsedMs } : closed;
+        }),
+      };
+    }
 
-    case "error":
-      return mapTurn(state, e.turnId, (t) => ({
-        ...t,
-        iters: t.iters.map((it) => ({ ...it, parts: it.parts.map(closePart) })),
-        status: "error" as const,
-        error: e.detail,
-      }));
+    case "error": {
+      const last = lastSegmentIndex(state.messages, e.turnId);
+      return {
+        messages: state.messages.map((m, i) => {
+          if (m.kind !== "assistant" || !isSegmentOf(m.id, e.turnId)) return m;
+          const failed: AssistantTurn = {
+            ...m,
+            iters: m.iters.map((it) => ({ ...it, parts: it.parts.map(closePart) })),
+            status: "error" as const,
+          };
+          // 错误信息只挂在最后一段（那是「这一轮怎么结束的」，属于末尾）
+          return i === last ? { ...failed, error: e.detail } : failed;
+        }),
+      };
+    }
   }
 }
 
@@ -300,14 +377,75 @@ export function isStreaming(messages: ChatMessage[]): boolean {
   return false;
 }
 
+// ── 一个 turn 可能被插嘴切成多段（见 `iterStart`） ──
+
+/**
+ * 这条 assistant 是不是属于 `turnId` 这个 turn？
+ *
+ * 第一段沿用 `turnId` 当 id（保持既有行为），插嘴切出来的后续段是 `{turnId}#s{k}`。
+ *
+ * ⚠️ 判据必须用 `startsWith(\`${turnId}#s\`)`，**不能**用裸 `startsWith(turnId)` ——
+ * `t1#1` 和 `t1#10` 会互相误判（`"t1#10".startsWith("t1#1") === true`）。
+ */
+function isSegmentOf(id: string, turnId: string): boolean {
+  return id === turnId || id.startsWith(`${turnId}#s`);
+}
+
+/** 这个 turn 的**最后一段**在 `messages` 里的下标（没有则 -1） */
+function lastSegmentIndex(messages: readonly ChatMessage[], turnId: string): number {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.kind === "assistant" && isSegmentOf(m.id, turnId)) return i;
+  }
+  return -1;
+}
+
+/** 这个 turn 已经有几段了（第一段算 1） */
+function countSegments(messages: readonly ChatMessage[], turnId: string): number {
+  let n = 0;
+  for (const m of messages) {
+    if (m.kind === "assistant" && isSegmentOf(m.id, turnId)) n++;
+  }
+  return n;
+}
+
+/** 第 k 段的 id（k=0 沿用 turnId，保持既有行为） */
+function segmentId(turnId: string, k: number): string {
+  return k === 0 ? turnId : `${turnId}#s${k}`;
+}
+
+/**
+ * 把一段**收口**：后续不会再往它里面写了。
+ *
+ * 用于「用户插嘴把这一段切断」—— 不收的话它一直显示「正在输入」，
+ * 而它其实已经停在那儿不动了。
+ */
+function sealTurn(t: AssistantTurn): AssistantTurn {
+  return {
+    ...t,
+    iters: t.iters.map((it) => ({ ...it, parts: it.parts.map(closePart) })),
+    // ⚠️ `done` 而不是新造一个 `sealed` 状态：**这一段**确实讲完了，
+    //    跟整个 turn 结不结束是两件事（turn 级的终态在最后一跳才写）。
+    status: "done",
+  };
+}
+
+/**
+ * 把事件作用到 turn 的**最后一段**上。
+ *
+ * ⚠️ 为什么不是「所有段」：`delta` / `toolResult` 这些属于**当前正在写的**
+ * 那一段。被插嘴切断的旧段已经定稿，不该再被改动。
+ */
 function mapTurn(
   state: ChatState,
-  id: string,
+  turnId: string,
   fn: (t: AssistantTurn) => AssistantTurn,
 ): ChatState {
+  const idx = lastSegmentIndex(state.messages, turnId);
+  if (idx < 0) return state;
   return {
-    messages: state.messages.map((m) =>
-      m.kind === "assistant" && m.id === id ? fn(m) : m,
+    messages: state.messages.map((m, i) =>
+      i === idx && m.kind === "assistant" ? fn(m) : m,
     ),
   };
 }

@@ -585,4 +585,145 @@ describe("shouldExpandThinking", () => {
   it("没正文 + 别的异常结束 ⇒ 仍然展开（不是用户喊停）", () => {
     expect(shouldExpandThinking(false, false)).toBe(true);
   });
+
+
+  describe("⭐ 中途插嘴：封口当前段、另起一个气泡（2026-11-01）", () => {
+    // 真实场景：agent 跑 10 个 sleep，用户跑到一半插嘴
+    const run = (events: AgentStreamEvent[], st: ChatState = emptyState) =>
+      events.reduce((acc, e) => applyEvent(acc, e), st);
+
+    it("插嘴后下一个 iterStart 新开一段，id 不撞", () => {
+      let st = run([
+        { type: "turnStart", turnId: TID },
+        { type: "iterStart", turnId: TID, iter: 1 },
+        { type: "delta", turnId: TID, iter: 1, text: "跑第 1 个" },
+      ]);
+      // 用户插嘴（前端乐观追加）
+      st = appendUser(st, "嘻嘻", "u-1");
+      // agent 消费到插嘴后，接着跑下一个 iter
+      st = run(
+        [
+          { type: "iterStart", turnId: TID, iter: 2 },
+          { type: "delta", turnId: TID, iter: 2, text: "看到了" },
+        ],
+        st,
+      );
+
+      // ① 形状：assistant / user / assistant
+      expect(st.messages.map((m) => m.kind)).toEqual(["assistant", "user", "assistant"]);
+
+      // ② id 各不相同（`{#each (m.id)}` 见重复 key 会崩）
+      const ids = st.messages.map((m) => m.id);
+      expect(new Set(ids).size).toBe(ids.length);
+
+      // ③ 前一段被收口（不再「正在输入」）
+      const [seg1, , seg2] = st.messages as [AssistantTurn, any, AssistantTurn];
+      expect(seg1.status).toBe("done");
+      expect(seg2.status).toBe("streaming");
+
+      // ④ 内容各归各的，不能串
+      expect(textOf(seg1)).toBe("跑第 1 个");
+      expect(textOf(seg2)).toBe("看到了");
+      // user 消息还在，且分界正确
+      expect((st.messages[1] as any).text).toBe("嘻嘻");
+    });
+
+    it("没插嘴时行为不变（一个 turn 仍是一条消息）", () => {
+      const st = run([
+        { type: "turnStart", turnId: TID },
+        { type: "iterStart", turnId: TID, iter: 1 },
+        { type: "delta", turnId: TID, iter: 1, text: "a" },
+        { type: "iterStart", turnId: TID, iter: 2 },
+        { type: "delta", turnId: TID, iter: 2, text: "b" },
+      ]);
+      expect(st.messages).toHaveLength(1);
+      expect((st.messages[0] as AssistantTurn).iters).toHaveLength(2);
+    });
+
+    it("插两次嘴 ⇒ 三段，形状交替", () => {
+      let st = run([{ type: "turnStart", turnId: TID }, { type: "iterStart", turnId: TID, iter: 1 }]);
+      st = appendUser(st, "第一次插嘴", "u-1");
+      st = run([{ type: "iterStart", turnId: TID, iter: 2 }], st);
+      st = appendUser(st, "第二次插嘴", "u-2");
+      st = run([{ type: "iterStart", turnId: TID, iter: 3 }], st);
+
+      expect(st.messages.map((m) => m.kind)).toEqual([
+        "assistant", "user", "assistant", "user", "assistant",
+      ]);
+      const ids = st.messages.map((m) => m.id);
+      expect(new Set(ids).size).toBe(5);
+    });
+
+    it("⭐ done 时收口所有段，耗时只给最后一段", () => {
+      // 插嘴 → 新 iterStart（真的切成两段）→ done
+      let st = run([{ type: "turnStart", turnId: TID }, { type: "iterStart", turnId: TID, iter: 1 }]);
+      st = appendUser(st, "插嘴", "u-1");
+      st = run(
+        [
+          { type: "iterStart", turnId: TID, iter: 2 },
+          { type: "delta", turnId: TID, iter: 2, text: "第二段" },
+          { type: "done", turnId: TID, elapsedMs: 1234 },
+        ],
+        st,
+      );
+
+      const segs = st.messages.filter((m) => m.kind === "assistant") as AssistantTurn[];
+      expect(segs).toHaveLength(2);
+      for (const s of segs) expect(s.status).toBe("done");
+      // 耗时只给最后一段（界面上显示在整轮末尾，前面那段不该各带一个）
+      expect(segs[1].elapsedMs).toBe(1234);
+      expect(segs[0].elapsedMs).toBeUndefined();
+    });
+
+    it("⚠️ 插嘴后 agent 直接结束（没有新 iterStart）：段仍要收口，别一直闪「正在输入」", () => {
+      let st = run([
+        { type: "turnStart", turnId: TID },
+        { type: "iterStart", turnId: TID, iter: 1 },
+        { type: "delta", turnId: TID, iter: 1, text: "跑着" },
+      ]);
+      st = appendUser(st, "停下吧", "u-1");
+      st = run([{ type: "done", turnId: TID, elapsedMs: 999 }], st);
+
+      const segs = st.messages.filter((m) => m.kind === "assistant") as AssistantTurn[];
+      expect(segs).toHaveLength(1); // 没有新 iter，所以只有一段
+      expect(segs[0].status).toBe("done");
+      expect(segs[0].elapsedMs).toBe(999);
+    });
+
+    it("⭐⭐ 判据防错：turnId 互为前缀时不能误判（t1#1 vs t1#10）", () => {
+      let st = run([
+        { type: "turnStart", turnId: "t1#1" },
+        { type: "iterStart", turnId: "t1#1", iter: 1 },
+        { type: "delta", turnId: "t1#1", iter: 1, text: "A" },
+      ]);
+      // 另一个 turn，id 是前一个的前缀关系
+      st = run(
+        [
+          { type: "turnStart", turnId: "t1#10" },
+          { type: "iterStart", turnId: "t1#10", iter: 1 },
+          { type: "delta", turnId: "t1#10", iter: 1, text: "B" },
+        ],
+        st,   // ← 别忘了带上旧状态
+      );
+      expect(st.messages).toHaveLength(2);
+      expect(textOf(st.messages[0])).toBe("A");
+      expect(textOf(st.messages[1])).toBe("B");
+    });
+
+    it("插嘴后 delta 只写进新段，旧段不再被改", () => {
+      let st = run([
+        { type: "turnStart", turnId: TID },
+        { type: "iterStart", turnId: TID, iter: 1 },
+        { type: "delta", turnId: TID, iter: 1, text: "旧" },
+      ]);
+      st = appendUser(st, "插", "u-1");
+      st = run([{ type: "iterStart", turnId: TID, iter: 2 }], st);
+      // 又来一条 iter-1 的 delta（迟到的事件）
+      st = run([{ type: "delta", turnId: TID, iter: 1, text: "迟到" }], st);
+
+      const segs = st.messages.filter((m) => m.kind === "assistant") as AssistantTurn[];
+      // 旧段不受影响
+      expect(textOf(segs[0])).toBe("旧");
+    });
+  });
 });
