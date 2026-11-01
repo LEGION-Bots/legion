@@ -369,8 +369,26 @@ export type StoredToolCall = {
 };
 
 /** 库里的一条消息。 */
+/**
+ * **这条消息是人说的，还是引擎/agent 自己塞的？**（ides-core#18）
+ *
+ * `role: "user"` **不够**：引擎注入的告知（如打断通知）在协议上必须是
+ * `role: user`（LLM 只认 user 能接收运行时输入），但它不是人说的。
+ *
+ * ⚠️ 别靠 `content.startsWith("[IMPORTANT]")` 判断 —— 那是「用字符串编码类型」：
+ * 上游文案一改就静默失效，而且用户手打一行 `[IMPORTANT]` 开头会被误伤。
+ */
+export type StoredOrigin = "user" | "injected";
+
 export type StoredMessage = {
   role: StoredRole;
+  /**
+   * 谁说的。
+   *
+   * `undefined` = **不知道**（v4 之前落的老数据没存过这个字段）。
+   * ⚠️ 不要给 `undefined` 编一个默认值当成事实 —— 见 `history.ts` 怎么兜。
+   */
+  origin?: StoredOrigin;
   content: string;
   /** 多模态真身；空数组 = 纯文本消息 */
   parts: StoredPart[];

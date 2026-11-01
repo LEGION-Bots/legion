@@ -64,6 +64,43 @@ pub enum ChatRole {
     Tool,
 }
 
+/// **这条消息是人说的，还是引擎/agent 自己塞进来的？**
+///
+/// ## 为什么需要它（2026-11-01，ides-core#18）
+///
+/// `ChatRole::User` **不够**。引擎注入的告知（`ABORT_NOTICE`）在协议上
+/// 必须是 `role: user`（LLM 只认 user 能接收运行时输入），但它**不是人说的**。
+///
+/// 只靠 role 的后果，实测过：聊天记录里出现一个蓝色用户气泡，内容是
+///
+/// ```text
+/// [IMPORTANT] 用户打断了你。上面如果有工具调用，那些调用被取消了……
+/// ```
+///
+/// **它在冒充用户说话。** 用户看到自己没打过的一大段字。
+///
+/// ## ⚠️ 为什么不能靠 `starts_with("[IMPORTANT]")` 判断
+///
+/// 那是「用字符串编码类型」：
+///
+/// | | 文本匹配 | `origin` |
+/// |---|---|---|
+/// | 上游文案改了 | **静默失效** | 无影响 |
+/// | 新增一种注入消息 | 再加一条硬编码 | 天生带 `Injected` |
+/// | 用户手打 `[IMPORTANT]` 开头 | **被误伤** | 正确保留 |
+///
+/// 上游 `ides_core::Origin` 是**二值**的，这里照搬 —— 判据只有一条
+/// 「这句话是不是人说的」。更细的来源名（微信 / 输入框 / CI）是**另一层**，
+/// 将来加字段，别混进这个枚举。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatOrigin {
+    /// 人说的（输入框 / 将来的 IM channel 投递）
+    User,
+    /// **不是人说的**：引擎注入的告知、系统通知、agent 自己塞的工具回流
+    Injected,
+}
+
 impl ChatRole {
     pub fn as_str(self) -> &'static str {
         match self {
@@ -134,6 +171,23 @@ pub enum ChatPart {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatMessage {
     pub role: ChatRole,
+    /// **谁说的** —— 跟 `role` 严格分开（2026-11-01，ides-core#18）。
+    ///
+    /// | | 是什么 | 谁用 |
+    /// |---|---|---|
+    /// | `role` | 给模型的**协议字段** | 模型只看它（注入必须 `role: user`，不然 400） |
+    /// | `origin` | 给人的**事实字段** | 前端气泡 / 落盘决策 |
+    ///
+    /// `Option` 而不是直接给值 —— **`None` = 不知道**（老数据没存过这个字段）。
+    ///
+    /// ⚠️⚠️ **老数据必须是 `None`，不能默认成某个值**：
+    /// - 默认 `Injected` ⇒ 所有历史用户消息在界面上消失（灾难）
+    /// - 默认 `User` ⇒ 那 4 条 `[IMPORTANT]` 继续冒充用户（不变差，但也没修好）
+    ///
+    /// 所以：`None` 如实表示「不知道」，由**消费方**决定怎么兜。
+    /// 前端目前按 `User` 兜（保持现状不倒退），等一次性数据清洗后再收紧。
+    #[serde(default)]
+    pub origin: Option<ChatOrigin>,
     /// 文本视图（人读的 / 日志 / 提炼都用它）。
     pub content: String,
     /// 结构化片段（多模态）。空 = 纯文本消息。
@@ -646,6 +700,7 @@ mod tests {
             messages: vec![
                 ChatMessage {
                     role: ChatRole::User,
+                    origin: None,
                     content: "改个 bug".into(),
                     parts: vec![],
                     reasoning: None,
@@ -654,6 +709,7 @@ mod tests {
                 },
                 ChatMessage {
                     role: ChatRole::Assistant,
+                    origin: None,
                     content: "我看看".into(),
                     parts: vec![],
                     reasoning: Some("要先读代码".into()),
@@ -666,6 +722,7 @@ mod tests {
                 },
                 ChatMessage {
                     role: ChatRole::Tool,
+                    origin: None,
                     content: "fn main() {}".into(),
                     parts: vec![],
                     reasoning: None,
@@ -674,6 +731,7 @@ mod tests {
                 },
                 ChatMessage {
                     role: ChatRole::Assistant,
+                    origin: None,
                     content: "改好了".into(),
                     parts: vec![],
                     reasoning: None,

@@ -45,8 +45,8 @@
 
 use super::db::{Db, DbError};
 use super::domain::chat::{
-    conclusion_of, AuditStatus, ChatMessage, ChatRole, ChatTurn, ChatTurnBrief, ChatTurnEnd,
-    OkFilter, ToolCallBrief, ToolCallPage, ToolCallQuery, ToolCallRecord, TurnQuery,
+    conclusion_of, AuditStatus, ChatMessage, ChatOrigin, ChatRole, ChatTurn, ChatTurnBrief,
+    ChatTurnEnd, OkFilter, ToolCallBrief, ToolCallPage, ToolCallQuery, ToolCallRecord, TurnQuery,
 };
 use rusqlite::{params, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
@@ -55,7 +55,7 @@ use serde::{Deserialize, Serialize};
 pub const MODULE: &str = "chat";
 
 /// ⚠️ **加迁移就必须改这里** —— 它跟 [`MIGRATIONS`] 的最后一项是同一个数。
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 /// 审计列表里 `args_preview` 最多留多少**字节**。
 ///
@@ -300,7 +300,34 @@ CREATE INDEX IF NOT EXISTS idx_chat_tool_agent_time
     ON chat_tool_call(agent_id, started_at DESC);
 ";
 
-const MIGRATIONS: &[(i64, &str)] = &[(1, V1), (2, V2), (3, V3)];
+/// v4：`chat_message.origin` —— 区分「人说的」和「引擎注入的」（ides-core#18）。
+///
+/// ## 为什么是**可空**列
+///
+/// `NULL` = **不知道**。老数据（v3 及以前落的盘）**没存过**这个信息，
+/// 不能替它编一个：
+///
+/// - 填 `'injected'` ⇒ 所有历史用户消息在界面上消失（灾难）
+/// - 填 `'user'` ⇒ 现有那几条 `[IMPORTANT]` 继续冒充用户（不变差，但也没修好）
+///
+/// ⇒ 如实留 `NULL`，由消费方（前端）决定怎么兜。前端当前按 `user` 兜
+/// （保持现状，不倒退），等一次性数据清洗后再收紧。
+///
+/// ## 为什么不加索引 / 默认值
+///
+/// - 不查它（只在读出后按行判断）⇒ 不需要索引
+/// - `DEFAULT` 会**掩盖**「老数据没这个信息」这个事实 ⇒ 不加
+///
+/// ## 顺带说明：新建库也会走这条
+///
+/// `V1` 建表时没有 `origin` 列，v4 这里 `ALTER TABLE ADD COLUMN` 补上 ——
+/// 保证「老库升级」和「新库初始化」最终 schema **完全一致**
+/// （同 V3 那个「建新表再 RENAME」的思路，但加列不需要重建表）。
+const V4: &str = "
+ALTER TABLE chat_message ADD COLUMN origin TEXT;
+";
+
+const MIGRATIONS: &[(i64, &str)] = &[(1, V1), (2, V2), (3, V3), (4, V4)];
 
 /// 建表（幂等，每次启动都可以无条件调）。
 pub fn migrate(db: &Db) -> Result<(), DbError> {
@@ -354,8 +381,31 @@ fn row_to_message(r: &Row) -> rusqlite::Result<ChatMessage> {
     let reasoning: Option<String> = r.get("reasoning")?;
     let tool_calls: Option<String> = r.get("tool_calls")?;
     let tool_call_id: Option<String> = r.get("tool_call_id")?;
+    let origin: Option<String> = r.get("origin")?;
 
     Ok(ChatMessage {
+        // NULL = **不知道**（v4 之前落的老数据没存过）—— 如实返回 None，
+        // 不替它编一个。怎么兜由消费方决定。
+        //
+        // ⚠️ 但是认不出来的值（既不是 user 也不是 injected）要报错，不猜：
+        //    那说明有人往库里写了别的东西，静默当成 None 会把脏数据洗白。
+        origin: match origin {
+            None => None,
+            Some(s) => Some(match s.as_str() {
+                "user" => ChatOrigin::User,
+                "injected" => ChatOrigin::Injected,
+                other => {
+                    return Err(rusqlite::Error::FromSqlConversionFailure(
+                        0,
+                        rusqlite::types::Type::Text,
+                        Box::new(std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            format!("库里有不认识的 origin：{other:?}"),
+                        )),
+                    ))
+                }
+            }),
+        },
         // ⚠️ 库里的 role 认不出来 ⇒ 报错，不猜。
         role: ChatRole::parse(&role).ok_or_else(|| {
             rusqlite::Error::FromSqlConversionFailure(
@@ -410,7 +460,7 @@ pub fn get_turn(db: &Db, id: &str) -> Result<Option<ChatTurn>, DbError> {
         let Some(head) = head else { return Ok(None) };
 
         let mut stmt = conn.prepare(
-            "SELECT role, content, parts, reasoning, tool_calls, tool_call_id
+            "SELECT role, content, parts, reasoning, tool_calls, tool_call_id, origin
              FROM chat_message WHERE turn_seq = ?1 ORDER BY seq ASC",
         )?;
         let messages = stmt
@@ -619,7 +669,7 @@ pub fn list_turns_full(db: &Db, agent_id: &str, q: &TurnQuery) -> Result<Vec<Cha
             .collect::<Vec<_>>()
             .join(", ");
         let msg_sql = format!(
-            "SELECT turn_seq, role, content, parts, reasoning, tool_calls, tool_call_id
+            "SELECT turn_seq, role, content, parts, reasoning, tool_calls, tool_call_id, origin
                FROM chat_message
               WHERE turn_seq IN ({placeholders})
               ORDER BY turn_seq ASC, seq ASC"
@@ -787,13 +837,18 @@ pub fn append_turn(db: &Db, turn: &ChatTurn) -> Result<i64, DbError> {
         {
             let mut stmt = tx.prepare(
                 "INSERT INTO chat_message
-                     (turn_seq, seq, role, content, parts, reasoning, tool_calls, tool_call_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                     (turn_seq, seq, role, content, parts, reasoning, tool_calls, tool_call_id, origin)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             )?;
             for (i, m) in turn.messages.iter().enumerate() {
                 // 空 vec 存 NULL（省空间，且读回来语义一样）
                 let parts = to_json_or_null(&m.parts)?;
                 let tool_calls = to_json_or_null(&m.tool_calls)?;
+                // `None` 存 NULL —— 「不知道」如实落到库里，不编一个值。
+                let origin = m.origin.map(|o| match o {
+                    ChatOrigin::User => "user",
+                    ChatOrigin::Injected => "injected",
+                });
                 stmt.execute(params![
                     turn_seq,
                     i as i64,
@@ -803,6 +858,7 @@ pub fn append_turn(db: &Db, turn: &ChatTurn) -> Result<i64, DbError> {
                     m.reasoning,
                     tool_calls,
                     m.tool_call_id,
+                    origin,
                 ])?;
             }
         }
@@ -1199,6 +1255,9 @@ mod tests {
     fn msg(role: ChatRole, content: &str) -> ChatMessage {
         ChatMessage {
             role,
+            // ⚠️ `None` = 不关心来源（这些测试验的是别的字段）。
+            //    要验 origin 进出的测试自己显式构造，别靠这个 helper。
+            origin: None,
             content: content.into(),
             parts: vec![],
             reasoning: None,
@@ -1222,6 +1281,129 @@ mod tests {
         }
     }
 
+    /// ⭐⭐ **`origin` 必须能往返**（2026-11-01，ides-core#18）。
+    ///
+    /// 三种值分别验：`User` / `Injected` / `None`（不知道）。
+    ///
+    /// ⚠️ 特别是 `None`：它必须**原样回来**，不能被读成 `User` 或 `Injected`
+    /// —— 那是「编造一个我们不知道的事实」。
+    #[test]
+    fn origin_survives_roundtrip_including_none() {
+        let db = fresh();
+        let mut t = turn("t1#1", "t1", "2026-11-01T00:00:00Z");
+        t.messages = vec![
+            ChatMessage {
+                role: ChatRole::User,
+                origin: Some(ChatOrigin::User),
+                content: "用户真打的".into(),
+                parts: vec![],
+                reasoning: None,
+                tool_calls: vec![],
+                tool_call_id: None,
+            },
+            ChatMessage {
+                // ⚠️ 这就是那个真 bug 的形状：role 是 User，但不是人说的
+                role: ChatRole::User,
+                origin: Some(ChatOrigin::Injected),
+                content: "[IMPORTANT] 用户打断了你".into(),
+                parts: vec![],
+                reasoning: None,
+                tool_calls: vec![],
+                tool_call_id: None,
+            },
+            ChatMessage {
+                role: ChatRole::User,
+                origin: None, // 老数据：不知道
+                content: "v3 时代落的盘".into(),
+                parts: vec![],
+                reasoning: None,
+                tool_calls: vec![],
+                tool_call_id: None,
+            },
+        ];
+        append_turn(&db, &t).unwrap();
+
+        let got = get_turn(&db, "t1#1").unwrap().expect("刚写的应该读得到");
+        assert_eq!(got.messages[0].origin, Some(ChatOrigin::User));
+        assert_eq!(got.messages[1].origin, Some(ChatOrigin::Injected));
+        assert_eq!(
+            got.messages[2].origin, None,
+            "NULL 必须读回 None，不能替它编一个值"
+        );
+
+        // ⚠️ 负向对照：三条 role 完全一样，只有 origin 不同 ——
+        //    能分得开才说明这一列真的存进去、真的读出来了。
+        assert!(got.messages.iter().all(|m| m.role == ChatRole::User));
+    }
+
+    /// ⭐ 老库升级：v3 的表没有 `origin` 列，migrate 之后必须有，且老数据是 NULL。
+    ///
+    /// 这是「用户已经在用的库」的真实路径 —— 不是新建库。
+    #[test]
+    fn v3_database_upgrades_to_v4_and_old_rows_are_null() {
+        let db = Db::open_in_memory().unwrap();
+
+        // ① 手工造一个只到 v3 的库（复现升级前的现场）
+        for (version, sql) in &MIGRATIONS[..3] {
+            db.migrate(MODULE, *version, sql).unwrap();
+        }
+        assert_eq!(db.schema_version(MODULE).unwrap(), 3);
+
+        // ② 写一条 v3 时代的数据（那时没有 origin）
+        db.with(|c| {
+            c.execute(
+                "INSERT INTO chat_turn (id, agent_id, started_at) VALUES (?1, ?2, ?3)",
+                params!["old#1", "old", "2026-10-01T00:00:00Z"],
+            )?;
+            c.execute(
+                "INSERT INTO chat_message (turn_seq, seq, role, content)
+                 VALUES (1, 0, 'user', '[IMPORTANT] 老数据里的注入')",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+        // ③ 升级
+        migrate(&db).unwrap();
+        assert_eq!(db.schema_version(MODULE).unwrap(), SCHEMA_VERSION);
+
+        // ④ 老数据读得出来，且 origin 是 None（**不知道**，不是编造的值）
+        let got = get_turn(&db, "old#1")
+            .unwrap()
+            .expect("老数据不能因升级读不出来");
+        assert_eq!(got.messages.len(), 1);
+        assert_eq!(
+            got.messages[0].origin, None,
+            "老数据没存过 origin ⇒ None。\
+             填 Injected 会让所有历史用户消息消失；填 User 是编造。"
+        );
+        // 内容没被迁移弄坏
+        assert_eq!(got.messages[0].content, "[IMPORTANT] 老数据里的注入");
+    }
+
+    /// 认不出来的 origin 值要**报错**，不能静默当成 None（那会把脏数据洗白）。
+    #[test]
+    fn unknown_origin_value_is_an_error_not_silently_none() {
+        let db = fresh();
+        let mut t = turn("t1#1", "t1", "2026-11-01T00:00:00Z");
+        t.messages = vec![msg(ChatRole::User, "x")];
+        append_turn(&db, &t).unwrap();
+
+        db.with(|c| {
+            c.execute("UPDATE chat_message SET origin = 'garbage'", [])?;
+            Ok(())
+        })
+        .unwrap();
+
+        let err = get_turn(&db, "t1#1").unwrap_err();
+        let text = format!("{err}");
+        assert!(
+            text.contains("origin"),
+            "应该报出 origin 那列有问题，而不是静默降级：{text}"
+        );
+    }
+
     #[test]
     fn migrate_is_idempotent() {
         let db = Db::open_in_memory().unwrap();
@@ -1239,6 +1421,7 @@ mod tests {
             msg(ChatRole::User, "读一下 a.rs"),
             ChatMessage {
                 role: ChatRole::Assistant,
+                origin: None,
                 content: "我看看".into(),
                 parts: vec![],
                 reasoning: Some("需要先读文件".into()),
@@ -1251,6 +1434,7 @@ mod tests {
             },
             ChatMessage {
                 role: ChatRole::Tool,
+                origin: None,
                 content: "fn main() {}".into(),
                 parts: vec![],
                 reasoning: None,
@@ -1259,6 +1443,7 @@ mod tests {
             },
             ChatMessage {
                 role: ChatRole::Assistant,
+                origin: None,
                 content: "看完了".into(),
                 parts: vec![],
                 reasoning: None,
@@ -1547,6 +1732,7 @@ mod tests {
         let mut t = turn("t1#1", "t1", "2026-10-27T12:00:00Z");
         t.messages = vec![ChatMessage {
             role: ChatRole::User,
+            origin: None,
             // 文本视图（人读的那份）
             content: "看看这张图".into(),
             // 真身在这里
@@ -2306,6 +2492,9 @@ mod turn_query_tests {
     fn msg(role: ChatRole, content: &str) -> ChatMessage {
         ChatMessage {
             role,
+            // ⚠️ `None` = 不关心来源（这些测试验的是别的字段）。
+            //    要验 origin 进出的测试自己显式构造，别靠这个 helper。
+            origin: None,
             content: content.into(),
             parts: vec![],
             reasoning: None,
@@ -2573,6 +2762,9 @@ mod list_turns_full_tests {
     fn msg(role: ChatRole, content: &str) -> ChatMessage {
         ChatMessage {
             role,
+            // ⚠️ `None` = 不关心来源（这些测试验的是别的字段）。
+            //    要验 origin 进出的测试自己显式构造，别靠这个 helper。
+            origin: None,
             content: content.into(),
             parts: vec![],
             reasoning: None,
