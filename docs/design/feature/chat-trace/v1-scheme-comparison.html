@@ -1,0 +1,1303 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>聊天痕迹的披露 —— 9 种方案横向对比（调研稿 · 2026-11-01）</title>
+<style>
+/* ════════════════════════════════════════════════════════════════════
+   feature/chat-trace · v1 —— 调研稿 · 横向对比
+   ────────────────────────────────────────────────────────────────────
+   问题：legion 现在把思维链 + 工具调用**全平铺**在聊天流里。一轮重活做完，
+        过程会淹掉结论。业界怎么处理这件事？
+   做法：读了 5 份资料，其中 1 份是**跨 9 个产品、130 个实例的实测研究**。
+        把找到的做法拆开、摆在一起、用同一条 turn 渲染，方便逐个比。
+   ⚠️ 性质：**调研稿，不是改版稿**。不给结论、不拍板，只摆证据和判据。
+   ════════════════════════════════════════════════════════════════════ */
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+body {
+  background: #0c0c10;
+  color: #d4d4dc;
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+  font-size: 14px;
+  line-height: 1.65;
+  -webkit-font-smoothing: antialiased;
+  padding-bottom: 100px;
+}
+
+.wrap { max-width: 1780px; margin: 0 auto; padding: 0 34px; }
+
+/* ── 文档外壳 ── */
+.doc { padding: 40px 0 8px; }
+.kicker {
+  font-size: 11px; letter-spacing: 1.5px; text-transform: uppercase;
+  color: #5c5c68; margin-bottom: 10px;
+}
+h1 {
+  font-size: 29px; font-weight: 600; letter-spacing: -.5px;
+  color: #f2f2f6; line-height: 1.3; margin-bottom: 14px;
+}
+.lede { font-size: 14px; color: #8b8b97; max-width: 78ch; line-height: 1.85; }
+.lede b { color: #cfcfd8; font-weight: 500; }
+.lede em { color: #e0a95c; font-style: normal; }
+
+code, .mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.lede code, .plain code, li code, td code, p code {
+  font-size: 12px; background: #191920; border: 1px solid #26262e;
+  border-radius: 4px; padding: 1px 5px; color: #b0b0bc;
+}
+
+/* 结论条 */
+.verdict {
+  margin-top: 22px; padding: 18px 22px;
+  background: #15151c; border: 1px solid #26262e; border-left: 3px solid #f5a524;
+  border-radius: 0 10px 10px 0; max-width: 92ch;
+}
+.verdict .vh {
+  font-size: 11px; letter-spacing: 1.2px; text-transform: uppercase;
+  color: #f5a524; margin-bottom: 8px;
+}
+.verdict p { font-size: 13.5px; color: #a8a8b4; line-height: 1.85; }
+.verdict p + p { margin-top: 10px; }
+.verdict b { color: #e2e2ea; font-weight: 500; }
+
+/* ── 章节 ── */
+h2 {
+  font-size: 17px; font-weight: 600; color: #eeeeF4;
+  margin: 52px 0 8px; padding-top: 30px; border-top: 1px solid #202028;
+  letter-spacing: -.2px;
+}
+h2 .num { color: #4d4d59; font-weight: 400; margin-right: 10px; font-variant-numeric: tabular-nums; }
+h2 + .plain { margin-top: 14px; }
+h3 { font-size: 14px; font-weight: 600; color: #d8d8e2; margin: 26px 0 10px; }
+
+.plain { font-size: 13.5px; color: #8b8b97; line-height: 1.85; max-width: 92ch; }
+.plain b { color: #c9c9d4; font-weight: 500; }
+.plain + .plain { margin-top: 10px; }
+.plain ul, .plain ol { margin: 8px 0 0 20px; }
+.plain li { margin-bottom: 7px; }
+
+/* ── 表格 ── */
+table { border-collapse: collapse; width: 100%; margin: 16px 0 22px; }
+th, td {
+  border: 1px solid #23232b; padding: 9px 12px;
+  text-align: left; font-size: 12.5px; color: #94949f; vertical-align: top;
+  line-height: 1.7;
+}
+th { background: #14141a; color: #b6b6c2; font-weight: 500; white-space: nowrap; }
+td b { color: #dcdce4; font-weight: 500; }
+td .yes { color: #6fae86; }
+td .no { color: #e06c75; }
+td .mid { color: #e0a95c; }
+
+/* ── 四个极（§1）── */
+.poles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 20px 0 8px; }
+.pole {
+  padding: 16px 16px 14px; border-radius: 10px;
+  background: #131319; border: 1px solid #24242c;
+}
+.pole .pn {
+  font-size: 10.5px; letter-spacing: 1.2px; text-transform: uppercase;
+  color: #5c5c68; margin-bottom: 6px;
+}
+.pole .pt { font-size: 14px; font-weight: 600; color: #e6e6ee; margin-bottom: 8px; }
+.pole .pw { font-size: 12px; color: #7c7c88; line-height: 1.7; }
+.pole .pw em { font-style: normal; color: #b0b0bc; }
+.pole .says {
+  margin-top: 10px; padding-top: 10px; border-top: 1px solid #23232b;
+  font-size: 11.5px; color: #6b6b77;
+}
+.pole .says b { color: #9a9aa6; font-weight: 500; }
+
+/* ══════════════════════════════════════════════════════════════════
+   方案卡片（§2）
+   ══════════════════════════════════════════════════════════════════ */
+.schemes {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(420px, 1fr));
+  gap: 22px;
+  margin: 22px 0 10px;
+}
+.card {
+  background: #101016;
+  border: 1px solid #24242c;
+  border-radius: 12px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.card.is-now { border-color: #4a3a18; }
+.card-head { padding: 15px 18px 13px; border-bottom: 1px solid #202028; }
+.card-id {
+  display: flex; align-items: baseline; gap: 9px; margin-bottom: 5px;
+}
+.card-badge {
+  font-size: 11px; font-weight: 700; letter-spacing: .5px;
+  color: #0c0c10; background: #6b6b77;
+  border-radius: 4px; padding: 1px 7px; flex: 0 0 auto;
+}
+.card.is-now .card-badge { background: #f5a524; }
+.card.is-best .card-badge { background: #6fae86; }
+.card-title { font-size: 15px; font-weight: 600; color: #eeeeF4; letter-spacing: -.1px; }
+.card-sub { font-size: 12.5px; color: #7c7c88; line-height: 1.65; }
+.card-src {
+  margin-top: 7px; font-size: 11.5px; color: #5f5f6b;
+  display: flex; flex-wrap: wrap; gap: 5px 8px;
+}
+.card-src .s { color: #8b8b97; }
+.card-src .tag {
+  font-size: 10px; padding: 0 5px; border-radius: 3px;
+  border: 1px solid #2c2c36; color: #6b6b77;
+}
+.card-src .tag.seen { border-color: #2f4739; color: #6fae86; }
+.card-src .tag.doc { border-color: #3a3220; color: #c9a05c; }
+.card-src .tag.rd { border-color: #2b3345; color: #7d94c0; }
+
+/* 卡片里的「渲染区」—— 这就是一个迷你聊天窗 */
+.stage-mini {
+  flex: 1 1 auto;
+  background: #0a0a0e;
+  padding: 0;
+  display: flex; flex-direction: column;
+  min-height: 300px;
+}
+.scheme {
+  flex: 1 1 auto;
+  display: flex; flex-direction: column;
+  padding: 13px 14px 14px;
+  font-size: 12.5px; line-height: 1.55;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #2a2a33 transparent;
+}
+.card-foot {
+  padding: 12px 18px 14px; border-top: 1px solid #202028;
+  font-size: 12px; color: #7c7c88; line-height: 1.7;
+}
+.card-foot b { color: #b0b0bc; font-weight: 500; }
+.card-foot .cost { color: #e0a95c; }
+/* 实测条：每张卡都一样的位置，才有可比性 */
+.metric {
+  display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap;
+  font-size: 11.5px; color: #6b6b77;
+  padding-bottom: 8px; margin-bottom: 9px;
+  border-bottom: 1px dashed #24242c;
+  font-variant-numeric: tabular-nums;
+}
+.metric .h { color: #cfcfd8; font-weight: 600; font-size: 13px; }
+.metric .pct { font-weight: 600; }
+.metric .pct.neg { color: #6fae86; }
+.metric .pct.small { color: #8b8b97; }
+.metric .blk { margin-left: auto; color: #5c5c68; }
+
+/* ─────────────── 迷你聊天区内部（所有方案共用） ─────────────── */
+.scheme {
+  --f-base: 12.5px;
+  --f-meta: 10.5px;
+  --f-label: 9.5px;
+  --t1: #e2e2ea;
+  --t2: #a5a5b1;
+  --t3: #7c7c88;
+  --t4: #5f5f6b;
+  --t5: #46464f;
+  --bd: #26262e;
+  --bd-soft: #1e1e26;
+  --bd-hi: #33333d;
+  --acc: #f5a524;
+  --acc-soft: rgba(245,165,36,.12);
+  --acc-line: rgba(245,165,36,.42);
+  --ok: #6fae86;
+  --err: #e06c75;
+  --err-bg: rgba(224,108,117,.1);
+  --pane: #0f0f14;
+  --sunken: #15151c;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+/* 用户气泡 */
+.m-user { display: flex; justify-content: flex-end; margin-bottom: 11px; }
+.m-user .bub {
+  max-width: 84%;
+  background: rgba(245,165,36,.10);
+  border: 1px solid rgba(245,165,36,.32);
+  color: #e8d3ac;
+  border-radius: 10px 10px 4px 10px;
+  padding: 6px 10px; font-size: var(--f-base);
+}
+/* agent 消息 */
+.m-agent { display: flex; gap: 7px; }
+.m-agent .av {
+  width: 20px; height: 20px; flex: 0 0 20px; border-radius: 6px;
+  background: rgba(245,165,36,.14); color: var(--acc);
+  display: grid; place-items: center; font-size: 10px; margin-top: 1px;
+}
+.m-agent .body { flex: 1 1 0; min-width: 0; }
+
+/* 思维链（平铺态） */
+.thk {
+  border: 1px dashed var(--bd-soft);
+  border-radius: 6px;
+  padding: 3px 7px; margin-bottom: 5px;
+  font-size: var(--f-meta); line-height: 1.5;
+  color: var(--t3);
+}
+.thk .th-h { color: var(--t4); font-size: var(--f-label); letter-spacing: .3px; }
+.thk .th-b { font-style: italic; white-space: pre-wrap; margin-top: 2px; color: var(--t2); }
+
+/* 工具块（平铺态） */
+.tl {
+  border: 1px dashed var(--acc-line);
+  background: var(--acc-soft);
+  border-radius: 6px;
+  padding: 3px 8px; margin-bottom: 5px;
+  font-size: var(--f-meta);
+  display: flex; align-items: center; gap: 5px;
+}
+.tl .n { font-family: var(--mono); color: var(--t2); flex: 0 0 auto; }
+.tl .a {
+  font-family: var(--mono); font-size: var(--f-label); color: var(--t4);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 0; min-width: 0;
+}
+.tl .e { font-family: var(--mono); font-size: var(--f-label); color: var(--t3); flex: 0 0 auto; font-variant-numeric: tabular-nums; }
+.tl .s { font-size: var(--f-label); flex: 0 0 auto; }
+.tl .s.ok { color: var(--ok); }
+.tl .s.err { color: var(--err); }
+.tl.is-err { border-color: rgba(224,108,117,.45); background: var(--err-bg); }
+
+/* 正文 */
+.txt { color: var(--t1); font-size: var(--f-base); line-height: 1.65; }
+.txt p + p { margin-top: 4px; }
+.txt b { font-weight: 600; }
+.txt code {
+  font-family: var(--mono); font-size: 11px;
+  background: var(--sunken); border-radius: 3px; padding: 0 3px; color: #b0b0bc;
+}
+
+/* 折叠行（通用的「一行摘要」） */
+.row1 {
+  display: flex; align-items: center; gap: 6px;
+  font-size: var(--f-meta); color: var(--t3);
+  padding: 3px 0; cursor: pointer; user-select: none;
+}
+.row1:hover { color: var(--t2); }
+.row1 .ch { font-size: 8px; color: var(--t4); transition: transform .15s; flex: 0 0 auto; }
+.row1.open .ch { transform: rotate(90deg); }
+.row1 .lbl { color: var(--t3); }
+.row1 .dur {
+  font-family: var(--mono); font-size: var(--f-label);
+  color: var(--t4); font-variant-numeric: tabular-nums;
+}
+.row1 .sum { color: var(--t4); font-size: var(--f-label); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row1 .dot { width: 5px; height: 5px; border-radius: 50%; background: var(--bd-hi); flex: 0 0 auto; }
+
+/* 展开体：必须真展开，不能只转箭头（假 affordance 是最坏的一种） */
+.xbody { display: none; }
+.xbody.on { display: block; }
+.xbody {
+  border-left: 2px solid var(--bd);
+  margin: 1px 0 6px 4px; padding: 3px 0 3px 8px;
+}
+.xbody .thk { border: 0; padding: 1px 0; margin-bottom: 3px; }
+.xbody .tl { margin-bottom: 3px; }
+.xbody .txt { font-size: var(--f-meta); }
+
+/* 整轮一行 */
+.turnrow {
+  display: flex; align-items: center; gap: 7px;
+  padding: 5px 9px; border-radius: 7px;
+  background: var(--sunken); border: 1px solid var(--bd);
+  font-size: var(--f-meta); color: var(--t2);
+  cursor: pointer; user-select: none; margin-bottom: 7px;
+}
+.turnrow:hover { border-color: var(--bd-hi); }
+.turnrow .ch { font-size: 8px; color: var(--t4); transition: transform .15s; }
+.turnrow.open .ch { transform: rotate(90deg); }
+.turnrow .big { color: var(--t1); font-weight: 500; }
+.turnrow .meta { margin-left: auto; font-size: var(--f-label); color: var(--t4); font-family: var(--mono); }
+
+/* accordion（统一折叠区） */
+.acc {
+  border: 1px solid var(--bd); background: var(--sunken);
+  border-radius: 8px; overflow: hidden; margin-bottom: 7px;
+}
+.acc-h {
+  display: flex; align-items: center; gap: 6px;
+  padding: 6px 10px; cursor: pointer; user-select: none;
+  font-size: var(--f-meta); color: var(--t2);
+}
+.acc-h:hover { background: #1a1a22; }
+.acc-h .ch { font-size: 8px; color: var(--t4); transition: transform .15s; }
+.acc.open .acc-h .ch { transform: rotate(90deg); }
+.acc-h .ttl { font-weight: 500; }
+.acc-h .meta { margin-left: auto; font-size: var(--f-label); color: var(--t4); font-family: var(--mono); }
+.acc-b { padding: 2px 10px 9px 10px; display: none; border-top: 1px solid var(--bd-soft); }
+.acc.open .acc-b { display: block; }
+.acc-b .thk { border: 0; padding: 2px 0; margin-bottom: 3px; }
+.acc-b .tl { margin-bottom: 3px; }
+
+/* 分组聚合行 */
+.grp {
+  display: flex; align-items: center; gap: 6px;
+  padding: 2px 0; font-size: var(--f-meta); color: var(--t3);
+}
+.grp .ic { font-family: var(--mono); font-size: var(--f-label); color: var(--t4); width: 11px; flex: 0 0 auto; }
+.grp .cnt { color: var(--t2); }
+.grp .sub { color: var(--t4); font-size: var(--f-label); }
+
+/* 步骤行（Codex 风） */
+.step {
+  display: flex; align-items: center; gap: 6px;
+  padding: 1.5px 0; font-size: var(--f-meta); color: var(--t2);
+}
+.step .b { color: var(--t4); font-size: 8px; flex: 0 0 auto; }
+.step .n { font-family: var(--mono); font-size: 11px; }
+.step .d { font-family: var(--mono); font-size: var(--f-label); color: var(--t4); margin-left: auto; font-variant-numeric: tabular-nums; }
+.step .st { font-size: var(--f-label); flex: 0 0 auto; }
+.step .st.ok { color: var(--ok); }
+.step .st.err { color: var(--err); }
+
+/* 抽屉方案（G） */
+.split2 { display: grid; grid-template-columns: 1fr 132px; gap: 8px; height: 100%; }
+.drawer {
+  border: 1px solid var(--bd); border-radius: 7px; background: var(--sunken);
+  padding: 7px; font-size: var(--f-label); color: var(--t4);
+  overflow: hidden; display: flex; flex-direction: column; gap: 4px;
+}
+.drawer .dh {
+  font-size: var(--f-label); letter-spacing: .5px; color: var(--t3);
+  padding-bottom: 4px; border-bottom: 1px solid var(--bd-soft); margin-bottom: 2px;
+}
+.drawer .dr { display: flex; gap: 4px; align-items: baseline; }
+.drawer .dr .i { color: var(--t5); flex: 0 0 auto; }
+.drawer .dr .t { color: var(--t4); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tracebtn {
+  display: inline-flex; align-items: center; gap: 5px;
+  font-size: var(--f-meta); color: var(--t3);
+  border: 1px solid var(--bd); border-radius: 6px;
+  padding: 3px 9px; margin-top: 8px; cursor: pointer;
+  background: var(--sunken);
+}
+.tracebtn:hover { border-color: var(--bd-hi); color: var(--t2); }
+.tracebtn .dur { font-family: var(--mono); font-size: var(--f-label); color: var(--t4); }
+
+/* 「只留 done」 */
+.doneonly .txt { color: var(--t1); }
+
+/* ══ 轴表 ══ */
+.axisblock { margin: 26px 0; }
+.axisblock h3 { margin-top: 0; }
+.axisblock .q {
+  font-size: 12.5px; color: #7c7c88; margin-bottom: 10px; line-height: 1.75;
+}
+
+/* 脚注 */
+.foot {
+  margin-top: 50px; padding-top: 22px; border-top: 1px solid #202028;
+  font-size: 12px; color: #5c5c68; line-height: 1.9;
+}
+.foot b { color: #8b8b97; font-weight: 500; }
+.foot code { font-size: 11px; }
+
+@media (max-width: 900px) {
+  .poles { grid-template-columns: repeat(2, 1fr); }
+  .schemes { grid-template-columns: 1fr; }
+  .wrap { padding: 0 18px; }
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<!-- ══════════════════ 文档头 ══════════════════ -->
+<header class="doc">
+  <div class="kicker">docs/design/feature/chat-trace · v1 · 2026-11-01 · 调研稿</div>
+  <h1>聊天痕迹的披露 —— 9 种方案横向对比</h1>
+
+  <p class="lede">
+    <b>问题。</b>legion 现在把<b>思维链和工具调用全部平铺</b>在聊天流里
+    （见 <code>main/v15</code>）。一轮重活做完，报告被十几块过程数据挤到屏幕外，
+    <em>只有最后的 done 有阅读价值</em> —— 这一点你判断得对，业界普遍认这个账。
+    <br><br>
+    <b>但「折叠」不是单一答案。</b>我把能找到的做法拆开摆在一起，用<b>同一条 turn</b> 渲染，好逐个比。
+    核心发现有三条：
+    <br><br>
+    <b>① 大家在分的是四个「极」</b>，不是「折 / 不折」两派 ——
+    全露 / 摘要 / 只给个数字 / 什么都不给，四种互不兼容的选择并存。
+    <br>
+    <b>② 「折叠」不是一件事，是五个正交的轴</b>（折什么 / 什么粒度 / 折叠态放什么 / 什么时候折 / 失败怎么办）。
+    大多数产品只认真想了其中一个（通常是「什么粒度」），剩下四个靠默认值，于是长出各种别扭。
+    <br>
+    <b>③ 这一条跟我原来的判断相反，是量出来的：</b>
+    <em>「把过程变薄」最多只省 20%；真正省一半以上的，是「让过程只以 1~2 块出现」</em>
+    —— <b>省的是块数，不是块的高度</b>。详见 §2 末尾那张实测表。
+  </p>
+
+  <div class="verdict">
+    <div class="vh">一句话结论</div>
+    <p>
+      业界<b>没有收敛</b>。同一份实测研究（9 个产品 / 130 个实例）的原话是
+      「reasoning display spans <b>four incompatible poles</b>」——
+      全露 / 摘要 / 只给个数字 / 什么都不给，四种互不兼容的选择并存。
+    </p>
+    <p>
+      所以这一稿<b>不给答案</b>，只给：① 方案目录（9 种，都能画）②
+      拆开看的五个轴（折什么 / 什么粒度 / 折叠态放什么 / 什么时候折 / 失败怎么处理）③
+      每个方案各自的代价。<b>拍板要你来。</b>
+    </p>
+  </div>
+</header>
+
+<!-- ══════════════════ §0 统一输入 ══════════════════ -->
+<h2><span class="num">00</span>统一输入 —— 9 个方案渲染的是同一条 turn</h2>
+
+<p class="plain">
+  对比必须控制变量。下面 9 张卡片里<b>内容完全一样</b>，只有呈现方式不同。
+  这条 turn 取自 <code>main/v15</code>（真实形状），共 <b>3 个 iter / 4 次工具调用 / 1 段汇报</b>，
+  总耗时 <b>3 分 42 秒</b>：
+</p>
+
+<table>
+  <tr><th style="width:90px">位置</th><th style="width:130px">part 类型</th><th>内容</th></tr>
+  <tr><td>iter 1</td><td>思维链</td><td>「先找 reducer 里怎么配对 tool_result 的」</td></tr>
+  <tr><td>iter 1</td><td>工具调用</td><td><code>read</code> reducer.ts · 180ms · <span class="yes">✓</span></td></tr>
+  <tr><td>iter 1</td><td>正文（murmur）</td><td>「先看一眼配对逻辑长什么样。」</td></tr>
+  <tr><td>iter 2</td><td>思维链</td><td>「确认了：用的不是 find，是按 callId 匹配」</td></tr>
+  <tr><td>iter 2</td><td>工具调用</td><td><code>grep</code> callId · 63ms · <span class="yes">✓</span></td></tr>
+  <tr><td>iter 3</td><td>工具调用</td><td><code>bash</code> npm test --concurrent · 1.3s · <span class="no">✕</span> 参数写错</td></tr>
+  <tr><td>iter 3</td><td>工具调用</td><td><code>bash</code> npm test reducer · 12.4s · <span class="yes">✓</span> 12 passed</td></tr>
+  <tr><td>iter 3</td><td>正文（<b>汇报</b>）</td><td>结论：不会串。按 <code>callId</code> 精确定位配对… / 根因 / 证据 / 遗留</td></tr>
+</table>
+
+<p class="plain">
+  ⚠️ 注意这里面<b>有两个「正文」</b>：iter 1 的那句是 <b>murmur</b>（过程话），
+  iter 3 那段是 <b>汇报</b>（结论）。<b>它们在数据上是同一种东西</b>，
+  但几乎所有「折叠」讨论都在纠结「思维链和工具怎么折」，<em>没人管 murmur</em> ——
+  这本身是个值得注意的空白。
+</p>
+
+<!-- ══════════════════ §1 四个极 ══════════════════ -->
+<h2><span class="num">01</span>先看全景：思维链的披露分成「四个互不兼容的极」</h2>
+
+<p class="plain">
+  这是本次调研最硬的证据：一份跨 <b>ChatGPT / Claude / Gemini / Perplexity / Copilot /
+  DeepSeek / Manus / v0 / Retool</b> 共 <b>130 个实例</b>的实测研究，结论是
+  <b>9 个产品里，思维链的呈现分属四个完全不同的极，且没有一个极占多数</b>。
+</p>
+
+<div class="poles">
+  <div class="pole">
+    <div class="pn">极 1</div>
+    <div class="pt">全露（raw）</div>
+    <div class="pw">原样流式输出思维链，<em>默认展开</em>，不做摘要。<br>代表：<em>DeepSeek</em></div>
+    <div class="says">9 个里<b>只有 1 个</b>这么做</div>
+  </div>
+  <div class="pole">
+    <div class="pn">极 2</div>
+    <div class="pt">给摘要（summary）</div>
+    <div class="pw">给一段内容摘要，<em>不给耗时</em>。<br>代表：<em>Claude</em>（+ Copilot 用步骤时间线）</div>
+    <div class="says">服务于<b>「它在干什么」</b></div>
+  </div>
+  <div class="pole">
+    <div class="pn">极 3</div>
+    <div class="pt">只给个数字</div>
+    <div class="pw">一个时长 chip：<em>「Thought for 26 seconds」</em>，<em>永不显示内容</em>。<br>代表：<em>ChatGPT</em></div>
+    <div class="says">服务于<b>「还要等多久」</b></div>
+  </div>
+  <div class="pole">
+    <div class="pn">极 4</div>
+    <div class="pt">什么都不给</div>
+    <div class="pw">完全没有思维链痕迹（研究方核对了 6 张截图都确认缺席）。<br>代表：<em>Gemini</em></div>
+    <div class="says">服务于<b>「别烦我」</b></div>
+  </div>
+</div>
+
+<p class="plain" style="margin-top:16px">
+  <b>唯一两个轴都覆盖的是 v0</b>：时长 chip <b>+</b> 可展开的流式内容。
+  研究的原话判据值得抄下来：
+</p>
+
+<div class="verdict" style="border-left-color:#6fae86">
+  <p style="font-size:13px">
+    「摘要服务于<b>任务完成</b>，原始痕迹服务于<b>信任与调试</b>，时长服务于<b>预期管理</b>。
+    <b>只有把内容和时间配在一起，才同时回答了用户的两个问题。</b>」
+  </p>
+</div>
+
+<p class="plain" style="margin-top:14px">
+  ⇒ 这一条直接暴露了<b>我们现在的位置</b>：legion 属于「极 1 全露」，
+  同时显示内容<b>和</b>耗时（工具块的 180ms / turn 的 3分42秒），
+  比 DeepSeek 还多一样东西 —— 但代价是<b>内容完全不平权</b>，
+  汇报被挤到最后。
+</p>
+
+<!-- ══════════════════ §2 九个方案 ══════════════════ -->
+<h2><span class="num">02</span>九个方案 —— 同一 turn，九种呈现</h2>
+
+<p class="plain">
+  下面每张卡就是<b>一个能点的迷你聊天窗</b>。带 <code>▸</code> 的地方可以点开看展开态 ——
+  <b>都是真展开，不是只转箭头</b>。卡片底的 <b>代价</b> 那行是我认为最该盯的一点，不是优点清单。
+</p>
+
+<p class="plain" style="display:flex;gap:18px;flex-wrap:wrap;margin-top:14px;font-size:12px">
+  <span><span class="card-badge" style="background:#f5a524">A</span> &nbsp;琥珀 = legion 现状</span>
+  <span><span class="card-badge" style="background:#6fae86">C</span> &nbsp;绿 = 我倾向的（见 §5）</span>
+  <span><span class="card-badge" style="background:#6b6b77">·</span> &nbsp;灰 = 只摆出来，不推荐</span>
+</p>
+
+<div class="schemes" id="schemes">
+
+  <!-- ═══════ A 全平铺 ═══════ -->
+  <div class="card is-now">
+    <div class="card-head">
+      <div class="card-id">
+        <span class="card-badge">A</span>
+        <span class="card-title">全平铺（legion 现状）</span>
+      </div>
+      <div class="card-sub">思维链、工具调用、正文，按真实先后原样堆在流里，什么都不折。</div>
+      <div class="card-src">
+        <span class="tag seen">亲眼看</span><span class="s">legion <code>main/v15</code> · <code>ChatMessage.svelte</code></span>
+      </div>
+      <div class="card-src">
+        <span class="tag rd">二手调研</span><span class="s">DeepSeek = 同一极（raw 默认展开）</span>
+      </div>
+    </div>
+    <div class="stage-mini">
+      <div class="scheme">
+        <div class="m-user"><div class="bub">查一下工具并发会不会串结果</div></div>
+        <div class="m-agent">
+          <div class="av">阿</div>
+          <div class="body">
+            <div class="thk"><div class="th-h">思考</div><div class="th-b">先找 reducer 里怎么配对 tool_result 的</div></div>
+            <div class="tl"><span class="n">read</span><span class="a">reducer.ts</span><span class="e">180ms</span><span class="s ok">✓</span></div>
+            <div class="txt"><p>先看一眼配对逻辑长什么样。</p></div>
+            <div class="thk"><div class="th-h">思考</div><div class="th-b">确认了：用的不是 find，是按 callId 匹配</div></div>
+            <div class="tl"><span class="n">grep</span><span class="a">callId</span><span class="e">63ms</span><span class="s ok">✓</span></div>
+            <div class="tl is-err"><span class="n">bash</span><span class="a">npm test --concurrent</span><span class="e">1.3s</span><span class="s err">✕</span></div>
+            <div class="tl"><span class="n">bash</span><span class="a">npm test reducer</span><span class="e">12.4s</span><span class="s ok">✓</span></div>
+            <div class="txt"><p><b>结论：不会串。</b>它按 <code>callId</code> 精确定位配对，不是按工具名。</p>
+              <p style="margin-top:4px">根因：<code>reducer.ts:118</code> 用 <code>p.callId === e.callId</code> 找目标 —— 同名工具并发时各归各位。</p>
+              <p style="margin-top:4px">证据：<code>grep callId</code> 3 处命中；并发用例 <b>12 passed</b>。</p>
+              <p style="margin-top:4px">遗留：<code>--concurrent</code> 是我瞎写的 flag，已去掉。</p></div>
+            <div style="font-size:10px;color:var(--t4);padding-left:0;margin-top:6px">· 总耗时 3分42秒</div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="card-foot">
+      <div class="metric"><span>折叠后内容高</span><span class="h">431px</span><span class="blk">可见块 9 个</span></div>
+      <b>代价</b>：<span class="cost">过程与结论平权</span> —— 8 个 part 里只有最后 1 个是你要的。
+      一轮 400px，一轮 400px，滚三屏才有一条结论。
+      <br><b>但它是唯一「诚实到可以调试」的</b>：出问题时不用再点任何东西。
+    </div>
+  </div>
+
+  <!-- ═══════ B 逐块折叠 ═══════ -->
+  <div class="card">
+    <div class="card-head">
+      <div class="card-id">
+        <span class="card-badge">B</span>
+        <span class="card-title">逐块折叠 · 动词 + 时长标题</span>
+      </div>
+      <div class="card-sub">每个块收成一行，行内给<b>动词和耗时</b>。点开才见内容。</div>
+      <div class="card-src">
+        <span class="tag seen">亲眼看（真实 UI 文本）</span>
+        <span class="s">Claude Code：<code>∴ Thought for 1s (ctrl+o to show thinking)</code> / <code>● Reading 1 file…</code></span>
+      </div>
+      <div class="card-src">
+        <span class="tag seen">亲眼看</span><span class="s">Grok：<code>◆ Thought for 0.4s</code> · <code>Turn completed in 9.2s</code></span>
+      </div>
+    </div>
+    <div class="stage-mini">
+      <div class="scheme">
+        <div class="m-user"><div class="bub">查一下工具并发会不会串结果</div></div>
+        <div class="m-agent">
+          <div class="av">阿</div>
+          <div class="body">
+            <div class="row1" data-toggle><span class="ch">▸</span><span class="lbl">Thought for 1s</span><span class="sum">先找 reducer 里怎么配对</span></div>
+            <div class="xbody"><div class="thk"><div class="th-b">先找 reducer 里怎么配对 tool_result 的</div></div></div>
+            <div class="row1"><span class="ch" style="opacity:0">▸</span><span class="lbl" style="color:var(--t2)">read</span><span class="sum">reducer.ts <span style="color:var(--ok)">✓</span></span><span class="dur" style="margin-left:auto">180ms</span></div>
+            <div class="txt" style="margin:5px 0"><p>先看一眼配对逻辑长什么样。</p></div>
+            <div class="row1" data-toggle><span class="ch">▸</span><span class="lbl">Thought for 2s</span><span class="sum">按 callId 匹配</span></div>
+            <div class="xbody"><div class="thk"><div class="th-b">确认了：用的不是 find，是按 callId 匹配</div></div></div>
+            <div class="row1"><span class="ch" style="opacity:0">▸</span><span class="lbl" style="color:var(--t2)">grep</span><span class="sum">callId <span style="color:var(--ok)">✓</span></span><span class="dur" style="margin-left:auto">63ms</span></div>
+            <div class="row1"><span class="ch" style="opacity:0">▸</span><span class="lbl" style="color:var(--err)">bash</span><span class="sum">npm test --concurrent <span style="color:var(--err)">✕</span></span><span class="dur" style="margin-left:auto">1.3s</span></div>
+            <div class="row1"><span class="ch" style="opacity:0">▸</span><span class="lbl" style="color:var(--t2)">bash</span><span class="sum">npm test reducer <span style="color:var(--ok)">✓</span></span><span class="dur" style="margin-left:auto">12.4s</span></div>
+            <div class="txt" style="margin-top:6px"><p><b>结论：不会串。</b>它按 <code>callId</code> 精确定位配对，不是按工具名。</p>
+              <p style="margin-top:4px">根因：<code>reducer.ts:118</code> 用 <code>p.callId === e.callId</code> 找目标 —— 同名工具并发时各归各位。</p>
+              <p style="margin-top:4px">证据：<code>grep callId</code> 3 处命中；并发用例 <b>12 passed</b>。</p>
+              <p style="margin-top:4px">遗留：<code>--concurrent</code> 是我瞎写的 flag，已去掉。</p></div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="card-foot">
+      <div class="metric"><span>折叠后内容高</span><span class="h">356px</span><span>· 对比全平铺 <span class="pct small">−17%</span></span><span class="blk">可见块 8 个</span></div>
+      <b>代价</b>：<span class="cost">行数没少</span>。8 个 part 变 8 行 —— 高度降了，但<b>行数一样多</b>，
+      扫读负担还在。真正省高度靠下面的 C/D。
+    </div>
+  </div>
+
+  <!-- ═══════ C 整轮一行 ═══════ -->
+  <div class="card is-best">
+    <div class="card-head">
+      <div class="card-id">
+        <span class="card-badge">C</span>
+        <span class="card-title">整轮收成一行</span>
+      </div>
+      <div class="card-sub">整个 turn 折成一行摘要，下面直接是汇报。想看过程再点开。</div>
+      <div class="card-src">
+        <span class="tag seen">亲眼看（真实 UI 文本）</span>
+        <span class="s">Paseo：<code>Worked for 4m 12s · 2 subagents ›</code></span>
+      </div>
+      <div class="card-src">
+        <span class="tag seen">亲眼看</span><span class="s">Codex：<code>✓ 2/3 steps complete</code> · Claude Code 另有 <code>✻ Churned for 16s</code></span>
+      </div>
+    </div>
+    <div class="stage-mini">
+      <div class="scheme">
+        <div class="m-user"><div class="bub">查一下工具并发会不会串结果</div></div>
+        <div class="m-agent">
+          <div class="av">阿</div>
+          <div class="body">
+            <div class="turnrow" data-toggle>
+              <span class="ch">▸</span>
+              <span class="big">Worked for 3m 42s</span>
+              <span style="color:var(--t4)">· 4 steps</span>
+              <span class="meta">3 iter</span>
+            </div>
+            <div class="xbody">
+              <div class="thk"><div class="th-h">iter 1</div><div class="th-b">先找 reducer 里怎么配对 tool_result 的</div></div>
+              <div class="tl"><span class="n">read</span><span class="a">reducer.ts</span><span class="e">180ms</span><span class="s ok">✓</span></div>
+              <div class="txt" style="margin-bottom:4px"><p>先看一眼配对逻辑长什么样。</p></div>
+              <div class="thk"><div class="th-h">iter 2</div><div class="th-b">确认了：按 callId 匹配</div></div>
+              <div class="tl"><span class="n">grep</span><span class="a">callId</span><span class="e">63ms</span><span class="s ok">✓</span></div>
+              <div class="thk"><div class="th-h">iter 3</div></div>
+              <div class="tl is-err"><span class="n">bash</span><span class="a">npm test --concurrent</span><span class="e">1.3s</span><span class="s err">✕</span></div>
+              <div class="tl"><span class="n">bash</span><span class="a">npm test reducer</span><span class="e">12.4s</span><span class="s ok">✓</span></div>
+            </div>
+            <div class="txt"><p><b>结论：不会串。</b>它按 <code>callId</code> 精确定位配对，不是按工具名。</p>
+              <p style="margin-top:4px">根因：<code>reducer.ts:118</code> 用 <code>p.callId === e.callId</code> 找目标 —— 同名工具并发时各归各位。</p>
+              <p style="margin-top:4px">证据：<code>grep callId</code> 3 处命中；并发用例 <b>12 passed</b>。</p>
+              <p style="margin-top:4px">遗留：<code>--concurrent</code> 是我瞎写的 flag，已去掉。</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="card-foot">
+      <div class="metric"><span>折叠后内容高</span><span class="h">220px</span><span>· 对比全平铺 <span class="pct neg">−49%</span></span><span class="blk">可见块 2 个</span></div>
+      <b>代价</b>：<span class="cost">默认把「过程存在过」这件事藏起来了</span> ——
+      用户看到一行灰字，<b>不知道里面有没有出错</b>。所以必须配套：
+      失败时<b>强制露出</b>（红色计数 <code>4 steps · 1 failed</code>）。
+      <br><b>这是我认为最接近「聊天该有的样子」的一种。</b>
+    </div>
+  </div>
+
+  <!-- ═══════ D 统一 accordion ═══════ -->
+  <div class="card">
+    <div class="card-head">
+      <div class="card-id">
+        <span class="card-badge">D</span>
+        <span class="card-title">统一 accordion —— 思维链和工具一起折进去</span>
+      </div>
+      <div class="card-sub">一个「Thinking」折叠区，把<b>思维链 + 工具调用全装进去</b>；下面接汇报。</div>
+      <div class="card-src">
+        <span class="tag doc">文档描述</span>
+        <span class="s">assistant-ui <code>ChainOfThought</code> / <code>groupPartByType({reasoning:["group-chainOfThought"], "tool-call":["group-chainOfThought"]})</code></span>
+      </div>
+    </div>
+    <div class="stage-mini">
+      <div class="scheme">
+        <div class="m-user"><div class="bub">查一下工具并发会不会串结果</div></div>
+        <div class="m-agent">
+          <div class="av">阿</div>
+          <div class="body">
+            <div class="acc" data-acc>
+              <div class="acc-h">
+                <span class="ch">▸</span>
+                <span class="ttl">Thinking</span>
+                <span style="color:var(--t4)">· 4 steps</span>
+                <span class="meta">3m 42s</span>
+              </div>
+              <div class="acc-b">
+                <div class="thk"><div class="th-b">先找 reducer 里怎么配对 tool_result 的</div></div>
+                <div class="tl"><span class="n">read</span><span class="a">reducer.ts</span><span class="e">180ms</span><span class="s ok">✓</span></div>
+                <div class="thk"><div class="th-b">确认了：用的不是 find，是按 callId 匹配</div></div>
+                <div class="tl"><span class="n">grep</span><span class="a">callId</span><span class="e">63ms</span><span class="s ok">✓</span></div>
+                <div class="tl is-err"><span class="n">bash</span><span class="a">npm test --concurrent</span><span class="e">1.3s</span><span class="s err">✕</span></div>
+                <div class="tl"><span class="n">bash</span><span class="a">npm test reducer</span><span class="e">12.4s</span><span class="s ok">✓</span></div>
+              </div>
+            </div>
+            <div class="txt"><p><b>结论：不会串。</b>它按 <code>callId</code> 精确定位配对，不是按工具名。</p>
+              <p style="margin-top:4px">根因：<code>reducer.ts:118</code> 用 <code>p.callId === e.callId</code> 找目标 —— 同名工具并发时各归各位。</p>
+              <p style="margin-top:4px">证据：<code>grep callId</code> 3 处命中；并发用例 <b>12 passed</b>。</p>
+              <p style="margin-top:4px">遗留：<code>--concurrent</code> 是我瞎写的 flag，已去掉。</p></div>
+            <div style="font-size:10px;color:var(--t5);margin-top:6px;font-style:italic">⚠️ murmur 那句「先看一眼配对逻辑长什么样」被一起折进去了</div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="card-foot">
+      <div class="metric"><span>折叠后内容高</span><span class="h">244px</span><span>· 对比全平铺 <span class="pct neg">−43%</span></span><span class="blk">可见块 3 个</span></div>
+      <b>代价</b>：<span class="cost">把 murmur 也折了</span>。murmur 是「说给你听的过程话」，
+      折进去以后 <b>人味全没了</b>，只剩一块冷数据。assistant-ui 的配置是能改的
+      （见 E），但默认这条路径最容易踩。
+    </div>
+  </div>
+
+  <!-- ═══════ E 分而治之 ═══════ -->
+  <div class="card is-best">
+    <div class="card-head">
+      <div class="card-id">
+        <span class="card-badge">E</span>
+        <span class="card-title">分而治之 —— 思维链折、工具调用平铺成行</span>
+      </div>
+      <div class="card-sub">思维链折起来；工具调用<b>保持可见但只占一行</b>，不折。</div>
+      <div class="card-src">
+        <span class="tag seen">亲眼看（真实 UI 文本）</span>
+        <span class="s">Codex：<code>• Read app/page.tsx</code> / <code>• Edited pricing.tsx (+22 −0)</code> / <code>• Running pnpm build (0s • esc to interrupt)</code></span>
+      </div>
+      <div class="card-src">
+        <span class="tag doc">文档描述</span><span class="s">assistant-ui <code>groupPartByType({reasoning:["group-thought"], "tool-call":[]})</code> ← 工具映射到空数组 = 平铺</span>
+      </div>
+    </div>
+    <div class="stage-mini">
+      <div class="scheme">
+        <div class="m-user"><div class="bub">查一下工具并发会不会串结果</div></div>
+        <div class="m-agent">
+          <div class="av">阿</div>
+          <div class="body">
+            <div class="row1" data-toggle><span class="ch">▸</span><span class="lbl">Thought for 1s</span><span class="sum">先找 reducer 里怎么配对</span></div>
+            <div class="xbody"><div class="thk"><div class="th-b">先找 reducer 里怎么配对 tool_result 的</div></div></div>
+            <div class="step"><span class="b">•</span><span class="n">Read reducer.ts</span><span class="st ok">✓</span><span class="d">180ms</span></div>
+            <div class="txt" style="margin:4px 0"><p>先看一眼配对逻辑长什么样。</p></div>
+            <div class="row1" data-toggle><span class="ch">▸</span><span class="lbl">Thought for 2s</span><span class="sum">按 callId 匹配</span></div>
+            <div class="xbody"><div class="thk"><div class="th-b">确认了：用的不是 find，是按 callId 匹配</div></div></div>
+            <div class="step"><span class="b">•</span><span class="n">Grep callId</span><span class="st ok">✓</span><span class="d">63ms</span></div>
+            <div class="step"><span class="b">•</span><span class="n" style="color:var(--err)">Run npm test --concurrent</span><span class="st err">✕</span><span class="d">1.3s</span></div>
+            <div class="step"><span class="b">•</span><span class="n">Run npm test reducer</span><span class="st ok">✓</span><span class="d">12.4s</span></div>
+            <div class="txt" style="margin-top:6px"><p><b>结论：不会串。</b>它按 <code>callId</code> 精确定位配对，不是按工具名。</p>
+              <p style="margin-top:4px">根因：<code>reducer.ts:118</code> 用 <code>p.callId === e.callId</code> 找目标 —— 同名工具并发时各归各位。</p>
+              <p style="margin-top:4px">证据：<code>grep callId</code> 3 处命中；并发用例 <b>12 passed</b>。</p>
+              <p style="margin-top:4px">遗留：<code>--concurrent</code> 是我瞎写的 flag，已去掉。</p></div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="card-foot">
+      <div class="metric"><span>折叠后内容高</span><span class="h">345px</span><span>· 对比全平铺 <span class="pct small">−20%</span></span><span class="blk">可见块 8 个</span></div>
+      <b>代价</b>：<span class="cost">工具一多还是会淹</span>。一次 40 步的活就是 40 行。
+      它的隐含假设是「<b>工具调用本身是值得读的</b>」—— 这个假设在<b>调试</b>时成立，在<b>日常用</b>时不成立。
+    </div>
+  </div>
+
+  <!-- ═══════ F 分组聚合 ═══════ -->
+  <div class="card">
+    <div class="card-head">
+      <div class="card-id">
+        <span class="card-badge">F</span>
+        <span class="card-title">分组聚合 —— 同类合并 + 计数</span>
+      </div>
+      <div class="card-sub">连续同类操作合成一行带计数（<code>read 1 file</code> / <code>Ran 2 commands</code>），
+        而不是逐个列。</div>
+      <div class="card-src">
+        <span class="tag doc">文档描述</span>
+        <span class="s">setproduct：「identical consecutive calls collapse into one card with a count」</span>
+      </div>
+      <div class="card-src">
+        <span class="tag seen">亲眼看</span><span class="s">Paseo：<code>└ read 6 files · left 3 notes</code></span>
+      </div>
+    </div>
+    <div class="stage-mini">
+      <div class="scheme">
+        <div class="m-user"><div class="bub">查一下工具并发会不会串结果</div></div>
+        <div class="m-agent">
+          <div class="av">阿</div>
+          <div class="body">
+            <div class="row1" data-toggle><span class="ch">▸</span><span class="lbl">Thought · 2 rounds</span><span class="sum">配对逻辑 → callId</span><span class="dur" style="margin-left:auto">3s</span></div>
+            <div class="xbody">
+              <div class="thk"><div class="th-h">1</div><div class="th-b">先找 reducer 里怎么配对 tool_result 的</div></div>
+              <div class="thk"><div class="th-h">2</div><div class="th-b">确认了：用的不是 find，是按 callId 匹配</div></div>
+            </div>
+            <div class="grp"><span class="ic">⌕</span><span class="cnt">read 1 file</span><span class="sub">reducer.ts</span></div>
+            <div class="grp"><span class="ic">⌕</span><span class="cnt">grep 3 hits</span><span class="sub">callId · src/</span></div>
+            <div class="grp"><span class="ic">⌘</span><span class="cnt">Ran 2 commands</span><span class="sub" style="color:var(--err)">1 failed</span></div>
+            <div class="txt" style="margin-top:6px"><p><b>结论：不会串。</b>它按 <code>callId</code> 精确定位配对，不是按工具名。</p>
+              <p style="margin-top:4px">根因：<code>reducer.ts:118</code> 用 <code>p.callId === e.callId</code> 找目标 —— 同名工具并发时各归各位。</p>
+              <p style="margin-top:4px">证据：<code>grep callId</code> 3 处命中；并发用例 <b>12 passed</b>。</p>
+              <p style="margin-top:4px">遗留：<code>--concurrent</code> 是我瞎写的 flag，已去掉。</p></div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="card-foot">
+      <div class="metric"><span>折叠后内容高</span><span class="h">275px</span><span>· 对比全平铺 <span class="pct neg">−36%</span></span><span class="blk">可见块 5 个</span></div>
+      <b>代价</b>：<span class="cost">聚合了就必须能拆回去</span>。
+      「read 1 file」点开要能看见到底是哪个文件 —— 否则<b>不可调试</b>。
+      <br>另外<b>失败不能被聚合吞掉</b>：<code>Ran 2 commands</code> 里藏一个失败，
+      比全展开还危险。
+    </div>
+  </div>
+
+  <!-- ═══════ G 移出聊天流 ═══════ -->
+  <div class="card">
+    <div class="card-head">
+      <div class="card-id">
+        <span class="card-badge">G</span>
+        <span class="card-title">移出聊天流 —— 过程进抽屉 / 侧栏</span>
+      </div>
+      <div class="card-sub">聊天里只留汇报 + 一个「查看痕迹」按钮；过程在右侧独立面板。</div>
+      <div class="card-src">
+        <span class="tag seen">亲眼看</span><span class="s">Anthropic Console / LangSmith 的 tool timeline（文档描述其形态）</span>
+      </div>
+      <div class="card-src">
+        <span class="tag seen">亲眼看</span><span class="s">Perplexity：<code>Awaiting 1 subagent</code> + 子代理活动日志<b>缩进一层</b></span>
+      </div>
+    </div>
+    <div class="stage-mini">
+      <div class="scheme" style="padding:11px">
+        <div class="split2">
+          <div style="min-width:0">
+            <div class="m-user"><div class="bub">查一下工具并发会不会串结果</div></div>
+            <div class="m-agent">
+              <div class="av">阿</div>
+              <div class="body">
+                <div class="txt"><p><b>结论：不会串。</b>它按 <code>callId</code> 精确定位配对，不是按工具名。</p>
+                  <p style="margin-top:4px">根因：<code>reducer.ts:118</code> 用 <code>p.callId === e.callId</code> 找目标 —— 同名工具并发时各归各位。</p>
+                  <p style="margin-top:4px">证据：<code>grep callId</code> 3 处命中；并发用例 <b>12 passed</b>。</p>
+                  <p style="margin-top:4px">遗留：<code>--concurrent</code> 是我瞎写的 flag，已去掉。</p>
+                </div>
+                <div class="tracebtn">⌗ View trace <span class="dur">4 steps · 3m 42s</span></div>
+              </div>
+            </div>
+          </div>
+          <div class="drawer">
+            <div class="dh">TRACE</div>
+            <div class="dr"><span class="i">◷</span><span class="t">思考</span></div>
+            <div class="dr"><span class="i">▸</span><span class="t">read 180ms</span></div>
+            <div class="dr"><span class="i">◷</span><span class="t">思考</span></div>
+            <div class="dr"><span class="i">▸</span><span class="t">grep 63ms</span></div>
+            <div class="dr"><span class="i" style="color:var(--err)">▸</span><span class="t" style="color:var(--err)">bash 1.3s</span></div>
+            <div class="dr"><span class="i">▸</span><span class="t">bash 12.4s</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="card-foot">
+      <div class="metric"><span>折叠后内容高</span><span class="h">212px</span><span>· 对比全平铺 <span class="pct neg">−51%</span></span><span class="blk">可见块 2 个</span></div>
+      <b>代价</b>：<span class="cost">两个窗就要两份注意力</span>。而且聊天流<b>失去了「它当时在想什么」</b>这个
+      最强的信任来源 —— 用户得主动去查。适合<b>调试/审计场景</b>，不适合日常。
+      <br>⚠️ 顺带一提：<b>legion 已经有这个位置了</b>（右侧工作台栏）。
+    </div>
+  </div>
+
+  <!-- ═══════ H 阈值折叠 ═══════ -->
+  <div class="card">
+    <div class="card-head">
+      <div class="card-id">
+        <span class="card-badge">H</span>
+        <span class="card-title">阈值折叠 —— 短的露着，长的才折</span>
+      </div>
+      <div class="card-sub">不按「类型」决定折不折，按<b>体量</b>：结果 &lt; N 行就展开，超过就折。</div>
+      <div class="card-src">
+        <span class="tag doc">文档描述</span>
+        <span class="s">Cursor：「short results (under 5 lines) stay open, long results collapse automatically」</span>
+      </div>
+      <div class="card-src">
+        <span class="tag doc">文档描述</span><span class="s">Anthropic Console：折叠态给<b>首 80 字符或记录数</b>预览</span>
+      </div>
+    </div>
+    <div class="stage-mini">
+      <div class="scheme">
+        <div class="m-user"><div class="bub">查一下工具并发会不会串结果</div></div>
+        <div class="m-agent">
+          <div class="av">阿</div>
+          <div class="body">
+            <div class="thk"><div class="th-h">思考 · 展开</div><div class="th-b">先找 reducer 里怎么配对 tool_result 的</div></div>
+            <div class="tl"><span class="n">read</span><span class="a">reducer.ts</span><span class="e">180ms</span><span class="s ok">✓</span></div>
+            <div style="border-left:2px solid var(--bd-hi);padding-left:7px;margin:0 0 5px 3px;font-family:var(--mono);font-size:9.5px;color:var(--t4);line-height:1.6">
+              40→ const last = parts.at(-1)<br>41→ if (last.callId === e.callId)
+            </div>
+            <div class="thk"><div class="th-h">思考 · 展开</div><div class="th-b">确认了：按 callId 匹配</div></div>
+            <div class="row1"><span class="ch" style="opacity:0">▸</span><span class="lbl" style="color:var(--t2)">grep</span><span class="sum">3 hits · src/lib/chat/reducer.ts</span><span style="color:var(--ok);font-size:9.5px">✓</span></div>
+            <div class="row1"><span class="ch">▸</span><span class="lbl" style="color:var(--err)">bash ✕</span><span class="sum">unknown option '--concurrent'</span></div>
+            <div class="row1"><span class="ch" style="opacity:0">▸</span><span class="lbl" style="color:var(--t2)">bash</span><span class="sum">12 passed (1.2s)</span><span style="color:var(--ok);font-size:9.5px">✓</span></div>
+            <div class="txt" style="margin-top:6px"><p><b>结论：不会串。</b>它按 <code>callId</code> 精确定位配对，不是按工具名。</p>
+              <p style="margin-top:4px">根因：<code>reducer.ts:118</code> 用 <code>p.callId === e.callId</code> 找目标 —— 同名工具并发时各归各位。</p>
+              <p style="margin-top:4px">证据：<code>grep callId</code> 3 处命中；并发用例 <b>12 passed</b>。</p>
+              <p style="margin-top:4px">遗留：<code>--concurrent</code> 是我瞎写的 flag，已去掉。</p></div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="card-foot">
+      <div class="metric"><span>折叠后内容高</span><span class="h">411px</span><span>· 对比全平铺 <span class="pct small">−5%</span></span><span class="blk">可见块 8 个</span></div>
+      <b>代价</b>：<span class="cost">同一份界面里「有的开着有的折着」，很乱</span>。
+      <br>但它的判断最讲理：<b>短结果折了纯属浪费一次点击</b>。
+      ⚠️ 失败项必须<b>永远不折</b>，否则阈值会连错误一起吃掉。
+    </div>
+  </div>
+
+  <!-- ═══════ 实测汇总 ═══════ -->
+  <div class="card" style="grid-column:1/-1; background:#12121a; border-color:#2e2e38">
+    <div class="card-head" style="border-bottom:0; padding-bottom:6px">
+      <div class="card-id">
+        <span class="card-badge" style="background:#7d94c0">Σ</span>
+        <span class="card-title">实测：折叠到底省了多少</span>
+      </div>
+      <div class="card-sub">
+        九个方案渲染<b>同一 turn、同一段汇报文字</b>（我先写错了版本 —— 只给 C/I 写了完整四段汇报、
+        其余只写一行，那样量出来的高度差是假的。已统一成 204 字，重测）。
+        下面是在本稿 12.5px 基准下量出来的<b>内容真实高度</b>（不含卡片头部和代价行）。
+      </div>
+    </div>
+    <div style="padding:4px 18px 18px">
+      <table style="margin:6px 0 0">
+        <tr>
+          <th style="width:52px">方案</th><th style="width:200px">做法</th>
+          <th style="width:100px">内容高</th><th style="width:90px">vs 全平铺</th>
+          <th style="width:90px">可见块数</th><th>说明</th>
+        </tr>
+        <tr><td><b>A</b></td><td>全平铺（现状）</td><td><b>431px</b></td><td>基准</td><td>9</td><td>—</td></tr>
+        <tr><td><b>H</b></td><td>阈值折叠</td><td><b>411px</b></td><td class="mid">−5%</td><td>8</td><td><b>最不省的</b>：短结果留着，于是几乎全露</td></tr>
+        <tr><td><b>B</b></td><td>逐块折叠</td><td><b>356px</b></td><td class="mid">−17%</td><td>8</td><td>⚠️ <b>我原以为它行数没少，数据证实了</b>：只省 17%</td></tr>
+        <tr><td><b>E</b></td><td>思维折 / 工具平铺</td><td><b>345px</b></td><td class="mid">−20%</td><td>8</td><td>同上 —— 工具行一个没少</td></tr>
+        <tr><td><b>F</b></td><td>分组聚合</td><td><b>275px</b></td><td class="yes">−36%</td><td>5</td><td>合并生效了，但 5 块还是不少</td></tr>
+        <tr><td><b>D</b></td><td>统一 accordion</td><td><b>244px</b></td><td class="yes">−43%</td><td>3</td><td>—</td></tr>
+        <tr><td><b>C</b></td><td>整轮一行</td><td><b>220px</b></td><td class="yes">−49%</td><td>2</td><td>—</td></tr>
+        <tr><td><b>G</b></td><td>抽屉</td><td><b>212px</b></td><td class="yes">−51%</td><td>2</td><td>多出一个按钮（<code>View trace</code>）</td></tr>
+        <tr><td><b>I</b></td><td>只留 done</td><td><b>186px</b></td><td class="yes">−57%</td><td>1</td><td>理论下限</td></tr>
+      </table>
+
+      <p class="plain" style="font-size:12.5px;margin-top:4px">
+        ⭐ <b>这张表推翻了「折叠就是答案」这个直觉</b>：
+        <b>B / E / H 三种「把过程变薄」的做法，最多只省 20%</b>；
+        真正省一半以上的，全是<b>改变了「过程以几个块出现」</b>的那三个（C 2 块 / G 2 块 / I 1 块）。
+        <br>⇒ 判据：<b>省的是「块数」，不是「块的高度」。</b>
+        这是我这次调研最想留下的一条 —— 之前我以为逐块折叠能解决问题，数据说不能。
+      </p>
+    </div>
+  </div>
+
+  <!-- ═══════ I 只留 done ═══════ -->
+  <div class="card">
+    <div class="card-head">
+      <div class="card-id">
+        <span class="card-badge">I</span>
+        <span class="card-title">只留 done —— 过程完全不显示</span>
+      </div>
+      <div class="card-sub">思维链和工具调用<b>完全不进聊天流</b>，用户只看结论。</div>
+      <div class="card-src">
+        <span class="tag rd">二手调研</span>
+        <span class="s">Gemini（研究方核对 6 张截图确认「reasoning shots verified absent」）</span>
+      </div>
+    </div>
+    <div class="stage-mini">
+      <div class="scheme doneonly">
+        <div class="m-user"><div class="bub">查一下工具并发会不会串结果</div></div>
+        <div class="m-agent">
+          <div class="av">阿</div>
+          <div class="body">
+            <div class="txt"><p><b>结论：不会串。</b>它按 <code>callId</code> 精确定位配对，不是按工具名。</p>
+              <p style="margin-top:4px">根因：<code>reducer.ts:118</code> 用 <code>p.callId === e.callId</code> 找目标 —— 同名工具并发时各归各位。</p>
+              <p style="margin-top:4px">证据：<code>grep callId</code> 3 处命中；并发用例 <b>12 passed</b>。</p>
+              <p style="margin-top:4px">遗留：<code>--concurrent</code> 是我瞎写的 flag，已去掉。</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="card-foot">
+      <div class="metric"><span>折叠后内容高</span><span class="h">186px</span><span>· 对比全平铺 <span class="pct neg">−57%</span></span><span class="blk">可见块 1 个</span></div>
+      <b>代价</b>：<span class="cost">用户无法验证，也学不到东西</span>。
+      汇报里说「12 passed」，<b>你凭什么信？</b> 没有痕迹就没有可审计性。
+      <br>这是最省心的方案，也是<b>信任成本最高</b>的方案。
+    </div>
+  </div>
+
+</div><!-- /schemes -->
+
+<!-- ══════════════════ §3 五个轴 ══════════════════ -->
+<h2><span class="num">03</span>把「折叠」拆开 —— 它其实是五个独立的选择</h2>
+
+<p class="plain">
+  上面 9 个方案看起来各不相同，但把它们拆到底，只有<b>五个正交的轴</b>。
+  真正的问题是：<b>产品往往只认真想了其中一个轴</b>（通常是轴 2「折叠」），
+  剩下四个靠默认值，于是长出各种别扭。
+</p>
+
+<div class="axisblock">
+  <h3>轴 1 · 折什么：哪些 part 属于「过程」</h3>
+  <p class="q">这一轴几乎没人认真做过，但影响最大。</p>
+  <table>
+    <tr><th style="width:180px">part 类型</th><th style="width:200px">业界常见处理</th><th>问题</th></tr>
+    <tr><td>思维链 reasoning</td><td>折 / 摘要 / 只给时长 / 不留</td><td>四个极分的就是这个</td></tr>
+    <tr><td>工具调用 tool call</td><td>折 / 平铺一行 / 分组 / 抽屉</td><td>这是 A~I 主要变的地方</td></tr>
+    <tr><td><b>murmur（过渡正文）</b></td><td class="no">几乎没人单独处理</td><td><b>它既不是「过程数据」也不是「结论」</b>。折进去人味全没，留着又和报告混在一起</td></tr>
+    <tr><td>汇报 结论</td><td>永不折</td><td>唯一没有争议的</td></tr>
+  </table>
+  <p class="plain">
+    ⭐ 一个特别值得抄的判据（来自 setproduct）：
+    <b>「改变了世界的，是工具调用卡片；改变了它自己主意的，是思维链。」</b>
+    按这个分，murmur 属于第三类 —— <b>「说给你听的」</b>，它的价值在关系不在信息。
+    <br>还有一条：<b>「永远不要把需要用户做决定的东西放进折叠区」</b>（被跳过的步骤、报错、权限请求）。
+  </p>
+</div>
+
+<div class="axisblock">
+  <h3>轴 2 · 什么粒度折（这一轴大家都在争，但其实不是最关键的）</h3>
+  <table>
+    <tr><th style="width:150px">粒度</th><th style="width:130px">折叠后剩几行</th><th style="width:190px">代表</th><th>适用</th></tr>
+    <tr><td>单个 part</td><td>1 行 / 块（8 块 = 8 行）</td><td>B · Claude Code 会话内</td><td>想让过程可扫读</td></tr>
+    <tr><td>单次 iter</td><td>1 行 / iter（3 行）</td><td>assistant-ui 的 group-thought</td><td>iter 是有意义的思考单元时</td></tr>
+    <tr><td>整个 turn</td><td><b>1 行 / 轮</b></td><td>C · <code>Worked for 4m 12s</code></td><td>日常聊天（推荐）</td></tr>
+    <tr><td>连续同类合并</td><td>1 行 / 类</td><td>F · <code>read 6 files</code></td><td>工具很多、类型很少</td></tr>
+    <tr><td>全部塞一个 accordion</td><td>1 块</td><td>D · <code>Thinking ▸</code></td><td>想留一个「可展开的洞」</td></tr>
+  </table>
+  <p class="plain">
+    ⚠️ <b>B（逐块折）和 E（思维折/工具平铺）都是陷阱</b>：看起来折了，<b>块数一点没少</b>。
+    折的真正收益是<b>减少扫读的块数</b>，不是减少单块高度 —— 这两个只做到了后者。
+    <br>实测佐证（见 §2 末尾那张表）：<b>B −17% · E −20% · H −5%</b>，
+    而<b>把整轮收成 1~2 块</b>的 C / G / I 是 <b>−49% / −51% / −57%</b>。
+    <b>省的是块数，不是块的高度。</b>
+  </p>
+</div>
+
+<div class="axisblock">
+  <h3>轴 3 · 折叠态显示什么（我认为这才是真正的胜负手）</h3>
+  <table>
+    <tr><th style="width:190px">折叠态内容</th><th style="width:210px">真实 UI 文本样例</th><th>回答了什么</th></tr>
+    <tr><td>什么都没有，只有 <code>▸</code></td><td>—</td><td class="no">什么都没回答（最差）</td></tr>
+    <tr><td><b>动词 + 时长</b></td><td><code>Thought for 26 seconds</code><br><code>Worked for 4m 12s</code></td><td>「等了多久」</td></tr>
+    <tr><td><b>内容摘要</b></td><td><code>read 6 files · left 3 notes</code><br><code>Added 1 block · 2 files</code></td><td>「干了什么」</td></tr>
+    <tr><td><b>计数 / 进度</b></td><td><code>✓ 2/3 steps complete</code><br><code>4 steps · 1 failed</code></td><td>「到哪了 / 有没有出事」</td></tr>
+    <tr><td>首行预览</td><td>Anthropic Console：首 80 字符或记录数</td><td>「大概是什么」</td></tr>
+    <tr><td><b>动词 + 时长 + 摘要 + 失败标记</b></td><td>v0 是唯一两个轴都覆盖的</td><td class="yes">全部</td></tr>
+  </table>
+  <p class="plain">
+    研究的原话：<b>「只有把内容和时间配在一起，才同时回答了用户的两个问题」</b>
+    —— 那只有 v0 做到了。
+    <br>⚠️ <b>失败必须出现在折叠态里</b>，这是所有资料里唯一 100% 一致的一条。
+  </p>
+</div>
+
+<div class="axisblock">
+  <h3>轴 4 · 什么时候折（折叠是否随状态变化）</h3>
+  <table>
+    <tr><th style="width:190px">策略</th><th style="width:210px">代表 / 证据</th><th>代价</th></tr>
+    <tr><td>默认折叠，用户主动展</td><td>ChatGPT / Cursor</td><td>用户永远不看 → 等于方案 I</td></tr>
+    <tr><td><b>流式展开 → done 后自动折</b></td><td>Claude Code：AI 想的时候显示，完成后变 <code>Thought for 1s</code></td><td class="mid">需要记「用户是否手动展开过」，否则会抢回控制权</td></tr>
+    <tr><td>按体量阈值</td><td>Cursor：&lt;5 行不折</td><td>界面不齐</td></tr>
+    <tr><td>按类型固定</td><td>大多数产品</td><td>简单，但一个 3 行的 bash 也折了</td></tr>
+  </table>
+  <p class="plain">
+    ⭐ 我们已经有前一半的雏形：<code>logic #159</code>「<b>被 abort 的轮次，思维链默认折叠</b>」
+    —— 那其实就是「按状态决定折不折」。可以顺着这条长。
+  </p>
+</div>
+
+<div class="axisblock">
+  <h3>轴 5 · 失败 / 异常怎么处理（一致度最高的一轴）</h3>
+  <p class="plain">
+    五份资料在这一轴上<b>完全一致</b>：
+  </p>
+  <div class="verdict" style="border-left-color:#e06c75; margin-top:12px">
+    <p style="font-size:13px">
+      ① <b>失败项永远可见</b>（setproduct：「keep failed steps in the ledger rather than hiding them」）<br>
+      ② <b>折叠态里必须有失败标记</b>（否则 <code>4 steps</code> 藏着 1 个错，比全展开更危险）<br>
+      ③ <b>需要用户决策的东西不许进折叠区</b>（权限请求、被跳过的步骤）
+    </p>
+  </div>
+</div>
+
+<!-- ══════════════════ §4 来源 ══════════════════ -->
+<h2><span class="num">04</span>来源与可信度 —— 哪些我亲眼看过，哪些是二手</h2>
+
+<p class="plain">
+  这一节按「演与真」的规矩写：<b>指得回真实来源的标出来，指不回的说明白。</b>
+</p>
+
+<table>
+  <tr>
+    <th style="width:170px">来源</th><th style="width:110px">类型</th><th>我看了什么</th><th style="width:150px">可信度</th>
+  </tr>
+  <tr>
+    <td><b>brainless.swerdlow.dev</b></td>
+    <td><span class="yes">真实 UI 文本</span></td>
+    <td>把 Claude Code / Codex / Grok 三家 CLI 的界面做成 shadcn 组件，页面上<b>逐字还原了真实界面文本</b>：
+      <code>∴ Thought for 1s (ctrl+o to show thinking)</code> ·
+      <code>⏺ Bash(bunx shadcn add …)</code> → <code>⎿ Added 1 block · 2 files</code> ·
+      <code>• Edited components/pricing.tsx (+22 −0)</code> ·
+      <code>◆ Thought for 0.4s</code> · <code>Turn completed in 9.2s.</code> · <code>✓ 2/3 steps complete</code></td>
+    <td class="yes">高 —— 是逐字文本，不是描述</td>
+  </tr>
+  <tr>
+    <td><b>asciinema.org</b></td>
+    <td><span class="yes">真实会话录制</span></td>
+    <td>一段真实的 Claude Code 会话录像转录：<code>✻ Churned for 16s</code> ·
+      <code>✳ Meandering… (17s · ↓ 164 tokens)</code> · <code>● Reading 1 file… (ctrl+o to expand)</code></td>
+    <td class="yes">高 —— 真实使用痕迹</td>
+  </tr>
+  <tr>
+    <td><b>phase.dev</b></td>
+    <td><span class="yes">营销页里的真机截图</span></td>
+    <td>Codex CLI：<code>Thought for 2s</code> · <code>62% context left</code></td>
+    <td class="mid">中 —— 是截图，但被剪裁过</td>
+  </tr>
+  <tr>
+    <td><b>assistant-ui 文档</b></td>
+    <td><span class="mid">文档 / API</span></td>
+    <td><code>groupPartByType</code> 的可配置分组：
+      <code>reasoning: ["group-chainOfThought"]</code> + <code>"tool-call": ["group-chainOfThought"]</code> = 全折进一个
+      <b>vs</b> <code>reasoning: ["group-thought"]</code> + <code>"tool-call": []</code> = 思维折、工具平铺。
+      另有 <code>display: "standalone"</code> 把 human-in-the-loop / MCP App 排除在折叠外。
+      还有 <code>ReasoningPanel</code>：把连续 trace 改成<b>带标题的有序步骤列表</b></td>
+    <td class="mid">高（是库的 API 文档，可核对）</td>
+  </tr>
+  <tr>
+    <td><b>setproduct.com</b></td>
+    <td><span class="mid">设计研究文章</span></td>
+    <td>16 个 pattern，其中 6/7/8 跟本题直接相关：live step ledger · tool call cards（「identical consecutive calls collapse into one card with a count」）· reasoning disclosure。
+      判据句：「If it changed the world, it is a tool call card; if it changed the agent's mind, it is reasoning.」</td>
+    <td class="mid">中 —— 作者自称「只描述自己用过或看过的」，但无逐条引用</td>
+  </tr>
+  <tr>
+    <td><b>northbase.design</b><br><span style="font-size:11px;color:#5c5c68">跨 9 产品 / 130 实例实测</span></td>
+    <td><span class="mid">实测研究</span></td>
+    <td>本稿 §1「四个极」的全部依据。<b>四极结论 + v0 是唯一双轴 + 只有 3/9 报真实耗时</b>都出自这里。</td>
+    <td class="mid"><b>中高</b> —— 有明确样本量和截图核对记录，但<b>我没自己打开这 9 个产品复核</b></td>
+  </tr>
+  <tr>
+    <td><b>aydesign.ai</b></td>
+    <td><span class="mid">设计文章</span></td>
+    <td>Collapsible 面板的实现细节：<b>Anthropic Console 折叠态给首 80 字符预览</b>；
+      <b>Cursor 按体量决定</b>（&lt;5 行开着）；<code>aria-expanded</code> 别用 clickable div</td>
+    <td class="mid">中 —— 实现建议可信，产品行为待复核</td>
+  </tr>
+</table>
+
+<p class="plain" style="margin-top:14px">
+  ⚠️ <b>必须说清的一条</b>：<b>我没有登进 ChatGPT / Claude / Gemini / DeepSeek / Manus / v0 / Perplexity
+  亲眼截图</b>。§1 那些产品行为全部来自 northbase 那份研究的转述。
+  上面标「真实 UI 文本」的三条（Claude Code / Codex / Grok）是真的逐字文本 —— 其中我<b>实际用过 Claude Code</b>，
+  能确认 <code>Thought for Ns (ctrl+o to show thinking)</code> 和 <code>✻ Churned for 16s</code> 这套是真的。
+  <br><b>其余存疑，别当定论用。</b>
+</p>
+
+<!-- ══════════════════ §5 落点 ══════════════════ -->
+<h2><span class="num">05</span>对我们意味着什么（<b>不拍板，只摆选项</b>）</h2>
+
+<p class="plain">
+  如果只从「聊天读起来顺不顺」这一条判，我会倾向 <b>C（整轮收成一行）</b> 打底，
+  但必须配三条硬规定，否则它会退化成方案 I。写在这里等你判：
+</p>
+
+<table>
+  <tr><th style="width:60px">倾向</th><th style="width:230px">做法</th><th>判据 / 为什么</th></tr>
+  <tr>
+    <td class="yes"><b>C</b></td>
+    <td>完成的 turn 收成一行<br><code>Worked for 3m 42s · 4 steps ›</code></td>
+    <td>一行 = 一次完整交活。扫一屏能看见四条结论而不是三屏过程。<b>行数才是负担，像素高度不是。</b></td>
+  </tr>
+  <tr>
+    <td class="no">✕</td>
+    <td><b>不带失败标记的 C 不许上线</b></td>
+    <td><code>4 steps · 1 failed</code> 必须是红色的。所有资料在这一点上 100% 一致。
+      折叠把错误藏掉 = 比全展开更危险。</td>
+  </tr>
+  <tr>
+    <td class="no">✕</td>
+    <td><b>murmur 不能跟着折进去</b></td>
+    <td>它是「说给你听的」，折了以后聊天变成一块冷仪表盘。
+      这一条业界没人处理（§3 轴 1），<b>是我们的空白，也是我们的机会</b>。</td>
+  </tr>
+  <tr>
+    <td class="mid">?</td>
+    <td>折叠态放什么？<br>（动词+时长 / 内容摘要 / 计数）</td>
+    <td>只有 v0 同时给了内容和时间。我倾向 <code>时长 + 步骤数 + 失败标记</code>，
+      <b>但要不要加一句内容摘要（「查了 3 个文件」）没想好</b> —— 摘要要由谁生成？
+      让模型自己写会多一次调用，让前端截断又没信息量。这是真难题。</td>
+  </tr>
+  <tr>
+    <td class="mid">?</td>
+    <td>流式时是否展开、done 后自动折</td>
+    <td>Claude Code 这么做，体验很好（干活时能看，完事就收）。
+      但我们有 `<code>#159 被 abort 默认折叠</code>` 的先例，方向一致，可以顺着做。</td>
+  </tr>
+  <tr>
+    <td class="mid">?</td>
+    <td>「展开」是临时的还是持久的</td>
+    <td>Cursor/Anthropic 的做法是<b>记住每个调用点的展开状态</b>，滚走再回来不丢。
+      这个细节不做，用户会反复点同一次。</td>
+  </tr>
+</table>
+
+<div class="verdict" style="border-left-color:#7d94c0; margin-top:20px">
+  <div class="vh" style="color:#7d94c0">我还没想清楚、需要你判的三件事</div>
+  <p>
+    <b>一、「过程」到底该不该被看见？</b>
+    这是个产品哲学问题不是 UI 问题。DeepSeek 全露是<b>把「透明」当卖点</b>；
+    ChatGPT 只给时长是<b>把「简洁」当卖点</b>。legion 的 agent 是<b>家人</b>不是工具 ——
+    家人干活的时候你在旁边看着，和用工具是不一样的。<b>这一条决定我们抄谁。</b>
+  </p>
+  <p>
+    <b>二、murmur 算什么？</b>
+    五份资料里没有一份专门讨论它。它是三段里<b>唯一有「语气」的部分</b>
+    （「先看一眼配对逻辑长什么样」）。折起来省地方，但等于把它删了。
+  </p>
+  <p>
+    <b>三、折叠后怎么还能调试？</b>
+    我们自己是 agent 的用户 —— 排查问题时要看过程。方案 C 对「日常」最好，
+    对「排查」最差。<b>要不要做一个「开发者常展开」的开关</b>（我们已经有开发面板的位置了）。
+  </p>
+</div>
+
+<!-- ══════════════════ 脚注 ══════════════════ -->
+<div class="foot">
+  <b>出稿</b>：er·迹 · 2026-11-01 · 状态：<b style="color:#8b8b97">调研稿 · 未拍板</b><br>
+  <b>性质</b>：⚠️ 这<b>不是</b>改版稿。它不提出「legion 应该改成什么样」，只把业界的做法摆开、标出处、说代价。<br>
+  <b>代码基线</b>：<code>main @ dcbe0dd</code> · 聊天区现状见 <code>main/v15</code><br>
+  <b>排版</b>：迷你聊天窗用 legion 的 token（<code>--text-1..5 / --accent / --ok / --danger</code>），
+  但<b>尺寸按 1/2 缩</b>（12.5px 基准），所以字重和间距只能算「示意」，不能当像素依据。<br>
+  <b>交互</b>：带 <code>▸</code> 的都能点，<b>都真展开</b>（不是只转箭头）。A / I 没有可展开项 —— 那本身就是它们的特点。
+  <br>
+  <b>高度怎么量的</b>：把每个 <code>.scheme</code> 的 <code>flex</code> 改成 <code>0 0 auto</code>、
+  <code>height</code> 改 <code>auto</code>，读 <code>scrollHeight</code>（绕开网格拉伸的影响，否则每张卡被拉成一样高就量不出差别）。
+  九张卡注入的数字<b>事后逐个回测过，差值为 0</b>。
+  <br>
+  ⚠️ <b>换算到真 legion 要 ×1.04</b>：本稿基准 12.5px，真界面 13px。百分比不变，绝对值别直接抄。
+</div>
+
+<div class="foot" style="margin-top:26px; border-top:0; padding-top:0">
+  <b style="color:#e0a95c">⚠️ 这次调研我自己犯的两个错，留痕不留面子</b><br>
+  <b>一、最初版本没法比。</b>第一版我给 C 和 I 写了完整的四段汇报（结论/根因/证据/遗留），
+  其余七张只写一行「结论：不会串…」。那样量出来的高度差<b>是假的</b> ——
+  变量没控住，量的是我写字的多少，不是折叠方式。发现后把九张卡统一成同一段 204 字，重测。
+  <b>教训</b>：做对比之前先问「我要比的那一样东西，是不是唯一的变量」。
+  <br><br>
+  <b>二、我原来的判断被自己的数据推翻。</b>调研前我以为「逐块折叠」能解决问题；
+  实测它只省 17%，而把整轮收成一行省 49%。<b>结论被推翻就改结论，不迁就我先前的说法。</b>
+</div>
+
+</div><!-- /wrap -->
+
+<script>
+// ── 展开/折叠 ──
+// ⚠️ 必须真的展开内容，不能只转箭头 —— 假 affordance 比没有 affordance 更坏。
+document.querySelectorAll('[data-toggle]').forEach(el => {
+  el.addEventListener('click', () => {
+    const open = el.classList.toggle('open');
+    const body = el.nextElementSibling;
+    if (body && body.classList.contains('xbody')) body.classList.toggle('on', open);
+  });
+});
+document.querySelectorAll('[data-acc] .acc-h').forEach(h => {
+  h.addEventListener('click', () => h.parentElement.classList.toggle('open'));
+});
+</script>
+</body>
+</html>
