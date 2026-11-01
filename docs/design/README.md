@@ -36,7 +36,7 @@ docs/design/
     ├── film-studio/           #   影视工作台（嵌入予物/影策画布）
     ├── rich-editor/           #   富文本输入框（内联附件，可跑原型）
     ├── timeline/              #   ⭐ 消息时间线（turn → iter → thinking/tool/message）
-    ├── chat-trace/            #   ⭐ 聊天痕迹的**披露量**（折还是露；v1 = 9 方案调研，v2 = 固定高度滚动窗 + 走马灯）
+    ├── chat-trace/            #   ⭐ 聊天痕迹的**披露量**（v1 = 9 方案调研 · v2 = 固定窗 + 走马灯 · v3 = MCP App 的 chiclet）
     ├── audit/                 #   ⭐ 工具调用记录（legion_audit 的界面，弹窗）
     ├── chat-scroll/           #   ⭐ 聊天的滚动行为（虚拟列表 / 回底 / 日分割）
     ├── agent-manager/         #   ⭐ 设置「伙伴」tab + 创建 agent（人格底色标签）
@@ -976,7 +976,7 @@ v1 更早。三份都留档不删（版本只增不改）。
 
 ---
 
-### `chat-trace/` —— ⭐ 聊天痕迹的**披露量**（v1 调研 → v2 落地）
+### `chat-trace/` —— ⭐ 聊天痕迹的**披露量**（v1 调研 → v2 固定窗 → v3 MCP App）
 
 > ⚠️ 跟 `timeline/` 不是一回事，别混：
 > **`timeline/` 管「一条消息**长什么样**」（竖线/圆点/虚线框的视觉形态）；**
@@ -987,6 +987,7 @@ v1 更早。三份都留档不删（版本只增不改）。
 |---|---|---|---|
 | [v1](./feature/chat-trace/v1-scheme-comparison.html) | 2026-11-01 | ⭐ **9 种方案横向对比**（调研稿）。① 全景：思维链披露分**四个互不兼容的极**（全露 / 摘要 / 只给数字 / 什么都不给），依据一份跨 **9 产品 / 130 实例**的实测研究 ② **9 个方案**用同一条 turn 渲染，可点展开：全平铺（现状）· 逐块折叠 · 整轮一行 · 统一 accordion · 思维折/工具平铺 · 分组聚合 · 移出聊天流 · 阈值折叠 · 只留 done ③ **五个正交轴**拆解 ④ **来源分级**（哪条亲眼看过、哪条是二手）⑤ 落点倾向（**不拍板**） | 调研稿 · 未拍板 |
 | [v2](./feature/chat-trace/v2-fixed-scroll-trace.html) | 2026-11-01 | ⭐⭐ **C 方案的落地形态**（煊 11-01 拍板方向）：**固定高度滚动窗 + murmur 垂直走马灯**。折叠态只有 **1 行**（32px），那一行是走马灯，滚着 agent 在干嘛；展开态过程进**固定高度窗**（180px 默认，120~280 可调），内容在里面自动往下滚，**聊天流总高度不再随过程增长**。⭐ **能动的原型**（静态图画不出"不断滚"），控制面板可调窗高 / 走马灯三模式 / 速度 | 原型 · 待煊看 |
+| [v3](./feature/chat-trace/v3-mcp-app-toolcall.html) | 2026-11-01 | ⭐⭐ **带 UI 的 tool call（MCP App）怎么处理**（火山搜索调研 6 家 + SEP-1865 规范正文）。**结论：业界不把它折进过程流，而是给独立显示模式 + 独立折叠形态。** ① 规范里 `display mode` 就有三档：`inline` / `fullscreen` / **`pip`（规范点名 timer 这类持久 widget 用这个）**，且「**Host always has final say**」② 六家形态：Copilot **chiclet card**（side-by-side 时原 inline widget 折成紧凑卡片留在对话里保留上下文）· CodeBuddy **placeholder**（历史消息不自动重挂，轻量占位点才加载，**avoid mounting dozens of iframes**）· Zimmer 「**带 view 的 tool call 不是 tool noise**，跟 message 同档」· io.Intelligence / CopilotKit / LobeHub（✦ 角标）③ 原型：chiclet 三态（运行中 / 历史占位 / 失败红）↔ 工作台 tab 双向联动 | 调研 + 落地 · 待煊判 |
 
 **这稿最该留下的三条：**
 
@@ -1029,8 +1030,44 @@ v2 答的是「过程该**不该占地方**」—— 那是**是非**问题，�
 3. **失败项必须始终可见 + 折叠态标题带失败标记** —— `10 steps` 藏着 1 个失败，用户永远不会滚进去看，
    那比全平铺更危险。v1 里五份资料在这一点上 100% 一致。
 
-⚠️ 还有一条**多 agent 场景**要注意：legion 是多 agent 的，**三条走马灯一起动比不动更焦虑**。
-建议只有「当前激活会话」的在动，非激活的静止。这条要落到实现才算，v2 只画了一条，先钉在这。
+⚠️ ~~多 agent 三条走马灯一起动会焦虑~~ —— **这条我写错了，已撤回**（煊 2026-11-01 纠正）：
+**折叠是每轮各自的事**，一个会话只看得见自己的那一轮，**多 agent 跟折叠不存在冲突**。
+把它当成风险是我想岔了。
+
+### v3 补记 —— 带 UI 的 tool call：**内容给窗，地方给门牌**
+
+v2 解决了**文本过程**（流 + 固定窗）。剩下一类东西它管不了：**MCP App 那种带 UI 的 tool call**。
+
+**结论（有据，不是推断）：业界不把它折进过程流，而是给它「独立的显示模式 + 独立的折叠形态」。**
+
+| 事实 | 出处 |
+|---|---|
+| 规范有 `display mode` 三档：`inline` / `fullscreen` / **`pip`** | SEP-1865 · Display Modes |
+| **`pip` 明文点名 timer / music player 这类持久 widget** | 同上 |
+| 「**Host always has final say over its own UI**」 | 同上 |
+| Copilot：side-by-side 时，原 inline widget **折叠成 chiclet card 留在对话里保留上下文** | Microsoft Learn |
+| CodeBuddy：历史消息**不自动重挂**，轻量占位符，点了才加载（**avoid mounting dozens of iframes at once**） | 腾讯云 |
+| Zimmer：「**带 view 的 tool call 不是 tool noise**，跟 message 同档，Minimal 也显示」 | Zimmer docs |
+| io.Intelligence：切换会话关闭全部 App，切回来 **restore 到上次状态**；重复调用弹 Replace Oldest / New Instance | io-assist docs |
+
+⭐ **一句话判据**：**文本是「内容」，所以给窗（v2）；UI 是「一个地方」，所以给门牌（v3）。**
+把 UI 当内容折起来，等于把门牌摘了，再告诉用户「刚有人进去过」。
+
+⚠️ **v3 必须配套的四条**：
+
+1. **`ToolPart` 要加 `ui` 字段** —— 现在 `contract.ts:107` 只有
+   `kind/name/args/result/status/detail/elapsedMs`，**没有任何字段说明「这工具带 UI」**。不加只能靠名字猜。
+2. **不进 trace 折叠循环** —— `ui` 有值 ⇒ 渲染成 chiclet，不进 `.parts` 的折叠流（Zimmer 判据）。
+3. **历史会话懒加载** —— 翻旧会话时 chiclet 显示占位、**不挂 iframe**，点了才加载。
+   这条是**性能不是口味**：每轮都挂 iframe 会直接卡死。
+4. **失败态必须可见** —— chiclet 变红 + 给「重试」。**不能因为没有 iframe 就当它成功。**
+
+⚠️ **实测占用（诚实记一笔）**：chiclet **53px / 个**。一轮开 3 个 = **183px** —— 比折叠后的 trace（32px）大得多。
+⇒ **chiclet 不是免费的东西**，同一个 App 重复调用要合并，否则它会变成新的"过程洪水"。
+
+**没想清楚的**：我们只在右侧栏（≈ Copilot 的 side-by-side），**没有 `inline` 也没有 `pip`**；
+用户自己打开的 App 聊天里该不该有 chiclet；chiclet 上能不能显示 App 内部状态
+（**标准里没有 host 反向读 app 状态的机制**，要显示就得自定义非标协议 —— 我倾向不扩协议）。
 
 **下次接着做的话**：`timeline/` 的视觉形态 × `chat-trace/` 的披露量，是两个独立的旋钮，
 组合出来的东西还没画过 —— 比如「整轮一行 + 保留时间线竖线」长什么样。

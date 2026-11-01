@@ -1,0 +1,654 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MCP App 的 tool call 在聊天里怎么处理 —— 业界怎么做（v3 · 2026-11-01）</title>
+<style>
+/* ════════════════════════════════════════════════════════════════════
+   feature/chat-trace · v3 —— 带 UI 的 tool call（MCP App）怎么办
+   ────────────────────────────────────────────────────────────────────
+   问题（煊 2026-11-01）：「mcp app 的那种带 ui 的 tool call 他们会怎么处理呢？」
+   方法：火山搜索调研 6 家实现 + SEP-1865 规范正文。
+   ⚠️ 本稿第一版是我自己推的，结论「不该进折叠窗」对，但**理由不完整** ——
+      重写后每条都标了出处。
+   ════════════════════════════════════════════════════════════════════ */
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  background: #0a0a0e; color: #d4d4dc;
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+  font-size: 14px; line-height: 1.65; -webkit-font-smoothing: antialiased;
+  padding-bottom: 90px;
+}
+.wrap { max-width: 1560px; margin: 0 auto; padding: 0 30px; }
+code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px; background: #191920; border: 1px solid #26262e;
+  border-radius: 4px; padding: 1px 5px; color: #b0b0bc;
+}
+.doc { padding: 36px 0 8px; }
+.kicker { font-size: 11px; letter-spacing: 1.5px; text-transform: uppercase; color: #5c5c68; margin-bottom: 9px; }
+h1 { font-size: 26px; font-weight: 600; letter-spacing: -.4px; color: #f2f2f6; line-height: 1.34; margin-bottom: 13px; }
+.lede { font-size: 13.5px; color: #8b8b97; max-width: 88ch; line-height: 1.85; }
+.lede b { color: #cfcfd8; font-weight: 500; }
+.lede em { color: #e0a95c; font-style: normal; }
+.lede + .lede { margin-top: 11px; }
+
+h2 { font-size: 16.5px; font-weight: 600; color: #eeeeF4; margin: 46px 0 12px; padding-top: 28px; border-top: 1px solid #202028; letter-spacing: -.2px; }
+h2 .n { color: #4d4d59; font-weight: 400; margin-right: 9px; font-variant-numeric: tabular-nums; }
+h3 { font-size: 13.5px; font-weight: 600; color: #d8d8e2; margin: 22px 0 9px; }
+.plain { font-size: 13.5px; color: #8b8b97; line-height: 1.85; max-width: 96ch; }
+.plain b { color: #c9c9d4; font-weight: 500; }
+.plain em { color: #e0a95c; font-style: normal; }
+.plain + .plain { margin-top: 10px; }
+.plain ul, .plain ol { margin: 8px 0 0 20px; }
+.plain li { margin-bottom: 7px; }
+
+table { border-collapse: collapse; width: 100%; margin: 14px 0 20px; }
+th, td { border: 1px solid #23232b; padding: 9px 12px; text-align: left; font-size: 12.5px; color: #94949f; vertical-align: top; line-height: 1.7; }
+th { background: #14141a; color: #b6b6c2; font-weight: 500; white-space: nowrap; }
+td b { color: #dcdce4; font-weight: 500; }
+td code { font-size: 11.5px; }
+.yes { color: #6fae86; }
+.no { color: #e06c75; }
+.mid { color: #e0a95c; }
+
+.callout { margin: 16px 0; padding: 16px 20px; background: #14141b; border: 1px solid #26262e; border-left: 3px solid #f5a524; border-radius: 0 9px 9px 0; }
+.callout .ch2 { font-size: 10.5px; letter-spacing: 1.1px; text-transform: uppercase; color: #f5a524; margin-bottom: 8px; }
+.callout p { font-size: 13px; color: #a8a8b4; line-height: 1.85; }
+.callout p + p { margin-top: 8px; }
+.callout b { color: #e2e2ea; font-weight: 500; }
+
+.risk { margin: 16px 0; padding: 16px 20px; background: #16121a; border: 1px solid #3a2a35; border-left: 3px solid #e06c75; border-radius: 0 9px 9px 0; }
+.risk .rh { font-size: 10.5px; letter-spacing: 1.1px; text-transform: uppercase; color: #e06c75; margin-bottom: 8px; }
+.risk p { font-size: 13px; color: #a8a8b4; line-height: 1.85; }
+.risk p + p { margin-top: 8px; }
+.risk b { color: #e2e2ea; font-weight: 500; }
+
+.good { margin: 16px 0; padding: 16px 20px; background: #101814; border: 1px solid #24382e; border-left: 3px solid #6fae86; border-radius: 0 9px 9px 0; }
+.good .gh { font-size: 10.5px; letter-spacing: 1.1px; text-transform: uppercase; color: #6fae86; margin-bottom: 8px; }
+.good p { font-size: 13px; color: #a8a8b4; line-height: 1.85; }
+.good b { color: #e2e2ea; font-weight: 500; }
+
+/* 引文块 */
+.cite {
+  margin: 10px 0; padding: 11px 14px 11px 16px;
+  background: #12121a; border-left: 2px solid #33333f;
+  font-size: 12.5px; color: #a0a0ac; line-height: 1.8;
+  font-style: normal;
+}
+.cite b { color: #d8d8e2; font-weight: 500; font-style: normal; }
+.cite .src { display: block; margin-top: 6px; font-size: 11px; color: #5c5c68; font-style: normal; }
+
+/* 来源徽章 */
+.src-badge {
+  display: inline-block; font-size: 10px; padding: 1px 6px; border-radius: 4px;
+  border: 1px solid #2c2c36; color: #7c7c88; margin-right: 6px;
+  font-family: ui-monospace, Menlo, monospace; white-space: nowrap;
+}
+.src-badge.spec { border-color: #2b3345; color: #7d94c0; }
+.src-badge.ms { border-color: #2a3a52; color: #6f9dd0; }
+.src-badge.tx { border-color: #24382e; color: #6fae86; }
+.src-badge.gh { border-color: #3a3220; color: #c9a05c; }
+
+/* ── 舞台 ── */
+.stage { display: flex; margin: 24px 0 8px; border-radius: 12px; overflow: hidden; box-shadow: 0 18px 48px rgba(0,0,0,.5), 0 0 0 1px #232329; }
+.stage-label { font-size: 11px; color: #5c5c68; letter-spacing: .8px; margin: 20px 0 -14px; text-transform: uppercase; }
+
+.chat {
+  width: 722px; flex: 0 0 722px; height: 700px;
+  background: #14141a; display: flex; flex-direction: column; overflow: hidden;
+  --fs-base: 13px; --fs-meta: 11px; --fs-label: 9px;
+  --text-1: #e6e6ec; --text-2: #a5a5b1; --text-3: #8f8f99; --text-4: #6b6b75; --text-5: #4d4d57;
+  --bs: #202027; --b: #232329; --bst: #2a2a33; --bhi: #3a3a45;
+  --acc: #f5a524; --acc-soft: rgba(245,165,36,.14); --acc-line: rgba(245,165,36,.45); --acc-text: #f1dcb9;
+  --ok: #6fae86; --err: #e06c75; --err-bg: rgba(224,108,117,.1);
+  --sunken: #101015; --pane2: #1c1c23; --hover: #23232b;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.chat-head { height: 42px; flex: 0 0 42px; display: flex; align-items: center; gap: 9px; padding: 0 12px; border-bottom: 1px solid var(--bs); }
+.chat-head .av { width: 26px; height: 26px; flex: 0 0 26px; border-radius: 8px; background: rgba(245,165,36,.18); color: var(--acc); display: grid; place-items: center; font-size: 12px; }
+.chat-head .title { font-size: 12.5px; color: var(--text-1); font-weight: 500; }
+.chat-head .sp { flex: 1 1 0; }
+.chat-head .st { font-size: var(--fs-label); color: var(--text-4); font-family: var(--mono); }
+
+.msgs { flex: 1 1 0; min-height: 0; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; scrollbar-width: thin; scrollbar-color: var(--bst) transparent; }
+.msgs::-webkit-scrollbar { width: 8px; }
+.msgs::-webkit-scrollbar-thumb { background: var(--bst); border-radius: 4px; }
+
+.u { display: flex; justify-content: flex-end; padding-bottom: 14px; }
+.u .bub { max-width: 76%; padding: 8px 12px; background: rgba(245,165,36,.10); border: 1px solid var(--acc-line); color: var(--acc-text); border-radius: 12px 12px 5px 12px; font-size: var(--fs-base); line-height: 1.6; }
+.a { display: flex; gap: 8px; align-items: flex-start; }
+.a .avm { width: 26px; height: 26px; flex: 0 0 26px; border-radius: 8px; margin-top: 7px; background: rgba(245,165,36,.18); color: var(--acc); display: grid; place-items: center; font-size: 11px; }
+.a .col { flex: 1 1 0; min-width: 0; }
+
+.trace { border: 1px solid var(--b); border-radius: 8px; background: var(--sunken); overflow: hidden; margin-bottom: 8px; }
+.trace-head { display: flex; align-items: center; gap: 8px; padding: 6px 10px; cursor: pointer; user-select: none; min-height: 30px; }
+.trace-head:hover { background: rgba(255,255,255,.025); }
+.trace-arrow { font-size: 8px; color: var(--text-4); transition: transform .18s; }
+.trace.open .trace-arrow { transform: rotate(90deg); }
+.marquee { flex: 1 1 0; min-width: 0; height: 17px; overflow: hidden; }
+.mq-track { display: flex; flex-direction: column; transition: transform .38s cubic-bezier(.4,0,.2,1); }
+.mq-line { height: 17px; line-height: 17px; font-size: 11.5px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 0 0 17px; }
+.mq-line .tag { color: var(--text-4); font-size: 10px; margin-right: 5px; }
+.mq-line.is-think { color: var(--text-3); font-style: italic; }
+.mq-line.is-say { color: var(--text-2); }
+.mq-line.is-tool { color: var(--acc); font-family: var(--mono); font-size: 10.5px; }
+.trace-meta { flex: 0 0 auto; font-family: var(--mono); font-size: var(--fs-label); color: var(--text-4); font-variant-numeric: tabular-nums; display: flex; gap: 6px; align-items: center; }
+.trace-meta .dot { width: 3px; height: 3px; border-radius: 50%; background: var(--bhi); }
+.trace-body { height: 0; overflow: hidden; transition: height .18s; border-top: 1px solid transparent; }
+.trace.open .trace-body { height: 130px; overflow-y: auto; border-top-color: var(--bs); scrollbar-width: thin; scrollbar-color: var(--bst) transparent; }
+.feed { padding: 8px 11px 10px; display: flex; flex-direction: column; gap: 5px; }
+.f { font-size: 11.5px; line-height: 1.55; }
+.f-think { border-left: 2px solid var(--bst); padding-left: 8px; color: var(--text-3); font-style: italic; }
+.f-think .lb { font-size: var(--fs-label); color: var(--text-5); font-style: normal; display: block; margin-bottom: 1px; }
+.f-say { color: var(--text-1); }
+.f-tool { display: flex; align-items: center; gap: 6px; border: 1px dashed var(--acc-line); background: var(--acc-soft); border-radius: 6px; padding: 3px 8px; font-family: var(--mono); font-size: 10.5px; color: var(--acc); }
+.f-tool .n { color: var(--text-2); }
+.f-tool .ar { color: var(--text-4); font-size: 9px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 0; min-width: 0; }
+.f-tool .ms { color: var(--text-3); font-size: 9px; }
+.f-tool .st { font-size: 9px; color: var(--ok); }
+
+/* ⭐ chiclet / 把手 —— 带 UI 的 tool call 的容器 */
+.chiclet {
+  display: flex; align-items: stretch;
+  border: 1px solid var(--bst); border-radius: 8px;
+  background: var(--pane2);
+  margin-bottom: 8px; overflow: hidden;
+  transition: border-color .13s;
+}
+.chiclet:hover { border-color: var(--bhi); }
+.chiclet.active { border-color: var(--acc-line); }
+/* 左侧缩略（模拟 widget 的静态缩影；真实实现是截图/首帧） */
+.ch-prev {
+  width: 74px; flex: 0 0 74px;
+  background: radial-gradient(circle at 50% 42%, #1e1e28 0%, #12121a 72%);
+  display: grid; place-items: center;
+  border-right: 1px solid var(--bs);
+  font-family: var(--mono); font-size: 13px; color: #8f8f99;
+  letter-spacing: .5px;
+}
+.ch-body { flex: 1 1 0; min-width: 0; padding: 6px 10px; display: flex; flex-direction: column; justify-content: center; gap: 2px; cursor: pointer; }
+.ch-name { font-size: 12.5px; color: var(--text-1); font-weight: 500; display: flex; align-items: center; gap: 6px; }
+.ch-name .badge { width: 15px; height: 15px; border-radius: 4px; background: var(--acc-soft); color: var(--acc); display: grid; place-items: center; font-size: 8px; font-weight: 600; }
+.ch-state { font-size: 10.5px; color: var(--text-3); font-family: var(--mono); font-variant-numeric: tabular-nums; }
+.ch-state .run { color: var(--ok); }
+.ch-act {
+  flex: 0 0 auto; display: flex; align-items: center;
+  padding: 0 10px; border-left: 1px solid var(--bs);
+  font-size: 10.5px; color: var(--text-4); cursor: pointer;
+  gap: 4px;
+}
+.ch-act:hover { color: var(--acc); background: rgba(245,165,36,.05); }
+/* 历史占位态（CodeBuddy 做法）：点才加载 */
+.chiclet.lazy .ch-prev { color: var(--text-5); font-size: 10px; }
+.chiclet.lazy .ch-act { color: var(--acc); }
+
+.report { font-size: var(--fs-base); line-height: 1.65; color: var(--text-1); }
+.report p + p { margin-top: 4px; }
+.report b { font-weight: 600; }
+.report code { font-family: var(--mono); font-size: 12px; background: var(--sunken); border-radius: 3px; padding: 0 4px; }
+
+.composer { flex: 0 0 auto; border-top: 1px solid var(--bs); padding: 10px 12px 12px; }
+.composer .ed { min-height: 38px; font-size: var(--fs-base); color: var(--text-5); }
+.composer .tools { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+.composer .sp { flex: 1 1 0; }
+.composer .round { width: 26px; height: 26px; border-radius: 50%; border: 1px solid var(--b); background: var(--sunken); color: var(--text-3); font-size: 13px; display: grid; place-items: center; }
+.composer .send { background: var(--acc-soft); border-color: var(--acc-line); color: var(--acc); opacity: .55; }
+
+/* 工作台栏 */
+.wb { flex: 0 0 620px; width: 620px; height: 700px; background: #14141a; border-left: 1px solid #232329; display: flex; flex-direction: column; overflow: hidden; }
+.wb-tabs { height: 42px; flex: 0 0 42px; display: flex; align-items: flex-end; gap: 2px; padding: 0 8px; border-bottom: 1px solid #202027; }
+.wb-tab { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 7px 7px 0 0; font-size: 11.5px; color: #8f8f99; cursor: pointer; border: 1px solid transparent; border-bottom: 0; margin-bottom: -1px; }
+.wb-tab .tb { width: 15px; height: 15px; border-radius: 4px; background: rgba(245,165,36,.14); color: #f5a524; display: grid; place-items: center; font-size: 8px; font-weight: 600; }
+.wb-tab.on { background: #14141a; border-color: #202027; color: #e6e6ec; }
+.wb-body { flex: 1 1 0; min-height: 0; position: relative; }
+.app-frame { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; background: radial-gradient(circle at 50% 40%, #1a1a22 0%, #101015 70%); }
+.sw-time { font-family: var(--mono); font-size: 62px; font-weight: 300; color: #e6e6ec; letter-spacing: 1px; font-variant-numeric: tabular-nums; }
+.sw-time .ms { font-size: 30px; color: #6b6b75; }
+.sw-state { font-size: 11px; color: #6b6b75; letter-spacing: 1.4px; text-transform: uppercase; margin-top: 6px; }
+.sw-btn { margin-top: 24px; padding: 8px 26px; border-radius: 9px; border: 1px solid rgba(245,165,36,.45); background: rgba(245,165,36,.14); color: #f5a524; font-size: 13px; cursor: pointer; font-family: inherit; }
+.sw-btn:hover { background: rgba(245,165,36,.2); }
+.sw-real { font-size: 10px; color: #3f3f48; margin-top: 16px; letter-spacing: .5px; }
+
+.foot { margin-top: 44px; padding-top: 20px; border-top: 1px solid #202028; font-size: 12px; color: #5c5c68; line-height: 1.9; }
+.foot b { color: #8b8b97; font-weight: 500; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header class="doc">
+  <div class="kicker">docs/design/feature/chat-trace · v3 · 2026-11-01 · 调研 + 落地</div>
+  <h1>MCP App 的 tool call 在聊天里怎么处理</h1>
+
+  <p class="lede">
+    <b>先给结论：业界没有把它「折进过程流」，而是给了它<b>独立的显示模式 + 独立的折叠形态</b>。</b>
+    这不是谁的习惯，<em>SEP-1865 规范里就有 <code>display mode</code> 这一节</em>；
+    折叠形态各家叫法不同（Copilot 叫 <b>chiclet card</b>，CodeBuddy 叫 <b>placeholder</b>），但做法一致：
+    <b>把它从「过程」里摘出来，单独留一张紧凑卡片在对话里。</b>
+  </p>
+  <p class="lede">
+    ⇒ 我之前 v3 第一版的判断「不该进折叠窗」<b>是对的，但理由不完整</b> ——
+    我当时的理由是「生命周期不匹配」（我自己的推理）。真实理由是：
+    <b>规范压根没把它当「内容」，它是个「有 display mode 的独立物件」</b>。
+    这稿按证据重写。
+  </p>
+</header>
+
+<!-- ══════════════ 01 规范怎么说 ══════════════ -->
+<h2><span class="n">01</span>规范怎么说 —— display mode 是<b>标准的一部分</b></h2>
+
+<p class="plain">
+  <span class="src-badge spec">SEP-1865</span> MCP Apps 规范有一节就叫 <b>Display Modes</b>，定义了三种：
+</p>
+
+<table>
+  <tr><th style="width:120px">模式</th><th style="width:220px">规范原文</th><th>适合什么</th></tr>
+  <tr>
+    <td><b>inline</b></td>
+    <td>Embedded in the chat flow.</td>
+    <td><b>Best for content that's part of the conversation</b>（图表、预览、表单）</td>
+  </tr>
+  <tr>
+    <td><b>fullscreen</b></td>
+    <td>Takes over the window.</td>
+    <td>Immersive experiences like editors, games, complex dashboards</td>
+  </tr>
+  <tr>
+    <td><b>pip</b></td>
+    <td>Picture-in-picture overlay.</td>
+    <td class="yes"><b>Useful for persistent widgets (music player, timer) that should remain visible while the user continues chatting.</b></td>
+  </tr>
+</table>
+
+<div class="callout">
+  <div class="ch2">⭐ 规范里最关键的一句（直接回答「谁说了算」）</div>
+  <p>
+    「Views declare which modes they support; Hosts declare which they can provide.
+    Views can request mode changes, but <b>the Host decides whether to honor them — the Host always has final say over its own UI.</b>」
+  </p>
+  <p>
+    ⇒ <b>App 只能「请求」，宿主说了算。</b>所以「怎么折」完全是我们的设计自由，
+    不用怕跟标准打架 —— <b>只要我们把 <code>display mode</code> 语义实现了就行</b>。
+  </p>
+  <p>
+    ⚠️ 顺带一条容易被忽略的：<b>秒表这类「持久 widget」规范点名给了 <code>pip</code></b>。
+    我们现在没有 pip，最接近的是右侧工作台 —— <b>那是我们自己的选择，标准并不反对</b>。
+  </p>
+</div>
+
+<!-- ══════════════ 02 六家怎么做 ══════════════ -->
+<h2><span class="n">02</span>六家实际怎么做（这才是你问的「折叠关系」）</h2>
+
+<table>
+  <tr>
+    <th style="width:130px">谁</th><th style="width:230px">折叠形态</th><th>关键做法</th>
+  </tr>
+  <tr>
+    <td><span class="src-badge ms">Microsoft</span><b>Copilot</b></td>
+    <td><b>Chiclet card</b><br><span style="font-size:11px;color:#6b6b77">（小巧的缩略卡片）</span></td>
+    <td>
+      <b>两级表面：inline（默认）/ side-by-side（可选）。</b>
+      <br>⭐ 核心机制原文：
+      <div class="cite">
+        「<b>Chiclet card: When side-by-side mode is active, the original inline widget collapses into a compact card in the conversation, preserving context with the expanded workspace.</b>」
+        <span class="src">Microsoft Learn · MCP apps UX guidelines</span>
+      </div>
+      ⇒ <b>原本在聊天里的 widget，展开到侧栏时折叠成一张紧凑卡片留在对话里</b> ——
+      保留「它在这」的上下文，不是删掉。
+    </td>
+  </tr>
+  <tr>
+    <td><span class="src-badge tx">腾讯云</span><b>CodeBuddy</b></td>
+    <td><b>Placeholder</b><br><span style="font-size:11px;color:#6b6b77">（轻量占位符）</span></td>
+    <td>
+      实时：widget <b>直接渲染在 conversation bubble 里</b>。
+      <br>⭐ 历史消息的处理：
+      <div class="cite">
+        「<b>Widgets in historical messages use a placeholder by default:</b> When you refresh the page and return to an old conversation, widgets in the history are not automatically reloaded.
+        Instead, <b>a lightweight placeholder is displayed, and the widget is loaded only when the user clicks it</b>, avoiding mounting dozens of iframes at once.」
+        <span class="src">腾讯云 · MCP Apps 接入指南</span>
+      </div>
+      ⇒ <b>这是我 v3 想做的「把手」，人家的准确形态是「占位符 + 点才加载」</b>，
+      理由是<b>性能</b>（别一次挂几十个 iframe）—— 我原来没想到这一层。
+    </td>
+  </tr>
+  <tr>
+    <td><span class="src-badge gh">Zimmer</span><b>Zimmer</b><br><span style="font-size:11px;color:#6b6b77">（最像我们的场景：agent transcript）</span></td>
+    <td><b>不算 tool noise</b></td>
+    <td>
+      ⭐ 这条判据最狠：
+      <div class="cite">
+        「<b>A tool call that renders a view is not tool noise: the view is the result, and it is the one tool row a reader can act on, so it sits in the same filter bucket as a message.</b>
+        Every other tool row still needs <code>Condensed</code> or above.」
+        <span class="src">Zimmer docs · MCP Apps</span>
+      </div>
+      ⇒ <b>带 view 的 tool call 被单独分类，跟「消息」同档，日志级别最低（Minimal）也显示；
+      普通 tool row 需要 Condensed 以上才显示。</b>
+      <br><b>这正是我们缺的那一刀</b> —— 我们现在把所有 tool 一视同仁地折。
+      <br>另外他们有高度上限：<code>up to a cap that keeps one panel from burying the transcript</code>。
+    </td>
+  </tr>
+  <tr>
+    <td><span class="src-badge">io.Intelligence</span><b>io-assist</b></td>
+    <td>inline / workspace 两态</td>
+    <td>
+      「Inline — <b>the app appears inside the chat thread, below the tool-call message.</b>」
+      <br>「App finishes — when the task is complete, the app posts a final chat message and signals the host to close it.
+      In workspace mode the window is removed; <b>inline apps stay visible in the chat history.</b>」
+      <br>切换会话：「all currently open MCP Apps are <b>closed</b>… switch back… <b>automatically restored to their last saved state</b>」
+      <br>重复调用：<b>Replace Oldest / Replace All / New Instance</b>（三选一，弹窗问）
+    </td>
+  </tr>
+  <tr>
+    <td><span class="src-badge gh">CopilotKit</span><b>CopilotKit</b></td>
+    <td>inline 渲染</td>
+    <td>
+      「each time an agent calls a tool backed by an MCP UI resource, the middleware fetches the resource and emits an <code>activity</code> event that the built-in <code>MCPAppsActivityRenderer</code> renders <b>inline in the chat</b> as a sandboxed iframe」
+      <br>⭐ 「<b>Thread persistence — MCP Apps are stored in conversation history and restored on reconnect</b>」
+      <br>⚠️ 坑：「Always pin a stable <code>serverId</code>. Without it CopilotKit hashes the server URL, and a URL change <b>silently breaks restoration</b>」
+    </td>
+  </tr>
+  <tr>
+    <td><span class="src-badge">LobeHub</span><b>MCP Studio</b></td>
+    <td><b>✦ 角标</b></td>
+    <td>
+      「<b>Tools with UI metadata get a ✦ badge</b> and a Widget result tab rendering the live UI」
+      <br>⇒ 最简单的「标记」做法：<b>在工具列表里给个星标</b>，让人一眼看出这工具跟别的不一样。
+    </td>
+  </tr>
+</table>
+
+<div class="good">
+  <div class="gh">六家对齐出来的三条共识</div>
+  <p>
+    <b>① 它不进「过程」的折叠流。</b>没有任何一家把带 UI 的 tool call 折进 thinking/tool 那个 stream 里。
+    Zimmer 说得最直白：<b>它不是 tool noise</b>。
+    <br>
+    <b>② 它有自己的折叠形态 —— 而且是「留在聊天里的紧凑物件」。</b>
+    Copilot 的 chiclet、CodeBuddy 的 placeholder，形态一致：<b>一小块，点它才展开到别处</b>。
+    <br>
+    <b>③ 历史会话必须「懒加载」。</b>CodeBuddy 明说理由：<b>avoid mounting dozens of iframes at once</b>。
+    这条是性能，不是设计口味 —— 我们要是每个历史轮都挂 iframe 会直接卡死。
+  </p>
+</div>
+
+<!-- ══════════════ 03 原型 ══════════════ -->
+<h2><span class="n">03</span>照这个画 —— chiclet + 懒加载占位符</h2>
+
+<p class="plain">
+  左边聊天、右边工作台，<b>联动</b>：点 chiclet → 右边切 tab；点 tab → chiclet 高亮。秒表真在跑。
+  <br>⚠️ 注意看三个不同状态的 chiclet：
+  <b>运行中</b>（秒表在跑）/ <b>历史占位</b>（点才加载，CodeBuddy 做法）/ <b>已关闭</b>（留痕但灰）。
+</p>
+
+<div class="stage">
+  <div class="chat">
+    <div class="chat-head">
+      <span class="av">阿</span>
+      <span class="title">阿呆</span>
+      <span class="sp"></span>
+      <span class="st">done</span>
+    </div>
+
+    <div class="msgs">
+      <div class="u"><div class="bub">帮我查下工具并发会不会串，顺便计个时</div></div>
+
+      <div class="a">
+        <div class="avm">阿</div>
+        <div class="col">
+
+          <!-- trace：只装文本类过程 -->
+          <div class="trace" id="trace">
+            <div class="trace-head" id="traceHead">
+              <span class="trace-arrow">▶</span>
+              <div class="marquee"><div class="mq-track">
+                <div class="mq-line is-tool">跑 bash npm test reducer ✓</div>
+              </div></div>
+              <span class="trace-meta"><span>4 steps</span><span class="dot"></span><span>3m 42s</span></span>
+            </div>
+            <div class="trace-body">
+              <div class="feed">
+                <div class="f f-think"><span class="lb">思考</span>先找 reducer 里怎么配对 tool_result 的</div>
+                <div class="f f-tool"><span class="n">read</span><span class="ar">src/lib/chat/reducer.ts</span><span class="ms">180ms</span><span class="st">✓</span></div>
+                <div class="f f-say">先看一眼配对逻辑长什么样。</div>
+                <div class="f f-think"><span class="lb">思考</span>确认了：用的不是 find，是按 callId 匹配</div>
+                <div class="f f-tool"><span class="n">grep</span><span class="ar">callId · src/</span><span class="ms">63ms</span><span class="st">✓</span></div>
+                <div class="f f-tool"><span class="n">bash</span><span class="ar">npm test reducer</span><span class="ms">12.4s</span><span class="st">✓</span></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- ⭐ chiclet ①：运行中（活跃） -->
+          <div class="chiclet active" id="c1" data-target="t1">
+            <div class="ch-prev" id="cPrev">00:42</div>
+            <div class="ch-body">
+              <div class="ch-name"><span class="badge">秒</span>秒表</div>
+              <div class="ch-state" id="cState"><span class="run">●</span> 运行中 · 由 agent 打开</div>
+            </div>
+            <div class="ch-act">↗ 打开</div>
+          </div>
+
+          <!-- ⭐ chiclet ②：历史占位（点才加载）-->
+          <div class="chiclet lazy" id="c2">
+            <div class="ch-prev">▤</div>
+            <div class="ch-body">
+              <div class="ch-name"><span class="badge">网</span>网页设计</div>
+              <div class="ch-state">已关闭 · 上一轮开过</div>
+            </div>
+            <div class="ch-act">加载</div>
+          </div>
+
+          <div class="report">
+            <p><b>结论：不会串。</b>按 <code>callId</code> 精确定位配对，不是按工具名。</p>
+            <p>秒表开在右边跑着 —— <b>它不在上面那个 trace 里</b>，因为它不是过程。</p>
+          </div>
+
+        </div>
+      </div>
+
+      <div class="u" style="padding-top:16px"><div class="bub">再来一轮，看错误态</div></div>
+      <div class="a">
+        <div class="avm">阿</div>
+        <div class="col">
+          <!-- ⭐ chiclet ③：失败态 -->
+          <div class="chiclet" id="c3" style="border-color:rgba(224,108,117,.45);background:rgba(224,108,117,.08)">
+            <div class="ch-prev" style="color:#e06c75;border-right-color:#3a2a35">✕</div>
+            <div class="ch-body">
+              <div class="ch-name" style="color:#e06c75"><span class="badge" style="background:rgba(224,108,117,.14);color:#e06c75">股</span>股票工作台</div>
+              <div class="ch-state" style="color:#b0766f">加载失败 · server 未响应</div>
+            </div>
+            <div class="ch-act" style="color:#e06c75">重试</div>
+          </div>
+          <div class="report" style="font-size:12px;color:#8f8f99">
+            股票工作台没起来。其他都正常。
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="composer">
+      <div class="ed">说点什么…</div>
+      <div class="tools">
+        <button class="round">＋</button>
+        <span class="sp"></span>
+        <button class="round send">↑</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="wb">
+    <div class="wb-tabs">
+      <div class="wb-tab on" id="t1" data-chiclet="c1"><span class="tb">秒</span> 秒表</div>
+      <div class="wb-tab" id="t2" data-chiclet="c2"><span class="tb">网</span> 网页设计</div>
+    </div>
+    <div class="wb-body">
+      <div class="app-frame">
+        <div class="sw-time" id="swTime">00:00<span class="ms">.00</span></div>
+        <div class="sw-state" id="swState">running</div>
+        <button class="sw-btn" id="swBtn">暂停</button>
+        <div class="sw-real">真跑的 rAF + 校准（照 mcp-app.md §4.1）</div>
+      </div>
+    </div>
+  </div>
+</div>
+<div class="stage-label">↑ 左：聊天（722）· 右：工作台（620）—— 点 chiclet ↔ 点 tab 双向联动</div>
+
+<!-- ══════════════ 04 对我们意味着什么 ══════════════ -->
+<h2><span class="n">04</span>对 legion 意味着什么</h2>
+
+<p class="plain">
+  我们现在的处境：<b>工作台 = 常驻右侧栏</b>，这其实就等于 Copilot 的 <b>side-by-side</b>。
+  而 Copilot 在 side-by-side 时明确要求 <b>chiclet 留在对话里保留上下文</b> ——
+  <em>这一步我们完全没有：现在带 UI 的 tool call 被无差别折进了 trace。</em>
+</p>
+
+<table>
+  <tr><th style="width:170px">要改的地方</th><th style="width:260px">怎么改</th><th>依据</th></tr>
+  <tr>
+    <td><b>1. <code>ToolPart</code> 加 <code>ui</code> 字段</b></td>
+    <td>现在 <code>contract.ts:107</code> 只有 <code>kind/name/args/result/status/detail/elapsedMs</code>，
+      <b>没有任何字段说明「这工具带 UI」</b></td>
+    <td class="no">不加就只能靠名字猜 —— 那就死定了</td>
+  </tr>
+  <tr>
+    <td><b>2. 单独一类，不进 trace 折叠循环</b></td>
+    <td><code>ui</code> 有值 ⇒ 渲染成 <b>chiclet</b>，不进 <code>.parts</code> 的折叠流</td>
+    <td><span class="src-badge gh">Zimmer</span>「not tool noise… same filter bucket as a message」</td>
+  </tr>
+  <tr>
+    <td><b>3. chiclet 放哪</b></td>
+    <td>trace 块<b>之外</b>、汇报之上；归属是<b>会话</b>不是这一轮
+      <br>（<code>model.ts:6</code>：工作台实例本来就是按 agent 存的 <code>openTabs</code>）</td>
+    <td><span class="src-badge ms">Copilot</span> chiclet「preserving context」</td>
+  </tr>
+  <tr>
+    <td><b>4. 历史会话懒加载</b></td>
+    <td>翻到旧会话 ⇒ chiclet 显示<b>占位</b>（不挂 iframe），点了才加载</td>
+    <td><span class="src-badge tx">CodeBuddy</span>「avoid mounting dozens of iframes at once」</td>
+  </tr>
+  <tr>
+    <td><b>5. 点击语义</b></td>
+    <td>切 tab；右栏收起则展开。<b>用 <code>↗</code> 不用 <code>▸</code></b></td>
+    <td>「展开看内容」和「跳过去」是两种语义</td>
+  </tr>
+  <tr>
+    <td><b>6. 失败态必须可见</b></td>
+    <td>chiclet 变红 + 给「重试」。<b>不能因为没有 iframe 就当它成功</b></td>
+    <td class="mid">六家里没有一家把失败藏起来</td>
+  </tr>
+  <tr>
+    <td><b>7. 多个同款 App</b></td>
+    <td>同一 server+tool 重复调用 ⇒ <b>Replace Oldest / 新实例</b> 得选一个</td>
+    <td><span class="src-badge">io.Intelligence</span> 三选一弹窗</td>
+  </tr>
+</table>
+
+<div class="risk">
+  <div class="rh">⚠️ 我们比 Copilot 多一个麻烦</div>
+  <p>
+    Copilot 的 inline 是<b>一次性卡片</b>（预览/确认），所以 chiclet 可以很轻。
+    <b>我们的工作台是「常驻可交互的」</b>（秒表会一直跑、网页设计能一直改），
+    chiclet 上要不要<b>显示活状态</b>（<code>运行中 00:42</code>）？
+  </p>
+  <p>
+    <b>标准里我没找到「宿主可以读 app 的内部状态」这种机制。</b>
+    <code>ui/notifications/*</code> 是 app → host 的，反向没有「host 问 app 现在啥状态」。
+    ⇒ 要么我们自己定一条非标协议，要么 chiclet 只显示<b>宿主自己知道的信息</b>
+    （打开时间、是否还活着、有没有报错）。
+    <br><b>我倾向后者</b> —— 不为了好看去扩协议。
+  </p>
+</div>
+
+<!-- ══════════════ 05 没想清楚 ══════════════ -->
+<h2><span class="n">05</span>没想清楚的</h2>
+
+<table>
+  <tr><th style="width:230px">问题</th><th>我的困惑</th></tr>
+  <tr>
+    <td><b>我们要不要 <code>inline</code>？</b></td>
+    <td>
+      现在只有右侧工作台（≈ side-by-side）。但标准说 <code>inline</code> 是<b>默认</b>，
+      而且「All apps must support inline mode」（Copilot 的要求）。
+      <br>照抄的话，我们应该也能让 app <b>嵌在聊天流里</b>。但那跟「聊天区只有 722px」打架。
+      <b>我倾向不做 inline</b> —— 我们已经是「工作台即分屏」的形态，加 inline 是两套实现。
+    </td>
+  </tr>
+  <tr>
+    <td><b>要不要支持 <code>pip</code>？</b></td>
+    <td>
+      规范点名「timer / music player」适合 pip。我们能把这个语义映射到工作台（不收起就是常驻），
+      <b>但要不要真做一个浮层</b>？浮层跟「一张 card + 右栏」的视觉语言冲突。<b>没想好。</b>
+    </td>
+  </tr>
+  <tr>
+    <td><b>chiclet 放聊天 vs 放输入框上方</b></td>
+    <td>
+      Copilot 放在<b>原 widget 的位置</b>（对话里），因为它有「原位」概念。
+      我们的工作台<b>从来没有过 inline 位置</b>，所以「原位」不存在。
+      <br>⇒ 放那一轮下面（我画的做法）还是放常驻区？<b>没有先例可抄，得你判。</b>
+    </td>
+  </tr>
+  <tr>
+    <td><b>纯用户自己打开的 App</b></td>
+    <td>
+      用户自己点左栏开的工作台，<b>聊天里不该有 chiclet</b>（没有 agent 动作）。
+      但「它开着」是会话状态。<b>两种入口要不要长得一样？</b>
+    </td>
+  </tr>
+</table>
+
+<div class="foot">
+  <b>出稿</b>：er·迹 · 2026-11-01 · 状态：<b style="color:#8b8b97">调研 + 落地稿 · 待煊判</b><br>
+  <b>调研方式</b>：火山搜索 4 轮，覆盖 SEP-1865 规范正文 / Microsoft Learn / 腾讯云 / Zimmer / CopilotKit / io.Intelligence / LobeHub。<br>
+  <b>⚠️ 自我更正</b>：本稿第一版是我自己推的（「生命周期不匹配」），结论对但理由不完整，
+  而且<b>漏了「这是标准的一部分」</b>和<b>「历史必须懒加载（性能）」</b>两条。已按证据重写。<br>
+  <b>代码基线</b>：<code>main @ dcbe0dd</code> · 聊天区现状 <code>main/v15</code> · v2 <code>chat-trace/v2</code><br>
+  <b>跟 v2 的关系</b>：v2 解决<b>文本过程</b>（流 + 固定窗）；本稿解决 <b>UI 过程</b>（chiclet）。
+  <b>同一条判据的两半：内容给窗，地方给门牌。</b>
+</div>
+
+</div>
+
+<script>
+document.getElementById('traceHead').addEventListener('click', () =>
+  document.getElementById('trace').classList.toggle('open'));
+
+// 秒表：真跑
+let running = true, base = 42000, startedAt = performance.now();
+function tick(now) {
+  const t = running ? base + (now - startedAt) : base;
+  const s = Math.floor(t / 1000), cs = Math.floor((t % 1000) / 10);
+  const hh = String(Math.floor(s/60)).padStart(2,'0'), mm = String(s%60).padStart(2,'0');
+  document.getElementById('swTime').innerHTML = hh + ':' + mm + '<span class="ms">.' + String(cs).padStart(2,'0') + '</span>';
+  const prev = document.getElementById('cPrev');
+  if (prev) prev.textContent = hh + ':' + mm;
+  const st = document.getElementById('cState');
+  if (st) st.innerHTML = (running ? '<span class="run">●</span> 运行中 · 由 agent 打开' : '⏸ 已暂停 · 由 agent 打开');
+  requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
+
+document.getElementById('swBtn').addEventListener('click', e => {
+  if (running) base += performance.now() - startedAt; else startedAt = performance.now();
+  running = !running;
+  e.target.textContent = running ? '暂停' : '开始';
+  document.getElementById('swState').textContent = running ? 'running' : 'paused';
+});
+
+// chiclet ↔ tab 双向
+function focusTab(id) { document.querySelectorAll('.wb-tab').forEach(t => t.classList.toggle('on', t.id === id)); }
+function focusChiclet(id) { document.querySelectorAll('.chiclet').forEach(c => c.classList.toggle('active', c.id === id)); }
+document.querySelectorAll('.wb-tab').forEach(t => t.addEventListener('click', () => {
+  focusTab(t.id); const cid = t.dataset.chiclet; focusChiclet(cid);
+}));
+document.querySelectorAll('.chiclet').forEach(c => {
+  c.addEventListener('click', () => {
+    if (c.dataset.target) { focusTab(c.dataset.target); focusChiclet(c.id); }
+    else { c.classList.add('active'); }
+  });
+});
+</script>
+</body>
+</html>
