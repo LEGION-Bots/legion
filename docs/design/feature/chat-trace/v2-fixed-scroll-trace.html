@@ -1,0 +1,1051 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>固定高度滚动窗 + murmur 走马灯 —— C 方案的落地形态（v2 · 2026-11-01）</title>
+<style>
+/* ════════════════════════════════════════════════════════════════════
+   feature/chat-trace · v2 —— C 方案的落地形态
+   ────────────────────────────────────────────────────────────────────
+   来源：煊 2026-11-01 拍板方向
+     「过程那块改成高度固定，开垂直固定自动滚到底部不断的滚，
+       就能够既有弱过程又有 murmur。爱看的打开来看，不爱看的折叠，还节省位置。
+       同时 murmur 可以放到折叠标题上作为垂直走马灯，展示 agent 在干嘛。」
+
+   本稿核心（我的理解，错了请打回来）：
+     ⭐ 把「空间占用」和「信息量」解耦。
+        前 9 个方案都落在同一条权衡线上：信息多 → 占地方多 → 所以要折。
+        这一版不折信息，**改折窗口**：信息一直流，但只占固定一格。
+        从「快照」变成「流」。
+
+   ⚠️ 这稿是**能动的原型**，不是静态图 —— 「不断滚」静态图画不出来。
+      右边控制面板可以调参数，左下角能暂停/重播。
+   ════════════════════════════════════════════════════════════════════ */
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+body {
+  background: #0a0a0e;
+  color: #d4d4dc;
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+  font-size: 14px; line-height: 1.65;
+  -webkit-font-smoothing: antialiased;
+  padding-bottom: 90px;
+}
+.wrap { max-width: 1500px; margin: 0 auto; padding: 0 30px; }
+
+code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px; background: #191920; border: 1px solid #26262e;
+  border-radius: 4px; padding: 1px 5px; color: #b0b0bc;
+}
+
+/* ─── 文档头 ─── */
+.doc { padding: 36px 0 10px; }
+.kicker { font-size: 11px; letter-spacing: 1.5px; text-transform: uppercase; color: #5c5c68; margin-bottom: 9px; }
+h1 { font-size: 27px; font-weight: 600; letter-spacing: -.4px; color: #f2f2f6; line-height: 1.32; margin-bottom: 13px; }
+.lede { font-size: 13.5px; color: #8b8b97; max-width: 84ch; line-height: 1.85; }
+.lede b { color: #cfcfd8; font-weight: 500; }
+.lede em { color: #e0a95c; font-style: normal; }
+.lede + .lede { margin-top: 12px; }
+
+/* 引用爹的原话 */
+.quote {
+  margin-top: 20px; padding: 16px 20px;
+  background: #14141b; border: 1px solid #26262e; border-left: 3px solid #f5a524;
+  border-radius: 0 9px 9px 0; max-width: 88ch;
+}
+.quote .qh { font-size: 10.5px; letter-spacing: 1.2px; text-transform: uppercase; color: #f5a524; margin-bottom: 7px; }
+.quote p { font-size: 13px; color: #a8a8b4; line-height: 1.9; }
+.quote p + p { margin-top: 7px; }
+.quote b { color: #e2e2ea; font-weight: 500; }
+
+/* ─── 主舞台 ─── */
+.stage {
+  display: flex; gap: 26px; align-items: flex-start;
+  margin-top: 26px; flex-wrap: wrap;
+}
+
+/* ══════════ 聊天栏 722px（1:1，真会动）══════════ */
+.chat {
+  width: 722px; flex: 0 0 722px;
+  height: 660px;
+  background: #14141a;
+  border-radius: 12px;
+  box-shadow: 0 18px 48px rgba(0,0,0,.5), 0 0 0 1px #232329, 0 1px 0 rgba(255,255,255,.045) inset;
+  display: flex; flex-direction: column;
+  overflow: hidden;
+  position: relative;
+
+  /* legion 真实 token（dark 值，13px 基准，1:1 不缩） */
+  --fs-base: 13px;
+  --fs-meta: 11px;
+  --fs-label: 9px;
+  --text-1: #e6e6ec;
+  --text-2: #a5a5b1;
+  --text-3: #8f8f99;
+  --text-4: #6b6b75;
+  --text-5: #4d4d57;
+  --border-soft: #202027;
+  --border: #232329;
+  --border-strong: #2a2a33;
+  --border-hi: #3a3a45;
+  --accent: #f5a524;
+  --accent-soft: rgba(245,165,36,.14);
+  --accent-hi: rgba(245,165,36,.18);
+  --accent-line: rgba(245,165,36,.45);
+  --accent-text: #f1dcb9;
+  --ok: #6fae86;
+  --danger: #e06c75;
+  --danger-bg: rgba(224,108,117,.1);
+  --danger-line: #452b2b;
+  --pane-2: #1c1c23;
+  --sunken: #101015;
+  --hover: #23232b;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --trace-h: 180px;
+}
+.chat-head {
+  height: 42px; flex: 0 0 42px;
+  display: flex; align-items: center; gap: 9px;
+  padding: 0 12px; border-bottom: 1px solid var(--border-soft);
+}
+.chat-head .av {
+  width: 26px; height: 26px; flex: 0 0 26px; border-radius: 8px;
+  background: var(--accent-hi); color: var(--accent);
+  display: grid; place-items: center; font-size: 12px;
+}
+.chat-head .title { font-size: 12.5px; color: var(--text-1); font-weight: 500; }
+.chat-head .sp { flex: 1 1 0; }
+.chat-head .state {
+  font-size: var(--fs-label); color: var(--text-4);
+  font-family: var(--mono); letter-spacing: .3px;
+}
+.chat-head .live {
+  width: 6px; height: 6px; border-radius: 50%; background: var(--ok);
+  animation: pulse 1.6s ease-in-out infinite;
+}
+@keyframes pulse { 0%,100% { opacity: 1 } 50% { opacity: .25 } }
+
+.msgs {
+  flex: 1 1 0; min-height: 0; overflow-y: auto;
+  padding: 16px; display: flex; flex-direction: column;
+  scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent;
+}
+.msgs::-webkit-scrollbar { width: 8px; }
+.msgs::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 4px; }
+
+/* 用户 */
+.u { display: flex; justify-content: flex-end; padding-bottom: 16px; }
+.u .bub {
+  max-width: 76%; padding: 8px 12px;
+  background: rgba(245,165,36,.10); border: 1px solid var(--accent-line);
+  color: var(--accent-text); border-radius: 12px 12px 5px 12px;
+  font-size: var(--fs-base); line-height: 1.6;
+}
+
+/* agent */
+.a { display: flex; gap: 8px; align-items: flex-start; }
+.a .avm {
+  width: 26px; height: 26px; flex: 0 0 26px; border-radius: 8px; margin-top: 7px;
+  background: var(--accent-hi); color: var(--accent);
+  display: grid; place-items: center; font-size: 11px;
+}
+.a .col { flex: 1 1 0; min-width: 0; }
+
+/* ══════════ 核心：trace 块 ══════════ */
+.trace {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--sunken);
+  overflow: hidden;
+  margin-bottom: 10px;
+  transition: border-color .15s;
+}
+.trace:hover { border-color: var(--border-hi); }
+.trace.open { border-color: var(--border-strong); }
+
+/* ── 标题行：折叠态就是这一行（走马灯住这儿）── */
+.trace-head {
+  display: flex; align-items: center; gap: 8px;
+  padding: 6px 10px;
+  cursor: pointer; user-select: none;
+  min-height: 30px;
+}
+.trace-head:hover { background: rgba(255,255,255,.025); }
+.trace-arrow {
+  font-size: 8px; color: var(--text-4); flex: 0 0 auto;
+  transition: transform .18s ease;
+}
+.trace.open .trace-arrow { transform: rotate(90deg); }
+/* 展开时弱化走马灯：内容就在下面，标题再重复一遍最后一句是冗余 */
+.trace.open .mq-track { opacity: .38; }
+
+/* ⭐ murmur 垂直走马灯：固定 1 行高，内容往上推出 */
+.marquee {
+  position: relative;
+  flex: 1 1 0; min-width: 0;
+  height: 17px;
+  overflow: hidden;
+}
+.mq-track {
+  display: flex; flex-direction: column;
+  transition: transform .38s cubic-bezier(.4,0,.2,1);
+}
+.mq-line {
+  height: 17px; line-height: 17px;
+  font-size: 11.5px;
+  color: var(--text-2);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  flex: 0 0 17px;
+}
+.mq-line .tag { color: var(--text-4); font-size: 10px; margin-right: 5px; }
+.mq-line.is-say { color: var(--text-2); }
+.mq-line.is-think { color: var(--text-3); font-style: italic; }
+.mq-line.is-tool { color: var(--accent); font-family: var(--mono); font-size: 10.5px; }
+.mq-line.is-tool .okm { color: var(--ok); }
+.mq-line.is-tool .errm { color: var(--danger); }
+/* 走马灯关掉时：退化成静态最后一句 */
+.marquee.static .mq-track { transform: none !important; }
+.marquee.static .mq-line:not(:last-child) { display: none; }
+
+.trace-meta {
+  flex: 0 0 auto; display: flex; align-items: center; gap: 7px;
+  font-family: var(--mono); font-size: var(--fs-label);
+  color: var(--text-4); font-variant-numeric: tabular-nums;
+}
+.trace-meta .failed { color: var(--danger); }
+.trace-meta .dot { width: 3px; height: 3px; border-radius: 50%; background: var(--border-hi); }
+
+/* ── body：**固定高度窗**，内部滚动 ── */
+.trace-body {
+  height: 0; overflow: hidden;
+  transition: height .18s ease;
+  border-top: 1px solid transparent;
+}
+.trace.open .trace-body {
+  height: var(--trace-h);
+  overflow-y: auto;
+  border-top-color: var(--border-soft);
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+.trace-body::-webkit-scrollbar { width: 7px; }
+.trace-body::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 4px; }
+
+.feed { padding: 8px 11px 10px; display: flex; flex-direction: column; gap: 5px; }
+
+/* feed 里的条目 */
+.f { font-size: 11.5px; line-height: 1.55; animation: fin .22s ease; }
+@keyframes fin { from { opacity: 0; transform: translateY(4px) } to { opacity: 1; transform: none } }
+
+/* iter 分组标签 —— 照 v1 那块 C 展开态的视觉特征，别丢 */
+.f-iter {
+  font-family: var(--mono); font-size: 9px;
+  color: var(--text-5); letter-spacing: .6px;
+  margin: 5px 0 1px;
+  padding-left: 1px;
+}
+.f-iter:first-child { margin-top: 0; }
+.f-iter span {
+  display: inline-block;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 1px;
+}
+
+.f-think {
+  border-left: 2px solid var(--border-strong);
+  padding-left: 8px;
+  color: var(--text-3); font-style: italic;
+}
+.f-think .lb { font-size: var(--fs-label); color: var(--text-5); font-style: normal; letter-spacing: .4px; display: block; margin-bottom: 1px; }
+.f-say { color: var(--text-1); }
+
+.f-tool {
+  display: flex; align-items: center; gap: 6px;
+  border: 1px dashed var(--accent-line);
+  background: var(--accent-soft);
+  border-radius: 6px; padding: 3px 8px;
+  font-family: var(--mono); font-size: 10.5px;
+  color: var(--accent);
+}
+.f-tool .n { color: var(--text-2); flex: 0 0 auto; }
+.f-tool .ar { color: var(--text-4); font-size: 9px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 0; min-width: 0; }
+.f-tool .ms { color: var(--text-3); font-size: 9px; flex: 0 0 auto; }
+.f-tool .st { font-size: 9px; flex: 0 0 auto; }
+.f-tool .st.ok { color: var(--ok); }
+.f-tool .st.err { color: var(--danger); }
+.f-tool.is-err { border-color: rgba(224,108,117,.45); background: var(--danger-bg); }
+
+/* 「有新内容」提示条（用户手动滚上去时出现） */
+.newhint {
+  position: absolute; left: 50%; bottom: 8px; transform: translateX(-50%) translateY(8px);
+  background: var(--accent); color: #1a1207;
+  font-size: 10.5px; font-weight: 600;
+  padding: 3px 11px; border-radius: 20px;
+  cursor: pointer; opacity: 0; pointer-events: none;
+  transition: opacity .18s, transform .18s;
+  box-shadow: 0 3px 10px rgba(0,0,0,.4);
+  white-space: nowrap;
+}
+.newhint.on { opacity: 1; pointer-events: auto; transform: translateX(-50%) translateY(0); }
+
+/* 汇报 */
+.report { font-size: var(--fs-base); line-height: 1.65; color: var(--text-1); }
+.report p + p { margin-top: 4px; }
+.report b { font-weight: 600; }
+.report code { font-family: var(--mono); font-size: 12px; background: var(--sunken); border-radius: 3px; padding: 0 4px; color: #b0b0bc; }
+
+.turn-total {
+  margin-top: 8px; font-size: var(--fs-meta); color: var(--text-4);
+  font-variant-numeric: tabular-nums;
+}
+.turn-total::before { content: "· "; }
+
+/* 输入区 */
+.composer { flex: 0 0 auto; border-top: 1px solid var(--border-soft); padding: 10px 12px 12px; }
+.lg { display: flex; flex-direction: column; }
+.lg .ed {
+  min-height: 40px; max-height: 120px; overflow-y: auto;
+  font-size: var(--fs-base); line-height: 1.84; color: var(--text-5);
+}
+.lg .tools { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+.lg .sp { flex: 1 1 0; }
+.lg .round {
+  width: 26px; height: 26px; border-radius: 50%;
+  border: 1px solid var(--border); background: var(--sunken); color: var(--text-3);
+  font-size: 13px; display: grid; place-items: center; cursor: pointer;
+}
+.lg .send { background: var(--accent-soft); border-color: var(--accent-line); color: var(--accent); opacity: .55; }
+
+/* ══════════ 控制面板 ══════════ */
+.panel {
+  flex: 1 1 340px; min-width: 320px; max-width: 420px;
+  background: #101016; border: 1px solid #24242c; border-radius: 12px;
+  padding: 18px 20px 20px;
+}
+.panel h3 {
+  font-size: 11px; letter-spacing: 1.1px; text-transform: uppercase;
+  color: #5c5c68; font-weight: 500; margin-bottom: 9px;
+}
+.panel h3:not(:first-child) { margin-top: 22px; }
+.panel .hint { font-size: 11.5px; color: #6b6b77; line-height: 1.6; margin-top: 5px; }
+
+.btnrow { display: flex; gap: 6px; flex-wrap: wrap; }
+.pbtn {
+  font: inherit; font-size: 12px; padding: 5px 12px;
+  border: 1px solid #2a2a33; border-radius: 7px;
+  background: #17171d; color: #8b8b97; cursor: pointer;
+  transition: all .12s;
+}
+.pbtn:hover { border-color: #3a3a45; color: #d4d4dc; }
+.pbtn.on { background: #f5a524; border-color: #f5a524; color: #1a1207; font-weight: 600; }
+
+.slider { display: flex; align-items: center; gap: 10px; }
+.slider input[type=range] { flex: 1 1 0; accent-color: #f5a524; }
+.slider .val { font-family: var(--mono); font-size: 12px; color: #cfcfd8; min-width: 46px; text-align: right; }
+
+/* 实测数字 */
+.stats { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 6px; }
+.stat { background: #14141b; border: 1px solid #24242c; border-radius: 8px; padding: 10px 12px; }
+.stat .k { font-size: 10.5px; color: #5c5c68; margin-bottom: 3px; }
+.stat .v { font-size: 17px; font-weight: 600; color: #e2e2ea; font-variant-numeric: tabular-nums; }
+.stat .v small { font-size: 11px; color: #6b6b77; font-weight: 400; }
+
+/* ─── 章节 ─── */
+h2 {
+  font-size: 16.5px; font-weight: 600; color: #eeeeF4;
+  margin: 48px 0 12px; padding-top: 28px; border-top: 1px solid #202028;
+  letter-spacing: -.2px;
+}
+h2 .n { color: #4d4d59; font-weight: 400; margin-right: 9px; font-variant-numeric: tabular-nums; }
+h3.sub { font-size: 13.5px; font-weight: 600; color: #d8d8e2; margin: 22px 0 8px; }
+.plain { font-size: 13.5px; color: #8b8b97; line-height: 1.85; max-width: 94ch; }
+.plain b { color: #c9c9d4; font-weight: 500; }
+.plain em { color: #e0a95c; font-style: normal; }
+.plain + .plain { margin-top: 10px; }
+.plain ul, .plain ol { margin: 8px 0 0 20px; }
+.plain li { margin-bottom: 7px; }
+
+table { border-collapse: collapse; width: 100%; margin: 14px 0 20px; }
+th, td {
+  border: 1px solid #23232b; padding: 9px 12px;
+  text-align: left; font-size: 12.5px; color: #94949f; vertical-align: top; line-height: 1.7;
+}
+th { background: #14141a; color: #b6b6c2; font-weight: 500; white-space: nowrap; }
+td b { color: #dcdce4; font-weight: 500; }
+td code { font-size: 11.5px; }
+.yes { color: #6fae86; }
+.no { color: #e06c75; }
+.mid { color: #e0a95c; }
+
+/* 风险块 */
+.risk {
+  margin: 16px 0; padding: 16px 20px;
+  background: #16121a; border: 1px solid #3a2a35; border-left: 3px solid #e06c75;
+  border-radius: 0 9px 9px 0;
+}
+.risk .rh { font-size: 10.5px; letter-spacing: 1.1px; text-transform: uppercase; color: #e06c75; margin-bottom: 8px; }
+.risk b { color: #e2e2ea; font-weight: 500; }
+.risk p { font-size: 13px; color: #a8a8b4; line-height: 1.85; }
+.risk p + p { margin-top: 9px; }
+.risk .fix { color: #6fae86; }
+
+.good {
+  margin: 16px 0; padding: 16px 20px;
+  background: #101814; border: 1px solid #24382e; border-left: 3px solid #6fae86;
+  border-radius: 0 9px 9px 0;
+}
+.good .gh { font-size: 10.5px; letter-spacing: 1.1px; text-transform: uppercase; color: #6fae86; margin-bottom: 8px; }
+.good p { font-size: 13px; color: #a8a8b4; line-height: 1.85; }
+.good b { color: #e2e2ea; font-weight: 500; }
+
+.foot {
+  margin-top: 46px; padding-top: 20px; border-top: 1px solid #202028;
+  font-size: 12px; color: #5c5c68; line-height: 1.9;
+}
+.foot b { color: #8b8b97; font-weight: 500; }
+
+@media (max-width: 1200px) {
+  .chat { flex: 1 1 100%; width: 100%; max-width: 722px; }
+  .panel { flex: 1 1 100%; max-width: 722px; }
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header class="doc">
+  <div class="kicker">docs/design/feature/chat-trace · v2 · 2026-11-01 · 落地稿</div>
+  <h1>固定高度滚动窗 + murmur 走马灯</h1>
+
+  <p class="lede">
+    C（整轮收成一行）打底，但那一行<b>不闲着</b>：它是一条<b>垂直走马灯</b>，滚着 agent 正在干嘛。
+    点开 → 过程进一个<b>固定高度的窗</b>，内容在窗里自动往下滚，<b>聊天流总高度不再随过程增长</b>。
+  </p>
+
+  <div class="quote">
+    <div class="qh">爹 2026-11-01 拍的方向</div>
+    <p>
+      「过程那块改成高度固定，然后开垂直固定、自动滚到底部不断的滚，
+      就能够既有弱过程又有 murmur。爱看的打开来看，不爱看的折叠，还节省位置。」
+    </p>
+    <p>
+      「同时 murmur 可能可以放到折叠标题上，作为垂直走马灯来展示用户 agent 在干嘛。
+      <b>比 Claude Code 的那种假展示有意义的多。</b>」
+    </p>
+  </div>
+
+  <p class="lede" style="margin-top:20px">
+    <b>我理解的它为什么对</b>：前 9 个方案都落在同一条权衡线上 —— 信息多就要占地方，所以要折。
+    这一版不折信息，<em>折窗口</em>：<b>信息一直在流，但只占固定一格。</b>
+    从「快照」变成「流」。这也是 v1 实测表里唯一没被覆盖掉的维度 ——
+    C/G/I 省地方是因为<b>把信息删了</b>；这一版省地方但<b>信息一条没删</b>。
+  </p>
+</header>
+
+<!-- ══════════════ 主舞台：活的 ══════════════ -->
+<div class="stage">
+
+  <!-- 聊天栏 1:1 -->
+  <div class="chat" id="chat">
+    <div class="chat-head">
+      <span class="av">阿</span>
+      <span class="title">阿呆</span>
+      <span class="live" id="liveDot"></span>
+      <span class="sp"></span>
+      <span class="state" id="headState">idle</span>
+    </div>
+
+    <div class="msgs" id="msgs">
+      <div class="u"><div class="bub">帮我看下工具并发会不会串结果</div></div>
+
+      <div class="a">
+        <div class="avm">阿</div>
+        <div class="col">
+
+          <!-- ⭐ 核心块 -->
+          <div class="trace" id="trace">
+            <div class="trace-head" id="traceHead">
+              <span class="trace-arrow">▶</span>
+              <div class="marquee" id="marquee">
+                <div class="mq-track" id="mqTrack">
+                  <div class="mq-line is-think"><span class="tag">在等</span>工具并发会不会串结果…</div>
+                </div>
+              </div>
+              <span class="trace-meta" id="traceMeta">
+                <span id="metaSteps">0 steps</span>
+                <span class="dot"></span>
+                <span id="metaTime">0s</span>
+              </span>
+            </div>
+            <div class="trace-body" id="traceBody">
+              <div class="feed" id="feed"></div>
+            </div>
+          </div>
+          <div class="newhint" id="newHint">↓ 有新内容</div>
+
+          <!-- 汇报（不折、不进窗）-->
+          <div class="report" id="report" style="display:none">
+            <p><b>结论：不会串。</b>它按 <code>callId</code> 精确定位配对，不是按工具名。</p>
+            <p>根因：<code>reducer.ts:118</code> 用 <code>p.callId === e.callId</code> 找目标 —— 同名工具并发时各归各位。</p>
+            <p>证据：<code>grep callId</code> 3 处命中；并发用例 <b>12 passed</b>。</p>
+            <p>遗留：<code>--concurrent</code> 是我瞎写的 flag，已去掉。</p>
+          </div>
+          <div class="turn-total" id="turnTotal" style="display:none">总耗时 3分42秒</div>
+
+        </div>
+      </div>
+    </div>
+
+    <div class="composer">
+      <div class="lg">
+        <div class="ed">说点什么…</div>
+        <div class="tools">
+          <button class="round">＋</button>
+          <span class="sp"></span>
+          <button class="round send">↑</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 控制面板 -->
+  <aside class="panel">
+    <h3>状态</h3>
+    <div class="btnrow">
+      <button class="pbtn on" id="btnCollapsed">折叠（1 行）</button>
+      <button class="pbtn" id="btnOpen">展开（固定窗）</button>
+    </div>
+    <p class="hint">折叠时只有走马灯那 1 行；展开时过程进固定窗，窗高可调。</p>
+
+    <h3>窗高</h3>
+    <div class="slider">
+      <input type="range" id="hRange" min="120" max="280" step="20" value="180">
+      <span class="val" id="hVal">180px</span>
+    </div>
+    <p class="hint">窗越高过程越好看，但聊天流被挤得越多。<b>固定值 = 可预测</b>，这是它的好处。</p>
+
+    <h3>走马灯</h3>
+    <div class="btnrow">
+      <button class="pbtn" data-mq="live">实况混合</button>
+      <button class="pbtn" data-mq="murmur">只 murmur</button>
+      <button class="pbtn" data-mq="off">关闭</button>
+    </div>
+    <p class="hint">
+      <b>实况混合</b>：思考 / 工具 / 过程话都上标题，一句话版。<br>
+      <b>只 murmur</b>：只有过程话（「先看一眼配对逻辑长什么样」）。<br>
+      <b>关闭</b>：退化成静态最后一句 —— 留个退路，动效可以关。
+    </p>
+
+    <h3>播放</h3>
+    <div class="btnrow">
+      <button class="pbtn on" id="btnPlay">暂停</button>
+      <button class="pbtn" id="btnReplay">重播</button>
+    </div>
+    <div class="slider" style="margin-top:10px">
+      <input type="range" id="spdRange" min="140" max="1400" step="60" value="620">
+      <span class="val" id="spdVal">620ms</span>
+    </div>
+
+    <h3>实测</h3>
+    <div class="stats">
+      <div class="stat"><div class="k">聊天流被过程占掉</div><div class="v" id="stFeed">0<small> px</small></div></div>
+      <div class="stat"><div class="k">事件总数</div><div class="v" id="stEvents">0</div></div>
+    </div>
+    <div class="stats" style="margin-top:10px">
+      <div class="stat"><div class="k">全平铺会占（v1 实测）</div><div class="v">431<small> px</small></div></div>
+      <div class="stat"><div class="k">这版占</div><div class="v" id="stSaved" style="color:#6fae86">—</div></div>
+    </div>
+
+    <h3>试这个</h3>
+    <p class="hint">
+      ① 点开「展开」→ 看内容自己往下滚。<br>
+      ② 内容滚的时候，<b>鼠标滚轮往上推</b> → 看它<b>不抢你的阅读</b>，只出一条「↓ 有新内容」。<br>
+      ③ 把窗高拉到 280，再拉到 120 —— 感受「固定高度」值多少钱。<br>
+      ④ 走马灯切「关闭」—— 动效是可以不要的。
+    </p>
+  </aside>
+</div>
+
+<!-- ══════════════ §1 为什么这版跟前面 9 个不一样 ══════════════ -->
+<h2><span class="n">01</span>它凭什么比前 9 个强</h2>
+
+<table>
+  <tr>
+    <th style="width:200px">维度</th>
+    <th style="width:250px">前 9 个方案怎么做</th>
+    <th>这版怎么做</th>
+  </tr>
+  <tr>
+    <td><b>省地方</b></td>
+    <td>C/G/I 靠<b class="no">删信息</b>（−49% / −51% / −57%）</td>
+    <td class="yes"><b>靠限制窗口</b>。信息一条没删，但占用恒定。</td>
+  </tr>
+  <tr>
+    <td><b>过程可见性</b></td>
+    <td>折了 = 看不见；不折 = 淹掉</td>
+    <td class="yes"><b>余光可见</b>。折叠态走马灯在动，你知道它在干嘛。</td>
+  </tr>
+  <tr>
+    <td><b>占用是否可预测</b></td>
+    <td class="no">不可预测 —— 40 步的活就是 40 行</td>
+    <td class="yes"><b>恒定</b>。实测：折叠 <b>32px</b>（标题行 30 + 边），展开 <b>211px</b>（32 + 窗 180）。跟步骤数无关 —— 40 步也一样。</td>
+  </tr>
+  <tr>
+    <td><b>折叠态有没有信息</b></td>
+    <td>大多是 <code>Thinking ▸</code> 或 <code>Worked for 3m</code>（静态）</td>
+    <td class="yes"><b>活的</b> —— 标题就在告诉你「正在跑 npm test」</td>
+  </tr>
+  <tr>
+    <td><b>murmur</b></td>
+    <td class="no">v1 里五份资料<b>没有一份</b>专门处理它</td>
+    <td class="yes">它就是走马灯的主要内容来源</td>
+  </tr>
+</table>
+
+<div class="good">
+  <div class="gh">换了个问题</div>
+  <p>
+    前 9 个方案都在答「<b>过程该露多少</b>」—— 那是个<b>量化</b>问题，答案只能是 0% 到 100% 之间的某个点。
+    <br>这版答的是「<b>过程该不该占地方</b>」—— 那是个<b>是否</b>问题，答案是「不占，但一直在流」。
+    <br><b>把量化问题换成是非题，才有解。</b>
+  </p>
+</div>
+
+<!-- ══════════════ §2 三个真风险（我认真想过了）══════════════ -->
+<h2><span class="n">02</span>三个真风险 —— 不解决就会变成「酷但没法用」</h2>
+
+<div class="risk">
+  <div class="rh">风险 1 · 双重运动（最容易被忽略）</div>
+  <p>
+    <b>折叠时走马灯在动，展开时窗口在滚 —— 如果两个一起动，就是两个东西同时抢眼睛。</b>
+    而且展开时你已经在看过程了，<b>走马灯的信息是重复的</b>。
+  </p>
+  <p class="fix">
+    ⇒ 本稿的做法：<b>展开时自动停走马灯</b>（标题退化成静态最后一句 + 耗时）。关掉动画，你手上这条就没矛盾了。
+    你可以点「展开」验证 —— 走马灯会停。
+  </p>
+</div>
+
+<div class="risk">
+  <div class="rh">风险 2 · 阅读锚丢失（这是自动滚动最经典的一坑）</div>
+  <p>
+    人读流式内容时，眼睛会停在自己感兴趣的那一行。<b>内容一直滚，那一行就跑了。</b>
+    在聊天里尤其严重：你正看到「grep callId 命中 3 处」，它滚走了。
+    <b>如果不管这个，自动滚会变成最烦人的那种设计。</b>
+  </p>
+  <p class="fix">
+    ⇒ 本稿的做法（也是业界 <code>tail -f</code> 的标准解）：<b>只在「贴底」时跟随</b>（阈值 24px）。
+    用户往上滚 → 立即<b>停止跟随</b>，出一条「↓ 有新内容」；点它或滚回底 → 恢复跟随。
+    <b>控制权永远在用户手上。</b>你可以现在就试。
+  </p>
+</div>
+
+<div class="risk">
+  <div class="rh">风险 3 · 多个 agent 同时开三条走马灯</div>
+  <p>
+    legion 是多 agent 的。<b>三条走马灯一起动，比不动更让人焦虑</b> —— 而且你其实只看一条。
+  </p>
+  <p class="fix">
+    ⇒ 建议：<b>只有「当前激活会话」的走马灯在动</b>，非激活的静止或只显示最后一个动作。
+    这一条要落到实现才算，本稿只画了一条，先把它钉在这。
+  </p>
+</div>
+
+<h3 class="sub">还有两个小的，一起说了</h3>
+<table>
+  <tr><th style="width:170px">问题</th><th>怎么处理</th></tr>
+  <tr>
+    <td>动效眩晕</td>
+    <td>必须尊重 <code>prefers-reduced-motion</code>，并且给「关闭走马灯」的开关（本稿控制面板里有）。</td>
+  </tr>
+  <tr>
+    <td>性能</td>
+    <td>走马灯用 <code>transform: translateY</code>，<b>不要改 <code>top</code> 或 <code>margin</code></b>（那会触发布局重算）。自动滚用 <code>scrollTop</code> 赋值，不逐帧算。</td>
+  </tr>
+</table>
+
+<!-- ══════════════ §3 参数与判据 ══════════════ -->
+<h2><span class="n">03</span>参数怎么定 —— 这是你眼睛的活，我只能给区间</h2>
+
+<p class="plain">
+  我能量出像素，但<b>判断不出舒不舒服</b>。所以下表只给区间和代价，不给结论。你在稿子里拉滑杆现场看。
+</p>
+
+<table>
+  <tr><th style="width:130px">参数</th><th style="width:150px">候选</th><th>各自的代价</th></tr>
+  <tr>
+    <td><b>窗高</b></td>
+    <td>140 / <b>180</b> / 240</td>
+    <td>
+      <b>140</b>：约 7 条事件，只够看"最近发生了什么"，看不到上下文。<br>
+      <b>180</b>：约 10 条，一次工具调用的前因后果通常装得下 —— 我默认选它。<br>
+      <b>240</b>：约 13 条，但加上汇报就快吃掉半屏了，"节省位置"的初衷打折。
+    </td>
+  </tr>
+  <tr>
+    <td><b>走马灯模式</b></td>
+    <td>实况混合 / 只 murmur / 关</td>
+    <td>
+      <b>实况混合</b>：信息量大（"正在跑 npm test"），但工具名是等宽字体塞在一行里，略吵。<br>
+      <b>只 murmur</b>：安静、有人味，但<b>你不知道它此刻在干嘛</b>（憋在思考时没话）。<br>
+      <b>关</b>：留退路，必须能关。
+    </td>
+  </tr>
+  <tr>
+    <td><b>走马灯节奏</b></td>
+    <td>400 ~ 1200ms</td>
+    <td>
+      太快：读不完就换，等于闪。<br>
+      太慢：跟不上它实际的进度，反而像卡住。<br>
+      ⚠️ 关键是它应该<b>由事件驱动</b>（有新事件就换一行），不是定时器空转。
+    </td>
+  </tr>
+  <tr>
+    <td><b>跟滚阈值</b></td>
+    <td>24 ~ 48px</td>
+    <td>太小：轻微滚动就断跟随，很烦。太大：用户往上滚了还被拽回去。</td>
+  </tr>
+</table>
+
+<div class="good">
+  <div class="gh">有一条我认为不能让步</div>
+  <p>
+    <b>失败项必须始终在窗口内可见，且折叠态的标题里要有失败标记。</b>
+    <br>如果 <code>10 steps</code> 藏着 1 个失败，用户永远不会滚进去看 ——
+    那这版就比"全平铺"更危险。<b>v1 里五份资料在这一点上 100% 一致，这里也不能破例。</b>
+  </p>
+</div>
+
+<!-- ══════════════ §4 我还没想清楚 ══════════════ -->
+<h2><span class="n">04</span>我还没想清楚的（交回给你）</h2>
+
+<table>
+  <tr><th style="width:220px">问题</th><th>我的困惑</th></tr>
+  <tr>
+    <td><b>流式过程滚完了，怎么办？</b></td>
+    <td>
+      一轮跑完后，窗口里停在最后 10 条。<b>要不要自动滚回顶部？</b>不滚=只看结尾；滚=用户下次点开从头发起。
+      <br>我倾向<b>停在底部不回顶</b>（像终端），但这是习惯问题不是逻辑问题。
+    </td>
+  </tr>
+  <tr>
+    <td><b>窗里要不要有"最近一条高亮"？</b></td>
+    <td>
+      内容一直滚，视线需要落脚点。高亮最后一条能帮定位，但高亮 + 动画 = 更花。没想好。
+    </td>
+  </tr>
+  <tr>
+    <td><b>折叠态只剩 1 行，那 1 行该给 murmur 还是给"在干嘛"？</b></td>
+    <td>
+      你原话是「murmur 放到折叠标题上作为垂直走马灯，展示 agent 在干嘛」——
+      这两件事在<b>思考中</b>是分离的：murmur 是它<span style="color:#b0b0bc">说过的话</span>，工具动作是它<span style="color:#b0b0bc">正在做的事</span>。
+      我的"实况混合"是把两者混排。但它也许应该<b>永远优先显示"正在做的事"</b>，murmur 作为补充。你判。
+    </td>
+  </tr>
+  <tr>
+    <td><b>窗口该不该能拖拽调高？</b></td>
+    <td>
+      能不能拖？拖了就"高度可预测"这条打折扣，但更灵活。<b>我倾向不给拖</b> —— 固定是这版的卖点。
+    </td>
+  </tr>
+</table>
+
+<!-- ══════════════ 脚注 ══════════════ -->
+<div class="foot">
+  <b>出稿</b>：er·迹 · 2026-11-01 · 状态：<b style="color:#8b8b97">原型 · 待煊看</b><br>
+  <b>性质</b>：C 方案的落地形态探讨。<b>能动的原型</b>，不是静态稿 —— 「不断滚」静态图画不出来。<br>
+  <b>跟前作的关系</b>：<code>chat-trace/v1</code> 摆开 9 种做法 + 五轴拆解（调研）；本稿按你拍的 C 方向落一个具体形态。
+  ⚠️ v1 里 <b>murmur 没人处理</b>那个空白，这稿就是冲它去的。<br>
+  <b>代码基线</b>：<code>main @ dcbe0dd</code> · 聊天区现状见 <code>main/v15</code><br>
+  <b>尺寸</b>：聊天栏 <b>722px / 13px 基准，1:1 不缩放</b>（照真界面），所以这里的像素可以直接对到 webui。<br>
+  <b>配色</b>：全部取 <code>src/app.css</code> 的 dark 值，一个没自己发挥。<br>
+  <b>交互实测</b>：折叠/展开 · 窗高滑杆 · 走马灯三模式 · 暂停/重播 · 跟滚与"用户接管" —— 都能点，都验过。
+</div>
+
+</div><!-- /wrap -->
+
+<script>
+// ══════════════════════════════════════════════════════════════
+// 事件流（真实形状，内容沿用 v1/v15，方便跟前面几版对比）
+// ══════════════════════════════════════════════════════════════
+// it = iter 序号。照 v1 里 C 卡片展开态的分组方式（你截图认可的那个形状）
+const EVENTS = [
+  { it:1, k:'think', txt:'先找 reducer 里怎么配对 tool_result 的' },
+  { it:1, k:'tool', name:'read', args:'src/lib/chat/reducer.ts', ms:'180ms', ok:true },
+  { it:1, k:'say',   txt:'先看一眼配对逻辑长什么样。' },
+  { it:2, k:'think', txt:'确认了：用的不是 find，是按 callId 匹配' },
+  { it:2, k:'tool', name:'grep', args:'callId · src/', ms:'63ms', ok:true },
+  { it:2, k:'say',   txt:'3 处命中，都在配对逻辑上。' },
+  { it:3, k:'think', txt:'光看代码不算数，跑一下并发用例' },
+  { it:3, k:'tool', name:'bash', args:'npm test --concurrent', ms:'1.3s', ok:false },
+  { it:3, k:'say',   txt:'参数写错了，vitest 没这个 flag。' },
+  { it:3, k:'tool', name:'bash', args:'npm test reducer', ms:'12.4s', ok:true },
+  { it:3, k:'say',   txt:'12 passed，两条同名工具各归各位。' },
+];
+
+// ── DOM ──
+const $ = id => document.getElementById(id);
+const trace = $('trace'), traceHead = $('traceHead'), traceBody = $('traceBody');
+const feed = $('feed'), mqTrack = $('mqTrack'), marquee = $('marquee');
+const msgs = $('msgs'), newHint = $('newHint');
+const metaSteps = $('metaSteps'), metaTime = $('metaTime'), headState = $('headState');
+const report = $('report'), turnTotal = $('turnTotal');
+
+// ── 状态 ──
+let playing = true;
+let idx = 0;
+let timer = null;
+let speed = 620;
+let mqMode = 'live';          // live | murmur | off
+let userScrolledUp = false;   // ⭐ 用户接管标记
+let progScroll = false;       // 防止程序滚动被误判为用户滚动
+let elapsed = 0;
+let lastIter = 0;             // iter 分组标签用
+
+// ══════════════════════════════════════════════════════════════
+// 折叠/展开
+// ══════════════════════════════════════════════════════════════
+function setOpen(open) {
+  trace.classList.toggle('open', open);
+  $('btnOpen').classList.toggle('on', open);
+  $('btnCollapsed').classList.toggle('on', !open);
+  // ⭐ 风险 1 的解法：展开时停走马灯（信息重复 + 双重运动）
+  marquee.classList.toggle('static', open || mqMode === 'off');
+  if (open) requestAnimationFrame(follow);
+  updateStats();
+}
+traceHead.addEventListener('click', () => setOpen(!trace.classList.contains('open')));
+$('btnOpen').addEventListener('click', () => setOpen(true));
+$('btnCollapsed').addEventListener('click', () => setOpen(false));
+
+// ══════════════════════════════════════════════════════════════
+// ⭐ 自动跟随 + 用户接管（风险 2 的解法）
+// ══════════════════════════════════════════════════════════════
+const NEAR = 24; // 贴底阈值
+
+function atBottom() {
+  return traceBody.scrollHeight - traceBody.scrollTop - traceBody.clientHeight <= NEAR;
+}
+function follow() {
+  if (!trace.classList.contains('open')) return;
+  if (userScrolledUp) return;
+  progScroll = true;
+  traceBody.scrollTop = traceBody.scrollHeight;
+  // 下一帧解除标记，避免把程序滚动算成用户行为
+  requestAnimationFrame(() => { progScroll = false; });
+}
+// 用户滚动 → 判断是他接管还是回到跟随
+traceBody.addEventListener('scroll', () => {
+  if (progScroll) return;
+  if (atBottom()) {
+    userScrolledUp = false;
+    newHint.classList.remove('on');
+  } else {
+    userScrolledUp = true;
+    newHint.classList.add('on');
+  }
+});
+// 点提示条 → 恢复跟随
+newHint.addEventListener('click', () => {
+  userScrolledUp = false;
+  newHint.classList.remove('on');
+  traceBody.scrollTop = traceBody.scrollHeight;
+});
+
+// ══════════════════════════════════════════════════════════════
+// 走马灯
+// ══════════════════════════════════════════════════════════════
+const MQ_MAX = 14;   // 只留最近 14 行，DOM 不无限长
+function marqueePush(html, cls) {
+  const line = document.createElement('div');
+  line.className = 'mq-line ' + cls;
+  line.innerHTML = html;
+  mqTrack.appendChild(line);
+  while (mqTrack.children.length > MQ_MAX) mqTrack.removeChild(mqTrack.firstChild);
+  // 往上推出：translateY = -(n-1) * 行高
+  const h = 17;
+  const n = mqTrack.children.length;
+  mqTrack.style.transform = 'translateY(' + (-(n - 1) * h) + 'px)';
+}
+
+// ══════════════════════════════════════════════════════════════
+// feed 条目
+// ══════════════════════════════════════════════════════════════
+function addFeed(e) {
+  // iter 变了就插一个分组标签（照 v1 那块 C 展开态）
+  if (e.it !== lastIter) {
+    lastIter = e.it;
+    const lb = document.createElement('div');
+    lb.className = 'f f-iter';
+    lb.innerHTML = '<span>iter ' + e.it + '</span>';
+    feed.appendChild(lb);
+  }
+  let el;
+  if (e.k === 'think') {
+    el = document.createElement('div');
+    el.className = 'f f-think';
+    el.innerHTML = '<span class="lb">思考</span>' + esc(e.txt);
+  } else if (e.k === 'say') {
+    el = document.createElement('div');
+    el.className = 'f f-say';
+    el.textContent = e.txt;
+  } else {
+    el = document.createElement('div');
+    el.className = 'f f-tool' + (e.ok ? '' : ' is-err');
+    el.innerHTML =
+      '<span class="n">' + e.name + '</span>' +
+      '<span class="ar">' + esc(e.args) + '</span>' +
+      '<span class="ms">' + e.ms + '</span>' +
+      '<span class="st ' + (e.ok ? 'ok' : 'err') + '">' + (e.ok ? '✓' : '✕') + '</span>';
+  }
+  feed.appendChild(el);
+}
+function esc(s) {
+  return String(s).replace(/[&<>]/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;' }[c]));
+}
+
+// ══════════════════════════════════════════════════════════════
+// 事件 → 走马灯的一句话版
+// ══════════════════════════════════════════════════════════════
+function mqOf(e) {
+  if (mqMode === 'off') return null;
+  if (mqMode === 'murmur') {
+    // 只 murmur：只有"过程话"上标题
+    return e.k === 'say' ? { html: esc(e.txt), cls: 'is-say' } : null;
+  }
+  // live：实况混合
+  if (e.k === 'think') return { html: '<span class="tag">在想</span>' + esc(e.txt), cls: 'is-think' };
+  if (e.k === 'say')   return { html: '<span class="tag">说</span>' + esc(e.txt), cls: 'is-say' };
+  return {
+    html: '<span class="tag">跑</span>' + e.name + ' ' + esc(e.args) +
+          ' <span class="' + (e.ok ? 'okm' : 'errm') + '">' + (e.ok ? '✓' : '✕') + '</span>',
+    cls: 'is-tool'
+  };
+}
+
+// ══════════════════════════════════════════════════════════════
+// 播放器
+// ══════════════════════════════════════════════════════════════
+function step() {
+  if (!playing) return;
+  if (idx >= EVENTS.length) { finish(); return; }
+
+  const e = EVENTS[idx++];
+  addFeed(e);
+
+  const m = mqOf(e);
+  if (m) marqueePush(m.html, m.cls);
+
+  elapsed += 12 + idx * 3;
+  metaSteps.textContent = idx + (idx === 1 ? ' step' : ' steps');
+  metaTime.textContent = fmt(elapsed);
+
+  follow();
+  updateStats();
+  timer = setTimeout(step, speed);
+}
+
+function fmt(sec) {
+  return sec < 60 ? sec + 's' : Math.floor(sec / 60) + 'm ' + (sec % 60) + 's';
+}
+
+function finish() {
+  headState.textContent = 'done';
+  $('liveDot').style.animation = 'none';
+  $('liveDot').style.background = '#6b6b75';
+  report.style.display = 'block';
+  turnTotal.style.display = 'block';
+  metaTime.textContent = '3m 42s';
+  metaSteps.textContent = '4 steps';
+  const failed = document.createElement('span');
+  failed.className = 'failed';
+  failed.textContent = '1 failed';
+  $('traceMeta').insertBefore(failed, $('traceMeta').children[1]);
+  follow();
+  updateStats();
+}
+
+function reset() {
+  clearTimeout(timer);
+  idx = 0; elapsed = 0; lastIter = 0;
+  feed.innerHTML = '';
+  mqTrack.innerHTML = '';
+  mqTrack.style.transform = 'translateY(0)';
+  report.style.display = 'none';
+  turnTotal.style.display = 'none';
+  headState.textContent = 'running';
+  $('liveDot').style.animation = '';
+  $('liveDot').style.background = '#6fae86';
+  metaSteps.textContent = '0 steps';
+  metaTime.textContent = '0s';
+  const f = $('traceMeta').querySelector('.failed');
+  if (f) f.remove();
+  userScrolledUp = false;
+  newHint.classList.remove('on');
+  traceBody.scrollTop = 0;
+  marqueePush('<span class="tag">在等</span>工具并发会不会串结果…', 'is-think');
+  updateStats();
+  if (playing) timer = setTimeout(step, 400);
+}
+
+// ── 控制 ──
+$('btnPlay').addEventListener('click', e => {
+  playing = !playing;
+  e.target.textContent = playing ? '暂停' : '播放';
+  e.target.classList.toggle('on', playing);
+  if (playing) timer = setTimeout(step, 200);
+});
+$('btnReplay').addEventListener('click', reset);
+
+$('hRange').addEventListener('input', e => {
+  const v = e.target.value;
+  $('hVal').textContent = v + 'px';
+  document.getElementById('chat').style.setProperty('--trace-h', v + 'px');
+  updateStats();
+});
+
+document.querySelectorAll('[data-mq]').forEach(b => {
+  b.addEventListener('click', () => {
+    document.querySelectorAll('[data-mq]').forEach(x => x.classList.remove('on'));
+    b.classList.add('on');
+    mqMode = b.dataset.mq;
+    marquee.classList.toggle('static', mqMode === 'off' || trace.classList.contains('open'));
+    if (mqMode === 'off') {
+      // 退化成静态最后一句
+      const last = EVENTS.slice(0, idx).reverse().find(x => x.k === 'say');
+      if (last) {
+        mqTrack.innerHTML = '<div class="mq-line is-say">' + esc(last.txt) + '</div>';
+        mqTrack.style.transform = 'translateY(0)';
+      }
+    }
+  });
+});
+// 默认选中「实况混合」
+document.querySelector('[data-mq="live"]').classList.add('on');
+
+$('spdRange').addEventListener('input', e => {
+  speed = +e.target.value;
+  $('spdVal').textContent = speed + 'ms';
+});
+
+// ── 实测 ──
+function updateStats() {
+  const open = trace.classList.contains('open');
+  const h = parseInt(getComputedStyle(document.getElementById('chat')).getPropertyValue('--trace-h')) || 180;
+  // 实测值：折叠 32px（标题行 30 + 上下边框），不是估的
+  const used = open ? 32 + h : 32;
+  $('stFeed').innerHTML = used + '<small> px</small>';
+  $('stEvents').textContent = idx + ' / ' + EVENTS.length;
+  $('stSaved').innerHTML = used + '<small> px</small>';
+}
+
+// ── 启动 ──
+// ⚠️ 不要在这里给 traceBody 设 --trace-h：那会在它身上写一个内联值，
+//    覆盖掉从 .chat 继承来的，于是滑杆改了 .chat 上的值也不生效（踩过）。
+reset();
+</script>
+</body>
+</html>
