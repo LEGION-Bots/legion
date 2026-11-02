@@ -535,4 +535,95 @@ describe("多 iter 的 abort 判定", () => {
     const b = turnToChatMessages(build()).map((m) => m.id);
     expect(a).toEqual(b);
   });
+
+
+  describe("⭐ 引擎注入的消息不该冒充用户（ides-core#18）", () => {
+    it("origin=injected 的 user 消息不生成气泡", () => {
+      const got = turnToChatMessages(
+        turn({
+          messages: [
+            msg({ role: "user", content: "跑一下", origin: "user" }),
+            msg({ role: "assistant", content: "好" }),
+            // 用户按了停止 ⇒ 引擎插的告知（协议上 role 仍是 user）
+            msg({
+              role: "user",
+              content: "[IMPORTANT] 用户打断了你。工具可能只做了一半…",
+              origin: "injected",
+            }),
+          ],
+        }),
+      );
+
+      const users = got.filter((m) => m.kind === "user");
+      expect(users).toHaveLength(1);
+      expect((users[0] as any).text).toBe("跑一下");
+      // 那条 [IMPORTANT] 一个字都不该出现在界面上
+      expect(got.some((m) => (m as any).text?.includes("[IMPORTANT]"))).toBe(false);
+    });
+
+    it("注入消息**不切段**（它不是对话分界）", () => {
+      const got = turnToChatMessages(
+        turn({
+          messages: [
+            msg({ role: "user", content: "问", origin: "user" }),
+            msg({ role: "assistant", content: "A1" }),
+            msg({ role: "user", content: "[IMPORTANT] 打断", origin: "injected" }),
+            msg({ role: "assistant", content: "A2" }),
+          ],
+        }),
+      );
+      // 注入消息前后的 assistant 应该拼在同一段（同一轮叙述）
+      const asst = got.filter((m) => m.kind === "assistant") as any[];
+      expect(asst).toHaveLength(1);
+      expect(asst[0].iters).toHaveLength(2);
+    });
+
+    it("⭐ 真插嘴（origin=user）照常切段 —— 别把功能误伤掉", () => {
+      const got = turnToChatMessages(
+        turn({
+          messages: [
+            msg({ role: "user", content: "跑 10 个 sleep", origin: "user" }),
+            msg({ role: "assistant", content: "第 1 个" }),
+            msg({ role: "user", content: "嘻嘻", origin: "user" }),
+            msg({ role: "assistant", content: "看到了" }),
+          ],
+        }),
+      );
+      expect(got.map((m) => m.kind)).toEqual([
+        "user", "assistant", "user", "assistant",
+      ]);
+    });
+
+    it("⚠️ 老数据没 origin（undefined）⇒ 按用户消息显示，不倒退", () => {
+      // 默认当成 injected 会让**所有历史用户消息消失** —— 灾难。
+      // 老数据里绝大多数 user 消息就是真用户消息。
+      const got = turnToChatMessages(
+        turn({
+          messages: [
+            msg({ role: "user", content: "老的消息" }), // 没有 origin 字段
+            msg({ role: "assistant", content: "好" }),
+          ],
+        }),
+      );
+      const users = got.filter((m) => m.kind === "user");
+      expect(users).toHaveLength(1);
+      expect((users[0] as any).text).toBe("老的消息");
+    });
+
+    it("⭐ 反例：同样文本，origin 不同结果不同（判据是来源不是文本）", () => {
+      const build = (origin: "user" | "injected" | undefined) =>
+        turnToChatMessages(
+          turn({
+            messages: [
+              msg({ role: "user", content: "[IMPORTANT] 同样的话", origin }),
+              msg({ role: "assistant", content: "好" }),
+            ],
+          }),
+        ).filter((m) => m.kind === "user").length;
+
+      expect(build("user")).toBe(1);       // 人真打的 ⇒ 显示
+      expect(build("injected")).toBe(0);   // 引擎插的 ⇒ 不显示
+      expect(build(undefined)).toBe(1);    // 不知道 ⇒ 按现状显示
+    });
+  });
 });

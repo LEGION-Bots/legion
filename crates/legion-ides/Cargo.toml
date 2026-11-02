@@ -37,7 +37,7 @@ tokio = { version = "1", features = [
 # ⚠️ URL 用 http：本机 443 不通、80 通（2026-10-23 实测）。
 #    详见 ides-core/docs/downstream-integration.md「非 Windows / 匿名 http 场景」。
 #
-# 当前 rev = aab32bc（2026-10-28），按时间顺序：
+# 当前 rev = beac378（2026-11-01），按时间顺序：
 #
 #   9a96fe3 → d2fc1a6：hook 接口改形状（正是 legion 加平台 hook 要用的）
 #     · with_hooks 从「替换整个表」改成「合并」—— 旧语义会静默冲掉记忆 hook
@@ -136,7 +136,23 @@ tokio = { version = "1", features = [
 #                （落盘的钩子终于能拿到「这轮怎么结束的」）；
 #                顺序保证：`ctx.settle(end_reason)` 在 `Stage::TurnEnd` hook **之前**
 #
-#   ✅ 6696158 → aab32bc（2026-10-28）—— **本次**
+#   ✅ aab32bc → e6c02ef → beac378（2026-11-01）—— **本次**
+#     · e6c02ef  ⭐ **插嘴改成 runtime 内建**（ides-core#17，shi 修的）
+#                 legion 原来漏装 `NcInterjectHook` ⇒ 插嘴要等整个 turn 结束。
+#                 现在 `spawn_inner` 里装，三个 spawn 薄壳都过它。
+#                 ⚠️ 判重逻辑很关键：`Hooks::add` 是**同名覆盖**且返回被顶掉的那个
+#                    ⇒ 无条件 add 会静默顶掉宿主自装的同名 hook。
+#                 ✅ 实测（临时测试，验完删）：before=[] → after=["nc-interject"]
+#     · beac378  ⭐ **消息来源回到类型系统**（ides-core#18，同一位）
+#                 `Origin { User, Injected }` —— `role: user` 不够，
+#                 引擎注入的 `ABORT_NOTICE` 在协议上必须是 user，但不是人说的。
+#                 ⇒ legion 这边：`chat_log` 加 `origin` 列（schema v4），
+#                    前端按它决定不把注入消息画成用户气泡。
+#                 ⚠️ breaking：`run_inputs(Vec<String>)` → `Vec<Input>`
+#                    —— 但 legion **零调用**（只走 `submit`），没影响。
+#                 ⚠️ `Message` 加 `origin` 字段（必有值），两处测试字面量要补。
+#
+#   ✅ 6696158 → aab32bc（2026-10-28）—— 上一轮
 #     · aab32bc  fix(gnm): **单字 token 不再走 DYM**
 #                 ⭐ 根因是算术必然，不是「有点乱」：
 #                    单字 maxd=1，而任意两个不同单字的编辑距离**恒等于 1**
@@ -162,11 +178,11 @@ tokio = { version = "1", features = [
 #     cargo check --workspace    → exit 0 / 0 warning
 #     cargo test --workspace     → exit 0，全绿（同 scripts/gate.sh）
 #     legion-ides 明细           → assembly 5 / host 4 / host_contract 12 / shutdown 2
-ides-core = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "e6c02eff5a3479a7d293cd179492c1a52ff62255" }
+ides-core = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "beac378472d064192defe3e59fd49264fef8ca27" }
 
 # ⚠️ 引它就必须在 **workspace 根** 有 [patch.crates-io] async-openai，否则编译失败。
 # ⚠️ rev 必须与 ides-core 完全相同 —— 否则 cargo 会拉两份，类型对不上。
-ides-llm-chat = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "e6c02eff5a3479a7d293cd179492c1a52ff62255" }
+ides-llm-chat = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "beac378472d064192defe3e59fd49264fef8ca27" }
 
 # ⚠️ 只在 `FakeAccount` 里用（开发/测试读 .env）。
 #

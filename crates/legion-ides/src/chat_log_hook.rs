@@ -54,7 +54,9 @@ use ides_core::hook::Stage;
 use ides_core::{Hook, TurnEndReason};
 use legion_core::chat_log;
 use legion_core::db::Db;
-use legion_core::domain::chat::{ChatMessage, ChatRole, ChatToolCall, ChatTurn, ChatTurnEnd};
+use legion_core::domain::chat::{
+    ChatMessage, ChatOrigin, ChatRole, ChatToolCall, ChatTurn, ChatTurnEnd,
+};
 
 /// 记「这一轮什么时候开始的」—— 两个实例共享。
 ///
@@ -289,6 +291,17 @@ impl ChatLogHook {
 fn translate(m: &ides_core::Message) -> ChatMessage {
     ChatMessage {
         role: translate_role(m.role),
+        // ⭐ 搬来源（2026-11-01，ides-core#18）。
+        //
+        // 这不是「加工」，是**搬运一个之前没搬的字段** —— `translate` 的职责
+        // 就是把上游的事实原样搬过来，不判断、不修饰。
+        //
+        // ⚠️ 上游 `Origin` 是**必有值**的（二值枚举，`User` 是 default），
+        //    所以我们这边永远是 `Some(..)`，`None` 只会出现在**老数据**读回时。
+        origin: Some(match m.origin {
+            ides_core::Origin::User => ChatOrigin::User,
+            ides_core::Origin::Injected => ChatOrigin::Injected,
+        }),
         content: m.content.clone(),
         // ⚠️ 图片在 parts 里，content 只是文本视图 ⇒ 不搬 parts = 图片永久丢失
         parts: m.parts.iter().map(translate_part).collect(),
@@ -445,6 +458,10 @@ mod tests {
             tool_call_id: None,
             reasoning: Some("先读文件".into()),
             parts: vec![],
+            // ⚠️ 上游判据「这句话是不是人说的」⇒ assistant 不是，标 Injected。
+            //    这里**显式写出**而不是靠 Default：这条测试正是验「搬运不加工」，
+            //    漏搬 origin 就该被它抓住。
+            origin: ides_core::Origin::Injected,
         };
         let got = translate(&m);
         assert_eq!(got.role, ChatRole::Assistant);
@@ -463,10 +480,53 @@ mod tests {
             tool_call_id: None,
             reasoning: None,
             parts: vec![],
+            origin: ides_core::Origin::User,
         };
         let got = translate(&m);
         assert_eq!(got.reasoning, None, "没有思考 ≠ 空字符串");
         assert!(got.tool_calls.is_empty());
+    }
+
+    /// ⭐⭐ **来源必须原样搬过来**（2026-11-01，ides-core#18）。
+    ///
+    /// 这条测试是「漏搬」的**反例**：`translate` 如果不搬 `origin`，
+    /// 上游标的 `Injected` 会在这一层丢掉 ⇒ 前端又把 `[IMPORTANT]` 画成用户气泡。
+    ///
+    /// ⚠️ 两条**必须一起测**：只测 `Injected` 的话，「全填 Injected」的实现
+    /// 也能过；只测 `User` 的话，「全填 User」能过。只有成对才验得出「搬运」。
+    #[test]
+    fn translate_carries_origin_both_ways() {
+        let mk = |origin| ides_core::Message {
+            role: ides_core::Role::User,
+            content: "同样的话".into(),
+            tool_calls: vec![],
+            tool_call_id: None,
+            reasoning: None,
+            parts: vec![],
+            origin,
+        };
+
+        // 人说的
+        assert_eq!(
+            translate(&mk(ides_core::Origin::User)).origin,
+            Some(ChatOrigin::User),
+            "用户消息必须搬成 ChatOrigin::User"
+        );
+
+        // 引擎注入的（ABORT_NOTICE 就是这条）
+        assert_eq!(
+            translate(&mk(ides_core::Origin::Injected)).origin,
+            Some(ChatOrigin::Injected),
+            "注入消息必须搬成 ChatOrigin::Injected —— 漏搬就等于没修 #18"
+        );
+
+        // ⚠️ 负向对照：两条 role 相同、content 相同，**只有 origin 不同**，
+        //    搬完之后必须仍然分得开。这证明判据是来源不是文本。
+        let a = translate(&mk(ides_core::Origin::User));
+        let b = translate(&mk(ides_core::Origin::Injected));
+        assert_eq!(a.role, b.role);
+        assert_eq!(a.content, b.content);
+        assert_ne!(a.origin, b.origin, "同样的文本，来源必须能分开");
     }
 
     // ── end_reason：三种可能不能在落库前被压扁 ──

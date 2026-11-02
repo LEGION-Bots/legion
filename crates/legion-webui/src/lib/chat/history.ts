@@ -130,6 +130,20 @@ export function turnToChatMessages(turn: StoredTurn): ChatMessage[] {
     const m = turn.messages[i];
     switch (m.role) {
       case "user": {
+        // ⭐⭐ **引擎注入的「用户消息」不是人说的话 ⇒ 不生成气泡**（ides-core#18）
+        //
+        // 最典型的是 `ABORT_NOTICE`（用户按停止后引擎插的告知）。它在协议上
+        // 必须是 `role: user`（LLM 只认 user 能接收运行时输入），但渲染成
+        // 蓝色气泡就是**冒充用户说话** —— 用户看到自己没打过的一大段字。
+        //
+        // ⚠️ 为什么不用 `content.startsWith("[IMPORTANT]")` 判断：
+        //    上游文案一改就静默失效；而且用户真打一行 `[IMPORTANT]` 开头会被误伤。
+        //    这里是**结构判断**（`origin`），不是文本匹配。
+        //
+        // ⚠️ 也**不 flush** —— 注入消息不构成对话分界。
+        //    （它不是用户插入的话，前后本该是同一段叙述。）
+        if (m.origin === "injected") break;
+
         // 用户消息把前面的助手回合「封口」（多条 user = 多段对话）
         flushAssistant();
         const msg: UserMessage = {
