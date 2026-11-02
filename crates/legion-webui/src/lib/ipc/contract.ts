@@ -291,7 +291,15 @@ export type McpTransport =
   /** 本地子进程，走 stdin/stdout —— ⚠️ **只有 Rust 做得来**（前端够不到那个 fd） */
   | { kind: "stdio"; command: string; args: string[]; env: [string, string][] }
   /** 远程，走 Streamable HTTP */
-  | { kind: "http"; url: string; headers: [string, string][] };
+  | { kind: "http"; url: string; headers: [string, string][] }
+  /**
+   * **进程内**，server 住在 legion 自己进程里（内置工作台，如秒表）。
+   *
+   * ⚠️ `kind` 必须是整词小写 `"inprocess"` —— Rust 那边
+   * `#[serde(rename = "inprocess")]` 是手写的，因为
+   * `rename_all = "camelCase"` 会拼成 `inProcess`。有测试钉住，别改。
+   */
+  | { kind: "inprocess"; builtin: string };
 
 /** 一个 MCP server 的配置（"它是什么、怎么连"）。 */
 export type McpServerConfig = {

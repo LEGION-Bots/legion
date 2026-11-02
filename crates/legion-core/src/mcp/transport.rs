@@ -300,6 +300,20 @@ pub fn from_config(cfg: &McpTransport) -> Result<Box<dyn Transport>, McpError> {
             Box::new(StdioTransport::spawn(command, args, env)?)
         }
         McpTransport::Http { url, headers } => Box::new(HttpTransport::new(url, headers.clone())),
+
+        // ⭐ 内置 server：不走子进程、不连网，查表拿到一个进程内 transport。
+        //
+        // ⚠️ 不认识的名字**必须报错**（`Spawn` 最贴近：「这个 server 起不来」）。
+        // 静默给个空 transport 会让 `start()` 成功、`tools/list` 空、
+        // agent 看到「0 个工具」—— 看起来正常但什么都没接上，最难查。
+        McpTransport::InProcess { builtin } => {
+            crate::builtin::transport_for(builtin).ok_or_else(|| {
+                McpError::Spawn(format!(
+                    "不认识的内置 server：{builtin}（认识的：{:?}）",
+                    crate::builtin::NAMES
+                ))
+            })?
+        }
     })
 }
 

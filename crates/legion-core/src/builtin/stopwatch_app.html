@@ -1,0 +1,347 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>秒表</title>
+<style>
+  /* ⚠️ 这里不能用 legion 的 token（沙箱是另一个 origin，拿不到 :root 变量）。
+     所以用 MCP 标准色板变量，缺失时回退到一组克制的默认值。
+     判据：宁可「看起来不像 legion」，也不能「依赖一个拿不到的东西」。 */
+  :root {
+    --bg: var(--color-background-primary, #ffffff);
+    --fg: var(--color-text-primary, #1a1a1a);
+    --muted: var(--color-text-secondary, #6b7280);
+    --line: var(--color-border-primary, #e5e7eb);
+    --accent: var(--color-background-info, #2563eb);
+    --accent-fg: #ffffff;
+    --danger: var(--color-text-danger, #dc2626);
+    --surface: var(--color-background-secondary, #f9fafb);
+    --radius: 10px;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: var(--color-background-primary, #1c1c1e);
+      --fg: var(--color-text-primary, #f2f2f7);
+      --muted: var(--color-text-secondary, #9ca3af);
+      --line: var(--color-border-primary, #38383a);
+      --surface: var(--color-background-secondary, #2c2c2e);
+    }
+  }
+
+  * { box-sizing: border-box; }
+
+  body {
+    margin: 0;
+    padding: 14px;
+    background: var(--bg);
+    color: var(--fg);
+    font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 12px;
+  }
+
+  h1 {
+    font-size: 15px;
+    font-weight: 600;
+    margin: 0;
+    letter-spacing: .01em;
+  }
+
+  h1 .count { color: var(--muted); font-weight: 400; margin-left: 6px; }
+
+  button {
+    font: inherit;
+    border-radius: var(--radius);
+    border: 1px solid var(--line);
+    background: var(--surface);
+    color: var(--fg);
+    padding: 7px 12px;
+    cursor: pointer;
+    transition: opacity .12s, transform .06s;
+  }
+  button:hover:not(:disabled) { opacity: .82; }
+  button:active:not(:disabled) { transform: scale(.97); }
+  button:disabled { opacity: .45; cursor: default; }
+
+  button.primary {
+    background: var(--accent);
+    color: var(--accent-fg);
+    border-color: transparent;
+    font-weight: 500;
+  }
+
+  button.stop { color: var(--danger); }
+
+  ul { list-style: none; margin: 0; padding: 0; }
+
+  li {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 11px 12px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    margin-bottom: 8px;
+    background: var(--surface);
+  }
+
+  li.running { border-color: var(--accent); }
+
+  .label {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .label .untitled { color: var(--muted); font-style: italic; }
+  .label .id {
+    display: block;
+    font-size: 11px;
+    color: var(--muted);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+
+  .time {
+    font-variant-numeric: tabular-nums;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 15px;
+    letter-spacing: .02em;
+  }
+  .time.running { color: var(--accent); }
+
+  .empty {
+    text-align: center;
+    color: var(--muted);
+    padding: 28px 12px;
+    border: 1px dashed var(--line);
+    border-radius: var(--radius);
+    font-size: 13px;
+  }
+
+  /* 状态条 —— 给「到底连上没有」一个可见的落点 */
+  footer {
+    margin-top: 12px;
+    padding-top: 10px;
+    border-top: 1px solid var(--line);
+    font-size: 11px;
+    color: var(--muted);
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  footer .err { color: var(--danger); }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>秒表<span class="count" id="count"></span></h1>
+  <button class="primary" id="add">＋ 新秒表</button>
+</header>
+
+<ul id="list"></ul>
+<div class="empty" id="empty">还没有秒表。点上面的「＋ 新秒表」开始计时。</div>
+
+<footer>
+  <span id="iid">实例 —</span>
+  <span id="status">连接中…</span>
+</footer>
+
+<script type="module">
+// ═══════════════════════════════════════════════════════════════════
+// 判据设计（skill §5）：怎么证明「界面真的跟 server 通了」
+//
+// ⚠️ 别用「按钮文字变没变」当判据 —— 那个真值在 server 里，
+//    reload 之后重新拉一次照样是对的，两种做法看起来一模一样。
+//
+// 用这两个量：
+//   IID      每次加载新生成 ⇒ reload 会变，update 不变
+//   rxCount  实例内累加     ⇒ update 会涨，reload 重置为 1
+// ═══════════════════════════════════════════════════════════════════
+const IID = Math.random().toString(36).slice(2, 7);
+let rxCount = 0;
+
+document.getElementById("iid").textContent = "实例 " + IID;
+
+// ⚠️⚠️ 这行导入**必须**成功，否则整个挂载会卡死在 await initialized。
+// 用 app-with-deps：自包含，不用解析依赖树（沙箱里没有 npm）。
+const { App } = await import(
+  "https://esm.sh/@modelcontextprotocol/ext-apps@2.0.4/app-with-deps"
+);
+
+const app = new App({ name: "Stopwatch", version: "0.1.0" });
+
+/** 本地状态：server 给的快照 + 收到快照的本地时刻 */
+let watches = [];
+let error = null;
+
+// ── 渲染 ───────────────────────────────────────────────────────────
+
+/**
+ * 算现在该显示多少毫秒。
+ *
+ * ⚠️ server 返回的是**快照**（`elapsed_ms` 是那一刻的值）。
+ * 在跑的表要自己往前推 —— 但不能改 server 的数，只在这里加偏移，
+ * 否则「显示」和「server 的真值」会变成两份真相。
+ */
+function liveMs(w) {
+  if (!w.running || !w.receivedAt) return w.elapsed_ms;
+  return w.elapsed_ms + (performance.now() - w.receivedAt);
+}
+
+function fmt(ms) {
+  const total = Math.floor(ms);
+  const m = Math.floor(total / 60000);
+  const s = Math.floor((total % 60000) / 1000);
+  const cs = Math.floor((total % 1000) / 10);
+  return m > 0
+    ? `${m}:${String(s).padStart(2, "0")}.${String(cs).padStart(2, "0")}`
+    : `${s}.${String(cs).padStart(2, "0")}`;
+}
+
+function render() {
+  const list = document.getElementById("list");
+  const empty = document.getElementById("empty");
+  const count = document.getElementById("count");
+
+  const running = watches.filter((w) => w.running).length;
+  count.textContent = watches.length
+    ? ` ${watches.length} 个 · ${running} 在跑`
+    : "";
+
+  empty.style.display = watches.length ? "none" : "block";
+  list.replaceChildren(
+    ...watches.map((w) => {
+      const li = document.createElement("li");
+      li.className = w.running ? "running" : "";
+
+      const label = document.createElement("div");
+      label.className = "label";
+      const name = document.createElement("span");
+      if (w.label) {
+        name.textContent = w.label;
+      } else {
+        name.className = "untitled";
+        name.textContent = "未命名";
+      }
+      const id = document.createElement("span");
+      id.className = "id";
+      id.textContent = w.watch_id.slice(0, 12);
+      label.append(name, id);
+
+      const time = document.createElement("div");
+      time.className = "time" + (w.running ? " running" : "");
+      time.textContent = fmt(liveMs(w));
+
+      const btn = document.createElement("button");
+      btn.className = w.running ? "stop" : "";
+      btn.textContent = w.running ? "停止" : "已停";
+      btn.disabled = !w.running;
+      btn.onclick = () => stopWatch(w.watch_id);
+
+      li.append(label, time, btn);
+      return li;
+    })
+  );
+
+  const status = document.getElementById("status");
+  if (error) {
+    status.className = "err";
+    status.textContent = error;
+  } else {
+    status.className = "";
+    status.textContent = `已同步 ×${rxCount}`;
+  }
+}
+
+/** 每秒重绘一次（只是刷新时间显示，不碰数据） */
+setInterval(() => {
+  if (watches.some((w) => w.running)) render();
+}, 100);
+
+// ── 跟 server 说话 ─────────────────────────────────────────────────
+
+/**
+ * ⭐ 双向同步的接点。
+ *
+ * agent 调了工具 ⇒ server 状态变 ⇒ Host 推 tool-result ⇒ 这里被叫醒。
+ * **这是「agent 动完，界面跟着动」唯一的路**。
+ */
+app.ontoolresult = (result) => {
+  rxCount += 1;
+
+  const sc = result?.structuredContent;
+  if (!sc) { render(); return; }
+
+  const receivedAt = performance.now();
+
+  if (Array.isArray(sc.items)) {
+    // list 返回全量 ⇒ 直接替换
+    watches = sc.items.map((w) => ({ ...w, receivedAt }));
+  } else if (sc.watch_id) {
+    // 单个 ⇒ 合并进现有列表
+    const next = { ...sc, receivedAt };
+    const i = watches.findIndex((w) => w.watch_id === sc.watch_id);
+    if (i >= 0) watches[i] = next;
+    else watches.push(next);
+  }
+
+  render();
+};
+
+async function call(name, args) {
+  error = null;
+  document.getElementById("status").textContent = "…";
+  try {
+    // ⚠️ 返回值形状必须是**真的 CallToolResult**
+    // （`{content, structuredContent}`）。宿主侧 schema 校验不过会**静默丢弃**。
+    const r = await app.callServerTool({ name, arguments: args });
+    if (r?.structuredContent) {
+      const receivedAt = performance.now();
+      const sc = r.structuredContent;
+      if (Array.isArray(sc.items)) {
+        watches = sc.items.map((w) => ({ ...w, receivedAt }));
+      } else if (sc.watch_id) {
+        const next = { ...sc, receivedAt };
+        const i = watches.findIndex((w) => w.watch_id === sc.watch_id);
+        if (i >= 0) watches[i] = next;
+        else watches.push(next);
+      }
+    }
+    render();
+  } catch (e) {
+    error = String(e?.message ?? e);
+    render();
+  }
+}
+
+const startWatch = () => call("stopwatch_start", {});
+const stopWatch = (id) => call("stopwatch_stop", { watch_id: id });
+const refresh = () => call("stopwatch_list", {});
+
+document.getElementById("add").onclick = startWatch;
+
+// ── 握手 ───────────────────────────────────────────────────────────
+
+// ⚠️ 不传 transport ⇒ 默认走 window.parent（沙箱那层代理）
+await app.connect();
+
+// 连上先拉一次全量 —— 否则界面是空的，看不出「有没有数据」
+await refresh();
+
+// 每 5 秒跟 server 对一次账（防止长时间只靠本地 tick 漂移）
+setInterval(refresh, 5000);
+</script>
+</body>
+</html>

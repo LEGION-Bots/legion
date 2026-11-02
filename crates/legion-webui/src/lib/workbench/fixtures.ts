@@ -92,6 +92,21 @@ export const WORKBENCHES: Workbench[] = [
       tool: "get-time",
     },
   },
+  {
+    id: "wb-stopwatch",
+    name: "秒表",
+    badge: "秒",
+    // ⚠️ 内置：跑在 legion 自己进程里（`transport.kind === "inprocess"`），
+    //    不需要 npx、不需要网络、不起子进程。
+    src: "内置 MCP App · 进程内 server（第一个自研工作台）",
+    mcp: {
+      // ⚠️ 这两处必须跟 `demo-servers.ts` 和 `builtin/stopwatch.rs` **逐字一致**：
+      //    - serverId 对不上 ⇒ 宿主连不到 server
+      //    - tool 对不上   ⇒ 找不到工具，工作台打不开
+      serverId: "stopwatch",
+      tool: "stopwatch_start",
+    },
+  },
 ];
 
 /**

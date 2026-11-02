@@ -27,6 +27,19 @@ import type { McpServerConfig } from "$lib/ipc/contract";
  * 界面会显示"为什么起不来"）。
  */
 const DEMO_SERVERS: McpServerConfig[] = [
+  // ⭐ **内置工作台：秒表** —— 进程内，不需要 npx、不需要网络、不需要子进程。
+  //
+  // 它不是「一个有用的小工具」，是**机制试验台**：一个 server 就覆盖 MCP App
+  // 的全部机制（资源型工具 / 工具面 / UI 面 / 双向同步）。
+  //
+  // 判据：内置跟第三方的差别**只有传输**（`inprocess` vs stdio/http），
+  // 握手和调工具走的是同一条路径。
+  {
+    id: "stopwatch",
+    // i18n-exempt: 这是写进 Rust 配置的 **server 显示名**（用户数据），不是产品文案 —— 将来从配置文件读，语言切换不该改它
+    name: "秒表",
+    transport: { kind: "inprocess", builtin: "stopwatch" },
+  },
   {
     id: "demo",
     name: "Demo（HTTP）",
@@ -78,5 +91,30 @@ export async function registerDemoServers(): Promise<void> {
     if (known.has(cfg.id)) continue; // 已经有了 ⇒ 跳过（幂等）
     // ⚠️ 包一层 `config`（对齐 Rust 形参名，见 contract.ts 的说明）
     await ipc.call("registerMcpServer", { config: cfg });
+  }
+
+  // ⭐⭐ **内置 server 注册完立刻 start**（别的 server 不这么干）。
+  //
+  // 为什么必须抢着起：`AgentSpec.workbenches` 是**建 agent 那一刻**装配的，
+  // 而 `create` 幂等。agent 先建好 ⇒ toolset 里**永远没有**工作台工具，
+  // 而且**不报错**（最难查的一类）。
+  //
+  // ⇒ 顺序是硬要求：`registerDemoServers()` 必须在 `agentPrewarm` 之前，
+  //   而且这里要 await（见 App.svelte 的初始化顺序）。
+  const after = await ipc.call("listMcpServers", {});
+  for (const cfg of DEMO_SERVERS) {
+    // 外部 server（要下 npx / 连网络）不抢着起 —— 失败会拖慢启动；
+    // 而且它们没有「agent 工具集」那个时序要求。
+    if (cfg.transport.kind !== "inprocess") continue;
+
+    const view = after.find((s) => s.id === cfg.id);
+    if (view?.status === "ready") continue; // 已经在跑了（HMR 重入）
+    try {
+      await ipc.call("startMcpServer", { id: cfg.id });
+    } catch (e) {
+      // ⚠️ 内置 server 起不来是**真问题**（不是「没装 npx」那种环境问题），
+      //    所以要让它可见，不能静默吞掉。
+      console.error(`[legion] 内置 server ${cfg.id} 起不来`, e);
+    }
   }
 }

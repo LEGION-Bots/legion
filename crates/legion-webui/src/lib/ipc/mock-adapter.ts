@@ -477,14 +477,38 @@ export const mockHandlers: MockHandlers = {
     if (e) e.status = "stopped";
   },
 
-  callMcpTool: async ({ tool }) => {
+  callMcpTool: async ({ id, tool, args }) => {
     await maybeDelay();
-    // 夹具：固定回一句。真实现会走 IPC → Rust → server。
-    return `【MOCK】${tool} 的结果（假数据，没碰真 server）`;
+
+    // ⭐ 秒表：走真状态机（快通道下也能验「点了按钮界面跟着变」）
+    if (id === "stopwatch" || tool.startsWith("stopwatch_")) {
+      return mockStopwatchCall(tool, args);
+    }
+
+    // ⚠️⚠️ **必须返回真的 `CallToolResult` 形状**，不能返回一个字符串。
+    //
+    // 返回字符串的后果（skill §3 坑③ 实测过）：宿主日志说「已推送 tool-result」，
+    // View 那边 **schema 校验不过 ⇒ 静默丢弃** ⇒ 界面纹丝不动，而日志全绿。
+    // 假绿灯里最难查的一种。
+    return {
+      content: [{ type: "text", text: `【MOCK】${tool} 的结果（假数据，没碰真 server）` }],
+      structuredContent: { mock: true, tool },
+      isError: false,
+    };
   },
 
   readMcpUiResource: async ({ uri }) => {
     await maybeDelay();
+    // ⭐ 秒表：给一个**专用**说明页，不拿通用夹具顶替。
+    //
+    // ⚠️ 为什么不能复用通用夹具：通用页会让人以为「秒表界面就长这样」，
+    // 而真界面在 `crates/legion-core/src/builtin/stopwatch_app.html`（Rust 侧
+    // `include_str!` 进来，前端拿不到）。快通道**验不了它** —— 这是已知边界。
+    //
+    // 判据：**mock 不能假装成真界面**。宁可说「这里看不到」，也别给个像样的假货。
+    if (uri === STOPWATCH_UI_URI) {
+      return { html: MOCK_STOPWATCH_HTML, mime: "text/html;profile=mcp-app" };
+    }
     return { html: MOCK_UI_HTML(uri), mime: "text/html;profile=mcp-app" };
   },
 
@@ -579,22 +603,150 @@ type MockMcpEntry = {
 const mockMcpRegistry = new Map<string, MockMcpEntry>();
 
 /**
- * ⚠️ **工具名必须跟 `workbench/fixtures.ts` 对齐**（那里写的是 `tool: "get-time"`）——
+ * ⚠️ **工具名必须跟 `workbench/fixtures.ts` 对齐**——
  * 两处对不上，前端就会"找不到这个 ui 工具"（跟 `mockAgents` ↔ fixtures 的 id 同一条纪律）。
  */
 const MOCK_UI_TOOL = "get-time";
 const MOCK_UI_URI = "ui://mock/app.html";
 
+/** 秒表的那个 ui 工具名（跟 `fixtures.ts` 的 `tool` 字段 + Rust 的 `tools/list` 对齐） */
+const STOPWATCH_UI_TOOL = "stopwatch_start";
+const STOPWATCH_UI_URI = "ui://stopwatch/app.html";
+
+/**
+ * mock 里的秒表状态 —— **memory-only**，刷新就没了（夹具该有的样子）。
+ *
+ * ⚠️ 为什么要在这里模拟状态机：快通道（`npm run dev`）下没有真 Rust，
+ * 而「界面点了按钮，界面跟着变」这件事**必须在快通道里能验**。
+ * 全靠慢通道人肉验的话，改一行 UI 就要重编译 + 人眼看一遍。
+ *
+ * 形状跟 Rust 侧**逐字对齐**（`builtin/stopwatch.rs` 的 `to_json`）。
+ */
+type MockWatch = {
+  watch_id: string;
+  label: string | null;
+  running: boolean;
+  elapsed_ms: number;
+  /** ⚠️ 只在 mock 里 —— 用来在内存里补时间差（真实现是 `Instant`） */
+  startedAt: number | null;
+};
+const mockWatches = new Map<string, MockWatch>();
+let mockWatchSeq = 0;
+
+function mockWatchJson(w: MockWatch): Record<string, unknown> {
+  const extra =
+    w.running && w.startedAt !== null ? Date.now() - w.startedAt : 0;
+  return {
+    watch_id: w.watch_id,
+    label: w.label,
+    running: w.running,
+    elapsed_ms: Math.round(w.elapsed_ms + extra),
+  };
+}
+
+function mockStopwatchSummary(): string {
+  if (mockWatches.size === 0) return "现在没有秒表。要计时先调 stopwatch_start。";
+  const lines = [...mockWatches.values()].map((w) => {
+    const j = mockWatchJson(w);
+    return `- ${w.label ?? w.watch_id}  ${w.running ? "在跑" : "已停"}  ${(
+      (j.elapsed_ms as number) / 1000
+    ).toFixed(3)}s`;
+  });
+  return `共 ${mockWatches.size} 个秒表：\n${lines.join("\n")}`;
+}
+
+/** mock 的 `stopwatch_*` 工具实现（返回**真的 CallToolResult 形状**） */
+function mockStopwatchCall(
+  tool: string,
+  args: Record<string, unknown>
+): Record<string, unknown> {
+  const id = typeof args.watch_id === "string" ? args.watch_id : "";
+  const missing = () => {
+    throw new Error(
+      `没有 watch_id=${id} 的秒表。\n\n## 怎么办\n调 stopwatch_list() 看现在有哪些。`
+    );
+  };
+
+  let sc: Record<string, unknown>;
+
+  if (tool === "stopwatch_start") {
+    mockWatchSeq += 1;
+    const w: MockWatch = {
+      watch_id: `mock-${String(mockWatchSeq).padStart(4, "0")}`,
+      label: typeof args.label === "string" ? args.label : null,
+      running: true,
+      elapsed_ms: 0,
+      startedAt: Date.now(),
+    };
+    mockWatches.set(w.watch_id, w);
+    sc = mockWatchJson(w);
+  } else if (tool === "stopwatch_read") {
+    const w = mockWatches.get(id) ?? missing();
+    sc = mockWatchJson(w as MockWatch);
+  } else if (tool === "stopwatch_stop") {
+    const w = mockWatches.get(id) ?? missing();
+    const cur = w as MockWatch;
+    if (cur.running && cur.startedAt !== null) {
+      cur.elapsed_ms += Date.now() - cur.startedAt;
+      cur.startedAt = null;
+    }
+    cur.running = false;
+    sc = mockWatchJson(cur);
+  } else if (tool === "stopwatch_list") {
+    sc = { items: [...mockWatches.values()].map(mockWatchJson) };
+  } else {
+    throw new Error(`没有这个工具：${tool}`);
+  }
+
+  sc.status = {
+    total: mockWatches.size,
+    running: [...mockWatches.values()].filter((w) => w.running).length,
+    stopped: [...mockWatches.values()].filter((w) => !w.running).length,
+  };
+
+  return {
+    content: [
+      {
+        type: "text",
+        text:
+          tool === "stopwatch_list"
+            ? mockStopwatchSummary()
+            : `秒表 ${String(sc.watch_id)}  ${(Number(sc.elapsed_ms) / 1000).toFixed(3)}s`,
+      },
+    ],
+    structuredContent: sc,
+    isError: false,
+  };
+}
+
+/** 每个 server 的 ui 工具清单（⚠️ 跟真 server 的 `tools/list` 对齐） */
+function mockToolsOf(e: MockMcpEntry): McpServerView["tools"] {
+  if (e.config.id === "stopwatch") {
+    const mk = (name: string, description: string) => ({
+      name,
+      description,
+      uiResource: STOPWATCH_UI_URI,
+    });
+    return [
+      mk(STOPWATCH_UI_TOOL, "开一个秒表"),
+      mk("stopwatch_read", "读秒表"),
+      mk("stopwatch_stop", "停表"),
+      mk("stopwatch_list", "列出所有秒表"),
+    ];
+  }
+  return [{ name: MOCK_UI_TOOL, description: "打开工作台（夹具）", uiResource: MOCK_UI_URI }];
+}
+
 function mockMcpView(e: MockMcpEntry): McpServerView {
   const ready = e.status === "ready";
+  const isStopwatch = e.config.id === "stopwatch";
+  const uri = isStopwatch ? STOPWATCH_UI_URI : MOCK_UI_URI;
   return {
     id: e.config.id,
     name: e.config.name,
     status: e.status,
-    tools: ready
-      ? [{ name: MOCK_UI_TOOL, description: "打开工作台（夹具）", uiResource: MOCK_UI_URI }]
-      : [],
-    uiResources: ready ? [{ uri: MOCK_UI_URI, mime: "text/html;profile=mcp-app" }] : [],
+    tools: ready ? mockToolsOf(e) : [],
+    uiResources: ready ? [{ uri, mime: "text/html;profile=mcp-app" }] : [],
   };
 }
 
@@ -623,6 +775,40 @@ const MOCK_UI_HTML = (uri: string) => `<!doctype html>
     <button onclick="parent.postMessage({jsonrpc:'2.0',id:2,method:'ui/message',params:{role:'user',content:[{type:'text',text:'这是从 mock 工作台说的一句话'}]}},'*')">说一句话</button>
   </div>
   <div class="note">⚠️ 这是<b>夹具</b>，不是真 MCP App —— 真链路要走慢通道（真 Tauri + 真 server）。</div>
+</body></html>`;
+
+/**
+ * 秒表在 **mock 模式**下显示的页面。
+ *
+ * ⚠️⚠️ **这不是秒表的界面。** 真界面在
+ * `crates/legion-core/src/builtin/stopwatch_app.html`（10KB，接 AppBridge），
+ * 由 Rust `include_str!` 内嵌 —— 前端拿不到，快通道**看不到它**。
+ *
+ * 那为什么还要这一页：告诉点进来的人「你现在看到的是假的，真的在哪」。
+ * 比让他对着通用夹具猜「怎么没有秒表界面」好。
+ */
+const MOCK_STOPWATCH_HTML = `<!doctype html>
+<html><head><meta charset="utf-8"><title>秒表（mock）</title>
+<style>
+  body{margin:0;font:14px/1.7 -apple-system,"PingFang SC",sans-serif;color:#dcdce3;background:#101015;padding:20px}
+  h1{font-size:15px;margin:0 0 10px}
+  code{color:#8fc6e0;font-size:12px}
+  ul{padding-left:18px;margin:10px 0}
+  li{margin:4px 0}
+  .warn{color:#e8c07d;font-size:12px;margin-top:14px;line-height:1.8}
+</style></head>
+<body>
+  <h1>秒表 · mock 模式</h1>
+  <div>你现在看到的是<b>说明页</b>，不是秒表界面。</div>
+  <ul>
+    <li>真界面：<code>crates/legion-core/src/builtin/stopwatch_app.html</code></li>
+    <li>由 Rust <code>include_str!</code> 内嵌，经 <code>resources/read</code> 下发</li>
+    <li>要连真 server 才看得到 ⇒ <code>npm run tauri dev</code></li>
+  </ul>
+  <div class="warn">
+    ⚠️ 快通道验不了真界面（前端拿不到那份 HTML）。<br>
+    这里能验的是：侧栏出现 → 点开能挂载 → 工具清单正确。
+  </div>
 </body></html>`;
 
 /**

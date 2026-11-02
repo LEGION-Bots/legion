@@ -317,6 +317,38 @@
         return;
       }
 
+      // ⭐⭐ **注册 MCP server —— 必须在预创建 agent 之前**（2026-11-02）
+      //
+      // ## 为什么顺序这么死
+      //
+      // `AgentSpec.workbenches` 是**建 agent 那一刻**装配的，而 `create` 幂等
+      // （建过就复用）。agent 先建好 ⇒ toolset 里**永远没有**工作台工具，
+      // 而且**不报错** —— agent 只是「看不见那些工具」，最难查的一类。
+      //
+      // ## 为什么能挪到这么前
+      //
+      // 这段现在是**纯内存操作**：`register` 只往 HashMap 塞配置，不连网；
+      // 内置 server（秒表）走进程内，毫秒级。外部 server（HTTP / npx）
+      // **不在这里 start**（见 `demo-servers.ts`）—— 它们慢，且没有这个时序要求。
+      //
+      // ## 为什么又不能更前
+      //
+      // 必须在 `chat.setAgent()` **之后** —— 那是关键状态，不能被任何附加初始化挡住
+      // （同一天早些踩过：`registerDemoServers` 挡了 agentId，首屏没有对话对象）。
+      //
+      // ⇒ 正确位置是这两个约束的交集：**setAgent 之后，prewarm 之前**。
+      try {
+        await registerDemoServers();
+      } catch (e) {
+        // ⚠️ 失败不致命 —— 一个「附加功能」不该让「主功能」起不来
+        //    （2026-10-24 踩过：这里失败把 chat.connect 全干掉了）。
+        //    但错误必须留在日志里，不是静默吞掉。
+        console.warn(
+          "[legion] MCP server 注册失败（不影响聊天；见 issue #24）：",
+          e,
+        );
+      }
+
       // ⭐⭐ **预创建全部 agent**（2026-10-29 煊定，issue #131）
       //
       // ## 治什么
@@ -366,22 +398,9 @@
       // 埋点与 dev 句柄已在 ① 块里启动（issue #69）——
       // 它们不依赖 agent，所以不在这里，也就不会被上面的 `return` 拦住。
 
-      // ⚠️ **可选初始化**（骨架期临时物，见 demo-servers.ts）—— 失败不致命。
-      //
-      // 为什么要 catch：2026-10-24 实测，这条失败（`register_mcp_server` 契约错位，
-      // 见 issue #24）把后面 **chat.connect / loadMessages 全干掉了**
-      // ⇒ 聊天整个不可用，而用户只看到 console 里一行红字。
-      //
-      // 判据：**一个「附加功能」的失败，不该让「主功能」起不来。**
-      // ⚠️ 但错误**必须留在日志里**（不是静默吞掉）—— MCP 面板会显示它的真实状态。
-      try {
-        await registerDemoServers();
-      } catch (e) {
-        console.warn(
-          "[legion] demo MCP server 注册失败（不影响聊天；见 issue #24）：",
-          e,
-        );
-      }
+      // ⚠️ MCP server 的注册**已经挪到上面**（prewarm 之前）——
+      //    见那里「为什么顺序这么死」。这里不能再注册一遍：
+      //    虽然 `registerDemoServers` 是幂等的，但**两处调用点早晚会漂移**。
 
       await chat.connect();
       // ⚠️ 重新读一次 view（上面那些 await 可能已经改过 activeAgentId）
