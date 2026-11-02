@@ -15,7 +15,7 @@ use legion_core::db::Db;
 use legion_core::domain::chat::ToolCallQuery;
 
 use legion_ides::tool_audit::ToolAuditSink;
-use legion_ides::{assemble_agent, memory_db_path, open_memory, ChatLogTarget};
+use legion_ides::{assemble_agent_with_refresh, memory_db_path, open_memory, ChatLogTarget};
 
 /// 造一个「包了审计 + 下游什么都不做」的 sink。
 ///
@@ -88,7 +88,7 @@ async fn a_real_tool_call_lands_in_audit_table() {
     let memory = open_memory(memory_db_path(dir.path()), llm.clone()).unwrap();
     let db = chat_db();
 
-    let assembled = assemble_agent(
+    let assembled = assemble_agent_with_refresh(
         llm,
         "你是一个简洁的助手。",
         memory,
@@ -103,6 +103,7 @@ async fn a_real_tool_call_lands_in_audit_table() {
         None,
         // 测试路径：没有工作台
         None,
+        None, // 不装 turn 开始刷新的 hook（测试路径）
     );
 
     let rt = legion_ides::spawn_runtime(&assembled);
@@ -216,7 +217,7 @@ async fn ok_is_technical_success_not_business_success() {
     let memory = open_memory(memory_db_path(dir.path()), llm.clone()).unwrap();
     let db = chat_db();
 
-    let assembled = assemble_agent(
+    let assembled = assemble_agent_with_refresh(
         llm,
         "测试",
         memory,
@@ -231,6 +232,7 @@ async fn ok_is_technical_success_not_business_success() {
         None,
         // 测试路径：没有工作台
         None,
+        None, // 不装 turn 开始刷新的 hook（测试路径）
     );
 
     let rt = legion_ides::spawn_runtime(&assembled);
@@ -293,7 +295,7 @@ async fn without_target_audit_table_stays_empty() {
     let memory = open_memory(memory_db_path(dir.path()), llm.clone()).unwrap();
     let db = chat_db();
 
-    let assembled = assemble_agent(
+    let assembled = assemble_agent_with_refresh(
         llm,
         "测试",
         memory,
@@ -304,6 +306,7 @@ async fn without_target_audit_table_stays_empty() {
         None,
         // 测试路径：没有工作台
         None,
+        None, // 不装 turn 开始刷新的 hook（测试路径）
     );
 
     let rt = legion_ides::spawn_runtime(&assembled);

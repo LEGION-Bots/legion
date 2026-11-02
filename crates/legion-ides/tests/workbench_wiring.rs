@@ -27,7 +27,7 @@ use legion_core::WorkbenchCaller;
 use legion_ides::scope::LegionScope;
 use legion_ides::tools::{legion_toolset, legion_toolset_with_workbenches};
 use legion_ides::workbench_tool::{WorkbenchBinding, WorkbenchTool};
-use legion_ides::{assemble_agent, open_memory_in_ram};
+use legion_ides::{assemble_agent_with_refresh, open_memory_in_ram};
 
 fn tmp_ws() -> std::path::PathBuf {
     let d = std::env::temp_dir().join("legion-test-workbench-wiring");
@@ -114,11 +114,11 @@ fn 挂了工作台_工具集里就有它的工具() {
     let names = tool_names(&set);
 
     assert!(
-        names.iter().any(|n| n == "stopwatch__start"),
+        names.iter().any(|n| n == "mcp_stopwatch__start"),
         "工作台工具没进工具集：{names:?}"
     );
     assert!(
-        names.iter().any(|n| n == "stopwatch__stop"),
+        names.iter().any(|n| n == "mcp_stopwatch__stop"),
         "工作台工具没进工具集：{names:?}"
     );
 
@@ -178,7 +178,7 @@ async fn 两条装配路径都接上了工作台() {
     let caller = FakeCaller::new();
 
     // ① 非流式
-    let plain = assemble_agent(
+    let plain = assemble_agent_with_refresh(
         fake_llm(),
         "测试用 system prompt",
         open_memory_in_ram(fake_llm()),
@@ -187,6 +187,7 @@ async fn 两条装配路径都接上了工作台() {
         None,
         None,
         Some(binding(vec![stopwatch_mount()], Arc::clone(&caller))),
+        None, // 不装 turn 开始刷新的 hook（测试路径）
     );
     let plain_names: Vec<String> = plain
         .agent
@@ -195,7 +196,7 @@ async fn 两条装配路径都接上了工作台() {
         .map(|s| s.name.clone())
         .collect();
     assert!(
-        plain_names.iter().any(|n| n == "stopwatch__start"),
+        plain_names.iter().any(|n| n == "mcp_stopwatch__start"),
         "`assemble_agent` 路径没接上工作台：{plain_names:?}"
     );
 
@@ -204,7 +205,7 @@ async fn 两条装配路径都接上了工作台() {
     impl ides_core::agent::ScopedDeltaSink for NoopDelta {
         fn on_content(&self, _t: u64, _i: usize, _x: &str) {}
     }
-    let streaming = legion_ides::assemble_streaming(
+    let streaming = legion_ides::assemble_streaming_with_refresh(
         fake_llm(),
         "测试用 system prompt",
         open_memory_in_ram(fake_llm()),
@@ -214,6 +215,7 @@ async fn 两条装配路径都接上了工作台() {
         None,
         None,
         Some(binding(vec![stopwatch_mount()], caller)),
+        None, // 不装 turn 开始刷新的 hook（这个测试只验装配链）
     );
     let stream_names: Vec<String> = streaming
         .agent
@@ -222,7 +224,7 @@ async fn 两条装配路径都接上了工作台() {
         .map(|s| s.name.clone())
         .collect();
     assert!(
-        stream_names.iter().any(|n| n == "stopwatch__start"),
+        stream_names.iter().any(|n| n == "mcp_stopwatch__start"),
         "`assemble_streaming` 路径没接上工作台：{stream_names:?}"
     );
 }
@@ -242,7 +244,7 @@ async fn agent_调工作台工具_真的打到_caller() {
 
     let start = tools
         .iter()
-        .find(|t| t.spec().name == "stopwatch__start")
+        .find(|t| t.spec().name == "mcp_stopwatch__start")
         .expect("没找到 start 工具");
 
     let out = start.call(r#"{"action":"go"}"#).await.expect("调用失败");
@@ -268,7 +270,7 @@ async fn 两个工具不会串线() {
 
     let stop = tools
         .iter()
-        .find(|t| t.spec().name == "stopwatch__stop")
+        .find(|t| t.spec().name == "mcp_stopwatch__stop")
         .expect("没找到 stop 工具");
     stop.call("{}").await.expect("调用失败");
 

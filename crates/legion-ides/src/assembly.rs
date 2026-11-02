@@ -20,6 +20,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use ides_core::gnm::RedbStore;
+use ides_core::tool::ToolSet;
 use ides_core::{Agent, AgentRuntime, GnmMemory, LlmClient};
 
 use crate::chat_adapter::ChatAdapter;
@@ -71,11 +72,34 @@ pub fn memory_db_path(profile_dir: impl AsRef<Path>) -> std::path::PathBuf {
 /// 装配出来的三件套。
 ///
 /// ⚠️ `memory` 必须同时给 `agent` 和 `runtime` —— 三处引用**同一份**记忆。
+/// 「怎么造 turn 开始的刷新 hook」—— 原料，不是成品。
+///
+/// ⚠️ 为什么不直接传 `Arc<dyn Hook>`：hook 必须持有**这个函数内部造的**
+/// 那个 `toolset` 的 clone。调用方拿不到那个实例 ⇒ 只能传原料，在这儿造。
+///
+/// 判据：**hook 和 toolset 必须是同一个实例**，否则它改的是另一张表。
+pub struct RefreshSpec {
+    pub agent_id: String,
+    pub registry: Arc<std::sync::Mutex<crate::mcp_registry::McpRegistry>>,
+    pub source: Arc<dyn crate::workbench_refresh::MountSource>,
+}
+
 pub struct Assembled {
     /// 已装好记忆 hook 的 agent
     pub agent: Arc<Agent>,
     /// 记忆本体（`AgentRuntime` 要它做后台维护）
     pub memory: Arc<GnmMemory>,
+    /// ⭐ **toolset 句柄** —— 跟 agent 内部用的是**同一张表**（`Arc<RwLock<..>>`）。
+    ///
+    /// ## 为什么要带出来
+    ///
+    /// 之前造完直接 `with_tools(...)` 送进去，**外面拿不到引用** ⇒
+    /// agent 建好之后，工具集**再也改不了**（只能重建 agent）。
+    ///
+    /// 而 MCP 热拔插必须在运行时改它（见 `workbench_refresh`）。
+    ///
+    /// ⇒ `ToolSet` 是 `Clone` 且内部共享，留下这一份就等于拿到了改造权。
+    pub toolset: ToolSet,
 }
 
 /// 打开（或新建）一个 agent 的记忆库。
@@ -197,7 +221,41 @@ pub fn open_memory_in_ram(llm: Arc<dyn LlmClient>) -> Arc<GnmMemory> {
 //
 //    TODO(#145 后续)：参数打包（两个函数一起收）。
 #[allow(clippy::too_many_arguments)]
+/// 老接口（8 参数）—— **不装 MCP 刷新 hook**。
+///
+/// ⚠️ 为什么留这个而不是全仓改成 9 参数：
+///
+/// ① 测试根本不关心刷新 hook（它们不接 MCP），多传一个 `None` 是噪音
+/// ② 「加参数就崩一片调用点」本身是信号 —— 这个函数已经参数太多了
+///    （注释里本来就有 TODO：收成 `AssembleOpts` 结构体）
+///
+/// ⇒ 生产路径用 [`assemble_streaming_with_refresh`]，其余用这个。
 pub fn assemble_streaming(
+    llm: Arc<dyn LlmClient>,
+    system_prompt: impl Into<String>,
+    memory: Arc<GnmMemory>,
+    delta: Arc<dyn ides_core::agent::ScopedDeltaSink>,
+    events: Arc<dyn ides_core::event::EventSink>,
+    workspace: std::path::PathBuf,
+    chat_log: Option<ChatLogTarget>,
+    sensing: Option<SensingTarget>,
+) -> Assembled {
+    assemble_streaming_with_refresh(
+        llm,
+        system_prompt,
+        memory,
+        delta,
+        events,
+        workspace,
+        chat_log,
+        sensing,
+        None, // workbenches
+        None, // workbench_refresh
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn assemble_streaming_with_refresh(
     llm: Arc<dyn LlmClient>,
     system_prompt: impl Into<String>,
     memory: Arc<GnmMemory>,
@@ -219,7 +277,25 @@ pub fn assemble_streaming(
     //    分开传就能表达「有 mounts 没 caller」这种调不通的半截状态。
     //    见 `WorkbenchBinding` 的注释。
     workbenches: Option<crate::workbench_tool::WorkbenchBinding>,
+    // ⭐ turn 开始刷新 MCP toolset 的原料（`None` = 不刷新）
+    workbench_refresh: Option<RefreshSpec>,
 ) -> Assembled {
+    // ⭐ **先造 toolset 并留一份句柄**（2026-11-02）。
+    //
+    // ⚠️ 之前是「造完直接送进 agent，外面不留引用」⇒ 建好之后再也改不了。
+    //    而 MCP 热拔插必须在 turn 开始时 add/remove（见 `workbench_refresh`）。
+    //
+    // `ToolSet` 内部是 `Arc<RwLock<HashMap>>` 且 `Clone` 共享
+    // ⇒ 传 clone 进去、自己留另一份，两边指向同一张表。
+    let toolset = crate::tools::legion_toolset_with_workbenches(
+        crate::scope::LegionScope::bare(workspace.clone()).audit(
+            chat_log
+                .as_ref()
+                .map(|t| crate::scope::AuditTarget::new(t.db.clone(), t.agent_id.clone())),
+        ),
+        workbenches,
+    );
+
     let agent = install_chat_log(
         Agent::new(llm, system_prompt)
             .with_memory(memory.clone())
@@ -228,29 +304,24 @@ pub fn assemble_streaming(
             //   新接口直接给 `(turn_id, iter, text)`，不用猜。
             .with_scoped_delta_sink(delta)
             .with_event_sink(events)
-            // ⭐ 平台工具集（2026-10-26）：让 agent 真能调工具。
-            //    ⚠️ 之前 `with_tools` 全仓 0 命中 ⇒ `ToolCall`/`ToolResult` 事件
-            //    从来不发 ⇒ 时间线的工具块、多 iter 的圆点**一直没在真数据上验过**。
-            // ⭐ scope 一个结构体装下「这个 agent 的域信息」：
-            //    家（read/write/bash）+ 审计库（写进去的那份，读也读它）。
-            //    ⚠️ 审计的 db/agent_id 必须和 `ChatLogTarget` **同一个** ——
-            //       否则写进去的读不出来。
-            .with_tools(crate::tools::legion_toolset_with_workbenches(
-                crate::scope::LegionScope::bare(workspace.clone()).audit(
-                    chat_log
-                        .as_ref()
-                        .map(|t| crate::scope::AuditTarget::new(t.db.clone(), t.agent_id.clone())),
-                ),
-                workbenches,
-            )),
+            // ⭐ 平台工具集（见函数开头造的 `toolset`）
+            .with_tools(toolset.clone()),
         chat_log,
     );
     // ⚠️ 感知 hook **也必须两条路径都装**（跟 tools / chat_log 同一个教训：
     //    「用哪条路径建 agent 悄悄决定它有什么能力」）。
     let agent = install_sensing(agent, sensing);
+
+    // ⭐ 装 turn 开始刷新的 hook（必须在 `Arc::new` 之前 —— 之后装不上了）
+    //
+    // ⚠️ 它持有 `toolset` 的 clone（同一张表），在 `Stage::TurnStart` 按注册表重装。
+    //    为什么必须是 turn 边界、为什么不能实时改：见 `workbench_refresh` 文件头。
+    let agent = install_workbench_refresh(agent, workbench_refresh, &toolset);
+
     Assembled {
         agent: Arc::new(agent),
         memory,
+        toolset,
     }
 }
 
@@ -386,8 +457,33 @@ fn install_sensing(agent: Agent, sensing: Option<SensingTarget>) -> Agent {
 //    判据同 `assemble_streaming`：一个 PR 一件事。
 //
 //    TODO(#145 后续)：两个函数一起收。
+/// 老接口 —— **不装 MCP 刷新 hook**（理由同 [`assemble_streaming`]）。
 #[allow(clippy::too_many_arguments)]
 pub fn assemble_agent(
+    llm: Arc<dyn LlmClient>,
+    system_prompt: impl Into<String>,
+    memory: Arc<GnmMemory>,
+    events: Arc<dyn ides_core::event::EventSink>,
+    workspace: std::path::PathBuf,
+    chat_log: Option<ChatLogTarget>,
+    sensing: Option<SensingTarget>,
+    workbenches: Option<crate::workbench_tool::WorkbenchBinding>,
+) -> Assembled {
+    assemble_agent_with_refresh(
+        llm,
+        system_prompt,
+        memory,
+        events,
+        workspace,
+        chat_log,
+        sensing,
+        workbenches,
+        None, // workbench_refresh
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn assemble_agent_with_refresh(
     llm: Arc<dyn LlmClient>,
     system_prompt: impl Into<String>,
     memory: Arc<GnmMemory>,
@@ -412,7 +508,25 @@ pub fn assemble_agent(
     //    是这个文件反复踩的同一个坑（tools / chat_log / events 都是）。
     //    `tests/assembly.rs` 的哨兵测试守这一类。
     workbenches: Option<crate::workbench_tool::WorkbenchBinding>,
+    // ⭐ turn 开始刷新 MCP toolset 的原料（`None` = 不刷新）
+    workbench_refresh: Option<RefreshSpec>,
 ) -> Assembled {
+    // ⭐ **先造 toolset 并留一份句柄**（2026-11-02）。
+    //
+    // ⚠️ 之前是「造完直接送进 agent，外面不留引用」⇒ 建好之后再也改不了。
+    //    而 MCP 热拔插必须在 turn 开始时 add/remove（见 `workbench_refresh`）。
+    //
+    // `ToolSet` 内部是 `Arc<RwLock<HashMap>>` 且 `Clone` 共享
+    // ⇒ 传 clone 进去、自己留另一份，两边指向同一张表。
+    let toolset = crate::tools::legion_toolset_with_workbenches(
+        crate::scope::LegionScope::bare(workspace.clone()).audit(
+            chat_log
+                .as_ref()
+                .map(|t| crate::scope::AuditTarget::new(t.db.clone(), t.agent_id.clone())),
+        ),
+        workbenches,
+    );
+
     let agent = install_chat_log(
         Agent::new(llm, system_prompt)
             .with_memory(memory.clone())
@@ -424,21 +538,22 @@ pub fn assemble_agent(
             //    家（read/write/bash）+ 审计库（写进去的那份，读也读它）。
             //    ⚠️ 审计的 db/agent_id 必须和 `ChatLogTarget` **同一个** ——
             //       否则写进去的读不出来。
-            .with_tools(crate::tools::legion_toolset_with_workbenches(
-                crate::scope::LegionScope::bare(workspace.clone()).audit(
-                    chat_log
-                        .as_ref()
-                        .map(|t| crate::scope::AuditTarget::new(t.db.clone(), t.agent_id.clone())),
-                ),
-                workbenches,
-            )),
+            .with_tools(toolset.clone()),
         chat_log,
     );
     // ⚠️ 感知 hook 两条路径都装（同 tools / chat_log）。
     let agent = install_sensing(agent, sensing);
+
+    // ⭐ 装 turn 开始刷新的 hook（必须在 `Arc::new` 之前 —— 之后装不上了）
+    //
+    // ⚠️ 它持有 `toolset` 的 clone（同一张表），在 `Stage::TurnStart` 按注册表重装。
+    //    为什么必须是 turn 边界、为什么不能实时改：见 `workbench_refresh` 文件头。
+    let agent = install_workbench_refresh(agent, workbench_refresh, &toolset);
+
     Assembled {
         agent: Arc::new(agent),
         memory,
+        toolset,
     }
 }
 
@@ -452,4 +567,32 @@ pub fn assemble_agent(
 /// ⚠️ `shutdown()` 会**等维护循环收尾** —— 跑到一半被杀 = 数据半截。
 pub fn spawn_runtime(assembled: &Assembled) -> AgentRuntime {
     AgentRuntime::spawn_with_maintenance(assembled.agent.clone(), assembled.memory.clone())
+}
+
+/// 装上「turn 开始时刷新 MCP toolset」的 hook。
+///
+/// ⚠️ **必须在 `Arc::new(agent)` 之前调** —— builder 是消费 `self` 的，
+/// 一旦包成 Arc 就再也装不上了（跟 `install_sensing` 同一个坑）。
+fn install_workbench_refresh(agent: Agent, spec: Option<RefreshSpec>, toolset: &ToolSet) -> Agent {
+    let Some(spec) = spec else { return agent };
+
+    let hook: std::sync::Arc<dyn ides_core::hook::Hook> =
+        std::sync::Arc::new(crate::workbench_refresh::WorkbenchRefreshHook::new(
+            spec.agent_id,
+            toolset.clone(),
+            spec.registry,
+            spec.source,
+        ));
+
+    // ⚠️ `Hooks::add` 返回**被顶掉的旧 hook**（`None` 才表示装成功，反直觉）。
+    //    真顶掉了说明名字撞了 —— 那是 bug（会静默丢功能），同 `install_sensing`。
+    let name = hook.name().to_string();
+    if let Some(old) = agent.hooks().add(hook) {
+        panic!(
+            "装工作台刷新 hook 时顶掉了同名的旧 hook（名字 = {name:?}，旧的是 {:?}）—— \\
+             两个 hook 名字撞了，会静默丢功能。",
+            old.name()
+        );
+    }
+    agent
 }

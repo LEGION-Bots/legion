@@ -895,6 +895,11 @@ fn main() {
             stop_mcp_server,
             call_mcp_tool,
             read_mcp_ui_resource,
+            // ⭐ 工作台注册（2026-11-02）—— 开/关 tab 只记「拥有什么」，
+            //    真正装工具在 turn 开始时（见 legion-ides 的 workbench_refresh）
+            agent_cmds::attach_workbench,
+            agent_cmds::detach_workbench,
+            agent_cmds::registered_servers,
             // ⭐ Todo（平台模块第一个真实现）
             todo_cmds::list_todo_tree,
             // ⭐ 读条目只有一个入口：智能视图 / 列表视图都是它（query 参数不同而已）

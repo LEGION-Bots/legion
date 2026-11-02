@@ -66,6 +66,39 @@ pub struct WorkbenchTool {
 /// 双下划线能一眼切开归属段。
 pub const NAME_SEP: &str = "__";
 
+/// ⭐ **MCP 工具的名字前缀** —— `mcp_<server>__<tool>`。
+///
+/// # 为什么需要这个前缀（2026-11-02）
+///
+/// turn 开始时要把**上次装的 MCP 工具**从 `ToolSet` 里清掉再重装
+/// （见 `workbench_refresh`）。而 `ToolSet` 是**一张扁平表**，
+/// 平台工具和 MCP 工具混在一起：
+///
+/// ```text
+/// ToolSet {
+///   "legion_theme"          ← 平台工具（常驻，不该动）
+///   "read" / "write"        ← 平台工具
+///   "mcp_stopwatch__start"  ← MCP 工具（要重装）
+/// }
+/// ```
+///
+/// ⇒ 需要一眼分清「哪些是 MCP 的」。
+///
+/// # 为什么不用「记录上次装了哪些名字」
+///
+/// 那个方案也对，但**多一份要对齐的状态**（记录 vs 实际表里有什么，
+/// 一旦不同步就是「清了不该清的 / 没清干净」）。
+/// 前缀是**从名字本身推出来的**，不存在第二份真相。
+///
+/// # ⚠️ 为什么不沿用 ides 的 `mcp_<server>_<tool>`
+///
+/// ides 用单下划线，但我们的 `NAME_SEP` 是 `__`（见上），
+/// 而且**平台工具叫 `legion_audit_detail`** —— 用单下划线会分不清
+/// `mcp_a_b_c` 里哪段是 server 哪段是 tool。
+///
+/// ⇒ 取两者并集：**`mcp_` 前缀（一眼认出）+ `__` 分隔（能切开归属）**。
+pub const MCP_PREFIX: &str = "mcp_";
+
 /// 「这个 agent 挂了哪些工作台」+「怎么调到它们」。
 ///
 /// # ⚠️ 为什么把两样东西捆成一个结构
@@ -133,9 +166,14 @@ impl WorkbenchTool {
     }
 }
 
-/// `stopwatch` + `start` ⇒ `stopwatch__start`
+/// `stopwatch` + `start` ⇒ `mcp_stopwatch__start`
 fn qualified_name(server_id: &str, tool: &str) -> String {
-    format!("{server_id}{NAME_SEP}{tool}")
+    format!("{MCP_PREFIX}{server_id}{NAME_SEP}{tool}")
+}
+
+/// 这个工具名是 MCP 来的吗（turn 开始刷新时靠它挑出要重装的）。
+pub fn is_mcp_tool(name: &str) -> bool {
+    name.starts_with(MCP_PREFIX)
 }
 
 #[async_trait]
@@ -173,6 +211,37 @@ impl Tool for WorkbenchTool {
                 self.tool_name
             )),
         }
+    }
+}
+
+/// 一个只为测试存在的「空工具」—— 名字/描述随便，`call` 直接返回 ok。
+///
+/// ⚠️ 用途：`workbench_refresh` 的测试要往 `ToolSet` 里塞东西，
+/// 但**不该依赖真 MCP 连接**（单测不该起进程 / 连网）。
+///
+/// 放在 `pub` 而不是 `#[cfg(test)]`：跨模块测试要用（`workbench_refresh::tests`）。
+pub struct FakeTool {
+    name: String,
+}
+
+impl FakeTool {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self { name: name.into() }
+    }
+}
+
+#[async_trait]
+impl Tool for FakeTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: self.name.clone(),
+            description: "测试用空工具".to_string(),
+            parameters: r#"{"type":"object","properties":{}}"#.to_string(),
+        }
+    }
+
+    async fn call(&self, _arguments: &str) -> anyhow::Result<String> {
+        Ok("ok".to_string())
     }
 }
 
@@ -236,7 +305,7 @@ mod tests {
         let caller: Arc<dyn WorkbenchCaller> = Arc::new(FakeCaller::new());
         let tools = WorkbenchTool::from_mount(&mount("stopwatch", &["start"]), caller);
         assert_eq!(tools.len(), 1);
-        assert_eq!(tools[0].spec().name, "stopwatch__start");
+        assert_eq!(tools[0].spec().name, "mcp_stopwatch__start");
         // ⚠️ 归属信息在名字里，但也必须记住原始名（调 MCP 时用原始的）
         assert_eq!(tools[0].tool_name, "start");
     }
@@ -247,8 +316,8 @@ mod tests {
         let a = WorkbenchTool::from_mount(&mount("alpha", &["search"]), Arc::clone(&caller));
         let b = WorkbenchTool::from_mount(&mount("beta", &["search"]), caller);
         assert_ne!(a[0].spec().name, b[0].spec().name);
-        assert_eq!(a[0].spec().name, "alpha__search");
-        assert_eq!(b[0].spec().name, "beta__search");
+        assert_eq!(a[0].spec().name, "mcp_alpha__search");
+        assert_eq!(b[0].spec().name, "mcp_beta__search");
     }
 
     /// ⭐ `visibility: ["app"]` 的工具**必须不出现在 agent 的工具面里**。
@@ -280,7 +349,11 @@ mod tests {
             3,
             "应当只剩 3 个（for_model / undeclared / explicit_model），实际：{names:?}"
         );
-        for want in ["wb__for_model", "wb__undeclared", "wb__explicit_model"] {
+        for want in [
+            "mcp_wb__for_model",
+            "mcp_wb__undeclared",
+            "mcp_wb__explicit_model",
+        ] {
             assert!(names.iter().any(|n| n == want), "少了 {want}：{names:?}");
         }
     }

@@ -1293,6 +1293,37 @@ export interface Commands {
     result: { html: string; mime: string };
   };
 
+  /**
+   * ⭐ **把这个 MCP server 注册给这个 agent**（打开工作台 tab 时调）。
+   *
+   * ⚠️ **注册 ≠ 生效**：只记「这个 agent 拥有它」，
+   * 真正装工具发生在**下一个 turn 开始**。
+   *
+   * 为什么不在打开时就装：`tools` 数组在 hashed request prefix 最前面，
+   * turn 中间改它 ⇒ **整个 prompt cache 全废**。
+   */
+  attachWorkbench: {
+    args: { agentId: string; serverId: string };
+    result: void;
+  };
+
+  /**
+   * ⭐ **注销**（关掉工作台 tab 时调）。
+   *
+   * 返回「本来有没有」—— 靠它区分「真关掉了」和「本来就没开」。
+   * 不返回的话，关一个没开的 tab 也显示成功，出问题查不出来。
+   */
+  detachWorkbench: {
+    args: { agentId: string; serverId: string };
+    result: boolean;
+  };
+
+  /** 这个 agent 现在注册了哪些 MCP server（诊断用） */
+  registeredServers: {
+    args: { agentId: string };
+    result: string[];
+  };
+
   // ============ ⭐ Todo（「我的待办」—— 平台模块第一个真实现）============
   //
   // ## 形状跟 core 一一对应

@@ -497,6 +497,29 @@ export const mockHandlers: MockHandlers = {
     };
   },
 
+  // ⭐ 工作台注册（2026-11-02）—— mock 里也维护一份「谁拥有什么」
+  //
+  // ⚠️ 为什么要模拟：这个状态决定「agent 该看见哪些工具」。
+  //    mock 里不模拟的话，快通道验不了「打开 tab 才注册」这条设计。
+  attachWorkbench: async ({ agentId, serverId }) => {
+    await maybeDelay();
+    const set = mockRegistrations.get(agentId) ?? new Set<string>();
+    set.add(serverId);
+    mockRegistrations.set(agentId, set);
+  },
+
+  detachWorkbench: async ({ agentId, serverId }) => {
+    await maybeDelay();
+    const set = mockRegistrations.get(agentId);
+    // ⚠️ 返回**本来有没有** —— 界面靠它区分「真关掉了」和「本来没开」
+    return set ? set.delete(serverId) : false;
+  },
+
+  registeredServers: async ({ agentId }) => {
+    await maybeDelay();
+    return [...(mockRegistrations.get(agentId) ?? [])];
+  },
+
   readMcpUiResource: async ({ uri }) => {
     await maybeDelay();
     // ⭐ 秒表：给一个**专用**说明页，不拿通用夹具顶替。
@@ -601,6 +624,14 @@ type MockMcpEntry = {
 
 /** mock 的注册表（**只活在内存里**，刷新页面就没了 —— 夹具该有的样子）。 */
 const mockMcpRegistry = new Map<string, MockMcpEntry>();
+
+/**
+ * 「哪个 agent 拥有哪些 MCP server」—— mock 版注册表。
+ *
+ * ⚠️ 跟真实现对齐的**关键语义**：注册 ≠ 生效。
+ * 这里只记「拥有」，不代表工具已经能调（真实现是 turn 边界才装）。
+ */
+const mockRegistrations = new Map<string, Set<string>>();
 
 /**
  * ⚠️ **工具名必须跟 `workbench/fixtures.ts` 对齐**——

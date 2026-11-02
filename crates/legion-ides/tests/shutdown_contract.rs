@@ -146,7 +146,7 @@ fn abort_mid_stream_keeps_half_text() {
     });
 
     let memory = legion_ides::open_memory_in_ram(Arc::new(ides_core::FakeLlm::new(vec![])));
-    let assembled = legion_ides::assemble_agent(
+    let assembled = legion_ides::assemble_agent_with_refresh(
         llm,
         "测试",
         memory,
@@ -157,6 +157,7 @@ fn abort_mid_stream_keeps_half_text() {
         None,
         // 测试路径：没有工作台
         None,
+        None, // 不装 turn 开始刷新的 hook（测试路径）
     );
     let abort = assembled.agent.abort_handle();
 

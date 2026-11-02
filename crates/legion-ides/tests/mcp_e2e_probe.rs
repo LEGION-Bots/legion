@@ -97,11 +97,11 @@ fn 真_server_的工具进了_agent_工具集_且带前缀() {
     let names: Vec<String> = set.specs().iter().map(|s| s.name.clone()).collect();
 
     assert!(
-        names.contains(&"probe__echo".to_string()),
+        names.contains(&"mcp_probe__echo".to_string()),
         "工具集里没有 probe__echo：{names:?}"
     );
     assert!(
-        names.contains(&"probe__add".to_string()),
+        names.contains(&"mcp_probe__add".to_string()),
         "工具集里没有 probe__add：{names:?}"
     );
 
@@ -150,7 +150,7 @@ async fn 全链路_真_server_的工具调得通() {
     // echo：参数原样回来 ⇒ 证明参数真传过去了
     let echo = tools
         .iter()
-        .find(|t| t.spec().name == "probe__echo")
+        .find(|t| t.spec().name == "mcp_probe__echo")
         .expect("没找到 echo");
     let out = echo
         .call(r#"{"text": "端到端通了"}"#)
@@ -167,7 +167,7 @@ async fn 全链路_真_server_的工具调得通() {
     // ⇒ 用**两个不同的算式**，且都不是常见常量。常量实现不可能同时满足。
     let add = tools
         .iter()
-        .find(|t| t.spec().name == "probe__add")
+        .find(|t| t.spec().name == "mcp_probe__add")
         .expect("没找到 add");
 
     let out1 = add
@@ -211,7 +211,7 @@ async fn 调不存在的工具_报错() {
     // 顺便确认正常的还能用（没被上面那次失败污染）
     let echo = tools
         .iter()
-        .find(|t| t.spec().name == "probe__echo")
+        .find(|t| t.spec().name == "mcp_probe__echo")
         .expect("没找到 echo");
     assert!(echo.call(r#"{"text":"still ok"}"#).await.is_ok());
 }

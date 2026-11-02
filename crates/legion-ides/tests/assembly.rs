@@ -25,7 +25,7 @@ use async_trait::async_trait;
 use ides_core::hook::Stage;
 use ides_core::{FakeLlm, Hook, Memory, TurnCtx};
 
-use legion_ides::{assemble_agent, memory_db_path, open_memory, open_memory_in_ram};
+use legion_ides::{assemble_agent_with_refresh, memory_db_path, open_memory, open_memory_in_ram};
 
 /// 测试用的假 hook：只记「我被调了几次」。
 struct CountingHook {
@@ -89,7 +89,7 @@ async fn hooks_are_hot_swappable_without_clobbering_memory() {
     // ⭐ 同样只验 hook 装配，不验磁盘 ⇒ 内存存储。
     let memory = open_memory_in_ram(fake_llm());
 
-    let assembled = assemble_agent(
+    let assembled = assemble_agent_with_refresh(
         fake_llm(),
         "测试用 system prompt",
         memory,
@@ -100,6 +100,7 @@ async fn hooks_are_hot_swappable_without_clobbering_memory() {
         None,
         // 测试路径：没有工作台
         None,
+        None, // 不装 turn 开始刷新的 hook
     );
 
     // ① with_memory 装进去的 hook 在
@@ -186,7 +187,7 @@ impl ides_core::agent::ScopedDeltaSink for NoopDelta {
 async fn agent_ships_with_tool_output_spill_enabled() {
     // ① 非流式装配路径
     let memory = open_memory_in_ram(fake_llm());
-    let plain = assemble_agent(
+    let plain = assemble_agent_with_refresh(
         fake_llm(),
         "测试用 system prompt",
         memory,
@@ -197,6 +198,7 @@ async fn agent_ships_with_tool_output_spill_enabled() {
         None,
         // 测试路径：没有工作台
         None,
+        None, // 不装 turn 开始刷新的 hook
     );
     assert!(
         plain.agent.tool_output().is_some(),
@@ -209,7 +211,7 @@ async fn agent_ships_with_tool_output_spill_enabled() {
     //    因为它们是两份独立的 builder 链，一条漏了就是「开发环境好好的，
     //    真 host 一跑就爆」。
     let memory = open_memory_in_ram(fake_llm());
-    let streaming = legion_ides::assemble_streaming(
+    let streaming = legion_ides::assemble_streaming_with_refresh(
         fake_llm(),
         "测试用 system prompt",
         memory,
@@ -221,6 +223,7 @@ async fn agent_ships_with_tool_output_spill_enabled() {
         None,
         // 测试路径：没有工作台
         None,
+        None, // 不装 turn 开始刷新的 hook
     );
     assert!(
         streaming.agent.tool_output().is_some(),
@@ -259,7 +262,7 @@ async fn real_llm_end_to_end_writes_memory() {
     let dir = tempfile::tempdir().unwrap();
     let db = memory_db_path(dir.path());
     let memory = open_memory(&db, chat.clone()).unwrap();
-    let assembled = assemble_agent(
+    let assembled = assemble_agent_with_refresh(
         chat,
         "你是一个简洁的助手。",
         memory.clone(),
@@ -270,6 +273,7 @@ async fn real_llm_end_to_end_writes_memory() {
         None,
         // 测试路径：没有工作台
         None,
+        None, // 不装 turn 开始刷新的 hook
     );
     let rt = legion_ides::spawn_runtime(&assembled);
 
@@ -322,7 +326,7 @@ async fn real_llm_end_to_end_writes_memory() {
 async fn both_assembly_paths_install_the_sensing_hook() {
     // ① 非流式
     let memory = open_memory_in_ram(fake_llm());
-    let plain = assemble_agent(
+    let plain = assemble_agent_with_refresh(
         fake_llm(),
         "测试用 system prompt",
         memory,
@@ -333,6 +337,7 @@ async fn both_assembly_paths_install_the_sensing_hook() {
         None,
         // 测试路径：没有工作台
         None,
+        None, // 不装 turn 开始刷新的 hook
     );
     let names = plain.agent.hooks().names();
     assert!(
@@ -342,7 +347,7 @@ async fn both_assembly_paths_install_the_sensing_hook() {
 
     // ② 流式（真 host 走这条）
     let memory = open_memory_in_ram(fake_llm());
-    let streaming = legion_ides::assemble_streaming(
+    let streaming = legion_ides::assemble_streaming_with_refresh(
         fake_llm(),
         "测试用 system prompt",
         memory,
@@ -354,6 +359,7 @@ async fn both_assembly_paths_install_the_sensing_hook() {
         None,
         // 测试路径：没有工作台
         None,
+        None, // 不装 turn 开始刷新的 hook
     );
     let names = streaming.agent.hooks().names();
     assert!(

@@ -449,3 +449,96 @@ app.ontoolresult = (r) => { rxCount++; /* 更新面板 */ };
 **结构上不让它有这个机会**才对。
 
 ⚠️ `Failed` 状态**不**短路（要允许重试）；只有 `Ready` 才幂等。
+
+### 7.2 ⭐⭐⭐ MCP toolset 什么时候刷新：**turn 边界**，不是实时
+
+> 「每次 turn 开始的时候搜集注册的 mcp 的 tools 覆盖到 agentruntime.toolset 是最合适的。
+>  注册≠已经 toolset.add 进去了。只是说明这个 agent 当前拥有这些 mcp，
+>  turn 启动的时候才加 toolset。」—— 煊 2026-11-02
+
+**核心概念分离：**
+
+| 概念 | 含义 | 存在哪 |
+|---|---|---|
+| **注册** | 这个 agent **拥有**这些 server | `McpRegistry`（内存态） |
+| **生效** | toolset 里**真的能调** | `ToolSet`，**只在 TurnStart 变** |
+
+#### 为什么不能实时（三个硬理由）
+
+**① `submit` ≠ turn 开始**
+`AgentHost::submit` 只是往队列投一条 Input 立刻返回。agent 正忙时消息**只是排队**
+⇒ 在 submit 里改 toolset = 改在**当前 turn 中间**。
+
+**② 改 `tools` 会废掉整个 prompt cache**
+`tools` 数组在 hashed request prefix 的**最前面**。改它——哪怕只增删一个工具——
+prefix 字节就变了，**cache 全废**（tools + system + 全部历史，按全价重算）。
+
+> Anthropic 的 `tool_addition` / `tool_removal` 也因此定在 **turn 之间**。
+
+**③ turn 内 `specs()` 每个 iter 重读**
+`run_loop → loop { run_iteration → ask_llm → self.tools.specs() }`
+⇒ turn 中间改表，**下一个 iter 就变**，而 LLM 上下文里还带着旧 schema 的 tool_calls。
+
+（`exec_tools` 拿到已移除的工具会报「未知工具」而不 panic，所以不崩 ——
+ 但没人想要那个中间态。）
+
+#### 实现：`Stage::TurnStart` hook
+
+```rust
+pub enum Stage {
+    TurnStart,      // ⭐ 一轮开头一次 —— 在第一次请求 LLM 之前
+    PerIteration,
+    TurnEnd,
+}
+```
+
+`begin_turn()` 里跑 `hooks.at(Stage::TurnStart, &mut ctx)`
+⇒ **位置精确**。而 `Hook::apply(&self, ...)` 是 `&self`
+⇒ hook 实例可以持有 `ToolSet` 的 clone 在 turn 开始时改它。
+
+⚠️ **不需要改上游** —— `ToolSet` 是 `Clone` 的（内部 `Arc<RwLock<..>>`，
+clone 共享同一张表）。之前我们**造完直接送进去、没留引用**，所以改不了。
+现在 `Assembled { toolset }` 把它带出来了。
+
+#### ⚠️ 怎么把 MCP 工具从扁平表里挑出来
+
+`ToolSet` 是一张扁平表，平台工具和 MCP 工具混在一起。清理时靠**前缀**：
+
+```
+mcp_<server>__<tool>     ← 例如 mcp_stopwatch__start
+```
+
+为什么不用「记录上次装了哪些名字」：**那多一份要对齐的状态**
+（记录 vs 表里实际有什么，一旦不同步就是「清了不该清的 / 没清干净」）。
+前缀是**从名字本身推出来的**，不存在第二份真相。
+
+⚠️ 为什么不照搬 ides 的 `mcp_<server>_<tool>`（单下划线）：
+我们的平台工具叫 `legion_audit_detail`，单下划线分不清哪段是 server。
+⇒ 取并集：**`mcp_` 前缀（一眼认出）+ `__` 分隔（能切开归属）**。
+
+#### ⭐ 三类 MCP 一视同仁
+
+| 类型 | 怎么注册 |
+|---|---|
+| **内置 MCP App**（秒表） | 打开工作台 tab |
+| **第三方 MCP App** | 打开工作台 tab |
+| **侧载 MCP**（无 UI） | 将来由 MCP hub / agent 配置（#133）|
+
+**挂载环节完全不区分** —— 都是「查注册表 → `mount(id)` → 装工具」。
+「是不是工作台」只是**一个标记**，不影响挂载。
+
+> 「如果我们的设计无法涵盖 mcp、mcp app（builtin）、mcp app（3party），
+>  那我们的设计就有点问题了。」—— 煊 2026-11-02
+
+#### ⚠️ 删掉的那个病根
+
+`ready_mounts()` 原来把**所有 Ready 的 server 挂给所有 agent**：
+
+```rust
+// ❌ 已删除
+let ready = mcp.list().filter(|s| s.is_ready());
+ready.iter().filter_map(|id| mcp.mount(id).ok()).collect()
+```
+
+症状：**没打开秒表工作台，t1 也能看见秒表工具。**
+⇒ 现在 `workbenches` 一律传空，真正的工具从 `McpRegistry` 在 turn 开始时装。

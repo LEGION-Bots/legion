@@ -187,6 +187,26 @@ export function createWorkbenchStore() {
     }
     activeTabByAgent = { ...activeTabByAgent, [activeAgentId]: wbId };
     wbOpen = true; // 打开工作台=用户想看它，别让它藏在收起态后面
+
+    // ⭐ **注册给这个 agent**（2026-11-02）
+    //
+    // ⚠️ 只记「拥有这个 server」，**不装工具**。
+    //    真正 `toolset.add()` 发生在**下一个 turn 开始** ——
+    //    turn 中间改 tools 数组会废掉整个 prompt cache（见 host.rs 的说明）。
+    //
+    // ⚠️ 失败不阻塞界面（注册是附加动作，开 tab 本身不该因为后端问题打不开），
+    //    但**必须留在日志里** —— 否则就是「界面开了、工具没装上」的假绿灯。
+    const serverId = WORKBENCHES.find((w) => w.id === wbId)?.mcp?.serverId;
+    if (serverId) {
+      void ipc
+        .call("attachWorkbench", { agentId: activeAgentId, serverId })
+        .catch((e: unknown) => {
+          console.error(
+            `[legion] 工作台 ${wbId} 注册失败（界面能开，但 agent 拿不到工具）：`,
+            e,
+          );
+        });
+    }
   }
 
   /**
@@ -207,6 +227,16 @@ export function createWorkbenchStore() {
     // 关掉的是当前激活的 → 回落（推导里还会兜一次底，这里让状态本身干净）
     if (activeTabByAgent[activeAgentId] === wbId) {
       activeTabByAgent = { ...activeTabByAgent, [activeAgentId]: next[0] ?? null };
+    }
+
+    // ⭐ **注销**（2026-11-02）—— 同样只是记一笔，工具在下一个 turn 才收回
+    const serverId = WORKBENCHES.find((w) => w.id === wbId)?.mcp?.serverId;
+    if (serverId) {
+      void ipc
+        .call("detachWorkbench", { agentId: activeAgentId, serverId })
+        .catch((e: unknown) => {
+          console.error(`[legion] 工作台 ${wbId} 注销失败：`, e);
+        });
     }
   }
 

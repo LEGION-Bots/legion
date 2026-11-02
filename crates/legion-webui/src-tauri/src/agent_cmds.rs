@@ -520,14 +520,20 @@ pub async fn agent_prewarm(
     platform: tauri::State<'_, crate::PlatformState>,
     agent_id: String,
 ) -> Result<(), String> {
+    let _ = platform; // ⚠️ 不再从这里收集工作台了（见下）
     let svc = state.get()?.clone();
-    let mcp = Arc::clone(&platform.mcp);
     tauri::async_runtime::spawn_blocking(move || {
-        let workbenches = {
-            let m = mcp.lock().map_err(|e| format!("MCP manager 锁坏了：{e}"))?;
-            ready_mounts(&m)
-        };
-        let spec = spec_for(&agent_id, workbenches)?;
+        // ⚠️⚠️ **这里不再「把所有 Ready 的 server 挂给这个 agent」**（2026-11-02）
+        //
+        // 原来调 `ready_mounts(&m)` —— 它把**所有** Ready 的 server 全挂上，
+        // 跟「打开 tab 才注册」完全无关。实测症状：
+        // **没打开秒表工作台，t1 也能看见秒表工具。**
+        //
+        // ⇒ 现在 `workbenches` 一律传空。真正的工具从
+        //   `McpRegistry`（按 agent 记「拥有哪些 server」）在 **turn 开始时**装。
+        //
+        // 见 `legion-ides/src/mcp_registry.rs` 与 `workbench_refresh.rs`。
+        let spec = spec_for(&agent_id, Vec::new())?;
         svc.ensure_created(&spec, &app)?;
         // ⚠️ 这条日志要留：它是「预创建到底成了没」的唯一证据。
         //    判据 §5.5 —— 用户报「第一句还是卡」时，有它才能分清
@@ -561,16 +567,10 @@ pub fn agent_submit_message(
 
     // ① 确保这个 agent 建好了（幂等）
     //
-    // ⚠️ 这里持一下 MCP 锁就放（不跨 `ensure_created`）——
-    //    `ensure_created` 里有 gnm 开库等重活，持着锁会跟其他 MCP 命令互卡。
-    let workbenches = {
-        let m = platform
-            .mcp
-            .lock()
-            .map_err(|e| format!("MCP manager 锁坏了：{e}"))?;
-        ready_mounts(&m)
-    };
-    let spec = spec_for(&agent_id, workbenches)?;
+    // ⚠️ **不再「所有 Ready 全挂」**（2026-11-02）—— 见 `agent_prewarm` 里的说明。
+    //    `workbenches` 一律传空，真正的工具从 `McpRegistry` 在 turn 开始时装。
+    let _ = platform;
+    let spec = spec_for(&agent_id, Vec::new())?;
     svc.ensure_created(&spec, &app)?;
 
     // ② 投递，立刻返回
@@ -797,47 +797,53 @@ pub fn agent_count_turns(
     legion_core::chat_log::count_turns(&db, &agent_id).map_err(|e| format!("数聊天记录失败：{e}"))
 }
 
-// ============ 装配细节 ============
-
-/// 从 `McpManager` 收集「现在能挂给 agent 的工作台」。
+/// ⭐ **打开工作台时调** —— 把这个 MCP server **注册**给这个 agent。
 ///
-/// # ⚠️⚠️ 当前策略：**所有 Ready 的 server 挂给所有 agent**
+/// # ⚠️ 注册 ≠ 生效
 ///
-/// 这是**临时形态**，不是设计定稿。issue #144 明确记着这个缺口：
+/// 这个命令**不装工具**，只记一笔「这个 agent 拥有这个 server」。
+/// 真正 `toolset.add()` 发生在**下一个 turn 开始**（`WorkbenchRefreshHook`）。
 ///
-/// > 热拔插：启动一次性全挂；所有 Ready 挂给所有 agent
+/// ## 为什么不实时
 ///
-/// 为什么先这么做：`WorkbenchMount` 是「平台已经建好连接之后交给 agent 的工具面」，
-/// 而「谁该挂哪个」需要一条**分配关系**（用户选？agent 自己选？按会话？），
-/// 那条关系还没有。
+/// ① `tools` 数组在 hashed request prefix 最前面 ⇒ turn 中间改它，**整个 prompt cache 全废**
+/// ② turn 内 `specs()` 每个 iter 重读 ⇒ 实时改会让同一轮里前后两 iter 看到不同工具集
 ///
-/// ⚠️ 现在的后果只有两条，都能接受：
-/// 1. agent 会看到**所有**工作台的工具（不是它「专属」的）
-/// 2. 两个 agent 共用同一个 server 的状态（秒表会串 —— 见 #147 的「按身份分桶」，
-///    那条结论是：builtin 用 `agent_id` 分桶，第三方 server 结构上给不了）
-///
-/// 判据：等真有人抱怨「我的秒表被别的 agent 按了」再动分配关系。
-/// **别为没发生的事先造机制**（#147 的教训）。
-fn ready_mounts(mcp: &legion_core::McpManager) -> Vec<legion_core::domain::agent::WorkbenchMount> {
-    use legion_core::domain::mcp::McpServerStatus;
-
-    let ready: Vec<String> = mcp
-        .list()
-        .into_iter()
-        .filter(|(_, _, status)| matches!(status, McpServerStatus::Ready(_)))
-        .map(|(id, _, _)| id.to_string())
-        .collect();
-
-    let mounts: Vec<_> = ready.iter().filter_map(|id| mcp.mount(id).ok()).collect();
-    if !mounts.is_empty() {
-        eprintln!(
-            "[legion] 给 agent 挂上 {} 个工作台（工具数：{}）",
-            mounts.len(),
-            mounts.iter().map(|m| m.tools.len()).sum::<usize>()
-        );
-    }
-    mounts
+/// ⇒ **turn 边界对齐，一个 turn 内工具集完全稳定。**（Anthropic 也是这么定的。）
+#[tauri::command]
+pub fn attach_workbench(
+    state: tauri::State<'_, AgentState>,
+    agent_id: String,
+    server_id: String,
+) -> Result<(), String> {
+    state.get()?.host.attach_workbench(&agent_id, &server_id);
+    Ok(())
 }
+
+/// ⭐ **关掉工作台时调** —— 注销。
+///
+/// 返回「本来有没有」——
+/// ⚠️ 前端靠它区分「真关掉了」和「本来就没开」。不返回的话，
+/// 关一个没开的 tab 也显示成功，出问题查不出来。
+#[tauri::command]
+pub fn detach_workbench(
+    state: tauri::State<'_, AgentState>,
+    agent_id: String,
+    server_id: String,
+) -> Result<bool, String> {
+    Ok(state.get()?.host.detach_workbench(&agent_id, &server_id))
+}
+
+/// 这个 agent 现在注册了哪些 MCP server（诊断用）。
+#[tauri::command]
+pub fn registered_servers(
+    state: tauri::State<'_, AgentState>,
+    agent_id: String,
+) -> Result<Vec<String>, String> {
+    Ok(state.get()?.host.registered_servers(&agent_id))
+}
+
+// ============ 装配细节 ============
 
 /// 从 agent id 拼出 `AgentSpec`。
 ///
