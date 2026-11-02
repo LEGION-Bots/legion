@@ -185,14 +185,17 @@ pub fn open_memory_in_ram(llm: Arc<dyn LlmClient>) -> Arc<GnmMemory> {
 ///
 /// ⚠️ **`llm` 必须和 `open_memory` 拿到的是同一个 Arc** ——
 /// 建两个 client 会变成两条独立连接池，将来记账会发现「有两个地方在花钱」。
-// ⚠️ `too_many_arguments`（8 个）—— **这不是噪音，是个真信号**：
-//    这个函数的「可选项」已经长到该打包了（`chat_log` / `sensing` 都是 Option）。
+// ⚠️ `too_many_arguments`（**9 个**）—— **这不是噪音，是个真信号**：
+//    这个函数的「可选项」已经长到该打包了
+//    （`chat_log` / `sensing` / `workbenches` 都是 Option）。
 //
-//    ⇒ 该做的重构是 `AssembleOpts { chat_log, sensing, .. }`，
-//    但那要动 20+ 个调用点，**不该混在「接 session-focus」这一件事里**。
+//    ⇒ 该做的重构是 `AssembleOpts { chat_log, sensing, workbenches, .. }`，
+//    但那要动 20+ 个调用点，**不该混在「接线」这一件事里**。
 //    （判据：一个 PR 一件事；补丁超过两轮就停手盘点。）
 //
-//    TODO(#145 后续)：参数打包。
+//    ⚠️ 2026-11-02：`assemble_agent` 也超了（8 个），两处同一个欠账。
+//
+//    TODO(#145 后续)：参数打包（两个函数一起收）。
 #[allow(clippy::too_many_arguments)]
 pub fn assemble_streaming(
     llm: Arc<dyn LlmClient>,
@@ -375,6 +378,15 @@ fn install_sensing(agent: Agent, sensing: Option<SensingTarget>) -> Agent {
 /// `Agent::new` 要 `Arc<dyn LlmClient>`，`ChatAdapter` 也要 ——
 /// **必须是同一个 Arc**。如果建两个 client，记忆提炼和对话会走两条独立的连接池，
 /// 而且将来要换模型/记账时会发现「有两个地方在花我的钱」。
+// ⚠️ `too_many_arguments`（8 个）—— 跟 `assemble_streaming` 是**同一个欠账**：
+//    可选项（`chat_log` / `sensing` / `workbenches`）该打包成 `AssembleOpts`。
+//    2026-11-02 加 `workbenches` 时它从 7 涨到 8（clippy 阈值正好 7）⇒ 报警。
+//
+//    ⇒ 收结构体要动 20+ 个调用点，不该混在「MCP 接线」这一件事里。
+//    判据同 `assemble_streaming`：一个 PR 一件事。
+//
+//    TODO(#145 后续)：两个函数一起收。
+#[allow(clippy::too_many_arguments)]
 pub fn assemble_agent(
     llm: Arc<dyn LlmClient>,
     system_prompt: impl Into<String>,
