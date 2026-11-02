@@ -92,6 +92,9 @@
 **判据：`list` 负责「有哪些」，`status` 负责「有多少」。**
 `status` 天然**不受 limit 约束**（它只回计数，不回正文）⇒ 全貌永远可见。
 
+⚠️ 有多个实例的资源（秒表 / 草稿）同样要这一对 —— 而且 `list` 对它们是**兜底**：
+agent 忘了 handle 就靠它找回来（见 §3.5.5 判据 3）。
+
 ### 0.5.3 失败必须给 **hint** —— 让 agent 能自救
 
 ❌ `{ "error": "not found" }`
@@ -300,12 +303,16 @@ Manager  service        ⭐ 业务逻辑住这儿（持状态）
 **legion 现状**：设置项撑死几十个 ⇒ **平铺**。
 （`legion_theme` 就是第一个；以后加设置项 = 加 tool。）
 
-### 2.3 聚合的两种形态（**别混**）
+### 2.3 聚合的形态（**别混**）
 
 | 形态 | 例 | 用在 |
 |---|---|---|
 | **按动作族** | `gitea_read` / `gitea_write` / `gitea_execute` | 同一资源的**同类操作**数量大 |
 | **按资源域** | `legion_settings({key, value})` | ⚠️ **legion 不要这个** —— 它把"一设置项一授权"毁成"整个 settings 一授权"，而且加一项要改 schema |
+| **按资源集合** | `stopwatch_start` / `_read` / `_stop` / `_list` / `_my` | ⭐ **状态有多个实例**（秒表 / 待办 / 草稿）—— 见 **§3.5** |
+
+> ⚠️ 前两种聚合的是**一个资源上的操作**；第三种聚合的是**一堆资源的操作**。
+> 它们的判据完全不同（前两种问「怎么分组」，第三种问「怎么定位」）。
 
 ---
 
@@ -398,6 +405,139 @@ REST 把 GET/POST 拆成两个 method，恰恰因为「**读是安全的**」这
 
 > ⭐ **落点**：**无害的设置（主题）这么写很好**（简洁 > 授权粒度）；
 > **危险的设置必须把读写拆开** —— 那时"读安全"得**让授权表看得见**，不能只靠 agent 读得懂。
+
+### 3.5 ⭐⭐ 有状态资源集合 —— **句柄化**（handle 型）
+
+> 2026-11-02 与煊盘出来的。起点是个具体问题：**一个秒表 MCP server 被多个 agent
+> 共用时，每个 agent 的状态怎么管？**
+
+**一句话：状态不止一个时，别按「谁」定位，按「哪个 id」定位。**
+
+#### 3.5.1 先分清两类状态
+
+| 类型 | 例 | 数据挂在谁名下 | 需要分桶吗 |
+|---|---|---|---|
+| **用户域** | gitea / 邮箱 / 云盘 / 账单 | **账号**（仓库、issue、PR 都在账号下） | ❌ 无意义 |
+| **无主体** | 秒表 / 草稿 / 待办 | **没人**（协议层根本没有这个维度） | ⚠️ 要看形状，见下 |
+| 纯工具型 | 搜索 / 时间 / 计算 | 不存储状态 | ❌ 不适用 |
+
+⚠️ **第一类硬按 agent 分桶是设计错误**，不是「补上缺失的维度」。
+
+> 实测佐证（2026-11-02）：Gitea 的通知**以账号为单位**，与 git author email 无关。
+> 同一个 token 干的活，在 Gitea 眼里全是同一个人做的 ——
+> 「t1 提交、t2 review」在那套数据模型里根本不存在。
+> （`.local` 这种根本收不了邮件的 author email，Gitea 照样按 token 认出提交者。）
+
+#### 3.5.2 ⭐ 判据：状态能不能被**显式引用**
+
+> **能** → 用句柄（handle），**不需要任何分桶**，还顺带支持多实例。
+> **不能** → 才退回按身份分桶。
+
+而「能不能被显式引用」是**设计选择，不是天生属性**。
+
+**实测样本：Excalidraw MCP App**（`antonpk1/excalidraw-mcp-app`，2026-11-02 读源码）
+
+```typescript
+// src/server.ts:495
+const checkpointId = crypto.randomUUID().replace(/-/g, "").slice(0, 18);
+await store.save(checkpointId, { elements: resolvedElements });
+return { structuredContent: { checkpointId } };   // ← 把 id 交回调用方
+
+// src/checkpoint-store.ts —— 就是个纯 key-value
+interface CheckpointStore {
+  save(id: string, data: { elements: any[] }): Promise<void>;
+  load(id: string): Promise<{ elements: any[] } | null>;
+}
+// 本地：os.tmpdir()/excalidraw-mcp-checkpoints/<id>.json（一个 id 一个文件）
+// Vercel：createVercelStore() → Redis，同一个 key-value 接口
+```
+
+续画靠 agent 下次把 id 带回来：
+
+```
+[{"type":"restoreCheckpoint","id":"<checkpointId>"}, ...新元素]
+```
+
+⚠️ **它没有用 session 隔离** —— `src/main.ts` 和 `api/mcp.ts` 两处入口都写死
+`sessionIdGenerator: undefined`（无状态模式，根本不生成 session id）。
+
+⇒ **多 session 不串，靠的是「状态挂在哪个 id 上」，不是「隔离」。**
+正因为完全无状态，它才能部署到 Vercel serverless，每个请求新建一个
+`McpServer` 实例照样工作。
+
+#### 3.5.3 ⭐⭐ 过滤在**视图层**，不在**存储层**（`todo` 是范例）
+
+> 这是本节的**核心判据**。秒表「多 agent 混一起」的担心，靠这条化解。
+
+`legion_todo_*` 这 8 个工具就是标准形状：
+
+| 层 | 做什么 | 例 |
+|---|---|---|
+| **存储** | 一张扁平表 | `HashMap<id, State>` / SQLite 表 |
+| **操作** | 按 **id** | `todo_update({id})` |
+| **视图** | 按身份/状态**过滤展示** | `todo_my()` ← **平台注入身份** |
+
+**没有一处是「按 agent 分桶」。** 表是全的，只是**看的时候**筛。
+
+`legion_todo_my` 的 description 写死了这条边界：
+
+> 「我」是平台注入的，不是参数 —— 这个工具**没有** `assignee` 参数。
+> 你查不到「人类的事」—— 那是设计如此（**身份不能被自报**），不是缺陷。
+
+#### 3.5.4 ⚠️ `author` 的两个身份（别混）
+
+需要「找回自己以前开的那个」时，`author` 字段就有价值了。但它扮演**两个完全不同的角色**：
+
+| 用途 | 性质 | 可以吗 |
+|---|---|---|
+| 决定「这次操作访问哪份状态」 | **隐式路由**（agent 看不见） | ❌ **绝对不行** —— 那就退回身份分桶 |
+| 决定「这些资源里哪些展示给你看」 | **显式信息**（agent 看得见） | ✅ 可以，而且是必要的 |
+
+**判据：路由判据是隐式的，list 过滤是显式的。**
+
+前者会导致「同样是 `stopwatch_read()`，不同 agent 拿到不同结果，且 agent 不知道」；
+后者是「你看到全部，但每条都标了是谁的」。
+
+> ⭐ **「混在一起 + 带标注」比「藏起来」更好** ——
+> 藏起来会让 agent 以为「只有我这一张表」，实际别人还在跑。
+
+⚠️ **`author` 的值必须由平台注入**（装配时绑，同 `FsScope` 手法）。
+让 agent 在参数里自报 = 可伪造（自称 t1 实为 t2）。
+
+#### 3.5.5 五条判据（复制到你的设计里）
+
+| # | 判据 | 反例 |
+|---|---|---|
+| 1 | **状态用句柄定位，不用身份定位** | `stopwatch_start()` 不返回 id ⇒ 只能按 agent 猜 |
+| 2 | **过滤在视图层，不在存储层** | 存储按 agent 分表 ⇒ 「同时计两个任务」做不到 |
+| 3 | **必须配 `list`（兜底）** | Excalidraw **没有 list** ⇒ 忘了 id 就永远找不回 |
+| 4 | **`author` 是审计 + 视图标注，不是路由键** | 拿 `author` 决定读哪份状态 |
+| 5 | **id 由 server 端生成** | 客户端生成会碰撞 |
+
+⭐ 判据 2 还带来一个**能力上的差别**（不只是实现口味）：
+
+| 方案 | key | 一个 agent 能开几个 |
+|---|---|---|
+| 按身份分桶 | `agent_id` | **只能一个** |
+| **扁平 id 索引** | `resource_id` | **想开几个开几个** |
+
+⇒ 按身份分桶看起来「更简单」，其实**把能力砍掉了**：
+agent 想同时计「编译花了多久」和「写测试花了多久」，那样做不到。
+
+#### 3.5.6 REST 类比能走到哪一步
+
+| REST | 我们 |
+|---|---|
+| `POST /stopwatches` → 201 `{id}` | `stopwatch_start()` → `{watch_id}` |
+| `GET /stopwatches/{id}` | `stopwatch_read({watch_id})` |
+| `DELETE /stopwatches/{id}` | `stopwatch_stop({watch_id})` |
+| `GET /stopwatches` | `stopwatch_list()` |
+
+**本质：无状态协议 + 资源句柄，合起来做出有状态的感觉。**
+
+⚠️ 但 §3.4 那条警告**依然成立**：REST 用 method 区分读写，让**基础设施**能依赖；
+我们靠「参数给没给」，只有读过 description 的才看得懂。
+⇒ **handle 型工具里如果有危险操作（删除/停止），该拆开就拆开。**
 
 ---
 
