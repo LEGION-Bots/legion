@@ -33,6 +33,7 @@ pub mod sensing_hook;
 pub mod show_tool;
 pub mod tool_audit;
 pub mod tools;
+pub mod workbench_tool;
 
 pub use account::FakeAccount;
 pub use assembly::{

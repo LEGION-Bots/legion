@@ -209,6 +209,13 @@ pub fn assemble_streaming(
     // ⚠️ 为什么不给默认值：Rust 没有默认参数，而 `None` 必须是**显式**的 ——
     //    跟 `events` 同一个判据（「不想收事件就传 NullSink，但必须显式」）。
     sensing: Option<SensingTarget>,
+    // ⭐ 这个 agent 的工作台（`None` = 没挂任何工作台）
+    //
+    // ⚠️ 为什么是 `Option<WorkbenchBinding>` 而不是 `Vec<WorkbenchMount>`：
+    //    caller（怎么够到）跟 mounts（有哪些）是同一个决定的两半，
+    //    分开传就能表达「有 mounts 没 caller」这种调不通的半截状态。
+    //    见 `WorkbenchBinding` 的注释。
+    workbenches: Option<crate::workbench_tool::WorkbenchBinding>,
 ) -> Assembled {
     let agent = install_chat_log(
         Agent::new(llm, system_prompt)
@@ -225,12 +232,13 @@ pub fn assemble_streaming(
             //    家（read/write/bash）+ 审计库（写进去的那份，读也读它）。
             //    ⚠️ 审计的 db/agent_id 必须和 `ChatLogTarget` **同一个** ——
             //       否则写进去的读不出来。
-            .with_tools(crate::tools::legion_toolset(
+            .with_tools(crate::tools::legion_toolset_with_workbenches(
                 crate::scope::LegionScope::bare(workspace.clone()).audit(
                     chat_log
                         .as_ref()
                         .map(|t| crate::scope::AuditTarget::new(t.db.clone(), t.agent_id.clone())),
                 ),
+                workbenches,
             )),
         chat_log,
     );
@@ -386,6 +394,12 @@ pub fn assemble_agent(
     chat_log: Option<ChatLogTarget>,
     // ⭐ 「用户在看谁」的注入目标（真 host 走这条 ⇒ 生产**必须**传 `Some`）
     sensing: Option<SensingTarget>,
+    // ⭐ 这个 agent 的工作台（`None` = 没挂任何工作台）
+    //
+    // ⚠️⚠️ 两条装配路径**都要接** —— 「用哪条路径建 agent 悄悄决定它有什么能力」
+    //    是这个文件反复踩的同一个坑（tools / chat_log / events 都是）。
+    //    `tests/assembly.rs` 的哨兵测试守这一类。
+    workbenches: Option<crate::workbench_tool::WorkbenchBinding>,
 ) -> Assembled {
     let agent = install_chat_log(
         Agent::new(llm, system_prompt)
@@ -398,12 +412,13 @@ pub fn assemble_agent(
             //    家（read/write/bash）+ 审计库（写进去的那份，读也读它）。
             //    ⚠️ 审计的 db/agent_id 必须和 `ChatLogTarget` **同一个** ——
             //       否则写进去的读不出来。
-            .with_tools(crate::tools::legion_toolset(
+            .with_tools(crate::tools::legion_toolset_with_workbenches(
                 crate::scope::LegionScope::bare(workspace.clone()).audit(
                     chat_log
                         .as_ref()
                         .map(|t| crate::scope::AuditTarget::new(t.db.clone(), t.agent_id.clone())),
                 ),
+                workbenches,
             )),
         chat_log,
     );

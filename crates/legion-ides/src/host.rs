@@ -401,6 +401,24 @@ pub struct IdesAgentHost {
     /// 因为凭据的唯一用途就是「造 client」，没有别的地方要用它。
     /// 多存一份字段只会变成「两个地方都持有凭据」。
     llm_factory: Box<LlmFactory>,
+    /// ⭐ **调工作台工具的通道**（2026-11-02，MCP 接线）。
+    ///
+    /// ## 为什么它在 host 上，而「挂了哪些工作台」在 `spec` 上
+    ///
+    /// 两者归属不同：
+    ///
+    /// | 东西 | 属于 | 为什么 |
+    /// |---|---|---|
+    /// | `mounts`（挂了哪些） | **agent**（`AgentSpec.workbenches`） | 每个 agent 挂的不一样 |
+    /// | `caller`（怎么够到） | **平台**（host 一份） | 底下是同一批 MCP 连接 |
+    ///
+    /// 硬塞进 `AgentSpec` 会让 core 的纯数据类型带上 `Arc<dyn trait>`
+    /// —— 那是「领域对象碰框架」的反向操作。
+    ///
+    /// ⚠️ `None` = 这个环境没有 MCP 能力（测试路径默认如此）。
+    /// 跟 `chat_log` 同一个判据：用 builder 显式装，不塞进 `new()` 的参数
+    /// （那会改所有构造点，而测试本来也不需要工作台）。
+    workbench_caller: Option<Arc<dyn legion_core::WorkbenchCaller>>,
 }
 
 impl IdesAgentHost {
@@ -461,6 +479,7 @@ impl IdesAgentHost {
             agents: Mutex::new(HashMap::new()),
             // 默认不落盘；生产路径由壳显式调 `with_chat_log`
             chat_log: None,
+            workbench_caller: None,
             // ⭐ 初始 = 「不知道」（`None`）。前端第一次切 agent 时才写入。
             //
             // ⚠️ 不要初始化成「第一个 agent」—— 那是**编**一个事实。
@@ -499,6 +518,56 @@ impl IdesAgentHost {
             run_id,
         });
         self
+    }
+
+    /// ⭐ **装上「调工作台工具」的通道**（2026-11-02，MCP 接线）。
+    ///
+    /// ## 谁调它
+    ///
+    /// 壳（Tauri 层）—— 因为它手里才有 `McpManager`（真正持有 MCP 连接的东西）。
+    /// `legion-ides` **不许 import tauri**，所以只能由壳把这个 trait 对象递进来。
+    ///
+    /// ## ⚠️ 为什么不是 `create(spec)` 的参数
+    ///
+    /// 跟 `with_chat_log` 同一个判据：**它是平台能力，不是每个 agent 的属性**。
+    /// 底下是同一批 MCP 连接，所有 agent 共用一条通道；
+    /// 「这个 agent 挂了哪些」才在 `spec.workbenches` 里（每个 agent 不同）。
+    ///
+    /// 拆开的好处：没有 MCP 能力的环境（全部测试路径）不用构造假的 caller。
+    ///
+    /// ## ⚠️ 必须在 `create` 之前调
+    ///
+    /// 晚调不会追溯已有 agent —— 工具集是建 agent 那一刻装好的。
+    pub fn with_workbench_caller(mut self, caller: Arc<dyn legion_core::WorkbenchCaller>) -> Self {
+        self.workbench_caller = Some(caller);
+        self
+    }
+
+    /// 把 `spec.workbenches` + 平台通道 汇成装配用的绑定。
+    ///
+    /// ## 两个都为真才给 `Some`
+    ///
+    /// | mounts | caller | 结果 |
+    /// |---|---|---|
+    /// | 有 | 有 | ✅ 装配 |
+    /// | 有 | 无 | ❌ 不装（**装了也调不通**，只会给 agent 一堆假工具） |
+    /// | 无 | 有 | ❌ 不装（这个 agent 没挂工作台） |
+    ///
+    /// ⚠️ 「有 mounts 没 caller」这个组合是**该报错的配置错**，但这里选择**静默不装**
+    /// 而不是 panic —— 因为它是平台装配顺序问题，不该让 agent 起不来。
+    /// 排查手段：终端会有 `[legion]` 日志（见 `create` 里的装配日志）。
+    fn workbench_binding(
+        &self,
+        spec: &legion_core::AgentSpec,
+    ) -> Option<crate::workbench_tool::WorkbenchBinding> {
+        if spec.workbenches.is_empty() {
+            return None;
+        }
+        let caller = self.workbench_caller.as_ref()?;
+        Some(crate::workbench_tool::WorkbenchBinding {
+            mounts: spec.workbenches.clone(),
+            caller: Arc::clone(caller),
+        })
     }
 
     /// ⭐ 写入「用户现在在看哪个 agent」（issue #145 §9.2）。
@@ -652,6 +721,28 @@ impl AgentHost for IdesAgentHost {
         // ⚠️ 这里传的是 **chat_llm**（对话专用）。
         //    agent 对话走它 → `complete_stream()`；gnm 提炼走 memory 里那个 refine client。
         //    两套连接池分开，互不排队。
+
+        // ⭐ 工作台绑定（借用 `spec` 和 `self`，都是不可变借）
+        //
+        // ⚠️ 必须在 `assemble_streaming` 之前：工具集是在那里装好的，
+        //    晚一步就只能重建 agent（那是另一条路，见文件头的「热拔插」TODO）。
+        let workbench_binding = self.workbench_binding(spec);
+        if workbench_binding.is_some() {
+            eprintln!(
+                "[legion] agent `{}` 挂上工作台 {} 个",
+                spec.id,
+                spec.workbenches.len()
+            );
+        } else if !spec.workbenches.is_empty() {
+            // ⚠️ 有 mounts 没 caller —— 这是装配顺序问题，值得喊一声
+            //    （静默的话表现就是「工作台工具在列表里但调不通」）
+            eprintln!(
+                "[legion] ⚠️ agent `{}` 有 {} 个工作台但没装 caller ⇒ 工作台工具不会出现在工具集里",
+                spec.id,
+                spec.workbenches.len()
+            );
+        }
+
         let assembled = assemble_streaming(
             chat_llm,
             system_prompt_for(spec),
@@ -675,6 +766,8 @@ impl AgentHost for IdesAgentHost {
                 agent_id: spec.id.clone(),
                 active_agent: self.active_agent.clone(),
             }),
+            // ⭐ 工作台（2026-11-02 接线）：`mounts` 来自 spec，`caller` 来自 host
+            workbench_binding,
         );
 
         // ── ⑤ 后台维护（记忆提炼 raw → REM）──

@@ -171,7 +171,15 @@ impl AgentService {
     ///   库起不来（那 todo 也已经坏了），或者壳里的测试。
     ///
     /// ⚠️ 传 `None` 的后果是**静默丢历史** —— 所以调用方要清楚自己在做什么。
-    pub fn new(chat_log_db: Option<Arc<legion_core::db::Db>>) -> Result<Self, String> {
+    /// ## ⚠️ `mcp` 是**同一个 Arc**，不是新造的
+    ///
+    /// 工作台工具的执行通道（[`crate::TauriWorkbenchCaller`]）包的是它。
+    /// 如果这里新造一个 `McpManager`，就会出现「命令能列出 server、
+    /// agent 调工具却报 NoSuchServer」—— 两个 manager，两批连接。
+    pub fn new(
+        chat_log_db: Option<Arc<legion_core::db::Db>>,
+        mcp: Arc<std::sync::Mutex<legion_core::McpManager>>,
+    ) -> Result<Self, String> {
         // ⚠️⚠️ **开发期临时用 `FakeAccount`（读 `.env`）** —— 上线前必须换掉。
         //
         // 上游 `account.rs` 写得很清楚：
@@ -182,7 +190,13 @@ impl AgentService {
         //    这是当前唯一的「生产不该有」的东西，等 `DgcAccount`（云登录）接上就换。
         //    TODO(上线前): 换成 `DgcAccount`，并让这里的 `FakeAccount` 编译不过。
         let account = Arc::new(legion_ides::FakeAccount::new());
-        let host = IdesAgentHost::new(account).map_err(|e| format!("agent 适配器起不来：{e}"))?;
+        let host = IdesAgentHost::new(account)
+            .map_err(|e| format!("agent 适配器起不来：{e}"))?
+            // ⭐ 工作台工具的执行通道（2026-11-02）
+            //
+            // ⚠️ 必须在 `create` 之前装 —— 工具集是建 agent 那一刻装好的，
+            //    晚装不会追溯已有 agent。
+            .with_workbench_caller(Arc::new(crate::TauriWorkbenchCaller { mcp }));
         // ⭐ 同一个 Db 实例（不是新开连接）—— 见 `main.rs` 的 `TodoDb::arc()`。
         let host = match chat_log_db {
             Some(db) => host.with_chat_log(db),
@@ -502,11 +516,18 @@ impl From<legion_core::domain::chat::ChatTurnBrief> for TurnBriefDto {
 pub async fn agent_prewarm(
     app: AppHandle,
     state: tauri::State<'_, AgentState>,
+    // ⭐ 工作台得从 MCP manager 收集（2026-11-02 接线）
+    platform: tauri::State<'_, crate::PlatformState>,
     agent_id: String,
 ) -> Result<(), String> {
     let svc = state.get()?.clone();
+    let mcp = Arc::clone(&platform.mcp);
     tauri::async_runtime::spawn_blocking(move || {
-        let spec = spec_for(&agent_id)?;
+        let workbenches = {
+            let m = mcp.lock().map_err(|e| format!("MCP manager 锁坏了：{e}"))?;
+            ready_mounts(&m)
+        };
+        let spec = spec_for(&agent_id, workbenches)?;
         svc.ensure_created(&spec, &app)?;
         // ⚠️ 这条日志要留：它是「预创建到底成了没」的唯一证据。
         //    判据 §5.5 —— 用户报「第一句还是卡」时，有它才能分清
@@ -531,13 +552,25 @@ pub async fn agent_prewarm(
 pub fn agent_submit_message(
     app: AppHandle,
     state: tauri::State<'_, AgentState>,
+    // ⭐ 工作台得从 MCP manager 收集（2026-11-02 接线）
+    platform: tauri::State<'_, crate::PlatformState>,
     agent_id: String,
     text: String,
 ) -> Result<SubmitResult, String> {
     let svc = state.get()?;
 
     // ① 确保这个 agent 建好了（幂等）
-    let spec = spec_for(&agent_id)?;
+    //
+    // ⚠️ 这里持一下 MCP 锁就放（不跨 `ensure_created`）——
+    //    `ensure_created` 里有 gnm 开库等重活，持着锁会跟其他 MCP 命令互卡。
+    let workbenches = {
+        let m = platform
+            .mcp
+            .lock()
+            .map_err(|e| format!("MCP manager 锁坏了：{e}"))?;
+        ready_mounts(&m)
+    };
+    let spec = spec_for(&agent_id, workbenches)?;
     svc.ensure_created(&spec, &app)?;
 
     // ② 投递，立刻返回
@@ -766,13 +799,56 @@ pub fn agent_count_turns(
 
 // ============ 装配细节 ============
 
+/// 从 `McpManager` 收集「现在能挂给 agent 的工作台」。
+///
+/// # ⚠️⚠️ 当前策略：**所有 Ready 的 server 挂给所有 agent**
+///
+/// 这是**临时形态**，不是设计定稿。issue #144 明确记着这个缺口：
+///
+/// > 热拔插：启动一次性全挂；所有 Ready 挂给所有 agent
+///
+/// 为什么先这么做：`WorkbenchMount` 是「平台已经建好连接之后交给 agent 的工具面」，
+/// 而「谁该挂哪个」需要一条**分配关系**（用户选？agent 自己选？按会话？），
+/// 那条关系还没有。
+///
+/// ⚠️ 现在的后果只有两条，都能接受：
+/// 1. agent 会看到**所有**工作台的工具（不是它「专属」的）
+/// 2. 两个 agent 共用同一个 server 的状态（秒表会串 —— 见 #147 的「按身份分桶」，
+///    那条结论是：builtin 用 `agent_id` 分桶，第三方 server 结构上给不了）
+///
+/// 判据：等真有人抱怨「我的秒表被别的 agent 按了」再动分配关系。
+/// **别为没发生的事先造机制**（#147 的教训）。
+fn ready_mounts(mcp: &legion_core::McpManager) -> Vec<legion_core::domain::agent::WorkbenchMount> {
+    use legion_core::domain::mcp::McpServerStatus;
+
+    let ready: Vec<String> = mcp
+        .list()
+        .into_iter()
+        .filter(|(_, _, status)| matches!(status, McpServerStatus::Ready(_)))
+        .map(|(id, _, _)| id.to_string())
+        .collect();
+
+    let mounts: Vec<_> = ready.iter().filter_map(|id| mcp.mount(id).ok()).collect();
+    if !mounts.is_empty() {
+        eprintln!(
+            "[legion] 给 agent 挂上 {} 个工作台（工具数：{}）",
+            mounts.len(),
+            mounts.iter().map(|m| m.tools.len()).sum::<usize>()
+        );
+    }
+    mounts
+}
+
 /// 从 agent id 拼出 `AgentSpec`。
 ///
 /// ⚠️ **这是路径解析** —— AGENTS.md 说「壳里禁止路径解析」。
 /// 但这里只是把已有的注册表读出来（`legion-core` 的 `paths` 模块定义的布局），
 /// **不自己拼字符串**。真要较真，这个函数该搬去 `legion-core`；
 /// 现在它只有 3 行、且没有分支，先留在这儿，等有第二处需要时再搬。
-fn spec_for(agent_id: &str) -> Result<AgentSpec, String> {
+fn spec_for(
+    agent_id: &str,
+    workbenches: Vec<legion_core::domain::agent::WorkbenchMount>,
+) -> Result<AgentSpec, String> {
     let roots = legion_core::paths::Roots::detect();
     // ⚠️ `profile()` = **本体**（gnm 记忆 / 配置），不是 cwd。
     //    cwd 是 `workspace()` —— 所有工具的默认目标，命门不能摆那儿（v5 三层模型）。
@@ -796,7 +872,10 @@ fn spec_for(agent_id: &str) -> Result<AgentSpec, String> {
         home,
         // ⭐ 家 = 工具干活的地方（跟本体分开）
         workspace: roots.workspace(agent_id),
-        workbenches: Vec::new(),
+        // ⭐ 2026-11-02 接线：以前这里是硬编码 `Vec::new()` ——
+        //    `McpManager::mount()` 的产出**从来没到过 agent**。
+        //    现在由调用方从 manager 收集（见 `ready_mounts`）。
+        workbenches,
         platform_tools: PlatformToolset::legion_default().tools().to_vec(),
         personality,
     })

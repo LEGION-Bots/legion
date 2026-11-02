@@ -63,6 +63,8 @@ async fn a_real_turn_lands_in_chat_log() {
         }),
         // 测试路径：不装 session-focus（需要 agent 身份 + 状态源）
         None,
+        // 测试路径：没有工作台
+        None,
     );
 
     let rt = legion_ides::spawn_runtime(&assembled);
@@ -155,6 +157,8 @@ async fn failed_turn_stores_end_reason() {
         }),
         // 测试路径：不装 session-focus（需要 agent 身份 + 状态源）
         None,
+        // 测试路径：没有工作台
+        None,
     );
 
     let rt = legion_ides::spawn_runtime(&assembled);
@@ -220,6 +224,8 @@ async fn same_turn_id_in_two_runs_are_two_rows() {
             }),
             // 测试路径：不装 session-focus（需要 agent 身份 + 状态源）
             None,
+            // 测试路径：没有工作台
+            None,
         );
         let rt = legion_ides::spawn_runtime(&assembled);
         rt.submit(Input::user("第一次运行的对话"));
@@ -248,6 +254,8 @@ async fn same_turn_id_in_two_runs_are_two_rows() {
                 run_id: "run_B".into(),
             }),
             // 测试路径：不装 session-focus（需要 agent 身份 + 状态源）
+            None,
+            // 测试路径：没有工作台
             None,
         );
         let rt = legion_ides::spawn_runtime(&assembled);
@@ -295,6 +303,8 @@ async fn without_target_nothing_is_written() {
         None,
         // 测试路径：不装 session-focus（需要 agent 身份 + 状态源）
         None,
+        // 测试路径：没有工作台
+        None,
     );
 
     let rt = legion_ides::spawn_runtime(&assembled);
@@ -331,6 +341,8 @@ async fn two_turns_are_two_rows() {
             run_id: "testrun".into(),
         }),
         // 测试路径：不装 session-focus（需要 agent 身份 + 状态源）
+        None,
+        // 测试路径：没有工作台
         None,
     );
 
@@ -387,6 +399,8 @@ async fn injected_history_is_not_stored_again() {
             run_id: "testrun".into(),
         }),
         // 测试路径：不装 session-focus（需要 agent 身份 + 状态源）
+        None,
+        // 测试路径：没有工作台
         None,
     );
 
