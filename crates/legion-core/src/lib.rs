@@ -42,6 +42,15 @@ pub mod authority;
 /// 判据：至少三类场景要用它（展示 HTML 报告 / agent 驱动真浏览器 / 打开 PDF），
 /// 每个 tool 各写一遍必然有人漏 `--user-data-dir`（然后 CDP 永远连不上）。
 pub mod browser;
+/// ⭐ **内置 MCP server** —— 住在 legion 自己进程里，不走子进程。
+///
+/// 第一批住户：秒表（`stopwatch`）。它是**机制试验台**，不是「小工具」——
+/// 一个 server 就能覆盖 MCP App 的全部机制（资源型工具 / 工具面 / UI 面 / 双向同步）。
+///
+/// ⚠️ 内置跟第三方 server 的差别**只有传输**（[`mcp::InProcessTransport`] vs stdio / HTTP）。
+/// 握手 / `tools/list` / `tools/call` 走的是同一个 [`mcp::McpClient`]，一行不改。
+/// 如果发现要为「内置」写第二条调用路径 ⇒ 说明设计错了。
+pub mod builtin;
 /// ⭐ **凭据从哪来** —— trait 表达，不碰具体实现（同 [`ports`] 的手法）。
 ///
 /// 判据：同一句「拿 api_key / base_url」，开发（`.env`）和生产（云服务下发）

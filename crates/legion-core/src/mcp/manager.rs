@@ -92,6 +92,40 @@ impl McpManager {
             .get_mut(id)
             .ok_or_else(|| McpError::NoSuchServer(id.to_string()))?;
 
+        // ⭐⭐ **已经是 Ready 就直接返回，绝不重建**（2026-11-02 修）
+        //
+        // ## 这个 bug 长什么样（实测）
+        //
+        // 秒表是有状态的 server（一个进程内 `HashMap<watch_id, Stopwatch>`）。
+        // 每次切 agent，工作台会重新挂载 → `connectServer()` → `startMcpServer`
+        // ⇒ 没这行的话，**每次切 agent 都造一个全新的空 server**：
+        //
+        // ```text
+        // t1 开表      → 实例 A   ← 表在这儿
+        // 切到 t2      → 实例 B   ← A 变孤儿（进程里还活着，manager 不再持有）
+        // 切回 t1      → 实例 C
+        // t1: "我的表没了"        ← C 里当然没有 A 的表
+        // ```
+        //
+        // 表现为「表自己消失」，而且**不报错** —— 最难查的一类。
+        //
+        // ## 语义判据
+        //
+        // **`start` 是「确保它起来」，不是「重建」。** 两个动作不该共用一个函数：
+        //
+        // | 意图 | 语义 |
+        // |---|---|
+        // | 我想用它 | `start` —— 起来了就别动（幂等）|
+        // | 它坏了 / 配置改了 | `restart` —— 显式重建（**还没实现，别混进来**）|
+        //
+        // ⚠️ **对有状态的 server，这条不是优化，是正确性** ——
+        // 不幂等就意味着「任何重新挂载都等于清库」。
+        //
+        // ⚠️ `Failed` 状态**不**短路（要允许重试）；只有 `Ready` 才幂等。
+        if matches!(entry.status, McpServerStatus::Ready(_)) {
+            return Ok(());
+        }
+
         let transport = match from_config(&entry.config.transport) {
             Ok(t) => t,
             Err(e) => {

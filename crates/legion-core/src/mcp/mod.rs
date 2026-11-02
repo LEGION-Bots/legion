@@ -24,9 +24,11 @@
 //! 单测不该依赖 `npx` 和网络（那会让 `cargo test -p legion-core` 变慢变脆）。
 
 pub mod client;
+pub mod inprocess;
 pub mod manager;
 pub mod transport;
 
 pub use client::McpClient;
+pub use inprocess::InProcessTransport;
 pub use manager::McpManager;
 pub use transport::Transport;

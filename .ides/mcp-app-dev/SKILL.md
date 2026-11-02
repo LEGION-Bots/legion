@@ -180,6 +180,25 @@ curl -sS -o /dev/null -w "%{http_code}" http://[::1]:1420/sandbox.html   # → 0
 ⇒ **先证明入口是通的，再谈内部逻辑。** 入口不通和内部故障长得一模一样。
 （修复：`sandboxProxyUrl` 用 `127.0.0.1` 而不是 `[::1]`；两者同服务不同 origin，仍是 loopback。）
 
+⚠️⚠️ **2026-11-02 补充，这条的教训比坑本身重要**：
+
+这个坑**本 skill 早就记了**（连 `lsof` + `curl` 命令都写了），
+但 **`main` 上的代码一直没修**（`ec26855` 写的就是 `[::1]`）——
+写这份 skill 的人是在预研分支上验的，结论记进了文档，**修复没回主干**。
+
+⇒ 结果：2026-11-02 做秒表时**又踩了一次**，报错一模一样。
+
+**判据：结论进了文档 ≠ 防线进了代码。**
+所以现在修的时候顺手做了两件事：
+
+1. 抽了个纯函数 `loopbackAlias(hostname)`（`workbench/host.ts`）
+2. 加了 `host.test.ts`，其中一条断言是 **「绝不返回 IPv6 字面量」**
+
+负向验证过：把实现改回 `[::1]`，那条测试立刻红，报错消息精确到
+`loopbackAlias("localhost") 返回了 [::1] —— IPv6 在 vite dev 下连不上`。
+
+> **能靠测试守住的，不靠注释提醒。** 注释没人读；测试会红。
+
 ### ② ⭐⭐ HTML 不接 AppBridge ⇒ 挂载卡在 `await initialized`
 
 正常握手 **4 条消息，缺一不可**：
@@ -201,6 +220,29 @@ window.addEventListener('message', e => {
 ```
 
 有 1 条 vs 有 4 条，一眼分清「没起来」和「起来了没握上手」。
+
+⚠️⚠️ **2026-11-02 补充：`await initialized` 原本没有超时 ⇒ 会「无声挂起」**
+
+`host.ts` 里原来是裸 `await initialized`，而那个 Promise **永远不会 reject**。
+握手没完成时表现为：
+
+```text
+④ 把 xxx 字节 HTML 交给沙箱（它写进内层 iframe）…
+（然后就没有了 —— 没有下一步，也没有错误）
+```
+
+⚠️ **「卡住且不报错」比「报错」糟糕得多** —— 用户完全不知道该查什么。
+
+实测撞到的场景：**mock 页不接 AppBridge**（纯静态说明页）⇒
+`initialized` 永远不来 ⇒ 界面就那样挂着。
+
+**已修**：`initialized` 加了 10s 超时，超时消息直接列出那 4 条握手消息 +
+探针代码，把「查什么」写在错误里。
+
+> 顺带记一条：**mock 的 View 也必须接 AppBridge**。
+> 否则快通道不是「验不了界面」，而是**整个挂载挂住**。
+> 现在 `MOCK_STOPWATCH_HTML` 是接了 AppBridge 的 ——
+> 这样快通道能验完整握手 + 双向同步，只是「渲染」是说明页。
 
 ### ③ ⭐⭐⭐ 日志说「已推送」≠ View 收到了
 
@@ -230,6 +272,52 @@ return {
 
 ⚠️ `prewarm` 是 `void tick().then(...)` **不 await** —— 顺序错了就是赛跑。
 症状：**有时行有时不行**，最难查的一类。
+
+⚠️ **2026-11-02 实测确认这个顺序在 `main` 上是错的**：
+`agentPrewarm` 在 350 行发起、`registerDemoServers` 在 378 行 ⇒ **先建 agent 后注册 server**
+⇒ `workbenches` 装配时是空的 ⇒ 工具进不了 toolset，**且没有任何报错**。
+
+已挪到 `setAgent` 之后、`prewarm` 之前（两个约束的交集：既要让 agentId 先就绪，
+又要赶在 prewarm 前把 server 备好）。
+
+### ⑤ ⭐ 日志里的「字节数」别用 `.length`
+
+```ts
+log(`   ✓ ${html.length} 字节`);        // ❌ 这是 UTF-16 码元数
+log(`   ✓ ${byteLength(html)} 字节`);   // ✅ new TextEncoder().encode(s).length
+```
+
+实测：`stopwatch_app.html` 文件 **10987 字节**，但 `html.length === 9228`
+（464 个中文 + 一堆符号，每个多占 2 字节）。
+
+⚠️ 当时日志写「9228 **字节**」⇒ 我去查「文件是不是被截断了」，**白查一轮**。
+
+> **判据：数字是真的、但标签解释错了，比数字错更难查。**
+> 要么算对，要么把标签写对。
+
+### ⑥ ⭐⭐ `fixtures.ts` 的 `mcp.tool` 必须是**读**操作
+
+**这个 `tool` 不是「随便挑一个」** —— 它是**挂载工作台时自动调一次**
+用来给 View 喂初始数据的那个工具（`runtimes.svelte.ts` 的 `feedTool`）。
+
+我给秒表填的是 `stopwatch_start`，心想「反正它返回一个表，界面就有数据了」。
+
+⇒ 结果：**每挂载一次就凭空多一个秒表**。
+
+```text
+打开工作台      → +1 个表
+切到别的 agent  → +1 个表     （每个 agent 各 mount 一次）
+切回来          → +1 个表
+```
+
+用户看到的是「我什么都没点，怎么越来越多表」。
+
+**判据：挂载 = 打开看一眼，它不该产生副作用。**
+⇒ 这里必须是幂等的**读**操作（`list` / `read` / `get` / `status`）。
+
+⚠️ 这个约束**没法从类型上表达**（它就是个字符串），所以用测试守住：
+`fixtures.test.ts` 里有一条「每个 `mcp.tool` 都不是写操作」+ 负向验证
+（`looksLikeWrite` 检测器本身也被测，防「检测器永远为真」的假绿灯）。
 
 ---
 
@@ -309,3 +397,55 @@ app.ontoolresult = (r) => { rxCount++; /* 更新面板 */ };
 | 「✓ View 握手完成」打印两遍 | `dispose` 有没有调 `AppBridge.close()` |
 | 刷新后 View 本地状态丢了 | 走到了 `reloadByTool` 而不是 `updateByTool` |
 | `kind=inprocess` 注册报错 | `#[serde(rename="inprocess")]` 还在不在 |
+| **切 agent 之后「我的东西不见了」** | `connectServer` 有没有在调 `startMcpServer`（§7.1）|
+
+### 7.1 ⭐⭐ 「切 agent 之后有状态 server 的数据没了」
+
+**症状**：t1 开了个表 → 切到 t2 → 切回 t1 → t1 说「我的表不见了」。
+**而且不报错** —— 后续调用只会得到「没有这个 id」。
+
+**根因**：把「打开一个 tab」当成了「启动 server」。
+
+```text
+打开工作台 tab → connectServer() → startMcpServer → 新的 transport = 空的 State
+```
+
+（`start()` 原实现无条件重建；`transport_for()` 每次新建一份 `State`。）
+
+⇒ **每次切 agent 都造一个全新的空 server**，旧的那个还在进程里活着但没人持有它。
+
+**判据：mount 只是热拔插 toolset，不碰 server 生命周期。**（2026-11-02 煊定）
+
+| 是谁的事 | 归谁 |
+|---|---|
+| server 实例起来 / 停掉 / 重建 | **平台域** —— `McpManager` |
+| 把某个 server 的 toolset 挂到某个 agent | 装配（`AgentSpec.workbenches`）|
+| 打开一个工作台 tab、读它的界面 | **视图** —— `connectServer`，**只读** |
+
+⚠️ **「打开 tab」是用户看一眼，凭什么叫它启动进程 / 重置状态？**
+
+⚠️ **推论：关掉 tab 也**不该**停 server。**
+
+> 「不会停是正常的。因为 MCP server 自己进程内状态自己管理。
+>  工作台只是个前端呈现，不管生命周期。」—— 煊 2026-11-02
+
+⇒ 「关 tab 不停 server」是**正确行为**，不是待办。
+（我一开始把它写成遗留问题，被当场纠正。）
+
+| 层 | 管什么 | 不管什么 |
+|---|---|---|
+| **MCP server** | 自己的进程内状态 | 谁在看 |
+| **平台**（`McpManager`）| 实例起来 / 停掉 / 重建 | 里面存了什么 |
+| **工作台**（视图）| 呈现 + 交互 | **生命周期，一点都不碰** |
+
+**两道防线都要有**（缺一个都会复发）：
+
+| 防线 | 位置 | 守什么 |
+|---|---|---|
+| 语义：`start` 幂等 | `McpManager::start` | 已 Ready 直接返回，不重建 |
+| **结构：`connectServer` 只读** | `workbench/host.ts` | 用 `listMcpServers` 查状态，**不调 start** |
+
+⚠️ **光有第一道不够**：那是症状层，将来任何新调用方都会重蹈覆辙。
+**结构上不让它有这个机会**才对。
+
+⚠️ `Failed` 状态**不**短路（要允许重试）；只有 `Ready` 才幂等。

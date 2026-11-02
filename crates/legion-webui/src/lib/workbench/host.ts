@@ -114,10 +114,52 @@ export async function connectServer(
   emit: HostEmit = () => {},
 ): Promise<ServerConnection> {
   const log = logVia(emit);
-  log("① 连 MCP server …（**这一步在 Rust 侧**）");
-  // ⭐ 这里原来是 `new Client(...)` + `StreamableHTTPClientTransport` 直连 ——
-  //    现在换成一条 IPC：**spawn 子进程 / 建连接 / 握手全在 Rust**。
-  const view = await ipc.call("startMcpServer", { id });
+  log("① 取 MCP server 的能力清单 …（**这一步在 Rust 侧**）");
+
+  // ⚠️⚠️ **这里只读，不启动**（2026-11-02 修，煊定的判据）
+  //
+  // ## 原来的错
+  //
+  // 这里调的是 `startMcpServer` —— 即「打开一个工作台 tab」会**启动 server**。
+  // 而 `start()` 每次都会重建 transport，对有状态的 server = **清库**。
+  //
+  // 现场：t1 开了表 → 切到 t2（工作台重挂）→ 再切回 t1 → t1 说「我的表没了」。
+  //
+  // ## 判据：**mount 只是热拔插 toolset，不碰 server 生命周期**
+  //
+  // | 是谁的事 | 归谁 |
+  // |---|---|
+  // | server 实例起来 / 停掉 / 重建 | **平台域** —— `McpManager` |
+  // | 把某个 server 的 toolset 挂到某个 agent 上 | 装配（`AgentSpec.workbenches`）|
+  // | 打开一个工作台 tab、读它的界面 | **视图** —— 就这里，**只读** |
+  //
+  // ⚠️ 「打开 tab」是**用户看一眼**，凭什么叫它启动一个进程 / 重置一份状态？
+  //
+  // ⚠️ 光靠 `start()` 幂等来兜是不够的 —— 那是**症状层**：
+  // 将来任何一个新调用方都会重蹈覆辙。**结构上不让它有机会**才对。
+  const servers = await ipc.call("listMcpServers", {});
+  const found = servers.find((s) => s.id === id);
+
+  if (!found) {
+    throw new Error(
+      `没有注册过 id=${id} 的 MCP server。\n\n` +
+        `## 怎么办\n` +
+        `去「设置 → MCP」看有哪些，或者检查工作台配置里的 serverId 拼错了没有。`,
+    );
+  }
+
+  if (found.status !== "ready") {
+    // ⚠️ 失败要给 hint（不是只说「没起来」）
+    throw new Error(
+      `MCP server「${found.name}」现在是 ${found.status}，用不了。\n\n` +
+        (found.error ? `原因：${found.error}\n\n` : "") +
+        `## 怎么办\n` +
+        `去「设置 → MCP」把这个 server 启动起来 —— **工作台不负责启动它**\n` +
+        `（打开一个 tab 不该改变服务端状态）。`,
+    );
+  }
+
+  const view = found;
 
   // ⚠️ UI 地址由 **Rust 从工具的 `_meta` 解析好**（`tool.uiResource`）——
   //    前端不再自己调 `getToolUiResourceUri`（少一个要跟协议对齐的地方）。
@@ -143,8 +185,27 @@ export async function readUiResource(
   log(`② 读 UI 资源 ${uri} …（**这一步也在 Rust 侧**）`);
   // ⭐ 这就是「host 要交给 iframe 的那份 HTML」—— Rust 读好、经 IPC 递过来。
   const { html } = await ipc.call("readMcpUiResource", { id: conn.id, uri });
-  log(`   ✓ ${html.length} 字节`);
+  // ⚠️ 别用 `html.length` —— 那是 **UTF-16 码元数**，不是字节数。
+  //
+  // 实测（2026-11-02）：`stopwatch_app.html` 文件 10987 字节，
+  // 但 `html.length === 9228`（464 个中文 + 一堆符号，每个多占 2 字节）。
+  // 当时日志写的是「9228 **字节**」⇒ 我照着去查「文件是不是被截断了」，
+  // 白查一轮。
+  //
+  // ⇒ 判据：**数字是真的，但标签解释错了，比数字错更难查**。
+  //   要么算真字节，要么把标签写对。这里选算真字节（能跟 `wc -c` 直接对账）。
+  log(`   ✓ ${byteLength(html)} 字节（${html.length} 字符）`);
   return html;
+}
+
+/**
+ * 字符串的 **UTF-8 字节数**（不是 `.length`）。
+ *
+ * ⚠️ `.length` 是 UTF-16 码元数：中文 1 个、emoji 可能 2 个，
+ * 跟「这个 HTML 有多大」对不上（差 16% 都很正常）。
+ */
+function byteLength(s: string): number {
+  return new TextEncoder().encode(s).length;
 }
 
 /**
@@ -278,20 +339,67 @@ export type ViewSource =
  *
  * ## 独立源从哪来（dev，零配置）
  *
- * vite dev 监听 `[::1]:1420`，而浏览器认为：
+ * 拿**另一个回环别名**当沙箱源即可 —— 不用起第二个服务：
  *
- *     http://localhost:1420   ≠   http://[::1]:1420      ← 两个不同的 origin
+ *     http://localhost:1420   ≠   http://127.0.0.1:1420      ← 两个不同的 origin
  *
- * 于是**拿另一个别名当沙箱源**即可 —— 不用起第二个服务。
+ * ## ⚠️⚠️ 这里踩过一个坑，别再踩回去（2026-11-02 实测）
  *
- * ⚠️ **只在 dev 成立**。生产（tauri）没有第二个别名 ⇒ 返回 `null`（调用方降级）。
+ * 上一版用的是 `localhost ↔ [::1]`。**那是错的** —— 因为
+ * **vite dev 只监听 IPv4**：
+ *
+ * ```text
+ * $ lsof -nP -iTCP:1420 -sTCP:LISTEN
+ * TCP 127.0.0.1:1420 (LISTEN)          ← 只有 IPv4，没有 [::1]
+ *
+ * $ curl http://127.0.0.1:1420/sandbox.html   → 200
+ * $ curl http://[::1]:1420/sandbox.html       → 000（连不上）
+ * ```
+ *
+ * 后果：沙箱 iframe 加载失败，界面显示「工作台挂载失败 —— 沙箱容器 5s 内没有报 ready」。
+ *
+ * ⚠️ **那个报错在骗人**：它读起来像「沙箱容器内部没握手」，
+ * 实际是**入口压根没通**。入口不通和内部故障的症状一模一样。
+ *
+ * ⇒ 判据：**先证明入口是通的，再谈内部逻辑**（`lsof` + `curl` 两行的事）。
+ * 这也是 skill `mcp-app-dev` §3 坑① 记的同一条，我这次又踩了。
+ *
+ * ## 为什么用 `127.0.0.1 ↔ localhost` 这对
+ *
+ * 两者**都解析到 IPv4**（浏览器和 vite 都是），所以都能连通；
+ * 而 host 字符串不同 ⇒ **仍是两个 origin** ✓ 满足「Host 与 Sandbox 必须不同源」。
+ *
+ * ⚠️ **只在 dev 成立**。生产（tauri，`tauri://localhost`）没有第二个别名
+ * ⇒ 返回 `null`（调用方降级到同源 / srcdoc）。
  */
 export function sandboxProxyUrl(): string | null {
-  const h = location.hostname;
-  const alt =
-    h === "localhost" ? "[::1]" : h === "[::1]" || h === "::1" ? "localhost" : null;
+  const alt = loopbackAlias(location.hostname);
   if (!alt) return null;
   return `${location.protocol}//${alt}${location.port ? `:${location.port}` : ""}/sandbox.html`;
+}
+
+/**
+ * 给一个回环主机名，返回**另一个**回环别名（同服务、不同 origin）。
+ *
+ * ## ⚠️ 这条是纯函数，就是为了能被单测钉住
+ *
+ * 踩过的坑（2026-11-02，见 `sandboxProxyUrl` 的注释）：
+ * 上一版返回 `[::1]`，而 **vite dev 只监听 IPv4** ⇒ 沙箱 iframe 连不上
+ * ⇒ 界面报「沙箱容器 5s 内没有报 ready」（那个报错在骗人，实际是入口没通）。
+ *
+ * ⇒ `host.test.ts` 里有一条断言专门守着「**绝不返回 IPv6 字面量**」。
+ * 判据：**能靠测试守住的，不靠注释提醒**（注释没人读，测试会红）。
+ *
+ * ## 为什么只认这两个
+ *
+ * 其它主机名（生产 `tauri://localhost`、局域网 IP）**没有第二个别名可用**
+ * ⇒ 返回 `null`，调用方降级。别在这里硬编一个「像样的」地址糊弄过去。
+ */
+export function loopbackAlias(hostname: string): string | null {
+  // ⚠️ 别改成 "[::1]" / "::1" —— vite 不听 IPv6（实测：curl 返回 000）
+  if (hostname === "localhost") return "127.0.0.1";
+  if (hostname === "127.0.0.1") return "localhost";
+  return null;
 }
 
 /** 等沙箱容器报「我准备好了」（它加载完就发，走 window message 不经 bridge） */
@@ -322,9 +430,41 @@ export async function attachView(
   const win = iframe.contentWindow;
   if (!win) throw new Error("iframe.contentWindow 不可用");
 
-  const initialized = new Promise<void>((resolve) => {
+  // ⚠️⚠️ **`initialized` 必须有超时**（2026-11-02 补）。
+  //
+  // 之前是裸 `await`，而它**永远不会 reject**。握手没完成时会怎样：
+  // 日志停在「④ 把 HTML 交给沙箱…」，**没有任何错误**，界面就那样挂着。
+  //
+  // 实测撞到的场景：快通道（mock）下内层是静态说明页，它不接 AppBridge
+  // ⇒ `ui/notifications/initialized` 永远不来 ⇒ 永久挂起。
+  //
+  // ⚠️ 「卡住且不报错」比「报错」糟糕得多 —— 用户不知道该去查什么。
+  //    （skill `mcp-app-dev` §3 坑② 记的就是这个症状，但当时只记了原因，
+  //     没记「如果不接就会这样无声无息地挂着」。）
+  const INIT_TIMEOUT_MS = 10_000;
+  const initialized = new Promise<void>((resolve, reject) => {
     const prev = bridge.oninitialized;
+    const timer = setTimeout(() => {
+      reject(
+        new Error(
+          `View 在 ${INIT_TIMEOUT_MS / 1000}s 内没有报 "initialized"。\n\n` +
+            `## 最可能的原因\n` +
+            `界面 HTML **没有接 AppBridge** —— 它必须执行 \`await app.connect()\`，\n` +
+            `否则正常握手的 4 条消息里缺最后一条：\n\n` +
+            `    ui/notifications/sandbox-proxy-ready\n` +
+            `    ui/initialize\n` +
+            `    ui/notifications/initialized      ← 缺的就是这条\n` +
+            `    ui/notifications/size-changed\n\n` +
+            `## 排查\n` +
+            `在 View 里挂一个消息探针，看 \`postMessage\` 逐条录下来：\n\n` +
+            `    window.addEventListener('message', e => console.log(e.data?.method))\n\n` +
+            `有 1 条 vs 有 4 条，一眼分清「没起来」和「起来了没握上手」。`
+        )
+      );
+    }, INIT_TIMEOUT_MS);
+
     bridge.oninitialized = (params) => {
+      clearTimeout(timer);
       prev?.(params);
       log("   ✓ View 握手完成（ui/notifications/initialized）");
       resolve();
@@ -343,7 +483,8 @@ export async function attachView(
     await ready;
 
     await bridge.connect(new PostMessageTransport(win, win));
-    log(`④ 把 ${view.html.length} 字节 HTML 交给沙箱（它写进内层 iframe）…`);
+    // 同上：用真字节数，别用 `.length`
+    log(`④ 把 ${byteLength(view.html)} 字节 HTML 交给沙箱（它写进内层 iframe）…`);
     await bridge.sendSandboxResourceReady({ html: view.html });
 
     await initialized;
