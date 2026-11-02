@@ -609,8 +609,13 @@ const mockMcpRegistry = new Map<string, MockMcpEntry>();
 const MOCK_UI_TOOL = "get-time";
 const MOCK_UI_URI = "ui://mock/app.html";
 
-/** 秒表的那个 ui 工具名（跟 `fixtures.ts` 的 `tool` 字段 + Rust 的 `tools/list` 对齐） */
-const STOPWATCH_UI_TOOL = "stopwatch_start";
+/**
+ * 秒表的那个「ui 工具」名 —— **必须跟 `fixtures.ts` 的 `tool` 字段逐字一致**。
+ *
+ * ⚠️ 它是**挂载时喂数据的那个工具**（`runtimes.svelte.ts` 的 `feedTool`），
+ * 所以必须是**读**操作，不能是写 —— 否则每挂载一次就多一个秒表。
+ */
+const STOPWATCH_UI_TOOL = "stopwatch_list";
 const STOPWATCH_UI_URI = "ui://stopwatch/app.html";
 
 /**

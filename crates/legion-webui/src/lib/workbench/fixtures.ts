@@ -104,7 +104,18 @@ export const WORKBENCHES: Workbench[] = [
       //    - serverId 对不上 ⇒ 宿主连不到 server
       //    - tool 对不上   ⇒ 找不到工具，工作台打不开
       serverId: "stopwatch",
-      tool: "stopwatch_start",
+      // ⚠️⚠️ **挂载时喂数据必须用「读」工具，不能用「写」工具**（2026-11-02 踩过）
+      //
+      // 这个 `tool` 会在**每次挂载工作台时自动调一次**（`runtimes.svelte.ts`
+      // 的 `feedTool`），用来给 View 喂初始数据。
+      //
+      // 我原来写的是 `stopwatch_start` ⇒ **每挂载一次就凭空多一个秒表**：
+      // 打开工作台多一个、切 agent 又多一个、切回来再多一个……
+      // 用户看到的是「我什么都没点，怎么越来越多表」。
+      //
+      // 判据：**挂载 = 打开看一眼**，它不该产生副作用。
+      // 所以这里必须是幂等的**读**操作（list / read / get），不能是写。
+      tool: "stopwatch_list",
     },
   },
 ];
