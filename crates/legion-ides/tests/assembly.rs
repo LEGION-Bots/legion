@@ -98,6 +98,8 @@ async fn hooks_are_hot_swappable_without_clobbering_memory() {
         None,
         // 测试路径：不装 session-focus（需要 agent 身份 + 状态源）
         None,
+        // 测试路径：没有工作台
+        None,
     );
 
     // ① with_memory 装进去的 hook 在
@@ -193,6 +195,8 @@ async fn agent_ships_with_tool_output_spill_enabled() {
         None,
         // 测试路径：不装 session-focus（需要 agent 身份 + 状态源）
         None,
+        // 测试路径：没有工作台
+        None,
     );
     assert!(
         plain.agent.tool_output().is_some(),
@@ -214,6 +218,8 @@ async fn agent_ships_with_tool_output_spill_enabled() {
         tmp_ws(),
         None,
         // 测试路径：不装 session-focus（需要 agent 身份 + 状态源）
+        None,
+        // 测试路径：没有工作台
         None,
     );
     assert!(
@@ -261,6 +267,8 @@ async fn real_llm_end_to_end_writes_memory() {
         tmp_ws(),
         None,
         // 测试路径：不装 session-focus（需要 agent 身份 + 状态源）
+        None,
+        // 测试路径：没有工作台
         None,
     );
     let rt = legion_ides::spawn_runtime(&assembled);
@@ -323,6 +331,8 @@ async fn both_assembly_paths_install_the_sensing_hook() {
         None,
         // 测试路径：不装 session-focus（需要 agent 身份 + 状态源）
         None,
+        // 测试路径：没有工作台
+        None,
     );
     let names = plain.agent.hooks().names();
     assert!(
@@ -341,6 +351,8 @@ async fn both_assembly_paths_install_the_sensing_hook() {
         tmp_ws(),
         None,
         // 测试路径：不装 session-focus（需要 agent 身份 + 状态源）
+        None,
+        // 测试路径：没有工作台
         None,
     );
     let names = streaming.agent.hooks().names();

@@ -39,6 +39,41 @@ struct PlatformState {
     mcp: Arc<Mutex<McpManager>>,
 }
 
+/// ⭐ **工作台工具的执行通道** —— `legion_core::WorkbenchCaller` 的 Tauri 侧实现。
+///
+/// # 为什么它住在壳里（而不是 legion-ides）
+///
+/// 因为它要碰 `McpManager`，而 `McpManager` 的现实住在壳里（`PlatformState`）。
+/// `legion-ides` **不许 import tauri** ⇒ 只能由壳实现契约、递进去。
+///
+/// 这就是 AGENTS.md §3 那条「领域对象不碰框架」的标准手法，
+/// 跟 `WindowPort` 同一个套路：**core 定 trait，壳实现**。
+///
+/// # ⚠️ 它只翻译，不做决策
+///
+/// 方法体里没有 `if` 判断业务 —— 拿锁、转发、把锁中毒翻译成 `McpError`。
+/// 判据：每一行都是格式/生命周期转换。
+struct TauriWorkbenchCaller {
+    mcp: Arc<Mutex<McpManager>>,
+}
+
+impl legion_core::WorkbenchCaller for TauriWorkbenchCaller {
+    fn call_tool(
+        &self,
+        server_id: &str,
+        tool: &str,
+        args: serde_json::Value,
+    ) -> Result<serde_json::Value, legion_core::domain::mcp::McpError> {
+        let mut m = self.mcp.lock().map_err(|e| {
+            // 锁中毒 = 之前有人持锁 panic 了。翻译成协议错（不是 panic）
+            legion_core::domain::mcp::McpError::Protocol(format!(
+                "MCP manager 锁中毒，工作台调用放弃：{e}"
+            ))
+        })?;
+        m.call_tool(server_id, tool, args)
+    }
+}
+
 /// 给前端的 **MCP server 视图**（把 core 的配置 + 状态拍平成一个形状）。
 ///
 /// ⚠️ 为什么"拍平"而不是直接转 core 的枚举：前端不该认识 Rust 的枚举布局
@@ -780,7 +815,14 @@ fn main() {
     // ⭐ 聊天记录落盘用**同一个库实例**（`db.arc()`）。
     //    库坏了就不装 hook —— 但服务照起（跟上面「起不来不兜底、也不 panic」一致）。
     let chat_log_db = db.arc().ok();
-    let agent_state = match agent_cmds::AgentService::new(chat_log_db) {
+
+    // ⭐ MCP manager（2026-11-02 提前到这儿造）：
+    //    原来它在 `.manage(PlatformState { mcp: Arc::new(...) })` 里 inline 造，
+    //    现在 **agent 服务也要拿它**（工作台工具的执行通道是这个 Arc 的适配器）——
+    //    ⇒ 必须先有一个能 clone 的 `Arc`，两处各持一份。
+    let mcp = Arc::new(Mutex::new(McpManager::new()));
+
+    let agent_state = match agent_cmds::AgentService::new(chat_log_db, Arc::clone(&mcp)) {
         Ok(svc) => agent_cmds::AgentState::Ready(Arc::new(svc)),
         Err(e) => {
             eprintln!("[legion] agent 服务起不来：{e}");
@@ -797,9 +839,10 @@ fn main() {
         })
         // ⭐ 用系统默认程序打开文件（点附件卡片）—— 见 `open_with_default` 的注释
         .plugin(tauri_plugin_opener::init())
-        .manage(PlatformState {
-            mcp: Arc::new(Mutex::new(McpManager::new())),
-        })
+        // ⚠️ 用上面那个 `mcp`（不是再造一个）—— agent 那边的 caller 和
+        //    这里的命令必须操作**同一批**连接，否则「命令能列出 server、
+        //    agent 调工具却找不到」（两个 manager 实例）。
+        .manage(PlatformState { mcp })
         .manage(db)
         // ⭐ agent 服务（2026-10-24 接上）—— 起不来说明适配器/凭据有问题，
         //    但**不让整个 app 起不来**（用户还能用别的功能，且能看到日志）。

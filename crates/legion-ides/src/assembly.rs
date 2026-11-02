@@ -185,14 +185,17 @@ pub fn open_memory_in_ram(llm: Arc<dyn LlmClient>) -> Arc<GnmMemory> {
 ///
 /// ⚠️ **`llm` 必须和 `open_memory` 拿到的是同一个 Arc** ——
 /// 建两个 client 会变成两条独立连接池，将来记账会发现「有两个地方在花钱」。
-// ⚠️ `too_many_arguments`（8 个）—— **这不是噪音，是个真信号**：
-//    这个函数的「可选项」已经长到该打包了（`chat_log` / `sensing` 都是 Option）。
+// ⚠️ `too_many_arguments`（**9 个**）—— **这不是噪音，是个真信号**：
+//    这个函数的「可选项」已经长到该打包了
+//    （`chat_log` / `sensing` / `workbenches` 都是 Option）。
 //
-//    ⇒ 该做的重构是 `AssembleOpts { chat_log, sensing, .. }`，
-//    但那要动 20+ 个调用点，**不该混在「接 session-focus」这一件事里**。
+//    ⇒ 该做的重构是 `AssembleOpts { chat_log, sensing, workbenches, .. }`，
+//    但那要动 20+ 个调用点，**不该混在「接线」这一件事里**。
 //    （判据：一个 PR 一件事；补丁超过两轮就停手盘点。）
 //
-//    TODO(#145 后续)：参数打包。
+//    ⚠️ 2026-11-02：`assemble_agent` 也超了（8 个），两处同一个欠账。
+//
+//    TODO(#145 后续)：参数打包（两个函数一起收）。
 #[allow(clippy::too_many_arguments)]
 pub fn assemble_streaming(
     llm: Arc<dyn LlmClient>,
@@ -209,6 +212,13 @@ pub fn assemble_streaming(
     // ⚠️ 为什么不给默认值：Rust 没有默认参数，而 `None` 必须是**显式**的 ——
     //    跟 `events` 同一个判据（「不想收事件就传 NullSink，但必须显式」）。
     sensing: Option<SensingTarget>,
+    // ⭐ 这个 agent 的工作台（`None` = 没挂任何工作台）
+    //
+    // ⚠️ 为什么是 `Option<WorkbenchBinding>` 而不是 `Vec<WorkbenchMount>`：
+    //    caller（怎么够到）跟 mounts（有哪些）是同一个决定的两半，
+    //    分开传就能表达「有 mounts 没 caller」这种调不通的半截状态。
+    //    见 `WorkbenchBinding` 的注释。
+    workbenches: Option<crate::workbench_tool::WorkbenchBinding>,
 ) -> Assembled {
     let agent = install_chat_log(
         Agent::new(llm, system_prompt)
@@ -225,12 +235,13 @@ pub fn assemble_streaming(
             //    家（read/write/bash）+ 审计库（写进去的那份，读也读它）。
             //    ⚠️ 审计的 db/agent_id 必须和 `ChatLogTarget` **同一个** ——
             //       否则写进去的读不出来。
-            .with_tools(crate::tools::legion_toolset(
+            .with_tools(crate::tools::legion_toolset_with_workbenches(
                 crate::scope::LegionScope::bare(workspace.clone()).audit(
                     chat_log
                         .as_ref()
                         .map(|t| crate::scope::AuditTarget::new(t.db.clone(), t.agent_id.clone())),
                 ),
+                workbenches,
             )),
         chat_log,
     );
@@ -367,6 +378,15 @@ fn install_sensing(agent: Agent, sensing: Option<SensingTarget>) -> Agent {
 /// `Agent::new` 要 `Arc<dyn LlmClient>`，`ChatAdapter` 也要 ——
 /// **必须是同一个 Arc**。如果建两个 client，记忆提炼和对话会走两条独立的连接池，
 /// 而且将来要换模型/记账时会发现「有两个地方在花我的钱」。
+// ⚠️ `too_many_arguments`（8 个）—— 跟 `assemble_streaming` 是**同一个欠账**：
+//    可选项（`chat_log` / `sensing` / `workbenches`）该打包成 `AssembleOpts`。
+//    2026-11-02 加 `workbenches` 时它从 7 涨到 8（clippy 阈值正好 7）⇒ 报警。
+//
+//    ⇒ 收结构体要动 20+ 个调用点，不该混在「MCP 接线」这一件事里。
+//    判据同 `assemble_streaming`：一个 PR 一件事。
+//
+//    TODO(#145 后续)：两个函数一起收。
+#[allow(clippy::too_many_arguments)]
 pub fn assemble_agent(
     llm: Arc<dyn LlmClient>,
     system_prompt: impl Into<String>,
@@ -386,6 +406,12 @@ pub fn assemble_agent(
     chat_log: Option<ChatLogTarget>,
     // ⭐ 「用户在看谁」的注入目标（真 host 走这条 ⇒ 生产**必须**传 `Some`）
     sensing: Option<SensingTarget>,
+    // ⭐ 这个 agent 的工作台（`None` = 没挂任何工作台）
+    //
+    // ⚠️⚠️ 两条装配路径**都要接** —— 「用哪条路径建 agent 悄悄决定它有什么能力」
+    //    是这个文件反复踩的同一个坑（tools / chat_log / events 都是）。
+    //    `tests/assembly.rs` 的哨兵测试守这一类。
+    workbenches: Option<crate::workbench_tool::WorkbenchBinding>,
 ) -> Assembled {
     let agent = install_chat_log(
         Agent::new(llm, system_prompt)
@@ -398,12 +424,13 @@ pub fn assemble_agent(
             //    家（read/write/bash）+ 审计库（写进去的那份，读也读它）。
             //    ⚠️ 审计的 db/agent_id 必须和 `ChatLogTarget` **同一个** ——
             //       否则写进去的读不出来。
-            .with_tools(crate::tools::legion_toolset(
+            .with_tools(crate::tools::legion_toolset_with_workbenches(
                 crate::scope::LegionScope::bare(workspace.clone()).audit(
                     chat_log
                         .as_ref()
                         .map(|t| crate::scope::AuditTarget::new(t.db.clone(), t.agent_id.clone())),
                 ),
+                workbenches,
             )),
         chat_log,
     );

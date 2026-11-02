@@ -207,3 +207,48 @@ pub trait AgentHost {
     /// **不报错** —— 「按了 STOP 但正好已经跑完了」是正常竞态，不是错误。
     fn abort(&self, handle: &Self::Handle) -> Result<(), HostError>;
 }
+
+/// ⭐ **调一个工作台的工具** —— 工作台工具执行体跟 MCP 连接之间的那层。
+///
+/// ## 为什么需要它（2026-11-02，A 方案第一步撞上的）
+///
+/// 两边的**依赖方向和借用性都反着**：
+///
+/// | 谁 | 在哪 | 签名 |
+/// |---|---|---|
+/// | `McpManager::call_tool` | Tauri 层（`Arc<Mutex<McpManager>>`） | `&mut self` |
+/// | `Tool::call`（工作台工具的执行体） | `legion-ides` | `&self` |
+///
+/// 而 `legion-ides` **不许 import tauri**（依赖方向只能 tauri → ides → core）。
+/// ⇒ 中间垫一个 trait：**core 定契约，Tauri 实现**。
+///
+/// 这是 legion 已经用了三次的**同一手法**（见本文件抬头那张表），不是新机制。
+///
+/// ## ⚠️ 为什么 `&self` 而不是 `&mut self`
+///
+/// 同 [`AgentEventSink`] 的理由：契约**不预设并发模型**。
+/// 实现方要可变状态就自己上 `Mutex`（那是实现细节）——
+/// 定成 `&mut` 会把它传染给每一个调用方（`Tool::call` 就只能是 `&mut` 了）。
+///
+/// ## ⚠️ 为什么是**同步**签名
+///
+/// `legion-core` 故意不引 `tokio` / `async-trait`（契约是纯同步的，桥只存在于适配层）。
+/// 调用方（`WorkbenchTool::call`，是 `async`）自己用 `spawn_blocking` 包 ——
+/// MCP 调用可能几百毫秒到几秒，**不能阻塞执行器线程**。
+///
+/// ## ⚠️ 为什么参数要 `server_id`
+///
+/// [`ToolDescriptor`] 只有 name / description / input_schema，**没有「我属于哪个 server」**。
+/// 工作台工具平铺进 `ToolSet` 之后，这个信息只能在构造时绑死（同 `FsScope` 的手法）。
+pub trait WorkbenchCaller: Send + Sync {
+    /// 调 `server_id` 这个 server 的 `tool`，参数是原样的 JSON。
+    ///
+    /// 返回的是 MCP 的 `CallToolResult` **原样**（不在这里揉成人类可读文本）——
+    /// 怎么呈现是 agent 的事，中间层不该替它决定。
+    fn call_tool(
+        &self,
+        server_id: &str,
+        tool: &str,
+        args: serde_json::Value,
+    ) -> Result<serde_json::Value, crate::domain::mcp::McpError>;
+}

@@ -178,6 +178,37 @@ impl Tool for LegionThemeTool {
 /// 多了少了都是病。`tests/toolset_coverage.rs` 把这条钉死，
 /// `examples/list_toolset.rs` 手验时也会喊。
 pub fn legion_toolset(scope: crate::scope::LegionScope) -> ides_core::tool::ToolSet {
+    legion_toolset_with_workbenches(scope, None)
+}
+
+/// 同上，外加**这个 agent 的工作台工具**。
+///
+/// # 为什么要单独的入口，而不是给 `legion_toolset` 加参数
+///
+/// 两条理由：
+///
+/// **① 老调用点一行都不用改。** `legion_toolset(scope)` 仍然等于「没有工作台」。
+/// 测试 `toolset_coverage.rs` 探的就是那个形状，不该被可选项搅动。
+///
+/// **② 工作台工具的「声明」不在 `PlatformToolset` 里** —— 它们来自 MCP server
+/// 运行时返回的 `tools/list`。所以那套「声明 ↔ 执行体」对账**管不到它们**，
+/// 硬塞进去会让 `every_executor_has_a_declaration` 误报。
+/// 工作台的对账在 [`crate::workbench_tool::WorkbenchTool::from_mount`] 那一层
+/// （mount 里的工具数 → 减掉 app-only → 剩下的都有执行体，且是同构映射）。
+///
+/// # 命名冲突
+///
+/// 工具名会带 `<server>__` 前缀（见 [`crate::workbench_tool::NAME_SEP`]），
+/// 所以工作台之间不会撞。**但跟平台工具之间理论上会撞** ——
+/// 如果某个 server 恰好叫 `legion`、工具有个 `theme`，就会跟 `legion_theme` 冲突。
+///
+/// ⚠️ 现在的处理是**不处理**（`ToolSet` 后加的覆盖先加的），因为：
+/// 起一个叫 `legion` 的 server 是用户自己的选择，且这种撞名一眼能看出来。
+/// 真撞了再加显式检查 —— **别为没发生的事先造机制**（#147 的教训）。
+pub fn legion_toolset_with_workbenches(
+    scope: crate::scope::LegionScope,
+    workbenches: Option<crate::workbench_tool::WorkbenchBinding>,
+) -> ides_core::tool::ToolSet {
     let set = ides_core::tool::ToolSet::new();
     set.add(Arc::new(LegionThemeTool::new()));
     // 账户信息：只读，给全体 agent（用户一个账号）
@@ -193,5 +224,17 @@ pub fn legion_toolset(scope: crate::scope::LegionScope) -> ides_core::tool::Tool
     set.add(Arc::new(crate::audit_tool::LegionAuditDetailTool::new(
         &scope,
     )));
+
+    // 工作台工具（来自 MCP server 的 tools/list）—— 没有就不装
+    if let Some(binding) = workbenches {
+        for mount in &binding.mounts {
+            for tool in
+                crate::workbench_tool::WorkbenchTool::from_mount(mount, Arc::clone(&binding.caller))
+            {
+                set.add(Arc::new(tool));
+            }
+        }
+    }
+
     set
 }
