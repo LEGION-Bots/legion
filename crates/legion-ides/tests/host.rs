@@ -423,3 +423,70 @@ fn real_llm_calls_tool_and_produces_multiple_iters() {
         "多 iter 仍是一轮，只该有一个 turn_id"
     );
 }
+
+// ============ ⭐ 工作台热拔插的「接线」============
+
+/// ⚠️ **没装 `mount_source` 时，`attach_workbench` 必须报错**（2026-11-02）
+///
+/// # 这条守的是什么
+///
+/// `mount_source` 是 `Option`。没装时不报错的话，整个热拔插**静默失效**：
+///
+/// ```text
+/// 用户打开工作台 tab
+///   → attach_workbench 返回 Ok（看起来成功了）
+///   → 注册表记了一笔
+///   → 但 turn 开始的刷新 hook 根本没装上
+///   → agent 的 schema 里没有那个工具，**而且没有任何错误**
+/// ```
+///
+/// **我第一版就漏了 `with_mount_source`**，慢通道实测才发现
+/// （t1 说「我这轮注入的工具 schema 里一共 9 个，没有 stopwatch 里的任何一个」）。
+///
+/// 判据：**接线断了必须能看见，不能静默。**
+/// 静默失效比报错糟糕得多 —— 用户和我都不知道该去查什么。
+#[test]
+fn 没装_mount_source_时_attach_必须报错() {
+    let host = IdesAgentHost::with_llm_factory(|_spec, _role| {
+        Ok(Arc::new(ides_core::FakeLlm::new(vec![])))
+    })
+    .expect("建 host");
+
+    // ⚠️ 这个 host **故意**没调 `.with_mount_source(...)`
+    let err = host
+        .attach_workbench("t1", "stopwatch")
+        .expect_err("没装 mount_source 时必须报错，否则热拔插静默失效");
+
+    assert!(
+        err.contains("mount_source"),
+        "错误消息要点明是 mount_source 没装（不然照着报错也修不了）：{err}"
+    );
+}
+
+/// 装了 `mount_source` 之后，`attach` / `detach` 正常
+#[test]
+fn 装了_mount_source_之后_attach_正常() {
+    struct NoopSource;
+    impl legion_ides::workbench_refresh::MountSource for NoopSource {
+        fn build_tools(&self, _id: &str) -> Result<Vec<Arc<dyn ides_core::tool::Tool>>, String> {
+            Ok(Vec::new())
+        }
+    }
+
+    let host = IdesAgentHost::with_llm_factory(|_spec, _role| {
+        Ok(Arc::new(ides_core::FakeLlm::new(vec![])))
+    })
+    .expect("建 host")
+    .with_mount_source(Arc::new(NoopSource));
+
+    host.attach_workbench("t1", "stopwatch").expect("该成功");
+    assert_eq!(host.registered_servers("t1"), vec!["stopwatch"]);
+
+    // ⚠️ 返回值区分「真关掉了」和「本来就没开」
+    assert!(host.detach_workbench("t1", "stopwatch"), "本来有 ⇒ true");
+    assert!(
+        !host.detach_workbench("t1", "stopwatch"),
+        "本来没有 ⇒ false"
+    );
+    assert!(host.registered_servers("t1").is_empty());
+}

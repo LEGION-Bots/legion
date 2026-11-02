@@ -190,13 +190,35 @@ impl AgentService {
         //    这是当前唯一的「生产不该有」的东西，等 `DgcAccount`（云登录）接上就换。
         //    TODO(上线前): 换成 `DgcAccount`，并让这里的 `FakeAccount` 编译不过。
         let account = Arc::new(legion_ides::FakeAccount::new());
+
+        // ⚠️ caller 要**造一份、用两处**（执行通道 + 挂载源），所以先绑出来。
+        //    直接 `Arc::new(...)` 内联会让 `mcp` 被 move 走、第二处拿不到。
+        let caller: Arc<dyn legion_core::WorkbenchCaller> = Arc::new(crate::TauriWorkbenchCaller {
+            mcp: Arc::clone(&mcp),
+        });
+
         let host = IdesAgentHost::new(account)
             .map_err(|e| format!("agent 适配器起不来：{e}"))?
             // ⭐ 工作台工具的执行通道（2026-11-02）
             //
             // ⚠️ 必须在 `create` 之前装 —— 工具集是建 agent 那一刻装好的，
             //    晚装不会追溯已有 agent。
-            .with_workbench_caller(Arc::new(crate::TauriWorkbenchCaller { mcp }));
+            .with_workbench_caller(Arc::clone(&caller))
+            // ⭐ **MCP 工具从哪来**（2026-11-02，turn 边界热拔插）
+            //
+            // ⚠️⚠️ **漏掉这一行 = hook 根本装不上**，整个热拔插静默失效：
+            //    `mount_source = None` ⇒ `refresh_spec = None` ⇒ 不装 hook
+            //    ⇒ 注册表记了也没人用 ⇒ 「打开了工作台，agent 还是看不见工具」。
+            //
+            //    我第一版就漏了这行，慢通道实测才发现（t1 说 schema 里没有
+            //    stopwatch）。**接线断了不会报错，只会静默不生效** ——
+            //    这条和 docs 里「假的绿灯比红灯危险」是同一类。
+            .with_mount_source(Arc::new(
+                legion_ides::workbench_refresh::ManagerMountSource {
+                    manager: Arc::clone(&mcp),
+                    caller: Arc::clone(&caller),
+                },
+            ));
         // ⭐ 同一个 Db 实例（不是新开连接）—— 见 `main.rs` 的 `TodoDb::arc()`。
         let host = match chat_log_db {
             Some(db) => host.with_chat_log(db),
@@ -816,8 +838,9 @@ pub fn attach_workbench(
     agent_id: String,
     server_id: String,
 ) -> Result<(), String> {
-    state.get()?.host.attach_workbench(&agent_id, &server_id);
-    Ok(())
+    // ⚠️ 把 host 的 Err 原样抛给前端 —— 前端会 console.error。
+    //    「注册失败」必须能看见，否则就是「界面开了、工具没装上」的假绿灯。
+    state.get()?.host.attach_workbench(&agent_id, &server_id)
 }
 
 /// ⭐ **关掉工作台时调** —— 注销。

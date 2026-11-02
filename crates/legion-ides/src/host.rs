@@ -608,9 +608,25 @@ impl IdesAgentHost {
     /// ⇒ **在 turn 边界对齐，一个 turn 内工具集完全稳定。**
     ///
     /// （Anthropic 的 `tool_addition` / `tool_removal` 也是这么定的。）
-    pub fn attach_workbench(&self, agent_id: &str, server_id: &str) {
+    /// ## ⚠️ 返回 `Err` 的一种情况：**没装 `mount_source`**
+    ///
+    /// 那意味着 turn 开始的刷新 hook 根本没装上 ⇒ 注册表记了也没人用
+    /// ⇒ 「打开了工作台，agent 还是看不见工具」，**而且不报错**。
+    ///
+    /// 我第一版就漏了 `with_mount_source`，慢通道实测才发现（t1 说
+    /// schema 里没有 stopwatch）。**接线断了必须能看见，不能静默。**
+    pub fn attach_workbench(&self, agent_id: &str, server_id: &str) -> Result<(), String> {
+        if self.mount_source.is_none() {
+            return Err(format!(
+                "这个 host 没装 mount_source（MCP 工具从哪来）—— \
+                 工作台热拔插不会生效。\n\
+                 修法：构造 host 时调 `.with_mount_source(...)`（见 agent_cmds.rs）。\n\
+                 （agent={agent_id} server={server_id} 已记进注册表，但没有 hook 会用）"
+            ));
+        }
         let mut r = self.mcp_registry.lock().unwrap();
         r.attach(agent_id, server_id);
+        Ok(())
     }
 
     /// ⭐ **注销**：这个 agent 不再拥有这个 server。
