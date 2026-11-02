@@ -373,3 +373,41 @@ app.ontoolresult = (r) => { rxCount++; /* 更新面板 */ };
 | 「✓ View 握手完成」打印两遍 | `dispose` 有没有调 `AppBridge.close()` |
 | 刷新后 View 本地状态丢了 | 走到了 `reloadByTool` 而不是 `updateByTool` |
 | `kind=inprocess` 注册报错 | `#[serde(rename="inprocess")]` 还在不在 |
+| **切 agent 之后「我的东西不见了」** | `connectServer` 有没有在调 `startMcpServer`（§7.1）|
+
+### 7.1 ⭐⭐ 「切 agent 之后有状态 server 的数据没了」
+
+**症状**：t1 开了个表 → 切到 t2 → 切回 t1 → t1 说「我的表不见了」。
+**而且不报错** —— 后续调用只会得到「没有这个 id」。
+
+**根因**：把「打开一个 tab」当成了「启动 server」。
+
+```text
+打开工作台 tab → connectServer() → startMcpServer → 新的 transport = 空的 State
+```
+
+（`start()` 原实现无条件重建；`transport_for()` 每次新建一份 `State`。）
+
+⇒ **每次切 agent 都造一个全新的空 server**，旧的那个还在进程里活着但没人持有它。
+
+**判据：mount 只是热拔插 toolset，不碰 server 生命周期。**（2026-11-02 煊定）
+
+| 是谁的事 | 归谁 |
+|---|---|
+| server 实例起来 / 停掉 / 重建 | **平台域** —— `McpManager` |
+| 把某个 server 的 toolset 挂到某个 agent | 装配（`AgentSpec.workbenches`）|
+| 打开一个工作台 tab、读它的界面 | **视图** —— `connectServer`，**只读** |
+
+⚠️ **「打开 tab」是用户看一眼，凭什么叫它启动进程 / 重置状态？**
+
+**两道防线都要有**（缺一个都会复发）：
+
+| 防线 | 位置 | 守什么 |
+|---|---|---|
+| 语义：`start` 幂等 | `McpManager::start` | 已 Ready 直接返回，不重建 |
+| **结构：`connectServer` 只读** | `workbench/host.ts` | 用 `listMcpServers` 查状态，**不调 start** |
+
+⚠️ **光有第一道不够**：那是症状层，将来任何新调用方都会重蹈覆辙。
+**结构上不让它有这个机会**才对。
+
+⚠️ `Failed` 状态**不**短路（要允许重试）；只有 `Ready` 才幂等。

@@ -114,10 +114,52 @@ export async function connectServer(
   emit: HostEmit = () => {},
 ): Promise<ServerConnection> {
   const log = logVia(emit);
-  log("① 连 MCP server …（**这一步在 Rust 侧**）");
-  // ⭐ 这里原来是 `new Client(...)` + `StreamableHTTPClientTransport` 直连 ——
-  //    现在换成一条 IPC：**spawn 子进程 / 建连接 / 握手全在 Rust**。
-  const view = await ipc.call("startMcpServer", { id });
+  log("① 取 MCP server 的能力清单 …（**这一步在 Rust 侧**）");
+
+  // ⚠️⚠️ **这里只读，不启动**（2026-11-02 修，煊定的判据）
+  //
+  // ## 原来的错
+  //
+  // 这里调的是 `startMcpServer` —— 即「打开一个工作台 tab」会**启动 server**。
+  // 而 `start()` 每次都会重建 transport，对有状态的 server = **清库**。
+  //
+  // 现场：t1 开了表 → 切到 t2（工作台重挂）→ 再切回 t1 → t1 说「我的表没了」。
+  //
+  // ## 判据：**mount 只是热拔插 toolset，不碰 server 生命周期**
+  //
+  // | 是谁的事 | 归谁 |
+  // |---|---|
+  // | server 实例起来 / 停掉 / 重建 | **平台域** —— `McpManager` |
+  // | 把某个 server 的 toolset 挂到某个 agent 上 | 装配（`AgentSpec.workbenches`）|
+  // | 打开一个工作台 tab、读它的界面 | **视图** —— 就这里，**只读** |
+  //
+  // ⚠️ 「打开 tab」是**用户看一眼**，凭什么叫它启动一个进程 / 重置一份状态？
+  //
+  // ⚠️ 光靠 `start()` 幂等来兜是不够的 —— 那是**症状层**：
+  // 将来任何一个新调用方都会重蹈覆辙。**结构上不让它有机会**才对。
+  const servers = await ipc.call("listMcpServers", {});
+  const found = servers.find((s) => s.id === id);
+
+  if (!found) {
+    throw new Error(
+      `没有注册过 id=${id} 的 MCP server。\n\n` +
+        `## 怎么办\n` +
+        `去「设置 → MCP」看有哪些，或者检查工作台配置里的 serverId 拼错了没有。`,
+    );
+  }
+
+  if (found.status !== "ready") {
+    // ⚠️ 失败要给 hint（不是只说「没起来」）
+    throw new Error(
+      `MCP server「${found.name}」现在是 ${found.status}，用不了。\n\n` +
+        (found.error ? `原因：${found.error}\n\n` : "") +
+        `## 怎么办\n` +
+        `去「设置 → MCP」把这个 server 启动起来 —— **工作台不负责启动它**\n` +
+        `（打开一个 tab 不该改变服务端状态）。`,
+    );
+  }
+
+  const view = found;
 
   // ⚠️ UI 地址由 **Rust 从工具的 `_meta` 解析好**（`tool.uiResource`）——
   //    前端不再自己调 `getToolUiResourceUri`（少一个要跟协议对齐的地方）。

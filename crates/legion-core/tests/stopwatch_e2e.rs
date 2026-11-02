@@ -203,6 +203,60 @@ fn 不认识的内置_server_起不来且说明原因() {
     }
 }
 
+/// ⭐⭐ **重复 `start()` 不能清空状态**（2026-11-02 实测踩到的 bug）
+///
+/// # 现场
+///
+/// 每次切 agent，工作台会重新挂载 ⇒ `connectServer()` ⇒ `startMcpServer`。
+/// 而 `start()` 原来**无条件重建 transport**（= 新的 `State`）⇒
+/// **每次切 agent 都造一个全新的空 server**：
+///
+/// ```text
+/// t1 开表      → 实例 A   ← 表在这儿
+/// 切到 t2      → 实例 B   ← A 变孤儿
+/// 切回 t1      → 实例 C
+/// t1: "我的表没了"
+/// ```
+///
+/// 用户看到的现象：「t1 说它的秒表不见了」，**而且不报错**。
+///
+/// # 判据
+///
+/// **`start` 是「确保它起来」，不是「重建」。**
+/// 对有状态的 server，这不是优化，是正确性 ——
+/// 不幂等就等于「任何重新挂载都等于清库」。
+#[test]
+fn 重复_start_不清空秒表状态() {
+    let mut m = started();
+
+    let id = m
+        .call_tool(
+            "stopwatch",
+            "stopwatch_start",
+            serde_json::json!({"label": "编译"}),
+        )
+        .unwrap()["structuredContent"]["watch_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // ⭐ 模拟「切 agent 又切回来」：再 start 两次
+    m.start("stopwatch").expect("重复 start 失败了");
+    m.start("stopwatch").expect("第三次 start 失败了");
+
+    // 表必须还在，而且按原来的 id 能读到
+    let out = m
+        .call_tool(
+            "stopwatch",
+            "stopwatch_read",
+            serde_json::json!({"watch_id": id}),
+        )
+        .expect("重复 start 之后表不见了 —— 状态被清空了");
+
+    assert_eq!(out["structuredContent"]["watch_id"], id);
+    assert_eq!(out["structuredContent"]["label"], "编译");
+}
+
 /// 界面资源能通过 manager 读到（不是只在 handler 里能读）
 #[test]
 fn 界面资源能通过_manager_读到() {
