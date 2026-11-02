@@ -790,25 +790,84 @@ const MOCK_UI_HTML = (uri: string) => `<!doctype html>
 const MOCK_STOPWATCH_HTML = `<!doctype html>
 <html><head><meta charset="utf-8"><title>秒表（mock）</title>
 <style>
-  body{margin:0;font:14px/1.7 -apple-system,"PingFang SC",sans-serif;color:#dcdce3;background:#101015;padding:20px}
+  body{margin:0;font:14px/1.7 -apple-system,"PingFang SC",sans-serif;color:#dcdce3;background:#101015;padding:18px}
   h1{font-size:15px;margin:0 0 10px}
   code{color:#8fc6e0;font-size:12px}
-  ul{padding-left:18px;margin:10px 0}
-  li{margin:4px 0}
-  .warn{color:#e8c07d;font-size:12px;margin-top:14px;line-height:1.8}
+  .banner{background:#3a2d12;border:1px solid #7a5c1e;color:#e8c07d;border-radius:8px;padding:9px 11px;font-size:12px;line-height:1.7;margin-bottom:14px}
+  button{font:inherit;border-radius:8px;border:1px solid #3a3a44;background:#26262e;color:#dcdce3;padding:6px 11px;cursor:pointer;margin-right:6px}
+  ul{list-style:none;padding:0;margin:12px 0}
+  li{display:flex;justify-content:space-between;gap:10px;padding:7px 9px;border:1px solid #2e2e36;border-radius:7px;margin-bottom:6px;font-family:ui-monospace,Menlo,monospace;font-size:12px}
+  .run{color:#7fc6a6}
+  .foot{margin-top:14px;font-size:11px;color:#6b6b78;font-family:ui-monospace,Menlo,monospace}
 </style></head>
 <body>
-  <h1>秒表 · mock 模式</h1>
-  <div>你现在看到的是<b>说明页</b>，不是秒表界面。</div>
-  <ul>
-    <li>真界面：<code>crates/legion-core/src/builtin/stopwatch_app.html</code></li>
-    <li>由 Rust <code>include_str!</code> 内嵌，经 <code>resources/read</code> 下发</li>
-    <li>要连真 server 才看得到 ⇒ <code>npm run tauri dev</code></li>
-  </ul>
-  <div class="warn">
-    ⚠️ 快通道验不了真界面（前端拿不到那份 HTML）。<br>
-    这里能验的是：侧栏出现 → 点开能挂载 → 工具清单正确。
+  <h1>秒表 · mock</h1>
+  <div class="banner">
+    ⚠️ <b>这一页不是秒表界面。</b>真界面在
+    <code>builtin/stopwatch_app.html</code>（Rust <code>include_str!</code> 内嵌，
+    前端拿不到）⇒ 要看真界面用 <code>npm run tauri dev</code>。<br>
+    <b>但下面这些是真的</b>：握手、<code>callServerTool</code>、<code>ontoolresult</code>
+    —— 快通道能验的就是这条链路。
   </div>
+  <div>
+    <button id="add">＋ 新秒表</button>
+    <button id="refresh">刷新</button>
+  </div>
+  <ul id="list"></ul>
+  <div class="foot" id="foot">连接中…</div>
+
+<script type="module">
+  // ⚠️ 这一页也必须接 AppBridge —— 不接的话宿主会**无声地永久挂起**
+  //    （等不到 initialized 消息）。判据见 host.ts 里那段注释。
+  //    ⚠️ 注意：这段在 JS 模板字符串里，**不能写反引号**，否则字符串当场断掉。
+  const { App } = await import(
+    "https://esm.sh/@modelcontextprotocol/ext-apps@2.0.4/app-with-deps"
+  );
+  const app = new App({ name: "StopwatchMock", version: "0.1.0" });
+
+  let rx = 0;
+  const foot = document.getElementById("foot");
+
+  function paint(items) {
+    const ul = document.getElementById("list");
+    ul.replaceChildren(...items.map((w) => {
+      const li = document.createElement("li");
+      const name = document.createElement("span");
+      name.textContent = (w.label || w.watch_id.slice(0, 8));
+      const t = document.createElement("span");
+      t.className = w.running ? "run" : "";
+      t.textContent = (w.elapsed_ms / 1000).toFixed(2) + "s" + (w.running ? " ▶" : "");
+      li.append(name, t);
+      return li;
+    }));
+    foot.textContent = "已同步 ×" + rx + " · 收到 " + items.length + " 个秒表";
+  }
+
+  app.ontoolresult = (r) => {
+    rx += 1;
+    const sc = r?.structuredContent;
+    if (Array.isArray(sc?.items)) paint(sc.items);
+    else foot.textContent = "已同步 ×" + rx + "（单个结果）";
+  };
+
+  async function call(name, args) {
+    try {
+      const r = await app.callServerTool({ name, arguments: args });
+      const sc = r?.structuredContent;
+      if (Array.isArray(sc?.items)) paint(sc.items);
+      rx += 1;
+      foot.textContent = "已同步 ×" + rx;
+    } catch (e) {
+      foot.textContent = "调用失败：" + (e?.message ?? e);
+    }
+  }
+
+  document.getElementById("add").onclick = () => call("stopwatch_start", {});
+  document.getElementById("refresh").onclick = () => call("stopwatch_list", {});
+
+  await app.connect();
+  await call("stopwatch_list", {});
+</script>
 </body></html>`;
 
 /**

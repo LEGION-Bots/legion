@@ -180,6 +180,25 @@ curl -sS -o /dev/null -w "%{http_code}" http://[::1]:1420/sandbox.html   # → 0
 ⇒ **先证明入口是通的，再谈内部逻辑。** 入口不通和内部故障长得一模一样。
 （修复：`sandboxProxyUrl` 用 `127.0.0.1` 而不是 `[::1]`；两者同服务不同 origin，仍是 loopback。）
 
+⚠️⚠️ **2026-11-02 补充，这条的教训比坑本身重要**：
+
+这个坑**本 skill 早就记了**（连 `lsof` + `curl` 命令都写了），
+但 **`main` 上的代码一直没修**（`ec26855` 写的就是 `[::1]`）——
+写这份 skill 的人是在预研分支上验的，结论记进了文档，**修复没回主干**。
+
+⇒ 结果：2026-11-02 做秒表时**又踩了一次**，报错一模一样。
+
+**判据：结论进了文档 ≠ 防线进了代码。**
+所以现在修的时候顺手做了两件事：
+
+1. 抽了个纯函数 `loopbackAlias(hostname)`（`workbench/host.ts`）
+2. 加了 `host.test.ts`，其中一条断言是 **「绝不返回 IPv6 字面量」**
+
+负向验证过：把实现改回 `[::1]`，那条测试立刻红，报错消息精确到
+`loopbackAlias("localhost") 返回了 [::1] —— IPv6 在 vite dev 下连不上`。
+
+> **能靠测试守住的，不靠注释提醒。** 注释没人读；测试会红。
+
 ### ② ⭐⭐ HTML 不接 AppBridge ⇒ 挂载卡在 `await initialized`
 
 正常握手 **4 条消息，缺一不可**：
@@ -201,6 +220,29 @@ window.addEventListener('message', e => {
 ```
 
 有 1 条 vs 有 4 条，一眼分清「没起来」和「起来了没握上手」。
+
+⚠️⚠️ **2026-11-02 补充：`await initialized` 原本没有超时 ⇒ 会「无声挂起」**
+
+`host.ts` 里原来是裸 `await initialized`，而那个 Promise **永远不会 reject**。
+握手没完成时表现为：
+
+```text
+④ 把 xxx 字节 HTML 交给沙箱（它写进内层 iframe）…
+（然后就没有了 —— 没有下一步，也没有错误）
+```
+
+⚠️ **「卡住且不报错」比「报错」糟糕得多** —— 用户完全不知道该查什么。
+
+实测撞到的场景：**mock 页不接 AppBridge**（纯静态说明页）⇒
+`initialized` 永远不来 ⇒ 界面就那样挂着。
+
+**已修**：`initialized` 加了 10s 超时，超时消息直接列出那 4 条握手消息 +
+探针代码，把「查什么」写在错误里。
+
+> 顺带记一条：**mock 的 View 也必须接 AppBridge**。
+> 否则快通道不是「验不了界面」，而是**整个挂载挂住**。
+> 现在 `MOCK_STOPWATCH_HTML` 是接了 AppBridge 的 ——
+> 这样快通道能验完整握手 + 双向同步，只是「渲染」是说明页。
 
 ### ③ ⭐⭐⭐ 日志说「已推送」≠ View 收到了
 
@@ -230,6 +272,28 @@ return {
 
 ⚠️ `prewarm` 是 `void tick().then(...)` **不 await** —— 顺序错了就是赛跑。
 症状：**有时行有时不行**，最难查的一类。
+
+⚠️ **2026-11-02 实测确认这个顺序在 `main` 上是错的**：
+`agentPrewarm` 在 350 行发起、`registerDemoServers` 在 378 行 ⇒ **先建 agent 后注册 server**
+⇒ `workbenches` 装配时是空的 ⇒ 工具进不了 toolset，**且没有任何报错**。
+
+已挪到 `setAgent` 之后、`prewarm` 之前（两个约束的交集：既要让 agentId 先就绪，
+又要赶在 prewarm 前把 server 备好）。
+
+### ⑤ ⭐ 日志里的「字节数」别用 `.length`
+
+```ts
+log(`   ✓ ${html.length} 字节`);        // ❌ 这是 UTF-16 码元数
+log(`   ✓ ${byteLength(html)} 字节`);   // ✅ new TextEncoder().encode(s).length
+```
+
+实测：`stopwatch_app.html` 文件 **10987 字节**，但 `html.length === 9228`
+（464 个中文 + 一堆符号，每个多占 2 字节）。
+
+⚠️ 当时日志写「9228 **字节**」⇒ 我去查「文件是不是被截断了」，**白查一轮**。
+
+> **判据：数字是真的、但标签解释错了，比数字错更难查。**
+> 要么算对，要么把标签写对。
 
 ---
 
