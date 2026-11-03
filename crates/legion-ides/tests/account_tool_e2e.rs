@@ -20,7 +20,7 @@ use legion_core::db::Db;
 use legion_core::domain::chat::ToolCallQuery;
 use legion_ides::assembly::ChatLogTarget;
 use legion_ides::tool_audit::ToolAuditSink;
-use legion_ides::{assemble_agent, memory_db_path, open_memory};
+use legion_ides::{assemble_agent_with_refresh, memory_db_path, open_memory};
 
 fn audit_sink(db: Arc<Db>, agent: &str) -> Arc<dyn ides_core::event::EventSink> {
     Arc::new(ToolAuditSink::new(
@@ -68,7 +68,7 @@ async fn agent_can_call_legion_account() {
     ]));
     let memory = open_memory(memory_db_path(dir.path()), llm.clone()).unwrap();
 
-    let assembled = assemble_agent(
+    let assembled = assemble_agent_with_refresh(
         llm,
         "你是一个简洁的助手。",
         memory,
@@ -83,6 +83,7 @@ async fn agent_can_call_legion_account() {
         None,
         // 测试路径：没有工作台
         None,
+        None, // 不装 turn 开始刷新的 hook（测试路径）
     );
 
     let rt = legion_ides::spawn_runtime(&assembled);

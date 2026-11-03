@@ -92,7 +92,9 @@ use ides_core::AgentRuntime;
 use legion_core::domain::agent::{AgentEvent as LegionEvent, AgentSpec, HostError};
 use legion_core::{AgentEventSink, AgentHost};
 
-use crate::assembly::{assemble_streaming, memory_db_path, open_memory, ChatLogTarget, LlmRole};
+use crate::assembly::{
+    assemble_streaming_with_refresh, memory_db_path, open_memory, ChatLogTarget, LlmRole,
+};
 
 /// 挂到 ides agent 上的**翻译官**（ides 事件 → legion 事件）。
 ///
@@ -419,6 +421,38 @@ pub struct IdesAgentHost {
     /// 跟 `chat_log` 同一个判据：用 builder 显式装，不塞进 `new()` 的参数
     /// （那会改所有构造点，而测试本来也不需要工作台）。
     workbench_caller: Option<Arc<dyn legion_core::WorkbenchCaller>>,
+    /// ⭐ **MCP 注册表** —— 「这个 agent 当前拥有哪些 MCP server」。
+    ///
+    /// ## 为什么它住在 host 里
+    ///
+    /// 它是**装配层的知识**：决定「给这个 agent 装哪些工具」是适配器的活，
+    /// 不是内核的、也不是平台管理器的。
+    ///
+    /// ## ⚠️ 注册 ≠ 生效
+    ///
+    /// 这里只记「谁拥有什么」。真正 `toolset.add()` 发生在 **turn 开始**
+    /// （`WorkbenchRefreshHook`）。两者的分界就是 prompt cache 的命脉 ——
+    /// turn 中间改 `tools` 数组会废掉整个 prefix cache。
+    ///
+    /// ## 谁写它
+    ///
+    /// 壳的 IPC 命令（前端开/关工作台 tab 时）。见 [`Self::attach_workbench`]。
+    mcp_registry: Arc<Mutex<crate::mcp_registry::McpRegistry>>,
+    /// ⭐ **每个 agent 的 ToolSet 句柄** —— 留着是为了在 turn 开始改它。
+    ///
+    /// ## 为什么必须留
+    ///
+    /// 之前每次 `create` 都是 `ToolSet::new()` 造完直接送进 agent，
+    /// **没有留引用** ⇒ 建好之后再也改不了（只能重造 agent）。
+    ///
+    /// `ToolSet` 内部是 `Arc<RwLock<..>>` 且 `Clone` 共享同一张表
+    /// ⇒ clone 一份留着，就能在运行时 `add` / `remove`。
+    ///
+    /// ⚠️ **不需要上游改** —— `with_tools(toolset.clone())` 传进去，
+    /// 我们手上留另一份，两边指向同一张表。
+    toolsets: Arc<Mutex<HashMap<String, ides_core::tool::ToolSet>>>,
+    /// ⭐ 「这些 server 现在长什么样」—— 生产是 `McpManager` 的适配器。
+    mount_source: Option<Arc<dyn crate::workbench_refresh::MountSource>>,
 }
 
 impl IdesAgentHost {
@@ -480,6 +514,9 @@ impl IdesAgentHost {
             // 默认不落盘；生产路径由壳显式调 `with_chat_log`
             chat_log: None,
             workbench_caller: None,
+            mcp_registry: Arc::new(Mutex::new(crate::mcp_registry::McpRegistry::new())),
+            toolsets: Arc::new(Mutex::new(HashMap::new())),
+            mount_source: None,
             // ⭐ 初始 = 「不知道」（`None`）。前端第一次切 agent 时才写入。
             //
             // ⚠️ 不要初始化成「第一个 agent」—— 那是**编**一个事实。
@@ -541,6 +578,73 @@ impl IdesAgentHost {
     pub fn with_workbench_caller(mut self, caller: Arc<dyn legion_core::WorkbenchCaller>) -> Self {
         self.workbench_caller = Some(caller);
         self
+    }
+
+    /// 装上「MCP 工具从哪来」—— 生产是 `ManagerMountSource`（包 `McpManager`）。
+    ///
+    /// ⚠️ **必须在 `create` 之前调**（hook 是建 agent 时装的）。
+    pub fn with_mount_source(
+        mut self,
+        source: Arc<dyn crate::workbench_refresh::MountSource>,
+    ) -> Self {
+        self.mount_source = Some(source);
+        self
+    }
+
+    /// ⭐ **注册**：这个 agent 现在「拥有」这个 MCP server。
+    ///
+    /// ## ⚠️ 注册 ≠ 生效
+    ///
+    /// 这个调用**不碰 toolset**。真正装工具发生在**下一个 turn 开始**
+    /// （`WorkbenchRefreshHook`）。
+    ///
+    /// ## 为什么不实时生效
+    ///
+    /// ① `tools` 数组在 hashed request prefix 最前面 ⇒ turn 中间改它，
+    ///    **整个 prompt cache 全废**
+    /// ② turn 内 `specs()` 每个 iter 重读 ⇒ 实时改会让**同一轮里前后两 iter
+    ///    看到不同的工具集**，而 LLM 上下文里还带着旧 schema 的 tool_calls
+    ///
+    /// ⇒ **在 turn 边界对齐，一个 turn 内工具集完全稳定。**
+    ///
+    /// （Anthropic 的 `tool_addition` / `tool_removal` 也是这么定的。）
+    /// ## ⚠️ 返回 `Err` 的一种情况：**没装 `mount_source`**
+    ///
+    /// 那意味着 turn 开始的刷新 hook 根本没装上 ⇒ 注册表记了也没人用
+    /// ⇒ 「打开了工作台，agent 还是看不见工具」，**而且不报错**。
+    ///
+    /// 我第一版就漏了 `with_mount_source`，慢通道实测才发现（t1 说
+    /// schema 里没有 stopwatch）。**接线断了必须能看见，不能静默。**
+    pub fn attach_workbench(&self, agent_id: &str, server_id: &str) -> Result<(), String> {
+        if self.mount_source.is_none() {
+            return Err(format!(
+                "这个 host 没装 mount_source（MCP 工具从哪来）—— \
+                 工作台热拔插不会生效。\n\
+                 修法：构造 host 时调 `.with_mount_source(...)`（见 agent_cmds.rs）。\n\
+                 （agent={agent_id} server={server_id} 已记进注册表，但没有 hook 会用）"
+            ));
+        }
+        let mut r = self.mcp_registry.lock().unwrap();
+        r.attach(agent_id, server_id);
+        Ok(())
+    }
+
+    /// ⭐ **注销**：这个 agent 不再拥有这个 server。
+    ///
+    /// 返回「本来有没有」—— 调用方靠它区分「真关掉了」和「本来就没开」。
+    pub fn detach_workbench(&self, agent_id: &str, server_id: &str) -> bool {
+        let mut r = self.mcp_registry.lock().unwrap();
+        r.detach(agent_id, server_id)
+    }
+
+    /// 这个 agent 现在拥有哪些 server（诊断 / 测试用）
+    pub fn registered_servers(&self, agent_id: &str) -> Vec<String> {
+        self.mcp_registry.lock().unwrap().servers_of(agent_id)
+    }
+
+    /// 某个 agent 的 toolset 句柄（诊断用：看现在真装了哪些工具）
+    pub fn toolset_of(&self, agent_id: &str) -> Option<ides_core::tool::ToolSet> {
+        self.toolsets.lock().unwrap().get(agent_id).cloned()
     }
 
     /// 把 `spec.workbenches` + 平台通道 汇成装配用的绑定。
@@ -743,7 +847,27 @@ impl AgentHost for IdesAgentHost {
             );
         }
 
-        let assembled = assemble_streaming(
+        // ⭐ **造 toolset 句柄 + 刷新 hook**（2026-11-02）
+        //
+        // 顺序上要**先造 toolset**（hook 要它的 clone），但 toolset 是在
+        // `assemble_streaming` 内部造的 —— 所以这里先做一个占位，
+        // 装配完再把 `assembled.toolset` 存起来。
+        //
+        // ⚠️ hook 自己也必须在 `Arc::new(agent)` 之前装 ⇒ 它的 toolset 得是
+        //    「assemble 内部造的那一个」。所以这里用 `Option` 传下去，
+        //    由 assemble 在造好 toolset 之后**自己**构造 hook。
+        //
+        // 判据：**hook 必须和 toolset 是同一个实例**，否则它改的是另一张表。
+        let refresh_spec = self
+            .mount_source
+            .as_ref()
+            .map(|src| crate::assembly::RefreshSpec {
+                agent_id: spec.id.clone(),
+                registry: self.mcp_registry.clone(),
+                source: src.clone(),
+            });
+
+        let assembled = assemble_streaming_with_refresh(
             chat_llm,
             system_prompt_for(spec),
             memory,
@@ -768,7 +892,15 @@ impl AgentHost for IdesAgentHost {
             }),
             // ⭐ 工作台（2026-11-02 接线）：`mounts` 来自 spec，`caller` 来自 host
             workbench_binding,
+            // ⭐ turn 开始刷新的「原料」—— assemble 拿到 toolset 后自己造 hook
+            refresh_spec,
         );
+
+        // ⭐ 存 toolset 句柄（诊断 + 将来别处要改工具集时用）
+        self.toolsets
+            .lock()
+            .unwrap()
+            .insert(spec.id.clone(), assembled.toolset.clone());
 
         // ── ⑤ 后台维护（记忆提炼 raw → REM）──
         //

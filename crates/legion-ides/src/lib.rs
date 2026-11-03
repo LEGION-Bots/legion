@@ -28,17 +28,24 @@ pub mod chat_adapter;
 pub mod chat_log_hook;
 pub mod fs_tools;
 pub mod host;
+/// ⭐ **MCP 注册表** —— 「这个 agent 当前拥有哪些 MCP server」。
+///
+/// ⚠️ **注册 ≠ 生效**：注册只记一笔（内存态），真正 `toolset.add()` 发生在
+/// **turn 开始**（`WorkbenchRefreshHook`）。两者的分界就是 prompt cache 的命脉。
+pub mod mcp_registry;
 pub mod scope;
 pub mod sensing_hook;
 pub mod show_tool;
 pub mod tool_audit;
 pub mod tools;
+pub mod workbench_refresh;
 pub mod workbench_tool;
 
 pub use account::FakeAccount;
 pub use assembly::{
-    assemble_agent, assemble_streaming, memory_db_path, open_memory, open_memory_in_ram,
-    spawn_runtime, Assembled, ChatLogTarget, LlmRole,
+    assemble_agent, assemble_agent_with_refresh, assemble_streaming,
+    assemble_streaming_with_refresh, memory_db_path, open_memory, open_memory_in_ram,
+    spawn_runtime, Assembled, ChatLogTarget, LlmRole, RefreshSpec,
 };
 pub use chat_adapter::ChatAdapter;
 pub use host::{system_prompt_for, system_prompt_for_test, IdesAgentHost};

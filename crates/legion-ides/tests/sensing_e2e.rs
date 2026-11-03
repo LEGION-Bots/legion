@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use ides_core::{AssistantReply, FakeLlm, Input, LlmClient, Message, ToolSpec};
-use legion_ides::{assemble_agent, memory_db_path, open_memory};
+use legion_ides::{assemble_agent_with_refresh, memory_db_path, open_memory};
 
 /// ⭐ 会**记住自己收到了什么**的假 LLM。
 ///
@@ -81,7 +81,7 @@ async fn perception_actually_reaches_the_model() {
     let llm = Arc::new(CapturingLlm::new(vec![AssistantReply::text("好")]));
     let memory = open_memory(memory_db_path(dir.path()), Arc::new(FakeLlm::new(vec![]))).unwrap();
 
-    let assembled = assemble_agent(
+    let assembled = assemble_agent_with_refresh(
         llm.clone(),
         "你是一个简洁的助手。",
         memory,
@@ -92,6 +92,7 @@ async fn perception_actually_reaches_the_model() {
         None,
         // 测试路径：没有工作台
         None,
+        None, // 不装 turn 开始刷新的 hook（测试路径）
     );
 
     let rt = legion_ides::spawn_runtime(&assembled);

@@ -1,6 +1,6 @@
 ---
 name: mcp-app-dev
-description: **给 legion 加一个内置 MCP App（工作台）的完整开发指引**（2026-10-30 端到端打通后沉淀，t1 真调 + 界面真双向同步已人肉验过）。含：内置 = 传输不同其余全同的判据 · 从零加一个内置 server 的 7 步 · 三条链路（agent 调 / 用户点 / 双向同步）的接法 · ⚠️ 一条形状约束（同步阻塞 ⇒ server 必须独立线程）· **四个真踩过的坑**（注释里的 URL 前提是错的 / HTML 不接 AppBridge 会卡死挂载 / mock 返回字符串给假绿灯 / 时序竞态）· 更新 vs 重新加载怎么验 · 已知缺口。**触发场景：要加/改内置工作台、要接 MCP App 的 UI、agent 调了工具但界面不动、工作台卡在「沙箱 5s 没报 ready」、或要决定「内置 vs 第三方 server」时 load。**
+description: **给 legion 加一个内置 MCP App（工作台）的完整开发指引**（2026-10-30 端到端打通后沉淀，t1 真调 + 界面真双向同步已人肉验过）。含：内置 = 传输不同其余全同的判据 · 从零加一个内置 server 的 7 步 · 三条链路（agent 调 / 用户点 / 双向同步）的接法 · ⚠️ 一条形状约束（同步阻塞 ⇒ server 必须独立线程）· **七个真踩过的坑**（注释里的 URL 前提是错的 / HTML 不接 AppBridge 会卡死挂载 / mock 返回字符串给假绿灯 / 时序竞态 / 字节数标签写错 / `mcp.tool` 必须是读操作 / **`Option` 型 builder 漏调 = 静默失效**）· 更新 vs 重新加载怎么验 · 已知缺口。**触发场景：要加/改内置工作台、要接 MCP App 的 UI、agent 调了工具但界面不动、工作台卡在「沙箱 5s 没报 ready」、或要决定「内置 vs 第三方 server」时 load。**
 ---
 
 # 内置 MCP App 开发指引
@@ -166,7 +166,7 @@ unwireAgentTools = await ipc.listen("agent:stream", (e) => {
 
 ---
 
-## 3. 四个真踩过的坑
+## 3. 真踩过的坑（七条，都付过代价）
 
 ### ① ⭐⭐⭐ 注释里的 URL 前提可能是错的
 
@@ -319,6 +319,47 @@ log(`   ✓ ${byteLength(html)} 字节`);   // ✅ new TextEncoder().encode(s).l
 `fixtures.test.ts` 里有一条「每个 `mcp.tool` 都不是写操作」+ 负向验证
 （`looksLikeWrite` 检测器本身也被测，防「检测器永远为真」的假绿灯）。
 
+### ⑦ ⭐⭐⭐ `Option` 型 builder 漏调 = 静默失效（`with_mount_source`）
+
+**症状**：热拔插链路「全绿」—— 单元测试 6 条过、clippy 干净、编译通过，
+慢通道实测却是：**打开秒表工作台，t1 说看不到任何工具。**
+
+**根因**：`McpManagerHost` 构造处调了 `.with_workbench_caller(...)`，
+**没调 `.with_mount_source(...)`**（全仓 `grep with_mount_source` **零调用**）。
+
+```text
+mount_source: None  ⇒  refresh_spec: None  ⇒  TurnStart hook 从没装上
+                    ⇒  agent 的 schema 永远是空的，且不报错
+```
+
+**判据一：生产环境必须装上的东西，不要做成 `Option` 型 builder 的可选调用。**
+漏了编译器不管你，运行时也不吭声 —— 这是最难查的一类。
+
+**判据二：非要做成 builder，就在用到它的地方加运行时检查，错误消息里直接写修法。**
+
+```rust
+let Some(source) = &self.mount_source else {
+    return Err(format!(
+        "没装 mount_source：工作台能开，但 agent 拿不到工具。\
+         修法：构造 host 时调 `.with_mount_source(...)`"
+    ));
+};
+```
+
+⚠️ 错误消息里**必须出现字段名**（`mount_source`）—— 不然照着报错也修不了。
+测试就断言这个字串。
+
+**判据三：配负向验证。** 把检查拿掉，那条测试必须红。
+
+```rust
+#[test] fn 没装_mount_source_时_attach_必须报错() { /* 断言 Err + 消息含 mount_source */ }
+#[test] fn 装了_mount_source_之后_attach_正常() { /* 断言 Ok */ }
+```
+
+⚠️⚠️ **为什么之前 6 条测试全绿也没抓到**：那 6 条是**直接构造 hook** 测的
+（测的是零件），**绕过了 host 装配**（测不到接线）。
+⇒ **零件绿 ≠ 装配通。** 慢通道一句话就能定位，因为那里跑的是真装配。
+
 ---
 
 ## 4. 交付前检查表
@@ -331,6 +372,16 @@ cargo run -p legion-core --example mcp_inprocess_probe   # 传输层前提
 ```
 
 ⚠️ 「工具在列表里」不算数 —— 要**真 call 一次**并断言状态真变（`toolset_coverage.rs` 守的那个病）。
+
+⚠️⚠️ **装配检查（零件绿 ≠ 装配通，§3 坑⑦）**：
+
+```bash
+grep -rn "with_mount_source\|with_workbench_caller" crates/   # 生产构造点都调了吗
+cargo test -p legion-ides --test host                        # 含「没装 mount_source 必须报错」
+```
+
+**判据**：builder 上的每个 `Option` 型依赖，生产路径都要有调用点。
+`grep` 到只有定义、没有调用 = 静默失效，测试一条都不会红。
 
 ### 前端
 
@@ -398,6 +449,7 @@ app.ontoolresult = (r) => { rxCount++; /* 更新面板 */ };
 | 刷新后 View 本地状态丢了 | 走到了 `reloadByTool` 而不是 `updateByTool` |
 | `kind=inprocess` 注册报错 | `#[serde(rename="inprocess")]` 还在不在 |
 | **切 agent 之后「我的东西不见了」** | `connectServer` 有没有在调 `startMcpServer`（§7.1）|
+| **tab 打开了，agent 仍说看不见工具** | ⭐ `grep -rn with_mount_source crates/` —— **零调用点 = hook 从没装上**（§3 坑⑦）|
 
 ### 7.1 ⭐⭐ 「切 agent 之后有状态 server 的数据没了」
 
@@ -449,3 +501,96 @@ app.ontoolresult = (r) => { rxCount++; /* 更新面板 */ };
 **结构上不让它有这个机会**才对。
 
 ⚠️ `Failed` 状态**不**短路（要允许重试）；只有 `Ready` 才幂等。
+
+### 7.2 ⭐⭐⭐ MCP toolset 什么时候刷新：**turn 边界**，不是实时
+
+> 「每次 turn 开始的时候搜集注册的 mcp 的 tools 覆盖到 agentruntime.toolset 是最合适的。
+>  注册≠已经 toolset.add 进去了。只是说明这个 agent 当前拥有这些 mcp，
+>  turn 启动的时候才加 toolset。」—— 煊 2026-11-02
+
+**核心概念分离：**
+
+| 概念 | 含义 | 存在哪 |
+|---|---|---|
+| **注册** | 这个 agent **拥有**这些 server | `McpRegistry`（内存态） |
+| **生效** | toolset 里**真的能调** | `ToolSet`，**只在 TurnStart 变** |
+
+#### 为什么不能实时（三个硬理由）
+
+**① `submit` ≠ turn 开始**
+`AgentHost::submit` 只是往队列投一条 Input 立刻返回。agent 正忙时消息**只是排队**
+⇒ 在 submit 里改 toolset = 改在**当前 turn 中间**。
+
+**② 改 `tools` 会废掉整个 prompt cache**
+`tools` 数组在 hashed request prefix 的**最前面**。改它——哪怕只增删一个工具——
+prefix 字节就变了，**cache 全废**（tools + system + 全部历史，按全价重算）。
+
+> Anthropic 的 `tool_addition` / `tool_removal` 也因此定在 **turn 之间**。
+
+**③ turn 内 `specs()` 每个 iter 重读**
+`run_loop → loop { run_iteration → ask_llm → self.tools.specs() }`
+⇒ turn 中间改表，**下一个 iter 就变**，而 LLM 上下文里还带着旧 schema 的 tool_calls。
+
+（`exec_tools` 拿到已移除的工具会报「未知工具」而不 panic，所以不崩 ——
+ 但没人想要那个中间态。）
+
+#### 实现：`Stage::TurnStart` hook
+
+```rust
+pub enum Stage {
+    TurnStart,      // ⭐ 一轮开头一次 —— 在第一次请求 LLM 之前
+    PerIteration,
+    TurnEnd,
+}
+```
+
+`begin_turn()` 里跑 `hooks.at(Stage::TurnStart, &mut ctx)`
+⇒ **位置精确**。而 `Hook::apply(&self, ...)` 是 `&self`
+⇒ hook 实例可以持有 `ToolSet` 的 clone 在 turn 开始时改它。
+
+⚠️ **不需要改上游** —— `ToolSet` 是 `Clone` 的（内部 `Arc<RwLock<..>>`，
+clone 共享同一张表）。之前我们**造完直接送进去、没留引用**，所以改不了。
+现在 `Assembled { toolset }` 把它带出来了。
+
+#### ⚠️ 怎么把 MCP 工具从扁平表里挑出来
+
+`ToolSet` 是一张扁平表，平台工具和 MCP 工具混在一起。清理时靠**前缀**：
+
+```
+mcp_<server>__<tool>     ← 例如 mcp_stopwatch__start
+```
+
+为什么不用「记录上次装了哪些名字」：**那多一份要对齐的状态**
+（记录 vs 表里实际有什么，一旦不同步就是「清了不该清的 / 没清干净」）。
+前缀是**从名字本身推出来的**，不存在第二份真相。
+
+⚠️ 为什么不照搬 ides 的 `mcp_<server>_<tool>`（单下划线）：
+我们的平台工具叫 `legion_audit_detail`，单下划线分不清哪段是 server。
+⇒ 取并集：**`mcp_` 前缀（一眼认出）+ `__` 分隔（能切开归属）**。
+
+#### ⭐ 三类 MCP 一视同仁
+
+| 类型 | 怎么注册 |
+|---|---|
+| **内置 MCP App**（秒表） | 打开工作台 tab |
+| **第三方 MCP App** | 打开工作台 tab |
+| **侧载 MCP**（无 UI） | 将来由 MCP hub / agent 配置（#133）|
+
+**挂载环节完全不区分** —— 都是「查注册表 → `mount(id)` → 装工具」。
+「是不是工作台」只是**一个标记**，不影响挂载。
+
+> 「如果我们的设计无法涵盖 mcp、mcp app（builtin）、mcp app（3party），
+>  那我们的设计就有点问题了。」—— 煊 2026-11-02
+
+#### ⚠️ 删掉的那个病根
+
+`ready_mounts()` 原来把**所有 Ready 的 server 挂给所有 agent**：
+
+```rust
+// ❌ 已删除
+let ready = mcp.list().filter(|s| s.is_ready());
+ready.iter().filter_map(|id| mcp.mount(id).ok()).collect()
+```
+
+症状：**没打开秒表工作台，t1 也能看见秒表工具。**
+⇒ 现在 `workbenches` 一律传空，真正的工具从 `McpRegistry` 在 turn 开始时装。
