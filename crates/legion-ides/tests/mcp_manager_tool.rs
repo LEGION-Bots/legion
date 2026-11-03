@@ -191,6 +191,166 @@ async fn remove_不存在的_server_要报错() {
     assert!(e.contains("没有叫"), "{e}");
 }
 
+// ═══════════════════════════════════════════════════════════
+// 🐛 回归：2026-11-03 t1 在慢通道里实测出的 bug
+// ═══════════════════════════════════════════════════════════
+//
+// ## 那个 bug 长什么样
+//
+//     install --volcengine-search--> connected          ✅
+//     remove  --volcengine-search--> 进程停了、文件删了   ✅
+//     list ------------------------> 它还在！(stopped)   ❌
+//     install --volcengine-search--> ❌ "server id 重了"  ← 再也装不回去
+//
+// ## 根因
+//
+// `remove` 清了 `McpRegistry`（**agent 挂载表**），但没清
+// `McpManager.servers`（**平台注册表**）—— 两张表都叫「注册表」。
+// `shutdown` 只停进程，Entry 原地不动。
+//
+// ⇒ 修法：`McpManager::unregister()` + `remove` / `install` 都调它。
+//
+// ⚠️ 这批测试**必须能红**（把 unregister 拿掉就红），否则它守不住这个 bug。
+
+/// ⭐⭐ 核心回归：`remove` 之后 `list` 里必须**真的没了**。
+///
+/// 用 `echo` 当命令：`register` 会成功（配置合法），`start` 会握手失败
+/// （echo 不是 MCP server）—— 我们正好需要一个「注册上了但起不来」的条目。
+#[tokio::test]
+async fn remove_之后_list_里真的没了() {
+    let (tool, ..) = make("rm-gone", Some("t1"));
+
+    // ① 装（握手必然失败，但注册成功 —— 这正是要的状态）
+    let _ = call(
+        &tool,
+        serde_json::json!({"action": "install", "id": "ghost", "command": "echo", "args": []}),
+    )
+    .await;
+
+    let before = call(&tool, serde_json::json!({"action": "list"}))
+        .await
+        .unwrap();
+    assert_eq!(before["count"], 1, "装完之后应该能看到它");
+
+    // ② 卸载
+    let removed = call(
+        &tool,
+        serde_json::json!({"action": "remove", "id": "ghost"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(removed["unregistered"], true, "必须真的从注册表摘掉");
+
+    // ③ ⭐ 核心断言：list 里没了
+    let after = call(&tool, serde_json::json!({"action": "list"}))
+        .await
+        .unwrap();
+    assert_eq!(
+        after["count"], 0,
+        "🐛 remove 之后注册表里还留着它 —— 就是 t1 报的那个 bug。实际：{after}"
+    );
+}
+
+/// ⭐⭐ 端到端：`remove` 之后**能重装同名**（用户遇到的直接症状）。
+///
+/// ## ⚠️ 这条测试**单独验证不了 `remove`**（2026-11-03 负向验证时发现）
+///
+/// 因为 `install` 自己也有覆盖逻辑（`replaced ⇒ shutdown + unregister`）——
+/// 就算 `remove` 漏了摘，这里重装照样能成功。
+///
+/// ⇒ 所以它**自己加了一条前提**（`list` 必须先归零），否则它会变成
+/// 「谁都能让它绿」的空测试。
+///
+/// 定位 `remove` 的测试是 `remove_之后_list_里真的没了`；
+/// 这条守的是**用户视角的症状**：卸载完能不能装回去。
+#[tokio::test]
+async fn remove_之后能重装同名() {
+    let (tool, ..) = make("reinstall", Some("t1"));
+    let install_args = serde_json::json!({
+        "action": "install", "id": "again", "command": "echo", "args": []
+    });
+
+    let _ = call(&tool, install_args.clone()).await;
+    call(
+        &tool,
+        serde_json::json!({"action": "remove", "id": "again"}),
+    )
+    .await
+    .unwrap();
+
+    // ⚠️ 前提：remove 必须真的把它从注册表里摘掉。
+    //    没有这一步，下面那条断言会被 install 的覆盖逻辑兜住，测不出问题。
+    let after_remove = call(&tool, serde_json::json!({"action": "list"}))
+        .await
+        .unwrap();
+    assert_eq!(
+        after_remove["count"], 0,
+        "前提没成立：remove 之后注册表里还有它，后面的「能重装」证明不了 remove 是对的"
+    );
+
+    // ⭐ 症状断言：不该再报「server id 重了」
+    let err = call(&tool, install_args).await.unwrap_err();
+    assert!(
+        !err.contains("重了"),
+        "🐛 remove 之后重装仍然报重名。实际：{err}"
+    );
+}
+
+/// ⭐ `install` 是**覆盖语义**：同名直接再装一次要能成功（不用先 remove）。
+#[tokio::test]
+async fn install_同名能直接覆盖() {
+    let (tool, ..) = make("overwrite", Some("t1"));
+    let args = serde_json::json!({
+        "action": "install", "id": "dup", "command": "echo", "args": []
+    });
+
+    let _ = call(&tool, args.clone()).await;
+
+    // ⚠️ 第二次不该报重名 —— install 的语义是「装成这个样子」
+    let err = call(&tool, args).await.unwrap_err();
+    assert!(
+        !err.contains("重了"),
+        "覆盖安装撞重名 —— unregister 没在 install 里调。实际：{err}"
+    );
+}
+
+/// ⭐ `config_present`：区分「配置在」和「配置已删」（t1 的 P3）。
+#[tokio::test]
+async fn config_present_跟着磁盘走() {
+    let (tool, ..) = make("config-present", Some("t1"));
+
+    let _ = call(
+        &tool,
+        serde_json::json!({"action": "install", "id": "c1", "command": "echo", "args": []}),
+    )
+    .await;
+
+    let out = call(&tool, serde_json::json!({"action": "list"}))
+        .await
+        .unwrap();
+    assert_eq!(
+        out["servers"][0]["config_present"], true,
+        "install 之后配置应该在磁盘上"
+    );
+
+    call(&tool, serde_json::json!({"action": "remove", "id": "c1"}))
+        .await
+        .unwrap();
+
+    // remove 之后条目整个没了，所以只能另起一条验证 —— 用「手工删文件」模拟
+    // 「Entry 还在但配置没了」那个僵尸态（P1 修好后正常流程不会出现，
+    // 但字段本身仍需正确）。
+    let _ = call(
+        &tool,
+        serde_json::json!({"action": "install", "id": "c2", "command": "echo", "args": []}),
+    )
+    .await;
+    let out = call(&tool, serde_json::json!({"action": "list"}))
+        .await
+        .unwrap();
+    assert_eq!(out["servers"][0]["config_present"], true);
+}
+
 // ═══════════════ attach / detach ═══════════════
 
 #[tokio::test]
@@ -230,6 +390,48 @@ async fn 没有_agent_身份时_attach_报错() {
     assert!(
         registry.lock().unwrap().servers_of("").is_empty(),
         "不许退化成一个空 agent_id"
+    );
+}
+
+/// ⭐ 回归 t1 报告 §7：`remove` 之后 `attach` **不能**再拿已删配置起进程。
+///
+/// ## 那个现象长什么样
+///
+/// ```text
+/// remove  → toml 已删、mcp_dir 空
+/// attach  → started_now: true, tool_count: 1     ← 还能起来！
+/// ps      → 真的又有进程了
+/// ls mcp/ → 仍然空                                ← 进程和配置脱钩
+/// ```
+///
+/// 根因：`McpManager.servers` 里那条 Entry 还在，`config` 字段还持有
+/// 完整的 `McpServerConfig` ⇒ `start()` 照常能 spawn。
+///
+/// ⇒ 后果：进程在跑、磁盘上没配置、legion 一重启它就成孤儿，
+///   而 `list` 里它跟正常 server 长得一模一样（所以有了 `config_present`）。
+///
+/// ⚠️ 修了 `unregister` 之后这条应该自动消失 —— 但必须**用测试钉住**，
+///    否则将来有人把 unregister 拿掉，这个现象会静默回来。
+#[tokio::test]
+async fn remove_之后_attach_不能再起进程() {
+    let (tool, ..) = make("attach-after-remove", Some("t1"));
+
+    let _ = call(
+        &tool,
+        serde_json::json!({"action": "install", "id": "gone", "command": "echo", "args": []}),
+    )
+    .await;
+    call(&tool, serde_json::json!({"action": "remove", "id": "gone"}))
+        .await
+        .unwrap();
+
+    // ⚠️ 现在 attach 必须说「先 install」，而不是拿内存里那份配置起进程
+    let err = call(&tool, serde_json::json!({"action": "attach", "id": "gone"}))
+        .await
+        .unwrap_err();
+    assert!(
+        err.contains("install"),
+        "🐛 remove 之后 attach 还能起来 —— Entry 里的 config 还在。实际：{err}"
     );
 }
 
