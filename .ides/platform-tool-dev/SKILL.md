@@ -360,7 +360,7 @@ npm run tauri dev
 
 ---
 
-## 8. 十个反例（我真踩过的）
+## 8. 十个反例（我真踩过的）+ 两个新增 §8.1 / §8.2
 
 | 错的写法 | 为什么错 |
 |---|---|
@@ -374,6 +374,129 @@ npm run tauri dev
 | 单测只用自己造的夹具 | 真实文件有一堆没预料的东西（实测：20 条印章标注） |
 | 缓存文件内容 | 用户在别处改过就过期 ⇒ 第二份真相 |
 | 只跑 typecheck 就交付 | `tsc` 不查 Svelte 语法 |
+| ⭐ **「停掉」和「忘掉」当成一个动作** | 见下 §8.1 |
+| ⭐ **`kill` 子进程 = 只杀一层** | 见下 §8.2 |
+
+---
+
+## 8.1 ⭐⭐ 「停掉」≠「忘掉」——**两张表都叫注册表**
+
+2026-11-03，`legion_mcp` 的 `remove` 写完、测试全绿、CI 全绿，
+**t1 一上慢通道就炸**：卸载之后**再也装不回来**。
+
+### 那个 bug 的形状
+
+```text
+install foo  → connected          ✅
+remove  foo  → 进程停了、文件删了   ✅
+list         → 它还在！(stopped)   ❌
+install foo  → ❌ "server id 重了"  ← 永远装不回去，只能重启
+```
+
+### 根因：两件事被当成一件
+
+```rust
+pub fn shutdown(&mut self, id: &str) -> Result<(), McpError> {
+    let entry = self.servers.get_mut(id)?;
+    entry.client = None;                      // 停进程
+    entry.status = McpServerStatus::Stopped;
+    Ok(())                                    // ← Entry 原地不动
+}
+```
+
+**`shutdown` 是「关灯」，不是「把房间从登记册上划掉」。**
+
+而且**两张表都叫「注册表」**：
+
+| 表 | 在哪 | 记什么 | 谁清 |
+|---|---|---|---|
+| `mgr.servers` | `McpManager` | 平台持有哪些（配置 + 连接） | ❌ **没人清** |
+| `McpRegistry` | 适配层 | 哪个 agent 挂了哪个 | `forget_server` |
+
+我注释里写「清注册表」，清的是第二张。**名字对上了，语义没对上。**
+
+### 判据（可复用）
+
+> **一个资源有两个生命周期终点时，必须有两个动词。**
+>
+> | 动词 | 语义 | 之后 `list` |
+> |---|---|---|
+> | `stop` / `shutdown` | 不用了，但**还在** | 还在（状态变了） |
+> | `unregister` / `forget` | **不认它了** | 没了 |
+
+⚠️ **自查方法**：写 `remove` / `delete` / `cleanup` 这类方法时，逐条问
+「**我清的是哪张表？还有没有别的表也记着它？**」
+
+⚠️ **两张表同名 = 高危**。命名时加限定词（`server_registry` vs `agent_mounts`），
+别让两个东西共享一个抽象词。
+
+### 顺带：`list` 要能区分「没起」和「没了」
+
+```rust
+stopped + tools: 0     ← 有两种完全不同的成因，字段上必须分开
+```
+
+| 情况 | attach 能起吗 | 重启后 |
+|---|---|---|
+| 配置在、只是没起 | ✅ | 还在 |
+| **配置已删（僵尸）** | **✅（Entry 里还留着 config）** | **必丢** |
+
+⇒ 加一个 `config_present` 字段。**不加的话，两者在 `list` 里一字不差。**
+
+---
+
+## 8.2 ⭐⭐ `Child::kill()` **只杀一层**——孙进程会变孤儿
+
+同一天，用户报「卸载 mcp server 没杀掉进程」，t1 报告说「进程真停了」。
+
+**两边都对** —— 因为杀的**和该杀的，不是同一个进程**。
+
+```text
+legion ──spawn──> npx / uvx（直接子进程）  ← Child::kill() 杀的是它
+                    └──spawn──> node / python（真正的 server）
+                                 ↑ 变孤儿，继续跑
+```
+
+### 实测证据（最小验证）
+
+```text
+bash -c 'sleep 300 & sleep 300' &     # wrapper 带两个孙进程
+kill <wrapper>
+# 结果：
+  PID  PPID PGID STAT COMMAND
+43226     1 43225 S  sleep 300    ← PPID=1（被 init 收养）
+43227     1 43225 S  sleep 300    ← PGID 指向已死的 wrapper
+```
+
+**PPID=1 就是孤儿。**
+
+### 修法（unix）
+
+```rust
+// spawn 时
+#[cfg(unix)]
+{ use std::os::unix::process::CommandExt as _; cmd.process_group(0); }
+let pgid = child.id() as i32;
+
+// Drop 时
+#[cfg(unix)]
+unsafe { libc::kill(-pgid, libc::SIGTERM); }   // ⚠️ 负号 = 发给整组
+let _ = child.kill();                          // 兜底
+let _ = child.wait();
+```
+
+⚠️ **Windows 没有进程组**（要 Job Object）⇒ 这个坑在 Windows 仍在，别以为修好了。
+
+### 判据
+
+> **只要 spawn 的是 `npx` / `uvx` / `sh -c` 这类 **wrapper**，
+> `child.kill()` 就一定不够。**
+>
+> 判据：**看进程树有没有比 `Child` 更深的一层。**
+
+⚠️ **验证方法**：负向验证时把 `killpg` 关掉，跑一遍，
+然后 `ps -o pid,ppid,pgid` **看有没有 PPID=1 的残留**。
+有 = 这个 bug 是真的（我第一次跑时因为超时把孤儿留在了机器上 —— 那恰好是证据）。
 
 ---
 
