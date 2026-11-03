@@ -2449,6 +2449,7 @@ name = "legion-core"
 version = "0.1.0"
 dependencies = [
  "browser-locations-core",
+ "libc",
  "lopdf",
  "rand 0.10.3",
  "rusqlite",
