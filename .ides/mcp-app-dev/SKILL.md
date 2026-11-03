@@ -1,6 +1,6 @@
 ---
 name: mcp-app-dev
-description: **给 legion 加一个内置 MCP App（工作台）的完整开发指引**（2026-10-30 端到端打通后沉淀，t1 真调 + 界面真双向同步已人肉验过）。含：内置 = 传输不同其余全同的判据 · 从零加一个内置 server 的 7 步 · 三条链路（agent 调 / 用户点 / 双向同步）的接法 · ⚠️ 一条形状约束（同步阻塞 ⇒ server 必须独立线程）· **四个真踩过的坑**（注释里的 URL 前提是错的 / HTML 不接 AppBridge 会卡死挂载 / mock 返回字符串给假绿灯 / 时序竞态）· 更新 vs 重新加载怎么验 · 已知缺口。**触发场景：要加/改内置工作台、要接 MCP App 的 UI、agent 调了工具但界面不动、工作台卡在「沙箱 5s 没报 ready」、或要决定「内置 vs 第三方 server」时 load。**
+description: **给 legion 加一个内置 MCP App（工作台）的完整开发指引**（2026-10-30 端到端打通后沉淀，t1 真调 + 界面真双向同步已人肉验过）。含：内置 = 传输不同其余全同的判据 · 从零加一个内置 server 的 7 步 · 三条链路（agent 调 / 用户点 / 双向同步）的接法 · ⚠️ 一条形状约束（同步阻塞 ⇒ server 必须独立线程）· **七个真踩过的坑**（注释里的 URL 前提是错的 / HTML 不接 AppBridge 会卡死挂载 / mock 返回字符串给假绿灯 / 时序竞态 / 字节数标签写错 / `mcp.tool` 必须是读操作 / **`Option` 型 builder 漏调 = 静默失效**）· 更新 vs 重新加载怎么验 · 已知缺口。**触发场景：要加/改内置工作台、要接 MCP App 的 UI、agent 调了工具但界面不动、工作台卡在「沙箱 5s 没报 ready」、或要决定「内置 vs 第三方 server」时 load。**
 ---
 
 # 内置 MCP App 开发指引
@@ -166,7 +166,7 @@ unwireAgentTools = await ipc.listen("agent:stream", (e) => {
 
 ---
 
-## 3. 四个真踩过的坑
+## 3. 真踩过的坑（七条，都付过代价）
 
 ### ① ⭐⭐⭐ 注释里的 URL 前提可能是错的
 
@@ -319,6 +319,47 @@ log(`   ✓ ${byteLength(html)} 字节`);   // ✅ new TextEncoder().encode(s).l
 `fixtures.test.ts` 里有一条「每个 `mcp.tool` 都不是写操作」+ 负向验证
 （`looksLikeWrite` 检测器本身也被测，防「检测器永远为真」的假绿灯）。
 
+### ⑦ ⭐⭐⭐ `Option` 型 builder 漏调 = 静默失效（`with_mount_source`）
+
+**症状**：热拔插链路「全绿」—— 单元测试 6 条过、clippy 干净、编译通过，
+慢通道实测却是：**打开秒表工作台，t1 说看不到任何工具。**
+
+**根因**：`McpManagerHost` 构造处调了 `.with_workbench_caller(...)`，
+**没调 `.with_mount_source(...)`**（全仓 `grep with_mount_source` **零调用**）。
+
+```text
+mount_source: None  ⇒  refresh_spec: None  ⇒  TurnStart hook 从没装上
+                    ⇒  agent 的 schema 永远是空的，且不报错
+```
+
+**判据一：生产环境必须装上的东西，不要做成 `Option` 型 builder 的可选调用。**
+漏了编译器不管你，运行时也不吭声 —— 这是最难查的一类。
+
+**判据二：非要做成 builder，就在用到它的地方加运行时检查，错误消息里直接写修法。**
+
+```rust
+let Some(source) = &self.mount_source else {
+    return Err(format!(
+        "没装 mount_source：工作台能开，但 agent 拿不到工具。\
+         修法：构造 host 时调 `.with_mount_source(...)`"
+    ));
+};
+```
+
+⚠️ 错误消息里**必须出现字段名**（`mount_source`）—— 不然照着报错也修不了。
+测试就断言这个字串。
+
+**判据三：配负向验证。** 把检查拿掉，那条测试必须红。
+
+```rust
+#[test] fn 没装_mount_source_时_attach_必须报错() { /* 断言 Err + 消息含 mount_source */ }
+#[test] fn 装了_mount_source_之后_attach_正常() { /* 断言 Ok */ }
+```
+
+⚠️⚠️ **为什么之前 6 条测试全绿也没抓到**：那 6 条是**直接构造 hook** 测的
+（测的是零件），**绕过了 host 装配**（测不到接线）。
+⇒ **零件绿 ≠ 装配通。** 慢通道一句话就能定位，因为那里跑的是真装配。
+
 ---
 
 ## 4. 交付前检查表
@@ -331,6 +372,16 @@ cargo run -p legion-core --example mcp_inprocess_probe   # 传输层前提
 ```
 
 ⚠️ 「工具在列表里」不算数 —— 要**真 call 一次**并断言状态真变（`toolset_coverage.rs` 守的那个病）。
+
+⚠️⚠️ **装配检查（零件绿 ≠ 装配通，§3 坑⑦）**：
+
+```bash
+grep -rn "with_mount_source\|with_workbench_caller" crates/   # 生产构造点都调了吗
+cargo test -p legion-ides --test host                        # 含「没装 mount_source 必须报错」
+```
+
+**判据**：builder 上的每个 `Option` 型依赖，生产路径都要有调用点。
+`grep` 到只有定义、没有调用 = 静默失效，测试一条都不会红。
 
 ### 前端
 
@@ -398,6 +449,7 @@ app.ontoolresult = (r) => { rxCount++; /* 更新面板 */ };
 | 刷新后 View 本地状态丢了 | 走到了 `reloadByTool` 而不是 `updateByTool` |
 | `kind=inprocess` 注册报错 | `#[serde(rename="inprocess")]` 还在不在 |
 | **切 agent 之后「我的东西不见了」** | `connectServer` 有没有在调 `startMcpServer`（§7.1）|
+| **tab 打开了，agent 仍说看不见工具** | ⭐ `grep -rn with_mount_source crates/` —— **零调用点 = hook 从没装上**（§3 坑⑦）|
 
 ### 7.1 ⭐⭐ 「切 agent 之后有状态 server 的数据没了」
 
