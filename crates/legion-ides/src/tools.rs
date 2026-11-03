@@ -225,6 +225,20 @@ pub fn legion_toolset_with_workbenches(
         &scope,
     )));
 
+    // ⭐ MCP 自治管理（issue #175）—— **有 MCP 能力才装**
+    //
+    // ⚠️ 为什么在这里而不是「host 装配完手动 add」：**两条装配路径会漏一条**
+    //    （`browser`/`tools`/`chat_log` 都踩过）。放进 scope ⇒ 两条路径
+    //    都从同一个 scope 造工具集，结构上不可能漏。
+    if let Some(mcp) = scope.mcp() {
+        set.add(Arc::new(crate::mcp_manager_tool::LegionMcpTool::new(
+            scope.agent_id(),
+            Arc::clone(mcp.registry()),
+            Arc::clone(mcp.manager()),
+            mcp.dir().to_path_buf(),
+        )));
+    }
+
     // 工作台工具（来自 MCP server 的 tools/list）—— 没有就不装
     if let Some(binding) = workbenches {
         for mount in &binding.mounts {

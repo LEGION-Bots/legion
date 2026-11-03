@@ -469,6 +469,11 @@ pub struct IdesAgentHost {
     /// HUD 里没有 `mcp:` 行（agent 不知道自己挂了哪些 MCP），**不报错**。
     /// 所以 `install_sensing` 对 `None` 会 warn。
     mcp: Option<Arc<Mutex<legion_core::McpManager>>>,
+    /// 侧载 MCP 配置目录（`~/.legion/mcp`）—— `legion_mcp` 的 install/remove 要用。
+    ///
+    /// ⚠️ 跟 `mcp` **同进同出**（见 `with_mcp` 的文档）：两个都是
+    /// 「agent 管理 MCP」这件事的一部分，缺一个就是静默失效。
+    mcp_dir: Option<std::path::PathBuf>,
 }
 
 impl IdesAgentHost {
@@ -534,6 +539,7 @@ impl IdesAgentHost {
             toolsets: Arc::new(Mutex::new(HashMap::new())),
             mount_source: None,
             mcp: None,
+            mcp_dir: None,
             // ⭐ 初始 = 「不知道」（`None`）。前端第一次切 agent 时才写入。
             //
             // ⚠️ 不要初始化成「第一个 agent」—— 那是**编**一个事实。
@@ -627,8 +633,20 @@ impl IdesAgentHost {
     ///
     /// ⚠️ 这与「它真的没有 MCP」在 HUD 里长得一模一样 —— 所以
     /// `install_sensing` 在 `None` 时会 warn（判据见坑⑦）。
-    pub fn with_mcp(mut self, manager: Arc<Mutex<legion_core::McpManager>>) -> Self {
+    /// ## ⚠️ 为什么 `dir` 跟 `manager` 在**同一个口子**（而不是两个 builder）
+    ///
+    /// 它们服务同一件事（agent 管理 MCP）：manager 管进程、dir 管配置文件。
+    /// 拆成两个 `Option` builder，漏掉一个就是**静默失效**
+    /// —— 正是坑⑦（`with_mount_source` 漏调）那类。
+    ///
+    /// 判据：**要么做成必选参数，要么让它们必须一起传。**
+    pub fn with_mcp(
+        mut self,
+        manager: Arc<Mutex<legion_core::McpManager>>,
+        dir: impl Into<std::path::PathBuf>,
+    ) -> Self {
         self.mcp = Some(manager);
+        self.mcp_dir = Some(dir.into());
         self
     }
 
@@ -947,6 +965,44 @@ impl AgentHost for IdesAgentHost {
             // ⭐ turn 开始刷新的「原料」—— assemble 拿到 toolset 后自己造 hook
             refresh_spec,
         );
+
+        // ⭐⭐ **`legion_mcp`**（issue #175）—— agent 自己装 / 卸 / 挂 / 摘 MCP。
+        //
+        // ## ⚠️ 为什么在这里 add，而不是让 `assemble` 的 scope 带上 MCP 能力
+        //
+        // `assemble_*` 有 **30 个调用点**（测试 + 探针），给它加第 11 个参数
+        // 的代价远大于收益。所以生产路径在这里补一行。
+        //
+        // ⚠️ **两处调的是同一个构造函数**（`LegionMcpTool::new`），
+        //    不会出现「两套实现漂移」。另一处见 `tools.rs` 的 `scope.mcp()`
+        //    —— 那条给「有 MCP 能力的环境」（测试 + 将来把 scope 统一之后）。
+        //
+        // 判据：**三样（registry + manager + dir）齐了才装**。
+        // 缺一个就不装 —— 装一个一调就报错的空壳，比不装更糟
+        // （agent 会一直试，还以为是自己用错了）。
+        match (&self.mcp, &self.mcp_dir) {
+            (Some(mgr), Some(dir)) => {
+                assembled
+                    .toolset
+                    .add(Arc::new(crate::mcp_manager_tool::LegionMcpTool::new(
+                        Some(spec.id.as_str()),
+                        self.mcp_registry.clone(),
+                        Arc::clone(mgr),
+                        dir.clone(),
+                    )));
+            }
+            (None, _) | (_, None) => {
+                // ⚠️ 不静默：agent 装不了 MCP 这件事，日志里要能看见
+                tracing::warn!(
+                    target: "legion::mcp",
+                    agent = %spec.id,
+                    "没装 legion_mcp —— MCP 能力不全（manager={} dir={}）。\
+                     agent 将无法自己安装 MCP。",
+                    self.mcp.is_some(),
+                    self.mcp_dir.is_some()
+                );
+            }
+        }
 
         // ⭐ 存 toolset 句柄（诊断 + 将来别处要改工具集时用）
         self.toolsets

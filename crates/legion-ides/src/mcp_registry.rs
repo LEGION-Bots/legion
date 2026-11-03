@@ -121,10 +121,20 @@ impl McpRegistry {
     }
 
     /// server 被删时清干净（不留悬空引用）
-    pub fn forget_server(&mut self, server_id: &str) {
+    /// 把某个 server 从**所有** agent 的清单里删掉，返回**从几个 agent 身上摘下来**。
+    ///
+    /// ⚠️ 删一个 server 是**全局动作**（`legion_mcp` 的 `remove` 用它）——
+    /// 只删「我」那一份会留下别人的悬空引用（他们的工具会指向一个不存在的 server）。
+    ///
+    /// 返回值给 `remove` 用来如实报告「影响了几个 agent」，不是给人看的装饰。
+    pub fn forget_server(&mut self, server_id: &str) -> usize {
+        let mut n = 0;
         for set in self.by_agent.values_mut() {
-            set.remove(server_id);
+            if set.remove(server_id) {
+                n += 1;
+            }
         }
+        n
     }
 
     /// 全部清掉（agent 销毁时）

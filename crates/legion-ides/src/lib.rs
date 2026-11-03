@@ -40,6 +40,12 @@ pub mod mcp_registry;
 /// 这个回答「**拥有 + 现在什么状态**」，需要 `McpManager`（在 core）。
 /// 两件事分开放，读的人不用猜。
 pub mod mcp_inventory;
+
+/// **`legion_mcp` 的执行体** —— agent 自己装 / 卸 / 挂 / 摘 MCP（issue #175）。
+///
+/// ⚠️ 声明在 `legion_core::domain::mcp_tools`（唯一事实源），这里只实现，
+/// 用 `platform_spec()` 读声明 —— **绝不抄第二份**。
+pub mod mcp_manager_tool;
 pub mod scope;
 pub mod sensing_hook;
 pub mod show_tool;
