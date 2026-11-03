@@ -51,14 +51,75 @@ fn declared() -> BTreeSet<String> {
         .collect()
 }
 
+/// ⭐ 造一个「满配」的 scope —— **带上 MCP 能力**。
+///
+/// ## ⚠️ 为什么不能只用 `bare`
+///
+/// `legion_mcp`（#175）是**条件性工具**：它要 registry + manager + dir
+/// 才装得上（没有这三样，装一个调不通的空壳比不装更糟）。
+///
+/// 用 bare scope 验「声明都有执行体」的话，它必然缺 —— 然后就会有人想把它
+/// 加进 `DEFERRED_PREFIX` 蒙过去。**那是掩盖，不是解决。**
+///
+/// 正解：**给一个能力齐备的 scope**，让它真的有执行体。
+/// 条件性本身另有一条测试（`legion_mcp_needs_mcp_access`）专门验。
+fn full_scope(home: &std::path::Path) -> LegionScope {
+    use std::sync::{Arc, Mutex};
+    LegionScope::bare(home).with_agent("__probe__").with_mcp(
+        Arc::new(Mutex::new(legion_ides::mcp_registry::McpRegistry::new())),
+        Arc::new(Mutex::new(legion_core::McpManager::new())),
+        home.join("mcp"),
+    )
+}
+
 fn executors() -> BTreeSet<String> {
     let home = std::env::temp_dir().join("legion-toolset-coverage-probe");
     std::fs::create_dir_all(&home).expect("建临时家");
-    legion_toolset(LegionScope::bare(&home))
+    legion_toolset(full_scope(&home))
         .specs()
         .iter()
         .map(|s| s.name.clone())
         .collect()
+}
+
+/// ⭐⭐ `legion_mcp` 是**条件性工具**：没有 MCP 能力就不装。
+///
+/// ## 为什么这条测试重要
+///
+/// 它同时钉住两件事：
+///
+/// | 环境 | 期望 | 不做会怎样 |
+/// |---|---|---|
+/// | `bare`（没 MCP 能力） | **不装** | 装一个一调就报错的空壳 —— agent 会一直试 |
+/// | 有 MCP 能力 | **装**（且声明对得上） | agent 不知道自己能装 MCP |
+///
+/// ⚠️ 光验「有就装」不够 —— 那不能证明「没有就不装」。
+/// 而「装了个空壳」恰恰是最坏的一种：**它看起来能用**。
+#[test]
+fn legion_mcp_needs_mcp_access() {
+    let home = std::env::temp_dir().join("legion-toolset-coverage-mcp-cond");
+    std::fs::create_dir_all(&home).expect("建临时家");
+
+    let bare: BTreeSet<String> = legion_toolset(LegionScope::bare(&home))
+        .specs()
+        .iter()
+        .map(|s| s.name.clone())
+        .collect();
+    assert!(
+        !bare.contains("legion_mcp"),
+        "没有 MCP 能力时**不该**装 legion_mcp —— \
+         装一个调不通的空壳会让 agent 反复试错"
+    );
+
+    let full: BTreeSet<String> = legion_toolset(full_scope(&home))
+        .specs()
+        .iter()
+        .map(|s| s.name.clone())
+        .collect();
+    assert!(
+        full.contains("legion_mcp"),
+        "有 MCP 能力时**必须**装 legion_mcp —— 否则 agent 装不了 MCP"
+    );
 }
 
 /// ⭐⭐ 核心：**每一条声明都必须有执行体**，除非在豁免前缀里。

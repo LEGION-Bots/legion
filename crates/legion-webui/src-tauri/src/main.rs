@@ -857,7 +857,12 @@ fn main() {
         }
     }
 
-    let agent_state = match agent_cmds::AgentService::new(chat_log_db, Arc::clone(&mcp)) {
+    let agent_state = match agent_cmds::AgentService::new(
+        chat_log_db,
+        Arc::clone(&mcp),
+        // ⭐ agent 自己装 MCP 的配置目录（issue #175）—— 跟启动加载同一个
+        roots.mcp(),
+    ) {
         Ok(svc) => agent_cmds::AgentState::Ready(Arc::new(svc)),
         Err(e) => {
             eprintln!("[legion] agent 服务起不来：{e}");

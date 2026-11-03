@@ -1,0 +1,557 @@
+//! **`legion_mcp` 的执行体** —— agent 自己装 / 卸 / 挂 / 摘 MCP（issue #175）。
+//!
+//! 声明在 `legion_core::domain::mcp_tools`（唯一事实源），本文件只实现。
+//!
+//! # ⚠️ 为什么在这（legion-ides）而不是 core
+//!
+//! `McpRegistry` 住在本 crate（它按 agent 归属，是适配层的概念）。
+//! 声明进 core（给前端读），执行体在这里（要真碰 registry + manager）。
+//!
+//! # ⚠️ 没有 enable / disable
+//!
+//! 详见 `legion_core::domain::mcp_tools` 的模块文档。一句话：
+//! **legion 按 agent 归属，`attach`/`detach` 直接回答「进不进上下文」，
+//! 不用绕道「起不起进程」。**
+//!
+//! # ⚠️ 阻塞调用
+//!
+//! `McpManager::start` 是**同步**的（spawn 进程 + 握手，可能几秒）。
+//! 这里直接在 `async fn` 里调 —— 跟 `agent_cmds` 的现有做法一致。
+//!
+//! 为什么不 `spawn_blocking`：`McpManager` 是 `std::sync::Mutex`，
+//! 移进 blocking 任务要在里面重新拿锁，而调用方（工具层）本来就是
+//! 「等一个结果」，没有别的并发任务要抢这个 runtime。
+//! ⚠️ 如果将来工具调用变频繁（比如并行调多个 MCP 工具），这里要重估。
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use ides_core::tool::{Tool, ToolSpec};
+use legion_core::domain::mcp::{McpServerConfig, McpServerStatus, McpTransport};
+use legion_core::McpManager;
+
+use crate::mcp_registry::McpRegistry;
+
+/// `legion_mcp` —— 一个工具，五个动作。
+pub struct LegionMcpTool {
+    /// ⚠️ `None` = 这个环境没有 agent 身份（测试 / 探针）。
+    /// `attach` / `detach` 必须**如实说「不知道我是谁」**，不能瞎挂。
+    agent_id: Option<String>,
+    registry: Arc<Mutex<McpRegistry>>,
+    manager: Arc<Mutex<McpManager>>,
+    /// 侧载配置目录（`~/.legion/mcp`）—— install / remove 要读写它。
+    mcp_dir: PathBuf,
+}
+
+impl LegionMcpTool {
+    pub fn new(
+        agent_id: Option<&str>,
+        registry: Arc<Mutex<McpRegistry>>,
+        manager: Arc<Mutex<McpManager>>,
+        mcp_dir: impl Into<PathBuf>,
+    ) -> Self {
+        Self {
+            agent_id: agent_id.map(String::from),
+            registry,
+            manager,
+            mcp_dir: mcp_dir.into(),
+        }
+    }
+}
+
+#[async_trait]
+impl Tool for LegionMcpTool {
+    fn spec(&self) -> ToolSpec {
+        // ⚠️ 声明只在 `PlatformToolset` 写一份，这里从它读（读不到就 panic）。
+        //    **绝不在这里抄第二份** —— 抄了就会漂移（`tools.rs` 的规矩）。
+        crate::tools::platform_spec(legion_core::domain::mcp_tools::NAME)
+    }
+
+    async fn call(&self, arguments: &str) -> anyhow::Result<String> {
+        let args: serde_json::Value = serde_json::from_str(arguments)
+            .map_err(|e| anyhow::anyhow!("参数不是合法 JSON：{e}"))?;
+        let action = args
+            .get("action")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| anyhow::anyhow!("缺少 action"))?;
+
+        match action {
+            "list" => self.action_list(),
+            "install" => self.action_install(&args),
+            "remove" => self.action_remove(&args),
+            "attach" => self.action_attach(&args),
+            "detach" => self.action_detach(&args),
+            other => Err(anyhow::anyhow!(
+                "不认识的 action {other:?}（可用：list / install / remove / attach / detach）"
+            )),
+        }
+    }
+}
+
+impl LegionMcpTool {
+    // ─────────────── list ───────────────
+
+    fn action_list(&self) -> anyhow::Result<String> {
+        // 「谁挂了它」反查：从 registry 出发（它才是归属的事实源）
+        let agent = self.require_agent()?;
+        let mine: Vec<String> = self
+            .registry
+            .lock()
+            .map_err(|_| anyhow::anyhow!("MCP 注册表锁中毒"))?
+            .servers_of(agent);
+
+        let manager = self
+            .manager
+            .lock()
+            .map_err(|_| anyhow::anyhow!("MCP manager 锁中毒"))?;
+
+        let mut servers = Vec::new();
+        for (id, cfg, status) in manager.list() {
+            let (state, tools, why) = match status {
+                McpServerStatus::Stopped => ("stopped", 0, None),
+                McpServerStatus::Ready(cap) => ("ready", cap.tools.len(), None),
+                McpServerStatus::Failed { why } => ("failed", 0, Some(why.clone())),
+            };
+            servers.push(serde_json::json!({
+                "id": id,
+                "name": cfg.name,
+                "state": state,
+                "tools": tools,
+                // ⚠️ 失败原因**原样照抄**，不加工 —— 至少能让人搜
+                "error": why,
+                // ⭐ 第三层：挂给谁了（agent 只看自己那份，但要知道有没有）
+                "attached_to_me": mine.iter().any(|m| m == id),
+            }));
+        }
+
+        // ⚠️ 也报「我挂着但 manager 里没有」的悬空引用 ——
+        //    那是 bug 现场，不能藏（正常流程不会出现，出现了要能看见）。
+        let dangling: Vec<&String> = mine
+            .iter()
+            .filter(|m| !servers.iter().any(|s| s["id"] == m.as_str()))
+            .collect();
+
+        Ok(serde_json::to_string_pretty(&serde_json::json!({
+            "mcp_dir": self.mcp_dir.display().to_string(),
+            "count": servers.len(),
+            "servers": servers,
+            "dangling_attachments": dangling,
+        }))?)
+    }
+
+    // ─────────────── install ───────────────
+
+    fn action_install(&self, args: &serde_json::Value) -> anyhow::Result<String> {
+        let id = self.require_id(args)?;
+        let transport_kind = args
+            .get("transport")
+            .and_then(|v| v.as_str())
+            .unwrap_or("stdio");
+
+        // ── 构造配置（内存里先成形，别急着落盘）──
+        let env = read_str_map(args, "env")?;
+        let headers = read_str_map(args, "headers")?;
+
+        let transport = match transport_kind {
+            "stdio" => McpTransport::Stdio {
+                command: args
+                    .get("command")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| anyhow::anyhow!("stdio 需要 command"))?
+                    .to_string(),
+                args: args
+                    .get("args")
+                    .and_then(|v| v.as_array())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|x| x.as_str().map(String::from))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                env: env.into_iter().collect(),
+            },
+            "http" => McpTransport::Http {
+                url: args
+                    .get("url")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| anyhow::anyhow!("http 需要 url"))?
+                    .to_string(),
+                headers: headers.into_iter().collect(),
+            },
+            other => {
+                return Err(anyhow::anyhow!(
+                    "不认识的 transport {other:?}（只支持 stdio / http）"
+                ))
+            }
+        };
+
+        let config = McpServerConfig {
+            id: id.clone(),
+            name: args
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&id)
+                .to_string(),
+            transport,
+        };
+
+        // ⚠️ 明文密钥警告（照 ides）—— 只警告不拦，因为临时调试有正当用法
+        let warnings = warn_plaintext_secrets(&config);
+
+        // ── 写 toml（临时文件 + 原子改名）──
+        //
+        // ⚠️ 为什么原子改名：写到一半崩了会留半残 toml，
+        //    下次启动加载就报一个看不懂的解析错。
+        std::fs::create_dir_all(&self.mcp_dir)
+            .map_err(|e| anyhow::anyhow!("建不了 {}：{e}", self.mcp_dir.display()))?;
+        let path = self.mcp_dir.join(format!("{id}.toml"));
+        let replaced = path.exists();
+        write_toml_atomic(&path, &config)?;
+
+        // ── 注册 + 起进程 ──
+        let mut mgr = self
+            .manager
+            .lock()
+            .map_err(|_| anyhow::anyhow!("MCP manager 锁中毒"))?;
+
+        // ⚠️ 重名：如果已经注册了，先卸掉旧的（install 的语义是「装成这个样子」）
+        if mgr.list().iter().any(|(existing, _, _)| *existing == id) {
+            mgr.shutdown(&id).ok();
+        }
+        mgr.register(config.clone())
+            .map_err(|e| anyhow::anyhow!("注册失败：{e}"))?;
+
+        // ⚠️⚠️ **握手失败不回滚配置**（照 ides 的做法，2026-11-03 定）
+        //
+        // 理由：失败通常是「环境没装好 / token 还没 export」，
+        // 用户（或 agent 自己）修一下就好 —— 删了配置等于让他重写一遍。
+        //
+        // ⇒ 保留现场，错误信息里**说清是哪个文件**，让 agent 自己决定
+        //    「修完重试」还是「remove 掉」。
+        match mgr.start(&id) {
+            Ok(()) => {
+                let n = mgr.capability(&id).map(|c| c.tools.len()).unwrap_or(0);
+                let tool_names: Vec<String> = mgr
+                    .capability(&id)
+                    .map(|c| c.tools.iter().map(|t| t.name.clone()).collect())
+                    .unwrap_or_default();
+                Ok(serde_json::to_string_pretty(&serde_json::json!({
+                    "status": "connected",
+                    "id": id,
+                    "toml": path.display().to_string(),
+                    "replaced_existing": replaced,
+                    "tool_count": n,
+                    "tools": tool_names,
+                    "warnings": warnings,
+                    "hint": format!(
+                        "装好并握手成功（{n} 个工具）。\
+                         ⚠️ 还没挂给你 —— 调 action=attach id={id} 才会出现在你的 schema 里。"
+                    )
+                }))?)
+            }
+            Err(e) => {
+                // 状态已经记成 Failed（manager 内部干的），HUD 会显示
+                let why = e.to_string();
+                Err(anyhow::anyhow!(
+                    "装上了配置但**握手失败**：{why}\n\
+                     \n\
+                     配置文件留着：{}\n\
+                     \n\
+                     常见原因：\n\
+                     · 命令不在 PATH（`which <command>` 看看有没有输出）\n\
+                     · token 没设（`echo $YOUR_TOKEN` 看空不空）\n\
+                     · 网络不通 / 端口被占\n\
+                     \n\
+                     修好之后**再调一次 install 会覆盖**这份配置；不想要了就 remove。",
+                    path.display()
+                ))
+            }
+        }
+    }
+
+    // ─────────────── remove ───────────────
+
+    fn action_remove(&self, args: &serde_json::Value) -> anyhow::Result<String> {
+        let id = self.require_id(args)?;
+
+        // ⚠️⚠️ **顺序不能反**：先停进程 → 再清注册表 → 最后删文件。
+        //
+        // 反了会怎样：先删文件 ⇒ 还在跑的 server 变成孤儿（进程活着、
+        // 配置没了、下次启动不知道它是谁）。
+        let mut mgr = self
+            .manager
+            .lock()
+            .map_err(|_| anyhow::anyhow!("MCP manager 锁中毒"))?;
+
+        let existed = mgr.list().iter().any(|(existing, _, _)| *existing == id);
+
+        // ① 停进程（幂等：没起也不报错）
+        let stopped = mgr.shutdown(&id).is_ok();
+
+        // ② 从所有 agent 的注册表里清掉（⚠️ 不只是「我」——
+        //    删一个 server 是全局动作，留着别人的悬空引用就是 bug）
+        let detached_from = self
+            .registry
+            .lock()
+            .map_err(|_| anyhow::anyhow!("MCP 注册表锁中毒"))?
+            .forget_server(&id);
+        drop(mgr);
+
+        // ③ 删文件
+        let path = self.mcp_dir.join(format!("{id}.toml"));
+        let file_removed = if path.exists() {
+            std::fs::remove_file(&path)
+                .map_err(|e| anyhow::anyhow!("删不了 {}：{e}", path.display()))?;
+            true
+        } else {
+            false
+        };
+
+        if !existed && !file_removed {
+            return Err(anyhow::anyhow!(
+                "没有叫 {id:?} 的 server（注册表里没有，{} 也不存在）",
+                path.display()
+            ));
+        }
+
+        Ok(serde_json::to_string_pretty(&serde_json::json!({
+            "removed": id,
+            "stopped": stopped,
+            "detached_from_agents": detached_from,
+            "toml_deleted": file_removed,
+        }))?)
+    }
+
+    // ─────────────── attach ───────────────
+
+    fn action_attach(&self, args: &serde_json::Value) -> anyhow::Result<String> {
+        let id = self.require_id(args)?;
+        let agent = self.require_agent()?.to_string();
+
+        // ⚠️ lazy start：没起就先起（这是 attach 的副作用，不是独立动作）
+        let started_now = {
+            let mut mgr = self
+                .manager
+                .lock()
+                .map_err(|_| anyhow::anyhow!("MCP manager 锁中毒"))?;
+            let Some(status) = mgr.status(&id) else {
+                return Err(anyhow::anyhow!("没有叫 {id:?} 的 server —— 先 install 它"));
+            };
+            if matches!(status, McpServerStatus::Ready(_)) {
+                false
+            } else {
+                // Failed / Stopped 都试着起一次（Failed 允许重试）
+                mgr.start(&id)
+                    .map_err(|e| anyhow::anyhow!("server {id:?} 起不来：{e}"))?;
+                true
+            }
+        };
+
+        let was_attached = {
+            let mut reg = self
+                .registry
+                .lock()
+                .map_err(|_| anyhow::anyhow!("MCP 注册表锁中毒"))?;
+            let already = reg.servers_of(&agent).iter().any(|s| s == &id);
+            if !already {
+                reg.attach(&agent, &id);
+            }
+            already
+        };
+
+        let n = self
+            .manager
+            .lock()
+            .map(|m| m.capability(&id).map(|c| c.tools.len()).unwrap_or(0))
+            .unwrap_or(0);
+
+        Ok(serde_json::to_string_pretty(&serde_json::json!({
+            "attached": id,
+            "agent": agent,
+            "already_attached": was_attached,
+            "started_now": started_now,
+            "tool_count": n,
+            // ⚠️ 必须说清「什么时候生效」—— 免得 agent 以为没成功
+            "hint": "已挂上。工具在**下一轮**才会出现在你的 schema 里（turn 边界刷新，不会中途改 prompt）。"
+        }))?)
+    }
+
+    // ─────────────── detach ───────────────
+
+    fn action_detach(&self, args: &serde_json::Value) -> anyhow::Result<String> {
+        let id = self.require_id(args)?;
+        let agent = self.require_agent()?.to_string();
+
+        let was_attached = self
+            .registry
+            .lock()
+            .map_err(|_| anyhow::anyhow!("MCP 注册表锁中毒"))?
+            .detach(&agent, &id);
+
+        // ⚠️⚠️ **不停进程** —— 这是 legion 跟 workbuddy 的分界线。
+        //    别的 agent 还挂着它，停了等于砸别人的碗。
+        let still_running = self
+            .manager
+            .lock()
+            .map(|m| matches!(m.status(&id), Some(McpServerStatus::Ready(_))))
+            .unwrap_or(false);
+
+        Ok(serde_json::to_string_pretty(&serde_json::json!({
+            "detached": id,
+            "agent": agent,
+            "was_attached": was_attached,
+            // ⭐ 这三个字段是判据：detach ≠ 卸载
+            "server_still_running": still_running,
+            "config_still_on_disk": self.mcp_dir.join(format!("{id}.toml")).exists(),
+            "hint": "已从你身上摘掉（下一轮生效）。server 还在跑、配置还在 —— \
+                     想彻底删掉用 remove。"
+        }))?)
+    }
+
+    // ─────────────── 小工具 ───────────────
+
+    fn require_agent(&self) -> anyhow::Result<&str> {
+        self.agent_id.as_deref().ok_or_else(|| {
+            // ⚠️ 如实说「不知道我是谁」，不能说成「你没有 MCP」
+            anyhow::anyhow!(
+                "这个环境没有 agent 身份（LegionScope::agent_id = None）—— \
+                 不知道该挂给谁。生产路径应该用 LegionScope::with_agent(...)。"
+            )
+        })
+    }
+
+    fn require_id(&self, args: &serde_json::Value) -> anyhow::Result<String> {
+        let id = args
+            .get("id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| anyhow::anyhow!("这个 action 需要 id 参数"))?
+            .trim()
+            .to_string();
+        if id.is_empty() {
+            return Err(anyhow::anyhow!("id 不能为空"));
+        }
+        // ⚠️ id 会变成文件名 ⇒ 校验跟 loader 同一套规则
+        let ok = id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+        if !ok || id.starts_with('.') {
+            return Err(anyhow::anyhow!(
+                "id {id:?} 只能是字母数字 `-` `_` `.`，且不能以 `.` 开头\
+                 （它同时是配置文件名）"
+            ));
+        }
+        Ok(id)
+    }
+}
+
+// ═══════════ 纯函数（好单测）═══════════
+
+fn read_str_map(args: &serde_json::Value, key: &str) -> anyhow::Result<BTreeMap<String, String>> {
+    let mut out = BTreeMap::new();
+    if let Some(obj) = args.get(key).and_then(|v| v.as_object()) {
+        for (k, v) in obj {
+            let Some(s) = v.as_str() else {
+                return Err(anyhow::anyhow!("{key}.{k} 必须是字符串"));
+            };
+            out.insert(k.clone(), s.to_string());
+        }
+    }
+    Ok(out)
+}
+
+/// 写 toml：临时文件 + 原子改名。
+fn write_toml_atomic(path: &Path, config: &McpServerConfig) -> anyhow::Result<()> {
+    let tmp = path.with_extension("toml.tmp");
+    let body = to_toml(config);
+    std::fs::write(&tmp, body).map_err(|e| anyhow::anyhow!("写不了 {}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, path).map_err(|e| anyhow::anyhow!("改名不了 {}: {e}", path.display()))?;
+    Ok(())
+}
+
+/// [`McpServerConfig`] → 磁盘上的扁平 toml 形状（跟 loader 读的形状**必须一致**）。
+///
+/// ⚠️ 不用 serde derive：`McpTransport` 是 internally tagged（`kind`），
+/// 而磁盘形状是 `transport = "stdio"` + 平铺字段 —— 两边对不上。
+/// 手写转换还能顺手保证「写出来的东西自己一定能读回来」。
+fn to_toml(config: &McpServerConfig) -> String {
+    let mut s = String::new();
+    s.push_str(&format!("name = {}\n", toml_str(&config.name)));
+    match &config.transport {
+        McpTransport::Stdio { command, args, env } => {
+            s.push_str("transport = \"stdio\"\n");
+            s.push_str(&format!("command = {}\n", toml_str(command)));
+            if !args.is_empty() {
+                let list: Vec<String> = args.iter().map(|a| toml_str(a)).collect();
+                s.push_str(&format!("args = [{}]\n", list.join(", ")));
+            }
+            if !env.is_empty() {
+                s.push_str("\n[env]\n");
+                for (k, v) in env {
+                    s.push_str(&format!("{k} = {}\n", toml_str(v)));
+                }
+            }
+        }
+        McpTransport::Http { url, headers } => {
+            s.push_str("transport = \"http\"\n");
+            s.push_str(&format!("url = {}\n", toml_str(url)));
+            if !headers.is_empty() {
+                s.push_str("\n[headers]\n");
+                for (k, v) in headers {
+                    s.push_str(&format!("{} = {}\n", toml_str(k), toml_str(v)));
+                }
+            }
+        }
+        // ⚠️ inprocess 是内置工作台用的，侧载不该出现 ⇒ 不写
+        McpTransport::InProcess { builtin } => {
+            s.push_str("transport = \"inprocess\"\n");
+            s.push_str(&format!("builtin = {}\n", toml_str(builtin)));
+        }
+    }
+    s
+}
+
+fn toml_str(s: &str) -> String {
+    // 用 serde_json 的转义（比手写可靠），再换成 toml 的双引号基本串
+    format!("{:?}", s)
+}
+
+/// 明文密钥检测（照 ides）—— 只**警告**不拦。
+fn warn_plaintext_secrets(config: &McpServerConfig) -> Vec<String> {
+    let mut out = Vec::new();
+    let looks_secret = |k: &str, v: &str| -> bool {
+        let ku = k.to_uppercase();
+        let key_is_secret = ku.contains("TOKEN")
+            || ku.contains("KEY")
+            || ku.contains("SECRET")
+            || ku.contains("PASSWORD");
+        // ⚠️ `${VAR}` 引用是**正确**写法，不算明文
+        key_is_secret && !v.contains("${") && !v.is_empty()
+    };
+
+    match &config.transport {
+        McpTransport::Stdio { env, .. } => {
+            for (k, v) in env {
+                if looks_secret(k, v) {
+                    out.push(format!(
+                        "环境变量 {k} 看起来是明文密钥 —— 建议改成 \"${{{k}}}\" \
+                         并在环境里 export"
+                    ));
+                }
+            }
+        }
+        McpTransport::Http { headers, .. } => {
+            for (k, v) in headers {
+                let vl = v.to_lowercase();
+                if looks_secret(k, v) || vl.contains("bearer ") {
+                    out.push(format!(
+                        "请求头 {k} 看起来是明文密钥 —— 建议改成 \"${{VAR}}\" 引用"
+                    ));
+                }
+            }
+        }
+        McpTransport::InProcess { .. } => {}
+    }
+    out
+}

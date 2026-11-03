@@ -168,6 +168,12 @@ impl PlatformToolset {
         // 会让"集的定义"变成杂物间。加新的模块工具 = 在这里 extend 一行。
         tools.extend(super::todo_tools::tools());
 
+        // ⭐⭐ MCP 自治管理（一个工具五个 action）住在 `mcp_tools.rs`。
+        //
+        // ⚠️ **没有 enable/disable** —— legion 按 agent 归属（attach/detach
+        //    直接回答「进不进上下文」），不用绕道起停进程。详见那个模块的文档。
+        tools.extend(super::mcp_tools::tools());
+
         // ⭐⭐ 文件系统四件套（read / edit / write / bash）住在 `fs_tools.rs`。
         //
         // ⚠️ **默认全给，不拦**（2026-10-26 煊）：拦是调用时那一层的事

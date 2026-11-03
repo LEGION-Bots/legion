@@ -67,35 +67,135 @@ impl AuditTarget {
 #[derive(Clone)]
 pub struct LegionScope {
     workspace: PathBuf,
+    /// ⭐ **这个 scope 属于哪个 agent**（issue #175 提上来的）。
+    ///
+    /// ## ⚠️ 为什么从 `AuditTarget` 提到顶层
+    ///
+    /// 它本来就是「**整体级的事实**」—— 这个 scope 是**谁的**域。
+    /// 之前只有 `legion_audit` 需要「我是谁」，就顺手塞进了
+    /// [`AuditTarget`]（局部字段）⇒ **层级错配**。
+    ///
+    /// `mcp_manager` 的 `attach` / `detach` 也要问「我是谁」
+    /// （挂给哪个 agent），再往 `AuditTarget` 里掏就不对了。
+    ///
+    /// 判据：**一个事实天然是整体级的，就别在局部字段上判它。**
+    ///
+    /// ## ⚠️ 为什么是 `Option`
+    ///
+    /// `LegionScope::bare()` 在**测试和工具清单探针**里被大量使用，
+    /// 那些场景没有「某个 agent」的概念。硬要必填会逼所有调用点造一个假 id ——
+    /// 那比 `None` 危险（假 id 会让 `attach` 挂到不存在的 agent 上）。
+    ///
+    /// `None` 时工具必须**如实说「这个环境没有 agent 身份」**，
+    /// 不能说成「你没有 MCP」（同 `audit` 的 0 vs 不知道）。
+    agent_id: Option<String>,
     /// ⚠️ `None` = **没有库**（测试 / 没接落盘）。
     ///
     /// 这时 `legion_audit` 必须**如实说「看不到」**，不能说成「0 条」。
     /// 0 和「不知道」是两件事（同 `legion_account` 那条判据）。
     audit: Option<AuditTarget>,
+    /// ⚠️ `None` = **这个环境没有 MCP 能力**（测试 / 探针）⇒ 不装 `legion_mcp`。
+    mcp: Option<McpAccess>,
+}
+
+/// **MCP 能力** —— 三样必须一起给（见 [`LegionScope::with_mcp`]）。
+#[derive(Clone)]
+pub struct McpAccess {
+    registry: std::sync::Arc<std::sync::Mutex<crate::mcp_registry::McpRegistry>>,
+    manager: std::sync::Arc<std::sync::Mutex<legion_core::McpManager>>,
+    dir: PathBuf,
+}
+
+impl McpAccess {
+    pub fn registry(&self) -> &std::sync::Arc<std::sync::Mutex<crate::mcp_registry::McpRegistry>> {
+        &self.registry
+    }
+    pub fn manager(&self) -> &std::sync::Arc<std::sync::Mutex<legion_core::McpManager>> {
+        &self.manager
+    }
+    /// 侧载配置目录（`~/.legion/mcp`）。
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
 }
 
 impl LegionScope {
-    /// 只有家，没有库。
+    /// 只有家 —— **没有库、没有 agent 身份**（测试 / 探针用）。
     pub fn bare(workspace: impl Into<PathBuf>) -> Self {
         Self {
             workspace: workspace.into(),
+            agent_id: None,
             audit: None,
+            mcp: None,
         }
     }
 
-    /// 家 + 审计库。
+    /// 家 + 审计库（`agent_id` 同时喂给顶层和 `AuditTarget`）。
     pub fn with_audit(
         workspace: impl Into<PathBuf>,
         db: Arc<Db>,
         agent_id: impl Into<String>,
     ) -> Self {
+        let agent_id = agent_id.into();
         Self {
             workspace: workspace.into(),
+            agent_id: Some(agent_id.clone()),
             audit: Some(AuditTarget::new(db, agent_id)),
+            mcp: None,
         }
     }
 
+    /// ⭐ 装上 agent 身份（`legion_mcp` 的 `attach`/`detach` 要问「我是谁」）。
+    ///
+    /// ⚠️ 跟 [`Self::with_audit`] 的区别：那个**必须**有库；这个只装身份。
+    /// 场景：装了 MCP 能力但没接落盘的环境。
+    pub fn with_agent(mut self, agent_id: impl Into<String>) -> Self {
+        self.agent_id = Some(agent_id.into());
+        self
+    }
+
+    /// ⭐⭐ **装上 MCP 能力**（issue #175）—— 有它才会出现 `legion_mcp` 工具。
+    ///
+    /// ## ⚠️ 为什么三样必须一起给
+    ///
+    /// | 东西 | 没有它会怎样 |
+    /// |---|---|
+    /// | `registry` | `attach`/`detach` 不知道挂给谁 |
+    /// | `manager` | 装不了、起不了、查不到状态 |
+    /// | `dir` | `install`/`remove` 不知道往哪写 |
+    ///
+    /// 拆成三个 `Option` builder ⇒ 漏一个就是**静默失效**（坑⑦ 那类）。
+    ///
+    /// ## ⚠️ 为什么放进 scope 而不是「host 装配完手动 add」
+    ///
+    /// **两条装配路径会漏一条** —— `browser` / `tools` / `chat_log` 都踩过
+    /// （`tests/assembly.rs::both_assembly_paths_install_the_sensing_hook`
+    /// 就是钉这个病的）。
+    ///
+    /// 放进 scope ⇒ **两条路径都从同一个 scope 造工具集**，结构上不可能漏。
+    pub fn with_mcp(
+        mut self,
+        registry: std::sync::Arc<std::sync::Mutex<crate::mcp_registry::McpRegistry>>,
+        manager: std::sync::Arc<std::sync::Mutex<legion_core::McpManager>>,
+        dir: impl Into<PathBuf>,
+    ) -> Self {
+        self.mcp = Some(McpAccess {
+            registry,
+            manager,
+            dir: dir.into(),
+        });
+        self
+    }
+
+    /// MCP 能力（`None` = 这个环境没有 ⇒ 不装 `legion_mcp`）。
+    pub fn mcp(&self) -> Option<&McpAccess> {
+        self.mcp.as_ref()
+    }
+
     /// 只换审计目标（装配时 `ChatLogTarget` 可能有、也可能没有）。
+    ///
+    /// ⚠️ 它**不**改顶层的 `agent_id` —— 两者必须一致，否则审计读到的
+    /// 和 `attach` 挂上的会是两个 agent。装配处用同一个 id 喂。
     pub fn audit(mut self, audit: Option<AuditTarget>) -> Self {
         self.audit = audit;
         self
@@ -103,6 +203,15 @@ impl LegionScope {
 
     pub fn workspace(&self) -> &Path {
         &self.workspace
+    }
+
+    /// ⭐ 这个 scope 属于哪个 agent。
+    ///
+    /// ⚠️ `None` = **这个环境没有 agent 身份**（测试 / 探针）。
+    /// 用到它的工具必须**如实说「不知道我是谁」**，
+    /// 不能说成「你没有 MCP」（同 `audit` 的 0 vs 不知道那条判据）。
+    pub fn agent_id(&self) -> Option<&str> {
+        self.agent_id.as_deref()
     }
 
     pub fn audit_target(&self) -> Option<&AuditTarget> {

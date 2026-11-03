@@ -176,9 +176,15 @@ impl AgentService {
     /// 工作台工具的执行通道（[`crate::TauriWorkbenchCaller`]）包的是它。
     /// 如果这里新造一个 `McpManager`，就会出现「命令能列出 server、
     /// agent 调工具却报 NoSuchServer」—— 两个 manager，两批连接。
+    /// ## ⚠️ `mcp_dir` 也必须传（issue #175）
+    ///
+    /// `legion_mcp` 的 `install` / `remove` 要读写 `~/.legion/mcp/*.toml`。
+    /// 传进来的必须是**同一个**目录（`roots.mcp()`）—— 自己 `Roots::detect()`
+    /// 再算一次也行，但那样「路径只有一个来源」就破了。
     pub fn new(
         chat_log_db: Option<Arc<legion_core::db::Db>>,
         mcp: Arc<std::sync::Mutex<legion_core::McpManager>>,
+        mcp_dir: std::path::PathBuf,
     ) -> Result<Self, String> {
         // ⚠️⚠️ **开发期临时用 `FakeAccount`（读 `.env`）** —— 上线前必须换掉。
         //
@@ -227,7 +233,8 @@ impl AgentService {
             // ⚠️ 漏掉这一行 ⇒ agent 的 HUD 里永远没有 `mcp:` 行，
             //    它不知道自己挂了哪些 MCP，也不报错（坑⑦ 同一类）。
             //    `install_sensing` 会 warn，但那条 warn 在日志里很容易被淹。
-            .with_mcp(Arc::clone(&mcp));
+            // ⚠️ manager 和 dir **一起传**（缺一个 = agent 装不了 MCP，且不报错）
+            .with_mcp(Arc::clone(&mcp), mcp_dir);
         // ⭐ 同一个 Db 实例（不是新开连接）—— 见 `main.rs` 的 `TodoDb::arc()`。
         let host = match chat_log_db {
             Some(db) => host.with_chat_log(db),
