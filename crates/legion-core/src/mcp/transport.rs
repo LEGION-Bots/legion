@@ -62,6 +62,24 @@ pub struct StdioTransport {
     stdin: ChildStdin,
     reader: BufReader<ChildStdout>,
     label: String,
+    /// ⭐ **这个子进程的进程组 id**（unix）—— 用来在 Drop 时**收掉整棵树**。
+    ///
+    /// spawn 时 `process_group(0)` ⇒ 子进程是新组的组长 ⇒ `pgid == 子进程 pid`。
+    ///
+    /// ## 为什么需要（2026-11-03 实测）
+    ///
+    /// `Child::kill()` 只杀直接子进程。而 MCP server 常是
+    /// `npx xxx` / `uvx xxx` 起的 —— **真正的 server 是孙进程**：
+    ///
+    /// ```text
+    /// legion → npx（直接子进程）→ node（真正的 server）
+    ///              ↑ kill 这个        ↑ 变孤儿，继续跑
+    /// ```
+    ///
+    /// ⇒ 「卸载了但进程还在」，且配置已删 ⇒ 重启后是彻底的无主孤儿。
+    ///
+    /// `None` = 这个平台不支持进程组（Windows）⇒ 退回只杀直接子进程。
+    pgid: Option<i32>,
 }
 
 impl StdioTransport {
@@ -82,9 +100,52 @@ impl StdioTransport {
         for (k, v) in env {
             cmd.env(k, v);
         }
+
+        // ⭐⭐ **让子进程独立成一个进程组**（2026-11-03 修，t1 在慢通道发现的）
+        //
+        // ## 为什么必须
+        //
+        // `Child::kill()` 只杀**直接子进程**。而 MCP server 通常是这么起的：
+        //
+        // ```text
+        // legion ──spawn──> uvx / npx（直接子进程）  ← kill 这个
+        //                     └──spawn──> python/node（真正的 server）  ← 变孤儿！
+        // ```
+        //
+        // 实测（2026-11-03，最小验证）：
+        //
+        // ```text
+        // 41470  bash -c 'sleep 300'      ← wrapper
+        // ---- kill wrapper ----
+        // 41471  41473  41474             ← 孙进程还活着
+        // ```
+        //
+        // ⇒ 现象是「卸载了，但进程还在跑」—— 而且磁盘上配置也没了，
+        //   重启之后它就是彻底的孤儿（谁也不知道它是什么）。
+        //
+        // ## 怎么修
+        //
+        // `process_group(0)` ⇒ 子进程成为**新进程组的组长**（pgid = 它的 pid）
+        // ⇒ Drop 时 `kill(-pgid)` 一条命令收掉**整棵树**。
+        //
+        // ⚠️ Windows 没有进程组这个概念（要 Job Object），
+        //    这里先只修 unix；Windows 的孤儿问题仍在，见 `pgid` 字段的注释。
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt as _;
+            cmd.process_group(0);
+        }
+
         let mut child = cmd
             .spawn()
             .map_err(|e| McpError::Spawn(format!("{command}: {e}")))?;
+
+        // ⚠️ 只有 unix 才记 pgid：`process_group(0)` 之后 pgid == child pid，
+        //    Drop 时用它杀整组。Windows 记 None ⇒ 退回「只杀直接子进程」。
+        #[cfg(unix)]
+        let pgid = Some(child.id() as i32);
+        #[cfg(not(unix))]
+        let pgid = None;
         let stdin = child
             .stdin
             .take()
@@ -98,6 +159,7 @@ impl StdioTransport {
             stdin,
             reader: BufReader::new(stdout),
             label: format!("{command} {}", args.join(" ")),
+            pgid,
         })
     }
 
@@ -172,7 +234,26 @@ impl Transport for StdioTransport {
 impl Drop for StdioTransport {
     fn drop(&mut self) {
         // ⭐ "hold 住进程"的另一面：**不管它了就要收干净**。
-        // 关 stdin ⇒ server 读到 EOF 一般会自己退；再 kill 兜底。
+        //
+        // ## ⚠️⚠️ 顺序：先杀**整个进程组**，再 child.kill 兜底
+        //
+        // 只 `child.kill()` 是**不够**的（2026-11-03 实测）：
+        // 它杀的只是直接子进程（`npx` / `uvx`），真正的 server 是孙进程，
+        // 会继续活着变孤儿 —— 现象就是「卸载了但进程还在跑」。
+        //
+        // `kill(-pgid, SIGTERM)` 是「**发给整个进程组**」（负号是关键），
+        // 一条命令收掉 wrapper + 它 spawn 的所有后代。
+        #[cfg(unix)]
+        if let Some(pgid) = self.pgid {
+            // SAFETY: `pgid` 是 spawn 时 `process_group(0)` 设出来的、
+            // 我们自己的子进程组（pgid == child pid）。kill 一个整数没有任何
+            // 内存安全含义；杀错了也就是返回 ESRCH。
+            unsafe {
+                libc::kill(-pgid, libc::SIGTERM);
+            }
+        }
+
+        // 兜底：SIGTERM 被忽略的（或者 Windows 没有进程组）靠这个。
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -348,5 +429,105 @@ mod tests {
     fn skips_noise_lines() {
         let body = ": keep-alive\n\nevent: message\ndata: {\"a\":1}\n\n";
         assert_eq!(sse_data(body).unwrap()["a"], 1);
+    }
+
+    // ═══════════════════════════════════════════════════════════
+    // 🐛 回归：Drop 必须收掉**整棵进程树**，不只是直接子进程
+    // ═══════════════════════════════════════════════════════════
+    //
+    // ## 那个 bug（2026-11-03，t1 在慢通道发现的）
+    //
+    //     现象：「卸载了，但 MCP 进程还在跑」
+    //
+    // 根因：`Child::kill()` 只杀直接子进程。而 MCP server 常是
+    // `npx xxx` / `uvx xxx` 起的 —— **真正的 server 是孙进程**：
+    //
+    //     legion → npx（直接子进程）→ node（真正的 server）
+    //                  ↑ kill 这个        ↑ 变孤儿，继续跑
+    //
+    // 修法：spawn 时 `process_group(0)`（子进程当新组组长），
+    //       Drop 时 `kill(-pgid)` 收整组。
+    //
+    // ⚠️ 这条测试**必须真起进程**（不能 mock）—— 它验的就是真实的进程语义。
+
+    #[cfg(unix)]
+    #[test]
+    fn drop_kills_the_whole_process_tree() {
+        use std::process::Command;
+        use std::time::{Duration, Instant};
+
+        // 一个「wrapper 起两个孙进程」的结构，模拟 npx/uvx → 真正的 server。
+        //
+        // ⚠️ 用 `exec` 不行（那就没有孙进程了）；要让 shell 真的 fork 出孩子。
+        let t = StdioTransport::spawn(
+            "bash",
+            &["-c".to_string(), "sleep 300 & sleep 300 & wait".to_string()],
+            &[],
+        )
+        .expect("spawn 失败");
+
+        // 等 fork 完成（bash 起子进程是异步的）
+        std::thread::sleep(Duration::from_millis(500));
+
+        let pgid = t.pgid.expect("unix 上应该有 pgid");
+        // `ps -o pid,pgid` 找出这个进程组里的所有进程 —— **包括孙进程**
+        let out = Command::new("ps")
+            .args(["-o", "pid=,pgid=", "-A"])
+            .output()
+            .expect("ps 失败");
+        let members: Vec<i32> = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|l| {
+                let mut it = l.split_whitespace();
+                let pid: i32 = it.next()?.parse().ok()?;
+                let g: i32 = it.next()?.parse().ok()?;
+                (g == pgid).then_some(pid)
+            })
+            .collect();
+
+        assert!(
+            members.len() >= 3,
+            "前提没成立：进程组 {pgid} 里只有 {} 个进程（该有 wrapper + 2 个 sleep）。\
+             这条测试要在「真有孙进程」时才验证得了东西。members={members:?}",
+            members.len()
+        );
+
+        // ── 关键时刻：drop（= McpManager 的 shutdown / 卸载）──
+        drop(t);
+
+        // 给 SIGTERM 一点时间生效
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut alive = members.clone();
+        while Instant::now() < deadline {
+            alive = members
+                .iter()
+                .copied()
+                .filter(|&pid| {
+                    // SIGTERM 发出去后进程可能还没被回收（变僵尸）——
+                    // 用 kill -0 判断「还活着」会误判僵尸，所以看 ps 的状态列
+                    Command::new("ps")
+                        .args(["-o", "stat=", "-p", &pid.to_string()])
+                        .output()
+                        .map(|o| {
+                            let s = String::from_utf8_lossy(&o.stdout);
+                            let s = s.trim();
+                            // 空 = 进程没了；Z = 僵尸（已死，等着被收）
+                            !s.is_empty() && !s.starts_with('Z')
+                        })
+                        .unwrap_or(false)
+                })
+                .collect();
+            if alive.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+
+        assert!(
+            alive.is_empty(),
+            "🐛 drop 之后进程树里还有活着的：{alive:?}（整组 {members:?}）—— \
+             就是「卸载了但进程还在跑」那个 bug。\
+             ⚠️ 只有直接子进程被杀了 ⇒ pgid / killpg 那段没生效。"
+        );
     }
 }

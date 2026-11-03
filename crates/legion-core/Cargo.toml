@@ -42,5 +42,16 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["r
 #    将来要并发再换/包一层，那时是**加实现**，不是改契约。
 ureq = "3.4.2"
 
+# ⭐ 杀**整个进程组**用（2026-11-03，t1 在慢通道发现的孤儿进程）。
+#
+# `Child::kill()` 只杀**直接子进程**；而 MCP server 常是 `npx xxx` / `uvx xxx`
+# 起的 —— 真正的 server 是**孙进程**，不 killpg 就会变孤儿继续跑。
+# 现象：「卸载了但进程还在」，而且配置已删 ⇒ 重启后是彻底的无主孤儿。
+#
+# ⚠️ 已在 Cargo.lock 里（传递依赖）⇒ 升为直接依赖**不会新增下载**。
+# ⚠️ 只 unix：Windows 没有进程组（要 Job Object），见 `StdioTransport::pgid`。
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 # （tempfile 已升为正式依赖 —— 独立浏览器 profile 要用）

@@ -240,6 +240,41 @@ impl McpManager {
         entry.status = McpServerStatus::Stopped;
         Ok(())
     }
+
+    /// ⭐ 把一条 Entry **从注册表里摘掉**（issue #175 的 P1）。
+    ///
+    /// ## ⚠️⚠️ 跟 [`Self::shutdown`] 是**两件事**，别混
+    ///
+    /// | | 做什么 | 之后 `list()` |
+    /// |---|---|---|
+    /// | `shutdown` | 停进程，**Entry 留着** | 还在（状态 stopped） |
+    /// | `unregister` | **忘掉它**，Entry 删掉 | 没了 |
+    ///
+    /// 打比方：`shutdown` 是「关灯」，`unregister` 是「把房间从登记册上划掉」。
+    ///
+    /// ## 🐛 为什么必须补这个（2026-11-03 t1 实测的 bug）
+    ///
+    /// 之前只有 `shutdown`，没有 `unregister` ⇒ **卸载之后 Entry 永远留着**：
+    ///
+    /// ```text
+    /// install --volcengine-search--> connected          ✅
+    /// remove  --volcengine-search--> 进程停了、文件删了   ✅
+    /// list ------------------------> 它还在！(stopped)   ❌
+    /// install --volcengine-search--> ❌ "server id 重了"  ← 再也装不回去
+    /// ```
+    ///
+    /// ⇒ 同一个 id 永远重名，**只能重启 legion 才能恢复**。
+    ///
+    /// ## 返回什么
+    ///
+    /// 被摘掉的那条 `config`（`Option`）—— 调用方可以据此报告
+    /// 「确实摘掉了一条」，而不是猜。`None` = 本来就没有。
+    ///
+    /// ⚠️ **不自动 `shutdown`**：先停后摘是调用方的顺序责任
+    /// （跟 `remove` 的「顺序不能反」同一条）。这里只做「忘掉」。
+    pub fn unregister(&mut self, id: &str) -> Option<McpServerConfig> {
+        self.servers.remove(id).map(|e| e.config)
+    }
 }
 
 #[cfg(test)]

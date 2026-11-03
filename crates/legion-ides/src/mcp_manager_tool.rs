@@ -114,6 +114,17 @@ impl LegionMcpTool {
                 McpServerStatus::Ready(cap) => ("ready", cap.tools.len(), None),
                 McpServerStatus::Failed { why } => ("failed", 0, Some(why.clone())),
             };
+            // ⭐ 磁盘上有没有它的配置（issue #175 的 P3，t1 提的）
+            //
+            // ⚠️ 为什么需要：`stopped` + `tools: 0` 有两种完全不同的成因 ——
+            //
+            //     配置在、只是没起   ⇒ attach 起得来，重启后还在
+            //     配置已删（僵尸）   ⇒ attach 也起得来（Entry 里还留着 config！），
+            //                          但**重启必丢**，而且磁盘上什么都没了
+            //
+            // 不看这个字段，两者在 `list` 里**一字不差**。
+            let config_present = self.mcp_dir.join(format!("{id}.toml")).exists();
+
             servers.push(serde_json::json!({
                 "id": id,
                 "name": cfg.name,
@@ -121,8 +132,10 @@ impl LegionMcpTool {
                 "tools": tools,
                 // ⚠️ 失败原因**原样照抄**，不加工 —— 至少能让人搜
                 "error": why,
-                // ⭐ 第三层：挂给谁了（agent 只看自己那份，但要知道有没有）
+                // ⭐ 第三层：挂给我了没
                 "attached_to_me": mine.iter().any(|m| m == id),
+                // ⭐ 第四层：配置还在不在磁盘上
+                "config_present": config_present,
             }));
         }
 
@@ -207,7 +220,15 @@ impl LegionMcpTool {
         std::fs::create_dir_all(&self.mcp_dir)
             .map_err(|e| anyhow::anyhow!("建不了 {}：{e}", self.mcp_dir.display()))?;
         let path = self.mcp_dir.join(format!("{id}.toml"));
-        let replaced = path.exists();
+        // ⚠️ 这个字段问的是**注册表里原本有没有同名条目**，不是「磁盘上文件在不在」。
+        //
+        // 🐛 之前写成 `path.exists()` —— 覆盖安装时文件本来就在（马上就重写），
+        //    所以它恒为 true，**永远反映不了「替换了旧注册」这件事**（t1 指出）。
+        let replaced = self
+            .manager
+            .lock()
+            .map(|m| m.list().iter().any(|(existing, _, _)| *existing == id))
+            .unwrap_or(false);
         write_toml_atomic(&path, &config)?;
 
         // ── 注册 + 起进程 ──
@@ -216,12 +237,27 @@ impl LegionMcpTool {
             .lock()
             .map_err(|_| anyhow::anyhow!("MCP manager 锁中毒"))?;
 
-        // ⚠️ 重名：如果已经注册了，先卸掉旧的（install 的语义是「装成这个样子」）
-        if mgr.list().iter().any(|(existing, _, _)| *existing == id) {
+        // ⚠️⚠️ **覆盖语义**：install 的意思是「装成这个样子」，同名就要能覆盖。
+        //
+        // 🐛 之前这里只调了 `shutdown` —— 那只停进程、**Entry 还在**，
+        //    于是下一行 `register` 仍然撞 "server id 重了"，**永远装不回去**。
+        //    必须 shutdown（停）+ unregister（忘）**两件都做**。
+        if replaced {
             mgr.shutdown(&id).ok();
+            mgr.unregister(&id);
         }
-        mgr.register(config.clone())
-            .map_err(|e| anyhow::anyhow!("注册失败：{e}"))?;
+        mgr.register(config.clone()).map_err(|e| {
+            // ⚠️ 这里失败时配置**已经写盘了** —— 必须说清文件在哪，
+            //    否则 agent 只看到「注册失败」+ 磁盘上一个它不知道的残留文件
+            //    （t1 2026-11-03 指出：之前这条消息里没提路径）
+            anyhow::anyhow!(
+                "注册失败：{e}\n\
+                 \n\
+                 配置已写到：{}\n\
+                 不想要了就 remove id={id}。",
+                path.display()
+            )
+        })?;
 
         // ⚠️⚠️ **握手失败不回滚配置**（照 ides 的做法，2026-11-03 定）
         //
@@ -276,10 +312,21 @@ impl LegionMcpTool {
     fn action_remove(&self, args: &serde_json::Value) -> anyhow::Result<String> {
         let id = self.require_id(args)?;
 
-        // ⚠️⚠️ **顺序不能反**：先停进程 → 再清注册表 → 最后删文件。
+        // ⚠️⚠️ **顺序不能反**：先停进程 → 再摘注册表 → 最后删文件。
         //
         // 反了会怎样：先删文件 ⇒ 还在跑的 server 变成孤儿（进程活着、
         // 配置没了、下次启动不知道它是谁）。
+        //
+        // ## ⚠️⚠️ 这里有**两张**表，都容易叫「注册表」，别搞混
+        //
+        // | 表 | 在哪 | 记什么 | 谁清 |
+        // |---|---|---|---|
+        // | `mgr.servers` | `McpManager` 内 | **平台持有哪些 server**（含配置 + 连接） | `mgr.unregister` |
+        // | `self.registry` | `McpRegistry` | **哪个 agent 挂了哪个 server** | `forget_server` |
+        //
+        // 🐛 **2026-11-03 的 bug 正是漏了第一张**：只清了挂载表，
+        //    `mgr.servers` 里那条 Entry 永远留着 ⇒ 同一个 id 永远重名，
+        //    **卸载后再也装不回来**（t1 在慢通道里实测出来的）。
         let mut mgr = self
             .manager
             .lock()
@@ -290,7 +337,10 @@ impl LegionMcpTool {
         // ① 停进程（幂等：没起也不报错）
         let stopped = mgr.shutdown(&id).is_ok();
 
-        // ② 从所有 agent 的注册表里清掉（⚠️ 不只是「我」——
+        // ② ⭐ **从平台注册表里摘掉**（不是「停」，是「忘」）
+        let unregistered = mgr.unregister(&id).is_some();
+
+        // ③ 从所有 agent 的**挂载表**里清掉（⚠️ 不只是「我」——
         //    删一个 server 是全局动作，留着别人的悬空引用就是 bug）
         let detached_from = self
             .registry
@@ -299,7 +349,7 @@ impl LegionMcpTool {
             .forget_server(&id);
         drop(mgr);
 
-        // ③ 删文件
+        // ④ 删文件
         let path = self.mcp_dir.join(format!("{id}.toml"));
         let file_removed = if path.exists() {
             std::fs::remove_file(&path)
@@ -316,11 +366,24 @@ impl LegionMcpTool {
             ));
         }
 
+        // ⚠️ `unregistered: false` 但 `existed: true` 是**异常信号** ——
+        //    说明 list 能看到、remove 却摘不掉（内部不一致）。
+        //    不报错（remove 的语义是「让它可以重装」，文件删了就算达成），
+        //    但要在返回里露出来，别让人以为一切正常。
         Ok(serde_json::to_string_pretty(&serde_json::json!({
             "removed": id,
             "stopped": stopped,
+            // ⭐ 三个「真做了没有」的字段，缺一个就只能靠猜
+            "unregistered": unregistered,
             "detached_from_agents": detached_from,
             "toml_deleted": file_removed,
+            // ⚠️ 这条是给 agent 看的：摘干净了才敢说能重装
+            "hint": if unregistered || file_removed {
+                "已从平台注册表和所有 agent 的挂载里摘掉。可以重新 install 同名了。"
+            } else {
+                "⚠️ 既没摘掉注册表条目、也没删到文件 —— 这个 id 可能仍然重名，\
+                 再 install 会失败。请报告这个现象。"
+            }
         }))?)
     }
 
