@@ -133,6 +133,26 @@ impl Roots {
         self.data.join("cron")
     }
 
+    /// ⭐ **侧载 MCP 配置目录**（`~/.legion/mcp/`）—— 一个 server 一个 `.toml`。
+    ///
+    /// ## ⚠️ 为什么在 `~/.legion`（机器资产）而不是 `legion_home`（用户资产）
+    ///
+    /// 按 v5 判据：**卸载后用户会想念的 → `legion_home`**。
+    ///
+    /// 这里的判断是：**MCP 配置是「平台怎么连外部服务」的注册表，不是用户内容。**
+    /// 跟 ides 把 `mcp/*.toml` 放 `Application Support` 是同一个位置判断。
+    ///
+    /// ⚠️ 但它**确实**是用户手工配过的东西 —— 如果有人提出「我重装后配置没了」，
+    /// 这条判据要重新过一遍（不是不能改，是要有人拍）。
+    ///
+    /// ## ⚠️ 为什么不叫 `mcp.json`
+    ///
+    /// 一个 server 一个文件 —— 删/改永远不碰别人的配置。
+    /// 单文件全量写在 workbuddy 上静默吃掉过用户的 tdesign（2026-11-03 实证）。
+    pub fn mcp(&self) -> PathBuf {
+        self.data.join("mcp")
+    }
+
     /// ⭐ 日志目录（`~/.legion/logs`）。
     ///
     /// ⚠️ **必须落在 `~/.legion`，不能落 `~/Documents/legion_home`** ——

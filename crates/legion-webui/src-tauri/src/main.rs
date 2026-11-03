@@ -822,6 +822,41 @@ fn main() {
     //    ⇒ 必须先有一个能 clone 的 `Arc`，两处各持一份。
     let mcp = Arc::new(Mutex::new(McpManager::new()));
 
+    // ⭐ **侧载 MCP 配置加载**（issue #174）—— 从 `~/.legion/mcp/*.toml` 读。
+    //
+    // 在这之前 manager 是纯内存的：内置工作台全靠代码里 `register()`，
+    // 用户没有任何办法装第三方 MCP（「没地方装侧载 MCP」的准确形态）。
+    //
+    // ⚠️ **一个坏文件不能拖垮全部** —— `load_from_dir` 逐文件独立成败，
+    //    坏的记进 report，其余照常注册。
+    // ⚠️ **加载 ≠ 启动**：这里只 register（进程一个都不起）。
+    //    什么时候起由 `attach` 决定（#175）。
+    {
+        let dir = roots.mcp();
+        match mcp.lock() {
+            Ok(mut g) => {
+                let report = g.load_from_dir(&dir);
+                if !report.loaded.is_empty() {
+                    eprintln!(
+                        "[legion] 侧载 MCP 加载 {} 个：{}",
+                        report.loaded.len(),
+                        report.loaded.join(", ")
+                    );
+                }
+                // ⚠️ 失败要**逐条**打出来（含文件路径 + 原因），
+                //    否则用户只会看到「某个 MCP 没了」而不知道为什么
+                for f in &report.failed {
+                    eprintln!(
+                        "[legion] MCP 配置加载失败 {}：{}",
+                        f.path.display(),
+                        f.reason
+                    );
+                }
+            }
+            Err(e) => eprintln!("[legion] MCP manager 锁中毒，跳过配置加载：{e}"),
+        }
+    }
+
     let agent_state = match agent_cmds::AgentService::new(chat_log_db, Arc::clone(&mcp)) {
         Ok(svc) => agent_cmds::AgentState::Ready(Arc::new(svc)),
         Err(e) => {
