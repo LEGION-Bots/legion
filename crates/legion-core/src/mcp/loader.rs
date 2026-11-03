@@ -1,0 +1,1023 @@
+//! **MCP 配置加载器** —— 从 `~/.legion/mcp/*.toml` 读出「有哪些 server」（issue #174）。
+//!
+//! # 它解决什么问题
+//!
+//! 在这之前 `McpManager` 是**纯内存**的注册表 + 启动器：
+//!
+//! ```text
+//! $ grep -rn "load.*mcp|from_dir" --include=*.rs crates/
+//! （零结果）
+//! ```
+//!
+//! 内置工作台全靠**代码里 `register()`**。所以「legion 没地方装侧载 MCP」
+//! 的准确形态是 —— **加载入口缺**，不是界面缺。界面再漂亮，没有这条路也是空的。
+//!
+//! # ⭐ 为什么「一个 server 一个文件」
+//!
+//! 不是口味，是**结构挡错**：
+//!
+//! | | 单文件 `mcp.json`（`mcpServers` 全塞） | 多文件 `mcp/*.toml` |
+//! |---|---|---|
+//! | 删一个 server | 读改写整文件 | `rm 一个文件` |
+//! | 改一个 server | 同上，**容易覆盖别人** | 只动那一个 |
+//! | git diff | 一坨 | 一个 server 一条 |
+//!
+//! **实证**（workbuddy 2026-11-03）：它的「+ 添加 MCP」其实是**整个 `mcp.json`
+//! 的编辑器**，保存 = 全量覆盖。煊以为在增量追加，结果 **tdesign-mcp-server
+//! 被静默吃掉**，零提示。
+//!
+//! ⇒ **加保险（条目数检查 / diff / 确认）是补丁，多文件是结构。** 我们选结构。
+//!
+//! # ⭐⭐ `id` = 文件名（约定大于配置）
+//!
+//! `tdesign.toml` ⇒ `id = "tdesign"`，**toml 里不写 id**。
+//!
+//! 判据跟「profile 目录名 = agent id」同一条：**删除 / 查找 / 报错定位都不用
+//! 解析内容**。（ruby-on-rails 的「约定大于配置」。）
+//!
+//! # ⚠️ 只认一种格式，转换交给 agent
+//!
+//! MCP 生态的配置格式**没有稳定形态**（2026-11-03 核实）：
+//!
+//! | 格式 | 顶层 key | 环境变量引用 |
+//! |---|---|---|
+//! | Claude / Cursor / workbuddy | `mcpServers` | `${NAME}` |
+//! | VSCode（Copilot portable） | `mcpServers` | `${NAME}` / `${NAME:-default}` |
+//! | **VSCode 自有格式** | **`servers`** | **`${env:NAME}`** |
+//!
+//! VSCode 官方文档原文：「Don't copy a configuration between them without
+//! checking the format」—— **连微软自己都没统一。**
+//!
+//! ⇒ **不做兼容解析器**（那是无限维护负担），**我们只认 toml，转换交给 agent。**
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+use super::manager::McpManager;
+use crate::domain::mcp::{McpServerConfig, McpTransport};
+
+// ============ ① 结果类型 ============
+
+/// 一次加载的结果 —— **成功和失败分开报**。
+///
+/// ## ⚠️ 为什么不能只返回「成功的那部分」
+///
+/// 用户手改坏一个 toml，**不该让所有 MCP 都消失**。
+/// 所以加载器不 `?` 掉整个流程，而是逐个文件独立成败，最后汇总。
+///
+/// 判据：**一个坏文件的影响半径 = 它自己。**
+#[derive(Debug, Default, Clone)]
+pub struct LoadReport {
+    /// 成功加载的 id（**已排序**，方便测试和日志比对）
+    pub loaded: Vec<String>,
+    /// 失败的：哪个文件、为什么
+    pub failed: Vec<LoadFailure>,
+    /// 加载上了、但**有东西被忽略**的（⚠️ 不静默 —— 见 [`LoadWarning`]）
+    pub warnings: Vec<LoadWarning>,
+}
+
+/// 加载成功了，但有些字段**legion 目前不认**，被忽略了。
+///
+/// ## ⚠️ 为什么不能静默忽略
+///
+/// 从 ides / 别处抄来的 toml 常带 `enabled` / `exclude` / `guidance`。
+/// 静默吃掉它们 = 用户以为配了，实际没生效 —— 这正是我们一直在防的那类 bug
+/// （workbuddy 静默吃掉 tdesign）。
+///
+/// 判据：**不知道的字段报错（挡打错），认识的但不支持的字段警告（不挡人）。**
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadWarning {
+    pub path: PathBuf,
+    pub message: String,
+}
+
+/// 一个文件为什么没加载上。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadFailure {
+    pub path: PathBuf,
+    /// **人话**，且必须包含足够定位的信息（哪个字段、哪个变量）
+    pub reason: String,
+}
+
+impl LoadReport {
+    /// 有没有出问题（调用方据此决定要不要 warn）。
+    pub fn has_failures(&self) -> bool {
+        !self.failed.is_empty()
+    }
+}
+
+// ============ ② toml 的磁盘形状 ============
+
+/// `mcp/<id>.toml` 的**扁平形状**（跟 ides 现有的对齐）。
+///
+/// ```toml
+/// name = "gitea"
+/// transport = "stdio"
+/// command = "npx"
+/// args = ["-y", "gitea-mcp"]
+///
+/// [env]
+/// GITEA_ACCESS_TOKEN = "${GITEA_TOKEN}"
+/// ```
+///
+/// ⚠️ **为什么不用 serde 直接反序列化 [`McpTransport`]**
+///
+/// 两边形状对不上（实测 `crates/legion-core/src/domain/mcp.rs`）：
+///
+/// | | toml（本结构） | `McpTransport` |
+/// |---|---|---|
+/// | tag 名 | `transport = "stdio"` | `kind` |
+/// | env 形状 | `[env]` 表 | `Vec<(String, String)>` |
+/// | 平铺 | 顶层 | enum variant 内 |
+///
+/// 手写转换还多一个好处：**能在转换时做校验**（id 合法字符 / 占位符检查）。
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TomlConfig {
+    /// 显示名。**省略时退化成 id**（一个文件只写 transport 也能用）。
+    #[serde(default)]
+    name: Option<String>,
+    /// `"stdio"` | `"http"` | `"inprocess"`
+    transport: String,
+
+    // ── stdio ──
+    #[serde(default)]
+    command: Option<String>,
+    #[serde(default)]
+    args: Vec<String>,
+    /// ⚠️ 用 `BTreeMap` 不是为了排序好看 —— 是为了**顺序稳定**
+    ///（`HashMap` 的迭代顺序每次不同 ⇒ 测试随机红、日志每次不一样）
+    #[serde(default)]
+    env: BTreeMap<String, String>,
+
+    // ── http ──
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    headers: BTreeMap<String, String>,
+
+    // ── inprocess ──
+    #[serde(default)]
+    builtin: Option<String>,
+
+    // ───── ⚠️ 以下是「ides 有、legion 暂时不认」的字段 ─────
+    //
+    // ## 为什么显式声明而不是靠 `deny_unknown_fields` 一律拒掉
+    //
+    // 从 ides 抄一份 toml 过来（实测 `~/Library/Application Support/com.ides.desktop/mcp/`
+    // 里 7 个文件**全都带** `enabled` 和 `exclude`）⇒ 一律拒掉 = 用户抄过来就报错。
+    //
+    // ## 又为什么不静默吃掉
+    //
+    // 那正是 workbuddy 的病（静默吃掉 tdesign）—— 用户以为配了，实际没生效。
+    //
+    // ⇒ 判据：**不认识的字段报错（挡打错），认识的但不支持的字段警告（不挡人）。**
+    /// ides 的「起不起」（配置层）。**legion 不用它** ——
+    /// 见 issue #175：`attach`/`detach` 直接回答「进不进上下文」，
+    /// 不需要绕道「起不起进程」。载入时忽略 + 警告。
+    #[serde(default)]
+    enabled: Option<bool>,
+
+    /// ides 的工具名过滤（通配符）。**legion 还没实现**。
+    /// ⚠️ 忽略它意味着这个 server 的工具会**全量**暴露给 agent ——
+    /// 从 ides 抄过来的人会得到一个比预期宽的工具集。
+    #[serde(default)]
+    exclude: Vec<String>,
+
+    /// ides 的 server 级行为铁则。**legion 还没实现**。
+    #[serde(default)]
+    guidance: Option<String>,
+}
+
+// ============ ③ 加载入口 ============
+
+impl McpManager {
+    /// 从目录读所有 `.toml` 并 `register`（issue #174）。
+    ///
+    /// ## 行为
+    ///
+    /// | 情况 | 结果 |
+    /// |---|---|
+    /// | 目录不存在 | **建空目录**，返回空 report（空目录 = 零个侧载 MCP，**合法状态**） |
+    /// | 某个文件坏 | 记进 `failed`，**不影响别的文件** |
+    /// | id 重了 | 后加载的记进 `failed`（`register` 本来就重名报错） |
+    /// | 非 `.toml` 文件 | **忽略**（目录里可能有 README / 备份） |
+    ///
+    /// ## ⚠️ 幂等，但**不做热重载**
+    ///
+    /// 重复调用同一个目录：已经在表里的 id 会因重名进 `failed`。
+    /// 这是**故意的** —— 现在只在启动时调一次；
+    /// 将来要热重载，得先决定「重新加载时已有的 server 怎么办」
+    /// （停掉？保留？那是另一个设计，别偷偷做）。
+    pub fn load_from_dir(&mut self, dir: &Path) -> LoadReport {
+        let mut report = LoadReport::default();
+
+        // ── 目录不存在 ⇒ 建空目录（不是错误）──
+        if !dir.exists() {
+            if let Err(e) = std::fs::create_dir_all(dir) {
+                report.failed.push(LoadFailure {
+                    path: dir.to_path_buf(),
+                    reason: format!("建不了目录：{e}"),
+                });
+                return report;
+            }
+            // ⭐ 空目录是合法状态：零个侧载 MCP
+            return report;
+        }
+
+        let entries = match std::fs::read_dir(dir) {
+            Ok(e) => e,
+            Err(e) => {
+                report.failed.push(LoadFailure {
+                    path: dir.to_path_buf(),
+                    reason: format!("读不了目录：{e}"),
+                });
+                return report;
+            }
+        };
+
+        // ⚠️ 先收集再处理：`read_dir` 的顺序**不保证稳定**（文件系统决定），
+        //    「哪个文件先加载」会影响「重名时谁成功」—— 排序让结果可复现。
+        let mut files: Vec<PathBuf> = entries
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| {
+                // 只认 `.toml`：目录里可能有 README.md / 备份文件
+                p.is_file()
+                    && p.extension()
+                        .is_some_and(|x| x.eq_ignore_ascii_case("toml"))
+            })
+            .collect();
+        files.sort();
+
+        for path in files {
+            match load_one(&path) {
+                Ok((config, warns)) => {
+                    let id = config.id.clone();
+                    match self.register(config) {
+                        Ok(()) => {
+                            report.loaded.push(id);
+                            report
+                                .warnings
+                                .extend(warns.into_iter().map(|message| LoadWarning {
+                                    path: path.clone(),
+                                    message,
+                                }));
+                        }
+                        // ⚠️ 重名不静默覆盖（`register` 自己就拦了）——
+                        //    这里只是把它记进报告，让人知道哪个文件没生效
+                        Err(e) => report.failed.push(LoadFailure {
+                            path,
+                            reason: format!("注册失败：{e}"),
+                        }),
+                    }
+                }
+                Err(reason) => report.failed.push(LoadFailure { path, reason }),
+            }
+        }
+
+        report.loaded.sort();
+        report
+    }
+}
+
+/// 读一个 toml 文件 → [`McpServerConfig`]（校验全在这一层）。
+///
+/// 返回 `(配置, 被忽略字段的警告)` —— 警告不是失败，只是「有些东西没生效」。
+pub fn load_one(path: &Path) -> Result<(McpServerConfig, Vec<String>), String> {
+    // ── id = 文件名 ──
+    let id = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| format!("文件名不是合法 UTF-8：{}", path.display()))?
+        .to_string();
+    validate_id(&id)?;
+
+    let raw =
+        std::fs::read_to_string(path).map_err(|e| format!("读不了 {}：{e}", path.display()))?;
+    let cfg: TomlConfig = toml::from_str(&raw).map_err(|e| format!("toml 解析失败：{e}"))?;
+
+    // ── 展开 `${VAR}` + 校验占位符（⚠️ 只查**秘密载体**：env / headers）──
+    let env = expand_map(&cfg.env)?;
+    let headers = expand_map(&cfg.headers)?;
+
+    // ── 三种传输各自必填什么 ──
+    let transport = match cfg.transport.as_str() {
+        "stdio" => McpTransport::Stdio {
+            command: cfg
+                .command
+                .ok_or_else(|| "transport = \"stdio\" 但没写 command".to_string())?,
+            args: cfg.args,
+            env: env.into_iter().collect(),
+        },
+        "http" => McpTransport::Http {
+            url: cfg
+                .url
+                .ok_or_else(|| "transport = \"http\" 但没写 url".to_string())?,
+            headers: headers.into_iter().collect(),
+        },
+        "inprocess" => McpTransport::InProcess {
+            builtin: cfg
+                .builtin
+                .ok_or_else(|| "transport = \"inprocess\" 但没写 builtin".to_string())?,
+        },
+        other => {
+            return Err(format!(
+                "不认识的 transport = \"{other}\"（只支持 stdio / http / inprocess）"
+            ))
+        }
+    };
+
+    // ── 见「已知但不支持」那几个字段的警告收集 ──
+    let mut warnings = Vec::new();
+    if cfg.enabled.is_some() {
+        warnings.push(
+            "`enabled` 被忽略 —— legion 没有 enable/disable（见 #175：\
+             用 attach/detach 控制「进不进上下文」，不靠起停进程）"
+                .to_string(),
+        );
+    }
+    if !cfg.exclude.is_empty() {
+        warnings.push(format!(
+            "`exclude`（{} 条）被忽略 —— legion 还没实现工具名过滤 ⇒ \
+             这个 server 的工具会**全量**暴露给 agent",
+            cfg.exclude.len()
+        ));
+    }
+    if cfg.guidance.is_some() {
+        warnings.push("`guidance` 被忽略 —— legion 还没实现 server 级行为铁则".to_string());
+    }
+
+    Ok((
+        McpServerConfig {
+            id: id.clone(),
+            // ⚠️ name 省略时退化成 id —— 一个文件只写 transport 也能用
+            name: cfg.name.unwrap_or(id),
+            transport,
+        },
+        warnings,
+    ))
+}
+
+// ============ ④ 校验 ============
+
+/// id 会**变成文件名**，所以要挡掉能破坏路径的字符。
+///
+/// ⚠️ 判据：**id 是标识符，不是显示名。** 显示名走 `name` 字段（可以中文）。
+fn validate_id(id: &str) -> Result<(), String> {
+    if id.is_empty() {
+        return Err("id（文件名）是空的".to_string());
+    }
+    // 允许：字母数字、`-`、`_`、`.`（但不允许以 `.` 开头 —— 隐藏文件）
+    let ok = id
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    if !ok {
+        return Err(format!(
+            "id（文件名）{id:?} 只能包含字母、数字、`-`、`_`、`.` —— \
+             中文 / 空格 / 斜杠都不行（它同时是注册表的键）"
+        ));
+    }
+    if id.starts_with('.') {
+        return Err(format!("id（文件名）{id:?} 不能以 `.` 开头"));
+    }
+    Ok(())
+}
+
+/// 把 `{KEY: "${VAR}"}` 展开成真值。
+///
+/// ## ⚠️ 为什么必须在这里展开（而不是塞给子进程时再说）
+///
+/// **实测：legion 之前完全没有展开逻辑。**
+///
+/// ```text
+/// $ grep -rn '\${' crates/legion-core/src/
+/// （零结果）
+/// ```
+///
+/// 而 `StdioTransport::spawn` 是 `cmd.env(k, v)` —— 会把 `${GITEA_TOKEN}`
+/// 这串**字面量**当值塞给子进程。装上去就是一个必然失败的 MCP，
+/// 且**失败信息完全无法定位**（server 只会说「认证失败」）。
+///
+/// ## ⚠️⚠️ 顺手挡掉「占位符活到运行时」
+///
+/// **workbuddy 实证（2026-11-03，我亲手复现的）**：它的 token 填的是
+/// `<您的令牌>`，结果 ——
+///
+/// ```text
+/// mcp-tool-list.json → 26 个工具 ✅
+/// initialize         → 握手成功 ✅
+/// tools/list         → 26 个工具 ✅
+/// tools/call         → ❌ "Cannot convert argument to a ByteString because
+///                          the character at index 8 has a value of 24744"
+///                       （24744 = 「您」的 Unicode 码点 U+60A8）
+/// ```
+///
+/// **这个错误没人能定位。** 谁能想到 `24744` 是「您」？
+///
+/// ⇒ 判据：**`${VAR}` 展开后的最终值如果还是占位符样子，就在这里报错**，
+/// 别让它活到运行时。
+fn expand_map(raw: &BTreeMap<String, String>) -> Result<BTreeMap<String, String>, String> {
+    let mut out = BTreeMap::new();
+    for (k, v) in raw {
+        let expanded = expand_vars(v).map_err(|e| format!("{k} 的值 {v:?} 展开失败：{e}"))?;
+        if looks_like_placeholder(&expanded) {
+            return Err(format!(
+                "{k} 的值展开后还是占位符 {expanded:?}。\n\
+                 请在环境变量里填真值（如 export {k}=...），或直接在 toml 里写真值。\n\
+                 ⚠️ 占位符留着不会被发现 —— 它能连上、能列工具，只在**真调**时报\n\
+                 一个跟 token 毫无关系的编码错误。"
+            ));
+        }
+        out.insert(k.clone(), expanded);
+    }
+    Ok(out)
+}
+
+/// 把 `${VAR}` 替换成环境变量的值。
+///
+/// ⚠️ 支持字符串中间夹引用（`"Bearer ${TOKEN}"`）—— 不只是整串引用。
+fn expand_vars(value: &str) -> Result<String, String> {
+    let mut out = String::with_capacity(value.len());
+    let mut rest = value;
+
+    while let Some(start) = rest.find("${") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        let end = after
+            .find('}')
+            .ok_or_else(|| "`${` 没有闭合的 `}`".to_string())?;
+        let var = &after[..end];
+        if var.is_empty() {
+            return Err("`${}` 里是空的".to_string());
+        }
+        // ⚠️ 环境变量**没设**要报错，不能静默替换成空串 ——
+        //    空串会让 server 用空 token 去连，症状跟「token 错」一模一样
+        let val = std::env::var(var)
+            .map_err(|_| format!("环境变量 {var} 没设置（用 export {var}=... 补上）"))?;
+        out.push_str(&val);
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
+/// 这个值看起来是不是「用户还没填」的占位符。
+///
+/// ## 判据（宁少不滥）
+///
+/// 只认**明确的占位符形态**，不做「像不像 token」的猜测 ——
+/// 误报会把正常配置挡在门外，那比漏报更烦人。
+///
+/// | 命中 | 例子 |
+/// |---|---|
+/// | 尖括号包起来的一坨 | `<您的令牌>` / `<YOUR_TOKEN>` / `<token>` |
+/// | 含中文「您」 | 最常见的模板词 |
+/// | 全是 x / 全大写占位词 | `xxxxx` / `YOUR_TOKEN` / `YOUR_API_KEY` |
+fn looks_like_placeholder(s: &str) -> bool {
+    let t = s.trim();
+    if t.is_empty() {
+        return true; // 空值 = 没填
+    }
+
+    // ① `<...>`
+    if t.starts_with('<') && t.ends_with('>') && t.len() > 2 {
+        return true;
+    }
+
+    // ② 含「您」（模板里最常见的中文占位词）
+    if t.contains('您') {
+        return true;
+    }
+
+    // ③ 占位词（整串就是这个词，不是包含 —— 免得误伤真 token 里的片段）
+    let upper = t.to_ascii_uppercase();
+    const PLACEHOLDERS: &[&str] = &[
+        "YOUR_TOKEN",
+        "YOUR_API_KEY",
+        "YOUR_API_TOKEN",
+        "YOUR_SECRET",
+        "YOUR_ACCESS_TOKEN",
+        "TOKEN",
+        "API_KEY",
+        "API_TOKEN",
+        "CHANGEME",
+        "CHANGE_ME",
+        "REPLACE_ME",
+        "PLACEHOLDER",
+        "TODO",
+    ];
+    if PLACEHOLDERS.contains(&upper.as_str()) {
+        return true;
+    }
+
+    // ④ 全 x（`xxx` / `xxxxx` / `XXXX`）
+    if t.len() >= 3 && t.chars().all(|c| c == 'x' || c == 'X') {
+        return true;
+    }
+
+    false
+}
+
+// ============ ⑤ 测试 ============
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    /// 每个测试用独立目录（并行跑不打架）。
+    fn tmpdir(tag: &str) -> PathBuf {
+        let d =
+            std::env::temp_dir().join(format!("legion-mcp-loader-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn write(dir: &Path, name: &str, body: &str) {
+        fs::write(dir.join(name), body).unwrap();
+    }
+
+    // ── 基本 ──
+
+    #[test]
+    fn 读一个_stdio_配置() {
+        let d = tmpdir("stdio");
+        write(
+            &d,
+            "demo.toml",
+            r#"
+name = "演示"
+transport = "stdio"
+command = "npx"
+args = ["-y", "demo-mcp"]
+"#,
+        );
+
+        let mut m = McpManager::new();
+        let r = m.load_from_dir(&d);
+
+        assert_eq!(r.loaded, vec!["demo"]);
+        assert!(!r.has_failures(), "{:?}", r.failed);
+
+        // id 来自文件名，name 来自字段
+        let cfg = m.list()[0];
+        assert_eq!(cfg.0, "demo");
+        assert_eq!(cfg.1.name, "演示");
+        assert!(
+            matches!(&cfg.1.transport, McpTransport::Stdio { command, .. } if command == "npx")
+        );
+    }
+
+    #[test]
+    fn name_省略时退化成_id() {
+        let d = tmpdir("noname");
+        write(
+            &d,
+            "bare.toml",
+            "transport = \"stdio\"\ncommand = \"echo\"\n",
+        );
+
+        let mut m = McpManager::new();
+        m.load_from_dir(&d);
+        assert_eq!(m.list()[0].1.name, "bare");
+    }
+
+    /// ⭐ 三种传输都能读
+    #[test]
+    fn 三种传输都认() {
+        let d = tmpdir("three");
+        write(&d, "a.toml", "transport = \"stdio\"\ncommand = \"echo\"\n");
+        write(
+            &d,
+            "b.toml",
+            "transport = \"http\"\nurl = \"https://x/mcp\"\n",
+        );
+        write(
+            &d,
+            "c.toml",
+            "transport = \"inprocess\"\nbuiltin = \"stopwatch\"\n",
+        );
+
+        let mut m = McpManager::new();
+        let r = m.load_from_dir(&d);
+        assert_eq!(r.loaded, vec!["a", "b", "c"]);
+    }
+
+    // ── ⭐ 失败隔离（本 issue 的核心判据）──
+
+    /// ⭐⭐ 一个坏文件**不能拖垮**别的文件。
+    #[test]
+    fn 坏文件不影响好文件() {
+        let d = tmpdir("isolate");
+        write(
+            &d,
+            "good1.toml",
+            "transport = \"stdio\"\ncommand = \"echo\"\n",
+        );
+        write(
+            &d,
+            "broken.toml",
+            "transport = \"stdio\"\n(this is not toml",
+        );
+        write(
+            &d,
+            "good2.toml",
+            "transport = \"http\"\nurl = \"https://x\"\n",
+        );
+
+        let mut m = McpManager::new();
+        let r = m.load_from_dir(&d);
+
+        assert_eq!(r.loaded, vec!["good1", "good2"], "两个好的都要加载上");
+        assert_eq!(r.failed.len(), 1, "坏的记进失败");
+        assert!(r.failed[0].path.ends_with("broken.toml"));
+        assert!(
+            r.failed[0].reason.contains("toml 解析失败"),
+            "失败原因要说人话：{}",
+            r.failed[0].reason
+        );
+    }
+
+    /// ⚠️ 重名不静默覆盖
+    #[test]
+    fn 重名报错不覆盖() {
+        let d = tmpdir("dup");
+        // 两个文件不同名，但注意：id 来自文件名 ⇒ 不可能重名。
+        // 所以这里验的是「先注册一个同 id 的，再 load」这条路。
+        write(
+            &d,
+            "same.toml",
+            "transport = \"stdio\"\ncommand = \"echo\"\n",
+        );
+
+        let mut m = McpManager::new();
+        m.register(McpServerConfig {
+            id: "same".into(),
+            name: "手工注册的".into(),
+            transport: McpTransport::Stdio {
+                command: "echo".into(),
+                args: vec![],
+                env: vec![],
+            },
+        })
+        .unwrap();
+
+        let r = m.load_from_dir(&d);
+        assert!(r.loaded.is_empty(), "不该覆盖已有条目");
+        assert_eq!(r.failed.len(), 1);
+        assert!(
+            r.failed[0].reason.contains("重"),
+            "要说清是重名：{}",
+            r.failed[0].reason
+        );
+        // 原有配置没被改
+        assert_eq!(m.list()[0].1.name, "手工注册的");
+    }
+
+    /// ⚠️ 目录不存在 ⇒ 建空目录，不报错
+    #[test]
+    fn 目录不存在时建空目录() {
+        let d =
+            std::env::temp_dir().join(format!("legion-mcp-loader-create-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        assert!(!d.exists());
+
+        let mut m = McpManager::new();
+        let r = m.load_from_dir(&d);
+
+        assert!(d.exists(), "应该把目录建出来");
+        assert!(r.loaded.is_empty());
+        assert!(!r.has_failures(), "空目录是合法状态，不是错误");
+    }
+
+    /// 非 `.toml` 文件忽略（目录里可能有 README / 备份）
+    #[test]
+    fn 忽略非_toml_文件() {
+        let d = tmpdir("ignore");
+        write(&d, "README.md", "# 这里放 MCP 配置");
+        write(&d, "old.toml.bak", "transport = \"stdio\"");
+        write(
+            &d,
+            "real.toml",
+            "transport = \"stdio\"\ncommand = \"echo\"\n",
+        );
+
+        let mut m = McpManager::new();
+        let r = m.load_from_dir(&d);
+        assert_eq!(r.loaded, vec!["real"]);
+        assert!(!r.has_failures());
+    }
+
+    // ── ⭐ id 校验（它会变成文件名）──
+
+    #[test]
+    fn 中文文件名被挡() {
+        let d = tmpdir("cn");
+        write(
+            &d,
+            "中文.toml",
+            "transport = \"stdio\"\ncommand = \"echo\"\n",
+        );
+
+        let mut m = McpManager::new();
+        let r = m.load_from_dir(&d);
+        assert!(r.loaded.is_empty());
+        assert!(
+            r.failed[0].reason.contains("只能包含字母"),
+            "要说清规则：{}",
+            r.failed[0].reason
+        );
+    }
+
+    #[test]
+    fn id_规则() {
+        assert!(validate_id("tdesign").is_ok());
+        assert!(validate_id("ast-grep").is_ok());
+        assert!(validate_id("a_b.c").is_ok());
+        assert!(validate_id("").is_err());
+        assert!(validate_id("有中文").is_err());
+        assert!(validate_id("带 空格").is_err());
+        assert!(validate_id(".hidden").is_err());
+    }
+
+    // ── ⭐⭐ `${VAR}` 展开 + 占位符校验 ──
+
+    #[test]
+    fn 展开环境变量() {
+        // SAFETY: 测试里独占这个变量名（不会跟别的测试撞）
+        std::env::set_var("LEGION_TEST_MCP_TOKEN", "real-secret-123");
+        let raw: BTreeMap<String, String> =
+            [("K".to_string(), "${LEGION_TEST_MCP_TOKEN}".to_string())]
+                .into_iter()
+                .collect();
+
+        let out = expand_map(&raw).unwrap();
+        assert_eq!(out["K"], "real-secret-123");
+    }
+
+    /// ⚠️ 字符串中间夹引用也要能展开（`Bearer ${TOKEN}` 是常见写法）
+    #[test]
+    fn 展开夹在字符串中间的引用() {
+        std::env::set_var("LEGION_TEST_MCP_T2", "abc");
+        assert_eq!(
+            expand_vars("Bearer ${LEGION_TEST_MCP_T2}").unwrap(),
+            "Bearer abc"
+        );
+    }
+
+    /// ⚠️ 环境变量没设 ⇒ 报错（不能静默变空串）
+    #[test]
+    fn 环境变量没设要报错() {
+        let raw: BTreeMap<String, String> = [(
+            "K".to_string(),
+            "${LEGION_TEST_DEFINITELY_NOT_SET}".to_string(),
+        )]
+        .into_iter()
+        .collect();
+        let err = expand_map(&raw).unwrap_err();
+        assert!(err.contains("没设置"), "{err}");
+        assert!(err.contains("LEGION_TEST_DEFINITELY_NOT_SET"), "{err}");
+    }
+
+    /// ⚠️ `${` 没闭合
+    #[test]
+    fn 没闭合的引用报错() {
+        assert!(expand_vars("${OOPS").is_err());
+    }
+
+    /// ⭐⭐ 占位符测试 —— 这是 workbuddy 那个 24744 坑的反面
+    #[test]
+    fn 占位符识别() {
+        // 命中的
+        assert!(looks_like_placeholder("<您的令牌>"));
+        assert!(looks_like_placeholder("<YOUR_TOKEN>"));
+        assert!(looks_like_placeholder("<token>"));
+        assert!(looks_like_placeholder("您自己的 token"));
+        assert!(looks_like_placeholder("YOUR_TOKEN"));
+        assert!(looks_like_placeholder("your_api_key"));
+        assert!(looks_like_placeholder("xxx"));
+        assert!(looks_like_placeholder("XXXX"));
+        assert!(looks_like_placeholder(""));
+        assert!(looks_like_placeholder("   "));
+
+        // ⚠️ 不命中的（别把真 token 挡在门外）
+        assert!(!looks_like_placeholder("ghp_1234567890abcdef"));
+        assert!(!looks_like_placeholder("Bearer ghp_abc"));
+        assert!(!looks_like_placeholder("sk-proj-abcdefg"));
+    }
+
+    /// ⭐⭐ 端到端：占位符活不到运行时（load 时就报错）
+    #[test]
+    fn 占位符_token_在_load_时报错() {
+        let d = tmpdir("placeholder");
+        write(
+            &d,
+            "github.toml",
+            r#"
+transport = "stdio"
+command = "npx"
+args = ["-y", "@modelcontextprotocol/server-github"]
+
+[env]
+GITHUB_PERSONAL_ACCESS_TOKEN = "<您的令牌>"
+"#,
+        );
+
+        let mut m = McpManager::new();
+        let r = m.load_from_dir(&d);
+
+        assert!(r.loaded.is_empty(), "占位符配置不该加载上");
+        assert_eq!(r.failed.len(), 1);
+        let reason = &r.failed[0].reason;
+        assert!(reason.contains("GITHUB_PERSONAL_ACCESS_TOKEN"), "{reason}");
+        assert!(reason.contains("占位符"), "{reason}");
+    }
+
+    /// ⚠️ 展开**之后**还是占位符，也要拦（`${VAR}` 的环境变量值就是占位符）
+    #[test]
+    fn 展开后是占位符也要拦() {
+        std::env::set_var("LEGION_TEST_MCP_FAKE", "<您的令牌>");
+        let d = tmpdir("expanded-placeholder");
+        write(
+            &d,
+            "x.toml",
+            "transport = \"stdio\"\ncommand = \"echo\"\n\n[env]\nT = \"${LEGION_TEST_MCP_FAKE}\"\n",
+        );
+
+        let mut m = McpManager::new();
+        let r = m.load_from_dir(&d);
+        assert!(r.loaded.is_empty(), "展开后是占位符也要拦");
+        assert!(
+            r.failed[0].reason.contains("占位符"),
+            "{}",
+            r.failed[0].reason
+        );
+    }
+
+    // ── 必填字段 ──
+
+    #[test]
+    fn stdio_缺_command_报错() {
+        let d = tmpdir("nocmd");
+        write(&d, "x.toml", "transport = \"stdio\"\n");
+        let mut m = McpManager::new();
+        let r = m.load_from_dir(&d);
+        assert!(
+            r.failed[0].reason.contains("command"),
+            "{}",
+            r.failed[0].reason
+        );
+    }
+
+    #[test]
+    fn http_缺_url_报错() {
+        let d = tmpdir("nourl");
+        write(&d, "x.toml", "transport = \"http\"\n");
+        let mut m = McpManager::new();
+        let r = m.load_from_dir(&d);
+        assert!(r.failed[0].reason.contains("url"), "{}", r.failed[0].reason);
+    }
+
+    #[test]
+    fn 未知传输报错并列出支持的() {
+        let d = tmpdir("badtransport");
+        write(&d, "x.toml", "transport = \"websocket\"\n");
+        let mut m = McpManager::new();
+        let r = m.load_from_dir(&d);
+        let reason = &r.failed[0].reason;
+        assert!(reason.contains("websocket"), "{reason}");
+        assert!(reason.contains("stdio"), "要列出支持的：{reason}");
+    }
+
+    /// ⚠️ 打错的字段名要报错（`deny_unknown_fields`）
+    #[test]
+    fn 不认识的字段报错() {
+        let d = tmpdir("unknownfield");
+        write(
+            &d,
+            "x.toml",
+            "transport = \"stdio\"\ncommand = \"echo\"\ncommnad = \"typo\"\n",
+        );
+        let mut m = McpManager::new();
+        let r = m.load_from_dir(&d);
+        assert_eq!(r.failed.len(), 1);
+        assert!(
+            r.failed[0].reason.contains("toml"),
+            "打错字段名要报出来：{}",
+            r.failed[0].reason
+        );
+    }
+
+    // ── ⭐ 从 ides 抄过来的 toml 要能用 ──
+
+    /// ⭐⭐ **ides 的真实形状能加载**，多余字段只警告不报错。
+    ///
+    /// 这个 fixture 是**照抄 ides 的真实文件**（`gitea.toml`，2026-11-03 实测）——
+    /// 它带 `enabled` / `exclude`，正是 legion 不认的那两个。
+    ///
+    /// ⚠️ 判据：**不认识的字段报错（挡打错），认识的但不支持的字段警告（不挡人）。**
+    /// 一律拒掉的话，用户从 ides 抄配置过来就直接失败。
+    #[test]
+    fn ides_形状能加载_多余字段只给警告() {
+        let d = tmpdir("ides-shape");
+        std::env::set_var("LEGION_TEST_GITEA_TOKEN", "real-token-value");
+        write(
+            &d,
+            "gitea.toml",
+            r#"
+name = "gitea"
+transport = "stdio"
+command = "/path/to/gitea-mcp"
+args = ["-t", "stdio"]
+enabled = true
+exclude = ["actions_config_*", "package_*", "delete_*"]
+guidance = "优先用它搜网页"
+
+[env]
+GITEA_ACCESS_TOKEN = "${LEGION_TEST_GITEA_TOKEN}"
+
+[headers]
+"#,
+        );
+
+        let mut m = McpManager::new();
+        let r = m.load_from_dir(&d);
+
+        assert_eq!(
+            r.loaded,
+            vec!["gitea"],
+            "真实形状必须能加载：{:?}",
+            r.failed
+        );
+        assert!(!r.has_failures());
+
+        // ⚠️ 三个字段都被忽略，且**每条都有警告**（不许静默）
+        assert_eq!(r.warnings.len(), 3, "警告数不对：{:?}", r.warnings);
+        let joined: String = r
+            .warnings
+            .iter()
+            .map(|w| w.message.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(joined.contains("enabled"), "{joined}");
+        assert!(joined.contains("exclude"), "{joined}");
+        assert!(joined.contains("guidance"), "{joined}");
+        // ⚠️ exclude 的警告要说清后果（工具会全量暴露）
+        assert!(joined.contains("全量"), "exclude 要说清后果：{joined}");
+
+        // env 展开了
+        let cfg = m.list()[0].1;
+        match &cfg.transport {
+            McpTransport::Stdio { env, .. } => {
+                assert_eq!(
+                    env.iter()
+                        .find(|(k, _)| k == "GITEA_ACCESS_TOKEN")
+                        .map(|(_, v)| v.as_str()),
+                    Some("real-token-value"),
+                    "env 应该被展开"
+                );
+            }
+            _ => panic!("应该是 stdio"),
+        }
+    }
+
+    /// ⚠️ 但**打错**的字段名仍然要报错（`deny_unknown_fields` 还在）
+    #[test]
+    fn 打错的字段名不放过() {
+        let d = tmpdir("typo2");
+        write(
+            &d,
+            "x.toml",
+            "transport = \"stdio\"\ncommand = \"echo\"\nenabled2 = true\n",
+        );
+        let mut m = McpManager::new();
+        let r = m.load_from_dir(&d);
+        assert_eq!(r.failed.len(), 1, "不认识的字段该报错");
+        assert!(
+            r.failed[0].reason.contains("toml"),
+            "{}",
+            r.failed[0].reason
+        );
+    }
+
+    // ── 顺序稳定 ──
+
+    #[test]
+    fn 加载顺序稳定() {
+        let d = tmpdir("order");
+        for n in ["c", "a", "b"] {
+            write(
+                &d,
+                &format!("{n}.toml"),
+                "transport = \"stdio\"\ncommand = \"echo\"\n",
+            );
+        }
+        let mut m = McpManager::new();
+        let r = m.load_from_dir(&d);
+        assert_eq!(r.loaded, vec!["a", "b", "c"], "loaded 要排序");
+    }
+}

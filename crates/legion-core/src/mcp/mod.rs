@@ -25,10 +25,12 @@
 
 pub mod client;
 pub mod inprocess;
+pub mod loader;
 pub mod manager;
 pub mod transport;
 
 pub use client::McpClient;
 pub use inprocess::InProcessTransport;
+pub use loader::{LoadFailure, LoadReport, LoadWarning};
 pub use manager::McpManager;
 pub use transport::Transport;

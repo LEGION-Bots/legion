@@ -275,14 +275,28 @@ legion/
   发现文档/注释/指引跟代码对不上 ⇒ **找 prod owner（煊）反映 + 开 issue 留存**，
   由他统一治理。⚠️ **别自己顺手大改别人的文档**（判断/取舍是作者的，见 §7.5）；
   但**共用命名空间里的不一致（死链、路径断了、标识与文件矛盾）该你修** —— 那是工程 bug
-- ⭐⭐ **用户数据是用户资产，卸载也不删**（2026-10-18 立，见 [`docs/arch/v5-data-layout.html`](./docs/arch/v5-data-layout.html)）：
-  判据 —— **卸载后用户会想念的 → `~/Documents/legion_home`；不会想念的 → `~/.legion`**。
+- ⭐⭐ **用户数据是用户资产，卸载也不删**（2026-10-18 立，⚠️ **判据 2026-11-03 已修正**）：
+  ⭐ **判据是「身份 vs 产出」，不是「想念 vs 不想念」**（旧判据跟实际打架，见下）：
+  - **`~/.legion/`** = **本体 + 用户资产**（`profiles/` 记忆 · `legion.db` 聊天记录 ·
+    MCP 配置）= 「**这个 agent 是谁**」—— **卸载也不删**
+  - **`~/Documents/legion_home/`** = **agent 的合租房**：默认工作区，
+    「**这个 agent 干了什么**」—— 也不删，但丢了不心疼
+  ⚠️ **旧判据「想念的 → legion_home；不想念的 → `~/.legion`」是错的**：
+  `profiles/` 是 agent 的人格、`legion.db` 是聊天记录，**用户绝对会想念**，
+  但它们就在 `~/.legion`。⇒ **别按旧判据归类新东西。**
   ⚠️ **安装器 / 卸载脚本里不写任何删除逻辑**，连 `~/.legion` 也不动 ——
   `profiles/` 里是 **gnm 记忆体 = agent 的人格**，不是安装器的财产。
   想省空间给「清理缓存」按钮（只清 `build/` `index/`）；**删数据永远是用户的动作，不是卸载的副作用**。
+  ⭐ **四类归属**（比「两棵树」完整）：①程序本体→app bundle ②**随包资源**
+  （TTS/随包 MCP/内置工具）→**tauri resources**（只读跟版本）③**可重建的重量级**
+  （embedding）→data（可懒下载）④**用户资产**→`~/.legion`（卸载不删）。
+  ⚠️ legion 现在 data 里**只有 ④，没有 ③**（还没用 embedding）。
+  ⚠️ **「机器资产」这个旧措辞别再用了** —— `~/.legion` 是**每用户**（`%APPDATA%` 那档），
+  不是 `/Library/Application Support` 那种全机器共享。「给 system 装」和「放 data」是两个维度。
   ⚠️ **本体 ≠ 家**：`cwd` 是所有工具的默认目标（`rm -rf *` / `git clean -fdx` 全打在这），
   本体放 cwd 等于把命门摆在默认目标上 ⇒ 本体在 `~/.legion/profiles/<agent>/`，
   家（cwd）在 `~/Documents/legion_home/workspace/<agent>/`
+  （实现层唯一事实源：`crates/legion-core/src/paths.rs` 模块文档）
   ⚠️ **产品数据目录不要用产品名本身**（2026-10-26 踩）：原来叫 `~/Documents/legion`，
   而开发时源码仓库恰好就在同一个路径 ⇒ `git clean -fdx` 会连用户数据一起删。
   改叫 `legion_home` 后，源码在 `legion`、数据在 `legion_home`，**天然分开**

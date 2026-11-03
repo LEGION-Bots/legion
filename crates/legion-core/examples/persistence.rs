@@ -18,9 +18,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // ① 路径解析（纯函数，不读盘）
     let detected = Roots::detect();
     println!("① 检测到的两棵树");
-    println!("   机器资产  data      = {}", detected.data().display());
+    println!("   本体+资产 data      = {}", detected.data().display());
     println!(
-        "   用户资产  documents = {}",
+        "   合租房    documents = {}",
         detected.documents().display()
     );
     println!();
