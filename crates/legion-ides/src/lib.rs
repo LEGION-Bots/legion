@@ -33,6 +33,13 @@ pub mod host;
 /// ⚠️ **注册 ≠ 生效**：注册只记一笔（内存态），真正 `toolset.add()` 发生在
 /// **turn 开始**（`WorkbenchRefreshHook`）。两者的分界就是 prompt cache 的命脉。
 pub mod mcp_registry;
+
+/// **MCP 清单源** —— 把注册表 + 启动器接到 HUD 上（issue #173）。
+///
+/// ⚠️ 为什么不并进 `mcp_registry`：那个只回答「谁拥有什么」，
+/// 这个回答「**拥有 + 现在什么状态**」，需要 `McpManager`（在 core）。
+/// 两件事分开放，读的人不用猜。
+pub mod mcp_inventory;
 pub mod scope;
 pub mod sensing_hook;
 pub mod show_tool;

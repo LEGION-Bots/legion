@@ -453,6 +453,22 @@ pub struct IdesAgentHost {
     toolsets: Arc<Mutex<HashMap<String, ides_core::tool::ToolSet>>>,
     /// ⭐ 「这些 server 现在长什么样」—— 生产是 `McpManager` 的适配器。
     mount_source: Option<Arc<dyn crate::workbench_refresh::MountSource>>,
+    /// ⭐ **MCP 启动器** —— HUD 要读它的状态（issue #173）。
+    ///
+    /// ## 为什么单独一个字段，不从 `mount_source` 里掏
+    ///
+    /// `ManagerMountSource` 内部确实持着 `McpManager`，但那个 trait 只暴露
+    /// 「造工具」（`build_tools`）。为了查状态去扩那个 trait，会让
+    /// `NoopSource` / `FakeSource` 都得实现一个它们并不关心的东西 ——
+    /// 那是把一个**只读查询**塞进**执行通道**的接口里。
+    ///
+    /// ⇒ 两个用途两个口子，各拿各的。
+    ///
+    /// ## ⚠️ 漏装的后果
+    ///
+    /// HUD 里没有 `mcp:` 行（agent 不知道自己挂了哪些 MCP），**不报错**。
+    /// 所以 `install_sensing` 对 `None` 会 warn。
+    mcp: Option<Arc<Mutex<legion_core::McpManager>>>,
 }
 
 impl IdesAgentHost {
@@ -517,6 +533,7 @@ impl IdesAgentHost {
             mcp_registry: Arc::new(Mutex::new(crate::mcp_registry::McpRegistry::new())),
             toolsets: Arc::new(Mutex::new(HashMap::new())),
             mount_source: None,
+            mcp: None,
             // ⭐ 初始 = 「不知道」（`None`）。前端第一次切 agent 时才写入。
             //
             // ⚠️ 不要初始化成「第一个 agent」—— 那是**编**一个事实。
@@ -588,6 +605,30 @@ impl IdesAgentHost {
         source: Arc<dyn crate::workbench_refresh::MountSource>,
     ) -> Self {
         self.mount_source = Some(source);
+        self
+    }
+
+    /// 装上 **MCP 启动器** —— HUD 靠它报每个 server 的状态（issue #173）。
+    ///
+    /// ## 传什么
+    ///
+    /// 生产路径传壳里那个 `Arc<Mutex<McpManager>>`（跟 `ManagerMountSource` 里
+    /// 是**同一个实例**，不是新造的）。
+    ///
+    /// ## ⚠️ **必须在 `create` 之前调**
+    ///
+    /// sensor 是建 agent 时装进 hook 列表的，晚调不追溯已有 agent
+    /// （跟 `with_mount_source` / `with_chat_log` 同一个坑）。
+    ///
+    /// ## ⚠️ 不装的后果（不报错，只是看不见）
+    ///
+    /// agent 的 HUD 里**不会有 `mcp:` 行** —— 它不知道自己挂了哪些 MCP，
+    /// 也就不会主动说「这个工具我没装上」。
+    ///
+    /// ⚠️ 这与「它真的没有 MCP」在 HUD 里长得一模一样 —— 所以
+    /// `install_sensing` 在 `None` 时会 warn（判据见坑⑦）。
+    pub fn with_mcp(mut self, manager: Arc<Mutex<legion_core::McpManager>>) -> Self {
+        self.mcp = Some(manager);
         self
     }
 
@@ -889,6 +930,17 @@ impl AgentHost for IdesAgentHost {
             Some(crate::assembly::SensingTarget {
                 agent_id: spec.id.clone(),
                 active_agent: self.active_agent.clone(),
+                // ⭐ HUD 的 MCP 清单（issue #173）
+                //
+                // ⚠️ 它要**两个**东西：注册表（有哪些）+ 启动器（什么状态）。
+                //    只看注册表的话所有 server 都会显示 `stopped` ——
+                //    而「failed: <why>」恰恰是最有价值的那一档（判据 A）。
+                mcp_inventory: self.mcp.as_ref().map(|m| {
+                    Arc::new(crate::mcp_inventory::RegistryInventory {
+                        registry: self.mcp_registry.clone(),
+                        manager: Arc::clone(m),
+                    }) as Arc<dyn legion_core::sensing::McpInventorySource>
+                }),
             }),
             // ⭐ 工作台（2026-11-02 接线）：`mounts` 来自 spec，`caller` 来自 host
             workbench_binding,

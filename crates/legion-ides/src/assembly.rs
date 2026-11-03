@@ -397,6 +397,22 @@ pub struct SensingTarget {
     ///
     /// ⚠️ 生产由壳（IPC）写入；测试可以塞一个内存实现。
     pub active_agent: Arc<dyn legion_core::sensing::ActiveAgentSource>,
+    /// ⭐ **MCP 清单来源**（issue #173）—— 「我身上挂了哪些 MCP、什么状态」。
+    ///
+    /// ## ⚠️ 为什么是 `Option`
+    ///
+    /// 它需要 `McpManager`（在 core）和 `McpRegistry`（在本 crate），
+    /// 只有**生产路径**同时有这两样（壳里 `agent_cmds` 造）。
+    /// 而测试路径（`host.create` 的替身）不起真 server ⇒ `None` 是合理的。
+    ///
+    /// ⚠️⚠️ **但漏传的后果要留痕**：`None` 时 agent 的 HUD 里永远没有 `mcp:` 行，
+    /// 表现是「agent 不知道自己有 MCP」而**不报错**。所以
+    /// `install_sensing` 里对 `None` **发 warn**（见那里）。
+    ///
+    /// 判据来自坑⑦（`with_mount_source` 漏调静默失效）：**能静默漏掉的东西，
+    /// 要么做成必填，要么在漏掉的地方喊一声。** 这里选后者 ——
+    /// 因为它确实有「测试环境没有 manager」这个合法场景。
+    pub mcp_inventory: Option<Arc<dyn legion_core::sensing::McpInventorySource>>,
 }
 
 /// 把感知 hook 装到 agent 上（issue #145）。
@@ -419,6 +435,31 @@ fn install_sensing(agent: Agent, sensing: Option<SensingTarget>) -> Agent {
     let mut sensors = super::sensing_hook::SensingHook::default_sensors();
 
     if let Some(t) = sensing {
+        // ⭐ MCP 清单（issue #173）—— 插在 `time` **之前**。
+        //
+        // ⚠️ 顺序即缓存：mcp 只在开/关 tab 时变，比「每分钟变的 time」稳得多，
+        //    排在 time 后面会让它每分钟跟着重算。理由见 `SensingHook::with_mcp`。
+        match t.mcp_inventory {
+            Some(src) => {
+                sensors = super::sensing_hook::SensingHook::with_mcp(
+                    sensors,
+                    Arc::new(legion_core::sensing::McpSensor::new(
+                        t.agent_id.clone(),
+                        src,
+                    )),
+                );
+            }
+            // ⚠️ 不静默：漏传的后果是「agent 永远不知道自己有 MCP」，
+            //    而这个 bug 在 HUD 里表现得跟「它真的没有 MCP」一模一样。
+            None => tracing::warn!(
+                target: "legion::sensing",
+                agent = %t.agent_id,
+                "SensingTarget 没带 mcp_inventory —— 这个 agent 的 HUD 里不会有 \
+                 MCP 清单（它不知道自己挂了哪些 MCP）。生产路径应在 \
+                 IdesAgentHost 上装 with_mcp_manager。"
+            ),
+        }
+
         // ⚠️ session-focus 放**最后** —— 它最容易变（用户随时可能切走），
         //    而 prompt caching 是前缀匹配，易变的必须靠后。
         sensors = super::sensing_hook::SensingHook::with_session_focus(

@@ -218,7 +218,16 @@ impl AgentService {
                     manager: Arc::clone(&mcp),
                     caller: Arc::clone(&caller),
                 },
-            ));
+            ))
+            // ⭐ **HUD 的 MCP 清单**（issue #173）
+            //
+            // ⚠️ 传的是**同一个** `mcp`（跟上面 `ManagerMountSource` 里那份同源）——
+            //    一个是执行通道、一个是只读查询，两个口子各拿各的。
+            //
+            // ⚠️ 漏掉这一行 ⇒ agent 的 HUD 里永远没有 `mcp:` 行，
+            //    它不知道自己挂了哪些 MCP，也不报错（坑⑦ 同一类）。
+            //    `install_sensing` 会 warn，但那条 warn 在日志里很容易被淹。
+            .with_mcp(Arc::clone(&mcp));
         // ⭐ 同一个 Db 实例（不是新开连接）—— 见 `main.rs` 的 `TodoDb::arc()`。
         let host = match chat_log_db {
             Some(db) => host.with_chat_log(db),
