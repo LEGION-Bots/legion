@@ -118,6 +118,38 @@ impl SensingHook {
         sensors
     }
 
+    /// 在 **`time` 之前**插入 `mcp` 清单（issue #173）。
+    ///
+    /// ## ⚠️ 为什么不能 append 到末尾
+    ///
+    /// prompt caching 是**前缀匹配** —— 哪一行变了，它之后的全要重算。
+    ///
+    /// | sensor | 多久变一次 |
+    /// |---|---|
+    /// | `platform` / `hostname` | 一辈子不变 |
+    /// | **`mcp`** | **只在开/关 tab 时变**（比 time 稳得多） |
+    /// | `time` | **每分钟变** |
+    /// | `session-focus` | 用户随时可能切走 |
+    ///
+    /// ⇒ MCP 清单必须排在 `time` **前面**。排后面的话，每分钟 time 一变，
+    /// 它之后的 mcp 行也跟着重算 —— 明明没变，白花钱。
+    ///
+    /// ⚠️ 「按名字找 `time` 的位置」看着有点隐晦，但**比硬编码下标好**：
+    /// 下标会在别人插入 sensor 时静默错位，名字不会。
+    /// `tests::mcp_sits_before_time` 钉住这个顺序。
+    pub fn with_mcp(
+        mut sensors: Vec<Arc<dyn Sensor>>,
+        sensor: Arc<dyn Sensor>,
+    ) -> Vec<Arc<dyn Sensor>> {
+        let pos = sensors
+            .iter()
+            .position(|s| s.name() == "time")
+            // 没有 time 就退化成 append（防御，不该发生）
+            .unwrap_or(sensors.len());
+        sensors.insert(pos, sensor);
+        sensors
+    }
+
     /// 读一遍所有 sensor（放开给测试与调试用）。
     pub fn read_all(&self) -> Vec<Reading> {
         // ⚠️ 故意**不加** catch_unwind：`Sensor` 的契约是「不许 panic」，
@@ -227,6 +259,57 @@ mod tests {
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'),
             "块名非法，release 下会静默不插：{SECTION_NAME:?}"
+        );
+    }
+
+    // ── MCP 清单的位置（issue #173）──
+
+    /// ⭐⭐ **mcp 必须排在 time 之前** —— 这条是缓存判据，不是口味。
+    ///
+    /// prompt caching 是前缀匹配：`time` 每分钟变，排在它**后面**的行
+    /// 每分钟都会跟着重算。而 mcp 只在开关 tab 时变（稳得多），
+    /// 排后面就是白花钱。
+    #[test]
+    fn mcp_sits_before_time() {
+        let sensors = SensingHook::default_sensors();
+        // 先确认默认清单里真有 time（不然这条测试是空的）
+        assert!(
+            sensors.iter().any(|s| s.name() == "time"),
+            "默认清单里应该有 time"
+        );
+
+        let sensors = SensingHook::with_mcp(sensors, fixed("mcp", "mcp", "x"));
+        let names: Vec<&str> = sensors.iter().map(|s| s.name()).collect();
+
+        let mcp_pos = names.iter().position(|n| *n == "mcp").expect("mcp 在");
+        let time_pos = names.iter().position(|n| *n == "time").expect("time 在");
+        assert!(
+            mcp_pos < time_pos,
+            "mcp 必须排在 time 之前（格式：{:?}）—— 否则每分钟跟着重算",
+            names
+        );
+    }
+
+    /// ⚠️ 负向：如果清单里**没有** time，退化成 append（不许 panic、不许丢 sensor）。
+    #[test]
+    fn with_mcp_appends_when_no_time() {
+        let sensors = vec![fixed("a", "k", "v")];
+        let sensors = SensingHook::with_mcp(sensors, fixed("mcp", "mcp", "x"));
+        let names: Vec<&str> = sensors.iter().map(|s| s.name()).collect();
+        assert_eq!(names, vec!["a", "mcp"], "没 time 就追加到末尾");
+    }
+
+    /// ⭐ 端到端：mcp 那行真的出现在 `<perception>` 块里。
+    #[tokio::test]
+    async fn mcp_line_reaches_system_prompt() {
+        let hook = SensingHook::new(vec![fixed("mcp", "mcp", "stopwatch (ready, 3 tools)")]);
+        let mut c = ctx();
+        hook.apply(&mut c).await.unwrap();
+
+        let sp = c.system_prompt();
+        assert!(
+            sp.contains("mcp: stopwatch (ready, 3 tools)"),
+            "MCP 清单必须进 system prompt，实际：{sp}"
         );
     }
 

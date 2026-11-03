@@ -70,6 +70,8 @@
 
 use std::sync::{Arc, RwLock};
 
+use crate::domain::mcp::McpServerStatus;
+
 /// 一条感知读数：`(key, value)`。
 ///
 /// ⚠️ 为什么是 `Vec<(String, String)>` 而不是一整段 `String`：
@@ -216,6 +218,144 @@ impl Sensor for SessionFocusSensor {
                     .to_string(),
             )],
         }
+    }
+}
+
+// ─────────────────── ③ 外来数据：MCP 清单（issue #173）───────────────────
+
+/// 「这个 agent 拥有哪些 MCP server、各自什么状态」的**权威来源**。
+///
+/// ## 为什么是 trait（同 [`ActiveAgentSource`] 的理由）
+///
+/// 注册表 `McpRegistry` 和启动器 `McpManager` 分别住在 **`legion-ides`**（适配层）
+/// 和本 crate，而这个 sensor 想放在 core 好单测 —— 但 core **不许反向依赖 ides**
+/// （方向反了就废）。
+///
+/// ⇒ core 只认 trait，ides 提供实现：
+///
+/// ```text
+/// legion-ides: McpRegistry + McpManager ──impl──> McpInventorySource
+///                                                        │
+///                                          McpSensor 读它（core，好单测）
+/// ```
+pub trait McpInventorySource: Send + Sync {
+    /// 这个 agent **拥有**哪些 server（id + 状态）。
+    ///
+    /// ⚠️ **顺序必须稳定**（按 id 排序）。prompt caching 是前缀匹配，
+    /// 每次顺序不同会让整块感知每轮都变 —— 那比不注入还糟。
+    fn inventory(&self, agent_id: &str) -> Vec<McpEntry>;
+
+    /// ⚠️ 默认实现返回空 + 不 log —— 让它能当测试替身用而不刷屏。
+    fn name(&self) -> &str {
+        "mcp-inventory"
+    }
+}
+
+/// 一个 server 在 HUD 里的样子 —— **只够渲染，不含能力面**。
+///
+/// ⚠️ 为什么不直接传 [`McpServerStatus`]：`Ready` 带着整个 `ServerCapability`
+/// （含 `Vec<ToolDescriptor>`），拷到感知层是纯浪费 —— HUD 只要「几个工具」这个数。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpEntry {
+    /// server id（= 注册表里的 key，也是将来的文件名）
+    pub id: String,
+    pub state: McpState,
+}
+
+/// server 的连接状态 —— ⚠️ 这是 [`McpServerStatus`] 的**投影**，不是第二个事实源。
+///
+/// [`McpState::from_status`] 是**唯一映射点**，而且 `match` 是穷尽的：
+/// `McpServerStatus` 将来加新变体时，这里**编译不过** —— 结构挡错，
+/// 不靠「记得改」。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum McpState {
+    /// 起来了、握手完了。`tools` = 这个 server 贡献了几个工具。
+    Ready { tools: usize },
+    /// 注册了但没起（还没 `start`，或已经 `shutdown`）。
+    Stopped,
+    /// 起不来 / 中途挂了。`why` 是 server 给的原话，**不加工**。
+    Failed { why: String },
+}
+
+impl McpState {
+    /// 从连接状态投影。⚠️ **唯一映射点**（见类型文档）。
+    pub fn from_status(status: &McpServerStatus) -> Self {
+        match status {
+            McpServerStatus::Stopped => Self::Stopped,
+            McpServerStatus::Ready(cap) => Self::Ready {
+                tools: cap.tools.len(),
+            },
+            McpServerStatus::Failed { why } => Self::Failed { why: why.clone() },
+        }
+    }
+
+    /// 渲染成 HUD 里那个短词（**英文** —— HUD 是纯数据仪表盘）。
+    fn render(&self) -> String {
+        match self {
+            Self::Ready { tools } => {
+                let unit = if *tools == 1 { "tool" } else { "tools" };
+                format!("ready, {tools} {unit}")
+            }
+            Self::Stopped => "stopped".to_string(),
+            Self::Failed { why } => format!("failed: {why}"),
+        }
+    }
+}
+
+/// MCP 挂载态势（issue #173）——「我身上挂了哪些 MCP、它们现在什么状态」。
+///
+/// ## ⚠️ 这**不是** `tools` 数组的重复
+///
+/// agent 数一下 schema 就知道自己有哪些工具。但它**看不见**这三件事：
+///
+/// | 看不见什么 | 这里体现 |
+/// |---|---|
+/// | 有哪些 server **存在** | 清单本身（schema 里没有「不存在的工具」） |
+/// | 单个 server 贡献了**几个**工具 | `ready, 3 tools` |
+/// | 注册了但**起不来** | `failed: <why>` |
+///
+/// ⭐ 第三条最要紧：**agent 不知道自己缺什么，就不会去要。**
+///
+/// ## ⚠️ 一个 MCP 都没有 ⇒ 不注入
+///
+/// 跟 [`SessionFocus::Mine`] 同一个判据：**默认常态对 agent 没有信息量**，
+/// 注入只会占 token、还破坏缓存。
+pub struct McpSensor {
+    agent_id: String,
+    source: Arc<dyn McpInventorySource>,
+}
+
+impl McpSensor {
+    pub fn new(agent_id: impl Into<String>, source: Arc<dyn McpInventorySource>) -> Self {
+        Self {
+            agent_id: agent_id.into(),
+            source,
+        }
+    }
+}
+
+impl Sensor for McpSensor {
+    fn name(&self) -> &str {
+        "mcp"
+    }
+
+    fn read(&self) -> Vec<Reading> {
+        let entries = self.source.inventory(&self.agent_id);
+
+        // 常态：一个都没有 ⇒ 一个字都不注入
+        if entries.is_empty() {
+            return vec![];
+        }
+
+        let rendered: Vec<String> = entries
+            .iter()
+            .map(|e| format!("{} ({})", e.id, e.state.render()))
+            .collect();
+
+        // ⚠️ 单 key `mcp`、逗号分隔 —— 一行说明「我有哪些」。
+        //    不拆成每 server 一个 key：那会让 key 集合随 MCP 数量变，
+        //    将来「按 key 过滤」反而更难（要按前缀匹配）。
+        vec![("mcp".to_string(), rendered.join(", "))]
     }
 }
 
@@ -540,6 +680,141 @@ mod tests {
         assert!(
             sensor_with(src, "t1").read().is_empty(),
             "拿不准的时候不注入，让 agent 按默认（正常对话）行事"
+        );
+    }
+
+    // ── MCP 清单（issue #173）──
+
+    /// 假的状态源：直接给一份固定清单（不碰 registry / manager）。
+    struct FakeInventory {
+        entries: Vec<McpEntry>,
+    }
+
+    impl McpInventorySource for FakeInventory {
+        fn inventory(&self, _agent_id: &str) -> Vec<McpEntry> {
+            self.entries.clone()
+        }
+    }
+
+    fn entry(id: &str, state: McpState) -> McpEntry {
+        McpEntry {
+            id: id.to_string(),
+            state,
+        }
+    }
+
+    fn mcp_sensor(entries: Vec<McpEntry>) -> McpSensor {
+        McpSensor::new("t1", Arc::new(FakeInventory { entries }))
+    }
+
+    /// ⭐ 三种状态各自渲染成什么样。
+    #[test]
+    fn mcp_renders_three_states() {
+        let out = mcp_sensor(vec![
+            entry("stopwatch", McpState::Ready { tools: 3 }),
+            entry("excalidraw", McpState::Stopped),
+            entry(
+                "github",
+                McpState::Failed {
+                    why: "connection refused".to_string(),
+                },
+            ),
+        ])
+        .read();
+
+        assert_eq!(out.len(), 1, "整个清单是**一行**");
+        assert_eq!(out[0].0, "mcp");
+        assert_eq!(
+            out[0].1,
+            "stopwatch (ready, 3 tools), excalidraw (stopped), github (failed: connection refused)"
+        );
+    }
+
+    /// ⚠️ **负向**：`failed` 的原因必须**原样**出现，不许吞成「加载失败」。
+    ///
+    /// 这正是 workbuddy 那个坑的反面：它报了个
+    /// `character at index 8 has a value of 24744`（= 「您」的码点），
+    /// 完全无法定位。**原话照抄至少能让人搜。**
+    #[test]
+    fn mcp_failed_reason_is_verbatim() {
+        let raw = "spawn failed: ENOENT (npx not found)";
+        let out = mcp_sensor(vec![entry(
+            "x",
+            McpState::Failed {
+                why: raw.to_string(),
+            },
+        )])
+        .read();
+
+        assert!(
+            out[0].1.contains(raw),
+            "失败原因必须原样出现，实际：{}",
+            out[0].1
+        );
+    }
+
+    /// 单数不写 "1 tools"。
+    #[test]
+    fn mcp_one_tool_is_singular() {
+        let out = mcp_sensor(vec![entry("solo", McpState::Ready { tools: 1 })]).read();
+        assert_eq!(out[0].1, "solo (ready, 1 tool)");
+    }
+
+    /// ⚠️ **常态不注入** —— 一个 MCP 都没有时一个字都不产出。
+    ///
+    /// 判据跟 `SessionFocus::Mine` 一样：默认常态没有信息量，
+    /// 注入只会占 token 还破坏缓存。
+    #[test]
+    fn mcp_empty_produces_nothing() {
+        assert!(
+            mcp_sensor(vec![]).read().is_empty(),
+            "零个 MCP 是常态，不该产出内容"
+        );
+    }
+
+    /// ⭐ 顺序**原样保留** —— sensor 不许自己重排。
+    ///
+    /// 排序是 source 的责任（`McpRegistry::servers_of` 已经排了）。
+    /// sensor 再排一次 = 两个地方管同一件事，迟早不一致。
+    #[test]
+    fn mcp_preserves_source_order() {
+        let out = mcp_sensor(vec![
+            entry("zzz", McpState::Stopped),
+            entry("aaa", McpState::Stopped),
+        ])
+        .read();
+
+        assert_eq!(
+            out[0].1, "zzz (stopped), aaa (stopped)",
+            "sensor 不该重排 —— 顺序由 source 决定"
+        );
+    }
+
+    /// ⚠️ 同一份清单读两次必须逐字节相同（缓存前提）。
+    #[test]
+    fn mcp_is_stable_across_reads() {
+        let s = mcp_sensor(vec![
+            entry("a", McpState::Ready { tools: 2 }),
+            entry("b", McpState::Stopped),
+        ]);
+        assert_eq!(s.read(), s.read(), "两次读取必须一模一样");
+    }
+
+    // ── McpState 投影（唯一映射点）──
+
+    #[test]
+    fn mcp_state_projects_from_status() {
+        assert_eq!(
+            McpState::from_status(&McpServerStatus::Stopped),
+            McpState::Stopped
+        );
+        assert_eq!(
+            McpState::from_status(&McpServerStatus::Failed {
+                why: "boom".to_string()
+            }),
+            McpState::Failed {
+                why: "boom".to_string()
+            }
         );
     }
 
