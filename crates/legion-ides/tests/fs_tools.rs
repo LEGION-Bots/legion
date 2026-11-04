@@ -1348,3 +1348,116 @@ async fn read_reports_lone_cr_line_endings() {
         "lines() 只按 \\n 切，CR 文件就是 1 行"
     );
 }
+
+// ══════════════════════════════════════════════════════════════
+//  PATH：agent 必须看得见用户日常用的命令
+// ══════════════════════════════════════════════════════════════
+
+/// ⭐ agent 的 `bash` 必须看得见用户日常用的命令（cargo / node / brew…）。
+///
+/// # 为什么会有这条测试（2026-11-04，t1 实测报的）
+///
+/// agent 在 `bash` 里 `cargo: command not found`，而用户在自己的终端里有。
+/// 根因是**三层叠加**：
+///
+/// 1. legion 是 launchd 启动的 GUI app（`ps` 里 PPID = 1），继承的 PATH
+///    只有 `/usr/bin:/bin:/usr/sbin:/sbin` —— 连 `/usr/local/bin` 都没有；
+/// 2. `~/.cargo/bin` 写在 `/etc/paths.d/50-cargo`，而那里只有**登录 shell**
+///    经 `path_helper` 才会被读进 PATH；
+/// 3. `bash` 工具用 `sh -c`（非登录非交互）⇒ `.zprofile` / `.zshrc` 一个都不读。
+///
+/// # 判据为什么是「兜底目录」而不是「能找到 cargo」
+///
+/// 本机装了什么 ≠ CI 装了什么。断言「能找到 cargo」在 CI 上必挂；
+/// 断言「找不到 cargo」又是假绿。**代码保证的是兜底目录在 PATH 里**，
+/// 就测这个 —— 它确定、跨平台，且正是这次修的东西。
+#[tokio::test]
+async fn bash_path_includes_fallback_dirs() {
+    let (_d, scope) = setup();
+    let out = call(
+        &BashTool::new(scope),
+        serde_json::json!({ "command": "printf %s \"$PATH\"" }),
+    )
+    .await;
+
+    let path = out["stdout"].as_str().unwrap_or("");
+    assert!(
+        !path.is_empty(),
+        "PATH 不许为空 —— 那会让所有命令都找不到，比修之前更糟"
+    );
+
+    let segs: Vec<&str> = path.split(':').collect();
+    for want in ["/usr/local/bin", "/opt/homebrew/bin"] {
+        assert!(segs.contains(&want), "PATH 缺 {want}，实际：{path}");
+    }
+
+    let home = std::env::var("HOME").unwrap_or_default();
+    if !home.is_empty() {
+        let cargo = format!("{home}/.cargo/bin");
+        assert!(
+            segs.contains(&cargo.as_str()),
+            "PATH 缺 {cargo}，实际：{path}"
+        );
+    }
+}
+
+/// ⭐ 换 PATH **不能把原来的丢了**。
+///
+/// 用户可能从终端 `export PATH=... && legion` 启动 —— 那些路径比兜底更该保留，
+/// 因为它们是用户当场的意图。
+#[tokio::test]
+async fn bash_path_keeps_process_path() {
+    let (_d, scope) = setup();
+    let out = call(
+        &BashTool::new(scope),
+        serde_json::json!({ "command": "printf %s \"$PATH\"" }),
+    )
+    .await;
+
+    let path = out["stdout"].as_str().unwrap_or("");
+    let segs: Vec<&str> = path.split(':').collect();
+
+    for seg in std::env::var("PATH").unwrap_or_default().split(':') {
+        if seg.is_empty() {
+            continue;
+        }
+        assert!(segs.contains(&seg), "PATH 丢了原进程的 {seg}，实际：{path}");
+    }
+}
+
+/// 真实环境冒烟 —— **本地手动跑**，CI 上 `#[ignore]`。
+///
+/// ```bash
+/// cargo test -p legion-ides --test fs_tools -- --ignored --nocapture smoke_probe
+/// ```
+///
+/// ⚠️ 为什么 ignore：它依赖**本机的 shell 配置**（用户的 `.zshrc` 里有没有
+/// mise、有没有 cargo）。CI 上没有用户配置，跑了也证明不了产品行为 ——
+/// **与其造一条在 CI 里恒绿（或恒红）的测试，不如明确标成手动。**
+#[tokio::test]
+#[ignore = "依赖本机 shell 配置，CI 上没有用户的 .zshrc"]
+async fn smoke_probe_real_shell() {
+    let (_d, scope) = setup();
+
+    let out = call(
+        &BashTool::new(scope.clone()),
+        serde_json::json!({ "command": "printf %s \"$PATH\"" }),
+    )
+    .await;
+    println!(
+        "\n--- agent 看到的 PATH ---\n{}\n",
+        out["stdout"].as_str().unwrap_or("")
+    );
+
+    let probe = call(
+        &BashTool::new(scope),
+        serde_json::json!({
+            "command": "for c in cargo node uvx git; do printf '%s -> %s\\n' \"$c\" \"$(command -v $c || echo 找不到)\"; done"
+        }),
+    )
+    .await;
+    println!(
+        "--- 命令可达性 ---\n{}",
+        probe["stdout"].as_str().unwrap_or("")
+    );
+}
