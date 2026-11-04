@@ -33,8 +33,13 @@ import type { McpUiStyles } from "@modelcontextprotocol/ext-apps/app-bridge";
 import { readHostStyles } from "$lib/theme/host-styles";
 import { ipc } from "$lib/ipc";
 
-/** 宿主的自我介绍（握手时发给 View） */
-export const HOST_INFO = { name: "legion", version: "0.1.0" } as const;
+/**
+ * 宿主身份 —— **工作台 View 看到的「我是被谁加载的」**。
+ *
+ * ⚠️ `version` 由 `vite.config.ts` 从 `tauri.conf.json` 注入，
+ * **不许在这里写死**（那会让「工作台看到的版本」和「产物版本」分岔）。
+ */
+export const HOST_INFO = { name: "legion", version: __APP_VERSION__ } as const;
 
 /** 带 UI 的工具（有 `_meta.ui.resourceUri` 的那些） */
 export type UiTool = {

@@ -48,8 +48,13 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const maybeDelay = () =>
   mockConfig.latency > 0 ? sleep(mockConfig.latency) : Promise.resolve();
 
-/** 应用版本号（骨架期写死；将来 Rust 侧从 Cargo.toml 的 version 取） */
-const APP_VERSION = "0.1.0";
+/**
+ * 应用版本号 —— 跟真实现**同一个来源**（`vite.config.ts` 从 `tauri.conf.json` 注入）。
+ *
+ * ⚠️ 不能在这里写死：mock 的职责是「跟 Rust 侧一致」（AGENTS.md §3 的纪律），
+ * 写死就等于给同一件事开第二个事实源，而且**漂了不会报错**。
+ */
+const APP_VERSION = __APP_VERSION__;
 
 export const mockHandlers: MockHandlers = {
   greet: async ({ name }) => {
