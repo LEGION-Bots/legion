@@ -8,18 +8,78 @@ import {
 } from "./reducer";
 
 /**
+ * **一个 agent 的内存对话态**（切走不丢，见 `byAgent`）。
+ *
+ * ⚠️ `oldestCursor` / `hasOlder` 为什么也住在这里，而不是组件里：
+ * 「加载更老」的游标是**每个 agent 各一份**的。原来它俩是 `App.svelte`
+ * 的两个 `$state`（全局单值）—— 切会话时被新 agent 覆盖。
+ * 那时候没暴露，因为每次切回都会重新 `loadMessages`（游标跟着重设）；
+ * **一旦「切回不重新拉库」（本次改动），留着全局单值就会让 t1 的
+ * 「加载更老」去翻 t2 的游标** —— 拉回别人的历史。
+ * ⇒ 状态跟着它所属的 agent 走，不留在组件里。
+ */
+type AgentChat = {
+  state: ChatState;
+  /**
+   * 这一份 state 是否已经跟库里对齐过（首次打开 ⇒ 拉库 ⇒ true）。
+   *
+   * ⚠️ **不能用 `state.messages.length > 0` 代替**：空对话（新 agent）
+   * 也是「对齐过」—— 否则每次切回都会白拉一次库，而且空态会闪。
+   */
+  hydrated: boolean;
+  /** 「加载更老」的游标（当前最老那一轮）；`undefined` = 没有更老的了 */
+  oldestCursor?: number;
+  /** 库里是否还有更老的轮次（决定「加载更老」按钮出不出现） */
+  hasOlder: boolean;
+};
+
+const blankChat = (): AgentChat => ({
+  state: emptyState,
+  hydrated: false,
+  oldestCursor: undefined,
+  hasOlder: false,
+});
+
+/**
  * 聊天 store —— 业务状态的**唯一入口**。
  *
  * 职责只有一件事：把 reducer（纯逻辑）接到 runes（$state）上，
  * 并订阅后端事件流。**不含任何业务规则**——规则都在 reducer 里。
  *
  * 放 `.svelte.ts` 是因为 runes 在普通 .ts 里无效（Svelte 5 硬约束）。
+ *
+ * # ⚠️⚠️ 为什么是「每个 agent 一份 state」（2026-11-04 改，issue #156）
+ *
+ * 原来是**单实例**：`state` 一个变量，切会话靠 `load()` 整体替换。
+ * 于是切走那一刻，t1 的半截 state **直接被扔掉** —— 切回来时库里没有半截
+ * （落盘是在一轮**结束后**），事件流又不知道该归谁 ⇒ **那半截永远消失**。
+ *
+ * 现在：
+ *
+ * | 谁 | 怎么走 |
+ * |---|---|
+ * | 事件 | 按 `e.agentId` 路由到**它自己的**那份 state |
+ * | 切走 | 什么都不做（那份 state 继续被事件喂着） |
+ * | 切回 | 直接看内存那份（`hydrated` 已 true ⇒ 不重新拉库） |
+ *
+ * ⚠️ **只缓存「用户打开过」的 agent**：从没打开过的 agent 即使有事件也丢弃
+ * （切过去会从库里加载）。不这么限制，后台跑着的 agent 会悄悄吃内存。
+ * 目前**没有 LRU 上限** —— 每个 agent ≈ 最近 30 轮 + 实时增量（实测单轮最大
+ * 49.7 KB），十几个 agent 是 MB 级，先不做回收。真到要回收时，回收点应该
+ * 在「切走且 `done` 且非当前」上。
  */
 export function createChatStore() {
-  let state = $state<ChatState>(emptyState);
-  let unlisten: UnlistenFn | null = null;
   /**
-   * 这段对话属于哪个 agent。
+   * `agentId → 它的对话态`。
+   *
+   * ⚠️ 用**不可变替换**（`byAgent = { ...byAgent, [id]: next }`）而不是原地改：
+   * 跟 reducer 保持同一种风格，Svelte 5 的更新判定也最不容易出意外。
+   */
+  let byAgent = $state<Record<string, AgentChat>>({});
+  let unlisten: UnlistenFn | null = null;
+
+  /**
+   * 当前**显示**的是哪个 agent 的对话。
    *
    * ⚠️ 「一个 agent = 一段对话」⇒ chat store 必须知道 agentId，
    * 否则 `agentSendMessage` 没法路由（后端要按 agent 找 runtime）。
@@ -49,14 +109,49 @@ export function createChatStore() {
    *
    * ⚠️ 2026-10-27 变更：原来这里写「历史消息不显示任何时间信息」——
    * 那时确实没数据。现在存下来了（#29），历史也显示。
+   *
+   * ⚠️ 键是 `turnId`（= `{agent}#{turn}`），**含 agent 前缀** ⇒
+   * 多个 agent 的计时不会互相覆盖（`legion-ides/host.rs` 拼的前缀）。
    */
   const turnStartedAt = new Map<string, number>();
 
+  /** 当前 agent 的那份内存态（没有就返回一个空壳，**不建条目**） */
+  function current(): AgentChat | undefined {
+    return byAgent[agentId];
+  }
+
   async function connect() {
     if (unlisten) return;
-    unlisten = await ipc.listen("agent:stream", (e) => {
-      state = applyEvent(state, enrich(e));
-    });
+    unlisten = await ipc.listen("agent:stream", (e) => route(e));
+  }
+
+  /**
+   * ⭐ **事件路由的唯一入口** —— 按归属分发到对应 agent 的那份 state。
+   *
+   * ## ⚠️⚠️ 缺 `agentId` 就**丢弃**，绝不「猜它是当前 agent」
+   *
+   * 「猜」正是串台的来源：用户在看 t2，而 t1 刚好开始新一轮
+   * ⇒ `turnStart` 无条件 append ⇒ **t2 的界面里冒出一条不属于它的消息**
+   * （`reducer.ts` 的 `turnStart` 分支是无条件 push，找不到就新建）。
+   *
+   * ⇒ 契约破了的正确反应是**说出来 + 丢掉**，不是找个地方塞进去。
+   */
+  function route(e: AgentStreamEvent) {
+    const owner = e.agentId;
+    if (!owner) {
+      console.error(
+        "[chat] agent:stream 事件缺 agentId，已丢弃（契约破了？）",
+        e.type,
+      );
+      return;
+    }
+    const entry = byAgent[owner];
+    // 从没打开过这个 agent ⇒ 不缓存（切过去时会从库里加载）
+    if (!entry) return;
+    byAgent = {
+      ...byAgent,
+      [owner]: { ...entry, state: applyEvent(entry.state, enrich(e)) },
+    };
   }
 
   /**
@@ -89,7 +184,19 @@ export function createChatStore() {
     // ⭐ **气泡先生成**（2026-10-24 煊定）：用户点发送那一刻界面就要有反应。
     //    后端 `submit` 只是投进队列，runtime 什么时候真的跑那一轮不归前端管
     //    （它有土狼时间合并连续输入）—— 所以不能等 `start` 事件才画气泡。
-    state = appendUser(state, text, `u-${Date.now()}`);
+    const entry = current();
+    if (entry) {
+      byAgent = {
+        ...byAgent,
+        [agentId]: {
+          ...entry,
+          state: appendUser(entry.state, text, `u-${Date.now()}`),
+        },
+      };
+    } else {
+      // 没有条目 = 还没进过任何会话。消息照样要投递（下面会报 agentId 缺失）
+      console.error("[chat] send 时当前 agent 没有对话态 —— 气泡不会显示");
+    }
 
     if (!agentId) {
       // ⚠️ 没有 agent 就没有对话对象 —— 说出来，别静默丢弃。
@@ -119,24 +226,84 @@ export function createChatStore() {
     void ipc.call("agentAbort", { agentId });
   }
 
-  /** 切换 agent（App 在会话切换时调）。 */
+  /**
+   * 切换 agent（App 在会话切换时调）。
+   *
+   * ⚠️ **不碰已有条目** —— 这就是「切走不丢」的全部实现：
+   * 那份 state 留在 `byAgent` 里继续被事件喂着，切回来直接拿。
+   */
   function setAgent(id: string) {
     agentId = id;
+    if (!byAgent[id]) {
+      byAgent = { ...byAgent, [id]: blankChat() };
+    }
   }
 
-  /** 从事件流直接吃一个事件（mock 回放 / 测试用） */
+  /**
+   * 从事件流直接吃一个事件（mock 回放 / 测试用）。
+   *
+   * ⚠️ 跟 `route()` 的区别：这里**没有归属**可依（夹具只描述一个 agent 的剧本），
+   * 所以补上当前 agent。真链路走 `route()`，那里缺 `agentId` 是要丢弃的。
+   */
   function feed(e: AgentStreamEvent) {
-    state = applyEvent(state, enrich(e));
+    const entry = current();
+    if (!entry) return;
+    const owned = e.agentId ? e : { ...e, agentId };
+    byAgent = {
+      ...byAgent,
+      [agentId]: { ...entry, state: applyEvent(entry.state, enrich(owned)) },
+    };
   }
 
+  /** 清空**当前 agent** 的对话态（开发场景墙 / 重放用） */
   function reset() {
-    state = emptyState;
+    if (!agentId) return;
+    byAgent = { ...byAgent, [agentId]: blankChat() };
     turnStartedAt.clear();
   }
 
-  /** 用历史消息整体替换（切会话时用） */
-  function load(messages: ChatMessage[]) {
-    state = { messages };
+  /**
+   * 用历史消息对齐**当前 agent**（首次打开 / 显式刷新时用）。
+   *
+   * ## ⚠️ 不是「整体替换」—— 会**保留库里还没有的那部分**
+   *
+   * 首次打开一个**正在跑**的 agent 时，`agentGetRecentTurns` 那几百毫秒里
+   * 事件已经在流了（`turnStart` 已到）。直接替换会把那半截抹掉。
+   *
+   * 判据：库里的 id 是 `hist:{turn.id}#m{i}`，实时的是 `{agent}#{turn}`
+   * （见 `history.ts` 的 id 来历）—— **两套 id 空间天然不撞**，
+   * 所以「按 id 差集」就是「库里还没有的」。
+   *
+   * ⚠️ **已知边界**：如果那一轮在切走期间**跑完并落盘**了，库里会有它
+   * （`hist:` 前缀），而缓存里也有（实时 id）⇒ 这里会**重复显示**。
+   * ⇒ 所以 `App.svelte` 的 `loadMessages` 在「已 `hydrated`」时**根本不调这里**
+   * （切回来直接用内存态）。这条注释是那个决定的前提，别只改一边。
+   */
+  function load(
+    target: string,
+    messages: ChatMessage[],
+    meta: { oldestCursor?: number; hasOlder: boolean },
+  ) {
+    // ⚠️⚠️ **`target` 是显式参数，不是「当前 agent」**（2026-11-04 修）。
+    //
+    // `loadMessages` 是异步的（`agentGetRecentTurns` 几百毫秒）。那期间
+    // 用户完全可以切走 —— 如果用「当前 agentId」写，**t1 的历史会写进 t2**。
+    // （实测过：CDP 里造完这个场景，切回 adai 看到的是 3 条历史 + 半截消失，
+    //   因为启动时那次 load 落到了别的 agent 头上。）
+    //
+    // 判据：**数据是给谁拉的，就写进谁** —— 跟「当前在看谁」是两件事。
+    const entry = byAgent[target] ?? blankChat();
+    const inDb = new Set(messages.map((m) => m.id));
+    const live = entry.state.messages.filter((m) => !inDb.has(m.id));
+    byAgent = {
+      ...byAgent,
+      [target]: {
+        state: { messages: [...messages, ...live] },
+        hydrated: true,
+        oldestCursor: meta.oldestCursor,
+        hasOlder: meta.hasOlder,
+      },
+    };
   }
 
   /**
@@ -145,9 +312,38 @@ export function createChatStore() {
    * ⚠️ 不能直接用 `load([...older, ...messages])` 之外的写法：
    * **必须换新数组**，Svelte 5 才认得出变了（原地 unshift 不触发更新）。
    */
-  function prepend(older: ChatMessage[]) {
-    if (older.length === 0) return;
-    state = { messages: [...older, ...state.messages] };
+  function prepend(
+    target: string,
+    older: ChatMessage[],
+    meta: { oldestCursor?: number; hasOlder: boolean },
+  ) {
+    // ⚠️ 同 `load`：`target` 显式给 —— 翻页期间切走，插的必须是原来那个 agent。
+    const entry = byAgent[target];
+    if (!entry) return;
+    byAgent = {
+      ...byAgent,
+      [target]: {
+        ...entry,
+        // ⚠️ `older` 为空也要更新 meta —— 「翻到头了」这个事实得记住，
+        //    否则切回来按钮又出现，点一次白跑一次 IPC。
+        state:
+          older.length === 0
+            ? entry.state
+            : { messages: [...older, ...entry.state.messages] },
+        oldestCursor: meta.oldestCursor,
+        hasOlder: meta.hasOlder,
+      },
+    };
+  }
+
+  /**
+   * 这个 agent 的对话态**是否已经从库里对齐过**。
+   *
+   * `App.loadMessages` 用它决定「要不要拉库」—— 已对齐就**直接用内存那份**
+   * （那才是最全的：切走期间它一直在收事件）。
+   */
+  function isHydrated(id: string): boolean {
+    return byAgent[id]?.hydrated === true;
   }
 
   return {
@@ -156,8 +352,17 @@ export function createChatStore() {
     },
     setAgent,
     get messages() {
-      return state.messages;
+      return (current()?.state.messages ?? emptyState.messages);
     },
+    /** 当前 agent 有没有更老的轮次（「加载更老」按钮） */
+    get hasOlder() {
+      return current()?.hasOlder ?? false;
+    },
+    /** 当前 agent「加载更老」的游标 */
+    get oldestCursor() {
+      return current()?.oldestCursor;
+    },
+    isHydrated,
     connect,
     disconnect,
     send,
