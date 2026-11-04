@@ -65,6 +65,44 @@ pub fn new_session_id() -> String {
     format!("{pid}-{ms}")
 }
 
+/// `session_start` 要带的**环境事实**。
+///
+/// # ⚠️ 为什么数据根必须进日志文件，而不是只 `eprintln!`（2026-11-04 修）
+///
+/// 打 v0.2.0 的 dmg 时装验发现：`main.rs` 里那句
+/// `eprintln!("[legion] 数据根 = ...")` **只到 stderr** ——
+/// 打包版从 Finder / Launchpad 双击启动时 **stderr 没人接**，
+/// 于是「这次跑的是哪个库」在打包版里**根本看不到**。
+///
+/// 而它恰恰是用户报「记忆不对 / 聊天记录没了」时**第一个要回答的问题**：
+/// 是不是 `LEGION_HOME` 还开着？是不是 dev 和 app 抢了同一把锁？
+///
+/// ⇒ 判据：**排查线索必须落在用户能拿到的地方**（jsonl 文件），
+/// 不能只落在只有开发者从终端启动时才存在的通道（stderr）上。
+///
+/// ⚠️ 当时的错误是「用 dev 验了这条，就以为打包版也有」——
+/// 拿「我这边的现状」当「系统的实际」。
+///
+/// # 为什么塞进 `session_start` 的 fields，而不是单独写一条
+///
+/// 它本来就是「**这次会话在什么环境里跑**」的一部分，跟 session 天然绑定；
+/// 单独一条只是多一行噪音，而且还要额外维护「怎么跟 session 关联」。
+///
+/// ⚠️ **只记路径，不记「默认 / 覆盖」** —— 那个判断 `Roots::detect()` 里已经做过
+/// （相对路径会被忽略并报警），这里再判一次就是第二个事实源，早晚会漂。
+/// 路径本身已经说明一切：是 `~/.legion` 就是默认，不是就是被覆盖了。
+fn startup_fields(roots: &Roots) -> serde_json::Value {
+    serde_json::json!({
+        "pid": std::process::id(),
+        "version": env!("CARGO_PKG_VERSION"),
+        // ⭐ 身份树（记忆 / 人格 / 聊天记录 / MCP 配置）—— 报「记忆不对」先看这个
+        "dataRoot": roots.data().to_string_lossy(),
+        // ⭐ 产出区（工作区 / 资料库）—— 它跟数据根**可以不是同一个地方**
+        //    （设了 LEGION_HOME 时），只说一个会让人以为它们还在一起
+        "documents": roots.documents().to_string_lossy(),
+    })
+}
+
 /// 初始化日志：装 subscriber → 清理 → 报上次崩溃 → 写本次 start。
 ///
 /// ⭐ **即使这里全失败，也不能让 app 起不来**（日志不该是单点故障）。
@@ -107,14 +145,20 @@ pub fn init(roots: &Roots, session: &str) -> Arc<LogWriter> {
     }
 
     // ③ 本次 start
+    //
+    // ⭐ fields 里带**数据根 / 产出区**（见 `startup_fields` 的说明）：
+    //    打包版没有 stderr，这里是「这次跑的是哪个库」唯一的落点。
+    let mut fields = startup_fields(roots);
+    if let Some(obj) = fields.as_object_mut() {
+        obj.insert(
+            "level".to_string(),
+            serde_json::Value::String(writer.config().level.as_str().to_string()),
+        );
+    }
     let _ = writer.write(
         LogRecord::new(LogSource::Rust, LogLevel::Info, SESSION_START)
             .with_session(session)
-            .with_fields(serde_json::json!({
-                "pid": std::process::id(),
-                "version": env!("CARGO_PKG_VERSION"),
-                "level": writer.config().level.as_str(),
-            })),
+            .with_fields(fields),
     );
 
     writer
@@ -186,4 +230,66 @@ pub fn log_session_id(session: tauri::State<'_, SessionId>) -> String {
 #[tauri::command]
 pub fn log_dir(log: tauri::State<'_, AppLog>) -> String {
     log.0.config().dir.display().to_string()
+}
+
+#[cfg(test)]
+mod startup_fields_tests {
+    use super::*;
+    use std::path::Path;
+
+    /// ⭐ `session_start` 必须带**数据根**。
+    ///
+    /// 这条守的是「打包版没有 stderr」那个坑（2026-11-04 dmg 装验撞出来的）：
+    /// 排查线索只落在 stderr 上 = 打包版里不存在。
+    #[test]
+    fn carries_data_root() {
+        let roots = Roots::from_home(Path::new("/home/tester"));
+        let f = startup_fields(&roots);
+
+        assert_eq!(f["dataRoot"], serde_json::json!("/home/tester/.legion"));
+    }
+
+    /// ⭐ 也要带**产出区** —— 它跟数据根可以不是同一个地方。
+    ///
+    /// 只说一个会让人以为它们还在一起（设了 `LEGION_HOME` 时就不是了）。
+    #[test]
+    fn carries_documents_too() {
+        let roots = Roots::from_home(Path::new("/home/tester"));
+        let f = startup_fields(&roots);
+
+        assert_eq!(
+            f["documents"],
+            serde_json::json!("/home/tester/Documents/legion_home")
+        );
+    }
+
+    /// 设了 `LEGION_HOME` ⇒ 日志里能看出**数据根搬家了、产出区没动**。
+    ///
+    /// 这是「身份 vs 产出」这条判据在日志里的样子 —— 出问题时一眼能分清
+    /// 「这次是隔离跑的」还是「跟真库共用的」。
+    #[test]
+    fn override_is_visible_in_the_log() {
+        let roots = Roots::from_home_with_data(
+            Path::new("/home/tester"),
+            Some(Path::new("/tmp/legion-dev")),
+        );
+        let f = startup_fields(&roots);
+
+        assert_eq!(f["dataRoot"], serde_json::json!("/tmp/legion-dev"));
+        assert_eq!(
+            f["documents"],
+            serde_json::json!("/home/tester/Documents/legion_home"),
+            "产出区不该跟着搬家"
+        );
+    }
+
+    /// 原有字段一个都不能丢（pid / version 是排障的基础）。
+    #[test]
+    fn keeps_pid_and_version() {
+        let roots = Roots::from_home(Path::new("/home/tester"));
+        let f = startup_fields(&roots);
+
+        assert_eq!(f["pid"], serde_json::json!(std::process::id()));
+        assert_eq!(f["version"], serde_json::json!(env!("CARGO_PKG_VERSION")));
+    }
 }
