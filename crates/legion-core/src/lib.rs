@@ -146,11 +146,18 @@ pub use ports::{AgentEventSink, AgentHost, ProfileStore, WorkbenchCaller};
 /// **一个 agent = 一个房间 = 一个子目录**（D8）。
 /// 隔离天然成立 —— **文件系统边界就是房间边界**。
 ///
-/// ⚠️ 这里只**算路径**，不创建、不读盘（纯函数，可单测）。
+/// ⚠️ 这里只**算路径**，不创建、不读盘。
 /// 目录在哪儿由调用方决定（壳 / 测试 / 将来别的宿主）—— 领域层不写死环境。
+///
+/// # ⚠️⚠️ **不要再自己拼 `home.join(".legion")`**（2026-11-04 改）
+///
+/// 这里原来独立算了一遍「HOME + `.legion/profiles`」，跟
+/// [`paths::Roots::detect`] 是**同一件事的两个实现**。后果很具体：
+/// 加 `LEGION_HOME` 覆盖时只改一边 ⇒ **profiles 走新根、`legion.db` 走旧根**
+/// —— 数据劈成两半，而且两边看起来都正常。
+///
+/// ⇒ 现在**委托给唯一的事实源**：`Roots::detect().profiles()`。
+/// 判据：路径只有一个来源（本文件 `paths.rs` 的模块纪律原文）。
 pub fn default_profiles_root() -> std::path::PathBuf {
-    let home = std::env::var_os("HOME")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from("."));
-    home.join(".legion").join("profiles")
+    paths::Roots::detect().profiles()
 }

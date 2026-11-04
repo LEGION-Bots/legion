@@ -300,6 +300,23 @@ legion/
   ⚠️ **产品数据目录不要用产品名本身**（2026-10-26 踩）：原来叫 `~/Documents/legion`，
   而开发时源码仓库恰好就在同一个路径 ⇒ `git clean -fdx` 会连用户数据一起删。
   改叫 `legion_home` 后，源码在 `legion`、数据在 `legion_home`，**天然分开**
+- ⭐⭐ **`npm run tauri dev` 用的是真数据 —— 跑破坏性测试前先设 `LEGION_HOME`**
+  （2026-11-04 立，issue #30）：
+  dev 和打包版**共用同一个 `~/.legion`**（同一份 `profiles/<agent>/memory.redb`）。
+  后果两条，都是真的：
+  - **文件锁**：两个进程同时开同一个 `memory.redb` ⇒ 第二个
+    `Database already open. Cannot acquire lock.`（2026-11-04 实测，硬失败）
+  - **污染**：删记忆 / 验 REM 提炼 / 模拟损坏，**打的是用户真正的 agent 人格**
+  ⇒ 破坏性测试（或只想隔离着跑）先覆盖数据根：
+  ```bash
+  LEGION_HOME=/tmp/legion-dev npm run tauri dev
+  ```
+  **只隔离数据根**（记忆/人格/聊天记录/MCP 配置），**产出区不隔离** ——
+  同一个 agent 的家只有一间（`~/Documents/legion_home/workspace/<id>/`）。
+  判据仍是「身份 vs 产出」：隔离身份，不隔离产出。
+  ⚠️ **必须是绝对路径**（相对路径随 cwd 漂，会落到不同的库且看起来都正常）。
+  默认**不隔离**是煊 2026-10-24 定的 A 方案：「dev 即真实使用」，否则测不了跨会话。
+  启动第一行会打 `[legion] 数据根 = ...` —— **报「记忆不对」先看这行**。
 - ⭐⭐ **`profile 目录名` = `agent id`**（2026-10-24 煊立；⚠️ **它是 id，不是「名字」**）：
   **不提供「改 id」的功能**。判据 —— **id 已经进了记忆**：
   agent 醒来第一条记忆就是拿这个目录名自我介绍，实测 `strings memory.redb`

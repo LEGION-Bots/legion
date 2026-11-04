@@ -106,8 +106,19 @@ pub struct Roots {
 impl Roots {
     /// 从「家目录」算出两棵树 —— **纯函数**（测试就靠它）。
     pub fn from_home(home: &Path) -> Self {
+        Self::from_home_with_data(home, None)
+    }
+
+    /// 同上，但允许**只覆盖数据根**（`LEGION_HOME` 用，见 [`Self::detect`]）。
+    ///
+    /// ⚠️ **抽成纯函数是有意的**：`detect()` 要读环境变量，而 `set_var` 在多线程
+    /// 测试里不安全（Rust 2024 已标 unsafe）。把「读环境」和「算路径」分开，
+    /// 测试就能全部打在纯函数上，不用跟进程环境打架。
+    pub fn from_home_with_data(home: &Path, data_override: Option<&Path>) -> Self {
         Self {
-            data: home.join(".legion"),
+            data: data_override
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| home.join(".legion")),
             // ⚠️⚠️ **不能叫 `legion`**（2026-10-26 改）——
             //    开发时源码仓库恰好就在 `~/Documents/legion`，
             //    跟「agent 合租房」撞成同一个目录。后果：
@@ -133,15 +144,74 @@ impl Roots {
         }
     }
 
-    /// ⚠️ **唯一读环境的地方**（`HOME`）。
+    /// ⚠️ **唯一读环境的地方**（`HOME` / `LEGION_HOME`）。
     ///
-    /// 拿不到 HOME 时退回当前目录 —— 跟 [`crate::default_profiles_root`] 同一个兜底策略，
-    /// 不 panic（一个路径算不出来不该让整个 app 起不来）。
+    /// 拿不到 HOME 时退回当前目录 —— 不 panic
+    /// （一个路径算不出来不该让整个 app 起不来）。
+    ///
+    /// # `LEGION_HOME`：数据根覆盖（issue #30 选项 C）
+    ///
+    /// ## 为什么需要它
+    ///
+    /// **dev 和打包版共用同一个 `~/.legion`**（实测：`profiles/adai/memory.redb`
+    /// 就是同一个文件）。后果有两个，都是真的：
+    ///
+    /// 1. **文件锁竞争** —— 两个进程同时开同一个 `memory.redb`，
+    ///    第二个报 `Database already open. Cannot acquire lock.`（2026-11-04 实测）
+    /// 2. **破坏性测试会污染真实记忆** —— 删记忆 / 验 REM 提炼 / 模拟损坏，
+    ///    打的是用户真正的 agent 人格
+    ///
+    /// ⇒ 需要一个「这次跑在别处」的开关。
+    ///
+    /// ## 为什么**只**覆盖数据根，不动 `documents`
+    ///
+    /// 判据就是两棵树的判据（**身份 vs 产出**）：
+    ///
+    /// | 树 | 内容 | 要不要隔离 |
+    /// |---|---|---|
+    /// | `data`（`~/.legion`） | agent 记忆 / 人格 / 聊天记录 / MCP 配置 | ✅ **必须** —— 这是「它是谁」 |
+    /// | `documents`（`legion_home`） | 工作区 / 资料库 / skills | ❌ **不隔离** —— 同一个 agent 的家只有一间 |
+    ///
+    /// ⚠️ **代价要说清**：dev 里跑的 agent 和打包版里那个同名 agent
+    /// **共用同一个工作区**（文件会互相看见），但**记忆是分开的**。
+    /// 这是有意的 —— 想隔离工作区是另一件事（目前没做）。
+    ///
+    /// ## 为什么**不**默认隔离（煊 2026-10-24 定的 A 方案）
+    ///
+    /// 「dev 即真实使用」是当前的用法：dev 里聊的天要进真实记忆，
+    /// 否则测不了跨会话。所以**默认共用，需要时才覆盖**。
+    ///
+    /// ## 判据：必须是**绝对路径**
+    ///
+    /// 相对路径会随 cwd 漂 —— 在仓库根跑一次、在 `crates/` 跑一次，
+    /// 落到两个不同的库，而且**看起来都正常**。这种坑查起来极贵。
+    /// ⇒ 非绝对路径**直接忽略 + 报警**，不静默采用。
     pub fn detect() -> Self {
         let home = std::env::var_os("HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("."));
-        Self::from_home(&home)
+
+        let override_data = match std::env::var_os("LEGION_HOME") {
+            None => None,
+            Some(v) => {
+                let p = PathBuf::from(&v);
+                // 空值当没设（`LEGION_HOME=` 这种写法不该把数据根变成 ""）
+                if v.is_empty() {
+                    None
+                } else if !p.is_absolute() {
+                    eprintln!(
+                        "[legion] ⚠️ LEGION_HOME 不是绝对路径，已忽略：{} —— \
+                         相对路径会随 cwd 漂，落到哪个库不确定（改用绝对路径）",
+                        p.display()
+                    );
+                    None
+                } else {
+                    Some(p)
+                }
+            }
+        };
+
+        Self::from_home_with_data(&home, override_data.as_deref())
     }
 
     // ─────────── 根 ───────────
@@ -370,6 +440,62 @@ mod tests {
         );
         assert_eq!(r.cron(), Path::new("/home/tester/.legion/cron"));
         assert_eq!(r.logs(), Path::new("/home/tester/.legion/logs"));
+    }
+
+    // ============ `LEGION_HOME` 覆盖（issue #30）============
+
+    /// 设了覆盖 ⇒ **数据根搬家，产出区不动**。
+    ///
+    /// 这就是「身份 vs 产出」这条判据在代码里的样子：
+    /// 记忆/人格隔离（能跑破坏性测试），工作区不隔离（同一个 agent 的家只有一间）。
+    #[test]
+    fn data_override_moves_only_the_identity_tree() {
+        let r = Roots::from_home_with_data(
+            Path::new("/home/tester"),
+            Some(Path::new("/tmp/legion-dev")),
+        );
+
+        // 数据根（身份）⇒ 搬
+        assert_eq!(r.data(), Path::new("/tmp/legion-dev"));
+        assert_eq!(r.legion_db(), Path::new("/tmp/legion-dev/legion.db"));
+        assert_eq!(r.profiles(), Path::new("/tmp/legion-dev/profiles"));
+        assert_eq!(
+            r.profile("adai"),
+            Path::new("/tmp/legion-dev/profiles/adai")
+        );
+        assert_eq!(r.mcp(), Path::new("/tmp/legion-dev/mcp"));
+
+        // 产出区 ⇒ 不搬（这是**有意的**，不是漏了）
+        assert_eq!(
+            r.documents(),
+            Path::new("/home/tester/Documents/legion_home")
+        );
+        assert_eq!(
+            r.workspace("adai"),
+            Path::new("/home/tester/Documents/legion_home/workspace/adai")
+        );
+    }
+
+    /// 不设覆盖 ⇒ 跟 `from_home` **一模一样**（默认行为不许变）。
+    #[test]
+    fn no_override_is_identical_to_from_home() {
+        let home = Path::new("/home/tester");
+        assert_eq!(
+            Roots::from_home_with_data(home, None),
+            Roots::from_home(home)
+        );
+    }
+
+    /// ⚠️ 覆盖值必须**原样使用**，不许再拼 `.legion`。
+    ///
+    /// 判据：`LEGION_HOME=/tmp/x` 的意思是「数据根**就是** /tmp/x」，
+    /// 不是「家目录是 /tmp/x」。搞混了会得到 `/tmp/x/.legion` ——
+    /// 也能跑，所以**不会报错**，只会让人找不到自己的数据。
+    #[test]
+    fn override_is_the_data_root_itself_not_a_home() {
+        let r = Roots::from_home_with_data(Path::new("/home/t"), Some(Path::new("/tmp/x")));
+        assert_eq!(r.data(), Path::new("/tmp/x"));
+        assert_ne!(r.data(), Path::new("/tmp/x/.legion"));
     }
 
     #[test]

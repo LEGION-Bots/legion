@@ -790,6 +790,20 @@ fn main() {
     // 这是 ides 的教训：它把粒度写死成 ERROR，正常跑一个字节都不写，
     // 出事时**根本无从查起**。这里反着来：先有日志，再谈别的。
     let roots = legion_core::Roots::detect();
+    // ⭐ **第一行就说清「我在用哪个库」**（issue #30）。
+    //
+    // 判据：用户报「记忆不对 / 聊天记录没了」时，第一个要回答的就是这句。
+    // 没有它，只能靠猜「是不是 LEGION_HOME 还开着」—— 那是查不出来的。
+    //
+    // ⚠️ 两个根都打：数据根（身份）和产出区（工作区）**可以不是同一个地方**
+    // （设了 LEGION_HOME 时），只说一个会让人以为它们还在一起。
+    //
+    // ⚠️ **只打路径，不写「默认 / 覆盖」** —— 那需要第二份判断（`detect()` 里
+    //    已经判过「相对路径忽略」），两处判断早晚会漂，而**日志说谎比日志少一行危险**。
+    //    路径本身就是事实：是 `~/.legion` 就是默认，不是就是被覆盖了。
+    eprintln!("[legion] 数据根 = {}", roots.data().display());
+    eprintln!("[legion] 产出区 = {}", roots.documents().display());
+
     let session = logging_bridge::new_session_id();
     let log = logging_bridge::init(&roots, &session);
     logging_bridge::install_panic_hook(log.clone(), session.clone());
