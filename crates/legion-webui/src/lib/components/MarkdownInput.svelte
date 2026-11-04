@@ -56,7 +56,19 @@
    */
   import { onMount, untrack } from "svelte";
   import { Editor, rootCtx, defaultValueCtx, editorViewCtx } from "@milkdown/kit/core";
-  import { commonmark } from "@milkdown/kit/preset/commonmark";
+  // ⚠️ **不用 `commonmark` 现成那份** —— 见 `cardOnlySchema` 的说明。
+  import {
+    docSchema,
+    paragraphAttr,
+    paragraphSchema,
+    textSchema,
+    hardbreakAttr,
+    hardbreakSchema,
+    imageAttr,
+    imageSchema,
+  } from "@milkdown/kit/preset/commonmark";
+  // md 语法一概不转：在 remark 层把非卡片结构拍平成字面量文本
+  import { remarkPlainTextOnly } from "$lib/editor/plain-text-only";
   import { listener, listenerCtx } from "@milkdown/kit/plugin/listener";
   import { history } from "@milkdown/kit/plugin/history";
   import { clipboard } from "@milkdown/kit/plugin/clipboard";
@@ -83,6 +95,55 @@
   import { ipc } from "$lib/ipc";
   // 失效占位（`.lg-broken`）的样式在这里 —— 跟气泡共用一套视觉
   import "$lib/markdown/bubble.css";
+
+  /**
+   * ⭐ **只留卡片的 schema**（2026-11-04 煊拍板）。
+   *
+   * ══════════════════════════════════════════════════════════════
+   * 输入框用富文本，**只为一件事**：文件/图片链接显示成卡片
+   * ══════════════════════════════════════════════════════════════
+   * 煊的原话：
+   *   「md 的支持，我体验了下感到非常难受 —— 转换后格式变了反而更影响我编辑。」
+   *   「有样式反而不舒服。workbuddy 等带卡片但不带样式，用着反而舒服。」
+   *
+   * ⇒ **md 语法一概不转，只有卡片转。** 跟 workbuddy 保持一致。
+   * 半转比全不转更糟：先给承诺（`# ` 真变大了），再逐条失信（`- ` 没圆点）。
+   *
+   * ══════════════════════════════════════════════════════════════
+   * 保留什么
+   * ══════════════════════════════════════════════════════════════
+   * 这几样是「编辑器的骨架」和「卡片」，**不是 md 语法**：
+   * - `doc` / `paragraph` / `text` / `hardbreak` —— 段落、文字、换行（没这些没法编辑）
+   * - `image`  —— 图片缩略图（贴 png 走这条）
+   * - `attachment` —— 文件卡片本体（在下面单独 use）
+   *
+   * ══════════════════════════════════════════════════════════════
+   * ⚠️ 光删 schema 会**丢内容**，必须配 `remarkPlainTextOnly`
+   * ══════════════════════════════════════════════════════════════
+   * mdast 会照常解析出 heading/list，schema 里没有 ⇒ 整段消失。
+   * 所以 parse 之后先把这些结构**拍平成字面量文本**（用 position
+   * 从原始 markdown 精确切片，`# 标题` 就还原成 `# 标题`），再进 schema。
+   * 责任在 `$lib/editor/plain-text-only.ts`。
+   *
+   * ══════════════════════════════════════════════════════════════
+   * 为什么不用 `commonmark` 现成那份
+   * ══════════════════════════════════════════════════════════════
+   * 它是 `[schema, inputRules, markInputRules, commands, keymap, plugins].flat()`：
+   * - `inputRules` / `markInputRules` = 打字时实时改结构（`# ` 变标题的元凶）
+   * - 其余各段都绑着完整 schema 的节点，压缩 schema 后留着只会引入
+   *   对不存在节点的引用（`syncHeadingId` / `syncListOrder` 之类）。
+   * ⇒ **一个都不装，只装自己需要的最小集。**
+   */
+  const cardOnlySchema = [
+    docSchema,
+    paragraphAttr,
+    paragraphSchema,
+    textSchema,
+    hardbreakAttr,
+    hardbreakSchema,
+    imageAttr,
+    imageSchema,
+  ].flat();
 
   /**
    * 编辑内核。
@@ -587,7 +648,11 @@
             onchange?.(md);
           });
         })
-        .use(commonmark)
+        .use(cardOnlySchema)
+        // ⚠️ remarkPlainTextOnly 必须在 remarkAttachment **之前** ——
+        //    先拍平 md 语法，再让 attachment 认领图片语法。
+        //    反过来的话，拍平会把已经改成 attachment 的节点也当普通节点处理掉。
+        .use(remarkPlainTextOnly)
         // ⚠️ remarkAttachment 必须在 attachmentSchema 之前 —— 它负责把 AST 里的
         //    非图片 image 改写成 attachment（见 attachment.ts 的 P1 注释）
         .use(remarkAttachment)
@@ -629,6 +694,11 @@
       }
       editor = created;
       onapi?.(api);
+      // ⚠️ **仅 DEV**：把 api 挂到 window，供 CDP 做端到端验证（round-trip 检查）。
+      //    生产构建里 `import.meta.env.DEV` 是常量 false，这段会被摇掉。
+      if (import.meta.env.DEV && variant === "chat") {
+        (window as unknown as Record<string, unknown>).__MD_API__ = api;
+      }
     })();
 
     return () => {
