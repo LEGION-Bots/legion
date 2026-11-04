@@ -801,6 +801,12 @@ fn main() {
     // ⚠️ **只打路径，不写「默认 / 覆盖」** —— 那需要第二份判断（`detect()` 里
     //    已经判过「相对路径忽略」），两处判断早晚会漂，而**日志说谎比日志少一行危险**。
     //    路径本身就是事实：是 `~/.legion` 就是默认，不是就是被覆盖了。
+    //
+    // ⚠️⚠️ **这条 eprintln 只到 stderr —— 打包版看不到**（2026-11-04 实测）。
+    //    从 Finder / Launchpad 双击启动时没人接 stderr。
+    //    ⇒ 真正的落点是 `logging_bridge::startup_fields()` 写进 jsonl 的那份，
+    //    这里留着是为了 **dev 时终端里第一眼就能看见**（不用去翻日志文件）。
+    //    **别只改这一处就以为修好了。**
     eprintln!("[legion] 数据根 = {}", roots.data().display());
     eprintln!("[legion] 产出区 = {}", roots.documents().display());
 
