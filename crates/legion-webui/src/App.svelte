@@ -83,14 +83,13 @@
   let unwireChanges: (() => void) | null = null;
 
   /**
-   * 已加载的**最早一轮**的游标 —— 「加载更老」从它往前翻。
+   * ⚠️ 「加载更老」的游标 / `hasOlder` **已经挪进 `chatStore`**（2026-11-04）。
    *
-   * ⚠️ `undefined` = 还没加载 / 已经到头（两种情况都不该再翻）。
+   * 为什么：它们是**每个 agent 各一份**的。留在这里当全局单值，
+   * 切会话时会被新 agent 覆盖 —— 而「切回不重新拉库」（#156）之后，
+   * 那个被覆盖的游标会让 t1 的「加载更老」去翻 **t2 的历史**。
+   * ⇒ 状态跟着它所属的 agent 走（`chat.oldestCursor` / `chat.hasOlder`）。
    */
-  let oldestCursor = $state<number | undefined>(undefined);
-
-  /** 还有没有更老的（由上一页是不是「拿满了」推断） */
-  let hasOlder = $state(false);
 
   /**
    * **加载更老**（虚拟列表滚到顶时调用）。
@@ -106,7 +105,9 @@
     anchorTop: number;
   } | null> {
     const agentId = chat.agentId;
-    if (!agentId || oldestCursor === undefined || !hasOlder) return null;
+    // ⚠️ 游标从 store 读（每个 agent 各一份，见文件头的说明）
+    const cursor = chat.oldestCursor;
+    if (!agentId || cursor === undefined || !chat.hasOlder) return null;
 
     // ⭐ 锚点：插之前**视口里第一条**的 id + 它相对滚动容器的位置
     //    （用 id 不引用 —— 重渲染会换掉节点）
@@ -121,18 +122,19 @@
     const turns = await ipc.call("agentGetRecentTurns", {
       agentId,
       limit: 30,
-      beforeSeq: oldestCursor,
+      beforeSeq: cursor,
     });
     if (turns.length === 0) {
-      hasOlder = false;
+      // 到头了 —— 让 store 记住（否则切回来按钮又出现）
+      chat.prepend(agentId, [], { hasOlder: false });
       return null;
     }
 
-    oldestCursor = turns[turns.length - 1].cursor;
-    hasOlder = turns.length >= 30;
-
     const older = turnsToChatMessages([...turns].reverse());
-    chat.prepend(older);
+    chat.prepend(agentId, older, {
+      oldestCursor: turns[turns.length - 1].cursor,
+      hasOlder: turns.length >= 30,
+    });
 
     return { inserted: older.length, anchorId, anchorTop };
   }
@@ -144,6 +146,27 @@
     //    `agentSendMessage` 必须带 agentId（后端要按 agent 找 runtime），
     //    而那个 id 的唯一来源是这里（切换会话时定的）。
     chat.setAgent(agentId);
+
+    // ⭐⭐ **切回来不重新拉库**（2026-11-04，issue #156）
+    //
+    // ## 为什么这是必须的，不是优化
+    //
+    // 内存那份才是**最全**的：切走期间它一直在收事件（`agent:stream` 是
+    // 全局订阅，不分当前会话）。库里恰恰**没有半截** —— 落盘在一轮结束后才完整。
+    //
+    // ⇒ 重新拉库会把「正在吐的那半截」抹掉（那是 #156 的原始症状），
+    //   而且会把「切走期间跑完、已落盘的那一轮」跟内存里同一轮**重复显示**
+    //   （库 id 是 `hist:` 前缀，实时 id 是 `{agent}#{turn}`，两套 id 空间不撞，
+    //    所以合并去重靠 id 判不出来）。
+    //
+    // ## 什么时候才真的拉库
+    //
+    // 只有**从没对齐过**的 agent（应用启动后第一次进它）。
+    if (chat.isHydrated(agentId)) {
+      // i18n-exempt: 打点标签，只进 console 不上屏
+      perf.mark("跳过拉库（内存态已对齐）", { agentId });
+      return;
+    }
 
     // ⭐ 性能打点（2026-10-31）：回答「打开对话卡在哪一层」。
     //    ⚠️ 必须测到**首帧画完** —— 只测到 `chat.load()` 会得出「一点都不慢」
@@ -168,8 +191,6 @@
     const turns = await ipc.call("agentGetRecentTurns", { agentId, limit: 30 });
     // i18n-exempt: 打点标签，只进 console 不上屏
     perf.mark("① IPC 取 30 轮", { turns: turns.length });
-    // 记住最早那一轮的游标 —— 「加载更老」要从它往前翻
-    oldestCursor = turns.length > 0 ? turns[turns.length - 1].cursor : undefined;
 
     // ⚠️ 库里是 `seq` 倒序（新的在前），渲染要「老的在上」。
     //    这一步**必须在前端做** —— 两个接口顺序不一致才是坑，
@@ -182,14 +203,17 @@
     // i18n-exempt: 打点标签，只进 console 不上屏
     perf.mark("③ 组装", { messages: msgs.length });
 
-    chat.load(msgs);
+    // ⚠️ **业务先做完，再做打点的等待** —— `chat.load` 一次把消息和分页元数据都写进去。
+    //    （原来 `hasOlder` 是等打完点才写；现在它跟消息同一次写，不会更早/更晚。）
+    // ⚠️ 目标 agent **显式传**（不是「当前」）—— 这期间用户可能已经切走了，
+    //    那这份历史仍然属于 `agentId`，不能写进他后来打开的那个会话。
+    chat.load(agentId, msgs, {
+      // 记住最早那一轮的游标 —— 「加载更老」要从它往前翻
+      oldestCursor: turns.length > 0 ? turns[turns.length - 1].cursor : undefined,
+      hasOlder: turns.length >= 30,
+    });
     // i18n-exempt: 打点标签，只进 console 不上屏
     perf.mark("④ 写状态（chat.load）");
-
-    // ⚠️ **业务先做完，再做打点的等待**。
-    //    否则 `hasOlder` 会被 `await` 推迟 16-32ms —— 打点改变了被测量对象，
-    //    那测出来的数字就不是用户的真实体验了。
-    hasOlder = turns.length >= 30;
 
     // ⚠️⚠️ 这两段是**卡顿真正发生的地方** —— 别在 ④ 就收工。
     //
@@ -288,6 +312,9 @@
         //    拿到的是**另一个模块实例**（Vite HMR 版本不同），
         //    用它做验证会得出假阳性（改的是另一份数据，组件根本没动）。
         (window as unknown as { __TODO__?: unknown }).__TODO__ = todoStore;
+        // ⭐ chat store：CDP 里要断言「切走再切回，半截还在吗」（issue #156）。
+        //    ⚠️ 同 `__TODO__` 的理由 —— 必须用这同一个实例。
+        (window as unknown as { __CHAT__?: unknown }).__CHAT__ = chat;
       }
 
       // ══════════════════════════════════════════════════════════════
@@ -662,7 +689,7 @@
         panelOpen={!view.collapsed}
         onTogglePanel={() => bus.emit({ type: "workbench/toggle" })}
         {loadOlder}
-        {hasOlder}
+        hasOlder={chat.hasOlder}
       />
 
       <!-- 收起 = 不渲染（聊天区自然撑满） -->

@@ -50,6 +50,21 @@ const EVT_AGENT_STREAM: &str = "agent:stream";
 /// 该回去改 `AgentEvent` 的 serde 注解，而不是在这里补。
 struct TauriSink {
     app: AppHandle,
+    /// ⭐⭐ **这个出口属于哪个 agent**（2026-11-04 加，issue #156）。
+    ///
+    /// ## 为什么必须由出口自己记着
+    ///
+    /// 事件是**汇聚**出来的：所有 agent 都从同一个 Tauri 事件名 `agent:stream`
+    /// 冒出来。**汇聚点不补归属，下游就只能猜** —— 而猜错的表现是
+    /// 「用户在看 t2，t1 的 `turnStart` 却 append 进了 t2 的消息列表」。
+    ///
+    /// ## 为什么加在这里，而不是 `AgentEvent`（core 领域事件）
+    ///
+    /// 判据：**归属是「这条事件从谁的出口出来的」，不是「事件内容」**。
+    /// 这个 sink 是**每个 agent 一个实例**（`ensure_created` 里建的）
+    /// ⇒ 它自己就知道自己是谁。core 那边一行都不用改。
+    /// （同「日志行不用每行写 pid，logger 知道」。）
+    agent_id: String,
     /// 这一轮收到几段增量。
     ///
     /// ⚠️ **为什么要数它**：`done` 到达时能回答一个只有日志才能回答的问题 ——
@@ -137,10 +152,46 @@ impl AgentEventSink for TauriSink {
             _ => {}
         }
         // ⚠️ 发不出去只记日志，**不 panic** —— 壳不该因为前端关了而崩。
-        if let Err(e) = self.app.emit(EVT_AGENT_STREAM, &event) {
+        if let Err(e) = self
+            .app
+            .emit(EVT_AGENT_STREAM, &with_owner(&event, &self.agent_id))
+        {
             eprintln!("[legion] agent 事件发不出去（前端可能已关）：{e}");
         }
     }
+}
+
+/// 给事件补上**归属**（`agentId`），其余字段一个不动。
+///
+/// ## 为什么是「序列化成 Value 再插一个键」，不是包一层
+///
+/// 包一层（`{agentId, event:{...}}`）会让前端**每个** `e.type` / `e.turnId`
+/// 都要改成 `e.event.xxx` —— 契约形状整体位移，收益为零。
+/// 插键则是**纯增量**：老字段一个不改，多一个 `agentId`。
+///
+/// ## 为什么这不算「壳里写业务」
+///
+/// 它是**纯格式转换**（同 `TauriSink` 的定位）：输入 `(事件, 归属)`，
+/// 输出 IPC 载荷。没有任何 `if 什么情况该怎么办`。
+///
+/// ⚠️ 抽成独立函数是为了**能单测** —— `src-tauri` 原来没有测试目录，
+/// 「序列化形状」这类断言只能靠人肉跑真机（`DeltaCounter` 就是因此被
+/// 抽去 `legion-core` 的）。这个函数不依赖 `AppHandle`，可以直接断言。
+fn with_owner(event: &AgentEvent, agent_id: &str) -> serde_json::Value {
+    let mut v = serde_json::to_value(event).unwrap_or_else(|e| {
+        // ⚠️ 到不了（`AgentEvent` 全是字符串 / 整数 / bool，没有 map 键或 NaN）。
+        //    真到了也不能吞：宁可让前端拿到缺归属的事件（它会丢弃 + 报错），
+        //    也别静默发一个「看起来正常」的空对象。
+        eprintln!("[legion] agent 事件序列化失败（不该发生）：{e}");
+        serde_json::Value::Null
+    });
+    if let Some(obj) = v.as_object_mut() {
+        obj.insert(
+            "agentId".to_string(),
+            serde_json::Value::String(agent_id.to_string()),
+        );
+    }
+    v
 }
 
 /// 壳持有的 agent 服务 —— **一个 `IdesAgentHost` + 一张「已 create 过」的表**。
@@ -280,6 +331,8 @@ impl AgentService {
         }
         let sink: Arc<dyn AgentEventSink> = Arc::new(TauriSink {
             app: app.clone(),
+            // ⭐ 归属在这里定下（一个 agent 一个 sink ⇒ 出口自己知道自己是谁）
+            agent_id: spec.id.clone(),
             delta_count: legion_core::delta_counter::DeltaCounter::new(),
             reasoning_count: legion_core::delta_counter::DeltaCounter::new(),
         });
@@ -959,6 +1012,60 @@ pub fn set_active_agent(
 #[cfg(test)]
 mod serialize_tests {
     use super::*;
+
+    // ============ ⭐ 归属（issue #156）============
+
+    /// `with_owner` 必须**只加一个键**，其余字段一个不动。
+    ///
+    /// ⚠️ 负向验证过：把 `obj.insert("agentId", ...)` 那两行删掉，这条会红
+    /// （`v["agentId"]` 变 `Null`）。这正是 #156 的病 ——
+    /// 事件没有归属，前端只能猜，猜错就是串台。
+    #[test]
+    fn with_owner_adds_agent_id_and_keeps_every_other_field() {
+        let e = AgentEvent::Delta {
+            turn_id: "t1#7".into(),
+            iter: 2,
+            text: "你好".into(),
+        };
+        let v = with_owner(&e, "t1");
+
+        assert_eq!(v["agentId"], serde_json::json!("t1"));
+        // 老字段一个都不能少（前端 `applyEvent` 全靠它们）
+        assert_eq!(v["type"], serde_json::json!("delta"));
+        assert_eq!(v["turnId"], serde_json::json!("t1#7"));
+        assert_eq!(v["iter"], serde_json::json!(2));
+        assert_eq!(v["text"], serde_json::json!("你好"));
+    }
+
+    /// 每个变体都要带上归属 —— 不只是 `delta`。
+    ///
+    /// ⚠️ 为什么这条不能省：`turnStart` 是**唯一会无条件 append 一条消息**的分支
+    /// （`reducer.ts`）。它要是漏了 `agentId`，串台就从它发生。
+    #[test]
+    fn with_owner_covers_turn_start_too() {
+        let e = AgentEvent::TurnStart {
+            turn_id: "t2#3".into(),
+        };
+        let v = with_owner(&e, "t2");
+        assert_eq!(v["agentId"], serde_json::json!("t2"));
+        assert_eq!(v["type"], serde_json::json!("turnStart"));
+        assert_eq!(v["turnId"], serde_json::json!("t2#3"));
+    }
+
+    /// 归属**不改变** `turnId` —— 两个字段各说各的。
+    ///
+    /// `turnId` 本来就带 agent 前缀（`{agent}#{turn}`），但那是**字符串格式**，
+    /// 靠解析它取身份等于把隐含约定当契约。`agentId` 是显式的那个。
+    #[test]
+    fn with_owner_does_not_rewrite_turn_id() {
+        let e = AgentEvent::Done {
+            turn_id: "adai#1".into(),
+            elapsed_ms: None,
+        };
+        let v = with_owner(&e, "adai");
+        assert_eq!(v["turnId"], serde_json::json!("adai#1"));
+        assert_eq!(v["agentId"], serde_json::json!("adai"));
+    }
 
     /// ⚠️⚠️ **`None` 必须序列化成一整个缺失的字段，不是 `null`。**
     ///

@@ -1472,7 +1472,7 @@ export interface Commands {
  *   `IterStart` 时记下 `(turn_id, iter)`，出站事件附上。
  *   这是适配器该干的活（翻译，不决策）。
  */
-export type AgentStreamEvent =
+type AgentStreamPayload =
   /** 一轮开始 —— 对应上游 `TurnStart` */
   | { type: "turnStart"; turnId: string }
   /** 一次迭代开始 —— 对应上游 `IterStart`。**`iter` 从 1 开始** */
@@ -1557,6 +1557,47 @@ export type AgentStreamEvent =
   | { type: "done"; turnId: string; elapsedMs?: number }
   /** 一轮失败 —— 对应上游 `Error` */
   | { type: "error"; turnId: string; detail: string };
+
+/**
+ * 从 Rust 推给前端的流式事件 = **归属信息 + 事件本体**。
+ *
+ * ## ⚠️⚠️ 为什么必须有 `agentId`（2026-11-04 加，issue #156）
+ *
+ * 事件是**汇聚**出来的：所有 agent 的事件都从同一个 Tauri 事件名
+ * `agent:stream` 冒出来（`TauriSink` 里 `app.emit`）。**汇聚点不补归属，
+ * 下游就只能猜** —— 而猜错的形态是「t2 的界面里冒出 t1 的消息」。
+ *
+ * 实测症状（t1 慢通道）：
+ *
+ * ```text
+ * t1 吐到一半 → 切到 t2 → 切回 t1 → 那半截不见了
+ * ```
+ *
+ * 因为前端拿到的 `delta` / `turnStart` **不知道自己属于谁**，
+ * 只能无差别地喂给「当前打开的那个会话」。
+ *
+ * ## 为什么加在**传输层**而不是 `AgentEvent`（core 领域事件）
+ *
+ * 判据：**归属是「这条事件从谁的出口出来的」，不是「事件内容」**。
+ * `TauriSink` 是**每个 agent 一个实例**（`ensure_created` 里建的），
+ * 它自己就知道自己是谁 ⇒ 由它在出站那一刻补，core 一行不用改。
+ * （同「日志行不用每行写 pid，logger 知道」。）
+ *
+ * ## ⚠️ 为什么类型上是**可选**
+ *
+ * 因为 mock / 夹具 / 单测里构造事件不需要身份（它们只有一个 agent 的语境）。
+ * **但真链路必须带** —— 硬约束落在 `chatStore` 的唯一入口
+ * （缺了**丢弃 + 报错**，绝不「猜它是当前 agent」，那正是串台的来源）。
+ */
+export type AgentStreamEvent = AgentStreamPayload & {
+  /**
+   * 这条事件属于哪个 agent。
+   *
+   * ⚠️ **真链路（`TauriSink`）一定带**；缺了说明契约破了 ——
+   * `chatStore` 会丢弃并报错，不会瞎猜。
+   */
+  agentId?: string;
+};
 
 export interface Events {
   "agent:stream": AgentStreamEvent;
