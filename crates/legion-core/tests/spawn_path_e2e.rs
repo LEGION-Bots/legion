@@ -78,6 +78,11 @@ fn residual_path_scenarios() {
     // 第 4 步：**宿主注入的 MISE_* 不能污染探测**（2026-11-05 真实踩到）
     // ─────────────────────────────────────────────────────────────
     step_host_injected_env_does_not_pollute_probe();
+
+    // ─────────────────────────────────────────────────────────────
+    // 第 5 步：**宿主注入的 PATH 目录**也不能漏进「用户视角」
+    // ─────────────────────────────────────────────────────────────
+    step_host_injected_path_does_not_pollute_probe();
 }
 
 /// ⭐ 核心判据：**从残 PATH 出发，`resolve_path()` 必须能找回更多目录。**
@@ -313,3 +318,65 @@ fn step_host_injected_env_does_not_pollute_probe() {
 /// 非 unix 没有这套东西。
 #[cfg(not(unix))]
 fn step_host_injected_env_does_not_pollute_probe() {}
+
+/// ⭐ **宿主前置到 PATH 的目录不能漏进「用户视角」**（2026-11-05）。
+///
+/// # 现场（煊指出的）
+///
+/// ides 设计上考虑便携模式（装 U 盘），所以启动时**前置** 5 个目录到 PATH：
+///
+/// ```text
+/// .../ides.desktop/bin/mise-data/shims              ← 21 个 shim
+/// .../ides.desktop/bin/mise-data/installs/node/latest/bin
+/// .../ides.desktop/bin/mise-data/installs/uv/...
+/// .../ides.desktop/bin/mise-data/installs/protoc/latest/bin
+/// .../ides.desktop/bin                              ← 含 mise 软链
+/// ```
+///
+/// ⇒ 在 ides 里跑 legion 时，**当前进程 PATH ≠ 用户的 macOS PATH**。
+///
+/// # 判据
+///
+/// 「用户视角」= 用户开新终端会看到的。新终端继承 launchd 的极简 PATH，
+/// **不继承**宿主 app 改过的 PATH。
+///
+/// # 怎么验
+///
+/// 往当前 PATH 里塞一个**假目录**（`/tmp/...`，绝不可能出现在
+/// `/etc/paths` 或静态兜底里），然后看探测结果里有没有它。
+#[cfg(unix)]
+fn step_host_injected_path_does_not_pollute_probe() {
+    let guard = EnvGuard::capture();
+
+    const HOST_ONLY_DIR: &str = "/tmp/legion-test-host-only-bin-does-not-exist";
+    std::env::set_var("PATH", format!("{HOST_ONLY_DIR}:{RESIDUAL_PATH}"));
+
+    let r = spawn::resolve_path();
+
+    guard.restore();
+
+    // ① 探测**那层**绝不能带它（这是核心）。
+    if let Some(probed) = &r.probed {
+        assert!(
+            !probed.contains(HOST_ONLY_DIR),
+            "宿主前置到 PATH 的目录漏进了「用户视角」——\n\
+             用户拿到的可能是宿主 app 那个版本的工具（能跑但不对）：\n{probed}"
+        );
+    }
+
+    eprintln!(
+        "[info] 宿主 PATH 注入检查：探测={}，探测结果含宿主目录={}",
+        if r.probe_succeeded() {
+            "成功"
+        } else {
+            "失败/降级"
+        },
+        r.probed
+            .as_deref()
+            .is_some_and(|p| p.contains(HOST_ONLY_DIR))
+    );
+}
+
+/// 非 unix 跳过。
+#[cfg(not(unix))]
+fn step_host_injected_path_does_not_pollute_probe() {}

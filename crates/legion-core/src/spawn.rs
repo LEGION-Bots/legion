@@ -186,32 +186,49 @@ pub fn system_path_entries() -> Vec<String> {
 
 /// **探测用户 shell 时给子进程的「起步 PATH」**。
 ///
-/// # 为什么需要（鸡生蛋，2026-11-05 评审指出）
+/// # 判据：探测的语义是「用户开一个新终端会看到什么」
 ///
-/// 探测子进程继承的是**当前进程的 PATH**。而 legion 是 GUI app ⇒ 拿到的是
-/// `/usr/bin:/bin:/usr/sbin:/sbin`。很多工具的激活脚本是这种写法：
+/// 新终端继承的是 **launchd 给的极简 PATH**（`/usr/bin:/bin:/usr/sbin:/sbin`），
+/// 再由 `/etc/zprofile` 的 `path_helper` 拼上 `/etc/paths`，最后由 `.zshrc` 加自己的。
+/// **它继承的不是「我们这个进程的 PATH」。**
+///
+/// # ⚠️ 为什么不能用「当前进程 PATH」（2026-11-05 踩到的）
+///
+/// 如果 legion 是被另一个 app 拉起来的，那个 app 可能已经改写过了 PATH。
+/// 实测（ides 的环境）：它把自己的 5 个目录**前置**：
 ///
 /// ```text
-/// eval "$(mise activate zsh)"     ← 靠 PATH 找 mise
+/// .../ides.desktop/bin/mise-data/shims              ← 21 个 shim（node/npm/cargo…）
+/// .../ides.desktop/bin/mise-data/installs/node/latest/bin
+/// .../ides.desktop/bin/mise-data/installs/uv/...
+/// .../ides.desktop/bin/mise-data/installs/protoc/latest/bin
+/// .../ides.desktop/bin                              ← 含 mise 软链
 /// ```
 ///
-/// 残 PATH 下 `mise` 找不到 ⇒ 激活失败 ⇒ **探测也拿不到 mise 的路径**。
-/// 死循环：要拿 PATH 得先有 PATH。
+/// 拿这个当起步 PATH ⇒ 探测结果里会带上它们 ⇒ 用户看到的 `node` 可能是
+/// **ides 那个版本的 node**，不是他自己的。**能跑但不对。**
 ///
-/// ⇒ 探测前先把静态兜底目录（`/usr/local/bin` / `~/.local/bin` / `~/.cargo/bin`）
-///   拼进去。那些正是 mise / rustup / pipx 的常见落地。
+/// ⇒ 用 **L1（`/etc/paths`）+ 静态兜底** 作起步 —— 那才是「新终端」的基线。
 ///
-/// ⚠️ **只给探测子进程用**，不直接写进主进程 —— 主进程看到的 PATH 仍然经过
-///    完整的四层合并（优先序由 [`resolve_path`] 决定）。
+/// # 为什么不担心丢「用户从终端启动时手动加的 PATH」
 ///
-/// # 这台机器上它被掩盖了
+/// `export PATH=/my/thing:$PATH && legion` 这种情况下那个 `/my/thing`：
 ///
-/// 实测（2026-11-05）：本机 `.zshrc` 里写的是 `command /usr/local/bin/mise`
-/// （**绝对路径**）⇒ 残 PATH 下也能激活 ⇒ 看不出这个问题。
-/// 但那是**这台机器的巧合**，不是机制保证的。判据：**结果对 ≠ 机制对。**
+/// 1. 本来就该由 `.zshrc` 管（那是「用户视角」的正规存放处）；
+/// 2. 就算 `.zshrc` 不管，[`resolve_path`] 最后还会 **merge 继承的 PATH**，
+///    不至于丢。
+///
+/// # 另一个作用：解决鸡生蛋
+///
+/// `.zshrc` 里 `eval "$(mise activate zsh)"` 这种「靠 PATH 找 mise」的写法，
+/// 在极简起步 PATH 下会找不到 `mise` ⇒ 激活失败 ⇒ 探测也拿不到 mise 的路径。
+/// 所以兜底目录（`/usr/local/bin` / `~/.local/bin` / `~/.cargo/bin`）必须在 ——
+/// 那些正是 mise / rustup / pipx 的常见落地。
 pub fn probe_bootstrap_path() -> String {
-    let current = std::env::var("PATH").unwrap_or_default();
-    merge_paths(&current, &fallback_path_entries().join(":"))
+    // L1 系统注册表（读文件，不依赖 shell）。
+    let base = system_path_entries().join(":");
+    // + 静态兜底（解决鸡生蛋）。
+    merge_paths(&base, &fallback_path_entries().join(":"))
 }
 
 /// 探测时**必须剔除**的、由**宿主 app 注入**的环境变量前缀。
@@ -865,6 +882,48 @@ mod tests {
                 "探测起步 PATH 缺 ~/.local/bin：\n{boot}"
             );
         }
+    }
+
+    /// ⭐ **探测起步 PATH 不能继承「当前进程 PATH」**（2026-11-05 踩到的）。
+    ///
+    /// # 现场
+    ///
+    /// ides 把自己 5 个目录**前置**到 PATH（`bin/mise-data/shims` 等），因为它
+    /// 设计时就想着便携模式（U 盘带着走）。所以在 ides 里跑 legion，
+    /// 当前进程 PATH ≠ 用户的 macOS PATH。
+    ///
+    /// 如果起步 PATH 用「当前进程 PATH」，探测结果就会带上那些目录 ⇒
+    /// 用户拿到的可能是 **ides 那个版本的 node**，不是他自己的。**能跑但不对。**
+    ///
+    /// # 判据
+    ///
+    /// 新终端继承的是 **launchd 的极简 PATH**，不是「我们这个进程的 PATH」。
+    /// ⇒ 起步只用 L1（`/etc/paths`）+ 静态兜底。
+    #[test]
+    fn probe_bootstrap_does_not_inherit_current_path() {
+        let saved = std::env::var("PATH").unwrap_or_default();
+        // 一个绝不可能出现在 /etc/paths 或静态兜底里的目录。
+        const HOST_INJECTED: &str = "/tmp/legion-test-host-injected-bin-does-not-exist";
+        std::env::set_var("PATH", format!("{HOST_INJECTED}:/usr/bin:/bin"));
+
+        let boot = probe_bootstrap_path();
+
+        std::env::set_var("PATH", &saved);
+
+        assert!(
+            !boot.contains(HOST_INJECTED),
+            "探测起步 PATH 继承了当前进程的 PATH —— 宿主的注入会漏进「用户视角」：\n{boot}"
+        );
+        // 反过来：L1 和兜底必须在了（不然探测连 mise / cargo 都找不到）。
+        assert!(
+            boot.contains("/usr/local/bin"),
+            "起步 PATH 缺静态兜底 /usr/local/bin：\n{boot}"
+        );
+        #[cfg(target_os = "macos")]
+        assert!(
+            boot.contains("/usr/bin"),
+            "起步 PATH 缺 L1 的 /usr/bin：\n{boot}"
+        );
     }
 
     // ---------- system_path_entries (L1) ----------
