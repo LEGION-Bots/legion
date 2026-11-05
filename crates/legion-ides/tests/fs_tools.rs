@@ -1461,3 +1461,377 @@ async fn smoke_probe_real_shell() {
         probe["stdout"].as_str().unwrap_or("")
     );
 }
+
+// ══════════════════════════════════════════════════════════════
+//  issue #210 —— 两短锚点切片 / occurrence / 逐行对齐报错
+// ══════════════════════════════════════════════════════════════
+//
+// 背景：我在用 bash+python 改文件绕开 edit。做了对照实验（`/tmp/editlab/`）发现：
+//
+//   · 唯一匹配 + closest 只报一行：成功 73%、平均 3.84 次、1644 字节
+//   · 两短锚点切片：              成功 100%、平均 1.00 次、134 字节
+//
+// **不是 python 精准，是短锚点精准。** 这三条就是让 edit 不再被绕开。
+
+/// ⭐ 核心：两个短锚点切片，不用抄中间那一大段。
+///
+/// 弄坏它：把 between 当成 old 处理 ⇒ 这段一定找不到（它不是连续原文）。
+#[tokio::test]
+async fn edit_between_slices_out_the_middle() {
+    let (dir, scope) = setup();
+    std::fs::write(
+        dir.path().join("a.txt"),
+        "头\n# 开始\n旧内容一\n旧内容二\n# 结束\n尾\n",
+    )
+    .unwrap();
+
+    let out = call(
+        &EditTool::new(scope),
+        serde_json::json!({
+            "path": "a.txt",
+            "edits": [{ "between": ["# 开始", "# 结束"], "new": "新内容\n" }]
+        }),
+    )
+    .await;
+
+    assert!(out.get("error").is_none(), "不该失败：{out}");
+    let got = std::fs::read_to_string(dir.path().join("a.txt")).unwrap();
+    assert_eq!(got, "头\n# 开始新内容\n# 结束\n尾\n");
+}
+
+/// ⭐ 护栏：切掉太多就拒绝 —— 这是 between 唯一的致命风险。
+///
+/// 实测（`/tmp/editlab/lab4.py`）：锚点选错时**静默删掉 742 字节（全文 812）而不报错**。
+/// 跟 `all: true` 不配 `expect` 是同一个病。
+///
+/// 弄坏它：去掉 max_removed 检查 ⇒ 这条会「成功」但删掉了大半个文件。
+#[tokio::test]
+async fn edit_between_refuses_to_remove_too_much() {
+    let (dir, scope) = setup();
+    let big = "x".repeat(9000);
+    std::fs::write(dir.path().join("a.txt"), format!("头\n{big}\n尾\n")).unwrap();
+
+    let out = call(
+        &EditTool::new(scope),
+        serde_json::json!({
+            "path": "a.txt",
+            "edits": [{ "between": ["头", "尾"], "new": "小" }]
+        }),
+    )
+    .await;
+
+    assert_eq!(out["error"], "removes_too_much", "{out}");
+    // 9000 个 x + 两边的 \n = 9002（`头` 是 3 字节 UTF-8，不算在里面）
+    assert_eq!(out["would_remove"], 9002);
+    // ⭐ 必须报出「会删多少」和「你只想写多少」——
+    //    光说「太多了」我还得自己算，那等于没说。
+    assert!(
+        out["hint"].as_str().unwrap().contains("锚点选错了"),
+        "要提示可能是锚点选错：{out}"
+    );
+    // 一个字都不能改
+    assert!(std::fs::read_to_string(dir.path().join("a.txt"))
+        .unwrap()
+        .contains(&big));
+}
+
+/// 显式给 max_removed 就能放行（我不是在拦正常的批量替换）。
+#[tokio::test]
+async fn edit_between_allows_explicit_max_removed() {
+    let (dir, scope) = setup();
+    let big = "x".repeat(9000);
+    std::fs::write(dir.path().join("a.txt"), format!("头\n{big}\n尾\n")).unwrap();
+
+    let out = call(
+        &EditTool::new(scope),
+        serde_json::json!({
+            "path": "a.txt",
+            "edits": [{ "between": ["头", "尾"], "new": "小", "max_removed": 20000 }]
+        }),
+    )
+    .await;
+
+    assert!(out.get("error").is_none(), "显式给了上限就该放行：{out}");
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+        "头小尾\n"
+    );
+}
+
+/// ⚠️ 锚点不唯一 ⇒ 拒绝。不能「用第一处」—— 那是静默替我选位置。
+#[tokio::test]
+async fn edit_between_rejects_ambiguous_anchor() {
+    let (dir, scope) = setup();
+    std::fs::write(dir.path().join("a.txt"), "A\n目标\n内容\n目标\nB\n").unwrap();
+
+    let out = call(
+        &EditTool::new(scope),
+        serde_json::json!({
+            "path": "a.txt",
+            "edits": [{ "between": ["目标", "B"], "new": "X" }]
+        }),
+    )
+    .await;
+
+    assert_eq!(out["error"], "ambiguous", "{out}");
+    assert_eq!(out["which"], "start");
+    assert_eq!(out["found"], 2);
+    assert_eq!(out["lines"], serde_json::json!([2, 4]), "要报每一处的行号");
+    // 一个字都没动
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+        "A\n目标\n内容\n目标\nB\n"
+    );
+}
+
+/// end 在 start 之前 ⇒ 拒绝（写反了）。
+#[tokio::test]
+async fn edit_between_rejects_reversed_anchors() {
+    let (dir, scope) = setup();
+    std::fs::write(dir.path().join("a.txt"), "第一\n第二\n第三\n").unwrap();
+
+    let out = call(
+        &EditTool::new(scope),
+        serde_json::json!({
+            "path": "a.txt",
+            "edits": [{ "between": ["第三", "第一"], "new": "X" }]
+        }),
+    )
+    .await;
+
+    assert_eq!(out["error"], "bad_between", "{out}");
+    assert!(
+        out["hint"].as_str().unwrap().contains("写反"),
+        "要说可能是写反了：{out}"
+    );
+}
+
+/// 给了 between 又给 old ⇒ 拒绝（形状歧义）。
+#[tokio::test]
+async fn edit_rejects_both_between_and_old() {
+    let (dir, scope) = setup();
+    std::fs::write(dir.path().join("a.txt"), "abc\n").unwrap();
+
+    let out = call(
+        &EditTool::new(scope),
+        serde_json::json!({
+            "path": "a.txt",
+            "edits": [{ "between": ["a", "c"], "old": "b", "new": "X" }]
+        }),
+    )
+    .await;
+
+    assert_eq!(out["error"], "ambiguous_shape", "{out}");
+}
+
+/// between 形状也要校验空锚点。
+#[tokio::test]
+async fn edit_between_rejects_empty_anchor() {
+    let (dir, scope) = setup();
+    std::fs::write(dir.path().join("a.txt"), "abc\n").unwrap();
+
+    let out = call(
+        &EditTool::new(scope),
+        serde_json::json!({
+            "path": "a.txt",
+            "edits": [{ "between": ["", "c"], "new": "X" }]
+        }),
+    )
+    .await;
+
+    assert_eq!(out["error"], "empty_old", "{out}");
+}
+
+// ── occurrence ──
+
+/// ⭐ 核心：多处命中时只改第 N 处 —— **不用把 old 写长**。
+///
+/// 弄坏它：忽略 occurrence（改第一处）⇒ 第 1 行会被改掉，这条红。
+#[tokio::test]
+async fn edit_occurrence_changes_only_the_nth_match() {
+    let (dir, scope) = setup();
+    std::fs::write(
+        dir.path().join("a.rs"),
+        "let x = 1;\nlet y = 2;\nlet x = 1;\nlet x = 1;\n",
+    )
+    .unwrap();
+
+    let out = call(
+        &EditTool::new(scope),
+        serde_json::json!({
+            "path": "a.rs",
+            "edits": [{ "old": "let x = 1;", "new": "let x = 9;", "occurrence": 2 }]
+        }),
+    )
+    .await;
+
+    assert!(out.get("error").is_none(), "{out}");
+    let got = std::fs::read_to_string(dir.path().join("a.rs")).unwrap();
+    // ⭐ 只有**第三行**（第 2 处）变了，第 1、3 处不动
+    assert_eq!(got, "let x = 1;\nlet y = 2;\nlet x = 9;\nlet x = 1;\n");
+}
+
+#[tokio::test]
+async fn edit_occurrence_out_of_range_is_rejected() {
+    let (dir, scope) = setup();
+    std::fs::write(dir.path().join("a.rs"), "a\na\n").unwrap();
+
+    let out = call(
+        &EditTool::new(scope),
+        serde_json::json!({
+            "path": "a.rs",
+            "edits": [{ "old": "a", "new": "b", "occurrence": 5 }]
+        }),
+    )
+    .await;
+
+    assert_eq!(out["error"], "occurrence_out_of_range", "{out}");
+    assert_eq!(out["found"], 2);
+}
+
+/// occurrence 和 all 互斥 —— 「全改第 N 处」没意义。
+#[tokio::test]
+async fn edit_occurrence_conflicts_with_all() {
+    let (dir, scope) = setup();
+    std::fs::write(dir.path().join("a.rs"), "a\na\n").unwrap();
+
+    let out = call(
+        &EditTool::new(scope),
+        serde_json::json!({
+            "path": "a.rs",
+            "edits": [{ "old": "a", "new": "b", "occurrence": 1, "all": true, "expect": 2 }]
+        }),
+    )
+    .await;
+
+    assert_eq!(out["error"], "conflicting_params", "{out}");
+}
+
+/// occurrence 从 1 开始，0 非法。
+#[tokio::test]
+async fn edit_occurrence_zero_is_rejected() {
+    let (dir, scope) = setup();
+    std::fs::write(dir.path().join("a.rs"), "a\n").unwrap();
+
+    let out = call(
+        &EditTool::new(scope),
+        serde_json::json!({
+            "path": "a.rs",
+            "edits": [{ "old": "a", "new": "b", "occurrence": 0 }]
+        }),
+    )
+    .await;
+
+    assert_eq!(out["error"], "bad_occurrence", "{out}");
+}
+
+/// ambiguous 的错误信息要**教我用 occurrence** —— 这是打破「写长→漂→换 python」循环的关键。
+#[tokio::test]
+async fn edit_ambiguous_hint_mentions_occurrence() {
+    let (dir, scope) = setup();
+    std::fs::write(dir.path().join("a.rs"), "a\na\na\n").unwrap();
+
+    let out = call(
+        &EditTool::new(scope),
+        serde_json::json!({
+            "path": "a.rs",
+            "edits": [{ "old": "a", "new": "b" }]
+        }),
+    )
+    .await;
+
+    assert_eq!(out["error"], "ambiguous");
+    assert!(
+        out["hint"].as_str().unwrap().contains("occurrence"),
+        "错误信息必须告诉我 occurrence 这条路，否则我只能把 old 写长：{out}"
+    );
+}
+
+// ── 逐行对齐报错 ──
+
+/// ⭐ 多行锚点漂了中间一行 ⇒ 要报**第几行**不一致 + 两边原文。
+///
+/// 这是 10-27 那份调研里最值钱的一条（`pi-semantic-edit` 的 "Hints, not dead ends"）：
+/// **光看这个返回，我要能直接改对，不需要再 read 一次。**
+///
+/// 弄坏它：退回只报 closest（最像的一行）⇒ 「第几行」那条断言红。
+#[tokio::test]
+async fn edit_no_match_reports_first_mismatching_line() {
+    let (dir, scope) = setup();
+    std::fs::write(
+        dir.path().join("a.rs"),
+        "fn a() {\n    let x = 1;\n    let y = 2;\n    let z = 3;\n}\n",
+    )
+    .unwrap();
+
+    // 第 3 行「let y = 2」被我打成了「let y = 9」—— 首行和末行都对，中间漂了
+    let out = call(
+        &EditTool::new(scope),
+        serde_json::json!({
+            "path": "a.rs",
+            "edits": [{
+                "old": "fn a() {\n    let x = 1;\n    let y = 9;\n    let z = 3;",
+                "new": "X"
+            }]
+        }),
+    )
+    .await;
+
+    assert_eq!(out["error"], "no_match");
+    let m = &out["first_mismatch"];
+    assert_eq!(m["your_line_index"], 3, "你给的第 3 行不对：{out}");
+    assert_eq!(m["file_line"], 3, "文件里也是第 3 行：{out}");
+    assert_eq!(m["you_wrote"], "    let y = 9;");
+    assert_eq!(m["file_has"], "    let y = 2;");
+    assert_eq!(m["identical_after_trim"], false);
+}
+
+/// 「只差空白」要单独点出来 —— 那是最常见的错法，而且结果最有误导性。
+#[tokio::test]
+async fn edit_no_match_flags_whitespace_only_difference() {
+    let (dir, scope) = setup();
+    std::fs::write(dir.path().join("a.rs"), "fn a() {\n    let x = 1;\n}\n").unwrap();
+
+    // 缩进写成了 8 空格（文件里是 4）
+    let out = call(
+        &EditTool::new(scope),
+        serde_json::json!({
+            "path": "a.rs",
+            "edits": [{ "old": "fn a() {\n        let x = 1;", "new": "X" }]
+        }),
+    )
+    .await;
+
+    let m = &out["first_mismatch"];
+    assert_eq!(m["identical_after_trim"], true, "去掉空白后应该一样：{out}");
+    // closest.note 是已有保证，不能因为改成逐行对齐就丢掉
+    assert!(
+        out["closest"]["note"]
+            .as_str()
+            .unwrap_or("")
+            .contains("空白"),
+        "要说明差在空白：{out}"
+    );
+}
+
+/// 找不到起始位置（连相似行都没有）⇒ 退回提示「路径错了 / 内容不在这里」。
+#[tokio::test]
+async fn edit_no_match_falls_back_when_nothing_similar() {
+    let (dir, scope) = setup();
+    std::fs::write(dir.path().join("a.rs"), "完全无关的内容\n").unwrap();
+
+    let out = call(
+        &EditTool::new(scope),
+        serde_json::json!({
+            "path": "a.rs",
+            "edits": [{ "old": "这是另一段\n完全不同的东西", "new": "X" }]
+        }),
+    )
+    .await;
+
+    assert_eq!(out["error"], "no_match");
+    assert!(
+        out["hint"].as_str().unwrap().contains("read") || out["closest"].is_null(),
+        "应该提示先 read 确认：{out}"
+    );
+}
