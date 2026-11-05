@@ -971,27 +971,23 @@ impl BashTool {
 
 /// 杀掉整个**进程组**（`sh` + 它派生的一切）。
 ///
-/// ⚠️ 为什么不是 `child.kill()`：那只杀 `sh` 本身。
-/// `sh -c 'echo a; sleep 20'` 里的 `sleep` 会变成孤儿继续跑 ——
-/// 实测过（agent 在慢通道里抓到的：工具报 timeout，`sleep` 的 PID 还在跑）。
+/// ## 2026-11-05（#200）：实现搬到 `legion_core::spawn`
 ///
-/// 前提是子进程用 `process_group(0)` 起成了新进程组的组长（pgid = pid）。
+/// 这里原来自己写 `libc::kill(-pid, SIGKILL)`，而 `mcp/transport.rs` 另有一套
+/// `SIGTERM` + 裸 `wait()`。两套同名不同义 —— 同一个病的两处补丁。
 ///
-/// Windows 上没有 `killpg` 这个概念 —— 那里退化成只杀直接子进程
-/// （⚠️ 已知不足：Windows 上的孙进程杀不掉。要彻底得用 Job Object，
-///   那是系统层的事，不在本次范围）。
+/// 现在只剩一个薄包装，语义全在 [`legion_core::spawn::ProcessGroup`]。
+///
+/// ⚠️ 为什么不直接删掉这个函数、让调用方用 `ProcessGroup`：
+/// 调用方拿的是 `Option<u32>`（`child.id()` 在 spawn 后就可能变 `None`，
+/// 因为 `tokio` 的 `Child::id()` 在子进程退出后返回 `None`），
+/// 保留这个形状能让调用点最小改动。
+///
+/// ⚠️ **这个函数不 wait** —— 回收（`try_wait`）是调用方的事，
+/// 因为这里拿不到 `Child`（已经被别处借走了）。
 fn kill_process_group(pid: Option<u32>) {
     let Some(pid) = pid else { return };
-    #[cfg(unix)]
-    unsafe {
-        // 负 pid = 「发给这个进程组」
-        libc::kill(-(pid as i32), libc::SIGKILL);
-    }
-    #[cfg(not(unix))]
-    {
-        // 兜底：只能靠 kill_on_drop 杀直接子进程
-        let _ = pid;
-    }
+    legion_core::spawn::ProcessGroup::from_child_id(pid).kill();
 }
 
 /// shell 退出后，给读任务多少宽限把已缓冲的输出读干净。
@@ -1043,162 +1039,50 @@ fn truncate_bytes(s: &str, max: usize) -> (String, bool) {
 }
 
 // ══════════════════════════════════════════════════════════════════════
-// 用户 shell 的环境（PATH）
+// PATH：**不在这里算了**（2026-11-05 #200 收敛）
 // ══════════════════════════════════════════════════════════════════════
 //
-// # 为什么需要这块（2026-11-04 修，t1 实测发现的）
+// 这里原来有整套 PATH 探测：`OnceCell` 缓存 / 标记提取 / 合并去重 / 静态兜底 /
+// 3 秒超时 —— 全部搬到 `legion_core::spawn` 了。
 //
-// agent 在 `bash` 里 `cargo` 找不到 —— 而用户在自己的终端里明明有。
-// 根因是**三层叠加**，每一层单独都不致命，合起来就是「用户有的命令 agent 没有」：
+// # 为什么搬
 //
-//   ① legion 是 launchd 启动的 GUI app（`ps` 里 PPID = 1），继承的是 macOS
-//      给 GUI 进程的极简 PATH：`/usr/bin:/bin:/usr/sbin:/sbin`。
-//      连 `/usr/local/bin` 都没有 —— 不是「少了 cargo」，是**少了几乎所有**。
+// PATH 不是 `bash` 工具专属的：
 //
-//   ② `~/.cargo/bin` 写在 `/etc/paths.d/50-cargo` 里，而 `/etc/paths.d/*`
-//      只有 **`path_helper` 被登录 shell 调用**时才会拼进 PATH。GUI app 不走那条路。
+// - `mcp/transport.rs` 起 server 时要（`uvx` / `npx` 都在 L3 里）
+// - `browser/launch.rs` 要
+// - 以后子代理 spawn 也要
 //
-//   ③ `bash` 工具用 `sh -c`（非登录、非交互）⇒ `.zprofile` / `.zshrc`
-//      **一个都不读**。于是 mise 管的 `node` / `uv` 也拿不到。
-//      （⚠️ 这正是当初火山搜索 MCP 配置被迫写 `uvx` 绝对路径的原因 ——
-//        当时以为是「谨慎」，其实是系统性的。）
+// 留在 `fs_tools.rs` 就是**只有第一个消费者受益** —— 这正是 #200 要治的病：
+// 「每加一个消费者就补一次丁」。搬进 `legion-core` 之后是**一处修、全通**。
 //
-// # 做法
+// # 现在 bash 靠什么拿 PATH
 //
-// spawn 一次用户的**登录 + 交互** shell，把它的 `$PATH` 抓回来缓存。
-// 这就是 VS Code / JetBrains 的 "shell env resolution"：
-// 不猜路径，**问用户自己的 shell**。
+// **继承。** `ensure_path()` 在进程启动时 `set_var` 一次，之后所有
+// `Command::new` 自动继承（实测：子进程拿到的 PATH 跟主进程一字不差）。
 //
-// ⚠️ 只覆盖 `PATH`，不整体替换环境 —— 整体替换是另一个话题（密钥脱敏），
-//    别混在一起。这里只解决「命令找得到吗」。
+// 所以这里**不再 `.env("PATH", ...)`**：
 //
-// ⚠️ 失败不能拖累工具：抓不到就退回静态兜底，绝不让 `bash` 卡住或者报错。
+// ⚠️ 原来那行显式覆盖是有害的 —— 用户在这个 shell 里 `export PATH=...`
+//    的临时改动会被它盖掉，而且它让 bash 工具走一条跟别的 spawn 点
+//    **不一样**的环境，出了问题要查两套。
 
-/// 抓一次就够 —— 用户中途改 `.zshrc` 要重启 legion 才生效，这跟别的配置一样。
+/// 确保进程 PATH 已经修好过一次（幂等）。
 ///
-/// ⚠️ 用 `tokio::sync::OnceCell` 不是 `std::sync::OnceLock`：抓取要 spawn
-///    子进程 + 加超时，是 async 的，`OnceLock::get_or_init` 收不了 future。
-static USER_SHELL_PATH: tokio::sync::OnceCell<Option<String>> = tokio::sync::OnceCell::const_new();
-
-/// 抓取超时。
+/// # 为什么这里还要有这一句
 ///
-/// ⚠️ 用户 `.zshrc` 里可能有联网插件（版本管理器 / 提示符框架），最坏情况
-/// 能停好几秒。**宁可退回静态兜底，也不能让 `bash` 工具卡住** ——
-/// 一次 `ls` 等三秒，比找不到 `cargo` 更让人难受。
-const SHELL_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
-
-/// 用不可打印字符把 `$PATH` 包起来。
+/// 正常路径是 `main()` 里同步调 `legion_core::spawn::ensure_path()`。
+/// 但**测试**、**独立跑某个工具**时不走 `main`，那时 PATH 还是残的。
 ///
-/// ⚠️ **必须用标记，不能取「最后一行」**：交互 shell 会往 stdout 打问候语、
-///    插件提示、`Last login: ...`。实测 `zsh -l -i -c` 在 macOS 上就会输出。
-///    取最后一行在「用户装了个开机打印日期的插件」那天就会静默取错。
-const PROBE_START: &str = "\u{1}LEGION_PATH_START\u{1}";
-const PROBE_END: &str = "\u{2}LEGION_PATH_END\u{2}";
-
-/// 抓不到用户 shell 时**静态兜底**的目录。
+/// 这一层是**兜底**，不是主要路径 —— 主路径在 `main`。
 ///
-/// 这些是「装完就有、但 GUI app 拿不到」的高频路径。宁可多列几个空目录
-/// （PATH 里不存在的目录是无害的），也不要漏 —— 漏了就是下一个「找不到命令」。
-fn fallback_path_entries() -> Vec<String> {
-    let home = std::env::var("HOME").unwrap_or_default();
-    let mut v = vec![
-        "/usr/local/bin".to_string(),
-        "/opt/homebrew/bin".to_string(),
-    ];
-    if !home.is_empty() {
-        v.push(format!("{home}/.cargo/bin"));
-        v.push(format!("{home}/.local/bin"));
+/// ⚠️ 用 `spawn_blocking`：`ensure_path()` 会 spawn 用户的登录 shell（最多 3 秒），
+///    直接在 async 上下文里调会阻塞 tokio 的 worker 线程。
+async fn ensure_path_ready() {
+    if legion_core::spawn::current_path_resolution().is_some() {
+        return; // 已经好了（主路径走过）
     }
-    v
-}
-
-/// 从 `text` 里取出 `start` 与 `end` **之间**的内容。
-///
-/// 找不到任一端 ⇒ `None`（**不是空串** —— 空 PATH 和「没抓到」是两件事，
-/// 前者会让命令全找不到）。多条时取**第一条**完整的。
-fn extract_between(text: &str, start: &str, end: &str) -> Option<String> {
-    let s = text.find(start)? + start.len();
-    let e = text[s..].find(end)? + s;
-    let inner = &text[s..e];
-    if inner.is_empty() {
-        None
-    } else {
-        Some(inner.to_string())
-    }
-}
-
-/// 合并两段 PATH：`primary` 在前，`extra` 里**没出现过的**接在后面。
-///
-/// 去重是必须的 —— 用户 shell 的 PATH 本来就包含 `/usr/bin` 这些，
-/// 原样拼上去会让 PATH 里同一目录出现两次（每条命令多一次 stat）。
-fn merge_paths(primary: &str, extra: &str) -> String {
-    let mut seen: Vec<&str> = Vec::new();
-    let mut out: Vec<&str> = Vec::new();
-    for seg in primary.split(':').chain(extra.split(':')) {
-        if seg.is_empty() || seen.contains(&seg) {
-            continue;
-        }
-        seen.push(seg);
-        out.push(seg);
-    }
-    out.join(":")
-}
-
-/// 解析用户**登录 + 交互** shell 的 `$PATH`。失败返回 `None`（调用方兜底）。
-#[cfg(unix)]
-async fn probe_user_shell_path() -> Option<String> {
-    // `$SHELL` 是登录时定下的用户默认 shell。取不到就按 macOS 默认值猜。
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
-
-    // ⚠️ `-l`（登录）才会让 `/etc/zprofile` 跑 `path_helper` ⇒ 读到 `/etc/paths.d/*`
-    //    `-i`（交互）才会读 `.zshrc` ⇒ 拿到 mise 挂的 node / uv
-    //    少任何一个都会**只修一半**（这正是最初「只加 cargo 就够了吗」的答案：不够）
-    let script = format!("printf '{PROBE_START}%s{PROBE_END}' \"$PATH\"");
-
-    let mut cmd = tokio::process::Command::new(&shell);
-    cmd.arg("-l")
-        .arg("-i")
-        .arg("-c")
-        .arg(&script)
-        // stdin 必须是 null：交互 shell 可能等输入，接管道会卡住。
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        // 交互 shell 会往 stderr 打「no job control」这类噪音，直接丢。
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true);
-
-    let out = tokio::time::timeout(SHELL_PROBE_TIMEOUT, cmd.output())
-        .await
-        .ok()?
-        .ok()?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    extract_between(&text, PROBE_START, PROBE_END)
-}
-
-/// 非 unix 平台没有这套问题（也拿不到 `sh -c` 的同样语义），返回 `None`。
-#[cfg(not(unix))]
-async fn probe_user_shell_path() -> Option<String> {
-    None
-}
-
-/// 给 `bash` 工具用的 `PATH`。
-///
-/// 优先序：**用户 shell 的 PATH** → 当前进程的 PATH → 静态兜底目录。
-/// 三段都去重。
-///
-/// ⚠️ 当前进程的 PATH **必须留着**：它可能带着用户从终端启动 legion 时
-///    手动加的路径（`bash` 里 `export PATH=... && legion`）。
-async fn bash_tool_path() -> String {
-    let probed = USER_SHELL_PATH
-        .get_or_init(probe_user_shell_path)
-        .await
-        .clone()
-        .unwrap_or_default();
-
-    let current = std::env::var("PATH").unwrap_or_default();
-    let fallback = fallback_path_entries().join(":");
-
-    merge_paths(&merge_paths(&probed, &current), &fallback)
+    let _ = tokio::task::spawn_blocking(legion_core::spawn::ensure_path).await;
 }
 
 #[async_trait]
@@ -1236,10 +1120,13 @@ impl Tool for BashTool {
             .to_string());
         }
 
-        // ⭐ PATH 用**用户 shell 的**（见本文件「用户 shell 的环境」那段）。
-        //    ⚠️ 必须在 `started` 计时**之前**取 —— 首次要 spawn 一次 shell，
+        // ⭐ PATH 不用在这里算 —— 主进程已经 `ensure_path()` 修好了，
+        //    子进程**自动继承**（见 `legion_core::spawn` 模块文档）。
+        //
+        //    ⚠️ 仍然要保证一次（幂等）：测试 / 独立跑工具时不走 `main`。
+        //    ⚠️ 必须在 `started` 计时**之前** —— 首次可能要 spawn 一次探测 shell，
         //    那 ~0.1s 是平台开销，不该记在用户的命令头上。
-        let shell_path = bash_tool_path().await;
+        ensure_path_ready().await;
 
         let started = Instant::now();
 
@@ -1265,9 +1152,9 @@ impl Tool for BashTool {
         cmd.arg("-c")
             .arg(command)
             .current_dir(&cwd)
-            // ⭐ 换掉从 launchd 继承的极简 PATH（见「用户 shell 的环境」那段）。
-            //    ⚠️ 只改 PATH，不 env_clear —— 其余变量原样继承。
-            .env("PATH", &shell_path)
+            // ⚠️ **不设 `.env("PATH", ...)`** —— 继承主进程的（已由
+            //    `ensure_path()` 修好）。显式覆盖会盖掉用户在本 shell 里
+            //    `export PATH=...` 的临时改动，而且让这条路跟别的 spawn 点不一样。
             .kill_on_drop(true) // 兜底：万一下面那条路没走到
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
@@ -1451,100 +1338,4 @@ pub fn scoped_tools(scope: FsScope) -> Vec<Arc<dyn Tool>> {
         Arc::new(WriteTool::new(scope.clone())),
         Arc::new(BashTool::new(scope)),
     ]
-}
-
-// ══════════════════════════════════════════════════════════════════════
-// 单元测试：PATH 解析的**纯逻辑**
-// ══════════════════════════════════════════════════════════════════════
-//
-// ⚠️ 这里只测纯函数。**真实抓取**（spawn 用户登录 shell）依赖本机配置，
-//    放到 `tests/fs_tools.rs` 里的 `#[ignore]` 冒烟测试 —— 那一条跑不跑
-//    由人决定，不假装它在 CI 里被验了。
-#[cfg(test)]
-mod shell_path_tests {
-    use super::*;
-
-    /// 交互 shell 会往 stdout 打问候语 / 插件提示 —— 标记法必须能精确剔除。
-    ///
-    /// ⚠️ 这条就是「为什么不取最后一行」：真实输出里标记后面还有东西。
-    #[test]
-    fn extract_between_ignores_shell_greeting() {
-        let raw = format!(
-            "Last login: Tue Nov  4 18:00:00 on ttys002\nWelcome back!\n\
-             {PROBE_START}/a:/b{PROBE_END}\ntrailing noise"
-        );
-        assert_eq!(
-            extract_between(&raw, PROBE_START, PROBE_END).as_deref(),
-            Some("/a:/b")
-        );
-    }
-
-    /// ⚠️ 「没抓到」必须是 `None`，**不能退化成空串** ——
-    /// 空 PATH 会让**所有**命令都找不到，比现在更糟。
-    #[test]
-    fn extract_between_missing_or_half_marker_is_none() {
-        assert_eq!(extract_between("no markers", PROBE_START, PROBE_END), None);
-        assert_eq!(
-            extract_between(&format!("{PROBE_START}only start"), PROBE_START, PROBE_END),
-            None
-        );
-        assert_eq!(
-            extract_between(&format!("only end{PROBE_END}"), PROBE_START, PROBE_END),
-            None
-        );
-    }
-
-    #[test]
-    fn extract_between_empty_content_is_none() {
-        let raw = format!("{PROBE_START}{PROBE_END}");
-        assert_eq!(extract_between(&raw, PROBE_START, PROBE_END), None);
-    }
-
-    /// 多条完整标记时取**第一条**（防御：用户 shell 配置里 echo 了我们那个标记）。
-    #[test]
-    fn extract_between_takes_first_complete_pair() {
-        let raw = format!("{PROBE_START}/first{PROBE_END}{PROBE_START}/second{PROBE_END}");
-        assert_eq!(
-            extract_between(&raw, PROBE_START, PROBE_END).as_deref(),
-            Some("/first")
-        );
-    }
-
-    #[test]
-    fn merge_paths_dedups_and_keeps_priority() {
-        assert_eq!(merge_paths("/a:/b:/c", "/b:/d"), "/a:/b:/c:/d");
-    }
-
-    /// 空段在 PATH 里等价于「当前目录」—— 不该留（安全问题）。
-    #[test]
-    fn merge_paths_drops_empty_segments() {
-        assert_eq!(merge_paths("/a::/b:", ""), "/a:/b");
-    }
-
-    #[test]
-    fn merge_paths_handles_empty_primary() {
-        assert_eq!(merge_paths("", "/x:/y"), "/x:/y");
-    }
-
-    #[test]
-    fn merge_paths_handles_both_empty() {
-        assert_eq!(merge_paths("", ""), "");
-    }
-
-    /// ⭐ 本次修的**直接目标**：兜底里必须有 `~/.cargo/bin`。
-    ///
-    /// 没有它，抓 shell 一旦失败（超时 / 用户换了个怪 shell），cargo 又不见了。
-    #[test]
-    fn fallback_contains_cargo_bin() {
-        let home = std::env::var("HOME").unwrap_or_default();
-        if home.is_empty() {
-            return; // 无 HOME 的环境（某些 CI 容器）不适用这条
-        }
-        let entries = fallback_path_entries();
-        let want = format!("{home}/.cargo/bin");
-        assert!(
-            entries.contains(&want),
-            "兜底必须含 {want}，实际 {entries:?}"
-        );
-    }
 }

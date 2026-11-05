@@ -1,0 +1,1286 @@
+//! 统一 spawn 入口：**PATH 分层** + **孤儿回收**（issue #200）。
+//!
+//! # 这个模块解决什么
+//!
+//! legion 有 9 个 `Command::new` 的 spawn 点，此前各写各的：
+//!
+//! | 位置 | 之前 |
+//! |---|---|
+//! | `mcp/transport.rs` | 裸 spawn，`process_group(0)` + `SIGTERM`，无回收宽限 |
+//! | `ides/fs_tools.rs` | 自己算 PATH + `SIGKILL` + 2 秒宽限（**踩过 4 个坑的成熟版**） |
+//! | `browser/registry.rs` | 手写 `kill` / `taskkill` |
+//! | `sensing.rs` / `browser/launch.rs` | 裸 spawn |
+//!
+//! 每加一个消费者就补一次丁 —— 这次收敛成一处。
+//!
+//! # PATH：分四层，明确「平台能承诺什么」
+//!
+//! GUI app（`.app`）由 launchd 启动，继承到的 PATH 只有
+//! `/usr/bin:/bin:/usr/sbin:/sbin` —— **系统目录以外的整个世界都不在**。
+//!
+//! | 层 | 内容 | GUI 拿得到 | 该不该当契约 |
+//! |---|---|---|---|
+//! | **L0** | `/usr/bin` `/bin` `/usr/sbin` `/sbin` | ✅ launchd 保证 | **必须** |
+//! | **L1** | `/etc/paths` + `/etc/paths.d/*` | ✅ macOS 官方注册表 | **必须** |
+//! | **L2** | app 自带 bin | ✅ 自己控制 | **必须** |
+//! | **L3** | 用户 shell rc（`.zshrc` / mise hook） | ❌ 天然拿不到 | 能白嫖就嫖，**不当基础** |
+//!
+//! > **判据**：平台只能承诺 L0+L1+L2。L3 是**加成**，不是契约。
+//! > 某个工具只在 L3 里有 ⇒ 那不是「环境问题」，是「这个工具没被正确安装」。
+//!
+//! ## 为什么 L1 和 L3 都要，不是二选一
+//!
+//! 实测（2026-11-05，macOS x86_64）：
+//!
+//! ```text
+//! 只读 /etc/paths + /etc/paths.d/*（L1）：
+//!   cargo ✓（rustup 写了 /etc/paths.d/50-cargo）
+//!   uv ✗ uvx ✗ node ✗ npm ✗      ← 这两个是 mise 从 .zshrc 挂的
+//!
+//! 探测用户 shell（L3，$SHELL -l -i -c 'echo $PATH'，0.11s）：
+//!   全 ✓
+//! ```
+//!
+//! ⇒ **L1 保底，L3 加成。** 探测失败（`SHELL=/bin/false`、fish 语法不同、超时）
+//! 时仍然有 L1 可用；反过来只有 L3 的话，探测一失败就全空。
+//!
+//! # 为什么 `set_var` 一次就够，不用每个 spawn 点各设一次
+//!
+//! 实测（2026-11-05）：`Command::new` **默认继承父进程全部 env，包括 PATH**。
+//! 用一个只打印 `$PATH` 的脚本当 MCP server 起来，子进程拿到的
+//! `CHILD_PATH` 跟主进程 `ps eww` 里**一字不差**。
+//!
+//! ⇒ **修地基是一处，修消费者是每处。** 主进程 PATH 修好之后，
+//! 所有裸 `Command::new` 的 spawn 点自动受益。
+//!
+//! # edition 与 `unsafe`
+//!
+//! workspace 是 `edition 2021` ⇒ `std::env::set_var` **不是 unsafe**。
+//! ⚠️ 升到 2024 会变 unsafe（那时得多线程安全论证）。
+//!
+//! 调用时机：`main()` 里 `tauri::Builder::default()` **之前**那段单线程初始化 ——
+//! 那时还没有别的线程在读环境变量。
+
+use std::sync::OnceLock;
+
+// ============================================================================
+// PATH 分层
+// ============================================================================
+
+/// 用不可打印字符把 `$PATH` 包起来。
+///
+/// ⚠️ **必须用标记，不能取「最后一行」**：交互 shell 会往 stdout 打问候语、
+/// 插件提示、`Last login: ...`。实测 `zsh -l -i -c` 在 macOS 上就会输出。
+/// 取最后一行在「用户装了个开机打印日期的插件」那天就会静默取错。
+pub const SHELL_PROBE_START: &str = "\u{1}LEGION_PATH_START\u{1}";
+pub const SHELL_PROBE_END: &str = "\u{2}LEGION_PATH_END\u{2}";
+
+/// 抓用户 shell PATH 的超时。
+///
+/// ⚠️ 用户的 `.zshrc` 里可能有联网插件（版本管理器 / 提示符框架），最坏情况
+/// 能停好几秒。**宁可退回 L1 保底，也不能让启动卡住** ——
+/// 一次 `ls` 等三秒，比找不到 `cargo` 更让人难受。
+pub const SHELL_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// 从 `text` 里取出 `start` 与 `end` **之间**的内容。
+///
+/// 找不到任一端 ⇒ `None`（**不是空串** —— 空 PATH 和「没抓到」是两件事，
+/// 前者会让命令全找不到）。多条时取**第一条**完整的。
+pub fn extract_between(text: &str, start: &str, end: &str) -> Option<String> {
+    let s = text.find(start)? + start.len();
+    let e = text[s..].find(end)? + s;
+    let inner = &text[s..e];
+    if inner.is_empty() {
+        None
+    } else {
+        Some(inner.to_string())
+    }
+}
+
+/// 合并两段 PATH：`primary` 在前，`extra` 里**没出现过的**接在后面。
+///
+/// 去重是必须的 —— 用户 shell 的 PATH 本来就包含 `/usr/bin` 这些，
+/// 原样拼上去会让 PATH 里同一目录出现两次（每条命令多一次 stat）。
+///
+/// ⚠️ unix 用 `:` 分隔。Windows 用 `;`，但那个平台我们不探 shell
+/// （`probe_user_shell_path` 返回 `None`），所以这里只处理 `:`。
+pub fn merge_paths(primary: &str, extra: &str) -> String {
+    let mut seen: Vec<&str> = Vec::new();
+    let mut out: Vec<&str> = Vec::new();
+    for seg in primary.split(':').chain(extra.split(':')) {
+        if seg.is_empty() || seen.contains(&seg) {
+            continue;
+        }
+        seen.push(seg);
+        out.push(seg);
+    }
+    out.join(":")
+}
+
+/// 抓不到用户 shell 时**静态兜底**的目录。
+///
+/// 这些是「装完就有、但 GUI app 拿不到」的高频路径。宁可多列几个空目录
+/// （PATH 里不存在的目录是无害的），也不要漏 —— 漏了就是下一个「找不到命令」。
+///
+/// ⚠️ `/opt/homebrew/bin` 是 **Apple Silicon** 的路径。x86_64 上它是空目录，
+/// 但留着无害（而且换机器就对了）。这就是「名字不等于现实」的样本：
+/// 按「Mac 常见位置」的通用印象写，先别假设这台机器真的有。
+pub fn fallback_path_entries() -> Vec<String> {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let mut v = vec![
+        "/usr/local/bin".to_string(),
+        "/opt/homebrew/bin".to_string(),
+    ];
+    if !home.is_empty() {
+        v.push(format!("{home}/.cargo/bin"));
+        v.push(format!("{home}/.local/bin"));
+    }
+    v
+}
+
+/// **L1**：读 `/etc/paths` + `/etc/paths.d/*`（macOS 官方系统 PATH 注册表）。
+///
+/// 非 macOS 返回空（那里的系统 PATH 通常已由 shell / init 提供）。
+///
+/// ⚠️ 为什么不用 `path_helper`：那是 `/etc/zprofile` 在**登录 shell** 里调的，
+/// GUI app 根本走不到那条路。这里直接读文件，等价且不依赖 shell。
+pub fn system_path_entries() -> Vec<String> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::fs;
+
+        let mut out: Vec<String> = Vec::new();
+
+        if let Ok(content) = fs::read_to_string("/etc/paths") {
+            for line in content.lines() {
+                let line = line.trim();
+                if !line.is_empty() && !line.starts_with('#') {
+                    out.push(line.to_string());
+                }
+            }
+        }
+
+        // 排序保证确定性：`read_dir` 的顺序是文件系统给的，不保证稳定。
+        if let Ok(entries) = fs::read_dir("/etc/paths.d") {
+            let mut files: Vec<_> = entries.filter_map(|e| e.ok()).collect();
+            files.sort_by_key(|e| e.path());
+            for entry in files {
+                if let Ok(content) = fs::read_to_string(entry.path()) {
+                    for line in content.lines() {
+                        let line = line.trim();
+                        if !line.is_empty() && !line.starts_with('#') {
+                            out.push(line.to_string());
+                        }
+                    }
+                }
+            }
+        }
+
+        out
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Vec::new()
+    }
+}
+
+/// **探测用户 shell 时给子进程的「起步 PATH」**。
+///
+/// # 判据：探测的语义是「用户开一个新终端会看到什么」
+///
+/// 新终端继承的是 **launchd 给的极简 PATH**（`/usr/bin:/bin:/usr/sbin:/sbin`），
+/// 再由 `/etc/zprofile` 的 `path_helper` 拼上 `/etc/paths`，最后由 `.zshrc` 加自己的。
+/// **它继承的不是「我们这个进程的 PATH」。**
+///
+/// # ⚠️ 为什么不能用「当前进程 PATH」（2026-11-05 踩到的）
+///
+/// 如果 legion 是被另一个 app 拉起来的，那个 app 可能已经改写过了 PATH。
+/// 实测（ides 的环境）：它把自己的 5 个目录**前置**：
+///
+/// ```text
+/// .../ides.desktop/bin/mise-data/shims              ← 21 个 shim（node/npm/cargo…）
+/// .../ides.desktop/bin/mise-data/installs/node/latest/bin
+/// .../ides.desktop/bin/mise-data/installs/uv/...
+/// .../ides.desktop/bin/mise-data/installs/protoc/latest/bin
+/// .../ides.desktop/bin                              ← 含 mise 软链
+/// ```
+///
+/// 拿这个当起步 PATH ⇒ 探测结果里会带上它们 ⇒ 用户看到的 `node` 可能是
+/// **ides 那个版本的 node**，不是他自己的。**能跑但不对。**
+///
+/// ⇒ 用 **L1（`/etc/paths`）+ 静态兜底** 作起步 —— 那才是「新终端」的基线。
+///
+/// # 为什么不担心丢「用户从终端启动时手动加的 PATH」
+///
+/// `export PATH=/my/thing:$PATH && legion` 这种情况下那个 `/my/thing`：
+///
+/// 1. 本来就该由 `.zshrc` 管（那是「用户视角」的正规存放处）；
+/// 2. 就算 `.zshrc` 不管，[`resolve_path`] 最后还会 **merge 继承的 PATH**，
+///    不至于丢。
+///
+/// # 另一个作用：解决鸡生蛋
+///
+/// `.zshrc` 里 `eval "$(mise activate zsh)"` 这种「靠 PATH 找 mise」的写法，
+/// 在极简起步 PATH 下会找不到 `mise` ⇒ 激活失败 ⇒ 探测也拿不到 mise 的路径。
+/// 所以兜底目录（`/usr/local/bin` / `~/.local/bin` / `~/.cargo/bin`）必须在 ——
+/// 那些正是 mise / rustup / pipx 的常见落地。
+pub fn probe_bootstrap_path() -> String {
+    // L1 系统注册表（读文件，不依赖 shell）。
+    let base = system_path_entries().join(":");
+    // + 静态兜底（解决鸡生蛋）。
+    merge_paths(&base, &fallback_path_entries().join(":"))
+}
+
+/// 探测时**必须剔除**的、由**宿主 app 注入**的环境变量前缀。
+///
+/// # 为什么（2026-11-05 真实踩到的）
+///
+/// 探测的语义是「**用户自己开终端会看到什么**」。但探测子进程继承当前进程的
+/// 环境 —— 而如果 legion 是被别的 app 拉起来的（或用户环境里已有这些变量），
+/// 子进程看到的就不是用户的终端。
+///
+/// 实测（ides 的环境里跑）：
+///
+/// ```text
+/// 带 MISE_DATA_DIR（ides 重定向到自己 bin/mise-data）：
+///   .../ides.desktop/bin/mise-data/installs/node/latest/bin   ← 那里没有工具
+/// 不带（用户真实视角）：
+///   ~/.local/share/mise/installs/node/latest/bin              ← 真的有
+/// ```
+///
+/// ⇒ 探测拿到的 13 条里 `node` / `npm` / `uv` / `uvx` **全 ✗**，
+///   而用户自己开终端明明能用。
+///
+/// # 为什么剔除是安全的
+///
+/// 用户的 `.zshrc` 里如果**自己设了** `MISE_*`，`-l -i` 执行过程中会**重新生效**
+/// ⇒ 剔除继承来的那份不会丢掉用户的真实配置，只会丢掉**宿主注入的**那份。
+///
+/// ⚠️ 前缀匹配（`MISE_*`）而不是逐个列举：mise 的变量一直在增加
+/// （`MISE_DATA_DIR` / `MISE_CONFIG_DIR` / `MISE_CACHE_DIR` / `MISE_SHIMS_DIR` …），
+/// 漏一个就是同一类 bug 换个名字回来。
+const HOST_INJECTED_ENV_PREFIXES: &[&str] = &["MISE_", "IDES_"];
+
+/// 某变量是不是「宿主 app 注入的」。
+pub fn is_host_injected_env(key: &str) -> bool {
+    HOST_INJECTED_ENV_PREFIXES
+        .iter()
+        .any(|p| key.starts_with(p))
+}
+
+/// **L3**：解析用户**登录 + 交互** shell 的 `$PATH`。失败返回 `None`（调用方走 L1 保底）。
+///
+/// ## 为什么必须 `-l` 和 `-i` 两个都要
+///
+/// | 启动方式 | `cargo` | `node` | `uvx` |
+/// |---|---|---|---|
+/// | `sh -c` | ✗ | ✗ | ✗ |
+/// | `zsh -c` | ✗ | ✗ | ✗ |
+/// | `zsh -l -c` | ✓ | ✗ | ✗ |
+/// | `zsh -l -i -c` | ✓ | ✓ | ✓ |
+///
+/// `-l`（登录）才让 `/etc/zprofile` 跑 `path_helper` ⇒ 读到 `/etc/paths.d/*`；
+/// `-i`（交互）才读 `.zshrc` ⇒ 拿到 mise 挂的 node / uv。**少任何一个都只修一半。**
+///
+/// ## 同步 + 超时（为什么有线程）
+///
+/// `legion-core` **不引 tokio**（它的契约是纯同步的）。所以这里用
+/// 「子线程跑命令 + 主线程 `recv_timeout`」实现同步超时。
+///
+/// ⚠️ 超时后**必须把探测进程杀掉** —— 否则我们就是在修孤儿回收的 PR 里自己造孤儿。
+/// 实现方式是子线程先回传 pid，主线程超时后 `kill` 它。
+#[cfg(unix)]
+pub fn probe_user_shell_path() -> Option<String> {
+    use std::io::Read as _;
+    use std::sync::mpsc;
+    use std::sync::{Arc, Mutex};
+
+    // `$SHELL` 是登录时定下的用户默认 shell。取不到就按 macOS 默认值猜。
+    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_string());
+    // ⚠️ 转义小心：这里要的是 shell 收到 `printf '<start>%s<end>' "$PATH"`，
+    //    即**一个双引号**。写成 `\\\"` 会让 zsh 把 `\"` 当字面引号 ⇒
+    //    PATH 值会被包上引号（实测过：最终变成 `":/opt/homebrew/bin"` 这种脏段）。
+    let script = format!("printf '{SHELL_PROBE_START}%s{SHELL_PROBE_END}' \"$PATH\"");
+
+    // 子线程把 pid 和输出分别回传；主线程先等 pid，再等输出。
+    let (pid_tx, pid_rx) = mpsc::channel::<Option<u32>>();
+    let (out_tx, out_rx) = mpsc::channel::<Option<Vec<u8>>>();
+    // 超时后用来杀掉还活着的探测进程。
+    let killer: Arc<Mutex<Option<u32>>> = Arc::new(Mutex::new(None));
+    let killer_in_thread = Arc::clone(&killer);
+
+    std::thread::spawn(move || {
+        let mut cmd = std::process::Command::new(&shell);
+        cmd.arg("-l")
+            .arg("-i")
+            .arg("-c")
+            .arg(&script)
+            // ⭐ 给探测用的 shell 一个**兜底起步 PATH**（解决鸡生蛋）。
+            //    否则 `.zshrc` 里 `eval "$(mise activate zsh)"` 这种
+            //    「靠 PATH 找 mise」的写法在残 PATH 下会失败。
+            //    详见 [`probe_bootstrap_path`]。
+            .env("PATH", probe_bootstrap_path())
+            // stdin 必须是 null：交互 shell 可能等输入，接管道会卡住。
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            // 交互 shell 会往 stderr 打「no job control」这类噪音，直接丢。
+            .stderr(std::process::Stdio::null());
+
+        // ⚠️ 剔除**宿主 app 注入的**变量（`MISE_*` / `IDES_*`）。
+        //    不剔的话，探测看到的是「宿主 app 的终端」而不是「用户的终端」。
+        //    详见 [`HOST_INJECTED_ENV_PREFIXES`]。
+        //
+        //    用前缀**遍历**而不是逐个列举 —— mise / ides 的变量一直在增加，
+        //    漏一个就是同一类 bug 换个名字回来。
+        for (k, _) in std::env::vars() {
+            if is_host_injected_env(&k) {
+                cmd.env_remove(&k);
+            }
+        }
+
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(_) => {
+                let _ = pid_tx.send(None);
+                let _ = out_tx.send(None);
+                return;
+            }
+        };
+
+        if let Ok(mut slot) = killer_in_thread.lock() {
+            *slot = Some(child.id());
+        }
+        let _ = pid_tx.send(Some(child.id()));
+
+        // ⚠️ 不能用 `wait_with_output()` —— 它会消费 child，而我们要先拿到 pid。
+        //    这里手动读 stdout + wait。
+        let mut buf = Vec::new();
+        if let Some(mut stdout) = child.stdout.take() {
+            let _ = stdout.read_to_end(&mut buf);
+        }
+        let _ = child.wait();
+        if let Ok(mut slot) = killer_in_thread.lock() {
+            *slot = None; // 已经自己结束了，别让主线程再杀
+        }
+        let _ = out_tx.send(Some(buf));
+    });
+
+    // 先等 pid（最多等超时，起不来就别等了）。
+    let _ = pid_rx.recv_timeout(SHELL_PROBE_TIMEOUT);
+    let output = match out_rx.recv_timeout(SHELL_PROBE_TIMEOUT) {
+        Ok(v) => v,
+        Err(_) => {
+            // 超时：把还活着的探测进程杀掉，别留孤儿。
+            if let Ok(mut slot) = killer.lock() {
+                if let Some(pid) = slot.take() {
+                    unsafe {
+                        libc::kill(pid as i32, libc::SIGKILL);
+                    }
+                }
+            }
+            None
+        }
+    }?;
+
+    let text = String::from_utf8_lossy(&output);
+    extract_between(&text, SHELL_PROBE_START, SHELL_PROBE_END)
+}
+
+/// 非 unix 平台没有这套问题（也拿不到 `sh -c` 的同样语义），返回 `None`。
+#[cfg(not(unix))]
+pub fn probe_user_shell_path() -> Option<String> {
+    None
+}
+
+/// `ensure_path()` 的结果 —— 留下「每一层各贡献了什么」，方便排查。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PathResolution {
+    /// 最终写进进程环境的 PATH。
+    pub value: String,
+    /// L3 探测到的（`None` = 没探到或探超时了）。
+    pub probed: Option<String>,
+    /// L1 从 `/etc/paths*` 读到的目录。
+    pub system: Vec<String>,
+    /// 进 `set_var` 之前进程原本的 PATH。
+    pub inherited: String,
+}
+
+impl PathResolution {
+    /// 最终 PATH 里有没有这个目录。
+    pub fn contains(&self, dir: &str) -> bool {
+        self.value.split(':').any(|s| s == dir)
+    }
+
+    /// 探测是否成功（`false` ⇒ 只有 L1 + 静态兜底，是降级状态）。
+    pub fn probe_succeeded(&self) -> bool {
+        self.probed.is_some()
+    }
+}
+
+/// **纯计算**：把四层合成最终 PATH。不碰进程环境，可单测。
+///
+/// 顺序：**L3 探测结果**（用户意图最权威）→ **L1 系统注册表** → **继承的** → **静态兜底**。
+/// 全段去重、丢空段。
+pub fn resolve_path() -> PathResolution {
+    let inherited = std::env::var("PATH").unwrap_or_default();
+    let probed = probe_user_shell_path();
+    let system = system_path_entries();
+
+    // 一段一段叠：前面的优先。
+    let mut merged = String::new();
+    if let Some(p) = &probed {
+        merged = merge_paths(&merged, p);
+    }
+    merged = merge_paths(&merged, &system.join(":"));
+    merged = merge_paths(&merged, &inherited);
+    merged = merge_paths(&merged, &fallback_path_entries().join(":"));
+
+    PathResolution {
+        value: merged,
+        probed,
+        system,
+        inherited,
+    }
+}
+
+static RESOLVED: OnceLock<PathResolution> = OnceLock::new();
+
+/// ⭐ **修地基**：探测一次、`set_var` 一次，之后所有子进程自动继承。
+///
+/// 幂等 —— 多次调用只跑一次探测。
+///
+/// ## 调用时机（很重要）
+///
+/// 必须在**任何 spawn 之前**，且最好是**单线程**阶段：
+/// `main()` 里 `tauri::Builder::default()` 之前那段初始化就正好。
+///
+/// ## 为什么要 `set_var` 而不是让每个 spawn 点各配一次
+///
+/// 实测：`Command::new` 默认继承父进程全部 env。修好主进程 ⇒
+/// bash 工具、MCP transport、浏览器、以后所有 spawn 全部自动受益。
+/// **修消费者是每处，修地基是一处。**
+pub fn ensure_path() -> &'static PathResolution {
+    RESOLVED.get_or_init(|| {
+        let started = std::time::Instant::now();
+        let resolved = resolve_path();
+        // SAFETY(逻辑上的，不是内存上的)：edition 2021 里 `set_var` 不是 unsafe。
+        // 这里的危险性在于「别的线程正在读环境变量」。调用时机被约束在
+        // 单线程初始化阶段（见上方文档），所以是安全的。
+        std::env::set_var("PATH", &resolved.value);
+
+        // ⭐ 日志放在这里（跟着逻辑走），不放在壳里 ——
+        //    AGENTS.md §5.5：日志是「用户报 bug 时帮我定位」的手段。
+        //    用户报「命令找不到」时，第一个要回答的就是「你那一次 PATH 到底是什么」。
+        tracing::info!(
+            target: "legion::spawn",
+            probe_ok = resolved.probe_succeeded(),
+            l1_entries = resolved.system.len(),
+            path_entries = resolved.value.split(':').filter(|s| !s.is_empty()).count(),
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            path = %resolved.value,
+            "PATH 已解析（L3 探测 + L1 系统目录 + 继承 + 静态兜底）"
+        );
+
+        // ⚠️ 这条**只在降级时**才写。正常时不写 —— 日志里每多一行噪音，
+        //    出事时就多一秒找不到那行真话（§5.5 的「不能就别打」）。
+        if !resolved.probe_succeeded() {
+            tracing::warn!(
+                target: "legion::spawn",
+                "拿不到用户 shell 的 PATH（SHELL 异常 / 超时）—— 已降级到 /etc/paths + 静态兜底。\
+                 mise 装的 uv / node / npm 可能找不到；MCP server 可能起不来。"
+            );
+        }
+
+        resolved
+    })
+}
+
+/// 已经算过的 PATH（没调过 `ensure_path` 就返回 `None`）。
+pub fn current_path_resolution() -> Option<&'static PathResolution> {
+    RESOLVED.get()
+}
+
+// ============================================================================
+// 孤儿回收
+// ============================================================================
+
+/// 一个子进程的**进程组 id**（unix）。
+///
+/// ## 为什么需要
+///
+/// `Child::kill()` 只杀**直接子进程**。而很多进程是 wrapper 起的：
+///
+/// ```text
+/// legion ──spawn──> uvx / npx / sh -c（直接子进程）  ← Child::kill() 杀的是它
+///                     └──spawn──> node / python / sleep（真正的活）  ← 变孤儿！
+/// ```
+///
+/// 实测（2026-11-03，最小验证）：
+///
+/// ```text
+/// 41470  bash -c 'sleep 300'      ← wrapper
+/// ---- kill wrapper ----
+/// 41471  41473  41474             ← 孙进程还活着（PPID=1）
+/// ```
+///
+/// ## 怎么修
+///
+/// spawn 时 `process_group(0)` ⇒ 子进程成为**新进程组的组长**（pgid = 它的 pid）
+/// ⇒ 回收时 `kill(-pgid)` 一条命令收掉**整棵树**。
+///
+/// ## 判据
+///
+/// > **只要 spawn 的是 `uvx` / `npx` / `sh -c` 这类 wrapper，
+/// > `child.kill()` 就一定不够。**
+/// >
+/// > 判据：**看进程树有没有比 `Child` 更深的一层。**
+///
+/// ## Windows
+///
+/// 没有进程组这个概念（要 Job Object）⇒ 这里记 `None`，回收时退回只杀直接子进程。
+/// **Windows 上的孙进程孤儿问题仍在**，别以为修好了。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProcessGroup(Option<i32>);
+
+impl ProcessGroup {
+    /// 从子进程 pid 建 —— **前提是 spawn 时设了 `process_group(0)`**。
+    ///
+    /// ⚠️ 没设 `process_group(0)` 就调用，pgid 会等于**父进程**的组 ⇒
+    /// 回收时 `kill(-pgid)` 会杀掉 legion 自己！
+    pub fn from_child_id(id: u32) -> Self {
+        #[cfg(unix)]
+        {
+            Self(Some(id as i32))
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = id;
+            Self(None)
+        }
+    }
+
+    /// 这个平台有没有进程组概念。
+    pub fn is_supported(&self) -> bool {
+        self.0.is_some()
+    }
+
+    /// 回收**整棵树**（unix 用 `SIGKILL`）。
+    ///
+    /// ## 为什么是 SIGKILL 不是 SIGTERM
+    ///
+    /// （`fs_tools.rs` 踩过这个：超时后要的是**确定收掉**，不是「请求它退出」。）
+    ///
+    /// `SIGTERM` 可以被忽略（很多 Python / Node 的 server 会注册 handler，
+    /// 甚至 `trap '' TERM`）。而这里是**兜底回收**，调用方已经决定不要它了 ——
+    /// 给 `SIGKILL` 才是确定的。
+    ///
+    /// ⚠️ 想「先礼后兵」（先 TERM、给宽限、再 KILL）的调用方，
+    /// 应该在**自己那一层**做，别指望这个函数。
+    ///
+    /// ⚠️ 重复调用无害（进程没了就是 `ESRCH`）。
+    pub fn kill(&self) {
+        #[cfg(unix)]
+        if let Some(pgid) = self.0 {
+            // SAFETY: pgid 是我们自己的子进程组（spawn 时 process_group(0) 设的）。
+            // kill 一个整数没有内存安全含义；杀错了也就是返回 ESRCH。
+            unsafe {
+                libc::kill(-pgid, libc::SIGKILL);
+            }
+        }
+    }
+
+    /// 原始的 pgid（unix），给需要自己发信号的调用方。
+    pub fn raw(&self) -> Option<i32> {
+        self.0
+    }
+
+    /// 先礼：给**整组**发 `SIGTERM`（请它自己收尾）。
+    ///
+    /// 为什么要有这一步：很多 server 需要清理临时文件 / 关连接 /
+    /// 给子进程收尾。直接 `SIGKILL` 会把它切成半截。
+    ///
+    /// ⚠️ **不能只靠这一步** —— `SIGTERM` 是可以被忽略的
+    /// （`trap '' TERM`，很多 Python / Node server 会注册 handler）。
+    /// 所以调用方必须在宽限之后补 [`Self::kill`]。
+    pub fn terminate(&self) {
+        #[cfg(unix)]
+        if let Some(pgid) = self.0 {
+            unsafe {
+                libc::kill(-pgid, libc::SIGTERM);
+            }
+        }
+    }
+}
+
+/// [`reap`] 的结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReapOutcome {
+    /// 已经退出了，不用动它。
+    AlreadyExited,
+    /// `SIGTERM` 就够了 —— 它自己退的（干净）。
+    Exited,
+    /// `SIGTERM` 被忽略/没起作用，靠 `SIGKILL` 收的。
+    Killed,
+    /// 预算用完它还在 —— **没收到**（Windows 上的孙进程 / 极端卡死）。
+    StillRunning,
+}
+
+/// `SIGKILL` 之后再给它多久把进程变成可回收的。
+///
+/// 这个不需要长 —— `SIGKILL` 不能被忽略，内核对它没有商量余地。
+const KILL_GRACE: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// 轮询间隔 —— 跟内核调度粒度一个量级，再小就是空转。
+const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(10);
+
+/// 在 `budget` 之内等 `child` 退出（**不阻塞到底**）。
+fn wait_until(child: &mut std::process::Child, budget: std::time::Duration) -> bool {
+    let deadline = std::time::Instant::now() + budget;
+    loop {
+        // `try_wait` 会**回收**已退出的子进程（避免僵尸）。
+        match child.try_wait() {
+            Ok(Some(_)) => return true,
+            Ok(None) => {}
+            // 已经是「被丢弃」状态之类 —— 当它退了，别再等。
+            Err(_) => return true,
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(POLL_INTERVAL);
+    }
+}
+
+/// ⭐ **分级回收**一个子进程（连同它的进程组）。**有界**，不会无限等。
+///
+/// # 三步
+///
+/// 1. `SIGTERM` 给整组 —— 请它自己收尾（清理临时文件 / 关连接）
+/// 2. 等 `term_grace` —— 还没退就 `SIGKILL` 整组
+/// 3. 再等 [`KILL_GRACE`]，然后**放弃**（返回 [`ReapOutcome::StillRunning`]）
+///
+/// # 为什么必须「有界」
+///
+/// 这是 `fs_tools.rs` 真踩过的坑（skill §10③）：超时后裸 `child.wait()`
+/// 会阻塞到命令自己结束 —— `killpg` 万一没生效，`sleep 30` 就等 30 秒
+/// ⇒ **「超时」变成「等更久」，比不超时还糟。**
+///
+/// 本函数总耗时上限 = `term_grace + KILL_GRACE`，跟子进程无关。
+///
+/// # 参数 `term_grace`
+///
+/// `bash` 工具用 **2 秒**（那里用户已经等过 `timeout_secs` 了，多给 2 秒
+/// 换「干净退出」划算）；`Drop` 里用 **短预算**（那里没人在等超时，不能
+/// 让一次 `remove` 卡 2 秒）。**分寸是调用方的，机制是这里的。**
+///
+/// # 为什么 `child.kill()` 不够
+///
+/// `Child::kill()` 只杀**直接子进程**。而很多进程是 wrapper 起的：
+/// `legion → uvx → python`。杀 `uvx` 之后 `python` 变孤儿继续跑
+/// —— 现象就是「卸载了但进程还在」。详见 [`ProcessGroup`]。
+pub fn reap(
+    child: &mut std::process::Child,
+    group: ProcessGroup,
+    term_grace: std::time::Duration,
+) -> ReapOutcome {
+    // 已经死了？那就没事了。
+    match child.try_wait() {
+        Ok(Some(_)) => return ReapOutcome::AlreadyExited,
+        Err(_) => return ReapOutcome::AlreadyExited,
+        Ok(None) => {}
+    }
+
+    // ① 先礼：SIGTERM 给**整组**（不是只给 child —— 那是同一个 bug）。
+    if group.is_supported() {
+        group.terminate();
+    }
+
+    // ② 给它 `term_grace` 自己走。
+    if wait_until(child, term_grace) {
+        return ReapOutcome::Exited;
+    }
+
+    // ③ 还活着 ⇒ SIGKILL 整组，再短等。
+    group.kill();
+    if group.is_supported() {
+        // 组都杀了；`child` 当然也在组里。这里不再 `child.kill()`：
+        // 组信号已经覆盖它，多发一次只是噪音。
+    } else {
+        // Windows：没有进程组 ⇒ 只能杀直接子进程。
+        // ⚠️ **孙进程会留下来**，见 [`ProcessGroup`] 的文档。
+        let _ = child.kill();
+    }
+
+    if wait_until(child, KILL_GRACE) {
+        ReapOutcome::Killed
+    } else {
+        ReapOutcome::StillRunning
+    }
+}
+
+/// 给 `std::process::Command` 设「新进程组」（unix）。
+///
+/// ⚠️ **必须是 unix 才有意义**。非 unix 是空操作 ——
+/// 那里要靠 Job Object，目前没做（见 [`ProcessGroup`] 文档）。
+///
+/// ## 什么该设
+///
+/// **任何可能 spawn 出孙进程的 wrapper**：`sh -c` / `uvx` / `npx` / 浏览器。
+/// 纯工具类（`ps` / `hostname` / `kill`）不需要 —— 它们不派生后代。
+pub fn configure_process_group(cmd: &mut std::process::Command) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        cmd.process_group(0);
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = cmd;
+    }
+}
+
+// ⚠️ **没有** `tokio::process::Command` 版本 —— 不是漏了。
+//
+// `legion-core` 故意不引 tokio（契约是纯同步的，桥只存在于适配层）。
+// `tokio::process::Command::process_group(0)` 是**一行**调用，不需要包一层；
+// 用 tokio 的调用方（`legion-ides`）直接写那一行，并在注释里指回本模块的
+// [`ProcessGroup`] 拿语义。**规则只有一处（这里），表达式各写各的。**
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // ---------- extract_between ----------
+
+    #[test]
+    fn extract_ignores_shell_greeting() {
+        let raw = format!(
+            "Last login: Wed Nov  5 09:00:00 on ttys001\n\
+             {SHELL_PROBE_START}/a:/b{SHELL_PROBE_END}\n\
+             some plugin noise"
+        );
+        assert_eq!(
+            extract_between(&raw, SHELL_PROBE_START, SHELL_PROBE_END).as_deref(),
+            Some("/a:/b")
+        );
+    }
+
+    #[test]
+    fn extract_missing_or_half_marker_is_none() {
+        assert_eq!(
+            extract_between("no markers", SHELL_PROBE_START, SHELL_PROBE_END),
+            None
+        );
+        assert_eq!(
+            extract_between(
+                &format!("{SHELL_PROBE_START}only start"),
+                SHELL_PROBE_START,
+                SHELL_PROBE_END
+            ),
+            None
+        );
+        assert_eq!(
+            extract_between(
+                &format!("only end{SHELL_PROBE_END}"),
+                SHELL_PROBE_START,
+                SHELL_PROBE_END
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn extract_empty_content_is_none_not_empty_string() {
+        // 「空 PATH」和「没抓到」是两件事 —— 前者会让命令全找不到。
+        let raw = format!("{SHELL_PROBE_START}{SHELL_PROBE_END}");
+        assert_eq!(
+            extract_between(&raw, SHELL_PROBE_START, SHELL_PROBE_END),
+            None
+        );
+    }
+
+    #[test]
+    fn extract_takes_first_complete_pair() {
+        let raw = format!(
+            "{SHELL_PROBE_START}/first{SHELL_PROBE_END}{SHELL_PROBE_START}/second{SHELL_PROBE_END}"
+        );
+        assert_eq!(
+            extract_between(&raw, SHELL_PROBE_START, SHELL_PROBE_END).as_deref(),
+            Some("/first")
+        );
+    }
+
+    // ---------- merge_paths ----------
+
+    #[test]
+    fn merge_dedups_and_keeps_order() {
+        assert_eq!(merge_paths("/a:/b", "/b:/c"), "/a:/b:/c");
+    }
+
+    #[test]
+    fn merge_drops_empty_segments() {
+        // 空段会让 PATH 里出现「当前目录」的语义，必须丢。
+        assert_eq!(merge_paths("::/a::", "/b::"), "/a:/b");
+    }
+
+    #[test]
+    fn merge_empty_primary_is_just_extra() {
+        assert_eq!(merge_paths("", "/a:/b"), "/a:/b");
+    }
+
+    #[test]
+    fn merge_both_empty_is_empty() {
+        assert_eq!(merge_paths("", ""), "");
+    }
+
+    // ---------- fallback ----------
+
+    #[test]
+    fn fallback_always_has_the_common_dirs() {
+        let entries = fallback_path_entries();
+        let joined = entries.join(":");
+        // `~/.cargo/bin` 是 rustup 的落点，缺了就是「cargo 找不到」——
+        // 这正是本模块存在的起因，不能漏。
+        assert!(
+            joined.contains("/usr/local/bin"),
+            "缺 /usr/local/bin: {joined}"
+        );
+        assert!(
+            joined.contains("/opt/homebrew/bin"),
+            "缺 /opt/homebrew/bin: {joined}"
+        );
+        if !std::env::var("HOME").unwrap_or_default().is_empty() {
+            assert!(joined.contains(".cargo/bin"), "缺 ~/.cargo/bin: {joined}");
+            assert!(joined.contains(".local/bin"), "缺 ~/.local/bin: {joined}");
+        }
+    }
+
+    // ---------- probe_bootstrap_path（鸡生蛋加固）----------
+
+    /// 探测用的起步 PATH 必须含静态兜底目录。
+    ///
+    /// 判据：`.zshrc` 里 `eval "$(mise activate zsh)"` 这种「靠 PATH 找工具」的
+    /// 写法，在残 PATH 下会找不到 `mise` ⇒ 激活失败 ⇒ 探测也拿不到 mise 的路径。
+    ///
+    /// ⚠️ **这台机器上复现不了**：mise 装在 `/usr/local/bin`，而 `zsh -l` 会通过
+    /// `path_helper` 读 `/etc/paths`（L1 已含它）。所以这条只是防**别的机器**
+    /// （mise 装在 `~/.local/bin` 之类不在 L1 的位置）。
+    #[test]
+    fn probe_bootstrap_path_includes_fallback_dirs() {
+        let boot = probe_bootstrap_path();
+        assert!(
+            boot.contains("/usr/local/bin"),
+            "探测起步 PATH 缺 /usr/local/bin：\n{boot}"
+        );
+        if !std::env::var("HOME").unwrap_or_default().is_empty() {
+            assert!(
+                boot.contains(".cargo/bin"),
+                "探测起步 PATH 缺 ~/.cargo/bin：\n{boot}"
+            );
+            assert!(
+                boot.contains(".local/bin"),
+                "探测起步 PATH 缺 ~/.local/bin：\n{boot}"
+            );
+        }
+    }
+
+    /// ⭐ **探测起步 PATH 不能继承「当前进程 PATH」**（2026-11-05 踩到的）。
+    ///
+    /// # 现场
+    ///
+    /// ides 把自己 5 个目录**前置**到 PATH（`bin/mise-data/shims` 等），因为它
+    /// 设计时就想着便携模式（U 盘带着走）。所以在 ides 里跑 legion，
+    /// 当前进程 PATH ≠ 用户的 macOS PATH。
+    ///
+    /// 如果起步 PATH 用「当前进程 PATH」，探测结果就会带上那些目录 ⇒
+    /// 用户拿到的可能是 **ides 那个版本的 node**，不是他自己的。**能跑但不对。**
+    ///
+    /// # 判据
+    ///
+    /// 新终端继承的是 **launchd 的极简 PATH**，不是「我们这个进程的 PATH」。
+    /// ⇒ 起步只用 L1（`/etc/paths`）+ 静态兜底。
+    #[test]
+    fn probe_bootstrap_does_not_inherit_current_path() {
+        let saved = std::env::var("PATH").unwrap_or_default();
+        // 一个绝不可能出现在 /etc/paths 或静态兜底里的目录。
+        const HOST_INJECTED: &str = "/tmp/legion-test-host-injected-bin-does-not-exist";
+        std::env::set_var("PATH", format!("{HOST_INJECTED}:/usr/bin:/bin"));
+
+        let boot = probe_bootstrap_path();
+
+        std::env::set_var("PATH", &saved);
+
+        assert!(
+            !boot.contains(HOST_INJECTED),
+            "探测起步 PATH 继承了当前进程的 PATH —— 宿主的注入会漏进「用户视角」：\n{boot}"
+        );
+        // 反过来：L1 和兜底必须在了（不然探测连 mise / cargo 都找不到）。
+        assert!(
+            boot.contains("/usr/local/bin"),
+            "起步 PATH 缺静态兜底 /usr/local/bin：\n{boot}"
+        );
+        #[cfg(target_os = "macos")]
+        assert!(
+            boot.contains("/usr/bin"),
+            "起步 PATH 缺 L1 的 /usr/bin：\n{boot}"
+        );
+    }
+
+    // ---------- system_path_entries (L1) ----------
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn system_path_reads_etc_paths() {
+        let entries = system_path_entries();
+        // macOS 一定有这个文件；空说明读失败了。
+        assert!(!entries.is_empty(), "/etc/paths 读出来是空的");
+        assert!(
+            entries.iter().any(|e| e == "/usr/bin"),
+            "/etc/paths 里应该有 /usr/bin: {entries:?}"
+        );
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn system_path_is_empty_off_macos() {
+        assert!(system_path_entries().is_empty());
+    }
+
+    // ---------- ProcessGroup ----------
+
+    #[cfg(unix)]
+    #[test]
+    fn process_group_supported_on_unix() {
+        let pg = ProcessGroup::from_child_id(12345);
+        assert!(pg.is_supported());
+        assert_eq!(pg.raw(), Some(12345));
+    }
+
+    #[cfg(not(unix))]
+    #[test]
+    fn process_group_unsupported_on_windows() {
+        let pg = ProcessGroup::from_child_id(12345);
+        assert!(!pg.is_supported());
+        assert_eq!(pg.raw(), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn kill_already_dead_group_is_harmless() {
+        // 一个几乎不可能存在的 pgid —— kill 应该静默返回 ESRCH，不 panic。
+        let pg = ProcessGroup(Some(999_999));
+        pg.kill();
+        pg.kill(); // 幂等
+    }
+
+    // ---------- resolve_path（不设 env，只验形状）----------
+
+    #[test]
+    fn resolve_path_keeps_inherited_and_adds_fallback() {
+        let r = resolve_path();
+        // 继承来的必须留着：可能是用户从终端 `export PATH=... && legion` 加的。
+        let inherited_nonempty = !r.inherited.is_empty();
+        if inherited_nonempty {
+            for seg in r.inherited.split(':').filter(|s| !s.is_empty()) {
+                assert!(r.contains(seg), "最终 PATH 丢了继承的 {seg}：\n{}", r.value);
+            }
+        }
+        // 静态兜底必须在。
+        assert!(r.contains("/usr/local/bin"), "最终 PATH 缺 /usr/local/bin");
+
+        // ⭐ 核心判据：即使探测失败，L1 那一层也必须在了。
+        // —— 这是「L1 保底」的可执行版本。
+        for seg in &r.system {
+            assert!(r.contains(seg), "最终 PATH 丢了 /etc/paths 里的 {seg}");
+        }
+    }
+
+    #[test]
+    fn resolve_path_has_no_duplicates() {
+        let r = resolve_path();
+        let mut seen = std::collections::HashSet::new();
+        for seg in r.value.split(':').filter(|s| !s.is_empty()) {
+            assert!(seen.insert(seg), "PATH 里重复了 {seg}：\n{}", r.value);
+        }
+    }
+
+    #[test]
+    fn resolve_path_has_no_empty_segments() {
+        let r = resolve_path();
+        assert!(
+            !r.value.contains("::") && !r.value.starts_with(':') && !r.value.ends_with(':'),
+            "PATH 里有空段（会被解释成当前目录）：\n{}",
+            r.value
+        );
+    }
+
+    /// ⭐ 每一段都得是一个**干净的绝对路径**。
+    ///
+    /// 这条是补出来的 —— 2026-11-05 真踩过：探测脚本多转义了一层反斜杠，
+    /// zsh 把 `\"$PATH\"` 当字面引号 ⇒ 最终 PATH 末尾出现
+    /// `":/opt/homebrew/bin"` 这种脏段。
+    ///
+    /// **而当时那 15 条测试全绿** —— 因为它们只验了「不重复 / 不空段」，
+    /// 没验「段本身是不是合法」。⇒ 测试绿 ≠ 对。
+    ///
+    /// # ⚠️ 什么算「脏」，什么不算（2026-11-05 评审纠正）
+    ///
+    /// 第一版把「含空白」也当成脏，那是**错的**：
+    ///
+    /// ```text
+    /// /Users/mima0000/Library/Application Support/com.ides.desktop/bin
+    ///                                  ↑ 空格，但这是**合法路径**
+    /// ```
+    ///
+    /// ides 把自己装在 `Application Support` 里，那是 macOS 的标准位置。
+    /// PATH 里带空格完全合法（shell 只在 split 时看 `:`，不看空格）。
+    /// ⇒ 把空白判脏会让这条测试在**真实的 agent 环境里永久红**，
+    ///   而 CI（Linux、路径短且无空格）把它掩盖了。
+    ///
+    /// **真正要抓的是「引号」和「相对路径」** —— 那两个才是探测环节的故障信号。
+    /// 判据：**只断言「机制坏了会怎样」，不断言「环境长什么样」。**
+    #[test]
+    fn resolve_path_every_segment_is_a_clean_absolute_path() {
+        let r = resolve_path();
+        for seg in r.value.split(':').filter(|s| !s.is_empty()) {
+            assert!(
+                !seg.contains('"') && !seg.contains('\''),
+                "PATH 段里混进了引号（探测脚本转义错了？）：{seg:?}\n完整 PATH：\n{}",
+                r.value
+            );
+            assert!(
+                seg.starts_with('/'),
+                "PATH 段不是绝对路径（会被当成相对当前目录）：{seg:?}\n完整 PATH：\n{}",
+                r.value
+            );
+        }
+    }
+
+    /// 探测成功时，结果里必须有用户 shell 才有的东西（`~/.cargo/bin` 之类
+    /// 是 rustup 写进 PATH 的，但 **mise 目录只有 `.zshrc` 才挂**）。
+    ///
+    /// ⚠️ 这条**故意允许跳过**：`SHELL=/bin/false`、CI 容器、没装 mise 的机器
+    /// 都会让探测失败 —— 那时降级到 L1 是**正确行为**，不该红。
+    /// 但它能抓住「探测静默地什么都没拿到、而代码看起来在干活」。
+    #[test]
+    fn resolved_path_is_usable_when_probe_succeeds() {
+        let r = resolve_path();
+        if !r.probe_succeeded() {
+            eprintln!("[skip] shell 探测失败（降级到 L1），跳过可执行性检查");
+            return;
+        }
+        // 探测成功 ⇒ 至少应该有一条 L1 之外的路径（用户 shell 自己加的）。
+        let outside_l1 = r
+            .value
+            .split(':')
+            .filter(|s| !s.is_empty())
+            .any(|s| !r.system.iter().any(|l1| l1 == s));
+        assert!(
+            outside_l1,
+            "探测说成功了，但最终 PATH 里全是 /etc/paths 的内容（探测等于没干活）：\n{}",
+            r.value
+        );
+    }
+
+    // ========================================================================
+    // 孤儿回收（真起进程验，不是 mock）
+    // ========================================================================
+
+    /// 进程状态。
+    ///
+    /// ⚠️ 不能用 `kill(pid, 0)` 判活 —— **它对僵尸进程也返回成功**，
+    /// 而僵尸恰恰说明信号已经送到了（正是我们要验的）。见 skill §10。
+    #[cfg(unix)]
+    fn process_state(pid: u32) -> Option<String> {
+        let out = std::process::Command::new("ps")
+            .args(["-o", "state=", "-p", &pid.to_string()])
+            .output()
+            .ok()?;
+        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if s.is_empty() {
+            None
+        } else {
+            Some(s)
+        }
+    }
+
+    /// 「真的还活着吗」。
+    ///
+    /// | `ps` 结果 | 含义 | 算活？ |
+    /// |---|---|---|
+    /// | 查不到 | 没了 | ❌ |
+    /// | `Z…` | 僵尸（已死，等回收） | ❌ |
+    /// | `R` / `S` / `D` | 真的还活着 | ✅ |
+    #[cfg(unix)]
+    fn really_alive(pid: u32) -> bool {
+        match process_state(pid) {
+            None => false,
+            Some(st) => !st.starts_with('Z'),
+        }
+    }
+
+    /// 某个 pid 的直接子进程列表。
+    ///
+    /// 用 `-A -o pid=,ppid=` 而不是 `--ppid`：后者是 GNU ps 专属，
+    /// macOS 的 BSD ps 不认。
+    #[cfg(unix)]
+    fn children_of(pid: u32) -> Vec<u32> {
+        let out = match std::process::Command::new("ps")
+            .args(["-A", "-o", "pid=,ppid="])
+            .output()
+        {
+            Ok(o) => o,
+            Err(_) => return Vec::new(),
+        };
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|line| {
+                let mut it = line.split_whitespace();
+                let child: u32 = it.next()?.parse().ok()?;
+                let parent: u32 = it.next()?.parse().ok()?;
+                (parent == pid).then_some(child)
+            })
+            .collect()
+    }
+
+    /// 起一个「wrapper + 两个孙进程」—— 正是 `uvx → python` 那个形状。
+    ///
+    /// ⚠️ `trap '' TERM` 让 wrapper **忽略 SIGTERM**（模拟那些注册了
+    /// handler 的 Python / Node server）⇒ 保证走到 SIGKILL 那条路。
+    /// 孙进程（`sleep`）不忽略，会被组里的 SIGTERM 收掉。
+    #[cfg(unix)]
+    fn spawn_wrapper_with_grandchildren() -> std::process::Child {
+        let mut cmd = std::process::Command::new("sh");
+        cmd.arg("-c")
+            .arg("trap '' TERM; sleep 300 & sleep 300 & wait")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        configure_process_group(&mut cmd);
+        cmd.spawn().expect("起不了 sh")
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reap_nothing_to_do_on_already_exited_child() {
+        let mut cmd = std::process::Command::new("true");
+        configure_process_group(&mut cmd);
+        let mut child = cmd.spawn().unwrap();
+        // 等它自己退干净。
+        let _ = child.wait();
+        // 再 reap 一次：应该是 AlreadyExited，而且**不能 panic**。
+        let group = ProcessGroup::from_child_id(child.id());
+        assert_eq!(
+            reap(&mut child, group, std::time::Duration::from_millis(10)),
+            ReapOutcome::AlreadyExited
+        );
+    }
+
+    /// ⭐ 核心判据（#200 验收第 4 条）：**孙进程也必须没了**。
+    ///
+    /// 这一条是「以前 `Child::kill()` 只杀一层、孙进程变孤儿」的**负向对照**：
+    /// 把 `configure_process_group` 那行去掉、把 `reap` 换成 `child.kill()`，
+    /// 这个测试就该红。
+    #[cfg(unix)]
+    #[test]
+    fn reap_kills_grandchildren_too() {
+        let mut child = spawn_wrapper_with_grandchildren();
+        let wrapper_pid = child.id();
+        let group = ProcessGroup::from_child_id(wrapper_pid);
+        // 让 `trap '' TERM` 先生效（sh 要跑到那一行）。
+        std::thread::sleep(std::time::Duration::from_millis(60));
+
+        // 先确认「孙进程真的起来了」——否则后面「已经没了」是假绿。
+        let mut grandchildren = Vec::new();
+        for _ in 0..50 {
+            grandchildren = children_of(wrapper_pid);
+            if !grandchildren.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            !grandchildren.is_empty(),
+            "测试自身就不对：wrapper {wrapper_pid} 底下没看到孙进程"
+        );
+
+        let outcome = reap(&mut child, group, std::time::Duration::from_millis(100));
+        assert_eq!(outcome, ReapOutcome::Killed, "应该靠 SIGKILL 收场");
+
+        // ⭐ 孙进程必须跟着死。给一点点时间让内核完成状态变更。
+        let mut survivors = Vec::new();
+        for _ in 0..50 {
+            survivors = grandchildren
+                .iter()
+                .copied()
+                .filter(|p| really_alive(*p))
+                .collect();
+            if survivors.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            survivors.is_empty(),
+            "孙进程还活着（这就是「卸载了但进程还在」）：{survivors:?}\n\
+             wrapper={wrapper_pid} 当时的孙进程={grandchildren:?}"
+        );
+    }
+
+    /// 回收**必须是有界的**：不管子进程多顽固，耗时都在预算附近。
+    ///
+    /// 这是 skill §10③ 那个坑的可执行版本：「超时」不能变成「等更久」。
+    #[cfg(unix)]
+    #[test]
+    fn reap_is_bounded_even_if_child_ignores_signals() {
+        // `trap '' TERM` + 无限 sleep ⇒ SIGTERM 一定被忽略。
+        let mut cmd = std::process::Command::new("sh");
+        cmd.arg("-c")
+            .arg("trap '' TERM; sleep 300")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        configure_process_group(&mut cmd);
+        let mut child = cmd.spawn().unwrap();
+        let group = ProcessGroup::from_child_id(child.id());
+        // 让 trap 生效（sh 要先跑到 trap 那一步）。
+        std::thread::sleep(std::time::Duration::from_millis(60));
+
+        let started = std::time::Instant::now();
+        let outcome = reap(&mut child, group, std::time::Duration::from_millis(200));
+        let elapsed = started.elapsed();
+
+        assert_eq!(
+            outcome,
+            ReapOutcome::Killed,
+            "SIGTERM 被忽略，应该走 SIGKILL"
+        );
+        // 预算是 200ms(T) + 200ms(K)。给足余量应对 CI 慢机器，但必须远小于 sleep 300。
+        assert!(
+            elapsed < std::time::Duration::from_secs(4),
+            "回收用了 {elapsed:?}，远超预算 —— 「超时」变成「等更久」了"
+        );
+    }
+
+    /// `SIGTERM` 够用的场景要**返回 Exited**（走了干净退出，不是被 KILL 的）。
+    #[cfg(unix)]
+    #[test]
+    fn reap_gentle_terminate_is_enough_for_cooperative_child() {
+        // 普通 sleep 不忽略 SIGTERM，会老实退出。
+        let mut cmd = std::process::Command::new("sleep");
+        cmd.arg("300")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        configure_process_group(&mut cmd);
+        let mut child = cmd.spawn().unwrap();
+        let group = ProcessGroup::from_child_id(child.id());
+
+        let outcome = reap(&mut child, group, std::time::Duration::from_secs(2));
+        assert_eq!(
+            outcome,
+            ReapOutcome::Exited,
+            "合作型子进程应该被 SIGTERM 干净收掉，而不是等到 SIGKILL"
+        );
+    }
+}
