@@ -502,6 +502,26 @@ pub fn find_crashed_sessions(dir: &Path, lookback_days: u64) -> Vec<CrashedSessi
                 .and_then(|s| s.as_str())
                 .unwrap_or("")
                 .to_string();
+            // ⚠️ **跳过「崩溃报告」自己写的那一行**（issue #204）。
+            //
+            // # 为什么必须跳过
+            //
+            // 历史上这条警告是 `.with_session(crashed.session)` 写的 ——
+            // 于是「任何带 session 的行都推进 last_seen」把它算成了**崩溃会话的日志**，
+            // `last_seen` 从「最接近死的时刻」被抹成「上次启动的时刻」，
+            // **恰好把崩溃检测最想要的那个信息毁掉**。
+            //
+            // 实测（2026-11-05）：19 个未闭合 session 的 last_seen 全是同一时刻
+            // `04:47:13`，而那一刻写入的 19 条正是这些警告本身。
+            //
+            // # 为什么写入侧改了还要在这儿兜底
+            //
+            // 写入侧已改成带**当前** session（见 `logging_bridge`），新数据不再污染。
+            // 但**旧日志已经污染了**，只改写入侧治不了历史文件 ⇒ 读侧按 msg 跳过。
+            if msg == SESSION_CRASHED_NOTICE {
+                continue;
+            }
+
             // 任何带 session 的行都推进 last_seen（取 ts 最大的那条）
             let entry_ts = last_seen.entry(session.to_string()).or_default();
             if ts > *entry_ts {
@@ -534,6 +554,18 @@ pub fn find_crashed_sessions(dir: &Path, lookback_days: u64) -> Vec<CrashedSessi
 /// 哨兵消息 —— **消息文本就是协议**，别改字面量（旧日志还要能认）。
 pub const SESSION_START: &str = "session_start";
 pub const SESSION_END: &str = "session_end";
+
+/// 「上次会话异常退出」这条崩溃报告的 msg 字面量（issue #204）。
+///
+/// ⚠️ **读写两侧共用这一份**：
+/// - **写**：`logging_bridge::init` 报告崩溃时用它
+/// - **读**：`find_crashed_sessions` 靠它**跳过**这些行
+///
+/// 两边必须一致 —— 否则扫描会把报告行算成崩溃会话自己的日志，
+/// 把 `last_seen` 污染成「上次启动的时刻」（就是 #204 那个 bug）。
+///
+/// 和上面两个哨兵一样，**字面量不能改**（旧日志里已经是这个串）。
+pub const SESSION_CRASHED_NOTICE: &str = "上次会话异常退出（有 start 无 end）";
 
 // ───────────────────────── 时间（纯函数，可单测）─────────────────────────
 
@@ -922,6 +954,83 @@ mod tests {
         assert_eq!(crashed.len(), 1, "只有没写 end 的那个算崩");
         assert_eq!(crashed[0].session, "crashed-one");
         assert_eq!(crashed[0].last_seen, "2026-10-19T03:00:01.000Z");
+    }
+
+    /// ⭐ **回归测试（issue #204）**：崩溃报告不能污染它报告的那个会话。
+    ///
+    /// # 踩过的坑
+    ///
+    /// 旧代码写警告时用 `.with_session(crashed.session)`，而扫描时
+    /// 「任何带 session 的行都推进 last_seen」⇒ **报告行被当成了崩溃会话的日志**，
+    /// `last_seen` 从「最接近死的时刻」被抹成「上次启动的时刻」。
+    ///
+    /// 实测现场：19 个未闭合 session 的 last_seen 全是同一时刻（= 上次启动那一刻），
+    /// 而那一刻写入的 19 条正是这些警告本身。
+    ///
+    /// # 这份日志是**旧格式**（警告带 crashed.session）
+    ///
+    /// 故意的 —— 写入侧已经改成带当前 session，但**历史日志已经被污染了**，
+    /// 读侧必须能跳过它们。用新格式测，反而测不到这条兜底。
+    #[test]
+    fn crash_report_does_not_pollute_last_seen() {
+        let tmp = tempfile::tempdir().unwrap();
+        let today = today_from_iso(&now_iso8601());
+        let path = tmp.path().join(format!("legion-{today}.jsonl"));
+
+        let lines = [
+            format!(
+                r#"{{"ts":"2026-11-05T03:00:00.000Z","src":"rust","level":"info","msg":"{SESSION_START}","session":"crashed-one"}}"#
+            ),
+            String::from(
+                r#"{"ts":"2026-11-05T03:00:01.000Z","src":"rust","level":"info","msg":"doing work","session":"crashed-one"}"#,
+            ),
+            // ⬇️ 污染源：**旧格式**的崩溃报告，session 写的是被报告的那个
+            format!(
+                r#"{{"ts":"2026-11-05T04:47:13.000Z","src":"rust","level":"warn","msg":"{SESSION_CRASHED_NOTICE}","session":"crashed-one"}}"#
+            ),
+        ];
+        std::fs::write(&path, lines.join("\n")).unwrap();
+
+        let crashed = find_crashed_sessions(tmp.path(), 7);
+        assert_eq!(crashed.len(), 1);
+        assert_eq!(
+            crashed[0].last_seen, "2026-11-05T03:00:01.000Z",
+            "last_seen 必须是崩溃会话**自己**写的最后一条日志，\
+             不能被崩溃报告那行（04:47:13）覆盖 —— 否则崩溃检测最想要的信息就没了"
+        );
+    }
+
+    /// 新格式的崩溃报告（带**当前** session）也不该影响判定。
+    ///
+    /// 写入侧改成 `.with_session(当前session)` 之后，报告行的 session 是活着的那个 ——
+    /// 它既不该让 crash 会话复活，也不该把当前会话误判成崩溃。
+    #[test]
+    fn crash_report_with_current_session_is_harmless() {
+        let tmp = tempfile::tempdir().unwrap();
+        let today = today_from_iso(&now_iso8601());
+        let path = tmp.path().join(format!("legion-{today}.jsonl"));
+
+        let lines = [
+            format!(
+                r#"{{"ts":"2026-11-05T03:00:00.000Z","src":"rust","level":"info","msg":"{SESSION_START}","session":"crashed-one"}}"#
+            ),
+            // 新格式：报告写给**当前**会话（此时当前会话还没写 start，模拟“启动最早期”）
+            format!(
+                r#"{{"ts":"2026-11-05T04:47:13.000Z","src":"rust","level":"warn","msg":"{SESSION_CRASHED_NOTICE}","session":"current-one"}}"#
+            ),
+            format!(
+                r#"{{"ts":"2026-11-05T04:47:14.000Z","src":"rust","level":"info","msg":"{SESSION_START}","session":"current-one"}}"#
+            ),
+        ];
+        std::fs::write(&path, lines.join("\n")).unwrap();
+
+        let crashed = find_crashed_sessions(tmp.path(), 7);
+        // crashed-one 没写 end ⇒ 仍算崩；current-one 有 start 没 end 也算崩（这是正常语义）
+        let names: Vec<&str> = crashed.iter().map(|c| c.session.as_str()).collect();
+        assert!(names.contains(&"crashed-one"), "崩的那个仍要被报出来");
+        // 关键：报告行（04:47:13）不该顶替 crashed-one 的 last_seen
+        let c = crashed.iter().find(|c| c.session == "crashed-one").unwrap();
+        assert_eq!(c.last_seen, "2026-11-05T03:00:00.000Z");
     }
 
     #[test]

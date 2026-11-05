@@ -137,10 +137,20 @@ pub fn init(roots: &Roots, session: &str) -> Arc<LogWriter> {
             LogRecord::new(
                 LogSource::Rust,
                 LogLevel::Warn,
-                "上次会话异常退出（有 start 无 end）",
+                legion_core::logging::SESSION_CRASHED_NOTICE,
             )
-            .with_session(crashed.session)
-            .with_fields(serde_json::json!({ "lastSeen": crashed.last_seen })),
+            // ⚠️ **当前** session，不是 `crashed.session`（issue #204）。
+            //
+            // 这条日志是「我（当前会话）观察到上次崩溃了」，不是那个会话写的。
+            // 写成别人的 session ⇒ 下一轮扫描会把它算成那个会话的最后一条日志
+            // ⇒ `last_seen` 从「最接近死的时刻」被抹成「上次启动的时刻」。
+            //
+            // 被观察的对象放 fields，别抢 session 字段。
+            .with_session(session)
+            .with_fields(serde_json::json!({
+                "crashedSession": crashed.session,
+                "lastSeen": crashed.last_seen,
+            })),
         );
     }
 
