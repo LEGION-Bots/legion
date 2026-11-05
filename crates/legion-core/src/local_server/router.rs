@@ -60,10 +60,49 @@ pub fn handle(req: Request, ctx: &Arc<Ctx>) {
     }
 
     // ③ token —— 挡浏览器盲扫端口
+    //
+    // ## ⚠️ 静态资源豁免（2026-11-05 真机踩到）
+    //
+    // **不能让静态资源也校验 token。** 原因不是「偷懒」，是浏览器做**不到**：
+    //
+    // ```html
+    // <script type="module" crossorigin src="/assets/index-xxx.js"></script>
+    // ```
+    //
+    // 这是 `vite build` 产出的相对路径，它**不会继承父页面的 `?token=`**。
+    // 而我们的 HTML 是从 `/doc?file=…&token=…` 返回的 —— 于是：
+    //
+    // | 请求 | 带 token？ | 结果 |
+    // |---|---|---|
+    // | `GET /doc?file=…&token=…`（HTML） | ✅ 页面自己带的 | 200 |
+    // | `GET /assets/index-xxx.js`（HTML 里引的） | ❌ **不带** | **401** |
+    // | `GET /assets/index-xxx.css` | ❌ **不带** | **401**（且 MIME 成了 text/plain）|
+    //
+    // ⇒ 浏览器拿不到 JS/CSS，页面白屏。控制台报的是一堆
+    //    `401 Unauthorized` 和 `Refused to apply style ... MIME type ('text/plain')`。
+    //
+    // ### 为什么这个洞一直没被发现
+    //
+    // 之前 debug 包一直走 [`AssetSource::Vite`]（页面在 1420，资源归 vite 供），
+    // **从来没真正走到 Embedded 这条路**。2026-11-05 加了「vite 不可达就降级 Embedded」
+    // 之后才第一次走到 —— 于是暴露了这个一直藏着的问题。
+    //
+    // ### 为什么不担心安全
+    //
+    // 放行的**只有 `/assets/` 前缀**，那里面是**打包进 app 的前端代码**：
+    // 任何人拿到 `/Applications/legion.app` 本来就能读到它们。不是用户数据。
+    //
+    // ⚠️ **真正的敏感数据（`/api/*` 的文件内容 / 标注、`/doc` 的文件路径）
+    //    必须继续校验 token** —— 见下面的测试。
     let url = req.url().to_string();
     let (path, query) = split_url(&url);
     let q = parse_query(query);
-    if !auth::token_ok(&ctx.token, q.get("token").map(|s| s.as_str())) {
+
+    // ⚠️ **只能放行 `/assets/` 前缀**，不能用 catch-all 放行。
+    //    下面的 `match` 有个 catch-all 分支 `p => serve_asset(...)`，
+    //    若在这里放宽成「非 /api 就放行」，会把未知路径也一并放进来。
+    let is_static = path.starts_with("/assets/") || path == "/favicon.ico";
+    if !is_static && !auth::token_ok(&ctx.token, q.get("token").map(|s| s.as_str())) {
         return reply(req, 401, "text/plain", b"bad token".to_vec(), cors);
     }
 

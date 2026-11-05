@@ -241,3 +241,150 @@ fn missing_token_still_wins_over_preflight() {
     assert_eq!(r.code, 401, "安全闸顺序不能因为预检而松动");
     s.stop();
 }
+
+// ══════════════════════════════════════════════════════════════
+//  静态资源的 token 豁免（2026-11-05 真机踩到）
+// ══════════════════════════════════════════════════════════════
+//
+// 事故链（用户看到的是一张白屏 + 控制台一堆 401）：
+//
+// ```text
+// ① GET /doc?file=…&token=…  ⇒ 200，返回真 index.html
+// ② index.html 里是：
+//      <script src="/assets/index-xxx.js">
+//      <link  href="/assets/index-xxx.css">
+// ③ 浏览器加载这两个资源时**不带 token**（相对路径不继承父页面 query）
+// ④ 服务器的 token 校验把静态资源也拦了 ⇒ 401
+// ⑤ JS/CSS 全拿不到 ⇒ 白屏
+// ```
+//
+// ⚠️ 我第一版验证是**假绿**：我用 curl 手动拼了 `?token=`，而浏览器不会这么做。
+//    ⇒ 判据必须是「**跟浏览器的请求形状一样**」（不带 token 的裸路径）。
+
+/// 造一个 Embedded 模式的 server，资源的 getter 返回固定内容。
+///
+/// ⚠️ 这里**不能用 Vite 模式** —— 那样 `/assets/*` 根本不走我们的 token 闸
+/// （它是后面 match 的 catch-all 到 `serve_asset`），永远测不到这个 bug。
+fn embedded_server() -> Server {
+    let getter: legion_core::local_server::AssetGetter =
+        std::sync::Arc::new(|path: &str| match path {
+            "/index.html" => Some((
+                br#"<html><script src="/assets/index-x.js"></script>
+                     <link rel="stylesheet" href="/assets/index-x.css"></html>"#
+                    .to_vec(),
+                "text/html".to_string(),
+            )),
+            "/assets/index-x.js" => {
+                Some((b"console.log(1)".to_vec(), "text/javascript".to_string()))
+            }
+            "/assets/index-x.css" => Some((b"body{}".to_vec(), "text/css".to_string())),
+            _ => None,
+        });
+    Server::start(ServerOptions {
+        assets: AssetSource::Embedded(getter),
+    })
+    .expect("起 server 失败")
+}
+
+/// ⭐ 核心：浏览器加载 `<script src="/assets/…">` 时**不带 token**，必须放行。
+///
+/// 弄坏它：去掉 `is_static` 豁免 ⇒ 这条红，而页面就是白屏。
+#[test]
+fn asset_loads_without_token() {
+    let (_d, _f) = fixture();
+    let s = embedded_server();
+
+    // ⚠️ 跟浏览器一模一样的请求形状：裸路径，**没有 ?token=**
+    let js = get(s.port, "/assets/index-x.js", None);
+    assert_eq!(
+        js.code, 200,
+        "JS 必须能不带 token 加载（body: {}）",
+        js.body
+    );
+    assert_eq!(js.body, "console.log(1)");
+
+    let css = get(s.port, "/assets/index-x.css", None);
+    assert_eq!(
+        css.code, 200,
+        "CSS 必须能不带 token 加载（body: {}）",
+        css.body
+    );
+    assert_eq!(css.body, "body{}");
+}
+
+/// ⭐ 必须有正确的 MIME —— 否则浏览器拒绝应用样式。
+///
+/// 事故现场原文：
+/// `Refused to apply style ... because its MIME type ('text/plain') is not a
+///  supported stylesheet MIME type`
+///
+/// （那个 text/plain 是 401 错误页的 MIME，不是资源的。）
+#[test]
+fn asset_keeps_its_own_mime_type() {
+    let (_d, _f) = fixture();
+    let s = embedded_server();
+
+    let css = get(s.port, "/assets/index-x.css", None);
+    assert_eq!(css.code, 200);
+    assert!(
+        css.headers.contains("content-type: text/css"),
+        "CSS 的 MIME 必须是 text/css，否则浏览器拒绝应用：{}",
+        css.headers
+    );
+
+    let js = get(s.port, "/assets/index-x.js", None);
+    assert!(
+        js.headers.contains("content-type: text/javascript"),
+        "JS 的 MIME 不对：{}",
+        js.headers
+    );
+}
+
+/// 🔴 **最重要的反面判据**：放行静态资源**不能**顺带把敏感数据也放行。
+///
+/// 弄坏它：把豁免写成「非 /api 就放行」⇒ 这条里的 `/doc` 会变 200，
+/// 那是**任何人都能拿别人的文件路径**。
+#[test]
+fn sensitive_paths_still_require_token() {
+    let (_d, _f) = fixture();
+    let s = embedded_server();
+
+    for path in [
+        "/doc?file=/etc/passwd",     // 文件路径 + 内容
+        "/api/docBytes?file=/x.pdf", // 文件字节
+        "/api/docMeta?file=/x.pdf",  // 文件元信息
+        "/api/annotations?file=/x.pdf",
+    ] {
+        let r = get(s.port, path, None);
+        assert_eq!(
+            r.code, 401,
+            "「{path}」不带 token 必须 401 —— 静态资源豁免不许漏到这里"
+        );
+    }
+}
+
+/// 豁免只认 `/assets/` 前缀，别的未知路径仍然要 token。
+#[test]
+fn unknown_paths_are_not_exempted() {
+    let (_d, _f) = fixture();
+    let s = embedded_server();
+
+    // 一个既不是 /assets/ 也不是敏感 API 的路径 —— 它走 catch-all 到 serve_asset
+    let r = get(s.port, "/whatever.txt", None);
+    assert_eq!(r.code, 401, "未知路径不该被静态豁免带进来");
+}
+
+/// 带 token 请求静态资源照样能用（没有因为豁免而坏掉）。
+#[test]
+fn asset_with_token_still_works() {
+    let (_d, _f) = fixture();
+    let s = embedded_server();
+
+    let r = get(
+        s.port,
+        &format!("/assets/index-x.js?token={}", s.token),
+        None,
+    );
+    assert_eq!(r.code, 200);
+    assert_eq!(r.body, "console.log(1)");
+}
