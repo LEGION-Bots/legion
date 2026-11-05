@@ -1203,6 +1203,14 @@
     outline: none;
     line-height: 1.84;
     word-break: break-word;
+    /* ⭐ 这三条来自 prosemirror-view 的官方 style/prosemirror.css（issue 二〇六）。
+       ⚠️ 不直接 import 那份 CSS 的原因：它还带 `.ProseMirror-selectednode`
+          的 outline 和 `li.ProseMirror-selectednode:after` 的 border，
+          **都是写死的十六进制色值** ⇒ 违反「颜色走 token」铁律（check:tokens 会红）。
+       这里只抄**布局必需**的三条；颜色类规则下面用 var(--token) 自己写。 */
+    white-space: pre-wrap;
+    white-space: break-spaces;
+    font-variant-ligatures: none;
     font-size: var(--fs-body);
     color: var(--text-1);
     /* ⚠️ 不能用 `height: 100%` —— 父级是 Milkdown 插的 `.milkdown`（auto），
