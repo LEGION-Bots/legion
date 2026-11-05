@@ -138,7 +138,7 @@ fn serve_view(req: Request, ctx: &Arc<Ctx>, q: &Q, cors: Option<String>) {
     match &ctx.assets {
         // dev：页面在 vite 上 —— 直接给 index.html 的**同一份**内容不现实
         // （vite 的 index.html 要经过它的 transform）。所以给一个极小的跳板页，
-        // 它把 token 带到 vite 的 /view 上。
+        // 它把 token 带到 vite 的 /doc 上（vite 的 dev server 也认这个路径）。
         //
         // ⚠️ 为什么要跳板而不是 302？
         //    302 也能做，但跳板页能顺手把 token 存进 sessionStorage，

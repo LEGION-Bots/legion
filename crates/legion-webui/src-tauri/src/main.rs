@@ -1020,11 +1020,46 @@ fn main() {
     //
     // ⚠️ `getter` 是**闭包**：core 不许依赖 tauri（铁律），
     //    所以这里把 `asset_resolver().get()` 包成「路径 → 字节」的形状传进去。
+    //
+    // ## ⚠️ 光看 `debug_assertions` 不够（2026-11-05 真踩到）
+    //
+    // 原来写的是 `if cfg!(debug_assertions) { Vite { .. } }`，那**假设了**
+    // 「debug 构建 == 开发环境」。这两件事是独立的：
+    //
+    // ```text
+    // debug_assertions  只是关了编译优化
+    // 开发环境          有 vite dev server 在 1420 跑
+    // ```
+    //
+    // 出现「debug 构建 + 生产环境」时（把 debug 包 cp 进 /Applications 就是这样），
+    // 本地 server 会给一个**跳板页**，把浏览器重定向到 `http://localhost:1420` ——
+    // 而那里没人接。用户看到「打不开的页面」，而 `legion_show` 照样返回
+    // `{"showing": true}`。**静默失效，agent 完全不知道。**
+    //
+    // ⇒ 探一次：vite 在跑才走 Vite，不在就跑 Embedded。
+    //    判据：**让「假设失效」有明确行为，而不是跳到一个空地址。**
     {
         let handle = app.handle().clone();
-        let assets = if cfg!(debug_assertions) {
+        const VITE_ORIGIN: &str = "http://localhost:1420";
+        // 只有在 debug 构建里才可能用 vite —— release 永远 Embedded。
+        let vite_alive =
+            cfg!(debug_assertions) && legion_core::local_server::origin_reachable(VITE_ORIGIN);
+        if cfg!(debug_assertions) {
+            // 打一行日志：装的是 debug 包时，这一行是**唯一**能看出
+            // 「viewer 走哪条路」的地方（用户在界面上看不出来）。
+            if vite_alive {
+                eprintln!("[server] debug 构建 + vite 可达 ⇒ viewer 页面走 {VITE_ORIGIN}");
+            } else {
+                eprintln!(
+                    "[server] ⚠️ debug 构建但 {VITE_ORIGIN} 不可达 ⇒ 降级用内嵌资源。\n\
+                     [server]    （装的是 debug 包却没跑 vite dev server 时就是这个情况）"
+                );
+            }
+        }
+
+        let assets = if vite_alive {
             legion_core::local_server::AssetSource::Vite {
-                origin: "http://localhost:1420".to_string(),
+                origin: VITE_ORIGIN.to_string(),
             }
         } else {
             legion_core::local_server::AssetSource::Embedded(std::sync::Arc::new(

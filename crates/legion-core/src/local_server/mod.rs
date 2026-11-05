@@ -104,6 +104,58 @@ impl std::fmt::Debug for AssetSource {
     }
 }
 
+/// **探测一个 origin 上是否有服务在跑**（dev 模式判断 vite 在不在）。
+///
+/// # 为什么需要（2026-11-05 真实踩到的）
+///
+/// 原来的接线是：
+///
+/// ```text
+/// if cfg!(debug_assertions) { Vite { origin: "http://localhost:1420" } }
+/// else                       { Embedded(...) }
+/// ```
+///
+/// **它假设了「debug 构建 == 开发环境」**，而这两件事是独立的：
+///
+/// | | 是什么 |
+/// |---|---|
+/// | `debug_assertions` | 只是关了编译优化 |
+/// | 开发环境 | 有 vite dev server 在 1420 跑 |
+///
+/// ⇒ 「debug 构建 + 生产环境」这个组合一旦出现（把 debug 包 `cp` 进
+/// `/Applications` 就是这么用的），Vite 分支会给出一个**跳板页**，
+/// 把用户浏览器重定向到 `http://localhost:1420/...` —— 而那里没人接。
+///
+/// 用户看到的是「打不开的页面」，而 `legion_show` 照样返回
+/// `{"showing": true}` —— **静默失效**，agent 完全不知道坏了。
+///
+/// # 判据
+///
+/// **让「假设失效」有一个明确的行为，而不是跳到一个空地址。**
+///
+/// ⇒ 探测一次，不可达就降级到 [`AssetSource::Embedded`]。
+///
+/// # 超时
+///
+/// 200ms，而且只探一次（启动路径上，不能拖慢启动）。
+/// 判据：**vite 在本机，正常响应是毫秒级**；200ms 没回来说明它没在跑，
+/// 或者卡死了 —— 两种情况都该降级。
+pub fn origin_reachable(origin: &str) -> bool {
+    let config = ureq::Agent::config_builder()
+        .timeout_global(Some(std::time::Duration::from_millis(200)))
+        .build();
+    let agent: ureq::Agent = config.into();
+    // ⚠️ 状态码**无所谓** —— 只要 TCP 连上并且回了 HTTP，就说明有服务在。
+    //    vite 对根路径可能回 404，那也算「活着」。
+    match agent.get(origin).call() {
+        Ok(_) => true,
+        // ⚠️ `call()` 对 4xx/5xx 也返回 Err —— 但**有状态码就说明有服务**。
+        //    只有连不上（无状态码）才算不可达。
+        Err(ureq::Error::StatusCode(_)) => true,
+        Err(_) => false,
+    }
+}
+
 impl Server {
     /// ⭐ 起一个 server。
     ///
@@ -255,5 +307,76 @@ mod tests {
         let b = auth::new_token();
         assert_ne!(a, b, "两次生成不该一样");
         assert_eq!(a.len(), 16, "16 个 hex 字符 = 64 bit");
+    }
+
+    // ---------- origin_reachable（2026-11-05）----------
+
+    /// ⭐ 没服务在跑的端口 → false。
+    ///
+    /// 用 1 号端口（基本确定没人监听）而不是 1420 —— **测试不该依赖开发机上
+    /// vite 有没有开**，那会让同一条测试在两个人机器上结果不同。
+    #[test]
+    fn origin_reachable_is_false_for_dead_port() {
+        // 先确认这个端口真的没人监听，否则这条测试本身没意义
+        let dead = std::net::TcpListener::bind("127.0.0.1:1");
+        if dead.is_ok() {
+            // 万一能绑上（root 环境）就跳过 —— 别让测试变成环境依赖
+            eprintln!("[skip] 127.0.0.1:1 居然能绑上，跳过着一条");
+            return;
+        }
+        assert!(
+            !origin_reachable("http://127.0.0.1:1"),
+            "1 号端口没服务，应该判不可达"
+        );
+    }
+
+    /// ⭐ 有服务在跑（哪怕是 4xx）→ true。
+    ///
+    /// **判据：只看「有没有人接」，不看「回什么内容」。**
+    /// vite 对根路径可能回 404，但它是活着的 —— 该走 Vite 分支。
+    #[test]
+    fn origin_reachable_is_true_for_any_http_server() {
+        use std::io::{Read, Write};
+
+        // 起一个只会回 404 的最小 server —— 模拟「vite 活着但对这个路径没内容」
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("绑不了端口");
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+        });
+
+        assert!(
+            origin_reachable(&format!("http://127.0.0.1:{port}")),
+            "回 404 也是「有服务」，必须判可达"
+        );
+    }
+
+    /// 探测必须**快** —— 它在启动路径上，不能因为对方不回就卡住。
+    #[test]
+    fn origin_reachable_does_not_hang_on_silent_server() {
+        // 一个只 accept 但**永不回响应**的 server
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("绑不了端口");
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Ok((_stream, _)) = listener.accept() {
+                // 什么都不做，保持连接
+                std::thread::sleep(std::time::Duration::from_secs(5));
+            }
+        });
+
+        let t = std::time::Instant::now();
+        let _ = origin_reachable(&format!("http://127.0.0.1:{port}"));
+        let elapsed = t.elapsed();
+
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "探测卡了 {elapsed:?} —— 启动路径上不能这样"
+        );
     }
 }
