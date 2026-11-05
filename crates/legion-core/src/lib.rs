@@ -96,6 +96,19 @@ pub mod sensing;
 pub mod db;
 pub mod paths;
 
+/// ⭐ **spawn 地基** —— PATH 分层 + 孤儿回收（issue #200）。
+///
+/// 判据：**这是所有 spawn 点共用的地基，不是某个消费者的私事。**
+/// 9 个 `Command::new` 此前各写各的：MCP 用 `SIGTERM` 无宽限、
+/// bash 工具用 `SIGKILL` + 2 秒宽限、browser 手写 `kill`/`taskkill`。
+///
+/// 两条核心结论（都有实测支撑，见模块文档）：
+///
+/// 1. **修地基是一处，修消费者是每处** —— `Command::new` 默认继承父进程
+///    全部 env，所以 `ensure_path()` 设一次，所有裸 spawn 自动受益。
+/// 2. **PATH 只能承诺 L0+L1+L2**，用户 shell 的 rc（L3）是加成不是契约。
+pub mod spawn;
+
 /// ⭐ **日志** —— 前后端统一 JSONL，崩溃也留证据。
 ///
 /// 判据：**崩溃诊断是平台能力**（所有 agent / 所有模块都要），而且必须能单测 ——

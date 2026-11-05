@@ -62,9 +62,10 @@ pub struct StdioTransport {
     stdin: ChildStdin,
     reader: BufReader<ChildStdout>,
     label: String,
-    /// ⭐ **这个子进程的进程组 id**（unix）—— 用来在 Drop 时**收掉整棵树**。
+    /// ⭐ **这个子进程的进程组**（语义在 [`crate::spawn::ProcessGroup`]）。
     ///
-    /// spawn 时 `process_group(0)` ⇒ 子进程是新组的组长 ⇒ `pgid == 子进程 pid`。
+    /// spawn 时 `process_group(0)` ⇒ 子进程是新组的组长（pgid == 子进程 pid）。
+    /// Drop 时用它收掉**整棵树**。
     ///
     /// ## 为什么需要（2026-11-03 实测）
     ///
@@ -78,9 +79,25 @@ pub struct StdioTransport {
     ///
     /// ⇒ 「卸载了但进程还在」，且配置已删 ⇒ 重启后是彻底的无主孤儿。
     ///
-    /// `None` = 这个平台不支持进程组（Windows）⇒ 退回只杀直接子进程。
-    pgid: Option<i32>,
+    /// ## 2026-11-05（#200）：从「自己存一个 `Option<i32>` 自己发信号」
+    /// 收敛成拿 [`crate::spawn::ProcessGroup`]
+    ///
+    /// 之前这里是**单独一套** `SIGTERM` + 裸 `child.wait()`；
+    /// 而 `fs_tools.rs` 另有一套 `SIGKILL` + 有界宽限。两套语义不一致，
+    /// 而且是那个先踩过坑的（`fs_tools.rs`）反而更成熟。现在两处共用一套。
+    group: crate::spawn::ProcessGroup,
 }
+
+/// Drop 里给 `SIGTERM` 多久。
+///
+/// ⚠️ **比 `fs_tools.rs` 的 2 秒短**，理由：
+///
+/// - `bash` 工具那里，用户**已经等过** `timeout_secs` 了，多给 2 秒换「干净退出」划算；
+/// - 这里是 `Drop`，没人在等超时 —— 一次 `remove` 卡 2 秒是**用户能感知的卡顿**，
+///   而且 `Drop` 发生在同步上下文，没有取消机制。
+///
+/// 总预算 = 300ms + KILL_GRACE(200ms) = **500ms 上限**，再顽固也不多等。
+const DROP_TERM_GRACE: std::time::Duration = std::time::Duration::from_millis(300);
 
 impl StdioTransport {
     /// spawn 一个 server 进程，拿到它的 stdin/stdout。
@@ -103,49 +120,17 @@ impl StdioTransport {
 
         // ⭐⭐ **让子进程独立成一个进程组**（2026-11-03 修，t1 在慢通道发现的）
         //
-        // ## 为什么必须
-        //
-        // `Child::kill()` 只杀**直接子进程**。而 MCP server 通常是这么起的：
-        //
-        // ```text
-        // legion ──spawn──> uvx / npx（直接子进程）  ← kill 这个
-        //                     └──spawn──> python/node（真正的 server）  ← 变孤儿！
-        // ```
-        //
-        // 实测（2026-11-03，最小验证）：
-        //
-        // ```text
-        // 41470  bash -c 'sleep 300'      ← wrapper
-        // ---- kill wrapper ----
-        // 41471  41473  41474             ← 孙进程还活着
-        // ```
-        //
-        // ⇒ 现象是「卸载了，但进程还在跑」—— 而且磁盘上配置也没了，
-        //   重启之后它就是彻底的孤儿（谁也不知道它是什么）。
-        //
-        // ## 怎么修
-        //
-        // `process_group(0)` ⇒ 子进程成为**新进程组的组长**（pgid = 它的 pid）
-        // ⇒ Drop 时 `kill(-pgid)` 一条命令收掉**整棵树**。
-        //
-        // ⚠️ Windows 没有进程组这个概念（要 Job Object），
-        //    这里先只修 unix；Windows 的孤儿问题仍在，见 `pgid` 字段的注释。
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt as _;
-            cmd.process_group(0);
-        }
+        // 语义与「为什么要这么做」→ [`crate::spawn::ProcessGroup`]。
+        // 这里只调用，不重复解释（#200 收敛：规则只留一处）。
+        crate::spawn::configure_process_group(&mut cmd);
 
         let mut child = cmd
             .spawn()
             .map_err(|e| McpError::Spawn(format!("{command}: {e}")))?;
 
-        // ⚠️ 只有 unix 才记 pgid：`process_group(0)` 之后 pgid == child pid，
-        //    Drop 时用它杀整组。Windows 记 None ⇒ 退回「只杀直接子进程」。
-        #[cfg(unix)]
-        let pgid = Some(child.id() as i32);
-        #[cfg(not(unix))]
-        let pgid = None;
+        // ⚠️ `from_child_id` 的**前提**就是上面设了 `process_group(0)`；
+        //    不设就调 ⇒ pgid 会等于父进程的组 ⇒ 回收时把 legion 自己杀掉。
+        let group = crate::spawn::ProcessGroup::from_child_id(child.id());
         let stdin = child
             .stdin
             .take()
@@ -159,7 +144,7 @@ impl StdioTransport {
             stdin,
             reader: BufReader::new(stdout),
             label: format!("{command} {}", args.join(" ")),
-            pgid,
+            group,
         })
     }
 
@@ -235,27 +220,46 @@ impl Drop for StdioTransport {
     fn drop(&mut self) {
         // ⭐ "hold 住进程"的另一面：**不管它了就要收干净**。
         //
-        // ## ⚠️⚠️ 顺序：先杀**整个进程组**，再 child.kill 兜底
+        // ## 2026-11-05 (#200)：这段改过，之前是个**真 bug**
         //
-        // 只 `child.kill()` 是**不够**的（2026-11-03 实测）：
-        // 它杀的只是直接子进程（`npx` / `uvx`），真正的 server 是孙进程，
-        // 会继续活着变孤儿 —— 现象就是「卸载了但进程还在跑」。
+        // 原文：
         //
-        // `kill(-pgid, SIGTERM)` 是「**发给整个进程组**」（负号是关键），
-        // 一条命令收掉 wrapper + 它 spawn 的所有后代。
-        #[cfg(unix)]
-        if let Some(pgid) = self.pgid {
-            // SAFETY: `pgid` 是 spawn 时 `process_group(0)` 设出来的、
-            // 我们自己的子进程组（pgid == child pid）。kill 一个整数没有任何
-            // 内存安全含义；杀错了也就是返回 ESRCH。
-            unsafe {
-                libc::kill(-pgid, libc::SIGTERM);
-            }
+        // ```rust,ignore
+        // unsafe { libc::kill(-pgid, libc::SIGTERM); }
+        // let _ = self.child.kill();
+        // let _ = self.child.wait();   // ← 同步阻塞，而且在 Drop 里
+        // ```
+        //
+        // 三个问题（skill §10③ 就是讲这个）：
+        //
+        // 1. `SIGTERM` 可以被忽略（`trap '' TERM` / 很多 Python、Node server 会注册
+        //    handler）⇒ `wait()` **一直等**；
+        // 2. 同步阻塞，不是 async ⇒ 卡住调用者线程；
+        // 3. 卡在 `Drop` 里 ⇒ 调用方**没法超时、没法跳过**。
+        //
+        // 现象：「remove 一个 MCP 有时会卡很久，有时秒回」—— 取决于那个 server
+        // 收到 TERM 之后多久才肯退。没人能复现，因为它是**环境依赖**的。
+        //
+        // ## 现在
+        //
+        // 走 [`crate::spawn::reap`]：
+        // TERM → 等 `DROP_TERM_GRACE` → KILL → 短等 → **放弃**。
+        // 总耗时上限 500ms，跟 server 顽固不顽固无关。
+        //
+        // ⚠️ `StillRunning` 是**允许的结果**（Windows 上孙进程 / 极端卡死），
+        //    不是「失败」—— 但它意味着**我们没收干净**，值得排查。
+        //    `Drop` 里不能 panic，所以这里不能 `assert`。
+        let outcome = crate::spawn::reap(&mut self.child, self.group, DROP_TERM_GRACE);
+        if outcome == crate::spawn::ReapOutcome::StillRunning {
+            // `Drop` 里**不能 panic**，也不能往外返错 ⇒ 只能留痕。
+            // 这行日志就是将来排查「卸了但进程还在」的唯一线索。
+            tracing::warn!(
+                target: "legion::mcp",
+                label = %self.label,
+                pgid = ?self.group.raw(),
+                "MCP server 回收后仍在运行（预算内没等到它退）"
+            );
         }
-
-        // 兜底：SIGTERM 被忽略的（或者 Windows 没有进程组）靠这个。
-        let _ = self.child.kill();
-        let _ = self.child.wait();
     }
 }
 
@@ -469,7 +473,7 @@ mod tests {
         // 等 fork 完成（bash 起子进程是异步的）
         std::thread::sleep(Duration::from_millis(500));
 
-        let pgid = t.pgid.expect("unix 上应该有 pgid");
+        let pgid = t.group.raw().expect("unix 上应该有 pgid");
         // `ps -o pid,pgid` 找出这个进程组里的所有进程 —— **包括孙进程**
         let out = Command::new("ps")
             .args(["-o", "pid=,pgid=", "-A"])
@@ -495,7 +499,11 @@ mod tests {
         // ── 关键时刻：drop（= McpManager 的 shutdown / 卸载）──
         drop(t);
 
-        // 给 SIGTERM 一点时间生效
+        // 给回收流程一点时间生效。
+        //
+        // ⚠️ 2026-11-05（#200）后 Drop 是**有界**的：
+        //    TERM → 等 300ms → KILL → 等 200ms → 放弃（上限 500ms）。
+        //    这里给 3 秒是测试自己的宽限，比机制预算宽松很多。
         let deadline = Instant::now() + Duration::from_secs(3);
         let mut alive = members.clone();
         while Instant::now() < deadline {

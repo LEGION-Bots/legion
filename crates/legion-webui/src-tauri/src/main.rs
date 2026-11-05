@@ -814,6 +814,32 @@ fn main() {
     let log = logging_bridge::init(&roots, &session);
     logging_bridge::install_panic_hook(log.clone(), session.clone());
 
+    // ⭐⭐ **修地基：把 PATH 拿全**（issue #200）。
+    //
+    // ## 为什么必须在这里做
+    //
+    // legion 是 launchd 启动的 GUI app ⇒ 继承到的 PATH 只有
+    // `/usr/bin:/bin:/usr/sbin:/sbin` —— **系统目录以外的整个世界都不在**。
+    // 实测后果：`uv` `uvx` `node` `npm` `npx` `cargo` 全部找不到
+    // （凡是不在 `/bin`、`/usr/bin` 里的都找不到）。
+    //
+    // 而 `Command::new` 默认**继承父进程全部 env** ⇒ 主进程 PATH 修好之后，
+    // bash 工具 / MCP transport / browser / 以后所有 spawn 全部自动受益。
+    // **修消费者是每处，修地基是一处。**
+    //
+    // ## 为什么在这里（时机）
+    //
+    // `tauri::Builder::default()` 还没起 —— 那时还没有别的线程在读环境变量。
+    //
+    // ⚠️ `set_var` 在多线程下是有风险的（有线程同时在读 env 就是 UB 级别的）。
+    //    workspace 是 edition 2021 ⇒ 不需要 `unsafe`，但**这个约定是隐式的**。
+    //    这就是为什么它必须在**单线程初始化段**里调，不能挪到 setup 里。
+    //
+    // ⚠️ **日志不在这里打**：壳归壳（§3），日志纪律跟着逻辑走（§5.5）。
+    //    `ensure_path()` 自己往 tracing 里写（subscriber 上面已经装好了）。
+    //    这里只留一行 dev 用 的 stderr —— 打包版看不到，不当真。
+    legion_core::spawn::ensure_path();
+
     // ⭐ 持久化层：一个实例，模块共用（v6 纪律①）
     let db = match init_db() {
         Ok(db) => TodoDb::Ready(Arc::new(db)),
