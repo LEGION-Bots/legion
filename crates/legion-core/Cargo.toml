@@ -42,6 +42,24 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["r
 #    将来要并发再换/包一层，那时是**加实现**，不是改契约。
 ureq = "3.4.2"
 
+# ⭐ **图片解码 + 缩放**（issue #194 vision）。
+#
+# 判据：**token 按分辨率算，不按字节**（2026-11-05 实测）——
+#   同一张 512×512，1.8KB 和 769.6KB 都是 219 prompt_tokens。
+#   所以控制 token 的唯一手段是**缩小像素**，不是压缩率。
+#
+# ⚠️ `default-features = false` + 只开白名单里的 4 种格式：
+#   模型只收 **webp / png / jpeg / gif**（官方错误信息原文），
+#   别的格式（bmp / tiff）直接 HTTP 400。开到恰好够用，不多拖解码器。
+#
+# ⚠️ 这是**新依赖**（之前 Cargo.lock 里没有）。理由见上：
+#   缩放必须能解码，手写 PNG/JPEG 解码器不现实。
+# ⭐ base64（vision 的 data URL 编码）。
+#    ⚠️ 已在 Cargo.lock 里（传递依赖）⇒ 升为直接依赖**不会新增下载**。
+base64 = "0.21"
+
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+
 # ⭐ 杀**整个进程组**用（2026-11-03，t1 在慢通道发现的孤儿进程）。
 #
 # `Child::kill()` 只杀**直接子进程**；而 MCP server 常是 `npx xxx` / `uvx xxx`

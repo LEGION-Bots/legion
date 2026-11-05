@@ -173,6 +173,77 @@ impl PlatformToolset {
                 ui_resource: None,
                 visibility: None,
             },
+
+            // ⭐⭐ **让 agent 自己看图**（issue #194）—— 亲看回流，不转述。
+            //
+            // 判据：**模型自己能看，就不该先让一个模型描述再转述给另一个**
+            // （二次转述必然丢信息，而且多花一次钱）。
+            //
+            // ⚠️ 描述里**不提「模型必须支持视觉」这种前提** ——
+            //   煊 2026-11-05 拍板：发过去等于你自己看，看不看得见它自己知道。
+            //   这里能做的是**告诉它成本**（token 按分辨率算），让它自己决定要不要调大。
+            ToolDescriptor {
+                name: "legion_vision".to_string(),
+                description: Some(
+                    "看**本地图片**（截图 / UI 稿 / 图表 / 照片）—— 这是你的眼睛。\n\
+                     \n\
+                     ## 怎么用\n\
+                     \n\
+                     给**文件路径**，不是 URL。下一轮消息里你会**直接看到图片本身**\n\
+                     （不是一段文字描述 —— 没有中间商转述）。\n\
+                     \n\
+                     多次传多个路径可以**互相对比**（如改前/改后两帧）。\n\
+                     \n\
+                     · `legion_vision({image_path: [\"/tmp/a.png\"]})`\n\
+                     · `legion_vision({image_path: [\"/a.png\", \"/b.png\"], prompt: \"这两张哪里不同\"})`\n\
+                     \n\
+                     ## ⚠️ 看不看得见，你自己知道\n\
+                     \n\
+                     如果你的模型不支持图像理解，你会**看不到图** —— 那时请直接说明，\n\
+                     **不要根据文件名或路径猜图片内容**。猜出来的东西看起来完全正常，\n\
+                     但它是假的。\n\
+                     \n\
+                     ## 成本（token 按**分辨率**算，不按文件大小）\n\
+                     \n\
+                     | 长边 | token | 适合 |\n\
+                     |---|---|---|\n\
+                     | ≤512（默认） | ~220 | 截图、图标、UI |\n\
+                     | 1024 | ~690 | 文字密集的图、表格、代码截图 |\n\
+                     | 1920 | ~1000 | 极少需要 |\n\
+                     \n\
+                     ⇒ 默认缩到长边 **512**。**看不清就自己传大一点**：\n\
+                     `max_side: 1024`。不要为了省 token 而看不清 —— 看不懂图更贵。\n\
+                     \n\
+                     ## 格式\n\
+                     \n\
+                     只收 **PNG / JPEG / GIF / WebP**。别的格式（BMP / TIFF / HEIC / SVG）\n\
+                     会明确报错 —— 那时转一下格式再来。\n\
+                     \n\
+                     ⚠️ 这是**只读**能力：不改图、不生成图，只「看」。"
+                        .to_string(),
+                ),
+                input_schema: Some(serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "image_path": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "description": "本地图片的绝对路径。一张或多张（多张可以互相对比）。"
+                        },
+                        "prompt": {
+                            "type": "string",
+                            "description": "想问什么。留空则默认「描述这张图的内容」。"
+                        },
+                        "max_side": {
+                            "type": "integer",
+                            "description": "长边上限（像素），默认 512。看不清就调大（1024 / 1920）。token 按分辨率算，跟文件大小无关。"
+                        }
+                    },
+                    "required": ["image_path"]
+                })),
+                ui_resource: None,
+                visibility: None,
+            },
         ];
 
         // ⭐⭐ todo 这一组（8 个）住在 `todo_tools.rs` ——

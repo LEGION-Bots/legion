@@ -51,6 +51,8 @@ pub mod sensing_hook;
 pub mod show_tool;
 pub mod tool_audit;
 pub mod tools;
+/// ⭐ `legion_vision` —— 让 agent 自己看图（issue #194，亲看回流）。
+pub mod vision_tool;
 pub mod workbench_refresh;
 pub mod workbench_tool;
 
