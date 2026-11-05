@@ -349,6 +349,17 @@ pub struct EditTool {
     scope: FsScope,
 }
 
+/// `between` 不给 `max_removed` 时用的默认上限（字节）。
+///
+/// # 这个数字怎么来的
+///
+/// 实测（`/tmp/editlab/lab4.py`）：锚点选错时，一条 `between` **静默删掉了
+/// 742 字节（全文 812）**，而且不报错 —— 我以为只是改一句。
+///
+/// 6000 是个「正常改一大段文档注释肯定够、但不会一瞬间删掉整个源文件」的量级。
+/// 超了就拒绝并**报出实际会删多少**，让我自己判断是不是锚点选错了。
+pub const DEFAULT_MAX_REMOVED: usize = 6000;
+
 impl EditTool {
     pub fn new(scope: FsScope) -> Self {
         Self { scope }
@@ -356,12 +367,66 @@ impl EditTool {
 }
 
 /// 一条待执行的替换（已通过参数校验）。
-struct EditSpec<'a> {
-    index: usize,
-    old: &'a str,
-    new: &'a str,
-    /// `all: true` ⇒ 允许多处命中（必须有 `expect`）
-    expect: Option<u64>,
+///
+/// # ⚠️ 为什么是 enum 而不是「一个结构体加可选字段」
+///
+/// 两种锚点的**语义完全不同**：
+///
+/// | | `Replace` | `Between` |
+/// |---|---|---|
+/// | 定位方式 | `old` 唯一命中一处 | `start` / `end` **两个**锚点夹住一段 |
+/// | 能不能唯一定位 | 靠 `old` 自己 | 靠 `start` 和 `end` 各自唯一 |
+/// | 失败模式 | no_match / ambiguous | 拓点选错 ⇒ **静默删掉一大段** ⇒ 必须要 `max_removed` |
+///
+/// 用可选字段的话，会有「`between` 和 `old` 同时给了怎么办」这种**根本不存在的状态**
+/// —— 让它在类型上就不可能，比在运行时报错好。
+enum EditSpec<'a> {
+    /// 字符串锚点：找 `old`，换成 `new`。
+    Replace {
+        index: usize,
+        old: &'a str,
+        new: &'a str,
+        /// `all: true` ⇒ 允许多处命中（必须有 `expect`）
+        expect: Option<u64>,
+        /// `occurrence: N` ⇒ 多处命中时**只改第 N 处**
+        ///
+        /// ⭐ 这是「不用把 old 写长」的关键：
+        /// `let x = 1;` 出现 5 次，我只想改第 3 次 ⇒ 以前必须把 old 写长（带上
+        /// 上下文）来让它唯一，而写长就容易漂，漂了就 `no_match`。
+        /// 现在只需 `occurrence: 3`。
+        occurrence: Option<u64>,
+    },
+
+    /// 两短锚点切片：把 `start` 和 `end` **之间**的内容换成 `new`。
+    ///
+    /// ⭐ 这是今天对照实验里最快的方案（100% 成功、1.00 次、134 字节）。
+    /// 因为**锚点短了就不会漂** —— 复述 128 字节的 old 几乎必然漂一个字符，
+    /// 复述 20 字节的首行几乎不会。
+    ///
+    /// ## ⚠️ 它有个致命风险：静默删太多
+    ///
+    /// 实测：正常用删 61 字节（对的）；**锚点选错删了 742 字节（全文 812），而且不报错**。
+    /// 这跟 fuzzy matching 是同一个病 —— 「改对了地方，顺手多改了别处」。
+    ///
+    /// ⇒ 所以 `max_removed` 是**必填护栏**（可给默认值），
+    ///    跟 `all: true` 必须配 `expect` 是同一个判据：
+    ///    **让工具来推翻我的预期，而不是让我的预期悄悄通过。**
+    Between {
+        index: usize,
+        start: &'a str,
+        end: &'a str,
+        new: &'a str,
+        /// 夹住的那段最多允许多少字节。超了就拒绝。
+        max_removed: usize,
+    },
+}
+
+impl EditSpec<'_> {
+    fn index(&self) -> usize {
+        match self {
+            Self::Replace { index, .. } | Self::Between { index, .. } => *index,
+        }
+    }
 }
 
 /// 一处已确定的替换。偏移**全部基于原始内容**。
@@ -452,6 +517,176 @@ fn closest_line(content: &str, needle: &str) -> Option<(usize, String, f64)> {
 
     // 相似度太低说明「根本不是同一行」，报出来只会误导 agent 改错地方
     best.filter(|(_, _, sim)| *sim >= 0.4)
+}
+
+/// ⭐ **多行锚点时，找「第几行开始不一致」**（issue #210）。
+///
+/// # 为什么需要 —— 这条推翻了 2026-10-27 的一个判断
+///
+/// `closest_line` 的注释当时写着：
+///
+/// > ⚠️ 只用首行做探针：多行锚点要在这里做块匹配，复杂度和收益不成比例。
+/// > 对 agent 来说「最像的这一行」已经够它改对锚点了。
+///
+/// **2026-11-05 实测推翻**：改一段 4 行注释时，`closest` 报 `similarity: 1.0`
+/// —— 因为**首行完全匹配**（谁会连第一行都打错？）。而整块 `no_match`。
+///
+/// ⇒ 只报首行 = 等于没报。真正漂移的是**中间**。
+///
+/// # 返回值
+///
+/// `Some((anchor_lines, file_lines, k))`：锚点从文件第 `file_lines[k]` 行开始对齐，
+/// 第 `k` 行开始不一致。
+fn first_mismatch<'a>(
+    content: &'a str,
+    anchor: &'a str,
+) -> Option<(Vec<&'a str>, Vec<&'a str>, usize, usize)> {
+    // ⚠️ 用 `split('\n')` 而不是 `lines()`：前者保留 `\r`，而 CRLF 文件里
+    //    「只差一个 \r」正是最高频的失败原因之一。逐字节就是要逐字节。
+    let anchor_lines: Vec<&str> = anchor.split('\n').collect();
+    if anchor_lines.len() < 2 {
+        return None; // 单行锚点没有「第几行」可言
+    }
+    let file_lines: Vec<&str> = content.split('\n').collect();
+
+    // ① 拿锚点里**第一个非空行**做探针，估出它在文件里对应哪一行。
+    let probe_idx = anchor_lines.iter().position(|l| !l.trim().is_empty())?;
+    let probe = anchor_lines[probe_idx];
+
+    let mut best: Option<(usize, f64)> = None;
+    for (i, line) in file_lines.iter().enumerate() {
+        let sim = similarity(probe.trim(), line.trim());
+        if best.is_none_or(|(_, b)| sim > b) {
+            best = Some((i, sim));
+        }
+    }
+    let (probe_file_idx, probe_sim) = best?;
+    // 太不像 ⇒ 根本不是同一段，别硬对齐（会指错地方，比不指更糟）
+    if probe_sim < 0.5 {
+        return None;
+    }
+
+    // ② 往回推锚点的起始行。
+    let start = probe_file_idx.saturating_sub(probe_idx);
+
+    // ③ 逐行比，找第一个不一致。
+    for k in 0..anchor_lines.len() {
+        let ci = start + k;
+        if ci >= file_lines.len() {
+            // 文件不够长 —— 锚点比文件还长，起点估错了
+            return Some((anchor_lines, file_lines, start, k));
+        }
+        if anchor_lines[k] != file_lines[ci] {
+            return Some((anchor_lines, file_lines, start, k));
+        }
+    }
+
+    // 所有行都对上了却还没匹配上 ⇒ 不可能（除非上游有 bug），退回 closest
+    None
+}
+
+/// `no_match` 的完整信封 —— **把「差在哪」说干净，让我不用重读文件**。
+///
+/// # 判据（我自己的验收标准）
+///
+/// **光看这个返回，我要能直接改对，不需要再 `read` 一次。**
+///
+/// 这是 2026-10-27 那份调研里最值钱的一条（引自 `pi-semantic-edit` 的设计说明）：
+///
+/// > **Hints, not dead ends.** No-match errors quote the closest real text,
+/// > name the differing lines, and say what to copy; retries stop being blind.
+///
+/// # 三层降级
+///
+/// 1. 多行锚点 + 能行对齐 ⇒ 报 `first_mismatch`（第几行 + 两边内容）
+/// 2. 单行 / 对不上 ⇒ 报 `closest`（最像的一行 + 差在哪）
+/// 3. 连相似行都没有 ⇒ 提示「路径错了 / 内容不在这里」
+fn no_match_envelope(index: usize, anchor: &str, content: &str, what: &str) -> String {
+    let mut env = json!({
+        "error": "no_match",
+        "message": format!("第 {index} 条 edit {what}"),
+        "searched": anchor,
+        "changed": [],
+    });
+
+    // ── 第一层：多行锚点逐行对齐 ──
+    if let Some((anchor_lines, file_lines, start, k)) = first_mismatch(content, anchor) {
+        let you = anchor_lines.get(k).copied().unwrap_or("");
+        let file = file_lines
+            .get(start + k)
+            .copied()
+            .unwrap_or("（文件到这里就结束了）");
+        env["first_mismatch"] = json!({
+            "your_line_index": k + 1,
+            "file_line": start + k + 1,
+            "you_wrote": you,
+            "file_has": file,
+            // ⭐ 最常见的情况单独点出来：去掉空白后一样 ⇒ 差在缩进/行尾
+            "identical_after_trim": you.trim() == file.trim(),
+        });
+        // ⚠️ **同时把 closest 也填上** —— `closest.note` 是一条已有的产品保证
+        //    （`tests/fs_tools.rs::edit_crlf_file_with_lf_anchor_explains_line_endings`
+        //    钉着它）。逐行对齐是更精确的信息，但**不能因此丢掉旧保证**。
+        env["closest"] = json!({
+            "line": start + k + 1,
+            "text": file,
+            "similarity": (similarity(you.trim(), file.trim()) * 100.0).round() / 100.0,
+        });
+
+        env["hint"] = json!(if you.trim() == file.trim() {
+            if content.contains("\r\n") && !anchor.contains('\r') {
+                "你给的第 {} 行和文件里那行**去掉首尾空白后完全一样** —— 文件是 CRLF（\\r\\n），你的锚点里写的是 \\n。跨行锚点要把换行写成 \\r\\n，或者只取同一行里的片段。"
+                    .replace("{}", &(k + 1).to_string())
+            } else {
+                format!(
+                    "你给的第 {} 行和文件里那行**去掉首尾空白后完全一样** —— 差别在缩进或行内空白。照 file_has 原样抄。",
+                    k + 1
+                )
+            }
+        } else {
+            format!(
+                "从你给的第 {} 行（文件第 {} 行）开始不一致。**只改这一行**，其余不用动 —— 把 you_wrote 换成 file_has 再发一次。",
+                k + 1,
+                start + k + 1
+            )
+        });
+
+        // ⭐ `closest.note` 填上「差在哪」—— 这是给「只差空白」那种情况准备的，
+        //    它比 hint 更贴近「这一行该怎么改」（`tests/fs_tools.rs` 钉着这条）。
+        if you.trim() == file.trim() {
+            env["closest"]["note"] = json!(if content.contains("\r\n") && !anchor.contains('\r') {
+                "这一行去掉首尾空白后和你给的完全一样 —— 文件是 CRLF(\\r\\n)，你的 old 里多半写的是 \\n。跨行锚点要把换行写成 \\r\\n，或者只取同一行里的片段。"
+            } else {
+                "这一行去掉首尾空白后和你给的完全一样 —— 差别在缩进或行内空白。照 closest.text 原样复制。"
+            });
+        }
+        return env.to_string();
+    }
+
+    // ── 第二层：单行锚点 / 对不上 ⇒ 最像的一行 ──
+    if let Some((line, text, sim)) = closest_line(content, anchor) {
+        let mut c = json!({
+            "line": line,
+            "text": text,
+            "similarity": (sim * 100.0).round() / 100.0,
+        });
+        if sim >= 0.999 {
+            c["note"] = json!(if content.contains("\r\n") {
+                "这一行去掉首尾空白后和你给的完全一样 —— 文件是 CRLF(\\r\\n)，你的 old 里多半写的是 \\n。跨行锚点要把换行写成 \\r\\n，或者只取同一行里的片段。"
+            } else {
+                "这一行去掉首尾空白后和你给的完全一样 —— 差别在缩进或行内空白。照 closest.text 原样复制。"
+            });
+        }
+        env["closest"] = c;
+        env["hint"] = json!("照着 closest 里的原文抄，不要凭记忆重猜。改不动就先 read 一遍。");
+        return env.to_string();
+    }
+
+    // ── 第三层：什么都没有 ──
+    env["closest"] = Value::Null;
+    env["hint"] =
+        json!("文件里没有相似的行。可能是路径错了，或者这段内容根本不在这里 —— 先 read 确认。");
+    env.to_string()
 }
 
 /// 原子写：temp → fsync → rename。
@@ -616,16 +851,78 @@ impl Tool for EditTool {
         };
 
         // ── 解析 + 校验每条 edit（还没碰磁盘）──
+        //
+        // ⭐ **两种锚点形状**（2026-11-05，issue #210）：
+        //
+        // | 形状 | 例子 | 什么时候用 |
+        // |---|---|---|
+        // | `{old, new}` | `{"old": "fn main() {", "new": "fn main() -> R {"}` | 改一小段 |
+        // | `{between: [start, end], new}` | `{"between": ["// 起", "// 止"], "new": "..."}` | **替换一大段中间内容** |
+        //
+        // 第二种是这次加的重点：对照实验（`/tmp/editlab/`）显示它
+        // **100% 成功、1.00 次、134 字节** —— 因为锚点短了就不会漂。
         let mut specs: Vec<EditSpec> = Vec::new();
         for (i, v) in edits_val.iter().enumerate() {
+            // ── 形状一：两短锚点切片 ──
+            //
+            // ⚠️ 先判这个：给了 `between` 就按切片处理，不看 `old`。
+            if let Some(b) = v.get("between") {
+                if v.get("old").is_some() {
+                    return Ok(err_envelope(
+                        "ambiguous_shape",
+                        &format!("第 {i} 条 edit 同时给了 between 和 old —— 我不知道你要哪种"),
+                        "二选一：要么 {old, new}（字符串锚点），要么 {between: [start, end], new}（切片）。",
+                    ));
+                }
+                let (Some(start), Some(end)) = (
+                    b.get(0).and_then(|x| x.as_str()),
+                    b.get(1).and_then(|x| x.as_str()),
+                ) else {
+                    return Ok(err_envelope(
+                        "bad_between",
+                        &format!("第 {i} 条 edit 的 between 必须是两个字符串：[start, end]"),
+                        "例如 {\"between\": [\"// 从这里开始\", \"// 到这里结束\"], \"new\": \"...\"}",
+                    ));
+                };
+                let Some(new) = v.get("new").and_then(|x| x.as_str()) else {
+                    return Ok(err_envelope(
+                        "missing_params",
+                        &format!("第 {i} 条 edit 缺 new"),
+                        "between 形状也要给 new（用空串表示「中间全删掉」）。",
+                    ));
+                };
+                if start.is_empty() || end.is_empty() {
+                    return Ok(err_envelope(
+                        "empty_old",
+                        &format!("第 {i} 条 edit 的 between 里有空锚点"),
+                        "两个锚点都不能是空串 —— 空串会匹配每一个位置。",
+                    ));
+                }
+                // ⚠️ max_removed 是**护栏**，不是可选项：见 EditSpec::Between 的文档。
+                let max_removed = v
+                    .get("max_removed")
+                    .and_then(|x| x.as_u64())
+                    .map(|n| n as usize)
+                    .unwrap_or(DEFAULT_MAX_REMOVED);
+                specs.push(EditSpec::Between {
+                    index: i,
+                    start,
+                    end,
+                    new,
+                    max_removed,
+                });
+                continue;
+            }
+
+            // ── 形状二：字符串锚点（原有行为，一个字节都没变）──
             let (Some(old), Some(new)) = (
                 v.get("old").and_then(|x| x.as_str()),
                 v.get("new").and_then(|x| x.as_str()),
             ) else {
                 return Ok(err_envelope(
                     "missing_params",
-                    &format!("第 {i} 条 edit 缺 old 或 new"),
-                    "每条 edit 都必须有 old 和 new 两个字符串字段。",
+                    &format!("第 {i} 条 edit 缺 old 或 new（或者用 between: [start, end]）"),
+                    "两种形状：{\"old\": ..., \"new\": ...} 或 {\"between\": [start, end], \"new\": ...}。",
                 ));
             };
             if old.is_empty() {
@@ -645,6 +942,27 @@ impl Tool for EditTool {
 
             let all = v.get("all").and_then(|x| x.as_bool()).unwrap_or(false);
             let expect = v.get("expect").and_then(|x| x.as_u64());
+            let occurrence = v.get("occurrence").and_then(|x| x.as_u64());
+
+            // `occurrence` 和 `all`/`expect` 是**互斥**的两种「多处命中」处理方式：
+            //   · occurrence = 只改第 N 处
+            //   · all + expect = 全改，且我预期有 N 处
+            // 同时给会变成「全改第 N 处」这种没意义的要求 ⇒ 拒绝。
+            if occurrence.is_some() && all {
+                return Ok(err_envelope(
+                    "conflicting_params",
+                    &format!("第 {i} 条 edit 同时给了 occurrence 和 all"),
+                    "occ 只改一处，all 全改 —— 二选一。只改某一处用 occurrence: N；全改用 all: true + expect: N。",
+                ));
+            }
+            if occurrence == Some(0) {
+                return Ok(err_envelope(
+                    "bad_occurrence",
+                    &format!("第 {i} 条 edit 的 occurrence 是 0"),
+                    "occurrence 从 1 开始数（第 1 处、第 2 处……）。",
+                ));
+            }
+
             match (all, expect) {
                 // all 必须配 expect
                 (true, None) => {
@@ -665,11 +983,12 @@ impl Tool for EditTool {
                 _ => {}
             }
 
-            specs.push(EditSpec {
+            specs.push(EditSpec::Replace {
                 index: i,
                 old,
                 new,
                 expect,
+                occurrence,
             });
         }
 
@@ -678,88 +997,217 @@ impl Tool for EditTool {
         let mut summaries: Vec<Value> = Vec::new();
 
         for spec in &specs {
-            let positions: Vec<usize> = content.match_indices(spec.old).map(|(i, _)| i).collect();
+            // ⭐ 两种锚点走两条路。共同点是：**都在这里把错报干净**，
+            //    不能拖到写盘之后 —— 那时已经改坏文件了。
+            match spec {
+                EditSpec::Between {
+                    index,
+                    start,
+                    end,
+                    new,
+                    max_removed,
+                } => {
+                    // ① 两个锚点都必须**唯一**。
+                    //
+                    // ⚠️ 不唯一就拒绝，不能「用第一处」—— 那等于静默替我选了一个位置，
+                    //    跟 fuzzy matching 是同一个病（改对了地方，顺手多改了别处）。
+                    for (which, anchor) in [("start", *start), ("end", *end)] {
+                        let n = content.match_indices(anchor).count();
+                        if n == 0 {
+                            return Ok(no_match_envelope(
+                                *index,
+                                anchor,
+                                content,
+                                &format!("between 的 {which} 锚点在文件里找不到"),
+                            ));
+                        }
+                        if n > 1 {
+                            let lines: Vec<usize> = content
+                                .match_indices(anchor)
+                                .map(|(p, _)| line_of(content, p))
+                                .collect();
+                            return Ok(json!({
+                                "error": "ambiguous",
+                                "message": format!(
+                                    "第 {index} 条 edit 的 {which} 锚点在文件里出现 {n} 处 —— 一个字都没改"
+                                ),
+                                "which": which,
+                                "anchor": anchor,
+                                "found": n,
+                                "lines": lines,
+                                "hint": "把锚点写长一点让它唯一（多带几个字），或者改用 {old, new} 形状。",
+                                "changed": [],
+                            })
+                            .to_string());
+                        }
+                    }
 
-            // 0 处 ⇒ 拒绝，但给出「文件里最像的那行」
-            if positions.is_empty() {
-                let mut env = json!({
-                    "error": "no_match",
-                    "message": format!("第 {} 条 edit 找不到锚点（逐字节匹配）", spec.index),
-                    "searched": spec.old,
-                    "hint": "照着 closest 里的原文抄，不要凭记忆重猜。改不动就先 read 一遍。",
-                    "changed": [],
-                });
-                if let Some((line, text, sim)) = closest_line(content, spec.old) {
-                    let mut c = json!({
-                        "line": line,
-                        "text": text,
-                        "similarity": (sim * 100.0).round() / 100.0,
+                    // ② 顺序必须在：end 得在 start 之后，否则是反向区间。
+                    let a = content.find(start).expect("上面刚校验过唯一存在");
+                    let start_end = a + start.len();
+                    let b = content.find(end).expect("上面刚校验过唯一存在");
+                    if b < start_end {
+                        return Ok(err_envelope(
+                            "bad_between",
+                            &format!(
+                                "第 {index} 条 edit 的 end 锚点在 start 锚点**之前**（行 {} vs 行 {}）",
+                                line_of(content, b),
+                                line_of(content, a)
+                            ),
+                            "between 是「把 start 和 end 之间的内容换掉」—— start 必须在前面。检查是不是把两个锚点写反了。",
+                        ));
+                    }
+
+                    // ③ ⭐ 护栏：切掉太多就拒绝。
+                    //
+                    // 实测（`/tmp/editlab/lab4.py`）：锚点选错时一条 between
+                    // **静默删掉 742 字节（全文 812）而且不报错**。
+                    // 这跟 `all: true` 不配 `expect` 是同一个病 ——
+                    // 我以为只改一句，实际删了大半个文件。
+                    let removed = b - start_end;
+                    if removed > *max_removed {
+                        return Ok(json!({
+                            "error": "removes_too_much",
+                            "message": format!(
+                                "第 {index} 条 edit 会删掉 {removed} 字节，超过上限 {max_removed} —— 一个字都没改"
+                            ),
+                            "would_remove": removed,
+                            "max_removed": max_removed,
+                            "your_new_len": new.len(),
+                            "start_line": line_of(content, a),
+                            "end_line": line_of(content, b),
+                            "hint": if new.len() * 10 < removed {
+                                format!("你要写入的只有 {} 字节，却会删掉 {removed} 字节 —— 多半是锚点选错了（选到了文件开头/结尾？）。先 read 确认边界。", new.len())
+                            } else {
+                                "确实要删这么多就显式给 max_removed（比如 max_removed: 20000）。".to_string()
+                            },
+                            "changed": [],
+                        })
+                        .to_string());
+                    }
+
+                    hits.push(Hit {
+                        start: start_end,
+                        end: b,
+                        repl: new.to_string(),
+                        edit_index: *index,
                     });
-                    // ⭐ 去掉空白后完全一致 ⇒ 差别**只可能在空白或行尾**。
-                    // 这是最高频的失败原因，必须说清楚差在哪，否则 agent 只会重读一遍再错一次。
-                    if sim >= 0.999 {
-                        c["note"] = json!(if content.contains("\r\n") {
-                            "这一行去掉首尾空白后和你给的完全一样 —— 文件是 CRLF(\\r\\n)，你的 old 里多半写的是 \\n。跨行锚点要把换行写成 \\r\\n，或者只取同一行里的片段。"
-                        } else {
-                            "这一行去掉首尾空白后和你给的完全一样 —— 差别在缩进或行内空白。照 closest.text 原样复制。"
+                    summaries.push(json!({
+                        "index": index,
+                        "kind": "between",
+                        "lines": [line_of(content, a), line_of(content, b)],
+                        "removed_bytes": removed,
+                        "added_bytes": new.len(),
+                    }));
+                }
+
+                EditSpec::Replace {
+                    index,
+                    old,
+                    new,
+                    expect,
+                    occurrence,
+                } => {
+                    let positions: Vec<usize> =
+                        content.match_indices(old).map(|(i, _)| i).collect();
+
+                    // 0 处 ⇒ 拒绝，但给出「第几行开始不一致」
+                    if positions.is_empty() {
+                        return Ok(no_match_envelope(
+                            *index,
+                            old,
+                            content,
+                            "找不到锚点（逐字节匹配）",
+                        ));
+                    }
+
+                    // ⭐ occurrence：只改第 N 处
+                    if let Some(occ) = occurrence {
+                        let idx = *occ as usize;
+                        if idx > positions.len() {
+                            return Ok(json!({
+                                "error": "occurrence_out_of_range",
+                                "message": format!(
+                                    "第 {index} 条 edit 要第 {occ} 处，但只命中 {} 处 —— 一个字都没改",
+                                    positions.len()
+                                ),
+                                "found": positions.len(),
+                                "lines": positions.iter().map(|p| line_of(content, *p)).collect::<Vec<_>>(),
+                                "hint": "occurrence 从 1 开始数。看看上面这些行号，确认你要的是第几处。",
+                                "changed": [],
+                            })
+                            .to_string());
+                        }
+                        let pos = positions[idx - 1];
+                        hits.push(Hit {
+                            start: pos,
+                            end: pos + old.len(),
+                            repl: new.to_string(),
+                            edit_index: *index,
+                        });
+                        summaries.push(json!({
+                            "index": index,
+                            "kind": "replace",
+                            "matches": positions.len(),
+                            "occurrence": occ,
+                            "lines": [line_of(content, pos)],
+                        }));
+                        continue;
+                    }
+
+                    // expect 给了 ⇒ 实际必须精确等于预期
+                    if let Some(exp) = expect {
+                        if positions.len() as u64 != *exp {
+                            return Ok(json!({
+                                "error": "expect_mismatch",
+                                "message": format!(
+                                    "第 {index} 条 edit 你预期 {} 处，实际命中 {} 处 —— 一个字都没改",
+                                    exp, positions.len()
+                                ),
+                                "expected": exp,
+                                "found": positions.len(),
+                                "lines": positions.iter().map(|p| line_of(content, *p)).collect::<Vec<_>>(),
+                                "hint": "要么把 expect 改成实际数（确认这些地方都该改），要么把 old 写长让它唯一。",
+                                "changed": [],
+                            })
+                            .to_string());
+                        }
+                    } else if positions.len() > 1 {
+                        // 默认必须唯一
+                        //
+                        // ⭐ 这里多给一条出路：`occurrence: N`。
+                        //    以前只能说「把 old 写长一点」—— 而写长就容易漂，
+                        //    漂了就 no_match，于是我只能换 python。这正是这次要解决的循环。
+                        return Ok(json!({
+                            "error": "ambiguous",
+                            "message": format!(
+                                "第 {index} 条 edit 的锚点命中 {} 处，但没说改哪一处 —— 一个字都没改",
+                                positions.len()
+                            ),
+                            "found": positions.len(),
+                            "lines": positions.iter().map(|p| line_of(content, *p)).collect::<Vec<_>>(),
+                            "hint": "三种出路：① 只改一处就给 occurrence: N（N 是上面行号里的第几个）；② 全改就加 all: true 和 expect: N；③ 把 old 写长让它唯一。**推荐 ①** —— 不用重抄原文。",
+                            "changed": [],
+                        })
+                        .to_string());
+                    }
+
+                    for &pos in &positions {
+                        hits.push(Hit {
+                            start: pos,
+                            end: pos + old.len(),
+                            repl: new.to_string(),
+                            edit_index: *index,
                         });
                     }
-                    env["closest"] = c;
-                } else {
-                    env["closest"] = Value::Null;
-                    env["hint"] = json!(
-                        "文件里没有相似的行。可能是路径错了，或者这段内容根本不在这里 —— 先 read 确认。"
-                    );
-                }
-                return Ok(env.to_string());
-            }
-
-            // expect 给了 ⇒ 实际必须精确等于预期
-            if let Some(exp) = spec.expect {
-                if positions.len() as u64 != exp {
-                    return Ok(json!({
-                        "error": "expect_mismatch",
-                        "message": format!(
-                            "第 {} 条 edit 你预期 {} 处，实际命中 {} 处 —— 一个字都没改",
-                            spec.index, exp, positions.len()
-                        ),
-                        "expected": exp,
-                        "found": positions.len(),
+                    summaries.push(json!({
+                        "index": index,
+                        "kind": "replace",
+                        "matches": positions.len(),
                         "lines": positions.iter().map(|p| line_of(content, *p)).collect::<Vec<_>>(),
-                        "hint": "要么把 expect 改成实际数（确认这些地方都该改），要么把 old 写长让它唯一。",
-                        "changed": [],
-                    })
-                    .to_string());
+                    }));
                 }
-            } else if positions.len() > 1 {
-                // 默认必须唯一
-                return Ok(json!({
-                    "error": "ambiguous",
-                    "message": format!(
-                        "第 {} 条 edit 的锚点命中 {} 处，但没说全改 —— 一个字都没改",
-                        spec.index, positions.len()
-                    ),
-                    "found": positions.len(),
-                    "lines": positions.iter().map(|p| line_of(content, *p)).collect::<Vec<_>>(),
-                    "hint": "把 old 写长一点（带上上下几行）让它唯一；确实要全改就加 all: true 和 expect: N。",
-                    "changed": [],
-                })
-                .to_string());
             }
-
-            for &pos in &positions {
-                hits.push(Hit {
-                    start: pos,
-                    end: pos + spec.old.len(),
-                    repl: spec.new.to_string(),
-                    edit_index: spec.index,
-                });
-            }
-            summaries.push(json!({
-                "index": spec.index,
-                "matches": positions.len(),
-                "lines": positions.iter().map(|p| line_of(content, *p)).collect::<Vec<_>>(),
-            }));
         }
 
         // ── 区间重叠检查 ──
@@ -785,16 +1233,23 @@ impl Tool for EditTool {
 
         let mut diff = String::new();
         for spec in &specs {
-            let mine: Vec<&Hit> = hits.iter().filter(|h| h.edit_index == spec.index).collect();
-            let old_lines = spec.old.lines().count().max(1);
-            let new_lines = spec.new.lines().count().max(1);
+            let mine: Vec<&Hit> = hits
+                .iter()
+                .filter(|h| h.edit_index == spec.index())
+                .collect();
+            // ⚠️ diff 直接从**文件里的真实内容**取（h.start..h.end），
+            //    不从 spec.old 取 —— 两种锚点共用一条 diff 路径，
+            //    而且 between 的「被切掉那段」只有内容里有。
             for h in &mine {
                 let ln = line_of(content, h.start);
+                let removed = &content[h.start..h.end];
+                let old_lines = removed.split('\n').count().max(1);
+                let new_lines = h.repl.split('\n').count().max(1);
                 diff.push_str(&format!("@@ -{ln},{old_lines} +{ln},{new_lines} @@\n"));
-                for l in spec.old.lines() {
+                for l in removed.lines() {
                     diff.push_str(&format!("-{l}\n"));
                 }
-                for l in spec.new.lines() {
+                for l in h.repl.lines() {
                     diff.push_str(&format!("+{l}\n"));
                 }
             }
