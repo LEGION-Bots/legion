@@ -64,6 +64,9 @@
     textSchema,
     hardbreakAttr,
     hardbreakSchema,
+    // ⚠️ 光有 schema 不够 —— **Shift+Enter 的键位绑定要单独装**，见下面 use 链
+    insertHardbreakCommand,
+    hardbreakKeymap,
     imageAttr,
     imageSchema,
   } from "@milkdown/kit/preset/commonmark";
@@ -681,6 +684,45 @@
             () => latest.onEscape?.()
           )
         )
+        /**
+         * ⭐⭐ **Shift+Enter 换行**（2026-11-05 实测修）
+         *
+         * ## 病：Shift+Enter 完全没反应
+         *
+         * 实测（CDP 真键盘事件）：
+         *
+         * ```text
+         * 打完「第一行」   <p>第一行</p>
+         * Shift+Enter     <p>第一行</p>   ← DOM 一点没变，brCount 0
+         * 接着打「第二行」 <p>第一行第二行</p>  ← 直接接上，没换行
+         * ```
+         *
+         * ## 根因：schema 装了，**键位没装**
+         *
+         * 本文件为了「md 语法一概不转」，只从 commonmark preset 挑了
+         * schema 那几个 `$node`（见 `cardOnlySchema` 的注释：**一个都不装，
+         * 只装自己需要的最小集**）。
+         *
+         * 但 `hardbreak` 有**两半**：
+         * - `hardbreakSchema` —— 节点类型（我们装了 ✅）
+         * - `hardbreakKeymap` —— **Shift-Enter → 插一个 hardbreak**（我们漏了 ❌）
+         *
+         * 而 `makeEnterBehavior` 里那句 `if (e.shiftKey) return false; // Shift+Enter 换行`
+         * 是个**放行**：它假设「后面有人接」。没人接 ⇒ 事件石沉大海。
+         *
+         * ⚠️ 别指望 `baseKeymap`：`prosemirror-commands` 的 baseKeymap 里
+         * **只有 `Shift-Backspace`，没有 `Shift-Enter`**（已 grep 确认）。
+         * Milkdown core 默认装的那个 keymap 也只是 baseKeymap + 覆盖 Backspace。
+         * ⇒ 这条键位**只能来自 commonmark preset**，必须显式 use。
+         *
+         * ⚠️ `insertHardbreakCommand` 必须在 `hardbreakKeymap` **之前** ——
+         * 前者把命令注册进 `commandsCtx`，后者才 `commands.call(...)` 得到它。
+         *
+         * （`commands` / `commandsCtx` 是 Milkdown core 的 internalPlugins，默认就有，
+         *   不需要额外 use。）
+         */
+        .use(insertHardbreakCommand)
+        .use(hardbreakKeymap)
         .use(history)
         .use(clipboard)
         .use(cursor)
