@@ -873,6 +873,49 @@
   }
 
   /* ═══════════════════════════════════════════════════════════
+     ⭐⭐ 让 ProseMirror **撑满** content（issue 197，2026-11-05）
+
+     ## 病是什么
+
+     输入区看着有 40px 高，但**只有中间 24px 能点进去** —— 点下面那 16px
+     焦点落到 `<body>`，毫无反应。实测整个 composer 95px 高，能聚焦的只占 25%。
+
+     ## 根因：Milkdown 插了一层包裹 div，把 `height: 100%` 的链断了
+
+     ```text
+     .lg-md-content   h=40   ← min-height: calc(var(--h-composer) - 48px)
+       .milkdown      h=24   ← ⚠️ Milkdown 自己插的，height:auto = 内容高
+         .ProseMirror h=24   ← 我们的 height:100% 是相对 .milkdown ⇒ 也是 24
+     ```
+
+     ## ⚠️ 为什么必须整条链走 flex
+
+     只加 `.milkdown { height: 100% }` **实测无效** —— 规则明明应用了，
+     computed 还是 23.9px（百分比在 flex item 链上不通）。
+     三层缺一层都不行，别「简化」回去。
+
+     ## ⚠️ 为什么用 `:has()`
+
+     `.lg-md-content` 也用于 **plain 模式**（textarea）。给容器加 flex 会改变
+     textarea 的高度行为，而 plain 天生撑满、本来就没这个毛病
+     ⇒ 只对**里面真有 `.milkdown`** 的 rich 模式生效。
+
+     判据同本文件的拖拽手柄那条：**能点多大范围，就该有多大范围显形**
+     —— 这里是反过来，视觉给了 40px 的框，只有 24px 能用。
+     ═══════════════════════════════════════════════════════════ */
+  .lg-md-content:has(> :global(.milkdown)) {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .lg-md :global(.milkdown) {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+
+  /* ═══════════════════════════════════════════════════════════
      ⭐ 拖拽手柄（照 VS Code 面板分隔条 sash 的做法）
      ───────────────────────────────────────────────────────────
      ## 第一版为什么别扭（2026-10-22 改）
@@ -1120,7 +1163,11 @@
     word-break: break-word;
     font-size: var(--fs-body);
     color: var(--text-1);
-    height: 100%;
+    /* ⚠️ 不能用 `height: 100%` —— 父级是 Milkdown 插的 `.milkdown`（auto），
+       百分比在那儿断链。整条链走 flex，见上面 `.lg-md-content:has()` 那段。 */
+    flex: 1 1 auto;
+    min-height: 0;
+    height: auto;
   }
 
   .lg-md :global(.ProseMirror p) {
