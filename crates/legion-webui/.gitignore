@@ -22,3 +22,9 @@ pnpm-debug.log*
 # ⚠️ 是生成物：`npm run dev` / `npm run build` 时会自动从 node_modules 同步
 #    （scripts/sync-pdfjs-assets.mjs）。入库会跟 pdfjs-dist 版本脱钩。
 public/pdfjs/
+# ⭐ 查证用的**真数据夹具**（dev-only，绝不入库）
+#
+# 内容是从 `~/.legion/legion.db` 导出的**用户真实聊天记录**（几 MB），
+# 只用于在快通道里复现「真高度分布」下的滚动问题（如 #191）。
+# 生成方式见 `src/lib/dev/ChatScrollProbe.svelte` 文件头。
+public/dev-fixture-*.json
