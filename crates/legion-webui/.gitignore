@@ -1,5 +1,16 @@
 # 依赖
-node_modules/
+#
+# ⚠️⚠️ **不能写成 `node_modules/`（带斜杠）**（2026-11-05 实测）
+#
+# 带尾斜杠的规则**只匹配目录**，而 worktree 脚本（`scripts/worktree-new.sh`）
+# 把 node_modules 做成**软链**（symlink）—— symlink 不是目录 ⇒ 匹配不上
+# ⇒ 每个新 worktree 里都冒出一个 `?? crates/legion-webui/node_modules`，
+#    每次都得手动处理。
+#
+# 实测：同一份 repo，软链下
+#   `node_modules/` → `?? ...node_modules`（未跟踪，要手动清）
+#   `node_modules`  → 被忽略 ✅（且目录本身照样匹配，没有副作用）
+node_modules
 
 # 构建产物
 dist/
