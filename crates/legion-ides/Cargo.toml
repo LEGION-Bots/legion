@@ -203,6 +203,8 @@ serde_json = "1"
 tracing = "0.1"
 
 [dev-dependencies]
+# ⭐ example 造测试图用（`vision_probe`）—— 生产代码走 `legion_core::vision`。
+image = { version = "0.25", default-features = false, features = ["png"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
 tempfile = "3"
 
