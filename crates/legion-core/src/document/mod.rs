@@ -148,7 +148,8 @@ pub fn show_inline(original_path: &str, copy_root: &std::path::Path) -> DocResul
 /// 两种 URL：
 /// | renderer | 打开什么 | 谁渲染 |
 /// |---|---|---|
-/// | `OurViewer`（pdf/md） | `http://127.0.0.1:PORT/view?file=…&token=…` | 我们的 viewer |
+/// | `OurViewer`（pdf/md） | `http://127.0.0.1:PORT/doc?file=…&token=…` | 我们的 viewer |
+///   （⚠️ 路由是 `/doc` 不是 `/view` —— 后者被根目录的 `view.html` 占了，见 `router.rs`）
 /// | `Browser`（html/其他） | `file:///…` | 浏览器自己 |
 fn show_external(original_path: &str) -> DocResult<ShowResult> {
     // 先把"文件不存在"挡掉 —— 否则浏览器会开一个空白页，比报错难查
@@ -214,7 +215,7 @@ pub enum ShowMode {
 /// ⚠️ 注意这张表**不再决定"内置还是外部"** ——
 /// 用户已定：一律开外部浏览器窗口，内置 viewer 不再由 `legion_show` 用。
 /// 这份判断只决定**外部窗口打开的是哪种 URL**：
-/// 我们的 viewer（`http://127.0.0.1:PORT/view?file=…`）还是 `file://`。
+/// 我们的 viewer（`http://127.0.0.1:PORT/doc?file=…`）还是 `file://`。
 pub fn renderer_for(path: &str) -> Renderer {
     let lower = path.to_ascii_lowercase();
     if lower.ends_with(".pdf") || lower.ends_with(".md") || lower.ends_with(".markdown") {
