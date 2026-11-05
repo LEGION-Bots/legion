@@ -455,12 +455,47 @@ pub struct TurnDto {
     pub messages: Vec<StoredMessageDto>,
 }
 
-/// 一条消息（IPC 形状）—— 对应前端的 `StoredMessage`。
+/** 一条消息（IPC 形状）—— 对应前端的 `StoredMessage`。 */
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StoredMessageDto {
     /// `"user"` / `"assistant"` / `"tool"` / `"system"`
     pub role: String,
+    /// ⭐ **谁说的** —— `"user"` / `"injected"`。
+    ///
+    /// # 为什么这个字段不能漏（2026-11-05 真机踩到）
+    ///
+    /// 这里原来**没有这个字段**，于是：
+    ///
+    /// ```text
+    /// 数据库 origin='injected'   ✅
+    ///   ↓ chat_log.rs 读回来      ✅
+    /// ChatMessage.origin=Injected ✅
+    ///   ↓ 这个 DTO             ❌ **丢了**
+    /// 前端拿到 origin=undefined
+    ///   ↓ history.ts: if (m.origin === "injected") break;
+    ///     undefined !== "injected" ⇒ **不跳过** ⇒ 渲染成用户气泡
+    /// ```
+    ///
+    /// 用户看到的是一个自己**从没打过**的蓝色气泡（内容是 vision 工具的
+    /// `Reflow.text`：「这三张图分别是什么颜色？……看不懂就说」）。
+    ///
+    /// ### ⚠️ 讽刺的是「上游明明有测试」
+    ///
+    /// `legion-ides/src/chat_log_hook.rs` 里有一条
+    /// `translate_carries_origin_both_ways`，注释写着「漏搬 origin 就等于没修 #18」。
+    /// 它确实钉住了 —— 但钉的是 **core → ChatMessage** 那一层。
+    /// **壳里这个 DTO 又丢了一次**，而那一层没有测试。
+    ///
+    /// ⇒ 判据：**每过一次层间边界都要问「这个字段带过去了吗」**，
+    ///    不能因为上一层有测试就假设整条链路都通。
+    ///
+    /// # `None` = 不知道（老数据）
+    ///
+    /// v4 之前落库的消息没存过 origin。**不要编一个默认值当成事实** ——
+    /// 前端拿到 `undefined` 时会走它的兵底（见 `history.ts`）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
     pub content: String,
     /// 多模态真身；空 = 纯文本
     pub parts: Vec<legion_core::domain::chat::ChatPart>,
@@ -526,6 +561,19 @@ impl From<legion_core::domain::chat::ChatMessage> for StoredMessageDto {
     fn from(m: legion_core::domain::chat::ChatMessage) -> Self {
         Self {
             role: m.role.as_str().to_string(),
+            // ⭐ **必须搬** —— 漏了它前端就把注入消息当用户气泡（见字段文档）。
+            //
+            // ⚠️ 存的是 `"user"` / `"injected"`，跟前端 `StoredOrigin` 字面量对上。
+            //    之前 `ChatOrigin` 自己没实现 `as_str`，这里手写 match ——
+            //    比 `format!("{:?}", ..).to_lowercase()` 好：后者靠 Debug 实现，
+            //    哪天有人给枚举加个 `#[derive]` 改名字就静默变了。
+            origin: m.origin.map(|o| {
+                match o {
+                    legion_core::domain::chat::ChatOrigin::User => "user",
+                    legion_core::domain::chat::ChatOrigin::Injected => "injected",
+                }
+                .to_string()
+            }),
             content: m.content,
             parts: m.parts,
             reasoning: m.reasoning,
@@ -1079,6 +1127,7 @@ mod serialize_tests {
     fn none_becomes_missing_field_not_null() {
         let dto = StoredMessageDto {
             role: "user".into(),
+            origin: None,
             content: "hi".into(),
             parts: vec![],
             reasoning: None,
@@ -1103,6 +1152,7 @@ mod serialize_tests {
     fn some_is_serialized_normally() {
         let dto = StoredMessageDto {
             role: "assistant".into(),
+            origin: Some("injected".into()),
             content: "".into(),
             parts: vec![],
             reasoning: Some("想一下".into()),
@@ -1196,5 +1246,82 @@ mod serialize_tests {
         assert!(json.contains("\"elapsedMs\":4200"));
         assert!(json.contains("\"endReason\":\"failed\""));
         assert!(json.contains("\"error\":\"炸了\""));
+    }
+}
+
+#[cfg(test)]
+mod origin_dto_tests {
+    use super::*;
+    use legion_core::domain::chat::{ChatMessage, ChatOrigin, ChatRole};
+
+    fn msg(origin: Option<ChatOrigin>) -> ChatMessage {
+        ChatMessage {
+            role: ChatRole::User,
+            origin,
+            content: "这三张图分别是什么颜色？".into(),
+            parts: Vec::new(),
+            reasoning: None,
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+        }
+    }
+
+    /// ⭐⭐ **核心判据：`origin` 必须活着穿过壳层这一关。**
+    ///
+    /// 2026-11-05 真机踩到：这个 DTO 原来**没有 `origin` 字段**，于是链路变成
+    ///
+    /// ```text
+    /// 库里 origin='injected' ✅ → ChatMessage.origin=Injected ✅
+    ///   → 这个 DTO ❌ 丢了 → 前端拿到 undefined
+    ///   → history.ts 里 `undefined !== "injected"` ⇒ 不跳过 ⇒ 渲染成用户气泡
+    /// ```
+    ///
+    /// 用户看到一个自己从没打过的蓝色气泡（vision 工具的 `Reflow.text`）。
+    ///
+    /// ⚠️ 这个 bug 之所以能藏住：`legion-ides/src/chat_log_hook.rs` 有一条
+    /// `translate_carries_origin_both_ways` 测过 origin —— 但它测的是
+    /// **core → ChatMessage** 那一层。**壳里这个 DTO 又丢了一次，而那层没测试。**
+    ///
+    /// 弄坏它：把 `origin: m.origin.map(...)` 删掉 ⇒ 这条红。
+    #[test]
+    fn origin_survives_the_shell_dto() {
+        let injected = StoredMessageDto::from(msg(Some(ChatOrigin::Injected)));
+        assert_eq!(
+            injected.origin.as_deref(),
+            Some("injected"),
+            "注入消息的 origin 必须在壳层活着 —— 丢了前端就把它画成用户气泡"
+        );
+
+        let user = StoredMessageDto::from(msg(Some(ChatOrigin::User)));
+        assert_eq!(user.origin.as_deref(), Some("user"));
+    }
+
+    /// 字面量必须跟前端 `StoredOrigin`（`"user" | "injected"`）逐字对上。
+    ///
+    /// ⚠️ 别用 `format!("{:?}").to_lowercase()` —— 那靠 Debug 实现，
+    /// 哪天有人改枚举名就静默变了，而且测试也一起静默通过。
+    #[test]
+    fn origin_literals_match_the_frontend_contract() {
+        let json =
+            serde_json::to_value(StoredMessageDto::from(msg(Some(ChatOrigin::Injected)))).unwrap();
+        assert_eq!(
+            json["origin"], "injected",
+            "JSON 里必须是字符串 \"injected\"，跟前端 StoredOrigin 对上"
+        );
+    }
+
+    /// 老数据（v4 之前没存过 origin）⇒ **字段不存在**，不是 `null`。
+    ///
+    /// ⚠️ 前端契约写的是 `origin?: StoredOrigin` —— `undefined` 表示「不知道」。
+    /// 给 `null` 的话 `origin === "injected"` 仍然是 false（行为碰巧一样），
+    /// 但 `"origin" in m` 会是 true ⇒ 前端没法区分「不知道」和「明确是 null」。
+    /// **不要给不知道的事实编一个默认值。**
+    #[test]
+    fn unknown_origin_is_absent_not_null() {
+        let json = serde_json::to_value(StoredMessageDto::from(msg(None))).unwrap();
+        assert!(
+            json.get("origin").is_none(),
+            "老数据不该有 origin 键（要 undefined 不要 null）：{json}"
+        );
     }
 }
