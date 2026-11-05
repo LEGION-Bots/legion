@@ -322,6 +322,61 @@
     bottomH = s.bottom;
   }
 
+  /**
+   * ⭐⭐ **重算 spacer，并把视口钉回原处**（issue #191）。
+   *
+   * ## 不钉会怎样（2026-11-05 实测：Edge 关掉 anchoring 模拟 WebKit）
+   *
+   * 切到长会话的完整链条：
+   *
+   * ```text
+   * ① 高度缓存被清空（换会话必须清，见 reset effect）
+   * ② 用估算 120/条 铺 spacer → 落位到底          topSpacer 3,720
+   * ③ 首屏渲染 → 量到真高 → fallback 定格成实测均值
+   * ④ 重算 spacer                                topSpacer 27,687
+   * ⑤ ⚠️ 没人管 scrollTop ⇒ 离底被撑开 23,968px，滚动条 55%，看到旧消息
+   * ```
+   *
+   * ⚠️ **为什么在 Chromium 上从来复现不出来**：Blink 有 scroll anchoring，
+   * 会替我们把 `scrollTop` 推同样的差额。**WebKit 没有这个特性**
+   * （`overflow-anchor` 是 Blink 的），macOS 的 WKWebView 就裸着。
+   * ⇒ **快通道（Chromium）结构上就看不到这个 bug**，别在那儿验
+   * （`chat-scroll-probe.html?noanchor=1` 才是同形环境）。
+   *
+   * ⚠️ 「WebKit 没有 scroll anchoring」是查资料 + 症状对上的结论，
+   * **没有在真机 WKWebView 上逐帧量过**（macOS 慢通道 agent 进不去）。
+   *
+   * ## 为什么是「按差额补」而不是「再 snap 一次」
+   *
+   * 补偿是**通用**的：用户停在中间看历史时，上方内容变高同样会把他正在看的
+   * 内容推走 —— 那也要补。`snapToBottom()` 只服务「贴底」，而且它会重设
+   * `win` + 再触发一轮量测，容易跟 RO 形成环。
+   *
+   * 判据：**谁改了视口上方的内容高度，谁就负责把视口钉回去。**
+   *
+   * @param beforeTop 重算**之前**的 `topH`（调用方在 apply 前读，不能在这里读）
+   */
+  async function reapplySpacersKeepingViewport(beforeTop: number) {
+    applySpacers();
+
+    // ⚠️⚠️ **必须等一次 DOM flush 再补**（2026-11-05 实测踩过）
+    //
+    // `applySpacers()` 只是写 `$state`（`topH`），DOM 的新高度要等 Svelte 刷新
+    // 才生效。若紧接着 `scrollTop += delta`，此刻 `scrollHeight` 还是**旧值**
+    // ⇒ 加法被**旧最大值钳位** ⇒ 白加。表现是「代码看着对、数字一动不动」。
+    //
+    // `tick()` 在微任务里 resolve（同一帧内、paint 之前）⇒ 补完不多一帧闪烁。
+    await tick();
+
+    const delta = topH - beforeTop;
+    if (delta !== 0 && scrollEl) {
+      scrollEl.scrollTop += delta;
+      // 位置变了 ⇒「在不在底部」要重判（否则吸底态 true 却不在底）
+      syncAtBottom();
+    }
+    if (DEBUG) debugInfo = snapshot();
+  }
+
   /** 更新「在不在底部」（**不进 render** —— 窗口可能不用动，但位置变了） */
   function syncAtBottom() {
     if (!scrollEl) {
@@ -617,7 +672,10 @@
         const before = rowHeights.fallbackHeight();
         const after = rowHeights.freezeFallbackFromCache();
         if (after !== before) {
-          requestAnimationFrame(() => applySpacers());
+          // ⚠️ **在 RO 回调里**读 beforeTop = 还没 apply 的旧值。
+          //    放进 rAF 里读就成了新值，差额恒为 0 ⇒ 补偿静默失效。
+          const beforeTop = topH;
+          requestAnimationFrame(() => void reapplySpacersKeepingViewport(beforeTop));
         }
       }
 
