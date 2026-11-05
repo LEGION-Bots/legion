@@ -184,6 +184,36 @@ pub fn system_path_entries() -> Vec<String> {
     }
 }
 
+/// **探测用户 shell 时给子进程的「起步 PATH」**。
+///
+/// # 为什么需要（鸡生蛋，2026-11-05 评审指出）
+///
+/// 探测子进程继承的是**当前进程的 PATH**。而 legion 是 GUI app ⇒ 拿到的是
+/// `/usr/bin:/bin:/usr/sbin:/sbin`。很多工具的激活脚本是这种写法：
+///
+/// ```text
+/// eval "$(mise activate zsh)"     ← 靠 PATH 找 mise
+/// ```
+///
+/// 残 PATH 下 `mise` 找不到 ⇒ 激活失败 ⇒ **探测也拿不到 mise 的路径**。
+/// 死循环：要拿 PATH 得先有 PATH。
+///
+/// ⇒ 探测前先把静态兜底目录（`/usr/local/bin` / `~/.local/bin` / `~/.cargo/bin`）
+///   拼进去。那些正是 mise / rustup / pipx 的常见落地。
+///
+/// ⚠️ **只给探测子进程用**，不直接写进主进程 —— 主进程看到的 PATH 仍然经过
+///    完整的四层合并（优先序由 [`resolve_path`] 决定）。
+///
+/// # 这台机器上它被掩盖了
+///
+/// 实测（2026-11-05）：本机 `.zshrc` 里写的是 `command /usr/local/bin/mise`
+/// （**绝对路径**）⇒ 残 PATH 下也能激活 ⇒ 看不出这个问题。
+/// 但那是**这台机器的巧合**，不是机制保证的。判据：**结果对 ≠ 机制对。**
+pub fn probe_bootstrap_path() -> String {
+    let current = std::env::var("PATH").unwrap_or_default();
+    merge_paths(&current, &fallback_path_entries().join(":"))
+}
+
 /// **L3**：解析用户**登录 + 交互** shell 的 `$PATH`。失败返回 `None`（调用方走 L1 保底）。
 ///
 /// ## 为什么必须 `-l` 和 `-i` 两个都要
@@ -231,6 +261,11 @@ pub fn probe_user_shell_path() -> Option<String> {
             .arg("-i")
             .arg("-c")
             .arg(&script)
+            // ⭐ 给探测用的 shell 一个**兜底起步 PATH**（解决鸡生蛋）。
+            //    否则 `.zshrc` 里 `eval "$(mise activate zsh)"` 这种
+            //    「靠 PATH 找 mise」的写法在残 PATH 下会失败。
+            //    详见 [`probe_bootstrap_path`]。
+            .env("PATH", probe_bootstrap_path())
             // stdin 必须是 null：交互 shell 可能等输入，接管道会卡住。
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
@@ -754,6 +789,35 @@ mod tests {
         }
     }
 
+    // ---------- probe_bootstrap_path（鸡生蛋加固）----------
+
+    /// 探测用的起步 PATH 必须含静态兜底目录。
+    ///
+    /// 判据：`.zshrc` 里 `eval "$(mise activate zsh)"` 这种「靠 PATH 找工具」的
+    /// 写法，在残 PATH 下会找不到 `mise` ⇒ 激活失败 ⇒ 探测也拿不到 mise 的路径。
+    ///
+    /// ⚠️ **这台机器上复现不了**：mise 装在 `/usr/local/bin`，而 `zsh -l` 会通过
+    /// `path_helper` 读 `/etc/paths`（L1 已含它）。所以这条只是防**别的机器**
+    /// （mise 装在 `~/.local/bin` 之类不在 L1 的位置）。
+    #[test]
+    fn probe_bootstrap_path_includes_fallback_dirs() {
+        let boot = probe_bootstrap_path();
+        assert!(
+            boot.contains("/usr/local/bin"),
+            "探测起步 PATH 缺 /usr/local/bin：\n{boot}"
+        );
+        if !std::env::var("HOME").unwrap_or_default().is_empty() {
+            assert!(
+                boot.contains(".cargo/bin"),
+                "探测起步 PATH 缺 ~/.cargo/bin：\n{boot}"
+            );
+            assert!(
+                boot.contains(".local/bin"),
+                "探测起步 PATH 缺 ~/.local/bin：\n{boot}"
+            );
+        }
+    }
+
     // ---------- system_path_entries (L1) ----------
 
     #[cfg(target_os = "macos")]
@@ -850,18 +914,30 @@ mod tests {
     ///
     /// **而当时那 15 条测试全绿** —— 因为它们只验了「不重复 / 不空段」，
     /// 没验「段本身是不是合法」。⇒ 测试绿 ≠ 对。
+    ///
+    /// # ⚠️ 什么算「脏」，什么不算（2026-11-05 评审纠正）
+    ///
+    /// 第一版把「含空白」也当成脏，那是**错的**：
+    ///
+    /// ```text
+    /// /Users/mima0000/Library/Application Support/com.ides.desktop/bin
+    ///                                  ↑ 空格，但这是**合法路径**
+    /// ```
+    ///
+    /// ides 把自己装在 `Application Support` 里，那是 macOS 的标准位置。
+    /// PATH 里带空格完全合法（shell 只在 split 时看 `:`，不看空格）。
+    /// ⇒ 把空白判脏会让这条测试在**真实的 agent 环境里永久红**，
+    ///   而 CI（Linux、路径短且无空格）把它掩盖了。
+    ///
+    /// **真正要抓的是「引号」和「相对路径」** —— 那两个才是探测环节的故障信号。
+    /// 判据：**只断言「机制坏了会怎样」，不断言「环境长什么样」。**
     #[test]
     fn resolve_path_every_segment_is_a_clean_absolute_path() {
         let r = resolve_path();
         for seg in r.value.split(':').filter(|s| !s.is_empty()) {
             assert!(
                 !seg.contains('"') && !seg.contains('\''),
-                "PATH 段里混进了引号：{seg:?}\n完整 PATH：\n{}",
-                r.value
-            );
-            assert!(
-                !seg.chars().any(char::is_whitespace),
-                "PATH 段里有空白：{seg:?}\n完整 PATH：\n{}",
+                "PATH 段里混进了引号（探测脚本转义错了？）：{seg:?}\n完整 PATH：\n{}",
                 r.value
             );
             assert!(

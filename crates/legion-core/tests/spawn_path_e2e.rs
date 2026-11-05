@@ -1,31 +1,83 @@
 //! 端到端：**在真实的「残 PATH」下，机制能不能把工具找回来**（issue #200）。
 //!
-//! ⭐ 这个文件是为了模拟 **launchd 启动 GUI app** 那个现场：
+//! ⭐ 这个文件模拟 **launchd 启动 GUI app** 那个现场：
 //! 进程继承到的 PATH 只有 `/usr/bin:/bin:/usr/sbin:/sbin`，
 //! 然后看 `legion_core::spawn` 能不能把 `cargo` / `node` / `uvx` 找回来。
 //!
-//! # 为什么单独一个文件
+//! # ⚠️⚠️ 为什么这里只有**一个** `#[test]`（2026-11-05 评审抓到的真 bug）
 //!
-//! 它会**改进程的 `PATH`**（`std::env::set_var`）。放进 `src/` 的单元测试里
-//! 会跟同进程里并行的其它测试抢环境变量。
+//! 第一版拆成了三个测试。`cargo test` **默认多线程并行跑同一个文件里的测试**，
+//! 而三个测试**都在改同一个进程的环境变量**（`PATH` / `SHELL`）——
+//! 于是互相污染，实测 **8 次跑 2 次红**。
 //!
-//! 每个集成测试文件是**独立进程** ⇒ 环境天然隔离，改坏了也污染不到别人。
+//! 具体怎么红的：
 //!
-//! # 为什么可以改 PATH 而不管「多线程读 env」
+//! ```text
+//! thread A: set_var("SHELL", "/bin/false")        ← 测降级
+//! thread B: ensure_path()                          ← OnceLock，只跑一次！
+//!           └→ 探测用的是 A 刚设的 SHELL ⇒ 失败 ⇒ 永久降级
+//! thread A: 恢复 SHELL
+//! thread B: 断言「环境里 PATH == ensure_path 算出的」 ⇒ 不相等 ⇒ 红
+//! ```
 //!
-//! 这里只有一个测试函数在跑（下面两个 `#[test]` 用 `--test-threads=1` 语义
-//! 也能工作：它们都不依赖另一个跑完）。而且改的是**测试进程自己**，
-//! 不是 legion 本体 —— 出事最多是这个测试挂了。
+//! 更糟的是它**随机** —— 绿的时候你以为验过了。这正是「测试绿 ≠ 对」。
+//!
+//! ⇒ 合成一个测试，三步串行。进程环境只有一个，就不能让两个线程同时改它。
+//!
+//! # 为什么可以放心改进程的 `PATH`
+//!
+//! 集成测试每个文件是**独立进程** ⇒ 改坏了也只污染自己。
 
 use legion_core::spawn;
 
 /// launchd 给 GUI app 的原始 PATH —— 这就是我们一切麻烦的起点。
 const RESIDUAL_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 
+/// 记录改动前的环境，`Drop` 时恢复 —— 让每一步都能独立使用。
+struct EnvGuard {
+    path: String,
+    shell: Option<String>,
+}
+
+impl EnvGuard {
+    fn capture() -> Self {
+        Self {
+            path: std::env::var("PATH").unwrap_or_default(),
+            shell: std::env::var("SHELL").ok(),
+        }
+    }
+
+    fn restore(&self) {
+        std::env::set_var("PATH", &self.path);
+        match &self.shell {
+            Some(s) => std::env::set_var("SHELL", s),
+            None => std::env::remove_var("SHELL"),
+        }
+    }
+}
+
+#[test]
+fn residual_path_scenarios() {
+    // ─────────────────────────────────────────────────────────────
+    // 第 1 步：从残 PATH 出发，`resolve_path()` 必须找回更多目录
+    // ─────────────────────────────────────────────────────────────
+    step_residual_path_recovers_more();
+
+    // ─────────────────────────────────────────────────────────────
+    // 第 2 步：`ensure_path()` 真改进程环境，且幂等
+    //         ⚠️ 必须在第 3 步**之前** —— 第 3 步会污染 SHELL
+    // ─────────────────────────────────────────────────────────────
+    step_ensure_path_sets_env_and_is_idempotent();
+
+    // ─────────────────────────────────────────────────────────────
+    // 第 3 步：探测失败时**优雅降级**，不 panic、不返回空 PATH
+    // ─────────────────────────────────────────────────────────────
+    step_probe_failure_degrades_gracefully();
+}
+
 /// ⭐ 核心判据：**从残 PATH 出发，`resolve_path()` 必须能找回更多目录。**
 ///
-/// 这条是本 PR 的存在理由。它不验「具体某条路径在不在」（那跟机器有关），
-/// 只验「机制起作用了吗」：
+/// 它不验「具体某条路径在不在」（那跟机器有关），只验「机制起作用了吗」：
 ///
 /// | 层 | 从哪来 |
 /// |---|---|
@@ -34,15 +86,12 @@ const RESIDUAL_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 /// | 兜底 | `/usr/local/bin`、`~/.cargo/bin`、`~/.local/bin` … |
 ///
 /// 三层里**任何一层起作用**，结果都会比 4 条多。
-#[test]
-fn residual_path_still_yields_more_than_system_dirs() {
-    let inherited_before = std::env::var("PATH").unwrap_or_default();
+fn step_residual_path_recovers_more() {
+    let guard = EnvGuard::capture();
     std::env::set_var("PATH", RESIDUAL_PATH);
 
     let r = spawn::resolve_path();
-
-    // 恢复（无论断言成败都该恢复；用 guard 太绕，直接先算完再断言）。
-    std::env::set_var("PATH", &inherited_before);
+    guard.restore();
 
     let entries: Vec<&str> = r.value.split(':').filter(|s| !s.is_empty()).collect();
 
@@ -53,7 +102,7 @@ fn residual_path_still_yields_more_than_system_dirs() {
         r.value
     );
 
-    // 静态兜底必须在了（这是**最后一道**保险，不依赖任何外部条件）。
+    // 静态兜底必须在了（**最后一道**保险，不依赖任何外部条件）。
     assert!(
         r.contains("/usr/local/bin"),
         "静态兜底没生效，PATH 里没有 /usr/local/bin：\n{}",
@@ -73,21 +122,27 @@ fn residual_path_still_yields_more_than_system_dirs() {
         }
     }
 
+    // ⭐ 说清「探测成没成」—— 这决定了这次跑出来的结果能证明多少：
+    //
+    //   探测成功 ⇒ L3 也贡献了（`node` / `uvx` 这类只在 mise 里的工具能拿到）
+    //   探测失败 ⇒ 只剩 L1 + 兜底（`cargo` 有，`node` / `uvx` **没有**）
+    //
+    // ⚠️ 后者**不是失败**（降级是设计），但它意味着这次运行**证明不了
+    //   「node/uvx 在残 PATH 下也能拿到」**。别把降级态当成功态汇报。
     eprintln!(
-        "[info] 残 PATH → {} 条（探测={}，L1={} 条）",
+        "[info] 残 PATH → {} 条；L3 探测 {}；L1 {} 条",
         entries.len(),
-        r.probe_succeeded(),
+        if r.probe_succeeded() {
+            "成功"
+        } else {
+            "失败/降级"
+        },
         r.system.len()
     );
 }
 
 /// `ensure_path()` 必须**真的改了进程环境**，而且**幂等**。
-///
-/// ⚠️ 这条不能和上面那个同时跑（都动 `PATH`）—— 用 `--test-threads=1` 或
-/// 直接依赖「它们改的是同一个值、结果一致」这个性质。
-/// 实际上两个都从残 PATH 出发，结果一样，所以并行也安全。
-#[test]
-fn ensure_path_sets_env_and_is_idempotent() {
+fn step_ensure_path_sets_env_and_is_idempotent() {
     std::env::set_var("PATH", RESIDUAL_PATH);
 
     let first = spawn::ensure_path();
@@ -111,18 +166,25 @@ fn ensure_path_sets_env_and_is_idempotent() {
         spawn::current_path_resolution().is_some(),
         "ensure_path 跑过了，current_path_resolution 还是 None"
     );
+
+    eprintln!(
+        "[info] ensure_path 后 {} 条（探测 {}）",
+        now.split(':').filter(|s| !s.is_empty()).count(),
+        if first.probe_succeeded() {
+            "成功"
+        } else {
+            "失败/降级"
+        }
+    );
 }
 
-/// ⚠️ 这条是**给 Windows / 异常环境的约定测试**：探测失败**不能 panic**。
+/// ⚠️ `SHELL=/bin/false` 是最常见的现场（用户把登录 shell 设成 nologin）。
 ///
-/// `SHELL=/bin/false` 是最常见的现场（用户把登录 shell 设成 nologin）。
 /// 那时 `probe_user_shell_path()` 返回 `None`，机制必须降级到 L1 + 兜底，
-/// **而不是 panic 或者返回空 PATH**。
+/// **而不是 panic 或者返回空 PATH**（空 PATH 比残 PATH 更糟 —— 连 `sh` 都找不到）。
 #[cfg(unix)]
-#[test]
-fn probe_failure_degrades_gracefully_without_panic() {
-    let old_shell = std::env::var("SHELL").ok();
-    let old_path = std::env::var("PATH").unwrap_or_default();
+fn step_probe_failure_degrades_gracefully() {
+    let guard = EnvGuard::capture();
 
     std::env::set_var("SHELL", "/bin/false");
     std::env::set_var("PATH", RESIDUAL_PATH);
@@ -130,14 +192,9 @@ fn probe_failure_degrades_gracefully_without_panic() {
     // 不 panic 就是通过的一半。
     let r = spawn::resolve_path();
 
-    std::env::set_var("PATH", &old_path);
-    match old_shell {
-        Some(s) => std::env::set_var("SHELL", s),
-        None => std::env::remove_var("SHELL"),
-    }
+    guard.restore();
 
-    // 另一半：降级之后 PATH **不能是空的** —— 空 PATH 比残 PATH 更糟
-    //（所有命令都找不到，包括 `sh` 自己）。
+    // 另一半：降级之后 PATH **不能是空的**。
     assert!(
         !r.value.is_empty(),
         "探测失败后 PATH 变空了 —— 这比原来更糟"
@@ -152,4 +209,18 @@ fn probe_failure_degrades_gracefully_without_panic() {
         "降级后静态兜底没了：\n{}",
         r.value
     );
+
+    eprintln!(
+        "[info] SHELL=/bin/false 时 → {} 条（探测{}）",
+        r.value.split(':').filter(|s| !s.is_empty()).count(),
+        if r.probe_succeeded() {
+            "竟然成功了？"
+        } else {
+            "如期失败，已降级"
+        }
+    );
 }
+
+/// 非 unix 没有 `SHELL` 这套东西，跳过。
+#[cfg(not(unix))]
+fn step_probe_failure_degrades_gracefully() {}
