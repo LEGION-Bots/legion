@@ -73,6 +73,11 @@ fn residual_path_scenarios() {
     // 第 3 步：探测失败时**优雅降级**，不 panic、不返回空 PATH
     // ─────────────────────────────────────────────────────────────
     step_probe_failure_degrades_gracefully();
+
+    // ─────────────────────────────────────────────────────────────
+    // 第 4 步：**宿主注入的 MISE_* 不能污染探测**（2026-11-05 真实踩到）
+    // ─────────────────────────────────────────────────────────────
+    step_host_injected_env_does_not_pollute_probe();
 }
 
 /// ⭐ 核心判据：**从残 PATH 出发，`resolve_path()` 必须能找回更多目录。**
@@ -224,3 +229,87 @@ fn step_probe_failure_degrades_gracefully() {
 /// 非 unix 没有 `SHELL` 这套东西，跳过。
 #[cfg(not(unix))]
 fn step_probe_failure_degrades_gracefully() {}
+
+/// ⭐⭐ **宿主 app 注入的 `MISE_*` 不能污染探测**（2026-11-05 真实踩到）。
+///
+/// # 现场
+///
+/// 阿呆在 **ides 的环境里**跑 legion 的测试 —— ides 把 `MISE_DATA_DIR` 重定向到
+/// 它自己的 `bin/mise-data`（ides 内置一套 mise，**legion 没有**）。
+///
+/// 结果：探测拿到 13 条，但 `node` / `npm` / `uv` / `uvx` 全 ✗ ——
+/// 因为 mise 挂出来的是 `.../ides.desktop/bin/mise-data/installs/node`，
+/// 那里根本没有工具。而用户自己开终端明明能用。
+///
+/// # 判据
+///
+/// **探测的语义是「用户自己开终端会看到什么」，不是「我这个进程看到什么」。**
+///
+/// # 怎么验（第一版验法失败了，记下来）
+///
+/// 第一版：设一个**不存在的** `MISE_DATA_DIR`，看它会不会出现在结果里。
+/// ❌ **抓不住** —— 目录不存在 ⇒ mise hook 输出为空 ⇒ 什么都不挂。
+/// 假数据太假，测了个空气。
+///
+/// 现在：**用一个假 shell 直接回报它收到的环境**。这是验机制本身，
+/// 不依赖 mise 的任何行为：
+///
+/// ```sh
+/// #!/bin/sh
+/// printf '<start>%s<end>' "$MISE_DATA_DIR"     ← 把收到的值原样吐回来
+/// ```
+///
+/// 剔除生效 ⇒ 吐回空 ⇒ 拿不到；没剔除 ⇒ 吐回那个值。
+/// **判据：让子进程自己说它看到了什么，别从结果倒推。**
+#[cfg(unix)]
+fn step_host_injected_env_does_not_pollute_probe() {
+    use std::io::Write as _;
+
+    let guard = EnvGuard::capture();
+
+    // 造一个假的 shell：唯一作用是把收到的 `MISE_DATA_DIR` 吐回来。
+    let dir = std::env::temp_dir().join(format!("legion-probe-test-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let fake_shell = dir.join("fakeshell.sh");
+    let marker_start = legion_core::spawn::SHELL_PROBE_START;
+    let marker_end = legion_core::spawn::SHELL_PROBE_END;
+    {
+        let mut f = std::fs::File::create(&fake_shell).expect("建不了假 shell");
+        // 把 `$MISE_DATA_DIR` 和 `$IDES_HOME` 都吐回来（两个都要验）。
+        write!(
+            f,
+            "#!/bin/sh\nprintf '{marker_start}%s|%s{marker_end}' \"$MISE_DATA_DIR\" \"$IDES_HOME\"\n"
+        )
+        .unwrap();
+    }
+    let mut perms = std::fs::metadata(&fake_shell).unwrap().permissions();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        perms.set_mode(0o755);
+    }
+    std::fs::set_permissions(&fake_shell, perms).unwrap();
+
+    const INJECTED: &str = "/somewhere/injected-by-host-app";
+    std::env::set_var("SHELL", &fake_shell);
+    std::env::set_var("MISE_DATA_DIR", INJECTED);
+    std::env::set_var("IDES_HOME", INJECTED);
+
+    let got = spawn::probe_user_shell_path();
+
+    guard.restore();
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert!(
+        got.as_deref().is_none_or(|v| !v.contains(INJECTED)),
+        "宿主注入的变量泄漏进了探测子进程 —— 假 shell 回报的是：{got:?}\n\
+         （期望 MISE_DATA_DIR 和 IDES_HOME 都被剔除，即回报空串）"
+    );
+
+    eprintln!("[info] 宿主注入变量剔除检查：假 shell 回报 = {got:?}");
+}
+
+/// 非 unix 没有这套东西。
+/// 非 unix 没有这套东西。
+#[cfg(not(unix))]
+fn step_host_injected_env_does_not_pollute_probe() {}

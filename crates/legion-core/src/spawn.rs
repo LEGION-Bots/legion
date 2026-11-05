@@ -214,6 +214,43 @@ pub fn probe_bootstrap_path() -> String {
     merge_paths(&current, &fallback_path_entries().join(":"))
 }
 
+/// 探测时**必须剔除**的、由**宿主 app 注入**的环境变量前缀。
+///
+/// # 为什么（2026-11-05 真实踩到的）
+///
+/// 探测的语义是「**用户自己开终端会看到什么**」。但探测子进程继承当前进程的
+/// 环境 —— 而如果 legion 是被别的 app 拉起来的（或用户环境里已有这些变量），
+/// 子进程看到的就不是用户的终端。
+///
+/// 实测（ides 的环境里跑）：
+///
+/// ```text
+/// 带 MISE_DATA_DIR（ides 重定向到自己 bin/mise-data）：
+///   .../ides.desktop/bin/mise-data/installs/node/latest/bin   ← 那里没有工具
+/// 不带（用户真实视角）：
+///   ~/.local/share/mise/installs/node/latest/bin              ← 真的有
+/// ```
+///
+/// ⇒ 探测拿到的 13 条里 `node` / `npm` / `uv` / `uvx` **全 ✗**，
+///   而用户自己开终端明明能用。
+///
+/// # 为什么剔除是安全的
+///
+/// 用户的 `.zshrc` 里如果**自己设了** `MISE_*`，`-l -i` 执行过程中会**重新生效**
+/// ⇒ 剔除继承来的那份不会丢掉用户的真实配置，只会丢掉**宿主注入的**那份。
+///
+/// ⚠️ 前缀匹配（`MISE_*`）而不是逐个列举：mise 的变量一直在增加
+/// （`MISE_DATA_DIR` / `MISE_CONFIG_DIR` / `MISE_CACHE_DIR` / `MISE_SHIMS_DIR` …），
+/// 漏一个就是同一类 bug 换个名字回来。
+const HOST_INJECTED_ENV_PREFIXES: &[&str] = &["MISE_", "IDES_"];
+
+/// 某变量是不是「宿主 app 注入的」。
+pub fn is_host_injected_env(key: &str) -> bool {
+    HOST_INJECTED_ENV_PREFIXES
+        .iter()
+        .any(|p| key.starts_with(p))
+}
+
 /// **L3**：解析用户**登录 + 交互** shell 的 `$PATH`。失败返回 `None`（调用方走 L1 保底）。
 ///
 /// ## 为什么必须 `-l` 和 `-i` 两个都要
@@ -271,6 +308,18 @@ pub fn probe_user_shell_path() -> Option<String> {
             .stdout(std::process::Stdio::piped())
             // 交互 shell 会往 stderr 打「no job control」这类噪音，直接丢。
             .stderr(std::process::Stdio::null());
+
+        // ⚠️ 剔除**宿主 app 注入的**变量（`MISE_*` / `IDES_*`）。
+        //    不剔的话，探测看到的是「宿主 app 的终端」而不是「用户的终端」。
+        //    详见 [`HOST_INJECTED_ENV_PREFIXES`]。
+        //
+        //    用前缀**遍历**而不是逐个列举 —— mise / ides 的变量一直在增加，
+        //    漏一个就是同一类 bug 换个名字回来。
+        for (k, _) in std::env::vars() {
+            if is_host_injected_env(&k) {
+                cmd.env_remove(&k);
+            }
+        }
 
         let mut child = match cmd.spawn() {
             Ok(c) => c,
