@@ -217,6 +217,8 @@ pub fn legion_toolset_with_workbenches(
     set.add(Arc::new(crate::show_tool::LegionShowTool::new(&scope)));
     // ⭐ 看图（issue #194）—— 亲看回流，**不需要 scope**（只看本地路径）。
     set.add(Arc::new(crate::vision_tool::LegionVisionTool::new()));
+    // ⭐ 驱动浏览器（issue #189）—— 也不需要 scope（会话状态在执行体内部）。
+    set.add(Arc::new(crate::browser_tool::LegionBrowserTool::new()));
     // 三个绑了 scope 的文件系统工具
     for tool in crate::fs_tools::scoped_tools(scope.fs()) {
         set.add(tool);

@@ -41,6 +41,12 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["r
 #    ⚠️ 它是【阻塞】客户端 —— 骨架期够用（MCP 是请求-响应）。
 #    将来要并发再换/包一层，那时是**加实现**，不是改契约。
 ureq = "3.4.2"
+# ⭐ CDP 的 WebSocket 客户端（#189 legion_browser 的驱动层）。
+#    ⚠️ 为什么是【同步】tungstenite 而不是 tokio-tungstenite：
+#    core 契约纯同步、故意不引 tokio（见 ports.rs / spawn.rs 顶部注释），
+#    异步桥锁死在适配层（ides 走 spawn_blocking，跟 document::show 同款）。
+#    ⚠️ 不开 TLS feature：CDP 是本地 `ws://127.0.0.1` 明文，不需要。
+tungstenite = "0.30"
 
 # ⭐ **图片解码 + 缩放**（issue #194 vision）。
 #

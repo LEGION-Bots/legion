@@ -263,6 +263,9 @@ impl PlatformToolset {
         //    （`GuardedTool` wrap `call`），不是这里。**别在声明层加审批逻辑。**
         tools.extend(super::fs_tools::tools());
 
+        // ⭐⭐ 浏览器驱动（一个工具 + action 路由）住在 `browser_tools.rs`（issue #189）。
+        tools.extend(super::browser_tools::tools());
+
         // ⭐⭐ 工具审计（列表 + 详情）—— 形状照 `docs/tool-design.md` §9。
         //
         // ⚠️ 两条分开而不是一个带 `detail: true`：流水账没有「当前值」，

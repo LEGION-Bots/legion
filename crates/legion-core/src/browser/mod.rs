@@ -31,6 +31,8 @@
 //! registry.rs  ← 进程登记：防僵尸 / 防孤儿（退出时清理）
 //! ```
 
+/// ⭐ CDP 的 WebSocket 客户端（#189 —— agent 自己驱动浏览器的「发命令」这半边）。
+pub mod cdp;
 pub mod launch;
 /// ⭐ 我们 spawn 的浏览器进程的登记表（防僵尸 / 防孤儿）。
 pub mod registry;
