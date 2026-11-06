@@ -278,6 +278,28 @@ impl Roots {
         self.profiles().join(agent)
     }
 
+    /// 某个 agent 的**浏览器 profile**（登录态 / cookie / localStorage）—— issue #223。
+    ///
+    /// # 为什么不放 `profile(agent)/browser/`
+    ///
+    /// 也可以，但这两个东西的**生命周期语义不同**：
+    ///
+    /// | 目录 | 装什么 | 换掉它 = ? |
+    /// |---|---|---|
+    /// | `profiles/<agent>/` | memory.redb、persona | **换人** |
+    /// | `browser/<agent>/` | 浏览器登录态 | **还是同一个人，只是要重登** |
+    ///
+    /// ⇒ 分开放，将来「重登一次」不必碰本体（本体里有 redb 文件锁，
+    /// 动它会打断正在跑的 agent）。
+    ///
+    /// # ⚠️ 绝不能放 `documents`（`~/Documents/legion_home/workspace/`）
+    ///
+    /// 那是 **cwd** —— agent 所有工具的默认作用目标。一次 `git clean -fdx`
+    /// / `rm -rf *` 就把登录态删了。**这不是小概率，那正是它干活的地方。**
+    pub fn browser_profile(&self, agent: &str) -> PathBuf {
+        self.data.join("browser").join(agent)
+    }
+
     /// 构建产物（node_modules / target）—— **不是资产**，可清理
     pub fn build_dir(&self, agent: &str) -> PathBuf {
         self.data.join("build").join(agent)

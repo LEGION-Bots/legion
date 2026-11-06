@@ -21,7 +21,7 @@ async fn open_eval_snapshot_close_roundtrip() {
     )
     .unwrap();
 
-    let tool = LegionBrowserTool::new();
+    let tool = LegionBrowserTool::new(None);
 
     // 先收集所有结果（不中途 panic），确保 close 一定会被调、文件一定会被删
     let open_r = tool
@@ -53,7 +53,7 @@ async fn open_eval_snapshot_close_roundtrip() {
 /// 没 open 就 snapshot/eval ⇒ 明确报错「先 open」，不是空壳、不是 panic。
 #[tokio::test]
 async fn action_before_open_says_so() {
-    let tool = LegionBrowserTool::new();
+    let tool = LegionBrowserTool::new(None);
 
     let r = tool.call(r#"{"action":"snapshot"}"#).await;
     match r {
@@ -83,7 +83,7 @@ async fn screenshot_saves_file_and_reflows() {
     )
     .unwrap();
 
-    let tool = LegionBrowserTool::new();
+    let tool = LegionBrowserTool::new(None);
     let _ = tool
         .call(&format!(
             r#"{{"action":"open","url":"{}"}}"#,
@@ -131,7 +131,7 @@ async fn screenshot_saves_file_and_reflows() {
 /// reflow 只在 screenshot 时触发；没截图就不回流。
 #[tokio::test]
 async fn reflow_only_for_screenshot_action() {
-    let tool = LegionBrowserTool::new();
+    let tool = LegionBrowserTool::new(None);
     // 非 screenshot action 不回流
     assert!(tool.reflow(r#"{"action":"eval"}"#, "").await.is_none());
     // 没截图，last_shot 空 ⇒ 也不回流
@@ -262,7 +262,7 @@ async fn click_dispatches_a_real_trusted_event() {
     }
 
     let file = write_click_page("trusted");
-    let tool = LegionBrowserTool::new();
+    let tool = LegionBrowserTool::new(None);
     let _ = tool
         .call(&args(
             serde_json::json!({ "action": "open", "url": file.display().to_string() }),
@@ -328,7 +328,7 @@ async fn click_on_link_changes_url() {
     )
     .unwrap();
 
-    let tool = LegionBrowserTool::new();
+    let tool = LegionBrowserTool::new(None);
     let _ = tool
         .call(&args(
             serde_json::json!({ "action": "open", "url": page.display().to_string() }),
@@ -377,7 +377,7 @@ async fn click_with_wrong_selector_reports_not_found() {
     }
 
     let file = write_click_page("notfound");
-    let tool = LegionBrowserTool::new();
+    let tool = LegionBrowserTool::new(None);
     let _ = tool
         .call(&args(
             serde_json::json!({ "action": "open", "url": file.display().to_string() }),
@@ -423,7 +423,7 @@ async fn type_inserts_text_into_input() {
     )
     .unwrap();
 
-    let tool = LegionBrowserTool::new();
+    let tool = LegionBrowserTool::new(None);
     let _ = tool
         .call(&args(
             serde_json::json!({ "action": "open", "url": file.display().to_string() }),
@@ -481,7 +481,7 @@ async fn type_without_selector_goes_to_focused_element() {
     )
     .unwrap();
 
-    let tool = LegionBrowserTool::new();
+    let tool = LegionBrowserTool::new(None);
     let _ = tool
         .call(&args(
             serde_json::json!({ "action": "open", "url": file.display().to_string() }),
@@ -512,4 +512,188 @@ async fn type_without_selector_goes_to_focused_element() {
         Some("abc"),
         "没 selector 时该输到当前焦点：{ev}"
     );
+}
+
+// ─────────────── 持久 profile（issue #223）───────────────
+//
+// ⚠️ 这一节是**补一个漏掉的判据**：issue #189 的 9 条测试全都只 `open` 一次，
+//    所以「连续 open 两次」这条路径**从来没被走过** —— 而持久 profile
+//    一上来就走那条路。
+
+/// ⭐⭐ **核心判据**：持久 profile 下，连续 `open` 两次**不能炸**。
+///
+/// # 这条测的是什么
+///
+/// Chromium 的单例锁：同一个 `--user-data-dir` 只能有一个实例。
+/// 已有实例占着时，新进程**并入旧的**、`--remote-debugging-port` 被忽略。
+///
+/// 所以：
+///
+/// | `action_open` 的顺序 | 第二次 open 会怎样 |
+/// |---|---|
+/// | **先开后关**（改之前） | 新进程并入旧实例 → 新端口没人监听 → `wait_cdp_ready` 等满 **15 秒** → 报「CDP 端口未就绪」（**跟真实原因无关的错**） |
+/// | **先关后开**（改之后） | 旧实例先退、锁释放 → 新实例正常起 |
+///
+/// ⇒ 这条测试在「先开后关」的实现上会**挂满 15 秒然后失败**，
+///    在「先关后开」的实现上秒过。**它是那个 bug 的回归闸门。**
+#[tokio::test]
+async fn persistent_profile_survives_reopen() {
+    if !browser_tests_enabled() {
+        return;
+    }
+    let _serial = browser_lock().lock().await;
+
+    // 用临时目录模拟「持久 profile」（不碰真实的 ~/.legion/browser/）
+    let profile = std::env::temp_dir().join(format!("legion-test-profile-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&profile);
+
+    let page_a = std::env::temp_dir().join(format!("legion-reopen-a-{}.html", std::process::id()));
+    let page_b = std::env::temp_dir().join(format!("legion-reopen-b-{}.html", std::process::id()));
+    std::fs::write(
+        &page_a,
+        "<html><head><title>page A</title></head><body>A</body></html>",
+    )
+    .unwrap();
+    std::fs::write(
+        &page_b,
+        "<html><head><title>page B</title></head><body>B</body></html>",
+    )
+    .unwrap();
+
+    let tool = LegionBrowserTool::new(Some(profile.clone()));
+
+    // 第一次 open
+    let r1 = tool
+        .call(&args(
+            serde_json::json!({ "action": "open", "url": page_a.display().to_string() }),
+        ))
+        .await;
+    assert!(r1.is_ok(), "第一次 open 失败：{:?}", r1.err());
+
+    // ⭐ 第二次 open —— 同一个 profile，这条就是以前没测到的那条路
+    let started = std::time::Instant::now();
+    let r2 = tool
+        .call(&args(
+            serde_json::json!({ "action": "open", "url": page_b.display().to_string() }),
+        ))
+        .await;
+    let elapsed = started.elapsed();
+
+    let _ = tool
+        .call(&args(serde_json::json!({ "action": "close" })))
+        .await;
+    let _ = std::fs::remove_file(&page_a);
+    let _ = std::fs::remove_file(&page_b);
+
+    assert!(
+        r2.is_ok(),
+        "⚠️ 第二次 open 炸了（同一个 profile）—— 这是「先开后关」撞 Chromium 单例锁的症状。\n\
+         真实原因是「旧实例占着 user-data-dir」，不是「CDP 端口坏了」。\n\
+         耗时 {elapsed:?}（接近 15s 说明是 wait_cdp_ready 等满了）\n\
+         错误：{:?}",
+        r2.err()
+    );
+    // 先关后开应该是「旧窗口关闭 ~1s + 新窗口冷启 1~3s」，远小于 15s
+    assert!(
+        elapsed < std::time::Duration::from_secs(12),
+        "第二次 open 花了 {elapsed:?} —— 接近 15s 说明撞了等待超时，不是正常路径"
+    );
+
+    // 第二次真的换到了 page B
+    let title = eval_raw(&tool, "document.title").await;
+    if let Ok(v) = title {
+        assert_eq!(
+            v["result"]["value"].as_str(),
+            Some("page B"),
+            "该换到 page B：{v}"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&profile);
+}
+
+/// ⭐ 持久 profile：`close` 之后**目录还在**（登录态留着）。
+#[tokio::test]
+async fn persistent_profile_is_not_deleted_on_close() {
+    if !browser_tests_enabled() {
+        return;
+    }
+    let _serial = browser_lock().lock().await;
+
+    let profile = std::env::temp_dir().join(format!("legion-test-keep-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&profile);
+
+    let page = std::env::temp_dir().join(format!("legion-keep-{}.html", std::process::id()));
+    std::fs::write(
+        &page,
+        "<html><head><title>keep</title></head><body>keep</body></html>",
+    )
+    .unwrap();
+
+    let tool = LegionBrowserTool::new(Some(profile.clone()));
+    let _ = tool
+        .call(&args(
+            serde_json::json!({ "action": "open", "url": page.display().to_string() }),
+        ))
+        .await;
+    let _ = tool
+        .call(&args(serde_json::json!({ "action": "close" })))
+        .await;
+
+    // 浏览器写 profile 是异步的，给它一点时间落盘
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+
+    let exists = profile.exists();
+    let entries = std::fs::read_dir(&profile).map(|d| d.count()).unwrap_or(0);
+
+    let _ = std::fs::remove_dir_all(&profile);
+    let _ = std::fs::remove_file(&page);
+
+    assert!(
+        exists,
+        "⚠️ 持久 profile 被删了 —— close 应该只删「临时」的（temp_profile=true）"
+    );
+    assert!(
+        entries > 0,
+        "profile 目录是空的 —— 说明它没真被浏览器用过（{profile:?}）"
+    );
+}
+
+/// ⚠️ 反向：`None`（guest 模式）⇒ 临时目录，`close` 之后应该被删掉。
+///
+/// 这一条证明「持久 / 临时」的分支真的分开了，不是所有情况都留着。
+#[tokio::test]
+async fn guest_mode_still_uses_temp_profile() {
+    if !browser_tests_enabled() {
+        return;
+    }
+    let _serial = browser_lock().lock().await;
+
+    let page = std::env::temp_dir().join(format!("legion-guest-{}.html", std::process::id()));
+    std::fs::write(
+        &page,
+        "<html><head><title>guest</title></head><body>guest</body></html>",
+    )
+    .unwrap();
+
+    let tool = LegionBrowserTool::new(None); // ← guest
+    let r = tool
+        .call(&args(
+            serde_json::json!({ "action": "open", "url": page.display().to_string() }),
+        ))
+        .await;
+    assert!(r.is_ok(), "guest 模式 open 失败：{:?}", r.err());
+
+    // open 的返回里应该写清 persistent=false
+    let v: serde_json::Value = serde_json::from_str(&r.unwrap()).unwrap();
+    assert_eq!(
+        v["persistent"], false,
+        "guest 模式 persistent 该是 false：{v}"
+    );
+    assert!(v["profile"].is_null(), "guest 模式不该有 profile 路径：{v}");
+
+    let _ = tool
+        .call(&args(serde_json::json!({ "action": "close" })))
+        .await;
+    let _ = std::fs::remove_file(&page);
 }
