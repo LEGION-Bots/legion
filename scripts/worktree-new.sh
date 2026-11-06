@@ -18,6 +18,7 @@
 #   ./scripts/worktree-new.sh <branch> --no-link        # 不软链 node_modules
 #   ./scripts/worktree-new.sh --list                    # 看现有 worktree
 #   ./scripts/worktree-new.sh --rm <branch>             # 删 worktree（连带分支）
+#   ./scripts/worktree-new.sh --rm <worktree 名>        # 同上，两种名字都认（issue #214）
 #
 # ⚠️ 三个必须知道的代价（都写在输出里，不藏）：
 #   1. 软链的 node_modules 是**共享**的 —— 在 worktree 里跑 npm install 会写主仓。
@@ -185,12 +186,29 @@ fi
 
 # ---------- --rm ----------
 if [ "${1:-}" = "--rm" ]; then
-  target_branch="${2:-}"
-  [ -z "$target_branch" ] && die "用法：$0 --rm <branch>"
-  slug="$(printf '%s' "$target_branch" | tr '/' '-')"
+  target="${2:-}"
+  [ -z "$target" ] && die "用法：$0 --rm <branch|worktree 名>"
+  slug="$(printf '%s' "$target" | tr '/' '-')"
   wt_path="$WT_PARENT/$REPO_NAME-wt-$slug"
   [ -d "$wt_path" ] || die "worktree 不存在：$wt_path"
   say "${BLUE}删除 worktree：${OFF}$wt_path"
+
+  # ⭐ 真实分支名以 **worktree 自己的 HEAD** 为准，不靠名字映射（issue #214）
+  #
+  # 同一个东西有两个名字：分支名 `fix/asset-token`、worktree 名 `fix-asset-token`
+  # （脚本建的目录就是 `<repo>-wt-<slug>`，用户 `ls` / `cd` 看到的常是后者）。
+  # 旧版拿用户传的串直接 `git branch -D` ⇒ 传目录名时找不到分支，
+  # 而且只 warn + exit 0 ⇒ **worktree 删了、分支还在、界面显示成功**。
+  #
+  # `git -C <worktree> rev-parse --abbrev-ref HEAD` 直接问 worktree 自己是哪个分支，
+  # 两种名字传进来都对，且不依赖 `tr '/' '-'` 这个可逆假设。
+  # ⚠️ 必须在 `git worktree remove` **之前**问 —— 目录没了就问不到。
+  real_branch="$(git -C "$wt_path" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+  if [ -z "$real_branch" ]; then
+    real_branch="$target"        # 问不出来（worktree 损坏）⇒ 退回用户传的名字，交给 branch -D 判定
+  elif [ "$real_branch" = "HEAD" ]; then
+    real_branch=""               # detached HEAD 会返回 "HEAD"，那不是分支名 ⇒ 没有分支可删
+  fi
 
   # ⚠️⚠️ **必须先摘掉共享链接，再删 worktree**
   #
@@ -219,7 +237,34 @@ if [ "${1:-}" = "--rm" ]; then
   unlink_shared "$wt_path/.env"
 
   git worktree remove "$wt_path" --force
-  git branch -D "$target_branch" 2>/dev/null && ok "分支也删了：$target_branch" || warn "分支不存在或未删：$target_branch"
+
+  # ⚠️ 「worktree 删了但分支还在」是**部分成功**，不能 exit 0（issue #214）
+  #
+  # 旧版这里只 warn 然后照样 ✅「删除完成」+ exit 0 —— 用户以为删干净了，
+  # 本地分支一直攒着（实测一次攒了 6 个）。判据：静默的半成功比明确的失败更贵。
+  if [ -z "$real_branch" ]; then
+    say "${DIM}  worktree 是 detached HEAD，没有关联分支${OFF}"
+  elif git branch -D "$real_branch" >/dev/null 2>&1; then
+    ok "分支也删了：$real_branch"
+    # 附：有人在这个 worktree 里手动切过分支 ⇒ 我们删的是它**当前**分支，
+    # 而「按这个 worktree 名该删的那个」还留着。**不代删**（它现在指向别处），
+    # 但要说出来 —— 否则又是一次「静默留一个分支」，正是这条 issue 要堵的那类。
+    # ⚠️ 按 **slug 反查**（不是拿 `$target` 直接查）：传 worktree 名时 `$target` 不是分支名。
+    _leftover=""
+    while IFS= read -r _b; do
+      if [ -n "$_b" ] && [ "$_b" != "$real_branch" ] \
+         && [ "$(printf '%s' "$_b" | tr '/' '-')" = "$slug" ]; then
+        _leftover="$_b"
+      fi
+    done < <(git for-each-ref --format='%(refname:short)' refs/heads)
+    if [ -n "$_leftover" ]; then
+      warn "另外，本地还有个分支没动：$_leftover（这个 worktree 里切过分支？）"
+    fi
+  else
+    die "worktree 已删，但分支没删掉：$real_branch
+     手工删：git branch -D $real_branch
+     （常见原因：这个分支正在别的 worktree 里被检出）"
+  fi
   ok "删除完成"
   exit 0
 fi
@@ -381,4 +426,8 @@ say "  ${DIM}# Rust 闸门${OFF}"
 say "  cd $WT_PATH && cargo test --workspace"
 say ""
 say "  ${DIM}删掉：$0 --rm $BRANCH${OFF}"
+# 两个名字都写出来：用户手边常是目录名（ls / cd 看到的），只给分支名会用错（issue #214）
+if [ "$SLUG" != "$BRANCH" ]; then
+  say "  ${DIM}  或：$0 --rm $SLUG      （worktree 名也行）${OFF}"
+fi
 say ""
