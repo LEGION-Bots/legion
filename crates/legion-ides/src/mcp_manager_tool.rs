@@ -33,6 +33,7 @@ use legion_core::domain::mcp::{McpServerConfig, McpServerStatus, McpTransport};
 use legion_core::McpManager;
 
 use crate::mcp_registry::McpRegistry;
+use crate::workbench_refresh::MountNow;
 
 /// `legion_mcp` —— 一个工具，五个动作。
 pub struct LegionMcpTool {
@@ -43,6 +44,14 @@ pub struct LegionMcpTool {
     manager: Arc<Mutex<McpManager>>,
     /// 侧载配置目录（`~/.legion/mcp`）—— install / remove 要读写它。
     mcp_dir: PathBuf,
+    /// ⭐ `attach` 的**立即生效通道**（issue #216）。
+    ///
+    /// `None` = 这个环境拿不到工具集（测试 / 探针 / `scope.mcp()` 那条路径）
+    /// ⇒ 退回 turn 边界，hint 里如实说「下个 turn 才生效」。
+    ///
+    /// ⚠️ **只给 attach 用**：detach 有真错位风险（LLM 可能调用刚删掉的工具），
+    /// 必须留在 turn 边界。两个动作风险不对称，就不该长得一样。
+    mount_now: Option<Arc<dyn MountNow>>,
 }
 
 impl LegionMcpTool {
@@ -57,7 +66,17 @@ impl LegionMcpTool {
             registry,
             manager,
             mcp_dir: mcp_dir.into(),
+            mount_now: None,
         }
+    }
+
+    /// ⭐ 装上「attach 立即生效」的通道（issue #216）。
+    ///
+    /// ⚠️ **漏掉这一行 = attach 退回等下一个 turn**，而且**不报错**
+    /// （跟 `with_mount_source` 漏接线是同一类静默失效）。
+    pub fn with_mount_now(mut self, mount_now: Arc<dyn MountNow>) -> Self {
+        self.mount_now = Some(mount_now);
+        self
     }
 }
 
@@ -430,14 +449,51 @@ impl LegionMcpTool {
             .map(|m| m.capability(&id).map(|c| c.tools.len()).unwrap_or(0))
             .unwrap_or(0);
 
+        // ⭐⭐ **立即生效**（issue #216）
+        //
+        // 注册表挂上 ≠ 工具进 schema。旧版这里只能等 `Stage::TurnStart`，
+        // 于是 agent 挂完 MCP **这一轮什么都做不了，只能等人再说一句话** ——
+        // 「不是慢，是缺一个人工触发器」。
+        //
+        // 加工具零错位风险（旧 schema 生成的 tool_calls 不可能包含没见过的工具），
+        // 所以这里可以直接改工具集，**下一个 iter 就能调**。
+        //
+        // ⚠️ 失败**不算 attach 失败**：注册表已经挂上了，下个 turn 的
+        //    `WorkbenchRefreshHook` 会再试一次。但 hint 必须**如实说没装上**，
+        //    不能让 agent 以为能用（issue #216 判据 5：hint 是判据的一部分）。
+        let (live, live_why) = match &self.mount_now {
+            Some(m) => match m.mount_now(&id) {
+                Ok(names) => (Some(names), None),
+                Err(e) => (None, Some(e)),
+            },
+            None => (None, None),
+        };
+
+        let hint = match (&live, &live_why, self.mount_now.is_some()) {
+            // ① 真装上了 —— 这才是默认该有的样子
+            (Some(names), _, _) => format!(
+                "已生效：{} 个工具**现在**就在你的 schema 里，同一轮的下一次 LLM 请求就能直接调（不用等下一个 turn）。",
+                names.len()
+            ),
+            // ② 有通道但装失败 —— 说清原因，别让它以为能用
+            (None, Some(why), _) => format!(
+                "注册表挂上了，但工具这次**没装进 schema**：{why}。下一个 turn 开始时会自动重试。"
+            ),
+            // ③ 根本没有通道（测试 / 探针）—— 退回 turn 边界，如实说
+            _ => "已挂上。工具在**下一个 turn 开始时**才会出现（当前 turn 内不可用）。".to_string(),
+        };
+
         Ok(serde_json::to_string_pretty(&serde_json::json!({
             "attached": id,
             "agent": agent,
             "already_attached": was_attached,
             "started_now": started_now,
             "tool_count": n,
-            // ⚠️ 必须说清「什么时候生效」—— 免得 agent 以为没成功
-            "hint": "已挂上。工具在**下一轮**才会出现在你的 schema 里（turn 边界刷新，不会中途改 prompt）。"
+            // ⭐ 判据：`effective` 说的是「**现在**能不能调」，不是「注册表里有没有」
+            "effective_now": live.is_some(),
+            "installed_tools": live.unwrap_or_default(),
+            "mount_error": live_why,
+            "hint": hint
         }))?)
     }
 

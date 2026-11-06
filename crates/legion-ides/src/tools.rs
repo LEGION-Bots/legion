@@ -233,6 +233,14 @@ pub fn legion_toolset_with_workbenches(
     //    （`browser`/`tools`/`chat_log` 都踩过）。放进 scope ⇒ 两条路径
     //    都从同一个 scope 造工具集，结构上不可能漏。
     if let Some(mcp) = scope.mcp() {
+        // ⚠️ 这条路径**没有** `with_mount_now`（issue #216）——
+        //    scope 里拿不到 `ToolSet` 和 `MountSource`（它们由 `assemble` 内部造）。
+        //    ⇒ 走这条装配路径时 `attach` 只能等下一个 turn 边界生效
+        //    （hint 会如实说「下一个 turn 开始时」）。
+        //
+        //    生产路径（`IdesAgentHost::create`）**有**接上，见 `host.rs` 的
+        //    「attach 立即生效」那段。将来若把 scope 统一成一条路径，
+        //    这里也要接 —— 否则又变成「两条装配路径漏装一条」。
         set.add(Arc::new(crate::mcp_manager_tool::LegionMcpTool::new(
             scope.agent_id(),
             Arc::clone(mcp.registry()),

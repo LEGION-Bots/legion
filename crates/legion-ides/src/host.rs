@@ -982,14 +982,40 @@ impl AgentHost for IdesAgentHost {
         // （agent 会一直试，还以为是自己用错了）。
         match (&self.mcp, &self.mcp_dir) {
             (Some(mgr), Some(dir)) => {
-                assembled
-                    .toolset
-                    .add(Arc::new(crate::mcp_manager_tool::LegionMcpTool::new(
-                        Some(spec.id.as_str()),
-                        self.mcp_registry.clone(),
-                        Arc::clone(mgr),
-                        dir.clone(),
-                    )));
+                let mut tool = crate::mcp_manager_tool::LegionMcpTool::new(
+                    Some(spec.id.as_str()),
+                    self.mcp_registry.clone(),
+                    Arc::clone(mgr),
+                    dir.clone(),
+                );
+
+                // ⭐⭐ **attach 立即生效**（issue #216）
+                //
+                // 没有这一行，`attach` 之后只能等下一个 turn 才进 schema ——
+                // agent 挂完 MCP 这一轮什么都做不了，得等人再说一句话。
+                //
+                // ⚠️ **漏接线不会报错**，只会静默退回 turn 边界（hint 会说
+                //    「下一个 turn 开始时生效」）。跟 `with_mount_source` 漏接线
+                //    是同一类失效 —— 所以这里判据是「`mount_source` 有就一定要接」。
+                //
+                // ⚠️ `source` 必须跟 `refresh_spec` 用的是**同一个** `mount_source`：
+                //    否则立即挂上的工具和 turn 边界重装出来的可能不是一套。
+                if let Some(src) = &self.mount_source {
+                    tool = tool.with_mount_now(Arc::new(
+                        crate::workbench_refresh::ToolsetMounter::new(
+                            assembled.toolset.clone(),
+                            Arc::clone(src),
+                        ),
+                    ));
+                } else {
+                    tracing::warn!(
+                        target: "legion::mcp",
+                        agent = %spec.id,
+                        "没有 mount_source ⇒ legion_mcp 的 attach 只能等 turn 边界生效（issue #216）"
+                    );
+                }
+
+                assembled.toolset.add(Arc::new(tool));
             }
             (None, _) | (_, None) => {
                 // ⚠️ 不静默：agent 装不了 MCP 这件事，日志里要能看见

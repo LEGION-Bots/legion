@@ -185,6 +185,76 @@ impl Hook for WorkbenchRefreshHook {
     }
 }
 
+// ═══════════════════════════════════════════════════════════════════════════
+// ⭐ **立即挂载**（issue #216）—— 只给 `attach` 用，`detach` 仍走 turn 边界
+// ═══════════════════════════════════════════════════════════════════════════
+//
+// # 为什么 attach 可以立刻生效，detach 不行
+//
+// 文件头 ③ 说的「turn 内改表会错位」，**只对删工具成立**：
+//
+// | 动作 | 错位风险 | 为什么 |
+// |---|---|---|
+// | **detach**（删） | ❌ 真的错位 | LLM 可能调用刚删掉的工具 ⇒「未知工具」 |
+// | **attach**（加） | ✅ 零错位 | 旧 schema 生成的 tool_calls **不可能包含它没见过的工具** |
+//
+// ⇒ 两个动作风险不对称，就不该被同一个闸挡住（对称好看，但不安全）。
+//
+// # cache 这笔账
+//
+// | | 重建次数 |
+// |---|---|
+// | 等 turn 边界 | 下个 turn 第一次请求，重建 **1** 次 |
+// | 立即 attach | 下个 iter 请求，重建 **1** 次 |
+//
+// **总量一样**，差别只是「现在发生」还是「下个 turn 发生」。
+// 唯一真实成本：当前 turn 还剩很多 iter 时会提前重建一次 —— 那正是「我要用这工具」的代价。
+//
+// ⚠️ **没量化**：cache 重建的具体开销取决于当前上下文长度，这里只给结构判断。
+
+/// 「把某个 server 的工具**立刻**装进工具集」——`attach` 的即时通道。
+///
+/// ⚠️ 用 trait 而不是直接吃 `ToolSet` + `MountSource`：`LegionMcpTool` 在
+/// `mcp_manager_tool.rs`，让它认识这两个类型会把「刷新」的细节漏进工具层。
+/// 而且测试替身能一行造出来（不用真 manager）。
+pub trait MountNow: Send + Sync {
+    /// 装上某个 server 的全部工具，返回**装进去的最终工具名**（已排序）。
+    ///
+    /// ⚠️ 失败必须 `Err`（不是空 `Vec`）—— 空的话调用方只会「少几个工具」，
+    /// 而 hint 里说「已生效」就成了假绿灯（issue #216 判据 5）。
+    fn mount_now(&self, server_id: &str) -> Result<Vec<String>, String>;
+}
+
+/// 真实现：`MountSource`（工具从哪来）+ `ToolSet`（装到哪去）。
+pub struct ToolsetMounter {
+    toolset: ToolSet,
+    source: Arc<dyn MountSource>,
+}
+
+impl ToolsetMounter {
+    pub fn new(toolset: ToolSet, source: Arc<dyn MountSource>) -> Self {
+        Self { toolset, source }
+    }
+}
+
+impl MountNow for ToolsetMounter {
+    fn mount_now(&self, server_id: &str) -> Result<Vec<String>, String> {
+        // ⚠️ **只加不清**（跟 `refresh()` 的全量重建刻意不同）：
+        //    全量重建会把别的 server 的工具先删后装，中间某个 mount 失败就白丢工具。
+        //    attach 一个 server 不该有「顺带影响别人」的能力。
+        //
+        // 重复 attach 幂等：`ToolSet::add` 是同名替换。
+        let tools = self.source.build_tools(server_id)?;
+        let mut names = Vec::with_capacity(tools.len());
+        for t in tools {
+            names.push(t.spec().name.clone());
+            self.toolset.add(t);
+        }
+        names.sort();
+        Ok(names)
+    }
+}
+
 /// ⭐ 一个把 `McpManager` 包成 `MountSource` 的适配器。
 ///
 /// 放在这里而不是 `legion-core`：`legion-core` 不该认识 `ToolsSet`（ides-core 的类型）。
