@@ -24,10 +24,13 @@ use ides_core::hook::Stage;
 use ides_core::{FakeLlm, TurnCtx};
 use legion_core::sensing::{McpEntry, McpInventorySource, McpState, MemoryActiveAgent};
 use legion_core::McpManager;
+mod common;
+
+use common::agent_for_test;
 use legion_ides::assembly::SensingTarget;
 use legion_ides::mcp_inventory::RegistryInventory;
 use legion_ides::mcp_registry::McpRegistry;
-use legion_ides::{assemble_agent_with_refresh, open_memory_in_ram};
+use legion_ides::open_memory_in_ram;
 
 fn tmp_ws() -> std::path::PathBuf {
     let d = std::env::temp_dir().join("legion-test-hud-mcp");
@@ -53,22 +56,13 @@ impl McpInventorySource for FixedInventory {
 /// 造一个 agent，把它 TurnStart 的 hook 全跑一遍，返回最终的 system prompt。
 async fn system_prompt_with(inventory: Option<Arc<dyn McpInventorySource>>) -> String {
     let memory = open_memory_in_ram(fake_llm());
-    let assembled = assemble_agent_with_refresh(
-        fake_llm(),
-        "BASE",
-        memory,
-        Arc::new(ides_core::event::NullSink),
-        tmp_ws(),
-        None, // 不落盘
-        // ⭐ 这里就是被测的东西：SensingTarget 带着 mcp_inventory
-        Some(SensingTarget {
+    let assembled = agent_for_test(fake_llm(), "BASE", memory, tmp_ws())
+        .sensing(SensingTarget {
             agent_id: "t1".to_string(),
             active_agent: Arc::new(MemoryActiveAgent::new()),
             mcp_inventory: inventory,
-        }),
-        None, // 没工作台
-        None, // 不装 turn 开始刷新的 hook
-    );
+        })
+        .build();
 
     let mut ctx = TurnCtx::new(1, "q", "BASE");
     assembled

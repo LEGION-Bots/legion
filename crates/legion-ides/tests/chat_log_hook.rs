@@ -13,7 +13,10 @@ use ides_core::{FakeLlm, Input};
 use legion_core::chat_log;
 use legion_core::db::Db;
 
-use legion_ides::{assemble_agent_with_refresh, memory_db_path, open_memory, ChatLogTarget};
+mod common;
+
+use common::agent_for_test;
+use legion_ides::{memory_db_path, open_memory};
 
 fn tmp_ws() -> std::path::PathBuf {
     let d = std::env::temp_dir().join("legion-chatlog-test-ws");
@@ -49,24 +52,10 @@ async fn a_real_turn_lands_in_chat_log() {
     let memory = open_memory(memory_db_path(dir.path()), fake_llm()).unwrap();
 
     let db = chat_db();
-    let assembled = assemble_agent_with_refresh(
-        fake_llm(),
-        "你是一个简洁的助手。",
-        memory,
-        Arc::new(ides_core::event::NullSink),
-        tmp_ws(),
-        // ⭐ 装上落盘（这就是生产路径的形状，只是库在内存里）
-        Some(ChatLogTarget {
-            db: db.clone(),
-            agent_id: "t1".into(),
-            run_id: "testrun".into(),
-        }),
-        // 测试路径：不装 session-focus（需要 agent 身份 + 状态源）
-        None,
-        // 测试路径：没有工作台
-        None,
-        None, // 不装 turn 开始刷新的 hook（测试路径）
-    );
+    // ⭐ 装上落盘（这就是生产路径的形状，只是库在内存里）
+    let assembled = agent_for_test(fake_llm(), "你是一个简洁的助手。", memory, tmp_ws())
+        .chat_log(db.clone(), "t1", "testrun")
+        .build();
 
     let rt = legion_ides::spawn_runtime(&assembled);
     rt.submit(Input::user("你好呀"));
@@ -145,23 +134,9 @@ async fn failed_turn_stores_end_reason() {
     let memory = open_memory(memory_db_path(dir.path()), fake_llm_failing()).unwrap();
 
     let db = chat_db();
-    let assembled = assemble_agent_with_refresh(
-        fake_llm_failing(),
-        "测试",
-        memory,
-        Arc::new(ides_core::event::NullSink),
-        tmp_ws(),
-        Some(ChatLogTarget {
-            db: db.clone(),
-            agent_id: "t1".into(),
-            run_id: "testrun".into(),
-        }),
-        // 测试路径：不装 session-focus（需要 agent 身份 + 状态源）
-        None,
-        // 测试路径：没有工作台
-        None,
-        None, // 不装 turn 开始刷新的 hook（测试路径）
-    );
+    let assembled = agent_for_test(fake_llm_failing(), "测试", memory, tmp_ws())
+        .chat_log(db.clone(), "t1", "testrun")
+        .build();
 
     let rt = legion_ides::spawn_runtime(&assembled);
     rt.submit(Input::user("这句会失败"));
@@ -213,23 +188,9 @@ async fn same_turn_id_in_two_runs_are_two_rows() {
     {
         let dir = tempfile::tempdir().unwrap();
         let memory = open_memory(memory_db_path(dir.path()), fake_llm()).unwrap();
-        let assembled = assemble_agent_with_refresh(
-            fake_llm(),
-            "测试",
-            memory,
-            Arc::new(ides_core::event::NullSink),
-            tmp_ws(),
-            Some(ChatLogTarget {
-                db: db.clone(),
-                agent_id: "t1".into(),
-                run_id: "run_A".into(),
-            }),
-            // 测试路径：不装 session-focus（需要 agent 身份 + 状态源）
-            None,
-            // 测试路径：没有工作台
-            None,
-            None, // 不装 turn 开始刷新的 hook（测试路径）
-        );
+        let assembled = agent_for_test(fake_llm(), "测试", memory, tmp_ws())
+            .chat_log(db.clone(), "t1", "run_A")
+            .build();
         let rt = legion_ides::spawn_runtime(&assembled);
         rt.submit(Input::user("第一次运行的对话"));
         for _ in 0..100 {
@@ -245,23 +206,9 @@ async fn same_turn_id_in_two_runs_are_two_rows() {
     {
         let dir = tempfile::tempdir().unwrap();
         let memory = open_memory(memory_db_path(dir.path()), fake_llm()).unwrap();
-        let assembled = assemble_agent_with_refresh(
-            fake_llm(),
-            "测试",
-            memory,
-            Arc::new(ides_core::event::NullSink),
-            tmp_ws(),
-            Some(ChatLogTarget {
-                db: db.clone(),
-                agent_id: "t1".into(),
-                run_id: "run_B".into(),
-            }),
-            // 测试路径：不装 session-focus（需要 agent 身份 + 状态源）
-            None,
-            // 测试路径：没有工作台
-            None,
-            None, // 不装 turn 开始刷新的 hook（测试路径）
-        );
+        let assembled = agent_for_test(fake_llm(), "测试", memory, tmp_ws())
+            .chat_log(db.clone(), "t1", "run_B")
+            .build();
         let rt = legion_ides::spawn_runtime(&assembled);
         rt.submit(Input::user("重启之后的对话"));
         for _ in 0..100 {
@@ -298,19 +245,7 @@ async fn without_target_nothing_is_written() {
     let memory = open_memory(memory_db_path(dir.path()), fake_llm_failing()).unwrap();
 
     let db = chat_db();
-    let assembled = assemble_agent_with_refresh(
-        fake_llm_failing(),
-        "测试",
-        memory,
-        Arc::new(ides_core::event::NullSink),
-        tmp_ws(),
-        None,
-        // 测试路径：不装 session-focus（需要 agent 身份 + 状态源）
-        None,
-        // 测试路径：没有工作台
-        None,
-        None, // 不装 turn 开始刷新的 hook（测试路径）
-    );
+    let assembled = agent_for_test(fake_llm_failing(), "测试", memory, tmp_ws()).build();
 
     let rt = legion_ides::spawn_runtime(&assembled);
     rt.submit(Input::user("这句不该被存"));
@@ -334,23 +269,9 @@ async fn two_turns_are_two_rows() {
     let memory = open_memory(memory_db_path(dir.path()), fake_llm()).unwrap();
 
     let db = chat_db();
-    let assembled = assemble_agent_with_refresh(
-        fake_llm(),
-        "测试",
-        memory,
-        Arc::new(ides_core::event::NullSink),
-        tmp_ws(),
-        Some(ChatLogTarget {
-            db: db.clone(),
-            agent_id: "t1".into(),
-            run_id: "testrun".into(),
-        }),
-        // 测试路径：不装 session-focus（需要 agent 身份 + 状态源）
-        None,
-        // 测试路径：没有工作台
-        None,
-        None, // 不装 turn 开始刷新的 hook（测试路径）
-    );
+    let assembled = agent_for_test(fake_llm(), "测试", memory, tmp_ws())
+        .chat_log(db.clone(), "t1", "testrun")
+        .build();
 
     let rt = legion_ides::spawn_runtime(&assembled);
     rt.submit(Input::user("第一句"));
@@ -393,23 +314,9 @@ async fn injected_history_is_not_stored_again() {
     let memory = open_memory(memory_db_path(dir.path()), fake_llm()).unwrap();
 
     let db = chat_db();
-    let assembled = assemble_agent_with_refresh(
-        fake_llm(),
-        "测试",
-        memory,
-        Arc::new(ides_core::event::NullSink),
-        tmp_ws(),
-        Some(ChatLogTarget {
-            db: db.clone(),
-            agent_id: "t1".into(),
-            run_id: "testrun".into(),
-        }),
-        // 测试路径：不装 session-focus（需要 agent 身份 + 状态源）
-        None,
-        // 测试路径：没有工作台
-        None,
-        None, // 不装 turn 开始刷新的 hook（测试路径）
-    );
+    let assembled = agent_for_test(fake_llm(), "测试", memory, tmp_ws())
+        .chat_log(db.clone(), "t1", "testrun")
+        .build();
 
     let rt = legion_ides::spawn_runtime(&assembled);
 

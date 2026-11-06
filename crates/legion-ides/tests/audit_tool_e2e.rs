@@ -26,9 +26,11 @@ use legion_core::chat_log;
 use legion_core::chat_log::ToolCallOutcome;
 use legion_core::db::Db;
 use legion_core::domain::chat::{ToolCallQuery, ToolCallRecord};
-use legion_ides::assembly::ChatLogTarget;
+mod common;
+
+use common::agent_for_test;
 use legion_ides::tool_audit::ToolAuditSink;
-use legion_ides::{assemble_agent_with_refresh, memory_db_path, open_memory};
+use legion_ides::{memory_db_path, open_memory};
 
 /// 造一个「包了审计 + 下游什么都不做」的 sink（同 `tool_audit_e2e.rs`）。
 ///
@@ -126,23 +128,10 @@ async fn agent_can_query_its_own_audit_log() {
 
     let memory = open_memory(memory_db_path(dir.path()), llm.clone()).unwrap();
 
-    let assembled = assemble_agent_with_refresh(
-        llm,
-        "你是一个简洁的助手。",
-        memory,
-        audit_sink(db.clone(), "t1"),
-        ws,
-        Some(ChatLogTarget {
-            db: db.clone(),
-            agent_id: "t1".into(),
-            run_id: "testrun".into(),
-        }),
-        // 测试路径：不装 session-focus（需要 agent 身份 + 状态源）
-        None,
-        // 测试路径：没有工作台
-        None,
-        None, // 不装 turn 开始刷新的 hook（测试路径）
-    );
+    let assembled = agent_for_test(llm, "你是一个简洁的助手。", memory, ws)
+        .events(audit_sink(db.clone(), "t1"))
+        .chat_log(db.clone(), "t1", "testrun")
+        .build();
 
     let rt = legion_ides::spawn_runtime(&assembled);
     rt.submit(Input::user("你刚才都干了什么？"));
@@ -232,19 +221,9 @@ async fn without_chat_log_the_tool_says_it_cannot_see() {
     let memory = open_memory(memory_db_path(dir.path()), llm.clone()).unwrap();
 
     // ⚠️ 关键：`chat_log: None` —— 工具照样要能调，但**必须说看不到**
-    let assembled = assemble_agent_with_refresh(
-        llm,
-        "你是一个简洁的助手。",
-        memory,
-        audit_sink(db.clone(), "t1"),
-        ws,
-        None,
-        // 测试路径：不装 session-focus（需要 agent 身份 + 状态源）
-        None,
-        // 测试路径：没有工作台
-        None,
-        None, // 不装 turn 开始刷新的 hook（测试路径）
-    );
+    let assembled = agent_for_test(llm, "你是一个简洁的助手。", memory, ws)
+        .events(audit_sink(db.clone(), "t1"))
+        .build();
 
     let rt = legion_ides::spawn_runtime(&assembled);
     rt.submit(Input::user("你刚才干了什么？"));

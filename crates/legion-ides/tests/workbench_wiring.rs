@@ -24,10 +24,13 @@ use ides_core::FakeLlm;
 use legion_core::domain::agent::{ToolDescriptor, WorkbenchMount};
 use legion_core::domain::mcp::McpError;
 use legion_core::WorkbenchCaller;
+mod common;
+
+use common::{agent_for_test, streaming_agent_for_test};
+use legion_ides::open_memory_in_ram;
 use legion_ides::scope::LegionScope;
 use legion_ides::tools::{legion_toolset, legion_toolset_with_workbenches};
 use legion_ides::workbench_tool::{WorkbenchBinding, WorkbenchTool};
-use legion_ides::{assemble_agent_with_refresh, open_memory_in_ram};
 
 fn tmp_ws() -> std::path::PathBuf {
     let d = std::env::temp_dir().join("legion-test-workbench-wiring");
@@ -178,17 +181,14 @@ async fn 两条装配路径都接上了工作台() {
     let caller = FakeCaller::new();
 
     // ① 非流式
-    let plain = assemble_agent_with_refresh(
+    let plain = agent_for_test(
         fake_llm(),
         "测试用 system prompt",
         open_memory_in_ram(fake_llm()),
-        Arc::new(ides_core::event::NullSink),
         tmp_ws(),
-        None,
-        None,
-        Some(binding(vec![stopwatch_mount()], Arc::clone(&caller))),
-        None, // 不装 turn 开始刷新的 hook（测试路径）
-    );
+    )
+    .workbenches(binding(vec![stopwatch_mount()], Arc::clone(&caller)))
+    .build();
     let plain_names: Vec<String> = plain
         .agent
         .tool_specs()
@@ -205,18 +205,15 @@ async fn 两条装配路径都接上了工作台() {
     impl ides_core::agent::ScopedDeltaSink for NoopDelta {
         fn on_content(&self, _t: u64, _i: usize, _x: &str) {}
     }
-    let streaming = legion_ides::assemble_streaming_with_refresh(
+    let streaming = streaming_agent_for_test(
         fake_llm(),
         "测试用 system prompt",
         open_memory_in_ram(fake_llm()),
         Arc::new(NoopDelta),
-        Arc::new(ides_core::event::NullSink),
         tmp_ws(),
-        None,
-        None,
-        Some(binding(vec![stopwatch_mount()], caller)),
-        None, // 不装 turn 开始刷新的 hook（这个测试只验装配链）
-    );
+    )
+    .workbenches(binding(vec![stopwatch_mount()], caller))
+    .build();
     let stream_names: Vec<String> = streaming
         .agent
         .tool_specs()

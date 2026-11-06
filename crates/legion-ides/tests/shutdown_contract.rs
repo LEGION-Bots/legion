@@ -41,6 +41,7 @@
 
 mod common;
 
+use common::agent_for_test;
 use common::Recorder;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -146,19 +147,13 @@ fn abort_mid_stream_keeps_half_text() {
     });
 
     let memory = legion_ides::open_memory_in_ram(Arc::new(ides_core::FakeLlm::new(vec![])));
-    let assembled = legion_ides::assemble_agent_with_refresh(
+    let assembled = agent_for_test(
         llm,
         "测试",
         memory,
-        Arc::new(ides_core::event::NullSink),
         std::env::temp_dir().join("legion-test-ws"),
-        None,
-        // 测试路径：不装 session-focus（需要 agent 身份 + 状态源）
-        None,
-        // 测试路径：没有工作台
-        None,
-        None, // 不装 turn 开始刷新的 hook（测试路径）
-    );
+    )
+    .build();
     let abort = assembled.agent.abort_handle();
 
     let agent = assembled.agent.clone();
