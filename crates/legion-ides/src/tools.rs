@@ -227,14 +227,18 @@ pub fn legion_toolset_with_workbenches(
     //
     // ⇒ 不需要再开一条并行装配路径（那正是 #222 在数的问题）。
     //
-    // ## `None` 的语义（两情况，一个结果）
+    // ## `None` 的语义
     //
     // | 情况 | `agent_id` | 结果 |
     // |---|---|---|
-    // | 生产（有身份） | `Some("t1")` | 持久 profile `~/.legion/browser/t1/` |
-    // | 测试 / 探针 | `None` | 临时目录（用完删） |
+    // | 生产 / 测试造了身份 | `Some("t1")` | 持久 profile `~/.legion/browser/t1/` |
+    // | `LegionScope::bare()` 直接造、没 `.with_agent` | `None` | 临时目录（用完删） |
     //
-    // 两者都是对的：**没身份就不该写持久状态**（不然测试会互相踩锁）。
+    // ⚠️ **`None` 现在只剩「真的没有身份」这一种情况**（#222 第 1 步，2026-11-06）。
+    //
+    //    以前 `agent_id` 是从 `chat_log` 借的 ⇒ 「持久化层起不来」也会变成 `None`，
+    //    于是 browser **静默退回 guest 模式**（用户莫名其妙要重扫一次码）。
+    //    现在身份从装配点直接进来，那条降级路径**没了**。
     let browser_profile = scope
         .agent_id()
         .map(|id| legion_core::paths::Roots::detect().browser_profile(id));

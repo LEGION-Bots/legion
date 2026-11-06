@@ -229,13 +229,24 @@ pub fn open_memory_in_ram(llm: Arc<dyn LlmClient>) -> Arc<GnmMemory> {
 //    但那要动 20+ 个调用点，**不该混在「接线」这一件事里**。
 //    （判据：一个 PR 一件事；补丁超过两轮就停手盘点。）
 //
+//    ⚠️ 2026-11-06 更新：**现在只剩 4 处真调用**
+//    （生产 `host.rs:929` 1 处 + 两条包装转发 + 测试 helper 内部 1 处），
+//    因为 PR #225 把测试那 25 处收敛进了 `tests/common/mod.rs`。
+//    ⇒ **打包的成本已经降下来了**，不再有「20+ 个调用点」这个理由。
+//
 //    ⚠️ 2026-11-02：`assemble_agent` 也超了（8 个），两处同一个欠账。
 //
-//    TODO(#145 后续)：参数打包（两个函数一起收）。
+//    ⚠️ 2026-11-06：**现在是 10 个**（`agent: &AgentIdentity` 替换了 `workspace`，
+//    个数没变；`Assembled.scope` 带出来的那次也没加参数）。
+//
+//    TODO(#222)：参数打包（两个函数一起收成 `AssembleOpts`）。
+//    ⚠️ 原来这里挂的是 `#145` —— 那是一条 2026-10-31 已关闭、且跟参数打包
+//       **毫无关系**的 issue（「感知层立项」）。挂着已关闭的无关 issue
+//       比没有 TODO 更坏：看起来有人跟踪，点进去全对不上，然后谁都不管。
 #[allow(clippy::too_many_arguments)]
-/// 老接口（8 参数）—— **不装 MCP 刷新 hook**。
+/// 老接口（**9 参数**）—— **不装 MCP 刷新 hook**。
 ///
-/// ⚠️ 为什么留这个而不是全仓改成 9 参数：
+/// ⚠️ 为什么留这个而不是全仓改成 10 参数：
 ///
 /// ① 测试根本不关心刷新 hook（它们不接 MCP），多传一个 `None` 是噪音
 /// ② 「加参数就崩一片调用点」本身是信号 —— 这个函数已经参数太多了
@@ -525,14 +536,20 @@ fn install_sensing(agent: Agent, sensing: Option<SensingTarget>) -> Agent {
 /// `Agent::new` 要 `Arc<dyn LlmClient>`，`ChatAdapter` 也要 ——
 /// **必须是同一个 Arc**。如果建两个 client，记忆提炼和对话会走两条独立的连接池，
 /// 而且将来要换模型/记账时会发现「有两个地方在花我的钱」。
-// ⚠️ `too_many_arguments`（8 个）—— 跟 `assemble_streaming` 是**同一个欠账**：
+// ⚠️ `too_many_arguments`（**9 个**）—— 跟 `assemble_streaming` 是**同一个欠账**：
 //    可选项（`chat_log` / `sensing` / `workbenches`）该打包成 `AssembleOpts`。
-//    2026-11-02 加 `workbenches` 时它从 7 涨到 8（clippy 阈值正好 7）⇒ 报警。
+//    2026-11-02 加 `workbenches` 时它从 7 涨到 8（clippy 阈值正好 7）⇒ 报警；
+//    2026-11-06 `agent: &AgentIdentity` 替换 `workspace`，个数不变。
 //
 //    ⇒ 收结构体要动 20+ 个调用点，不该混在「MCP 接线」这一件事里。
 //    判据同 `assemble_streaming`：一个 PR 一件事。
 //
-//    TODO(#145 后续)：两个函数一起收。
+//    ⚠️ 2026-11-06：调用点已从 26 收敛到 **4 处真调用**（见上），
+//       「20+ 个调用点」这个理由**不再成立**。
+//
+//    TODO(#222)：两个函数一起收成 `AssembleOpts`。
+//    ⚠️ 原来这里挂的是 `#145` —— 已关闭且无关（「感知层立项」）。
+//       挂着已关闭的无关 issue 比没有 TODO 更坏：看起来有人跟踪，点进去全对不上。
 /// 老接口 —— **不装 MCP 刷新 hook**（理由同 [`assemble_streaming`]）。
 #[allow(clippy::too_many_arguments)]
 pub fn assemble_agent(

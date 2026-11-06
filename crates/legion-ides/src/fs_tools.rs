@@ -8,7 +8,7 @@
 //! **构造时绑死**，每个 agent 一份实例：
 //!
 //! ```text
-//! let scope = FsScope::new(paths.workspace(&spec.id));
+//! let scope = FsScope::new(paths.workspace(spec.id()));
 //! set.add(Arc::new(ReadTool::new(scope.clone())));
 //! set.add(Arc::new(WriteTool::new(scope.clone())));
 //! set.add(Arc::new(BashTool::new(scope)));
