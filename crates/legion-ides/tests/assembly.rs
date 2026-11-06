@@ -311,3 +311,98 @@ async fn both_assembly_paths_install_the_sensing_hook() {
          非流式那条有、这条没有 = 测试环境验不出、真跑就瞎"
     );
 }
+
+// ============================================================================
+// ⭐ issue #222 第 1 步：身份不再依赖落盘
+// ============================================================================
+
+/// **`chat_log == None` 时，装配仍然知道「我是谁」，且能正常产出 agent。**
+///
+/// # 这条守的是什么
+///
+/// 修之前：`agent_id` 是从 `ChatLogTarget` 借的
+/// （`match chat_log { Some(t) => scope.with_agent(t.agent_id), None => scope }`）
+/// ⇒ **`chat_log == None` ⇒ 没有身份** ⇒ `legion_browser` 退回临时 profile
+/// （用户莫名其妙要重扫一次码）。
+///
+/// 生产路径**真的会** `None`：`agent_cmds.rs:290` 持久化层起不来时就走那条。
+///
+/// # ⚠️ 这条证明什么、不证明什么
+///
+/// - ✅ 证明：`chat_log == None` + 有身份 ⇒ 装配不 panic、agent 正常产出，
+///   且**身份到达了 scope**（末尾那条 `assert_eq!` 是核心断言）
+/// - ❌ 不证明：身份到达了**具体的工具**（`Arc<dyn Tool>` downcast 不了，
+///   `Tool::call()` 也没有上下文 ⇒ 这个缺口记在 #222）
+///
+/// 下一节的 `identity_reaches_scope` 守 `LegionScope` 那一层的语义。
+#[test]
+fn assembles_with_identity_and_without_chat_log() {
+    let identity = legion_core::domain::AgentIdentity {
+        id: "身份测试".to_string(),
+        home: tmp_ws().join(".home"),
+        workspace: tmp_ws(),
+    };
+
+    // ⚠️ 不传 chat_log（就是那条会丢身份的路径）
+    let assembled = agent_for_test(
+        fake_llm(),
+        "测试用 system prompt",
+        open_memory_in_ram(fake_llm()),
+        tmp_ws(),
+    )
+    .identity(identity)
+    .build();
+
+    assert!(
+        assembled.agent.tool_output().is_some(),
+        "无 chat_log 时装配应当正常产出 agent"
+    );
+
+    // ⭐ **核心断言**：身份仍然到达了 scope（`legion_browser` 问「我是谁」就靠它）
+    //
+    // ⚠️ 这条是**真正抓 bug** 的那条：
+    //    把 `assembly.rs` 里的 `.with_agent(agent.id.clone())` 删掉 ⇒ 这里变 `None` ⇒ 红。
+    assert_eq!(
+        assembled.scope.agent_id(),
+        Some("身份测试"),
+        "chat_log == None 时身份也必须到得了 scope —— \
+         否则 legion_browser 会静默退回临时 profile（用户要重扫一次码）"
+    );
+}
+
+/// **身份从参数进 `scope`，不再从 `chat_log` 借。**
+///
+/// # 这条守的是「到达」那一段
+///
+/// `assembly.rs` 里现在是：
+///
+/// ```ignore
+/// LegionScope::bare(agent.workspace.clone())
+///     .audit(...)
+///     .with_agent(agent.id.clone())      // ← 从参数，不从 chat_log
+/// ```
+///
+/// 这里验的是**下半段**：`with_agent` 之后 `agent_id()` 确实拿得到
+/// （`legion_browser` 构造时问「我是谁」就靠它）。
+///
+/// ⚠️ 上半段（`assemble_*` 把 `agent.id` 传进 `with_agent`）由
+/// `assembles_with_identity_and_without_chat_log` 间接覆盖 ——
+/// 真正端到端验需要能读到 toolset 里 browser tool 绑的 profile，
+/// 而 `Tool::call()` 没有上下文、`Arc<dyn Tool>` 也无法 downcast。
+/// **这个缺口记在 #222。**
+#[test]
+fn identity_reaches_scope() {
+    let scope = legion_ides::scope::LegionScope::bare(tmp_ws()).with_agent("t1");
+    assert_eq!(
+        scope.agent_id(),
+        Some("t1"),
+        "`with_agent` 之后 scope 必须知道「我是谁」（legion_browser 的 profile 就靠它）"
+    );
+
+    // 反证：没调 with_agent 的 scope 确实没有身份（guest 路径还在）
+    let bare = legion_ides::scope::LegionScope::bare(tmp_ws());
+    assert!(
+        bare.agent_id().is_none(),
+        "bare 的 scope 不该凭空有身份（那会让测试互相踩 profile 锁）"
+    );
+}

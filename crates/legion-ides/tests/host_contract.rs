@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use common::Recorder;
-use legion_core::domain::agent::AgentSpec;
+use legion_core::domain::agent::{AgentIdentity, AgentSpec};
 use legion_core::AgentHost;
 
 use legion_ides::IdesAgentHost;
@@ -39,15 +39,17 @@ use legion_ides::IdesAgentHost;
 fn spec_at(root: &std::path::Path, id: &str) -> AgentSpec {
     let home = root.join(id);
     std::fs::create_dir_all(&home).unwrap();
-    AgentSpec {
-        id: id.into(),
-        home: home.clone(),
-        workspace: home.join("workspace"),
-        config: home.join("config.toml"),
-        workbenches: vec![],
-        platform_tools: vec![],
-        personality: None,
-    }
+    AgentSpec::new(
+        AgentIdentity {
+            id: id.into(),
+            home: home.clone(),
+            workspace: home.join("workspace"),
+        },
+        home.join("config.toml"),
+        vec![],
+        vec![],
+        None,
+    )
 }
 
 /// 给 `n` 轮对话准备剧本（FakeLlm 的剧本是**消费式**的，空剧本一调用就报错）。
@@ -368,14 +370,18 @@ fn two_agents_sharing_one_home_is_rejected_with_human_message() {
     // ⚠️ 故意**不**用 spec_at（它会建子目录）—— 手动造两个指向同一 home 的 spec
     let shared_home = dir.path().join("shared");
     std::fs::create_dir_all(&shared_home).unwrap();
-    let mk = |id: &str| AgentSpec {
-        id: id.into(),
-        home: shared_home.clone(),
-        workspace: shared_home.join("workspace"),
-        config: shared_home.join("config.toml"),
-        workbenches: vec![],
-        platform_tools: vec![],
-        personality: None,
+    let mk = |id: &str| {
+        AgentSpec::new(
+            AgentIdentity {
+                id: id.into(),
+                home: shared_home.clone(),
+                workspace: shared_home.join("workspace"),
+            },
+            shared_home.join("config.toml"),
+            vec![],
+            vec![],
+            None,
+        )
     };
 
     let host = IdesAgentHost::with_llm_factory(|_spec, _role| {
@@ -545,20 +551,22 @@ fn two_agents_run_concurrently_without_event_crosstalk() {
 //    不分两段、不加标题、不按来源分组。
 
 mod prompt {
-    use legion_core::domain::agent::AgentSpec;
+    use legion_core::domain::agent::{AgentIdentity, AgentSpec};
     use legion_core::domain::{Expressiveness, Personality, Posture, Temperament, Thinking};
     use std::path::PathBuf;
 
     fn spec_with(personality: Option<Personality>) -> AgentSpec {
-        AgentSpec {
-            id: "adai".into(),
-            home: PathBuf::from("/tmp/adai"),
-            workspace: PathBuf::from("/tmp/legion-workspace/adai"),
-            config: PathBuf::from("/tmp/adai/config.toml"),
-            workbenches: vec![],
-            platform_tools: vec![],
+        AgentSpec::new(
+            AgentIdentity {
+                id: "adai".into(),
+                home: PathBuf::from("/tmp/adai"),
+                workspace: PathBuf::from("/tmp/legion-workspace/adai"),
+            },
+            PathBuf::from("/tmp/adai/config.toml"),
+            vec![],
+            vec![],
             personality,
-        }
+        )
     }
 
     /// ⭐ 4 轴 + 评价标签**拼成一句**，顺序是「先轴、后评价」
@@ -640,12 +648,12 @@ mod prompt {
 
         // 家（cwd）
         assert!(
-            prompt.contains(&spec.workspace.display().to_string()),
+            prompt.contains(&spec.workspace().display().to_string()),
             "prompt 里没有「家」的路径：{prompt}"
         );
         // 本体（记忆库）—— 让它知道别乱动
         assert!(
-            prompt.contains(&spec.home.display().to_string()),
+            prompt.contains(&spec.home().display().to_string()),
             "prompt 里没有「本体」的路径：{prompt}"
         );
         // 资料库（从家推出来）

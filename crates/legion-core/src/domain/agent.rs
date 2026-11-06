@@ -34,7 +34,47 @@
 
 use std::path::PathBuf;
 
-// ============ ① 实例化的输入 ============
+// ============ ① 身份 ============
+
+/// ⭐ **一个 agent 是谁** —— 三个固有属性，别的一概不放。
+///
+/// ## 为什么单独一个类型（issue #222）
+///
+/// `id` / `home` / `workspace` 是**同一类东西**（都是 agent 的路径/标识属性），
+/// 拆成三个位置参数传 ⇒ **必然**会出现「只传了一个」的路径。今天已经出现了：
+///
+/// - `assemble_*` 只收 `workspace`，于是 `home` 拿不到
+/// - `agent_id` 只好塞进 `ChatLogTarget`（**落盘**结构）再借出来
+///
+/// ⇒ 打包成一个值：**要么全有，要么全没有**，不存在「挑着传」的半截状态。
+///
+/// ## ⚠️ 边界：只放身份，别放配置
+///
+/// `config` / `personality` / `workbenches` **不放这里** —— 它们是「怎么配的」，
+/// 不是「是谁」。放进来这个类型就变成第二个 [`AgentSpec`] 了。
+///
+/// 判据：**换掉它 = 换人吗？** 换掉 `id`/`home`/`workspace` 就是换人（或者把人的家搬走），
+/// 换掉 `config` 只是改了配置。
+///
+/// ## ⚠️ `home` ≠ `workspace`（AGENTS.md「本体 ≠ 家」）
+///
+/// - `home` = **本体**（gnm 记忆 / 配置）—— `~/.legion/profiles/<agent>/`
+///   命门，agent 的人格，**不该让 agent 随便动**
+/// - `workspace` = **家**（干活的地方）—— `~/Documents/legion_home/workspace/<agent>/`
+///   相对路径的基准、`bash` 的 cwd
+///
+/// 绑成一体 ⇒ `rm -rf *` 直接打在记忆库上。
+#[derive(Debug, Clone, PartialEq)]
+pub struct AgentIdentity {
+    /// agent 标识 = profile 名 = 房间名（1:1，同一个东西）
+    pub id: String,
+    /// 它的**本体**在哪（gnm 记忆 / 配置）—— `~/.legion/profiles/<agent>/`
+    pub home: PathBuf,
+    /// ⭐ 它的**家** —— `~/Documents/legion_home/workspace/<agent>/`
+    pub workspace: PathBuf,
+}
+
+// ============ ② 实例化的输入 ============
 
 /// 实例化一个 agent 需要什么 —— [`AgentHost::create`] 的输入。
 ///
@@ -46,28 +86,19 @@ use std::path::PathBuf;
 /// ⇒ 将来换格式 / 加字段，**legion 一行不用改**。
 #[derive(Debug, Clone, PartialEq)]
 pub struct AgentSpec {
-    /// agent 标识 = profile 名 = 房间名（1:1，同一个东西）
-    pub id: String,
-    /// 它的**本体**在哪（gnm 记忆 / 配置）—— `~/.legion/profiles/<agent>/`
+    /// ⭐ **它是谁** —— `id` / `home` / `workspace` 打包在一起（issue #222）
     ///
-    /// ⚠️ **这不是「家」**（AGENTS.md「本体 ≠ 家」）：
-    /// 本体是命门（记忆库 = agent 的人格），**不该让 agent 随便动**；
-    /// 家是它干活的地方，见 [`Self::workspace`]。
-    pub home: PathBuf,
-    /// ⭐ 它的**家** —— `~/Documents/legion_home/workspace/<agent>/`
+    /// ## 为什么打包而不是平铺三个字段
     ///
-    /// ## 为什么单独一个字段（2026-10-26 加）
+    /// 平铺的时候，「只传一个」是**可能**的，而**可能就会发生**：
+    /// `assemble_*` 只收 `workspace`，于是 `home` 拿不到、
+    /// `agent_id` 只好塞进 `ChatLogTarget` 再借出来。
     ///
-    /// 因为 `read` / `write` / `bash` 三个工具需要一个「干活的地方」：
-    /// · 相对路径的基准
-    /// · `bash` 的 cwd
+    /// 打包之后**不存在半截状态**：拿到 `identity` 就是全有。
     ///
-    /// ⇒ 必须是**家**，不是本体。绑成本体会让 `rm -rf *`
-    /// 直接打在记忆库上（那是 agent 的人格，删了就没了）。
-    ///
-    /// ⚠️ **它不是沙箱** —— agent 仍能 `cd /` 出去。这里只保证
-    /// 「默认落在自己家里」，不保证「出不去」（2026-10-26 煊：不做沙箱）。
-    pub workspace: PathBuf,
+    /// ⚠️ 访问器见 [`Self::id`] / [`Self::home`] / [`Self::workspace`] ——
+    /// 那三个是**只读转发**，不是第二份存储（单一事实源）。
+    identity: AgentIdentity,
     /// 内核的配置文件**路径**（legion 不读它，只递过去）
     pub config: PathBuf,
     /// ⭐ 属于它的工作台 —— **平台已经连好的那份**（见文件头「约定二」）
@@ -106,6 +137,63 @@ pub struct AgentSpec {
     /// prompt 里就**不提个性这一段** —— **不要编一组默认值**
     /// （那等于平台替它决定「你是谁」）。
     pub personality: Option<crate::domain::Personality>,
+}
+
+impl AgentSpec {
+    /// 造一个 spec。`identity` 是唯一的身份来源，`config`/`workbenches`/… 是「怎么配的」。
+    ///
+    /// ⚠️ 字段私有 + 这个构造函数 = **不存在「只给了 id 没给 workspace」的半截状态**。
+    pub fn new(
+        identity: AgentIdentity,
+        config: std::path::PathBuf,
+        workbenches: Vec<WorkbenchMount>,
+        platform_tools: Vec<ToolDescriptor>,
+        personality: Option<crate::domain::Personality>,
+    ) -> Self {
+        Self {
+            identity,
+            config,
+            workbenches,
+            platform_tools,
+            personality,
+        }
+    }
+
+    /// agent 标识（= profile 名 = 房间名）。**只读转发**，不是第二份存储。
+    pub fn id(&self) -> &str {
+        &self.identity.id
+    }
+
+    /// 它的**本体**在哪（gnm 记忆 / 配置）。**只读转发**。
+    ///
+    /// ⚠️ **这不是「家」**（AGENTS.md「本体 ≠ 家」）：
+    /// 本体是命门（记忆库 = agent 的人格），**不该让 agent 随便动**；
+    /// 家是它干活的地方，见 [`Self::workspace`]。
+    pub fn home(&self) -> &std::path::Path {
+        &self.identity.home
+    }
+
+    /// ⭐ 它的**家**（相对路径基准 / `bash` cwd）。**只读转发**。
+    ///
+    /// ## 为什么它跟 `home` 分开（2026-10-26 加）
+    ///
+    /// 因为 `read` / `write` / `bash` 三个工具需要一个「干活的地方」：
+    /// · 相对路径的基准
+    /// · `bash` 的 cwd
+    ///
+    /// ⇒ 必须是**家**，不是本体。绑成本体会让 `rm -rf *`
+    /// 直接打在记忆库上（那是 agent 的人格，删了就没了）。
+    ///
+    /// ⚠️ **它不是沙箱** —— agent 仍能 `cd /` 出去。这里只保证
+    /// 「默认落在自己家里」，不保证「出不去」（2026-10-26 煊：不做沙箱）。
+    pub fn workspace(&self) -> &std::path::Path {
+        &self.identity.workspace
+    }
+
+    /// 只取身份那三个（给 `assemble_*` 用）。
+    pub fn identity(&self) -> &AgentIdentity {
+        &self.identity
+    }
 }
 
 /// 挂给一个 agent 的一个工作台。

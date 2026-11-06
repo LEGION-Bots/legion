@@ -255,7 +255,8 @@ pub fn agent_for_test(
         llm,
         system_prompt: system_prompt.into(),
         memory,
-        workspace,
+        // 测试默认身份：id 固定 `test-agent`（真要用别的 id 就 `.identity()` 覆盖）
+        identity: test_identity(workspace),
         streaming: false,
         delta: None,
         events: None,
@@ -277,7 +278,7 @@ pub fn streaming_agent_for_test(
         llm,
         system_prompt: system_prompt.into(),
         memory,
-        workspace,
+        identity: test_identity(workspace),
         streaming: true,
         delta: Some(delta),
         events: None,
@@ -292,7 +293,7 @@ pub struct TestAgent {
     llm: Arc<dyn ides_core::LlmClient>,
     system_prompt: String,
     memory: Arc<ides_core::GnmMemory>,
-    workspace: std::path::PathBuf,
+    identity: legion_core::domain::AgentIdentity,
     streaming: bool,
     delta: Option<Arc<dyn ides_core::agent::ScopedDeltaSink>>,
     events: Option<Arc<dyn ides_core::event::EventSink>>,
@@ -301,7 +302,27 @@ pub struct TestAgent {
     workbenches: Option<legion_ides::workbench_tool::WorkbenchBinding>,
 }
 
+/// 测试用的默认身份 —— `home` 和 `workspace` 都从同一个目录派生。
+///
+/// ⚠️ 真 host 里 `home`（本体）和 `workspace`（家）是**两棵树**；
+/// 测试不碰记忆库，所以从同一个临时目录派生足够，且**不会**污染真实用户目录。
+fn test_identity(workspace: std::path::PathBuf) -> legion_core::domain::AgentIdentity {
+    legion_core::domain::AgentIdentity {
+        id: "test-agent".to_string(),
+        home: workspace.join(".home"),
+        workspace,
+    }
+}
+
 impl TestAgent {
+    /// 换一个身份（默认是 `test-agent`）。
+    ///
+    /// ⚠️ 需要它的场景很少 —— 目前只有「验 agent_id 真的到达了工具层」这类测试。
+    pub fn identity(mut self, identity: legion_core::domain::AgentIdentity) -> Self {
+        self.identity = identity;
+        self
+    }
+
     /// 事件出口。不设 = `NullSink`（**显式**的「我不收事件」，跟生产一致）。
     pub fn events(mut self, sink: Arc<dyn ides_core::event::EventSink>) -> Self {
         self.events = Some(sink);
@@ -348,7 +369,7 @@ impl TestAgent {
                 self.memory,
                 self.delta.expect("streaming_agent_for_test 一定带了 delta"),
                 events,
-                self.workspace,
+                &self.identity,
                 self.chat_log,
                 self.sensing,
                 self.workbenches,
@@ -360,7 +381,7 @@ impl TestAgent {
                 self.system_prompt,
                 self.memory,
                 events,
-                self.workspace,
+                &self.identity,
                 self.chat_log,
                 self.sensing,
                 self.workbenches,

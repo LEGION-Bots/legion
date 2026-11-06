@@ -47,7 +47,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use legion_core::domain::agent::AgentSpec;
+use legion_core::domain::agent::{AgentIdentity, AgentSpec};
 use legion_core::AgentHost;
 
 use legion_ides::{IdesAgentHost, LlmRole};
@@ -89,15 +89,17 @@ impl ides_core::LlmClient for SlowStreamer {
 fn spec_at(root: &std::path::Path, id: &str) -> AgentSpec {
     let home = root.join(id);
     std::fs::create_dir_all(&home).unwrap();
-    AgentSpec {
-        id: id.into(),
-        home: home.clone(),
-        workspace: home.join("workspace"),
-        config: home.join("config.toml"),
-        workbenches: vec![],
-        platform_tools: vec![],
-        personality: None,
-    }
+    AgentSpec::new(
+        AgentIdentity {
+            id: id.into(),
+            home: home.clone(),
+            workspace: home.join("workspace"),
+        },
+        home.join("config.toml"),
+        vec![],
+        vec![],
+        None,
+    )
 }
 
 /// 造一个「慢但会跑完」的 host。

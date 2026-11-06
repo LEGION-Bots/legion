@@ -24,6 +24,13 @@ pub mod todo;
 pub mod todo_tools;
 pub mod toolset;
 
+/// ⭐ **agent 身份**（`id` / `home` / `workspace`）—— issue #222
+///
+/// 从 `agent` 模块 re-export：它是**装配点最常用的那一个**类型，
+/// 让调用方写 `legion_core::domain::AgentIdentity` 而不是
+/// `legion_core::domain::agent::AgentIdentity`。
+pub use agent::AgentIdentity;
+
 use std::path::PathBuf;
 
 /// 一个 **agent 的 profile**（= 一个「房间」，D8）。

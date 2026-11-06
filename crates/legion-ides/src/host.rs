@@ -783,7 +783,7 @@ impl IdesAgentHost {
         let guard = self.lock();
         guard
             .iter()
-            .find(|(id, e)| id.as_str() != spec.id && e.home == spec.home)
+            .find(|(id, e)| id.as_str() != spec.id() && e.home == spec.home())
             .map(|(id, _)| id.clone())
     }
 
@@ -836,9 +836,9 @@ impl AgentHost for IdesAgentHost {
                 "agent「{}」和「{}」用了同一个 home（{}）。\
                  一个 home 只能给一个 agent —— 里面是 memory.redb，redb 有文件锁，\
                  共用会在第二次打开时失败。给每个 agent 一个独立目录。",
-                spec.id,
+                spec.id(),
                 dup,
-                spec.home.display()
+                spec.home().display()
             )));
         }
 
@@ -850,7 +850,7 @@ impl AgentHost for IdesAgentHost {
         //
         // ⚠️ 这里传的是 **refine_llm**（提炼专用），不是 chat_llm。
         //    传错 = 提炼跟着对话的 effort 走 = 用户调 high 时提炼也 high = 慢 + 写小作文。
-        let db = memory_db_path(&spec.home);
+        let db = memory_db_path(spec.home());
         let memory = open_memory(&db, refine_llm)
             .map_err(|e| HostError::Kernel(format!("开记忆库失败: {e}")))?;
 
@@ -858,7 +858,7 @@ impl AgentHost for IdesAgentHost {
         //
         // ⚠️ 必须在装 agent **之前**建好 —— builder 是消费 `self` 的，
         //    一旦 `Arc::new(agent)` 之后就再也装不上了。
-        let emitter = Arc::new(Emitter::new(spec.id.clone(), sink));
+        let emitter = Arc::new(Emitter::new(spec.id().to_string(), sink));
 
         // ⭐ 工具审计：包一层 sink 装饰器（把 ToolStart/ToolComplete 落库）。
         //
@@ -872,7 +872,7 @@ impl AgentHost for IdesAgentHost {
             Some(t) => Arc::new(crate::tool_audit::ToolAuditSink::new(
                 emitter.clone(),
                 t.db.clone(),
-                spec.id.clone(),
+                spec.id().to_string(),
                 // ⚠️ 和聊天记录用同一个 run_id（关联靠它）
                 t.run_id.clone(),
             )),
@@ -893,7 +893,7 @@ impl AgentHost for IdesAgentHost {
         if workbench_binding.is_some() {
             eprintln!(
                 "[legion] agent `{}` 挂上工作台 {} 个",
-                spec.id,
+                spec.id(),
                 spec.workbenches.len()
             );
         } else if !spec.workbenches.is_empty() {
@@ -901,7 +901,7 @@ impl AgentHost for IdesAgentHost {
             //    （静默的话表现就是「工作台工具在列表里但调不通」）
             eprintln!(
                 "[legion] ⚠️ agent `{}` 有 {} 个工作台但没装 caller ⇒ 工作台工具不会出现在工具集里",
-                spec.id,
+                spec.id(),
                 spec.workbenches.len()
             );
         }
@@ -921,7 +921,7 @@ impl AgentHost for IdesAgentHost {
             .mount_source
             .as_ref()
             .map(|src| crate::assembly::RefreshSpec {
-                agent_id: spec.id.clone(),
+                agent_id: spec.id().to_string(),
                 registry: self.mcp_registry.clone(),
                 source: src.clone(),
             });
@@ -932,11 +932,13 @@ impl AgentHost for IdesAgentHost {
             memory,
             emitter.clone(), // delta（逐字）不过审计
             event_sink,      // 事件过审计
-            spec.workspace.clone(),
+            // ⭐ 身份从这直接进去（issue #222）：`id` / `home` / `workspace` 一起，
+            //    不再「只挑 workspace」⇒ 工具层永远问得到「我是谁」
+            spec.identity(),
             // ⭐ 聊天记录落盘（生产路径靠它；`None` 时 hook 不装）
             self.chat_log.as_ref().map(|t| ChatLogTarget {
                 db: t.db.clone(),
-                agent_id: spec.id.clone(),
+                agent_id: spec.id().to_string(),
                 // ⚠️ run_id 必须**原样透传**（同一个运行内所有 agent 共用），
                 //    否则聊天记录和工具审计的 turn_id 拼法不一致、关联不上。
                 run_id: t.run_id.clone(),
@@ -946,7 +948,7 @@ impl AgentHost for IdesAgentHost {
             // ⚠️ 状态源是**共享的**（`self.active_agent.clone()`）——
             //    所有 agent 看同一份，否则 t2 永远不知道 t1 被选中。
             Some(crate::assembly::SensingTarget {
-                agent_id: spec.id.clone(),
+                agent_id: spec.id().to_string(),
                 active_agent: self.active_agent.clone(),
                 // ⭐ HUD 的 MCP 清单（issue #173）
                 //
@@ -983,7 +985,7 @@ impl AgentHost for IdesAgentHost {
         match (&self.mcp, &self.mcp_dir) {
             (Some(mgr), Some(dir)) => {
                 let mut tool = crate::mcp_manager_tool::LegionMcpTool::new(
-                    Some(spec.id.as_str()),
+                    Some(spec.id()),
                     self.mcp_registry.clone(),
                     Arc::clone(mgr),
                     dir.clone(),
@@ -1010,7 +1012,7 @@ impl AgentHost for IdesAgentHost {
                 } else {
                     tracing::warn!(
                         target: "legion::mcp",
-                        agent = %spec.id,
+                        agent = %spec.id(),
                         "没有 mount_source ⇒ legion_mcp 的 attach 只能等 turn 边界生效（issue #216）"
                     );
                 }
@@ -1021,7 +1023,7 @@ impl AgentHost for IdesAgentHost {
                 // ⚠️ 不静默：agent 装不了 MCP 这件事，日志里要能看见
                 tracing::warn!(
                     target: "legion::mcp",
-                    agent = %spec.id,
+                    agent = %spec.id(),
                     "没装 legion_mcp —— MCP 能力不全（manager={} dir={}）。\
                      agent 将无法自己安装 MCP。",
                     self.mcp.is_some(),
@@ -1034,7 +1036,7 @@ impl AgentHost for IdesAgentHost {
         self.toolsets
             .lock()
             .unwrap()
-            .insert(spec.id.clone(), assembled.toolset.clone());
+            .insert(spec.id().to_string(), assembled.toolset.clone());
 
         // ── ⑤ 后台维护（记忆提炼 raw → REM）──
         //
@@ -1051,14 +1053,14 @@ impl AgentHost for IdesAgentHost {
         };
 
         self.lock().insert(
-            spec.id.clone(),
+            spec.id().to_string(),
             Entry {
-                home: spec.home.clone(),
+                home: spec.home().to_path_buf(),
                 runtime: Arc::new(maintenance),
             },
         );
 
-        Ok(spec.id.clone())
+        Ok(spec.id().to_string())
     }
 
     fn submit(&self, handle: &Self::Handle, message: &str) -> Result<(), HostError> {
@@ -1282,16 +1284,16 @@ fn whereabouts(spec: &AgentSpec) -> String {
     let mut s = String::from("\n## 你在哪\n\n");
     s.push_str(&format!(
         "· **你的家**（`read`/`write` 的相对路径基准，`bash` 的 cwd）：\n  `{}`\n",
-        spec.workspace.display()
+        spec.workspace().display()
     ));
     s.push_str(&format!(
         "· **你的本体**（记忆库 / 配置，不是干活的地方）：\n  `{}`\n",
-        spec.home.display()
+        spec.home().display()
     ));
 
     // ⚠️ 资料库 / 平台根从**家**推出来（不另外传一份，否则两个事实源）
     //    家 = <documents>/workspace/<agent> ⇒ 上两级就是 documents
-    if let Some(documents) = spec.workspace.parent().and_then(|p| p.parent()) {
+    if let Some(documents) = spec.workspace().parent().and_then(|p| p.parent()) {
         s.push_str(&format!(
             "· **资料库**（用户和所有 agent 共用，只读为主）：\n  `{}`\n",
             documents.join("library").display()
@@ -1334,11 +1336,11 @@ pub fn system_prompt_for(spec: &AgentSpec) -> String {
 
     let identity = if tags.is_empty() {
         // 一个都没设 ⇒ 只报身份，**不编个性**
-        format!("你是 legion 里的一个 agent（id={}）。", spec.id)
+        format!("你是 legion 里的一个 agent（id={}）。", spec.id())
     } else {
         format!(
             "你是 legion 里的一个 agent（id={}）。你{}。",
-            spec.id,
+            spec.id(),
             tags.join("、")
         )
     };
