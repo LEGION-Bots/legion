@@ -326,29 +326,29 @@ impl AgentService {
     /// 好处是**不会串台** —— 上一轮还没收完、下一轮就来了，事件也不会混。
     pub fn ensure_created(&self, spec: &AgentSpec, app: &AppHandle) -> Result<(), String> {
         let mut created = self.created.lock().unwrap_or_else(|e| e.into_inner());
-        if created.contains_key(&spec.id) {
+        if created.contains_key(spec.id()) {
             return Ok(());
         }
         let sink: Arc<dyn AgentEventSink> = Arc::new(TauriSink {
             app: app.clone(),
             // ⭐ 归属在这里定下（一个 agent 一个 sink ⇒ 出口自己知道自己是谁）
-            agent_id: spec.id.clone(),
+            agent_id: spec.id().to_string(),
             delta_count: legion_core::delta_counter::DeltaCounter::new(),
             reasoning_count: legion_core::delta_counter::DeltaCounter::new(),
         });
         // ⭐ 先确保**家**存在 —— read/write/bash 的 cwd 就是它，不存在会报 no_cwd。
         //    幂等；只建家不建本体（本体由 profile store 负责）。
         legion_core::paths::Roots::detect()
-            .ensure_agent_workspace(&spec.id)
-            .map_err(|e| format!("建家目录失败（agent_id={}）：{e}", spec.id))?;
-        eprintln!("[agent] create 开始（agent_id={}）", spec.id);
+            .ensure_agent_workspace(spec.id())
+            .map_err(|e| format!("建家目录失败（agent_id={}）：{e}", spec.id()))?;
+        eprintln!("[agent] create 开始（agent_id={}）", spec.id());
         self.host.create(spec, sink).map_err(|e: HostError| {
             // ⚠️ 失败必须留痕：create 会开 redb 文件锁、起后台循环，失败原因很值钱
-            eprintln!("[agent] create 失败（agent_id={}）：{e}", spec.id);
+            eprintln!("[agent] create 失败（agent_id={}）：{e}", spec.id());
             e.to_string()
         })?;
-        created.insert(spec.id.clone(), ());
-        eprintln!("[agent] create 完成（agent_id={}）", spec.id);
+        created.insert(spec.id().to_string(), ());
+        eprintln!("[agent] create 完成（agent_id={}）", spec.id());
         Ok(())
     }
 
@@ -1012,19 +1012,22 @@ fn spec_for(
         .and_then(|all| all.into_iter().find(|p| p.id == agent_id))
         .and_then(|p| p.personality);
 
-    Ok(AgentSpec {
-        id: agent_id.to_string(),
-        config: home.join("config.toml"),
-        home,
-        // ⭐ 家 = 工具干活的地方（跟本体分开）
-        workspace: roots.workspace(agent_id),
+    let config = home.join("config.toml");
+    Ok(AgentSpec::new(
+        legion_core::domain::AgentIdentity {
+            id: agent_id.to_string(),
+            home,
+            // ⭐ 家 = 工具干活的地方（跟本体分开）
+            workspace: roots.workspace(agent_id),
+        },
+        config,
         // ⭐ 2026-11-02 接线：以前这里是硬编码 `Vec::new()` ——
         //    `McpManager::mount()` 的产出**从来没到过 agent**。
         //    现在由调用方从 manager 收集（见 `ready_mounts`）。
         workbenches,
-        platform_tools: PlatformToolset::legion_default().tools().to_vec(),
+        PlatformToolset::legion_default().tools().to_vec(),
         personality,
-    })
+    ))
 }
 
 /// ⭐ **告诉平台：用户现在在看哪个 agent**（issue #145 §9.2）。

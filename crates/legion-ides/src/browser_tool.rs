@@ -57,6 +57,15 @@ impl LegionBrowserTool {
             profile,
         }
     }
+
+    /// 它绑的持久 profile 目录（`None` = guest）。
+    ///
+    /// ⚠️ 存在理由：**验「身份真的到达了工具层」**。
+    /// `Tool::call()` 拿不到 turn 上下文，所以「这个工具属于谁」只能构造时验 ——
+    /// 没有这个访问器，测试就只能靠读代码相信它（而 #222 那五次全是「读代码看不出」）。
+    pub fn profile(&self) -> Option<&Path> {
+        self.profile.as_deref()
+    }
 }
 
 impl Default for LegionBrowserTool {

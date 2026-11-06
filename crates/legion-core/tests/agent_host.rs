@@ -15,6 +15,7 @@
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
 
+use legion_core::domain::AgentIdentity;
 use legion_core::{
     AgentEvent, AgentEventSink, AgentHost, AgentSpec, HostError, PlatformToolset, ToolDescriptor,
     WorkbenchMount,
@@ -46,8 +47,8 @@ impl AgentHost for FakeHost {
         sink: Arc<dyn AgentEventSink>,
     ) -> Result<Self::Handle, HostError> {
         self.created.borrow_mut().push(spec.clone());
-        self.sinks.borrow_mut().insert(spec.id.clone(), sink);
-        Ok(spec.id.clone())
+        self.sinks.borrow_mut().insert(spec.id().to_string(), sink);
+        Ok(spec.id().to_string())
     }
 
     fn submit(&self, handle: &Self::Handle, message: &str) -> Result<(), HostError> {
@@ -147,12 +148,14 @@ impl AgentEventSink for Collector {
 }
 
 fn 一份规格() -> AgentSpec {
-    AgentSpec {
-        id: "adai".into(),
-        home: "/tmp/legion/adai".into(),
-        workspace: "/tmp/legion/workspace/adai".into(),
-        config: "/tmp/legion/adai/config.toml".into(),
-        workbenches: vec![WorkbenchMount {
+    AgentSpec::new(
+        AgentIdentity {
+            id: "adai".into(),
+            home: "/tmp/legion/adai".into(),
+            workspace: "/tmp/legion/workspace/adai".into(),
+        },
+        "/tmp/legion/adai/config.toml".into(),
+        vec![WorkbenchMount {
             id: "自媒体工作台".into(),
             name: "自媒体工作台".into(),
             tools: vec![
@@ -173,9 +176,9 @@ fn 一份规格() -> AgentSpec {
             ],
         }],
         // ⭐ 平台工具：真实用法就是拿内置工具集那一份（不用手写）
-        platform_tools: PlatformToolset::legion_default().tools().to_vec(),
-        personality: None,
-    }
+        PlatformToolset::legion_default().tools().to_vec(),
+        None,
+    )
 }
 
 // ============ ① create ============
@@ -192,7 +195,7 @@ fn create收到的是房间名_路径_和三样东西() {
     assert_eq!(got.len(), 1);
     // ⚠️ config 是**路径**，不是解析后的结构 —— legion 不解析它（D8「能发现就算胜利」）
     assert!(got[0].config.ends_with("config.toml"));
-    assert!(got[0].home.ends_with("adai"));
+    assert!(got[0].home().ends_with("adai"));
     assert_eq!(got[0].workbenches.len(), 1);
 }
 

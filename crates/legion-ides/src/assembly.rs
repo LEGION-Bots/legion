@@ -100,6 +100,18 @@ pub struct Assembled {
     ///
     /// ⇒ `ToolSet` 是 `Clone` 且内部共享，留下这一份就等于拿到了改造权。
     pub toolset: ToolSet,
+    /// ⭐ **这个 agent 的域信息**（含 `agent_id`）—— 装配产物要能回答「我是谁」。
+    ///
+    /// ## 为什么要带出来（issue #222 第 1 步）
+    ///
+    /// 之前身份只能从 `ChatLogTarget` 借，装配产物**没有任何地方能问「我是谁」**：
+    /// 工具层的 `Tool::call()` 拿不到上下文，`Arc<dyn Tool>` 又 downcast 不了。
+    ///
+    /// ⇒ 身份有没有真的接上，**只能靠读代码相信**。这正是 #222 那五个 bug 的形状
+    /// （「现成的正确函数存在，但只装了一条路径」—— 漏装的那条没人发现）。
+    ///
+    /// 带出来之后，测试可以直接断言 `assembled.scope.agent_id()`。
+    pub scope: crate::scope::LegionScope,
 }
 
 /// 打开（或新建）一个 agent 的记忆库。
@@ -236,7 +248,7 @@ pub fn assemble_streaming(
     memory: Arc<GnmMemory>,
     delta: Arc<dyn ides_core::agent::ScopedDeltaSink>,
     events: Arc<dyn ides_core::event::EventSink>,
-    workspace: std::path::PathBuf,
+    agent: &legion_core::domain::AgentIdentity,
     chat_log: Option<ChatLogTarget>,
     sensing: Option<SensingTarget>,
 ) -> Assembled {
@@ -246,7 +258,7 @@ pub fn assemble_streaming(
         memory,
         delta,
         events,
-        workspace,
+        agent,
         chat_log,
         sensing,
         None, // workbenches
@@ -261,8 +273,15 @@ pub fn assemble_streaming_with_refresh(
     memory: Arc<GnmMemory>,
     delta: Arc<dyn ides_core::agent::ScopedDeltaSink>,
     events: Arc<dyn ides_core::event::EventSink>,
-    // ⭐ 这个 agent 的**家**（`read`/`write` 的基准 + `bash` 的 cwd）
-    workspace: std::path::PathBuf,
+    // ⭐ **这个 agent 是谁** —— `id` / `home` / `workspace` 打包（issue #222）
+    //
+    // ⚠️ 之前这里是 `workspace: PathBuf`，于是：
+    //    · `home` 到不了（只挑了一个路径）
+    //    · `agent_id` 只好塞进 `ChatLogTarget` 再借出来
+    //
+    //    **身份跟落盘是两件事** —— 一个 agent 就算不落盘，它还是那个 agent。
+    //    现在身份从装配点直接进来，`chat_log == None` 不再影响「我是谁」。
+    agent: &legion_core::domain::AgentIdentity,
     // ⭐ 聊天记录落盘目标（`None` = 不落盘，测试用）
     chat_log: Option<ChatLogTarget>,
     // ⭐ 「用户在看谁」的注入目标（`None` = 不装 session-focus，测试用路径）
@@ -292,27 +311,24 @@ pub fn assemble_streaming_with_refresh(
     //    而 `Tool::call()` 拿不到任何 turn 上下文 ⇒ 必须在**构造时**绑死
     //    （`scope.agent_id()` 是它唯一能问「我是谁」的地方）。
     //
-    // ⚠️⚠️ **这里是临时做法，病根留着**：
-    //    `agent_id` 现在住在 `ChatLogTarget`（**落盘**结构）里，
-    //    所以 `chat_log == None` 时，整个装配过程不知道「我是谁」。
+    // ⭐ **身份从参数直接进来**（issue #222 第 1 步，2026-11-06）
     //
-    //    病根：**身份跟落盘是两件事。** 一个 agent 就算不落盘，它还是那个 agent。
-    //    正解是把 `agent_id` 从 `chat_log` 里拆出来，变成独立参数 ——
-    //    但那要动 26 个调用点，属于 #222 的大重构。
+    // ⚠️ 之前是 `match chat_log { Some(t) => scope.with_agent(t.agent_id), None => scope }`
+    //    —— 身份**住在落盘结构里**，所以 `chat_log == None` 时整个装配不知道「我是谁」。
     //
-    //    当前这条取舍**语义上恰好是对的**：
-    //    `chat_log == None` 的路径就是测试 / 探针，它们本来就不该写持久状态
-    //    （browser profile 会退回临时目录）。所以「没身份 ⇒ 没持久 profile」是对的。
-    let scope = crate::scope::LegionScope::bare(workspace.clone()).audit(
-        chat_log
-            .as_ref()
-            .map(|t| crate::scope::AuditTarget::new(t.db.clone(), t.agent_id.clone())),
-    );
-    let scope = match chat_log.as_ref() {
-        Some(t) => scope.with_agent(t.agent_id.clone()),
-        None => scope,
-    };
-    let toolset = crate::tools::legion_toolset_with_workbenches(scope, workbenches);
+    //    那不只是「绕」，它**语义上就是错的**：身份跟落盘是两件事。
+    //    一个 agent 就算不落盘（库起不来 / 测试 / 探针），它还是那个 agent。
+    //
+    //    ⇒ 现在 `agent.id` 永远拿得到，browser profile 不会再因为
+    //      「DB 起不来」而静默退回 guest 模式。
+    let scope = crate::scope::LegionScope::bare(agent.workspace.clone())
+        .audit(
+            chat_log
+                .as_ref()
+                .map(|t| crate::scope::AuditTarget::new(t.db.clone(), t.agent_id.clone())),
+        )
+        .with_agent(agent.id.clone());
+    let toolset = crate::tools::legion_toolset_with_workbenches(scope.clone(), workbenches);
 
     let agent = install_chat_log(
         Agent::new(llm, system_prompt)
@@ -340,6 +356,7 @@ pub fn assemble_streaming_with_refresh(
         agent: Arc::new(agent),
         memory,
         toolset,
+        scope,
     }
 }
 
@@ -523,7 +540,7 @@ pub fn assemble_agent(
     system_prompt: impl Into<String>,
     memory: Arc<GnmMemory>,
     events: Arc<dyn ides_core::event::EventSink>,
-    workspace: std::path::PathBuf,
+    agent: &legion_core::domain::AgentIdentity,
     chat_log: Option<ChatLogTarget>,
     sensing: Option<SensingTarget>,
     workbenches: Option<crate::workbench_tool::WorkbenchBinding>,
@@ -533,7 +550,7 @@ pub fn assemble_agent(
         system_prompt,
         memory,
         events,
-        workspace,
+        agent,
         chat_log,
         sensing,
         workbenches,
@@ -555,8 +572,15 @@ pub fn assemble_agent_with_refresh(
     // 跟 `with_tools` 是同一个坑：**只装一条路径 = 用哪条路建 agent
     // 悄悄决定它有什么能力**。不想收事件就传 `NullSink`，但必须显式。
     events: Arc<dyn ides_core::event::EventSink>,
-    // ⭐ 这个 agent 的**家**（`read`/`write` 的基准 + `bash` 的 cwd）
-    workspace: std::path::PathBuf,
+    // ⭐ **这个 agent 是谁** —— `id` / `home` / `workspace` 打包（issue #222）
+    //
+    // ⚠️ 之前这里是 `workspace: PathBuf`，于是：
+    //    · `home` 到不了（只挑了一个路径）
+    //    · `agent_id` 只好塞进 `ChatLogTarget` 再借出来
+    //
+    //    **身份跟落盘是两件事** —— 一个 agent 就算不落盘，它还是那个 agent。
+    //    现在身份从装配点直接进来，`chat_log == None` 不再影响「我是谁」。
+    agent: &legion_core::domain::AgentIdentity,
     // ⭐ 聊天记录落盘目标（`None` = 不落盘，测试用）
     chat_log: Option<ChatLogTarget>,
     // ⭐ 「用户在看谁」的注入目标（真 host 走这条 ⇒ 生产**必须**传 `Some`）
@@ -582,27 +606,24 @@ pub fn assemble_agent_with_refresh(
     //    而 `Tool::call()` 拿不到任何 turn 上下文 ⇒ 必须在**构造时**绑死
     //    （`scope.agent_id()` 是它唯一能问「我是谁」的地方）。
     //
-    // ⚠️⚠️ **这里是临时做法，病根留着**：
-    //    `agent_id` 现在住在 `ChatLogTarget`（**落盘**结构）里，
-    //    所以 `chat_log == None` 时，整个装配过程不知道「我是谁」。
+    // ⭐ **身份从参数直接进来**（issue #222 第 1 步，2026-11-06）
     //
-    //    病根：**身份跟落盘是两件事。** 一个 agent 就算不落盘，它还是那个 agent。
-    //    正解是把 `agent_id` 从 `chat_log` 里拆出来，变成独立参数 ——
-    //    但那要动 26 个调用点，属于 #222 的大重构。
+    // ⚠️ 之前是 `match chat_log { Some(t) => scope.with_agent(t.agent_id), None => scope }`
+    //    —— 身份**住在落盘结构里**，所以 `chat_log == None` 时整个装配不知道「我是谁」。
     //
-    //    当前这条取舍**语义上恰好是对的**：
-    //    `chat_log == None` 的路径就是测试 / 探针，它们本来就不该写持久状态
-    //    （browser profile 会退回临时目录）。所以「没身份 ⇒ 没持久 profile」是对的。
-    let scope = crate::scope::LegionScope::bare(workspace.clone()).audit(
-        chat_log
-            .as_ref()
-            .map(|t| crate::scope::AuditTarget::new(t.db.clone(), t.agent_id.clone())),
-    );
-    let scope = match chat_log.as_ref() {
-        Some(t) => scope.with_agent(t.agent_id.clone()),
-        None => scope,
-    };
-    let toolset = crate::tools::legion_toolset_with_workbenches(scope, workbenches);
+    //    那不只是「绕」，它**语义上就是错的**：身份跟落盘是两件事。
+    //    一个 agent 就算不落盘（库起不来 / 测试 / 探针），它还是那个 agent。
+    //
+    //    ⇒ 现在 `agent.id` 永远拿得到，browser profile 不会再因为
+    //      「DB 起不来」而静默退回 guest 模式。
+    let scope = crate::scope::LegionScope::bare(agent.workspace.clone())
+        .audit(
+            chat_log
+                .as_ref()
+                .map(|t| crate::scope::AuditTarget::new(t.db.clone(), t.agent_id.clone())),
+        )
+        .with_agent(agent.id.clone());
+    let toolset = crate::tools::legion_toolset_with_workbenches(scope.clone(), workbenches);
 
     let agent = install_chat_log(
         Agent::new(llm, system_prompt)
@@ -631,6 +652,7 @@ pub fn assemble_agent_with_refresh(
         agent: Arc::new(agent),
         memory,
         toolset,
+        scope,
     }
 }
 

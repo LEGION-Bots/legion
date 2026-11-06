@@ -17,24 +17,26 @@ mod common;
 use std::sync::Arc;
 
 use common::Recorder;
-use legion_core::domain::agent::{AgentEvent as LegionEvent, AgentSpec, HostError};
+use legion_core::domain::agent::{AgentEvent as LegionEvent, AgentIdentity, AgentSpec, HostError};
 use legion_core::{AgentHost, CredentialSource, WorkbenchMount};
 
 use legion_ides::IdesAgentHost;
 
 /// 造一个最小 spec（home 指向临时目录，隔离）。
 fn spec_in(dir: &std::path::Path, id: &str) -> AgentSpec {
-    AgentSpec {
-        id: id.into(),
-        home: dir.to_path_buf(),
-        workspace: dir.join("workspace"),
+    AgentSpec::new(
+        AgentIdentity {
+            id: id.into(),
+            home: dir.to_path_buf(),
+            workspace: dir.join("workspace"),
+        },
         // ⚠️ 目前 ides-core 不吃 config（见 host.rs 的「契约差异」），
         //    但契约要求给，所以给个占位路径。
-        config: dir.join("config.toml"),
-        workbenches: Vec::<WorkbenchMount>::new(),
-        platform_tools: Vec::new(),
-        personality: None,
-    }
+        dir.join("config.toml"),
+        Vec::<WorkbenchMount>::new(),
+        Vec::new(),
+        None,
+    )
 }
 
 // ============ 桩层：不花钱 ============
