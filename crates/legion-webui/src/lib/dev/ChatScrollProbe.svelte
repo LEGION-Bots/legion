@@ -283,12 +283,127 @@
     };
   }
 
+  /**
+   * ⭐⭐ **滚动挪窗口**探针 —— 量「窗口挪动时内容跳不跳」。
+   *
+   * ## 为什么要它
+   *
+   * 怀疑过「滚动挪窗口时没钉视口 ⇒ 内容跳 ⇒ 闪」。
+   *
+   * ⚠️ **两次测量的结论不一致，别拿它当定论**（2026-11-06）：
+   *
+   * | 时机 | 结论 | 记在哪 |
+   * |---|---|---|
+   * | **修之前**（`onScrollMove` 裸调 `applySpacers()`） | 有跳，−1531 / +2432 / −1666 px | `ChatView.svelte` 的实测表 |
+   * | **修之后**（调 `reapplySpacersKeepingViewport`） | 不跳 | 本文件 |
+   *
+   * ⇒ 也就是「补丁有效」，不是「怀疑错了」。但**两次都是我自己的记录，
+   * 没有第三方复现** —— 下次怀疑时直接跑 `scrollTest()` 当场量，别引这段文字。
+   *
+   * 保留这个探针是为了**下次怀疑时能当场复验**，不是因为它现在报红。
+   *
+   * ## 判据（精确，不靠肉眼）
+   *
+   * 盯住**一条固定 id 的消息**（不是「第 N 行」—— 窗口一挪位置就换人了），
+   * 记它在**文档**里的位置和**视口**里的位置：
+   *
+   * ```text
+   * 文档位置变化 = 0          ⇒ 布局连续，没跳
+   * 视口位移 == 用户滚动量    ⇒ 用户看到的就是他滚的，没多移
+   * ```
+   *
+   * ## ⚠️ 两个必须
+   *
+   * | 必须 | 为什么 |
+   * |---|---|
+   * | `?noanchor=1` | Chromium 有 scroll anchoring 会替我们兜住 ⇒ 假绿 |
+   * | **冷缓存**（刚 `switchTo` 完就滚） | 缓存热了以后 spacer 全用实测值，布局天然连续，**bug 出不来** |
+   *
+   * @param step 每次往上滚多少 px
+   * @param times 滚几次
+   */
+  async function scrollTest(step = 700, times = 60) {
+    const el = scrollEl;
+    if (!el) return { error: "没有滚动容器" };
+
+    const rowsNow = () => [...el.querySelectorAll<HTMLElement>(":scope > .chat > .row")];
+    const cTop = () => el.getBoundingClientRect().top;
+
+    // ⭐ 固定 id：挑窗口**中间偏下**那条 —— 往上挪时它最后才被淘汰
+    const rs0 = rowsNow();
+    const watchId = rs0[Math.floor(rs0.length * 0.6)]?.dataset.mid ?? null;
+    if (!watchId) return { error: "没有可跟踪的消息" };
+
+    const snap = () => {
+      const m = measure()!;
+      const r = rowsNow().find((x) => x.dataset.mid === watchId) ?? null;
+      return {
+        scrollTop: Math.round(el.scrollTop),
+        scrollH: m.scrollH,
+        topSpacer: m.topSpacer,
+        firstRow: m.firstRow,
+        found: !!r,
+        doc: r ? Math.round(r.getBoundingClientRect().top + el.scrollTop) : null,
+        vp: r ? Math.round(r.getBoundingClientRect().top - cTop()) : null,
+      };
+    };
+
+    const frames: Record<string, unknown>[] = [];
+    let prev = snap();
+
+    for (let i = 0; i < times; i++) {
+      el.scrollTop = Math.max(0, el.scrollTop - step);
+      // ⚠️ setTimeout 不用 rAF：窗口在后台时 rAF 被节流 ⇒ CDP 里会卡死（实测超时）
+      await new Promise((r) => setTimeout(r, 70));
+      const b = snap();
+      const alive = prev.found && b.found;
+      const scrollD = b.scrollTop - prev.scrollTop;
+      frames.push({
+        i,
+        scrollD,
+        scrollH_d: b.scrollH - prev.scrollH,
+        topSpacer_d: b.topSpacer - prev.topSpacer,
+        winMoved: b.firstRow !== prev.firstRow,
+        alive,
+        doc_d: alive ? b.doc! - prev.doc! : null,
+        vp_d: alive ? b.vp! - prev.vp! : null,
+        /** 期望 `vp_d === -scrollD`；差额就是用户多看到的位移 */
+        jump: alive ? b.vp! - prev.vp! + scrollD : null,
+      });
+      prev = b;
+      if (b.scrollTop <= 0) break;
+    }
+
+    const moved = frames.filter((f) => f.winMoved);
+    const movedAlive = moved.filter((f) => f.alive);
+    const jumps = movedAlive
+      .map((f) => f.jump as number)
+      .filter((j) => j !== 0);
+    return {
+      watchId,
+      noAnchor: NO_ANCHOR,
+      totalFrames: frames.length,
+      windowMoves: moved.length,
+      /** 窗口挪动**且**锚点幸存 —— 只有这些帧能判跳变 */
+      movedAliveFrames: movedAlive,
+      frames,
+      /** 跳变清单（空 = 没跳） */
+      jumps,
+      /** 最大跳变（px）—— 0 才算对 */
+      maxJump: jumps.length ? Math.max(...jumps.map(Math.abs)) : 0,
+      /** 文档总高的最大漂移（px）—— 只影响滚动条，不影响内容 */
+      maxScrollHdrift: Math.max(...frames.map((f) => Math.abs(f.scrollH_d as number))),
+    };
+  }
+
   $effect(() => {
     (window as unknown as { __probe?: unknown }).__probe = {
       switchTo,
       measure,
       settle,
       load,
+      scrollTest,
+      firstVisible,
       get fixture() {
         return { url: fixtureUrl, state: fixtureState, count: realTurns?.length ?? 0, error: fixtureError };
       },
