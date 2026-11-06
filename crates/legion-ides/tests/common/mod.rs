@@ -201,3 +201,171 @@ impl AgentEventSink for Recorder {
         }
     }
 }
+
+// ============================================================================
+// 装配 helper —— #222 第 0 步
+// ============================================================================
+
+/// 测试用的装配入口：**只表达测试关心什么，不复述装配签名**。
+///
+/// # ⚠️ 为什么需要它（#222）
+///
+/// `assemble_*` 有 10 个位置参数，其中 6 个绝大多数测试都传 `None`：
+///
+/// ```ignore
+/// assemble_agent_with_refresh(
+///     fake_llm(), "测试用 system prompt", memory, NullSink, tmp_ws(),
+///     None,   // chat_log
+///     None,   // sensing
+///     None,   // workbenches
+///     None,   // workbench_refresh
+/// )
+/// ```
+///
+/// 于是「**装配有哪 10 个能力**」这个**实现细节**漏进了 25 个测试 ——
+/// 加第 11 个参数就得改 25 处。
+///
+/// 这个 helper 把「装配签名」收成 **1 处**：测试只说要什么，
+/// 不再复述「装配器现在支持哪些能力」。
+///
+/// # 用法
+///
+/// ```ignore
+/// // 最常用：什么都不额外装
+/// let assembled = agent_for_test(fake_llm(), "prompt", memory, tmp_ws()).build();
+///
+/// // 要落盘
+/// let assembled = agent_for_test(fake_llm(), "prompt", memory, tmp_ws())
+///     .chat_log(db.clone(), "t1", "testrun")
+///     .build();
+/// ```
+///
+/// # ⚠️ 判据：这里只放「测试造得出来的东西」
+///
+/// 别为了「覆盖所有参数」而加一堆永远没人调的 setter ——
+/// 那只是把 10 个位置参数换成了 10 个方法，病没治。
+/// **只有真被用到的能力才加 setter**（当前：chat_log / sensing / workbenches / events）。
+pub fn agent_for_test(
+    llm: Arc<dyn ides_core::LlmClient>,
+    system_prompt: impl Into<String>,
+    memory: Arc<ides_core::GnmMemory>,
+    workspace: std::path::PathBuf,
+) -> TestAgent {
+    TestAgent {
+        llm,
+        system_prompt: system_prompt.into(),
+        memory,
+        workspace,
+        streaming: false,
+        delta: None,
+        events: None,
+        chat_log: None,
+        sensing: None,
+        workbenches: None,
+    }
+}
+
+/// 流式装配的测试入口（多一个 `delta`）。
+pub fn streaming_agent_for_test(
+    llm: Arc<dyn ides_core::LlmClient>,
+    system_prompt: impl Into<String>,
+    memory: Arc<ides_core::GnmMemory>,
+    delta: Arc<dyn ides_core::agent::ScopedDeltaSink>,
+    workspace: std::path::PathBuf,
+) -> TestAgent {
+    TestAgent {
+        llm,
+        system_prompt: system_prompt.into(),
+        memory,
+        workspace,
+        streaming: true,
+        delta: Some(delta),
+        events: None,
+        chat_log: None,
+        sensing: None,
+        workbenches: None,
+    }
+}
+
+/// [`agent_for_test`] 的中间态：必填项已定，可选能力逐个加。
+pub struct TestAgent {
+    llm: Arc<dyn ides_core::LlmClient>,
+    system_prompt: String,
+    memory: Arc<ides_core::GnmMemory>,
+    workspace: std::path::PathBuf,
+    streaming: bool,
+    delta: Option<Arc<dyn ides_core::agent::ScopedDeltaSink>>,
+    events: Option<Arc<dyn ides_core::event::EventSink>>,
+    chat_log: Option<legion_ides::ChatLogTarget>,
+    sensing: Option<legion_ides::assembly::SensingTarget>,
+    workbenches: Option<legion_ides::workbench_tool::WorkbenchBinding>,
+}
+
+impl TestAgent {
+    /// 事件出口。不设 = `NullSink`（**显式**的「我不收事件」，跟生产一致）。
+    pub fn events(mut self, sink: Arc<dyn ides_core::event::EventSink>) -> Self {
+        self.events = Some(sink);
+        self
+    }
+
+    /// 聊天记录落盘。
+    pub fn chat_log(
+        mut self,
+        db: Arc<legion_core::db::Db>,
+        agent_id: impl Into<String>,
+        run_id: impl Into<String>,
+    ) -> Self {
+        self.chat_log = Some(legion_ides::ChatLogTarget {
+            db,
+            agent_id: agent_id.into(),
+            run_id: run_id.into(),
+        });
+        self
+    }
+
+    /// 感知层（HUD 的 mcp 清单等）。
+    pub fn sensing(mut self, target: legion_ides::assembly::SensingTarget) -> Self {
+        self.sensing = Some(target);
+        self
+    }
+
+    /// 工作台。
+    pub fn workbenches(mut self, binding: legion_ides::workbench_tool::WorkbenchBinding) -> Self {
+        self.workbenches = Some(binding);
+        self
+    }
+
+    /// 装配出来。
+    pub fn build(self) -> legion_ides::Assembled {
+        let events: Arc<dyn ides_core::event::EventSink> = self
+            .events
+            .unwrap_or_else(|| Arc::new(ides_core::event::NullSink));
+
+        if self.streaming {
+            legion_ides::assemble_streaming_with_refresh(
+                self.llm,
+                self.system_prompt,
+                self.memory,
+                self.delta.expect("streaming_agent_for_test 一定带了 delta"),
+                events,
+                self.workspace,
+                self.chat_log,
+                self.sensing,
+                self.workbenches,
+                None, // workbench_refresh：目前没有测试用到
+            )
+        } else {
+            legion_ides::assemble_agent_with_refresh(
+                self.llm,
+                self.system_prompt,
+                self.memory,
+                events,
+                self.workspace,
+                self.chat_log,
+                self.sensing,
+                self.workbenches,
+                None, // workbench_refresh：目前没有测试用到
+            )
+        }
+    }
+}

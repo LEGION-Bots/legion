@@ -14,8 +14,11 @@ use legion_core::chat_log;
 use legion_core::db::Db;
 use legion_core::domain::chat::ToolCallQuery;
 
+mod common;
+
+use common::agent_for_test;
 use legion_ides::tool_audit::ToolAuditSink;
-use legion_ides::{assemble_agent_with_refresh, memory_db_path, open_memory, ChatLogTarget};
+use legion_ides::{memory_db_path, open_memory};
 
 /// 造一个「包了审计 + 下游什么都不做」的 sink。
 ///
@@ -88,23 +91,10 @@ async fn a_real_tool_call_lands_in_audit_table() {
     let memory = open_memory(memory_db_path(dir.path()), llm.clone()).unwrap();
     let db = chat_db();
 
-    let assembled = assemble_agent_with_refresh(
-        llm,
-        "你是一个简洁的助手。",
-        memory,
-        audit_sink(db.clone(), "t1"),
-        ws,
-        Some(ChatLogTarget {
-            db: db.clone(),
-            agent_id: "t1".into(),
-            run_id: "testrun".into(),
-        }),
-        // 测试路径：不装 session-focus（需要 agent 身份 + 状态源）
-        None,
-        // 测试路径：没有工作台
-        None,
-        None, // 不装 turn 开始刷新的 hook（测试路径）
-    );
+    let assembled = agent_for_test(llm, "你是一个简洁的助手。", memory, ws)
+        .events(audit_sink(db.clone(), "t1"))
+        .chat_log(db.clone(), "t1", "testrun")
+        .build();
 
     let rt = legion_ides::spawn_runtime(&assembled);
     rt.submit(Input::user("读一下 hello.txt"));
@@ -217,23 +207,10 @@ async fn ok_is_technical_success_not_business_success() {
     let memory = open_memory(memory_db_path(dir.path()), llm.clone()).unwrap();
     let db = chat_db();
 
-    let assembled = assemble_agent_with_refresh(
-        llm,
-        "测试",
-        memory,
-        audit_sink(db.clone(), "t1"),
-        ws,
-        Some(ChatLogTarget {
-            db: db.clone(),
-            agent_id: "t1".into(),
-            run_id: "testrun".into(),
-        }),
-        // 测试路径：不装 session-focus（需要 agent 身份 + 状态源）
-        None,
-        // 测试路径：没有工作台
-        None,
-        None, // 不装 turn 开始刷新的 hook（测试路径）
-    );
+    let assembled = agent_for_test(llm, "测试", memory, ws)
+        .events(audit_sink(db.clone(), "t1"))
+        .chat_log(db.clone(), "t1", "testrun")
+        .build();
 
     let rt = legion_ides::spawn_runtime(&assembled);
     rt.submit(Input::user("读一下 does-not-exist.txt"));
@@ -295,19 +272,7 @@ async fn without_target_audit_table_stays_empty() {
     let memory = open_memory(memory_db_path(dir.path()), llm.clone()).unwrap();
     let db = chat_db();
 
-    let assembled = assemble_agent_with_refresh(
-        llm,
-        "测试",
-        memory,
-        Arc::new(ides_core::event::NullSink),
-        ws,
-        None,
-        // 测试路径：不装 session-focus（需要 agent 身份 + 状态源）
-        None,
-        // 测试路径：没有工作台
-        None,
-        None, // 不装 turn 开始刷新的 hook（测试路径）
-    );
+    let assembled = agent_for_test(llm, "测试", memory, ws).build();
 
     let rt = legion_ides::spawn_runtime(&assembled);
     rt.submit(Input::user("读 a.txt"));
