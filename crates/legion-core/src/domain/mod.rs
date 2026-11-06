@@ -14,6 +14,7 @@
 
 pub mod account;
 pub mod agent;
+pub mod browser_tools;
 pub mod capability;
 pub mod chat;
 pub mod fs_tools;
