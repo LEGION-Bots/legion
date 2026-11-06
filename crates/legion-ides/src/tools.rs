@@ -217,8 +217,30 @@ pub fn legion_toolset_with_workbenches(
     set.add(Arc::new(crate::show_tool::LegionShowTool::new(&scope)));
     // ⭐ 看图（issue #194）—— 亲看回流，**不需要 scope**（只看本地路径）。
     set.add(Arc::new(crate::vision_tool::LegionVisionTool::new()));
-    // ⭐ 驱动浏览器（issue #189）—— 也不需要 scope（会话状态在执行体内部）。
-    set.add(Arc::new(crate::browser_tool::LegionBrowserTool::new()));
+    // ⭐ 驱动浏览器（issue #189 / #223）—— profile 按 agent 分开，登录态持久。
+    //
+    // ## 为什么在这里推（而不是 `host.rs` 装配后补）
+    //
+    // `legion_mcp` 走的是「装配后 `toolset.add`」，因为 `AgentSpec` 只有 `host`
+    // 手上有。但 browser tool 要的东西不一样 —— 它只要一个 **agent id**，
+    // 而 `scope.agent_id()` 就给了。
+    //
+    // ⇒ 不需要再开一条并行装配路径（那正是 #222 在数的问题）。
+    //
+    // ## `None` 的语义（两情况，一个结果）
+    //
+    // | 情况 | `agent_id` | 结果 |
+    // |---|---|---|
+    // | 生产（有身份） | `Some("t1")` | 持久 profile `~/.legion/browser/t1/` |
+    // | 测试 / 探针 | `None` | 临时目录（用完删） |
+    //
+    // 两者都是对的：**没身份就不该写持久状态**（不然测试会互相踩锁）。
+    let browser_profile = scope
+        .agent_id()
+        .map(|id| legion_core::paths::Roots::detect().browser_profile(id));
+    set.add(Arc::new(crate::browser_tool::LegionBrowserTool::new(
+        browser_profile,
+    )));
     // 三个绑了 scope 的文件系统工具
     for tool in crate::fs_tools::scoped_tools(scope.fs()) {
         set.add(tool);

@@ -287,14 +287,32 @@ pub fn assemble_streaming_with_refresh(
     //
     // `ToolSet` 内部是 `Arc<RwLock<HashMap>>` 且 `Clone` 共享
     // ⇒ 传 clone 进去、自己留另一份，两边指向同一张表。
-    let toolset = crate::tools::legion_toolset_with_workbenches(
-        crate::scope::LegionScope::bare(workspace.clone()).audit(
-            chat_log
-                .as_ref()
-                .map(|t| crate::scope::AuditTarget::new(t.db.clone(), t.agent_id.clone())),
-        ),
-        workbenches,
+    //
+    // ⭐ **身份**（issue #223）：`legion_browser` 要按 agent 分 profile，
+    //    而 `Tool::call()` 拿不到任何 turn 上下文 ⇒ 必须在**构造时**绑死
+    //    （`scope.agent_id()` 是它唯一能问「我是谁」的地方）。
+    //
+    // ⚠️⚠️ **这里是临时做法，病根留着**：
+    //    `agent_id` 现在住在 `ChatLogTarget`（**落盘**结构）里，
+    //    所以 `chat_log == None` 时，整个装配过程不知道「我是谁」。
+    //
+    //    病根：**身份跟落盘是两件事。** 一个 agent 就算不落盘，它还是那个 agent。
+    //    正解是把 `agent_id` 从 `chat_log` 里拆出来，变成独立参数 ——
+    //    但那要动 26 个调用点，属于 #222 的大重构。
+    //
+    //    当前这条取舍**语义上恰好是对的**：
+    //    `chat_log == None` 的路径就是测试 / 探针，它们本来就不该写持久状态
+    //    （browser profile 会退回临时目录）。所以「没身份 ⇒ 没持久 profile」是对的。
+    let scope = crate::scope::LegionScope::bare(workspace.clone()).audit(
+        chat_log
+            .as_ref()
+            .map(|t| crate::scope::AuditTarget::new(t.db.clone(), t.agent_id.clone())),
     );
+    let scope = match chat_log.as_ref() {
+        Some(t) => scope.with_agent(t.agent_id.clone()),
+        None => scope,
+    };
+    let toolset = crate::tools::legion_toolset_with_workbenches(scope, workbenches);
 
     let agent = install_chat_log(
         Agent::new(llm, system_prompt)
@@ -559,14 +577,32 @@ pub fn assemble_agent_with_refresh(
     //
     // `ToolSet` 内部是 `Arc<RwLock<HashMap>>` 且 `Clone` 共享
     // ⇒ 传 clone 进去、自己留另一份，两边指向同一张表。
-    let toolset = crate::tools::legion_toolset_with_workbenches(
-        crate::scope::LegionScope::bare(workspace.clone()).audit(
-            chat_log
-                .as_ref()
-                .map(|t| crate::scope::AuditTarget::new(t.db.clone(), t.agent_id.clone())),
-        ),
-        workbenches,
+    //
+    // ⭐ **身份**（issue #223）：`legion_browser` 要按 agent 分 profile，
+    //    而 `Tool::call()` 拿不到任何 turn 上下文 ⇒ 必须在**构造时**绑死
+    //    （`scope.agent_id()` 是它唯一能问「我是谁」的地方）。
+    //
+    // ⚠️⚠️ **这里是临时做法，病根留着**：
+    //    `agent_id` 现在住在 `ChatLogTarget`（**落盘**结构）里，
+    //    所以 `chat_log == None` 时，整个装配过程不知道「我是谁」。
+    //
+    //    病根：**身份跟落盘是两件事。** 一个 agent 就算不落盘，它还是那个 agent。
+    //    正解是把 `agent_id` 从 `chat_log` 里拆出来，变成独立参数 ——
+    //    但那要动 26 个调用点，属于 #222 的大重构。
+    //
+    //    当前这条取舍**语义上恰好是对的**：
+    //    `chat_log == None` 的路径就是测试 / 探针，它们本来就不该写持久状态
+    //    （browser profile 会退回临时目录）。所以「没身份 ⇒ 没持久 profile」是对的。
+    let scope = crate::scope::LegionScope::bare(workspace.clone()).audit(
+        chat_log
+            .as_ref()
+            .map(|t| crate::scope::AuditTarget::new(t.db.clone(), t.agent_id.clone())),
     );
+    let scope = match chat_log.as_ref() {
+        Some(t) => scope.with_agent(t.agent_id.clone()),
+        None => scope,
+    };
+    let toolset = crate::tools::legion_toolset_with_workbenches(scope, workbenches);
 
     let agent = install_chat_log(
         Agent::new(llm, system_prompt)

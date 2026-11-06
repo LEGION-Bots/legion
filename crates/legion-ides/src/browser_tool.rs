@@ -15,7 +15,7 @@
 //! 起浏览器 / 连 CDP / 执行 JS 都是**同步阻塞**（秒级），不能卡在 async 线程上，
 //! 所以 `call` 里包 `spawn_blocking`（跟 `show_tool.rs` 的 `document::show` 同款）。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
@@ -36,20 +36,32 @@ pub struct LegionBrowserTool {
     session: Arc<Mutex<Option<Session>>>,
     /// 最近一次 screenshot 落盘的路径（reflow 从这里读图回流）。
     last_shot: Arc<Mutex<Option<PathBuf>>>,
+    /// ⭐ 持久 profile 目录（issue #223）。
+    ///
+    /// | 值 | 语义 |
+    /// |---|---|
+    /// | `Some(path)` | **user 模式** —— 登录态留在 path，下次还能用 |
+    /// | `None` | **guest 模式** —— 每次临时目录，用完删（测试 / 探针） |
+    ///
+    /// ⚠️ **必须在构造时绑死**：`Tool::call()` 拿不到任何 turn 上下文
+    /// （不知道自己是哪个 agent），跟 `ChatLogHook` 同款做法。
+    profile: Option<PathBuf>,
 }
 
 impl LegionBrowserTool {
-    pub fn new() -> Self {
+    /// `profile = None` ⇒ guest 模式（临时目录，用完删）。
+    pub fn new(profile: Option<PathBuf>) -> Self {
         Self {
             session: Arc::new(Mutex::new(None)),
             last_shot: Arc::new(Mutex::new(None)),
+            profile,
         }
     }
 }
 
 impl Default for LegionBrowserTool {
     fn default() -> Self {
-        Self::new()
+        Self::new(None)
     }
 }
 
@@ -75,9 +87,12 @@ impl Tool for LegionBrowserTool {
 
         let session = Arc::clone(&self.session);
         let last_shot = Arc::clone(&self.last_shot);
-        tokio::task::spawn_blocking(move || dispatch(&action, &session, &last_shot, &args))
-            .await
-            .context("浏览器任务挂了")?
+        let profile = self.profile.clone();
+        tokio::task::spawn_blocking(move || {
+            dispatch(&action, &session, &last_shot, profile.as_deref(), &args)
+        })
+        .await
+        .context("浏览器任务挂了")?
     }
 
     /// ⭐ 截图回流：`screenshot` 之后把缩略图塞回模型的眼睛。
@@ -115,10 +130,11 @@ fn dispatch(
     action: &str,
     session: &Arc<Mutex<Option<Session>>>,
     last_shot: &Arc<Mutex<Option<PathBuf>>>,
+    profile: Option<&Path>,
     args: &serde_json::Value,
 ) -> Result<String> {
     match action {
-        "open" => action_open(session, args),
+        "open" => action_open(session, profile, args),
         "snapshot" => action_snapshot(session),
         "eval" => action_eval(session, args),
         "click" => action_click(session, args),
@@ -133,32 +149,80 @@ fn dispatch(
 
 // ─────────────── open ───────────────
 
-fn action_open(session: &Arc<Mutex<Option<Session>>>, args: &serde_json::Value) -> Result<String> {
+fn action_open(
+    session: &Arc<Mutex<Option<Session>>>,
+    profile: Option<&Path>,
+    args: &serde_json::Value,
+) -> Result<String> {
     let url = args
         .get("url")
         .and_then(|v| v.as_str())
         .ok_or_else(|| anyhow::anyhow!("open 需要 url"))?;
 
-    // 先开新窗口（失败就不动旧的会话）
-    let opened = browser::open(OpenOptions::url(url))?;
+    let mut guard = session
+        .lock()
+        .map_err(|_| anyhow::anyhow!("浏览器会话锁中毒"))?;
+
+    // ⭐⭐ **先关后开**（issue #223）—— 顺序反了就会炸，见下
+    //
+    // ## 为什么必须是这个顺序（持久 profile 之后）
+    //
+    // Chromium 的**单例锁**：同一个 `--user-data-dir` 只能有一个实例。
+    // 已有实例占着时，新进程会**并入旧的**，`--remote-debugging-port` 被忽略
+    // （证据：`browser/launch.rs` 顶部那段注释）。
+    //
+    // 走「先开后关」的话：
+    //
+    // 1. 第二次 `open` → 新进程并入旧实例 → 新端口**没人监听**
+    // 2. `wait_cdp_ready()` 轮询 `/json/version` → 等满 **15 秒**（`CDP_TIMEOUT_SECS`）
+    // 3. 报错是「CDP 端口 15 秒内没就绪」
+    //
+    // ⇒ ⚠️ **用户看到的错和真实原因完全无关**：排查的人会先怀疑端口 / 防火墙 / CDP，
+    //    想不到「你自己的浏览器占着 profile」。
+    //
+    // ## 为什么以前（临时 profile）没暴露
+    //
+    // 以前每次 `open` 都造**新的**临时目录 ⇒ 两个实例各用各的 user-data-dir，
+    // 不撞锁。**「先开后关」对临时目录碰巧是对的，换个 profile 策略就崩。**
+    //
+    // ## 代价
+    //
+    // 新窗口起不来时，旧的已经关了 —— 但这是对的：
+    // 不关也开不了（锁死），而「以为开了但连的是旧实例」比「明确失败」糟得多。
+    if let Some(old) = guard.take() {
+        // ⚠️ `close()` 内部是 SIGTERM → 等最多 1s → 强杀 → `wait()`，**同步的**，
+        //    所以它返回时进程真的退了、`user-data-dir` 的锁真的放了。
+        //
+        // 返回 `false` 的语义是「它还活着且不在登记表里」
+        // （比如上个进程启的浏览器，登记表已随进程重启清空）。
+        // ⇒ 锁还被它占着，继续 open 必然撞单例锁，等满 15 秒后报一个
+        //    跟真实原因无关的错。**不如在这里说清楚。**
+        if !old.opened.close() {
+            return Err(anyhow::anyhow!(
+                "上一个浏览器窗口关不掉（进程还活着）⇒ 不能开新窗口：\n\
+                 同一个 profile 同时只能有一个实例，硬开会等 15 秒然后报一个\
+                 跟真实原因无关的「CDP 端口未就绪」。\n\
+                 先手动关掉那个窗口，或先用 guest 模式（不传持久 profile）。"
+            ));
+        }
+    }
+
+    // 旧实例已经退了、user-data-dir 的锁已经放了，现在才开新的
+    let mut opts = OpenOptions::url(url);
+    opts.profile = profile.map(|p| p.to_path_buf());
+    let opened = browser::open(opts)?;
     let page = opened
         .page()?
         .ok_or_else(|| anyhow::anyhow!("没有 page target"))?;
     let client = CdpClient::connect(&page.web_socket_debugger_url)?;
-
-    // ⚠️ 单会话：关掉旧的再存新的
-    let mut guard = session
-        .lock()
-        .map_err(|_| anyhow::anyhow!("浏览器会话锁中毒"))?;
-    if let Some(old) = guard.take() {
-        let _ = old.opened.close();
-    }
 
     let info = serde_json::json!({
         "opened": true,
         "url": opened.url.clone(),
         "title": page.title.clone(),
         "cdp_port": opened.cdp_port,
+        "profile": profile.map(|p| p.display().to_string()),
+        "persistent": profile.is_some(),
     });
     *guard = Some(Session { opened, client });
     Ok(serde_json::to_string_pretty(&info)?)
