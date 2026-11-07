@@ -84,6 +84,71 @@ pub struct RefreshSpec {
     pub source: Arc<dyn crate::workbench_refresh::MountSource>,
 }
 
+/// 装配一个 agent 需要的**全部原料**。
+///
+/// # 为什么收成一个结构（issue #222 第 1 步）
+///
+/// 2026-11-07 之前这里是 **10 个位置参数**：
+///
+/// ```text
+/// llm, system_prompt, memory, delta, events, agent,
+/// chat_log, sensing, workbenches, workbench_refresh
+/// ```
+///
+/// ## 病不在「多」，在**每加一个能力就摊平一个新参数**
+///
+/// 10 个里有 6 个（`memory` / `chat_log` / `sensing` / `workbenches` /
+/// `workbench_refresh` / `agent`）**本来就已经各自封装成结构了** ——
+/// 但签名又把它们摊开。
+///
+/// ⇒ 于是下一个能力（memory 工具要访问 `GnmMemory`）还要再摊一次。
+///    `legion_toolset(scope, workbenches)` 那边也一样，是同一条病。
+///
+/// ⭐ **判据：加一个能力，不该改函数签名。**
+///
+/// ## `delta` 为什么不在里面
+///
+/// 它是「流式输出口」，只有 streaming 路径有。放进来就得是 `Option`，
+/// 而「streaming 必须给 delta」这件事**在类型上就表达不出来了**。
+///
+/// ⇒ 留在 `assemble_streaming_with_refresh(opts, delta)` 的第二个参数。
+///    非流式路径（`assemble_agent_with_refresh(opts)`）根本不认识它。
+///
+/// ## `agent` 为什么是值不是引用
+///
+/// 引用会让整个结构带生命周期参数，而调用点全是临时借用 ——
+/// 传进来的代价比 `Clone` 一份大得多（`AgentIdentity` 是三个 `String`/`PathBuf`）。
+pub struct AssembleOpts {
+    /// 对话用的 client（`LlmRole::Chat`，见 [`LlmRole`] 为什么和提炼分开）
+    pub llm: Arc<dyn LlmClient>,
+    /// 系统提示词
+    pub system_prompt: String,
+    /// 记忆本体（`AgentRuntime` 也要它做后台维护 —— 三处引用**同一份**）
+    pub memory: Arc<GnmMemory>,
+    /// 事件出口（工具审计 / 工具卡片都靠它）
+    ///
+    /// ⚠️ 不想收事件就传 `NullSink`，但**必须显式** ——
+    /// 这条参数是 2026-10-27 补的，之前漏装导致工具审计静默失效。
+    pub events: Arc<dyn ides_core::event::EventSink>,
+    /// ⭐ **这个 agent 是谁** —— `id` / `home` / `workspace` 打包
+    ///
+    /// ⚠️ 之前是 `workspace: PathBuf`，于是 `home` 到不了、
+    /// `agent_id` 只好塞进 `ChatLogTarget` 再借出来。
+    /// **身份跟落盘是两件事** —— 不落盘的 agent 还是那个 agent。
+    pub agent: legion_core::domain::AgentIdentity,
+    /// 聊天记录落盘目标（`None` = 不落盘，测试用）
+    pub chat_log: Option<ChatLogTarget>,
+    /// 「用户在看谁」的注入目标（`None` = 不装 session-focus）
+    pub sensing: Option<SensingTarget>,
+    /// 这个 agent 的工作台（`None` = 没挂任何工作台）
+    ///
+    /// ⚠️ 为什么是 `Option<WorkbenchBinding>` 而不是 `Vec<WorkbenchMount>`：
+    /// caller（怎么够到）跟 mounts（有哪些）是同一个决定的两半。
+    pub workbenches: Option<crate::workbench_tool::WorkbenchBinding>,
+    /// turn 开始刷新 MCP toolset 的原料（`None` = 不刷新）
+    pub workbench_refresh: Option<RefreshSpec>,
+}
+
 pub struct Assembled {
     /// 已装好记忆 hook 的 agent
     pub agent: Arc<Agent>,
@@ -221,95 +286,49 @@ pub fn open_memory_in_ram(llm: Arc<dyn LlmClient>) -> Arc<GnmMemory> {
 ///
 /// ⚠️ **`llm` 必须和 `open_memory` 拿到的是同一个 Arc** ——
 /// 建两个 client 会变成两条独立连接池，将来记账会发现「有两个地方在花钱」。
-// ⚠️ `too_many_arguments`（**9 个**）—— **这不是噪音，是个真信号**：
-//    这个函数的「可选项」已经长到该打包了
-//    （`chat_log` / `sensing` / `workbenches` 都是 Option）。
-//
-//    ⇒ 该做的重构是 `AssembleOpts { chat_log, sensing, workbenches, .. }`，
-//    但那要动 20+ 个调用点，**不该混在「接线」这一件事里**。
-//    （判据：一个 PR 一件事；补丁超过两轮就停手盘点。）
-//
-//    ⚠️ 2026-11-06 更新：**现在只剩 4 处真调用**
-//    （生产 `host.rs:929` 1 处 + 两条包装转发 + 测试 helper 内部 1 处），
-//    因为 PR #225 把测试那 25 处收敛进了 `tests/common/mod.rs`。
-//    ⇒ **打包的成本已经降下来了**，不再有「20+ 个调用点」这个理由。
-//
-//    ⚠️ 2026-11-02：`assemble_agent` 也超了（8 个），两处同一个欠账。
-//
-//    ⚠️ 2026-11-06：**现在是 10 个**（`agent: &AgentIdentity` 替换了 `workspace`，
-//    个数没变；`Assembled.scope` 带出来的那次也没加参数）。
-//
-//    TODO(#222)：参数打包（两个函数一起收成 `AssembleOpts`）。
-//    ⚠️ 原来这里挂的是 `#145` —— 那是一条 2026-10-31 已关闭、且跟参数打包
-//       **毫无关系**的 issue（「感知层立项」）。挂着已关闭的无关 issue
-//       比没有 TODO 更坏：看起来有人跟踪，点进去全对不上，然后谁都不管。
-#[allow(clippy::too_many_arguments)]
-/// 老接口（**9 参数**）—— **不装 MCP 刷新 hook**。
+/// 老接口 —— **不装工作台、不装 MCP 刷新 hook**。
 ///
-/// ⚠️ 为什么留这个而不是全仓改成 10 参数：
-///
-/// ① 测试根本不关心刷新 hook（它们不接 MCP），多传一个 `None` 是噪音
-/// ② 「加参数就崩一片调用点」本身是信号 —— 这个函数已经参数太多了
-///    （注释里本来就有 TODO：收成 `AssembleOpts` 结构体）
+/// 语义：`workbenches` / `workbench_refresh` **强制为 `None`** ——
+/// 即使调用方在 `opts` 里塞了也会被丢掉（这个函数就是那个意思）。
 ///
 /// ⇒ 生产路径用 [`assemble_streaming_with_refresh`]，其余用这个。
 pub fn assemble_streaming(
-    llm: Arc<dyn LlmClient>,
-    system_prompt: impl Into<String>,
-    memory: Arc<GnmMemory>,
+    opts: AssembleOpts,
     delta: Arc<dyn ides_core::agent::ScopedDeltaSink>,
-    events: Arc<dyn ides_core::event::EventSink>,
-    agent: &legion_core::domain::AgentIdentity,
-    chat_log: Option<ChatLogTarget>,
-    sensing: Option<SensingTarget>,
 ) -> Assembled {
     assemble_streaming_with_refresh(
+        AssembleOpts {
+            workbenches: None,
+            workbench_refresh: None,
+            ..opts
+        },
+        delta,
+    )
+}
+
+/// 生产路径：带流式 + 带 MCP 刷新 hook。
+///
+/// 参数收成 `(opts, delta)` 两个（issue #222 第 1 步，2026-11-07）——
+/// 之前是 10 个位置参数，每加一个能力就摊平一个新参数。
+///
+/// ⭐ **判据：加一个能力，不该改函数签名。**
+/// 下一个能力（memory 工具要访问 `GnmMemory`）应该加进 `AssembleOpts` 的字段，
+/// 而不是回到这里再摊一个参数。
+pub fn assemble_streaming_with_refresh(
+    opts: AssembleOpts,
+    delta: Arc<dyn ides_core::agent::ScopedDeltaSink>,
+) -> Assembled {
+    let AssembleOpts {
         llm,
         system_prompt,
         memory,
-        delta,
         events,
         agent,
         chat_log,
         sensing,
-        None, // workbenches
-        None, // workbench_refresh
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn assemble_streaming_with_refresh(
-    llm: Arc<dyn LlmClient>,
-    system_prompt: impl Into<String>,
-    memory: Arc<GnmMemory>,
-    delta: Arc<dyn ides_core::agent::ScopedDeltaSink>,
-    events: Arc<dyn ides_core::event::EventSink>,
-    // ⭐ **这个 agent 是谁** —— `id` / `home` / `workspace` 打包（issue #222）
-    //
-    // ⚠️ 之前这里是 `workspace: PathBuf`，于是：
-    //    · `home` 到不了（只挑了一个路径）
-    //    · `agent_id` 只好塞进 `ChatLogTarget` 再借出来
-    //
-    //    **身份跟落盘是两件事** —— 一个 agent 就算不落盘，它还是那个 agent。
-    //    现在身份从装配点直接进来，`chat_log == None` 不再影响「我是谁」。
-    agent: &legion_core::domain::AgentIdentity,
-    // ⭐ 聊天记录落盘目标（`None` = 不落盘，测试用）
-    chat_log: Option<ChatLogTarget>,
-    // ⭐ 「用户在看谁」的注入目标（`None` = 不装 session-focus，测试用路径）
-    //
-    // ⚠️ 为什么不给默认值：Rust 没有默认参数，而 `None` 必须是**显式**的 ——
-    //    跟 `events` 同一个判据（「不想收事件就传 NullSink，但必须显式」）。
-    sensing: Option<SensingTarget>,
-    // ⭐ 这个 agent 的工作台（`None` = 没挂任何工作台）
-    //
-    // ⚠️ 为什么是 `Option<WorkbenchBinding>` 而不是 `Vec<WorkbenchMount>`：
-    //    caller（怎么够到）跟 mounts（有哪些）是同一个决定的两半，
-    //    分开传就能表达「有 mounts 没 caller」这种调不通的半截状态。
-    //    见 `WorkbenchBinding` 的注释。
-    workbenches: Option<crate::workbench_tool::WorkbenchBinding>,
-    // ⭐ turn 开始刷新 MCP toolset 的原料（`None` = 不刷新）
-    workbench_refresh: Option<RefreshSpec>,
-) -> Assembled {
+        workbenches,
+        workbench_refresh,
+    } = opts;
     // ⭐ **先造 toolset 并留一份句柄**（2026-11-02）。
     //
     // ⚠️ 之前是「造完直接送进 agent，外面不留引用」⇒ 建好之后再也改不了。
@@ -339,7 +358,13 @@ pub fn assemble_streaming_with_refresh(
                 .map(|t| crate::scope::AuditTarget::new(t.db.clone(), t.agent_id.clone())),
         )
         .with_agent(agent.id.clone());
-    let toolset = crate::tools::legion_toolset_with_workbenches(scope.clone(), workbenches);
+    // ⭐ 工具集的构造依赖打包（issue #222 第 1 步）：
+    //   加能力 = 加字段，**不改函数签名**（下一站是 memory 工具）。
+    let mut deps = crate::tools::ToolDeps::new(scope.clone());
+    if let Some(binding) = workbenches {
+        deps = deps.with_workbenches(binding);
+    }
+    let toolset = crate::tools::legion_toolset(deps);
 
     let agent = install_chat_log(
         Agent::new(llm, system_prompt)
@@ -536,33 +561,20 @@ fn install_sensing(agent: Agent, sensing: Option<SensingTarget>) -> Agent {
 /// `Agent::new` 要 `Arc<dyn LlmClient>`，`ChatAdapter` 也要 ——
 /// **必须是同一个 Arc**。如果建两个 client，记忆提炼和对话会走两条独立的连接池，
 /// 而且将来要换模型/记账时会发现「有两个地方在花我的钱」。
-// ⚠️ `too_many_arguments`（**9 个**）—— 跟 `assemble_streaming` 是**同一个欠账**：
-//    可选项（`chat_log` / `sensing` / `workbenches`）该打包成 `AssembleOpts`。
-//    2026-11-02 加 `workbenches` 时它从 7 涨到 8（clippy 阈值正好 7）⇒ 报警；
-//    2026-11-06 `agent: &AgentIdentity` 替换 `workspace`，个数不变。
-//
-//    ⇒ 收结构体要动 20+ 个调用点，不该混在「MCP 接线」这一件事里。
-//    判据同 `assemble_streaming`：一个 PR 一件事。
-//
-//    ⚠️ 2026-11-06：调用点已从 26 收敛到 **4 处真调用**（见上），
-//       「20+ 个调用点」这个理由**不再成立**。
-//
-//    TODO(#222)：两个函数一起收成 `AssembleOpts`。
-//    ⚠️ 原来这里挂的是 `#145` —— 已关闭且无关（「感知层立项」）。
-//       挂着已关闭的无关 issue 比没有 TODO 更坏：看起来有人跟踪，点进去全对不上。
 /// 老接口 —— **不装 MCP 刷新 hook**（理由同 [`assemble_streaming`]）。
-#[allow(clippy::too_many_arguments)]
-pub fn assemble_agent(
-    llm: Arc<dyn LlmClient>,
-    system_prompt: impl Into<String>,
-    memory: Arc<GnmMemory>,
-    events: Arc<dyn ides_core::event::EventSink>,
-    agent: &legion_core::domain::AgentIdentity,
-    chat_log: Option<ChatLogTarget>,
-    sensing: Option<SensingTarget>,
-    workbenches: Option<crate::workbench_tool::WorkbenchBinding>,
-) -> Assembled {
-    assemble_agent_with_refresh(
+pub fn assemble_agent(opts: AssembleOpts) -> Assembled {
+    assemble_agent_with_refresh(AssembleOpts {
+        workbench_refresh: None,
+        ..opts
+    })
+}
+
+/// 非流式路径：带 MCP 刷新 hook。
+///
+/// 参数收成 1 个（issue #222 第 1 步，2026-11-07）—— 之前是 9 个位置参数。
+/// 判据同 [`assemble_streaming_with_refresh`]：**加一个能力，不该改函数签名**。
+pub fn assemble_agent_with_refresh(opts: AssembleOpts) -> Assembled {
+    let AssembleOpts {
         llm,
         system_prompt,
         memory,
@@ -571,46 +583,8 @@ pub fn assemble_agent(
         chat_log,
         sensing,
         workbenches,
-        None, // workbench_refresh
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn assemble_agent_with_refresh(
-    llm: Arc<dyn LlmClient>,
-    system_prompt: impl Into<String>,
-    memory: Arc<GnmMemory>,
-    // ⭐ 事件出口（工具审计 / 工具卡片都靠它）。
-    //
-    // ⚠️⚠️ **这条参数是 2026-10-27 补的，之前没有** —— 于是
-    // 「用 `assemble_agent` 建的 agent 收不到任何工具事件」，
-    // 工具审计在那种路径下**静默失效**（不报错、就是查不到数据）。
-    //
-    // 跟 `with_tools` 是同一个坑：**只装一条路径 = 用哪条路建 agent
-    // 悄悄决定它有什么能力**。不想收事件就传 `NullSink`，但必须显式。
-    events: Arc<dyn ides_core::event::EventSink>,
-    // ⭐ **这个 agent 是谁** —— `id` / `home` / `workspace` 打包（issue #222）
-    //
-    // ⚠️ 之前这里是 `workspace: PathBuf`，于是：
-    //    · `home` 到不了（只挑了一个路径）
-    //    · `agent_id` 只好塞进 `ChatLogTarget` 再借出来
-    //
-    //    **身份跟落盘是两件事** —— 一个 agent 就算不落盘，它还是那个 agent。
-    //    现在身份从装配点直接进来，`chat_log == None` 不再影响「我是谁」。
-    agent: &legion_core::domain::AgentIdentity,
-    // ⭐ 聊天记录落盘目标（`None` = 不落盘，测试用）
-    chat_log: Option<ChatLogTarget>,
-    // ⭐ 「用户在看谁」的注入目标（真 host 走这条 ⇒ 生产**必须**传 `Some`）
-    sensing: Option<SensingTarget>,
-    // ⭐ 这个 agent 的工作台（`None` = 没挂任何工作台）
-    //
-    // ⚠️⚠️ 两条装配路径**都要接** —— 「用哪条路径建 agent 悄悄决定它有什么能力」
-    //    是这个文件反复踩的同一个坑（tools / chat_log / events 都是）。
-    //    `tests/assembly.rs` 的哨兵测试守这一类。
-    workbenches: Option<crate::workbench_tool::WorkbenchBinding>,
-    // ⭐ turn 开始刷新 MCP toolset 的原料（`None` = 不刷新）
-    workbench_refresh: Option<RefreshSpec>,
-) -> Assembled {
+        workbench_refresh,
+    } = opts;
     // ⭐ **先造 toolset 并留一份句柄**（2026-11-02）。
     //
     // ⚠️ 之前是「造完直接送进 agent，外面不留引用」⇒ 建好之后再也改不了。
@@ -640,7 +614,13 @@ pub fn assemble_agent_with_refresh(
                 .map(|t| crate::scope::AuditTarget::new(t.db.clone(), t.agent_id.clone())),
         )
         .with_agent(agent.id.clone());
-    let toolset = crate::tools::legion_toolset_with_workbenches(scope.clone(), workbenches);
+    // ⭐ 工具集的构造依赖打包（issue #222 第 1 步）：
+    //   加能力 = 加字段，**不改函数签名**（下一站是 memory 工具）。
+    let mut deps = crate::tools::ToolDeps::new(scope.clone());
+    if let Some(binding) = workbenches {
+        deps = deps.with_workbenches(binding);
+    }
+    let toolset = crate::tools::legion_toolset(deps);
 
     let agent = install_chat_log(
         Agent::new(llm, system_prompt)

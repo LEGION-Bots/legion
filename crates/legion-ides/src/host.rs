@@ -927,45 +927,48 @@ impl AgentHost for IdesAgentHost {
             });
 
         let assembled = assemble_streaming_with_refresh(
-            chat_llm,
-            system_prompt_for(spec),
-            memory,
-            emitter.clone(), // delta（逐字）不过审计
-            event_sink,      // 事件过审计
-            // ⭐ 身份从这直接进去（issue #222）：`id` / `home` / `workspace` 一起，
-            //    不再「只挑 workspace」⇒ 工具层永远问得到「我是谁」
-            spec.identity(),
-            // ⭐ 聊天记录落盘（生产路径靠它；`None` 时 hook 不装）
-            self.chat_log.as_ref().map(|t| ChatLogTarget {
-                db: t.db.clone(),
-                agent_id: spec.id().to_string(),
-                // ⚠️ run_id 必须**原样透传**（同一个运行内所有 agent 共用），
-                //    否则聊天记录和工具审计的 turn_id 拼法不一致、关联不上。
-                run_id: t.run_id.clone(),
-            }),
-            // ⭐ 感知：「用户是不是在看**这个** agent」（issue #145 §9.2）
-            //
-            // ⚠️ 状态源是**共享的**（`self.active_agent.clone()`）——
-            //    所有 agent 看同一份，否则 t2 永远不知道 t1 被选中。
-            Some(crate::assembly::SensingTarget {
-                agent_id: spec.id().to_string(),
-                active_agent: self.active_agent.clone(),
-                // ⭐ HUD 的 MCP 清单（issue #173）
-                //
-                // ⚠️ 它要**两个**东西：注册表（有哪些）+ 启动器（什么状态）。
-                //    只看注册表的话所有 server 都会显示 `stopped` ——
-                //    而「failed: <why>」恰恰是最有价值的那一档（判据 A）。
-                mcp_inventory: self.mcp.as_ref().map(|m| {
-                    Arc::new(crate::mcp_inventory::RegistryInventory {
-                        registry: self.mcp_registry.clone(),
-                        manager: Arc::clone(m),
-                    }) as Arc<dyn legion_core::sensing::McpInventorySource>
+            crate::assembly::AssembleOpts {
+                llm: chat_llm,
+                system_prompt: system_prompt_for(spec),
+                memory,
+                events: event_sink, // 事件过审计
+                // ⭐ 身份从这直接进去（issue #222）：`id` / `home` / `workspace` 一起，
+                //    不再「只挑 workspace」⇒ 工具层永远问得到「我是谁」
+                agent: spec.identity().clone(),
+                // ⭐ 聊天记录落盘（生产路径靠它；`None` 时 hook 不装）
+                chat_log: self.chat_log.as_ref().map(|t| ChatLogTarget {
+                    db: t.db.clone(),
+                    agent_id: spec.id().to_string(),
+                    // ⚠️ run_id 必须**原样透传**（同一个运行内所有 agent 共用），
+                    //    否则聊天记录和工具审计的 turn_id 拼法不一致、关联不上。
+                    run_id: t.run_id.clone(),
                 }),
-            }),
-            // ⭐ 工作台（2026-11-02 接线）：`mounts` 来自 spec，`caller` 来自 host
-            workbench_binding,
-            // ⭐ turn 开始刷新的「原料」—— assemble 拿到 toolset 后自己造 hook
-            refresh_spec,
+                // ⭐ 感知：「用户是不是在看**这个** agent」（issue #145 §9.2）
+                //
+                // ⚠️ 状态源是**共享的**（`self.active_agent.clone()`）——
+                //    所有 agent 看同一份，否则 t2 永远不知道 t1 被选中。
+                sensing: Some(crate::assembly::SensingTarget {
+                    agent_id: spec.id().to_string(),
+                    active_agent: self.active_agent.clone(),
+                    // ⭐ HUD 的 MCP 清单（issue #173）
+                    //
+                    // ⚠️ 它要**两个**东西：注册表（有哪些）+ 启动器（什么状态）。
+                    //    只看注册表的话所有 server 都会显示 `stopped` ——
+                    //    而「failed: <why>」恰恰是最有价值的那一档（判据 A）。
+                    mcp_inventory: self.mcp.as_ref().map(|m| {
+                        Arc::new(crate::mcp_inventory::RegistryInventory {
+                            registry: self.mcp_registry.clone(),
+                            manager: Arc::clone(m),
+                        })
+                            as Arc<dyn legion_core::sensing::McpInventorySource>
+                    }),
+                }),
+                // ⭐ 工作台（2026-11-02 接线）：`mounts` 来自 spec，`caller` 来自 host
+                workbenches: workbench_binding,
+                // ⭐ turn 开始刷新的「原料」—— assemble 拿到 toolset 后自己造 hook
+                workbench_refresh: refresh_spec,
+            },
+            emitter.clone(), // delta（逐字）不过审计
         );
 
         // ⭐⭐ **`legion_mcp`**（issue #175）—— agent 自己装 / 卸 / 挂 / 摘 MCP。
