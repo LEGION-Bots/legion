@@ -36,6 +36,7 @@
 | [v4](./v4-viewer-http.html) | 2026-10-18 | **viewer 走 HTTP（一份 UI，两种宿主）**：内置 WKWebView + IPC / 外部 `--app` + HTTP · 新增 `legion-core/src/local_server/`（平台能力，内置 MCP app 将来也用得上）· dev 白嫖 vite HMR / prod 用 `AssetResolver` 读内嵌资源 · 安全四层 + token 方案对比 | 讨论稿 · ⭐ **方案 1 在 prod 走不通已实测** · token 待定 |
 | [v5](./v5-data-layout.html) | 2026-10-18 | **数据布局（归谁 / 放哪 / 谁能碰）**：三层模型（本体≠家 · 工作空间 · 资料库）· ~~用户资产 `~/Documents/legion` vs 机器资产 `~/.legion`~~ · 归属表 + 云同步边界 · 权限矩阵 · 五条纪律（文件是真相 / 删注册≠删文件 / 本体走受控通道 / 静态度过同步 / **卸载不删任何数据**）· SQLite vs redb | 讨论稿 · 待煊过定稿 · ⚠️ **「用户资产 vs 机器资产」那组措辞已被推翻，见下** |
 | [v6](./v6-persistence.html) | 2026-10-18 | **持久化层（两个原语 + 六个模块）**：`paths`（路径注册表，纯函数）+ `db`（一个 `legion.db` 实例）· 谁用 db 谁只要路径 · ⭐ **划掉什么不属于这层**（扫描/索引/外部改动检测/DocStore/第三方 MCP 数据）· 四条纪律（一个实例 / 路径是常量 / 文件是真相 / 这层不认识 agent） | 讨论稿 · 待煊过定稿 |
+| [v7](./v7-mcp-hub-compare.html) | 2026-11-07 | **MCP hub 形态对比（magpie vs legion）**：切面 = **「谁 hold server / 怎么给 agent」** · 同 = 平台 hold 进程 · 归属映射 · `<server>__<tool>` · 一组能力收成一个入口 · 异 = 暴露方式（HTTP endpoint vs 直接塞 ToolSet）· 工具集缓存（现算 vs 要刷新）· 配置写入（改写别人的 mcp.json vs 不动）· **结论：没做复杂，多出来的 refresh 有正当理由** · 套娃（magpie hub 可当 legion 的 MCP server）+ 前缀叠加问题 | 讨论稿 · 待过定稿 |
 
 ### v5 变了什么（相对 v4）
 
@@ -129,6 +130,48 @@ ides 有 embedding ⇒ 它确实需要 ③。
 
 > **实现层的唯一事实源**：`crates/legion-core/src/paths.rs` 的模块文档
 > —— 这条只留结论，细节去那里看（避免两份漂移）。
+
+### v7 画了什么（相对 v6）
+
+**切面变了才出 v7**：v1–v4 画域/进程/通道，v5 画数据归属，v6 画代码组织。
+v7 画的是**「平台怎么 hold 住 MCP server、又怎么把它给到 agent」**——
+起因是看了 magpie 的 `/mcp/magpie/hub` 后问：**我们的 mcp manager 是不是做复杂了？**
+
+#### 结论先说：**没有做复杂**
+
+| | magpie | legion |
+|---|---|---|
+| 谁 hold 进程 | 平台 | **平台**（一样） |
+| 工具命名 | `<server>__<tool>` | `<server>__<tool>`（**一样**） |
+| 归属模型 | `agents:[…]`（存配置） | `McpRegistry`（存内存）—— **同一个东西换了个存法** |
+| MCP 个数 | 一组能力收成一个入口 | **一样** |
+
+⚠️ **新发现：两个项目各自收敛到同一形状** —— 这是「MCP 个数 = 扩展点个数，不是能力个数」
+那条判据的独立验证（magpie 跟我们没关系，也走到了 `NAME_SEP = "__"`）。
+
+#### 差异的**唯一根源：agent 在哪**
+
+magpie 的 agent 是**外部进程**（workbuddy / IDES），它只能走网络 ⇒
+必须起 HTTP endpoint、必须按路径区分 agent、必须**改写别人的 mcp.json**。
+**这三样全是「agent 在进程外」的税**，我们不用交（我们的 agent 是进程内对象，`set.add()` 就完事）。
+
+#### 我们**真多出来**的那一块：工具集热刷新
+
+magpie 每次都是新连接，`tools/list` 天然最新，成本为零。
+我们的 `ToolSet` 是 **agent 手里的缓存** ⇒ 归属变了必须刷新
+（`mount_now` 立即生效 + turn 边界兜底）。
+
+⚠️ 拆两条通道不是啰嗦：**LLM 可能调用刚删掉的工具**，两个动作风险不对称就不该长得一样。
+⇒ **这块复杂度有正当理由，但它是我们独有的。**
+
+#### 新记下的三件待定
+
+1. **动作分层**：`LegionMcpTool` 的 `list/attach/detach` 动的是「我的房间」，
+   `install/remove` 动的是 `~/.legion/mcp/*.toml` **平台公共区**（影响所有 agent）。
+   塞一个工具里 = agent 拿到改公共区的能力；magpie 那边 agent **零动作**。
+   紧收会改授权模型 ⇒ 2026-11-07 煊说「这个不打紧」，**搁置，不是否掉**。
+2. **hub 类 server 的前缀叠加**：套娃时 `github__search` 会变成 `magpie__github__search`，规则未定。
+3. **要不要给「粘贴 hub URL」做 UI 入口**：产品决定，未定。
 
 ### v6 变了什么（相对 v5）
 
