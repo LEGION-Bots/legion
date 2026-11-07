@@ -1941,6 +1941,149 @@ ides 的问题不是「没有能力」，是**有引擎、没画面**。
 
 ---
 
+### D16 · MCP 工具延迟披露（search / call 两个 bridge）⭐ 构想 · **未实现**（2026-11-07 立）
+
+> **issue**：[#230](http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/legion/issues/230)
+
+**起因**（煊 2026-11-06 晚跟元宝-deepseek 聊完，11-07 讲给我）：
+
+> Claude Code / Codex 为什么有 `search-tool` / `call-tool` 两个东西？
+> —— 因为 MCP 工具的 schema **不该常驻 context**。
+
+#### 十六-0 · ⚠️ 先澄清：它**不解决缓存**，它解决 **context 占用**
+
+这是**两个完全不同的问题**，混在一起就会误判：
+
+| | 问题 A：attach/detach 破缓存 | 问题 B：schema 常驻 context |
+|---|---|---|
+| 什么时候发生 | **一次**（HUD 那行变了） | **每轮请求** |
+| 成本性质 | 一次性 | 持续 |
+| 缓存命中率 100% 时 | 不疼 | ⭐ **照样疼** |
+| 谁治它 | `sensing.rs` 按 id 排序（已经在做） | ⭐ **search / call** |
+
+⚠️ **所以「缓存成本我敢承受」成立，但「所以不需要 search/call」不成立** ——
+**它们治的不是同一个病。** 这条必须留着，否则将来有人会照着 11-07 的推理误判。
+
+#### 十六-1 · 机制：只发 bridge，schema 靠 search 现取
+
+```
+tools array 永远只有（平台工具 + bridge）：
+  legion_mcp_search(mcp?, keyword, limit?)   ← 按 server 粗筛，返回一批 schema + description
+  legion_mcp_describe(name)                  ← 可选，只取单个（见 §十六-2 的分歧）
+  legion_mcp_call(tool, arguments)           ← 代理执行
+
+MCP 工具本身不进 tools array。
+```
+
+流程：
+
+```
+deferred（agent 只知道「我挂了 gitea，3 个工具」）   ← MCP HUD，已落地
+  │ legion_mcp_search(mcp="gitea", keyword="pr")
+  ▼
+一批 schema + description 进**对话历史**（tool result）
+  │ legion_mcp_call("gitea__create_pr", {...})
+  ▼
+真执行（走跟直接调用一模一样的路径）
+```
+
+#### 十六-2 · ⭐ 为什么是「粗筛一批」，不是「search → describe 两步」
+
+**因为我们已经有了 MCP HUD。**
+
+`crates/legion-core/src/sensing.rs:241` 的 `McpInventorySource`，实测进 system prompt
+（`crates/legion-ides/tests/hud_mcp.rs` 主验收）：
+
+```
+mcp: stopwatch (ready, 3 tools), github (failed: connection refused)
+```
+
+⇒ agent **本来就知道**自己挂了哪些 server、每个有几个工具。
+`search(mcp="gitea", keyword="pr")` 直接按 server 圈定范围，**一次拿到一批 schema 就够**，
+不需要 Hermes 那种 `search` → `describe` 两步（那是它没有 server 级索引的补偿）。
+
+⚠️ **反过来看一个漂亮的巧合**：HUD **只给数量、不给工具名字**。
+如果 HUD 把 27 个工具名都列出来，HUD 自己就要烧几百 token；
+现在零成本地撑起了「按 server 搜」。 ⇒ **HUD 的现状恰好是这套方案的前提。**
+
+⚠️ 但注意：**HUD 给的是「这个 agent 有哪些 server」**，不是「那个 server 有哪些工具」。
+后者要 `search` 才知道 —— 这正是 `legion_mcp_search` 要干的事。
+
+#### 十六-3 · 三条支撑它的判据（各自有外部实例）
+
+| 判据 | 为什么成立 | 外部实例 |
+|---|---|---|
+| **MCP 工具频率 < 平台工具** | 最高频的是 read / write / bash | Hermes 原文：只有 MCP 和插件工具可延期，**核心工具永远直连** |
+| **search 一次就够** | schema 进了对话历史，后续直接 `call` | Foundry：`tool_search` 返回匹配工具带 schema |
+| **不需要热拔插** | tools array 永远不变 ⇒ 归属变只影响「目录」 | Foundry：「catalog 随时更新，**不需要重连**」 |
+
+⚠️ 第三条有一个**残余态**要留：工具被移除 / server 挂了 ⇒ `call` 会失败。
+错误从**编译时**（模型看不到）变成**运行时**（调用才发现不存在）——
+体验是前者好，但需要「调用后报错要清楚」这个兜底。
+
+#### 十六-4 · 为什么 `legion_mcp_call` **必须**走真实调用路径 ⭐
+
+> Hermes 原文：`tool_call` unwraps the bridge and dispatches the underlying tool
+> **exactly as if the model had called it directly**. Pre-tool-call hooks, guardrails,
+> approval prompts, and post-tool-call hooks all run against the **real tool name**.
+
+⇒ **hook / 授权 / 审计 / 叙事化呈现，全部打真名**，不打 `legion_mcp_call`。
+
+否则：授权表管不住它（它看到的名字是 `legion_mcp_call`）、审计记录全是同一个名字、
+权限模型整个失效。**这是本方案唯一的「不这么写就出事」的点。**
+
+#### 十六-5 · ⚠️ 一个必须记着的技术债：**没有 constrained decoding**
+
+Anthropic 的 `defer_loading` 里，expand 之后 schema **真的进 tools 定义**
+⇒ 模型生成参数时有 **constrained decoding 兜底**。
+
+我们的客户端版：schema 只在**对话历史里当文本** ⇒ 生成 `arguments` 时**没有结构约束**，
+可能生成不合 schema 的参数。
+
+Foundry 是同一个形状（所以实践证明够用），但这确实是性能差，**不是零成本。**
+
+#### 十六-6 · 什么时候才该启用（判据，别靠感觉）
+
+| 判据来源 | 阈值 |
+|---|---|
+| Hermes（**推荐抄这个**） | 可延期 schema ≥ 模型 context 的 **10%** 才激活，否则 pass-through |
+| Foundry | 工具数 **> 10–15** |
+
+**现状（2026-11-07）**：平台工具 ~10 个 + MCP 0~3 个 ⇒ **远没到线，现在上是负优化**。
+
+**但**：magpie 一家就 27 个（实测），用户装两个 server 就过线。
+
+⇒ 建议做成 `DeferralPolicy::Auto`（默认）+ `Force` + `Off`，
+**Auto 不够线就退化成直接暴露**，不需要用户配置。
+
+#### 十六-7 · ⚠️ 对外部事实的核实记录（别把「我查到的」和「我以为的」混一起）
+
+| 说法 | 核实结果 |
+|---|---|
+| Claude Code 有 `defer_loading` | ✅ 真的，默认开启。50+ 工具 ~77K → ~8.7K tokens，Opus 4 准确率 49%→74% |
+| 「不塞进 request」 | ❌ **是「不塞进 context」** —— 请求里 tools 数组**还是全量发** |
+| 「有 call_tool 代理层」 | ❌ **Anthropic 没有**。两步：search → 正常调用。代理式是 **Foundry / Hermes** 的做法 |
+| 「不影响缓存」 | ✅ **对**，而且**修正了我 2026-11-02 的结论**（当时「改 tools 数组必破缓存」是对的，`defer_loading` 之后不成立） |
+| Codex 也是这套 | ✅ 两个版本都有：hosted `defer_loading`（GPT-5.4+）+ 客户端 BM25 版（`bm25` crate） |
+
+⚠️ **Codex 踩过的坑值得记**：BM25 有时**连精确名字都搜不到**（GitHub #21503），
+修法是**精确名匹配结果前置，再去重截断**。
+
+#### 十六-8 · 落地成本（为什么可以「随时上」）
+
+**不破坏现有架构**：MCP manager 不动，`McpRegistry` 不动，`attach`/`detach` 留着。
+
+```
+ToolDeps 加一个字段：deferral_policy
+legion_toolset() 激活时改一段：不装 MCP 工具，改装 bridge
+```
+
+⇒ `ToolDeps` 刚在 #228 做好（加能力 = 加字段，**不改函数签名**），**调用点一行不用改**。
+**这就是 #222 那一步要解决的病**，这个方案正好验证了它。
+
+
+---
+
 ## 3. 两条通路（本项目的核心形状）
 
 | | **快通道** | **慢通道** |
