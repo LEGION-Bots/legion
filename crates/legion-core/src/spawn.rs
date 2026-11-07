@@ -1230,21 +1230,55 @@ mod tests {
     /// 回收**必须是有界的**：不管子进程多顽固，耗时都在预算附近。
     ///
     /// 这是 skill §10③ 那个坑的可执行版本：「超时」不能变成「等更久」。
+    ///
+    /// # ⚠️ 2026-11-07 修过一次 flaky（CI 上 `left: Exited, right: Killed`）
+    ///
+    /// 原来靠 `std::thread::sleep(60ms)` 猜「sh 已经跑到 `trap` 那一步了」。
+    /// **这是 sleep-based synchronization** —— CI 慢机器上进程启动 + 跑到 trap
+    /// 可能超过 60ms，SIGTERM 就打进了「trap 还没生效」的窗口 ⇒ sh 被直接杀掉
+    /// ⇒ `reap` 返回 `Exited` ⇒ 测试红。
+    ///
+    /// 实测（本机 5 次/档）：`spawn 后 0ms 发 TERM` → **0/5 通过（全 Exited）**，
+    /// `20ms` 之后才 5/5 通过。**那条 60ms 是在赌 CI 的速度。**
+    ///
+    /// ⇒ 现在改成**让子进程自己说「我准备好了」**：trap 生效后先 `echo ready`，
+    /// 测试读到那一行才发 SIGTERM。**不赌时间，赌因果。**
     #[cfg(unix)]
     #[test]
     fn reap_is_bounded_even_if_child_ignores_signals() {
         // `trap '' TERM` + 无限 sleep ⇒ SIGTERM 一定被忽略。
+        //
+        // ⚠️ `echo ready` **必须放在 trap 之后**：它出现 ⇒ trap 一定已生效。
         let mut cmd = std::process::Command::new("sh");
         cmd.arg("-c")
-            .arg("trap '' TERM; sleep 300")
+            .arg("trap '' TERM; echo ready; sleep 300")
             .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped()) // ← 为了读那一行 ready
             .stderr(std::process::Stdio::null());
         configure_process_group(&mut cmd);
         let mut child = cmd.spawn().unwrap();
         let group = ProcessGroup::from_child_id(child.id());
-        // 让 trap 生效（sh 要先跑到 trap 那一步）。
-        std::thread::sleep(std::time::Duration::from_millis(60));
+
+        // ⭐ 等到「ready」再发 TERM —— **不能用固定 sleep 猜。**
+        //
+        // 用 `recv_timeout` 而不是裸 `read_line`：万一 `sh` 起不来，
+        // 裸读会把测试**挂死**（挂死比红更糟 —— CI 要等超时才报）。
+        let stdout = child.stdout.take().expect("stdout 是 piped");
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            use std::io::BufRead as _;
+            let mut line = String::new();
+            let _ = std::io::BufReader::new(stdout).read_line(&mut line);
+            let _ = tx.send(line);
+        });
+        let ready = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("sh 10 秒内没说出 ready —— 这是环境问题，不是被测代码的问题");
+        assert_eq!(
+            ready.trim(),
+            "ready",
+            "sh 的第一行输出应该是 ready（trap 已生效的标志），实际是 {ready:?}"
+        );
 
         let started = std::time::Instant::now();
         let outcome = reap(&mut child, group, std::time::Duration::from_millis(200));
