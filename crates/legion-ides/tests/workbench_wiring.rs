@@ -29,7 +29,7 @@ mod common;
 use common::{agent_for_test, streaming_agent_for_test};
 use legion_ides::open_memory_in_ram;
 use legion_ides::scope::LegionScope;
-use legion_ides::tools::{legion_toolset, legion_toolset_with_workbenches};
+use legion_ides::tools::{legion_toolset, ToolDeps};
 use legion_ides::workbench_tool::{WorkbenchBinding, WorkbenchTool};
 
 fn tmp_ws() -> std::path::PathBuf {
@@ -110,9 +110,9 @@ fn tool_names(set: &ides_core::tool::ToolSet) -> Vec<String> {
 #[test]
 fn 挂了工作台_工具集里就有它的工具() {
     let caller = FakeCaller::new();
-    let set = legion_toolset_with_workbenches(
-        LegionScope::bare(tmp_ws()),
-        Some(binding(vec![stopwatch_mount()], caller)),
+    let set = legion_toolset(
+        ToolDeps::new(LegionScope::bare(tmp_ws()))
+            .with_workbenches(binding(vec![stopwatch_mount()], caller)),
     );
     let names = tool_names(&set);
 
@@ -136,32 +136,25 @@ fn 挂了工作台_工具集里就有它的工具() {
 
 #[test]
 fn 没挂工作台_一个都不多() {
-    let bare_names = tool_names(&legion_toolset(LegionScope::bare(tmp_ws())));
-
-    // `legion_toolset(scope)` 必须**等价于**「没有工作台」
+    // ⚠️ 2026-11-07（#222 第 1 步）：这里原来还有一条
+    //    「`legion_toolset(scope)` 等价于 `legion_toolset_with_workbenches(scope, None)`」的断言。
+    //    入口收敛成一个之后，那个等价是**结构上不可能不一致**的 ——
+    //    测试消失是因为**病消失了**，不是覆盖变少了。
+    let bare_names = tool_names(&legion_toolset(ToolDeps::new(LegionScope::bare(tmp_ws()))));
     let caller = FakeCaller::new();
-    let none_names = tool_names(&legion_toolset_with_workbenches(
-        LegionScope::bare(tmp_ws()),
-        None,
-    ));
 
-    // ⚠️ 比**集合**不比顺序：`ToolSet` 内部是 HashMap，顺序本来就不稳定
-    //    （第一版这里用 `assert_eq!(vec, vec)` 红了，红线是测试写的，不是实现错）
-    let as_set = |v: &[String]| v.iter().cloned().collect::<std::collections::BTreeSet<_>>();
-    assert_eq!(
-        as_set(&bare_names),
-        as_set(&none_names),
-        "`legion_toolset(scope)` 和 `legion_toolset_with_workbenches(scope, None)` 应当完全一样"
-    );
     assert!(
         !bare_names.iter().any(|n| n.contains("stopwatch")),
         "没挂工作台却凭空多出工具：{bare_names:?}"
     );
 
+    // ⚠️ 比**集合**不比顺序：`ToolSet` 内部是 HashMap，顺序本来就不稳定
+    //    （第一版这里用 `assert_eq!(vec, vec)` 红了，红线是测试写的，不是实现错）
+    let as_set = |v: &[String]| v.iter().cloned().collect::<std::collections::BTreeSet<_>>();
+
     // 空 mounts 也不该多东西
-    let empty_names = tool_names(&legion_toolset_with_workbenches(
-        LegionScope::bare(tmp_ws()),
-        Some(binding(vec![], caller)),
+    let empty_names = tool_names(&legion_toolset(
+        ToolDeps::new(LegionScope::bare(tmp_ws())).with_workbenches(binding(vec![], caller)),
     ));
     assert_eq!(
         as_set(&bare_names),

@@ -32,7 +32,7 @@ use std::collections::BTreeSet;
 
 use legion_core::PlatformToolset;
 use legion_ides::scope::LegionScope;
-use legion_ides::tools::legion_toolset;
+use legion_ides::tools::{legion_toolset, ToolDeps};
 
 /// 明确「声明了但暂不实现」的前缀。
 ///
@@ -75,7 +75,7 @@ fn full_scope(home: &std::path::Path) -> LegionScope {
 fn executors() -> BTreeSet<String> {
     let home = std::env::temp_dir().join("legion-toolset-coverage-probe");
     std::fs::create_dir_all(&home).expect("建临时家");
-    legion_toolset(full_scope(&home))
+    legion_toolset(ToolDeps::new(full_scope(&home)))
         .specs()
         .iter()
         .map(|s| s.name.clone())
@@ -100,7 +100,7 @@ fn legion_mcp_needs_mcp_access() {
     let home = std::env::temp_dir().join("legion-toolset-coverage-mcp-cond");
     std::fs::create_dir_all(&home).expect("建临时家");
 
-    let bare: BTreeSet<String> = legion_toolset(LegionScope::bare(&home))
+    let bare: BTreeSet<String> = legion_toolset(ToolDeps::new(LegionScope::bare(&home)))
         .specs()
         .iter()
         .map(|s| s.name.clone())
@@ -111,7 +111,7 @@ fn legion_mcp_needs_mcp_access() {
          装一个调不通的空壳会让 agent 反复试错"
     );
 
-    let full: BTreeSet<String> = legion_toolset(full_scope(&home))
+    let full: BTreeSet<String> = legion_toolset(ToolDeps::new(full_scope(&home)))
         .specs()
         .iter()
         .map(|s| s.name.clone())

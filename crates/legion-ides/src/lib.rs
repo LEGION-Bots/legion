@@ -61,8 +61,8 @@ pub use account::FakeAccount;
 pub use assembly::{
     assemble_agent, assemble_agent_with_refresh, assemble_streaming,
     assemble_streaming_with_refresh, memory_db_path, open_memory, open_memory_in_ram,
-    spawn_runtime, Assembled, ChatLogTarget, LlmRole, RefreshSpec,
+    spawn_runtime, AssembleOpts, Assembled, ChatLogTarget, LlmRole, RefreshSpec,
 };
 pub use chat_adapter::ChatAdapter;
 pub use host::{system_prompt_for, system_prompt_for_test, IdesAgentHost};
-pub use tools::{legion_toolset, LegionThemeTool, ThemeMode};
+pub use tools::{legion_toolset, LegionThemeTool, ThemeMode, ToolDeps};

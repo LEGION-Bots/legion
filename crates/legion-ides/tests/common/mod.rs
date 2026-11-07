@@ -362,31 +362,31 @@ impl TestAgent {
             .events
             .unwrap_or_else(|| Arc::new(ides_core::event::NullSink));
 
+        // ⭐ 装配原料打包（issue #222 第 1 步，2026-11-07）：
+        //   加能力 = 加字段，**不改函数签名**。
+        //
+        //   这正是这个 helper 存在的理由 —— 上一轮（#225）把 25 处调用收敛到
+        //   这一处，这一轮（#222）把签名从 10 个参数收成 1 个。
+        //   下一轮（memory 工具）加 `memory` 字段，这里也只多一行。
+        let opts = legion_ides::AssembleOpts {
+            llm: self.llm,
+            system_prompt: self.system_prompt,
+            memory: self.memory,
+            events,
+            agent: self.identity,
+            chat_log: self.chat_log,
+            sensing: self.sensing,
+            workbenches: self.workbenches,
+            workbench_refresh: None, // 目前没有测试用到
+        };
+
         if self.streaming {
             legion_ides::assemble_streaming_with_refresh(
-                self.llm,
-                self.system_prompt,
-                self.memory,
+                opts,
                 self.delta.expect("streaming_agent_for_test 一定带了 delta"),
-                events,
-                &self.identity,
-                self.chat_log,
-                self.sensing,
-                self.workbenches,
-                None, // workbench_refresh：目前没有测试用到
             )
         } else {
-            legion_ides::assemble_agent_with_refresh(
-                self.llm,
-                self.system_prompt,
-                self.memory,
-                events,
-                &self.identity,
-                self.chat_log,
-                self.sensing,
-                self.workbenches,
-                None, // workbench_refresh：目前没有测试用到
-            )
+            legion_ides::assemble_agent_with_refresh(opts)
         }
     }
 }

@@ -168,7 +168,7 @@ fn 调不存在的_server_报错() {
 // ⚠️ **全链路测试不在这里** —— 它在 `legion-ides/tests/mcp_e2e_probe.rs`。
 //
 // 原因：`legion-ides` 依赖 `legion-core`，反向不行（会成环）。
-// 「真 server → 装配进工具集」那一段要用 `legion_toolset_with_workbenches`，
+// 「真 server → 装配进工具集」那一段要用 `legion_toolset`（工具集在 ides 侧），
 // 所以只能住在 ides 那边。
 //
 // 本文件只管 **core 自己的那一段**：真 manager ↔ 真子进程 server。

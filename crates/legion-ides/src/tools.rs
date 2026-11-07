@@ -146,6 +146,58 @@ impl Tool for LegionThemeTool {
     }
 }
 
+/// 构造一个 agent 的工具集**需要什么**。
+///
+/// # 为什么不是「再加一个参数」（issue #222 第 1 步，2026-11-07）
+///
+/// [`crate::scope::LegionScope`] 的模块文档早就写下了判据：
+/// 「再加一个参数就要收成结构体」—— 理由是 `legion_toolset(workspace, db, agent_id, …)`
+/// 里一旦出现**同类型邻参，传反了编译不报错**。
+///
+/// 但过去每次遇到都**各自新造一个结构**（`LegionScope` / `WorkbenchBinding`），
+/// 然后把它们**平铺回签名** —— 于是又长出
+/// `legion_toolset_with_workbenches(scope, workbenches)`：
+/// 每加一个能力，就多一个 `_with_xxx` 变体或一个参数。
+///
+/// ⭐ **判据：加一个能力，不该改函数签名。**
+///
+/// # 下一个能力往哪加
+///
+/// **memory 工具**（agent 要查自己的记忆）—— 加一个字段：
+///
+/// ```ignore
+/// pub memory: Option<Arc<dyn MemoryQuery>>,
+/// ```
+///
+/// ⚠️ 类型是 **`MemoryQuery`（只读视图）**，不是 `GnmMemory`（有写能力）。
+/// 工具能写记忆 = agent 能改自己的人格，那是产品语义级的事；
+/// 要开放就**显式**加第二个字段，别靠「反正拿到的是 `GnmMemory`」悄悄放开。
+///
+/// 加完**调用点一行都不用改**（`ToolDeps::new(scope)` 里补个 `None` 即可），
+/// 只有 [`legion_toolset`] 内部多一行 `set.add(...)`。
+pub struct ToolDeps {
+    /// 这个 agent 的域信息（workspace / home / db / agent_id / mcp）
+    pub scope: crate::scope::LegionScope,
+    /// 挂了哪些工作台 + 怎么调到它们（`None` = 没挂）
+    pub workbenches: Option<crate::workbench_tool::WorkbenchBinding>,
+}
+
+impl ToolDeps {
+    /// 最常用：只有 scope，没挂工作台。
+    pub fn new(scope: crate::scope::LegionScope) -> Self {
+        Self {
+            scope,
+            workbenches: None,
+        }
+    }
+
+    /// 挂上工作台。
+    pub fn with_workbenches(mut self, binding: crate::workbench_tool::WorkbenchBinding) -> Self {
+        self.workbenches = Some(binding);
+        self
+    }
+}
+
 /// 造一个「legion 内置平台工具集」的 `ToolSet`（带执行体）。
 ///
 /// # ⚠️ 为什么需要 `scope`
@@ -177,20 +229,10 @@ impl Tool for LegionThemeTool {
 /// ⇒ 判据：**声明数 == `legion_toolset()` 里的 add 数**。
 /// 多了少了都是病。`tests/toolset_coverage.rs` 把这条钉死，
 /// `examples/list_toolset.rs` 手验时也会喊。
-pub fn legion_toolset(scope: crate::scope::LegionScope) -> ides_core::tool::ToolSet {
-    legion_toolset_with_workbenches(scope, None)
-}
-
-/// 同上，外加**这个 agent 的工作台工具**。
 ///
-/// # 为什么要单独的入口，而不是给 `legion_toolset` 加参数
+/// # 工作台工具（来自 MCP server）
 ///
-/// 两条理由：
-///
-/// **① 老调用点一行都不用改。** `legion_toolset(scope)` 仍然等于「没有工作台」。
-/// 测试 `toolset_coverage.rs` 探的就是那个形状，不该被可选项搅动。
-///
-/// **② 工作台工具的「声明」不在 `PlatformToolset` 里** —— 它们来自 MCP server
+/// 工作台的「声明」**不在 `PlatformToolset` 里** —— 它们来自 MCP server
 /// 运行时返回的 `tools/list`。所以那套「声明 ↔ 执行体」对账**管不到它们**，
 /// 硬塞进去会让 `every_executor_has_a_declaration` 误报。
 /// 工作台的对账在 [`crate::workbench_tool::WorkbenchTool::from_mount`] 那一层
@@ -205,10 +247,8 @@ pub fn legion_toolset(scope: crate::scope::LegionScope) -> ides_core::tool::Tool
 /// ⚠️ 现在的处理是**不处理**（`ToolSet` 后加的覆盖先加的），因为：
 /// 起一个叫 `legion` 的 server 是用户自己的选择，且这种撞名一眼能看出来。
 /// 真撞了再加显式检查 —— **别为没发生的事先造机制**（#147 的教训）。
-pub fn legion_toolset_with_workbenches(
-    scope: crate::scope::LegionScope,
-    workbenches: Option<crate::workbench_tool::WorkbenchBinding>,
-) -> ides_core::tool::ToolSet {
+pub fn legion_toolset(deps: ToolDeps) -> ides_core::tool::ToolSet {
+    let ToolDeps { scope, workbenches } = deps;
     let set = ides_core::tool::ToolSet::new();
     set.add(Arc::new(LegionThemeTool::new()));
     // 账户信息：只读，给全体 agent（用户一个账号）

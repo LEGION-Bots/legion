@@ -2,7 +2,7 @@
 //!
 //! # 为什么这条在 `legion-ides` 而不是 `legion-core`
 //!
-//! 因为它要用 `legion_toolset_with_workbenches`，而 `legion-ides` 依赖
+//! 因为它要用 `legion_toolset` + `ToolDeps`，而 `legion-ides` 依赖
 //! `legion-core`（反向会成环）。所以：
 //!
 //! | 层 | 文件 | 验什么 |
@@ -26,7 +26,7 @@ use legion_core::domain::agent::WorkbenchMount;
 use legion_core::domain::mcp::{McpError, McpServerConfig, McpTransport};
 use legion_core::{McpManager, WorkbenchCaller};
 use legion_ides::scope::LegionScope;
-use legion_ides::tools::legion_toolset_with_workbenches;
+use legion_ides::tools::{legion_toolset, ToolDeps};
 use legion_ides::workbench_tool::{WorkbenchBinding, WorkbenchTool};
 
 /// fixture 路径（`CARGO_MANIFEST_DIR` = `crates/legion-ides` ⇒ 要往上一级走）
@@ -87,13 +87,12 @@ fn tmp_ws() -> PathBuf {
 #[test]
 fn 真_server_的工具进了_agent_工具集_且带前缀() {
     let (mount, caller) = setup();
-    let set = legion_toolset_with_workbenches(
-        LegionScope::bare(tmp_ws()),
-        Some(WorkbenchBinding {
+    let set = legion_toolset(ToolDeps::new(LegionScope::bare(tmp_ws())).with_workbenches(
+        WorkbenchBinding {
             mounts: vec![mount],
             caller,
-        }),
-    );
+        },
+    ));
     let names: Vec<String> = set.specs().iter().map(|s| s.name.clone()).collect();
 
     assert!(
