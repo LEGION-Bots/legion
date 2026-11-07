@@ -1,0 +1,400 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>legion 架构 · MCP hub 形态对比（v7）</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body {
+    background: #08080a;
+    overflow: hidden;
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", Arial, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    color: #dcdce3;
+  }
+
+  .canvas {
+    position: absolute; left: 50%; top: 50%;
+    width: 1880px; height: 1800px;
+    background: #0b0b0f;
+    border-radius: 14px;
+    overflow: hidden;
+    transform-origin: center center;
+    box-shadow: 0 40px 120px rgba(0,0,0,.75), 0 0 0 1px #232329;
+  }
+  .fit { transform: scale(var(--s, 1)) translate(-50%, -50%); }
+  .canvas.fit { position: absolute; }
+
+  .title { position: absolute; left: 44px; top: 24px; }
+  .title h1 { font-size: 21px; font-weight: 600; letter-spacing: .5px; }
+  .title p { font-size: 12.5px; color: #6b6b75; margin-top: 6px; }
+
+  .box {
+    position: absolute; border-radius: 12px;
+    border: 1px solid #26262f; background: #101015;
+    padding: 12px 16px;
+  }
+  .lbl { font-size: 10.5px; letter-spacing: .8px; color: #5f5f69; margin-bottom: 5px; }
+  .nm  { font-size: 14.5px; font-weight: 600; color: #e6e6ec; }
+  .sub { font-size: 11.5px; color: #7d7d87; margin-top: 5px; line-height: 1.6; }
+  .sub b { color: #b4b4bf; font-weight: 500; }
+  .mono { font-family: "SF Mono", Menlo, monospace; font-size: 11px; }
+
+  /* 侧别配色 */
+  .magpie .nm { color: #d9a05b; }
+  .magpie { border-color: #3d3226; background: #16120d; }
+  .legion .nm { color: #8fc6e0; }
+  .legion { border-color: #2c3a45; background: #10161a; }
+
+  /* 特殊标记 */
+  .only-here  { border-color: #4a3a1e !important; background: rgba(217,160,91,.08) !important; }
+  .only-here .nm::after { content: " ⬅ 独有"; font-size: 10px; color: #d9a05b; font-weight: 400; opacity: .85; }
+  .extra-load { border: 1px dashed #452b2b !important; background: rgba(181,120,120,.06) !important; }
+  .extra-load .nm { color: #b57878; }
+  .tbd { border: 1px dashed #4a3a1e !important; }
+  .tbd .nm { color: #d9a05b; }
+
+  .same-badge {
+    position: absolute; font-size: 10px; padding: 2px 7px; border-radius: 5px;
+    background: rgba(110,180,140,.12); border: 1px solid #2a4436; color: #6eb48c;
+  }
+
+  /* 分栏标题 */
+  .col-head { position: absolute; font-size: 13px; font-weight: 600; letter-spacing: 1.2px; }
+  .col-head .tag { font-size: 10.5px; font-weight: 400; letter-spacing: 0; margin-left: 8px; opacity: .7; }
+
+  /* 箭头 */
+  .arrow { position: absolute; text-align: center; }
+  .arrow .glyph { font-size: 17px; color: #4a4a55; line-height: 1; }
+  .arrow .cap {
+    display: inline-block; margin-top: 2px; font-size: 10.5px; color: #6b6b75;
+    background: #0b0b0f; padding: 1px 6px; border-radius: 4px;
+  }
+  .arrow .cap.hl { color: #8fc6e0; }
+  .arrow .cap.warn { color: #b57878; }
+
+  /* 底部区域 */
+  .band {
+    position: absolute; left: 44px; right: 44px; border-radius: 12px;
+    border: 1px solid #232329; background: #0e0e12; padding: 16px 20px;
+  }
+  .band h2 { font-size: 13.5px; font-weight: 600; margin-bottom: 10px; letter-spacing: .3px; }
+  .band h2 em { font-style: normal; font-size: 11px; font-weight: 400; opacity: .6; margin-left: 8px; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+  th { text-align: left; font-weight: 500; color: #5f5f69; font-size: 10.5px;
+       letter-spacing: .6px; padding-bottom: 7px; border-bottom: 1px solid #1e1e26; }
+  td { padding: 6px 0; vertical-align: top; color: #8d8d97; border-bottom: 1px solid #16161c; }
+  td:first-child { color: #b4b4bf; width: 150px; }
+  td.mp { color: #c9a173; }
+  td.lg { color: #8fc6e0; }
+  td.eq { color: #6eb48c; }
+  tr:last-child td { border-bottom: none; }
+
+  .node-list { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+  .node { font-size: 11px; padding: 4px 10px; border-radius: 7px;
+          background: #16222a; border: 1px solid #24343f; color: #7fb0c9; font-family: "SF Mono", Menlo, monospace; }
+</style>
+</head>
+<body>
+<div class="canvas" id="canvas">
+
+  <div class="title">
+    <h1>MCP hub 形态对比 · magpie vs legion</h1>
+    <p>v7 · 2026-11-07 · 起因：看了 magpie 的 <span class="mono">/mcp/magpie/hub</span> 后问「我们的 mcp manager 是不是做复杂了」</p>
+  </div>
+
+  <!-- ================= 分栏标题 ================= -->
+  <div class="col-head magpie" style="left:44px; top:96px; color:#d9a05b;">
+    magpie <span class="tag">agent 在我们的外面</span>
+  </div>
+  <div class="col-head legion" style="left:952px; top:96px; color:#8fc6e0;">
+    legion <span class="tag">agent 在我们的里面</span>
+  </div>
+
+  <!-- ================= 左：magpie ================= -->
+
+  <!-- L1 agent -->
+  <div class="box magpie" style="left:44px; top:130px; width:864px;">
+    <div class="lbl">① 谁在取工具</div>
+    <div class="nm">外部 agent —— workbuddy / IDES / Claude Code</div>
+    <div class="sub">
+      <b>进程外的独立程序</b>。magpie 不知道它内部长什么样，只知道「它认一个 URL」。
+      <br>⇒ 这一条决定了下面<b>必须</b>有个网络端点。
+    </div>
+  </div>
+
+  <div class="arrow" style="left:44px; top:230px; width:864px;">
+    <div class="glyph">↓</div>
+    <div class="cap">只认一个 URL（写进它的 mcp.json）</div>
+  </div>
+
+  <!-- L2 HTTP endpoint -->
+  <div class="box magpie only-here" style="left:44px; top:272px; width:864px;">
+    <div class="lbl">② 怎么取</div>
+    <div class="nm mono">POST /mcp/magpie/hub/&lt;agent&gt;</div>
+    <div class="sub">
+      一个 Streamable HTTP MCP server。<b>同一个 endpoint，按路径里的 agent 名给不同工具集</b>：
+      <br><span class="mono">/hub</span> → 27 个 · <span class="mono">/hub/workbuddy</span> → 27 个 · <span class="mono">/hub/legion</span> → 0 个
+    </div>
+  </div>
+
+  <div class="arrow" style="left:44px; top:372px; width:864px;">
+    <div class="glyph">↓</div>
+    <div class="cap">tools/list → 聚合视图（现算，每次都是最新）</div>
+  </div>
+
+  <!-- L3 hold -->
+  <div class="box magpie" style="left:44px; top:414px; width:864px;">
+    <div class="lbl">③ 谁 hold server</div>
+    <div class="nm">magpie 进程 —— 平台 hold 住全部子进程</div>
+    <div class="sub">
+      31 个 server 收成 1 个入口，工具名带归属前缀 <span class="mono">&lt;server&gt;__&lt;tool&gt;</span>
+    </div>
+    <div class="node-list">
+      <span class="node">github (26)</span>
+      <span class="node">fetch (1)</span>
+      <span class="node">…懒启动</span>
+    </div>
+  </div>
+
+  <div class="arrow" style="left:44px; top:534px; width:864px;">
+    <div class="glyph">↑</div>
+    <div class="cap">读配置 / 落状态</div>
+  </div>
+
+  <!-- L4 config -->
+  <div class="box magpie" style="left:44px; top:576px; width:864px;">
+    <div class="lbl">④ 配置与归属</div>
+    <div class="nm mono">~/.config/magpie/library.json</div>
+    <div class="sub">
+      单文件数组，<b>归属写在 server 上</b>：<span class="mono">agents: ["workbuddy"]</span>
+    </div>
+  </div>
+
+  <!-- 额外负担 -->
+  <div class="box extra-load" style="left:44px; top:668px; width:864px;">
+    <div class="lbl">⑤ 为了让外部 agent 认得到 —— 额外的活</div>
+    <div class="nm mono">改写 ~/.workbuddy/mcp.json</div>
+    <div class="sub">
+      <span class="mono">"magpie": { "url": "…/hub/workbuddy" }</span>
+      <br><b>别人的配置文件必须由 magpie 来写</b> —— 因为 agent 是外部进程，没有别的握手方式。
+    </div>
+  </div>
+
+  <!-- ================= 右：legion ================= -->
+
+  <!-- L1 agent -->
+  <div class="box legion" style="left:952px; top:130px; width:884px;">
+    <div class="lbl">① 谁在取工具</div>
+    <div class="nm">agent —— <b>进程内的对象</b>（不是外部程序）</div>
+    <div class="sub">
+      legion 自己创建、自己持有。<b>它的工具集就是个 Rust 结构</b>，可以直接摸到。
+      <br>⇒ 这一条决定了下面<b>不需要</b>网络端点。
+    </div>
+  </div>
+
+  <div class="arrow" style="left:952px; top:230px; width:884px;">
+    <div class="glyph">↑</div>
+    <div class="cap hl">set.add() —— 不用网络，不用协议，不用握手</div>
+  </div>
+
+  <!-- L2 ToolSet -->
+  <div class="box legion" style="left:952px; top:272px; width:884px;">
+    <div class="lbl">② 怎么取</div>
+    <div class="nm mono">agent 的 ToolSet { legion_theme, legion_browser, …, &lt;server&gt;__&lt;tool&gt; }</div>
+    <div class="sub">
+      <b>没有 endpoint，只有一个结构体。</b>装配时（<span class="mono">assemble_*</span>）直接塞进去。
+      <br>⚠️ 代价：<b>工具集是缓存</b> —— 归属变了必须刷新（见底部 §差异）
+    </div>
+  </div>
+
+  <div class="arrow" style="left:952px; top:372px; width:884px;">
+    <div class="glyph">↑</div>
+    <div class="cap">装配时塞进来（assemble_* ← ToolDeps）</div>
+  </div>
+
+  <!-- L3 hold -->
+  <div class="box legion" style="left:952px; top:414px; width:884px;">
+    <div class="lbl">③ 谁 hold server</div>
+    <div class="nm">McpManager —— 平台 hold 住全部子进程</div>
+    <div class="sub">
+      <span class="mono">Entry { config, status, client }</span> ·
+      <b>client 里那个 Child 句柄就是「hold 住」本身</b>
+    </div>
+    <div class="node-list">
+      <span class="node">github</span>
+      <span class="node">fetch</span>
+      <span class="node">stopwatch</span>
+    </div>
+  </div>
+
+  <!-- 归属 -->
+  <div class="box legion" style="left:952px; top:534px; width:884px;">
+    <div class="lbl">③b 归属记录 —— 跟 hold 分开的另一样东西</div>
+    <div class="nm mono">McpRegistry —— agent_id → [server_id]</div>
+    <div class="sub">
+      <b>内存态</b>。跟 magpie 的 <span class="mono">agents:[…]</span> 是<b>同一个东西</b>，
+      只是我们存内存、它存配置。<br>
+      <span class="mono">attach / detach / servers_of / is_referenced / forget_server</span>
+    </div>
+  </div>
+
+  <div class="arrow" style="left:952px; top:660px; width:884px;">
+    <div class="glyph">↑</div>
+    <div class="cap">loader 读目录（一 server 一文件）</div>
+  </div>
+
+  <!-- L4 config -->
+  <div class="box legion" style="left:952px; top:702px; width:884px;">
+    <div class="lbl">④ 配置</div>
+    <div class="nm mono">~/.legion/mcp/*.toml</div>
+    <div class="sub">
+      一 server 一文件 —— <b>两个 server 的配置在结构上不会互相吃</b>
+      <br>✅ <b>不写别人的配置文件</b>：agent 本来就是我们的
+    </div>
+  </div>
+
+  <!-- ================= 共同点 ================= -->
+  <div class="band" style="top:812px; border-color:#2a4436; background:rgba(110,180,140,.04);">
+    <h2 style="color:#6eb48c;">共同点 —— 这些不是巧合，是形态收敛 <em>两个项目各自走到同一个形状 ⇒ 方向是对了</em></h2>
+    <table>
+      <tr>
+        <td style="color:#6eb48c;">谁 hold 进程</td>
+        <td class="eq" colspan="2"><b>都是平台，不是 agent</b> —— magpie 进程 hold 子进程，McpManager 的 Entry.client 就是 Child 句柄。agent 只是个「按需取」的消费者。</td>
+      </tr>
+      <tr>
+        <td style="color:#6eb48c;">工具命名</td>
+        <td class="eq" colspan="2"><b>都是 <span class="mono">&lt;server&gt;__&lt;tool&gt;</span></b> —— 把归属写进名字，冲突在结构上不可能发生。legion 是 <span class="mono">workbench_tool::NAME_SEP = "__"</span>，magpie 一字不差。</td>
+      </tr>
+      <tr>
+        <td style="color:#6eb48c;">归属模型</td>
+        <td class="eq" colspan="2"><b>都是「agent → 一堆 server」的映射</b> —— magpie 存在 <span class="mono">library.json</span> 的 <span class="mono">agents:[…]</span> 里，legion 存在 <span class="mono">McpRegistry</span> 的内存里。</td>
+      </tr>
+      <tr>
+        <td style="color:#6eb48c;">MCP 个数</td>
+        <td class="eq" colspan="2"><b>都是「一组能力收成一个入口」</b> —— 印证 AGENTS.md 那条判据：<b>MCP 个数 = 扩展点个数，不是能力个数</b>。</td>
+      </tr>
+    </table>
+  </div>
+
+  <!-- ================= 差异 ================= -->
+  <div class="band" style="top:1010px;">
+    <h2>差异 —— 每一条都能追到「agent 在哪」这一个根源</h2>
+    <table>
+      <tr>
+        <th></th><th style="width:340px;">magpie</th><th style="width:340px;">legion</th><th>为什么不一样</th>
+      </tr>
+      <tr>
+        <td>暴露方式</td>
+        <td class="mp">HTTP endpoint + 路径区分 agent</td>
+        <td class="lg">直接塞进 ToolSet（进程内对象）</td>
+        <td><b>agent 在进程外 ⇒ 只能走网络</b>。这是它唯一的选择，不是它的设计偏好。</td>
+      </tr>
+      <tr>
+        <td>工具集何时成形</td>
+        <td class="mp">每次 tools/list <b>现算</b></td>
+        <td class="lg">装配时塞进去，<b>是一份缓存</b></td>
+        <td>我们缓存了 ⇒ 归属变了要刷新。magpie 每次新连接 ⇒ 天然最新。</td>
+      </tr>
+      <tr>
+        <td>配置写入</td>
+        <td class="mp">要改写别人的 mcp.json</td>
+        <td class="lg">不动别人的配置</td>
+        <td>同上 —— 外部 agent 没有别的握手方式。</td>
+      </tr>
+      <tr>
+        <td>配置形态</td>
+        <td class="mp">单文件数组</td>
+        <td class="lg">一 server 一 toml</td>
+        <td>单文件里两个 server 互相吃配置是真实风险；分文件从结构上排除。</td>
+      </tr>
+      <tr>
+        <td>谁在改配置</td>
+        <td class="mp">只有人（GUI）</td>
+        <td class="lg">人 <b>或 agent</b>（install / attach）</td>
+        <td>⚠️ <b>这是产品决定，不是形态逼的</b> —— 见底部待定。</td>
+      </tr>
+    </table>
+  </div>
+
+  <!-- ================= 结论：真多出来的 ================= -->
+  <div class="band" style="top:1262px; border-color:#3d3226; background:rgba(217,160,91,.045);">
+    <h2 style="color:#d9a05b;">那「做复杂了」吗？<em>结论：没有。但确实多一块，而且多出来的那一块有正当理由</em></h2>
+    <table>
+      <tr>
+        <td style="color:#d9a05b;">magpie 多的</td>
+        <td class="mp" colspan="2">HTTP 端点 + 改写外部配置 + 按路径分视图 —— <b>全部是「agent 在进程外」的税</b>。我们不用交。</td>
+      </tr>
+      <tr>
+        <td style="color:#d9a05b;">legion 多的</td>
+        <td class="mp" colspan="2"><b>工具集热刷新</b>（<span class="mono">mount_now</span> 立即生效 + turn 边界兜底）。
+          magpie 那边成本<b>为零</b>；我们必须有，因为 <span class="mono">ToolSet</span> 是 agent 手里的缓存。
+          <br>⚠️ 而且拆成两条通道不是啰嗦：<b>LLM 可能调用刚删掉的工具</b>，两个动作风险不对称，就不该长得一样。</td>
+      </tr>
+      <tr>
+        <td style="color:#d9a05b;">净结论</td>
+        <td class="eq" colspan="2"><b>结构上没做复杂。McpRegistry 不是「多出来的一层」，是 magpie 的 <span class="mono">agents:[…]</span> 换了个存法。</b></td>
+      </tr>
+    </table>
+  </div>
+
+  <!-- ================= 套娃 ================= -->
+  <div class="band" style="top:1448px; border-color:#2a4436;">
+    <h2 style="color:#6eb48c;">套娃：magpie hub 可以当 legion 的一个 MCP server 注册 <em>我们本来就支持 http transport ⇒ 填个 URL 就行</em></h2>
+    <table>
+      <tr>
+        <td style="color:#6eb48c;">怎么接</td>
+        <td colspan="2" class="lg"><span class="mono">~/.legion/mcp/magpie-hub.toml</span> → <span class="mono">transport = "http"</span> · <span class="mono">url = "http://127.0.0.1:3425/mcp/magpie/hub/&lt;agent&gt;"</span></td>
+      </tr>
+      <tr>
+        <td style="color:#6eb48c;">拿到什么</td>
+        <td colspan="2">magpie 那 27 个工具 → 进 legion 工具集 → agent 一样能调</td>
+      </tr>
+      <tr>
+        <td style="color:#b57878;">⚠️ 前缀会叠加</td>
+        <td colspan="2" class="mp">magpie 已经叫 <span class="mono">github__search_repositories</span>，legion 再加一层 ⇒ <span class="mono">magpie__github__search_repositories</span>。
+          <br><b>不致命但会越来越长</b>，且 agent 读到三层前缀也不知道该找谁。真要用得定一条「hub 类 server 不加前缀」的规则 —— <b>现在没定</b>。</td>
+      </tr>
+      <tr>
+        <td style="color:#b57878;">⚠️ 常驻依赖</td>
+        <td colspan="2" class="mp">magpie 挂了 ⇒ legion 里这批工具一起挂。legion 是商业版，「要求用户再装一个东西」得跟渠道那条线一起拍。</td>
+      </tr>
+    </table>
+  </div>
+
+  <!-- ================= 待定 ================= -->
+  <div class="box tbd" style="left:44px; top:1665px; width:1792px;">
+    <div class="lbl">待定 —— 画出来，别假装它定了</div>
+    <div class="sub" style="margin-top:2px;">
+      <b>① 动作分层</b>：<span class="mono">LegionMcpTool</span> 五个动作不在同一层 ——
+      <span class="mono">list / attach / detach</span> 是<b>我的房间</b>，
+      <span class="mono">install / remove</span> 动的是 <span class="mono">~/.legion/mcp/*.toml</span> <b>平台公共区</b>（影响所有 agent）。
+      塞一个工具里 = agent 拿到了改公共区的能力；magpie 那边 agent <b>零动作</b>。
+      收紧会改授权模型 ⇒ 煊 2026-11-07 说「这个不打紧」，<b>搁置，不是否掉</b>。
+      &nbsp;&nbsp;<b>② hub 类 server 的前缀规则</b>：套娃时前缀叠加，未定。
+      &nbsp;&nbsp;<b>③ 要不要给「粘贴 hub URL」做个 UI 入口</b>：产品决定，未定。
+    </div>
+  </div>
+
+  <div style="position:absolute; right:44px; bottom:10px; font-size:10.5px; color:#3f3f49;">
+    legion · docs/arch/v7 · 2026-11-07 · 讨论稿
+  </div>
+
+</div>
+
+<script>
+  // 自适应缩放：窗口小于画布时等比缩小，保证「浏览器打开就能看全」
+  (function () {
+    var c = document.getElementById('canvas');
+    function fit() {
+      var s = Math.min(window.innerWidth / 1880, window.innerHeight / 1800, 1);
+      c.style.transform = 'translate(-50%, -50%) scale(' + s + ')';
+    }
+    fit();
+    window.addEventListener('resize', fit);
+  })();
+</script>
+</body>
+</html>
