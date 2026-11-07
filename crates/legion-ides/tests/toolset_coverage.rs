@@ -72,10 +72,20 @@ fn full_scope(home: &std::path::Path) -> LegionScope {
     )
 }
 
+/// 一个**内存**记忆视图 —— 只为让记忆三件套有执行体。
+///
+/// ⚠️ 用 `InMemoryStore` 而不是真 redb：这条测试验的是「声明 ↔ 执行体对账」，
+/// 不是「记忆能不能存」。碰磁盘会让它变慢、且在 CI 上可能撞锁。
+fn probe_memory() -> legion_ides::memory_view::LegionMemoryView {
+    let store: std::sync::Arc<dyn ides_core::gnm::Store> =
+        std::sync::Arc::new(ides_core::gnm::InMemoryStore::new());
+    legion_ides::memory_view::LegionMemoryView::new(store)
+}
+
 fn executors() -> BTreeSet<String> {
     let home = std::env::temp_dir().join("legion-toolset-coverage-probe");
     std::fs::create_dir_all(&home).expect("建临时家");
-    legion_toolset(ToolDeps::new(full_scope(&home)))
+    legion_toolset(ToolDeps::new(full_scope(&home)).with_memory(probe_memory()))
         .specs()
         .iter()
         .map(|s| s.name.clone())
@@ -120,6 +130,50 @@ fn legion_mcp_needs_mcp_access() {
         full.contains("legion_mcp"),
         "有 MCP 能力时**必须**装 legion_mcp —— 否则 agent 装不了 MCP"
     );
+}
+
+/// ⭐⭐ 记忆三件套是**条件性工具**：没接记忆就不装。
+///
+/// ## 为什么这条重要
+///
+/// | 环境 | 期望 | 不做会怎样 |
+/// |---|---|---|
+/// | 没接记忆（测试 / 探针） | **不装** | 装了之后 agent 一调就得到「记忆库还是空的」—— 那不是诚实，是**假象**（它以为有记忆体，其实这个环境根本没有） |
+/// | 接了记忆 | **装**（且声明对得上） | agent 不知道自己能查记忆 |
+///
+/// ⚠️ 光验「有就装」不够 —— 那不能证明「没有就不装」。而「装了个空壳」
+/// 恰恰是最坏的一种：**它看起来能用**。
+#[test]
+fn memory_tools_need_memory_access() {
+    let home = std::env::temp_dir().join("legion-toolset-coverage-memory-cond");
+    std::fs::create_dir_all(&home).expect("建临时家");
+
+    let names = |deps: ToolDeps| -> BTreeSet<String> {
+        legion_toolset(deps)
+            .specs()
+            .iter()
+            .map(|s| s.name.clone())
+            .collect()
+    };
+
+    // 没接记忆 → 三个都不装
+    let bare = names(ToolDeps::new(full_scope(&home)));
+    for want in ["recall_memory", "read_memory", "memory_status"] {
+        assert!(
+            !bare.contains(want),
+            "没接记忆时**不该**装 `{want}` —— 装一个只会说「记忆库还是空的」的\n\
+             空壳，会让 agent 以为自己有记忆体"
+        );
+    }
+
+    // 接了记忆 → 三个都在
+    let with_mem = names(ToolDeps::new(full_scope(&home)).with_memory(probe_memory()));
+    for want in ["recall_memory", "read_memory", "memory_status"] {
+        assert!(
+            with_mem.contains(want),
+            "接了记忆时**必须**装 `{want}` —— 否则 agent 不知道自己能查记忆"
+        );
+    }
 }
 
 /// ⭐⭐ 核心：**每一条声明都必须有执行体**，除非在豁免前缀里。

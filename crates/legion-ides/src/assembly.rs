@@ -125,6 +125,15 @@ pub struct AssembleOpts {
     pub system_prompt: String,
     /// 记忆本体（`AgentRuntime` 也要它做后台维护 —— 三处引用**同一份**）
     pub memory: Arc<GnmMemory>,
+    /// ⭐ **记忆的只读视图** —— `Some` 才装记忆三件套（`None` = 不装）。
+    ///
+    /// ⚠️ 跟 `memory` 是**两个字段而不是一个**：`memory` 是本体（有写能力），
+    /// `view` 是给工具用的收窄面。混成一个就等于把写能力交给 agent。
+    ///
+    /// ⚠️ 为什么不是从 `memory` 现场推导：`GnmMemory` **故意不暴露 store**
+    /// （它只有 `view() -> &dyn MemoryQuery`，借用、且没有 `search`）。
+    /// ⇒ 只能从 [`open_memory_full`] 那里一起带出来。
+    pub memory_view: Option<crate::memory_view::LegionMemoryView>,
     /// 事件出口（工具审计 / 工具卡片都靠它）
     ///
     /// ⚠️ 不想收事件就传 `NullSink`，但**必须显式** ——
@@ -194,7 +203,46 @@ pub struct Assembled {
 /// 传错成对话 client 的后果：**提炼跟着对话的 effort 走** ——
 /// 用户把对话调成 `high`，提炼也跟着 `high`，于是「慢 + 写小作文 + 卡代谢队列」。
 /// 这不是性能问题，是 `hermes-rs-ides` 有过完整事故记录的那类毛病。
+/// 打开记忆库的产物 —— **同一个 store，两个消费者**。
+///
+/// | 字段 | 给谁 | 能写吗 |
+/// |---|---|---|
+/// | [`Self::memory`] | agent 本体（`Agent` / `AgentRuntime`） | ✅ 要 `record_turn` 落盘 |
+/// | [`Self::view`] | 记忆工具（`recall` / `read` / `status`） | ❌ 只读 |
+///
+/// ⚠️ 两者**必须指向同一个 store** —— 分成两份库会导致
+/// 「agent 写了，工具读不到」或者反过来。这就是为什么它俩在同一处产生。
+pub struct OpenedMemory {
+    /// 记忆本体（三处引用同一份：agent / runtime / 工具视图背后的 store）
+    pub memory: Arc<GnmMemory>,
+    /// 只读视图（给记忆工具用）
+    pub view: crate::memory_view::LegionMemoryView,
+}
+
 pub fn open_memory(db_path: impl AsRef<Path>, llm: Arc<dyn LlmClient>) -> Result<Arc<GnmMemory>> {
+    // ⚠️ 这是 [`open_memory_full`] 的**薄包装** —— 不是第二条实现。
+    //    两者走的是同一段代码，区别只在「要不要把只读视图带出来」。
+    //    ⇒ 不构成「两条装配路径可能漏一条」（那是 #222 在治的病）。
+    Ok(open_memory_full(db_path, llm)?.memory)
+}
+
+/// 打开记忆库，**把只读视图一起带出来**（生产路径用这个）。
+///
+/// # 为什么要带 view
+///
+/// 记忆工具（`recall_memory` / `read_memory` / `memory_status`）要一个
+/// [`LegionMemoryView`] 才能查库。而 `GnmMemory` **不向外暴露 `store`**
+/// （它只有 `view() -> &dyn MemoryQuery`，那是借用、且没有 `search`）。
+///
+/// ⇒ 唯一能同时拿到「`GnmMemory`（给 agent 用）」和「`store`（给工具用）」的地方
+/// 就是这里 —— 因为这儿的 `store` 本来就在手上（`with_entity_personas` 要吃它）。
+///
+/// ⚠️ 所以别把这一步挪到别处去“补”。挪了就得从 `GnmMemory` 里抠 `store`，
+///    而它**故意**不暴露。
+pub fn open_memory_full(
+    db_path: impl AsRef<Path>,
+    llm: Arc<dyn LlmClient>,
+) -> Result<OpenedMemory> {
     let db_path = db_path.as_ref();
 
     // ① 父目录 —— redb 只建文件不建目录
@@ -237,12 +285,18 @@ pub fn open_memory(db_path: impl AsRef<Path>, llm: Arc<dyn LlmClient>) -> Result
     })?;
 
     // ③ 记忆本体（store 与 chat 都是注入，GnmMemory 不认识路径也不认识具体 LLM）
-    let memory = GnmMemory::with_entity_personas(
-        Arc::new(store) as Arc<dyn ides_core::gnm::Store>,
-        Arc::new(ChatAdapter(llm)),
-    );
+    //
+    // ⚠️ `store.clone()` 是关键：`with_entity_personas` 要 `Arc<dyn Store>`，
+    //    而记忆工具也要一份（收窄成只读视图）。**同一个 store，两个消费者** ——
+    //    不是两份库（那会导致一边写一边读不到）。
+    let store = Arc::new(store) as Arc<dyn ides_core::gnm::Store>;
+    let view = crate::memory_view::LegionMemoryView::new(store.clone());
+    let memory = GnmMemory::with_entity_personas(store, Arc::new(ChatAdapter(llm)));
 
-    Ok(Arc::new(memory))
+    Ok(OpenedMemory {
+        memory: Arc::new(memory),
+        view,
+    })
 }
 
 /// 同上，但用**内存存储**（不落盘）。
@@ -260,12 +314,18 @@ pub fn open_memory(db_path: impl AsRef<Path>, llm: Arc<dyn LlmClient>) -> Result
 /// 那种测试会假装通过，而实际什么都没落。
 /// （这就是「测量工具不对」的典型：用错了尺子，量出来还是个数。）
 pub fn open_memory_in_ram(llm: Arc<dyn LlmClient>) -> Arc<GnmMemory> {
-    let store = ides_core::gnm::InMemoryStore::new();
-    let memory = GnmMemory::with_entity_personas(
-        Arc::new(store) as Arc<dyn ides_core::gnm::Store>,
-        Arc::new(ChatAdapter(llm)),
-    );
-    Arc::new(memory)
+    open_memory_in_ram_full(llm).memory
+}
+
+/// 同上，但**把只读视图一起带出来**（测试里要验记忆工具时用这个）。
+pub fn open_memory_in_ram_full(llm: Arc<dyn LlmClient>) -> OpenedMemory {
+    let store = Arc::new(ides_core::gnm::InMemoryStore::new()) as Arc<dyn ides_core::gnm::Store>;
+    let view = crate::memory_view::LegionMemoryView::new(store.clone());
+    let memory = GnmMemory::with_entity_personas(store, Arc::new(ChatAdapter(llm)));
+    OpenedMemory {
+        memory: Arc::new(memory),
+        view,
+    }
 }
 
 /// 组装一个带记忆、**带流式**的 agent。
@@ -328,6 +388,7 @@ pub fn assemble_streaming_with_refresh(
         sensing,
         workbenches,
         workbench_refresh,
+        memory_view,
     } = opts;
     // ⭐ **先造 toolset 并留一份句柄**（2026-11-02）。
     //
@@ -363,6 +424,10 @@ pub fn assemble_streaming_with_refresh(
     let mut deps = crate::tools::ToolDeps::new(scope.clone());
     if let Some(binding) = workbenches {
         deps = deps.with_workbenches(binding);
+    }
+    // ⭐ 接了记忆就装记忆三件套（`None` 不装 —— 装了会是个只会说「库是空的」的空壳）
+    if let Some(view) = memory_view {
+        deps = deps.with_memory(view);
     }
     let toolset = crate::tools::legion_toolset(deps);
 
@@ -584,6 +649,7 @@ pub fn assemble_agent_with_refresh(opts: AssembleOpts) -> Assembled {
         sensing,
         workbenches,
         workbench_refresh,
+        memory_view,
     } = opts;
     // ⭐ **先造 toolset 并留一份句柄**（2026-11-02）。
     //
@@ -619,6 +685,10 @@ pub fn assemble_agent_with_refresh(opts: AssembleOpts) -> Assembled {
     let mut deps = crate::tools::ToolDeps::new(scope.clone());
     if let Some(binding) = workbenches {
         deps = deps.with_workbenches(binding);
+    }
+    // ⭐ 接了记忆就装记忆三件套（`None` 不装 —— 装了会是个只会说「库是空的」的空壳）
+    if let Some(view) = memory_view {
+        deps = deps.with_memory(view);
     }
     let toolset = crate::tools::legion_toolset(deps);
 

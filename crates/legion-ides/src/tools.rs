@@ -180,20 +180,47 @@ pub struct ToolDeps {
     pub scope: crate::scope::LegionScope,
     /// 挂了哪些工作台 + 怎么调到它们（`None` = 没挂）
     pub workbenches: Option<crate::workbench_tool::WorkbenchBinding>,
+    /// ⭐ **这个 agent 的记忆（只读视图）** —— `None` = 没接记忆（测试 / 探针）。
+    ///
+    /// ## 为什么是 `LegionMemoryView` 而不是 `Arc<GnmMemory>`
+    ///
+    /// 工具能写记忆 = agent 能改自己的人格，那是**产品语义级**的事。
+    /// 所以这里收窄成**只读视图**（详见 [`crate::memory_view`]）。
+    ///
+    /// ⚠️ **不要**为了方便把它换成 `Arc<GnmMemory>` —— 那等于把
+    /// `append_rem` / `write_self` 一起交给 agent。
+    ///
+    /// ## `None` 的语义
+    ///
+    /// | 情况 | 结果 |
+    /// |---|---|
+    /// | 生产（`assemble_*` 装配进去了） | 三个记忆工具都在 |
+    /// | 测试 / `ToolDeps::new(scope)` | **不装记忆工具** |
+    ///
+    /// ⚠️ 「不装」而不是「装一个调不通的空壳」—— 后者会让 agent 反复试错
+    /// （同 `legion_mcp` 那条判据）。
+    pub memory: Option<crate::memory_view::LegionMemoryView>,
 }
 
 impl ToolDeps {
-    /// 最常用：只有 scope，没挂工作台。
+    /// 最常用：只有 scope，没挂工作台、也没接记忆。
     pub fn new(scope: crate::scope::LegionScope) -> Self {
         Self {
             scope,
             workbenches: None,
+            memory: None,
         }
     }
 
     /// 挂上工作台。
     pub fn with_workbenches(mut self, binding: crate::workbench_tool::WorkbenchBinding) -> Self {
         self.workbenches = Some(binding);
+        self
+    }
+
+    /// ⭐ 接上记忆（只读视图）—— 装 `recall_memory` / `read_memory` / `memory_status`。
+    pub fn with_memory(mut self, memory: crate::memory_view::LegionMemoryView) -> Self {
+        self.memory = Some(memory);
         self
     }
 }
@@ -248,7 +275,11 @@ impl ToolDeps {
 /// 起一个叫 `legion` 的 server 是用户自己的选择，且这种撞名一眼能看出来。
 /// 真撞了再加显式检查 —— **别为没发生的事先造机制**（#147 的教训）。
 pub fn legion_toolset(deps: ToolDeps) -> ides_core::tool::ToolSet {
-    let ToolDeps { scope, workbenches } = deps;
+    let ToolDeps {
+        scope,
+        workbenches,
+        memory,
+    } = deps;
     let set = ides_core::tool::ToolSet::new();
     set.add(Arc::new(LegionThemeTool::new()));
     // 账户信息：只读，给全体 agent（用户一个账号）
@@ -294,6 +325,27 @@ pub fn legion_toolset(deps: ToolDeps) -> ides_core::tool::ToolSet {
     set.add(Arc::new(crate::audit_tool::LegionAuditDetailTool::new(
         &scope,
     )));
+
+    // ⭐⭐ 记忆三件套（issue #215）—— **接了记忆才装**
+    //
+    // ⚠️ 条件性（`None` 就不装）而不是装一个空壳：
+    //    没有记忆的环境（测试 / 探针）装上去，agent 会调，然后拿到
+    //    「记忆库还是空的」—— 那不是诚实，那是**假象**（它以为有记忆体，其实没有）。
+    //
+    // ⚠️ 三个都是**只读**（`LegionMemoryView` 上没有写方法）。
+    //    「工具能写记忆 = agent 能改自己的人格」—— 那是产品语义级的事，
+    //    要开放得显式加，不能靠「反正拿到的是 GnmMemory」悄悄放开。
+    if let Some(view) = memory {
+        set.add(std::sync::Arc::new(
+            crate::memory_tools::LegionRecallMemoryTool::new(view.clone()),
+        ));
+        set.add(std::sync::Arc::new(
+            crate::memory_tools::LegionReadMemoryTool::new(view.clone()),
+        ));
+        set.add(std::sync::Arc::new(
+            crate::memory_tools::LegionMemoryStatusTool::new(view),
+        ));
+    }
 
     // ⭐ MCP 自治管理（issue #175）—— **有 MCP 能力才装**
     //

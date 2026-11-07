@@ -93,7 +93,7 @@ use legion_core::domain::agent::{AgentEvent as LegionEvent, AgentSpec, HostError
 use legion_core::{AgentEventSink, AgentHost};
 
 use crate::assembly::{
-    assemble_streaming_with_refresh, memory_db_path, open_memory, ChatLogTarget, LlmRole,
+    assemble_streaming_with_refresh, memory_db_path, open_memory_full, ChatLogTarget, LlmRole,
 };
 
 /// 挂到 ides agent 上的**翻译官**（ides 事件 → legion 事件）。
@@ -851,7 +851,10 @@ impl AgentHost for IdesAgentHost {
         // ⚠️ 这里传的是 **refine_llm**（提炼专用），不是 chat_llm。
         //    传错 = 提炼跟着对话的 effort 走 = 用户调 high 时提炼也 high = 慢 + 写小作文。
         let db = memory_db_path(spec.home());
-        let memory = open_memory(&db, refine_llm)
+        // ⭐ 用 `open_memory_full`（不是 `open_memory`）—— 这里要**同时**拿到
+        //    记忆本体和它的只读视图：本体给 agent，视图给记忆三件套。
+        //    只有这一处能拿到（`store` 只在这里手上），见 `open_memory_full` 的文档。
+        let opened = open_memory_full(&db, refine_llm)
             .map_err(|e| HostError::Kernel(format!("开记忆库失败: {e}")))?;
 
         // ── ③ 装 sink 壳（长期存在，每次 run 换投递口）──
@@ -930,7 +933,9 @@ impl AgentHost for IdesAgentHost {
             crate::assembly::AssembleOpts {
                 llm: chat_llm,
                 system_prompt: system_prompt_for(spec),
-                memory,
+                memory: opened.memory,
+                // ⭐ 记忆工具的只读视图（`Some` ⇒ 装 recall_memory / read_memory / memory_status）
+                memory_view: Some(opened.view),
                 events: event_sink, // 事件过审计
                 // ⭐ 身份从这直接进去（issue #222）：`id` / `home` / `workspace` 一起，
                 //    不再「只挑 workspace」⇒ 工具层永远问得到「我是谁」

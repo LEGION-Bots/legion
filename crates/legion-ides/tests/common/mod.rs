@@ -263,6 +263,7 @@ pub fn agent_for_test(
         chat_log: None,
         sensing: None,
         workbenches: None,
+        memory_view: None,
     }
 }
 
@@ -285,6 +286,7 @@ pub fn streaming_agent_for_test(
         chat_log: None,
         sensing: None,
         workbenches: None,
+        memory_view: None,
     }
 }
 
@@ -300,6 +302,8 @@ pub struct TestAgent {
     chat_log: Option<legion_ides::ChatLogTarget>,
     sensing: Option<legion_ides::assembly::SensingTarget>,
     workbenches: Option<legion_ides::workbench_tool::WorkbenchBinding>,
+    /// ⭐ 记忆工具的只读视图（`None` = 不装记忆三件套）
+    memory_view: Option<legion_ides::memory_view::LegionMemoryView>,
 }
 
 /// 测试用的默认身份 —— `home` 和 `workspace` 都从同一个目录派生。
@@ -350,6 +354,21 @@ impl TestAgent {
         self
     }
 
+    /// ⭐ 记忆工具的只读视图 —— 设了才装 `recall_memory` / `read_memory` / `memory_status`。
+    ///
+    /// ⚠️ 用 [`legion_ides::open_memory_in_ram_full`] 拿（它同时给 `memory` 和 `view`）：
+    ///
+    /// ```ignore
+    /// let opened = legion_ides::open_memory_in_ram_full(fake_llm());
+    /// let a = agent_for_test(llm, "prompt", opened.memory, ws)
+    ///     .with_memory_view(opened.view)
+    ///     .build();
+    /// ```
+    pub fn with_memory_view(mut self, view: legion_ides::memory_view::LegionMemoryView) -> Self {
+        self.memory_view = Some(view);
+        self
+    }
+
     /// 工作台。
     pub fn workbenches(mut self, binding: legion_ides::workbench_tool::WorkbenchBinding) -> Self {
         self.workbenches = Some(binding);
@@ -377,6 +396,7 @@ impl TestAgent {
             chat_log: self.chat_log,
             sensing: self.sensing,
             workbenches: self.workbenches,
+            memory_view: self.memory_view,
             workbench_refresh: None, // 目前没有测试用到
         };
 
