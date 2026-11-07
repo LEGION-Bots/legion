@@ -266,6 +266,13 @@ impl PlatformToolset {
         // ⭐⭐ 浏览器驱动（一个工具 + action 路由）住在 `browser_tools.rs`（issue #189）。
         tools.extend(super::browser_tools::tools());
 
+        // ⭐⭐ 记忆三件套（recall / read / status）住在 `memory_tools.rs`（issue #215）。
+        //
+        // ⚠️ **声明在这里、执行体在 `legion-ides`** —— 跟 fs / browser 同一个模式。
+        //    有声明没执行体 = agent 看得到说明书、调就 unknown tool（#105 那个病），
+        //    `tests/toolset_coverage.rs` 会拦。
+        tools.extend(super::memory_tools::tools());
+
         // ⭐⭐ 工具审计（列表 + 详情）—— 形状照 `docs/tool-design.md` §9。
         //
         // ⚠️ 两条分开而不是一个带 `detail: true`：流水账没有「当前值」，

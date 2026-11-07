@@ -178,11 +178,11 @@ tokio = { version = "1", features = [
 #     cargo check --workspace    → exit 0 / 0 warning
 #     cargo test --workspace     → exit 0，全绿（同 scripts/gate.sh）
 #     legion-ides 明细           → assembly 5 / host 4 / host_contract 12 / shutdown 2
-ides-core = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "beac378472d064192defe3e59fd49264fef8ca27" }
+ides-core = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "dd7a9bc317d4059d786013223003369d031ebab7" }
 
 # ⚠️ 引它就必须在 **workspace 根** 有 [patch.crates-io] async-openai，否则编译失败。
 # ⚠️ rev 必须与 ides-core 完全相同 —— 否则 cargo 会拉两份，类型对不上。
-ides-llm-chat = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "beac378472d064192defe3e59fd49264fef8ca27" }
+ides-llm-chat = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "dd7a9bc317d4059d786013223003369d031ebab7" }
 
 # ⚠️ 只在 `FakeAccount` 里用（开发/测试读 .env）。
 #
@@ -197,6 +197,9 @@ dotenvy = "0.15"
 
 # 只用工具执行体里解析 args（`legion_theme` 的 `{"mode":"dark"}`）。
 serde_json = "1"
+# ⚠️ 只用来**格式化日期**（memory_status 要报「10月25日 这一天没有记忆」）。
+#    版本跟着 ides-gnm 走（它也用 chrono，已在 lock 里，不引入新东西）。
+chrono = "0.4"
 
 # 聊天记录落盘失败要留证据（legion 全栈用 tracing，不是 log）。
 # ⚠️ 用 `tracing::error!` 而不是静默吞 —— 否者「用户以为存了，其实没有」。

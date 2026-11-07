@@ -1,0 +1,525 @@
+//! legion 自己的三个记忆工具 —— **在 [`LegionMemoryView`] 之上加工视图**。
+//!
+//! # 为什么 legion 要自己写，而不是接 ides-core 的那三个 `Tool`
+//!
+//! ides-core 的 `MemoryTool` / `MemoryStatusTool` / `ReadMemoryTool` 是
+//! **示例打样**（只出现在 `examples/` 和它自己的单测里），schema、措辞、
+//! 窗口大小都是**示例的默认值**。详见 [`crate::memory_view`] 的文件头。
+//!
+//! # ⭐ 本文件最核心的一条：**工具和 hook 对「没命中」的处理不一样**
+//!
+//! 同一个 `SearchReport`，两条出口，**结论相反**：
+//!
+//! | 出口 | 谁发起 | `Empty` / `Unmatched` | 理由 |
+//! |---|---|---|---|
+//! | Hook（`MemoryRecallHook`，每轮自动召回） | **系统** | **静默**（不注入） | 用户开个全新话题时每个词 df 都是 0，注入就是每轮塞一句「没找到」的噪音 |
+//! | **Tool（本文件）** | **agent 自己** | **必须如实说「没找到」** | agent 是**主动问的**。它问了，就得拿到一个诚实的答案 —— 静默会让它以为「工具坏了」 |
+//!
+//! ⚠️ 这条不是风格问题。**同一个函数给两个读者，必须按读者分档** ——
+//! ides-core 就是这么做的（`render_recall` 只在 `Matched` 时被调，`MemoryTool`
+//! 另外处理 `None`），只是它把「工具那一档」压缩成了 `Option<String>`，
+//! 丢掉了 `DidYouMean` / `Unmatched` / `Empty` 的区分。
+//!
+//! 我们手上有完整的 `SearchReport`，所以**能分得比打样更细**：
+//!
+//! ```text
+//! Empty       → 记忆库还是空的（还没提炼出任何经历）
+//! Unmatched   → 没有找到与「X」相关的记忆（库里共 N 条）
+//! DidYouMean  → 没对上，但也许你要找的是：Y —— ⚠️ 猜的，不是确认
+//! Matched     → 态势头 + 内容 + 每条的 id
+//! ```
+//!
+//! ⇒ 这正是「gnm 给原子数据、legion 加工成视图」那句话的兑现：
+//! **原子数据 = `SearchReport` 的四档；视图 = 上面这套措辞。**
+//!
+//! # 判据（每条都有测试）
+//!
+//! | # | 判据 | 为什么 |
+//! |---|---|---|
+//! | 1 | 查不存在的词 → 明确说「没有找到」，**不许硬凑内容** | 2026-10-27 的账：当时硬凑了 6 条不相关的还说「已全部」 |
+//! | 2 | 传不存在的 id → 说「没有这条（可能抄错了）」 | 不能返回空窗口 —— 那会让 agent 以为那件事是孤立事件 |
+//! | 3 | 窗口到最早 → 说「这已经是最早的经历了」 | ⭐ 沉默 = agent 以为「记忆从这里开始」，那是**错误的世界认知** |
+//! | 4 | `memory_status` 有空白天 → 报「连续 X 天没有记忆」 | 四象限 ④ 的唯一出口。只报总数等于没说 |
+//! | 5 | 不能空转 —— 测试必须 seed 真 REM 再查 | 「只 open 一次」的那批测试抓不到第二次 open 的 bug |
+
+use anyhow::Result;
+use async_trait::async_trait;
+use ides_core::gnm::{RecallStatus, RemWindow, SearchReport};
+use ides_core::tool::{Tool, ToolSpec};
+use serde_json::Value;
+
+use crate::memory_view::LegionMemoryView;
+use crate::tools::platform_spec;
+
+/// 召回取几条。
+///
+/// ⚠️ 10 是「够看」和「不淹掉上下文」之间的取舍。实测 t1 的库（404 条 REM），
+/// `recall('番茄炒蛋')` 命中 17 条、给 10 条 ≈ 1.2 万字符 —— 已经不小了。
+pub const RECALL_TOP_N: usize = 10;
+
+/// `read_memory` 默认前后各取几条。
+///
+/// ⚠️ 实测：前后各 10 条 ≈ 1.1 万字符（一条 REM 平均 500 字符）。
+/// 所以「前后各 10 条」不是小数字 —— 需要更窄的窗口时传 `back` / `forward`。
+pub const DEFAULT_WINDOW: usize = 10;
+
+/// `memory_status` 看最近几天。
+pub const STATUS_DAYS: u64 = 14;
+
+/// 工具名 —— **必须和 `PlatformToolset` 里的声明逐字一致**
+/// （`tests/toolset_coverage.rs` 会拦）。
+pub const RECALL_TOOL: &str = "recall_memory";
+pub const STATUS_TOOL: &str = "memory_status";
+pub const READ_TOOL: &str = "read_memory";
+
+// ══════════════════════════════════════════════════════════
+//  小工具
+// ══════════════════════════════════════════════════════════
+
+/// 现在（毫秒）。
+///
+/// ⚠️ 自己算而不是问 ides-core：`now_ms` 在 `ides_gnm::storage` 里，
+/// 而 legion **不该为了一行 `SystemTime` 去多拉一条 `ides-gnm` 依赖**
+/// （那正是 `public_api_tests` 在防的依赖泄漏）。
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// 把毫秒格式化成「10月25日」（**本地时区**）。
+///
+/// ⚠️ 用 `Local` 而不是 UTC：记忆是人的经历，人的一天是本地的一天。
+/// 在北京凌晨 5 点写的记忆算**今天**，不是 UTC 的昨天。
+fn fmt_day(ms: u64) -> String {
+    chrono::DateTime::from_timestamp((ms / 1000) as i64, 0)
+        .map(|dt| {
+            dt.with_timezone(&chrono::Local)
+                .format("%m月%d日")
+                .to_string()
+        })
+        .unwrap_or_else(|| "<时间未知>".to_string())
+}
+
+/// 把毫秒格式化成「2026年10月26日 16:58」（**本地时区**）。
+fn fmt_datetime(ms: u64) -> String {
+    chrono::DateTime::from_timestamp((ms / 1000) as i64, 0)
+        .map(|dt| {
+            dt.with_timezone(&chrono::Local)
+                .format("%Y年%m月%d日 %H:%M")
+                .to_string()
+        })
+        .unwrap_or_else(|| "<时间未知>".to_string())
+}
+
+/// 解析参数。解析失败当空对象 —— **不 panic**。
+///
+/// ⚠️ 解析失败不能报错：模型偶尔会传 `{}`、空串、或者带 markdown 包裹的 JSON。
+/// 报错会让 agent 反复重试同一个坏参数。当成「没传」比当成「你错了」好 ——
+/// 必需参数缺失那条路自然会说清楚（见 [`pick_u64`]）。
+fn parse_args(arguments: &str) -> Value {
+    if arguments.trim().is_empty() {
+        return Value::Object(Default::default());
+    }
+    serde_json::from_str(arguments).unwrap_or_else(|_| Value::Object(Default::default()))
+}
+
+/// 抠一个 u64。
+///
+/// ⚠️ **同时认数字和字符串**：记忆 id 是 HLC raw（18-20 位），
+/// 有些模型会把它当字符串传（`"117573627864285185"`）。
+/// 只认数字会让它「抄对了却报参数错」，而那种错**看起来像它抄错了**。
+fn pick_u64(v: &Value, key: &str) -> Option<u64> {
+    match v.get(key) {
+        Some(Value::Number(n)) => n.as_u64(),
+        Some(Value::String(s)) => s.trim().parse().ok(),
+        _ => None,
+    }
+}
+
+// ══════════════════════════════════════════════════════════
+//  渲染：SearchReport → 给 agent 看的文本
+// ══════════════════════════════════════════════════════════
+
+/// 把一次检索渲染成工具结果。
+///
+/// 四档分开处理，**每档措辞不同**（见文件头那张表）。
+fn render_recall(query: &str, report: &SearchReport) -> String {
+    let now = now_ms();
+    let mut out = String::with_capacity(2048);
+    out.push_str("<memory_recall>\n");
+
+    match report.status {
+        // ① 库是空的 —— 和「没搜到」是两件事（那个是库里有、这次没关联）
+        RecallStatus::Empty => {
+            out.push_str(
+                "记忆库还是空的 —— 还没有任何经历被提炼出来。\
+                 （不是「你没搜到」，是**还没有东西可搜**）\n",
+            );
+            out.push_str("</memory_recall>");
+            return out;
+        }
+
+        // ② 库里有，但这个词一条都没关联上，也没有近似候选
+        RecallStatus::Unmatched => {
+            out.push_str(&format!(
+                "没有找到与「{query}」相关的记忆。\n\
+                 （库里共 {} 条记忆，但没有一条跟这个词有关）\n",
+                report.stored
+            ));
+            out.push_str("</memory_recall>");
+            return out;
+        }
+
+        // ③ 库里有，没命中，**但有近似候选** —— 只给提示，不给内容
+        //
+        //    ⚠️ 必须标明「这是猜的」：候选字撞上了不等于语义对上了。
+        //       10-27 那次就是「给了 6 条不相关的，还说得像真的」。
+        RecallStatus::DidYouMean => {
+            out.push_str(&format!(
+                "关于「{query}」，库里有 {} 条记忆，但这次没对上。\n",
+                report.stored
+            ));
+            if !report.did_you_mean.is_empty() {
+                out.push_str(&format!(
+                    "也许你要找的是：{} —— ⚠️ 这是按近似匹配**猜**的，不是确认。\n",
+                    report.did_you_mean.join(" / ")
+                ));
+            }
+            out.push_str("（可以换个说法再搜，或者直接开始新话题）\n");
+            out.push_str("</memory_recall>");
+            return out;
+        }
+
+        // ④ 命中了
+        RecallStatus::Matched => {}
+    }
+
+    // ── 态势头 ──
+    //
+    // ⚠️「共 N 条、本次 K 条、**不是全部**」是判据级的：
+    //    不写这句，agent 会把 top_k 截断当「就这几条」，
+    //    然后基于不完整的信息下结论（老代码 #568 那个毛病）。
+    let scope = if report.exhaustive {
+        format!("就这 {} 条（已全部）", report.matched)
+    } else {
+        format!(
+            "共 {} 条命中，本次给 {} 条（**不是全部**）",
+            report.matched,
+            report.hits.len()
+        )
+    };
+    out.push_str(&format!(
+        "态势：库里有 {} 条记忆，{}。\n",
+        report.stored, scope
+    ));
+
+    // 反向撞命中的实体 —— 比 token 碎片命中更硬，值得单独说
+    if !report.matched_entities.is_empty() {
+        out.push_str(&format!(
+            "（直接命中的实体：{}）\n",
+            report.matched_entities.join(" / ")
+        ));
+    }
+
+    out.push_str("---\n");
+
+    for (i, hit) in report.hits.iter().enumerate() {
+        out.push_str(&format!("{}. ", i + 1));
+        out.push_str(&hit.narrative.render_with_age(now));
+        // ⭐ 带 id —— 这是 read_memory 的唯一入口
+        //
+        // ⚠️ 用**完整** u64（18-20 位），不用短形式：
+        //    短形式会碰撞，而「读错一条记忆的前后文」比「多打几个字符」代价大得多。
+        out.push_str(&format!(" 〔id={}〕", hit.narrative.id));
+        out.push('\n');
+    }
+
+    out.push_str("---\n");
+    // ⚠️ 这句必须是**真工具名** `read_memory`。
+    //    ides-core 的 `render_recall` 这里写的是 `read_rem`（trait 方法名），
+    //    agent 照着调会撞 unknown tool —— 已报 ides-core#19。
+    out.push_str(
+        "（想了解某条的**前因后果**，用 `read_memory` 传它的 id，\
+         会返回那条前后各若干条经历。）\n",
+    );
+    out.push_str("</memory_recall>");
+    out
+}
+
+/// 把「前因后果」窗口渲染成工具结果。
+///
+/// ⚠️ **两端的「还有 N 条」是判据级的**：不写的话，agent 会以为
+/// 「前面没有了」＝「记忆从这里开始」，那是**错误的世界认知**。
+fn render_window(w: &RemWindow) -> String {
+    let now = now_ms();
+    let mut out = String::with_capacity(1024);
+    out.push_str("<memory_window>\n");
+
+    if w.reached_start() {
+        out.push_str("（这已经是最早的经历了 —— 前面真的没有了）\n");
+    } else {
+        out.push_str(&format!(
+            "（上面还有 {} 条更早的经历没显示）\n",
+            w.more_before
+        ));
+    }
+
+    for n in &w.before {
+        out.push_str(&n.render_with_age(now));
+        out.push('\n');
+    }
+
+    if let Some(t) = &w.target {
+        // ⭐ 标出中心 —— 否则 agent 分不清「哪条是我问的」
+        out.push_str("▶ ");
+        out.push_str(&t.render_with_age(now));
+        out.push_str("   ← 你问的就是这条\n");
+    }
+
+    for n in &w.after {
+        out.push_str(&n.render_with_age(now));
+        out.push('\n');
+    }
+
+    if w.reached_end() {
+        out.push_str("（这已经是最新的经历了 —— 后面真的没有了）\n");
+    } else {
+        out.push_str(&format!(
+            "（下面还有 {} 条更晚的经历没显示）\n",
+            w.more_after
+        ));
+    }
+
+    out.push_str("</memory_window>");
+    out
+}
+
+// ══════════════════════════════════════════════════════════
+//  memory_status：视角数据（不塞内容）
+// ══════════════════════════════════════════════════════════
+
+/// 一段连续的空白天。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BlankRange {
+    /// 这一段的**第一天**（本地 00:00 毫秒）。
+    start_ms: u64,
+    /// 连续几天。
+    days: usize,
+}
+
+/// 把 `activity_by_day` 里的 0 天**合并成连续段**。
+///
+/// ## ⚠️ 为什么必须合并
+///
+/// 逐天列 14 行「10月11日没有记忆 / 10月12日没有记忆 / …」是噪音；
+/// 而「连续 5 天没有记忆」是一句话就说得清的**事实**。
+///
+/// ## ⚠️ 为什么不能用「总数 − 有记忆的天数」推
+///
+/// 那样只知道**一共空几天**，不知道**空在哪**。
+/// 而「空在哪」才是 agent 决定「要不要去搜那一段」的依据 ——
+/// 这正是四象限 ④（不知道自己不知道）的全部意义。
+fn blank_ranges(activity: &[(u64, u32)]) -> Vec<BlankRange> {
+    let mut out: Vec<BlankRange> = Vec::new();
+    let mut cur: Option<BlankRange> = None;
+
+    for (ms, count) in activity {
+        if *count == 0 {
+            match &mut cur {
+                Some(r) => r.days += 1,
+                None => {
+                    cur = Some(BlankRange {
+                        start_ms: *ms,
+                        days: 1,
+                    })
+                }
+            }
+        } else if let Some(r) = cur.take() {
+            out.push(r);
+        }
+    }
+    if let Some(r) = cur {
+        out.push(r);
+    }
+
+    out
+}
+
+/// 渲染「我的记忆体状态」。
+///
+/// ## ⭐ 为什么不塞「最近的经历」
+///
+/// ides-core 的 `status()` 会附上最近若干条内容（实测 t1 的库：5565 字符）。
+/// **但 agent 每轮已经在 `recent_experiences()` 里拿到 5 万字符的近期经历了**
+/// —— 再在 status 里给一遍是**同一批内容的第二次投递**。
+///
+/// ⇒ 这个工具的职责是「**我有多少、哪段是空的**」，不是「给我看内容」。
+/// 要看内容用 `recall_memory`（按话题）或 `read_memory`（按位置）。
+fn render_status(total: usize, earliest_ms: Option<u64>, activity: &[(u64, u32)]) -> String {
+    let mut out = String::with_capacity(512);
+    out.push_str("<memory_status>\n");
+
+    if total == 0 {
+        out.push_str(
+            "记忆库还是空的 —— 还没有任何经历被提炼出来。\n\
+             （不是「你没搜到」，是**还没有东西可搜**）\n",
+        );
+        out.push_str("</memory_status>");
+        return out;
+    }
+
+    match earliest_ms {
+        Some(ms) => out.push_str(&format!(
+            "共 {total} 条经历，最早一条是 {}。\n",
+            fmt_datetime(ms)
+        )),
+        // ⚠️ 有 REM 但读不出最早时间 —— 如实说，别编一个
+        None => out.push_str(&format!("共 {total} 条经历（最早那条的时间读不出来）。\n")),
+    }
+
+    if activity.is_empty() {
+        out.push_str("（按天统计不可用）\n");
+        out.push_str("</memory_status>");
+        return out;
+    }
+
+    // ── 「最近 N 天」的覆盖情况 ──
+    let filled = activity.iter().filter(|(_, c)| *c > 0).count();
+    out.push_str(&format!(
+        "\n最近 {} 天里有记忆的：{} / {} 天\n",
+        activity.len(),
+        filled,
+        activity.len()
+    ));
+
+    // ── ⭐⭐ 空白段（四象限 ④ 的唯一出口）──
+    let blanks = blank_ranges(activity);
+    if blanks.is_empty() {
+        out.push_str("（这段日子里每天都有记忆，没有空白）\n");
+    } else {
+        for b in &blanks {
+            let when = fmt_day(b.start_ms);
+            if b.days == 1 {
+                out.push_str(&format!("⚠️ {when} 这一天没有记忆\n"));
+            } else {
+                out.push_str(&format!("⚠️ 从 {when} 起连续 {} 天没有记忆\n", b.days));
+            }
+        }
+        out.push_str(
+            "（⚠️ 空白不等于「没发生事」—— 可能是那几天没聊，也可能是没被提炼。\n\
+              不确定的话，可以用 recall_memory 换个词试试。）\n",
+        );
+    }
+
+    out.push_str("\n（要看内容：recall_memory 按话题查，read_memory 按位置取前后文）\n");
+    out.push_str("</memory_status>");
+    out
+}
+
+// ══════════════════════════════════════════════════════════
+//  三个工具
+// ══════════════════════════════════════════════════════════
+
+/// `recall_memory` —— 按关键词查自己的记忆。
+pub struct LegionRecallMemoryTool {
+    memory: LegionMemoryView,
+}
+
+impl LegionRecallMemoryTool {
+    pub fn new(memory: LegionMemoryView) -> Self {
+        Self { memory }
+    }
+}
+
+#[async_trait]
+impl Tool for LegionRecallMemoryTool {
+    fn spec(&self) -> ToolSpec {
+        platform_spec(RECALL_TOOL)
+    }
+
+    async fn call(&self, arguments: &str) -> Result<String> {
+        let args = parse_args(arguments);
+        let query = args
+            .get("query")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim())
+            .unwrap_or("");
+
+        // ⚠️ 空 query 不能直接搜（那是「把整个库捞一遍」，不是「按关键词查」）
+        if query.is_empty() {
+            return Ok("参数里没有有效的 query（需要一段非空的检索词）".to_string());
+        }
+
+        let report = self.memory.search(query, RECALL_TOP_N)?;
+        Ok(render_recall(query, &report))
+    }
+}
+
+/// `read_memory` —— 看某条记忆的前因后果。
+pub struct LegionReadMemoryTool {
+    memory: LegionMemoryView,
+}
+
+impl LegionReadMemoryTool {
+    pub fn new(memory: LegionMemoryView) -> Self {
+        Self { memory }
+    }
+}
+
+#[async_trait]
+impl Tool for LegionReadMemoryTool {
+    fn spec(&self) -> ToolSpec {
+        platform_spec(READ_TOOL)
+    }
+
+    async fn call(&self, arguments: &str) -> Result<String> {
+        let args = parse_args(arguments);
+
+        let Some(id) = pick_u64(&args, "id") else {
+            return Ok(format!(
+                "参数里没有有效的 id（需要整数）—— 用 {} 返回的 〔id=...〕",
+                RECALL_TOOL
+            ));
+        };
+
+        let back = pick_u64(&args, "back").unwrap_or(DEFAULT_WINDOW as u64) as usize;
+        let forward = pick_u64(&args, "forward").unwrap_or(DEFAULT_WINDOW as u64) as usize;
+
+        match self.memory.read_rem(id, back, forward)? {
+            Some(w) => Ok(render_window(&w)),
+            // ⚠️ 说清「查不到」而不是「没有前因后果」——
+            //    前者是 id 错了，后者会误导 agent 以为那件事是孤立事件。
+            None => Ok(format!(
+                "记忆里没有 id={id} 这条（可能抄错了）—— 重新 {} 拿准 id",
+                RECALL_TOOL
+            )),
+        }
+    }
+}
+
+/// `memory_status` —— 我的记忆体状态（有多少、哪段是空的）。
+pub struct LegionMemoryStatusTool {
+    memory: LegionMemoryView,
+}
+
+impl LegionMemoryStatusTool {
+    pub fn new(memory: LegionMemoryView) -> Self {
+        Self { memory }
+    }
+}
+
+#[async_trait]
+impl Tool for LegionMemoryStatusTool {
+    fn spec(&self) -> ToolSpec {
+        platform_spec(STATUS_TOOL)
+    }
+
+    async fn call(&self, _arguments: &str) -> Result<String> {
+        let total = self.memory.rem_count()?;
+        let earliest = self.memory.earliest_rem_ms()?;
+        let activity = self.memory.activity_by_day(STATUS_DAYS)?;
+        Ok(render_status(total, earliest, &activity))
+    }
+}

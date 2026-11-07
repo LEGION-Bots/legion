@@ -47,6 +47,8 @@ pub mod mcp_inventory;
 /// ⚠️ 声明在 `legion_core::domain::mcp_tools`（唯一事实源），这里只实现，
 /// 用 `platform_spec()` 读声明 —— **绝不抄第二份**。
 pub mod mcp_manager_tool;
+pub mod memory_tools;
+pub mod memory_view;
 pub mod scope;
 pub mod sensing_hook;
 pub mod show_tool;
