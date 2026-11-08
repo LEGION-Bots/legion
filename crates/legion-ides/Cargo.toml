@@ -37,7 +37,7 @@ tokio = { version = "1", features = [
 # ⚠️ URL 用 http：本机 443 不通、80 通（2026-10-23 实测）。
 #    详见 ides-core/docs/downstream-integration.md「非 Windows / 匿名 http 场景」。
 #
-# 当前 rev = beac378（2026-11-01），按时间顺序：
+# 当前 rev = d0402a5（2026-11-08），按时间顺序：
 #
 #   9a96fe3 → d2fc1a6：hook 接口改形状（正是 legion 加平台 hook 要用的）
 #     · with_hooks 从「替换整个表」改成「合并」—— 旧语义会静默冲掉记忆 hook
@@ -136,7 +136,58 @@ tokio = { version = "1", features = [
 #                （落盘的钩子终于能拿到「这轮怎么结束的」）；
 #                顺序保证：`ctx.settle(end_reason)` 在 `Stage::TurnEnd` hook **之前**
 #
-#   ✅ aab32bc → e6c02ef → beac378（2026-11-01）—— **本次**
+#   ✅ beac378 → dd7a9bc → f376c6b → d0402a5（2026-11-08）—— **本次**
+#     · dd7a9bc  ⭐ **补导出 Store::search 的返回类型闭包**（ides-core#20）
+#                 `SearchReport` / `SearchHit` / `RecallStatus` / `TokenStat` 四个类型
+#                 现在都能从 `crate::gnm` 命名。
+#                 ⚠️ 没有这一笔，legion 拿得到 search 的返回值也**写不出** `match r.status`
+#                    —— 下游为写类型名只能直接依赖 ides-gnm（那等于多一条依赖）。
+#                 （⏭ 这次升级当时漏记了，2026-11-08 补记 —— 注释的「当前 rev」
+#                   也一直停在 beac378 没跟上。别再让它落后。）
+#     · f376c6b  docs(agents)：main 上锁走 PR + status check context 纪律（ides-core#22）
+#                 ⚠️ **纯文档，无 API 变化** ⇒ legion 侧零改动。
+#     · d0402a5  ⭐⭐ **`search` 从 `Store` 搬到 `MemoryQuery`**（ides-core#24 / PR #25）
+#                 这是 legion 等了很久的一格：**只读面第一次真的够用**。
+#
+#                 ## 为什么 legion 需要它
+#                 要「只读 + 能 search」，而这两样**曾经同时做不到**：
+#                   `MemoryQuery` 没有 search  ⇒ 拿不到检索能力
+#                   `Store` 有 search 但带写能力 ⇒ 只读边界是假的（靠字段私有守着）
+#                 ⇒ 之前只能自己封 `LegionMemoryView`（`Arc<dyn Store>` + 字段私有）。
+#
+#                 ## 上游给的理由（值得记，因为**旧论据是错的**）
+#                 旧注释说「检索需要实体层，而实体层在 `Store` 上，所以 search 属于 `Store`」。
+#                 ⚠️ 那个论证把「公开面声明什么」和「实现里能访问什么」混成一件事了 ——
+#                    `impl MemoryQuery for RedbStore` 里的 `self` 依然是 `RedbStore`，
+#                    照样能调 `all_rem()` / `load_entity_snapshot()`。**实体层不用搬。**
+#                 留在 `Store` 上的真实后果：下游要「只读又能检索」只能拿 `Arc<dyn Store>`
+#                 ⇒ **`mod.rs:485-489` 自己那条「不要把 `Arc<dyn Store>` 交给 legion」做不到**。
+#                 搬完之后，那条建议**第一次变成真的**。
+#
+#                 ## legion 侧要改什么
+#                 **只改 1 行类型**：
+#                   `store: Arc<dyn Store>`  →  `store: Arc<dyn MemoryQuery>`
+#                 `new()` 签名跟着变；`assembly.rs` 两个构造点**不用动**
+#                 （`Arc<dyn Store>` 在参数位置自动 upcast）。
+#                 ⇒ 只读边界从「字段私有 + 纪律」变成**编译期拦**：
+#                    改完在 `Arc<dyn MemoryQuery>` 上调 `append_rem` → `E0599`。
+#
+#                 ## 验证（legion 侧，2026-11-08 实测）
+#                   升 rev、一行不改          → `cargo check -p legion-ides --all-targets` 过（向后兼容）
+#                   只换 `Arc<dyn MemoryQuery>` → 编过（upcast 成立）
+#                   `--test memory_tools`     → 11 passed（判据一条没动）
+#                   `-p legion-ides` 全量      → 251 passed / 0 failed / 1 ignored
+#                   负向：调 `append_rem`      → `E0599: no method named append_rem`
+#
+#                 ## ⚠️ 一个不会自己消失的代价
+#                 `LegionMemoryView` 现在**可达 10 个方法**（原来只暴露 6 个）。
+#                 多出来的 4 个（`recent_raw` / `page_rem` / `read_self` / `meta`）
+#                 以前是「类型上没有」，现在是「代码里没调用」——
+#                 语义退了一层，靠的是 legion 自己的纪律，不是编译器。
+#                 保留 wrapper 的理由因此从「不得不」换成「只暴露 6 个方法」，
+#                 详见 `crates/legion-ides/src/memory_view.rs` 文件头。
+#
+#   ✅ aab32bc → e6c02ef → beac378（2026-11-01）—— 上一轮
 #     · e6c02ef  ⭐ **插嘴改成 runtime 内建**（ides-core#17，shi 修的）
 #                 legion 原来漏装 `NcInterjectHook` ⇒ 插嘴要等整个 turn 结束。
 #                 现在 `spawn_inner` 里装，三个 spawn 薄壳都过它。
@@ -178,11 +229,11 @@ tokio = { version = "1", features = [
 #     cargo check --workspace    → exit 0 / 0 warning
 #     cargo test --workspace     → exit 0，全绿（同 scripts/gate.sh）
 #     legion-ides 明细           → assembly 5 / host 4 / host_contract 12 / shutdown 2
-ides-core = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "dd7a9bc317d4059d786013223003369d031ebab7" }
+ides-core = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "d0402a5a3abe45ddf9505da3703476c0df01d246" }
 
 # ⚠️ 引它就必须在 **workspace 根** 有 [patch.crates-io] async-openai，否则编译失败。
 # ⚠️ rev 必须与 ides-core 完全相同 —— 否则 cargo 会拉两份，类型对不上。
-ides-llm-chat = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "dd7a9bc317d4059d786013223003369d031ebab7" }
+ides-llm-chat = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "d0402a5a3abe45ddf9505da3703476c0df01d246" }
 
 # ⚠️ 只在 `FakeAccount` 里用（开发/测试读 .env）。
 #
