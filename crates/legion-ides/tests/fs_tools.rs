@@ -248,9 +248,16 @@ async fn bash_runs_in_agent_home_not_process_cwd() {
     //    这条测试要验的是「cwd 是不是这个 agent 的家」，不是「软链解析对不对」。
     let home = dir.path().to_string_lossy().to_string();
 
+    // ⚠️ Windows 上 `pwd` 给的是 Git Bash 的 **unix 形式**（`/tmp/.tmpXYZ`），
+    //    而 `home` 是 **Windows 形式**（`C:\Users\...\Temp\.tmpXYZ`）——
+    //    两者其实是**同一个目录**，只是 Git Bash 把 `%TEMP%` 映射成了 `/tmp`。
+    //    ⇒ 用 `pwd -W` 直接要 Windows 形式，才比得起来。
+    //    （`-W` 是 Git Bash 的扩展；macOS / linux 的 `pwd` 没有这个选项。）
+    let pwd_cmd = if cfg!(windows) { "pwd -W" } else { "pwd" };
+
     let out = call(
         &BashTool::new(scope),
-        serde_json::json!({ "command": "pwd" }),
+        serde_json::json!({ "command": pwd_cmd }),
     )
     .await;
 
@@ -371,10 +378,15 @@ async fn bash_timeout_kills_the_whole_process_group() {
 
     // `sh -c` 里再起一个 sleep ⇒ sleep 是**孙进程**
     // （如果只 kill 直接子进程，sleep 会活下来）
-    let cmd = format!(
-        "sleep 30 >/dev/null 2>&1 & echo $! > {}; wait",
-        pid_file.display()
-    );
+    //
+    // ⚠️ **路径必须转成正斜杠**（2026-11-08）：`pid_file.display()` 在 Windows 上
+    //    给的是 `C:\Users\...\child.pid`，而在 bash 里反斜杠是**转义符**
+    //    （`\U`、`\c` 会被吃掉）⇒ 文件根本写不出来 ⇒ 测试报「pid 文件不存在」，
+    //    看起来像「超时没杀掉」，实际是命令压根没写成功。
+    //
+    //    判据：**给 shell 的路径一律正斜杠**，别把 Windows 原生表示法递进去。
+    let pid_path = pid_file.display().to_string().replace('\\', "/");
+    let cmd = format!("sleep 30 >/dev/null 2>&1 & echo $! > {pid_path}; wait");
 
     let out = call(
         &BashTool::new(scope),
@@ -1387,17 +1399,23 @@ async fn bash_path_includes_fallback_dirs() {
     );
 
     let segs: Vec<&str> = path.split(':').collect();
+
+    // ⭐ 跨平台不变式：**rustup 落点必须在**（这是本模块存在的起因 —— 找不到 cargo）。
+    //
+    // ⚠️ 不能断言具体字面量：`fallback_path_entries()` 按平台给不同目录
+    //    （issue #254），而且 Git Bash 会把 `C:\Users\k\.cargo\bin`
+    //    转成 `/c/Users/k/...` 或 `/tmp/...` 之类的 unix 形式。
+    // ⇒ 判据是「有没有一段以 .cargo/bin 结尾」，而不是「等于某个字符串」。
+    assert!(
+        segs.iter()
+            .any(|s| s.trim_end_matches('/').ends_with(".cargo/bin")),
+        "PATH 缺 rustup 落点（.cargo/bin），实际：{path}"
+    );
+
+    // 这两条是 mac/linux 专属的兜底目录，Windows 上不该有（也不该被期待）。
+    #[cfg(not(windows))]
     for want in ["/usr/local/bin", "/opt/homebrew/bin"] {
         assert!(segs.contains(&want), "PATH 缺 {want}，实际：{path}");
-    }
-
-    let home = std::env::var("HOME").unwrap_or_default();
-    if !home.is_empty() {
-        let cargo = format!("{home}/.cargo/bin");
-        assert!(
-            segs.contains(&cargo.as_str()),
-            "PATH 缺 {cargo}，实际：{path}"
-        );
     }
 }
 
@@ -1417,11 +1435,49 @@ async fn bash_path_keeps_process_path() {
     let path = out["stdout"].as_str().unwrap_or("");
     let segs: Vec<&str> = path.split(':').collect();
 
-    for seg in std::env::var("PATH").unwrap_or_default().split(':') {
-        if seg.is_empty() {
-            continue;
+    let process_path = std::env::var("PATH").unwrap_or_default();
+
+    // ⚠️ **Windows 上不能直接逐段比**（2026-11-08）：
+    //    bash 里的 `$PATH` 是 Git Bash 的 **unix 表示法**（`/c/Users/...`、
+    //    `:` 分隔），而进程 PATH 是 **Windows 表示法**（`C:\Users\...`、`;` 分隔）。
+    //    两套表示法逐段比较**永远不可能相等** —— 那测的不是「有没有丢」。
+    //
+    //    ⇒ 用 `cygpath -p -u` 把整条 PATH 转成同一套表示法再比。
+    //      实测：`C:\Windows;C:\Program Files\Git\bin` → `/c/Windows:/bin`。
+    let expected: Vec<String> = if cfg!(windows) {
+        let out = std::process::Command::new("cygpath")
+            .args(["-p", "-u", &process_path])
+            .output();
+        match out {
+            Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
+                .trim()
+                .split(':')
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .collect(),
+            _ => {
+                eprintln!("[skip] cygpath 不可用（不是 Git Bash 环境？），跳过逐段核对");
+                return;
+            }
         }
-        assert!(segs.contains(&seg), "PATH 丢了原进程的 {seg}，实际：{path}");
+    } else {
+        process_path
+            .split(':')
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .collect()
+    };
+
+    // ⚠️ 比较时**忽略末尾斜杠**：同一个目录在两边可能一个带一个不带。
+    //    实测：原进程 PATH 里是 `C:\WINDOWS\...\v1.0\`（带尾反斜杠），
+    //    cygpath 转成 `/c/WINDOWS/.../v1.0/`，而 bash 的 `$PATH` 里是
+    //    `/c/WINDOWS/.../v1.0`（不带）—— 逐字比较会因为一个斜杠报「丢了」。
+    let norm = |s: &str| s.trim_end_matches(['/', '\\']).to_string();
+    let got: Vec<String> = segs.iter().map(|s| norm(s)).collect();
+
+    for seg in &expected {
+        let want = norm(seg);
+        assert!(got.contains(&want), "PATH 丢了原进程的 {seg}，实际：{path}");
     }
 }
 

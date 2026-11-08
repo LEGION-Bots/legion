@@ -35,14 +35,24 @@ fn main() {
         println!("      {d}");
     }
 
-    let inherited_n = r.inherited.split(':').filter(|s| !s.is_empty()).count();
+    // ⚠️ 切 PATH **一律走 `PATH_SEP`**（issue #254）。
+    //
+    // 这里原来写死 `split(':')`，于是修好产品代码之后跑这个 example
+    // **打印出来还是坏的**（`0. F` / `1. \rust-target\...;F`）——
+    // 差点以为改动没生效。实际是**展示层自己又按 `:` 切了一遍**。
+    let inherited_n = r
+        .inherited
+        .split(spawn::PATH_SEP)
+        .filter(|s| !s.is_empty())
+        .count();
     println!("③ 继承自进程环境：{inherited_n} 条");
 
     println!("④ 静态兜底：{:?}", spawn::fallback_path_entries());
 
     println!();
     println!("══════ 最终 PATH ══════");
-    let entries: Vec<&str> = r.value.split(':').filter(|s| !s.is_empty()).collect();
+    // ⭐ 用 `entries()` —— 「怎么切」只在产品代码里定义一次。
+    let entries = r.entries();
     for (i, d) in entries.iter().enumerate() {
         println!("  {i:>2}. {d}");
     }
@@ -53,9 +63,32 @@ fn main() {
     for tool in [
         "cargo", "rustc", "node", "npm", "npx", "uv", "uvx", "deno", "bun", "python3", "git",
     ] {
+        // ⚠️ **Windows 上可执行文件带后缀**（issue #254 的另一个展示层坑）：
+        //    `Path::join("cargo")` 在 Windows 上拼出来的是裸 `cargo`，
+        //    而真实文件叫 `cargo.exe` ⇒ `is_file()` 恒 false ⇒
+        //    这个表会报「全都找不到」，看起来像 PATH 还是坏的。
+        //
+        //    实测：修好分隔符之后这里仍然一片 ✗，查了半天才发现是**查法**错了。
+        let candidates: Vec<String> = if cfg!(windows) {
+            vec![
+                format!("{tool}.exe"),
+                format!("{tool}.cmd"),
+                format!("{tool}.bat"),
+                tool.to_string(),
+            ]
+        } else {
+            vec![tool.to_string()]
+        };
+
         let found = entries
             .iter()
-            .map(|d| std::path::Path::new(d).join(tool))
+            .flat_map(|d| {
+                let dir = std::path::Path::new(d);
+                candidates
+                    .iter()
+                    .map(move |c| dir.join(c))
+                    .collect::<Vec<_>>()
+            })
             .find(|p| p.is_file());
         match found {
             Some(p) => println!("  {tool:<8} ✓ {}", p.display()),

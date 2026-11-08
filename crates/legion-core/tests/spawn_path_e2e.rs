@@ -31,7 +31,37 @@
 use legion_core::spawn;
 
 /// launchd 给 GUI app 的原始 PATH —— 这就是我们一切麻烦的起点。
+/// 「残 PATH」—— 模拟**最坏情况**：一个几乎什么都没有的 PATH。
+///
+/// ⚠️ **必须按平台给**（issue #254）：原来写死
+/// `"/usr/bin:/bin:/usr/sbin:/sbin"`，在 Windows 上那不是「残 PATH」，
+/// 而是**一串非法路径**（既不是绝对路径、也不存在）——
+/// 拿它当输入，测的就不是「能不能从残 PATH 恢复」了。
+///
+/// 各平台的「极简但合法」长这样：
+/// - unix：`/usr/bin` 这几条确实够跑基本命令
+/// - windows：`C:\Windows\System32` 是最小可用集（powershell/cmd 都在）
+#[cfg(not(windows))]
 const RESIDUAL_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
+
+#[cfg(windows)]
+const RESIDUAL_PATH: &str = r"C:\Windows\System32;C:\Windows";
+
+/// rustup 落点（`.cargo/bin`）在**这个平台**上的真实字符串。
+///
+/// ⚠️ **从 [`spawn::fallback_path_entries`] 里取，不要在这里重写一遍**
+/// （issue #254 的教训：同一个量两处定义，迟早漂移）。
+/// 产品代码知道 Windows 用 `\` + `USERPROFILE`、unix 用 `/` + `HOME`，
+/// 测试跟着用就行。
+///
+/// 兜底列表里只有 `.cargo` 这条是「跨平台都有」的，其余
+/// （`/usr/local/bin`、`/opt/homebrew/bin`）是 unix 专属。
+fn cargo_bin_dir() -> String {
+    spawn::fallback_path_entries()
+        .into_iter()
+        .find(|p| p.contains(".cargo"))
+        .expect("兜底列表里必须有 rustup 落点 —— 那是本模块存在的起因")
+}
 
 /// 记录改动前的环境，`Drop` 时恢复 —— 让每一步都能独立使用。
 struct EnvGuard {
@@ -103,33 +133,57 @@ fn step_residual_path_recovers_more() {
     let r = spawn::resolve_path();
     guard.restore();
 
-    let entries: Vec<&str> = r.value.split(':').filter(|s| !s.is_empty()).collect();
+    let entries = r.entries();
 
+    // ⚠️ **跟输入比，别硬编码条数**（issue #254）。
+    //
+    // 原来写 `entries.len() > 4` —— 那个 4 是 **unix 残 PATH 的段数**
+    // （`/usr/bin:/bin:/usr/sbin:/sbin`）。Windows 上残 PATH 只有 2 段
+    // （`C:\Windows\System32;C:\Windows`），加兜底也就 3 段 ⇒ `> 4` 恒假，
+    // 而产品行为其实完全正确（`C:\Windows\System32;C:\Windows;C:\Users\k\.cargo\bin`）。
+    //
+    // ⇒ 真正的不变式是「**结果比输入多**」（有层起作用了），
+    //    那跟残 PATH 具体几段无关。
+    let input_len = RESIDUAL_PATH
+        .split(spawn::PATH_SEP)
+        .filter(|s| !s.is_empty())
+        .count();
     assert!(
-        entries.len() > 4,
-        "从残 PATH 出发只拿到 {} 条 —— 机制没起作用：\n{}",
+        entries.len() > input_len,
+        "从残 PATH（{input_len} 条）出发只拿到 {} 条 —— 机制没起作用：\n{}",
         entries.len(),
         r.value
     );
 
     // 静态兜底必须在了（**最后一道**保险，不依赖任何外部条件）。
+    //
+    // ⚠️ 兜底目录**按平台不同**（issue #254），所以这里 `#[cfg]` 分叉。
+    //    判据：**「正确的期望值」是否随平台变化** —— 这里变，所以分叉；
+    //    而且两边都写**实质断言**，不用 `!is_empty()` 糊（那只是「没全丢」，
+    //    不是「兜底生效了」）。
+    #[cfg(not(windows))]
     assert!(
         r.contains("/usr/local/bin"),
         "静态兜底没生效，PATH 里没有 /usr/local/bin：\n{}",
         r.value
     );
+    #[cfg(windows)]
+    assert!(
+        r.contains(&cargo_bin_dir()),
+        "静态兜底没生效，PATH 里没有 {}：\n{}",
+        cargo_bin_dir(),
+        r.value
+    );
 
-    // 机器上真有 `~/.cargo/bin` 的话，它必须被包含 ——
+    // 机器上真有 rustup 落点的话，它必须被包含 ——
     // 「cargo 找不到」是这个 issue 的起因，这条是它的直接判据。
-    if let Ok(home) = std::env::var("HOME") {
-        let cargo_bin = format!("{home}/.cargo/bin");
-        if std::path::Path::new(&cargo_bin).is_dir() {
-            assert!(
-                r.contains(&cargo_bin),
-                "机器上有 {cargo_bin} 但最终 PATH 里没有它：\n{}",
-                r.value
-            );
-        }
+    if std::path::Path::new(&cargo_bin_dir()).is_dir() {
+        assert!(
+            r.contains(&cargo_bin_dir()),
+            "机器上有 {} 但最终 PATH 里没有它：\n{}",
+            cargo_bin_dir(),
+            r.value
+        );
     }
 
     // ⭐ 说清「探测成没成」—— 这决定了这次跑出来的结果能证明多少：
@@ -179,7 +233,7 @@ fn step_ensure_path_sets_env_and_is_idempotent() {
 
     eprintln!(
         "[info] ensure_path 后 {} 条（探测 {}）",
-        now.split(':').filter(|s| !s.is_empty()).count(),
+        now.split(spawn::PATH_SEP).filter(|s| !s.is_empty()).count(),
         if first.probe_succeeded() {
             "成功"
         } else {
@@ -209,20 +263,34 @@ fn step_probe_failure_degrades_gracefully() {
         !r.value.is_empty(),
         "探测失败后 PATH 变空了 —— 这比原来更糟"
     );
-    assert!(
-        r.contains("/usr/bin"),
-        "降级后连 /usr/bin 都没了：\n{}",
-        r.value
-    );
-    assert!(
-        r.contains("/usr/local/bin"),
-        "降级后静态兜底没了：\n{}",
-        r.value
-    );
+    // ⚠️ 按平台写实质断言（issue #254），别用「非空」糊 ——
+    //    降级场景要证的是「**兜底目录还在**」，不是「PATH 不是空的」。
+    #[cfg(not(windows))]
+    {
+        assert!(
+            r.contains("/usr/bin"),
+            "降级后连 /usr/bin 都没了：\n{}",
+            r.value
+        );
+        assert!(
+            r.contains("/usr/local/bin"),
+            "降级后静态兜底没了：\n{}",
+            r.value
+        );
+    }
+    #[cfg(windows)]
+    {
+        assert!(
+            r.contains(&cargo_bin_dir()),
+            "降级后静态兜底 {} 没了：\n{}",
+            cargo_bin_dir(),
+            r.value
+        );
+    }
 
     eprintln!(
         "[info] SHELL=/bin/false 时 → {} 条（探测{}）",
-        r.value.split(':').filter(|s| !s.is_empty()).count(),
+        r.entries().len(),
         if r.probe_succeeded() {
             "竟然成功了？"
         } else {
