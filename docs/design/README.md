@@ -36,7 +36,7 @@ docs/design/
     ├── film-studio/           #   影视工作台（嵌入予物/影策画布）
     ├── rich-editor/           #   富文本输入框（内联附件，可跑原型）
     ├── timeline/              #   ⭐ 消息时间线（turn → iter → thinking/tool/message）
-    ├── chat-trace/            #   ⭐ 聊天痕迹的**披露量**（v1 = 9 方案调研 · v2 = 固定窗 + 走马灯 · v3 = MCP App 的 chiclet）
+    ├── chat-trace/            #   ⭐ 聊天痕迹的**披露量**（v1 = 9 方案调研 · v2 = 固定窗 + 走马灯 · v3 = MCP App 的 chiclet · v4 = 落地判据）
     ├── audit/                 #   ⭐ 工具调用记录（legion_audit 的界面，弹窗）
     ├── chat-scroll/           #   ⭐ 聊天的滚动行为（虚拟列表 / 回底 / 日分割）
     ├── agent-manager/         #   ⭐ 设置「伙伴」tab + 创建 agent（人格底色标签）
@@ -1000,6 +1000,7 @@ v1 更早。三份都留档不删（版本只增不改）。
 | [v1](./feature/chat-trace/v1-scheme-comparison.html) | 2026-11-01 | ⭐ **9 种方案横向对比**（调研稿）。① 全景：思维链披露分**四个互不兼容的极**（全露 / 摘要 / 只给数字 / 什么都不给），依据一份跨 **9 产品 / 130 实例**的实测研究 ② **9 个方案**用同一条 turn 渲染，可点展开：全平铺（现状）· 逐块折叠 · 整轮一行 · 统一 accordion · 思维折/工具平铺 · 分组聚合 · 移出聊天流 · 阈值折叠 · 只留 done ③ **五个正交轴**拆解 ④ **来源分级**（哪条亲眼看过、哪条是二手）⑤ 落点倾向（**不拍板**） | 调研稿 · 未拍板 |
 | [v2](./feature/chat-trace/v2-fixed-scroll-trace.html) | 2026-11-01 | ⭐⭐ **C 方案的落地形态**（煊 11-01 拍板方向）：**固定高度滚动窗 + murmur 垂直走马灯**。折叠态只有 **1 行**（32px），那一行是走马灯，滚着 agent 在干嘛；展开态过程进**固定高度窗**（180px 默认，120~280 可调），内容在里面自动往下滚，**聊天流总高度不再随过程增长**。⭐ **能动的原型**（静态图画不出"不断滚"），控制面板可调窗高 / 走马灯三模式 / 速度 | 原型 · 待煊看 |
 | [v3](./feature/chat-trace/v3-mcp-app-toolcall.html) | 2026-11-01 | ⭐⭐ **带 UI 的 tool call（MCP App）怎么处理**（火山搜索调研 6 家 + SEP-1865 规范正文）。**结论：业界不把它折进过程流，而是给独立显示模式 + 独立折叠形态。** ① 规范里 `display mode` 就有三档：`inline` / `fullscreen` / **`pip`（规范点名 timer 这类持久 widget 用这个）**，且「**Host always has final say**」② 六家形态：Copilot **chiclet card**（side-by-side 时原 inline widget 折成紧凑卡片留在对话里保留上下文）· CodeBuddy **placeholder**（历史消息不自动重挂，轻量占位点才加载，**avoid mounting dozens of iframes**）· Zimmer 「**带 view 的 tool call 不是 tool noise**，跟 message 同档」· io.Intelligence / CopilotKit / LobeHub（✦ 角标）③ 原型：chiclet 三态（运行中 / 历史占位 / 失败红）↔ 工作台 tab 双向联动 | 调研 + 落地 · 待煊判 |
+| [v4](./feature/chat-trace/v4-fixed-window-rules.html) | 2026-11-08 | ⭐⭐ **v2 形态的落地稿**（阿呆，接 #165）：**四条 v2 没写死、落地必踩的判据** —— ① 纯聊天轮次不该有折叠头（t1 真实数据：10 轮里 4 轮 `tools=0`）② 汇报边界要冻结判定，否则流式时来回弹 ③ 失败项始终可见要**机制**（脱离滚动流的失败条，不是标题红字）④ 窗内不显示 iter 标签。**＋真实数据校准**：t1 平均 10.2 次工具调用/轮（v2 样本 4 的 2.5 倍），极端 46 次（11.5 倍）⇒ **v2 的杀手论证是「去掉方差」不是「省地方」**（全平铺 4→46 tool 是 431→5000px，v2 恒 212px）。**＋回答 v2 三个架构问题**：两个已被 #251 消掉，`ToolPart` 不用改契约。可跑原型（折叠 32 / 展开 214 / 失败条 / 走马灯 / 用户上滚接管） | 原型 · 待煊看 |
 
 **这稿最该留下的三条：**
 
