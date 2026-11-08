@@ -354,10 +354,32 @@ export function buildTrace(turn: AssistantTurn): TraceModel {
 /** 工具耗时：`1ms` / `0.1s` / `8.2s` / `1m 3s` */
 export function formatToolElapsed(ms: number): string {
   if (ms < 1000) return Math.max(1, Math.round(ms)) + "ms";
+
   const s = ms / 1000;
-  if (s < 60) return s.toFixed(1) + "s";
-  const m = Math.floor(s / 60);
-  const rest = Math.round(s - m * 60);
+
+  /*
+   * ⚠️⚠️ **判档要用「四舍五入之后」的值，不能用原始值**（2026-11-09 修）
+   *
+   * 原来的写法有两个会漏出**不存在的档**的洞：
+   *
+   * ```
+   * 59960ms → s=59.96 < 60 → toFixed(1) → "60.0s"   ← 没有这一档，下一秒才变 1m 0s
+   * 119990ms → m=1, rest=Math.round(59.99)=60 → "1m 60s"  ← 只可能是 2m 0s
+   * ```
+   *
+   * 秒表每秒刷一次，「59.96」这一帧的命中率约 5% —— 够常见到被抓到。
+   * 判据是「**数字不能停在不存在的档上**」。
+   *
+   * 修法：先把秒数**四舍五入到整数**，再从这个整数决定用哪一档、怎么拆。
+   * 这样「档位」和「显示值」永远来自同一个数，不会互相打架。
+   */
+  const totalSec = Math.round(s);
+
+  // < 60s：一位小数（用 rounded 值判断，才不会出现 "60.0s"）
+  if (Math.round(s * 10) / 10 < 60) return s.toFixed(1) + "s";
+
+  const m = Math.floor(totalSec / 60);
+  const rest = totalSec % 60;
   return m + "m " + rest + "s";
 }
 

@@ -8,6 +8,7 @@ import {
   hasPart,
   shouldExpandThinking,
   textOf,
+  turnIdOf,
   type AssistantTurn,
   type ChatState,
   type ChatMessage,
@@ -725,5 +726,40 @@ describe("shouldExpandThinking", () => {
       // 旧段不受影响
       expect(textOf(segs[0])).toBe("旧");
     });
+  });
+});
+
+/*
+ * `turnIdOf` —— 段 id → 轮次 id。
+ *
+ * ⚠️ 这个函数存在的**唯一理由**是「段 id 的格式只该有一个地方知道」。
+ * 所以测试要钉住**格式本身**，而不只是「看起来能用」：
+ * 将来改段 id 格式（比如 `#s2` 改成 `-2`），下面这些必须红。
+ */
+describe("turnIdOf", () => {
+  it("第一段（沿用 turnId）原样返回", () => {
+    expect(turnIdOf("t1#3")).toBe("t1#3");
+  });
+
+  it("插嘴切出来的后续段，剥掉段后缀", () => {
+    expect(turnIdOf("t1#3#s2")).toBe("t1#3");
+    expect(turnIdOf("t1#3#s10")).toBe("t1#3");
+  });
+
+  it("⚠️ 已知局限：agent id 里如果真有 `#s` 会被误切", () => {
+    /*
+     * 格式是 `{agent}#{turn}`，段后缀是 `#s{k}`。函数只找**第一个** `#s`，
+     * 所以 agent id 里含 `#s` 时会切错（上面那个会返回 "a"）。
+     *
+     * 这条测试**不改行为，只记录局限** —— 写下它是因为：
+     * 将来有人给 agent id 加了 `#`，出问题时会先看到这里，而不是瞎猜。
+     *
+     * 为什么现在不是问题：agent id = profile 目录名，不允许 `#`。
+     */
+    expect(turnIdOf("a#s1#2")).toBe("a");
+  });
+
+  it("没有段后缀就是 turnId，不会返回空", () => {
+    expect(turnIdOf("single")).toBe("single");
   });
 });

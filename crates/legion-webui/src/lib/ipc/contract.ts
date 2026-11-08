@@ -1555,8 +1555,14 @@ type AgentStreamPayload =
    *   不再是「历史一律没有时间信息」。
    */
   | { type: "done"; turnId: string; elapsedMs?: number }
-  /** 一轮失败 —— 对应上游 `Error` */
-  | { type: "error"; turnId: string; detail: string };
+  /**
+   * 一轮失败 —— 对应上游 `Error`。
+   *
+   * ⚠️ `elapsedMs` 跟 `done` 同义（2026-11-09 补）：
+   * 错误轮次同样该显示「跑了多久」，而且清理起点要跟 `done` 同一条路径
+   * （否则 `turnStartedAt` 里那个 key 永远残留）。缺席同样是正常状态。
+   */
+  | { type: "error"; turnId: string; detail: string; elapsedMs?: number };
 
 /**
  * 从 Rust 推给前端的流式事件 = **归属信息 + 事件本体**。

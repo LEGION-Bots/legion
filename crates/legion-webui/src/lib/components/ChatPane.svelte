@@ -29,6 +29,7 @@
     onStop,
     panelOpen,
     onTogglePanel,
+    turnStartOf,
   }: {
     agent: Agent | null;
     /** ⭐ 加载更老的聊天记录 —— 返回插入了几条（位置补偿由 `ChatView` 自己做） */
@@ -42,6 +43,11 @@
     /** 工作台栏是否展开（决定 `[|]` 按钮的高亮） */
     panelOpen: boolean;
     onTogglePanel: () => void;
+    /**
+     * 查「这一轮开始于什么时候」—— 一路传给 `<ElapsedTicker>` 算执行中耗时。
+     * 由 `App` 提供（`chat.turnStartOf`）。
+     */
+    turnStartOf?: (turnId: string) => number | undefined;
   } = $props();
 
   /**
@@ -249,6 +255,7 @@
         onLoadOlder={loadOlder}
         hasOlder={hasOlder}
         dayLabel={(key) => fmtDay(key, t().records.dateFull)}
+        {turnStartOf}
       />
     </div>
 

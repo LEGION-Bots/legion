@@ -758,6 +758,7 @@
         onTogglePanel={() => bus.emit({ type: "workbench/toggle" })}
         {loadOlder}
         hasOlder={chat.hasOlder}
+        turnStartOf={chat.turnStartOf}
       />
 
       <!-- 收起 = 不渲染（聊天区自然撑满） -->

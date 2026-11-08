@@ -233,8 +233,16 @@ export function applyEvent(state: ChatState, e: AgentStreamEvent): ChatState {
             iters: m.iters.map((it) => ({ ...it, parts: it.parts.map(closePart) })),
             status: "error" as const,
           };
-          // 错误信息只挂在最后一段（那是「这一轮怎么结束的」，属于末尾）
-          return i === last ? { ...failed, error: e.detail } : failed;
+          /*
+           * 错误信息只挂在最后一段（那是「这一轮怎么结束的」，属于末尾）。
+           *
+           * ⭐ `elapsedMs` 跟 `done` 同义（2026-11-09）：错误轮次也要有耗时，
+           *    这样「执行中 → 出错」跟「执行中 → 完成」走同一条显示路径
+           *    （`<ElapsedTicker>` 拿到 fallback 就定格，不管这轮是怎么结束的）。
+           */
+          return i === last
+            ? { ...failed, error: e.detail, elapsedMs: e.elapsedMs }
+            : failed;
         }),
       };
     }
@@ -389,6 +397,24 @@ export function isStreaming(messages: ChatMessage[]): boolean {
  */
 function isSegmentOf(id: string, turnId: string): boolean {
   return id === turnId || id.startsWith(`${turnId}#s`);
+}
+
+/**
+ * 段 id → 它属于哪一轮。
+ *
+ * ```
+ * "t1#3"      → "t1#3"     （第一段，沿用 turnId）
+ * "t1#3#s2"   → "t1#3"     （插嘴切出来的后续段）
+ * ```
+ *
+ * ⭐ 为什么要这个函数：**段 id 的格式只该有一个地方知道**。
+ * `<ElapsedTicker>` 要拿 `turnId` 去查起点，但它拿到的是 `message.id`
+ * （可能是段 id）—— 让每个调用方自己 `split("#s")` 就是格式泄漏，
+ * 将来改格式会静默漏掉一处。
+ */
+export function turnIdOf(id: string): string {
+  const i = id.indexOf("#s");
+  return i > 0 ? id.slice(0, i) : id;
 }
 
 /** 这个 turn 的**最后一段**在 `messages` 里的下标（没有则 -1） */

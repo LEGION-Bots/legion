@@ -51,6 +51,7 @@
    */
   import { tick, untrack } from "svelte";
   import { t } from "$lib/i18n/index.svelte";
+  import { turnIdOf } from "$lib/chat/reducer";
   import type { ChatMessage } from "$lib/chat/reducer";
   import { localDayKey } from "$lib/records/date";
   import ChatMessageView from "./ChatMessage.svelte";
@@ -81,6 +82,16 @@
     atBottom = $bindable(true),
     /** 「回到最底」的实现（`$bindable`）—— 在父组件调用 */
     jumpToBottom = $bindable(() => {}),
+    /**
+     * 查「这一轮开始于什么时候」（`performance.now()` 基准）。
+     *
+     * ⭐ 由 `App` 从 store 传下来（`chat.turnStartOf`），给 `<ElapsedTicker>`
+     * 算执行中的耗时。`undefined` = 拿不到（老消息 / 中途重连）⇒ 不显示。
+     *
+     * ⚠️ 走 props 而不是让组件自己 import store：store 是**工厂**
+     * （`createChatStore`），没有模块级单例；而且传进来更好测。
+     */
+    turnStartOf,
   }: {
     messages: ChatMessage[];
     peerAvatar?: string;
@@ -91,6 +102,7 @@
     resetKey?: string;
     atBottom?: boolean;
     jumpToBottom?: () => void;
+    turnStartOf?: (turnId: string) => number | undefined;
   } = $props();
 
   /** 距顶多少像素触发「加载更老」 */
@@ -585,7 +597,15 @@
       <div class="daysep"><span>{dayLabel(dayBreaks.get(idx)!)}</span></div>
     {/if}
     <div class="row" data-mid={m.id}>
-      <ChatMessageView message={m} {peerAvatar} />
+      <!--
+        ⭐ 起点在这里算好再传下去（`turnIdOf` 剥掉段后缀）：
+        组件层只负责渲染，不该各自知道「id 可能是段 id」这个格式细节。
+      -->
+      <ChatMessageView
+        message={m}
+        {peerAvatar}
+        startedAt={m.kind === "assistant" ? turnStartOf?.(turnIdOf(m.id)) : undefined}
+      />
     </div>
   {/each}
 
