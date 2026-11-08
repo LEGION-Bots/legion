@@ -126,10 +126,7 @@ fn elsewhere_text_exposes_no_platform_structure() {
     }
 
     // ⭐ 正向：动作必须留着（否则 agent 不知道该干嘛）
-    assert!(
-        text.contains("don't ask"),
-        "必须明确说「别提问」：{text}"
-    );
+    assert!(text.contains("don't ask"), "必须明确说「别提问」：{text}");
     assert!(
         text.contains("notification"),
         "必须给替代动作（干完发通知），不能只给状态：{text}"
