@@ -31,12 +31,8 @@
     onTogglePanel,
   }: {
     agent: Agent | null;
-    /** ⭐ 加载更老的聊天记录 —— 返回「插入了几条 + 锚点」给虚拟列表做位置补偿 */
-    loadOlder?: () => Promise<{
-      inserted: number;
-      anchorId: string;
-      anchorTop: number;
-    } | null>;
+    /** ⭐ 加载更老的聊天记录 —— 返回插入了几条（位置补偿由 `ChatView` 自己做） */
+    loadOlder?: () => Promise<{ inserted: number } | null>;
     /** 还有没有更老的 */
     hasOlder?: boolean;
     messages: ChatMessage[];
@@ -442,8 +438,22 @@
     padding: var(--sp-msgs);
     display: flex;
     flex-direction: column;
-    /* ⚠️ 不要 `gap` —— 虚拟列表把间距算进每条的高度里，
-       容器再叠一个 gap 会让 spacer 计算和实际渲染对不上（越滚越偏）。 */
+    /* ⚠️ 不要 `gap` —— 间距写在每条 `.row` 上，一处调就够了 */
+    /*
+     * ⭐⭐ **必须显式关掉滚动锚定**（2026-11-08，砍掉虚拟列表时定的）
+     *
+     * Chromium 默认开着 scroll anchoring（`overflow-anchor: auto`）：
+     * 上方插入内容时它会**自动**调 `scrollTop` 保持视觉位置。
+     *
+     * 而「加载更老」我们自己也在补（`scrollTop += 新增高度`）——
+     * 两个都生效 = **双重补偿** ⇒ 视口往下多跳一整段。
+     *
+     * ⚠️ 更麻烦的是它**只在 Chromium 有、WebKit 没有**（`overflow-anchor` 是 Blink 的特性）
+     *    ⇒ 不关掉的话，快通道和真机行为**不一样**，测了也不算数。
+     *
+     * ⇒ 关掉，让我们自己的补偿成为唯一事实源，两个引擎行为一致。
+     */
+    overflow-anchor: none;
   }
 
   /* ── 回到最底（浮层，贴**消息区**右下角）──

@@ -99,29 +99,32 @@
    * ⚠️ 为什么锚点在这里取：只有这一层知道「插进去的是什么」。
    *    `ChatView` 只知道 `messages` 变长了。
    */
-  async function loadOlder(): Promise<{
-    inserted: number;
-    anchorId: string;
-    anchorTop: number;
-  } | null> {
+  async function loadOlder(): Promise<{ inserted: number } | null> {
     const agentId = chat.agentId;
     // ⚠️ 游标从 store 读（每个 agent 各一份，见文件头的说明）
     const cursor = chat.oldestCursor;
     if (!agentId || cursor === undefined || !chat.hasOlder) return null;
 
-    // ⭐ 锚点：插之前**视口里第一条**的 id + 它相对滚动容器的位置
-    //    （用 id 不引用 —— 重渲染会换掉节点）
-    const msgsEl = document.querySelector<HTMLElement>('[data-testid="msgs"]');
-    const view = document.querySelector<HTMLElement>('[data-testid="chat-view"]');
-    const firstVisible = view?.querySelector<HTMLElement>("[data-mid]");
-    const anchorId = firstVisible?.dataset.mid ?? "";
-    const anchorTop = firstVisible && msgsEl
-      ? firstVisible.getBoundingClientRect().top - msgsEl.getBoundingClientRect().top
-      : 0;
+    // ⚠️ 位置补偿**不在这里做了**（2026-11-08 砍虚拟列表时删的）。
+    //
+    // 原来这里要记「视口里第一条的 id + 偏移」，因为虚拟列表换窗口后
+    // 位置会乱；而那个锚点信息传上去之后**也没人用**（ChatView 自己又算了一遍）。
+    //
+    // 现在全量渲染 ⇒ 新内容插进 DOM 后，ChatView 用
+    // `scrollTop += (新 scrollHeight - 旧 scrollHeight)` 精确补偿 ——
+    // 它就在滚动容器旁边，比这里隔着组件边界抓 DOM 更靠谱。
+    //
+    // ⭐ 判据：**谁维护 DOM，谁负责补偿位置。** 跨组件抓 DOM 是备选，不是首选。
 
+    // ⭐ **增量加载 10 轮**（2026-11-08 煊定，跟「切过来 30 轮」配对）。
+    //
+    // 为什么比首屏小：首屏要撑满一屏才有得看（30 轮 ≈ 120 条 ≈ 3~6 屏），
+    // 而「再往上翻」是用户的**主动意愿**，小批量更跟手 ——
+    // 一次插 10 轮，视觉位移小、感知延迟低。
+    const OLDER_TURNS = 10;
     const turns = await ipc.call("agentGetRecentTurns", {
       agentId,
-      limit: 30,
+      limit: OLDER_TURNS,
       beforeSeq: cursor,
     });
     if (turns.length === 0) {
@@ -133,10 +136,11 @@
     const older = turnsToChatMessages([...turns].reverse());
     chat.prepend(agentId, older, {
       oldestCursor: turns[turns.length - 1].cursor,
-      hasOlder: turns.length >= 30,
+      // ⚠️ 判据是「这次拿满了没」，不是「非空」—— 拿满说明后面可能还有
+      hasOlder: turns.length >= OLDER_TURNS,
     });
 
-    return { inserted: older.length, anchorId, anchorTop };
+    return { inserted: older.length };
   }
 
   async function loadMessages(agentId: string) {
