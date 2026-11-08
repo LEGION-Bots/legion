@@ -2533,7 +2533,7 @@ mod turn_query_tests {
             end_reason: None,
             error: None,
             messages: vec![msg(ChatRole::User, user), msg(ChatRole::Assistant, reply)],
-        seq: None,
+            seq: None,
         };
         append_turn(db, &t).unwrap();
     }
@@ -2800,7 +2800,7 @@ mod list_turns_full_tests {
             end_reason: None,
             error: None,
             messages: msgs,
-        seq: None,
+            seq: None,
         };
         append_turn(db, &t).unwrap();
     }
@@ -3077,6 +3077,7 @@ mod list_turns_full_tests {
         assert!(p3.is_empty(), "已经到头了");
     }
 
+    #[test]
     fn cursor_paging_works() {
         let db = fresh();
         for i in 1..=5 {
