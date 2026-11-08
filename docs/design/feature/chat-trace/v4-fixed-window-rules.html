@@ -264,58 +264,52 @@
   }
   .trace.open .trace-arrow { transform: rotate(90deg); }
 
-  /* ⭐⭐ **折叠态 = 固定显示最新一条**（煊 2026-11-08 定）
+  /* ⭐⭐ **折叠态 = 只轮播 murmur**（煊 2026-11-08 最终定）
 
      ```text
-     ▶ 在想先找 reducer 里怎么配对 tool_result ： bash command="cargo test…"
-       └────────── murmur（人话）──────────┘  └── 最新的 tool call ──┘
+     ▶ 在想先找 reducer 里怎么配对 tool_result              46 steps · 1 failed · 12m 8s
      ```
 
-     ## 为什么不做走马灯
+     ## 为什么只有 murmur、没有 toolcall
 
-     > murmur 可能流式输出完就不动了，剩下 toolcall 在滚而已 —— 煊
+     > 折叠态 就只轮播 murmur
+     > 不如这个 `: tool` 也去掉，简化的好。是我们想复杂了。—— 煊
 
-     对。murmur 来自 `ThinkingPart`，**生成一次就固定**；
-     真正在变的是 toolcall。走马灯跑到后面就成了「左栏静止、右栏自己滚」。
+     对。toolcall 是机器签名，用户在这一行里真正想看的是「agent 在想什么」。
+     塞两段东西进一行，还得拿分隔符隔开 —— **是我们想复杂了**。
 
-     固定最新一条：流式时跟着变（有动感），跑完定住（不烦人）。
-     实现只要一个 `$derived`，**不要 rAF / 两栏 / transform**。 */
-  .latest {
+     ## 为什么轮播 murmur 是成立的（跟之前否掉的走马灯不同）
+
+     之前否掉的是「左栏 murmur、右栏 toolcall」两栏走马灯 ——
+     那个病是「murmur 生成一次就固定，右栏还在滚」。
+
+     而 murmur **本身**在流式期间是不断产生的（每次 thinking 一条），
+     所以轮播 murmur 列表有意义：新的一条进来就往上滚。
+     */
+  .marquee {
     flex: 1 1 auto;
     min-width: 0;
     height: 16px;
-    line-height: 16px;
-    display: flex;
-    align-items: baseline;
-    gap: 0;
     overflow: hidden;
-    white-space: nowrap;
+    position: relative;
+    font-family: inherit;
   }
-  .latest-murmur {
-    flex: none;
-    max-width: 58%;
+  .mq-track {
+    display: flex;
+    flex-direction: column;
+    will-change: transform;
+  }
+  .mq-line {
+    height: 16px;
+    line-height: 16px;
+    white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
     color: var(--text-1);
     font-size: 12px;
-    font-family: inherit;
-  }
-  .latest-sep {
-    flex: none;
-    color: var(--text-4);
-    margin: 0 4px 0 2px;
-  }
-  .latest-tool {
-    flex: 1 1 auto;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    color: var(--text-4);
-    font-family: var(--mono);
-    font-size: 10.5px;
   }
   /* 展开时：这一行让位给 meta（用户已经在看窗了） */
-  .trace.open .latest { display: none; }
+  .trace.open .marquee { display: none; }
 
   .trace-meta {
     flex: none;
@@ -677,16 +671,27 @@
                   真正在变的是 toolcall。所以走马灯跑到后面会变成
                   「左栏一直停着、右栏自己滚」—— **失去走马灯的意义**。
 
-                  ## 固定最新一条天然解决问题
+                  ## 但折叠态**只轮播 murmur**（煊 2026-11-08 最终定）
 
-                  - 流式时它跟着变（有动感）
-                  - 跑完就定住（不烦人）
-                  - 实现只要一个 `$derived`，**不要 rAF / 两栏 / transform**
+                  > 折叠态 就只轮播 murmur
+
+                  理由：toolcall 是机器签名，用户在这一行里真正想看的是
+                  「agent 在想什么」。加了 tool 反而要在一行里塞两段东西，
+                  还得拿分隔符隔开 —— **是我们想复杂了**。
+
+                  ⚠️ 轮播的对象是 **murmur 列表**（每组的 murmur），
+                     不是 instrument 事件 —— 新的 murmur 在流式期间会不断产生，
+                     所以轮播有意义（不像「左栏静止右栏滚」那个病）。
+
+                  - 流式时新 murmur 进来，轮播跟着走
+                  - 跑完就停在最后一条（不烦人）
                 -->
-                <span class="latest" id="latest">
-                  <span class="latest-murmur" id="latestMurmur">在想先找 reducer 里怎么配对 tool_result</span>
-                  <span class="latest-sep">：</span>
-                  <span class="latest-tool" id="latestTool">bash command="cargo test --workspace 2&gt;&amp;1 | tail -40"</span>
+                <span class="marquee" id="marquee">
+                  <span class="mq-track" id="mqTrack">
+                    <span class="mq-line">在想先找 reducer 里怎么配对 tool_result</span>
+                    <span class="mq-line">怀疑是浮点比较，先看一眼断言写的什么</span>
+                    <span class="mq-line">三个失败都在同一个文件，像是同一个根因</span>
+                  </span>
                 </span>
                 <span class="trace-meta">
                   <span>46 steps</span>
@@ -742,9 +747,9 @@
         </div>
 
         <div class="pgroup">
-          <label>最新一条（模拟流式推进）</label>
+          <label>murmur 轮播</label>
           <div class="btnrow">
-            <button class="btn" id="btnReplay">播放</button>
+            <button class="btn" id="btnReplay">回到开头</button>
           </div>
         </div>
 
@@ -1136,27 +1141,57 @@
     body.classList.add('has-failbar');
   }
 
-  // ⭐⭐ **折叠态那行 = 固定最新一条**（煊 2026-11-08 定）
+  // ⭐⭐ **折叠态那行 = 只轮播 murmur**（煊 2026-11-08 最终定）
   //
-  // 不做走马灯：murmur 是 `ThinkingPart` 的产物，生成一次就固定了，
-  // 而 toolcall 一直在变 ⇒ 走马灯会变成「左栏静止、右栏自己滚」。
+  // > 折叠态 就只轮播 murmur
+  // > 不如这个 `: tool` 也去掉，简化的好。是我们想复杂了。—— 煊
   //
-  // 固定最新一条天然解决：流式时跟着变（有动感），跑完定住（不烦人）。
-  // 真实现里只要一个 `$derived` —— 这里用显式函数是为了演示可切换。
-  const latestMurmur = document.getElementById('latestMurmur');
-  const latestTool = document.getElementById('latestTool');
+  // ## 为什么不用「murmur ： toolcall」两段式
+  //
+  // toolcall 是机器签名，用户在这一行里真正想看的是「agent 在想什么」。
+  // 塞两段进一行还得拿分隔符隔开 —— **是我们想复杂了**。
+  //
+  // ## 为什么轮播 murmur 成立（跟之前否掉的两栏走马灯不同）
+  //
+  // 之前否掉的是「左栏 murmur、右栏 toolcall」——
+  // 那个病是「murmur 生成一次就固定，右栏还在滚」。
+  // 而 murmur **本身**在流式期间不断产生（每次 thinking 一条），
+  // 所以轮播列表有意义：新的一条进来就往上滚。
+  const marquee = document.getElementById('marquee');
+  const mqTrack = document.getElementById('mqTrack');
 
-  function renderLatest(step) {
-    // step = 取第几个「一组」的最新一条（-1 = 最后一条）
-    const groups = events.filter((e) => e.kind === 'tool' && e.murmur);
-    if (!groups.length) return;
-    const idx = (step === undefined) ? groups.length - 1 : step;
-    const g = groups[Math.max(0, Math.min(idx, groups.length - 1))];
-    latestMurmur.textContent = g.murmur;
-    latestTool.textContent = g.name + ' ' + g.sig;
+  /** 全部 murmur（每组的标题）—— 走马灯轮播的就是它 */
+  const murmurList = () => events.filter((e) => e.kind === 'think').map((e) => e.text);
+
+  /** 渲染整个 murmur 列表（折叠态一行只露最新那部分，靠 transform 轮播） */
+  function renderMurmurList() {
+    mqTrack.innerHTML = murmurList()
+      .map((m) => '<span class="mq-line">' + m + '</span>')
+      .join('');
   }
 
-  let latestStep = -1;   // -1 = 最新
+  // ── 轮播：把 track 往上滚，一行一行过 ──
+  const MQ_LINE_H = 16;
+  const MQ_SPEED = 26;        // px/s
+  let mqPos = 0;
+  let mqPaused = false;
+  let mqLast = 0;
+
+  function mqTick(ts) {
+    if (!mqLast) mqLast = ts;
+    const dt = (ts - mqLast) / 1000;
+    mqLast = ts;
+
+    const open = trace.classList.contains('open');
+    // ⭐ 展开时停：用户已经在看窗了，别再动
+    if (!open && !mqPaused) {
+      mqPos += MQ_SPEED * dt;
+      const total = murmurList().length * MQ_LINE_H;
+      if (total > 0 && mqPos > total) mqPos = 0;
+      mqTrack.style.transform = 'translateY(' + (-mqPos) + 'px)';
+    }
+    requestAnimationFrame(mqTick);
+  }
 
   // ── 展开 / 折叠 ──
   function setOpen(open) {
@@ -1189,26 +1224,11 @@
     measure();
   });
 
-  // 「重播」→ 演示「固定最新一条」随时间推进（模拟流式）
-  let playTimer = null;
+  // 「重播」→ 轮播回到开头（演示用）
   btnReplay.addEventListener('click', () => {
-    if (playTimer) { clearInterval(playTimer); playTimer = null; return; }
-    const total = events.filter((e) => e.kind === 'tool' && e.murmur).length;
-    let i = 0;
-    btnReplay.classList.add('on');
-    btnReplay.textContent = '停止';
-    playTimer = setInterval(() => {
-      if (i >= total) {
-        clearInterval(playTimer); playTimer = null;
-        btnReplay.classList.remove('on');
-        btnReplay.textContent = '重播';
-        latestStep = -1;
-        renderLatest();
-        return;
-      }
-      latestStep = i++;
-      renderLatest(latestStep);
-    }, 700);
+    mqPos = 0;
+    mqLast = 0;
+    mqTrack.style.transform = 'translateY(0)';
   });
 
   // ── ⭐ 自动滚底 / 用户上滚接管 ──
@@ -1245,7 +1265,8 @@
   // 初始化
   // ⚠️ 必须按 HTML 里的初始 open 状态同步一次（读数/按钮态都靠它）。
   setOpen(trace.classList.contains('open'));
-  renderLatest();
+  renderMurmurList();
+  requestAnimationFrame(mqTick);
   setTimeout(() => { measure(); }, 60);
   window.addEventListener('resize', measure);
 })();
