@@ -77,7 +77,60 @@ fn two_agents_see_the_same_truth_differently() {
     src.set(Some("t1"));
     let out = t2.read();
     assert_eq!(out.len(), 1, "Elsewhere 必须产出内容");
-    assert!(out[0].1.contains("NOT watching"));
+    assert!(out[0].1.contains("not watching"));
+}
+
+/// ⭐⭐ **`Elsewhere` 只能给动作，不能给「平台结构」**（issue #248）。
+///
+/// # 守的是什么
+///
+/// 2026-11-08 真机反馈：t1 总觉得「自己会消失」，每次干完活都要写交接卡。
+///
+/// 根源之一是这句话原来长这样：
+///
+/// ```text
+/// user is in another agent's session (not this one) — they are NOT watching …
+/// ```
+///
+/// 它告诉了 agent 三件**它不需要知道**的事：
+/// 「有 session 这个东西」「有别的 agent」「用户在房间之间移动」。
+/// agent 拿这个去建模自己的处境，于是自然追问：**那 session 结束时我还在不在？**
+///
+/// ⭐ 判据：**agent 需要的是「我该做什么」，不是「为什么是这个状态」。**
+/// 用户去吃饭 / 看邮件 / 跟别的 agent 聊 —— 动作完全一样：别提问、干完发通知。
+///
+/// ⚠️ 这条是 2026-10-31「不说是谁」的自然延伸：既然「别的 agent 是谁」不说，
+/// 「有别的会话」也不该说 —— 同一类东西（跨房间语义）。
+#[test]
+fn elsewhere_text_exposes_no_platform_structure() {
+    let src = Arc::new(MemoryActiveAgent::new());
+    let t2 = SessionFocusSensor::new("t2", src.clone());
+    src.set(Some("t1"));
+
+    let text = &t2.read()[0].1;
+
+    // ⭐ 负向：不许出现「别的 agent / 会话」这类平台结构词
+    for banned in [
+        "another agent",
+        "session",
+        "another conversation",
+        "elsewhere",
+        "other agent",
+    ] {
+        assert!(
+            !text.to_lowercase().contains(banned),
+            "Elsewhere 的文案泄露了平台结构（出现 {:?}），会诱发 agent 的存在焦虑。\n\
+             原文：{text}",
+            banned
+        );
+    }
+
+    // ⭐ 正向：动作必须留着（否则 agent 不知道该干嘛）
+    assert!(text.contains("don't ask"), "必须明确说「别提问」：{text}");
+    assert!(
+        text.contains("notification"),
+        "必须给替代动作（干完发通知），不能只给状态：{text}"
+    );
 }
 
 /// ⚠️⚠️ **「不知道」不能被当成「在别人那」**（这是最危险的一种错）。
@@ -138,10 +191,15 @@ async fn prompt_changes_with_focus() {
         elsewhere.contains("session_focus"),
         "用户切走之后必须告诉它：\n{elsewhere}"
     );
-    assert!(elsewhere.contains("NOT watching"));
+    assert!(elsewhere.contains("not watching"));
     assert!(
         elsewhere.contains("notification"),
         "要给替代动作（干完发通知），不能只给个状态：\n{elsewhere}"
+    );
+    // ⚠️ 进了真 prompt 之后也**不许**出现平台结构词（issue #248）
+    assert!(
+        !elsewhere.contains("another agent"),
+        "prompt 里泄露了「别的 agent」：\n{elsewhere}"
     );
 
     // ③ 两份 prompt 确实不一样（不是碰巧都带/都不带）

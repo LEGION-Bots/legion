@@ -446,7 +446,12 @@ mod tests {
 
         let sp = c.system_prompt();
         assert!(sp.contains("session_focus:"), "实际：{sp}");
-        assert!(sp.contains("NOT watching"), "实际：{sp}");
+        assert!(sp.contains("not watching"), "实际：{sp}");
+        // ⚠️ 进来之后也不许带平台结构（issue #248）
+        assert!(
+            !sp.contains("another agent"),
+            "prompt 泄露了「别的 agent」：{sp}"
+        );
     }
 
     #[tokio::test]
