@@ -25,7 +25,7 @@ import type { ChatMessage } from "./reducer";
  * | 场景 | 做什么 |
  * |---|---|
  * | 有半截在流 | 保住内存那份（**不重置**） |
- * | 没有半截 | 重置成最近 30 轮 |
+ * | 没有半截 | 重置成首屏那批（轮数见 `App.svelte` 的 `INITIAL_TURNS`） |
  *
  * ⚠️ 用一个明面的状态判断（`status === "streaming"`），
  *    不用「猜」——`AssistantTurn.status` 就是这么定义的。
