@@ -154,6 +154,30 @@
   const LOAD_THRESHOLD = 200;
   /** 距底多少像素以上才显示「回到最底」 */
   const JUMP_THRESHOLD = 200;
+  /**
+   * 距底多少像素算「**真的**到底」—— 用于**恢复吸底**。
+   *
+   * ⚠️⚠️ **必须比 `JUMP_THRESHOLD` 严格得多，这两个不是一回事**（2026-11-08 真机反馈）：
+   *
+   * | 常量 | 语义 | 谁用 |
+   * |---|---|---|
+   * | `JUMP_THRESHOLD` 200px | 「够不够近，可以不显示 [↓] 按钮」 | UI 显隐 |
+   * | `BOTTOM_EPS` 8px | 「用户是不是**真**到底了」 | 恢复吸底 |
+   *
+   * ## 用错会怎样（真机上就是这个病）
+   *
+   * ```text
+   * 用户滚轮往上滚 → wheel ⇒ pinned = false
+   *               → scroll ⇒ 距底仍 < 200px ⇒ atBottom = true
+   *               → 恢复逻辑把 pinned 设回 true
+   *               → snapToBottom 又拉回底部
+   * ⇒ 在底部 200px 范围内**滚不出去**，只能拖滚动条（一次位移够大才能逃逸）
+   * ```
+   *
+   * 判据：**「恢复吸底」看的是用户真的到底了，不是「还在容差范围内」。**
+   * 容差是给人眼的（按钮不必闪烁），不是给意图的。
+   */
+  const BOTTOM_EPS = 8;
   /** 至少按几条算一屏（视口很矮时防止窗口过小） */
   const MIN_ROWS = 3;
 
@@ -383,9 +407,23 @@
       atBottom = true;
       return;
     }
-    atBottom =
-      scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight <=
-      JUMP_THRESHOLD;
+    atBottom = distanceToBottom() <= JUMP_THRESHOLD;
+  }
+
+  /** 距底多少像素（滚到底时是 0） */
+  function distanceToBottom(): number {
+    if (!scrollEl) return 0;
+    return scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight;
+  }
+
+  /**
+   * **是不是真的到底了** —— 恢复吸底用它，不用 `atBottom`。
+   *
+   * ⚠️ 两者差别见 `BOTTOM_EPS` 的注释：`atBottom` 有 200px 容差（给按钮用），
+   *    拿它判断「要不要恢复吸底」会让用户在底部附近**滚不出去**。
+   */
+  function isReallyAtBottom(): boolean {
+    return distanceToBottom() <= BOTTOM_EPS;
   }
 
   function snapshot() {
@@ -485,7 +523,23 @@
     // ⚠️ 只在 `onScrollMove` 里做，不在 `syncAtBottom()` 里做：
     //    `snapToBottom()` / `doLoadOlder()` / `ResizeObserver` 也会调 `syncAtBottom()`，
     //    在那些地方恢复吸底 = 让程序自己的滚动反过来改用户意图（会打架）。
-    if (!pinnedToBottom && atBottom && !loadingOlder) pinnedToBottom = true;
+    //
+    // ⚠️⚠️ **判据必须是 `isReallyAtBottom()`，不是 `atBottom`**（2026-11-08 真机修）：
+    //
+    // `atBottom` 带 200px 容差（给 [↓] 按钮显隐用的）。拿它恢复吸底会这样：
+    //
+    // ```text
+    // 用户滚轮往上滚一点（比如 100px）
+    //   → wheel ⇒ pinned = false           ← 用户表达了「我想往上看」
+    //   → scroll ⇒ 距底 100px < 200px ⇒ atBottom = true
+    //   → 这行把它设回 pinned = true        ← 把用户的表达抹掉了
+    //   → 流式/RO 触发 snapToBottom ⇒ 拉回底部
+    // ⇒ 底部 200px 内滚不出去，只能拖滚动条（一次位移才够大）
+    // ```
+    //
+    // 用户的期望是「跟底是一次跟随，不是把视口锁死」——
+    // 所以**只有真到底（≤ `BOTTOM_EPS`）才算重新表态**。
+    if (!pinnedToBottom && isReallyAtBottom() && !loadingOlder) pinnedToBottom = true;
 
     // ── 触顶加载更老（只有用户动手后才可能不是 pinned） ──
     //
