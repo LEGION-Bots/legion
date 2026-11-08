@@ -128,9 +128,16 @@ impl StdioTransport {
             .spawn()
             .map_err(|e| McpError::Spawn(format!("{command}: {e}")))?;
 
-        // ⚠️ `from_child_id` 的**前提**就是上面设了 `process_group(0)`；
-        //    不设就调 ⇒ pgid 会等于父进程的组 ⇒ 回收时把 legion 自己杀掉。
-        let group = crate::spawn::ProcessGroup::from_child_id(child.id());
+        // ⭐⭐ 用 `attach` 不是 `from_child_id`（2026-11-08 修）。
+        //
+        // - unix：等价于 `from_child_id(child.id())`，前提仍是上面设了
+        //   `process_group(0)`（不设 ⇒ pgid 等于父进程的组 ⇒ 回收时把 legion 自己杀掉）
+        // - **windows：这是唯一能建出 Job Object 的入口** —— Job 要进程**句柄**，
+        //   而 `from_child_id` 只有 pid（pid ≠ HANDLE），建不出来 ⇒ 没护栏。
+        //
+        // ⚠️ 必须**紧贴 spawn**：中间插任何活，都会给子进程留出
+        //   「在 assign 之前就 spawn 孙进程」的窗口（详见 `ProcessGroup::attach`）。
+        let group = crate::spawn::ProcessGroup::attach(&child);
         let stdin = child
             .stdin
             .take()
@@ -249,7 +256,10 @@ impl Drop for StdioTransport {
         // ⚠️ `StillRunning` 是**允许的结果**（Windows 上孙进程 / 极端卡死），
         //    不是「失败」—— 但它意味着**我们没收干净**，值得排查。
         //    `Drop` 里不能 panic，所以这里不能 `assert`。
-        let outcome = crate::spawn::reap(&mut self.child, self.group, DROP_TERM_GRACE);
+        // `clone()` 是 `ProcessGroup` 从 `Copy` 改成 `Clone` 带来的（Windows 那侧
+        // 要持有 `Arc<Mutex<Option<Job>>>`）。语义没变：clone 共享**同一个** job，
+        // 谁调 `kill()` 都生效，且幂等。
+        let outcome = crate::spawn::reap(&mut self.child, self.group.clone(), DROP_TERM_GRACE);
         if outcome == crate::spawn::ReapOutcome::StillRunning {
             // `Drop` 里**不能 panic**，也不能往外返错 ⇒ 只能留痕。
             // 这行日志就是将来排查「卸了但进程还在」的唯一线索。

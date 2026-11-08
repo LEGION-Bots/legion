@@ -635,31 +635,222 @@ pub fn current_path_resolution() -> Option<&'static PathResolution> {
 ///
 /// ## Windows
 ///
-/// 没有进程组这个概念（要 Job Object）⇒ 这里记 `None`，回收时退回只杀直接子进程。
-/// **Windows 上的孙进程孤儿问题仍在**，别以为修好了。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ProcessGroup(Option<i32>);
+/// **没有进程组这个概念**，用的是 **Job Object**：整棵树归属一个 job，
+/// 关掉 job handle（配 `KILL_ON_JOB_CLOSE`）就把 job 里所有进程一起带走。
+///
+/// ⚠️ **两者不是同一个东西，别混着理解**：
+///
+/// | | unix 进程组 | Windows Job |
+/// |---|---|---|
+/// | 归属方式 | spawn 时 `process_group(0)` 自动成组 | spawn **之后**手动 `assign_process` |
+/// | 拿什么建 | **pid** 就够 | **进程句柄**（pid 不是 handle！） |
+/// | 怎么杀 | `kill(-pgid, SIGKILL)` | 关 job handle / `TerminateJobObject` |
+/// | 先礼后兵 | 有（`SIGTERM` → 宽限 → `SIGKILL`） | **没有**（Windows 无信号语义） |
+///
+/// ⇒ 所以 **Windows 必须用 [`Self::attach`]，不能用 [`Self::from_child_id`]**：
+/// 后者只有 pid，建不出 job（`is_supported()` 会是 `false`，退回只杀直接子进程）。
+///
+/// ## 实测（2026-11-08，`examples/orphan_probe_win.rs`）
+///
+/// 改造前 Windows 上的真实现状 —— **`ReapOutcome::Killed` 是假绿**：
+///
+/// ```text
+/// spawn cmd.exe /C ping  →  cmd.exe pid=45316，孙进程 PING.EXE pid=44700
+/// reap(child, group)     →  ReapOutcome::Killed      ← 报告「杀掉了」
+///   cmd.exe              →  已收掉 ✓
+///   PING.EXE             →  还活着 ❌                 ← 孤儿
+/// ```
+///
+/// 上游看到 `Killed` 就以为干净了，实际任务管理器里还在跑。
+///
+/// ## 平台边界（煊 2026-11-08 拍板）
+///
+/// **只支持 `unix` 和 `windows`。wasm 等平台不在支持范围 —— 直接跳过，别管。**
+///
+/// 表现是那些平台**编译失败**（字段只有 `#[cfg(unix)]` / `#[cfg(windows)]`
+/// 两个变体，别处访问不到 `self.pgid` / `self.job`）。
+///
+/// ⚠️ **不要为它加空实现**。加一个「非 win/unix 返回无护栏 group」的
+/// `#[cfg(not(any(unix, windows)))]` 分支，等于给一个我们根本不支持的平台
+/// 造出「看起来能用、其实没有孤儿回收」的假象 —— 那比编译不过坏得多。
+///
+/// ⇒ 判据：**不支持就不假装支持**。要真上 wasm，那时再重新设计（它连
+/// 子进程都没有，这整套抽象都得换），不是现在加个 stub 的事。
+#[derive(Debug, Clone)]
+pub struct ProcessGroup {
+    /// unix：进程组 id（spawn 时 `process_group(0)` 设好 ⇒ pgid = 子进程 pid）
+    #[cfg(unix)]
+    pgid: Option<i32>,
+    /// windows：Job Object（`KILL_ON_JOB_CLOSE`）
+    ///
+    /// ⚠️ 两层 `Option` 的原因，别化简：
+    /// - 外层 = 「job 挂上了没有」（`None` ⇒ 没护栏，只能退回只杀直接子进程）
+    /// - 内层槽 = 「`kill()` 要能**主动放掉**它」——drop 掉 `Job` ⇒ `CloseHandle`
+    ///   ⇒ 内核按 `KILL_ON_JOB_CLOSE` 带走整个 job
+    ///
+    /// ⚠️ `Arc<Mutex<_>>` 是为了 `Clone` 之后**共享同一个 job**：
+    ///   多个 clone 里任何一个调 `kill()`，其余看到的也是 `None`（幂等）。
+    #[cfg(windows)]
+    job: Option<std::sync::Arc<std::sync::Mutex<Option<win32job::Job>>>>,
+}
 
 impl ProcessGroup {
-    /// 从子进程 pid 建 —— **前提是 spawn 时设了 `process_group(0)`**。
+    /// 从子进程 **pid** 建。
     ///
-    /// ⚠️ 没设 `process_group(0)` 就调用，pgid 会等于**父进程**的组 ⇒
-    /// 回收时 `kill(-pgid)` 会杀掉 legion 自己！
+    /// - **unix**：就是这个 —— 前提是 spawn 时设了 `process_group(0)`。
+    ///   ⚠️ 没设就调，pgid 会等于**父进程**的组 ⇒ 回收时 `kill(-pgid)`
+    ///   会杀掉 legion 自己！
+    /// - **windows**：**建不出来**（Job 要进程句柄，pid 不是 handle），
+    ///   返回一个无护栏的 group（`is_supported() == false`）。
+    ///   ⇒ Windows 上请用 [`Self::attach`]。
     pub fn from_child_id(id: u32) -> Self {
         #[cfg(unix)]
         {
-            Self(Some(id as i32))
+            let _ = id;
+            Self {
+                pgid: Some(id as i32),
+            }
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
         {
             let _ = id;
-            Self(None)
+            Self { job: None }
         }
     }
 
-    /// 这个平台有没有进程组概念。
+    /// ⭐ **推荐入口**：`spawn()` 之后**立刻**调（中间别插别的活）。
+    ///
+    /// - **unix**：等价于 [`Self::from_child_id`]`(child.id())`
+    /// - **windows**：建 Job + `limit_kill_on_job_close` + `assign_process(句柄)`
+    ///
+    /// ## 为什么 spawn 之后要「立刻」
+    ///
+    /// Windows 的 assign 只能事后做（std 不给 `CREATE_SUSPENDED` 的主线程句柄，
+    /// 也没有 `PROC_THREAD_ATTRIBUTE_JOB_LIST`）。⇒ 从 `CreateProcessW` 返回到
+    /// `AssignProcessToJobObject` 之间有个**理论窗口**：子进程若在这期间
+    /// spawn 了孙进程，后者就逃在 job 外面。
+    ///
+    /// 把 attach 紧贴 spawn、中间不做任何事，窗口就只剩几行 Rust。
+    ///
+    /// ⚠️ 这个窗口**没有被消除，只被压到最小**。实测（2026-11-08）：
+    /// `cmd.exe /C ping` 跑 100 轮「spawn → 立刻 attach」，**0 轮漏**。
+    /// 想自己复现 / 换样本重验：`cargo run -p legion-core --example orphan_probe_win`
+    /// （它同时跑对照组 A=无 job / 实验组 B=job / 压测 C）。
+    ///
+    /// ⚠️ 但 n=100 只证明「这个样本 + 这台机器抓得住」，**不是数学保证**。
+    /// 真要做到零窗口得上 `CREATE_SUSPENDED` 或 `PROC_THREAD_ATTRIBUTE_JOB_LIST`，
+    /// 而 std 两样都不给（见上）—— 记在这里，免得将来有人以为已经彻底解决。
+    pub fn attach(child: &std::process::Child) -> Self {
+        #[cfg(unix)]
+        {
+            Self::from_child_id(child.id())
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle as _;
+            Self::attach_handle(child.as_raw_handle() as isize)
+        }
+    }
+
+    /// windows：从**进程句柄**建 job 并挂上去（`attach` 的底层形态）。
+    ///
+    /// 给拿不到 `std::process::Child` 的调用方（如 `tokio::process::Child`，
+    /// 它暴露 `raw_handle()` 而不是 std child）。
+    ///
+    /// ## 挂不上怎么办
+    ///
+    /// **不 panic，降级为无护栏** + `warn!`。理由：护栏是「保命特性」，
+    /// 但它失败不该让 spawn 本身失败 —— 进程起来了但没护栏，比进程起不来好。
+    ///
+    /// ⚠️ 已知会挂不上的情况（都留了 warn，撞上再处理）：
+    /// - **进程已经退出**（句柄还在，但不是活进程）
+    /// - **legion 自己已在某个 job 里**且系统 < Win8（Win8+ 支持嵌套；
+    ///   若父 job 设了 `JOB_OBJECT_LIMIT_BREAKAWAY_OK` 才行，否则要
+    ///   `CREATE_BREAKAWAY_FROM_JOB` 标志）
+    #[cfg(windows)]
+    pub fn attach_handle(proc_handle: isize) -> Self {
+        use std::sync::{Arc, Mutex};
+
+        let built = (|| -> Result<win32job::Job, win32job::JobError> {
+            let job = win32job::Job::create()?;
+            let mut info = job.query_extended_limit_info()?;
+            // ⭐ 核心一行：job handle 一关（进程崩溃 / 我们的 guard 被 drop），
+            //    内核就把 job 里**所有**进程终止。这就是「孤儿回收」的实现。
+            info.limit_kill_on_job_close();
+            job.set_extended_limit_info(&info)?;
+            // ⚠️ 要**句柄**不是 PID —— 传 PID 要么 assign 到别的进程，要么直接失败。
+            job.assign_process(proc_handle)?;
+            Ok(job)
+        })();
+
+        match built {
+            Ok(job) => Self {
+                job: Some(Arc::new(Mutex::new(Some(job)))),
+            },
+            Err(e) => {
+                tracing::warn!(
+                    error = %e,
+                    "Job Object 护栏挂载失败 ⇒ 这个子进程**没有孤儿回收保护**，\
+                     它派生的孙进程在 kill 之后会留下来。"
+                );
+                Self { job: None }
+            }
+        }
+    }
+
+    /// 一个**明确没有护栏**的 group。
+    ///
+    /// 给「拿不到 pid 也拿不到句柄」的调用方做占位（例如 `tokio` 的
+    /// `Child::id()` 在子进程退出后返回 `None`、`raw_handle()` 也是 `None`）。
+    ///
+    /// ⚠️ **别拿 `from_child_id(0)` 当占位** —— 0 在 unix 上是个合法数字，
+    /// 语义是「pid=0 的进程组」，不是「没有护栏」。两者会混。
+    pub fn none() -> Self {
+        #[cfg(unix)]
+        {
+            Self { pgid: None }
+        }
+        #[cfg(windows)]
+        {
+            Self { job: None }
+        }
+    }
+
+    /// 这个平台有没有**整树回收**的能力。
+    ///
+    /// `false` ⇒ 只能杀直接子进程（孙进程会成孤儿）。
     pub fn is_supported(&self) -> bool {
-        self.0.is_some()
+        #[cfg(unix)]
+        {
+            self.pgid.is_some()
+        }
+        #[cfg(windows)]
+        {
+            self.job.is_some()
+        }
+    }
+
+    /// 这个平台能不能「先礼」（发一个**请它自己退**的请求）。
+    ///
+    /// - unix：能（`SIGTERM`，见 [`Self::terminate`]）
+    /// - windows：**不能** —— Windows 没有信号语义。
+    ///
+    ///   煊 2026-11-08 拍板：**不模拟**「先礼后兵」。
+    ///   理由：Windows 上「优雅退出」的等价物是 `WM_CLOSE` 给窗口 /
+    ///   `GenerateConsoleCtrlEvent` 给控制台进程组 —— 前者对无窗口的
+    ///   `cmd.exe /C xxx` 无效，后者要共享控制台且经常收不到。
+    ///   硬凑出来的「先礼」是**假的**，还会让上层以为有宽限期。
+    ///
+    /// ⇒ `reap()` 据此**跳过宽限等待**，不做无意义的时间浪费。
+    pub fn can_terminate(&self) -> bool {
+        #[cfg(unix)]
+        {
+            self.pgid.is_some()
+        }
+        #[cfg(windows)]
+        {
+            false
+        }
     }
 
     /// 回收**整棵树**（unix 用 `SIGKILL`）。
@@ -675,21 +866,44 @@ impl ProcessGroup {
     /// ⚠️ 想「先礼后兵」（先 TERM、给宽限、再 KILL）的调用方，
     /// 应该在**自己那一层**做，别指望这个函数。
     ///
-    /// ⚠️ 重复调用无害（进程没了就是 `ESRCH`）。
+    /// ## Windows
+    ///
+    /// **没有 `SIGKILL`，也不需要**：把 `Job` 放掉 ⇒ `CloseHandle`
+    /// ⇒ 内核按 `KILL_ON_JOB_CLOSE` 终止 job 里**所有**进程（含孙进程）。
+    /// 这比 `TerminateProcess` 强得多 —— 后者只杀一个，前者收整棵树。
+    ///
+    /// ⚠️ 重复调用无害（job 已经被 take 掉，第二次是 no-op）。
     pub fn kill(&self) {
         #[cfg(unix)]
-        if let Some(pgid) = self.0 {
+        if let Some(pgid) = self.pgid {
             // SAFETY: pgid 是我们自己的子进程组（spawn 时 process_group(0) 设的）。
             // kill 一个整数没有内存安全含义；杀错了也就是返回 ESRCH。
             unsafe {
                 libc::kill(-pgid, libc::SIGKILL);
             }
         }
+        #[cfg(windows)]
+        if let Some(slot) = &self.job {
+            // `take()` 出来的 `Job` 在本行结束就 drop ⇒ CloseHandle ⇒ 整树死。
+            if let Ok(mut slot) = slot.lock() {
+                drop(slot.take());
+            }
+        }
     }
 
-    /// 原始的 pgid（unix），给需要自己发信号的调用方。
+    /// 原始的 pgid（**仅 unix**），给需要自己发信号的调用方。
+    ///
+    /// Windows 恒为 `None` —— Job 的句柄不是 pgid，
+    /// 用 [`Self::is_supported`] 判断有没有护栏。
     pub fn raw(&self) -> Option<i32> {
-        self.0
+        #[cfg(unix)]
+        {
+            self.pgid
+        }
+        #[cfg(windows)]
+        {
+            None
+        }
     }
 
     /// 先礼：给**整组**发 `SIGTERM`（请它自己收尾）。
@@ -700,12 +914,21 @@ impl ProcessGroup {
     /// ⚠️ **不能只靠这一步** —— `SIGTERM` 是可以被忽略的
     /// （`trap '' TERM`，很多 Python / Node server 会注册 handler）。
     /// 所以调用方必须在宽限之后补 [`Self::kill`]。
+    ///
+    /// ⚠️ **Windows 上是空操作**（没有信号语义，见 [`Self::can_terminate`]）。
+    /// 判断「该不该等宽限」用 `can_terminate()`，别用 `is_supported()`：
+    /// Windows 上 `is_supported()` 是 `true`（有 job），但 `can_terminate()` 是 `false`。
     pub fn terminate(&self) {
         #[cfg(unix)]
-        if let Some(pgid) = self.0 {
+        if let Some(pgid) = self.pgid {
             unsafe {
                 libc::kill(-pgid, libc::SIGTERM);
             }
+        }
+        #[cfg(windows)]
+        {
+            // 故意什么都不做 —— 理由见 `can_terminate()`。
+            // 别「好心」在这里补 job 终止：那等于把 kill() 提前，宽限期是假的。
         }
     }
 }
@@ -788,24 +1011,31 @@ pub fn reap(
         Ok(None) => {}
     }
 
-    // ① 先礼：SIGTERM 给**整组**（不是只给 child —— 那是同一个 bug）。
-    if group.is_supported() {
+    // ① 先礼：只有**真能请它退**的平台才做。
+    //
+    // ⚠️ 判据是 `can_terminate()` 不是 `is_supported()`：
+    //    Windows 有 job（`is_supported() == true`）但**没有先礼**。
+    //    拿 `is_supported()` 当判据 ⇒ 白等一个 `term_grace`，然后照样强杀。
+    if group.can_terminate() {
+        // SIGTERM 给**整组**（不是只给 child —— 那是同一个 bug）。
         group.terminate();
+
+        // ② 给它 `term_grace` 自己走。
+        if wait_until(child, term_grace) {
+            return ReapOutcome::Exited;
+        }
     }
 
-    // ② 给它 `term_grace` 自己走。
-    if wait_until(child, term_grace) {
-        return ReapOutcome::Exited;
-    }
-
-    // ③ 还活着 ⇒ SIGKILL 整组，再短等。
+    // ③ 还活着 ⇒ 整树强杀，再短等。
     group.kill();
     if group.is_supported() {
-        // 组都杀了；`child` 当然也在组里。这里不再 `child.kill()`：
-        // 组信号已经覆盖它，多发一次只是噪音。
+        // unix：组信号覆盖了整棵树，`child` 当然也在里面。
+        // windows：job 里所有进程都被带走，`child` 同样在里。
+        // ⇒ 两边都不需要再 `child.kill()`，多发一次只是噪音。
     } else {
-        // Windows：没有进程组 ⇒ 只能杀直接子进程。
-        // ⚠️ **孙进程会留下来**，见 [`ProcessGroup`] 的文档。
+        // **降级路径**：没有任何整树机制（`from_child_id` 在 Windows 上、
+        // 或 job 挂载失败）⇒ 只能杀直接子进程。
+        // ⚠️ **孙进程会留下来**。见 [`ProcessGroup`] 的文档。
         let _ = child.kill();
     }
 
@@ -1002,8 +1232,11 @@ mod tests {
             vec!["C:\\Windows", "D:\\Tools"],
             "盘符被当成分隔符切开了：{merged}"
         );
+        // ⚠️ 用 `contains` 而不是 `iter().any(|s| *s == "C")` ——
+        //    `clippy::manual_contains` 在 `-D warnings` 下会把它当 error。
+        //    （2026-11-08 CI 教的。）
         assert!(
-            !segs.iter().any(|s| *s == "C"),
+            !segs.contains(&"C"),
             "出现了裸盘符 `C` —— 说明还是按 `:` 切的：{merged}"
         );
     }
@@ -1209,21 +1442,163 @@ mod tests {
         assert_eq!(pg.raw(), Some(12345));
     }
 
+    /// `from_child_id` 在 Windows 上建不出护栏 —— **这是 API 语义，不是缺陷**。
+    ///
+    /// Job 要的是**进程句柄**（`HANDLE`），而 pid 不是 handle（两个不同的
+    /// 命名空间，数值上还可能撞）。只有 pid 时无从下手，只能返回无护栏。
+    ///
+    /// ⇒ 这个测试钉住的是「**别让人误以为 from_child_id 在 Windows 也能用**」。
+    ///   要护栏请用 [`ProcessGroup::attach`]（见下面的 windows 测试）。
     #[cfg(not(unix))]
     #[test]
-    fn process_group_unsupported_on_windows() {
+    fn from_child_id_cannot_build_guard_on_windows() {
         let pg = ProcessGroup::from_child_id(12345);
-        assert!(!pg.is_supported());
-        assert_eq!(pg.raw(), None);
+        assert!(
+            !pg.is_supported(),
+            "from_child_id 在 Windows 上不该声称有护栏 —— 它只有 pid，建不出 Job"
+        );
+        assert_eq!(pg.raw(), None, "Windows 没有 pgid 概念");
+        assert!(!pg.can_terminate(), "Windows 没有 SIGTERM 语义");
     }
 
     #[cfg(unix)]
     #[test]
     fn kill_already_dead_group_is_harmless() {
         // 一个几乎不可能存在的 pgid —— kill 应该静默返回 ESRCH，不 panic。
-        let pg = ProcessGroup(Some(999_999));
+        let pg = ProcessGroup {
+            pgid: Some(999_999),
+        };
         pg.kill();
         pg.kill(); // 幂等
+    }
+
+    /// ⭐ Windows 核心判据：**Job Object 必须收掉孙进程**。
+    ///
+    /// 这是 `reap_kills_grandchildren_too` 的 Windows 版。两边形状一样
+    /// （wrapper 派生孙进程），但机制不同：unix 靠进程组，Windows 靠 Job。
+    ///
+    /// ⚠️ **CI 跑在 Linux，这条测试在 CI 上不执行**（`#[cfg(windows)]`）——
+    /// 所以 Windows 上的行为只能本地验，改这块的人**必须在本机跑一遍**：
+    ///
+    /// ```bash
+    /// cargo test -p legion-core spawn::tests::windows
+    /// ```
+    ///
+    /// 负向验证（改坏它应该红）：把 `attach` 换回 `from_child_id`，
+    /// 这条应该立刻失败 —— 2026-11-08 实测确实如此。
+    #[cfg(windows)]
+    #[test]
+    fn windows_job_reaps_grandchildren() {
+        use std::process::{Command, Stdio};
+        use std::time::Duration;
+
+        // `ping -n 30` ≈ 30 秒，够实验；输出丢 NUL 免得管道撑爆。
+        let mut cmd = Command::new("cmd.exe");
+        cmd.args(["/C", "ping -n 30 127.0.0.1 > NUL"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+
+        let mut child = cmd.spawn().expect("起不了 cmd.exe");
+
+        // ⭐ 紧贴 spawn —— 这是 Windows 上唯一能建出 Job 的方式
+        let group = ProcessGroup::attach(&child);
+        assert!(
+            group.is_supported(),
+            "attach 没能挂上 Job Object（护栏失效）—— 检查 win32job 与权限"
+        );
+
+        // 等孙进程起来（`ping` 由 cmd 派生）。
+        //
+        // ⚠️ **必须轮询，不能固定 sleep**（2026-11-08 实测踩到）：
+        //    单独跑 600ms 够，`cargo test` 并发跑同样的 600ms 就不够 ——
+        //    每次查子进程都要**起一个 powershell.exe**（几百毫秒），加上
+        //    并发抢 CPU，固定等待会在这里变成 flaky。
+        //    跟 unix 那条 `reap_kills_grandchildren_too` 同款做法：重试到出现为止。
+        let mut grandkids = Vec::new();
+        for _ in 0..60 {
+            grandkids = windows_children_of(child.id());
+            if !grandkids.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(
+            !grandkids.is_empty(),
+            "孙进程没起来 ⇒ 这个测试没验到东西（假绿），别当成通过"
+        );
+
+        let outcome = reap(&mut child, group, Duration::from_millis(200));
+        assert!(
+            matches!(outcome, ReapOutcome::Killed | ReapOutcome::AlreadyExited),
+            "reap 结果异常：{outcome:?}"
+        );
+
+        // ⭐ 核心断言：孙进程必须没了
+        std::thread::sleep(Duration::from_millis(400));
+        let survivors: Vec<u32> = grandkids
+            .into_iter()
+            .filter(|pid| windows_pid_alive(*pid))
+            .collect();
+
+        // 清理，别把残留留给下一轮
+        for pid in &survivors {
+            let _ = Command::new("taskkill")
+                .args(["/F", "/PID", &pid.to_string()])
+                .output();
+        }
+
+        assert!(
+            survivors.is_empty(),
+            "Job Object 没带走孙进程：{survivors:?} 还活着 \
+             ⇒ 孤儿回收在 Windows 上是坏的"
+        );
+    }
+
+    /// 查 Windows 上某进程的直接子进程。
+    ///
+    /// ⚠️ 用 `Get-CimInstance`（能查 `ParentProcessId`），不用 `Get-Process`
+    /// （查不了父子关系，且 PID 不存在会抛错）。
+    #[cfg(windows)]
+    fn windows_children_of(pid: u32) -> Vec<u32> {
+        let out = match std::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                &format!(
+                    "Get-CimInstance Win32_Process -Filter 'ParentProcessId={pid}' | \
+                     ForEach-Object {{ $_.ProcessId }}"
+                ),
+            ])
+            .output()
+        {
+            Ok(o) => o,
+            Err(_) => return Vec::new(),
+        };
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|l| l.trim().parse().ok())
+            .collect()
+    }
+
+    #[cfg(windows)]
+    fn windows_pid_alive(pid: u32) -> bool {
+        let out = std::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                &format!(
+                    "Get-CimInstance Win32_Process -Filter 'ProcessId={pid}' | \
+                     ForEach-Object {{ $_.ProcessId }}"
+                ),
+            ])
+            .output();
+        match out {
+            Ok(o) => !String::from_utf8_lossy(&o.stdout).trim().is_empty(),
+            Err(_) => false,
+        }
     }
 
     // ---------- resolve_path（不设 env，只验形状）----------

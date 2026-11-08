@@ -1424,25 +1424,41 @@ impl BashTool {
     }
 }
 
-/// 杀掉整个**进程组**（`sh` + 它派生的一切）。
+/// 给 **tokio** 子进程建「整棵进程树」回收护栏。
 ///
-/// ## 2026-11-05（#200）：实现搬到 `legion_core::spawn`
+/// ## 2026-11-05（#200）：语义搬到 `legion_core::spawn`
+/// ## 2026-11-08（#70）：**从「只给 pid」改成「必须给 child」**
 ///
-/// 这里原来自己写 `libc::kill(-pid, SIGKILL)`，而 `mcp/transport.rs` 另有一套
-/// `SIGTERM` + 裸 `wait()`。两套同名不同义 —— 同一个病的两处补丁。
+/// 旧签名是 `kill_process_group(pid: Option<u32>)`，只有 pid。那在 unix 上够用
+/// （pid = pgid），但 **Windows 上建不出 Job**（Job 要进程句柄，pid ≠ HANDLE）
+/// ⇒ Windows 侧整条 bash 工具都没有孤儿回收。
 ///
-/// 现在只剩一个薄包装，语义全在 [`legion_core::spawn::ProcessGroup`]。
+/// ⇒ 改成在 **spawn 之后立刻**建护栏，再交给调用方持有。
 ///
-/// ⚠️ 为什么不直接删掉这个函数、让调用方用 `ProcessGroup`：
-/// 调用方拿的是 `Option<u32>`（`child.id()` 在 spawn 后就可能变 `None`，
-/// 因为 `tokio` 的 `Child::id()` 在子进程退出后返回 `None`），
-/// 保留这个形状能让调用点最小改动。
+/// ⚠️ 为什么要单独一个函数而不用 `ProcessGroup::attach`：
+/// `attach` 接的是 `std::process::Child`，而这里是 `tokio::process::Child`。
+/// **`legion-core` 故意不知道 tokio 的存在**（契约纯同步），所以这层转换
+/// 只能放在适配层 —— 也就是这儿。
 ///
-/// ⚠️ **这个函数不 wait** —— 回收（`try_wait`）是调用方的事，
-/// 因为这里拿不到 `Child`（已经被别处借走了）。
-fn kill_process_group(pid: Option<u32>) {
-    let Some(pid) = pid else { return };
-    legion_core::spawn::ProcessGroup::from_child_id(pid).kill();
+/// ⚠️ **这个函数不 wait** —— 回收（`wait`）是调用方的事。
+fn process_group_for(child: &tokio::process::Child) -> legion_core::spawn::ProcessGroup {
+    #[cfg(unix)]
+    {
+        match child.id() {
+            Some(pid) => legion_core::spawn::ProcessGroup::from_child_id(pid),
+            None => legion_core::spawn::ProcessGroup::none(),
+        }
+    }
+    #[cfg(windows)]
+    {
+        // ⚠️ 不用 `use AsRawHandle`：tokio 的 `Child::raw_handle()` 是**固有方法**
+        //    （不是 trait 方法），引了反而 unused。
+        // `raw_handle()` 在子进程已被回收后返回 `None`（跟 `id()` 同款时序）。
+        match child.raw_handle() {
+            Some(h) => legion_core::spawn::ProcessGroup::attach_handle(h as isize),
+            None => legion_core::spawn::ProcessGroup::none(),
+        }
+    }
 }
 
 /// shell 退出后，给读任务多少宽限把已缓冲的输出读干净。
@@ -1626,8 +1642,15 @@ impl Tool for BashTool {
                 ))
             }
         };
-        // 先记下 pid —— 后面 killpg 要用
-        let pid = child.id();
+        // ⭐⭐ **紧贴 spawn 建整树回收护栏**（2026-11-08，issue #70）。
+        //
+        // 为什么必须紧贴：Windows 的 assign 只能**事后**做 —— 从 `CreateProcess`
+        // 返回到 `AssignProcessToJobObject` 之间，子进程若已经 spawn 了孙进程，
+        // 后者就逃在 job 外。中间插任何活都在放大这个窗口。
+        //
+        // ⚠️ 为什么不能沿用 `kill_process_group(pid)`（只有 pid）：
+        //    Windows 上 Job 要**进程句柄**，pid ≠ HANDLE ⇒ 建不出来。
+        let group = process_group_for(&child);
 
         // ⚠️⚠️ **不能用 `wait_with_output()`**（2026-10-26 CI 抓到的真 bug）
         //
@@ -1720,8 +1743,14 @@ impl Tool for BashTool {
                 ));
             }
             Err(_) => {
-                // ⭐ 杀**整个进程组**（不是只杀 sh）—— 此刻 child 还活着，pgid 有效
-                kill_process_group(pid);
+                // ⭐ 杀**整棵进程树**（不是只杀 sh）—— 此刻 child 还活着，护栏有效。
+                //
+                // unix：`kill(-pgid, SIGKILL)`
+                // windows：放掉 Job ⇒ `KILL_ON_JOB_CLOSE` 带走整棵树
+                //
+                // ⚠️ 别退回 `kill_process_group(pid)` —— 那在 Windows 上退化成
+                //    `child.kill()`，只杀 sh，`sleep`/`node` 这些孙进程会变孤儿。
+                group.kill();
 
                 // ⚠️ 回收僵尸，但**绝不能无限等**。
                 //

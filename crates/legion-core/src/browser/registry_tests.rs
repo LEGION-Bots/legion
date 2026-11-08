@@ -147,7 +147,7 @@ fn close_all_kills_spawned_and_removes_temp_profiles() {
         let profile = tmp_profile(&format!("a{i}"));
         profiles.push(profile.clone());
         // 端口随便给（不重复即可）—— 表里只拿它当 key
-        register(child, 19000 + i as u16, profile, true);
+        register(child, ProcessGroup::none(), 19000 + i as u16, profile, true);
     }
     assert_eq!(count(), base + 2);
 
@@ -175,8 +175,8 @@ fn close_by_port_only_affects_that_one() {
     let b = spawn_live_sleeper(60);
     let pa = tmp_profile("pa");
     let pb = tmp_profile("pb");
-    register(a, 19100, pa.clone(), true);
-    register(b, 19101, pb.clone(), true);
+    register(a, ProcessGroup::none(), 19100, pa.clone(), true);
+    register(b, ProcessGroup::none(), 19101, pb.clone(), true);
 
     assert!(close_by_port(19100), "应该找到 19100");
     assert_eq!(count(), 1, "只该剩一个");
@@ -201,7 +201,7 @@ fn reap_cleans_profile_of_already_exited_child() {
     // 起一个立刻退出的
     let child = spawn_sleeper(0);
     let profile = tmp_profile("quick");
-    register(child, 19200, profile.clone(), true);
+    register(child, ProcessGroup::none(), 19200, profile.clone(), true);
 
     // 等它真的退出
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -211,14 +211,20 @@ fn reap_cleans_profile_of_already_exited_child() {
         }
         // ⚠️ reap 只在 register 时跑 ⇒ 再登记一个来触发它
         let keeper = spawn_live_sleeper(30);
-        register(keeper, 19201, tmp_profile("keeper"), true);
+        register(
+            keeper,
+            ProcessGroup::none(),
+            19201,
+            tmp_profile("keeper"),
+            true,
+        );
         close_by_port(19201);
         std::thread::sleep(Duration::from_millis(150));
     }
 
     // 再来一次 register 触发 reap（这时 19200 那条如果还在，会被回收）
     let kick = spawn_live_sleeper(30);
-    register(kick, 19202, tmp_profile("kick"), true);
+    register(kick, ProcessGroup::none(), 19202, tmp_profile("kick"), true);
     close_by_port(19202);
 
     close_all();

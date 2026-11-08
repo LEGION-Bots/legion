@@ -485,18 +485,70 @@ let _ = child.kill();                          // 兜底
 let _ = child.wait();
 ```
 
-⚠️ **Windows 没有进程组**（要 Job Object）⇒ 这个坑在 Windows 仍在，别以为修好了。
+### 修法（Windows —— 2026-11-08 补上，#70）
+
+Windows **没有进程组**，等价物是 **Job Object**：整棵树归属一个 job，
+关掉 job handle（配 `KILL_ON_JOB_CLOSE`）⇒ 内核把 job 里**所有**进程一起带走。
+
+```rust
+// spawn 之后**立刻**（中间别插活）
+let job = win32job::Job::create()?;
+let mut info = job.query_extended_limit_info()?;
+info.limit_kill_on_job_close();          // ⭐ 核心一行
+job.set_extended_limit_info(&info)?;
+job.assign_process(child.as_raw_handle() as isize)?;  // ⚠️ 句柄，不是 PID！
+```
+
+**实现已经收在 `legion_core::spawn::ProcessGroup`**，调用方只需：
+
+```rust
+let group = ProcessGroup::attach(&child);   // ⭐ 紧贴 spawn，别用 from_child_id
+// 收尾时
+group.kill();    // unix: kill(-pgid) / windows: 关 job handle
+```
+
+⚠️ **Windows 必须用 `attach` 不能用 `from_child_id`** —— 后者只有 pid，
+建不出 Job（`pid ≠ HANDLE`），会静默返回「无护栏」的 group。
+
+⚠️ **unix 上 `attach` / `from_child_id` 的前提是 spawn 时设了
+`configure_process_group(cmd)`**（= `process_group(0)`）。不设的话 pgid 等于
+父进程的组 ⇒ `kill(-pgid)` **会把 legion 自己杀掉**。
+
+### ⚠️ Windows 上没有「先礼后兵」（煊 2026-11-08 拍板）
+
+Windows 的「优雅退出」等价物是 `WM_CLOSE`（对无窗口的 `cmd.exe /C xxx` 无效）
+或 `GenerateConsoleCtrlEvent`（要共享控制台且经常收不到）。
+硬凑出来的「先礼」是**假的**，还会让上层以为有宽限期。
+
+⇒ Windows 走**快刀**。`ProcessGroup::can_terminate()` 返回 `false`，
+`reap()` 据此**跳过宽限等待**（别用 `is_supported()` 判，那个在 Windows 上是 `true`）。
 
 ### 判据
 
-> **只要 spawn 的是 `npx` / `uvx` / `sh -c` 这类 **wrapper**，
+> **只要 spawn 的是 `npx` / `uvx` / `sh -c` / `cmd /C` 这类 **wrapper**，
 > `child.kill()` 就一定不够。**
 >
 > 判据：**看进程树有没有比 `Child` 更深的一层。**
 
-⚠️ **验证方法**：负向验证时把 `killpg` 关掉，跑一遍，
-然后 `ps -o pid,ppid,pgid` **看有没有 PPID=1 的残留**。
-有 = 这个 bug 是真的（我第一次跑时因为超时把孤儿留在了机器上 —— 那恰好是证据）。
+⚠️ **验证方法**
+
+- **unix**：负向验证时把 `killpg` 关掉，跑一遍，
+  然后 `ps -o pid,ppid,pgid` **看有没有 PPID=1 的残留**。
+  有 = 这个 bug 是真的（我第一次跑时因为超时把孤儿留在了机器上 —— 那恰好是证据）。
+- **Windows**：`cargo run -p legion-core --example orphan_probe_win`
+  —— 它一次跑三段（A 对照=无 job / B 实验=job / C 竞态压测 100 轮）。
+
+### ⚠️⚠️ 两条踩过的坑（2026-11-08）
+
+**① `ReapOutcome::Killed` 曾经是假绿。**
+改造前 Windows 上 `reap()` 返回 `Killed`，`child` 确实死了，**孙进程还在跑** ——
+返回值在骗人。⇒ **别拿「函数返回成功」当「进程真的没了」，要看进程表。**
+
+**② 对照实验必须有「对照组」。**
+只看到 B 组（有 job）不漏，**不足以**证明是 job 的功劳 ——
+也可能这台机器/OS 版本恰好连带回收。
+**A 组（无 job）漏、B 组不漏**才是因果闭合。
+`orphan_probe_win.rs` 的 A 段就是为此存在的，**别删**。
 
 ---
 

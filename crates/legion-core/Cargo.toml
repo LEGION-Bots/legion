@@ -77,5 +77,22 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# ⭐ Windows **孤儿回收**（issue #70 / #200 补测）。
+#
+# 判据：2026-11-08 实测（`examples/orphan_probe_win.rs`）——
+#   `cmd.exe /C ping` 三层结构下，现有 `reap()` 返回 `ReapOutcome::Killed`
+#   但 **孙进程 PING.EXE 仍在跑**。Windows 没有进程组（`ProcessGroup` 记 None），
+#   `child.kill()` 只杀直接子进程 ⇒ 上游以为收干净了，实际留孤儿。
+#
+# ⇒ Windows 要的是 **Job Object**：整棵进程树归属一个 job，
+#   关 job handle（或 `TerminateJobObject`）就带走全部后代。
+#
+# ⚠️ 为什么是 `win32job` 而不是手写 `windows_sys`：
+#   安全封装（`Job` 实现了 Drop ⇒ 不会漏句柄），省 40 行 unsafe。
+#   ⚠️ `assign_process` 要的是**进程句柄（isize）**，不是 PID —— PID 不是 HANDLE，
+#   传 PID 会 assign 到别的进程或直接失败。用 `AsRawHandle::as_raw_handle()`。
+[target.'cfg(windows)'.dependencies]
+win32job = "2.0.3"
+
 [dev-dependencies]
 # （tempfile 已升为正式依赖 —— 独立浏览器 profile 要用）

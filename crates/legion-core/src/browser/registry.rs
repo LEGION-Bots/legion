@@ -27,9 +27,23 @@ use std::path::PathBuf;
 use std::process::Child;
 use std::sync::{Mutex, OnceLock};
 
+use crate::spawn::ProcessGroup;
+
 /// 一个我们 spawn 的浏览器。
 struct Spawned {
     child: Child,
+    /// ⭐ **整树回收护栏**（2026-11-08，#70）。
+    ///
+    /// 原来只有 `child`，靠 `terminate()` 里的 `kill` / `taskkill /T` 收尾。
+    /// 那有个**覆盖不到的场景**：**legion 自己崩溃/被杀**时 `terminate()`
+    /// 根本不会跑，Edge 整棵树（主进程 + renderer + gpu…）全留在用户机器上。
+    ///
+    /// 挂上 `ProcessGroup` 之后（Windows = Job + `KILL_ON_JOB_CLOSE`），
+    /// 我们的句柄随进程消失 ⇒ 内核替我们收尸。
+    ///
+    /// ⚠️ 它**不替代** `terminate()`：正常关闭仍走「先请它退 → 等落盘 → 强杀」，
+    /// 那套有 profile 落盘的时序考虑。护栏是**兜底**，不是主路径。
+    group: ProcessGroup,
     /// CDP 端口（当 key 用 —— `OpenedBrowser` 里也有这个）
     port: u16,
     profile: PathBuf,
@@ -42,12 +56,19 @@ fn table() -> &'static Mutex<Vec<Spawned>> {
 }
 
 /// 登记一个刚 spawn 的浏览器（`open()` 里调）。
-pub(super) fn register(child: Child, port: u16, profile: PathBuf, temp_profile: bool) {
+pub(super) fn register(
+    child: Child,
+    group: ProcessGroup,
+    port: u16,
+    profile: PathBuf,
+    temp_profile: bool,
+) {
     let mut t = table().lock().expect("browser 登记表锁中毒");
     // 顺手回收已经自己退出的（用户手动关窗口的情况）
     reap_locked(&mut t);
     t.push(Spawned {
         child,
+        group,
         port,
         profile,
         temp_profile,
@@ -130,12 +151,22 @@ fn terminate(s: &mut Spawned) {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
 
-    // 还在 ⇒ 强杀
+    // 还在 ⇒ 强杀**整棵树**
     if matches!(s.child.try_wait(), Ok(None)) {
-        let _ = s.child.kill();
+        // ⭐ 有护栏 ⇒ 整树（unix `kill(-pgid)` / windows 关 job handle）
+        s.group.kill();
+        // 降级：没护栏（Windows 上句柄拿不到、或 job 挂载失败）时至少杀掉主进程
+        if !s.group.is_supported() {
+            let _ = s.child.kill();
+        }
     }
     // ⭐ **必须 wait** —— 否则子进程变僵尸挂在 legion 名下
     let _ = s.child.wait();
+
+    // ⚠️ **`wait()` 之后不许再碰 `group`**：
+    //    unix 上子进程被回收后，它的 pgid 可能被系统**复用**给新进程组，
+    //    这时候再 `kill(-pgid)` 就是杀别人。护栏的生命周期必须收在 `wait` 之前。
+    //    （上面那次 `group.kill()` 发生在 child 还活着时，pgid 有效。）
 
     if s.temp_profile {
         // 浏览器刚退出时还在写文件，稍等一下
