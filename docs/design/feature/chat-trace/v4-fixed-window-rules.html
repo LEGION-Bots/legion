@@ -264,34 +264,58 @@
   }
   .trace.open .trace-arrow { transform: rotate(90deg); }
 
-  /* ⭐⭐ murmur 走马灯：折叠态那 1 行不是标签，是**正在干嘛** */
-  .marquee {
-    flex: 1;
+  /* ⭐⭐ **折叠态 = 固定显示最新一条**（煊 2026-11-08 定）
+
+     ```text
+     ▶ 在想先找 reducer 里怎么配对 tool_result ： bash command="cargo test…"
+       └────────── murmur（人话）──────────┘  └── 最新的 tool call ──┘
+     ```
+
+     ## 为什么不做走马灯
+
+     > murmur 可能流式输出完就不动了，剩下 toolcall 在滚而已 —— 煊
+
+     对。murmur 来自 `ThinkingPart`，**生成一次就固定**；
+     真正在变的是 toolcall。走马灯跑到后面就成了「左栏静止、右栏自己滚」。
+
+     固定最新一条：流式时跟着变（有动感），跑完定住（不烦人）。
+     实现只要一个 `$derived`，**不要 rAF / 两栏 / transform**。 */
+  .latest {
+    flex: 1 1 auto;
     min-width: 0;
     height: 16px;
-    overflow: hidden;
-    position: relative;
-  }
-  .mq-track {
-    display: flex;
-    flex-direction: column;
-    will-change: transform;
-  }
-  .mq-line {
-    height: 16px;
     line-height: 16px;
+    display: flex;
+    align-items: baseline;
+    gap: 0;
+    overflow: hidden;
     white-space: nowrap;
+  }
+  .latest-murmur {
+    flex: none;
+    max-width: 58%;
     overflow: hidden;
     text-overflow: ellipsis;
-    color: var(--text-2);
+    color: var(--text-1);
+    font-size: 12px;
+    font-family: inherit;
   }
-  /* 展开时：走马灯停，**并且整行隐藏**。
-     ⚠️ 试过「只留最后一行」—— 实测**跟窗内内容重复**：
-        头部显示「在想先找 reducer…」，窗内第一行也是同一句（截图为证）。
-        展开态用户已经在看窗了，头部那行是冗余 ⇒ 干脆让位给 meta。 */
-  .marquee.static { display: none; }
-  .marquee.static .mq-track { transform: none !important; }
-  .marquee.static .mq-line:not(:last-child) { display: none; }
+  .latest-sep {
+    flex: none;
+    color: var(--text-4);
+    margin: 0 4px 0 2px;
+  }
+  .latest-tool {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: var(--text-4);
+    font-family: var(--mono);
+    font-size: 10.5px;
+  }
+  /* 展开时：这一行让位给 meta（用户已经在看窗了） */
+  .trace.open .latest { display: none; }
 
   .trace-meta {
     flex: none;
@@ -317,6 +341,10 @@
     border-top-color: var(--border-soft);
     display: flex;
     flex-direction: column;
+    /* ⚠️⚠️ **必须 overflow:hidden** —— 改成 flex 布局时漏了它，
+       实测内容溢出到窗外（`.ev` 行跑到 609，窗底只有 573），
+       盖住了下面的汇报文字。 */
+    overflow: hidden;
     /* ⚠️ 窗内不显示 iter 标签 —— 压平成一条事件流 */
   }
 
@@ -330,6 +358,15 @@
     display: flex;
     flex-direction: column;
     gap: 6px;
+    /* ⭐ 上下边缘渐隐：滚到底时顶部会被硬裁一半行，
+       截图为证看着像「断了」。用 mask 让它淡出，断裂感消失。 */
+    mask-image: linear-gradient(
+      to bottom,
+      transparent 0,
+      #000 10px,
+      #000 calc(100% - 10px),
+      transparent 100%
+    );
   }
 
   /* 事件行（工具 / 思维） */
@@ -356,6 +393,34 @@
   .ev .ms { flex: none; color: var(--text-5); font-variant-numeric: tabular-nums; }
   .ev.think { font-family: inherit; font-style: italic; color: var(--text-3); }
   .ev.ok .ico { color: var(--good); }
+
+  /* ⭐⭐ murmur 行 —— **独立一行**（不跟 tool 合并），是这一组的「标题」。
+     人话、正文字体、最亮的一档，结尾带 `：` 表示「下面是它引出的动作」。 */
+  .ev.murmur-row {
+    font-family: inherit;
+    color: var(--text-1);
+    font-size: 12px;
+    margin-top: 2px;
+  }
+  .ev.murmur-row + .ev.murmur-row { margin-top: 8px; }
+  /* murmur 后的第一个 tool：跟 murmur 贴紧一点（它是「这个标题下面的内容」） */
+  .ev.murmur-row + .ev { margin-top: 1px; }
+
+  /* 折角：表示「同一组里接下来的动作」
+     ⚠️ 用**正文字体**，不要继承等宽 —— 截图为证：等宽字体下 `↳` 被渲染成
+        类似 `∟` 的形状，跟后面的 `›` 挤在一起看着像 `∟ >`。 */
+  .ev .murmur-cont {
+    flex: none;
+    width: 12px;
+    color: var(--text-5);
+    font-family: inherit;
+    font-size: 11px;
+    line-height: 1;
+    /* 往下微调，让它和工具名基线对齐（它是「接着上面」的意思，不要顶太高） */
+    transform: translateY(1px);
+  }
+  /* tool 行整体压暗一档，别跟 murmur 组标题抢 */
+  .ev:not(.murmur-row) { opacity: 0.9; }
   /* 滚动区里的失败行（原位保留，让你知道它发生在第几步） */
   .ev.fail {
     color: var(--danger);
@@ -395,27 +460,49 @@
   .failbar .ms { flex: none; opacity: 0.75; font-variant-numeric: tabular-nums; }
 
   /* 「↓ 有新内容」提示 */
+  /*
+   * 「↓ 有新内容」
+   *
+   * ## 两次都失败，最后改成「窗底边缘外」
+   *
+   * 第一版：橙色实心胶囊**居中** ⇒ 正压在用户正在读的那行上。
+   * 第二版：右下角小标签 ⇒ 量了一下还是压着 tool 行的耗时
+   *        （hint 554~574 撞上两行 `.ev`）—— 因为滚动区占满了窗口。
+   *
+   * ## 最终形态：**贴在窗口底边之外**（overlay 在窗口外侧下沿）
+   *
+   * 判据：**提示不能盖住任何一行内容。** 它只是「有东西来了」的小旗子，
+   *      凭什么占用户正在读的地方。
+   *
+   * ⚠️ 代价：它会略微压住窗口下面那条汇报的开头 ——
+   *    所以用**半透明底 + 不抢眼的主色描边**，不遮字。
+   */
   .newhint {
     display: none;
     position: absolute;
-    left: 50%;
-    transform: translateX(-50%);
-    bottom: 6px;
-    padding: 2px 9px;
+    right: 10px;
+    /* ⭐ **完全落在窗口外的正下方**（`top: 100%`）——
+       不再跨边界（`bottom: -11px` 会有一半伸在窗内，实测盖住 1 行）。 */
+    top: calc(100% + 3px);
+    padding: 1px 8px;
     border-radius: 999px;
-    background: var(--accent);
-    color: var(--bg);
+    background: var(--pane-2);
+    border: 1px solid var(--accent-line);
+    color: var(--accent);
     font-size: 10px;
     font-weight: 600;
     cursor: pointer;
-    z-index: 5;
+    z-index: 6;
     white-space: nowrap;
+    box-shadow: 0 1px 6px rgba(0, 0, 0, 0.3);
   }
   .newhint.on { display: block; }
+  /* 锚点：提示相对「窗口」定位（trace-body 已经是 position:relative） */
   .trace-body { position: relative; }
-  /* ⚠️ 失败条也在窗底，「↓ 有新内容」会压在它上面（实测 498~518 对 498~524）。
-     有失败条时把提示抬高一个条高，别盖住失败信息。 */
-  .trace-body.has-failbar .newhint { bottom: 33px; }
+  /* ⭐ 展开时给提示**留出专属位置**（它现在在窗口外）——
+     用 margin 而不是 padding：不改变窗口自身高度，
+     所以「展开态高度」的读数仍然 = 32 + 窗高 + 2。 */
+  .trace.open { margin-bottom: 20px; }
 
   /* 纯聊天轮：**没有 trace 头**（判据 ①） */
   .no-trace {
@@ -603,14 +690,31 @@
             <div class="trace open" id="trace1" style="--win-h:180px">
               <button class="trace-head" id="traceHead" aria-expanded="true">
                 <span class="trace-arrow">▶</span>
-                <span class="marquee" id="marquee">
-                  <span class="mq-track" id="mqTrack">
-                    <span class="mq-line">在等工具并发会不会串结果…</span>
-                    <span class="mq-line">在想先找 reducer 里怎么配对 tool_result</span>
-                    <span class="mq-line">跑 cargo test --workspace 看看基线</span>
-                    <span class="mq-line">把 3 个失败的对一下，怀疑是浮点比较</span>
-                    <span class="mq-line">在写回归用例，确认修完不会再犯</span>
-                  </span>
+                <!--
+                  ⭐⭐ 折叠态 = **固定显示最新一条**（不滚动）
+
+                  ```text
+                  ▶ 在想先找 reducer 里怎么配对 tool_result ： bash command="cargo test…"
+                  ```
+
+                  ## 为什么不做走马灯（煊 2026-11-08 点破）
+
+                  > murmur 可能流式输出完就不动了，剩下 toolcall 在滚而已
+
+                  对 —— murmur 是 `ThinkingPart` 的产物，**生成一次就固定了**；
+                  真正在变的是 toolcall。所以走马灯跑到后面会变成
+                  「左栏一直停着、右栏自己滚」—— **失去走马灯的意义**。
+
+                  ## 固定最新一条天然解决问题
+
+                  - 流式时它跟着变（有动感）
+                  - 跑完就定住（不烦人）
+                  - 实现只要一个 `$derived`，**不要 rAF / 两栏 / transform**
+                -->
+                <span class="latest" id="latest">
+                  <span class="latest-murmur" id="latestMurmur">在想先找 reducer 里怎么配对 tool_result</span>
+                  <span class="latest-sep">：</span>
+                  <span class="latest-tool" id="latestTool">bash command="cargo test --workspace 2&gt;&amp;1 | tail -40"</span>
                 </span>
                 <span class="trace-meta">
                   <span>46 steps</span>
@@ -663,18 +767,9 @@
         </div>
 
         <div class="pgroup">
-          <label>走马灯</label>
+          <label>最新一条（模拟流式推进）</label>
           <div class="btnrow">
-            <button class="btn on" id="mqMix">实况混合</button>
-            <button class="btn" id="mqOnly">只 murmur</button>
-          </div>
-        </div>
-
-        <div class="pgroup">
-          <label>播放</label>
-          <div class="btnrow">
-            <button class="btn" id="btnPause">暂停</button>
-            <button class="btn" id="btnReplay">重播</button>
+            <button class="btn" id="btnReplay">播放</button>
           </div>
         </div>
 
@@ -732,6 +827,90 @@
           <p class="why">判据：窗内只保留事件（工具 / 思维），不画 iter 分隔。</p>
         </div>
       </div>
+
+      <div class="rule">
+        <div class="tag">⑤</div>
+        <div class="body">
+          <h4>折叠态 = <b>固定显示最新一条</b>（<span class="bad">不做走马灯</span>）</h4>
+          <p>
+            煊 2026-11-08 点破：
+          </p>
+          <div class="quote" style="margin:8px 0 10px">
+            murmur 可能流式输出完就不动了，剩下 toolcall 在滚而已
+          </div>
+          <p>
+            对 —— <b>murmur 来自 <code>ThinkingPart</code>，生成一次就固定</b>；
+            真正在变的是 toolcall。走马灯跑到后面会变成「左栏静止、右栏自己滚」，
+            <b>失去走马灯的意义</b>。
+          </p>
+          <p>
+            固定最新一条天然解决：流式时跟着变（有动感），跑完定住（不烦人）。
+            实现只要一个 <code>$derived</code> —— <b>不要 rAF / 两栏 / transform</b>。
+          </p>
+          <pre style="margin:8px 0 0;padding:10px 12px;background:var(--pane-2);border:1px solid var(--border);border-radius:6px;font-size:12px;line-height:1.8;color:var(--text-2);overflow-x:auto">▶ <span style="color:var(--text-1)">怀疑是浮点比较，先看一眼断言写的什么</span> <span style="color:var(--text-4)">：</span> <span style="font-family:var(--mono);font-size:11px;color:var(--text-4)">bash command="cargo test -p legion-core db:: -- --nocapture"</span>   <span style="color:var(--text-5);font-size:11px">46 steps · 1 failed · 12m 8s</span></pre>
+        </div>
+      </div>
+
+      <div class="rule">
+        <div class="tag">⑥</div>
+        <div class="body">
+          <h4>展开列表：<b>murmur 独立一行</b>，每个 tool 各占一行</h4>
+          <p>
+            ⚠️ 我一开始把 murmur 当<b>第一个 tool 的前缀</b>（<code>murmur ： bash …</code> 一行），
+            煊 2026-11-08 纠正：<b>要分开</b> —— 那样读起来像「murmur 只属于那个 tool」，
+            而它其实是<b>这一组</b>的标题。
+          </p>
+          <pre style="margin:8px 0 10px;padding:10px 12px;background:var(--pane-2);border:1px solid var(--border);border-radius:6px;font-family:var(--mono);font-size:11px;line-height:1.85;color:var(--text-3);overflow-x:auto"><span style="color:var(--text-1)">在想先找 reducer 里怎么配对 tool_result ：</span>
+› bash command="cargo test --workspace 2&gt;&amp;1 | tail -40"      <span style="color:var(--text-5)">8.2s</span>
+↳ › read path="crates/legion-core/src/fs_profile_store.rs"   <span style="color:var(--text-5)">0.1s</span>
+↳ › grep path="abs(a - b) &lt; 1e-9"                          <span style="color:var(--text-5)">0.2s</span>
+↳ › edit path="crates/legion-core/src/db.rs"                 <span style="color:var(--text-5)">0.3s</span></pre>
+          <p>
+            ⭐ <b>缩进规则</b>：组里<b>第一个</b> tool 只有 <code>›</code>；
+            <b>后续</b>的才加 <code>↳</code> 折角（表示「接着上一个动作」）。
+          </p>
+          <p><b>murmur 不用额外让 agent 吐 —— <code>ThinkingPart.text</code> 就是。</b>取它的<b>最后一句</b>即可。</p>
+          <p class="why">
+            对比 OpenMausBot（<code>ToolActivity.tsx</code>）：它的折叠行是
+            <code>[✓] Run command</code> / <code>Read file</code> —— <b>动作词，说了等于没说</b>。
+            而 <code>bash command="grep …"</code> 同时给了「为什么」和「在哪做什么」。
+          </p>
+        </div>
+      </div>
+    </div>
+
+    <h3>murmur 的提取规则（实测校准过的）</h3>
+    <div class="card">
+      <table>
+        <thead><tr><th style="width:26%">规则</th><th>做法</th><th style="width:22%">为什么</th></tr></thead>
+        <tbody>
+          <tr>
+            <td>取哪一句</td>
+            <td><code>ThinkingPart.text</code> 的<b>最后一句</b>（≤ 64 字，超了截断加 <code>…</code>）</td>
+            <td>最后一句最接近「马上要做什么」</td>
+          </tr>
+          <tr>
+            <td>切句</td>
+            <td><code>[。！？!?]</code> 或 <b><code>. </code>（点+空格）</b>或空行。<b>不能只看 <code>.</code></b></td>
+            <td>实测踩过：<code>.rs</code> / <code>.md</code> 被切开，切出 <code>"rs)"</code> 这种残句</td>
+          </tr>
+          <tr>
+            <td>一组几个</td>
+            <td>同一个 thinking 后<b>只有第一个 tool</b> 带 murmur，后续用 <code>└</code></td>
+            <td>实测：t1 一次 thinking 常配 2~3 个 tool，全带就重复了</td>
+          </tr>
+          <tr>
+            <td>没有 thinking</td>
+            <td>只显示 <code>name sig</code>，不加冒号</td>
+            <td>不能编一句假的 murmur（那是表演，不是记录）</td>
+          </tr>
+          <tr>
+            <td>参数取哪个</td>
+            <td><code>args</code> 的<b>第一个键值对</b>，值 ≤ 44 字</td>
+            <td><code>bash</code> 是 <code>command</code>、<code>read</code> 是 <code>path</code> —— 第一个键就是最相关的</td>
+          </tr>
+        </tbody>
+      </table>
     </div>
   </section>
 
@@ -817,23 +996,44 @@
 
   <!-- ══════════════ 06 ══════════════ -->
   <section>
-    <h2><span class="no">06</span>还没定的（交回去）</h2>
+    <h2><span class="no">06</span>煊已拍板的（2026-11-08）</h2>
 
-    <ol>
-      <li>
-        <b>走马灯滚什么？</b> 原型的「实况混合」是思维链 + 工具名的自然语言化。
-        要真做到，得有个「事件 → 一句话」的转换 —— 是自己写模板，还是让 agent 额外吐 murmur？
-        <span style="color:var(--text-4)">（这条我没想清楚，倾向先用简单模板）</span>
-      </li>
-      <li>
-        <b>窗高定多少？</b> v2 给 120~280 可调。真实数据里 46 次工具调用 ≈ 46 行 × 20px = 920px，
-        窗高 180px 只能看到最后 9 行。<b>这是有意的（只看最近），但要确认你认。</b>
-      </li>
-      <li>
-        <b>历史轮次（非最新）默认展开还是折叠？</b> 原型里全是折叠。
-        如果用户翻回去看某轮细节，是不是该自动展开？还是保持折叠让他自己点？
-      </li>
-    </ol>
+    <div class="card">
+      <table>
+        <thead><tr><th style="width:30%">问题</th><th>拍板</th></tr></thead>
+        <tbody>
+          <tr>
+            <td>走马灯滚什么？</td>
+            <td>
+              <b>不做走马灯，改成「固定显示最新一条」</b>（判据 ⑤）。<br />
+              <span style="color:var(--text-4)">
+                理由：murmur 生成一次就固定，toolcall 才在变 —— 走马灯会变成「左栏静止、右栏自己滚」。
+              </span>
+            </td>
+          </tr>
+          <tr>
+            <td>展开列表的格式？</td>
+            <td>
+              <b>murmur 独立一行（冒号结尾），每个 tool 各占一行</b>（判据 ⑥）。<br />
+              组里第一个 tool 只有 <code>›</code>，后续加 <code>↳</code>。
+            </td>
+          </tr>
+          <tr>
+            <td>窗高定多少？</td>
+            <td><b>180px</b>（现在原型这个），「反正可以滚」。46 次调用只能看最后 9 行是有意的 —— 只看最近。</td>
+          </tr>
+          <tr>
+            <td>历史轮次默认展开还是折叠？</td>
+            <td><b>折叠</b>。要看得自己点开。</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>还没定的（如果还有）</h3>
+    <p style="color:var(--text-4);font-size:12.5px">
+      目前没有。<b>这份稿子可以直接进实现。</b>
+    </p>
   </section>
 
   <p style="text-align:center;color:var(--text-5);font-size:11px;margin-top:64px">
@@ -849,17 +1049,12 @@
   const body = document.getElementById('traceBody');
   const evScroll = document.getElementById('evScroll');
   const failbar = document.getElementById('failbar');
-  const marquee = document.getElementById('marquee');
-  const track = document.getElementById('mqTrack');
   const newhint = document.getElementById('newhint');
 
   const btnCollapsed = document.getElementById('btnCollapsed');
   const btnOpen = document.getElementById('btnOpen');
   const winH = document.getElementById('winH');
   const winHOut = document.getElementById('winHOut');
-  const mqMix = document.getElementById('mqMix');
-  const mqOnly = document.getElementById('mqOnly');
-  const btnPause = document.getElementById('btnPause');
   const btnReplay = document.getElementById('btnReplay');
 
   const stCollapsed = document.getElementById('stCollapsed');
@@ -890,6 +1085,11 @@
     '要不要把这条也提成常量'
   ];
 
+  // ⭐⭐ 事件模型：tool 事件带 `murmur`（谁说的）+ `sig`（工具签名）
+  //
+  // 格式按煊 2026-11-08 定的：`<murmur> ： <tool> <key>="<value>"`
+  // 真实例子（t1 turn 365 的真数据，不是编的）：
+  //   Let me do both checks. ： bash command="cd ~/Documents/legion && echo "=== SessionF…"
   const events = [];
   for (let i = 0; i < 46; i++) {
     if (i % 5 === 0) {
@@ -898,24 +1098,57 @@
     const [name, args, ms, ok] = TOOLS[i % TOOLS.length];
     // 第 17 个事件造一个真失败
     const fail = (i === 17);
-    events.push({ kind: 'tool', name, args, ms: fail ? '3.8s' : ms, ok: ok && !fail, fail });
+    // ⭐ murmur 只在每组第一个 tool 上（同一个 thinking 不重复陪跑）
+    const isFirstOfGroup = (i % 5 === 0);
+    const murmur = isFirstOfGroup ? THOUGHTS[(i / 5) % THOUGHTS.length] : '';
+    events.push({
+      kind: 'tool', name, args, ms: fail ? '3.8s' : ms, ok: ok && !fail, fail,
+      murmur, sig: name === 'bash' ? 'command="' + args + '"' : 'path="' + args + '"',
+    });
   }
 
-  // 渲染事件行
-  const ICON = { tool: '›', think: '◇' };
+  // ⭐⭐ 渲染事件行（煊 2026-11-08 定的最终形态）
+  //
+  // ```text
+  // 在想先找 reducer 里怎么配对 tool_result ：
+  // ↳ › bash  command="cargo test --workspace 2>&1 | tail -40"  8.2s
+  // ↳ › read  path="crates/legion-core/src/fs_profile_store.rs"  0.1s
+  // ↳ › grep  path="abs(a - b) < 1e-9"                          0.2s
+  // ↳ › edit  path="crates/legion-core/src/db.rs"                0.3s
+  // ```
+  //
+  // ⭐ 两条规则：
+  //   1. **murmur 独立成一行**（结尾带 `：`），**不跟第一个 tool 合并**
+  //      —— 我一开始把 murmur 当第一个 tool 的前缀，读起来像「murmur 只属于那个 tool」，
+  //         而实际上它是**这一组**的标题。
+  //   2. 每个 tool **各自一行**，前面 `↳`（同组）+ `›`（工具图标）
+  // ⚠️ 缩进规则（煊 2026-11-08 给的格式）：
+  //    组里**第一个** tool 只有 `›`，
+  //    **后续**的才加 `↳` 折角（表示「接着上一个动作」）。
+  let inGroup = false;
   events.forEach((ev) => {
-    const row = document.createElement('div');
-    row.className = 'ev' + (ev.fail ? ' fail' : '') + (ev.kind === 'think' ? ' think' : '') + (ev.ok ? ' ok' : '');
     if (ev.kind === 'think') {
-      row.innerHTML = '<span class="ico">◇</span><span class="nm">' + ev.text + '</span>';
-    } else {
-      row.innerHTML =
-        '<span class="ico">' + (ev.fail ? '✕' : '›') + '</span>' +
-        '<span class="nm">' + ev.name + '</span>' +
-        '<span class="args">' + ev.args + '</span>' +
-        '<span class="ms">' + ev.ms + '</span>';
+      // murmur 行：人话 + 结尾冒号（表示「下面是它引出的动作」）
+      const row = document.createElement('div');
+      row.className = 'ev murmur-row';
+      row.innerHTML = '<span class="nm">' + ev.text + ' ：</span>';
+      evScroll.appendChild(row);
+      inGroup = false;   // 新的一组开始
+      return;
     }
+
+    const row = document.createElement('div');
+    row.className = 'ev' + (ev.fail ? ' fail' : '') + (ev.ok ? ' ok' : '');
+    // 组内第一个不加折角；后续加 ↳
+    const fold = inGroup ? '<span class="murmur-cont">↳</span>' : '';
+    row.innerHTML =
+      fold +
+      '<span class="ico">' + (ev.fail ? '✕' : '›') + '</span>' +
+      '<span class="nm">' + ev.name + '</span>' +
+      '<span class="args">' + ev.sig + '</span>' +
+      '<span class="ms">' + ev.ms + '</span>';
     evScroll.appendChild(row);
+    inGroup = true;
   });
 
   // ⭐ 失败条：脱离滚动流，永远钉在窗底
@@ -923,68 +1156,45 @@
   if (firstFail) {
     failbar.hidden = false;
     failbar.querySelector('.nm').textContent = firstFail.name;
-    failbar.querySelector('.args').textContent = firstFail.args;
+    // ⚠️ 用 `sig`（`command="..."`）而不是裸 `args` ——
+    //    否则失败条跟上面那些 tool 行长得不一样（截图看出来的）。
+    failbar.querySelector('.args').textContent = firstFail.sig;
     failbar.querySelector('.ms').textContent = firstFail.ms;
     // 让「↓ 有新内容」抬起来，别压在失败条上
     body.classList.add('has-failbar');
   }
 
-  // ── 走马灯 ──
-  let mqMode = 'mix';         // mix | only
-  let mqPaused = false;
-  let mqPos = 0;
-  let mqRaf = null;
+  // ⭐⭐ **折叠态那行 = 固定最新一条**（煊 2026-11-08 定）
+  //
+  // 不做走马灯：murmur 是 `ThinkingPart` 的产物，生成一次就固定了，
+  // 而 toolcall 一直在变 ⇒ 走马灯会变成「左栏静止、右栏自己滚」。
+  //
+  // 固定最新一条天然解决：流式时跟着变（有动感），跑完定住（不烦人）。
+  // 真实现里只要一个 `$derived` —— 这里用显式函数是为了演示可切换。
+  const latestMurmur = document.getElementById('latestMurmur');
+  const latestTool = document.getElementById('latestTool');
 
-  const LINE_H = 16;
-  const SPEED = 28;           // px/s
-
-  function mqLines() {
-    if (mqMode === 'only') {
-      return THOUGHTS;
-    }
-    // 混合：思维 + 工具动作（自然语言化）
-    const out = [];
-    events.slice(0, 14).forEach((ev) => {
-      if (ev.kind === 'think') out.push(ev.text);
-      else out.push((ev.ok ? '跑 ' : '重跑 ') + ev.name + ' — ' + ev.args.slice(0, 34));
-    });
-    return out;
+  function renderLatest(step) {
+    // step = 取第几个「一组」的最新一条（-1 = 最后一条）
+    const groups = events.filter((e) => e.kind === 'tool' && e.murmur);
+    if (!groups.length) return;
+    const idx = (step === undefined) ? groups.length - 1 : step;
+    const g = groups[Math.max(0, Math.min(idx, groups.length - 1))];
+    latestMurmur.textContent = g.murmur;
+    latestTool.textContent = g.name + ' ' + g.sig;
   }
 
-  function renderMarquee() {
-    const lines = mqLines();
-    track.innerHTML = lines.map((l) => '<span class="mq-line">' + l + '</span>').join('');
-    mqPos = 0;
-  }
-
-  let last = 0;
-  function tick(ts) {
-    if (!last) last = ts;
-    const dt = (ts - last) / 1000;
-    last = ts;
-
-    const isOpen = trace.classList.contains('open');
-    // ⭐ 风险 1：展开时走马灯停（不跟窗口抢注意力）
-    if (!isOpen && !mqPaused) {
-      mqPos += SPEED * dt;
-      const total = mqLines().length * LINE_H;
-      if (mqPos > total) mqPos = 0;
-      track.style.transform = 'translateY(' + (-mqPos) + 'px)';
-    }
-    mqRaf = requestAnimationFrame(tick);
-  }
+  let latestStep = -1;   // -1 = 最新
 
   // ── 展开 / 折叠 ──
   function setOpen(open) {
     trace.classList.toggle('open', open);
     head.setAttribute('aria-expanded', String(open));
-    marquee.classList.toggle('static', open);
     btnOpen.classList.toggle('on', open);
     btnCollapsed.classList.toggle('on', !open);
     if (!open) {
       // 折叠时：清掉「有新内容」，因为看不到了
       newhint.classList.remove('on');
-      last = 0;
     }
     measure();
   }
@@ -1011,30 +1221,26 @@
     measure();
   });
 
-  // ── 走马灯模式 ──
-  mqMix.addEventListener('click', () => {
-    mqMode = 'mix';
-    mqMix.classList.add('on'); mqOnly.classList.remove('on');
-    renderMarquee(); measure();
-  });
-  mqOnly.addEventListener('click', () => {
-    mqMode = 'only';
-    mqOnly.classList.add('on'); mqMix.classList.remove('on');
-    renderMarquee(); measure();
-  });
-
-  // ── 暂停 / 重播 ──
-  btnPause.addEventListener('click', () => {
-    mqPaused = !mqPaused;
-    btnPause.textContent = mqPaused ? '继续' : '暂停';
-    btnPause.classList.toggle('on', mqPaused);
-    last = 0;
-  });
+  // 「重播」→ 演示「固定最新一条」随时间推进（模拟流式）
+  let playTimer = null;
   btnReplay.addEventListener('click', () => {
-    mqPos = 0; mqPaused = false; last = 0;
-    btnPause.textContent = '暂停'; btnPause.classList.remove('on');
-    track.style.transform = 'translateY(0)';
-    newhint.classList.remove('on');
+    if (playTimer) { clearInterval(playTimer); playTimer = null; return; }
+    const total = events.filter((e) => e.kind === 'tool' && e.murmur).length;
+    let i = 0;
+    btnReplay.classList.add('on');
+    btnReplay.textContent = '停止';
+    playTimer = setInterval(() => {
+      if (i >= total) {
+        clearInterval(playTimer); playTimer = null;
+        btnReplay.classList.remove('on');
+        btnReplay.textContent = '重播';
+        latestStep = -1;
+        renderLatest();
+        return;
+      }
+      latestStep = i++;
+      renderLatest(latestStep);
+    }, 700);
   });
 
   // ── ⭐ 风险 2：用户上滚就接管（不再自动跟，显示「↓ 有新内容」）──
@@ -1070,11 +1276,9 @@
   }, 600);
 
   // 初始化
-  // ⚠️ 必须按 HTML 里的初始 open 状态同步一次 —— 否则 marquee 没有 static 类，
-  //    展开态下它还在跟窗内内容重复（实测踩过）。
+  // ⚠️ 必须按 HTML 里的初始 open 状态同步一次（读数/按钮态都靠它）。
   setOpen(trace.classList.contains('open'));
-  renderMarquee();
-  requestAnimationFrame(tick);
+  renderLatest();
   setTimeout(() => { measure(); }, 60);
   window.addEventListener('resize', measure);
 })();
