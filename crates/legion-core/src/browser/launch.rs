@@ -128,13 +128,24 @@ pub(super) fn open(browser: &BrowserSpec, opts: OpenOptions) -> BrowserResult<Op
         cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
     }
 
+    // ⭐⭐ **整树回收的前提**（2026-11-08，#70）。
+    //
+    // unix：`process_group(0)` 让浏览器成为**新进程组**的组长。
+    //   ⚠️ **这一行是 `ProcessGroup::from_child_id` 的安全前提**：
+    //   不设的话 pgid 会等于 legion 自己的组 ⇒ 回收时 `kill(-pgid)`
+    //   会把 legion 一起杀掉。**别删**。
+    crate::spawn::configure_process_group(&mut cmd);
+
     let child = cmd
         .spawn()
         .map_err(|e| BrowserError::Launch(format!("{}: {e}", browser.path.display())))?;
+
+    // ⭐ 紧贴 spawn 建护栏（Windows 上这是唯一能建出 Job 的位置）
+    let group = crate::spawn::ProcessGroup::attach(&child);
     let pid = child.id();
 
     // ⭐ 立刻登记（所有权移进 registry —— 只有那里能 wait，避免 double-wait / 僵尸）
-    super::registry::register(child, port, profile.clone(), temp_profile);
+    super::registry::register(child, group, port, profile.clone(), temp_profile);
 
     if !wait_cdp_ready(port, CDP_TIMEOUT_SECS) {
         return Err(BrowserError::CdpTimeout {
