@@ -265,8 +265,27 @@ export function toolSig(args: string, maxValue = SIG_VALUE_MAX): string {
 export function buildTrace(turn: AssistantTurn): TraceModel {
   const iters = turn.iters;
 
-  // ── 汇报：最后一个 iter 的 text（前提：它没有工具调用） ──
-  const last = iters[iters.length - 1];
+  // ── 汇报：**整轮结束之后**才有 ──
+  //
+  // ⚠️⚠️ 这里的关键不是「怎么找最后一个 iter」，而是**什么时候做这个判定**。
+  //
+  // 「最后一段无 tool 的文字 = 汇报」是**终态判据** —— 它只在轮次结束后成立。
+  // 流式期间拿它跑每一帧，就会出这个经典误判：
+  //
+  // ```text
+  // t=0.5s  iter1 = [text("晚上好。")]        ← 当帧「无 tool」，判成汇报 ✗
+  // t=1s    iter1 = [text("晚上好。"), tool]  ← tool 来了，它其实是过渡语
+  // t=30s   iter2 = [text("完整报告")]        ← 真正的汇报
+  // ```
+  //
+  // 我为此打过两版补丁（先冻字符串、再冻 iter index），**都错** ——
+  // 因为补的是一个**本来就不该在过程中使用的判据**。
+  //
+  // ⇒ 正解：加终态前提。流式中 `report` 恒为 `undefined`，
+  //    所有文字都按 murmur 处理（进折叠条）；轮次结束后判定一次。
+  //    这样**不需要任何冻结**。
+  const settled = turn.status !== "streaming";
+  const last = settled ? iters[iters.length - 1] : undefined;
   const lastHasTool = last ? last.parts.some((p) => p.kind === "tool") : false;
   const reportParts =
     last && !lastHasTool ? last.parts.filter((p) => p.kind === "text") : [];
@@ -274,8 +293,9 @@ export function buildTrace(turn: AssistantTurn): TraceModel {
     reportParts.length > 0
       ? reportParts.map((p) => (p.kind === "text" ? p.text : "")).join("")
       : undefined;
-  // ⭐ 汇报来自哪个 iter —— 冻结判定要用它（不是 report 字符串）
+  // ⭐ 汇报来自哪个 iter（仅供调试/断言；组件不该拿它做冻结）
   const reportIterIndex = report !== undefined && last ? last.index : undefined;
+
 
   // ── 事件流：除了「汇报那个 iter」以外的全部 ──
   const events: TraceEvent[] = [];

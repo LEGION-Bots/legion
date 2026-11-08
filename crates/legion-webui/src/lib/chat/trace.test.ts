@@ -31,13 +31,20 @@ const tool = (
 
 const iter = (index: number, parts: MessagePart[]): Iter => ({ index, parts });
 
-const turn = (iters: Iter[], elapsedMs?: number): AssistantTurn => ({
+const turn = (
+  iters: Iter[],
+  elapsedMs?: number,
+  status: "streaming" | "done" | "error" = "done",
+): AssistantTurn => ({
   kind: "assistant",
   id: "t1#100",
   iters,
-  status: "done",
+  status,
   ...(elapsedMs !== undefined ? { elapsedMs } : {}),
 });
+
+/** 流式中的 turn（`report` 恒为 undefined —— 终态判据不适用于过程） */
+const streamingTurn = (iters: Iter[]): AssistantTurn => turn(iters, undefined, "streaming");
 
 // ══════════════════════════════════════════════════════════════
 //  判据 ①：纯聊天轮次不出 trace
@@ -386,46 +393,61 @@ describe("⭐⭐ 流式：最后一个 iter 的 text 增长时，report 跟着�
  *
  * 组件**不要**再冻结它（冻结就会永远停在第一步）。
  */
-describe("⭐⭐ 流式序列：report 每个时刻都说真话", () => {
-  it("完整的三段式：过渡语 → 变过程 → 真报告出来", () => {
-    // ① t=0.5s：iter1 只有 text
-    const t1 = buildTrace(turn([iter(1, [text("晚上好。")])]));
-    expect(t1.report).toBe("晚上好。");
-    expect(t1.murmurs).toHaveLength(0);   // 还没进窗，因为它是"最后的 text"
+describe("⭐⭐ 流式：过程里没有「汇报」这个概念", () => {
+  it("流式中（status=streaming）⇒ report 恒为 undefined，哪怕最后是纯文字", () => {
+    // 这就是那个 bug 的现场：iter1 只有 text、没有 tool
+    const m = buildTrace(streamingTurn([iter(1, [text("晚上好。")])]));
+    expect(m.report).toBeUndefined();     // ⭐ 不能说「这是汇报」
+    expect(m.murmurs).toEqual(["晚上好。"]);  // ⭐ 它是过程里的 murmur
+  });
 
-    // ② t=1s：tool 来了 —— 那段字其实是过渡语
-    const t2 = buildTrace(
-      turn([iter(1, [text("晚上好。"), tool("bash", '{"command":"ls"}')])]),
+  it("流式中 tool 来了 ⇒ 那段文字一直是 murmur，不进正文", () => {
+    const m = buildTrace(
+      streamingTurn([iter(1, [text("晚上好。"), tool("bash", '{"command":"ls"}')])]),
     );
-    expect(t2.report).toBeUndefined();    // ⭐ 不再是汇报
-    expect(t2.murmurs).toEqual(["晚上好。"]);  // ⭐ 变成 murmur（信息不丢）
+    expect(m.report).toBeUndefined();
+    expect(m.murmurs).toEqual(["晚上好。"]);
+  });
 
-    // ③ t=30s：干完了，iter2 是真正的报告
-    const t3 = buildTrace(
-      turn([
-        iter(1, [text("晚上好。"), tool("bash", '{"command":"ls"}')]),
+  it("流式中已经有 iter2（报告在长）⇒ report 仍然是 undefined", () => {
+    // ⚠️ 关键：不能因为「看起来像最终形态」就提前判成汇报
+    const m = buildTrace(
+      streamingTurn([
+        iter(1, [text("干活："), tool("bash", '{"command":"ls"}')]),
         iter(2, [text("PR #247 已经合了，我核完了。")]),
       ]),
     );
-    expect(t3.report).toBe("PR #247 已经合了，我核完了。");  // ⭐ 真报告
-    expect(t3.reportIterIndex).toBe(2);
+    expect(m.report).toBeUndefined();
   });
 
-  it("⚠️ 如果冻结在第一步，最终会停在过渡语上（这就是那个 bug）", () => {
-    // 模拟组件的错误做法：记住第一次见到的 report，之后不更新
-    const first = buildTrace(turn([iter(1, [text("晚上好。")])]));
-    const frozen = first.report;   // 冻成 "晚上好。"
-
-    const final = buildTrace(
+  it("⭐ 轮次结束（status=done）⇒ 判定一次，真报告出来", () => {
+    const m = buildTrace(
       turn([
-        iter(1, [text("晚上好。"), tool("bash", '{"command":"ls"}')]),
-        iter(2, [text("完整报告内容")]),
+        iter(1, [text("干活："), tool("bash", '{"command":"ls"}')]),
+        iter(2, [text("PR #247 已经合了，我核完了。")]),
       ]),
     );
+    expect(m.report).toBe("PR #247 已经合了，我核完了。");
+    expect(m.reportIterIndex).toBe(2);
+  });
 
-    // 冻结的值 ≠ 真实值 —— 这就是用户看到的「报告没出来」
-    expect(frozen).toBe("晚上好。");
-    expect(final.report).toBe("完整报告内容");
-    expect(frozen).not.toBe(final.report);
+  it("⭐ 完整时间线：同一个 iter 从流式到结束，report 从 undefined 变成内容", () => {
+    const itersAt = (finalText: string) => [
+      iter(1, [text("晚上好。"), tool("bash", '{"command":"ls"}')]),
+      iter(2, [text(finalText)]),
+    ];
+
+    // t=0.5s 流式中 —— 不能有 report
+    expect(buildTrace(streamingTurn(itersAt("晚"))).report).toBeUndefined();
+    // t=3s 还在流
+    expect(buildTrace(streamingTurn(itersAt("晚上好。PR 已合"))).report).toBeUndefined();
+    // t=5s 轮次结束 —— 这时才判，且内容是全的
+    expect(buildTrace(turn(itersAt("晚上好。PR 已合"))).report).toBe("晚上好。PR 已合");
+  });
+
+  it("error 也是终态 ⇒ 照样能判（失败轮该显示的就显示）", () => {
+    const m = buildTrace(turn([iter(1, [text("失败的说明")])], undefined, "error"));
+    expect(m.report).toBe("失败的说明");
   });
 });
+
