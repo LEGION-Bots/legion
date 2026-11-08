@@ -1,0 +1,475 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>v5 · 固定窗执行中显示实时耗时</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#fbfaf7, #131316);
+    --surface: light-dark(#ffffff, #1a1a1f);
+    --surface-2: light-dark(#f5f4f0, #202026);
+    --border: light-dark(#e6e4dd, #2c2c34);
+    --border-soft: light-dark(#efeee8, #24242b);
+    --border-hi: light-dark(#d4d2c9, #3a3a44);
+    --text-1: light-dark(#1c1c1e, #ececf0);
+    --text-2: light-dark(#4a4a52, #b8b8c2);
+    --text-3: light-dark(#6e6e78, #90909c);
+    --text-4: light-dark(#8a8a94, #6b6b75);
+    --text-5: light-dark(#a8a8b2, #4d4d57);
+    --accent: light-dark(#9c6400, #f5a524);
+    --accent-soft: light-dark(rgba(156,100,0,.12), rgba(245,165,36,.14));
+    --accent-line: light-dark(rgba(156,100,0,.45), rgba(245,165,36,.45));
+    --danger: light-dark(#c0392b, #e06c75);
+    --ok: light-dark(#2f7d32, #7bc47f);
+    --fs-base: 13px;
+    --fs-meta: 11px;
+    --fs-label: 9px;
+    --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-5: 24px; --sp-6: 32px;
+    --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0;
+    background: var(--bg); color: var(--text-1);
+    font: var(--fs-base)/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  }
+  body { padding: var(--sp-6) var(--sp-5) 120px; }
+  .wrap { max-width: 1000px; margin: 0 auto; }
+
+  /* ── 页头 ── */
+  .doc-head { margin-bottom: var(--sp-6); padding-bottom: var(--sp-4); border-bottom: 1px solid var(--border); }
+  .kicker { font-family: var(--mono); font-size: var(--fs-label); letter-spacing: .12em; text-transform: uppercase; color: var(--text-4); font-weight: 600; margin-bottom: var(--sp-2); }
+  h1 { margin: 0 0 var(--sp-2); font-size: 27px; line-height: 1.25; font-weight: 650; letter-spacing: -.02em; }
+  .doc-sub { margin: 0; color: var(--text-3); font-size: 14px; max-width: 64ch; }
+
+  section { margin-bottom: 52px; }
+  h2 { display: flex; align-items: baseline; gap: var(--sp-3); margin: 0 0 var(--sp-4); font-size: 17px; font-weight: 620; letter-spacing: -.01em; }
+  h2 .no { font-family: var(--mono); font-size: 11px; font-weight: 600; color: var(--accent); letter-spacing: .08em; flex: none; }
+  h3 { margin: var(--sp-5) 0 var(--sp-3); font-size: 14px; font-weight: 620; color: var(--text-1); }
+  p { margin: 0 0 var(--sp-3); color: var(--text-2); }
+  p strong { color: var(--text-1); font-weight: 620; }
+  code { font-family: var(--mono); font-size: .92em; background: var(--border-soft); padding: 1px 4px; border-radius: 3px; color: var(--text-1); }
+  ul, ol { margin: 0 0 var(--sp-3); padding-left: 1.4em; color: var(--text-2); }
+  li { margin-bottom: var(--sp-2); }
+  li strong { color: var(--text-1); }
+
+  .quote { margin: var(--sp-4) 0; padding: var(--sp-3) var(--sp-4); background: var(--accent-soft); border-left: 2px solid var(--accent-line); border-radius: 0 6px 6px 0; color: var(--text-2); }
+  .quote b { color: var(--text-1); }
+
+  table { width: 100%; border-collapse: collapse; margin: var(--sp-3) 0 var(--sp-4); font-size: 12.5px; }
+  th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--border-soft); vertical-align: top; }
+  th { color: var(--text-4); font-weight: 600; font-size: var(--fs-meta); text-transform: uppercase; letter-spacing: .06em; }
+  td code { font-size: 11.5px; }
+
+  /* ── 演示台 ── */
+  .stage {
+    margin: var(--sp-4) 0;
+    padding: var(--sp-5);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+  }
+  .stage-label {
+    font-family: var(--mono); font-size: var(--fs-label); letter-spacing: .1em;
+    text-transform: uppercase; color: var(--text-4); margin-bottom: var(--sp-3); font-weight: 600;
+  }
+
+  /* ── 折叠条本体（照 v4 的 trace 结构）── */
+  .trace {
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--surface);
+    overflow: hidden;
+  }
+  .trace-head {
+    display: flex; align-items: center; gap: var(--sp-3);
+    padding: 7px 10px;
+    cursor: pointer; user-select: none;
+    background: none; border: 0; width: 100%; text-align: left;
+    font: inherit; color: inherit;
+  }
+  .trace-head:hover { background: var(--surface-2); }
+  .caret { flex: none; color: var(--text-4); font-size: 9px; width: 10px; transition: transform .15s; }
+  .trace.open .caret { transform: rotate(90deg); }
+  .marquee { flex: 1; min-width: 0; overflow: hidden; position: relative; height: 16px; }
+  .mq-line { height: 16px; line-height: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text-1); font-size: 12px; }
+  .trace.open .marquee { display: none; }
+
+  .trace-meta {
+    flex: none; display: flex; align-items: center; gap: 5px;
+    font-size: var(--fs-meta); color: var(--text-4);
+    font-variant-numeric: tabular-nums; white-space: nowrap;
+  }
+  .trace-meta .dot { width: 3px; height: 3px; border-radius: 50%; background: var(--border-hi); }
+  .trace-meta .failed { color: var(--danger); font-weight: 500; }
+
+  /* ⭐ 新增：实时耗时 */
+  .elapsed { font-variant-numeric: tabular-nums; }
+  /* 执行中：稍亮一点，暗示「这个数在动」 */
+  .elapsed.live { color: var(--text-3); }
+  /* 完成：回到常规 meta 色 */
+  .elapsed.done { color: var(--text-4); }
+
+  /* 跳动感：数字变化时闪一下 */
+  @keyframes tick {
+    0%   { opacity: .45; }
+    100% { opacity: 1; }
+  }
+  .elapsed.live.bump { animation: tick .28s ease-out; }
+
+  /* 历史消息：没有数据 → 不显示，这里只做对照示意 */
+  .ghost { color: var(--text-5); font-style: italic; }
+
+  /* ── 状态卡 ── */
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: var(--sp-4); margin: var(--sp-4) 0; }
+  .card { padding: var(--sp-4); background: var(--surface); border: 1px solid var(--border); border-radius: 10px; }
+  .card-h { display: flex; align-items: center; gap: var(--sp-2); margin-bottom: var(--sp-3); }
+  .tag { font-family: var(--mono); font-size: var(--fs-label); letter-spacing: .08em; text-transform: uppercase; padding: 2px 6px; border-radius: 4px; font-weight: 600; }
+  .tag.live { background: var(--accent-soft); color: var(--accent); }
+  .tag.done { background: light-dark(rgba(47,125,50,.12), rgba(123,196,127,.14)); color: var(--ok); }
+  .tag.hist { background: var(--border-soft); color: var(--text-4); }
+  .card p { margin: 0; font-size: 12.5px; }
+
+  /* ── 格式表 ── */
+  .fmt { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin: var(--sp-3) 0; }
+  .fmt-item { font-family: var(--mono); font-size: 12px; padding: 5px 10px; background: var(--surface-2); border: 1px solid var(--border-soft); border-radius: 6px; }
+  .fmt-item b { color: var(--accent); font-weight: 600; }
+
+  /* ── 问题卡 ── */
+  .q { margin: var(--sp-4) 0; padding: var(--sp-4); background: var(--surface); border: 1px solid var(--border); border-left: 3px solid var(--accent-line); border-radius: 0 8px 8px 0; }
+  .q-h { font-weight: 620; color: var(--text-1); margin-bottom: var(--sp-2); display: flex; align-items: center; gap: var(--sp-2); }
+  .q-h .qno { font-family: var(--mono); font-size: 10px; color: var(--accent); background: var(--accent-soft); padding: 1px 6px; border-radius: 4px; }
+  .opt { margin: var(--sp-2) 0; padding: var(--sp-2) var(--sp-3); background: var(--surface-2); border-radius: 6px; font-size: 12.5px; }
+  .opt b { color: var(--text-1); }
+  .opt.pick { background: var(--accent-soft); border-left: 2px solid var(--accent); }
+  .verdict { font-size: 12px; color: var(--text-3); margin-top: var(--sp-1); }
+
+  /* ── 时间轴 ── */
+  .timeline { display: flex; flex-direction: column; gap: 2px; margin: var(--sp-3) 0; }
+  .tl-row { display: grid; grid-template-columns: 64px 1fr; gap: var(--sp-3); align-items: center; font-size: 12px; }
+  .tl-t { font-family: var(--mono); color: var(--text-4); font-size: 11px; }
+  .tl-bar { display: flex; align-items: center; gap: var(--sp-2); }
+  .tl-bar code { background: none; padding: 0; color: var(--text-1); font-size: 12px; }
+  .tl-bar .marker { font-size: 10px; padding: 1px 5px; border-radius: 3px; background: var(--accent-soft); color: var(--accent); }
+
+  .note { font-size: 12px; color: var(--text-3); padding: var(--sp-2) var(--sp-3); background: var(--surface-2); border-radius: 6px; margin: var(--sp-3) 0; }
+  .note b { color: var(--text-1); }
+  .warn { border-left: 2px solid var(--danger); background: light-dark(rgba(192,57,43,.06), rgba(224,108,117,.08)); }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="doc-head">
+    <div class="kicker">legion · design / feature / chat-trace</div>
+    <h1>固定窗：执行中也显示实时耗时</h1>
+    <p class="doc-sub">
+      折叠条右侧的 meta 区，<b>执行中就把耗时显示出来</b>，1s 一跳，跟结束时的值无缝衔接。
+      对应 <a href="http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/legion/issues/266">#266</a>。
+    </p>
+  </div>
+
+  <!-- ═══════════ 0. 一句话 ═══════════ -->
+  <section>
+    <h2><span class="no">00</span> 一句话</h2>
+    <div class="quote">
+      同一个位置，<b>执行中就已经有数字在走</b>。<br>
+      现在：执行中 <code>9 步</code> → 完成 <code>9 步 · 54.4s</code><br>
+      目标：执行中 <code>9 步 · 12s</code>（在涨）→ 完成 <code>9 步 · 54.4s</code>（定格）
+    </div>
+    <p>用户原话：</p>
+    <div class="quote">
+      「我想让 <b>固定窗 执行中也显示 实时的耗时计时</b>，就跟结束的时候显示的那个耗时一样。」
+    </div>
+  </section>
+
+  <!-- ═══════════ 1. 三种状态 ═══════════ -->
+  <section>
+    <h2><span class="no">01</span> 三种状态（一次全看）</h2>
+
+    <div class="stage">
+      <div class="stage-label">A · 执行中（秒表在走）</div>
+      <div class="trace">
+        <button class="trace-head">
+          <span class="caret">▶</span>
+          <span class="marquee"><span class="mq-line">在查 reducer 里怎么配对 tool_result</span></span>
+          <span class="trace-meta">
+            <span>9 步</span>
+            <span class="dot"></span>
+            <span class="elapsed live" id="liveElapsed">12s</span>
+          </span>
+        </button>
+      </div>
+      <p style="margin-top:12px;font-size:12px;color:var(--text-3)">
+        ⭐ 数字每 1 秒跳一次。上面这个是<b>真的在走</b>（每 1s +1，到 60s 自动进位成 <code>1m 0s</code>）。
+      </p>
+    </div>
+
+    <div class="cards">
+      <div class="card">
+        <div class="card-h"><span class="tag live">执行中</span></div>
+        <div class="trace-meta" style="font-size:12px">
+          <span>9 步</span><span class="dot"></span><span class="elapsed live">12s</span>
+        </div>
+        <p style="margin-top:8px">有起点（<code>turnStart</code> 到了）⇒ 显示，且在涨。</p>
+      </div>
+
+      <div class="card">
+        <div class="card-h"><span class="tag done">已完成</span></div>
+        <div class="trace-meta" style="font-size:12px">
+          <span>9 步</span><span class="dot"></span><span class="elapsed done">54.4s</span>
+        </div>
+        <p style="margin-top:8px">有终值（<code>done</code> 带了 <code>elapsedMs</code>）⇒ 显示，定格。</p>
+      </div>
+
+      <div class="card">
+        <div class="card-h"><span class="tag hist">历史消息</span></div>
+        <div class="trace-meta" style="font-size:12px">
+          <span>9 步</span>
+        </div>
+        <p style="margin-top:8px">没有数据（从库里读，本来就没耗时）⇒ <b>不显示</b>，不编数。</p>
+      </div>
+    </div>
+
+    <div class="note">
+      <b>判据：</b>「不知道」和「是 0」是两件事 —— 历史消息没有耗时数据，
+      就<b>空着</b>，不要显示 <code>0s</code>。这条跟 #266 里「不编数字」是同一个原则。
+    </div>
+  </section>
+
+  <!-- ═══════════ 2. 格式 ═══════════ -->
+  <section>
+    <h2><span class="no">02</span> 格式（跟结束值同一套）</h2>
+    <p>复用现有的 <code>formatToolElapsed()</code>（<code>trace.ts</code>），<b>不新造一套格式</b>：</p>
+    <div class="fmt">
+      <div class="fmt-item">&lt; 1000ms → <b>820ms</b></div>
+      <div class="fmt-item">&lt; 60s → <b>54.4s</b>（一位小数）</div>
+      <div class="fmt-item">≥ 60s → <b>12m 8s</b></div>
+    </div>
+
+    <h3>⚠️ 但 1s 刷新会跟「一位小数」打架</h3>
+    <p>
+      这是本稿<b>最需要拍板</b>的地方。刷新是 1s，而格式带一位小数 ⇒
+      实时显示会变成 <code>12.0s</code> → <code>13.0s</code> → <code>14.0s</code>，
+      小数位永远是 0，<b>很怪</b>。
+    </p>
+
+    <div class="q">
+      <div class="q-h"><span class="qno">Q1</span> 实时值显示几位小数？</div>
+
+      <div class="opt">
+        <b>A. 实时显示整数秒，结束切到一位小数</b><br>
+        执行中 <code>12s</code> → 完成 <code>54.4s</code><br>
+        <span class="verdict">代价：结束那一刻从 <code>54s</code> 跳到 <code>54.4s</code>（0.4s 的微跳，人眼基本看不出）。</span>
+      </div>
+
+      <div class="opt pick">
+        <b>B. 实时也带一位小数，但只在变化时更新</b> ⭐ 倾向这个<br>
+        执行中 <code>12.0s</code> → <code>13.0s</code>（小数恒为 0，但格式跟结束值完全一致）<br>
+        <span class="verdict">好处：结束时<b>零跳变</b>（同一个格式函数，同一个值域）。<br>
+        坏处：小数位永远是 .0，有点占地方。</span>
+      </div>
+
+      <div class="opt">
+        <b>C. 实时显示整数，结束时也四舍五入成整数</b><br>
+        完成 <code>54s</code>（丢掉 .4）<br>
+        <span class="verdict">代价：改动了现有已完成消息的显示，<b>跟今天的观感不一致</b>，不推荐。</span>
+      </div>
+
+      <div class="opt">
+        <b>D. 实时把小数位做「跳秒」动画</b><br>
+        <code>12s</code> 里那个 <code>s</code> 每秒淡入一次<br>
+        <span class="verdict">代价：多一层动效要维护；而且「淡入」不传递额外信息，纯装饰。</span>
+      </div>
+
+      <p style="margin-top:12px;margin-bottom:0;font-size:12px;color:var(--text-3)">
+        <b>我倾向 B</b>：格式跟结束值<b>完全同源</b>，就不存在「切过去跳一下」的问题。
+        「.0 很怪」是审美问题，「跳变」是正确性问题 —— 先保正确性。
+      </p>
+    </div>
+  </section>
+
+  <!-- ═══════════ 3. 时间轴 ═══════════ -->
+  <section>
+    <h2><span class="no">03</span> 一整轮的时间轴</h2>
+    <p>标出「什么时候显示什么」，确认没有空窗和跳变：</p>
+
+    <div class="timeline">
+      <div class="tl-row"><span class="tl-t">t = 0</span><span class="tl-bar"><code>9 步</code><span class="marker">turnStart 到，起点记下</span></span></div>
+      <div class="tl-row"><span class="tl-t">t = 0.1s</span><span class="tl-bar"><code>1 步 · 0.0s</code></span></div>
+      <div class="tl-row"><span class="tl-t">t = 1s</span><span class="tl-bar"><code>1 步 · 1.0s</code></span></div>
+      <div class="tl-row"><span class="tl-t">t = 12s</span><span class="tl-bar"><code>4 步 · 12.0s</code></span></div>
+      <div class="tl-row"><span class="tl-t">t = 54.4s</span><span class="tl-bar"><code>9 步 · 54.4s</code><span class="marker">done 到，定格</span></span></div>
+      <div class="tl-row"><span class="tl-t">之后</span><span class="tl-bar"><code>9 步 · 54.4s</code> 不再变化</span></div>
+    </div>
+
+    <div class="note">
+      ⚠️ <b>t=0 那一瞬</b>：<code>turnStart</code> 到了但还没到第一个刷新点。
+      这时<b>可以</b>显示 <code>0.0s</code>（起点已知，值是真的），
+      也可以<b>先不显示</b>（等第一个 tick）。
+      倾向<b>立刻显示 <code>0.0s</code></b> —— 让用户一眼看到「计时开始了」，
+      比空着等 1 秒好。
+    </div>
+  </section>
+
+  <!-- ═══════════ 4. 边界 ═══════════ -->
+  <section>
+    <h2><span class="no">04</span> 边界情况</h2>
+    <table>
+      <thead><tr><th style="width:32%">情况</th><th>期望行为</th></tr></thead>
+      <tbody>
+        <tr><td><b>历史消息</b>（从库里读）</td><td>不显示耗时（没有数据，不编 <code>0s</code>）</td></tr>
+        <tr><td><b>中途 abort</b>（用户点停止）</td><td>跟 <code>done</code> 一样定格在最终值，不再跳</td></tr>
+        <tr><td><b>中途 error</b></td><td>定格 + 顺手清理起点（见 §06 的 bug）</td></tr>
+        <tr><td><b>切 agent 走开再回来</b></td><td>计时<b>继续</b>（起点在 store 里没丢）</td></tr>
+        <tr><td><b>切回一个已经跑完的轮次</b></td><td>显示终值，不起定时器</td></tr>
+        <tr><td><b>组件卸载</b></td><td><code>clearInterval</code>，无残留</td></tr>
+        <tr><td><b>超长耗时</b>（≥ 60s）</td><td><code>1m 8s</code> 格式，跟结束值一致</td></tr>
+        <tr><td><b>同一 agent 连跑多轮</b></td><td>每轮各自计自己的，互不影响</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ═══════════ 5. 走马灯的关系 ═══════════ -->
+  <section>
+    <h2><span class="no">05</span> 跟走马灯抢不抢位置</h2>
+    <p>
+      折叠条是 <code>flex</code>：走马灯 <code>flex:1</code>（占满剩余）+ meta <code>flex:none</code>（按内容宽）。
+      加了耗时 ⇒ meta 变宽 ⇒ 走马灯<b>被挤窄</b>。
+    </p>
+
+    <div class="stage">
+      <div class="stage-label">窄窗口对照（420px）</div>
+      <div style="width:420px">
+        <div class="trace">
+          <button class="trace-head">
+            <span class="caret">▶</span>
+            <span class="marquee"><span class="mq-line">在查 reducer 里怎么配对 tool_result</span></span>
+            <span class="trace-meta">
+              <span>9 步</span><span class="dot"></span><span class="elapsed live">12.0s</span>
+            </span>
+          </button>
+        </div>
+      </div>
+      <p style="margin-top:12px;font-size:12px;color:var(--text-3)">
+        走马灯自动省略号截断（<code>text-overflow: ellipsis</code>），不会撑破。
+        <b>meta 是 <code>flex:none</code>，永远优先保住</b> —— 这是对的，因为步数和耗时是硬信息。
+      </p>
+    </div>
+
+    <div class="note">
+      <b>结论：</b>不用改布局。走马灯本来就是「可以截断的软信息」，
+      meta 是「不能截断的硬信息」，<code>flex:none</code> 已经表达了这个优先级。
+    </div>
+  </section>
+
+  <!-- ═══════════ 6. 实现要点 ═══════════ -->
+  <section>
+    <h2><span class="no">06</span> 实现要点（给开发）</h2>
+
+    <h3>① store 暴露起点（不塞进消息对象）</h3>
+    <p><code>turnStartedAt</code> 从 <code>turnStart</code> 就存着 <code>performance.now()</code>，只是没暴露：</p>
+    <div class="note">
+      <code>function turnStartOf(turnId: string): number | undefined</code>
+    </div>
+    <p>
+      ⚠️ <b>不要</b>把起点塞进消息对象 —— 那个对象会进历史/缓存路径，
+      多一个「只对实时消息有意义」的字段，早晚有人拿它当持久数据用。
+    </p>
+
+    <h3>② 拆独立小组件跑定时器</h3>
+    <p>
+      <code>&lt;ElapsedTicker turnId fallbackMs /&gt;</code>：有 <code>fallbackMs</code>（已完成）直接显示，
+      没有才起 <code>setInterval</code>。
+    </p>
+    <div class="note warn">
+      ⚠️ <b>必须拆</b>：<code>$state</code> 更新会让<b>组件级</b>重渲染。
+      如果 <code>now</code> 放在 <code>ChatMessage</code> 里，每秒整条消息
+      （含 markdown 正文 + 几十条 trace 事件）都要重跑一遍。
+      拆成小组件 ⇒ 只有那个 <code>&lt;span&gt;</code> 重算。
+    </div>
+
+    <h3>③ 顺手修一个真 bug（本次调查发现）</h3>
+    <p><code>enrich()</code> 只在 <code>done</code> 时 <code>delete</code>，但 <code>error</code> 也是终点：</p>
+    <div class="note warn">
+      <b>现状：</b>一轮以 <code>error</code> 结束 ⇒ <code>turnStartedAt</code> 里那个 key <b>永远残留</b>。<br>
+      <b>修法：</b><code>error</code> 分支也 <code>delete</code>。同一个 Map，顺手一起改。
+    </div>
+
+    <h3>④ 三条已核实的结论（不用再查）</h3>
+    <table>
+      <thead><tr><th style="width:38%">担心的事</th><th>实际</th></tr></thead>
+      <tbody>
+        <tr><td><code>turnStartedAt.clear()</code> 会不会清掉在跑的轮次？</td><td><b>不会</b>。它只在 <code>reset()</code> 里，而 <code>reset()</code> 只在开发场景墙 <code>pickScene()</code> 调。</td></tr>
+        <tr><td>切 agent 时起点会不会丢？</td><td><b>不会</b>。<code>setAgent()</code> 完全不碰 <code>turnStartedAt</code>。</td></tr>
+        <tr><td>多 agent 并发会不会互相覆盖？</td><td><b>不会</b>。key 是 <code>{agent_id}#{turn_id}</code>（<code>host.rs:146</code>），全局唯一。</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ═══════════ 7. 验收 ═══════════ -->
+  <section>
+    <h2><span class="no">07</span> 验收判据（每条都要能红）</h2>
+    <table>
+      <thead><tr><th style="width:6%">#</th><th style="width:38%">怎么验</th><th>期望</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td>跑一轮 10s 的，盯着折叠条</td><td>能看到数字在变（不是只有完成后才出现）</td></tr>
+        <tr><td>2</td><td>对比 <code>done</code> 前后一帧</td><td><b>不跳变</b>（差 &lt; 200ms）</td></tr>
+        <tr><td>3</td><td>打开一个历史会话</td><td>不出现秒表在跑</td></tr>
+        <tr><td>4</td><td>跑到一半切走，10s 后切回</td><td>计时<b>接着走</b>（不是从 0 重来，也不是消失）</td></tr>
+        <tr><td>5</td><td>切 agent 十次</td><td>无残留定时器（dev 里数 <code>setInterval</code> 数量不增长）</td></tr>
+        <tr><td>6</td><td>一轮 5000 字的长回复，滚动</td><td>不掉帧（这是「拆组件」的验证；没拆大概率红）</td></tr>
+        <tr><td>7</td><td>让一轮跑到 60s 以上</td><td>格式从 <code>59s</code> 变 <code>1m 0s</code>，不出现 <code>60s</code></td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ═══════════ 8. 待拍板 ═══════════ -->
+  <section>
+    <h2><span class="no">08</span> 需要拍板的（就一条）</h2>
+    <div class="q">
+      <div class="q-h"><span class="qno">Q1</span> 实时值带不带一位小数？</div>
+      <p style="margin-bottom:8px">见 §02。我倾向 <b>B（带 .0，跟结束值同格式）</b>：</p>
+      <ul style="margin-bottom:0">
+        <li><b>B</b>：格式同源 ⇒ 结束零跳变。代价是小数位永远 .0</li>
+        <li><b>A</b>：实时整数、结束一位小数 ⇒ 结束跳 0.4s</li>
+      </ul>
+    </div>
+    <p style="font-size:12px;color:var(--text-3);margin-top:12px">
+      其余（拆组件、1s 刷新、不显示历史、顺手修 error 泄漏）都已确认，不需要再拍。
+    </p>
+  </section>
+
+</div>
+
+<script>
+  // ⭐ 让「执行中」那个数字真的在走 —— 演示 1s 刷新的观感
+  (function () {
+    var el = document.getElementById('liveElapsed');
+    if (!el) return;
+    var start = performance.now() - 12000;   // 从 12s 开始，看起来像跑到一半
+
+    function fmt(ms) {
+      if (ms < 1000) return Math.round(ms) + 'ms';
+      var s = ms / 1000;
+      if (s < 60) return s.toFixed(1) + 's';
+      var m = Math.floor(s / 60);
+      var rest = Math.round(s - m * 60);
+      return m + 'm ' + rest + 's';
+    }
+
+    setInterval(function () {
+      el.textContent = fmt(performance.now() - start);
+      // 跳一下
+      el.classList.remove('bump');
+      void el.offsetWidth;
+      el.classList.add('bump');
+    }, 1000);
+
+    el.textContent = fmt(performance.now() - start);
+  })();
+</script>
+</body>
+</html>

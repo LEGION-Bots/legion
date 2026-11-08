@@ -36,7 +36,7 @@ docs/design/
     ├── film-studio/           #   影视工作台（嵌入予物/影策画布）
     ├── rich-editor/           #   富文本输入框（内联附件，可跑原型）
     ├── timeline/              #   ⭐ 消息时间线（turn → iter → thinking/tool/message）
-    ├── chat-trace/            #   ⭐ 聊天痕迹的**披露量**（v1 = 9 方案调研 · v2 = 固定窗 + 走马灯 · v3 = MCP App 的 chiclet · v4 = 落地判据）
+    ├── chat-trace/            #   ⭐ 聊天痕迹的**披露量**（v1 = 9 方案调研 · v2 = 固定窗 + 走马灯 · v3 = MCP App 的 chiclet · v4 = 落地判据 · v5 = 实时耗时）
     ├── audit/                 #   ⭐ 工具调用记录（legion_audit 的界面，弹窗）
     ├── chat-scroll/           #   ⭐ 聊天的滚动行为（虚拟列表 / 回底 / 日分割）
     ├── agent-manager/         #   ⭐ 设置「伙伴」tab + 创建 agent（人格底色标签）
@@ -1001,6 +1001,7 @@ v1 更早。三份都留档不删（版本只增不改）。
 | [v2](./feature/chat-trace/v2-fixed-scroll-trace.html) | 2026-11-01 | ⭐⭐ **C 方案的落地形态**（煊 11-01 拍板方向）：**固定高度滚动窗 + murmur 垂直走马灯**。折叠态只有 **1 行**（32px），那一行是走马灯，滚着 agent 在干嘛；展开态过程进**固定高度窗**（180px 默认，120~280 可调），内容在里面自动往下滚，**聊天流总高度不再随过程增长**。⭐ **能动的原型**（静态图画不出"不断滚"），控制面板可调窗高 / 走马灯三模式 / 速度 | 原型 · 待煊看 |
 | [v3](./feature/chat-trace/v3-mcp-app-toolcall.html) | 2026-11-01 | ⭐⭐ **带 UI 的 tool call（MCP App）怎么处理**（火山搜索调研 6 家 + SEP-1865 规范正文）。**结论：业界不把它折进过程流，而是给独立显示模式 + 独立折叠形态。** ① 规范里 `display mode` 就有三档：`inline` / `fullscreen` / **`pip`（规范点名 timer 这类持久 widget 用这个）**，且「**Host always has final say**」② 六家形态：Copilot **chiclet card**（side-by-side 时原 inline widget 折成紧凑卡片留在对话里保留上下文）· CodeBuddy **placeholder**（历史消息不自动重挂，轻量占位点才加载，**avoid mounting dozens of iframes**）· Zimmer 「**带 view 的 tool call 不是 tool noise**，跟 message 同档」· io.Intelligence / CopilotKit / LobeHub（✦ 角标）③ 原型：chiclet 三态（运行中 / 历史占位 / 失败红）↔ 工作台 tab 双向联动 | 调研 + 落地 · 待煊判 |
 | [v4](./feature/chat-trace/v4-fixed-window-rules.html) | 2026-11-08 | ⭐⭐ **v2 形态的落地稿**（阿呆，接 #165）：**六条 v2 没写死、落地必踩的判据** —— ① 纯聊天轮次不该有折叠头（t1 真实数据：10 轮里 4 轮 `tools=0`）② 汇报边界要冻结判定 ③ 失败项始终可见要**机制**（脱离滚动流的失败条；`position: sticky` 实测**不行**）④ 窗内不显示 iter 标签 ⑤ **折叠态 = 固定显示最新一条**（不做走马灯：murmur 生成一次就固定，toolcall 才在变）⑥ **展开列表**：murmur 独立一行（冒号结尾）+ 每个 tool 各一行（组内第一个 `›`、后续 `↳ ›`）。murmur 取 `ThinkingPart` 最后一句（**不用让 agent 额外吐**）。**＋真实数据校准**：t1 平均 10.2 次工具调用/轮（v2 样本 4 的 2.5 倍），极端 46 次（11.5 倍）⇒ **v2 的杀手论证是「去掉方差」不是「省地方」**（全平铺 4→46 tool 是 431→5000px，v2 恒 212px）。**＋回答 v2 三个架构问题**：两个已被 #251 消掉，`ToolPart` 不用改契约。**三个待定项已于 2026-11-08 拍板**（固定最新一条 / 窗高 180 / 历史轮默认折叠）。可跑原型（折叠 32 / 展开 214 / 失败条固定 / 固定最新一条 / 用户上滚接管） | 原型 · 可进实现 |
+| [v5](./feature/chat-trace/v5-live-elapsed.html) | 2026-11-09 | ⭐ **执行中也显示实时耗时**（阿呆，接 #266）：折叠条右侧 meta 区，**执行中就把耗时显示出来**，1s 一跳，跟结束值无缝衔接。① **三种状态一次看全**：执行中 `9 步 · 12.0s`（在涨）/ 已完成 `9 步 · 54.4s`（定格）/ 历史消息 `9 步`（**不显示，不编 0s**）② 复用 `formatToolElapsed()` 不新造格式 ③ ⚠️ **1s 刷新跟「一位小数」打架**（`12.0s → 13.0s`，小数恒为 0）—— 四个选项，倾向 **B（实时也带 .0，跟结束值同源 ⇒ 零跳变）**，待煊拍 ④ 时间轴（t=0 就显示 `0.0s`，让用户看到「计时开始了」）⑤ 八个边界（历史/abort/error/切 agent/卸载/≥60s）⑥ 跟走马灯不抢位置（`flex:none` 已表达优先级）⑦ **顺手查出一个真 bug**：`error` 结束时不清理 `turnStartedAt` ⇒ 内存泄漏 ⑧ 三条已核实结论（`clear()` 只在场景墙 / `setAgent()` 不碰 / key 带 agent 前缀全局唯一）。可跑原型（那个数字真的在走） | 原型 · 待煊拍 Q1 |
 
 **这稿最该留下的三条：**
 
