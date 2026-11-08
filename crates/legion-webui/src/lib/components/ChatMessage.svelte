@@ -77,6 +77,39 @@
   });
 
   /**
+   * ⭐⭐ **折叠态 murmur 的位置** —— 停在哪一行。
+   *
+   * ## 正确行为（煊 2026-11-08 定）
+   *
+   * > 应该有新行那就快速翻到最新…没新行就停在那。
+   *
+   * ## 为什么不能是无条件动画
+   *
+   * 第一版是 `animation: mq-scroll 18s linear infinite` —— **永远在滚**。
+   * 后果：**历史消息（早就结束的轮次）也在滚个不停，看着像还活着**。
+   *
+   * ⇒ 位置由这里算：
+   *   - 有 N 行 ⇒ 顶到第 N 行（最后一行）
+   *   - 行数不变 ⇒ translateY 不变 ⇒ **CSS transition 也不会动**
+   *   - 新行来了 ⇒ 目标位移变大 ⇒ 滑一下
+   *
+   * 这就自然满足了「有新行才滚，没新行就停」——不需要额外的 timer 或状态。
+   */
+  const MQ_LINE_H = 16;
+
+  /**
+   * 只显示最后一行 ⇒ translateY(-(n-1) × 行高)。
+   *
+   * ⚠️ 用 `-100%` 不行：那是「整个列表高度」，多行时会滑出可视区。
+   *    必须按**行数 × 行高**算，才能精确停在最后一行。
+   */
+  const mqTransform = $derived.by(() => {
+    const n = trace?.murmurs.length ?? 0;
+    if (n <= 1) return "translateY(0)";
+    return "translateY(-" + (n - 1) * MQ_LINE_H + "px)";
+  });
+
+  /**
    * ⭐ **这条消息有没有被用户打断**（`aborted`）—— 消息级判断。
    *
    * ## 为什么必须消息级，不能逐个 iter 判（2026-10-31 真机反馈）
@@ -215,7 +248,7 @@
               <!-- 判据 ⑤：折叠态**只轮播 murmur**（toolcall 是机器签名，不进这一行） -->
               {#if !open && trace.murmurs.length > 0}
                 <span class="marquee">
-                  <span class="mq-track">
+                  <span class="mq-track" style:transform="{mqTransform}">
                     {#each trace.murmurs as m, i (i)}
                       <span class="mq-line">{m}</span>
                     {/each}
@@ -519,8 +552,10 @@
    * ⚠️ 轮播为什么成立：murmur 是**每组的标题**，流式期间不断有新的一组出现，
    *    所以列表一直在变长 —— 不像「左栏静止、右栏自己滚」那个病。
    *
-   * ⚠️ 用 CSS animation 而不是 rAF：不占主线程、不跟 React 式状态打架。
-   *    代价是「一圈走完才循环」，但这里本来就不需要精确控制。
+   * ⚠️ **原来是无限循环动画，那是错的**（煊 2026-11-08 指出）：
+   *    「历史消息已经结束了，走马灯也在滚个不停，好像还活着一样」
+   *    ⇒ 正确行为：**有新行才滑到最新，没新行就停在最后一行。**
+   *    所以位置由 JS 算（`mqTransform`），CSS 只负责过渡。
    */
   .marquee {
     flex: 1;
@@ -532,7 +567,12 @@
   .mq-track {
     display: flex;
     flex-direction: column;
-    animation: mq-scroll 18s linear infinite;
+    /* ⭐ 由 JS 控制位置（见 mqTransform）：**有新行才滑到最新，没新行就静止**。
+       ⚠️ 原来这里是 `animation: mq-scroll 18s linear infinite` ——
+          无条件无限循环，导致**历史消息（早就结束了）也在滚个不停**，
+          看着像还活着（煊 2026-11-08 指出）。 */
+    transition: transform 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+    will-change: transform;
   }
   .mq-line {
     height: 16px;
@@ -543,19 +583,10 @@
     color: var(--text-2);
     font-size: 12px;
   }
-  @keyframes mq-scroll {
-    from {
-      transform: translateY(0);
-    }
-    to {
-      /* 走完所有行（每行 16px）—— 行数变化时由浏览器按实际高度算 */
-      transform: translateY(-100%);
-    }
-  }
-  /* 偏好减少动画的人：别滚，停在第一条 */
+  /* 偏好减少动画的人：直接跳到最新，不要滑动过程 */
   @media (prefers-reduced-motion: reduce) {
     .mq-track {
-      animation: none;
+      transition: none;
     }
   }
 
