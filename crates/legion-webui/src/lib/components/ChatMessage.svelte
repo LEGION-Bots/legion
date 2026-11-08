@@ -53,6 +53,23 @@
     message.kind === "assistant" && message.iters.some((it) => it.endReason === "aborted"),
   );
 
+  /**
+   * **用户亲手改过展开状态的思考块**（key = `iterIndex:partIndex`）。
+   *
+   * 没记过的走 `shouldExpandThinking()` 的默认值；记过的**永远听用户的**。
+   *
+   * ## 为什么必须有这一层（2026-11-08 真机 bug）
+   *
+   * `open={shouldExpandThinking(hasText, isAborted)}` 是**受控**写法，
+   * 而 Svelte 把它和 `{p.text}` 编进同一个 `template_effect` ——
+   * 流式每来一个 delta 就整个 effect 重跑，`open` 被无条件赋回默认值，
+   * **用户手动展开的块下一帧就被收回去**。
+   *
+   * ⚠️ 别把它退回成"只绑默认值"：那不是样式问题，是**流式期间思考块打不开**。
+   * ⚠️ 也别改成"记住所有块的当前状态"—— 只有值**偏离默认**时才说明是用户在操作。
+   */
+  let userThinkingOpen = $state<Record<string, boolean>>({});
+
   /** 是不是最后一个 iter（流式中给圆点加高亮） */
   function isActive(turn: AssistantTurn, it: Iter): boolean {
     return turn.status === "streaming" && visibleIters[visibleIters.length - 1] === it;
@@ -234,8 +251,55 @@
                     ⚠️ `hasText` 是**消息级**（整条消息里有没有 text part），
                     所以一个 turn 有多个 iter 时，只要任一 iter 有正文就全折叠。
                     这是**有意的**（不该逐 iter 判定"这条算不算空"），别改成 iter 级。
+
+                    ══════════════════════════════════════════════════════
+                    ⭐⭐ 为什么 `open` 不是直接绑 `shouldExpandThinking(...)`
+                    ══════════════════════════════════════════════════════
+
+                    **2026-11-08 真机反馈的 bug：思维链一展开就被收回去。**
+
+                    根因（看 `curl localhost:1420/src/lib/components/ChatMessage.svelte`
+                    的编译产物就明白）：
+
+                    ```js
+                    $.template_effect(($0, $1) => {
+                      details_1.open = $0;                 // ← 无条件赋值，无脏检查
+                      $.set_text(text_10, $.get(p).text);  // ← 这一行让 effect 依赖 p.text
+                    }, [() => shouldExpandThinking(...), ...]);
+                    ```
+
+                    编译器把 `open` 和 `thinking-body` 的文本**合成同一个 effect**。
+                    于是流式每来一个 delta（`p.text` 变）⇒ 整个 effect 重跑
+                    ⇒ `details.open` 被**重新赋值**成默认值
+                    ⇒ 用户手动展开的 DOM 状态被抹掉。
+
+                    ⚠️ 这不是"偶尔闪一下"：**思考块在流式期间永远打不开**。
+                    只有 tool 块没事（它的 effect 里没有 `.open =`，是纯原生 details）。
+
+                    ## 修法：用户表态 > 默认值
+
+                    `userThinkingOpen` 记**用户亲手改过**的那些块；没记过才用默认值。
+                    ⇒ 流式再怎么写，只写 `p.text`，不会动用户的决定。
+
+                    ⚠️ 为什么用 `ontoggle` 而不是 `onclick`：点击 → 默认动作 → toggle
+                    的派发顺序依赖实现，toggle 是**状态已经变完**的事件，不用赌时序。
+
+                    ⚠️ 为什么 toggle 里要先比一次 `d.open !== want`：
+                    **程序化赋值 `d.open = $0` 也会触发 toggle 事件**。
+                    不比的话，我们自己每帧的"纠正"会被当成用户操作记下来，
+                    默认折叠的块就永远打不开了（把 bug 从 A 换成 B）。
                   -->
-                  <details class="thinking" open={shouldExpandThinking(hasText, isAborted)}>
+                  {@const thinkKey = `${it.index}:${i}`}
+                  <details
+                    class="thinking"
+                    open={userThinkingOpen[thinkKey] ?? shouldExpandThinking(hasText, isAborted)}
+                    ontoggle={(e) => {
+                      const d = e.currentTarget;
+                      // 程序和用户都走这里 —— 只有「用户点出来的状态」才值得记住
+                      const want = userThinkingOpen[thinkKey] ?? shouldExpandThinking(hasText, isAborted);
+                      if (d.open !== want) userThinkingOpen[thinkKey] = d.open;
+                    }}
+                  >
                     <summary class="thinking-head">{t().chat.thinking}</summary>
                     <div class="thinking-body">{p.text}</div>
                   </details>
