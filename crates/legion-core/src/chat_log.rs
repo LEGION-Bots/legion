@@ -475,6 +475,8 @@ pub fn get_turn(db: &Db, id: &str) -> Result<Option<ChatTurn>, DbError> {
             end_reason: head.end_reason,
             error: head.error,
             messages,
+            // 单查也有 seq —— 填上，别让它变成「假 0游标」
+            seq: Some(head.seq),
         }))
     })
 }
@@ -701,6 +703,11 @@ pub fn list_turns_full(db: &Db, agent_id: &str, q: &TurnQuery) -> Result<Vec<Cha
                 error: h.error,
                 // 没有消息的轮（异常的）给空数组，不塞假数据
                 messages: by_turn.remove(&h.seq).unwrap_or_default(),
+                // ⚠️⚠️ **必须搬**（2026-11-08 真 bug）：
+                //    SQL 早就查了 `t.seq`，分组也用它，但组装 ChatTurn 时丢了。
+                //    下游 `TurnDto.cursor` 因此只能写死 0 ⇒ 前端 `beforeSeq=0`
+                //    ⇒ `WHERE seq < 0` 恒空 ⇒ 「加载更老」永远不触发。
+                seq: Some(h.seq),
             })
             .collect())
     })
@@ -1278,6 +1285,7 @@ mod tests {
                 msg(ChatRole::User, "你好"),
                 msg(ChatRole::Assistant, "你好呀"),
             ],
+            seq: None,
         }
     }
 
@@ -1455,9 +1463,17 @@ mod tests {
         append_turn(&db, &t).unwrap();
         let got = get_turn(&db, "t1#1").unwrap().expect("应该读得到");
 
+        // ⚠️ `seq` **不能**参与 roundtrip 比较：写进去时它还是 `None`
+        //    （自增主键由 SQLite 分配），读回来才有值。这是**正确行为**，
+        //    不是不一致 —— 所以单独断言，别拿它当漂移。
+        assert!(got.seq.is_some(), "读回来的轮必须有 seq（翻页游标）");
         assert_eq!(
-            got, t,
-            "roundtrip 必须完全一致（含 reasoning / tool_calls）"
+            ChatTurn {
+                seq: None,
+                ..got.clone()
+            },
+            t,
+            "roundtrip 必须完全一致（含 reasoning / tool_calls；seq 除外）"
         );
         assert_eq!(got.iter_count(), 2, "2 条 assistant = 2 个 iter");
         assert_eq!(got.first_user_input(), Some("读一下 a.rs"));
@@ -2517,6 +2533,7 @@ mod turn_query_tests {
             end_reason: None,
             error: None,
             messages: vec![msg(ChatRole::User, user), msg(ChatRole::Assistant, reply)],
+        seq: None,
         };
         append_turn(db, &t).unwrap();
     }
@@ -2783,6 +2800,7 @@ mod list_turns_full_tests {
             end_reason: None,
             error: None,
             messages: msgs,
+        seq: None,
         };
         append_turn(db, &t).unwrap();
     }
@@ -2964,7 +2982,101 @@ mod list_turns_full_tests {
     }
 
     /// cursor 翻页可用（虚拟列表往前加载要靠它）。
+    /// ⭐⭐ **`list_turns_full` 必须把 seq 带出来**（2026-11-08 真 bug）
+    ///
+    /// ## 事故现场
+    ///
+    /// 用户：「滚到顶不加载更多」。
+    ///
+    /// 链条：`list_turns_full` 明明查了 `t.seq`、分组也用它，
+    /// 但组装 `ChatTurn` 时**丢掉了** ⇒ IPC 的 `TurnDto.cursor` 只能写死 0
+    /// ⇒ 前端 `oldestCursor = 0` ⇒ `beforeSeq=0` ⇒ `WHERE seq < 0` 恒空
+    /// ⇒ 前端判定「到头了」把 `hasOlder` 设成 false（再也回不来）。
+    ///
+    /// ## 为什么原来没测出来
+    ///
+    /// 隔壁 `cursor_paging_works` 用的是**硬编码**的 `let last_seq = 3i64;`
+    /// —— 手写的数字当然能翻页，而真实链路里前端拿到的是 0。
+    /// **测试替被测对象把答案写好了，所以永远验不到。**
+    ///
+    /// ⇒ 这条测试必须用**返回的 seq** 去翻页，一个数字都不许手写。
     #[test]
+    fn list_turns_full_exposes_seq_for_paging() {
+        let db = fresh();
+        for i in 1..=5 {
+            seed(
+                &db,
+                &format!("t1#{}", i),
+                &format!("2026-10-2{}T10:00:00Z", i),
+                vec![msg(ChatRole::User, &format!("第{}轮", i))],
+            );
+        }
+
+        // ① 第一页
+        let p1 = list_turns_full(
+            &db,
+            "t1",
+            &TurnQuery {
+                limit: Some(3),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(p1.len(), 3);
+
+        // ⭐ 每一轮都必须有 seq —— 没有就说明下游 cursor 会变成假 0
+        for t in &p1 {
+            assert!(
+                t.seq.is_some(),
+                "list_turns_full 必须填 seq（否则前端翻页游标恒为 0，加载更老永远失效）"
+            );
+        }
+
+        // ⭐ seq 必须**降序**（最新在前），且真的是库里的值
+        assert!(p1[0].seq > p1[1].seq, "第 1 页必须按 seq 降序");
+        assert!(p1[1].seq > p1[2].seq, "第 1 页必须按 seq 降序");
+
+        // ② 用**最后一条的 seq**（真实链路里前端就是这么拿的）翻下一页
+        let cursor = p1[2].seq.expect("上面断言过有值");
+        let p2 = list_turns_full(
+            &db,
+            "t1",
+            &TurnQuery {
+                limit: Some(3),
+                cursor: Some(cursor),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        assert_eq!(p2.len(), 2, "比 cursor 更老的应该还剩 2 轮");
+        assert_eq!(p2[0].id, "t1#2");
+        assert_eq!(p2[1].id, "t1#1");
+
+        // ⭐ 不许和第一页重复
+        for t in &p2 {
+            assert!(
+                !p1.iter().any(|x| x.id == t.id),
+                "翻页不能重复返回 {}",
+                t.id
+            );
+        }
+
+        // ③ 再往前翻应该空了
+        let cursor2 = p2[1].seq.expect("有值");
+        let p3 = list_turns_full(
+            &db,
+            "t1",
+            &TurnQuery {
+                limit: Some(3),
+                cursor: Some(cursor2),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(p3.is_empty(), "已经到头了");
+    }
+
     fn cursor_paging_works() {
         let db = fresh();
         for i in 1..=5 {

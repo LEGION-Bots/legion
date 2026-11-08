@@ -271,6 +271,48 @@
   async function doLoadOlder() {
     if (!scrollEl || !onLoadOlder || loadingOlder) return;
     loadingOlder = true;
+
+    /*
+     * ⭐⭐ loading 期间**刹停惯性**（煊 2026-11-08 指出）
+     *
+     * ## 病
+     *
+     * 慢慢滚到顶 ⇒ 加载正常。
+     * 但**快速一甩**带惯性触顶时：加载几毫秒就完了，
+     * **惯性还在飞** —— 引擎在下一帧又把 `scrollTop` 写回去，
+     * 把我们刚做的位置补偿**直接覆盖掉**，于是视口冲到顶/冲出去 ⇒ 白屏。
+     *
+     * 实测（合成惯性，每帧强制写 scrollTop 模拟引擎行为）：
+     * ```
+     * f50 forced=0 actual=0 rows=44   ← 加载刚要开始
+     * f55 forced=0 actual=0 rows=88   ← 已经插进来了，但补偿被覆盖
+     * f60 forced=0 actual=0 rows=88   ← 停在最顶（不是锚点位置）
+     * ```
+     *
+     * ## 修法
+     *
+     * 加载这段几百毫秒里，**把滚动事件掐掉**（`preventDefault`）。
+     * 只有 `passive: false` 才能真的阻止滚动 ——
+     * 原来那个 `wheel` 监听（`onUserInput`）是 passive 的，只能"知情"不能"拦"。
+     *
+     * ⚠️ 只在加载期间挂，完了立刻摘：常驻的非 passive wheel 监听会拖累滚动性能
+     *    （引擎要等主线程判定，不能直接合成）。
+     */
+    const el = scrollEl;
+    const brakeMomentum = (e: Event) => {
+      e.preventDefault();
+    };
+    let braking = true;
+    el.addEventListener("wheel", brakeMomentum, { passive: false });
+    el.addEventListener("touchmove", brakeMomentum, { passive: false });
+    /** 解刹（幂等）—— 补偿 + 绘制完成后立刻调，别让用户白等那 350ms */
+    const releaseBrake = () => {
+      if (!braking) return;
+      braking = false;
+      el.removeEventListener("wheel", brakeMomentum);
+      el.removeEventListener("touchmove", brakeMomentum);
+    };
+
     const t0 = performance.now();
     try {
       // ① 记锚点（**必须在 await 之前**，之后 DOM 就变了）
@@ -291,12 +333,29 @@
 
       syncAtBottom();
 
+      // ④.5 ⭐ **确认新内容真的画出来了，再撤遮罩**
+      //
+      // ⚠️ 踩过（煊 2026-11-08）：「loading 加载完后没有确保 DOM 把消息刷出来，
+      //    结果白屏，要主动滚动一下才刷出来」。
+      //
+      //    DOM 里有 ≠ 画出来了。等一帧（rAF）让浏览器把这次 DOM 变更
+      //    画进合成层，遮罩再撤——否则中间可能露出空白。
+      await new Promise<void>((r) => requestAnimationFrame(() => r()));
+
+      // ⭐ 补偿 + 绘制都完成了 —— **立刻解刹**。
+      //
+      // 剩下的 350ms 只是「遮罩最短显示时长」（防闪屏），
+      // 那段时间再锁着滚动就是白等。
+      releaseBrake();
+
       // ⑤ 撑够最小显示时长（本机 SQLite 几毫秒，太快会像闪屏）
       const elapsed = performance.now() - t0;
       if (elapsed < LOAD_MASK_MIN_MS) {
         await new Promise<void>((r) => setTimeout(r, LOAD_MASK_MIN_MS - elapsed));
       }
     } finally {
+      // 幂等：正常路径上面已经解过刹了（early return 时靠这里兜底）
+      releaseBrake();
       loadingOlder = false;
     }
   }
@@ -341,6 +400,7 @@
     //    现在靠 `lastScrollTop` 区分，任何滚动方式都覆盖到。
     // ⚠️ 用 `scrollTop < LOAD_THRESHOLD` 是安全的 —— 全 DOM 时它不会被任何
     //    「补偿」改写成 0（那是虚拟列表时代的病：补负值被钳到 0 ⇒ 死循环）。
+
     if (hasOlder && !pinnedToBottom && st < LOAD_THRESHOLD) {
       void doLoadOlder();
     }

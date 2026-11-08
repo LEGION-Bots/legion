@@ -549,9 +549,22 @@ impl From<legion_core::domain::chat::ChatTurn> for TurnDto {
             elapsed_ms: t.elapsed_ms,
             end_reason: t.end_reason.map(|e| e.as_str().to_string()),
             error: t.error,
-            // 详情读回来时没有游标概念（它是列表翻页用的）；填 0 表示「不适用」。
-            // ⚠️ 不能用 `-1` 之类当哨兵 —— 前端要做 `?? ` 判断时会被骗。
-            cursor: 0,
+            // ⚠️⚠️ **这里不能写死 0**（2026-11-08 真 bug）
+            //
+            // 原来的注释是「详情读回来时没有游标概念，填 0 表示不适用」——
+            // 但 `TurnDto` **既给列表用、又给详情用**：
+            // `agent_get_recent_turns` 返回的就是这个类型，而列表要靠 `cursor` 翻页。
+            //
+            // 写死 0 的后果链：
+            //   前端 `oldestCursor = turns[last].cursor = 0`
+            //   ⇒ 加载更老时 `beforeSeq=0`
+            //   ⇒ 后端 `WHERE seq < 0` **恒空**
+            //   ⇒ 前端判定「到头了」，把 `hasOlder` 设成 false（且再也回不来）
+            //   ⇒ **滚到顶永远不加载**。
+            //
+            // ⇒ 填真 seq（`ChatTurn.seq`）；`None` 只在刚写入那条路上出现，
+            //    而那条路不参与翻页。
+            cursor: t.seq.unwrap_or(0),
             messages: t.messages.into_iter().map(Into::into).collect(),
         }
     }
