@@ -1092,43 +1092,35 @@
   // ```
   //
   // ⭐ 两条规则：
-  //   1. **murmur 独立成一行**（结尾带 `：`），**不跟第一个 tool 合并**
+  //   1. **murmur 独立成一行**（不加冒号），**不跟第一个 tool 合并**
   //      —— 我一开始把 murmur 当第一个 tool 的前缀，读起来像「murmur 只属于那个 tool」，
   //         而实际上它是**这一组**的标题。
-  //   2. 每个 tool **各自一行**，前面 `↳`（同组）+ `›`（工具图标）
-  // ⚠️ 缩进规则（煊 2026-11-08 给的格式）：
-  //    组里**第一个** tool 只有 `›`，
-  //    **后续**的才加 `↳` 折角（表示「接着上一个动作」）。
-  let inGroup = false;
+  //   2. 每个 tool **各自一行**，**都带** `↳ ›` ——
+  //      ⚠️ 第一版让组里第一个 tool 不带 `↳`（煊最早的格式），
+  //         结果视觉上第一个比后面的「少一个符号」，怎么调对齐都膈应。
+  //         煊 2026-11-08：**要么都有要么都没有**。
+  //      ⇒ 选「都有」：`↳` 读作「这些动作都属于上面那句 murmur」，
+  //         语义顺，且天然对齐（不用占位 hack）。
   events.forEach((ev) => {
     if (ev.kind === 'think') {
-      // murmur 行：人话 + 结尾冒号（表示「下面是它引出的动作」）
+      // murmur 行：人话，不加冒号（它已经独立一行了，冒号没有所指）
       const row = document.createElement('div');
       row.className = 'ev murmur-row';
-      row.innerHTML = '<span class="nm">' + ev.text + ' ：</span>';
+      row.innerHTML = '<span class="nm">' + ev.text + '</span>';
       evScroll.appendChild(row);
-      inGroup = false;   // 新的一组开始
       return;
     }
 
     const row = document.createElement('div');
     row.className = 'ev' + (ev.fail ? ' fail' : '') + (ev.ok ? ' ok' : '');
-    // 组内第一个不加折角；后续加 ↳
-    // ⚠️ 组里**第一个**不显示 ↳，但**必须占同样的宽度** ——
-    //    第一版直接给了空字符串，结果第一个 tool 比后面几行左移 12px，
-    //    工具名 / 参数全都不对齐（煊 截图为证）。
-    //    ⇒ 留一个同宽的空 span 当占位。
-    const fold = inGroup
-      ? '<span class="murmur-cont">↳</span>'
-      : '<span class="murmur-cont" aria-hidden="true"></span>';
+    // ⭐ 每行都带 ↳（没有例外，所以不需要占位 hack）
     row.innerHTML =
-      fold +
+      '<span class="murmur-cont">↳</span>' +
       '<span class="ico">' + (ev.fail ? '✕' : '›') + '</span>' +
       '<span class="nm">' + ev.name + '</span>' +
       '<span class="args">' + ev.sig + '</span>' +
       '<span class="ms">' + ev.ms + '</span>';
     evScroll.appendChild(row);
-    inGroup = true;
   });
 
   // ⭐ 失败条：脱离滚动流，永远钉在窗底
