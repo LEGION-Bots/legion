@@ -110,21 +110,11 @@
 
 ### 1.2 改版先行：先出设计稿，再动代码 ⭐
 
-**每次界面改版，第一步不是改代码，是出一版静态 HTML preview。**
+**每次界面改版，第一步不是改代码，是出一版静态 HTML preview；定稿前不许动 webui。**
+没定稿就写实现 = 拿代码当草稿，改一次赔一遍。
 
-1. 在 `docs/design/` 对应族目录新增一版（`v<NN>-<slug>.html`，**不覆盖旧版**，编号族内递增）
-2. ⭐ **当场登记 `docs/design/README.md`**（族目录树 + 该族小节 + 署名行），**和稿子同一笔提交**
-3. 人（煊）+ agent 一起过定稿
-4. 才动 webui（快通道）
-
-**定稿前不许动 webui** —— 没定稿就写实现 = 拿代码当草稿，改一次赔一遍。
-
-⚠️ **第 2 步最容易漏，且漏了不会有人替你发现**（2026-10-22 实测：`film-studio/` 三版稿子
-2026-10-20 出、**从未登记也从未入库**，两天后我自己都当成别人的稿子报上去了 ——
-见 §6「提交前看 `git status` 全貌」）。
-**判据：出稿和登记是同一件事的两个动作，不是两件事。** 稿子写完当场登记，别攒。
-
-> 编号规则 / 版本表 → [`docs/design/README.md`](./docs/design/README.md)
+> 步骤（编号 / 目录 / **当场登记 `docs/design/README.md`**）→ `skill load frontend-dev` §1.0 + [`docs/design/README.md`](./docs/design/README.md)。
+> ⚠️ 最容易漏的是**登记**：稿子写完当场登记，别攒（漏了不会有人替你发现）。
 
 ### 1.3 三条硬约束（违反了快通道就散架）
 
@@ -140,78 +130,27 @@
 
 ### 1.4 一条架构规矩：**状态不能只活在组件里**
 
-| 放哪 | 放什么 | 怎么测 |
-|---|---|---|
-| `lib/**/*.ts`（纯函数） | 状态转移 / 业务规则 | **vitest** |
-| `lib/**/*.svelte.ts` | 把纯函数接到 `$state` 的**薄** store | 间接覆盖 |
-| `*.svelte`（组件） | **只管渲染** | CDP |
-
-**判据**：一段逻辑**只能在浏览器里点着看**、写不出单测 ⇒ 它该被挪出组件。
+纯函数（vitest 可测）→ 薄 store（接到 `$state`）→ 组件只管渲染。
+**判据**：一段逻辑只能在浏览器里点着看、写不出单测 ⇒ 它该被挪出组件。
+> 放哪 / 怎么测的对照表 → `skill load frontend-dev` §5。
 
 ---
 
-## 3. 目录结构
+## 3. 关键位置（目录树不维护）
 
-```
-legion/
-├── AGENTS.md               # 本文档（纪律 + 导航）
-├── Cargo.toml              # workspace 根
-├── .ides/<name>/SKILL.md   # ⭐ **项目 skill = 开发指引的唯一事实源**（随代码入库）
-├── .gitea/issue_template/  # issue 模板（doc-rot 等）
-├── docs/
-│   ├── design.md           # 设计思路（为什么这么想 / 取舍 / 待定项）
-│   ├── business.md         # **我们的商业决定**（形态·定价·上游选型·设计红线）
-│   ├── research/           # ⭐ **外部调研**（legal / market / tech，见其 README）
-│   │                        法条 / 竞品 / 市场 / 上游条款 —— ⚠️ **调研不是判据**
-│   ├── telemetry.md        # 埋点上报：需求 + 采集端点协议（给 tckm.ten）
-│   ├── tool-design.md      # ⭐ **tool 设计规范**（给 agent 的工具一律照它）
-│   ├── design/             # UI 设计稿（**按族分目录，编号族内递增**，见 §1.2）
-│   │   ├── README.md           # 三族地图 + 版本表 + 规矩
-│   │   ├── main/               # 主界面（整体布局/结构）
-│   │   ├── spec/               # 参数稿（密度/色板等，不是新界面）
-│   │   └── feature/<族>/       # 分稿（onboarding / tool-narrative / …）
-│   └── arch/               # 架构图（每版一份，编号递增）
-│       ├── README.md           # 版本表 + 规矩
-│       └── v1-domains-channels.html
-└── crates/
-    ├── legion-core/      # 合租房的框架（平台内核）—— **绝不依赖 tauri，能单跑**
-    │   ├── src/          # ⚠️ 模块清单以 `lib.rs` 为准（枚举容易过时）。
-    │                     #   现主要有：domain（纯类型）/ ports（trait）/ paths（路径注册表）/
-    │                     #   authority（授权表）/ fs_profile_store / db / todo / browser /
-    │                     #   document / local_server / mcp / **logging（日志，见 §5.5）**
-    │   └── tests/        # cargo test -p legion-core 直接过 = 铁律的验证
-    │
-    ├── legion-ides/      # ⭐ **适配器**（待建）：impl AgentHost，内部持有 ides_core::Agent
-    │                     #    两边都不认识对方，翻译只在这儿。判据：只翻译，不决策
-    │
-    └── legion-webui/
-        ├── package.json / vite.config.ts / svelte.config.js / tsconfig.json
-        ├── index.html
-        ├── probe.html       # 通道试验台（dev 页：真 Host + 桩 server，验三条通道）
-        ├── view.html        # 试验台用的最小 MCP App（View 侧）
-        ├── public/
-        │   ├── sandbox.html         # 沙箱容器（双层 iframe 外层，隔离用，见 D11）
-        │   └── workbench-demo.html  # 假工作台页面（iframe 里跑，见 `docs/arch/` D11）
-        ├── src/            # Svelte 前端
-        │   ├── lib/
-        │   │   ├── ipc/        # IPC 适配层（契约 + 真/假 adapter）
-        │   │   ├── i18n/       # 多语言：messages/（zh 基准 + en）+ store
-        │   │   ├── theme/      # 主题：内部 token → MCP 标准色板变量映射
-        │   │   ├── chat/       # 聊天领域：reducer（纯函数）+ store + fixtures
-        │   │   ├── shell/      # 外壳领域：nav（图标数据）+ shell store（视图状态）
-        │   │   ├── workbench/  # 工作台领域：model（纯函数）+ fixtures + store + host（MCP 宿主原语）
-        │   │   ├── events/     # 事件总线（D13）：events + bus + wire（接线板）
-        │   │   ├── managers/   # 平台管理界面的工具面：app / agents / workbenches / tools
-│   │   ├── tools/      # ⭐ 平台工具的界面：registry（name→组件）+ ToolCard + 各工具
-│   │   ├── document/   # ⭐ 文档域（legion_show）：store + geometry（坐标换算，纯函数）
-        │   │   └── components/ # 纯渲染组件（见下）
-        │   ├── probe/      # 通道试验台的宿主侧代码（main / stub-client / view-app）
-        │   ├── App.svelte
-        │   ├── main.ts
-        │   └── app.css     # 调色板 CSS 变量（单一事实源）
-        └── src-tauri/      # Rust 壳
-            └── src/main.rs
-```
+⚠️ **本节不列目录树** —— 树会腐化（叶子目录一加就没人改），且对 agent 无用（直接 `ls` 更快）。
+**以实际文件系统为准**：`crates/legion-core/src/lib.rs` 的模块清单、`ls crates/legion-webui/src/lib/`。
+
+只留四条**跑不掉**的位置判据：
+
+| 位置 | 是什么 |
+|---|---|
+| `crates/legion-core/` | 平台的肉 —— **绝不依赖 tauri，能单跑**（验证=`cargo test -p legion-core`） |
+| `crates/legion-ides/` | 跟外部内核打交道的**适配器**（只翻译，不决策） |
+| `crates/legion-webui/src-tauri/` | Rust **壳** —— 只放窗口 + IPC 转发（见下「壳归壳」） |
+| `.ides/<name>/SKILL.md` | ⭐ **项目 skill = 开发指引的唯一事实源**（随代码入库） |
+
+文档分工见 §7.1 那张表（**不在这里重复**）。
 
 ### 铁律：壳归壳
 
@@ -397,19 +336,11 @@ legion/
   ⚠️ **刷新不许打断用户** —— 抽屉 / 编辑中的草稿 / 滚动位置 / 选中项都不能重置。
   靠的是**状态分离**（数据在 store、UI 状态也在 store 但 refresh 不碰它），
   不是靠"刷新时小心一点"。判据：**用户看到的是「内容就地更新」，不是「界面重来一遍」**。
-- ⭐ **UI 改动默认走快通道**（`npm run dev` + 浏览器），不要动不动开 tauri dev
-- ⭐ **组件不许 import `@tauri-apps/api`**，一切 IPC 走 `ipc.call(...)`
-- ⭐ **新命令三步走**：contract → mock → Rust
-- ⭐ **mock 要「夹具」不要「模拟器」**：一条命令能到达 + 每次结果一样
-- ⭐ **UI 状态一次全展现**（状态墙），别一个个走过去看
-- ⭐ **业务逻辑放纯函数（可 vitest 单测），组件只管渲染**
-- ⭐ **改完跑 `npm test` + `npm run typecheck` + `npm run check:tokens` + `npm run check:i18n`**（L1 四闸）
-- ⭐ **UI 文案一律走 `t()`**，消息表在 `src/lib/i18n/messages/`（基准是 `zh.ts`）
-- ⭐ **译文必须同形状** —— `const xx: Messages`，缺 key **编译期报错**
-- ⭐ **别拿 `t` 当变量名**（`as t` / `(t) =>` 会遮蔽 i18n 的 `t`）
-- ⭐ **颜色一律走 token**（`var(--token)`），组件里**不许写色值字面量**
-- ⭐ **双主题用 `light-dark(浅, 深)`**，切主题只改 `color-scheme`
-- ⭐ **调全局字号改 `--fs-base` 一处**，别去各组件打地鼠
+- ⭐⭐ **动前端之前先 `skill load frontend-dev`** —— 做法细节**全在那本里**，本文档不复述：
+  IPC 三步走（contract → mock → Rust）· mock 要夹具不要模拟器 · 状态墙 · 状态放哪 ·
+  i18n 同形状 + 别拿 `t` 当变量名 · 色板 token / `light-dark` / `--fs-base` ·
+  L1 四闸（`npm test` + `typecheck` + `check:tokens` + `check:i18n`）。
+  ⭐ **这里只留三条一犯就散架的硬约束**（§1.3）+ 一条：**UI 改动默认走快通道**，别动不动开 tauri dev
 - ⭐ **`src-tauri` 只放壳**，业务逻辑不许进壳
 - ⭐ **慢通道 agent 自动化只在 Windows 成立**（2026-10-18 核实）：`additionalBrowserArgs` 开 CDP 端口
   ⇒ 操作真窗口 + 调真 IPC（见 [`docs/e2e-dogfood.md`](./docs/e2e-dogfood.md)）；
@@ -776,6 +707,8 @@ grep -n "<函数名>" <文件>
 
 **为什么是两条轴**：一条轴表达不了「根因清楚了但这件事很大」——
 那是「确定 + 架构级」，我该自己做，不是派出去。
+
+⭐ **第三轴 = `模块/<名>`**：前两轴说「能不能做 / 派不派」，这一轴说**「谁的事」**。开 issue 就带上（模块清单与归属目录见 Gitea 标签列表，本文档不复述）。
 
 #### issue 认领：软锁，靠自觉
 

@@ -21,8 +21,13 @@ description: **legion WebUI（Svelte 5 + Vite）的完整开发指引**（2026-1
 
 1. 出新版 HTML preview → 对应的**族目录**里新增一版（`docs/design/main/`、`spec/`、`feature/<族>/`，
    命名 `v<NN>-<slug>.html`，**不覆盖旧版**；编号是**族内序号**，不是全局序号）
-2. 人（煊）+ agent 一起过定稿
-3. 前端 mock 开发（快通道，`crates/legion-webui` + `npm run dev`）
+2. ⭐ **当场登记 `docs/design/README.md`**（族目录树 + 该族小节 + 署名行），**和稿子同一笔提交**
+3. 人（煊）+ agent 一起过定稿
+4. 前端 mock 开发（快通道，`crates/legion-webui` + `npm run dev`）
+
+> ⚠️ **第 2 步最容易漏，且漏了不会有人替你发现**（2026-10-22 实测：`film-studio/` 三版稿子
+> 2026-10-20 出、**从未登记也从未入库**，两天后我自己都当成别人的稿子报上去了）。
+> **判据：出稿和登记是同一件事的两个动作，不是两件事。** 稿子写完当场登记，别攒。
 
 - 第 1 步是**纯静态 HTML**（CSS 内联、单文件、浏览器直接开）——**不是改 webui 代码**
 - **定稿前不许动 webui**：没定稿就写实现 = 拿代码当草稿，改一次赔一遍
