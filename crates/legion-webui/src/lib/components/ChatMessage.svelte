@@ -48,7 +48,7 @@
    *
    * 判据：**「记住上一帧的值」这类逻辑，不该进响应式系统。**
    */
-  let memo: { id: string; text: string | undefined } = { id: "", text: undefined };
+  let memo: { id: string; iterIndex: number | undefined } = { id: "", iterIndex: undefined };
 
   /**
    * 露在窗外的正文 —— 判据 ②：**冻结判定**。
@@ -59,21 +59,87 @@
    * ⭐ 用 `$derived.by` 而不是 `$effect`：求值期间改非响应式变量是安全的，
    * 不会触发循环。
    */
-  const reportText = $derived.by(() => {
+  // ⭐⭐ 冻结的是「**哪个 iter 是汇报**」，不是「汇报的文字」
+  const frozenReportIter = $derived.by(() => {
     if (message.kind !== "assistant") return undefined;
-    const now = trace?.report;
+    const now = trace?.reportIterIndex;
 
     if (memo.id !== message.id) {
       // 换消息了：重新开始认
-      memo = { id: message.id, text: now };
+      memo = { id: message.id, iterIndex: now };
       return now;
     }
-    // 同一条消息：只接受「从无到有」
-    if (memo.text === undefined && now !== undefined) {
-      memo = { id: message.id, text: now };
+    // 同一条消息：只接受「从无到有」（认过就不反悔）
+    if (memo.iterIndex === undefined && now !== undefined) {
+      memo = { id: message.id, iterIndex: now };
       return now;
     }
-    return memo.text;
+    return memo.iterIndex;
+  });
+
+  /**
+   * 汇报正文 —— **实时读**那个 iter 的 text。
+   *
+   * ⚠️⚠️ 这里必须实时读，不能存起来（2026-11-08 真机 bug）：
+   *
+   * 第一版把 report 字符串存进 memo，结果**流式时冻住了**：
+   *
+   * ```text
+   * t=0.5s   report = "晚"         → memo.text = "晚"
+   * t=3s     report = "晚上好。PR #247 已经合了…"
+   *          reportText 仍然返回 "晚"    ← 页面只显示「晚上」两个字
+   * ```
+   *
+   * 用户得切走 agent 再切回来（组件重建、memo 清零）才刷出来。
+   *
+   * ⇒ 冻结的应该是**判定**（哪个 iter 是汇报），内容必须跟着流式长。
+   */
+  const reportText = $derived.by(() => {
+    if (message.kind !== "assistant") return undefined;
+    const idx = frozenReportIter;
+    if (idx === undefined) return undefined;
+
+    const it = message.iters.find((i) => i.index === idx);
+    if (!it) return trace?.report;
+
+    const text = it.parts
+      .filter((p) => p.kind === "text")
+      .map((p) => (p.kind === "text" ? p.text : ""))
+      .join("");
+    return text === "" ? undefined : text;
+  });
+
+  /**
+   * ⭐⭐ **折叠态 murmur 的位置** —— 停在哪一行。
+   *
+   * ## 正确行为（煊 2026-11-08 定）
+   *
+   * > 应该有新行那就快速翻到最新…没新行就停在那。
+   *
+   * ## 为什么不能是无条件动画
+   *
+   * 第一版是 `animation: mq-scroll 18s linear infinite` —— **永远在滚**。
+   * 后果：**历史消息（早就结束的轮次）也在滚个不停，看着像还活着**。
+   *
+   * ⇒ 位置由这里算：
+   *   - 有 N 行 ⇒ 顶到第 N 行（最后一行）
+   *   - 行数不变 ⇒ translateY 不变 ⇒ **CSS transition 也不会动**
+   *   - 新行来了 ⇒ 目标位移变大 ⇒ 滑一下
+   *
+   * 这就自然满足了「有新行才滚，没新行就停」——不需要额外的 timer 或状态。
+   */
+  const MQ_LINE_H = 16;
+
+  /**
+   * 只显示最后一行 ⇒ translateY(-(n-1) × 行高)。
+   *
+   * ⚠️ 用 `-100%` 不行：那是「整个列表高度」，多行时会滑出可视区。
+   *    必须按**行数 × 行高**算，才能精确停在最后一行。
+   */
+  const mqTransform = $derived.by(() => {
+    const n = trace?.murmurs.length ?? 0;
+    if (n <= 1) return "translateY(0)";
+    return "translateY(-" + (n - 1) * MQ_LINE_H + "px)";
   });
 
   /**
@@ -215,7 +281,7 @@
               <!-- 判据 ⑤：折叠态**只轮播 murmur**（toolcall 是机器签名，不进这一行） -->
               {#if !open && trace.murmurs.length > 0}
                 <span class="marquee">
-                  <span class="mq-track">
+                  <span class="mq-track" style:transform="{mqTransform}">
                     {#each trace.murmurs as m, i (i)}
                       <span class="mq-line">{m}</span>
                     {/each}
@@ -251,7 +317,8 @@
                     <!-- 判据 ⑥：每 tool 一行，**都带** ↳（没有例外，天然对齐） -->
                     <div class="ev" data-status={ev.status}>
                       <span class="murmur-cont" aria-hidden="true">↳</span>
-                      <span class="ico">{ev.status === "error" ? "✕" : "›"}</span>
+                      <!-- ⭐ 三态标志（旧组件的 ✓/●/✕ 不能丢）：running 在跑 / done 成功 / error 失败 -->
+                      <span class="ico" data-state={ev.status}>{ev.status === "error" ? "✕" : ev.status === "running" ? "●" : "✓"}</span>
                       <span class="nm">{ev.name}</span>
                       <span class="args">{ev.sig}</span>
                       {#if ev.elapsedMs !== undefined}
@@ -519,8 +586,10 @@
    * ⚠️ 轮播为什么成立：murmur 是**每组的标题**，流式期间不断有新的一组出现，
    *    所以列表一直在变长 —— 不像「左栏静止、右栏自己滚」那个病。
    *
-   * ⚠️ 用 CSS animation 而不是 rAF：不占主线程、不跟 React 式状态打架。
-   *    代价是「一圈走完才循环」，但这里本来就不需要精确控制。
+   * ⚠️ **原来是无限循环动画，那是错的**（煊 2026-11-08 指出）：
+   *    「历史消息已经结束了，走马灯也在滚个不停，好像还活着一样」
+   *    ⇒ 正确行为：**有新行才滑到最新，没新行就停在最后一行。**
+   *    所以位置由 JS 算（`mqTransform`），CSS 只负责过渡。
    */
   .marquee {
     flex: 1;
@@ -532,7 +601,12 @@
   .mq-track {
     display: flex;
     flex-direction: column;
-    animation: mq-scroll 18s linear infinite;
+    /* ⭐ 由 JS 控制位置（见 mqTransform）：**有新行才滑到最新，没新行就静止**。
+       ⚠️ 原来这里是 `animation: mq-scroll 18s linear infinite` ——
+          无条件无限循环，导致**历史消息（早就结束了）也在滚个不停**，
+          看着像还活着（煊 2026-11-08 指出）。 */
+    transition: transform 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+    will-change: transform;
   }
   .mq-line {
     height: 16px;
@@ -543,19 +617,10 @@
     color: var(--text-2);
     font-size: 12px;
   }
-  @keyframes mq-scroll {
-    from {
-      transform: translateY(0);
-    }
-    to {
-      /* 走完所有行（每行 16px）—— 行数变化时由浏览器按实际高度算 */
-      transform: translateY(-100%);
-    }
-  }
-  /* 偏好减少动画的人：别滚，停在第一条 */
+  /* 偏好减少动画的人：直接跳到最新，不要滑动过程 */
   @media (prefers-reduced-motion: reduce) {
     .mq-track {
-      animation: none;
+      transition: none;
     }
   }
 
@@ -670,10 +735,20 @@
     color: var(--text-5);
     font-variant-numeric: tabular-nums;
   }
+  /* ⭐ 图标三态颜色（跟旧组件一致：✓ 绿 / ● 进行中 / ✕ 红）——
+     光有形状不够，颜色是最快的那一眼。 */
+  .ev .ico[data-state="done"] {
+    color: var(--ok);
+  }
+  .ev .ico[data-state="running"] {
+    color: var(--accent);
+  }
+  .ev .ico[data-state="error"] {
+    color: var(--danger);
+  }
+
   /* 失败行：在滚动区里**原位**显示（让你知道它发生在第几步） */
-  .ev[data-status="error"],
-  .ev[data-status="error"] .nm,
-  .ev[data-status="error"] .ico {
+  .ev[data-status="error"] .nm {
     color: var(--danger);
   }
 
