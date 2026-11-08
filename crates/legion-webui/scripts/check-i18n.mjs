@@ -55,6 +55,10 @@ const EXEMPT_FILES = [
   // 页面上的中文是「给开发者看的测量说明」，不是产品 UI。
   "chat-scroll-probe.ts",
   "lib/dev/ChatScrollProbe.svelte",
+  // 耗时 ticker 状态墙（2026-11-09，#266）—— 同性质：dev-only 挂载页，
+  // 页面上全是「三种状态各自的测量说明」，不进产品包。
+  "elapsed-probe.ts",
+  "lib/components/ElapsedProbe.svelte",
   // 性能打点工具（2026-10-31）—— 同性质：阶段名只进 `console.table`，
   // **一个字符都不上屏**。中文标签是给开发者读日志用的。
   // ⚠️ 只豁免这一个文件；`App.svelte` 里的调用点**逐个注了 `i18n-exempt`**，

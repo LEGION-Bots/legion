@@ -3,12 +3,26 @@
   import type { AssistantTurn, ChatMessage, Iter } from "$lib/chat/reducer";
   import { buildTrace, formatToolElapsed, type TraceEvent, type TraceTool } from "$lib/chat/trace";
   import MarkdownBody from "./MarkdownBody.svelte";
+  import ElapsedTicker from "./ElapsedTicker.svelte";
 
   let {
     message,
     /** 对方（assistant）的头像文字；缺省 "AI" */
     peerAvatar = "AI",
-  }: { message: ChatMessage; peerAvatar?: string } = $props();
+    /**
+     * 这一轮开始于什么时候（`performance.now()` 基准）。
+     *
+     * 由 `ChatView` 从 store 取（`chat.turnStartOf(turnIdOf(id))`）后传下来 ——
+     * 组件自己不碰全局状态，好测。
+     *
+     * `undefined` = 不知道（历史消息 / 中途重连）⇒ 耗时**不显示**，不编 0。
+     */
+    startedAt,
+  }: {
+    message: ChatMessage;
+    peerAvatar?: string;
+    startedAt?: number;
+  } = $props();
 
   /** 自己（user）靠右，对方（assistant）靠左 */
   const isUser = $derived(message.kind === "user");
@@ -20,6 +34,26 @@
    */
   const trace = $derived(
     message.kind === "assistant" ? buildTrace(message) : undefined,
+  );
+
+  /**
+   * 折叠条右侧要不要留出「耗时」那一段（含分隔圆点）。
+   *
+   * 判据：**确认值真的会有，才留位置**。两条路：
+   * - **有终值**：轮次结束了（`done` / `error` 都带 `elapsedMs`）
+   * - **正在跑且有起点**：`streaming` + `startedAt` 已知 ⇒ ticker 算得出来
+   *
+   * ⚠️⚠️ **不能只判 `status === "streaming"`**（2026-11-09 实测踩到）：
+   * 中途重连拿不到起点时，那样会画出一个**悬空的分隔圆点** ——
+   * 屏幕上就是 `2 步 ·`，点后面什么都没有，比不显示更难懂。
+   *
+   * 判据一句话：**「不知道」就别留位置**（不是留个空位表示不知道）。
+   * 这跟「不编 0」是同一条原则的两种表现：不编数，**也不留假位置**。
+   */
+  const showElapsed = $derived(
+    message.kind === "assistant" &&
+      (message.elapsedMs !== undefined ||
+        (message.status === "streaming" && startedAt !== undefined)),
   );
 
   /**
@@ -246,9 +280,13 @@
                     >{t().chat.traceFailed.replace("{n}", String(trace.failedCount))}</span
                   >
                 {/if}
-                {#if trace.elapsedMs !== undefined}
+                {#if showElapsed}
                   <span class="dot" aria-hidden="true"></span>
-                  <span>{formatToolElapsed(trace.elapsedMs)}</span>
+                  <!--
+                    ⭐ 耗时**执行中就开始显示**（#266）。
+                    组件自己判断该不该画（拿不到起点就不画，不编 0）。
+                  -->
+                  <ElapsedTicker {startedAt} fallbackMs={trace.elapsedMs}></ElapsedTicker>
                 {/if}
               </span>
             </button>

@@ -175,7 +175,41 @@ export function createChatStore() {
       if (t0 === undefined) return e;
       return { ...e, elapsedMs: Math.round(performance.now() - t0) };
     }
+    /*
+     * ⚠️ `error` 也是终点 —— 必须同样清理起点（2026-11-09 补）
+     *
+     * 原来只清了 `done`。一轮以 error 结束 ⇒ `turnStartedAt` 里那个 key
+     * **永远残留**（同一个 Map 泄漏，一两轮看不出来，跑一天就是几千条）。
+     *
+     * ⚠️ **不清就顺手算出耗时**：错误轮次同样该显示"跑了多久"，
+     * 而且这样「执行中 → 出错」的切换跟「执行中 → 完成」是同一条路径，
+     * 不用为错误态单独写一套。
+     */
+    if (e.type === "error") {
+      const t0 = turnStartedAt.get(e.turnId);
+      turnStartedAt.delete(e.turnId);
+      if (t0 === undefined) return e;
+      return { ...e, elapsedMs: Math.round(performance.now() - t0) };
+    }
     return e;
+  }
+
+  /**
+   * 这一轮**开始于什么时候**（`performance.now()` 基准，`turnStart` 那一刻）。
+   *
+   * 给 `<ElapsedTicker>` 用：执行中靠它算「已经跑了多久」。
+   * 没有就返回 `undefined` —— 让调用方**不显示**，而不是编一个 0。
+   *
+   * ⚠️ **不要把起点塞进消息对象**：那个对象会进历史/缓存路径，
+   *    多一个「只对实时消息有意义」的字段，早晚有人拿它当持久数据用。
+   *    走这个取值函数，语义边界就钉死在「运行时私有状态」上。
+   *
+   * ⚠️ 这个 Map **不是 `$state`** ⇒ 它本身不触发重渲染。
+   *    但 `turnStart` 会推动 reducer 更新消息 ⇒ 组件重渲染时会重新读它。
+   *    顺序有保证：`enrich()` 先 `set`，之后才 `applyEvent`。
+   */
+  function turnStartOf(turnId: string): number | undefined {
+    return turnStartedAt.get(turnId);
   }
 
   function disconnect() {
@@ -437,6 +471,13 @@ export function createChatStore() {
     get oldestCursor() {
       return current()?.oldestCursor;
     },
+    /**
+     * 这一轮开始于什么时候（`performance.now()` 基准）。
+     *
+     * 给 `<ElapsedTicker>` 算「执行中已经跑了多久」。没有就 `undefined`
+     * （历史消息 / 中途重连都可能是这个情况）⇒ 调用方不显示，不编数。
+     */
+    turnStartOf,
     isHydrated,
     hasLiveStream,
     connect,

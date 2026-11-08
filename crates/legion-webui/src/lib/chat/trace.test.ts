@@ -221,6 +221,37 @@ describe("耗时格式化", () => {
     expect(formatToolElapsed(8200)).toBe("8.2s");
     expect(formatToolElapsed(728000)).toBe("12m 8s");
   });
+
+  /*
+   * ⚠️ **档位边界**——这是 #266 加秒表时才暴露出来的（原来只在结束时显示一次，
+   * 撞上这几毫秒的概率极低；每秒刷一次之后，59.96s 那一帧的命中率就有 5%）。
+   *
+   * 判据：**数字不许停在不存在的档上**。
+   * 下面每一条都对应一个真实会漏出来的坏值，不是构造的。
+   */
+  it("59.9s 还是秒档", () => {
+    expect(formatToolElapsed(59900)).toBe("59.9s");
+  });
+
+  it("59.96s 不能显示成 60.0s（没有这一档）", () => {
+    // 旧实现：s=59.96 < 60 ⇒ toFixed(1) ⇒ "60.0s"
+    expect(formatToolElapsed(59960)).not.toBe("60.0s");
+    expect(formatToolElapsed(59960)).toBe("1m 0s");
+  });
+
+  it("正好 60s 走分档", () => {
+    expect(formatToolElapsed(60000)).toBe("1m 0s");
+  });
+
+  it("119.99s 不能显示成 1m 60s", () => {
+    // 旧实现：m=1, rest=Math.round(59.99)=60 ⇒ "1m 60s"
+    expect(formatToolElapsed(119990)).toBe("2m 0s");
+  });
+
+  it("整分钟不带多余小数", () => {
+    expect(formatToolElapsed(720000)).toBe("12m 0s");
+    expect(formatToolElapsed(3600000)).toBe("60m 0s");
+  });
 });
 
 // ══════════════════════════════════════════════════════════════
