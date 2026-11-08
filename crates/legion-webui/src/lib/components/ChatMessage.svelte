@@ -1,6 +1,7 @@
 <script lang="ts">
   import { t } from "$lib/i18n/index.svelte";
-  import { shouldExpandThinking, type AssistantTurn, type ChatMessage, type Iter } from "$lib/chat/reducer";
+  import type { AssistantTurn, ChatMessage, Iter } from "$lib/chat/reducer";
+  import { buildTrace, formatToolElapsed, type TraceEvent, type TraceTool } from "$lib/chat/trace";
   import MarkdownBody from "./MarkdownBody.svelte";
 
   let {
@@ -13,24 +14,67 @@
   const isUser = $derived(message.kind === "user");
 
   /**
-   * 只渲染**有内容的** iter。
+   * ⭐⭐ **轨迹模型** —— 过程装窗里，汇报露外面。
    *
-   * ⚠️ 空 iter 不画圆点 —— 那会在竖线上留一个没有内容的节点，
-   * 看起来像「这一轮什么都没干」，其实可能只是 `hasMessage=false` 的空轮
-   * （上游说这类不该留气泡）。
-   *
-   * ⚠️ 但「只有 thinking」的 iter **不是空的** —— 它有内容，必须画。
-   * （上游实测：只有 reasoning 的 abort 也算 `has_message=true`，删了用户什么都看不见）
+   * 判据与坑都在 `lib/chat/trace.ts` 的模块文档里（一份事实源，不在这儿抄）。
    */
-  const visibleIters = $derived(
-    message.kind === "assistant" ? message.iters.filter((it) => it.parts.length > 0) : [],
+  const trace = $derived(
+    message.kind === "assistant" ? buildTrace(message) : undefined,
   );
 
-  /** 有没有正文 —— 决定 thinking 块默认展开还是折叠 */
-  const hasText = $derived(
-    message.kind === "assistant" &&
-      message.iters.some((it) => it.parts.some((p) => p.kind === "text")),
-  );
+  /**
+   * ⭐⭐ **判据 ②：汇报边界冻结判定**（2026-11-08）
+   *
+   * ## 问题
+   *
+   * `buildTrace` 说「汇报 = 最后一个 iter 的 text，且那个 iter 没有工具」。
+   * 但**流式时「最后一个 iter」一直在变** —— 新 iter 一开始，
+   * 刚才露在外面的那段汇报就不再「最后」了 ⇒ `report` 变回 `undefined`
+   * ⇒ 用户眼前的正文**被吸回窗里**，视觉上弹一下。
+   *
+   * ## 修法：一旦是汇报，就永远是汇报
+   *
+   * 记「这条消息已经认过的汇报」。只有 `message.id` 变了（换成另一条消息）
+   * 才重置 —— 同一条消息流式过程中，认过的东西不反悔。
+   *
+   * ⚠️ 宁可偶尔多留一段在外面（如果判早了），也不要来回弹。
+   */
+  /**
+   * ⚠️⚠️ 这个**故意不是 `$state`** —— 它是「记忆」，不是「渲染输入」。
+   *
+   * 踩过的坑（2026-11-08）：第一版写成 `$state` + 在 `$effect` 里读写它，
+   * 结果 effect **依赖自己**（读 `memo.id` 又写 `memo`）⇒ 自触发死循环
+   * ⇒ 整棵组件树渲染挂掉，页面显示「还没有消息」（messages 其实有数据）。
+   *
+   * 判据：**「记住上一帧的值」这类逻辑，不该进响应式系统。**
+   */
+  let memo: { id: string; text: string | undefined } = { id: "", text: undefined };
+
+  /**
+   * 露在窗外的正文 —— 判据 ②：**冻结判定**。
+   *
+   * 同一条消息里，`report` 只允许「从无到有」；一旦认过就不再反悔。
+   * 只有 `message.id` 变了（换成另一条消息）才重新开始认。
+   *
+   * ⭐ 用 `$derived.by` 而不是 `$effect`：求值期间改非响应式变量是安全的，
+   * 不会触发循环。
+   */
+  const reportText = $derived.by(() => {
+    if (message.kind !== "assistant") return undefined;
+    const now = trace?.report;
+
+    if (memo.id !== message.id) {
+      // 换消息了：重新开始认
+      memo = { id: message.id, text: now };
+      return now;
+    }
+    // 同一条消息：只接受「从无到有」
+    if (memo.text === undefined && now !== undefined) {
+      memo = { id: message.id, text: now };
+      return now;
+    }
+    return memo.text;
+  });
 
   /**
    * ⭐ **这条消息有没有被用户打断**（`aborted`）—— 消息级判断。
@@ -42,8 +86,7 @@
    *
    * ⇒ 一个 turn 有 3 个 iter 时，前两个的 `endReason` 是 `undefined`。
    * 逐 iter 判的话：只有最后一个折叠，**前面几个思维链照旧摊开着** ——
-   * 真机上就是这样：一条被中断的消息里，第一个思考块展开（还巨长）、
-   * 后两个折叠，看起来像"修了一半"。
+   * 真机上就是这样，看起来像"修了一半"。
    *
    * ⚠️ 别改成「给每个 iter 都填 `endReason`」—— 那个字段还兼着
    * 显示「你打断了你」标记的职责（见下面 `{#if it.endReason}`），
@@ -54,26 +97,17 @@
   );
 
   /**
-   * **用户亲手改过展开状态的思考块**（key = `iterIndex:partIndex`）。
+   * 折叠态 / 展开态 —— **纯前端状态，不落库**。
    *
-   * 没记过的走 `shouldExpandThinking()` 的默认值；记过的**永远听用户的**。
-   *
-   * ## 为什么必须有这一层（2026-11-08 真机 bug）
-   *
-   * `open={shouldExpandThinking(hasText, isAborted)}` 是**受控**写法，
-   * 而 Svelte 把它和 `{p.text}` 编进同一个 `template_effect` ——
-   * 流式每来一个 delta 就整个 effect 重跑，`open` 被无条件赋回默认值，
-   * **用户手动展开的块下一帧就被收回去**。
-   *
-   * ⚠️ 别把它退回成"只绑默认值"：那不是样式问题，是**流式期间思考块打不开**。
-   * ⚠️ 也别改成"记住所有块的当前状态"—— 只有值**偏离默认**时才说明是用户在操作。
+   * ⭐ 为什么可以不落库（2026-11-08 有明确答案了）：
+   * 切 agent = 重置（#251），切回来会重新拉最近 10 轮并**整体替换**，
+   * 所以「记住折叠状态」没有意义 —— 状态跟内容一起被重置了。
    */
-  let userThinkingOpen = $state<Record<string, boolean>>({});
+  let open = $state(false);
 
-  /** 是不是最后一个 iter（流式中给圆点加高亮） */
-  function isActive(turn: AssistantTurn, it: Iter): boolean {
-    return turn.status === "streaming" && visibleIters[visibleIters.length - 1] === it;
-  }
+  /** 用户点过 trace 头以后，就不再吃「默认展开」的自动行为 */
+  let userToggled = $state(false);
+
 
   /**
    * **turn 总耗时**：`820ms` / `X秒` / `X分Y秒`。
@@ -110,27 +144,6 @@
     return fill(c.elapsedMinSec, { m, s });
   }
 
-  /**
-   * **工具耗时**：`180ms` / `1.3s` 那套。
-   *
-   * ⚠️ **为什么不能复用 `formatElapsed`**（2026-10-26 实测踩到）：
-   *
-   * | 谁 | 关心什么 | 合适格式 |
-   * |---|---|---|
-   * | turn 总耗时 | 「这轮跑了多久」 | `X分X秒`（粗粒度，人脑读） |
-   * | 单个工具 | 「这个快不快」 | `180ms` / `1.3s`（毫秒级） |
-   *
-   * 实测症状：工具跑了 0.4 秒，`formatElapsed` 四舍五入成**「0秒」** ——
-   * **一个显示为 0 的真实数据**，用户会以为工具没花时间（或者是假的）。
-   *
-   * 格式照设计稿 `v2-message-timeline.html`：
-   * `< 1s` → `{ms}ms`（整数）· `>= 1s` → `{秒}.{一位}s`
-   * 单位 `ms` / `s` 是国际符号，不翻译（中英文都这么显示）。
-   */
-  function formatToolElapsed(ms: number): string {
-    if (ms < 1000) return `${Math.round(ms)}ms`;
-    return `${(ms / 1000).toFixed(1)}s`;
-  }
 
   /**
    * 有耗时数据就显示 —— **没有门槛**。
@@ -183,150 +196,123 @@
       </div>
     {:else}
       <div class="turn">
-        {#each visibleIters as it (it.index)}
-          <div class="iter" class:is-active={isActive(message, it)}>
-            <div class="parts">
-              {#each it.parts as p, i (i)}
-                {#if p.kind === "tool"}
-                  <!-- ⭐ 2026-10-26 对齐设计稿 `v2-message-timeline.html`：
-                       原来是**平铺的 div**（args / result 全铺在一行），
-                       设计稿是 `<details>`：**默认折叠**，摘要行
-                       `▶ 名称 args提示 耗时 ✓`，展开才看 args / result 分块。
+        <!-- ══════════════════════════════════════════════════════
+             ① 轨迹（过程）—— 判据 ①：没有工具也没有思维 ⇒ 整块不画
+             ══════════════════════════════════════════════════════ -->
+        {#if trace?.hasTrace}
+          <div class="trace" class:open>
+            <button
+              class="trace-head"
+              type="button"
+              aria-expanded={open}
+              onclick={() => {
+                open = !open;
+                userToggled = true;
+              }}
+            >
+              <span class="trace-arrow" aria-hidden="true">▶</span>
 
-                       ⚠️ 为什么必须折叠而不是「反正内容不长」：
-                       `read` 一个文件 result 几百行，平铺会把聊天整个冲掉。
-                       设计稿定稿（煊 2026-10-26 过）就是为了挡这个。 -->
-                  <details class="tool" data-tool-status={p.status}>
-                    <summary class="tool-head">
-                      <span class="tool-arrow">▶</span>
-                      <span class="tool-name">{p.name}</span>
-                      {#if p.args}
-                        <span class="tool-args-hint">{p.args}</span>
-                      {/if}
-                      {#if p.elapsedMs !== undefined}
-                        <span class="tool-elapsed">{formatToolElapsed(p.elapsedMs)}</span>
-                      {:else if p.status === "running"}
-                        <span class="tool-elapsed">{t().chat.toolRunning}</span>
-                      {/if}
-                      {#if p.status === "error"}
-                        <span class="tool-state err">✕</span>
-                      {:else if p.status === "running"}
-                        <span class="tool-state running">●</span>
-                      {:else}
-                        <span class="tool-state ok">✓</span>
-                      {/if}
-                    </summary>
+              <!-- 判据 ⑤：折叠态**只轮播 murmur**（toolcall 是机器签名，不进这一行） -->
+              {#if !open && trace.murmurs.length > 0}
+                <span class="marquee">
+                  <span class="mq-track">
+                    {#each trace.murmurs as m, i (i)}
+                      <span class="mq-line">{m}</span>
+                    {/each}
+                  </span>
+                </span>
+              {:else if !open}
+                <span class="marquee"><span class="mq-line" /></span>
+              {/if}
 
-                    <div class="tool-body">
-                      {#if p.args}
-                        <div>
-                          <div class="tool-section-label">{t().chat.toolArgs}</div>
-                          <pre class="tool-code">{p.args}</pre>
-                        </div>
-                      {/if}
-                      <div>
-                        <div class="tool-section-label">
-                          {p.status === "error" ? t().chat.toolFailed : t().chat.toolResult}
-                        </div>
-                        <pre class="tool-code" class:is-err={p.status === "error"}>{p.detail ||
-                            p.result ||
-                            (p.status === "running" ? t().chat.toolRunning : "—")}</pre>
-                      </div>
-                    </div>
-                  </details>
-                {:else if p.kind === "thinking"}
-                  <!--
-                    ⭐ 默认展开的两档（`!hasText` = 这一轮没有正文）：
-
-                    | 场景 | 该展开吗 | 为什么 |
-                    |---|---|---|
-                    | 流式中，还没吐正文 | ✅ | 让用户看到进度 |
-                    | 完成，模型只给了思维链没给正文 | ✅ | 否则就是个空白气泡 |
-                    | ⚠️ **被 abort** | ❌ | **用户主动打断 = 他不想再看了** |
-
-                    ⚠️ 第三档是 2026-10-31 的真机反馈补的：原来只有 `!hasText`，
-                    于是**被 abort 的 turn 一直摊开着**思维链 —— 用户点了"停止"，
-                    却得到一个展开的推理块，反直觉。
-
-                    ⚠️ `hasText` 是**消息级**（整条消息里有没有 text part），
-                    所以一个 turn 有多个 iter 时，只要任一 iter 有正文就全折叠。
-                    这是**有意的**（不该逐 iter 判定"这条算不算空"），别改成 iter 级。
-
-                    ══════════════════════════════════════════════════════
-                    ⭐⭐ 为什么 `open` 不是直接绑 `shouldExpandThinking(...)`
-                    ══════════════════════════════════════════════════════
-
-                    **2026-11-08 真机反馈的 bug：思维链一展开就被收回去。**
-
-                    根因（看 `curl localhost:1420/src/lib/components/ChatMessage.svelte`
-                    的编译产物就明白）：
-
-                    ```js
-                    $.template_effect(($0, $1) => {
-                      details_1.open = $0;                 // ← 无条件赋值，无脏检查
-                      $.set_text(text_10, $.get(p).text);  // ← 这一行让 effect 依赖 p.text
-                    }, [() => shouldExpandThinking(...), ...]);
-                    ```
-
-                    编译器把 `open` 和 `thinking-body` 的文本**合成同一个 effect**。
-                    于是流式每来一个 delta（`p.text` 变）⇒ 整个 effect 重跑
-                    ⇒ `details.open` 被**重新赋值**成默认值
-                    ⇒ 用户手动展开的 DOM 状态被抹掉。
-
-                    ⚠️ 这不是"偶尔闪一下"：**思考块在流式期间永远打不开**。
-                    只有 tool 块没事（它的 effect 里没有 `.open =`，是纯原生 details）。
-
-                    ## 修法：用户表态 > 默认值
-
-                    `userThinkingOpen` 记**用户亲手改过**的那些块；没记过才用默认值。
-                    ⇒ 流式再怎么写，只写 `p.text`，不会动用户的决定。
-
-                    ⚠️ 为什么用 `ontoggle` 而不是 `onclick`：点击 → 默认动作 → toggle
-                    的派发顺序依赖实现，toggle 是**状态已经变完**的事件，不用赌时序。
-
-                    ⚠️ 为什么 toggle 里要先比一次 `d.open !== want`：
-                    **程序化赋值 `d.open = $0` 也会触发 toggle 事件**。
-                    不比的话，我们自己每帧的"纠正"会被当成用户操作记下来，
-                    默认折叠的块就永远打不开了（把 bug 从 A 换成 B）。
-                  -->
-                  {@const thinkKey = `${it.index}:${i}`}
-                  <details
-                    class="thinking"
-                    open={userThinkingOpen[thinkKey] ?? shouldExpandThinking(hasText, isAborted)}
-                    ontoggle={(e) => {
-                      const d = e.currentTarget;
-                      // 程序和用户都走这里 —— 只有「用户点出来的状态」才值得记住
-                      const want = userThinkingOpen[thinkKey] ?? shouldExpandThinking(hasText, isAborted);
-                      if (d.open !== want) userThinkingOpen[thinkKey] = d.open;
-                    }}
+              <span class="trace-meta">
+                <span>{t().chat.traceSteps.replace("{n}", String(trace.toolCount))}</span>
+                {#if trace.failedCount > 0}
+                  <span class="dot" aria-hidden="true"></span>
+                  <span class="failed"
+                    >{t().chat.traceFailed.replace("{n}", String(trace.failedCount))}</span
                   >
-                    <summary class="thinking-head">{t().chat.thinking}</summary>
-                    <div class="thinking-body">{p.text}</div>
-                  </details>
-                {:else}
-                  <MarkdownBody source={p.text} streaming={p.status === "streaming"} class="body">
-                    {#snippet tail()}
-                      <span class="caret"></span>
-                    {/snippet}
-                  </MarkdownBody>
                 {/if}
-              {/each}
+                {#if trace.elapsedMs !== undefined}
+                  <span class="dot" aria-hidden="true"></span>
+                  <span>{formatToolElapsed(trace.elapsedMs)}</span>
+                {/if}
+              </span>
+            </button>
 
-              {#if it.endReason}
-                <div class="reason" data-reason={it.endReason}>
-                  {reasonText[it.endReason]}
+            <!-- 展开态：固定高度的窗（判据 ④：窗内不显示 iter 标签） -->
+            <div class="trace-body">
+              <div class="ev-scroll">
+                {#each trace.events as ev, i (i)}
+                  {#if ev.kind === "murmur"}
+                    <!-- 判据 ⑥：murmur **独立一行**，不跟第一个 tool 合并 -->
+                    <div class="ev murmur-row"><span class="nm">{ev.text}</span></div>
+                  {:else}
+                    <!-- 判据 ⑥：每 tool 一行，**都带** ↳（没有例外，天然对齐） -->
+                    <div class="ev" data-status={ev.status}>
+                      <span class="murmur-cont" aria-hidden="true">↳</span>
+                      <span class="ico">{ev.status === "error" ? "✕" : "›"}</span>
+                      <span class="nm">{ev.name}</span>
+                      <span class="args">{ev.sig}</span>
+                      {#if ev.elapsedMs !== undefined}
+                        <span class="ms">{formatToolElapsed(ev.elapsedMs)}</span>
+                      {:else if ev.status === "running"}
+                        <span class="ms">{t().chat.toolRunning}</span>
+                      {/if}
+                    </div>
+                  {/if}
+                {/each}
+              </div>
+
+              <!--
+                判据 ③：**失败项始终可见**。
+                ⚠️ 脱离滚动流，单独占一条 —— `position: sticky` 做不到：
+                   它只能把元素粘在「原本位置」附近，元素滚到上方后不会跟下来。
+              -->
+              {#if trace.firstFailed}
+                <div class="failbar">
+                  <span class="murmur-cont" aria-hidden="true"></span>
+                  <span class="ico">✕</span>
+                  <span class="nm">{trace.firstFailed.name}</span>
+                  <span class="args">{trace.firstFailed.sig}</span>
+                  {#if trace.firstFailed.elapsedMs !== undefined}
+                    <span class="ms">{formatToolElapsed(trace.firstFailed.elapsedMs)}</span>
+                  {/if}
                 </div>
               {/if}
             </div>
           </div>
-        {/each}
-
-        <!-- 刚 turn_start、一个 iter 都还没起来 -->
-        {#if message.status === "streaming" && visibleIters.length === 0}
-          <div class="iter is-active">
-            <div class="parts"><p class="pending"><span class="caret"></span></p></div>
-          </div>
         {/if}
+
+        <!-- ══════════════════════════════════════════════════════
+             ② 汇报（正文）—— 一直在外面，永远可见
+             ══════════════════════════════════════════════════════ -->
+        {#if reportText !== undefined && reportText !== ""}
+          <MarkdownBody
+            source={reportText}
+            streaming={message.status === "streaming" && trace?.report === undefined}
+            class="body"
+          >
+            {#snippet tail()}
+              <span class="caret"></span>
+            {/snippet}
+          </MarkdownBody>
+        {/if}
+
+        <!-- 刚 turn_start、什么都还没来 -->
+        {#if message.status === "streaming" && !trace?.hasTrace && reportText === undefined}
+          <p class="pending"><span class="caret"></span></p>
+        {/if}
+
+        {#if isAborted}
+          <div class="reason" data-reason="aborted">{reasonText.aborted}</div>
+        {/if}
+
+        {#each message.iters as it (it.index)}
+          {#if it.endReason && it.endReason !== "aborted"}
+            <div class="reason" data-reason={it.endReason}>{reasonText[it.endReason]}</div>
+          {/if}
+        {/each}
       </div>
 
       {#if showTotal && message.elapsedMs !== undefined}
@@ -447,130 +433,6 @@
     flex-direction: column;
   }
 
-  .iter {
-    position: relative;
-    padding-left: 18px;
-    padding-bottom: var(--sp-3);
-  }
-
-  .iter:last-child {
-    padding-bottom: 0;
-  }
-
-  /* 竖线：串起所有 iter 的圆点。
-   *
-   * ⚠️ **线宽和圆点大小都从 `--x-timeline`（中心线）推导**，不各写各的 `left`。
-   *    踩过两次：8px 圆点配 `left:0` 正好对齐（4px=4px），
-   *    改成 6px 后中心变 3px，线还在 4px ⇒ **立刻偏 1px**。
-   *    「碰巧对上」不是对齐，**同源才算对齐**。
-   *
-   * ⭐ 2026-10-26 修「圆点悬空」（煊人肉画红框标出来的）
-   *
-   * 原来是 `top: 15px`（从**自己圆点下方**开始）+ `:last-child { display: none }`。
-   * 后果：跨 iter 时，前一个 iter 的线画到它自己底部，下一个 iter 的圆点在 6px，
-   * **中间 6px 是空的** —— 实测精确复现：每处相邻 iter 缺口 `6.00px`。
-   * 最后一个圆点更惨：它是 `:last-child`，线全禁 ⇒ **完全孤立悬空**。
-   *
-   * 修法（三个选择子，各管一段）：
-   *
-   * | 选择子 | top | bottom | 效果 |
-   * |---|---|---|---|
-   * | 默认 | 0 | 0 | 从顶部贯到底，**穿过自己的圆点**（圆点背景 `--pane` 不透明，遮住中段 ⇒ 看起来挂在线上） |
-   * | `:first-child` | 6px | 0 | 不往上伸（6px = 圆点顶） |
-   * | `:last-child` | 0 | auto + height 8px | **只画到圆点**，不拖尾巴 |
-   *
-   * ⚠️ 设计稿（`v2-message-timeline.html`）里的 CSS **也有同样的 6px 缺口** ——
-   *    稿子是示意，这张图要的是「圆点连成线」这个**意图**，
-   *    缺口是 `top:15px` 这个实现的副作用，不是设计意图。
-   *    ⇒ 实现在这里比稿子更正确；**改稿要开 v3，不能覆盖 v2**（design/README 的规矩）。
-   *
-   * ⚠️ 竖线颜色 `--border-hi` 在深色下约 1.9:1（偏淡）。**那是另一个问题**
-   *    （视觉权重，要人拍板），别和这个缺口混在一起改。
-   */
-  .iter::before {
-    content: "";
-    position: absolute;
-    /* 中心线 − 半线宽。`--bw-timeline-line` 改了线会自动跟着居中 */
-    left: calc(var(--x-timeline-line) - var(--bw-timeline-line) / 2);
-    top: 0;
-    bottom: 0;
-    width: var(--bw-timeline-line);
-    background: var(--border-hi);
-  }
-
-  /* 第一个：不往上伸。起点 = 圆点顶（圆点不透明，会遮掉圆点中段） */
-  .iter:first-child::before {
-    top: var(--top-timeline-dot);
-  }
-
-  /* 最后一个：**只画到圆点底部**，不拖尾巴。
-     ⚠️ 不能像原来那样 `display: none` —— 那样最后一个圆点上方就是空的，
-        看起来孤立悬空（正是用户画红框标出来的那一处）。 */
-  .iter:last-child::before {
-    top: 0;
-    bottom: auto;
-    height: calc(var(--top-timeline-dot) + var(--sz-timeline-dot));
-  }
-
-  /* ⭐⭐ 只有一个 iter 的 turn：**完全不画线**。
-   *
-   * 上面的 `:first-child` 和 `:last-child` 会**同时命中**同一元素，
-   * 后写的 `:last-child` 赢 ⇒ 线从 0 画到圆点底部，
-   * 于是圆点**上方**露出一小截 6px 的线头（煊截图里那个悬空的短线）。
-   *
-   * ⚠️ 这条必须在两个单数选择子**之后**写，否则被它们覆盖。
-   *    判据：单点时间线本来就不成「线」，画了只会像残留。 */
-  .iter:first-child:last-child::before {
-    display: none;
-  }
-
-  /* 节点圆点 */
-  /* 圆点（iter 节点）
-   *
-   * ⭐ 2026-10-26 修「圆圈和线偏了」（煊人肉看出来的）
-   *
-   * ⚠️ **`* { box-sizing: border-box }` 匹配不到伪元素。**
-   *    实测：真实元素 `border-box`，`::before` / `::after` 都是 **`content-box`**。
-   *    （`*` 只匹配元素，伪元素走自己的初始值。）
-   *
-   *    后果：`width: 8px` + `border: 1.5px` ⇒ 实际外径 **11px**，
-   *    而 `left: 0` ⇒ 中心在 **5.5px**；竖线中心在 **4px**
-   *    ⇒ **圆圈比线偏右 1.5px**，肉眼可见的「没挂住」。
-   *
-   *    修法：**在伪元素上显式写 `box-sizing: border-box`**，
-   *    让它和 `*` 覆盖的元素同一套盒模型 —— 8px 就是外径，中心 4px，跟线对齐。
-   *
-   *    ⇒ 判据：**任何依赖「尺寸 = 外径」的伪元素，都必须自己写 `box-sizing`。**
-   *      这条踩过一次，别在别的伪元素上再踩。
-   */
-  .iter::after {
-    content: "";
-    position: absolute;
-    /* 中心线 − 半个圆点 ⇒ 圆心落在线上（改大小也不会偏） */
-    left: calc(var(--x-timeline-line) - var(--sz-timeline-dot) / 2);
-    top: var(--top-timeline-dot);
-    box-sizing: border-box;
-    width: var(--sz-timeline-dot);
-    height: var(--sz-timeline-dot);
-    border-radius: 50%;
-    /* ⚠️ 必须是**面板底色**（不是 transparent）—— 否则竖线会从圆点中间穿过去，
-       看起来像「线穿圆圈」而不是「圆点盖住线」。token 名是 --pane，不是 --pane-1。 */
-    background: var(--pane);
-    border: var(--bw-timeline-dot) solid var(--border-hi);
-  }
-
-  .iter.is-active::after {
-    border-color: var(--accent);
-    background: var(--accent);
-    box-shadow: 0 0 0 3px var(--accent-soft);
-  }
-
-  .parts {
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-2);
-  }
-
   /* ⚠️ 2026-10-26：这里原来有一段 `.body { margin: 0; min-width: 0 }`，
      **从来没生效过** —— `class="body"` 是传给子组件 `MarkdownBody` 的 prop，
      Svelte 静态分析看不到，一直报 `Unused CSS selector` 并把规则删掉。
@@ -601,186 +463,269 @@
     }
   }
 
-  /* ---- 思维链（虚线 = 「这不是结论，是过程」） ---- */
-  .thinking {
-    padding: var(--sp-1) var(--sp-2);
+  /* ══════════════════════════════════════════════════════════════
+     轨迹（trace）—— 过程装在这一个窗里，汇报在窗外面
+     ══════════════════════════════════════════════════════════════
+
+     设计稿：docs/design/feature/chat-trace/v4-fixed-window-rules.html
+
+     判据与「为什么不做走马灯 / 为什么只轮播 murmur」在
+     lib/chat/trace.ts 的模块文档里（一份事实源，不在这儿抄）。
+     */
+
+  .trace {
+    border: 1px solid var(--border);
     border-radius: var(--r-sm);
-    border: 1px dashed var(--border-soft);
-    background: transparent;
-    font-size: var(--fs-meta);
-    line-height: var(--lh-tight);
-  }
-
-  .thinking-head {
-    cursor: pointer;
-    color: var(--text-3);
-    user-select: none;
-    list-style: none;
-  }
-
-  .thinking-head::before {
-    content: "▸";
-    display: inline-block;
-    margin-right: var(--sp-1);
-    transition: transform 0.12s;
-  }
-
-  .thinking[open] > .thinking-head::before {
-    transform: rotate(90deg);
-  }
-
-  .thinking-body {
-    margin-top: var(--sp-1);
-    padding-left: var(--sp-3);
-    color: var(--text-3);
-    font-style: italic;
-    white-space: pre-wrap;
-    max-height: 240px;
-    overflow-y: auto;
-  }
-
-  /* ---- 工具块 ----
-   *
-   * ⭐ 一律照 `docs/design/feature/timeline/v2-message-timeline.html`
-   *    （煊 2026-10-26 过定稿）。逐条对过，别自己发明：
-   *
-   * | 设计稿 | 这里 |
-   * |---|---|
-   * | `<details class="tool">` | 同（**默认折叠**） |
-   * | summary 一行：`▶ 名称 args提示 耗时 ✓` | 同 |
-   * | `.tool-args-hint` max-width 40% 省略号 | 同 |
-   * | `.tool-elapsed` `margin-left:auto` (右对齐) | 同 |
-   * | `.tool-body` 展开后 args / result 分两块 | 同 |
-   * | `.tool-code` 等宽 + max-height 120 滚动 | 同 |
-   *
-   * ⚠️ 原来是**平铺 div**（args/result 铺在一行）—— 那是没照稿子写的。
-   *    症状在 `read` 大文件时最明显：result 几百行，把聊天整个冲掉。
-   */
-  .tool {
-    border: 1px dashed var(--accent-line);
-    border-radius: var(--r-sm);
-    background: var(--accent-soft);
+    background: var(--pane-2);
     overflow: hidden;
-    font-size: var(--fs-meta);
+    margin-bottom: var(--sp-3);
   }
 
-  .tool-head {
+  /* ── 折叠态：一行（32px） ── */
+  .trace-head {
     display: flex;
     align-items: center;
-    gap: 6px;
-    padding: 4px 9px;
+    gap: 7px;
+    width: 100%;
+    height: 32px;
+    padding: 0 var(--sp-3);
+    border: none;
+    background: transparent;
+    font: inherit;
+    font-size: var(--fs-meta);
+    color: var(--text-3);
+    text-align: left;
     cursor: pointer;
-    list-style: none;
     user-select: none;
-    color: var(--accent);
-    transition: background 0.1s;
+  }
+  .trace-head:hover {
+    background: var(--hover);
   }
 
-  /* 去掉浏览器默认的三角 —— 用自己那个 ▶（这样能跟着 [open] 转） */
-  .tool-head::-webkit-details-marker {
-    display: none;
+  .trace-arrow {
+    flex: none;
+    width: 9px;
+    font-size: 8px;
+    color: var(--text-4);
+    transition: transform 0.12s;
   }
-
-  .tool-head:hover {
-    background: var(--accent-hi);
-  }
-
-  .tool-arrow {
-    font-size: var(--fs-label);
-    color: var(--accent);
-    opacity: 0.7;
-    flex-shrink: 0;
-    transition: transform 0.15s;
-  }
-
-  .tool[open] .tool-arrow {
+  .trace.open .trace-arrow {
     transform: rotate(90deg);
   }
 
-  .tool-name {
-    color: var(--text-2);
-    font-family: var(--font-mono);
-    font-size: var(--fs-meta);
-    flex-shrink: 0;
+  /*
+   * murmur 轮播（判据 ⑤：折叠态**只滚 murmur**，不含 toolcall）
+   *
+   * ⚠️ 轮播为什么成立：murmur 是**每组的标题**，流式期间不断有新的一组出现，
+   *    所以列表一直在变长 —— 不像「左栏静止、右栏自己滚」那个病。
+   *
+   * ⚠️ 用 CSS animation 而不是 rAF：不占主线程、不跟 React 式状态打架。
+   *    代价是「一圈走完才循环」，但这里本来就不需要精确控制。
+   */
+  .marquee {
+    flex: 1;
+    min-width: 0;
+    height: 16px;
+    overflow: hidden;
+    position: relative;
   }
-
-  /* args 提示：**必须截断**。参数可能很长（一个 patch 就上千字），
-     让它撑开摘要行会把耗时和状态挤出可视区。 */
-  .tool-args-hint {
-    font-family: var(--font-mono);
-    font-size: var(--fs-label);
-    color: var(--text-5);
+  .mq-track {
+    display: flex;
+    flex-direction: column;
+    animation: mq-scroll 18s linear infinite;
+  }
+  .mq-line {
+    height: 16px;
+    line-height: 16px;
+    white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    white-space: nowrap;
-    max-width: 40%;
+    color: var(--text-2);
+    font-size: 12px;
+  }
+  @keyframes mq-scroll {
+    from {
+      transform: translateY(0);
+    }
+    to {
+      /* 走完所有行（每行 16px）—— 行数变化时由浏览器按实际高度算 */
+      transform: translateY(-100%);
+    }
+  }
+  /* 偏好减少动画的人：别滚，停在第一条 */
+  @media (prefers-reduced-motion: reduce) {
+    .mq-track {
+      animation: none;
+    }
   }
 
-  /* ⭐ 耗时：右对齐。真实数据（上游 elapsed_ms），演慢可以，编数不行 */
-  .tool-elapsed {
-    margin-left: auto;
+  .trace-meta {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font-size: var(--fs-meta);
     color: var(--text-4);
-    font-family: var(--font-mono);
-    font-size: var(--fs-label);
     font-variant-numeric: tabular-nums;
-    flex-shrink: 0;
+    white-space: nowrap;
   }
-
-  .tool-state {
-    font-size: var(--fs-label);
-    flex-shrink: 0;
+  .trace-meta .dot {
+    width: 3px;
+    height: 3px;
+    border-radius: 50%;
+    background: var(--border-hi);
   }
-
-  .tool-state.ok {
-    color: var(--ok);
-  }
-
-  .tool-state.err {
+  .trace-meta .failed {
     color: var(--danger);
+    font-weight: 500;
   }
 
-  .tool-state.running {
-    color: var(--accent);
+  /* ── 展开态：固定高度的窗 ── */
+  .trace-body {
+    display: none;
+  }
+  .trace.open .trace-body {
+    /* ⭐ 窗高固定 ⇒ **聊天流总高度不随过程增长**（这是整个方案的地基） */
+    height: 180px;
+    border-top: 1px solid var(--border-soft);
+    display: flex;
+    flex-direction: column;
+    /* ⚠️ 必须 hidden：内容溢出会把下面的汇报盖住（实测踩过） */
+    overflow: hidden;
   }
 
-  .tool-body {
-    border-top: 1px dashed var(--border-soft);
-    padding: var(--sp-2) var(--sp-3) var(--sp-2);
+  /*
+   * 真正滚动的是这一层（不是 .trace-body）——
+   * 因为失败条要**脱离滚动流**钉在窗底。
+   */
+  .ev-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: var(--sp-2) var(--sp-3);
     display: flex;
     flex-direction: column;
     gap: var(--sp-2);
+    /* 上下边缘渐隐：滚到底时顶部会被硬裁半行，看着像「断了」 */
+    /* token-exempt: #000 是 mask 的 alpha 值（只取 alpha 通道），不是颜色 */
+    mask-image: linear-gradient(
+      to bottom,
+      transparent 0,
+      #000 10px,
+      #000 calc(100% - 10px),
+      transparent 100%
+    );
   }
 
-  .tool-section-label {
-    font-size: var(--fs-label);
-    color: var(--text-5);
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-    margin-bottom: var(--sp-1);
-  }
-
-  .tool-code {
-    margin: 0;
-    background: var(--tool-bg);
-    border-radius: 3px;
-    padding: var(--sp-1) var(--sp-2);
-    font-family: var(--font-mono);
-    font-size: var(--fs-label);
-    line-height: var(--lh-tight);
+  /* ── 事件行 ── */
+  .ev {
+    display: flex;
+    align-items: baseline;
+    /* 行内元素（折角 / 图标 / 名字 / 签名 / 耗时）靠紧一点才像一行 */
+    gap: var(--sp-1);
+    flex: none;
+    font-size: var(--fs-meta);
+    line-height: 1.5;
+    font-family: var(--mono);
     color: var(--text-3);
-    white-space: pre-wrap;
-    word-break: break-word;
-    /* ⭐ 上限 120px + 滚动：result 可能是几 MB，
-       不设上限会让一个工具块占满整屏，聊天就没法看了 */
-    max-height: 120px;
-    overflow: auto;
   }
-
-  .tool-code.is-err {
+  /* murmur 行：人话，独立一行（判据 ⑥），不加冒号 */
+  .ev.murmur-row {
+    font-family: inherit;
+    font-size: 12px;
+    color: var(--text-1);
+  }
+  /* 组与组之间拉开一档（同组内的工具行则贴紧） */
+  .ev.murmur-row + .ev.murmur-row {
+    margin-top: var(--sp-2);
+  }
+  /* 折角 ↳ —— 用正文字体（等宽下 ↳ 会被渲染得像 ∟，跟后面的 › 挤成 ∟ >） */
+  .ev .murmur-cont {
+    flex: none;
+    width: 11px;
+    font-family: inherit;
+    font-size: 10px;
+    color: var(--text-5);
+    transform: translateY(1px);
+  }
+  .ev .ico {
+    flex: none;
+    width: 11px;
+    text-align: center;
+  }
+  .ev .nm {
+    flex: none;
+    color: var(--text-2);
+  }
+  .ev .args {
+    flex: 1;
+    min-width: 0;
+    color: var(--text-4);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .ev .ms {
+    flex: none;
+    color: var(--text-5);
+    font-variant-numeric: tabular-nums;
+  }
+  /* 失败行：在滚动区里**原位**显示（让你知道它发生在第几步） */
+  .ev[data-status="error"],
+  .ev[data-status="error"] .nm,
+  .ev[data-status="error"] .ico {
     color: var(--danger);
   }
 
-  /* ---- iter 结束原因（Normal 不出现） ---- */
+  /*
+   * 失败条 —— **脱离滚动流**，永远钉在窗底（判据 ③）
+   *
+   * ⚠️ position: sticky 做不到：sticky 只能把元素粘在**原本位置**附近，
+   *    元素滚到上方后它不会跟下来（实测：滚到底时失败行跑出窗外）。
+   *    ⇒ 只能让它脱离滚动流，单独占一条。
+   */
+  .failbar {
+    flex: none;
+    display: flex;
+    align-items: baseline;
+    gap: var(--sp-1);
+    padding: var(--sp-1) var(--sp-3);
+    border-top: 1px solid var(--danger-line);
+    background: var(--danger-soft);
+    font-size: var(--fs-meta);
+    font-family: var(--mono);
+    color: var(--danger);
+  }
+  .failbar .murmur-cont {
+    flex: none;
+    width: 11px;
+    font-family: inherit;
+    font-size: 10px;
+  }
+  .failbar .ico {
+    flex: none;
+    /* ⚠️ 宽度必须跟 .ev .ico 一样，否则后面的工具名错位（实测差 4px） */
+    width: 11px;
+    text-align: center;
+  }
+  .failbar .nm {
+    flex: none;
+    font-weight: 600;
+  }
+  .failbar .args {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    opacity: 0.75;
+  }
+  .failbar .ms {
+    flex: none;
+    opacity: 0.75;
+    font-variant-numeric: tabular-nums;
+  }
+
   .reason {
     font-size: var(--fs-meta);
     color: var(--text-4);
@@ -806,7 +751,7 @@
   /* ---- turn 总耗时（≥60s 才渲染；历史消息没有就不画） ---- */
   .turn-total {
     margin-top: var(--sp-2);
-    padding-left: 18px;
+    padding-left: var(--sp-4);
     font-size: var(--fs-meta);
     color: var(--text-4);
     font-variant-numeric: tabular-nums;
