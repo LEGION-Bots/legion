@@ -289,28 +289,38 @@
      * f60 forced=0 actual=0 rows=88   ← 停在最顶（不是锚点位置）
      * ```
      *
-     * ## 修法
-     *
-     * 加载这段几百毫秒里，**把滚动事件掐掉**（`preventDefault`）。
-     * 只有 `passive: false` 才能真的阻止滚动 ——
-     * 原来那个 `wheel` 监听（`onUserInput`）是 passive 的，只能"知情"不能"拦"。
-     *
-     * ⚠️ 只在加载期间挂，完了立刻摘：常驻的非 passive wheel 监听会拖累滚动性能
-     *    （引擎要等主线程判定，不能直接合成）。
      */
     const el = scrollEl;
-    const brakeMomentum = (e: Event) => {
-      e.preventDefault();
-    };
+
+    /*
+     * ⚠️⚠️ **为什么不用 `preventDefault` 拦惯性**（2026-11-08 改）
+     *
+     * 第一版挂 non-passive 的 `wheel` + `preventDefault`。
+     * 在 Chromium 里"看起来有效"（合成 wheel 事件测出 `defaultPrevented=true`），
+     * 但**在 WKWebView 上完全无效**：
+     *
+     * - macOS 的惯性是**原生滚动视图**驱动的，事件到达 JS 时滚动已被原生层提交，
+     *   `preventDefault` 只能取消"这一次事件的默认行为"，拦不住引擎继续推进。
+     * - 我拿 `dispatchEvent(new WheelEvent(...))` 测出的 `defaultPrevented`
+     *   只证明"监听器被调用了"，**完全不证明滚动被拦住** —— 那是假证据。
+     *   （「测试替被测对象把答案写好」的又一个变种。）
+     *
+     * ⇒ 换成 `overflow: hidden`：**容器一旦不可滚，惯性就无处可去**。
+     *    这是所有引擎都成立的事实，不依赖事件能否取消。
+     *
+     * 代价：切换 overflow 可能让 scrollTop 归零 ⇒ **保存 → 恢复后显式写回**。
+     */
+    const savedOverflow = el.style.overflow;
     let braking = true;
-    el.addEventListener("wheel", brakeMomentum, { passive: false });
-    el.addEventListener("touchmove", brakeMomentum, { passive: false });
-    /** 解刹（幂等）—— 补偿 + 绘制完成后立刻调，别让用户白等那 350ms */
-    const releaseBrake = () => {
+    el.style.overflow = "hidden";
+
+    /** 解刹（幂等）：恢复 overflow，并把位置写回 `target` */
+    const releaseBrake = (target?: number) => {
       if (!braking) return;
       braking = false;
-      el.removeEventListener("wheel", brakeMomentum);
-      el.removeEventListener("touchmove", brakeMomentum);
+      el.style.overflow = savedOverflow;
+      // ⚠️ 必须在恢复 overflow **之后**写 —— 顺序反了会被钳制
+      if (target !== undefined) el.scrollTop = target;
     };
 
     const t0 = performance.now();
@@ -331,22 +341,55 @@
         scrollEl.scrollTop += scrollEl.scrollHeight - beforeH;
       }
 
+      // ⭐ 强制一次同步布局（读 offsetHeight 会让引擎把 dirty layout 算完）
+      void scrollEl.offsetHeight;
+
+
       syncAtBottom();
+
+      // ⭐ 记下落位后的目标位置 —— 解刹时要把它写回去
+      const target = scrollEl.scrollTop;
+
+      /*
+       * ⭐⭐ **强制重绘**（2026-11-08 真机白屏的兜底）
+       *
+       * 症状：DOM 里行都在（`rows=88`），但整片区域**不画**，
+       * 要用户主动滚一下才刷出来 —— 那是合成器/raster 的缓存没失效，
+       * 不是布局或数据问题。
+       *
+       * 手法：把这个容器**临时**提升成独立合成层再撤掉。
+       * 这一进一出会强制 WKWebView 重新 raster 整块区域。
+       *
+       * ⚠️ 只在加载后调一次，**不能常驻**（常驻会吃层内存、还可能让文字发虚）。
+       */
+      const forceRepaint = (node: HTMLElement) => {
+        const prev = node.style.transform;
+        node.style.transform = "translateZ(0)";
+        // 读一次布局，逼引擎立刻应用这个变更
+        void node.offsetHeight;
+        requestAnimationFrame(() => {
+          node.style.transform = prev;
+        });
+      };
+      forceRepaint(scrollEl);
 
       // ④.5 ⭐ **确认新内容真的画出来了，再撤遮罩**
       //
       // ⚠️ 踩过（煊 2026-11-08）：「loading 加载完后没有确保 DOM 把消息刷出来，
       //    结果白屏，要主动滚动一下才刷出来」。
       //
-      //    DOM 里有 ≠ 画出来了。等一帧（rAF）让浏览器把这次 DOM 变更
-      //    画进合成层，遮罩再撤——否则中间可能露出空白。
-      await new Promise<void>((r) => requestAnimationFrame(() => r()));
+      //    DOM 里有 ≠ 画出来了。**必须等两帧**：
+      //    第 1 帧 = 布局算完，第 2 帧 = 这次变更已经提交给合成器。
+      //    只等 1 帧时 WKWebView 仍可能露空白（2026-11-08 真机复现）。
+      await new Promise<void>((r) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => r())),
+      );
 
-      // ⭐ 补偿 + 绘制都完成了 —— **立刻解刹**。
+      // ⭐ 补偿 + 绘制都完成了 —— **立刻解刹**，并把位置写回。
       //
       // 剩下的 350ms 只是「遮罩最短显示时长」（防闪屏），
       // 那段时间再锁着滚动就是白等。
-      releaseBrake();
+      releaseBrake(target);
 
       // ⑤ 撑够最小显示时长（本机 SQLite 几毫秒，太快会像闪屏）
       const elapsed = performance.now() - t0;
@@ -556,6 +599,24 @@
     display: flex;
     flex-direction: column;
     /* ⚠️ 不要 `gap` —— 间距在 `.row` 上（统一一处，好调） */
+
+    /*
+     * ⭐⭐ **不许被压缩**（2026-11-08 真机白屏）
+     *
+     * `.msgs`（ChatPane）是 `display:flex; flex-direction:column` 的**滚动容器**，
+     * `.chat` 是它唯一的 flex 子项 —— 而 flex 子项默认 `flex-shrink: 1`。
+     *
+     * 内容一多，`.chat` 就会被**压到容器高度**：
+     *   - 它自己的子元素（`.row`）overflow 出来
+     *   - 但 `.msgs` 的 scrollHeight 只认 `.chat` 的高度
+     *   ⇒ 超出了却滚不到（甚至整片不绘制）⇒ **看起来就是白屏**
+     *
+     * Chromium 有时能兜住这种 overflow，所以快通道看着正常；
+     * **WKWebView 更严格**，真机上就露出来了。
+     *
+     * `flex: 0 0 auto` = 高度由内容决定、绝不收缩。
+     */
+    flex: 0 0 auto;
   }
 
   /* ── 加载更老的遮罩（贴消息区顶部，**不占文档流**）──

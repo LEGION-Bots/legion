@@ -551,9 +551,14 @@
     /* ⭐ 由 JS 控制位置（见 mqTransform）：**有新行才滑到最新，没新行就静止**。
        ⚠️ 原来这里是 `animation: mq-scroll 18s linear infinite` ——
           无条件无限循环，导致**历史消息（早就结束了）也在滚个不停**，
-          看着像还活着（煊 2026-11-08 指出）。 */
+          看着像还活着（煊 2026-11-08 指出）。
+
+       ⚠️ **不要 `will-change: transform`**（2026-11-08 移除）：
+          它把这个元素**永久**提升成合成层。列表里有几十上百条 trace，
+          每条一个层 ⇒ WebKit 的层内存压力上去，滚动区容易出现
+          **内容不重绘**（"要滚一下才刷出来"）。
+          一次 0.32s 的过渡不值得常驻一层。 */
     transition: transform 0.32s cubic-bezier(0.22, 1, 0.36, 1);
-    will-change: transform;
   }
   .mq-line {
     height: 16px;
