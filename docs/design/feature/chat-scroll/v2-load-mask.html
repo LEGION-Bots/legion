@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<title>加载遮罩 · 一行横幅 + 渐变（chat-scroll v2）</title>
+<!--
+  归族：feature/chat-scroll/（「聊天的滚动行为」，v1 是虚拟列表/回底/日分割）
+
+  ⚠️ 这一版定的不是「盖多大」，而是「**承认有缝，把它做得体面**」：
+     加载更老消息时露一条标准横幅，下面用渐变把过渡化开，
+     不做无缝，也就不需要位置补偿做到像素级。
+
+  色值抄自 src/app.css 深色档；横幅尺寸按真实 .loadmask 改。
+-->
+<style>
+:root{
+  color-scheme: dark;
+  --bg:#08080a; --sunken:#101015; --app-bg:#0f0f13; --pane:#14141a; --pane-2:#1c1c23;
+  --border-soft:#202027; --border:#232329; --border-hi:#3a3a45;
+  --text-1:#e6e6ec; --text-2:#a5a5b1; --text-3:#8f8f99; --text-4:#6b6b75; --text-5:#4d4d57;
+  --accent:#f5a524; --accent-soft:rgba(245,165,36,0.14);
+  --accent-line:rgba(245,165,36,0.45);
+  --fs-base:13px; --fs-body:13px; --lh-body:1.6; --fs-meta:11px;
+  --r-bubble:12px; --sp-2:8px; --sp-3:12px; --sp-4:16px;
+}
+*{box-sizing:border-box}
+body{margin:0;padding:28px 24px 60px;background:var(--bg);color:var(--text-1);
+  font:var(--fs-body)/var(--lh-body) -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}
+h1{font-size:19px;font-weight:600;margin:0 0 6px}
+.sub{color:var(--text-3);font-size:var(--fs-meta);margin-bottom:24px}
+h2{font-size:14px;font-weight:600;margin:32px 0 4px}
+h2 small{font-weight:400;color:var(--text-4);font-size:var(--fs-meta);margin-left:8px}
+.note{color:var(--text-3);font-size:var(--fs-meta);line-height:1.75;margin:0 0 16px;max-width:960px}
+.note b{color:var(--text-2);font-weight:600}
+.note code{background:var(--pane-2);padding:1px 5px;border-radius:4px;font-size:11px}
+
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(440px,1fr));gap:20px}
+.win{background:var(--app-bg);border:1px solid var(--border);border-radius:10px;
+  overflow:hidden;display:flex;flex-direction:column}
+.win>header{padding:8px 13px;border-bottom:1px solid var(--border-soft);
+  font-size:var(--fs-meta);color:var(--text-2);display:flex;align-items:center;
+  gap:8px;background:var(--pane)}
+.badge{margin-left:auto;font-size:10px;padding:2px 7px;border-radius:20px;
+  background:var(--pane-2);color:var(--text-3);border:1px solid var(--border-soft)}
+.msgs{position:relative;height:400px;overflow:hidden;background:var(--sunken);
+  padding:var(--sp-4);display:flex;flex-direction:column;gap:var(--sp-4)}
+.win>footer{padding:9px 13px;border-top:1px solid var(--border-soft);
+  font-size:var(--fs-meta);color:var(--text-3);background:var(--pane);line-height:1.7}
+.win>footer b{color:var(--text-2)}
+
+.m{display:flex;gap:10px;align-items:flex-start}
+.m.me{flex-direction:row-reverse}
+.av{width:26px;height:26px;flex:none;border-radius:50%;background:var(--pane-2);
+  border:1px solid var(--border-soft);display:grid;place-items:center;
+  font-size:11px;color:var(--text-3)}
+.bubble{max-width:76%;padding:9px 12px;border-radius:var(--r-bubble);font-size:var(--fs-body);
+  line-height:var(--lh-body);background:var(--pane-2);border:1px solid var(--border-soft)}
+.m.me .bubble{background:var(--accent-soft);border-color:var(--accent-line)}
+.tool{margin-top:8px;border:1px solid var(--border-soft);border-radius:8px;padding:6px 10px;
+  font-size:var(--fs-meta);color:var(--text-3);background:var(--sunken);
+  display:flex;align-items:center;gap:7px}
+.tool .ok{color:var(--accent)}
+.think{margin-top:8px;border:1px dashed var(--border);border-radius:8px;
+  padding:6px 10px;font-size:var(--fs-meta);color:var(--text-4)}
+
+/* ══════════ 定稿：一行横幅 + 下方渐变 ══════════ */
+.loadmask{
+  /* ⚠️ absolute 而不是 sticky：不参与文档流，不撑高内容、不污染 spacer。
+     （真实代码里现在用 sticky + 负边距，见 §2 说明） */
+  position:absolute; left:0; right:0; top:0; z-index:15;
+  pointer-events:none;               /* 别挡住底下点击 */
+  display:flex; flex-direction:column; align-items:stretch;
+}
+/* ① 横幅本体：标准一行，跟真实工具栏同高
+   ⚠️ 无 border-bottom（煊 11-08 定）：横幅和下面渐变要**连成一体**。
+      加了分隔线就是「两个东西」，去掉才是「一个从实到虚的过渡」。 */
+.loadmask .bar{
+  height:32px; flex:none;
+  display:flex; align-items:center; justify-content:center; gap:8px;
+  font-size:var(--fs-meta); color:var(--text-3);
+  background:var(--pane);
+}
+/* ② 横幅下面把过渡化开 —— 让用户知道「上面还在加载」，而不是硬切一刀 */
+.loadmask .fade{
+  height:52px; flex:none;
+  background:linear-gradient(to bottom, var(--pane) 0%, transparent 100%);
+}
+.spin{width:11px;height:11px;flex:none;border-radius:50%;
+  border:1.5px solid var(--border-hi);border-top-color:var(--accent);
+  animation:spin .7s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+/* 对照：现状那条横条（sticky，无渐变） */
+.mask-bar{position:absolute;left:0;right:0;top:0;z-index:15;display:flex;
+  align-items:center;justify-content:center;gap:8px;padding:var(--sp-2);
+  font-size:var(--fs-meta);color:var(--text-3);background:var(--pane-2);
+  border-bottom:1px solid var(--border-soft)}
+
+.void{flex:1;border:1px dashed var(--border);border-radius:8px;display:grid;
+  place-items:center;color:var(--text-5);font-size:var(--fs-meta);text-align:center;line-height:2}
+
+table{border-collapse:collapse;margin-top:10px;font-size:12px;max-width:1000px}
+th,td{border:1px solid var(--border);padding:7px 11px;text-align:left;vertical-align:top}
+th{background:var(--pane);color:var(--text-2);font-weight:600}
+td{color:var(--text-2)}
+td:first-child{color:var(--text-1);white-space:nowrap}
+.yes{color:#4ea86b}.no{color:#d05252}.mid{color:var(--accent)}
+
+/* 代码块 */
+pre{background:var(--pane);border:1px solid var(--border);border-radius:8px;
+  padding:12px 14px;font-size:11.5px;line-height:1.75;overflow-x:auto;color:var(--text-2);max-width:1000px}
+pre b{color:var(--accent);font-weight:600}
+</style>
+</head>
+<body>
+
+<h1>加载更老消息 · 遮罩</h1>
+<div class="sub">
+  chat-scroll v2 ｜ 定稿方向：<b>不做无缝</b>，露一条标准横幅 + 下方渐变，把中间态遮得体面。
+</div>
+
+<h2>§0 先回答「会不会白屏」<small>白屏的根源不是刷新方式</small></h2>
+
+<p class="note">
+  现在的加载<b>既不是「刷新整个消息区」，也不是「增量 append 到顶部」</b> —— 是第三种：<br>
+  新消息<b>根本不渲染</b>，它们进了上方的 <code>topSpacer</code>（一个撑高的空 div）；
+  窗口整体上移 <code>inserted</code> 条，所以<b>屏幕上还是原来那批消息</b>。
+</p>
+
+<pre>① await onLoadOlder()          // 30 条老消息 prepend 进 messages 数组
+② win.start += inserted        // 窗口上移 → 渲染的仍是同一批消息
+③ applySpacers()               // topSpacer 按<b>实测高度</b>长高（这份数据 201px/条）
+④ scrollTop += inserted * 120  // 补偿用<b>写死的估算值</b> ← 病根在这</pre>
+
+<p class="note">
+  <b>白屏 = ④ 补少了。</b>补 30×120=3600，实际 spacer 长高 30×201≈6030。<br>
+  于是 <code>scrollTop(7200) &lt; topSpacer(12065)</code>，视口整块落在 spacer 内部 —— 就是录屏 5.8s 那一幕。<br>
+  <b>消息一条没少，是视口悬在空地方。</b><br><br>
+  ⇒ 把 ④ 改成 <code>scrollTop = topH</code>（用 spacer 的真实高度），位置就是<b>精确</b>的，<b>根本不会有白屏</b>。<br>
+  ⇒ 遮罩是<b>双保险</b>：万一下次又算错，也看不见。
+</p>
+
+<h2>§1 定稿<small>一行横幅 + 下方渐变</small></h2>
+<p class="note">
+  横幅 32px（跟真实工具栏同高，标准做法）＋ 下方 52px 渐变化开。
+  <b>总遮盖高度 84px</b>，按视口算不按行高算 —— 跟「一条消息多高」无关。
+</p>
+
+<div class="grid">
+  <div class="win" style="border-color:var(--accent-line)">
+    <header>✓ 定稿 · 横幅 + 渐变 <span class="badge" style="color:var(--accent);border-color:var(--accent-line)">采用</span></header>
+    <div class="msgs">
+      <div class="loadmask">
+        <div class="bar"><i class="spin"></i>加载更早的消息…</div>
+        <div class="fade"></div>
+      </div>
+      <div class="m"><div class="av">阿</div><div class="bubble">
+        先找 reducer 里怎么配对 tool_result 的
+        <div class="tool"><span class="ok">✓</span> read_file · reducer.ts</div>
+        <div class="think">▸ 思考：确认了，用的是 callId 匹配</div>
+      </div></div>
+      <div class="m me"><div class="av">煊</div><div class="bubble">你先看看 reducer 怎么配对的</div></div>
+      <div class="m"><div class="av">阿</div><div class="bubble">好，我看一下。<div class="tool"><span class="ok">✓</span> grep · callId</div></div></div>
+      <div class="m me"><div class="av">煊</div><div class="bubble">嗯</div></div>
+    </div>
+    <footer>横幅告诉你「在加载」，渐变告诉你「还在往上」，<b>下面照常可读</b>。</footer>
+  </div>
+
+  <div class="win">
+    <header>对照：现状（一条横条，无渐变） <span class="badge">硬切</span></header>
+    <div class="msgs">
+      <div class="mask-bar"><i class="spin"></i>加载更早的消息…</div>
+      <div class="m"><div class="av">阿</div><div class="bubble">
+        先找 reducer 里怎么配对 tool_result 的
+        <div class="tool"><span class="ok">✓</span> read_file · reducer.ts</div>
+      </div></div>
+      <div class="m me"><div class="av">煊</div><div class="bubble">你先看看 reducer 怎么配对的</div></div>
+      <div class="m"><div class="av">阿</div><div class="bubble">好，我看一下。<div class="tool"><span class="ok">✓</span> grep · callId</div></div></div>
+    </div>
+    <footer>横条和内容<b>硬碰硬切一刀</b>，底下内容顶到横条边缘，看着像被裁掉。</footer>
+  </div>
+
+  <div class="win">
+    <header>极端情况：万一位置又算错 <span class="badge">遮罩兜底</span></header>
+    <div class="msgs">
+      <div class="loadmask">
+        <div class="bar"><i class="spin"></i>加载更早的消息…</div>
+        <div class="fade"></div>
+      </div>
+      <div class="void">
+        <div>（这里本该有消息）</div>
+        <div style="font-size:10px;color:var(--text-5)">scrollTop &lt; topSpacer</div>
+      </div>
+    </div>
+    <footer>极端情况用户也只看到<b>一块空 + 上面在转</b>，能理解成「还没加载完」，
+      不会像现在这样「以为消息全没了」。</footer>
+  </div>
+</div>
+
+<h2>§2 落地要点<small>不碰虚拟列表、不碰已有补丁</small></h2>
+
+<table>
+<tr><th>项</th><th>做法</th></tr>
+<tr>
+  <td>定位</td>
+  <td><code>absolute</code> 盖在消息区上方，<code>pointer-events:none</code>（别挡点击）。
+    现在用 <code>sticky + 负边距</code> 铺满，<b>会参与文档流</b>，加渐变后容易撑高内容、污染 spacer。</td>
+</tr>
+<tr>
+  <td>遮挡高度</td>
+  <td>横幅 <b>32px</b> + 渐变 <b>52px</b> = 84px。<b>按视口/固定值算，不按行高算</b> —— 不引入行高不确定性。</td>
+</tr>
+<tr>
+  <td>横幅不消失</td>
+  <td><code>LOAD_MASK_MIN_MS = 350</code> 已有，保留（数据太快时遮罩会一闪而过）。</td>
+</tr>
+<tr>
+  <td>加载期间冻结</td>
+  <td><code>loadingOlder</code> 期间 <code>onScrollMove</code> 直接 return（现在只挡窗口滑动，
+    还留着 <code>syncAtBottom()</code> 在跑）。这是「不连环加载」的关键。</td>
+</tr>
+<tr>
+  <td>落位</td>
+  <td><code>scrollTop = topH</code>（与 spacer 同源）。⚠️ 必须 <code>await tick()</code> 后再读。</td>
+</tr>
+</table>
+
+<h2>§3 ⚠️ 有意保留的取舍<small>这句要写进代码注释</small></h2>
+<p class="note">
+  这套做法<b>没有</b>解决「两把尺子」（补偿用估算、spacer 用实测）。<br>
+  那是<b>有意</b>的：补偿差几十像素由渐变+横幅吸收，<b>用户看不见</b>。<br>
+  <b>但将来谁想改回无缝，必须先把尺子统一了</b> —— 否则今天这三个 bug 会原样回来。
+</p>
+
+</body>
+</html>
