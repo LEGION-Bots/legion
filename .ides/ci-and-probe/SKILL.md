@@ -269,6 +269,8 @@ hermes-rs-ides 的真实差异）：
 
 | 坑 | 现象 | 解 |
 |---|---|---|
+| **本地跑 `cargo clippy --workspace --all-targets`，CI 跑 `... -- -D warnings`** | **本地绿、CI 红**（2026-11-08 实测：#252 挂在第 7 步 clippy） | ⭐ **本地必须跑跟 CI 一模一样的命令**，见下 §6.1 |
+| 文件里全是 `#[cfg(windows)]`，但 `use` 没带 cfg | 本地（Windows）绿、CI（Linux）报 `unused imports` | 把 `use` 也纳入同一个 `#[cfg]` |
 | `credential.helper = store --file=C:\Users\...` | 反斜杠被 git config 当**转义符吃掉**，路径变 `C:Userskalul...` | 用**正斜杠** |
 | 写 `~/.git-credentials` 用了 Windows 默认换行 | store **静默返回空**，读不出来 | 必须以 **LF** 写（Python 用 `newline="\n"`） |
 | `cargo fmt` 在干净 runner 上 | 可能卡在拉 git 依赖 | 用 `rustfmt` 直扫 |
@@ -294,6 +296,75 @@ hermes-rs-ides 的真实差异）：
 rustup show active-toolchain
 # 期望：1.99.0-x86_64-... (overridden by '.../rust-toolchain.toml')
 ```
+
+---
+
+## 6.1 ⭐⭐ 本地跑的必须**逐字等于**闸门跑的
+
+**判据一句话：本地那条命令，跟 CI 里那条，是不是同一个字符串？不是，就别信本地绿灯。**
+
+2026-11-08 实测（#252）：我把 `spawn.rs` 改完，跑了
+
+```bash
+cargo clippy --workspace --all-targets        # ✅ 绿
+```
+
+但 CI 跑的是
+
+```bash
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+```
+
+少了两样：`--all-features` 和 `-- -D warnings`。差别是**致命的** ——
+`-D warnings` 把 warning 升级成 error。于是：
+
+```
+本地：warning: unused imports      → 打印一下，继续，绿
+CI  ：error: unused imports        → 失败
+```
+
+**本地绿是假绿。** 正确姿势：**把 CI 里那条命令复制出来跑**，别偷懒缩写。
+
+### 这一步为什么特别容易漏
+
+因为它**不响**：本地跑完不出错、不出红、没有任何提示告诉你「你跟 CI 不一样」。
+只有等 CI 红了才知道。属于「判断错了不会有声音」那一类（见 §7）。
+
+### 更阴的一层：`#[cfg]` 让本地根本看不到 CI 的错误
+
+同一轮还踩了：`orphan_probe_win.rs` 里除了 `main()` 一句 println，**全部**代码
+都在 `#[cfg(windows)]` 下，而 `use` 没带 cfg：
+
+| 平台 | `#[cfg(windows)]` 的代码 | `use` 被用到吗 | 结果 |
+|---|---|---|---|
+| **Windows（本地）** | 参与编译 | ✅ 用到了 | 无警告 |
+| **Linux（CI）** | **不参与编译** | ❌ 没用到 | `unused imports` → 红 |
+
+⇒ **`#[cfg]` 分叉的另一半永远不参与编译**（这条在平台测试那章也出现过）。
+写的时候一点感觉都没有，换个平台才露馅。
+
+**修法**：把 `use` 也纳入同一个 `#[cfg]`：
+
+```rust
+#[cfg(windows)]
+use std::process::{Command, Stdio};
+#[cfg(windows)]
+use std::time::Duration;
+```
+
+⚠️ **反方向也成立**：`unused variable: mode`（`fs_tools.rs` 的 `atomic_write`）
+是 mode 参数只在 `#[cfg(unix)]` 下被读 ⇒ **Windows 上红、Linux 上绿**。
+所以本地跑 `-D warnings` 也会看到**CI 根本不报**的东西 —— 别急着去"修"它。
+
+### 本地能看到什么、看不到什么（说清楚，别骗自己）
+
+| 能在本地查 | 只能在 CI 查 |
+|---|---|
+| 语法 / 类型 / 逻辑 / 本平台的 cfg 分支 | **另一平台的 cfg 分支** |
+| Windows 上的 clippy | Linux 上的 clippy |
+
+⇒ 跨平台代码改完，**本地绿只是必要条件，不是充分条件**。剩下那半只能等 CI。
+（这也是「给不支持平台不写空实现」那条的反面衬托：`#[cfg]` 越多，盲区越大。）
 
 ---
 
