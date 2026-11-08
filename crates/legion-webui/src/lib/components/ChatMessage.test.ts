@@ -91,3 +91,69 @@ describe("ChatMessage —— assistant 侧不回归", () => {
     expect(out).toContain('data-file-card="a.pdf"');
   });
 });
+
+/**
+ * ⭐⭐ 思考块的默认展开/折叠（2026-11-08 真机 bug 的回归防线）
+ *
+ * # 这个 bug 是什么
+ *
+ * 用户报：**思维链块一展开就被收回去**（同一个气泡里，最新的思考块刚出现时）。
+ *
+ * 根因不在 `shouldExpandThinking`（那个纯函数一直是对的），
+ * 而在**它被当成受控属性绑进了 effect**：
+ *
+ * ```js
+ * // ChatMessage.svelte 的编译产物（Svelte 5）
+ * $.template_effect(($0, $1) => {
+ *   details_1.open = $0;                 // ← 无条件赋值
+ *   $.set_text(text_10, $.get(p).text);  // ← 同一个 effect 里读了 p.text
+ * }, [() => shouldExpandThinking(...), …]);
+ * ```
+ *
+ * 编译器把 `open` 和 `{p.text}` 合进一个 effect ⇒ 流式每来一个 delta
+ * 就整个 effect 重跑 ⇒ `open` 被写回默认值 ⇒ 用户手动展开的被抹掉。
+ *
+ * ⚠️ 所以这是**流式期间思考块永远打不开**，不是"偶尔闪一下"。
+ *
+ * # 这个文件守什么
+ *
+ * SSR（`svelte/server`）测不了「点了之后不被收回」—— 那需要真 DOM 和真 delta。
+ * 但那一段的**前提**可以测：**没有用户表态时，默认值必须正确落到 HTML 上**。
+ * 默认值一旦接错线（比如恒定 false），下面的断言先红。
+ *
+ * 交互那一半的证据在 PR 正文里（快通道 CDP 实测：修复前 1 秒后 open=true→false，
+ * 修复后保持 true；负向验证做过，回退代码确实能复现）。
+ */
+describe("ChatMessage —— 思考块默认展开状态（#thinking-toggle 回归）", () => {
+  /** 一条 assistant 消息，可选带正文 */
+  const turn = (parts: AssistantTurn["iters"][number]["parts"], aborted = false): AssistantTurn => ({
+    kind: "assistant",
+    id: "a1",
+    status: aborted ? "done" : "streaming",
+    iters: [{ index: 1, parts, ...(aborted ? { endReason: "aborted" as const } : {}) }],
+  });
+
+  const thinkingPart = { kind: "thinking" as const, text: "想一想", status: "streaming" as const };
+  const textPart = { kind: "text" as const, text: "正文", status: "done" as const };
+
+  it("没有正文 ⇒ 思考块默认展开（`open` 出现在模板里）", () => {
+    const out = html(turn([thinkingPart]));
+    expect(out).toContain("<details");
+    expect(out).toMatch(/<details[^>]*\bopen\b/);
+  });
+
+  it("⭐ 有正文 ⇒ 思考块默认折叠（不该摊开一大块推理）", () => {
+    const out = html(turn([textPart, thinkingPart]));
+    // 负向断言：这个 details 上不能有 open
+    const details = out.match(/<details[^>]*class="[^"]*thinking[^"]*"[^>]*>/)?.[0] ?? "";
+    expect(details).not.toBe("");
+    expect(details).not.toMatch(/\bopen\b/);
+  });
+
+  it("⭐ 被 abort ⇒ 即使没有正文也折叠（用户点了停止=不想看了）", () => {
+    const out = html(turn([thinkingPart], true));
+    const details = out.match(/<details[^>]*class="[^"]*thinking[^"]*"[^>]*>/)?.[0] ?? "";
+    expect(details).not.toBe("");
+    expect(details).not.toMatch(/\bopen\b/);
+  });
+});
