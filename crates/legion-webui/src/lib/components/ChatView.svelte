@@ -455,12 +455,49 @@
 
     syncAtBottom();
 
-    // 触顶加载更老（只有用户动手后才可能不是 pinned）
+    // ⭐⭐ **用户自己滚回底部 ⇒ 恢复吸底**（2026-11-08 真机反馈）
+    //
+    // 原来 `pinnedToBottom` 是个**单向开关**：用户一动手（wheel/pointerdown/keydown）
+    // 就设 false，然后**只有点 [↓] 按钮或切会话**才会设回 true。
+    // ⇒ 用户自己滚到底，新消息来了**不跟底**，必须点一下 [↓] 才行。
+    //
+    // 判据：**「动手」取消吸底是对的，但「滚回底部」就是重新表态「我要看最新的」**。
+    // 位置在这里可以用，因为这是**滚动事件里**的位置（用户/内容真的动了），
+    // 不是 `onUserInput` 那个「还没滚、先别锁」的时刻。
+    //
+    // ⚠️ 只在 `onScrollMove` 里做，不在 `syncAtBottom()` 里做：
+    //    `snapToBottom()` / `doLoadOlder()` / `ResizeObserver` 也会调 `syncAtBottom()`，
+    //    在那些地方恢复吸底 = 让程序自己的滚动反过来改用户意图（会打架）。
+    if (!pinnedToBottom && atBottom && !loadingOlder) pinnedToBottom = true;
+
+    // ── 触顶加载更老（只有用户动手后才可能不是 pinned） ──
+    //
+    // ⚠️⚠️ **必须加 `win.start === 0` 这个硬前提**（2026-11-08 实测）
+    //
+    // 原来只看 `scrollTop < LOAD_THRESHOLD`，而这个判据会被**自己的补偿逻辑骗**：
+    //
+    // ```
+    // 窗口上移 ⇒ topSpacer 收缩 ⇒ reapplySpacersKeepingViewport 补一个负 delta
+    // ⇒ scrollTop + (负值) < 0 ⇒ 浏览器钳成 0
+    // ⇒ scrollTop < 200 成立 ⇒ 立刻再加载 ⇒ 再补 ⇒ 再钳 0 ⇒ 死循环
+    // ```
+    //
+    // 实测（`?seedReal=120`，一次滚到顶）：**60 条 → 244 条**，连加载 6 批，
+    // 一直滚到最旧的消息。用户看到的就是「一路刷到底」。
+    //
+    // `win.start === 0` 的意思是「**窗口已经贴到数组开头了**」——
+    // 这才是「真触顶」，它不依赖 `scrollTop` 那个随时会被补偿改写的数字。
+    // 窗口还在 30~60 时用户滚到 scrollTop=0，只是「滚到了窗口开头」，
+    // 该做的是 shiftWindow 把窗口往上挪，**不是加载**。
+    //
+    // ⚠️ 两个条件都留：`scrollTop` 判「用户真的滚到头了」，
+    //    `win.start` 判「窗口也到头了」。缺一个都会误触发。
     if (
       hasOlder &&
       !loadingOlder &&
       onLoadOlder &&
       !pinnedToBottom &&
+      win.start === 0 &&
       g.scrollTop < LOAD_THRESHOLD
     ) {
       void doLoadOlder();
@@ -554,12 +591,29 @@
       win = { start: newStart, end: Math.max(newStart + 1, newEnd) };
       applySpacers();
 
-      // ③ 落位：把上方 spacer 的高度补进 scrollTop。
+      // ③ 落位：把上方 spacer 的**实测**高度补进 scrollTop。
       //
-      //    ⚠️ 不做「锚点精补」了 —— 试过 4 轮 + rAF，仍不收敛（漂 85~150px），
-      //       而且那些抖动**本身**就是用户能看到的「跳」。
-      //       现在是估算值，差几十像素无所谓：遮罩盖着。
-      scrollEl.scrollTop += res.inserted * AVG_ROW_H;
+      // ⚠️⚠️ 为什么不再用 `res.inserted * AVG_ROW_H`（2026-11-08 实测推翻）
+      //
+      // 原来补偿用「条数 × 均值 120」，可 `applySpacers()` 的 spacer 是
+      // **按每条实测高度求和**的。两个高度来源不一致 ⇒ 补偿必然不足：
+      //
+      // ```
+      // 这份数据实测 201px/条（12065 ÷ 60 条）
+      // 补偿只给了 30 × 120 = 3600  （实际需要 30 × 201 ≈ 6030）
+      // ⇒ scrollTop(7200) < topSpacer(12065)
+      // ⇒ 视口 666px 整块落在 topSpacer 内部 ⇒ **一片空白**
+      // ```
+      //
+      // 用户看到的是「聊天记录全没了」，其实消息一条没少 —— 是**视口悬在 spacer 里**。
+      //
+      // 修法：落位直接用 `topH`（spacer 的真实高度），跟 spacer 同源，
+      // 不存在「两个尺子量同一段内容」的问题。
+      //
+      // ⚠️ 必须 `await tick()` 之后再读 `topH` —— `applySpacers()` 刚写完 state，
+      //    `$derived` 还没重算，同步读到的是旧值（踩过，数字纹丝不动）。
+      await tick();
+      scrollEl.scrollTop = topH;
 
       await tick();
       syncAtBottom();
