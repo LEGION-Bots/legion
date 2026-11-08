@@ -200,6 +200,34 @@ jobs:
           # 让人一眼看到「省的是编译时间」这件事。
           cache-targets: true
 
+          # ⭐⭐ **只在 main 上保存缓存；PR 只读取**（2026-11-08 实测后加）。
+          #
+          # ## 为什么（这是真踩到的坑，不是预防性设计）
+          #
+          # 首版没加这行，结果每个 PR 跑完都要在 **post 步骤**把整个 `target/`
+          # 打包成 `cache.tgz`。实测（job 9491）：
+          #
+          # ```text
+          # 09:37:19  cargo test 全部通过（0 FAILED）
+          # 09:41:25  ... Cleaning /workspace/.../target ...
+          # 09:42:00  ... Saving cache ... tar --posix -cf cache.tgz ...
+          # 09:55:17  还 tar 不完，人手动取消
+          # ```
+          #
+          # ⇒ **干完活了还要罚站 13 分钟**，而且在所有测试通过之后才罚。
+          #
+          # ## 为什么 main-only 不影响效果
+          #
+          # 依赖树主要由 `Cargo.lock` 决定，而 PR **极少改 Cargo.lock**。
+          # 在 main 上 save 一次，所有 PR 都能 restore 到 —— 效果一样，
+          # 但 PR 不用付 tar 那个代价。
+          #
+          # ⚠️ 代价（说清楚）：**改了 Cargo.lock 的 PR 享受不到新依赖的缓存**，
+          #    得等合进 main 之后下一次才暖。那是对的取舍 —— 改依赖本来就慢。
+          #
+          # ⚠️ `gitea.ref` 是 Gitea Actions 的上下文变量（GitHub 是 `github.ref`）。
+          save-if: ${{ gitea.ref == 'refs/heads/main' }}
+
       - name: 报版本（失败时用来对比环境）
         run: |
           rustc --version
