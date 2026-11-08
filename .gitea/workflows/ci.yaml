@@ -132,9 +132,7 @@ jobs:
     # 这些由 ci-runner 镜像预装（hermes-rs-ides 同镜像跑通过含 src-tauri 的
     # `cargo test --workspace`）。裸 ubuntu-latest 上得自己 apt 装一堆。
     container: tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ci-runner:latest
-    # 首跑要编整个 tauri 依赖树。目前**没上 rust-cache**（先让通路成立，
-    # 一次只加一个变量）；等这版稳定再谈缓存，届时注意
-    # 「装 toolchain 与 restore cache 谁先」是个取舍（阿呆记过 shi 撞了四轮）。
+    # 依赖树缓存见 `Swatinem/rust-cache` 那一步的注释（含**顺序**为什么这么做）。
     timeout-minutes: 40
     steps:
       - name: 取代码
@@ -166,6 +164,41 @@ jobs:
       # 显式装，不依赖镜像里那个版本（见文件头）。与 fmt.yaml 的版本号**必须一致**。
       - name: 装 rust 1.99.0
         uses: dtolnay/rust-toolchain@1.99.0
+
+      # ⭐⭐ **依赖树缓存**（2026-11-08 加）。
+      #
+      # ## 加它之前是什么样
+      #
+      # 每次 CI 都从零编整个 tauri 依赖树（`tao`/`wry`/`gtk` 一大坨）。
+      # 实测（#255 的 job 9488）：4 分钟还在编 `tauri` 全家，`tao` 单独占 1 分 39 秒。
+      #
+      # ## 为什么必须放在这里（装完 toolchain **之后**）
+      #
+      # `rust-cache` 靠 **`rustc -vV` 的输出**算 cache key（含 host / 版本号 /
+      # commit hash）。如果放在「装 rust 1.99.0」**之前**：
+      #
+      #   ① 它读到的是**镜像自带的** rustc 版本（跟 1.99.0 不一样）
+      #   ② 用那个版本算出一个 key，restore 一份**别的工具链**编出来的产物
+      #   ③ 然后我们才装上 1.99.0 ⇒ 实际 rustc 变了 ⇒ key 其实对不上
+      #
+      # ⇒ **缓存的 key 和实际编译用的工具链不是同一个东西**。
+      #    症状是「缓存命中了但每次都重新编译」，或者更糟：
+      #    `cargo` 拿到不匹配的 `.rmeta` 报一堆莫名其妙的错误。
+      #
+      # 这就是「装 toolchain 与 restore cache 谁先」那个取舍的答案：
+      # **先装 toolchain，再 restore cache。**
+      #
+      # ## 为什么不手写 `key:` —— 靠默认值
+      #
+      # `rust-cache` 默认 key 已经包含 `rustc -vV`（⇒ 工具链版本自动进 key，
+      # 换 1.99.0 就换 key，不会吃旧缓存）+ `Cargo.lock` 的 hash。
+      # 手写 key 反而容易漏掉其中一样 —— 除非有明确理由，别覆盖。
+      - name: 缓存 Rust 依赖树
+        uses: Swatinem/rust-cache@v2
+        with:
+          # 缓存里带上 `target/` 的编译产物。默认 true，显式写出来是为了
+          # 让人一眼看到「省的是编译时间」这件事。
+          cache-targets: true
 
       - name: 报版本（失败时用来对比环境）
         run: |
