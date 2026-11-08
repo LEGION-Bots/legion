@@ -411,6 +411,23 @@
    * 绝大多数时候 `dir === 0`，什么都不做 —— 这是设计意图，不是遗漏。
    */
   function onScrollMove() {
+    // ⭐⭐ **加载更老期间，整个滚动回调冻结**（2026-11-08 定，方案 B）
+    //
+    // 原来是「只挡窗口滑动」（下面那个 `!loadingOlder`），但后面还留着
+    // `syncAtBottom()` 和加载判据在跑 —— 等于加载过程中还在读几何、还能触发新动作。
+    //
+    // 现在**承认有缝**：加载期间遮罩盖着，用户也看不到，干脆什么都不做。
+    // 好处是三个坑一次堵死：
+    //   ① 不动窗口 ⇒ 不会二次挪动（原来 `doLoadOlder` 和这里会打架）
+    //   ② 不读判据 ⇒ 不可能连环加载（自触发的前提被掐了）
+    //   ③ 不改 pinned/atBottom ⇒ 位置中间态不会污染用户意图
+    //
+    // ⚠️ 必须在这里 return 而不是只在下面加条件：
+    //    下面那些「读取 + 判断」本身就会因为中间态得出错误结论。
+    // ⚠️ `doLoadOlder` 末尾**不要**调它（会立刻被这个 return 吃掉，
+    //    位置全靠 `scrollTop = topH` 精确落位，不需要它来纠正）。
+    if (loadingOlder) return;
+
     const g = geometry();
     if (!g) return;
 
@@ -822,14 +839,38 @@
   <!--
     ⭐ **加载更老的遮罩** —— 盖住「插入内容 + 位置调整」那一下的跳变。
 
+    ## 这一版改了形态（2026-11-08 煊定稿，见 `docs/design/feature/chat-scroll/v2-load-mask.html`）
+
+    **一行横幅（32px）+ 下方渐变（52px）**，两者同色直接衔接、**无分隔线** ——
+    横幅和渐变要连成一体，是从实到虚的过渡，不是两个拼起来的东西。
+
+    ## 为什么放弃「加载无缝」
+
     位置补偿不可能做到 100% 准（没渲染的部分只有估算），
-    而用户不关心「加载时动了几十像素」—— 只要告诉他「在加载」。
-    ⚠️ 它 `fixed` 定位在消息区顶部，**不参与文档流**（否则会撑高内容、污染 spacer）。
+    而无缝要求它**像素级精确** —— 一像素不齐就白屏/跳/连环加载。
+    **承认有缝**：露一条横幅，用户看得懂「在加载」，于是补偿差几十像素**被允许**。
+
+    ⚠️ 但「两把尺子」仍然存在（补偿用估算 `AVG_ROW_H`、spacer 用实测高度），
+       **只是被遮住了**。将来谁想改回无缝，**必须先把尺子统一**，
+       否则 2026-11-08 那三个 bug 会原样回来。
+
+    ## 定位：absolute 相对 `.msgs-wrap`（不是 `.chat`）
+
+    `.chat` 是**滚动容器内部**的元素，在里面 absolute 会跟着内容滚走。
+    `.msgs-wrap`（ChatPane 里）是 `position: relative` 且**不滚动**，
+    所以 absolute 相对它 —— 贴在消息区顶部、**不随滚动移动**、**不占文档流**。
+
+    ⚠️ 原来用 `sticky + 负边距`：那个**参与文档流**，高度会被 spacer 算进去。
+       加渐变之后这个高度不可忽略，必须换掉（不然 spacer 会多算 84px）。
   -->
   {#if loadingOlder}
     <div class="loadmask" aria-live="polite">
-      <span class="spin"></span>
-      <span>{t().chat.loadingOlder}</span>
+      <div class="loadmask-bar">
+        <span class="spin"></span>
+        <span>{t().chat.loadingOlder}</span>
+      </div>
+      <!-- 渐变层：把「上面还在加载」这件事实化开，别硬切一刀 -->
+      <div class="loadmask-fade"></div>
     </div>
   {/if}
 
@@ -876,25 +917,47 @@
     pointer-events: none;
   }
 
-  /* ── 加载更老的遮罩（贴消息区顶部，不占文档流）── */
+  /* ── 加载更老的遮罩（贴消息区顶部，**不占文档流**）──
+     ⚠️ `absolute` 相对 `.msgs-wrap`（ChatPane 里那个 position:relative 的 wrapper）。
+        不能用 `sticky`：那个参与文档流，会把 84px 高度算进 spacer。
+        也不能相对 `.chat`：那是滚动容器**内部**，会跟着内容滚走。
+     ⚠️ `pointer-events: none` —— 遮罩只是视觉，别把底下的点击吞掉。 */
   .loadmask {
-    position: sticky;
+    position: absolute;
     top: 0;
+    left: 0;
+    right: 0;
     z-index: 15;
+    display: flex;
+    flex-direction: column;
+    pointer-events: none;
+  }
+
+  /* ① 横幅本体：标准一行，跟真实工具栏同高（32px）。
+     ⚠️ **没有 border-bottom**（煊 2026-11-08 定）：它和下面的渐变要连成一体。
+        加了分隔线视觉上就变成「两个东西」，去掉才是「一个从实到虚的过渡」。 */
+  .loadmask-bar {
+    height: 32px;
+    flex: none;
     display: flex;
     align-items: center;
     justify-content: center;
     gap: var(--sp-2);
-    /* ⚠️ 负边距让它铺满（父容器有 padding）—— 但**不撑高**内容，
-       因为它是 sticky 且只占这一条的高度，里面的 spacer 会跟着它走
-       ⇒ 位置补偿的估算误差被它吸收掉一部分，正好。 */
-    margin: calc(var(--sp-4) * -1) calc(var(--sp-4) * -1) var(--sp-3);
-    padding: var(--sp-2);
-    background: var(--pane-2);
-    border-bottom: 1px solid var(--border-soft);
+    background: var(--pane);
     font-size: var(--fs-meta);
     color: var(--text-3);
   }
+
+  /* ② 渐变层：把「上面还在加载」化开，别硬切。
+     ⚠️ 起始色**必须**和 `.loadmask-bar` 同色（都用 `--pane`）——
+        差一个像素的色偏就会露出一条缝，比原来的边框还难看。
+     ⚠️ 高度按**固定值**算（52px），不按行高算 —— 不引入行高不确定性。 */
+  .loadmask-fade {
+    height: 52px;
+    flex: none;
+    background: linear-gradient(to bottom, var(--pane) 0%, transparent 100%);
+  }
+
   .loadmask .spin {
     width: 11px;
     height: 11px;
