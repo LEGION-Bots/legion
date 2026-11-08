@@ -32,7 +32,21 @@
 //! ⚠️ 只在 Windows 上有意义（unix 走进程组，`spawn.rs` 单测已覆盖）。
 //! 非 Windows 上直接打印「不适用」退出，不报错。
 
+// ⚠️ **这两个 use 必须带 `#[cfg(windows)]`**（2026-11-08 被 CI 教育了一次）：
+//
+//   本文件除了 `main()` 里那句 println，**全部**代码都在 `#[cfg(windows)]` 下。
+//   而 `use` 是不受 cfg 保护的 —— 在 **Linux 上编译**时（CI 就是这样），
+//   windows 那段不参与编译 ⇒ 这两个 import 变成 **unused** ⇒
+//   `cargo clippy -- -D warnings` 直接红。
+//
+//   而在 Windows 上编译（我的机器）时它们**被用到**了 ⇒ 一条警告都没有。
+//   ⇒ **本地绿、CI 红，且只在这个文件上发生。**
+//
+//   这正是本仓一直在讲的那件事：`#[cfg]` 分叉的另一半**永远不参与编译**，
+//   写的时候看不出问题，换个平台才露馅。修法是把 import 也纳入同一个 cfg。
+#[cfg(windows)]
 use std::process::{Command, Stdio};
+#[cfg(windows)]
 use std::time::Duration;
 
 /// 跑 PowerShell 拿进程信息。
@@ -76,11 +90,12 @@ fn is_alive(pid: u32) -> bool {
 }
 
 fn main() {
+    // ⚠️ 不要写成 `{ print(...); return; }` —— 这是函数体的最后一句，
+    //    `return` 是多余的，`clippy::needless_return` 会在 `-D warnings` 下报警。
+    //    （2026-11-08 CI 教的，第二次。）
     #[cfg(not(windows))]
-    {
-        println!("⚠️ 这个探针只在 Windows 上有意义（unix 走进程组，已被 spawn.rs 单测覆盖）。");
-        return;
-    }
+    println!("⚠️ 这个探针只在 Windows 上有意义（unix 走进程组，已被 spawn.rs 单测覆盖）。");
+
     #[cfg(windows)]
     real_probe();
 }

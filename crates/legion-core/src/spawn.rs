@@ -1232,8 +1232,11 @@ mod tests {
             vec!["C:\\Windows", "D:\\Tools"],
             "盘符被当成分隔符切开了：{merged}"
         );
+        // ⚠️ 用 `contains` 而不是 `iter().any(|s| *s == "C")` ——
+        //    `clippy::manual_contains` 在 `-D warnings` 下会把它当 error。
+        //    （2026-11-08 CI 教的。）
         assert!(
-            !segs.iter().any(|s| *s == "C"),
+            !segs.contains(&"C"),
             "出现了裸盘符 `C` —— 说明还是按 `:` 切的：{merged}"
         );
     }
