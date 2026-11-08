@@ -1,6 +1,6 @@
 ---
 name: platform-tool-dev
-description: **给 legion 加一个平台工具（provider 注入，非 MCP）的完整开发指引**（2026-10-17 沉淀；已实践 9 条：legion_theme / legion_show / legion_account / legion_audit / legion_audit_detail / read·write·edit·bash。声明↔执行体有闸门 `tests/toolset_coverage.rs`）。含：归属判断 · 三步落地 · 三条结构性判据（界面自动生成不许改 SettingsPanel / 一个 tool 一个组件用 ToolCard 的槽 / `{#if DEV_MODE}` 只在框架层写）· `description` 怎么写（§4.5 schema 优先）· dev-prod 规矩 · 交付前四验（带命令）· 流水账查询工具的实现坑（§11）· 13 项检查表 · 9 种失败形态对照 · 十个真踩过的反例。**触发场景：要新增/修改一个平台工具（legion_xxx）、要给 agent 加一个能力、要动 toolset.rs / tools/registry.ts / tools/<name>/Tool.svelte、要写流水账查询/游标翻页/DB 迁移、或接到这类 issue 时 load。**
+description: **给 legion 加一个平台工具（provider 注入，非 MCP）的完整开发指引**（2026-10-17 沉淀；已实践 9 条：legion_theme / legion_show / legion_account / legion_audit / legion_audit_detail / read·write·edit·bash。声明↔执行体有闸门 `tests/toolset_coverage.rs`）。含：归属判断 · 三步落地 · 三条结构性判据（界面自动生成不许改 SettingsPanel / 一个 tool 一个组件用 ToolCard 的槽 / `{#if DEV_MODE}` 只在框架层写）· ⭐ `description` 六条硬规范（首行≤100 字 / 决策场景≤900 字一行一个 / 总≤1000 / 禁小作文 / 禁参数说明段 / 冷指令）· dev-prod 规矩 · 交付前四验（带命令）· 流水账查询工具的实现坑（§11）· 13 项检查表 · 9 种失败形态对照 · 十个真踩过的反例。**触发场景：要新增/修改一个平台工具（legion_xxx）、要给 agent 加一个能力、要动 toolset.rs / tools/registry.ts / tools/<name>/Tool.svelte、要写流水账查询/游标翻页/DB 迁移、或接到这类 issue 时 load。**
 ---
 
 # 平台工具开发指引
@@ -159,6 +159,93 @@ ToolDescriptor {
 
 ### `description` 怎么写（agent 的眼睛）
 
+#### ⭐⭐ 六条硬规范（2026-11-09 煊定）
+
+**写 desc 前先照这个填空。填不进去 = 写法错了，不是工具复杂。**
+
+| # | 规矩 | 量 |
+|---|---|---|
+| ① | **首行**：这工具做什么，一行说完 | **≤100 字** |
+| ② | **决策场景**：什么时候用 / 什么时候别用 / 有什么坑，**一行一个** | **≤900 字** |
+| ③ | 总字符上限 | **≤1000** |
+| ④ | ❌ **不许写小作文**（连续散文段落） | — |
+| ⑤ | ❌ **不许写参数说明段**（`## 参数` / 「`path`（必填）：…」） | — |
+| ⑥ | **冷指令**：陈述句 / 命令式 | — |
+
+**模板（基本就长这样）**：
+
+```text
+<一行，≤100 字：这工具做什么>
+
+· <决策场景 1>
+· <决策场景 2>
+· <坑 / 边界 / 失败时返回什么>
+```
+
+⚠️ **出现 `## 必填` / `## 参数` / `## 返回` 这类小节标题 ⇒ 已经写成文档了，不是 desc。**
+
+#### ⑤ 为什么禁「参数说明段」（有实测）
+
+2026-11-09 实测：**11 个工具的 desc 里各有一段 `## 参数`，合计约 1187 字符**
+（`read` / `write` / `bash` / `legion_todo_{list,my,status,add,update,note,claim,delete}`），
+而**参数说明本来就在 `input_schema` 里** —— 一份没少，而且更全。
+
+（`edit` 已在 PR #260 治过，现在没有参数段 —— 它是**正例模板**，照它写。）
+
+三重代价：
+
+| 代价 | 实例 |
+|---|---|
+| **token 付两遍** | 同一句话每轮发两次 |
+| ⚠️ **两份真相必然漂移** | `legion_todo_update.assignee`：schema 写了「**不传 = 不改**」，desc 没跟上 |
+| **吃掉那 900 字决策预算** | 参数段占的正是该写场景的位置 |
+
+**逐句问一遍，然后决定去哪**：
+
+| 想写的内容 | 实际归属 |
+|---|---|
+| 「`path` 是文件路径」 | `input_schema.properties.path` 的 `type` + `description` |
+| 「`limit` 默认 2000」 | ⭐ **`"default": 2000`**（JSON Schema 关键字，机器可读） |
+| 「`tags` 是全量替换不是追加」 | schema 的 `description`（**行为契约**，属于参数） |
+| ⭐ 「大文件必须分页读，不分页会撑爆上下文」 | **决策场景**（这是「什么时候必须用」，不是「参数是什么」） |
+
+⚠️ **实测（2026-11-09）**：
+
+| 项 | 数 |
+|---|---|
+| schema 里的 `"default"` 关键字 | **0 处**（全仓 core + ides） |
+| 代码里出现的「默认」 | **155 处**（含注释/日志；`fs_tools.rs` + `todo_tools.rs` 的 desc 里就有 16 处） |
+
+「默认 X」全写成自然语言散文 ⇒ **把结构化信息降级**，机器读不到、也没法被 schema 校验。
+
+**判据（一句话）**：
+
+> **删了这句，agent 会不会不知道「该不该用这个参数 / 什么时候用」？**
+> 会 ⇒ 它是**决策场景**，进那 900 字（但**改写成场景**，不写成参数表）。
+> 不会（只是「这参数是什么」）⇒ 搬去 schema。
+
+#### 跟业界对不对得上（2026-11-09 查证）
+
+| 来源 | 建议长度 |
+|---|---|
+| **Anthropic 官方** | "at least **3-4 sentences**" |
+| arXiv 实证（2026） | **2-4 句**；too short → guess，⚠️ **too long → "dilute the signal among noise"** |
+| RaftLabs 工程实践 | **40+ words**；好 desc 减少 **40-60%** 错误调用 |
+
+Anthropic 原话：description 是「**by far the most important factor in tool performance**」。
+
+⭐ **但要看它说的「extremely detailed」详细的是什么** —— 它列了四项：
+
+> what the tool does / **when it should be used (and when it shouldn't)**
+> / what each parameter means / any important caveats or limitations
+
+**四项里三项是决策信息**（唯一沾参数的「parameter means」，说的是「参数怎么影响工具行为」，
+仍然属于 schema 的 `description`，不是 desc 该抄一遍的东西）。
+
+⇒ **「详细」≠「长」，是「决策维度写透」。** 跟 ① ② 两条完全同向。
+
+#### 内容维度：必须写清什么
+
 | 必须写清 | 反例 |
 |---|---|
 | 干什么（一句话） | 「处理文档」← 太虚 |
@@ -187,7 +274,11 @@ ToolDescriptor {
 而同功能的 ides `patch` 只有 26 字符；**agent 拿篇幅当复杂度信号，会绕开它去用更危险的 `write`**。
 见 issue #258 / #259。
 
-⚠️ **markdown 仍可用**（`##`、`**`），但**界面显示时用 `toolSummary()` 收成摘要** —— 那段逻辑不变。
+⚠️ **2026-11-09 再收紧**：markdown **强调**仍可用（`**粗体**`、`` `代码` ``），
+但 **`##` 小节标题基本等于「写成文档了」** —— 见到就该问一句「这是 desc 还是 README」。
+上面 ⑤ 的实测（12 个工具带 `## 参数` 段）全是这么长出来的。
+
+界面显示时用 `toolSummary()` 收成摘要 —— 那段逻辑不变。
 
 ### IPC command（壳里**只转发**）
 
@@ -803,7 +894,10 @@ assertion `left == right` failed: 17 条应当一条不多一条不少，实际 
 □ 1. core 业务逻辑（不碰 tauri，cargo test 单跑）
 □ 2. core 单测（自包含，自己造夹具 —— 别依赖 /tmp/xxx）
 □ 3. examples/ 手验工具，在**真实数据**上跑过（单测过了≠真文件没坏）
-□ 4. toolset.rs 加 ToolDescriptor（description 按 §3 写）
+□ 4. toolset.rs 加 ToolDescriptor（description 按 §3 六条硬规范写）
+□ 4a. ⭐ desc 自查六条：首行≤100 字 · 决策场景≤900 字一行一个 · 总≤1000
+       · 无小作文 · **无 `## 参数` 段** · 冷指令
+       （默认值用 schema 的 `"default"` 关键字，不写成「默认 X」散文）
 □ 4b. ⭐⭐⭐ 返回值套统一信封：根字段（对象）+ status（汇总）+ changed（真变了的）
 □ 5. IPC command（只转发；重活进 spawn_blocking；注册进 generate_handler）
 □ 6. contract.ts 加命令 → 7. mock-adapter.ts 加夹具（TS 强制）
@@ -820,6 +914,18 @@ assertion `left == right` failed: 17 条应当一条不多一条不少，实际 
 ---
 
 ## NOTE
+
+- **2026-11-09**：desc 规范从「schema 优先」升级成**六条硬规范**（煊定）：
+  **首行≤100 字 / 决策场景≤900 字一行一个 / 总≤1000 / 禁小作文 / 禁参数说明段 / 冷指令**。
+  ⭐ 触发这一版的是**实测**：12 个工具 desc 里各有一段 `## 参数`，合计约 1461 字符，
+  而 `input_schema` 里**一份没少、还更全**（`legion_todo_update.assignee`：schema 有「不传 = 不改」，desc 没有）
+  ⇒ **两份真相已经开始漂，而且以后只会有人改 schema**。
+  ⚠️ 附带挖出：**`"default"` 关键字全仓 0 处，「默认」二字在 desc 里 16 处** ——
+  结构化信息被降级成了自然语言散文。
+  ⭐ 判据一句话：**删了这句，agent 会不会不知道「该不该用这个参数 / 什么时候用」？**
+  会 ⇒ 改写进决策场景；不会 ⇒ 搬去 schema。
+  另：查了业界三处（Anthropic「3-4 句」/ arXiv「2-4 句，too long 会 dilute the signal」/
+  RaftLabs「40+ words」），跟这六条同向；**「详细」≠「长」，是决策维度写透**。
 
 - **2026-10-28**：加 §11「流水账查询工具」—— `legion_audit` 的实现经验。
   ⭐ 最重要两条：**① 真数据手验才能发现 JSON 键混用 snake/camel**（单测读 Rust 字段，
