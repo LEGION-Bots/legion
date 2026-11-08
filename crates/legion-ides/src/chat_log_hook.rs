@@ -254,6 +254,9 @@ impl ChatLogHook {
             //    留 None，不编。
             error: None,
             messages,
+            // 写入这一刻还没有 seq（自增主键由 SQLite 分配）——
+            // 翻页用的是**读出来**的 seq，见 `list_turns_full`。
+            seq: None,
         };
 
         // ── ③ 落盘（挪到阻塞线程池）──

@@ -146,6 +146,9 @@
    */
   let pinnedToBottom = $state(true);
 
+  /** 内容容器（`.chat`）—— 用来监听「内容长高了」，见下面的 ResizeObserver */
+  let contentEl = $state<HTMLElement | null>(null);
+
   /** 跨天分割：哪几条前面要插分割线 */
   const dayBreaks = $derived.by(() => {
     const out = new Map<number, string>();
@@ -268,6 +271,58 @@
   async function doLoadOlder() {
     if (!scrollEl || !onLoadOlder || loadingOlder) return;
     loadingOlder = true;
+
+    /*
+     * ⭐⭐ loading 期间**刹停惯性**（煊 2026-11-08 指出）
+     *
+     * ## 病
+     *
+     * 慢慢滚到顶 ⇒ 加载正常。
+     * 但**快速一甩**带惯性触顶时：加载几毫秒就完了，
+     * **惯性还在飞** —— 引擎在下一帧又把 `scrollTop` 写回去，
+     * 把我们刚做的位置补偿**直接覆盖掉**，于是视口冲到顶/冲出去 ⇒ 白屏。
+     *
+     * 实测（合成惯性，每帧强制写 scrollTop 模拟引擎行为）：
+     * ```
+     * f50 forced=0 actual=0 rows=44   ← 加载刚要开始
+     * f55 forced=0 actual=0 rows=88   ← 已经插进来了，但补偿被覆盖
+     * f60 forced=0 actual=0 rows=88   ← 停在最顶（不是锚点位置）
+     * ```
+     *
+     */
+    const el = scrollEl;
+
+    /*
+     * ⚠️⚠️ **为什么不用 `preventDefault` 拦惯性**（2026-11-08 改）
+     *
+     * 第一版挂 non-passive 的 `wheel` + `preventDefault`。
+     * 在 Chromium 里"看起来有效"（合成 wheel 事件测出 `defaultPrevented=true`），
+     * 但**在 WKWebView 上完全无效**：
+     *
+     * - macOS 的惯性是**原生滚动视图**驱动的，事件到达 JS 时滚动已被原生层提交，
+     *   `preventDefault` 只能取消"这一次事件的默认行为"，拦不住引擎继续推进。
+     * - 我拿 `dispatchEvent(new WheelEvent(...))` 测出的 `defaultPrevented`
+     *   只证明"监听器被调用了"，**完全不证明滚动被拦住** —— 那是假证据。
+     *   （「测试替被测对象把答案写好」的又一个变种。）
+     *
+     * ⇒ 换成 `overflow: hidden`：**容器一旦不可滚，惯性就无处可去**。
+     *    这是所有引擎都成立的事实，不依赖事件能否取消。
+     *
+     * 代价：切换 overflow 可能让 scrollTop 归零 ⇒ **保存 → 恢复后显式写回**。
+     */
+    const savedOverflow = el.style.overflow;
+    let braking = true;
+    el.style.overflow = "hidden";
+
+    /** 解刹（幂等）：恢复 overflow，并把位置写回 `target` */
+    const releaseBrake = (target?: number) => {
+      if (!braking) return;
+      braking = false;
+      el.style.overflow = savedOverflow;
+      // ⚠️ 必须在恢复 overflow **之后**写 —— 顺序反了会被钳制
+      if (target !== undefined) el.scrollTop = target;
+    };
+
     const t0 = performance.now();
     try {
       // ① 记锚点（**必须在 await 之前**，之后 DOM 就变了）
@@ -286,7 +341,55 @@
         scrollEl.scrollTop += scrollEl.scrollHeight - beforeH;
       }
 
+      // ⭐ 强制一次同步布局（读 offsetHeight 会让引擎把 dirty layout 算完）
+      void scrollEl.offsetHeight;
+
+
       syncAtBottom();
+
+      // ⭐ 记下落位后的目标位置 —— 解刹时要把它写回去
+      const target = scrollEl.scrollTop;
+
+      /*
+       * ⭐⭐ **强制重绘**（2026-11-08 真机白屏的兜底）
+       *
+       * 症状：DOM 里行都在（`rows=88`），但整片区域**不画**，
+       * 要用户主动滚一下才刷出来 —— 那是合成器/raster 的缓存没失效，
+       * 不是布局或数据问题。
+       *
+       * 手法：把这个容器**临时**提升成独立合成层再撤掉。
+       * 这一进一出会强制 WKWebView 重新 raster 整块区域。
+       *
+       * ⚠️ 只在加载后调一次，**不能常驻**（常驻会吃层内存、还可能让文字发虚）。
+       */
+      const forceRepaint = (node: HTMLElement) => {
+        const prev = node.style.transform;
+        node.style.transform = "translateZ(0)";
+        // 读一次布局，逼引擎立刻应用这个变更
+        void node.offsetHeight;
+        requestAnimationFrame(() => {
+          node.style.transform = prev;
+        });
+      };
+      forceRepaint(scrollEl);
+
+      // ④.5 ⭐ **确认新内容真的画出来了，再撤遮罩**
+      //
+      // ⚠️ 踩过（煊 2026-11-08）：「loading 加载完后没有确保 DOM 把消息刷出来，
+      //    结果白屏，要主动滚动一下才刷出来」。
+      //
+      //    DOM 里有 ≠ 画出来了。**必须等两帧**：
+      //    第 1 帧 = 布局算完，第 2 帧 = 这次变更已经提交给合成器。
+      //    只等 1 帧时 WKWebView 仍可能露空白（2026-11-08 真机复现）。
+      await new Promise<void>((r) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => r())),
+      );
+
+      // ⭐ 补偿 + 绘制都完成了 —— **立刻解刹**，并把位置写回。
+      //
+      // 剩下的 350ms 只是「遮罩最短显示时长」（防闪屏），
+      // 那段时间再锁着滚动就是白等。
+      releaseBrake(target);
 
       // ⑤ 撑够最小显示时长（本机 SQLite 几毫秒，太快会像闪屏）
       const elapsed = performance.now() - t0;
@@ -294,6 +397,8 @@
         await new Promise<void>((r) => setTimeout(r, LOAD_MASK_MIN_MS - elapsed));
       }
     } finally {
+      // 幂等：正常路径上面已经解过刹了（early return 时靠这里兜底）
+      releaseBrake();
       loadingOlder = false;
     }
   }
@@ -338,6 +443,7 @@
     //    现在靠 `lastScrollTop` 区分，任何滚动方式都覆盖到。
     // ⚠️ 用 `scrollTop < LOAD_THRESHOLD` 是安全的 —— 全 DOM 时它不会被任何
     //    「补偿」改写成 0（那是虚拟列表时代的病：补负值被钳到 0 ⇒ 死循环）。
+
     if (hasOlder && !pinnedToBottom && st < LOAD_THRESHOLD) {
       void doLoadOlder();
     }
@@ -399,6 +505,32 @@
       if (pinnedToBottom) void snapToBottom();
       else syncAtBottom();
     });
+
+    /*
+     * ⭐⭐ **内容长高也要跟着滚**（2026-11-08 真机 bug）
+     *
+     * ## 病
+     *
+     * 上面那个 `ro` 观察的是 **`scrollEl`（视口）本身** —— 它的尺寸是固定的，
+     * 内容变高它**不会触发**。而「新消息」那个 $effect 只依赖
+     * `messages.length` / 最后一条的 `id` / `at` ——
+     * **流式追加正文时这三样都不变**（同一条消息，id 一样）。
+     *
+     * ⇒ 结果：正文一段段长出来，容器高度一直涨，**但没人把它滚到底**。
+     *   用户看到的是「汇报只显示了一部分」，切走再切回来（重新挂载 + 瞬移到底）
+     *   才刷出来。
+     *
+     * ## 修法
+     *
+     * 观察**内容容器**（`.chat`）的高度。它一变，说明有东西长出来了：
+     *   - 吸底中 ⇒ 跟到底
+     *   - 用户接管了 ⇒ 只更新「在不在底部」，别抢他的滚动位置
+     */
+    const roContent = new ResizeObserver(() => {
+      if (untrack(() => pinnedToBottom)) void snapToBottom();
+      else syncAtBottom();
+    });
+    if (contentEl) roContent.observe(contentEl);
     ro.observe(el);
 
     return () => {
@@ -407,6 +539,7 @@
         el.removeEventListener(ev, onUserInput);
       }
       ro.disconnect();
+      roContent.disconnect();
     };
   });
 
@@ -418,7 +551,7 @@
   });
 </script>
 
-<div class="chat" data-testid="chat-view">
+<div class="chat" data-testid="chat-view" bind:this={contentEl}>
   <!--
     ⭐ **加载更老的遮罩** —— 盖住「插入内容 + 位置调整」那一下的跳变。
 
@@ -466,6 +599,24 @@
     display: flex;
     flex-direction: column;
     /* ⚠️ 不要 `gap` —— 间距在 `.row` 上（统一一处，好调） */
+
+    /*
+     * ⭐⭐ **不许被压缩**（2026-11-08 真机白屏）
+     *
+     * `.msgs`（ChatPane）是 `display:flex; flex-direction:column` 的**滚动容器**，
+     * `.chat` 是它唯一的 flex 子项 —— 而 flex 子项默认 `flex-shrink: 1`。
+     *
+     * 内容一多，`.chat` 就会被**压到容器高度**：
+     *   - 它自己的子元素（`.row`）overflow 出来
+     *   - 但 `.msgs` 的 scrollHeight 只认 `.chat` 的高度
+     *   ⇒ 超出了却滚不到（甚至整片不绘制）⇒ **看起来就是白屏**
+     *
+     * Chromium 有时能兜住这种 overflow，所以快通道看着正常；
+     * **WKWebView 更严格**，真机上就露出来了。
+     *
+     * `flex: 0 0 auto` = 高度由内容决定、绝不收缩。
+     */
+    flex: 0 0 auto;
   }
 
   /* ── 加载更老的遮罩（贴消息区顶部，**不占文档流**）──

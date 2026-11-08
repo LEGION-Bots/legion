@@ -31,13 +31,20 @@ const tool = (
 
 const iter = (index: number, parts: MessagePart[]): Iter => ({ index, parts });
 
-const turn = (iters: Iter[], elapsedMs?: number): AssistantTurn => ({
+const turn = (
+  iters: Iter[],
+  elapsedMs?: number,
+  status: "streaming" | "done" | "error" = "done",
+): AssistantTurn => ({
   kind: "assistant",
   id: "t1#100",
   iters,
-  status: "done",
+  status,
   ...(elapsedMs !== undefined ? { elapsedMs } : {}),
 });
+
+/** 流式中的 turn（`report` 恒为 undefined —— 终态判据不适用于过程） */
+const streamingTurn = (iters: Iter[]): AssistantTurn => turn(iters, undefined, "streaming");
 
 // ══════════════════════════════════════════════════════════════
 //  判据 ①：纯聊天轮次不出 trace
@@ -356,3 +363,91 @@ describe("⭐⭐ 流式：最后一个 iter 的 text 增长时，report 跟着�
     expect(m.reportIterIndex).toBeUndefined();
   });
 });
+
+// ══════════════════════════════════════════════════════════════
+//  ⭐⭐ 流式序列回归（2026-11-08 真机，第二次踩）
+// ══════════════════════════════════════════════════════════════
+
+/**
+ * ## 事故现场
+ *
+ * 用户看到：干完活报告没出来，**只有第一行文字**，切走切回来才刷出来。
+ *
+ * 根因是「冻结判定」冻得太早 —— 流式第一个瞬间：
+ *
+ * ```text
+ * t=0.5s  iter1 = [text("晚上好。")]        ← 只有文字，没有 tool
+ *         ⇒ 「最后一个 iter 无 tool ⇒ 它是汇报」← 这个判定当时是"对"的
+ * t=1s    iter1 = [text("晚上好。"), tool]  ← tool 来了，它其实是过渡语
+ * t=30s   iter2 = [text("完整报告")]        ← 真正的汇报在这
+ * ```
+ *
+ * 冻结之后 memo 永远停在 iter1 ⇒ 正文永远显示 "晚上好。"。
+ *
+ * ## 这个测试守什么
+ *
+ * `buildTrace` 必须**每个时刻都说真话**：
+ *   - 那一刻最后是纯 text ⇒ 它是 report
+ *   - tool 来了 ⇒ report 变回 undefined（那段字改成 murmur）
+ *   - 新 iter 有报告 ⇒ report 变成新内容
+ *
+ * 组件**不要**再冻结它（冻结就会永远停在第一步）。
+ */
+describe("⭐⭐ 流式：过程里没有「汇报」这个概念", () => {
+  it("流式中（status=streaming）⇒ report 恒为 undefined，哪怕最后是纯文字", () => {
+    // 这就是那个 bug 的现场：iter1 只有 text、没有 tool
+    const m = buildTrace(streamingTurn([iter(1, [text("晚上好。")])]));
+    expect(m.report).toBeUndefined();     // ⭐ 不能说「这是汇报」
+    expect(m.murmurs).toEqual(["晚上好。"]);  // ⭐ 它是过程里的 murmur
+  });
+
+  it("流式中 tool 来了 ⇒ 那段文字一直是 murmur，不进正文", () => {
+    const m = buildTrace(
+      streamingTurn([iter(1, [text("晚上好。"), tool("bash", '{"command":"ls"}')])]),
+    );
+    expect(m.report).toBeUndefined();
+    expect(m.murmurs).toEqual(["晚上好。"]);
+  });
+
+  it("流式中已经有 iter2（报告在长）⇒ report 仍然是 undefined", () => {
+    // ⚠️ 关键：不能因为「看起来像最终形态」就提前判成汇报
+    const m = buildTrace(
+      streamingTurn([
+        iter(1, [text("干活："), tool("bash", '{"command":"ls"}')]),
+        iter(2, [text("PR #247 已经合了，我核完了。")]),
+      ]),
+    );
+    expect(m.report).toBeUndefined();
+  });
+
+  it("⭐ 轮次结束（status=done）⇒ 判定一次，真报告出来", () => {
+    const m = buildTrace(
+      turn([
+        iter(1, [text("干活："), tool("bash", '{"command":"ls"}')]),
+        iter(2, [text("PR #247 已经合了，我核完了。")]),
+      ]),
+    );
+    expect(m.report).toBe("PR #247 已经合了，我核完了。");
+    expect(m.reportIterIndex).toBe(2);
+  });
+
+  it("⭐ 完整时间线：同一个 iter 从流式到结束，report 从 undefined 变成内容", () => {
+    const itersAt = (finalText: string) => [
+      iter(1, [text("晚上好。"), tool("bash", '{"command":"ls"}')]),
+      iter(2, [text(finalText)]),
+    ];
+
+    // t=0.5s 流式中 —— 不能有 report
+    expect(buildTrace(streamingTurn(itersAt("晚"))).report).toBeUndefined();
+    // t=3s 还在流
+    expect(buildTrace(streamingTurn(itersAt("晚上好。PR 已合"))).report).toBeUndefined();
+    // t=5s 轮次结束 —— 这时才判，且内容是全的
+    expect(buildTrace(turn(itersAt("晚上好。PR 已合"))).report).toBe("晚上好。PR 已合");
+  });
+
+  it("error 也是终态 ⇒ 照样能判（失败轮该显示的就显示）", () => {
+    const m = buildTrace(turn([iter(1, [text("失败的说明")])], undefined, "error"));
+    expect(m.report).toBe("失败的说明");
+  });
+});
+

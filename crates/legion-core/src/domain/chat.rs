@@ -339,6 +339,20 @@ pub struct ChatTurn {
     pub error: Option<String>,
     /// 本轮全部消息，**按发生顺序**。
     pub messages: Vec<ChatMessage>,
+    /// 本轮在库里的自增序号 —— **翻页游标**（「比这个 seq 更老」= `cursor`）。
+    ///
+    /// ## ⚠️⚠️ 为什么加在 domain 里（2026-11-08 真 bug）
+    ///
+    /// 原来 `ChatTurn` 没有它，于是 IPC 层的 `TurnDto.cursor` 只能**写死 0**
+    /// （注释还写着「详情读回来时没有游标概念，填 0 表示不适用」）。
+    ///
+    /// 可 `TurnDto` **既给列表用、又给详情用** —— 列表那条路要靠 `cursor` 翻页。
+    /// 前端拿到的 `oldestCursor` 全是 0 ⇒ 传 `beforeSeq=0` ⇒
+    /// 后端查 `WHERE seq < 0` ⇒ **必然空** ⇒ 前端判定「没有更老了」
+    /// ⇒ 滚到顶永远不加载（`hasOlder` 被设成 false 后再也不回来）。
+    ///
+    /// `None` = 这次读不涉及游标（刚写入 / 详情单查）。
+    pub seq: Option<i64>,
 }
 
 impl ChatTurn {
@@ -739,6 +753,7 @@ mod tests {
                     tool_call_id: None,
                 },
             ],
+            seq: None,
         };
         assert_eq!(turn.iter_count(), 2, "2 条 assistant = 2 个 iter");
         assert_eq!(turn.first_user_input(), Some("改个 bug"));
