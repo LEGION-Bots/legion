@@ -1,0 +1,1275 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>过程不占地方 · 但一直在流 —— v2 的落地稿（v4 · 2026-11-08）</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#e6e6ea, #08080a);
+    --pane: light-dark(#f9f9fb, #14141a);
+    --pane-2: light-dark(#ffffff, #1c1c23);
+    --border-soft: light-dark(#ededf0, #202027);
+    --border: light-dark(#e2e2e7, #232329);
+    --border-strong: light-dark(#d4d4da, #2a2a33);
+    --border-hi: light-dark(#b8b8c2, #3a3a45);
+    --text-1: light-dark(#16161c, #e6e6ec);
+    --text-2: light-dark(#4a4a55, #a5a5b1);
+    --text-3: light-dark(#6b6b75, #8f8f99);
+    --text-4: light-dark(#8a8a94, #6b6b75);
+    --text-5: light-dark(#a8a8b2, #4d4d57);
+    --accent: light-dark(#9c6400, #f5a524);
+    --accent-soft: light-dark(rgba(156, 100, 0, 0.12), rgba(245, 165, 36, 0.14));
+    --accent-hi: light-dark(rgba(156, 100, 0, 0.2), rgba(245, 165, 36, 0.18));
+    --accent-line: light-dark(rgba(156, 100, 0, 0.45), rgba(245, 165, 36, 0.45));
+    --danger: light-dark(#c0392b, #e06c75);
+    --danger-bg: light-dark(rgba(192, 57, 43, 0.08), rgba(224, 108, 117, 0.1));
+    --danger-line: light-dark(rgba(192, 57, 43, 0.35), #452b2b);
+    --fs-base: 13px;
+    --fs-meta: 11px;
+    --fs-label: 9px;
+    --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-5: 24px; --sp-6: 32px;
+    --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+  }
+
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0;
+    background: var(--bg);
+    color: var(--text-1);
+    font: var(--fs-base)/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  }
+  body { padding: var(--sp-6) var(--sp-5) 120px; }
+  .wrap { max-width: 1080px; margin: 0 auto; }
+
+  /* ── 页头 ── */
+  .doc-head {
+    margin-bottom: var(--sp-6);
+    padding-bottom: var(--sp-4);
+    border-bottom: 1px solid var(--border);
+  }
+  .doc-kicker {
+    font-size: var(--fs-label);
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--text-4);
+    font-weight: 600;
+    margin-bottom: var(--sp-2);
+  }
+  h1 {
+    margin: 0 0 var(--sp-2);
+    font-size: 27px;
+    line-height: 1.25;
+    font-weight: 650;
+    letter-spacing: -0.02em;
+  }
+  .doc-sub {
+    margin: 0;
+    color: var(--text-3);
+    font-size: 14px;
+    max-width: 62ch;
+  }
+
+  /* ── 章节 ── */
+  section { margin-bottom: 56px; }
+  h2 {
+    display: flex;
+    align-items: baseline;
+    gap: var(--sp-3);
+    margin: 0 0 var(--sp-4);
+    font-size: 17px;
+    font-weight: 620;
+    letter-spacing: -0.01em;
+  }
+  h2 .no {
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--accent);
+    letter-spacing: 0.08em;
+    flex: none;
+  }
+  h3 {
+    margin: var(--sp-5) 0 var(--sp-3);
+    font-size: 14px;
+    font-weight: 620;
+    color: var(--text-1);
+  }
+  p { margin: 0 0 var(--sp-3); color: var(--text-2); }
+  p strong { color: var(--text-1); font-weight: 620; }
+  code {
+    font-family: var(--mono);
+    font-size: 0.92em;
+    background: var(--border-soft);
+    padding: 1px 4px;
+    border-radius: 3px;
+    color: var(--text-1);
+  }
+  ul, ol { margin: 0 0 var(--sp-3); padding-left: 1.4em; color: var(--text-2); }
+  li { margin-bottom: var(--sp-2); }
+  li strong { color: var(--text-1); }
+
+  /* ── 卡片 / 引用块 ── */
+  .quote {
+    margin: var(--sp-4) 0;
+    padding: var(--sp-3) var(--sp-4);
+    background: var(--accent-soft);
+    border-left: 2px solid var(--accent-line);
+    border-radius: 0 6px 6px 0;
+    color: var(--text-2);
+    font-size: 13px;
+  }
+  .quote b { color: var(--text-1); }
+
+  .card {
+    padding: var(--sp-4);
+    background: var(--pane);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    margin-bottom: var(--sp-4);
+  }
+
+  /* ── 表格 ── */
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: var(--sp-3) 0 var(--sp-4);
+    font-size: 12.5px;
+  }
+  th, td {
+    padding: 7px 10px;
+    text-align: left;
+    border-bottom: 1px solid var(--border-soft);
+    vertical-align: top;
+  }
+  th {
+    font-weight: 600;
+    color: var(--text-3);
+    font-size: var(--fs-meta);
+    letter-spacing: 0.02em;
+    border-bottom-color: var(--border);
+  }
+  td { color: var(--text-2); }
+  td strong, td b { color: var(--text-1); }
+  tr:last-child td { border-bottom: none; }
+  .num { font-family: var(--mono); text-align: right; font-variant-numeric: tabular-nums; }
+  .hl { color: var(--accent); font-weight: 620; }
+  .bad { color: var(--danger); }
+  .good { color: light-dark(#2f7a4f, #6fcf97); }
+
+  /* ══════════════════════════════════════
+     原型
+     ══════════════════════════════════════ */
+  .proto {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 268px;
+    gap: var(--sp-4);
+    align-items: start;
+  }
+  @media (max-width: 900px) { .proto { grid-template-columns: 1fr; } }
+
+  .chatbox {
+    background: var(--pane);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    height: 500px;
+  }
+  .chatbox-head {
+    flex: none;
+    padding: var(--sp-2) var(--sp-3);
+    border-bottom: 1px solid var(--border-soft);
+    font-size: var(--fs-meta);
+    color: var(--text-4);
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+  .chatbox-head .dot {
+    width: 6px; height: 6px; border-radius: 50%;
+    background: var(--good);
+  }
+
+  .stream {
+    flex: 1;
+    overflow-y: auto;
+    padding: var(--sp-4);
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+    /* ⚠️ 真产品里也要这个：关掉 Chromium 的 scroll anchoring，
+       否则自动滚 + 我们自己的补偿会打架 */
+    overflow-anchor: none;
+  }
+
+  /* ── 用户气泡 ── */
+  .msg.user { display: flex; justify-content: flex-end; }
+  .msg.user .bubble {
+    max-width: 76%;
+    padding: var(--sp-2) 11px;
+    background: var(--pane-2);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    color: var(--text-1);
+    font-size: 13px;
+  }
+
+  /* ── assistant：汇报正文（永远在外面、永远可见）── */
+  .msg.ai { display: flex; flex-direction: column; gap: var(--sp-2); }
+  .report {
+    color: var(--text-1);
+    font-size: 13px;
+    line-height: 1.65;
+  }
+  .report p { margin: 0 0 var(--sp-2); color: var(--text-1); }
+  .report p:last-child { margin-bottom: 0; }
+
+  /* ══ trace（过程）—— 核心 ══ */
+  .trace {
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--pane-2);
+    overflow: hidden;
+    /* ⚠️ 不设 transition 高度：高度在折叠/展开之间跳，动画反而拖慢感知 */
+  }
+
+  /* 折叠态：一行（32px）。⭐ 这一行是「固定最新一条」——不是走马灯 */
+  .trace-head {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    height: 32px;
+    padding: 0 10px;
+    cursor: pointer;
+    user-select: none;
+    font-size: var(--fs-meta);
+    color: var(--text-3);
+    background: transparent;
+    border: none;
+    width: 100%;
+    text-align: left;
+    font-family: inherit;
+  }
+  .trace-head:hover { background: var(--border-soft); }
+
+  .trace-arrow {
+    flex: none;
+    width: 9px;
+    color: var(--text-4);
+    font-size: 8px;
+    transition: transform 0.12s;
+  }
+  .trace.open .trace-arrow { transform: rotate(90deg); }
+
+  /* ⭐⭐ **折叠态 = 只轮播 murmur**（煊 2026-11-08 最终定）
+
+     ```text
+     ▶ 在想先找 reducer 里怎么配对 tool_result              46 steps · 1 failed · 12m 8s
+     ```
+
+     ## 为什么只有 murmur、没有 toolcall
+
+     > 折叠态 就只轮播 murmur
+     > 不如这个 `: tool` 也去掉，简化的好。是我们想复杂了。—— 煊
+
+     对。toolcall 是机器签名，用户在这一行里真正想看的是「agent 在想什么」。
+     塞两段东西进一行，还得拿分隔符隔开 —— **是我们想复杂了**。
+
+     ## 为什么轮播 murmur 是成立的（跟之前否掉的走马灯不同）
+
+     之前否掉的是「左栏 murmur、右栏 toolcall」两栏走马灯 ——
+     那个病是「murmur 生成一次就固定，右栏还在滚」。
+
+     而 murmur **本身**在流式期间是不断产生的（每次 thinking 一条），
+     所以轮播 murmur 列表有意义：新的一条进来就往上滚。
+     */
+  .marquee {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 16px;
+    overflow: hidden;
+    position: relative;
+    font-family: inherit;
+  }
+  .mq-track {
+    display: flex;
+    flex-direction: column;
+    will-change: transform;
+  }
+  .mq-line {
+    height: 16px;
+    line-height: 16px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: var(--text-1);
+    font-size: 12px;
+  }
+  /* 展开时：这一行让位给 meta（用户已经在看窗了） */
+  .trace.open .marquee { display: none; }
+
+  .trace-meta {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font-size: var(--fs-meta);
+    color: var(--text-4);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .trace-meta .dot { width: 3px; height: 3px; border-radius: 50%; background: var(--border-hi); }
+  .trace-meta .failed { color: var(--danger); font-weight: 500; }
+
+  /* 展开态：固定高度的窗（默认 180px，可调） */
+  .trace-body {
+    height: 0;
+    overflow: hidden;
+    border-top: 1px solid transparent;
+  }
+  .trace.open .trace-body {
+    height: var(--win-h, 180px);
+    border-top-color: var(--border-soft);
+    display: flex;
+    flex-direction: column;
+    /* ⚠️⚠️ **必须 overflow:hidden** —— 改成 flex 布局时漏了它，
+       实测内容溢出到窗外（`.ev` 行跑到 609，窗底只有 573），
+       盖住了下面的汇报文字。 */
+    overflow: hidden;
+    /* ⚠️ 窗内不显示 iter 标签 —— 压平成一条事件流 */
+  }
+
+  /* ⭐⭐ 真正滚动的是这一层（不是 .trace-body）——
+     因为失败条要**脱离滚动流**钉在窗底。 */
+  .trace-body { position: relative; }
+  .ev-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: var(--sp-2) 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    /* ⭐ 上下边缘渐隐：滚到底时顶部会被硬裁一半行，
+       截图为证看着像「断了」。用 mask 让它淡出，断裂感消失。 */
+    mask-image: linear-gradient(
+      to bottom,
+      transparent 0,
+      #000 10px,
+      #000 calc(100% - 10px),
+      transparent 100%
+    );
+  }
+
+  /* 事件行（工具 / 思维） */
+  .ev {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    font-size: var(--fs-meta);
+    line-height: 1.5;
+    font-family: var(--mono);
+    color: var(--text-3);
+    flex: none;
+  }
+  .ev .ico { flex: none; width: 11px; text-align: center; }
+  .ev .nm { color: var(--text-2); }
+  .ev .args {
+    flex: 1;
+    min-width: 0;
+    color: var(--text-4);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .ev .ms { flex: none; color: var(--text-5); font-variant-numeric: tabular-nums; }
+  .ev.think { font-family: inherit; font-style: italic; color: var(--text-3); }
+  .ev.ok .ico { color: var(--good); }
+
+  /* ⭐⭐ murmur 行 —— **独立一行**（不跟 tool 合并），是这一组的「标题」。
+     人话、正文字体、最亮的一档，结尾带 `：` 表示「下面是它引出的动作」。 */
+  .ev.murmur-row {
+    font-family: inherit;
+    color: var(--text-1);
+    font-size: 12px;
+    margin-top: 2px;
+  }
+  .ev.murmur-row + .ev.murmur-row { margin-top: 8px; }
+  /* murmur 后的第一个 tool：跟 murmur 贴紧一点（它是「这个标题下面的内容」） */
+  .ev.murmur-row + .ev { margin-top: 1px; }
+
+  /* 折角：表示「同一组里接下来的动作」
+     ⚠️ 用**正文字体**，不要继承等宽 —— 截图为证：等宽字体下 `↳` 被渲染成
+        类似 `∟` 的形状，跟后面的 `›` 挤在一起看着像 `∟ >`。 */
+  .ev .murmur-cont {
+    flex: none;
+    width: 12px;
+    color: var(--text-5);
+    font-family: inherit;
+    font-size: 11px;
+    line-height: 1;
+    /* 往下微调，让它和工具名基线对齐（它是「接着上面」的意思，不要顶太高） */
+    transform: translateY(1px);
+  }
+  /* tool 行整体压暗一档，别跟 murmur 组标题抢 */
+  .ev:not(.murmur-row) { opacity: 0.9; }
+  /* 滚动区里的失败行（原位保留，让你知道它发生在第几步） */
+  .ev.fail {
+    color: var(--danger);
+    background: var(--danger-bg);
+    box-shadow: inset 0 0 0 1px var(--danger-line);
+    border-radius: 4px;
+    padding: 3px 6px;
+    margin: 0 -6px;
+  }
+  .ev.fail .nm { color: var(--danger); }
+
+  /* ⭐⭐ 失败条：**脱离滚动流**，永远钉在窗底。
+     ⚠️ 试过 `position: sticky; bottom: 0` —— **不行**：
+        sticky 只能把元素「粘」在它原本位置附近，元素滚到上方后
+        它不会跟下来（实测：滚到底时失败行跑出窗外，top 312 / 窗 927~1107）。
+        所以必须脱离滚动流，单独占一条。 */
+  .failbar {
+    flex: none;
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    padding: 4px 10px;
+    border-top: 1px solid var(--danger-line);
+    background: var(--danger-bg);
+    font-size: var(--fs-meta);
+    font-family: var(--mono);
+    color: var(--danger);
+  }
+  /* ⚠️ 失败条里的对齐占位（跟 tool 行同样的 12px）——
+     否则 `✕` 比 `›` 左移 12px。 */
+  .failbar .murmur-cont {
+    flex: none;
+    width: 12px;
+    font-family: inherit;
+    font-size: 11px;
+  }
+  /* ⚠️ 宽度必须跟 tool 行的 `.ico` 一样（11px + 居中）——
+     否则 `✕` 比 `›` 窄几个像素，后面的工具名跟着错位（实测差 4px）。 */
+  .failbar .ico {
+    flex: none;
+    width: 11px;
+    text-align: center;
+  }
+  .failbar .nm { font-weight: 600; }
+  .failbar .args {
+    flex: 1; min-width: 0;
+    color: var(--danger);
+    opacity: 0.75;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .failbar .ms { flex: none; opacity: 0.75; font-variant-numeric: tabular-nums; }
+
+
+
+  /* 纯聊天轮：**没有 trace 头**（判据 ①） */
+  .no-trace {
+    font-size: 10.5px;
+    color: var(--text-5);
+    font-style: italic;
+    padding-left: 2px;
+  }
+
+  /* ══ 控制面板 ══ */
+  .panel {
+    background: var(--pane);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: var(--sp-3);
+    position: sticky;
+    top: var(--sp-4);
+  }
+  .panel h4 {
+    margin: 0 0 var(--sp-3);
+    font-size: var(--fs-meta);
+    font-weight: 600;
+    color: var(--text-4);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+  .pgroup { margin-bottom: var(--sp-4); }
+  .pgroup > label {
+    display: block;
+    font-size: var(--fs-meta);
+    color: var(--text-3);
+    margin-bottom: var(--sp-2);
+  }
+  .btnrow { display: flex; gap: 5px; flex-wrap: wrap; }
+  .btn {
+    flex: 1;
+    min-width: 0;
+    padding: 5px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--pane-2);
+    color: var(--text-2);
+    font-size: var(--fs-meta);
+    font-family: inherit;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .btn:hover { border-color: var(--border-hi); color: var(--text-1); }
+  .btn.on {
+    background: var(--accent-soft);
+    border-color: var(--accent-line);
+    color: var(--accent);
+    font-weight: 600;
+  }
+  input[type=range] { width: 100%; accent-color: var(--accent); }
+  .readout {
+    font-family: var(--mono);
+    font-size: var(--fs-meta);
+    color: var(--text-4);
+    margin-top: 3px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .stat {
+    display: flex;
+    justify-content: space-between;
+    font-size: var(--fs-meta);
+    color: var(--text-3);
+    padding: 3px 0;
+    border-bottom: 1px dashed var(--border-soft);
+  }
+  .stat:last-child { border-bottom: none; }
+  .stat b { color: var(--text-1); font-family: var(--mono); font-weight: 600; }
+
+  /* ── 判据条 ── */
+  .rule {
+    display: flex;
+    gap: var(--sp-3);
+    padding: var(--sp-3) 0;
+    border-bottom: 1px solid var(--border-soft);
+  }
+  .rule:last-child { border-bottom: none; }
+  .rule .tag {
+    flex: none;
+    width: 26px;
+    height: 26px;
+    border-radius: 7px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-family: var(--mono);
+    font-size: 12px;
+    font-weight: 700;
+    display: grid;
+    place-items: center;
+  }
+  .rule .body { min-width: 0; }
+  .rule .body h4 {
+    margin: 0 0 3px;
+    font-size: 13px;
+    font-weight: 620;
+    color: var(--text-1);
+  }
+  .rule .body p { margin: 0; font-size: 12.5px; }
+  .rule .why {
+    font-size: 11.5px;
+    color: var(--text-4);
+    margin-top: 4px !important;
+  }
+
+  .note {
+    font-size: 11.5px;
+    color: var(--text-4);
+    border-left: 2px solid var(--border);
+    padding-left: var(--sp-3);
+    margin: var(--sp-3) 0;
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header class="doc-head">
+    <div class="doc-kicker">docs/design/feature/chat-trace · v4 · 2026-11-08 · 落地稿</div>
+    <h1>过程不占地方，但一直在流</h1>
+    <p class="doc-sub">
+      v2 定的是形态（固定窗 + 走马灯）。这一版解决的是「<b>落地时会撞上的六个具体问题</b>」——
+      用 t1 的真实数据校准，并回答 v2 遗留的三个架构问题。
+    </p>
+  </header>
+
+  <!-- ══════════════ 01 ══════════════ -->
+  <section>
+    <h2><span class="no">01</span>这一版为什么要出</h2>
+
+    <p>v2（2026-11-01）把问题换了个轴，方向是对的：</p>
+
+    <div class="quote">
+      前 9 个方案都在答「过程该<b>露多少</b>」—— 量化问题，答案只能是 0~100% 之间某个点。<br />
+      这版答的是「过程该<b>不该占地方</b>」—— <b>是非问题</b>。
+    </div>
+
+    <p>但 v2 是一张「形态稿」，它自己列了三个<span class="bad">没想清楚的架构问题</span>。这七天里发生了两件事，其中两件已经变了：</p>
+
+    <table>
+      <thead><tr><th style="width:44%">v2 当时的疑问</th><th>现在</th></tr></thead>
+      <tbody>
+        <tr>
+          <td>v2 固定窗 + 自动滚，<b>虚拟列表怎么配合</b>？窗内和消息区两套 scroll 会不会打架？</td>
+          <td><span class="good">已消失</span> —— PR #251 把虚拟列表整个砍了，现在**只有一个滚动容器**</td>
+        </tr>
+        <tr>
+          <td>折叠状态<b>存在哪</b>？切走切回还在不在？</td>
+          <td><span class="good">有答案了</span> —— #251 定了「切 agent = 重置」，所以折叠态该是**纯前端态、不落库**</td>
+        </tr>
+        <tr>
+          <td><code>ToolPart</code> 加 <code>ui</code> 字段 → <b>IPC 契约要动</b></td>
+          <td><span class="good">不需要</span> —— 现有字段就能推导出「过程 / 汇报」，见 §05</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <p>⇒ 地基变干净了，所以这一版可以**直接谈落地**。同时我用 t1 的真实数据跑了一遍，发现 v2 的样本（4 次工具调用）比现实**轻太多**。</p>
+  </section>
+
+  <!-- ══════════════ 02 ══════════════ -->
+  <section>
+    <h2><span class="no">02</span>原型 —— 能跑的</h2>
+
+    <p>下面这条聊天流用 <b>t1 的真实结构</b>：一条纯聊天 + 一条重活（46 次工具调用，就是现实里的极端值）+ 一条纯聊天。<b>点 trace 头可以折叠/展开</b>。</p>
+
+    <div class="proto">
+      <div class="chatbox">
+        <div class="chatbox-head"><span class="dot"></span>阿呆 · 真实结构（t1 turn 359 / 360 / 361）</div>
+        <div class="stream" id="stream">
+
+          <!-- ① 纯聊天轮：没有 trace -->
+          <div class="msg user"><div class="bubble">今天怎么样？</div></div>
+          <div class="msg ai">
+            <div class="report"><p>还行，把聊天滚动那摊子收干净了。虚拟列表整个砍掉，换成全量渲染——实测 10 轮 44 行，滚动稳 60fps，比原来还省内存。</p></div>
+          </div>
+
+          <!-- ② 重活轮：46 tool（真实极端值） -->
+          <div class="msg user"><div class="bubble">跑一遍全量测试，把失败的对一下。</div></div>
+          <div class="msg ai">
+            <div class="trace open" id="trace1" style="--win-h:180px">
+              <button class="trace-head" id="traceHead" aria-expanded="true">
+                <span class="trace-arrow">▶</span>
+                <!--
+                  ⭐⭐ 折叠态 = **固定显示最新一条**（不滚动）
+
+                  ```text
+                  ▶ 在想先找 reducer 里怎么配对 tool_result ： bash command="cargo test…"
+                  ```
+
+                  ## 为什么不做走马灯（煊 2026-11-08 点破）
+
+                  > murmur 可能流式输出完就不动了，剩下 toolcall 在滚而已
+
+                  对 —— murmur 是 `ThinkingPart` 的产物，**生成一次就固定了**；
+                  真正在变的是 toolcall。所以走马灯跑到后面会变成
+                  「左栏一直停着、右栏自己滚」—— **失去走马灯的意义**。
+
+                  ## 但折叠态**只轮播 murmur**（煊 2026-11-08 最终定）
+
+                  > 折叠态 就只轮播 murmur
+
+                  理由：toolcall 是机器签名，用户在这一行里真正想看的是
+                  「agent 在想什么」。加了 tool 反而要在一行里塞两段东西，
+                  还得拿分隔符隔开 —— **是我们想复杂了**。
+
+                  ⚠️ 轮播的对象是 **murmur 列表**（每组的 murmur），
+                     不是 instrument 事件 —— 新的 murmur 在流式期间会不断产生，
+                     所以轮播有意义（不像「左栏静止右栏滚」那个病）。
+
+                  - 流式时新 murmur 进来，轮播跟着走
+                  - 跑完就停在最后一条（不烦人）
+                -->
+                <span class="marquee" id="marquee">
+                  <span class="mq-track" id="mqTrack">
+                    <span class="mq-line">在想先找 reducer 里怎么配对 tool_result</span>
+                    <span class="mq-line">怀疑是浮点比较，先看一眼断言写的什么</span>
+                    <span class="mq-line">三个失败都在同一个文件，像是同一个根因</span>
+                  </span>
+                </span>
+                <span class="trace-meta">
+                  <span>46 steps</span>
+                  <span class="dot"></span>
+                  <span class="failed">1 failed</span>
+                  <span class="dot"></span>
+                  <span>12m 8s</span>
+                </span>
+              </button>
+              <div class="trace-body" id="traceBody">
+                <div class="ev-scroll" id="evScroll">
+                </div>
+                <div class="failbar" id="failbar" hidden>
+                  <!-- ⚠️ 这个空 span 是**对齐占位** —— 失败条在滚动区外，
+                       没有它的话 `✕` 会比上面 tool 行的 `›` 左移 12px
+                       （煊截图为证：同一个毛病我犯了两次）。 -->
+                  <span class="murmur-cont" aria-hidden="true"></span>
+                  <span class="ico">✕</span>
+                  <span class="nm"></span>
+                  <span class="args"></span>
+                  <span class="ms"></span>
+                </div>
+              </div>
+            </div>
+            <div class="report">
+              <p>跑完了。<b>3 个失败全是浮点比较</b>，不是逻辑问题。改成 <code>abs(a-b) &lt; 1e-9</code> 之后全绿，顺手补了三条回归用例。</p>
+            </div>
+          </div>
+
+          <!-- ③ 纯聊天轮 -->
+          <div class="msg user"><div class="bubble">好，去休息吧。</div></div>
+          <div class="msg ai">
+            <div class="report"><p>嗯，晚安 🌙</p></div>
+          </div>
+
+        </div>
+      </div>
+
+      <aside class="panel">
+        <h4>控制台</h4>
+
+        <div class="pgroup">
+          <label>折叠态</label>
+          <div class="btnrow">
+            <button class="btn" id="btnCollapsed">折叠（1 行）</button>
+            <button class="btn on" id="btnOpen">展开（固定窗）</button>
+          </div>
+        </div>
+
+        <div class="pgroup">
+          <label>窗高 <span id="winHOut" class="readout">180px</span></label>
+          <input type="range" id="winH" min="120" max="280" step="20" value="180" />
+        </div>
+
+        <div class="pgroup">
+          <label>murmur 轮播</label>
+          <div class="btnrow">
+            <button class="btn" id="btnReplay">回到开头</button>
+          </div>
+        </div>
+
+        <h4 style="margin-top:var(--sp-4)">实测读数</h4>
+        <div class="stat"><span>折叠态高度</span><b id="stCollapsed">—</b></div>
+        <div class="stat"><span>展开态高度</span><b id="stOpen">—</b></div>
+        <div class="stat"><span>窗内内容高</span><b id="stBody">—</b></div>
+        <div class="stat"><span>跟步骤数</span><b class="good">无关</b></div>
+
+        <div class="note" style="margin-top:var(--sp-3)">
+          展开时固定滚动区自动跟底；用户上滚即接管，回到底部又恢复。<br />
+          窗高固定 ⇒ <b>聊天流总高度不随过程增长</b>。
+        </div>
+      </aside>
+    </div>
+  </section>
+
+  <!-- ══════════════ 03 ══════════════ -->
+  <section>
+    <h2><span class="no">03</span>六条判据 —— v2 没写死、落地会踩的</h2>
+
+    <div class="card">
+      <div class="rule">
+        <div class="tag">①</div>
+        <div class="body">
+          <h4>纯聊天轮次<b>不该有折叠头</b></h4>
+          <p>t1 最近 10 轮里 <b>4 轮是纯聊天</b>（<code>tools = 0</code>）。给「今天怎么样？」也顶一条 32px 的「▶ 0 steps」，纯属噪音。</p>
+          <p class="why">判据：<code>tools === 0 &amp;&amp; think === 0</code> ⇒ 直接渲染正文，<b>不出现 trace</b>。</p>
+        </div>
+      </div>
+
+      <div class="rule">
+        <div class="tag">②</div>
+        <div class="body">
+          <h4>「汇报边界」必须<b>冻结判定</b>，不能每帧重算</h4>
+          <p>v2 说「窗口装过程，汇报在外面」。但流式时「最后一段 text」一直在变——新 iter 一开始，刚才在外面那段会被<b>吸回窗口</b>，视觉跳一下。</p>
+          <p class="why">判据：一旦某段被判定为「汇报」，<b>就不再收回</b>。宁可偶尔多留一段在外面，也不要来回弹。</p>
+        </div>
+      </div>
+
+      <div class="rule">
+        <div class="tag">③</div>
+        <div class="body">
+          <h4>「失败项始终可见」要<b>机制</b>，不能只靠标题红字</h4>
+          <p>v2 自己写「这条不能让步」，但表格里只给了「标题有失败标记」。标题红字能<b>告诉你</b>有失败，不能<b>让你看到</b>失败。</p>
+          <p class="why">做法：窗口内有失败行时，那一行 <code>position: sticky</code> 钉在窗底，不随自动滚滚出去。<b>上面那个原型里那条红的，就是它。</b></p>
+        </div>
+      </div>
+
+      <div class="rule">
+        <div class="tag">④</div>
+        <div class="body">
+          <h4>窗内<b>不显示 iter 标签</b>，压平成一条事件流</h4>
+          <p>固定窗 + 自动滚之后，<code>iter 1 / iter 2</code> 的边界是噪音——用户看的是「在干嘛」，不是「第几次 LLM 调用」。</p>
+          <p class="why">判据：窗内只保留事件（工具 / 思维），不画 iter 分隔。</p>
+        </div>
+      </div>
+
+      <div class="rule">
+        <div class="tag">⑤</div>
+        <div class="body">
+          <h4>折叠态 = <b>固定显示最新一条</b>（<span class="bad">不做走马灯</span>）</h4>
+          <p>
+            煊 2026-11-08 点破：
+          </p>
+          <div class="quote" style="margin:8px 0 10px">
+            murmur 可能流式输出完就不动了，剩下 toolcall 在滚而已
+          </div>
+          <p>
+            对 —— <b>murmur 来自 <code>ThinkingPart</code>，生成一次就固定</b>；
+            真正在变的是 toolcall。走马灯跑到后面会变成「左栏静止、右栏自己滚」，
+            <b>失去走马灯的意义</b>。
+          </p>
+          <p>
+            固定最新一条天然解决：流式时跟着变（有动感），跑完定住（不烦人）。
+            实现只要一个 <code>$derived</code> —— <b>不要 rAF / 两栏 / transform</b>。
+          </p>
+          <pre style="margin:8px 0 0;padding:10px 12px;background:var(--pane-2);border:1px solid var(--border);border-radius:6px;font-size:12px;line-height:1.8;color:var(--text-2);overflow-x:auto">▶ <span style="color:var(--text-1)">怀疑是浮点比较，先看一眼断言写的什么</span> <span style="color:var(--text-4)">：</span> <span style="font-family:var(--mono);font-size:11px;color:var(--text-4)">bash command="cargo test -p legion-core db:: -- --nocapture"</span>   <span style="color:var(--text-5);font-size:11px">46 steps · 1 failed · 12m 8s</span></pre>
+        </div>
+      </div>
+
+      <div class="rule">
+        <div class="tag">⑥</div>
+        <div class="body">
+          <h4>展开列表：<b>murmur 独立一行</b>，每个 tool 各占一行</h4>
+          <p>
+            ⚠️ 我一开始把 murmur 当<b>第一个 tool 的前缀</b>（<code>murmur ： bash …</code> 一行），
+            煊 2026-11-08 纠正：<b>要分开</b> —— 那样读起来像「murmur 只属于那个 tool」，
+            而它其实是<b>这一组</b>的标题。
+          </p>
+          <pre style="margin:8px 0 10px;padding:10px 12px;background:var(--pane-2);border:1px solid var(--border);border-radius:6px;font-family:var(--mono);font-size:11px;line-height:1.85;color:var(--text-3);overflow-x:auto"><span style="color:var(--text-1)">在想先找 reducer 里怎么配对 tool_result ：</span>
+› bash command="cargo test --workspace 2&gt;&amp;1 | tail -40"      <span style="color:var(--text-5)">8.2s</span>
+↳ › read path="crates/legion-core/src/fs_profile_store.rs"   <span style="color:var(--text-5)">0.1s</span>
+↳ › grep path="abs(a - b) &lt; 1e-9"                          <span style="color:var(--text-5)">0.2s</span>
+↳ › edit path="crates/legion-core/src/db.rs"                 <span style="color:var(--text-5)">0.3s</span></pre>
+          <p>
+            ⭐ <b>缩进规则</b>：组里<b>第一个</b> tool 只有 <code>›</code>；
+            <b>后续</b>的才加 <code>↳</code> 折角（表示「接着上一个动作」）。
+          </p>
+          <p><b>murmur 不用额外让 agent 吐 —— <code>ThinkingPart.text</code> 就是。</b>取它的<b>最后一句</b>即可。</p>
+          <p class="why">
+            对比 OpenMausBot（<code>ToolActivity.tsx</code>）：它的折叠行是
+            <code>[✓] Run command</code> / <code>Read file</code> —— <b>动作词，说了等于没说</b>。
+            而 <code>bash command="grep …"</code> 同时给了「为什么」和「在哪做什么」。
+          </p>
+        </div>
+      </div>
+    </div>
+
+    <h3>murmur 的提取规则（实测校准过的）</h3>
+    <div class="card">
+      <table>
+        <thead><tr><th style="width:26%">规则</th><th>做法</th><th style="width:22%">为什么</th></tr></thead>
+        <tbody>
+          <tr>
+            <td>取哪一句</td>
+            <td><code>ThinkingPart.text</code> 的<b>最后一句</b>（≤ 64 字，超了截断加 <code>…</code>）</td>
+            <td>最后一句最接近「马上要做什么」</td>
+          </tr>
+          <tr>
+            <td>切句</td>
+            <td><code>[。！？!?]</code> 或 <b><code>. </code>（点+空格）</b>或空行。<b>不能只看 <code>.</code></b></td>
+            <td>实测踩过：<code>.rs</code> / <code>.md</code> 被切开，切出 <code>"rs)"</code> 这种残句</td>
+          </tr>
+          <tr>
+            <td>一组几个</td>
+            <td>同一个 thinking 后<b>只有第一个 tool</b> 带 murmur，后续用 <code>└</code></td>
+            <td>实测：t1 一次 thinking 常配 2~3 个 tool，全带就重复了</td>
+          </tr>
+          <tr>
+            <td>没有 thinking</td>
+            <td>只显示 <code>name sig</code>，不加冒号</td>
+            <td>不能编一句假的 murmur（那是表演，不是记录）</td>
+          </tr>
+          <tr>
+            <td>参数取哪个</td>
+            <td><code>args</code> 的<b>第一个键值对</b>，值 ≤ 44 字</td>
+            <td><code>bash</code> 是 <code>command</code>、<code>read</code> 是 <code>path</code> —— 第一个键就是最相关的</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ══════════════ 04 ══════════════ -->
+  <section>
+    <h2><span class="no">04</span>真实数据 —— v2 的样本轻太多了</h2>
+
+    <p>v2 用的样本是「3 iter / 4 次工具调用 / 1 段汇报」。我从 <code>~/.legion/legion.db</code> 数了 t1 最近 10 轮：</p>
+
+    <table>
+      <thead>
+        <tr><th>turn</th><th class="num">工具调用</th><th class="num">文本段</th><th class="num">思维段</th><th class="num">字符数</th><th>形态</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>359</td><td class="num">2</td><td class="num">5</td><td class="num">0</td><td class="num">4,216</td><td>轻活</td></tr>
+        <tr><td>360</td><td class="num hl">46</td><td class="num">81</td><td class="num">35</td><td class="num hl">70,173</td><td><b>巨行</b></td></tr>
+        <tr><td>361</td><td class="num">0</td><td class="num">2</td><td class="num">1</td><td class="num">607</td><td class="good">纯聊天</td></tr>
+        <tr><td>362</td><td class="num">6</td><td class="num">11</td><td class="num">5</td><td class="num">3,458</td><td>普通</td></tr>
+        <tr><td>363</td><td class="num">10</td><td class="num">17</td><td class="num">6</td><td class="num">20,148</td><td>重活</td></tr>
+        <tr><td>364</td><td class="num">23</td><td class="num">33</td><td class="num">13</td><td class="num">—</td><td>重活</td></tr>
+        <tr><td>365</td><td class="num">15</td><td class="num">21</td><td class="num">9</td><td class="num">—</td><td>重活</td></tr>
+        <tr><td>366</td><td class="num">0</td><td class="num">2</td><td class="num">1</td><td class="num">—</td><td class="good">纯聊天</td></tr>
+        <tr><td>367</td><td class="num">0</td><td class="num">2</td><td class="num">1</td><td class="num">—</td><td class="good">纯聊天</td></tr>
+        <tr><td>368</td><td class="num">0</td><td class="num">2</td><td class="num">0</td><td class="num">—</td><td class="good">纯聊天</td></tr>
+      </tbody>
+    </table>
+
+    <p><b>平均每轮 10.2 次工具调用</b>，是 v2 样本的 2.5 倍；极端轮次 46 次，是 <b>11.5 倍</b>。</p>
+
+    <h3>这才是 v2 真正的杀手论证 —— 不是「省地方」，是「去掉方差」</h3>
+
+    <table>
+      <thead><tr><th>方案</th><th class="num">4 tool</th><th class="num">46 tool</th><th class="num">方差</th></tr></thead>
+      <tbody>
+        <tr><td>全平铺（现状）</td><td class="num">431px</td><td class="num bad">≈ 5,000px</td><td class="num bad">≈ 11×</td></tr>
+        <tr><td><b>v2 固定窗</b></td><td class="num">212px</td><td class="num good">212px</td><td class="num good">1×</td></tr>
+      </tbody>
+    </table>
+
+    <p>省一半只是省。<b>让「一轮占多高」可预测，才是让聊天流能用的关键</b> —— 否则用户永远不知道这次要滚多少屏。</p>
+  </section>
+
+  <!-- ══════════════ 05 ══════════════ -->
+  <section>
+    <h2><span class="no">05</span>落地路径 —— 不用动 IPC 契约</h2>
+
+    <p>v2 列了「<code>ToolPart</code> 加 <code>ui</code> 字段 → IPC 契约要动」。<b>查了一遍现有类型，不需要。</b></p>
+
+    <div class="card">
+      <table>
+        <thead><tr><th style="width:32%">要判断什么</th><th>用什么（全在现有 <code>MessagePart</code> 里）</th></tr></thead>
+        <tbody>
+          <tr><td>这一轮还在跑吗</td><td>任一 part 的 <code>status === "streaming"</code> / <code>"running"</code></td></tr>
+          <tr><td>这是「过程」吗</td><td><code>kind === "tool"</code> 或 <code>"thinking"</code></td></tr>
+          <tr><td>这是「汇报」吗</td><td><code>kind === "text"</code> 且位于最后一个 iter</td></tr>
+          <tr><td>做完了几件事</td><td>tool part 计数 + 各自 <code>status</code></td></tr>
+          <tr><td>失败了吗</td><td><code>status === "error"</code></td></tr>
+        </tbody>
+      </table>
+      <p style="margin:0;font-size:12px;color:var(--text-4)">
+        ⇒ <b>v2 的固定窗 + 走马灯纯前端就能做。</b>比 v2 自己估的乐观一档。
+      </p>
+    </div>
+
+    <h3>但 DOM 要重构</h3>
+    <p>现在 <code>ChatMessage.svelte</code> 是「逐块 <code>&lt;details&gt;</code>」—— <b>那正是 v1 测过的 B 方案，只省 17~20%</b>。要跨到 −49%，必须换形态：</p>
+
+    <table>
+      <thead><tr><th style="width:50%">现在</th><th>改成</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><code>.turn &gt; .iter[] &gt; .parts[] &gt; 每个 part 一个 &lt;details&gt;</code></td>
+          <td><code>.turn &gt; [trace 窗（装所有 iter 的事件流）] + [汇报文本]</code></td>
+        </tr>
+      </tbody>
+    </table>
+
+    <p class="note">
+      这不是「调 <code>&lt;details&gt;</code> 的默认展开状态」能到的 —— 换的是<b>结构</b>。
+      <code>ChatMessage.svelte</code> 现在 824 行，渲染核心要重写。
+    </p>
+  </section>
+
+  <!-- ══════════════ 06 ══════════════ -->
+  <section>
+    <h2><span class="no">06</span>煊已拍板的（2026-11-08）</h2>
+
+    <div class="card">
+      <table>
+        <thead><tr><th style="width:30%">问题</th><th>拍板</th></tr></thead>
+        <tbody>
+          <tr>
+            <td>走马灯滚什么？</td>
+            <td>
+              <b>不做走马灯，改成「固定显示最新一条」</b>（判据 ⑤）。<br />
+              <span style="color:var(--text-4)">
+                理由：murmur 生成一次就固定，toolcall 才在变 —— 走马灯会变成「左栏静止、右栏自己滚」。
+              </span>
+            </td>
+          </tr>
+          <tr>
+            <td>展开列表的格式？</td>
+            <td>
+              <b>murmur 独立一行（冒号结尾），每个 tool 各占一行</b>（判据 ⑥）。<br />
+              组里第一个 tool 只有 <code>›</code>，后续加 <code>↳</code>。
+            </td>
+          </tr>
+          <tr>
+            <td>窗高定多少？</td>
+            <td><b>180px</b>（现在原型这个），「反正可以滚」。46 次调用只能看最后 9 行是有意的 —— 只看最近。</td>
+          </tr>
+          <tr>
+            <td>历史轮次默认展开还是折叠？</td>
+            <td><b>折叠</b>。要看得自己点开。</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>还没定的（如果还有）</h3>
+    <p style="color:var(--text-4);font-size:12.5px">
+      目前没有。<b>这份稿子可以直接进实现。</b>
+    </p>
+  </section>
+
+  <p style="text-align:center;color:var(--text-5);font-size:11px;margin-top:64px">
+    docs/design/feature/chat-trace/v4-fixed-window-rules.html · 2026-11-08 · 阿呆
+  </p>
+
+</div>
+
+<script>
+(function () {
+  const trace = document.getElementById('trace1');
+  const head = document.getElementById('traceHead');
+  const body = document.getElementById('traceBody');
+  const evScroll = document.getElementById('evScroll');
+  const failbar = document.getElementById('failbar');
+
+  const btnCollapsed = document.getElementById('btnCollapsed');
+  const btnOpen = document.getElementById('btnOpen');
+  const winH = document.getElementById('winH');
+  const winHOut = document.getElementById('winHOut');
+  const btnReplay = document.getElementById('btnReplay');
+
+  const stCollapsed = document.getElementById('stCollapsed');
+  const stOpen = document.getElementById('stOpen');
+  const stBody = document.getElementById('stBody');
+
+  // ── 造 46 个真实事件（跟 t1 turn 360 的量级对齐）──
+  const TOOLS = [
+    ['bash', 'cargo test --workspace 2>&1 | tail -40', '8.2s', true],
+    ['read', 'crates/legion-core/src/fs_profile_store.rs', '0.1s', true],
+    ['grep', 'abs(a - b) < 1e-9', '0.2s', true],
+    ['edit', 'crates/legion-core/src/db.rs', '0.3s', true],
+    ['bash', 'cargo test -p legion-core db::', '1.4s', false],
+    ['bash', 'cargo test -p legion-core db:: -- --nocapture', '2.1s', true],
+    ['read', 'crates/legion-core/src/logging.rs', '0.1s', true],
+    ['bash', 'cargo fmt --all -- --check', '0.6s', true],
+    ['bash', 'cargo clippy --workspace -- -D warnings', '12.4s', true],
+    ['grep', 'fn approx_eq', '0.1s', true]
+  ];
+  const THOUGHTS = [
+    '在想先找 reducer 里怎么配对 tool_result',
+    '怀疑是浮点比较，先看一眼断言写的什么',
+    '三个失败都在同一个文件，像是同一个根因',
+    '改之前先确认没有别的地方依赖这个精度',
+    '拿不准要不要顺手加个 #[allow]',
+    '这个 rename 会不会影响审计记录',
+    '先跑一遍基线再动手',
+    '要不要把这条也提成常量'
+  ];
+
+  // ⭐⭐ 事件模型：tool 事件带 `murmur`（谁说的）+ `sig`（工具签名）
+  //
+  // 格式按煊 2026-11-08 定的：`<murmur> ： <tool> <key>="<value>"`
+  // 真实例子（t1 turn 365 的真数据，不是编的）：
+  //   Let me do both checks. ： bash command="cd ~/Documents/legion && echo "=== SessionF…"
+  const events = [];
+  for (let i = 0; i < 46; i++) {
+    if (i % 5 === 0) {
+      events.push({ kind: 'think', text: THOUGHTS[(i / 5) % THOUGHTS.length] });
+    }
+    const [name, args, ms, ok] = TOOLS[i % TOOLS.length];
+    // 第 17 个事件造一个真失败
+    const fail = (i === 17);
+    // ⭐ murmur 只在每组第一个 tool 上（同一个 thinking 不重复陪跑）
+    const isFirstOfGroup = (i % 5 === 0);
+    const murmur = isFirstOfGroup ? THOUGHTS[(i / 5) % THOUGHTS.length] : '';
+    events.push({
+      kind: 'tool', name, args, ms: fail ? '3.8s' : ms, ok: ok && !fail, fail,
+      murmur, sig: name === 'bash' ? 'command="' + args + '"' : 'path="' + args + '"',
+    });
+  }
+
+  // ⭐⭐ 渲染事件行（煊 2026-11-08 定的最终形态）
+  //
+  // ```text
+  // 在想先找 reducer 里怎么配对 tool_result ：
+  // ↳ › bash  command="cargo test --workspace 2>&1 | tail -40"  8.2s
+  // ↳ › read  path="crates/legion-core/src/fs_profile_store.rs"  0.1s
+  // ↳ › grep  path="abs(a - b) < 1e-9"                          0.2s
+  // ↳ › edit  path="crates/legion-core/src/db.rs"                0.3s
+  // ```
+  //
+  // ⭐ 两条规则：
+  //   1. **murmur 独立成一行**（不加冒号），**不跟第一个 tool 合并**
+  //      —— 我一开始把 murmur 当第一个 tool 的前缀，读起来像「murmur 只属于那个 tool」，
+  //         而实际上它是**这一组**的标题。
+  //   2. 每个 tool **各自一行**，**都带** `↳ ›` ——
+  //      ⚠️ 第一版让组里第一个 tool 不带 `↳`（煊最早的格式），
+  //         结果视觉上第一个比后面的「少一个符号」，怎么调对齐都膈应。
+  //         煊 2026-11-08：**要么都有要么都没有**。
+  //      ⇒ 选「都有」：`↳` 读作「这些动作都属于上面那句 murmur」，
+  //         语义顺，且天然对齐（不用占位 hack）。
+  events.forEach((ev) => {
+    if (ev.kind === 'think') {
+      // murmur 行：人话，不加冒号（它已经独立一行了，冒号没有所指）
+      const row = document.createElement('div');
+      row.className = 'ev murmur-row';
+      row.innerHTML = '<span class="nm">' + ev.text + '</span>';
+      evScroll.appendChild(row);
+      return;
+    }
+
+    const row = document.createElement('div');
+    row.className = 'ev' + (ev.fail ? ' fail' : '') + (ev.ok ? ' ok' : '');
+    // ⭐ 每行都带 ↳（没有例外，所以不需要占位 hack）
+    row.innerHTML =
+      '<span class="murmur-cont">↳</span>' +
+      '<span class="ico">' + (ev.fail ? '✕' : '›') + '</span>' +
+      '<span class="nm">' + ev.name + '</span>' +
+      '<span class="args">' + ev.sig + '</span>' +
+      '<span class="ms">' + ev.ms + '</span>';
+    evScroll.appendChild(row);
+  });
+
+  // ⭐ 失败条：脱离滚动流，永远钉在窗底
+  const firstFail = events.find((e) => e.fail);
+  if (firstFail) {
+    failbar.hidden = false;
+    failbar.querySelector('.nm').textContent = firstFail.name;
+    // ⚠️ 用 `sig`（`command="..."`）而不是裸 `args` ——
+    //    否则失败条跟上面那些 tool 行长得不一样（截图看出来的）。
+    failbar.querySelector('.args').textContent = firstFail.sig;
+    failbar.querySelector('.ms').textContent = firstFail.ms;
+    // 让「↓ 有新内容」抬起来，别压在失败条上
+    body.classList.add('has-failbar');
+  }
+
+  // ⭐⭐ **折叠态那行 = 只轮播 murmur**（煊 2026-11-08 最终定）
+  //
+  // > 折叠态 就只轮播 murmur
+  // > 不如这个 `: tool` 也去掉，简化的好。是我们想复杂了。—— 煊
+  //
+  // ## 为什么不用「murmur ： toolcall」两段式
+  //
+  // toolcall 是机器签名，用户在这一行里真正想看的是「agent 在想什么」。
+  // 塞两段进一行还得拿分隔符隔开 —— **是我们想复杂了**。
+  //
+  // ## 为什么轮播 murmur 成立（跟之前否掉的两栏走马灯不同）
+  //
+  // 之前否掉的是「左栏 murmur、右栏 toolcall」——
+  // 那个病是「murmur 生成一次就固定，右栏还在滚」。
+  // 而 murmur **本身**在流式期间不断产生（每次 thinking 一条），
+  // 所以轮播列表有意义：新的一条进来就往上滚。
+  const marquee = document.getElementById('marquee');
+  const mqTrack = document.getElementById('mqTrack');
+
+  /** 全部 murmur（每组的标题）—— 走马灯轮播的就是它 */
+  const murmurList = () => events.filter((e) => e.kind === 'think').map((e) => e.text);
+
+  /** 渲染整个 murmur 列表（折叠态一行只露最新那部分，靠 transform 轮播） */
+  function renderMurmurList() {
+    mqTrack.innerHTML = murmurList()
+      .map((m) => '<span class="mq-line">' + m + '</span>')
+      .join('');
+  }
+
+  // ── 轮播：把 track 往上滚，一行一行过 ──
+  const MQ_LINE_H = 16;
+  const MQ_SPEED = 26;        // px/s
+  let mqPos = 0;
+  let mqPaused = false;
+  let mqLast = 0;
+
+  function mqTick(ts) {
+    if (!mqLast) mqLast = ts;
+    const dt = (ts - mqLast) / 1000;
+    mqLast = ts;
+
+    const open = trace.classList.contains('open');
+    // ⭐ 展开时停：用户已经在看窗了，别再动
+    if (!open && !mqPaused) {
+      mqPos += MQ_SPEED * dt;
+      const total = murmurList().length * MQ_LINE_H;
+      if (total > 0 && mqPos > total) mqPos = 0;
+      mqTrack.style.transform = 'translateY(' + (-mqPos) + 'px)';
+    }
+    requestAnimationFrame(mqTick);
+  }
+
+  // ── 展开 / 折叠 ──
+  function setOpen(open) {
+    trace.classList.toggle('open', open);
+    head.setAttribute('aria-expanded', String(open));
+    btnOpen.classList.toggle('on', open);
+    btnCollapsed.classList.toggle('on', !open);
+    measure();
+  }
+
+  function measure() {
+    // ⚠️ 不能「量当前 DOM」—— 折叠时 body 高度是 0，会把「展开态高度」量成 32px
+    //    （实测踩过：读数显示「展开态 33px」）。要按**理论值**算。
+    const winPx = parseInt(winH.value, 10) || 180;
+    // ⚠️ 失败条在**窗内**（窗高固定，它吃掉滚动区的地盘），不额外加高度。
+    //    实测：窗高 280 → 实际 314 = 32(head) + 280(body) + 2(边框)。
+    stCollapsed.textContent = '32px';
+    stOpen.textContent = (32 + winPx + 2) + 'px';
+    stBody.textContent = Math.round(evScroll.scrollHeight) + 'px';
+  }
+
+  head.addEventListener('click', () => setOpen(!trace.classList.contains('open')));
+  btnOpen.addEventListener('click', () => setOpen(true));
+  btnCollapsed.addEventListener('click', () => setOpen(false));
+
+  // ── 窗高 ──
+  winH.addEventListener('input', () => {
+    trace.style.setProperty('--win-h', winH.value + 'px');
+    winHOut.textContent = winH.value + 'px';
+    measure();
+  });
+
+  // 「重播」→ 轮播回到开头（演示用）
+  btnReplay.addEventListener('click', () => {
+    mqPos = 0;
+    mqLast = 0;
+    mqTrack.style.transform = 'translateY(0)';
+  });
+
+  // ── ⭐ 自动滚底 / 用户上滚接管 ──
+  //
+  // ## 没有「↓ 有新内容」提示了（煊 2026-11-08 定）
+  //
+  // > 新内容那个我觉得不需要，反正最底部的时候有自动滚动，
+  // > 用户自己滚也随他了，不用提示有新内容。
+  //
+  // 判据：**在底部 ⇒ 自动跟；不在底部 ⇒ 用户接管，就这么简单。**
+  //      再加一层「有新内容」的旗子是**多出来的状态**，用户还得去点它。
+  //
+  // 所以这里只剩一个布尔：`autoFollow`。
+  let autoFollow = true;
+
+  // ⚠️ 必须绑在**实际滚动的那一层**（evScroll），不是 traceBody ——
+  //    traceBody 只是容器，绑它上面永远收不到 scroll 事件，
+  //    结果 `autoFollow` 永远 true ⇒ 用户滚上去又被拉回底部。
+  //    （实测踩过：滚上去 1.5s 后被拽回）
+  evScroll.addEventListener('scroll', () => {
+    const dist = evScroll.scrollHeight - evScroll.scrollTop - evScroll.clientHeight;
+    // 离底超过容差 ⇒ 用户接管；回到真底部 ⇒ 恢复自动跟
+    autoFollow = dist <= 8;
+  });
+
+  // ── 模拟「新内容不断到来」──
+  // 只在展开态、且用户没接管时自动跟底。
+  setInterval(() => {
+    if (!trace.classList.contains('open')) return;
+    if (!autoFollow) return;
+    evScroll.scrollTop = evScroll.scrollHeight;
+  }, 600);
+
+  // 初始化
+  // ⚠️ 必须按 HTML 里的初始 open 状态同步一次（读数/按钮态都靠它）。
+  setOpen(trace.classList.contains('open'));
+  renderMurmurList();
+  requestAnimationFrame(mqTick);
+  setTimeout(() => { measure(); }, 60);
+  window.addEventListener('resize', measure);
+})();
+</script>
+</body>
+</html>
