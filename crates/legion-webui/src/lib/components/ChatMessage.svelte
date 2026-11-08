@@ -48,7 +48,7 @@
    *
    * 判据：**「记住上一帧的值」这类逻辑，不该进响应式系统。**
    */
-  let memo: { id: string; text: string | undefined } = { id: "", text: undefined };
+  let memo: { id: string; iterIndex: number | undefined } = { id: "", iterIndex: undefined };
 
   /**
    * 露在窗外的正文 —— 判据 ②：**冻结判定**。
@@ -59,21 +59,54 @@
    * ⭐ 用 `$derived.by` 而不是 `$effect`：求值期间改非响应式变量是安全的，
    * 不会触发循环。
    */
-  const reportText = $derived.by(() => {
+  // ⭐⭐ 冻结的是「**哪个 iter 是汇报**」，不是「汇报的文字」
+  const frozenReportIter = $derived.by(() => {
     if (message.kind !== "assistant") return undefined;
-    const now = trace?.report;
+    const now = trace?.reportIterIndex;
 
     if (memo.id !== message.id) {
       // 换消息了：重新开始认
-      memo = { id: message.id, text: now };
+      memo = { id: message.id, iterIndex: now };
       return now;
     }
-    // 同一条消息：只接受「从无到有」
-    if (memo.text === undefined && now !== undefined) {
-      memo = { id: message.id, text: now };
+    // 同一条消息：只接受「从无到有」（认过就不反悔）
+    if (memo.iterIndex === undefined && now !== undefined) {
+      memo = { id: message.id, iterIndex: now };
       return now;
     }
-    return memo.text;
+    return memo.iterIndex;
+  });
+
+  /**
+   * 汇报正文 —— **实时读**那个 iter 的 text。
+   *
+   * ⚠️⚠️ 这里必须实时读，不能存起来（2026-11-08 真机 bug）：
+   *
+   * 第一版把 report 字符串存进 memo，结果**流式时冻住了**：
+   *
+   * ```text
+   * t=0.5s   report = "晚"         → memo.text = "晚"
+   * t=3s     report = "晚上好。PR #247 已经合了…"
+   *          reportText 仍然返回 "晚"    ← 页面只显示「晚上」两个字
+   * ```
+   *
+   * 用户得切走 agent 再切回来（组件重建、memo 清零）才刷出来。
+   *
+   * ⇒ 冻结的应该是**判定**（哪个 iter 是汇报），内容必须跟着流式长。
+   */
+  const reportText = $derived.by(() => {
+    if (message.kind !== "assistant") return undefined;
+    const idx = frozenReportIter;
+    if (idx === undefined) return undefined;
+
+    const it = message.iters.find((i) => i.index === idx);
+    if (!it) return trace?.report;
+
+    const text = it.parts
+      .filter((p) => p.kind === "text")
+      .map((p) => (p.kind === "text" ? p.text : ""))
+      .join("");
+    return text === "" ? undefined : text;
   });
 
   /**
@@ -284,7 +317,8 @@
                     <!-- 判据 ⑥：每 tool 一行，**都带** ↳（没有例外，天然对齐） -->
                     <div class="ev" data-status={ev.status}>
                       <span class="murmur-cont" aria-hidden="true">↳</span>
-                      <span class="ico">{ev.status === "error" ? "✕" : "›"}</span>
+                      <!-- ⭐ 三态标志（旧组件的 ✓/●/✕ 不能丢）：running 在跑 / done 成功 / error 失败 -->
+                      <span class="ico" data-state={ev.status}>{ev.status === "error" ? "✕" : ev.status === "running" ? "●" : "✓"}</span>
                       <span class="nm">{ev.name}</span>
                       <span class="args">{ev.sig}</span>
                       {#if ev.elapsedMs !== undefined}
@@ -701,10 +735,20 @@
     color: var(--text-5);
     font-variant-numeric: tabular-nums;
   }
+  /* ⭐ 图标三态颜色（跟旧组件一致：✓ 绿 / ● 进行中 / ✕ 红）——
+     光有形状不够，颜色是最快的那一眼。 */
+  .ev .ico[data-state="done"] {
+    color: var(--ok);
+  }
+  .ev .ico[data-state="running"] {
+    color: var(--accent);
+  }
+  .ev .ico[data-state="error"] {
+    color: var(--danger);
+  }
+
   /* 失败行：在滚动区里**原位**显示（让你知道它发生在第几步） */
-  .ev[data-status="error"],
-  .ev[data-status="error"] .nm,
-  .ev[data-status="error"] .ico {
+  .ev[data-status="error"] .nm {
     color: var(--danger);
   }
 

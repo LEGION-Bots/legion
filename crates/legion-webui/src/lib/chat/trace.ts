@@ -84,8 +84,22 @@ export type TraceModel = {
    * **汇报** —— 露在窗外面、永远可见的那段正文。
    *
    * `undefined` = 这一轮没有汇报（任务没跑完 / 失败 / 纯工具轮）。
+   *
+   * ⚠️ 这是**当前时刻**的内容，流式时会一直增长。
+   *    要「冻结判定」的话，冻的是 `reportIterIndex`，**不是这个字符串**
+   *    （踩过：冻了字符串 ⇒ 汇报只显示开头几个字，切换 agent 才刷出来）。
    */
   report: string | undefined;
+
+  /**
+   * 汇报来自哪个 iter（`Iter.index`）。`undefined` = 没有汇报。
+   *
+   * ⭐ 这是**冻结判定**该用的值：
+   *   - 它一旦定了就不会变（同一个 iter 一直是汇报）
+   *   - 但 `report` 的内容会随流式增长
+   *   - 冻 index + 实时读内容 ⇒ 既有稳定判定，又不会冻住文字
+   */
+  reportIterIndex: number | undefined;
 
   /** 折叠态轮播的内容（每组的 murmur，按出现顺序） */
   murmurs: string[];
@@ -260,6 +274,8 @@ export function buildTrace(turn: AssistantTurn): TraceModel {
     reportParts.length > 0
       ? reportParts.map((p) => (p.kind === "text" ? p.text : "")).join("")
       : undefined;
+  // ⭐ 汇报来自哪个 iter —— 冻结判定要用它（不是 report 字符串）
+  const reportIterIndex = report !== undefined && last ? last.index : undefined;
 
   // ── 事件流：除了「汇报那个 iter」以外的全部 ──
   const events: TraceEvent[] = [];
@@ -302,6 +318,7 @@ export function buildTrace(turn: AssistantTurn): TraceModel {
     hasTrace: tools.length > 0 || murmurs.length > 0,
     events,
     report,
+    reportIterIndex,
     murmurs,
     toolCount: tools.length,
     failedCount: tools.filter((t) => t.status === "error").length,

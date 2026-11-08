@@ -299,3 +299,60 @@ describe("⚠️ 脏数据防护：thinking.text 是 null 时不能炸", () => {
     expect(m.murmurs).toHaveLength(0);
   });
 });
+
+// ══════════════════════════════════════════════════════════════
+//  ⭐⭐ 流式：汇报内容必须跟着增长（2026-11-08 真机 bug）
+// ══════════════════════════════════════════════════════════════
+
+/**
+ * ## 事故现场
+ *
+ * 组件里为了「冻结判定」，把 `report` **字符串**存进了 memo：
+ *
+ * ```text
+ * t=0.5s   report = "晚"          → memo.text = "晚"
+ * t=3s     report = "晚上好。PR #247 已经合了…"
+ *          reportText 仍然返回 "晚"      ← 页面只显示「晚上」两个字
+ * ```
+ *
+ * 用户切走 agent 再切回来（组件重建、memo 清零）才刷出来。
+ *
+ * ⇒ 冻结的必须是**判定**（`reportIterIndex`），内容要实时读。
+ *
+ * 这个测试守「buildTrace 在最后一个 iter 增长时，report 跟着长」。
+ */
+describe("⭐⭐ 流式：最后一个 iter 的 text 增长时，report 跟着长", () => {
+  it("iter 的 text 从「晚」长到「晚上好。PR 已合」⇒ report 同步变长", () => {
+    const head = iter(1, [text("干活："), tool("bash", '{"command":"ls"}')]);
+
+    // t=0.5s：流式刚开始，只来两个字
+    const early = buildTrace(turn([head, iter(2, [text("晚")])]));
+    expect(early.report).toBe("晚");
+
+    // t=3s：同一轮继续说
+    const later = buildTrace(turn([head, iter(2, [text("晚上好。PR 已经合了")])]));
+    expect(later.report).toBe("晚上好。PR 已经合了");
+
+    // ⭐ 关键：判定没变（还是 iter 2 是汇报），内容变了
+    expect(early.reportIterIndex).toBe(2);
+    expect(later.reportIterIndex).toBe(2);
+  });
+
+  it("reportIterIndex 指向最后一个 iter（给组件冻结用）", () => {
+    const m = buildTrace(
+      turn([
+        iter(1, [text("a："), tool("bash", '{"command":"x"}')]),
+        iter(7, [text("b："), tool("bash", '{"command":"y"}')]),
+        iter(9, [text("汇报内容")]),
+      ]),
+    );
+    expect(m.reportIterIndex).toBe(9);
+    expect(m.report).toBe("汇报内容");
+  });
+
+  it("没有汇报时 reportIterIndex 是 undefined（不是 0 —— 0 会被当 falsy 误判）", () => {
+    const m = buildTrace(turn([iter(1, [text("干活："), tool("bash", '{"command":"x"}')])]));
+    expect(m.report).toBeUndefined();
+    expect(m.reportIterIndex).toBeUndefined();
+  });
+});
