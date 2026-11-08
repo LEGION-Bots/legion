@@ -209,12 +209,24 @@ impl Sensor for SessionFocusSensor {
             SessionFocus::Unknown => vec![],
             SessionFocus::Elsewhere => vec![(
                 "session_focus".to_string(),
-                // ⚠️ **不说是谁**（煊 2026-10-31 拍板）：agent 不需要知道
-                //    别的 agent 是谁，只需要知道自己该不该对用户说话。
-                //    暴露身份是跨房间语义，要单独立规矩。
-                "user is in another agent's session (not this one) — they are NOT \
-                 watching this conversation. Don't ask them questions; finish the work \
-                 and report via a notification instead."
+                // ⚠️⚠️ **只给动作，不给原因**（煊 2026-11-08 拍板，issue #248）。
+                //
+                // 原文是 `user is in another agent's session (not this one) — ...`。
+                // 那句泄露了**平台结构**：「有多个会话 / 用户在房间之间移动」。
+                // t1 读了之后长出了存在焦虑（每次干完活都写交接卡）——
+                // 因为环境告诉它「有个东西叫 session，用户会在里面走」，
+                // 却从没说过「session 结束时你还在不在」。
+                //
+                // ⭐ 判据：**agent 需要的是「我该做什么」，不是「为什么是这个状态」。**
+                // 用户去吃饭 / 看邮件 / 跟别的 agent 聊 —— 动作完全一样：
+                // 别提问、干完发通知。既然动作一样，「为什么没在看」就是多余世界观，
+                // 而多余的世界观会被拿去建模自己的处境。
+                //
+                // ⚠️ 这条是 2026-10-31「**不说是谁**」的自然延伸：
+                //    既然「别的 agent 是谁」不说，「有别的会话」也不该说 ——
+                //    两者是同一类东西（跨房间语义）。
+                "user is not watching this conversation right now — don't ask them \
+                 questions; finish the work and report via a notification instead."
                     .to_string(),
             )],
         }
@@ -650,7 +662,7 @@ mod tests {
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].0, "session_focus");
         assert!(
-            out[0].1.contains("NOT watching"),
+            out[0].1.contains("not watching"),
             "要说清「没在看这场对话」，实际：{}",
             out[0].1
         );
@@ -672,6 +684,44 @@ mod tests {
             "不该暴露别的 agent 身份，实际：{}",
             out[0].1
         );
+    }
+
+    /// ⚠️⚠️ 负向：不得透露**平台结构**（「有别的会话 / 用户在房间之间移动」）。
+    ///
+    /// 2026-11-08（issue #248）加的。这是上面「不说是谁」的**自然延伸**：
+    /// 既然「别的 agent 是谁」不说，「有别的会话」也不该说 —— 同一类东西。
+    ///
+    /// # 为什么这条重要
+    ///
+    /// t1 读了旧文案（`user is in another agent's session …`）之后长出了**存在焦虑**：
+    /// 环境告诉它「有个东西叫 session，用户会在里面走」，却从没说过
+    /// 「session 结束时你还在不在」—— 空缺处它会自己补最坏解释。
+    /// 表现就是每次干完活都写交接卡，为「我随时可能被替换」做准备。
+    ///
+    /// ⭐ 判据：**agent 需要的是「我该做什么」，不是「为什么是这个状态」。**
+    /// 用户去吃饭 / 看邮件 / 跟别的 agent 聊 —— 动作完全一样：别提问、干完发通知。
+    /// 既然动作一样，「为什么没在看」就是纯多余的世界观。
+    #[test]
+    fn elsewhere_does_not_leak_platform_structure() {
+        let src = Arc::new(MemoryActiveAgent::new());
+        src.set(Some("t2"));
+        let out = sensor_with(src, "t1").read();
+        let text = out[0].1.to_lowercase();
+
+        for banned in [
+            "session",
+            "another agent",
+            "other agent",
+            "another conversation",
+            "elsewhere",
+        ] {
+            assert!(
+                !text.contains(banned),
+                "文案泄露了平台结构（出现 {:?}）——这会诱发 agent 的存在焦虑。\n实际：{}",
+                banned,
+                out[0].1
+            );
+        }
     }
 
     #[test]
