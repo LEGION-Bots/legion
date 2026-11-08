@@ -33,6 +33,34 @@
   const chat = createChatStore();
   const wb = createWorkbenchStore();
 
+  // ══════════════════════════════════════════════════════════════
+  //  对话加载的批大小 —— **所有「一次拉几轮」都在这里定，别处只许引用**
+  // ══════════════════════════════════════════════════════════════
+  //
+  // ⚠️ **不要在其他地方写死这几个数**（包括注释里描述的「现在是多少」）——
+  //    数值只在这两行变，注释一律引用常量名。
+  //    理由：写死在注释里的数字**不会跟着改**，一改常量就变成假文档；
+  //    而假文档比没文档更坏（读的人会信它）。
+
+  /**
+   * 首屏/重置时拉几轮。
+   *
+   * 砍掉虚拟列表之后首屏是**真 DOM**，没必要一次铺太多 ——
+   * 用户先看最近的，往上翻是主动行为，那时候再加载（`OLDER_TURNS`）。
+   */
+  const INITIAL_TURNS = 10;
+
+  /**
+   * 往上翻时每次补几轮。
+   *
+   * 现在跟 `INITIAL_TURNS` 数值相同，但**语义不同，别合并成一个常量**：
+   * - `INITIAL_TURNS`：首屏要「一眼看到够」，是**第一印象**
+   * - `OLDER_TURNS`：往上翻是**主动意愿**，小批量更跟手
+   *
+   * 将来觉得首屏该多一点、或者增量该更小，直接改各自的数就行。
+   */
+  const OLDER_TURNS = 10;
+
   /**
    * ⭐ **事件总线**（D13）—— 本组件不再"直接调用各域"，只发事件。
    *
@@ -99,29 +127,27 @@
    * ⚠️ 为什么锚点在这里取：只有这一层知道「插进去的是什么」。
    *    `ChatView` 只知道 `messages` 变长了。
    */
-  async function loadOlder(): Promise<{
-    inserted: number;
-    anchorId: string;
-    anchorTop: number;
-  } | null> {
+  async function loadOlder(): Promise<{ inserted: number } | null> {
     const agentId = chat.agentId;
     // ⚠️ 游标从 store 读（每个 agent 各一份，见文件头的说明）
     const cursor = chat.oldestCursor;
     if (!agentId || cursor === undefined || !chat.hasOlder) return null;
 
-    // ⭐ 锚点：插之前**视口里第一条**的 id + 它相对滚动容器的位置
-    //    （用 id 不引用 —— 重渲染会换掉节点）
-    const msgsEl = document.querySelector<HTMLElement>('[data-testid="msgs"]');
-    const view = document.querySelector<HTMLElement>('[data-testid="chat-view"]');
-    const firstVisible = view?.querySelector<HTMLElement>("[data-mid]");
-    const anchorId = firstVisible?.dataset.mid ?? "";
-    const anchorTop = firstVisible && msgsEl
-      ? firstVisible.getBoundingClientRect().top - msgsEl.getBoundingClientRect().top
-      : 0;
+    // ⚠️ 位置补偿**不在这里做了**（2026-11-08 砍虚拟列表时删的）。
+    //
+    // 原来这里要记「视口里第一条的 id + 偏移」，因为虚拟列表换窗口后
+    // 位置会乱；而那个锚点信息传上去之后**也没人用**（ChatView 自己又算了一遍）。
+    //
+    // 现在全量渲染 ⇒ 新内容插进 DOM 后，ChatView 用
+    // `scrollTop += (新 scrollHeight - 旧 scrollHeight)` 精确补偿 ——
+    // 它就在滚动容器旁边，比这里隔着组件边界抓 DOM 更靠谱。
+    //
+    // ⭐ 判据：**谁维护 DOM，谁负责补偿位置。** 跨组件抓 DOM 是备选，不是首选。
 
+    // 批大小见文件顶部的 `OLDER_TURNS`
     const turns = await ipc.call("agentGetRecentTurns", {
       agentId,
-      limit: 30,
+      limit: OLDER_TURNS,
       beforeSeq: cursor,
     });
     if (turns.length === 0) {
@@ -133,10 +159,11 @@
     const older = turnsToChatMessages([...turns].reverse());
     chat.prepend(agentId, older, {
       oldestCursor: turns[turns.length - 1].cursor,
-      hasOlder: turns.length >= 30,
+      // ⚠️ 判据是「这次拿满了没」，不是「非空」—— 拿满说明后面可能还有
+      hasOlder: turns.length >= OLDER_TURNS,
     });
 
-    return { inserted: older.length, anchorId, anchorTop };
+    return { inserted: older.length };
   }
 
   async function loadMessages(agentId: string) {
@@ -147,26 +174,41 @@
     //    而那个 id 的唯一来源是这里（切换会话时定的）。
     chat.setAgent(agentId);
 
-    // ⭐⭐ **切回来不重新拉库**（2026-11-04，issue #156）
+    // ⭐⭐ **切 agent = 重置**（煊 2026-11-08 定，修正 2026-11-04 #156 的做法）
     //
-    // ## 为什么这是必须的，不是优化
+    // ## 语义
     //
-    // 内存那份才是**最全**的：切走期间它一直在收事件（`agent:stream` 是
-    // 全局订阅，不分当前会话）。库里恰恰**没有半截** —— 落盘在一轮结束后才完整。
+    // > 每次切 agent 聊天都只显示 10 轮，相当于做了一次重置 ——
+    // > 不会把之前 load 的 120 条也赖在 DOM 里不走。
     //
-    // ⇒ 重新拉库会把「正在吐的那半截」抹掉（那是 #156 的原始症状），
-    //   而且会把「切走期间跑完、已落盘的那一轮」跟内存里同一轮**重复显示**
-    //   （库 id 是 `hist:` 前缀，实时 id 是 `{agent}#{turn}`，两套 id 空间不撞，
-    //    所以合并去重靠 id 判不出来）。
+    // ## 但有个必须保护的例外：#156 的「半截」
     //
-    // ## 什么时候才真的拉库
+    // 切走期间 `agent:stream` 还在往那份 state 里喂（全局订阅，不分当前会话）。
+    // 而库里**没有半截** —— 落盘要等一轮结束才完整。
+    // ⇒ 有半截时重新拉库 = **把正在吐的那段抹掉**（那正是 #156 的原始症状）。
     //
-    // 只有**从没对齐过**的 agent（应用启动后第一次进它）。
-    if (chat.isHydrated(agentId)) {
+    // ## 所以分两种情况
+    //
+    // | 切回来时 | 做什么 |
+    // |---|---|
+    // | **有半截在流**（`hasLiveStream`） | 保住内存那份，**不拉库**（#156 的理由成立） |
+    // | **没有半截** | **重置**：重新拉最近 10 轮，整体替换（用户要的） |
+    //
+    // ⭐⭐ **重置是内存回收，不是每次切换都必须发生的语义**（煊 2026-11-08）——
+    //    ⇒ 「有半截时历史会留着」不是缺陷，是**故意不做**：
+    //      内存回收看「什么时候合适」，漏掉一次不积累债务（下次切换照样收）；
+    //      而保住半截恰好是**成本更低**的那一侧（重拉库要付 IPC + 重建 DOM，
+    //      历史多留一会儿几乎零成本）。
+    //    ⚠️ 真相见 `hasLiveStream` 的注释 —— 别把它当 bug 修掉。
+    //
+    // ⚠️ 重置用 `loadFresh`（整体替换）而不是 `load`（合并 + 去重）：
+    //    合并那套是为「切回来不重新拉库」写的，现在要丢掉历史，合并恰好是反的。
+    if (chat.isHydrated(agentId) && chat.hasLiveStream(agentId)) {
       // i18n-exempt: 打点标签，只进 console 不上屏
-      perf.mark("跳过拉库（内存态已对齐）", { agentId });
+      perf.mark("跳过拉库（有半截在流，保住内存态）", { agentId });
       return;
     }
+    const isReset = chat.isHydrated(agentId);
 
     // ⭐ 性能打点（2026-10-31）：回答「打开对话卡在哪一层」。
     //    ⚠️ 必须测到**首帧画完** —— 只测到 `chat.load()` 会得出「一点都不慢」
@@ -186,11 +228,15 @@
     // ⇒ 换成 `agentGetRecentTurns` 之后是 **1 次**。
     //
     // ⚠️ 体积（真库实测）：15 轮 ≈ 302 KB，单轮最大 49.7 KB。
-    //    30 轮 ≈ 600 KB，本机 IPC 可以接受（不是网络）。
     //    **别开太大** —— 500 轮 ≈ 10 MB，首屏会卡。
-    const turns = await ipc.call("agentGetRecentTurns", { agentId, limit: 30 });
+    //
+    // 批大小见文件顶部的 `INITIAL_TURNS`
+    const turns = await ipc.call("agentGetRecentTurns", {
+      agentId,
+      limit: INITIAL_TURNS,
+    });
     // i18n-exempt: 打点标签，只进 console 不上屏
-    perf.mark("① IPC 取 30 轮", { turns: turns.length });
+    perf.mark(`① IPC 取 ${INITIAL_TURNS} 轮`, { turns: turns.length });
 
     // ⚠️ 库里是 `seq` 倒序（新的在前），渲染要「老的在上」。
     //    这一步**必须在前端做** —— 两个接口顺序不一致才是坑，
@@ -207,13 +253,35 @@
     //    （原来 `hasOlder` 是等打完点才写；现在它跟消息同一次写，不会更早/更晚。）
     // ⚠️ 目标 agent **显式传**（不是「当前」）—— 这期间用户可能已经切走了，
     //    那这份历史仍然属于 `agentId`，不能写进他后来打开的那个会话。
-    chat.load(agentId, msgs, {
+    const meta = {
       // 记住最早那一轮的游标 —— 「加载更老」要从它往前翻
       oldestCursor: turns.length > 0 ? turns[turns.length - 1].cursor : undefined,
-      hasOlder: turns.length >= 30,
-    });
+      // ⚠️ 判据是「这次拿满了没」，必须用**同一个常量** ——
+      //    写死 30 的话改了首屏大小就会误判「没有更老」（或者反之）。
+      hasOlder: turns.length >= INITIAL_TURNS,
+    };
+
+    // ⭐⭐ **重置 vs 首次装载，用两个不同的动作**
+    //
+    // | 场景 | 用哪个 | 为什么 |
+    // |---|---|---|
+    // | 第一次打开（没对齐过） | `load()` 合并 | 内存里可能有「刚发出去、还没落盘」的那条 |
+    // | **切回来（已对齐、没有半截）** | `loadFresh()` **整体替换** | 就是要丢掉往上翻出来的那批历史 |
+    //
+    // ⚠️ 切回来时用 `load()` 是错的：它的「合并 + 按 id 去重」是**为保留历史设计的**，
+    //    而这里恰恰要丢历史 —— 被合并进来的正是要丢掉的那批。
+    //
+    // ⚠️ 但**有半截在流时根本走不到这里**（上面已经 `return` 了）——
+    //    所以这里可以放心整体替换。
+    if (isReset) {
+      chat.loadFresh(agentId, msgs, meta);
+    } else {
+      chat.load(agentId, msgs, meta);
+    }
     // i18n-exempt: 打点标签，只进 console 不上屏
-    perf.mark("④ 写状态（chat.load）");
+    perf.mark(isReset ? "④ 写状态（chat.loadFresh · 重置）" : "④ 写状态（chat.load）", {
+      reset: isReset,
+    });
 
     // ⚠️⚠️ 这两段是**卡顿真正发生的地方** —— 别在 ④ 就收工。
     //

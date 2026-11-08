@@ -60,13 +60,16 @@ const blankChat = (): AgentChat => ({
  * |---|---|
  * | 事件 | 按 `e.agentId` 路由到**它自己的**那份 state |
  * | 切走 | 什么都不做（那份 state 继续被事件喂着） |
- * | 切回 | 直接看内存那份（`hydrated` 已 true ⇒ 不重新拉库） |
+ * | 切回 | **重置**成首屏那批（没有半截时）/ 保住内存（有半截时）—— 见 `hasLiveStream` |
  *
  * ⚠️ **只缓存「用户打开过」的 agent**：从没打开过的 agent 即使有事件也丢弃
  * （切过去会从库里加载）。不这么限制，后台跑着的 agent 会悄悄吃内存。
- * 目前**没有 LRU 上限** —— 每个 agent ≈ 最近 30 轮 + 实时增量（实测单轮最大
- * 49.7 KB），十几个 agent 是 MB 级，先不做回收。真到要回收时，回收点应该
- * 在「切走且 `done` 且非当前」上。
+ * 目前**没有 LRU 上限** —— 每个 agent ≈ **首屏那批 + 实时增量**
+ * （实测单轮最大 49.7 KB），十几个 agent 是 MB 级，先不做回收。
+ * 真到要回收时，回收点应该在「切走且 `done` 且非当前」上。
+ *
+ * ⚠️ 「首屏那批」是多少轮**不在这里定义** —— 那是 `App.svelte` 顶部的
+ * `INITIAL_TURNS`，改那儿。这里刻意不写数字：写死会变成假文档。
  */
 export function createChatStore() {
   /**
@@ -339,11 +342,83 @@ export function createChatStore() {
   /**
    * 这个 agent 的对话态**是否已经从库里对齐过**。
    *
-   * `App.loadMessages` 用它决定「要不要拉库」—— 已对齐就**直接用内存那份**
-   * （那才是最全的：切走期间它一直在收事件）。
+   * `App.loadMessages` 用它决定「要不要拉库」—— 已对齐时**通常**直接用内存那份
+   * （那才是最全的：切走期间它一直在收事件）。见 `hasLiveStream` 的例外。
    */
   function isHydrated(id: string): boolean {
     return byAgent[id]?.hydrated === true;
+  }
+
+  /**
+   * 这个 agent **此刻有没有正在吐的半截**。
+   *
+   * # 为什么要问这个
+   *
+   * `App.loadMessages` 在「已 hydrated」时通常不重新拉库 —— 因为**库里没有半截**
+   * （落盘在**一轮结束后**才完整）。重新拉库会把正在吐的那段抹掉（#156 原始症状）。
+   *
+   * ⚠️ 但那是**流式期间**才成立的例外，不是「永远不重置」的理由。
+   *    煊 2026-11-08 定的语义是：
+   *
+   * > 每次切 agent 聊天都只显示 30 轮，相当于做了一次重置 ——
+   * > 不会把之前 load 的 120 条也赖在 DOM 里不走。
+   *
+   * ⇒ 分工：**有半截 ⇒ 保住内存（这条）；没半截 ⇒ 允许重置（返 `false`）**。
+   *
+   * # ⭐⭐ 判据：**重置是内存回收，不是每次切换都必须发生的语义**
+   *
+   * 煊 2026-11-08 补的这句话，把「有半截时历史会留着」从**缺陷**重新定性为**正确行为**：
+   *
+   * > 重置本来就是一种内存回收，不需要高频，实际合适的时候触发就行。
+   *
+   * 两层含义，都很重要：
+   *
+   * 1. **不用执着于「每次切都必须干净」** —— 内存回收看的是「什么时候合适」，
+   *    不是「有没有漏掉一次」。漏掉一次不积累任何债务：下次切换照样会收。
+   * 2. **保住半截恰好也是成本更低的那个选择** —— 重拉库要付 IPC，
+   *    还可能重建 DOM；而历史多留一会儿几乎零成本。
+   *
+   * ⚠️ 所以**别把「有半截时历史还在」当 bug 修掉**。
+   *    它不是没做到，是**故意不做** —— 为了不丢正在吐的内容。
+   *    谁要改，先回答：重拉库时那半截从哪来？（答案是：哪都来不了）
+   */
+  function hasLiveStream(id: string): boolean {
+    const msgs = byAgent[id]?.state.messages;
+    if (!msgs) return false;
+    return msgs.some((m) => m.kind === "assistant" && m.status === "streaming");
+  }
+
+  /**
+   * ⭐ **重置**成给定的一批消息（**整体替换**，不跟内存合并）。
+   *
+   * ## 跟 `load()` 的区别（这不是重复函数，语义不同）
+   *
+   * | | `load()` | `loadFresh()` |
+   * |---|---|---|
+   * | 内存里已有的消息 | **保留**（库里没有的 `live` 那部分） | **丢弃** |
+   * | 用途 | 首次打开 / 从没对齐过 | **切回来时重置**（煊 2026-11-08） |
+   *
+   * ⚠️ `load()` 那套「合并 + 按 id 去重」是为「切回来不重新拉库」写的；
+   *    现在要的是**重置**，合并反而是错的 —— 被合并进来的正是要丢掉的历史。
+   *
+   * ⚠️ 调用方**必须先确认没有半截**（`hasLiveStream === false`），
+   *    否则会把正在吐的那段丢掉。这个前提不在函数里强制，
+   *    是因为 store 不该替调用方决定「什么情况算安全」。
+   */
+  function loadFresh(
+    target: string,
+    messages: ChatMessage[],
+    meta: { oldestCursor?: number; hasOlder: boolean },
+  ) {
+    byAgent = {
+      ...byAgent,
+      [target]: {
+        state: { messages },
+        hydrated: true,
+        oldestCursor: meta.oldestCursor,
+        hasOlder: meta.hasOlder,
+      },
+    };
   }
 
   return {
@@ -363,6 +438,7 @@ export function createChatStore() {
       return current()?.oldestCursor;
     },
     isHydrated,
+    hasLiveStream,
     connect,
     disconnect,
     send,
@@ -370,6 +446,7 @@ export function createChatStore() {
     feed,
     reset,
     load,
+    loadFresh,
     prepend,
   };
 }

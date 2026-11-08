@@ -37,3 +37,13 @@ docs/design/_shot-*.png
 # ⚠️ 而且这跟「卸载也不删用户数据」是同一条纪律：
 #   用户的文件不该跟着我们的 git 历史走 —— 那是两回事。
 /workspace/
+
+# ⚠️⚠️ **从真库导出的对话数据，绝不入库**（2026-11-08 加）
+#
+# 它是用户 / agent 的真实聊天记录（`~/.legion/legion.db` 导出来的）。
+# 跟 `/workspace/` 同一条纪律：**用户的文件不该跟着我们的 git 历史走。**
+#
+# 用途：`?realData=1` 快通道性能测量（看 `mock-adapter.ts` 的 realData 开关）。
+# 需要的人自己导出：
+#   sqlite3 ~/.legion/legion.db → chat_turn + chat_message join → 这个文件
+/crates/legion-webui/public/real-t1.json

@@ -251,7 +251,7 @@ export const mockHandlers: MockHandlers = {
       )
       .filter((t) => !from || t.startedAt >= from)
       .filter((t) => !to || t.startedAt <= to);
-    const n = Math.min(limit ?? 30, 200);
+    const n = Math.min(limit ?? 30, 200); // [PROBE] 下面临时改 limit
     return all.slice(0, n);
   },
   agentGetTurn: async ({ agentId, turnId }) => {
@@ -1505,6 +1505,36 @@ function seedExtraTurns() {
     const prev = mockTurns.adai ?? [];
     mockTurns.adai = [...out, ...prev];
     return;
+  }
+
+  // ⭐ **真实数据**（2026-11-08 加）：从 `public/real-t1.json` 加载从真库导出的对话。
+  //
+  // 为什么需要它：`?seedReal` 是**合成**的（按 T1 的高度分布校准，但内容是我编的）。
+  // 砍不砍虚拟列表这个决定，得看**真数据**到底有多重 —— 合成数据万一偏轻/偏重，
+  // 拍板就拍错了。
+  //
+  // 用法：`?realData=1`（全量）/ `?realData=1&realTurns=30`（只取最近 30 轮）
+  //
+  // 导出方法（一次性，见 issue 讨论）：
+  //   sqlite3 ~/.legion/legion.db → chat_turn + chat_message join → JSON
+  //
+  // ⚠️ 这同样**不是产品行为**，是开发验证手段。JSON 在 `public/` 下，不进产品包也不提交。
+  const realDataParam = new URLSearchParams(location.search).get("realData");
+  if (realDataParam) {
+    const takeRaw = new URLSearchParams(location.search).get("realTurns");
+    const take = Number.isFinite(Number(takeRaw)) && Number(takeRaw) > 0 ? Number(takeRaw) : Infinity;
+    // ⚠️ 用**同步 XHR**：`seedExtraTurns()` 是同步函数（在模块初始化时调用），
+    //    而且必须**第一次渲染就带上真量** —— 异步填的话首屏渲染时机不确定，
+    //    量出来的数不可比。
+    //    `sync XHR` 在主线程已废弃，但这里是 **dev-only 测量开关**（要 `?realData` 才走），
+    //    永远不进产品路径，可以接受。
+    const xhr = new XMLHttpRequest();
+    xhr.open("GET", "/real-t1.json", false);
+    xhr.send(null);
+    const realData = JSON.parse(xhr.responseText) as StoredTurn[];
+    const slice = realData.slice(-take);
+    mockTurns.adai = [...slice, ...(mockTurns.adai ?? [])];
+    console.info(`[mock] real data loaded: ${slice.length} turns`);
   }
 
   const n = Number(new URLSearchParams(location.search).get("seedTurns") ?? 0);
