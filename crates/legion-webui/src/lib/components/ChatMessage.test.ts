@@ -93,67 +93,106 @@ describe("ChatMessage —— assistant 侧不回归", () => {
 });
 
 /**
- * ⭐⭐ 思考块的默认展开/折叠（2026-11-08 真机 bug 的回归防线）
+ * ⭐⭐ 轨迹（trace）的渲染（v4 设计稿，2026-11-08）
  *
- * # 这个 bug 是什么
+ * # 守什么
  *
- * 用户报：**思维链块一展开就被收回去**（同一个气泡里，最新的思考块刚出现时）。
+ * 判据与坑在 `lib/chat/trace.ts` 的模块文档里。这里只守**接线**：
+ * 那套模型有没有真的落到 HTML 上（`trace.ts` 自己的单测测不到这个）。
  *
- * 根因不在 `shouldExpandThinking`（那个纯函数一直是对的），
- * 而在**它被当成受控属性绑进了 effect**：
- *
- * ```js
- * // ChatMessage.svelte 的编译产物（Svelte 5）
- * $.template_effect(($0, $1) => {
- *   details_1.open = $0;                 // ← 无条件赋值
- *   $.set_text(text_10, $.get(p).text);  // ← 同一个 effect 里读了 p.text
- * }, [() => shouldExpandThinking(...), …]);
- * ```
- *
- * 编译器把 `open` 和 `{p.text}` 合进一个 effect ⇒ 流式每来一个 delta
- * 就整个 effect 重跑 ⇒ `open` 被写回默认值 ⇒ 用户手动展开的被抹掉。
- *
- * ⚠️ 所以这是**流式期间思考块永远打不开**，不是"偶尔闪一下"。
- *
- * # 这个文件守什么
- *
- * SSR（`svelte/server`）测不了「点了之后不被收回」—— 那需要真 DOM 和真 delta。
- * 但那一段的**前提**可以测：**没有用户表态时，默认值必须正确落到 HTML 上**。
- * 默认值一旦接错线（比如恒定 false），下面的断言先红。
- *
- * 交互那一半的证据在 PR 正文里（快通道 CDP 实测：修复前 1 秒后 open=true→false，
- * 修复后保持 true；负向验证做过，回退代码确实能复现）。
+ * ⚠️ 为什么旧的「思考块默认展开」测试删掉了：
+ * 它测的是 `<details class="thinking" open>` 那个结构 —— **设计变了**，
+ * thinking 不再是可展开的块，而是变成 trace 里的一行 murmur。
+ * 它守的 bug（流式期间思考块打不开）在新结构下**不存在**。
+ * ⇒ 不是删测试逃避，是跟着设计换断言。
  */
-describe("ChatMessage —— 思考块默认展开状态（#thinking-toggle 回归）", () => {
-  /** 一条 assistant 消息，可选带正文 */
-  const turn = (parts: AssistantTurn["iters"][number]["parts"], aborted = false): AssistantTurn => ({
+describe("ChatMessage —— 轨迹渲染（接线）", () => {
+  const makeTurn = (iters: AssistantTurn["iters"], status: "streaming" | "done" = "done"): AssistantTurn => ({
     kind: "assistant",
     id: "a1",
-    status: aborted ? "done" : "streaming",
-    iters: [{ index: 1, parts, ...(aborted ? { endReason: "aborted" as const } : {}) }],
+    status,
+    iters,
   });
 
-  const thinkingPart = { kind: "thinking" as const, text: "想一想", status: "streaming" as const };
-  const textPart = { kind: "text" as const, text: "正文", status: "done" as const };
-
-  it("没有正文 ⇒ 思考块默认展开（`open` 出现在模板里）", () => {
-    const out = html(turn([thinkingPart]));
-    expect(out).toContain("<details");
-    expect(out).toMatch(/<details[^>]*\bopen\b/);
+  const text = (t: string) => ({ kind: "text" as const, text: t, status: "done" as const });
+  const think = (t: string) => ({ kind: "thinking" as const, text: t, status: "done" as const });
+  const tool = (name: string, args: string, status: "done" | "error" = "done") => ({
+    kind: "tool" as const,
+    callId: "c1",
+    name,
+    args,
+    status,
   });
 
-  it("⭐ 有正文 ⇒ 思考块默认折叠（不该摊开一大块推理）", () => {
-    const out = html(turn([textPart, thinkingPart]));
-    // 负向断言：这个 details 上不能有 open
-    const details = out.match(/<details[^>]*class="[^"]*thinking[^"]*"[^>]*>/)?.[0] ?? "";
-    expect(details).not.toBe("");
-    expect(details).not.toMatch(/\bopen\b/);
+  it("判据 ①：纯聊天轮次**不画** trace 壳", () => {
+    const out = html(makeTurn([{ index: 1, parts: [text("今天挺好的。")] }]));
+    expect(out).not.toContain('class="trace"');
+    // 正文照常渲染
+    expect(out).toContain("今天挺好的");
   });
 
-  it("⭐ 被 abort ⇒ 即使没有正文也折叠（用户点了停止=不想看了）", () => {
-    const out = html(turn([thinkingPart], true));
-    const details = out.match(/<details[^>]*class="[^"]*thinking[^"]*"[^>]*>/)?.[0] ?? "";
-    expect(details).not.toBe("");
-    expect(details).not.toMatch(/\bopen\b/);
+  it("有工具调用 ⇒ 画出 trace 壳 + 工具签名", () => {
+    const out = html(
+      makeTurn([
+        {
+          index: 1,
+          parts: [text("跑一下："), tool("bash", '{"command":"cargo test"}')],
+        },
+      ]),
+    );
+    expect(out).toContain('class="trace');
+    // 签名是 key="value"，不是原始 JSON
+    expect(out).toContain("command=");
+    expect(out).toContain("cargo test");
+  });
+
+  it("⭐ 汇报**露在窗外**（不在 trace 的 ev-scroll 里）", () => {
+    const out = html(
+      makeTurn([
+        { index: 1, parts: [text("看看："), tool("bash", '{"command":"ls"}')] },
+        { index: 2, parts: [think("该怎么写总结。"), text("都好了，一共改了三处。")] },
+      ]),
+    );
+    expect(out).toContain("都好了，一共改了三处");
+
+    // ⭐ 汇报不该出现在**任何一条事件行**里（它不是过程）
+    const evRows = out.match(/<div class="ev[^"]*"[^>]*>[\s\S]*?<\/div>/g) ?? [];
+    expect(evRows.length).toBeGreaterThan(0);
+    for (const row of evRows) {
+      expect(row).not.toContain("都好了，一共改了三处");
+    }
+  });
+
+  it("判据 ③：有失败 ⇒ 失败条单独存在（脱离滚动流）", () => {
+    const out = html(
+      makeTurn([
+        {
+          index: 1,
+          parts: [text("跑："), tool("bash", '{"command":"cargo fmt"}', "error")],
+        },
+      ]),
+    );
+    // Svelte 会给 class 加 scope 后缀（failbar svelte-xxx），别精确匹配
+    expect(out).toMatch(/class="failbar\b/);
+  });
+
+  it("没有失败 ⇒ 不画失败条", () => {
+    const out = html(
+      makeTurn([{ index: 1, parts: [text("跑："), tool("bash", '{"command":"cargo test"}')] }]),
+    );
+    expect(out).not.toMatch(/class="failbar\b/);
+  });
+
+  it("判据 ⑤：折叠态那行装的是 murmur（不是 toolcall）", () => {
+    const out = html(
+      makeTurn([
+        {
+          index: 1,
+          parts: [text("先找 reducer 怎么配对 tool_result"), tool("bash", '{"command":"grep x"}')],
+        },
+      ]),
+    );
+    expect(out).toContain("mq-line");
+    expect(out).toContain("先找 reducer 怎么配对 tool_result");
   });
 });

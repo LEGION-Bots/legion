@@ -1,0 +1,301 @@
+import { describe, expect, it } from "vitest";
+import type { AssistantTurn, Iter, MessagePart } from "$lib/ipc/contract";
+import {
+  buildTrace,
+  clamp,
+  formatToolElapsed,
+  lastSentence,
+  murmurOf,
+  toolSig,
+} from "./trace";
+
+// ══════════════════════════════════════════════════════════════
+//  fixture 构造器（**手写的**，不含任何真实聊天记录）
+// ══════════════════════════════════════════════════════════════
+
+const think = (text: string): MessagePart => ({ kind: "thinking", text, status: "done" });
+const text = (t: string): MessagePart => ({ kind: "text", text: t, status: "done" });
+const tool = (
+  name: string,
+  args: string,
+  status: "running" | "done" | "error" = "done",
+  elapsedMs?: number,
+): MessagePart => ({
+  kind: "tool",
+  callId: "c-" + name + "-" + args.length,
+  name,
+  args,
+  status,
+  ...(elapsedMs !== undefined ? { elapsedMs } : {}),
+});
+
+const iter = (index: number, parts: MessagePart[]): Iter => ({ index, parts });
+
+const turn = (iters: Iter[], elapsedMs?: number): AssistantTurn => ({
+  kind: "assistant",
+  id: "t1#100",
+  iters,
+  status: "done",
+  ...(elapsedMs !== undefined ? { elapsedMs } : {}),
+});
+
+// ══════════════════════════════════════════════════════════════
+//  判据 ①：纯聊天轮次不出 trace
+// ══════════════════════════════════════════════════════════════
+
+describe("判据 ①：纯聊天轮次不出 trace", () => {
+  it("只有一个 text、没有工具没有思维 ⇒ hasTrace = false", () => {
+    const m = buildTrace(turn([iter(1, [text("今天怎么样？我挺好的。")])]));
+    expect(m.hasTrace).toBe(false);
+    expect(m.toolCount).toBe(0);
+  });
+
+  it("有工具调用 ⇒ hasTrace = true", () => {
+    const m = buildTrace(turn([iter(1, [text("查一下："), tool("bash", '{"command":"ls"}')])]));
+    expect(m.hasTrace).toBe(true);
+    expect(m.toolCount).toBe(1);
+  });
+
+  it("只有思维链（没有工具）⇒ hasTrace = true（它不是空的）", () => {
+    const m = buildTrace(turn([iter(1, [think("想想这个问题。只是想想。")])]));
+    expect(m.hasTrace).toBe(true);
+    expect(m.murmurs).toHaveLength(1);
+  });
+});
+
+// ══════════════════════════════════════════════════════════════
+//  汇报边界
+// ══════════════════════════════════════════════════════════════
+
+describe("汇报边界：最后一个 iter 的 text，且它没有工具", () => {
+  it("典型形状：前面干活 + 最后纯 text ⇒ 最后那段是汇报", () => {
+    const m = buildTrace(
+      turn([
+        iter(1, [text("先看一下："), tool("bash", '{"command":"ls"}')]),
+        iter(2, [think("差不多了。"), text("都改好了。")]),
+      ]),
+    );
+    expect(m.report).toBe("都改好了。");
+  });
+
+  it("⚠️ 最后一个 iter 有工具 ⇒ 没有汇报（任务没收尾）", () => {
+    const m = buildTrace(
+      turn([
+        iter(1, [text("开始："), tool("bash", '{"command":"a"}')]),
+        iter(2, [text("继续："), tool("bash", '{"command":"b"}')]),
+      ]),
+    );
+    expect(m.report).toBeUndefined();
+  });
+
+  it("汇报那个 iter 的思维链不进窗（避免跟汇报内容重复）", () => {
+    const m = buildTrace(
+      turn([
+        iter(1, [text("干活："), tool("bash", '{"command":"a"}')]),
+        iter(2, [think("该怎么总结呢。写总结吧。"), text("总结：都好了。")]),
+      ]),
+    );
+    expect(m.report).toBe("总结：都好了。");
+    // 窗里只有 iter1 的 murmur，没有 iter2 的 thinking
+    expect(m.murmurs).toEqual(["干活："]);
+  });
+});
+
+// ══════════════════════════════════════════════════════════════
+//  判据 ③：失败项始终可见（模型层：firstFailed 必须给出来）
+// ══════════════════════════════════════════════════════════════
+
+describe("判据 ③：失败项", () => {
+  it("firstFailed 指向第一个 error 的工具", () => {
+    const m = buildTrace(
+      turn([
+        iter(1, [
+          text("跑测试："),
+          tool("bash", '{"command":"cargo test"}', "done"),
+          tool("bash", '{"command":"cargo fmt"}', "error", 3800),
+        ]),
+      ]),
+    );
+    expect(m.failedCount).toBe(1);
+    expect(m.firstFailed?.args).toBe('{"command":"cargo fmt"}');
+    expect(m.firstFailed?.status).toBe("error");
+  });
+
+  it("没有失败 ⇒ firstFailed 是 undefined", () => {
+    const m = buildTrace(turn([iter(1, [text("好："), tool("bash", '{"command":"a"}')])]));
+    expect(m.failedCount).toBe(0);
+    expect(m.firstFailed).toBeUndefined();
+  });
+});
+
+// ══════════════════════════════════════════════════════════════
+//  murmur
+// ══════════════════════════════════════════════════════════════
+
+describe("murmur 取法：text 优先，thinking 末句兜底", () => {
+  it("有 text ⇒ 用 text（agent 主动写给用户看的过渡语）", () => {
+    const parts = [think("用户说要收工了。今天做了不少事。"), text("今天收工，我做一下收尾检查")];
+    expect(murmurOf(parts)).toBe("今天收工，我做一下收尾检查");
+  });
+
+  it("没有 text ⇒ 用 thinking 的末句", () => {
+    const parts = [think("先确认一下。然后跑基线。基线绿了再升级。")];
+    expect(murmurOf(parts)).toBe("基线绿了再升级。");
+  });
+
+  it("两者都没有 ⇒ 空串（不编）", () => {
+    expect(murmurOf([])).toBe("");
+    expect(murmurOf([tool("bash", "{}")])).toBe("");
+  });
+
+  it("超长截断加省略号", () => {
+    const long = "很".repeat(200);
+    const got = murmurOf([text(long)], 20);
+    expect(got).toHaveLength(20);
+    expect(got.endsWith("…")).toBe(true);
+  });
+});
+
+describe("切句：不能只按 `.` 切（会把 .rs / .md 切开）", () => {
+  it("文件名里的点不是句末", () => {
+    // 真实踩过：这样切出 "rs)" 这种残句
+    const s = "看一下 crates/legion-core/src/db.rs 的实现";
+    expect(lastSentence(s)).toBe("看一下 crates/legion-core/src/db.rs 的实现");
+  });
+
+  it("真正的句末才切", () => {
+    expect(lastSentence("先这样。再那样。最后是这样。")).toBe("最后是这样。");
+  });
+
+  it("「点 + 空格」也算句末（英文reasoning）", () => {
+    expect(lastSentence("Let me check. Now let me count.")).toBe("Now let me count.");
+  });
+});
+
+// ══════════════════════════════════════════════════════════════
+//  工具签名
+// ══════════════════════════════════════════════════════════════
+
+describe("工具签名：<key>=\"<value>\"", () => {
+  it("bash 取 command", () => {
+    expect(toolSig('{"command":"cargo test --workspace"}')).toBe('command="cargo test --workspace"');
+  });
+
+  it("read 取 path", () => {
+    expect(toolSig('{"path":"src/lib.rs"}')).toBe('path="src/lib.rs"');
+  });
+
+  it("超长 value 截断", () => {
+    const got = toolSig('{"command":"' + "x".repeat(100) + '"}', 20);
+    expect(got.startsWith('command="')).toBe(true);
+    expect(got.endsWith('…"')).toBe(true);
+  });
+
+  it("⚠️ 不是 JSON 时退回原串，不能返回空（宁可难看别丢信息）", () => {
+    expect(toolSig("半截流的参数")).toBe("半截流的参数");
+  });
+
+  it("空 args ⇒ 空串", () => {
+    expect(toolSig("")).toBe("");
+  });
+
+  it("多行命令压成单行", () => {
+    expect(toolSig('{"command":"a\\nb\\nc"}')).toBe('command="a b c"');
+  });
+});
+
+// ══════════════════════════════════════════════════════════════
+//  耗时格式化
+// ══════════════════════════════════════════════════════════════
+
+describe("耗时格式化", () => {
+  it("毫秒 / 秒 / 分", () => {
+    expect(formatToolElapsed(120)).toBe("120ms");
+    expect(formatToolElapsed(8200)).toBe("8.2s");
+    expect(formatToolElapsed(728000)).toBe("12m 8s");
+  });
+});
+
+// ══════════════════════════════════════════════════════════════
+//  真实形状（照 t1 的数据结构写的，不含真实内容）
+// ══════════════════════════════════════════════════════════════
+
+describe("真实形状回归", () => {
+  it("7 段干活 + 1 段汇报（对齐 t1#314 的形状）", () => {
+    const iters: Iter[] = [
+      iter(1, [think("用户要收工了。"), text("做一下收尾检查："), tool("bash", '{"command":"git status"}', "done", 45)]),
+      iter(2, [think("还有孤儿进程。"), tool("bash", '{"command":"ps aux"}', "done", 110)]),
+      iter(3, [text("清掉了："), tool("bash", '{"command":"kill -9 123"}', "done", 5)]),
+      iter(4, [think("写交接卡片。"), text("写卡片："), tool("write", '{"path":"bench/x.md"}', "done", 3)]),
+      iter(5, [tool("bash", '{"command":"git status"}', "done", 40)]),
+      iter(6, [think("都好了。该怎么写总结。"), text("收工。今天交付了 A、B、C。")]),
+    ];
+    const m = buildTrace(turn(iters, 124038));
+
+    // 汇报是最后那段
+    expect(m.report).toBe("收工。今天交付了 A、B、C。");
+    // 窗里 4 组 murmur：
+    //   iter1 text ✓ / iter2 thinking ✓ / iter3 text ✓ / iter4 text ✓
+    //   iter5 **只有 tool 没有 murmur**（不编一句假的）⇒ 它的工具归上一组
+    //   iter6 是汇报 iter ⇒ 整段不进窗
+    expect(m.murmurs).toHaveLength(4);
+    expect(m.murmurs[0]).toBe("做一下收尾检查：");
+    // 工具数：1+1+1+1+1 = 5
+    expect(m.toolCount).toBe(5);
+    expect(m.failedCount).toBe(0);
+    expect(m.elapsedMs).toBe(124038);
+  });
+});
+
+// ══════════════════════════════════════════════════════════════
+//  ⚠️⚠️ 回归：脏数据不该炸（2026-11-08 真机事故）
+// ══════════════════════════════════════════════════════════════
+
+/**
+ * ## 事故现场
+ *
+ * `history.ts` 原来的判据 `!== undefined && !== ""` **漏了 null**，
+ * 而真实数据里 `reasoning` 有 **21.4%（174/813）是 null**。
+ *
+ * 后果：造出 `text: null` 的 thinking part → `lastSentence(null)` →
+ * `null.split()` 抛 TypeError → **整棵聊天树渲染挂掉**，
+ * 页面显示「还没有消息」，但数据其实有 82 轮。
+ *
+ * 定位花了很久，因为**类型说 text 是 string**，没人会想到传 null。
+ *
+ * ⇒ 两道防线都要有：
+ *   ① 治本：`history.ts` 用 `typeof === "string"` 挡掉
+ *   ② 加固：`trace.ts` 的纯函数遇到脏数据返回空，不抛
+ */
+describe("⚠️ 脏数据防护：thinking.text 是 null 时不能炸", () => {
+  it("lastSentence 收到 null ⇒ 空串，不抛", () => {
+    expect(() => lastSentence(null as unknown as string)).not.toThrow();
+    expect(lastSentence(null as unknown as string)).toBe("");
+    expect(lastSentence(undefined as unknown as string)).toBe("");
+  });
+
+  it("clamp 收到 null ⇒ 空串，不抛", () => {
+    expect(() => clamp(null as unknown as string, 10)).not.toThrow();
+    expect(clamp(null as unknown as string, 10)).toBe("");
+  });
+
+  it("murmurOf 遇到 text 为 null 的 thinking ⇒ 空串，不抛", () => {
+    const dirty = [{ kind: "thinking", text: null, status: "done" }] as unknown as MessagePart[];
+    expect(() => murmurOf(dirty)).not.toThrow();
+    expect(murmurOf(dirty)).toBe("");
+  });
+
+  it("buildTrace 整条链路遇到脏 thinking ⇒ 正常返回，不抛", () => {
+    const dirtyTurn = turn([
+      iter(1, [
+        { kind: "thinking", text: null, status: "done" } as unknown as MessagePart,
+        tool("bash", '{"command":"ls"}'),
+      ]),
+    ]);
+    expect(() => buildTrace(dirtyTurn)).not.toThrow();
+    const m = buildTrace(dirtyTurn);
+    expect(m.toolCount).toBe(1);
+    // 脏 thinking 不产生 murmur（不编一句假的）
+    expect(m.murmurs).toHaveLength(0);
+  });
+});

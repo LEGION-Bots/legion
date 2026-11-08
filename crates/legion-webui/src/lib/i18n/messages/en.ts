@@ -67,6 +67,8 @@ export const en: Messages = {
     toolResult: "result",
     toolFailed: "Failed",
     thinking: "Thinking",
+    traceSteps: "{n} steps",
+    traceFailed: "{n} failed",
     totalElapsed: "Total",
     elapsedSec: "{s}s",
     elapsedMin: "{m}m",

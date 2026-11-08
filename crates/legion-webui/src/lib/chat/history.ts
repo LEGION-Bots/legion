@@ -168,12 +168,25 @@ export function turnToChatMessages(turn: StoredTurn): ChatMessage[] {
         const parts: MessagePart[] = [];
 
         // ① 思维链先出现：它是「在说之前想的」，顺序上在前
-        if (m.reasoning !== undefined && m.reasoning !== "") {
+        //
+        // ⚠️⚠️ 判据用 typeof，不是逐个排除（2026-11-08 真机踩过，代价很大）
+        //
+        // 原判据 `!== undefined && !== ""` **漏了 null** —— 而真实数据里
+        // reasoning 有 **21.4%（174/813）是 null**（不是 undefined、不是 ""）。
+        //
+        // 后果：造出 `text: null` 的 thinking part，而 ThinkingPart.text 的类型
+        // 写的是 string —— **类型骗了所有人**。下游任何 text.split() / .replace()
+        // 都抛 TypeError，整棵聊天树渲染挂掉。
+        // 表现：页面显示「还没有消息」，但数据其实有 82 轮 —— 极难定位。
+        //
+        // ⇒ 判据写成「**非空字符串**」，把 undefined / null / "" 一起挡掉；
+        //   逐个列举的写法下次再多个 false / 0 又会漏。
+        if (typeof m.reasoning === "string" && m.reasoning !== "") {
           parts.push({ kind: "thinking", text: m.reasoning, status: "done" });
         }
 
         // ② 正文
-        if (m.content !== "") {
+        if (typeof m.content === "string" && m.content !== "") {
           parts.push({ kind: "text", text: m.content, status: "done" });
         }
 
