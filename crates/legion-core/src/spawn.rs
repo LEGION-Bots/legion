@@ -67,6 +67,53 @@ use std::sync::OnceLock;
 // PATH 分层
 // ============================================================================
 
+/// ⭐ PATH 里**段与段之间**的分隔符（issue #254）。
+///
+/// | 平台 | 分隔符 | 例 |
+/// |---|---|---|
+/// | unix | `:` | `/usr/bin:/bin` |
+/// | **windows** | `;` | `C:\Windows;C:\Windows\System32` |
+///
+/// ## 为什么必须是个常量（2026-11-08 的 bug）
+///
+/// 这里原来**到处硬编码 `:`**（8 处产品代码 + 4 处测试）。在 unix 上没问题，
+/// 但 Windows 的 PATH 是 `;` 分隔 —— 用 `:` 去切，`C:\Users\k` 会被切成
+/// `C` 和 `\Users\k` 两段（盘符后面那个冒号）。实测后果：
+///
+/// ```text
+/// 最终 PATH:
+///    0. F                                    ← 裸盘符被切出来了
+///    1. \rust-target\debug\...\out;F         ← 盘符丢了，; 混进段里
+///   22. \WINDOWS\system32;C                  ← C:\WINDOWS\system32 被切开
+/// ```
+///
+/// 而 `ensure_path()` 会把它 `set_var("PATH", ...)` 写进**主进程环境**
+/// （`main.rs` 启动时就调）⇒ 之后所有 spawn 的子进程全部继承坏 PATH。
+///
+/// ## 使用纪律
+///
+/// **任何切/拼 PATH 的地方都必须用它，不许写字面量 `':'`。**
+/// 判据：搜 `split(':')` / `join(":")` 应该只剩测试里的反例断言。
+pub const PATH_SEP: char = if cfg!(windows) { ';' } else { ':' };
+
+/// 把若干目录拼成一条 PATH 字符串（按当前平台的分隔符）。
+///
+/// ⚠️ 存在的理由：`vec.join(":")` 这种写法在 Windows 上是错的，
+/// 但**编译器不会报** —— 它就是个普通字符串。所以把「拼 PATH」这件事
+/// 收成一个函数，让写错的地方在类型/命名上就露馅。
+pub fn join_path<S: AsRef<str>>(entries: &[S]) -> String {
+    entries
+        .iter()
+        .map(|s| s.as_ref())
+        .collect::<Vec<_>>()
+        .join(&PATH_SEP.to_string())
+}
+
+/// 把一条 PATH 字符串切成段（丢掉空段）。
+fn split_path(value: &str) -> impl Iterator<Item = &str> {
+    value.split(PATH_SEP).filter(|s| !s.is_empty())
+}
+
 /// 用不可打印字符把 `$PATH` 包起来。
 ///
 /// ⚠️ **必须用标记，不能取「最后一行」**：交互 shell 会往 stdout 打问候语、
@@ -102,19 +149,22 @@ pub fn extract_between(text: &str, start: &str, end: &str) -> Option<String> {
 /// 去重是必须的 —— 用户 shell 的 PATH 本来就包含 `/usr/bin` 这些，
 /// 原样拼上去会让 PATH 里同一目录出现两次（每条命令多一次 stat）。
 ///
-/// ⚠️ unix 用 `:` 分隔。Windows 用 `;`，但那个平台我们不探 shell
-/// （`probe_user_shell_path` 返回 `None`），所以这里只处理 `:`。
+/// ⚠️ **分隔符走 [`PATH_SEP`]**（unix `:` / windows `;`）。
+///
+/// ⚠️ 输入和输出**必须是同一个分隔符** —— 否则会「切开是对的、拼回去还是坏的」。
+/// 这条不是废话：`merge_paths` 的入参是**字符串**，编译器不会替你把关
+/// （issue #254 就是这么漏的）。
 pub fn merge_paths(primary: &str, extra: &str) -> String {
     let mut seen: Vec<&str> = Vec::new();
     let mut out: Vec<&str> = Vec::new();
-    for seg in primary.split(':').chain(extra.split(':')) {
-        if seg.is_empty() || seen.contains(&seg) {
+    for seg in split_path(primary).chain(split_path(extra)) {
+        if seen.contains(&seg) {
             continue;
         }
         seen.push(seg);
         out.push(seg);
     }
-    out.join(":")
+    join_path(&out)
 }
 
 /// 抓不到用户 shell 时**静态兜底**的目录。
@@ -125,17 +175,49 @@ pub fn merge_paths(primary: &str, extra: &str) -> String {
 /// ⚠️ `/opt/homebrew/bin` 是 **Apple Silicon** 的路径。x86_64 上它是空目录，
 /// 但留着无害（而且换机器就对了）。这就是「名字不等于现实」的样本：
 /// 按「Mac 常见位置」的通用印象写，先别假设这台机器真的有。
+///
+/// ## Windows 上返回的是**另一套**（issue #254）
+///
+/// ⚠️ **不能直接把上面这几个 unix 路径塞给 Windows**，两个理由：
+///
+/// 1. **它们不是绝对路径**。`Path::new("/usr/local/bin").is_absolute()`
+///    在 Windows 上返回 `false`（`has_root()` 是 true，但没有盘符/UNC 前缀）
+///    ⇒ 塞进 PATH 只会让「每段都是绝对路径」这条不变式破掉。
+/// 2. **它们多半根本不存在**。`/usr/local/bin` 在 Windows 上不是有效位置，
+///    真正该兜的是 rustup / mise 那类「装了但可能不在系统 PATH」的用户落点。
+///
+/// 而且 Windows 上**本来就没有 mac 那个问题**：PATH 来自注册表，
+/// 进程启动时继承得到，不存在「GUI app 拿不到 shell PATH」。
+/// ⇒ 这里只做最小兜底，不照抄 unix 的清单。
 pub fn fallback_path_entries() -> Vec<String> {
-    let home = std::env::var("HOME").unwrap_or_default();
-    let mut v = vec![
-        "/usr/local/bin".to_string(),
-        "/opt/homebrew/bin".to_string(),
-    ];
-    if !home.is_empty() {
-        v.push(format!("{home}/.cargo/bin"));
-        v.push(format!("{home}/.local/bin"));
+    #[cfg(windows)]
+    {
+        // Windows 的家目录是 `USERPROFILE`（`HOME` 是 Git Bash 之类才设的）。
+        let home = std::env::var("USERPROFILE")
+            .or_else(|_| std::env::var("HOME"))
+            .unwrap_or_default();
+        let mut v = Vec::new();
+        if !home.is_empty() {
+            // rustup 的落点 —— 这正是本模块存在的起因（「cargo 找不到」），
+            // 而且它**经常不在**系统 PATH 里（rustup 装完只改用户 PATH）。
+            v.push(format!("{home}\\.cargo\\bin"));
+        }
+        v
     }
-    v
+
+    #[cfg(not(windows))]
+    {
+        let home = std::env::var("HOME").unwrap_or_default();
+        let mut v = vec![
+            "/usr/local/bin".to_string(),
+            "/opt/homebrew/bin".to_string(),
+        ];
+        if !home.is_empty() {
+            v.push(format!("{home}/.cargo/bin"));
+            v.push(format!("{home}/.local/bin"));
+        }
+        v
+    }
 }
 
 /// **L1**：读 `/etc/paths` + `/etc/paths.d/*`（macOS 官方系统 PATH 注册表）。
@@ -226,9 +308,9 @@ pub fn system_path_entries() -> Vec<String> {
 /// 那些正是 mise / rustup / pipx 的常见落地。
 pub fn probe_bootstrap_path() -> String {
     // L1 系统注册表（读文件，不依赖 shell）。
-    let base = system_path_entries().join(":");
+    let base = join_path(&system_path_entries());
     // + 静态兜底（解决鸡生蛋）。
-    merge_paths(&base, &fallback_path_entries().join(":"))
+    merge_paths(&base, &join_path(&fallback_path_entries()))
 }
 
 /// 探测时**必须剔除**的、由**宿主 app 注入**的环境变量前缀。
@@ -408,7 +490,23 @@ pub struct PathResolution {
 impl PathResolution {
     /// 最终 PATH 里有没有这个目录。
     pub fn contains(&self, dir: &str) -> bool {
-        self.value.split(':').any(|s| s == dir)
+        split_path(&self.value).any(|s| s == dir)
+    }
+
+    /// 最终 PATH **按段切开**（平台分隔符，丢空段）。
+    ///
+    /// ⚠️ **调用方一律用这个，别自己 `split(':')`**（issue #254）。
+    ///
+    /// 这个方法是 2026-11-08 补的，起因很值得记：
+    /// 修完分隔符后跑 `examples/path_report.rs` 验证，**打印出来还是坏的**
+    /// （`0. F` / `1. \rust-target\...;F`）—— 差点以为改动没生效。
+    /// 实际是 **example 自己 `value.split(':')` 切了一遍**：
+    /// 产品修好了，展示层还在按老方式切。
+    ///
+    /// ⇒ 教训：**一个量只能有一处「怎么切」的定义**。多一处，就多一个
+    /// 「看起来还是坏的」的假象。
+    pub fn entries(&self) -> Vec<&str> {
+        split_path(&self.value).collect()
     }
 
     /// 探测是否成功（`false` ⇒ 只有 L1 + 静态兜底，是降级状态）。
@@ -431,9 +529,9 @@ pub fn resolve_path() -> PathResolution {
     if let Some(p) = &probed {
         merged = merge_paths(&merged, p);
     }
-    merged = merge_paths(&merged, &system.join(":"));
+    merged = merge_paths(&merged, &join_path(&system));
     merged = merge_paths(&merged, &inherited);
-    merged = merge_paths(&merged, &fallback_path_entries().join(":"));
+    merged = merge_paths(&merged, &join_path(&fallback_path_entries()));
 
     PathResolution {
         value: merged,
@@ -475,7 +573,7 @@ pub fn ensure_path() -> &'static PathResolution {
             target: "legion::spawn",
             probe_ok = resolved.probe_succeeded(),
             l1_entries = resolved.system.len(),
-            path_entries = resolved.value.split(':').filter(|s| !s.is_empty()).count(),
+            path_entries = split_path(&resolved.value).count(),
             elapsed_ms = started.elapsed().as_millis() as u64,
             path = %resolved.value,
             "PATH 已解析（L3 探测 + L1 系统目录 + 继承 + 静态兜底）"
@@ -750,6 +848,33 @@ pub fn configure_process_group(cmd: &mut std::process::Command) {
 mod tests {
     use super::*;
 
+    /// 测试里碰 `std::env` 的**全局锁**。
+    ///
+    /// ## 为什么需要（2026-11-08 实测）
+    ///
+    /// `std::env` 是**进程级**的，而 `cargo test` 默认**多线程并发**跑。
+    /// 一个测试 `set_var("PATH", "/usr/bin:/bin")` 期间，另一个测试读到的
+    /// 就是这串脏值 —— 症状是**单跑绿、并发跑红**：
+    ///
+    /// ```text
+    /// cargo test ...resolve_path_every_segment   → ok
+    /// cargo test -p legion-core --lib spawn::    → FAILED（别的测试正在改 PATH）
+    /// ```
+    ///
+    /// 在 Windows 上更刺眼：`/usr/bin` 不是绝对路径，判据直接红。
+    ///
+    /// ⚠️ **别用 `--test-threads=1` 糊过去**：那只让本地不红，别人跑全量
+    /// 照样撞；而 CI 上碰巧绿更糟（又一个假绿）。
+    ///
+    /// ⚠️ `.lock()` 失败（poison）也要继续 —— 别的测试 panic 不该连坐这里。
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// 拿 env 锁跑一段。**所有读写进程环境的测试都要走它。**
+    fn with_env_lock<T>(f: impl FnOnce() -> T) -> T {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        f()
+    }
+
     // ---------- extract_between ----------
 
     #[test]
@@ -811,21 +936,46 @@ mod tests {
     }
 
     // ---------- merge_paths ----------
+    //
+    // ⚠️ **输入必须用 `join_path` 构造，不能写字面量 `"/a:/b"`**（issue #254）。
+    //
+    //    字面量版本在 unix 上没问题，在 Windows 上却是一整段（分隔符是 `;`）
+    //    ⇒ 测试失败的原因变成「输入压根没被切成多段」，而不是合并逻辑错了。
+    //    那测的就不是这个函数了。
+    //
+    //    这个坑很隐蔽：**测试本身写错了，看起来却像产品代码坏了**。
+    //    判据：**构造输入的方式必须跟被测代码理解输入的方式一致。**
 
     #[test]
     fn merge_dedups_and_keeps_order() {
-        assert_eq!(merge_paths("/a:/b", "/b:/c"), "/a:/b:/c");
+        let primary = join_path(&["/a", "/b"]);
+        let extra = join_path(&["/b", "/c"]);
+        assert_eq!(
+            merge_paths(&primary, &extra),
+            join_path(&["/a", "/b", "/c"]),
+            "去重后应保留顺序：/a → /b → /c"
+        );
     }
 
     #[test]
     fn merge_drops_empty_segments() {
         // 空段会让 PATH 里出现「当前目录」的语义，必须丢。
-        assert_eq!(merge_paths("::/a::", "/b::"), "/a:/b");
+        let sep = PATH_SEP;
+        let primary = format!("{sep}{sep}/a{sep}{sep}");
+        let extra = format!("/b{sep}{sep}");
+        assert_eq!(
+            merge_paths(&primary, &extra),
+            join_path(&["/a", "/b"]),
+            "空段必须丢掉"
+        );
     }
 
     #[test]
     fn merge_empty_primary_is_just_extra() {
-        assert_eq!(merge_paths("", "/a:/b"), "/a:/b");
+        assert_eq!(
+            merge_paths("", &join_path(&["/a", "/b"])),
+            join_path(&["/a", "/b"])
+        );
     }
 
     #[test]
@@ -833,25 +983,81 @@ mod tests {
         assert_eq!(merge_paths("", ""), "");
     }
 
+    /// ⭐ 回归测试（issue #254 的核心）：**盘符里的冒号不能被当分隔符**。
+    ///
+    /// 这是 Windows 上那个 bug 的最小复现：`C:\Windows` 里有个冒号，
+    /// 用 `:` 切就会变成 `C` + `\Windows` 两段。
+    ///
+    /// ⚠️ 这条**只在 Windows 上有意义**（unix 上 `C:\Windows` 本来就不是
+    /// 合法路径，切了也不叫 bug）—— 所以加 `#[cfg(windows)]`，
+    /// 不假装它跨平台通用。
+    #[cfg(windows)]
+    #[test]
+    fn merge_paths_does_not_split_drive_letters() {
+        let input = join_path(&["C:\\Windows", "D:\\Tools"]);
+        let merged = merge_paths(&input, "C:\\Windows");
+        let segs: Vec<&str> = split_path(&merged).collect();
+        assert_eq!(
+            segs,
+            vec!["C:\\Windows", "D:\\Tools"],
+            "盘符被当成分隔符切开了：{merged}"
+        );
+        assert!(
+            !segs.iter().any(|s| *s == "C"),
+            "出现了裸盘符 `C` —— 说明还是按 `:` 切的：{merged}"
+        );
+    }
+
     // ---------- fallback ----------
 
+    /// 兜底目录**必须含 rustup 落点**（这是本模块存在的起因）。
+    ///
+    /// ⚠️ **unix 和 Windows 的清单不同**（issue #254），所以断言分开写：
+    /// 用 `#[cfg]` 而不是「一个 `contains` 兼容两边」—— 后者会变成
+    /// 「两边都不断言什么」，等于没测。
     #[test]
     fn fallback_always_has_the_common_dirs() {
         let entries = fallback_path_entries();
-        let joined = entries.join(":");
-        // `~/.cargo/bin` 是 rustup 的落点，缺了就是「cargo 找不到」——
-        // 这正是本模块存在的起因，不能漏。
-        assert!(
-            joined.contains("/usr/local/bin"),
-            "缺 /usr/local/bin: {joined}"
-        );
-        assert!(
-            joined.contains("/opt/homebrew/bin"),
-            "缺 /opt/homebrew/bin: {joined}"
-        );
-        if !std::env::var("HOME").unwrap_or_default().is_empty() {
-            assert!(joined.contains(".cargo/bin"), "缺 ~/.cargo/bin: {joined}");
-            assert!(joined.contains(".local/bin"), "缺 ~/.local/bin: {joined}");
+        let joined = join_path(&entries);
+
+        // ⭐ 跨平台共同的不变式：**每段都得是绝对路径**。
+        // 这条比「含某个具体目录」更本质 —— 相对路径进 PATH 会被当成
+        // 「相对当前目录」，等于把 cwd 变成可执行文件搜索路径（安全问题）。
+        for seg in &entries {
+            assert!(
+                std::path::Path::new(seg).is_absolute(),
+                "兜底目录不是绝对路径（会被当成相对 cwd）：{seg:?}\n全部：{joined}"
+            );
+        }
+
+        #[cfg(windows)]
+        {
+            // Windows 上不照抄 unix 清单（那些路径在 Windows 上不存在、
+            // 也不是绝对路径）。只兜 rustup 落点。
+            if !std::env::var("USERPROFILE").unwrap_or_default().is_empty() {
+                assert!(
+                    joined.contains(".cargo\\bin"),
+                    "缺 %USERPROFILE%\\.cargo\\bin（cargo 找不到的根源）：{joined}"
+                );
+            }
+        }
+
+        #[cfg(not(windows))]
+        {
+            // `~/.cargo/bin` 是 rustup 的落点，缺了就是「cargo 找不到」——
+            // 这正是本模块存在的起因，不能漏。
+            assert!(
+                joined.contains("/usr/local/bin"),
+                "缺 /usr/local/bin: {joined}"
+            );
+            assert!(
+                joined.contains("/opt/homebrew/bin"),
+                "缺 /opt/homebrew/bin: {joined}"
+            );
+            if !std::env::var("HOME").unwrap_or_default().is_empty() {
+                assert!(joined.contains(".cargo/bin"), "缺 ~/.cargo/bin: {joined}");
+                assert!(joined.contains(".local/bin"), "缺 ~/.local/bin: {joined}");
+            }
         }
     }
 
@@ -868,19 +1074,39 @@ mod tests {
     #[test]
     fn probe_bootstrap_path_includes_fallback_dirs() {
         let boot = probe_bootstrap_path();
+
+        // ⭐ 跨平台：起步 PATH 不许为空（空了连 `mise` 都找不到，探测必死）。
         assert!(
-            boot.contains("/usr/local/bin"),
-            "探测起步 PATH 缺 /usr/local/bin：\n{boot}"
+            !boot.is_empty(),
+            "探测起步 PATH 是空的 —— 那 `eval \"$(mise activate ...)\"` 必然失败"
         );
-        if !std::env::var("HOME").unwrap_or_default().is_empty() {
+
+        #[cfg(windows)]
+        {
+            if !std::env::var("USERPROFILE").unwrap_or_default().is_empty() {
+                assert!(
+                    boot.contains(".cargo\\bin"),
+                    "探测起步 PATH 缺 %USERPROFILE%\\.cargo\\bin：\n{boot}"
+                );
+            }
+        }
+
+        #[cfg(not(windows))]
+        {
             assert!(
-                boot.contains(".cargo/bin"),
-                "探测起步 PATH 缺 ~/.cargo/bin：\n{boot}"
+                boot.contains("/usr/local/bin"),
+                "探测起步 PATH 缺 /usr/local/bin：\n{boot}"
             );
-            assert!(
-                boot.contains(".local/bin"),
-                "探测起步 PATH 缺 ~/.local/bin：\n{boot}"
-            );
+            if !std::env::var("HOME").unwrap_or_default().is_empty() {
+                assert!(
+                    boot.contains(".cargo/bin"),
+                    "探测起步 PATH 缺 ~/.cargo/bin：\n{boot}"
+                );
+                assert!(
+                    boot.contains(".local/bin"),
+                    "探测起步 PATH 缺 ~/.local/bin：\n{boot}"
+                );
+            }
         }
     }
 
@@ -901,29 +1127,56 @@ mod tests {
     /// ⇒ 起步只用 L1（`/etc/paths`）+ 静态兜底。
     #[test]
     fn probe_bootstrap_does_not_inherit_current_path() {
-        let saved = std::env::var("PATH").unwrap_or_default();
-        // 一个绝不可能出现在 /etc/paths 或静态兜底里的目录。
-        const HOST_INJECTED: &str = "/tmp/legion-test-host-injected-bin-does-not-exist";
-        std::env::set_var("PATH", format!("{HOST_INJECTED}:/usr/bin:/bin"));
+        with_env_lock(|| {
+            let saved = std::env::var("PATH").unwrap_or_default();
+            // 一个绝不可能出现在 /etc/paths 或静态兜底里的目录。
+            const HOST_INJECTED: &str = "/tmp/legion-test-host-injected-bin-does-not-exist";
 
-        let boot = probe_bootstrap_path();
+            // ⚠️ 用 drop guard 恢复 PATH，**不要**在末尾手写 `set_var` 恢复：
+            //    中间任何一个 assert 失败 panic，手写那句就执行不到 ⇒ 脏 PATH
+            //    留给后面所有测试（在 Windows 上 `:/usr/bin:/bin` 还会让
+            //    「每段绝对路径」那条判据连锁红）。
+            struct RestorePath(String);
+            impl Drop for RestorePath {
+                fn drop(&mut self) {
+                    std::env::set_var("PATH", &self.0);
+                }
+            }
+            let _restore = RestorePath(saved);
 
-        std::env::set_var("PATH", &saved);
+            std::env::set_var("PATH", format!("{HOST_INJECTED}:/usr/bin:/bin"));
 
-        assert!(
-            !boot.contains(HOST_INJECTED),
-            "探测起步 PATH 继承了当前进程的 PATH —— 宿主的注入会漏进「用户视角」：\n{boot}"
-        );
-        // 反过来：L1 和兜底必须在了（不然探测连 mise / cargo 都找不到）。
-        assert!(
-            boot.contains("/usr/local/bin"),
-            "起步 PATH 缺静态兜底 /usr/local/bin：\n{boot}"
-        );
-        #[cfg(target_os = "macos")]
-        assert!(
-            boot.contains("/usr/bin"),
-            "起步 PATH 缺 L1 的 /usr/bin：\n{boot}"
-        );
+            let boot = probe_bootstrap_path();
+
+            assert!(
+                !boot.contains(HOST_INJECTED),
+                "探测起步 PATH 继承了当前进程的 PATH —— 宿主的注入会漏进「用户视角」：\n{boot}"
+            );
+            // 反过来：L1 和兜底必须在了（不然探测连 mise / cargo 都找不到）。
+            // ⚠️ 兜底目录按平台不同（issue #254）：Windows 不返回 unix 路径。
+            #[cfg(not(windows))]
+            assert!(
+                boot.contains("/usr/local/bin"),
+                "起步 PATH 缺静态兜底 /usr/local/bin：\n{boot}"
+            );
+            // ⚠️ 实质断言，不是「非空」（同上一处的说明）。
+            #[cfg(windows)]
+            {
+                let cargo_bin = fallback_path_entries()
+                    .into_iter()
+                    .find(|p| p.contains(".cargo"))
+                    .expect("兜底必须有 rustup 落点");
+                assert!(
+                    boot.contains(&cargo_bin),
+                    "起步 PATH 缺静态兜底 {cargo_bin}：\n{boot}"
+                );
+            }
+            #[cfg(target_os = "macos")]
+            assert!(
+                boot.contains("/usr/bin"),
+                "起步 PATH 缺 L1 的 /usr/bin：\n{boot}"
+            );
+        });
     }
 
     // ---------- system_path_entries (L1) ----------
@@ -977,41 +1230,70 @@ mod tests {
 
     #[test]
     fn resolve_path_keeps_inherited_and_adds_fallback() {
-        let r = resolve_path();
-        // 继承来的必须留着：可能是用户从终端 `export PATH=... && legion` 加的。
-        let inherited_nonempty = !r.inherited.is_empty();
-        if inherited_nonempty {
-            for seg in r.inherited.split(':').filter(|s| !s.is_empty()) {
-                assert!(r.contains(seg), "最终 PATH 丢了继承的 {seg}：\n{}", r.value);
+        with_env_lock(|| {
+            let r = resolve_path();
+            // 继承来的必须留着：可能是用户从终端 `export PATH=... && legion` 加的。
+            let inherited_nonempty = !r.inherited.is_empty();
+            if inherited_nonempty {
+                for seg in split_path(&r.inherited) {
+                    assert!(r.contains(seg), "最终 PATH 丢了继承的 {seg}：\n{}", r.value);
+                }
             }
-        }
-        // 静态兜底必须在。
-        assert!(r.contains("/usr/local/bin"), "最终 PATH 缺 /usr/local/bin");
+            // 静态兜底必须在（按平台：issue #254）。
+            //
+            // ⚠️ 这里原来是 `#[cfg(windows)] assert!(!r.value.is_empty())` ——
+            //    **弱断言**：只测到「没全丢」，没测到「兜底在不在」。
+            //    为了「通用」削弱判据比复制粘贴糟糕，因为它看起来是绿的。
+            //    ⇒ 两边各写**实质断言**（正确的期望值随平台变化 ⇒ `#[cfg]` 分叉）。
+            #[cfg(not(windows))]
+            assert!(r.contains("/usr/local/bin"), "最终 PATH 缺 /usr/local/bin");
+            #[cfg(windows)]
+            {
+                let cargo_bin = fallback_path_entries()
+                    .into_iter()
+                    .find(|p| p.contains(".cargo"))
+                    .expect("兜底必须有 rustup 落点");
+                assert!(
+                    r.contains(&cargo_bin),
+                    "最终 PATH 缺兜底 {cargo_bin}（cargo 找不到的根源）：\n{}",
+                    r.value
+                );
+            }
 
-        // ⭐ 核心判据：即使探测失败，L1 那一层也必须在了。
-        // —— 这是「L1 保底」的可执行版本。
-        for seg in &r.system {
-            assert!(r.contains(seg), "最终 PATH 丢了 /etc/paths 里的 {seg}");
-        }
+            // ⭐ 核心判据：即使探测失败，L1 那一层也必须在了。
+            // —— 这是「L1 保底」的可执行版本。
+            for seg in &r.system {
+                assert!(r.contains(seg), "最终 PATH 丢了 /etc/paths 里的 {seg}");
+            }
+        });
     }
 
     #[test]
     fn resolve_path_has_no_duplicates() {
-        let r = resolve_path();
-        let mut seen = std::collections::HashSet::new();
-        for seg in r.value.split(':').filter(|s| !s.is_empty()) {
-            assert!(seen.insert(seg), "PATH 里重复了 {seg}：\n{}", r.value);
-        }
+        with_env_lock(|| {
+            let r = resolve_path();
+            let mut seen = std::collections::HashSet::new();
+            for seg in split_path(&r.value) {
+                assert!(seen.insert(seg), "PATH 里重复了 {seg}：\n{}", r.value);
+            }
+        });
     }
 
     #[test]
     fn resolve_path_has_no_empty_segments() {
-        let r = resolve_path();
-        assert!(
-            !r.value.contains("::") && !r.value.starts_with(':') && !r.value.ends_with(':'),
-            "PATH 里有空段（会被解释成当前目录）：\n{}",
-            r.value
-        );
+        with_env_lock(|| {
+            let r = resolve_path();
+            assert!(
+                // ⚠️ 用 `PATH_SEP` 拼出平台对应的「双分隔符」（issue #254）：
+                //    unix 是 `::`，Windows 是 `;;`。硬编码 `"::"` 在 Windows 上
+                //    等于永远判为通过（因为 `;` 分隔的串里不会出现 `::`）。
+                r.value
+                    .split(PATH_SEP)
+                    .all(|s| !s.is_empty() || r.value.is_empty()),
+                "PATH 里有空段（会被解释成当前目录）：\n{}",
+                r.value
+            );
+        });
     }
 
     /// ⭐ 每一段都得是一个**干净的绝对路径**。
@@ -1041,19 +1323,25 @@ mod tests {
     /// 判据：**只断言「机制坏了会怎样」，不断言「环境长什么样」。**
     #[test]
     fn resolve_path_every_segment_is_a_clean_absolute_path() {
-        let r = resolve_path();
-        for seg in r.value.split(':').filter(|s| !s.is_empty()) {
-            assert!(
-                !seg.contains('"') && !seg.contains('\''),
-                "PATH 段里混进了引号（探测脚本转义错了？）：{seg:?}\n完整 PATH：\n{}",
-                r.value
-            );
-            assert!(
-                seg.starts_with('/'),
-                "PATH 段不是绝对路径（会被当成相对当前目录）：{seg:?}\n完整 PATH：\n{}",
-                r.value
-            );
-        }
+        with_env_lock(|| {
+            let r = resolve_path();
+            for seg in split_path(&r.value) {
+                assert!(
+                    !seg.contains('"') && !seg.contains('\''),
+                    "PATH 段里混进了引号（探测脚本转义错了？）：{seg:?}\n完整 PATH：\n{}",
+                    r.value
+                );
+                // ⚠️ 判据是 `is_absolute()`，**不是** `starts_with('/')`（issue #254）：
+                //    Windows 上 `/usr/local/bin` 是 rooted 但**不是** absolute（没有盘符），
+                //    而 `C:\Windows` 才是。拿 `'/'` 当头字符判，在 Windows 上
+                //    「全错」和「全对」看起来一模一样 —— 这条测试就白测了。
+                assert!(
+                    std::path::Path::new(seg).is_absolute(),
+                    "PATH 段不是绝对路径（会被当成相对当前目录）：{seg:?}\n完整 PATH：\n{}",
+                    r.value
+                );
+            }
+        });
     }
 
     /// 探测成功时，结果里必须有用户 shell 才有的东西（`~/.cargo/bin` 之类
@@ -1064,22 +1352,20 @@ mod tests {
     /// 但它能抓住「探测静默地什么都没拿到、而代码看起来在干活」。
     #[test]
     fn resolved_path_is_usable_when_probe_succeeds() {
-        let r = resolve_path();
-        if !r.probe_succeeded() {
-            eprintln!("[skip] shell 探测失败（降级到 L1），跳过可执行性检查");
-            return;
-        }
-        // 探测成功 ⇒ 至少应该有一条 L1 之外的路径（用户 shell 自己加的）。
-        let outside_l1 = r
-            .value
-            .split(':')
-            .filter(|s| !s.is_empty())
-            .any(|s| !r.system.iter().any(|l1| l1 == s));
-        assert!(
-            outside_l1,
-            "探测说成功了，但最终 PATH 里全是 /etc/paths 的内容（探测等于没干活）：\n{}",
-            r.value
-        );
+        with_env_lock(|| {
+            let r = resolve_path();
+            if !r.probe_succeeded() {
+                eprintln!("[skip] shell 探测失败（降级到 L1），跳过可执行性检查");
+                return;
+            }
+            // 探测成功 ⇒ 至少应该有一条 L1 之外的路径（用户 shell 自己加的）。
+            let outside_l1 = split_path(&r.value).any(|s| !r.system.iter().any(|l1| l1 == s));
+            assert!(
+                outside_l1,
+                "探测说成功了，但最终 PATH 里全是 /etc/paths 的内容（探测等于没干活）：\n{}",
+                r.value
+            );
+        });
     }
 
     // ========================================================================
