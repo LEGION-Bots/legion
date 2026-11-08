@@ -663,11 +663,19 @@ pub fn current_path_resolution() -> Option<&'static PathResolution> {
 ///
 /// 上游看到 `Killed` 就以为干净了，实际任务管理器里还在跑。
 ///
-/// ## 平台边界
+/// ## 平台边界（煊 2026-11-08 拍板）
 ///
-/// **只实现了 `unix` 和 `windows`。** 别的平台（wasm 等）会**编译失败**
-/// —— 这是**有意的**：宁可编不过，也别静默产出一个「`is_supported() == false`」
-/// 的 ProcessGroup 让上游以为有护栏。fail loud 优于静默降级。
+/// **只支持 `unix` 和 `windows`。wasm 等平台不在支持范围 —— 直接跳过，别管。**
+///
+/// 表现是那些平台**编译失败**（字段只有 `#[cfg(unix)]` / `#[cfg(windows)]`
+/// 两个变体，别处访问不到 `self.pgid` / `self.job`）。
+///
+/// ⚠️ **不要为它加空实现**。加一个「非 win/unix 返回无护栏 group」的
+/// `#[cfg(not(any(unix, windows)))]` 分支，等于给一个我们根本不支持的平台
+/// 造出「看起来能用、其实没有孤儿回收」的假象 —— 那比编译不过坏得多。
+///
+/// ⇒ 判据：**不支持就不假装支持**。要真上 wasm，那时再重新设计（它连
+/// 子进程都没有，这整套抽象都得换），不是现在加个 stub 的事。
 #[derive(Debug, Clone)]
 pub struct ProcessGroup {
     /// unix：进程组 id（spawn 时 `process_group(0)` 设好 ⇒ pgid = 子进程 pid）
