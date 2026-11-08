@@ -23,91 +23,38 @@
   );
 
   /**
-   * ⭐⭐ **判据 ②：汇报边界冻结判定**（2026-11-08）
+   * 露在窗外的正文 —— **实时跟着流式长**。
    *
-   * ## 问题
+   * ## ⚠️⚠️ 这里**不能**冻结判定（2026-11-08 真机，两次踩）
    *
-   * `buildTrace` 说「汇报 = 最后一个 iter 的 text，且那个 iter 没有工具」。
-   * 但**流式时「最后一个 iter」一直在变** —— 新 iter 一开始，
-   * 刚才露在外面的那段汇报就不再「最后」了 ⇒ `report` 变回 `undefined`
-   * ⇒ 用户眼前的正文**被吸回窗里**，视觉上弹一下。
-   *
-   * ## 修法：一旦是汇报，就永远是汇报
-   *
-   * 记「这条消息已经认过的汇报」。只有 `message.id` 变了（换成另一条消息）
-   * 才重置 —— 同一条消息流式过程中，认过的东西不反悔。
-   *
-   * ⚠️ 宁可偶尔多留一段在外面（如果判早了），也不要来回弹。
-   */
-  /**
-   * ⚠️⚠️ 这个**故意不是 `$state`** —— 它是「记忆」，不是「渲染输入」。
-   *
-   * 踩过的坑（2026-11-08）：第一版写成 `$state` + 在 `$effect` 里读写它，
-   * 结果 effect **依赖自己**（读 `memo.id` 又写 `memo`）⇒ 自触发死循环
-   * ⇒ 整棵组件树渲染挂掉，页面显示「还没有消息」（messages 其实有数据）。
-   *
-   * 判据：**「记住上一帧的值」这类逻辑，不该进响应式系统。**
-   */
-  let memo: { id: string; iterIndex: number | undefined } = { id: "", iterIndex: undefined };
-
-  /**
-   * 露在窗外的正文 —— 判据 ②：**冻结判定**。
-   *
-   * 同一条消息里，`report` 只允许「从无到有」；一旦认过就不再反悔。
-   * 只有 `message.id` 变了（换成另一条消息）才重新开始认。
-   *
-   * ⭐ 用 `$derived.by` 而不是 `$effect`：求值期间改非响应式变量是安全的，
-   * 不会触发循环。
-   */
-  // ⭐⭐ 冻结的是「**哪个 iter 是汇报**」，不是「汇报的文字」
-  const frozenReportIter = $derived.by(() => {
-    if (message.kind !== "assistant") return undefined;
-    const now = trace?.reportIterIndex;
-
-    if (memo.id !== message.id) {
-      // 换消息了：重新开始认
-      memo = { id: message.id, iterIndex: now };
-      return now;
-    }
-    // 同一条消息：只接受「从无到有」（认过就不反悔）
-    if (memo.iterIndex === undefined && now !== undefined) {
-      memo = { id: message.id, iterIndex: now };
-      return now;
-    }
-    return memo.iterIndex;
-  });
-
-  /**
-   * 汇报正文 —— **实时读**那个 iter 的 text。
-   *
-   * ⚠️⚠️ 这里必须实时读，不能存起来（2026-11-08 真机 bug）：
-   *
-   * 第一版把 report 字符串存进 memo，结果**流式时冻住了**：
+   * 第一版冻字符串 ⇒ 停在开头几个字（"晚"）。
+   * 第二版冻「哪个 iter 是汇报」⇒ **更糟**：
    *
    * ```text
-   * t=0.5s   report = "晚"         → memo.text = "晚"
-   * t=3s     report = "晚上好。PR #247 已经合了…"
-   *          reportText 仍然返回 "晚"    ← 页面只显示「晚上」两个字
+   * t=0.5s  iter1 = [text("晚上好。")]        ← 只有文字，没有 tool
+   *         ⇒ 判定「最后一个 iter 无 tool ⇒ 这是汇报」
+   *         ⇒ memo 冻成 iter1 ★
+   *
+   * t=1s    iter1 = [text("晚上好。"), tool]  ← tool 来了，它其实是过渡语
+   *         ⇒ 不再是汇报，但 memo 冻死了不反悔
+   *
+   * t=30s   iter2 = [text("完整报告")]        ← 真正的汇报
+   *         ⇒ memo 还是 iter1 ⇒ 正文永远显示 "晚上好。"
    * ```
    *
-   * 用户得切走 agent 再切回来（组件重建、memo 清零）才刷出来。
+   * ⇒ 用户看到「干完活报告没出来，只有第一行字」，切走再切回来才刷出来
+   *   （切走 = 卸载，memo 清零，重挂时第一次就读到 iter2）。
    *
-   * ⇒ 冻结的应该是**判定**（哪个 iter 是汇报），内容必须跟着流式长。
+   * ## 为什么不冻结是对的
+   *
+   * 判据 ② 的原意是「防止已显示的正文突然消失」。但那个担心的前提是
+   * **判定本身可靠**。实际上流式期间「这段文字后面还会不会跟 tool」
+   * **无法预知** —— 冻结一个不可靠的判定，只会让真正的汇报永远出不来。
+   *
+   * ⇒ 实时跟随：数据说什么就显示什么。
+   *   过渡语后来变回过程，文字会收进折叠条的 murmur 里（信息不丢）。
    */
-  const reportText = $derived.by(() => {
-    if (message.kind !== "assistant") return undefined;
-    const idx = frozenReportIter;
-    if (idx === undefined) return undefined;
-
-    const it = message.iters.find((i) => i.index === idx);
-    if (!it) return trace?.report;
-
-    const text = it.parts
-      .filter((p) => p.kind === "text")
-      .map((p) => (p.kind === "text" ? p.text : ""))
-      .join("");
-    return text === "" ? undefined : text;
-  });
+  const reportText = $derived.by(() => trace?.report);
 
   /**
    * ⭐⭐ **折叠态 murmur 的位置** —— 停在哪一行。

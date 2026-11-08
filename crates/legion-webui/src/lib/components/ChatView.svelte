@@ -146,6 +146,9 @@
    */
   let pinnedToBottom = $state(true);
 
+  /** 内容容器（`.chat`）—— 用来监听「内容长高了」，见下面的 ResizeObserver */
+  let contentEl = $state<HTMLElement | null>(null);
+
   /** 跨天分割：哪几条前面要插分割线 */
   const dayBreaks = $derived.by(() => {
     const out = new Map<number, string>();
@@ -399,6 +402,32 @@
       if (pinnedToBottom) void snapToBottom();
       else syncAtBottom();
     });
+
+    /*
+     * ⭐⭐ **内容长高也要跟着滚**（2026-11-08 真机 bug）
+     *
+     * ## 病
+     *
+     * 上面那个 `ro` 观察的是 **`scrollEl`（视口）本身** —— 它的尺寸是固定的，
+     * 内容变高它**不会触发**。而「新消息」那个 $effect 只依赖
+     * `messages.length` / 最后一条的 `id` / `at` ——
+     * **流式追加正文时这三样都不变**（同一条消息，id 一样）。
+     *
+     * ⇒ 结果：正文一段段长出来，容器高度一直涨，**但没人把它滚到底**。
+     *   用户看到的是「汇报只显示了一部分」，切走再切回来（重新挂载 + 瞬移到底）
+     *   才刷出来。
+     *
+     * ## 修法
+     *
+     * 观察**内容容器**（`.chat`）的高度。它一变，说明有东西长出来了：
+     *   - 吸底中 ⇒ 跟到底
+     *   - 用户接管了 ⇒ 只更新「在不在底部」，别抢他的滚动位置
+     */
+    const roContent = new ResizeObserver(() => {
+      if (untrack(() => pinnedToBottom)) void snapToBottom();
+      else syncAtBottom();
+    });
+    if (contentEl) roContent.observe(contentEl);
     ro.observe(el);
 
     return () => {
@@ -407,6 +436,7 @@
         el.removeEventListener(ev, onUserInput);
       }
       ro.disconnect();
+      roContent.disconnect();
     };
   });
 
@@ -418,7 +448,7 @@
   });
 </script>
 
-<div class="chat" data-testid="chat-view">
+<div class="chat" data-testid="chat-view" bind:this={contentEl}>
   <!--
     ⭐ **加载更老的遮罩** —— 盖住「插入内容 + 位置调整」那一下的跳变。
 

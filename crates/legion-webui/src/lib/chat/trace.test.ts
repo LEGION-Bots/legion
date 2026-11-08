@@ -356,3 +356,76 @@ describe("⭐⭐ 流式：最后一个 iter 的 text 增长时，report 跟着�
     expect(m.reportIterIndex).toBeUndefined();
   });
 });
+
+// ══════════════════════════════════════════════════════════════
+//  ⭐⭐ 流式序列回归（2026-11-08 真机，第二次踩）
+// ══════════════════════════════════════════════════════════════
+
+/**
+ * ## 事故现场
+ *
+ * 用户看到：干完活报告没出来，**只有第一行文字**，切走切回来才刷出来。
+ *
+ * 根因是「冻结判定」冻得太早 —— 流式第一个瞬间：
+ *
+ * ```text
+ * t=0.5s  iter1 = [text("晚上好。")]        ← 只有文字，没有 tool
+ *         ⇒ 「最后一个 iter 无 tool ⇒ 它是汇报」← 这个判定当时是"对"的
+ * t=1s    iter1 = [text("晚上好。"), tool]  ← tool 来了，它其实是过渡语
+ * t=30s   iter2 = [text("完整报告")]        ← 真正的汇报在这
+ * ```
+ *
+ * 冻结之后 memo 永远停在 iter1 ⇒ 正文永远显示 "晚上好。"。
+ *
+ * ## 这个测试守什么
+ *
+ * `buildTrace` 必须**每个时刻都说真话**：
+ *   - 那一刻最后是纯 text ⇒ 它是 report
+ *   - tool 来了 ⇒ report 变回 undefined（那段字改成 murmur）
+ *   - 新 iter 有报告 ⇒ report 变成新内容
+ *
+ * 组件**不要**再冻结它（冻结就会永远停在第一步）。
+ */
+describe("⭐⭐ 流式序列：report 每个时刻都说真话", () => {
+  it("完整的三段式：过渡语 → 变过程 → 真报告出来", () => {
+    // ① t=0.5s：iter1 只有 text
+    const t1 = buildTrace(turn([iter(1, [text("晚上好。")])]));
+    expect(t1.report).toBe("晚上好。");
+    expect(t1.murmurs).toHaveLength(0);   // 还没进窗，因为它是"最后的 text"
+
+    // ② t=1s：tool 来了 —— 那段字其实是过渡语
+    const t2 = buildTrace(
+      turn([iter(1, [text("晚上好。"), tool("bash", '{"command":"ls"}')])]),
+    );
+    expect(t2.report).toBeUndefined();    // ⭐ 不再是汇报
+    expect(t2.murmurs).toEqual(["晚上好。"]);  // ⭐ 变成 murmur（信息不丢）
+
+    // ③ t=30s：干完了，iter2 是真正的报告
+    const t3 = buildTrace(
+      turn([
+        iter(1, [text("晚上好。"), tool("bash", '{"command":"ls"}')]),
+        iter(2, [text("PR #247 已经合了，我核完了。")]),
+      ]),
+    );
+    expect(t3.report).toBe("PR #247 已经合了，我核完了。");  // ⭐ 真报告
+    expect(t3.reportIterIndex).toBe(2);
+  });
+
+  it("⚠️ 如果冻结在第一步，最终会停在过渡语上（这就是那个 bug）", () => {
+    // 模拟组件的错误做法：记住第一次见到的 report，之后不更新
+    const first = buildTrace(turn([iter(1, [text("晚上好。")])]));
+    const frozen = first.report;   // 冻成 "晚上好。"
+
+    const final = buildTrace(
+      turn([
+        iter(1, [text("晚上好。"), tool("bash", '{"command":"ls"}')]),
+        iter(2, [text("完整报告内容")]),
+      ]),
+    );
+
+    // 冻结的值 ≠ 真实值 —— 这就是用户看到的「报告没出来」
+    expect(frozen).toBe("晚上好。");
+    expect(final.report).toBe("完整报告内容");
+    expect(frozen).not.toBe(final.report);
+  });
+});
