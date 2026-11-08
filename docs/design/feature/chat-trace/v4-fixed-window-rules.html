@@ -236,7 +236,7 @@
     /* ⚠️ 不设 transition 高度：高度在折叠/展开之间跳，动画反而拖慢感知 */
   }
 
-  /* 折叠态：一行（32px）。⭐ 这一行就是走马灯 */
+  /* 折叠态：一行（32px）。⭐ 这一行是「固定最新一条」——不是走马灯 */
   .trace-head {
     display: flex;
     align-items: center;
@@ -350,6 +350,7 @@
 
   /* ⭐⭐ 真正滚动的是这一层（不是 .trace-body）——
      因为失败条要**脱离滚动流**钉在窗底。 */
+  .trace-body { position: relative; }
   .ev-scroll {
     flex: 1;
     min-height: 0;
@@ -449,7 +450,21 @@
     font-family: var(--mono);
     color: var(--danger);
   }
-  .failbar .ico { flex: none; }
+  /* ⚠️ 失败条里的对齐占位（跟 tool 行同样的 12px）——
+     否则 `✕` 比 `›` 左移 12px。 */
+  .failbar .murmur-cont {
+    flex: none;
+    width: 12px;
+    font-family: inherit;
+    font-size: 11px;
+  }
+  /* ⚠️ 宽度必须跟 tool 行的 `.ico` 一样（11px + 居中）——
+     否则 `✕` 比 `›` 窄几个像素，后面的工具名跟着错位（实测差 4px）。 */
+  .failbar .ico {
+    flex: none;
+    width: 11px;
+    text-align: center;
+  }
   .failbar .nm { font-weight: 600; }
   .failbar .args {
     flex: 1; min-width: 0;
@@ -459,50 +474,7 @@
   }
   .failbar .ms { flex: none; opacity: 0.75; font-variant-numeric: tabular-nums; }
 
-  /* 「↓ 有新内容」提示 */
-  /*
-   * 「↓ 有新内容」
-   *
-   * ## 两次都失败，最后改成「窗底边缘外」
-   *
-   * 第一版：橙色实心胶囊**居中** ⇒ 正压在用户正在读的那行上。
-   * 第二版：右下角小标签 ⇒ 量了一下还是压着 tool 行的耗时
-   *        （hint 554~574 撞上两行 `.ev`）—— 因为滚动区占满了窗口。
-   *
-   * ## 最终形态：**贴在窗口底边之外**（overlay 在窗口外侧下沿）
-   *
-   * 判据：**提示不能盖住任何一行内容。** 它只是「有东西来了」的小旗子，
-   *      凭什么占用户正在读的地方。
-   *
-   * ⚠️ 代价：它会略微压住窗口下面那条汇报的开头 ——
-   *    所以用**半透明底 + 不抢眼的主色描边**，不遮字。
-   */
-  .newhint {
-    display: none;
-    position: absolute;
-    right: 10px;
-    /* ⭐ **完全落在窗口外的正下方**（`top: 100%`）——
-       不再跨边界（`bottom: -11px` 会有一半伸在窗内，实测盖住 1 行）。 */
-    top: calc(100% + 3px);
-    padding: 1px 8px;
-    border-radius: 999px;
-    background: var(--pane-2);
-    border: 1px solid var(--accent-line);
-    color: var(--accent);
-    font-size: 10px;
-    font-weight: 600;
-    cursor: pointer;
-    z-index: 6;
-    white-space: nowrap;
-    box-shadow: 0 1px 6px rgba(0, 0, 0, 0.3);
-  }
-  .newhint.on { display: block; }
-  /* 锚点：提示相对「窗口」定位（trace-body 已经是 position:relative） */
-  .trace-body { position: relative; }
-  /* ⭐ 展开时给提示**留出专属位置**（它现在在窗口外）——
-     用 margin 而不是 padding：不改变窗口自身高度，
-     所以「展开态高度」的读数仍然 = 32 + 窗高 + 2。 */
-  .trace.open { margin-bottom: 20px; }
+
 
   /* 纯聊天轮：**没有 trace 头**（判据 ①） */
   .no-trace {
@@ -628,7 +600,7 @@
     <div class="doc-kicker">docs/design/feature/chat-trace · v4 · 2026-11-08 · 落地稿</div>
     <h1>过程不占地方，但一直在流</h1>
     <p class="doc-sub">
-      v2 定的是形态（固定窗 + 走马灯）。这一版解决的是「<b>落地时会撞上的四个具体问题</b>」——
+      v2 定的是形态（固定窗 + 走马灯）。这一版解决的是「<b>落地时会撞上的六个具体问题</b>」——
       用 t1 的真实数据校准，并回答 v2 遗留的三个架构问题。
     </p>
   </header>
@@ -726,9 +698,12 @@
               </button>
               <div class="trace-body" id="traceBody">
                 <div class="ev-scroll" id="evScroll">
-                  <div class="newhint" id="newhint">↓ 有新内容</div>
                 </div>
                 <div class="failbar" id="failbar" hidden>
+                  <!-- ⚠️ 这个空 span 是**对齐占位** —— 失败条在滚动区外，
+                       没有它的话 `✕` 会比上面 tool 行的 `›` 左移 12px
+                       （煊截图为证：同一个毛病我犯了两次）。 -->
+                  <span class="murmur-cont" aria-hidden="true"></span>
                   <span class="ico">✕</span>
                   <span class="nm"></span>
                   <span class="args"></span>
@@ -780,7 +755,7 @@
         <div class="stat"><span>跟步骤数</span><b class="good">无关</b></div>
 
         <div class="note" style="margin-top:var(--sp-3)">
-          冻结判定：展开时停走马灯、用户上滚即接管。<br />
+          展开时固定滚动区自动跟底；用户上滚即接管，回到底部又恢复。<br />
           窗高固定 ⇒ <b>聊天流总高度不随过程增长</b>。
         </div>
       </aside>
@@ -789,7 +764,7 @@
 
   <!-- ══════════════ 03 ══════════════ -->
   <section>
-    <h2><span class="no">03</span>四条判据 —— v2 没写死、落地会踩的</h2>
+    <h2><span class="no">03</span>六条判据 —— v2 没写死、落地会踩的</h2>
 
     <div class="card">
       <div class="rule">
@@ -1049,7 +1024,6 @@
   const body = document.getElementById('traceBody');
   const evScroll = document.getElementById('evScroll');
   const failbar = document.getElementById('failbar');
-  const newhint = document.getElementById('newhint');
 
   const btnCollapsed = document.getElementById('btnCollapsed');
   const btnOpen = document.getElementById('btnOpen');
@@ -1140,7 +1114,13 @@
     const row = document.createElement('div');
     row.className = 'ev' + (ev.fail ? ' fail' : '') + (ev.ok ? ' ok' : '');
     // 组内第一个不加折角；后续加 ↳
-    const fold = inGroup ? '<span class="murmur-cont">↳</span>' : '';
+    // ⚠️ 组里**第一个**不显示 ↳，但**必须占同样的宽度** ——
+    //    第一版直接给了空字符串，结果第一个 tool 比后面几行左移 12px，
+    //    工具名 / 参数全都不对齐（煊 截图为证）。
+    //    ⇒ 留一个同宽的空 span 当占位。
+    const fold = inGroup
+      ? '<span class="murmur-cont">↳</span>'
+      : '<span class="murmur-cont" aria-hidden="true"></span>';
     row.innerHTML =
       fold +
       '<span class="ico">' + (ev.fail ? '✕' : '›') + '</span>' +
@@ -1192,10 +1172,6 @@
     head.setAttribute('aria-expanded', String(open));
     btnOpen.classList.toggle('on', open);
     btnCollapsed.classList.toggle('on', !open);
-    if (!open) {
-      // 折叠时：清掉「有新内容」，因为看不到了
-      newhint.classList.remove('on');
-    }
     measure();
   }
 
@@ -1243,35 +1219,34 @@
     }, 700);
   });
 
-  // ── ⭐ 风险 2：用户上滚就接管（不再自动跟，显示「↓ 有新内容」）──
+  // ── ⭐ 自动滚底 / 用户上滚接管 ──
+  //
+  // ## 没有「↓ 有新内容」提示了（煊 2026-11-08 定）
+  //
+  // > 新内容那个我觉得不需要，反正最底部的时候有自动滚动，
+  // > 用户自己滚也随他了，不用提示有新内容。
+  //
+  // 判据：**在底部 ⇒ 自动跟；不在底部 ⇒ 用户接管，就这么简单。**
+  //      再加一层「有新内容」的旗子是**多出来的状态**，用户还得去点它。
+  //
+  // 所以这里只剩一个布尔：`autoFollow`。
   let autoFollow = true;
-  // ⚠️ 必须绑在实际滚动的那一层（evScroll），不是 traceBody ——
-  //    traceBody 现在不滚（它只是容器），绑它上面永远收不到 scroll 事件，
-  //    结果是 autoFollow 永远 true ⇒ 用户滚上去又被拉回底部。
-  //    （实测踩过：rightAfterScroll hint=false + 1.5s 后被拽回）
+
+  // ⚠️ 必须绑在**实际滚动的那一层**（evScroll），不是 traceBody ——
+  //    traceBody 只是容器，绑它上面永远收不到 scroll 事件，
+  //    结果 `autoFollow` 永远 true ⇒ 用户滚上去又被拉回底部。
+  //    （实测踩过：滚上去 1.5s 后被拽回）
   evScroll.addEventListener('scroll', () => {
     const dist = evScroll.scrollHeight - evScroll.scrollTop - evScroll.clientHeight;
-    // 用户往上滚（离底越来越远）⇒ 接管
-    if (dist > 8) {
-      autoFollow = false;
-      newhint.classList.add('on');
-    } else {
-      autoFollow = true;
-      newhint.classList.remove('on');
-    }
-  });
-  newhint.addEventListener('click', () => {
-    evScroll.scrollTop = evScroll.scrollHeight;
-    autoFollow = true;
-    newhint.classList.remove('on');
+    // 离底超过容差 ⇒ 用户接管；回到真底部 ⇒ 恢复自动跟
+    autoFollow = dist <= 8;
   });
 
-  // ── 模拟"新内容不断到来"（只在展开态、且用户没接管时自动跟底）──
-  let arrived = 0;
+  // ── 模拟「新内容不断到来」──
+  // 只在展开态、且用户没接管时自动跟底。
   setInterval(() => {
     if (!trace.classList.contains('open')) return;
     if (!autoFollow) return;
-    // 滚到底
     evScroll.scrollTop = evScroll.scrollHeight;
   }, 600);
 
