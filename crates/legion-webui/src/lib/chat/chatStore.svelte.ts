@@ -339,11 +339,66 @@ export function createChatStore() {
   /**
    * 这个 agent 的对话态**是否已经从库里对齐过**。
    *
-   * `App.loadMessages` 用它决定「要不要拉库」—— 已对齐就**直接用内存那份**
-   * （那才是最全的：切走期间它一直在收事件）。
+   * `App.loadMessages` 用它决定「要不要拉库」—— 已对齐时**通常**直接用内存那份
+   * （那才是最全的：切走期间它一直在收事件）。见 `hasLiveStream` 的例外。
    */
   function isHydrated(id: string): boolean {
     return byAgent[id]?.hydrated === true;
+  }
+
+  /**
+   * 这个 agent **此刻有没有正在吐的半截**。
+   *
+   * # 为什么要问这个
+   *
+   * `App.loadMessages` 在「已 hydrated」时通常不重新拉库 —— 因为**库里没有半截**
+   * （落盘在**一轮结束后**才完整）。重新拉库会把正在吐的那段抹掉（#156 原始症状）。
+   *
+   * ⚠️ 但那是**流式期间**才成立的例外，不是「永远不重置」的理由。
+   *    煊 2026-11-08 定的语义是：
+   *
+   * > 每次切 agent 聊天都只显示 30 轮，相当于做了一次重置 ——
+   * > 不会把之前 load 的 120 条也赖在 DOM 里不走。
+   *
+   * ⇒ 分工：**有半截 ⇒ 保住内存（这条）；没半截 ⇒ 允许重置（返 `false`）**。
+   */
+  function hasLiveStream(id: string): boolean {
+    const msgs = byAgent[id]?.state.messages;
+    if (!msgs) return false;
+    return msgs.some((m) => m.kind === "assistant" && m.status === "streaming");
+  }
+
+  /**
+   * ⭐ **重置**成给定的一批消息（**整体替换**，不跟内存合并）。
+   *
+   * ## 跟 `load()` 的区别（这不是重复函数，语义不同）
+   *
+   * | | `load()` | `loadFresh()` |
+   * |---|---|---|
+   * | 内存里已有的消息 | **保留**（库里没有的 `live` 那部分） | **丢弃** |
+   * | 用途 | 首次打开 / 从没对齐过 | **切回来时重置**（煊 2026-11-08） |
+   *
+   * ⚠️ `load()` 那套「合并 + 按 id 去重」是为「切回来不重新拉库」写的；
+   *    现在要的是**重置**，合并反而是错的 —— 被合并进来的正是要丢掉的历史。
+   *
+   * ⚠️ 调用方**必须先确认没有半截**（`hasLiveStream === false`），
+   *    否则会把正在吐的那段丢掉。这个前提不在函数里强制，
+   *    是因为 store 不该替调用方决定「什么情况算安全」。
+   */
+  function loadFresh(
+    target: string,
+    messages: ChatMessage[],
+    meta: { oldestCursor?: number; hasOlder: boolean },
+  ) {
+    byAgent = {
+      ...byAgent,
+      [target]: {
+        state: { messages },
+        hydrated: true,
+        oldestCursor: meta.oldestCursor,
+        hasOlder: meta.hasOlder,
+      },
+    };
   }
 
   return {
@@ -363,6 +418,7 @@ export function createChatStore() {
       return current()?.oldestCursor;
     },
     isHydrated,
+    hasLiveStream,
     connect,
     disconnect,
     send,
@@ -370,6 +426,7 @@ export function createChatStore() {
     feed,
     reset,
     load,
+    loadFresh,
     prepend,
   };
 }
