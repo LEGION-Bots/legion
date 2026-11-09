@@ -8,6 +8,7 @@
   import Menu, { type MenuItem } from "./Menu.svelte";
   import { fmtDay } from "$lib/records/date";
   import RecordsDialog from "$lib/records/RecordsDialog.svelte";
+  import { hotkeyTip } from "$lib/hotkeys/hotkeyTip";
 
   /**
    * 聊天栏 —— ⭐ 2026-10-16 起它是**右侧那张融合 card 的左半**。
@@ -315,7 +316,17 @@
         （用户会去点它、然后纳闷为什么没反应）。
     -->
     {#if streaming}
-      <button class="stop-float" onclick={onStop} title={t().chat.stop}>
+      <!--
+        ⭐ 第一个 `use:hotkeyTip` 真实用例（#304 按需引入的第一个点）。
+        形态 = 设计稿 A「文字按钮 + 右侧弱化 hint」。
+        ⚠️ 键位**从注册表实时读**，用户改了键这里自动跟着变 —— 不需要任何通知。
+      -->
+      <button
+        class="stop-float"
+        onclick={onStop}
+        use:hotkeyTip={{ command: "chat.abort", mode: "inline" }}
+        title={t().chat.stop}
+      >
         <!-- 方块用 CSS 画，不用字符 ■ —— 字符在不同字体下大小差很多 -->
         <span class="stop-sq" aria-hidden="true"></span>
         <span class="stop-text">{t().chat.stop}</span>

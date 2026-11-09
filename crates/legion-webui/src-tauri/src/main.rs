@@ -640,6 +640,8 @@ fn init_db() -> Result<Db, String> {
 mod agent_cmds;
 mod audit_cmds;
 mod change_events;
+/// ⭐ 快捷键配置的 IPC 转发（业务在 `legion_core::hotkeys`）。
+mod hotkey_cmds;
 mod logging_bridge;
 mod todo_cmds;
 
@@ -986,6 +988,9 @@ fn main() {
             agent_cmds::attach_workbench,
             agent_cmds::detach_workbench,
             agent_cmds::registered_servers,
+            // ⭐ 快捷键配置（#304 基建）—— 存 ~/.legion/hotkeys.json
+            hotkey_cmds::read_hotkeys,
+            hotkey_cmds::write_hotkeys,
             // ⭐ Todo（平台模块第一个真实现）
             todo_cmds::list_todo_tree,
             // ⭐ 读条目只有一个入口：智能视图 / 列表视图都是它（query 参数不同而已）

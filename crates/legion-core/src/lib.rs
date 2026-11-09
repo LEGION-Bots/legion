@@ -141,6 +141,12 @@ pub mod chat_log;
 /// 见 [`domain::todo`]（类型 + 纯函数）与本模块（SQL）。
 pub mod todo;
 
+/// ⭐ 快捷键配置的持久化（`~/.legion/hotkeys.json`）。
+///
+/// 跟 `todo` 一样：**业务判断住 core，壳只转发**。
+/// 能单跑：`cargo test -p legion-core hotkeys`。
+pub mod hotkeys;
+
 pub use domain::todo as todo_domain;
 
 pub use db::{Db, DbError};

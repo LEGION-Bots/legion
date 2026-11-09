@@ -44,6 +44,22 @@ export function createHotkeyStore(storage: HotkeyStorage, initialPlatform: Platf
   /** 执行体注册表 —— **不进 $state**，它不是渲染数据（改了不用重渲染） */
   const handlers = new Map<string, CommandHandler>();
 
+  /**
+   * 变更订阅者 —— ⚠️ **给非 Svelte 的消费方用**（`use:hotkeyTip` 这类 DOM action）。
+   *
+   * `$state` 只对**模板里读它的人**自动生效。而 action 是通过 DOM 直接写文本的，
+   * 它读 `store.bindings` 的那一刻不在响应式上下文里 —— 改了 bindings 它收不到通知。
+   *
+   * 实测代价（2026-11-09 探针）：改键后 action 生成的 `Ctrl+.` **不跟着变** ——
+   * 「单一事实源」当时是**假的**。所以必须有显式订阅。
+   */
+  const listeners = new Set<() => void>();
+
+  /** 通知所有订阅者（bindings / 平台一变就调） */
+  function notify() {
+    for (const fn of listeners) fn();
+  }
+
   // ── 派生 ──
   /** 冲突表：`规范组合 → 命令 id 数组`，只含真冲突的 */
   const conflicts = $derived(findConflicts(bindings));
@@ -59,6 +75,7 @@ export function createHotkeyStore(storage: HotkeyStorage, initialPlatform: Platf
     try {
       const user = await storage.load();
       bindings = mergeBindings(user);
+      notify();
     } catch {
       // 读不到就保持默认 —— 已经在初始 $state 里了
     } finally {
@@ -92,6 +109,7 @@ export function createHotkeyStore(storage: HotkeyStorage, initialPlatform: Platf
     const c = combo ? parseCombo(combo) : null;
     const normalized = c ? stringifyCombo(c) : null;
     bindings = { ...bindings, [id]: normalized };
+    notify();
     await persist();
     return null;
   }
@@ -100,12 +118,14 @@ export function createHotkeyStore(storage: HotkeyStorage, initialPlatform: Platf
   async function resetKey(id: string): Promise<void> {
     if (!COMMAND_BY_ID.has(id)) return;
     bindings = { ...bindings, [id]: DEFAULT_BINDINGS[id] ?? null };
+    notify();
     await persist();
   }
 
   /** 全部恢复默认 */
   async function resetAll(): Promise<void> {
     bindings = { ...DEFAULT_BINDINGS };
+    notify();
     await persist();
   }
 
@@ -178,6 +198,15 @@ export function createHotkeyStore(storage: HotkeyStorage, initialPlatform: Platf
     // 平台切换（真环境由 `osInfo` 决定，快通道里可手动切来验）
     setPlatform(p: Platform) {
       platform = p;
+      notify();
+    },
+    /**
+     * 订阅绑定变化 —— ⚠️ **DOM 消费方必须用它**（见 `listeners` 的注释）。
+     * 返回解除函数。
+     */
+    subscribe(fn: () => void): () => void {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
     },
   };
 }

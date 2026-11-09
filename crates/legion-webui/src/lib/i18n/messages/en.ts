@@ -265,6 +265,34 @@ export const en: Messages = {
     submitModeNewline: "Enter only makes a new line",
     submitModeNewlineHint: "Sending requires the button",
 
+    /* ── Command keybindings (#304) ── */
+    hotkeys: {
+      title: "Command keys",
+      hint: "Click a key to change it, Esc to cancel",
+      search: "Search commands…",
+      empty: "No matching commands",
+      unbound: "Unbound",
+      recording: "Press keys…",
+      reset: "Reset",
+      resetAll: "Reset all",
+      count: (n: number) => `${n} items`,
+      clash: (name: string) => `Also bound to “${name}” — the later one wins, but you should know`,
+      recordingHint: "Press a new combination…",
+      group: {
+        chat: "Chat",
+        interface: "Interface",
+        navigation: "Navigation",
+      },
+      cmd: {
+        chatAbort: "Stop generating",
+        settingsOpen: "Open settings",
+        toggleSidebar: "Toggle sidebar",
+        focusInput: "Focus input",
+        agentNext: "Next partner",
+        agentPrev: "Previous partner",
+      },
+    },
+
     toolBadge: "Platform tool",
     toolInherit: "Inherited by every agent by default (platform-injected, not MCP)",
     tryTool: "Simulate agent call",

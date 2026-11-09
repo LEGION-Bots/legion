@@ -427,6 +427,36 @@ export const zh = {
     submitModeNewline: "回车只换行",
     submitModeNewlineHint: "要发送只能点按钮",
 
+    /* ── ⭐ 键位面板（#304 基建）──
+       ⚠️ 这是「回车发送方式」之外的**另一半**：可配置的命令键位。
+       分组标题跟 `registry.ts` 的 `GROUP_LABEL_KEY` 一一对应。 */
+    hotkeys: {
+      title: "命令键位",
+      hint: "点键位即可修改，按 Esc 取消",
+      search: "搜索命令…",
+      empty: "没有匹配的命令",
+      unbound: "未绑定",
+      recording: "按下按键…",
+      reset: "恢复默认",
+      resetAll: "全部恢复默认",
+      count: (n: number) => `${n} 项`,
+      clash: (name: string) => `与「${name}」重复 —— 后者会赢，但你应该知道`,
+      recordingHint: "按下新的组合键…",
+      group: {
+        chat: "对话",
+        interface: "界面",
+        navigation: "导航",
+      },
+      cmd: {
+        chatAbort: "停止生成",
+        settingsOpen: "打开设置",
+        toggleSidebar: "收起 / 展开侧栏",
+        focusInput: "聚焦输入框",
+        agentNext: "切换到下一个伙伴",
+        agentPrev: "切换到上一个伙伴",
+      },
+    },
+
     /** ⭐ provider 那一面（同一个动作，agent 也能调） */
     toolBadge: "平台工具",
     toolInherit: "全体 agent 默认继承（平台注入，非 MCP）",
