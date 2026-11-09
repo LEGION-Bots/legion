@@ -22,6 +22,8 @@
 
   import AppShell from "$lib/components/AppShell.svelte";
   import Sidebar from "$lib/components/Sidebar.svelte";
+  import { getLayoutStore } from "$lib/layout/layout.svelte";
+  import { rightLimits, clampRightWidth, GUTTER, MIN_LEFT } from "$lib/layout/columns";
   import ChatPane from "$lib/components/ChatPane.svelte";
   import WorkbenchPane from "$lib/components/WorkbenchPane.svelte";
   import StateWall from "$lib/components/StateWall.svelte";
@@ -71,6 +73,72 @@
    * 这里发的都是"发生了什么"，**谁来处理不在这层决定**（接线板 `events/wire.ts` 决定）。
    */
   const bus = getBus();
+
+  /* ══════════════════════════════════════════════════════════
+     ⭐ 三栏宽度（issue 297）—— 右栏主导，聊天区吃剩余
+  
+     ⚠️ **只有右栏是被拖的那个**，聊天区是补集（flex: 1 自动算）。
+        左栏固定 236，**没有 split bar**。
+     ══════════════════════════════════════════════════════════ */
+  const layout = getLayoutStore();
+  
+  /**
+   * ⭐ 三栏可用总宽 —— 由 `.stage` 的 **ResizeObserver** 量出来。
+   *
+   * ⚠️ **不能用 `window.innerWidth`**：外层壳有 padding，实测两者差 20px
+   *    （1192 视口 → stage 只有 936，差 20 是 AppShell 的边距）。
+   *    用 innerWidth 算会让聊天区被多压 20px，正好卡在 375 下面 ——
+   *    "最小值没保住"而且很难看出为什么。
+   */
+  let stageW = $state(0);
+  let stageEl = $state<HTMLElement | null>(null);
+  
+  /** 拖拽中（null = 没在拖） */
+  let dragging = $state(false);
+  let dragStartX = 0;
+  let dragStartW = 0;
+  
+  /** 右栏的动态上下限（跟着窗口宽变） */
+  const lim = $derived(rightLimits(stageW, layout.rightOpen));
+  
+  /** 右栏实际宽度：夹过的值（放不下时归 0） */
+  const rightW = $derived(
+    layout.rightOpen && lim.upper > 0
+      ? clampRightWidth(stageW, layout.rightW)
+      : 0
+  );
+  
+  function onDragStart(e: MouseEvent) {
+    e.preventDefault();
+    dragging = true;
+    dragStartX = e.clientX;
+    dragStartW = rightW || layout.rightW;
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+}
+  
+  function onDragMove(e: MouseEvent) {
+    if (!dragging) return;
+    // 往左拖 = 右栏变宽
+    layout.setRightWidth(stageW, dragStartW - (e.clientX - dragStartX));
+}
+  
+  function onDragEnd() {
+    if (!dragging) return;
+    dragging = false;
+    document.body.style.cursor = "";
+    document.body.style.userSelect = "";
+}
+
+  /** ⭐ 量 `.stage` 真实宽度（三栏可用总宽）—— 不用 innerWidth，理由见上 */
+  $effect(() => {
+    if (!stageEl) return;
+    const ro = new ResizeObserver((entries) => {
+      stageW = entries[0]?.contentRect.width ?? 0;
+    });
+    ro.observe(stageEl);
+    return () => ro.disconnect();
+});
 
   /** toast 文案（纯视图状态） */
   let toast = $state("");
@@ -652,6 +720,11 @@
   }
 </script>
 
+<svelte:window
+  onmousemove={onDragMove}
+  onmouseup={onDragEnd}
+/>
+
 <AppShell>
   <Sidebar
     agents={wb.agents}
@@ -763,7 +836,7 @@
     </div>
   {:else}
     <!-- ⭐⭐ 右侧：**一张浮起的 card**，内部左右两栏（聊天 + 工作台） -->
-    <div class="stage" class:collapsed={view.collapsed} data-testid="stage">
+    <div class="stage" class:collapsed={view.collapsed} data-testid="stage" bind:this={stageEl}>
       <!-- ⚠️ 没有 agent（profiles 目录空 / 扫失败）⇒ **不渲染聊天区**。
            编一个假 agent 让界面「看起来完整」是最坏的选择：
            用户会对着一个不存在的伙伴说话。 -->
@@ -799,9 +872,24 @@
         turnStartOf={chat.turnStartOf}
       />
 
+      <!-- ⭐ 分割条（只有右侧这一条 —— 右栏是主导，左栏固定不可拖）
+           往左拖 = 右栏变宽（聊天区让位）；往右拖 = 右栏变窄（聊天区扩张） -->
+      {#if !view.collapsed && rightW > 0}
+        <div
+          class="gutter"
+          class:dragging
+          data-testid="gutter-right"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label={t().layout.resizeWorkbench}
+          onmousedown={onDragStart}
+        ></div>
+      {/if}
+
       <!-- 收起 = 不渲染（聊天区自然撑满） -->
-      {#if !view.collapsed}
+      {#if !view.collapsed && rightW > 0}
         <WorkbenchPane
+          width={rightW}
           agentId={agent.id}
           tabs={view.tabs}
           active={view.active}
@@ -902,6 +990,34 @@
       0 1px 0 var(--card-hi) inset;
     overflow: hidden;
   }
+  /**
+   * ⭐ 分割条（issue 297）—— 只有右侧一条。
+   *
+   * ⚠️ 左栏**没有** gutter：右栏是主导，左栏固定 236 不可拖。
+   *    踩过：第一版给左边也挂了一条，一拖它就去改右栏宽度。
+   *
+   * 用负 margin 让它压在边界上（不额外占宽），hover 才显形 ——
+   * 平时是一条安静的细线，不制造视觉噪音。
+   */
+  .gutter {
+    flex: 0 0 5px;
+    cursor: col-resize;
+    position: relative;
+    background: transparent;
+    z-index: 5;
+  }
+  .gutter::before {
+    content: "";
+    position: absolute;
+    inset: 0 2px;
+    background: transparent;
+    transition: background 120ms;
+  }
+  .gutter:hover::before,
+  .gutter.dragging::before {
+    background: var(--accent);
+  }
+
 
   .dev {
     flex: 1;

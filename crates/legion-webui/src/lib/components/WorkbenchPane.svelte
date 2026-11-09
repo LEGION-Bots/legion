@@ -18,6 +18,8 @@
    * （用 `--sunken` 视觉上会裂成"两张 card"，实测踩过。）
    */
   let {
+    /** ⭐ 宽度（issue 297）—— 由 App 算好传进来（右栏是唯一被拖的那一栏） */
+    width = 620,
     agentId,
     tabs,
     active,
@@ -31,6 +33,7 @@
     onAsk,
   }: {
     /** ⭐ 实例所属的会话（各一份实例的落点） */
+    width?: number;
     agentId: string;
     tabs: Workbench[];
     active: Workbench | null;
@@ -90,7 +93,7 @@
     "allow-forms allow-popups allow-popups-to-escape-sandbox allow-same-origin allow-scripts";
 </script>
 
-<section class="wb" data-testid="workbench">
+<section class="wb" data-testid="workbench" style="flex-basis: {width}px">
   <!-- ⭐ tab 栏：像浏览器；pin 的没有 ✕（改图钉），且在最前 -->
   <div class="wb-tabs">
     {#each tabs as tb (tb.id)}
@@ -347,7 +350,8 @@
 <style>
   /* ⚠️ 它是 stage（融合 card）的右半 —— 固定宽，底色**跟聊天栏一致** */
   .wb {
-    flex: 0 0 var(--w-workbench);
+    /* ⭐ 宽度由 JS 传进来（右栏是唯一被拖的那一栏，issue 297） */
+    flex: 0 0 auto;
     min-width: 0;
     display: flex;
     flex-direction: column;

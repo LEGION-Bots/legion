@@ -1,0 +1,517 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<title>legion v16 · 三栏可调 + 聊天内容限宽</title>
+<style>
+  *{ box-sizing: border-box; margin: 0; padding: 0; }
+
+  :root {
+    --bg: #16161a; --pane: #1c1c21; --sunken: #121216;
+    --border: #2a2a31; --border-soft: #232329;
+    --text-1: #e6e6ea; --text-2: #9a9aa6; --text-3: #6b6b78;
+    --accent: #7c8cff; --accent-dim: #3a3f66;
+    --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-5: 24px;
+    --fs-body: 13px; --fs-small: 11.5px; --fs-micro: 10.5px;
+    --r-1: 4px; --r-2: 6px; --r-3: 10px; --r-4: 14px;
+  }
+
+  body { background: #0d0d10; color: var(--text-1);
+    font: var(--fs-body)/1.55 -apple-system, "PingFang SC", "Helvetica Neue", sans-serif;
+    padding: 20px 20px 60px; }
+
+  .doc { max-width: 1400px; margin: 0 auto 18px; }
+  .kicker { font-size: var(--fs-micro); color: var(--text-3); letter-spacing: .08em; text-transform: uppercase; }
+  h1 { font-size: 19px; font-weight: 600; margin: 6px 0 10px; }
+  .sub { font-size: var(--fs-small); color: var(--text-2); line-height: 1.75; max-width: 900px; }
+  .sub b { color: var(--text-1); font-weight: 600; }
+  .sub code { background: var(--sunken); padding: 1px 5px; border-radius: 3px;
+    font-family: ui-monospace, Menlo, monospace; font-size: var(--fs-micro); color: var(--accent); }
+
+  /* ── 控制条 ── */
+  .toolbar { display: flex; flex-wrap: wrap; gap: 10px 20px; align-items: center;
+    margin: 16px 0; padding: 12px 14px; background: var(--pane);
+    border: 1px solid var(--border-soft); border-radius: var(--r-2); }
+  .tb-group { display: flex; align-items: center; gap: 6px; }
+  .tb-lab { font-size: var(--fs-micro); color: var(--text-3); margin-right: 4px; }
+  .tb-btn { background: var(--sunken); border: 1px solid var(--border);
+    color: var(--text-2); padding: 5px 11px; border-radius: var(--r-1);
+    font-size: var(--fs-small); cursor: pointer; font-family: inherit; transition: all .12s; }
+  .tb-btn:hover { color: var(--text-1); border-color: var(--accent-dim); }
+  .tb-btn.on { background: var(--accent-dim); border-color: var(--accent); color: #fff; }
+  .tb-note { margin-left: auto; font-size: var(--fs-micro); color: var(--text-3); }
+  .readout { font-family: ui-monospace, Menlo, monospace; font-size: var(--fs-micro);
+    color: var(--accent); background: var(--sunken); padding: 4px 9px; border-radius: var(--r-1); }
+
+  /* ── 设备框 ── */
+  .framewrap { overflow-x: auto; padding-bottom: 10px; }
+  .frame { position: relative; display: flex; flex-direction: column;
+    background: var(--bg); border: 1px solid var(--border); border-radius: 10px;
+    overflow: hidden; box-shadow: 0 18px 50px rgba(0,0,0,.55); }
+
+  .titlebar { height: 36px; flex: 0 0 36px; display: flex; align-items: center;
+    gap: 10px; padding: 0 14px; background: var(--pane);
+    border-bottom: 1px solid var(--border-soft); }
+  .lights { display: flex; gap: 7px; }
+  .lights i { width: 11px; height: 11px; border-radius: 50%; display: block; }
+  .lights i:nth-child(1) { background: #ff5f57; }
+  .lights i:nth-child(2) { background: #febc2e; }
+  .lights i:nth-child(3) { background: #28c840; }
+  .app-title { font-size: var(--fs-small); color: var(--text-3); }
+
+  .app-body { display: flex; flex: 1 1 auto; min-height: 0; }
+
+  /* ════════ 三栏：全部 flex-basis 可变 ════════ */
+  .sidebar { flex: 0 0 var(--w-left, 236px); min-width: 0; overflow: hidden;
+    background: var(--pane); border-right: 1px solid var(--border-soft);
+    display: flex; flex-direction: column; }
+  .chatpane { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column;
+    position: relative; overflow: hidden; }
+  .workbench { flex: 0 0 var(--w-right, 620px); min-width: 0; overflow: hidden;
+    background: var(--pane); border-left: 1px solid var(--border-soft);
+    display: flex; flex-direction: column; }
+
+  /* ── 拖拽条 ── */
+  .gutter { flex: 0 0 5px; cursor: col-resize; position: relative;
+    background: transparent; z-index: 30; }
+  .gutter::before { content: ""; position: absolute; inset: 0 2px;
+    background: transparent; transition: background .12s; }
+  .gutter:hover::before, .gutter.dragging::before { background: var(--accent); }
+  .gutter.hint::before { background: var(--accent-dim); }
+
+  /* ── 左栏内容 ── */
+  .side-scroll { padding: var(--sp-3) var(--sp-2); overflow-y: auto; flex: 1; }
+  .sec-label { font-size: var(--fs-micro); color: var(--text-3); padding: 8px 8px 5px;
+    letter-spacing: .06em; }
+  .side-item { display: flex; align-items: center; gap: 9px; width: 100%;
+    padding: 7px 9px; border: 0; border-radius: var(--r-1); background: transparent;
+    color: var(--text-2); font: inherit; font-size: var(--fs-small);
+    cursor: pointer; text-align: left; }
+  .side-item:hover { background: var(--sunken); color: var(--text-1); }
+  .side-item.on { background: var(--accent-dim); color: #fff; }
+  .side-item svg { width: 15px; height: 15px; flex: 0 0 15px; }
+  .agent { display: flex; align-items: center; gap: 9px; width: 100%;
+    padding: 7px 9px; border: 0; border-radius: var(--r-1); background: transparent;
+    color: var(--text-2); font: inherit; cursor: pointer; text-align: left; }
+  .agent:hover { background: var(--sunken); }
+  .agent.on { background: var(--sunken); }
+  .av { width: 24px; height: 24px; border-radius: 50%; flex: 0 0 24px;
+    background: var(--accent-dim); color: #cfd4ff; display: grid; place-items: center;
+    font-size: var(--fs-micro); font-weight: 600; }
+  .agent .nm { font-size: var(--fs-small); color: var(--text-1); }
+  .agent .meta { font-size: var(--fs-micro); color: var(--text-3); }
+
+  /* ── 聊天头 ── */
+  .chat-head { flex: 0 0 auto; height: 42px; display: flex; align-items: center;
+    gap: 10px; padding: 0 var(--sp-4); border-bottom: 1px solid var(--border-soft); }
+  .drawer-btn { display: inline-flex; align-items: center; gap: 5px; margin-left: auto;
+    padding: 4px 10px; border-radius: var(--r-1); border: 1px solid var(--border);
+    background: var(--sunken); color: var(--text-2); font: inherit;
+    font-size: var(--fs-micro); cursor: pointer; }
+  .drawer-btn:hover { color: var(--text-1); border-color: var(--accent-dim); }
+
+  .chat-title { font-size: var(--fs-body); font-weight: 600; }
+
+  /* ════════ 消息区：外层滚动，内层限宽居中 ════════ */
+  .msgs { flex: 1 1 0; min-height: 0; overflow-y: auto; }
+  .msgs-inner { width: min(92%, 860px); margin: 0 auto;
+    padding: var(--sp-5) 0 var(--sp-4); }
+
+  .day { text-align: center; font-size: var(--fs-micro); color: var(--text-3);
+    margin: 18px 0 14px; }
+  .msg { margin-bottom: var(--sp-4); }
+  .msg .who { font-size: var(--fs-micro); color: var(--text-3); margin-bottom: 4px; }
+  .msg .body { font-size: var(--fs-body); line-height: 1.72; }
+  .msg.me { display: flex; justify-content: flex-end; }
+  .msg.me .bubble { background: var(--accent-dim); color: #e8eaff;
+    padding: 8px 13px; border-radius: var(--r-4) var(--r-4) var(--r-1) var(--r-4);
+    max-width: 78%; font-size: var(--fs-body); line-height: 1.6; }
+
+  /* ════════ 输入区：圆角框 + 同样限宽 ════════ */
+  .composer { flex: 0 0 auto; padding: var(--sp-3) 0 var(--sp-4); }
+  .composer-inner { width: min(92%, 860px); margin: 0 auto; }
+  .cbox { background: var(--sunken); border: 1px solid var(--border);
+    border-radius: var(--r-3); padding: 10px 12px 8px; transition: border-color .12s; }
+  .cbox:focus-within { border-color: var(--accent-dim); }
+  .cbox .ph { color: var(--text-3); font-size: var(--fs-body); min-height: 22px; }
+  .cbox .foot { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+  .cbox .foot .sp { flex: 1; }
+  .cbtn { width: 26px; height: 26px; border-radius: var(--r-1); border: 0;
+    background: transparent; color: var(--text-3); cursor: pointer;
+    display: grid; place-items: center; }
+  .cbtn:hover { background: var(--border-soft); color: var(--text-1); }
+  .send { width: 28px; height: 28px; border-radius: var(--r-1); border: 0;
+    background: var(--accent); color: #fff; cursor: pointer; display: grid; place-items: center; }
+
+  /* ════════ 浮层：贴内容宽右边（方案 A）════════ */
+  .floatbar { position: absolute; bottom: 96px; z-index: 20;
+    /* ⭐ 关键：用同一套限宽公式，右边对齐内容区右边缘 */
+    left: 50%; transform: translateX(-50%);
+    width: min(92%, 860px);
+    display: flex; justify-content: flex-end; align-items: center;
+    gap: 8px; pointer-events: none; }
+  .floatbar > * { pointer-events: auto; }
+  .stop { background: #e8a33d; color: #221a08; border: 0;
+    padding: 7px 15px; border-radius: 999px; font: inherit; font-size: var(--fs-small);
+    font-weight: 600; cursor: pointer; box-shadow: 0 3px 12px rgba(232,163,61,.28); }
+  .jump { width: 34px; height: 34px; border-radius: 50%;
+    border: 1px solid var(--border); background: var(--pane); color: var(--text-2);
+    cursor: pointer; display: grid; place-items: center;
+    box-shadow: 0 3px 12px rgba(0,0,0,.35); }
+  .jump:hover { color: var(--text-1); border-color: var(--accent-dim); }
+
+  /* ── 工作台内容 ── */
+  .wb-head { height: 42px; flex: 0 0 42px; display: flex; align-items: center;
+    gap: 8px; padding: 0 var(--sp-3); border-bottom: 1px solid var(--border-soft);
+    font-size: var(--fs-small); color: var(--text-2); }
+  .wb-tabs { display: flex; gap: 2px; margin-left: auto; }
+  .wb-tab { padding: 4px 8px; border-radius: var(--r-1); font-size: var(--fs-micro);
+    color: var(--text-3); background: transparent; border: 0; cursor: pointer; font-family: inherit; }
+  .wb-tab.on { background: var(--sunken); color: var(--text-1); }
+  .wb-body { flex: 1; display: grid; place-items: center; color: var(--text-3);
+    font-size: var(--fs-small); padding: var(--sp-4); text-align: center; }
+
+  /* ── 标尺（限宽参考线，可开关）── */
+  .ruler { position: absolute; top: 0; bottom: 0; width: 1px;
+    background: repeating-linear-gradient(to bottom, #ff5f5744 0 6px, transparent 6px 12px);
+    pointer-events: none; z-index: 40; display: none; }
+  .ruler.on { display: block; }
+</style>
+</head>
+<body>
+
+<header class="doc">
+  <div class="kicker">docs/design/main · v16 · 2026-11-09</div>
+  <h1>三栏可拖拽 + 聊天内容限宽（issue 297 / 294）</h1>
+  <p class="sub">
+    两件事一起定：<b>① 三栏宽度可拖、记住用户意图</b>；<b>② 聊天内容限宽居中</b>。
+    <br><br>
+    <b>⭐ 主导模型</b>：<b>右栏是主导</b> —— split bar 拖的是<b>右栏自己的 width</b>，
+    <b>聊天区永远吃剩余</b>（右栏收起时 expand 吃满）。只改一个 CSS 变量，
+    聊天区自动跟着（flex 天然如此）。
+    <br>
+    右栏展开/收起状态<b>记住</b>（默认展开，用户收起就记着）。
+    <br><br>
+    <b>⭐ 两个最小值</b>（借响应式标准定，非拍脑袋）：
+    <b>聊天区 375</b>（iPhone 最小在售机型竖屏宽）·
+    <b>右栏 375</b>（同为 pane，同一个标准）·
+    左栏 236（现状，且 236 &lt; 375 所以不用动）。
+    <br>
+    三栏门槛 = 236 + 375 + 375 + 10 = <b>996px</b>。
+    <br><br>
+    <b>⭐ 右栏上限是动态的</b>：<code>window - 236 - 375 - 10</code> —— 拖到聊天区撑不住就停。
+    <br>
+    <b>⭐ 放不下时的降级</b>：≥996 三栏正常 · 621~996 右栏被迫 &lt; 375（保聊天区）· &lt;621 右栏退化为<b>抽屉</b>。
+    <br><br>
+    <b>限宽公式</b>：<code>min(92%, 860px)</code> —— 窄屏跟着走，宽屏封顶（约 66 字/行）。
+    <b>浮层</b>贴<b>内容宽</b>右边。
+  </p>
+
+  <div class="toolbar">
+    <div class="tb-group">
+      <span class="tb-lab">窗口宽</span>
+      <button class="tb-btn" data-w="900">900</button>
+      <button class="tb-btn" data-w="1024">1024</button>
+      <button class="tb-btn" data-w="1280">1280</button>
+      <button class="tb-btn on" data-w="1598">1598</button>
+      <button class="tb-btn" data-w="1920">1920</button>
+      <button class="tb-btn" data-w="2560">2560</button>
+    </div>
+    <div class="tb-group">
+      <span class="tb-lab">右栏</span>
+      <button class="tb-btn on" data-wb="on">展开</button>
+      <button class="tb-btn" data-wb="off">收起</button>
+    </div>
+    <div class="tb-group">
+      <span class="tb-lab">浮层</span>
+      <button class="tb-btn" data-float="none">无</button>
+      <button class="tb-btn on" data-float="both">停止 + 回底</button>
+    </div>
+    <div class="tb-group">
+      <span class="tb-lab">参考线</span>
+      <button class="tb-btn" data-ruler="on">显示内容边界</button>
+    </div>
+    <span class="readout" id="readout">—</span>
+  </div>
+</header>
+
+<div class="framewrap">
+  <div class="frame" id="frame" style="width:1598px; height:820px;">
+
+    <div class="titlebar">
+      <div class="lights"><i></i><i></i><i></i></div>
+      <div class="app-title">legion</div>
+    </div>
+
+    <div class="app-body">
+
+      <!-- 左栏 -->
+      <aside class="sidebar" id="sidebar">
+        <div class="side-scroll">
+          <div class="sec-label">系统</div>
+          <button class="side-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m3 17 2 2 4-4"/><path d="m3 7 2 2 4-4"/><path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/></svg><span>我的待办</span></button>
+          <button class="side-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M16 2v4"/><path d="M8 2v4"/><path d="M3 10h18"/></svg><span>我的日程</span></button>
+          <button class="side-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/></svg><span>资料库</span></button>
+
+          <div class="sec-label">伙伴</div>
+          <button class="agent on"><span class="av">阿</span><span><span class="nm">阿呆</span><br><span class="meta">legion 主程</span></span></button>
+          <button class="agent"><span class="av">er</span><span><span class="nm">er</span><br><span class="meta">设计 / 实测</span></span></button>
+
+          <div class="sec-label">账户</div>
+          <button class="side-item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="8" r="4"/><path d="M4 21v-1a6 6 0 0 1 12 0v1"/></svg><span>设置</span></button>
+        </div>
+      </aside>
+
+      <!-- 聊天区 -->
+      <main class="chatpane">
+        <div class="chat-head">
+          <span class="chat-title">阿呆</span>
+          <!-- 放不下三栏时出现：右栏退化为抽屉 -->
+          <button class="drawer-btn" id="drawerBtn" style="display:none" title="工作台（抽屉）">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/></svg>
+            <span>工作台</span>
+          </button>
+        </div>
+
+        <div class="msgs">
+          <div class="msgs-inner">
+            <div class="day">2026年11月9日</div>
+
+            <div class="msg me"><div class="bubble">聊天区内容现在横跨太宽了，一行一百多个字，读着累。</div></div>
+
+            <div class="msg">
+              <div class="who">阿呆</div>
+              <div class="body">
+                对，1920 屏上聊天区有 1684px，一行能塞 100+ 个汉字。人眼阅读舒适区是 45–75 字/行（英文 45–75 字符），
+                中文因为字形方整，通常取 30–45 字更舒服。
+                <br><br>
+                所以定 860px 上限：13px 字体下约 66 个汉字，落在舒适区上沿。想更紧可以降到 768。
+              </div>
+            </div>
+
+            <div class="msg me"><div class="bubble">那窄屏呢？1024 的时候会不会留白很丑？</div></div>
+
+            <div class="msg">
+              <div class="who">阿呆</div>
+              <div class="body">
+                所以用 <code style="background:var(--sunken);padding:1px 5px;border-radius:3px;color:var(--accent);font-family:ui-monospace,monospace;font-size:11px">min(92%, 860px)</code>
+                而不是写死 860 —— 窄屏时 92% 生效（几乎不留白），宽屏时 860 封顶。
+                <br><br>
+                两个极端都能兜住，不需要 media query。
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 浮层：贴内容宽右边 -->
+        <div class="floatbar" id="floatbar">
+          <button class="stop">停止生成</button>
+          <button class="jump">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></svg>
+          </button>
+        </div>
+
+        <!-- 输入区：圆角框 + 同宽 -->
+        <div class="composer">
+          <div class="composer-inner">
+            <div class="cbox">
+              <div class="ph">发消息…（Enter 发送，Shift+Enter 换行）</div>
+              <div class="foot">
+                <button class="cbtn"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg></button>
+                <div class="sp"></div>
+                <button class="send"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg></button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="ruler" id="rulerL"></div>
+        <div class="ruler" id="rulerR"></div>
+      </main>
+
+      <div class="gutter" data-gutter="right"></div>
+
+      <!-- 右栏 -->
+      <aside class="workbench" id="workbench">
+        <div class="wb-head">
+          <span>工作台</span>
+          <div class="wb-tabs">
+            <button class="wb-tab on">自媒体</button>
+            <button class="wb-tab">网页</button>
+          </div>
+        </div>
+        <div class="wb-body">
+          MCP App 挂在这里<br>
+          （620px 默认，可拖）
+        </div>
+      </aside>
+
+    </div>
+  </div>
+</div>
+
+<script>
+  const frame = document.getElementById('frame');
+  const sidebar = document.getElementById('sidebar');
+  const workbench = document.getElementById('workbench');
+  const readout = document.getElementById('readout');
+  const floatbar = document.getElementById('floatbar');
+  const rulerL = document.getElementById('rulerL');
+  const rulerR = document.getElementById('rulerR');
+  const drawerBtn = document.getElementById('drawerBtn');
+
+  /* ══════════════════════════════════════════════════════════
+     常量 —— 借响应式标准定的两个最小值
+     ══════════════════════════════════════════════════════════ */
+  const MIN_LEFT = 236;   // 左栏（现状，且 < 375 所以不用动）
+  const MIN_CHAT = 375;   // 聊天区：iPhone 最小在售机型竖屏宽
+  const MIN_RIGHT = 375;  // 右栏：同为 pane，同一个标准
+  const GUTTER = 5;
+  const THRESHOLD = MIN_LEFT + MIN_CHAT + MIN_RIGHT + GUTTER * 2;  // = 996
+
+  let W = 1598;
+  let wbOpen = true;      // 用户意图（会被"记住"）
+  let rightW = 620;       // ⭐ 只有这一个是被拖的宽度
+
+  /**
+   * 按窗口宽算出右栏的**动态上下限**。
+   *
+   * ⭐ 核心：聊天区保 MIN_CHAT，剩下才归右栏
+   *    upper = W - MIN_LEFT - MIN_CHAT - gutter*2
+   */
+  function limits() {
+    const avail = W - MIN_LEFT - MIN_CHAT - GUTTER * 2;
+    return {
+      avail,
+      lower: Math.min(MIN_RIGHT, Math.max(0, avail)),
+      upper: Math.max(0, avail),
+    };
+  }
+
+  /** 0 = 三栏正常 / 1 = 右栏被迫变窄 / 2 = 放不下退化抽屉 */
+  function degradeLevel() {
+    const a = limits().avail;
+    if (a >= MIN_RIGHT) return 0;
+    if (a > 0) return 1;
+    return 2;
+  }
+
+  function render() {
+    frame.style.width = W + 'px';
+
+    const lim = limits();
+    const lvl = degradeLevel();
+
+    // 右栏宽度：夹在动态上下限之间
+    let rw = Math.max(lim.lower, Math.min(lim.upper, rightW));
+    if (lvl === 2) rw = 0;
+
+    sidebar.style.flexBasis = MIN_LEFT + 'px';
+    workbench.style.flexBasis = rw + 'px';
+    workbench.style.display = (wbOpen && rw > 0) ? 'flex' : 'none';
+
+    const gutterR = document.querySelector('[data-gutter=right]');
+    gutterR.style.display = (wbOpen && lvl < 2) ? 'block' : 'none';
+
+    // 抽屉入口（放不下时出现）
+    drawerBtn.style.display = lvl === 2 ? 'inline-flex' : 'none';
+
+    // 读数
+    const chatW = W - MIN_LEFT - (rw > 0 ? rw + GUTTER * 2 : GUTTER);
+    const content = Math.min(chatW * 0.92, 860);
+    const pad = (chatW - content) / 2;
+
+    const lvlText = lvl === 0 ? "三栏" : lvl === 1 ? "右栏收窄" : "右栏→抽屉";
+    readout.textContent =
+      "聊天区 " + chatW + "px · 内容 " + Math.round(content) + "px · 两侧各 " +
+      Math.round(pad) + "px · 右栏 " + Math.round(rw) + "px [" + lvlText + "]";
+    readout.style.color = lvl === 2 ? "#ff7b72" : lvl === 1 ? "#e8a33d" : "var(--accent)";
+
+    // 参考线
+    const chatEl = document.querySelector('main.chatpane');
+    const cr = chatEl.getBoundingClientRect();
+    const innerEl = document.querySelector('.msgs-inner');
+    const ir = innerEl.getBoundingClientRect();
+    rulerL.style.left = (ir.left - cr.left) + 'px';
+    rulerR.style.left = (ir.right - cr.left) + 'px';
+  }
+
+  // 窗口宽
+  document.querySelectorAll('[data-w]').forEach(b => {
+    b.onclick = () => {
+      document.querySelectorAll('[data-w]').forEach(x => x.classList.remove('on'));
+      b.classList.add('on');
+      W = +b.dataset.w;
+      render();
+    };
+  });
+
+  // 右栏开关 —— ⚠️ 记的是**用户意图**（wbOpen），不是"当前是否可见"
+  //    小屏被迫收起时意图仍是"想开"，窗口拉宽后自动回来
+  document.querySelectorAll('[data-wb]').forEach(b => {
+    b.onclick = () => {
+      document.querySelectorAll('[data-wb]').forEach(x => x.classList.remove('on'));
+      b.classList.add('on');
+      wbOpen = b.dataset.wb === 'on';
+      render();
+    };
+  });
+
+  // 浮层
+  document.querySelectorAll('[data-float]').forEach(b => {
+    b.onclick = () => {
+      document.querySelectorAll('[data-float]').forEach(x => x.classList.remove('on'));
+      b.classList.add('on');
+      floatbar.style.display = b.dataset.float === 'none' ? 'none' : 'flex';
+    };
+  });
+
+  // 参考线
+  document.querySelector('[data-ruler]').onclick = (e) => {
+    const on = rulerL.classList.toggle('on');
+    rulerR.classList.toggle('on', on);
+    e.target.classList.toggle('on', on);
+  };
+
+  // ── 拖拽 ──
+  let drag = null;
+  // ⭐ 只有右侧那一条（聊天区 ↔ 右栏）—— 右栏是主导，左栏固定 236
+  document.querySelectorAll('[data-gutter]').forEach(g => {
+    g.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      // ⭐ 只记右栏的初始宽度 —— 它是唯一被拖的那个
+      drag = { startX: e.clientX, startRight: rightW };
+      g.classList.add('dragging');
+      document.body.style.cursor = 'col-resize';
+      document.body.style.userSelect = 'none';
+    });
+  });
+
+  window.addEventListener('mousemove', (e) => {
+    if (!drag) return;
+    const dx = e.clientX - drag.startX;
+    // ⭐ 只有右栏是被拖的那个；聊天区永远吃剩余（flex 自动）
+    //    上限是**动态**的：拖到聊天区撑不住 375 就停
+    const lim = limits();
+    rightW = Math.max(lim.lower, Math.min(lim.upper, drag.startRight - dx));
+    render();
+  });
+
+  window.addEventListener('mouseup', () => {
+    if (!drag) return;
+    drag = null;
+    document.querySelectorAll('[data-gutter]').forEach(g => g.classList.remove('dragging'));
+    document.body.style.cursor = '';
+    document.body.style.userSelect = '';
+  });
+
+  // hover 提示
+  document.querySelectorAll('[data-gutter]').forEach(g => {
+    g.addEventListener('mouseenter', () => g.classList.add('hint'));
+    g.addEventListener('mouseleave', () => { if (!drag) g.classList.remove('hint'); });
+  });
+
+  render();
+</script>
+</body>
+</html>
