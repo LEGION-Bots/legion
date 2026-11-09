@@ -52,12 +52,52 @@ use legion_core::AgentHost;
 
 use legion_ides::{IdesAgentHost, LlmRole};
 
+/// 轮询等条件成立 —— **取代固定 `sleep`**（#301）。
+///
+/// # 为什么不用 `sleep(400ms)`
+///
+/// 固定 sleep 的隐含假设是「机器会在我的时间预算内跑到某一步」。
+/// 这个假设在受限环境（CI 容器）里不成立：
+///
+/// | | 固定 sleep | 这里的轮询 |
+/// |---|---|---|
+/// | 机器快 | 白等 | 条件一成立立刻返回 |
+/// | 机器慢 | **条件不成立 → 假红** | 等到条件成立（有上限）|
+/// | 真坏了（永不到达） | 报「实际 0 段」，指向错误的地方 | 报「等了 X 仍未…：<等的是什么>」|
+///
+/// ⚠️ **超时必须 panic 且说出在等什么** —— 静默返回会让断言在别处炸，
+///    错误信息指向错误的地方（「实际 0 段」看不出是「没等到」还是「真没吐」）。
+fn wait_until<T>(what: &str, timeout: Duration, mut f: impl FnMut() -> Option<T>) -> T {
+    let t0 = Instant::now();
+    let mut spins = 0u32;
+    loop {
+        if let Some(v) = f() {
+            return v;
+        }
+        if t0.elapsed() > timeout {
+            panic!(
+                "等了 {timeout:?} 仍未成立：{what}（轮询 {spins} 次）\n\
+                 ⚠️ 这是「**没等到**」，不是「值不对」——\n\
+                 要么环境太慢，要么被测代码真的没走到那一步。"
+            );
+        }
+        spins += 1;
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// 分 N 段慢慢吐字的 LLM —— 模拟「用户看着字往外冒」。
 struct SlowStreamer {
     chunks: Vec<&'static str>,
     gap: Duration,
     /// 吐到第几段了 —— 用来判断半截在哪断的。
     progress: Arc<Mutex<usize>>,
+    /// ⭐「第一段之前」额外等多久 —— **模拟慢环境**（#301）。
+    ///
+    /// CI 容器里「起线程 → 建 runtime → 读记忆 / 拼 prompt → 走到 complete_stream」
+    /// 加起来可能 > 400ms。真机上这段是隐形的，本字段把它显式化，
+    /// 让「快的本机」也能复现「慢的 CI」。
+    startup: Duration,
 }
 
 #[async_trait]
@@ -77,6 +117,9 @@ impl ides_core::LlmClient for SlowStreamer {
         _t: &[ides_core::ToolSpec],
         sink: &dyn ides_core::DeltaSink,
     ) -> anyhow::Result<ides_core::AssistantReply> {
+        if !self.startup.is_zero() {
+            tokio::time::sleep(self.startup).await;
+        }
         for (i, c) in self.chunks.iter().enumerate() {
             sink.on_content(c);
             *self.progress.lock().unwrap() = i + 1;
@@ -103,10 +146,14 @@ fn spec_at(root: &std::path::Path, id: &str) -> AgentSpec {
 }
 
 /// 造一个「慢但会跑完」的 host。
+///
+/// `startup` = 第一段之前的额外延迟，用来**模拟慢环境**（#301）。
+/// 真机上是 0；验证「慢机器不会假红」时才设非 0。
 fn slow_host(
     chunks: Vec<&'static str>,
     gap_ms: u64,
     progress: Arc<Mutex<usize>>,
+    startup: Duration,
 ) -> Arc<IdesAgentHost> {
     Arc::new(
         IdesAgentHost::with_llm_factory(move |_spec, role| match role {
@@ -114,6 +161,7 @@ fn slow_host(
                 chunks: chunks.clone(),
                 gap: Duration::from_millis(gap_ms),
                 progress: progress.clone(),
+                startup,
             }) as Arc<dyn ides_core::LlmClient>),
             LlmRole::Refine => {
                 Ok(Arc::new(ides_core::FakeLlm::new(vec![])) as Arc<dyn ides_core::LlmClient>)
@@ -146,6 +194,16 @@ fn abort_mid_stream_keeps_half_text() {
         chunks: vec!["甲", "乙", "丙", "丁", "戊"],
         gap: Duration::from_millis(150),
         progress: progress.clone(),
+        // ⭐ **常驻**模拟「慢环境」：第一段之前先吃掉 800ms。
+        //
+        // 为什么不是 0：CI 容器里「起线程 → 建 runtime → 读记忆 / 拼 prompt →
+        // 走到 complete_stream」本来就可能 > 400ms。本机太快看不见，
+        // 于是把它**显式造出来** —— 这样：
+        //   ① 这条测试**永远**跑在「慢环境」下，快机器也能验到慢路径
+        //   ② 谁要是把它改回 `sleep(固定时长)`，**本机立刻红**（不用等 CI）
+        //
+        // 800ms > 原来那个 400ms 的赌注 —— 正好卡在「旧写法必挂」的位置。
+        startup: Duration::from_millis(800),
     });
 
     let memory = legion_ides::open_memory_in_ram(Arc::new(ides_core::FakeLlm::new(vec![])));
@@ -167,16 +225,25 @@ fn abort_mid_stream_keeps_half_text() {
         rt.block_on(async { agent.run("慢慢说").await })
     });
 
-    // 等它吐了 1~2 段再打断
-    std::thread::sleep(Duration::from_millis(400));
-    let advanced = *progress.lock().unwrap();
+    // 等它吐出**第一段**就立刻打断 —— 不赌固定时长（#301）
+    //
+    // ⚠️ 原写法是 `sleep(400ms)` 赌「400ms 内一定吐过字」。
+    //    在 CI 容器里「起线程 → 建 runtime → 读记忆 / 拼 prompt → 走到
+    //    complete_stream」加起来可能 > 400ms ⇒ 一段都没吐 ⇒ 断言报「实际 0 段」。
+    //    那是**测试没控住时序**，不是 abort 坏了。
+    let advanced = wait_until("流式吐出第一段", Duration::from_secs(10), || {
+        let n = *progress.lock().unwrap();
+        (n > 0).then_some(n)
+    });
     abort.abort();
 
     let outcome = task.join().expect("线程").expect("run 不该 panic");
 
     assert!(
-        advanced > 0 && advanced < 5,
-        "abort 应当发生在中途（实际吐了 {advanced} 段）—— 时序没控好，这条验不到东西"
+        advanced < 5,
+        "等第一段时流已经吐完（{advanced} 段）—— **没赶上中途**，这条测试无效。\n\
+         ⚠️ 这多半不是代码坏了，是这台机器太快 / 段间隔太短（gap=150ms）。\n\
+         后果：后面的「半截文本」断言可能没验到东西。"
     );
     assert!(
         !outcome.text.is_empty(),
@@ -243,16 +310,28 @@ fn abort_mid_stream_keeps_half_text() {
 /// 每次都是「这次应该够了」，然后下次又挂。**这是测量方式的边界，不是参数问题。**
 ///
 /// ```bash
-/// # 跳过这条 + 上面那条 abort_mid_stream（同样是耗时敏感的）
 /// SKIP_SLOW_CONTRACT=1 cargo test -p legion-ides --test shutdown_contract
 /// ```
 ///
 /// CI 里跳过：在 `.gitea/workflows/ci.yaml` 的「跑测试」步骤加一行
 /// `env: SKIP_SLOW_CONTRACT: "1"`。
 ///
+/// # ⚠️ 这个开关的范围（2026-11-09 / #301 更正）
+///
+/// **只影响 `drop_host_scenario` 里的耗时断言**：
+/// `submit_cost < 50ms` / `drop_cost` 对比基线 / 3s 兜底。
+///
+/// ⭐ **`abort_mid_stream_keeps_half_text` 不再需要这个开关** ——
+/// 它原来的 `sleep(400ms)` 已换成 `wait_until` 轮询，
+/// 慢机器是「等到第一段」而不是「量到 0 段」。
+///
+/// ⚠️ 以前这里写「跳过这条 + 上面那条 abort_mid_stream（同样是耗时敏感的）」，
+///    但 `abort` 压根**没检查过**这个开关 ⇒ **注释在说谎，代码只跳一条**。
+///    这是「注释里的依据不跟着改，立刻变成错误依据」的实例（#301 附带发现）。
+///    现在两边一致了：不是给 abort 补上开关，而是**它不再需要被跳过**。
+///
 /// ⚠️ **跳过的是「耗时断言」，不是「关停语义」** ——
-/// `abort_mid_stream_keeps_half_text` 里「半截内容保住了没有」那部分
-/// 仍然有价值，所以本开关只跳过**耗时**断言，功能断言保留。
+/// 「半截内容保住了没有」那部分**任何情况下都验**。
 #[test]
 fn drop_host_does_not_block_and_turn_finishes() {
     // ⭐ 开关：设了 SKIP_SLOW_CONTRACT 就跑「只验功能」的版本
@@ -275,6 +354,9 @@ fn drop_host_scenario(skip_timing: bool) {
         vec!["一", "二", "三", "四", "五", "六"],
         150,
         progress.clone(),
+        // ⭐ **常驻**模拟「慢环境」：第一段之前先吃掉 1200ms。
+        //    1200ms > 原来那个 900ms 的赌注 —— 旧写法必挂，新写法（轮询）不受影响。
+        Duration::from_millis(1200),
     );
 
     // ⚠️ sink 在 create 时装 —— 而且它是 `Arc`，**活得比 host 长**
@@ -296,12 +378,19 @@ fn drop_host_scenario(skip_timing: bool) {
         );
     }
 
-    // 等它真的开始吐（土狼时间 500ms + 几百 ms 生成）
-    std::thread::sleep(Duration::from_millis(900));
-    let advanced = *progress.lock().unwrap();
+    // 等它真的开始吐 —— 轮询到「第一段出现」，不赌固定时长（#301）
+    //
+    // ⚠️ 原写法 `sleep(900ms)` 的账是「土狼时间 500ms + 400ms 生成 ⇒ 应该吐 2~3 段」。
+    //    这账在慢机器上不成立：起线程 / 建 runtime / 读记忆 / 拼 prompt 都可能超支，
+    //    900ms 到点时可能一段都没吐 ⇒ 「实际 0 段」假红。
+    let advanced = wait_until("流式吐出第一段", Duration::from_secs(10), || {
+        let n = *progress.lock().unwrap();
+        (n > 0).then_some(n)
+    });
     assert!(
-        advanced > 0 && advanced < 6,
-        "应当已经吐了一部分但没吐完（实际 {advanced} 段）—— 时序没控好，这条验不到东西"
+        advanced < 6,
+        "等第一段时流已经吐完（{advanced} 段）—— **没赶上中途**，这条测试无效。\n\
+         ⚠️ 这多半不是代码坏了，是段间隔太短（gap=150ms）。"
     );
 
     // ⭐ 模拟关 app：释放外部最后一个 Arc
@@ -341,7 +430,7 @@ fn drop_host_scenario(skip_timing: bool) {
 
     // 基线：同样建一个 host，但**不 submit**，直接 drop
     let baseline = {
-        let h = slow_host(vec!["一"], 1, Arc::new(Mutex::new(0)));
+        let h = slow_host(vec!["一"], 1, Arc::new(Mutex::new(0)), Duration::ZERO);
         let s = spec_at(dir.path(), "baseline");
         let _hd = h.create(&s, Recorder::new()).expect("create baseline");
         let t = Instant::now();
