@@ -31,7 +31,14 @@ use legion_core::sensing::{McpEntry, McpInventorySource, McpState};
 
 use crate::mcp_registry::McpRegistry;
 
-/// 生产实现：注册表给「有哪些」，启动器给「什么状态」。
+/// 生产实现：manager 给「有哪些 + 什么状态」，注册表给「我挂了几个」。
+///
+/// ## ⚠️ 必须列**全部**已注册的 server，不能只列我挂的
+///
+/// 之前只走 `servers_of(agent_id)` ⇒ HUD 里根本看不到「存在但我没挂」的 server，
+/// agent 就永远不知道它可以去 attach。而“能看到就一定能 attach”是这套设计的前提。
+///
+/// ⇒ 清单从 **manager**（全部注册）来，「挂没挂」从 **registry** 来。
 pub struct RegistryInventory {
     pub registry: Arc<Mutex<McpRegistry>>,
     pub manager: Arc<Mutex<legion_core::McpManager>>,
@@ -39,12 +46,13 @@ pub struct RegistryInventory {
 
 impl McpInventorySource for RegistryInventory {
     fn inventory(&self, agent_id: &str) -> Vec<McpEntry> {
-        // ── ① 先拿 id 列表（**短锁**：拷完就放，别攥着去查状态）──
+        // ── ① 先拿「这个 agent 挂了哪些」（**短锁**：拷完就放）──
         //
-        // ⚠️ 顺序已经由 `servers_of` 排好（它内部 sort）。
-        //    HUD 的顺序稳定性靠它，这里不许再动。
-        let ids = match self.registry.lock() {
-            Ok(g) => g.servers_of(agent_id),
+        // ⚠️ 注册表锁中毒时**返回空**，不是降级成「全都没挂」——
+        //    `0 attach` 现在是核心信号，报错了会让 agent 以为要重新挂一遍（假红灯）。
+        //    返回空 ⇒ `compose` 给 `None` ⇒ **这一轮不注入**，比注入错的强。
+        let attached_ids: std::collections::HashSet<String> = match self.registry.lock() {
+            Ok(g) => g.servers_of(agent_id).into_iter().collect(),
             Err(e) => {
                 tracing::warn!(
                     target: "legion::sensing",
@@ -54,40 +62,51 @@ impl McpInventorySource for RegistryInventory {
             }
         };
 
-        if ids.is_empty() {
-            return vec![];
-        }
-
-        // ── ② 逐个查状态（可能长一点，但每个都是哈希查找）──
+        // ── ② 全部已注册的 server + 各自状态（可能长一点，但每个都是哈希查找）──
+        //
+        // ⚠️ 顺序已由 `McpManager::list` 排好（内部按 id sort）。
+        //    HUD 的顺序稳定性靠它，这里不许再动。
         let manager = match self.manager.lock() {
             Ok(g) => g,
             Err(e) => {
                 // ⚠️ 这次不返回空 —— 「有哪些」至少是真实信息。
-                //    状态全部降级成 `stopped` 会让 agent 以为都停了（假红灯），
+                //    状态降级成 `stopped` 会让 agent 以为都停了（假红灯），
                 //    但比「什么都没有」更接近真相：**它确实拥有这些 server**。
                 tracing::warn!(
                     target: "legion::sensing",
                     "MCP manager 锁中毒，HUD 里的状态一律按 stopped 报：{e}"
                 );
-                return ids
+                return attached_ids
                     .into_iter()
                     .map(|id| McpEntry {
                         id,
                         state: McpState::Stopped,
+                        attached: 0,
                     })
                     .collect();
             }
         };
 
-        ids.into_iter()
-            .map(|id| {
-                // ⚠️ 查不到状态 ⇒ `stopped`（**注册了但没起**，这是准确描述，
-                //    不是编的）。`McpManager::status` 对不存在的 id 返回 None。
-                let state = manager
-                    .status(&id)
-                    .map(McpState::from_status)
-                    .unwrap_or(McpState::Stopped);
-                McpEntry { id, state }
+        manager
+            .list()
+            .into_iter()
+            .map(|(id, _cfg, status)| {
+                let state = McpState::from_status(status);
+                // ⚠️ `attach` 现在是 **server 粒度**（`mcp_registry.rs` 的
+                //    `by_agent: HashMap<agent, HashSet<server_id>>` 连装工具名的
+                //    字段都没有）⇒ 要么 0、要么全量。
+                //    ⚠️ 等 attach 支持工具级 glob 后，这里要换成真实计数，
+                //    而不是「挂了就=全量」（否则 HUD 会报一个不存在的数字）。
+                let attached = if attached_ids.contains(id) {
+                    state.attached_count()
+                } else {
+                    0
+                };
+                McpEntry {
+                    id: id.to_string(),
+                    state,
+                    attached,
+                }
             })
             .collect()
     }
@@ -113,6 +132,7 @@ impl McpInventorySource for RegistryOnlyInventory {
                     .map(|id| McpEntry {
                         id,
                         state: McpState::Stopped,
+                        attached: 0,
                     })
                     .collect()
             })
@@ -123,6 +143,7 @@ impl McpInventorySource for RegistryOnlyInventory {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use legion_core::domain::mcp::{McpServerConfig, McpTransport};
     use legion_core::McpManager;
 
     fn registry_with(agent: &str, servers: &[&str]) -> Arc<Mutex<McpRegistry>> {
@@ -131,6 +152,26 @@ mod tests {
             r.attach(agent, s);
         }
         Arc::new(Mutex::new(r))
+    }
+
+    /// 造一个**真注册了**这些 server 的 manager。
+    ///
+    /// ⚠️ 必须真 register —— 清单现在从 manager（全部注册）来，
+    /// 空 manager ⇒ 清单永远空，跟「注册表里挂了几条」无关。
+    fn manager_with(ids: &[&str]) -> Arc<Mutex<McpManager>> {
+        let mut m = McpManager::new();
+        for id in ids {
+            m.register(McpServerConfig {
+                id: (*id).to_string(),
+                name: (*id).to_string(),
+                transport: McpTransport::Http {
+                    url: "http://127.0.0.1:1/mcp".to_string(),
+                    headers: vec![],
+                },
+            })
+            .expect("register 不该失败");
+        }
+        Arc::new(Mutex::new(m))
     }
 
     #[test]
@@ -142,46 +183,64 @@ mod tests {
         assert!(inv.inventory("t1").is_empty());
     }
 
-    /// ⭐ 注册了但没起 ⇒ `stopped`（**不是 failed，也不是 ready**）
+    /// ⭐ 注册了但没起 ⇒ `stopped` + `0 attach`（**不是 failed，也不是 ready**）
     #[test]
     fn 注册了但没起是_stopped() {
         let inv = RegistryInventory {
             registry: registry_with("t1", &["stopwatch"]),
-            manager: Arc::new(Mutex::new(McpManager::new())),
+            manager: manager_with(&["stopwatch"]),
         };
         let entries = inv.inventory("t1");
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].id, "stopwatch");
+        assert_eq!(entries[0].state, McpState::Stopped);
         assert_eq!(
-            entries[0].state,
-            McpState::Stopped,
-            "没 register 进 manager ⇒ 查不到状态 ⇒ stopped"
+            entries[0].attached, 0,
+            "没起就是一个工具也没拿到 —— 报非 0 会让 agent 以为手上真有了"
         );
     }
 
-    /// ⭐ 两个 agent 各看各的（不许串）
+    /// ⭐⭐ **没挂的 server 也必须出现在清单里**（`0 attach`）。
+    ///
+    /// 这是 2026-11-09 那条修正的核心：只列「我挂了的」⇒ agent 永远
+    /// 不知道还有别的可以挂（“attach 之前是盲的”）。
     #[test]
-    fn 两个_agent_的清单互不影响() {
+    fn 没挂的_server_也列出来并报_0_attach() {
+        let inv = RegistryInventory {
+            registry: Arc::new(Mutex::new(McpRegistry::new())), // t1 什么都没挂
+            manager: manager_with(&["never-attached"]),
+        };
+        let entries = inv.inventory("t1");
+        assert_eq!(entries.len(), 1, "没挂也得看得见");
+        assert_eq!(entries[0].id, "never-attached");
+        assert_eq!(entries[0].attached, 0);
+    }
+
+    /// ⚠️ **语义 2026-11-09 变了**：清单是 legion 的共享资源 ⇒ 两个 agent
+    /// 看到**同一份** server 列表。各看各的是 `attach` 计数
+    /// （纯函数在 core 的 `attached_count_only_counts_when_ready` 验）。
+    #[test]
+    fn 清单共享_按_id_排序() {
         let registry = registry_with("t1", &["stopwatch"]);
         registry.lock().unwrap().attach("t2", "excalidraw");
 
         let inv = RegistryInventory {
             registry,
-            manager: Arc::new(Mutex::new(McpManager::new())),
+            manager: manager_with(&["stopwatch", "excalidraw"]),
         };
 
         let t1: Vec<String> = inv.inventory("t1").into_iter().map(|e| e.id).collect();
         let t2: Vec<String> = inv.inventory("t2").into_iter().map(|e| e.id).collect();
-        assert_eq!(t1, vec!["stopwatch"]);
-        assert_eq!(t2, vec!["excalidraw"]);
+        assert_eq!(t1, vec!["excalidraw", "stopwatch"], "共享且按 id 排序");
+        assert_eq!(t2, vec!["excalidraw", "stopwatch"]);
     }
 
-    /// ⚠️ 顺序稳定（`servers_of` 排过序）—— HUD 的缓存靠它
+    /// ⚠️ 顺序稳定（`McpManager::list` 排过序）—— HUD 的缓存靠它
     #[test]
     fn 顺序是排好的() {
         let inv = RegistryInventory {
             registry: registry_with("t1", &["zebra", "alpha", "mike"]),
-            manager: Arc::new(Mutex::new(McpManager::new())),
+            manager: manager_with(&["zebra", "alpha", "mike"]),
         };
         let ids: Vec<String> = inv.inventory("t1").into_iter().map(|e| e.id).collect();
         assert_eq!(ids, vec!["alpha", "mike", "zebra"]);

@@ -22,6 +22,7 @@ use std::sync::{Arc, Mutex};
 
 use ides_core::hook::Stage;
 use ides_core::{FakeLlm, TurnCtx};
+use legion_core::domain::mcp::{McpServerConfig, McpTransport};
 use legion_core::sensing::{McpEntry, McpInventorySource, McpState, MemoryActiveAgent};
 use legion_core::McpManager;
 mod common;
@@ -74,7 +75,7 @@ async fn system_prompt_with(inventory: Option<Arc<dyn McpInventorySource>>) -> S
     ctx.system_prompt().to_string()
 }
 
-/// ⭐⭐ **主验收**：给了 mcp_inventory ⇒ `mcp:` 那行真的进 system prompt。
+/// ⭐⭐ **主验收**：给了 mcp_inventory ⇒ `mcp manager:` 那行真的进 system prompt。
 #[tokio::test]
 async fn mcp_inventory_reaches_system_prompt() {
     let sp = system_prompt_with(Some(Arc::new(FixedInventory {
@@ -82,20 +83,31 @@ async fn mcp_inventory_reaches_system_prompt() {
             McpEntry {
                 id: "stopwatch".to_string(),
                 state: McpState::Ready { tools: 3 },
+                attached: 3,
             },
             McpEntry {
                 id: "github".to_string(),
                 state: McpState::Failed {
                     why: "connection refused".to_string(),
                 },
+                attached: 0,
             },
         ],
     })))
     .await;
 
     assert!(
-        sp.contains("mcp: stopwatch (ready, 3 tools), github (failed: connection refused)"),
+        sp.contains("mcp manager:"),
         "MCP 清单没进 system prompt —— 装配线断了。实际：\n{sp}"
+    );
+    assert!(
+        sp.contains("- stopwatch (ready, 3 tools, 3 attach)"),
+        "挂了的 server 没带上 attach 计数。实际：\n{sp}"
+    );
+    // ⭐ 核心：没挂的那个必须单独读得出来
+    assert!(
+        sp.contains("- github (failed: connection refused)"),
+        "failed 的原因没进 prompt。实际：\n{sp}"
     );
 }
 
@@ -103,11 +115,13 @@ async fn mcp_inventory_reaches_system_prompt() {
 ///
 /// 这条同时证明了上一条**不是恒真** —— 如果 sensor 无条件产出，
 /// 这条会红。
+/// ⚠️ 断言用 `mcp manager` **不是** `mcp:` —— key 现在是两词了，
+/// 拿旧的 `mcp:` 去断言会永远成立（**假绿**：改动后这行已经不含 `mcp:`）。
 #[tokio::test]
 async fn no_inventory_means_no_mcp_line() {
     let sp = system_prompt_with(None).await;
     assert!(
-        !sp.contains("mcp:"),
+        !sp.contains("mcp manager"),
         "没给 inventory 却出现了 mcp 行，实际：\n{sp}"
     );
     // ⚠️ 但其它感知照常（不能因为一个 sensor 缺席就整块空掉）
@@ -117,57 +131,108 @@ async fn no_inventory_means_no_mcp_line() {
     );
 }
 
-/// ⭐ 真注册表 + 真 manager：**「注册了但没起」必须报 `stopped`**。
+/// ⭐ 真注册表 + 真 manager：注册了但没起 ⇒ **只报 `0 attach`，不暗示不能用**。
 ///
 /// ⚠️ 这条不能用假 source 代劳 —— 它验的是
 /// `McpRegistry` / `McpManager` / `McpState` 三者的**形状真对得上**。
+/// ⚠️ 清单现在从 **manager**（全部注册）来，所以这里必须真 `register` 一个 ——
+/// 只 attach 不 register，HUD 里什么也不会出现（而那是**对的**：
+/// 注册表说“我挂了”，manager 说“压根没这个 server”，以 manager 为准）。
 #[tokio::test]
-async fn registered_but_not_started_shows_stopped() {
+async fn registered_but_not_started_does_not_say_unavailable() {
     let mut registry = McpRegistry::new();
     registry.attach("t1", "stopwatch");
     let registry = Arc::new(Mutex::new(registry));
-    let manager = Arc::new(Mutex::new(McpManager::new()));
+
+    let mut manager = McpManager::new();
+    manager
+        .register(McpServerConfig {
+            id: "stopwatch".to_string(),
+            name: "秒表".to_string(),
+            transport: McpTransport::Http {
+                url: "http://127.0.0.1:1/mcp".to_string(),
+                headers: vec![],
+            },
+        })
+        .expect("register 不该失败");
+    let manager = Arc::new(Mutex::new(manager));
 
     let inventory: Arc<dyn McpInventorySource> = Arc::new(RegistryInventory { registry, manager });
 
     let sp = system_prompt_with(Some(inventory)).await;
+    // ⭐ 核心：能看见、能 attach、**不暗示不能用**
     assert!(
-        sp.contains("mcp: stopwatch (stopped)"),
-        "注册了但没起 ⇒ stopped。实际：\n{sp}"
+        sp.contains("- stopwatch (0 attach)"),
+        "注册了但没起 ⇒ 只报 0 attach。实际：\n{sp}"
+    );
+    assert!(
+        !sp.contains("stopped"),
+        "HUD 里出现了 `stopped` —— agent 会读成“不能用”。实际：\n{sp}"
     );
 }
 
-/// ⚠️ 别的 agent 的 MCP 不该出现在我的 HUD 里（跨房间泄漏）。
+/// ⚠️ **别的 agent 的 attach 不许泄漏到我的 HUD 里**。
 ///
-/// ## ⚠️⚠️ 这条测试的**前提必须先钉住**
+/// ## ⚠️⚠️ 语义在 2026-11-09 变了一次（煊的 HUD 格式改定）
+///
+/// 以前：HUD = 「我挂了哪些」⇒ 别的 agent 的 server **根本不出现**。
+/// 现在：HUD = 「有哪些 + 我挂了几个」⇒ server 本身是 **legion 的共享资源**，
+/// 哪个 agent 都能看到、都能 attach。
+///
+/// ⇒ 真正的不变量从「t2 的 server 不出现」变成
+/// **「t2 的 attach 计数不出现」**（t1 看到的必须是 `0 attach`）。
+///
+/// 这不是放宽要求 —— **旧断言在新模型下是错的**：它会把
+/// 「我能不能发现这个 server」也一起禁掉，而那正是 `0 attach` 要解决的问题。
+///
+/// ## ⚠️ 前提必须先钉住
 ///
 /// 2026-11-03 负向验证时实测到：**第一版写法在「装配线断了」时也是绿的** ——
-/// 因为漏接线 ⇒ HUD 里压根没有 `mcp:` 行 ⇒ 「不含 t2-only-server」自然成立。
+/// 因为漏接线 ⇒ HUD 里压根没有 `mcp` 行 ⇒ 「不含 t2-only-server」自然成立。
 ///
 /// ⇒ 判据：**「不许出现 X」的断言，必须先把「该出现的 Y」钉住。**
-/// 所以这里给 t1 自己也挂一个 server：有 `t1-own` 出现，才证明得了
-/// `t2-only` 不出现是有意义的。
 #[tokio::test]
-async fn other_agents_mcp_does_not_leak() {
+async fn other_agents_attachment_does_not_leak() {
     let mut registry = McpRegistry::new();
     registry.attach("t1", "t1-own-server");
     registry.attach("t2", "t2-only-server");
+
+    let mut manager = McpManager::new();
+    for id in ["t1-own-server", "t2-only-server"] {
+        manager
+            .register(McpServerConfig {
+                id: id.to_string(),
+                name: id.to_string(),
+                transport: McpTransport::Http {
+                    url: "http://127.0.0.1:1/mcp".to_string(),
+                    headers: vec![],
+                },
+            })
+            .expect("register 不该失败");
+    }
+
     let inventory: Arc<dyn McpInventorySource> = Arc::new(RegistryInventory {
         registry: Arc::new(Mutex::new(registry)),
-        manager: Arc::new(Mutex::new(McpManager::new())),
+        manager: Arc::new(Mutex::new(manager)),
     });
 
     // system_prompt_with 造的 agent id 是 "t1"
     let sp = system_prompt_with(Some(inventory)).await;
 
-    // ① 前提：自己那份必须在（否则下面那条断言没有验证力）
+    // ① 前提：两边都得出现（否则下面的断言没有验证力）
     assert!(
         sp.contains("t1-own-server"),
-        "t1 自己的 server 没出现 —— 前提没成立，后面的「不泄漏」证明不了任何事。实际：\n{sp}"
+        "t1 自己的 server 没出现 —— 前提没成立，后面的断言证明不了任何事。实际：\n{sp}"
     );
-    // ② 结论：别人的不许在
     assert!(
-        !sp.contains("t2-only-server"),
-        "t1 的 HUD 里出现了 t2 的 server —— 跨 agent 泄漏。实际：\n{sp}"
+        sp.contains("t2-only-server"),
+        "t2 的 server 应该出现（共享资源），否则「0 attach」这条没意义。实际：\n{sp}"
+    );
+
+    // ② 结论：两条都是 0 attach（没起，也没挂给 t1）——
+    //    t2 把它挂上了，**但这个事实不该以任何形式出现在 t1 的计数里**
+    assert!(
+        !sp.contains("4 attach") && !sp.contains("1 attach"),
+        "出现了非 0 的 attach 计数 —— t2 的挂载泄漏到 t1 的 HUD 了。实际：\n{sp}"
     );
 }

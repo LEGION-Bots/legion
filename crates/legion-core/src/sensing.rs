@@ -272,6 +272,21 @@ pub struct McpEntry {
     /// server id（= 注册表里的 key，也是将来的文件名）
     pub id: String,
     pub state: McpState,
+    /// ⭐ 这个 server 的工具有**几个在“我”身上**（0 = 没挂）。
+    ///
+    /// ## 为什么 HUD 必须带这个数
+    ///
+    /// 只有 `state` 时，`stopped` 会被读成「**这东西不能用**」——
+    /// 实际语义是「还没人让它跑」。实测代价：一整天 13 个工具零使用，
+    /// 全程绕道去 bash + curl。
+    ///
+    /// 带上 `attach` 之后，同一行变成
+    /// `gitea (ready, 13 tools, 0 attach)` ——
+    /// **“不是不能用，是你没挂”**，两个意思彻底分开。
+    ///
+    /// ⚠️ 将来 `attach` 支持工具级 glob 后，这个数就不再是 0 或全量，
+    ///    而是“挂了几项”——所以一开始就存**数目**，不存 `bool`。
+    pub attached: usize,
 }
 
 /// server 的连接状态 —— ⚠️ 这是 [`McpServerStatus`] 的**投影**，不是第二个事实源。
@@ -301,14 +316,43 @@ impl McpState {
         }
     }
 
+    /// 挂了的时候，**实际挂上去几个工具** = server 的工具数。
+    ///
+    /// 没起 / 起不来 ⇒ 0（一个也没拿到，不是“挂了就能用”）。
+    ///
+    /// ⚠️ 这是个**纯函数**，刻意放在 core：`McpManager` 没有办法从
+    /// 外部注入 `Ready` 状态，放在 `legion-ides` 里这条分支就测不到。
+    pub fn attached_count(&self) -> usize {
+        match self {
+            Self::Ready { tools } => *tools,
+            _ => 0,
+        }
+    }
+
     /// 渲染成 HUD 里那个短词（**英文** —— HUD 是纯数据仪表盘）。
-    fn render(&self) -> String {
+    ///
+    /// `attached` = 这个 server 的工具有几个在我身上（见 [`McpEntry::attached`]）。
+    ///
+    /// ## ⚠️ 为什么没有 `stopped` 这个词（2026-11-09 晚，煊）
+    ///
+    /// > 「mcp-server 只要注册给了 legion MCP，即便因空闲被停了，也是**可用的**。
+    /// > 只是被 suspend 挂起了而已。」
+    ///
+    /// ⇒ **`suspended` 是平台内部状态，不是「不能用」。** HUD 一旦说出
+    /// `stopped`，agent 就会把它读成「这东西不行」——今天实测的代价是
+    /// **全天 13 个工具零使用**。
+    ///
+    /// 见 #314 §2.1 / §5.5。
+    fn render(&self, attached: usize) -> String {
         match self {
             Self::Ready { tools } => {
                 let unit = if *tools == 1 { "tool" } else { "tools" };
-                format!("ready, {tools} {unit}")
+                format!("ready, {tools} {unit}, {attached} attach")
             }
-            Self::Stopped => "stopped".to_string(),
+            // ⚠️ **不出现任何“停/不可用”的字眼**。
+            //    没起时**不知道**有几个工具（不 hold 就没有 tools/list），
+            //    所以宁可不报数字 —— 编一个比不报更坑。
+            Self::Stopped => format!("{attached} attach"),
             Self::Failed { why } => format!("failed: {why}"),
         }
     }
@@ -323,10 +367,15 @@ impl McpState {
 /// | 看不见什么 | 这里体现 |
 /// |---|---|
 /// | 有哪些 server **存在** | 清单本身（schema 里没有「不存在的工具」） |
-/// | 单个 server 贡献了**几个**工具 | `ready, 3 tools` |
+/// | 单个 server 贡献了**几个**工具 | `ready, 13 tools` |
+/// | **这些工具有几个在我身上** | `…, 0 attach` |
 /// | 注册了但**起不来** | `failed: <why>` |
 ///
-/// ⭐ 第三条最要紧：**agent 不知道自己缺什么，就不会去要。**
+/// ⭐ 第四条最要紧：**agent 不知道自己缺什么，就不会去要。**
+///
+/// ⭐⭐ 第三条是 2026-11-09 补的（煊）：没有它，`stopped` 会被读成
+/// 「这东西不能用」，而实际语义是「还没人让它跑」——实测代价是一整天
+/// 13 个工具零使用，全程绕道 bash + curl。`0 attach` 把两个意思分开了。
 ///
 /// ## ⚠️ 一个 MCP 都没有 ⇒ 不注入
 ///
@@ -359,15 +408,21 @@ impl Sensor for McpSensor {
             return vec![];
         }
 
-        let rendered: Vec<String> = entries
-            .iter()
-            .map(|e| format!("{} ({})", e.id, e.state.render()))
-            .collect();
+        // 每 server 一行：`  - id (ready, 3 tools, 0 attach)`
+        let mut body = String::new();
+        for e in &entries {
+            body.push_str(&format!("\n  - {} ({})", e.id, e.state.render(e.attached)));
+        }
 
-        // ⚠️ 单 key `mcp`、逗号分隔 —— 一行说明「我有哪些」。
-        //    不拆成每 server 一个 key：那会让 key 集合随 MCP 数量变，
-        //    将来「按 key 过滤」反而更难（要按前缀匹配）。
-        vec![("mcp".to_string(), rendered.join(", "))]
+        // ⚠️ **只有存在「没挂的」才给那句提示** ——
+        //    全挂上了就没人需要它（省 token，也少一处每轮都变的内容）。
+        if entries.iter().any(|e| e.attached == 0) {
+            body.push_str("\n\nUse legion-mcp list / attach to attach tools to use.");
+        }
+
+        // ⚠️ 单 key、多行值。**不拆成每 server 一个 key**：
+        //    那会让 key 集合随 MCP 数量变，将来「按 key 过滤」反而更难（要按前缀匹配）。
+        vec![("mcp manager".to_string(), body)]
     }
 }
 
@@ -746,10 +801,11 @@ mod tests {
         }
     }
 
-    fn entry(id: &str, state: McpState) -> McpEntry {
+    fn entry(id: &str, state: McpState, attached: usize) -> McpEntry {
         McpEntry {
             id: id.to_string(),
             state,
+            attached,
         }
     }
 
@@ -761,23 +817,86 @@ mod tests {
     #[test]
     fn mcp_renders_three_states() {
         let out = mcp_sensor(vec![
-            entry("stopwatch", McpState::Ready { tools: 3 }),
-            entry("excalidraw", McpState::Stopped),
+            entry("stopwatch", McpState::Ready { tools: 3 }, 3),
+            entry("excalidraw", McpState::Stopped, 0),
             entry(
                 "github",
                 McpState::Failed {
                     why: "connection refused".to_string(),
                 },
+                0,
             ),
         ])
         .read();
 
-        assert_eq!(out.len(), 1, "整个清单是**一行**");
-        assert_eq!(out[0].0, "mcp");
+        assert_eq!(out.len(), 1, "整个清单是**一个** key");
+        assert_eq!(out[0].0, "mcp manager");
         assert_eq!(
             out[0].1,
-            "stopwatch (ready, 3 tools), excalidraw (stopped), github (failed: connection refused)"
+            "\n  - stopwatch (ready, 3 tools, 3 attach)\n  - excalidraw (0 attach)\n  - github (failed: connection refused)\n\nUse legion-mcp list / attach to attach tools to use."
         );
+    }
+
+    /// ⭐⭐ **HUD 不许出现任何“停/不可用”的字眼**（煊 11-09 晚）。
+    ///
+    /// > 「mcp-server 只要注册给了 legion MCP，即便因空闲被停了，也是**可用的**。
+    /// > 只是被 suspend 挂起了而已。」
+    ///
+    /// 今天实测的代价：`state=stopped` 被读成「这东西不能用」⇒
+    /// **全天 13 个工具零使用**，全程 bash + curl。
+    ///
+    /// ⇒ 判据：**`Stopped` 渲染出来不许带 `stopped` / `suspended` / `off` 之类的词。**
+    /// 但 `failed` 必须照实报（那是**真的**不可用，且有原因）。
+    #[test]
+    fn mcp_never_says_unavailable_unless_failed() {
+        let out = mcp_sensor(vec![
+            entry("a", McpState::Ready { tools: 3 }, 3),
+            entry("b", McpState::Stopped, 0),
+        ])
+        .read();
+        let text = &out[0].1;
+        for forbidden in ["stopped", "suspended", "off", "down", "unavailable"] {
+            assert!(
+                !text.contains(forbidden),
+                "HUD 里出现了「{forbidden}」—— agent 会读成“不能用”，实际：{text}"
+            );
+        }
+        // 但失败必须照实说（那是真的不可用）
+        let failed = mcp_sensor(vec![entry(
+            "c",
+            McpState::Failed {
+                why: "handshake timeout".to_string(),
+            },
+            0,
+        )])
+        .read();
+        assert!(failed[0].1.contains("failed: handshake timeout"));
+    }
+
+    /// ⭐⭐ 全部挂上了 ⇒ **不给那句提示**（省 token，也少一处每轮都变的内容）。
+    #[test]
+    fn mcp_no_hint_when_all_attached() {
+        let out = mcp_sensor(vec![entry("only", McpState::Ready { tools: 2 }, 2)]).read();
+        assert!(
+            !out[0].1.contains("Use legion-mcp"),
+            "全挂上了不该还蹦提示，实际：{}",
+            out[0].1
+        );
+    }
+
+    /// ⭐⭐ 核心判据：**`0 attach` 必须单独读得出来**。
+    ///
+    /// `stopped` 曾经被读成「这东西不能用」（全天 13 个工具零使用），
+    /// 实际语义是「还没人让它跑」。有 `attach` 计数就能分开。
+    #[test]
+    fn mcp_attached_zero_is_distinguishable() {
+        let out = mcp_sensor(vec![
+            entry("not-attached", McpState::Ready { tools: 5 }, 0),
+            entry("attached", McpState::Ready { tools: 5 }, 5),
+        ])
+        .read();
+        assert!(out[0].1.contains("(ready, 5 tools, 0 attach)"));
+        assert!(out[0].1.contains("(ready, 5 tools, 5 attach)"));
     }
 
     /// ⚠️ **负向**：`failed` 的原因必须**原样**出现，不许吞成「加载失败」。
@@ -793,6 +912,7 @@ mod tests {
             McpState::Failed {
                 why: raw.to_string(),
             },
+            0,
         )])
         .read();
 
@@ -806,8 +926,8 @@ mod tests {
     /// 单数不写 "1 tools"。
     #[test]
     fn mcp_one_tool_is_singular() {
-        let out = mcp_sensor(vec![entry("solo", McpState::Ready { tools: 1 })]).read();
-        assert_eq!(out[0].1, "solo (ready, 1 tool)");
+        let out = mcp_sensor(vec![entry("solo", McpState::Ready { tools: 1 }, 1)]).read();
+        assert_eq!(out[0].1, "\n  - solo (ready, 1 tool, 1 attach)");
     }
 
     /// ⚠️ **常态不注入** —— 一个 MCP 都没有时一个字都不产出。
@@ -829,13 +949,14 @@ mod tests {
     #[test]
     fn mcp_preserves_source_order() {
         let out = mcp_sensor(vec![
-            entry("zzz", McpState::Stopped),
-            entry("aaa", McpState::Stopped),
+            entry("zzz", McpState::Stopped, 0),
+            entry("aaa", McpState::Stopped, 0),
         ])
         .read();
 
         assert_eq!(
-            out[0].1, "zzz (stopped), aaa (stopped)",
+            out[0].1,
+            "\n  - zzz (0 attach)\n  - aaa (0 attach)\n\nUse legion-mcp list / attach to attach tools to use.",
             "sensor 不该重排 —— 顺序由 source 决定"
         );
     }
@@ -844,13 +965,31 @@ mod tests {
     #[test]
     fn mcp_is_stable_across_reads() {
         let s = mcp_sensor(vec![
-            entry("a", McpState::Ready { tools: 2 }),
-            entry("b", McpState::Stopped),
+            entry("a", McpState::Ready { tools: 2 }, 2),
+            entry("b", McpState::Stopped, 0),
         ]);
         assert_eq!(s.read(), s.read(), "两次读取必须一模一样");
     }
 
     // ── McpState 投影（唯一映射点）──
+
+    /// ⭐⭐ 「挂了 = 真拿到工具」只在 `Ready` 成立。
+    ///
+    /// 这条不测就会错在：没起的 server 被算出 `attach=13`，
+    /// agent 以为工具在手上，去调就 `未知工具` —— 又一份“看着正常但过期”的状态。
+    #[test]
+    fn attached_count_only_counts_when_ready() {
+        assert_eq!(McpState::Ready { tools: 13 }.attached_count(), 13);
+        assert_eq!(McpState::Ready { tools: 0 }.attached_count(), 0);
+        assert_eq!(McpState::Stopped.attached_count(), 0);
+        assert_eq!(
+            McpState::Failed {
+                why: "boom".to_string()
+            }
+            .attached_count(),
+            0
+        );
+    }
 
     #[test]
     fn mcp_state_projects_from_status() {
