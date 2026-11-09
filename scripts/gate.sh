@@ -1,6 +1,21 @@
 #!/usr/bin/env bash
 #
-# 交付前的**完整闸门** —— 跑的正是 CI 跑的那几条，一条不多一条不少。
+# 交付前的**完整闸门** —— 目标：跑的就是 CI 跑的那几条，一条不多一条不少。
+#
+# ⚠️ 2026-11-09 之前这句话是**假的**（自述不等于事实）。实测三处偏差：
+#
+#   | 项 | CI | 本地（修前）|
+#   |---|---|---|
+#   | clippy | `--all-features -- -D warnings` | 少了 `--all-features` |
+#   | shutdown_contract | 单独一步 `--nocapture` | **完全没跑** |
+#   | 前端 | `npm run typecheck` / `npm test` | `npx tsc` + `npx svelte-check` / `npx vitest` |
+#
+#   ⇒ 这正是 AGENTS.md §3.2 说的「本地跑的命令必须逐字等于闸门跑的」。
+#     三处都已修。**以后再改这里，先去看 .gitea/workflows/ 对应那一步。**
+#
+# ⚠️ 唯一的**有意**差异：fmt。
+#    CI 用 `rustfmt --check` 逐文件（干净 runner 上 `cargo fmt` 会去拉 ides-core 的 git 依赖），
+#    本地用 `cargo fmt --all --check`。fmt.yaml 里论证过两者结果一致。
 #
 # # 为什么需要这个脚本（2026-10-26 真踩过）
 #
@@ -97,22 +112,53 @@ if [ "$MODE" != "fast" ]; then
   # ⭐ 第二条：跑过的闸门真的在测东西吗？（防「空壳」）
   step "闸门体检（每段都真的在测东西吗）" \
     python3 scripts/check-gate-coverage.py "$TEST_LOG"
+
   # ⚠️ **只在成功时删日志** —— 失败时保留，那是唯一证据（见上面的注释）
   [ "$FAIL" -eq 0 ] && rm -f "$TEST_LOG"
+
+  # ── 慢测那一条：CI 里是**单独一步**，这里以前漏了（2026-11-09 修）──
+  # ⚠️ `cargo test --workspace` 跑 <它>，但 CI 又单独跑了一遍 `--nocapture`。
+  #    为什么：`cargo test` 默认**捕获成功测试的 stdout**，那个测试的耗时断言
+  #    是在 stdout 里看的 ⇒ 不看 nocapture 输出等于没验。
+  #    本地以前不跑这一步 ⇒ **「本地全绿」不含这一条**，跟 CI 不同集。
+  step "shutdown_contract（--nocapture，CI 单独一步）" \
+    env SKIP_SLOW_CONTRACT=1 cargo test -p legion-ides --test shutdown_contract -- --nocapture
 fi
 
+# ── fmt ────────────────────────────────────────────────────────────────
+# ⚠️ 与 CI **机制不同、结果等价**（fmt.yaml 里已论证）：
+#    CI 用 `rustfmt --check --edition 2021 <git 跟踪的 .rs>`，
+#    因为干净 runner 上 `cargo fmt` 会为解析 workspace 去拉 ides-core（git 依赖）。
+#    本地有 git 缓存，`cargo fmt --all --check` 没这个问题，且实测两者输出一致。
 step "cargo fmt --all -- --check" cargo fmt --all -- --check
-step "cargo clippy --workspace --all-targets -D warnings" \
-  cargo clippy --workspace --all-targets -- -D warnings
+
+# ── clippy ─────────────────────────────────────────────────────────────
+# ⚠️⚠️ `--all-features` 不能少（2026-11-09 修）。
+#    CI 是 `--all-features -- -D warnings`，本地以前少了 `--all-features`。
+#    ⇒ **本地绿、CI 红**的经典成因（AGENTS.md §3.2 点名的就是这个）。
+#    当前 workspace 没有 `[features]` ⇒ 缺失暂时无害，**但那是将来埋雷**：
+#    一旦有人加 feature，两边立刻分叉，且没人会发现。
+step "cargo clippy --workspace --all-targets --all-features -D warnings" \
+  cargo clippy --workspace --all-targets --all-features -- -D warnings
 
 # ── 前端四闸门 ──────────────────────────────────────────────────────
+# ⚠️ 必须用 `npm run <script>`，**不用 `npx`**（2026-11-09 对齐 CI）。
+#
+#    CI（frontend.yaml:123-142）跑的是：
+#        npm run typecheck / check:tokens / check:i18n / check:hljs / npm test
+#    本地以前写成 `npx tsc` / `npx svelte-check` / `npx vitest`，两个问题：
+#      ① `npm run typecheck` = `tsc --noEmit && svelte-check --threshold error`
+#         —— 一条命令；本地拆成两条，**哪天 script 里加了东西就跟不上**
+#      ② frontend.yaml 第 37 行明写：「不能用 npx svelte-check：npx 在干净 runner
+#         上会现下包，慢 + 版本漂移」。本地有 node_modules 时 npx 走本地，
+#         但**一旦 node_modules 缺 .bin 就现下**（本机实测 `.bin` 就是缺的）。
 cd "$ROOT/crates/legion-webui"
 step "check:tokens" npm run -s check:tokens
 step "check:i18n" npm run -s check:i18n
 step "check:hljs" npm run -s check:hljs
-step "tsc --noEmit" npx tsc --noEmit
-step "svelte-check" npx svelte-check --threshold error
-step "vitest run" npx vitest run
+# ⚠️ 这一条 = tsc --noEmit && svelte-check --threshold error（CI 也是这一条）
+step "typecheck（tsc + svelte-check）" npm run -s typecheck
+step "npm test（vitest run）" npm run -s test
 
 cd "$ROOT"
 if [ "$FAIL" -ne 0 ]; then

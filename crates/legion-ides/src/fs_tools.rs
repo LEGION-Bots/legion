@@ -721,6 +721,13 @@ async fn atomic_write(path: &Path, data: &[u8], mode: Option<u32>) -> std::io::R
     }
 
     // 保留原文件权限（新文件默认 644，会悄悄改掉可执行位）
+    //
+    // ⚠️ `mode` 只有 unix 用得上 —— 但**参数不能去掉**：调用方按平台无关的方式
+    //    传它，去掉会让签名跟平台耦合。下面这行是「显式声明 Windows 上不用」，
+    //    不是掩盖（改叫 `_mode` 会让「这参数干嘛的」变含糊，见 #280）。
+    #[cfg(not(unix))]
+    let _ = mode;
+
     #[cfg(unix)]
     if let Some(m) = mode {
         use std::os::unix::fs::PermissionsExt;

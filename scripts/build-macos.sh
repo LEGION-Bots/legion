@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+#
+# 打 **Universal macOS dmg**（Intel + Apple Silicon 一个包）。
+#
+# 用法：
+#   ./scripts/build-macos.sh                    # release（发版用，慢）
+#   ./scripts/build-macos.sh --debug            # debug（临时验证，快）
+#   ./scripts/build-macos.sh --skip-frontend    # 复用已有 dist，不重跑前端构建
+#
+# ⚠️ **这个脚本只能在 macOS 上跑**，而且**没法在 CI 里跑**
+#    （没有 mac runner，煊本人手动跑 —— 见 #284 讨论）。
+#    代价：它坏了没人替你发现。所以每次发版跑完，**把输出贴进 Release 备注**，
+#    下一次有人能对照着看是哪一步变了。
+#
+# ─────────────────────────────────────────────────────────────────────────
+# 为什么要有这个脚本（每一步都能静默错，不是「命令长」）
+#
+# | 漏了什么 | 结果 |
+# |---|---|
+# | 少装一个 rust target | 构建直接失败（这个还好，是响的） |
+# | 忘了 `--target universal-apple-darwin` | **静默只打本机架构** —— 产物在，换台机就跑不了 |
+# | 硬编码产物路径 | 设了 `CARGO_TARGET_DIR` 就**找不到产物**（另一份脚本踩过） |
+# | 没先跑前端构建 | 打进 dmg 的是**旧 dist** —— 打开是上一版界面 |
+# | 构建期间锁屏 | 打 dmg 最后一步靠 Finder，**会挂住** |
+#
+# ⚠️ 与 `build-windows.sh` **共享同一套骨架**，改一处记得对一下另一边。
+# ─────────────────────────────────────────────────────────────────────────
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$REPO_ROOT"
+
+MODE="release"
+SKIP_FRONTEND=0
+for arg in "$@"; do
+  case "$arg" in
+    --debug)         MODE="debug" ;;
+    --skip-frontend) SKIP_FRONTEND=1 ;;
+    -h|--help)       sed -n '2,24p' "$0" | sed 's/^# \?//'; exit 0 ;;
+    *) echo "❌ 未知参数：$arg（试试 --help）" >&2; exit 1 ;;
+  esac
+done
+
+# ── 前置 1：必须在这台是 macOS ──────────────────────────────────────────
+HOST_TRIPLE="$(rustc -vV | awk '/^host:/{print $2}')"
+case "$HOST_TRIPLE" in
+  *-apple-darwin) ;;
+  *) echo "❌ 这个脚本只能在 macOS 上跑（当前 host = $HOST_TRIPLE）" >&2
+     echo "   Windows 用 ./scripts/build-windows.sh" >&2
+     exit 1 ;;
+esac
+echo "🍎 host = $HOST_TRIPLE"
+
+# ── 前置 2：两个 rust target 都得有（universal = 两个架构 lipo 成一个）──
+MISSING=()
+for t in x86_64-apple-darwin aarch64-apple-darwin; do
+  rustup target list --installed | grep -qx "$t" || MISSING+=("$t")
+done
+if [ ${#MISSING[@]} -gt 0 ]; then
+  echo "❌ 缺 rust target：${MISSING[*]}" >&2
+  echo "   修法：rustup target add ${MISSING[*]}" >&2
+  exit 1
+fi
+
+# ── 前置 3：依赖就位 ────────────────────────────────────────────────────
+if [ ! -d crates/legion-webui/node_modules ]; then
+  echo "❌ crates/legion-webui/node_modules 不存在" >&2
+  echo "   修法：cd crates/legion-webui && npm ci" >&2
+  exit 1
+fi
+
+# ── 前置 4：前端产物 ────────────────────────────────────────────────────
+if [ "$SKIP_FRONTEND" -eq 1 ]; then
+  echo "⏭  跳过前端构建（--skip-frontend）"
+  if [ ! -f crates/legion-webui/dist/index.html ]; then
+    echo "❌ --skip-frontend 但 dist/index.html 不存在，没法打包" >&2
+    exit 1
+  fi
+else
+  echo "🏗  前端构建…"
+  ( cd crates/legion-webui && npm run build )
+fi
+
+# ── 找 tauri CLI：优先直接用 node 调，绕开 .bin ────────────────────────
+# ⚠️ 绝对路径：下面会在 subshell 里 cd，相对路径会失效。
+TAURI_JS="$REPO_ROOT/crates/legion-webui/node_modules/@tauri-apps/cli/tauri.js"
+if [ ! -f "$TAURI_JS" ]; then
+  echo "❌ 找不到 $TAURI_JS" >&2
+  echo "   修法：cd crates/legion-webui && npm ci" >&2
+  exit 1
+fi
+TAURI() { node "$TAURI_JS" "$@"; }
+echo "🔧 tauri CLI = $(TAURI --version 2>&1 | tail -1)"
+
+# ── 构建 ────────────────────────────────────────────────────────────────
+# ⚠️ `--target universal-apple-darwin` 是**必须的**，漏了会静默只打本机架构。
+# ⚠️ `--config` 把 beforeBuildCommand 清空：前端上面已经构建过了。
+ARGS=(build --target universal-apple-darwin --config '{"build":{"beforeBuildCommand":""}}')
+[ "$MODE" = "debug" ] && ARGS+=(--debug)
+
+echo
+echo "🔨 开始构建（mode=$MODE）…"
+echo "   ⚠️ 首次会很久（要编两遍架构 + release 优化）"
+echo "   ⚠️ 构建期间别锁屏（打 dmg 最后一步靠 Finder，锁屏会挂住）"
+( cd crates/legion-webui && TAURI "${ARGS[@]}" )
+
+# ── 报告产物：**从 cargo 问，不猜路径** ─────────────────────────────────
+# ⚠️ 上一版硬编码 `target/universal-apple-darwin/release/bundle/dmg`，
+#    一旦设了 CARGO_TARGET_DIR 就静默报「没找到产物」。
+TARGET_DIR="$(cargo metadata --no-deps --format-version 1 \
+  | python3 -c 'import sys,json;print(json.load(sys.stdin)["target_directory"])')"
+DMG_DIR="$TARGET_DIR/universal-apple-darwin/$MODE/bundle/dmg"
+
+echo
+echo "✅ 构建完成"
+echo "   target_directory = $TARGET_DIR"
+if [ -d "$DMG_DIR" ]; then
+  ls -lht "$DMG_DIR"/*.dmg 2>/dev/null | head -3 || echo "   ⚠️ $DMG_DIR 里没有 .dmg（构建成功但产物不对？）"
+else
+  echo "   ⚠️ 没找到 $DMG_DIR —— 检查构建日志"
+fi
+
+echo
+echo "验收建议（脚本给不了，得人眼看）："
+echo "  1. hdiutil attach <dmg> 能挂上"
+echo "  2. 卷里 legion.app 双击能起（本机未签名也能起；换机器会被拦）"
+echo "  3. lipo -archs <app>/Contents/MacOS/legion 应输出 x86_64 arm64"
+echo
+echo "⚠️ 要给别人试，得配 Developer ID 证书 + 公证（否则 Gatekeeper 拦，"
+echo "   spctl 报 rejected, source=no usable signature）"
