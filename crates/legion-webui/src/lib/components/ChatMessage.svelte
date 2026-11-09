@@ -830,8 +830,9 @@
     margin: var(--sp-1) 0 0;
     color: var(--danger);
     font-size: var(--fs-meta);
-    /* ⚠️ 长错误兜底（#237）—— 错误文本来自后端，长度不由前端决定：
-       上游解析失败时曾经是整坨响应 JSON，撑爆整个聊天区。 */
+    /* ⚠️ 长错误兜底（issue 237）—— 错误文本来自后端，长度不由前端决定：
+       上游解析失败时曾经是整坨响应 JSON，撑爆整个聊天区。
+       （别在这里写 `#数字`：check-tokens 会把它当 hex 色值） */
     line-height: var(--lh-body);
     /* 最多 6 行（跟字号联动：改 --fs-base 时自动跟着走），超出滚动 */
     max-height: calc(var(--fs-meta) * var(--lh-body) * 6);
