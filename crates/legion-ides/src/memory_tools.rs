@@ -349,16 +349,67 @@ fn render_window(w: &RemWindow) -> String {
 //  memory_status：视角数据（不塞内容）
 // ══════════════════════════════════════════════════════════
 
-/// 一段连续的空白天。
+/// 一天 = 86400000 毫秒。
+///
+/// ⚠️ 自己定这个常量而不是从 ides-gnm 引 —— 理由同 [`now_ms`]：
+/// legion 不该为了一个常数多一条依赖。
+const DAY_MS: u64 = 86_400_000;
+
+/// 窗口里「0 天」的两种来源 —— 对 agent 的含义**完全相反**。
+///
+/// | 种类 | agent 该做什么 |
+/// |---|---|
+/// | `PreBirth` | **什么都不用做** —— 那时候没有你，搜也搜不到 |
+/// | `Blank` | **值得去搜** —— 可能有没被提炼的东西 |
+///
+/// 合并成一句「没有记忆」，agent 就会去搜一段根本不存在的历史。
+/// 这比不报更坏：它制造了一个**假的世界认知**。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ZeroKind {
+    /// 早于最早一条 REM —— 那时还没出生。
+    PreBirth,
+    /// 活过、但那几天一条 REM 都没有。
+    Blank,
+}
+
+/// 一段连续的「0 天」。
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct BlankRange {
+struct ZeroRun {
+    kind: ZeroKind,
     /// 这一段的**第一天**（本地 00:00 毫秒）。
     start_ms: u64,
     /// 连续几天。
     days: usize,
 }
 
-/// 把 `activity_by_day` 里的 0 天**合并成连续段**。
+/// 这一天是不是「出生前」—— 即它的**最后一毫秒**也早于最早那条 REM。
+///
+/// ## ⚠️ 为什么是 `day_start + DAY <= earliest` 而不是 `day_start < earliest`
+///
+/// `earliest` 是**精确到毫秒**的时刻（如 `10-26 16:58`），
+/// 而桶的 `day_start` 是那天 `00:00`。
+///
+/// 用 `day_start < earliest` 会把**出生那一天本身**判成出生前
+/// （`10-26 00:00 < 10-26 16:58` 成立）—— 但那天明明有记忆。
+/// 实际上那天 `count > 0` 走不到这里，可一旦分桶口径变了
+/// （比如 `earliest` 来自另一个 store），这个判断就会悄悄错一天。
+///
+/// `day_start + DAY <= earliest` 说的是「这一整天结束之前就出生了」——
+/// 语义正确，且**不依赖「那天 count 一定 > 0」这个巧合**。
+///
+/// ## ⚠️ `earliest == None` 时一律返回 false
+///
+/// 读不出最早时间就**不能断言**「那些天还没出生」。
+/// 保守方向是「宁可多报空白」—— 报多了 agent 最多白搜一次，
+/// 报少了 agent 会以为自己记得全。
+fn is_pre_birth(day_start_ms: u64, earliest_ms: Option<u64>) -> bool {
+    match earliest_ms {
+        Some(e) => day_start_ms.saturating_add(DAY_MS) <= e,
+        None => false,
+    }
+}
+
+/// 把 `activity_by_day` 里的 0 天**合并成连续段**，并按「出生前 / 真空白」分开。
 ///
 /// ## ⚠️ 为什么必须合并
 ///
@@ -370,23 +421,47 @@ struct BlankRange {
 /// 那样只知道**一共空几天**，不知道**空在哪**。
 /// 而「空在哪」才是 agent 决定「要不要去搜那一段」的依据 ——
 /// 这正是四象限 ④（不知道自己不知道）的全部意义。
-fn blank_ranges(activity: &[(u64, u32)]) -> Vec<BlankRange> {
-    let mut out: Vec<BlankRange> = Vec::new();
-    let mut cur: Option<BlankRange> = None;
+///
+/// ## ⭐ 为什么必须收 `earliest_ms`（#263）
+///
+/// 上一版没这个参数，于是窗口里**出生前**的天全被报成「没有记忆」。
+/// 真实现场：2026-11-07 seq 2126，t1 的库最早一条是 `10-26 16:58`，
+/// `STATUS_DAYS = 14`，窗口起点 `10-25` —— 报了「10月25日 这一天没有记忆」。
+/// **10/25 在出生前，那不是空白。**
+fn zero_runs(activity: &[(u64, u32)], earliest_ms: Option<u64>) -> Vec<ZeroRun> {
+    let mut out: Vec<ZeroRun> = Vec::new();
+    let mut cur: Option<ZeroRun> = None;
 
     for (ms, count) in activity {
-        if *count == 0 {
-            match &mut cur {
-                Some(r) => r.days += 1,
-                None => {
-                    cur = Some(BlankRange {
+        let kind = if *count > 0 {
+            None
+        } else if is_pre_birth(*ms, earliest_ms) {
+            Some(ZeroKind::PreBirth)
+        } else {
+            Some(ZeroKind::Blank)
+        };
+
+        match kind {
+            Some(k) => match &mut cur {
+                // 同一种 0 连续 ⇒ 并进同一段
+                Some(r) if r.kind == k => r.days += 1,
+                // 换了种类（出生前 → 真空白）⇒ 收掉上一段，开新段
+                _ => {
+                    if let Some(r) = cur.take() {
+                        out.push(r);
+                    }
+                    cur = Some(ZeroRun {
+                        kind: k,
                         start_ms: *ms,
                         days: 1,
-                    })
+                    });
+                }
+            },
+            None => {
+                if let Some(r) = cur.take() {
+                    out.push(r);
                 }
             }
-        } else if let Some(r) = cur.take() {
-            out.push(r);
         }
     }
     if let Some(r) = cur {
@@ -434,19 +509,56 @@ fn render_status(total: usize, earliest_ms: Option<u64>, activity: &[(u64, u32)]
         return out;
     }
 
-    // ── 「最近 N 天」的覆盖情况 ──
+    // ── ⭐⭐ 两种 0 分开算（#263）──
+    //
+    // 出生前的天**不进分母**：说「3 / 14 天」会被读成「11 天没记忆」，
+    // 而真相是那 11 天你还没出生。分母只算「你活过的日子」。
+    let runs = zero_runs(activity, earliest_ms);
+    let pre_birth_days: usize = runs
+        .iter()
+        .filter(|r| r.kind == ZeroKind::PreBirth)
+        .map(|r| r.days)
+        .sum();
+    let lived_days = activity.len().saturating_sub(pre_birth_days);
     let filled = activity.iter().filter(|(_, c)| *c > 0).count();
+
     out.push_str(&format!(
-        "\n最近 {} 天里有记忆的：{} / {} 天\n",
+        "\n最近 {} 天里：有记忆 {} 天 / 活过 {} 天\n",
         activity.len(),
         filled,
-        activity.len()
+        lived_days
     ));
 
-    // ── ⭐⭐ 空白段（四象限 ④ 的唯一出口）──
-    let blanks = blank_ranges(activity);
+    // ── 出生前（**不是空白**，是「那时候还没有你」）──
+    let pre_birth: Vec<&ZeroRun> = runs
+        .iter()
+        .filter(|r| r.kind == ZeroKind::PreBirth)
+        .collect();
+    for r in &pre_birth {
+        let when = fmt_day(r.start_ms);
+        if r.days == 1 {
+            out.push_str(&format!(
+                "· {when} 在你出生前 —— 那时候还没有你，不是空白\n"
+            ));
+        } else {
+            let last = fmt_day(r.start_ms + (r.days as u64 - 1) * DAY_MS);
+            out.push_str(&format!(
+                "· {when} – {last} 共 {} 天在你出生前 —— 那时候还没有你，不是空白\n",
+                r.days
+            ));
+        }
+    }
+    // ⚠️ `earliest_ms == None` 时 `is_pre_birth` 一律 false，
+    //    所以这里**不会**出现猜出来的「出生前」—— 宁可当空白报。
+
+    // ── ⭐⭐ 真空白段（四象限 ④ 的唯一出口）──
+    let blanks: Vec<&ZeroRun> = runs.iter().filter(|r| r.kind == ZeroKind::Blank).collect();
     if blanks.is_empty() {
-        out.push_str("（这段日子里每天都有记忆，没有空白）\n");
+        if pre_birth.is_empty() {
+            out.push_str("（这段日子里每天都有记忆，没有空白）\n");
+        } else {
+            out.push_str("（活过的日子里每天都有记忆，没有空白）\n");
+        }
     } else {
         for b in &blanks {
             let when = fmt_day(b.start_ms);
