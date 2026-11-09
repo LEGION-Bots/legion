@@ -51,64 +51,14 @@ fn read() -> ToolDescriptor {
         description: Some(
             r#"读取一个文本文件的内容。
 
-## 什么时候用
-
-· 要看代码 / 配置 / 日志 / 文档 —— 任何「我需要知道文件里写了什么」的场合。
-· ⚠️ **要改文件就用 `edit`**（改几行）或 `write`（整文件重写），别用 `read` 读出全文再整体写回 ——
-  那样中间别的进程改了文件，你会用陈旧的全文覆盖掉。
-
-## 参数
-
-· `path`（必填）：文件路径。**相对路径以你的家目录为基准**。
-· `offset` / `limit`（可选）：按行分页。大文件**必须**分页读 ——
-  不分页直接读几万行，会把上下文撑爆（而且你根本读不完）。
-
-## ⚠️ 它会在这些地方失败（如实报，别重试到天荒地老）
-
-| 情况 | 返回 |
-|---|---|
-| 文件不存在 | `error: not_found` |
-| 是个目录 | `error: is_a_directory`（要看目录请用 `bash` 的 `ls`） |
-| 二进制文件（图片 / PDF / 可执行） | `error: binary` —— ⚠️ **不要**试图当文本读，你会得到一堆乱码 |
-| 权限不够 | `error: permission_denied` |
-| 文件太大且没分页 | 返回前 N 行 + `truncated: true` + 总行数 |
-
-## 返回
-
-```jsonc
-{
-  "path": "…",          // 实际读的绝对路径（相对路径已展开）
-  "content": "…",       // 内容（带行号前缀）
-  "lines": 42,          // 这次读了几行
-  "totalLines": 1200,   // 文件总行数
-  "truncated": true,    // 是否还有没读的部分
-
-  "status": {
-    "encoding": "utf-8",
-    "lineEndings": "crlf",   // "lf" / "crlf" / "mixed" / "none"
-    "bom": false,            // 文件开头有没有 UTF-8 BOM
-    "crlfLines": 2,          // 仅 mixed 时给：多少处 CRLF
-    "lfLines": 1             // 仅 mixed 时给：多少处 LF
-  },
-
-  "notice": "…"         // ⭐ 只在需要提醒时才出现（CRLF / mixed / BOM）
-}
-```
-
-## ⭐ 注意 `notice` 和 `status.lineEndings`
-
-`content` 里的内容是**按行切好的**，所以 `\r\n` 的 `\r` 在里面看不见 ——
-这是正常的，你不用管。但如果 `notice` 出现了，**先读完再动手**：
-
-| notice 说 | 意思 | 你该怎么做 |
-|---|---|---|
-| CRLF | 文件用 `\r\n` 行尾 | 用 `edit` 时跨行锚点写 `\r\n`，**或者只取单行片段**（更稳） |
-| mixed | 混用两种行尾 | 尽量只取单行片段定位 |
-| BOM | 开头有 BOM | 不影响你，`edit` 照常写 |
-
-⚠️ **别忽略 notice 直接 `write` 回写** —— 那会把整个文件的行尾改掉。
-
-⚠️ **超大文件不要硬读** —— 先看 `totalLines`，再决定读哪一段。"#
+· 要看代码 / 配置 / 日志 / 文档 —— 任何「我需要知道文件里写了什么」的场合
+· ⚠️ 要改文件用 `edit`（改几行）或 `write`（整文件重写）—— 别 read 出全文再整体写回，中间别的进程改了，你会用陈旧全文覆盖掉
+· ⚠️ 大文件**必须**分页读（`offset` / `limit`）—— 不分页读几万行会撑爆上下文，而且你根本读不完
+· 超大文件先看 `totalLines`，再决定读哪一段
+· 失败都带 `error` 码，**如实报，别重试到天荒地老**：`not_found`（不存在）/ `is_a_directory`（要看目录用 `bash` 的 `ls`）/ `binary`（⚠️ 别当文本读，会是乱码）/ `permission_denied`
+· `truncated: true` ⇒ 还有没读的部分
+· ⚠️ `notice` 出现时**先读完再动手**：CRLF ⇒ `edit` 跨行锚点要写 `\r\n` 或只取单行片段；mixed ⇒ 只用单行片段定位；BOM ⇒ 不影响，`edit` 照常写
+· ⚠️ 别忽略 `notice` 直接 `write` 回写 —— 会把整个文件的行尾改掉"#
                 .to_string(),
         ),
         input_schema: Some(serde_json::json!({
@@ -124,7 +74,8 @@ fn read() -> ToolDescriptor {
                 },
                 "limit": {
                     "type": "integer",
-                    "description": "最多读几行（默认 2000）。"
+                    "default": 2000,
+                    "description": "最多读几行。"
                 }
             },
             "required": ["path"]
@@ -218,59 +169,16 @@ fn write() -> ToolDescriptor {
     ToolDescriptor {
         name: "write".to_string(),
         description: Some(
-            r#"写一个文件（**整文件写**，覆盖原有内容）。
+            r#"写一个文件（整文件写，覆盖原有内容）。
 
-## 什么时候用
-
-· 新建文件。
-· 全文替换 —— 你手里有**完整的新内容**时。
-
-⚠️ **只想改几行就用 `edit`**（不用重写整个文件，也不会误删行）——
-   `write` 是整文件覆盖，写少一行就是**删掉一行**。
-   （`bash` 的 `sed` 也能改，但正则转义和行尾处理更容易出错，优先用 `edit`。）
-
-## ⚠️ 覆盖已存在的文件时，返回里会明确告诉你
-
-这是刻意的（写操作必须回显 `changed`）：
-**你不会在不知情的情况下毁掉别人的文件**。
-
-如果返回里 `overwritten: true` 而且不是你预期的 —— 立刻停下来告诉用户。
-
-## 原子性
-
-写入是 `temp → fsync → rename`：**要么是新内容，要么还是旧内容，没有中间态**。
-中途被打断（超时 / 进程被杀）**不会**留下半截文件。
-
-⚠️ 代价：需要目标目录的**写权限**（要建临时文件）。
-所以「目录只读、但文件本身可写」这种情况会失败 —— 用 `bash` 加 `chmod` 处理。
-
-## 参数
-
-· `path`（必填）：文件路径。相对路径以你的家目录为基准。
-· `content`（必填）：完整的新内容。
-
-## 返回
-
-```jsonc
-{
-  "path": "…",           // 实际写的绝对路径
-  "bytes": 1234,         // 写入了多少字节
-  "created": true,       // 新建的
-  "overwritten": false,  // 覆盖了原有文件（⚠️ 这个为 true 时要看清楚）
-  "changed": [
-    { "field": "content", "from": "<132 字节>", "to": "<1234 字节>" }
-  ]
-}
-```
-
-## ⚠️ 会失败的情况
-
-· 路径是个目录 → `error: is_a_directory`
-· 父目录不存在 → `error: no_parent`（**你要先建目录**，工具不会替你猜）
-· 权限不够 → `error: permission_denied`
-
-⚠️ **delete 不是工具** —— 你删不了文件。要删请让用户自己操作，
-或者用 `bash` 的 `rm`（那会走命令行，同样危险，想清楚再动手）。"#
+· 新建文件；或全文替换 —— 你手里有**完整的新内容**时
+· ⚠️ 只想改几行就用 `edit` —— `write` 是整文件覆盖，**写少一行就是删掉一行**
+· `bash` 的 `sed` 也能改，但正则转义和行尾处理更容易出错，优先 `edit`
+· ⚠️ 返回 `overwritten: true` 而这不是你预期的 ⇒ **立刻停下来告诉用户**
+· 原子性：`temp → fsync → rename`，要么新内容要么旧内容，**没有中间态**；中断不留半截文件
+· ⚠️ 代价：需要目标目录的**写权限**（要建临时文件）—— 「目录只读但文件可写」会失败，用 `bash` 加 `chmod`
+· 失败：`is_a_directory` / `no_parent`（**你得先建目录**，工具不替你猜）/ `permission_denied`
+· ⚠️ **delete 不是工具** —— 你删不了文件；要删让用户自己操作，或用 `bash` 的 `rm`（同样危险，想清楚再动手）"#
                 .to_string(),
         ),
         input_schema: Some(serde_json::json!({
@@ -298,59 +206,14 @@ fn bash() -> ToolDescriptor {
         description: Some(
             r#"在你的家目录里执行一条 shell 命令。
 
-## 什么时候用
-
-· 跑构建 / 测试 / git / 包管理器 —— 任何「要调用外部程序」的场合。
-· 看目录结构（`ls` / `find` / `tree`）。
-· 管道组合（`grep` / `awk` / `sort` 这些 `read` 做不到的）。
-
-## ⚠️ 这是**逃生舱**，不是主路
-
-能用专门工具就别用 bash：
-
-| 你要做的事 | 该用 |
-|---|---|
-| 读文件 | `read`（它有分页，不会撑爆上下文） |
-| 写文件 | `write`（它会告诉你覆盖了什么） |
-| 改几行 | `read` + `write`，或 sed |
-
-为什么？因为 `bash` 的输出是**一坨 stdout**，没有结构 ——
-你没法知道「命中了几处」「改了哪个字段」，只能自己从文本里猜。
-
-## 参数
-
-· `command`（必填）：要执行的命令（`sh -c` 语义，所以管道 / 重定向都能用）。
-· `timeout_secs`（可选，默认 120）：
-  长任务给大一点；⚠️ **别给超大值** —— 卡住的命令会白占你一整轮的时间。
-
-## 工作目录
-
-**你的家目录**（`~/Documents/legion_home/workspace/<你>/`）。
-
-⚠️ 这意味着 `rm -rf *` / `git clean -fdx` / `npm init`
-**都打在你的家里**，不会误伤 legion 本体或别人的房间。
-但**这不是沙箱** —— 你仍然可以 `cd /` 去别的地方。
-**别去**。真想碰家外面的东西，先问用户。
-
-## 返回
-
-```jsonc
-{
-  "exitCode": 0,
-  "stdout": "…",         // 截断到 32KB，超了会标 truncated
-  "stderr": "…",
-  "cwd": "/Users/…/workspace/adai",
-  "durationMs": 1234,
-  "status": { "truncated": false }
-}
-```
-
-## ⚠️ 退出码非 0 **不是工具失败**
-
-命令跑完了但返回非 0（比如 `grep` 没匹配到 = 1）是**正常结果**，
-`error` 字段不会出现。你要自己看 `exitCode` 判断。
-
-真正的工具失败只有：超时 / 起不了进程 / cwd 不存在。"#
+· 跑构建 / 测试 / git / 包管理器 —— 任何「要调用外部程序」的场合
+· 看目录结构（`ls` / `find` / `tree`）；管道组合（`grep` / `awk` / `sort` 这些 `read` 做不到的）
+· ⚠️ 这是**逃生舱不是主路**：读文件用 `read`（有分页）、写文件用 `write`（会告诉你覆盖了什么）、改几行用 `edit`
+· 理由是 bash 的输出是一坨 stdout 没有结构 —— 你没法知道「命中了几处」「改了哪个字段」，只能从文本里猜
+· ⚠️ `rm -rf *` / `git clean -fdx` / `npm init` **都打在你的家里**，不误伤 legion 本体或别人的房间；但**这不是沙箱**，你仍可 `cd /` —— **别去**，真想碰家外面的东西先问用户
+· ⚠️ **退出码非 0 不是工具失败** —— `grep` 没匹配到 = 1 是**正常结果**，`error` 不会出现，你得自己看 `exitCode` 判断
+· 真正的工具失败只有：超时 / 起不了进程 / cwd 不存在
+· ⚠️ `timeout_secs` 别给超大值 —— 卡住的命令会白占你一整轮；`stdout` 截断到 32KB"#
                 .to_string(),
         ),
         input_schema: Some(serde_json::json!({
@@ -362,7 +225,8 @@ fn bash() -> ToolDescriptor {
                 },
                 "timeout_secs": {
                     "type": "integer",
-                    "description": "超时秒数（默认 120）。长任务给大一点，但别给超大值。"
+                    "default": 120,
+                    "description": "超时秒数。长任务给大一点，但别给超大值。"
                 }
             },
             "required": ["command"]

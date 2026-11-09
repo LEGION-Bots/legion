@@ -53,37 +53,16 @@ pub fn tools() -> Vec<ToolDescriptor> {
         description: Some(
             "管理 MCP server（**你自己装、自己挂**）。一个工具五个动作。\n\
              \n\
-             ## 动作\n\
-             \n\
              · `list` —— 有哪些 server、各自什么状态（装了没 / 起了没 / 挂给谁）\n\
-             · `install` —— 装一个：写配置 → 起进程 → **验证握手**。装完要 `attach` 才能用\n\
+             · `install` —— 装一个：写配置 → 起进程 → **验证握手**；装完要 `attach` 才能用\n\
              · `remove` —— 卸一个：停进程 → 清注册表 → 删配置\n\
-             · `attach` —— **挂给我**：工具出现在你的 schema 里\n\
-             · `detach` —— **从我身上摘掉**：工具消失，但 server 还在跑（别的 agent 还能用）\n\
-             \n\
-             ## ⚠️ 没有 enable / disable\n\
-             \n\
-             想让工具消失用 `detach`，想让工具出现用 `attach`。\n\
-             「起不起进程」是 attach 的副作用，不用你操心。\n\
-             \n\
-             ## 典型链路\n\
-             \n\
-             用户甩给你一份 MCP 文档（命令行或网址）→\n\
-             `install` → `attach` → 工具可用。\n\
-             \n\
-             装不上会返回**具体原因**（命令不在 PATH / 握手失败 / token 是占位符）——\n\
-             **自己修完重试**，别跳过。\n\
-             \n\
-             ## ⚠️ install 的失败是「保留现场」\n\
-             \n\
-             握手失败时**配置文件会留着**（错误信息里会说是哪个）。\n\
-             修好环境后重新 `install` 会覆盖它；不想要了就 `remove`。\n\
-             \n\
-             ## ⚠️ token 用 `${VAR}` 引用，别硬编码\n\
-             \n\
-             env / headers 里的密钥写成 `\"${GITHUB_TOKEN}\"`，不要写明文。\n\
-             写明文会警告；写成 `<您的令牌>` 这种占位符会**直接报错**\n\
-             （它能连上、能列工具，只在真调时报一个跟 token 毫无关系的编码错误）。"
+             · `attach` —— **挂给我**：工具出现在你的 schema 里；`detach` —— **从我身上摘掉**：工具消失但 server 还在跑（别的 agent 还能用）\n\
+             · ⚠️ **没有 enable / disable** —— 让工具消失用 `detach`，出现用 `attach`；「起不起进程」是 attach 的副作用，不用你操心\n\
+             · 典型链路：用户甩给你一份 MCP 文档 → `install` → `attach` → 工具可用\n\
+             · 装不上会返回**具体原因**（命令不在 PATH / 握手失败 / token 是占位符）—— **自己修完重试**，别跳过\n\
+             · ⚠️ install 失败是「保留现场」：握手失败时**配置文件会留着**（错误信息会说是哪个）—— 修好环境重新 `install` 会覆盖；不想要了就 `remove`\n\
+             · ⚠️ token 用 `${VAR}` 引用，**别硬编码**：env / headers 里的密钥写成 `\"${GITHUB_TOKEN}\"`，不要写明文\n\
+             · 写明文会警告；写成 `<您的令牌>` 这种占位符会**直接报错**（能连上、能列工具，只在真调时报一个跟 token 毫无关系的编码错误）"
                 .to_string(),
         ),
         input_schema: Some(serde_json::json!({
