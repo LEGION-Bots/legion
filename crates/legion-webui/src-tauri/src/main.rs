@@ -643,6 +643,8 @@ mod change_events;
 /// ⭐ 快捷键配置的 IPC 转发（业务在 `legion_core::hotkeys`）。
 mod hotkey_cmds;
 mod logging_bridge;
+/// ⭐ 偏好设置的 IPC 转发（业务在 `legion_core::preferences`）。
+mod pref_cmds;
 mod todo_cmds;
 
 /// 建主窗口 —— **并且在 webview 层把导航拦死**。
@@ -991,6 +993,9 @@ fn main() {
             // ⭐ 快捷键配置（#304 基建）—— 存 ~/.legion/hotkeys.json
             hotkey_cmds::read_hotkeys,
             hotkey_cmds::write_hotkeys,
+            // ⭐ 偏好设置（#308 收编 submitMode）—— ~/.legion/preferences.json
+            pref_cmds::read_preferences,
+            pref_cmds::write_preferences,
             // ⭐ Todo（平台模块第一个真实现）
             todo_cmds::list_todo_tree,
             // ⭐ 读条目只有一个入口：智能视图 / 列表视图都是它（query 参数不同而已）

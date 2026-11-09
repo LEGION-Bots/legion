@@ -36,6 +36,7 @@
 //! ⚠️ `null` 是**有意义的**（用户主动清空这个键位），不是「没配过」——
 //!    后者表现为**键不存在**。两者不能混。
 
+use crate::prefs;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -60,63 +61,23 @@ pub const FILE_NAME: &str = "hotkeys.json";
 /// 快捷键全废也比应用起不来好。这里如实报错是为了**测试能断言**，
 /// 以及将来能在「设置」里显示「你的配置文件坏了，已忽略」。
 pub fn load(root: &Path) -> Result<Option<Bindings>, String> {
-    let path = root.join(FILE_NAME);
-
-    let text = match std::fs::read_to_string(&path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("读 {} 失败：{e}", path.display())),
-    };
-
-    // 空文件当成「没配过」（手误清空内容不该让界面报错）
-    if text.trim().is_empty() {
-        return Ok(None);
-    }
-
-    let parsed: Bindings = serde_json::from_str(&text)
-        .map_err(|e| format!("{} 不是合法 JSON：{e}", path.display()))?;
-
-    Ok(Some(parsed))
+    prefs::load_json(&path(root))
 }
 
-/// 写配置（**原子写**）。
+/// 写配置（**原子写** —— 实现见 [`crate::prefs::save_json`]）。
 ///
 /// ## 为什么原子写
 ///
 /// 直接 `write` 到目标文件时，如果进程在写一半被杀（关窗口 / 崩溃 / 断电），
 /// 用户拿到的就是一个**截断的 JSON** ⇒ 下次启动配置全丢。
 /// 快捷键配置小但改得频繁（用户会连点几下试键位），这个窗口是真实存在的。
-///
-/// 做法：先写 `hotkeys.json.tmp`，再 `rename` —— 同一文件系统内的 rename 是原子的。
-///
-/// ## 为什么要 `create_dir_all`
-///
-/// 全新安装时 `~/.legion` 可能还不存在（首次改键比首次启动晚）。
 pub fn save(root: &Path, bindings: &Bindings) -> Result<(), String> {
-    std::fs::create_dir_all(root).map_err(|e| format!("建目录 {} 失败：{e}", root.display()))?;
-
-    let path = root.join(FILE_NAME);
-    let tmp = tmp_path(&path);
-
-    // 格式化输出（不是压成一行）—— 用户可能手改，diff 也要能看懂
-    let text = serde_json::to_string_pretty(bindings).map_err(|e| format!("序列化失败：{e}"))?;
-
-    std::fs::write(&tmp, text.as_bytes()).map_err(|e| format!("写 {} 失败：{e}", tmp.display()))?;
-
-    std::fs::rename(&tmp, &path).map_err(|e| {
-        // 失败了留下垃圾 tmp 不好，尽力清理（清不掉也不影响主要错误信息）
-        let _ = std::fs::remove_file(&tmp);
-        format!("替换 {} 失败：{e}", path.display())
-    })?;
-
-    Ok(())
+    prefs::save_json(&path(root), bindings)
 }
 
-/// 临时文件路径：`hotkeys.json` → `hotkeys.json.tmp`
-fn tmp_path(path: &Path) -> PathBuf {
-    let mut s = path.as_os_str().to_os_string();
-    s.push(".tmp");
-    PathBuf::from(s)
+/// `hotkeys.json` 的完整路径。
+pub fn path(root: &Path) -> PathBuf {
+    root.join(FILE_NAME)
 }
 
 #[cfg(test)]
@@ -184,7 +145,13 @@ mod tests {
         let root = tmp_root("no-tmp");
         save(&root, &sample()).unwrap();
         assert!(
-            !tmp_path(&root.join(FILE_NAME)).exists(),
+            !{
+                // 临时文件路径 = `<file>.tmp`（实现细节在 prefs，这里只拼出来断言）
+                let mut s = root.join(FILE_NAME).as_os_str().to_os_string();
+                s.push(".tmp");
+                PathBuf::from(s)
+            }
+            .exists(),
             "原子写的临时文件必须被 rename 掉，不能留残留"
         );
     }

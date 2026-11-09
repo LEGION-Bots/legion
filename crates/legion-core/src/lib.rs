@@ -147,6 +147,18 @@ pub mod todo;
 /// 能单跑：`cargo test -p legion-core hotkeys`。
 pub mod hotkeys;
 
+/// ⭐ **偏好设置文件的通用读写**（原子写 / 坏数据降级）。
+///
+/// 抽出来是因为**第二个消费者出现了**（`preferences` 的 submitMode）——
+/// 判据：第二个用户出现才抽，不是提前设计。
+pub mod prefs;
+
+/// ⭐ **偏好设置**（`~/.legion/preferences.json`）—— 目前只有「回车发送方式」。
+///
+/// ⚠️ 跟 `hotkeys` 分文件：那是**键位映射**（参与派发匹配），
+/// 这是**行为偏好**（不参与任何匹配）。塞一起将来拆不开。
+pub mod preferences;
+
 pub use domain::todo as todo_domain;
 
 pub use db::{Db, DbError};
