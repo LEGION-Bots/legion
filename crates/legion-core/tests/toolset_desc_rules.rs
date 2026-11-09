@@ -39,9 +39,9 @@ const TOTAL_MAX: usize = 1000;
 ///
 /// ⚠️ **只准放「已经有人在做、且有自己的 issue」的**，不是 TODO 列表。
 ///
-/// `legion_todo_` —— 9 条 desc 由 PR #269 治理（分支 `refactor/todo-desc-six-rules`）。
-/// **它合进来之后，这里必须变成空数组**，否则等于给自己留后门。
-const DEFERRED_PREFIX: &[&str] = &["legion_todo_"];
+/// 2026-11-09：曾经豁免 `legion_todo_`（PR #269 治理中），**它合进来之后清空**
+/// —— 否则等于给自己留后门。现在 todo 9 条已合规，清空后全局闸门覆盖全部工具。
+const DEFERRED_PREFIX: &[&str] = &[];
 
 fn is_deferred(name: &str) -> bool {
     DEFERRED_PREFIX.iter().any(|p| name.starts_with(p))
