@@ -229,11 +229,11 @@ tokio = { version = "1", features = [
 #     cargo check --workspace    → exit 0 / 0 warning
 #     cargo test --workspace     → exit 0，全绿（同 scripts/gate.sh）
 #     legion-ides 明细           → assembly 5 / host 4 / host_contract 12 / shutdown 2
-ides-core = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "d0402a5a3abe45ddf9505da3703476c0df01d246" }
+ides-core = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "1c1b24c5b34d2a8074743c8c81e7495bc941803e" }
 
 # ⚠️ 引它就必须在 **workspace 根** 有 [patch.crates-io] async-openai，否则编译失败。
 # ⚠️ rev 必须与 ides-core 完全相同 —— 否则 cargo 会拉两份，类型对不上。
-ides-llm-chat = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "d0402a5a3abe45ddf9505da3703476c0df01d246" }
+ides-llm-chat = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "1c1b24c5b34d2a8074743c8c81e7495bc941803e" }
 
 # ⚠️ 只在 `FakeAccount` 里用（开发/测试读 .env）。
 #
