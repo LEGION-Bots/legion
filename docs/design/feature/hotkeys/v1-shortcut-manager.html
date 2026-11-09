@@ -1,0 +1,713 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>legion · 快捷键管理 v1</title>
+<style>
+/* ════════════════════════════════════════════════════════════
+   这份稿子只回答一个问题：**快捷键这个东西在界面上长什么样**
+   —— 不是最终实现，是给人拍板用的。
+   
+   色值全部取自 crates/legion-webui/src/app.css 的真实 token
+   （这里不能写 var()，因为稿子是独立文件、不依赖构建）。
+   ════════════════════════════════════════════════════════════ */
+:root{
+  --bg:#08080a; --sunken-2:#0d0d11; --sunken:#101015; --app-bg:#0f0f13;
+  --pane:#14141a; --pane-2:#1c1c23; --hover:#23232b;
+  --border-soft:#202027; --border:#232329; --border-strong:#2a2a33; --border-hi:#3a3a45;
+  --text-1:#e6e6ec; --text-2:#a5a5b1; --text-3:#8f8f99; --text-4:#6b6b75; --text-5:#4d4d57;
+  --accent:#f5a524; --accent-soft:rgba(245,165,36,.14); --accent-hi:rgba(245,165,36,.18);
+  --accent-line:rgba(245,165,36,.45); --on-accent:#1a1207;
+  --danger:#e06c75; --danger-bg:rgba(224,108,117,.1); --danger-line:rgba(224,108,117,.35);
+  --ok:#6fae86;
+  --r-win:14px; --r-pane:12px; --r-item:10px; --r-sm:8px; --r-bubble:12px;
+  --shadow-pop:0 10px 28px rgba(0,0,0,.55);
+  --shadow-card:0 18px 48px rgba(0,0,0,.45);
+  --card-hi:rgba(255,255,255,.045);
+  --font-sans:-apple-system,BlinkMacSystemFont,"PingFang SC","Helvetica Neue",Arial,sans-serif;
+  --font-mono:ui-monospace,SFMono-Regular,"Cascadia Mono",Consolas,monospace;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{
+  background:var(--bg); color:var(--text-1); font:14px/1.55 var(--font-sans);
+  padding:28px 24px 80px; min-height:100vh;
+}
+.wrap{max-width:1180px;margin:0 auto}
+
+/* ── 页头 ── */
+.hd{margin-bottom:26px}
+.hd h1{font-size:19px;font-weight:600;letter-spacing:.2px}
+.hd .sub{color:var(--text-3);font-size:13px;margin-top:6px;max-width:760px;line-height:1.7}
+.hd code{font-family:var(--font-mono);font-size:.92em;background:var(--sunken);
+  padding:1px 6px;border-radius:5px;color:var(--accent)}
+
+/* ── 平台切换条 ── */
+.platbar{
+  display:flex;align-items:center;gap:12px;margin:20px 0 24px;
+  padding:11px 14px;background:var(--pane);border:1px solid var(--border);
+  border-radius:var(--r-pane);
+}
+.platbar .lb{font-size:12.5px;color:var(--text-3)}
+.seg{display:flex;gap:2px;background:var(--sunken);padding:3px;border-radius:var(--r-sm)}
+.seg button{
+  border:0;background:transparent;color:var(--text-3);font:inherit;font-size:12.5px;
+  padding:5px 14px;border-radius:6px;cursor:pointer;transition:.14s;
+}
+.seg button:hover{color:var(--text-1)}
+.seg button.on{background:var(--pane-2);color:var(--text-1);box-shadow:0 1px 3px rgba(0,0,0,.5)}
+.platbar .note{margin-left:auto;font-size:12px;color:var(--text-4)}
+
+/* ── 通用区块 ── */
+section{margin-bottom:34px}
+.sec-hd{display:flex;align-items:baseline;gap:10px;margin-bottom:12px}
+.sec-hd h2{font-size:14.5px;font-weight:600}
+.sec-hd .n{
+  font-family:var(--font-mono);font-size:11px;color:var(--accent);
+  background:var(--accent-soft);padding:2px 7px;border-radius:5px;
+}
+.sec-hd .why{font-size:12.5px;color:var(--text-4);margin-left:auto;max-width:520px;text-align:right;line-height:1.6}
+
+/* ══════════════════════════════════════
+   ① Settings 模态 —— 快捷键 tab
+   ══════════════════════════════════════ */
+.settings{
+  display:flex;background:var(--app-bg);border:1px solid var(--border);
+  border-radius:var(--r-win);box-shadow:var(--shadow-card);overflow:hidden;
+  height:600px;
+}
+/* 左导航（照搬现有 SettingsPanel 的形状） */
+.snav{
+  width:196px;flex:0 0 196px;background:var(--pane);border-right:1px solid var(--border);
+  padding:14px 10px;overflow:auto;
+}
+.snav .grp{
+  font-size:10.5px;color:var(--text-5);text-transform:uppercase;letter-spacing:.9px;
+  padding:10px 8px 5px;
+}
+.snav .item{
+  display:flex;align-items:center;gap:8px;width:100%;border:0;background:transparent;
+  color:var(--text-2);font:inherit;font-size:13px;text-align:left;
+  padding:7px 9px;border-radius:var(--r-sm);cursor:pointer;transition:.12s;
+}
+.snav .item:hover{background:var(--hover);color:var(--text-1)}
+.snav .item.on{background:var(--accent-soft);color:var(--text-1)}
+.snav .item .ic{width:16px;text-align:center;opacity:.8;font-size:13px}
+.snav .item .tag{
+  margin-left:auto;font-size:9.5px;color:var(--text-5);
+  border:1px solid var(--border-strong);padding:0 5px;border-radius:4px;
+}
+/* 右内容 */
+.sbody{flex:1;display:flex;flex-direction:column;min-width:0}
+.sbody-hd{
+  padding:16px 22px 13px;border-bottom:1px solid var(--border-soft);
+  display:flex;align-items:center;gap:12px;
+}
+.sbody-hd h3{font-size:14px;font-weight:600}
+.sbody-hd .cnt{font-size:12px;color:var(--text-4)}
+.search{
+  margin-left:auto;position:relative;
+}
+.search input{
+  width:210px;background:var(--sunken);border:1px solid var(--border);
+  border-radius:var(--r-sm);color:var(--text-1);font:inherit;font-size:12.5px;
+  padding:6px 10px 6px 28px;outline:none;transition:.14s;
+}
+.search input:focus{border-color:var(--accent-line);background:var(--pane-2)}
+.search input::placeholder{color:var(--text-5)}
+.search .mag{position:absolute;left:9px;top:50%;transform:translateY(-50%);color:var(--text-5);font-size:12px}
+
+.slist{flex:1;overflow:auto;padding:8px 14px 18px}
+.sgroup{margin-top:14px}
+.sgroup:first-child{margin-top:6px}
+.sgroup-t{
+  font-size:11px;color:var(--text-5);text-transform:uppercase;letter-spacing:.8px;
+  padding:0 8px 6px;
+}
+/* 一行命令 */
+.cmd{
+  display:flex;align-items:center;gap:12px;padding:8px 10px;border-radius:var(--r-sm);
+  transition:background .12s;
+}
+.cmd:hover{background:var(--hover)}
+.cmd .name{font-size:13px;color:var(--text-1)}
+.cmd .desc{font-size:11.5px;color:var(--text-4);margin-left:8px}
+.cmd .spacer{flex:1}
+
+/* ⭐ 键位胶囊 —— 全稿的核心元件 */
+.kbd{
+  display:inline-flex;align-items:center;gap:0;font-family:var(--font-mono);
+  font-size:11.5px;line-height:1;color:var(--text-2);
+  background:var(--sunken);border:1px solid var(--border-strong);
+  border-bottom-width:2px;border-radius:6px;padding:4px 7px;
+  cursor:pointer;transition:.12s;white-space:nowrap;user-select:none;
+}
+.kbd:hover{border-color:var(--border-hi);color:var(--text-1);background:var(--pane-2)}
+.kbd.rec{
+  background:var(--accent-soft);border-color:var(--accent-line);color:var(--accent);
+  animation:pulse 1.1s ease-in-out infinite;
+}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.55}}
+.kbd.clash{
+  background:var(--danger-bg);border-color:var(--danger-line);color:var(--danger);
+}
+.kbd .sep{color:var(--text-5);margin:0 1px}
+.kbd.empty{color:var(--text-5);font-style:italic;font-family:var(--font-sans)}
+
+/* 恢复默认（行内，hover 才出） */
+.reset{
+  border:0;background:transparent;color:var(--text-5);font:inherit;font-size:11px;
+  cursor:pointer;padding:2px 6px;border-radius:5px;opacity:0;transition:.12s;
+}
+.cmd:hover .reset{opacity:1}
+.reset:hover{color:var(--accent);background:var(--accent-soft)}
+
+/* 冲突提示 */
+.clashmsg{
+  display:none;align-items:center;gap:6px;font-size:11.5px;color:var(--danger);
+  padding:2px 10px 4px 10px;
+}
+.clashmsg.on{display:flex}
+
+/* 底部 */
+.sfoot{
+  padding:11px 20px;border-top:1px solid var(--border-soft);
+  display:flex;align-items:center;gap:10px;font-size:12px;color:var(--text-4);
+}
+.sfoot .btn{
+  border:1px solid var(--border-strong);background:var(--pane-2);color:var(--text-2);
+  font:inherit;font-size:12px;padding:5px 12px;border-radius:var(--r-sm);cursor:pointer;
+  transition:.12s;
+}
+.sfoot .btn:hover{border-color:var(--border-hi);color:var(--text-1)}
+.sfoot .right{margin-left:auto;display:flex;gap:8px}
+
+/* ══════════════════════════════════════
+   ② 三种 hint 形态
+   ══════════════════════════════════════ */
+.forms{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.card{
+  background:var(--pane);border:1px solid var(--border);border-radius:var(--r-pane);
+  padding:18px 20px;
+}
+.card h4{font-size:12.5px;font-weight:600;color:var(--text-1);margin-bottom:4px}
+.card .h4sub{font-size:11.5px;color:var(--text-4);margin-bottom:16px;line-height:1.6}
+.stage{
+  background:var(--sunken);border:1px solid var(--border-soft);border-radius:var(--r-item);
+  padding:16px;display:flex;flex-direction:column;gap:12px;align-items:flex-start;
+}
+
+/* 形态 A：文字按钮 + 右侧 hint */
+.tbtn{
+  display:inline-flex;align-items:center;gap:8px;border:1px solid var(--border-strong);
+  background:var(--pane-2);color:var(--text-1);font:inherit;font-size:13px;
+  padding:6px 10px;border-radius:var(--r-sm);cursor:pointer;transition:.12s;
+}
+.tbtn:hover{border-color:var(--border-hi);background:var(--hover)}
+.tbtn .hint{
+  font-family:var(--font-mono);font-size:10.5px;color:var(--text-5);
+  padding-left:8px;border-left:1px solid var(--border);margin-left:2px;
+}
+
+/* 形态 B：纯图标按钮 */
+.ibtn{
+  position:relative;width:30px;height:30px;display:inline-flex;align-items:center;
+  justify-content:center;border:1px solid var(--border-strong);background:var(--pane-2);
+  color:var(--text-2);border-radius:var(--r-sm);cursor:pointer;font-size:14px;
+  transition:.12s;
+}
+.ibtn:hover{border-color:var(--border-hi);color:var(--text-1);background:var(--hover)}
+.row{display:flex;gap:8px;align-items:center}
+/* tooltip —— 悬停才出 */
+.tip{
+  position:absolute;bottom:calc(100% + 8px);left:50%;transform:translateX(-50%) translateY(2px);
+  background:var(--pane-2);border:1px solid var(--border-strong);
+  border-radius:var(--r-sm);padding:6px 9px;white-space:nowrap;
+  display:flex;align-items:center;gap:9px;
+  box-shadow:var(--shadow-pop);opacity:0;pointer-events:none;
+  transition:opacity .12s .32s, transform .12s .32s;  /* ⚠️ 延迟 320ms，跟系统 tooltip 习惯一致 */
+  z-index:20;
+}
+.ibtn:hover .tip{opacity:1;transform:translateX(-50%) translateY(0)}
+.tip .tl{font-size:12px;color:var(--text-1);font-family:var(--font-sans)}
+.tip .tk{
+  font-family:var(--font-mono);font-size:10.5px;color:var(--text-3);
+  background:var(--sunken);border:1px solid var(--border);border-radius:4px;
+  padding:2px 5px;
+}
+.tip::after{
+  content:"";position:absolute;top:100%;left:50%;transform:translateX(-50%);
+  border:4px solid transparent;border-top-color:var(--border-strong);
+}
+
+/* 形态 C：菜单项 */
+.menu{
+  background:var(--pane-2);border:1px solid var(--border-strong);border-radius:var(--r-item);
+  padding:5px;box-shadow:var(--shadow-pop);min-width:210px;
+}
+.mitem{
+  display:flex;align-items:center;gap:10px;padding:6px 9px;border-radius:6px;
+  font-size:12.5px;color:var(--text-2);cursor:pointer;
+}
+.mitem:hover{background:var(--hover);color:var(--text-1)}
+.mitem .mk{
+  margin-left:auto;font-family:var(--font-mono);font-size:10.5px;color:var(--text-5);
+}
+.mitem.danger:hover{color:var(--danger);background:var(--danger-bg)}
+.msep{height:1px;background:var(--border-soft);margin:4px 6px}
+
+/* ══════════════════════════════════════
+   ③ 判据 / 待定
+   ══════════════════════════════════════ */
+.rules{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.rule{
+  background:var(--pane);border:1px solid var(--border);border-radius:var(--r-pane);
+  padding:15px 17px;
+}
+.rule .rt{font-size:12.5px;font-weight:600;margin-bottom:7px;display:flex;gap:7px;align-items:center}
+.rule .rt .dot{width:6px;height:6px;border-radius:50%;background:var(--accent);flex:0 0 6px}
+.rule p{font-size:12px;color:var(--text-3);line-height:1.72}
+.rule code{font-family:var(--font-mono);font-size:.92em;background:var(--sunken);
+  padding:1px 5px;border-radius:4px;color:var(--accent)}
+.rule.warn{border-color:var(--danger-line);background:var(--danger-bg)}
+.rule.warn .rt .dot{background:var(--danger)}
+.rule.warn p{color:var(--text-2)}
+
+.todo{
+  margin-top:16px;background:var(--pane);border:1px solid var(--border);
+  border-radius:var(--r-pane);padding:16px 20px;
+}
+.todo h4{font-size:12.5px;font-weight:600;margin-bottom:12px}
+.todo ol{margin-left:18px;display:flex;flex-direction:column;gap:9px}
+.todo li{font-size:12.5px;color:var(--text-2);line-height:1.65}
+.todo li b{color:var(--text-1)}
+.todo .q{color:var(--accent);font-family:var(--font-mono);font-size:11px;margin-right:5px}
+
+/* 录制提示浮层 */
+.recbar{
+  position:fixed;bottom:22px;left:50%;transform:translateX(-50%) translateY(80px);
+  background:var(--pane-2);border:1px solid var(--accent-line);border-radius:var(--r-item);
+  padding:10px 18px;display:flex;align-items:center;gap:12px;
+  box-shadow:var(--shadow-pop);opacity:0;transition:.18s;z-index:99;
+}
+.recbar.on{opacity:1;transform:translateX(-50%) translateY(0)}
+.recbar .k{
+  font-family:var(--font-mono);font-size:12px;color:var(--accent);
+  background:var(--accent-soft);padding:3px 8px;border-radius:5px;min-width:60px;text-align:center;
+}
+.recbar .t{font-size:12px;color:var(--text-3)}
+.recbar .esc{font-size:11px;color:var(--text-5)}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="hd">
+    <h1>快捷键管理 · v1</h1>
+    <div class="sub">
+      这一版回答三件事：<b>改键在哪改</b> · <b>键位提示长什么样</b> · <b>纯图标按钮怎么显示</b>。
+      所有键位都是<b>活的</b> —— 点一下就能录，改完按钮上的提示会立刻跟着变。
+    </div>
+  </div>
+
+  <!-- 平台切换 -->
+  <div class="platbar">
+    <span class="lb">模拟平台</span>
+    <div class="seg">
+      <button data-plat="mac" class="on">macOS</button>
+      <button data-plat="win">Windows / Linux</button>
+    </div>
+    <span class="note">同一份配置，两条渲染 —— 配置里只存 <code style="font-family:var(--font-mono);color:var(--accent)">Mod+N</code>，平台差异在显示层解决</span>
+  </div>
+
+  <!-- ══════════ ① Settings 快捷键页 ══════════ -->
+  <section>
+    <div class="sec-hd">
+      <span class="n">01</span>
+      <h2>Settings → 快捷键</h2>
+      <span class="why">现有 SettingsPanel 里那个 disabled + “soon” 的入口，就是这一页</span>
+    </div>
+
+    <div class="settings">
+      <!-- 左导航 -->
+      <nav class="snav">
+        <div class="grp">伙伴</div>
+        <button class="item"><span class="ic">◎</span>伙伴管理</button>
+        <div class="grp">界面</div>
+        <button class="item"><span class="ic">◐</span>外观</button>
+        <button class="item on"><span class="ic">⌨</span>快捷键</button>
+        <div class="grp">平台</div>
+        <button class="item"><span class="ic">▤</span>工具</button>
+        <button class="item"><span class="ic">◇</span>MCP 服务</button>
+        <div class="grp">其他</div>
+        <button class="item"><span class="ic">? </span>关于</button>
+      </nav>
+
+      <!-- 右内容 -->
+      <div class="sbody">
+        <div class="sbody-hd">
+          <h3>快捷键</h3>
+          <span class="cnt" id="cnt">7 项</span>
+          <div class="search">
+            <span class="mag">⌕</span>
+            <input id="q" placeholder="搜索命令…" autocomplete="off">
+          </div>
+        </div>
+
+        <div class="slist" id="slist"></div>
+
+        <div class="sfoot">
+          <span>点键位即可修改，按 <b style="color:var(--text-3)">Esc</b> 取消</span>
+          <div class="right">
+            <button class="btn" id="resetAll">全部恢复默认</button>
+            <button class="btn">完成</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══════════ ② 三种 hint 形态 ══════════ -->
+  <section>
+    <div class="sec-hd">
+      <span class="n">02</span>
+      <h2>键位提示的三种形态</h2>
+      <span class="why">下面这些跟上面那页是<b>同一份数据</b> —— 改上面的键，这里会同步变</span>
+    </div>
+
+    <div class="forms">
+
+      <!-- A 文字按钮 -->
+      <div class="card">
+        <h4>A · 文字按钮 + 右侧 hint</h4>
+        <div class="h4sub">空间够的地方。键位<b>弱化</b>到 --text-5，不跟按钮文字抢注意力。</div>
+        <div class="stage">
+          <button class="tbtn"><span>＋</span>新会话<span class="hint" data-hint="session.new">⌘N</span></button>
+          <button class="tbtn"><span>⌘</span>打开设置<span class="hint" data-hint="settings.open">⌘,</span></button>
+          <button class="tbtn"><span>■</span>停止生成<span class="hint" data-hint="chat.abort">⌘.</span></button>
+        </div>
+      </div>
+
+      <!-- B 纯图标 -->
+      <div class="card">
+        <h4>B · 纯图标按钮 → tooltip 里显示</h4>
+        <div class="h4sub">
+          没地方放文字。<b>悬停</b>看提示（我加了 320ms 延迟，跟系统 tooltip 习惯一致 ——
+          鼠标扫过去不会闪）
+        </div>
+        <div class="stage">
+          <div class="row">
+            <button class="ibtn">＋
+              <span class="tip"><span class="tl">新会话</span><span class="tk" data-hint="session.new">⌘N</span></span>
+            </button>
+            <button class="ibtn">⚙
+              <span class="tip"><span class="tl">设置</span><span class="tk" data-hint="settings.open">⌘,</span></span>
+            </button>
+            <button class="ibtn">⠿
+              <span class="tip"><span class="tl">命令面板</span><span class="tk" data-hint="palette.open">⌘K</span></span>
+            </button>
+            <button class="ibtn">■
+              <span class="tip"><span class="tl">停止生成</span><span class="tk" data-hint="chat.abort">⌘.</span></span>
+            </button>
+          </div>
+          <div style="font-size:11.5px;color:var(--text-5);line-height:1.6">
+            ↑ 鼠标停上去试试
+          </div>
+        </div>
+      </div>
+
+      <!-- C 菜单 -->
+      <div class="card">
+        <h4>C · 菜单项右侧对齐</h4>
+        <div class="h4sub">下拉 / 右键菜单。<b>右对齐</b>是关键 —— 左对齐会跟文字混在一起看不出来。</div>
+        <div class="stage">
+          <div class="menu">
+            <div class="mitem">新会话<span class="mk" data-hint="session.new">⌘N</span></div>
+            <div class="mitem">打开设置<span class="mk" data-hint="settings.open">⌘,</span></div>
+            <div class="mitem">命令面板<span class="mk" data-hint="palette.open">⌘K</span></div>
+            <div class="msep"></div>
+            <div class="mitem danger">停止生成<span class="mk" data-hint="chat.abort">⌘.</span></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- D 输入框相关（我加的） -->
+      <div class="card">
+        <h4>D · 输入框内不劫持<span style="color:var(--accent);font-size:10px;margin-left:6px">← 我加的</span></h4>
+        <div class="h4sub">
+          焦点在输入框时，<b>裸键不触发</b>（否则打字的 <code style="font-family:var(--font-mono);color:var(--accent)">n</code> 会变成“新会话”）。
+          <b>带修饰键的仍然触发</b> —— 这是 VS Code 的行为。
+        </div>
+        <div class="stage" style="width:100%">
+          <textarea id="demoInput" placeholder="在这里打字试试 —— 按 n 不会新建会话" style="
+            width:100%;height:62px;resize:none;background:var(--sunken-2);
+            border:1px solid var(--border);border-radius:var(--r-sm);
+            color:var(--text-1);font:inherit;font-size:12.5px;padding:9px 11px;outline:none;
+          "></textarea>
+          <div style="font-size:11.5px;color:var(--text-5)" id="inputLog">焦点：无</div>
+        </div>
+      </div>
+
+    </div>
+  </section>
+
+  <!-- ══════════ ③ 判据 ══════════ -->
+  <section>
+    <div class="sec-hd">
+      <span class="n">03</span>
+      <h2>几条判据（拍板时看这个）</h2>
+    </div>
+
+    <div class="rules">
+      <div class="rule">
+        <div class="rt"><span class="dot"></span>配置只存 Mod，显示才分平台</div>
+        <p>
+          存储里写 <code>Mod+N</code>，显示时 mac→<code>⌘N</code>、win→<code>Ctrl+N</code>。
+          <b>绝不能存成 `⌘N`</b> —— 那样换台机器就废了。
+        </p>
+      </div>
+      <div class="rule">
+        <div class="rt"><span class="dot"></span>键位提示必须从同一份表读</div>
+        <p>
+          按钮上那个 <code>⌘N</code> 和 Settings 里那个 <code>⌘N</code> 是<b>同一个来源</b>。
+          如果各写各的，症状就是「改了键，按钮上的没变」—— 跟 #33 的「实时有、刷新没」同一个病。
+        </p>
+      </div>
+      <div class="rule warn">
+        <div class="rt"><span class="dot"></span>冲突不能静默覆盖</div>
+        <p>
+          两个命令绑同一个键，用户必须<b>当场看见</b>（见上面那个红色胶囊）。
+          静默后者胜 = 用户觉得“我明明设了啊”。
+        </p>
+      </div>
+      <div class="rule">
+        <div class="rt"><span class="dot"></span>不是所有按键都该进这张表</div>
+        <p>
+          列表里按 <code>↓</code> 移到下一项 —— 那是<b>组件自己的交互</b>，不是命令。
+          收编进来只会让人困惑（“把‘下移’改成 ⌘Q？”）。
+        </p>
+      </div>
+    </div>
+
+    <div class="todo">
+      <h4>要你拍板的</h4>
+      <ol>
+        <li><span class="q">Q1</span><b>命令面板（<code style="font-family:var(--font-mono);color:var(--accent)">⌘K</code>）这次做不做？</b>
+          我倾向<b>表先建、hotkey 先跑、palette 后接</b> —— 同一张表，不是两件事。但这决定这次工作量的上限。</li>
+        <li><span class="q">Q2</span><b>首批收多少个？</b>
+          我建议 <b>10-15 个</b>高频动作（新会话 / 设置 / 停止 / 切面板…），现有 55 处里其余保持原样。</li>
+        <li><span class="q">Q3</span><b>配置存哪？</b>
+          我倾向 <code style="font-family:var(--font-mono);color:var(--accent)">~/.legion/hotkeys.json</code>，跟 MCP 配置同级（属用户资产，卸载不删）。</li>
+        <li><span class="q">Q4</span><b>纯图标按钮的 tooltip，要不要统一成一个组件？</b>
+          现在 legion 里 tooltip 散着好几套写法，顺手统一是好事，但会扩大改动面。</li>
+      </ol>
+    </div>
+  </section>
+
+</div>
+
+<!-- 录制提示浮层 -->
+<div class="recbar" id="recbar">
+  <span class="t">按下新的组合键…</span>
+  <span class="k" id="recKeys">…</span>
+  <span class="esc">Esc 取消</span>
+</div>
+
+<script>
+/* ══════════════════════════════════════════════════════════════
+   数据层：**一张表**，三个视图（Settings / 按钮 hint / tooltip）
+   ══════════════════════════════════════════════════════════════ */
+
+const DEFAULT_KEYS = {
+  "session.new":   "Mod+N",
+  "settings.open": "Mod+,",
+  "chat.abort":    "Mod+.",
+  "palette.open":  "Mod+K",
+  "panel.toggle":  "Mod+B",
+  "chat.focus":    "Mod+L",
+  "agent.next":    "Mod+Alt+Down",
+};
+
+const LABELS = {
+  "session.new":   "新会话",
+  "settings.open": "打开设置",
+  "chat.abort":    "停止生成",
+  "palette.open":  "命令面板",
+  "panel.toggle":  "收起 / 展开侧栏",
+  "chat.focus":    "聚焦输入框",
+  "agent.next":    "切换到下一个伙伴",
+};
+
+const GROUPS = [
+  { name: "会话",   ids: ["session.new", "chat.abort"] },
+  { name: "界面",   ids: ["settings.open", "panel.toggle"] },
+  { name: "导航",   ids: ["palette.open", "chat.focus", "agent.next"] },
+];
+
+// 运行时状态：改键只改这一份
+const keys = { ...DEFAULT_KEYS };
+let platform = "mac";
+let recording = null;   // 正在录的命令 id
+
+/* ── 格式化：配置存 Mod，显示分平台 ─────────────────────── */
+const MAC_SYM = { Mod: "⌘", Shift: "⇧", Alt: "⌥", Ctrl: "⌃" };
+const WIN_SYM = { Mod: "Ctrl", Shift: "Shift", Alt: "Alt", Ctrl: "Ctrl" };
+
+/* ⚠️ 方向键也得按平台换：mac 用箭头符号（⌘⌥↓），win 用词（Ctrl+Alt+Down）。
+   第一版漏了这里，写成 `⌘⌥DOWN` —— 不伦不类。 */
+const MAC_ARROW = { ArrowUp: "↑", ArrowDown: "↓", ArrowLeft: "←", ArrowRight: "→",
+                    Up: "↑", Down: "↓", Left: "←", Right: "→" };
+const WIN_ARROW = { ArrowUp: "Up", ArrowDown: "Down", ArrowLeft: "Left", ArrowRight: "Right",
+                    Up: "Up", Down: "Down", Left: "Left", Right: "Right" };
+
+function fmt(k) {
+  if (!k) return "";
+  const mod = platform === "mac" ? MAC_SYM : WIN_SYM;
+  const arrow = platform === "mac" ? MAC_ARROW : WIN_ARROW;
+
+  const parts = k.split("+").map(p => {
+    if (mod[p]) return mod[p];
+    if (arrow[p]) return arrow[p];
+    return p.toUpperCase();
+  });
+
+  // mac 用符号连着写（⌘⌥↓）；win 用 + 分隔（Ctrl+Alt+Down）
+  return platform === "mac" ? parts.join("") : parts.join("+");
+}
+
+/* ── 渲染 Settings 列表 ─────────────────────────────────── */
+function render() {
+  const q = (document.getElementById("q").value || "").trim().toLowerCase();
+  const list = document.getElementById("slist");
+  let total = 0;
+  let html = "";
+
+  for (const g of GROUPS) {
+    const ids = g.ids.filter(id =>
+      !q || LABELS[id].toLowerCase().includes(q) || fmt(keys[id]).toLowerCase().includes(q)
+    );
+    if (!ids.length) continue;
+    html += `<div class="sgroup"><div class="sgroup-t">${g.name}</div>`;
+    for (const id of ids) {
+      total++;
+      // 冲突检测：有没有别的命令用同一个键
+      const clash = Object.keys(keys).filter(k => k !== id && keys[k] === keys[id] && keys[id]);
+      const isClash = clash.length > 0;
+      const isRec = recording === id;
+      const k = keys[id];
+
+      html += `<div class="cmd" data-cmd="${id}">
+        <span class="name">${LABELS[id]}</span>
+        <span class="spacer"></span>
+        <button class="reset" data-reset="${id}" title="恢复默认">恢复默认</button>
+        <button class="kbd ${isRec ? "rec" : ""} ${isClash ? "clash" : ""}" data-rec="${id}">${
+          isRec ? "按下按键…" : (k ? fmt(k) : `<span class="empty">未绑定</span>`)
+        }</button>
+      </div>`;
+      if (isClash) {
+        html += `<div class="clashmsg on" style="padding-left:10px">
+          ⚠ 与「${LABELS[clash[0]]}」重复 —— 后者会赢，但你应该当场知道
+        </div>`;
+      }
+    }
+    html += `</div>`;
+  }
+  list.innerHTML = html || `<div style="padding:24px;color:var(--text-5);font-size:12.5px">没有匹配的命令</div>`;
+  document.getElementById("cnt").textContent = `${total} 项`;
+  syncHints();
+}
+
+/* ── 同步所有 hint（按钮 / tooltip / 菜单）──────────────── */
+function syncHints() {
+  document.querySelectorAll("[data-hint]").forEach(el => {
+    const id = el.dataset.hint;
+    el.textContent = keys[id] ? fmt(keys[id]) : "";
+  });
+}
+
+/* ── 事件：点键位 → 录制 ────────────────────────────────── */
+document.getElementById("slist").addEventListener("click", e => {
+  const recBtn = e.target.closest("[data-rec]");
+  if (recBtn) {
+    recording = recBtn.dataset.rec;
+    document.getElementById("recbar").classList.add("on");
+    document.getElementById("recKeys").textContent = "…";
+    render();
+    return;
+  }
+  const resetBtn = e.target.closest("[data-reset]");
+  if (resetBtn) {
+    const id = resetBtn.dataset.reset;
+    keys[id] = DEFAULT_KEYS[id];
+    render();
+  }
+});
+
+/* ── 录制：全局 keydown ─────────────────────────────────── */
+const MOD_KEYS = new Set(["Meta", "Control", "Alt", "Shift"]);
+
+document.addEventListener("keydown", e => {
+  if (!recording) return;
+
+  if (e.key === "Escape") {
+    recording = null;
+    document.getElementById("recbar").classList.remove("on");
+    render();
+    e.preventDefault();
+    return;
+  }
+
+  e.preventDefault();
+
+  // 只按了修饰键 —— 等主键
+  if (MOD_KEYS.has(e.key)) {
+    document.getElementById("recKeys").textContent = e.key;
+    return;
+  }
+
+  const parts = [];
+  if (e.metaKey || e.ctrlKey) parts.push("Mod");
+  if (e.altKey) parts.push("Alt");
+  if (e.shiftKey) parts.push("Shift");
+
+  let key = e.key;
+  if (key === " ") key = "Space";
+  if (key.length === 1) key = key.toUpperCase();
+  // 逗号 / 点 这类符号保持原样
+  parts.push(key);
+
+  keys[recording] = parts.join("+");
+  recording = null;
+  document.getElementById("recbar").classList.remove("on");
+  render();
+});
+
+/* ── 平台切换 ───────────────────────────────────────────── */
+document.querySelectorAll("[data-plat]").forEach(b => {
+  b.addEventListener("click", () => {
+    document.querySelectorAll("[data-plat]").forEach(x => x.classList.remove("on"));
+    b.classList.add("on");
+    platform = b.dataset.plat;
+    render();
+  });
+});
+
+/* ── 搜索 ───────────────────────────────────────────────── */
+document.getElementById("q").addEventListener("input", render);
+
+/* ── 全部恢复默认 ───────────────────────────────────────── */
+document.getElementById("resetAll").addEventListener("click", () => {
+  Object.assign(keys, DEFAULT_KEYS);
+  render();
+});
+
+/* ── 输入框不劫持的演示 ─────────────────────────────────── */
+const di = document.getElementById("demoInput");
+const dl = document.getElementById("inputLog");
+di.addEventListener("focus", () => { dl.textContent = "焦点：输入框（裸键不触发快捷键）"; });
+di.addEventListener("blur",  () => { dl.textContent = "焦点：无（裸键恢复触发）"; });
+
+/* 初始渲染 */
+render();
+</script>
+</body>
+</html>
