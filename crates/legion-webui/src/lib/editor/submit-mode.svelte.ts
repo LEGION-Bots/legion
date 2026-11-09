@@ -1,80 +1,213 @@
 /**
  * 「回车发送」档位的 store —— 把 `enter.ts` 的纯逻辑接到 `$state` + 存储上（**薄**）。
  *
- * 照 `appearance/enter.svelte.ts` 的手法：**逻辑在纯函数里（有单测），
- * 这里只做三件事**：持有状态、读写 storage、暴露给组件。
+ * ══════════════════════════════════════════════════════════════
+ * 2026-11-09 改：存储从 localStorage 搬到 `~/.legion/preferences.json`
+ * ══════════════════════════════════════════════════════════════
  *
- * ## 为什么单开一个 store（不塞进 theme / appearance）
+ * 阿呆 #305 原先把档位存 `localStorage["legion.submitMode"]`，并在注释里
+ * 预留了这句话：
  *
- * 判据是「**改一个会不会影响另一个**」—— 不会。存储键也分开
- * （`legion.submitMode` vs `legion.theme` vs `legion.reportEnter`）：
- * 合成一个将来拆不开。
+ * > 等基建起来，这里**一行都不用改**，改的只是"谁读它"。
  *
- * ## ⚠️ 将来要搬到「快捷键」面板
+ * 现在就是「谁读它」变了，机制**一行没改**（`decideEnter` 纯函数、四档、
+ * `getMode` 传 getter —— 全部保留）。
  *
- * 煊 2026-11-09：切入点是**键位绑定**，理应住在快捷键那一节；
- * 但快捷键基建还没有（他让 cet 先研究）。
+ * ## 为什么必须搬（不是「统一好看」）
  *
- * ⇒ 现在的做法：**逻辑和存储先按最终形态放好**（纯函数 + 独立键），
- *    只在 UI 上先挂进「快捷键」节。等基建起来，
- *    这里**一行都不用改**，改的只是"谁读它"。
- *    （判据：把一个东西放对位置的成本，远低于先塞进错的抽屉再搬。）
+ * ⚠️ **`LEGION_HOME` 隔离会失灵** —— 破坏性测试靠
+ * `LEGION_HOME=/tmp/legion-dev` 换数据根，但 localStorage 在
+ * **WebView 自己的用户目录**，不跟着走 ⇒ 测试里改的档位会串进真实配置。
+ *
+ * ## ⚠️ 最大的坑：老用户不能重新设一遍
+ *
+ * #305 已经合并上线，**用户可能已经改过档位**。所以启动时要迁移：
+ *
+ * ```
+ * ① 读 localStorage 老键
+ * ② 有值 → 写进 Rust 文件 → 清掉 localStorage 键（一次性）
+ * ③ 没有 → 直接读 Rust 文件
+ * ```
+ *
+ * ⚠️ 迁移必须**先写新存储成功，再清老键** —— 顺序反了又恰好写失败，
+ * 用户的设置就**真丢了**（老的新的一起没）。
+ *
+ * ⚠️ 迁移完成后一定要清老键，否则下次启动又读到它，把用户后来的修改盖回去。
+ *
+ * ## 为什么 `set` 仍是同步的
+ *
+ * 调用方（`MarkdownInput` / 设置界面）是**用户点一下就要立刻看到变化**的。
+ * 写盘失败不该让按钮看起来没反应。
+ * ⇒ 内存先改（同步），落盘异步 fire-and-forget（失败只记日志）。
+ * 这跟 `hotkeys` store 是同一条判据。
  */
 
-import {
-  SUBMIT_MODE_KEY,
-  parseSubmitMode,
-  type SubmitMode,
-} from "./enter";
+import { SUBMIT_MODE_KEY, parseSubmitMode, type SubmitMode } from "./enter";
+import type { PreferencesFile } from "$lib/ipc/contract";
+import { ipc } from "$lib/ipc";
 
-/** 存储能力（注入 ⇒ 可测 / 隐私模式下静默降级） */
+/**
+ * 存储能力。
+ *
+ * ⚠️ **异步** —— 真实现走 IPC（读文件）。但 `set` 不等它（见文件头注释）。
+ */
 export type SubmitModeStorage = {
-  get(key: string): string | null;
-  set(key: string, value: string): void;
+  /** 读文件里存的档位（原始字符串；null = 没配过） */
+  load(): Promise<string | null>;
+  /** 写文件（fire-and-forget，失败只记日志） */
+  save(mode: string): Promise<void>;
 };
 
-function localStorageAdapter(): SubmitModeStorage {
+/**
+ * localStorage 老键的读取 —— **只用于迁移**。
+ *
+ * 单独抽出来是为了让迁移逻辑能单测（注入假的 reader）。
+ */
+export type LegacyReader = {
+  /** 读老键；没有返回 null */
+  read(): string | null;
+  /** 迁移完成后清掉老键 */
+  clear(): void;
+};
+
+export function legacyLocalStorageReader(): LegacyReader {
   return {
-    get: (k) => {
+    read() {
       try {
-        return globalThis.localStorage?.getItem(k) ?? null;
+        return globalThis.localStorage?.getItem(SUBMIT_MODE_KEY) ?? null;
       } catch {
         return null;
       }
     },
-    set: (k, v) => {
+    clear() {
       try {
-        globalThis.localStorage?.setItem(k, v);
+        globalThis.localStorage?.removeItem(SUBMIT_MODE_KEY);
       } catch {
-        /* 忽略 —— 设置不该因存储崩了而挂 */
+        /* 隐私模式之类 —— 清不掉不影响功能，下次启动会再试一次 */
       }
     },
   };
 }
 
-function createSubmitModeStore(storage: SubmitModeStorage = localStorageAdapter()) {
-  /** 初始值：存储里有什么就是什么（垃圾值归默认，见 `parseSubmitMode`） */
-  let value = $state<SubmitMode>(parseSubmitMode(storage.get(SUBMIT_MODE_KEY)));
+/**
+ * 真实存储：走 IPC 读写 `~/.legion/preferences.json`。
+ *
+ * ⚠️ **回写要保持整份**（带 `unknown` 字段）—— 本版本不认识的偏好
+ * 不能因为「我改了 submitMode」就被删掉。
+ * 所以保存前先读一次当前文件，把 submitMode 换掉再整份写回。
+ */
+export function ipcPreferencesStorage(): SubmitModeStorage {
+  return {
+    async load() {
+      const file = await ipc.call("readPreferences", {});
+      return file?.submitMode ?? null;
+    },
+    async save(mode) {
+      // 先读回整份（保住未知字段），再换掉 submitMode 写回
+      let current: PreferencesFile = {};
+      try {
+        current = (await ipc.call("readPreferences", {})) ?? {};
+      } catch {
+        /* 读不到就当空的 —— 至少把这次改动存下去 */
+      }
+      await ipc.call("writePreferences", { prefs: { ...current, submitMode: mode as SubmitMode } });
+    },
+  };
+}
 
+/**
+ * 内存存储 —— 单测用。
+ *
+ * ⚠️ 它**不模拟** localStorage：迁移逻辑要单独测（见 `legacy` 参数）。
+ */
+export function memoryStorage(initial: string | null = null): SubmitModeStorage {
+  let v = initial;
+  return {
+    load: async () => v,
+    save: async (m) => {
+      v = m;
+    },
+  };
+}
+
+export function createSubmitModeStore(
+  storage: SubmitModeStorage = ipcPreferencesStorage(),
+  legacy: LegacyReader = legacyLocalStorageReader(),
+) {
   /**
-   * 选一档。
+   * 初始值：**先用默认**，然后异步从存储读回来。
    *
-   * ⚠️ **没有「关掉」这个操作** —— 跟「正文出现动画」同一条判据
-   * （煊 2026-11-09：不是可以关闭的，默认就得选一个）。
-   *
-   * 值域里只有四个合法档位 ⇒ 写进去的永远是用户选的那个，
-   * 不存在"关了还记着哪个"的不一致。
+   * ⚠️ 不能同步读（IPC 是异步的）⇒ 首帧会是默认档位。
+   * 这个瞬间的差异应该是无害的：用户还没按键。
+   * （如果哪天有地方依赖「首帧就是正确档位」，得改成阻塞初始化。）
    */
+  let value = $state<SubmitMode>(parseSubmitMode(null));
+
+  /** 是否已经从存储载入过（防止设置界面在载入前显示错的档位） */
+  let ready = $state(false);
+
+  /** 内存里的值立刻生效，落盘异步（失败不打扰用户） */
   function set(next: SubmitMode): void {
     value = next;
-    storage.set(SUBMIT_MODE_KEY, next);
+    void storage.save(next).catch(() => {
+      /* 存不住 = 下次启动丢，但这次操作是成功的 —— 不弹错 */
+    });
+  }
+
+  /**
+   * 启动时载入 + 迁移。
+   *
+   * 顺序（⚠️ 不能反，见文件头注释）：
+   * 1. 读文件 —— 有值就用它（文件是权威，因为它才是新位置）
+   * 2. 文件没有 → 读 localStorage 老键
+   * 3. 老键有值 → **先写文件**，成功了才清老键
+   */
+  async function load(): Promise<void> {
+    try {
+      const fromFile = await storage.load();
+      if (fromFile != null) {
+        // 文件里有值 ⇒ 新位置已经是权威，老键（如果有）该清掉
+        value = parseSubmitMode(fromFile);
+        legacy.clear();
+        ready = true;
+        return;
+      }
+
+      // 文件没有 ⇒ 看看老位置（#305 时代存的）
+      const fromLegacy = legacy.read();
+      if (fromLegacy != null) {
+        const parsed = parseSubmitMode(fromLegacy);
+        value = parsed;
+        /*
+         * ⚠️ **先写新存储，成功了再清老键**。
+         * 顺序反过来的话：写失败 + 已清老键 = 用户设置真丢了。
+         * 这里失败也不清 —— 下次启动会再试一次迁移。
+         */
+        try {
+          await storage.save(parsed);
+          legacy.clear();
+        } catch {
+          /* 写失败：保留老键，下次再迁 */
+        }
+      }
+      // 都没值 ⇒ 保持默认（send）
+    } catch {
+      /* 读失败 ⇒ 用默认，不阻塞启动 */
+    } finally {
+      ready = true;
+    }
   }
 
   return {
     get value() {
       return value;
     },
+    /** 是否已载入完成（首帧可能是默认值，见 `value` 的注释） */
+    get ready() {
+      return ready;
+    },
     set,
+    load,
   };
 }
 
@@ -89,4 +222,4 @@ export function getSubmitModeStore(): SubmitModeStore {
 }
 
 /** 测试用：造一个独立实例（带注入的存储） */
-export { createSubmitModeStore };
+export { createSubmitModeStore as createStore };

@@ -842,6 +842,35 @@ export interface Commands {
     result: boolean;
   };
   /**
+   * ⭐ **读偏好设置** —— `~/.legion/preferences.json`。
+   *
+   * `null` = 文件不存在 / 坏了 ⇒ 前端全用默认值。
+   *
+   * ## 为什么跟 hotkeys 分开（不是洁癖）
+   *
+   * | | hotkeys | preferences |
+   * |---|---|---|
+   * | 装什么 | 命令 id → 组合键 | 行为偏好（submitMode）|
+   * | 谁消费 | 全局派发器（参与匹配）| `MarkdownInput` 内部 |
+   *
+   * ⚠️ `submitMode` 的四档里 `double-enter` **根本不是键位**，塞进 hotkeys 表
+   * 它就成了「没有键的键位」，自相矛盾。
+   */
+  readPreferences: {
+    args: Record<string, never>;
+    result: PreferencesFile | null;
+  };
+  /**
+   * ⭐ **写偏好设置**。
+   *
+   * ⚠️ 传的是**整份**（不是稀疏差异）—— 因为它带 `unknown` 字段回写：
+   * 本版本不认识的偏好原样带出去，避免「新旧版本来回切一次就丢设置」。
+   */
+  writePreferences: {
+    args: { prefs: PreferencesFile };
+    result: boolean;
+  };
+  /**
    * ⭐ **列出所有 agent** —— 扫 `~/.legion/profiles/` **发现**（不是编的）。
    *
    * 真实现：`crates/legion-core`（Rust，能单跑）。快通道里由 mock 返回夹具。
@@ -1758,3 +1787,26 @@ export type PlatformDomain = "todo";
  *    后者在 JSON 里表现为**键不存在**。
  */
 export type HotkeyBindings = Record<string, string | null>;
+
+/**
+ * `~/.legion/preferences.json` 的形状。
+ *
+ * ⚠️ **camelCase**（跟 Rust 的 `#[serde(rename)]` 对齐，也跟老 localStorage 键
+ * `legion.submitMode` 风格一致）。
+ *
+ * ⚠️ `unknown` 是**向前兼容的容器** —— 本版本不认识的偏好字段原样保留、写回时带出去。
+ * 没有它的话，「新版本加了偏好 → 用户回滚到旧版本 → 旧版本一读写就把它删了」。
+ */
+export type PreferencesFile = {
+  submitMode?: SubmitModeValue;
+  /** 本版本不认识的偏好 —— 原样保留，别删（见上面注释） */
+  [k: string]: unknown;
+};
+
+/**
+ * 回车发送方式的四档。
+ *
+ * ⚠️ 跟 `lib/editor/enter.ts` 的 `SubmitMode` 必须一致。
+ * 这里单独定义是为了让 IPC 契约**不依赖编辑器模块**（契约是更底层的东西）。
+ */
+export type SubmitModeValue = "send" | "cmd-enter" | "double-enter" | "newline";

@@ -13,6 +13,7 @@ import type {
   ToolCallPage,
   ToolDescriptor,
   TurnBrief,
+  PreferencesFile,
 } from "./contract";
 import type {
   CommandArgs,
@@ -65,6 +66,17 @@ const mockHotkeyStore = {
   },
 };
 
+/** 偏好设置的内存态 —— 同样**刷新即失效**（判据见 `readPreferences`） */
+const mockPrefStore = {
+  _v: null as PreferencesFile | null,
+  get() {
+    return this._v;
+  },
+  set(v: PreferencesFile) {
+    this._v = { ...v };
+  },
+};
+
 /**
  * 应用版本号 —— 跟真实现**同一个来源**（`vite.config.ts` 从 `tauri.conf.json` 注入）。
  *
@@ -114,6 +126,21 @@ export const mockHandlers: MockHandlers = {
   writeHotkeys: async ({ bindings }) => {
     await maybeDelay();
     mockHotkeyStore.set(bindings as Record<string, string | null>);
+    return true;
+  },
+  /**
+   * 偏好设置 —— 内存态，**刷新回默认**（跟 hotkeys 同一判据）。
+   *
+   * ⚠️ 快通道里**刻意不写 localStorage**：那会让「改了档位刷新还在」在浏览器里
+   * 假成立，而真路径（Rust 写文件）根本没被验过。
+   */
+  readPreferences: async () => {
+    await maybeDelay();
+    return mockPrefStore.get();
+  },
+  writePreferences: async ({ prefs }) => {
+    await maybeDelay();
+    mockPrefStore.set(prefs);
     return true;
   },
   /**

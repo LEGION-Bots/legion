@@ -16,6 +16,7 @@
   import { todoStore } from "$lib/todo/store.svelte";
   import { setupTelemetry } from "$lib/telemetry";
   import { initHotkeys, getHotkeyStore } from "$lib/hotkeys/index.svelte";
+  import { getSubmitModeStore } from "$lib/editor/submit-mode.svelte";
   import { installHotkeyDispatcher } from "$lib/hotkeys/dispatcher";
   import { scenes } from "$lib/chat/fixtures";
 
@@ -379,6 +380,14 @@
       //   （「打开设置」在空状态下同样有用）。
       //   ⚠️ 用 `.then` 不 await：读配置要走 IPC，不该阻塞启动。
       //   `initHotkeys` 内部对失败降级（读不到就用默认键位）。
+      /*
+       * ⭐ 回车发送档位（#308 收编）—— 也属于**旁路**：输入框行为不依赖 agent。
+       *
+       * ⚠️ `load()` 里含**迁移**：把老 localStorage 值写进 `~/.legion/preferences.json`。
+       *   #305 已上线，用户可能改过 —— 不能让他们重新设一遍。
+       */
+      void getSubmitModeStore().load();
+
       void initHotkeys().then(() => {
         unwireHotkeys = installHotkeyDispatcher();
         /*
