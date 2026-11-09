@@ -298,7 +298,35 @@ async fn judge4_status_reports_blank_ranges() {
     );
 }
 
-/// **判据 4 的反面**：每天都有的库，不该编出一个空白。
+/// **判据 4 的反面：窗口跨过出生点时，不许把「出生前」报成「空白」。**
+///
+/// ## 真实现场（不是构造的）
+///
+/// 2026-11-07 seq 2126：t1 的库最早一条 REM 是 `10-26 16:58`，
+/// `STATUS_DAYS = 14`，窗口起点 `10-25` —— 工具报了
+/// 「⚠️ 10月25日 这一天没有记忆」。
+/// **10/25 在我出生前，那不是空白，是「还没有我」。**
+///
+/// ## ⚠️ 为什么两种 0 必须分开
+///
+/// 对 agent 的含义**完全相反**：
+///
+/// | 种类 | agent 该做什么 |
+/// |---|---|
+/// | 出生前 | **什么都不用做** —— 那时候没有你，搜也搜不到 |
+/// | 真空白 | **值得去搜** —— 可能有没被提炼的东西 |
+///
+/// 合并成一句「没有记忆」，agent 就会去搜一段根本不存在的历史。
+/// 这比不报更坏：它制造了一个**假的世界认知**。
+///
+/// ## ⚠️ 上一版这条测试是假绿（2026-11-08 发现）
+///
+/// 旧版注释写着「只 seed 3 天 ⇒ 剩下 11 天**是真的空白**」——
+/// **这句前提本身就是错的**：那 11 天全在最早记忆之前，是出生前。
+/// 而断言只做了 `filled_line.contains("3 /")`，一次都没验空白段的措辞。
+/// ⇒ 声称在验 A（没有假空白），实际在验 B（分子算对了）。
+///
+/// 这跟 2026-11-05 那次 `contains("绿")` 把「我没看到绿色」判成 ✅ 是同一类病。
 #[tokio::test]
 async fn judge4_status_no_false_blank() {
     let store = Arc::new(InMemoryStore::new());
@@ -306,19 +334,79 @@ async fn judge4_status_no_false_blank() {
     for i in (0..3).rev() {
         seed_one(&store, &format!("第{i}天"), now() - (i as u64) * DAY);
     }
-    // ⚠️ STATUS_DAYS = 14，只 seed 3 天 ⇒ 剩下 11 天**是真的空白**。
-    //    所以这里验的是「没有把有记忆的那 3 天算成空白」。
+    // 只种最近 3 天 ⇒ 窗口剩下的 11 天**全在最早记忆之前 = 出生前**。
     let view = LegionMemoryView::new(store);
     let tool = LegionMemoryStatusTool::new(view);
     let out = tool.call("{}").await.expect("不该报错");
 
-    let filled_line = out
-        .lines()
-        .find(|l| l.contains("有记忆的"))
-        .unwrap_or_else(|| panic!("必须报「有记忆的几天」：{out}"));
+    // ① 必须**主动**说出「出生前」——
+    //    这是肯定断言（当前代码一次都不会出现这个词 ⇒ 必红），
+    //    比「不许出现『没有记忆』」那种否定断言可靠：
+    //    否定断言在措辞一改就假绿了。
     assert!(
-        filled_line.contains("3 /"),
-        "有记忆的应该是 3 天：{filled_line}"
+        out.contains("出生前"),
+        "⭐ 窗口跨过最早记忆时，必须明说那些天是「出生前」，而不是当成空白：\n{out}"
+    );
+
+    // ② 出生前那些天不许进空白段。
+    //    ⚠️ 这里能用否定断言，是因为「没有记忆」是空白段的**固定措辞**
+    //       （`render_status` 里那两行 format! 写死的），不是我随口定的词。
+    assert!(
+        !out.contains("没有记忆"),
+        "❌ 出生前不是空白 —— 14 天里除了出生前每天都有记忆，不该出现「没有记忆」：\n{out}"
+    );
+
+    // ③ 分母不许骗人。
+    //
+    // ⚠️ 上一版这里写的是 `!out.contains("3 / 14")` —— 那是**假绿**，
+    //    2026-11-09 负向验证时撞出来的：它贴着**旧措辞**写，
+    //    而新措辞是「有记忆 3 天 / 活过 3 天」，分母错成 14 也抓不到。
+    //    （这就是我记忆里那条病：**判据贴着词，不贴着语义**。）
+    //
+    //    现在改成「验对值 + 验错值不出现」一对：
+    //    肯定断言验它算对了，否定断言验它没退回旧口径。
+    assert!(
+        out.contains("活过 3 天"),
+        "⭐ 分母必须是「活过的天数」（3），不是窗口天数（14）—— 出生前不算活过：\n{out}"
+    );
+    assert!(
+        !out.contains("活过 14 天"),
+        "❌ 出生前那些天不算「活过」，分母不许是 14：\n{out}"
+    );
+}
+
+/// **成对的正向：窗口完全在出生之后时，真空白必须照常报。**
+///
+/// ## ⚠️ 没有这一条，上一条能被「删掉功能」骗过去
+///
+/// 只要让 `render_status` 永远不输出空白段，
+/// `judge4_status_no_false_blank` 立刻全绿 —— 但工具也就废了。
+/// 判据必须成对：**一边证明它不乱报，一边证明它该报时还报**。
+///
+/// 这也是 `blank_ranges` 那句「不能用『总数 − 有记忆天数』推」的守护：
+/// 那种推法只知道空几天、不知道空在哪，这条测试会红。
+#[tokio::test]
+async fn judge4_status_still_reports_real_blank_after_birth() {
+    let store = Arc::new(InMemoryStore::new());
+    // 出生就在窗口起点（13 天前）⇒ 整段窗口都在出生之后，没有「出生前」。
+    seed_one(&store, "出生那天的记忆", now() - 13 * DAY);
+    seed_one(&store, "今天的记忆", now() - 60_000);
+
+    let view = LegionMemoryView::new(store);
+    let tool = LegionMemoryStatusTool::new(view);
+    let out = tool.call("{}").await.expect("不该报错");
+
+    assert!(
+        out.contains("没有记忆"),
+        "⭐ 出生之后的真空白必须照常报 —— 否则这个工具就废了：\n{out}"
+    );
+    assert!(
+        out.contains("连续 12 天"),
+        "13 天前有、今天有 ⇒ 中间正好连续 12 天空白：\n{out}"
+    );
+    assert!(
+        !out.contains("出生前"),
+        "❌ 整段窗口都在出生之后，不该冒出「出生前」：\n{out}"
     );
 }
 
@@ -360,5 +448,172 @@ fn default_window_is_pinned() {
     assert_eq!(
         DEFAULT_WINDOW, 10,
         "改窗口大小请同时更新这条测试和 memory_tools.rs 里关于输出体积的注释"
+    );
+}
+
+// ══════════════════════════════════════════════════════════════
+//  判据 6：「为什么是它」—— 不让排序骗（煊 2026-11-09）
+// ══════════════════════════════════════════════════════════════
+//
+// 背景：`score = Σ idf(命中的词)`，**分数不等于置信**。
+// 一条只靠「好」这种在几百条里都出现的词混进来的记忆，
+// 和一条强锚点全中的记忆，以前在 agent 眼里长得一模一样。
+//
+// 真实现场（t1 的库，473 条）：
+//   query「shi 说好 约定」→ 分词 shi(35) / 好(186) / 约定(11)
+//   第 2-6 条只命中「好·约定」—— 跟 shi 一点关系没有，但排在前面。
+
+/// 造一个「部分命中」的库：一条两个词都含，两条各含一个。
+///
+/// ⚠️ 用 ASCII 词而不是中文：无实体词典时 jieba 会把中文切成什么不好预期，
+/// 而这条测试要验的是**渲染层**，不是分词层 —— 别让分词的不确定性混进来。
+fn seeded_partial_match() -> (LegionMemoryView, Arc<InMemoryStore>) {
+    let store = Arc::new(InMemoryStore::new());
+    // 升序种（理由见 `seeded`）
+    seed_one(&store, "alpha beta 都出现了", now() - 2 * DAY);
+    seed_one(&store, "只有 alpha 在这里", now() - DAY);
+    seed_one(&store, "只有 beta 在这里", now() - 60_000);
+    (LegionMemoryView::new(store.clone()), store)
+}
+
+/// **部分命中的条目必须标出「靠哪些词进来的」。**
+///
+/// 这是这条判据的核心：不标，agent 就分不清
+/// 「强锚点全中」和「只靠一个烂词混进来」。
+#[tokio::test]
+async fn judge6_recall_marks_which_terms_hit() {
+    let (view, _store) = seeded_partial_match();
+    let tool = LegionRecallMemoryTool::new(view);
+
+    let out = tool
+        .call(r#"{"query":"alpha beta"}"#)
+        .await
+        .expect("不该报错");
+
+    assert!(
+        out.contains("〔命中：alpha〕"),
+        "⭐ 只命中 alpha 的那条必须标出来：{out}"
+    );
+    assert!(
+        out.contains("〔命中：beta〕"),
+        "⭐ 只命中 beta 的那条必须标出来：{out}"
+    );
+}
+
+/// **成对的反面：全命中时不标。**
+///
+/// ## ⚠️ 没有这一条，标记会退化成噪音
+///
+/// 只要给每条都标上「全中」，信息量归零，而且白占 10 行位置。
+/// 标记的价值在于**区分**：只标少数派。
+#[tokio::test]
+async fn judge6_recall_omits_marker_when_all_terms_hit() {
+    let (view, _store) = seeded_partial_match();
+    let tool = LegionRecallMemoryTool::new(view);
+
+    let out = tool
+        .call(r#"{"query":"alpha beta"}"#)
+        .await
+        .expect("不该报错");
+
+    assert!(
+        !out.contains("〔命中：alpha·beta〕") && !out.contains("〔命中：beta·alpha〕"),
+        "❌ 两个词全中的那条不该标 —— 全中是默认状态，标了是噪音：{out}"
+    );
+}
+
+/// **头部必须给出每个检索词在库里的 df。**
+///
+/// 这是「有个底」：agent 看到 `好(186)` 和 `约定(11)` 才知道
+/// 哪个词单独命中说明不了什么。
+#[tokio::test]
+async fn judge6_recall_shows_term_df() {
+    let (view, _store) = seeded_partial_match();
+    let tool = LegionRecallMemoryTool::new(view);
+
+    let out = tool
+        .call(r#"{"query":"alpha beta"}"#)
+        .await
+        .expect("不该报错");
+
+    assert!(
+        out.contains("检索词"),
+        "⭐ 要报出这次拆成了哪些检索词：{out}"
+    );
+    assert!(
+        out.contains("alpha(2)"),
+        "⭐ 要带 df —— alpha 在 2 条里出现过：{out}"
+    );
+    assert!(
+        out.contains("beta(2)"),
+        "⭐ 要带 df —— beta 在 2 条里出现过：{out}"
+    );
+}
+
+/// **库里没有的词要单独说 —— 那和「词不够好」是两件事。**
+///
+/// 「这个词在库里 df=0」意味着：**这个说法从来没在你记忆里出现过**。
+/// 而「命中了但分数低」意味着：说法出现过，只是不独特。
+/// 对 agent 的后续动作完全不同（换说法 vs 换角度）。
+///
+/// ## ⚠️ 为什么用 3 个词而不是 2 个
+///
+/// `MISSING_RATIO_THRESHOLD = 0.5`（上游）：缺失词占比 `>= 50%` 会被判成
+/// **命名缺口**，上游直接清空命中（「只剩虚词撞出来的噪音」）。
+///
+/// `alpha gamma` = 1/2 = 50% ⇒ 触发 ⇒ 走 Unmatched，根本到不了逐词渲染。
+/// 用 3 个词 ⇒ 1/3 = 33% ⇒ 不触发 ⇒ 才能验到这条。
+///
+/// 这不是绕开判据，是**先把上游判据弄明白再用**——
+/// 不然会误以为「df=0 的提示坏了」。
+#[tokio::test]
+async fn judge6_recall_says_when_term_absent_from_library() {
+    let (view, _store) = seeded_partial_match();
+    let tool = LegionRecallMemoryTool::new(view);
+
+    // gamma 库里一条都没有，alpha/beta 各有 ⇒ 1/3 缺失，不判命名缺口
+    let out = tool
+        .call(r#"{"query":"alpha beta gamma"}"#)
+        .await
+        .expect("不该报错");
+
+    assert!(
+        out.contains("库里一条都没有"),
+        "⭐ 要明说 gamma 在库里不存在（不是「你没搜对」）：{out}"
+    );
+    assert!(out.contains("gamma"), "要点名是哪个词：{out}");
+}
+
+/// **不许报分数。**
+///
+/// ## ⚠️ 为什么这条要写成测试
+///
+/// `score` 是 `Σ idf(命中的词)` —— 它只代表**关键词命中的分布**，
+/// 不代表「这条有多相关」。把 8.5036 这种数字摆在 agent 面前，
+/// 它一定会当成置信度读（数字看起来就是置信度）。
+///
+/// 煊 2026-11-09：
+/// > 分数不等于置信，分数只代表关键词命中的分布和分数高，关联性强。
+///
+/// ⇒ 这条测试防的是「以后有人顺手把分数也打出来」。
+#[tokio::test]
+async fn judge6_recall_never_reports_raw_score() {
+    let (view, _store) = seeded_partial_match();
+    let tool = LegionRecallMemoryTool::new(view);
+
+    let out = tool
+        .call(r#"{"query":"alpha beta"}"#)
+        .await
+        .expect("不该报错");
+
+    // seed 的正文里没有 "score"，所以出现就是渲染层加的
+    assert!(
+        !out.contains("score"),
+        "❌ 不许把 score 摆出来 —— 它不等于置信，agent 会当成置信度读：{out}"
+    );
+    // 分数实际是 0.94 / 0.47（ln(2.5) 等），出现就是泄露
+    assert!(
+        !out.contains("0.94") && !out.contains("0.47"),
+        "❌ 分数值泄露了：{out}"
     );
 }
