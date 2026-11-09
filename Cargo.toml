@@ -33,3 +33,54 @@ lto = "thin"
 strip = true
 panic = "abort"
 codegen-units = 1
+
+# ─────────────────────────── 发版（cargo-release）───────────────────────────
+#
+# 版本的**唯一真源**是上面的 `[workspace.package] version`。
+# 各 crate 靠 `version.workspace = true` 继承；Tauri 壳（`tauri.conf.json`）
+# **故意不写 version** —— 它自动读 `src-tauri/Cargo.toml` 的 package.version，
+# 而那个也是 workspace 继承 ⇒ 一路通到上面那一行。
+#
+# ⚠️ 为什么不让 tauri.conf.json 管版本（跟 Tauri 官方建议相反）：
+#    legion 是 Rust 工作空间为主体，Tauri 只是壳（AGENTS.md 铁律 2）。
+#    让最薄的一层定义版本号，就是让壳拿主意。
+#    代价：将来上 android / ios 时要留意（那时官方那套可能更顺）。
+#
+# `cargo release patch` 默认只 **dry-run**（预览），加 `-x` / `--execute` 才真执行。
+# 自检当前生效配置：`cargo release config`
+[workspace.metadata.release]
+
+# ⚠️⚠️ 这条最危险，必须显式关：cargo-release 的默认值是 `true`，
+#      意味着 `cargo release -x` 会去 `cargo publish`。
+#      本项目 license = "LicenseRef-proprietary"（`[workspace.package]`），
+#      是专有软件 —— 绝不能推上 crates.io。
+#      （crates.io 大概率会因 license 非法而拒，但**不能拿别人的校验当防线**。）
+publish = false
+
+# 三个 crate 共用 workspace 的一个版本号 ⇒ 必须开，否则 bump 只动一个 crate。
+# 默认值 false。
+shared-version = true
+
+# 只允许从 main 发版。默认值是 ["*", "!HEAD"]（任何分支都行）——
+# 那意味着能从任何人未合并的分支打出官方 tag，跟 AGENTS.md §3.1「一切改动走 PR」冲突。
+allow-branch = ["main"]
+
+# 依赖版本跟着升（默认值就是这个，显式写出来表明意图）
+dependent-version = "upgrade"
+
+# 提交信息跟仓库的 conventional commits 对齐
+pre-release-commit-message = "chore(release): {{version}}"
+
+# tag 带 v 前缀，跟已有的 v0.1.0 / v0.2.0 一致
+tag-name = "{{prefix}}v{{version}}"
+
+# ⚠️⚠️ **必须显式置空**，否则会打三个 tag（实测）：
+#      `legion-core-v0.2.1` / `legion-ides-v0.2.1` / `legion-webui-v0.2.1`
+#
+#      原因：`tag-name` 里的 `{{prefix}}` 默认按 **crate 名**填，不是空串。
+#      而 `tag-prefix = ""` 会让 workspace 里版本相同的 crate **合并成一个 tag**
+#      ⇒ 只剩 `v0.2.1`，跟仓库已有的 v0.1.0 / v0.2.0 惯例一致。
+#
+#      （issue #284 原文说「tag-name = {{prefix}}v{{version}} 默认就对，跟现有一致」——
+#       实测不成立：不加 tag-prefix 会出三个带 crate 名的 tag。）
+tag-prefix = ""
