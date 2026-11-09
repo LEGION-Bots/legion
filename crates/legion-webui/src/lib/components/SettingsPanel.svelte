@@ -26,6 +26,7 @@
   import { enterAnimationClass, ENTER_ANIMATION_META, type EnterAnimation } from "$lib/appearance/enter";
   import { getEnterAnimationStore } from "$lib/appearance/enter.svelte";
   import { getSubmitModeStore } from "$lib/editor/submit-mode.svelte";
+  import HotkeyPanel from "./HotkeyPanel.svelte";
   import { SUBMIT_MODE_ORDER, type SubmitMode } from "$lib/editor/enter";
   import { THEME_MODES, type ThemeMode } from "$lib/theme/mode";
   import GenericTool from "$lib/tools/GenericTool.svelte";
@@ -488,6 +489,10 @@
               {/each}
             </div>
           </div>
+
+          <!-- ⭐ 命令键位（#304 基建）—— 在「回车发送方式」**下面**，两块语义不同：
+               上面是输入框行为偏好，这里是真正可配的键位。 -->
+          <HotkeyPanel />
 
           {:else}
           <!-- ════════ 平台工具 ════════ -->

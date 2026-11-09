@@ -69,6 +69,14 @@ export type CommandDef = {
  *   1. 它是一个**有名字的动作**（能用一句话说清「做了什么」）
  *   2. 用户会**主动想触发**它（不是键盘操作的自然产物）
  *   3. 它**无参数**或参数能从当前上下文推断（有必填参数的只能进面板，不能配键）
+ *
+ * ⚠️⚠️ **`defaultCombo` 只在「执行体已经接好」时才给值。**
+ *
+ * 理由：出厂带键位但按了没反应，比「没绑」更糟 —— 用户会以为坏了。
+ * 判据：**指得回一次真实调用**（`docs/design.md` D15 的生死线）。
+ *
+ * ⇒ 目前只有 `chat.abort` 真接了（`bus.emit({type:"chat/stop"})`）；
+ * 其余 `null`，等各自的执行体接上再给。
  */
 export const COMMANDS: readonly CommandDef[] = [
   // ── 对话 ──
@@ -89,26 +97,26 @@ export const COMMANDS: readonly CommandDef[] = [
     id: "panel.toggleSidebar",
     labelKey: "settings.hotkeys.cmd.toggleSidebar",
     group: "interface",
-    defaultCombo: "Mod+B",
+    defaultCombo: null, // TODO: 需先有「侧栏开合」的单一状态源
   },
   // ── 导航 ──
   {
     id: "chat.focusInput",
     labelKey: "settings.hotkeys.cmd.focusInput",
     group: "navigation",
-    defaultCombo: "Mod+L",
+    defaultCombo: null, // TODO: 需要拿到聊天输入框的 ref
   },
   {
     id: "agent.next",
     labelKey: "settings.hotkeys.cmd.agentNext",
     group: "navigation",
-    defaultCombo: "Mod+Alt+ArrowDown",
+    defaultCombo: null, // TODO: 需要 shell store 暴露「切下一个」
   },
   {
     id: "agent.prev",
     labelKey: "settings.hotkeys.cmd.agentPrev",
     group: "navigation",
-    defaultCombo: "Mod+Alt+ArrowUp",
+    defaultCombo: null, // TODO: 同上
   },
 ];
 

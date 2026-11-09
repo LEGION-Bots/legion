@@ -15,6 +15,8 @@
   import { wireDomainChanges } from "$lib/platform/change-wire";
   import { todoStore } from "$lib/todo/store.svelte";
   import { setupTelemetry } from "$lib/telemetry";
+  import { initHotkeys, getHotkeyStore } from "$lib/hotkeys/index.svelte";
+  import { installHotkeyDispatcher } from "$lib/hotkeys/dispatcher";
   import { scenes } from "$lib/chat/fixtures";
 
   import AppShell from "$lib/components/AppShell.svelte";
@@ -102,6 +104,8 @@
 
   let unwire: (() => void) | null = null;
   let unwireTelemetry: (() => void) | null = null;
+  /** 快捷键全局派发的解绑函数（见 `lib/hotkeys/dispatcher.ts`） */
+  let unwireHotkeys: (() => void) | null = null;
   /**
    * 「平台模块数据变了 → 界面刷新」的订阅句柄。
    *
@@ -371,6 +375,30 @@
         telemetry.reporter.report("first_run", {}, { once: "first_run" });
       });
 
+      // ⭐ 快捷键（#304）—— 属于**旁路**：不依赖 agent，没有 agent 时也该能按
+      //   （「打开设置」在空状态下同样有用）。
+      //   ⚠️ 用 `.then` 不 await：读配置要走 IPC，不该阻塞启动。
+      //   `initHotkeys` 内部对失败降级（读不到就用默认键位）。
+      void initHotkeys().then(() => {
+        unwireHotkeys = installHotkeyDispatcher();
+        /*
+         * ⭐ 执行体注册 —— ⚠️ **跟 ChatPane 的 onStop 走同一条路**
+         *   （`bus.emit({type:"chat/stop"})`），不另写一套。
+         *   判据：快捷键是「另一个入口」，不是「另一份实现」。
+         */
+        getHotkeyStore().registerHandler("chat.abort", () => {
+          bus.emit({ type: "chat/stop" });
+        });
+        /*
+         * 打开设置 —— ⚠️ 走 `shell.selectNav`，**不另写一个开关状态**。
+         * 判据：设置的开合已经在 `shell.activeNav` 里了（见 `<SettingsPanel open={...}>`），
+         * 再建一个布尔 = 两份事实，必然漂移（「快捷键打开了但左栏没高亮」）。
+         */
+        getHotkeyStore().registerHandler("settings.open", () => {
+          shell.selectNav("settings");
+        });
+      });
+
       // dev 调试句柄（CDP 断言用）—— 同一类问题：没有 agent 时也该能调试。
       if (import.meta.env.DEV) {
         (window as unknown as { __BUS__?: unknown }).__BUS__ = bus;
@@ -524,6 +552,7 @@
     return () => {
       unwire?.();
       unwireTelemetry?.();
+      unwireHotkeys?.();
       unwireChanges?.();
       chat.disconnect();
       if (timer) clearInterval(timer);

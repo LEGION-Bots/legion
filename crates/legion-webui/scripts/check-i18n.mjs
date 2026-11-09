@@ -59,6 +59,10 @@ const EXEMPT_FILES = [
   // 页面上全是「三种状态各自的测量说明」，不进产品包。
   "elapsed-probe.ts",
   "lib/components/ElapsedProbe.svelte",
+  // 快捷键 tip 查证页（2026-11-09，#304）—— 同性质：dev-only 挂载页。
+  // 为什么需要它：`use:hotkeyTip` 是 DOM action，项目**没有 jsdom**
+  // ⇒ 单测跑不了；只能像 code-probe 那样在真浏览器里挂最小页面验。
+  "hotkey-tip-probe.ts",
   // 性能打点工具（2026-10-31）—— 同性质：阶段名只进 `console.table`，
   // **一个字符都不上屏**。中文标签是给开发者读日志用的。
   // ⚠️ 只豁免这一个文件；`App.svelte` 里的调用点**逐个注了 `i18n-exempt`**，

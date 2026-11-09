@@ -49,6 +49,23 @@ const maybeDelay = () =>
   mockConfig.latency > 0 ? sleep(mockConfig.latency) : Promise.resolve();
 
 /**
+ * 快捷键配置的内存态 —— 快通道里模拟「存住了」，但**页面刷新即失效**。
+ *
+ * ⚠️ 刻意不用 localStorage（理由见 `readHotkeys` 的注释）：
+ * 那会让持久化在浏览器里**假成立**，而真路径（Rust 写文件）根本没被验过。
+ * 判据：宁可快通道里每次回默认，也不制造一个「看起来通了」的假象。
+ */
+const mockHotkeyStore = {
+  _v: null as Record<string, string | null> | null,
+  get() {
+    return this._v;
+  },
+  set(v: Record<string, string | null>) {
+    this._v = v;
+  },
+};
+
+/**
  * 应用版本号 —— 跟真实现**同一个来源**（`vite.config.ts` 从 `tauri.conf.json` 注入）。
  *
  * ⚠️ 不能在这里写死：mock 的职责是「跟 Rust 侧一致」（AGENTS.md §3 的纪律），
@@ -74,7 +91,30 @@ export const mockHandlers: MockHandlers = {
    */
   osInfo: async () => {
     await maybeDelay();
-    return { osName: "mock", arch: "mock" };
+    /*
+     * ⚠️ 快通道里报 "mock"，但**快捷键显示需要真实平台**（`⌘` vs `Ctrl`）。
+     * 这里按 UA 回一个近似值 —— 只是让快通道看起来对，**不是决策依据**
+     * （真环境走 `std::env::consts::OS`）。想验另一个平台用 `?platform=macos|windows`。
+     */
+    const ua = globalThis.navigator?.userAgent ?? "";
+    const osName = /Mac|iPhone|iPad/i.test(ua) ? "macos" : /Win/i.test(ua) ? "windows" : "linux";
+    return { osName, arch: "mock" };
+  },
+  /**
+   * 快捷键配置 —— **内存态**，刷新页面就回默认。
+   *
+   * ⚠️ 快通道里**刻意不写 localStorage**：那会让「改了键刷新还在」这件事
+   * 在浏览器里假成立，而真环境（Rust）压根没验过。宁可每次回默认，
+   * 让「持久化」这件事只在慢通道里被证明。
+   */
+  readHotkeys: async () => {
+    await maybeDelay();
+    return mockHotkeyStore.get() ?? null;
+  },
+  writeHotkeys: async ({ bindings }) => {
+    await maybeDelay();
+    mockHotkeyStore.set(bindings as Record<string, string | null>);
+    return true;
   },
   /**
    * ⭐ mock 版的「发现 agent」—— **模拟扫目录的结果**。

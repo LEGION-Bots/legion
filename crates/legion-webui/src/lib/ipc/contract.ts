@@ -809,6 +809,39 @@ export interface Commands {
     result: OsInfo;
   };
   /**
+   * ⭐ **读快捷键配置** —— `~/.legion/hotkeys.json`。
+   *
+   * 返回 `null` = 用户从没改过（或文件不存在）⇒ 前端用默认值。
+   * 返回对象 = **稀疏差异**（只存跟默认不同的），不是全量快照。
+   *
+   * ## 为什么住 Rust 而不是 localStorage
+   *
+   * 1. ⚠️ **`LEGION_HOME` 隔离会失灵** —— 破测试靠 `LEGION_HOME=/tmp/legion-dev`
+   *    换数据根，但 localStorage 在 **WebView 自己的用户目录**，不跟着走
+   *    ⇒ 测试配置会串进真实环境。
+   * 2. 用户改了十几个键，清缓存全没了 = 真损失（判据：这数据丢了用户会不会心疼）。
+   * 3. Rust 侧将来要校验冲突 / 导入导出，读不到 localStorage。
+   *
+   * ⚠️ **读失败要返回 `null` 而不是报错** —— 快捷键全废也比应用起不来好。
+   */
+  readHotkeys: {
+    args: Record<string, never>;
+    result: HotkeyBindings | null;
+  };
+  /**
+   * ⭐ **写快捷键配置**。
+   *
+   * ⚠️ 传的是**稀疏差异**（只写跟默认不同的），全量快照会让「将来调整默认值」
+   *    对老用户失效。
+   *
+   * ⚠️ 写失败返回 `false` 而不是抛错 —— 设置界面不该因为存不了就崩；
+   *    内存里已经生效了（用户这次操作是成功的）。
+   */
+  writeHotkeys: {
+    args: { bindings: HotkeyBindings };
+    result: boolean;
+  };
+  /**
    * ⭐ **列出所有 agent** —— 扫 `~/.legion/profiles/` **发现**（不是编的）。
    *
    * 真实现：`crates/legion-core`（Rust，能单跑）。快通道里由 mock 返回夹具。
@@ -1713,3 +1746,15 @@ export type DomainChangedEvent = {
 
 /** 有「数据变更 → 界面刷新」需求的平台模块。加新模块就在这儿加一项。 */
 export type PlatformDomain = "todo";
+
+/**
+ * 快捷键配置的形状：`命令 id → 组合串 / null`。
+ *
+ * ```
+ * { "chat.abort": "Mod+.", "settings.open": null }
+ * ```
+ *
+ * ⚠️ `null` 是**有意义的**（用户主动清空这个键位），不是「没配过」——
+ *    后者在 JSON 里表现为**键不存在**。
+ */
+export type HotkeyBindings = Record<string, string | null>;

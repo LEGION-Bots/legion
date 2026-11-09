@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>hotkeyTip probe</title>
+<style>
+  body { background:#101015; color:#e6e6ec; font:14px/1.6 system-ui; padding:40px; }
+  button { margin: 20px; padding: 8px 14px; background:#1c1c23; color:#e6e6ec;
+           border:1px solid #2a2a33; border-radius:8px; cursor:pointer; position:relative; }
+  .pre { margin-top:24px; font-family:ui-monospace,monospace; font-size:12px; color:#8f8f99;
+         white-space:pre-wrap; }
+</style>
+</head>
+<body>
+  <h3>hotkeyTip 探针</h3>
+  <div id="stage"></div>
+  <div class="pre" id="out">（等结果）</div>
+  <script type="module" src="/src/hotkey-tip-probe.ts"></script>
+</body>
+</html>
