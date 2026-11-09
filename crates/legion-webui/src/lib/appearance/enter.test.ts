@@ -39,10 +39,27 @@ describe("parseEnterAnimation", () => {
     expect(parseEnterAnimation("null")).toBe(DEFAULT_ENTER_ANIMATION);
     expect(parseEnterAnimation("{}")).toBe(DEFAULT_ENTER_ANIMATION);
   });
+
+  /*
+   * ⚠️ **向后兼容**：`"off"` 是带开关那版写进存储的历史值。
+   *
+   * 老用户升级上来，localStorage 里躺着 `"off"`。它现在不是合法值了，
+   * 会走「垃圾值归默认」那条，落到 `a`。
+   *
+   * 这是**想要的行为** —— 那个值代表的"不要动画"已经不是可选项，
+   * 而 `a`（淡入）是最接近"什么都没有"的那个方案。
+   *
+   * ⚠️ 别为它写特例（比如映射成空 class）—— 那等于把刚砍掉的开关偷偷加回来。
+   * 这条测试就是拦住那种"顺手兼容一下"的冲动。
+   */
+  it('历史值 "off" 归默认（不特殊对待）', () => {
+    expect(parseEnterAnimation("off")).toBe(DEFAULT_ENTER_ANIMATION);
+    expect(parseEnterAnimation("off")).toBe("a");
+  });
 });
 
 // ══════════════════════════════════════════════════════════════
-// enterAnimationClass —— ⭐ 最关键的一条：off 必须返回**空数组**
+// enterAnimationClass
 // ══════════════════════════════════════════════════════════════
 describe("enterAnimationClass", () => {
   it("四个方案各自给出对应的 class", () => {
@@ -53,18 +70,24 @@ describe("enterAnimationClass", () => {
   });
 
   /*
-   * ⚠️⚠️ **这条是这一整个模块的存在理由之一**。
+   * ⚠️ **没有 `off` 了**（2026-11-09 煊拍：这个效果不是可以关闭的，
+   * 默认就得选一个）。
    *
-   * 「关闭」必须真的等于现状 —— 不是「加一个时长 0 的动画」。
-   * 时长 0 仍会触发 `animationend`、仍会建合成层（will-change），
-   * 那是"看起来关了其实还在"。
+   * 所以这条断言反过来了 —— 不是"off 返回空数组"，而是
+   * **任何合法值都不会返回空数组**（每个方案都真的挂 class）。
    *
-   * 所以 `off` 返回**空数组**，不是 `["enter-off"]`。
-   * 一旦有人把它改成后者，这条会红。
+   * 同时钉住值域：`off` 已经不在 `ENTER_ANIMATIONS` 里了。
+   * 将来如果又有人想加回开关，这两条会红，逼他先想清楚
+   * 「关掉会不会把用户选的覆盖掉」那个老问题。
    */
-  it("off 返回空数组（**不是** 'enter-off'）", () => {
-    expect(enterAnimationClass("off")).toEqual([]);
-    expect(enterAnimationClass("off")).not.toContain("enter-off");
+  it("任何合法值都**不会**返回空数组", () => {
+    for (const v of ENTER_ANIMATIONS) {
+      expect(enterAnimationClass(v).length).toBeGreaterThan(0);
+    }
+  });
+
+  it("值域里没有 off（效果不可关闭）", () => {
+    expect(ENTER_ANIMATIONS as readonly string[]).not.toContain("off");
   });
 });
 

@@ -23,8 +23,28 @@
  * 字母是稳定标识，具体观感交给界面上那句中文副标题。
  */
 
-/** 四种方案（`off` 表示不加任何动画 = 现状） */
-export const ENTER_ANIMATIONS = ["off", "a", "b", "c", "d"] as const;
+/**
+ * 四种方案。
+ *
+ * ⚠️ **没有 `off`**（2026-11-09 煊拍）：
+ *
+ * > 「这个效果不是可以关闭的，而是默认就得选一个的。」
+ *
+ * 这一刀把很多东西一起砍掉了，这不是"少一个选项"那么简单：
+ * - **「关掉 vs 选中」的冲突不存在了** —— 原来 `off` 和"选了哪个"共用
+ *   一个存储键，关掉就把选择覆盖了（选 B → 关 → 再开 = 回到 A）。
+ *   现在每个键位永远是一个合法方案，不会互相覆盖。
+ * - **不需要 `enabled` 字段 / 不需要「启用」开关** —— 设置只有"选哪个"一个维度。
+ * - **不需要「关闭 = 空数组」那条特殊判据了** —— 每一条都真的挂 class。
+ *
+ * 判据回顾：这是**进场**动画（250ms、只跑一次、跑完什么都不剩），
+ * 不是持续动画。后者才需要开关（用户可能嫌烦）；前者没有"嫌烦"的场景 ——
+ * 它只是让"整块文字突然出现"变得不那么扎眼。
+ *
+ * ⚠️ 想完全不要动画的用户由系统级 `prefers-reduced-motion` 兜住
+ * （`bubble.css` 里有 `@media` 守卫）—— 那是无障碍设置，不是产品开关。
+ */
+export const ENTER_ANIMATIONS = ["a", "b", "c", "d"] as const;
 
 export type EnterAnimation = (typeof ENTER_ANIMATIONS)[number];
 
@@ -45,6 +65,14 @@ export const ENTER_ANIMATION_KEY = "legion.reportEnter";
  * 判据：**垃圾值一律归默认，不抛错、不返回 undefined** ——
  * 存储是外部输入（用户能改、版本升级会残留旧值），
  * 设置项不该因为一个脏字符串就整个挂掉。
+ *
+ * ⚠️ **特别注意 `"off"`**：那是历史值（去掉开关之前的版本会写进去）。
+ * 老用户升级上来，存储里躺着 `"off"` —— 它现在不是合法值，
+ * 会走「垃圾值归默认」这条，落到 `a`。
+ *
+ * 这**正是想要的行为**：那个值代表的"不要动画"已经不是一个可选项了，
+ * 而 `a`（淡入）是最接近"什么都没有"的那个方案。
+ * ⚠️ 别为它写特例（比如映射到空 class）—— 那等于把刚砍掉的开关偷偷加回来。
  */
 export function parseEnterAnimation(raw: string | null | undefined): EnterAnimation {
   if (!raw) return DEFAULT_ENTER_ANIMATION;
@@ -56,14 +84,13 @@ export function parseEnterAnimation(raw: string | null | undefined): EnterAnimat
 /**
  * 给正文包裹层算 class 列表。
  *
- * ⚠️ **`off` 返回空数组，不是 `["anim-off"]`**。
+ * 现在每个合法值都**必然**产出一个 class —— 因为没有 `off` 了。
  *
- * 「关闭」必须真的等于现状 —— 不是"加一个时长 0 的动画"。
- * 时长 0 仍会触发 `animationend`、仍会建合成层（`will-change`），
- * 那是"看起来关了其实还在"。不加 class 才是真的没有。
+ * （历史：带开关那版这里对 `off` 返回空数组，判据是「关闭要真的等于现状，
+ *  不是加一个时长 0 的动画」。那条判据本身没错，但开关被砍之后它就没有适用对象了。）
  */
 export function enterAnimationClass(value: EnterAnimation): string[] {
-  return value === "off" ? [] : [`enter-${value}`];
+  return [`enter-${value}`];
 }
 
 /**

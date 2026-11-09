@@ -388,7 +388,6 @@ export const zh = {
     /** ⭐ 正文出现动画（#265）—— 四个方案 + 开关 */
     enterAnim: "正文出现动画",
     enterAnimHint: "汇报正文在轮次结束时出现，选一种过渡方式",
-    enterAnimEnable: "启用",
     enterAnimA: "淡入",
     enterAnimB: "淡入 + 上移",
     enterAnimC: "淡入 + 缩放",

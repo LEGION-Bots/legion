@@ -19,12 +19,7 @@
  * 组件读 `$state` 就是响应式的，**没有"先闪一下默认值"的风险**。
  */
 
-import {
-  DEFAULT_ENTER_ANIMATION,
-  ENTER_ANIMATION_KEY,
-  parseEnterAnimation,
-  type EnterAnimation,
-} from "./enter";
+import { ENTER_ANIMATION_KEY, parseEnterAnimation, type EnterAnimation } from "./enter";
 
 /** 存储能力（注入 ⇒ 可测 / 隐私模式下静默降级） */
 export type EnterStorage = {
@@ -56,37 +51,26 @@ function createEnterAnimationStore(storage: EnterStorage = localStorageAdapter()
   let value = $state<EnterAnimation>(parseEnterAnimation(storage.get(ENTER_ANIMATION_KEY)));
 
   /**
-   * 是否启用。
+   * 选一个方案。
    *
-   * ⚠️ 用**同一个键**存 `"off"`，不另开一个 boolean ——
-   * 「关」和「选了哪个」是同一件事的两个取值，两个字段会不一致
-   * （关了但还记着 C、再打开该恢复 C 还是 A？一个键就没有这个问题）。
+   * ⚠️ **没有「关掉」这个操作**（2026-11-09 煊拍：这个效果不是可以关闭的，
+   * 默认就得选一个）。
+   *
+   * 这一刀消掉了一整类问题：原先 `off` 和"选了哪个"共用一个存储键，
+   * 关掉就把选择覆盖了（选 B → 关 → 再开 = 回到 A）。
+   * 现在值域里只有四个合法方案，**写进去的永远是用户选的那个**，
+   * 既不会互相覆盖，也不存在"关了还记着哪个"的不一致。
    */
   function set(next: EnterAnimation): void {
     value = next;
     storage.set(ENTER_ANIMATION_KEY, next);
   }
 
-  /** 开关：开 = 恢复上次选的（没有就默认 a）；关 = `off` */
-  function setEnabled(on: boolean): void {
-    if (on) {
-      // 上次如果是 off，恢复到默认 —— 不编一个"上次"出来
-      set(value === "off" ? DEFAULT_ENTER_ANIMATION : value);
-    } else {
-      set("off");
-    }
-  }
-
   return {
     get value() {
       return value;
     },
-    /** 是否启用（给「启用」勾选框用） */
-    get enabled() {
-      return value !== "off";
-    },
     set,
-    setEnabled,
   };
 }
 

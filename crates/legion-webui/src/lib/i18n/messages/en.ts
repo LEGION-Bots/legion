@@ -241,7 +241,6 @@ export const en: Messages = {
 
     enterAnim: "Report entrance",
     enterAnimHint: "When a report appears at the end of a turn, pick a transition",
-    enterAnimEnable: "Enabled",
     enterAnimA: "Fade in",
     enterAnimB: "Fade + rise",
     enterAnimC: "Fade + scale",

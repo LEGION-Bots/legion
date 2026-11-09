@@ -158,13 +158,11 @@
    *    浏览器才认得"这是一次新的动画"。删了它连点同一个卡片就不动了。
    */
   function replayEnter(id: EnterAnimation): void {
-    if (!enterAnim.enabled) return;
     const el = document.querySelector(
       `[data-testid="enter-anim-row"] [data-enter="${id}"] .demo p`,
     );
     if (!(el instanceof HTMLElement)) return;
     const cls = enterAnimationClass(id);
-    if (cls.length === 0) return;
     el.classList.remove(...cls);
     void el.offsetWidth;
     el.classList.add(...cls);
@@ -380,22 +378,20 @@
                没有单独预览框、没有播放按钮（煊 2026-11-09：不要占太多空间，简约点）。
                ====================================================== -->
           <div class="row col" data-testid="enter-anim-row">
-            <div class="row-top">
-              <div class="lab">
-                <div class="t">{t().settings.enterAnim}</div>
-                <div class="d">{t().settings.enterAnimHint}</div>
-              </div>
-              <label class="tight">
-                <input
-                  type="checkbox"
-                  checked={enterAnim.enabled}
-                  onchange={(e) => enterAnim.setEnabled(e.currentTarget.checked)}
-                />
-                <span>{t().settings.enterAnimEnable}</span>
-              </label>
+            <div class="lab" style="margin-bottom:var(--sp-3)">
+              <div class="t">{t().settings.enterAnim}</div>
+              <div class="d">{t().settings.enterAnimHint}</div>
             </div>
 
-            <div class="cards4" class:off={!enterAnim.enabled}>
+            <!--
+              ⚠️ **没有「启用」开关**（2026-11-09 煊拍）：
+              「这个效果不是可以关闭的，而是默认就得选一个的。」
+
+              这一刀同时消掉了「关掉 vs 选中」那整类冲突 ——
+              原先 off 和"选了哪个"共用一个存储键，关掉就把选择覆盖了。
+              现在只有"选哪个"一个维度。
+            -->
+            <div class="cards4">
               {#each ENTER_ANIMATION_META as m (m.id)}
                 <button
                   type="button"
@@ -724,30 +720,7 @@
     padding-top: var(--sp-4);
   }
 
-  .row-top {
-    display: flex;
-    align-items: flex-start;
-    gap: var(--sp-5);
-    margin-bottom: var(--sp-3);
-  }
 
-  /* 「启用」勾选框 —— 它是开关，不是第五个风格 */
-  .tight {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--sp-2);
-    flex: 0 0 auto;
-    margin-top: 0;
-    font-size: var(--fs-meta);
-    color: var(--text-3);
-    cursor: pointer;
-    user-select: none;
-  }
-
-  .tight input {
-    margin: 0;
-    cursor: pointer;
-  }
 
   .cards4 {
     display: grid;
@@ -756,11 +729,6 @@
     gap: var(--sp-2);
   }
 
-  /* 关掉「启用」时整排置灰，且**不可点**（点了也不播） */
-  .cards4.off {
-    opacity: 0.45;
-    pointer-events: none;
-  }
 
   .card4 {
     display: flex;
