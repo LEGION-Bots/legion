@@ -1239,12 +1239,43 @@
   }
 
   /* 图片：真 inline，贴着文字走 */
-  .lg-md :global(.ProseMirror img) {
+  /* ⚠️ 必须排除 ProseMirror 自己的占位图（见下面 separator 那条）——
+     否则 `height: 58px` 会把它也撑到 58px，一个两行的段落变成 81.9px。
+     2026-11-09 实测（issue 299）。 */
+  .lg-md :global(.ProseMirror img:not(.ProseMirror-separator)) {
     max-width: 100%;
     height: 58px;
     vertical-align: middle;
     border-radius: 5px;
     object-fit: cover;
+  }
+
+  /**
+   * ⚠️ **ProseMirror 自动插入的零宽占位图**（`alt=""`、无 `src`）。
+   *
+   * 它的作用只有一个：让「视觉空行」（`hardbreak` / 段尾空行 / 空段落）
+   * **有高度、光标能落进去**。本身不该有任何视觉。
+   *
+   * ⭐ 为什么要显式复位：上面那条 `.ProseMirror img { height: 58px }`
+   * （本意是附件缩略图）会**无差别命中它** ⇒ separator 被撑到 58px
+   * ⇒ 一个两行的段落变成 81.9px（58 + 23.9）。**2026-11-09 实测。**
+   *
+   * 判据：**宽泛选择器 + 框架内部的工具元素 = 必然踩雷。**
+   * 所以上面加了 `:not()` 从源头排除，这里再加一道复位当保险 ——
+   * 将来谁再写一条 `img` 规则，也不会把空行撑高。
+   *
+   * 官方 `prosemirror-view/src/style/prosemirror.css` 有前三条，我们照抄；
+   * 后几条是项目自己加 `height` 带来的，必须一起复位。
+   */
+  .lg-md :global(.ProseMirror img.ProseMirror-separator) {
+    display: inline !important;
+    border: none !important;
+    margin: 0 !important;
+    height: auto !important;
+    width: 0 !important;
+    border-radius: 0 !important;
+    object-fit: fill !important;
+    vertical-align: baseline !important;
   }
 
   /**
