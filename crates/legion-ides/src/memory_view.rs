@@ -85,7 +85,7 @@
 use std::sync::Arc;
 
 use anyhow::Result;
-use ides_core::gnm::{MemoryQuery, Narrative, RemWindow, SearchReport};
+use ides_core::gnm::{MemoryQuery, Narrative, RemWindow, SearchReport, SearchRequest};
 
 /// legion 的只读记忆视图。
 ///
@@ -115,6 +115,38 @@ impl LegionMemoryView {
     /// 「有，但我没搜对词」当成同一件事。
     pub fn search(&self, query: &str, top_k: usize) -> Result<SearchReport> {
         self.store.search(query, top_k)
+    }
+
+    /// ⭐ **按时间 / 关键词查** —— 记忆的第三条轴（#242）。
+    ///
+    /// ## 为什么需要它
+    ///
+    /// 另外两条轴都不带「某段时间」：
+    ///
+    /// | 工具 | 轴 | 前提 |
+    /// |---|---|---|
+    /// | `recall_memory` | 关键词 | 你得先想到一个词 |
+    /// | `read_memory` | id + 邻域 | **必须先有已知 id** |
+    /// | **本方法** | **时间** | 什么都不用 |
+    ///
+    /// ⇒ 没有它，「10月26日那天我干了什么」这个问题**两条路都进不去**。
+    ///
+    /// ## ⭐ 2026-11-09 已切到上游 `MemoryQuery::search_in`
+    ///
+    /// 第一版是 legion 自己实现的（全取 + 过滤），因为上游 `SearchRequest`
+    /// 没被重导出（ides-core#46）。shi 补完导出之后，这里改成**纯转发**。
+    ///
+    /// 切之前/后的差别：
+    ///
+    /// | | legion 自己过滤（旧） | 上游 `search_in`（现在） |
+    /// |---|---|---|
+    /// | 时间过滤 | `recent_rem` 全取后过滤 | `all_rem` + `filter_by_window` |
+    /// | 有 query 时 | 全库打分再过滤 | **先过滤再打分**（更省） |
+    /// | 空区间 / 缺参数 | legion 自己判 | 上游 `validate_search_request` |
+    ///
+    /// ⚠️ **调用方和渲染层一行没改** —— 这就是当初把形状照 `search_in` 定的原因。
+    pub fn recall(&self, req: &SearchRequest) -> Result<SearchReport> {
+        self.store.search_in(req)
     }
 
     /// 以某条记忆为中心，取前后各若干条 —— 「点变成线」。
