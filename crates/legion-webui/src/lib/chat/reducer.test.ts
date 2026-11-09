@@ -175,6 +175,32 @@ describe("reducer（纯函数状态机）", () => {
     expect(partsOfIter(s, 1).map((p) => p.kind)).toEqual(["thinking"]);
   });
 
+  it("⭐ done 的 lastFinish 落到 turn 上（不是落在某个 iter）", () => {
+    const s = run([
+      { type: "turnStart", turnId: TID },
+      { type: "iterStart", turnId: TID, iter: 1 },
+      { type: "delta", turnId: TID, iter: 1, text: "答一半" },
+      { type: "iterDone", turnId: TID, iter: 1, hasMessage: true },
+      { type: "done", turnId: TID, elapsedMs: 1000, lastFinish: "length" },
+    ]);
+    const t = turnOf(s);
+    // ⚠️ turn 级 —— 跟 `elapsedMs` 同层，因为它回答的是「这一轮最终那条回复怎么了」
+    expect(t.lastFinish).toBe("length");
+    // ⚠️ 不许污染 iter 级 —— `lastFinish` 和 `endReason` 是两个维度
+    expect(t.iters[0].endReason).toBeUndefined();
+  });
+
+  it("正常结束 ⇒ lastFinish 缺席（不是 null、不是编一个值）", () => {
+    const s = run([
+      { type: "turnStart", turnId: TID },
+      { type: "iterStart", turnId: TID, iter: 1 },
+      { type: "delta", turnId: TID, iter: 1, text: "答完了" },
+      { type: "iterDone", turnId: TID, iter: 1, hasMessage: true },
+      { type: "done", turnId: TID, elapsedMs: 500 },
+    ]);
+    expect(turnOf(s).lastFinish).toBeUndefined();
+  });
+
   it("⭐ 三种异常结束各自记进对应的 iter（Normal 不记）", () => {
     const s = run([
       { type: "turnStart", turnId: TID },

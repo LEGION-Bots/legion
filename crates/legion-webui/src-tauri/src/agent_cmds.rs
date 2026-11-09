@@ -449,6 +449,11 @@ pub struct TurnDto {
     /// `None` = 正常结束（同样不能变成 `null`）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub end_reason: Option<String>,
+    /// 最后一次模型回复怎么停的（`length` / `content_filter`）。
+    ///
+    /// ⚠️ 跟 `end_reason` **是两列**，能同时有值 —— 见 `ReplyFinish`。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_finish: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     pub cursor: i64,
@@ -530,6 +535,9 @@ pub struct TurnBriefDto {
     pub elapsed_ms: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub end_reason: Option<String>,
+    /// 最后一次模型回复怎么停的（见 `ReplyFinish`）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_finish: Option<String>,
     /// 用户问题**全文**（不截断 —— 截多少字是渲染层的事，见 `ChatTurnBrief`）
     pub first_user: String,
     /// agent 这一轮的**结论段**（最后一条 assistant 消息的最后一个非空段）。
@@ -548,6 +556,7 @@ impl From<legion_core::domain::chat::ChatTurn> for TurnDto {
             started_at: t.started_at,
             elapsed_ms: t.elapsed_ms,
             end_reason: t.end_reason.map(|e| e.as_str().to_string()),
+            last_finish: t.last_finish.map(|f| f.as_str().to_string()),
             error: t.error,
             // ⚠️⚠️ **这里不能写死 0**（2026-11-08 真 bug）
             //
@@ -613,6 +622,7 @@ impl From<legion_core::domain::chat::ChatTurnBrief> for TurnBriefDto {
             started_at: b.started_at,
             elapsed_ms: b.elapsed_ms,
             end_reason: b.end_reason.map(|e| e.as_str().to_string()),
+            last_finish: b.last_finish.map(|f| f.as_str().to_string()),
             first_user: b.first_user,
             last_reply: b.last_reply,
             message_count: b.message_count,
@@ -1125,6 +1135,7 @@ mod serialize_tests {
         let e = AgentEvent::Done {
             turn_id: "adai#1".into(),
             elapsed_ms: None,
+            last_finish: None,
         };
         let v = with_owner(&e, "adai");
         assert_eq!(v["turnId"], serde_json::json!("adai#1"));
@@ -1188,6 +1199,7 @@ mod serialize_tests {
             cursor: 1,
             agent_id: "t1".into(),
             started_at: "2026-10-27T12:00:00Z".into(),
+            last_finish: None,
             elapsed_ms: None,
             end_reason: None,
             first_user: "q".into(),
@@ -1208,6 +1220,7 @@ mod serialize_tests {
             cursor: 1,
             agent_id: "t1".into(),
             started_at: "2026-10-27T12:00:00Z".into(),
+            last_finish: None,
             elapsed_ms: Some(1234),
             end_reason: Some("aborted".into()),
             first_user: "q".into(),
@@ -1230,6 +1243,7 @@ mod serialize_tests {
             id: "t1#1".into(),
             agent_id: "t1".into(),
             started_at: "2026-10-27T12:00:00Z".into(),
+            last_finish: None,
             elapsed_ms: None,
             end_reason: None,
             error: None,
@@ -1252,6 +1266,7 @@ mod serialize_tests {
             id: "t1#1".into(),
             agent_id: "t1".into(),
             started_at: "2026-10-27T12:00:00Z".into(),
+            last_finish: None,
             elapsed_ms: Some(4200),
             end_reason: Some("failed".into()),
             error: Some("炸了".into()),

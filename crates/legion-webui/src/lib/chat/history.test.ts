@@ -627,3 +627,96 @@ describe("多 iter 的 abort 判定", () => {
     });
   });
 });
+
+/**
+ * ⭐ **`lastFinish` 走的是「turn 级进、turn 级出」，不重演 `endReason` 那次坑。**
+ *
+ * # 为什么单独一组
+ *
+ * `endReason` 的坑（见上一组）：同一份事实两条路径**层级不一致**
+ * ⇒ 实时有、刷新没。
+ *
+ * `lastFinish` 刻意设计成**两条路径同层级**：
+ *
+ * | 路径 | `lastFinish` 在哪 |
+ * |---|---|
+ * | 实时流 | `done` 事件 ⇒ **turn 级** |
+ * | 存储 | `chat_turn.last_finish` ⇒ **turn 级** |
+ *
+ * ⇒ 不需要「下传」补丁，直接带过去。
+ *
+ * ## ⚠️ 这条测试是必要的，不是凑数
+ *
+ * 如果 `history.ts` 漏了带 `lastFinish`，**其余测试全绿** ——
+ * 实时路径正常、reducer 正常、类型也通过（字段可选）。
+ * 症状只有真机上看得见：**刷新一下，「被截断」提示就没了**。
+ *
+ * 那正是这个功能存在的理由（用户以为答完了），丢了就等于没做。
+ * ⇒ 判据：**可选字段的「没带」不报错，必须专门测它「带了」。**
+ */
+describe("lastFinish 从存储带到渲染形状", () => {
+  it("⭐ 存了 length ⇒ 读回来还在（刷新不丢）", () => {
+    const got = turnToChatMessages(
+      turn({
+        lastFinish: "length",
+        messages: [
+          msg({ role: "user", content: "把文件重写一遍" }),
+          msg({ role: "assistant", content: "好的，我先把整个文件写出来：" }),
+        ],
+      }),
+    );
+    const a = got.find((m) => m.kind === "assistant");
+    expect(a).toBeDefined();
+    // turn 级 —— 跟实时流 `done.lastFinish` 落在同一层
+    expect((a as any).lastFinish).toBe("length");
+  });
+
+  it("content_filter 同理（两档都要能出来，不能只测一档）", () => {
+    const got = turnToChatMessages(
+      turn({
+        lastFinish: "content_filter",
+        messages: [
+          msg({ role: "user", content: "说点什么" }),
+          msg({ role: "assistant", content: "..." }),
+        ],
+      }),
+    );
+    expect((got.find((m) => m.kind === "assistant") as any).lastFinish).toBe(
+      "content_filter",
+    );
+  });
+
+  it("正常结束 ⇒ 字段缺席（不是 null、不编一个值）", () => {
+    const got = turnToChatMessages(
+      turn({
+        messages: [
+          msg({ role: "user", content: "你好" }),
+          msg({ role: "assistant", content: "你好" }),
+        ],
+      }),
+    );
+    const a = got.find((m) => m.kind === "assistant") as any;
+    // ⚠️ `undefined` 而不是 `null`：前端契约用 `lastFinish?: kind`，
+    //    「缺席」和「明确为 null」在 TS 里是两种形状。
+    expect(a.lastFinish).toBeUndefined();
+  });
+
+  it("⭐ 跟 endReason **同时**存在时两个都保留（不是二选一）", () => {
+    // 真实场景：模型被 length 截断 → tool_calls 半截 → 循环继续 → 撞满迭代
+    const got = turnToChatMessages(
+      turn({
+        endReason: "max_iterations",
+        lastFinish: "length",
+        messages: [
+          msg({ role: "user", content: "重写" }),
+          msg({ role: "assistant", content: "写了一半" }),
+        ],
+      }),
+    );
+    const a = got.find((m) => m.kind === "assistant") as any;
+    expect(a.lastFinish).toBe("length");
+    // ⚠️ 存储里 endReason 是 turn 级，会下传到最后一个 iter（旧补丁）；
+    //    这里只断言 lastFinish 没把 endReason 顶掉。
+    expect(a.iters[a.iters.length - 1].endReason).toBe("max_iterations");
+  });
+});

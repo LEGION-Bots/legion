@@ -20,6 +20,7 @@
 //! Rust 这边验「序列化结果 == 它」，TS 那边验「联合类型 == 它」。
 
 use legion_core::domain::agent::{AgentEvent, IterEndReason};
+use legion_core::domain::chat::ReplyFinish;
 
 /// 读共享契约文件。
 ///
@@ -114,6 +115,7 @@ fn samples() -> Vec<(&'static str, AgentEvent)> {
             AgentEvent::Done {
                 turn_id: "adai#1".into(),
                 elapsed_ms: Some(72000),
+                last_finish: Some(ReplyFinish::Length),
             },
         ),
         (
@@ -299,6 +301,7 @@ fn done不带正文() {
     let done = json(&AgentEvent::Done {
         turn_id: "m".into(),
         elapsed_ms: None,
+        last_finish: None,
     });
     assert!(
         done.get("text").is_none(),

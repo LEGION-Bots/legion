@@ -46,7 +46,8 @@
 use super::db::{Db, DbError};
 use super::domain::chat::{
     conclusion_of, AuditStatus, ChatMessage, ChatOrigin, ChatRole, ChatTurn, ChatTurnBrief,
-    ChatTurnEnd, OkFilter, ToolCallBrief, ToolCallPage, ToolCallQuery, ToolCallRecord, TurnQuery,
+    ChatTurnEnd, OkFilter, ReplyFinish, ToolCallBrief, ToolCallPage, ToolCallQuery, ToolCallRecord,
+    TurnQuery,
 };
 use rusqlite::{params, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
@@ -55,7 +56,7 @@ use serde::{Deserialize, Serialize};
 pub const MODULE: &str = "chat";
 
 /// ⚠️ **加迁移就必须改这里** —— 它跟 [`MIGRATIONS`] 的最后一项是同一个数。
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 /// 审计列表里 `args_preview` 最多留多少**字节**。
 ///
@@ -327,7 +328,19 @@ const V4: &str = "
 ALTER TABLE chat_message ADD COLUMN origin TEXT;
 ";
 
-const MIGRATIONS: &[(i64, &str)] = &[(1, V1), (2, V2), (3, V3), (4, V4)];
+/// v5：记「最后一次模型回复怎么停的」。
+///
+/// 跟 `end_reason` **是两列，不是一个枚举的两档** —— 理由见
+/// [`super::domain::chat::ReplyFinish`]：两者能同时成立（截断导致反复调工具
+/// 撞满迭代），压成一列就丢掉一个事实。
+///
+/// ⚠️ 不加 `DEFAULT` —— `NULL` 表示「不知道 / 正常」，加默认值会掩盖这个区别。
+/// ⚠️ 不加索引 —— 只在读出后按行判断，不查它。
+const V5: &str = "
+ALTER TABLE chat_turn ADD COLUMN last_finish TEXT;
+";
+
+const MIGRATIONS: &[(i64, &str)] = &[(1, V1), (2, V2), (3, V3), (4, V4), (5, V5)];
 
 /// 建表（幂等，每次启动都可以无条件调）。
 pub fn migrate(db: &Db) -> Result<(), DbError> {
@@ -342,6 +355,7 @@ pub fn migrate(db: &Db) -> Result<(), DbError> {
 /// 一轮的元数据部分（消息单独读）。
 fn row_to_turn_head(r: &Row) -> rusqlite::Result<TurnHead> {
     let end_reason: Option<String> = r.get("end_reason")?;
+    let last_finish: Option<String> = r.get("last_finish")?;
     Ok(TurnHead {
         seq: r.get("seq")?,
         id: r.get("id")?,
@@ -349,6 +363,7 @@ fn row_to_turn_head(r: &Row) -> rusqlite::Result<TurnHead> {
         started_at: r.get("started_at")?,
         elapsed_ms: r.get("elapsed_ms")?,
         end_reason: end_reason.as_deref().and_then(ChatTurnEnd::parse),
+        last_finish: last_finish.as_deref().and_then(ReplyFinish::parse),
         error: r.get("error")?,
     })
 }
@@ -360,6 +375,7 @@ struct TurnHead {
     started_at: String,
     elapsed_ms: Option<i64>,
     end_reason: Option<ChatTurnEnd>,
+    last_finish: Option<ReplyFinish>,
     error: Option<String>,
 }
 
@@ -450,7 +466,7 @@ pub fn get_turn(db: &Db, id: &str) -> Result<Option<ChatTurn>, DbError> {
     db.with(|conn| {
         let head = conn
             .query_row(
-                "SELECT seq, id, agent_id, started_at, elapsed_ms, end_reason, error
+                "SELECT seq, id, agent_id, started_at, elapsed_ms, end_reason, last_finish, error
                  FROM chat_turn WHERE id = ?1",
                 [id],
                 row_to_turn_head,
@@ -473,6 +489,7 @@ pub fn get_turn(db: &Db, id: &str) -> Result<Option<ChatTurn>, DbError> {
             started_at: head.started_at,
             elapsed_ms: head.elapsed_ms,
             end_reason: head.end_reason,
+            last_finish: head.last_finish,
             error: head.error,
             messages,
             // 单查也有 seq —— 填上，别让它变成「假 0游标」
@@ -565,7 +582,7 @@ pub fn list_turns(db: &Db, agent_id: &str, q: &TurnQuery) -> Result<Vec<ChatTurn
     db.with(|conn| {
         let (where_sql, binds) = turn_where(agent_id, q, limit);
         let sql = format!(
-            "SELECT t.seq, t.id, t.agent_id, t.started_at, t.elapsed_ms, t.end_reason,
+            "SELECT t.seq, t.id, t.agent_id, t.started_at, t.elapsed_ms, t.end_reason, t.last_finish,
                     (SELECT content FROM chat_message m
                       WHERE m.turn_seq = t.seq AND m.role = 'user'
                       ORDER BY m.seq ASC LIMIT 1) AS first_user,
@@ -587,6 +604,10 @@ pub fn list_turns(db: &Db, agent_id: &str, q: &TurnQuery) -> Result<Vec<ChatTurn
                     agent_id: r.get("agent_id")?,
                     started_at: r.get("started_at")?,
                     elapsed_ms: r.get("elapsed_ms")?,
+                    last_finish: r
+                        .get::<_, Option<String>>("last_finish")?
+                        .as_deref()
+                        .and_then(ReplyFinish::parse),
                     end_reason: r
                         .get::<_, Option<String>>("end_reason")?
                         .as_deref()
@@ -648,7 +669,7 @@ pub fn list_turns_full(db: &Db, agent_id: &str, q: &TurnQuery) -> Result<Vec<Cha
         // ── ① 先拿这一页的轮头 ──
         let (where_sql, binds) = turn_where(agent_id, q, limit);
         let head_sql = format!(
-            "SELECT t.seq, t.id, t.agent_id, t.started_at, t.elapsed_ms, t.end_reason, t.error
+            "SELECT t.seq, t.id, t.agent_id, t.started_at, t.elapsed_ms, t.end_reason, t.last_finish, t.error
                FROM chat_turn t{where_sql}"
         );
         let mut stmt = conn.prepare(&head_sql)?;
@@ -700,6 +721,7 @@ pub fn list_turns_full(db: &Db, agent_id: &str, q: &TurnQuery) -> Result<Vec<Cha
                 started_at: h.started_at,
                 elapsed_ms: h.elapsed_ms,
                 end_reason: h.end_reason,
+                last_finish: h.last_finish,
                 error: h.error,
                 // 没有消息的轮（异常的）给空数组，不塞假数据
                 messages: by_turn.remove(&h.seq).unwrap_or_default(),
@@ -827,14 +849,15 @@ pub fn append_turn(db: &Db, turn: &ChatTurn) -> Result<i64, DbError> {
         let tx = conn.unchecked_transaction()?;
 
         tx.execute(
-            "INSERT INTO chat_turn (id, agent_id, started_at, elapsed_ms, end_reason, error)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO chat_turn (id, agent_id, started_at, elapsed_ms, end_reason, last_finish, error)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 turn.id,
                 turn.agent_id,
                 turn.started_at,
                 turn.elapsed_ms,
                 turn.end_reason.map(|e| e.as_str()),
+                turn.last_finish.map(|f| f.as_str()),
                 turn.error,
             ],
         )?;
@@ -1280,6 +1303,7 @@ mod tests {
             started_at: started.into(),
             elapsed_ms: Some(1000),
             end_reason: None,
+            last_finish: None,
             error: None,
             messages: vec![
                 msg(ChatRole::User, "你好"),
@@ -1344,11 +1368,12 @@ mod tests {
         assert!(got.messages.iter().all(|m| m.role == ChatRole::User));
     }
 
-    /// ⭐ 老库升级：v3 的表没有 `origin` 列，migrate 之后必须有，且老数据是 NULL。
+    /// ⭐ 老库升级：v3 的表既没有 `origin` 也没有 `last_finish`，
+    /// migrate 之后两列都必须有，且老数据都是 NULL。
     ///
     /// 这是「用户已经在用的库」的真实路径 —— 不是新建库。
     #[test]
-    fn v3_database_upgrades_to_v4_and_old_rows_are_null() {
+    fn v3_database_upgrades_to_v5_and_old_rows_are_null() {
         let db = Db::open_in_memory().unwrap();
 
         // ① 手工造一个只到 v3 的库（复现升级前的现场）
@@ -1388,6 +1413,12 @@ mod tests {
         );
         // 内容没被迁移弄坏
         assert_eq!(got.messages[0].content, "[IMPORTANT] 老数据里的注入");
+
+        // ⑤ v5 加的 `last_finish`：老数据同样必须是 None（「没记过」，不是编造）
+        assert_eq!(
+            got.last_finish, None,
+            "老数据没存过 last_finish ⇒ None。填 Stop 是编造，填 Length 会平白报警"
+        );
     }
 
     /// 认不出来的 origin 值要**报错**，不能静默当成 None（那会把脏数据洗白）。
@@ -2531,6 +2562,7 @@ mod turn_query_tests {
             started_at: started.into(),
             elapsed_ms: Some(1),
             end_reason: None,
+            last_finish: None,
             error: None,
             messages: vec![msg(ChatRole::User, user), msg(ChatRole::Assistant, reply)],
             seq: None,
@@ -2798,6 +2830,7 @@ mod list_turns_full_tests {
             started_at: started.into(),
             elapsed_ms: Some(100),
             end_reason: None,
+            last_finish: None,
             error: None,
             messages: msgs,
             seq: None,

@@ -218,7 +218,15 @@ export function applyEvent(state: ChatState, e: AgentStreamEvent): ChatState {
             iters: m.iters.map((it) => ({ ...it, parts: it.parts.map(closePart) })),
             status: "done" as const,
           };
-          return i === last ? { ...closed, elapsedMs: e.elapsedMs } : closed;
+          // ⭐ `lastFinish` 挂 turn 级（跟 `elapsedMs` 一样只给最后一段）——
+          //    它是「这一轮最终那条回复怎么了」，不是每次迭代的事。
+          //
+          // ⚠️ 显式写 `undefined` 而不是省略：`done` 可能带 `lastFinish`，
+          //    也可能不带（正常收尾）。带的时候必须落到 turn 上，否则
+          //    「实时看得见、一刷新就没了」—— 历史走 history.ts 的字段。
+          return i === last
+            ? { ...closed, elapsedMs: e.elapsedMs, lastFinish: e.lastFinish }
+            : closed;
         }),
       };
     }

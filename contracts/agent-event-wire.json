@@ -78,7 +78,8 @@
     "done": {
       "type": "done",
       "turnId": "adai#1",
-      "elapsedMs": 72000
+      "elapsedMs": 72000,
+      "lastFinish": "length"
     },
     "error": {
       "type": "error",

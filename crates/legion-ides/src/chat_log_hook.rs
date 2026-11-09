@@ -250,6 +250,17 @@ impl ChatLogHook {
             //    —— 后者把「正常完成」和「还没 settle」压成同一个 None。
             //    Unknown 的 warn 在上面已经打过了。
             end_reason: end.to_db(),
+            // ⭐ 从 **`ctx`** 读，不是从事件读（2026-11-09）。
+            //
+            // ⚠️⚠️ 为什么必须是 ctx：`Stage::TurnEnd` hook **早于**
+            // `AgentEvent::Done` 的 emit（`agent.rs`：drive → hook → finish_turn
+            // → 回到 run 里才 emit Done）。落库发生在 hook 里 ⇒ 那时 Done
+            // 还没发 ⇒ 从事件拿不到。而 `apply_end` 只拿得到 `&TurnCtx`，
+            // 所以 `ctx.last_finish` 是**唯一**能到落库的路径。
+            //
+            // 判据：同一个事实要是走了两条路径（实时流 vs 落库），必须确认
+            // 两条都能拿到它 —— 否则就是「实时看得见、刷新就没了」。
+            last_finish: crate::translate::finish(ctx.last_finish),
             // ⚠️ 错误详情 `TurnCtx` 里没有（`end_reason` 只说是 Failed，不说为什么）。
             //    留 None，不编。
             error: None,

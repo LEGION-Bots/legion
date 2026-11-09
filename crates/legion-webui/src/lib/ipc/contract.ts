@@ -423,6 +423,8 @@ export type StoredTurn = {
   elapsedMs?: number;
   /** 非正常收尾的原因。`undefined` = 正常结束 */
   endReason?: IterEndReason;
+  /** 最后一次模型回复怎么停的（截断 / 被拦截才有值）。`undefined` = 正常 */
+  lastFinish?: ReplyFinishKind;
   /** `endReason = "failed"` 时的错误详情 */
   error?: string;
   /** 详情读回来时是 0（游标只对列表有意义） */
@@ -581,6 +583,24 @@ export type AssistantTurn = {
    * `undefined` 仍然可能（老数据 / 没测到）—— 渲染层「没有就不画」，不给兜底值。
    */
   elapsedMs?: number;
+  /**
+   * **最后一次模型回复**是怎么停的（被截断 / 被内容策略拦截才有值）。
+   *
+   * ## ⚠️ 跟 `iters[].endReason` 是两个维度，不是二选一
+   *
+   * | | 回答什么 | 粒度 |
+   * |---|---|---|
+   * | `endReason` | **这一次迭代**为什么结束 | 每个 iter 一个 |
+   * | `lastFinish` | **最后一次 LLM 调用**为什么停 | 一轮一个 |
+   *
+   * 两者能**同时**成立：模型被 `length` 截断 → 但那次的 `tool_calls` 已经
+   * 解析出来（`id`/`name` 收到、`arguments` 半截）⇒ 循环继续 ⇒ 反复撞上限
+   * ⇒ 最终 `endReason = max_iterations`、`lastFinish = "length"`。
+   *
+   * ⇒ 展示层**必须合并**（否则用户只看到「跑满迭代」，真因被盖掉）。
+   * 见 `ChatMessage.svelte` 的 `reasonText`。
+   */
+  lastFinish?: ReplyFinishKind;
 };
 
 /**
@@ -594,6 +614,16 @@ export type AssistantTurn = {
  * `agent-event-wire.test.ts` 用 `Record<IterEndReason, true>` 穷举守着。
  */
 export type IterEndReason = "aborted" | "max_iterations" | "failed";
+
+/**
+ * **模型回复**是怎么停的（不是「这一轮怎么结束」—— 那是 {@link IterEndReason}）。
+ *
+ * ⚠️ 只有「结构正常但内容异常」这两档 —— `stop` / `tool_calls` 对用户不可见，
+ * 不出现在这里（它们跟「没有」同义）。
+ *
+ * ⚠️ 取值必须和 `ReplyFinish`（`legion-core/src/domain/chat.rs`）一致。
+ */
+export type ReplyFinishKind = "length" | "content_filter";
 
 /** 一次迭代（= 一次 LLM 调用 + 它要求的工具全部跑完）。 */
 export type Iter = {
@@ -1554,7 +1584,18 @@ type AgentStreamPayload =
    * - ⭐ 2026-10-27：历史消息**也有**这个数了（来自 `chat_turn.elapsed_ms`），
    *   不再是「历史一律没有时间信息」。
    */
-  | { type: "done"; turnId: string; elapsedMs?: number }
+  | {
+      type: "done";
+      turnId: string;
+      elapsedMs?: number;
+      /**
+       * 最后一次模型回复怎么停的（截断 / 被拦截才有值）。
+       *
+       * ⚠️ 缺席 = 正常（说完 / 去调工具），不是「不知道」。
+       * 跟 `iterDone.endReason` 是**两个维度**，见 {@link AssistantTurn.lastFinish}。
+       */
+      lastFinish?: ReplyFinishKind;
+    }
   /**
    * 一轮失败 —— 对应上游 `Error`。
    *

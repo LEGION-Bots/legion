@@ -63,6 +63,19 @@
       events: scenes.maxIterations.frames,
     },
     { label: "报错态", user: scenes.error.userText, events: scenes.error.frames },
+    // ⭐ 两个事实**同时成立**：跑满迭代（循环层）+ 回复被截断（调用层）。
+    // 相邻放这两格，改坏了当场能对比出来。
+    {
+      label: "跑满 + 被截断（两个都要说）",
+      user: scenes.truncated.userText,
+      events: scenes.truncated.frames,
+    },
+    // ⚠️ 反例场：数据层两个事实都在，展示层**只给一个**
+    {
+      label: "打断压倒截断（只显示打断）",
+      user: scenes.abortedWithLength.userText,
+      events: scenes.abortedWithLength.frames,
+    },
     { label: "空态", user: "", events: [] },
   ];
 

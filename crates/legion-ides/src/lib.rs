@@ -54,6 +54,8 @@ pub mod sensing_hook;
 pub mod show_tool;
 pub mod tool_audit;
 pub mod tools;
+/// **上游类型 → legion 类型**的纯翻译（一个转换多处用，抄两份必漂移）。
+pub mod translate;
 /// ⭐ `legion_vision` —— 让 agent 自己看图（issue #194，亲看回流）。
 pub mod vision_tool;
 pub mod workbench_refresh;
