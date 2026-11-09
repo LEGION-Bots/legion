@@ -31,55 +31,20 @@ pub fn tools() -> Vec<ToolDescriptor> {
              \n\
              ⚠️ 这是**你自己**驱动浏览器，不是给用户看 —— 给用户看用 `legion_show`。\n\
              \n\
-             ## 动作\n\
-             \n\
-             · `open` —— 打开一个 URL（网页或本地文件），开一个**可见**窗口\n\
+             · `open` —— 打开 URL（网页或本地文件），开一个**可见**窗口\n\
              · `snapshot` —— 读当前页面的文本内容（`innerText`）\n\
              · `eval` —— 在页面里执行 JS 表达式，返回结果\n\
-             · `click` —— 点一个元素（**真实鼠标事件**，不是 JS 合成 `el.click()`）\n\
+             · `click` —— 点元素（**真实鼠标事件**，不是 JS 合成）\n\
              · `type` —— 往输入框打字（**真实输入**，不是改 `value`）\n\
-             · `screenshot` —— 截图：落盘（默认 tmp）+ 回流给你自己看\n\
+             · `screenshot` —— 截图：落盘 + 回流给你自己看\n\
              · `close` —— 关掉窗口\n\
-             \n\
-             ## ⚠️ 单会话\n\
-             \n\
-             同一时刻只有一个浏览器窗口。再 `open` 会关掉旧的、开新的。\n\
-             \n\
-             ## ⚠️ 窗口可见\n\
-             \n\
-             用户能看见你操作浏览器（不是 headless）。\n\
-             \n\
-             ## screenshot 的两个落盘位置\n\
-             \n\
-             · 不传 `path` ⇒ 落 /tmp（系统会清，不会撒得到处都是）\n\
-             · 传 `path` ⇒ 落指定位置（save-as，给用户转发用）\n\
-             \n\
-             两种都会**回流缩略图**给你自己看（默认长边 512），\n\
-             `max_side` 传大一点（1024 / 1920）能看清更多细节。\n\
-             \n\
-             ## ⚠️ eval 的结果要真看\n\
-             \n\
-             返回的是 JS 返回值（含 `type` 和 `value`）。\n\
-             `undefined` / `null` / 空字符串都可能是「真的没有」，也可能脚本没跑对 ——\n\
-             自己读 `type` 判断，别把空当成功。\n\
-             \n\
-             ## ⚠️ click / type 用**真实输入事件**，不是 eval\n\
-             \n\
-             它们发的是 CDP 的 `Input.*`（`isTrusted: true`），\n\
-             走完整输入管线（focus / hover / 事件冒泡 / 框架的合成事件系统）。\n\
-             `eval` 里 `el.click()` 或 `el.value = '...'` 是**合成事件**\n\
-             （`isTrusted: false`），React / Vue 等框架常常直接忽略 ——\n\
-             表现为「点了但没反应」。**要验交互就用 click / type。**\n\
-             \n\
-             · `click` 要 `selector`（CSS 选择器）。找不到元素 ⇒ **明确报错**，\n\
-               不会「点了但没效果」。\n\
-             · `type` 要 `text`；给 `selector` 会先点一下那个元素拿到焦点再输入，\n\
-               不给就往当前焦点输入。\n\
-             \n\
-             ## 滚动用 eval 就够\n\
-             \n\
-             `eval` 里 `window.scrollTo(0, 800)` 或 `el.scrollTop = N` 会触发 scroll 事件，\n\
-             验「滚动后 DOM 变没变」够用。"
+             · ⚠️ **单会话** —— 同一时刻只有一个窗口，再 `open` 会关掉旧的\n\
+             · ⚠️ **窗口可见** —— 用户能看见你操作浏览器（不是 headless）\n\
+             · `screenshot` 落盘：不传 `path` ⇒ /tmp（系统会清）；传 `path` ⇒ 指定位置（给用户转发用）。两种都**回流缩略图**（默认长边 512），`max_side` 传大（1024/1920）能看清更多\n\
+             · ⚠️ **eval 的结果要真看**：`undefined` / `null` / 空串都可能是「真的没有」，也可能脚本没跑对 —— 自己读 `type` 判断，别把空当成功\n\
+             · ⚠️ **要验交互就用 click / type，别用 eval** —— 它们发 CDP 的 `Input.*`（`isTrusted: true`）走完整输入管线；`eval` 里 `el.click()` / `el.value = '...'` 是合成事件（`isTrusted: false`），React / Vue 常直接忽略，表现为「点了但没反应」\n\
+             · `click` 要 `selector`，找不到元素 ⇒ **明确报错**（不会「点了但没效果」）；`type` 要 `text`，给 `selector` 会先点它拿焦点\n\
+             · 滚动用 `eval` 就够：`window.scrollTo(0, 800)` 或 `el.scrollTop = N` 会触发 scroll 事件"
                 .to_string(),
         ),
         input_schema: Some(serde_json::json!({
@@ -112,7 +77,8 @@ pub fn tools() -> Vec<ToolDescriptor> {
                 },
                 "max_side": {
                     "type": "integer",
-                    "description": "screenshot 用：回流缩略图长边上限（默认 512）。看不清传 1024 / 1920"
+                    "default": 512,
+                    "description": "screenshot 用：回流缩略图长边上限。看不清传 1024 / 1920"
                 }
             },
             "required": ["action"]
