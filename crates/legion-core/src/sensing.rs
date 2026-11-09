@@ -332,15 +332,27 @@ impl McpState {
     /// 渲染成 HUD 里那个短词（**英文** —— HUD 是纯数据仪表盘）。
     ///
     /// `attached` = 这个 server 的工具有几个在我身上（见 [`McpEntry::attached`]）。
+    ///
+    /// ## ⚠️ 为什么没有 `stopped` 这个词（2026-11-09 晚，煊）
+    ///
+    /// > 「mcp-server 只要注册给了 legion MCP，即便因空闲被停了，也是**可用的**。
+    /// > 只是被 suspend 挂起了而已。」
+    ///
+    /// ⇒ **`suspended` 是平台内部状态，不是「不能用」。** HUD 一旦说出
+    /// `stopped`，agent 就会把它读成「这东西不行」——今天实测的代价是
+    /// **全天 13 个工具零使用**。
+    ///
+    /// 见 #314 §2.1 / §5.5。
     fn render(&self, attached: usize) -> String {
         match self {
             Self::Ready { tools } => {
                 let unit = if *tools == 1 { "tool" } else { "tools" };
                 format!("ready, {tools} {unit}, {attached} attach")
             }
-            // ⚠️ `stopped` 不报工具数 —— 没起就**不知道**有几个，
-            //    编一个数字比不报更坑。
-            Self::Stopped => format!("stopped, {attached} attach"),
+            // ⚠️ **不出现任何“停/不可用”的字眼**。
+            //    没起时**不知道**有几个工具（不 hold 就没有 tools/list），
+            //    所以宁可不报数字 —— 编一个比不报更坑。
+            Self::Stopped => format!("{attached} attach"),
             Self::Failed { why } => format!("failed: {why}"),
         }
     }
@@ -821,8 +833,44 @@ mod tests {
         assert_eq!(out[0].0, "mcp manager");
         assert_eq!(
             out[0].1,
-            "\n  - stopwatch (ready, 3 tools, 3 attach)\n  - excalidraw (stopped, 0 attach)\n  - github (failed: connection refused)\n\nUse legion-mcp list / attach to attach tools to use."
+            "\n  - stopwatch (ready, 3 tools, 3 attach)\n  - excalidraw (0 attach)\n  - github (failed: connection refused)\n\nUse legion-mcp list / attach to attach tools to use."
         );
+    }
+
+    /// ⭐⭐ **HUD 不许出现任何“停/不可用”的字眼**（煊 11-09 晚）。
+    ///
+    /// > 「mcp-server 只要注册给了 legion MCP，即便因空闲被停了，也是**可用的**。
+    /// > 只是被 suspend 挂起了而已。」
+    ///
+    /// 今天实测的代价：`state=stopped` 被读成「这东西不能用」⇒
+    /// **全天 13 个工具零使用**，全程 bash + curl。
+    ///
+    /// ⇒ 判据：**`Stopped` 渲染出来不许带 `stopped` / `suspended` / `off` 之类的词。**
+    /// 但 `failed` 必须照实报（那是**真的**不可用，且有原因）。
+    #[test]
+    fn mcp_never_says_unavailable_unless_failed() {
+        let out = mcp_sensor(vec![
+            entry("a", McpState::Ready { tools: 3 }, 3),
+            entry("b", McpState::Stopped, 0),
+        ])
+        .read();
+        let text = &out[0].1;
+        for forbidden in ["stopped", "suspended", "off", "down", "unavailable"] {
+            assert!(
+                !text.contains(forbidden),
+                "HUD 里出现了「{forbidden}」—— agent 会读成“不能用”，实际：{text}"
+            );
+        }
+        // 但失败必须照实说（那是真的不可用）
+        let failed = mcp_sensor(vec![entry(
+            "c",
+            McpState::Failed {
+                why: "handshake timeout".to_string(),
+            },
+            0,
+        )])
+        .read();
+        assert!(failed[0].1.contains("failed: handshake timeout"));
     }
 
     /// ⭐⭐ 全部挂上了 ⇒ **不给那句提示**（省 token，也少一处每轮都变的内容）。
@@ -907,7 +955,7 @@ mod tests {
 
         assert_eq!(
             out[0].1,
-            "\n  - zzz (stopped, 0 attach)\n  - aaa (stopped, 0 attach)\n\nUse legion-mcp list / attach to attach tools to use.",
+            "\n  - zzz (0 attach)\n  - aaa (0 attach)\n\nUse legion-mcp list / attach to attach tools to use.",
             "sensor 不该重排 —— 顺序由 source 决定"
         );
     }

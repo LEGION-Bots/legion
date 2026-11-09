@@ -131,7 +131,7 @@ async fn no_inventory_means_no_mcp_line() {
     );
 }
 
-/// ⭐ 真注册表 + 真 manager：**「注册了但没起」必须报 `stopped`**。
+/// ⭐ 真注册表 + 真 manager：注册了但没起 ⇒ **只报 `0 attach`，不暗示不能用**。
 ///
 /// ⚠️ 这条不能用假 source 代劳 —— 它验的是
 /// `McpRegistry` / `McpManager` / `McpState` 三者的**形状真对得上**。
@@ -139,7 +139,7 @@ async fn no_inventory_means_no_mcp_line() {
 /// 只 attach 不 register，HUD 里什么也不会出现（而那是**对的**：
 /// 注册表说“我挂了”，manager 说“压根没这个 server”，以 manager 为准）。
 #[tokio::test]
-async fn registered_but_not_started_shows_stopped() {
+async fn registered_but_not_started_does_not_say_unavailable() {
     let mut registry = McpRegistry::new();
     registry.attach("t1", "stopwatch");
     let registry = Arc::new(Mutex::new(registry));
@@ -160,9 +160,14 @@ async fn registered_but_not_started_shows_stopped() {
     let inventory: Arc<dyn McpInventorySource> = Arc::new(RegistryInventory { registry, manager });
 
     let sp = system_prompt_with(Some(inventory)).await;
+    // ⭐ 核心：能看见、能 attach、**不暗示不能用**
     assert!(
-        sp.contains("- stopwatch (stopped, 0 attach)"),
-        "注册了但没起 ⇒ stopped + 0 attach。实际：\n{sp}"
+        sp.contains("- stopwatch (0 attach)"),
+        "注册了但没起 ⇒ 只报 0 attach。实际：\n{sp}"
+    );
+    assert!(
+        !sp.contains("stopped"),
+        "HUD 里出现了 `stopped` —— agent 会读成“不能用”。实际：\n{sp}"
     );
 }
 
