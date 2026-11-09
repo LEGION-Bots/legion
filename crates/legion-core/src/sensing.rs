@@ -889,7 +889,8 @@ mod tests {
     /// `stopped` 曾经被读成「这东西不能用」（全天 13 个工具零使用），
     /// 实际语义是「还没人让它跑」。有 `attach` 计数就能分开。
     #[test]
-    fn mcp_attached_zero_is_distinguishable() {        let out = mcp_sensor(vec![
+    fn mcp_attached_zero_is_distinguishable() {
+        let out = mcp_sensor(vec![
             entry("not-attached", McpState::Ready { tools: 5 }, 0),
             entry("attached", McpState::Ready { tools: 5 }, 5),
         ])

@@ -143,8 +143,8 @@ impl McpInventorySource for RegistryOnlyInventory {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use legion_core::McpManager;
     use legion_core::domain::mcp::{McpServerConfig, McpTransport};
+    use legion_core::McpManager;
 
     fn registry_with(agent: &str, servers: &[&str]) -> Arc<Mutex<McpRegistry>> {
         let mut r = McpRegistry::new();
