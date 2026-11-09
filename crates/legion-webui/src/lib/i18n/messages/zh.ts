@@ -30,6 +30,12 @@
  */
 
 export const zh = {
+  /* ⭐ 布局（issue 297：三栏可拖） */
+  layout: {
+    resizeWorkbench: "拖动调整工作台宽度",
+    workbenchPanel: "工作台",
+  },
+
   /**
    * 左栏功能区（2026-10-16 改）
    *

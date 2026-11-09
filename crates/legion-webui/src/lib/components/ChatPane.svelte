@@ -1,6 +1,7 @@
 <script lang="ts">
   import { t } from "$lib/i18n/index.svelte";
   import { getSubmitModeStore } from "$lib/editor/submit-mode.svelte";
+  import { contentWidth } from "$lib/layout/columns";
   import { isStreaming, type ChatMessage } from "$lib/chat/reducer";
   import type { Agent } from "$lib/workbench/model";
   import ChatView from "./ChatView.svelte";
@@ -158,6 +159,27 @@
     onSend(md);
     inputApi?.clear();
   }
+
+  /* ══════════════════════════════════════════════════════════
+     ⭐ 内容限宽（issue 297）—— 消息区 / 输入框 / 浮层**共用一个值**
+  
+     判据：三者的右边缘必须对齐，否则视线要从输入框横跨 400px 去找按钮。
+     ⚠️ 所以不能各处写一份 `min(92%, 860px)` —— 那有三个事实源，
+        而且 `.msgs` 有 padding、`.composer` 也有，各自的 box 基准还不一样。
+     ⇒ 用 ResizeObserver 量一次面板宽，算好写成 CSS 变量，三处引用同一份。
+     ══════════════════════════════════════════════════════════ */
+  let chatEl = $state<HTMLElement | null>(null);
+  let contentW = $state(0);
+  
+  $effect(() => {
+    if (!chatEl) return;
+    const ro = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect.width ?? 0;
+      contentW = contentWidth(w);
+    });
+    ro.observe(chatEl);
+    return () => ro.disconnect();
+});
 </script>
 
 <!--
@@ -165,7 +187,13 @@
   标在这一层（整个聊天面板）而不是 `.composer`：
   后者高度由内容决定，拿它算会形成循环（父高取决于子、子高取决于父）。
 -->
-<main class="chat" data-testid="chat" data-resize-host>
+<main
+  class="chat"
+  data-testid="chat"
+  data-resize-host
+  bind:this={chatEl}
+  style="--content-w: {contentW}px"
+>
   <div class="chat-head">
     {#if agent}
       <span class="av-sm">{agent.avatar}</span>
@@ -258,6 +286,7 @@
   <div class="msgs-wrap">
     <!-- ⚠️ `bind:this` 给虚拟列表用 —— 它要读 `scrollTop` / `clientHeight` 算渲染区间 -->
     <div class="msgs scroll" class:streaming data-testid="msgs" bind:this={msgsEl}>
+      <div class="msgs-inner">
       <ChatView
         {messages}
         peerAvatar={agent?.avatar ?? "AI"}
@@ -270,6 +299,7 @@
         dayLabel={(key) => fmtDay(key, t().records.dateFull)}
         {turnStartOf}
       />
+      </div>
     </div>
 
     <!-- ⭐ 回到最底：**瞬移**，不做动画。贴消息区右下角（不压输入框）。 -->
@@ -299,7 +329,7 @@
     （跟那条 `border-top` 合为一条线，不再多出一条独立的条）。
     判据：一个边界只该有一个视觉表现 —— 两条平行的线会让人以为有俩抓手。
   -->
-  <div class="composer" data-resize-edge>
+  <div class="composer">
     <!--
       ⭐ STOP（设计稿 `feature/timeline/v3-stop-button.html` 的 **C′**）。
 
@@ -337,6 +367,8 @@
       ⭐ 通用 markdown 输入框（三处共用）—— 见 MarkdownInput.svelte 的头部注释。
       聊天这档：`stack`（工具栏在下）+ `send`（Enter 发送、Shift+Enter 换行）。
     -->
+    <!-- 输入框跟消息同宽（issue 297）—— 加剧本不该比内容区宽出一截 -->
+    <div class="composer-inner" data-resize-edge>
     <MarkdownInput
       placeholder={t().chat.placeholder}
       mode="rich"
@@ -348,6 +380,7 @@
       onsubmit={submit}
       onapi={(a) => (inputApi = a)}
     />
+    </div>
   </div>
 
   <!-- ⭐ 记录查询弹窗（状态住这里：菜单关掉它还得活着） -->
@@ -465,7 +498,9 @@
   .msgs {
     flex: 1;
     min-height: 0;
-    padding: var(--sp-msgs);
+    /* ⚠️ padding 移到 `.msgs-inner` —— 让 `.msgs` 成为纯滚动容器，
+       这样 `--content-w` 的基准和面板宽度一致（不再被 padding 干扰） */
+    padding: var(--sp-msgs) 0;
     display: flex;
     flex-direction: column;
     /* ⚠️ 不要 `gap` —— 间距写在每条 `.row` 上，一处调就够了 */
@@ -497,12 +532,32 @@
     overscroll-behavior: contain;
   }
 
+  /**
+   * ⭐ 内容限宽（issue 297）—— `min(92%, 860px)` 居中。
+   *
+   * 窄屏 92% 跟着走（几乎不留白），宽屏封顶 860（约 66 字/行 @13px）。
+   * **一个公式兜住两头**，不需要 media query。
+   *
+   * ⚠️ 它在 `.msgs`（滚动容器）**内部** ——
+   *    滚动条仍贴面板右边，不跟着内容一起缩进来。
+   */
+  .msgs-inner {
+    width: var(--content-w, min(92%, 860px));
+    margin: 0 auto;
+  }
+
   /* ── 回到最底（浮层，贴**消息区**右下角）──
      ⚠️ 不要写死 `bottom: 74px` 去凑输入框高度 —— 窗口一变高就漂了。
         正确的定位上下文是 `.msgs-wrap`（跟消息区同尺寸）。 */
   .jumpdown {
     position: absolute;
-    right: var(--sp-4);
+    /*
+     * ⭐ 贴**内容宽**右边（issue 297 / 294）。
+     * `(100% - 内容宽) / 2` = 内容区左侧留白 ⇒ 右边对齐内容右边缘。
+     * ⚠️ 跟 `.stop-float`、输入框用**同一个** `--content-w`，
+     *    否则按钮会跟输入框右边缘错开（视线要横跨找）。
+     */
+    right: calc((100% - var(--content-w, 860px)) / 2 + var(--sp-3));
     bottom: var(--sp-3);
     z-index: 20;
     width: 34px;
@@ -544,13 +599,54 @@
   }
 
   .composer {
-    /* ⚠️ 必须 relative —— 输入框的拖拽手柄要绝对定位到这个容器的顶边上
-       （跟 border-top 合为一条线）。去掉这行拖拽手柄会跑飞。
-       （STOP 浮条也靠它定位，见 .stop-float） */
+    /* ⚠️ 必须 relative —— STOP 浮条绝对定位到这个容器（见 .stop-float）。
+       拖拽手柄的定位基准已挪到 `.composer-inner`（圆角框自己）。 */
     position: relative;
     flex: 0 0 auto;
-    padding: 10px 12px 12px;
-    border-top: 1px solid var(--border-soft);
+
+    /*
+     * ⭐ 圆角框改造（issue 297）—— 墙拆了。
+     *
+     * 原来这里是**一体式页脚条**：`border-top` 一条横线贯穿整个面板，
+     * 输入框跟面板糊在一起，看不出"这是个可以打字的地方"。
+     *
+     * 现在：`.composer` 只负责上下留白，**框在 `.composer-inner` 里**
+     *       ⇒ 输入框成为一个悬在面板下方的圆角盒子。
+     *
+     * ⚠️ 横向 padding 归 0：`--content-w` 是相对 `.composer` 算的，
+     *    留 12px 横向 padding 会把可用的居中空间压窄，跟消息区错开。
+     */
+    padding: var(--sp-3) 0 var(--sp-4);
+  }
+
+  /**
+   * ⭐ 输入框本体（issue 297）—— 圆角框 + 跟消息区**同宽**。
+   *
+   * 两件事合在一处：
+   *   · **圆角框**：`--sunken` 底 + `--border` 描边 + `--r-bubble` 圆角
+   *     ⇒ 从"面板的一部分"变成"一个可以打字的地方"
+   *   · **同宽**：用同一个 `--content-w` ⇒ 跟消息区左右边缘严格重合
+   *
+   * ⚠️ token 名是 grep 确认过的（`--r-3` / `--accent-dim` 这些**不存在**，
+   *    设计稿是独立 HTML 自己定义的变量，跟 `app.css` 不是一套 —— 踩过）。
+   */
+  .composer-inner {
+    /* 拖拽手柄要绝对定位到这个盒子的顶边（跟它的 border 合成一条线） */
+    position: relative;
+
+    width: var(--content-w, min(92%, 860px));
+    margin: 0 auto;
+
+    background: var(--sunken);
+    border: 1px solid var(--border);
+    border-radius: var(--r-bubble);
+    padding: 10px 12px 8px;
+    transition: border-color 120ms;
+  }
+
+  /* 聚焦时描边亮起来 —— 让人知道"现在在往里打字" */
+  .composer-inner:focus-within {
+    border-color: var(--accent-line);
   }
 
   /* ── STOP 浮条（C′）────────────────────────────────────────────
@@ -560,7 +656,8 @@
         `+ 8px` 是跟那条 border-top 留的呼吸。 */
   .stop-float {
     position: absolute;
-    right: var(--sp-3);
+    /* ⭐ 跟 `.jumpdown` 用同一个公式 —— 两者右边缘严格对齐（issue 294） */
+    right: calc((100% - var(--content-w, 860px)) / 2 + var(--sp-3));
     /* 贴在 `.composer` 上边界之上 = 浮在**聊天区**里（不是压在输入框内部） */
     bottom: calc(100% + var(--sp-2));
     z-index: 2;

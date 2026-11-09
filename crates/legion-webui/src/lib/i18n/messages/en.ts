@@ -22,6 +22,12 @@
 import type { Messages } from "./zh";
 
 export const en: Messages = {
+  /* ⭐ Layout (issue 297: resizable columns) */
+  layout: {
+    resizeWorkbench: "Drag to resize the workbench",
+    workbenchPanel: "Workbench",
+  },
+
   nav: {
     todo: "My todos",
     calendar: "My calendar",
