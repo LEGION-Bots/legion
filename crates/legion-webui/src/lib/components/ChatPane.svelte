@@ -1,5 +1,6 @@
 <script lang="ts">
   import { t } from "$lib/i18n/index.svelte";
+  import { getSubmitModeStore } from "$lib/editor/submit-mode.svelte";
   import { isStreaming, type ChatMessage } from "$lib/chat/reducer";
   import type { Agent } from "$lib/workbench/model";
   import ChatView from "./ChatView.svelte";
@@ -49,6 +50,17 @@
      */
     turnStartOf?: (turnId: string) => number | undefined;
   } = $props();
+
+  /*
+   * ⭐ 回车发送方式（issue 298）—— 用户可在「设置 → 快捷键」改。
+   *
+   * ⚠️ **只聊天读它** —— 待办那两处不该跟：
+   *   · 快速添加是 `singleLine`：单行没有换行可插，Enter 必须是提交，
+   *     否则 `newline` 档下用户**根本提交不了**。
+   *   · 抽屉笔记刻意用 `cmd-enter`：写笔记时回车该换行（多行语义）。
+   *   ⇒ 一个设置不该管到"结构上不成立"的地方。
+   */
+  const submitMode = getSubmitModeStore();
 
   /**
    * **记录查询弹窗**开着没。
@@ -319,7 +331,7 @@
       mode="rich"
       variant="chat"
       layout="stack"
-      submitMode="send"
+      submitMode={submitMode.value}
       resizable
       disabled={!agent}
       onsubmit={submit}

@@ -411,6 +411,22 @@ export const zh = {
     /** 卡片里那行示例文字（用来感受动画，不需要读完） */
     enterAnimSample: "根因找到了。不是这次改坏的，是一直存在的老问题。",
 
+    /* ── ⭐ 快捷键（2026-11-09 起有真内容：回车发送方式） ──
+       ⚠️ 将来键位基建起来后，整块会扩展成完整的快捷键面板；
+          现在只放「输入框回车语义」这一项（煊：理应住这儿）。 */
+    shortcutSub: "键盘怎么用",
+    submitMode: "回车发送方式",
+    submitModeHint: "只影响聊天输入框",
+    /* 四档 —— ⚠️ 顺序跟 `SUBMIT_MODE_ORDER` 一致（从易误发到不易误发） */
+    submitModeSend: "回车直接发送",
+    submitModeSendHint: "Shift + 回车换行",
+    submitModeCmdEnter: "Ctrl / ⌘ + 回车发送",
+    submitModeCmdEnterHint: "回车只是换行",
+    submitModeDoubleEnter: "双击回车发送",
+    submitModeDoubleEnterHint: "按一次换行，连按两次发送",
+    submitModeNewline: "回车只换行",
+    submitModeNewlineHint: "要发送只能点按钮",
+
     /** ⭐ provider 那一面（同一个动作，agent 也能调） */
     toolBadge: "平台工具",
     toolInherit: "全体 agent 默认继承（平台注入，非 MCP）",

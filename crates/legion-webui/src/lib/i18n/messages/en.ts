@@ -252,6 +252,19 @@ export const en: Messages = {
     enterAnimD: "Blur to clear",
     enterAnimSample: "Found the root cause. It was not introduced by this change.",
 
+    /* ── Shortcuts (first real content: Enter-to-send) ── */
+    shortcutSub: "How the keyboard behaves",
+    submitMode: "Enter to send",
+    submitModeHint: "Chat input only",
+    submitModeSend: "Enter sends",
+    submitModeSendHint: "Shift + Enter makes a new line",
+    submitModeCmdEnter: "Ctrl / ⌘ + Enter sends",
+    submitModeCmdEnterHint: "Enter only makes a new line",
+    submitModeDoubleEnter: "Double Enter sends",
+    submitModeDoubleEnterHint: "One press for a new line, two to send",
+    submitModeNewline: "Enter only makes a new line",
+    submitModeNewlineHint: "Sending requires the button",
+
     toolBadge: "Platform tool",
     toolInherit: "Inherited by every agent by default (platform-injected, not MCP)",
     tryTool: "Simulate agent call",
