@@ -257,3 +257,14 @@ pub fn open_with(browser: &BrowserSpec, opts: OpenOptions) -> BrowserResult<Open
 pub fn to_file_url(target: &str) -> String {
     launch::to_file_url(target)
 }
+
+/// `file://` URL → 本地路径（`to_file_url` 的逆运算，纯函数，可单测）。
+///
+/// 非 `file://` 开头 ⇒ `None`。
+///
+/// ⚠️ 这两个函数**必须成对使用**：`to_file_url` 会把 Windows 盘符路径写成
+/// `file:///C:/x`（三根斜杠），而 `file_url_to_path` 知道第三根属于 path 而不是
+/// scheme —— 自己用 `trim_start_matches("file://")` 拼一个的话会得到 `/C:/x`（#273）。
+pub fn file_url_to_path(url: &str) -> Option<&str> {
+    launch::file_url_to_path(url)
+}
