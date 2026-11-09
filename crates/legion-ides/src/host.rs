@@ -285,6 +285,66 @@ impl ides_core::event::EventSink for Emitter {
             // **一旦 legion 支持中途插嘴（iter 级），这里必须实现**，
             // 否则新消息会冒在用户那条消息**上方**，而且分不清「排队中」和「已送达」。
             // 判据：`iterations > 1` 且期间有 submit 动作 ⇒ 必须靠这条事件定位。
+            // ⭐ 上下文裁剪（ides-core#37：fit 内置进 `ask_llm`，每轮无条件跑）。
+            //
+            // ## 为什么**必须**显式列出来，不能 `_ => {}`
+            //
+            // 这正是 core 那个改动的教训：`FitResult` 算出来了、`triggered` 也是
+            // true，但下游一点看不到 ⇒ 出了问题只能靠猜。
+            // 用 `_` 兜底 = 在下游再吞一次，而且**以后每个新事件都会被静默丢掉**。
+            //
+            // 判据：**编译期不被吞 ≠ 立刻展示给用户**。
+            // 显式解构 + 明确的处置，将来要加展示时有落点；`_` 连「有这个事件」都不知道。
+            //
+            // ## 两档处理（`fitted_tokens` 是第二个用途，别只看 `dropped`）
+            //
+            // | 条件 | 性质 | 级别 |
+            // |---|---|---|
+            // | `fitted <= window` | **正常裁剪** —— 老消息被裁，最新的保住，下次还能发 | `debug` |
+            // | `fitted > window` | ⚠️ **裁了也没装下** —— `must_keep` 硬塞最新 user 组导致 | `warn` |
+            //
+            // 第二档的关键：`dropped` 可能很小甚至为 0（没丢几条），
+            // 光看「有没有丢消息」**看不出来**。而它紧接着大概率就是请求失败 ——
+            // 出问题时要能在日志里看见这个前因。
+            //
+            // ⚠️ 为什么不给用户看：裁剪是**正常行为**不是异常。弹「我丢了 N 条消息」
+            // 用户会以为是 bug。第二档要不要升级成用户可见，等煊定。
+            E::RequestFitted {
+                turn_id,
+                iter,
+                original_tokens,
+                fitted_tokens,
+                dropped,
+                context_window,
+            } => {
+                if fitted_tokens > context_window {
+                    tracing::warn!(
+                        target: "legion::fit",
+                        agent = %self.agent_id,
+                        turn = turn_id,
+                        iter,
+                        original_tokens,
+                        fitted_tokens,
+                        context_window,
+                        dropped,
+                        "上下文裁完**仍然超窗口** —— must_keep 硬塞了最新一组，\
+                         紧接着这一次请求大概率失败（裁了也装不下）"
+                    );
+                } else {
+                    tracing::debug!(
+                        target: "legion::fit",
+                        agent = %self.agent_id,
+                        turn = turn_id,
+                        iter,
+                        original_tokens,
+                        fitted_tokens,
+                        context_window,
+                        dropped,
+                        "上下文已裁剪（正常）：老消息让位，最新一组保住"
+                    );
+                }
+            }
+
             E::UserInput { .. } => {}
             // ⭐ **显式解构 `last_finish`**（2026-11-09）—— 不再用 `..` 吞掉它。
             //
