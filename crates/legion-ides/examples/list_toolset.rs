@@ -12,21 +12,59 @@
 //!
 //! ⭐ 2026-10-28（issue #113）起它还会**喊出「有声明没执行体」**——
 //! 那个病从 10-16 躺到 10-28 没人发现，就是因为没有这个对账。
+//!
+//! # ⚠️ 必须是「满配」scope，不能是 `bare`（#274）
+//!
+//! `legion_mcp` 和记忆三件套是**条件性工具**：没有对应能力就不装
+//! （那是故意的 —— 装一个调不通的空壳比不装更糟）。
+//!
+//! ⇒ 用 `bare` scope 去比「全量声明」，**差集必定是这 4 个，与代码对不对没关系**。
+//! 这条断言从装配分岔那天起就是死断言，每次都 panic 报「有声明没执行体」，
+//! 把真问题淹掉。
+//!
+//! 正解跟 `tests/toolset_coverage.rs` 一致：**给一个能力齐备的 scope**，让它真的有执行体。
+//!
+//! ⚠️ **`full_scope` / `probe_memory` 与 `tests/toolset_coverage.rs` 同源，
+//! 改这里必须改那边**（两边若漂移，就变成「example 绿、CI 红」或反之）。
 
 use std::collections::BTreeSet;
+use std::path::Path;
 
 use legion_core::PlatformToolset;
+use legion_ides::memory_view::LegionMemoryView;
+use legion_ides::scope::LegionScope;
+use legion_ides::tools::{legion_toolset, ToolDeps};
 
 /// 明确「声明了但暂不实现」的前缀（煊拍板：todo 暂不接入）。
 const DEFERRED_PREFIX: &str = "legion_todo_";
+
+/// 造一个「满配」的 scope —— 装上 agent 身份 + MCP 能力。
+///
+/// ⚠️ 与 `tests/toolset_coverage.rs::full_scope` 同源，改一处必须改两处。
+fn full_scope(home: &Path) -> LegionScope {
+    use std::sync::{Arc, Mutex};
+    LegionScope::bare(home).with_agent("__probe__").with_mcp(
+        Arc::new(Mutex::new(legion_ides::mcp_registry::McpRegistry::new())),
+        Arc::new(Mutex::new(legion_core::McpManager::new())),
+        home.join("mcp"),
+    )
+}
+
+/// 一个**内存**记忆视图 —— 只为让记忆三件套有执行体。
+///
+/// ⚠️ 用 `InMemoryStore` 而不是真 redb：这条验的是「声明 ↔ 执行体对账」，
+/// 不是「记忆能不能存」。碰磁盘会让它变慢、且可能撞锁。
+fn probe_memory() -> LegionMemoryView {
+    let store: std::sync::Arc<dyn ides_core::gnm::Store> =
+        std::sync::Arc::new(ides_core::gnm::InMemoryStore::new());
+    LegionMemoryView::new(store)
+}
 
 fn main() {
     let home = std::env::temp_dir().join("legion-toolset-probe");
     std::fs::create_dir_all(&home).expect("建临时家");
 
-    let set = legion_ides::tools::legion_toolset(legion_ides::tools::ToolDeps::new(
-        legion_ides::scope::LegionScope::bare(&home),
-    ));
+    let set = legion_toolset(ToolDeps::new(full_scope(&home)).with_memory(probe_memory()));
 
     let specs = set.specs();
     println!("执行体里装了 {} 条工具：", specs.len());
@@ -40,6 +78,7 @@ fn main() {
     }
 
     println!("\n家 = {}", home.display());
+    println!("scope：bare + agent 身份 + MCP 能力 + 内存记忆视图（满配）");
 
     // ⭐ 关键对账：**声明集 vs 执行集**
     let declared = PlatformToolset::legion_default();
@@ -75,15 +114,28 @@ fn main() {
         println!("⏸  已知豁免（煊定：暂不接入）：{} 条", deferred.len());
     }
 
-    // 关键断言：文件系统三件套 + 本 issue 补的两条都必须在
-    for want in ["read", "write", "bash", "legion_show", "legion_account"] {
+    // 关键断言：文件系统三件套 + #113 补的两条 + #274 点名的四个条件性工具
+    for want in [
+        "read",
+        "write",
+        "bash",
+        "legion_show",
+        "legion_account",
+        // #274：这四个只在「能力齐备」时装 —— 这里点名，防止有人改用 bare 蒙混过关
+        "legion_mcp",
+        "recall_memory",
+        "read_memory",
+        "memory_status",
+    ] {
         assert!(
             specs.iter().any(|s| s.name == want),
             "⚠️ 执行体里没有 `{want}` —— 声明有、装配漏了，agent 会看见一个调不动的工具"
         );
     }
-    println!("✅ read / write / bash / legion_show / legion_account 都在执行体里");
+    println!("✅ 文件系统三件套 + legion_show/account + 四个条件性工具都在执行体里");
 
     assert!(missing.is_empty(), "有声明没执行体的工具，见上");
     assert!(extra.is_empty(), "有执行体没声明的工具，见上");
+
+    println!("\n✅ 对账通过：声明与执行体一致");
 }
