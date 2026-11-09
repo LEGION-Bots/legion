@@ -1,7 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "legion",
-  "version": "0.2.0",
   "identifier": "com.legion.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
