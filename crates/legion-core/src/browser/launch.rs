@@ -66,8 +66,10 @@ pub(super) fn open(browser: &BrowserSpec, opts: OpenOptions) -> BrowserResult<Op
 
     // ⚠️ 本地路径要先确认存在 —— 否则浏览器会开一个「文件不存在」的空白页，
     //    看起来像「打开了但没内容」，比直接报错难查得多。
-    if url.starts_with("file://") {
-        let p = url.trim_start_matches("file://");
+    //
+    // ⚠️ 必须走 `file_url_to_path` 而不是自己剥前缀：`file:///C:/x` 的第三根斜杠
+    //    属于 path 的根位置，只剥 `file://` 会留下 `/C:/x`，Windows 上恒判不存在（#273）。
+    if let Some(p) = file_url_to_path(&url) {
         if !Path::new(p).exists() {
             return Err(BrowserError::BadTarget(format!("要打开的文件不存在：{p}")));
         }
@@ -306,4 +308,40 @@ pub(super) fn to_file_url(target: &str) -> String {
     } else {
         format!("file:///{s}")
     }
+}
+
+/// `file://` URL → 本地路径（`to_file_url` 的逆运算，纯函数，可单测）。
+///
+/// 非 `file://` 开头 ⇒ 返回 `None`（调用方据此跳过「文件存在吗」这道检查）。
+///
+/// # 那第三根斜杠属于谁（#273）
+///
+/// `file:///C:/Users/x` 的三根斜杠是两回事：
+///
+/// | 部分 | 属于谁 |
+/// |---|---|
+/// | 前两根 `//` | **scheme 分隔符**（`scheme://authority`）|
+/// | 第三根 `/` | **path 的根位置**（authority 为空 ⇒ path 以 `/` 开头）|
+///
+/// ⇒ `trim_start_matches("file://")` 只吃前两根，第三根就落到盘符前面变成 `/C:/x`。
+/// 而 `Path::new("/C:/x").exists()` 在 Windows 上**恒为 false** ⇒ 恒报「文件不存在」。
+///
+/// ⚠️ 用 `strip_prefix` 而不是 `trim_start_matches`：后者**会重复剥**，
+/// `file://file://x` 会被剥两次变成 `x`。URL 里 `file://` 只该出现一次。
+///
+/// ⚠️ 已知未覆盖：`file://server/share`（带 authority 的 UNC 形态）。
+/// 这里会把 `server/share` 当相对路径返回 —— 与本次修复前的行为一致，未扩大范围。
+pub(super) fn file_url_to_path(url: &str) -> Option<&str> {
+    let rest = url.strip_prefix("file://")?;
+
+    // Windows 盘符形态：`/C:/x` ⇒ `C:/x`
+    // 判据：前导 `/` + 单字母 + `:`。macOS/Linux 的 `/Users/x` 不满足 ⇒ 原样保留前导斜杠。
+    if let Some(tail) = rest.strip_prefix('/') {
+        let b = tail.as_bytes();
+        if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+            return Some(tail);
+        }
+    }
+
+    Some(rest)
 }

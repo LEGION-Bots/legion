@@ -61,6 +61,75 @@ fn windows_backslashes_become_slashes() {
     assert!(!got.contains('\\'), "反斜杠没转：{got}");
 }
 
+// ─────────── file URL → 路径（#273）───────────
+
+#[test]
+fn file_url_third_slash_is_not_part_of_windows_drive() {
+    // 根因：`file:///C:/x` 的三根斜杠里，第三根属于 **path 的根位置**，不是 scheme。
+    // 只剥 `file://` 会留下 `/C:/x` ⇒ Windows 上 Path::exists() 恒假（#273）。
+    assert_eq!(
+        browser::file_url_to_path("file:///C:/Users/me/report.html"),
+        Some("C:/Users/me/report.html"),
+        "盘符前那根斜杠没去掉"
+    );
+}
+
+#[test]
+fn file_url_keeps_posix_leading_slash() {
+    // macOS/Linux：`file:///Users/x` 剥掉 scheme 后 **必须保留** 前导斜杠，
+    // 否则 `/Users/x` 会变成相对路径 `Users/x`。别为了修 Windows 把这两条改坏。
+    assert_eq!(
+        browser::file_url_to_path("file:///Users/me/report.html"),
+        Some("/Users/me/report.html"),
+    );
+    assert_eq!(
+        browser::file_url_to_path("file:///home/me/x.html"),
+        Some("/home/me/x.html"),
+    );
+}
+
+#[test]
+fn non_file_url_targets_are_not_paths() {
+    // http(s) 不该被当成文件路径去查存在性
+    assert_eq!(browser::file_url_to_path("https://example.com/x"), None);
+    assert_eq!(browser::file_url_to_path("http://localhost:1420"), None);
+    assert_eq!(browser::file_url_to_path("C:/Users/me/x.html"), None);
+}
+
+#[test]
+fn file_prefix_is_stripped_only_once() {
+    // `trim_start_matches` 会把 `file://file://x` 剥成 `x`（重复剥）。
+    // URL 里 `file://` 只该出现一次 ⇒ 用 strip_prefix 只剥一次。
+    assert_eq!(
+        browser::file_url_to_path("file://file://x"),
+        Some("file://x"),
+        "不该重复剥前缀"
+    );
+}
+
+#[test]
+fn to_file_url_and_back_round_trips() {
+    // ⭐ 这条是给两个函数「永不各自漂移」上的锁：
+    //    to_file_url 生成什么形态，file_url_to_path 就必须能原样还原。
+    //    只要有人在任一侧改了形态，这里立刻红。
+    let file = std::env::temp_dir().join("round-trip.html");
+    let target = file.to_string_lossy();
+
+    let url = browser::to_file_url(&target);
+    let back = browser::file_url_to_path(&url).expect("to_file_url 的产物必须能被解析回来");
+
+    // 不锁平台前缀：Windows 盘符 / macOS 前导斜杠都通过，只要求「指向同一个文件」
+    assert_eq!(
+        std::path::Path::new(back),
+        std::path::Path::new(target.as_ref()),
+        "往返后路径变了：{target} → {url} → {back}"
+    );
+    assert!(
+        std::path::Path::new(back).is_absolute(),
+        "往返后必须仍是绝对路径：{back}"
+    );
+}
+
 #[test]
 fn unknown_browser_names_are_rejected() {
     // Firefox / Safari 不支持 CDP —— 传进来必须找不到，而不是"给了个路径连不上"
