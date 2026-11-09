@@ -105,6 +105,7 @@ impl AgentHost for FakeHost {
         sink.emit(AgentEvent::Done {
             turn_id: tid,
             elapsed_ms: None,
+            last_finish: None,
         });
         Ok(())
     }
@@ -336,7 +337,8 @@ fn submit的过程和终态都走同一串事件() {
             },
             AgentEvent::Done {
                 turn_id: "adai#1".into(),
-                elapsed_ms: None
+                elapsed_ms: None,
+                last_finish: None
             },
         ]
     );
@@ -411,6 +413,7 @@ fn 终态也在事件流里_但done不带正文() {
         AgentEvent::Done {
             turn_id,
             elapsed_ms,
+            last_finish: _,
         } => {
             assert_eq!(turn_id, "adai#1");
             assert_eq!(*elapsed_ms, None, "适配器不掐表，耗时由前端算");

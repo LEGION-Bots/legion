@@ -471,6 +471,15 @@ pub enum AgentEvent {
         /// （`elapsedMs?: number` vs `number | null`）。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         elapsed_ms: Option<u64>,
+        /// **最后一次**模型回复怎么停的（截断 / 被拦截才有值）。
+        ///
+        /// ⚠️ 跟 [`Self::IterDone::reason`] 是**两个维度**，别混：
+        /// `reason` 说「这一轮为什么结束」，这里说「最后一次 LLM 调用为什么停」。
+        ///
+        /// ⚠️ 必须走这条**实时**通路，不只是落库：否则「实时看得到、刷新就没了」
+        /// （2026-10-31 在 `endReason` 上踩过一模一样的坑，见 `history.test.ts`）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        last_finish: Option<crate::domain::chat::ReplyFinish>,
     },
     /// 出错了（内核失败 / LLM 报错 / panic）
     Error { turn_id: String, detail: String },

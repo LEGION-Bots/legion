@@ -300,6 +300,61 @@ export const scenes: Record<string, Scene> = {
     ],
   },
 
+  /**
+   * ⭐ 「跑满迭代」**和**「回复被截断」同时成立 —— 两个事实都要显示。
+   *
+   * 这是 #33 那个洞的真实场景：模型被 `length` 截断，但那次的 `tool_calls`
+   * 已经解析出来了（`id`/`name` 收到、`arguments` 半截）⇒ 循环继续 ⇒ 反复撞上限。
+   * 只显示「跑满迭代」等于没答「为什么跑满」。
+   */
+  truncated: {
+    label: "被截断（只显示事实）",
+    userText: "把整个文件重写一遍",
+    frames: [
+      { type: "turnStart", turnId: TID },
+      { type: "iterStart", turnId: TID, iter: 1 },
+      ...spell("好的，我先把整个文件写出来：", 1),
+      {
+        type: "iterDone",
+        turnId: TID,
+        iter: 1,
+        hasMessage: true,
+        endReason: "max_iterations",
+      },
+      { type: "done", turnId: TID, elapsedMs: 95000, lastFinish: "length" },
+    ],
+  },
+
+  /**
+   * ⭐ **用户按了 STOP，但上一轮 iter 留了个 `Length`** —— 优先级链的反例场。
+   *
+   * 数据层两个事实都真（`TurnCtx.last_finish` 无条件覆盖，abort 走
+   * `push_partial_assistant` 那行不执行 ⇒ 保留前值）。但**只显示这一个**：
+   *
+   * > 用户自己知道按了 STOP，再告诉他「被截断」只会让他困惑
+   * > 「我都停了你还截断什么」。
+   *
+   * ⇒ 判据：同一时刻只给一个最关键的原因。多的不是信息，是噪音。
+   */
+  abortedWithLength: {
+    label: "打断 + 上一轮被截断（只显示打断）",
+    userText: "算了别跑了",
+    frames: [
+      { type: "turnStart", turnId: TID },
+      { type: "iterStart", turnId: TID, iter: 1 },
+      ...spell("我先把整份文件写出来……", 1),
+      {
+        type: "iterDone",
+        turnId: TID,
+        iter: 1,
+        hasMessage: true,
+        endReason: "aborted",
+      },
+      // ⚠️ 关键：done 同时带 lastFinish —— 数据层不删它，展示层才压
+      { type: "done", turnId: TID, elapsedMs: 8000, lastFinish: "length" },
+    ],
+  },
+
   error: {
     label: "报错",
     userText: "触发个错误",

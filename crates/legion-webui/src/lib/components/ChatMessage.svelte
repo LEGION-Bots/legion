@@ -239,6 +239,38 @@
     max_iterations: t().chat.reasonMaxIterations,
     failed: t().chat.reasonFailed,
   };
+
+  /** 模型回复怎么停的（只有「被截断 / 被拦截」才有文案）。 */
+  const finishText: Record<NonNullable<AssistantTurn["lastFinish"]>, string> = {
+    length: t().chat.reasonLength,
+    content_filter: t().chat.reasonContentFilter,
+  };
+
+  /**
+   * 要不要显示 `lastFinish` —— **优先级链的最后一环**。
+   *
+   * ## 优先级（见 `AssistantTurn.lastFinish` 的说明）
+   *
+   * | 顺序 | 条件 | 显示 |
+   * |---|---|---|
+   * | 1 | `isAborted` | 只显示「你打断了它」 |
+   * | 2 | `iters[].endReason` | 各自显示（`max_iterations` / `failed`） |
+   * | 3 | `lastFinish` | 显示「回复被截断 / 被拦截」 |
+   *
+   * ## ⚠️ 为什么 `aborted` 压倒一切
+   *
+   * 用户按了 STOP 时，`lastFinish` 可能还留着**上一个** iter 的 `Length`
+   * （`TurnCtx.last_finish` 是无条件覆盖，abort 走的是 `push_partial_assistant`，
+   * 那行压根不执行 ⇒ 保留前值）。
+   *
+   * ⇒ 两个事实都真：iter1 确实被截断了、用户确实停手了。但**用户自己知道
+   * 自己按了 STOP**，再告诉他「被截断」只会让他困惑「我都停了你还截断什么」。
+   *
+   * 判据：**同一时刻只给一个最关键的原因** —— 多的不是信息，是噪音。
+   */
+  const showFinish = $derived(
+    message.kind === "assistant" && !isAborted && message.lastFinish !== undefined,
+  );
 </script>
 
 <!-- 左右分流：自己（user）靠右，对方（assistant）靠左 -->
@@ -395,6 +427,15 @@
             <div class="reason" data-reason={it.endReason}>{reasonText[it.endReason]}</div>
           {/if}
         {/each}
+
+        <!-- ⭐ 模型侧的原因（截断 / 被拦截）—— turn 级，跟上面的 iter 原因并列不互斥。
+             「跑满迭代」和「回复被截断」能同时成立，两个都要说：
+             前者说「循环为什么停」，后者说「真正卡在哪」。只说前者等于没答。 -->
+        {#if showFinish && message.kind === "assistant" && message.lastFinish}
+          <div class="reason" data-reason={message.lastFinish}>
+            {finishText[message.lastFinish]}
+          </div>
+        {/if}
       </div>
 
       {#if showTotal && message.elapsedMs !== undefined}

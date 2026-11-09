@@ -121,6 +121,12 @@ export function turnToChatMessages(turn: StoredTurn): ChatMessage[] {
       // ⚠️ `elapsedMs` 不传：库里就是 `undefined`（没测到），
       //    而 `undefined` 在契约里表示「不显示」。不是 0。
       ...(turn.elapsedMs !== undefined ? { elapsedMs: turn.elapsedMs } : {}),
+      // ⭐ v5 的新事实：**直接从 turn 上带过去**，不用「下传到最后一个 iter」的补丁。
+      //
+      // 判据：`lastFinish` 在存储里本来就是 **turn 级**（`chat_turn.last_finish`），
+      // 跟实时流 `done.lastFinish` 落到的层级一致 ⇒ 两条路径天然对齐，
+      // 不会重演 `endReason` 那次「实时有、刷新没」（见下方那段说明）。
+      ...(turn.lastFinish !== undefined ? { lastFinish: turn.lastFinish } : {}),
     });
     iters.length = 0;
     segStart = -1;

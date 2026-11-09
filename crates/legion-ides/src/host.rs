@@ -286,7 +286,17 @@ impl ides_core::event::EventSink for Emitter {
             // 否则新消息会冒在用户那条消息**上方**，而且分不清「排队中」和「已送达」。
             // 判据：`iterations > 1` 且期间有 submit 动作 ⇒ 必须靠这条事件定位。
             E::UserInput { .. } => {}
-            E::Done { turn_id, .. } => {
+            // ⭐ **显式解构 `last_finish`**（2026-11-09）—— 不再用 `..` 吞掉它。
+            //
+            // 判据：我们要**依赖**这个字段，就不能让它以「运气」的形式存在。
+            // `..` 意味着 core 哪天改字段名/类型，legion 会静默拿到一个不认识的值。
+            // 显式列出来 ⇒ core 动它时 legion **编译失败**，被迫处理。
+            // （加**别的**字段仍然不破 —— `..` 还在。）
+            E::Done {
+                turn_id,
+                last_finish,
+                ..
+            } => {
                 // ⚠️ **不转发 `text`** —— 它已经逐字经 `Delta` 流过了。
                 //    再发一遍全文 = 前端渲染两遍。
                 //
@@ -296,6 +306,7 @@ impl ides_core::event::EventSink for Emitter {
                 self.send(LegionEvent::Done {
                     turn_id: self.turn_key(turn_id),
                     elapsed_ms: None,
+                    last_finish: crate::translate::finish(last_finish),
                 });
             }
             E::Error { turn_id, message } => {

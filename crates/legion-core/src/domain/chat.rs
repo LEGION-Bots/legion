@@ -253,6 +253,65 @@ impl ChatTurnEnd {
     }
 }
 
+/// **模型的最后一次回复**是怎么停的 —— 跟 [`ChatTurnEnd`] 是**两个维度**。
+///
+/// | | 回答什么 | 粒度 |
+/// |---|---|---|
+/// | [`ChatTurnEnd`] | **这一轮**为什么结束（ReAct 循环层） | 一轮 1 个 |
+/// | `ReplyFinish` | **最后一次 LLM 调用**为什么停 | 一轮可 N 次，只留最后一次 |
+///
+/// ## ⚠️ 为什么不做成 `ChatTurnEnd` 的两档（2026-11-09 定）
+///
+/// 曾经想图省事往 `ChatTurnEnd` 里加 `Length` / `ContentFilter`，**不行**：
+///
+/// 1. **语义污染** —— 「跑满迭代」和「回复被截断」能同时成立。压成一个枚举值
+///    就只能二选一，把另一个事实丢掉。
+/// 2. **那个组合是有因果关系的**（实测链路）：模型被 `length` 截断时 `tool_calls`
+///    可能非空（`id`/`name` 收到、`arguments` 半截）⇒ 循环继续 ⇒ 反复撞上限
+///    ⇒ 最终 `ChatTurnEnd = MaxIterations`。用户看到「跑满迭代」，
+///    真正原因（token 不够）却被盖掉了。
+///
+/// 所以两个事实**分开存**，展示时按优先级合并（见前端 `reasonText`）。
+///
+/// ## 只有两档，没有 `Stop` / `ToolCalls`
+///
+/// 那两种是**正常**的：`Stop` = 说完了，`ToolCalls` = 要去调工具（循环继续，
+/// 还会再来一次）。它们不产生任何用户可见的提示，跟 `None` 同义。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplyFinish {
+    /// 撞到**上游的长度上限** —— 回复被截断了。
+    ///
+    /// ⚠️ 只说明「这一次产出到底了」，**不说明为什么**：可能是 `max_tokens`
+    /// 设小了，也可能是输入侧已经把窗口吃满（工具结果太大 / 历史太长），
+    /// 留给输出的空间本来就没了。**别在文案里替它归因** —— 信息在谁手上，
+    /// 决定就归谁。
+    Length,
+    /// 被**内容策略**拦截（上游 `content_filter`）。
+    ContentFilter,
+}
+
+impl ReplyFinish {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Length => "length",
+            Self::ContentFilter => "content_filter",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "length" => Some(Self::Length),
+            "content_filter" => Some(Self::ContentFilter),
+            _ => None,
+        }
+    }
+}
+
+// ⚠️ 上游 `Finish` → `ReplyFinish` 的转换**不在这里** —— `legion-core` 不依赖
+//    `ides_core`（AGENTS.md 铁律 1：core 定类型 + port trait，实现层负责翻译）。
+//    转换在 `legion-ides` 的适配层。
+
 /// 从一条 assistant 消息里取**结论段**（纯函数，好单测）。
 ///
 /// # 规则
@@ -335,6 +394,11 @@ pub struct ChatTurn {
     pub elapsed_ms: Option<i64>,
     /// 异常收尾的原因。`None` = 正常结束。
     pub end_reason: Option<ChatTurnEnd>,
+    /// **最后一次**模型回复是怎么停的（只有「被截断 / 被拦截」才有值）。
+    ///
+    /// ⚠️ 跟 `end_reason` **不是二选一**，两个可以同时有值 —— 见 [`ReplyFinish`]。
+    /// 落库两列都存，展示层按优先级合并。
+    pub last_finish: Option<ReplyFinish>,
     /// 错误详情（`end_reason = Failed` 时有）。
     pub error: Option<String>,
     /// 本轮全部消息，**按发生顺序**。
@@ -419,6 +483,8 @@ pub struct ChatTurnBrief {
     pub started_at: String,
     pub elapsed_ms: Option<i64>,
     pub end_reason: Option<ChatTurnEnd>,
+    /// 最后一次模型回复怎么停的（见 [`ReplyFinish`]）。
+    pub last_finish: Option<ReplyFinish>,
     /// 用户输入的**全文**（这一轮的第一条 user 消息）。
     ///
     /// ⚠️⚠️ **不截断**（2026-10-28 改）。
@@ -710,6 +776,7 @@ mod tests {
             started_at: "2026-10-27T12:00:00Z".into(),
             elapsed_ms: Some(1234),
             end_reason: None,
+            last_finish: None,
             error: None,
             messages: vec![
                 ChatMessage {

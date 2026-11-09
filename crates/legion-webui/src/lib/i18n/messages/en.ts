@@ -76,6 +76,11 @@ export const en: Messages = {
     reasonAborted: "⏹ You stopped it",
     reasonMaxIterations: "⚠ Hit the iteration limit and stopped — it won't continue on its own",
     reasonFailed: "✕ This turn failed",
+    /** The reply hit the upstream token/length cap — content is short. Facts only:
+     *  we don't know whether max_tokens is too small or the input filled the window. */
+    reasonLength: "✂ Reply was truncated",
+    /** Blocked by the provider's content policy (upstream `content_filter`). */
+    reasonContentFilter: "✂ Reply was blocked by content policy",
     more: "More",
     jumpToLatest: "Jump to latest",
     loadingOlder: "Loading earlier messages…",
