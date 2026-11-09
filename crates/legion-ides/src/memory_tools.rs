@@ -44,11 +44,12 @@
 
 use anyhow::Result;
 use async_trait::async_trait;
+use chrono::TimeZone;
 use ides_core::gnm::{RecallStatus, RemWindow, SearchReport};
 use ides_core::tool::{Tool, ToolSpec};
 use serde_json::Value;
 
-use crate::memory_view::LegionMemoryView;
+use crate::memory_view::{LegionMemoryView, RecallQuery};
 use crate::tools::platform_spec;
 
 /// 召回取几条。
@@ -113,7 +114,15 @@ pub const RECALL_TOP_N: usize = 10;
 pub const DEFAULT_WINDOW: usize = 10;
 
 /// `memory_status` 看最近几天。
-pub const STATUS_DAYS: u64 = 14;
+///
+/// ## ⚠️ 14 → 30（#242，2026-11-09）
+///
+/// 14 天看不见「我的记忆是从哪开始的」—— t1 出生第 14 天时窗口刚好跨过出生点，
+/// 第 15 天起就完全看不见「出生前」那一段了。
+///
+/// 30 天 ≈ 一个月，是「一眼看出大致形状」的最小窗口。
+/// 代价：字符图一行 30 格，加上解释行约 **350 字符**（原来约 225）。
+pub const STATUS_DAYS: u64 = 30;
 
 /// 工具名 —— **必须和 `PlatformToolset` 里的声明逐字一致**
 /// （`tests/toolset_coverage.rs` 会拦）。
@@ -135,6 +144,39 @@ fn now_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+/// 一天的量 → 一个柱状字符（**对数分档**）。
+///
+/// ## ⚠️ 为什么是对数，不是线性
+///
+/// 真实库一天的量跨度极大：实测 t1（482 条 / 15 天）—— 最少 1 条，最多 **91 条**。
+///
+/// 线性分档下，1-3 条的日子全会压成最低那一档，**看起来跟空白差不多**；
+/// 而它们其实是「那天有记忆」。
+///
+/// 逐级翻倍之后，1 条和 91 条能在同一行里都看出来：
+///
+/// ```text
+///  条数    1-2   3-4   5-8   9-16  17-32  33+
+///  字符     ▁     ▂     ▃     ▄     ▅     ▆
+/// ```
+///
+/// ⚠️ 最高的 ▆ 也代表 33 **以上** —— 柱高只表形状，**精确条数看峰值那行**。
+fn bar_char(count: u32) -> char {
+    const BARS: [char; 6] = ['▁', '▂', '▃', '▄', '▅', '▆'];
+    if count == 0 {
+        return ' ';
+    }
+    // ⚠️ `count == 1` 必须单独返回 —— `(1-1).ilog2()` 是对 0 取 log，
+    //    **会 panic**（"argument of integer logarithm must be positive"）。
+    //    2026-11-09 实测撞到：三条 judge4 测试全炸在这里，
+    //    而它们 seed 的恰好是「一天一条」的库。
+    if count == 1 {
+        return BARS[0];
+    }
+    let idx = ((count - 1).ilog2() as usize).min(BARS.len() - 1);
+    BARS[idx]
 }
 
 /// 把毫秒格式化成「10月25日」（**本地时区**）。
@@ -160,6 +202,83 @@ fn fmt_datetime(ms: u64) -> String {
                 .to_string()
         })
         .unwrap_or_else(|| "<时间未知>".to_string())
+}
+
+/// 解析一个时间参数 —— 收 **ISO 日期字符串**或**毫秒整数**。
+///
+/// ## 收哪种，为什么
+///
+/// 日期字符串（`"2026-10-26"`）和毫秒数都收：
+///
+/// | 调用方 | 给什么 |
+/// |---|---|
+/// | agent 读 `memory_status` 看到「10月26日」，照着传 | 字符串 |
+/// | 程序算好了时间戳 | 毫秒 |
+///
+/// 只收毫秒的话，agent 得自己把「10月26日」换算成毫秒，而它算不对时区 ——
+/// 那是最难查的一类错（差 8 小时，看起来像「那天少了几条」）。
+///
+/// ## ⚠️ 用**本地时区**，不是 UTC
+///
+/// 跟 `activity_by_day` / `fmt_day` 同一口径。记忆是人的经历，
+/// 人的一天是本地的一天：北京凌晨 1 点写的记忆算**今天**，不是 UTC 的昨天。
+///
+/// 混用会漂移出「status 说这天 3 条，点进去只查到 2 条」——
+/// 而且只在跨时区或凌晨时出现，最难查的那种。
+fn parse_time_arg(v: &Value) -> Option<u64> {
+    match v {
+        // 毫秒整数
+        Value::Number(n) => n.as_u64(),
+        // 日期字符串
+        Value::String(s) => {
+            let s = s.trim();
+            if s.is_empty() {
+                return None;
+            }
+            // `%Y-%m-%d` ⇒ 本地时区那天的 00:00
+            if let Ok(d) = chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d") {
+                let dt = d.and_hms_opt(0, 0, 0)?;
+                return chrono::Local
+                    .from_local_datetime(&dt)
+                    .single()
+                    .map(|t| t.timestamp_millis() as u64);
+            }
+            // 完整时间戳也认
+            if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(s) {
+                return Some(dt.timestamp_millis() as u64);
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// 把 `until` 的语义补成「**含当天整天**」。
+///
+/// ## ⚠️ 为什么必须做这一步
+///
+/// agent 说 `until: "2026-10-26"` 时，它的意思**一定是**
+/// 「10 月 26 日这一整天」，不是「到 26 日零点为止」。
+///
+/// 而 `parse_time_arg` 把它解析成 26 日 00:00 ——
+/// 直接用会**一条都查不到**（右开区间 `at_ms < 26日00:00`）。
+///
+/// ⇒ 传日期字符串时右边界要 `+1 天`；传毫秒数时不加
+/// （那是调用方自己算好的精确边界，替它加会多算一天）。
+fn until_inclusive_of_day(v: &Value) -> Option<u64> {
+    match v {
+        Value::String(s) => {
+            let ms = parse_time_arg(v)?;
+            // 只有纯日期形式才补一天
+            if chrono::NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d").is_ok() {
+                Some(ms.saturating_add(DAY_MS))
+            } else {
+                Some(ms)
+            }
+        }
+        // 毫秒是精确边界，不替调用方改
+        _ => parse_time_arg(v),
+    }
 }
 
 /// 解析参数。解析失败当空对象 —— **不 panic**。
@@ -316,7 +435,10 @@ fn hit_reason(matched: &[String], effective_tokens: &[String]) -> Option<String>
 /// 把一次检索渲染成工具结果。
 ///
 /// 四档分开处理，**每档措辞不同**（见文件头那张表）。
-fn render_recall(query: &str, report: &SearchReport) -> String {
+///
+/// `window` 非空表示这是**按时间查**（`#242`）—— 措辞要跟着变：
+/// 「这段时间」而不是「与某个词相关」，因为时间模式下根本没有关键词。
+fn render_recall(query: &str, window: Option<&str>, report: &SearchReport) -> String {
     let now = now_ms();
     let mut out = String::with_capacity(2048);
     out.push_str("<memory_recall>\n");
@@ -363,6 +485,26 @@ fn render_recall(query: &str, report: &SearchReport) -> String {
             return out;
         }
 
+        // ⑤ 时间窗有效，但窗内一条都没有（#23）
+        //
+        // ⚠️ 必须和 Unmatched 分开：那个是「换关键词」，这个是「换时间段」。
+        //    复用同一句措辞会让 agent 去改词，而它真正该做的是看别的时间。
+        RecallStatus::EmptyRange => {
+            let scope = match (query.is_empty(), window) {
+                (_, Some(w)) if !query.is_empty() => format!("「{query}」在 {} 这段时间", w),
+                (_, Some(w)) => format!("{} 这段时间", w),
+                _ => "这个时间范围".to_string(),
+            };
+            out.push_str(&format!(
+                "{scope}里没有记忆。\n\
+                 （库里共 {} 条记忆 —— 不是你搜错了，是**这段时间没有经历**）\n\
+                 （换个时间段试试，或者不传时间范围直接按词查）\n",
+                report.stored
+            ));
+            out.push_str("</memory_recall>");
+            return out;
+        }
+
         // ④ 命中了
         RecallStatus::Matched => {}
     }
@@ -381,10 +523,15 @@ fn render_recall(query: &str, report: &SearchReport) -> String {
             report.hits.len()
         )
     };
-    out.push_str(&format!(
-        "态势：库里有 {} 条记忆，{}。\n",
-        report.stored, scope
-    ));
+    // 时间模式说「这段时间」，关键词模式说「命中」—— 两者含义不同
+    let head = match window {
+        Some(w) => format!(
+            "态势：库里有 {} 条记忆，{} 这段时间里{}。\n",
+            report.stored, w, scope
+        ),
+        None => format!("态势：库里有 {} 条记忆，{}。\n", report.stored, scope),
+    };
+    out.push_str(&head);
 
     // 反向撞命中的实体 —— 比 token 碎片命中更硬，值得单独说
     if !report.matched_entities.is_empty() {
@@ -664,12 +811,60 @@ fn render_status(total: usize, earliest_ms: Option<u64>, activity: &[(u64, u32)]
     let lived_days = activity.len().saturating_sub(pre_birth_days);
     let filled = activity.iter().filter(|(_, c)| *c > 0).count();
 
+    // ── ⭐⭐ 字符图（#242）—— 一眼看出形状，不是一堆文字统计 ──
+    //
+    // 30 行表格吃掉 30 行上下文；一行图是**二维压缩**：形状一眼可见。
+    let runs = zero_runs(activity, earliest_ms);
+    let first_day = activity.first().map(|(ms, _)| *ms).unwrap_or(0);
+    let last_day = activity.last().map(|(ms, _)| *ms).unwrap_or(0);
+
+    // 每一格：出生前 ─ / 真空白 · / 有记忆 ▁▂▃▄▅▆
+    let chart: String = activity
+        .iter()
+        .map(|(ms, count)| {
+            if *count > 0 {
+                bar_char(*count)
+            } else if is_pre_birth(*ms, earliest_ms) {
+                '─'
+            } else {
+                '·'
+            }
+        })
+        .collect();
+
     out.push_str(&format!(
-        "\n最近 {} 天里：有记忆 {} 天 / 活过 {} 天\n",
+        "\n最近 {} 天（{} → {}，每格 1 天）\n  {}\n",
         activity.len(),
-        filled,
-        lived_days
+        fmt_day(first_day),
+        fmt_day(last_day),
+        chart
     ));
+
+    // 峰值 —— 「哪天最多」是态势的一部分（柱高只表形状，精确数看这里）
+    if let Some((peak_ms, peak_n)) = activity.iter().max_by_key(|(_, c)| *c) {
+        if *peak_n > 0 {
+            out.push_str(&format!("  峰值 {peak_n} 条（{}）\n", fmt_day(*peak_ms)));
+        }
+    }
+
+    out.push_str("  图例：─ 出生前 · 真空白 ▁▂▃▄▅▆ 有记忆（逐级翻倍）\n");
+
+    // ⚠️ 今天没过完必须说 —— 否则 agent 会把「今天才 2 条」
+    //    当成终态，然后据此判断「今天很闲」。
+    if let Some((today_ms, today_n)) = activity.last() {
+        let is_today = {
+            let today = fmt_day(now_ms());
+            fmt_day(*today_ms) == today
+        };
+        if is_today {
+            out.push_str(&format!(
+                "  · 今天（{}）还没过完，{today_n} 条不是最终数\n",
+                fmt_day(*today_ms)
+            ));
+        }
+    }
+
+    out.push_str(&format!("\n有记忆 {filled} 天 / 活过 {lived_days} 天\n"));
 
     // ── 出生前（**不是空白**，是「那时候还没有你」）──
     let pre_birth: Vec<&ZeroRun> = runs
@@ -744,19 +939,61 @@ impl Tool for LegionRecallMemoryTool {
 
     async fn call(&self, arguments: &str) -> Result<String> {
         let args = parse_args(arguments);
+
         let query = args
             .get("query")
             .and_then(|v| v.as_str())
             .map(|s| s.trim())
-            .unwrap_or("");
+            .filter(|s| !s.is_empty());
 
-        // ⚠️ 空 query 不能直接搜（那是「把整个库捞一遍」，不是「按关键词查」）
-        if query.is_empty() {
-            return Ok("参数里没有有效的 query（需要一段非空的检索词）".to_string());
+        let since_ms = args.get("since").and_then(parse_time_arg);
+        let until_ms = args.get("until").and_then(until_inclusive_of_day);
+        let has_window = since_ms.is_some() || until_ms.is_some();
+
+        // ⚠️ 两个都不给 ⇒ 报错，**不许默认把全库倒出来**（#242 判据 1）
+        //
+        //    全库 482 条 ≈ 54 万字符。静默倒出来会撑爆上下文，
+        //    而 agent 完全不知道自己触发了什么。
+        if query.is_none() && !has_window {
+            return Ok(
+                "参数里既没有 query 也没有时间范围。\n\
+                 · 按话题查：{\"query\": \"某个词\"}\n\
+                 · 按时间查：{\"since\": \"2026-10-26\", \"until\": \"2026-10-26\"}\n\
+                 （不能两个都不给 —— 那等于把整个记忆库倒出来）"
+                    .to_string(),
+            );
         }
 
-        let report = self.memory.search(query, RECALL_TOP_N)?;
-        Ok(render_recall(query, &report))
+        let offset = pick_u64(&args, "offset").unwrap_or(0) as usize;
+        let limit = pick_u64(&args, "limit").unwrap_or(RECALL_TOP_N as u64) as usize;
+
+        let req = RecallQuery {
+            query: query.map(|s| s.to_string()),
+            since_ms,
+            until_ms,
+            offset,
+            limit: limit.max(1),
+        };
+
+        let report = self.memory.recall(&req)?;
+
+        // 时间范围的描述（给渲染层用措辞）
+        let window = has_window.then(|| {
+            format!(
+                "{} → {}",
+                since_ms.map(fmt_day).unwrap_or_else(|| "最早".to_string()),
+                // 右开边界，显示时退一天才符合人的直觉
+                until_ms
+                    .map(|u| fmt_day(u.saturating_sub(1)))
+                    .unwrap_or_else(|| "现在".to_string())
+            )
+        });
+
+        Ok(render_recall(
+            query.unwrap_or(""),
+            window.as_deref(),
+            &report,
+        ))
     }
 }
 

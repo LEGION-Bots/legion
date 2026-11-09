@@ -26,6 +26,7 @@ use ides_core::gnm::{InMemoryStore, MemoryQuery, Store};
 use ides_core::tool::Tool;
 use legion_ides::memory_tools::{
     LegionMemoryStatusTool, LegionReadMemoryTool, LegionRecallMemoryTool, DEFAULT_WINDOW,
+    STATUS_DAYS,
 };
 use legion_ides::memory_view::LegionMemoryView;
 
@@ -388,8 +389,13 @@ async fn judge4_status_no_false_blank() {
 #[tokio::test]
 async fn judge4_status_still_reports_real_blank_after_birth() {
     let store = Arc::new(InMemoryStore::new());
-    // 出生就在窗口起点（13 天前）⇒ 整段窗口都在出生之后，没有「出生前」。
-    seed_one(&store, "出生那天的记忆", now() - 13 * DAY);
+    // ⚠️ 出生点必须落在**窗口起点**，整段窗口才都在出生之后。
+    //
+    //    2026-11-09：`STATUS_DAYS` 从 14 改成 30（#242）之后，
+    //    原来写死「13 天前出生」的版本不再落在这条判据上 ——
+    //    30 天窗口里，13 天前出生 ⇒ 前面 16 天是出生前。
+    //    所以这里跟 `STATUS_DAYS` 走，不再写死天数。
+    seed_one(&store, "出生那天的记忆", now() - (STATUS_DAYS - 1) * DAY);
     seed_one(&store, "今天的记忆", now() - 60_000);
 
     let view = LegionMemoryView::new(store);
@@ -400,13 +406,18 @@ async fn judge4_status_still_reports_real_blank_after_birth() {
         out.contains("没有记忆"),
         "⭐ 出生之后的真空白必须照常报 —— 否则这个工具就废了：\n{out}"
     );
+    // 窗口 STATUS_DAYS 天：第 0 天有、第 1..n-2 空、今天有
+    let blank_days = STATUS_DAYS - 2;
     assert!(
-        out.contains("连续 12 天"),
-        "13 天前有、今天有 ⇒ 中间正好连续 12 天空白：\n{out}"
+        out.contains(&format!("连续 {blank_days} 天")),
+        "{STATUS_DAYS} 天窗口里首尾各有 1 条 ⇒ 中间正好连续 {blank_days} 天空白：\n{out}"
     );
+    // ⚠️ 不能断言 `!out.contains("出生前")` —— 图例里**永远**有那三个字
+    //    （`─ 出生前 · 真空白 ▁▂▃▄▅▆ 有记忆`），那样断言必然假红。
+    //    要验的是**说明行**没出现。
     assert!(
-        !out.contains("出生前"),
-        "❌ 整段窗口都在出生之后，不该冒出「出生前」：\n{out}"
+        !out.contains("在你出生前"),
+        "❌ 整段窗口都在出生之后，不该出现「在你出生前」那句说明：\n{out}"
     );
 }
 
@@ -615,5 +626,355 @@ async fn judge6_recall_never_reports_raw_score() {
     assert!(
         !out.contains("0.94") && !out.contains("0.47"),
         "❌ 分数值泄露了：{out}"
+    );
+}
+
+// ══════════════════════════════════════════════════════════════
+//  判据 7：按时间查（#242）—— 「10月26日那天我干了什么」
+// ══════════════════════════════════════════════════════════════
+//
+// 这是记忆的**第三条轴**：
+//   recall_memory  要关键词
+//   read_memory    要已知 id
+//   → 两条路都不带「某段时间」，问「那天发生了什么」全进不去。
+
+/// 把毫秒格式成本地日期 `"2026-10-26"` —— 测试传参用。
+///
+/// ⚠️ 必须用**本地**时区，跟 `activity_by_day` / `fmt_day` 同一口径。
+/// 用 UTC 会在跨时区时错一天，而且错得很隐蔽。
+fn local_day(ms: u64) -> String {
+    chrono::DateTime::from_timestamp((ms / 1000) as i64, 0)
+        .map(|dt| {
+            dt.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d")
+                .to_string()
+        })
+        .expect("时间格式化失败")
+}
+
+/// 造一个跨三天的库：前天 2 条、昨天 3 条、今天 1 条。
+///
+/// 每天内部取「当天中午 + i 小时」，保证落在同一天，且不跨日。
+fn seeded_three_days() -> (LegionMemoryView, Arc<InMemoryStore>) {
+    let store = Arc::new(InMemoryStore::new());
+    let now = now();
+    // 升序种（理由见 `seeded`），从最早到最新
+    for (day_offset, count) in [(2u64, 2usize), (1, 3), (0, 1)] {
+        let day_start = (now - day_offset * DAY) / DAY * DAY; // 粗对齐，只用于造数据
+        for i in 0..count {
+            seed_one(
+                &store,
+                &format!("第{}天-第{}条", day_offset, i),
+                // 当天 01:00 起，每小时一条 —— 稳落在同一天
+                day_start + 3_600_000 * (i as u64 + 1),
+            );
+        }
+    }
+    (LegionMemoryView::new(store.clone()), store)
+}
+
+/// ⭐ **只有时间窗、没有 query ⇒ 纯按时间翻。**
+///
+/// 这是 #242 的正题：「10月26日那天我干了什么」。
+/// 没有它，agent 只能先想到一个词（可能漏）或者先有 id（根本没有）。
+#[tokio::test]
+async fn judge7_time_window_only_needs_no_keyword() {
+    let (view, _store) = seeded_three_days();
+    let tool = LegionRecallMemoryTool::new(view);
+    let yesterday = local_day(now() - DAY);
+
+    let out = tool
+        .call(&format!(
+            r#"{{"since":"{yesterday}","until":"{yesterday}"}}"#
+        ))
+        .await
+        .expect("不该报错");
+
+    assert!(
+        out.contains("第1天"),
+        "⭐ 传了时间窗就该按时间翻出那天全部内容：{out}"
+    );
+    assert!(
+        !out.contains("第2天"),
+        "❌ 只给了昨天，不该把前天也带出来：{out}"
+    );
+    assert!(!out.contains("第0天"), "❌ 不该把今天带出来：{out}");
+}
+
+/// ⭐ **`until` 是「含当天整天」，不是「到当天 00:00」。**
+///
+/// 这是最容易错一天的地方：传 `until: "2026-10-26"` 时，
+/// agent 的意思一定是「10月26日这一整天」，不是「到 26 日零点为止」。
+#[tokio::test]
+async fn judge7_until_covers_whole_day() {
+    let (view, _store) = seeded_three_days();
+    let tool = LegionRecallMemoryTool::new(view);
+    let yesterday = local_day(now() - DAY);
+
+    // since 和 until 同一天 ⇒ 应该拿到那天的**全部** 3 条
+    let out = tool
+        .call(&format!(
+            r#"{{"since":"{yesterday}","until":"{yesterday}"}}"#
+        ))
+        .await
+        .expect("不该报错");
+
+    for i in 0..3 {
+        assert!(
+            out.contains(&format!("第1天-第{i}条")),
+            "⭐ 「until=昨天」必须含昨天全天 —— 差了第 {i} 条：{out}"
+        );
+    }
+}
+
+/// ⭐ **时间模式按 asc 排（旧→新）。**
+///
+/// 判据来源：#242 判据 5 ——「翻某一天」天然顺时间读，倒序会把因当成果。
+#[tokio::test]
+async fn judge7_time_mode_is_ascending() {
+    let (view, _store) = seeded_three_days();
+    let tool = LegionRecallMemoryTool::new(view);
+    let yesterday = local_day(now() - DAY);
+
+    let out = tool
+        .call(&format!(
+            r#"{{"since":"{yesterday}","until":"{yesterday}"}}"#
+        ))
+        .await
+        .expect("不该报错");
+
+    let p0 = out.find("第1天-第0条").expect("缺第 0 条");
+    let p2 = out.find("第1天-第2条").expect("缺第 2 条");
+    assert!(
+        p0 < p2,
+        "⭐ 时间模式必须升序（先出现早的）：第0条在 {p0}，第2条在 {p2}"
+    );
+}
+
+/// ⭐ **时间段内没有记忆 ⇒ 明说「这段时间没有」，不能静默也不能说成「没找到词」。**
+///
+/// 这是四象限 ④ 的另一半：agent 想知道「10月20日我干了什么」，
+/// 而那天它还没出生 —— 必须能分清「那天空白」和「这个词搜不到」。
+#[tokio::test]
+async fn judge7_empty_range_is_not_unmatched() {
+    let (view, _store) = seeded_three_days();
+    let tool = LegionRecallMemoryTool::new(view);
+    let long_ago = local_day(now() - 30 * DAY);
+
+    let out = tool
+        .call(&format!(r#"{{"since":"{long_ago}","until":"{long_ago}"}}"#))
+        .await
+        .expect("不该报错");
+
+    assert!(
+        out.contains("没有记忆"),
+        "⭐ 时间窗空要明说「这段时间没有记忆」：{out}"
+    );
+    assert!(
+        out.contains("时间"),
+        "⭐ 措辞要指向「换个时间段」，而不是「换个词」：{out}"
+    );
+}
+
+/// ⭐ **`{}` 空参必须报错 —— 不能默认把全库倒出来。**
+///
+/// 判据来源：#242 判据 1。全库 482 条 ≈ 54 万字符，
+/// 静默倒出来会把上下文撑爆，而且 agent 不知道自己干了什么。
+#[tokio::test]
+async fn judge7_bare_call_is_refused() {
+    let (view, _store) = seeded_three_days();
+    let tool = LegionRecallMemoryTool::new(view);
+
+    let out = tool.call("{}").await.expect("工具本身不该 panic");
+
+    assert!(
+        out.contains("query") || out.contains("时间"),
+        "⭐ 空参必须说清「要么给关键词、要么给时间范围」：{out}"
+    );
+    // ⚠️ 关键：不许把内容倒出来
+    assert!(
+        !out.contains("第1天-第0条"),
+        "❌ 空参不许默认全库倒出：{out}"
+    );
+}
+
+/// ⭐ **分页：`offset` 要生效，且余量要说清。**
+///
+/// 实测依据：一天最多 91 条 ≈ 10 万字符（t1 的真库）。
+/// 一次给完不可能，所以 offset 和余量提示是**必要条件**，不是锦上添花。
+#[tokio::test]
+async fn judge7_pagination_reports_remainder() {
+    let (view, _store) = seeded_three_days();
+    let tool = LegionRecallMemoryTool::new(view);
+    let yesterday = local_day(now() - DAY);
+
+    let out = tool
+        .call(&format!(
+            r#"{{"since":"{yesterday}","until":"{yesterday}","limit":1}}"#
+        ))
+        .await
+        .expect("不该报错");
+
+    assert!(
+        out.contains("第1天-第0条"),
+        "⭐ limit=1 应该拿到第一条：{out}"
+    );
+    assert!(
+        out.contains("还有") || out.contains("不是全部"),
+        "⭐ 截断时必须报余量（一天 91 条，看不全就得知道还有多少）：{out}"
+    );
+    // ⚠️ 只验「拿到第一条 + 说了余量」是**不完整的** ——
+    //    2026-11-09 负向验证时撞出来的：把 skip(offset) 删掉，
+    //    这条测试**照样全绿**（因为我用的 offset=0，跳过和不跳过一样）。
+    //    ⇒ offset 必须单独验：给 offset=1，拿到的应该是**第二条**。
+    assert!(
+        !out.contains("第1天-第1条") && !out.contains("第1天-第2条"),
+        "❌ limit=1 只该给一条：{out}"
+    );
+}
+
+/// ⭐ **`offset` 真的跳过前 N 条**（不是摆设）。
+///
+/// ## ⚠️ 为什么这条要单独存在
+///
+/// 上面那条只验了「limit 生效 + 报了余量」。我最初写的版本就停在那就收了，
+/// 结果把 `skip(offset)` 整个删掉，测试**全绿** —— 因为 offset 一直传的 0。
+///
+/// 判据必须成对：「能截断」和「能从中间开始」是两件事。
+/// 而 `offset` 正是「一天 91 条、分 9 次看完」的唯一手段。
+#[tokio::test]
+async fn judge7_offset_actually_skips() {
+    let (view, _store) = seeded_three_days();
+    let tool = LegionRecallMemoryTool::new(view);
+    let yesterday = local_day(now() - DAY);
+
+    let out = tool
+        .call(&format!(
+            r#"{{"since":"{yesterday}","until":"{yesterday}","offset":1,"limit":1}}"#
+        ))
+        .await
+        .expect("不该报错");
+
+    assert!(
+        out.contains("第1天-第1条"),
+        "⭐ offset=1 应该从**第二条**开始：{out}"
+    );
+    assert!(
+        !out.contains("第1天-第0条"),
+        "❌ offset=1 不该把第一条也带出来（说明 offset 没生效）：{out}"
+    );
+}
+
+// ══════════════════════════════════════════════════════════════
+//  判据 8：态势图（#242 第二半）—— 一眼看出形状
+// ══════════════════════════════════════════════════════════════
+
+/// 从 `memory_status` 输出里**只抠出字符图那一行**。
+///
+/// ## ⚠️ 为什么必须有这个 helper
+///
+/// 2026-11-09 负向验证时撞出来的：把图上的「出生前」全改成 `·`（三种 0 合并），
+/// `judge8_chart_distinguishes_three_kinds_of_zero` **照样全绿** ——
+/// 因为 `─` 和 `·` 在**图例行**里也有：
+///
+/// ```text
+///   ────────────▁▁▁        ← 真正的图
+///   图例：─ 出生前 · 真空白   ← 这一行让断言永远通过
+/// ```
+///
+/// ⇒ 判据必须验**图本身**，不能验整坨输出。
+/// 这是「断言被无关内容满足」这一类假绿的精确形状。
+fn chart_line(out: &str) -> &str {
+    out.lines()
+        .find(|l| {
+            l.starts_with("  ") && !l.contains("图例") && !l.contains("峰值") && !l.contains("今天")
+        })
+        .unwrap_or_else(|| panic!("找不到字符图那一行：\n{out}"))
+}
+//
+// 煊 2026-11-07：memory_status **不是统计面板，是态势** ——
+// 「要像个 GitHub 活跃图，一眼看出最早记忆从哪天开始、最近每天多少条」。
+
+/// ⭐ **必须有一行字符图**，不是一堆文字统计。
+///
+/// 理由：30 行表格吃掉 30 行上下文；一行图是**二维压缩** —— 形状一眼可见。
+#[tokio::test]
+async fn judge8_status_has_a_chart_line() {
+    let (view, _store) = seeded_three_days();
+    let tool = LegionMemoryStatusTool::new(view);
+
+    let out = tool.call("{}").await.expect("不该报错");
+
+    // ⚠️ 只验**图表行**，不验整坨输出（图例里也有那些符号）
+    let chart = chart_line(&out);
+    let has_bar = ["▁", "▂", "▃", "▄", "▅", "▆"]
+        .iter()
+        .any(|c| chart.contains(c));
+    assert!(
+        has_bar,
+        "⭐ 必须有一行字符图（▁▂▃▄▅▆ 分档），不能只有文字统计：{chart}"
+    );
+    assert!(chart.contains("─"), "⭐ 出生前要用 ─ 标出来：{chart}");
+}
+
+/// ⭐ **图上必须分得清三种 0**：出生前 `─` / 真空白 `·` / 有记忆 `▁▂▃`。
+///
+/// ## 为什么这是判据级
+///
+/// 「还没出生」和「那天真的空」对 agent 的含义**完全相反**：
+///   出生前 → 什么都不用做
+///   真空白 → 可能有个洞，该去搜
+///
+/// 只在下面写一行文字注释不够 —— 图上一眼能看出来，才不会读错。
+#[tokio::test]
+async fn judge8_chart_distinguishes_three_kinds_of_zero() {
+    let store = Arc::new(InMemoryStore::new());
+    let now = now();
+    let day_start = now / DAY * DAY;
+    // 出生在 9 天前，然后中间留 3 天真空白，今天有
+    seed_one(&store, "出生那天", day_start - 9 * DAY + 3_600_000);
+    seed_one(&store, "今天的", day_start + 3_600_000);
+    let view = LegionMemoryView::new(store);
+    let tool = LegionMemoryStatusTool::new(view);
+
+    let out = tool.call("{}").await.expect("不该报错");
+
+    // ⚠️ 只验**图表行** —— 图例里三个符号都有，验整坨会假绿
+    let chart = chart_line(&out);
+    assert!(chart.contains("─"), "⭐ 出生前要有 ─：{chart}");
+    assert!(chart.contains("·"), "⭐ 真空白要有 ·：{chart}");
+    assert!(
+        chart.contains("▁") || chart.contains("▂") || chart.contains("▃"),
+        "⭐ 有记忆的日子要有柱：{chart}"
+    );
+}
+
+/// ⭐ **峰值要标出来** —— 「哪天最多」是态势的一部分。
+#[tokio::test]
+async fn judge8_status_reports_peak() {
+    let (view, _store) = seeded_three_days();
+    let tool = LegionMemoryStatusTool::new(view);
+
+    let out = tool.call("{}").await.expect("不该报错");
+
+    assert!(
+        out.contains("峰值"),
+        "⭐ 要报出峰值（哪天最多、几条）：{out}"
+    );
+}
+
+/// ⭐ **今天没过完要说** —— 否则 agent 会以为「今天只有 2 条」是终态。
+///
+/// 判据来源：#242 设计稿里的「今天还没过完，22 条不是最终数」。
+#[tokio::test]
+async fn judge8_status_marks_today_as_incomplete() {
+    let (view, _store) = seeded_three_days();
+    let tool = LegionMemoryStatusTool::new(view);
+
+    let out = tool.call("{}").await.expect("不该报错");
+
+    assert!(
+        out.contains("过完") || out.contains("不是最终"),
+        "⭐ 今天还没过完，柱高不是终态：{out}"
     );
 }
