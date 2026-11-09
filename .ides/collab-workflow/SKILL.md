@@ -1,0 +1,245 @@
+---
+name: collab-workflow
+description: **legion 多 agent 协作的操作手册**（2026-11-09 从 AGENTS.md §6 抽出来单独成册）。含：worktree 建/删的正确命令与代价（`scripts/worktree-new.sh`、macOS `Directory not empty`、Windows junction 被穿透删源）· PR 正文五段模板与 `Closes #N` · 分支保护 `status_check_contexts` 怎么查怎么验（必须用绿灯 PR，红灯验不出来）· issue 派活/认领/过期体检的具体命令 · 三轴 label · 跨机器协作的四个坑。**触发场景：要开新分支干活、要提 PR、要验分支保护、要派活或认领 issue、跨机器（er/cet/阿呆）协作撞车时 load。判据（谁该合、什么时候算做完）在 AGENTS.md §3，本文只讲怎么做。**
+---
+
+# 多 agent 协作：操作手册
+
+> 本文只讲**怎么做**。判据与红线（谁能合、什么时候算做完、派活四道闸）在 `AGENTS.md` §3。
+> ⚠️ **不要在本文复制判据** —— 一份文件根本不存在漂移问题，两份必然漂移。
+
+---
+
+## 1. worktree
+
+### 1.1 用脚本，别手敲命令
+
+```bash
+./scripts/worktree-new.sh <type>/<slug>                # 从 main 拉新分支
+./scripts/worktree-new.sh <type>/<slug> --share-target  # 顺带共享 target（省首次编译）
+./scripts/worktree-new.sh --list                        # 看现有 worktree
+./scripts/worktree-new.sh --rm <branch|worktree 名>     # 删（连带分支）
+```
+
+⚠️ **脚本在 Windows 上做了三件手敲做不到的事**（都是踩过的）：
+- `ln -s` 在 Git Bash 上**默认是复制且 `exit 0`** ⇒ 静默降级，178M 的 node_modules 被复制 N 份
+  ⇒ 脚本改走 `New-Item -ItemType Junction`（目录）/ `HardLink`（文件），**建完必验**，验不过就明确报错，绝不打 ✅
+- `git worktree remove --force` 会**穿透 junction 把源内容一起删掉**（实测：主仓 210M 的 node_modules 被清空）
+  ⇒ 脚本先 `rm -rf` 摘掉链接本身，再删 worktree
+- 「worktree 删了但分支还在」是**部分成功** ⇒ 脚本显式报错，不再静默 `exit 0`
+
+### 1.2 命名约定
+
+| 项 | 约定 | 理由 |
+|---|---|---|
+| 目录 | `../<repo>-wt-<slug>`（脚本自动） | 同一 slug 两种名字，脚本两种都认 |
+| 分支 | `<type>/<slug>`，`type` 用 conventional commit 的类型 | — |
+| slug | 英文小写 + 连字符，说清这件事做什么 | `ci-frontend-gates` / `tracing-bridge` |
+| issue 号 | **不进分支名**，写在 commit message 末尾 `(#31)` | 现有习惯，别改 |
+
+**动手前先看一眼有没有人用了同一个 slug**：
+
+```bash
+git ls-remote origin "refs/heads/*"
+```
+
+### 1.3 代价：每个 worktree 是一套独立依赖
+
+实测（2026-10-25）：主仓 `target/` **22G**、`node_modules` **223M** ⇒ 三个 worktree 并行 ≈ 60G+。
+**磁盘够不等于不用管** —— 这是**收工必须清的债**。
+
+⚠️ `--share-target` 的两个代价（脚本会打出来）：cargo 加**文件锁**（两个 worktree 同时编译会串行等）· **增量编译失效**（切分支反复重编同一批 crate）。
+**只在一个 worktree 活跃干活时，这两个代价都碰不到。**
+
+### 1.4 收工必须清
+
+```bash
+./scripts/worktree-new.sh --list
+./scripts/worktree-new.sh --rm <slug>
+```
+
+⚠️ **macOS 上常报 `Directory not empty`** —— Finder 在删的同时再生 `.DS_Store`。
+正解是**换顺序**：先 `find <dir> -name .DS_Store -delete`，再 `rm -rf`。
+⚠️ **失败 ≠ 记录没删**：`git worktree list | grep <slug>` 返回空 ⇒ 元数据已清，残骸可直接 `rm -rf`。
+⚠️ **清理前先数依赖目录条目数**（`ls node_modules | wc -l`），确认链接没被穿透。
+
+---
+
+## 2. PR
+
+### 2.1 正文五段（缺一段就是没做完）
+
+```markdown
+## 问题
+现象 + 怎么发现的
+
+## 根因
+为什么坏（不是改了啥）
+
+## 改动
+一句话级别，细节看 diff
+
+## 证据
+原始输出（贴，别转述）+ 负向验证（弄坏了会不会红）
+
+## 遗留
+没做的 / 不确定的
+
+Closes #N
+```
+
+⚠️ **`Closes #N` 必须在正文里** —— Gitea 只认这一种。标题里的 `(#113)`、正文里写「#105 可以关了」都**不触发**自动关闭。
+多个就 `Closes #1, Closes #2`。
+
+### 2.2 提交前
+
+```bash
+git status --short          # 看全貌，逐个判断该带什么
+git add <具体文件>           # 别裸 git add -A
+```
+
+⚠️ **两个方向各错过一遍**：太宽 ⇒ 裸 `commit` 捎上无关文件；太窄 ⇒ 该带的没带（**更隐蔽**：
+引用先提交、目标没提交 ⇒ 远端一直是死链，别人 `pull` 下来点 404）。
+**写链接和写目标文件应在同一笔里。**
+
+### 2.3 markdown 链接自查（30 秒，能挡住死链）
+
+```python
+import re, os
+# 扫相对链接 → 排除 http/#/mailto → 判断目标文件存在
+for f in ['docs/design/README.md', 'docs/research/README.md']:
+    for m in re.findall(r'\]\(([^)\s]+)\)', open(f, encoding='utf-8').read()):
+        if m.startswith(('http', '#', 'mailto:')): continue
+        p = os.path.normpath(os.path.join(os.path.dirname(f), m.split('#')[0]))
+        if not os.path.exists(p): print('DEAD:', f, '->', m)
+```
+
+⚠️ **扫出来的要辨真假**：示例路径（`/Users/x/…`、写在 `<code>` 里的假路径）是假阳性。
+
+### 2.4 合并
+
+| 碰了什么 | 谁合 |
+|---|---|
+| `legion-core/src/` 的 lib · `AGENTS.md` · `docs/design.md` · `docs/arch/` · `.gitea/workflows/` | **人点头** |
+| 前端 / 样式 / 测试 / 文档补充 / 单 issue 实现 | 作者可自合 |
+
+**冲突了谁 rebase**：PR 的作者。解之前先 `git log main..HEAD` + `git diff` 看清对方改了什么。
+
+### 2.5 合并请求字段是假信号
+
+`pull_request_write method=merge, merge_when_checks_succeed=true` 返回 `merged:true`
+**不代表已经合了** —— 那只是「请求已受理」。实测两次（#1211 / #1213）：
+返回 `merged:true`，查 PR 状态还是 `merged=false, state=open`。
+⇒ **判据：查 PR 的 `merged` 字段，不信返回值。**
+⚠️ **纯文档 PR 不要设 MWCS** —— `paths-ignore` 含 `**.md`，没有 check 事件会永久 pending。
+
+---
+
+## 3. 分支保护
+
+### 3.1 先查实际产生的 context（别猜）
+
+```bash
+curl -s -H "Authorization: token $GITEA_TOKEN" \
+  "$GITEA_HOST/api/v1/repos/<owner>/<repo>/commits/<sha>/status" \
+  | python -c "import sys,json;[print(repr(s['context'])) for s in json.load(sys.stdin)['statuses']]"
+```
+
+格式：`<workflow name> / <job name> (<事件类型>)`。**同一套 workflow 两种事件后缀不同**：
+
+```
+'fmt / rustfmt --check (push)'
+'fmt / rustfmt --check (pull_request)'
+```
+
+`branch_protections.status_check_contexts` **要求完全匹配** ⇒ 只填 job 名**永远匹配不上**。
+
+### 3.2 ⚠️ 验证必须用绿灯 PR
+
+| 现象 | 真因 |
+|---|---|
+| 红灯 PR 合不了 | ✅「拦住了！」—— **也可能压根没匹配上** |
+| **绿灯 PR 也合不了** | ❌ 这才是真相：要求永远无法满足 |
+| 报错都是 `405 Not all required status checks successful` | **两种情况一模一样** |
+
+⇒ **负向验证在这里是无效的** —— 必须**先跑正向对照**（这份配置在正常情况下真的能合吗），再验负向。
+2026-10-25 踩过：先造红灯 PR，看到 405 就以为成了，差点把「所有 PR 永久卡死」当成成功。
+
+**两个都要做**：绿灯 PR 验「能合」+ 红灯 PR 验「拦得住」。
+
+### 3.3 新加 workflow
+
+它的 context 也要加进 `status_check_contexts`，否则那个 workflow 红了也拦不住（白跑）。
+⚠️ **配置耦合**：禁直推开着 ⇒ push 场景不做检查，只填 `(pull_request)` 就够；
+**哪天关掉禁直推，push 的 context 就匹配不上了**。
+
+---
+
+## 4. issue
+
+### 4.1 派活
+
+```bash
+# ① 过期体检（派之前必做）
+grep -rn "<关键词>" --include="*.rs" crates/     # 现象还在吗
+git log --oneline -S "<关键词/函数名>"            # 有人已经修了吗 ← 最容易被跳过
+grep -n "<函数名>" <文件>                         # 引用到的行号还对得上吗（行号会漂）
+```
+
+⚠️ **第 ② 条最值钱** —— 它抓到的正是「修完没关 issue」那类（实测 #12 / #24 已修一天了还 open）。
+
+**四道闸全过才能派**：边界清楚 · 不碰骨架 · 验收能自动化 · 不需要对方没有的能力。
+**label**：`确定` + `边角料` = 可派。三轴独立（成熟度 × 可派性 × `模块/<名>`）。
+
+### 4.2 认领三步（顺序不能反）
+
+```bash
+git fetch origin && git ls-remote origin "refs/heads/*"   # 有人在做同名的事吗
+# 看 issue 的 assignee 和留言
+# 留言「我领了，分支 <type>/<slug>」+ 把 assignee 设成自己
+```
+
+| 情况 | 怎么做 |
+|---|---|
+| 被 assign 给我 | 直接开工，留一句认领留言 |
+| 没 assign 但我想做 | **先留言问**，等人点头再动 |
+| 别人已认领 | **别碰**。有意见在 issue 里说，别 fork 平行实现 |
+
+⚠️ **这不是锁，是礼貌** —— 没有机制能阻止两个 agent 同时领同一个 issue。
+
+### 4.3 关 issue
+
+`Closes #N` 自动关；手动关时**在 comment 里记「实际完成边界」**。
+⚠️ 尤其**有判据没满足、被绕过去的情况**要明说 —— 否则后来人翻 issue 会以为那条硬判据被满足了。
+**修完当轮就关** —— open 是给别人看的信号，open 就意味着「这事还没人做」。
+
+---
+
+## 5. 跨机器协作的四个坑
+
+我和 er / cet / 阿呆 **不在同一个文件系统、不同 OS、不同凭证**：
+
+| 坑 | 怎么做 |
+|---|---|
+| **lock 文件冲突**（`Cargo.lock` / `package-lock.json`） | 动依赖的 PR **尽早合**；rebase 后**重新生成** lock 再提交，别手解冲突 |
+| **写死本机路径 / 地址** | 规章、脚本、CI 里**不写死** `~/Documents/...`、`http://<某台机器的地址>`。凭证走环境变量（`GITEA_HOST` / `GITEA_TOKEN`） |
+| **本机能跑 ≠ 别人能跑** | 涉及平台差异的（路径分隔符、行尾、shell）在 PR 里**写明只在哪个平台验过** |
+| **看不到对方的工作区** | 只有 Gitea 上的痕迹是共享的 ⇒ 认领留言、PR 描述、issue 评论**不是形式**，是唯一信号 |
+
+⚠️ **CI 是共享的**（跑在同一套 runner 上）⇒ main 上的 CI 一红，所有人的闸门都卡住
+⇒ 这是「紧急修 CI 可直推」那条例外的由来。
+
+---
+
+## 6. 坑表（真踩过的）
+
+| 症状 | 真因 | 处置 |
+|---|---|---|
+| worktree 删完主仓 node_modules 空了 | `git worktree remove --force` 穿透 junction | 先 `rm -rf` 摘链接，或直接用 `--rm` |
+| worktree 删了但分支还在 | 旧脚本只 warn + `exit 0` | 用 `--rm`（会显式报错）；删完核一遍本地分支列表 |
+| macOS 删 worktree 报 `Directory not empty` | Finder 删的同时再生 `.DS_Store` | 先删 `.DS_Store` 再 `rm -rf`（⚠️ 命令务必**限定到 worktree 目录内**，别全盘 find） |
+| PR 返回 `merged:true` 但没合 | Gitea 该字段只表示「请求已受理」 | 查 PR 的 `merged` 字段 |
+| 纯文档 PR 永久 pending | MWCS + `paths-ignore` 没有 check 事件 | 纯文档 PR 不设 MWCS |
+| 所有 PR 都合不了、报 405 | `status_check_contexts` 填错，要求永远无法满足 | 按 §3.1 查实际 context，用**绿灯 PR** 验 |
+| `git ls-remote` 看不到新分支 | 没 `git fetch` | 推完即同步 |
+| 本地 worktree 分支攒一堆 | 删 worktree 时没删分支 | `--rm` 会连带删；定期清理非 main 的遗留分支 |
