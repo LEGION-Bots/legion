@@ -128,14 +128,25 @@ impl LegionMcpTool {
 
         let mut servers = Vec::new();
         for (id, cfg, status) in manager.list() {
-            let (state, tools, why) = match status {
-                McpServerStatus::Stopped => ("stopped", 0, None),
-                McpServerStatus::Ready(cap) => ("ready", cap.tools.len(), None),
-                McpServerStatus::Failed { why } => ("failed", 0, Some(why.clone())),
+            // ⚠️⭐ **不报状态**（2026-11-09 晚，煊定）
+            //
+            // > 「去掉这个 status 可能更好，不用告诉 agent 状态了。
+            // > 因为状态不是 agent 要考虑的，而是 mcp-manager / legion 要考虑的。」
+            //
+            // 所以「进程在不在 / 健不健康」**不进 list 的输出**。
+            // agent 只需要两件：**这 server 有几个工具** + **我挂了没**。
+            //
+            // ⚠️ 但 `error` 保留 —— 它不是状态，是「**拿不到工具，因为……**」。
+            //    去掉它，agent 会以为这是个空 server，而不是坏了。
+            let (tools, why) = match status {
+                McpServerStatus::Stopped => (0, None),
+                McpServerStatus::Ready(cap) => (cap.tools.len(), None),
+                McpServerStatus::Failed { why } => (0, Some(why.clone())),
             };
             // ⭐ 磁盘上有没有它的配置（issue #175 的 P3，t1 提的）
             //
-            // ⚠️ 为什么需要：`stopped` + `tools: 0` 有两种完全不同的成因 ——
+            // ⚠️ 为什么需要（去掉 `state` 之后它**更不能少**）：
+            //    `tools: 0` 有两种完全不同的成因 ——
             //
             //     配置在、只是没起   ⇒ attach 起得来，重启后还在
             //     配置已删（僵尸）   ⇒ attach 也起得来（Entry 里还留着 config！），
@@ -147,7 +158,6 @@ impl LegionMcpTool {
             servers.push(serde_json::json!({
                 "id": id,
                 "name": cfg.name,
-                "state": state,
                 "tools": tools,
                 // ⚠️ 失败原因**原样照抄**，不加工 —— 至少能让人搜
                 "error": why,

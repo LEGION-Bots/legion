@@ -329,29 +329,42 @@ impl McpState {
         }
     }
 
-    /// 渲染成 HUD 里那个短词（**英文** —— HUD 是纯数据仪表盘）。
+    /// 渲染成 HUD 里的那串（**英文** —— HUD 是纯数据仪表盘）。
     ///
     /// `attached` = 这个 server 的工具有几个在我身上（见 [`McpEntry::attached`]）。
     ///
-    /// ## ⚠️ 为什么没有 `stopped` 这个词（2026-11-09 晚，煊）
+    /// ## ⚠️⭐ **不报任何「状态」**（2026-11-09 晚，煊定）
     ///
-    /// > 「mcp-server 只要注册给了 legion MCP，即便因空闲被停了，也是**可用的**。
-    /// > 只是被 suspend 挂起了而已。」
+    /// > 「stopped 多余，suspend 也多余。mcp server 本身就不吃多少内存，
+    /// > 平时也不会空转。agent 其实懂这套原语的，他们但是被 stopped 劝退了。
+    /// > 去掉这个 status 可能更好，不用告诉 agent 状态了。
+    /// > **因为状态不是 agent 要考虑的，而是 mcp-manager / legion 要考虑的。**」
     ///
-    /// ⇒ **`suspended` 是平台内部状态，不是「不能用」。** HUD 一旦说出
-    /// `stopped`，agent 就会把它读成「这东西不行」——今天实测的代价是
-    /// **全天 13 个工具零使用**。
+    /// ⇒ 「进程在不在 / 健不健康 / 要不要重启」是**平台域**的事（#314 §2.2）。
+    /// agent 只需要知道两件：
+    ///
+    /// 1. **这 server 有几个工具**（值不值得 attach）
+    /// 2. **我挂了几个**（我现在有没有）
+    ///
+    /// 实测支撑：`gitea-mcp` 11.8 MB、火山 `uvx` 36.9 MB，CPU 都是 0% ——
+    /// 为了省这点东西造 suspend/restore 状态机，不划算。
+    ///
+    /// ## ⚠️ 但 `failed` 保留
+    ///
+    /// 它不是「状态」，是「**这个 server 现在拿不到工具，因为……**」。
+    /// 去掉它，agent 看到 `(0 tools)` 会以为是空 server，而不是坏了。
+    /// 那就是又一次「你以为有、其实没有」。
     ///
     /// 见 #314 §2.1 / §5.5。
     fn render(&self, attached: usize) -> String {
         match self {
             Self::Ready { tools } => {
                 let unit = if *tools == 1 { "tool" } else { "tools" };
-                format!("ready, {tools} {unit}, {attached} attach")
+                format!("{tools} {unit}, {attached} attach")
             }
-            // ⚠️ **不出现任何“停/不可用”的字眼**。
-            //    没起时**不知道**有几个工具（不 hold 就没有 tools/list），
-            //    所以宁可不报数字 —— 编一个比不报更坑。
+            // ⚠️ 没起来时**不知道**有几个工具（不 hold 就没有 `tools/list`），
+            //    所以不报数字 —— 编一个比不报更坑。
+            //    ⚠️ 但也**不报「停了」** —— 那是平台域的事。
             Self::Stopped => format!("{attached} attach"),
             Self::Failed { why } => format!("failed: {why}"),
         }
@@ -833,44 +846,70 @@ mod tests {
         assert_eq!(out[0].0, "mcp manager");
         assert_eq!(
             out[0].1,
-            "\n  - stopwatch (ready, 3 tools, 3 attach)\n  - excalidraw (0 attach)\n  - github (failed: connection refused)\n\nUse legion-mcp list / attach to attach tools to use."
+            "\n  - stopwatch (3 tools, 3 attach)\n  - excalidraw (0 attach)\n  - github (failed: connection refused)\n\nUse legion-mcp list / attach to attach tools to use."
         );
     }
 
-    /// ⭐⭐ **HUD 不许出现任何“停/不可用”的字眼**（煊 11-09 晚）。
+    /// ⭐⭐ **HUD 不报任何「状态」**（煊 11-09 晚定）。
     ///
-    /// > 「mcp-server 只要注册给了 legion MCP，即便因空闲被停了，也是**可用的**。
-    /// > 只是被 suspend 挂起了而已。」
+    /// > 「stopped 多余，suspend 也多余。mcp server 本身就不吃多少内存，
+    /// > 平时也不会空转。agent 其实懂这套原语的，他们但是被 stopped 劝退了。
+    /// > 去掉这个 status 可能更好，不用告诉 agent 状态了。
+    /// > **因为状态不是 agent 要考虑的，而是 mcp-manager / legion 要考虑的。**」
     ///
-    /// 今天实测的代价：`state=stopped` 被读成「这东西不能用」⇒
-    /// **全天 13 个工具零使用**，全程 bash + curl。
+    /// ⇒ agent 只需要知道两件：**这 server 有几个工具** + **我挂了几个**。
     ///
-    /// ⇒ 判据：**`Stopped` 渲染出来不许带 `stopped` / `suspended` / `off` 之类的词。**
-    /// 但 `failed` 必须照实报（那是**真的**不可用，且有原因）。
+    /// ⚠️ 而 `failed` 必须照实报 —— 它不是「状态」，是「拿不到工具，因为……」。
+    /// 去掉它，agent 看到 `(0 tools)` 会以为是空 server，而不是坏了。
     #[test]
-    fn mcp_never_says_unavailable_unless_failed() {
+    fn mcp_never_reports_process_state() {
         let out = mcp_sensor(vec![
-            entry("a", McpState::Ready { tools: 3 }, 3),
-            entry("b", McpState::Stopped, 0),
+            entry("up", McpState::Ready { tools: 3 }, 3),
+            entry("idle", McpState::Stopped, 0),
         ])
         .read();
         let text = &out[0].1;
-        for forbidden in ["stopped", "suspended", "off", "down", "unavailable"] {
+
+        // 状态词一律不得出现（`ready` 也不行）
+        for forbidden in [
+            "ready",
+            "stopped",
+            "suspended",
+            "running",
+            "down",
+            "unavailable",
+            "offline",
+        ] {
             assert!(
                 !text.contains(forbidden),
-                "HUD 里出现了「{forbidden}」—— agent 会读成“不能用”，实际：{text}"
+                "HUD 里出现了状态词「{forbidden}」—— 状态不是 agent 要考虑的。实际：{text}"
             );
         }
-        // 但失败必须照实说（那是真的不可用）
+
+        // 但两件该说的必须在
+        assert!(
+            text.contains("(3 tools, 3 attach)"),
+            "工具数 / 挂载数丢了：{text}"
+        );
+        assert!(
+            text.contains("(0 attach)"),
+            "没挂的 server 没报 0 attach：{text}"
+        );
+
+        // 失败必须照实说（那是真的拿不到，不是「状态」）
         let failed = mcp_sensor(vec![entry(
-            "c",
+            "broken",
             McpState::Failed {
                 why: "handshake timeout".to_string(),
             },
             0,
         )])
         .read();
-        assert!(failed[0].1.contains("failed: handshake timeout"));
+        assert!(
+            failed[0].1.contains("failed: handshake timeout"),
+            "失败原因必须原样出现，实际：{}",
+            failed[0].1
+        );
     }
 
     /// ⭐⭐ 全部挂上了 ⇒ **不给那句提示**（省 token，也少一处每轮都变的内容）。
@@ -895,8 +934,8 @@ mod tests {
             entry("attached", McpState::Ready { tools: 5 }, 5),
         ])
         .read();
-        assert!(out[0].1.contains("(ready, 5 tools, 0 attach)"));
-        assert!(out[0].1.contains("(ready, 5 tools, 5 attach)"));
+        assert!(out[0].1.contains("(5 tools, 0 attach)"));
+        assert!(out[0].1.contains("(5 tools, 5 attach)"));
     }
 
     /// ⚠️ **负向**：`failed` 的原因必须**原样**出现，不许吞成「加载失败」。
@@ -927,7 +966,7 @@ mod tests {
     #[test]
     fn mcp_one_tool_is_singular() {
         let out = mcp_sensor(vec![entry("solo", McpState::Ready { tools: 1 }, 1)]).read();
-        assert_eq!(out[0].1, "\n  - solo (ready, 1 tool, 1 attach)");
+        assert_eq!(out[0].1, "\n  - solo (1 tool, 1 attach)");
     }
 
     /// ⚠️ **常态不注入** —— 一个 MCP 都没有时一个字都不产出。

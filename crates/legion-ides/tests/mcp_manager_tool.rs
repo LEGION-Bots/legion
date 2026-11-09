@@ -64,6 +64,65 @@ async fn call(tool: &LegionMcpTool, args: serde_json::Value) -> Result<serde_jso
 
 // ═══════════════ list ═══════════════
 
+/// ⭐⭐ **`list` 不报状态**（煊 11-09 晚定）。
+///
+/// > 「去掉这个 status 可能更好，不用告诉 agent 状态了。
+/// > 因为状态不是 agent 要考虑的，而是 mcp-manager / legion 要考虑的。」
+///
+/// ## 为什么必须有这条
+///
+/// 之前 `list` 输出 `"state": "ready"` / `"state": "stopped"` —— 实测代价：
+/// **`stopped` 被 agent 读成「这东西不能用」，全天 13 个工具零使用**，全程 bash + curl。
+///
+/// 而真正的失效机制是：agent 完全看得懂 `attached_to_me`（有个没读过源码的
+/// 新人 agent 看一遍就自己 attach 上了）—— 多余的字段反而是污染源。
+///
+/// ⇒ 判据：输出里**不得出现 `state` 键**，也不得出现状态词的**值**。
+/// 但 `error` 必须保留（那不是状态，是「拿不到工具，因为……」）。
+#[tokio::test]
+async fn list_不报状态() {
+    let (tool, ..) = make("no-state", Some("t1"));
+
+    // 造一个真 server（握手必然失败，但注册成功 —— 正好验 failed 路径）
+    let _ = call(
+        &tool,
+        serde_json::json!({"action": "install", "id": "probe", "command": "echo", "args": []}),
+    )
+    .await;
+
+    let out = call(&tool, serde_json::json!({"action": "list"}))
+        .await
+        .unwrap();
+    let server = &out["servers"][0];
+
+    // ① 硬禁：不许有 `state` 这个键
+    assert!(
+        server.get("state").is_none(),
+        "🐛 `list` 又把 state 报出来了 —— 状态是 manager 的事，不是 agent 的。实际：{server}"
+    );
+
+    // ② 值里也不许出现状态词（防有人换个键名又塞回来）
+    let text = server.to_string();
+    for forbidden in ["\"ready\"", "\"stopped\"", "\"suspended\""] {
+        assert!(
+            !text.contains(forbidden),
+            "输出里出现了状态值 {forbidden}。实际：{server}"
+        );
+    }
+
+    // ③ 但该说的两件必须在
+    assert!(server.get("tools").is_some(), "工具数丢了：{server}");
+    assert!(
+        server.get("attached_to_me").is_some(),
+        "挂没挂是我的事，这个不能丢：{server}"
+    );
+    // ④ 失败原因必须保留（否则 agent 以为这是个空 server）
+    assert!(
+        server.get("error").is_some(),
+        "error 字段不能丢 —— 去掉了 agent 会以为空 server 而不是坏了：{server}"
+    );
+}
+
 #[tokio::test]
 async fn list_空空如也时不报错() {
     let (tool, ..) = make("list-empty", Some("t1"));

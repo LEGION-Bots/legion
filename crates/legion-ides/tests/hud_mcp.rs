@@ -101,8 +101,8 @@ async fn mcp_inventory_reaches_system_prompt() {
         "MCP 清单没进 system prompt —— 装配线断了。实际：\n{sp}"
     );
     assert!(
-        sp.contains("- stopwatch (ready, 3 tools, 3 attach)"),
-        "挂了的 server 没带上 attach 计数。实际：\n{sp}"
+        sp.contains("- stopwatch (3 tools, 3 attach)"),
+        "挂了的 server 没带上工具数和 attach 计数。实际：\n{sp}"
     );
     // ⭐ 核心：没挂的那个必须单独读得出来
     assert!(
@@ -131,7 +131,7 @@ async fn no_inventory_means_no_mcp_line() {
     );
 }
 
-/// ⭐ 真注册表 + 真 manager：注册了但没起 ⇒ **只报 `0 attach`，不暗示不能用**。
+/// ⭐ 真注册表 + 真 manager：注册了但没起 ⇒ **只报 `0 attach`，不报任何状态**。
 ///
 /// ⚠️ 这条不能用假 source 代劳 —— 它验的是
 /// `McpRegistry` / `McpManager` / `McpState` 三者的**形状真对得上**。
@@ -139,7 +139,7 @@ async fn no_inventory_means_no_mcp_line() {
 /// 只 attach 不 register，HUD 里什么也不会出现（而那是**对的**：
 /// 注册表说“我挂了”，manager 说“压根没这个 server”，以 manager 为准）。
 #[tokio::test]
-async fn registered_but_not_started_does_not_say_unavailable() {
+async fn registered_but_not_started_reports_no_state() {
     let mut registry = McpRegistry::new();
     registry.attach("t1", "stopwatch");
     let registry = Arc::new(Mutex::new(registry));
@@ -160,15 +160,17 @@ async fn registered_but_not_started_does_not_say_unavailable() {
     let inventory: Arc<dyn McpInventorySource> = Arc::new(RegistryInventory { registry, manager });
 
     let sp = system_prompt_with(Some(inventory)).await;
-    // ⭐ 核心：能看见、能 attach、**不暗示不能用**
+    // ⭐ 核心：能看见、能 attach、**不报任何状态**
     assert!(
         sp.contains("- stopwatch (0 attach)"),
         "注册了但没起 ⇒ 只报 0 attach。实际：\n{sp}"
     );
-    assert!(
-        !sp.contains("stopped"),
-        "HUD 里出现了 `stopped` —— agent 会读成“不能用”。实际：\n{sp}"
-    );
+    for forbidden in ["ready", "stopped", "suspended", "running"] {
+        assert!(
+            !sp.contains(forbidden),
+            "HUD 里出现了状态词「{forbidden}」—— 状态是 manager 的事，不是 agent 的。实际：\n{sp}"
+        );
+    }
 }
 
 /// ⚠️ **别的 agent 的 attach 不许泄漏到我的 HUD 里**。
