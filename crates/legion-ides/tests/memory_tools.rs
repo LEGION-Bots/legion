@@ -450,3 +450,170 @@ fn default_window_is_pinned() {
         "改窗口大小请同时更新这条测试和 memory_tools.rs 里关于输出体积的注释"
     );
 }
+
+// ══════════════════════════════════════════════════════════════
+//  判据 6：「为什么是它」—— 不让排序骗（煊 2026-11-09）
+// ══════════════════════════════════════════════════════════════
+//
+// 背景：`score = Σ idf(命中的词)`，**分数不等于置信**。
+// 一条只靠「好」这种在几百条里都出现的词混进来的记忆，
+// 和一条强锚点全中的记忆，以前在 agent 眼里长得一模一样。
+//
+// 真实现场（t1 的库，473 条）：
+//   query「shi 说好 约定」→ 分词 shi(35) / 好(186) / 约定(11)
+//   第 2-6 条只命中「好·约定」—— 跟 shi 一点关系没有，但排在前面。
+
+/// 造一个「部分命中」的库：一条两个词都含，两条各含一个。
+///
+/// ⚠️ 用 ASCII 词而不是中文：无实体词典时 jieba 会把中文切成什么不好预期，
+/// 而这条测试要验的是**渲染层**，不是分词层 —— 别让分词的不确定性混进来。
+fn seeded_partial_match() -> (LegionMemoryView, Arc<InMemoryStore>) {
+    let store = Arc::new(InMemoryStore::new());
+    // 升序种（理由见 `seeded`）
+    seed_one(&store, "alpha beta 都出现了", now() - 2 * DAY);
+    seed_one(&store, "只有 alpha 在这里", now() - DAY);
+    seed_one(&store, "只有 beta 在这里", now() - 60_000);
+    (LegionMemoryView::new(store.clone()), store)
+}
+
+/// **部分命中的条目必须标出「靠哪些词进来的」。**
+///
+/// 这是这条判据的核心：不标，agent 就分不清
+/// 「强锚点全中」和「只靠一个烂词混进来」。
+#[tokio::test]
+async fn judge6_recall_marks_which_terms_hit() {
+    let (view, _store) = seeded_partial_match();
+    let tool = LegionRecallMemoryTool::new(view);
+
+    let out = tool
+        .call(r#"{"query":"alpha beta"}"#)
+        .await
+        .expect("不该报错");
+
+    assert!(
+        out.contains("〔命中：alpha〕"),
+        "⭐ 只命中 alpha 的那条必须标出来：{out}"
+    );
+    assert!(
+        out.contains("〔命中：beta〕"),
+        "⭐ 只命中 beta 的那条必须标出来：{out}"
+    );
+}
+
+/// **成对的反面：全命中时不标。**
+///
+/// ## ⚠️ 没有这一条，标记会退化成噪音
+///
+/// 只要给每条都标上「全中」，信息量归零，而且白占 10 行位置。
+/// 标记的价值在于**区分**：只标少数派。
+#[tokio::test]
+async fn judge6_recall_omits_marker_when_all_terms_hit() {
+    let (view, _store) = seeded_partial_match();
+    let tool = LegionRecallMemoryTool::new(view);
+
+    let out = tool
+        .call(r#"{"query":"alpha beta"}"#)
+        .await
+        .expect("不该报错");
+
+    assert!(
+        !out.contains("〔命中：alpha·beta〕") && !out.contains("〔命中：beta·alpha〕"),
+        "❌ 两个词全中的那条不该标 —— 全中是默认状态，标了是噪音：{out}"
+    );
+}
+
+/// **头部必须给出每个检索词在库里的 df。**
+///
+/// 这是「有个底」：agent 看到 `好(186)` 和 `约定(11)` 才知道
+/// 哪个词单独命中说明不了什么。
+#[tokio::test]
+async fn judge6_recall_shows_term_df() {
+    let (view, _store) = seeded_partial_match();
+    let tool = LegionRecallMemoryTool::new(view);
+
+    let out = tool
+        .call(r#"{"query":"alpha beta"}"#)
+        .await
+        .expect("不该报错");
+
+    assert!(
+        out.contains("检索词"),
+        "⭐ 要报出这次拆成了哪些检索词：{out}"
+    );
+    assert!(
+        out.contains("alpha(2)"),
+        "⭐ 要带 df —— alpha 在 2 条里出现过：{out}"
+    );
+    assert!(
+        out.contains("beta(2)"),
+        "⭐ 要带 df —— beta 在 2 条里出现过：{out}"
+    );
+}
+
+/// **库里没有的词要单独说 —— 那和「词不够好」是两件事。**
+///
+/// 「这个词在库里 df=0」意味着：**这个说法从来没在你记忆里出现过**。
+/// 而「命中了但分数低」意味着：说法出现过，只是不独特。
+/// 对 agent 的后续动作完全不同（换说法 vs 换角度）。
+///
+/// ## ⚠️ 为什么用 3 个词而不是 2 个
+///
+/// `MISSING_RATIO_THRESHOLD = 0.5`（上游）：缺失词占比 `>= 50%` 会被判成
+/// **命名缺口**，上游直接清空命中（「只剩虚词撞出来的噪音」）。
+///
+/// `alpha gamma` = 1/2 = 50% ⇒ 触发 ⇒ 走 Unmatched，根本到不了逐词渲染。
+/// 用 3 个词 ⇒ 1/3 = 33% ⇒ 不触发 ⇒ 才能验到这条。
+///
+/// 这不是绕开判据，是**先把上游判据弄明白再用**——
+/// 不然会误以为「df=0 的提示坏了」。
+#[tokio::test]
+async fn judge6_recall_says_when_term_absent_from_library() {
+    let (view, _store) = seeded_partial_match();
+    let tool = LegionRecallMemoryTool::new(view);
+
+    // gamma 库里一条都没有，alpha/beta 各有 ⇒ 1/3 缺失，不判命名缺口
+    let out = tool
+        .call(r#"{"query":"alpha beta gamma"}"#)
+        .await
+        .expect("不该报错");
+
+    assert!(
+        out.contains("库里一条都没有"),
+        "⭐ 要明说 gamma 在库里不存在（不是「你没搜对」）：{out}"
+    );
+    assert!(out.contains("gamma"), "要点名是哪个词：{out}");
+}
+
+/// **不许报分数。**
+///
+/// ## ⚠️ 为什么这条要写成测试
+///
+/// `score` 是 `Σ idf(命中的词)` —— 它只代表**关键词命中的分布**，
+/// 不代表「这条有多相关」。把 8.5036 这种数字摆在 agent 面前，
+/// 它一定会当成置信度读（数字看起来就是置信度）。
+///
+/// 煊 2026-11-09：
+/// > 分数不等于置信，分数只代表关键词命中的分布和分数高，关联性强。
+///
+/// ⇒ 这条测试防的是「以后有人顺手把分数也打出来」。
+#[tokio::test]
+async fn judge6_recall_never_reports_raw_score() {
+    let (view, _store) = seeded_partial_match();
+    let tool = LegionRecallMemoryTool::new(view);
+
+    let out = tool
+        .call(r#"{"query":"alpha beta"}"#)
+        .await
+        .expect("不该报错");
+
+    // seed 的正文里没有 "score"，所以出现就是渲染层加的
+    assert!(
+        !out.contains("score"),
+        "❌ 不许把 score 摆出来 —— 它不等于置信，agent 会当成置信度读：{out}"
+    );
+    // 分数实际是 0.94 / 0.47（ln(2.5) 等），出现就是泄露
+    assert!(
+        !out.contains("0.94") && !out.contains("0.47"),
+        "❌ 分数值泄露了：{out}"
+    );
+}

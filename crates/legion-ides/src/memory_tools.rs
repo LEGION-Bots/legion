@@ -191,6 +191,128 @@ fn pick_u64(v: &Value, key: &str) -> Option<u64> {
 //  渲染：SearchReport → 给 agent 看的文本
 // ══════════════════════════════════════════════════════════
 
+// ══════════════════════════════════════════════════════════
+//  「为什么是它」—— 检索词的底 + 每条靠什么词进来
+// ══════════════════════════════════════════════════════════
+
+/// 渲染「这次拆出了哪些检索词，各自在库里有多少条含它」。
+///
+/// ## ⭐ 为什么给这个（煊 2026-11-09）
+///
+/// > 不让「排序骗」，同时让 agent 知道自己的某个关键字有多少命中，有个底。
+///
+/// 典型现场（真实库，473 条）：
+///
+/// ```text
+/// query = 「shi 说好 约定」
+/// 分词 = shi(35) / 好(186) / 约定(11)
+/// ```
+///
+/// `好` 在 186 条里出现过（39%）—— 它算命中，但贡献的分数极低。
+/// agent 看不到这个数，就会把「靠『好』混进来」的条当成真的跟「shi 约定」有关。
+///
+/// ## ⚠️ 这里**不给阈值**、不说「太常见」
+///
+/// 一旦定了阈值（比如 df/N > 0.2 就叫「虚词」），就是我又拍了一个数，
+/// 而这个词到底算不算滥，agent 看两个数（df 和总数）自己能判。
+///
+/// 这也是「不给结论、给数据」的一贯做法：
+/// **我只告诉你它出现了多少次，不替你决定这意味着什么。**
+///
+/// ## ⚠️ 分数不等于置信
+///
+/// `score = Σ idf(命中的词)` —— 它只代表**关键词命中的分布**：
+/// 命中的词越罕见，分越高。它**不是**「这条有多相关」的置信度。
+/// 所以这里只列词和 df，**一个分数都不往出报**。
+fn render_query_terms(report: &SearchReport) -> Option<String> {
+    if report.token_stats.is_empty() {
+        return None;
+    }
+
+    let missing: Vec<&str> = report
+        .token_stats
+        .iter()
+        .filter(|t| t.df == 0)
+        .map(|t| t.token.as_str())
+        .collect();
+
+    let mut out = String::new();
+    if report.token_stats.iter().any(|t| t.df > 0) {
+        // 按 df 降序 —— **最常见的词排最前面**，一眼就能看见谁是烂词。
+        //
+        // ⚠️ 不是拍阈值说「df>N 就叫虚词」—— 只是把最容易骗人的东西
+        //    放到最显眼的位置，判断留给 agent。
+        let mut sorted: Vec<(String, usize)> = report
+            .token_stats
+            .iter()
+            .filter(|t| t.df > 0)
+            .map(|t| (t.token.clone(), t.df))
+            .collect();
+        sorted.sort_by_key(|(_, df)| std::cmp::Reverse(*df));
+
+        let parts: Vec<String> = sorted.iter().map(|(t, df)| format!("{t}({df})")).collect();
+        out.push_str(&format!(
+            "检索词（括号=库里有几条含它，共 {} 条）：{}\n",
+            report.stored,
+            parts.join(" · ")
+        ));
+        // ⚠️ 这句是**解释怎么读这两个数**，不是给结论。
+        //    没有它，agent 看到 `好(186)` 未必意识到「186 条里都有它」。
+        out.push_str("（数字越大 = 这个词越常见 = 单独命中它说明的越少）\n");
+    }
+    // ⚠️ df=0 单独说：那不是「这个词不够好」，是**库里根本没有这个词**。
+    //    两者对 agent 的含义完全不同：前者该换个说法，后者说明这个说法
+    //    从来没在你记忆里出现过。
+    if !missing.is_empty() {
+        out.push_str(&format!(
+            "⚠️ 这些词库里一条都没有（不是你搜错了，是记忆里没这个说法）：{}\n",
+            missing.join(" · ")
+        ));
+    }
+
+    if out.is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+/// 这一条是靠哪些词进来的。
+///
+/// ## ⭐ 为什么需要它
+///
+/// 分数降序只能告诉你「谁在前面」，不能告诉你**为什么在前面**。
+/// 而真实情况下常见的两种截然不同：
+///
+/// ```text
+/// 〔命中：只读边界·memoryquery·memory〕  ← 强锚点全中，值得看
+/// 〔命中：好〕                          ← 只靠一个烂词进来，基本无关
+/// ```
+///
+/// 不标出来，这两条在 agent 眼里长得一模一样。
+///
+/// ## ⚠️ 只在「没命中全部有效检索词」时标
+///
+/// 全命中是**默认状态**（所有词都中，它自然排前面）——
+/// 给 10 条都标上「全中」是噪音，而且占位置。
+/// 标记的价值在于**区分**：只标少数派。
+///
+/// `effective_tokens` 必须是 df > 0 的那些：
+/// df=0 的词永远不会被命中，拿它算「全部」会导致**永远不省略**。
+fn hit_reason(matched: &[String], effective_tokens: &[String]) -> Option<String> {
+    if matched.is_empty() {
+        return None;
+    }
+    let all_hit = !effective_tokens.is_empty()
+        && effective_tokens
+            .iter()
+            .all(|t| matched.iter().any(|m| m == t));
+    if all_hit {
+        return None;
+    }
+    Some(matched.join("·"))
+}
+
 /// 把一次检索渲染成工具结果。
 ///
 /// 四档分开处理，**每档措辞不同**（见文件头那张表）。
@@ -272,10 +394,30 @@ fn render_recall(query: &str, report: &SearchReport) -> String {
         ));
     }
 
+    // ── ⭐ 检索词的底（#263 后续，煊 2026-11-09）──
+    //
+    // 让 agent 知道每个词在库里有多少条含它 —— 有的词（如「好」）
+    // 在库里几百条都有，它算命中但基本不说明什么。
+    if let Some(terms) = render_query_terms(report) {
+        out.push_str(&terms);
+    }
+
     out.push_str("---\n");
+
+    // 有效检索词（df > 0）—— 拿来判「这条是不是全命中」
+    let effective: Vec<String> = report
+        .token_stats
+        .iter()
+        .filter(|t| t.df > 0)
+        .map(|t| t.token.clone())
+        .collect();
 
     for (i, hit) in report.hits.iter().enumerate() {
         out.push_str(&format!("{}. ", i + 1));
+        // ⭐ 为什么这条在这 —— 只标「没全中」的，全中是默认状态
+        if let Some(reason) = hit_reason(&hit.matched, &effective) {
+            out.push_str(&format!("〔命中：{reason}〕 ", reason = reason));
+        }
         out.push_str(&hit.narrative.render_with_age(now));
         // ⭐ 带 id —— 这是 read_memory 的唯一入口
         //
