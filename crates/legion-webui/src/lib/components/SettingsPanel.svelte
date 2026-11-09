@@ -23,6 +23,8 @@
   import { ipc } from "$lib/ipc";
   import type { ToolDescriptor } from "$lib/ipc/contract";
   import { getThemeStore } from "$lib/theme/theme.svelte";
+  import { enterAnimationClass, ENTER_ANIMATION_META, type EnterAnimation } from "$lib/appearance/enter";
+  import { getEnterAnimationStore } from "$lib/appearance/enter.svelte";
   import { THEME_MODES, type ThemeMode } from "$lib/theme/mode";
   import GenericTool from "$lib/tools/GenericTool.svelte";
   import { toolComponentFor } from "$lib/tools/registry";
@@ -63,6 +65,7 @@
   } = $props();
 
   const theme = getThemeStore();
+  const enterAnim = getEnterAnimationStore();
   const account = getAccountStore();
 
   /** 账户视图（只读 store + 纯函数，判定只走 `account/model.ts`） */
@@ -121,6 +124,48 @@
   /** 模式下的人类可读名（三态按钮 / agent 回话都要用） */
   function modeName(m: ThemeMode): string {
     return m === "auto" ? t().settings.themeAuto : m === "light" ? t().settings.themeLight : t().settings.themeDark;
+  }
+
+  /** 动画方案的副标题（A/B/C/D）。用字母做稳定标识，副标题只描述观感。 */
+  function enterLabel(id: EnterAnimation): string {
+    const s0 = t().settings;
+    return id === "a" ? s0.enterAnimA
+      : id === "b" ? s0.enterAnimB
+      : id === "c" ? s0.enterAnimC
+      : s0.enterAnimD;
+  }
+
+  /**
+   * 卡片里那行示例文字的 class —— **卡片本身就是预览**（issue 265）。
+   *
+   * 和真实正文用的是**同一套 CSS**（`.md-body.enter-*` 那几条，
+   * 在 `lib/markdown/bubble.css`）⇒ 卡片里看到的和聊天区里看到的是同一个动画。
+   *
+   * ⚠️ 不能复用 `.md-body` 那条规则：卡片里没有 markdown，只有一行纯文本。
+   *    所以这里返回 `enter-<id>`，CSS 里同时给 `.md-body.enter-x` 和
+   *    `.demo .enter-x` 配了规则（见 bubble.css 的 `#enter-anim-preview` 段）。
+   */
+  function enterSampleClass(id: EnterAnimation): string {
+    return enterAnimationClass(id).join(" ");
+  }
+
+  /**
+   * 重播一次动画（悬停 / 点击时）。
+   *
+   * ⚠️ CSS 动画**不会自己重播** —— 同一个 class 已经在元素上时再加是 no-op。
+   *    必须 remove → 强制 reflow → add。
+   *    那个 `void el.offsetWidth` 是**故意的**：读一次布局属性会强制同步 reflow，
+   *    浏览器才认得"这是一次新的动画"。删了它连点同一个卡片就不动了。
+   */
+  function replayEnter(id: EnterAnimation): void {
+    const el = document.querySelector(
+      `[data-testid="enter-anim-row"] [data-enter="${id}"] .demo p`,
+    );
+    if (!(el instanceof HTMLElement)) return;
+    const cls = enterAnimationClass(id);
+    el.classList.remove(...cls);
+    void el.offsetWidth;
+    el.classList.add(...cls);
   }
 
 </script>
@@ -324,6 +369,43 @@
               <i style="background:var(--text-1)"></i>
             </div>
             <span class="pv-txt">{t().settings.previewText} <small>· {t().settings.previewSecondary}</small></span>
+          </div>
+
+          <!-- ======================================================
+               ⭐ 正文出现动画（issue 265）
+
+               **卡片本身就是预览** —— 悬停/点击时卡片里那行示例文字播一次动画。
+               没有单独预览框、没有播放按钮（煊 2026-11-09：不要占太多空间，简约点）。
+               ====================================================== -->
+          <div class="row col" data-testid="enter-anim-row">
+            <div class="lab" style="margin-bottom:var(--sp-3)">
+              <div class="t">{t().settings.enterAnim}</div>
+              <div class="d">{t().settings.enterAnimHint}</div>
+            </div>
+
+            <!--
+              ⚠️ **没有「启用」开关**（2026-11-09 煊拍）：
+              「这个效果不是可以关闭的，而是默认就得选一个的。」
+
+              这一刀同时消掉了「关掉 vs 选中」那整类冲突 ——
+              原先 off 和"选了哪个"共用一个存储键，关掉就把选择覆盖了。
+              现在只有"选哪个"一个维度。
+            -->
+            <div class="cards4">
+              {#each ENTER_ANIMATION_META as m (m.id)}
+                <button
+                  type="button"
+                  class="card4"
+                  class:on={enterAnim.value === m.id}
+                  data-enter={m.id}
+                  onclick={() => enterAnim.set(m.id)}
+                  onmouseenter={() => replayEnter(m.id)}
+                >
+                  <div class="hd"><b>{m.letter}</b><span>{enterLabel(m.id)}</span></div>
+                  <div class="demo"><p class={enterSampleClass(m.id)}>{t().settings.enterAnimSample}</p></div>
+                </button>
+              {/each}
+            </div>
           </div>
 
           {:else}
@@ -625,6 +707,107 @@
 
   .pv-txt small {
     color: var(--text-3);
+  }
+
+  /* ══════════════════════════════════════════════════════════
+     ⭐ 正文出现动画的四个卡片（issue 265）
+
+     判据：**卡片本身就是预览** —— 不额外占地方（煊 2026-11-09）。
+     所以示例文字高度钉死，动画不会把卡片撑开。
+     ══════════════════════════════════════════════════════════ */
+  .row.col {
+    display: block;
+    padding-top: var(--sp-4);
+  }
+
+
+
+  .cards4 {
+    display: grid;
+    /* ⚠️ minmax(0, 1fr) —— 不用 1fr：内容宽度会把列撑破（四张不等宽） */
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: var(--sp-2);
+  }
+
+
+  .card4 {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+    padding: var(--sp-2) var(--sp-3);
+    border: 1px solid var(--border);
+    border-radius: var(--r-item);
+    background: var(--sunken);
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    overflow: hidden;
+    transition:
+      border-color 0.12s,
+      background-color 0.12s;
+  }
+
+  .card4:hover {
+    border-color: var(--border-hi);
+    background: var(--pane-2);
+  }
+
+  .card4.on {
+    border-color: var(--accent);
+    background: var(--pane-2);
+    /* 用内阴影画第二道边 —— 比 outline 少一层盒模型影响 */
+    box-shadow: inset 0 0 0 1px var(--accent-line);
+  }
+
+  .card4 .hd {
+    display: flex;
+    align-items: baseline;
+    gap: var(--sp-1);
+    font-size: var(--fs-meta);
+    color: var(--text-4);
+    min-width: 0;
+  }
+
+  .card4 .hd b {
+    font-family: var(--font-mono);
+    font-size: var(--fs-meta);
+    font-weight: var(--fw-strong);
+    color: var(--text-2);
+    flex: 0 0 auto;
+  }
+
+  .card4.on .hd b {
+    color: var(--accent);
+  }
+
+  .card4 .hd span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /*
+   * 示例文字 —— **高度钉死**。
+   *
+   * 不钉的话：B 的 translateY / C 的 scale 会在动画期间改变
+   * 这段文字的**视觉高度**，四张卡片高度互相顶，整排跳动。
+   * 用 em（跟着字号走）+ 两行截断，是最省的固定法。
+   */
+  .card4 .demo {
+    height: 2.9em;
+    overflow: hidden;
+  }
+
+  .card4 .demo p {
+    margin: 0;
+    font-size: var(--fs-meta);
+    line-height: 1.45;
+    color: var(--text-2);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
   }
 
   .tcard {

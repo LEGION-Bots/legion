@@ -524,3 +524,158 @@
   line-height: 1;
   color: var(--text-5);
 }
+
+/* ══════════════════════════════════════════════════════════════
+   ⭐ 正文进入动画（issue 265）
+
+   汇报正文在轮次结束时才允许显示（issue 264 的终态判据），所以是
+   「`undefined` → 一整篇」的整块挂载 —— 观感突兀。这里给四种过渡。
+
+   ## ⚠️ 为什么放在这个文件（不在 ChatMessage.svelte）
+
+   `class="body ..."` 是**传给子组件 `MarkdownBody` 的 prop**，
+   Svelte 的静态分析看不到 ⇒ 写在那边的 `<style>` 里会被判成
+   `Unused CSS selector` 并**删掉**（那条 warning 至今还在 `.body` 上）。
+   所以动画规则只能来这儿（或者用 `:global`）。
+
+   ## 硬判据：时长与内容长度解耦
+
+   见 `lib/appearance/enter.ts` 的模块文档 —— 打字机被**故意排除**，
+   因为 5104 字要跑 170 秒，那是把「等报告」换成「等动画」。
+
+   ## 为什么只动 `opacity` / `transform` / `filter`
+
+   都是**合成层**属性，不触发 layout ⇒ 段落再多也不掉帧。
+   ⚠️ 但 `filter: blur()` 是**逐像素**的（不是纯合成），
+   内容很长时实测会抖（219ms vs 设计值 200ms）—— 这是 D 的固有代价，
+   用户选了就接受。
+
+   ## 为什么「关闭」不是「时长 0 动画」
+
+   `appearance/enter.ts` 的 `enterAnimationClass()` 对 `off`
+   **返回空数组**（不加 class）。这里也就没有 `.enter-off` 这条规则 ——
+   不存在的东西没法被误触发。
+   ══════════════════════════════════════════════════════════════ */
+
+/* A · 整块淡入（默认）—— 最中性：不暗示方向、不改字形锐度 */
+@keyframes enter-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* B · 淡入 + 上移 6px —— 多一点"浮现"的物理感 */
+@keyframes enter-rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* C · 淡入 + 轻微缩放 —— 观感最"活"，但非整数像素缩放会让文字**轻微糊** */
+@keyframes enter-scale {
+  from {
+    opacity: 0;
+    transform: scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+/* D · 模糊 → 清晰 —— 最柔和，但逐像素运算，长文本可能抖 */
+@keyframes enter-blur {
+  from {
+    opacity: 0;
+    filter: blur(4px);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0);
+  }
+}
+
+/*
+ * ## ⚠️ 时长：250ms 起（2026-11-09 从 150ms 上调）
+ *
+ * 第一版定 150ms，理论理由是「再长就从『看起来在动』变成『在等动画』」。
+ * **实际看下来偏快** —— 漏掉了两个因素：
+ *
+ * 1. **面积**：同样 150ms，淡入 20 个字和淡入 2000 个字，观感完全不同。
+ *    汇报正文恰恰是大面积的，150ms 会显得"闪一下就没了"。
+ *    （"时长与长度解耦"那条判据只挡住了打字机，没管面积。）
+ * 2. **`ease-out` 让感知时长比设定值短**：前段快后段慢，
+ *    到 60% 时 opacity 已经 0.9+ ⇒ 人眼 ~90ms 就觉得"出来了"。
+ *
+ * ⇒ 现在 A/B 250ms、C 270ms、D 300ms（保持原来的梯度比例）。
+ *   ⚠️ 这四个数是**观感调出来的**，不是算出来的；真要再调就改这两处
+ *   （`.md-body.*` 和 `.demo .*` 是两份，别只改一份）。
+ *
+ * ⚠️ `both` 是必须的：`forwards` 能保住末帧，`backwards` 让动画**开始前**
+ *    就应用首帧 —— 否则 class 刚加上、下一帧还没到的那一瞬间会闪一下全亮。
+ */
+.md-body.enter-a {
+  animation: enter-fade 250ms ease-out both;
+}
+.md-body.enter-b {
+  animation: enter-rise 250ms cubic-bezier(0.22, 0.61, 0.36, 1) both;
+}
+.md-body.enter-c {
+  animation: enter-scale 270ms cubic-bezier(0.22, 0.61, 0.36, 1) both;
+  /* 缩放基准放顶部：从"上方长出"比从中心放大更像正文展开 */
+  transform-origin: 50% 0;
+}
+.md-body.enter-d {
+  animation: enter-blur 300ms ease-out both;
+}
+
+/*
+ * ⭐ 设置面板里那四张预览卡片（issue 265）也要能播**同一个**动画。
+ *
+ * 为什么不复用 `.md-body.enter-x` 那条：卡片里没有 markdown，
+ * 元素不是 `.md-body`。`SettingsPanel` 的 `enterSampleClass()` 返回同一串
+ * `enter-<id>`，所以这里按「class 同名、选择器不同」再配一份 —— 动画本体
+ * 仍然是上面那四个 `@keyframes`（**一份定义，两处消费**）。
+ *
+ * ⚠️ 加新方案时这两处都要加（`grep "enter-" 能一次看全）。
+ */
+.demo .enter-a {
+  animation: enter-fade 250ms ease-out both;
+}
+.demo .enter-b {
+  animation: enter-rise 250ms cubic-bezier(0.22, 0.61, 0.36, 1) both;
+}
+.demo .enter-c {
+  animation: enter-scale 270ms cubic-bezier(0.22, 0.61, 0.36, 1) both;
+  transform-origin: 50% 0;
+}
+.demo .enter-d {
+  animation: enter-blur 300ms ease-out both;
+}
+
+/*
+ * 偏好减少动画的人：**直接出现**（不是"快一点点的动画"）。
+ *
+ * 这不是"可选的优化" —— 前庭功能障碍用户会因为这类位移/缩放产生真实不适。
+ * 关掉是唯一正确的处理（`ChatMessage` 里 murmur 轮播早就是这么做的）。
+ */
+@media (prefers-reduced-motion: reduce) {
+  .md-body.enter-a,
+  .md-body.enter-b,
+  .md-body.enter-c,
+  .md-body.enter-d,
+  .demo .enter-a,
+  .demo .enter-b,
+  .demo .enter-c,
+  .demo .enter-d {
+    animation: none;
+  }
+}

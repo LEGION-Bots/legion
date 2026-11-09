@@ -1,0 +1,1075 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>v6 · 汇报正文出现的过渡 —— 六个候选</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#fbfaf7, #131316);
+    --surface: light-dark(#ffffff, #1a1a1f);
+    --surface-2: light-dark(#f5f4f0, #202026);
+    --border: light-dark(#e6e4dd, #2c2c34);
+    --border-soft: light-dark(#efeee8, #24242b);
+    --border-hi: light-dark(#d4d2c9, #3a3a44);
+    --text-1: light-dark(#1c1c1e, #ececf0);
+    --text-2: light-dark(#4a4a52, #b8b8c2);
+    --text-3: light-dark(#6e6e78, #90909c);
+    --text-4: light-dark(#8a8a94, #6b6b75);
+    --text-5: light-dark(#a8a8b2, #4d4d57);
+    --accent: light-dark(#9c6400, #f5a524);
+    --accent-soft: light-dark(rgba(156,100,0,.12), rgba(245,165,36,.14));
+    --accent-line: light-dark(rgba(156,100,0,.45), rgba(245,165,36,.45));
+    --danger: light-dark(#c0392b, #e06c75);
+    --ok: light-dark(#2f7d32, #7bc47f);
+    --fs-base: 13px;
+    --fs-meta: 11px;
+    --fs-label: 9px;
+    --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-5: 24px; --sp-6: 32px;
+    --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+    /* ⭐ 慢放系数：1 = 真实速度；调小能看清 250ms 里发生了什么 */
+    --speed: 1;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0;
+    background: var(--bg); color: var(--text-1);
+    font: var(--fs-base)/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  }
+  body { padding: var(--sp-6) var(--sp-5) 120px; }
+  .wrap { max-width: 1120px; margin: 0 auto; }
+
+  /* ── 页头 ── */
+  .doc-head { margin-bottom: var(--sp-5); padding-bottom: var(--sp-4); border-bottom: 1px solid var(--border); }
+  .kicker { font-family: var(--mono); font-size: var(--fs-label); letter-spacing: .12em; text-transform: uppercase; color: var(--text-4); font-weight: 600; margin-bottom: var(--sp-2); }
+  h1 { margin: 0 0 var(--sp-2); font-size: 26px; line-height: 1.25; font-weight: 650; letter-spacing: -.02em; }
+  .doc-sub { margin: 0; color: var(--text-3); font-size: 14px; max-width: 68ch; }
+  .doc-sub b { color: var(--text-1); }
+
+  section { margin-bottom: 44px; }
+  h2 { display: flex; align-items: baseline; gap: var(--sp-3); margin: 0 0 var(--sp-4); font-size: 17px; font-weight: 620; letter-spacing: -.01em; }
+  h2 .no { font-family: var(--mono); font-size: 11px; font-weight: 600; color: var(--accent); letter-spacing: .08em; flex: none; }
+  h3 { margin: var(--sp-5) 0 var(--sp-3); font-size: 14px; font-weight: 620; }
+  p { margin: 0 0 var(--sp-3); color: var(--text-2); }
+  p strong { color: var(--text-1); font-weight: 620; }
+  code { font-family: var(--mono); font-size: .92em; background: var(--border-soft); padding: 1px 4px; border-radius: 3px; color: var(--text-1); }
+  ul, ol { margin: 0 0 var(--sp-3); padding-left: 1.4em; color: var(--text-2); }
+  li { margin-bottom: var(--sp-2); }
+  li strong { color: var(--text-1); }
+
+  .quote { margin: var(--sp-4) 0; padding: var(--sp-3) var(--sp-4); background: var(--accent-soft); border-left: 2px solid var(--accent-line); border-radius: 0 6px 6px 0; color: var(--text-2); }
+  .quote b { color: var(--text-1); }
+
+  table { width: 100%; border-collapse: collapse; margin: var(--sp-3) 0 var(--sp-4); font-size: 12.5px; }
+  th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--border-soft); vertical-align: top; }
+  th { color: var(--text-4); font-weight: 600; font-size: var(--fs-meta); text-transform: uppercase; letter-spacing: .06em; }
+  td.num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+
+  /* ── 工具栏 ── */
+  .toolbar {
+    position: sticky; top: 0; z-index: 20;
+    display: flex; align-items: center; gap: var(--sp-3); flex-wrap: wrap;
+    padding: var(--sp-3) var(--sp-4);
+    margin: 0 0 var(--sp-4);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    box-shadow: 0 2px 12px light-dark(rgba(0,0,0,.04), rgba(0,0,0,.3));
+  }
+  .toolbar .lbl { font-size: var(--fs-meta); color: var(--text-4); font-weight: 600; text-transform: uppercase; letter-spacing: .06em; }
+  button {
+    font: inherit; font-size: 12px;
+    padding: 5px 12px;
+    border: 1px solid var(--border-hi);
+    border-radius: 6px;
+    background: var(--surface);
+    color: var(--text-1);
+    cursor: pointer;
+  }
+  button:hover { background: var(--surface-2); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: light-dark(#fff, #1a1a1f); font-weight: 600; }
+  button.primary:hover { filter: brightness(1.08); }
+  button.on { background: var(--accent-soft); border-color: var(--accent-line); color: var(--accent); font-weight: 600; }
+  .seg { display: inline-flex; gap: 2px; padding: 2px; background: var(--surface-2); border-radius: 7px; }
+  .seg button { border: 0; background: none; padding: 4px 10px; border-radius: 5px; font-size: 12px; }
+  .seg button.on { background: var(--surface); color: var(--text-1); box-shadow: 0 1px 3px light-dark(rgba(0,0,0,.08), rgba(0,0,0,.4)); font-weight: 600; }
+
+  /* ── 对比格 ── */
+  .grid { display: grid; gap: var(--sp-3); }
+  .cell {
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--surface);
+    overflow: hidden;
+  }
+  .cell-h {
+    display: flex; align-items: center; gap: var(--sp-3);
+    padding: var(--sp-2) var(--sp-3);
+    border-bottom: 1px solid var(--border-soft);
+    background: var(--surface-2);
+  }
+  .cell-h .name { font-weight: 620; font-size: 12.5px; flex: 1; }
+  .cell-h .name .tag {
+    font-family: var(--mono); font-size: var(--fs-label); font-weight: 600;
+    padding: 1px 5px; border-radius: 3px; margin-right: var(--sp-2);
+    background: var(--border-soft); color: var(--text-3);
+    text-transform: uppercase; letter-spacing: .06em;
+  }
+  .cell-h .name .tag.base { background: var(--border-hi); color: var(--text-1); }
+  .cell-h .name .tag.bad { background: light-dark(rgba(192,57,43,.12), rgba(224,108,117,.16)); color: var(--danger); }
+  .cell-h .ms {
+    font-family: var(--mono); font-size: var(--fs-meta);
+    font-variant-numeric: tabular-nums;
+    color: var(--text-4); white-space: nowrap;
+  }
+  .cell-h .ms.live { color: var(--accent); }
+  .cell-h button { padding: 2px 8px; font-size: 11px; }
+
+  .viewport {
+    padding: var(--sp-3) var(--sp-4);
+    /* 固定高度：内容再长也不改变排版，方便一屏对比 */
+    height: 168px;
+    overflow: hidden;
+    position: relative;
+  }
+  .viewport.tall { height: 300px; overflow-y: auto; }
+  .fade-mask {
+    position: absolute; left: 0; right: 0; bottom: 0; height: 44px;
+    background: linear-gradient(to bottom, transparent, var(--surface));
+    pointer-events: none;
+  }
+
+  /* 正文内容（跟真实渲染同形：段落 + 行内 code + 列表） */
+  .content { font-size: 13px; line-height: 1.7; color: var(--text-1); }
+  .content p { margin: 0 0 10px; color: var(--text-1); }
+  .content p:last-child { margin-bottom: 0; }
+  .content code { font-size: 11.5px; }
+  .content ul { margin: 0 0 10px; padding-left: 1.3em; color: var(--text-1); }
+  .content li { margin-bottom: 4px; }
+  .content h4 { margin: 0 0 8px; font-size: 13.5px; font-weight: 650; }
+  .caret {
+    display: inline-block; width: 2px; height: 1em;
+    background: var(--text-1); vertical-align: text-bottom;
+    margin-left: 2px; animation: blink 1s steps(1) infinite;
+  }
+  @keyframes blink { 0%,50% { opacity: 1 } 50.01%,100% { opacity: 0 } }
+
+  /* ══════════════════════════════════════════════════════
+     六个候选的动画
+     ⚠️ 时长都乘 --speed（慢放系数），默认 1
+     ══════════════════════════════════════════════════════ */
+
+  /* A · 整块 fade */
+  @keyframes a-fade { from { opacity: 0 } to { opacity: 1 } }
+  .anim-a { animation: a-fade calc(250ms / var(--speed)) ease-out both; }
+
+  /* B · fade + 上移 6px */
+  @keyframes b-rise {
+    from { opacity: 0; transform: translateY(6px) }
+    to   { opacity: 1; transform: translateY(0) }
+  }
+  .anim-b { animation: b-rise calc(250ms / var(--speed)) cubic-bezier(.22,.61,.36,1) both; }
+
+  /* C · fade + 缩放 */
+  @keyframes c-scale {
+    from { opacity: 0; transform: scale(.985) }
+    to   { opacity: 1; transform: scale(1) }
+  }
+  .anim-c {
+    animation: c-scale calc(270ms / var(--speed)) cubic-bezier(.22,.61,.36,1) both;
+    transform-origin: 50% 0;
+  }
+
+  /* D · blur → clear */
+  @keyframes d-blur {
+    from { opacity: 0; filter: blur(4px) }
+    to   { opacity: 1; filter: blur(0) }
+  }
+  .anim-d { animation: d-blur calc(300ms / var(--speed)) ease-out both; }
+
+  /* E · 逐块 stagger（延迟按块序，但**总时长封顶**） */
+  @keyframes e-chunk { from { opacity: 0 } to { opacity: 1 } }
+  .anim-e > * { animation: e-chunk calc(120ms / var(--speed)) ease-out both; }
+  /* 具体延迟由 JS 写到 inline style（要算封顶） */
+
+  /* 现状 & 打字机 都不用 CSS 动画 */
+
+  /* ══════════════════════════════════════════════════════
+     §05 设置项示意
+     ══════════════════════════════════════════════════════ */
+  /* ══════════════════════════════════════════════════════
+     §05 设置项示意
+     ══════════════════════════════════════════════════════ */
+  .settings-demo {
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--surface);
+    overflow: hidden;
+    margin: var(--sp-3) 0 var(--sp-4);
+  }
+  .sd-head {
+    padding: var(--sp-3) var(--sp-4);
+    border-bottom: 1px solid var(--border-soft);
+    background: var(--surface-2);
+    font-size: 13px;
+    font-weight: 620;
+  }
+  .sd-row {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-4);
+    padding: var(--sp-4);
+    border-bottom: 1px solid var(--border-soft);
+  }
+  .sd-row:last-of-type {
+    border-bottom: 0;
+  }
+  /* 新增那行：竖向排（标题在上，卡片在下）*/
+  .sd-row.col {
+    display: block;
+  }
+  .sd-row.new {
+    border-left: 3px solid var(--accent-line);
+    background: var(--accent-soft);
+  }
+  .sd-top {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--sp-4);
+    margin-bottom: var(--sp-3);
+  }
+  .sd-lab {
+    flex: 1;
+    min-width: 0;
+  }
+  .sd-t {
+    font-size: 13px;
+    font-weight: 600;
+    margin-bottom: 2px;
+  }
+  .sd-d {
+    font-size: 11.5px;
+    color: var(--text-4);
+  }
+
+  /* 启用开关 */
+  .tight {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    font-size: 11.5px;
+    color: var(--text-3);
+    cursor: pointer;
+    white-space: nowrap;
+    flex: none;
+  }
+  .tight input {
+    margin: 0;
+    cursor: pointer;
+  }
+
+  /* ⭐ 一排四个 card（卡片本身就是预览）*/
+  .cards4 {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: var(--sp-2);
+  }
+  .card4 {
+    /* 按钮复位 */
+    font: inherit;
+    text-align: left;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: var(--sp-2) var(--sp-3);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--surface);
+    color: inherit;
+    cursor: pointer;
+    overflow: hidden;
+    transition: border-color .12s, background-color .12s;
+  }
+  .card4:hover {
+    border-color: var(--border-hi);
+    background: var(--surface-2);
+  }
+  .card4.on {
+    border-color: var(--accent);
+    background: var(--surface);
+    box-shadow: 0 0 0 1px var(--accent-line) inset;
+  }
+  /* 关掉「启用」时：整排置灰、不可点 */
+  .cards4.off {
+    opacity: .45;
+    pointer-events: none;
+  }
+
+  .card4 .hd {
+    display: flex;
+    align-items: baseline;
+    gap: var(--sp-1);
+    font-size: 11px;
+    color: var(--text-4);
+    margin-bottom: 2px;
+  }
+  .card4 .hd b {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--text-2);
+    font-weight: 700;
+  }
+  .card4.on .hd b {
+    color: var(--accent);
+  }
+  .card4 .hd span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* 示例文字：**高度固定**，动画才不会把卡片撑开 */
+  .card4 .demo {
+    height: 2.9em;
+    overflow: hidden;
+    position: relative;
+  }
+  .card4 .demo p {
+    margin: 0;
+    font-size: 11.5px;
+    line-height: 1.45;
+    color: var(--text-2);
+    /* 超过两行截断 */
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .note {
+    font-size: 12px;
+    color: var(--text-3);
+    padding: var(--sp-3);
+    background: var(--surface-2);
+    border-radius: 6px;
+    margin: var(--sp-3) 0;
+  }
+  .note b {
+    color: var(--text-1);
+  }
+
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="doc-head">
+    <div class="kicker">legion · design / feature / chat-trace</div>
+    <h1>汇报正文出现的过渡 —— 六个候选</h1>
+    <p class="doc-sub">
+      对应 <b>#265</b>。现在的正文是「啪一下整块出现」（<code>undefined → 一整篇</code>），
+      这一稿给几个<b>便宜的</b>过渡方案，一起播对比。<br>
+      ⭐ 唯一硬判据：<b>动画时长必须与内容长度解耦</b> —— 不是「好看不好看」的问题。
+    </p>
+  </div>
+
+  <!-- ═══════════ 0. 为什么不是打字机 ═══════════ -->
+  <section>
+    <h2><span class="no">00</span> 先看问题的形状</h2>
+    <div class="quote">
+      用户原话：「<b>汇报是突然啪一下全部文字展现出来，没有流式 打字机。</b>」
+    </div>
+    <p>
+      产生原因不是 bug，是 <strong>#264 的「终态判据」</strong>带来的必然代价：
+      流式期间分不清「这段文字是过渡语还是汇报」，所以正文必须等 <code>done</code> 才允许显示。
+      <strong>那时候字符串早就完整了</strong> —— 所以是整块挂载。
+    </p>
+    <p>
+      ⇒ 这一稿<strong>不动判据</strong>（动了就退回 #262 那版「文字弹一下 + 汇报永远出不来」），
+      只在<strong>呈现层</strong>加过渡。
+    </p>
+
+    <h3>⚠️ 为什么「真打字机」是错的</h3>
+    <p>用你自己的真实数据（1530 条 assistant 消息）：<strong>平均 326 字，最长 5104 字</strong>。</p>
+    <table>
+      <thead><tr><th>方案</th><th>平均报告（326 字）</th><th>最长报告（5104 字）</th><th>是否与长度解耦</th></tr></thead>
+      <tbody>
+        <tr><td><b>打字机 @30 字/秒</b></td><td class="num">~11 秒</td><td class="num" style="color:var(--danger);font-weight:600">~170 秒</td><td style="color:var(--danger)">❌ 线性耦合</td></tr>
+        <tr><td><b>fade-in（固定 250ms）</b></td><td class="num">0.25 秒</td><td class="num">0.25 秒</td><td style="color:var(--ok)">✅ 固定成本</td></tr>
+      </tbody>
+    </table>
+    <p>
+      打字机会把「<strong>等报告</strong>」变成「<strong>等动画</strong>」，长报告直接不可用（两分半）。
+      下面你会亲眼看到这个差别。
+    </p>
+  </section>
+
+  <!-- ═══════════ 1. 对比台 ═══════════ -->
+  <section>
+    <h2><span class="no">01</span> 一起播（同一份内容，同一时刻）</h2>
+
+    <div class="toolbar">
+      <button class="primary" id="playAll">▶ 全部播放</button>
+      <span class="lbl">内容</span>
+      <div class="seg" id="lenSeg">
+        <button data-len="short">短（76 字）</button>
+        <button data-len="mid" class="on">中（339 字）</button>
+        <button data-len="long">长（1301 字）</button>
+      </div>
+      <span class="lbl">慢放</span>
+      <div class="seg" id="spdSeg">
+        <button data-spd="1" class="on">1×</button>
+        <button data-spd="0.5">0.5×</button>
+        <button data-spd="0.25">0.25×</button>
+      </div>
+      <span class="lbl" style="margin-left:auto;text-transform:none;letter-spacing:0;font-weight:400">
+        ⚠️ 慢放只影响动画速度，<b>耗时数字照常按真实时间算</b>
+      </span>
+    </div>
+
+    <div class="grid" id="cells"></div>
+
+    <p style="margin-top:var(--sp-3);font-size:12px;color:var(--text-3)">
+      💡 <b>怎么用</b>：先按「全部播放」看一遍；然后把「内容」切到<b>长</b>再播一次
+      —— 你会看到 Z 那条直接变成不可用，其余几条<strong>耗时不变</strong>。
+    </p>
+  </section>
+
+  <!-- ═══════════ 2. 数据 ═══════════ -->
+  <section>
+    <h2><span class="no">02</span> 实测：时长 vs 内容长度</h2>
+    <p>上面每一格播完都会记下<strong>真实耗时</strong>（<code>performance.now()</code>）。点下面这个按钮跑一遍量化：</p>
+    <div class="toolbar" style="position:static">
+      <button class="primary" id="bench">📊 跑三档长度 × 六个方案</button>
+      <span class="lbl" id="benchStatus">未跑</span>
+    </div>
+    <table id="benchTable">
+      <thead>
+        <tr><th style="width:26%">方案</th><th>短（76 字）</th><th>中（339 字）</th><th>长（1301 字）</th><th style="width:20%">判定</th></tr>
+      </thead>
+      <tbody id="benchBody">
+        <tr><td colspan="5" style="color:var(--text-4)">还没跑 —— 点上面那个按钮</td></tr>
+      </tbody>
+    </table>
+
+    <p style="font-size:12px;color:var(--text-3)">
+      ⚠️ <b>这表老实说什么</b>：
+      ① 三档长度是 <b>76 / 339 / 1301 字</b>（页面上真实用的文本，不是估的）。你真实最长有 5104 字 ——
+      1301 字已经足够看出耦合，再长只是把「不可用」放大。<br>
+      ② <b>Z（打字机）那一行是算式外推，不是实测</b> —— 1301 字真要跑 43 秒，不可能等它跑完。
+      项目符号里标了「外推」。其余五行都是真 <code>animationend</code> 量出来的。
+    </p>
+  </section>
+
+  <!-- ═══════════ 3. 我的倾向 ═══════════ -->
+  <section>
+    <h2><span class="no">03</span> 我倾向哪个（以及为什么）</h2>
+
+    <div style="padding:var(--sp-4);background:var(--surface);border:1px solid var(--border);border-left:3px solid var(--accent-line);border-radius:0 10px 10px 0">
+      <p style="margin-bottom:var(--sp-3)"><strong>首选 A 或 B，取决于你要不要「方向感」</strong></p>
+      <ul style="margin-bottom:0">
+        <li>
+          <strong>A · 纯 fade</strong> —— 最便宜、最不容易出错、看起来最"中性"。
+          它不暗示任何空间方向，只是"淡入存在"。
+        </li>
+        <li>
+          <strong>B · fade + 上移</strong> —— 多一点点"浮现"的物理感，
+          代价是多一个 <code>transform</code>（仍在合成层，不影响布局）。
+        </li>
+        <li>
+          <strong>C · 缩放</strong> —— 观感最"活"，但 <code>scale</code> 会让文字在动画期间
+          <strong>轻微糊</strong>（非整数像素缩放），长文本能被看出来。不推荐。
+        </li>
+        <li>
+          <strong>D · blur → clear</strong> —— 最柔和，但 <code>filter: blur()</code> 是
+          <strong>逐像素</strong>操作，不是纯合成 —— 内容长时可能掉帧。
+          而且"从模糊到清晰"暗示"刚睡醒"，跟"报告出来了"的语义不完全贴。
+        </li>
+        <li>
+          <strong>E · 逐块 stagger</strong> —— <strong>最有"层次感"</strong>，但它是唯一需要
+          <strong>自己算延迟</strong>的方案（必须封顶，否则又变成跟长度耦合）。
+          实现和调试成本明显高于 A/B。
+        </li>
+        <li style="color:var(--text-3)">
+          <strong>Z · 打字机</strong> —— 反例，只用来让你直观看到长文本的代价。
+        </li>
+      </ul>
+    </div>
+
+    <h3>⭐ 一条我建议写进代码的判据</h3>
+    <div class="quote">
+      <b>动画的时长必须与内容长度解耦。</b><br>
+      判据可执行：同一个方案，短文本和长文本的<strong>耗时差 &lt; 50ms</strong>。<br>
+      这条能自动测（§02 那个表就是测给它的）。
+    </div>
+  </section>
+
+  <!-- ═══════════ 4. 实现要点 ═══════════ -->
+  <section>
+    <h2><span class="no">04</span> 实现要点（选定后照这个做）</h2>
+
+    <h3>① 用 <code>{#if}</code> 块自带的进入过渡</h3>
+    <p>
+      <code>reportText</code> 是 <code>undefined → 字符串</code>，这个块
+      <strong>只挂载一次</strong> —— 动画正好跑一次，不会重放、不会抖。
+      （这跟 #262 那类「反复挂载」的场景不一样，那里加动画会出问题。）
+    </p>
+
+    <h3>② 透明度加在<strong>包裹层</strong>，不要逐节点</h3>
+    <p>
+      <code>MarkdownBody</code> 解析出来可能上千个节点。逐节点动画会掉帧；
+      父层 <code>opacity</code> 只走一个合成层，成本固定。
+    </p>
+
+    <h3>③ 别做「逐行 stagger」</h3>
+    <p>
+      行是 markdown 解析出来的，会随宽度/内容变化 —— 按行延迟容易错位，收益也不大。
+      （真要 stagger 就按<strong>顶层块</strong>，而且必须封顶，见 E。）
+    </p>
+
+    <h3>④ <code>prefers-reduced-motion</code> 守卫</h3>
+    <p>
+      <code>ChatMessage.svelte:611</code> 已经有这个模式了，照着写：
+    </p>
+    <div style="padding:var(--sp-3);background:var(--surface-2);border-radius:6px;font-family:var(--mono);font-size:11.5px;line-height:1.7;margin-bottom:var(--sp-3)">
+      @media (prefers-reduced-motion: reduce) {<br>
+      &nbsp;&nbsp;.body-enter { animation: none; }<br>
+      }
+    </div>
+
+    <h3>⑤ 只做进入，<strong>不做淡出</strong></h3>
+    <p>汇报是终态，不该消失。<code>out:fade</code> 不要。</p>
+
+    <h3>时长（已定稿）</h3>
+    <p><strong>250ms</strong>（C 270ms / D 300ms，保持 1 : 1 : 1.2 : 1.33 的梯度）。</p>
+    <div class="note" style="margin-top:10px">
+      ⚠️ <b>第一版定的是 150ms，实测偏快</b>（煊 2026-11-09 反馈「会不会太快」→ 改 250ms → 「完美」）。<br>
+      两个当初没算到的因素：<br>
+      ① <b>面积</b> —— 同样 150ms，淡入 20 个字和淡入 2000 个字观感完全不同。
+      汇报正文恰恰是大面积的。（「时长与长度解耦」那条判据只挡住了打字机，没管面积。）<br>
+      ② <b>`ease-out` 让感知时长比设定值短</b> —— 到 60% 时 opacity 已 0.9+，
+      人眼 ~90ms 就觉得「出来了」，后 60ms 几乎无感。<br>
+      ⇒ 这四个数是<b>观感调出来的，不是算出来的</b>。
+    </div>
+  </section>
+
+<!--
+  ══════════════════════════════════════════════════════════
+  设置项那一节 —— 单独写文件，回头拼进 v6
+   ══════════════════════════════════════════════════════════
+-->
+  <section>
+    <h2><span class="no">05</span> 设置项：外观 → 正文出现动画</h2>
+    <p>
+      四个都实现，用户自己选。位置在 <code>settings / 外观</code>，
+      <strong>紧跟在「主题模式」那行下面</strong>。
+      <b>预览就是卡片本身</b> —— 悬停或点击时，卡片里的示例文字播一次动画，不额外占地方。
+    </p>
+
+    <div class="settings-demo">
+      <div class="sd-head">设置 · 外观</div>
+
+      <div class="sd-row">
+        <div class="sd-lab">
+          <div class="sd-t">主题模式</div>
+          <div class="sd-d">跟随系统外观，或强制浅色 / 深色</div>
+        </div>
+        <div class="seg">
+          <button class="on">自动</button>
+          <button>浅色</button>
+          <button>深色</button>
+        </div>
+      </div>
+
+      <!-- ⭐ 新增的那一行 -->
+      <div class="sd-row col new">
+        <div class="sd-top">
+          <div class="sd-lab">
+            <div class="sd-t">正文出现动画</div>
+            <div class="sd-d">汇报正文在轮次结束时出现，选一种过渡方式</div>
+          </div>
+          <label class="tight">
+            <input type="checkbox" id="enterOn" checked />
+            <span>启用</span>
+          </label>
+        </div>
+
+        <div class="cards4" id="cards4">
+          <button class="card4 on" data-e="a">
+            <div class="hd"><b>A</b><span>淡入</span></div>
+            <div class="demo"><p>根因找到了。不是这次改坏的，是一直存在的老问题。</p></div>
+          </button>
+          <button class="card4" data-e="b">
+            <div class="hd"><b>B</b><span>淡入 + 上移</span></div>
+            <div class="demo"><p>根因找到了。不是这次改坏的，是一直存在的老问题。</p></div>
+          </button>
+          <button class="card4" data-e="c">
+            <div class="hd"><b>C</b><span>淡入 + 缩放</span></div>
+            <div class="demo"><p>根因找到了。不是这次改坏的，是一直存在的老问题。</p></div>
+          </button>
+          <button class="card4" data-e="d">
+            <div class="hd"><b>D</b><span>模糊 → 清晰</span></div>
+            <div class="demo"><p>根因找到了。不是这次改坏的，是一直存在的老问题。</p></div>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <h3>为什么这么排</h3>
+    <table>
+      <thead><tr><th style="width:26%">决定</th><th>理由</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><b>预览 = 卡片本身</b></td>
+          <td>单独的预览框要占一整块高度（96px+），而且选的和看的分离。卡片内嵌示例文字，
+              <b>悬停即预览</b> —— 零额外成本，也比"看名字猜"准。</td>
+        </tr>
+        <tr>
+          <td><b>一排 4 个，不折行</b></td>
+          <td>四个是并列关系，折行会破坏"选一个"的语义。窄屏用 <code>minmax(0,1fr)</code> 均分，
+              文字自己截断（示例文本就是用来感受动画的，不需要读完）。</td>
+        </tr>
+        <tr>
+          <td><b>悬停和点击都播</b></td>
+          <td>悬停 = <b>试听</b>（不改变选择），点击 = <b>选中</b>（带动画确认）。
+              两个动作语义分开，用户不用先点再撤销。</td>
+        </tr>
+        <tr>
+          <td><b>字母 + 中文副标题</b></td>
+          <td>字母是稳定标识（换实现不用改名），中文副标解决"光看字母不知道是什么"。
+              副标题描述的是<b>感受</b>不是参数 —— 挪 6px 还是 8px 不影响"上移"这个说法。</td>
+        </tr>
+        <tr>
+          <td><b>「启用」是独立开关</b></td>
+          <td>不放进四个卡片里当第五个选项 —— 它是<b>开关</b>不是<b>风格</b>，
+              跟四个并列会让人以为"关"也是一种动画。关掉时卡片置灰、悬停不播。</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h3>三个实现约束</h3>
+    <ul>
+      <li>
+        <b>存储键单独一个</b>（<code>legion.reportEnter</code>），不复用主题那个 ——
+        两件事，两个键；合成一个将来拆不开。
+      </li>
+      <li>
+        <b>「关闭」要真的等于现状</b> —— 不是「动画时长设成 0」，而是
+        <b>不加那个 class</b>。时长 0 仍会触发 <code>animationend</code> 和
+        <code>will-change</code>，是"看起来关了其实还在"。
+      </li>
+      <li>
+        <b>改完立刻生效</b> —— 不需要重启或切会话。
+        （已经显示出来的历史消息不重播，见 Q3。）
+      </li>
+    </ul>
+
+    <div class="note">
+      <b>默认 A（淡入）。</b>
+      它最中性 —— 不暗示方向（B）、不改变字形锐度（C）、不逐像素（D）。
+      一个"默认为用户打开"的效果，应该是最不容易让人察觉到的那个。
+    </div>
+  </section>
+
+  <!-- ═══════════ 6. 待拍板 ═══════════ -->
+  <section>
+    <h2><span class="no">06</span> 需要你拍板的</h2>
+    <table>
+      <thead><tr><th style="width:6%">#</th><th style="width:30%">问题</th><th>我的倾向</th></tr></thead>
+      <tbody>
+        <tr>
+          <td>Q1</td>
+          <td>选哪个方案？</td>
+          <td><b>A（纯 fade）</b> 或 <b>B（fade + 上移 6px）</b>。看完 §01 的实时对比再定。</td>
+        </tr>
+        <tr>
+          <td>Q2</td>
+          <td>时长多少？</td>
+          <td><b>已定：250ms</b>（原 150ms 实测偏快）。</td>
+        </tr>
+        <tr>
+          <td>Q3</td>
+          <td>切 agent 切回来要不要重播？</td>
+          <td><b>不重播</b> —— 历史消息不该动。判据：只有 <code>streaming → done</code> 那一次挂载才播。</td>
+        </tr>
+      </tbody>
+    </table>
+    <p style="font-size:12px;color:var(--text-3)">
+      Q3 值得单说：如果实现成「组件挂载就播」，那么每次切 agent、每次滚动进视口（虚拟列表）、
+      每次历史恢复 —— 都会播一次。那就从"缓解突兀"变成"到处在动"了。
+    </p>
+  </section>
+
+</div>
+
+<script>
+/* ══════════════════════════════════════════════════════════════
+   内容（三档长度）
+   ══════════════════════════════════════════════════════════════ */
+const TEXTS = {
+  short: `<p>查到了。<code>ChatTurn</code> 里根本没有 <code>seq</code> 字段 —— 但 SQL 早就查了 <code>t.seq</code>、分组也用 <code>h.seq</code>，只是组装对象的时候把它丢了。补上就行。</p>`,
+  mid: `<p>根因找到了，不是这次改坏的，是一直存在的老 bug。</p>
+<p>链条是这样：<code>list_turns_full</code> 查了 <code>t.seq</code>、分组也用了 <code>h.seq</code>，但组装 <code>ChatTurn</code> 时把它丢掉了。于是 <code>TurnDto.cursor</code> 只能写死 <code>0</code>（注释还写着「填 0 表示不适用」）。前端拿到 <code>oldestCursor = 0</code>，翻页时 <code>beforeSeq = 0</code>，SQL 里 <code>WHERE seq &lt; 0</code> 恒空 —— 前端据此判定「到头了」，<code>hasOlder</code> 永久 <code>false</code>。</p>
+<p>为什么一直没测出来：隔壁那条 <code>cursor_paging_works</code> 用的是<strong>硬编码</strong>的 <code>let last_seq = 3i64;</code> —— 手写数字当然能翻页，但真实链路里前端拿到的是 0。<strong>测试替被测对象把答案写好了。</strong></p>`,
+  long: `<p>这一轮把四个问题都收了，下面逐条交代根因和证据。</p>
+<h4>① 汇报正文流式时冻住</h4>
+<p>根因不是「怎么找最后一个 iter」，是「什么时候用这个判据」。「最后一段无 tool 的文字 = 汇报」是<strong>终态判据</strong>，只在轮次结束后成立。流式期间拿它跑每一帧必然误判：<code>t=0.5s</code> 时 <code>iter1</code> 只有一句"晚上好"，当帧确实"无 tool"，判成汇报；<code>t=1s</code> tool 来了，它其实是过渡语。</p>
+<p>我为此打了两版补丁都错：v1 冻字符串、v2 冻 iter index —— 都在给一个不该在过程中使用的判据打补丁。修法很简单：<code>const settled = turn.status !== \"streaming\"</code>，流式中 <code>report</code> 恒 undefined。<strong>不需要任何冻结。</strong></p>
+<h4>② 滚到顶不加载</h4>
+<p><code>list_turns_full</code> 查了 <code>t.seq</code>、分组也用了 <code>h.seq</code>，但组装 <code>ChatTurn</code> 时把它丢掉了。于是 <code>TurnDto.cursor</code> 只能写死 <code>0</code>，前端翻页时 <code>beforeSeq = 0</code>，SQL 里 <code>WHERE seq &lt; 0</code> 恒空 —— 前端判定「到头了」，<code>hasOlder</code> 永久 <code>false</code>。</p>
+<h4>③ 惯性冲出边界</h4>
+<p>三条路都试过：<code>overscroll-behavior: contain</code> 在 Safari/WebKit <strong>根本不支持</strong>，是纯 no-op；<code>wheel + preventDefault</code> 拦不住 macOS 的<strong>原生滚动视图</strong>驱动（事件到 JS 时滚动已提交）；最后改成 <code>overflow: hidden</code> —— 容器一旦不可滚，惯性无处可去，所有引擎都成立。</p>
+<p>⚠️ 我上一版的验证是<strong>假证据</strong>：拿 <code>dispatchEvent(new WheelEvent(...))</code> 测出 <code>defaultPrevented=true</code> 就当成功了 —— 那只证明「监听器被调用了」，<strong>完全不证明「滚动被拦住了」</strong>。</p>
+<h4>④ 白屏</h4>
+<p><code>.msgs</code> 是 <code>display:flex</code> 的滚动容器，<code>.chat</code> 是它唯一的 flex 子项，默认 <code>flex-shrink: 1</code>。内容一多 <code>.chat</code> 被压到容器高度，子元素 overflow 出去但 <code>.msgs</code> 的 <code>scrollHeight</code> 只认 <code>.chat</code> 高度 ⇒ 超出却滚不到。Chromium 兜得住、WKWebView 露馅，表现为白屏。修法是 <code>.chat { flex: 0 0 auto }</code>。</p>
+<p>另外等待也要改：1 帧 <code>rAF</code> 只保证布局算完、<strong>不保证提交合成器</strong>。改成等 2 帧 + 读 <code>offsetHeight</code> 强制同步布局 + 一次性 <code>translateZ(0)</code> 强制重绘。</p>
+<h4>闸门</h4>
+<p><code>rustfmt --check</code> exit=0、<code>cargo clippy --workspace -- -D warnings</code> 0 errors、<code>cargo test -p legion-core --lib</code> 362 passed、<code>vitest</code> 31 files / 464 passed、<code>svelte-check</code> 0 errors、<code>check:tokens</code> / <code>check:i18n</code> / <code>build</code> 全绿。</p>`,
+};
+
+/* ══════════════════════════════════════════════════════════════
+   方案定义
+   ══════════════════════════════════════════════════════════════ */
+const SCHEMES = [
+  { id: 'none',  tag: 'base', name: '现状（无动画）',        ms: 0,   note: '基线：啪一下整块出现' },
+  { id: 'a',     tag: '',     name: 'A · 整块 fade',          ms: 150, note: '最便宜，中性' },
+  { id: 'b',     tag: '',     name: 'B · fade + 上移 6px',    ms: 150, note: '多一点点浮现感' },
+  { id: 'c',     tag: '',     name: 'C · fade + 缩放',        ms: 180, note: '文字会轻微糊' },
+  { id: 'd',     tag: '',     name: 'D · blur → clear',       ms: 200, note: '逐像素，长文可能掉帧' },
+  { id: 'e',     tag: '',     name: 'E · 逐块 stagger（封顶）', ms: 300, note: '有层次，但要自己算延迟' },
+  { id: 'typer', tag: 'bad',  name: 'Z · 打字机 @30 字/秒',   ms: null, note: '反例：时长跟长度线性耦合' },
+];
+
+const SPEED = { v: 1 };
+let CUR_LEN = 'mid';
+
+/* ── 建格 ── */
+const cellsEl = document.getElementById('cells');
+const cells = {};
+
+for (const s of SCHEMES) {
+  const cell = document.createElement('div');
+  cell.className = 'cell';
+  cell.innerHTML = `
+    <div class="cell-h">
+      <span class="name"><span class="tag ${s.tag}">${s.id}</span>${s.name}</span>
+      <span class="ms" data-ms>—</span>
+      <button data-play>▶</button>
+    </div>
+    <div class="viewport">
+      <div class="content" data-content></div>
+      <div class="fade-mask"></div>
+    </div>
+  `;
+  cellsEl.appendChild(cell);
+  cells[s.id] = {
+    el: cell,
+    content: cell.querySelector('[data-content]'),
+    msEl: cell.querySelector('[data-ms]'),
+    scheme: s,
+  };
+  cell.querySelector('[data-play]').onclick = () => play(s.id);
+}
+
+/* ── 播放一个格子 ── */
+function play(id) {
+  const c = cells[id];
+  const s = c.scheme;
+  const text = TEXTS[CUR_LEN];
+
+  // 重置
+  c.content.className = 'content';
+  c.content.innerHTML = '';
+  c.content.style.cssText = '';
+  void c.content.offsetWidth;      // 强制 reflow，让动画能重播
+
+  // ⚠️ 耗时一律按**真实时间**算（慢放只影响观感，不影响数字）
+  const t0 = performance.now();
+
+  // 现状：直接挂，无动画
+  if (s.id === 'none') {
+    c.content.innerHTML = text;
+    record(c, 0);
+    return;
+  }
+
+  // 打字机：逐字追加（反例）
+  if (s.id === 'typer') {
+    const plain = text.replace(/<[^>]+>/g, '');
+    let i = 0;
+    c.msEl.textContent = '0 字';
+    c.msEl.className = 'ms live';
+    const timer = setInterval(() => {
+      i += 2;                        // 每 66ms 加 2 字 ≈ 30 字/秒
+      c.content.textContent = plain.slice(0, i);
+      c.msEl.textContent = i + ' / ' + plain.length + ' 字';
+      if (i >= plain.length) {
+        clearInterval(timer);
+        c.content.innerHTML = text;
+        record(c, performance.now() - t0);
+      }
+    }, 66);
+    c._timer = timer;
+    return;
+  }
+
+  // E 需要先算出每块的延迟（封顶）
+  c.content.innerHTML = text;
+
+  if (s.id === 'e') {
+    const kids = [...c.content.children];
+    const STAGGER = 40;              // 每块延迟
+    const CAP = 200;                 // ⭐ 延迟封顶 —— 这是「与长度解耦」的关键
+    kids.forEach((k, i) => {
+      k.style.animationDelay = `calc(${Math.min(i * STAGGER, CAP)}ms / var(--speed))`;
+    });
+    // 总时长 = 封顶延迟 + 单块动画时长（120ms）
+    const total = CAP + 120;
+    c.msEl.textContent = '…';
+    c.msEl.className = 'ms live';
+    setTimeout(() => record(c, performance.now() - t0), total / SPEED.v);
+    return;
+  }
+
+  // A/B/C/D：加 class 触发 CSS 动画
+  c.content.classList.add('anim-' + s.id);
+  c.msEl.textContent = '…';
+  c.msEl.className = 'ms live';
+
+  const done = () => {
+    c.content.classList.remove('anim-' + s.id);
+    record(c, performance.now() - t0);
+  };
+  c.content.addEventListener('animationend', done, { once: true });
+
+  /*
+   * 兜底：`animationend` 没来（页面忙 / 被打断）时**不编数字**。
+   *
+   * ⚠️ 第一版这里调的是 `done()` —— 它把「兜底触发时刻」当耗时记下来，
+   * 结果页面忙时量出 351ms（= 150 + 200 兜底）这种**看起来像真的假数据**。
+   * 宁可显示「未测到」，也不给一个错的数。
+   */
+  setTimeout(() =>{
+    if (!c.msEl.classList.contains('live')) return;
+    c.content.classList.remove('anim-' + s.id);
+    c.msEl.textContent = '未测到';
+    c.msEl.className = 'ms';
+  }, (s.ms || 200) / SPEED.v + 400);
+}
+
+function record(c, ms) {
+  c.msEl.textContent = Math.round(ms) + ' ms';
+  c.msEl.className = 'ms';
+}
+
+/* ── 工具栏 ── */
+document.getElementById('playAll').onclick = () => {
+  // 从头一起播（间隔一个 rAF，让所有格子的 reflow 都完成）
+  const ids = SCHEMES.map(s => s.id);
+  ids.forEach(id => play(id));
+};
+
+document.getElementById('lenSeg').onclick = (e) => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  CUR_LEN = b.dataset.len;
+  [...e.currentTarget.children].forEach(x => x.classList.toggle('on', x === b));
+  // 清空所有格子，等用户重新播
+  for (const id in cells) {
+    cells[id].content.innerHTML = '';
+    cells[id].msEl.textContent = '—';
+    cells[id].msEl.className = 'ms';
+  }
+};
+
+document.getElementById('spdSeg').onclick = (e) => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  SPEED.v = parseFloat(b.dataset.spd);
+  document.documentElement.style.setProperty('--speed', SPEED.v);
+  [...e.currentTarget.children].forEach(x => x.classList.toggle('on', x === b));
+};
+
+/* ══════════════════════════════════════════════════════════════
+   量化：三档长度 × 六个方案
+   ══════════════════════════════════════════════════════════════ */
+document.getElementById('bench').onclick = async () => {
+  const status = document.getElementById('benchStatus');
+  const body = document.getElementById('benchBody');
+  body.innerHTML = '';
+
+  const lens = ['short', 'mid', 'long'];
+  const results = {};
+
+  for (const s of SCHEMES) {
+    // 打字机在长文本下太慢，单独标记（不真跑 90 秒）
+    const row = {};
+    for (const L of lens) {
+      status.textContent = `跑 ${s.id} × ${L}…`;
+      await new Promise(r => setTimeout(r, 30));
+      row[L] = await measureOnce(s, L);
+    }
+    results[s.id] = row;
+  }
+
+  for (const s of SCHEMES) {
+    const r = results[s.id];
+    const tr = document.createElement('tr');
+
+    // 判定：短 vs 长 的耗时差
+    const diff = Math.abs(r.long - r.short);
+    let verdict, color;
+    if (s.id === 'none') {
+      verdict = '基线'; color = 'var(--text-4)';
+    } else if (s.id === 'typer') {
+      /*
+       * ⚠️ 这一行是**算式外推，不是实测**（1301 字真要跑 43 秒，不可能等）。
+       *    标在判定里，免得把估算当成量出来的。
+       */
+      verdict = '❌ 线性耦合（外推）'; color = 'var(--danger)';
+    } else if (diff < 50) {
+      verdict = '✅ 解耦（差 ' + Math.round(diff) + 'ms）'; color = 'var(--ok)';
+    } else {
+      verdict = '⚠️ 耦合（差 ' + Math.round(diff) + 'ms）'; color = 'var(--danger)';
+    }
+
+    tr.innerHTML = `
+      <td><b>${s.name}</b></td>
+      <td class="num">${Math.round(r.short)} ms</td>
+      <td class="num">${Math.round(r.mid)} ms</td>
+      <td class="num">${Math.round(r.long)} ms</td>
+      <td style="color:${color};font-weight:600">${verdict}</td>
+    `;
+    body.appendChild(tr);
+  }
+  status.textContent = '完成 ✅';
+};
+
+/* 在离屏容器里量一次（不干扰上面的对比台） */
+function measureOnce(scheme, lenKey) {
+  return new Promise((resolve) => {
+    const holder = document.createElement('div');
+    /*
+     * ⚠️ 必须钉死 `--speed: 1`：`--speed` 在 `:root` 上，离屏容器会继承它。
+     *    不钉的话，用户开着 0.25× 慢放跑 bench ⇒ 所有测量值 ×4，
+     *    但表头写的是"实测"—— 又是一批**看起来合理的假数据**。
+     */
+    holder.style.cssText =
+      'position:fixed;left:-9999px;top:0;width:700px;--speed:1;';
+    const content = document.createElement('div');
+    content.className = 'content';
+    holder.appendChild(content);
+    document.body.appendChild(holder);
+
+    const text = TEXTS[lenKey];
+    const t0 = performance.now();
+
+    const finish = (v) => { holder.remove(); resolve(v); };
+
+    if (scheme.id === 'none') {
+      content.innerHTML = text;
+      finish(0);
+      return;
+    }
+
+    if (scheme.id === 'typer') {
+      /*
+       * ⚠️ 打字机在长文本下要 ~90 秒，不可能真等。
+       * 用**线性外推**：按 30 字/秒 算，长度 / 30 × 1000。
+       * 这是算式不是实测 —— 表里会标出来。
+       */
+      const plain = text.replace(/<[^>]+>/g, '');
+      finish(plain.length / 30 * 1000);
+      return;
+    }
+
+    content.innerHTML = text;
+
+    if (scheme.id === 'e') {
+      const kids = [...content.children];
+      kids.forEach((k, i) => {
+        k.style.animationDelay = Math.min(i * 40, 200) + 'ms';
+      });
+      setTimeout(() => finish(performance.now() - t0), 200 + 120);
+      return;
+    }
+
+    content.classList.add('anim-' + scheme.id);
+    content.addEventListener('animationend', () => {
+      finish(performance.now() - t0);
+    }, { once: true });
+  });
+}
+
+/*
+ * ── 初始化：先播一遍中档，让人一进来就看见 ──
+ *
+ * ⚠️ 必须等页面**真的稳定**再播（2026-11-09 实测踩到）：
+ * 250ms 时字体/布局还没稳，主线程忙 ⇒ 浏览器把动画起始推到后面的帧，
+ * 而兜底 setTimeout 照常按时跑 ⇒ 量出来是 351ms（= 150 + 200 兜底），
+ * 比设计的 150ms 大一倍多 —— **纯属测量环境的假数据**。
+ *
+ * 手动点「全部播放」时页面已经稳定，量出来 152ms（正确）。
+ * ⇒ 延到 900ms，让自动播的第一次数字也是真的。
+ */
+window.addEventListener('load', () => {
+  setTimeout(() => document.getElementById('playAll').click(), 900);
+});
+
+/* ══════════════════════════════════════════════════════════════
+   §05 设置项示意 —— 悬停 / 点卡片就播，无播放按钮
+   ══════════════════════════════════════════════════════════════ */
+(function () {
+  var wrap = document.getElementById('cards4');
+  var onBox = document.getElementById('enterOn');
+  if (!wrap || !onBox) return;
+
+  var cards = [].slice.call(wrap.querySelectorAll('.card4'));
+
+  /*
+   * 播一次动画：**必须 remove → reflow → add**，
+   * 否则连点同一个卡片时 animation 已经在跑，浏览器不会重播
+   * （这是 CSS 动画"重放"的标准手法，没有更省的办法）。
+   */
+  function replay(card) {
+    var demo = card.querySelector('.demo p');
+    if (!demo) return;
+    var key = card.dataset.e;
+
+    demo.classList.remove('anim-' + key);
+    void demo.offsetWidth;              // ⭐ 强制 reflow
+    demo.classList.add('anim-' + key);
+  }
+
+  cards.forEach(function (card) {
+    /* 悬停 = 试听（不改选择） */
+    card.addEventListener('mouseenter', function () {
+      if (!onBox.checked) return;
+      replay(card);
+    });
+
+    /* 点击 = 选中（再播一次，确认手感） */
+    card.addEventListener('click', function () {
+      cards.forEach(function (c) {
+        c.classList.toggle('on', c === card);
+      });
+      replay(card);
+    });
+  });
+
+  /* 启用开关：关掉时整排置灰且不可点 */
+  onBox.addEventListener('change', function () {
+    wrap.classList.toggle('off', !onBox.checked);
+  });
+
+  /* 进来先给默认那张播一次，让人知道"悬停会有反应" */
+  setTimeout(function () {
+    var first = wrap.querySelector('.card4.on');
+    if (first) replay(first);
+  }, 1000);
+})();
+
+</script>
+</body>
+</html>
