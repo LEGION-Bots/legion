@@ -28,7 +28,7 @@
     --fs-label: 9px;
     --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-5: 24px; --sp-6: 32px;
     --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
-    /* ⭐ 慢放系数：1 = 真实速度；调小能看清 150ms 里发生了什么 */
+    /* ⭐ 慢放系数：1 = 真实速度；调小能看清 250ms 里发生了什么 */
     --speed: 1;
   }
   * { box-sizing: border-box; }
@@ -162,14 +162,14 @@
 
   /* A · 整块 fade */
   @keyframes a-fade { from { opacity: 0 } to { opacity: 1 } }
-  .anim-a { animation: a-fade calc(150ms / var(--speed)) ease-out both; }
+  .anim-a { animation: a-fade calc(250ms / var(--speed)) ease-out both; }
 
   /* B · fade + 上移 6px */
   @keyframes b-rise {
     from { opacity: 0; transform: translateY(6px) }
     to   { opacity: 1; transform: translateY(0) }
   }
-  .anim-b { animation: b-rise calc(150ms / var(--speed)) cubic-bezier(.22,.61,.36,1) both; }
+  .anim-b { animation: b-rise calc(250ms / var(--speed)) cubic-bezier(.22,.61,.36,1) both; }
 
   /* C · fade + 缩放 */
   @keyframes c-scale {
@@ -177,7 +177,7 @@
     to   { opacity: 1; transform: scale(1) }
   }
   .anim-c {
-    animation: c-scale calc(180ms / var(--speed)) cubic-bezier(.22,.61,.36,1) both;
+    animation: c-scale calc(270ms / var(--speed)) cubic-bezier(.22,.61,.36,1) both;
     transform-origin: 50% 0;
   }
 
@@ -186,7 +186,7 @@
     from { opacity: 0; filter: blur(4px) }
     to   { opacity: 1; filter: blur(0) }
   }
-  .anim-d { animation: d-blur calc(200ms / var(--speed)) ease-out both; }
+  .anim-d { animation: d-blur calc(300ms / var(--speed)) ease-out both; }
 
   /* E · 逐块 stagger（延迟按块序，但**总时长封顶**） */
   @keyframes e-chunk { from { opacity: 0 } to { opacity: 1 } }
@@ -396,7 +396,7 @@
       <thead><tr><th>方案</th><th>平均报告（326 字）</th><th>最长报告（5104 字）</th><th>是否与长度解耦</th></tr></thead>
       <tbody>
         <tr><td><b>打字机 @30 字/秒</b></td><td class="num">~11 秒</td><td class="num" style="color:var(--danger);font-weight:600">~170 秒</td><td style="color:var(--danger)">❌ 线性耦合</td></tr>
-        <tr><td><b>fade-in（固定 150ms）</b></td><td class="num">0.15 秒</td><td class="num">0.15 秒</td><td style="color:var(--ok)">✅ 固定成本</td></tr>
+        <tr><td><b>fade-in（固定 250ms）</b></td><td class="num">0.25 秒</td><td class="num">0.25 秒</td><td style="color:var(--ok)">✅ 固定成本</td></tr>
       </tbody>
     </table>
     <p>
@@ -541,8 +541,17 @@
     <h3>⑤ 只做进入，<strong>不做淡出</strong></h3>
     <p>汇报是终态，不该消失。<code>out:fade</code> 不要。</p>
 
-    <h3>时长建议</h3>
-    <p><strong>120–200ms</strong>。再长就变成「等动画」了。</p>
+    <h3>时长（已定稿）</h3>
+    <p><strong>250ms</strong>（C 270ms / D 300ms，保持 1 : 1 : 1.2 : 1.33 的梯度）。</p>
+    <div class="note" style="margin-top:10px">
+      ⚠️ <b>第一版定的是 150ms，实测偏快</b>（煊 2026-11-09 反馈「会不会太快」→ 改 250ms → 「完美」）。<br>
+      两个当初没算到的因素：<br>
+      ① <b>面积</b> —— 同样 150ms，淡入 20 个字和淡入 2000 个字观感完全不同。
+      汇报正文恰恰是大面积的。（「时长与长度解耦」那条判据只挡住了打字机，没管面积。）<br>
+      ② <b>`ease-out` 让感知时长比设定值短</b> —— 到 60% 时 opacity 已 0.9+，
+      人眼 ~90ms 就觉得「出来了」，后 60ms 几乎无感。<br>
+      ⇒ 这四个数是<b>观感调出来的，不是算出来的</b>。
+    </div>
   </section>
 
 <!--
@@ -677,7 +686,7 @@
         <tr>
           <td>Q2</td>
           <td>时长多少？</td>
-          <td>150ms。短得让人感觉不到"在等"，又能吃掉突兀感。</td>
+          <td><b>已定：250ms</b>（原 150ms 实测偏快）。</td>
         </tr>
         <tr>
           <td>Q3</td>

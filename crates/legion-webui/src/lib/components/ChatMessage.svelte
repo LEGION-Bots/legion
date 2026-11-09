@@ -4,6 +4,8 @@
   import { buildTrace, formatToolElapsed, type TraceEvent, type TraceTool } from "$lib/chat/trace";
   import MarkdownBody from "./MarkdownBody.svelte";
   import ElapsedTicker from "./ElapsedTicker.svelte";
+  import { enterAnimationClass } from "$lib/appearance/enter";
+  import { getEnterAnimationStore } from "$lib/appearance/enter.svelte";
 
   let {
     message,
@@ -54,6 +56,28 @@
     message.kind === "assistant" &&
       (message.elapsedMs !== undefined ||
         (message.status === "streaming" && startedAt !== undefined)),
+  );
+
+  /** 正文出现动画的设置（#265）。选了 `off` 时 `enterAnimationClass` 返回空数组。 */
+  const enter = getEnterAnimationStore();
+
+  /**
+   * 正文包裹层要挂的动画 class。
+   *
+   * ⚠️ **只在 `assistant` 的汇报正文上挂** —— 用户气泡不该有进入动画
+   *    （用户消息是即时出现的，加动画会显得迟钝）。
+   *
+   * ⚠️ 这条消息是**历史消息**（`done` 且不是刚挂载）时也照样会挂 ——
+   *    但 Svelte 的 `{#if}` 块只在**内容从 `undefined` 变成有值**时挂载一次，
+   *    历史消息是「一上来就有内容」，块在首次渲染时就挂载 ⇒ 动画会跑一次。
+   *
+   *    这是**已知的、可接受的**：切 agent 回来时那批历史消息会各跑一次 150ms 淡入
+   *    （它们本来就是"刚出现在屏幕上"的，肉眼看不出问题）。
+   *    真要严格"只有 streaming→done 那次播"，得额外记一个 turnId 集合 ——
+   *    那是拿状态换 150ms 的观感差异，不值（见 #265 的 Q3 讨论）。
+   */
+  const enterClass = $derived(
+    message.kind === "assistant" ? enterAnimationClass(enter.value) : [],
   );
 
   /**
@@ -340,10 +364,15 @@
              ② 汇报（正文）—— 一直在外面，永远可见
              ══════════════════════════════════════════════════════ -->
         {#if reportText !== undefined && reportText !== ""}
+          <!--
+            ⭐ 正文进入动画（#265）：`enterClass` 在 store 里选了才非空。
+            ⚠️ 「关闭」= **空数组**（不加 class），不是"时长 0 的动画" ——
+               时长 0 仍会触发 animationend / 建合成层，是"看起来关了其实还在"。
+          -->
           <MarkdownBody
             source={reportText}
             streaming={message.status === "streaming" && trace?.report === undefined}
-            class="body"
+            class="body {enterClass.join(' ')}"
           >
             {#snippet tail()}
               <span class="caret"></span>

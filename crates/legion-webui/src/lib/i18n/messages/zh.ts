@@ -385,6 +385,17 @@ export const zh = {
     previewText: "正文示例 Aa 中文",
     previewSecondary: "次要文字",
 
+    /** ⭐ 正文出现动画（#265）—— 四个方案 + 开关 */
+    enterAnim: "正文出现动画",
+    enterAnimHint: "汇报正文在轮次结束时出现，选一种过渡方式",
+    enterAnimEnable: "启用",
+    enterAnimA: "淡入",
+    enterAnimB: "淡入 + 上移",
+    enterAnimC: "淡入 + 缩放",
+    enterAnimD: "模糊 → 清晰",
+    /** 卡片里那行示例文字（用来感受动画，不需要读完） */
+    enterAnimSample: "根因找到了。不是这次改坏的，是一直存在的老问题。",
+
     /** ⭐ provider 那一面（同一个动作，agent 也能调） */
     toolBadge: "平台工具",
     toolInherit: "全体 agent 默认继承（平台注入，非 MCP）",

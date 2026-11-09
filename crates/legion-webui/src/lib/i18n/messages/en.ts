@@ -239,6 +239,15 @@ export const en: Messages = {
     previewText: "Body text Aa 中文",
     previewSecondary: "secondary text",
 
+    enterAnim: "Report entrance",
+    enterAnimHint: "When a report appears at the end of a turn, pick a transition",
+    enterAnimEnable: "Enabled",
+    enterAnimA: "Fade in",
+    enterAnimB: "Fade + rise",
+    enterAnimC: "Fade + scale",
+    enterAnimD: "Blur to clear",
+    enterAnimSample: "Found the root cause. It was not introduced by this change.",
+
     toolBadge: "Platform tool",
     toolInherit: "Inherited by every agent by default (platform-injected, not MCP)",
     tryTool: "Simulate agent call",
