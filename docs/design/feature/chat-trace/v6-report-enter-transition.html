@@ -198,6 +198,9 @@
   /* ══════════════════════════════════════════════════════
      §05 设置项示意
      ══════════════════════════════════════════════════════ */
+  /* ══════════════════════════════════════════════════════
+     §05 设置项示意
+     ══════════════════════════════════════════════════════ */
   .settings-demo {
     border: 1px solid var(--border);
     border-radius: 10px;
@@ -222,10 +225,19 @@
   .sd-row:last-of-type {
     border-bottom: 0;
   }
-  /* ⭐ 新增那行：左边加一条强调线 */
+  /* 新增那行：竖向排（标题在上，卡片在下）*/
+  .sd-row.col {
+    display: block;
+  }
   .sd-row.new {
     border-left: 3px solid var(--accent-line);
     background: var(--accent-soft);
+  }
+  .sd-top {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--sp-4);
+    margin-bottom: var(--sp-3);
   }
   .sd-lab {
     flex: 1;
@@ -240,53 +252,99 @@
     font-size: 11.5px;
     color: var(--text-4);
   }
-  .new-tag {
-    font-family: var(--mono);
-    font-size: var(--fs-label);
-    font-weight: 600;
-    padding: 1px 5px;
-    border-radius: 3px;
-    background: var(--accent);
-    color: light-dark(#fff, #1a1a1f);
-    vertical-align: middle;
-    margin-left: var(--sp-1);
+
+  /* 启用开关 */
+  .tight {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    font-size: 11.5px;
+    color: var(--text-3);
+    cursor: pointer;
+    white-space: nowrap;
+    flex: none;
+  }
+  .tight input {
+    margin: 0;
+    cursor: pointer;
   }
 
-  /* 预览框 */
-  .sd-preview {
-    border-top: 1px solid var(--border-soft);
+  /* ⭐ 一排四个 card（卡片本身就是预览）*/
+  .cards4 {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: var(--sp-2);
+  }
+  .card4 {
+    /* 按钮复位 */
+    font: inherit;
+    text-align: left;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: var(--sp-2) var(--sp-3);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--surface);
+    color: inherit;
+    cursor: pointer;
+    overflow: hidden;
+    transition: border-color .12s, background-color .12s;
+  }
+  .card4:hover {
+    border-color: var(--border-hi);
     background: var(--surface-2);
   }
-  .sd-pv-head {
+  .card4.on {
+    border-color: var(--accent);
+    background: var(--surface);
+    box-shadow: 0 0 0 1px var(--accent-line) inset;
+  }
+  /* 关掉「启用」时：整排置灰、不可点 */
+  .cards4.off {
+    opacity: .45;
+    pointer-events: none;
+  }
+
+  .card4 .hd {
     display: flex;
-    align-items: center;
-    gap: var(--sp-2);
-    padding: var(--sp-2) var(--sp-4);
+    align-items: baseline;
+    gap: var(--sp-1);
     font-size: 11px;
     color: var(--text-4);
+    margin-bottom: 2px;
+  }
+  .card4 .hd b {
     font-family: var(--mono);
-    text-transform: uppercase;
-    letter-spacing: .06em;
-  }
-  .sd-pv-head span {
-    flex: 1;
-  }
-  .sd-pv-head button {
-    padding: 2px 10px;
     font-size: 11px;
-    text-transform: none;
-    letter-spacing: 0;
+    color: var(--text-2);
+    font-weight: 700;
   }
-  .sd-pv-body {
-    padding: 0 var(--sp-4) var(--sp-4);
-    min-height: 96px;
+  .card4.on .hd b {
+    color: var(--accent);
   }
-  .sd-pv-body .content {
-    padding: var(--sp-3);
-    background: var(--surface);
-    border: 1px solid var(--border-soft);
-    border-radius: 8px;
-    min-height: 64px;
+  .card4 .hd span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* 示例文字：**高度固定**，动画才不会把卡片撑开 */
+  .card4 .demo {
+    height: 2.9em;
+    overflow: hidden;
+    position: relative;
+  }
+  .card4 .demo p {
+    margin: 0;
+    font-size: 11.5px;
+    line-height: 1.45;
+    color: var(--text-2);
+    /* 超过两行截断 */
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
   }
 
   .note {
@@ -496,11 +554,10 @@
     <h2><span class="no">05</span> 设置项：外观 → 正文出现动画</h2>
     <p>
       四个都实现，用户自己选。位置在 <code>settings / 外观</code>，
-      <strong>紧跟在「主题模式」那行下面</strong> —— 形状照抄它（<code>.row</code> + <code>.lab</code> + <code>.seg</code>），
-      不新造控件。
+      <strong>紧跟在「主题模式」那行下面</strong>。
+      <b>预览就是卡片本身</b> —— 悬停或点击时，卡片里的示例文字播一次动画，不额外占地方。
     </p>
 
-    <!-- ── 设置面板的样子（静态示意）── -->
     <div class="settings-demo">
       <div class="sd-head">设置 · 外观</div>
 
@@ -517,56 +574,72 @@
       </div>
 
       <!-- ⭐ 新增的那一行 -->
-      <div class="sd-row new">
-        <div class="sd-lab">
-          <div class="sd-t">正文出现动画 <span class="new-tag">新</span></div>
-          <div class="sd-d">汇报正文在轮次结束时出现，选一种过渡方式</div>
+      <div class="sd-row col new">
+        <div class="sd-top">
+          <div class="sd-lab">
+            <div class="sd-t">正文出现动画</div>
+            <div class="sd-d">汇报正文在轮次结束时出现，选一种过渡方式</div>
+          </div>
+          <label class="tight">
+            <input type="checkbox" id="enterOn" checked />
+            <span>启用</span>
+          </label>
         </div>
-        <div class="seg" id="enterSeg">
-          <button data-e="none">关闭</button>
-          <button data-e="a" class="on">A</button>
-          <button data-e="b">B</button>
-          <button data-e="c">C</button>
-          <button data-e="d">D</button>
-        </div>
-      </div>
 
-      <!-- 预览区：选中哪个就播哪个 -->
-      <div class="sd-preview">
-        <div class="sd-pv-head">
-          <span>预览</span>
-          <button id="pvPlay">▶ 再播一次</button>
-        </div>
-        <div class="sd-pv-body">
-          <div class="content" id="pvContent"></div>
+        <div class="cards4" id="cards4">
+          <button class="card4 on" data-e="a">
+            <div class="hd"><b>A</b><span>淡入</span></div>
+            <div class="demo"><p>根因找到了。不是这次改坏的，是一直存在的老问题。</p></div>
+          </button>
+          <button class="card4" data-e="b">
+            <div class="hd"><b>B</b><span>淡入 + 上移</span></div>
+            <div class="demo"><p>根因找到了。不是这次改坏的，是一直存在的老问题。</p></div>
+          </button>
+          <button class="card4" data-e="c">
+            <div class="hd"><b>C</b><span>淡入 + 缩放</span></div>
+            <div class="demo"><p>根因找到了。不是这次改坏的，是一直存在的老问题。</p></div>
+          </button>
+          <button class="card4" data-e="d">
+            <div class="hd"><b>D</b><span>模糊 → 清晰</span></div>
+            <div class="demo"><p>根因找到了。不是这次改坏的，是一直存在的老问题。</p></div>
+          </button>
         </div>
       </div>
     </div>
 
-    <h3>选项命名</h3>
+    <h3>为什么这么排</h3>
     <table>
-      <thead><tr><th style="width:14%">标签</th><th style="width:26%">方案</th><th>为什么这么叫</th></tr></thead>
+      <thead><tr><th style="width:26%">决定</th><th>理由</th></tr></thead>
       <tbody>
-        <tr><td><b>关闭</b></td><td>无动画（现状）</td><td>先给「不要」的出口 —— 有人就是不喜欢动</td></tr>
-        <tr><td><b>A</b></td><td>整块淡入</td><td rowspan="4" style="color:var(--text-3)">
-          用字母而不是名字（「淡入」「上浮」「缩放」「模糊」）。<br>
-          理由：<b>名字会束缚以后换实现</b> —— 将来把 B 的位移从 6px 改成 8px，
-          名字里的「上浮」还成立；但要是改成「淡入 + 轻微模糊」，叫「上浮」就撒谎了。<br>
-          字母是稳定的，具体是什么写在右侧描述里（或 tooltip）。
-        </td></tr>
-        <tr><td><b>B</b></td><td>淡入 + 上移 6px</td></tr>
-        <tr><td><b>C</b></td><td>淡入 + 轻微缩放</td></tr>
-        <tr><td><b>D</b></td><td>模糊 → 清晰</td></tr>
+        <tr>
+          <td><b>预览 = 卡片本身</b></td>
+          <td>单独的预览框要占一整块高度（96px+），而且选的和看的分离。卡片内嵌示例文字，
+              <b>悬停即预览</b> —— 零额外成本，也比"看名字猜"准。</td>
+        </tr>
+        <tr>
+          <td><b>一排 4 个，不折行</b></td>
+          <td>四个是并列关系，折行会破坏"选一个"的语义。窄屏用 <code>minmax(0,1fr)</code> 均分，
+              文字自己截断（示例文本就是用来感受动画的，不需要读完）。</td>
+        </tr>
+        <tr>
+          <td><b>悬停和点击都播</b></td>
+          <td>悬停 = <b>试听</b>（不改变选择），点击 = <b>选中</b>（带动画确认）。
+              两个动作语义分开，用户不用先点再撤销。</td>
+        </tr>
+        <tr>
+          <td><b>字母 + 中文副标题</b></td>
+          <td>字母是稳定标识（换实现不用改名），中文副标解决"光看字母不知道是什么"。
+              副标题描述的是<b>感受</b>不是参数 —— 挪 6px 还是 8px 不影响"上移"这个说法。</td>
+        </tr>
+        <tr>
+          <td><b>「启用」是独立开关</b></td>
+          <td>不放进四个卡片里当第五个选项 —— 它是<b>开关</b>不是<b>风格</b>，
+              跟四个并列会让人以为"关"也是一种动画。关掉时卡片置灰、悬停不播。</td>
+        </tr>
       </tbody>
     </table>
 
-    <div class="note">
-      <b>默认值建议 A（整块淡入）。</b>
-      理由：它最中性 —— 不暗示方向（B）、不改变字形锐度（C）、不逐像素（D）。
-      一个"默认为用户打开"的效果，应该是最不容易让人察觉到的那个。
-    </div>
-
-    <h3>⚠️ 三个实现约束</h3>
+    <h3>三个实现约束</h3>
     <ul>
       <li>
         <b>存储键单独一个</b>（<code>legion.reportEnter</code>），不复用主题那个 ——
@@ -578,23 +651,15 @@
         <code>will-change</code>，是"看起来关了其实还在"。
       </li>
       <li>
-        <b>设置改完立刻生效</b>（重渲染那一条已有消息不算）—— 不需要重启或切会话。
+        <b>改完立刻生效</b> —— 不需要重启或切会话。
+        （已经显示出来的历史消息不重播，见 Q3。）
       </li>
     </ul>
 
-    <h3>❓ 一个要你定的</h3>
-    <div class="q">
-      <div class="q-h"><span class="qno">Q4</span> 设置里要不要给「预览」？</div>
-      <p style="margin-bottom:8px">
-        上面示意里我放了一个预览框（选中哪个就播哪个）。
-        好处是<b>不用切到聊天区试</b>；代价是设置面板要多一块会动的东西。
-      </p>
-      <div class="opt pick">
-        <b>要</b> —— 动画这种东西，光看名字选不出来。预览一次 150ms，成本极低。
-      </div>
-      <div class="opt">
-        <b>不要</b> —— 设置保持纯文字，选完回聊天区看。
-      </div>
+    <div class="note">
+      <b>默认 A（淡入）。</b>
+      它最中性 —— 不暗示方向（B）、不改变字形锐度（C）、不逐像素（D）。
+      一个"默认为用户打开"的效果，应该是最不容易让人察觉到的那个。
     </div>
   </section>
 
@@ -944,57 +1009,56 @@ window.addEventListener('load', () => {
 });
 
 /* ══════════════════════════════════════════════════════════════
-   §05 设置项示意 —— 选中哪个就播哪个（预览）
+   §05 设置项示意 —— 悬停 / 点卡片就播，无播放按钮
    ══════════════════════════════════════════════════════════════ */
 (function () {
-  var seg = document.getElementById('enterSeg');
-  var pvContent = document.getElementById('pvContent');
-  var pvPlay = document.getElementById('pvPlay');
-  if (!seg || !pvContent) return;
+  var wrap = document.getElementById('cards4');
+  var onBox = document.getElementById('enterOn');
+  if (!wrap || !onBox) return;
 
-  var cur = 'a';
+  var cards = [].slice.call(wrap.querySelectorAll('.card4'));
 
-  /* 预览用的短文本（长度固定 —— 预览要快，不能让人等） */
-  var PV_TEXT = '<p>根因找到了。不是这次改坏的，是一直存在的老问题 —— '
-    + '补上那个丢掉的字段就行。</p>';
+  /*
+   * 播一次动画：**必须 remove → reflow → add**，
+   * 否则连点同一个卡片时 animation 已经在跑，浏览器不会重播
+   * （这是 CSS 动画"重放"的标准手法，没有更省的办法）。
+   */
+  function replay(card) {
+    var demo = card.querySelector('.demo p');
+    if (!demo) return;
+    var key = card.dataset.e;
 
-  function playPreview() {
-    pvContent.className = 'content';
-    pvContent.innerHTML = '';
-    void pvContent.offsetWidth;
-
-    if (cur === 'none') {
-      pvContent.innerHTML = PV_TEXT;
-      return;
-    }
-
-    pvContent.innerHTML = PV_TEXT;
-    pvContent.classList.add('anim-' + cur);
-
-    var done = function () {
-      pvContent.classList.remove('anim-' + cur);
-    };
-    pvContent.addEventListener('animationend', done, { once: true });
-    /* 兜底：别把 class 留在上面（留着会让下次播不出来） */
-    setTimeout(function () {
-      pvContent.classList.remove('anim-' + cur);
-    }, 600);
+    demo.classList.remove('anim-' + key);
+    void demo.offsetWidth;              // ⭐ 强制 reflow
+    demo.classList.add('anim-' + key);
   }
 
-  seg.onclick = function (e) {
-    var b = e.target.closest('button');
-    if (!b) return;
-    cur = b.dataset.e;
-    [].slice.call(seg.children).forEach(function (x) {
-      x.classList.toggle('on', x === b);
+  cards.forEach(function (card) {
+    /* 悬停 = 试听（不改选择） */
+    card.addEventListener('mouseenter', function () {
+      if (!onBox.checked) return;
+      replay(card);
     });
-    playPreview();
-  };
 
-  if (pvPlay) pvPlay.onclick = playPreview;
+    /* 点击 = 选中（再播一次，确认手感） */
+    card.addEventListener('click', function () {
+      cards.forEach(function (c) {
+        c.classList.toggle('on', c === card);
+      });
+      replay(card);
+    });
+  });
 
-  /* 进来先播一次，让人看到默认值的实际效果 */
-  setTimeout(playPreview, 1200);
+  /* 启用开关：关掉时整排置灰且不可点 */
+  onBox.addEventListener('change', function () {
+    wrap.classList.toggle('off', !onBox.checked);
+  });
+
+  /* 进来先给默认那张播一次，让人知道"悬停会有反应" */
+  setTimeout(function () {
+    var first = wrap.querySelector('.card4.on');
+    if (first) replay(first);
+  }, 1000);
 })();
 
 </script>
