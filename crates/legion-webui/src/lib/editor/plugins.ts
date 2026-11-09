@@ -14,9 +14,8 @@ import { Plugin, PluginKey } from "@milkdown/kit/prose/state";
 import { Decoration, DecorationSet } from "@milkdown/kit/prose/view";
 import { baseName, isImagePath } from "./attachment";
 import { createBrokenChip } from "$lib/markdown/img-fallback";
+import { decideEnter, type SubmitMode } from "./enter";
 
-/** Enter 的语义（三档，对应三个输入框） */
-export type SubmitMode = "send" | "newline" | "cmd-enter";
 
 /**
  * 失效图片的渲染。
@@ -185,9 +184,32 @@ export function makeSmartPaste(sink: PasteSink) {
 export function makeEnterBehavior(
   getMd: () => string,
   onSubmit: (md: string) => void,
-  mode: SubmitMode,
+  /**
+   * ⚠️ **传 getter，不传值** —— 档位是用户在设置里随时能改的。
+   *
+   * 踩过（2026-11-09 实测）：这里原来收 `mode: SubmitMode`（值），
+   * Plugin 在 `$prose()` 创建那一刻就把值**烤死**进闭包。
+   * 用户在设置里改成 `double-enter` 后 store 变了，
+   * 但插件还是按挂载时的 `send` 跑 ⇒ **按一次回车就发出去**。
+   *
+   * 单测测不出来（`decideEnter` 是纯函数，喂什么 mode 就是什么行为），
+   * 只有真的在界面上改一次设置再按键才会露。
+   *
+   * ⇒ 收 getter，每次 keydown 读最新值。
+   */
+  getMode: () => SubmitMode,
   onEscape?: () => void
 ) {
+  /**
+   * 上一次「可能是双击第一下」的 Enter 时刻。
+   *
+   * ⚠️ 住在 `makeEnterBehavior` 的函数作用域里（不是模块级）——
+   *    每个输入框实例各一份，互不串味。
+   *    （模块级会让两个输入框共享计时：在 A 框按一下、切到 B 框再按一下，
+   *      B 框会以为这是双击 —— 实打实的 bug。）
+   */
+  let lastEnterAt = 0;
+
   return $prose(
     () =>
       new Plugin({
@@ -207,40 +229,34 @@ export function makeEnterBehavior(
               return false;
             }
 
-            if (e.key !== "Enter") return false;
-
             /**
-             * ⚠️ 中文输入法选字时按回车**不能发送**。
+             * ⚠️ 判定逻辑**不在这里** —— 住 `./enter.ts` 的 `decideEnter`。
              *
-             * macOS WKWebView 有已知 bug（WebKit #165004）：`compositionend`
-             * 在 Enter keydown **之前**触发 ⇒ `e.isComposing` 已是 false，单看它会漏。
-             * 所以照 ides 的做法上**双保险**：手动 composing 标志 + `keyCode === 229`。
+             * 理由是之前踩过的形状：rich（这里）和 plain（`MarkdownInput.svelte` 的
+             * `onPlainKeydown`）**各写了一份** Enter 语义，靠注释「必须保持一致」约束。
+             * 加第四档时必然只改一处 ⇒ 两个内核手感不同，而且很难发现
+             * （两个输入框平时不会同时出现在眼前）。
              *
-             * （`keyCode` 虽已废弃，但 IME 触发的 keydown 恒为 229（VK_PROCESS），
-             *   物理键永远不产生这个值 —— 是跨平台可靠信号。）
+             * ⇒ 一份判据，两处执行。这里只负责**副作用**：
+             *    submit ⇒ preventDefault + 发送
+             *    newline ⇒ 不拦（让 ProseMirror 插换行）
+             *    ignore ⇒ 不拦（不是 Enter / IME 选字 / Esc 已单独处理）
              */
-            if (e.isComposing || e.keyCode === 229) return false;
+            const result = decideEnter(e, {
+              mode: getMode(),
+              lastEnterAt,
+              now: Date.now(),
+              singleLine: false, // rich 侧永远是块级编辑器，没有单行形态
+              hasContent: getMd().trim().length > 0,
+            });
+            lastEnterAt = result.nextLastEnterAt;
 
-            const fire = () => {
-              const md = getMd().trim();
-              if (md) onSubmit(md);
-            };
+            if (result.decision !== "submit") return false;
 
-            if (mode === "send") {
-              if (e.shiftKey) return false; // Shift+Enter 换行
-              e.preventDefault();
-              fire();
-              return true;
-            }
-
-            if (mode === "cmd-enter") {
-              if (!(e.metaKey || e.ctrlKey)) return false; // 裸 Enter 换行
-              e.preventDefault();
-              fire();
-              return true;
-            }
-
-            return false; // "newline"：什么都不拦
+            e.preventDefault();
+            const md = getMd().trim();
+            if (md) onSubmit(md);
+            return true;
           },
         },
       })

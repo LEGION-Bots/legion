@@ -25,6 +25,8 @@
   import { getThemeStore } from "$lib/theme/theme.svelte";
   import { enterAnimationClass, ENTER_ANIMATION_META, type EnterAnimation } from "$lib/appearance/enter";
   import { getEnterAnimationStore } from "$lib/appearance/enter.svelte";
+  import { getSubmitModeStore } from "$lib/editor/submit-mode.svelte";
+  import { SUBMIT_MODE_ORDER, type SubmitMode } from "$lib/editor/enter";
   import { THEME_MODES, type ThemeMode } from "$lib/theme/mode";
   import GenericTool from "$lib/tools/GenericTool.svelte";
   import { toolComponentFor } from "$lib/tools/registry";
@@ -37,7 +39,7 @@
    *
    * ⚠️ 顺序不在这里定：nav 的顺序看模板（账户组在最上，煊 10-18 拍）。
    */
-  type SettingsSection = "account" | "partners" | "appearance" | "tools";
+  type SettingsSection = "account" | "partners" | "appearance" | "shortcut" | "tools";
 
   /**
    * `section`：**从外部指定打开时落在哪一节**（2026-10-18 加）。
@@ -66,6 +68,7 @@
 
   const theme = getThemeStore();
   const enterAnim = getEnterAnimationStore();
+  const submitMode = getSubmitModeStore();
   const account = getAccountStore();
 
   /** 账户视图（只读 store + 纯函数，判定只走 `account/model.ts`） */
@@ -149,6 +152,49 @@
     return enterAnimationClass(id).join(" ");
   }
 
+  /* ══════════════════════════════════════════════════════════
+     ⭐ 回车发送四档（issue 298）
+
+     ⚠️ 四档的**名字和顺序都来自 `lib/editor/enter.ts`**
+     （`SUBMIT_MODE_ORDER` + 那四个 i18n key），这里只做"哪一档用哪个字"。
+     加一档时改 `enter.ts` + i18n，这个组件**一行都不用动**（除了可能需要新符号）。
+     ══════════════════════════════════════════════════════════ */
+
+  /**
+   * 卡片上那个键位符号。
+   *
+   * 为什么用符号不用 A/B/C/D：这一栏是**键位设置**，
+   * 用户扫一眼就该知道"这档要按什么"。字母只是序号，符号才是答案。
+   *
+   * ⚠️ `↵` vs `⏎` 的区分：前者表示"回车动作"（发送/双击），
+   *    后者表示"回车换行"——让"只换行"那档一眼可辨。
+   */
+  function submitKey(m: SubmitMode): string {
+    const s0 = t().settings;
+    return m === "send" ? "↵"
+      : m === "cmd-enter" ? "⌘↵"
+      : m === "double-enter" ? "↵↵"
+      : "⏎";
+  }
+
+  /** 档位名（进卡片标题位） */
+  function submitLabel(m: SubmitMode): string {
+    const s0 = t().settings;
+    return m === "send" ? s0.submitModeSend
+      : m === "cmd-enter" ? s0.submitModeCmdEnter
+      : m === "double-enter" ? s0.submitModeDoubleEnter
+      : s0.submitModeNewline;
+  }
+
+  /** 档位说明（进卡片正文位，两行内） */
+  function submitHintText(m: SubmitMode): string {
+    const s0 = t().settings;
+    return m === "send" ? s0.submitModeSendHint
+      : m === "cmd-enter" ? s0.submitModeCmdEnterHint
+      : m === "double-enter" ? s0.submitModeDoubleEnterHint
+      : s0.submitModeNewlineHint;
+  }
+
   /**
    * 重播一次动画（悬停 / 点击时）。
    *
@@ -206,7 +252,12 @@
             class:on={activeSection === "appearance"}
             onclick={() => (activeSection = "appearance")}
           ><span class="ic">◐</span>{t().settings.navAppearance}</button>
-          <button class="item soon" disabled><span class="ic">⌨</span>{t().settings.navShortcut}<span class="tag">{t().settings.soon}</span></button>
+          <button
+            class="item"
+            class:on={activeSection === "shortcut"}
+            data-testid="nav-shortcut"
+            onclick={() => (activeSection = "shortcut")}
+          ><span class="ic">⌨</span>{t().settings.navShortcut}</button>
 
           <div class="grp">{t().settings.groupPlatform}</div>
           <!-- ⭐ 平台工具（2026-10-17）：能看清单 + 能执行 -->
@@ -403,6 +454,36 @@
                 >
                   <div class="hd"><b>{m.letter}</b><span>{enterLabel(m.id)}</span></div>
                   <div class="demo"><p class={enterSampleClass(m.id)}>{t().settings.enterAnimSample}</p></div>
+                </button>
+              {/each}
+            </div>
+          </div>
+
+          {:else if activeSection === "shortcut"}
+          <h2>{t().settings.navShortcut}</h2>
+          <p class="sub">{t().settings.shortcutSub}</p>
+
+          <div class="row col" data-testid="submit-mode-row">
+            <div class="lab" style="margin-bottom:var(--sp-3)">
+              <div class="t">{t().settings.submitMode}</div>
+              <div class="d">{t().settings.submitModeHint}</div>
+            </div>
+
+            <!--
+             No on/off switch, same rule as the enter-animation cards:
+             it is not optional, one mode is always selected.
+            -->
+            <div class="cards4">
+              {#each SUBMIT_MODE_ORDER as m (m)}
+                <button
+                  type="button"
+                  class="card4"
+                  class:on={submitMode.value === m}
+                  data-submit-mode={m}
+                  onclick={() => submitMode.set(m)}
+                >
+                  <div class="hd"><b>{submitKey(m)}</b><span>{submitLabel(m)}</span></div>
+                  <div class="demo"><p>{submitHintText(m)}</p></div>
                 </button>
               {/each}
             </div>

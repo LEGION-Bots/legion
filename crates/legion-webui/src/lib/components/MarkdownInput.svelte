@@ -92,8 +92,9 @@
     makeSmartPaste,
     makeEnterBehavior,
     makeBrokenImage,
-    type SubmitMode,
   } from "$lib/editor/plugins";
+  /** Enter 的判据跟 rich 侧**共用这一份**（见 `enter.ts` 的模块注释） */
+  import { decideEnter, type SubmitMode } from "$lib/editor/enter";
   import { t } from "$lib/i18n/index.svelte";
   import { ipc } from "$lib/ipc";
   // 失效占位（`.lg-broken`）的样式在这里 —— 跟气泡共用一套视觉
@@ -446,33 +447,37 @@
     onPlainInput();
   }
 
+  /** 上一次「可能是双击第一下」的 Enter 时刻 —— 跟 rich 侧同构，各实例各一份 */
+  let plainLastEnterAt = 0;
+
   /**
-   * plain 的键盘语义 —— 跟 rich 侧 `makeEnterBehavior` **保持一致**。
-   * （两套内核，一套语义；判据：用户不该因为输入框换了个内核就换手感。）
+   * plain 的键盘语义。
+   *
+   * ⚠️ 判定逻辑**不在这里** —— 跟 rich 侧共用 `./enter.ts` 的 `decideEnter`。
+   *
+   * 之前是两处各写一份、靠注释「必须保持一致」约束 —— 那是**同一份判据两个事实源**，
+   * 加档位时必然只改一处。现在一份判据，两处只负责副作用。
    */
   function onPlainKeydown(e: KeyboardEvent) {
     if (e.key === "Escape") {
       onescape?.();
       return; // ⚠️ 不拦 —— 让事件冒泡（抽屉靠它关自己）
     }
-    if (e.key !== "Enter") return;
 
-    // ⚠️ 中文输入法选字回车不能提交（跟 rich 侧同一条：keyCode 229 双保险）
-    if (e.isComposing || e.keyCode === 229) return;
+    const result = decideEnter(e, {
+      mode: submitMode,
+      lastEnterAt: plainLastEnterAt,
+      now: Date.now(),
+      singleLine,
+      // ⚠️ 用 plainValue 而不是 hasContent：keydown 这一刻 plainValue 一定是最新的
+      hasContent: plainValue.trim().length > 0,
+    });
+    plainLastEnterAt = result.nextLastEnterAt;
 
-    if (submitMode === "send") {
-      // 单行模式：Shift+Enter 也没有换行可插，一律提交
-      if (e.shiftKey && !singleLine) return; // 多行 plain：Shift+Enter 换行
-      e.preventDefault();
-      submit();
-      return;
-    }
+    if (result.decision !== "submit") return;
 
-    if (submitMode === "cmd-enter") {
-      if (!(e.metaKey || e.ctrlKey)) return; // 裸 Enter 换行
-      e.preventDefault();
-      submit();
-    }
+    e.preventDefault();
+    submit();
   }
 
   /* ══════════════════════════════════════════════════════════
@@ -680,7 +685,9 @@
           makeEnterBehavior(
             () => api.getMarkdown(),
             (md) => latest.onSubmit(md),
-            submitMode,
+            // ⚠️ 传 getter 不传值 —— 用户随时能在设置里改档位
+            //    （传值会让 Plugin 烤死挂载那一刻的档位，实测踩过）
+            () => submitMode,
             () => latest.onEscape?.()
           )
         )
