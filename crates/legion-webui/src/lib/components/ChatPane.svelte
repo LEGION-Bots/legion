@@ -302,25 +302,64 @@
       </div>
     </div>
 
-    <!-- ⭐ 回到最底：**瞬移**，不做动画。贴消息区右下角（不压输入框）。 -->
-    {#if !atBottom}
-      <button
-        class="jumpdown"
-        onclick={() => jumpToBottom()}
-        title={t().chat.jumpToLatest}
-        aria-label={t().chat.jumpToLatest}
-      >
-        <svg viewBox="0 0 16 16" aria-hidden="true">
-          <path
-            d="M8 3.2 V12.4 M3.8 8.2 L8 12.4 L12.2 8.2"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.7"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-        </svg>
-      </button>
+    <!--
+      ⭐⭐ 浮层条 —— 所有「浮在消息上的操作」收在这一个 flex 容器里（issue 294）。
+
+      ## 为什么不是各写各的 `position: absolute`
+
+      原来 `.jumpdown` 挂在 `.msgs-wrap`、`.stop-float` 挂在 `.composer`，
+      两个元素各自绝对定位到「右下角」—— **没有任何机制让它们知道彼此存在**。
+      生成中 + 滚上去时两者同时出现 ⇒ 圆钮整宽压在胶囊右端，盖掉「生成」两字。
+
+      收进同一个 flex 流之后，**重叠从「要算」变成「不可能发生」**。
+      以后加第三个浮层（比如「跳到上一条用户消息」）零成本，不用再算坐标。
+
+      ⚠️ `pointer-events: none` 在容器上、`auto` 在子元素上（见 CSS）——
+         容器是个盖在消息上的透明盒子，不这样做会挡住下方文字的选中和点击。
+    -->
+    {#if streaming || !atBottom}
+      <div class="float-bar">
+        <!-- STOP 在前、回到底部在后 ⇒ flex row 下 STOP 在左、圆钮贴右（issue 294 定的顺序）。
+             判据：终止是「重」动作放内侧，导航贴边。 -->
+        {#if streaming}
+          <!--
+            ⭐ `use:hotkeyTip` 真实用例（#304 按需引入的第一个点）。
+            形态 = 设计稿 A「文字按钮 + 右侧弱化 hint」。
+            ⚠️ 键位**从注册表实时读**，用户改了键这里自动跟着变 —— 不需要任何通知。
+          -->
+          <button
+            class="stop-float"
+            onclick={onStop}
+            use:hotkeyTip={{ command: "chat.abort", mode: "inline" }}
+            title={t().chat.stop}
+          >
+            <!-- 方块用 CSS 画，不用字符 ■ —— 字符在不同字体下大小差很多 -->
+            <span class="stop-sq" aria-hidden="true"></span>
+            <span class="stop-text">{t().chat.stop}</span>
+          </button>
+        {/if}
+
+        <!-- ⭐ 回到最底：**瞬移**，不做动画。 -->
+        {#if !atBottom}
+          <button
+            class="jumpdown"
+            onclick={() => jumpToBottom()}
+            title={t().chat.jumpToLatest}
+            aria-label={t().chat.jumpToLatest}
+          >
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+              <path
+                d="M8 3.2 V12.4 M3.8 8.2 L8 12.4 L12.2 8.2"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.7"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </svg>
+          </button>
+        {/if}
+      </div>
     {/if}
   </div>
 
@@ -330,39 +369,6 @@
     判据：一个边界只该有一个视觉表现 —— 两条平行的线会让人以为有俩抓手。
   -->
   <div class="composer">
-    <!--
-      ⭐ STOP（设计稿 `feature/timeline/v3-stop-button.html` 的 **C′**）。
-
-      为什么浮在输入框上沿、而不是塞进它的工具栏（煊 2026-10-26）：
-        「暂停的是聊天窗**里面**的工作，浮在聊天里合理。」
-        ⇒ STOP 控制一块区域，就该出现在那块区域上；
-          输入框工具栏管的是「我要说什么」，不是「那边在干什么」。
-
-      ⚠️ **发送键必须永远在**：ides-agent 干活时还能插嘴（消息进队列）。
-         如果 STOP 占了发送键，就变成「必须先打断才能说话」，那是错的语义。
-
-      为什么只在 `streaming` 时渲染：
-        没在跑的时候没有可停的东西。**渲染了但禁用**比**压根不渲染**更容易骗人
-        （用户会去点它、然后纳闷为什么没反应）。
-    -->
-    {#if streaming}
-      <!--
-        ⭐ 第一个 `use:hotkeyTip` 真实用例（#304 按需引入的第一个点）。
-        形态 = 设计稿 A「文字按钮 + 右侧弱化 hint」。
-        ⚠️ 键位**从注册表实时读**，用户改了键这里自动跟着变 —— 不需要任何通知。
-      -->
-      <button
-        class="stop-float"
-        onclick={onStop}
-        use:hotkeyTip={{ command: "chat.abort", mode: "inline" }}
-        title={t().chat.stop}
-      >
-        <!-- 方块用 CSS 画，不用字符 ■ —— 字符在不同字体下大小差很多 -->
-        <span class="stop-sq" aria-hidden="true"></span>
-        <span class="stop-text">{t().chat.stop}</span>
-      </button>
-    {/if}
-
     <!--
       ⭐ 通用 markdown 输入框（三处共用）—— 见 MarkdownInput.svelte 的头部注释。
       聊天这档：`stack`（工具栏在下）+ `send`（Enter 发送、Shift+Enter 换行）。
@@ -409,6 +415,16 @@
        `.msgs.streaming` 的让位内边距都从这里读，不许各写一个。
        28 = --fs-meta(11) × 1.6 行高 ≈ 17.6 + --sp-1×2 上下内边距 8 + 边框 2。 */
     --stop-float-h: 28px;
+
+    /* 回到底圆钮的尺寸（`width` / `height` 两处都读它）。 */
+    --jumpdown-size: 34px;
+
+    /* ⭐ 浮层条的高度 = 里面**最高**那个（两件不要各写一个数）。
+       `.msgs.streaming` 的让位内边距从这里派生 —— 否则浮条变高时又压住字，
+       而且看起来只是「有时候会盖住」，最难查。 */
+    --float-bar-h: max(var(--jumpdown-size), var(--stop-float-h));
+    /* 浮条距消息区底边的距离 */
+    --float-bar-offset: var(--sp-3);
   }
 
   .chat-head {
@@ -546,22 +562,52 @@
     margin: 0 auto;
   }
 
-  /* ── 回到最底（浮层，贴**消息区**右下角）──
-     ⚠️ 不要写死 `bottom: 74px` 去凑输入框高度 —— 窗口一变高就漂了。
-        正确的定位上下文是 `.msgs-wrap`（跟消息区同尺寸）。 */
-  .jumpdown {
+  /* ── 浮层条：所有「浮在消息上的操作」的**唯一布局者**（issue 294）──
+
+     ## 为什么要有这一层
+
+     原来两个浮层各自 `position: absolute` 到同一个角：
+     `.jumpdown` 挂 `.msgs-wrap`、`.stop-float` 挂 `.composer`。
+     它们之间**没有任何机制知道彼此存在** ⇒ 同时出现就重叠。
+
+     收进同一个 flex 流后，**重叠从「要算」变成「不可能发生」**。
+
+     ⚠️ **定位这一件事只在这里做一次**。子元素不许再写 `position: absolute`
+        —— 那就是原来出 bug 的形态。加第三个浮层也不用再算坐标。
+
+     ⚠️ 定位上下文是 `.msgs-wrap`（跟消息区同尺寸）。
+        不要写死 `bottom: 74px` 去凑输入框高度 —— 窗口一变高就漂了。 */
+  .float-bar {
     position: absolute;
     /*
      * ⭐ 贴**内容宽**右边（issue 297 / 294）。
      * `(100% - 内容宽) / 2` = 内容区左侧留白 ⇒ 右边对齐内容右边缘。
-     * ⚠️ 跟 `.stop-float`、输入框用**同一个** `--content-w`，
-     *    否则按钮会跟输入框右边缘错开（视线要横跨找）。
+     * ⚠️ 跟输入框用**同一个** `--content-w`，
+     *    否则按钮会跟它右边缘错开（视线要横跨找）。
      */
     right: calc((100% - var(--content-w, 860px)) / 2 + var(--sp-3));
-    bottom: var(--sp-3);
+    bottom: var(--float-bar-offset);
     z-index: 20;
-    width: 34px;
-    height: 34px;
+
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+
+    /* ⚠️ 容器是个盖在消息上的透明盒子 —— 不写 `none`
+       会把下方文字挡住（无法选中、无法点击）。
+       子元素各自写 `auto`（见下）。 */
+    pointer-events: none;
+  }
+  .float-bar > * {
+    pointer-events: auto;
+  }
+
+  /* ── 回到最底（`.float-bar` 里的 flex item；尺寸见 `--jumpdown-size`）── */
+  .jumpdown {
+    /* ⚠️ 不写 `position` / `right` / `bottom` —— 布局由 `.float-bar` 管。
+       再写 absolute 就等于恢复「各自算同一个角」那个 bug 的形状。 */
+    width: var(--jumpdown-size);
+    height: var(--jumpdown-size);
     border-radius: 50%;
     border: 1px solid var(--border);
     background: var(--pane-2);
@@ -580,15 +626,18 @@
     height: 15px;
   }
 
-  /* ⚠️ 生成中给浮着的 STOP 让位 —— 否则它压住最后一行字。
+  /* ⚠️ 生成中给浮层条让位 —— 否则它压住最后一行字。
      判据：**浮层遮挡的问题用「给被遮的东西让位」解，不靠挪浮层**（挪走了就不就近了）。
 
      ⭐ 让位高度**从浮条高度派生**，不写死：
-        写死等于同一个值有两个事实源 —— 哪天浮条变高（换字号 / 加图标），
-        这里不会跟着变，又压住字了，而且**看起来只是「有时候会盖住」**，最难查。 */
+        写死等于同一个值有两个事实源 —— 哪天浮条变高（换字号 / 加图标 / 多一个按钮），
+        这里不会跟着变，又压住字了，而且**看起来只是「有时候会盖住」**，最难查。
+
+     ⚠️ 从 `--stop-float-h` 改成 `--float-bar-h`（issue 294）：
+        现在浮条里最高的可能是回到底圆钮（34px），不是 STOP（28px）。 */
   .msgs.streaming {
     padding-bottom: calc(
-      var(--sp-msgs) + var(--stop-float-h) + var(--sp-2)
+      var(--sp-msgs) + var(--float-bar-h) + var(--float-bar-offset) + var(--sp-2)
     );
   }
 
@@ -655,12 +704,9 @@
         所以它浮在**聊天区**里，而不是压在输入框内部。
         `+ 8px` 是跟那条 border-top 留的呼吸。 */
   .stop-float {
-    position: absolute;
-    /* ⭐ 跟 `.jumpdown` 用同一个公式 —— 两者右边缘严格对齐（issue 294） */
-    right: calc((100% - var(--content-w, 860px)) / 2 + var(--sp-3));
-    /* 贴在 `.composer` 上边界之上 = 浮在**聊天区**里（不是压在输入框内部） */
-    bottom: calc(100% + var(--sp-2));
-    z-index: 2;
+    /* ⚠️ 不写 `position` / `right` / `bottom` —— 布局由 `.float-bar` 管。
+       原来它自己 `absolute` 到 `.composer` 的上边界，而 `.jumpdown` 绝对定位到
+       `.msgs-wrap` 的下边界，两个角其实是同一条线 ⇒ 同时出现就重叠（issue 294）。 */
 
     /* 高度走单一来源（见 `.chat` 的 --stop-float-h）——
        `.msgs.streaming` 的让位内边距靠它算，改这里两处一起变 */
