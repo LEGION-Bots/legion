@@ -85,7 +85,7 @@
 use std::sync::Arc;
 
 use anyhow::Result;
-use ides_core::gnm::{MemoryQuery, Narrative, RecallStatus, RemWindow, SearchHit, SearchReport};
+use ides_core::gnm::{MemoryQuery, Narrative, RemWindow, SearchReport, SearchRequest};
 
 /// legion 的只读记忆视图。
 ///
@@ -131,123 +131,22 @@ impl LegionMemoryView {
     ///
     /// ⇒ 没有它，「10月26日那天我干了什么」这个问题**两条路都进不去**。
     ///
-    /// ## ⚠️ 现在是 legion 层自己过滤（A 方案）
+    /// ## ⭐ 2026-11-09 已切到上游 `MemoryQuery::search_in`
     ///
-    /// 上游 `MemoryQuery::search_in` 已经有了（ides-core #23），但
-    /// **`SearchRequest` 没被重导出** ⇒ legion 写不出那个类型（已报 ides-core#46）。
+    /// 第一版是 legion 自己实现的（全取 + 过滤），因为上游 `SearchRequest`
+    /// 没被重导出（ides-core#46）。shi 补完导出之后，这里改成**纯转发**。
     ///
-    /// 所以这里先自己实现：`recent_rem(total)` 全取 → 按 `at_ms` 过滤 → 分页。
+    /// 切之前/后的差别：
     ///
-    /// 实测代价（t1 的库，482 条）：全取 1.97ms + 过滤 0.02ms ≈ **1.99ms**。
+    /// | | legion 自己过滤（旧） | 上游 `search_in`（现在） |
+    /// |---|---|---|
+    /// | 时间过滤 | `recent_rem` 全取后过滤 | `all_rem` + `filter_by_window` |
+    /// | 有 query 时 | 全库打分再过滤 | **先过滤再打分**（更省） |
+    /// | 空区间 / 缺参数 | legion 自己判 | 上游 `validate_search_request` |
     ///
-    /// **终止判据**：全取 > 50ms（约 1 万条量级）就该换成上游的 `search_in`。
-    ///
-    /// ⚠️ **这个方法的形状是照着 `search_in` 定的**（同样的参数语义、同样的
-    /// `matched` 语义、同样的 `EmptyRange`）。将来切换只换内部数据来源，
-    /// 调用方和渲染层**不用改**。
-    pub fn recall(&self, req: &RecallQuery) -> Result<SearchReport> {
-        let has_window = req.since_ms.is_some() || req.until_ms.is_some();
-        let query = req.query.as_deref().map(|q| q.trim()).unwrap_or("");
-
-        // ① 既没关键词也没时间窗 ⇒ 报错（不许全库倒出）
-        //
-        //    全库 482 条 ≈ 54 万字符，静默倒出来会把上下文撑爆，
-        //    而 agent 不知道自己干了什么。
-        if query.is_empty() && !has_window {
-            anyhow::bail!(
-                "既没有 query 也没有时间窗 —— 不许全库倒出。\
-                 要么给关键词，要么给 since / until"
-            );
-        }
-
-        let all = self.store.recent_rem(self.store.rem_count()?)?;
-        let stored_total = all.len();
-
-        // ② 先按时间过滤（**在分页之前**）
-        let in_window: Vec<Narrative> = all
-            .into_iter()
-            .filter(|n| {
-                let at = n.at_ms();
-                req.since_ms.is_none_or(|s| at >= s) && req.until_ms.is_none_or(|u| at < u)
-            })
-            .collect();
-
-        // ③ 纯时间模式
-        if query.is_empty() {
-            // ⚠️ 升序（旧→新）：翻某一天必须顺时间读，倒序会把因当成果
-            let mut hits_in_window = in_window;
-            hits_in_window.sort_by_key(|n| n.id);
-
-            let matched = hits_in_window.len();
-            let hits: Vec<SearchHit> = hits_in_window
-                .iter()
-                .skip(req.offset)
-                .take(req.limit)
-                .map(|n| SearchHit {
-                    narrative: n.clone(),
-                    // 没有 query 就没有「相关度」—— 给 0.0 而不是编一个数
-                    score: 0.0,
-                    matched: Vec::new(),
-                })
-                .collect();
-
-            let status = if matched > 0 {
-                RecallStatus::Matched
-            } else if stored_total == 0 {
-                RecallStatus::Empty
-            } else {
-                RecallStatus::EmptyRange
-            };
-
-            return Ok(SearchReport {
-                hits,
-                status,
-                stored: stored_total,
-                matched,
-                exhaustive: req.offset + req.limit.min(matched) >= matched,
-                token_stats: Vec::new(),
-                did_you_mean: Vec::new(),
-                matched_entities: Vec::new(),
-            });
-        }
-
-        // ④ 关键词模式
-        //
-        //    ⚠️ 有时间窗时**不能**只把 top_k 传 offset+limit ——
-        //       那样过滤后可能不够。这里全量打分再过滤（A 方案的代价，如实写在这）。
-        let top_k = if has_window {
-            stored_total
-        } else {
-            req.offset + req.limit
-        };
-        let mut report = self.store.search(query, top_k.max(1))?;
-
-        if has_window {
-            report.hits.retain(|h| {
-                let at = h.narrative.at_ms();
-                req.since_ms.is_none_or(|s| at >= s) && req.until_ms.is_none_or(|u| at < u)
-            });
-            report.matched = report.hits.len();
-        }
-
-        // ⑤ 分页（在过滤之后）
-        let total_matched = report.matched;
-        report.hits = report
-            .hits
-            .into_iter()
-            .skip(req.offset)
-            .take(req.limit)
-            .collect();
-        report.exhaustive = req.offset + report.hits.len() >= total_matched;
-
-        // ⚠️ 时间窗内没命中要和「关键词搜不到」分开：动作相反
-        if report.matched == 0 && has_window && stored_total > 0 {
-            report.status = RecallStatus::EmptyRange;
-            report.hits.clear();
-            report.exhaustive = true;
-        }
-
-        Ok(report)
+    /// ⚠️ **调用方和渲染层一行没改** —— 这就是当初把形状照 `search_in` 定的原因。
+    pub fn recall(&self, req: &SearchRequest) -> Result<SearchReport> {
+        self.store.search_in(req)
     }
 
     /// 以某条记忆为中心，取前后各若干条 —— 「点变成线」。
@@ -286,27 +185,4 @@ impl LegionMemoryView {
     pub fn recent_rem(&self, n: usize) -> Result<Vec<Narrative>> {
         self.store.recent_rem(n)
     }
-}
-
-/// 一次「按时间 / 关键词」的查询 —— legion 侧的请求形状。
-///
-/// ## ⚠️ 为什么单独定义一个，而不是直接用上游的 `SearchRequest`
-///
-/// 上游有了（ides-core #23），但**没重导出** ⇒ legion 写不出那个类型
-/// （已报 ides-core#46）。
-///
-/// 这个结构体的字段**和 `SearchRequest` 一一对应**，就是为了将来换过去时
-/// 只改一处转换，调用方不动。
-#[derive(Debug, Clone, Default)]
-pub struct RecallQuery {
-    /// 关键词。`None` 或空白 = 纯按时间翻（此时必须给时间窗）。
-    pub query: Option<String>,
-    /// 时间窗左边界（毫秒，**含**）。
-    pub since_ms: Option<u64>,
-    /// 时间窗右边界（毫秒，**不含**）。
-    pub until_ms: Option<u64>,
-    /// 跳过前 N 条 —— 在时间过滤**之后**生效。
-    pub offset: usize,
-    /// 本次返回几条。
-    pub limit: usize,
 }

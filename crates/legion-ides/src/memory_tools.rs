@@ -45,11 +45,11 @@
 use anyhow::Result;
 use async_trait::async_trait;
 use chrono::TimeZone;
-use ides_core::gnm::{RecallStatus, RemWindow, SearchReport};
+use ides_core::gnm::{RecallStatus, RemWindow, SearchReport, SearchRequest};
 use ides_core::tool::{Tool, ToolSpec};
 use serde_json::Value;
 
-use crate::memory_view::{LegionMemoryView, RecallQuery};
+use crate::memory_view::LegionMemoryView;
 use crate::tools::platform_spec;
 
 /// 召回取几条。
@@ -955,19 +955,17 @@ impl Tool for LegionRecallMemoryTool {
         //    全库 482 条 ≈ 54 万字符。静默倒出来会撑爆上下文，
         //    而 agent 完全不知道自己触发了什么。
         if query.is_none() && !has_window {
-            return Ok(
-                "参数里既没有 query 也没有时间范围。\n\
+            return Ok("参数里既没有 query 也没有时间范围。\n\
                  · 按话题查：{\"query\": \"某个词\"}\n\
                  · 按时间查：{\"since\": \"2026-10-26\", \"until\": \"2026-10-26\"}\n\
                  （不能两个都不给 —— 那等于把整个记忆库倒出来）"
-                    .to_string(),
-            );
+                .to_string());
         }
 
         let offset = pick_u64(&args, "offset").unwrap_or(0) as usize;
         let limit = pick_u64(&args, "limit").unwrap_or(RECALL_TOP_N as u64) as usize;
 
-        let req = RecallQuery {
+        let req = SearchRequest {
             query: query.map(|s| s.to_string()),
             since_ms,
             until_ms,

@@ -37,7 +37,27 @@ tokio = { version = "1", features = [
 # ⚠️ URL 用 http：本机 443 不通、80 通（2026-10-23 实测）。
 #    详见 ides-core/docs/downstream-integration.md「非 Windows / 匿名 http 场景」。
 #
-# 当前 rev = 455c15d4（2026-11-09），按时间顺序：
+# 当前 rev = e1072d4f（2026-11-09），按时间顺序：
+#
+#   ✅ 455c15d4 → e1072d4f（2026-11-09）—— **本次**
+#     · b93c316c  ⭐ **导出 `SearchRequest`**（ides-core#46 / PR #47）
+#                 `pub use ides_gnm::search::{..., SearchRequest, ...}`
+#                 ⚠️ 上一版 `search_in` 加对了但**下游写不出参数类型** ⇒ 调不了。
+#                    这是 `lib.rs:220` 那条注释自己说过的「同一个洞换个位置」：
+#                    上次 `search` 新加方法补过一轮，这次 `search_in` 又来一遍。
+#     ⇒ legion 侧：`LegionMemoryView::recall` 从「自己全取+过滤」**改成纯转发**
+#       `self.store.search_in(req)`，并删掉临时的 `RecallQuery` shim
+#       —— 调用方和渲染层一行没改（当初就是照 `search_in` 的形状定的）。
+#
+#     ⚠️ 实测成本（489 条库，2026-11-09）：
+#        时间 only（一天窗）   3.8 ms
+#        query + 一天窗       31 ms
+#        query 无窗（全库）    39 ms
+#         ⇒ **成本不按文档数走**：窗内 1 条也要 30ms，489 条 39ms。
+#           约 30ms 是固定开销（实体词典 + 分词器构建），加时间窗只省约 20%。
+#           ⚠️ 这条推翻了此前「加时间过滤反而更快」的假设 —— 别再按那个估。
+#
+# 历史：
 #
 #   ✅ fd675aac → 455c15d4（2026-11-09）—— **本次**
 #     · 00904a85  ⭐⭐ **`search_in` —— 按时间区间查记忆**（ides-core#23 / PR #45）
@@ -252,11 +272,11 @@ tokio = { version = "1", features = [
 #     cargo check --workspace    → exit 0 / 0 warning
 #     cargo test --workspace     → exit 0，全绿（同 scripts/gate.sh）
 #     legion-ides 明细           → assembly 5 / host 4 / host_contract 12 / shutdown 2
-ides-core = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "455c15d47c90c82c17fa742eec3b67385510325c" }
+ides-core = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "e1072d4fa4144a478e43255ccbe634cb7c0d57f9" }
 
 # ⚠️ 引它就必须在 **workspace 根** 有 [patch.crates-io] async-openai，否则编译失败。
 # ⚠️ rev 必须与 ides-core 完全相同 —— 否则 cargo 会拉两份，类型对不上。
-ides-llm-chat = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "455c15d47c90c82c17fa742eec3b67385510325c" }
+ides-llm-chat = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "e1072d4fa4144a478e43255ccbe634cb7c0d57f9" }
 
 # ⚠️ 只在 `FakeAccount` 里用（开发/测试读 .env）。
 #
