@@ -143,6 +143,13 @@ fn tool_events_are_translated() {
         has_result,
         "应当翻译出 ToolResult 事件，实际事件: {events:?}"
     );
+
+    // ⭐ iter 打标（#289）：这条是**不需要 key 的多 iter 场景**
+    //
+    // `FakeLlm` 剧本是「先要工具 → 再给结论」⇒ 必然 ≥2 个 iter。
+    // 把它挂上共用判据，等于给「打标正确」这条判据一个**可运行**的守卫：
+    // 真 LLM 那两条测试没 key 时会跳过，而这条永远跑。
+    common::assert_iter_labels_are_consistent(&events);
 }
 
 // ============ 真层：要 key ============
@@ -202,27 +209,24 @@ fn real_llm_end_to_end_via_host() {
     let events = sink.events();
     eprintln!("📊 事件序列：{events:?}");
 
-    let iters = sink.iters();
+    // ⭐ iter 打标：**交给共用判据**（不在这里钉死 iter 数量）
+    //
+    // ⚠️ 改前这里是：
+    //      assert_eq!(iters, vec![1], "「用一句话介绍自己」应当只跑 1 个 iter");
+    //      assert!(d_iters.iter().all(|i| *i == 1), "所有 delta 的 iter 都该是 1");
+    //
+    //    两条都把「**模型不调工具**」写成了判据（#289）。
+    //    真 LLM 有时会先调 `memory_status` 再答 —— 那**不是 bug**，
+    //    是模型自己的决定。于是测试 2/3 假红。
+    //
+    //    「用一句话介绍自己」只是**期望**模型一次答完，**不是事实**。
+    //
+    // ⇒ 判据回到它本该守的东西：每个事件被标到了**它真正所属的那一轮**。
+    //    这跟「跑几个 iter」无关 —— 跑 1 个也好、跑 3 个也好，都对得上才算对。
+    common::assert_iter_labels_are_consistent(&events);
     assert!(
-        !iters.is_empty(),
-        "应当至少有一个 IterStart（iter 层没转发？），实际事件: {events:?}"
-    );
-    assert_eq!(iters[0], 1, "iter 编号应当从 1 开始（1-based）");
-    // 这一轮没工具，模型一次就答完 ⇒ 恰好 1 个 iter
-    assert_eq!(
-        iters,
-        vec![1],
-        "「用一句话介绍自己」应当只跑 1 个 iter，实际 {iters:?}"
-    );
-
-    // ⭐ 所有 delta 都必须被标上 iter=1。标成 0 说明 `current_iter` 没被更新
-    //   （那正是「`IterStart` 没先到」或「Atomic 读错了」的症状）
-    let d_iters = sink.delta_iters();
-    assert!(!d_iters.is_empty(), "应当有 delta");
-    assert!(
-        d_iters.iter().all(|i| *i == 1),
-        "所有 delta 的 iter 都该是 1，实际 {:?} —— \n         ⚠️ 出现 0 说明 Emitter 的 `current_iter` 没被 `IterStart` 更新过",
-        d_iters
+        !sink.delta_iters().is_empty(),
+        "应当有 delta（模型一个字都没说？）"
     );
 
     // ⭐ 一轮只有一个 turn_id（前端靠它归组）
@@ -372,38 +376,10 @@ fn real_llm_calls_tool_and_produces_multiple_iters() {
     // 而且这个写法在任意 iter 数量下都成立，不依赖 `iters.len()`。
     // 同一判据推广到**所有带 iter 的事件**：不只是工具，delta / thinkingDelta
     // 也一样 —— 它们全靠 Emitter 的 `current_iter` 补，标错了同样是静默的。
-    let mut current_iter = 0usize;
-    for e in &events {
-        match e {
-            // 上游按序发：`IterStart(i)` → 该轮的 delta / 工具 → `IterDone(i)`
-            LE::IterStart { iter, .. } => current_iter = *iter,
-
-            LE::ToolCall { iter, name, .. } | LE::ToolResult { iter, name, .. } => {
-                assert_eq!(
-                    *iter, current_iter,
-                    "⚠️ 工具 `{name}` 的 iter={iter}，但它所在那一轮是 \
-                     IterStart={current_iter} —— 打标错了。\n\
-                     后果不是报错，是前端圆点归错轮、工具块放错层。"
-                );
-            }
-
-            LE::Delta { iter, text, .. } | LE::ThinkingDelta { iter, text, .. } => {
-                assert_eq!(
-                    *iter,
-                    current_iter,
-                    "⚠️ 增量（{}）的 iter={iter}，但它所在那一轮是 \
-                     IterStart={current_iter} —— 打标错了。\n\
-                     文字：{text:?}",
-                    if matches!(e, LE::Delta { .. }) {
-                        "正文"
-                    } else {
-                        "思维链"
-                    }
-                );
-            }
-            _ => {}
-        }
-    }
+    // ⇒ 判据已抽到 `common::assert_iter_labels_are_consistent`（#289）：
+    //   三个测试（本文件两条 + mock 那条）共用**同一份**实现，免得各写一遍再漂移。
+    //   详细理由与「为什么不用范围断言」的对照表都在那个函数上。
+    common::assert_iter_labels_are_consistent(&events);
 
     // 工具调用之后必须还有正文（模型看了结果才回答）
     let last_tool_pos = events

@@ -410,3 +410,89 @@ impl TestAgent {
         }
     }
 }
+
+// ═══════════════════════════════════════════════════════════════════════
+// ⭐ iter 打标的**唯一判据**（#289）
+// ═══════════════════════════════════════════════════════════════════════
+
+/// 断言「每个带 iter 的事件，都被标上了它真正所属的那一轮」。
+///
+/// # 它守的是什么
+///
+/// `Emitter` 里 `current_turn` / `current_iter` 是两个 `AtomicUsize`，
+/// 靠「`IterStart` 先到」+「`exec_tools` await 完才返回」才成立。
+/// **标错了不会报错**，只会让前端圆点归错轮、工具块放错层 —— 静默错误。
+///
+/// # 为什么不用「范围断言」
+///
+/// ```text
+/// | 断言写法                        | iter=1（对） | 1 标成 2 | 2 标成 1 |
+/// |---------------------------------|-------------|----------|----------|
+/// | `1 <= iter <= len`              | ✅          | ✅ 漏     | ✅ 漏     |
+/// | 绑到「之前最后一个 IterStart」   | ✅          | ❌ 红     | ❌ 红     |
+/// ```
+///
+/// ⚠️ 而且这个写法**在任意 iter 数量下都成立**，不依赖 `iters.len()`。
+///
+/// # ⚠️ 它**不**断言「有几个 iter」
+///
+/// 那是**模型的行为**，不是代码的正确性：模型爱调几次工具是它的自由。
+/// 把「模型这次没调工具」写成判据，就是在测随机性（#289 的根因）。
+///
+/// 需要数量判断的调用方自己加，且只写**有语义依据**的（如「调了工具就该 ≥2 个」）。
+pub fn assert_iter_labels_are_consistent(events: &[AgentEvent]) {
+    use AgentEvent as E;
+
+    // ── ① iter 序列本身：从 1 开始、连续递增 ──
+    let iters: Vec<usize> = events
+        .iter()
+        .filter_map(|e| match e {
+            E::IterStart { iter, .. } => Some(*iter),
+            _ => None,
+        })
+        .collect();
+
+    assert!(
+        !iters.is_empty(),
+        "应当至少有一个 IterStart（iter 层没转发？），实际事件: {events:?}"
+    );
+    assert_eq!(
+        iters[0], 1,
+        "iter 编号应当从 1 开始（1-based），实际 {iters:?}"
+    );
+    assert!(
+        iters.windows(2).all(|w| w[1] == w[0] + 1),
+        "iter 编号必须连续递增（中间漏了说明 IterStart 丢事件），实际 {iters:?}"
+    );
+
+    // ── ② 每个带 iter 的事件，都必须绑到它之前最后一个 IterStart ──
+    //
+    // ⚠️ 上游按序发：`IterStart(i)` → 该轮的 delta / 工具 → `IterDone(i)`
+    //    所以「最后一个见过的 IterStart」就是「当前轮」。
+    let mut current_iter = 0usize;
+    for e in events {
+        match e {
+            E::IterStart { iter, .. } => current_iter = *iter,
+
+            E::ToolCall { iter, name, .. } | E::ToolResult { iter, name, .. } => {
+                assert_eq!(
+                    *iter, current_iter,
+                    "⚠️ 工具 `{name}` 的 iter={iter}，但它所在那一轮是 IterStart={current_iter}\n\
+                     —— 打标错了。后果不是报错，是前端圆点归错轮、工具块放错层。"
+                );
+            }
+
+            E::Delta { iter, text, .. } | E::ThinkingDelta { iter, text, .. } => {
+                assert_eq!(
+                    *iter,
+                    current_iter,
+                    "⚠️ 增量（{:?}）的 iter={iter}，但它所在那一轮是 IterStart={current_iter}\n\
+                     —— 打标错了。`0` 说明 `current_iter` 从没被 `IterStart` 更新过。",
+                    text.chars().take(20).collect::<String>()
+                );
+            }
+
+            _ => {}
+        }
+    }
+}
