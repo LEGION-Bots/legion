@@ -6,6 +6,7 @@
   import ElapsedTicker from "./ElapsedTicker.svelte";
   import { enterAnimationClass } from "$lib/appearance/enter";
   import { getEnterAnimationStore } from "$lib/appearance/enter.svelte";
+  import { followBottom } from "$lib/ui/follow-bottom";
 
   let {
     message,
@@ -317,7 +318,7 @@
 
             <!-- 展开态：固定高度的窗（判据 ④：窗内不显示 iter 标签） -->
             <div class="trace-body">
-              <div class="ev-scroll">
+              <div class="ev-scroll" use:followBottom>
                 {#each trace.events as ev, i (i)}
                   {#if ev.kind === "murmur"}
                     <!-- 判据 ⑥：murmur **独立一行**，不跟第一个 tool 合并 -->
