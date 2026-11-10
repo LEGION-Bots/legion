@@ -83,6 +83,7 @@
   import {
     attachmentSchema,
     attachmentView,
+    imageView,
     remarkAttachment,
     baseName,
     isImagePath,
@@ -745,7 +746,17 @@
     const el = e.target as HTMLElement | null;
     if (!el || el.tagName !== "IMG") return;
     const img = el as HTMLImageElement;
-    const src = img.getAttribute("src") || img.getAttribute("alt") || "";
+    /**
+     * ⚠️ **优先读 `data-raw-src`**（2026-11-10）：
+     *
+     * 图片节点现在走 `imageView`，它的 `src` 是**显示值**（`asset://localhost/...`），
+     * 而 `makeBrokenImage` 比的是 `node.attrs.src`（**裸路径**）。
+     * 两边不对齐的话 → 图真的失效时占位**永远不会出现**（静默失灵）。
+     *
+     * 退化链：非 NodeView 的 img（比如气泡里）没有 data-raw-src，走 src 就行。
+     */
+    const src =
+      img.getAttribute("data-raw-src") || img.getAttribute("src") || img.getAttribute("alt") || "";
     if (!src || brokenSrcs.has(src)) return;
     brokenSrcs.add(src);
     // 触发一次重算 decorations（内容没变，只是让 PM 重画）
@@ -795,6 +806,11 @@
         .use(remarkAttachment)
         .use(attachmentSchema)
         .use(attachmentView)
+        // ⚠️ 图片节点必须走自己的 NodeView（2026-11-10 真机踩到）：
+        //    内置 image 节点的 toDOM 直接吐 `<img src="裸路径">` ⇒
+        //    webview 当 http 相对路径去请求 ⇒ vite 403（项目外文件）⇒ 图不显示。
+        //    气泡那边早就过 assetUrl 了，所以“气泡能看、输入框不能看”。
+        .use(imageView)
         .use(makePlaceholder(() => latest.onPlaceholder()))
         // 图片失效占位（Decoration，DOM 归 PM 管，不会被 MutationObserver 冲掉）
         .use(

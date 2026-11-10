@@ -19,6 +19,7 @@
  */
 
 import { $nodeSchema, $view, $remark } from "@milkdown/kit/utils";
+import { imageSchema } from "@milkdown/kit/preset/commonmark";
 import { assetUrl } from "$lib/ipc";
 
 /** 图片扩展名 —— 这些走 ProseMirror 内置 `image` 节点（缩略图） */
@@ -274,3 +275,71 @@ export function createAttachmentCard(opts: AttachmentAttrs): HTMLSpanElement {
 export const attachmentView = $view(attachmentSchema.node, () => (node) => ({
   dom: createAttachmentCard(node.attrs as AttachmentAttrs),
 }));
+
+/**
+ * ⭐ 输入框里的**图片节点渲染** —— 与内置 `image` 的唯一区别：
+ * **显示时把裸路径转成 `asset://` URL**。
+ *
+ * ══════════════════════════════════════════════════════════════
+ * 为什么必须补这一层（2026-11-10 真机踩到，用户报「permission denied」）
+ * ══════════════════════════════════════════════════════════════
+ * Milkdown 内置 `image` 节点的 `toDOM` 就是 `<img src="裸路径">`。
+ * webview 会把它当 **http 相对路径**去请求（dev 下 =
+ * `http://localhost:1420/var/folders/.../legion-paste-xxx.png`）
+ * ⇒ **vite 拒绝访问项目目录外的文件** ⇒ 403 `permission denied`
+ * ⇒ 图显示不出来。
+ *
+ * 症状极具欺骗性：
+ * · **发出去的消息气泡里能正常显示**（气泡走 `render-bubble.ts`，那里
+ *   早就过了 `assetUrl()`，2026-10-31 t1 真机踩出来过同一个坑）
+ * · **只有输入框里不行** —— 同一个文件两种表现，人就容易往
+ *   「签名 / 权限 / 沙箱」上猜，其实是渲染路径没转协议。
+ *
+ * 之前一直没暴露：`pickFiles` 是死的、粘贴也只是插文本 ⇒
+ * **输入框里从来没真正出现过图片**，这条路是新的。
+ *
+ * ══════════════════════════════════════════════════════════════
+ * ⚠️ 只改「显示」，不改「存储」
+ * ══════════════════════════════════════════════════════════════
+ * `node.attrs.src` **必须保持裸路径** —— 它会被 `toMarkdown` 写成 md，
+ * agent 要按真实路径去读那个文件。塞 `asset://` 进去存盘就坏了
+ * （存盘的是 legion 内部协议，换台机器 / 换 agent 读都打不开）。
+ *
+ * ⇒ 裸路径留在 `data-raw-src` 上 —— 它同时是**失效判据的钥匙**：
+ * `makeBrokenImage` 比的是 `node.attrs.src`，而 `onImgError` 只能从 DOM
+ * 读到**显示值**（asset URL）。不对齐的话，图真的失效时占位根本不会出现。
+ */
+export const imageView = $view(imageSchema.node, () => (node) => {
+  const img = document.createElement("img");
+
+  /** 把一份 attrs 画到 img 上（初次创建 与 update 共用） */
+  const paint = (attrs: { src?: string; alt?: string; title?: string }) => {
+    const raw = (attrs.src as string) ?? "";
+    // ⚠️ 先写 data-raw-src：它是「这个节点是哪个文件」的真相
+    img.setAttribute("data-raw-src", raw);
+    // 再看显示值 —— assetUrl 在非 Tauri 环境（快通道）是恒等变换，不影响测试
+    img.src = assetUrl(raw);
+    img.alt = (attrs.alt as string) ?? "";
+    img.title = (attrs.title as string) ?? "";
+  };
+
+  paint(node.attrs as { src?: string; alt?: string; title?: string });
+  img.draggable = true;
+
+  return {
+    dom: img,
+    /**
+     * 属性变了（换图 / 改 alt）—— **改属性，不换元素**。
+     *
+     * ⚠️ 不能 `dom.replaceWith(新img)`：ProseMirror 记着旧 `dom` 的引用，
+     * 换了之后它往一个**已脱离文档**的幽灵节点上写东西（静默无效）。
+     */
+    update(next) {
+      if (next.type !== node.type) return false;
+      paint(next.attrs as { src?: string; alt?: string; title?: string });
+      return true;
+    },
+    /** 图片内部没有可编辑内容 —— DOM 变化（src 加载态等）不归 PM 管 */
+    ignoreMutation: () => true,
+  };
+});
