@@ -563,3 +563,119 @@ async fn 未知_action_要列出可用的() {
     assert!(e.contains("attach"), "要列出可用的：{e}");
     assert!(e.contains("detach"), "要列出可用的：{e}");
 }
+
+// ══════════════════════════════════════════════════════════
+//  #315 剩下那一半：server 自己说的「我是干嘛的」
+// ══════════════════════════════════════════════════════════
+//
+// ⚠️ 为什么在 `list` 而不在 HUD：
+//
+// | 字段 | 实测长度 | 去哪 |
+// |---|---|---|
+// | `title` | magpie 14 字符 | HUD（每轮付钱，但短） |
+// | `description` | stopwatch 33 字符 | HUD |
+// | `instructions` | magpie **656 字符** | **只能 list**（按需查） |
+//
+// ⇒ 判据：**长的待按需查的地方，短的待每轮付钱的地方。**
+
+/// 装一个**真的能起来**的内置 server（stopwatch），并 start。
+fn start_builtin(
+    tool_tag: &str,
+) -> (
+    LegionMcpTool,
+    Arc<Mutex<McpRegistry>>,
+    Arc<Mutex<McpManager>>,
+) {
+    let (tool, registry, manager, _) = make(tool_tag, Some("t1"));
+    manager
+        .lock()
+        .unwrap()
+        .register(legion_core::domain::mcp::McpServerConfig {
+            tools_filter: Default::default(),
+            enabled: true,
+            id: "sw".into(),
+            name: "秒表".into(),
+            transport: legion_core::domain::mcp::McpTransport::InProcess {
+                builtin: "stopwatch".into(),
+            },
+        })
+        .unwrap();
+    manager.lock().unwrap().start("sw").unwrap();
+    (tool, registry, manager)
+}
+
+/// ⭐⭐ **`list` 里能看见 server 自报的用途**（#315 的剩下那一半）。
+///
+/// 之前 `list` 只有 `id` / `name` / `tools` / `cost` —— agent 看得出
+/// 「它有几个工具、要花多少钱」，但看不出「它到底是干嘛的」。
+///
+/// 而 `instructions` 是**现成的**答案：server 作者写给 client 的话
+/// （MCP 规范里的 `initialize` 返回的顶层字段）。
+#[tokio::test]
+async fn list_带上_server_自报的_title_description_instructions() {
+    let (tool, ..) = start_builtin("self-desc");
+
+    let out = call(&tool, serde_json::json!({"action": "list"}))
+        .await
+        .unwrap();
+    let server = &out["servers"][0];
+
+    // ① stopwatch（内置）实报 33 字符 description —— 这是唯一填了 description 的样本
+    let desc = server["description"].as_str().unwrap_or_else(|| {
+        panic!("description 丢了 —— 这是 agent 判断「该不该用」的唯一依据：{server}")
+    });
+    assert!(desc.contains("秒表"), "描述该说清是干嘛的：{desc}");
+
+    // ② 三个键**必须存在**（值可以是 null）
+    //
+    // ⚠️ 为什么要断言「键存在」而不只是「值对」：
+    //    将来谁重构掉一个字段，值断言会静默跳过（`as_str()` 拿到 None），
+    //    而 `get()` 能当场发现。
+    for key in ["title", "description", "instructions"] {
+        assert!(
+            server.get(key).is_some(),
+            "`{key}` 这个键整个不见了 —— 以后加字段时请保留占位（可为 null）：{server}"
+        );
+    }
+}
+
+/// ⚠️ **没起来的 server ⇒ 三个字段都是 `null`，不是空串。**
+///
+/// 没握手就拿不到 `serverInfo` —— 这是如实，不是失败。
+///
+/// ⚠️ 跟 `cost` 同一个语义：`null` = 「不知道」，空串 = 「它说了但内容为空」。
+/// 混了会让 agent 以为「这个 server 没有说明」，而不是「还没连上所以不知道」。
+#[tokio::test]
+async fn list_没起来的_server_三个字段都是_null() {
+    let (tool, _registry, manager, _) = make("self-desc-stopped", Some("t1"));
+    manager
+        .lock()
+        .unwrap()
+        .register(legion_core::domain::mcp::McpServerConfig {
+            tools_filter: Default::default(),
+            enabled: true,
+            id: "never".into(),
+            name: "从没起过".into(),
+            transport: legion_core::domain::mcp::McpTransport::InProcess {
+                builtin: "stopwatch".into(),
+            },
+        })
+        .unwrap();
+
+    let out = call(&tool, serde_json::json!({"action": "list"}))
+        .await
+        .unwrap();
+    let server = &out["servers"][0];
+
+    for key in ["title", "description", "instructions"] {
+        assert!(
+            server.get(key).is_some(),
+            "键要留着（值可为 null）：{server}"
+        );
+        assert!(
+            server[key].is_null(),
+            "没握手 ⇒ `{key}` 必须是 null 而不是空串 —— \
+             空串会被读成「它说了但内容为空」，而真相是「不知道」：{server}"
+        );
+    }
+}

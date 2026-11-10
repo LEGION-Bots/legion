@@ -81,10 +81,11 @@ impl McpInventorySource for RegistryInventory {
                     .into_iter()
                     .map(|id| McpEntry {
                         description: None,
+                        title: None,
                         id,
                         state: McpState::Stopped,
                         attached: 0,
-                        // 拿不到状态 ⇒ 更拿不到 description（没握手）
+                        // 拿不到状态 ⇒ 更拿不到 description / title（没握手）
                     })
                     .collect();
             }
@@ -94,11 +95,14 @@ impl McpInventorySource for RegistryInventory {
             .list()
             .into_iter()
             .map(|(id, _cfg, status)| {
-                // ⭐ description 要在投影**之前**取 —— `from_status` 之后拿不到 cap 了
-                //    （它是 server 的静态属性，不是连接状态；只有 Ready 才有）
-                let description = match status {
-                    McpServerStatus::Ready(cap) => cap.description.clone(),
-                    _ => None,
+                // ⭐ description / title 要在投影**之前**取 —— `from_status` 之后拿不到 cap 了
+                //    （它们是 server 的静态属性，不是连接状态；只有 Ready 才有）
+                //
+                // ⚠️ 两个都取，**不在这里合并**：`McpEntry` 如实分开存，
+                //    fallback 优先序（description → title）是显示层的事。
+                let (description, title) = match status {
+                    McpServerStatus::Ready(cap) => (cap.description.clone(), cap.title.clone()),
+                    _ => (None, None),
                 };
                 let state = McpState::from_status(status);
                 // ⚠️ `attach` 现在是 **server 粒度**（`mcp_registry.rs` 的
@@ -113,6 +117,7 @@ impl McpInventorySource for RegistryInventory {
                 };
                 McpEntry {
                     description,
+                    title,
                     id: id.to_string(),
                     state,
                     attached,
@@ -141,6 +146,7 @@ impl McpInventorySource for RegistryOnlyInventory {
                     .into_iter()
                     .map(|id| McpEntry {
                         description: None,
+                        title: None,
                         id,
                         state: McpState::Stopped,
                         attached: 0,
