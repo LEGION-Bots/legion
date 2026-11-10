@@ -151,7 +151,35 @@ def _ok(req_id, text):
     }
 
 
+def _startup_marker():
+    """记一次启动 + 让「重启也救不活」可复现（#314 批 2 保活测试用）。
+
+    - `LEGION_FIXTURE_START_LOG`：每启动一次追加一行（写自己的 pid）。
+      测试据此数「它被起了几次」—— 这是**重启次数的唯一可信证据**；
+      光看状态变没变分不清「没重启」和「重启成功又回到原样」。
+    - `LEGION_FIXTURE_MAX_STARTS`：允许启动几次。超了就**立刻退出**，
+      用来模拟「重启也救不活」——握手会失败，manager 应当落 Failed。
+
+    ⚠️ 必须在 `main()` 最前面调：晚于握手就没意义了（那时已经算连上）。
+    """
+    path = os.environ.get("LEGION_FIXTURE_START_LOG")
+    if not path:
+        return
+    n = 0
+    if os.path.exists(path):
+        with open(path) as f:
+            n = sum(1 for _ in f)
+    max_starts = int(os.environ.get("LEGION_FIXTURE_MAX_STARTS", "0"))
+    if max_starts and n >= max_starts:
+        log(f"[minimal] 已经起过 {n} 次（上限 {max_starts}），这次直接退出")
+        sys.exit(1)
+    with open(path, "a") as f:
+        f.write(f"{os.getpid()}\n")
+
+
 def main():
+    _startup_marker()
+
     # ⚠️ **只为测试用**：让「并发 vs 串行」能测出差别（#314 批 1）
     #
     # 不 sleep 的话内置/这个 fixture 都是毫秒级，串行和并发量不出差异，

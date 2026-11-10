@@ -278,6 +278,13 @@ impl McpClient {
                 .request(id, "tools/call", json!({ "name": name, "arguments": args }))?;
         Self::take_result(v, &format!("tools/call({name})"))
     }
+
+    /// ⭐ **通道底下的进程还活着吗**（#314 批 2 保活重启用）。
+    ///
+    /// 直接转给传输层 —— 它是唯一知道「底下是什么」的那一层。
+    pub fn is_alive(&mut self) -> bool {
+        self.transport.is_alive()
+    }
 }
 
 #[cfg(test)]
