@@ -138,10 +138,11 @@ impl LegionMcpTool {
             //
             // ⚠️ 但 `error` 保留 —— 它不是状态，是「**拿不到工具，因为……**」。
             //    去掉它，agent 会以为这是个空 server，而不是坏了。
-            let (tools, why) = match status {
-                McpServerStatus::Stopped => (0, None),
-                McpServerStatus::Ready(cap) => (cap.tools.len(), None),
-                McpServerStatus::Failed { why } => (0, Some(why.clone())),
+            let (tools, why, cost) = match status {
+                McpServerStatus::Stopped => (0, None, None),
+                // ⭐ **成本也一起报**（#341）：装它的代价，跟「有几个工具」并列
+                McpServerStatus::Ready(cap) => (cap.tools.len(), None, Some(&cap.cost)),
+                McpServerStatus::Failed { why } => (0, Some(why.clone()), None),
             };
             // ⭐ 磁盘上有没有它的配置（issue #175 的 P3，t1 提的）
             //
@@ -165,6 +166,34 @@ impl LegionMcpTool {
                 "attached_to_me": mine.iter().any(|m| m == id),
                 // ⭐ 第四层：配置还在不在磁盘上
                 "config_present": config_present,
+                // ⭐ **第五层：装它要多少 token**（#341）
+                //
+                // ## 为什么要把这个报给 agent
+                //
+                // 「这几个工具能用」和「用它们要花多少 context」是**同一件事的两面**。
+                // 只报工具数，agent 只知道「有 269 个工具」，不知道那要 8.8 万 token
+                // （tushare 实测）—— **看不见的成本，没法决策**。
+                //
+                // ⚠️ 是**估算**（cl100k_base 基准），字段名带 `_est`。
+                //    它够用来比较「这个 server 比那个贵一倍」，不够用来算账。
+                //
+                // ⚠️ `null` = 没起来（Stopped / Failed），不是「成本为零」。
+                //    两者区别很重要：前者是「不知道」，后者是「真的免费」。
+                "cost": cost.map(|c| {
+                    let (name, desc, schema, overhead) = c.breakdown();
+                    serde_json::json!({
+                        "tools_tokens_est": c.tools_tokens_est,
+                        "breakdown": {
+                            "name_tokens_est": name,
+                            "description_tokens_est": desc,
+                            "schema_tokens_est": schema,
+                            // ⚠️ 第四块：JSON 结构开销（键名/花括号/引号）。
+                            //    它不可优化，但**不报出来**会让人以为「三块加起来就该等于总数」，
+                            //    然后怀疑数字算错了。
+                            "json_overhead_tokens_est": overhead,
+                        },
+                    })
+                }),
             }));
         }
 

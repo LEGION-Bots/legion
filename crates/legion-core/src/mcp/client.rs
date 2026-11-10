@@ -28,7 +28,7 @@ use serde_json::{json, Value};
 
 use super::transport::Transport;
 use crate::domain::agent::ToolDescriptor;
-use crate::domain::mcp::{Icon, McpError, ResourceRef, ServerCapability, UiResource};
+use crate::domain::mcp::{Icon, McpCost, McpError, ResourceRef, ServerCapability, UiResource};
 
 /// 我们支持的协议版本。
 ///
@@ -236,6 +236,17 @@ impl McpClient {
             .and_then(|v| v.as_str())
             .map(str::to_string);
 
+        // ⭐ **成本嗅探**（#341）—— 在这里算一次，跟 capability 一起存。
+        //
+        // ## 为什么是这儿
+        //
+        // 这是**唯一**知道「这个 server 到底有哪些工具」的时刻（`tools/list` 刚回来）。
+        // 放到上层去算的话，要么重算（热路径），要么另存一份（会过期）。
+        //
+        // ⚠️ 仍是**估算**（cl100k_base 基准，不一定等于你 agent 实际模型的 tokenizer），
+        //    但量级足够让人做「装不装」的决策 —— 那正是它的用途。
+        let cost = McpCost::probe(&tools);
+
         Ok(ServerCapability {
             server_name,
             server_version,
@@ -245,6 +256,7 @@ impl McpClient {
             website_url,
             tools,
             resources,
+            cost,
         })
     }
 

@@ -66,6 +66,24 @@ fn main() {
                 cap.tools.len(),
                 cap.resources.len()
             );
+            // ⭐ 成本嗅探（#341）—— 装这些工具要花多少 context
+            let (n, d, s, o) = cap.cost.breakdown();
+            println!(
+                "   💰 成本 ≈ {} tokens（name {} / description {} / schema {} / JSON 结构 {}）",
+                cap.cost.tools_tokens_est, n, d, s, o
+            );
+            if let Some(top) =
+                cap.cost.per_tool.iter().max_by_key(|c| {
+                    c.name_tokens_est + c.description_tokens_est + c.schema_tokens_est
+                })
+            {
+                println!(
+                    "      最贵的一条：{} ≈ {} tokens（schema {} 字符）",
+                    top.name,
+                    top.name_tokens_est + top.description_tokens_est + top.schema_tokens_est,
+                    top.schema_chars
+                );
+            }
             println!(
                 "   ✅ 通道：{}",
                 m.describe("everything").unwrap_or_default()

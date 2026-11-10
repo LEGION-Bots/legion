@@ -19,6 +19,10 @@ rusqlite = { version = "0.40.2", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 # MCP 协议是 JSON-RPC ⇒ 必须能解 JSON
 serde_json = "1"
+# ⭐ token 估算（#341）。纯 Rust 实现，无 C 依赖。
+# ⚠️ 只开 `cl100k_base` 一个词表：默认 `vocabs-all` 带 5MB 词汇表，
+#    我们只要「一个通用基准」，不需要全 provider。
+tiktoken = { version = "4", default-features = false, features = ["vocab-cl100k_base"] }
 tempfile = "3"
 # ⭐ `legion.toml` 的读写（profile 自己的元数据：昵称 + 个性底色）。
 #    ⚠️ 已经在 Cargo.lock 里（tauri 拖进来的传递依赖）⇒ 升为直接依赖**不会新增下载**。
