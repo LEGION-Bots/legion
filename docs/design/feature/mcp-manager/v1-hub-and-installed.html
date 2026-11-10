@@ -1,0 +1,860 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>legion · MCP 管理 v1</title>
+<style>
+/* ════════════════════════════════════════════════════════════
+   MCP 管理界面 v1（#340 / #341 / #314 批 5）
+
+   这一版只回答三个问题：
+     ① 左栏那个「MCP」条目点开长什么样 —— 它替换整个 stage（v9 规范）
+     ② 两个视图怎么分：**发现**（社区 hub）vs **已安装**（管理）
+     ③ ⭐ **token 成本怎么显示** —— 这是 #341 的数据第一次露面
+
+   色值取自 crates/legion-webui/src/app.css 的真实 token 的暗色侧
+   （稿子是独立文件、不依赖构建，所以不能写 var()）
+   ════════════════════════════════════════════════════════════ */
+:root{
+  --bg:#08080a; --app-bg:#0f0f13; --pane:#14141a; --pane-2:#1c1c23; --hover:#23232b;
+  --border-soft:#202027; --border:#232329; --border-strong:#2a2a33; --border-hi:#3a3a45;
+  --text-1:#e6e6ec; --text-2:#a5a5b1; --text-3:#8f8f99; --text-4:#6b6b75; --text-5:#4d4d57;
+  --accent:#f5a524; --accent-soft:rgba(245,165,36,.14); --accent-line:rgba(245,165,36,.45);
+  --danger:#e06c75; --danger-bg:rgba(224,108,117,.1); --danger-line:rgba(224,108,117,.35);
+  --ok:#6fae86;
+  --r-win:14px; --r-pane:12px; --r-item:10px; --r-sm:8px;
+  --shadow-pop:0 10px 28px rgba(0,0,0,.55);
+  --shadow-card:0 18px 48px rgba(0,0,0,.45);
+  --font-sans:-apple-system,BlinkMacSystemFont,"PingFang SC","Helvetica Neue",Arial,sans-serif;
+  --font-mono:ui-monospace,SFMono-Regular,"Cascadia Mono",Consolas,monospace;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{
+  background:var(--bg); color:var(--text-1); font:14px/1.55 var(--font-sans);
+  padding:26px 22px 70px; min-height:100vh;
+}
+.wrap{max-width:1320px;margin:0 auto}
+
+/* ── 页头 ── */
+.hd{margin-bottom:20px}
+.hd h1{font-size:19px;font-weight:600;letter-spacing:.2px}
+.hd .sub{color:var(--text-3);font-size:13px;margin-top:7px;max-width:820px;line-height:1.75}
+.hd .sub b{color:var(--text-2);font-weight:600}
+
+/* ════════════ 应用外框（只为给面板一个真实环境） ════════════ */
+.app{
+  display:flex; height:820px; background:var(--app-bg);
+  border:1px solid var(--border); border-radius:var(--r-win);
+  overflow:hidden; box-shadow:var(--shadow-card);
+}
+
+/* ── 左栏 ── */
+.side{
+  width:236px; flex:none; padding:14px 10px;
+  border-right:1px solid var(--border-soft);
+  display:flex; flex-direction:column;
+}
+.side .grp{font-size:11.5px;color:var(--text-5);padding:0 10px;margin:10px 0 6px;letter-spacing:.3px}
+.side .grp:first-child{margin-top:0}
+.nav{
+  display:flex; align-items:center; gap:10px; padding:7px 10px;
+  border-radius:var(--r-sm); color:var(--text-2); font-size:13.5px; cursor:pointer;
+}
+.nav:hover{background:var(--hover);color:var(--text-1)}
+.nav.on{background:var(--accent-soft);color:var(--accent);font-weight:500}
+.nav svg{width:16px;height:16px;flex:none;stroke:currentColor;stroke-width:1.7;fill:none;
+  stroke-linecap:round;stroke-linejoin:round;opacity:.9}
+.side .push{flex:1}
+
+/* ── stage ── */
+.stage{flex:1;min-width:0;padding:10px;display:flex}
+.panel{
+  flex:1;min-width:0;display:flex;flex-direction:column;
+  background:var(--pane); border:1px solid var(--border); border-radius:var(--r-pane);
+  overflow:hidden;
+}
+
+/* ── 面板标题栏（42px，v9 规范） ── */
+.pbar{
+  height:42px;flex:none;display:flex;align-items:center;gap:14px;
+  padding:0 16px;border-bottom:1px solid var(--border-soft);
+}
+.pbar h2{font-size:13.5px;font-weight:600;letter-spacing:.2px}
+.seg{display:flex;gap:2px;background:var(--app-bg);padding:3px;border-radius:var(--r-sm);margin-left:6px}
+.seg button{
+  border:0;background:transparent;color:var(--text-3);font:inherit;font-size:12.5px;
+  padding:4px 14px;border-radius:6px;cursor:pointer;transition:.14s;
+}
+.seg button:hover{color:var(--text-1)}
+.seg button.on{background:var(--pane-2);color:var(--text-1);box-shadow:0 1px 3px rgba(0,0,0,.45)}
+.pbar .rt{margin-left:auto;display:flex;align-items:center;gap:8px}
+
+/* ── 内容区（左内边距 18px、自己滚动） ── */
+.pbody{flex:1;min-height:0;overflow-y:auto;padding:16px 18px 28px}
+.pbody::-webkit-scrollbar{width:9px}
+.pbody::-webkit-scrollbar-thumb{background:var(--border-strong);border-radius:5px}
+
+/* ════════════ 视图 A：发现（hub） ════════════ */
+.search{
+  display:flex;align-items:center;gap:9px;height:38px;padding:0 13px;
+  background:var(--app-bg);border:1px solid var(--border);border-radius:var(--r-sm);
+  color:var(--text-4);font-size:13px;margin-bottom:18px;
+}
+.search svg{width:15px;height:15px;stroke:currentColor;stroke-width:1.8;fill:none;flex:none}
+.search .ph{color:var(--text-5)}
+
+.sec{display:flex;align-items:baseline;gap:10px;margin-bottom:12px}
+.sec h3{font-size:13px;font-weight:600;color:var(--text-2)}
+/* ⚠️ 类名不能叫 .note —— 底部「设计说明」卡片用的也是 .note，
+   两处撞名会让卡片的边框背景泄漏到这儿（第一版就撞了）。 */
+.sec .sec-note{margin-left:auto;font-size:11.5px;font-weight:400;color:var(--text-5)}
+
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:11px}
+.card{
+  background:var(--pane-2);border:1px solid var(--border);border-radius:var(--r-item);
+  padding:13px 13px 11px;display:flex;flex-direction:column;gap:9px;
+  cursor:pointer;transition:.14s;
+}
+.card:hover{border-color:var(--border-hi);background:#1f1f27;transform:translateY(-1px)}
+.card .top{display:flex;align-items:center;gap:10px;min-width:0}
+.ico{
+  width:30px;height:30px;border-radius:8px;flex:none;
+  display:grid;place-items:center;font-size:14px;font-weight:700;color:#fff;
+  /* ⚠️ 深色图标（GitHub #24292f、Notion #1f1f1f）在深底上几乎看不见 ——
+     一圈极淡内描边把它们「抠」出来，比给每个 logo 单独调色可维护。 */
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.09);
+}
+.card .nm{font-size:13.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.card .meta{display:flex;gap:6px;align-items:center;margin-top:2px;font-size:11px;color:var(--text-4);
+  white-space:nowrap;overflow:hidden}
+.card .meta .src{overflow:hidden;text-overflow:ellipsis}
+.tag{
+  font-size:10.5px;padding:1px 6px;border-radius:5px;flex:none;
+  background:var(--app-bg);border:1px solid var(--border);color:var(--text-4);
+}
+.tag.warn{color:var(--accent);border-color:var(--accent-line);background:var(--accent-soft)}
+.card .desc{
+  font-size:12px;color:var(--text-3);line-height:1.6;
+  display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;
+  min-height:57px;
+}
+.card .foot{display:flex;align-items:center;gap:8px;margin-top:1px}
+.card .id{font-family:var(--font-mono);font-size:11px;color:var(--text-5);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.btn{
+  border:1px solid var(--border-strong);background:var(--pane);color:var(--text-2);
+  font:inherit;font-size:12px;padding:4px 13px;border-radius:7px;cursor:pointer;
+  transition:.14s;flex:none;
+}
+.btn:hover{border-color:var(--border-hi);color:var(--text-1);background:var(--hover)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#1a1207;font-weight:600}
+.btn.primary:hover{filter:brightness(1.08);background:var(--accent);color:#1a1207}
+.btn.ghost{border-color:transparent;color:var(--text-3)}
+.btn.ghost:hover{background:var(--hover);color:var(--text-1)}
+.card .foot .btn{margin-left:auto}
+.card .done{margin-left:auto;font-size:11.5px;color:var(--ok);display:flex;align-items:center;gap:4px}
+
+/* ════════════ 视图 B：已安装 ════════════ */
+.listbar{display:flex;align-items:center;gap:8px;margin-bottom:14px}
+.listbar .lb{font-size:12px;color:var(--text-4)}
+.listbar .rt{margin-left:auto;display:flex;gap:6px;align-items:center}
+
+/* 总账条 —— 一屏看到「全平台装了什么要多少钱」 */
+.tally{
+  display:flex;align-items:center;gap:12px;padding:9px 13px;margin-bottom:14px;
+  background:var(--app-bg);border:1px solid var(--border);border-radius:var(--r-sm);
+  font-size:12px;color:var(--text-3);
+}
+.tally b{color:var(--text-1);font-weight:600}
+.tally .sp{margin-left:auto;font-family:var(--font-mono);font-size:11.5px;color:var(--text-4)}
+
+/* ── server 行 ── */
+.srv{
+  border:1px solid var(--border);border-radius:var(--r-item);
+  background:var(--pane-2);margin-bottom:9px;overflow:hidden;
+}
+.srv.open{border-color:var(--border-hi)}
+.srv .row{
+  display:flex;align-items:center;gap:11px;padding:11px 13px;cursor:pointer;
+}
+.srv .row:hover{background:#1f1f27}
+.srv .nm{font-size:13.5px;font-weight:600;display:flex;align-items:center;gap:8px;min-width:0}
+.dot{width:6px;height:6px;border-radius:50%;background:var(--ok);flex:none}
+.dot.off{background:var(--text-5)}
+.dot.err{background:var(--danger)}
+.srv .cnt{font-size:11.5px;color:var(--text-4);font-weight:400}
+.srv .cmd{
+  font-family:var(--font-mono);font-size:11px;color:var(--text-5);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  padding-left:41px;margin-top:-4px;padding-bottom:9px;
+}
+.srv .row:hover + .cmd{background:#1f1f27}
+
+/* ⭐ 成本徽标 */
+.cost{
+  margin-left:auto;font-family:var(--font-mono);font-size:11.5px;
+  color:var(--text-4);white-space:nowrap;flex:none;
+}
+.cost.mid{color:var(--accent)}
+.cost.high{color:var(--danger)}
+.cost .u{font-size:10px;opacity:.75;margin-left:1px}
+
+.chev{width:14px;height:14px;flex:none;stroke:var(--text-5);stroke-width:2;fill:none;
+  transition:.16s;stroke-linecap:round;stroke-linejoin:round}
+.srv.open .chev{transform:rotate(90deg);stroke:var(--text-2)}
+
+/* ── 展开区 ── */
+.body{border-top:1px solid var(--border-soft);padding:12px 13px 13px;display:none}
+.srv.open .body{display:block}
+
+/* ⭐ 成本分解条 */
+.breakdown{margin-bottom:13px}
+.breakdown .lbl{display:flex;align-items:baseline;gap:8px;font-size:11.5px;color:var(--text-4);margin-bottom:7px}
+.breakdown .lbl b{color:var(--text-1);font-size:12.5px;font-family:var(--font-mono)}
+.breakdown .lbl .warn{margin-left:auto;color:var(--danger);font-size:11px}
+.bar{display:flex;height:7px;border-radius:4px;overflow:hidden;background:var(--border)}
+.bar i{display:block;height:100%}
+.bar .b-nm{background:#4a6fa5}
+.bar .b-ds{background:#5f8f6f}
+.bar .b-sc{background:#a5704a}
+.bar .b-js{background:var(--border-strong)}
+.legend{display:flex;flex-wrap:wrap;gap:12px;margin-top:6px;font-size:11px;color:var(--text-4)}
+.legend span{display:flex;align-items:center;gap:5px}
+.legend em{width:7px;height:7px;border-radius:2px;font-style:normal}
+
+/* ── 工具行 ── */
+.tool{
+  display:flex;align-items:flex-start;gap:11px;padding:8px 0;
+  border-top:1px solid var(--border-soft);
+}
+.tool:first-of-type{border-top:0}
+.tool .t-main{flex:1;min-width:0}
+.tool .t-nm{font-family:var(--font-mono);font-size:12px;color:var(--text-2)}
+.tool .t-ds{font-size:11.5px;color:var(--text-4);line-height:1.55;margin-top:2px;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.tool .t-cost{font-family:var(--font-mono);font-size:11px;color:var(--text-5);
+  flex:none;padding-top:1px;min-width:44px;text-align:right}
+
+/* 开关 */
+.sw{width:34px;height:19px;border-radius:10px;background:var(--border-strong);
+  position:relative;flex:none;cursor:pointer;transition:.16s;margin-top:1px}
+.sw::after{content:"";position:absolute;top:2px;left:2px;width:15px;height:15px;
+  border-radius:50%;background:var(--text-3);transition:.16s}
+/* ⚠️ 开着**不用 accent**（琥珀留给导航和主操作）。
+   判据：「工具开着」是默认预期状态，不该喊；喊的该是异常和主操作。
+   一列 4 个琥珀开关会把视觉重心全吃掉，反而让「成本红字」不显眼。 */
+.sw.on{background:#3f6b52}
+.sw.on::after{left:17px;background:#d7e8dd}
+
+/* ⚠️ 平台域语义提示 —— 这是硬要求，不能省 */
+.notice{
+  display:flex;gap:8px;align-items:flex-start;margin-top:11px;padding:8px 11px;
+  background:var(--accent-soft);border:1px solid var(--accent-line);border-radius:var(--r-sm);
+  font-size:11.5px;color:var(--text-2);line-height:1.6;
+}
+.notice svg{width:14px;height:14px;flex:none;stroke:var(--accent);stroke-width:1.8;
+  fill:none;margin-top:2px;stroke-linecap:round;stroke-linejoin:round}
+.notice b{color:var(--accent);font-weight:600}
+
+.body .acts{display:flex;gap:8px;margin-top:12px;padding-top:11px;border-top:1px solid var(--border-soft)}
+.body .acts .danger{color:var(--danger);border-color:var(--danger-line);background:var(--danger-bg)}
+.body .acts .danger:hover{color:#fff;background:var(--danger);border-color:var(--danger)}
+
+/* ── 空态 ── */
+.empty{
+  display:flex;flex-direction:column;align-items:center;justify-content:center;
+  padding:80px 20px;color:var(--text-4);text-align:center;gap:12px;
+}
+.empty .ic{width:46px;height:46px;border:1.5px dashed var(--border-hi);border-radius:12px;
+  display:grid;place-items:center;color:var(--text-4)}
+.empty .ic svg{width:20px;height:20px;stroke:currentColor;stroke-width:1.6;fill:none}
+.empty p{font-size:12.5px;line-height:1.7;max-width:340px}
+.empty b{color:var(--text-2)}
+
+/* ════════════ 安装卡（点 hub 卡片打开） ════════════ */
+.sheet{
+  position:absolute;inset:0;background:rgba(0,0,0,.55);
+  display:flex;align-items:center;justify-content:center;padding:24px;z-index:20;
+  backdrop-filter:blur(2px);
+}
+.sheet[hidden]{display:none}
+.sheet-card{
+  width:min(460px,100%);background:var(--pane);border:1px solid var(--border-hi);
+  border-radius:var(--r-pane);box-shadow:var(--shadow-pop);padding:20px;
+  max-height:100%;overflow-y:auto;
+}
+.sheet-hd{display:flex;align-items:center;gap:12px;margin-bottom:14px}
+.sheet-hd .ico{width:42px;height:42px;border-radius:11px;font-size:18px}
+.sheet-hd h3{font-size:15px;font-weight:600}
+.sheet-hd .meta{font-size:11.5px;color:var(--text-4);margin-top:3px}
+.sheet .desc{font-size:12.5px;color:var(--text-2);line-height:1.75;margin-bottom:16px}
+.kv{display:grid;grid-template-columns:74px 1fr;gap:7px 12px;font-size:12px;margin-bottom:16px}
+.kv dt{color:var(--text-4)}
+.kv dd{color:var(--text-2);font-family:var(--font-mono);font-size:11.5px;word-break:break-all}
+.kv dd.plain{font-family:var(--font-sans);font-size:12px}
+.hint{
+  padding:9px 12px;background:var(--app-bg);border:1px solid var(--border);
+  border-radius:var(--r-sm);font-size:11.5px;color:var(--text-3);line-height:1.65;
+}
+.hint b{color:var(--text-2)}
+.sheet-foot{display:flex;gap:8px;margin-top:18px;justify-content:flex-end}
+.sheet .x{position:absolute;top:0;right:0;border:0;background:transparent;color:var(--text-4);
+  font-size:16px;cursor:pointer;padding:8px 12px}
+.sheet .x:hover{color:var(--text-1)}
+
+/* ════════════ 设计说明 ════════════ */
+.notes{margin-top:30px;display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.note{
+  background:var(--pane);border:1px solid var(--border);border-radius:var(--r-pane);
+  padding:15px 17px;
+}
+.note h3{font-size:12.5px;font-weight:600;color:var(--accent);margin-bottom:9px;letter-spacing:.2px}
+.note p{font-size:12.5px;color:var(--text-3);line-height:1.8;margin-bottom:8px}
+.note p:last-child{margin-bottom:0}
+.note code{font-family:var(--font-mono);font-size:11.5px;background:var(--app-bg);
+  padding:1px 5px;border-radius:4px;color:var(--text-2)}
+.note b{color:var(--text-2);font-weight:600}
+.note.wide{grid-column:1 / -1}
+.note ul{margin:0 0 8px 16px;font-size:12.5px;color:var(--text-3);line-height:1.85}
+.note li::marker{color:var(--text-5)}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="hd">
+    <h1>legion · MCP 管理 v1</h1>
+    <div class="sub">
+      左栏「系统 → MCP」那个条目点亮之后的界面。<b>点开替换整个 stage</b>（v9 规范），不是弹窗、不是抽屉。
+      两个视图：<b>发现</b>（社区 hub，装之前看）· <b>已安装</b>（管理，装之后管）。
+      ⭐ 这一版的重点是把 <b>token 成本</b>摆出来 —— #341 算出来的数据第一次露脸。
+    </div>
+  </div>
+
+  <!-- ══════════ 应用外框 ══════════ -->
+  <div class="app">
+
+    <!-- 左栏 -->
+    <aside class="side">
+      <div class="grp">系统</div>
+      <div class="nav"><svg viewBox="0 0 24 24"><path d="m3 17 2 2 4-4"/><path d="m3 7 2 2 4-4"/><path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/></svg>我的待办</div>
+      <div class="nav"><svg viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M16 2v4"/><path d="M8 2v4"/><path d="M3 10h18"/></svg>我的日程</div>
+      <div class="nav"><svg viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/></svg>资料库</div>
+      <div class="nav"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg>定时任务</div>
+      <div class="nav on"><svg viewBox="0 0 24 24"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>MCP</div>
+      <div class="nav"><svg viewBox="0 0 24 24"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>Skills</div>
+
+      <div class="grp">伙伴</div>
+      <div class="nav"><span class="ico" style="width:20px;height:20px;font-size:10px;border-radius:6px;background:#2b3a52">阿</span>阿历</div>
+      <div class="nav"><span class="ico" style="width:20px;height:20px;font-size:10px;border-radius:6px;background:#4a3a2b">t1</span>t1</div>
+      <div class="push"></div>
+      <div class="nav"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M9.7 4.1a2.3 2.3 0 0 1 4.6 0 2.3 2.3 0 0 0 3.3 1.9 2.3 2.3 0 0 1 2.3 4 2.3 2.3 0 0 0 0 3.9 2.3 2.3 0 0 1-2.3 4 2.3 2.3 0 0 0-3.3 1.9 2.3 2.3 0 0 1-4.6 0 2.3 2.3 0 0 0-3.3-1.9 2.3 2.3 0 0 1-2.3-4 2.3 2.3 0 0 0 0-3.9 2.3 2.3 0 0 1 2.3-4 2.3 2.3 0 0 0 3.3-1.9"/></svg>设置</div>
+    </aside>
+
+    <!-- stage -->
+    <main class="stage">
+      <div class="panel" style="position:relative">
+
+        <!-- 标题栏 42px -->
+        <header class="pbar">
+          <h2>MCP 服务器</h2>
+          <div class="seg">
+            <button id="tab-hub" class="on" onclick="switchTab('hub')">发现</button>
+            <button id="tab-inst" onclick="switchTab('inst')">已安装 <span style="opacity:.55">3</span></button>
+          </div>
+          <div class="rt">
+            <button class="btn ghost" onclick="alert('（稿子）刷新所有 server 能力面 + 重算成本')">重新检测</button>
+          </div>
+        </header>
+
+        <div class="pbody">
+
+          <!-- ══════════ 视图 A：发现 ══════════ -->
+          <section id="v-hub">
+            <div class="search">
+              <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+              <span class="ph">搜索 MCP 服务器 — GitHub、Postgres、Figma…</span>
+            </div>
+
+            <div class="sec">
+              <h3>发现</h3>
+              <span class="sec-note">精选，以及官方 MCP Registry</span>
+            </div>
+
+            <div class="grid">
+
+              <div class="card" onclick="openSheet('GitHub','Model Context Protocol · npx','GitHub 上的仓库、Issue、PR、Actions 和代码搜索。','github','npx -y @modelcontextprotocol/server-github','G','#24292f')">
+                <div class="top">
+                  <div class="ico" style="background:#24292f">G</div>
+                  <div style="min-width:0">
+                    <div class="nm">GitHub</div>
+                    <div class="meta"><span class="src">Model Context Protocol</span><span class="tag">npx</span></div>
+                  </div>
+                </div>
+                <div class="desc">GitHub 上的仓库、Issue、PR、Actions 和代码搜索。</div>
+                <div class="foot"><span class="id">github</span><button class="btn">添加</button></div>
+              </div>
+
+              <div class="card" onclick="openSheet('Filesystem','Model Context Protocol · npx','读、写、搜索文件，仅限你允许的文件夹。','filesystem','npx -y @modelcontextprotocol/server-filesystem','F','#3f6b52')">
+                <div class="top">
+                  <div class="ico" style="background:#3f6b52">F</div>
+                  <div style="min-width:0">
+                    <div class="nm">Filesystem</div>
+                    <div class="meta"><span class="src">Model Context Protocol</span><span class="tag">npx</span></div>
+                  </div>
+                </div>
+                <div class="desc">读、写、搜索文件，仅限你允许的文件夹。</div>
+                <div class="foot"><span class="id">filesystem</span><button class="btn">添加</button></div>
+              </div>
+
+              <div class="card" onclick="openSheet('Playwright','Microsoft · npx','驱动真实浏览器：打开页面、点击、输入，并通过无障碍树读取页面。','playwright','npx @playwright/mcp','P','#2f6b4f')">
+                <div class="top">
+                  <div class="ico" style="background:#2f6b4f">P</div>
+                  <div style="min-width:0">
+                    <div class="nm">Playwright</div>
+                    <div class="meta"><span class="src">Microsoft</span><span class="tag">npx</span></div>
+                  </div>
+                </div>
+                <div class="desc">驱动真实浏览器：打开页面、点击、输入，并通过无障碍树读取页面。</div>
+                <div class="foot"><span class="id">playwright</span><button class="btn">添加</button></div>
+              </div>
+
+              <div class="card" onclick="openSheet('Chrome DevTools','Google · npx','控制并检查运行中的 Chrome：控制台、网络、性能追踪和截图。','chrome-devtools','npx chrome-devtools-mcp','C','#1a73e8')">
+                <div class="top">
+                  <div class="ico" style="background:#1a73e8">C</div>
+                  <div style="min-width:0">
+                    <div class="nm">Chrome DevTools</div>
+                    <div class="meta"><span class="src">Google</span><span class="tag">npx</span></div>
+                  </div>
+                </div>
+                <div class="desc">控制并检查运行中的 Chrome：控制台、网络、性能追踪和截图。</div>
+                <div class="foot"><span class="id">chrome-devtools</span><button class="btn">添加</button></div>
+              </div>
+
+              <div class="card" onclick="openSheet('Postgres','Model Context Protocol · npx','只读查询 Postgres 数据库，可查看 schema。','postgres','npx -y @modelcontextprotocol/server-postgres','Pg','#336791')">
+                <div class="top">
+                  <div class="ico" style="background:#336791">Pg</div>
+                  <div style="min-width:0">
+                    <div class="nm">Postgres</div>
+                    <div class="meta"><span class="src">Model Context Protocol</span><span class="tag">npx</span></div>
+                  </div>
+                </div>
+                <div class="desc">只读查询 Postgres 数据库，可查看 schema。</div>
+                <div class="foot"><span class="id">postgres</span><button class="btn">添加</button></div>
+              </div>
+
+              <div class="card" onclick="openSheet('Sentry','Sentry · 远程','Sentry 中的问题、错误和追踪，以及 Seer 的分析。','sentry','https://mcp.sentry.dev/mcp','S','#7c3aed')">
+                <div class="top">
+                  <div class="ico" style="background:#7c3aed">S</div>
+                  <div style="min-width:0">
+                    <div class="nm">Sentry</div>
+                    <div class="meta"><span class="src">Sentry</span><span class="tag">远程</span><span class="tag warn">需登录</span></div>
+                  </div>
+                </div>
+                <div class="desc">Sentry 中的问题、错误和追踪，以及 Seer 的分析。</div>
+                <div class="foot"><span class="id">sentry</span><button class="btn">添加</button></div>
+              </div>
+
+              <div class="card" onclick="openSheet('Linear','Linear · 远程','查找、创建和更新 Linear 的 Issue、项目和评论。','linear','https://mcp.linear.app/mcp','L','#5e6ad2')">
+                <div class="top">
+                  <div class="ico" style="background:#5e6ad2">L</div>
+                  <div style="min-width:0">
+                    <div class="nm">Linear</div>
+                    <div class="meta"><span class="src">Linear</span><span class="tag">远程</span><span class="tag warn">需登录</span></div>
+                  </div>
+                </div>
+                <div class="desc">查找、创建和更新 Linear 的 Issue、项目和评论。</div>
+                <div class="foot"><span class="id">linear</span><button class="btn">添加</button></div>
+              </div>
+
+              <div class="card" onclick="openSheet('Notion','Notion · 远程','搜索、读写 Notion 工作区中的页面和数据库。','notion','https://mcp.notion.com/mcp','N','#1f1f1f')">
+                <div class="top">
+                  <div class="ico" style="background:#1f1f1f;border:1px solid var(--border-hi)">N</div>
+                  <div style="min-width:0">
+                    <div class="nm">Notion</div>
+                    <div class="meta"><span class="src">Notion</span><span class="tag">远程</span><span class="tag warn">需登录</span></div>
+                  </div>
+                </div>
+                <div class="desc">搜索、读写 Notion 工作区中的页面和数据库。</div>
+                <div class="foot"><span class="id">notion</span><button class="btn">添加</button></div>
+              </div>
+
+              <div class="card" onclick="openSheet('Fetch','Model Context Protocol · uvx','抓取网页并转成 Markdown。','fetch','uvx mcp-server-fetch','⇣','#4a5568')">
+                <div class="top">
+                  <div class="ico" style="background:#4a5568">⇣</div>
+                  <div style="min-width:0">
+                    <div class="nm">Fetch</div>
+                    <div class="meta"><span class="src">Model Context Protocol</span><span class="tag">uvx</span></div>
+                  </div>
+                </div>
+                <div class="desc">抓取网页并转成 Markdown。</div>
+                <div class="foot"><span class="id">fetch</span><span class="done">✓ 已添加</span></div>
+              </div>
+
+              <div class="card" onclick="openSheet('Memory','Model Context Protocol · npx','Agent 跨对话保留的知识图谱。','memory','npx -y @modelcontextprotocol/server-memory','M','#6b46c1')">
+                <div class="top">
+                  <div class="ico" style="background:#6b46c1">M</div>
+                  <div style="min-width:0">
+                    <div class="nm">Memory</div>
+                    <div class="meta"><span class="src">Model Context Protocol</span><span class="tag">npx</span></div>
+                  </div>
+                </div>
+                <div class="desc">Agent 跨对话保留的知识图谱。</div>
+                <div class="foot"><span class="id">memory</span><span class="done">✓ 已添加</span></div>
+              </div>
+
+              <div class="card" onclick="openSheet('Time','Model Context Protocol · uvx','任意地点的当前时间，以及时区换算。','time','uvx mcp-server-time','⏱','#2c5282')">
+                <div class="top">
+                  <div class="ico" style="background:#2c5282">⏱</div>
+                  <div style="min-width:0">
+                    <div class="nm">Time</div>
+                    <div class="meta"><span class="src">Model Context Protocol</span><span class="tag">uvx</span></div>
+                  </div>
+                </div>
+                <div class="desc">任意地点的当前时间，以及时区换算。</div>
+                <div class="foot"><span class="id">time</span><button class="btn">添加</button></div>
+              </div>
+
+              <div class="card" onclick="openSheet('Gitea','自建 · stdio','Gitea 上的仓库、Issue、PR 和代码搜索。','gitea','stdio · gitea-mcp','Gi','#1a6b4a')">
+                <div class="top">
+                  <div class="ico" style="background:#1a6b4a">Gi</div>
+                  <div style="min-width:0">
+                    <div class="nm">Gitea</div>
+                    <div class="meta"><span class="src">自建</span><span class="tag">stdio</span></div>
+                  </div>
+                </div>
+                <div class="desc">Gitea 上的仓库、Issue、PR 和代码搜索。</div>
+                <div class="foot"><span class="id">gitea</span><span class="done">✓ 已添加</span></div>
+              </div>
+
+            </div>
+          </section>
+
+          <!-- ══════════ 视图 B：已安装 ══════════ -->
+          <section id="v-inst" hidden>
+
+            <div class="listbar">
+              <span class="lb">资源库中 · 3 个</span>
+              <div class="rt">
+                <button class="btn ghost">A→Z</button>
+                <button class="btn ghost" style="color:var(--accent)">按成本 ↓</button>
+                <button class="btn ghost">…</button>
+              </div>
+            </div>
+
+            <!-- 总账 -->
+            <div class="tally">
+              全平台 attach 一次的总代价
+              <b>≈ 89.7k tokens</b>
+              <span style="color:var(--text-5)">（最大的一条占 98%）</span>
+              <span class="sp">窗口占比 69% · 估算</span>
+            </div>
+
+            <!-- ── tushare：成本吓人的那类，默认展开 ── -->
+            <div class="srv open">
+              <div class="row" onclick="toggle(this)">
+                <div class="ico" style="background:#8a5a2b;width:26px;height:26px;border-radius:7px;font-size:11px">T</div>
+                <div style="min-width:0">
+                  <div class="nm">tushare <span class="dot"></span><span class="cnt">270 个工具</span></div>
+                </div>
+                <div class="cost high">≈88.1k <span class="u">tok</span></div>
+                <svg class="chev" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>
+              </div>
+              <div class="cmd">https://api.tushare.pro/mcp/ · 远程</div>
+
+              <div class="body">
+
+                <!-- ⭐ 成本分解 -->
+                <div class="breakdown">
+                  <div class="lbl">
+                    成本 <b>≈88,061 tokens</b>
+                    <span class="warn">一个正常上下文窗口的大半</span>
+                  </div>
+                  <div class="bar">
+                    <i class="b-nm" style="width:0.9%"></i>
+                    <i class="b-ds" style="width:22.1%"></i>
+                    <i class="b-sc" style="width:76.9%"></i>
+                    <i class="b-js" style="width:0.1%"></i>
+                  </div>
+                  <div class="legend">
+                    <span><em class="b-nm" style="background:#4a6fa5"></em>工具名 0.8k</span>
+                    <span><em style="background:#5f8f6f"></em>描述 19.5k</span>
+                    <span><em style="background:#a5704a"></em>参数 schema 67.8k</span>
+                    <span><em style="background:var(--border-strong)"></em>JSON 结构 0.3k</span>
+                  </div>
+                </div>
+
+                <!-- 工具列表（只列最贵的几条示范） -->
+                <div class="tool">
+                  <div class="t-main">
+                    <div class="t-nm">stk_factor_pro</div>
+                    <div class="t-ds">/数据接口/沪深股票/行情数据/股票技术面因子(专业版)-获取股票技术面因子数据，单次最大提取 10000 行数据…</div>
+                  </div>
+                  <div class="t-cost">≈1.2k</div>
+                  <div class="sw on" onclick="flip(event,this)"></div>
+                </div>
+                <div class="tool">
+                  <div class="t-main">
+                    <div class="t-nm">weekly</div>
+                    <div class="t-ds">/数据接口/沪深股票/行情数据/周线行情-获取A股周线行情，单次最多返回 6000 条。参数约束：ts_code,trade_date 至少输入一个参数</div>
+                  </div>
+                  <div class="t-cost">≈0.9k</div>
+                  <div class="sw on" onclick="flip(event,this)"></div>
+                </div>
+                <div class="tool">
+                  <div class="t-main">
+                    <div class="t-nm">daily</div>
+                    <div class="t-ds">/数据接口/沪深股票/行情数据/日线行情-获取A股日线行情，单次最多返回 6000 条…</div>
+                  </div>
+                  <div class="t-cost">≈0.9k</div>
+                  <div class="sw on" onclick="flip(event,this)"></div>
+                </div>
+                <div class="tool" style="padding-left:0">
+                  <div class="t-main">
+                    <div class="t-nm" style="color:var(--text-4);font-family:var(--font-sans);font-size:11.5px">… 其余 267 个工具</div>
+                  </div>
+                  <div class="t-cost" style="color:var(--text-4)">≈85.1k</div>
+                </div>
+
+                <!-- ⚠️ 平台域语义：硬要求文案 -->
+                <div class="notice">
+                  <svg viewBox="0 0 24 24"><path d="M12 9v4"/><path d="M12 17h.01"/><circle cx="12" cy="12" r="9"/></svg>
+                  <div>这里关掉的工具，<b>本平台所有 agent 都不能用</b> —— 这是硬边界，不是「只是不显示」。<br>
+                  agent 自己 attach 时写 include 也拿不回来。</div>
+                </div>
+
+                <div class="acts">
+                  <button class="btn ghost">重新检测</button>
+                  <button class="btn ghost" style="margin-left:auto">查看原始 schema</button>
+                  <button class="btn danger">删除</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- ── gitea ── -->
+            <div class="srv">
+              <div class="row" onclick="toggle(this)">
+                <div class="ico" style="background:#1a6b4a;width:26px;height:26px;border-radius:7px;font-size:11px">Gi</div>
+                <div style="min-width:0">
+                  <div class="nm">gitea <span class="dot"></span><span class="cnt">10 个工具</span></div>
+                </div>
+                <div class="cost mid">≈1.5k <span class="u">tok</span></div>
+                <svg class="chev" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>
+              </div>
+              <div class="cmd">stdio · /Library/Application Support/ides/bin/gitea-mcp</div>
+              <div class="body">
+                <div class="breakdown">
+                  <div class="lbl">成本 <b>≈1,466 tokens</b></div>
+                  <div class="bar">
+                    <i class="b-nm" style="width:1.8%"></i>
+                    <i class="b-ds" style="width:10.9%"></i>
+                    <i class="b-sc" style="width:81.4%"></i>
+                    <i class="b-js" style="width:5.9%"></i>
+                  </div>
+                  <div class="legend">
+                    <span><em style="background:#4a6fa5"></em>工具名 0.03k</span>
+                    <span><em style="background:#5f8f6f"></em>描述 0.16k</span>
+                    <span><em style="background:#a5704a"></em>参数 schema 1.19k</span>
+                    <span><em style="background:var(--border-strong)"></em>JSON 结构 0.09k</span>
+                  </div>
+                </div>
+                <div class="tool">
+                  <div class="t-main">
+                    <div class="t-nm">get_file_contents</div>
+                    <div class="t-ds">Get file content and metadata</div>
+                  </div>
+                  <div class="t-cost">≈0.2k</div>
+                  <div class="sw on" onclick="flip(event,this)"></div>
+                </div>
+                <div class="tool">
+                  <div class="t-main">
+                    <div class="t-nm">issue_write</div>
+                    <div class="t-ds">Create, update, or comment on an issue</div>
+                  </div>
+                  <div class="t-cost">≈0.3k</div>
+                  <div class="sw on" onclick="flip(event,this)"></div>
+                </div>
+                <div class="notice">
+                  <svg viewBox="0 0 24 24"><path d="M12 9v4"/><path d="M12 17h.01"/><circle cx="12" cy="12" r="9"/></svg>
+                  <div>这里关掉的工具，<b>本平台所有 agent 都不能用</b> —— 这是硬边界，不是「只是不显示」。</div>
+                </div>
+                <div class="acts">
+                  <button class="btn ghost">重新检测</button>
+                  <button class="btn ghost" style="margin-left:auto">查看原始 schema</button>
+                  <button class="btn danger">删除</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- ── stopwatch ── -->
+            <div class="srv">
+              <div class="row" onclick="toggle(this)">
+                <div class="ico" style="background:#3a3a52;width:26px;height:26px;border-radius:7px;font-size:11px">⏱</div>
+                <div style="min-width:0">
+                  <div class="nm">stopwatch <span class="dot"></span><span class="cnt">4 个工具</span>
+                    <span class="tag" style="color:var(--text-4)">内置</span></div>
+                </div>
+                <div class="cost">≈0.15k <span class="u">tok</span></div>
+                <svg class="chev" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg>
+              </div>
+              <div class="cmd">in-process · 随 legion 一起启动</div>
+              <div class="body">
+                <div class="breakdown">
+                  <div class="lbl">成本 <b>≈154 tokens</b></div>
+                  <div class="bar">
+                    <i class="b-nm" style="width:12%"></i>
+                    <i class="b-ds" style="width:44%"></i>
+                    <i class="b-sc" style="width:38%"></i>
+                    <i class="b-js" style="width:6%"></i>
+                  </div>
+                  <div class="legend">
+                    <span><em style="background:#4a6fa5"></em>工具名 0.02k</span>
+                    <span><em style="background:#5f8f6f"></em>描述 0.07k</span>
+                    <span><em style="background:#a5704a"></em>参数 schema 0.06k</span>
+                  </div>
+                  <p style="font-size:11.5px;color:var(--text-4);margin-top:9px;line-height:1.65">
+                    这个 server 便宜是因为<b style="color:var(--text-3)">只有 4 个工具、描述都很短</b>。
+                    成本高低主要取决于<b style="color:var(--text-3)">工具数量 × schema 大小</b>，不是 description。
+                  </p>
+                </div>
+                <div class="tool">
+                  <div class="t-main"><div class="t-nm">stopwatch_start</div><div class="t-ds">秒表：开始 / 停止 / 读秒 / 列历史</div></div>
+                  <div class="t-cost">≈0.05k</div>
+                  <div class="sw on" onclick="flip(event,this)"></div>
+                </div>
+                <div class="acts">
+                  <button class="btn ghost">重新检测</button>
+                  <button class="btn danger" style="margin-left:auto">删除</button>
+                </div>
+              </div>
+            </div>
+
+            <div style="margin-top:14px">
+              <button class="btn ghost" onclick="switchTab('hub')">＋ 添加服务器</button>
+            </div>
+
+          </section>
+
+        </div>
+
+        <!-- ══════════ 安装卡 ══════════ -->
+        <div class="sheet" id="sheet" hidden onclick="if(event.target===this)closeSheet()">
+          <div class="sheet-card" style="position:relative">
+            <button class="x" onclick="closeSheet()">✕</button>
+            <div class="sheet-hd">
+              <div class="ico" id="s-ico" style="background:#24292f">G</div>
+              <div>
+                <h3 id="s-nm">GitHub</h3>
+                <div class="meta" id="s-meta">Model Context Protocol · npx</div>
+              </div>
+            </div>
+            <p class="desc" id="s-desc">GitHub 上的仓库、Issue、PR、Actions 和代码搜索。</p>
+            <dl class="kv">
+              <dt>标识</dt><dd id="s-id">github</dd>
+              <dt>启动方式</dt><dd id="s-cmd">npx -y @modelcontextprotocol/server-github</dd>
+              <dt>需要授权</dt><dd class="plain" id="s-auth">GitHub Personal Access Token</dd>
+            </dl>
+            <div class="hint">
+              <b>装完能看到它花多少 token。</b><br>
+              成本取决于工具数量和参数的 schema 大小 —— 有的 server 一装就吃掉半个上下文窗口，
+              所以这一步<b>先装再量</b>，量完再决定给谁用。
+            </div>
+            <div class="sheet-foot">
+              <button class="btn ghost" onclick="closeSheet()">取消</button>
+              <button class="btn primary" onclick="closeSheet()">安装</button>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </main>
+  </div>
+
+  <!-- ══════════ 设计说明 ══════════ -->
+  <div class="notes">
+
+    <div class="note">
+      <h3>① 为什么放这儿（不是弹窗）</h3>
+      <p>左栏「系统 → MCP」是个 <b>nav 条目</b>，按 v9 规范：<b>点开替换整个 stage</b>，跟待办 / 日程 / 资料库同构。</p>
+      <p>判据：它是<b>你要待着的地方</b>（挑 server、调工具开关），不是「路过一下」—— 后者才用覆盖层（设置那种）。</p>
+      <p>⚠️ 代码里 <code>nav.ts</code> 已经有 <code>id: "mcp"</code> 了，但 <code>platform/registry.ts</code> 的 <code>platformModules</code> 里<b>没登记</b>（只有 todo）⇒ 现在点了没反应。</p>
+    </div>
+
+    <div class="note">
+      <h3>② 两个视图的分工</h3>
+      <p><b>发现</b> = 装之前。回答「有什么可装的、它是干嘛的」。卡片网格，扫得快。</p>
+      <p><b>已安装</b> = 装之后。回答「我装的东西值不值、要不要关掉几个工具」。列表 + 展开。</p>
+      <p>判据：<b>装之前你关心「它能干什么」，装之后你关心「它要花多少」</b>—— 两件事的视觉密度完全不同，所以不是一个视图切个筛选，是两个视图。</p>
+    </div>
+
+    <div class="note wide" style="border-color:var(--accent-line)">
+      <h3>⭐ ③ token 成本怎么显示（这一版的核心）</h3>
+      <p><b>三级信息，逐层展开：</b></p>
+      <ul>
+        <li><b>行上</b>：<code>≈88.1k tok</code> —— 一眼看到量级，三档着色（<span style="color:var(--text-4)">灰 &lt;5k</span> / <span style="color:var(--accent)">琥珀 5k–30k</span> / <span style="color:var(--danger)">红 &gt;30k</span>）</li>
+        <li><b>展开</b>：<b>四段堆叠条</b>（工具名 / 描述 / schema / JSON 结构）+ 数值图例 —— 这是 #341 的 <code>breakdown()</code>，用来看「钱花在哪」</li>
+        <li><b>每行工具</b>：单条成本，配合开关用 —— 「关掉这个能省多少」</li>
+      </ul>
+      <p>⚠️ <b>不写「超过 X 就警告」的红线。</b> 判据见 #340：<b>不该在没有观测的地方做治理</b>。这里只把数字摆出来，
+      由人自己判断 —— 88k 对一个只用 tushare 的股票 agent 可能完全合理，对一个同时挂 5 个 server 的 agent 就是灾难。</p>
+      <p>⚠️ 标了<b>「估算」</b>：`cl100k_base` 基准，不一定是 agent 实际模型的 tokenizer。数字用途是<b>同量级比较</b>，不是账单。</p>
+    </div>
+
+    <div class="note">
+      <h3>④ 工具开关 ≠ WorkBuddy 那个</h3>
+      <p>参考图里写着「WorkBuddy 不能单独关闭工具：它们仍会拿到这个服务器的全部工具」—— 因为它按 agent 写配置文件。</p>
+      <p><b>legion 能做真的</b>（#314 批 4 已合并）：平台域过滤卡在 <code>mount()</code>，被排除的工具<b>结构上就到不了 agent</b>。</p>
+      <p>⚠️ 所以文案必须写清「<b>本平台所有 agent 都不能用</b>」—— 不能让人以为是「只是不显示」。</p>
+    </div>
+
+    <div class="note">
+      <h3>⑤ 还没画但要想清楚的</h3>
+      <ul>
+        <li><b>hub 里的数据从哪来</b> —— 现在没有 registry 源。第一版可以是内置一份精选清单，也可以是「手动粘贴 URL」。</li>
+        <li><b>「需登录」怎么走</b> —— 远程 server 要 OAuth，那是另一整条链路，不该塞进 v1。</li>
+        <li><b>多个 agent 各用各的</b> —— 现在只做了平台域（全局开关）。agent 域（谁挂了它）在 HUD 里，这里要不要显示「3 个 agent 在用」待定。</li>
+        <li><b>空态</b> —— 一个都没装时显示什么（稿里没画，留给你定）。</li>
+      </ul>
+    </div>
+
+  </div>
+
+</div>
+
+<script>
+function switchTab(which){
+  const hub = document.getElementById('v-hub');
+  const inst = document.getElementById('v-inst');
+  const th = document.getElementById('tab-hub');
+  const ti = document.getElementById('tab-inst');
+  const on = which === 'hub';
+  hub.hidden = !on;
+  inst.hidden = on;
+  th.classList.toggle('on', on);
+  ti.classList.toggle('on', !on);
+  document.querySelector('.pbody').scrollTop = 0;
+}
+function toggle(rowEl){
+  rowEl.parentElement.classList.toggle('open');
+}
+function flip(ev, el){
+  ev.stopPropagation();
+  el.classList.toggle('on');
+}
+function openSheet(nm, meta, desc, id, cmd, letter, color){
+  document.getElementById('s-nm').textContent = nm;
+  document.getElementById('s-meta').textContent = meta;
+  document.getElementById('s-desc').textContent = desc;
+  document.getElementById('s-id').textContent = id;
+  document.getElementById('s-cmd').textContent = cmd;
+  const ic = document.getElementById('s-ico');
+  ic.textContent = letter;
+  ic.style.background = color;
+  document.getElementById('sheet').hidden = false;
+}
+function closeSheet(){
+  document.getElementById('sheet').hidden = true;
+}
+</script>
+</body>
+</html>
