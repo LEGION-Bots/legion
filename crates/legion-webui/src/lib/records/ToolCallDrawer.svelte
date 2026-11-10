@@ -21,6 +21,8 @@
   import { ipc } from "$lib/ipc";
   import type { ToolCallDetail } from "$lib/ipc/contract";
   import { t } from "$lib/i18n/index.svelte";
+  // 键盘契约（Tab 陷阱 / Esc / 焦点归还）—— 与 TurnDrawer、工作台浮层共用同一份实现
+  import { modalTrap } from "$lib/ui/modal-trap";
   import { fmtDuration, localTime, SLOW_MS } from "./date";
 
   let { agentId, seq, onClose }: {
@@ -32,7 +34,6 @@
   let detail = $state<ToolCallDetail | null>(null);
   let loading = $state(true);
   let error = $state<string | null>(null);
-  let rootEl = $state<HTMLDivElement | null>(null);
 
   $effect(() => {
     let alive = true;
@@ -56,17 +57,6 @@
     };
   });
 
-  $effect(() => {
-    rootEl?.focus();
-  });
-
-  function onKeydown(e: KeyboardEvent) {
-    if (e.key === "Escape") {
-      e.preventDefault();
-      e.stopPropagation();
-      onClose();
-    }
-  }
 </script>
 
 <div class="tw-scrim" onclick={onClose} role="presentation"></div>
@@ -77,8 +67,7 @@
   aria-modal="true"
   aria-label={t().records.toolDetail}
   tabindex="-1"
-  bind:this={rootEl}
-  onkeydown={onKeydown}
+  use:modalTrap={{ enabled: true, onEscape: onClose }}
   data-testid="tool-drawer"
 >
   <div class="tw-head">
