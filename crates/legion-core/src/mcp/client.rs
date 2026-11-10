@@ -235,6 +235,23 @@ impl McpClient {
             .get("websiteUrl")
             .and_then(|v| v.as_str())
             .map(str::to_string);
+        // ⭐ `serverInfo.title`（2025-11-25）。
+        //
+        // ⚠️ 2026-11-10 t1 实测：真实生态里 `title` 比 `description` **填得多**
+        //    —— magpie 填了 `"Magpie MCP hub"` 但 `description` 是空的。
+        //    只读 `description` 等于扔掉了那个更容易拿到的字段。
+        let title = server_info
+            .get("title")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        // ⭐ `instructions` —— ⚠️ 在 `result` 的**顶层**，不是 `serverInfo` 里。
+        //
+        // ⚠️⚠️ 它**不进 HUD**（magpie 实测 656 字符，每轮付钱太贵，#230）。
+        //    只有 `legion_mcp list` 该显示它。
+        let instructions = res
+            .get("instructions")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
 
         // ⭐ **成本嗅探**（#341）—— 在这里算一次，跟 capability 一起存。
         //
@@ -252,6 +269,8 @@ impl McpClient {
             server_version,
             protocol_version,
             description,
+            title,
+            instructions,
             icons,
             website_url,
             tools,
@@ -435,6 +454,65 @@ mod tests {
             &*notified_log.lock().unwrap(),
             &["notifications/initialized"]
         );
+    }
+
+    /// ⭐⭐ `serverInfo.title` 和**顶层** `instructions` 都要读进来。#315
+    ///
+    /// ## 为什么这条值得单独写
+    ///
+    /// 2026-11-10 t1 拿真 server 实测（发 `2025-11-25`）：
+    ///
+    /// | server | `description` | `title` | `instructions` |
+    /// |---|---|---|---|
+    /// | gitea-mcp 1.7.0 | ❌ | ❌ | ❌ |
+    /// | magpie 0.1.3246 | ❌ | ✅ `"Magpie MCP hub"` | ✅ 656 字符 |
+    ///
+    /// ⇒ 两个坑：
+    /// 1. **`description` 在真实生态里几乎没人填，`title` 反而填得多** ——
+    ///    原来只读 `description` 等于扔掉了那个更容易拿到的字段。
+    /// 2. **`instructions` 在 `result` 的顶层，不在 `serverInfo` 里** ——
+    ///    放错位置会静默拿到 `None`（不报错、不 warn）。
+    #[test]
+    fn connect_reads_title_and_top_level_instructions() {
+        let t = Scripted::new(vec![
+            ok(json!({
+                "protocolVersion": "2025-11-25",
+                "serverInfo": {
+                    "name": "magpie",
+                    "title": "Magpie MCP hub",
+                    "version": "0.1.3246"
+                },
+                "instructions": "Tools of deepseek ..."
+            })),
+            ok(json!({ "tools": [] })),
+            ok(json!({ "resources": [] })),
+        ]);
+        let cap = McpClient::new(Box::new(t)).connect().unwrap();
+
+        assert_eq!(cap.title.as_deref(), Some("Magpie MCP hub"));
+        // ⚠️ 这条正是真实情况：有 title、没 description
+        assert_eq!(cap.description, None);
+        assert_eq!(cap.instructions.as_deref(), Some("Tools of deepseek ..."));
+    }
+
+    /// ⚠️ 老 server（2025-06-18 之前）一个都不给 ⇒ 全 `None`，**不能报错**。
+    ///
+    /// 这是升级的兼容性底线：三个新字段全是 Optional。
+    #[test]
+    fn connect_tolerates_server_without_title_or_instructions() {
+        let t = Scripted::new(vec![
+            ok(json!({
+                "protocolVersion": "2025-06-18",
+                "serverInfo": { "name": "Gitea MCP Server", "version": "1.7.0" }
+            })),
+            ok(json!({ "tools": [] })),
+            ok(json!({ "resources": [] })),
+        ]);
+        let cap = McpClient::new(Box::new(t)).connect().unwrap();
+
+        assert_eq!(cap.title, None);
+        assert_eq!(cap.description, None);
+        assert_eq!(cap.instructions, None);
     }
 
     /// ⚠️ 有的 server **没有工具 / 没有资源**（或没实现这两个方法）——

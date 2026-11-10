@@ -86,12 +86,14 @@ async fn mcp_inventory_reaches_system_prompt() {
         entries: vec![
             McpEntry {
                 description: None,
+                title: None,
                 id: "stopwatch".to_string(),
                 state: McpState::Ready { tools: 3 },
                 attached: 3,
             },
             McpEntry {
                 description: None,
+                title: None,
                 id: "github".to_string(),
                 state: McpState::Failed {
                     why: "connection refused".to_string(),

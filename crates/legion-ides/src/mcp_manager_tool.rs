@@ -138,11 +138,11 @@ impl LegionMcpTool {
             //
             // ⚠️ 但 `error` 保留 —— 它不是状态，是「**拿不到工具，因为……**」。
             //    去掉它，agent 会以为这是个空 server，而不是坏了。
-            let (tools, why, cost) = match status {
-                McpServerStatus::Stopped => (0, None, None),
+            let (tools, why, cost, cap) = match status {
+                McpServerStatus::Stopped => (0, None, None, None),
                 // ⭐ **成本也一起报**（#341）：装它的代价，跟「有几个工具」并列
-                McpServerStatus::Ready(cap) => (cap.tools.len(), None, Some(&cap.cost)),
-                McpServerStatus::Failed { why } => (0, Some(why.clone()), None),
+                McpServerStatus::Ready(cap) => (cap.tools.len(), None, Some(&cap.cost), Some(cap)),
+                McpServerStatus::Failed { why } => (0, Some(why.clone()), None, None),
             };
             // ⭐ 磁盘上有没有它的配置（issue #175 的 P3，t1 提的）
             //
@@ -162,6 +162,22 @@ impl LegionMcpTool {
                 "tools": tools,
                 // ⚠️ 失败原因**原样照抄**，不加工 —— 至少能让人搜
                 "error": why,
+                // ⭐⭐ **server 自己说的「我是干嘛的」**（#315 的剩下那一半）
+                //
+                // ## 为什么在 list 而不在 HUD
+                //
+                // HUD 每轮都要付 token。`description` / `title` 短（实测 14~33 字符），
+                // 放 HUD 划算；但 **`instructions` magpie 实测 656 字符** ——
+                // 每轮付 656 × 轮数 就为了说一句「怎么用」，那是白烧（#230 已论）。
+                //
+                // ⇒ **长的待按需查的地方，短的待每轮付钱的地方。**
+                // list 就是那个「按需查」的地方 —— agent 主动调，付一次。
+                //
+                // ⚠️ `null` = 没起来（Stopped / Failed）—— 没握手就拿不到 `serverInfo`。
+                //    跟 `cost` 同一个语义：null 是「不知道」，不是「没有」。
+                "title": cap.and_then(|c| c.title.clone()),
+                "description": cap.and_then(|c| c.description.clone()),
+                "instructions": cap.and_then(|c| c.instructions.as_deref()).map(clip_instructions),
                 // ⭐ 第三层：挂给我了没
                 "attached_to_me": mine.iter().any(|m| m == id),
                 // ⭐ 第四层：配置还在不在磁盘上
@@ -771,5 +787,81 @@ pub(crate) fn read_glob_list(args: &serde_json::Value, key: &str) -> anyhow::Res
         Some(other) => Err(anyhow::anyhow!(
             "{key} 只能是字符串或字符串数组，收到的是：{other}"
         )),
+    }
+}
+
+/// 把 `instructions` 压到**一次工具返回扛得住的长度**。
+///
+/// ## ⚠️ 为什么不直接给原文
+///
+/// 协议对 `instructions` **没有大小上限** —— 一个失控的 server 给 5 万字符，
+/// 一次 `list` 就能把 context 冲掉，而 agent 本来只是想看一眼「这 server 是干嘛的」。
+///
+/// magpie 实测 **656 字符**是正常量级，我们要防的是那个不正常的。
+///
+/// ## ⚠️ 为什么不像 HUD 那样压成一行
+///
+/// HUD **必须**一行（行结构 = prompt cache 的前提，见 `sensing::sanitize_for_hud`）。
+/// `list` 是 JSON 返回，多行本来就正常 —— 而 instructions 的原文就是一份
+/// 分了段、带列表的说明，压成一行等于把它变得难读。
+///
+/// ⚠️ 截断时**明说原文总长**，不悄悄砍 —— 跟 `sanitize_for_hud` 的 `…`
+/// 同一个道理：让人知道「你看到的不是全部」，而不是以为原文就那样。
+fn clip_instructions(raw: &str) -> String {
+    const MAX: usize = 2000;
+    let total = raw.chars().count();
+    if total <= MAX {
+        return raw.to_string();
+    }
+    let head: String = raw.chars().take(MAX).collect();
+    format!("{head}…（已截断：原文共 {total} 字符）")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clip_instructions;
+
+    /// ⚠️ `instructions` 超长必须**截断并明说原长** —— 不能悄悄砍。
+    ///
+    /// ## 为什么不直接给原文
+    ///
+    /// 协议对 `instructions` **没有大小上限**。magpie 实测 656 字符是正常量级，
+    /// 但一个失控的 server 给 5 万字符，一次 `list` 就能把 context 冲掉 ——
+    /// 而 agent 本来只是想看一眼「这 server 是干嘛的」。
+    #[test]
+    fn clip_instructions_超长时截断并标出原长() {
+        // 短的原样返回（一个字都不动）
+        let short = "用这个 server 之前先读 README";
+        assert_eq!(clip_instructions(short), short);
+
+        // 长的：截断 + 带原长
+        let long = "啊".repeat(5000);
+        let clipped = clip_instructions(&long);
+        let head: String = clipped.chars().take(60).collect();
+        assert!(clipped.contains('…'), "截断要明示（用 …）：{head}");
+        assert!(
+            clipped.contains("5000"),
+            "要告诉人原文多长，否则会以为原文就这么短：{head}"
+        );
+        // 结果本身得是「一次返回扛得住」的量级
+        assert!(
+            clipped.chars().count() <= 2100,
+            "截断后还是太长：{} 字符",
+            clipped.chars().count()
+        );
+    }
+
+    /// ⚠️ 边界：正好等于上限时**不该**被截（差一错误会在这里现形）。
+    #[test]
+    fn clip_instructions_正好等于上限不截断() {
+        let exactly = "啊".repeat(2000);
+        assert_eq!(
+            clip_instructions(&exactly),
+            exactly,
+            "2000 字符正好在上限上"
+        );
+
+        let over = "啊".repeat(2001);
+        assert!(clip_instructions(&over).contains('…'), "2001 就该截了");
     }
 }

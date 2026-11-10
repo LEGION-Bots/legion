@@ -300,6 +300,21 @@ pub struct McpEntry {
     /// ⚠️ **不可信输入**（server 自己说的）：只用于显示，绝不进决策。
     /// ⚠️ 只有 `Ready` 时才有（没握手拿不到 `serverInfo`）—— 这是如实，不是失败。
     pub description: Option<String>,
+
+    /// ⭐ **server 自报的短标题**（`serverInfo.title`，2025-11-25）。
+    ///
+    /// ## 为什么单独存，不在投影时合并进 `description`
+    ///
+    /// 两者是**不同字段说的不同话**：
+    /// - `description` = 一篇介绍（stopwatch：33 字符）
+    /// - `title` = 名字的副标题（magpie：`"Magpie MCP hub"`，14 字符）
+    ///
+    /// 2026-11-10 t1 实测：**真实生态里 `title` 填得比 `description` 多**
+    /// （magpie 有 title、无 description；gitea 两个都没）。
+    ///
+    /// ⇒ `McpEntry` **如实**分开存（这里不加工），
+    ///    fallback 的取值优先序是**显示层**的事，在 `McpSensor::read` 里做。
+    pub title: Option<String>,
 }
 
 /// server 的连接状态 —— ⚠️ 这是 [`McpServerStatus`] 的**投影**，不是第二个事实源。
@@ -462,14 +477,23 @@ impl Sensor for McpSensor {
             return vec![];
         }
 
-        // 每 server 一行：`  - id (ready, 3 tools, 0 attach)`
+        // 每 server 一行：`  - id "用途" (3 tools, 0 attach)`
         let mut body = String::new();
         for e in &entries {
-            // 有 description 就带上 —— 这是 agent **决定要不要用**的唯一依据
-            let desc = match e.description.as_deref().map(sanitize_for_hud) {
-                Some(d) if !d.is_empty() => format!(" \"{}\"", d),
-                _ => String::new(),
-            };
+            // ⭐ 取值优先序：**description → title → 什么都不显示**
+            //
+            // ⚠️ 为什么不是「只用 description」：2026-11-10 实测真实 server ——
+            //    magpie 填了 `serverInfo.title` 但 `description` 是空的。
+            //    只认 description = 丢掉那个更容易拿到的字段（见 `McpEntry::title`）。
+            //
+            // ⚠️ `sanitize_for_hud` 可能把整段压成空串（全是空白）⇒ 也退到下一个。
+            let desc = [e.description.as_deref(), e.title.as_deref()]
+                .into_iter()
+                .flatten()
+                .map(sanitize_for_hud)
+                .find(|d| !d.is_empty())
+                .map(|d| format!(" \"{d}\""))
+                .unwrap_or_default();
             body.push_str(&format!(
                 "\n  - {}{} ({})",
                 e.id,
@@ -1182,6 +1206,7 @@ mod tests {
             state,
             attached,
             description: None,
+            title: None,
         }
     }
 
@@ -1192,6 +1217,18 @@ mod tests {
             state: McpState::Ready { tools },
             attached,
             description: Some(desc.to_string()),
+            title: None,
+        }
+    }
+
+    /// 只有 `title`、没有 `description` 的条目（magpie 的实况）。
+    fn entry_with_title(id: &str, title: &str, tools: usize, attached: usize) -> McpEntry {
+        McpEntry {
+            id: id.to_string(),
+            state: McpState::Ready { tools },
+            attached,
+            description: None,
+            title: Some(title.to_string()),
         }
     }
 
@@ -1244,6 +1281,83 @@ mod tests {
         );
         // ⚠️ 而「状态」仍然不报（#317 的口径没被这次改动破坏）
         assert!(!out[0].1.contains("ready"), "不该冒出 ready");
+    }
+
+    /// ⭐⭐ **只有 `title`、没有 `description` 时 → 用 `title`**（magpie 的实况）。
+    ///
+    /// 2026-11-10 t1 实测：真实生态里 `title` 填得比 `description` **多**
+    /// —— magpie 有 `"Magpie MCP hub"` 但 `description` 是 `null`。
+    /// 只认 `description` = 那一行什么都没显示。
+    #[test]
+    fn mcp_hud_没有_description_时退到_title() {
+        let out = mcp_sensor(vec![entry_with_title("magpie", "Magpie MCP hub", 3, 0)]).read();
+
+        assert!(
+            out[0].1.contains("\"Magpie MCP hub\""),
+            "没 description 就该用 title，实际：{:?}",
+            out[0].1
+        );
+    }
+
+    /// ⚠️ **两个都有 ⇒ `description` 优先**（它说的是「干什么」而不是「叫什么」）。
+    #[test]
+    fn mcp_hud_description_优先于_title() {
+        let mut e = entry_with_desc("both", "真正的用途说明", 3, 0);
+        e.title = Some("副标题".to_string());
+        let out = mcp_sensor(vec![e]).read();
+
+        assert!(out[0].1.contains("真正的用途说明"), "实际：{:?}", out[0].1);
+        assert!(
+            !out[0].1.contains("副标题"),
+            "有 description 时不该再放 title"
+        );
+    }
+
+    /// ⚠️ **两个都没有 ⇒ 不显示空引号**。
+    ///
+    /// 空引号 `\"\"` 比不显示更坏 —— agent 会以为「它说了什么但内容为空」，
+    /// 而实际情况是「它什么都没说」。
+    #[test]
+    fn mcp_hud_两个都没有时不显示空引号() {
+        let out = mcp_sensor(vec![entry("bare", McpState::Ready { tools: 2 }, 0)]).read();
+
+        assert!(
+            !out[0].1.contains("\"\""),
+            "不能出现空引号，实际：{:?}",
+            out[0].1
+        );
+        assert!(
+            out[0].1.contains("  - bare (2 tools, 0 attach)"),
+            "{:?}",
+            out[0].1
+        );
+    }
+
+    /// ⚠️ `title` **也要过 `sanitize_for_hud`** —— 它同样是 server 说的不可信文本。
+    ///
+    /// 只处理 description、把 title 直塞，等于给换行开了一个后门。
+    #[test]
+    fn title_也要被压平_被截断() {
+        let out = mcp_sensor(vec![
+            entry_with_title("multi", "第一行\n第二行", 1, 0),
+            entry_with_title("long", &"啊".repeat(200), 1, 0),
+        ])
+        .read();
+
+        let body = &out[0].1;
+        let lines: Vec<&str> = body.lines().filter(|l| l.contains("multi")).collect();
+        assert_eq!(lines.len(), 1, "title 里的换行也得压平：{:?}", body);
+        assert!(lines[0].contains("第一行 第二行"), "{:?}", lines[0]);
+
+        let long_line = body
+            .lines()
+            .find(|l| l.contains("long"))
+            .expect("long 丢了");
+        assert!(
+            long_line.contains('…'),
+            "超长 title 也要截断：{:?}",
+            long_line
+        );
     }
 
     /// ⭐⭐ **server 自报的文本不能破坏 HUD 的行结构**。

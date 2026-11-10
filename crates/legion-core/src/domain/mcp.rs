@@ -245,6 +245,30 @@ pub(crate) fn enabled_by_default() -> bool {
 // ============ ② 运行时状态（"跑起来是什么样"）============
 
 /// 一个 server 的**连接状态**。
+///
+/// ## ⚠️ 为什么 `Ready` 带着一个大结构体、而**不 ** Box 掉
+///
+/// 2026-11-10（#315 补 `title` / `instructions`）把 `ServerCapability` 推过
+/// 272 字节，clippy 报 `large_enum_variant`（Ready 比 Failed 大 11 倍）。
+///
+/// **看过之后决定不 Box**，因为这条警告想防的「复制开销」在这里不存在：
+///
+/// | 访问路径 | 返回什么 |
+/// |---|---|
+/// | `McpManager::list()` | `Vec<(&str, &McpServerConfig, &McpServerStatus)>` |
+/// | `McpManager::status(id)` | `Option<&McpServerStatus>` |
+/// | `McpManager::capability(id)` | `Option<&ServerCapability>` |
+///
+/// ⇒ **全部是引用**，构造时是 move。`grep` 过全仓，没有任何一处把
+/// `McpServerStatus` / `ServerCapability` clone 出来。
+///
+/// ⇒ 也就是说：用箱子把 272 字节搬到堆上，换来的收益是 0，代价是
+/// 全仓 22 处使用点加 `Box::new` / deref。**这是不必要的复杂度。**
+///
+/// ⚠️ 什么时候该回头把它改成 `Ready(Box<ServerCapability>)`：
+/// **一旦有人开始 `clone()` 这个 enum**（比如缓存多份状态快照）。
+/// 那时箱子就是真的省内存了，而不是白增一层间接。
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum McpServerStatus {
     /// 没起（还没 start，或已经 shutdown）
@@ -642,6 +666,41 @@ pub struct ServerCapability {
     /// ⚠️ **不可信输入**：这是 server 自己说的，只能用于**显示**，
     /// 绝不能进任何决策路径。
     pub description: Option<String>,
+    /// ⭐ **server 自报的短标题**（`serverInfo.title`，2025-11-25 新增，可选）。
+    ///
+    /// ## 为什么它比 description 更该信
+    ///
+    /// 2026-11-10 拿真 server 实测（t1）：
+    ///
+    /// | server | `description` | `title` |
+    /// |---|---|---|
+    /// | gitea-mcp 1.7.0 | ❌ 空 | ❌ 空 |
+    /// | magpie 0.1.3246 | ❌ 空 | ✅ `"Magpie MCP hub"`（14 字符）|
+    /// | 内置 stopwatch | ✅ 33 字符 | ❌ 空 |
+    ///
+    /// ⇒ **真实生态里 `title` 填得比 `description` 多**，因为它是「名字的副标题」，
+    /// 写起来比「介绍一下自己是干嘛的」便宜得多。
+    ///
+    /// ⚠️ 所以我们原来只读 `description` 等于扔掉了那个更容易拿到的字段。
+    /// HUD 的取值优先序：**description → title → 什么都没有**。
+    ///
+    /// ⚠️ **不可信输入**（同 `description`）：只用于显示，绝不进决策。
+    pub title: Option<String>,
+    /// ⭐ **server 的操作说明**（`initialize` 结果的**顶层** `instructions`，不是 `serverInfo` 里的）。
+    ///
+    /// ## ⚠️⚠️ 它**绝不能**进 HUD
+    ///
+    /// magpie 实测 **656 字符**。HUD 每轮都要付 token（#230 已论证），
+    /// 把 656 字符塞进每轮 prompt 就是拿 656 × 轮数 买一句「怎么用」。
+    ///
+    /// ⇒ 它只该出现在 **`legion_mcp list`**（agent 主动查、按需付一次）。
+    ///
+    /// ## 收它干什么
+    ///
+    /// 「attach 之前是盲的」那个洞（#314）—— `list` 里现在只有名字和一个
+    /// 数字，agent 看不出「这个 server 是干嘛的、装它划算吗」。
+    /// instructions 是**现成的**答案：它是 server 作者写给 client 的话。
+    pub instructions: Option<String>,
     /// ⭐ server 的视觉标识（已过安全校验，见 [`Icon`]）。
     pub icons: Vec<Icon>,
     /// ⭐ server 的文档 / 主页（可选）。
