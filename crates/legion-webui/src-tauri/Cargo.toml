@@ -31,6 +31,31 @@ tauri = { version = "2", features = ["protocol-asset"] }
 # 判据：用户点一个 pdf 附件，期望的是「用我平时的程序打开」，
 # 不是「legion 再弹一个 Edge 窗口」。后者还要自己管生命周期，是白付出的代价。
 tauri-plugin-opener = "2"
+# ⭐ **文件选择框**（输入框的「＋」按钮）
+#
+# 为什么不能用前端 `<input type="file">`：它只给 `File` 对象、**不给完整路径**。
+# 而附件卡的哲学是「插进去的就是那个真实文件的路径」（不落盘不复制）⇒ 没路径这事成立不了。
+#
+# ⚠️ 契约（`contract.ts` 的 `pickFiles`）早就声明好了，mock 也有假数据，
+#    **但 Rust 侧一直没实现** ⇒ 真机上点「＋」**什么都不发生**（静默）。
+#    本轮补上。
+tauri-plugin-dialog = "2"
+# ⭐ **剪贴板读取**（粘贴附件：截图 / 复制图片 / 复制文件路径）
+#
+# 为什么不用官方的 `tauri-plugin-clipboard-manager`：它**只支持 text / image /
+# html / rtf，不支持读文件列表**（没有 `readFiles`）⇒ 『Finder 复制文件粘贴』
+# 这条根本做不到。
+#
+# 为什么不用前端 `navigator.clipboard.read()`：WKWebView 上不可靠（要授权
+# 气泡、经常被拒），且**永远拿不到文件绝对路径**（浏览器安全模型）。
+# ⇒ 见 `src/clipboard_cmds.rs` 的模块注释。
+#
+# 跨平台由它兜住：macOS `NSFilenamesPboardType` / Windows `CF_HDROP` /
+# Linux `text/uri-list`。
+clipboard-rs = "0.2"
+# 粘贴的图片要落盘才有路径可引用（截图在磁盘上不存在）。
+# ⚠️ 这个包**早就在依赖图里**了（传递依赖），这里只是显式声明 —— 不新增编译量。
+tempfile = "3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # 平台内核 —— 壳依赖它（反过来不行）。它**不依赖 tauri**，能单跑。

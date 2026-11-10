@@ -668,6 +668,8 @@ fn init_db() -> Result<Db, String> {
 mod agent_cmds;
 mod audit_cmds;
 mod change_events;
+/// ⭐ 剪贴板平台原语（文件 / 图片 / 文本）—— 粘贴附件走这条路，见文件头注释。
+mod clipboard_cmds;
 /// ⭐ 快捷键配置的 IPC 转发（业务在 `legion_core::hotkeys`）。
 mod hotkey_cmds;
 mod logging_bridge;
@@ -999,6 +1001,8 @@ fn main() {
         })
         // ⭐ 用系统默认程序打开文件（点附件卡片）—— 见 `open_with_default` 的注释
         .plugin(tauri_plugin_opener::init())
+        // ⭐ 文件选择框（输入框的「＋」）—— 只为了拿**绝对路径**，见 clipboard_cmds.rs
+        .plugin(tauri_plugin_dialog::init())
         // ⚠️ 用上面那个 `mcp`（不是再造一个）—— agent 那边的 caller 和
         //    这里的命令必须操作**同一批**连接，否则「命令能列出 server、
         //    agent 调工具却找不到」（两个 manager 实例）。
@@ -1017,6 +1021,12 @@ fn main() {
             logging_bridge::log_dir,
             greet,
             get_version,
+            // ⭐ 剪贴板平台原语（粘贴附件）—— 读文件路径 / 图片落盘 / 纯文本
+            clipboard_cmds::read_clipboard_files,
+            clipboard_cmds::read_clipboard_image,
+            clipboard_cmds::read_clipboard_text,
+            // ⭐ 文件选择框（「＋」按钮）—— 契约早就声明了，Rust 侧之前一直没实现
+            clipboard_cmds::pick_files,
             // ⭐ 平台信息原语（issue #2）—— 「壳开原语」的模板
             os_info,
             list_agents,
