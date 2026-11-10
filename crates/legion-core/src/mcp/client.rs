@@ -28,10 +28,32 @@ use serde_json::{json, Value};
 
 use super::transport::Transport;
 use crate::domain::agent::ToolDescriptor;
-use crate::domain::mcp::{McpError, ResourceRef, ServerCapability, UiResource};
+use crate::domain::mcp::{Icon, McpError, ResourceRef, ServerCapability, UiResource};
 
-/// 我们支持的协议版本（实测官方 server 协商通过）。
-pub const PROTOCOL_VERSION: &str = "2025-06-18";
+/// 我们支持的协议版本。
+///
+/// # ⚠️ 为什么是 `2025-11-25`（不是最新版）
+///
+/// **它是最后一个带 `initialize` 握手的版本。**
+/// `2026-07-28` 取消了握手（改成 `server/discover`），而我们是**握手式客户端** ——
+/// 所以 `2025-11-25` 是**该瞄准的终点**，不是「先升一半的中转站」。
+///
+/// ## 这一版给了什么
+///
+/// `Implementation` 加了三个**可选**字段：`description` / `icons` / `websiteUrl`。
+/// 全是可选 ⇒ **老 server 不受影响**（它们的 `serverInfo` 里没有这三个，读到 `None`）。
+///
+/// ## 兼容性结论（逐字段核对过 schema，不是看博客）
+///
+/// `InitializeResult` / `ListToolsResult` / `Tool` / `CallToolResult` /
+/// `ListResourcesResult` / `Resource` / `ReadResourceResult` —— **全部兼容**（只加字段）。
+///
+/// 唯一标红的 `InitializeRequest`（多出必填 `id`/`jsonrpc`）是 SEP-1319 把 payload
+/// 从 RPC 方法定义里拆出来，**schema 组织变了、wire 没变**；我们本来就显式发
+/// `{"jsonrpc":"2.0","id":..,"method":..,"params":..}` ⇒ 对我们完全透明。
+///
+/// ⇒ **这是低风险的加法，不是迁移。**
+pub const PROTOCOL_VERSION: &str = "2025-11-25";
 
 /// 客户端标识（server 那边能看到"谁在连"）。
 pub const CLIENT_INFO: (&str, &str) = ("legion", env!("CARGO_PKG_VERSION"));
@@ -192,10 +214,35 @@ impl McpClient {
         let tools = self.list_tools().unwrap_or_default();
         let resources = self.list_resources().unwrap_or_default();
 
+        // ⭐ `serverInfo` 的三个新字段（2025-11-25）。
+        //
+        // ⚠️ 全是**可选**的 —— 老 server 一个都不给，读到 None / 空数组，不能报错。
+        let server_info = &res["serverInfo"];
+        let description = server_info
+            .get("description")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        // ⚠️ 这里走 `Icon::parse_all`（**唯一安全闸**）：非法 scheme 在解析层就被扔，
+        //    绝不会以任何形式进内存 / 渲染路径。
+        let (icons, dropped_icons) = Icon::parse_all(server_info.get("icons"));
+        if dropped_icons > 0 {
+            eprintln!(
+                "[legion] server {} 报了 {} 个不安全的 icon（非 https/data 或带凭证），已丢弃",
+                server_name, dropped_icons
+            );
+        }
+        let website_url = server_info
+            .get("websiteUrl")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+
         Ok(ServerCapability {
             server_name,
             server_version,
             protocol_version,
+            description,
+            icons,
+            website_url,
             tools,
             resources,
         })
@@ -218,6 +265,8 @@ impl McpClient {
                         input_schema: t.get("inputSchema").cloned(),
                         ui_resource: ui_resource_of(t),
                         visibility: visibility_of(t),
+                        // ⚠️ 同样走安全闸：工具图标也是 server 自报的不可信 URI
+                        icons: Icon::parse_all(t.get("icons")).0,
                     })
                     .collect()
             })
@@ -236,6 +285,7 @@ impl McpClient {
                         uri: r["uri"].as_str().unwrap_or_default().to_string(),
                         mime: r["mimeType"].as_str().map(str::to_string),
                         name: r["name"].as_str().map(str::to_string),
+                        icons: Icon::parse_all(r.get("icons")).0,
                     })
                     .collect()
             })

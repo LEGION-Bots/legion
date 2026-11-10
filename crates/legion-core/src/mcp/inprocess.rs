@@ -166,7 +166,11 @@ mod tests {
 
     fn echo_handler() -> Handler {
         Arc::new(|method: &str, params: &Value| match method {
-            "initialize" => Ok(json!({ "protocolVersion": "2024-11-05" })),
+            // ⚠️ 跟客户端对齐（#315）。这是**测试替身**，但它模拟的是「一个 server
+            //    会怎么应答」—— 报一个早三代的版本会让测试数据误导人。
+            //    （真验「老 server 能不能连」应该**显式**在测试里写老版本，
+            //    而不是让公共 fixture 常年停在老版本上。）
+            "initialize" => Ok(json!({ "protocolVersion": "2025-11-25" })),
             "echo" => Ok(params.clone()),
             other => Err(format!("没实现：{other}")),
         })

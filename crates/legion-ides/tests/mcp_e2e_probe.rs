@@ -197,6 +197,7 @@ async fn 调不存在的工具_报错() {
     let fake = WorkbenchTool::from_descriptor(
         "probe",
         &legion_core::domain::agent::ToolDescriptor {
+            icons: vec![],
             name: "no_such_tool".to_string(),
             description: None,
             input_schema: None,

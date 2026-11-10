@@ -24,6 +24,7 @@ pub const NAME: &str = "legion_browser";
 
 pub fn tools() -> Vec<ToolDescriptor> {
     vec![ToolDescriptor {
+        icons: vec![],
         name: NAME.to_string(),
         description: Some(
             "驱动一个**真实浏览器**：打开网页 → 读内容 → 执行 JS → 关掉。\n\

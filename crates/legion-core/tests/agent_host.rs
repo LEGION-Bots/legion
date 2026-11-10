@@ -161,6 +161,7 @@ fn 一份规格() -> AgentSpec {
             name: "自媒体工作台".into(),
             tools: vec![
                 ToolDescriptor {
+                    icons: vec![],
                     name: "publish_post".into(),
                     description: Some("发一条内容".into()),
                     input_schema: None,
@@ -168,6 +169,7 @@ fn 一份规格() -> AgentSpec {
                     visibility: None,
                 },
                 ToolDescriptor {
+                    icons: vec![],
                     name: "delete_draft".into(),
                     description: None,
                     input_schema: None,

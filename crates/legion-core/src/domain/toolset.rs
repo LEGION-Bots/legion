@@ -54,6 +54,7 @@ impl PlatformToolset {
     pub fn legion_default() -> Self {
         let mut tools = vec![
             ToolDescriptor {
+                icons: vec![],
                 name: "legion_theme".to_string(),
                 description: Some(
                     "读取或切换 legion 界面的主题模式（auto / light / dark）。\
@@ -77,6 +78,7 @@ impl PlatformToolset {
                 visibility: None,
             },
             ToolDescriptor {
+                icons: vec![],
                 name: "legion_account".to_string(),
                 description: Some(
                     "读取当前用户的账户信息：**积分余额 / 今日已用 / 本月已用 / 额度上限**。\n\
@@ -100,6 +102,7 @@ impl PlatformToolset {
                 visibility: None,
             },
             ToolDescriptor {
+                icons: vec![],
                 name: "legion_show".to_string(),
                 description: Some(
                     "把一份文档展示给用户看（PDF / markdown / HTML / 其他）。\n\
@@ -142,6 +145,7 @@ impl PlatformToolset {
             //   煊 2026-11-05 拍板：发过去等于你自己看，看不看得见它自己知道。
             //   这里能做的是**告诉它成本**（token 按分辨率算），让它自己决定要不要调大。
             ToolDescriptor {
+                icons: vec![],
                 name: "legion_vision".to_string(),
                 description: Some(
                     "看**本地图片**（截图 / UI 稿 / 图表 / 照片）—— 这是你的眼睛。\n\
@@ -218,6 +222,7 @@ impl PlatformToolset {
         // ⚠️ 两条分开而不是一个带 `detail: true`：流水账没有「当前值」，
         //    布尔开关会把「空参读什么」变成歧义（§9.5）。
         tools.push(ToolDescriptor {
+            icons: vec![],
             name: "legion_audit".to_string(),
             description: Some(
                 "查**你自己**干过什么（工具调用流水：读了哪些文件、跑了哪些命令）。\n\
@@ -283,6 +288,7 @@ impl PlatformToolset {
         });
 
         tools.push(ToolDescriptor {
+            icons: vec![],
             name: "legion_audit_detail".to_string(),
             description: Some(
                 "看某一次工具调用的**完整记录**（原始参数全文，一个字都不截）。\n\

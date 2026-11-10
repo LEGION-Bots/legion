@@ -253,6 +253,7 @@ mod tests {
 
     fn desc(name: &str) -> ToolDescriptor {
         ToolDescriptor {
+            icons: vec![],
             name: name.to_string(),
             description: Some(format!("{name} 的说明")),
             input_schema: Some(serde_json::json!({

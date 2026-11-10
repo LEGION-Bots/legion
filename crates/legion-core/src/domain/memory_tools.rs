@@ -40,6 +40,7 @@ pub const STATUS_NAME: &str = "memory_status";
 pub fn tools() -> Vec<ToolDescriptor> {
     vec![
         ToolDescriptor {
+            icons: vec![],
             name: RECALL_NAME.to_string(),
             description: Some(
                 "按关键词查你自己的记忆（过去的经历，不是聊天记录）。\n\
@@ -68,6 +69,7 @@ pub fn tools() -> Vec<ToolDescriptor> {
             visibility: None,
         },
         ToolDescriptor {
+            icons: vec![],
             name: READ_NAME.to_string(),
             description: Some(
                 "看某条记忆的**前因后果** —— 传 `recall_memory` 返回的 〔id=...〕，\
@@ -104,6 +106,7 @@ pub fn tools() -> Vec<ToolDescriptor> {
             visibility: None,
         },
         ToolDescriptor {
+            icons: vec![],
             name: STATUS_NAME.to_string(),
             description: Some(
                 "查看你自己的记忆体状态：一共多少条经历、最早从哪天开始、\

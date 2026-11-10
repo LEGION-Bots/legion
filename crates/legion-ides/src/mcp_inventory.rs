@@ -27,6 +27,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use legion_core::domain::mcp::McpServerStatus;
 use legion_core::sensing::{McpEntry, McpInventorySource, McpState};
 
 use crate::mcp_registry::McpRegistry;
@@ -79,9 +80,11 @@ impl McpInventorySource for RegistryInventory {
                 return attached_ids
                     .into_iter()
                     .map(|id| McpEntry {
+                        description: None,
                         id,
                         state: McpState::Stopped,
                         attached: 0,
+                        // 拿不到状态 ⇒ 更拿不到 description（没握手）
                     })
                     .collect();
             }
@@ -91,6 +94,12 @@ impl McpInventorySource for RegistryInventory {
             .list()
             .into_iter()
             .map(|(id, _cfg, status)| {
+                // ⭐ description 要在投影**之前**取 —— `from_status` 之后拿不到 cap 了
+                //    （它是 server 的静态属性，不是连接状态；只有 Ready 才有）
+                let description = match status {
+                    McpServerStatus::Ready(cap) => cap.description.clone(),
+                    _ => None,
+                };
                 let state = McpState::from_status(status);
                 // ⚠️ `attach` 现在是 **server 粒度**（`mcp_registry.rs` 的
                 //    `by_agent: HashMap<agent, HashSet<server_id>>` 连装工具名的
@@ -103,6 +112,7 @@ impl McpInventorySource for RegistryInventory {
                     0
                 };
                 McpEntry {
+                    description,
                     id: id.to_string(),
                     state,
                     attached,
@@ -130,6 +140,7 @@ impl McpInventorySource for RegistryOnlyInventory {
                 g.servers_of(agent_id)
                     .into_iter()
                     .map(|id| McpEntry {
+                        description: None,
                         id,
                         state: McpState::Stopped,
                         attached: 0,
