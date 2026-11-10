@@ -21,6 +21,7 @@
 
 import type { Component } from "svelte";
 import TodoPanel from "$lib/todo/TodoPanel.svelte";
+import McpPanel from "$lib/mcp/McpPanel.svelte";
 import type { NavId } from "$lib/shell/nav";
 
 /** 一个平台模块。 */
@@ -39,6 +40,10 @@ export type PlatformModule = {
  */
 export const platformModules: PlatformModule[] = [
   { id: "todo", component: TodoPanel },
+  // ⭐ MCP 管理（issue #355）—— P0 先给入口，三个视图在 P3。
+  //    登记了但它现在只是占位壳，**这不违反上面那条「别登记灰条占位」**：
+  //    占位壳说的是「界面还没做」（事实），灰条占位说的是「你一个都没有」（撒谎）。
+  { id: "mcp", component: McpPanel },
 ];
 
 /** 查表：这个 nav id 有模块吗？ */

@@ -434,9 +434,18 @@ fn validate_id(id: &str) -> Result<(), String> {
 /// ⇒ 判据：**`${VAR}` 展开后的最终值如果还是占位符样子，就在这里报错**，
 /// 别让它活到运行时。
 fn expand_map(raw: &BTreeMap<String, String>) -> Result<BTreeMap<String, String>, String> {
+    expand_map_in(raw, &crate::secrets::dir())
+}
+
+/// [`expand_map`] 的**纯函数版本**（secret 目录由外面给，测试不碰用户数据）。
+fn expand_map_in(
+    raw: &BTreeMap<String, String>,
+    secrets_dir: &Path,
+) -> Result<BTreeMap<String, String>, String> {
     let mut out = BTreeMap::new();
     for (k, v) in raw {
-        let expanded = expand_vars(v).map_err(|e| format!("{k} 的值 {v:?} 展开失败：{e}"))?;
+        let expanded =
+            expand_vars_in(v, secrets_dir).map_err(|e| format!("{k} 的值 {v:?} 展开失败：{e}"))?;
         if looks_like_placeholder(&expanded) {
             return Err(format!(
                 "{k} 的值展开后还是占位符 {expanded:?}。\n\
@@ -450,10 +459,34 @@ fn expand_map(raw: &BTreeMap<String, String>) -> Result<BTreeMap<String, String>
     Ok(out)
 }
 
-/// 把 `${VAR}` 替换成环境变量的值。
+/// 把 `${VAR}` / `${secret:名字}` 替换成真值。
 ///
 /// ⚠️ 支持字符串中间夹引用（`"Bearer ${TOKEN}"`）—— 不只是整串引用。
-fn expand_vars(value: &str) -> Result<String, String> {
+///
+/// ## 两种引用，判据不同
+///
+/// | 写法 | 真值在哪 | 什么场景 |
+/// |---|---|---|
+/// | `${VAR}` | 进程环境变量 | 临时 / CI / 容器（值不在磁盘上） |
+/// | `${secret:名字}` | `~/.legion/secrets/<名字>` | **常驻的本地配置**（这是默认） |
+///
+/// ## ⚠️ 为什么 secret 不是环境变量的语法糖
+///
+/// 环境变量在桌面 app 上**没有可靠的家**：从 Finder 双击起 App 时
+/// 根本拿不到 shell 的 `export`。用户能改的只有 toml —— 于是 token
+/// 就明文写进 toml 了，然后被顺手贴到 issue 里。`${secret:}` 把真值
+/// 挪到另一个文件，**配置文件从此可以随便分享**。
+///
+/// ## ⚠️ 读不到就报错，绝不静默变空串
+///
+/// 空 token 会让 server 用空值去连，症状跟「token 错」一模一样。
+///
+/// ## ⚠️ 为什么 secret 目录是**参数**而不是在这里算
+///
+/// 默认目录要读 `HOME`，而测试**绝不能被用户真实数据影响** ——
+/// 用户机器上有没有 `~/.legion/secrets/gitea` 不该决定单测红不红。
+/// 生产路径在 [`expand_map`] 里注入了真实目录。
+fn expand_vars_in(value: &str, secrets_dir: &Path) -> Result<String, String> {
     let mut out = String::with_capacity(value.len());
     let mut rest = value;
 
@@ -467,16 +500,25 @@ fn expand_vars(value: &str) -> Result<String, String> {
         if var.is_empty() {
             return Err("`${}` 里是空的".to_string());
         }
-        // ⚠️ 环境变量**没设**要报错，不能静默替换成空串 ——
+        // ⚠️ 环境变量 / secret **没设**都要报错，不能静默替换成空串 ——
         //    空串会让 server 用空 token 去连，症状跟「token 错」一模一样
-        let val = std::env::var(var)
-            .map_err(|_| format!("环境变量 {var} 没设置（用 export {var}=... 补上）"))?;
+        let val = match var.strip_prefix(SECRET_PREFIX) {
+            // ⭐ `${secret:NAME}` —— 从 `~/.legion/secrets/NAME` 读
+            Some(name) => crate::secrets::read_from(secrets_dir, name)
+                .map_err(|e| format!("`${{secret:{name}}}` 展开失败：{e}"))?,
+            // ⚠️ `${VAR}` 走环境变量 —— **这条路的行为不许改**（有用例依赖）
+            None => std::env::var(var)
+                .map_err(|_| format!("环境变量 {var} 没设置（用 export {var}=... 补上）"))?,
+        };
         out.push_str(&val);
         rest = &after[end + 1..];
     }
     out.push_str(rest);
     Ok(out)
 }
+
+/// `${secret:名字}` 里的前缀（含冒号）—— 只在这一层认这个语法。
+const SECRET_PREFIX: &str = "secret:";
 
 /// 这个值看起来是不是「用户还没填」的占位符。
 ///
@@ -779,10 +821,62 @@ args = ["-y", "demo-mcp"]
     #[test]
     fn 展开夹在字符串中间的引用() {
         std::env::set_var("LEGION_TEST_MCP_T2", "abc");
+        let sdir = tmpdir("secrets-unused");
         assert_eq!(
-            expand_vars("Bearer ${LEGION_TEST_MCP_T2}").unwrap(),
+            expand_vars_in("Bearer ${LEGION_TEST_MCP_T2}", &sdir).unwrap(),
             "Bearer abc"
         );
+    }
+
+    // ── ⭐⭐ `${secret:名字}` 展开（#355 / P0-2）──
+    //
+    // ⚠️ 这几条**只用 `expand_vars_in` / `expand_map_in`**（目录由测试给）：
+    //    走默认实现会去读用户真实的 `~/.legion/secrets/` ——
+    //    用户机器上有没有 `gitea` 不该决定单测红不红。
+
+    #[test]
+    fn secret_从目录读真值() {
+        let sdir = tmpdir("secrets-ok");
+        crate::secrets::write_to(&sdir, "gitea", "real-token-abc\n").unwrap();
+
+        let raw: BTreeMap<String, String> = [("K".to_string(), "${secret:gitea}".to_string())]
+            .into_iter()
+            .collect();
+        let out = expand_map_in(&raw, &sdir).unwrap();
+        assert_eq!(out["K"], "real-token-abc", "尾部换行要被吃掉");
+    }
+
+    /// 字符串中间夹 secret 也要能展开（`"Bearer ${secret:x}"` 是常见写法）
+    #[test]
+    fn secret_也能夹在字符串中间() {
+        let sdir = tmpdir("secrets-mid");
+        crate::secrets::write_to(&sdir, "corp", "xyz").unwrap();
+        assert_eq!(
+            expand_vars_in("Bearer ${secret:corp}", &sdir).unwrap(),
+            "Bearer xyz"
+        );
+    }
+
+    /// ⭐ 报错要说人话：带 key 名、带路径、带「怎么办」
+    #[test]
+    fn secret_不存在时报错说人话() {
+        let sdir = tmpdir("secrets-missing");
+        let err = expand_vars_in("${secret:nope}", &sdir).unwrap_err();
+        assert!(err.contains("secret:nope"), "{err}");
+        assert!(err.contains("不存在"), "{err}");
+        assert!(err.contains("请在"), "要告诉人怎么办：{err}");
+        assert!(
+            err.contains(&sdir.display().to_string()),
+            "要给出真实路径：{err}"
+        );
+    }
+
+    /// ⭐⭐ 路径穿越必须在这一层被挡（名字会变成文件名）
+    #[test]
+    fn secret_名字带路径分隔符被拒() {
+        let sdir = tmpdir("secrets-traversal");
+        let err = expand_vars_in("${secret:../../profiles/adai/memory.redb}", &sdir).unwrap_err();
+        assert!(err.contains("不合法"), "{err}");
     }
 
     /// ⚠️ 环境变量没设 ⇒ 报错（不能静默变空串）
@@ -802,7 +896,8 @@ args = ["-y", "demo-mcp"]
     /// ⚠️ `${` 没闭合
     #[test]
     fn 没闭合的引用报错() {
-        assert!(expand_vars("${OOPS").is_err());
+        let sdir = tmpdir("secrets-unclosed");
+        assert!(expand_vars_in("${OOPS", &sdir).is_err());
     }
 
     /// ⭐⭐ 占位符测试 —— 这是 workbuddy 那个 24744 坑的反面

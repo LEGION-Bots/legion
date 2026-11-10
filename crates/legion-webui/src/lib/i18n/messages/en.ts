@@ -618,4 +618,11 @@ export const en: Messages = {
       inDays: (days: number) => `in ${days} ${days === 1 ? "day" : "days"}`,
     },
   },
+
+  mcp: {
+    title: "MCP",
+    pendingTitle: "No UI yet",
+    pendingBody:
+      "The entry point is wired up; discover / installed / subscriptions land in the next phase. For now you still add or disable MCP servers by editing ~/.legion/mcp/*.toml.",
+  },
 };
