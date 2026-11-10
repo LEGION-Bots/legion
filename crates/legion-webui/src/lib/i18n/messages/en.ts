@@ -338,7 +338,7 @@ export const en: Messages = {
     partnersSearch: "Search partners…",
     /* ⚠️ "no match" and "none at all" are two different empties */
     partnersNoMatch: (q: string) => `No match for “${q}”`,
-    partnersBack: "Back",
+    partnersBack: "Back to list",
     partnersPickOne: "Pick a partner",
     partnerRemove: "Remove",
     partnersImmutableNote:

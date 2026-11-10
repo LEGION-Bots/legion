@@ -1,0 +1,1356 @@
+<!DOCTYPE html>
+<!--
+  ════════════ legion UI · agent-manager · v4 · 伙伴进设置（无卡片）════════════
+
+  ## 这一稿要回答的问题（issue #373）
+
+  > 煊 2026-11-10：「这种 settingpanel 里面还搞个卡片的做法 我有点膈应……
+  > **本来就不应该在里面搞个 card。**」
+
+  #369 把 v3 稿的 `.settings` 拆开时拆错了一半 —— `.settings-head` 搬进面板是对的，
+  但 **`.settings` 那张卡壳被搬成了 `.contacts` 的 border + radius**，
+  而那个 `.settings` **本来就是面板本体**。
+  判据：**稿子最外层那张卡是「预览载体」，不是设计意图。**
+
+  ## 四个方案（顶部工具条切）
+
+  | | 分栏靠什么 | 选中态 | 适合 |
+  |---|---|---|---|
+  | **A · 一条缝** | 一条 1px hairline | 左侧 2px accent 竖条 + 名字加粗 | 最克制 —— 什么都不加，只留一道缝 |
+  | **B · 只靠间距** | 没有线，左右靠 38px 空隙 | 整行 --pane-2 + 头像 accent 描边 | 连缝都不想要的那种洁净度 |
+  | **C · 左侧沉降** | 底色差（列表铺 --sunken，贴到面板左边缘） | 选中行 --pane（比列表底亮一档） | 列表有「侧边栏」的存在感，微信 PC 那种 |
+  | **D · 单栏手风琴** | 不分栏，选中项就地展开 | 整行 --sunken + 左侧 accent 竖线 | 彻底不要双栏 —— 窄屏天然就是它 |
+
+  ⚠️ 四版**都不带** border + radius 的容器壳 —— 那正是这一稿要否掉的东西。
+  ⚠️ 四版共用一套 DOM，只换 `.pv-body` 上的 `pv-v-*` 类；只有 D 不同（详情块插到选中行下面）。
+
+  ## 窄屏（< 620 面板宽）怎么办 —— 换掉了「覆盖」
+
+  v3 用的是 `absolute; inset:0` 覆盖层（还踩了「容器查询查不到自己」的坑，见 #373）。
+  没有卡片壳之后，「盖住谁」这个问题本身就不存在了 ⇒ 改成**两屏切换**：
+  列表 ⇄ 详情，详情顶部一条「‹ 伙伴」返回。用 `display` 切，不用定位。
+
+  ## 底子
+
+  token / sheet 尺寸（1120×720）/ nav / `.main` padding **全部沿用 main/v7**。
+  ⚠️ 复用理由：v7 是**完整的设置面板稿**（浮层 + 遮罩 + sheet + nav 都是真的），
+     伙伴只是 `.s-set-main` 里的一节，重新造一次面板没有意义。
+
+  ## 怎么试
+
+  - 顶部工具条：切 **方案 A / B / C** · 切 **宽 / 窄**（面板 1120 → 620，进单栏）· 浅/深
+  - 点列表里的人 → 看右侧详情；窄屏下点 → 进详情屏，点「‹ 伙伴」回列表
+
+  *t2 · 2026-11-10 · 对应 issue #373*
+  （本稿已按 `light dark` 画。）
+
+  ## ⚠️ 一条留给后人的规矩（这版踩到的）
+
+  **本稿是"v6 的样式 + 本版新增" 拼在一个文件里的 ⇒ 类名必须加前缀，别撞。**
+
+  踩到的事：我给设置行起了 `.row`，而 **v6 里早有一个 `.row`**
+  （工作台列表行，带 `background` + `border-radius`）⇒
+  设置行**凭空多了个背景方块 + 圆角 + 边距**，看起来"卡片边距怪怪的"。
+
+  ⇒ 规矩：**新增区块的类名统一加 `s-` 前缀**（本稿的 `s-sheet` / `s-row` / `s-seg` …
+  都是），改版时先 grep 一遍有没有重名。
+
+  ## ✅ 已定稿（2026-10-16，煊拍）
+
+  - **面板尺寸 1120×720** —— **不按内容自动大小**（煊：「如果按内容自动大小反而很怪的。
+    留白就留白，以后会丰满的。」）
+  - **遮罩 alpha .42 + blur 4px** —— 合适
+  - 左侧灰项（快捷键/通用/模型/授权/关于）**只是样子**，真做哪个后续排期定
+  - 「效果预览」条：**保留**（让主题设置可见）
+
+  ## 底子
+
+  v6 的主界面原样保留（未改动）—— 设置**盖在上面**。
+  ⚠️ 版本只增不改：v6 稿留在原处，本稿是新增。
+-->
+
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>legion UI · 伙伴 v4 · 进设置就不该再套一张卡（四方案）</title>
+<style>
+/* ══════════════════════════════════════════════════════════════
+   token —— 抄自 crates/legion-webui/src/app.css（单一事实源）
+   preview 内联只是为了「单文件、浏览器直接打开」
+   ══════════════════════════════════════════════════════════════ */
+:root{
+  /* ⭐ v7：默认「自动」= 跟随系统（light dark） */
+  color-scheme: light dark;
+  --bg:        light-dark(#e6e6ea, #08080a);
+  --sunken-2:  light-dark(#ebebee, #0d0d11);
+  --sunken:    light-dark(#f0f0f3, #101015);
+  --app-bg:    light-dark(#f4f4f7, #0f0f13);
+  --pane:      light-dark(#f9f9fb, #14141a);
+  --pane-2:    light-dark(#ffffff, #1c1c23);
+  --hover:     light-dark(#eef0f4, #23232b);
+  --border-soft:   light-dark(#ededf0, #202027);
+  --border:        light-dark(#e2e2e7, #232329);
+  --border-strong: light-dark(#d4d4da, #2a2a33);
+  --border-hi:     light-dark(#b8b8c2, #3a3a45);
+  --text-1: light-dark(#16161c, #e6e6ec);
+  --text-2: light-dark(#4a4a55, #a5a5b1);
+  --text-3: light-dark(#6b6b75, #8f8f99);
+  --text-4: light-dark(#8a8a94, #6b6b75);
+  --text-5: light-dark(#a8a8b2, #4d4d57);
+  --accent:      light-dark(#9c6400, #f5a524);
+  --accent-soft: light-dark(rgba(156,100,0,.12), rgba(245,165,36,.14));
+  --accent-hi:   light-dark(rgba(156,100,0,.2),  rgba(245,165,36,.18));
+  --accent-line: light-dark(rgba(156,100,0,.45), rgba(245,165,36,.45));
+  --ok:     light-dark(#1e7a44, #6fae86);
+  --danger: light-dark(#c0392b, #e06c75);
+  --info:   light-dark(#1a6f9c, #8fc6e0);
+  --mac-red:#ff5f57; --mac-yellow:#febc2e; --mac-green:#28c840;
+  /* ⭐ 浮起卡片的阴影（v6 新增语义：右侧 stage 是一张浮起来的 card） */
+  --shadow-card: light-dark(0 12px 32px rgba(0,0,0,.10), 0 18px 48px rgba(0,0,0,.45));
+  --shadow-pop:  light-dark(0 10px 28px rgba(0,0,0,.18), 0 10px 28px rgba(0,0,0,.55));
+  --r-win:14px; --r-pane:12px; --r-item:10px; --r-sm:8px; --r-bubble:12px;
+  --font-sans:-apple-system,BlinkMacSystemFont,"PingFang SC","Helvetica Neue",Arial,sans-serif;
+  --fs-base:13px;
+}
+:root[data-theme="light"]{ color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+
+*{ box-sizing:border-box; margin:0; padding:0; }
+html,body{ height:100%; }
+body{
+  background:var(--bg); color:var(--text-1);
+  font-family:var(--font-sans); font-size:var(--fs-base);
+  -webkit-font-smoothing:antialiased; overflow:hidden;
+  display:grid; place-items:center;
+}
+svg{ display:block; }
+
+/* ════════════ 窗口 ════════════ */
+.app{
+  position:relative;
+  width:1929px; height:1004px;
+  background:var(--app-bg);
+  border-radius:var(--r-win);
+  overflow:hidden;
+  display:flex; flex-direction:column;
+  box-shadow:0 40px 120px rgba(0,0,0,.65), 0 0 0 1px var(--border);
+  transform-origin:center center;
+}
+
+/* ---- 标题栏 ---- */
+.titlebar{
+  height:36px; flex:0 0 36px;
+  display:flex; align-items:center; gap:14px; padding:0 16px;
+}
+.lights{ display:flex; gap:8px; }
+.lights i{ width:12px; height:12px; border-radius:50%; }
+.lights i:nth-child(1){ background:var(--mac-red); }
+.lights i:nth-child(2){ background:var(--mac-yellow); }
+.lights i:nth-child(3){ background:var(--mac-green); }
+.app-title{ font-size:12.5px; color:var(--text-4); letter-spacing:.4px; }
+
+.app-body{ flex:1; min-height:0; display:flex; gap:12px; padding:0 8px 8px; }
+
+/* ════════════ 左栏 —— ⭐ v6：无边框 ════════════
+   不给背景、不给描边，直接坐在窗口底色上。
+   与右侧「浮起的 card」形成「平 / 浮」对比 —— 这是 v6 的主要视觉语言。 */
+.sidebar{
+  width:236px; flex:0 0 236px;
+  display:flex; flex-direction:column;
+  min-height:0;
+}
+.side-scroll{ flex:1; min-height:0; overflow:auto; padding:6px 0; }
+.side-scroll::-webkit-scrollbar{ width:0; }
+
+.sec-label{
+  display:flex; align-items:center; justify-content:space-between;
+  font-size:11px; color:var(--text-5);
+  padding:10px 10px 6px; letter-spacing:.6px;
+}
+.sec-add{ color:var(--text-4); cursor:pointer; font-size:14px; line-height:1; }
+.sec-add:hover{ color:var(--accent); }
+
+.side-item{
+  width:100%; display:flex; align-items:center; gap:10px;
+  padding:7px 10px; border:0; background:transparent; cursor:pointer;
+  color:var(--text-2); font-size:13px; font-family:inherit;
+  border-radius:var(--r-item); text-align:left;
+  transition:background .13s, color .13s;
+}
+.side-item svg{ width:16px; height:16px; flex:0 0 16px; opacity:.85; }
+.side-item:hover{ background:var(--hover); color:var(--text-1); }
+
+/* ---- agent 会话行 ---- */
+.agent{
+  width:100%; display:flex; align-items:center; gap:9px;
+  padding:6px; border:0; background:transparent; cursor:pointer;
+  border-radius:var(--r-item); text-align:left; font-family:inherit;
+  transition:background .13s;
+}
+.agent:hover{ background:var(--hover); }
+.agent.active{ background:var(--pane-2); }
+.agent .av{
+  width:30px; height:30px; flex:0 0 30px; border-radius:9px;
+  display:grid; place-items:center; font-size:12.5px; font-weight:600;
+  background:var(--accent-soft); color:var(--accent);
+}
+.agent .av.g2{ background:rgba(111,174,134,.16); color:var(--ok); }
+.agent .av.g3{ background:rgba(143,198,224,.14); color:var(--info); }
+.agent .meta{ flex:1; min-width:0; }
+.agent .nm{ font-size:12.5px; color:var(--text-1); }
+.agent .pv{
+  font-size:11px; color:var(--text-4);
+  white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+}
+/* 会话行右侧：⭐ 这个 agent pin 的工作台标识（无 = 虚线空格） */
+.agent .wbs{ display:flex; gap:3px; flex:0 0 auto; }
+.agent .wbs i{
+  width:17px; height:17px; border-radius:5px;
+  display:grid; place-items:center; font-size:9px; font-style:normal;
+  background:var(--sunken); color:var(--text-3);
+  border:1px solid var(--border);
+}
+.agent .wbs i.on{ background:var(--accent-soft); color:var(--accent); border-color:var(--accent-line); }
+.agent .wbs i.none{ border-style:dashed; color:var(--text-5); }
+
+.side-foot{ flex:0 0 auto; padding:6px 0 2px; border-top:1px solid var(--border-soft); }
+
+/* ════════════ 右侧 stage —— ⭐ v6：一个浮起的 card，内部双栏 ════════════ */
+.stage{
+  flex:1; min-width:0; min-height:0;
+  display:flex;
+  background:var(--pane);
+  border-radius:var(--r-pane);
+  /* ⭐ 浮起：投影 + 一圈很淡的高光边（深色下只靠阴影浮不起来） */
+  box-shadow:var(--shadow-card), 0 0 0 1px var(--border), 0 1px 0 rgba(255,255,255,.045) inset;
+  overflow:hidden;
+}
+
+/* ---- 左：聊天栏 ---- */
+.chat{ flex:1; min-width:0; display:flex; flex-direction:column; }
+.chat-head{
+  height:42px; flex:0 0 42px;
+  display:flex; align-items:center; gap:9px;
+  padding:0 8px 0 12px;
+  border-bottom:1px solid var(--border-soft);
+}
+.chat-head .av-sm{
+  width:26px; height:26px; flex:0 0 26px; border-radius:8px;
+  display:grid; place-items:center; font-size:11.5px; font-weight:600;
+  background:var(--accent-soft); color:var(--accent);
+}
+.ch-title{ font-size:12.5px; color:var(--text-1); font-weight:500; }
+.ch-sub{ font-size:11px; color:var(--text-5); }
+.ch-spacer{ flex:1; }
+.ch-btn{
+  width:28px; height:28px; border:0; background:transparent; cursor:pointer;
+  border-radius:var(--r-sm); color:var(--text-3);
+  display:grid; place-items:center;
+  transition:background .13s, color .13s;
+}
+.ch-btn:hover{ background:var(--hover); color:var(--text-1); }
+.ch-btn svg{ width:16px; height:16px; }
+/* ⭐ [|] 面板开合按钮：工作台栏开着时 = 强调态 */
+.ch-btn.panel.on{ color:var(--accent); background:var(--accent-soft); }
+
+.msgs{ flex:1; min-height:0; overflow:auto; padding:16px; display:flex; flex-direction:column; gap:14px; }
+.msgs::-webkit-scrollbar{ width:8px; }
+.msgs::-webkit-scrollbar-thumb{ background:var(--border-strong); border-radius:4px; }
+.msg{ display:flex; flex-direction:column; gap:5px; max-width:74%; }
+.msg.right{ align-self:flex-end; align-items:flex-end; }
+.msg .who{ font-size:11px; color:var(--text-5); padding:0 4px; }
+.msg .bubble{
+  background:var(--sunken); border:1px solid var(--border-soft);
+  padding:9px 12px; border-radius:var(--r-bubble);
+  font-size:13px; line-height:1.6; color:var(--text-1);
+}
+.msg.right .bubble{ background:var(--accent-soft); border-color:var(--accent-line); color:var(--text-1); }
+/* 工作台发来的消息（ui/message，role:user）—— 落在【会话】里 */
+.msg .bubble.wbmsg{ border-left:2px solid var(--accent); }
+
+.composer{
+  flex:0 0 auto; padding:10px 12px 12px;
+  border-top:1px solid var(--border-soft);
+}
+.composer .ph{
+  background:var(--sunken); border:1px solid var(--border);
+  border-radius:var(--r-item); padding:9px 12px;
+  color:var(--text-5); font-size:13px;
+}
+.composer-bar{ display:flex; align-items:center; gap:8px; margin-top:8px; }
+.round{
+  width:26px; height:26px; border-radius:50%;
+  display:grid; place-items:center; font-size:14px;
+  background:var(--hover); color:var(--text-3); cursor:pointer;
+}
+.round.send{ margin-left:auto; background:var(--accent-soft); color:var(--accent); }
+
+/* ---- 右：工作台栏 ---- */
+.wb{
+  flex:0 0 620px; min-width:0; display:flex; flex-direction:column;
+  border-left:1px solid var(--border-soft);
+  /* ⚠️ 底色跟聊天栏一致 —— 「融合成一张 card」，只靠分隔线分栏；
+     若这里用 --sunken（更暗），视觉上会裂成「两张 card」 */
+  background:var(--pane);
+}
+.stage.collapsed .wb{ display:none; }
+
+/* ⭐ tab 栏 —— 像浏览器；pin 的 tab：无 ✕ + 图钉 */
+.wb-tabs{
+  height:42px; flex:0 0 42px;
+  display:flex; align-items:center; gap:4px; padding:0 8px;
+  border-bottom:1px solid var(--border-soft);
+  background:var(--pane);
+  overflow:hidden;
+}
+.tab{
+  display:flex; align-items:center; gap:6px;
+  height:28px; padding:0 8px; max-width:190px;
+  border:1px solid transparent; border-radius:var(--r-sm);
+  background:transparent; cursor:pointer; font-family:inherit;
+  color:var(--text-3); font-size:12px;
+  transition:background .13s, color .13s, border-color .13s;
+}
+.tab:hover{ background:var(--hover); color:var(--text-1); }
+.tab.active{
+  background:var(--pane-2); color:var(--text-1);
+  border-color:var(--border);
+}
+.tab .tico{
+  width:16px; height:16px; flex:0 0 16px; border-radius:4px;
+  display:grid; place-items:center; font-size:9px; font-weight:600;
+  background:var(--accent-soft); color:var(--accent);
+}
+.tab .tname{ white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.tab .tx{
+  width:14px; height:14px; flex:0 0 14px; border-radius:4px;
+  display:grid; place-items:center; font-size:10px; font-style:normal;
+  color:var(--text-5);
+}
+.tab .tx:hover{ background:var(--hover); color:var(--text-1); }
+/* pin 的 tab：没有 ✕，改为一个图钉 */
+.tab .pin{ width:13px; height:13px; flex:0 0 13px; color:var(--accent); }
+.tab-add{
+  width:28px; height:28px; flex:0 0 28px; border:0; background:transparent;
+  border-radius:var(--r-sm); color:var(--text-4); cursor:pointer;
+  display:grid; place-items:center; font-size:16px;
+}
+.tab-add:hover{ background:var(--hover); color:var(--text-1); }
+.tab-hint{
+  margin-left:auto; font-size:10.5px; color:var(--text-5); white-space:nowrap;
+  padding-right:4px;
+}
+
+.wb-body{ flex:1; min-height:0; overflow:auto; }
+.wb-body::-webkit-scrollbar{ width:8px; }
+.wb-body::-webkit-scrollbar-thumb{ background:var(--border-strong); border-radius:4px; }
+
+/* ---- 工作台页面（模拟 MCP App，iframe 里跑的东西）---- */
+.pg{ padding:20px 22px; }
+.pg-title{ font-size:15px; color:var(--text-1); font-weight:600; }
+.pg-sub{ font-size:11px; color:var(--text-5); margin-top:5px; }
+.stat-row{ display:flex; gap:10px; margin:16px 0 18px; }
+.stat{
+  flex:1; background:var(--pane-2); border:1px solid var(--border-soft);
+  border-radius:var(--r-sm); padding:10px 12px;
+}
+.stat .k{ font-size:10.5px; color:var(--text-5); }
+.stat .v{ font-size:18px; color:var(--text-1); margin-top:3px; font-weight:600; }
+.list-head{ font-size:11px; color:var(--text-5); margin-bottom:8px; }
+.row{
+  display:flex; align-items:center; gap:10px;
+  background:var(--pane-2); border:1px solid var(--border-soft);
+  border-radius:var(--r-sm); padding:9px 11px; margin-bottom:6px;
+}
+.row .dot{ width:7px; height:7px; border-radius:50%; background:var(--ok); flex:0 0 7px; }
+.row .dot.warn{ background:var(--accent); }
+.row .rn{ flex:1; font-size:12.5px; color:var(--text-2); }
+.badge{ font-size:10px; padding:2px 7px; border-radius:999px; background:var(--hover); color:var(--text-3); }
+.badge.up{ background:rgba(111,174,134,.14); color:var(--ok); }
+.badge.down{ background:rgba(224,108,117,.14); color:var(--danger); }
+
+.ask-btn{
+  width:100%; margin-top:16px;
+  display:flex; align-items:center; justify-content:center; gap:8px;
+  padding:10px; border-radius:var(--r-item); cursor:pointer; font-family:inherit;
+  background:var(--accent-soft); border:1px solid var(--accent-line);
+  color:var(--accent); font-size:12.5px;
+}
+.ask-btn svg{ width:15px; height:15px; }
+.ask-hint{ font-size:10.5px; color:var(--text-5); text-align:center; margin-top:8px; }
+.ask-hint b{ color:var(--text-3); }
+
+/* ---- ⭐ blank 欢迎页（空会话；像浏览器新标签页）---- */
+.wb-blank{
+  height:100%; display:flex; flex-direction:column;
+  align-items:center; justify-content:center; gap:6px; padding:24px;
+}
+.bl-ring{
+  width:46px; height:46px; border-radius:14px;
+  display:grid; place-items:center; margin-bottom:6px;
+  border:1px dashed var(--border-hi); color:var(--text-4);
+}
+.bl-ring svg{ width:22px; height:22px; }
+.bl-title{ font-size:14px; color:var(--text-2); }
+.bl-desc{ font-size:11.5px; color:var(--text-5); text-align:center; line-height:1.7; }
+.bl-desc b{ color:var(--text-3); }
+.bl-grid{
+  display:grid; grid-template-columns:repeat(3,1fr); gap:8px;
+  width:100%; max-width:460px; margin-top:16px;
+}
+.bl-card{
+  display:flex; flex-direction:column; align-items:center; gap:6px;
+  padding:14px 8px; border-radius:var(--r-item); cursor:pointer; font-family:inherit;
+  background:var(--pane-2); border:1px solid var(--border-soft);
+  transition:border-color .13s, background .13s, transform .13s;
+}
+.bl-card:hover{ border-color:var(--accent-line); transform:translateY(-2px); }
+.bl-ico{
+  width:32px; height:32px; border-radius:9px;
+  display:grid; place-items:center; font-size:13px; font-weight:600;
+  background:var(--accent-soft); color:var(--accent);
+}
+.bl-nm{ font-size:12px; color:var(--text-2); }
+.bl-sub{ font-size:10px; color:var(--text-5); }
+
+/* ════════════ preview 控件（不属于应用本身）════════════ */
+.ctrl{
+  position:fixed; left:50%; bottom:16px; transform:translateX(-50%);
+  display:flex; align-items:center; gap:6px; z-index:50;
+  background:var(--overlay, rgba(8,8,10,.93));
+  border:1px solid var(--border); border-radius:999px; padding:5px 6px;
+  box-shadow:var(--shadow-pop);
+  backdrop-filter:blur(10px);
+}
+.ctrl button{
+  border:0; background:transparent; color:var(--text-3); cursor:pointer;
+  font-family:inherit; font-size:11.5px; padding:5px 11px; border-radius:999px;
+}
+.ctrl button:hover{ color:var(--text-1); background:var(--hover); }
+.ctrl button.active{ background:var(--accent-soft); color:var(--accent); }
+.ctrl .sep{ width:1px; height:16px; background:var(--border); margin:0 3px; }
+.ctrl-label{ font-size:11px; color:var(--text-5); padding-left:8px; }
+
+/* 底部 preview 控件：不换行（v6 遗留的小毛病） */
+.ctrl{ white-space:nowrap; }
+.ctrl button, .ctrl .ctrl-label{ white-space:nowrap; }
+
+/* ════════════════ ⭐ v7 新增：设置覆盖层 ════════════════
+   为什么是覆盖层（煊拍）：主区域切走会让用户"不知道跑哪去了"；
+   覆盖层 = 盖在上面，关掉还在原处 ⇒ 心智模型直接。 */
+.s-overlay{
+  position:absolute; inset:0; z-index:50;
+  background:rgba(0,0,0,.42);
+  -webkit-backdrop-filter:blur(4px); backdrop-filter:blur(4px);
+  display:flex; align-items:center; justify-content:center;
+  animation:ovIn .18s ease-out;
+}
+@keyframes ovIn{ from{opacity:0} to{opacity:1} }
+.overlay[hidden]{ display:none; }
+
+.s-sheet{
+  width:1120px; height:720px;
+  max-width:calc(100% - 72px); max-height:calc(100% - 72px);
+  background:var(--pane);
+  border-radius:var(--r-pane);
+  box-shadow:0 30px 80px rgba(0,0,0,.55), 0 0 0 1px var(--border-strong);
+  display:flex; flex-direction:column; overflow:hidden;
+  animation:shIn .2s cubic-bezier(.2,.8,.3,1);
+}
+@keyframes shIn{ from{ transform:translateY(8px) scale(.99); opacity:.6 } to{ transform:none; opacity:1 } }
+
+.s-sheet-head{
+  height:50px; flex:0 0 50px; display:flex; align-items:center; gap:10px;
+  padding:0 14px 0 18px; border-bottom:1px solid var(--border);
+}
+.s-sheet-head .s-title{ font-size:13.5px; font-weight:600; color:var(--text-1); }
+.s-sheet-head .s-sp{ flex:1; }
+.s-x{
+  width:26px; height:26px; border-radius:7px; border:0; background:transparent;
+  color:var(--text-3); cursor:pointer; font-size:13px; line-height:1;
+}
+.s-x:hover{ background:var(--hover); color:var(--text-1); }
+
+.s-sheet-body{ flex:1; min-height:0; display:flex; }
+
+/* 左：分类 */
+.s-set-nav{
+  width:196px; flex:0 0 196px; padding:12px 10px;
+  border-right:1px solid var(--border); display:flex; flex-direction:column; gap:2px;
+  overflow:auto;
+}
+.s-set-nav .s-grp{ font-size:11px; color:var(--text-4); padding:9px 8px 6px; letter-spacing:.05em; }
+.s-nav-item{
+  display:flex; align-items:center; gap:9px; width:100%; text-align:left;
+  padding:7px 10px; border:0; background:transparent; border-radius:var(--r-sm);
+  color:var(--text-2); font:inherit; font-size:12.5px; cursor:pointer;
+}
+.s-nav-item:hover{ background:var(--hover); color:var(--text-1); }
+.s-nav-item.on{ background:var(--accent-soft); color:var(--accent); font-weight:600; }
+.s-nav-item.soon{ color:var(--text-5); cursor:default; }
+.s-nav-item.soon:hover{ background:transparent; color:var(--text-5); }
+.s-nav-item .s-ic{ width:15px; text-align:center; }
+.s-nav-item .s-tag{ margin-left:auto; font-size:10px; color:var(--text-5); }
+
+/* 右：内容 */
+.s-set-main{ flex:1; min-width:0; overflow:auto; padding:26px 30px 30px; }
+.s-set-main h2{ font-size:15px; font-weight:600; color:var(--text-1); margin:0 0 4px; }
+.s-set-main .sub{ font-size:12px; color:var(--text-3); margin:0 0 22px; }
+
+.s-row{
+  display:flex; align-items:center; gap:20px;
+  padding:14px 0; border-top:1px solid var(--border-soft);
+}
+.s-row:first-of-type{ border-top:0; }
+.s-row .s-lab{ flex:1; min-width:0; }
+.s-row .s-lab .t{ font-size:12.5px; color:var(--text-1); }
+.s-row .s-lab .d{ font-size:11.5px; color:var(--text-3); margin-top:3px; }
+
+/* 分段控件（三态） */
+.s-seg{
+  display:inline-flex; gap:2px; padding:2px;
+  background:var(--sunken); border:1px solid var(--border); border-radius:var(--r-sm);
+}
+.s-seg button{
+  appearance:none; border:0; background:transparent; color:var(--text-2);
+  font:inherit; font-size:12px; padding:5px 15px; border-radius:6px; cursor:pointer;
+  transition:background .12s, color .12s;
+}
+.s-seg button:hover{ background:var(--hover); color:var(--text-1); }
+.s-seg button.on{ background:var(--pane-2); color:var(--text-1); font-weight:600; box-shadow:0 1px 3px rgba(0,0,0,.2); }
+
+
+/* 主题效果预览 —— 让「切了会怎样」当场可见 */
+.s-preview{
+  display:flex; align-items:center; gap:12px; margin-top:12px;
+  padding:11px 14px; border-radius:var(--r-sm);
+  background:var(--sunken); border:1px solid var(--border-soft);
+}
+.s-preview .s-pv-label{ font-size:11px; color:var(--text-4); flex:0 0 auto; }
+.s-preview .s-swatches{ display:flex; gap:6px; }
+.s-preview .s-swatches i{
+  width:26px; height:26px; border-radius:6px; display:block;
+  box-shadow:0 0 0 1px var(--border);
+}
+.s-preview .s-pv-text{ font-size:12px; color:var(--text-1); margin-left:auto; }
+.s-preview .s-pv-text small{ color:var(--text-3); }
+
+/* ⭐ provider 那一面：把「工具面」画出来 */
+.s-tool-card{
+  margin-top:18px; padding:14px 16px;
+  background:var(--sunken-2); border:1px solid var(--border); border-radius:var(--r-item);
+}
+.s-tc-head{ display:flex; align-items:center; gap:9px; margin-bottom:9px; flex-wrap:wrap; }
+.s-badge{
+  font-size:10.5px; padding:2px 7px; border-radius:5px;
+  background:var(--accent-soft); color:var(--accent); border:1px solid var(--accent-line);
+}
+.s-tc-head code{ font-size:12.5px; color:var(--text-1); font-family:ui-monospace,SFMono-Regular,Menlo,monospace; }
+.s-tc-head .s-who{ font-size:11px; color:var(--text-3); }
+.s-tc-body{
+  font-family:ui-monospace,SFMono-Regular,Menlo,monospace;
+  font-size:11.5px; line-height:1.7; color:var(--text-2);
+  background:var(--sunken); border-radius:var(--r-sm); padding:10px 12px;
+  border:1px solid var(--border-soft); white-space:pre-wrap;
+}
+.s-tc-body .s-cmt{ color:var(--text-4); }
+.s-tc-foot{ display:flex; align-items:center; gap:12px; margin-top:11px; }
+.s-tc-foot .hint{ font-size:11px; color:var(--text-4); }
+.s-btn{
+  appearance:none; border:1px solid var(--border-strong); background:var(--pane-2);
+  color:var(--text-1); font:inherit; font-size:11.5px; padding:5px 12px;
+  border-radius:var(--r-sm); cursor:pointer;
+}
+.s-btn:hover{ background:var(--hover); border-color:var(--border-hi); }
+
+/* agent 模拟回话（演示"两个入口一个动作"） */
+.s-agent-say{
+  margin-top:11px; display:none; align-items:flex-start; gap:9px;
+  font-size:12px; color:var(--text-2);
+  background:var(--accent-soft); border:1px solid var(--accent-line);
+  border-radius:var(--r-sm); padding:9px 12px;
+}
+.s-agent-say.show{ display:flex; }
+.s-agent-say .s-av{
+  width:20px; height:20px; flex:0 0 20px; border-radius:50%;
+  background:var(--accent); color:var(--pane); font-size:10px;
+  display:flex; align-items:center; justify-content:center; font-weight:700;
+}
+
+/* ══════════════════════════════════════════════════════════════════
+   ⭐ v4 · 伙伴（把「卡中卡」剥掉）—— 对应 issue #373
+
+   判据：**设置面板自己就是一张浮起的卡**（`.s-sheet`：pane 底 + 12px 圆角 + 阴影）。
+        它里面任何「整节内容 + border + radius」都是**卡中卡**。
+        ⇒ 这一节只允许出现**分隔手段**（一条缝 / 间距 / 底色），
+          不允许出现「壳」。
+
+   四个方案（顶部工具条切）：
+     A 一条缝     —— 1px hairline，选中靠左侧 2px accent 竖条
+     B 只靠间距   —— 没有线，左右靠 38px 空隙分开；选中整行 --pane-2
+     C 左侧沉降   —— 列表贴到面板左边缘、铺 --sunken 底；选中行 --pane
+     D 单栏手风琴 —— 不走双栏，选中项就地展开（窄屏天然好）
+
+   类名前缀 `pv-`：v7 定的规矩（新增区块类名要防撞 —— v7 自己踩过 `.row` 撞 v6）。
+   ══════════════════════════════════════════════════════════════════ */
+
+#pvMain{
+  /* 列表 / 详情各自滚 —— 整节不要一起滚 */
+  overflow:hidden;
+  display:flex; flex-direction:column;
+  padding:24px 30px 24px;
+
+  /* ⚠️⚠️ container-type 必须挂在**无视觉的容器**上。
+     #373 的 bug 就是把它挂在带 border 的 `.contacts` 身上，然后 @container 去查它自己
+     ⇒ 「容器查询查不到自己」：针对自身的规则永不命中，盒子塌成 static，
+        而针对后代的 `absolute; inset:0` 全生效 ⇒ 详情跑到整个窗口上。 */
+  container-type: inline-size;
+  container-name: pv;
+}
+
+.pv-head{ flex:0 0 auto; display:flex; align-items:flex-start; gap:14px; padding-bottom:16px; }
+.pv-head .pv-ht{ flex:1; min-width:0; }
+.pv-head h2{ margin:0 0 4px; }
+.pv-head .sub{ margin:0; }
+
+.pv-body{ flex:1 1 auto; min-height:0; display:flex; }
+
+/* ── 搜索 ── */
+.pv-search{ flex:0 0 auto; padding-bottom:10px; }
+.pv-search input{
+  width:100%; font:inherit; font-size:12px;
+  padding:5px 9px; border-radius:var(--r-sm);
+  background:var(--sunken); border:1px solid var(--border);
+  color:var(--text-1); outline:none;
+}
+.pv-search input::placeholder{ color:var(--text-5); }
+.pv-search input:focus{ border-color:var(--accent-line); }
+
+/* ── 左：列表 ── */
+.pv-list{ flex:0 0 240px; min-width:0; display:flex; flex-direction:column; min-height:0; }
+.pv-rows{ flex:1 1 auto; min-height:0; overflow-y:auto; padding:0 4px 8px 8px; }
+
+.pv-row{
+  position:relative;
+  width:100%; display:flex; align-items:center; gap:9px;
+  padding:7px 8px; border:0; border-radius:var(--r-sm);
+  background:transparent; cursor:pointer; text-align:left;
+  font:inherit; color:inherit;
+  transition:background 0.12s;
+}
+.pv-row:hover{ background:var(--hover); }
+.pv-av{
+  width:28px; height:28px; flex:0 0 28px; border-radius:8px;
+  display:grid; place-items:center;
+  font-size:12px; font-weight:600;
+  background:var(--accent-soft); color:var(--accent);
+  user-select:none;
+}
+.pv-txt{ min-width:0; flex:1; display:flex; flex-direction:column; gap:2px; }
+.pv-nm{
+  display:flex; align-items:baseline; gap:6px;
+  font-size:12.5px; color:var(--text-1);
+  white-space:nowrap; overflow:hidden;
+}
+.pv-nm > span:first-child{ overflow:hidden; text-overflow:ellipsis; }
+.pv-id{ font-size:11px; color:var(--text-5); flex:0 0 auto; }
+.pv-chief{
+  font-size:10px; padding:1px 5px; border-radius:4px; flex:0 0 auto;
+  background:var(--accent-soft); color:var(--accent);
+}
+.pv-desc{
+  font-size:11px; color:var(--text-4);
+  white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+}
+
+/* ── 右：详情 ── */
+.pv-detail{ flex:1 1 auto; min-width:0; display:flex; flex-direction:column; overflow-y:auto; }
+.pv-inner{ flex:1 1 auto; display:flex; flex-direction:column; min-height:0; }
+.pv-back{
+  display:none; align-items:center; gap:6px;
+  align-self:flex-start;
+  font:inherit; font-size:12.5px; color:var(--text-2);
+  background:none; border:0; padding:4px 10px 4px 4px; margin:0 0 10px -4px;
+  border-radius:var(--r-sm); cursor:pointer; text-align:left;
+}
+.pv-back:hover{ background:var(--hover); color:var(--text-1); }
+
+.pv-dhead{ display:flex; align-items:center; gap:12px; padding-bottom:18px; }
+.pv-dav{
+  width:44px; height:44px; flex:0 0 44px; border-radius:12px;
+  display:grid; place-items:center; font-size:17px; font-weight:600;
+  background:var(--accent-soft); color:var(--accent);
+}
+.pv-dnm{ display:flex; align-items:center; gap:7px; font-size:15px; font-weight:600; color:var(--text-1); }
+.pv-pen{ font-size:11px; color:var(--text-5); cursor:pointer; }
+.pv-dhead:hover .pv-pen{ color:var(--accent); }
+.pv-dsub{ margin-top:3px; font-size:11.5px; color:var(--text-4); display:flex; gap:6px; align-items:center; }
+.pv-dot{ color:var(--text-5); }
+.pv-chief-t{ color:var(--accent); }
+
+.pv-sec{ padding:13px 0; border-top:1px solid var(--border-soft); }
+.pv-k{ font-size:11px; color:var(--text-4); margin-bottom:6px; }
+.pv-v{ font-size:12.5px; color:var(--text-2); line-height:1.65; }
+.pv-muted{ color:var(--text-5); }
+.pv-chips{ display:flex; flex-wrap:wrap; gap:6px; }
+.pv-chip{
+  font-size:11.5px; padding:2px 8px; border-radius:5px;
+  background:var(--sunken); border:1px solid var(--border); color:var(--text-2);
+}
+
+.pv-foot{ margin-top:auto; padding-top:18px; display:flex; justify-content:flex-end; }
+.pv-rm{
+  font:inherit; font-size:11.5px; padding:5px 12px; cursor:pointer;
+  border:1px solid var(--border-strong); border-radius:var(--r-sm);
+  background:transparent; color:var(--danger);
+}
+.pv-rm:hover{ background:var(--danger); border-color:var(--danger); color:var(--pane); }
+
+.pv-empty{
+  flex:1 1 auto; display:flex; flex-direction:column;
+  align-items:center; justify-content:center;
+  color:var(--text-5); font-size:12.5px; text-align:center;
+}
+.pv-empty b{ font-size:22px; opacity:0.45; margin-bottom:8px; font-weight:400; }
+
+.pv-nomatch{ padding:22px 8px; font-size:12px; color:var(--text-4); }
+.pv-nm-hint{ font-size:11px; color:var(--text-5); margin-top:4px; }
+
+/* ══════════ 方案 A · 只留一条缝 ══════════ */
+.pv-v-a .pv-list{ border-right:1px solid var(--border-soft); padding-right:10px; }
+.pv-v-a .pv-detail{ padding-left:26px; }
+.pv-v-a .pv-rows{ padding-right:6px; }
+.pv-v-a .pv-row.sel .pv-nm{ font-weight:600; }
+.pv-v-a .pv-row.sel::before{
+  content:''; position:absolute; left:-5px; top:9px; bottom:9px; width:2px;
+  border-radius:1px; background:var(--accent);
+}
+
+/* ══════════ 方案 B · 只靠间距 ══════════ */
+.pv-v-b .pv-detail{ padding-left:38px; }
+.pv-v-b .pv-row.sel,
+.pv-v-b .pv-row.sel:hover{ background:var(--pane-2); }
+.pv-v-b .pv-row.sel .pv-nm{ font-weight:600; }
+/* 选中时给头像一圈 accent 描边 —— 单靠 pane-2 底色在暗色下太弱（实测几乎看不出来） */
+.pv-v-b .pv-row.sel .pv-av{ box-shadow:0 0 0 1.5px var(--accent-line); }
+
+/* ══════════ 方案 C · 左侧沉降（列表贴边） ══════════ */
+#pvMain.pv-pad-c{ padding-left:0; }
+#pvMain.pv-pad-c .pv-head{ padding-left:30px; }
+.pv-v-c .pv-list{
+  flex:0 0 252px; background:var(--sunken);
+  padding:4px 12px 10px 20px; border-right:1px solid var(--border-soft);
+}
+.pv-v-c .pv-search input{ background:var(--pane); }
+.pv-v-c .pv-row.sel,
+.pv-v-c .pv-row.sel:hover{ background:var(--pane); }
+.pv-v-c .pv-detail{ padding:0 30px 0 26px; }
+
+/* ══════════ 方案 D · 单栏手风琴 ══════════ */
+.pv-v-d .pv-list{ flex:1 1 auto; }
+.pv-v-d .pv-detail{ display:none !important; }
+.pv-v-d .pv-row.sel,
+.pv-v-d .pv-row.sel:hover{ background:var(--sunken); }
+.pv-acc{
+  margin:0 0 6px 45px; padding:2px 0 8px 16px;
+  border-left:2px solid var(--accent-line);
+}
+.pv-acc .pv-inner{ display:block; }
+.pv-acc .pv-dhead{ display:none; }   /* 名字已经在行上了，不重复 */
+.pv-acc .pv-sec{ padding:9px 0; }
+.pv-acc .pv-foot{ margin-top:4px; padding-top:10px; }
+.pv-acc .pv-sec:first-child{ border-top:0; padding-top:8px; }
+
+/* ══════════ 窄屏（面板内容区 < 620）—— 两屏切换，不用 absolute ══════════
+   ⚠️ 对比 v3：它是 `.pane-right{ position:absolute; inset:0 }` + 一个「查自己」的
+      容器查询 ⇒ 详情全屏（#373）。这里**不用定位**，只用 display 切两屏。 */
+@container pv (max-width: 620px){
+  .pv-head{ padding-bottom:10px; }
+  .pv-head .sub{ display:none; }
+  .pv-list{ flex:1 1 auto; border-right:0 !important; padding-right:0 !important; }
+  .pv-v-c .pv-list{ background:transparent; padding-left:0; }
+  #pvMain.pv-pad-c{ padding-left:30px; }
+  #pvMain.pv-pad-c .pv-head{ padding-left:0; }
+  .pv-detail{ padding-left:0 !important; display:none; }
+  .pv-body.picked .pv-list{ display:none; }
+  .pv-body.picked .pv-detail{ display:flex; }
+  .pv-body.picked .pv-back{ display:flex; }
+  .pv-dav{ width:40px; height:40px; flex:0 0 40px; font-size:15px; }
+}
+
+/* ══════════ 顶部方案工具条（不属于稿子本身） ══════════ */
+.pv-bar{
+  position:fixed; top:14px; right:14px; z-index:999;
+  display:flex; align-items:center; gap:2px;
+  background:var(--pane); border:1px solid var(--border-strong);
+  border-radius:10px; padding:4px; box-shadow:var(--shadow-pop);
+}
+.pv-bar .pv-bl{ font-size:10.5px; color:var(--text-5); padding:0 7px; }
+.pv-bar button{
+  appearance:none; border:0; background:transparent; cursor:pointer;
+  font:inherit; font-size:11.5px; color:var(--text-3);
+  padding:5px 9px; border-radius:7px; white-space:nowrap;
+}
+.pv-bar button:hover{ background:var(--hover); color:var(--text-1); }
+.pv-bar button.on{ background:var(--accent-soft); color:var(--accent); font-weight:600; }
+.pv-bar .pv-bsep{ width:1px; height:16px; background:var(--border); margin:0 4px; }
+
+/* 窄模式：设置面板缩到 620 —— 触发上面的容器查询 */
+.s-sheet.is-narrow{ width:620px; }
+
+/* v7 的小 bug：`.overlay[hidden]` 写成了 `.overlay`（类名对不上），
+   而 `.s-overlay{display:flex}` 会把 `[hidden]` 的 UA 样式盖掉 ⇒ 关不掉。 */
+.s-overlay[hidden]{ display:none; }
+
+</style>
+</head>
+<body>
+
+<div class="app" id="app">
+  <!-- ═══ 标题栏 ═══ -->
+  <header class="titlebar">
+    <div class="lights"><i></i><i></i><i></i></div>
+    <div class="app-title">legion</div>
+  </header>
+
+  <div class="app-body">
+    <!-- ═══════════ 左栏（无边框）═══════════ -->
+    <aside class="sidebar">
+      <div class="side-scroll">
+        <!-- 上：系统功能入口（平台界面，不是工作台）-->
+        <div class="side-sec">
+          <div class="sec-label">系统</div>
+          <button class="side-item">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m3 17 2 2 4-4"/><path d="m3 7 2 2 4-4"/><path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/></svg>
+            <span>Todo</span>
+          </button>
+          <button class="side-item">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M16 2v4"/><path d="M8 2v4"/><path d="M3 10h18"/></svg>
+            <span>日程</span>
+          </button>
+          <button class="side-item">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/></svg>
+            <span>项目记忆</span>
+          </button>
+          <button class="side-item">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></svg>
+            <span>定时任务</span>
+          </button>
+          <button class="side-item">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>
+            <span>MCP</span>
+          </button>
+          <button class="side-item">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>
+            <span>Skills</span>
+          </button>
+        </div>
+
+        <!-- 下：agent 会话（= agent 列表；UI 文案叫「会话」）-->
+        <div class="side-sec">
+          <div class="sec-label">会话 <span class="sec-add">＋</span></div>
+
+          <button class="agent active" data-agent="dai">
+            <div class="av">呆</div>
+            <div class="meta"><div class="nm">阿呆</div><div class="pv">v6 稿我出好了，你看看</div></div>
+            <div class="wbs"><i class="on">自</i><i class="on">网</i></div>
+          </button>
+
+          <button class="agent" data-agent="er">
+            <div class="av g2">er</div>
+            <div class="meta"><div class="nm">er</div><div class="pv">那个越界 bug 修完了</div></div>
+            <div class="wbs"><i class="on">网</i></div>
+          </button>
+
+          <button class="agent" data-agent="yue">
+            <div class="av g3">月</div>
+            <div class="meta"><div class="nm">小月</div><div class="pv">母版又改了一版</div></div>
+            <div class="wbs"><i class="none">—</i></div>
+          </button>
+        </div>
+      </div>
+
+      <div class="side-foot">
+        <button class="side-item">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>
+          <span>账户</span>
+        </button>
+        <button class="side-item">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
+          <span>设置</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- ═══════════ 右侧 stage：一个浮起的 card，内部双栏 ═══════════ -->
+    <div class="stage" id="stage">
+
+      <!-- 左：聊天栏 -->
+      <section class="chat">
+        <header class="chat-head">
+          <div class="av-sm" id="ch-av">呆</div>
+          <div class="ch-title" id="ch-title">阿呆</div>
+          <div class="ch-sub" id="ch-sub">在线</div>
+          <div class="ch-spacer"></div>
+          <button class="ch-btn" title="更多">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg>
+          </button>
+          <!-- ⭐ [|] 面板开合 -->
+          <button class="ch-btn panel on" id="panelBtn" title="收起 / 展开工作台栏">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></svg>
+          </button>
+        </header>
+
+        <div class="msgs" id="msgs">
+          <div class="msg right">
+            <div class="who">煊</div>
+            <div class="bubble">v6 稿我出好了，你看看</div>
+          </div>
+          <div class="msg">
+            <div class="who">阿呆</div>
+            <div class="bubble">收到 —— 我把左栏改成无边框、右边合成一张 card 了。你看行不行。</div>
+          </div>
+          <div class="msg">
+            <div class="who">自媒体工作台</div>
+            <div class="bubble wbmsg">让阿呆帮我把这条剪了</div>
+          </div>
+        </div>
+
+        <div class="composer">
+          <div class="ph">说点什么…</div>
+          <div class="composer-bar">
+            <div class="round">＋</div>
+            <div class="round send">↑</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 右：工作台栏 -->
+      <section class="wb" id="wb">
+        <div class="wb-tabs" id="wbTabs">
+          <!-- ⭐ pin 的 tab：无 ✕、带图钉、在最前 -->
+          <button class="tab active" data-tab="media">
+            <span class="tico">自</span>
+            <span class="tname">自媒体工作台</span>
+            <svg class="pin" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a1 1 0 0 1 1 1v6.6l3.3 2.2a1 1 0 0 1 .45.83V14a1 1 0 0 1-1 1H13v6a1 1 0 0 1-2 0v-6H7.25a1 1 0 0 1-1-1v-1.37a1 1 0 0 1 .45-.83L10 9.6V3a1 1 0 0 1 1-1z"/></svg>
+          </button>
+          <button class="tab" data-tab="web">
+            <span class="tico">网</span>
+            <span class="tname">网页设计</span>
+            <i class="tx">✕</i>
+          </button>
+          <button class="tab" data-tab="stock">
+            <span class="tico">股</span>
+            <span class="tname">股票工作台</span>
+            <i class="tx">✕</i>
+          </button>
+          <button class="tab-add" title="打开工作台">＋</button>
+          <span class="tab-hint">打开 = 注册给这个会话 · 关掉 = 卸载</span>
+        </div>
+
+        <div class="wb-body" id="wbBody">
+          <div class="pg">
+            <div class="pg-title">自媒体工作台</div>
+            <div class="pg-sub">media-workbench · v0.3 · MCP App（iframe 渲染）· 属于本会话</div>
+            <div class="stat-row">
+              <div class="stat"><div class="k">本周发布</div><div class="v">3</div></div>
+              <div class="stat"><div class="k">待剪辑</div><div class="v">2</div></div>
+              <div class="stat"><div class="k">素材库</div><div class="v">41</div></div>
+            </div>
+            <div class="list-head">最近内容</div>
+            <div class="row"><i class="dot"></i><span class="rn">《legion 立项动机》长文</span><span class="badge">已发布</span></div>
+            <div class="row"><i class="dot warn"></i><span class="rn">v6 设计稿解说视频</span><span class="badge">待剪辑</span></div>
+            <div class="row"><i class="dot warn"></i><span class="rn">Proma 拆解 · 浏览器那条线</span><span class="badge">草稿</span></div>
+            <button class="ask-btn">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
+              <span>让阿呆帮我把这条剪了</span>
+            </button>
+            <div class="ask-hint">↑ 点了它，这句话会<b>以「你」的身份</b>出现在左边对话里（`ui/message` → 落点 = 这个会话）</div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+
+  <!-- ════════════ ⭐ v7：设置覆盖层 ════════════ -->
+  <div class="s-overlay" id="overlay">
+    <div class="s-sheet" role="dialog" aria-label="设置">
+      <div class="s-sheet-head">
+        <span class="s-title">设置</span>
+        <span class="s-sp"></span>
+        <button class="s-x" id="closeSet" title="关闭（Esc）">✕</button>
+      </div>
+
+      <div class="s-sheet-body">
+        <!-- 左：分类（第一版只有「界面」有内容） -->
+        <nav class="s-set-nav">
+          <div class="s-grp">平台</div>
+          <button class="s-nav-item on"><span class="s-ic">◎</span>伙伴</button>
+          <div class="s-grp">界面</div>
+          <button class="s-nav-item"><span class="s-ic">◐</span>外观</button>
+          <button class="s-nav-item soon" disabled><span class="s-ic">⌨</span>快捷键<span class="s-tag">以后</span></button>
+          <div class="s-grp">平台</div>
+          <button class="s-nav-item soon" disabled><span class="s-ic">⚙</span>通用<span class="s-tag">以后</span></button>
+          <button class="s-nav-item soon" disabled><span class="s-ic">◈</span>模型<span class="s-tag">以后</span></button>
+          <button class="s-nav-item soon" disabled><span class="s-ic">⛨</span>授权<span class="s-tag">以后</span></button>
+          <div class="s-grp">关于</div>
+          <button class="s-nav-item soon" disabled><span class="s-ic">ⓘ</span>关于 legion<span class="s-tag">以后</span></button>
+        </nav>
+
+        <!-- 右：内容 —— ⭐ v4：伙伴（这一节是重点） -->
+        <div class="s-set-main" id="pvMain">
+          <div class="pv-head">
+            <div class="pv-ht">
+              <h2>伙伴</h2>
+              <p class="sub">4 个 agent · 点一行看详情 · 昵称可改，个性和评价创建后不可改</p>
+            </div>
+            <button class="s-btn pv-new">＋ 新建伙伴</button>
+          </div>
+
+          <div class="pv-body pv-v-a" id="pvBody">
+            <div class="pv-list">
+              <div class="pv-search">
+                <input id="pvQ" type="search" placeholder="搜索昵称或 id" autocomplete="off">
+              </div>
+              <div class="pv-rows" id="pvRows"></div>
+            </div>
+            <div class="pv-detail" id="pvDetail"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- preview 控件 -->
+<!-- ⭐ v4：方案工具条（稿子自带的试验控件，不是设计的一部分） -->
+<div class="pv-bar">
+  <span class="pv-bl">方案</span>
+  <button data-v="a" class="on">A 一条缝</button>
+  <button data-v="b">B 只靠间距</button>
+  <button data-v="c">C 左侧沉降</button>
+  <button data-v="d">D 单栏手风琴</button>
+  <span class="pv-bsep"></span>
+  <button id="pvNarrow">窄屏</button>
+  <button id="pvTheme">浅色</button>
+</div>
+
+<div class="ctrl">
+  <button class="st active" data-state="multi">多工作台</button>
+  <button class="st" data-state="blank">空会话</button>
+  <button class="st" data-state="collapsed">收起工作台栏</button>
+  <div class="sep"></div>
+  <button id="openSet">打开设置</button>
+  <span class="ctrl-label">v4 · 伙伴进设置（无卡片壳）· 四个方案顶部切</span>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const app = $('app');
+
+/* ---- 自适应缩放 ----
+   ⚠️ 用 zoom 而不是 transform:scale ——
+   scale 不改变布局尺寸，视口比设计尺寸小时 grid 会把溢出项对齐到 start，
+   再以 center 缩放 ⇒ 右侧被裁掉（实测踩过）。zoom 真正改布局尺寸，居中正常。 */
+function fit(){
+  const s = Math.min(window.innerWidth/1949, window.innerHeight/1024);
+  app.style.zoom = s;
+}
+fit(); window.addEventListener('resize', fit);
+
+/* ---- 每个 agent 的数据 ---- */
+const AGENTS = {
+  dai: { name:'阿呆', av:'呆', cls:'', sub:'在线', wbs:['media','web'] },
+  er:  { name:'er',  av:'er', cls:'g2', sub:'在线', wbs:['web'] },
+  yue: { name:'小月', av:'月', cls:'g3', sub:'在线', wbs:[] }
+};
+const WBS = {
+  media: { tico:'自', name:'自媒体工作台', sub:'media-workbench · v0.3 · MCP App（iframe 渲染）· 属于本会话',
+           stats:[['本周发布','3'],['待剪辑','2'],['素材库','41']], head:'最近内容',
+           rows:[['已发布','','《legion 立项动机》长文'],['待剪辑','warn','v6 设计稿解说视频'],['草稿','warn','Proma 拆解 · 浏览器那条线']],
+           ask:'让阿呆帮我把这条剪了' },
+  web:  { tico:'网', name:'网页设计工作台', sub:'webdesign-workbench · v0.2 · MCP App（iframe 渲染）· 属于本会话',
+           stats:[['进行中','2'],['待评审','1'],['组件库','128']], head:'设计稿',
+           rows:[['评审中','warn','legion 新左栏 v6'],['已交付','','官网首页改版'],['草稿','warn','移动端适配']],
+           ask:'让 er 把这个页面按新规范重排' },
+  stock:{ tico:'股', name:'股票工作台', sub:'stock-workbench · v0.1 · MCP App（iframe 渲染）· 属于本会话',
+           stats:[['自选','12'],['今日预警','2'],['持仓','5']], head:'自选列表',
+           rows:[['+2.1%','up','宁德时代'],['-0.8%','down','贵州茅台'],['+4.6%','up','比亚迪']],
+           ask:'让阿呆看看今天这几只' }
+};
+
+/* pin 的工作台（无 ✕ + 图钉） */
+let PINNED = new Set(['media']);
+
+function renderTabs(openTabs, activeTab){
+  const pinned = openTabs.filter(id => PINNED.has(id));
+  const normal = openTabs.filter(id => !PINNED.has(id));
+  let h = '';
+  for(const id of [...pinned, ...normal]){
+    const w = WBS[id]; if(!w) continue;
+    const isPin = PINNED.has(id);
+    h += `<button class="tab ${id===activeTab?'active':''}" data-tab="${id}">
+      <span class="tico">${w.tico}</span>
+      <span class="tname">${w.name.replace('工作台','')}</span>
+      ${isPin
+        ? `<svg class="pin" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a1 1 0 0 1 1 1v6.6l3.3 2.2a1 1 0 0 1 .45.83V14a1 1 0 0 1-1 1H13v6a1 1 0 0 1-2 0v-6H7.25a1 1 0 0 1-1-1v-1.37a1 1 0 0 1 .45-.83L10 9.6V3a1 1 0 0 1 1-1z"/></svg>`
+        : `<i class="tx">✕</i>`}
+    </button>`;
+  }
+  h += `<button class="tab-add" title="打开工作台">＋</button>
+        <span class="tab-hint">打开 = 注册给这个会话 · 关掉 = 卸载</span>`;
+  $('wbTabs').innerHTML = h;
+  $('wbTabs').querySelectorAll('.tab').forEach(b => {
+    b.onclick = () => { activeTab = b.dataset.tab; renderTabs(openTabs, activeTab); renderBody(activeTab); };
+  });
+}
+
+function renderBody(id){
+  const w = WBS[id];
+  $('wbBody').innerHTML = `<div class="pg">
+    <div class="pg-title">${w.name}</div>
+    <div class="pg-sub">${w.sub}</div>
+    <div class="stat-row">${w.stats.map(s=>`<div class="stat"><div class="k">${s[0]}</div><div class="v">${s[1]}</div></div>`).join('')}</div>
+    <div class="list-head">${w.head}</div>
+    ${w.rows.map(r=>`<div class="row"><i class="dot ${r[1]}"></i><span class="rn">${r[2]}</span><span class="badge ${r[1]}">${r[0]}</span></div>`).join('')}
+    <button class="ask-btn">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
+      <span>${w.ask}</span>
+    </button>
+    <div class="ask-hint">↑ 点了它，这句话会<b>以「你」的身份</b>出现在左边对话里（\`ui/message\` → 落点 = 这个会话）</div>
+  </div>`;
+}
+
+function renderBlank(){
+  $('wbTabs').innerHTML = `<button class="tab-add" title="打开工作台">＋</button>
+    <span class="tab-hint">这个会话还没有打开任何工作台</span>`;
+  $('wbBody').innerHTML = `<div class="wb-blank">
+    <div class="bl-ring">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/></svg>
+    </div>
+    <div class="bl-title">打开一个工作台</div>
+    <div class="bl-desc">工作台是这个会话的「店」——<b>打开它，它就注册给小月</b>，小月下一轮就有这些工具。<br><b>关掉 = 卸载</b>（历史留着）。就像 mcp manager 里的 enable / disable。</div>
+    <div class="bl-grid">
+      <button class="bl-card"><span class="bl-ico">自</span><span class="bl-nm">自媒体工作台</span><span class="bl-sub">media · v0.3</span></button>
+      <button class="bl-card"><span class="bl-ico">网</span><span class="bl-nm">网页设计工作台</span><span class="bl-sub">webdesign · v0.2</span></button>
+      <button class="bl-card"><span class="bl-ico">股</span><span class="bl-nm">股票工作台</span><span class="bl-sub">stock · v0.1</span></button>
+    </div>
+  </div>`;
+}
+
+/* ---- 切会话 ---- */
+function selectAgent(id){
+  const a = AGENTS[id];
+  document.querySelectorAll('.agent').forEach(el =>
+    el.classList.toggle('active', el.dataset.agent === id));
+  $('ch-av').textContent = a.av;
+  $('ch-av').className = 'av-sm ' + a.cls;
+  $('ch-title').textContent = a.name;
+  $('ch-sub').textContent = a.sub;
+  if(a.wbs.length === 0){ renderBlank(); }
+  else { renderTabs(a.wbs, a.wbs[0]); renderBody(a.wbs[0]); }
+  $('stage').classList.remove('collapsed');
+  $('panelBtn').classList.add('on');
+  setState('custom');
+}
+document.querySelectorAll('.agent').forEach(el =>
+  el.onclick = () => selectAgent(el.dataset.agent));
+
+/* ---- [|] 收起 / 展开 ---- */
+$('panelBtn').onclick = () => {
+  const c = $('stage').classList.toggle('collapsed');
+  $('panelBtn').classList.toggle('on', !c);
+};
+
+/* ---- preview 状态按钮 ---- */
+function setState(s){
+  document.querySelectorAll('.st').forEach(b => b.classList.toggle('active', b.dataset.state === s));
+}
+document.querySelectorAll('.st').forEach(b => {
+  b.onclick = () => {
+    const s = b.dataset.state;
+    // ⚠️ 先切内容再置高亮 —— selectAgent 内部会清高亮，顺序反了就盖掉
+    if(s === 'multi'){ selectAgent('dai'); }
+    if(s === 'blank'){ selectAgent('yue'); }
+    if(s === 'collapsed'){
+      selectAgent('dai');
+      $('stage').classList.add('collapsed');
+      $('panelBtn').classList.remove('on');
+    }
+    setState(s);
+  };
+});
+
+/* ---- ⭐ 主题三态 ----
+   auto  = 不设 data-theme ⇒ 走 :root 的 `color-scheme: light dark`（跟随系统）
+   light = data-theme="light"  ⇒ color-scheme: light
+   dark  = data-theme="dark"   ⇒ color-scheme: dark
+   ⚠️ 实现注意：`app.css` 现在是 `color-scheme: dark`（写死深色）——
+      要支持「自动」得改成 `light dark`，这条要落到真代码里。 */
+function setTheme(mode){
+  if(mode === 'auto') document.documentElement.removeAttribute('data-theme');
+  else document.documentElement.setAttribute('data-theme', mode);
+  document.querySelectorAll('#themeSeg button').forEach(b => {
+    b.classList.toggle('on', b.dataset.mode === mode);
+  });
+  window.__themeMode = mode;
+}
+
+/* ---- 设置覆盖层开关 ---- */
+const overlay = $('overlay');
+const openSet = () => { overlay.hidden = false; };
+const closeSet = () => { overlay.hidden = true; agentSay.classList.remove('show'); };
+$('openSet').onclick = openSet;
+$('closeSet').onclick = closeSet;
+overlay.addEventListener('click', e => { if(e.target === overlay) closeSet(); });
+document.addEventListener('keydown', e => { if(e.key === 'Escape' && !overlay.hidden) closeSet(); });
+
+/* ---- ⚠️ v4：v7 的「主题三态」和「模拟 agent 调用」两块已随外观 tab 一起删掉。
+       这两行若原样留着会报 null 错，把后面的初始化全掐掉。 */
+
+/* ---- 初始：深色（v6 观感）+ 打开设置面板 ---- */
+setTheme('dark');
+
+/* ---- 初始 ---- */
+selectAgent('dai');
+setState('multi');
+
+/* ══════════════════════════════════════════════════════════════════
+   ⭐ v4 · 伙伴（无卡片）—— 数据 + 四个方案的渲染
+
+   四个方案共用一套 DOM，只换 `.pv-body` 上的 `pv-v-*` 类；
+   只有 D（手风琴）不同 —— 它把详情块插到选中行下面，不用右栏。
+   ══════════════════════════════════════════════════════════════════ */
+const PV_PEOPLE = [
+  { id:'adai', name:'阿呆', chief:true,
+    persona:'话少、严谨，宁可说不知道也不猜。喜欢先把判据摊开再动手。',
+    traits:['较真','记性好','爱较真'] },
+  { id:'er', name:'er', chief:false,
+    persona:'爱较真，习惯把数字量出来再说话。',
+    traits:['实测派','抠细节'] },
+  { id:'xuan', name:'煊', chief:false, persona:'', traits:[] },
+  { id:'yue', name:'小月', chief:false,
+    persona:'爱把长句拆成短句。', traits:['简洁'] },
+];
+
+let pvSel = 'adai';
+let pvVariant = 'a';
+let pvQuery = '';
+
+const pvAv = n => [...n][0] || '?';
+
+function pvRowHtml(p){
+  const sel = p.id === pvSel ? ' sel' : '';
+  return `<button class="pv-row${sel}" data-pid="${p.id}">
+    <span class="pv-av">${pvAv(p.name)}</span>
+    <span class="pv-txt">
+      <span class="pv-nm"><span>${p.name}</span>${
+        p.id !== p.name ? `<span class="pv-id">${p.id}</span>` : ''
+      }${p.chief ? '<span class="pv-chief">总管</span>' : ''}</span>
+      ${p.persona ? `<span class="pv-desc">${p.persona}</span>` : ''}
+    </span>
+  </button>`;
+}
+
+function pvDetailHtml(p){
+  if(!p) return `<div class="pv-empty"><b>◎</b>选一个伙伴看看</div>`;
+  const chips = (p.traits && p.traits.length)
+    ? `<div class="pv-chips">${p.traits.map(t => `<span class="pv-chip">${t}</span>`).join('')}</div>`
+    : `<div class="pv-v pv-muted">未填</div>`;
+  return `<button class="pv-back" data-back="1">‹ 返回列表</button>
+  <div class="pv-inner">
+    <div class="pv-dhead">
+      <div class="pv-dav">${pvAv(p.name)}</div>
+      <div>
+        <div class="pv-dnm">${p.name}<span class="pv-pen" title="点一下改昵称">✏</span></div>
+        <div class="pv-dsub">${p.id}${p.chief ? '<span class="pv-dot">·</span><span class="pv-chief-t">总管</span>' : ''}</div>
+      </div>
+    </div>
+    <div class="pv-sec">
+      <div class="pv-k">个性</div>
+      ${p.persona ? `<div class="pv-v">${p.persona}</div>` : `<div class="pv-v pv-muted">未设定</div>`}
+    </div>
+    <div class="pv-sec">
+      <div class="pv-k">评价</div>
+      ${chips}
+    </div>
+    <div class="pv-foot"><button class="pv-rm">移除</button></div>
+  </div>`;
+}
+
+function pvRender(){
+  const rowsEl = $('pvRows'), detEl = $('pvDetail'), body = $('pvBody');
+  const q = pvQuery.trim().toLowerCase();
+  const list = PV_PEOPLE.filter(p =>
+    !q || p.name.toLowerCase().includes(q) || p.id.toLowerCase().includes(q));
+
+  if(!list.length){
+    rowsEl.innerHTML = `<div class="pv-nomatch">没找到「${pvQuery}」<div class="pv-nm-hint">换个词试试</div></div>`;
+  } else {
+    rowsEl.innerHTML = list.map(p => {
+      const acc = (pvVariant === 'd' && p.id === pvSel)
+        ? `<div class="pv-acc">${pvDetailHtml(p)}</div>` : '';
+      return pvRowHtml(p) + acc;
+    }).join('');
+  }
+
+  if(pvVariant === 'd'){
+    detEl.innerHTML = '';
+  } else {
+    detEl.innerHTML = pvDetailHtml(list.find(p => p.id === pvSel) || null);
+  }
+
+  /* 窄屏用：picked = 「现在该看详情屏了」 */
+  body.classList.toggle('picked', !!pvSel && pvVariant !== 'd');
+}
+
+function pvSetVariant(v){
+  pvVariant = v;
+  const body = $('pvBody'), main = $('pvMain');
+  body.classList.remove('pv-v-a','pv-v-b','pv-v-c','pv-v-d');
+  body.classList.add('pv-v-' + v);
+  main.classList.toggle('pv-pad-c', v === 'c');
+  document.querySelectorAll('.pv-bar [data-v]').forEach(b =>
+    b.classList.toggle('on', b.dataset.v === v));
+  pvRender();
+}
+
+/* 点行 / 点返回 */
+$('pvBody').addEventListener('click', e => {
+  const row = e.target.closest('.pv-row');
+  if(row){ pvSel = row.dataset.pid; pvRender(); return; }
+  if(e.target.closest('[data-back]')){
+    /* 返回列表：只矮下显示状态，不清选中（回去还看得见刚才那个） */
+    $('pvBody').classList.remove('picked');
+  }
+});
+
+$('pvQ').addEventListener('input', e => { pvQuery = e.target.value; pvRender(); });
+
+document.querySelectorAll('.pv-bar [data-v]').forEach(b => {
+  b.onclick = () => pvSetVariant(b.dataset.v);
+});
+
+/* 宽 / 窄 */
+$('pvNarrow').onclick = e => {
+  const on = document.querySelector('.s-sheet').classList.toggle('is-narrow');
+  e.currentTarget.classList.toggle('on', on);
+  e.currentTarget.textContent = on ? '宽屏' : '窄屏';
+  pvRender();
+};
+
+/* 浅 / 深 */
+$('pvTheme').onclick = e => {
+  const root = document.documentElement;
+  const isDark = (root.getAttribute('data-theme') || 'dark') === 'dark';
+  root.setAttribute('data-theme', isDark ? 'light' : 'dark');
+  e.currentTarget.textContent = isDark ? '深色' : '浅色';
+};
+
+/* 初始：深色 + 方案 A */
+document.documentElement.setAttribute('data-theme','dark');
+pvSetVariant('a');
+</script>
+</body>
+</html>

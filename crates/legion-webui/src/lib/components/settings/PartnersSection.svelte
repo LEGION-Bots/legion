@@ -140,6 +140,22 @@
   let selected = $state<string | null>(null);
 
   /**
+   * 窄屏（单栏）时是否在「详情屏」。宽屏下这个值不起作用。
+   *
+   * ## ⚠️ 为什么不能直接用 `selected` 判
+   *
+   * 窄屏是**两屏切换**（列表 ⇄ 详情），所以「选中了谁」和「现在看哪屏」
+   * 是**两个东西**：按「‹ 返回列表」只该换屏，**不该清掉选中** ——
+   * 否则回来时详情是空的，用户得再点一次同一个人。
+   *
+   * ⚠️ **不用 absolute 覆盖层**（v3 踩过的坑，见 #373）：
+   *    覆盖层要一个 `position: relative` 的祖先，而那个祖先同时挂着
+   *    `container-type` ⇒ 容器查询查不到自己 ⇒ 包含块跑到整个窗口去了。
+   *    两屏切换只切 `display`，没有包含块这回事。
+   */
+  let detailOpen = $state(false);
+
+  /**
    * 正在改昵称的那个人（`null` = 没在改）。
    *
    * ⚠️ 用 id 而不是 bool + 另一个字段：**"在改谁"和"改什么"是两件事**，
@@ -166,6 +182,8 @@
   /** 右栏要显示谁 —— 选中的人（或 null）。
    *  ⚠️ 选中的人被移除后会返回 null（安静退回空态，不留幽灵）。 */
   const detail = $derived(resolveSelected(agents, selected));
+  /** 窄屏该不该显示详情屏 —— `!!detail` 兜一道：选中的人没了（被移除）就自动退回列表 */
+  const showDetail = $derived(!!detail && detailOpen);
   const loaded = $derived(wb.agentsLoaded);
   const loadError = $derived(wb.agentsError || null);
 
@@ -561,6 +579,14 @@
     try {
       await ipc.call("deleteAgent", { id: target.id });
       deleting = null;
+      /* 窄屏：把选中的人移除后要退回列表屏。
+         ⚠️ `showDetail` 里已经用 `!!detail` 兜了一道（人没了自动退），
+            这里显式清一下是为了把 `selected` 也收拾干净 ——
+            否则列表回到去之后，选中的 id 还指着一个不存在的人。 */
+      if (selected === target.id) {
+        selected = null;
+        detailOpen = false;
+      }
       toast = t().settings.toastDeleted(target.name);
       // ⭐ 刷 store —— 左栏和这里同时更新
       await wb.loadAgents();
@@ -653,10 +679,16 @@
     <!-- ③ 真的一个都没有 -->
     <div class="state" data-testid="partners-empty">{t().settings.partnersEmpty}</div>
   {:else}
-    <!-- ⭐ 通讯录（v3 稿）—— 一行一个人，微信 / 企业微信那种。
+    <!-- ⭐ 通讯录（v3 定的形 → v4 去掉卡壳）—— 一行一个人，微信 / 企业微信那种。
          ⚠️ 不是工牌墙：卡片网格在窄屏会参差、宽屏大片留白，
-            「一行就是一行」没有重排这件事 ⇒ 响应式天然好（实测 719→320 行高不变）。 -->
-    <div class="contacts" class:has-sel={!!selected}>
+            「一行就是一行」没有重排这件事 ⇒ 响应式天然好（实测 719→320 行高不变）。
+         ⚠️⚠️ v4（#373）：**外面不再套一张卡**。
+            这个 class 上一版挂着 border + radius + container-type —— 三层都是错的：
+            设置面板自己就是一张浮起的卡（`.sheet`），里面再套一层壳 = 卡中卡；
+            而 container-type 挂在带 border 的元素上，@container 又去查它自己 ⇒
+            「容器查询查不到自己」（规则永不命中，详情跑到窗口上）。
+            现在壳和 container-type 都给了无视觉的 `.partners-root`。 -->
+    <div class="contacts" class:show-detail={showDetail}>
       <div class="pane-left">
         <div class="search">
           <input
@@ -670,17 +702,25 @@
         <div class="plist" data-testid="partner-list">
           {#each visible as a (a.id)}
             {@const name = a.nickname || a.id}
+            <!-- ⭐ 第二行：个性底色 + 评价（v3 稿有，上一版漏了 —— 只渲染了名字） -->
+            {@const traits = a.personality ? personalityLabels(a.personality) : []}
             <button
               class="prow"
               class:sel={selected === a.id}
               data-testid="partner-{a.id}"
-              onclick={() => (selected = a.id)}
+              onclick={() => {
+                selected = a.id;
+                detailOpen = true;
+              }}
             >
               <span class="rav">{avatarOf(name)}</span>
               <span class="rbody">
-                <span class="rname">{name}</span>
-                <!-- ⚠️ 昵称跟 id 相同 ⇒ 不重复显示 id（"adai adai" 是噪音） -->
-                {#if a.nickname && a.nickname !== a.id}<span class="rid">{a.id}</span>{/if}
+                <span class="rline">
+                  <span class="rname">{name}</span>
+                  <!-- ⚠️ 昵称跟 id 相同 ⇒ 不重复显示 id（"adai adai" 是噪音） -->
+                  {#if a.nickname && a.nickname !== a.id}<span class="rid">{a.id}</span>{/if}
+                </span>
+                {#if traits.length}<span class="rtraits">{traits.join(" · ")}</span>{/if}
               </span>
             </button>
           {:else}
@@ -696,8 +736,8 @@
         {#if detail}
           {@const name = detail.nickname || detail.id}
           {@const traits = detail.personality ? personalityLabels(detail.personality) : []}
-          <!-- 窄屏时才有：返回列表 -->
-          <button class="dback" onclick={() => (selected = null)}>
+          <!-- 窄屏时才有：返回列表（⚠️ 只换屏，不清选中 —— 回去时它还是选中的） -->
+          <button class="dback" onclick={() => (detailOpen = false)}>
             ‹ {t().settings.partnersBack}
           </button>
 
@@ -727,7 +767,10 @@
                   {name}<span class="pencil" aria-hidden="true">✏</span>
                 </button>
               {/if}
-                <div class="dmeta">{detail.id}</div>
+                <!-- ⚠️ 昵称跟 id 相同时不重复显示（跟左栏同一判据 —— "adai / adai" 是噪音） -->
+                {#if detail.nickname && detail.nickname !== detail.id}
+                  <div class="dmeta">{detail.id}</div>
+                {/if}
               </div>
             </div>
 
@@ -763,6 +806,19 @@
           </div>
         {:else}
           <div class="dempty" data-testid="partner-detail-empty">
+            <!-- ⚠️ 单色 SVG，不用 emoji —— 彩色 emoji 在深色主题下会跳色（v2 稿定的） -->
+            <svg
+              class="dempty-ic"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.4"
+              stroke-linecap="round"
+              aria-hidden="true"
+            >
+              <circle cx="12" cy="8" r="3.6" />
+              <path d="M4.5 20c0-3.6 3.4-6 7.5-6s7.5 2.4 7.5 6" />
+            </svg>
             {t().settings.partnersPickOne}
           </div>
         {/if}
@@ -1141,20 +1197,36 @@
     margin-left: 10px;
   }
 
-  /* ══════════ ① 通讯录（v3 稿）══════════
+  /* ══════════ ① 通讯录（v4 稿 · 无卡片）══════════
      ⭐ 一行一个人。不是卡片网格 ——
         「一行就是一行」没有重排这件事 ⇒ 响应式天然好
         （实测 719px → 320px 行高完全不变，无横向溢出；
           卡片网格那种是结构性问题，调 padding 救不回来）。
 
-     ## 双栏
-     ≥ 660px（面板自身宽）：左列表 + 右详情。
-     < 660px：切成「单栏 + 详情覆盖层」—— 就是微信手机版的行为
-              （点联系人进详情，左上返回），不是双栏硬挤。
+     ## ⚠️⚠️ v4（#373）：这一节**不再套容器卡**
 
-     ⚠️ 用 @container 不用 @media：**判据是「面板自己多宽」而不是「窗口多宽」**
-        （设置面板宽度 ≠ 窗口宽度，用媒体查询会不准）。 */
-  /* ⭐ 撑满 —— 让 .contacts 吃掉剩余高度，列表和详情各自滚。
+     设置面板本身就是一张浮起的卡（`.sheet`：pane 底 + 12px 圆角 + 阴影 + 一圈 ring）。
+     上一版在里面又画了一层 `border` + `radius` ⇒ **卡中卡**
+     （煊 2026-11-10：「本来就不应该在里面搞个 card」）。
+
+     判据：**面板里的一节只允许出现「分隔手段」（一条缝 / 间距 / 底色），不允许出现「壳」。**
+     对照：同一张卡里的外观 / 快捷键 / 平台工具 / 账户都是 `.row { padding: 14px 0 }`，
+     无边框无底色 —— 伙伴这一节不该比它们多一层。
+
+     ## 分栏靠什么
+
+     一条 1px hairline（`--border-soft`）+ 选中行左侧一根 2px accent 竖条。
+     不靠底色差、不做浮起、不做圆角。
+
+     ## ⚠️⚠️ container-type 必须挂在**无视觉的容器**上
+
+     上一版挂在带 border 的 `.contacts` 上，而 `@container` 里的规则又写给它自己
+     ⇒ **容器查询查不到自己**：针对自身的规则没有祖先容器可查、永不命中
+     （`position: relative` 塌成 `static`，`display: block` 也失效），
+     而针对后代的 `absolute; inset: 0` 全都生效 ⇒ 详情跑到整个窗口上。
+
+     现在挂在 `.partners-root`（这个 div 自己没任何视觉）。 */
+  /* ⭐ 撑满 —— 让 `.contacts` 吃掉剩余高度，列表和详情各自滚。
      ⚠️ 留白是正常的（东西少的时候），但不能靠固定高度把面板钉在 380px。 */
   .partners-root {
     display: flex;
@@ -1162,6 +1234,9 @@
     /* 100% = .main 的内容盒高度（它有确定高度，来自 flex:1） */
     height: 100%;
     min-height: 0;
+    /* ⚠️ 挂在这里而不是 `.contacts` —— 见上面那段（查不到自己） */
+    container-type: inline-size;
+    container-name: contacts;
   }
   .head {
     flex: 0 0 auto;
@@ -1176,24 +1251,23 @@
     /* ⭐ 弹性吃掉剩余高度；min-height 0 让内部滚动生效（否则会撑破） */
     flex: 1 1 auto;
     min-height: 0;
-    border: 1px solid var(--border);
-    border-radius: var(--r-sm);
-    overflow: hidden;
-    container-type: inline-size;
+    /* 无 border / radius / 背景 —— 那就是「卡片壳」，是这一版要否掉的东西 */
   }
   .pane-left {
     flex: 0 0 250px;
     min-width: 0;
     display: flex;
     flex-direction: column;
-    border-right: 1px solid var(--border);
+    /* ⭐ 分栏就靠这 1px，别的什么都不加 */
+    border-right: 1px solid var(--border-soft);
   }
   .pane-right {
     flex: 1 1 auto;
     min-width: 0;
     display: flex;
     flex-direction: column;
-    background: var(--pane-2);
+    /* ⚠️ 跟面板同底 —— 上一版是 `--pane-2`（第三种底色）⇒ 看着像面板里又开了一个面板 */
+    padding-left: var(--sp-2);
   }
 
   /* 搜索 */
@@ -1234,10 +1308,12 @@
   /* ⚠️ 叫 `.prow` 不叫 `.row` —— 创建页那边已有 `.row`（表单行 `padding: 4px 20px`
      + 虚线分隔），同名会盖掉这里的内边距（实测发生）。 */
   .prow {
+    /* ⭐ 选中竖条要相对它定位 */
+    position: relative;
     width: 100%;
     display: flex;
     align-items: center;
-    gap: 9px;
+    gap: var(--sp-2);
     padding: var(--sp-2) var(--sp-3);
     border: 0;
     background: transparent;
@@ -1251,12 +1327,22 @@
   .prow:hover {
     background: var(--hover);
   }
-  /* 选中态跟侧栏一致：用 pane-2 变亮，不用 accent 底色（太重） */
-  .prow.sel {
-    background: var(--pane-2);
-  }
+  /* ⭐ 选中态（v4 方案 A）：**不换底**，靠左侧 2px accent 竖条 + 名字加粗。
+     ⚠️ 上一版是 `background: var(--pane-2)` —— 而面板底就是 `--pane`，
+        两者贴得太近，暗色下几乎看不出选中；而竖条吃的是 accent，跟底色无关。 */
   .prow.sel .rname {
     font-weight: var(--fw-medium);
+  }
+  .prow.sel::before {
+    content: "";
+    position: absolute;
+    /* 往左探到 `.plist` 的内边距里（那里有 8px 空地，不压内容） */
+    left: calc(var(--sp-2) * -1 + 2px);
+    top: var(--sp-2);
+    bottom: var(--sp-2);
+    width: 2px;
+    border-radius: 1px;
+    background: var(--accent);
   }
   .rav {
     width: 30px;
@@ -1271,12 +1357,19 @@
     color: var(--accent);
     user-select: none;
   }
+  /* ⭐ 两行：上面「名字 + id」，下面「个性底色 + 评价」（v3 稿有，上一版漏了） */
   .rbody {
     flex: 1 1 auto;
     min-width: 0;
     display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .rline {
+    display: flex;
     align-items: baseline;
     gap: var(--sp-1);
+    min-width: 0;
     /* ⚠️ 不换行 —— 名字太长就省略号 */
     white-space: nowrap;
   }
@@ -1290,6 +1383,13 @@
     font-size: 11px;
     color: var(--text-4);
     flex: 0 0 auto;
+  }
+  .rtraits {
+    font-size: 11px;
+    color: var(--text-4);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   /* ══════════ 右栏：详情 ══════════ */
@@ -1423,59 +1523,79 @@
 
   .dempty {
     flex: 1 1 auto;
-    display: grid;
-    place-items: center;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: var(--sp-2);
     padding: var(--sp-6) var(--sp-4);
     font-size: 12px;
     color: var(--text-4);
     text-align: center;
   }
+  .dempty-ic {
+    width: 30px;
+    height: 30px;
+    color: var(--text-5);
+    opacity: 0.7;
+  }
 
   /* 窄屏返回条 —— 宽屏不存在 */
   .dback {
     display: none;
+    /* ⚠️ 不要 width: 100% —— 它是个「回去」的链接，不是一条栏，
+       拉满整行会看着像又一个按钮区 */
+    align-self: flex-start;
     font: inherit;
-    font-size: 12px;
+    font-size: 12.5px;
     text-align: left;
-    width: 100%;
-    padding: var(--sp-2) var(--sp-3);
+    padding: var(--sp-1) var(--sp-2);
+    margin-bottom: var(--sp-2);
     background: transparent;
     color: var(--text-2);
     border: 0;
-    border-bottom: 1px solid var(--border);
+    border-radius: var(--r-sm);
     cursor: pointer;
   }
   .dback:hover {
     background: var(--hover);
+    color: var(--text-1);
   }
 
-  /* ⭐ 窄屏：单栏 + 详情覆盖层（< 660px 双栏必崩） */
-  @container (max-width: 660px) {
-    /* 窄屏：一次只显示一栏，高度照样撑满 */
+  /* ⭐ 窄屏（内容区 < 620）：**两屏切换**，不是覆盖层
+
+     ⚠️⚠️ 这里换掉了 v3 的做法。v3 是：
+         `.pane-right { position: absolute; inset: 0 }` + `.contacts { position: relative }`，
+         而那条 `position: relative` 写在 `@container` 里、查的又是 `.contacts` 自己
+         ⇒ 永不命中、盒子塌成 `static` ⇒ 详情盖满整个窗口（#373）。
+
+     现在：不动定位，只切 `display`。没有包含块 → 也就没有「盖住谁」这个问题。
+     ⚠️ `.pane-left` 的 `flex: 0 0 250px` 在 column 方向下是**高度**，必须改回弹性。 */
+  @container contacts (max-width: 620px) {
     .contacts {
-      display: block;
-      position: relative;
-      flex: 1 1 auto;
-      min-height: 0;
+      flex-direction: column;
     }
     .pane-left {
-      border-right: none;
+      flex: 1 1 auto;
+      border-right: 0;
     }
     .pane-right {
       display: none;
-      position: absolute;
-      inset: 0;
-      z-index: 5;
+      flex: 1 1 auto;
+      padding-left: 0;
     }
-    /* 选中了人 ⇒ 详情盖上来，列表藏起来 */
-    .contacts.has-sel .pane-right {
+    /* 点了人 ⇒ 列表让位、详情上来（**不是盖**，是同一块地方的另一个人） */
+    .contacts.show-detail .pane-left {
+      display: none;
+    }
+    .contacts.show-detail .pane-right {
       display: flex;
     }
-    .contacts.has-sel .pane-left {
-      visibility: hidden;
+    .contacts.show-detail .dback {
+      display: flex;
     }
-    .dback {
-      display: block;
+    .head .sub {
+      display: none;
     }
     .dbody {
       padding: var(--sp-3);

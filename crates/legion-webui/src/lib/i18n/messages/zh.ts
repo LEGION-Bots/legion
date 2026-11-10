@@ -542,7 +542,7 @@ export const zh = {
     partnersSearch: "搜索伙伴…",
     /* ⚠️ 「搜不到」和「一个都没有」是两种空，不能共用一句 */
     partnersNoMatch: (q: string) => `没找到「${q}」`,
-    partnersBack: "返回",
+    partnersBack: "返回列表",
     partnersPickOne: "选一个伙伴看看",
     partnerRemove: "移除",
     /* ⚠️ 不给改的理由要说出来，否则用户以为「平台懒得做」 */
