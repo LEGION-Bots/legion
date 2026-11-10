@@ -436,4 +436,62 @@ describe("assigneeCandidates —— 归属候选", () => {
   it("空列表 → 空", () => {
     expect(assigneeCandidates([])).toEqual([]);
   });
+
+  // ══════════════════════════════════════════════════════════
+  //  ⭐ #354：真源优先 —— 「凭空指派」
+  // ══════════════════════════════════════════════════════════
+  //
+  // 这些用例挡的是本 issue 的**核心收益**：
+  // 以前只能选「已经碰过 todo 的 agent」，现在能选任何真实存在的 agent。
+  //
+  // ⚠️ 如果谁把 `agentNames` 参数删掉/忽略了，这几条会红 ——
+  //    那正是「回到散落状态」的信号。
+
+  it("⭐⭐ 能选到从没在 todo 里出现过的 agent（凭空指派）", () => {
+    // todo 里只有 adai；但真源里还有 xiaoyue 和 er
+    // ⚠️ 传的是 **id**（库里存 `agent:<id>`），不是显示名
+    const items = [item({ createdBy: "agent:adai", assignee: "agent:adai" })];
+    const got = assigneeCandidates(items, ["adai", "xiaoyue", "er"]);
+    expect(got).toEqual(["adai", "er", "xiaoyue"]);
+    expect(got).toContain("xiaoyue"); // ← 关键：它从没在 items 里出现过
+    expect(got).toContain("er");
+  });
+
+  it("真源为空时，退回历史推导（不炸、不丢老数据）", () => {
+    const items = [item({ createdBy: "user", assignee: "agent:小月" })];
+    expect(assigneeCandidates(items, [])).toEqual(["小月"]);
+  });
+
+  it("⭐ 老 todo 指向已删除的 agent ⇒ 它仍要在候选里（否则用户改不掉）", () => {
+    // adai 已经不在真源里了（被删），但老 todo 还指着它
+    const items = [item({ createdBy: "agent:adai", assignee: "agent:adai" })];
+    const got = assigneeCandidates(items, ["xiaoyue"]);
+    expect(got).toContain("adai"); // ← 不丢老数据
+    expect(got).toContain("xiaoyue"); // ← 新真源也在
+  });
+
+  it("真源和历史重叠时只出现一次（去重）", () => {
+    const items = [item({ createdBy: "agent:adai", assignee: "agent:adai" })];
+    const got = assigneeCandidates(items, ["adai"]);
+    expect(got).toEqual(["adai"]);
+    expect(got.filter((x) => x === "adai")).toHaveLength(1);
+  });
+
+  it("⚠️ id 和显示名混用会重复 —— 这里锁死「只认 id」", () => {
+    // 实测踩过的坑：传 name（「阿呆」）而库里存 id（`agent:adai`）
+    // ⇒ 同一个 agent 在下拉里出现两条。这条用例防止有人「顺手」改回 name。
+    const items = [item({ createdBy: "agent:adai", assignee: "agent:adai" })];
+    const byId = assigneeCandidates(items, ["adai"]);
+    expect(byId).toEqual(["adai"]); // ✅ 不重复
+  });
+
+  it("顺序稳定：不随 items 顺序抖动（按名字排）", () => {
+    const a = assigneeCandidates([item({ assignee: "agent:甲" })], ["乙", "丙"]);
+    const b = assigneeCandidates([], ["丙", "乙", "甲"]);
+    expect(a).toEqual(b);
+  });
+
+  it("真源里的空名字被忽略（防脏数据）", () => {
+    expect(assigneeCandidates([], ["", "阿呆"])).toEqual(["阿呆"]);
+  });
 });
