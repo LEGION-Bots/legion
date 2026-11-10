@@ -52,6 +52,34 @@ pub trait ProfileStore {
         personality: Option<crate::domain::Personality>,
     ) -> Result<AgentProfile, ProfileError>;
 
+    /// ⭐ **改昵称**（#360 后续）—— 唯一允许改的字段。
+    ///
+    /// ## 为什么只有它可改
+    ///
+    /// | 字段 | 可改 | 为什么 |
+    /// |---|---|---|
+    /// | `nickname` | ✅ | **纯显示层**，不进 system prompt |
+    /// | `id` | ❌ | 它是身份，改了 = 换人（记忆里那句自我介绍还是旧 id） |
+    /// | `personality` | ❌ | **会注入 system prompt**，改了等于改人格 |
+    ///
+    /// ⚠️ 这条不是推测 —— `system_prompt_for()` 用的是 `spec.id()`，
+    /// **从头到尾没读 nickname**（`crates/legion-ides/src/host.rs`）。
+    ///
+    /// ## ⚠️ 实现方的硬要求：**必须保住 `personality`**
+    ///
+    /// `legion.toml` 里同时装着 nickname 和 personality。改昵称要重写整个文件，
+    /// **读-改-写中间任何一步偷懒（比如拿默认值重建对象）= 人格被清空**。
+    ///
+    /// ⇒ 必须：读出原 `LegionMeta` → 只替换 `nickname` → 写回。
+    ///   并且要**原子写**（先 `.tmp` 再 rename），否则写一半崩了文件就废了。
+    ///
+    /// ## 语义
+    ///
+    /// - 昵称为空（trim 后）⇒ `NicknameRequired`
+    /// - 这个人不存在 ⇒ `NotFound`
+    /// - 返回**改完重新读出来的** profile（不是把入参回显）
+    fn update_nickname(&self, id: &str, nickname: &str) -> Result<AgentProfile, ProfileError>;
+
     /// 让一个 agent 离开（= 把它的房间整个挪走）。
     ///
     /// ## ⭐⭐ 语义：**移进回收站，不是 `rm -rf`**（2026-10-25 煊定）

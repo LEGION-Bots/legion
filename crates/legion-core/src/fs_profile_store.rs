@@ -252,6 +252,56 @@ impl ProfileStore for FsProfileStore {
             .ok_or_else(|| ProfileError::AlreadyExists(id.to_string()))
     }
 
+    fn update_nickname(&self, id: &str, nickname: &str) -> Result<AgentProfile, ProfileError> {
+        Self::validate_id(id)?;
+
+        // 跟 `create` 同一条规矩：昵称必填（工牌和左栏头像都取它）
+        if nickname.trim().is_empty() {
+            return Err(ProfileError::NicknameRequired);
+        }
+
+        let home = self.root.join(id);
+        if !home.exists() {
+            return Err(ProfileError::NotFound(id.to_string()));
+        }
+
+        /*
+         * ⚠️⚠️ **必须先把原来的 meta 读出来，只替换 nickname**。
+         *
+         * `legion.toml` 里同时装着 `nickname` 和 `personality`，而写是**整文件覆盖**。
+         * 如果这里图省事 `LegionMeta { nickname: Some(新), personality: None }`，
+         * 就把这个人的人格**清空了** —— 而且是静默的：
+         * 用户只是想改个名，结果它变了一个人。
+         *
+         * `read_meta` 返回 `None` = 没有 legion.toml（历史 profile）⇒ 用默认值起步，
+         * 那时 personality 本来就是空的，不算丢。
+         */
+        let mut meta = self.read_meta(&home)?.unwrap_or_default();
+        meta.nickname = Some(nickname.trim().to_string());
+
+        let path = home.join(LEGION_TOML);
+        let text = toml::to_string_pretty(&meta).map_err(|e| ProfileError::BadConfig {
+            path: path.clone(),
+            source: e.to_string(),
+        })?;
+
+        // ---- 原子写：先写 .tmp 再 rename ----
+        //
+        // ⚠️ 直接写目标文件的话，进程在写一半被杀 ⇒ 用户拿到的就是
+        //    **截断的 legion.toml** ⇒ 昵称和**人格**一起没了。
+        //    改名是低频操作，但代价是「人格丢失」，不值得省这一步。
+        let tmp = path.with_extension("toml.tmp");
+        std::fs::write(&tmp, text.as_bytes()).map_err(ProfileError::Write)?;
+        std::fs::rename(&tmp, &path).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp); // 失败了别留垃圾
+            ProfileError::Write(e)
+        })?;
+
+        // ⭐ 返回**重新读出来的**，不是把入参回显 —— 返回值必须代表磁盘真相
+        self.get(id)?
+            .ok_or_else(|| ProfileError::NotFound(id.to_string()))
+    }
+
     /// 让一个 agent 离开 —— **移进回收站，不是 `rm -rf`**。
     ///
     /// ## ⚠️ 为什么必须是 move 不是 rm
@@ -406,6 +456,110 @@ mod tests {
     }
 
     // ══════════ 昵称必填（2026-10-25 煊定）══════════
+
+    // ══════════════════════════════════════════════════════════
+    //  改昵称（#360 后续）
+    // ══════════════════════════════════════════════════════════
+
+    #[test]
+    fn update_nickname_改得掉_而且返回磁盘真相() {
+        let (_d, s) = store();
+        s.create("adai", "阿呆", None).unwrap();
+
+        let after = s.update_nickname("adai", "阿呆改过").expect("应该成功");
+        assert_eq!(after.nickname.as_deref(), Some("阿呆改过"));
+        assert_eq!(after.name, "阿呆改过", "显示名要跟着昵称走");
+        assert_eq!(after.id, "adai", "id 绝不能变 —— 它是身份");
+
+        // 重新列一遍也要是新的（不是只改了返回值）
+        let all = s.list().unwrap();
+        assert_eq!(all[0].nickname.as_deref(), Some("阿呆改过"));
+    }
+
+    #[test]
+    fn update_nickname_不能弄丢人格() {
+        // ⭐ 这是这个功能**最危险的 bug**：改昵称要重写整个 legion.toml，
+        //    如果拿默认值重建对象，personality 就被静默清空了 ——
+        //    用户只想改个名，结果它变了一个人。
+        let (_d, s) = store();
+        let p = Personality {
+            expressiveness: Some(Expressiveness::Terse),
+            thinking: Some(Thinking::Rigorous),
+            tags: vec!["较真".into(), "记性好".into()],
+            ..Default::default()
+        };
+        s.create("adai", "阿呆", Some(p.clone())).unwrap();
+
+        let after = s.update_nickname("adai", "阿呆改过").expect("应该成功");
+
+        assert_eq!(after.nickname.as_deref(), Some("阿呆改过"));
+        assert_eq!(
+            after.personality,
+            Some(p),
+            "⭐ 人格必须原封不动 —— 改昵称不是改人格"
+        );
+    }
+
+    #[test]
+    fn update_nickname_空昵称被拒_且不改动磁盘() {
+        let (_d, s) = store();
+        s.create("adai", "阿呆", None).unwrap();
+
+        for bad in ["", "   ", "\t\n"] {
+            let err = s.update_nickname("adai", bad).unwrap_err();
+            assert!(
+                matches!(err, ProfileError::NicknameRequired),
+                "空昵称 {bad:?} 应该被拒，得到 {err:?}"
+            );
+        }
+
+        // ⚠️ 被拒之后磁盘上还得是原来那个名字
+        let all = s.list().unwrap();
+        assert_eq!(all[0].nickname.as_deref(), Some("阿呆"));
+    }
+
+    #[test]
+    fn update_nickname_找不到人就是_not_found() {
+        let (_d, s) = store();
+        // ⚠️ 用合法格式的 id（中文 id 会先被 `validate_id` 拒成 InvalidId，
+        //    那是另一条分支，这里要验的是「格式合法但人不存在」）
+        let err = s.update_nickname("nobody", "新名").unwrap_err();
+        assert!(matches!(err, ProfileError::NotFound(_)), "得到 {err:?}");
+    }
+
+    #[test]
+    fn update_nickname_前后空格会被去掉() {
+        let (_d, s) = store();
+        s.create("adai", "阿呆", None).unwrap();
+        let after = s.update_nickname("adai", "  新名字  ").unwrap();
+        assert_eq!(after.nickname.as_deref(), Some("新名字"));
+    }
+
+    #[test]
+    fn update_nickname_原子写不留_tmp_垃圾() {
+        let (d, s) = store();
+        s.create("adai", "阿呆", None).unwrap();
+        s.update_nickname("adai", "新名").unwrap();
+
+        let home = d.path().join("profiles").join("adai");
+        let leftovers: Vec<_> = std::fs::read_dir(&home)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains("tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "不该留 .tmp：{leftovers:?}");
+    }
+
+    #[test]
+    fn update_nickname_给没有_legion_toml_的老_profile_也能用() {
+        // 历史 profile 可能没有 legion.toml（骨架期建的）
+        let (d, s) = store();
+        let home = d.path().join("profiles").join("old");
+        std::fs::create_dir_all(&home).unwrap();
+
+        let after = s.update_nickname("old", "老伙计").expect("应该成功");
+        assert_eq!(after.nickname.as_deref(), Some("老伙计"));
+    }
 
     #[test]
     fn empty_nickname_is_rejected() {

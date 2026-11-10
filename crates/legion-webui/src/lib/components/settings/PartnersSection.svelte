@@ -31,6 +31,7 @@
   // ⭐ 头像规则**共用**主界面那一份 —— 不要两边各写一遍
   //    （「取一个能认出这个人的最短前缀」：中文一个字，拉丁两个）
   import { avatarOf } from "$lib/workbench/model";
+  import { filterAndSortAgents, resolveSelected } from "./partners-logic";
   import { t } from "$lib/i18n/index.svelte";
   import type { DiscoveredAgent, Personality } from "$lib/ipc/contract";
 
@@ -124,9 +125,47 @@
 
   let view = $state<View>("list");
 
+  /**
+   * ⭐ 通讯录视图的状态（v3 稿）
+   *
+   * ## 为什么 `query` / `selected` 放组件里而不是 store
+   *
+   * 这两个是**纯视图状态**（用户在不在搜、选中了谁），不是数据：
+   * 数据源是 `wb.profiles`（唯一事实源，创建/删除后一起刷新）。
+   * 视图状态跟着这个面板走 —— 换一个设置页回来重置成「没搜、没选」是对的。
+   *
+   * ⚠️ 但**派生逻辑（过滤 + 排序）是纯函数**（见下方 `visible`），可单测。
+   */
+  let query = $state("");
+  let selected = $state<string | null>(null);
+
+  /**
+   * 正在改昵称的那个人（`null` = 没在改）。
+   *
+   * ⚠️ 用 id 而不是 bool + 另一个字段：**"在改谁"和"改什么"是两件事**，
+   *    但"在改谁"只能有一个，所以一个 id 就够。
+   */
+  let renamingId = $state<string | null>(null);
+  /** 编辑框里的草稿（回车/失焦时提交） */
+  let renameDraft = $state("");
+  /** 提交中（防连点 + 让按钮显示忙态） */
+  let renameBusy = $state(false);
+
   // 列表三态：加载中 / 有数据 / 出错。⚠️ 三者互斥，不能合并。
   // ⭐ 全部来自 store（**不自己发 IPC**）
   const agents = $derived(wb.profiles);
+
+  /*
+   * ⭐ 过滤 / 排序 / 选中解析都是**纯函数**（`./partners-logic`，有单测）。
+   *
+   * 判据（AGENTS.md §2.4）：这段逻辑只能在浏览器里点着看、写不出单测
+   * ⇒ 它不该埋在组件的 `$derived` 里。组件只管把它们接上。
+   */
+  const visible = $derived(filterAndSortAgents(agents, query));
+
+  /** 右栏要显示谁 —— 选中的人（或 null）。
+   *  ⚠️ 选中的人被移除后会返回 null（安静退回空态，不留幽灵）。 */
+  const detail = $derived(resolveSelected(agents, selected));
   const loaded = $derived(wb.agentsLoaded);
   const loadError = $derived(wb.agentsError || null);
 
@@ -435,6 +474,77 @@
 
   /* ══════════ 删除（移进回收站）══════════ */
 
+  /**
+   * ⭐ 开始改昵称 —— 点名字进编辑态。
+   *
+   * ⚠️ **只有昵称能改**（`id` 是身份、`personality` 会注入 prompt）。
+   *    这条不是偷懒，是查过代码的：`system_prompt_for()` 只读 `spec.id()`。
+   */
+  function startRename(a: { id: string; nickname?: string }) {
+    renamingId = a.id;
+    renameDraft = a.nickname || a.id;
+  }
+
+  function cancelRename() {
+    renamingId = null;
+    renameDraft = "";
+  }
+
+  /** 提交昵称（回车 / 失焦）。空值和没变都当取消 —— 不为一次误触去改磁盘。 */
+  async function commitRename() {
+    const id = renamingId;
+    if (!id || renameBusy) return;
+
+    const next = renameDraft.trim();
+    const cur = agents.find((a) => a.id === id);
+    // 空昵称 / 没改 ⇒ 静默取消（改昵称不该因为「点了一下没动」而报错）
+    if (!next || next === (cur?.nickname || cur?.id)) {
+      cancelRename();
+      return;
+    }
+
+    renameBusy = true;
+    try {
+      await ipc.call("updateAgentNickname", { id, nickname: next });
+      cancelRename();
+      toast = t().settings.toastRenamed(next);
+      // ⭐ 刷 store —— 左栏和这里同时更新（一处刷新两处都变）
+      await wb.loadAgents();
+      setTimeout(() => (toast = null), 3000);
+    } catch (e) {
+      toast = t().settings.toastRenameFailed(
+        e instanceof Error ? e.message : String(e),
+      );
+      setTimeout(() => (toast = null), 4000);
+    } finally {
+      renameBusy = false;
+    }
+  }
+
+  /**
+   * 编辑框的键盘：回车提交 / Esc 取消。
+   *
+   * ⚠️⚠️ **必须 `stopPropagation()`** —— 实测踩过：
+   *    Esc 会冒泡到上层（设置面板把它当「关掉整个设置」），
+   *    结果用户在昵称框里想「算了不改了」，**整个设置面板被关了**。
+   *
+   *    判据：**输入框自己消费掉的键，不该让祖先也响应。**
+   */
+  function onRenameKey(e: KeyboardEvent) {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      e.stopPropagation();
+      void commitRename();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      cancelRename();
+    } else {
+      // 其它键（包括输入本身）也不能让上层的全局快捷键抢走
+      e.stopPropagation();
+    }
+  }
+
   function openDelete(a: { id: string; name: string }): void {
     // 记忆大小拿不到真实值（前端不知道 memory.redb 多大）⇒ 不显示具体数字
     // ⚠️ 不编数字。这里只说「它的全部记忆」，不给假的大小。
@@ -517,6 +627,11 @@
 
 <!-- ══════════ 列表 ══════════ -->
 {#if view === "list"}
+  <!-- ⭐ 根容器：撑满 .main 的高度。
+       ⚠️ 不写死 min-height —— 煊 2026-11-10：
+       「不要怕空 应该撑满就撑满。现在 东西少而已，将来会变多的。」
+       东西少的时候留白是对的，但不能靠固定高度把面板钉死。 -->
+  <div class="partners-root">
   <div class="head">
     <h2>{t().settings.navPartners}</h2>
     <p class="sub">{t().settings.partnersSub}</p>
@@ -538,62 +653,123 @@
     <!-- ③ 真的一个都没有 -->
     <div class="state" data-testid="partners-empty">{t().settings.partnersEmpty}</div>
   {:else}
-    <!-- ⭐ 工牌墙 —— 列表不是「一行字」，是「一面墙」：每张 mini 工牌是这个人的样子。
-         ⚠️ 标准证件比例 CR80 54:86 = 0.628（靠 CSS `aspect-ratio` 锁死，不靠内容撑） -->
-    <div class="wall">
-      {#each agents as a (a.id)}
-        {@const name = a.nickname || a.id}
-        {@const traits = a.personality ? personalityLabels(a.personality) : []}
-        <div class="bcard" data-testid="partner-{a.id}">
-          <!-- ⚠️ 单个垃圾桶 SVG，不用「⋯」（煊：这不是删除图标），也不用 emoji -->
-          <button
-            class="bc-del"
-            data-testid="partner-del-{a.id}"
-            aria-label={t().settings.deleteConfirm}
-            title={t().settings.deleteConfirm}
-            onclick={() => openDelete({ id: a.id, name })}
-          >
-            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"
-                 stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M2.5 4h11M6 2.5h4M4 4l.7 9.2a1 1 0 0 0 1 .8h4.6a1 1 0 0 0 1-.8L12 4"/>
-              <path d="M6.6 7v4M9.4 7v4"/>
-            </svg>
+    <!-- ⭐ 通讯录（v3 稿）—— 一行一个人，微信 / 企业微信那种。
+         ⚠️ 不是工牌墙：卡片网格在窄屏会参差、宽屏大片留白，
+            「一行就是一行」没有重排这件事 ⇒ 响应式天然好（实测 719→320 行高不变）。 -->
+    <div class="contacts" class:has-sel={!!selected}>
+      <div class="pane-left">
+        <div class="search">
+          <input
+            type="search"
+            data-testid="partner-search"
+            placeholder={t().settings.partnersSearch}
+            bind:value={query}
+          />
+        </div>
+
+        <div class="plist" data-testid="partner-list">
+          {#each visible as a (a.id)}
+            {@const name = a.nickname || a.id}
+            <button
+              class="prow"
+              class:sel={selected === a.id}
+              data-testid="partner-{a.id}"
+              onclick={() => (selected = a.id)}
+            >
+              <span class="rav">{avatarOf(name)}</span>
+              <span class="rbody">
+                <span class="rname">{name}</span>
+                <!-- ⚠️ 昵称跟 id 相同 ⇒ 不重复显示 id（"adai adai" 是噪音） -->
+                {#if a.nickname && a.nickname !== a.id}<span class="rid">{a.id}</span>{/if}
+              </span>
+            </button>
+          {:else}
+            <!-- ⚠️ 搜不到 ≠ 一个都没有 —— 这两种空必须分开说 -->
+            <div class="state" data-testid="partner-nomatch">
+              {t().settings.partnersNoMatch(query)}
+            </div>
+          {/each}
+        </div>
+      </div>
+
+      <div class="pane-right" data-testid="partner-detail">
+        {#if detail}
+          {@const name = detail.nickname || detail.id}
+          {@const traits = detail.personality ? personalityLabels(detail.personality) : []}
+          <!-- 窄屏时才有：返回列表 -->
+          <button class="dback" onclick={() => (selected = null)}>
+            ‹ {t().settings.partnersBack}
           </button>
 
-          <div class="bc-top">
-            <div class="bc-av">{avatarOf(name)}</div>
-            <div class="bc-nick" class:empty={!a.nickname}>{name}</div>
-            {#if a.nickname}<div class="bc-id">{a.id}</div>{/if}
-          </div>
-
-          <div class="bc-body">
-            <div class="bc-row">
-              <div class="bc-k">{t().settings.badgeTraits}</div>
-              <div class="bc-v" class:empty={traits.length === 0}>
-                {traits.length ? traits.join("、") : t().settings.badgeUnset}
+          <div class="dbody">
+            <div class="dhead">
+              <div class="dav">{avatarOf(name)}</div>
+              <div class="dtitle">
+                {#if renamingId === detail.id}
+                <!-- 编辑态：回车提交 / Esc 取消 / 失焦提交 -->
+                <input
+                  class="dname-input"
+                  data-testid="partner-rename-input"
+                  bind:value={renameDraft}
+                  onkeydown={onRenameKey}
+                  onblur={() => void commitRename()}
+                  disabled={renameBusy}
+                  aria-label={t().settings.renameHint}
+                />
+              {:else}
+                <!-- ⚠️ 用 button 不是 div —— 键盘可达（Tab 到、回车进） -->
+                <button
+                  class="dname"
+                  data-testid="partner-rename-{detail.id}"
+                  title={t().settings.renameHint}
+                  onclick={() => startRename(detail)}
+                >
+                  {name}<span class="pencil" aria-hidden="true">✏</span>
+                </button>
+              {/if}
+                <div class="dmeta">{detail.id}</div>
               </div>
             </div>
-            <div class="bc-row">
-              <div class="bc-k">{t().settings.badgeTags}</div>
-              <!-- ⭐ 评价标签（个性底色的补充）—— 没有就显示「未填」，不编内容 -->
-              <div class="bc-v" class:empty={!a.personality?.tags?.length}>
-                {a.personality?.tags?.length
-                  ? a.personality.tags.join("、")
-                  : t().settings.badgeUntagged}
+
+            <div class="dsec">
+              <div class="dseck">{t().settings.badgeTraits}</div>
+              <div class="dsecv" class:empty={traits.length === 0}>
+                {traits.length ? traits.join(" · ") : t().settings.badgeUnset}
               </div>
             </div>
-            <div class="bc-row">
-              <div class="bc-k">{t().settings.badgeJoined}</div>
-              <!-- ⚠️ 拿不到创建时间就不显示这一行（不编「今天」） -->
-              <div class="bc-v">{a.joined || t().settings.badgeNeverJoins}</div>
+
+            <div class="dsec">
+              <div class="dseck">{t().settings.badgeTags}</div>
+              {#if detail.personality?.tags?.length}
+                <div class="chips">
+                  {#each detail.personality.tags as tag (tag)}
+                    <span class="chip">{tag}</span>
+                  {/each}
+                </div>
+              {:else}
+                <div class="dsecv empty">{t().settings.badgeUntagged}</div>
+              {/if}
+            </div>
+
+            <div class="dactions">
+              <button
+                class="btn danger"
+                data-testid="partner-del-{detail.id}"
+                onclick={() => openDelete({ id: detail.id, name })}
+              >
+                {t().settings.partnerRemove}
+              </button>
             </div>
           </div>
-
-          <div class="bc-foot">LEGION</div>
-        </div>
-      {/each}
+        {:else}
+          <div class="dempty" data-testid="partner-detail-empty">
+            {t().settings.partnersPickOne}
+          </div>
+        {/if}
+      </div>
     </div>
   {/if}
+  </div>
 
 <!-- ══════════ 创建 ══════════ -->
 {:else}
@@ -907,14 +1083,18 @@
     position: relative;
     padding-right: 120px;
   }
+  /* ⚠️ 跟 SettingsPanel 的 `.main h2` **同值** —— 别自己写 15px/650。
+     煊 2026-11-10：「伙伴的标题跟其他的 大小不一样」。
+     同名同语义的标题只有一个尺寸（`--fs-body` / `--fw-medium`）。 */
   .head h2 {
-    margin: 0;
-    font-size: 15px;
-    font-weight: 650;
+    margin: 0 0 var(--sp-1);
+    font-size: var(--fs-body);
+    font-weight: var(--fw-medium);
+    color: var(--text-1);
   }
   .sub {
-    margin: 4px 0 18px;
-    font-size: 12px;
+    margin: 0 0 var(--sp-5);
+    font-size: var(--fs-meta);
     color: var(--text-3);
   }
   .head > :global(.btn),
@@ -961,143 +1141,354 @@
     margin-left: 10px;
   }
 
-  /* ══════════ ① 工牌墙 ══════════
-     ⭐ 列表 = 一面墙：每张 mini 工牌是这个人的样子，不是一行字。
-     ⚠️ 比例是**标准证件 CR80 54:86 = 0.628**，靠 `aspect-ratio` 锁死
-        —— 靠内容撑会漂（实测 0.659）。
-     尺寸：可用宽 872，5 列 ⇒ 每张 166 宽，高 166/0.628 ≈ 265，能放 2 行（10 个）。 */
-  .wall {
-    display: grid;
-    grid-template-columns: repeat(5, 1fr);
-    gap: 10px;
-    align-content: start;
-  }
-  .bcard {
-    position: relative;
+  /* ══════════ ① 通讯录（v3 稿）══════════
+     ⭐ 一行一个人。不是卡片网格 ——
+        「一行就是一行」没有重排这件事 ⇒ 响应式天然好
+        （实测 719px → 320px 行高完全不变，无横向溢出；
+          卡片网格那种是结构性问题，调 padding 救不回来）。
+
+     ## 双栏
+     ≥ 660px（面板自身宽）：左列表 + 右详情。
+     < 660px：切成「单栏 + 详情覆盖层」—— 就是微信手机版的行为
+              （点联系人进详情，左上返回），不是双栏硬挤。
+
+     ⚠️ 用 @container 不用 @media：**判据是「面板自己多宽」而不是「窗口多宽」**
+        （设置面板宽度 ≠ 窗口宽度，用媒体查询会不准）。 */
+  /* ⭐ 撑满 —— 让 .contacts 吃掉剩余高度，列表和详情各自滚。
+     ⚠️ 留白是正常的（东西少的时候），但不能靠固定高度把面板钉在 380px。 */
+  .partners-root {
     display: flex;
     flex-direction: column;
-    aspect-ratio: 54 / 86;
-    border-radius: var(--r-item);
-    overflow: hidden;
-    background: var(--pane-2);
-    border: 1px solid var(--border);
+    /* 100% = .main 的内容盒高度（它有确定高度，来自 flex:1） */
+    height: 100%;
+    min-height: 0;
   }
-  .bcard:hover {
-    border-color: var(--accent-line);
-    box-shadow: var(--shadow-pop);
-  }
-
-  /* ⚠️ 垃圾桶用**单色 SVG**（currentColor），不用「⋯」也不用 emoji */
-  .bc-del {
-    position: absolute;
-    top: 7px;
-    right: 7px;
-    width: 24px;
-    height: 24px;
-    padding: 0;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    border-radius: var(--r-sm);
-    border: 1px solid var(--border-strong);
-    background: var(--pane-2);
-    color: var(--text-3);
-    cursor: pointer;
-    opacity: 0;
-    transition: opacity 0.12s ease;
-  }
-  .bcard:hover .bc-del,
-  .bc-del:focus-visible {
-    opacity: 1;
-  }
-  .bc-del:hover {
-    color: var(--danger);
-    border-color: var(--danger-line);
-    background: var(--danger-soft);
-  }
-  .bc-del svg {
-    width: 13px;
-    height: 13px;
-    display: block;
-  }
-
-  .bc-top {
+  .head {
     flex: 0 0 auto;
-    padding: 18px 10px 12px;
-    text-align: center;
-    background: linear-gradient(180deg, var(--accent-soft), transparent);
-    border-bottom: 1px solid var(--border-soft);
   }
-  .bc-av {
-    width: 40px;
-    height: 40px;
-    margin: 0 auto 8px;
-    border-radius: 50%;
+
+  /* ⚠️ 叫 `.contacts` 不叫 `.split` —— 创建页那边已经有一个 `.split`（左右分栏表单），
+     同名会互相覆盖（实测：那边 `align-items: flex-start` 盖掉了这里的 `stretch`，
+     结果两栏都不撑满）。 */
+  .contacts {
+    display: flex;
+    align-items: stretch;
+    /* ⭐ 弹性吃掉剩余高度；min-height 0 让内部滚动生效（否则会撑破） */
+    flex: 1 1 auto;
+    min-height: 0;
+    border: 1px solid var(--border);
+    border-radius: var(--r-sm);
+    overflow: hidden;
+    container-type: inline-size;
+  }
+  .pane-left {
+    flex: 0 0 250px;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    border-right: 1px solid var(--border);
+  }
+  .pane-right {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    background: var(--pane-2);
+  }
+
+  /* 搜索 */
+  .search {
+    padding: var(--sp-2);
+    border-bottom: 1px solid var(--border);
+  }
+  .search input {
+    width: 100%;
+    font: inherit;
+    font-size: 12px;
+    padding: var(--sp-1) var(--sp-2);
+    background: var(--sunken);
+    color: var(--text-1);
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    outline: none;
+  }
+  .search input::placeholder {
+    color: var(--text-4);
+  }
+  .search input:focus {
+    border-color: var(--accent);
+  }
+
+  /* 列表 —— 一行一个人 */
+  /* ⚠️ 有内边距 —— 行的底色（hover / 选中）不能贴着面板边框，
+     否则看起来像一整块糊在框上（煊 2026-11-10：「没有 padding 显得跟边框贴一起」）。 */
+  .plist {
+    flex: 1 1 auto;
+    overflow-y: auto;
+    /* 上下 4 / 左右 8 —— 行内还有 12px，合计离边框 20px（设计稿的间距节奏） */
+    padding: var(--sp-1) var(--sp-2);
+  }
+  /* ⭐ item 的样子**照抄侧栏的会话项**（Sidebar.svelte 的 `.agent`）——
+     同一个应用里「一行一个人」只该有一种长相，不另发明一套。
+     实测差异点：侧栏是 **9px 圆角方块 + 琥珀色头像**，不是蓝色圆形。 */
+  /* ⚠️ 叫 `.prow` 不叫 `.row` —— 创建页那边已有 `.row`（表单行 `padding: 4px 20px`
+     + 虚线分隔），同名会盖掉这里的内边距（实测发生）。 */
+  .prow {
+    width: 100%;
     display: flex;
     align-items: center;
-    justify-content: center;
-    font-size: 16px;
-    font-weight: 600;
+    gap: 9px;
+    padding: var(--sp-2) var(--sp-3);
+    border: 0;
+    background: transparent;
+    cursor: pointer;
+    border-radius: var(--r-item);
+    text-align: left;
+    font-family: inherit;
+    color: inherit;
+    transition: background 0.13s;
+  }
+  .prow:hover {
+    background: var(--hover);
+  }
+  /* 选中态跟侧栏一致：用 pane-2 变亮，不用 accent 底色（太重） */
+  .prow.sel {
+    background: var(--pane-2);
+  }
+  .prow.sel .rname {
+    font-weight: var(--fw-medium);
+  }
+  .rav {
+    width: 30px;
+    height: 30px;
+    flex: 0 0 30px;
+    border-radius: 9px;
+    display: grid;
+    place-items: center;
+    font-size: var(--fs-name);
+    font-weight: var(--fw-strong);
+    background: var(--accent-soft);
     color: var(--accent);
-    background: var(--pane);
-    border: 1.5px solid var(--accent-line);
+    user-select: none;
   }
-  .bc-nick {
+  .rbody {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    align-items: baseline;
+    gap: var(--sp-1);
+    /* ⚠️ 不换行 —— 名字太长就省略号 */
+    white-space: nowrap;
+  }
+  .rname {
     font-size: 12.5px;
-    font-weight: 650;
-    line-height: 1.3;
-    word-break: break-word;
+    color: var(--text-1);
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
-  .bc-nick.empty {
-    color: var(--text-5);
-    font-weight: 400;
-    font-style: italic;
+  .rid {
+    font-size: 11px;
+    color: var(--text-4);
+    flex: 0 0 auto;
   }
-  .bc-id {
-    font-family: var(--font-mono);
+
+  /* ══════════ 右栏：详情 ══════════ */
+  .dbody {
+    flex: 1 1 auto;
+    overflow-y: auto;
+    padding: var(--sp-4);
+    /* ⚠️ 纵向 flex —— 让「移除」靠 margin-top:auto 落到右下角 */
+    display: flex;
+    flex-direction: column;
+  }
+  .dhead {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    padding-bottom: var(--sp-3);
+    border-bottom: 1px solid var(--border);
+  }
+  .dav {
+    flex: 0 0 44px;
+    width: 44px;
+    height: 44px;
+    border-radius: 13px;
+    display: grid;
+    place-items: center;
+    font-size: 17px;
+    font-weight: var(--fw-strong);
+    background: var(--accent-soft);
+    color: var(--accent);
+    user-select: none;
+  }
+  .dtitle {
+    min-width: 0;
+  }
+  /* 昵称 —— 可点击进入编辑（是个 button，键盘可达） */
+  .dname {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    padding: 0;
+    margin: 0;
+    font: inherit;
+    font-size: var(--fs-body);
+    font-weight: var(--fw-strong);
+    color: var(--text-1);
+    background: transparent;
+    border: 0;
+    border-radius: 4px;
+    cursor: text;
+    text-align: left;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 100%;
+  }
+  .dname:hover {
+    background: var(--hover);
+  }
+  /* 铅笔：平时淡，悬停/聚焦变亮 —— 暗示「这里能改」 */
+  .pencil {
     font-size: 10px;
     color: var(--text-4);
-    margin-top: 2px;
-    word-break: break-all;
+    opacity: 0.45;
+    flex: 0 0 auto;
+  }
+  .dname:hover .pencil,
+  .dname:focus-visible .pencil {
+    opacity: 1;
+  }
+  .dname-input {
+    width: 100%;
+    max-width: 220px;
+    font: inherit;
+    font-size: var(--fs-body);
+    font-weight: var(--fw-strong);
+    padding: var(--sp-1) var(--sp-2);
+    color: var(--text-1);
+    background: var(--pane);
+    border: 1px solid var(--accent);
+    border-radius: 4px;
+    outline: none;
+  }
+  .dmeta {
+    margin-top: var(--sp-1);
+    font-size: 11.5px;
+    color: var(--text-4);
   }
 
-  /* 下半：个性 / 评价 / 加入 —— 三行把标准比例的高度填满
-     （⚠️ 不填满的话下半会空一大块） */
-  .bc-body {
-    flex: 1;
-    display: flex;
-    flex-direction: column;
-    gap: 7px;
-    padding: 10px 11px;
+  .dsec {
+    padding-top: var(--sp-3);
   }
-  .bc-row {
-    display: flex;
-    flex-direction: column;
-    gap: 1px;
-  }
-  .bc-k {
-    font-size: 9.5px;
-    color: var(--text-5);
-    letter-spacing: 0.04em;
-  }
-  .bc-v {
+  .dseck {
     font-size: 11px;
-    line-height: 1.45;
-    word-break: break-word;
+    font-weight: 650;
+    color: var(--text-4);
+    letter-spacing: 0.03em;
+    margin-bottom: var(--sp-1);
   }
-  .bc-v.empty {
-    color: var(--text-5);
-    font-style: italic;
+  .dsecv {
+    font-size: 12.5px;
+    color: var(--text-1);
+    line-height: 1.6;
   }
-  .bc-foot {
-    flex: 0 0 auto;
-    padding: 4px 0;
+  .dsecv.empty {
+    color: var(--text-4);
+  }
+  .chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-1);
+  }
+  .chip {
+    font-size: 11px;
+    line-height: 1;
+    padding: var(--sp-1) var(--sp-2);
+    border-radius: 4px;
+    background: var(--sunken);
+    color: var(--text-2);
+    border: 1px solid var(--border);
+    white-space: nowrap;
+  }
+
+  /* ⭐ action 在底部右下角 */
+  .dactions {
+    display: flex;
+    gap: var(--sp-2);
+    justify-content: flex-end;
+    margin-top: auto;
+    padding-top: var(--sp-4);
+  }
+
+  .dempty {
+    flex: 1 1 auto;
+    display: grid;
+    place-items: center;
+    padding: var(--sp-6) var(--sp-4);
+    font-size: 12px;
+    color: var(--text-4);
     text-align: center;
-    font-size: 8px;
-    font-weight: 700;
-    letter-spacing: 0.22em;
-    background: var(--accent);
-    color: var(--on-accent);
+  }
+
+  /* 窄屏返回条 —— 宽屏不存在 */
+  .dback {
+    display: none;
+    font: inherit;
+    font-size: 12px;
+    text-align: left;
+    width: 100%;
+    padding: var(--sp-2) var(--sp-3);
+    background: transparent;
+    color: var(--text-2);
+    border: 0;
+    border-bottom: 1px solid var(--border);
+    cursor: pointer;
+  }
+  .dback:hover {
+    background: var(--hover);
+  }
+
+  /* ⭐ 窄屏：单栏 + 详情覆盖层（< 660px 双栏必崩） */
+  @container (max-width: 660px) {
+    /* 窄屏：一次只显示一栏，高度照样撑满 */
+    .contacts {
+      display: block;
+      position: relative;
+      flex: 1 1 auto;
+      min-height: 0;
+    }
+    .pane-left {
+      border-right: none;
+    }
+    .pane-right {
+      display: none;
+      position: absolute;
+      inset: 0;
+      z-index: 5;
+    }
+    /* 选中了人 ⇒ 详情盖上来，列表藏起来 */
+    .contacts.has-sel .pane-right {
+      display: flex;
+    }
+    .contacts.has-sel .pane-left {
+      visibility: hidden;
+    }
+    .dback {
+      display: block;
+    }
+    .dbody {
+      padding: var(--sp-3);
+    }
+  }
+
+  .btn.danger {
+    color: var(--danger);
+    border-color: var(--danger);
+  }
+  .btn.danger:hover {
+    background: var(--danger);
+    color: var(--pane);
   }
 
   /* ══════════ 创建：左右分栏 ══════════

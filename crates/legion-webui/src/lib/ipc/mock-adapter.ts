@@ -265,6 +265,28 @@ export const mockHandlers: MockHandlers = {
     mockDiscovered.splice(i, 1);
     return { trashPath: `${MOCK_PROFILES_ROOT}/../trash/profiles/${id}-${Date.now()}` };
   },
+  /**
+   * 改昵称 —— mock 里就地改 + **保住 personality**（跟真实现同一条规矩）。
+   *
+   * ⚠️ 这里也是「读-改-写」：只动 nickname，别的字段原样留着。
+   * 快通道的空态/长名/特殊字符测试都靠它。
+   */
+  updateAgentNickname: async ({ id, nickname }) => {
+    await maybeDelay();
+    const target = mockDiscovered.find((a) => a.id === id);
+    if (!target) {
+      throw new Error(`agent "${id}" not found`);
+    }
+    const trimmed = nickname.trim();
+    if (!trimmed) {
+      throw new Error("nickname required");
+    }
+    // ⚠️ 只改 nickname 和派生的 name —— personality 等原样保留
+    target.nickname = trimmed;
+    target.name = trimmed;
+    return { ...target };
+  },
+
   // mock 里没有「创建 agent」这一步（没有真内核）⇒ 预创建是空操作。
   // ⚠️ 但仍要返回成功：前端的预创建是 fire-and-forget，
   //    判据是「快通道里不该因为 mock 缺少实现就报错刷屏」。
