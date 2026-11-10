@@ -189,15 +189,20 @@
     <!-- ⭐ 账户条目（2026-10-18 煊拍）：**主形态就是一行** `[icon] 名字 …… 额度`。
          它不是 nav item（不切视图、不参与 active 高亮）—— 点它 = 跳进设置的 account 节。
          详细信息在**悬停浮层**里，不占常驻空间。 -->
+    <!-- ⚠️⚠️ **图标栏形态下不弹悬浮面板**（煊 2026-11-10 验收时定）：
+         56px 里塞「今日已用 / 本月已用 / 余额 / 登录后同步额度与设备」是
+         纯溢出（实测文字竖排、跟图标重叠）。而且图标栏本来就没有横向空间，
+         浮层只能盖住左树 —— 那不是「看一眼就走」，那是「打断」。
+         ⇒ rail 下 `tipOpen` 恒为 false（连悬停都不开），要点就进设置看。 -->
     <div
       class="acct-wrap"
       role="button"
       tabindex="0"
       data-testid="side-account"
       aria-label={t().nav.account}
-      onmouseenter={() => (tipOpen = true)}
+      onmouseenter={() => (tipOpen = !rail)}
       onmouseleave={() => (tipOpen = false)}
-      onfocus={() => (tipOpen = true)}
+      onfocus={() => (tipOpen = !rail)}
       onblur={() => (tipOpen = false)}
       onclick={onOpenAccount}
       onkeydown={(e) => {
@@ -377,6 +382,27 @@
   .sidebar.rail .side-item > span,
   .sidebar.rail .agent .meta {
     display: none;
+  }
+
+  /**
+   * ⚠️ **图标栏里 account 只留图标**（煊 2026-11-10 定）。
+   *
+   * 56px 宽减去 padding 只剩 ~38px，`.nm`（名字）和 `.pts`（积分）塞进去
+   * 就是**竖排溢出**（实测逐字换行、跟图标重叠，见验收截图）。
+   * 而且图标栏本来就没有横向空间 —— 这两个信息只能进设置看。
+   *
+   * ⚠️ 不能只靠「不弹浮层」：`.nm` / `.pts` 是**常驻**在条目里的，不是浮层内容。
+   */
+  .sidebar.rail .acct .nm,
+  .sidebar.rail .acct .pts {
+    display: none;
+  }
+
+  .sidebar.rail .acct-wrap,
+  .sidebar.rail .acct {
+    justify-content: center;
+    padding-left: 0;
+    padding-right: 0;
   }
 
   .sidebar.rail .agent .av {
