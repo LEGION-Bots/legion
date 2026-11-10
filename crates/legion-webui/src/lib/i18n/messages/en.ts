@@ -427,6 +427,9 @@ export const en: Messages = {
     deleteNoMemory: "No memory yet",
     memoryMb: (mb: string) => `${mb} MB`,
     toastDeleted: (name: string) => `${name} moved to the bin`,
+    toastRenamed: (name: string) => `Renamed to “${name}”`,
+    toastRenameFailed: (why: string) => `Rename failed: ${why}`,
+    renameHint: "Click to rename",
     deleteFailed: (why: string) => `Remove failed: ${why}`,
 
     confirmTitle: "Submit this application?",

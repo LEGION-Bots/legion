@@ -919,6 +919,33 @@ export interface Commands {
     result: { agent: DiscoveredAgent };
   };
   /**
+   * ⭐ **改昵称** —— 唯一允许改的字段。
+   *
+   * ## 为什么只有昵称可改
+   *
+   * | 字段 | 可改 | 为什么 |
+   * |---|---|---|
+   * | `nickname` | ✅ | **纯显示层**，不进 system prompt |
+   * | `id` | ❌ | 它是身份（记忆里那句自我介绍还是旧 id） |
+   * | `personality` | ❌ | **会注入 system prompt**，改它 = 改人格 |
+   *
+   * ⚠️ 这条是查过代码的：`system_prompt_for()` 用的是 `spec.id()`，
+   * **从头到尾没读 nickname**（`crates/legion-ides/src/host.rs`）。
+   *
+   * ## ⚠️ 后端必须保住 `personality`
+   *
+   * `legion.toml` 里同时装着 nickname 和 personality，改昵称要重写整个文件。
+   * **读-改-写中间偷懒 = 人格被静默清空**（用户只想改名，结果它变了个人）。
+   * 实现在 core 里（`update_nickname`），并有专门的测试守着这条。
+   *
+   * 返回改完之后的 profile（代表磁盘真相）。前端一般不取返回值，
+   * 而是改完调 `loadAgents()` 统一刷新。
+   */
+  updateAgentNickname: {
+    args: { id: string; nickname: string };
+    result: DiscoveredAgent;
+  };
+  /**
    * 让一个 agent 离开 —— ⭐ **移进回收站，不是删除**。
    *
    * profile 目录里是 `memory.redb`（它的记忆 = 它的人格），删了不可重建。

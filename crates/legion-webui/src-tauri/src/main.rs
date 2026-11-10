@@ -266,6 +266,34 @@ fn delete_agent(id: String) -> Result<String, String> {
         .map_err(|e| e.to_string())
 }
 
+/// ⭐ **改昵称** —— 唯一允许改的字段（#360 后续）。
+///
+/// ## 为什么只有昵称可改
+///
+/// | 字段 | 可改 | 为什么 |
+/// |---|---|---|
+/// | `nickname` | ✅ | **纯显示层**，不进 system prompt |
+/// | `id` | ❌ | 它是身份（记忆里那句自我介绍还是旧 id） |
+/// | `personality` | ❌ | **会注入 system prompt**，改它 = 改人格 |
+///
+/// ⚠️ 这条是查过代码的，不是推测：`system_prompt_for()` 用的是 `spec.id()`，
+/// **从头到尾没读 nickname**（`crates/legion-ides/src/host.rs`）。
+///
+/// ## 形状（同 `create_agent`）
+///
+/// **不含逻辑**：叫 core 改 + 把结果转出去。校验（非空 / 人存在 / **保住 personality**）
+/// 全在 core 里，且已单测（含「改昵称不能弄丢人格」那条）。
+///
+/// ⚠️ 跟 `create_agent` 一样：**这是平台 UI 动作，不是工具**，
+/// 不要注册进 PlatformToolset。
+#[tauri::command]
+fn update_agent_nickname(id: String, nickname: String) -> Result<AgentProfile, String> {
+    let store = FsProfileStore::new(default_profiles_root());
+    store
+        .update_nickname(&id, &nickname)
+        .map_err(|e| e.to_string())
+}
+
 /// ⭐ **列出平台工具**（D8 的「平台工具集」）—— legion 自己给 agent 的能力。
 ///
 /// ## 这个命令的形状（同 `list_agents`）
@@ -992,6 +1020,7 @@ fn main() {
             list_agents,
             create_agent,
             delete_agent,
+            update_agent_nickname,
             // ⭐ agent（2026-10-24）—— 发消息 + 读忙闲
             agent_cmds::agent_prewarm,
             // ⭐ 感知层（issue #145 §9.2）—— 告诉平台「用户在看哪个 agent」

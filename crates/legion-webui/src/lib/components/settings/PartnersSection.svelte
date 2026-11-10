@@ -139,6 +139,18 @@
   let query = $state("");
   let selected = $state<string | null>(null);
 
+  /**
+   * 正在改昵称的那个人（`null` = 没在改）。
+   *
+   * ⚠️ 用 id 而不是 bool + 另一个字段：**"在改谁"和"改什么"是两件事**，
+   *    但"在改谁"只能有一个，所以一个 id 就够。
+   */
+  let renamingId = $state<string | null>(null);
+  /** 编辑框里的草稿（回车/失焦时提交） */
+  let renameDraft = $state("");
+  /** 提交中（防连点 + 让按钮显示忙态） */
+  let renameBusy = $state(false);
+
   // 列表三态：加载中 / 有数据 / 出错。⚠️ 三者互斥，不能合并。
   // ⭐ 全部来自 store（**不自己发 IPC**）
   const agents = $derived(wb.profiles);
@@ -462,6 +474,77 @@
 
   /* ══════════ 删除（移进回收站）══════════ */
 
+  /**
+   * ⭐ 开始改昵称 —— 点名字进编辑态。
+   *
+   * ⚠️ **只有昵称能改**（`id` 是身份、`personality` 会注入 prompt）。
+   *    这条不是偷懒，是查过代码的：`system_prompt_for()` 只读 `spec.id()`。
+   */
+  function startRename(a: { id: string; nickname?: string }) {
+    renamingId = a.id;
+    renameDraft = a.nickname || a.id;
+  }
+
+  function cancelRename() {
+    renamingId = null;
+    renameDraft = "";
+  }
+
+  /** 提交昵称（回车 / 失焦）。空值和没变都当取消 —— 不为一次误触去改磁盘。 */
+  async function commitRename() {
+    const id = renamingId;
+    if (!id || renameBusy) return;
+
+    const next = renameDraft.trim();
+    const cur = agents.find((a) => a.id === id);
+    // 空昵称 / 没改 ⇒ 静默取消（改昵称不该因为「点了一下没动」而报错）
+    if (!next || next === (cur?.nickname || cur?.id)) {
+      cancelRename();
+      return;
+    }
+
+    renameBusy = true;
+    try {
+      await ipc.call("updateAgentNickname", { id, nickname: next });
+      cancelRename();
+      toast = t().settings.toastRenamed(next);
+      // ⭐ 刷 store —— 左栏和这里同时更新（一处刷新两处都变）
+      await wb.loadAgents();
+      setTimeout(() => (toast = null), 3000);
+    } catch (e) {
+      toast = t().settings.toastRenameFailed(
+        e instanceof Error ? e.message : String(e),
+      );
+      setTimeout(() => (toast = null), 4000);
+    } finally {
+      renameBusy = false;
+    }
+  }
+
+  /**
+   * 编辑框的键盘：回车提交 / Esc 取消。
+   *
+   * ⚠️⚠️ **必须 `stopPropagation()`** —— 实测踩过：
+   *    Esc 会冒泡到上层（设置面板把它当「关掉整个设置」），
+   *    结果用户在昵称框里想「算了不改了」，**整个设置面板被关了**。
+   *
+   *    判据：**输入框自己消费掉的键，不该让祖先也响应。**
+   */
+  function onRenameKey(e: KeyboardEvent) {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      e.stopPropagation();
+      void commitRename();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      cancelRename();
+    } else {
+      // 其它键（包括输入本身）也不能让上层的全局快捷键抢走
+      e.stopPropagation();
+    }
+  }
+
   function openDelete(a: { id: string; name: string }): void {
     // 记忆大小拿不到真实值（前端不知道 memory.redb 多大）⇒ 不显示具体数字
     // ⚠️ 不编数字。这里只说「它的全部记忆」，不给假的大小。
@@ -622,7 +705,28 @@
             <div class="dhead">
               <div class="dav">{avatarOf(name)}</div>
               <div class="dtitle">
-                <div class="dname">{name}</div>
+                {#if renamingId === detail.id}
+                <!-- 编辑态：回车提交 / Esc 取消 / 失焦提交 -->
+                <input
+                  class="dname-input"
+                  data-testid="partner-rename-input"
+                  bind:value={renameDraft}
+                  onkeydown={onRenameKey}
+                  onblur={() => void commitRename()}
+                  disabled={renameBusy}
+                  aria-label={t().settings.renameHint}
+                />
+              {:else}
+                <!-- ⚠️ 用 button 不是 div —— 键盘可达（Tab 到、回车进） -->
+                <button
+                  class="dname"
+                  data-testid="partner-rename-{detail.id}"
+                  title={t().settings.renameHint}
+                  onclick={() => startRename(detail)}
+                >
+                  {name}<span class="pencil" aria-hidden="true">✏</span>
+                </button>
+              {/if}
                 <div class="dmeta">{detail.id}</div>
               </div>
             </div>
@@ -646,8 +750,6 @@
                 <div class="dsecv empty">{t().settings.badgeUntagged}</div>
               {/if}
             </div>
-
-            <div class="dnote">{t().settings.partnersImmutableNote}</div>
 
             <div class="dactions">
               <button
@@ -1222,13 +1324,53 @@
   .dtitle {
     min-width: 0;
   }
+  /* 昵称 —— 可点击进入编辑（是个 button，键盘可达） */
   .dname {
-    font-size: 14.5px;
-    font-weight: 650;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    padding: 0;
+    margin: 0;
+    font: inherit;
+    font-size: var(--fs-body);
+    font-weight: var(--fw-strong);
     color: var(--text-1);
+    background: transparent;
+    border: 0;
+    border-radius: 4px;
+    cursor: text;
+    text-align: left;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+    max-width: 100%;
+  }
+  .dname:hover {
+    background: var(--hover);
+  }
+  /* 铅笔：平时淡，悬停/聚焦变亮 —— 暗示「这里能改」 */
+  .pencil {
+    font-size: 10px;
+    color: var(--text-4);
+    opacity: 0.45;
+    flex: 0 0 auto;
+  }
+  .dname:hover .pencil,
+  .dname:focus-visible .pencil {
+    opacity: 1;
+  }
+  .dname-input {
+    width: 100%;
+    max-width: 220px;
+    font: inherit;
+    font-size: var(--fs-body);
+    font-weight: var(--fw-strong);
+    padding: var(--sp-1) var(--sp-2);
+    color: var(--text-1);
+    background: var(--pane);
+    border: 1px solid var(--accent);
+    border-radius: 4px;
+    outline: none;
   }
   .dmeta {
     margin-top: var(--sp-1);
@@ -1268,15 +1410,6 @@
     color: var(--text-2);
     border: 1px solid var(--border);
     white-space: nowrap;
-  }
-  .dnote {
-    margin-top: var(--sp-3);
-    font-size: 11px;
-    line-height: 1.6;
-    color: var(--text-4);
-    padding: var(--sp-2);
-    background: var(--sunken);
-    border-radius: 5px;
   }
 
   /* ⭐ action 在底部右下角 */

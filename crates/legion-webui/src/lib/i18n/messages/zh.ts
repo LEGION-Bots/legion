@@ -645,6 +645,9 @@ export const zh = {
     /* 归档里的「记忆大小」用 MB —— 字节用户没法一眼判断大小 */
     memoryMb: (mb: string) => `${mb} MB`,
     toastDeleted: (name: string) => `${name} 已移进回收站`,
+    toastRenamed: (name: string) => `昵称改成「${name}」了`,
+    toastRenameFailed: (why: string) => `改昵称失败：${why}`,
+    renameHint: "点一下改昵称",
     deleteFailed: (why: string) => `移除失败：${why}`,
 
     /* 二次确认 */
