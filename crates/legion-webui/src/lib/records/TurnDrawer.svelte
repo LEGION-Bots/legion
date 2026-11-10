@@ -37,6 +37,8 @@
   import { t } from "$lib/i18n/index.svelte";
   import { turnsToChatMessages } from "$lib/chat/history";
   import ChatMessage from "$lib/components/ChatMessage.svelte";
+  // 键盘契约（Tab 陷阱 / Esc / 焦点归还）—— 与 ToolCallDrawer、工作台浮层共用同一份实现
+  import { modalTrap } from "$lib/ui/modal-trap";
   import { fmtDuration, localTime } from "./date";
 
   let { agentId, turnId, peerAvatar = "AI", onClose }: {
@@ -49,7 +51,6 @@
   let turn = $state<StoredTurn | null>(null);
   let loading = $state(true);
   let error = $state<string | null>(null);
-  let rootEl = $state<HTMLDivElement | null>(null);
 
   $effect(() => {
     let alive = true;
@@ -73,10 +74,6 @@
     };
   });
 
-  $effect(() => {
-    rootEl?.focus();
-  });
-
   /** ⚠️ 复用现成函数 —— 别自己拼渲染形状 */
   const messages = $derived(turn ? turnsToChatMessages([turn]) : []);
 
@@ -87,13 +84,6 @@
       : "",
   );
 
-  function onKeydown(e: KeyboardEvent) {
-    if (e.key === "Escape") {
-      e.preventDefault();
-      e.stopPropagation();
-      onClose();
-    }
-  }
 </script>
 
 <div class="tr-scrim" onclick={onClose} role="presentation"></div>
@@ -104,8 +94,7 @@
   aria-modal="true"
   aria-label={t().records.turnDetail}
   tabindex="-1"
-  bind:this={rootEl}
-  onkeydown={onKeydown}
+  use:modalTrap={{ enabled: true, onEscape: onClose }}
   data-testid="turn-drawer"
 >
   <div class="tr-head">
