@@ -1,0 +1,885 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>legion · 消息 footer v2 —— 拆成两个组件</title>
+<style>
+/* ════════════════════════════════════════════════════════════
+   v2 相对 v1 的**结构性**改动（不是调样式）：
+
+   ① v1 把它们当成一个组件「TurnStatus = 左状态 + 右动作」。
+      v2 拆成**两个东西**：
+        <TurnStatus>     左边 = 真·状态（耗时 / tokens / 缓存），**数据驱动**，有才画
+        <MessageActions> 右边 = 动作按钮，**静态功能**，只要 done 就显示
+      ⇒ 关键收益：**历史消息没有耗时数据，但照样有复制 / 下载按钮**
+        （v1 的条件 `showTotal && elapsedMs !== undefined` 会把整行吞掉 ⇒ 老消息没按钮）
+
+   ② 「继续」不再是个「终态动作」，而是**只属于最新一条消息**的动作
+      —— 历史消息上给「继续」没有意义（它后面早就接上了）。
+
+   ③ 复制 = markdown 正文（**不含 toolcall / reasoning**）；下载 = 直接下 .md 文件
+
+   色值全部取自 crates/legion-webui/src/app.css 的真实 token。
+   ════════════════════════════════════════════════════════════ */
+:root{
+  color-scheme: light dark;
+  --bg: light-dark(#e6e6ea, #08080a);
+  --sunken-2: light-dark(#ebebee, #0d0d11);
+  --sunken: light-dark(#f0f0f3, #101015);
+  --pane: light-dark(#f9f9fb, #14141a);
+  --pane-2: light-dark(#ffffff, #1c1c23);
+  --hover: light-dark(#eef0f4, #23232b);
+  --border-soft: light-dark(#ededf0, #202027);
+  --border: light-dark(#e2e2e7, #232329);
+  --border-strong: light-dark(#d4d4da, #2a2a33);
+  --text-1: light-dark(#16161c, #e6e6ec);
+  --text-2: light-dark(#4a4a55, #a5a5b1);
+  --text-3: light-dark(#6b6b75, #8f8f99);
+  --text-4: light-dark(#8a8a94, #6b6b75);
+  --text-5: light-dark(#a8a8b2, #4d4d57);
+  --accent: light-dark(#9c6400, #f5a524);
+  --accent-soft: light-dark(rgba(156,100,0,.12), rgba(245,165,36,.14));
+  --accent-hi: light-dark(rgba(156,100,0,.2), rgba(245,165,36,.18));
+  --accent-line: light-dark(rgba(156,100,0,.45), rgba(245,165,36,.45));
+  --danger: light-dark(#c0392b, #e06c75);
+  --danger-bg: light-dark(rgba(192,57,43,.08), rgba(224,108,117,.1));
+  --danger-line: light-dark(rgba(192,57,43,.35), #452b2b);
+  --ok: light-dark(#1e7a44, #6fae86);
+  --sp-1:4px; --sp-2:8px; --sp-3:12px; --sp-4:16px; --sp-5:24px;
+  --r-pane:12px; --r-item:10px; --r-sm:8px;
+  --fs-base:13px; --fs-body:13px; --fs-meta:11px;
+  --font-sans:-apple-system,BlinkMacSystemFont,"PingFang SC","Helvetica Neue",Arial,sans-serif;
+  --font-mono:ui-monospace,SFMono-Regular,"Cascadia Mono",Consolas,monospace;
+  --shadow-pop:0 10px 28px rgba(0,0,0,.45);
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text-1);font:var(--fs-base)/1.55 var(--font-sans);
+  padding:26px 22px 90px;min-height:100vh}
+.wrap{max-width:1140px;margin:0 auto}
+
+.hd{margin-bottom:20px}
+.hd h1{font-size:19px;font-weight:600;letter-spacing:.2px}
+.hd h1 .v2{font-size:11px;font-family:var(--font-mono);color:var(--accent);
+  background:var(--accent-soft);padding:2px 7px;border-radius:5px;margin-left:8px;vertical-align:3px}
+.hd .sub{color:var(--text-3);font-size:13px;margin-top:8px;max-width:860px;line-height:1.75}
+.hd code{font-family:var(--font-mono);font-size:.92em;background:var(--sunken);
+  padding:1px 6px;border-radius:5px;color:var(--accent)}
+.hd .refs{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}
+.hd .refs span{font-family:var(--font-mono);font-size:11.5px;color:var(--text-3);
+  background:var(--sunken);border:1px solid var(--border);padding:3px 9px;border-radius:var(--r-sm)}
+
+.bar{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin:18px 0 24px;
+  padding:11px 14px;background:var(--pane);border:1px solid var(--border);border-radius:var(--r-pane);
+  position:sticky;top:8px;z-index:50;box-shadow:0 2px 12px rgba(0,0,0,.18)}
+.bar .lb{font-size:12.5px;color:var(--text-3)}
+.seg{display:flex;gap:2px;background:var(--sunken);padding:3px;border-radius:var(--r-sm)}
+.seg button{border:0;background:transparent;color:var(--text-3);font:inherit;font-size:12.5px;
+  padding:5px 11px;border-radius:6px;cursor:pointer;transition:.14s;white-space:nowrap}
+.seg button:hover{color:var(--text-1)}
+.seg button.on{background:var(--pane-2);color:var(--text-1);box-shadow:0 1px 3px rgba(0,0,0,.25)}
+.bar .sep{width:1px;height:20px;background:var(--border)}
+.bar .note{margin-left:auto;font-size:11.5px;color:var(--text-4);text-align:right;line-height:1.4}
+.bar .note b{color:var(--accent)}
+
+section{margin-bottom:34px}
+.sec-hd{display:flex;align-items:baseline;gap:10px;margin-bottom:13px;flex-wrap:wrap}
+.sec-hd h2{font-size:14.5px;font-weight:600}
+.sec-hd .n{font-family:var(--font-mono);font-size:11px;color:var(--accent);
+  background:var(--accent-soft);padding:2px 7px;border-radius:5px}
+.sec-hd .why{font-size:12.5px;color:var(--text-4);margin-left:auto;max-width:600px;text-align:right;line-height:1.65}
+
+/* ── 消息卡 ── */
+.msg{display:flex;gap:8px;padding:var(--sp-4);background:var(--sunken);
+  border:1px solid var(--border-soft);border-radius:var(--r-pane)}
+.msg + .msg{margin-top:10px}
+.av{width:26px;height:26px;flex:none;border-radius:50%;background:var(--accent-soft);
+  border:1px solid var(--accent-line);color:var(--accent);font-size:10.5px;font-weight:600;
+  display:grid;place-items:center;font-family:var(--font-mono)}
+.body{flex:1;min-width:0}
+.mname{font-size:12.5px;color:var(--text-3);margin-bottom:6px}
+.mtext{font-size:var(--fs-body);color:var(--text-2);line-height:1.75}
+.mtext p + p{margin-top:8px}
+.mtext code{font-family:var(--font-mono);font-size:.92em;background:var(--sunken-2);
+  padding:1px 5px;border-radius:4px;color:var(--accent)}
+
+.reason{margin-top:var(--sp-2);font-size:var(--fs-meta);color:var(--danger);padding-left:0}
+.err{margin-top:var(--sp-1);color:var(--danger);font-size:var(--fs-meta);line-height:1.6;
+  padding-left:0;max-height:calc(var(--fs-meta)*1.6*4);overflow-y:auto;
+  background:var(--danger-bg);border:1px solid var(--danger-line);
+  border-radius:var(--r-sm);padding:var(--sp-1) var(--sp-2)}
+
+/* ══════════════════════════════════════════════════════════
+   ⭐ 两个组件（v2 的核心）
+   ══════════════════════════════════════════════════════════ */
+.footer{display:flex;align-items:center;gap:var(--sp-2);margin-top:var(--sp-2);
+  padding-left:0;min-height:22px}
+
+/* ── ① <TurnStatus> 左：真·状态，数据驱动 ── */
+.ts{display:flex;align-items:center;gap:var(--sp-2);min-width:0;overflow:hidden;
+  /* ⚠️ 用 text-3 不是 text-4 —— v1 立的判据「低对比 = text-3」只贯彻到了按钮，
+     状态文字漏了。CDP 实测浅色下 text-4 = #8a8a94 vs #f0f0f3 = **3.01:1**，
+     11px 小字要 4.5:1 ⇒ 不合格。text-3 是 4.63:1，退后但仍读得清。 */
+  font-size:var(--fs-meta);color:var(--text-3);font-variant-numeric:tabular-nums;white-space:nowrap}
+.ts .dot{color:var(--text-5);flex:none}
+.ts .item{overflow:hidden;text-overflow:ellipsis}
+.ts .item[data-tone="danger"]{color:var(--danger)}
+.ts .item[data-tone="warn"]{color:var(--accent)}
+
+/* ── ② <MessageActions> 右：静态，done 就有 ── */
+.acts{display:flex;align-items:center;gap:2px;margin-left:auto;flex:none}
+
+.ico-btn{width:22px;height:22px;flex:none;display:grid;place-items:center;
+  border:0;border-radius:6px;background:transparent;color:var(--text-3);cursor:pointer;
+  transition:color .13s, background .13s, opacity .13s}
+.ico-btn svg{width:13px;height:13px;stroke:currentColor;fill:none;
+  stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.ico-btn:hover{background:var(--hover);color:var(--text-1)}
+.ico-btn:focus-visible{outline:2px solid var(--accent-line);outline-offset:1px;color:var(--text-1)}
+.ico-btn[disabled]{opacity:.38;cursor:not-allowed;background:transparent;color:var(--text-4)}
+
+/* 继续：恒 accent（它是「下一步该做」不是「随手工具」），仍 flat */
+.ico-btn[data-role="continue"],
+body[data-actions="always"] .ico-btn[data-role="continue"],
+body[data-actions="faint"] .ico-btn[data-role="continue"],
+body[data-actions="hover"] .ico-btn[data-role="continue"]{color:var(--accent);opacity:1}
+body[data-actions="hover"] .footer:hover .ico-btn[data-role="continue"],
+body[data-actions="hover"] .footer:focus-within .ico-btn[data-role="continue"]{opacity:1}
+.ico-btn[data-role="continue"]:hover{background:var(--accent-hi);color:var(--accent)}
+.ico-btn[data-sent]{color:var(--ok) !important;opacity:1 !important;cursor:default;background:transparent}
+
+/* 三档对比度策略（动作按钮整体） */
+body[data-actions="always"] .ico-btn:not([data-role="continue"]){color:var(--text-2)}
+body[data-actions="faint"] .ico-btn:not([data-role="continue"]){color:var(--text-3)}
+body[data-actions="hover"] .ico-btn:not([data-role="continue"]){opacity:0}
+body[data-actions="hover"] .footer:hover .ico-btn:not([data-role="continue"]),
+body[data-actions="hover"] .footer:focus-within .ico-btn:not([data-role="continue"]){opacity:1}
+
+/* 复制 / 下载完成反馈 */
+.ico-btn[data-done]{position:relative;color:var(--ok)}
+.ico-btn[data-done]::after{content:"已复制";position:absolute;left:50%;transform:translate(-50%,-26px);
+  font-size:10.5px;color:var(--text-1);background:var(--pane-2);
+  border:1px solid var(--border-strong);padding:2px 7px;border-radius:5px;white-space:nowrap;
+  box-shadow:var(--shadow-pop);pointer-events:none}
+.ico-btn[data-done][data-role="download"]::after{content:"已下载"}
+/* ⚠️ 失败必须说出来 —— 静默假装成功比不做更糟 */
+.ico-btn[data-failed]{position:relative;color:var(--danger)}
+.ico-btn[data-failed]::after{content:"复制失败";position:absolute;left:50%;transform:translate(-50%,-26px);
+  font-size:10.5px;color:var(--text-1);background:var(--pane-2);
+  border:1px solid var(--danger-line);padding:2px 7px;border-radius:5px;white-space:nowrap;
+  box-shadow:var(--shadow-pop);pointer-events:none}
+
+/* ⭐ 组件边界可视化（只有调试时开） */
+body.show-bounds .ts{outline:1px dashed var(--accent);outline-offset:2px;background:var(--accent-soft)}
+body.show-bounds .acts{outline:1px dashed var(--ok);outline-offset:2px;background:rgba(30,122,68,.1)}
+body.show-bounds .footer::before{content:"<footer>";font-family:var(--font-mono);font-size:9px;
+  color:var(--text-5);position:absolute;transform:translateY(-13px)}
+
+/* ── 表格 ── */
+.tbl-wrap{border:1px solid var(--border);border-radius:var(--r-pane);overflow:hidden}
+table{width:100%;border-collapse:collapse;font-size:12.5px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--border-soft);vertical-align:top}
+th{color:var(--text-3);font-weight:500;font-size:11.5px;background:var(--sunken-2)}
+td code{font-family:var(--font-mono);font-size:11.5px;color:var(--accent)}
+tr:last-child td{border-bottom:0}
+.ok-mark{color:var(--ok);font-weight:600}
+.no-mark{color:var(--danger);font-weight:600}
+
+/* ── 说明块 ── */
+.note-box{background:var(--pane);border:1px solid var(--border);border-left:2px solid var(--accent);
+  border-radius:var(--r-sm);padding:11px 14px;font-size:12.5px;color:var(--text-2);line-height:1.7}
+.note-box b{color:var(--text-1)}
+.note-box code{font-family:var(--font-mono);font-size:.92em;background:var(--sunken);
+  padding:1px 5px;border-radius:4px;color:var(--accent)}
+.note-box + .note-box{margin-top:10px}
+.note-box.danger{border-left-color:var(--danger)}
+.note-box.ok{border-left-color:var(--ok)}
+
+/* ── 代码块（标准说明引用） ── */
+pre{background:var(--sunken);border:1px solid var(--border);border-radius:var(--r-sm);
+  padding:10px 12px;overflow-x:auto;font-family:var(--font-mono);font-size:11.5px;
+  line-height:1.65;color:var(--text-2)}
+pre .k{color:var(--accent)}
+pre .c{color:var(--text-4);font-style:italic}
+pre .s{color:var(--ok)}
+pre + pre{margin-top:8px}
+
+/* ── 待拍板 ── */
+.q{background:var(--pane);border:1px solid var(--border);border-radius:var(--r-pane);padding:13px 15px}
+.q + .q{margin-top:9px}
+.q h3{font-size:13px;font-weight:600;margin-bottom:6px}
+.q h3 .id{font-family:var(--font-mono);font-size:11px;color:var(--accent);margin-right:7px}
+.q h3 .done{font-family:var(--font-mono);font-size:10px;color:var(--ok);
+  background:rgba(30,122,68,.12);padding:1px 6px;border-radius:4px;margin-left:6px}
+.q p,.q ul{font-size:12.5px;color:var(--text-2);line-height:1.75}
+.q ul li{margin-left:18px}
+.q .pick{margin-top:8px;font-size:12.5px;color:var(--text-1);background:var(--accent-soft);
+  border-radius:var(--r-sm);padding:7px 10px;line-height:1.65}
+.q .pick b{color:var(--accent)}
+
+/* 日志 */
+.log{margin-top:10px;font-family:var(--font-mono);font-size:11px;color:var(--text-4);
+  background:var(--sunken);border-radius:var(--r-sm);padding:8px 10px;
+  max-height:110px;overflow-y:auto;line-height:1.7}
+.log .l{white-space:pre-wrap}
+.log .l b{color:var(--accent)}
+
+/* 窄屏对比 */
+.narrow{max-width:380px;container-type:inline-size}
+.narrow .msg{padding:12px}
+@container (max-width:412px){
+  .msg[data-degrade="1"] .ts .item[data-pri="3"],
+  .msg[data-degrade="1"] .ts .dot:nth-of-type(2){display:none}
+}
+@container (max-width:352px){
+  .msg[data-degrade="1"] .ts .item[data-pri="2"],
+  .msg[data-degrade="1"] .ts .dot:nth-of-type(1){display:none}
+}
+</style>
+</head>
+<body data-actions="faint">
+<div class="wrap">
+
+<div class="hd">
+  <h1>消息 footer <span class="v2">v2 · 拆成两个组件</span></h1>
+  <div class="sub">
+    v1 把它们当一个东西。v2 按煊的定性拆开：
+    <b style="color:var(--accent)">&lt;TurnStatus&gt;</b> 左边是<b>真·状态</b>（数据驱动，有才画）；
+    <b style="color:var(--ok)">&lt;MessageActions&gt;</b> 右边是<b>静态动作</b>（<b>只要 done 就显示</b>）。
+    <br>关键收益：<b>历史消息没有耗时数据，但照样有复制 / 下载按钮</b>。
+  </div>
+  <div class="refs">
+    <span>#292 TurnStatus + MessageActions</span>
+    <span>#276 「继续」= 只属于最新一条</span>
+    <span>Input 角色：ides-core nc.rs 标准</span>
+  </div>
+</div>
+
+<div class="bar">
+  <span class="lb">动作对比度</span>
+  <div class="seg" id="seg-actions">
+    <button data-s="always">一直清晰</button>
+    <button data-s="faint" class="on">低对比 + hover 清晰</button>
+    <button data-s="hover">只在 hover 出现</button>
+  </div>
+  <span class="sep"></span>
+  <span class="lb">主题</span>
+  <div class="seg" id="seg-theme">
+    <button data-t="dark" class="on">深色</button><button data-t="light">浅色</button>
+  </div>
+  <span class="sep"></span>
+  <div class="seg" id="seg-debug">
+    <button data-d="0" class="on">组件边界隐藏</button><button data-d="1">显示边界</button>
+  </div>
+  <div class="note">键位判据：<b>低对比 = --text-3</b>（text-4 浅色只有 3.01:1）</div>
+</div>
+
+<!-- ═══════════ §1 两个组件的分工 ═══════════ -->
+<section>
+  <div class="sec-hd">
+    <span class="n">01</span>
+    <h2>一句话分清：Status 是「这轮怎么样」，Actions 是「你能对它做什么」</h2>
+    <span class="why">上面切到「显示边界」，能直接看到两块的分界。</span>
+  </div>
+
+  <div class="tbl-wrap">
+    <table>
+      <tr><th style="width:150px"></th><th style="width:44%"><code>&lt;TurnStatus&gt;</code>（左）</th><th><code>&lt;MessageActions&gt;</code>（右）</th></tr>
+      <tr><td><b>是什么</b></td><td>这一轮<b>发生了什么事</b>的结果摘要</td><td>你能<b>对它做什么</b></td></tr>
+      <tr><td><b>数据来源</b></td><td><code>elapsedMs</code> / <code>usage</code> / <code>lastFinish</code></td><td>只有「这条消息已经结束了」这一个事实</td></tr>
+      <tr><td><b>显示条件</b></td><td class="no-mark">有数据才画（历史消息通常没有 ⇒ 整块不画）</td><td class="ok-mark">done 就画（跟有没有耗时无关）</td></tr>
+      <tr><td><b>渲染内容</b></td><td>文字 + 语义色，无交互</td><td>图标按钮，全是交互</td></tr>
+      <tr><td><b>组件化收益</b></td><td>窄屏按 <code>data-pri</code> 砍，不影响动作</td><td>加一个动作 = 加一个按钮，不碰状态逻辑</td></tr>
+    </table>
+  </div>
+
+  <div class="note-box" style="margin-top:12px">
+    ⭐ <b>为什么必须拆（v1 的真实缺陷）</b>：v1 的条件是
+    <code>showTotal &amp;&amp; message.elapsedMs !== undefined</code> —— 一个门槛同时管两件事。
+    后果：<b>从库里读回来的老消息没有 <code>elapsedMs</code> ⇒ 整行不渲染 ⇒ 连复制按钮都没有</b>。
+    <br>拆开之后 <code>&lt;MessageActions&gt;</code> 的条件退化成「<code>status === "done"</code>」，跟数据无关。
+  </div>
+</section>
+
+<!-- ═══════════ §2 五种组合 ═══════════ -->
+<section>
+  <div class="sec-hd">
+    <span class="n">02</span>
+    <h2>五种真实组合 —— 左边空着、右边照样在</h2>
+    <span class="why">★ 第 2 条是 v1 会漏掉的那种：<b>没有状态，但有动作</b>。</span>
+  </div>
+
+  <!-- ① 最新 · 正常完成 -->
+  <div class="msg" data-latest="1">
+    <div class="av">ce</div>
+    <div class="body">
+      <div class="mname">cet · <b>最新一条</b> · 正常完成 — 左边有数据，右边有复制/下载（无「继续」）</div>
+      <div class="mtext"><p>地基已经搭好：<code>~/.legion/hotkeys.json</code> 原子写、稀疏语义、向前兼容。</p></div>
+      <div class="footer">
+        <div class="ts">
+          <span class="item" data-pri="1">总耗时 8分56秒</span>
+          <span class="dot">·</span><span class="item" data-pri="2">1.2k tokens</span>
+          <span class="dot">·</span><span class="item" data-pri="3">缓存 87%</span>
+        </div>
+        <div class="acts">
+          <button class="ico-btn" data-copy="m1" title="复制 markdown 正文" aria-label="复制">
+            <svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h8"/></svg>
+          </button>
+          <button class="ico-btn" data-role="download" data-dl="m1" title="下载 markdown 文件" aria-label="下载">
+            <svg viewBox="0 0 24 24"><path d="M12 3v12"/><path d="M7 11l5 5 5-5"/><path d="M4 20h16"/></svg>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ② 历史消息：无状态，有动作 ★ -->
+  <div class="msg">
+    <div class="av">ce</div>
+    <div class="body">
+      <div class="mname">cet · <b style="color:var(--danger)">历史消息</b> · <b>没有耗时数据</b> — 左边整块不画，<b style="color:var(--ok)">右边照常在</b>（v1 会整行吞掉）</div>
+      <div class="mtext"><p>这条是从 <code>chat_turn</code> 读回来的老数据 —— <code>elapsedMs === undefined</code>。</p></div>
+      <div class="footer">
+        <div class="ts" style="display:none"></div>
+        <div class="acts">
+          <button class="ico-btn" data-copy="m2" title="复制 markdown 正文" aria-label="复制">
+            <svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h8"/></svg>
+          </button>
+          <button class="ico-btn" data-role="download" data-dl="m2" title="下载 markdown 文件" aria-label="下载">
+            <svg viewBox="0 0 24 24"><path d="M12 3v12"/><path d="M7 11l5 5 5-5"/><path d="M4 20h16"/></svg>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ③ 历史 · 异常终态：有状态，但没有继续 ★ -->
+  <div class="msg">
+    <div class="av">ce</div>
+    <div class="body">
+      <div class="mname">cet · <b style="color:var(--danger)">历史消息</b> · 当时出过错 — 左边说「失败」，<b style="color:var(--danger)">但右边没有「继续」</b>（后面早就接上了）</div>
+      <div class="mtext"><p>正在写 combo 的匹配逻辑……</p></div>
+      <div class="err">✕ 上游返回 502 Bad Gateway · request_id=7f3a9c12</div>
+      <div class="footer">
+        <div class="ts">
+          <span class="item" data-tone="danger">失败</span>
+          <span class="dot">·</span><span class="item" data-pri="1">总耗时 4秒</span>
+        </div>
+        <div class="acts">
+          <button class="ico-btn" data-copy="m3" title="复制 markdown 正文" aria-label="复制">
+            <svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h8"/></svg>
+          </button>
+          <button class="ico-btn" data-role="download" data-dl="m3" title="下载 markdown 文件" aria-label="下载">
+            <svg viewBox="0 0 24 24"><path d="M12 3v12"/><path d="M7 11l5 5 5-5"/><path d="M4 20h16"/></svg>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ④ 最新 · 出错：有继续 ★ -->
+  <div class="msg" data-latest="1">
+    <div class="av">ce</div>
+    <div class="body">
+      <div class="mname">cet · <b>最新一条</b> · 出错 — <b style="color:var(--accent)">「继续」在这里出现</b>（最新 + 异常终态，两个条件都满足）</div>
+      <div class="mtext"><p>我正在读 <code>host.rs</code> 的提交通道……</p></div>
+      <div class="err">✕ 上游返回 502 Bad Gateway · request_id=7f3a9c12</div>
+      <div class="footer">
+        <div class="ts">
+          <span class="item" data-tone="danger">失败</span>
+          <span class="dot">·</span><span class="item" data-pri="1">总耗时 4秒</span>
+        </div>
+        <div class="acts">
+          <button class="ico-btn" data-role="continue" data-cont="m4" title="继续（发 inject 消息，不重发上一条）" aria-label="继续">
+            <svg viewBox="0 0 24 24"><path d="M20.5 12a8.5 8.5 0 1 1-2.49-6.01"/><path d="M20.5 3.5v5.5H15"/></svg>
+          </button>
+          <button class="ico-btn" data-copy="m4" title="复制 markdown 正文" aria-label="复制">
+            <svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h8"/></svg>
+          </button>
+          <button class="ico-btn" data-role="download" data-dl="m4" title="下载 markdown 文件" aria-label="下载">
+            <svg viewBox="0 0 24 24"><path d="M12 3v12"/><path d="M7 11l5 5 5-5"/><path d="M4 20h16"/></svg>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ⑤ 最新 · 被截断 -->
+  <div class="msg" data-latest="1">
+    <div class="av">ce</div>
+    <div class="body">
+      <div class="mname">cet · <b>最新一条</b> · 被截断（<code>lastFinish = "length"</code>）— <b style="color:var(--accent)">「继续」出现</b></div>
+      <div class="mtext"><p>剩下三条命令的执行体还没接，我明天接着做 ——</p></div>
+      <div class="footer">
+        <div class="ts">
+          <span class="item" data-tone="warn">回复被截断</span>
+          <span class="dot">·</span><span class="item" data-pri="1">总耗时 3分02秒</span>
+        </div>
+        <div class="acts">
+          <button class="ico-btn" data-role="continue" data-cont="m5" title="继续（发 inject 消息，不重发上一条）" aria-label="继续">
+            <svg viewBox="0 0 24 24"><path d="M20.5 12a8.5 8.5 0 1 1-2.49-6.01"/><path d="M20.5 3.5v5.5H15"/></svg>
+          </button>
+          <button class="ico-btn" data-copy="m5" title="复制 markdown 正文" aria-label="复制">
+            <svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h8"/></svg>
+          </button>
+          <button class="ico-btn" data-role="download" data-dl="m5" title="下载 markdown 文件" aria-label="下载">
+            <svg viewBox="0 0 24 24"><path d="M12 3v12"/><path d="M7 11l5 5 5-5"/><path d="M4 20h16"/></svg>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ⑥ 流式中 -->
+  <div class="msg">
+    <div class="av">ce</div>
+    <div class="body">
+      <div class="mname">cet · 流式中 — <b>两个组件都不画</b>（还没 done，没有可复制的完整正文）</div>
+      <div class="mtext"><p>我正在读 <code>host.rs</code> 的提交通道，发现 <code>submit</code> 只收 <code>&amp;str</code>…<span style="color:var(--accent)">▍</span></p></div>
+      <div class="footer" style="display:none"></div>
+    </div>
+  </div>
+
+  <div class="log" id="log"><div class="l">// 点复制 / 下载 / 继续 —— 这里打出真实发生了什么</div></div>
+</section>
+
+<!-- ═══════════ §3 「继续」的出现条件 ═══════════ -->
+<section>
+  <div class="sec-hd">
+    <span class="n">03</span>
+    <h2>「继续」的两个条件 —— 缺一个都不出现</h2>
+    <span class="why">煊的口径：<b>只有最新消息需要</b>，<b>失败了才显示更合理</b>。</span>
+  </div>
+
+  <div class="tbl-wrap">
+    <table>
+      <tr><th style="width:150px">终态</th><th style="width:130px">最新一条</th><th style="width:130px">历史消息</th><th>为什么</th></tr>
+      <tr><td>正常完成 <code>Completed</code></td><td class="no-mark">✗</td><td class="no-mark">✗</td><td>没什么可「继续」的，它已经答完了</td></tr>
+      <tr><td>被截断 <code>Length</code></td><td class="ok-mark">✓ 继续</td><td class="no-mark">✗</td><td>话没说完，最该给</td></tr>
+      <tr><td>被中断 <code>Aborted</code></td><td class="ok-mark">✓ 继续</td><td class="no-mark">✗</td><td>用户自己停的，可能想接着聊</td></tr>
+      <tr><td>出错 <code>Failed</code></td><td class="ok-mark">✓ 继续</td><td class="no-mark">✗</td><td>失败之后的重试入口，正是 #276 的动机</td></tr>
+      <tr><td>跑满迭代 <code>MaxIterations</code></td><td class="ok-mark">✓ 继续</td><td class="no-mark">✗</td><td>还有活没干完</td></tr>
+    </table>
+  </div>
+
+  <div class="note-box" style="margin-top:12px">
+    <b>实现判据</b>：<code>isLatest &amp;&amp; (status === "error" || lastFinish === "length" || endReason 是 aborted/max_iterations)</code>。
+    <br>⚠️ <b>历史消息上给「继续」是危险的</b> —— 它后面已经有很多轮了，点下去会在这条和他现在的位置之间**凭空插一条指令**，
+    而且用户看到的位置和 agent 实际的位置对不上。
+  </div>
+</section>
+
+<!-- ═══════════ §4 复制 / 下载 的内容 ═══════════ -->
+<section>
+  <div class="sec-hd">
+    <span class="n">04</span>
+    <h2>复制与下载的内容边界 —— 只有 markdown 正文</h2>
+    <span class="why">煊的口径：<b>正文不包括 toolcall / reasoning</b>；<b>下载 = 直接下 .md 文件</b>。</span>
+  </div>
+
+  <div class="tbl-wrap">
+    <table>
+      <tr><th style="width:180px">内容</th><th style="width:120px">复制 / 下载</th><th>为什么</th></tr>
+      <tr><td>assistant 的 markdown 正文（<code>reportText</code>）</td><td class="ok-mark">✅ 包含</td><td>这才是你想贴给别人的东西</td></tr>
+      <tr><td>工具调用（toolCall 参数 / 结果）</td><td class="no-mark">✗ 排除</td><td>是过程，不是结论；混进去 markdown 就没法读了</td></tr>
+      <tr><td>思考过程（reasoning）</td><td class="no-mark">✗ 排除</td><td>同上。要复盘走 trace 折叠条那条路</td></tr>
+      <tr><td>耗时 / tokens 元信息</td><td class="no-mark">✗ 排除</td><td>贴出去的人不需要</td></tr>
+    </table>
+  </div>
+
+  <h3 style="font-size:12.5px;color:var(--text-3);margin:14px 0 7px">下载出来的长什么样（<code>legion-turn-2026-11-10T12-34-56.md</code>）</h3>
+  <pre><span class="c">---</span>
+<span class="k">agent</span>: cet
+<span class="k">created</span>: 2026-11-10T12:34:56+08:00
+<span class="k">finish</span>: length
+<span class="c">---</span>
+
+剩下三条命令的执行体还没接，我明天接着做 ——
+
+<span class="c">&lt;!-- 只有正文。工具调用 / 思考过程不进来。 --&gt;</span></pre>
+
+  <div class="note-box" style="margin-top:12px">
+    <b>两种实现方式（都行，倾向左边）</b>：
+    <table style="margin-top:8px">
+      <tr><th style="width:120px">方式</th><th style="width:130px">前端能力</th><th>代价</th></tr>
+      <tr><td>① Blob + <code>&lt;a download&gt;</code></td><td class="ok-mark">纯前端，零 IPC</td><td>没有「另存为」对话框（默认下到下载目录）；<b>但快通道能验</b></td></tr>
+      <tr><td>② Tauri 文件对话框 + 写文件</td><td class="no-mark">要新 IPC</td><td>能选路径；<b>只能慢通道人肉验</b></td></tr>
+    </table>
+    ⇒ <b>倾向 ①</b>：先跑通、快通道可验。用户真要选路径再补 ②（或让系统「另存为」接管）。
+  </div>
+
+  <div class="note-box danger" style="margin-top:12px">
+    ⚠️ <b>CDP 实测踩到的三个坑（复制不是「调个 API」那么干净）</b>：
+    <table style="margin-top:8px">
+      <tr><th style="width:150px">坑</th><th>实际现象</th><th style="width:250px">必须怎么处理</th></tr>
+      <tr>
+        <td><b>首次复制弹权限框</b></td>
+        <td>点了之后<b>整个页面 target 变成</b> <code>edge://permission-request-dialog/</code>，原页面被接管 —— 我的 CDP 探针当场失联</td>
+        <td>不能假设 writeText 一定成功；<b>慢通道必须人肉点一次</b>看 WebView 里是什么行为</td>
+      </tr>
+      <tr>
+        <td><b>被拒时假装成功</b></td>
+        <td>我第一版不管成功与否都设「已复制」⇒ <b>按钮说复制好了，剪贴板里啥都没有</b></td>
+        <td><b>成功才给 ✅，失败要给 ✗「复制失败」</b>。静默假装成功比不做更糟</td>
+      </tr>
+      <tr>
+        <td><b>writeText 可能永久 pending</b></td>
+        <td>不 reject 也不 resolve ⇒ 只 <code>await</code> 的话按钮<b>永远不给反馈</b></td>
+        <td>加超时（1200ms），超时也走 <code>execCommand</code> 兜底</td>
+      </tr>
+    </table>
+    ⇒ 稿里的复制已经是<b>三层兜底</b>：<code>clipboard（带超时）→ execCommand → 明确报失败</code>。
+    <br>✅ CDP 三条路径都实测过：成功 / 被拒+兜底成功 / 被拒+兜底也失败（显示「复制失败」）。
+  </div>
+</section>
+
+<!-- ═══════════ §5 Input 角色 ═══════════ -->
+<section>
+  <div class="sec-hd">
+    <span class="n">05</span>
+    <h2>「继续」发什么 —— ides-core 有标准说明，不用猜</h2>
+    <span class="why">我按你说的去查了 ides-core 源码（rev <code>e1072d4</code>，正是 legion 锁的版本）。</span>
+  </div>
+
+  <div class="note-box ok">
+    ⭐ <b>结论：走 <code>Input::System</code></b>。依据是 ides-core 里三处硬编码的约定，不是我的偏好。
+  </div>
+
+  <h3 style="font-size:12.5px;color:var(--text-3);margin:14px 0 7px">① <code>Input</code> → <code>Origin</code> 的<b>唯一转换点</b>（<code>crates/ides-core/src/nc.rs:55-66</code>）</h3>
+  <pre><span class="c">/// **这条输入是谁说的** —— [`Input`] → [`Origin`] 的**唯一转换点**。</span>
+<span class="c">///</span>
+<span class="c">/// ⚠️ 别在别处再写一遍 `if i.is_user() { User } else { Injected }` ——</span>
+<span class="c">///    两处分头翻译迟早会漂移（新加一种 Input 变体时漏改一处，</span>
+<span class="c">///    就变成「某种系统通知被当成用户说的话」这种静默错误）。</span>
+<span class="k">pub fn</span> origin(&amp;self) -&gt; crate::message::Origin {
+    <span class="k">match</span> self {
+        Self::User(_)   =&gt; crate::message::Origin::<span class="s">User</span>,
+        Self::System(_) =&gt; crate::message::Origin::<span class="s">Injected</span>,
+    }
+}</pre>
+
+  <h3 style="font-size:12.5px;color:var(--text-3);margin:14px 0 7px">② 为什么必须让前端知道它不是人说的（<code>crates/ides-core/src/ctx.rs:818-820</code>）</h3>
+  <pre>pub fn push_abort_notice(&amp;self) {
+    <span class="c">// ⚠️ `injected` 而不是 `user` —— 这是**引擎**插的，不是用户说的。</span>
+    <span class="c">//    前端靠 `origin` 决定不把它画成用户气泡（#18 报障就是这个）。</span>
+    self.messages.push(Message::injected(ABORT_NOTICE));
+}</pre>
+
+  <div class="note-box" style="margin-top:10px">
+    ⭐ <b>这一条直接把决定做了</b>：如果「继续」走 <code>Input::User</code> ⇒ <code>Origin::User</code>
+    ⇒ <b>聊天记录里会多出一条用户气泡「继续」，而用户没打过这个字</b>。
+    <br>这正是 #18 那个报障的翻版。所以必须走 <code>System</code>。
+  </div>
+
+  <h3 style="font-size:12.5px;color:var(--text-3);margin:14px 0 7px">③ 而且 <code>ABORT_NOTICE</code> 已经把语义写在上下文里了</h3>
+  <pre><span class="c">// crates/ides-core/src/ctx.rs:827  —— 中断时引擎自己插的</span>
+<span class="k">pub const</span> ABORT_NOTICE: &amp;str = <span class="s">"[IMPORTANT] 用户打断了你。上面如果有工具调用，
+那些调用被取消了 —— 不要假设它们成功了……
+
+如果上一条 assistant 消息是半截的（话没说完 / 只想了没答），
+那是你被打断时留下的，**接着说完或换个方式答，不要当成已经答完了**。
+接下来按用户的新指令走。"</span>;</pre>
+
+  <div class="note-box" style="margin-top:10px">
+    ⇒ 中断场景下 agent <b>已经</b>被告知「如果半截就接着说完」。
+    「继续」按钮只需要**驱动一轮**（queue 里塞一条），语义上不该再重复一遍这些。
+  </div>
+
+  <div class="note-box danger" style="margin-top:12px">
+    ⛔ <b>但有一个语义缝隙必须说清</b>：<code>Input::System</code> 的注释是
+    「<b>系统通知（记忆提炼完成、外部事件等）</b>」—— 「继续」不是系统通知，是<b>人点的按钮</b>。
+    <br>⇒ <b>措辞要让 agent 知道来源是人</b>。建议文本：<code>用户点击了「继续」，请接着往下做。</code>
+    （而不是光一个「继续」—— 那样 agent 可能以为是系统自己要求它继续）
+    <br><b>这条你可以改</b>，我只是把缝隙摆出来。
+  </div>
+
+  <h3 style="font-size:12.5px;color:var(--text-3);margin:14px 0 7px">④ 卡在 legion 这一侧的真问题：<code>submit</code> 不能选角色</h3>
+  <pre><span class="c">// crates/legion-core/src/ports.rs:177  —— 只收 &amp;str，没有角色参数</span>
+<span class="k">fn</span> submit(&amp;self, handle: &amp;Self::Handle, message: &amp;str);
+
+<span class="c">// crates/legion-ides/src/host.rs:1179  —— 内部写死 Input::user</span>
+runtime.submit(Input::user(message));   <span class="c">// ← 复用它 = 只能发 User</span></pre>
+
+  <div class="note-box" style="margin-top:10px">
+    你说「<b>submit 应该可以选择 input 角色</b>」—— 同意，而且这是**最小改动**：
+    <br>把 <code>submit(&amp;self, handle, message: &amp;str)</code> 换成
+    <code>submit(&amp;self, handle, input: Input)</code>（或加个 <code>role</code> 参数）。
+    <br>✅ <b>这样不用新增 <code>submit_injected</code> 那条平行入口</b> —— 我之前 v1 里提的方案反而更重。
+    <br>⚠️ 但 <code>ports.rs</code> 属 <code>legion-core</code> 骨架 ⇒ <b>这刀要你点头</b>（规章 §3.1）。
+  </div>
+</section>
+
+<!-- ═══════════ §6 窄屏 ═══════════ -->
+<section>
+  <div class="sec-hd">
+    <span class="n">06</span>
+    <h2>窄屏 —— 砍状态，不砍按钮</h2>
+    <span class="why">拆成两个组件后的直接好处：<b>状态可以被砍光，动作一个不少</b>。</span>
+  </div>
+  <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;align-items:start">
+    <div class="narrow">
+      <div style="margin-bottom:6px;font-size:11.5px;color:var(--danger)">❌ 三等分压缩（三项同时被吃掉）</div>
+      <div class="msg">
+        <div class="av">ce</div>
+        <div class="body">
+          <div class="mname">cet · 380px</div>
+          <div class="mtext"><p>三条命令还没接。</p></div>
+          <div class="footer">
+            <div class="ts">
+              <span class="item" data-pri="1">总耗时 8分56秒</span>
+              <span class="dot">·</span><span class="item" data-pri="2">1.2k tokens</span>
+              <span class="dot">·</span><span class="item" data-pri="3">缓存 87%</span>
+            </div>
+            <div class="acts">
+              <button class="ico-btn" data-cont="n1" data-role="continue"><svg viewBox="0 0 24 24"><path d="M20.5 12a8.5 8.5 0 1 1-2.49-6.01"/><path d="M20.5 3.5v5.5H15"/></svg></button>
+              <button class="ico-btn" data-copy="n1"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h8"/></svg></button>
+              <button class="ico-btn" data-dl="n1" data-role="download"><svg viewBox="0 0 24 24"><path d="M12 3v12"/><path d="M7 11l5 5 5-5"/><path d="M4 20h16"/></svg></button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="narrow">
+      <div style="margin-bottom:6px;font-size:11.5px;color:var(--ok)">✅ 按优先级砍（只留总耗时）</div>
+      <div class="msg" data-degrade="1">
+        <div class="av">ce</div>
+        <div class="body">
+          <div class="mname">cet · 380px</div>
+          <div class="mtext"><p>三条命令还没接。</p></div>
+          <div class="footer">
+            <div class="ts">
+              <span class="item" data-pri="1">总耗时 8分56秒</span>
+              <span class="dot">·</span><span class="item" data-pri="2">1.2k tokens</span>
+              <span class="dot">·</span><span class="item" data-pri="3">缓存 87%</span>
+            </div>
+            <div class="acts">
+              <button class="ico-btn" data-cont="n2" data-role="continue"><svg viewBox="0 0 24 24"><path d="M20.5 12a8.5 8.5 0 1 1-2.49-6.01"/><path d="M20.5 3.5v5.5H15"/></svg></button>
+              <button class="ico-btn" data-copy="n2"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h8"/></svg></button>
+              <button class="ico-btn" data-dl="n2" data-role="download"><svg viewBox="0 0 24 24"><path d="M12 3v12"/><path d="M7 11l5 5 5-5"/><path d="M4 20h16"/></svg></button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="note-box" style="margin-top:12px">
+    ⚠️ <b>v2 自查时补的一条</b>：v1 立的「低对比 = <code>--text-3</code> 不是 <code>--text-4</code>」，
+    我只贯彻到了动作按钮，<b>状态文字漏了</b>。CDP 实测浅色下 <code>--text-4</code> = <code>#8a8a94</code>
+    vs <code>#f0f0f3</code> = <b style="color:var(--danger)">3.01:1</b>，11px 小字要 4.5:1 ⇒ 不合格。
+    已统一到 <code>--text-3</code>（4.63:1）。<b>一条判据要么全用，要么等于没用。</b>
+    <br><br>v1 实测数据仍然成立：420px 三项刚好装下；380px 三项<b>同时</b>被吃掉（剩 65/48/40px）；
+    320px 只剩 39/29/24 ≈ 全废。动作区 <b>105px 恒定</b>（3 枚按钮时 81px）。
+  </div>
+</section>
+
+<!-- ═══════════ §7 落地 ═══════════ -->
+<section>
+  <div class="sec-hd">
+    <span class="n">07</span>
+    <h2>落地顺序 —— 五刀，前三刀快通道就能验完</h2>
+  </div>
+
+  <div class="q">
+    <h3><span class="id">刀 1</span>拆出 <code>TurnStatus.svelte</code> + <code>MessageActions.svelte</code></h3>
+    <p>手里没有新能力，只是把 <code>.turn-total</code> 那块拆开。<b>动作条件退化成 <code>status === "done"</code></b>，
+    顺带修掉「历史消息没按钮」。</p>
+    <div class="pick">快通道 CDP 可验：五种组合各渲染出什么。</div>
+  </div>
+  <div class="q">
+    <h3><span class="id">刀 2</span>复制（<code>navigator.clipboard</code>）+ 下载（Blob + <code>&lt;a download&gt;</code>）</h3>
+    <p>纯前端，零 IPC。<b>两者共用同一个 <code>reportText</code></b> —— 一份事实两个出口。</p>
+    <div class="pick">快通道 CDP 可验（注意 <code>file://</code> 下 clipboard 可能无权限，要起 dev server 验）。</div>
+  </div>
+  <div class="q">
+    <h3><span class="id">刀 3</span>「继续」按钮 UI + 两条件门控</h3>
+    <p>按钮先画出来，点了打 log（IPC 还没接）。</p>
+    <div class="pick">快通道 CDP 可验：最新+异常 出，历史/正常 不出。</div>
+  </div>
+  <div class="q">
+    <h3><span class="id">刀 4</span><code>submit</code> 加角色参数（<span style="color:var(--danger)">动骨架，要你点头</span>）</h3>
+    <p><code>ports.rs:177</code> 的 <code>submit(&amp;str)</code> → <code>submit(Input)</code>，壳里跟着改，
+    前端加一条 IPC。</p>
+    <div class="pick">⚠️ 跨 Rust ⇒ <b>只能慢通道人肉</b>。按规章这是 <code>legion-core/src/</code> 的 lib 改动，<b>你点头我才动</b>。</div>
+  </div>
+  <div class="q">
+    <h3><span class="id">刀 5</span>下载走文件对话框（可选，开 issue）</h3>
+    <p>刀 2 的 Blob 方案够用了。真要「选路径」再补。</p>
+    <div class="pick">单独开 issue，不阻塞。#292 里注明。</div>
+  </div>
+</section>
+
+<!-- ═══════════ §8 拍板回执 ═══════════ -->
+<section>
+  <div class="sec-hd">
+    <span class="n">08</span>
+    <h2>你 v1 拍过的六条 —— 回执</h2>
+    <span class="why">逐条对上，防止我理解偏了还在往下做。</span>
+  </div>
+
+  <div class="q">
+    <h3><span class="id">Q1</span>「turn-status 是两部分」<span class="done">已落 · §1 §2</span></h3>
+    <p>拆成 <code>&lt;TurnStatus&gt;</code>（左，数据驱动）+ <code>&lt;MessageActions&gt;</code>（右，静态）。
+    <b>右边只要 done 就显示</b> —— 历史消息没耗时数据也有复制/下载。</p>
+  </div>
+  <div class="q">
+    <h3><span class="id">Q2</span>「第三档确实好，不要抢眼球」<span class="done">已落 · 控制条默认第三档</span></h3>
+    <p>低对比 + hover/focus 变清晰，<b>用 <code>--text-3</code> 不是 <code>--text-4</code></b>（实测浅色 3.01:1 不够）。</p>
+  </div>
+  <div class="q">
+    <h3><span class="id">Q3</span>「只有最新消息需要；失败了才显示更合理」<span class="done">已落 · §3</span></h3>
+    <p>两条件：<b>最新一条</b> + <b>异常终态</b>（length / aborted / failed / max_iterations）。缺一不出。</p>
+  </div>
+  <div class="q">
+    <h3><span class="id">Q4</span>「复制 markdown 正文，下载直接下 .md；不含 toolcall/reasoning」<span class="done">已落 · §4</span></h3>
+    <p>复制 → clipboard；下载 → Blob + <code>&lt;a download&gt;</code>；内容只有 <code>reportText</code> + 极小 front-matter。</p>
+  </div>
+  <div class="q">
+    <h3><span class="id">Q5</span>「两个东西，status 和 actions」<span class="done">已落 · 两个组件</span></h3>
+    <p><code>TurnStatus.svelte</code> + <code>MessageActions.svelte</code>，父级 <code>MessageFooter.svelte</code> 只做 flex 排布。</p>
+  </div>
+  <div class="q">
+    <h3><span class="id">Q6</span>「下载/文件对话框开个 issue 就好」<span class="done">已落 · 刀 5</span></h3>
+    <p>不阻塞主刀，单独 issue。</p>
+  </div>
+  <div class="q">
+    <h3><span class="id">Q7</span>「submit 应该可以选择 input 角色」<span class="done">已查 · §5</span></h3>
+    <p>ides-core 有标准说明，走 <code>Input::System</code>（→ <code>Origin::Injected</code>，前端不画用户气泡）。
+    legion 侧要把 <code>submit(&amp;str)</code> 换成能选角色 —— <b>动骨架，等你点头</b>。</p>
+  </div>
+</section>
+
+</div>
+
+<script>
+const segA = document.getElementById('seg-actions');
+segA.addEventListener('click', (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  document.body.dataset.actions = b.dataset.s;
+  segA.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
+});
+const segT = document.getElementById('seg-theme');
+segT.addEventListener('click', (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  document.documentElement.style.colorScheme = b.dataset.t === 'light' ? 'light' : 'dark';
+  segT.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
+});
+const segD = document.getElementById('seg-debug');
+segD.addEventListener('click', (e) => {
+  const b = e.target.closest('button'); if (!b) return;
+  document.body.classList.toggle('show-bounds', b.dataset.d === '1');
+  segD.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
+});
+
+const logEl = document.getElementById('log');
+function log(html) {
+  const d = document.createElement('div');
+  d.className = 'l'; d.innerHTML = html;
+  logEl.appendChild(d); logEl.scrollTop = logEl.scrollHeight;
+}
+
+// ⭐ 复制 / 下载 共用同一份 reportText —— 一份事实两个出口
+const REPORT = {
+  m1: '地基已经搭好：`~/.legion/hotkeys.json` 原子写、稀疏语义、向前兼容。',
+  m2: '这条是从 `chat_turn` 读回来的老数据。',
+  m3: '正在写 combo 的匹配逻辑……',
+  m4: '我正在读 `host.rs` 的提交通道……',
+  m5: '剩下三条命令的执行体还没接，我明天接着做 ——',
+  n1: '三条命令还没接。', n2: '三条命令还没接。'
+};
+
+function frontMatter(id) {
+  return '---\nagent: cet\ncreated: 2026-11-10T12:34:56+08:00\nfinish: length\n---\n\n' + (REPORT[id] || '') + '\n';
+}
+
+// ⭐ 复制 —— 三层兜底（2026-11-10 实测出来的，不是设计洁癖）
+//
+//   坑 1：**首次复制会弹系统权限对话框**。CDP 实测：点了之后整个 target
+//         变成 `edge://permission-request-dialog/`（页面被接管）。
+//         ⇒ 必须处理「用户拒绝」，不能假设 writeText 一定成功。
+//   坑 2：**拒绝时不能假装成功**。我第一版不管 ok 与否都设 data-done，
+//         结果是「按钮显示『已复制』，剪贴板里什么都没有」—— 比不复制更糟。
+//   坑 3：writeText 可能**永久 pending**（不 reject 也不 resolve），
+//         只 await 会导致按钮永远不给反馈。⇒ 加超时。
+//
+//   ⇒ 顺序：clipboard(带超时) → execCommand('copy') 兜底 → 明确提示失败
+const COPY_TIMEOUT_MS = 1200;
+
+function legacyCopy(text) {
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.setAttribute('readonly', '');
+  ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+  document.body.appendChild(ta);
+  ta.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch (_) { ok = false; }
+  ta.remove();
+  return ok;
+}
+
+async function copyText(text) {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    let settled = 'pending';
+    const p = navigator.clipboard.writeText(text)
+      .then(() => { settled = 'ok'; })
+      .catch((e) => { settled = 'fail:' + String(e && e.name || e).slice(0, 30); });
+    await Promise.race([p, new Promise((r) => setTimeout(r, COPY_TIMEOUT_MS))]);
+    if (settled === 'ok') return { ok: true, via: 'clipboard' };
+    if (settled !== 'pending') {
+      // 明确失败（含用户拒绝）⇒ 走兜底
+      const fb = legacyCopy(text);
+      const why = settled.replace(/^fail:/, '');   // 别叠成 fail:fail:
+      return { ok: fb, via: fb ? 'execCommand（clipboard 被拒后兜底）' : '失败：' + why };
+    }
+    // 超时未决 ⇒ 也走兜底（别让按钮永远无反馈）
+    const fb = legacyCopy(text);
+    return { ok: fb, via: fb ? 'execCommand（clipboard 超时后兜底）' : '失败：clipboard 超时且兜底不可用' };
+  }
+  const fb = legacyCopy(text);
+  return { ok: fb, via: fb ? 'execCommand（无 clipboard API）' : '失败：无可用复制通道' };
+}
+
+document.querySelectorAll('.ico-btn[data-copy]').forEach(btn => {
+  btn.addEventListener('click', async () => {
+    const id = btn.dataset.copy;
+    const text = REPORT[id] || '';
+    const r = await copyText(text);
+    log('复制 <b>' + id + '</b> → ' + (r.ok ? '✅ ' : '<span style="color:var(--danger)">✗ </span>') + r.via
+        + '  长度=' + text.length + '  含toolcall=' + /tool_call|reasoning/.test(text));
+    console.log('[copy]', id, r);
+    // ⚠️ 只有真的成功才给「已复制」——失败要给失败反馈
+    btn.dataset[r.ok ? 'done' : 'failed'] = '1';
+    setTimeout(() => { delete btn.dataset.done; delete btn.dataset.failed; }, 1400);
+  });
+});
+
+document.querySelectorAll('.ico-btn[data-dl]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const id = btn.dataset.dl;
+    const body = frontMatter(id);
+    const blob = new Blob([body], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'legion-turn-2026-11-10T12-34-56.md';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+    log('下载 <b>' + id + '</b> → Blob(' + blob.size + 'B) + &lt;a download&gt;  文件名=' + a.download);
+    btn.dataset.done = '1';
+    setTimeout(() => delete btn.dataset.done, 1200);
+  });
+});
+
+document.querySelectorAll('.ico-btn[data-cont]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const id = btn.dataset.cont;
+    log('继续 <b>' + id + '</b> → Input::System("用户点击了「继续」，请接着往下做。")'
+        + '\n         ⇒ Origin::Injected（前端不画用户气泡）⇒ 驱动一轮'
+        + ' <span style="color:var(--ok)">✅ 不重发上一条</span>');
+    btn.disabled = true;
+    btn.dataset.sent = '1';
+    btn.title = '已发送（inject 消息）';
+  });
+});
+</script>
+</body>
+</html>
