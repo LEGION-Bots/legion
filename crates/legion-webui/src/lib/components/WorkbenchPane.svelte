@@ -107,11 +107,22 @@
 </script>
 
 <!-- 浮层形态下：role="dialog" + 焦点陷阱 + Esc（`modalTrap` action，与 #324 共用同一份实现）。
-     ⚠️ `class:overlay` 只改 CSS 定位，DOM 树和组件实例保持不变 ——
-        MCP App 的 iframe 不会重载。 -->
+     ⚠️ `class:wb-as-overlay` 只改 CSS 定位，DOM 树和组件实例保持不变 ——
+        MCP App 的 iframe 不会重载。
+
+     ⚠️⚠️ **类名必须带 `wb-` 前缀** —— 第一版我写的是 `class:overlay`，
+        跟本文件第 301 行「MCP App 失败态」的 `.overlay` **撞上了**：
+        `.wb.overlay` 同时命中两条规则，后果是子元素被
+        `align-items: center` 压成内容宽度（实测：420 的浮层里 `.wb-body` 只有 379，
+        卡片墙贴着左边排）、还被染上 `background: var(--overlay)` 和 `color: var(--danger)`。
+        ⇒ 判据同 skill 里那条：**组件内类名加前缀**，
+          `overlay` / `empty` / `tag` / `on` 这类通用词尤其危险。 -->
+<!-- ⚠️ 类名用模板串拼，**不能写 `class:wb-as-overlay`** ——
+     Svelte 的 `class:` 指令只收合法标识符，连字符会被解析成减法
+     （`wb - as - overlay`），直接编译报 `Cannot find name 'wb'`）。
+     ⇒ 带连字符的条件类名一律走 `class="a {cond ? 'b-c' : ''}"`。 -->
 <section
-  class="wb"
-  class:overlay
+  class="wb {overlay ? 'wb-as-overlay' : ''}"
   data-testid="workbench"
   style="flex-basis: {width}px"
   role={overlay ? "dialog" : undefined}
@@ -397,7 +408,7 @@
    *
    * 宽度走 CSS 变量 `--wb-overlay-w`，由 App 按档位给（中档 420px / 小档 100%）。
    */
-  .wb.overlay {
+  .wb.wb-as-overlay {
     position: absolute;
     top: 0;
     right: 0;
@@ -425,7 +436,7 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .wb.overlay {
+    .wb.wb-as-overlay {
       animation: none;
     }
   }

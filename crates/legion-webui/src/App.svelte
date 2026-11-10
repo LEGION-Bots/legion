@@ -152,12 +152,41 @@
   const activeTier = $derived<Tier>(tier ?? (winW > 0 ? tierOfWindow(winW) : "large"));
 
   /**
-   * 中/小档 ⇒ 工作台不占栏位，改成盖在聊天上的**浮层**。
+   * 中/小档 ⇒ 工作台不占栏位，改成**抽屉**（盖在聊天上的浮层）。
+   *
+   * ⚠️⚠️ **但必须默认收起**（煊 2026-11-10 验收时纠正）：
+   *
+   * > 「中档的有时候应该主动隐藏右侧栏，然后靠用户主动点击来点开抽屉。
+   * >  现在的行为是中档的时候直接右侧栏抽屉展开挡住了聊天。」
+   *
+   * 第一版两个错：
+   * 1. **中档也用浮层**（其实这条是对的，中档确实放不下栏）
+   * 2. ⭐ **但默认是展开的** —— `wbOpen` 初值 `true`，所以窗口一进中档，
+   *    抽屉立刻盖住聊天，用户还没点任何东西就丢了半屏
+   *
+   * ⇒ 判据：**抽屉是「用户要的」，不是「默认给的」。**
+   *    降档到中/小档时**主动收起一次**，把「打开」这个动作留给用户点。
    *
    * ⚠️ 这里**不是**「换一个容器去渲染」—— 是同一个 `WorkbenchPane` 实例
-   *    换 CSS 定位。理由见组件里 `.wb.overlay` 的注释（MCP iframe 不能重建）。
+   *    换 CSS 定位。理由见组件里 `.wb-as-overlay` 的注释（MCP iframe 不能重建）。
    */
   const wbOverlay = $derived(activeTier !== "large");
+
+  /**
+   * **降档时自动收起工作台**（只在大→中/小那一瞬间做一次）。
+   *
+   * 为什么要有「只做一次」这个限制：
+   * - 用户在中档**主动点开**抽屉后，再拖窄到小档，**不该把它收起来**
+   *   —— 那是用户刚要的东西
+   * - 只有「从大档掉下来」这个动作才意味着「空间没了，先收起来」
+   *
+   * ⚠️ 用 `untrack` 读上一档，否则 effect 会把 `prevTier` 也当依赖，
+   *    在它变化时重新触发，形成自己触发自己的环。
+   */
+  let prevTier = $state<Tier | null>(null);
+
+  // ⚠️ 这个 effect 用到了 `view`，而 `view` 在本文件靠后声明（`const view = $derived(wb.view)`）——
+  //    放这里会报 "used before its declaration"。见 `const view` 后面那段同名 effect。
 
   /** 小档 ⇒ 左栏收成图标栏 */
   const sidebarRail = $derived(activeTier === "small");
@@ -725,6 +754,29 @@
   }
 
   const view = $derived(wb.view);
+
+  /**
+   * **降档时自动收起工作台** —— 只在大档掉到中/小档的那一瞬间做一次。
+   *
+   * ⚠️ 为什么必须「只做一次」：
+   * - 用户在中档**主动点开**抽屉后，再拖窄到小档，**不该把它收起来**（那是用户刚要的）
+   * - 只有「从大档掉下来」才意味着「空间没了，先收起来，等用户点」
+   *
+   * ⚠️ `untrack` 读 `prevTier` 和 `view.collapsed`：否则 effect 会把这些也当依赖，
+   *    自己改自己，形成环。
+   *
+   * ⚠️ 位置必须在 `const view` **之后**（它依赖 view）——
+   *    放前面会报 "used before its declaration"，而且 `tsc` 不报、`vite` 也不报，
+   *    只有 `svelte-check` 报（这个坑本轮已经踩过一次）。
+   */
+  $effect(() => {
+    const now = activeTier;
+    const was = untrack(() => prevTier);
+    if (was === "large" && now !== "large" && !untrack(() => view.collapsed)) {
+      wb.hidePane();
+    }
+    if (now !== was) prevTier = now;
+  });
 
   /** 右栏的动态上下限（跟着窗口宽变） */
   const lim = $derived(rightLimits(stageW, !view.collapsed));
