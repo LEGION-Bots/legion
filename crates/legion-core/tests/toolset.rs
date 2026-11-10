@@ -64,6 +64,7 @@ fn 能自己组一个集() {
     // 将来"加一个平台工具"= 往这里传一条，不用改别处
     use legion_core::ToolDescriptor;
     let custom = PlatformToolset::new(vec![ToolDescriptor {
+        icons: vec![],
         name: "legion_clock".to_string(),
         description: Some("读当前时间".to_string()),
         input_schema: Some(serde_json::json!({"type": "object", "properties": {}})),

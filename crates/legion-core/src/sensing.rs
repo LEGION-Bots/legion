@@ -287,6 +287,19 @@ pub struct McpEntry {
     /// ⚠️ 将来 `attach` 支持工具级 glob 后，这个数就不再是 0 或全量，
     ///    而是“挂了几项”——所以一开始就存**数目**，不存 `bool`。
     pub attached: usize,
+
+    /// ⭐ **这个 server 是干嘛的**（`serverInfo.description`，2025-11-25 起可选）。
+    ///
+    /// ## 为什么 HUD 必须带它（#315 的全部目的）
+    ///
+    /// 只有 id 时 agent 看到 `stopwatch (3 tools, 0 attach)` ——
+    /// **它不知道 `stopwatch` 是干嘛的**，自然不会去 attach。
+    ///
+    /// 带上：`stopwatch "秒表：开始/停止/读秒" (3 tools, 0 attach)` ⇒ 一眼知道该不该用。
+    ///
+    /// ⚠️ **不可信输入**（server 自己说的）：只用于显示，绝不进决策。
+    /// ⚠️ 只有 `Ready` 时才有（没握手拿不到 `serverInfo`）—— 这是如实，不是失败。
+    pub description: Option<String>,
 }
 
 /// server 的连接状态 —— ⚠️ 这是 [`McpServerStatus`] 的**投影**，不是第二个事实源。
@@ -394,6 +407,34 @@ impl McpState {
 ///
 /// 跟 [`SessionFocus::Mine`] 同一个判据：**默认常态对 agent 没有信息量**，
 /// 注入只会占 token、还破坏缓存。
+/// ⭐ **把 server 自报的 description 压成「HUD 里能安全显示的一行」**。
+///
+/// # 为什么必须处理，不能直接塞
+///
+/// 三条都是**真的会坏事**的：
+///
+/// | 情况 | 不处理的后果 |
+/// |---|---|
+/// | 里面有换行 | 一条 server 变成多行 ⇒ **HUD 的行结构被破坏** |
+/// | 超长（几百字） | 一条 description 吃掉整个 HUD 的 token 预算 |
+/// | 特殊字符（`\n` `\t` 转义） | 同上，看起来还行实际把排版搞乱 |
+///
+/// ⚠️ **行结构不是审美问题**：HUD 的整个设计就是「按行稳定 ⇒ prompt cache
+/// 只重算变化的那几行」。让不可信文本插进换行，等于把缓存命中率交给 server 决定。
+///
+/// 截断长度取 **80 字符**：够表达「我是干嘛的」，又不至于把别的行挤掉。
+/// 超了用 `…` 收尾（**明确显示被截断了**，而不是悄悄砍掉让人以为原文就那样）。
+fn sanitize_for_hud(raw: &str) -> String {
+    const MAX: usize = 80;
+    // 先把所有空白（含换行 / tab）压成单个空格 —— 保证它**一定是一行**
+    let one_line: String = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one_line.chars().count() <= MAX {
+        return one_line;
+    }
+    let head: String = one_line.chars().take(MAX).collect();
+    format!("{head}…")
+}
+
 pub struct McpSensor {
     agent_id: String,
     source: Arc<dyn McpInventorySource>,
@@ -424,7 +465,17 @@ impl Sensor for McpSensor {
         // 每 server 一行：`  - id (ready, 3 tools, 0 attach)`
         let mut body = String::new();
         for e in &entries {
-            body.push_str(&format!("\n  - {} ({})", e.id, e.state.render(e.attached)));
+            // 有 description 就带上 —— 这是 agent **决定要不要用**的唯一依据
+            let desc = match e.description.as_deref().map(sanitize_for_hud) {
+                Some(d) if !d.is_empty() => format!(" \"{}\"", d),
+                _ => String::new(),
+            };
+            body.push_str(&format!(
+                "\n  - {}{} ({})",
+                e.id,
+                desc,
+                e.state.render(e.attached)
+            ));
         }
 
         // ⚠️ **只有存在「没挂的」才给那句提示** ——
@@ -813,12 +864,22 @@ mod tests {
             self.entries.clone()
         }
     }
-
     fn entry(id: &str, state: McpState, attached: usize) -> McpEntry {
         McpEntry {
             id: id.to_string(),
             state,
             attached,
+            description: None,
+        }
+    }
+
+    /// 带 description 的条目（#315：server 自报用途）。
+    fn entry_with_desc(id: &str, desc: &str, tools: usize, attached: usize) -> McpEntry {
+        McpEntry {
+            id: id.to_string(),
+            state: McpState::Ready { tools },
+            attached,
+            description: Some(desc.to_string()),
         }
     }
 
@@ -848,6 +909,69 @@ mod tests {
             out[0].1,
             "\n  - stopwatch (3 tools, 3 attach)\n  - excalidraw (0 attach)\n  - github (failed: connection refused)\n\nUse legion-mcp list / attach to attach tools to use."
         );
+    }
+
+    /// ⭐⭐ **HUD 带上 server 的用途**（#315 的**全部目的**）。
+    ///
+    /// 没有它，agent 看到 `stopwatch (3 tools, 0 attach)` 不知道那是干嘛的，
+    /// 自然就不会 attach —— 这正是 #314 §一② 记的「13 个工具零使用」的一部分。
+    #[test]
+    fn mcp_hud_显示_description() {
+        let out = mcp_sensor(vec![entry_with_desc(
+            "stopwatch",
+            "秒表：开始 / 停止 / 读秒",
+            4,
+            0,
+        )])
+        .read();
+
+        assert!(
+            out[0].1.contains("\"秒表：开始 / 停止 / 读秒\""),
+            "HUD 必须带上 server 自报的用途，实际：{:?}",
+            out[0].1
+        );
+        // ⚠️ 而「状态」仍然不报（#317 的口径没被这次改动破坏）
+        assert!(!out[0].1.contains("ready"), "不该冒出 ready");
+    }
+
+    /// ⭐⭐ **server 自报的文本不能破坏 HUD 的行结构**。
+    ///
+    /// 三条都是真的会坏事的：
+    /// - 换行 ⇒ 一条 server 变成多行，**行结构被破坏**
+    /// - 超长 ⇒ 吃掉整个 HUD 的 token 预算
+    /// - 两者都会让 prompt cache 的「按行稳定」前提失效
+    ///
+    /// ⚠️ 行结构不是审美：HUD 整套设计就是「按行稳定 ⇒ 只重算变化的那几行」。
+    /// 让不可信文本插进换行 = 把缓存命中率交给 server 决定。
+    #[test]
+    fn description_里的换行被压平_超长被截断() {
+        let out = mcp_sensor(vec![
+            entry_with_desc("multi", "第一行\n第二行\t第三行", 1, 0),
+            entry_with_desc("long", &"啊".repeat(200), 1, 0),
+        ])
+        .read();
+
+        let body = &out[0].1;
+        // ⭐ 每个 server 恰好一行 —— 换行被压成空格
+        let lines: Vec<&str> = body.lines().filter(|l| l.contains("multi")).collect();
+        assert_eq!(lines.len(), 1, "一个 server 只能占一行，实际：{:?}", body);
+        assert!(
+            lines[0].contains("第一行 第二行 第三行"),
+            "换行该被压成空格：{:?}",
+            lines[0]
+        );
+
+        // ⭐ 超长的被截断（带省略号，明确显示「被截了」而不是悄悄砍掉）
+        let long_line = body
+            .lines()
+            .find(|l| l.contains("long"))
+            .expect("long 那行丢了");
+        assert!(
+            long_line.chars().count() < 150,
+            "超长描述该被截断：{} 字符",
+            long_line.chars().count()
+        );
+        assert!(long_line.contains('…'), "截断要用 … 明示：{:?}", long_line);
     }
 
     /// ⭐⭐ **HUD 不报任何「状态」**（煊 11-09 晚定）。

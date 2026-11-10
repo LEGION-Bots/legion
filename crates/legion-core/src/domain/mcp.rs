@@ -260,11 +260,184 @@ pub enum McpServerStatus {
 /// ⚠️ 它用 `ToolDescriptor`（**跟平台工具同一个形状**）——
 /// 这正是 D8「**在 agent 眼里形状一样**」的落地：
 /// 两列来源不同，但汇进 `AgentSpec` 时是同一个类型。
+/// ⭐ **MCP 的 `Icon`**（2025-11-25 新增）—— **只装已经过安全校验的**。
+///
+/// # ⚠️ 为什么字段是私有的
+///
+/// `src` 是 **server 自报的 URI**。按 AGENTS.md §5.3，外来内容是**不可信输入**，
+/// 而 icon URL 会一路走到渲染路径。规范要求只接受 `https:` / `data:`，
+/// **必须拒绝 `javascript:` / `file:` / `ftp:` / `ws:` 等**，且不得带凭证。
+///
+/// 如果 `src` 是 `pub String`，任何地方都能 `Icon { src: "javascript:..." }` ——
+/// 校验就退化成「调用方记得校验」，而那正是会漏的东西。
+///
+/// ⇒ **私有字段 + 唯一构造入口 [`Icon::parse`]**：
+/// **非法的 Icon 在类型上就不存在**。这不是「解析时挡一下」，是让错误状态不可表达。
+///
+/// ⚠️ 代价：不能 `derive(Deserialize)` 自动反序列化。但那本来就是我们要的 ——
+/// 从 wire 上来的一切必须**过一道闸**，不能让 serde 直接造出实例。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Icon {
+    src: String,
+    mime_type: Option<String>,
+    sizes: Vec<String>,
+    theme: Option<String>,
+}
+
+impl Icon {
+    /// ⭐ **唯一构造入口**：从一个不可信的 JSON 值里读出一个 `Icon`。
+    ///
+    /// 返回 `None` = **这个 icon 不要了**（而不是「给个默认值」）：
+    /// 一个坏 icon 不该让整个 server 连不上，也不该被兜底成一个假图标。
+    pub fn parse(v: &serde_json::Value) -> Option<Self> {
+        let src = v.get("src")?.as_str()?;
+        if !Self::is_safe_uri(src) {
+            return None;
+        }
+        Some(Self {
+            src: src.to_string(),
+            mime_type: v
+                .get("mimeType")
+                .and_then(|x| x.as_str())
+                .map(str::to_string),
+            sizes: v
+                .get("sizes")
+                .and_then(|x| x.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|s| s.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            theme: v.get("theme").and_then(|x| x.as_str()).map(str::to_string),
+        })
+    }
+
+    /// 从一段 JSON 数组里读出全部**合法**的 icon（坏的那些静默丢掉，但有计数）。
+    ///
+    /// 返回 `(icons, dropped)` —— `dropped` 是给日志用的：
+    /// 「被扔掉了几个」本身是**安全信号**，不该静默。
+    pub fn parse_all(v: Option<&serde_json::Value>) -> (Vec<Self>, usize) {
+        let Some(arr) = v.and_then(|x| x.as_array()) else {
+            return (Vec::new(), 0);
+        };
+        let mut kept = Vec::new();
+        let mut dropped = 0usize;
+        for item in arr {
+            match Self::parse(item) {
+                Some(icon) => kept.push(icon),
+                None => dropped += 1,
+            }
+        }
+        (kept, dropped)
+    }
+
+    /// ⭐ **URI 安全闸**（唯一判据，别在别处再写一份）。
+    ///
+    /// 只放行两种 scheme：
+    ///
+    /// | scheme | 为什么放行 |
+    /// |---|---|
+    /// | `https:` | 远程图标，有传输层保护 |
+    /// | `data:` | 内联，不发起网络请求 |
+    ///
+    /// **拒绝**：`javascript:`（脚本注入）、`file:`（读本地文件）、
+    /// `ftp:` / `ws:` / `wss:`（其他协议）、以及任何**带凭证**的 URL
+    /// （`https://user:pass@host/` —— 那是把密钥塞进图标 URL）。
+    ///
+    /// ⚠️ 大小写不敏感：`JaVaScRiPt:` 必须同样被挡。
+    /// ⚠️ 必须在**解析层**挡，不能等渲染时过滤 —— 恶意 URL 一次都不该进内存。
+    fn is_safe_uri(src: &str) -> bool {
+        let lower = src.trim().to_ascii_lowercase();
+        // ⚠️ data: 只放行图片 MIME —— `data:text/html` 进渲染路径就是个洞
+        if let Some(rest) = lower.strip_prefix("data:") {
+            return rest.starts_with("image/");
+        }
+        if let Some(rest) = lower.strip_prefix("https://") {
+            // 拒绝带凭证的 URL：第一个 `/` 之前出现 `@` ⇒ 有 userinfo
+            let authority = rest.split('/').next().unwrap_or("");
+            return !authority.is_empty() && !authority.contains('@');
+        }
+        false
+    }
+
+    /// 图标地址（**已经过 [`Self::is_safe_uri`] 校验**）。
+    pub fn src(&self) -> &str {
+        &self.src
+    }
+
+    pub fn mime_type(&self) -> Option<&str> {
+        self.mime_type.as_deref()
+    }
+
+    pub fn sizes(&self) -> &[String] {
+        &self.sizes
+    }
+
+    pub fn theme(&self) -> Option<&str> {
+        self.theme.as_deref()
+    }
+}
+/// ⚠️ **`Serialize` 可以 derive**：能构造出来的 `Icon` 一定已经过闸，
+/// 序列化它只是在输出合法数据。
+///
+/// ⚠️⚠️ **`Deserialize` 必须手写** —— 那是**另一个不可信入口**。
+/// 如果 derive 了它，`serde_json::from_value` 就能绕开 [`Icon::parse`]
+/// 直接造出 `src: "javascript:..."` 的实例 ⇒ 安全闸形同虚设。
+///
+/// ⇒ 手写的 `Deserialize` 内部**复用同一个** [`Icon::is_safe_uri`]，
+/// 不管数据从 wire 来、从 JSON 文件来、还是从 IPC 来，**都得过这道闸**。
+impl<'de> serde::Deserialize<'de> for Icon {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let v = serde_json::Value::deserialize(deserializer)?;
+        Icon::parse(&v).ok_or_else(|| {
+            serde::de::Error::custom(
+                "icon 的 src 不安全（只接受 https: / data:image/，且不带凭证）",
+            )
+        })
+    }
+}
+
+/// ⚠️ **列表版反序列化：坏的那些丢掉，不影响整条工具 / 资源**。
+///
+/// 跟 [`Icon::parse_all`] 语义一致：一个坏 icon 不该让整个 server 连不上
+/// （同样也不该被兜底成一个假图标）。
+pub(crate) fn deserialize_icons<'de, D>(deserializer: D) -> Result<Vec<Icon>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(Icon::parse_all(raw.as_ref()).0)
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ServerCapability {
     /// server 自报的（`initialize` 的 `serverInfo`）—— 用于显示，**不用于决策**
     pub server_name: String,
     pub server_version: String,
+    /// ⭐ **server 自报的用途**（2025-11-25 新增，可选）。
+    ///
+    /// ## 这是本 issue 的全部目的
+    ///
+    /// HUD 以前只能显示名字：`mcp: stopwatch (3 tools, 0 attach)` ——
+    /// agent 看到 `stopwatch` 这三个字，**不知道它是干嘛的**，自然不会去 attach。
+    ///
+    /// 有了它：`stopwatch "计时器，可以开始/停止/读秒" (3 tools, 0 attach)`
+    /// ⇒ agent 一眼知道该不该用。
+    ///
+    /// ⚠️ **不可信输入**：这是 server 自己说的，只能用于**显示**，
+    /// 绝不能进任何决策路径。
+    pub description: Option<String>,
+    /// ⭐ server 的视觉标识（已过安全校验，见 [`Icon`]）。
+    pub icons: Vec<Icon>,
+    /// ⭐ server 的文档 / 主页（可选）。
+    ///
+    /// ⚠️ 跟 [`Icon::src`] 不同：这里**不强制 https**，因为它是给人看的链接、
+    /// 不进渲染路径。但调用方仍不该把它当可信来源。
+    pub website_url: Option<String>,
     /// 协商到的协议版本
     pub protocol_version: String,
     /// 它有哪些工具
@@ -283,6 +456,8 @@ pub struct ResourceRef {
     /// MIME（有 `profile=mcp-app` 后缀的 = MCP App 的 UI）
     pub mime: Option<String>,
     pub name: Option<String>,
+    /// ⭐ 资源的图标（2025-11-25 新增，已过安全校验）
+    pub icons: Vec<Icon>,
 }
 
 impl ResourceRef {
@@ -351,6 +526,7 @@ mod tests {
             uri: uri.into(),
             mime: None,
             name: None,
+            icons: vec![],
         }
     }
 

@@ -49,6 +49,7 @@ pub const NAME: &str = "legion_mcp";
 
 pub fn tools() -> Vec<ToolDescriptor> {
     vec![ToolDescriptor {
+        icons: vec![],
         name: NAME.to_string(),
         description: Some(
             "管理 MCP server（**你自己装、自己挂**）。一个工具五个动作。\n\

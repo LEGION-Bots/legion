@@ -47,6 +47,7 @@ pub fn tools() -> Vec<ToolDescriptor> {
 
 fn read() -> ToolDescriptor {
     ToolDescriptor {
+        icons: vec![],
         name: "read".to_string(),
         description: Some(
             r#"读取一个文本文件的内容。
@@ -87,6 +88,7 @@ fn read() -> ToolDescriptor {
 
 fn edit() -> ToolDescriptor {
     ToolDescriptor {
+        icons: vec![],
         name: "edit".to_string(),
         description: Some(
             r##"改文件的**几行**（找锚点 → 替换），不重写整个文件。
@@ -167,6 +169,7 @@ fn edit() -> ToolDescriptor {
 
 fn write() -> ToolDescriptor {
     ToolDescriptor {
+        icons: vec![],
         name: "write".to_string(),
         description: Some(
             r#"写一个文件（整文件写，覆盖原有内容）。
@@ -202,6 +205,7 @@ fn write() -> ToolDescriptor {
 
 fn bash() -> ToolDescriptor {
     ToolDescriptor {
+        icons: vec![],
         name: "bash".to_string(),
         description: Some(
             r#"在你的家目录里执行一条 shell 命令。

@@ -148,12 +148,21 @@ fn not_found(id: &str, state: &State) -> String {
 fn handle(method: &str, params: &Value, state: &Arc<Mutex<State>>) -> Result<Value, String> {
     match method {
         "initialize" => Ok(json!({
-            "protocolVersion": "2024-11-05",
+            // ⚠️ 跟客户端对齐（#315）。以前这里写的是 "2024-11-05" ——
+            //    内置 server 报的版本比客户端老，虽不影响握手，但那是**假信息**。
+            "protocolVersion": "2025-11-25",
             "capabilities": {
                 "tools": {},
                 "resources": {},
             },
-            "serverInfo": { "name": "legion-stopwatch", "version": "0.1.0" },
+            "serverInfo": {
+                "name": "legion-stopwatch",
+                "version": "0.1.0",
+                // ⭐ 2025-11-25 的新字段（#315 的**全部目的**）：
+                //    HUD 里 agent 看到的不再只是 `stopwatch` 三个字，
+                //    而是「它到底是干嘛的」⇒ 才知道该不该 attach。
+                "description": "秒表：开始 / 停止 / 读秒 / 列历史，用来计时一件正在做的事",
+            },
         })),
 
         "tools/list" => Ok(json!({ "tools": tools() })),

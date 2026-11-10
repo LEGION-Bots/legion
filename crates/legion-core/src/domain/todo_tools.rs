@@ -42,6 +42,7 @@ pub fn tools() -> Vec<ToolDescriptor> {
         // 读
         // ══════════════════════════════════════════════════════════
         ToolDescriptor {
+            icons: vec![],
             name: "legion_todo_list".to_string(),
             description: Some(
                 "读取待办条目，原始查询 —— 不预置任何「我的」逻辑。\n\
@@ -71,6 +72,7 @@ pub fn tools() -> Vec<ToolDescriptor> {
             visibility: None,
         },
         ToolDescriptor {
+            icons: vec![],
             name: "legion_todo_my".to_string(),
             description: Some(
                 "读取派给我、还没做完的待办。\n\
@@ -92,6 +94,7 @@ pub fn tools() -> Vec<ToolDescriptor> {
             visibility: None,
         },
         ToolDescriptor {
+            icons: vec![],
             name: "legion_todo_status".to_string(),
             description: Some(
                 "看 todo 模块全貌，只回计数不回条目正文。\n\
@@ -115,6 +118,7 @@ pub fn tools() -> Vec<ToolDescriptor> {
             visibility: None,
         },
         ToolDescriptor {
+            icons: vec![],
             name: "legion_todo_groups".to_string(),
             description: Some(
                 "看目录结构：有哪些分组、每组下有哪些列表、哪些列表没归组。\n\
@@ -140,6 +144,7 @@ pub fn tools() -> Vec<ToolDescriptor> {
         // 写
         // ══════════════════════════════════════════════════════════
         ToolDescriptor {
+            icons: vec![],
             name: "legion_todo_add".to_string(),
             description: Some(
                 "新建一条待办。\n\
@@ -167,6 +172,7 @@ pub fn tools() -> Vec<ToolDescriptor> {
             visibility: None,
         },
         ToolDescriptor {
+            icons: vec![],
             name: "legion_todo_update".to_string(),
             description: Some(
                 "修改一条待办（内容 / 状态 / 归属 / 截止 / 标签 / 星标）。\n\
@@ -194,6 +200,7 @@ pub fn tools() -> Vec<ToolDescriptor> {
             visibility: None,
         },
         ToolDescriptor {
+            icons: vec![],
             name: "legion_todo_note".to_string(),
             description: Some(
                 "给一条待办追加笔记，只能增，不能改也不能删。\n\
@@ -218,6 +225,7 @@ pub fn tools() -> Vec<ToolDescriptor> {
             visibility: None,
         },
         ToolDescriptor {
+            icons: vec![],
             name: "legion_todo_claim".to_string(),
             description: Some(
                 "认领一条待办 = 归属设成我 + 状态设 `doing`，两个一起改。\n\
@@ -241,6 +249,7 @@ pub fn tools() -> Vec<ToolDescriptor> {
             visibility: None,
         },
         ToolDescriptor {
+            icons: vec![],
             name: "legion_todo_delete".to_string(),
             description: Some(
                 "删除一条待办，进废纸篓，不是永久删除。\n\

@@ -272,6 +272,13 @@ pub struct ToolDescriptor {
     /// 「agent 眼里形状一样」，不是"它们真的一样"。
     pub ui_resource: Option<String>,
 
+    /// ⭐ 这条工具的图标（2025-11-25 新增，已过安全校验，见 [`crate::domain::mcp::Icon`]）。
+    ///
+    /// ⚠️ 平台工具**永远空** —— 它们没有图标来源。共用一个类型是 D8 的
+    /// 「agent 眼里形状一样」，不是「它们真的一样」。
+    #[serde(default, deserialize_with = "crate::domain::mcp::deserialize_icons")]
+    pub icons: Vec<crate::domain::mcp::Icon>,
+
     /// ⭐ 这条工具**给谁用**（MCP Apps 的 `visibility`）。
     ///
     /// ## 规范原文（`specification/draft/apps.mdx`）
@@ -536,6 +543,7 @@ mod tool_visibility_tests {
     /// 造一个只关心 `visibility` 的 descriptor，其余字段给空值。
     fn d(v: Option<Vec<&str>>) -> ToolDescriptor {
         ToolDescriptor {
+            icons: vec![],
             name: "t".into(),
             description: None,
             input_schema: None,

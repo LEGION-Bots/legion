@@ -81,11 +81,13 @@ async fn mcp_inventory_reaches_system_prompt() {
     let sp = system_prompt_with(Some(Arc::new(FixedInventory {
         entries: vec![
             McpEntry {
+                description: None,
                 id: "stopwatch".to_string(),
                 state: McpState::Ready { tools: 3 },
                 attached: 3,
             },
             McpEntry {
+                description: None,
                 id: "github".to_string(),
                 state: McpState::Failed {
                     why: "connection refused".to_string(),
