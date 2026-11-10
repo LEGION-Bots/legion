@@ -2,68 +2,214 @@
   /**
    * ⭐ **MCP 管理** —— 平台模块（issue #355）。
    *
-   * ## ⚠️ 现在只是**入口壳**，不是界面
+   * ## 三个视图
    *
-   * P0 阶段只做一件最小的事：**让左栏那个 MCP 图标点得开**。
-   * 发现 / 已安装 / 订阅三个视图（设计稿 v3）排在 P3 ——
-   * 那时候**替换这个文件的内容**，别在 P0 里提前长草。
+   * | 视图 | 回答什么 | 对应哪层真值 |
+   * |---|---|---|
+   * | 发现 | 有什么可装的、它是干嘛的 | Hub（⚠️ 不可信） |
+   * | 已安装 | 我装的怎么样、要花多少 | Installed + Runtime（真值） |
+   * | 订阅 | 这些「可装的」从哪来 | Hub 的来源管理 |
    *
-   * ## ⚠️ 为什么写「界面还没做」而不是空态
+   * ## ⚠️ tab 放内容区头部，不放面板标题栏
    *
-   * 「空」= 你有 0 个 MCP（这是**信息**）。
-   * 「还没做」= 功能不存在（这是**事实**）。
-   * 两个混起来就是撒谎 —— 用户会以为自己把 MCP 弄丢了。
+   * `PlatformPanel` 的 `actions` 是**标题栏右侧**（被 `flex:1` 推到底）。
+   * 三个视图切换跟「待办」里的「列表 / 看板」是同一层 ——
+   * 按 `platform-module-dev` §2「两层头部分工」，它属于**内容区头部**。
    *
-   * ## 注册表在哪
+   * ## ⚠️ 数据是临时的
    *
-   * `$lib/platform/registry.ts` 的 `platformModules` 里那一行。
-   * 判据：**加第七个模块只改 registry 一行**，不动 `App.svelte`。
+   * 前端 IPC 还没有 mcp 命令。发现用 `FakeHubSource`（换真源时前端一行不用改），
+   * 已安装用 `mock-installed.ts`（形状对齐 Rust `ServerCapability`）。
    */
+  import { onMount } from "svelte";
+
   import PlatformPanel from "$lib/components/PlatformPanel.svelte";
   import { t } from "$lib/i18n/index.svelte";
+
+  import { mcpStore, MCP_VIEWS } from "./store.svelte";
+  import { FAKE_SOURCES } from "./mock-sources";
+  import type { McpView } from "./store.svelte";
+  import HubView from "./views/HubView.svelte";
+  import InstalledView from "./views/InstalledView.svelte";
+  import SubsView from "./views/SubsView.svelte";
+
+  /** 视图 id → 显示名（走 i18n，不许硬编码） */
+  function viewLabel(v: McpView): string {
+    const m = t().mcp;
+    if (v === "hub") return m.viewHub;
+    if (v === "installed") return m.viewInstalled;
+    return m.viewSubs;
+  }
+
+  /** tab 上的计数 —— ⚠️ 只给「有意义的」两栏加，发现那栏计数会一直变（搜索/筛选） */
+  function viewCount(v: McpView): number | null {
+    if (v === "installed") return mcpStore.installed.length;
+    if (v === "subs") return FAKE_SOURCES.length;
+    return null;
+  }
+
+  /**
+   * 首次打开拉一次发现数据。
+   *
+   * ⚠️ 别放 `$effect` —— 那样每次视图切换都会重拉。
+   * 只在挂载时拉，用户点「刷新」才重拉。
+   */
+  onMount(() => {
+    if (mcpStore.hubEntries.length === 0) {
+      void mcpStore.loadHub();
+    }
+  });
 </script>
 
 <PlatformPanel title={t().mcp.title}>
   <div class="wrap">
-    <div class="pending">
-      <h3>{t().mcp.pendingTitle}</h3>
-      <p>{t().mcp.pendingBody}</p>
+    <!-- ── 内容区头部：三视图切换 + 操作 ── -->
+    <div class="chead">
+      <div class="seg">
+        {#each MCP_VIEWS as v (v)}
+          <button
+            class="tab"
+            class:on={mcpStore.view === v}
+            onclick={() => mcpStore.setView(v)}
+          >
+            {viewLabel(v)}
+            {#if viewCount(v) !== null}
+              <span class="n">{viewCount(v)}</span>
+            {/if}
+          </button>
+        {/each}
+      </div>
+
+      <div class="rt">
+        {#if mcpStore.view === "hub"}
+          <button class="btn ghost" onclick={() => mcpStore.loadHub()}>
+            {t().mcp.recheck}
+          </button>
+        {:else if mcpStore.view === "installed"}
+          <button class="btn ghost" onclick={() => mcpStore.loadHub()}>
+            {t().mcp.recheck}
+          </button>
+        {/if}
+      </div>
+    </div>
+
+    <!-- ── 内容区 ── -->
+    <div class="cbody">
+      {#if mcpStore.view === "hub"}
+        <HubView />
+      {:else if mcpStore.view === "installed"}
+        <InstalledView />
+      {:else}
+        <SubsView />
+      {/if}
     </div>
   </div>
 </PlatformPanel>
 
 <style>
-  /* ⚠️ 内容根元素给 flex:1 + min-height:0 才撑满（PlatformPanel 的 .panel-body 是 flex 容器） */
+  /**
+   * ⚠️ `flex: 1; min-height: 0` 必须给 —— `PlatformPanel` 的 `.panel-body` 是 flex 容器，
+   * 内容根元素不加这两条就只按自身高度长，底部留一大片空白（实测踩过）。
+   */
   .wrap {
     flex: 1;
     min-height: 0;
     display: flex;
     flex-direction: column;
-    /* spacing-exempt: 18px 是 PlatformPanel 的硬约束（跟标题文字对齐），不是间距刻度 */
-    padding-left: 18px;
-    overflow: auto;
   }
 
-  .pending {
+  /* ── 内容区头部 ── */
+  .chead {
+    flex: none;
     display: flex;
-    flex-direction: column;
     align-items: center;
-    text-align: center;
-    /* spacing-exempt: 空态需要比 --sp-6(32px) 更大的留白，44px 是刻意的（同 RecordsDialog 的先例） */
-    padding: 44px 20px;
+    gap: var(--sp-2);
+    /* spacing-exempt: 18px 是 PlatformPanel 的硬约束（跟标题文字对齐），不是间距刻度 */
+    padding: var(--sp-2) var(--sp-4) var(--sp-2) var(--sp-4);
+    border-bottom: 1px solid var(--border-soft);
   }
 
-  .pending h3 {
-    font-size: 14.5px;
-    font-weight: var(--fw-strong);
-    /* spacing-exempt: 7px 是标题与正文的基线微调，不是间距刻度 */
-    margin-bottom: 7px;
+  .seg {
+    display: flex;
+    gap: var(--sp-1);
+    background: var(--sunken);
+    padding: var(--sp-1);
+    border-radius: var(--r-sm);
   }
 
-  .pending p {
-    font-size: var(--fs-body);
+  .tab {
+    border: 0;
+    background: transparent;
     color: var(--text-3);
-    line-height: 1.7;
-    max-width: 420px;
+    font: inherit;
+    font-size: var(--fs-body);
+    padding: var(--sp-1) var(--sp-3);
+    border-radius: 6px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+    transition: color 0.14s;
+  }
+
+  .tab:hover {
+    color: var(--text-1);
+  }
+
+  .tab.on {
+    background: var(--pane);
+    color: var(--text-1);
+    box-shadow: var(--shadow-sm);
+  }
+
+  .tab .n {
+    font-size: var(--fs-caption);
+    color: var(--text-4);
+  }
+
+  .tab.on .n {
+    color: var(--text-3);
+  }
+
+  .rt {
+    margin-left: auto;
+    display: flex;
+    gap: var(--sp-1);
+  }
+
+  .btn {
+    border: 1px solid var(--border-strong);
+    background: var(--pane);
+    color: var(--text-2);
+    font: inherit;
+    font-size: var(--fs-caption);
+    padding: var(--sp-1) var(--sp-3);
+    border-radius: var(--r-sm);
+    cursor: pointer;
+    transition: 0.14s;
+  }
+
+  .btn:hover {
+    border-color: var(--border-2);
+    color: var(--text-1);
+  }
+
+  .btn.ghost {
+    border-color: transparent;
+    color: var(--text-3);
+  }
+
+  .btn.ghost:hover {
+    background: var(--hover);
+    color: var(--text-1);
+  }
+
+  /* ── 内容区：自己滚 ── */
+  .cbody {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    /* spacing-exempt: 18px 对齐标题（PlatformPanel 硬约束） */
+    padding: var(--sp-3) var(--sp-4) var(--sp-4);
   }
 </style>

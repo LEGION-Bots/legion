@@ -911,6 +911,66 @@ export const zh = {
     pendingTitle: "界面还没做",
     pendingBody:
       "入口已经接上了，发现 / 已安装 / 订阅三个视图排在下一阶段。现在装 / 停 MCP 仍然直接改 ~/.legion/mcp/*.toml，跟以前一样。",
+
+    // ── 三个视图（内容区头部的切换） ──
+    viewHub: "发现",
+    viewInstalled: "已安装",
+    viewSubs: "订阅",
+
+    // ── 发现 ──
+    searchPlaceholder: "搜索 MCP 服务器",
+    sourceLabel: "来源",
+    sourceAll: "全部",
+    add: "添加",
+    added: "已添加",
+    fromSource: "来自",
+
+    // ── 已安装 ──
+    /** 全平台启用中的总代价 —— ⚠️ 停用的不算 */
+    totalCost: "全平台启用中的总代价",
+    serverCost: "这个 server 的成本",
+    estimatedNote: "估算 · 同量级比较用，不是账单",
+    toolCount: (n: number) => n + " 个工具",
+    disabled: "已停用",
+    settings: "设置",
+    recheck: "重新检测",
+    viewSchema: "查看原始 schema",
+    removeServer: "删除",
+    addServer: "添加服务器",
+    /** 工具开关的硬边界 —— ⚠️ 不能写成「只是不显示」 */
+    toolBoundary: "这里关掉的工具，本平台所有 agent 都不能用 —— 这是硬边界，不是「只是不显示」。",
+
+    // ── 成本细节 ──
+    /** 「最贵的那条占 N%」 */
+    dominantShare: (pct: number) => "（最贵的那条占 " + pct + "%）",
+    /** 停用说明 —— 不占 context，成本是「不知道」不是 0 */
+    disabledNote: "不占任何 context，也没有成本可算。",
+    /** 工具行的字数说明 */
+    toolChars: (desc: number, schema: number) =>
+      desc + " 字描述 · " + schema + " 字 schema",
+    /** 「… 其余 N 个工具」 */
+    moreTools: (n: number) => "… 其余 " + n + " 个工具",
+    /** 成本分解图例 —— 保持短，四个并排 */
+    bdName: "工具名",
+    bdDesc: "描述",
+    bdSchema: "参数 schema",
+    bdJson: "JSON 结构",
+
+    // ── 订阅 ──
+    subsIntro:
+      "订阅源只影响「发现」里能看到什么 —— 它是外部世界的宣传材料，不是事实。装了没装、跑没跑，只有已安装里的才算数。从任何源来的数据都不会直接给 agent 看。",
+    builtinBadge: "内置",
+    builtinNoUrl: "编译进二进制",
+    fetchFailed: "拉取失败",
+    lastFetched: "上次拉取",
+    lastOk: "上次成功",
+    staleCacheWarn: (at: string) =>
+      "现在「发现」里显示的是 " + at + " 的旧缓存 —— 不是最新的。",
+    cacheNoteTitle: "缓存落在 ~/.legion/mcp/hub-cache/ —— 不是浏览器 localStorage。",
+    cacheNoteReason1: "理由：它可能含内网地址（不该写进前端可读的跨页存储），",
+    cacheNoteReason2: "而且跟用户数据是一类东西，该跟着 ~/.legion 走。",
+    cacheNoteWarning: "⚠️ 明文缓存只存公开元信息（名字 / 描述 / env 清单），不存凭据。",
+    countServers: (n: number) => n + " 个",
   },
 };
 

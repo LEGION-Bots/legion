@@ -1,0 +1,337 @@
+<script lang="ts">
+  /**
+   * **发现** —— 「有什么可装的」。
+   *
+   * ## 数据来源
+   *
+   * `FakeHubSource`（{P1 已完工）。换官方 registry 时**这个文件一行不用改** ——
+   * 因为 `HubSource` 接口保证了「fetch() 交出来的永远是归一化后的 HubEntry[]」。
+   *
+   * ## ⚠️ Hub 的数据是不可信的
+   *
+   * server 自报的名字 / 描述 / 图标都是**宣传材料**。这里只用来「让人挑」，
+   * 永远不进 agent 的 context。界面上也标了「装完才知道要花多少」。
+   */
+  import { mcpStore } from "../store.svelte";
+  import { SOURCE_LABELS } from "../mock-sources";
+  import { t } from "$lib/i18n/index.svelte";
+  import {
+    ALL_SOURCES,
+    countBySource,
+    filterBySource,
+    installKind,
+    searchEntries,
+    sourceIds,
+  } from "../model";
+  import type { HubEntry } from "../hub/types";
+
+  /** 筛选 + 搜索的复合结果 —— 纯函数链，组件不自己算 */
+  let visible = $derived(
+    filterBySource(
+      searchEntries(mcpStore.hubEntries, mcpStore.search),
+      mcpStore.sourceFilter,
+    ),
+  );
+
+  let srcIds = $derived(sourceIds(mcpStore.hubEntries));
+  let counts = $derived(countBySource(mcpStore.hubEntries));
+
+  /** 安装方式短标签 —— ⚠️ 机器值 → 文案映射放这里，不塞进 model.ts（纯函数里不写中文） */
+  /**
+   * 来源 id → 显示名。
+   *
+   * ⚠️ 不能直接显示 id：`builtin` / `official` 是**机器标识**，
+   * 用户看不懂。未知 id 原样显示（自定义源的名字就是它自己的 id）。
+   */
+
+  function sourceLabel(id: string): string {
+    return SOURCE_LABELS[id] ?? id;
+  }
+
+  function kindLabel(e: HubEntry): string {
+    const k = installKind(e);
+    if (k === "remote") return "remote";
+    return k;
+  }
+
+  /** 图标色 —— 从名字算，保证同一个 server 每次同一个颜色 */
+  function iconHue(entry: HubEntry): number {
+    let h = 0;
+    for (const c of entry.name) h = (h * 31 + c.charCodeAt(0)) % 360;
+    return h;
+  }
+
+  function initial(entry: HubEntry): string {
+    return (entry.title ?? entry.name).slice(0, 1).toUpperCase();
+  }
+</script>
+
+<div class="search-row">
+  <input
+    class="search"
+    type="text"
+    placeholder={t().mcp.searchPlaceholder}
+    value={mcpStore.search}
+    oninput={(e) => mcpStore.setSearch(e.currentTarget.value)}
+  />
+</div>
+
+{#if srcIds.length > 1}
+  <!-- ⭐ 多源之后必须能按源看，否则「这堆东西哪来的」说不清 -->
+  <div class="srcbar">
+    <span class="sl">{t().mcp.sourceLabel}</span>
+    <button
+      class="src"
+      class:on={mcpStore.sourceFilter === ALL_SOURCES}
+      onclick={() => mcpStore.setSourceFilter(ALL_SOURCES)}
+    >
+      {t().mcp.sourceAll} <i>{mcpStore.hubEntries.length}</i>
+    </button>
+    {#each srcIds as id (id)}
+      <button
+        class="src"
+        class:on={mcpStore.sourceFilter === id}
+        onclick={() => mcpStore.setSourceFilter(id)}
+      >
+        {sourceLabel(id)} <i>{counts[id] ?? 0}</i>
+      </button>
+    {/each}
+  </div>
+{/if}
+
+{#if mcpStore.hubError}
+  <!-- ⚠️ 失败不假装成空列表 -->
+  <div class="err">{mcpStore.hubError}</div>
+{/if}
+
+{#if mcpStore.hubLoading && mcpStore.hubEntries.length === 0}
+  <p class="hint">…</p>
+{:else if visible.length === 0}
+  <!-- ⚠️ 空 ≠ 错误：这里确实没有匹配的，说清楚是「搜不到」还是「没有」 -->
+  <div class="empty">
+    <p>{t().mcp.sourceAll} · 0</p>
+  </div>
+{:else}
+  <div class="grid">
+    {#each visible as e (e.name)}
+      <button class="card" onclick={() => mcpStore.openInstall(e)}>
+        <div class="top">
+          <span
+            class="ico"
+            style="background:hsl({iconHue(e)} 32% 32%)"
+          >{initial(e)}</span>
+          <span class="nm-wrap">
+            <span class="nm">{e.title ?? e.name}</span>
+            <span class="meta">
+              <span class="k">{kindLabel(e)}</span>
+            </span>
+          </span>
+        </div>
+        <span class="desc">{e.description}</span>
+        <span class="id">{e.name}</span>
+      </button>
+    {/each}
+  </div>
+{/if}
+
+<style>
+  .search-row {
+    flex: none;
+    margin-bottom: var(--sp-3);
+  }
+
+  .search {
+    width: 100%;
+    height: 34px;
+    padding: 0 var(--sp-3);
+    background: var(--sunken);
+    border: 1px solid var(--border);
+    border-radius: var(--r-sm);
+    color: var(--text-1);
+    font: inherit;
+    font-size: var(--fs-body);
+    outline: none;
+  }
+
+  .search:focus {
+    border-color: var(--border-2);
+  }
+
+  .search::placeholder {
+    color: var(--text-4);
+  }
+
+  /* ── 来源筛选 ── */
+  .srcbar {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+    flex-wrap: wrap;
+    margin-bottom: var(--sp-3);
+  }
+
+  .sl {
+    font-size: var(--fs-caption);
+    color: var(--text-4);
+    margin-right: var(--sp-1);
+  }
+
+  .src {
+    border: 1px solid var(--border);
+    background: var(--sunken);
+    color: var(--text-3);
+    font: inherit;
+    font-size: var(--fs-caption);
+    padding: var(--sp-1) var(--sp-2);
+    border-radius: 20px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+    transition: 0.14s;
+  }
+
+  .src:hover {
+    border-color: var(--border-2);
+    color: var(--text-1);
+  }
+
+  .src i {
+    font-style: normal;
+    font-size: var(--fs-caption);
+    color: var(--text-4);
+  }
+
+  .src.on {
+    background: var(--accent-soft);
+    border-color: var(--accent-line);
+    color: var(--accent);
+  }
+
+  .src.on i {
+    color: var(--accent);
+    opacity: 0.75;
+  }
+
+  /* ── 卡片网格 ── */
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--sp-2);
+  }
+
+  .card {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+    text-align: left;
+    padding: var(--sp-3);
+    background: var(--sunken);
+    border: 1px solid var(--border);
+    border-radius: var(--r-md);
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+    transition: 0.14s;
+  }
+
+  .card:hover {
+    border-color: var(--border-2);
+    transform: translateY(-1px);
+  }
+
+  .top {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  .ico {
+    width: 28px;
+    height: 28px;
+    flex: none;
+    border-radius: 7px;
+    display: grid;
+    place-items: center;
+    font-size: var(--fs-body);
+    font-weight: var(--fw-strong);
+    color: var(--on-solid);
+    /* ⚠️ 深色 logo 在深底上会看不见 —— 极淡内描边把它们「抠」出来 */
+    /* token-exempt: 这是**纯白 9% 的内描边**，不是语义色 —— 它把深色 logo 在深底上「抠」出来。
+       跟着主题变反而不对：底永远是彩色实底，描边永远是「提亮一档」，两套主题同一个值。 */
+    box-shadow: inset 0 0 0 1px rgb(255 255 255 / 9%);
+  }
+
+  .nm-wrap {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+  }
+
+  .nm {
+    font-size: var(--fs-body);
+    font-weight: var(--fw-strong);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .meta {
+    display: flex;
+    gap: var(--sp-1);
+  }
+
+  .k {
+    font-size: var(--fs-caption);
+    color: var(--text-4);
+    font-family: var(--font-mono);
+  }
+
+  .desc {
+    font-size: var(--fs-caption);
+    color: var(--text-3);
+    line-height: 1.6;
+    display: -webkit-box;
+    /* ⚠️ 标准属性和 -webkit- 前缀都要写 —— 只写前缀 svelte-check 会警告 */
+    line-clamp: 3;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    min-height: 3.2em;
+  }
+
+  .id {
+    font-family: var(--font-mono);
+    font-size: var(--fs-caption);
+    color: var(--text-4);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* ── 状态 ── */
+  .err {
+    padding: var(--sp-2) var(--sp-3);
+    border-radius: var(--r-sm);
+    background: var(--danger-bg);
+    border: 1px solid var(--danger-line);
+    color: var(--danger);
+    font-size: var(--fs-caption);
+    margin-bottom: var(--sp-2);
+  }
+
+  .hint {
+    color: var(--text-4);
+    font-size: var(--fs-caption);
+    padding: var(--sp-4) 0;
+  }
+
+  .empty {
+    padding: var(--sp-6) 0;
+    text-align: center;
+    color: var(--text-4);
+    font-size: var(--fs-caption);
+  }
+</style>

@@ -624,5 +624,63 @@ export const en: Messages = {
     pendingTitle: "No UI yet",
     pendingBody:
       "The entry point is wired up; discover / installed / subscriptions land in the next phase. For now you still add or disable MCP servers by editing ~/.legion/mcp/*.toml.",
+
+    // ── views (content-header switch) ──
+    viewHub: "Discover",
+    viewInstalled: "Installed",
+    viewSubs: "Sources",
+
+    // ── discover ──
+    searchPlaceholder: "Search MCP servers",
+    sourceLabel: "Source",
+    sourceAll: "All",
+    add: "Add",
+    added: "Added",
+    fromSource: "from",
+
+    // ── installed ──
+    totalCost: "Total cost when all enabled servers are attached",
+    serverCost: "Cost of this server",
+    estimatedNote: "estimate · for magnitude comparison, not a bill",
+    toolCount: (n: number) => n + (n === 1 ? " tool" : " tools"),
+    disabled: "Disabled",
+    settings: "Settings",
+    recheck: "Re-check",
+    viewSchema: "View raw schema",
+    removeServer: "Remove",
+    addServer: "Add server",
+    toolBoundary:
+      "Tools disabled here are unavailable to every agent on this platform — a hard boundary, not just hidden.",
+
+    // ── cost details ──
+    dominantShare: (pct: number) => " (the priciest one is " + pct + "%)",
+    disabledNote: "Takes no context at all, so there is no cost to report.",
+    toolChars: (desc: number, schema: number) =>
+      desc + " chars of description · " + schema + " chars of schema",
+    moreTools: (n: number) => "… " + n + " more tools",
+    bdName: "name",
+    bdDesc: "desc",
+    bdSchema: "schema",
+    bdJson: "json",
+
+    // ── sources ──
+    subsIntro:
+      "Sources only decide what shows up under Discover — they are the outside world's marketing material, not fact. Whether a server is installed or running is only answered under Installed. Data from any source is never handed to an agent directly.",
+    builtinBadge: "built-in",
+    builtinNoUrl: "compiled into the binary",
+    fetchFailed: "Fetch failed",
+    lastFetched: "Last fetched",
+    lastOk: "Last succeeded",
+    staleCacheWarn: (at: string) =>
+      "Discover is currently showing the stale cache from " + at + " — not the latest.",
+    cacheNoteTitle:
+      "Cache lives in ~/.legion/mcp/hub-cache/ — not browser localStorage.",
+    cacheNoteReason1:
+      "Because it may contain internal network addresses (which should not go into readable cross-page frontend storage),",
+    cacheNoteReason2:
+      "and it is the same kind of thing as user data — it should travel with ~/.legion.",
+    cacheNoteWarning:
+      "⚠️ The plaintext cache holds only public metadata (names / descriptions / env lists), never credentials.",
+    countServers: (n: number) => n + (n === 1 ? " server" : " servers"),
   },
 };

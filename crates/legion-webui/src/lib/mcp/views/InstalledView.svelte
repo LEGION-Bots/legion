@@ -1,0 +1,491 @@
+<script lang="ts">
+  /**
+   * **已安装** —— 「我装的怎么样、要花多少、要不要关掉几个工具」。
+   *
+   * ## ⚠️ 这一栏是**真值**，不是宣传材料
+   *
+   * 发现栏那些是外部 registry 的自述；这里每一条都对应
+   * `~/.legion/mcp/*.toml` 里的一个真实配置 + 运行时握手拿到的能力面。
+   *
+   * ## ⭐ 成本三级显示
+   *
+   * | 层级 | 显示什么 |
+   * |---|---|
+   * | 行上 | `≈88.1k tok`，三档着色（只着色，**不做判断**） |
+   * | 展开 | 四段堆叠条：工具名 / 描述 / schema / **JSON 结构** |
+   * | 每行工具 | 单条成本，配合开关算「关掉能省多少」 |
+   * | 顶部 | 全平台启用中的总代价 |
+   *
+   * ⚠️ **四块不是三块** —— 第四块是总数减三块的差（JSON 结构开销）。
+   * 不显出来，人会以为「三块加起来应该等于总数」，然后怀疑数字算错了。
+   */
+  import { mcpStore } from "../store.svelte";
+  import { t } from "$lib/i18n/index.svelte";
+  import {
+    breakdownPercent,
+    costLevel,
+    dominantShare,
+    formatTokens,
+    totalEnabledCost,
+    windowShare,
+  } from "../model";
+  import { breakdown } from "../mock-installed";
+  import type { InstalledServer } from "../mock-installed";
+
+  let total = $derived(totalEnabledCost(mcpStore.installed));
+  let share = $derived(dominantShare(mcpStore.installed));
+  let win = $derived(windowShare(total));
+
+  /** 成本着色档位 → class（只影响颜色，不是「危险等级」） */
+  function lvl(n: number): string {
+    return costLevel(n);
+  }
+</script>
+
+<!-- 总账条 -->
+<div class="tally">
+  <span>{t().mcp.totalCost}</span>
+  <b>{formatTokens(total)}</b>
+  {#if share >= 50}
+    <span class="dim">{t().mcp.dominantShare(Number(share.toFixed(0)))}</span>
+  {/if}
+  <span class="sp">{t().mcp.estimatedNote} · {win.toFixed(0)}%</span>
+</div>
+
+<div class="list">
+  {#each mcpStore.installed as s (s.id)}
+    {@const open = mcpStore.expandedId === s.id}
+    {@const bd = s.cost ? breakdown(s.cost) : null}
+    <div class="srv" class:open class:off={!s.enabled}>
+      <button class="row" onclick={() => mcpStore.toggleExpanded(s.id)}>
+        <span class="nm">
+          {s.name}
+          <span class="dot" class:off={!s.enabled}></span>
+          {#if s.enabled}
+            <span class="cnt">{t().mcp.toolCount(s.tools.length)}</span>
+          {:else}
+            <span class="cnt">{t().mcp.disabled}</span>
+          {/if}
+          {#if s.builtin}
+            <span class="bdg">builtin</span>
+          {/if}
+        </span>
+
+        {#if s.cost}
+          <span class="cost {lvl(s.cost.tools_tokens_est)}">
+            {formatTokens(s.cost.tools_tokens_est)}<span class="u"> tok</span>
+          </span>
+        {:else}
+          <!-- ⚠️ 停用时是 `—` 不是 `0`：`0` 和「不知道」是两件事 -->
+          <span class="cost">—</span>
+        {/if}
+
+        <svg class="chev" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="m9 6 6 6-6 6" />
+        </svg>
+      </button>
+
+      <div class="endpoint">{s.endpoint}</div>
+
+      {#if open}
+        <div class="body">
+          {#if s.cost && bd}
+            {@const p = breakdownPercent(bd)}
+            <div class="bd">
+              <div class="bd-lbl">
+                <span>{t().mcp.serverCost}</span>
+                <b>{formatTokens(s.cost.tools_tokens_est)}</b>
+              </div>
+              <div class="bar">
+                <i class="b-name" style="width:{p.name}%"></i>
+                <i class="b-desc" style="width:{p.description}%"></i>
+                <i class="b-schema" style="width:{p.schema}%"></i>
+                <i class="b-json" style="width:{p.jsonOverhead}%"></i>
+              </div>
+              <div class="legend">
+                <span><em class="b-name"></em>name {formatTokens(bd.name)}</span>
+                <span><em class="b-desc"></em>desc {formatTokens(bd.description)}</span>
+                <span><em class="b-schema"></em>schema {formatTokens(bd.schema)}</span>
+                <span><em class="b-json"></em>json {formatTokens(bd.jsonOverhead)}</span>
+              </div>
+            </div>
+          {:else}
+            <p class="off-note">
+              {t().mcp.disabledNote}
+            </p>
+          {/if}
+
+          <!-- 工具列表（只列最贵的几条 + 余量，避免几百行撑爆面板） -->
+          {#if s.cost}
+            {#each s.cost.per_tool.slice(0, 5) as t2 (t2.name)}
+              <div class="tool">
+                <span class="t-main">
+                  <span class="t-nm">{t2.name}</span>
+                  <span class="t-chars">
+                    {t().mcp.toolChars(t2.description_chars, t2.schema_chars)}
+                  </span>
+                </span>
+                <span class="t-cost">
+                  {formatTokens(
+                    t2.name_tokens_est + t2.description_tokens_est + t2.schema_tokens_est,
+                  )}
+                </span>
+                <input class="tg" type="checkbox" checked aria-label={t2.name} />
+              </div>
+            {/each}
+            {#if s.cost.per_tool.length > 5}
+              <div class="tool more">
+                {t().mcp.moreTools(s.cost.per_tool.length - 5)}
+              </div>
+            {/if}
+
+            <!-- ⚠️ 硬边界文案，不能改写 -->
+            <p class="boundary">{t().mcp.toolBoundary}</p>
+          {/if}
+
+          <div class="acts">
+            <button class="btn" onclick={() => mcpStore.openSettings(s)}>
+              {t().mcp.settings}
+            </button>
+            <button class="btn ghost">{t().mcp.viewSchema}</button>
+            <button class="btn ghost danger">{t().mcp.removeServer}</button>
+          </div>
+        </div>
+      {/if}
+    </div>
+  {/each}
+</div>
+
+<style>
+  /* ── 总账条 ── */
+  .tally {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    flex-wrap: wrap;
+    padding: var(--sp-2) var(--sp-3);
+    margin-bottom: var(--sp-3);
+    background: var(--sunken);
+    border: 1px solid var(--border);
+    border-radius: var(--r-sm);
+    font-size: var(--fs-caption);
+    color: var(--text-3);
+  }
+
+  .tally b {
+    color: var(--text-1);
+    font-family: var(--font-mono);
+    font-size: var(--fs-body);
+  }
+
+  .tally .dim {
+    color: var(--text-4);
+  }
+
+  .tally .sp {
+    margin-left: auto;
+    font-size: var(--fs-caption);
+    color: var(--text-4);
+  }
+
+  /* ── server 行 ── */
+  .list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+  }
+
+  .srv {
+    border: 1px solid var(--border);
+    border-radius: var(--r-md);
+    background: var(--sunken);
+    overflow: hidden;
+  }
+
+  .srv.open {
+    border-color: var(--border-2);
+  }
+
+  /* ⚠️ 停用整个条目压暗 —— 状态要「看得出来」，不能只靠一个小圆点 */
+  .srv.off {
+    opacity: 0.62;
+  }
+
+  .row {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    padding: var(--sp-2) var(--sp-3);
+    background: transparent;
+    border: 0;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+    text-align: left;
+  }
+
+  .row:hover {
+    background: var(--hover);
+  }
+
+  .nm {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    font-size: var(--fs-body);
+    font-weight: var(--fw-strong);
+    min-width: 0;
+  }
+
+  .dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--ok);
+    flex: none;
+  }
+
+  .dot.off {
+    background: var(--text-4);
+  }
+
+  .cnt {
+    font-size: var(--fs-caption);
+    color: var(--text-4);
+    font-weight: normal;
+  }
+
+  .bdg {
+    font-size: var(--fs-caption);
+    color: var(--text-4);
+    border: 1px solid var(--border);
+    padding: 0 var(--sp-1);
+    border-radius: 4px;
+    font-weight: normal;
+  }
+
+  .cost {
+    margin-left: auto;
+    font-family: var(--font-mono);
+    font-size: var(--fs-caption);
+    color: var(--text-3);
+    white-space: nowrap;
+  }
+
+  /* 三档着色 —— **只着色，不做判断**（#340：不写「超过 X 就警告」） */
+  .cost.mid {
+    color: var(--accent);
+  }
+
+  .cost.high {
+    color: var(--danger);
+  }
+
+  .cost .u {
+    font-size: var(--fs-caption);
+    opacity: 0.7;
+  }
+
+  .chev {
+    width: 13px;
+    height: 13px;
+    flex: none;
+    stroke: var(--text-4);
+    stroke-width: 2;
+    fill: none;
+    transition: 0.16s;
+  }
+
+  .srv.open .chev {
+    transform: rotate(90deg);
+    stroke: var(--text-2);
+  }
+
+  .endpoint {
+    font-family: var(--font-mono);
+    font-size: var(--fs-caption);
+    color: var(--text-4);
+    padding: 0 var(--sp-3) var(--sp-2) var(--sp-3);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* ── 展开区 ── */
+  .body {
+    border-top: 1px solid var(--border-soft);
+    padding: var(--sp-3) var(--sp-3) var(--sp-3);
+  }
+
+  .bd {
+    margin-bottom: var(--sp-3);
+  }
+
+  .bd-lbl {
+    display: flex;
+    align-items: baseline;
+    gap: var(--sp-2);
+    font-size: var(--fs-caption);
+    color: var(--text-4);
+    margin-bottom: var(--sp-1);
+  }
+
+  .bd-lbl b {
+    color: var(--text-1);
+    font-family: var(--font-mono);
+  }
+
+  .bar {
+    display: flex;
+    height: 7px;
+    border-radius: 4px;
+    overflow: hidden;
+    background: var(--border);
+  }
+
+  .bar i {
+    display: block;
+    height: 100%;
+  }
+
+  .b-name {
+    background: var(--chart-name);
+  }
+
+  .b-desc {
+    background: var(--chart-desc);
+  }
+
+  .b-schema {
+    background: var(--chart-schema);
+  }
+
+  .b-json {
+    background: var(--border-2);
+  }
+
+  .legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-3);
+    margin-top: var(--sp-1);
+    font-size: var(--fs-caption);
+    color: var(--text-4);
+  }
+
+  .legend span {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+  }
+
+  .legend em {
+    width: 7px;
+    height: 7px;
+    border-radius: 2px;
+  }
+
+  /* ── 工具行 ── */
+  .tool {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--sp-2);
+    padding: var(--sp-2) 0;
+    border-top: 1px solid var(--border-soft);
+  }
+
+  .t-main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+  }
+
+  .t-nm {
+    font-family: var(--font-mono);
+    font-size: var(--fs-caption);
+    color: var(--text-2);
+  }
+
+  .t-chars {
+    font-size: var(--fs-caption);
+    color: var(--text-4);
+  }
+
+  .t-cost {
+    font-family: var(--font-mono);
+    font-size: var(--fs-caption);
+    color: var(--text-4);
+    flex: none;
+    padding-top: var(--sp-1);
+  }
+
+  .tg {
+    flex: none;
+    margin-top: var(--sp-1);
+    accent-color: var(--ok);
+  }
+
+  .tool.more {
+    font-size: var(--fs-caption);
+    color: var(--text-4);
+    padding-left: 0;
+  }
+
+  .boundary {
+    margin-top: var(--sp-2);
+    padding: var(--sp-2) var(--sp-3);
+    background: var(--accent-soft);
+    border: 1px solid var(--accent-line);
+    border-radius: var(--r-sm);
+    font-size: var(--fs-caption);
+    color: var(--text-2);
+    line-height: 1.6;
+  }
+
+  .off-note {
+    font-size: var(--fs-caption);
+    color: var(--text-3);
+    line-height: 1.7;
+  }
+
+  .acts {
+    display: flex;
+    gap: var(--sp-2);
+    margin-top: var(--sp-3);
+    padding-top: var(--sp-2);
+    border-top: 1px solid var(--border-soft);
+  }
+
+  .btn {
+    border: 1px solid var(--border-strong);
+    background: var(--pane);
+    color: var(--text-2);
+    font: inherit;
+    font-size: var(--fs-caption);
+    padding: var(--sp-1) var(--sp-3);
+    border-radius: var(--r-sm);
+    cursor: pointer;
+  }
+
+  .btn:hover {
+    border-color: var(--border-2);
+    color: var(--text-1);
+  }
+
+  .btn.ghost {
+    border-color: transparent;
+    color: var(--text-3);
+  }
+
+  .btn.ghost:hover {
+    background: var(--hover);
+  }
+
+  .btn.ghost.danger {
+    margin-left: auto;
+    color: var(--danger);
+  }
+</style>
