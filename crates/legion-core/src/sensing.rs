@@ -861,6 +861,41 @@ fn local_timezone_name() -> Option<String> {
     }
 }
 
+/// legion 自己的版本号（`0.3.0`）—— #283。
+///
+/// ## ⚠️ key 为什么叫 `legion` 而不叫 `version`
+///
+/// agent 唯一见过的 `version` 是 **IDES 启动通知**里那个 `v0.8.15`（底下的引擎，
+/// 一次性推送）。感知里写 `version: 0.3.0`，它必然认成 IDES 的版本 ——
+/// 这正是模块文档里 `PathSensor` 踩过的**同名不同义**。
+///
+/// `legion` 跟现有的 `platform` / `hostname` 一个语气：都是名词。
+///
+/// ## 数据源：编译期常量，**不是**运行时环境变量
+///
+/// `env!("CARGO_PKG_VERSION")` 取的是**当前 crate** 的版本。三个 crate 全写
+/// `version.workspace = true` ⇒ 一路通到根 `Cargo.toml` 的
+/// `[workspace.package] version`；`[workspace.metadata.release]` 里
+/// `shared-version = true` 保证 bump 时一起动。
+///
+/// ⚠️ 但 `env!` 只认「我这一个 crate」—— 哪天有人给某个 crate 单独定 version，
+/// 它就会取到那个分叉值。⇒ **这个 sensor 必须待在 `legion-core`**
+/// （版本语义最正的那个 crate）。
+///
+/// ⚠️ 跟 `mcp::client::CLIENT_INFO` 是同一句话的两个消费者：同一个事实
+/// 只有一个来源，都在 `Cargo.toml`，不在感知层再发明一套。
+pub struct LegionSensor;
+
+impl Sensor for LegionSensor {
+    fn name(&self) -> &str {
+        "legion"
+    }
+
+    fn read(&self) -> Vec<Reading> {
+        vec![("legion".to_string(), env!("CARGO_PKG_VERSION").to_string())]
+    }
+}
+
 /// 平台（os / arch）。
 ///
 /// ⭐ 直接复用 [`crate::platform::os_info`] —— **同一个事实只有一个来源**，
@@ -1470,6 +1505,45 @@ mod tests {
         assert!(key.is_some(), "now_utc 是必须项");
     }
 
+    /// #283：感知里的版本号必须等于**根 `Cargo.toml` 的 workspace 版本**。
+    ///
+    /// ⚠️ 期望值从 `Cargo.toml` 解析，**不许**写成 `env!("CARGO_PKG_VERSION")` ——
+    /// 拿被测表达式当期望值，改了什么它都绿（#271 踩过这个坑）。
+    #[test]
+    fn legion_sensor_reports_workspace_version() {
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml");
+        let src = std::fs::read_to_string(&manifest)
+            .unwrap_or_else(|e| panic!("读不到 {}：{e}", manifest.display()));
+
+        let mut in_pkg = false;
+        let mut expected: Option<String> = None;
+        for line in src.lines() {
+            let l = line.trim();
+            if l.starts_with('[') {
+                in_pkg = l == "[workspace.package]";
+                continue;
+            }
+            if in_pkg {
+                if let Some(v) = l.strip_prefix("version") {
+                    if let Some(v) = v.trim_start().strip_prefix('=') {
+                        expected = Some(v.trim().trim_matches('"').to_string());
+                        break;
+                    }
+                }
+            }
+        }
+        let expected = expected.expect("[workspace.package] 里没解析到 version");
+
+        let out = LegionSensor.read();
+        assert_eq!(out.len(), 1, "一个 sensor 只报一条：{out:?}");
+        assert_eq!(out[0].0, "legion");
+        assert_eq!(
+            out[0].1, expected,
+            "感知里的版本跟 Cargo.toml 的 workspace 版本不一致 —— \
+             有人给某个 crate 单独定了 version？"
+        );
+    }
+
     #[test]
     fn platform_sensor_reports_os_and_arch() {
         let out = PlatformSensor.read();
@@ -1491,6 +1565,7 @@ mod tests {
     fn no_path_facts_in_perception() {
         let src: Arc<dyn ActiveAgentSource> = Arc::new(MemoryActiveAgent::new());
         let all: Vec<Box<dyn Sensor>> = vec![
+            Box::new(LegionSensor),
             Box::new(TimeSensor),
             Box::new(PlatformSensor),
             Box::new(HostnameSensor),
@@ -1511,6 +1586,7 @@ mod tests {
     fn sensor_names_are_unique() {
         let src: Arc<dyn ActiveAgentSource> = Arc::new(MemoryActiveAgent::new());
         let all: Vec<Box<dyn Sensor>> = vec![
+            Box::new(LegionSensor),
             Box::new(TimeSensor),
             Box::new(PlatformSensor),
             Box::new(HostnameSensor),
