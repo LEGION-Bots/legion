@@ -233,6 +233,23 @@
       </button>
       <span class="tab-hint">{t().workbench.tabHint}</span>
     {/if}
+
+    <!-- ⭐ **抽屉形态的返回/关闭按钮**（v18）——
+         小档抽屉是**全宽**（堆叠界面），没有缝可以点遮罩，
+         所以必须有可见的退出按钮。中档抽屉也一起给（90% 那条缝不好点）。
+         ⚠️ 类名带 `wb-` 前缀（本文件第 907 行那个 `.overlay` 撞车就是没加前缀害的）。
+         ⚠️ Esc 也能关（`modalTrap` 的 onEscape），但**键鼠用户两条路都得有**。 -->
+    {#if overlay && onCloseOverlay}
+      <button
+        class="wb-close"
+        data-testid="wb-close"
+        title={t().workbench.closeOverlay}
+        aria-label={t().workbench.closeOverlay}
+        onclick={onCloseOverlay}
+      >
+        ✕
+      </button>
+    {/if}
   </div>
 
   <!-- 「打开一个工作台」候选（从 ＋ 展开） -->
@@ -451,6 +468,36 @@
     padding: 0 8px;
     border-bottom: 1px solid var(--border-soft);
     overflow: hidden;
+  }
+
+  /**
+   * 抽屉形态的返回按钮（v18）。
+   *
+   * 小档抽屉是**全宽**的堆叠界面 —— 没有缝可以点遮罩关掉，
+   * 所以必须有一个**看得见**的退出按钮。Esc 不够：鼠标用户也得能用。
+   *
+   * `margin-left: auto` 推到 tabs 行最右，不额外占一行高度。
+   */
+  .wb-close {
+    flex: 0 0 auto;
+    margin-left: auto;
+    width: 24px;
+    height: 24px;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    border: none;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--text-3);
+    font-size: 13px;
+    line-height: 1;
+    cursor: pointer;
+  }
+
+  .wb-close:hover {
+    background: var(--hover);
+    color: var(--text);
   }
 
   .tab {

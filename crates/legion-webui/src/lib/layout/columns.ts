@@ -113,18 +113,39 @@ export function degradeLevel(areaW: number): DegradeLevel {
 }
 
 /**
- * 响应式档位（v17，2026-11-10）。
+ * 响应式档位（**v18**，2026-11-10）。
  *
- * | 档 | stage 宽 | 窗口宽 | 左栏 | 工作台 |
- * |---|---|---|---|---|
- * | `large`  | ≥ 760  | ≥ 1016 | 展开 236 | 容器 |
- * | `medium` | > 385  | > 641  | 按偏好展开 | 模态浮层 420 |
- * | `small`  | ≤ 385  | ≤ 641  | **收成图标栏 56** | 模态浮层（全宽） |
+ * | 档 | 窗口宽 | 左栏 | 工作台 |
+ * |---|---|---|---|
+ * | `large`  | ≥ **1008** | 展开 236 | 栏（可拖） |
+ * | `medium` | ≥ 641      | **图标栏 56** | 抽屉（stage × 90%） |
+ * | `small`  | < 641      | **图标栏 56** | 抽屉（**全宽 + 返回**） |
  *
- * ⚠️ **口径是 `stage`，不是 `innerWidth`** —— stage 少掉左栏 236 和壳的
- * `--pad-app×2 + --gap-app` = 20，所以窗口门槛比门槛值本身大 256。
- * 文档里写的 996 / 621 是**理论算式**（`236+5+375+5+375`），
- * 实际壳有 20px 边距 ⇒ 真实窗口门槛是 **1016 / 641**。差 20 不是笔误。
+ * ## ⭐ 降级顺序是**不可换序**的策略，不是巧合
+ *
+ * **中间聊天区 > 右栏 > 左栏** —— 先收右，再收左，绝不主动收中间。
+ * 理由：聊天是主任务，右栏是辅助观察，左栏是导航。导航没了还能用快捷键，
+ * 主任务没了就没法干活。
+ *
+ * ## ⚠️ 为什么 large 门槛是 1008，而**不是**物理推导的 1016
+ *
+ * 物理推导：三栏要放得下 ⇒ `聊天375 + gutter5 + 右栏375 + gutter5 + 左栏236 + 壳20` = **1016**。
+ * 而 1008 是 **Windows 11 NavigationView 的 `ExpandedModeThresholdWidth` 默认值**。
+ *
+ * 差 8px。**代价**：1008~1015 这 8px 里，三栏的右栏只有 367（比 `MIN_RIGHT` 375 少 8）。
+ * **取舍**：煊在 4K 屏上用 v18 预演台实测「Windows 那套符合直觉」，8px 差异不可感知；
+ * 而「一套值对齐桌面先例」比「两套值差 8px」更容易解释给下一个人。
+ * ⇒ 选 1008，并把代价写在这里（而不是让后来人自己去发现）。
+ *
+ * ## ⚠️ v18 相对 v17 的两处行为变化
+ *
+ * 1. **large 门槛 1016 → 1008**
+ * 2. ⭐ **`medium` 档左栏也收成图标栏**（v17 里 medium 是「按偏好展开」）。
+ *    这是「Windows 那套」跟「v17 那套」**唯一的实质差异**：
+ *    实测窗口 900 时，v17 是「左 236 + 聊 644」，Windows 是「左 56 + 聊 824」。
+ *    v17 的写法让 641~1015 这段的左栏一直全展开，把聊天区挤掉 180px。
+ *
+ * ⚠️ **口径是「窗口宽」，不是 `stage`** —— 原因见下面 `CHROME_W` 那段（反馈环）。
  */
 export type Tier = "large" | "medium" | "small";
 
@@ -161,11 +182,37 @@ export const TIER_DEADBAND = 8;
  */
 export const CHROME_W = 20; // `--pad-app × 2 + --gap-app` = 6×2 + 8
 
-/** 大档的**窗口**门槛：三栏并存的 stage 门槛 + 左栏展开宽 + 壳边距 → 1016 */
-export const WINDOW_LARGE_IN = STAGE_THRESHOLD + MIN_LEFT + CHROME_W;
+/**
+ * 大档的**窗口**门槛 = **1008**。
+ *
+ * ⚠️ 这是**对齐桌面先例的取舍值**，不是物理推导值（物理推导是 1016，见上面档位注释）。
+ * 来源：Windows 11 NavigationView `ExpandedModeThresholdWidth` 默认 1008。
+ *
+ * 保留物理推导值在下面做对照 —— 将来若有人问「为什么不是 1016」，答案就在这里：
+ * `STAGE_THRESHOLD + MIN_LEFT + CHROME_W = 375+375+10+236+20 = 1016`
+ */
+export const WINDOW_LARGE_IN = 1008;
 
-/** 中档的**窗口**下界：stage 385 + 左栏展开宽 + 壳边距 → 641 */
+/** 物理推导值（1016）—— **不再作为门槛**，只留作对照，说明 1008 让了哪 8px */
+export const WINDOW_LARGE_IN_PHYSICAL = STAGE_THRESHOLD + MIN_LEFT + CHROME_W;
+
+/**
+ * 中档的**窗口**下界 = **641**。
+ *
+ * 巧合：物理推导 `TIER_MEDIUM_FLOOR + MIN_LEFT + CHROME_W = 385+236+20 = 641`
+ * 跟 Windows 的 `CompactModeThresholdWidth` 默认值**一样**。
+ * ⇒ 这里保留推导式（它不牺牲正确性），只注明这个巧合。
+ */
 export const WINDOW_MEDIUM_FLOOR = TIER_MEDIUM_FLOOR + MIN_LEFT + CHROME_W;
+
+/**
+ * 左栏从「展开」变「图标栏」的窗口门槛。
+ *
+ * v18 起 = `WINDOW_LARGE_IN`（即只有 large 档才展开左栏）。
+ * 单独给个名字是为了**语义清晰**：将来若要「medium 展开、只 small 收图标」
+ * （Windows 其实还有一档 LeftMinimal），改这一个常量就行，不用动档位逻辑。
+ */
+export const LEFT_RAIL_BELOW = WINDOW_LARGE_IN;
 
 /**
  * 档位判定（窗口口径）—— **这是唯一该被 UI 用的那个**。

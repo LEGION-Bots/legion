@@ -15,6 +15,7 @@ import {
   tierOfWindow,
   nextTierOfWindow,
   WINDOW_LARGE_IN,
+  WINDOW_LARGE_IN_PHYSICAL,
   WINDOW_MEDIUM_FLOOR,
   TIER_MEDIUM_FLOOR,
   TIER_DEADBAND,
@@ -109,10 +110,14 @@ describe("档位常量 —— 有推导，不是魔数", () => {
   });
 });
 
-describe("窗口口径门槛 —— 从 stage 口径推出来，不是新数", () => {
-  it("大档窗口门槛 = stage 门槛 + 左栏 + 壳边距 = 1016", () => {
-    expect(WINDOW_LARGE_IN).toBe(760 + 236 + 20);
-    expect(WINDOW_LARGE_IN).toBe(1016);
+describe("窗口口径门槛", () => {
+  it("⭐ v18：大档门槛 = 1008（Windows NavigationView 的值，不是物理推导的 1016）", () => {
+    // ⚠️ 这条**故意**不再等于物理推导值 —— 见 columns.ts 档位注释里的取舍说明。
+    //    物理推导 = stage 门槛 760 + 左栏 236 + 壳 20 = 1016；
+    //    但 1008 是 Windows 的 ExpandedModeThresholdWidth，代价是那 8px 里右栏少 8（367 而非 375）。
+    expect(WINDOW_LARGE_IN).toBe(1008);
+    expect(WINDOW_LARGE_IN_PHYSICAL).toBe(760 + 236 + 20); // 1016，留作对照
+    expect(WINDOW_LARGE_IN_PHYSICAL - WINDOW_LARGE_IN).toBe(8); // 让掉的正好 8px
   });
 
   it("中档窗口下界 = stage 385 + 左栏 + 壳边距 = 641", () => {
@@ -129,8 +134,8 @@ describe("窗口口径门槛 —— 从 stage 口径推出来，不是新数", (
 describe("tierOfWindow —— 真正给 UI 用的那个", () => {
   it("三档边界（窗口口径）", () => {
     expect(tierOfWindow(1600)).toBe("large");
-    expect(tierOfWindow(1016)).toBe("large");
-    expect(tierOfWindow(1015)).toBe("medium");
+    expect(tierOfWindow(1008)).toBe("large"); // ⭐ v18 门槛（原 1016）
+    expect(tierOfWindow(1007)).toBe("medium");
     expect(tierOfWindow(700)).toBe("medium");
     expect(tierOfWindow(642)).toBe("medium");
     expect(tierOfWindow(641)).toBe("small");
@@ -162,11 +167,11 @@ describe("nextTierOfWindow —— 死区（窗口口径）", () => {
     expect(nextTierOfWindow(null, 500)).toBe("small");
   });
 
-  it("大档要跌破 1016-8 才降；中档要升到 1016+8 才升", () => {
-    expect(nextTierOfWindow("large", 1008)).toBe("large");
-    expect(nextTierOfWindow("large", 1007)).toBe("medium");
-    expect(nextTierOfWindow("medium", 1023)).toBe("medium");
-    expect(nextTierOfWindow("medium", 1024)).toBe("large");
+  it("大档要跌破 1008-8 才降；中档要升到 1008+8 才升", () => {
+    expect(nextTierOfWindow("large", 1000)).toBe("large"); // 正好 1008-8，仍留
+    expect(nextTierOfWindow("large", 999)).toBe("medium"); // 越过才降
+    expect(nextTierOfWindow("medium", 1015)).toBe("medium"); // 正好 1008+7，仍留
+    expect(nextTierOfWindow("medium", 1016)).toBe("large"); // 越过才升
   });
 
   it("中/小档边界（641±8）—— 边界上留住，越过了才切", () => {
@@ -181,7 +186,7 @@ describe("nextTierOfWindow —— 死区（窗口口径）", () => {
     let tier: Tier = "large";
     let flips = 0;
     for (let i = 0; i < 40; i++) {
-      const w = 1016 + (i % 2 === 0 ? 3 : -3);
+      const w = WINDOW_LARGE_IN + (i % 2 === 0 ? 3 : -3);
       const next = nextTierOfWindow(tier, w);
       if (next !== tier) flips++;
       tier = next;
@@ -189,10 +194,10 @@ describe("nextTierOfWindow —— 死区（窗口口径）", () => {
     expect(flips).toBe(0);
 
     // 对照：无死区的查表版
-    let t2 = tierOfWindow(1019);
+    let t2 = tierOfWindow(WINDOW_LARGE_IN + 3);
     let f2 = 0;
     for (let i = 0; i < 40; i++) {
-      const next = tierOfWindow(1016 + (i % 2 === 0 ? 3 : -3));
+      const next = tierOfWindow(WINDOW_LARGE_IN + (i % 2 === 0 ? 3 : -3));
       if (next !== t2) f2++;
       t2 = next;
     }

@@ -188,8 +188,18 @@
   // ⚠️ 这个 effect 用到了 `view`，而 `view` 在本文件靠后声明（`const view = $derived(wb.view)`）——
   //    放这里会报 "used before its declaration"。见 `const view` 后面那段同名 effect。
 
-  /** 小档 ⇒ 左栏收成图标栏 */
-  const sidebarRail = $derived(activeTier === "small");
+  /**
+   * **只有大档才展开左栏**；中/小档一律收成图标栏。
+   *
+   * ⚠️ v18 改的（煊 2026-11-10 在 4K 屏上用 v18 预演台定）：
+   * 原来是 `activeTier === "small"`，即 medium（641~1015）左栏还全展开 236。
+   * 后果：窗口 900 时聊天只剩 644，而 Windows 那套能给到 **824** ——
+   * 那 180px 全被左栏吃掉了，这正是「小档非常小」的真因之一。
+   *
+   * 对齐 Windows 11 NavigationView：`ExpandedModeThresholdWidth = 1008` 以下就是图标栏。
+   * 判据想改回去的话，改 `LEFT_RAIL_BELOW` 一个常量即可（columns.ts）。
+   */
+  const sidebarRail = $derived(activeTier !== "large");
 
   // ⚠️ `lim` / `rightW` 依赖 `view`，而 `view` 在本文件更靠后的位置声明
   //    （它由 `wb.view` 派生）—— 放这里会报 "used before its declaration"。
@@ -962,15 +972,18 @@
     </div>
   {:else}
     <!-- ⭐⭐ 右侧：**一张浮起的 card**，内部左右两栏（聊天 + 工作台） -->
-    <!-- `data-tier` 让 CSS 能按档位改尺寸（工作台浮层宽度 / 左栏 rail 由各自组件读档位）。
-         `--wb-overlay-w`：中档 420，小档全宽（M3 的 modal sheet 在 compact 就是全屏）。 -->
+    <!-- `data-tier` 让 CSS 能按档位改尺寸（工作台抽屉宽度 / 左栏 rail 由各自组件读档位）。
+         `--wb-overlay-w` 由 CSS 按 `data-tier` 给（见下方 `<style>`），不在这里内联 ——
+         ⚠️ v18 起这个值是**百分比**：中档 90%（留一条缝，看得见背后的聊天），
+            小档 100%（堆叠界面，靠返回按钮退出）。
+         原先中档写死 420px，实测在 644 的 stage 里占 65%、在 759 里占 55%，
+         **同一档内占比漂 10 个百分点** —— 这就是「固定宽有点坑」的来源。 -->
     <div
       class="stage"
       class:collapsed={view.collapsed}
       class:wb-overlay-open={wbOverlay && !view.collapsed}
       data-testid="stage"
       data-tier={activeTier}
-      style="--wb-overlay-w: {activeTier === 'small' ? '100%' : '420px'}"
       bind:this={stageEl}
     >
       <!-- ⚠️ 没有 agent（profiles 目录空 / 扫失败）⇒ **不渲染聊天区**。
@@ -1184,9 +1197,31 @@
       0 0 0 1px var(--border),
       0 1px 0 var(--card-hi) inset;
     overflow: hidden;
-    /* ⭐ 工作台浮层（v17）的定位基准 —— absolute 子元素挂在这上面。
-       没有它，浮层会跑到整个窗口右边（含左栏），盖错位置。 */
+    /* ⭐ 工作台抽屉（v17）的定位基准 —— absolute 子元素挂在这上面。
+       没有它，抽屉会跑到整个窗口右边（含左栏），盖错位置。 */
     position: relative;
+    /* 大档不用抽屉（工作台在栏里），给个兜底值防「忘记设」时宽度塌成 auto */
+    --wb-overlay-w: 420px;
+  }
+
+  /**
+   * ⭐ **抽屉宽度按档位给，用百分比不用 px**（v18）。
+   *
+   * | 档 | 宽度 | 理由 |
+   * |---|---|---|
+   * | `medium` | **90%** | 留一条 ~50px 的缝，看得见背后的聊天还在（煊实测手感最好） |
+   * | `small`  | **100%** | 堆叠界面 —— 空间本来就小，留缝只剩一条没用的，靠返回按钮退出 |
+   *
+   * ⚠️ 为什么不用固定 420px（v17 的写法）：
+   * 同一档内占比会漂 —— 实测 stage 644 时占 65%、759 时占 55%，**差 10 个百分点**。
+   * 用户在 medium 档里拖窗口，抽屉的相对大小会一直变，手感不稳定。
+   */
+  .stage[data-tier="medium"] {
+    --wb-overlay-w: 90%;
+  }
+
+  .stage[data-tier="small"] {
+    --wb-overlay-w: 100%;
   }
 
   /**
