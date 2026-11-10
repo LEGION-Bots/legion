@@ -334,6 +334,16 @@ export const en: Messages = {
     partnersError: (why: string) => `Couldn't load partners: ${why}`,
     partnersRetry: "Try again",
 
+    /* ── Contacts (v3) ── */
+    partnersSearch: "Search partners…",
+    /* ⚠️ "no match" and "none at all" are two different empties */
+    partnersNoMatch: (q: string) => `No match for “${q}”`,
+    partnersBack: "Back",
+    partnersPickOne: "Pick a partner",
+    partnerRemove: "Remove",
+    partnersImmutableNote:
+      "Personality and notes are injected into its prompt, so they can't be changed after creation (changing them would change who it is). Edit its profile config by hand if you really need to.",
+
     newPartner: "New partner",
     personalityUnset: "No personality set",
     hasMemory: "Has memory",
@@ -407,17 +417,17 @@ export const en: Messages = {
     badgeToday: "Today",
     badgeNeverJoins: "—",
 
-    deleteTitle: (name: string) => `Delete ${name}?`,
+    deleteTitle: (name: string) => `Remove ${name}?`,
     deleteBody: (size: string) => `It disappears from your partners, and all its memory (${size}) goes with it.`,
     deleteConfirmPrompt: "To confirm, type its id:",
     deleteConfirmPlaceholder: "Type the id",
     deleteSafeNote: "Nothing is actually destroyed — it moves to the bin and can be recovered.",
     deleteCancel: "Never mind",
-    deleteConfirm: "Delete",
+    deleteConfirm: "Move to trash",
     deleteNoMemory: "No memory yet",
     memoryMb: (mb: string) => `${mb} MB`,
     toastDeleted: (name: string) => `${name} moved to the bin`,
-    deleteFailed: (why: string) => `Delete failed: ${why}`,
+    deleteFailed: (why: string) => `Remove failed: ${why}`,
 
     confirmTitle: "Submit this application?",
     confirmBody: "The following can't be changed after submission:",

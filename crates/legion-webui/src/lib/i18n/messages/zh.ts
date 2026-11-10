@@ -538,6 +538,17 @@ export const zh = {
     partnersError: (why: string) => `找不到伙伴列表：${why}`,
     partnersRetry: "重新找",
 
+    /* ── 通讯录（v3 稿）── */
+    partnersSearch: "搜索伙伴…",
+    /* ⚠️ 「搜不到」和「一个都没有」是两种空，不能共用一句 */
+    partnersNoMatch: (q: string) => `没找到「${q}」`,
+    partnersBack: "返回",
+    partnersPickOne: "选一个伙伴看看",
+    partnerRemove: "移除",
+    /* ⚠️ 不给改的理由要说出来，否则用户以为「平台懒得做」 */
+    partnersImmutableNote:
+      "个性和评价会注入它的 prompt，所以创建后不可改（改了等于改人格）。真要改，自己编辑它的 profile 配置。",
+
     newPartner: "新建伙伴",
     /* 老 profile 没有个性设定 —— ⚠️ 显示「未设定」，不编默认值 */
     personalityUnset: "未设定个性底色",
@@ -622,19 +633,19 @@ export const zh = {
     badgeToday: "今天",
     badgeNeverJoins: "—",
 
-    /* 删除（⚠️ 移进回收站，不是真删） */
-    deleteTitle: (name: string) => `删除 ${name}？`,
+    /* 移除（⚠️ 是移进回收站，不是真删 —— 所以叫「移除」不叫「删除」） */
+    deleteTitle: (name: string) => `移除 ${name}？`,
     deleteBody: (size: string) => `它会从伙伴列表里消失。它的全部记忆（${size}）会一起离开。`,
     deleteConfirmPrompt: "确认的话，输入它的 id：",
     deleteConfirmPlaceholder: "输入 id",
     deleteSafeNote: "不会真的删掉 —— 会进回收站，之后还能找回来。",
     deleteCancel: "算了",
-    deleteConfirm: "删除",
+    deleteConfirm: "移进回收站",
     deleteNoMemory: "还没有记忆",
     /* 归档里的「记忆大小」用 MB —— 字节用户没法一眼判断大小 */
     memoryMb: (mb: string) => `${mb} MB`,
     toastDeleted: (name: string) => `${name} 已移进回收站`,
-    deleteFailed: (why: string) => `删除失败：${why}`,
+    deleteFailed: (why: string) => `移除失败：${why}`,
 
     /* 二次确认 */
     confirmTitle: "确定要提交吗？",
