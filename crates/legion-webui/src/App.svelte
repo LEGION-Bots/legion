@@ -949,6 +949,32 @@
         messages={chat.messages}
         onSend={(text) => bus.emit({ type: "chat/send", text, source: "user" })}
         onStop={() => bus.emit({ type: "chat/stop" })}
+        onContinue={() => {
+          /*
+           * ⭐ 点「继续」（#276）—— 发一条 **system** 输入驱动新一轮。
+           *
+           * ⚠️ **不重发上一条 user 消息**：上游中断是「保留半截 turn +
+           *    落盘 raw」⇒ 内容已在上下文里，重发会让同一份输入出现两次。
+           *
+           * ⚠️ 走 `system` 不是 `user`：这是**人点的按钮，不是人打的字**
+           *    ⇒ 上游 `Origin::Injected` ⇒ 前端**不画用户气泡**。
+           *    发成 user 会凭空多出一条用户没打过的气泡（#18 报障同款）。
+           *
+           * @returns `false` = 拿不到 agentId（不值得静默失败）
+           */
+          const agentId = agent?.id;
+          if (!agentId) {
+            console.error("[chat] 继续被点了但没有 agent —— 没有投递");
+            return false;
+          }
+          /*
+           * 措辞让 agent 知道**来源是人** —— 上游 `Input::System` 的注释是
+           * 「系统通知（记忆提炼完成、外部事件等）」，而这个是按钮。
+           * 只发「继续」两个字，agent 可能以为是系统自己要求它继续。
+           */
+          chat.submitContinue(agentId, "用户点击了「继续」，请接着往下做。");
+          return true;
+        }}
         panelOpen={!view.collapsed}
         onTogglePanel={() => bus.emit({ type: "workbench/toggle" })}
         {loadOlder}
