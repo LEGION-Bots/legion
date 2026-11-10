@@ -768,6 +768,17 @@ impl IdesAgentHost {
     }
 
     /// 这个 agent 现在拥有哪些 server（诊断 / 测试用）
+    /// ⭐ **注册表句柄**（`Arc` clone）—— 给壳把 TTL 续期接进执行通道（#314 批 3）。
+    ///
+    /// ## 为什么要把这个口子开出来
+    ///
+    /// `ManagerMountSource` 在壳里造（它要 manager），但注册表住在 host 内部。
+    /// 而「工具被调过 ⇒ 续期」需要两边都够得着 —— 壳拿不到注册表就没法续。
+    ///
+    /// ⚠️ 返回的是 **clone 的 Arc，不是拷贝**：改它就是改真的那张表。
+    pub fn mcp_registry(&self) -> Arc<Mutex<crate::mcp_registry::McpRegistry>> {
+        Arc::clone(&self.mcp_registry)
+    }
     pub fn registered_servers(&self, agent_id: &str) -> Vec<String> {
         self.mcp_registry.lock().unwrap().servers_of(agent_id)
     }

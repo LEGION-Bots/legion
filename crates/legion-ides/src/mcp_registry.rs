@@ -64,7 +64,32 @@
 //! - **不管持久化** —— pin 持久化（#172）将来是「启动时往这里塞」
 //! - **不管授权** —— 授权表管「许不许调」，这里管「有没有」
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+/// ⭐ **agent 域 attach 的存活时长**（#314 批 3，2026-11-10 煊定）。
+///
+/// # 数从哪来
+///
+/// 煊给的原始口径是「**2 小时 / 20 turn**」。这里取**墙钟 2 小时**为唯一判据，
+/// 「≈20 turn」只是给人看的换算参照（一个活跃会话大致 6 分钟一轮）。
+///
+/// ## ⚠️ 为什么是墙钟，不是「轮数」
+///
+/// #314 §5.3 当时倾向「轮」，理由是「agent 不知道自己多久没说话了」。
+/// 但**计时单位**和**扫描时机**是两件事，不该混：
+///
+/// | | 用什么 |
+/// |---|---|
+/// | 计时（TTL 有多长） | **墙钟** `Instant` —— 语义直白，且不依赖 turn 计数 |
+/// | 扫描（什么时候摘） | **turn 边界** —— 别的地方摘了也不生效（工具集只在 turn 开始对齐）|
+///
+/// 用「轮」还要额外维护一个每 agent 的 turn 计数器，而它和墙钟表达的是同一件事 ——
+/// 多一份状态就多一处能对不上。
+///
+/// ⚠️ **将来要开到 settings**（煊：将来再说）。在那之前这里是唯一事实源，
+/// 不要在别处再写一个 2 小时的魔法数。
+pub const ATTACH_TTL: Duration = Duration::from_secs(2 * 60 * 60);
 
 /// 「哪个 agent 拥有哪些 MCP server」。
 ///
@@ -72,7 +97,7 @@ use std::collections::{HashMap, HashSet};
 /// 将来是「启动时读配置往这里塞」。
 #[derive(Debug, Default)]
 pub struct McpRegistry {
-    by_agent: HashMap<String, HashSet<String>>,
+    by_agent: HashMap<String, HashMap<String, Instant>>,
 }
 
 impl McpRegistry {
@@ -80,14 +105,24 @@ impl McpRegistry {
         Self::default()
     }
 
-    /// 注册：这个 agent 拥有这个 server（幂等）。
+    /// 注册：这个 agent 拥有这个 server（幂等），并**记下起始时间**。
     ///
-    /// ⚠️ **只是记一笔，不动 toolset。** 生效在 turn 开始（见 `WorkbenchRefreshHook`）。
+    /// ## ⭐ 起始时间是什么（#314 批 3）
+    ///
+    /// 是 **TTL 的起点** —— 「这个 agent 上一次真正用它」的时刻。
+    /// attach 那一刻也算用（人/agent 刚刚明确要它）。
+    ///
+    /// ⚠️ 已经挂着再 `attach` 一次**不重置**起点。
+    /// 判据：**重复 attach 不是「使用」**。如果重置，agent 只要反复 attach
+    /// 就能把 TTL 无限续上 —— 那 TTL 就形同虚设（绕过机制 = 机制不存在）。
+    /// 真正续期只有一条路：[`Self::touch`]（工具真被调了）。
     pub fn attach(&mut self, agent_id: &str, server_id: &str) {
         self.by_agent
             .entry(agent_id.to_string())
             .or_default()
-            .insert(server_id.to_string());
+            // ⚠️ or_insert 而不是 insert —— 已经挂着就别把起点冲掉
+            .entry(server_id.to_string())
+            .or_insert_with(Instant::now);
     }
 
     /// 注销。返回「本来有吗」——
@@ -97,27 +132,120 @@ impl McpRegistry {
     pub fn detach(&mut self, agent_id: &str, server_id: &str) -> bool {
         self.by_agent
             .get_mut(agent_id)
-            .map(|s| s.remove(server_id))
+            .map(|m| m.remove(server_id).is_some())
             .unwrap_or(false)
+    }
+
+    /// ⭐ **续期**：这个 agent 刚刚**真的用了**这个 server。
+    ///
+    /// 判据见 [`Self::attach`]：只有「工具被调用」才算用。
+    ///
+    /// 返回 `false` = 它本来就没挂着（或不归这个 agent）—— 调用方据此判断
+    /// 「这次调用需不需要补挂」，不要静默变成一次隐式 attach：
+    /// **用 = 续期，不是 = 新建**。没挂过就调不到，能调到必然挂着。
+    pub fn touch(&mut self, agent_id: &str, server_id: &str) -> bool {
+        match self
+            .by_agent
+            .get_mut(agent_id)
+            .and_then(|m| m.get_mut(server_id))
+        {
+            Some(t) => {
+                *t = Instant::now();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// ⭐ **扫掉过期的**（turn 边界调用），返回被摘掉的 `(agent_id, server_id)`。
+    ///
+    /// ## 为什么在 turn 边界扫，而不是开 timer
+    ///
+    /// 整个注册表的设计就是「**只在 turn 开始改工具集**」（为了不破 prompt cache）。
+    /// 在 turn 之外摘掉**没有任何效果** —— 工具集要等下一个 turn 才对齐。
+    /// 开 timer 只是制造第二套时间源，还会在 turn 中间改状态，那是白改。
+    ///
+    /// ## ⚠️ 为什么按 agent 分别算，不按 server 全局算
+    ///
+    /// 「t2 在用 gitea」**不能**让 t1 的 attach 续命 —— t1 的上下文照样被占着。
+    /// 平台域（server 要不要跑）和 agent 域（这个 agent 挂不挂）是两个维度，
+    /// 合并会得出「别人用了我就不用过期」这种荒唐结论。
+    pub fn sweep_expired(&mut self, ttl: Duration) -> Vec<(String, String)> {
+        let now = Instant::now();
+        let mut expired = Vec::new();
+        for (agent, servers) in self.by_agent.iter_mut() {
+            // ⚠️ 先收集再删 —— 边遍历边 remove 拿不到可变借用
+            let dead: Vec<String> = servers
+                .iter()
+                .filter(|(_, t)| now.duration_since(**t) >= ttl)
+                .map(|(id, _)| id.clone())
+                .collect();
+            for id in dead {
+                servers.remove(&id);
+                expired.push((agent.clone(), id));
+            }
+        }
+        expired
     }
 
     /// 这个 agent 拥有哪些 server（**排序过**，输出稳定）。
     ///
     /// ⚠️ 排序是为了让「同样的注册表两次调用结果一样」——
-    /// `HashSet` 的顺序是随机的，不排会让日志/测试难比对。
+    /// `HashMap` 的顺序是随机的，不排会让日志/测试难比对。
     pub fn servers_of(&self, agent_id: &str) -> Vec<String> {
         let mut v: Vec<String> = self
             .by_agent
             .get(agent_id)
-            .map(|s| s.iter().cloned().collect())
+            .map(|m| m.keys().cloned().collect())
             .unwrap_or_default();
         v.sort();
         v
     }
 
-    /// 有任何一个 agent 在用它吗（⚠️ 将来「server 能不能停」要用这个）
+    /// 这个 server 被**任何** agent 挂着吗
+    ///
+    /// ⚠️ **不是**「server 能不能停」的判据（#314 §11.6：进程不做空闲停机）。
+    /// 它只回答「还有没有人在用」，要不要据此做事由调用方决定。
     pub fn is_referenced(&self, server_id: &str) -> bool {
-        self.by_agent.values().any(|s| s.contains(server_id))
+        self.by_agent.values().any(|m| m.contains_key(server_id))
+    }
+
+    /// 某个 server 在某个 agent 上挂了多久（诊断 / 测试用）。
+    pub fn attached_for(&self, agent_id: &str, server_id: &str) -> Option<Duration> {
+        self.by_agent
+            .get(agent_id)
+            .and_then(|m| m.get(server_id))
+            .map(|t| t.elapsed())
+    }
+
+    /// ⚠️ **只给测试用**：把某条 attach 的起始时间往前挪（模拟「很久以前挂的」）。
+    ///
+    /// ## 为什么需要它
+    ///
+    /// TTL 是真 2 小时。测试不可能 `sleep(2h)`，而 `Instant` **造不出任意时刻**
+    /// （只能 `now()`），所以没法直接塞一个「过去的时间点」进去。
+    ///
+    /// 引 `Clock` trait 做可注入时钟是另一种办法，但那是**为一处测试改产品结构** ——
+    /// 这个钩子更小，且语义直白（「把起点往回拨」）。
+    ///
+    /// ⚠️ `#[doc(hidden)]` + 名字带 `for_test`：这不是给人用的 API，
+    ///    产品代码里出现它就说明有人想绕过正常的时间语义。
+    #[doc(hidden)]
+    pub fn backdate_for_test(&mut self, agent_id: &str, server_id: &str, age: Duration) -> bool {
+        match self
+            .by_agent
+            .get_mut(agent_id)
+            .and_then(|m| m.get_mut(server_id))
+        {
+            Some(t) => {
+                // checked_sub 防下溢（age 比「开机到现在」还大时）
+                if let Some(earlier) = t.checked_sub(age) {
+                    *t = earlier;
+                }
+                true
+            }
+            None => false,
+        }
     }
 
     /// server 被删时清干净（不留悬空引用）
@@ -129,8 +257,8 @@ impl McpRegistry {
     /// 返回值给 `remove` 用来如实报告「影响了几个 agent」，不是给人看的装饰。
     pub fn forget_server(&mut self, server_id: &str) -> usize {
         let mut n = 0;
-        for set in self.by_agent.values_mut() {
-            if set.remove(server_id) {
+        for m in self.by_agent.values_mut() {
+            if m.remove(server_id).is_some() {
                 n += 1;
             }
         }

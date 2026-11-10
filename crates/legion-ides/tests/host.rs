@@ -446,7 +446,11 @@ fn 没装_mount_source_时_attach_必须报错() {
 fn 装了_mount_source_之后_attach_正常() {
     struct NoopSource;
     impl legion_ides::workbench_refresh::MountSource for NoopSource {
-        fn build_tools(&self, _id: &str) -> Result<Vec<Arc<dyn ides_core::tool::Tool>>, String> {
+        fn build_tools(
+            &self,
+            _agent_id: &str,
+            _id: &str,
+        ) -> Result<Vec<Arc<dyn ides_core::tool::Tool>>, String> {
             Ok(Vec::new())
         }
     }

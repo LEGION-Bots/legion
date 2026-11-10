@@ -254,8 +254,13 @@ impl AgentService {
             mcp: Arc::clone(&mcp),
         });
 
-        let host = IdesAgentHost::new(account)
-            .map_err(|e| format!("agent 适配器起不来：{e}"))?
+        // ⚠️ 先造出来再挂 source —— 因为 `ManagerMountSource` 需要
+        //    **注册表句柄**（TTL 续期要用，见 #314 批 3），而注册表住在 host 里面。
+        //    链式一行写不出来（造完才有 host）。
+        let host = IdesAgentHost::new(account).map_err(|e| format!("agent 适配器起不来：{e}"))?;
+        let mcp_registry = host.mcp_registry();
+
+        let host = host
             // ⭐ 工作台工具的执行通道（2026-11-02）
             //
             // ⚠️ 必须在 `create` 之前装 —— 工具集是建 agent 那一刻装好的，
@@ -270,10 +275,14 @@ impl AgentService {
             //    我第一版就漏了这行，慢通道实测才发现（t1 说 schema 里没有
             //    stopwatch）。**接线断了不会报错，只会静默不生效** ——
             //    这条和 docs 里「假的绿灯比红灯危险」是同一类。
+            //
+            // ⚠️ `registry` 也要传（#314 批 3）：不传 ⇒ 工具被调了也不续期
+            //    ⇒ attach 会在 2 小时后**无缘无故**消失，而 agent 明明一直在用。
             .with_mount_source(Arc::new(
                 legion_ides::workbench_refresh::ManagerMountSource {
                     manager: Arc::clone(&mcp),
                     caller: Arc::clone(&caller),
+                    registry: Arc::clone(&mcp_registry),
                 },
             ))
             // ⭐ **HUD 的 MCP 清单**（issue #173）
