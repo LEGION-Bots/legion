@@ -12,6 +12,7 @@
 import { $prose } from "@milkdown/kit/utils";
 import { Plugin, PluginKey } from "@milkdown/kit/prose/state";
 import { Decoration, DecorationSet } from "@milkdown/kit/prose/view";
+import { ipc } from "$lib/ipc";
 import { baseName, isImagePath } from "./attachment";
 import { createBrokenChip } from "$lib/markdown/img-fallback";
 import { decideEnter, type SubmitMode } from "./enter";
@@ -110,10 +111,30 @@ export function makePlaceholder(getText: () => string) {
  *
  * 严格一点：单行、不太长、以路径前缀开头。
  * ⚠️ 别放宽成「含斜杠就算」—— `这是/一个/普通/文本` 不该被吞成卡片（实测过）。
+ *
+ * ⭐ **先剥一层配对包裹的引号**（2026-11-10）。
+ *
+ * 为什么需要：很多地方把路径打出来是**带引号的** ——
+ *  · shell 输出：`'/Users/x/a.png'`（路径带空格时 shell 自己也这么打）
+ *  · 各种 dialog / 脚本 / 聊天软件
+ *  · macOS 在 Finder 里「拷贝为路径名」偶尔也带
+ * 剥引号之前，首字符是 `'` ⇒ 直接判负 ⇒ **用户看着是路径也没变成卡片**。
+ *
+ * ⚠️ 只剥**配对**的（`'x'` / `"x"` / `` `x` ``），不剥半个 ——
+ *    `'/Users/x` 这种残缺引号剥了反而丢掉「引号不配对」这个信号。
+ * ⚠️ 剥完**重新判空**：`''` 剥完是空串，不能当路径。
  */
 export function asFilePath(text: string): string | null {
-  const t = (text ?? "").trim();
+  let t = (text ?? "").trim();
   if (!t || t.length > 1024 || /\n/.test(t)) return null;
+
+  // 剥一层配对包裹的引号（单引 / 双引 / 反引）
+  const quoted = /^(['"`])([\s\S]*)\1$/.exec(t);
+  if (quoted) {
+    t = quoted[2].trim();
+    if (!t) return null;
+  }
+
   const looksLikePath =
     t.startsWith("/") || // macOS / Linux 绝对路径
     t.startsWith("~/") || // home
@@ -127,14 +148,69 @@ export function asFilePath(text: string): string | null {
 export type PasteSink = {
   insertImage: (opts: { src: string; alt?: string }) => void;
   insertAttachment: (opts: { name: string; href: string; size?: string }) => void;
+  /**
+   * 插入纯文本（光标处）。
+   *
+   * ⚠️ 只有**已接管粘贴**但剪贴板里既无文件也无图时才会用到它。
+   * 那时浏览器默认粘贴已经被 `preventDefault` 掉了 ⇒ 不自己插就会**静默丢内容**。
+   */
+  insertText: (text: string) => void;
 };
 
 /**
- * 智能粘贴：剪贴板里是「一条文件路径」时，按扩展名分派成图片或文件卡片。
+ * 一条路径 → 插成卡片（唯一分流点）。
+ * 图片走 image 节点（缩略图），其余走 attachment 节点（文件卡）。
+ */
+function insertPathAsCard(sink: PasteSink, path: string) {
+  const name = baseName(path) || path;
+  if (isImagePath(path)) sink.insertImage({ src: path, alt: name });
+  else sink.insertAttachment({ name, href: path });
+}
+
+/**
+ * 剪贴板里有没有「**二进制东西**」（真文件 / 图片）的迹象。
  *
- * ⚠️ 真文件（Finder 里复制文件）拿不到完整路径 —— 浏览器只给 `File` 对象。
- * 那条路要走 Tauri 的剪贴板命令（见 ides 的 `read_clipboard_files`），**这里拦下来不处理**，
- * 避免落成一堆垃圾文本。
+ * `dt.files` 是最硬的信号；types 里出现 `image/*` / `Files` /
+ * `public.file-url` 也算 —— 不同 WebView 给的形状不一样，三种都认。
+ */
+function looksLikeBinary(dt: DataTransfer): boolean {
+  if ((dt.files?.length ?? 0) > 0) return true;
+  const types = Array.from(dt.types ?? []);
+  return types.some(
+    (t) => t.startsWith("image/") || t === "Files" || t === "public.file-url"
+  );
+}
+
+/**
+ * ⭐ **智能粘贴：剪贴板 → 附件卡片。三级分流（文件 → 图片 → 文本）。**
+ *
+ * ══════════════════════════════════════════════════════════════
+ * 为什么三级都要走 Rust（前端拿不到）
+ * ══════════════════════════════════════════════════════════════
+ * | 用户干了什么 | webview 能给什么 | 缺什么 |
+ * |---|---|---|
+ * | Finder 复制文件 | 最多一个 `File` | **绝对路径**（安全模型刻意隐掉）|
+ * | 截屏 / 复制图像 | 像素（可能连 File 都不给） | **路径——磁盘上根本没这个文件** |
+ * | 复制一段文本 | 文本 | WKWebView 上 `readText()` 会被拒 |
+ *
+ * ⇒ 三条全部走 Rust 读原生 pasteboard（`clipboard_cmds.rs`）。
+ *   同一套路在 hermes-rs-ides 跑通过（那边 #1086 / #1086b / #1032）。
+ *
+ * ══════════════════════════════════════════════════════════════
+ * ⚠️ 「接管还是放行」是本函最需要小心的地方
+ * ══════════════════════════════════════════════════════════════
+ * `handlePaste` 返回 true = **浏览器默认插入被去掉**。所以接管的范围
+ * 必须刚好包住「我确实能处理」的那一部分，否则用户粘一段话就不见了。
+ *
+ * 判据（就下面这行）：
+ * ```
+ * 有普通文本、且没有二进制/路径迹象  ⇒ 放行（让浏览器自己插）
+ * 其余全部接管
+ * ```
+ * 为什么「连没文本也接管」：**截屏时剪贴板里可能既没 files 也没 types**，
+ * 而它恰恰是需要走 Rust 的那种。宁可接管后发现真没东西（什么也不插，无害），
+ * 也不要放行——放行会让浏览器往 markdown 里插一个 blob:/base64 的 `<img>`，
+ * 那会**直接污染存盘内容**。
  */
 export function makeSmartPaste(sink: PasteSink) {
   return $prose(
@@ -146,20 +222,64 @@ export function makeSmartPaste(sink: PasteSink) {
             const dt = event.clipboardData;
             if (!dt) return false;
 
-            // 有真文件对象 ⇒ 交给 Tauri 那层（它才拿得到路径）
-            if ((dt.files?.length ?? 0) > 0) return true;
+            const text = dt.getData("text/plain") ?? "";
+            const path = asFilePath(text);
+            const binary = looksLikeBinary(dt);
+            const hasText = text.trim().length > 0;
 
-            const path = asFilePath(dt.getData("text/plain"));
-            if (!path) return false;
+            // 唯一放行口：**真的是一段普通文本**（不像路径、也没有二进制）
+            if (!binary && !path && hasText) return false;
 
-            const name = baseName(path) || path;
-            if (isImagePath(path)) sink.insertImage({ src: path, alt: name });
-            else sink.insertAttachment({ name, href: path });
+            void pasteIntoPlace(sink, path, text);
             return true;
           },
         },
       })
   );
+}
+
+/**
+ * 接管后的实际分流。**异步**（要跨 IPC 问 Rust）。
+ *
+ * 顺序是有意的：
+ * 1. **文本就是路径** —— 最便宜的判断，且用户意图最明确（不用跑三步 IPC）
+ * 2. **文件** —— Finder 复制；多文件逐个插，顺序按 pasteboard 的
+ * 3. **图片** —— 截屏 / 右键复制图像；Rust 侧已落盘成临时 .png
+ * 4. **文本兑底** —— 前三级都空（比如剪贴板只有 HTML）
+ */
+async function pasteIntoPlace(
+  sink: PasteSink,
+  pathFromText: string | null,
+  rawText: string
+) {
+  // ① 粘的就是一条路径（可能带引号）⇒ 直接变卡片
+  if (pathFromText) {
+    insertPathAsCard(sink, pathFromText);
+    return;
+  }
+
+  // ② 剪贴板里的**文件**（Finder 复制）—— 空数组 = 「没文件」，不是错
+  const files = await ipc
+    .call("readClipboardFiles", {})
+    .catch(() => [] as string[]);
+  if (files.length > 0) {
+    for (const p of files) insertPathAsCard(sink, p);
+    return;
+  }
+
+  // ③ 剪贴板里的**图片**（截屏 / 右键「复制图像」）
+  const imgPath = await ipc
+    .call("readClipboardImage", {})
+    .catch(() => "");
+  if (imgPath) {
+    insertPathAsCard(sink, imgPath);
+    return;
+  }
+
+  // ④ 兑底：纯文本。走到这里说明粘贴已经被接管了，不插就是静默丢。
+  const txt = await ipc.call("readClipboardText", {}).catch(() => "");
+  const finalText = txt || rawText;
+  if (finalText) sink.insertText(finalText);
 }
 
 /**
