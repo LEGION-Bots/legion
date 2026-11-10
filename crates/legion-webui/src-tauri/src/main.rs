@@ -645,6 +645,8 @@ mod hotkey_cmds;
 mod logging_bridge;
 /// ⭐ 偏好设置的 IPC 转发（业务在 `legion_core::preferences`）。
 mod pref_cmds;
+/// ⭐ MCP 订阅源 + hub 缓存的转发（#355 P2）
+mod registry_cmds;
 mod todo_cmds;
 
 /// 建主窗口 —— **并且在 webview 层把导航拦死**。
@@ -1025,6 +1027,11 @@ fn main() {
             stop_mcp_server,
             call_mcp_tool,
             read_mcp_ui_resource,
+            // ⭐ MCP 订阅源 + hub 缓存（#355 P2）—— 落盘 `~/.legion/registries.toml`
+            //    和 `~/.legion/mcp/hub-cache/<id>.json`，业务全在 legion-core
+            registry_cmds::list_mcp_registries,
+            registry_cmds::save_mcp_registries,
+            registry_cmds::get_mcp_hub_cache,
             // ⭐ 工作台注册（2026-11-02）—— 开/关 tab 只记「拥有什么」，
             //    真正装工具在 turn 开始时（见 legion-ides 的 workbench_refresh）
             agent_cmds::attach_workbench,

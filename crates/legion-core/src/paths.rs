@@ -350,6 +350,40 @@ impl Roots {
         self.data.join("mcp")
     }
 
+    /// ⭐ **hub 缓存目录**（`~/.legion/mcp/hub-cache/`）—— 一个源一个 `<source-id>.json`。
+    ///
+    /// ## 为什么是「源的缓存」而不是「一张大表」
+    ///
+    /// 判据：**一个源挂了不该让另一个源的缓存失效。** 一个大文件里混着所有源，
+    /// 任何一次写都要重写全部 —— 写到一半崩了，整批缓存全丢（含那些本来好的源）。
+    ///
+    /// ## ⚠️ 为什么放 `~/.legion` 而不是 `localStorage`
+    ///
+    /// ① 可能含**内网地址**（企业 registry 的 URL 不该进前端可读的跨页存储）
+    /// ② 跟用户数据同类，该跟着 `~/.legion` 走（`LEGION_HOME` 隔离才管得住）
+    ///
+    /// ## ⚠️ 缓存是「③ 可重建的」，不是资产
+    ///
+    /// 删了能重新拉 —— 但**它跟 `mcp/*.toml` 同在 `mcp/` 下**，所以清理时
+    /// 必须按子目录区分（`hub-cache/` 可删，`*.toml` 不可删）。
+    pub fn hub_cache(&self) -> PathBuf {
+        self.mcp().join("hub-cache")
+    }
+
+    /// ⭐ **订阅源列表**（`~/.legion/registries.toml`）—— 用户资产，卸载不删。
+    ///
+    /// ## 为什么是 `registries.toml` 而不是 `mcp/registries.toml`
+    ///
+    /// 它不是「某个 MCP server 的配置」，是**平台级的偏好**（跟 `hotkeys.json` /
+    /// `preferences.json` 同级）。放进 `mcp/` 会被 `load_from_dir` 的
+    /// `.toml` 前缀扫到 —— 那不是 server 配置，扫进去会当成坏配置报错。
+    ///
+    /// ⚠️ 这条不是洁癖：`mcp/*.toml` 的「文件名 = server id」是**注册表的键**，
+    /// 多一个非 server 的 toml 进去，`failed` 列表里就永远挂一条。
+    pub fn registries(&self) -> PathBuf {
+        self.data.join("registries.toml")
+    }
+
     /// ⭐ **秘密目录**（`~/.legion/secrets/`）—— `${secret:名字}` 的真值住这儿。
     ///
     /// ## 为什么跟 `mcp/` 分开

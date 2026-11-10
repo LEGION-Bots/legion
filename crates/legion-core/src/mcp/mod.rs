@@ -24,12 +24,18 @@
 //! 单测不该依赖 `npx` 和网络（那会让 `cargo test -p legion-core` 变慢变脆）。
 
 pub mod client;
+/// ⭐ **hub 缓存**（`~/.legion/mcp/hub-cache/<source-id>.json`）—— issue #355 / P2。
+///
+/// 只存**公开元信息**（归一化后的 `HubEntry[]`），结构上装不下凭据。
+/// ⚠️ 文件不存在 ⇒ `Ok(None)`，**不是空数组** —— 「没拉过」和「拉到空的」是两件事。
+pub mod hub_cache;
 pub mod inprocess;
 pub mod loader;
 pub mod manager;
 pub mod transport;
 
 pub use client::McpClient;
+pub use hub_cache::HubCache;
 pub use inprocess::InProcessTransport;
 pub use loader::{LoadFailure, LoadReport, LoadWarning};
 pub use manager::{spawn_start_all, start_all, McpManager, StartReport};

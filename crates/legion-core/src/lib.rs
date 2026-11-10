@@ -159,6 +159,13 @@ pub mod prefs;
 /// 这是**行为偏好**（不参与任何匹配）。塞一起将来拆不开。
 pub mod preferences;
 
+/// ⭐ **MCP 订阅源列表**（`~/.legion/registries.toml`）—— issue #355 / P2。
+///
+/// 回答「**从哪几处找可装的 MCP server**」，只此一件。
+/// ⚠️ 不拉网络（拉取归前端 `HubSource`）、不是已装列表（那是 `mcp/*.toml`）。
+/// ⚠️ `secret_ref` **只存名字**，类型里根本没有能装真值的字段。
+pub mod registries;
+
 /// ⭐ **秘密存储**（`~/.legion/secrets/<名字>`，600）—— `${secret:名字}` 的真值。
 ///
 /// 判据：**配置可以到处飞（`mcp/*.toml` 里只留引用），真值只留在原地。**
