@@ -120,7 +120,9 @@ mod tests {
     /// 顺带：`remove_dir_all` 那一步本来就没意义（目录是 `create_dir_all` 刚建的），
     /// 却制造了一个「删完到再用之间」可以被别人踩的时间窗口 —— 现在整段消失。
     fn tmp_dir(tag: &str) -> tempfile::TempDir {
-        tempfile::TempDir::with_prefix(&format!("legion-prefs-{tag}-")).expect("建测试目录")
+        // ⚠️ 不要写成 `&format!(…)` —— clippy 的 `needless_borrows_for_generic_args`
+        //    会报（`with_prefix` 收 `impl AsRef<Path>`，`String` 直接就能用）。
+        tempfile::TempDir::with_prefix(format!("legion-prefs-{tag}-")).expect("建测试目录")
     }
 
     fn sample() -> Sample {
