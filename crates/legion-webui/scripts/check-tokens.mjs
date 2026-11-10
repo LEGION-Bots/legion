@@ -115,13 +115,51 @@ for (const file of walk(SRC)) {
   let inStyle = isCss; // 纯 .css 文件整份都是样式
   let count = 0;
   let inBlockComment = false; // ⚠️ 块注释状态机，见下面的 `codeOnly`
+  let inHtmlComment = false; // ⚠️ HTML 注释状态机，见下面的 `noHtml`
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
 
+    /**
+     * ⚠️⚠️ **先剥 HTML 注释，再判断 `<style>`** —— 否则注释里提到 `<style>`
+     * 就会把 `inStyle` 提前打开，把**模板区**当成样式扫。
+     *
+     * 实测踩到（2026-11-10，v18）：我在 App.svelte 的模板注释里写了一句
+     *
+     *     `--wb-overlay-w` 由 CSS 按 `data-tier` 给（见下方 `<style>`）…
+     *
+     * 闸门就在**这一行**打开了 `inStyle`，于是从 976 行到真正的 `<style>`（1146）
+     * 之间 170 行模板全被当样式代码扫 —— 其中注释里的 issue 号 `#321`
+     * 又被当成 3 位 hex 色值，报了一个**完全莫名其妙的假阳性**。
+     *
+     * ⇒ 判据同 #328 那次：**凡是按行做文本匹配的闸门，都得分清「注释」和「代码」**。
+     *    那次只剥了 CSS 的 `/* *\/`，这次补上 HTML 的 `<!-- -->`。
+     */
+    let noHtml = line;
+    if (inHtmlComment) {
+      const end = noHtml.indexOf("-->");
+      if (end === -1) {
+        noHtml = "";
+      } else {
+        noHtml = noHtml.slice(end + 3);
+        inHtmlComment = false;
+      }
+    }
+    for (;;) {
+      const start = noHtml.indexOf("<!--");
+      if (start === -1) break;
+      const end = noHtml.indexOf("-->", start + 4);
+      if (end === -1) {
+        noHtml = noHtml.slice(0, start);
+        inHtmlComment = true;
+        break;
+      }
+      noHtml = noHtml.slice(0, start) + noHtml.slice(end + 3);
+    }
+
     if (!isCss) {
-      if (/<style[^>]*>/.test(line)) inStyle = true;
-      if (/<\/style>/.test(line)) inStyle = false;
+      if (/<style[^>]*>/.test(noHtml)) inStyle = true;
+      if (/<\/style>/.test(noHtml)) inStyle = false;
     }
     if (!inStyle) continue;
 
