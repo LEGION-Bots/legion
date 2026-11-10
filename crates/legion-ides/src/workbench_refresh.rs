@@ -73,7 +73,9 @@ pub trait MountSource: Send + Sync {
     ///
     /// ⚠️ 未就绪 ⇒ **`Err`，不是空 `Vec`**。
     /// 空的话调用方只会「少几个工具」，而不知道为什么 —— 假绿灯。
-    fn build_tools(&self, server_id: &str) -> Result<Vec<Arc<dyn Tool>>, String>;
+    /// ⚠️ `agent_id` 必须传：挂载是「挂给**谁**」，不是「挂什么」。
+    /// TTL 续期要靠它把「用过了」记在正确的 agent 头上（#314 批 3）。
+    fn build_tools(&self, agent_id: &str, server_id: &str) -> Result<Vec<Arc<dyn Tool>>, String>;
 }
 
 /// turn 开始时按注册表对齐 toolset。
@@ -138,10 +140,37 @@ impl WorkbenchRefreshHook {
             self.toolset.remove(&name);
         }
 
+        // ── ①.5 TTL 扫描（#314 批 3）──
+        //
+        // ## 为什么放在这里（turn 边界）
+        //
+        // 整个注册表的设计就是「只在 turn 开始改工具集」—— 别的地方摘了
+        // **既不生效也白改**（工具集要等下一个 turn 才重新对齐）。
+        // 而且①已经把旧 MCP 工具清掉了，这里摘完直接进②重装，
+        // 天然就是「这一 turn 的工具集 = 扫描后的注册表」。
+        //
+        // ⚠️ 顺序必须是「先扫后装」。反过来的话，过期的那个这一 turn
+        // 还会被装进去 —— 摘了个寂寞。
+        let expired = self
+            .registry
+            .lock()
+            .unwrap()
+            .sweep_expired(crate::mcp_registry::ATTACH_TTL);
+        for (agent, server) in &expired {
+            // ⚠️ 只报**自己**的 —— 扫的是全局表，但别的 agent 过期跟这个 hook 无关
+            if agent == &self.agent_id {
+                eprintln!(
+                    "[workbench-refresh] agent={agent} 的 {server} 超过 TTL 未使用，已摘掉 \
+                     （再要用得重新 attach；server 进程本身不停）"
+                );
+            }
+        }
+
+        // ── ② 按注册表重装 ──
         // ── ② 按注册表重装 ──
         let servers = self.registry.lock().unwrap().servers_of(&self.agent_id);
         for server_id in servers {
-            match self.source.build_tools(&server_id) {
+            match self.source.build_tools(&self.agent_id, &server_id) {
                 Ok(tools) => {
                     for t in tools {
                         report.installed.push(t.spec().name.clone());
@@ -222,7 +251,7 @@ pub trait MountNow: Send + Sync {
     ///
     /// ⚠️ 失败必须 `Err`（不是空 `Vec`）—— 空的话调用方只会「少几个工具」，
     /// 而 hint 里说「已生效」就成了假绿灯（issue #216 判据 5）。
-    fn mount_now(&self, server_id: &str) -> Result<Vec<String>, String>;
+    fn mount_now(&self, agent_id: &str, server_id: &str) -> Result<Vec<String>, String>;
 }
 
 /// 真实现：`MountSource`（工具从哪来）+ `ToolSet`（装到哪去）。
@@ -238,13 +267,13 @@ impl ToolsetMounter {
 }
 
 impl MountNow for ToolsetMounter {
-    fn mount_now(&self, server_id: &str) -> Result<Vec<String>, String> {
-        // ⚠️ **只加不清**（跟 `refresh()` 的全量重建刻意不同）：
-        //    全量重建会把别的 server 的工具先删后装，中间某个 mount 失败就白丢工具。
-        //    attach 一个 server 不该有「顺带影响别人」的能力。
-        //
-        // 重复 attach 幂等：`ToolSet::add` 是同名替换。
-        let tools = self.source.build_tools(server_id)?;
+    fn mount_now(&self, agent_id: &str, server_id: &str) -> Result<Vec<String>, String> {
+        let _ = agent_id; // 已由 attach 记过起始时间；这里只负责装
+                          //    全量重建会把别的 server 的工具先删后装，中间某个 mount 失败就白丢工具。
+                          //    attach 一个 server 不该有「顺带影响别人」的能力。
+                          //
+                          // 重复 attach 幂等：`ToolSet::add` 是同名替换。
+        let tools = self.source.build_tools(agent_id, server_id)?;
         let mut names = Vec::with_capacity(tools.len());
         for t in tools {
             names.push(t.spec().name.clone());
@@ -261,10 +290,12 @@ impl MountNow for ToolsetMounter {
 pub struct ManagerMountSource {
     pub manager: Arc<Mutex<legion_core::McpManager>>,
     pub caller: Arc<dyn legion_core::WorkbenchCaller>,
+    /// agent 域注册表 —— **只为 TTL 续期**（#314 批 3）
+    pub registry: Arc<Mutex<McpRegistry>>,
 }
 
 impl MountSource for ManagerMountSource {
-    fn build_tools(&self, server_id: &str) -> Result<Vec<Arc<dyn Tool>>, String> {
+    fn build_tools(&self, agent_id: &str, server_id: &str) -> Result<Vec<Arc<dyn Tool>>, String> {
         let mount = self
             .manager
             .lock()
@@ -272,13 +303,65 @@ impl MountSource for ManagerMountSource {
             .mount(server_id)
             .map_err(|e| format!("{e:?}"))?;
 
-        Ok(WorkbenchTool::from_mount(&mount, Arc::clone(&self.caller))
+        // ⭐ 包一层「用过了就续期」（#314 批 3）
+        //
+        // ## 为什么包在这里，而不是改 `WorkbenchTool`
+        //
+        // `WorkbenchTool` 在 core 侧只认 `WorkbenchCaller`，它不知道
+        // 「注册表 / agent」这些适配层的概念 —— 让它认识就是**越层**。
+        // 这里（legion-ides）正好两边都够得着，装饰器是最小切面。
+        //
+        // ## ⚠️ 续期放在**调用之后**，且不看成败
+        //
+        // TTL 要回答的是「这段时间你还用它吗」。agent **发起**了一次调用
+        // 就说明它还指望这个 server —— 哪怕工具返回业务错、哪怕 server 正好挂了
+        // （那说明它更需要，不是更不需要）。
+        //
+        // 只在成功时续期会得出荒唐结果：**一个一直报错的 server 反而被摘掉**，
+        // 而 agent 正在努力用它。
+        let touched_caller: Arc<dyn legion_core::WorkbenchCaller> = Arc::new(TouchCaller {
+            inner: Arc::clone(&self.caller),
+            registry: Arc::clone(&self.registry),
+            agent_id: agent_id.to_string(),
+        });
+
+        Ok(WorkbenchTool::from_mount(&mount, touched_caller)
             .into_iter()
             .map(|t| Arc::new(t) as Arc<dyn Tool>)
             .collect())
     }
 }
 
+/// ⭐ **「用过了」这个事件** —— 把 TTL 起点刷新到今天（#314 批 3）。
+///
+/// 它只做一件事：转给注册表。**不做决策**（要不要续、续多久都不在这里判断）。
+///
+/// ⚠️ 注册表锁中毒时**不 panic**：工具已经调完了，结果必须照常返回 ——
+/// 续期失败只是「这次没续上，它可能早一点过期」，不该让一次成功的调用变成失败。
+struct TouchCaller {
+    inner: Arc<dyn legion_core::WorkbenchCaller>,
+    registry: Arc<Mutex<McpRegistry>>,
+    agent_id: String,
+}
+
+impl legion_core::WorkbenchCaller for TouchCaller {
+    fn call_tool(
+        &self,
+        server_id: &str,
+        tool: &str,
+        args: serde_json::Value,
+    ) -> Result<serde_json::Value, legion_core::domain::mcp::McpError> {
+        // ⚠️ 先拿结果，再续期 —— 顺序反了的话，调用 panic 就不会续期，
+        //    而「发起过」这件事已经发生了。
+        let out = self.inner.call_tool(server_id, tool, args);
+        if let Ok(mut reg) = self.registry.lock() {
+            reg.touch(&self.agent_id, server_id);
+            // ⚠️ 返回值**故意忽略**：`false` = 它本来就没挂着。
+            //    那不是错误（能调到工具就说明当时挂着），只是没必要补记。
+        }
+        out
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -290,7 +373,11 @@ mod tests {
     }
 
     impl MountSource for FakeSource {
-        fn build_tools(&self, server_id: &str) -> Result<Vec<Arc<dyn Tool>>, String> {
+        fn build_tools(
+            &self,
+            _agent_id: &str,
+            server_id: &str,
+        ) -> Result<Vec<Arc<dyn Tool>>, String> {
             if self.broken.iter().any(|b| b == server_id) {
                 return Err(format!("{server_id} 没就绪"));
             }

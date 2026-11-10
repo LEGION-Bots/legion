@@ -485,7 +485,7 @@ impl LegionMcpTool {
         //    `WorkbenchRefreshHook` 会再试一次。但 hint 必须**如实说没装上**，
         //    不能让 agent 以为能用（issue #216 判据 5：hint 是判据的一部分）。
         let (live, live_why) = match &self.mount_now {
-            Some(m) => match m.mount_now(&id) {
+            Some(m) => match m.mount_now(&agent, &id) {
                 Ok(names) => (Some(names), None),
                 Err(e) => (None, Some(e)),
             },

@@ -74,7 +74,7 @@ struct FakeSource {
 }
 
 impl MountSource for FakeSource {
-    fn build_tools(&self, server_id: &str) -> Result<Vec<Arc<dyn Tool>>, String> {
+    fn build_tools(&self, _agent_id: &str, server_id: &str) -> Result<Vec<Arc<dyn Tool>>, String> {
         if self.broken.iter().any(|b| b == server_id) {
             return Err(format!("{server_id} 没就绪（测试故意）"));
         }
@@ -96,9 +96,9 @@ struct RecordingMounter {
 }
 
 impl MountNow for RecordingMounter {
-    fn mount_now(&self, server_id: &str) -> Result<Vec<String>, String> {
+    fn mount_now(&self, _agent_id: &str, server_id: &str) -> Result<Vec<String>, String> {
         self.calls.lock().unwrap().push(server_id.to_string());
-        self.inner.mount_now(server_id)
+        self.inner.mount_now(_agent_id, server_id)
     }
 }
 
@@ -388,8 +388,7 @@ fn mount_now_只加不清() {
             broken: vec![],
         }),
     );
-
-    let got = m.mount_now("probe").unwrap();
+    let got = m.mount_now("t1", "probe").unwrap();
     assert_eq!(got, vec!["mcp_probe__echo"]);
 
     assert_eq!(
@@ -409,6 +408,6 @@ fn mount_now_失败要报错_而不是空列表() {
             broken: vec!["probe".to_string()],
         }),
     );
-    let e = m.mount_now("probe").unwrap_err();
+    let e = m.mount_now("t1", "probe").unwrap_err();
     assert!(e.contains("没就绪"), "{e}");
 }
