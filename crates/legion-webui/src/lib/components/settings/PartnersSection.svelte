@@ -544,6 +544,11 @@
 
 <!-- ══════════ 列表 ══════════ -->
 {#if view === "list"}
+  <!-- ⭐ 根容器：撑满 .main 的高度。
+       ⚠️ 不写死 min-height —— 煊 2026-11-10：
+       「不要怕空 应该撑满就撑满。现在 东西少而已，将来会变多的。」
+       东西少的时候留白是对的，但不能靠固定高度把面板钉死。 -->
+  <div class="partners-root">
   <div class="head">
     <h2>{t().settings.navPartners}</h2>
     <p class="sub">{t().settings.partnersSub}</p>
@@ -568,7 +573,7 @@
     <!-- ⭐ 通讯录（v3 稿）—— 一行一个人，微信 / 企业微信那种。
          ⚠️ 不是工牌墙：卡片网格在窄屏会参差、宽屏大片留白，
             「一行就是一行」没有重排这件事 ⇒ 响应式天然好（实测 719→320 行高不变）。 -->
-    <div class="split" class:has-sel={!!selected}>
+    <div class="contacts" class:has-sel={!!selected}>
       <div class="pane-left">
         <div class="search">
           <input
@@ -583,7 +588,7 @@
           {#each visible as a (a.id)}
             {@const name = a.nickname || a.id}
             <button
-              class="row"
+              class="prow"
               class:sel={selected === a.id}
               data-testid="partner-{a.id}"
               onclick={() => (selected = a.id)}
@@ -594,7 +599,6 @@
                 <!-- ⚠️ 昵称跟 id 相同 ⇒ 不重复显示 id（"adai adai" 是噪音） -->
                 {#if a.nickname && a.nickname !== a.id}<span class="rid">{a.id}</span>{/if}
               </span>
-              <span class="rarrow" aria-hidden="true">›</span>
             </button>
           {:else}
             <!-- ⚠️ 搜不到 ≠ 一个都没有 —— 这两种空必须分开说 -->
@@ -663,6 +667,7 @@
       </div>
     </div>
   {/if}
+  </div>
 
 <!-- ══════════ 创建 ══════════ -->
 {:else}
@@ -1043,10 +1048,28 @@
 
      ⚠️ 用 @container 不用 @media：**判据是「面板自己多宽」而不是「窗口多宽」**
         （设置面板宽度 ≠ 窗口宽度，用媒体查询会不准）。 */
-  .split {
+  /* ⭐ 撑满 —— 让 .contacts 吃掉剩余高度，列表和详情各自滚。
+     ⚠️ 留白是正常的（东西少的时候），但不能靠固定高度把面板钉在 380px。 */
+  .partners-root {
+    display: flex;
+    flex-direction: column;
+    /* 100% = .main 的内容盒高度（它有确定高度，来自 flex:1） */
+    height: 100%;
+    min-height: 0;
+  }
+  .head {
+    flex: 0 0 auto;
+  }
+
+  /* ⚠️ 叫 `.contacts` 不叫 `.split` —— 创建页那边已经有一个 `.split`（左右分栏表单），
+     同名会互相覆盖（实测：那边 `align-items: flex-start` 盖掉了这里的 `stretch`，
+     结果两栏都不撑满）。 */
+  .contacts {
     display: flex;
     align-items: stretch;
-    min-height: 380px;
+    /* ⭐ 弹性吃掉剩余高度；min-height 0 让内部滚动生效（否则会撑破） */
+    flex: 1 1 auto;
+    min-height: 0;
     border: 1px solid var(--border);
     border-radius: var(--r-sm);
     overflow: hidden;
@@ -1096,41 +1119,47 @@
     overflow-y: auto;
     padding: 4px 0;
   }
-  .row {
+  /* ⭐ item 的样子**照抄侧栏的会话项**（Sidebar.svelte 的 `.agent`）——
+     同一个应用里「一行一个人」只该有一种长相，不另发明一套。
+     实测差异点：侧栏是 **9px 圆角方块 + 琥珀色头像**，不是蓝色圆形。 */
+  /* ⚠️ 叫 `.prow` 不叫 `.row` —— 创建页那边已有 `.row`（表单行 `padding: 4px 20px`
+     + 虚线分隔），同名会盖掉这里的内边距（实测发生）。 */
+  .prow {
+    width: 100%;
     display: flex;
     align-items: center;
-    gap: var(--sp-2);
-    width: 100%;
-    padding: var(--sp-2);
-    font: inherit;
-    text-align: left;
-    background: transparent;
+    gap: 9px;
+    padding: var(--sp-2) var(--sp-3);
     border: 0;
-    border-radius: 0;
-    color: inherit;
+    background: transparent;
     cursor: pointer;
-    /* ⚠️ 悬停用底色不用边框 —— 边框会在相邻行间抖动 */
-    transition: background 0.08s;
+    border-radius: var(--r-item);
+    text-align: left;
+    font-family: inherit;
+    color: inherit;
+    transition: background 0.13s;
   }
-  .row:hover {
+  .prow:hover {
     background: var(--hover);
   }
-  /* 选中态 —— 左侧一条竖线（比整行底色轻，不与 hover 打架） */
-  .row.sel {
-    background: var(--accent-soft);
-    box-shadow: inset 2px 0 0 var(--accent);
+  /* 选中态跟侧栏一致：用 pane-2 变亮，不用 accent 底色（太重） */
+  .prow.sel {
+    background: var(--pane-2);
+  }
+  .prow.sel .rname {
+    font-weight: var(--fw-medium);
   }
   .rav {
-    flex: 0 0 auto;
-    width: 28px;
-    height: 28px;
-    border-radius: 50%;
+    width: 30px;
+    height: 30px;
+    flex: 0 0 30px;
+    border-radius: 9px;
     display: grid;
     place-items: center;
-    font-size: 11.5px;
-    font-weight: 650;
-    color: var(--pane);
-    background: var(--grp-1);
+    font-size: var(--fs-name);
+    font-weight: var(--fw-strong);
+    background: var(--accent-soft);
+    color: var(--accent);
     user-select: none;
   }
   .rbody {
@@ -1153,12 +1182,6 @@
     color: var(--text-4);
     flex: 0 0 auto;
   }
-  .rarrow {
-    flex: 0 0 auto;
-    font-size: 14px;
-    line-height: 1;
-    color: var(--text-4);
-  }
 
   /* ══════════ 右栏：详情 ══════════ */
   .dbody {
@@ -1177,16 +1200,16 @@
     border-bottom: 1px solid var(--border);
   }
   .dav {
-    flex: 0 0 auto;
+    flex: 0 0 44px;
     width: 44px;
     height: 44px;
-    border-radius: 50%;
+    border-radius: 13px;
     display: grid;
     place-items: center;
     font-size: 17px;
-    font-weight: 650;
-    color: var(--pane);
-    background: var(--grp-1);
+    font-weight: var(--fw-strong);
+    background: var(--accent-soft);
+    color: var(--accent);
     user-select: none;
   }
   .dtitle {
@@ -1288,10 +1311,12 @@
 
   /* ⭐ 窄屏：单栏 + 详情覆盖层（< 660px 双栏必崩） */
   @container (max-width: 660px) {
-    .split {
+    /* 窄屏：一次只显示一栏，高度照样撑满 */
+    .contacts {
       display: block;
       position: relative;
-      min-height: 340px;
+      flex: 1 1 auto;
+      min-height: 0;
     }
     .pane-left {
       border-right: none;
@@ -1303,10 +1328,10 @@
       z-index: 5;
     }
     /* 选中了人 ⇒ 详情盖上来，列表藏起来 */
-    .split.has-sel .pane-right {
+    .contacts.has-sel .pane-right {
       display: flex;
     }
-    .split.has-sel .pane-left {
+    .contacts.has-sel .pane-left {
       visibility: hidden;
     }
     .dback {
