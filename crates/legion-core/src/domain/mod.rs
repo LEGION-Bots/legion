@@ -81,6 +81,73 @@ pub struct AgentProfile {
     /// ⚠️ `None` = **从没设定过**（老 profile）。UI 显示「未设定」，
     /// **绝不能编一组默认值** —— 那等于平台替它决定「你是谁」。
     pub personality: Option<Personality>,
+
+    /// **组织归属**（组 / 项目）—— ⚠️ **预留字段，当前恒为 `None`**。
+    ///
+    /// ## 为什么现在就加（#354，煊 2026-11-10）
+    ///
+    /// > 将来做简单的组织能力，比如组队（group）、总管 agent（leader）
+    /// > 这样的职位身份安排……本质上就是给 agent 真源打标签然后统一 get。
+    ///
+    /// 位置先占住，让 `agent-info` 感知块有地方读。
+    ///
+    /// ## ⚠️ 为什么**不落盘**（关键决策）
+    ///
+    /// 煊 2026-11-10：
+    /// > group role 我们只能预留 其实没有任何功能
+    /// > group = none / role = 普通成员 / **只能这样**……
+    ///
+    /// ⇒ **没有写路径就不该落盘** —— `ProfileStore` 现在只有 create/delete/list，
+    /// 没有 `update`。写不进去的持久化是假的（读得到 `legion.toml` 里的值
+    /// 但永远写不进去，比不读更误导）。
+    ///
+    /// 等真要做组织功能时：加 `ProfileStore::update` + 原子写 `legion.toml`
+    /// + 这里改成真读。**那时才动写路径。**
+    pub group: Option<String>,
+
+    /// **组织角色** —— ⚠️ **预留字段，当前恒为 [`AgentRole::NormalMember`]**。
+    ///
+    /// 同 [`Self::group`]：只占位、不落盘、无功能。
+    ///
+    /// ⚠️ 用枚举不用 `String`：角色是**有限集合**，自由文本会长出
+    /// 「leader」/「Leader」/「总管」三种写法的同一个意思
+    /// （同 [`Personality`] 那条「不许自由文本」的理由）。
+    pub role: AgentRole,
+}
+
+/// **agent 在组织里的角色** —— ⚠️ 当前只有定义，没有功能（#354 预留）。
+///
+/// ## ⚠️ 为什么现在就定义
+///
+/// 不加的话 `AgentProfile` 只有 `group`，而「谁是总管」无处表达。
+/// 定义了但大家恒等于 `NormalMember`，**行为上完全没变化** ——
+/// 这是「预留」的正确形状：**类型存在，取值唯默认**。
+///
+/// ## ⚠️ `Default` 必须是 `NormalMember`
+///
+/// 「没设置」= 普通成员，**不是** Leader。默认值决定了「忘了设」的后果 ——
+/// 往安全侧倒（谁都不是总管）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentRole {
+    /// 普通成员（**默认**）
+    #[default]
+    NormalMember,
+    /// 总管 —— 将来用来做「派活给别的 agent」（#354 阶段 5 之后的事）
+    Leader,
+}
+
+impl AgentRole {
+    /// 渲染成 HUD 里的那个词（**英文** —— HUD 是纯数据仪表盘）。
+    ///
+    /// ⚠️ `match` 是穷尽的 ⇒ 将来加角色**编译不过**，不靠「记得改」。
+    ///    （同 `McpState::from_status` 那条：结构挡错优于纪律。）
+    pub fn render(self) -> &'static str {
+        match self {
+            Self::NormalMember => "member",
+            Self::Leader => "leader",
+        }
+    }
 }
 
 /// **个性底色** —— 4 个对立轴（每轴取一端或不选）+ 1 个自定义标签。

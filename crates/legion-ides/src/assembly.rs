@@ -549,6 +549,22 @@ pub struct SensingTarget {
     /// 要么做成必填，要么在漏掉的地方喊一声。** 这里选后者 ——
     /// 因为它确实有「测试环境没有 manager」这个合法场景。
     pub mcp_inventory: Option<Arc<dyn legion_core::sensing::McpInventorySource>>,
+
+    /// ⭐ **同事名册**（#354）—— 「有哪些同事、各在哪个组什么角色」。
+    ///
+    /// `None` ⇒ HUD 里没有 `agents:` 行。
+    /// ⚠️ 这**不是错误**：只有一个 agent 时本来就没有「同事」这个概念
+    /// （`AgentInfoSensor` 在 `peers.len() <= 1` 时也返回空）。
+    pub agent_roster: Option<Arc<dyn legion_core::sensing::AgentRoster>>,
+
+    /// ⭐ **同事态势源**（#354）—— 「谁在忙」。
+    ///
+    /// `None` ⇒ HUD 里没有 `agents busy:` 行（等于所有人都闲着）。
+    ///
+    /// ⚠️ 跟 `agent_roster` 分开传：名册可以来自磁盘（廉价、稳定），
+    /// 态势必须来自**进程内 host**（§1.1 状态一致性）。
+    /// 两个来源天然不同，硬合成一个参数反而不好装配。
+    pub agent_activity: Option<Arc<dyn legion_core::sensing::AgentActivitySource>>,
 }
 
 /// 把感知 hook 装到 agent 上（issue #145）。
@@ -596,15 +612,72 @@ fn install_sensing(agent: Agent, sensing: Option<SensingTarget>) -> Agent {
             ),
         }
 
+        // ⭐⭐ 同事通讯录（#354）—— **稳定块，插在 `time` 之前**。
+        //
+        // ## 顺序为什么在这里（煊 2026-11-10 拍板拆成两个 sensor）
+        //
+        // | sensor | 多久变一次 |
+        // |---|---|
+        // | `agent-info` | **加 / 删 agent 才变**（比 time 稳得多） |
+        // | `time` | 每分钟 |
+        // | `session-focus` | 用户随时可能切走 |
+        // | `agent-status` | **每轮都可能变**（最易变 ⇒ 排最后） |
+        //
+        // ⇒ 通讯录排在 `time` 前，每分钟的 time 变化不会带着它重算。
+        if let Some(roster) = &t.agent_roster {
+            sensors = super::sensing_hook::SensingHook::with_agent_info(
+                sensors,
+                Arc::new(legion_core::sensing::AgentInfoSensor::new(
+                    t.agent_id.clone(),
+                    roster.clone(),
+                )),
+            );
+        } else if t.agent_activity.is_some() {
+            // ⚠️ 有态势源却没名册 ⇒ 态势 sensor 无从遍历（它靠 roster 拿名单）
+            tracing::warn!(
+                target: "legion::sensing",
+                agent = %t.agent_id,
+                "SensingTarget 有 agent_activity 但没 agent_roster —— \
+                 态势感知装不上（它要靠名册才能遍历同事）"
+            );
+        }
+
         // ⚠️ session-focus 放**最后** —— 它最容易变（用户随时可能切走），
         //    而 prompt caching 是前缀匹配，易变的必须靠后。
+        //
+        // ⭐ 但 `agent-status` 比它还易变（每轮都可能变）⇒ status 在 session-focus 之后。
         sensors = super::sensing_hook::SensingHook::with_session_focus(
             sensors,
             Arc::new(legion_core::sensing::SessionFocusSensor::new(
-                t.agent_id,
+                // ⚠️ clone 而不是 move —— 后面还要用它装 agent-status（#354）
+                t.agent_id.clone(),
                 t.active_agent,
             )),
         );
+
+        // ⭐⭐ 同事态势（#354）—— **最不稳定，排最后**。
+        //
+        // ⚠️ 顺序：`agent-info`（稳定）在前 → `session-focus`（切走才变）在中间
+        //    → `agent-status`（**每轮都可能变**）在最后。
+        //    反过来会让每轮都变的态势挡在稳定的内容前面，
+        //    等于**主动放弃**前面所有行的缓存收益。
+        if let (Some(roster), Some(activity)) = (&t.agent_roster, &t.agent_activity) {
+            sensors = super::sensing_hook::SensingHook::with_agent_status(
+                sensors,
+                Arc::new(legion_core::sensing::AgentStatusSensor::new(
+                    t.agent_id.clone(),
+                    roster.clone(),
+                    activity.clone(),
+                )),
+            );
+        } else if t.agent_roster.is_some() {
+            tracing::warn!(
+                target: "legion::sensing",
+                agent = %t.agent_id,
+                "SensingTarget 有 agent_roster 但没 agent_activity —— \
+                 这个 agent 能看到同事名单，但**不知道谁在忙**"
+            );
+        }
     }
 
     let hook: Arc<dyn ides_core::Hook> = Arc::new(super::sensing_hook::SensingHook::new(sensors));

@@ -62,6 +62,10 @@ async fn system_prompt_with(inventory: Option<Arc<dyn McpInventorySource>>) -> S
             agent_id: "t1".to_string(),
             active_agent: Arc::new(MemoryActiveAgent::new()),
             mcp_inventory: inventory,
+            // #354：这个测试不测同事感知 ⇒ 两个都留空
+            // （`AgentInfoSensor` 在 roster=None 时根本不装）
+            agent_roster: None,
+            agent_activity: None,
         })
         .build();
 
