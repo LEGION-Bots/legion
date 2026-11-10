@@ -3,6 +3,7 @@
   import { getSubmitModeStore } from "$lib/editor/submit-mode.svelte";
   import { contentWidth } from "$lib/layout/columns";
   import { isStreaming, type ChatMessage } from "$lib/chat/reducer";
+  import { createDraftStore, switchDraft } from "$lib/chat/drafts";
   import type { Agent } from "$lib/workbench/model";
   import ChatView from "./ChatView.svelte";
   import MarkdownInput, { type MarkdownInputApi } from "./MarkdownInput.svelte";
@@ -132,6 +133,57 @@
    */
   let inputApi: MarkdownInputApi | null = $state(null);
 
+  /* ══════════════════════════════════════════════════════════
+     ⭐ 每个 agent 各一份草稿（#348，煊 2026-11-10 拍板 B）
+     ══════════════════════════════════════════════════════════
+
+     症状：在 A 打字（没发送），切到 B —— 那段字跟着过去了。
+
+     ⚠️ 根因**不是** `MarkdownInput` 的问题 —— 它的 `initialValue` 按设计
+     **只在创建时读一次**（`untrack`），约定是「父组件在换目标时重建或清空」。
+     而这里 `<MarkdownInput>` 是**常驻实例**，切 agent 只换 prop ⇒ 没人清。
+
+     ✅ 修法：切走时把内容存进 `drafts`，切回时取回来。
+        「各存一份」而不是「切走就清空」—— 后者打了一半切走看别人，
+        回来字就没了（煊：「必然 B 用户体验至上」）。
+
+     ⚠️ 判定逻辑在 `$lib/chat/drafts.ts` 的 `switchDraft`（纯函数、15 条测试）。
+        组件这里只负责「什么时候调」。
+     ══════════════════════════════════════════════════════════ */
+  const drafts = createDraftStore();
+
+  /**
+   * 上一次生效的 agent id。
+   *
+   * ⚠️ **必须是普通变量，不能是 `$state`** —— 它只用来判断「变了没有」，
+   * 做进响应式会把 effect 变成自触发循环。
+   */
+  let lastAgentId: string | undefined = undefined;
+
+  $effect(() => {
+    const id = agent?.id ?? "";
+    if (id === lastAgentId) return; // 没变（effect 会因无关依赖重跑）
+
+    // API 还没挂上（首帧）⇒ 先不动 lastAgentId，等 inputApi 就绪再处理
+    if (!inputApi) return;
+
+    const prev = lastAgentId;
+    lastAgentId = id;
+
+    /*
+     * ⚠️ `getMarkdown()` 必须在这里读 —— 此刻 `MarkdownInput` 还是**旧内容**
+     *    （它是常驻实例，不会被重建）。
+     *    顺序：先 save 旧的、再 take 新的，**不能反**（见 `switchDraft` 注释）。
+     */
+    const next = switchDraft(
+      drafts,
+      prev,
+      id,
+      prev === undefined ? "" : inputApi.getMarkdown(),
+    );
+    inputApi.setMarkdown(next);
+  });
+
   function submit(md: string) {
     // ⭐⭐ **发送 = 强制回到底**（issue #130）
     //
@@ -166,6 +218,12 @@
     jumpToBottom();
     onSend(md);
     inputApi?.clear();
+    /*
+     * ⚠️ 发送后**必须**丢掉这个 agent 的草稿（#348）——
+     *    否则切走再切回来，已发出去的内容会「复活」到输入框里，
+     *    用户可能顺手又发一遍。
+     */
+    drafts.drop(agent?.id ?? "");
   }
 
   /* ══════════════════════════════════════════════════════════
