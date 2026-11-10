@@ -201,7 +201,47 @@ impl McpManager {
     }
 
     /// 调某个 server 的一个工具（**原样**返回 `CallToolResult`，见 `McpClient::call_tool`）。
+    ///
+    /// # ⭐ 保活（#314 批 2）
+    ///
+    /// **调用时发现 server 已经死了 ⇒ 重启一次，然后把这次调用再来一遍。**
+    ///
+    /// ## 三条边界（不定就返工）
+    ///
+    /// | # | 边界 | 为什么 |
+    /// |---|---|---|
+    /// | 1 | **只重启一次**，不循环 | 「重启都救不活 = 它真有问题」，再试只是烧时间 |
+    /// | 2 | **工具自己返回的业务错，绝不重试** | 否则会**重复副作用**（删两次、发两条）|
+    /// | 3 | **判据是「进程死了」，不是「报错了」** | 见下 |
+    ///
+    /// ## 为什么判据用「进程还活着吗」而不是「错误类型」
+    ///
+    /// 因为错误类型**分不出这件事** —— `Handshake` 在握手阶段是「连不上」，
+    /// 在调用中途是「进程退了」，同一个变体两个意思。与其去猜错误该归哪类，
+    /// 不如直接问进程。`Protocol` 不用问也安全：server 既然回了话，它必然活着。
+    ///
+    /// ⚠️ **判据放在方法里面，不是让调用方记得调用某个 `call_tool_keepalive`**。
+    /// 那样等于「把必然变成需要别人记得」—— 迟早有人调错那个不带保活的。
     pub fn call_tool(&mut self, id: &str, tool: &str, args: Value) -> Result<Value, McpError> {
+        // ① 先照常调一次（happy path 不为保活付任何代价）
+        match self.try_call(id, tool, args.clone()) {
+            Ok(v) => Ok(v),
+            Err(e) if matches!(e, McpError::Protocol(_)) => Err(e), // 业务结果，绝不重试
+            Err(e) => {
+                // ② 报错了 —— 但**只有进程真的没了**才算「挂了」
+                if self.is_alive(id) {
+                    return Err(e); // 进程还活着 ⇒ 这是真错误，如实上报
+                }
+                // ③ 救一次
+                self.restart_dead(id)?;
+                // ④ 重试**一次**（不循环）—— 再失败就如实报
+                self.try_call(id, tool, args)
+            }
+        }
+    }
+
+    /// 调一次，不做任何保活处理（[`Self::call_tool`] 的内部件）。
+    fn try_call(&mut self, id: &str, tool: &str, args: Value) -> Result<Value, McpError> {
         let entry = self
             .servers
             .get_mut(id)
@@ -211,6 +251,33 @@ impl McpManager {
             .as_mut()
             .ok_or_else(|| McpError::NoSuchServer(format!("{id}（没启动，或启动失败）")))?;
         client.call_tool(tool, args)
+    }
+
+    /// 这个 server 的进程还活着吗。
+    ///
+    /// ⚠️ 「没起过 / 起不来」一律返回 **`true`** —— 那种情况下**不该重启**：
+    /// 它压根没 Ready 过，重启是 `attach` 那条路径的事（那边有兜底），
+    /// 而且每次调用都重启一次 = 每个坏 server 都在被反复拉起。
+    fn is_alive(&mut self, id: &str) -> bool {
+        match self.servers.get_mut(id).and_then(|e| e.client.as_mut()) {
+            Some(c) => c.is_alive(),
+            None => true,
+        }
+    }
+
+    /// 收尸 + 重新拉起（**只走一次**，失败就把状态落成 `Failed`）。
+    ///
+    /// ## 为什么必须先 `shutdown`
+    ///
+    /// `start()` 对 `Ready` **有幂等短路**（「已经在跑就不重建」——那是正确性，
+    /// 有状态的 server 重建等于清库）。可进程刚死的时候状态**还写着 `Ready`**，
+    /// 直接 `start()` 会立刻返回 `Ok` 而什么都不做 —— 假成功。
+    ///
+    /// ⇒ 先收尸（丢掉 client、状态回 `Stopped`），`start()` 才会真去连。
+    fn restart_dead(&mut self, id: &str) -> Result<(), McpError> {
+        // ⚠️ shutdown 失败不该挡住重启（它只是收尸，收不干净也照样要重连）
+        let _ = self.shutdown(id);
+        self.start(id)
     }
 
     /// ⭐ 读出某个 server 提供的**一份 UI 资源** —— "host 要交给 iframe 的那份 HTML"。
