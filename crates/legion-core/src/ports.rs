@@ -100,6 +100,49 @@ pub trait ProfileStore {
 ///
 /// ⇒ 改成 `&self` 之后：**channel 桥、阻塞、电话总机全部消失**。
 /// 实现方要可变状态就自己上 `Mutex`（那是实现细节，不该由契约替它决定）。
+/// **组织关系**的存储 —— 读写 `~/.legion/org.toml`（#360）。
+///
+/// ## ⚠️ 跟 [`ProfileStore`] 分开，不是懒
+///
+/// 煊 2026-11-10：
+/// > 关系其实应该独自配置。**profile 代表的是这个人本身。
+/// > 组织关系是定义组织和那些人在组织里。**
+///
+/// | 放哪 | 装什么 | 判据 |
+/// |---|---|---|
+/// | `profiles/<id>/legion.toml` | 昵称 / 个性 | **这个人本身** |
+/// | `~/.legion/org.toml` | 部门 / 总管 | **关系** |
+///
+/// ## ⚠️ 为什么「总管唯一」必须放在一个文件里
+///
+/// 「全局只有一个总管」是**跨人的约束**。写成每个 `legion.toml` 一个
+/// `chief_of_staff = true`，那「两个房间都写 true」在磁盘上**是合法的**，
+/// 只能靠代码遍历全部目录去清理 —— 跨文件、不在同一事务、中途失败会出现
+/// 两个总管或零个。放进一个文件，**这个约束在结构上就不可能违反**。
+///
+/// ## 语义
+///
+/// - **没有 `org.toml`** ⇒ 空组织（**不是错误**）。刚装的 legion 就是这状态。
+/// - **文件坏了** ⇒ 实现方应留痕并退回空组织（agent 的人格跟这个文件无关，
+///   不该因为它坏了而起不来）。⚠️ 但**必须 log** —— 静默返回空会让
+///   「文件坏了」和「还没有组织」长得一模一样。
+pub trait OrgStore: Send + Sync {
+    /// 读整张分工图。
+    fn read(&self) -> Result<crate::org::OrgChart, crate::ProfileError>;
+
+    /// 覆盖写整张分工图（**原子写** —— 先写 `.tmp` 再 rename）。
+    ///
+    /// ⚠️ 为什么是「整张覆盖」而不是「改一个部门」：
+    /// 组织就是**一个 map**（煊：「就是一个 map 而已」），整体读、整体写。
+    /// 拆成细粒度 API 反而要处理「改到一半」的中间状态。
+    fn write(&self, chart: &crate::org::OrgChart) -> Result<(), crate::ProfileError>;
+
+    /// 文件在哪（给 UI 显示「配置存在哪」/ 测试断言用）。
+    fn path_hint(&self) -> Option<std::path::PathBuf> {
+        None
+    }
+}
+
 pub trait AgentEventSink: Send + Sync {
     fn emit(&self, event: AgentEvent);
 }

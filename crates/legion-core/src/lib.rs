@@ -61,6 +61,11 @@ pub mod delta_counter;
 /// 判据：文件 IO 在 Rust 一次做完，只把标注 JSON 传给前端。
 pub mod document;
 pub mod domain;
+/// ⭐ **组织关系**（#360）—— 一张「分工图」：谁在哪个部门、谁是总管。
+///
+/// 判据：**profile 代表这个人本身，组织关系是定义组织和那些人在组织里。**
+/// 所以它**单独一个文件**（`~/.legion/org.toml`），不塞进 `legion.toml`。
+pub mod fs_org_store;
 pub mod fs_profile_store;
 /// ⭐ **本地 HTTP 服务**（平台能力）：给外部浏览器窗口供页面 + 文件 API。
 ///
@@ -68,6 +73,7 @@ pub mod fs_profile_store;
 /// 当前服务 viewer，将来服务「内置 MCP app 自己的 server/端口」。
 pub mod local_server;
 pub mod mcp;
+pub mod org;
 /// ⭐ **平台信息原语**（issue #2）—— 「壳开原语」的模板。
 ///
 /// 判据（`AGENTS.md` §3「壳归壳」）：**壳只给原语，判断在前端**。
@@ -187,7 +193,7 @@ pub use domain::toolset::PlatformToolset;
 pub use domain::{AgentProfile, ProfileError};
 pub use fs_profile_store::FsProfileStore;
 pub use mcp::{McpClient, McpManager};
-pub use ports::{AgentEventSink, AgentHost, ProfileStore, WorkbenchCaller};
+pub use ports::{AgentEventSink, AgentHost, OrgStore, ProfileStore, WorkbenchCaller};
 
 /// 默认的 profiles 根目录：`~/.legion/profiles/`
 ///
@@ -208,4 +214,13 @@ pub use ports::{AgentEventSink, AgentHost, ProfileStore, WorkbenchCaller};
 /// 判据：路径只有一个来源（本文件 `paths.rs` 的模块纪律原文）。
 pub fn default_profiles_root() -> std::path::PathBuf {
     paths::Roots::detect().profiles()
+}
+
+/// **组织关系的落点**（`~/.legion/org.toml`）—— #360。
+///
+/// ⭐ 同样的纪律：**委托给唯一事实源** `Roots::detect()`，
+/// 别在外面自己拼 `home.join(".legion/org.toml")` ——
+/// 那会让 `LEGION_HOME` 覆盖时又劈成两半（见上面那段 2026-11-04 的教训）。
+pub fn default_org_toml_path() -> std::path::PathBuf {
+    paths::Roots::detect().org_toml()
 }
