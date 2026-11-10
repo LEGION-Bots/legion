@@ -27,6 +27,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use legion_core::domain::agent::{AgentEvent, AgentSpec, HostError};
+use legion_core::domain::input::Input;
 use legion_core::{AgentEventSink, AgentHost, FsProfileStore, PlatformToolset, ProfileStore};
 use legion_ides::IdesAgentHost;
 use serde::Serialize;
@@ -361,14 +362,22 @@ impl AgentService {
         Ok(())
     }
 
-    pub fn submit(&self, handle: &str, message: &str) -> Result<(), String> {
-        // ⚠️ 只打长度，**不打正文** —— 用户消息是隐私，日志不该带（§5.5）
+    /// 投一条输入（**立刻返回**）。
+    ///
+    /// ⭐ `input: Input` 而不是 `message: &str`（#292 / #276）——
+    /// 「谁说的」是契约的一部分：点「继续」发出的消息是**人点的但没打这个字**，
+    /// 它必须能表达成 `System`（⇒ 上游 `Origin::Injected` ⇒ 前端不画用户气泡）。
+    pub fn submit(&self, handle: &str, input: impl Into<Input>) -> Result<(), String> {
+        let input = input.into();
+        // ⚠️ 只打长度和来源，**不打正文** —— 用户消息是隐私，日志不该带（§5.5）。
+        //    来源要留：出事时要能分清「用户说的」还是「界面插的」。
         eprintln!(
-            "[agent] submit（agent_id={handle}, {} 字）",
-            message.chars().count()
+            "[agent] submit（agent_id={handle}, {} 字, origin={}）",
+            input.text().chars().count(),
+            if input.is_user() { "user" } else { "system" }
         );
         self.host
-            .submit(&handle.to_string(), message)
+            .submit(&handle.to_string(), input)
             .map_err(|e: HostError| {
                 eprintln!("[agent] submit 失败（agent_id={handle}）：{e}");
                 e.to_string()
@@ -733,6 +742,15 @@ pub fn agent_submit_message(
     platform: tauri::State<'_, crate::PlatformState>,
     agent_id: String,
     text: String,
+    // ⭐ **这条消息是谁说的**（#292 / #276，2026-11-10 煊点头）
+    //
+    // 缺省 = `user`（用户打字发送），**向后兼容**：不传就是老行为。
+    // 传 `system` = 界面替人插的（「继续」按钮走上游 `Input::System`
+    // ⇒ `Origin::Injected` ⇒ **不会在聊天记录里长出一条用户没打过的用户气泡**）。
+    //
+    // ⚠️ 只有这两档 —— 跟上游 `ides_core::nc::Input` 保持一致。
+    //    加第三档等于在 legion 引入一个上游表达不了的东西，适配层会变成「猜着翻译」。
+    origin: Option<String>,
 ) -> Result<SubmitResult, String> {
     let svc = state.get()?;
 
@@ -744,8 +762,18 @@ pub fn agent_submit_message(
     let spec = spec_for(&agent_id, Vec::new())?;
     svc.ensure_created(&spec, &app)?;
 
-    // ② 投递，立刻返回
-    svc.submit(&agent_id, &text)?;
+    // ② 翻译 origin → Input（**唯一的翻译点**；别在别处再写一遍这个 match）
+    //
+    // ⚠️ 未知值一律当 `user`，不是静默当成 system ——
+    //    把来历不明的东西标成「系统注入」会掩盖前端的 bug；
+    //    当成用户说的至少还能在聊天记录里看见它。
+    let input = match origin.as_deref() {
+        Some("system") => Input::system(text),
+        _ => Input::user(text),
+    };
+
+    // ③ 投递，立刻返回
+    svc.submit(&agent_id, input)?;
     Ok(SubmitResult { accepted: true })
 }
 

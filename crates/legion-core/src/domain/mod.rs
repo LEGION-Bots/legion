@@ -11,6 +11,7 @@
 //! | [`fs_tools`] | 文件系统三件套（`read` / `write` / `bash`）的声明 |
 //! | [`toolset`] | 平台工具集（legion 自己给 agent 的能力，非 MCP） |
 //! | [`mcp`] | MCP / 工作台（**真连接、要 spawn 进程**那一路） |
+//! | [`input`] | 投给 agent 的一条输入（**「谁说的」**：#292 / #276） |
 
 pub mod account;
 pub mod agent;
@@ -18,6 +19,7 @@ pub mod browser_tools;
 pub mod capability;
 pub mod chat;
 pub mod fs_tools;
+pub mod input;
 pub mod mcp;
 pub mod mcp_tools;
 pub mod memory_tools;

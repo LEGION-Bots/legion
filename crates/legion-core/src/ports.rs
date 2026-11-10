@@ -10,6 +10,7 @@
 //! **好处**：core 不认识文件系统/Tauri；将来换实现（远程 profile / 加密存储）**不动领域**。
 
 use crate::domain::agent::{AgentEvent, AgentSpec, HostError};
+use crate::domain::input::Input;
 use crate::domain::{AgentProfile, ProfileError};
 
 use std::path::PathBuf;
@@ -174,7 +175,30 @@ pub trait AgentHost {
     /// ⇒ **没人需要那个返回值**，它只是把异步模型压成同步的代价。
     ///
     /// agent loop 怎么跑、怎么调工具 —— **已经在里面了**（那是内核的事，legion 不管）。
-    fn submit(&self, handle: &Self::Handle, message: &str) -> Result<(), HostError>;
+    ///
+    /// # ⭐ `input` 而不是 `message: &str`（#292 / #276，2026-11-10）
+    ///
+    /// 旧签名收 `&str`，语义被**写死成「用户说的」**（适配层里直接
+    /// `Input::user(message)`）。但界面上有一些消息不是用户打的字 ——
+    /// 最典型的就是「继续」按钮：**人点的，但没打这个字**。
+    ///
+    /// 如果它被当成用户消息，聊天记录里会**多出一条用户没打过的用户气泡**
+    /// （上游 `ctx.rs` 的 `push_abort_notice` 注释原话：
+    /// 「前端靠 origin 决定不把它画成用户气泡」，说明这个坑踩过）。
+    ///
+    /// ⇒ 「谁说的」升为**契约的一部分**，见 [`crate::domain::input::Input`]。
+    ///
+    /// # ⚠️ 为什么是 `impl Into<Input>` 而不是 `Input`
+    ///
+    /// `From<&str> for Input` 把裸字符串解释成「用户说的」——
+    /// 于是**所有老调用点（30+ 处测试与壳）一行都不用改，语义也完全不变**。
+    /// 要发注入消息就得显式写 `Input::system(..)`，**歧义留给写的人，不留给猜的人**。
+    ///
+    /// 代价：本 trait 因此**不再是 object-safe**（不能 `dyn AgentHost`）。
+    /// 当前全仓没有 `dyn AgentHost` 用法（宿主是具体类型 `Arc<IdesAgentHost>`）
+    /// ⇒ 现在零成本。**将来真要 dyn，改回具体 `Input` + 全调用点补
+    /// `Input::user(..)` 即可**，不是死路。
+    fn submit(&self, handle: &Self::Handle, input: impl Into<Input>) -> Result<(), HostError>;
 
     /// ③ **有没有 turn 正在跑** —— UI 状态展示读这个。
     ///

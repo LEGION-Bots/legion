@@ -218,7 +218,7 @@ export const mockHandlers: MockHandlers = {
     (globalThis as { __ACTIVE_AGENT__?: string | null }).__ACTIVE_AGENT__ = agentId;
   },
 
-  agentSubmitMessage: async ({ agentId, text }) => {
+  agentSubmitMessage: async ({ agentId, text, origin }) => {
     await maybeDelay();
     // ⚠️ 真后端这里**立刻返回**（投进 runtime 队列），事件随后自己流出来。
     //    mock 侧没有 runtime ⇒ 只回 accepted，事件由「场景播放器」显式推
@@ -229,6 +229,14 @@ export const mockHandlers: MockHandlers = {
     //    「气泡出现、没有回复」—— 那恰好是真后端卡住时的样子，不是假象。
     void agentId; // mock 不区分 agent（fixtures 是同一套）
     void text;
+    // ⭐ 方向（#292 / #276）：真后端会把 `system` 翻成上游 `Input::System`
+    //    ⇒ `Origin::Injected` ⇒ **前端不画用户气泡**。
+    //
+    // ⚠️ mock 这里**刻意不「顺便」生成一个系统气泡** —— 那是在假造一个
+    //    真后端不保证的行为（气泡由事件流里 `origin` 决定）。
+    //    快通道要验的是「前端有没有按 origin 分叉渲染」，见 chat store 的
+    //    `submitContinue` 与 TurnStatus 的用例。
+    void origin;
     return { accepted: true };
   },
 

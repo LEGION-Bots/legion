@@ -15,6 +15,7 @@
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
 
+use legion_core::domain::input::Input;
 use legion_core::domain::AgentIdentity;
 use legion_core::{
     AgentEvent, AgentEventSink, AgentHost, AgentSpec, HostError, PlatformToolset, ToolDescriptor,
@@ -36,6 +37,9 @@ struct FakeHost {
     busy: RefCell<std::collections::HashSet<String>>,
     /// 收到过几次 abort（按 handle 数）—— 用来断言「STOP 真的送到了内核」
     aborted: RefCell<std::collections::HashMap<String, usize>>,
+    /// **收到过的每条输入，按顺序** —— 用来断言「谁说的」这个信息没在
+    /// 契约里丢掉（#292 / #276：`submit` 收 `Input` 而不是裸 `&str`）。
+    received: RefCell<Vec<Input>>,
 }
 
 impl AgentHost for FakeHost {
@@ -51,7 +55,12 @@ impl AgentHost for FakeHost {
         Ok(spec.id().to_string())
     }
 
-    fn submit(&self, handle: &Self::Handle, message: &str) -> Result<(), HostError> {
+    fn submit(&self, handle: &Self::Handle, input: impl Into<Input>) -> Result<(), HostError> {
+        // 这个 FakeHost 只关心正文（测试在验事件串，不验来源）——
+        // 但**来源仍然是可观测的**，见 `submit_能区分_user_和_system` 那条用例。
+        let input = input.into();
+        let message = input.text().to_string();
+        self.received.borrow_mut().push(input);
         let sink = self
             .sinks
             .borrow()
@@ -547,4 +556,52 @@ fn abort一个不存在的agent要报错_不能假成功() {
         HostError::NoSuchAgent(id) => assert_eq!(id, "没这个人"),
         other => panic!("该报 NoSuchAgent，实际: {other:?}"),
     }
+}
+
+// ============ #292 / #276：`submit` 的「谁说的」 ============
+//
+// ⚠️ 这组用例验的**不是**上游怎么处理 origin（那是 ides-core 的事），
+//    而是 **legion 的契约有没有把「谁说的」这个信息弄丢**。
+//    旧签名 `submit(&str)` 会把它压成「永远是用户说的」——
+//    那时「继续」按钮没法表达自己不是用户打的字。
+
+#[test]
+fn submit_能区分_user_和_system() {
+    let host = FakeHost::default();
+    let sink = Arc::new(Collector::default());
+    let h = host.create(&一份规格(), sink).unwrap();
+
+    // 老写法（裸 &str）⇒ 用户说的
+    host.submit(&h, "我打的字").unwrap();
+    // 新写法 ⇒ 界面插的
+    host.submit(&h, Input::system("用户点击了「继续」"))
+        .unwrap();
+    host.submit(&h, Input::user("又是我打的")).unwrap();
+
+    let got = host.received.borrow();
+    assert_eq!(got.len(), 3, "三条都该到内核手上");
+    assert!(got[0].is_user(), "裸 &str 默认是用户说的（向后兼容）");
+    assert_eq!(got[0].text(), "我打的字");
+    assert!(
+        !got[1].is_user(),
+        "⭐ system 必须能表达出来 —— 否则「继续」只能伪装成用户消息"
+    );
+    assert!(got[2].is_user());
+}
+
+#[test]
+fn 注入消息的正文原样到达_不被改写() {
+    let host = FakeHost::default();
+    let sink = Arc::new(Collector::default());
+    let h = host.create(&一份规格(), sink).unwrap();
+
+    let text = "用户点击了「继续」，请接着往下做。";
+    host.submit(&h, Input::system(text)).unwrap();
+
+    let got = host.received.borrow();
+    assert_eq!(
+        got[0].text(),
+        text,
+        "正文一个字都不能改 —— 前端看到的就是内核收到的"
+    );
 }
