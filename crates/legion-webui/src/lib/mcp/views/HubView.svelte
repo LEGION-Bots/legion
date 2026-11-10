@@ -48,6 +48,17 @@
     return SOURCE_LABELS[id] ?? id;
   }
 
+  /**
+   * 这条要不要凭据才能装。
+   *
+   * 判据：**有必填项，或者任何 secret** ⇒ 要。
+   * ⚠️ 只看 `required` 会漏掉「可选的 secret」—— 那种虽然不装不了，
+   * 但**不填就用不了**，用户该在点进去之前知道。
+   */
+  function needsCredential(e: HubEntry): boolean {
+    return e.env.some((v) => v.required || v.secret);
+  }
+
   function kindLabel(e: HubEntry): string {
     const k = installKind(e);
     if (k === "remote") return "remote";
@@ -123,14 +134,42 @@
           <span class="nm-wrap">
             <span class="nm">{e.title ?? e.name}</span>
             <span class="meta">
+              <!-- ⭐ 作者名（从命名空间提取）—— registry 没有 author 字段，见 types.ts -->
+              {#if e.author}
+                <span class="au">{e.author}</span>
+              {/if}
               <span class="k">{kindLabel(e)}</span>
             </span>
           </span>
         </div>
         <span class="desc">{e.description}</span>
+        <!-- ⭐ 需凭据 —— 有必填 env/header，或任何 secret ⇒ 一个锁 -->
+        {#if needsCredential(e)}
+          <span class="lock" title={t().mcp.needsCredential}>
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M6 10V8a6 6 0 0 1 12 0v2" />
+              <rect x="4" y="10" width="16" height="10" rx="2" />
+            </svg>
+          </span>
+        {/if}
         <span class="id">{e.name}</span>
       </button>
     {/each}
+  </div>
+{/if}
+
+
+{#if mcpStore.nextCursor}
+  <!-- ⭐ 「显示更多」增量拉（照 magpie）—— 全量 1200+ 条，一次拉完要 30 秒以上 -->
+  <div class="more">
+    <button class="more-btn" onclick={() => mcpStore.loadMore()} disabled={mcpStore.loadingMore}>
+      {#if mcpStore.loadingMore}
+        {t().mcp.loadingMore}
+      {:else}
+        {t().mcp.loadMore}
+      {/if}
+    </button>
+    <span class="more-hint">{t().mcp.loadedCount(mcpStore.hubEntries.length)}</span>
   </div>
 {/if}
 
@@ -333,5 +372,63 @@
     text-align: center;
     color: var(--text-4);
     font-size: var(--fs-caption);
+  }
+
+  /* ── 作者名 / 锁 ── */
+  .au {
+    font-size: var(--fs-caption);
+    color: var(--text-4);
+  }
+
+  .lock {
+    width: 12px;
+    height: 12px;
+    flex: none;
+    display: inline-grid;
+    place-items: center;
+  }
+
+  .lock svg {
+    width: 11px;
+    height: 11px;
+    stroke: var(--text-4);
+    stroke-width: 2;
+    fill: none;
+  }
+
+  /* ── 显示更多 ── */
+  .more {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--sp-3);
+    padding: var(--sp-4) 0 var(--sp-2);
+  }
+
+  .more-btn {
+    border: 1px solid var(--border-strong);
+    background: var(--sunken);
+    color: var(--text-2);
+    font: inherit;
+    font-size: var(--fs-body);
+    padding: var(--sp-2) var(--sp-4);
+    border-radius: var(--r-sm);
+    cursor: pointer;
+    transition: 0.14s;
+  }
+
+  .more-btn:hover:not(:disabled) {
+    border-color: var(--border-2);
+    color: var(--text-1);
+  }
+
+  .more-btn:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+
+  .more-hint {
+    font-size: var(--fs-caption);
+    color: var(--text-4);
   }
 </style>

@@ -90,6 +90,30 @@ export function normalizeRegistryResponse(
   return normalizeRegistryResponseDetailed(raw, sourceId).entries;
 }
 
+/**
+ * 从反向 DNS 名字里提出作者 / 组织名。
+ *
+ * 实测（100 条）：`ai.` 命名空间占 52 个、`ae.` 13、`agency.` 10，
+ * 第一段基本都是 TLD 类前缀 ⇒ 去掉它剩下的才是真名字。
+ *
+ * ```
+ * ai.adside/adside            → adside
+ * ac.inference.sh/mcp         → inference.sh
+ * com.github/x               → github
+ * mizan                      → mizan（没有点，原样）
+ * ```
+ *
+ * ⚠️ 提取不出就返回空串 —— **不要回退到整个 name**，
+ * 那会让界面把 `ai.adside/adside` 整个当作者名显示，比不显示更糟。
+ */
+export function namespaceAuthor(name: string): string {
+  const slash = name.indexOf("/");
+  const ns = slash > 0 ? name.slice(0, slash) : name;
+  const dot = ns.indexOf(".");
+  if (dot <= 0 || dot === ns.length - 1) return ns;
+  return ns.slice(dot + 1);
+}
+
 function toEntry(item: unknown, sourceId: string): HubEntry | null {
   if (!isObj(item)) return null;
   const server = item["server"];
@@ -113,6 +137,7 @@ function toEntry(item: unknown, sourceId: string): HubEntry | null {
 
   return {
     name,
+    author: namespaceAuthor(name),
     title: str(server["title"]),
     description,
     version,

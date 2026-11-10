@@ -9,6 +9,7 @@ function entry(
 ): HubEntry {
   return {
     name,
+    author: "",
     description: `d-${name}`,
     version: opts.version ?? "1.0.0",
     install: { kind: "remote", url: `https://${name}.example.com/mcp`, transport: "http" },

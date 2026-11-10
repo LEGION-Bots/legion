@@ -5,23 +5,26 @@
  *
  * 筛选 / 搜索 / 格式化 / 成本分档全在 `./model.ts`（有单测）。
  * 这里只做三件事：
- * 1. 从数据源取数（现在是 `FakeHubSource` 和 `mock-installed`）
+ * 1. 从数据源取数（发现：官方 registry 真源 / 已安装：mock-installed）
  * 2. 把结果塞进 `$state`
  * 3. 记住「用户在看哪个视图 / 展开了谁」—— **组件卸载会丢 `$state`，所以必须在 store 里**
  *
- * ## ⚠️ 数据来源是临时的
+ * ## 数据来源现状（2026-11-10 更新）
  *
- * 前端 IPC 里**还没有 mcp 命令**。{}P2 正在加 `mcp.registries.*` 和 `mcp.hub.cache.*`，
- * 但「拉 registry」是 P4。所以现在：
+ * | 视图 | 来源 | 状态 |
+ * |---|---|---|
+ * | 发现 | `OfficialRegistrySource`（真网络）| ✅ P4 |
+ * | 发现（离线）| `FakeHubSource`，`?hub=fake` 切 | ✅ |
+ * | 已安装 | `mock-installed.ts` | ⚠️ **仍是 mock** |
+ * | 订阅 | `mock-sources.ts` | ⚠️ **仍是 mock**（P2 的 IPC 有了，没接） |
  *
- * - 发现：`FakeHubSource`（{}P1 已完工，换真源时前端一行不用改）
- * - 已安装：`mock-installed.ts`（形状对齐 Rust `ServerCapability`）
- *
- * 换数据源时**只动这个文件**，组件不认识 `FakeHubSource`。
+ * ⚠️ **两处仍是 mock 的，接上时都只动这个文件** —— 组件不认识具体数据源。
  */
 
 import type { HubEntry } from "./hub/types";
 import { FakeHubSource } from "./hub/fake-source";
+import { OfficialRegistrySource } from "./hub/official-source";
+import type { HubSource } from "./hub/source";
 import type { InstalledServer } from "./mock-installed";
 import { FAKE_INSTALLED } from "./mock-installed";
 import { ALL_SOURCES } from "./model";
@@ -61,7 +64,23 @@ function createMcpStore() {
   /** 设置弹层里正在改的 server（`null` = 没打开） */
   let settingsTarget = $state<InstalledServer | null>(null);
 
-  const fakeSource = new FakeHubSource();
+  /**
+   * ⭐ **默认用官方 registry 真源**（{}P4）。
+   *
+   * `?hub=fake` 切回假数据 —— 用途只有一个：**离线开发 / 截图 / 演示**。
+   * 判据：真源要走网络，没网的时候界面不该是空白一片，
+   * 但也不能默认假数据（那会让人以为生态就这么点东西）。
+   */
+  const source: HubSource =
+    typeof window !== "undefined" &&
+    new URLSearchParams(window.location.search).get("hub") === "fake"
+      ? new FakeHubSource()
+      : new OfficialRegistrySource();
+
+  /** 下一页游标。`null` = 没有更多了 */
+  let nextCursor = $state<string | null>(null);
+  /** 正在加载下一页（跟首次加载分开 —— 界面上是「显示更多」按钮转圈，不是整页骨架） */
+  let loadingMore = $state(false);
 
   /**
    * 拉发现数据。
@@ -75,13 +94,10 @@ function createMcpStore() {
     hubLoading = true;
     hubError = null;
     try {
-      const raw = await fakeSource.fetch();
-      /**
-       * ⚠️ **这里在模拟「两个来源」**，只为让来源筛选条能在快通道里验起来。
-       * `FakeHubSource` 所有条目的 source 都是同一个 id ⇒ 单源时筛选条按设计隐藏。
-       * P4 接上官方 registry 后，多源是自然的，这段删掉。
-       */
-      hubEntries = raw.map((e, i) => (i % 2 === 0 ? e : { ...e, source: "official" }));
+      // P4：接真源了，`i % 2` 那段假双源的代码已删（那时候是为了让筛选条能验起来）
+      const page = await source.fetch(null);
+      hubEntries = page.entries;
+      nextCursor = page.nextCursor;
     } catch (e) {
       /**
        * ⚠️ 失败**不静默吞**，也不假装成空列表（那是撒谎：用户会以为「没有可装的」）。
@@ -91,6 +107,37 @@ function createMcpStore() {
     } finally {
       loading = false;
       hubLoading = false;
+    }
+  }
+
+  /**
+   * ⭐ **加载更多**（P4）—— 增量拉下一页。
+   *
+   * ## 为什么必须增量（实测 2026-11-10）
+   *
+   * 官方 registry 有 **1200+ 个唯一 server**，每页 100 条要 2.2 秒 ——
+   * 全量拉完 30 秒以上。照 magpie 的做法：底部一个「显示更多」。
+   *
+   * ## ⚠️ 追加要按 name 去重
+   *
+   * 请求带了 `version=latest`，理论上不会重。但**别赌** ——
+   * 去重是本地一条 `Map`，成本可忽略；赌输了就是界面里同一个 server 出现两次。
+   */
+  async function loadMore() {
+    if (!nextCursor || loadingMore || loading) return;
+    loadingMore = true;
+    try {
+      const page = await source.fetch(nextCursor);
+      const seen = new Set(hubEntries.map((e) => e.name));
+      // ⚠️ 新页里跟已加载的重名的，**保留已加载的那条**（先到先得）
+      const fresh = page.entries.filter((e) => !seen.has(e.name));
+      hubEntries = [...hubEntries, ...fresh];
+      nextCursor = page.nextCursor;
+    } catch (e) {
+      // ⚠️ 加载更多失败**不清空已加载的** —— 用户已经看到的东西不该消失
+      hubError = e instanceof Error ? e.message : String(e);
+    } finally {
+      loadingMore = false;
     }
   }
 
@@ -150,6 +197,12 @@ function createMcpStore() {
     get hubError() {
       return hubError;
     },
+    get nextCursor() {
+      return nextCursor;
+    },
+    get loadingMore() {
+      return loadingMore;
+    },
     get search() {
       return search;
     },
@@ -169,6 +222,7 @@ function createMcpStore() {
       return settingsTarget;
     },
     loadHub,
+    loadMore,
     setView,
     setSearch,
     setSourceFilter,

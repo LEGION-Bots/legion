@@ -23,6 +23,7 @@ import {
 function hubEntry(name: string, source: string, description = ""): HubEntry {
   return {
     name,
+    author: "",
     description,
     version: "1.0.0",
     install: { kind: "remote", url: "https://example.com/mcp", transport: "http" },
@@ -238,6 +239,7 @@ describe("installKind", () => {
   it("本地包按 registryType 分", () => {
     const pkg = (rt: string): HubEntry => ({
       name: "x",
+      author: "",
       description: "",
       version: "1",
       install: { kind: "package", registryType: rt, identifier: "pkg" },

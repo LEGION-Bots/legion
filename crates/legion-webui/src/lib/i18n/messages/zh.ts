@@ -934,6 +934,12 @@ export const zh = {
     // ── 发现 ──
     searchPlaceholder: "搜索 MCP 服务器",
     sourceLabel: "来源",
+    /** 显示更多（增量拉，照 magpie）*/
+    loadMore: "显示更多",
+    loadingMore: "正在加载…",
+    loadedCount: (n: number) => "已加载 " + n + " 个",
+    /** 锁图标的悬停提示 */
+    needsCredential: "安装前需要凭据",
     sourceAll: "全部",
     add: "添加",
     added: "已添加",

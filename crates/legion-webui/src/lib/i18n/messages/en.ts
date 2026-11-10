@@ -646,6 +646,10 @@ export const en: Messages = {
     // ── discover ──
     searchPlaceholder: "Search MCP servers",
     sourceLabel: "Source",
+    loadMore: "Show more",
+    loadingMore: "Loading…",
+    loadedCount: (n: number) => n + " loaded",
+    needsCredential: "Requires credentials to install",
     sourceAll: "All",
     add: "Add",
     added: "Added",
