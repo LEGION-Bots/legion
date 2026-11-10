@@ -120,6 +120,33 @@ function defaultMockRegistries(): RegistryInfo[] {
 }
 
 /**
+ * ⭐ 剪贴板内存态 —— 快通道里模拟系统剪贴板。
+ *
+ * ⚠️ **默认全空**，不是「模板假数据」。判据（跟 `mockHubCacheStore` 同一个）：
+ * 快通道里必须能看到「剪贴板里什么都没有」这个态 —— 它恰恰是最需要验的
+ * （能不能顺畅落回浏览器默认粘贴，而不是凭空插一张卡）。
+ *
+ * 要验卡片就显式种：
+ * ```js
+ * __MOCK_CLIPBOARD__.files = ["/Users/x/Desktop/合页总图.pdf"]
+ * __MOCK_CLIPBOARD__.image = "/Users/x/Desktop/现场照片.png"
+ * __MOCK_CLIPBOARD__.text  = "'/Users/x/a.png'"
+ * ```
+ */
+export const mockClipboard = {
+  files: [] as string[],
+  /** 非空 = 「剪贴板里有图」，值是落盘后的假路径 */
+  image: "",
+  /** 非空 = 「剪贴板里有文本」 */
+  text: "",
+  reset() {
+    this.files = [];
+    this.image = "";
+    this.text = "";
+  },
+};
+
+/**
  * hub 缓存的内存态 —— 一个源一份，**刷新即失效**。
  *
  * ⚠️ 内容用 `FakeHubSource` 的真形状夹具（不是另造一套）——
@@ -541,6 +568,32 @@ export const mockHandlers: MockHandlers = {
   pickFiles: async () => {
     await maybeDelay();
     return ["/Users/x/Desktop/合页总图.pdf", "/Users/x/Desktop/现场照片.png"];
+  },
+
+  /**
+   * ⭐ 剪贴板三级读取 —— 快通道里模拟系统剪贴板。
+   *
+   * ⚠️ **没种数据时一律是「没东西」**（files 空 / image 与 text 抛错），
+   *    判断同 `mockClipboard` 的注释：不拿假数据兜底。
+   *
+   * ⚠️ 快通道验不了「真的从系统剪贴板读到图」—— 那只能慢通道。
+   *    这里验的是**分流逻辑**：文件 → 图片 → 文本，逐级降级。
+   */
+  readClipboardFiles: async () => {
+    await maybeDelay();
+    return [...mockClipboard.files];
+  },
+
+  readClipboardImage: async () => {
+    await maybeDelay();
+    if (!mockClipboard.image) throw "剪贴板里没有图片";
+    return mockClipboard.image;
+  },
+
+  readClipboardText: async () => {
+    await maybeDelay();
+    if (!mockClipboard.text) throw "剪贴板里没有文本";
+    return mockClipboard.text;
   },
 
   /**

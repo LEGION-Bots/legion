@@ -1,5 +1,11 @@
 import { createHttpAdapter } from "./http-adapter";
-import { createMockAdapter, mockBus, mockConfig, mockHubCacheStore } from "./mock-adapter";
+import {
+  createMockAdapter,
+  mockBus,
+  mockClipboard,
+  mockConfig,
+  mockHubCacheStore,
+} from "./mock-adapter";
 import { createTauriAdapter, tauriAssetUrl } from "./tauri-adapter";
 import type { IpcAdapter } from "./types";
 
@@ -64,6 +70,9 @@ if (typeof window !== "undefined") {
     // ⭐ hub 缓存的内存态 —— 快通道里验「有缓存 / 没拉过 / 缓存是空的」三态
     //    CDP: __MOCK_HUB_CACHE__.set("builtin", { entries: [...], fetchedAt: 1700000000 })
     w.__MOCK_HUB_CACHE__ = mockHubCacheStore;
+    // ⭐ 剪贴板内存态 —— 快通道里种「粘贴时剪贴板里有什么」
+    //    CDP: __MOCK_CLIPBOARD__.files = ["/Users/x/Desktop/a.pdf"]
+    w.__MOCK_CLIPBOARD__ = mockClipboard;
   }
 }
 

@@ -179,6 +179,14 @@
     insertAttachment: (opts: { name: string; href: string; size?: string }) => void;
     /** 在光标处插一张图片。⚠️ `plain` 模式下 no-op。 */
     insertImage: (opts: { src: string; alt?: string }) => void;
+    /**
+     * 在光标处插一段**纯文本**（两个内核都支持）。
+     *
+     * ⚠️ 存在的理由很具体：智能粘贴**接管**了 paste 事件（`preventDefault` 已发生），
+     * 但剪贴板里既没文件也没图 —— 那时不自己插就是**静默丢内容**。
+     * 见 `plugins.ts` 的 `pasteIntoPlace` 第四级。
+     */
+    insertText: (text: string) => void;
     /** 弹文件选择框并插入。⚠️ `plain` 模式下 no-op。 */
     pickAndInsert: () => Promise<void>;
   };
@@ -219,6 +227,16 @@
     onescape,
     /** 自定义工具栏（不传 = 默认「＋ + 提交」；`plain` 模式自动隐藏「＋」） */
     toolbar,
+    /**
+     * 接不接受「从 Finder 拖文件进来」。
+     *
+     * ⚠️ **默认 `false`** —— 拖拽事件是**窗口级**的（Tauri 的 webview 事件，
+     * 不是元素级），页面上一堆输入框会**同时**收到。所以必须：
+     *   · 显式开（不靠默认值把每个输入框都变成拖放目标）
+     *   · 靠**落点坐标**判断这一下到底归谁（见 `insideDropZone()`）
+     * 判据：只在「这块区域真的是附件输入区」的地方开（聊天输入框）。
+     */
+    acceptDrop = false,
   }: {
     placeholder: string;
     mode?: Mode;
@@ -234,6 +252,7 @@
     onapi?: (api: MarkdownInputApi) => void;
     onescape?: () => void;
     toolbar?: import("svelte").Snippet<[{ submit: () => void; pickFiles: () => void; hasContent: boolean }]>;
+    acceptDrop?: boolean;
   } = $props();
 
   const isRich = $derived(mode === "rich");
@@ -274,6 +293,92 @@
    * ⚠️ 用根元素而不是内容元素：plain 内核没有 `mountEl`，根元素**两个内核都有**。
    */
   let rootEl = $state<HTMLElement>();
+
+  /* ══════════════════════════════════════════════════════════
+     从 Finder 拖文件进来 → 变卡片
+     ══════════════════════════════════════════════════════════
+     ## 为什么用窗口级事件，而不是 HTML5 的 drop
+
+     `dragDropEnabled` 默认 `true` ⇒ Tauri（wry）在**窗口层**把拖拽整个接管了，
+     HTML5 的 `dragover` / `drop` **压根不会派发到页面**。
+
+     ⚠️ 跟 `TodoPanel.svelte` 里那条「WKWebView 不派发 `drop`」**不是一回事**：
+     那条说的是**窗口内自己发起的** HTML5 拖拽（列表项拖进组），确实不通，
+     所以那边手写了 Mouse Events。**外部文件拖进来**走的是 NSDraggingDestination，
+     有事件、而且 `paths` 是**完整绝对路径**（前端拿不到的东西）。
+
+     ## 为什么要判落点
+
+     事件是**窗口级**的 —— 拖到窗口任何角落，页面上**每个** MarkdownInput
+     都会收到。不判断的话拖一次会被所有输入框**各插一遍**卡片。
+     ⇒ 拿 `position`（**物理像素**，要除 `devicePixelRatio`）跟自己的 rect 比。
+
+     ## 用 `rootEl` 而不是 `contentEl`
+
+     用户心理上拖向的是「输入框」这个整体（包括工具栏），不只文字区。
+     ════════════════════════════════════════════════ */
+  /** 有文件正悬在本输入框上方（画高亮用） */
+  let dropActive = $state(false);
+
+  onMount(() => {
+    if (!acceptDrop || !isRich) return;
+
+    /** 落点在本输入框内吗？（Tauri 给物理像素，DOM 坐标是 CSS 像素） */
+    const insideDropZone = (pos?: { x: number; y: number }) => {
+      if (!pos || !rootEl) return false;
+      const dpr = window.devicePixelRatio || 1;
+      const r = rootEl.getBoundingClientRect();
+      const x = pos.x / dpr;
+      const y = pos.y / dpr;
+      return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+    };
+
+    /**
+     * 订阅失败时降级成空句柄，**不诈尸**。
+     * （外部浏览器 viewer / 快通道没有这些事件，`listen` 可能 reject。）
+     */
+    const listenSafe = (evt: Parameters<typeof ipc.listen>[0], fn: (p: never) => void) =>
+      ipc.listen(evt, fn as never).catch(() => () => {});
+
+    const unsubs: (() => void)[] = [];
+    let disposed = false;
+
+    void (async () => {
+      const subs = await Promise.all([
+        listenSafe("tauri://drag-enter", (p: { position?: { x: number; y: number } }) => {
+          if (insideDropZone(p?.position)) dropActive = true;
+        }),
+        // `over` 只有 position（没有 paths）—— 用来跟手修正高亮
+        listenSafe("tauri://drag-over", (p: { position?: { x: number; y: number } }) => {
+          dropActive = insideDropZone(p?.position);
+        }),
+        listenSafe("tauri://drag-leave", () => {
+          dropActive = false;
+        }),
+        listenSafe(
+          "tauri://drag-drop",
+          (p: { paths?: string[]; position?: { x: number; y: number } }) => {
+            const inside = insideDropZone(p?.position);
+            dropActive = false;
+            if (!inside) return;
+            // 分流跟粘贴**共用**同一份（`insertPathAsCard` 是唯一的「路径 → 卡片」点）
+            for (const path of p?.paths ?? []) {
+              if (isImagePath(path)) api.insertImage({ src: path, alt: baseName(path) });
+              else api.insertAttachment({ name: baseName(path), href: path });
+            }
+          }
+        ),
+      ]);
+      // 订阅期间组件已卸载 ⇒ 立刻退订（不能留给已死的组件）
+      if (disposed) subs.forEach((u) => u());
+      else unsubs.push(...subs);
+    })();
+
+    return () => {
+      disposed = true;
+      for (const u of unsubs) u();
+    };
+  });
 
   /**
    * 手柄的**嵌法**：
@@ -572,6 +677,30 @@
       });
     },
 
+    insertText: (text) => {
+      if (!text) return;
+      if (isRich) {
+        // `tr.insertText` 默认就落在选区处（有选区则替换），正是要的语义。
+        withView((view) => {
+          view.dispatch(view.state.tr.insertText(text).scrollIntoView());
+          view.focus();
+        });
+        return;
+      }
+      // plain：同 `onPlainPaste` 的光标逻辑（插在选区处，光标落末尾）。
+      const el = plainEl;
+      if (!el) return;
+      const start = el.selectionStart ?? plainValue.length;
+      const end = el.selectionEnd ?? plainValue.length;
+      plainValue = plainValue.slice(0, start) + text + plainValue.slice(end);
+      const caret = start + text.length;
+      queueMicrotask(() => {
+        el.focus();
+        el.setSelectionRange(caret, caret);
+      });
+      onPlainInput();
+    },
+
     pickAndInsert: async () => {
       if (!isRich) return;
       // ⚠️ 走 ipc 而不是 `<input type="file">`：浏览器只给 File 对象、**不给完整路径**。
@@ -678,6 +807,8 @@
           makeSmartPaste({
             insertImage: (o) => api.insertImage(o),
             insertAttachment: (o) => api.insertAttachment(o),
+            // 第四级兑底：粘贴已被接管但剪贴板里只剩纯文本
+            insertText: (t) => api.insertText(t),
           })
         )
         // ⚠️ Enter 必须在**创建链**里注册（P5：事后 editor.use() 能拦住键但回调不跑）
@@ -780,6 +911,7 @@
   data-resizable={resizable}
   data-manual={manualHeight !== null}
   data-dock={dock}
+  data-drop-active={dropActive}
   bind:this={rootEl}
   data-testid="markdown-input"
 >
@@ -902,6 +1034,19 @@
     width: 100%;
     min-width: 0;
     min-height: 0;
+  }
+
+  /*
+   * 文件正悬在本输入框上方 —— 用**轮廓**而不是改 border：
+   * outline 不占布局（不会把内容挤一下造成抖动），而且可以跟已有 border 叠。
+   * ⚠️ 叠一圈内阴影（inset）把“整个框”包住，比只描上边清楚。
+   */
+  .lg-md[data-drop-active="true"] {
+    outline: 2px dashed var(--accent-line);
+    outline-offset: -2px;
+    background: var(--accent-soft);
+    border-radius: 6px;
+    box-shadow: inset 0 0 0 2px var(--accent-soft);
   }
 
   .lg-md[data-layout="stack"] {

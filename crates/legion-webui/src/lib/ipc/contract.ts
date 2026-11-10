@@ -1391,6 +1391,53 @@ export interface Commands {
     result: string[];
   };
   /**
+   * ⭐ **读剪贴板里的文件路径列表** —— 智能粘贴的第一级。
+   *
+   * ## 为什么必须过 Rust
+   *
+   * 浏览器安全模型**刻意隐藏本地文件路径**。Finder 复制文件后粘贴，
+   * 桌面 webview 的 `paste` 事件可能连 `DataTransfer.files` 都不给；
+   * 就算给了，也只有 `File` 对象、**没有绝对路径**。
+   *
+   * ⚠️ 官方 `tauri-plugin-clipboard-manager` 也不够 —— 它只有 text/image/html/rtf，
+   * **没有 readFiles**。所以这条只能自己开原语（`src/clipboard_cmds.rs`）。
+   *
+   * ⚠️ **剪贴板里没文件 ⇒ 返回空数组，不是报错**。
+   * （同 `pickFiles` 的取消语义：前端的「没东西」应该靠判空，不靠 catch。）
+   */
+  readClipboardFiles: {
+    args: Record<string, never>;
+    result: string[];
+  };
+  /**
+   * ⭐ **读剪贴板里的图片，落盘成临时文件，返回绝对路径** —— 智能粘贴的第二级。
+   *
+   * 截屏到剪贴板里**只有像素、没有路径**（macOS 物理事实）。而附件卡的哲学是
+   * 「引用真实路径」，所以必须给它造一个 —— 图片被写到**系统临时目录**，
+   * `.png` 后缀（agent 侧 vision 按扩展名认图）。
+   *
+   * ⚠️ 失败（剪贴板里没图）会 **reject** —— 跟 `readClipboardFiles` 不同，
+   * 因为图片和文本是**串行的降级链**，需要知道「这一级有没有东西」。
+   * 调用方用 `.catch(() => "")` 接。
+   */
+  readClipboardImage: {
+    args: Record<string, never>;
+    result: string;
+  };
+  /**
+   * ⭐ **读剪贴板里的纯文本** —— 智能粘贴的第三级。
+   *
+   * 搭上 `navigator.clipboard.readText()` 的便车不行：macOS WKWebView 上它
+   * 要授权气泡、且经常被拒 ⇒ 用户按 ⌘V 粘纯文本会**静默什么都没发生**。
+   *
+   * ⚠️ **原样返回，不剥引号** —— 剥引号是前端 `asFilePath` 的业务判断。
+   * ⚠️ 无文本时 reject，同 `readClipboardImage`。
+   */
+  readClipboardText: {
+    args: Record<string, never>;
+    result: string;
+  };
+  /**
    * ⭐ 用**系统默认程序**打开文件或链接（用户点了附件卡片）。
    *
    * ⚠️ 跟 `openExternal` **语义不同，别混用**：
@@ -1875,8 +1922,55 @@ export type AgentStreamEvent = AgentStreamPayload & {
   agentId?: string;
 };
 
+/**
+ * 拖拽事件的载荷 —— **Tauri 2 `DragDropEvent` 的投影**（字段全可选）。
+ *
+ * 为什么三个都 `?`：四个事件各自的形状不同（`leave` 什么都不带）。
+ * 写成一个类型而不是四个，是因为**消费方只关心「有没有 paths」和「落点在哪」**，
+ * 分四个类型只会让调用处多一层判别。
+ */
+export type DragDropPayload = {
+  /** 拖进来的文件绝对路径（只有 `enter` / `drop` 有） */
+  paths?: string[];
+  /** 鼠标位置，**物理像素**（只有 `enter` / `over` / `drop` 有） */
+  position?: { x: number; y: number };
+};
+
 export interface Events {
   "agent:stream": AgentStreamEvent;
+
+  /*
+   * ⭐ **文件拖拽**（四个事件）—— 这是 **Tauri 自己的 webview 事件**，
+   * 不是我们的后端推的，但仍然走 `ipc.listen()` 同一条道 ——
+   * 因为规矩是「组件不许 import `@tauri-apps/api`」。
+   *
+   * ## 为什么必须走它（而不是 HTML5 的 drop 事件）
+   *
+   * `dragDropEnabled` 默认是 `true` ⇒ Tauri（wry）在**窗口级**把拖拽接管了，
+   * HTML5 的 `dragover` / `drop` **根本不会派发到页面**。
+   * 代价（不可逆）：想要真·HTML5 拖拽就得把 `dragDropEnabled` 关掉，
+   * 那样拖进来的文件会被 webview 当导航处理（直接跳去打开那个文件）。
+   *
+   * ## ⚠️ 跟「窗口内元素互拖」不是一回事
+   *
+   * `TodoPanel.svelte` 里那条「WKWebView 不派发 `drop`」说的是**窗口内自己发起的**
+   * HTML5 拖拽（列表项拖进组）—— 那条确实不通，所以那边手写了 Mouse Events。
+   * **从 Finder 拖外部文件进来是另一条路**（NSDraggingDestination），走这四个事件。
+   *
+   * 形状以 Tauri 2 为准（`DragDropEvent`）：
+   * | 事件 | paths | position |
+   * |---|---|---|
+   * | enter | ✅ | ✅ |
+   * | over  | ❌ | ✅ |
+   * | drop  | ✅ | ✅ |
+   * | leave | ❌ | ❌ |
+   *
+   * ⚠️ `position` 是**物理像素**（要除 `devicePixelRatio` 才能跟 DOM 坐标比）。
+   */
+  "tauri://drag-enter": DragDropPayload;
+  "tauri://drag-over": DragDropPayload;
+  "tauri://drag-drop": DragDropPayload;
+  "tauri://drag-leave": DragDropPayload;
 
   /**
    * ⭐⭐ **某个平台模块的数据变了** —— 前端要刷新自己。

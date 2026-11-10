@@ -450,6 +450,7 @@
       submitMode={submitMode.value}
       resizable
       disabled={!agent}
+      acceptDrop
       onsubmit={submit}
       onapi={(a) => (inputApi = a)}
     />
