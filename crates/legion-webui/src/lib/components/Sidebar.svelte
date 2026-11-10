@@ -358,7 +358,8 @@
     /* 分组标题在 56px 里放不下 —— 用一条细线代替，保住「有分组」这个信息 */
     height: 1px;
     padding: 0;
-    margin: 8px 12px;
+    /* 走间距 token（--sp-2=8 / --sp-3=12）—— 字面量会被 check:tokens 拦 */
+    margin: var(--sp-2) var(--sp-3);
     overflow: hidden;
     background: var(--border-soft);
     font-size: 0;

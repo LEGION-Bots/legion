@@ -114,6 +114,7 @@ for (const file of walk(SRC)) {
   const isCss = file.endsWith(".css");
   let inStyle = isCss; // 纯 .css 文件整份都是样式
   let count = 0;
+  let inBlockComment = false; // ⚠️ 块注释状态机，见下面的 `codeOnly`
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
@@ -126,6 +127,44 @@ for (const file of walk(SRC)) {
 
     scanned++;
 
+    /**
+     * ⚠️ **先剥掉块注释再匹配** —— 注释里的内容不是样式声明。
+     *
+     * 实测踩到的假阳性：注释里写 issue 号 `#321`，
+     * `321` 全是十六进制字符 ⇒ 被 `COLOR_RE` 当成 **3 位 hex 色值**。
+     * 一次 PR 里 13 处注释 `（v17 / #321）` 全被报成「硬编码颜色」。
+     *
+     * 这不是新病 —— skill 里记过它的**镜像**形态：
+     * 代码高亮那次，白名单检查没剥注释 ⇒ 注释里写的 `.hljs-operator`
+     * 被算成「已定义」⇒ **假绿**。同一天的这个是**假红**。
+     * ⇒ 判据：**凡是按行做文本匹配的闸门，都必须先分清「注释」和「代码」。**
+     *
+     * ⚠️ 故意**不**处理 `//` —— CSS 的 `url(http://…)` 会被误切。
+     *    CSS 里本来就没有行注释，`.svelte` 的 `<style>` 块同理。
+     */
+    let codeOnly = line;
+    if (inBlockComment) {
+      const end = codeOnly.indexOf("*/");
+      if (end === -1) {
+        codeOnly = "";
+      } else {
+        codeOnly = codeOnly.slice(end + 2);
+        inBlockComment = false;
+      }
+    }
+    // 同一行里可能有多段，循环剥干净
+    for (;;) {
+      const start = codeOnly.indexOf("/*");
+      if (start === -1) break;
+      const end = codeOnly.indexOf("*/", start + 2);
+      if (end === -1) {
+        codeOnly = codeOnly.slice(0, start);
+        inBlockComment = true;
+        break;
+      }
+      codeOnly = codeOnly.slice(0, start) + codeOnly.slice(end + 2);
+    }
+
     // 豁免检查（往上 5 行）
     let exempt = false;
     for (let k = Math.max(0, i - 5); k <= i; k++) {
@@ -135,14 +174,14 @@ for (const file of walk(SRC)) {
       }
     }
 
-    // ① 色值
-    const colorHits = line.match(COLOR_RE);
+    // ① 色值（匹配 `codeOnly`，报告用原文 `line` 方便定位）
+    const colorHits = codeOnly.match(COLOR_RE);
     if (colorHits && !exempt) {
       colorProblems.push({ file: rel, line: i + 1, value: colorHits.join(", "), text: line.trim() });
     }
 
-    // ② 间距（一行可能有多个声明 ⇒ 全找）
-    for (const m of line.matchAll(SPACING_RE)) {
+    // ② 间距（一行可能有多个声明 ⇒ 全找；同样只看代码部分）
+    for (const m of codeOnly.matchAll(SPACING_RE)) {
       if (hasHardcodedPx(m[1]) && !exempt) {
         count++;
         spacingDetails.push({ file: rel, line: i + 1, text: line.trim() });

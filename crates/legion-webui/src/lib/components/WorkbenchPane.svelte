@@ -405,7 +405,11 @@
     width: var(--wb-overlay-w, min(420px, 92%));
     z-index: 2;
     border-left: 1px solid var(--border-strong);
-    box-shadow: -12px 0 32px light-dark(rgba(0, 0, 0, 0.16), rgba(0, 0, 0, 0.42));
+    /* ⚠️ 用现成的 `--shadow-side`，别自己写 rgba ——
+       它的注释就写着「抽屉从**侧面**滑入，`--shadow-card` 是正下方投影，方向不对」。
+       我第一版手写了一份 `light-dark(rgba(0,0,0,.16), rgba(0,0,0,.42))`，
+       被 `check:tokens` 当场拦下（同一个语义在 app.css 里已有 token）。 */
+    box-shadow: var(--shadow-side);
     animation: wb-slide-in 0.18s cubic-bezier(0.2, 0.8, 0.2, 1);
   }
 
