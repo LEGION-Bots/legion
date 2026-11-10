@@ -63,7 +63,9 @@ use async_trait::async_trait;
 use ides_core::ctx::TurnCtx;
 use ides_core::hook::Stage;
 use ides_core::Hook;
-use legion_core::sensing::{compose, HostnameSensor, PlatformSensor, Reading, Sensor, TimeSensor};
+use legion_core::sensing::{
+    compose, HostnameSensor, LegionSensor, PlatformSensor, Reading, Sensor, TimeSensor,
+};
 
 /// ⭐ 注入用的块名。
 ///
@@ -91,9 +93,9 @@ impl SensingHook {
     ///
     /// | 顺序 | sensor | 为什么在这个位置 |
     /// |---|---|---|
-    /// | 1 | `platform` | 一辈子不变 |
-    /// | 2 | `hostname` | 一辈子不变（进程内缓存） |
-    /// | 3 | `path` | 一个进程内不变 |
+    /// | 1 | `legion` | **整个进程一个值**（#283） |
+    /// | 2 | `platform` | 一辈子不变 |
+    /// | 3 | `hostname` | 一辈子不变（进程内缓存） |
     /// | 4 | `time` | **每分钟变** → 靠后 |
     ///
     /// ⚠️ `session-focus` 需要 agent 身份和状态源，所以**不在**这里 ——
@@ -103,6 +105,7 @@ impl SensingHook {
     /// 感知再报 `cwd`（进程从哪启动）会跟它打架，见 `sensing.rs` 模块文档。
     pub fn default_sensors() -> Vec<Arc<dyn Sensor>> {
         vec![
+            Arc::new(LegionSensor),
             Arc::new(PlatformSensor),
             Arc::new(HostnameSensor),
             Arc::new(TimeSensor),
@@ -316,6 +319,32 @@ mod tests {
                 .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'),
             "块名非法，release 下会静默不插：{SECTION_NAME:?}"
         );
+    }
+
+    // ── 版本的位置（issue #283）──
+
+    /// ⭐⭐ **legion 版本必须排在 `time` 之前**（准确说是：默认清单第一个）。
+    ///
+    /// 版本整个进程生命周期不变 —— 它一旦落到 `time` 后面，那行每分钟
+    /// 跟着重算，白烧钱。判据同 `mcp_sits_before_time`。
+    #[test]
+    fn legion_sits_before_time() {
+        let sensors = SensingHook::default_sensors();
+        let names: Vec<&str> = sensors.iter().map(|s| s.name()).collect();
+
+        let legion_pos = names
+            .iter()
+            .position(|n| *n == "legion")
+            .unwrap_or_else(|| panic!("默认清单里必须有 legion，实际：{names:?}"));
+        let time_pos = names
+            .iter()
+            .position(|n| *n == "time")
+            .unwrap_or_else(|| panic!("默认清单里应该有 time，实际：{names:?}"));
+        assert!(
+            legion_pos < time_pos,
+            "legion 必须排在 time 之前（格式：{names:?}）—— 否则每分钟跟着重算"
+        );
+        assert_eq!(legion_pos, 0, "版本是最稳的一条，应排第一：{names:?}");
     }
 
     // ── MCP 清单的位置（issue #173）──
@@ -541,6 +570,11 @@ mod tests {
         let sp = c.system_prompt();
         assert!(sp.contains("platform:"), "实际：{sp}");
         assert!(sp.contains("now_utc:"), "实际：{sp}");
+        // #283：版本真的进了 prompt（不只是 sensor 清单里有）
+        assert!(
+            sp.contains(&format!("legion: {}", env!("CARGO_PKG_VERSION"))),
+            "实际：{sp}"
+        );
 
         // ⚠️ 默认清单**不该**有路径 —— 身份锚已经说过（t1 真机踩出来的坑）
         for forbidden in ["cwd", "home"] {
