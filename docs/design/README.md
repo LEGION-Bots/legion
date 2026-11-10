@@ -1165,6 +1165,7 @@ legion 现在**没有任何快捷键机制**，只有 55 处散落的 `e.metaKey
 | 编号 | 日期 | 主题 | 状态 |
 |---|---|---|---|
 | [v1](./feature/turn-status/v1-message-footer.html) | 2026-11-10 | ⭐ **一条 assistant 消息的最后一行长什么样**（同时接 legion#292 抽组件 + legion#276「继续」按钮）。① **六种真实终态**一次看全：正常完成（耗时/tokens/缓存）/ 历史消息（无耗时，左段整段不画）/ 被截断 `length` / 中断 `aborted` / 出错 `error` / 流式中 ② **三种对比度策略**可整页切 + 三格并排对照 ③ **实测对比度表** ④ 跟 trace 头的分工表 ⑤ 窄屏 380px 两侧对比（三等分压缩 vs 按优先级砍）⑥ 六个待拍板项各带倾向。⭐ **可跑**：点「继续」会打出 `IPC submitInjected → Input::system(...)` 并变 ok 色；点复制有反馈；深/浅主题可切 | 毛胚 · 待煊过定稿 |
+| [v2](./feature/turn-status/v2-split-components.html) | 2026-11-10 | ⭐ **按煊的定性拆成两个组件**：`<TurnStatus>`（左，数据驱动，有才画）+ `<MessageActions>`（右，**静态，done 就画**）。关键收益：**历史消息没有耗时数据，但照样有复制/下载按钮**（v1 一个门槛管两件事会把整行吞掉）。另有：① 「继续」两条件门控（**只属于最新一条** + 异常终态）② 复制/下载内容边界（只有 markdown 正文，排除 toolcall/reasoning）③ **Input 角色的 ides-core 标准依据**（`Input::System → Origin::Injected`，三处源码引用）④ 复制**三层兜底**（clipboard 带超时 → execCommand → 明确报失败）。⭐ **可跑**：复制/下载/继续都能真点，日志打出实际结果 | 毛胚 · 待煊过定稿 · **v2 取代 v1 的结构**（v1 留档不删） |
 
 **这一族要解决什么**（legion#292 + #276）：
 
@@ -1192,3 +1193,21 @@ legion 现在**没有任何快捷键机制**，只有 55 处散落的 `e.metaKey
 3. **窄屏那段一开始是我先写了结论（「388px 时 meta 被裁剪」）还没测** —— 实测是 420 全好 / 380 起三项全裁。**先测再写数字。**
 
 **待煊拍板的六条**（稿子里每条都带倾向）：Q1 显示条件 / Q2 对比度策略 / Q3「继续」出现哪些终态（倾向只在异常终态）/ Q4 复制什么（倾向汇报正文 markdown 原文）/ Q5 组件名（`TurnStatus` vs `message-actions`）/ Q6 保存按钮这一刀走不走。
+
+**v2 立的几条新判据（2026-11-10，煊拍板后）**
+
+| 判据 | 为什么 |
+|---|---|
+| ⭐ **status 和 actions 是两个东西，必须拆** | v1 的条件 `showTotal && elapsedMs !== undefined` **一个门槛管两件事** ⇒ 从库里读回来的老消息没有 `elapsedMs` ⇒ **整行不渲染 ⇒ 连复制按钮都没有**。拆开后 `MessageActions` 的条件退化成 `status === "done"`，跟数据无关 |
+| **「继续」只属于最新一条消息** | 历史消息上给「继续」是危险的 —— 它后面已经有很多轮，点下去会在那条和用户当前位置之间**凭空插一条指令**，且用户看到的位置与 agent 实际位置对不上 |
+| **「继续」还要加异常终态门控**（煊：「失败了才显示更合理」） | 完整条件：`isLatest 且 status/lastFinish/endReason 命中 error、length、aborted、max_iterations 之一`。正常完成不给 —— 它已经答完了 |
+| **复制/下载只含 markdown 正文** | 煊的口径。toolcall / reasoning 是过程不是结论，混进去 markdown 就没法读了。要复盘走 trace 折叠条 |
+| ⭐ **`Input::System`，不是 `Input::User`** | **ides-core 有标准说明**（不是偏好）：`nc.rs:55-66` 是 `Input→Origin` 的**唯一转换点**，注释明令禁止别处再写一遍；`System→Injected`；`ctx.rs:818-820` 写明「前端靠 origin 决定不把它画成用户气泡（#18 报障就是这个）」⇒ 走 `User` 会在聊天记录里多出一条**用户没打过的用户气泡** |
+| **状态文字也用 `--text-3`** | ⚠️ **v2 自查时补的**：v1 立的「低对比 = text-3」我只贯彻到按钮，状态文字漏了。CDP 实测浅色 `text-4` = 3.01:1，11px 小字要 4.5:1 ⇒ 不合格。**一条判据要么全用，要么等于没用** |
+| **复制要三层兜底** | CDP 实测三个坑：① 首次复制**会弹系统权限框**（整个 target 变成 `edge://permission-request-dialog/`）② 我第一版**被拒也显示「已复制」**（骗用户，比不做更糟）③ `writeText` 可能**永久 pending**（不 reject 也不 resolve）⇒ `clipboard(超时 1200ms) → execCommand → 明确报失败` |
+
+**v2 相对 v1 的实现建议变化**：不再需要 `submit_injected` 这条平行入口 ——
+煊提的「**submit 应该可以选择 input 角色**」更省：把 `ports.rs:177` 的 `submit(&str)` 换成 `submit(Input)` 即可。
+⚠️ 但 `ports.rs` 属 `legion-core` 骨架 ⇒ **要煊点头**（AGENTS.md §3.1）。
+
+**落地五刀**：① 拆 `TurnStatus.svelte` + `MessageActions.svelte`（快通道）② 复制+下载（纯前端，快通道）③ 「继续」按钮 UI + 两条件（快通道）④ `submit` 加角色参数（**动骨架，慢通道人肉**）⑤ 下载走文件对话框（单独 issue）。
