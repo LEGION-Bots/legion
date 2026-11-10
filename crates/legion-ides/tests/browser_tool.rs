@@ -697,3 +697,195 @@ async fn guest_mode_still_uses_temp_profile() {
         .await;
     let _ = std::fs::remove_file(&page);
 }
+
+// ══════════════════════════════════════════════════════════
+//  #无头默认（2026-11-10）
+// ══════════════════════════════════════════════════════════
+//
+// 煊：「咱的 browser use 可不可以用 headless 启动……别每次挡着我。」
+//
+// 判据：**默认不打扰**。agent 调浏览器是干活，不是给人看。
+
+/// ⭐⭐ **默认无头** —— 不传 `visible` 就是无头。
+///
+/// 这条是本次改动的主判据：`headless` 字段必须如实回流，
+/// 否则 agent 会跟用户说「你看屏幕上」而屏幕上什么都没有。
+#[tokio::test]
+async fn open_默认无头() {
+    let _serial = browser_lock().lock().await;
+    if !browser_tests_enabled() {
+        return;
+    }
+
+    let file = std::env::temp_dir().join(format!(
+        "legion-browser-headless-default-{}.html",
+        std::process::id()
+    ));
+    std::fs::write(&file, "<html><body><h1>hi</h1></body></html>").unwrap();
+
+    let tool = LegionBrowserTool::new(None);
+    let r = tool
+        .call(&args(serde_json::json!({
+            "action": "open",
+            "url": file.display().to_string()
+        })))
+        .await;
+    let _ = tool.call(r#"--{"action":"close"}"#).await;
+    let _ = std::fs::remove_file(&file);
+
+    let opened: serde_json::Value =
+        serde_json::from_str(&r.expect("open 失败")).expect("open 应返回 JSON");
+
+    assert_eq!(
+        opened["headless"], true,
+        "默认必须是 headless（不传 visible 时），实际：{opened}"
+    );
+}
+
+/// ⚠️ **反向**：显式传 `visible: true` 才开真窗口。
+///
+/// 这条挡的是「把 visible 参数读反了」或「根本没读」——
+/// 两种都会表现为「想让人看却看不到」。
+#[tokio::test]
+async fn open_visible_true_才有窗口() {
+    let _serial = browser_lock().lock().await;
+    if !browser_tests_enabled() {
+        return;
+    }
+
+    let file = std::env::temp_dir().join(format!(
+        "legion-browser-visible-{}.html",
+        std::process::id()
+    ));
+    std::fs::write(&file, "<html><body><h1>看这里</h1></body></html>").unwrap();
+
+    let tool = LegionBrowserTool::new(None);
+    let r = tool
+        .call(&args(serde_json::json!({
+            "action": "open",
+            "url": file.display().to_string(),
+            "visible": true
+        })))
+        .await;
+    let _ = tool.call(r#"--{"action":"close"}"#).await;
+    let _ = std::fs::remove_file(&file);
+
+    let opened: serde_json::Value =
+        serde_json::from_str(&r.expect("open 失败")).expect("open 应返回 JSON");
+
+    assert_eq!(
+        opened["headless"], false,
+        "visible:true 时必须是有头，实际：{opened}"
+    );
+}
+
+/// ⚠️ **无头下截图仍然要能截到真内容**。
+///
+/// 这是 headless 改动最容易坏的地方：参数发出去了、CDP 通了，
+/// 但截图空白 —— 而 `Page.captureScreenshot` 照样返回 data，
+/// **不会报错**。不看图发现不了。
+#[tokio::test]
+async fn headless_下截图不是空白() {
+    let _serial = browser_lock().lock().await;
+    if !browser_tests_enabled() {
+        return;
+    }
+
+    let file = std::env::temp_dir().join(format!(
+        "legion-browser-headless-shot-{}.html",
+        std::process::id()
+    ));
+    std::fs::write(
+        &file,
+        r#"<html><body style="margin:0;background:#fff">
+             <h1 style="font-size:60px;color:#000">HEADLESS OK</h1>
+           </body></html>"#,
+    )
+    .unwrap();
+    let shot = std::env::temp_dir().join(format!(
+        "legion-browser-headless-shot-{}.png",
+        std::process::id()
+    ));
+
+    let tool = LegionBrowserTool::new(None);
+    let open_r = tool
+        .call(&args(serde_json::json!({
+            "action": "open",
+            "url": file.display().to_string()
+        })))
+        .await;
+    let shot_r = tool
+        .call(&args(serde_json::json!({
+            "action": "screenshot",
+            "path": shot.display().to_string()
+        })))
+        .await;
+    let _ = tool.call(r#"--{"action":"close"}"#).await;
+    let _ = std::fs::remove_file(&file);
+
+    open_r.expect("open 失败");
+    let detail: serde_json::Value =
+        serde_json::from_str(&shot_r.expect("screenshot 失败")).expect("screenshot 应返回 JSON");
+
+    // ⚠️ 不能只看「有文件」—— 空白页也能截出一个小 PNG。
+    //    判据：尺寸够大 + 字节数像真的渲染过（纯白图压缩后极小）。
+    let bytes = std::fs::metadata(&shot).map(|m| m.len()).unwrap_or(0);
+    let _ = std::fs::remove_file(&shot);
+    assert!(
+        bytes > 3000,
+        "无头截图太小（{bytes} 字节）—— 可能是空白页。detail：{detail}"
+    );
+    let _ = detail;
+}
+
+/// ⭐⭐ **决定性判据：直接问浏览器自己**。
+///
+/// 前面两条验的是「工具返回的 headless 字段」—— 但那是**我们自己写的**，
+/// 可能跟事实不一致（比如参数没真发出去，字段照样报 true）。
+///
+/// 这条绕开自己人：让页面读 `navigator.userAgent`。
+///
+/// | 模式 | UA 里有什么 |
+/// |---|---|
+/// | headless | `HeadlessChrome/157.0.0.0` |
+/// | 有头 | `Chrome/157.0.0.0`（没有 Headless 前缀）|
+///
+/// 这是浏览器自己说的，不是我们说的。
+#[tokio::test]
+async fn headless_是真的_headless_浏览器亲口说() {
+    let _serial = browser_lock().lock().await;
+    if !browser_tests_enabled() {
+        return;
+    }
+
+    let file = std::env::temp_dir().join(format!("legion-browser-ua-{}.html", std::process::id()));
+    std::fs::write(&file, "<html><body><h1>ua</h1></body></html>").unwrap();
+
+    let tool = LegionBrowserTool::new(None);
+    let open_r = tool
+        .call(&args(serde_json::json!({
+            "action": "open",
+            "url": file.display().to_string()
+        })))
+        .await;
+    let ua_r = tool
+        .call(r#"{"action":"eval","expression":"navigator.userAgent"}"#)
+        .await;
+    let _ = tool.call(r#"{"action":"close"}"#).await;
+    let _ = std::fs::remove_file(&file);
+
+    open_r.expect("open 失败");
+    let ua: serde_json::Value =
+        serde_json::from_str(&ua_r.expect("eval 失败")).expect("eval 应返回 JSON");
+    let ua = ua["result"]["value"].as_str().unwrap_or("").to_string();
+
+    assert!(
+        !ua.is_empty(),
+        "拿不到 navigator.userAgent —— 这条测试失去判据，不能算通过"
+    );
+    assert!(
+        ua.contains("HeadlessChrome"),
+        "浏览器自报的 UA 里没有 HeadlessChrome ⇒ **它其实是有头的**，\
+         说明 --headless=new 没真发出去。UA：{ua}"
+    );
+}

@@ -32,7 +32,7 @@ pub fn tools() -> Vec<ToolDescriptor> {
              \n\
              ⚠️ 这是**你自己**驱动浏览器，不是给用户看 —— 给用户看用 `legion_show`。\n\
              \n\
-             · `open` —— 打开 URL（网页或本地文件），开一个**可见**窗口\n\
+             · `open` —— 打开 URL（网页或本地文件）。**默认无头**，不弹窗口\n\
              · `snapshot` —— 读当前页面的文本内容（`innerText`）\n\
              · `eval` —— 在页面里执行 JS 表达式，返回结果\n\
              · `click` —— 点元素（**真实鼠标事件**，不是 JS 合成）\n\
@@ -40,7 +40,7 @@ pub fn tools() -> Vec<ToolDescriptor> {
              · `screenshot` —— 截图：落盘 + 回流给你自己看\n\
              · `close` —— 关掉窗口\n\
              · ⚠️ **单会话** —— 同一时刻只有一个窗口，再 `open` 会关掉旧的\n\
-             · ⚠️ **窗口可见** —— 用户能看见你操作浏览器（不是 headless）\n\
+             · ⚠️ **无头默认**（不弹窗）。**别**说「你看屏幕上」—— 他看不到\n\
              · `screenshot` 落盘：不传 `path` ⇒ /tmp（系统会清）；传 `path` ⇒ 指定位置（给用户转发用）。两种都**回流缩略图**（默认长边 512），`max_side` 传大（1024/1920）能看清更多\n\
              · ⚠️ **eval 的结果要真看**：`undefined` / `null` / 空串都可能是「真的没有」，也可能脚本没跑对 —— 自己读 `type` 判断，别把空当成功\n\
              · ⚠️ **要验交互就用 click / type，别用 eval** —— 它们发 CDP 的 `Input.*`（`isTrusted: true`）走完整输入管线；`eval` 里 `el.click()` / `el.value = '...'` 是合成事件（`isTrusted: false`），React / Vue 常直接忽略，表现为「点了但没反应」\n\
@@ -59,6 +59,10 @@ pub fn tools() -> Vec<ToolDescriptor> {
                 "url": {
                     "type": "string",
                     "description": "open 用：URL 或本地文件路径"
+                },
+                "visible": {
+                    "type": "boolean",
+                    "description": "open 用：**默认 false = 无头不弹窗**。传 true 才开真窗口（只有“要让人真看到”时才需要）"
                 },
                 "expression": {
                     "type": "string",
@@ -177,6 +181,53 @@ mod tests {
         assert!(
             desc.contains('\n'),
             "description 一个真换行都没有 —— 那一整段说明会挤成一行，很难读"
+        );
+    }
+
+    /// ⭐⭐ **schema 里必须有 `visible` 参数，且 description 必须说清默认值**。
+    ///
+    /// ## 为什么这条值得单测
+    ///
+    /// 执行体读的是 `args["visible"]`。**schema 里不声明它，agent 就不知道有这个旋钮** ——
+    /// 于是它永远传不了 `true`，永远看不见窗口，而代码路径“测试全绿”
+    /// （因为执行体确实支持，只是没人知道能传）。
+    ///
+    /// 这是典型的**“能用了没”与“知道能用”的差**。
+    #[test]
+    fn schema_声明了_visible_且描述说清默认值() {
+        let t = tools().into_iter().next().expect("该有一条声明");
+        let schema = t.input_schema.expect("必须有 schema");
+        let v = &schema["properties"]["visible"];
+
+        assert!(
+            !v.is_null(),
+            "schema 里没有 `visible` —— agent 不知道能传，就永远不会传 true。实测：{schema}"
+        );
+        assert_eq!(v["type"], "boolean", "visible 应该是 boolean：{v}");
+
+        let desc = v["description"].as_str().unwrap_or("");
+        assert!(
+            desc.contains("false") && desc.contains("无头"),
+            "visible 的说明必须说清「默认 false = 无头」，否则 agent 会以为默认可见：{desc}"
+        );
+    }
+
+    /// ⚠️ 旧描述里的「**窗口可见** —— 用户能看见」必须被改掉。
+    ///
+    /// 那句话现在**是假的**：默认无头，用户看不到。留着它，agent 会
+    /// 跟用户说「你看屏幕上那个按钮」—— 而那上面什么都没有。
+    #[test]
+    fn description_不再声称窗口总是可见() {
+        let t = tools().into_iter().next().unwrap();
+        let desc = t.description.unwrap();
+
+        assert!(
+            !desc.contains("**窗口可见**"),
+            "还在声称「窗口可见」—— 默认已经是无头了，这句话会骗 agent 去指屏幕：\n{desc}"
+        );
+        assert!(
+            desc.contains("无头"),
+            "描述里应该说清新默认（无头），否则 agent 会意外地不弹窗：\n{desc}"
         );
     }
 }

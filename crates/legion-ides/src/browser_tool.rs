@@ -217,7 +217,26 @@ fn action_open(
     }
 
     // 旧实例已经退了、user-data-dir 的锁已经放了，现在才开新的
-    let mut opts = OpenOptions::url(url);
+    //
+    // ⭐⭐ **默认无头**（2026-11-10）。
+    //
+    // agent 调浏览器是干活，不是给人看 —— 每开一次弹一个窗口挡在人面前，
+    // 一整天下来根本没法工作（煊的原话：「别每次挡着我」）。
+    //
+    // ⚠️ 要人看就显式传 `visible: true` —— **默认值选「不打扰」**，
+    //    因为「没被看见」的代价远小于「每轮都被挡住」。
+    //
+    // ⚠️ `unwrap_or(false)` 而不是报错：`visible` 是可选参数，不传是常态。
+    let headless = !args
+        .get("visible")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
+    let mut opts = if headless {
+        OpenOptions::headless_url(url)
+    } else {
+        OpenOptions::url(url)
+    };
     opts.profile = profile.map(|p| p.to_path_buf());
     let opened = browser::open(opts)?;
     let page = opened
@@ -232,6 +251,9 @@ fn action_open(
         "cdp_port": opened.cdp_port,
         "profile": profile.map(|p| p.display().to_string()),
         "persistent": profile.is_some(),
+        // ⭐ 如实报当前模式 —— agent 要知道「人看不看得见」，
+        //    否则它会跟 user 说「你看屏幕上」而屏幕上什么都没有。
+        "headless": headless,
     });
     *guard = Some(Session { opened, client });
     Ok(serde_json::to_string_pretty(&info)?)
