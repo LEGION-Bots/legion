@@ -380,7 +380,14 @@ pub fn load_one(path: &Path) -> Result<(McpServerConfig, Vec<String>), String> {
 /// id 会**变成文件名**，所以要挡掉能破坏路径的字符。
 ///
 /// ⚠️ 判据：**id 是标识符，不是显示名。** 显示名走 `name` 字段（可以中文）。
-fn validate_id(id: &str) -> Result<(), String> {
+/// ⚠️ `pub(crate)` 是给 `crate::registries` 复用的（订阅源 id 也要变成文件名）。
+///
+/// ## 为什么共用一份而不是各写一份
+///
+/// 两边的规则**一字不差**（ASCII 字母数字 / `-` / `_` / `.`，不许 `.` 开头），
+/// 而且失败方式一样：名字带着 `/` 或 `..` 就变成**路径穿越**。
+/// 各写一份 ⇒ 迟早一边补了规则另一边没补，而漏的那条正是安全边界。
+pub(crate) fn validate_id(id: &str) -> Result<(), String> {
     if id.is_empty() {
         return Err("id（文件名）是空的".to_string());
     }

@@ -36,6 +36,15 @@ import type {
   TodoQuery,
   TodoSmartView,
 } from "../todo/model";
+/**
+ * ⭐ MCP Hub 的归一化条目 —— 从 `lib/mcp/hub/types.ts` 转发（同 `AccountInfo` 的手法）。
+ *
+ * ⚠️ **不在这里另写一份**：那份带三层真值的判据和 `EnvSpec` 的语义
+ * （`required: isRequired ?? false` —— 缺省是**可选**，弄反会挡住装不进去）。
+ * 形状只该有一处定义。
+ */
+import type { HubEntry } from "../mcp/hub/types";
+export type { HubEntry };
 export type {
   TodoGroup,
   TodoItem,
@@ -331,6 +340,60 @@ export type McpServerView = {
   tools: ToolDescriptor[];
   /** 就绪时有：它提供哪些界面资源 */
   uiResources: McpUiResource[];
+};
+
+/**
+ * ⭐ **一个 MCP 订阅源**（`~/.legion/registries.toml`，issue #355 / P2）。
+ *
+ * 回答「**从哪几处找可装的 server**」。⚠️ 三个别混：
+ *
+ * | 问题 | 谁答 |
+ * |---|---|
+ * | 有哪些可装的 | Hub（拉 registry，**会过期、不可信**） |
+ * | 这台机器装了哪些 | `~/.legion/mcp/*.toml`（真值） |
+ * | **从哪拉** | 本类型 |
+ *
+ * ## ⚠️⚠️ `secretRef` 只存**名字**，不是值
+ *
+ * 对应 `~/.legion/secrets/<名字>`（600）。真值**永远不会出现在这个对象里** ——
+ * Rust 侧 `Registry` 结构体里根本没有能装真值的字段（填不进去，不是"别填"）。
+ * 理由跟 `${secret:gitea}` 一样：`registries.toml` 会被贴进 issue、
+ * 发给同事、提交进 git。
+ */
+export type RegistryInfo = {
+  /** 稳定 id（落盘键 / 缓存文件名）。⚠️ 改它等于换一个源 */
+  id: string;
+  /** 显示名（可以中文、可以改） */
+  name: string;
+  /** 拉取地址。`null` = 内置源（数据随包走，不联网） */
+  url: string | null;
+  /** 订阅视图里关掉它 —— **不删**（关了还能再开） */
+  enabled: boolean;
+  /** ⚠️ secrets 里的**名字**（如 `"corp-registry"`），不是 token 本身 */
+  secretRef?: string;
+  /** 上次成功拉取的 unix 秒。缺失 = 从没拉过 */
+  lastFetchedAt?: number;
+  /** 上次失败的**人话原因**（原样给用户看） */
+  lastError?: string;
+};
+
+/**
+ * ⭐ **一个源的 hub 缓存**（`~/.legion/mcp/hub-cache/<source-id>.json`）。
+ *
+ * ⚠️ 缓存是「上次看到的」，**不是真值** —— Hub 的数据永远不能直接喂给 agent。
+ *
+ * ⚠️ `fetchedAt` **必填**：一份说不出时间的缓存等于不可信
+ * （界面没法说「这是昨天 18:20 的，不是最新的」）。
+ * 见 `docs/design/README.md`：状态陈旧的「假成功」比明确失败更危险。
+ */
+export type HubCacheInfo = {
+  /**
+   * 归一化后的条目。⚠️ 形状定义在 `lib/mcp/hub/types.ts`（只此一处）——
+   * 这里只转发，不另写一份（同 `AccountInfo` 的做法）。
+   */
+  entries: HubEntry[];
+  /** 这份缓存什么时候拉的（unix 秒） */
+  fetchedAt: number;
 };
 
 /**
@@ -1442,6 +1505,55 @@ export interface Commands {
   registeredServers: {
     args: { agentId: string };
     result: string[];
+  };
+
+  // ============ ⭐ MCP 订阅源 + hub 缓存（#355 P2 —— 落盘 + IPC）============
+  //
+  // ## 为什么这三条在 Rust（不是前端一把梭）
+  //
+  // 前端**能**拉 registry（CORS 实测全开，2026-11-10），但**存不住**：
+  // `localStorage` 会绕过 `LEGION_HOME` 隔离（破坏性测试换个数据根，它不跟着走，
+  // 是 `preferences` 从 localStorage 搬家的同一个理由）。
+  // 而且缓存里可能含内网地址 ⇒ 该跟用户数据一起住 `~/.legion`。
+  //
+  // ⚠️ **命令名为什么不用 `mcp.registries.list` 这种带点的写法**：
+  // `tauri-adapter` 的 `toSnake()` 只处理大小写，点号会原样透传给 Tauri，
+  // 而 Rust 函数名里不可能有点 ⇒ 真环境报 `Command not found`
+  // （这正是快通道永远发现不了的那类错）。照仓库既有习惯用 camelCase。
+
+  /**
+   * 读订阅源列表。
+   *
+   * ⚠️ **文件不存在返回默认的两个源**（精选 + 官方），不是空数组 ——
+   * 「没配过」和「用户删光了」是两件事，后者的空列表必须原样尊重
+   * （否则每次启动都把用户删掉的源又冒出来）。
+   */
+  listMcpRegistries: {
+    args: Record<string, never>;
+    result: RegistryInfo[];
+  };
+
+  /**
+   * 整份覆盖写订阅源（订阅视图保存）。
+   *
+   * ⚠️ 整份覆盖而不是逐条 CRUD：源列表是**一张短清单**（实测个位数），
+   * 整份写的冲突面比「加一条/删一条/改一条四条命令」小得多 ——
+   * 后者每次都要处理"改到一半"的中间态。
+   */
+  saveMcpRegistries: {
+    args: { registries: RegistryInfo[] };
+    result: void;
+  };
+
+  /**
+   * 读一个源的 hub 缓存。
+   *
+   * ⚠️ `null` = **没拉过**（不是"拉到空的"）。空数组是「拉过了，源里没东西」——
+   * 混成 `[]` 会让界面显示「这个源里 0 个可装的」，而真相是「你还没拉过」。
+   */
+  getMcpHubCache: {
+    args: { sourceId: string };
+    result: HubCacheInfo | null;
   };
 
   // ============ ⭐ Todo（「我的待办」—— 平台模块第一个真实现）============

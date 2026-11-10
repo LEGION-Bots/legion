@@ -3,8 +3,10 @@ import { todoMockHandlers } from "../todo/mock";
 import type {
   Agent,
   DiscoveredAgent,
+  HubCacheInfo,
   McpServerConfig,
   McpServerView,
+  RegistryInfo,
   StoredMessage,
   StoredToolCall,
   StoredTurn,
@@ -74,6 +76,72 @@ const mockPrefStore = {
   },
   set(v: PreferencesFile) {
     this._v = { ...v };
+  },
+};
+
+/**
+ * MCP 订阅源的内存态 —— 同样**刷新即失效**（判据见 `readPreferences`）。
+ *
+ * ⚠️ `null` = 「没配过」⇒ 返回默认两个源。**空数组是明确的一条事实**
+ * （用户把源删光了），必须原样返回 —— 这是 Rust 侧
+ * `registries::load` 的 `Ok(None)` vs `Ok(Some(空列表))` 在 mock 这边的对应物。
+ * 混成一个值 ⇒ 每次刷新都把用户删掉的源又冒出来。
+ */
+export const mockRegistryStore = {
+  _v: null as RegistryInfo[] | null,
+  get() {
+    return this._v;
+  },
+  set(v: RegistryInfo[]) {
+    this._v = v.map((r) => ({ ...r }));
+  },
+  /** 测试用：回到「没配过」（⚠️ 测完不清会污染同一进程里的下一个用例） */
+  reset() {
+    this._v = null;
+  },
+};
+
+/** 默认的两个源 —— 跟 Rust `registries::default_list()` 一字不差（含 url）。 */
+function defaultMockRegistries(): RegistryInfo[] {
+  return [
+    {
+      id: "builtin",
+      name: "精选",
+      url: null,
+      enabled: true,
+    },
+    {
+      id: "official",
+      name: "官方 MCP Registry",
+      url: "https://registry.modelcontextprotocol.io/v0/servers",
+      enabled: true,
+    },
+  ];
+}
+
+/**
+ * hub 缓存的内存态 —— 一个源一份，**刷新即失效**。
+ *
+ * ⚠️ 内容用 `FakeHubSource` 的真形状夹具（不是另造一套）——
+ * 判据：界面在快通道里看到的数据形状必须跟真源归一化后**完全一致**，
+ * 否则 P3 画出来的东西接了真源就变形。
+ *
+ * `null` = **没拉过**（契约里 `getMcpHubCache` 的 `null` 就是这个意思）。
+ */
+export const mockHubCacheStore = {
+  _v: new Map<string, HubCacheInfo | null>(),
+  get(sourceId: string): HubCacheInfo | null {
+    if (this._v.has(sourceId)) return this._v.get(sourceId) ?? null;
+    // 没显式设过 ⇒ 「没拉过」。
+    //
+    // ⚠️ **不拿 `FakeHubSource` 自动兜底**：那会让快通道里永远看不到
+    // 「没拉过」这个态，而 P3 的空态/首次加载正是要靠它验的。
+    // 需要假数据的场景由调用方显式种：
+    //   `__MOCK_HUB_CACHE__.set("builtin", { entries, fetchedAt })`
+    return null;
+  },
+  set(sourceId: string, v: HubCacheInfo | null) {
+    this._v.set(sourceId, v);
   },
 };
 
@@ -555,6 +623,24 @@ export const mockHandlers: MockHandlers = {
     await maybeDelay();
     const e = mockMcpRegistry.get(id);
     if (e) e.status = "stopped";
+  },
+
+  // ── ⭐ MCP 订阅源 + hub 缓存（#355 P2）──
+  //
+  // ⚠️ **内存态，刷新即失效**（同 `mockHotkeyStore` / `mockPrefStore` 的判据）：
+  // 用 localStorage 会让持久化在浏览器里**假成立**，而真路径（Rust 写
+  // `~/.legion/registries.toml`）根本没被验过。
+  listMcpRegistries: async () => {
+    await maybeDelay();
+    return mockRegistryStore.get() ?? defaultMockRegistries();
+  },
+  saveMcpRegistries: async ({ registries }) => {
+    await maybeDelay();
+    mockRegistryStore.set(registries);
+  },
+  getMcpHubCache: async ({ sourceId }) => {
+    await maybeDelay();
+    return mockHubCacheStore.get(sourceId);
   },
 
   callMcpTool: async ({ id, tool, args }) => {
