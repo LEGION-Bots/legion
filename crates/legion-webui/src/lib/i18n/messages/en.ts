@@ -118,6 +118,9 @@ export const en: Messages = {
     blankTitle: "Open a workbench",
     mountFailed: "Workbench failed to mount",
     serverHint: "Are the server (:3001) and View (:8089) both running?",
+    title: "Workbench",
+    openOverlay: "Open workbench (covers chat)",
+    closeOverlay: "Close workbench (Esc)",
   },
 
   viewer: {

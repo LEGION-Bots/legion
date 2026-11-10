@@ -216,6 +216,18 @@ export const zh = {
     /** 真 MCP App 挂载失败 */
     mountFailed: "工作台挂载失败",
     serverHint: "server（:3001）/ View（:8089）都起着吗？",
+    /**
+     * 浮层形态下的无障碍名字（v17 / #321）。
+     * ⚠️ 只在浮层时用（`role="dialog"` 必须有名字）；
+     *    栏形态下它是 `<aside>`，不该有这个标签。
+     */
+    title: "工作台",
+    /**
+     * 浮层形态下，聊天区那个「打开工作台」按钮的提示。
+     * 跟 `chat.expandWorkbench` 分开：那个说的是「展开栏」，这里说的是「盖上来」。
+     */
+    openOverlay: "打开工作台（会盖住聊天）",
+    closeOverlay: "关掉工作台（Esc）",
   },
 
   /**

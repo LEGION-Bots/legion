@@ -44,6 +44,14 @@
     onSelectNav,
     onOpenAccount,
     onNewPartner,
+    /**
+     * **图标栏形态**（v17 / #321）—— 小档（stage ≤ 385）时收起成 56px，只留图标。
+     *
+     * ⚠️ 这是**纯呈现属性**：不改数据流、不改选中项、不卸载任何东西。
+     *    收起再展开，列表滚动位置和选中都还在（同 AGENTS.md §2.4「刷新不许打断用户」）。
+     *    文字靠 `title` 兜底（Windows 11 NavigationView 的 Minimal 档同样做法）。
+     */
+    rail = false,
   }: {
     agents: Agent[];
     /** null = 还没选中任何伙伴（列表为空时） */
@@ -66,6 +74,8 @@
      * 弹两套 = 迟早漂移。⇒ 把用户送到**唯一的那一处**。
      */
     onNewPartner: () => void;
+    /** 图标栏形态（v17 / #321）—— 小档时只留图标，见上面的注释 */
+    rail?: boolean;
   } = $props();
 
   const isActive = (id: string) => activeNav === id;
@@ -89,7 +99,7 @@
   let tipOpen = $state(false);
 </script>
 
-<aside class="sidebar" data-testid="sidebar">
+<aside class="sidebar" class:rail data-testid="sidebar" data-rail={rail}>
   <div class="side-scroll scroll">
     <!-- ① 上：系统功能入口（平台界面，不是工作台）-->
     <div class="sec">
@@ -99,6 +109,8 @@
           class="side-item"
           class:active={isActive(item.id)}
           data-nav={item.id}
+          title={t().nav[item.id]}
+          aria-label={t().nav[item.id]}
           onclick={() => onSelectNav(item)}
         >
           <svg
@@ -146,6 +158,8 @@
           class="agent"
           class:active={a.id === activeId}
           data-session={a.id}
+          title={a.name}
+          aria-label={a.name}
           onclick={() => onSelect(a.id)}
         >
           <span class="av">{a.avatar}</span>
@@ -320,6 +334,70 @@
     display: flex;
     flex-direction: column;
     min-height: 0;
+    transition: flex-basis 0.18s ease, width 0.18s ease;
+  }
+
+  /**
+   * 图标栏形态（v17 / #321）—— 小档（stage ≤ 385 ≈ 窗口 ≤ 641）时收起。
+   *
+   * 判据同 Windows 11 NavigationView 的 `Minimal` 档：**只留图标，文字走 tooltip**。
+   * ⚠️ 用 `width` + `flex-basis` 一起改（只改一个在 flex 容器里不生效）。
+   * ⚠️ 收起状态**不卸载任何东西** —— 只是把文字 span 藏起来，
+   *    展开回来时列表位置、选中项、滚动都还在。
+   */
+  .sidebar.rail {
+    width: 56px;
+    flex: 0 0 56px;
+    overflow: hidden;
+  }
+
+  /* ⚠️ 不用 `:global` —— 这些类都是本组件模板里的元素，
+     Svelte 的 scoped 样式本来就够；`:global` 会绕过作用域，
+     万一别处也有 `.side-item` 就被误伤（AGENTS.md 踩过的「通用类名撞车」）。 */
+  .sidebar.rail .sec-label {
+    /* 分组标题在 56px 里放不下 —— 用一条细线代替，保住「有分组」这个信息 */
+    height: 1px;
+    padding: 0;
+    margin: 8px 12px;
+    overflow: hidden;
+    background: var(--border-soft);
+    font-size: 0;
+  }
+
+  .sidebar.rail .side-item,
+  .sidebar.rail .agent {
+    justify-content: center;
+    padding-left: 0;
+    padding-right: 0;
+    gap: 0;
+  }
+
+  /* 只留图标 / 头像，其余文字全藏 */
+  .sidebar.rail .side-item > span,
+  .sidebar.rail .agent .meta {
+    display: none;
+  }
+
+  .sidebar.rail .agent .av {
+    /* 头像稍微放大一点 —— 56px 里它是唯一的识别特征 */
+    width: 26px;
+    height: 26px;
+    flex-basis: 26px;
+  }
+
+  .sidebar.rail .agent .wbs {
+    /* 招牌（pin 的工作台）在 rail 里没地方放 */
+    display: none;
+  }
+
+  .sidebar.rail .sec-add {
+    display: none;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .sidebar {
+      transition: none;
+    }
   }
 
   .side-scroll {

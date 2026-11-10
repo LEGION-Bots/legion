@@ -10,6 +10,15 @@ import {
   DEFAULT_RIGHT_WIDTH,
   rightLimits,
   degradeLevel,
+  tierOf,
+  nextTier,
+  tierOfWindow,
+  nextTierOfWindow,
+  WINDOW_LARGE_IN,
+  WINDOW_MEDIUM_FLOOR,
+  TIER_MEDIUM_FLOOR,
+  TIER_DEADBAND,
+  type Tier,
   clampRightWidth,
   contentWidth,
   chatWidth,
@@ -81,6 +90,210 @@ describe("degradeLevel —— 三档降级", () => {
   it("边界：759 是 1，760 是 0", () => {
     expect(degradeLevel(759)).toBe(1);
     expect(degradeLevel(760)).toBe(0);
+  });
+});
+
+describe("档位常量 —— 有推导，不是魔数", () => {
+  it("中档下界 = 聊天最小 + 两条 gutter", () => {
+    expect(TIER_MEDIUM_FLOOR).toBe(MIN_CHAT + GUTTER * 2);
+    expect(TIER_MEDIUM_FLOOR).toBe(385);
+  });
+
+  it("大档门槛就是三栏并存的 stage 门槛（同一口径，不是新数）", () => {
+    expect(STAGE_THRESHOLD).toBe(760);
+  });
+
+  it("死区 8 ⇒ 进/出差 16，足以吃掉鼠标抖动", () => {
+    expect(TIER_DEADBAND).toBe(8);
+    expect(TIER_DEADBAND * 2).toBe(16);
+  });
+});
+
+describe("窗口口径门槛 —— 从 stage 口径推出来，不是新数", () => {
+  it("大档窗口门槛 = stage 门槛 + 左栏 + 壳边距 = 1016", () => {
+    expect(WINDOW_LARGE_IN).toBe(760 + 236 + 20);
+    expect(WINDOW_LARGE_IN).toBe(1016);
+  });
+
+  it("中档窗口下界 = stage 385 + 左栏 + 壳边距 = 641", () => {
+    expect(WINDOW_MEDIUM_FLOOR).toBe(385 + 236 + 20);
+    expect(WINDOW_MEDIUM_FLOOR).toBe(641);
+  });
+
+  it("窗口门槛恒大于 stage 门槛（否则口径换算错了）", () => {
+    expect(WINDOW_LARGE_IN).toBeGreaterThan(760);
+    expect(WINDOW_MEDIUM_FLOOR).toBeGreaterThan(385);
+  });
+});
+
+describe("tierOfWindow —— 真正给 UI 用的那个", () => {
+  it("三档边界（窗口口径）", () => {
+    expect(tierOfWindow(1600)).toBe("large");
+    expect(tierOfWindow(1016)).toBe("large");
+    expect(tierOfWindow(1015)).toBe("medium");
+    expect(tierOfWindow(700)).toBe("medium");
+    expect(tierOfWindow(642)).toBe("medium");
+    expect(tierOfWindow(641)).toBe("small");
+    expect(tierOfWindow(480)).toBe("small");
+  });
+
+  it("⚠️ 回归锁：600px 窗口必须稳定判 small，不因左栏宽度变化而翻档", () => {
+    // 这是实测踩到的反馈环：600 窗口下左栏 236 → stage 344 → small
+    // → 左栏 56 → stage 524 → medium → 左栏 236 → …（无限横跳）
+    // 窗口口径不依赖左栏宽度 ⇒ 同样 600 永远 small
+    expect(tierOfWindow(600)).toBe("small");
+    // 就算左栏此刻是 56（stage 变成 524），input 仍然是 600
+    expect(tierOfWindow(600)).toBe("small");
+  });
+
+  it("⚠️ 负向：stage 口径在 600 窗口下确实会自相矛盾（证明环是真的）", () => {
+    // 左栏展开 236：stage = 600 - 236 - 20 = 344 → small
+    expect(tierOf(344)).toBe("small");
+    // 左栏收起 56：stage = 600 - 56 - 20 = 524 → medium  ← 同一窗口，两个答案
+    expect(tierOf(524)).toBe("medium");
+    // 所以 stage 口径不能拿来判档 —— 这条测试就是那个 bug 的墓志铭
+  });
+});
+
+describe("nextTierOfWindow —— 死区（窗口口径）", () => {
+  it("首次进入走查表", () => {
+    expect(nextTierOfWindow(null, 1600)).toBe("large");
+    expect(nextTierOfWindow(null, 800)).toBe("medium");
+    expect(nextTierOfWindow(null, 500)).toBe("small");
+  });
+
+  it("大档要跌破 1016-8 才降；中档要升到 1016+8 才升", () => {
+    expect(nextTierOfWindow("large", 1008)).toBe("large");
+    expect(nextTierOfWindow("large", 1007)).toBe("medium");
+    expect(nextTierOfWindow("medium", 1023)).toBe("medium");
+    expect(nextTierOfWindow("medium", 1024)).toBe("large");
+  });
+
+  it("中/小档边界（641±8）—— 边界上留住，越过了才切", () => {
+    expect(nextTierOfWindow("medium", 634)).toBe("medium");
+    expect(nextTierOfWindow("medium", 633)).toBe("medium"); // 正好 641-8，仍留
+    expect(nextTierOfWindow("medium", 632)).toBe("small"); // 越过才降
+    expect(nextTierOfWindow("small", 648)).toBe("small"); // 正好 641+8，仍留
+    expect(nextTierOfWindow("small", 649)).toBe("medium"); // 越过才升
+  });
+
+  it("⚠️ 负向：门槛附近抖 40 次，翻转 0 次（对照：查表版会翻）", () => {
+    let tier: Tier = "large";
+    let flips = 0;
+    for (let i = 0; i < 40; i++) {
+      const w = 1016 + (i % 2 === 0 ? 3 : -3);
+      const next = nextTierOfWindow(tier, w);
+      if (next !== tier) flips++;
+      tier = next;
+    }
+    expect(flips).toBe(0);
+
+    // 对照：无死区的查表版
+    let t2 = tierOfWindow(1019);
+    let f2 = 0;
+    for (let i = 0; i < 40; i++) {
+      const next = tierOfWindow(1016 + (i % 2 === 0 ? 3 : -3));
+      if (next !== t2) f2++;
+      t2 = next;
+    }
+    expect(f2).toBeGreaterThan(0);
+  });
+
+  it("一路拖窄 large → medium → small，不跳档", () => {
+    let tier: Tier = nextTierOfWindow(null, 1600);
+    const seq: Tier[] = [tier];
+    for (let w = 1600; w >= 400; w -= 5) {
+      const next = nextTierOfWindow(tier, w);
+      if (next !== tier) seq.push(next);
+      tier = next;
+    }
+    expect(seq).toEqual(["large", "medium", "small"]);
+  });
+});
+
+describe("tierOf —— 档位查表", () => {
+  it("三档各自对应", () => {
+    expect(tierOf(1677)).toBe("large");
+    expect(tierOf(760)).toBe("large");
+    expect(tierOf(759)).toBe("medium");
+    expect(tierOf(500)).toBe("medium");
+    expect(tierOf(386)).toBe("medium");
+    expect(tierOf(385)).toBe("small");
+    expect(tierOf(300)).toBe("small");
+  });
+
+  it("跟 degradeLevel 严格同源（改一个不会漏改另一个）", () => {
+    for (const w of [0, 100, 385, 386, 500, 759, 760, 936, 1677]) {
+      const lv = degradeLevel(w);
+      expect(tierOf(w)).toBe(lv === 0 ? "large" : lv === 1 ? "medium" : "small");
+    }
+  });
+});
+
+describe("nextTier —— 死区（防抖）", () => {
+  it("首次进入走查表，没有记忆", () => {
+    expect(nextTier(null, 1677)).toBe("large");
+    expect(nextTier(null, 500)).toBe("medium");
+    expect(nextTier(null, 300)).toBe("small");
+  });
+
+  it("大档要跌破 760-8 才降档（不是 760）", () => {
+    expect(nextTier("large", 760)).toBe("large");
+    expect(nextTier("large", 755)).toBe("large");   // 760-5，还在死区里
+    expect(nextTier("large", 752)).toBe("large");   // 正好 760-8，边界仍留
+    expect(nextTier("large", 751)).toBe("medium");  // 跌破死区，降档
+  });
+
+  it("中档要升到 760+8 才升大档（不是 760）", () => {
+    expect(nextTier("medium", 760)).toBe("medium");
+    expect(nextTier("medium", 767)).toBe("medium");
+    expect(nextTier("medium", 768)).toBe("large");  // 760+8，升档
+  });
+
+  it("中档要跌破 385-8 才降到小档；小档要升到 385+8 才回中档", () => {
+    expect(nextTier("medium", 380)).toBe("medium"); // 385-5，还在死区
+    expect(nextTier("medium", 377)).toBe("medium"); // 正好 385-8
+    expect(nextTier("medium", 376)).toBe("small");  // 跌破
+    expect(nextTier("small", 390)).toBe("small");   // 385+5，死区
+    expect(nextTier("small", 393)).toBe("small");   // 正好 385+8
+    expect(nextTier("small", 394)).toBe("medium");  // 越过
+  });
+
+  it("⚠️ 负向：门槛附近抖 40 次，档位翻转必须 0 次", () => {
+    // 在 760 上下 ±3 反复横跳
+    let tier: ReturnType<typeof nextTier> = "large";
+    let flips = 0;
+    for (let i = 0; i < 40; i++) {
+      const w = 760 + (i % 2 === 0 ? 3 : -3);
+      const next = nextTier(tier, w);
+      if (next !== tier) flips++;
+      tier = next;
+    }
+    expect(flips).toBe(0);
+  });
+
+  it("⚠️ 负向对照：同样的抖动，查表版（无死区）每次都会翻", () => {
+    let tier = tierOf(760 + 3);
+    let flips = 0;
+    for (let i = 0; i < 40; i++) {
+      const w = 760 + (i % 2 === 0 ? 3 : -3);
+      const next = tierOf(w);
+      if (next !== tier) flips++;
+      tier = next;
+    }
+    // 证明「0 次」不是恒真 —— 把死区拿掉就翻满
+    expect(flips).toBeGreaterThan(0);
+  });
+
+  it("大档一路拖窄：large → medium → small 逐级，不跳档", () => {
+    let tier = nextTier(null, 1600);
+    const seq = [tier];
+    for (let w = 1600; w >= 200; w -= 5) {
+      const next = nextTier(tier, w);
+      if (next !== tier) seq.push(next);
+      tier = next;
+    }
+    expect(seq).toEqual(["large", "medium", "small"]);
   });
 });
 
