@@ -889,3 +889,230 @@ async fn headless_是真的_headless_浏览器亲口说() {
          说明 --headless=new 没真发出去。UA：{ua}"
     );
 }
+
+// ══════════════════════════════════════════════════════════
+//  ⚠️⚠️ 泄漏防线：**不显式 close 也必须把浏览器关掉**
+// ══════════════════════════════════════════════════════════
+//
+// 2026-11-10 煊：「你们的 test 会开浏览器。。。开完就没 kill 😂」
+//
+// ## 现场（t1 真机数出来的）
+//
+// 一轮变异验证跑完，进程表里堆了 **21 个孤儿 Edge**，全是
+// `legion-browser-*` 临时 profile、PPID=1（cargo test 退出后没人管）。
+//
+// ## 根因
+//
+// 清理靠的是「代码执行到 `tool.call(close)` 那一行」。
+// 测试里 `assert!` 失败 ⇒ **panic ⇒ 栈展开 ⇒ 跳过后面的 close** ⇒ 泄漏。
+//
+// ⇒ 判据：**清理必须挂在生命周期上，不是挂在代码路径上。**
+//
+// 下面两条测试就是这条判据的两个方向：
+//   `drop_工具会关掉浏览器` —— 正常路径不调 close，drop 也该关
+//   `panic_之后浏览器也没了` —— panic 路径同样
+
+/// 端口还在监听吗（浏览器活着的最直接证据）。
+fn port_is_listening(port: u16) -> bool {
+    use std::net::{SocketAddr, TcpStream};
+    use std::time::Duration;
+    let addr: SocketAddr = ([127, 0, 0, 1], port).into();
+    TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok()
+}
+
+/// 等端口真的关掉（浏览器退出要一点时间）。超时返回 false。
+fn wait_port_closed(port: u16, timeout_ms: u64) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
+    while std::time::Instant::now() < deadline {
+        if !port_is_listening(port) {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    !port_is_listening(port)
+}
+
+/// ⭐⭐ **不显式 close，光是 drop 工具，浏览器就必须被关掉。**
+///
+/// 这条挡的是「清理绑定在代码路径上」—— 只要哪条路径没走到 close，
+/// 浏览器就留在用户机器上。而 panic 是**无法穷举**的路径。
+#[tokio::test]
+async fn drop_工具会关掉浏览器() {
+    let _serial = browser_lock().lock().await;
+    if !browser_tests_enabled() {
+        return;
+    }
+
+    let file = std::env::temp_dir().join(format!(
+        "legion-browser-leak-drop-{}.html",
+        std::process::id()
+    ));
+    std::fs::write(&file, "<html><body><h1>leak</h1></body></html>").unwrap();
+
+    // ⚠️ 作用域包起来：出作用域时 tool 被 drop，**全程不调 close**
+    let port = {
+        let tool = LegionBrowserTool::new(None);
+        let r = tool
+            .call(&args(serde_json::json!({
+                "action": "open",
+                "url": file.display().to_string()
+            })))
+            .await
+            .expect("open 失败");
+        let opened: serde_json::Value = serde_json::from_str(&r).unwrap();
+        let port = opened["cdp_port"].as_u64().expect("该有 cdp_port") as u16;
+
+        assert!(
+            port_is_listening(port),
+            "前提不成立：open 之后端口 {port} 就该是通的"
+        );
+        port
+        // ← tool 在这里 drop（没有 close）
+    };
+
+    let _ = std::fs::remove_file(&file);
+
+    assert!(
+        wait_port_closed(port, 8000),
+        "🐛 **工具被 drop 了，浏览器还活着** —— 端口 {port} 仍在监听。\\n\
+         这就是「测试开完浏览器没 kill」的根因：清理绑在代码路径上，\\n\
+         而不是绑在生命周期上。panic 一跳过 close，就漏一个孤儿进程。"
+    );
+}
+
+/// ⚠️ 反向：**显式 close 之后再 drop，不能出错、不能卡住。**
+///
+/// 给 `Session` 加 `Drop` 之后，`action_close` 会先显式关、再被 drop 关第二次。
+///
+/// ## ⚠️⚠️ 这条的验证力**弱** —— 如实记账
+///
+/// 我做过变异验证：**把 `Drop` 里的 `if self.closed { return; }` 删掉，
+/// 这条测试照样绿。** 也就是说它**挡不住「重复关」**。
+///
+/// 为什么挡不住：第二次 `close` 走的路径是
+/// `close_all_targets`（端口已关 ⇒ 立即失败）→ `close_by_port`（表里没条目 ⇒ false），
+/// 全程不做真活，快得测不出差别。
+///
+/// 而「重复关」真正的危害是**端口复用误杀**（9333–9433 是个区间，
+/// 上一个释放后下一个可能拿到同一个 port ⇒ 第二次 close 会干掉别人的）。
+/// 那个场景在**当前代码里构造不出来** —— `guard.take()` 之后 `s` 在同一次同步
+/// 调用里就 drop 了，中间没有窗口能开起新浏览器。
+///
+/// ⇒ 所以这条测试只证明一件事：**加 Drop 没把正常的 close 路径弄坏**（防回归）。
+///    幂等标志本身没有对应测试，它的正确性靠代码读起来明显。
+#[tokio::test]
+async fn 显式_close_之后_drop_不会卡住() {
+    let _serial = browser_lock().lock().await;
+    if !browser_tests_enabled() {
+        return;
+    }
+
+    let file = std::env::temp_dir().join(format!(
+        "legion-browser-close-then-drop-{}.html",
+        std::process::id()
+    ));
+    std::fs::write(&file, "<html><body><h1>x</h1></body></html>").unwrap();
+
+    let t0 = std::time::Instant::now();
+    {
+        let tool = LegionBrowserTool::new(None);
+        let r = tool
+            .call(&args(serde_json::json!({
+                "action": "open",
+                "url": file.display().to_string()
+            })))
+            .await
+            .expect("open 失败");
+        let opened: serde_json::Value = serde_json::from_str(&r).unwrap();
+        let port = opened["cdp_port"].as_u64().unwrap() as u16;
+
+        let c = tool
+            .call(r#"{"action":"close"}"#)
+            .await
+            .expect("close 失败");
+        let closed: serde_json::Value = serde_json::from_str(&c).unwrap();
+        assert_eq!(closed["closed"], true, "close 该返回 true：{closed}");
+
+        assert!(wait_port_closed(port, 8000), "close 之后端口 {port} 该关掉");
+    }
+    let _ = std::fs::remove_file(&file);
+
+    let elapsed = t0.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_secs(20),
+        "close + drop 花了 {elapsed:?} —— 第二次 close 不该跑满重试循环"
+    );
+}
+
+/// ⭐⭐ **panic 路径也必须把浏览器关掉** —— 这条才对应用户的原话。
+///
+/// 煊：「你们的 test 会开浏览器。。。开完就没 kill 😂」
+///
+/// 前面 `drop_工具会关掉浏览器` 测的是**正常路径不调 close**。
+/// 但真实泄漏发生在**断言失败**时：`assert!` panic ⇒ 栈展开 ⇒ 跳过 close。
+///
+/// ⇒ 这条在**独立线程里故意 panic**，走真实的 unwind 路径。
+///
+/// ## ⚠️ 为什么必须开线程
+///
+/// 在主测试线程里 panic，测试直接失败、拿不到后续断言。
+/// 开一个线程让它 panic，主线程 `join()` 拿到 `Err` —— panic 被限制在那个线程里，
+/// 而**栈展开、Drop 该跑的都跑过了**，正是要验的东西。
+///
+/// ⚠️ 线程里拿不到 `browser_lock`（tokio 的），所以**先由主线程持有锁**再 spawn ——
+/// 这样别的浏览器测试进不来，不会跟这个线程抢端口。
+#[tokio::test]
+async fn panic_之后浏览器也会被关掉() {
+    let _serial = browser_lock().lock().await;
+    if !browser_tests_enabled() {
+        return;
+    }
+
+    let file = std::env::temp_dir().join(format!(
+        "legion-browser-leak-panic-{}.html",
+        std::process::id()
+    ));
+    std::fs::write(&file, "<html><body><h1>panic</h1></body></html>").unwrap();
+
+    let port_slot = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let port_w = std::sync::Arc::clone(&port_slot);
+    let file_w = file.clone();
+
+    let handle = std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("建 runtime 失败");
+        rt.block_on(async move {
+            let tool = LegionBrowserTool::new(None);
+            let r = tool
+                .call(&args(serde_json::json!({
+                    "action": "open",
+                    "url": file_w.display().to_string()
+                })))
+                .await
+                .expect("open 失败");
+            let opened: serde_json::Value = serde_json::from_str(&r).unwrap();
+            port_w.store(
+                opened["cdp_port"].as_u64().expect("该有 cdp_port") as u32,
+                std::sync::atomic::Ordering::SeqCst,
+            );
+            // ⚠️ 这里 panic —— 模拟测试里 assert! 失败
+            panic!("模拟断言失败：open 之后断言挂了");
+        })
+    });
+
+    let joined = handle.join();
+    let port = port_slot.load(std::sync::atomic::Ordering::SeqCst) as u16;
+    let _ = std::fs::remove_file(&file);
+
+    assert!(joined.is_err(), "前提：那个线程本该 panic");
+    assert!(port != 0, "前提：该拿到 cdp_port");
+
+    assert!(
+        wait_port_closed(port, 8000),
+        "🐛 **panic 之后浏览器还活着**（端口 {port} 仍在监听）——\\n\
+         清理必须在 Drop 里，不能指望代码执行到 close。\\n\
+         这正是「变异验证跑一轮，进程表里堆 21 个孤儿 Edge」的机制。"
+    );
+}
