@@ -981,14 +981,18 @@
     position: relative;
     padding-right: 120px;
   }
+  /* ⚠️ 跟 SettingsPanel 的 `.main h2` **同值** —— 别自己写 15px/650。
+     煊 2026-11-10：「伙伴的标题跟其他的 大小不一样」。
+     同名同语义的标题只有一个尺寸（`--fs-body` / `--fw-medium`）。 */
   .head h2 {
-    margin: 0;
-    font-size: 15px;
-    font-weight: 650;
+    margin: 0 0 var(--sp-1);
+    font-size: var(--fs-body);
+    font-weight: var(--fw-medium);
+    color: var(--text-1);
   }
   .sub {
-    margin: 4px 0 18px;
-    font-size: 12px;
+    margin: 0 0 var(--sp-5);
+    font-size: var(--fs-meta);
     color: var(--text-3);
   }
   .head > :global(.btn),
@@ -1114,10 +1118,13 @@
   }
 
   /* 列表 —— 一行一个人 */
+  /* ⚠️ 有内边距 —— 行的底色（hover / 选中）不能贴着面板边框，
+     否则看起来像一整块糊在框上（煊 2026-11-10：「没有 padding 显得跟边框贴一起」）。 */
   .plist {
     flex: 1 1 auto;
     overflow-y: auto;
-    padding: 4px 0;
+    /* 上下 4 / 左右 8 —— 行内还有 12px，合计离边框 20px（设计稿的间距节奏） */
+    padding: var(--sp-1) var(--sp-2);
   }
   /* ⭐ item 的样子**照抄侧栏的会话项**（Sidebar.svelte 的 `.agent`）——
      同一个应用里「一行一个人」只该有一种长相，不另发明一套。
