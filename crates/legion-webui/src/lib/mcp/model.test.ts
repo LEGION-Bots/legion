@@ -1,0 +1,252 @@
+import { describe, expect, it } from "vitest";
+
+import type { HubEntry } from "./hub/types";
+import type { CostBreakdown } from "./mock-installed";
+import {
+  ALL_SOURCES,
+  breakdownPercent,
+  costLevel,
+  countBySource,
+  dominantShare,
+  filterBySource,
+  formatTokens,
+  installKind,
+  searchEntries,
+  sourceIds,
+  totalEnabledCost,
+  windowShare,
+  CONTEXT_WINDOW,
+} from "./model";
+
+/* ── 夹具 ───────────────────────────────────────────────── */
+
+function hubEntry(name: string, source: string, description = ""): HubEntry {
+  return {
+    name,
+    description,
+    version: "1.0.0",
+    install: { kind: "remote", url: "https://example.com/mcp", transport: "http" },
+    env: [],
+    source,
+  };
+}
+
+const ENTRIES: HubEntry[] = [
+  hubEntry("com.github/github-mcp-server", "official", "GitHub repos, issues and PRs"),
+  hubEntry("com.upstash/context7", "official", "Up-to-date library docs"),
+  hubEntry("com.sentry/mcp", "official", "{}Sentry issues and errors"),
+  hubEntry("gitea", "builtin", "Gitea repositories and issues"),
+  hubEntry("tushare", "builtin", "{}A-share market data"),
+];
+
+/* ── 来源筛选 ───────────────────────────────────────────── */
+
+describe("来源筛选", () => {
+  it("sourceIds 按首次出现顺序去重", () => {
+    expect(sourceIds(ENTRIES)).toEqual(["official", "builtin"]);
+  });
+
+  it("countBySource 数得对", () => {
+    expect(countBySource(ENTRIES)).toEqual({ official: 3, builtin: 2 });
+  });
+
+  it(ALL_SOURCES + " 返回全部（不是空）", () => {
+    // ⚠️ 这是易错点：把 "all" 当普通来源 id 去 filter 会得到空数组
+    expect(filterBySource(ENTRIES, ALL_SOURCES)).toHaveLength(5);
+  });
+
+  it("具体来源只返回该来源的", () => {
+    const got = filterBySource(ENTRIES, "builtin");
+    expect(got).toHaveLength(2);
+    expect(got.every((e) => e.source === "builtin")).toBe(true);
+  });
+
+  it("不存在的来源返回空数组（不是全部）", () => {
+    expect(filterBySource(ENTRIES, "no-such-source")).toHaveLength(0);
+  });
+});
+
+/* ── 搜索 ───────────────────────────────────────────────── */
+
+describe("搜索", () => {
+  it("空查询返回全部", () => {
+    expect(searchEntries(ENTRIES, "")).toHaveLength(5);
+    expect(searchEntries(ENTRIES, "   ")).toHaveLength(5);
+  });
+
+  it("大小写不敏感", () => {
+    expect(searchEntries(ENTRIES, "GITHUB")).toHaveLength(1);
+    expect(searchEntries(ENTRIES, "github")).toHaveLength(1);
+  });
+
+  it("匹配 description —— ⚠️ 是子串匹配，会连坐", () => {
+    // "repos" 同时命中 "repos"（github）和 "repositories"（gitea）
+    // ⇒ 2 条。这是**预期行为**，不是 bug：用户搜 repos 就该看到 repositories。
+    expect(searchEntries(ENTRIES, "repos")).toHaveLength(2);
+  });
+
+  it("匹配 name", () => {
+    expect(searchEntries(ENTRIES, "context7")).toHaveLength(1);
+  });
+
+  it("搜不到返回空", () => {
+    expect(searchEntries(ENTRIES, "zzz-nothing")).toHaveLength(0);
+  });
+});
+
+/* ── token 格式化 ───────────────────────────────────────── */
+
+describe("formatTokens", () => {
+  it("小于 1000 直接显示整数", () => {
+    expect(formatTokens(0)).toBe("0");
+    expect(formatTokens(154)).toBe("154");
+    expect(formatTokens(999)).toBe("999");
+  });
+
+  it("⭐ 大于等于 1000 保留一位小数（不要抹成整数）", () => {
+    // ⚠️ 真值：1.5k 和 2k 差 33%，抹成整数会骗人
+    expect(formatTokens(1466)).toBe("1.5k");
+    expect(formatTokens(88061)).toBe("88.1k");
+    expect(formatTokens(100_000)).toBe("100.0k");
+  });
+
+  it("负数 / 非数返回破折号（不显示 0，那是撒谎）", () => {
+    expect(formatTokens(-1)).toBe("—");
+    expect(formatTokens(Number.NaN)).toBe("—");
+  });
+});
+
+/* ── 成本分档 ───────────────────────────────────────────── */
+
+describe("costLevel", () => {
+  it("三档边界", () => {
+    expect(costLevel(0)).toBe("low");
+    expect(costLevel(4999)).toBe("low");
+    expect(costLevel(5000)).toBe("mid");
+    expect(costLevel(29999)).toBe("mid");
+    expect(costLevel(30000)).toBe("high");
+    expect(costLevel(88061)).toBe("high");
+  });
+});
+
+/* ── 成本分解 ───────────────────────────────────────────── */
+
+describe("breakdownPercent", () => {
+  it("⭐ 四块加起来正好 100", () => {
+    const bd: CostBreakdown = {
+      name: 834,
+      description: 19459,
+      schema: 67768,
+      jsonOverhead: 0,
+    };
+    const p = breakdownPercent(bd);
+    const sum = p.name + p.description + p.schema + p.jsonOverhead;
+    expect(sum).toBeCloseTo(100, 5);
+  });
+
+  it("⭐ JSON 结构开销被算进第四块（不是丢掉）", () => {
+    // 真实比例：三块 1381，实际 1666 ⇒ 差额 285
+    const bd: CostBreakdown = {
+      name: 100,
+      description: 300,
+      schema: 981,
+      jsonOverhead: 285,
+    };
+    const p = breakdownPercent(bd);
+    expect(p.jsonOverhead).toBeGreaterThan(0);
+    expect(p.schema).toBeGreaterThan(p.description);
+    expect(p.schema).toBeGreaterThan(p.name);
+  });
+
+  it("全零不除零（返回全 0）", () => {
+    const p = breakdownPercent({ name: 0, description: 0, schema: 0, jsonOverhead: 0 });
+    expect(p.name).toBe(0);
+    expect(Number.isNaN(p.name)).toBe(false);
+  });
+});
+
+/* ── 总账 ───────────────────────────────────────────────── */
+
+describe("totalEnabledCost", () => {
+  const cost = (n: number) => ({ tools_tokens_est: n, per_tool: [] });
+
+  it("只算 enabled 的", () => {
+    const servers = [
+      { enabled: true, cost: cost(1000) },
+      { enabled: false, cost: cost(5000) },
+      { enabled: true, cost: cost(2000) },
+    ];
+    expect(totalEnabledCost(servers)).toBe(3000);
+  });
+
+  it("cost 为 null 的（停用）不计入", () => {
+    const servers = [
+      { enabled: true, cost: cost(1000) },
+      { enabled: true, cost: null },
+    ];
+    expect(totalEnabledCost(servers)).toBe(1000);
+  });
+
+  it("全停用 ⇒ 0", () => {
+    expect(totalEnabledCost([{ enabled: false, cost: cost(9000) }])).toBe(0);
+  });
+});
+
+describe("dominantShare", () => {
+  const cost = (n: number) => ({ tools_tokens_est: n, per_tool: [] });
+
+  it("一条独大时接近 100", () => {
+    const servers = [
+      { enabled: true, cost: cost(88061) },
+      { enabled: true, cost: cost(1466) },
+    ];
+    expect(dominantShare(servers)).toBeGreaterThan(98);
+  });
+
+  it("⭐ 只有一条 server 时返回 100（不是 0）", () => {
+    // ⚠️ 这时候「它占全部」是事实，返回 0 会让界面显示「占 0%」自相矛盾
+    expect(dominantShare([{ enabled: true, cost: cost(500) }])).toBe(100);
+  });
+
+  it("没有启用的 ⇒ 0（不除零）", () => {
+    expect(dominantShare([{ enabled: false, cost: cost(100) }])).toBe(0);
+  });
+});
+
+describe("windowShare", () => {
+  it("按 128k 窗口折算", () => {
+    expect(windowShare(CONTEXT_WINDOW)).toBe(100);
+    expect(windowShare(CONTEXT_WINDOW / 2)).toBeCloseTo(50, 5);
+  });
+
+  it("超过窗口也封顶 100（不显示 150%）", () => {
+    expect(windowShare(CONTEXT_WINDOW * 2)).toBe(100);
+  });
+
+  it("0 ⇒ 0", () => {
+    expect(windowShare(0)).toBe(0);
+  });
+});
+
+/* ── 安装方式 ───────────────────────────────────────────── */
+
+describe("installKind", () => {
+  it("远程", () => {
+    expect(installKind(hubEntry("a", "s"))).toBe("remote");
+  });
+
+  it("本地包按 registryType 分", () => {
+    const pkg = (rt: string): HubEntry => ({
+      name: "x",
+      description: "",
+      version: "1",
+      install: { kind: "package", registryType: rt, identifier: "pkg" },
+      env: [],
+      source: "s",
+    });
+    expect(installKind(pkg("npm"))).toBe("npm");
+    expect(installKind(pkg("pypi"))).toBe("pypi");
+    expect(installKind(pkg("oci"))).toBe("oci");
+    expect(installKind(pkg("something-else"))).toBe("package");
+  });
+});
