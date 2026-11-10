@@ -1,0 +1,711 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<title>legion · 三栏响应式策略预演 v18</title>
+<style>
+  /*
+   * 三栏响应式「参数预演」—— 不是新界面，是把**尺寸策略**做成可拖可调的一张桌子。
+   *
+   * 为什么要有这一版：煊在 4K 屏上觉得「小档非常小」，而我在 CDP 里量出来的数字
+   * 都"符合设计"。这说明**数字对 ≠ 手感对**。手感只能由人在真屏幕上看。
+   *
+   * 用法：拖右下角改模拟窗口宽 / 或点预设按钮 / 或切方案，看下面实时数值。
+   */
+  :root {
+    color-scheme: dark;
+    --bg: #0d0d11;
+    --panel: #16161c;
+    --sunken: #101015;
+    --side: #1b1b22;
+    --chat: #14141a;
+    --wb: #1e1e26;
+    --border: #2a2a34;
+    --border-strong: #3a3a48;
+    --text: #e8e8ee;
+    --text-2: #a0a0b0;
+    --text-3: #6a6a7a;
+    --accent: #5b9cf8;
+    --warn: #e8a33d;
+    --danger: #e05a5a;
+    --ok: #4fb87a;
+    --r: 6px;
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body {
+    margin: 0;
+    height: 100%;
+    background: var(--bg);
+    color: var(--text);
+    font: 13px/1.5 system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+    overflow: hidden;
+  }
+
+  .app {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+  }
+
+  /* ---------- 顶部：方案选择 ---------- */
+  .bar {
+    flex: 0 0 auto;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 14px;
+    padding: 10px 16px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+  }
+
+  .grp {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .grp > label {
+    color: var(--text-3);
+    font-size: 11px;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+
+  button {
+    padding: 5px 11px;
+    background: var(--sunken);
+    color: var(--text-2);
+    border: 1px solid var(--border);
+    border-radius: var(--r);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+    transition: all 0.12s;
+  }
+  button:hover { border-color: var(--border-strong); color: var(--text); }
+  button.on {
+    background: color-mix(in oklab, var(--accent) 20%, transparent);
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+
+  .sep { width: 1px; height: 22px; background: var(--border); }
+
+  /* ---------- 中间：模拟窗口 ---------- */
+  .stage-wrap {
+    flex: 1 1 auto;
+    position: relative;
+    padding: 18px;
+    overflow: hidden;
+  }
+
+  .mock {
+    position: relative;
+    height: 100%;
+    max-width: 100%;
+    display: flex;
+    background: var(--chat);
+    border: 1px solid var(--border-strong);
+    border-radius: 8px;
+    overflow: hidden;
+    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+  }
+
+  /* 右下的拖拽把手 */
+  .handle {
+    position: absolute;
+    right: -1px;
+    bottom: -1px;
+    width: 22px;
+    height: 22px;
+    cursor: nwse-resize;
+    background: linear-gradient(135deg, transparent 45%, var(--accent) 45%, var(--accent) 55%, transparent 55%,
+                transparent 68%, var(--accent) 68%, var(--accent) 78%, transparent 78%);
+    opacity: 0.5;
+    z-index: 20;
+  }
+  .handle:hover { opacity: 1; }
+
+  /* 左栏 */
+  .side {
+    flex: 0 0 auto;
+    background: var(--side);
+    border-right: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    transition: width 0.15s;
+  }
+  .side .item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 10px;
+    color: var(--text-2);
+    font-size: 12px;
+    white-space: nowrap;
+    overflow: hidden;
+  }
+  .side .item .dot {
+    flex: 0 0 18px;
+    height: 18px;
+    border-radius: 4px;
+    background: var(--border-strong);
+    display: grid;
+    place-items: center;
+    font-size: 9px;
+    color: var(--text-3);
+  }
+  .side .grp-title {
+    padding: 10px 10px 4px;
+    font-size: 10px;
+    letter-spacing: 0.06em;
+    color: var(--text-3);
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+  .side.rail .item .txt,
+  .side.rail .grp-title { display: none; }
+  .side.rail .item { justify-content: center; padding: 7px 0; }
+
+  /* 聊天 */
+  .chat {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    background: var(--chat);
+    position: relative;
+  }
+  .chat-head {
+    flex: 0 0 auto;
+    height: 40px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 12px;
+    border-bottom: 1px solid var(--border);
+    font-size: 12px;
+    color: var(--text-2);
+  }
+  .chat-body {
+    flex: 1 1 auto;
+    padding: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    overflow: hidden;
+  }
+  .msg {
+    max-width: 78%;
+    padding: 8px 12px;
+    border-radius: 10px;
+    font-size: 12px;
+    line-height: 1.55;
+    color: var(--text-2);
+    background: var(--sunken);
+  }
+  .msg.me {
+    align-self: flex-end;
+    background: color-mix(in oklab, var(--accent) 18%, transparent);
+    color: var(--text);
+  }
+  .chat-foot {
+    flex: 0 0 auto;
+    margin: 0 12px 12px;
+    height: 36px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    display: flex;
+    align-items: center;
+    padding: 0 12px;
+    color: var(--text-3);
+    font-size: 12px;
+  }
+
+  /* 右栏（栏形态） */
+  .wb {
+    flex: 0 0 auto;
+    background: var(--wb);
+    border-left: 1px solid var(--border-strong);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .wb-tabs {
+    flex: 0 0 auto;
+    display: flex;
+    gap: 4px;
+    padding: 8px;
+    border-bottom: 1px solid var(--border);
+  }
+  .wb-tab {
+    flex: 1 1 0;
+    min-width: 0;
+    padding: 4px 6px;
+    border-radius: 4px;
+    background: var(--sunken);
+    font-size: 10px;
+    color: var(--text-3);
+    text-align: center;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .wb-tab.on { background: color-mix(in oklab, var(--accent) 22%, transparent); color: var(--accent); }
+
+  .wb-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    min-width: 0;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: center;
+    gap: 6px;
+    overflow: auto;
+  }
+  .bl-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+    gap: 8px;
+    width: 100%;
+    max-width: min(460px, 100%);
+  }
+  .bl-card {
+    padding: 10px;
+    border-radius: 6px;
+    background: var(--sunken);
+    border: 1px solid var(--border);
+    font-size: 10px;
+    color: var(--text-3);
+    text-align: center;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* 抽屉形态 */
+  .wb.as-drawer {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    border-left: 1px solid var(--border-strong);
+    box-shadow: -14px 0 36px rgba(0, 0, 0, 0.5);
+    z-index: 10;
+    animation: slide 0.16s ease-out;
+  }
+  @keyframes slide { from { transform: translateX(24px); opacity: 0.6; } to { transform: none; opacity: 1; } }
+
+  .scrim {
+    position: absolute;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.45);
+    z-index: 5;
+  }
+
+  /* 抽屉返回按钮（「全屏 + 返回」方案用） */
+  .back {
+    display: none;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 10px;
+    color: var(--text-2);
+    font-size: 12px;
+    border-bottom: 1px solid var(--border);
+    cursor: pointer;
+  }
+  .wb.show-back .back { display: flex; }
+
+  /* ---------- 底部：读数 ---------- */
+  .readout {
+    flex: 0 0 auto;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 20px;
+    align-items: center;
+    padding: 10px 16px;
+    background: var(--panel);
+    border-top: 1px solid var(--border);
+    font-variant-numeric: tabular-nums;
+  }
+  .ro { display: flex; align-items: baseline; gap: 6px; }
+  .ro .k { color: var(--text-3); font-size: 11px; }
+  .ro .v { color: var(--text); font-weight: 600; font-size: 13px; }
+  .ro .v.tier-large { color: var(--ok); }
+  .ro .v.tier-medium { color: var(--warn); }
+  .ro .v.tier-small { color: var(--accent); }
+  .ro .pct { color: var(--text-3); font-size: 11px; }
+
+  .verdict {
+    margin-left: auto;
+    font-size: 12px;
+    color: var(--text-3);
+  }
+  .verdict b { color: var(--text-2); }
+
+  .hint {
+    position: absolute;
+    left: 26px;
+    bottom: 26px;
+    font-size: 11px;
+    color: var(--text-3);
+    pointer-events: none;
+  }
+</style>
+</head>
+<body>
+<div class="app">
+
+  <!-- ============ 参数栏 ============ -->
+  <div class="bar">
+    <div class="grp">
+      <label>阈值方案</label>
+      <button data-scheme="now" class="on">现在这套</button>
+      <button data-scheme="win">Windows 那套</button>
+      <button data-scheme="m3">M3 那套</button>
+      <button data-scheme="custom">自定义</button>
+    </div>
+
+    <div class="sep"></div>
+
+    <div class="grp">
+      <label>抽屉宽度</label>
+      <button data-drawer="420" class="on">固定 420</button>
+      <button data-drawer="50">50%</button>
+      <button data-drawer="66">66%</button>
+      <button data-drawer="90">90% 留缝</button>
+      <button data-drawer="100">全屏+返回</button>
+    </div>
+
+    <div class="sep"></div>
+
+    <div class="grp">
+      <label>预设宽度</label>
+      <button data-w="2560">2560</button>
+      <button data-w="1600">1600</button>
+      <button data-w="1200">1200</button>
+      <button data-w="1016" title="现在这套的三栏门槛">1016</button>
+      <button data-w="1008" title="Windows NavigationView 展开门槛">1008</button>
+      <button data-w="900">900</button>
+      <button data-w="840" title="M3 expanded 门槛">840</button>
+      <button data-w="800">800</button>
+      <button data-w="641" title="现在这套的左栏收起门槛">641</button>
+      <button data-w="600" title="M3 compact 门槛">600</button>
+      <button data-w="480" title="我们的 min_inner_size">480</button>
+    </div>
+
+    <div class="sep"></div>
+
+    <div class="grp">
+      <label>工作台</label>
+      <button id="toggle-wb" class="on">已打开</button>
+    </div>
+  </div>
+
+  <!-- ============ 模拟窗口 ============ -->
+  <div class="stage-wrap">
+    <div class="mock" id="mock">
+      <aside class="side" id="side">
+        <div class="grp-title">系统</div>
+        <div class="item"><span class="dot">待</span><span class="txt">我的待办</span></div>
+        <div class="item"><span class="dot">程</span><span class="txt">我的日程</span></div>
+        <div class="item"><span class="dot">料</span><span class="txt">资料库</span></div>
+        <div class="item"><span class="dot">时</span><span class="txt">定时任务</span></div>
+        <div class="grp-title">伙伴</div>
+        <div class="item"><span class="dot">阿</span><span class="txt">阿呆</span></div>
+        <div class="item"><span class="dot">er</span><span class="txt">er</span></div>
+      </aside>
+
+      <section class="chat">
+        <div class="chat-head">er <span style="color:var(--text-3);font-size:11px">· 在线</span></div>
+        <div class="chat-body">
+          <div class="msg me">三栏响应式的门槛，到底该按 px 还是按比例？</div>
+          <div class="msg">桌面先例都是固定 px 阈值。M3 那套是给移动/ChromeOS 的。</div>
+          <div class="msg me">但我在 4K 屏上觉得小档非常小。</div>
+          <div class="msg">那是门槛设低了，不是基准算错了。</div>
+        </div>
+        <div class="chat-foot">说点什么…</div>
+      </section>
+
+      <aside class="wb" id="wb">
+        <div class="wb-tabs">
+          <div class="wb-tab on">自媒体</div>
+          <div class="wb-tab">网页</div>
+          <div class="wb-tab">股票</div>
+          <div class="wb-tab">时间</div>
+        </div>
+        <div class="back" id="back">← 返回聊天</div>
+        <div class="wb-body">
+          <div class="bl-grid">
+            <div class="bl-card">素材库</div>
+            <div class="bl-card">选题池</div>
+            <div class="bl-card">排期</div>
+            <div class="bl-card">数据</div>
+            <div class="bl-card">草稿</div>
+          </div>
+        </div>
+      </aside>
+
+      <div class="scrim" id="scrim" style="display:none"></div>
+      <div class="handle" id="handle" title="拖我改窗口宽"></div>
+    </div>
+    <div class="hint">← 拖右下角斜纹改宽度</div>
+  </div>
+
+  <!-- ============ 读数 ============ -->
+  <div class="readout">
+    <div class="ro"><span class="k">窗口</span><span class="v" id="ro-w">900</span><span class="pct">CSS px</span></div>
+    <div class="ro"><span class="k">档位</span><span class="v" id="ro-tier">—</span></div>
+    <div class="ro"><span class="k">左栏</span><span class="v" id="ro-side">—</span><span class="pct" id="ro-side-pct"></span></div>
+    <div class="ro"><span class="k">聊天</span><span class="v" id="ro-chat">—</span><span class="pct" id="ro-chat-pct"></span></div>
+    <div class="ro"><span class="k">工作台</span><span class="v" id="ro-wb">—</span><span class="pct" id="ro-wb-pct"></span></div>
+    <div class="verdict" id="verdict"></div>
+  </div>
+</div>
+
+<script>
+/* ============================================================
+ * 三档策略预演
+ *
+ * 三个可调维度（互相独立）：
+ *   ① 档位阈值方案 —— 什么时候算「大 / 中 / 小」
+ *   ② 左栏收起时机 —— 236 展开 还是 56 图标
+ *   ③ 抽屉宽度     —— 固定 / 按 stage 比例 / 全屏
+ * ============================================================ */
+
+const MIN_LEFT = 236;   // 左栏展开宽（跟 app.css 的 --w-sidebar 一致）
+const RAIL = 56;        // 左栏图标栏宽
+const MIN_CHAT = 375;   // 聊天最小可读宽
+const MIN_RIGHT = 375;  // 右栏最小可用宽
+const GUTTER = 5;
+const CHROME = 20;      // pad-app×2 + gap-app
+
+/* ---------- ① 阈值方案 ---------- */
+const SCHEMES = {
+  // 现在这套：1016 = 聊天375 + 5 + 右栏375 + 5 + 左栏236 + 壳20
+  now: {
+    name: "现在这套",
+    tiers: [
+      { id: "large", min: 1016, label: "三栏" },
+      { id: "medium", min: 641, label: "两栏" },
+      { id: "small", min: 0, label: "一栏" },
+    ],
+    leftCollapseAt: 641,   // 窗口 < 641 时左栏收成图标
+    rightAsDrawerBelow: 1016, // 窗口 < 1016 时右栏变抽屉
+  },
+  // Windows 11 NavigationView：1008 展开 / 641 图标 / 以下只剩按钮
+  win: {
+    name: "Windows 那套",
+    tiers: [
+      { id: "large", min: 1008, label: "三栏" },
+      { id: "medium", min: 641, label: "两栏" },
+      { id: "small", min: 0, label: "一栏" },
+    ],
+    leftCollapseAt: 1008,  // ⭐ 关键差异：到 1008 就收图标，不是 641
+    rightAsDrawerBelow: 1008,
+  },
+  // M3：1600 三栏 / 1200 两栏 / 840 两栏 / 600 一栏
+  m3: {
+    name: "M3 那套",
+    tiers: [
+      { id: "large", min: 1600, label: "三栏" },
+      { id: "medium", min: 840, label: "两栏" },
+      { id: "small", min: 0, label: "一栏" },
+    ],
+    leftCollapseAt: 840,
+    rightAsDrawerBelow: 1600,
+  },
+  custom: {
+    name: "自定义",
+    tiers: [
+      { id: "large", min: 1200, label: "三栏" },
+      { id: "medium", min: 800, label: "两栏" },
+      { id: "small", min: 0, label: "一栏" },
+    ],
+    leftCollapseAt: 800,
+    rightAsDrawerBelow: 1200,
+  },
+};
+
+/* ---------- 状态 ---------- */
+const state = {
+  scheme: "now",
+  drawer: "420",   // "420" | "50" | "66" | "90" | "100"
+  w: 900,
+  wbOpen: true,
+};
+
+const $ = (id) => document.getElementById(id);
+const mock = $("mock"), side = $("side"), wb = $("wb"), scrim = $("scrim"), back = $("back");
+
+/* ---------- 计算 ---------- */
+function currentScheme() { return SCHEMES[state.scheme]; }
+
+function tierOf(w) {
+  const s = currentScheme();
+  for (const t of s.tiers) if (w >= t.min) return t;
+  return s.tiers[s.tiers.length - 1];
+}
+
+function layout(w) {
+  const s = currentScheme();
+  const tier = tierOf(w);
+
+  // 左栏：低于 leftCollapseAt 收成图标栏
+  const sideW = w < s.leftCollapseAt ? RAIL : MIN_LEFT;
+
+  // 右栏：低于 rightAsDrawerBelow 变抽屉（不占栏位）
+  const isDrawer = w < s.rightAsDrawerBelow;
+  const stage = w - sideW - CHROME;
+
+  let wbW = 0;
+  if (isDrawer) {
+    // 抽屉宽度按方案
+    if (state.drawer === "100") wbW = stage;
+    else if (state.drawer === "420") wbW = Math.min(420, stage);
+    else wbW = Math.round(stage * (+state.drawer / 100));
+    // 「90% 留缝」的缝要看得见：至少留 40px
+    if (state.drawer === "90") wbW = Math.min(wbW, stage - 40);
+  } else {
+    // 栏形态：右栏吃剩下的，但不小于 MIN_RIGHT
+    wbW = Math.max(MIN_RIGHT, stage - MIN_CHAT - GUTTER * 2);
+  }
+
+  const chatW = isDrawer ? stage : stage - wbW - GUTTER * 2;
+
+  return { tier, sideW, stage, wbW, chatW, isDrawer };
+}
+
+/* ---------- 渲染 ---------- */
+function render() {
+  const w = state.w;
+  const L = layout(w);
+  const s = currentScheme();
+
+  // 模拟窗口宽
+  mock.style.width = w + "px";
+
+  // 左栏
+  side.style.width = L.sideW + "px";
+  side.classList.toggle("rail", L.sideW <= RAIL);
+
+  // 工作台
+  const showWb = state.wbOpen;
+  wb.style.display = showWb ? "flex" : "none";
+  wb.classList.toggle("as-drawer", L.isDrawer);
+  wb.classList.toggle("show-back", L.isDrawer && state.drawer === "100");
+  if (showWb) wb.style.width = L.wbW + "px";
+
+  // 遮罩：抽屉形态才盖
+  scrim.style.display = (showWb && L.isDrawer) ? "block" : "none";
+
+  // 抽屉在 DOM 里要排在聊天之后（absolute 相对 .mock）
+  // .mock 是 flex 容器，absolute 子元素脱离流，不影响布局
+
+  // ---- 读数 ----
+  const pct = (v) => w > 0 ? Math.round(v / w * 100) + "%" : "—";
+  $("ro-w").textContent = w;
+  const tierEl = $("ro-tier");
+  tierEl.textContent = L.tier.label + " · " + L.tier.id;
+  tierEl.className = "v tier-" + L.tier.id;
+  $("ro-side").textContent = L.sideW + "px";
+  $("ro-side-pct").textContent = pct(L.sideW);
+  $("ro-chat").textContent = L.chatW + "px";
+  $("ro-chat-pct").textContent = pct(L.chatW);
+  $("ro-wb").textContent = showWb ? (L.wbW + "px" + (L.isDrawer ? "（抽屉）" : "（栏）")) : "关闭";
+  $("ro-wb-pct").textContent = showWb ? pct(L.wbW) : "";
+
+  // ---- 判据提示 ----
+  const notes = [];
+  if (L.chatW < MIN_CHAT) notes.push(`<b style="color:var(--danger)">聊天 ${L.chatW} &lt; ${MIN_CHAT}（挤了）</b>`);
+  else notes.push(`聊天 ${L.chatW} ≥ ${MIN_CHAT} ✓`);
+  if (L.isDrawer && showWb) {
+    const cover = Math.round(L.wbW / L.stage * 100);
+    notes.push(`抽屉盖住 stage 的 <b>${cover}%</b>`);
+  }
+  $("verdict").innerHTML = notes.join(" · ");
+
+  // 左栏收起提示
+  if (w < s.leftCollapseAt) {
+    $("verdict").innerHTML += ` · <span style="color:var(--accent)">左栏已收成图标（&lt;${s.leftCollapseAt}）</span>`;
+  }
+}
+
+/* ---------- 交互 ---------- */
+// 方案切换
+document.querySelectorAll("[data-scheme]").forEach((b) => {
+  b.onclick = () => {
+    document.querySelectorAll("[data-scheme]").forEach((x) => x.classList.remove("on"));
+    b.classList.add("on");
+    state.scheme = b.dataset.scheme;
+    render();
+  };
+});
+
+// 抽屉宽度
+document.querySelectorAll("[data-drawer]").forEach((b) => {
+  b.onclick = () => {
+    document.querySelectorAll("[data-drawer]").forEach((x) => x.classList.remove("on"));
+    b.classList.add("on");
+    state.drawer = b.dataset.drawer;
+    render();
+  };
+});
+
+// 预设宽度
+document.querySelectorAll("[data-w]").forEach((b) => {
+  b.onclick = () => {
+    const target = +b.dataset.w;
+    // 不能超过可用空间
+    const maxW = mock.parentElement.clientWidth - 36;
+    state.w = Math.min(target, maxW);
+    render();
+  };
+});
+
+// 工作台开关
+$("toggle-wb").onclick = (e) => {
+  state.wbOpen = !state.wbOpen;
+  e.target.textContent = state.wbOpen ? "已打开" : "已关闭";
+  e.target.classList.toggle("on", state.wbOpen);
+  render();
+};
+
+// 返回按钮（全屏抽屉方案）
+back.onclick = () => {
+  state.wbOpen = false;
+  $("toggle-wb").textContent = "已关闭";
+  $("toggle-wb").classList.remove("on");
+  render();
+};
+
+// 拖拽改宽
+let dragging = false, startX = 0, startW = 0;
+$("handle").addEventListener("mousedown", (e) => {
+  dragging = true;
+  startX = e.clientX;
+  startW = state.w;
+  e.preventDefault();
+});
+window.addEventListener("mousemove", (e) => {
+  if (!dragging) return;
+  const maxW = mock.parentElement.clientWidth - 36;
+  const next = Math.max(360, Math.min(maxW, startW + (e.clientX - startX)));
+  state.w = next;
+  render();
+});
+window.addEventListener("mouseup", () => { dragging = false; });
+
+// 初始：占可用宽度的 60%
+const availW = mock.parentElement.clientWidth - 36;
+state.w = Math.min(900, availW);
+render();
+</script>
+</body>
+</html>
