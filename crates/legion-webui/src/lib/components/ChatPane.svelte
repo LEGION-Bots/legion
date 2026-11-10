@@ -30,6 +30,7 @@
     messages,
     onSend,
     onStop,
+    onContinue,
     panelOpen,
     onTogglePanel,
     turnStartOf,
@@ -43,6 +44,13 @@
     onSend: (text: string) => void;
     /** 用户按 STOP —— 只是「请求打断」，状态由 `done` 事件改 */
     onStop: () => void;
+    /**
+     * 点「继续」—— 发一条 **system** 输入驱动新一轮（**不重发上一条**）。
+     *
+     * ⚠️ 由上层给（`ChatPane` 不知道 chat store 的内部形状），
+     *    这样组件层完全不碰 IPC，好在浏览器里单独测。
+     */
+    onContinue?: () => boolean;
     /** 工作台栏是否展开（决定 `[|]` 按钮的高亮） */
     panelOpen: boolean;
     onTogglePanel: () => void;
@@ -298,6 +306,7 @@
         hasOlder={hasOlder}
         dayLabel={(key) => fmtDay(key, t().records.dateFull)}
         {turnStartOf}
+        {onContinue}
       />
       </div>
     </div>

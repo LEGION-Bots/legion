@@ -92,6 +92,15 @@
      * （`createChatStore`），没有模块级单例；而且传进来更好测。
      */
     turnStartOf,
+    /**
+     * 点「继续」—— 交给 `ChatPane`（它才知道当前 agentId 和 chat store）。
+     *
+     * ⚠️ `ChatView` 只是列表，它**不该知道**「继续」要发什么、
+     *    发给谁。这里只负责把「哪条消息」报上去。
+     *
+     * @returns `false` = 父层拒绝了（拿不到 agentId）
+     */
+    onContinue,
   }: {
     messages: ChatMessage[];
     peerAvatar?: string;
@@ -103,6 +112,7 @@
     atBottom?: boolean;
     jumpToBottom?: () => void;
     turnStartOf?: (turnId: string) => number | undefined;
+    onContinue?: (m: ChatMessage) => boolean;
   } = $props();
 
   /** 距顶多少像素触发「加载更老」 */
@@ -605,6 +615,8 @@
         message={m}
         {peerAvatar}
         startedAt={m.kind === "assistant" ? turnStartOf?.(turnIdOf(m.id)) : undefined}
+        isLatest={idx === messages.length - 1}
+        onContinue={onContinue ? () => onContinue(m) : undefined}
       />
     </div>
   {/each}

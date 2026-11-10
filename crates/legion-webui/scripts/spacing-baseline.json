@@ -2,7 +2,7 @@
   "src/App.svelte": 23,
   "src/ViewerApp.svelte": 1,
   "src/lib/components/AppShell.svelte": 2,
-  "src/lib/components/ChatMessage.svelte": 7,
+  "src/lib/components/ChatMessage.svelte": 5,
   "src/lib/components/ChatPane.svelte": 3,
   "src/lib/components/ChatView.svelte": 1,
   "src/lib/components/DocViewer.svelte": 14,

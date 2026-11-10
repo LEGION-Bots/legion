@@ -7,6 +7,16 @@
   import { enterAnimationClass } from "$lib/appearance/enter";
   import { getEnterAnimationStore } from "$lib/appearance/enter.svelte";
   import { followBottom } from "$lib/ui/follow-bottom";
+  import TurnStatus from "./TurnStatus.svelte";
+  import MessageActions from "./MessageActions.svelte";
+  import { formatElapsed } from "$lib/chat/format";
+  import {
+    extractReportText,
+    shouldShowContinue,
+    downloadFileName,
+    buildMarkdownFile,
+  } from "$lib/chat/turn-footer";
+  import { copyText, downloadText } from "$lib/ui/clipboard";
 
   let {
     message,
@@ -21,10 +31,27 @@
      * `undefined` = 不知道（历史消息 / 中途重连）⇒ 耗时**不显示**，不编 0。
      */
     startedAt,
+    /**
+     * 是不是这个 agent 的**最后一条消息** —— 「继续」按钮的门控条件之一。
+     *
+     * ⚠️ 由 `ChatView` 算好传下来（它才知道整个列表）。组件不该知道
+     *    「我排第几」，那是列表的知识。
+     */
+    isLatest = false,
+    /**
+     * 「继续」被点 —— 交给父层（它知道 agentId 和 chat store）。
+     *
+     * ⚠️ 组件**不自己调 IPC**：它不知道当前 agent 是谁，也不该知道。
+     *
+     * @returns `false` = 父层拒绝了（比如拿不到 agentId）
+     */
+    onContinue,
   }: {
     message: ChatMessage;
     peerAvatar?: string;
     startedAt?: number;
+    isLatest?: boolean;
+    onContinue?: () => boolean;
   } = $props();
 
   /** 自己（user）靠右，对方（assistant）靠左 */
@@ -201,20 +228,11 @@
    *
    * ⚠️ 别拿它显示工具耗时 —— 见 `formatToolElapsed`（那个是毫秒级、不要「分」）。
    */
-  function formatElapsed(ms: number): string {
-    // < 1 秒：直接给毫秒，不四舍五入成「0秒」
-    if (ms < 1000) return `${Math.round(ms)}ms`;
-    const total = Math.round(ms / 1000);
-    const m = Math.floor(total / 60);
-    const s = total % 60;
-    // ⚠️ 单位和语序都从文案表来（`{m}分{s}秒` / `{m}m {s}s`），不在代码里拼
-    const c = t().chat;
-    const fill = (tpl: string, vars: Record<string, number>) =>
-      tpl.replace(/\{(\w+)\}/g, (_, k: string) => String(vars[k] ?? ""));
-    if (m === 0) return fill(c.elapsedSec, { s });
-    if (s === 0) return fill(c.elapsedMin, { m });
-    return fill(c.elapsedMinSec, { m, s });
-  }
+  /*
+   * ⚠️ `formatElapsed` 已抽到 `$lib/chat/format`（#292）——
+   *    现在有两个消费者（trace 的耗时 + footer 的总耗时），
+   *    埋在组件里就会「加个消费者要复制一遍」。
+   */
 
 
   /**
@@ -232,6 +250,79 @@
   const showTotal = $derived(
     message.kind === "assistant" && message.elapsedMs !== undefined,
   );
+
+  // ══════════════════════════════════════════════════════════
+  //  消息 footer（#292 / #276）—— 两个组件，两套独立条件
+  // ══════════════════════════════════════════════════════════
+
+  /**
+   * 左段 `<TurnStatus>` 的耗时文案。
+   *
+   * `undefined` ⇒ 左段整块不画（历史消息可能没这个数）。
+   */
+  const elapsedText = $derived(
+    message.kind === "assistant" && message.elapsedMs !== undefined
+      ? formatElapsed(message.elapsedMs)
+      : undefined,
+  );
+
+  /**
+   * 右段 `<MessageActions>` 要用的**正文**。
+   *
+   * ⚠️ 复用 `trace.report`（跟界面上显示的那段**完全一致**）——
+   *    不是我另拼一套。判据与坑见 `turn-footer.ts` 的 `extractReportText`。
+   */
+  const copyBody = $derived(extractReportText(message));
+
+  /** 有正文才让复制/下载可用（纯工具轮 ⇒ 禁用，不做静默空复制） */
+  const hasReportText = $derived(copyBody !== null);
+
+  /** 「继续」两条件门控：最新一条 + 异常终态 */
+  const canContinue = $derived(shouldShowContinue(message, isLatest));
+
+  /**
+   * 动作的瞬时反馈。
+   *
+   * ⚠️ 必须能表达**失败** —— 静默假装成功比不做更糟（复制那块实测踩过）。
+   */
+  let feedback = $state<"copied" | "copyFailed" | "downloaded" | "sent" | null>(null);
+  let feedbackTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function flash(state: NonNullable<typeof feedback>, ms = 1400): void {
+    feedback = state;
+    clearTimeout(feedbackTimer);
+    feedbackTimer = setTimeout(() => (feedback = null), ms);
+  }
+
+  async function handleCopy(): Promise<void> {
+    const text = copyBody;
+    if (text === null) return; // 按钮本来该是 disabled，双保险
+    const r = await copyText(text);
+    flash(r.ok ? "copied" : "copyFailed");
+  }
+
+  function handleDownload(): void {
+    const text = copyBody;
+    if (text === null) return;
+    const at = message.kind === "assistant" ? message.at : undefined;
+    downloadText(
+      buildMarkdownFile(text, {
+        agentId: undefined, // 由调用方给太绕；文件名里已经有 turn 时间，够了
+        at,
+        finish: message.kind === "assistant" ? message.lastFinish : undefined,
+      }),
+      downloadFileName(at),
+    );
+    flash("downloaded");
+  }
+
+  function handleContinue(): void {
+    const agentId = onContinue?.();
+    if (agentId === false) return; // 调用方拒绝了（比如没 agentId）
+    flash("sent");
+  }
+
+
 
   /** IterDone.reason 的文案（Normal 不出现 ⇒ 不显示） */
   const reasonText: Record<NonNullable<Iter["endReason"]>, string> = {
@@ -438,13 +529,38 @@
         {/if}
       </div>
 
-      {#if showTotal && message.elapsedMs !== undefined}
-        <div class="turn-total">{t().chat.totalElapsed} {formatElapsed(message.elapsedMs)}</div>
-      {/if}
+      <!--
+        ══════════════════════════════════════════════════════
+             消息 footer（#292 / #276）—— **两个组件，两套独立条件**
+        ══════════════════════════════════════════════════════
 
+        ⭐ 为什么不是一块：左段（状态）跟**数据**变，右段（动作）跟**功能**变。
+           合成一块就得用一个条件管两件事 —— v1 就是这么错的：
+             `showTotal && elapsedMs !== undefined` ⇒ 历史消息没耗时 ⇒ 整行不渲染
+             ⇒ **连复制按钮都没有**。
+
+        现在：
+          · 左段有数据才画（`elapsedText === undefined` ⇒ 组件自己返回空）
+          · 右段 `status === "done"` 就画 —— 跟有没有耗时**无关**
+      -->
       {#if message.status === "error"}
         <p class="err">✕ {message.error}</p>
       {/if}
+
+      {#if message.kind === "assistant" && message.status !== "streaming"}
+        <div class="turn-footer">
+          <TurnStatus {message} {elapsedText} />
+          <MessageActions
+            {hasReportText}
+            {canContinue}
+            {feedback}
+            onCopy={handleCopy}
+            onDownload={handleDownload}
+            onContinue={handleContinue}
+          />
+        </div>
+      {/if}
+
     {/if}
   </div>
 </div>
@@ -864,7 +980,15 @@
 
   .reason {
     font-size: var(--fs-meta);
-    color: var(--text-4);
+    /*
+     * ⚠️ `--text-3` 不是 `--text-4`（#292 实测）：消息区底上 text-4 在浅色
+     *    只有 **3.01:1**，而这里是 11px 小字（要 4.5:1）⇒ 不合格。
+     *    text-3 深 5.92 / 浅 4.63，两边都过。
+     *
+     *    「一条判据要么全用，要么等于没用」—— 同一个 footer 栏里的
+     *    状态文字、原因文字必须同一个档，否则一半够读一半不够。
+     */
+    color: var(--text-3);
   }
 
   /* ⚠️ MaxIterations 必须显眼 —— 否则用户以为它还在想，其实已经放弃了 */
@@ -884,17 +1008,24 @@
     padding: var(--sp-1) var(--sp-2);
   }
 
-  /* ---- turn 总耗时（≥60s 才渲染；历史消息没有就不画） ---- */
-  .turn-total {
+  /* ══════════════════════════════════════════════════════════
+     消息 footer（#292 / #276）—— 左状态 + 右动作
+     ══════════════════════════════════════════════════════════ */
+  .turn-footer {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
     margin-top: var(--sp-2);
-    padding-left: var(--sp-4);
-    font-size: var(--fs-meta);
-    color: var(--text-4);
-    font-variant-numeric: tabular-nums;
-  }
-
-  .turn-total::before {
-    content: "· ";
+    min-height: 22px;
+    /*
+     * ⭐ 左沿跟**正文**对齐（煊 2026-11-10 拍板）——
+     *    原来 `.turn-total` 有 `padding-left: var(--sp-4)` 往里突一截
+     *    （「突进去其实挺乖的」，但定稿是**对齐**）。
+     *
+     *    `.turn-footer` 在 `.body` 里，左沿本来就是正文左沿
+     *    ⇒ **不加任何缩进**。连带动 `.reason` / `.err` 一起对齐（见下）。
+     */
+    padding-left: 0;
   }
 
   .err {
