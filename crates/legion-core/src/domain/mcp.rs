@@ -413,6 +413,217 @@ where
     Ok(Icon::parse_all(raw.as_ref()).0)
 }
 
+/// **一条工具的成本**（#341）—— 拆开算，不汇总成一个数。
+///
+/// ## 为什么必须拆开（这不是「多给几个字段」）
+///
+/// 实测（2026-11-10，见 #340）：
+///
+/// | server | description | inputSchema |
+/// |---|---|---|
+/// | tushare（269 工具） | 8% | **85%** |
+/// | gitea（10 工具） | 9% | 71% |
+///
+/// **只报一个总数，人就不知道钱花在哪，也就没法决定砍什么。**
+/// 而且真要去优化时，方向完全不同：description 短了不影响能力，schema 短了可能就传错参数。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ToolCost {
+    pub name: String,
+    /// `name` 本身的 token 估算。
+    ///
+    /// ⚠️ 别觉得这个可以省：tushare 269 个工具名 = 2,875 字符 ≈ **958 tokens**，
+    /// 还没算任何说明。只算 description + schema 会漏掉这块。
+    pub name_tokens_est: usize,
+    pub description_tokens_est: usize,
+    /// ⭐ **通常是大头**（tushare 占 85%）
+    pub schema_tokens_est: usize,
+    /// 原始字符数（UI 显示用：「多少字」比「多少 token」直观）
+    pub description_chars: usize,
+    pub schema_chars: usize,
+}
+
+/// **一个 server 的全部工具成本**（#341）。
+///
+/// ⚠️ **跟着 capability 走**：工具面变了 ⇒ capability 重建 ⇒ 成本重算。
+/// 放 `ServerCapability` 里，结构上就不会出现「成本是旧的、工具是新的」。
+///
+/// 顺带一个自动的好处：`restart`（#314 批 2 保活）会重建 capability ⇒ 成本自动重算。
+///
+/// ## ⚠️ 口径：算的是「**我们传给模型的形状**」，不是 server 原始响应
+///
+/// 这两者不一样，实测差 12%（gitea 10 工具）：
+///
+/// | 口径 | token |
+/// |---|---|
+/// | server 原始 `tools[]`（含 `annotations` 等） | 1,666 |
+/// | **只留 `name`/`description`/`inputSchema`**（我们真传的） | 1,466 |
+///
+/// 我们**不透传** server 原始 JSON：`ToolDescriptor` 是两条来源（平台 / 工作台）
+/// 汇进 `AgentSpec` 时的**统一形状**（D8）。所以「成本」该按那个形状算 ——
+/// 不然会把人吓一跳，而且吓的那部分是根本不进 context 的。
+///
+/// ⚠️ 判据：**算的是真的会进 context 的那些 token**，不是抓包看到的字节。
+///
+/// ## ⚠️ 全是**估算**
+///
+/// 用 `cl100k_base`（不是目标模型的 tokenizer），字段名带 `_est`、
+/// 文档里明写，是为了不让人以为是精确值 —— 跟「假绿灯比红灯危险」是同一条判据。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct McpCost {
+    /// 所有工具合起来的估算 token（name + description + schema）
+    pub tools_tokens_est: usize,
+    /// 每个工具的细分（给 UI 排序 / 看谁最贵）
+    pub per_tool: Vec<ToolCost>,
+}
+
+impl McpCost {
+    /// ⭐ **从工具列表算出成本**（纯函数，可秒级单测，不用起真 server）。
+    ///
+    /// ## 估法（启发式，没有 tokenizer）
+    ///
+    /// | 内容 | 估法 | 依据 |
+    /// |---|---|---|
+    /// | 中日韩字符 | ~1.5 字符 / token | CJK 在 BPE 里通常 1 字 1–2 token |
+    /// | 其他（英文/符号/空白） | ~4 字符 / token | 英文约 4 字符 1 token |
+    ///
+    /// ⚠️ **中英文效率差 3 倍以上**，所以不能按「总字符数 ÷ 常数」一把算 ——
+    /// 实测 workbuddy 那批中文占中位 33%，混着算会偏得很厉害。
+    ///
+    /// ## 什么时候调
+    ///
+    /// **`connect()` 拿到 tools 之后调一次**，不要每 turn 算：
+    /// 成本是 server 的静态属性，工具面不变成本就不变。
+    pub fn probe(tools: &[ToolDescriptor]) -> Self {
+        // ⚠️ 空列表直接给 0，不去算 `"[]"` 的 token。
+        //
+        // 严格说 `[]` 序列化后在 context 里占 1 token，但那点量没有意义，
+        // 而「没有工具 = 零成本」是**语义上正确且不会被误读**的答案。
+        // （反例：如果这里算 1，UI 上会显示「这个 server 花 1 token」——
+        //   比显示 0 更容易让人困惑。）
+        if tools.is_empty() {
+            return Self::default();
+        }
+
+        let per_tool: Vec<ToolCost> = tools
+            .iter()
+            .map(|t| {
+                let desc = t.description.as_deref().unwrap_or("");
+                // schema 按「序列化后的大小」算 —— 那才是真的进了 context 的量
+                let schema = t
+                    .input_schema
+                    .as_ref()
+                    .map(|s| serde_json::to_string(s).unwrap_or_default())
+                    .unwrap_or_default();
+                ToolCost {
+                    name: t.name.clone(),
+                    name_tokens_est: estimate_tokens(&t.name),
+                    description_tokens_est: estimate_tokens(desc),
+                    schema_tokens_est: estimate_tokens(&schema),
+                    description_chars: desc.chars().count(),
+                    schema_chars: schema.chars().count(),
+                }
+            })
+            .collect();
+
+        // ⚠️⚠️ **总数不能是「三块相加」** —— 那样会系统性低估。
+        //
+        // 实测（gitea 10 工具）：三块相加 = 1,381，而**真实进 context 的完整
+        // payload 是 1,666** —— 差 17%，差在 JSON 结构上：
+        //
+        //     [{"name":"x","description":"…","inputSchema":{…}},…]
+        //      ↑ 键名重复出现、花括号、引号、逗号，全都要 token
+        //
+        // 17% 在「装不装」上不影响决策，但**低估是最危险的方向** ——
+        // 既然已经上了真 tokenizer，就不该留一个系统性偏低。
+        //
+        // ⇒ 总数按**完整 payload 序列化后**算，跟实际进 context 的形状一致。
+        let payload = Self::payload_of(tools);
+        let tools_tokens_est = estimate_tokens(&payload);
+
+        Self {
+            tools_tokens_est,
+            per_tool,
+        }
+    }
+
+    /// 按 **wire 形状**把工具列表序列化（`name` / `description` / `inputSchema`）。
+    ///
+    /// ⚠️ 不用 `ToolDescriptor` 直接序列化：它带 `ui_resource` / `visibility` / `icons`
+    /// 这些**不进 tools 数组**的字段，算进去会高估。
+    fn payload_of(tools: &[ToolDescriptor]) -> String {
+        let wire: Vec<serde_json::Value> = tools
+            .iter()
+            .map(|t| {
+                let mut o = serde_json::Map::new();
+                o.insert("name".into(), serde_json::Value::String(t.name.clone()));
+                if let Some(d) = &t.description {
+                    o.insert("description".into(), serde_json::Value::String(d.clone()));
+                }
+                if let Some(s) = &t.input_schema {
+                    o.insert("inputSchema".into(), s.clone());
+                }
+                serde_json::Value::Object(o)
+            })
+            .collect();
+        serde_json::to_string(&wire).unwrap_or_default()
+    }
+
+    /// 四块各占多少：**name / description / schema / JSON 结构开销**。
+    ///
+    /// ⚠️ 前三项加起来 **≠** [`Self::tools_tokens_est`] —— 差额是第四项（结构开销）。
+    /// 这不是 bug，是如实：JSON 的键名、花括号、引号确实吃 token。
+    ///
+    /// 返回值：`(name, description, schema, overhead)`
+    pub fn breakdown(&self) -> (usize, usize, usize, usize) {
+        let name: usize = self.per_tool.iter().map(|c| c.name_tokens_est).sum();
+        let desc: usize = self.per_tool.iter().map(|c| c.description_tokens_est).sum();
+        let schema: usize = self.per_tool.iter().map(|c| c.schema_tokens_est).sum();
+        // 结构开销 = 总数 − 三块之和。
+        // ⚠️ `saturating_sub`：万一三块反超（不该发生），返回 0 而不是 panic ——
+        //    成本数字算错不该让整个 server 起不来。
+        let overhead = self.tools_tokens_est.saturating_sub(name + desc + schema);
+        (name, desc, schema, overhead)
+    }
+}
+
+/// **算一段文本有多少 token** —— 用真实 BPE tokenizer。
+///
+/// # ⚠️ 为什么最后换成了真 tokenizer（2026-11-10 实测决定的）
+///
+/// 第一版是启发式（CJK `1.5 字符/token`、其他 `4 字符/token`）。拿真实数据比了一下：
+///
+/// | 数据源 | 启发式偏差 |
+/// |---|---|
+/// | workbuddy 109 工具（英文为主） | 合计 **−10%** |
+/// | **tushare 270 工具（中文为主）** | 合计 **−19%**，其中 description **−39%** |
+///
+/// **低估是最危险的方向** —— 它让人以为便宜。
+/// 而中文 + 英文标识符 + URL 混排（`/数据接口/沪深股票/ts_code`）恰好是启发式最不准的形态。
+///
+/// ⇒ 引入 [`tiktoken`]（纯 Rust，无 C 依赖）。
+///
+/// # ⚠️ 但它仍然是**估算**，不是账单
+///
+/// 用的是 `cl100k_base`，**不一定等于你 agent 实际用的那个模型的 tokenizer**。
+/// 它的作用是「一个一致的参考基准」：这个 server 比那个贵一倍、schema 占了八成 ——
+/// 这些判断它足够准；「我这个月花了多少钱」它不负责。
+///
+/// 字段名带 `_est` 就是为了不让人忘记这一点。
+fn estimate_tokens(text: &str) -> usize {
+    if text.is_empty() {
+        return 0;
+    }
+    // ⚠️ 每次 `get_encoding` 都构造 BPE —— 但整条路径只跑一次（server 启动时），
+    //    不值得为它引 once_cell 全局缓存。
+    match tiktoken::get_encoding("cl100k_base") {
+        Some(enc) => enc.count(text),
+        // 词表拿不到（理论上不会：`vocab-cl100k_base` feature 已经编译进去）
+        // ⇒ 退回字符数粗估。
+        // ⚠️ 这里的粗估**故意偏高**：宁可让人以为贵，也别以为便宜。
+        None => text.chars().count() / 2,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ServerCapability {
     /// server 自报的（`initialize` 的 `serverInfo`）—— 用于显示，**不用于决策**
@@ -444,6 +655,21 @@ pub struct ServerCapability {
     pub tools: Vec<ToolDescriptor>,
     /// 它提供哪些资源（`ui://` 开头的 = MCP App 的界面）
     pub resources: Vec<ResourceRef>,
+    /// ⭐ **这个 server 的 token 成本**（#341）。
+    ///
+    /// ## 为什么挂在这儿
+    ///
+    /// `ServerCapability` 已经是「这个 server 能提供什么」的**唯一载体**。
+    /// 成本是同一件事的另一个面（「提供这些要花多少钱」），放一起结构上就不会
+    /// 出现「成本是旧的、工具是新的」。
+    ///
+    /// ## 什么时候填
+    ///
+    /// `connect()` 拿到工具列表后**算一次**。成本是 server 的静态属性，
+    /// 工具面不变成本就不变 ⇒ 不该每 turn 重算。
+    ///
+    /// 顺带：`restart`（#314 批 2 保活）会重建 capability ⇒ 成本自动重算。
+    pub cost: McpCost,
 }
 
 /// 一条资源的引用（**没读内容**，只列出来）。

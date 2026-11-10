@@ -562,6 +562,50 @@ mod tests {
         }
     }
 
+    /// ⭐ **端到端：`start()` 之后 capability 里真的有成本**（#341）。
+    ///
+    /// 前面的 `mcp_cost.rs` 测的是纯函数（随便造 `ToolDescriptor`）。
+    /// 这条测的是**接线**：`connect()` 有没有真的把 `probe()` 的结果放进 capability。
+    ///
+    /// ⚠️ 接线断了不会报错 —— 只会 `cost.tools_tokens_est == 0`，
+    /// 而 0 和「这个 server 真的不要钱」在 UI 上**长得一模一样**。
+    #[test]
+    fn start_之后有成本数据() {
+        let mut m = McpManager::new();
+        m.register(McpServerConfig {
+            tools_filter: Default::default(),
+            enabled: true,
+            id: "sw".to_string(),
+            name: "sw".to_string(),
+            transport: McpTransport::InProcess {
+                builtin: "stopwatch".to_string(),
+            },
+        })
+        .unwrap();
+        m.start("sw").unwrap();
+
+        let cap = match m.list().into_iter().next().unwrap().2 {
+            McpServerStatus::Ready(cap) => cap,
+            other => panic!("应该 Ready，实际：{other:?}"),
+        };
+
+        assert!(!cap.tools.is_empty(), "stopwatch 有工具");
+        assert!(
+            cap.cost.tools_tokens_est > 0,
+            "start() 之后成本必须算出来，否则 UI 上「0」会被当成「免费」"
+        );
+        assert_eq!(
+            cap.cost.per_tool.len(),
+            cap.tools.len(),
+            "per_tool 条数必须跟工具数对上"
+        );
+        // 四块加起来等于总数（不然 UI 的占比会不对）
+        let (n, d, s, o) = cap.cost.breakdown();
+        assert_eq!(n + d + s + o, cap.cost.tools_tokens_est);
+        // stopwatch 的工具带中文 description ⇒ description 那块不该是 0
+        assert!(d > 0, "stopwatch 的工具都有中文说明，不该算成 0");
+    }
+
     #[test]
     fn register_then_list_is_sorted_and_stopped() {
         let mut m = McpManager::new();
