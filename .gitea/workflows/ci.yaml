@@ -56,18 +56,34 @@
 # AGENTS.md）0 个 run。
 # 代价是纯文档 PR 也要编译一遍；换来「每个 PR 都有确定的 check 结果」。
 #
-# ## ⚠️ 关于 rust 版本（legion 比 hermes-rs-ides 多一道坑）
+# ## ⚠️ 关于 rust 版本（这个坑 2026-11-10 已从根上解决，留档）
 #
 # hermes-rs-ides **没有** `rust-toolchain.toml`，直接用镜像里那个 rust。
 # legion **有**，锁 1.99.0（为了和 fmt.yaml 的 rustfmt 1.10.0 对齐）。
-# 而 ci-runner 镜像里实测是 **1.97.1**（2026-08-13 的日志）。
+# 而当时借用的 `ci-runner` 镜像里实测是 **1.97.1**（2026-08-13 的日志）。
 #
 # 两个版本不一致时有两种可能，都很讨厌：
 #   - 镜像里 rustup 生效 ⇒ 自动去下载 1.99.0（慢，且依赖外网）
 #   - 镜像里绕过 rustup ⇒ `rust-toolchain.toml` **静默无效**，按 1.97.1 编
 #
-# ⇒ 所以这里**显式装**，跟 fmt.yaml 用同一个 action + 同一个版本号。
-# 版本升级时两处要一起改（见 rust-toolchain.toml 的升级步骤）。
+# **当时的对策**：每个 job 显式装 `dtolnay/rust-toolchain@1.99.0`。
+# **代价**：每次 CI 都从 static.rust-lang.org 拉一遍工具链 —— 一个网络往返，
+# 一个失败点，而它明明可以烤进镜像。
+#
+# ⭐ **现在的对策**（2026-11-10）：legion 用自己的镜像 `legion-ci:1.99.0`
+# （`ci/Dockerfile`），把 1.99.0 + rustfmt/clippy 组件 + node 22 全烤进去，
+# 显式装那一步删掉了。
+#
+# ⚠️ **但「版本和组件必须逐字对齐」这条没变，而且更严格了** ——
+#    以前对不齐只是「多下载一次」，现在对不齐就是「镜像白做」。
+#    `Dockerfile` 里 `FROM rust:1.99.0-bookworm` 的 patch 版本必须等于
+#    `rust-toolchain.toml` 的 `channel`（实测：浮动的 `1.99-bookworm` 指向 1.99.1，
+#    差一个 patch 就会触发下载，且**不报错**）。
+#    验证方法见 `ci/README.md` 的「构建完必须验证两件事」。
+#
+# ⚠️ fmt.yaml **不用**这个镜像 —— 它只跑 `rustfmt --check`，
+#    拉 2.8GB 镜像比装个 rustfmt 慢多了，保持宿主机 + dtolnay 更划算。
+#    但它的 `dtolnay/rust-toolchain@1.99.0` 版本号仍要跟着一起改。
 #
 # ## ⭐ 为什么加 concurrency（issue #110）
 #
@@ -129,9 +145,17 @@ jobs:
     name: cargo test
     runs-on: ubuntu-latest
     # tauri 在 linux 上编译要 webkit2gtk / gtk-3 / librsvg 等系统库，
-    # 这些由 ci-runner 镜像预装（hermes-rs-ides 同镜像跑通过含 src-tauri 的
-    # `cargo test --workspace`）。裸 ubuntu-latest 上得自己 apt 装一堆。
-    container: tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ci-runner:latest
+    # 这些由镜像预装。裸 ubuntu-latest 上得自己 apt 装一堆。
+    #
+    # ⭐ **legion 自己的镜像**（2026-11-10 起，`ci/Dockerfile`）。
+    #    之前借 hermes-rs-ides 的 `ci-runner:latest`，那个里面 rust 是 **1.97.1**，
+    #    跟 `rust-toolchain.toml` 锁的 **1.99.0** 对不上 —— 于是每次都要现装 1.99.0。
+    #    本镜像把 1.99.0（含 rustfmt/clippy 组件）和 node 22 都烤进去了。
+    #
+    # ⚠️ **标签带版本号，不用 `:latest`** —— `:latest` 是「谁最后推谁算」，
+    #    两个仓库共用一个 `:latest` 时谁推谁覆盖（就是前面那个 1.97.1 的由来）。
+    #    ⚠️ 升级 rust 时这里要跟着改，见 `ci/README.md`。
+    container: tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/legion-ci:1.99.0
     # 依赖树缓存见 `Swatinem/rust-cache` 那一步的注释（含**顺序**为什么这么做）。
     timeout-minutes: 40
     steps:
@@ -161,9 +185,23 @@ jobs:
           chmod 600 ~/.git-credentials
           echo "✅ 凭证已写入 ~/.git-credentials（内容不打印）"
 
-      # 显式装，不依赖镜像里那个版本（见文件头）。与 fmt.yaml 的版本号**必须一致**。
-      - name: 装 rust 1.99.0
-        uses: dtolnay/rust-toolchain@1.99.0
+      # ⭐ **这一步删掉了**（2026-11-10，改用 legion 自己的镜像后）。
+      #
+      # 原来是：
+      #
+      #     - name: 装 rust 1.99.0
+      #       uses: dtolnay/rust-toolchain@1.99.0
+      #
+      # 为什么能删：`legion-ci:1.99.0` 把 1.99.0（含 rustfmt/clippy 组件）烤进镜像了。
+      #
+      # ⚠️⚠️ **不是「镜像里有 rust」就够了** —— 是 `rust-toolchain.toml` 里写的
+      #    `channel` 和 `components` **跟镜像完全一致**，rustup 才不会去下载。
+      #    差一个 patch 版本（1.99.1 vs 1.99.0）或差一个组件，它照样去拉，
+      #    **而且不报错**，只是慢（实测输出：`warn: the missing active toolchain
+      #    has been auto-installed`）。验证方法见 `ci/README.md`。
+      #
+      # ⚠️ 什么情况下要把它加回来：镜像没跟上（比如急升级 rust 但来不及重建镜像）。
+      #    加回来不会冲突（rustup toolchain install 是幂等的），只是多花几十秒。
 
       # ⭐⭐ **依赖树缓存**（2026-11-08 加）。
       #
