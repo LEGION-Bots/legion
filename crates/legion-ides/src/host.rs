@@ -1162,7 +1162,11 @@ impl AgentHost for IdesAgentHost {
         Ok(spec.id().to_string())
     }
 
-    fn submit(&self, handle: &Self::Handle, message: &str) -> Result<(), HostError> {
+    fn submit(
+        &self,
+        handle: &Self::Handle,
+        input: impl Into<legion_core::domain::input::Input>,
+    ) -> Result<(), HostError> {
         // ── ① 取运行态（锁内只做查表 + clone Arc，早点放锁）──
         let runtime = {
             let guard = self.lock();
@@ -1173,14 +1177,31 @@ impl AgentHost for IdesAgentHost {
                 .clone()
         };
 
-        // ── ② 投进队列，**立刻返回** ──
+        // ── ② 翻译：legion 的 Input → 上游的 Input（**唯一的翻译点**）──
+        //
+        // ⭐ 这就是「适配器只翻译，不决策」：上游怎么解释 origin、前端怎么画，
+        //    都不是这里的事。这里只回答「legion 说的 User/System 对应上游哪个」。
+        //
+        // ⚠️ 别在别处再写一遍这个 match —— 两处分头翻译必然漂移
+        //    （上游 `nc.rs` 的 `origin()` 注释明令禁止，同一个道理）。
+        let input = {
+            use legion_core::domain::input::Input as LInput;
+            match input.into() {
+                LInput::User(text) => Input::user(text),
+                // ⚠️ 上游 `System` 会变成 `Origin::Injected` ⇒ 前端不会画成用户气泡。
+                //    这正是「继续」按钮要的效果：人点的，但没打这个字。
+                LInput::System(text) => Input::system(text),
+            }
+        };
+
+        // ── ③ 投进队列，**立刻返回** ──
         //
         // ⭐ 这就是全部了。旧版这里是「rt.spawn + channel + rx.recv() 阻塞收」，
         //    三十多行绕法，全部因为一个错误的契约形状。
         //
         // ⚠️ 投完之后**没有返回值可等** —— 回复经 `EventSink` 一条条流出来
         //    （`Start` → 若干 `Delta`/`ToolCall`/`ToolResult` → `Done`）。
-        runtime.submit(Input::user(message));
+        runtime.submit(input);
         Ok(())
     }
 

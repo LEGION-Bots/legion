@@ -246,6 +246,40 @@ export function createChatStore() {
   }
 
   /**
+   * ⭐ **点「继续」** —— 发一条 **`system`** 输入驱动新一轮（#276）。
+   *
+   * ## ⚠️ 为什么不复用 `send()`
+   *
+   * `send()` 会 **appendUser**（在界面上加一条用户气泡）。而「继续」是
+   * **人点的按钮，不是人打的字** —— 它不该在聊天记录里长成一个用户气泡，
+   * 否则用户会看到一句自己从没说过的话，而且下次翻记录时无法分辨。
+   *
+   * ⇒ 这里**刻意不碰 UI 状态**：气泡由后端事件流决定（`origin === "injected"`
+   * 的那条不会被画成用户气泡）。前端不自作主张先加一个。
+   *
+   * ## 为什么不重发上一条 user 消息
+   *
+   * 上游中断的语义是「保留吐到一半的 turn + 强行闭合 + 落盘 raw」——
+   * 干到一半的东西**早就在上下文里了**。重发会让同一份输入出现两次。
+   *
+   * ⇒ 这个按钮的语义是「**接着说**」，不是「重新来一次」。
+   *
+   * @param agentId 目标 agent
+   * @param text 要说的话。缺省由调用方给（当前是「用户点击了「继续」，请接着往下做。」）
+   */
+  function submitContinue(agentId: string, text: string): void {
+    if (!agentId) {
+      console.error("[chat] submitContinue 被调用但没有 agentId —— 没有投递");
+      return;
+    }
+    // ⚠️ `origin: "system"` 是本函数的**全部要点**：
+    //    上游 `Input::System` ⇒ `Origin::Injected` ⇒ 前端不画用户气泡。
+    //    只打长度不打正文（隐私，跟 Rust 侧日志一个口径）。
+    console.info(`[chat] 继续（agentId=${agentId}, ${text.length} 字, origin=system）`);
+    void ipc.call("agentSubmitMessage", { agentId, text, origin: "system" });
+  }
+
+  /**
    * 用户按 STOP —— **只发请求，不改状态**。
    *
    * ⚠️ 改状态是 `done` 事件的事：
@@ -483,6 +517,8 @@ export function createChatStore() {
     connect,
     disconnect,
     send,
+    /** ⭐ 点「继续」—— 发 system 输入驱动新一轮（#276）。不加用户气泡。 */
+    submitContinue,
     stop,
     feed,
     reset,

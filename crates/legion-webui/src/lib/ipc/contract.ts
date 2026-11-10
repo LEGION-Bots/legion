@@ -953,7 +953,35 @@ export interface Commands {
    * ⚠️ 这跟 `agentGetMessages` 的 `agentId` 是**同一个 id**，不是两套。
    */
   agentSubmitMessage: {
-    args: { agentId: string; text: string };
+    args: {
+      agentId: string;
+      text: string;
+      /**
+       * ⭐ **这条消息是谁说的**（#292 / #276，2026-11-10）。
+       *
+       * 缺省 = `"user"`（用户打字发送）—— **向后兼容，老调用点不用改**。
+       *
+       * | 值 | 含义 | 界面上 |
+       * |---|---|---|
+       * | `"user"`（缺省） | 用户在输入框打的字 | 用户气泡 |
+       * | `"system"` | 界面/引擎替人插的（「继续」按钮、外部事件） | **不画成用户气泡** |
+       *
+       * ## ⚠️ 为什么「继续」必须是 `system`
+       *
+       * 它是**人点的按钮，但用户没打过这个字**。发成 `user` 的话：
+       * 聊天记录里会多出一条用户没打过的用户气泡，而 agent 会把它当成
+       * 人类新指令 —— 用户看到的和 agent 理解的对不上。
+       *
+       * 上游 `ides-core` 的 `ctx.rs` 里 `push_abort_notice` 注释原话：
+       * 「前端靠 `origin` 决定不把它画成用户气泡（#18 报障就是这个）」。
+       *
+       * ## 只有这两档
+       *
+       * 跟上游 `ides_core::nc::Input` 保持一致。**不要加第三档** ——
+       * 上游表达不了的东西，适配层只能猜着翻译。
+       */
+      origin?: "user" | "system";
+    };
     result: { accepted: boolean };
   };
 
