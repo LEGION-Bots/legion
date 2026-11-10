@@ -270,6 +270,22 @@ impl Roots {
         self.data.join("profiles")
     }
 
+    /// ⭐ **组织关系的落点**（`~/.legion/org.toml`）—— #360。
+    ///
+    /// ## 为什么在 `data` 根下、不在某个房间
+    ///
+    /// 判据（煊 2026-11-10）：
+    /// > 关系其实应该独自配置。**profile 代表的是这个人本身。
+    /// > 组织关系是定义组织和那些人在组织里。**
+    ///
+    /// 一个 agent 在哪个部门、谁是总管 —— 这些**不属于任何一个 agent**，
+    /// 属于「这栋楼」。所以它跟 `profiles/` 平级。
+    ///
+    /// ⚠️ 它**不是一个独立目录**，就是一个文件 ⇒ 返回文件名层面。
+    pub fn org_toml(&self) -> PathBuf {
+        self.data.join(crate::fs_org_store::ORG_TOML)
+    }
+
     /// 某个 agent 的**本体**（gnm 记忆 / 配置）。
     ///
     /// ⚠️ **它不是 cwd** —— `cwd` 是所有工具的默认目标（`rm -rf *` 全打在那），

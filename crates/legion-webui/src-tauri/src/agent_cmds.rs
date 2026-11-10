@@ -28,7 +28,9 @@ use std::sync::{Arc, Mutex};
 
 use legion_core::domain::agent::{AgentEvent, AgentSpec, HostError};
 use legion_core::domain::input::Input;
-use legion_core::{AgentEventSink, AgentHost, FsProfileStore, PlatformToolset, ProfileStore};
+use legion_core::{
+    AgentEventSink, AgentHost, FsProfileStore, OrgStore, PlatformToolset, ProfileStore,
+};
 use legion_ides::IdesAgentHost;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
@@ -305,9 +307,13 @@ impl AgentService {
             // ⚠️ 每次 `list()` 现扫磁盘，不缓存 —— 理由见
             //    `FsAgentRoster` 的注释（便宜的事实就现查，别引入会漏的缓存）。
             .with_agent_roster({
-                let root = legion_core::default_profiles_root();
+                let profiles_root = legion_core::default_profiles_root();
+                // org.toml 住在 `~/.legion/` 下（profiles 的**上一层**）——
+                // 因为它是「楼」层面的东西，不是某个房间的（#360）。
+                let org_path = legion_core::default_org_toml_path();
                 Arc::new(legion_ides::sensing_sources::FsAgentRoster::new(
-                    move || FsProfileStore::new(root.clone()).list(),
+                    move || FsProfileStore::new(profiles_root.clone()).list(),
+                    move || legion_core::fs_org_store::FsOrgStore::new(org_path.clone()).read(),
                 )) as Arc<dyn legion_core::sensing::AgentRoster>
             });
         // ⭐ 同一个 Db 实例（不是新开连接）—— 见 `main.rs` 的 `TodoDb::arc()`。

@@ -560,30 +560,45 @@ pub struct PeerEntry {
     pub id: String,
     /// 显示名（昵称，**随便改**）
     pub name: String,
-    /// 组织归属 —— ⚠️ 当前恒 `None`（#354 预留，没有写路径）
-    pub group: Option<String>,
-    /// 组织角色 —— ⚠️ 当前恒 `NormalMember`
-    pub role: crate::domain::AgentRole,
+    /// **部门** —— 它在哪个组（`~/.legion/org.toml` 的 `[sections]`）。
+    ///
+    /// ⚠️ `None` = **没有被分到任何部门**（默认状态，不是错误）。
+    /// 别回填成「未分组」之类的假值 —— 那是 UI 的词，不是数据。
+    pub section: Option<String>,
+    /// **是不是总管** —— `~/.legion/org.toml` 里的 `chief_of_staff`。
+    ///
+    /// ⭐ 用 `bool` 不用角色枚举（煊 2026-11-10）：
+    /// > role 大概不需要。agent 是什么职位，由 profile `legion.toml`
+    /// > 里面的人格标签、昵称决定。
+    ///
+    /// 而且「只有一个总管」是**全局约束**，靠 [`crate::org::OrgChart`] 保证 ——
+    /// 这里只需要回答「是不是那一个」。
+    pub chief_of_staff: bool,
 }
 
 impl PeerEntry {
     /// 渲染成 HUD 里的一行内容（**英文** —— HUD 是纯数据仪表盘）。
     ///
-    /// `- adai (self, QA, member)` / `- er (member)`
+    /// `- adai (self, chief, 开发)` / `- er (开发)` / `- xiaoyue`
     ///
-    /// ⚠️ 昵称 / 组名是**用户数据**，必须 `sanitize_for_hud`
+    /// ⚠️ 昵称 / 部门名是**用户数据**，必须 `sanitize_for_hud`
     /// （可能带换行，会把「一行一同事」的结构搞乱）。
+    ///
+    /// ⚠️ 括号里**只放有的东西** —— 没部门、不是总管 ⇒ 什么都不加（`- xiaoyue`），
+    /// 不写「(member)」「(未分组)」那种占位。空的属性说出来只是噪音。
     fn render(&self, is_self: bool) -> String {
         let mut bits: Vec<String> = Vec::new();
         if is_self {
             bits.push("self".to_string());
         }
-        if let Some(g) = self.group.as_deref().map(sanitize_for_hud) {
-            if !g.is_empty() {
-                bits.push(g);
+        if self.chief_of_staff {
+            bits.push("chief".to_string());
+        }
+        if let Some(sec) = self.section.as_deref().map(sanitize_for_hud) {
+            if !sec.is_empty() {
+                bits.push(sec);
             }
         }
-        bits.push(self.role.render().to_string());
 
         let name = sanitize_for_hud(&self.name);
         if bits.is_empty() {
@@ -1522,8 +1537,6 @@ mod tests {
     //    - status 只列非 idle（空块对缓存友好，这是拍板的核心理由）
     //    - 不含自己（自己忙不忙它知道，且自己那条每轮都变）
 
-    use crate::domain::AgentRole;
-
     /// 可控的名册替身
     struct FakeRoster(Vec<PeerEntry>);
 
@@ -1546,12 +1559,13 @@ mod tests {
         }
     }
 
-    fn peer(id: &str, name: &str, group: Option<&str>, role: AgentRole) -> PeerEntry {
+    /// 造一个同事。`section` = 部门，`chief` = 是不是总管。
+    fn peer(id: &str, name: &str, section: Option<&str>, chief: bool) -> PeerEntry {
         PeerEntry {
             id: id.into(),
             name: name.into(),
-            group: group.map(Into::into),
-            role,
+            section: section.map(Into::into),
+            chief_of_staff: chief,
         }
     }
 
@@ -1566,24 +1580,21 @@ mod tests {
         let r = info_of(
             "adai",
             vec![
-                peer("adai", "阿呆", Some("开发"), AgentRole::NormalMember),
-                peer("er", "er", None, AgentRole::NormalMember),
+                peer("adai", "阿呆", Some("开发"), false),
+                peer("er", "er", None, false),
             ],
         );
         assert_eq!(r.len(), 1, "单 key、多行值（同 McpSensor）");
         assert_eq!(r[0].0, "agents");
         let body = &r[0].1;
-        assert!(body.contains("- 阿呆 (self, 开发, member)"), "实际：{body}");
-        assert!(body.contains("- er (member)"), "实际：{body}");
+        assert!(body.contains("- 阿呆 (self, 开发)"), "实际：{body}");
+        assert!(body.contains("- er"), "实际：{body}");
     }
 
     #[test]
     fn info_只有自己时一个字都不注入() {
         // 单 agent 用户的常态 —— 必须零回归
-        let r = info_of(
-            "adai",
-            vec![peer("adai", "阿呆", None, AgentRole::NormalMember)],
-        );
+        let r = info_of("adai", vec![peer("adai", "阿呆", None, false)]);
         assert!(r.is_empty(), "没有同事 ⇒ 不注入，实际：{r:?}");
     }
 
@@ -1592,17 +1603,17 @@ mod tests {
         let a = info_of(
             "adai",
             vec![
-                peer("zzz", "Z", None, AgentRole::NormalMember),
-                peer("adai", "阿呆", None, AgentRole::NormalMember),
-                peer("bbb", "B", None, AgentRole::NormalMember),
+                peer("zzz", "Z", None, false),
+                peer("adai", "阿呆", None, false),
+                peer("bbb", "B", None, false),
             ],
         );
         let b = info_of(
             "adai",
             vec![
-                peer("bbb", "B", None, AgentRole::NormalMember),
-                peer("zzz", "Z", None, AgentRole::NormalMember),
-                peer("adai", "阿呆", None, AgentRole::NormalMember),
+                peer("bbb", "B", None, false),
+                peer("zzz", "Z", None, false),
+                peer("adai", "阿呆", None, false),
             ],
         );
         assert_eq!(a, b, "⭐ 输入顺序不同，输出必须一样（prompt cache 靠这个）");
@@ -1619,27 +1630,31 @@ mod tests {
         let r = info_of(
             "adai",
             vec![
-                peer("adai", "阿呆", None, AgentRole::NormalMember),
-                peer("er", "er", None, AgentRole::NormalMember),
+                peer("adai", "阿呆", None, false),
+                peer("er", "er", None, false),
             ],
         );
         let body = &r[0].1;
-        assert!(body.contains("阿呆 (self, member)"), "实际：{body}");
+        assert!(body.contains("阿呆 (self)"), "实际：{body}");
         assert!(!body.contains("er (self"), "别人不该有 self，实际：{body}");
+        assert!(
+            !body.starts_with("  - er ("),
+            "er 没有任何属性 ⇒ 不加括号，实际：{body}"
+        );
     }
 
     #[test]
-    fn info_没有组就不显示组的占位() {
+    fn info_没有部门就不显示部门占位() {
         let r = info_of(
             "adai",
             vec![
-                peer("adai", "阿呆", None, AgentRole::NormalMember),
-                peer("er", "er", None, AgentRole::NormalMember),
+                peer("adai", "阿呆", None, false),
+                peer("er", "er", None, false),
             ],
         );
         let body = &r[0].1;
         assert!(!body.contains("(-"), "不该有空组占位，实际：{body}");
-        assert!(body.contains("- er (member)"), "实际：{body}");
+        assert!(body.contains("- er"), "实际：{body}");
     }
 
     #[test]
@@ -1648,8 +1663,8 @@ mod tests {
         let r = info_of(
             "adai",
             vec![
-                peer("adai", "阿呆", None, AgentRole::NormalMember),
-                peer("bad", "带\n换行的\n名字", None, AgentRole::NormalMember),
+                peer("adai", "阿呆", None, false),
+                peer("bad", "带\n换行的\n名字", None, false),
             ],
         );
         let body = &r[0].1;
@@ -1663,15 +1678,15 @@ mod tests {
     }
 
     #[test]
-    fn info_leader_角色渲染成_leader() {
+    fn info_总管渲染成_chief() {
         let r = info_of(
             "adai",
             vec![
-                peer("adai", "阿呆", None, AgentRole::NormalMember),
-                peer("boss", "总管", None, AgentRole::Leader),
+                peer("adai", "阿呆", None, false),
+                peer("boss", "总管", None, true),
             ],
         );
-        assert!(r[0].1.contains("- 总管 (leader)"), "实际：{}", r[0].1);
+        assert!(r[0].1.contains("- 总管 (chief)"), "实际：{}", r[0].1);
     }
 
     #[test]
@@ -1700,9 +1715,9 @@ mod tests {
         let r = status_of(
             "adai",
             vec![
-                peer("adai", "阿呆", None, AgentRole::NormalMember),
-                peer("er", "er", None, AgentRole::NormalMember),
-                peer("ten", "ten", None, AgentRole::NormalMember),
+                peer("adai", "阿呆", None, false),
+                peer("er", "er", None, false),
+                peer("ten", "ten", None, false),
             ],
             vec![
                 ("er", AgentActivity::Busy),
@@ -1720,8 +1735,8 @@ mod tests {
         let r = status_of(
             "adai",
             vec![
-                peer("adai", "阿呆", None, AgentRole::NormalMember),
-                peer("er", "er", None, AgentRole::NormalMember),
+                peer("adai", "阿呆", None, false),
+                peer("er", "er", None, false),
             ],
             vec![("er", AgentActivity::Idle)],
         );
@@ -1733,8 +1748,8 @@ mod tests {
         let r = status_of(
             "adai",
             vec![
-                peer("adai", "阿呆", None, AgentRole::NormalMember),
-                peer("er", "er", None, AgentRole::NormalMember),
+                peer("adai", "阿呆", None, false),
+                peer("er", "er", None, false),
             ],
             vec![
                 ("adai", AgentActivity::Busy), // 自己忙（正在跑这一轮）
@@ -1752,9 +1767,9 @@ mod tests {
             status_of(
                 "adai",
                 vec![
-                    peer("adai", "阿呆", None, AgentRole::NormalMember),
-                    peer("bbb", "B", None, AgentRole::NormalMember),
-                    peer("zzz", "Z", None, AgentRole::NormalMember),
+                    peer("adai", "阿呆", None, false),
+                    peer("bbb", "B", None, false),
+                    peer("zzz", "Z", None, false),
                 ],
                 vec![
                     (order[0], AgentActivity::Busy),
@@ -1768,8 +1783,8 @@ mod tests {
     #[test]
     fn status_key_跟_info_不同_不会在_prompt_里撞名() {
         let peers = vec![
-            peer("adai", "阿呆", None, AgentRole::NormalMember),
-            peer("er", "er", None, AgentRole::NormalMember),
+            peer("adai", "阿呆", None, false),
+            peer("er", "er", None, false),
         ];
         let info = info_of("adai", peers.clone());
         let st = status_of("adai", peers, vec![("er", AgentActivity::Busy)]);

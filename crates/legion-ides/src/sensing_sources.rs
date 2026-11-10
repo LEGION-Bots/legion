@@ -12,6 +12,7 @@
 //! ⇒ core 依然能 `cargo test -p legion-core` 单跑（不依赖 tauri / 不依赖 ides_core）。
 
 use legion_core::domain::{AgentProfile, ProfileError};
+use legion_core::org::OrgChart;
 use legion_core::sensing::{AgentActivity, AgentActivitySource, AgentRoster, PeerEntry};
 
 /// **同事名册** = 磁盘上的 profiles（`~/.legion/profiles/`）。
@@ -25,38 +26,59 @@ use legion_core::sensing::{AgentActivity, AgentActivitySource, AgentRoster, Peer
 ///
 /// ⇒ 便宜的事实就现查，别为它引入一个会漏的缓存。
 /// 真到「几百个 agent」那种量级再谈优化（那时才有实测依据）。
-pub struct FsAgentRoster<F>
+pub struct FsAgentRoster<F, G>
 where
     F: Fn() -> Result<Vec<AgentProfile>, ProfileError> + Send + Sync,
+    G: Fn() -> Result<OrgChart, ProfileError> + Send + Sync,
 {
     list: F,
+    org: G,
 }
 
-impl<F> FsAgentRoster<F>
+impl<F, G> FsAgentRoster<F, G>
 where
     F: Fn() -> Result<Vec<AgentProfile>, ProfileError> + Send + Sync,
+    G: Fn() -> Result<OrgChart, ProfileError> + Send + Sync,
 {
-    /// 用一个「列出所有 profile」的闭包构造。
+    /// ⭐ **两个数据源的 join**（#360）：
     ///
-    /// ⚠️ **不直接持有 `Arc<dyn ProfileStore>`** —— `ProfileStore` 没有
-    /// `Send + Sync`约束（它服务的是单线程装配路径），而 `AgentRoster`
-    /// 要求 `Send + Sync`（sensor 要能跨线程）。
+    /// ```text
+    /// profiles（这个人是谁：id / 昵称）  ─┐
+    ///                                     ├─→ PeerEntry { id, name, section, chief }
+    /// org.toml（他在组织里的位置）        ─┘
+    /// ```
     ///
-    /// 用闭包是**最窄的接口**：这里只需要「列一下」这一个能力，
-    /// 把整个 store 拖进来既越权又多一层线程约束。
-    /// （跟 [`HostAgentActivity`] 同一个理由。）
-    pub fn new(list: F) -> Self {
-        Self { list }
+    /// ## ⚠️ 为什么 join 放在这里（适配层）而不是领域层
+    ///
+    /// AGENTS.md §1.2 铁律 3：**`legion-ides` 只翻译，不决策**。
+    ///
+    /// | 层 | 知道什么 |
+    /// |---|---|
+    /// | `legion-core` | `AgentProfile`（人）、`OrgChart`（关系）—— **两个独立概念** |
+    /// | **本文件** | 把两者**拼成 HUD 要看的样子** |
+    ///
+    /// ⇒ core 里 `AgentProfile` 保持干净（**只有人的属性**），
+    ///   不会因为「HUD 要显示部门」就往领域对象上挂组织字段。
+    ///   这正是 #354 犯过又改回来的错（`group`/`role` 挂在 profile 上）。
+    ///
+    /// ## ⚠️ 为什么用闭包不用 `Arc<dyn ProfileStore>`
+    ///
+    /// `ProfileStore` / `OrgStore` 服务单线程装配路径，而 `AgentRoster` 要求
+    /// `Send + Sync`（sensor 要跨线程）。闭包是**最窄的接口**：
+    /// 这里只需要「列一下」「读一下」两个能力。
+    pub fn new(list: F, org: G) -> Self {
+        Self { list, org }
     }
 }
 
-impl<F> AgentRoster for FsAgentRoster<F>
+impl<F, G> AgentRoster for FsAgentRoster<F, G>
 where
     F: Fn() -> Result<Vec<AgentProfile>, ProfileError> + Send + Sync,
+    G: Fn() -> Result<OrgChart, ProfileError> + Send + Sync,
 {
     fn peers(&self) -> Vec<PeerEntry> {
-        match (self.list)() {
-            Ok(profiles) => profiles.iter().map(to_peer).collect(),
+        let profiles = match (self.list)() {
+            Ok(p) => p,
             // ⚠️ `Sensor` 的契约是「不许 panic、读不到就返回空（调用方会跳过并留痕）」。
             //    这里**必须 log** —— 静默返回空会让「HUD 里没有同事」和
             //    「磁盘读失败」长得一模一样，而后者是真的坏了。
@@ -66,9 +88,32 @@ where
                     error = %e,
                     "读 profiles 失败 —— 这个 agent 的 HUD 里不会有同事名单"
                 );
-                vec![]
+                return vec![];
             }
-        }
+        };
+
+        /*
+         * ⚠️ 组织读失败**不返回空列表** —— 人是真的存在的，只是不知道他们的部门。
+         *
+         * 这跟上面 profiles 失败不同：profile 是「有哪些人」的真源，
+         * 它坏了就没有名单可言；而 org 只影响「部门 / 总管」这两项装饰。
+         *
+         * ⇒ 退回**空组织**（所有人都没部门、没人当总管），人照样列出来。
+         *    `FsOrgStore::read` 自己已经 log 过了，这里不再重复刷屏。
+         */
+        let org = (self.org)().unwrap_or_else(|e| {
+            tracing::warn!(
+                target: "legion::sensing",
+                error = %e,
+                "读 org.toml 失败 —— 同事名单照常，但都没有部门/总管标记"
+            );
+            OrgChart::default()
+        });
+
+        profiles
+            .iter()
+            .map(|p| to_peer(p, &org))
+            .collect::<Vec<_>>()
     }
 
     fn name(&self) -> &str {
@@ -76,12 +121,13 @@ where
     }
 }
 
-fn to_peer(p: &AgentProfile) -> PeerEntry {
+/// 把「这个人」和「他在组织里的位置」拼成 HUD 的一行。
+fn to_peer(p: &AgentProfile, org: &OrgChart) -> PeerEntry {
     PeerEntry {
         id: p.id.clone(),
         name: p.name.clone(),
-        group: p.group.clone(),
-        role: p.role,
+        section: org.section_of(&p.id).map(|s| s.to_string()),
+        chief_of_staff: org.is_chief_of_staff(&p.id),
     }
 }
 
@@ -142,7 +188,6 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use legion_core::domain::AgentRole;
     use legion_core::ProfileError;
     use std::path::PathBuf;
 
@@ -154,27 +199,102 @@ mod tests {
             nickname: None,
             joined: None,
             personality: None,
-            group: None,
-            role: AgentRole::NormalMember,
         }
+    }
+
+    /// 没有组织的 roster（省得每个用例都写一遍空 chart）
+    fn roster_of(ps: Vec<AgentProfile>) -> impl AgentRoster {
+        FsAgentRoster::new(move || Ok(ps.clone()), || Ok(OrgChart::default()))
     }
 
     #[test]
     fn roster_把_profile_翻成_peer() {
-        let r = FsAgentRoster::new(|| Ok(vec![prof("adai", "阿呆"), prof("er", "er")]));
+        let r = roster_of(vec![prof("adai", "阿呆"), prof("er", "er")]);
         let peers = r.peers();
         assert_eq!(peers.len(), 2);
         assert_eq!(peers[0].id, "adai");
         assert_eq!(peers[0].name, "阿呆");
-        assert_eq!(peers[0].role, AgentRole::NormalMember);
     }
 
     #[test]
     fn roster_读失败返回空_不_panic() {
         // Sensor 的契约：不许 panic、读不到就返回空
-        let r =
-            FsAgentRoster::new(|| Err(ProfileError::Root(std::io::Error::other("模拟磁盘坏了"))));
+        let r = FsAgentRoster::new(
+            || Err(ProfileError::Root(std::io::Error::other("模拟磁盘坏了"))),
+            || Ok(OrgChart::default()),
+        );
         assert!(r.peers().is_empty(), "读失败必须返回空而不是 panic");
+    }
+
+    // ══════════════════════════════════════════════════════════
+    //  ⭐ #360：profile × org 的 join
+    // ══════════════════════════════════════════════════════════
+
+    #[test]
+    fn 没有组织时_人照常列_只是没有部门和管理标记() {
+        let r = roster_of(vec![prof("adai", "阿呆")]);
+        let peers = r.peers();
+        assert_eq!(peers.len(), 1, "没组织 ≠ 没人");
+        assert!(peers[0].section.is_none());
+        assert!(!peers[0].chief_of_staff);
+    }
+
+    #[test]
+    fn join_能带出部门() {
+        let mut org = OrgChart::default();
+        org.put_member("开发", "adai");
+        let r = FsAgentRoster::new(|| Ok(vec![prof("adai", "阿呆")]), move || Ok(org.clone()));
+        let peers = r.peers();
+        assert_eq!(peers[0].section.as_deref(), Some("开发"));
+    }
+
+    #[test]
+    fn join_能带出总管标记() {
+        let mut org = OrgChart::default();
+        org.put_member("开发", "adai");
+        org.put_member("开发", "er");
+        org.chief_of_staff = Some("adai".into());
+
+        let r = FsAgentRoster::new(
+            || Ok(vec![prof("adai", "阿呆"), prof("er", "er")]),
+            move || Ok(org.clone()),
+        );
+        let peers = r.peers();
+        let adai = peers.iter().find(|p| p.id == "adai").unwrap();
+        let er = peers.iter().find(|p| p.id == "er").unwrap();
+        assert!(adai.chief_of_staff, "总管要有标记");
+        assert!(!er.chief_of_staff, "别人不该有");
+        assert_eq!(adai.section.as_deref(), Some("开发"));
+        assert_eq!(er.section.as_deref(), Some("开发"));
+    }
+
+    #[test]
+    fn 组织读失败_人还是要列出来_只是没有部门() {
+        // org.toml 坏了不该让「有哪些同事」也一起消失 ——
+        // 那两件事的真源不同：人在 profiles，部门在 org.toml
+        let r = FsAgentRoster::new(
+            || Ok(vec![prof("adai", "阿呆"), prof("er", "er")]),
+            || Err(ProfileError::Root(std::io::Error::other("org.toml 坏了"))),
+        );
+        let peers = r.peers();
+        assert_eq!(peers.len(), 2, "⭐ 人还在（org 坏了不影响名单）");
+        assert!(peers.iter().all(|p| p.section.is_none()));
+        assert!(peers.iter().all(|p| !p.chief_of_staff));
+    }
+
+    #[test]
+    fn 组织里有不存在的_agent_不影响别人() {
+        // org.toml 里写了个已经删掉的 agent
+        let mut org = OrgChart::default();
+        org.put_member("开发", "已删除的");
+        org.put_member("开发", "adai");
+        org.chief_of_staff = Some("已删除的".into());
+
+        let r = FsAgentRoster::new(|| Ok(vec![prof("adai", "阿呆")]), move || Ok(org.clone()));
+        let peers = r.peers();
+        assert_eq!(peers.len(), 1);
+        assert_eq!(peers[0].section.as_deref(), Some("开发"));
+        assert!(!peers[0].chief_of_staff, "总管已不在，没人继承那个标记");
     }
 
     #[test]
