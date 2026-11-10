@@ -69,6 +69,20 @@ export type HubEntry = {
   version: string;
   install: HubInstall;
   env: EnvSpec[];
+  /**
+   * 作者 / 组织名 —— **从 `name` 的命名空间提取**（`ai.adside/adside` → `adside`）。
+   *
+   * ⚠️ registry **没有 author 字段**（实测 100 条，server 对象的 key 只有
+   * `name/title/description/version/remotes/packages/icons/repository/websiteUrl`）。
+   * 命名空间是唯一稳定的作者线索。
+   *
+   * 提取规则：取 `/` 左边，去掉反向 DNS 的第一段（`ai.` / `com.` / `ac.` …）。
+   * 实测 100 条里 91 个唯一命名空间，`ai.` 占 52 个 ⇒ 这条规则能捞出真名字。
+   *
+   * 拿不到就是空串 —— **别编一个**（「未知」比假作者名诚实）。
+   */
+  author: string;
+
   /** 哪个 registry 来的（多源时界面要显示「这堆东西哪来的」） */
   source: string;
   /**

@@ -1,5 +1,6 @@
-import type { HubSource } from "./source";
+import type { HubPage, HubSource } from "./source";
 import type { HubEntry } from "./types";
+import { namespaceAuthor } from "./normalize";
 
 /**
  * 假数据源 —— **验接口和界面，不是验数据**。
@@ -33,7 +34,13 @@ import type { HubEntry } from "./types";
 const SOURCE_ID = "builtin";
 
 /** 逐字抄自真实 registry 的两条 —— 用来钉住「可选/必填」两种写法的差别 */
-const FROM_REGISTRY: HubEntry[] = [
+/**
+ * 夹具不写 `author` —— 它从 `name` 派生（见下面 `FIXTURES` 那行）。
+ * 12 条各写一遍是 12 个可能写错的字面量；派生只有一处规则。
+ */
+type Fixture = Omit<HubEntry, "author">;
+
+const FROM_REGISTRY: Fixture[] = [
   {
     name: "ai.adside/adside",
     title: "Adside",
@@ -84,7 +91,7 @@ const FROM_REGISTRY: HubEntry[] = [
 ];
 
 /** 其余 10 条：形态照真数据，字段值按各家公开文档填 */
-const BY_DOCS: HubEntry[] = [
+const BY_DOCS: Fixture[] = [
   {
     name: "com.upstash/context7",
     title: "Context7",
@@ -253,7 +260,14 @@ const BY_DOCS: HubEntry[] = [
 ];
 
 /** 12 条：2 条逐字真值 + 10 条按文档。顺序稳定（界面快照别抖） */
-const FIXTURES: HubEntry[] = [...FROM_REGISTRY, ...BY_DOCS];
+const FIXTURES: HubEntry[] = [...FROM_REGISTRY, ...BY_DOCS].map((e) => ({
+  ...e,
+  /*
+   * ⚠️ **复用 normalize 的提取函数**，不在这里再写一份。
+   * 一份逻辑两处写，迟早漂移 —— 那等于用假数据验证了一条真数据不会走的路径。
+   */
+  author: namespaceAuthor(e.name),
+}));
 
 export class FakeHubSource implements HubSource {
   readonly id: string;
@@ -262,7 +276,7 @@ export class FakeHubSource implements HubSource {
     this.id = id;
   }
 
-  async fetch(): Promise<HubEntry[]> {
+  async fetch(cursor?: string | null): Promise<HubPage> {
     // ⚠️ 返回**拷贝**（浅拷贝数组 + 深到 env 那一层）：
     // 界面拿去就地排序 / 改字段时，不能反过来污染这份夹具 ——
     // 那会让你以为「数据就是这样」，而真正的源不会给你这个机会。
@@ -271,6 +285,13 @@ export class FakeHubSource implements HubSource {
     // 源 id 是「这条从哪个源来的」的事实，只有源自己知道。
     // 同一个夹具用 `new FakeHubSource("my-registry")` 跑第二遍时，
     // 界面必须能分清「这是内网的」而不是「跟内置的撞了」。
-    return FIXTURES.map((e) => ({ ...e, source: this.id, env: e.env.map((v) => ({ ...v })) }));
+    // ⚠️ 假数据只有一页 —— `nextCursor: null` 明确表示「没有更多了」，
+    // 别用空数组表示到底了（那和「这一页没数据」分不开）。
+    void cursor;
+    return {
+      entries: FIXTURES.map((e) => ({ ...e, source: this.id, env: e.env.map((v) => ({ ...v })) })),
+      nextCursor: null,
+      received: FIXTURES.length,
+    };
   }
 }

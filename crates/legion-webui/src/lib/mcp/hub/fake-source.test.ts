@@ -45,25 +45,36 @@ function assertEntryShape(e: HubEntry) {
   }
 }
 
+/**
+ * 把 `fetch()` 的 `HubPage` 摊平成 entries。
+ *
+ * ⚠️ 加这个 helper 而不是把每个断言都改成 `.entries` ——
+ * 测试要读的是「内容对不对」，不是「分页形状」。
+ * 分页形状另有专门的 describe 去验。
+ */
+async function load(src: FakeHubSource) {
+  return (await src.fetch()).entries;
+}
+
 describe("FakeHubSource", () => {
   it("返回 12 条，且每条形状都对", async () => {
-    const entries = await new FakeHubSource().fetch();
+    const entries = await load(new FakeHubSource());
 
     expect(entries).toHaveLength(12);
     for (const e of entries) assertEntryShape(e);
   });
 
   it("name 唯一（去重键不能撞）", async () => {
-    const names = (await new FakeHubSource().fetch()).map((e) => e.name);
+    const names = (await load(new FakeHubSource())).map((e) => e.name);
     expect(new Set(names).size).toBe(names.length);
   });
 
   it("source 都等于这个源的 id", async () => {
     const src = new FakeHubSource("builtin");
-    for (const e of await src.fetch()) expect(e.source).toBe("builtin");
+    for (const e of await load(src)) expect(e.source).toBe("builtin");
 
     const custom = new FakeHubSource("my-registry");
-    for (const e of await custom.fetch()) expect(e.source).toBe("my-registry");
+    for (const e of await load(custom)) expect(e.source).toBe("my-registry");
   });
 
   /**
@@ -71,7 +82,7 @@ describe("FakeHubSource", () => {
    * 每一条断言都对应设计稿里的一种卡片 / 安装卡形态。
    */
   it("⭐ 覆盖齐 P3 要画的每种形态", async () => {
-    const entries = await new FakeHubSource().fetch();
+    const entries = await load(new FakeHubSource());
 
     // ① 远程 · 无 env（OAuth 那类：Sentry / Linear / Notion）
     expect(
@@ -120,11 +131,11 @@ describe("FakeHubSource", () => {
   /** ⚠️ 返回的是拷贝：界面就地改不能污染夹具，否则「数据看起来就是这样」是假的 */
   it("fetch 返回拷贝，改它不影响下一次", async () => {
     const src = new FakeHubSource();
-    const first = await src.fetch();
+    const first = (await src.fetch()).entries;
     first[0]!.name = "MUTATED";
     first[0]!.env.push({ name: "INJECTED", required: true, secret: false, kind: "env" });
 
-    const second = await src.fetch();
+    const second = (await src.fetch()).entries;
     expect(second[0]!.name).not.toBe("MUTATED");
     expect(second[0]!.env.some((v) => v.name === "INJECTED")).toBe(false);
   });

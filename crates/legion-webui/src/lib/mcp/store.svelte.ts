@@ -22,6 +22,8 @@
 
 import type { HubEntry } from "./hub/types";
 import { FakeHubSource } from "./hub/fake-source";
+import { OfficialRegistrySource } from "./hub/official-source";
+import type { HubSource } from "./hub/source";
 import type { InstalledServer } from "./mock-installed";
 import { FAKE_INSTALLED } from "./mock-installed";
 import { ALL_SOURCES } from "./model";
@@ -61,7 +63,23 @@ function createMcpStore() {
   /** 设置弹层里正在改的 server（`null` = 没打开） */
   let settingsTarget = $state<InstalledServer | null>(null);
 
-  const fakeSource = new FakeHubSource();
+  /**
+   * ⭐ **默认用官方 registry 真源**（{}P4）。
+   *
+   * `?hub=fake` 切回假数据 —— 用途只有一个：**离线开发 / 截图 / 演示**。
+   * 判据：真源要走网络，没网的时候界面不该是空白一片，
+   * 但也不能默认假数据（那会让人以为生态就这么点东西）。
+   */
+  const source: HubSource =
+    typeof window !== "undefined" &&
+    new URLSearchParams(window.location.search).get("hub") === "fake"
+      ? new FakeHubSource()
+      : new OfficialRegistrySource();
+
+  /** 下一页游标。`null` = 没有更多了 */
+  let nextCursor = $state<string | null>(null);
+  /** 正在加载下一页（跟首次加载分开 —— 界面上是「显示更多」按钮转圈，不是整页骨架） */
+  let loadingMore = $state(false);
 
   /**
    * 拉发现数据。
@@ -75,13 +93,10 @@ function createMcpStore() {
     hubLoading = true;
     hubError = null;
     try {
-      const raw = await fakeSource.fetch();
-      /**
-       * ⚠️ **这里在模拟「两个来源」**，只为让来源筛选条能在快通道里验起来。
-       * `FakeHubSource` 所有条目的 source 都是同一个 id ⇒ 单源时筛选条按设计隐藏。
-       * P4 接上官方 registry 后，多源是自然的，这段删掉。
-       */
-      hubEntries = raw.map((e, i) => (i % 2 === 0 ? e : { ...e, source: "official" }));
+      // P4：接真源了，`i % 2` 那段假双源的代码已删（那时候是为了让筛选条能验起来）
+      const page = await source.fetch(null);
+      hubEntries = page.entries;
+      nextCursor = page.nextCursor;
     } catch (e) {
       /**
        * ⚠️ 失败**不静默吞**，也不假装成空列表（那是撒谎：用户会以为「没有可装的」）。
@@ -91,6 +106,37 @@ function createMcpStore() {
     } finally {
       loading = false;
       hubLoading = false;
+    }
+  }
+
+  /**
+   * ⭐ **加载更多**（{}{}P4）—— 增量拉下一页。
+   *
+   * ## 为什么必须增量（实测 2026-11-10）
+   *
+   * 官方 registry 有 **1200+ 个唯一 server**，每页 100 条要 2.2 秒 ——
+   * 全量拉完 30 秒以上。照 magpie 的做法：底部一个「显示更多」。
+   *
+   * ## ⚠️ 追加要按 name 去重
+   *
+   * 请求带了 `version=latest`，理论上不会重。但**别赌** ——
+   * 去重是本地一条 `Map`，成本可忽略；赌输了就是界面里同一个 server 出现两次。
+   */
+  async function loadMore() {
+    if (!nextCursor || loadingMore || loading) return;
+    loadingMore = true;
+    try {
+      const page = await source.fetch(nextCursor);
+      const seen = new Set(hubEntries.map((e) => e.name));
+      // ⚠️ 新页里跟已加载的重名的，**保留已加载的那条**（先到先得）
+      const fresh = page.entries.filter((e) => !seen.has(e.name));
+      hubEntries = [...hubEntries, ...fresh];
+      nextCursor = page.nextCursor;
+    } catch (e) {
+      // ⚠️ 加载更多失败**不清空已加载的** —— 用户已经看到的东西不该消失
+      hubError = e instanceof Error ? e.message : String(e);
+    } finally {
+      loadingMore = false;
     }
   }
 
@@ -150,6 +196,12 @@ function createMcpStore() {
     get hubError() {
       return hubError;
     },
+    get nextCursor() {
+      return nextCursor;
+    },
+    get loadingMore() {
+      return loadingMore;
+    },
     get search() {
       return search;
     },
@@ -169,6 +221,7 @@ function createMcpStore() {
       return settingsTarget;
     },
     loadHub,
+    loadMore,
     setView,
     setSearch,
     setSourceFilter,
