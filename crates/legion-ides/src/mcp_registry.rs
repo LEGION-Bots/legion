@@ -67,6 +67,8 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+use legion_core::domain::mcp::ToolFilter;
+
 /// ⭐ **agent 域 attach 的存活时长**（#314 批 3，2026-11-10 煊定）。
 ///
 /// # 数从哪来
@@ -95,9 +97,25 @@ pub const ATTACH_TTL: Duration = Duration::from_secs(2 * 60 * 60);
 ///
 /// ⚠️ **内存态**。持久化（pin 死）是另一个问题（#172），
 /// 将来是「启动时读配置往这里塞」。
+/// 一条 attach 记录 —— **规则 + 时间**（#314 批 3 / 4）。
+///
+/// ⚠️ 两者放一起不是图省事：它们回答的是**同一个问题的两个面** ——
+/// 「这个 agent 现在还用不用它」。
+/// 拆成两个表会出现「规则还在、时间没了」这种不可能状态。
+#[derive(Debug, Clone)]
+pub struct AttachEntry {
+    /// ⭐ **agent 域过滤规则**（#314 批 4）。
+    ///
+    /// ⚠️ 存的是**规则**不是**快照** —— 每次 turn 按**当前**工具面重新求值。
+    /// 存快照会退化成会过期的缓存，**跟懒启动是同一个错误**。
+    pub filter: ToolFilter,
+    /// TTL 起点（最后一次真正用它的时刻）
+    pub last_used: Instant,
+}
+
 #[derive(Debug, Default)]
 pub struct McpRegistry {
-    by_agent: HashMap<String, HashMap<String, Instant>>,
+    by_agent: HashMap<String, HashMap<String, AttachEntry>>,
 }
 
 impl McpRegistry {
@@ -116,13 +134,31 @@ impl McpRegistry {
     /// 判据：**重复 attach 不是「使用」**。如果重置，agent 只要反复 attach
     /// 就能把 TTL 无限续上 —— 那 TTL 就形同虚设（绕过机制 = 机制不存在）。
     /// 真正续期只有一条路：[`Self::touch`]（工具真被调了）。
-    pub fn attach(&mut self, agent_id: &str, server_id: &str) {
-        self.by_agent
+    pub fn attach(&mut self, agent_id: &str, server_id: &str, filter: ToolFilter) {
+        use std::collections::hash_map::Entry;
+        match self
+            .by_agent
             .entry(agent_id.to_string())
             .or_default()
-            // ⚠️ or_insert 而不是 insert —— 已经挂着就别把起点冲掉
             .entry(server_id.to_string())
-            .or_insert_with(Instant::now);
+        {
+            // 第一次挂：记规则 + 起点
+            Entry::Vacant(v) => {
+                v.insert(AttachEntry {
+                    filter,
+                    last_used: Instant::now(),
+                });
+            }
+            // ⚠️ 已经挂着再 attach：**只更新规则，不重置计时**
+            //
+            // 两件事分开的理由：
+            // - 规则该更新：agent 改主意（「我要 issue_* 而不是全部」）是**正当意图**
+            // - 时间不能重置：重复 attach 不是「使用」。能重置的话，
+            //   agent 只要反复 attach 就能把 TTL 无限续上 ⇒ 机制形同虚设
+            Entry::Occupied(mut o) => {
+                o.get_mut().filter = filter;
+            }
+        }
     }
 
     /// 注销。返回「本来有吗」——
@@ -149,8 +185,8 @@ impl McpRegistry {
             .get_mut(agent_id)
             .and_then(|m| m.get_mut(server_id))
         {
-            Some(t) => {
-                *t = Instant::now();
+            Some(e) => {
+                e.last_used = Instant::now();
                 true
             }
             None => false,
@@ -177,7 +213,7 @@ impl McpRegistry {
             // ⚠️ 先收集再删 —— 边遍历边 remove 拿不到可变借用
             let dead: Vec<String> = servers
                 .iter()
-                .filter(|(_, t)| now.duration_since(**t) >= ttl)
+                .filter(|(_, e)| now.duration_since(e.last_used) >= ttl)
                 .map(|(id, _)| id.clone())
                 .collect();
             for id in dead {
@@ -202,6 +238,17 @@ impl McpRegistry {
         v
     }
 
+    /// ⭐ **这个 agent 对这个 server 的过滤规则**（没挂过 ⇒ `None`）。
+    ///
+    /// `mount_source` 每次 turn 拿它去筛工具 —— 所以拿到的必须是**规则**，
+    /// 由调用方按当前工具面重新求值（不能存快照）。
+    pub fn filter_of(&self, agent_id: &str, server_id: &str) -> Option<&ToolFilter> {
+        self.by_agent
+            .get(agent_id)
+            .and_then(|m| m.get(server_id))
+            .map(|e| &e.filter)
+    }
+
     /// 这个 server 被**任何** agent 挂着吗
     ///
     /// ⚠️ **不是**「server 能不能停」的判据（#314 §11.6：进程不做空闲停机）。
@@ -215,7 +262,7 @@ impl McpRegistry {
         self.by_agent
             .get(agent_id)
             .and_then(|m| m.get(server_id))
-            .map(|t| t.elapsed())
+            .map(|e| e.last_used.elapsed())
     }
 
     /// ⚠️ **只给测试用**：把某条 attach 的起始时间往前挪（模拟「很久以前挂的」）。
@@ -237,10 +284,10 @@ impl McpRegistry {
             .get_mut(agent_id)
             .and_then(|m| m.get_mut(server_id))
         {
-            Some(t) => {
+            Some(e) => {
                 // checked_sub 防下溢（age 比「开机到现在」还大时）
-                if let Some(earlier) = t.checked_sub(age) {
-                    *t = earlier;
+                if let Some(earlier) = e.last_used.checked_sub(age) {
+                    e.last_used = earlier;
                 }
                 true
             }
@@ -278,8 +325,8 @@ mod tests {
     #[test]
     fn attach_是幂等的() {
         let mut r = McpRegistry::new();
-        r.attach("t1", "stopwatch");
-        r.attach("t1", "stopwatch");
+        r.attach("t1", "stopwatch", ToolFilter::default());
+        r.attach("t1", "stopwatch", ToolFilter::default());
         assert_eq!(r.servers_of("t1"), vec!["stopwatch"]);
     }
 
@@ -287,8 +334,8 @@ mod tests {
     #[test]
     fn 两个_agent_互不影响() {
         let mut r = McpRegistry::new();
-        r.attach("t1", "stopwatch");
-        r.attach("t2", "excalidraw");
+        r.attach("t1", "stopwatch", ToolFilter::default());
+        r.attach("t2", "excalidraw", ToolFilter::default());
 
         assert_eq!(r.servers_of("t1"), vec!["stopwatch"]);
         assert_eq!(r.servers_of("t2"), vec!["excalidraw"]);
@@ -301,7 +348,7 @@ mod tests {
     #[test]
     fn detach_返回本来有没有() {
         let mut r = McpRegistry::new();
-        r.attach("t1", "stopwatch");
+        r.attach("t1", "stopwatch", ToolFilter::default());
         assert!(r.detach("t1", "stopwatch"), "本来有 ⇒ true");
         assert!(!r.detach("t1", "stopwatch"), "本来没有 ⇒ false");
         assert!(
@@ -320,7 +367,7 @@ mod tests {
     fn servers_of_排序稳定() {
         let mut r = McpRegistry::new();
         for s in ["zebra", "alpha", "mike"] {
-            r.attach("t1", s);
+            r.attach("t1", s, ToolFilter::default());
         }
         // HashSet 顺序随机 ⇒ 必须排序才能断言
         assert_eq!(r.servers_of("t1"), vec!["alpha", "mike", "zebra"]);
@@ -329,8 +376,8 @@ mod tests {
     #[test]
     fn is_referenced_看所有_agent() {
         let mut r = McpRegistry::new();
-        r.attach("t1", "stopwatch");
-        r.attach("t2", "stopwatch");
+        r.attach("t1", "stopwatch", ToolFilter::default());
+        r.attach("t2", "stopwatch", ToolFilter::default());
         assert!(r.is_referenced("stopwatch"));
         assert!(!r.is_referenced("nobody"));
 
@@ -343,8 +390,8 @@ mod tests {
     #[test]
     fn forget_server_清掉所有悬空引用() {
         let mut r = McpRegistry::new();
-        r.attach("t1", "stopwatch");
-        r.attach("t2", "stopwatch");
+        r.attach("t1", "stopwatch", ToolFilter::default());
+        r.attach("t2", "stopwatch", ToolFilter::default());
         r.forget_server("stopwatch");
         assert!(r.servers_of("t1").is_empty());
         assert!(r.servers_of("t2").is_empty());

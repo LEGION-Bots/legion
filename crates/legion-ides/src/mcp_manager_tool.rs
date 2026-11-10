@@ -237,6 +237,9 @@ impl LegionMcpTool {
                 .and_then(|v| v.as_str())
                 .unwrap_or(&id)
                 .to_string(),
+            // ⚠️ agent install 不带平台域过滤（那只有人能定）。
+            // 平台域是**硬边界** —— agent 能给自己设就等于没有边界。
+            tools_filter: legion_core::domain::mcp::ToolFilter::default(),
             transport,
         };
 
@@ -454,15 +457,27 @@ impl LegionMcpTool {
             }
         };
 
+        // ⭐ **agent 域过滤规则**（#314 批 4）
+        //
+        // `include` 是这个 agent 想要哪些工具 —— **规则，不是快照**：
+        // 每 turn 按当前工具面重新求值（工具变了它跟着变，不用重 attach）。
+        //
+        // ⚠️ 它是**在平台域之上**再筛：平台 exclude 掉的，这里写什么都拿不回来。
+        let filter = legion_core::domain::mcp::ToolFilter {
+            include: read_glob_list(args, "include")?,
+            // agent 不能设平台域 exclude —— 那是人的开关
+            exclude: vec![],
+        };
+
         let was_attached = {
             let mut reg = self
                 .registry
                 .lock()
                 .map_err(|_| anyhow::anyhow!("MCP 注册表锁中毒"))?;
             let already = reg.servers_of(&agent).iter().any(|s| s == &id);
-            if !already {
-                reg.attach(&agent, &id);
-            }
+            // ⚠️ **重复 attach 也要调** —— 它更新规则（agent 改主意是正当的），
+            //    但注册表内部**不重置 TTL 计时**（重复 attach 不是「使用」）。
+            reg.attach(&agent, &id, filter.clone());
             already
         };
 
@@ -696,4 +711,36 @@ fn warn_plaintext_secrets(config: &McpServerConfig) -> Vec<String> {
         McpTransport::InProcess { .. } => {}
     }
     out
+}
+
+/// 从 tool 参数里读一个**字符串数组**（`include` 用）。
+///
+/// ## 允许三种形状
+///
+/// ```text
+/// "include": "issue_*"              ← 单个字符串（最常见，别逼人写数组）
+/// "include": ["issue_*", "get_*"]   ← 数组
+/// 不传 / null                         ← 空 = 不过滤（全量）
+/// ```
+///
+/// ## ⚠️ 类型不对**必须报错**，不能静默当空
+///
+/// 静默当空 = 全量暴露，而写的人以为自己限制了范围 ——
+/// 那是**假绿灯**，比报错危险得多（同一个判据见 #314 §11.5 的 `Failed` 处理）。
+pub(crate) fn read_glob_list(args: &serde_json::Value, key: &str) -> anyhow::Result<Vec<String>> {
+    match args.get(key) {
+        None | Some(serde_json::Value::Null) => Ok(Vec::new()),
+        Some(serde_json::Value::String(s)) => Ok(vec![s.clone()]),
+        Some(serde_json::Value::Array(a)) => a
+            .iter()
+            .map(|v| {
+                v.as_str()
+                    .map(|s| s.to_string())
+                    .ok_or_else(|| anyhow::anyhow!("{key} 里有一项不是字符串：{v}"))
+            })
+            .collect(),
+        Some(other) => Err(anyhow::anyhow!(
+            "{key} 只能是字符串或字符串数组，收到的是：{other}"
+        )),
+    }
 }

@@ -34,6 +34,7 @@ fn server_script() -> PathBuf {
 
 fn config() -> McpServerConfig {
     McpServerConfig {
+        tools_filter: Default::default(),
         enabled: true,
         id: "probe".to_string(),
         name: "最小探针".to_string(),

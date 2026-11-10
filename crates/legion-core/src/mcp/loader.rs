@@ -192,9 +192,16 @@ struct TomlConfig {
     #[serde(default = "crate::domain::mcp::enabled_by_default")]
     enabled: bool,
 
-    /// ides 的工具名过滤（通配符）。**legion 还没实现**。
-    /// ⚠️ 忽略它意味着这个 server 的工具会**全量**暴露给 agent ——
-    /// 从 ides 抄过来的人会得到一个比预期宽的工具集。
+    /// ⭐ **平台域工具排除**（#314 批 4，2026-11-10 起**真生效**）。
+    ///
+    /// 支持 `*` / `?`。语义：**这些工具任何 agent 都不许用**（硬边界）。
+    ///
+    /// ⚠️ 以前这里被忽略 + 警告，因为「工具过滤还没实现」。
+    /// 现在实现了 ⇒ 再报「被忽略」就是撒谎，而且会让用户以为没生效。
+    ///
+    /// ⚠️ **注意 toml 位置**：ides 的格式是**顶层** `exclude = [...]`。
+    /// 这里先认**顶层**（兼容从 ides 抄过来的配置），不另造 `[tools]` 段 ——
+    /// 同一件事两个位置 = 必然有一处漂移。
     #[serde(default)]
     exclude: Vec<String>,
 
@@ -347,13 +354,7 @@ pub fn load_one(path: &Path) -> Result<(McpServerConfig, Vec<String>), String> {
     // ⚠️ `enabled` **不在这个名单里了**（2026-11-10）：它现在真生效
     //    ⇒ 再报「被忽略」就是撒谎。
     let mut warnings = Vec::new();
-    if !cfg.exclude.is_empty() {
-        warnings.push(format!(
-            "`exclude`（{} 条）被忽略 —— legion 还没实现工具名过滤 ⇒ \
-             这个 server 的工具会**全量**暴露给 agent",
-            cfg.exclude.len()
-        ));
-    }
+    // ⚠️ `exclude` **不在这个名单里了**（#314 批 4）：它现在真生效。
     if cfg.guidance.is_some() {
         warnings.push("`guidance` 被忽略 —— legion 还没实现 server 级行为铁则".to_string());
     }
@@ -364,6 +365,10 @@ pub fn load_one(path: &Path) -> Result<(McpServerConfig, Vec<String>), String> {
             id: id.clone(),
             // ⚠️ name 省略时退化成 id —— 一个文件只写 transport 也能用
             name: cfg.name.unwrap_or(id),
+            tools_filter: crate::domain::mcp::ToolFilter {
+                include: vec![],
+                exclude: cfg.exclude,
+            },
             transport,
         },
         warnings,
@@ -665,6 +670,7 @@ args = ["-y", "demo-mcp"]
 
         let mut m = McpManager::new();
         m.register(McpServerConfig {
+            tools_filter: Default::default(),
             enabled: true,
             id: "same".into(),
             name: "手工注册的".into(),
@@ -974,18 +980,36 @@ GITEA_ACCESS_TOKEN = "${LEGION_TEST_GITEA_TOKEN}"
             "enabled 已经生效，不该再报被忽略：{:?}",
             r.warnings
         );
-        // 剩下两个（exclude / guidance）仍然不支持 ⇒ 仍然要警告
-        assert_eq!(r.warnings.len(), 2, "警告数不对：{:?}", r.warnings);
-        let joined: String = r
-            .warnings
-            .iter()
-            .map(|w| w.message.as_str())
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(joined.contains("exclude"), "{joined}");
-        assert!(joined.contains("guidance"), "{joined}");
-        // ⚠️ exclude 的警告要说清后果（工具会全量暴露）
-        assert!(joined.contains("全量"), "exclude 要说清后果：{joined}");
+        // ⚠️ `exclude` **不再**警告了（2026-11-10，#314 批 4）：它现在真生效
+        assert!(
+            !r.warnings.iter().any(|w| w.message.contains("exclude")),
+            "exclude 已经生效，不该再报被忽略：{:?}",
+            r.warnings
+        );
+        // 只剩 guidance 一个仍然不支持
+        assert_eq!(r.warnings.len(), 1, "警告数不对：{:?}", r.warnings);
+        assert!(
+            r.warnings[0].message.contains("guidance"),
+            "剩下的警告应该是 guidance：{:?}",
+            r.warnings
+        );
+
+        // ⭐ exclude 被**真读进来**了，而且真的会挡工具
+        let cfg = m.list()[0].1;
+        assert_eq!(
+            cfg.tools_filter.exclude.len(),
+            3,
+            "exclude 应该被读进配置：{:?}",
+            cfg.tools_filter
+        );
+        assert!(
+            !cfg.tools_filter.allows("delete_issue"),
+            "exclude 里的 delete_* 应该真的挡住工具"
+        );
+        assert!(
+            cfg.tools_filter.allows("get_issue"),
+            "没被 exclude 的工具应该放行"
+        );
 
         // ⭐ enabled 被**真读进来**了（不是忽略、也不是默认值兜住的）
         assert!(m.list()[0].1.enabled, "enabled = true 应该被读进配置");

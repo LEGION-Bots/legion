@@ -432,6 +432,7 @@ async fn 停用的_server_不能_attach() {
         .lock()
         .unwrap()
         .register(legion_core::domain::mcp::McpServerConfig {
+            tools_filter: Default::default(),
             // ⚠️ 这里是全场唯一的 `false`
             enabled: false,
             id: "off".into(),
@@ -483,6 +484,7 @@ async fn 没有_agent_身份时_attach_报错() {
         .lock()
         .unwrap()
         .register(legion_core::domain::mcp::McpServerConfig {
+            tools_filter: Default::default(),
             enabled: true,
             id: "x".into(),
             name: "x".into(),

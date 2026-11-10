@@ -24,6 +24,7 @@ use legion_core::McpManager;
 
 fn config() -> McpServerConfig {
     McpServerConfig {
+        tools_filter: Default::default(),
         enabled: true,
         id: "stopwatch".to_string(),
         name: "秒表".to_string(),
@@ -179,6 +180,7 @@ fn 两个_manager_的秒表互不影响() {
 fn 不认识的内置_server_起不来且说明原因() {
     let mut m = McpManager::new();
     m.register(McpServerConfig {
+        tools_filter: Default::default(),
         enabled: true,
         id: "ghost".to_string(),
         name: "不存在的".to_string(),

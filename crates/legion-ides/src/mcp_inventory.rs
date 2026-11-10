@@ -149,7 +149,7 @@ mod tests {
     fn registry_with(agent: &str, servers: &[&str]) -> Arc<Mutex<McpRegistry>> {
         let mut r = McpRegistry::new();
         for s in servers {
-            r.attach(agent, s);
+            r.attach(agent, s, legion_core::domain::mcp::ToolFilter::default());
         }
         Arc::new(Mutex::new(r))
     }
@@ -162,6 +162,7 @@ mod tests {
         let mut m = McpManager::new();
         for id in ids {
             m.register(McpServerConfig {
+                tools_filter: Default::default(),
                 enabled: true,
                 id: (*id).to_string(),
                 name: (*id).to_string(),
@@ -223,7 +224,11 @@ mod tests {
     #[test]
     fn 清单共享_按_id_排序() {
         let registry = registry_with("t1", &["stopwatch"]);
-        registry.lock().unwrap().attach("t2", "excalidraw");
+        registry.lock().unwrap().attach(
+            "t2",
+            "excalidraw",
+            legion_core::domain::mcp::ToolFilter::default(),
+        );
 
         let inv = RegistryInventory {
             registry,
