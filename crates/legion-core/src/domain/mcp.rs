@@ -87,8 +87,36 @@ pub struct McpServerConfig {
     pub id: String,
     /// 显示名
     pub name: String,
+    /// 本平台**要不要跑它**（`false` ⇒ 启动时不拉起、agent 也 attach 不了）。
+    ///
+    /// ## ⚠️ 这是**人的**控制面，不是 agent 的
+    ///
+    /// 两个维度别混（#314 §11.2）：
+    ///
+    /// | 层 | 动作 | 回答什么 |
+    /// |---|---|---|
+    /// | **进程层**（本字段） | enable / disable | 这台机器上**跑不跑**（只有人能改）|
+    /// | **上下文层** | attach / detach | **这个 agent** 此刻挂哪几把（agent 自决）|
+    ///
+    /// ⚠️ **`disable` 必须连带 `detach`** —— 否则 agent 手里留着指向死进程的工具，
+    /// 那是「假可用」，比「不可用」危险（它会调、然后炸）。
+    ///
+    /// ⚠️ **`enable` 不自动 attach** —— 人要的是「这东西可以用」，
+    /// 不是「所有 agent 立刻都挂上」。attach 是 agent 的意图，平台不替它做。
+    ///
+    /// **缺省 `true`**：默认全开，人逐个关（跟 D14 授权表同一个取舍）。
+    #[serde(default = "enabled_by_default")]
+    pub enabled: bool,
     /// 怎么连
     pub transport: McpTransport,
+}
+
+/// `enabled` 的缺省值 —— **`true`**。
+///
+/// ⚠️ 必须是独立函数：`#[serde(default = "...")]` 只认路径。
+/// 而且**不能**用 `Default::default()`（那是 `false`）—— 缺省全开，人逐个关。
+pub(crate) fn enabled_by_default() -> bool {
+    true
 }
 
 // ============ ② 运行时状态（"跑起来是什么样"）============
@@ -218,6 +246,7 @@ mod tests {
     #[test]
     fn config_roundtrips_through_json() {
         let cfg = McpServerConfig {
+            enabled: true,
             id: "map".into(),
             name: "地图".into(),
             transport: McpTransport::Stdio {
@@ -230,6 +259,7 @@ mod tests {
         assert_eq!(serde_json::from_str::<McpServerConfig>(&s).unwrap(), cfg);
 
         let http = McpServerConfig {
+            enabled: true,
             id: "remote".into(),
             name: "远程".into(),
             transport: McpTransport::Http {

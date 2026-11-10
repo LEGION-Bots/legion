@@ -412,6 +412,59 @@ async fn config_present_跟着磁盘走() {
 
 // ═══════════════ attach / detach ═══════════════
 
+/// ⭐⭐ **人关掉的 server，agent attach 不了**（#314 §11.2 进程层）。
+///
+/// ## 这条守的是一条权限边界，不是一个 bug
+///
+/// `attach` 里有「没起就起」的兜底。如果它不查 `enabled`：
+///
+/// ```
+/// 人: enabled = false        ← 明确关了（省内存 / 不想让 agent 用）
+/// agent: attach("xxx")       → 兜底 start() 真的把它拉起来
+/// ```
+///
+/// ⇒ **人的开关被 agent 绕过了** = 提权。跟 D14「改授权表压根不是工具」
+/// 是同一个判据：能自己提权的开关不算开关。
+#[tokio::test]
+async fn 停用的_server_不能_attach() {
+    let (tool, registry, manager, _) = make("attach-disabled", Some("t1"));
+    manager
+        .lock()
+        .unwrap()
+        .register(legion_core::domain::mcp::McpServerConfig {
+            // ⚠️ 这里是全场唯一的 `false`
+            enabled: false,
+            id: "off".into(),
+            name: "off".into(),
+            transport: legion_core::domain::mcp::McpTransport::InProcess {
+                builtin: "stopwatch".into(),
+            },
+        })
+        .unwrap();
+
+    let e = call(&tool, serde_json::json!({"action": "attach", "id": "off"}))
+        .await
+        .unwrap_err();
+
+    // 报错要说清「是**人**关的」—— 不然 agent 会去「修」一个不该它修的东西
+    assert!(
+        e.contains("停用") || e.contains("enabled"),
+        "要说清是配置停用：{e}"
+    );
+    // ⭐ 关键：**没有挂上**，也没有偷偷起进程
+    assert!(
+        registry.lock().unwrap().servers_of("t1").is_empty(),
+        "停用的不许挂到 agent 上"
+    );
+    assert!(
+        !matches!(
+            manager.lock().unwrap().status("off"),
+            Some(legion_core::domain::mcp::McpServerStatus::Ready(_))
+        ),
+        "停用的不许被偷偷拉起来"
+    );
+}
+
 #[tokio::test]
 async fn attach_不存在的_server_要提示先_install() {
     let (tool, ..) = make("attach-missing", Some("t1"));
@@ -430,6 +483,7 @@ async fn 没有_agent_身份时_attach_报错() {
         .lock()
         .unwrap()
         .register(legion_core::domain::mcp::McpServerConfig {
+            enabled: true,
             id: "x".into(),
             name: "x".into(),
             transport: legion_core::domain::mcp::McpTransport::Stdio {
