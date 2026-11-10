@@ -5,19 +5,20 @@
  *
  * 筛选 / 搜索 / 格式化 / 成本分档全在 `./model.ts`（有单测）。
  * 这里只做三件事：
- * 1. 从数据源取数（现在是 `FakeHubSource` 和 `mock-installed`）
+ * 1. 从数据源取数（发现：官方 registry 真源 / 已安装：mock-installed）
  * 2. 把结果塞进 `$state`
  * 3. 记住「用户在看哪个视图 / 展开了谁」—— **组件卸载会丢 `$state`，所以必须在 store 里**
  *
- * ## ⚠️ 数据来源是临时的
+ * ## 数据来源现状（2026-11-10 更新）
  *
- * 前端 IPC 里**还没有 mcp 命令**。{}P2 正在加 `mcp.registries.*` 和 `mcp.hub.cache.*`，
- * 但「拉 registry」是 P4。所以现在：
+ * | 视图 | 来源 | 状态 |
+ * |---|---|---|
+ * | 发现 | `OfficialRegistrySource`（真网络）| ✅ P4 |
+ * | 发现（离线）| `FakeHubSource`，`?hub=fake` 切 | ✅ |
+ * | 已安装 | `mock-installed.ts` | ⚠️ **仍是 mock** |
+ * | 订阅 | `mock-sources.ts` | ⚠️ **仍是 mock**（P2 的 IPC 有了，没接） |
  *
- * - 发现：`FakeHubSource`（{}P1 已完工，换真源时前端一行不用改）
- * - 已安装：`mock-installed.ts`（形状对齐 Rust `ServerCapability`）
- *
- * 换数据源时**只动这个文件**，组件不认识 `FakeHubSource`。
+ * ⚠️ **两处仍是 mock 的，接上时都只动这个文件** —— 组件不认识具体数据源。
  */
 
 import type { HubEntry } from "./hub/types";
@@ -110,7 +111,7 @@ function createMcpStore() {
   }
 
   /**
-   * ⭐ **加载更多**（{}{}P4）—— 增量拉下一页。
+   * ⭐ **加载更多**（P4）—— 增量拉下一页。
    *
    * ## 为什么必须增量（实测 2026-11-10）
    *
