@@ -280,6 +280,7 @@ hermes-rs-ides 的真实差异）：
 | 容器里写 `set -euo pipefail` | **`sh`（dash）不支持 `-o pipefail`** ⇒ 整步秒挂：`set: Illegal option -o pipefail`（PR #49 首跑 21 秒撞的） | 只用 `set -eu`；或显式 `shell: bash` |
 | 用 `grep "Compiling tauri"` 查编译覆盖 | **ANSI 颜色码**挡在中间（`Compiling\x1b[0m tauri`）⇒ **零命中**，容易误判「没编译 = 假绿」 | 先 `sed 's/\x1b\[[0-9;]*m//g'` 去色再 grep |
 | `set -e` 下的 `cat x \| grep y` | grep 匹配不到返回 1 ⇒ 把**正步带红**（假失败） | 单条 grep + `\|\| true` |
+| ⭐ **开着 dev 浏览器时跑全量测试** | `tests/cdp.rs` 的 `unknown_method_reports_cdp_error` 挂：`127.0.0.1:9334：io: Connection refused`。⚠️ 极易误判成「我改坏了」—— 实际上**跟被改的代码毫无关系**（2026-11-10 实测：MCP 相关改动，cdp 测试挂） | **跑全量前先关掉 dev 浏览器**（`pkill -f "remote-debugging-port=9333"`），再单跑 `cargo test -p legion-core --test cdp` 确认 → 3 passed |
 | 测试里**固定 `sleep(N)` 等子进程出现** | 单独跑绿、`cargo test` **并发跑红**（2026-11-08 实测：600ms 单跑够，并发不够） | **轮询到出现为止**（`for _ in 0..60 { 查; if 有 {break}; sleep(50ms) }`） |
 | 只看「改造后没漏」就说修好了 | 无法排除「这台机器本来就自动回收」⇒ **假绿** | 必须有**对照组**：改造前漏、改造后不漏，才是因果 |
 
