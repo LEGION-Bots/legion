@@ -1,0 +1,885 @@
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<title>legion v17 · 三档响应式（侧栏收起 / 工作台转抽屉）</title>
+<style>
+  *{ box-sizing: border-box; margin: 0; padding: 0; }
+  :root{
+    --bg:#e6e6ea; --sunken-2:#ebebee; --sunken:#f0f0f3; --app-bg:#f4f4f7;
+    --pane:#f9f9fb; --pane-2:#ffffff; --hover:#eef0f4;
+    --border-soft:#ededf0; --border:#e2e2e7; --border-strong:#d4d4da; --border-hi:#b8b8c2;
+    --text-1:#16161c; --text-2:#4a4a55; --text-3:#6b6b75; --text-4:#8a8a94; --text-5:#a8a8b2;
+    --accent:#9c6400; --accent-soft:rgba(156,100,0,.12); --accent-hi:rgba(156,100,0,.2);
+    --accent-line:rgba(156,100,0,.45); --accent-text:#8a5a00; --on-accent:#ffffff;
+    --ok:#1e7a44; --danger:#c0392b; --info:#1a6f9c;
+    --scrim:rgba(0,0,0,.35);
+    --mac-red:#ff5f57; --mac-yellow:#febc2e; --mac-green:#28c840;
+    --fs-body:13px; --fs-small:11.5px; --fs-micro:10.5px;
+    --r-1:4px; --r-2:6px; --r-3:10px; --r-4:14px;
+  }
+  @media (prefers-color-scheme: dark){
+    :root{
+      --bg:#08080a; --sunken-2:#0d0d11; --sunken:#101015; --app-bg:#0f0f13;
+      --pane:#14141a; --pane-2:#1c1c23; --hover:#23232b;
+      --border-soft:#202027; --border:#232329; --border-strong:#2a2a33; --border-hi:#3a3a45;
+      --text-1:#e6e6ec; --text-2:#a5a5b1; --text-3:#8f8f99; --text-4:#6b6b75; --text-5:#4d4d57;
+      --accent:#f5a524; --accent-soft:rgba(245,165,36,.14); --accent-hi:rgba(245,165,36,.18);
+      --accent-line:rgba(245,165,36,.45); --accent-text:#f1dcb9; --on-accent:#1a1207;
+      --ok:#6fae86; --danger:#e06c75; --info:#8fc6e0;
+      --scrim:rgba(0,0,0,.55);
+    }
+  }
+
+  body{ background: var(--bg); color: var(--text-1); min-height:100vh;
+    font: var(--fs-body)/1.55 -apple-system, "PingFang SC", "Microsoft YaHei", "Helvetica Neue", sans-serif;
+    padding: 24px 24px 80px; }
+  code{ background: var(--sunken); padding:1px 5px; border-radius:3px;
+    font-family: ui-monospace, Menlo, Consolas, monospace; font-size: var(--fs-micro); color: var(--accent); }
+  b{ font-weight:600; }
+
+  .doc{ max-width:1500px; margin:0 auto; }
+  .kicker{ font-size: var(--fs-micro); color: var(--text-4); letter-spacing:.08em; text-transform:uppercase; }
+  h1{ font-size:20px; font-weight:600; margin:6px 0 12px; }
+  h2{ font-size:14px; font-weight:600; margin:34px 0 12px; padding-bottom:8px;
+    border-bottom:1px solid var(--border); }
+  .sub{ font-size:var(--fs-small); color:var(--text-2); line-height:1.8; max-width:1010px; }
+  .sub b{ color:var(--text-1); }
+  .sub .hl{ color:var(--accent); font-weight:600; }
+
+  table{ border-collapse:collapse; width:100%; font-size:var(--fs-small); margin:14px 0;
+    background:var(--pane); border:1px solid var(--border); border-radius:var(--r-2); overflow:hidden; }
+  th,td{ text-align:left; padding:8px 11px; border-bottom:1px solid var(--border-soft); vertical-align:top; }
+  th{ font-size:var(--fs-micro); color:var(--text-4); font-weight:500; letter-spacing:.04em;
+    background:var(--sunken); }
+  tr:last-child td{ border-bottom:0; }
+  td code{ font-size:10px; }
+  .num{ font-family:ui-monospace,Menlo,Consolas,monospace; }
+
+  .badge{ display:inline-block; font-size:9.5px; padding:1px 6px; border-radius:999px;
+    border:1px solid currentColor; vertical-align:1px; }
+  .b-ok{ color:var(--ok); } .b-no{ color:var(--danger); } .b-warn{ color:var(--accent); }
+
+  /* ══════ 状态墙 ══════ */
+  .wall{ display:flex; gap:22px; overflow-x:auto; padding:6px 0 18px; align-items:flex-start; }
+  .slot{ flex:0 0 auto; }
+  .slot-head{ display:flex; align-items:baseline; gap:9px; margin-bottom:8px; }
+  .slot-name{ font-size:var(--fs-body); font-weight:600; }
+  .slot-w{ font-family:ui-monospace,Menlo,Consolas,monospace; font-size:var(--fs-micro);
+    color:var(--accent); background:var(--sunken); padding:2px 7px; border-radius:var(--r-1); }
+  .slot-desc{ font-size:var(--fs-micro); color:var(--text-4); margin-top:6px; max-width:340px; line-height:1.6; }
+
+  .frame{ position:relative; display:flex; flex-direction:column;
+    background:var(--app-bg); border:1px solid var(--border-strong);
+    border-radius:10px; overflow:hidden; box-shadow:0 14px 40px rgba(0,0,0,.28);
+    height:560px; }
+  .titlebar{ height:34px; flex:0 0 34px; display:flex; align-items:center; gap:9px;
+    padding:0 12px; background:var(--pane); border-bottom:1px solid var(--border-soft); }
+  .lights{ display:flex; gap:6px; }
+  .lights i{ width:10px; height:10px; border-radius:50%; display:block; }
+  .lights i:nth-child(1){ background:var(--mac-red); }
+  .lights i:nth-child(2){ background:var(--mac-yellow); }
+  .lights i:nth-child(3){ background:var(--mac-green); }
+  .app-title{ font-size:var(--fs-micro); color:var(--text-4); }
+  .app-body{ display:flex; flex:1 1 auto; min-height:0; position:relative; }
+
+  /* ══════ 左栏：两态 ══════ */
+  .sidebar{ flex:0 0 236px; min-width:0; overflow:hidden; background:var(--pane);
+    border-right:1px solid var(--border-soft); display:flex; flex-direction:column;
+    transition:flex-basis .18s ease; }
+  .sidebar.rail{ flex-basis:56px; }
+  .side-scroll{ padding:10px 8px; overflow-y:auto; flex:1; }
+  .sec-label{ font-size:var(--fs-micro); color:var(--text-4); padding:8px 8px 5px; letter-spacing:.06em;
+    white-space:nowrap; }
+  .side-item{ display:flex; align-items:center; gap:9px; width:100%; padding:7px 9px;
+    border:0; border-radius:var(--r-1); background:transparent; color:var(--text-2);
+    font:inherit; font-size:var(--fs-small); cursor:pointer; text-align:left; white-space:nowrap; }
+  .side-item:hover{ background:var(--hover); color:var(--text-1); }
+  .side-item.on{ background:var(--accent-soft); color:var(--accent-text); }
+  .side-item svg{ width:15px; height:15px; flex:0 0 15px; }
+  .agent{ display:flex; align-items:center; gap:9px; width:100%; padding:6px 9px;
+    border:0; border-radius:var(--r-1); background:transparent; color:var(--text-2);
+    font:inherit; cursor:pointer; text-align:left; }
+  .agent:hover{ background:var(--hover); }
+  .agent.on{ background:var(--sunken); }
+  .av{ width:24px; height:24px; border-radius:50%; flex:0 0 24px; background:var(--accent-soft);
+    color:var(--accent-text); display:grid; place-items:center; font-size:var(--fs-micro); font-weight:600; }
+  .agent .info{ min-width:0; overflow:hidden; }
+  .agent .nm{ font-size:var(--fs-small); color:var(--text-1); display:block;
+    overflow:hidden; text-overflow:ellipsis; }
+  .agent .meta{ font-size:var(--fs-micro); color:var(--text-4); display:block; }
+
+  /* 收起 / 展开左栏（真实产品得有这个入口，不能靠双击） */
+  .collapse-btn{ display:flex; align-items:center; gap:6px; width:100%; padding:5px 8px;
+    border:0; background:transparent; color:var(--text-4); font:inherit;
+    font-size:var(--fs-micro); cursor:pointer; border-radius:var(--r-1); margin-bottom:4px; }
+  .collapse-btn:hover{ background:var(--hover); color:var(--text-1); }
+  /* ⚠️ 小档时置灰，不是「点了没反应」—— 不支持就不假装支持 */
+  .collapse-btn:disabled{ opacity:.32; cursor:not-allowed; }
+  .collapse-btn:disabled:hover{ background:transparent; color:var(--text-4); }
+  .collapse-btn svg{ width:13px; height:13px; flex:0 0 13px; }
+
+  /* rail 态：只剩图标 */
+  .sidebar.rail .side-scroll{ padding:10px 6px; }
+  .sidebar.rail .collapse-btn{ justify-content:center; padding:6px 0; }
+  .sidebar.rail .collapse-btn span{ display:none; }
+  .sidebar.rail .sec-label{ height:1px; overflow:hidden; padding:0; margin:8px 0;
+    background:var(--border-soft); }
+  .sidebar.rail .side-item,
+  .sidebar.rail .agent{ justify-content:center; padding:8px 0; gap:0; }
+  .sidebar.rail .side-item span,
+  .sidebar.rail .agent .info{ display:none; }
+
+  /* ══════ 聊天区 ══════ */
+  .chatpane{ flex:1 1 0; min-width:0; display:flex; flex-direction:column;
+    position:relative; overflow:hidden; background:var(--pane-2); }
+  .chat-head{ flex:0 0 40px; height:40px; display:flex; align-items:center; gap:8px;
+    padding:0 12px; border-bottom:1px solid var(--border-soft); }
+  .chat-title{ font-size:var(--fs-body); font-weight:600; }
+  .chat-head .sp{ flex:1; }
+  .icon-btn{ width:26px; height:26px; border-radius:var(--r-1); border:0; background:transparent;
+    color:var(--text-3); cursor:pointer; display:grid; place-items:center; }
+  .icon-btn:hover{ background:var(--hover); color:var(--text-1); }
+  /* 工作台入口：只有「工作台不在容器里」时才出现 */
+  .wb-entry{ display:none; align-items:center; gap:5px; padding:4px 9px; border-radius:var(--r-1);
+    border:1px solid var(--border); background:var(--sunken); color:var(--text-2);
+    font:inherit; font-size:var(--fs-micro); cursor:pointer; }
+  .wb-entry:hover{ color:var(--text-1); border-color:var(--border-hi); }
+  .wb-entry.show{ display:inline-flex; }
+
+  .msgs{ flex:1 1 0; min-height:0; overflow-y:auto; }
+  .msgs-inner{ width:min(92%, 860px); margin:0 auto; padding:18px 0 12px; }
+  .day{ text-align:center; font-size:var(--fs-micro); color:var(--text-4); margin:10px 0 14px; }
+  .msg{ margin-bottom:14px; }
+  .msg .who{ font-size:var(--fs-micro); color:var(--text-4); margin-bottom:4px; }
+  .msg .body{ font-size:var(--fs-body); line-height:1.72; color:var(--text-1); }
+  .msg.me{ display:flex; justify-content:flex-end; }
+  .msg.me .bubble{ background:var(--accent-soft); color:var(--text-1); padding:7px 12px;
+    border-radius:var(--r-4) var(--r-4) var(--r-1) var(--r-4); max-width:78%;
+    font-size:var(--fs-body); line-height:1.6; }
+
+  .composer{ flex:0 0 auto; padding:10px 0 12px; }
+  .composer-inner{ width:min(92%, 860px); margin:0 auto; }
+  .cbox{ background:var(--sunken); border:1px solid var(--border); border-radius:var(--r-3);
+    padding:9px 11px 7px; }
+  .cbox .ph{ color:var(--text-5); font-size:var(--fs-small); min-height:18px; }
+
+  /* ══════ 右栏（容器态）══════ */
+  .gutter{ flex:0 0 5px; cursor:col-resize; position:relative; background:transparent; z-index:30; }
+  .gutter::before{ content:""; position:absolute; inset:0 2px; background:transparent;
+    transition:background .12s; }
+  .gutter:hover::before{ background:var(--accent-line); }
+  .workbench{ flex:0 0 375px; min-width:0; overflow:hidden; background:var(--pane);
+    border-left:1px solid var(--border-soft); display:none; flex-direction:column; }
+  .workbench.show{ display:flex; }
+
+  .wb-head{ height:40px; flex:0 0 40px; display:flex; align-items:center; gap:7px;
+    padding:0 10px; border-bottom:1px solid var(--border-soft);
+    font-size:var(--fs-small); color:var(--text-2); }
+  .wb-tabs{ display:flex; gap:2px; margin-left:auto; min-width:0; overflow:hidden; }
+  .wb-tab{ padding:3px 8px; border-radius:var(--r-1); font-size:var(--fs-micro);
+    color:var(--text-4); background:transparent; border:0; cursor:pointer; font-family:inherit;
+    white-space:nowrap; }
+  .wb-tab.on{ background:var(--sunken); color:var(--text-1); }
+
+  .wb-blank{ flex:1; display:flex; flex-direction:column; align-items:center;
+    padding:18px 12px; gap:10px; overflow-y:auto; }
+  .wb-ring{ width:34px; height:34px; border-radius:50%;
+    border:1.5px solid var(--border-hi); border-top-color:var(--accent); flex:0 0 auto; }
+  .wb-blank h3{ font-size:var(--fs-small); font-weight:600; color:var(--text-2); }
+  .wb-blank p{ font-size:var(--fs-micro); color:var(--text-4); text-align:center; line-height:1.6; }
+  /* ⭐ 这一行就是 v17 跟现在的差别 */
+  .wb-cards{ display:grid; width:100%;
+    grid-template-columns:repeat(auto-fill, minmax(140px, 1fr)); gap:8px; margin-top:4px; }
+  .wb-card{ background:var(--sunken); border:1px solid var(--border-soft); border-radius:var(--r-2);
+    padding:10px 9px; display:flex; flex-direction:column; gap:5px; min-width:0; }
+  .wb-card .ci{ width:20px; height:20px; border-radius:var(--r-1); background:var(--accent-soft);
+    color:var(--accent); display:grid; place-items:center; font-size:10px; font-weight:600; }
+  .wb-card .cn{ font-size:var(--fs-small); color:var(--text-1); overflow:hidden;
+    text-overflow:ellipsis; white-space:nowrap; }
+  .wb-card .cd{ font-size:9.5px; color:var(--text-4); line-height:1.45;
+    display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+
+  /* ══════ 抽屉（模态）══════ */
+  .scrim{ position:absolute; inset:0; background:var(--scrim); opacity:0;
+    pointer-events:none; transition:opacity .16s; z-index:50; }
+  .frame.drawer-open .scrim{ opacity:1; pointer-events:auto; }
+  .drawer{ position:absolute; top:0; right:0; bottom:0; width:min(420px, 92%);
+    background:var(--pane); border-left:1px solid var(--border-strong);
+    display:flex; flex-direction:column; z-index:60;
+    transform:translateX(101%); transition:transform .2s cubic-bezier(.2,.8,.2,1);
+    box-shadow:-12px 0 32px rgba(0,0,0,.22); }
+  /* 小档：抽屉全宽（M3 的 modal sheet 在 compact 窗口就是全屏）。
+     ⚠️ 不给 88% —— 480 窗口下会露出 60px 细条，看着像「没盖严」。 */
+  .frame[data-tier="small"] .drawer{ width:100%; border-left:0; }
+  .frame.drawer-open .drawer{ transform:none; }
+  @media (prefers-reduced-motion: reduce){
+    .drawer{ transition:none; } .sidebar{ transition:none; } .scrim{ transition:none; }
+  }
+
+  /* ══════ 连续拖动区 ══════ */
+  .slider-row{ display:flex; align-items:center; gap:14px; margin:12px 0; flex-wrap:wrap; }
+  .slider-row input[type=range]{ width:420px; accent-color:var(--accent); }
+  .readout{ font-family:ui-monospace,Menlo,Consolas,monospace; font-size:var(--fs-micro);
+    background:var(--sunken); padding:6px 11px; border-radius:var(--r-1); color:var(--accent); }
+  .tierpill{ font-family:ui-monospace,Menlo,Consolas,monospace; font-size:var(--fs-micro);
+    padding:3px 9px; border-radius:999px; border:1px solid currentColor; }
+  .t-small{ color:var(--danger); } .t-medium{ color:var(--accent); } .t-large{ color:var(--ok); }
+  .deadband{ font-size:var(--fs-micro); color:var(--text-4); }
+
+  .note{ background:var(--pane); border:1px solid var(--border); border-left:3px solid var(--accent);
+    border-radius:var(--r-2); padding:12px 14px; margin:14px 0; font-size:var(--fs-small);
+    color:var(--text-2); line-height:1.75; }
+  .note b{ color:var(--text-1); }
+  .note.warn{ border-left-color:var(--danger); }
+  .note.ok{ border-left-color:var(--ok); }
+  ul{ margin:8px 0 0 18px; } li{ margin:4px 0; font-size:var(--fs-small);
+    color:var(--text-2); line-height:1.7; }
+  .footer{ margin-top:40px; padding-top:16px; border-top:1px solid var(--border);
+    font-size:var(--fs-micro); color:var(--text-4); line-height:1.8; }
+</style>
+</head>
+<body>
+<div class="doc">
+
+  <div class="kicker">docs/design/main · v17 · 2026-11-10 · er·迹 出稿</div>
+  <h1>三档响应式：左栏收起成图标栏 / 工作台转模态抽屉</h1>
+
+  <p class="sub">
+    三档，<b>判据不是「设备类型」，是「每一栏放不放得下它自己的最小值」</b>。
+    <br><br>
+    <b>大</b>：左栏展开 + 聊天 + 工作台<b>容器</b> —— 三栏都达到各自最小值。<br>
+    <b>中</b>：左栏展开 + 聊天，工作台<b>模态抽屉</b> —— 少一栏，工作台放不下了。<br>
+    <b>小</b>：左栏<b>收起成图标栏</b> + 聊天，工作台<b>模态抽屉</b> —— 连左栏都放不下了。
+    <br><br>
+    <span class="hl">跟 v16 的关系</span>：v16 已经定过 <b>996 / 621</b> 两个门槛和「<code>&lt;621 退化抽屉</code>」，
+    <b>两个数字原样沿用，不重新发明</b>。v17 改的是 <b>621~996 这一档怎么处理</b>，
+    并补上 v16 整缺的一档（左栏收起）。
+  </p>
+
+  <h2>一 · 为什么 v16 的中档方案被否掉（实测，不是口味）</h2>
+
+  <p class="sub">
+    v16 写的是：<code>621~996 右栏被迫 &lt; 375（保聊天区）</code>。
+    爹给的那张截图就是这个状态 —— 窗口 808 宽，在 CDP 里量出来：
+  </p>
+
+  <table>
+    <tr><th style="width:170px">量什么</th><th style="width:230px">实测值（窗口 808）</th><th>说明</th></tr>
+    <tr><td>左栏 / 聊天 / 右栏</td><td class="num">236 / 380 / <b>167</b></td><td>右栏只剩 167px</td></tr>
+    <tr><td>工作台卡片容器宽</td><td class="num">118px</td><td>扣掉 padding 后真正分给卡片</td></tr>
+    <tr><td>三列实际列宽</td><td class="num">60.86 / 63.36 / 60.85</td><td>三列被硬压成 60px —— 就是「挤扁的纸条」</td></tr>
+    <tr><td>溢出检查</td><td class="num">overflowX = false</td><td>⚠️ <b>没有溢出</b>，所以它不会报错、不会出滚动条</td></tr>
+    <tr><td>根因</td><td><code>WorkbenchPane.svelte:614</code></td><td><code>grid-template-columns: repeat(3, 1fr)</code> —— 写死三列、没有 minmax</td></tr>
+  </table>
+
+  <div class="note warn">
+    <b>两个结论，一个是布局的，一个是流程的。</b>
+    <ul>
+      <li><b>「收窄」这个折中不成立。</b>它不是「稍微挤一点」，是把三列压成 60px —— 卡片标题全被 ellipsis 吃掉，
+          图标和说明挤成一条。这跟「暂时少一栏」是两种体验。</li>
+      <li><b>「不溢出」不等于「没问题」。</b>实测 <code>overflowX = false</code>，
+          测试和检查全部会通过，只有人的眼睛看得出坏了。⇒ <b>这类问题必须靠状态墙 + 人眼，不能靠断言。</b></li>
+    </ul>
+  </div>
+
+  <p class="sub">
+    ⇒ 所以中档<b>直接走抽屉</b>，不做「收窄」这个中间态。
+    <br>
+    ⚠️ 但<b>抽屉也不能救</b>上面那条根因：抽屉宽度有限（420px），三列照样会被压成 120px 左右。
+    <span class="hl">两件事必须一起改</span>：抽屉解决「工作台出不出现」，<code>minmax</code> 解决「出现了有多宽」。
+  </p>
+
+  <h2>二 · 三档状态墙（各自独立可交互：点「工作台」开抽屉 / 点左栏顶部「« 收起」切 rail）</h2>
+
+  <div class="wall" id="wall"></div>
+
+  <h2>三 · 连续拖动：看它怎么切档，以及会不会抖</h2>
+
+  <div class="slider-row">
+    <span class="deadband">窗口宽</span>
+    <input type="range" id="wSlider" min="420" max="1600" value="1200" step="1">
+    <span class="readout" id="wVal">1200</span>
+    <span class="tierpill" id="tierPill">—</span>
+    <span class="deadband" id="tierHint"></span>
+  </div>
+  <div class="wall" id="liveSlot"></div>
+
+  <div class="note">
+    <b>为什么要死区（±8px）。</b>窗口刚好停在 621 或 996 时，鼠标一点点抖动就会在
+    「三栏 ↔ 抽屉」「展开 ↔ 图标栏」之间反复跳 —— 抽屉会开始闪。
+    ⇒ <b>切进去和切出来的门槛差 16px</b>（<code>996±8</code> / <code>621±8</code>）。
+    上面那条滑杆就是给你试这个的：慢慢拖过 621 和 996，档位只该变一次。
+  </div>
+
+  <h2>四 · 状态模型（谁记住，谁被覆盖）</h2>
+
+  <p class="sub">
+    两条独立的「用户偏好」，都存在本地（localStorage）。<b>窗口变化永远不改写偏好</b>，只是可能盖住它。
+  </p>
+
+  <table>
+    <tr><th style="width:150px">偏好</th><th style="width:120px">出厂值</th><th>被谁盖住</th><th>窗口回来之后</th></tr>
+    <tr>
+      <td><code>sidebarPref</code><br><span class="badge b-ok">已有类似</span></td>
+      <td>展开</td>
+      <td><b>小档强制图标栏</b>（用户偏好仍在，只是没生效）</td>
+      <td>回到中/大档 ⇒ <b>恢复用户偏好</b></td>
+    </tr>
+    <tr>
+      <td><code>workbenchOpen</code><br><span class="badge b-ok">语义已定</span></td>
+      <td>打开</td>
+      <td><b>中/小档强制抽屉</b>（容器不出现，但「想开」这件事没变）</td>
+      <td>回到大档 ⇒ <b>容器还在</b>（抽屉关掉 ≠ 否决）</td>
+    </tr>
+    <tr>
+      <td><code>workbenchTab</code><br><span class="badge b-ok">已定</span></td>
+      <td>—</td>
+      <td><b>不该被抽屉存在与否影响</b></td>
+      <td>抽屉关掉再打开，还是原来那个 tab（「临时看一眼」的前提）</td>
+    </tr>
+  </table>
+
+  <div class="note">
+    <b>⚠️ 这条最容易被实现成 bug：状态不能住进抽屉组件。</b>
+    <br>
+    「现在开着哪几个工作台」「秒表走到第几秒」是<b>业务状态</b>，归 store；
+    抽屉只是它的一种<b>画法</b>。反过来做的话，用户在中档把秒表跑起来、把窗口拖大，
+    抽屉被卸载 ⇒ 秒表归零。判据：<b>换个容器不该丢东西</b>。
+  </div>
+
+  <h2>五 · 抽屉（模态）的四条配套</h2>
+
+  <table>
+    <tr><th style="width:130px">配套</th><th>为什么</th></tr>
+    <tr><td>遮罩 + 点遮罩关</td><td>模态的定义：背后不可交互。没有遮罩的「浮层」会让用户以为还能点聊天</td></tr>
+    <tr><td><kbd>Esc</kbd> 关</td><td>键盘用户唯一可预期的退出口</td></tr>
+    <tr><td><b>焦点陷阱</b></td><td><kbd>Tab</kbd> 不能跑到遮罩背后去 —— 否则焦点落在看不见的地方，键盘用户直接迷路</td></tr>
+    <tr><td><b>关闭后焦点回触发按钮</b></td><td>不回的话焦点落回 <code>&lt;body&gt;</code>，再按 <kbd>Tab</kbd> 从头开始 —— 用户以为「跳回顶部了」</td></tr>
+    <tr><td><b>宽度分两档</b></td><td><b>小档全宽</b>（M3 的 modal sheet 在 compact 窗口就是全屏；给 88% 会在 480 窗口下露出 60px 细条，像没盖严）· <b>中档 420px</b>（820 窗口下占 51%，还看得见聊天上下文）</td></tr>
+  </table>
+
+  <p class="sub" style="margin-top:12px">
+    ⚠️ <b>小档抽屉全宽 = 盖住左栏</b>，所以切 agent 得先关抽屉。
+    这是模态的应有代价，不是缺陷 —— 但要认下来：<b>小档下「换个人聊」需要两步</b>。
+    如果觉得别扭，替代方案是抽屉只盖聊天区、留 56px 图标栏常驻（跟 <code>TodoDrawer</code> 的
+    「只盖内容区不盖左树」同一条判据）。<span class="badge b-warn">可回头再议</span>
+    <br><b>已定：先按小档全宽画</b>（2026-11-10）。真要改成「留 56px 图标栏」不影响断点结构，只改一行宽度。
+  </p>
+
+  <p class="sub" style="margin-top:12px">
+    上面三个 frame 里的抽屉是真能开的（点标题栏右侧「工作台」）。可以验：<kbd>Esc</kbd> 能关、
+    点遮罩能关、关掉之后焦点回到那颗按钮（浏览器里按一次 <kbd>Tab</kbd> 就能看出来）。
+  </p>
+
+  <h2>六 · 断点数字的来源（不是拍脑袋）</h2>
+
+  <table>
+    <tr><th style="width:120px">常量</th><th style="width:90px">值</th><th>依据</th></tr>
+    <tr><td>左栏展开</td><td class="num">236</td><td>现状实测值</td></tr>
+    <tr><td>左栏图标栏</td><td class="num"><b>56</b></td><td>图标 20 + 上下/左右各 18。⚠️ <b>落地时在快通道里调</b>（煊 2026-11-10 拍）：参考值 Windows NavigationView 48 · Material 3 rail 80（带文字）。56 是「纯图标」的中间值</td></tr>
+    <tr><td>聊天区最小</td><td class="num">375</td><td>v16 已定：iPhone 最小在售机型竖屏宽（同为 pane，借同一个标准）</td></tr>
+    <tr><td>工作台最小</td><td class="num">375</td><td>v16 已定，同上</td></tr>
+    <tr><td>gutter</td><td class="num">5</td><td>现状实测值</td></tr>
+    <tr><td><b>大档门槛</b></td><td class="num"><b>996</b></td><td>236 + 375 + 375 + 5×2 —— 三栏同时成立</td></tr>
+    <tr><td><b>中档门槛</b></td><td class="num"><b>621</b></td><td>236 + 375 + 5 + 5 —— 砍掉工作台后，左栏 + 聊天同时成立</td></tr>
+    <tr><td>小档</td><td class="num">&lt; 621</td><td>左栏展开就放不下聊天 375 ⇒ 收成图标栏（56 + 375 + 5 = 436，仍有富余）</td></tr>
+  </table>
+
+  <div class="note ok">
+    <b>✅ 符合规范，对照过三处：</b>
+    <ul>
+      <li><b>Material 3</b>：compact 窗口下 supporting pane（右侧辅助面板）可变为 <b>modal sheet</b> —— 原文
+          <i>"can be displayed as a modal sheet on compact windows"</i>。导航区在 compact 下用 <b>navigation rail</b>。</li>
+      <li><b>Windows 11 NavigationView</b>：<code>Minimal ≤640</code> / <code>Compact 641–1007</code> / <code>Expanded ≥1008</code>，
+          Minimal 与 Compact 都收成图标栏 —— 跟我们的「小档收 rail」一致。</li>
+      <li><b>Tailwind / Bootstrap</b>：<code>lg=1024</code> 与我们的大档门槛 996 差 28px，量级一致。</li>
+    </ul>
+  </div>
+
+  <div class="note warn">
+    <b>⚠️ 一处主动偏离标准，得说清楚。</b>
+    M3 与 Windows 都要求「<b>中档就收成图标栏</b>」（Windows 的 Compact 档 641–1007 就是 rail）。
+    我们中档<b>保持左栏展开</b>，因为爹的判据是「<b>按用户偏好来</b>，出厂展开」——
+    而且 236 + 375 = 616 在中档下沿（621）刚好成立，放得下。
+    <br>
+    <b>代价要说清</b>：中档的 621~700 区间，聊天区只剩 380 左右 —— 能用但不宽裕。
+    如果实测觉得挤，最省事的修法是把中档门槛抬到 <b>700</b>（300~620 归小档），不用改结构。
+  </div>
+
+  <h2>七 · 落地清单（哪些是真的要改代码）</h2>
+
+  <table>
+    <tr><th style="width:44px">#</th><th style="width:250px">改哪</th><th>改什么</th></tr>
+    <tr>
+      <td>1</td>
+      <td><code>WorkbenchPane.svelte:614</code></td>
+      <td><code>repeat(3, 1fr)</code> → <code>repeat(auto-fill, minmax(140px, 1fr))</code>
+          <br><span class="badge b-no">必须</span> 不改这条，抽屉里照样挤</td>
+    </tr>
+    <tr>
+      <td>2</td>
+      <td><code>App.svelte</code> 四栏容器</td>
+      <td>加档位判定（<code>ResizeObserver</code> 观测窗口宽，带 ±8 死区）+ 两个 className 钩子
+          <br><span class="badge b-no">必须</span></td>
+    </tr>
+    <tr>
+      <td>3</td>
+      <td><code>Sidebar.svelte</code></td>
+      <td>加 <code>rail</code> 态（<code>rail</code> 是纯前端属性，不改数据流）；图标加 <code>title</code> / tooltip
+          <br><span class="badge b-ok">新功能</span></td>
+    </tr>
+    <tr>
+      <td>4</td>
+      <td>新组件 <code>Drawer.svelte</code></td>
+      <td>遮罩 / Esc / 焦点陷阱 / 焦点归还。⚠️ 项目里已有 <code>TodoDrawer</code>（v13 定稿），
+          <b>先看能不能复用</b>，别写第二套
+          <br><span class="badge b-ok">新功能</span></td>
+    </tr>
+    <tr>
+      <td>5</td>
+      <td>工作台的状态挂载点</td>
+      <td>⚠️ 抽屉和容器必须<b>渲染同一份内容</b>（同一个组件、同一份 store）。
+          如果做成两个组件，「切档丢状态」一定发生
+          <br><span class="badge b-warn">易错</span></td>
+    </tr>
+    <tr>
+      <td>6</td>
+      <td><code>localStorage</code> / 设置里持久化</td>
+      <td><code>sidebarPref</code> 目前没有；<code>workbenchOpen</code> 目前也没有，
+          但<b>语义已定</b>（见 §8 Q3：抽屉关掉 ≠ 否决）。⚠️ 存量偏好
+          <b>读写必须走同一处</b>（参考 AGENTS.md §2.4「一个值两个事实源」）
+          <br><span class="badge b-warn">易错</span></td>
+    </tr>
+    <tr>
+      <td>7</td>
+      <td>窗口 <code>min_inner_size</code></td>
+      <td>现在<b>没设</b>（<code>tauri.conf.json</code> 只有 1280×800 初始值），窗口能拖到 100px。
+          <span class="badge b-ok">已定 480×560</span> —— 让「比小档还小」这个状态压根不存在</td>
+    </tr>
+  </table>
+
+  <h2>八 · 拍板记录（2026-11-10，煊）</h2>
+
+  <table>
+    <tr><th style="width:44px">#</th><th style="width:250px">问题</th><th style="width:110px">结论</th><th>备注</th></tr>
+    <tr>
+      <td>Q1</td>
+      <td>中档门槛 <b>621</b> 还是抬到 <b>700</b>？</td>
+      <td><b>621</b></td>
+      <td>沿用 v16 算出来的下界。实测觉得挤再抬 —— 抬门槛不改结构，一行常量</td>
+    </tr>
+    <tr>
+      <td>Q2</td>
+      <td>图标栏宽 <b>56</b> 对不对？</td>
+      <td><b>快通道看</b></td>
+      <td>先按 56 画，落地时在快通道里调。⚠️ 参考值：Windows 用 48 · M3 用 80（带文字）</td>
+    </tr>
+    <tr>
+      <td>Q3</td>
+      <td>中/小档关掉抽屉，算不算「不要工作台了」？</td>
+      <td><b>不算</b></td>
+      <td>
+        ⭐ <b>煊的原话</b>：<i>「抽屉是为了可以看一眼或者打开来后在里面临时操作一下。不是否决。」</i>
+        <br>⇒ 抽屉的语义是<b>临时的、可随时关掉的观察窗</b>，不是「开关」。
+        关掉 ≠ 不想用；回到大档，容器应该<b>还在</b>。
+      </td>
+    </tr>
+    <tr>
+      <td>Q4</td>
+      <td>要不要给 <code>min_inner_size</code>？</td>
+      <td><b>给 480×560</b></td>
+      <td>这不是「限制用户」，是把「三档」变成<b>完整的</b>三档 ——
+          否则永远存在一个「比小档还小」的第四态，得为它单独设计。⚠️ 现状：<b>完全没设</b>，窗口能拖到 100px</td>
+    </tr>
+  </table>
+
+  <div class="note ok">
+    <b>⭐ Q3 这条不只是「关不关」的选择，它定的是抽屉的语义。</b>
+    <br><br>
+    「临时看一眼 / 临时操作一下」⇒ 抽屉打开期间做的操作<b>必须真实生效并落到状态里</b>：
+    在抽屉里给秒表按了开始，关掉抽屉秒表要<b>继续走</b>（不是暂停，更不是清零）。
+    <br>
+    这条跟 §4 的「状态不能住进抽屉组件」是同一件事的两面 ——
+    <b>正因为它是临时的观察窗，它才不能拥有自己的状态</b>。
+  </div>
+
+  <div class="footer">
+    <b>这一稿里没做的事</b>（别把「没画」当「不存在」）：<br>
+    · 没画<b>浅色主题</b>的对照 —— 稿子跟系统深浅色（<code>prefers-color-scheme</code>），切系统就能看<br>
+    · 没画<b>中档的右侧 gutter</b> —— 抽屉态不存在拖拽，那条 gutter 该整个不渲染（不是隐藏）<br>
+    · 没画<b>多工作台 tab 溢出</b> —— 抽屉 420px 里 tab 条挤爆是什么样，得等 tab 真能开多个<br>
+    · <b>没在真 Tauri 窗口里验过</b> —— 这一稿是快通道（Chromium）画的，WKWebView 的差异要慢通道看<br>
+    · 实测数据来自快通道 CDP（<code>npm run dev</code> · mock）· 窗口 808 / 1656 两个采样点
+  </div>
+
+</div>
+
+<!-- ══════════════════ 模板 ══════════════════ -->
+<template id="shellTpl">
+  <div class="titlebar">
+    <div class="lights"><i></i><i></i><i></i></div>
+    <div class="app-title">legion</div>
+    <div class="app-title" style="margin-left:auto" data-role="tierlabel"></div>
+  </div>
+  <div class="app-body">
+    <aside class="sidebar" data-role="sidebar">
+      <div class="side-scroll">
+        <button class="collapse-btn" data-role="collapseBtn" title="收起 / 展开左栏">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m15 18-6-6 6-6"/></svg>
+          <span>收起</span>
+        </button>
+        <div class="sec-label">系统</div>
+        <button class="side-item on" title="我的待办">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m3 17 2 2 4-4"/><path d="m3 7 2 2 4-4"/><path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/></svg>
+          <span>我的待办</span>
+        </button>
+        <button class="side-item" title="我的日程">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M16 2v4"/><path d="M8 2v4"/><path d="M3 10h18"/></svg>
+          <span>我的日程</span>
+        </button>
+        <button class="side-item" title="资料库">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/></svg>
+          <span>资料库</span>
+        </button>
+
+        <div class="sec-label">伙伴</div>
+        <button class="agent on" title="阿呆">
+          <span class="av">阿</span>
+          <span class="info"><span class="nm">阿呆</span><span class="meta">legion 主程</span></span>
+        </button>
+        <button class="agent" title="er">
+          <span class="av">er</span>
+          <span class="info"><span class="nm">er</span><span class="meta">设计 / 实测</span></span>
+        </button>
+
+        <div class="sec-label">账户</div>
+        <button class="side-item" title="设置">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="8" r="4"/><path d="M4 21v-1a6 6 0 0 1 12 0v1"/></svg>
+          <span>设置</span>
+        </button>
+      </div>
+    </aside>
+
+    <main class="chatpane">
+      <div class="chat-head">
+        <span class="chat-title">阿呆</span>
+        <div class="sp"></div>
+        <button class="wb-entry" data-role="wbEntry" title="工作台（抽屉）">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/></svg>
+          <span>工作台</span>
+        </button>
+        <button class="icon-btn" title="更多">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>
+        </button>
+      </div>
+
+      <div class="msgs">
+        <div class="msgs-inner">
+          <div class="day">2026年11月10日</div>
+          <div class="msg me"><div class="bubble">窗口拖窄的时候工作台被压成一条纸条，三张卡片挤在一起。</div></div>
+          <div class="msg">
+            <div class="who">阿呆</div>
+            <div class="body">
+              量了一下：窗口 808 时工作台只剩 167px，卡片三列各 60px。
+              根因是 grid 写死 <code>repeat(3, 1fr)</code>，它不会自己折叠，只会硬压。
+              <br><br>
+              修法两条一起：档位降到中档就让工作台变抽屉；卡片改成 <code>auto-fill + minmax(140px)</code>。
+            </div>
+          </div>
+          <div class="msg me"><div class="bubble">那再窄呢？左边那一栏也占地方。</div></div>
+          <div class="msg">
+            <div class="who">阿呆</div>
+            <div class="body">
+              再窄就收成图标栏，56px，只留图标。跟 Windows 11 的 NavigationView 一个做法。
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="composer">
+        <div class="composer-inner">
+          <div class="cbox"><div class="ph">发消息…</div></div>
+        </div>
+      </div>
+    </main>
+
+    <div class="gutter" data-role="gutter"></div>
+
+    <aside class="workbench" data-role="workbench">
+      <div class="wb-head">
+        <span>工作台</span>
+        <div class="wb-tabs">
+          <button class="wb-tab on">自媒体</button>
+          <button class="wb-tab">网页</button>
+        </div>
+      </div>
+      <div class="wb-blank">
+        <div class="wb-ring"></div>
+        <h3>打开一个工作台</h3>
+        <p>MCP App 会挂在这里</p>
+        <div class="wb-cards">
+          <div class="wb-card"><div class="ci">自</div><div class="cn">自媒体</div><div class="cd">选题、写稿、排期</div></div>
+          <div class="wb-card"><div class="ci">网</div><div class="cn">网页设计</div><div class="cd">画布与预览</div></div>
+          <div class="wb-card"><div class="ci">股</div><div class="cn">股票</div><div class="cd">自选与走势</div></div>
+          <div class="wb-card"><div class="ci">时</div><div class="cn">时间</div><div class="cd">世界时钟</div></div>
+          <div class="wb-card"><div class="ci">秒</div><div class="cn">秒表</div><div class="cd">计时与分段</div></div>
+        </div>
+      </div>
+    </aside>
+
+    <div class="scrim" data-role="scrim"></div>
+
+    <aside class="drawer" data-role="drawer">
+      <div class="wb-head">
+        <span>工作台</span>
+        <div class="wb-tabs">
+          <button class="wb-tab on">自媒体</button>
+          <button class="wb-tab">网页</button>
+        </div>
+        <button class="icon-btn" data-role="drawerClose" title="关闭（Esc）" style="margin-left:4px">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+        </button>
+      </div>
+      <div class="wb-blank">
+        <div class="wb-ring"></div>
+        <h3>打开一个工作台</h3>
+        <p>同一份内容 —— 容器和抽屉是<b>两种画法</b>，不是两套东西</p>
+        <div class="wb-cards">
+          <div class="wb-card"><div class="ci">自</div><div class="cn">自媒体</div><div class="cd">选题、写稿、排期</div></div>
+          <div class="wb-card"><div class="ci">网</div><div class="cn">网页设计</div><div class="cd">画布与预览</div></div>
+          <div class="wb-card"><div class="ci">股</div><div class="cn">股票</div><div class="cd">自选与走势</div></div>
+          <div class="wb-card"><div class="ci">时</div><div class="cn">时间</div><div class="cd">世界时钟</div></div>
+          <div class="wb-card"><div class="ci">秒</div><div class="cn">秒表</div><div class="cd">计时与分段</div></div>
+        </div>
+      </div>
+    </aside>
+  </div>
+</template>
+
+<script>
+/* ══════════════════════════════════════════════════════════════
+   常量 —— 全部来自实测或 v16 已定，不是新拍的
+   ══════════════════════════════════════════════════════════════ */
+const W_SIDEBAR = 236;   // 左栏展开（现状实测）
+const W_RAIL    = 56;    // 左栏图标栏（⚠️ 估的，待真窗口实测）
+const MIN_CHAT  = 375;   // 聊天区最小（v16 定：iPhone 最小在售机型竖屏宽）
+const MIN_WB    = 375;   // 工作台最小（v16 定，同为 pane 同标准）
+const GUTTER    = 5;     // 现状实测
+
+const T_LARGE  = W_SIDEBAR + GUTTER + MIN_CHAT + GUTTER + MIN_WB;  // 996
+const T_MEDIUM = W_SIDEBAR + GUTTER + MIN_CHAT + GUTTER;           // 621
+const DEADBAND = 8;      // ±8 ⇒ 切进/切出差 16px，防抖
+
+/* ══════════════════════════════════════════════════════════════
+   一台「壳」= 一个 frame + 自己的状态 + 自己的渲染
+   ══════════════════════════════════════════════════════════════ */
+function makeShell({ width, height = 560, fixedTier = null, label = true }) {
+  const tpl = document.getElementById('shellTpl');
+  const frame = document.createElement('div');
+  frame.className = 'frame';
+  frame.style.width = width + 'px';
+  frame.style.height = height + 'px';
+  frame.appendChild(tpl.content.cloneNode(true));
+
+  const q = (role) => frame.querySelector('[data-role="' + role + '"]');
+  const sidebar   = q('sidebar');
+  const workbench = q('workbench');
+  const gutter    = q('gutter');
+  const wbEntry   = q('wbEntry');
+  const scrim     = q('scrim');
+  const drawer    = q('drawer');
+  const drawerClose = q('drawerClose');
+  const tierlabel = q('tierlabel');
+
+  const st = {
+    w: width,
+    tier: null,          // 'small' | 'medium' | 'large'
+    sidebarPref: 'expanded',   // 用户偏好（不因窗口变化而改）
+    wbOpen: true,              // 用户意图（不因窗口变化而改）
+    drawerOpen: false,
+    lastFocus: null,
+  };
+
+  /* ── 档位判定：带死区，记住上一档 ── */
+  function pickTier() {
+    const w = st.w;
+    if (st.tier === null) {
+      st.tier = w >= T_LARGE ? 'large' : w >= T_MEDIUM ? 'medium' : 'small';
+      return;
+    }
+    const t = st.tier;
+    if (t === 'large') {
+      if (w < T_LARGE - DEADBAND) st.tier = w >= T_MEDIUM - DEADBAND ? 'medium' : 'small';
+    } else if (t === 'medium') {
+      if (w >= T_LARGE + DEADBAND) st.tier = 'large';
+      else if (w < T_MEDIUM - DEADBAND) st.tier = 'small';
+    } else {
+      if (w >= T_MEDIUM + DEADBAND) st.tier = w >= T_LARGE + DEADBAND ? 'large' : 'medium';
+    }
+  }
+
+  /* ── 实际呈现 = 用户偏好 ∧ 档位允许 ── */
+  function render() {
+    pickTier();
+    frame.style.width = st.w + 'px';
+
+    const isLarge  = st.tier === 'large';
+    const isMedium = st.tier === 'medium';
+
+    /* 左栏：小档强制图标栏，中/大档按偏好 */
+    const rail = st.tier === 'small' || st.sidebarPref === 'rail';
+    sidebar.classList.toggle('rail', rail);
+    sidebar.style.flexBasis = (rail ? W_RAIL : W_SIDEBAR) + 'px';
+
+    /* 工作台：大档容器（按意图），中/小档抽屉 */
+    const useContainer = isLarge && st.wbOpen;
+    workbench.classList.toggle('show', useContainer);
+    gutter.style.display = useContainer ? 'block' : 'none';
+
+    /* 入口只在「工作台不占容器」时出现 */
+    wbEntry.classList.toggle('show', !useContainer);
+
+    /* 抽屉：档位降下来时如果本来开着容器，默认不自动弹（用户没要求） */
+    frame.classList.toggle('drawer-open', st.drawerOpen);
+    /* ⭐ data-tier 给 CSS 用：小档抽屉要全宽 */
+    frame.dataset.tier = st.tier;
+
+    /* 收起按钮：小档置灰（不支持就明说，不做「点了没反应」） */
+    const narrow = st.tier === 'small';
+    collapseBtn.disabled = narrow;
+    collapseBtn.title = narrow ? '窗口太窄，放大窗口后可展开左栏'
+                               : (rail ? '展开左栏' : '收起左栏');
+    collapseBtn.querySelector('span').textContent = rail ? '展开' : '收起';
+    collapseBtn.querySelector('svg path')
+      .setAttribute('d', rail ? 'm9 18 6-6-6-6' : 'm15 18-6-6 6-6');
+
+    if (tierlabel) {
+      tierlabel.textContent = st.tier + ' · ' + st.w +
+        ['', ' · 左栏' + (rail ? '图标栏' : '展开'), ' · 工作台' + (useContainer ? '容器' : '抽屉入口')].join('');
+    }
+  }
+
+  /* ── 抽屉开合（模态：焦点陷阱 + Esc + 归还）── */
+  function openDrawer() {
+    st.lastFocus = document.activeElement;
+    st.drawerOpen = true;
+    render();
+    // 焦点进抽屉
+    const first = drawer.querySelector('button');
+    if (first) first.focus();
+  }
+  function closeDrawer() {
+    if (!st.drawerOpen) return;
+    st.drawerOpen = false;
+    render();
+    // ⱐ 焦点归还给触发者
+    if (st.lastFocus && st.lastFocus.isConnected) st.lastFocus.focus();
+    else wbEntry.focus();
+  }
+
+  wbEntry.addEventListener('click', openDrawer);
+  scrim.addEventListener('click', closeDrawer);
+  drawerClose.addEventListener('click', closeDrawer);
+
+  frame.addEventListener('keydown', (e) => {
+    if (!st.drawerOpen) return;
+    if (e.key === 'Escape') { e.preventDefault(); closeDrawer(); return; }
+    if (e.key !== 'Tab') return;
+    // 焦点陷阱
+    const items = [...drawer.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')]
+      .filter(el => !el.disabled && el.offsetParent !== null);
+    if (!items.length) return;
+    const first = items[0], last = items[items.length - 1];
+    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  });
+
+  /* 左栏两态切换：一个可见的按钮（不是双击、不是猜） */
+  const collapseBtn = q('collapseBtn');
+  collapseBtn.addEventListener('click', () => {
+    if (st.tier === 'small') return;            // 小档置灰，点了不改
+    st.sidebarPref = st.sidebarPref === 'expanded' ? 'rail' : 'expanded';
+    render();
+  });
+
+  render();
+  return { frame, st, render, openDrawer, closeDrawer };
+}
+
+/* ══════════════════════════════════════════════════════════════
+   ① 三档状态墙 —— 各自独立
+   ══════════════════════════════════════════════════════════════ */
+const wall = document.getElementById('wall');
+
+const SLOTS = [
+  { w: 480,  name: '小档', desc: '左栏收成图标栏（56）+ 聊天 + 工作台走模态抽屉。' },
+  { w: 820,  name: '中档', desc: '左栏按偏好展开（出厂展开）+ 聊天 + 工作台走模态抽屉。⚠️ 这一档就是 v16 说要「收窄」的那段。' },
+  { w: 1200, name: '大档', desc: '三栏容器并存：左栏 + 聊天 + 工作台（默认 375，可拖到 620）。' },
+];
+
+SLOTS.forEach(({ w, name, desc }) => {
+  const slot = document.createElement('div');
+  slot.className = 'slot';
+
+  const head = document.createElement('div');
+  head.className = 'slot-head';
+  head.innerHTML = '<span class="slot-name">' + name + '</span>' +
+                   '<span class="slot-w">' + w + 'px</span>';
+
+  const shell = makeShell({ width: w, height: 540 });
+  // 小档/中档：自动把抽屉开一次，让「长什么样」不用点就能看见
+  if (w < T_LARGE) shell.openDrawer();
+
+  const d = document.createElement('div');
+  d.className = 'slot-desc';
+  d.textContent = desc;
+
+  slot.append(head, shell.frame, d);
+  wall.appendChild(slot);
+});
+
+/* ══════════════════════════════════════════════════════════════
+   ② 连续拖动（看切档 + 死区）
+   ══════════════════════════════════════════════════════════════ */
+const liveSlot = document.getElementById('liveSlot');
+const slider = document.getElementById('wSlider');
+const wVal = document.getElementById('wVal');
+const tierPill = document.getElementById('tierPill');
+const tierHint = document.getElementById('tierHint');
+
+const live = makeShell({ width: 1200, height: 500 });
+
+const liveWrap = document.createElement('div');
+liveWrap.className = 'slot';
+liveWrap.appendChild(live.frame);
+liveSlot.appendChild(liveWrap);
+
+const TIER_CN = { small: '小档 · 图标栏+抽屉', medium: '中档 · 展开+抽屉', large: '大档 · 三栏容器' };
+
+function syncSlider() {
+  live.st.w = +slider.value;
+  live.render();
+  wVal.textContent = slider.value;
+  tierPill.textContent = TIER_CN[live.st.tier] || live.st.tier;
+  tierPill.className = 'tierpill t-' + live.st.tier;
+
+  // 提示当前离哪个门槛多近
+  const w = live.st.w;
+  const dB = Math.round(Math.min(Math.abs(w - T_LARGE), Math.abs(w - T_MEDIUM)));
+  tierHint.textContent = '最近门槛 ' + (Math.abs(w - T_LARGE) < Math.abs(w - T_MEDIUM) ? T_LARGE : T_MEDIUM) +
+    ' · 差 ' + dB + 'px · 死区 ±' + DEADBAND + 'px';
+}
+slider.addEventListener('input', syncSlider);
+syncSlider();
+
+/* 门槛标在滑杆下面，方便对照 */
+const marks = document.createElement('div');
+marks.className = 'deadband';
+marks.style.marginTop = '6px';
+marks.textContent = '门槛：' + T_MEDIUM + '（中档下界） · ' + T_LARGE + '（大档下界）　' +
+  '算法：' + W_SIDEBAR + '+' + GUTTER + '+' + MIN_CHAT + '+' + GUTTER + '=' + T_MEDIUM + '　·　' +
+  W_SIDEBAR + '+' + GUTTER + '+' + MIN_CHAT + '+' + GUTTER + '+' + MIN_WB + '=' + T_LARGE;
+liveWrap.appendChild(marks);
+</script>
+</body>
+</html>
