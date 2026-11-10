@@ -325,10 +325,32 @@ impl MountSource for ManagerMountSource {
             agent_id: agent_id.to_string(),
         });
 
-        Ok(WorkbenchTool::from_mount(&mount, touched_caller)
+        // ⭐ **agent 域过滤**（#314 批 4）
+        //
+        // `mount` 出来的是**平台域**已经放行过的（硬边界）。
+        // 这里再按**这个 agent** 的规则筛一遍 ——
+        //
+        // ```text
+        // agent 实际可见 = 平台域放行的 ∩ agent 域选的
+        // ```
+        //
+        // ⚠️ 规则是**每次现算**（不是快照）：工具面变了、agent 改了 include，
+        //    下一 turn 自动跟上，不用重 attach。
+        let filter = self
+            .registry
+            .lock()
+            .map_err(|_| "注册表锁中毒，拿不到过滤规则".to_string())?
+            .filter_of(agent_id, server_id)
+            .cloned()
+            .unwrap_or_default();
+
+        let tools: Vec<Arc<dyn Tool>> = WorkbenchTool::from_mount(&mount, touched_caller)
             .into_iter()
+            .filter(|t| filter.allows(&t.spec().name))
             .map(|t| Arc::new(t) as Arc<dyn Tool>)
-            .collect())
+            .collect();
+
+        Ok(tools)
     }
 }
 
@@ -436,7 +458,11 @@ mod tests {
     fn 按注册表装上工具() {
         let t = ToolSet::new();
         let reg = Arc::new(Mutex::new(McpRegistry::new()));
-        reg.lock().unwrap().attach("t1", "stopwatch");
+        reg.lock().unwrap().attach(
+            "t1",
+            "stopwatch",
+            legion_core::domain::mcp::ToolFilter::default(),
+        );
 
         let mut tools = std::collections::HashMap::new();
         tools.insert(
@@ -468,8 +494,16 @@ mod tests {
         let reg = Arc::new(Mutex::new(McpRegistry::new()));
         {
             let mut r = reg.lock().unwrap();
-            r.attach("t1", "stopwatch");
-            r.attach("t2", "excalidraw");
+            r.attach(
+                "t1",
+                "stopwatch",
+                legion_core::domain::mcp::ToolFilter::default(),
+            );
+            r.attach(
+                "t2",
+                "excalidraw",
+                legion_core::domain::mcp::ToolFilter::default(),
+            );
         }
 
         let mut tools = std::collections::HashMap::new();
@@ -498,7 +532,11 @@ mod tests {
     fn 注销之后下一次刷新就卸载了() {
         let t = ToolSet::new();
         let reg = Arc::new(Mutex::new(McpRegistry::new()));
-        reg.lock().unwrap().attach("t1", "stopwatch");
+        reg.lock().unwrap().attach(
+            "t1",
+            "stopwatch",
+            legion_core::domain::mcp::ToolFilter::default(),
+        );
 
         let mut tools = std::collections::HashMap::new();
         tools.insert(
@@ -526,8 +564,16 @@ mod tests {
         let reg = Arc::new(Mutex::new(McpRegistry::new()));
         {
             let mut r = reg.lock().unwrap();
-            r.attach("t1", "good");
-            r.attach("t1", "broken");
+            r.attach(
+                "t1",
+                "good",
+                legion_core::domain::mcp::ToolFilter::default(),
+            );
+            r.attach(
+                "t1",
+                "broken",
+                legion_core::domain::mcp::ToolFilter::default(),
+            );
         }
 
         let mut tools = std::collections::HashMap::new();
@@ -554,7 +600,11 @@ mod tests {
     fn 反复刷新不会重复累积() {
         let t = ToolSet::new();
         let reg = Arc::new(Mutex::new(McpRegistry::new()));
-        reg.lock().unwrap().attach("t1", "stopwatch");
+        reg.lock().unwrap().attach(
+            "t1",
+            "stopwatch",
+            legion_core::domain::mcp::ToolFilter::default(),
+        );
 
         let mut tools = std::collections::HashMap::new();
         tools.insert(

@@ -20,7 +20,11 @@ use std::time::Duration;
 #[test]
 fn 到期就摘掉() {
     let mut r = McpRegistry::new();
-    r.attach("t1", "gitea");
+    r.attach(
+        "t1",
+        "gitea",
+        legion_core::domain::mcp::ToolFilter::default(),
+    );
 
     // TTL 内：还在
     assert_eq!(r.servers_of("t1"), vec!["gitea"]);
@@ -37,7 +41,11 @@ fn 到期就摘掉() {
 #[test]
 fn 调用过就续期_不会过期() {
     let mut r = McpRegistry::new();
-    r.attach("t1", "gitea");
+    r.attach(
+        "t1",
+        "gitea",
+        legion_core::domain::mcp::ToolFilter::default(),
+    );
     r.backdate_for_test("t1", "gitea", ATTACH_TTL + Duration::from_secs(1));
 
     // ⭐ 关键：过期之前**用了一次**
@@ -55,8 +63,16 @@ fn 调用过就续期_不会过期() {
 #[test]
 fn 别人在用_不会给我续期() {
     let mut r = McpRegistry::new();
-    r.attach("t1", "gitea");
-    r.attach("t2", "gitea");
+    r.attach(
+        "t1",
+        "gitea",
+        legion_core::domain::mcp::ToolFilter::default(),
+    );
+    r.attach(
+        "t2",
+        "gitea",
+        legion_core::domain::mcp::ToolFilter::default(),
+    );
 
     // t1 很老，t2 刚刚用过
     r.backdate_for_test("t1", "gitea", ATTACH_TTL + Duration::from_secs(1));
@@ -77,11 +93,19 @@ fn 别人在用_不会给我续期() {
 #[test]
 fn 重复_attach_不重置计时() {
     let mut r = McpRegistry::new();
-    r.attach("t1", "gitea");
+    r.attach(
+        "t1",
+        "gitea",
+        legion_core::domain::mcp::ToolFilter::default(),
+    );
     r.backdate_for_test("t1", "gitea", ATTACH_TTL + Duration::from_secs(1));
 
     // 再 attach 一次（已经挂着）
-    r.attach("t1", "gitea");
+    r.attach(
+        "t1",
+        "gitea",
+        legion_core::domain::mcp::ToolFilter::default(),
+    );
 
     assert_eq!(
         r.sweep_expired(ATTACH_TTL).len(),

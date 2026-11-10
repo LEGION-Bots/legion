@@ -188,11 +188,29 @@ impl McpManager {
             .get(id)
             .ok_or_else(|| McpError::NoSuchServer(id.to_string()))?;
         match &e.status {
-            McpServerStatus::Ready(cap) => Ok(WorkbenchMount {
-                id: e.config.id.clone(),
-                name: e.config.name.clone(),
-                tools: cap.tools.clone(),
-            }),
+            McpServerStatus::Ready(cap) => {
+                // ⭐ **平台域过滤在这里做**（#314 批 4）
+                //
+                // ## 为什么卡在 mount 而不是更上层
+                //
+                // `mount` 是「这个 server 能提供什么」的**唯一出口** ——
+                // 卡在这儿，上层（agent 域 include、HUD、list）**结构上**就拿不到
+                // 被排除的工具。放上层做的话，任何一条新路径漏了过滤就是个洞。
+                //
+                // ⚠️ 这是**硬边界**：agent 的 attach include 是在这个结果之上再筛，
+                //    拿不回被排除的（交集判据）。
+                let kept: Vec<_> = cap
+                    .tools
+                    .iter()
+                    .filter(|t| e.config.tools_filter.allows(&t.name))
+                    .cloned()
+                    .collect();
+                Ok(WorkbenchMount {
+                    id: e.config.id.clone(),
+                    name: e.config.name.clone(),
+                    tools: kept,
+                })
+            }
             McpServerStatus::Failed { why } => Err(McpError::Handshake(why.clone())),
             McpServerStatus::Stopped => Err(McpError::Handshake(format!(
                 "server {id} 还没启动 —— 先 start 再 mount"
@@ -532,6 +550,7 @@ mod tests {
         // 命令故意用一个**不存在的程序** —— 这些测只碰"注册表"逻辑，
         // 不 spawn 任何东西（真进程验证走 examples/）。
         McpServerConfig {
+            tools_filter: Default::default(),
             enabled: true,
             id: id.into(),
             name: id.to_uppercase(),
@@ -578,8 +597,68 @@ mod tests {
         ));
     }
 
-    /// ⭐ **没就绪时 mount 要报错**（不能给个空工作台）——
-    /// 给了空的话，agent 会"以为这个工作台没有工具"，而不是"它没连上"。
+    /// ⭐⭐ **平台域过滤真的生效**（#314 批 4）。
+    ///
+    /// ## 为什么用「数数量」而不是「检查某个名字不在」
+    ///
+    /// 第一版我写的是「`*_delete` 不许出现」—— **那条是恒真的**
+    /// （stopwatch 本来就没有 delete 工具），删掉过滤逻辑照样绿。
+    /// 这就是「断言引用被测常量」那类假测试。
+    ///
+    /// ⇒ 改成用**已知的 4 个工具**做数量断言：过滤前后条数必须真的变。
+    #[test]
+    fn mount_会按平台域过滤掉工具() {
+        use crate::domain::mcp::ToolFilter;
+        // stopwatch 的 4 个工具：start / list / read / stop
+        for (filter, expect) in [
+            // 空规则 = 全量
+            (ToolFilter::default(), 4),
+            // exclude 掉一半
+            (
+                ToolFilter {
+                    include: vec![],
+                    exclude: vec!["stopwatch_st*".to_string()],
+                },
+                2,
+            ),
+            // include 只留一个
+            (
+                ToolFilter {
+                    include: vec!["stopwatch_start".to_string()],
+                    exclude: vec![],
+                },
+                1,
+            ),
+            // 全排掉
+            (
+                ToolFilter {
+                    include: vec![],
+                    exclude: vec!["stopwatch_*".to_string()],
+                },
+                0,
+            ),
+        ] {
+            let mut m = McpManager::new();
+            let c = McpServerConfig {
+                enabled: true,
+                id: "x".to_string(),
+                name: "x".to_string(),
+                tools_filter: filter.clone(),
+                transport: McpTransport::InProcess {
+                    builtin: "stopwatch".to_string(),
+                },
+            };
+            m.register(c).unwrap();
+            m.start("x").unwrap();
+
+            let got = m.mount("x").unwrap().tools.len();
+            assert_eq!(
+                got, expect,
+                "过滤没生效：filter={filter:?} 期望 {expect} 个工具，实际 {got} 个"
+            );
+        }
+    }
+
     #[test]
     fn mount_before_start_is_error() {
         let mut m = McpManager::new();

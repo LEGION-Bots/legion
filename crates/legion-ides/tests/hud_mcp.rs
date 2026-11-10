@@ -141,12 +141,17 @@ async fn no_inventory_means_no_mcp_line() {
 #[tokio::test]
 async fn registered_but_not_started_reports_no_state() {
     let mut registry = McpRegistry::new();
-    registry.attach("t1", "stopwatch");
+    registry.attach(
+        "t1",
+        "stopwatch",
+        legion_core::domain::mcp::ToolFilter::default(),
+    );
     let registry = Arc::new(Mutex::new(registry));
 
     let mut manager = McpManager::new();
     manager
         .register(McpServerConfig {
+            tools_filter: Default::default(),
             enabled: true,
             id: "stopwatch".to_string(),
             name: "秒表".to_string(),
@@ -197,13 +202,22 @@ async fn registered_but_not_started_reports_no_state() {
 #[tokio::test]
 async fn other_agents_attachment_does_not_leak() {
     let mut registry = McpRegistry::new();
-    registry.attach("t1", "t1-own-server");
-    registry.attach("t2", "t2-only-server");
+    registry.attach(
+        "t1",
+        "t1-own-server",
+        legion_core::domain::mcp::ToolFilter::default(),
+    );
+    registry.attach(
+        "t2",
+        "t2-only-server",
+        legion_core::domain::mcp::ToolFilter::default(),
+    );
 
     let mut manager = McpManager::new();
     for id in ["t1-own-server", "t2-only-server"] {
         manager
             .register(McpServerConfig {
+                tools_filter: Default::default(),
                 enabled: true,
                 id: id.to_string(),
                 name: id.to_string(),

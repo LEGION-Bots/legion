@@ -80,6 +80,116 @@ pub enum McpTransport {
 ///
 /// ⚠️ 这是**配置**（静态），不是**状态**（运行时）—— 状态见 [`McpServerStatus`]。
 /// 分开的理由：配置是"人/平台写的"，状态是"跑起来才知道的"。
+/// ⭐ **工具过滤规则**（#314 批 4）—— **纯数据，不含判断**。
+///
+/// # 两层控制面（别混）
+///
+/// | 层 | 谁定 | 存在哪 | 回答什么 |
+/// |---|---|---|---|
+/// | **平台域** | 人 | `McpServerConfig.exclude` | 这些工具**任何 agent 都不许用** |
+/// | **agent 域** | agent 自己 | `McpRegistry` 的 attach 规则 | 我**这个 agent** 此刻要哪几把 |
+///
+/// ## ⚠️ 交集判据（这是本模块最重要的一句话）
+///
+/// ```text
+/// agent 实际可见 = 平台域放行的 ∩ agent 域选的
+/// ```
+///
+/// 平台域排除掉的，agent **不能**通过 attach include 拿回来 ——
+/// 否则「能自己提权的开关不算开关」（跟 D14 同一条判据）。
+///
+/// ## ⚠️ 存的是**规则**不是**快照**
+///
+/// 每次 turn 按**当前**工具面重新求值。存快照会退化成会过期的缓存 ——
+/// **跟懒启动是同一个错误**（再维护一份会过期的状态）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ToolFilter {
+    /// 只要这些（**空 = 全量**）。支持 `*` / `?`。
+    pub include: Vec<String>,
+    /// 排除这些。**永远优先于 include**。
+    pub exclude: Vec<String>,
+}
+
+impl ToolFilter {
+    /// 空规则 —— 什么都不限制（全量放行）。
+    pub fn is_empty(&self) -> bool {
+        self.include.is_empty() && self.exclude.is_empty()
+    }
+
+    /// ⭐ **这个工具名放行吗**。
+    ///
+    /// 顺序**不能反**：先 include（空则全量）→ 再 exclude。
+    /// exclude 永远优先，所以 `include=["issue_*"] exclude=["*_delete"]`
+    /// 会把 `issue_delete` 挡掉。
+    pub fn allows(&self, tool: &str) -> bool {
+        // ① include：空 = 全量（不是「都不许」—— 这是最容易写反的地方）
+        let picked = self.include.is_empty() || self.include.iter().any(|p| glob_match(p, tool));
+        // ② exclude：永远优先
+        picked && !self.exclude.iter().any(|p| glob_match(p, tool))
+    }
+
+    /// 从工具列表里挑出放行的（保序）。
+    pub fn apply<T: Clone>(&self, tools: &[T], name_of: impl Fn(&T) -> &str) -> Vec<T> {
+        if self.is_empty() {
+            return tools.to_vec();
+        }
+        tools
+            .iter()
+            .filter(|t| self.allows(name_of(t)))
+            .cloned()
+            .collect()
+    }
+}
+
+/// ⭐ **极简 glob**：只支持 `*`（任意串）和 `?`（单字符）。
+///
+/// ## 为什么手写、不引 `glob` crate
+///
+/// 判据：**引依赖就是引它的抽象与版本节奏**。这里要的语义小到可以一眼看完，
+/// 而通用 glob 库带着 `[]`、`**`、路径分隔符一堆我们用不上的规则 ——
+/// 那些只会让用户在 toml 里写出「以为能用其实不行」的模式。
+///
+/// ⚠️ **故意不支持 `[]`**：它在 toml 里是**数组语法**，
+/// 用户在字符串里写 `[abc]` 会被 toml 解析器先吃掉，报一个看不懂的错。
+/// 不支持反而安全（会被当成普通字符）。
+///
+/// ⚠️ 用**回溯**而不是正则：模式串都是人手写的短串（< 50 字符），
+/// 回溯最坏 O(n*m) 在这里可以忽略，换来零依赖。
+pub fn glob_match(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    // star：最近一个 `*` 在 p 里的位置；mark：它当时匹配到 t 的哪里
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let mut star: Option<usize> = None;
+    let mut mark = 0usize;
+
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            // 单字符对上（`?` 或字面相等）
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            // 记下这个 `*`，先假设它匹配空串
+            star = Some(pi);
+            mark = ti;
+            pi += 1;
+        } else if let Some(s) = star {
+            // 对不上了 ⇒ 回头让那个 `*` 多吞一个字符
+            pi = s + 1;
+            mark += 1;
+            ti = mark;
+        } else {
+            return false;
+        }
+    }
+    // 模式尾部剩下的必须全是 `*`（`a*` 能匹配 `a`）
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpServerConfig {
@@ -107,6 +217,19 @@ pub struct McpServerConfig {
     /// **缺省 `true`**：默认全开，人逐个关（跟 D14 授权表同一个取舍）。
     #[serde(default = "enabled_by_default")]
     pub enabled: bool,
+    /// ⭐ **平台域工具过滤**（#314 批 4）—— 这些工具**任何 agent 都不许用**。
+    ///
+    /// ## ⚠️ 这是**硬边界**，不是「省 context」
+    ///
+    /// 代价必须说清：人在界面上划掉 20 个工具想省 context，
+    /// 某个 agent 真要用其中一个，就得回来找人改配置 ——
+    /// 因为 agent **不能**通过 attach include 把它拿回来（交集判据）。
+    ///
+    /// 为什么当硬边界：「安全不让用」和「省 context 用不上」性质完全不同，
+    /// 混成一个字段将来必出事（以为是省 context、结果挡了安全工具）。
+    /// 第一版选严格那侧 —— 严格那侧错了是麻烦，宽松那侧错了是漏洞。
+    #[serde(default)]
+    pub tools_filter: ToolFilter,
     /// 怎么连
     pub transport: McpTransport,
 }
@@ -246,6 +369,7 @@ mod tests {
     #[test]
     fn config_roundtrips_through_json() {
         let cfg = McpServerConfig {
+            tools_filter: Default::default(),
             enabled: true,
             id: "map".into(),
             name: "地图".into(),
@@ -259,6 +383,7 @@ mod tests {
         assert_eq!(serde_json::from_str::<McpServerConfig>(&s).unwrap(), cfg);
 
         let http = McpServerConfig {
+            tools_filter: Default::default(),
             enabled: true,
             id: "remote".into(),
             name: "远程".into(),

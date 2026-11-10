@@ -755,7 +755,11 @@ impl IdesAgentHost {
             ));
         }
         let mut r = self.mcp_registry.lock().unwrap();
-        r.attach(agent_id, server_id);
+        r.attach(
+            agent_id,
+            server_id,
+            legion_core::domain::mcp::ToolFilter::default(),
+        );
         Ok(())
     }
 
