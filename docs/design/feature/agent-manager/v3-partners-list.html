@@ -1,0 +1,1031 @@
+<!DOCTYPE html>
+<!--
+  ════════════════ legion UI · feature/agent-manager · v3 ════════════════
+  设置 ·「伙伴」—— **通讯录式平铺列表**（取代 v1/v2 的卡片墙）
+
+  ## 为什么要改（煊 2026-11-10）
+
+  > ui 原本有个 settings 伙伴。但是那个界面 **太花里胡哨**。
+  > 在**响应式布局**下 那个界面还会 **适配困难**。
+  > 我觉得不如 **从了咱们中国人的口味** 比较好 哈哈。
+
+  ### 旧版（v1/v2）的实测问题
+
+  | 问题 | 具体表现 |
+  |---|---|
+  | **卡片太重** | 每个 agent 一张卡：头像 + 名字 + 3 行元信息（个性/评价/加入）+ LEGION 标签 |
+  | **响应式灾难** | 卡片按 `minmax(280px, 1fr)` 网格排 ⇒ 中屏（~700px）**两列参差**，宽屏三列大片留白 |
+  | **信息密度低** | 2 个 agent 占了半屏，20 个 agent 要滚很久 |
+  | **卡片内信息没用** | 「评价：未填」「加入：—」占了 2 行，**全是空的** |
+
+  ## ⭐⭐ 这本稿改过一次（第一次做错了）
+
+  第一版我做了「按部门分组 + 分组头」（想用上 #360 的 `org.toml`）。
+  煊 2026-11-10 纠正：
+
+  > 首先 **分组能力 我打算在主界面左侧栏用 开群的方式实现**
+  > 也就是 那个**聊天群 = 组**的概念。
+  > 然后**伙伴这边是平铺的**。
+  > 也就是 **部门分组的能力是主界面左侧栏那边做的，不是伙伴 setting 这边做**。
+  > 伙伴 settings 这边就是个 **微信联系人 / 新联系人这样的管理界面**而已。
+
+  ### 这个分工为什么对（我事后认同的三条理由）
+
+  1. **伙伴设置是「管理表」，不是「看板」** —— 它的职责是「有哪些人、新建/删除」，
+     不是「他们怎么组织」。把分组塞进来 = **两件事住一个界面**。
+  2. **分组是「活着的东西」** —— 群聊里会发生对话、有未读、有历史。
+     那不是设置页能承载的（设置页没有「会话」这个概念）。
+  3. **`org.toml` 照样有用** —— 它是**数据**，左栏的群用它渲染。
+     只是**界面入口不在设置页**。数据面和生产面可以分开。
+
+  ## 这版的核心判断：**一行一个人，平铺**
+
+  就是微信 / 企业微信的通讯录 —— 十几亿人验证过的形状：
+
+  ```
+  ┌─────────────────────────────────┐
+  │  搜索伙伴…                       │
+  ├─────────────────────────────────┤
+  │  👥  新的伙伴                  › │   ← 固定入口（像「新的朋友」）
+  ├─────────────────────────────────┤
+  │  ╭──╮                           │
+  │  │阿│  阿呆              总管  › │   ← 一行一个人
+  │  ╰──╯                           │
+  │  ╭──╮                           │
+  │  │er│  er                    › │
+  │  ╰──╯                           │
+  │  ╭──╮                           │
+  │  │小│  小月                  › │
+  │  ╰──╯                           │
+  └─────────────────────────────────┘
+  ```
+
+  ### ⭐ 响应式天然好（实测数据）
+
+  | 屏宽 | 行高 | 横向溢出 |
+  |---|---|---|
+  | 719 px | 56.5 px | 无 |
+  | **319 px** | **56.5 px** | **无** |
+
+  ⇒ **一行就是一行**，没有「换行重排」这件事。这就是它能适配的原因
+  （工牌墙那种网格是结构性问题，调 padding 救不回来）。
+
+  ### ⚠️ 排序：按 **id**，不按昵称
+
+  | 按什么排 | 后果 |
+  |---|---|
+  | 昵称 | 用户改个昵称 ⇒ **列表顺序跳了**，找不着刚才那个 |
+  | **id** | 改昵称不移动位置（id 永远不改 —— 它是身份） |
+
+  ⇒ 跟 `org.toml` 的 `BTreeMap` 一致：**顺序稳定**。
+
+  ### 总管标记保留
+
+  它是**人的属性**（不是分组），所以在平铺列表里照样显示。
+  数据来自 `org.toml` 的 `chief_of_staff` —— #360 已经做好了。
+
+  ## 三个「空」还是分开显示（沿袭 v1 的判据）
+
+  **还在找 ≠ 找不到 ≠ 一个都没有。**
+  - 载入中：骨架行
+  - 读失败：一行红字 + 重试
+  - 真没有：「还没有伙伴 · 新建一个」
+
+  ## 这版**不做**的
+
+  - **分组 / 部门头** —— 煊：归主界面左侧栏的「群」管，不在这里
+  - 创建表单 —— 仍在 v2 那一屏（点「+ 新建」跳过去），本稿不重画
+  - 评价 / 加入时间 —— 没数据源，填「—」只是噪音，**从列表里删掉**
+
+  ## ⭐ 本稿第二次改：加**右侧详情栏**（煊 2026-11-10 提的）
+
+  > 右边的 agent 详情给不给？你这个草稿 我看不到。
+  > 或许我们也应该做成**双栏结构**？左边 联系人，右边详情？
+
+  ### 为什么做双栏（我的判断）
+
+  | 判据 | 说明 |
+  |---|---|
+  | **空间够** | 设置面板 1120px − 左 nav 196px = **924px** 内容区；窗口 1066 时 = **798px**。左 260 + 右 500 放得下 |
+  | **符合习惯** | 微信 PC 版联系人就是「左列表 + 右详情」；企业微信同 |
+  | **详情有地方放** | 单栏时点一行只能跳页/展开，双栏时**一眼看全**，不用离开列表 |
+
+  ### ⚠️ 窄屏怎么办（这是关键，也是「适配困难」的根源）
+
+    双栏在 798px 成立，但窗口缩到 800px 时内容区只剩 **532px** —— 双栏必崩。
+    所以定了这条：
+
+  | 内容区宽度 | 行为 |
+  |---|---|
+  | ≥ 660px | **双栏**：左列表 + 右详情 |
+  | < 660px | **单栏 + 详情覆盖层**：点一行 → 详情盖住列表，左上「‹ 返回」 |
+
+  ⇒ 这正好是**微信手机版**的行为（点联系人 → 进详情 → 返回）。
+     不是「双栏硬挤」，也不是「窄屏没详情」。
+
+  ### ⚠️⚠️ 详情里**能不能改部门** —— 这条要煊拍
+
+  刚才定了「部门分组归主界面左栏的群」，那详情里就有个矛盾：
+
+  | 选项 | 后果 |
+  |---|---|
+  | **A（我倾向）** | 部门**只读展示**，改它去左栏的群 | 职责不重叠，一句话能说清 |
+  | **B** | 详情里也能改部门 | 两个入口改同一件事 ⇒ 又回到「同一个动作两处」 |
+
+  本稿按 **A** 画的（部门是灰色只读文字）。
+
+  ### 详情里放什么（本稿画的）
+
+  - 大头像 + 昵称 + id
+  - **个性底色**（只读 —— 创建后不可改，这是 `legion.toml` 的规矩）
+  - **部门 / 总管标记**（只读）
+  - 操作：**改名**（昵称可改）· **开始对话** · **删除**
+  - 未选中时：右栏空态「← 选一个伙伴看看」
+
+  ## ⭐ 本稿第三次改：详情的字段与操作（煊 2026-11-10）
+
+  > 原本不是删除逻辑是软删除，是移动到了废纸篓……**我们不真的删除**。
+  > 我们要用**「移除」**这个名字取代「删除」。
+  > 移除的时候照样要弹个 confirm，**类似 github 删除 repo 的时候的那种安全栏，
+  > 要求输入 agent id 确认**避免误操作。
+  >
+  > 然后右边的这个详情页这样展示：**个性、评价**
+  > 「开始对话」可以不用。
+  > 改昵称直接在**昵称 label 那里点击进入编辑模式**直接改就行了，
+  > 右边可以留个 edit 图标暗示用户可以改。
+  > action 按钮都放**底部右下角**（其实目前也就是一个「移除」）
+
+  ### ⚠️ 软删除的实际落点（跟煊的推测不同，按代码来）
+
+  煊问「是 profiles 目录的一个废纸篓目录 `.trash`？」——
+  **实际不是**，代码里是（`fs_profile_store.rs:266`）：
+
+  ```text
+  ~/.legion/profiles/<id>/  →  ~/.legion/trash/profiles/<id>-<YYYYMMDD-HHMMSS>/
+  ```
+
+  ⇒ `trash/` 跟 `profiles/` **平级**，不在 `profiles/` 里面。
+
+  **为什么必须在外面**（代码注释原文）：
+  > `list()` 是「扫子目录 = 一个人」。回收站要是放在 `profiles/` 里面，
+  > 被删的人会**继续出现在列表里**（或者得在每个读的地方都记得过滤 `trash`）。
+  > ⇒ 放外面，**结构上就扫不到**。这比「记得过滤」可靠。
+
+  ⇒ 本稿用「**移除**」这个词，并且说明「进回收站，可恢复」。
+
+  ### 详情的字段
+
+  | 字段 | 可改 | 说明 |
+  |---|---|---|
+  | **昵称** | ⭐ **可以** | 点一下进编辑模式（右侧铅笔图标暗示） |
+  | id | ❌ | 它是身份，改了 = 换人（记忆里那句自我介绍还是旧 id） |
+  | **个性** | ❌ | 创建后不可改（`legion.toml` 的规矩） |
+  | **评价** | ❌ | 同上 |
+
+  ### ⚠️ 为什么「个性 / 评价」不给改（煊 2026-11-10）
+
+  > 评价其实会注入 agent prompt，**影响人格**。
+  > 所以我都是创建了之后就不给改了。
+  > 除非用户自己去编辑 profile toml。
+
+  ⇒ 不是「暂时没做」，是**故意不给**：改它 = 改人格。
+     真要改，自己编辑 `~/.legion/profiles/<id>/legion.toml`（有权的人自己动手，
+     而不是给一个「随手一改人格就变了」的按钮）。
+
+  ### ⚠️ 部门**不在这里显示**（煊 2026-11-10）
+
+  > 部门不用。**部门由主界面左侧栏的群来体现部门关系，不在这里。**
+
+  ⇒ 详情里**没有部门那一行**。`org.toml` 里的数据归左栏的群消费。
+     这一条把「伙伴设置 = 通讯录」的边界钉死了：
+     **这里只管「这个人是谁」，不管「他在哪个组」。**
+
+  ### 移除的安全栏（GitHub 删 repo 那种）
+
+  点「移除」→ 拦一层确认，**要求输入 agent id**：
+
+  - 标题写「移除此伙伴」+ 一句后果说明（进回收站，可恢复）
+  - 输入框 placeholder = agent id
+  - 输入不等于 id ⇒ 按钮 **disabled**（不是点了才报错）
+  - 按钮文案 = 「移进回收站」，红色
+  - 取消按钮
+
+  ## 怎么试
+
+  1. 拖窗口改宽度（1000 → 800 → 500）看**双栏 ↔ 单栏覆盖层**切换
+  2. 点列表里的一行，看右栏
+  3. ⭐ **点昵称**看编辑模式
+  4. ⭐ **点「移除」**看安全栏（输入 adai 才解锁按钮）
+  5. 右侧顶部切「浅色 / 深色」
+  6. 看空态（顶部按钮切）
+-->
+
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>legion · 伙伴（v3 · 通讯录式）</title>
+<style>
+/* ═══════════ 真实 token（抄自 crates/legion-webui/src/app.css） ═══════════ */
+:root {
+  color-scheme: light dark;
+
+  --bg:        light-dark(#e6e6ea, #08080a);
+  --app-bg:    light-dark(#f4f4f7, #0f0f13);
+  --pane:      light-dark(#f9f9fb, #14141a);
+  --pane-2:    light-dark(#ffffff, #1c1c23);
+  --sunken:    light-dark(#f0f0f3, #101015);
+  --hover:     light-dark(#eef0f4, #23232b);
+
+  --border-soft:   light-dark(#ededf0, #202027);
+  --border:        light-dark(#e2e2e7, #232329);
+  --border-strong: light-dark(#d4d4da, #2a2a33);
+
+  --text-1: light-dark(#16161c, #e6e6ec);
+  --text-2: light-dark(#4a4a55, #a5a5b1);
+  --text-3: light-dark(#6b6b75, #8f8f99);
+  --text-4: light-dark(#8a8a94, #6b6b75);
+  --text-5: light-dark(#a8a8b2, #4d4d57);
+
+  --accent:      light-dark(#9c6400, #f5a524);
+  --accent-soft: light-dark(rgba(156,100,0,.12), rgba(245,165,36,.14));
+  --accent-line: light-dark(rgba(156,100,0,.45), rgba(245,165,36,.45));
+
+  --grp-1: light-dark(#2f6fbf, #6fa8e8);
+  --grp-2: light-dark(#8a5cc4, #b28fe8);
+  --grp-3: light-dark(#1e7a44, #6fae86);
+  --grp-4: light-dark(#b0731a, #e0a95c);
+
+  --ok:    light-dark(#1e7a44, #6fae86);
+  --danger:light-dark(#c0392b, #e06c75);
+
+  --radius: 8px;
+  --radius-sm: 5px;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  font: 13px/1.5 -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  background: var(--bg);
+  color: var(--text-1);
+  padding: 28px 20px 60px;
+}
+
+/* 顶部工具条（只为试稿方便，不是产品 UI） */
+.toolbar {
+  max-width: 720px; margin: 0 auto 14px;
+  display: flex; gap: 10px; align-items: center;
+  font-size: 12px; color: var(--text-3);
+}
+.toolbar button {
+  font: inherit; padding: 4px 10px; cursor: pointer;
+  background: var(--pane-2); color: var(--text-2);
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+}
+.toolbar button:hover { background: var(--hover); color: var(--text-1); }
+
+/* 模拟设置面板 */
+.settings {
+  max-width: 924px; margin: 0 auto;
+  background: var(--pane);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+  box-shadow: 0 1px 3px rgba(0,0,0,.06);
+
+  /* ⭐ 容器查询 —— 判据是「面板自己多宽」，不是「窗口多宽」
+     （设置面板宽度 ≠ 窗口宽度，用媒体查询会不准） */
+  container-type: inline-size;
+  container-name: settings;
+  /* 窄屏时详情覆盖层要相对它定位 */
+  position: relative;
+}
+
+.settings-head {
+  padding: 16px 20px 12px;
+  border-bottom: 1px solid var(--border-soft);
+  display: flex; align-items: baseline; gap: 10px;
+}
+.settings-head h2 {
+  margin: 0; font-size: 15px; font-weight: 600; letter-spacing: .2px;
+}
+.settings-head .sub { font-size: 12px; color: var(--text-4); }
+
+/* ═══════════ 双栏骨架 ═══════════ */
+
+.split {
+  display: flex;
+  align-items: stretch;
+  /* ⚠️ 高度固定，两栏各自滚 —— 不然详情长会把列表顶下去 */
+  min-height: 420px;
+}
+
+.pane-left {
+  flex: 0 0 268px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--border-soft);
+}
+
+.pane-right {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--pane-2);
+}
+
+/* ═══════════ 列表 ═══════════ */
+
+.list {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 6px 0 10px;
+}
+
+/* 搜索条（微信通讯录顶部那种） */
+.search {
+  padding: 10px 20px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.search input {
+  width: 100%; font: inherit; font-size: 12.5px;
+  padding: 6px 10px;
+  background: var(--sunken); color: var(--text-1);
+  border: 1px solid var(--border-soft); border-radius: 6px;
+  outline: none;
+}
+.search input::placeholder { color: var(--text-5); }
+.search input:focus { border-color: var(--accent-line); }
+
+/* 固定入口（「新的伙伴」—— 像微信的「新的朋友」） */
+.pinned {
+  display: flex; align-items: center; gap: 11px;
+  padding: 11px 20px;
+  cursor: pointer;
+  border-bottom: 1px solid var(--border-soft);
+  transition: background .08s;
+}
+.pinned:hover { background: var(--hover); }
+.pinned .ic {
+  flex: 0 0 auto;
+  width: 32px; height: 32px; border-radius: 50%;
+  display: grid; place-items: center;
+  font-size: 15px;
+  background: var(--accent-soft); color: var(--accent);
+  border: 1px solid var(--accent-line);
+}
+.pinned .lbl { flex: 1 1 auto; font-size: 13.5px; color: var(--text-1); }
+.pinned .hint { font-size: 11.5px; color: var(--text-5); }
+
+/* ⭐ 一行一个人 */
+.row {
+  display: flex; align-items: center; gap: 11px;
+  padding: 9px 20px;
+  cursor: pointer;
+  /* ⚠️ 悬停用底色，不用边框 —— 边框会在相邻行之间抖动 */
+  transition: background .08s;
+}
+.row:hover { background: var(--hover); }
+.row:active { background: var(--sunken); }
+/* 选中态 —— 左侧一条竖线（比整行底色更轻，不与 hover 打架） */
+.row.sel {
+  background: var(--accent-soft);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.row.sel .nm { font-weight: 600; }
+
+/* 头像 */
+.av {
+  flex: 0 0 auto;
+  width: 32px; height: 32px; border-radius: 50%;
+  display: grid; place-items: center;
+  font-size: 13px; font-weight: 600;
+  color: var(--pane-2);
+  background: var(--grp-1);
+  user-select: none;
+}
+.av.g2 { background: var(--grp-2); }
+.av.g3 { background: var(--grp-3); }
+.av.g4 { background: var(--grp-4); }
+
+/* 名字 + 分行信息 */
+.body { flex: 1 1 auto; min-width: 0; }
+.name-line {
+  display: flex; align-items: center; gap: 7px;
+  /* ⚠️ 不换行 —— 名字太长就省略号，绝不把「总管」挤到下一行 */
+  white-space: nowrap;
+}
+.nm {
+  font-size: 13.5px; color: var(--text-1);
+  overflow: hidden; text-overflow: ellipsis;
+}
+/* id（跟名字不同时的小字） */
+.id { font-size: 11.5px; color: var(--text-4); }
+
+/* 总管标记 */
+.tag-chief {
+  flex: 0 0 auto;
+  font-size: 10.5px; line-height: 1;
+  padding: 3px 6px; border-radius: 4px;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-line);
+  font-weight: 600;
+}
+
+/* 第二行：个性底色（只有设了才显示） */
+.persona {
+  font-size: 11.5px; color: var(--text-4);
+  overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap;
+  margin-top: 1px;
+}
+
+/* 右侧：在线点 + 箭头 */
+.right {
+  flex: 0 0 auto;
+  display: flex; align-items: center; gap: 8px;
+}
+.arrow {
+  color: var(--text-5); font-size: 15px; line-height: 1;
+  transition: transform .1s;
+}
+.row:hover .arrow { transform: translateX(2px); color: var(--text-3); }
+
+/* 空态 */
+.empty {
+  padding: 44px 20px 40px;
+  text-align: center;
+  color: var(--text-4);
+}
+.empty .big { font-size: 14px; color: var(--text-3); margin-bottom: 4px; }
+.empty .hint { font-size: 12px; color: var(--text-5); }
+
+/* 骨架（载入中 —— 跟「没有」视觉上必须不同） */
+.skel-row {
+  display: flex; align-items: center; gap: 11px;
+  padding: 9px 20px;
+}
+.skel-av {
+  width: 32px; height: 32px; border-radius: 50%;
+  background: var(--sunken);
+  animation: pulse 1.2s ease-in-out infinite;
+}
+.skel-line {
+  height: 10px; border-radius: 4px; background: var(--sunken);
+  animation: pulse 1.2s ease-in-out infinite;
+}
+@keyframes pulse { 0%,100% { opacity: .55; } 50% { opacity: 1; } }
+
+/* ═══════════ 右栏：详情 ═══════════ */
+
+.detail {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 26px 24px;
+  /* ⚠️ 纵向 flex —— 让「移除」靠 `margin-top:auto` 落到右下角 */
+  display: flex;
+  flex-direction: column;
+}
+
+/* 未选中时的空态 —— 跟「读失败」必须不同 */
+.detail-empty {
+  flex: 1 1 auto;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 6px;
+  padding: 40px 24px;
+  text-align: center;
+  color: var(--text-5);
+}
+.detail-empty .ic {
+  width: 44px; height: 44px; border-radius: 50%;
+  display: grid; place-items: center;
+  background: var(--sunken); color: var(--text-4);
+  font-size: 20px; margin-bottom: 4px;
+}
+.detail-empty .t { font-size: 12.5px; }
+
+/* 详情头部：大头像 + 名字 */
+.d-head {
+  display: flex; align-items: center; gap: 14px;
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.d-av {
+  flex: 0 0 auto;
+  width: 52px; height: 52px; border-radius: 50%;
+  display: grid; place-items: center;
+  font-size: 20px; font-weight: 600;
+  color: var(--pane-2);
+  background: var(--grp-1);
+  user-select: none;
+}
+.d-av.g2 { background: var(--grp-2); }
+.d-av.g3 { background: var(--grp-3); }
+.d-av.g4 { background: var(--grp-4); }
+.d-title { min-width: 0; }
+.d-name {
+  display: flex; align-items: center; gap: 8px;
+  font-size: 16px; font-weight: 600; color: var(--text-1);
+  white-space: nowrap;
+}
+.d-id { font-size: 12px; color: var(--text-4); margin-top: 2px; }
+
+/* 字段组 */
+.d-fields { padding: 16px 0 4px; }
+.d-field { display: flex; gap: 12px; padding: 7px 0; font-size: 12.5px; }
+.d-field .k {
+  flex: 0 0 62px;
+  color: var(--text-4);
+}
+.d-field .v { color: var(--text-1); }
+.d-field .v.muted { color: var(--text-5); }
+/* ⚠️ 只读字段给一个「不可改」的视觉 */
+.d-field .v.readonly { color: var(--text-3); }
+
+.d-note {
+  margin-top: 10px;
+  font-size: 11.5px; color: var(--text-5);
+  line-height: 1.6;
+  padding: 9px 11px;
+  background: var(--sunken);
+  border-radius: 6px;
+}
+
+/* 昵称可编辑 —— 点击进编辑模式 */
+.d-name-edit {
+  display: inline-flex; align-items: center; gap: 6px;
+  cursor: text; border-radius: 4px;
+  padding: 1px 4px; margin: -1px -4px;
+  transition: background .08s;
+}
+.d-name-edit:hover { background: var(--hover); }
+.d-name-edit:hover .pencil { opacity: 1; }
+/* 铅笔图标 —— 暗示「这里能改」 */
+.pencil {
+  font-size: 11px; color: var(--text-4);
+  opacity: .35; transition: opacity .1s;
+  flex: 0 0 auto;
+}
+.d-name-input {
+  font: inherit; font-size: 16px; font-weight: 600;
+  padding: 2px 6px;
+  background: var(--pane-2); color: var(--text-1);
+  border: 1px solid var(--accent-line); border-radius: 4px;
+  outline: none; min-width: 120px;
+}
+
+/* 字段组（个性 / 评价 分块展示，不再是 k-v 一行） */
+.d-sec { padding: 15px 0 0; }
+.d-sec-h {
+  font-size: 11.5px; font-weight: 600; color: var(--text-4);
+  letter-spacing: .3px; margin-bottom: 6px;
+}
+.d-sec-body { font-size: 12.5px; color: var(--text-1); line-height: 1.6; }
+.d-sec-body.muted { color: var(--text-5); }
+
+/* 评价标签 chips */
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip {
+  font-size: 11.5px; line-height: 1;
+  padding: 4px 8px; border-radius: 4px;
+  background: var(--sunken); color: var(--text-2);
+  border: 1px solid var(--border-soft);
+  white-space: nowrap;
+}
+
+/* 弱化的元信息（id / 部门） */
+.d-meta {
+  font-size: 11.5px; color: var(--text-5);
+  margin-top: 3px;
+  display: flex; align-items: center; gap: 6px;
+  flex-wrap: wrap;
+}
+.d-meta .sep { opacity: .5; }
+
+/* 操作区 —— ⭐ 底部右下角 */
+.d-actions {
+  display: flex; gap: 9px;
+  justify-content: flex-end;   /* ⭐ 右下角 */
+  margin-top: auto;            /* 推到底部 */
+  padding-top: 18px;
+}
+.btn {
+  font: inherit; font-size: 12.5px;
+  padding: 6px 13px; cursor: pointer;
+  background: var(--pane-2); color: var(--text-2);
+  border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+}
+.btn:hover { background: var(--hover); color: var(--text-1); }
+.btn.primary {
+  background: var(--accent-soft); color: var(--accent);
+  border-color: var(--accent-line);
+}
+.btn.primary:hover { background: var(--accent-line); color: var(--pane-2); }
+.btn.danger {
+  color: var(--danger);
+  border-color: rgba(192,57,43,.35);
+}
+.btn.danger:hover { background: rgba(192,57,43,.10); }
+.btn.danger:disabled {
+  opacity: .40; cursor: not-allowed;
+  background: transparent;
+}
+.btn.ghost { border-color: transparent; }
+.btn.ghost:hover { background: var(--hover); }
+
+/* ═══════════ 移除的安全栏（GitHub 删 repo 那种） ═══════════ */
+.modal-mask {
+  position: absolute; inset: 0; z-index: 20;
+  background: rgba(0,0,0,.34);
+  display: none;
+  align-items: center; justify-content: center;
+  padding: 20px;
+}
+.modal-mask.on { display: flex; }
+
+.confirm {
+  width: min(420px, 100%);
+  background: var(--pane-2);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  box-shadow: 0 12px 40px rgba(0,0,0,.28);
+  overflow: hidden;
+}
+.confirm-head {
+  padding: 15px 18px 12px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.confirm-title {
+  font-size: 14px; font-weight: 600;
+  color: var(--danger);
+  display: flex; align-items: center; gap: 7px;
+}
+.confirm-body { padding: 14px 18px; }
+.confirm-body p {
+  margin: 0 0 10px; font-size: 12.5px; line-height: 1.6; color: var(--text-2);
+}
+.confirm-body .warnbox {
+  font-size: 11.5px; line-height: 1.6;
+  padding: 9px 11px; border-radius: 6px;
+  background: var(--sunken); color: var(--text-3);
+  margin-bottom: 12px;
+}
+.confirm-body label { display: block; font-size: 12px; color: var(--text-3); margin-bottom: 5px; }
+.confirm-body label b { color: var(--text-1); font-weight: 600; }
+.confirm-body input {
+  width: 100%; font: inherit; font-size: 12.5px;
+  padding: 6px 10px;
+  background: var(--pane); color: var(--text-1);
+  border: 1px solid var(--border-strong); border-radius: 5px;
+  outline: none;
+}
+.confirm-body input:focus { border-color: var(--accent-line); }
+.confirm-foot {
+  padding: 11px 18px;
+  border-top: 1px solid var(--border-soft);
+  display: flex; gap: 8px; justify-content: flex-end;
+  background: var(--pane);
+}
+
+/* 底部操作条 */
+.foot {
+  padding: 10px 20px;
+  border-top: 1px solid var(--border-soft);
+  display: flex; align-items: center; gap: 10px;
+}
+.btn-new {
+  font: inherit; font-size: 12.5px;
+  padding: 6px 13px; cursor: pointer;
+  background: var(--pane-2); color: var(--text-2);
+  border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+}
+.btn-new:hover { background: var(--hover); color: var(--text-1); border-color: var(--accent-line); }
+.foot .note { font-size: 11.5px; color: var(--text-5); }
+
+/* ═══════════ ⭐ 窄屏：单栏 + 详情覆盖层 ═══════════
+   < 660px 时双栏必崩（内容区只剩 500 出头），所以切成手机那种：
+   点一行 → 详情盖住列表，左上「‹ 返回」 */
+@container settings (max-width: 660px) {
+  .split { display: block; min-height: 380px; }
+
+  .pane-left { border-right: none; }
+
+  /* 详情默认不可见 */
+  .pane-right {
+    display: none;
+    position: absolute;
+    inset: 0;
+    z-index: 5;
+    background: var(--pane-2);
+  }
+
+  /* 选中了某个人 ⇒ 详情盖上来 */
+  .settings.show-detail .pane-right { display: flex; }
+  .settings.show-detail .pane-left { visibility: hidden; }
+
+  /* 返回条（只在窄屏出现） */
+  .d-back {
+    display: flex !important;
+    align-items: center; gap: 6px;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--border-soft);
+    font-size: 12.5px; color: var(--text-2);
+    cursor: pointer;
+    background: var(--pane);
+  }
+  .d-back:hover { background: var(--hover); }
+  .detail { padding: 18px 16px; }
+}
+
+/* 返回条：宽屏时不存在 */
+.d-back { display: none; }
+
+/* 小屏：只收紧内边距，**不改结构** */
+@media (max-width: 480px) {
+  body { padding: 14px 8px 40px; }
+  .row, .group-head, .skel-row, .foot { padding-left: 14px; padding-right: 14px; }
+  .settings-head { padding: 14px 14px 10px; }
+}
+</style>
+</head>
+<body>
+
+<div class="toolbar">
+  <span>试稿：</span>
+  <button onclick="setState('full')">正常（有数据）</button>
+  <button onclick="setState('loading')">载入中</button>
+  <button onclick="setState('empty')">一个都没有</button>
+  <button onclick="setState('error')">读失败</button>
+  <button onclick="toggleTheme()">浅色/深色</button>
+</div>
+
+<div class="settings">
+  <div class="settings-head">
+    <h2>伙伴</h2>
+    <span class="sub">住在这台机器上的伙伴</span>
+  </div>
+
+  <div class="split">
+    <div class="pane-left">
+      <div class="search">
+        <input id="q" type="search" placeholder="搜索伙伴…" oninput="renderFull(this.value)" />
+      </div>
+
+      <div class="pinned" onclick="alert('→ feature/agent-manager/v2 的创建表单')">
+        <div class="ic">＋</div>
+        <span class="lbl">新的伙伴</span>
+        <span class="hint">新建</span>
+        <span class="arrow">›</span>
+      </div>
+
+      <div id="list" class="list"></div>
+    </div>
+
+    <div class="pane-right" id="detail"></div>
+  </div>
+
+  <div class="foot">
+    <span class="note">平铺显示 · 按 id 排序（改昵称不会让位置跳）</span>
+    <span class="note" style="margin-left:auto">部门分组在主界面左栏的「群」里</span>
+  </div>
+</div>
+
+<script>
+/* 数据形状 = PeerEntry（#360 之后：section + chief_of_staff 来自 org.toml） */
+const PEOPLE = [
+  { id: 'adai',     name: '阿呆',     section: '开发',   chief: true,
+    persona: '话少 · 严谨 · 记性好 · 爱较真', traits: ['架构', '较真', '记忆力强'] },
+  { id: 'er',       name: 'er',       section: '开发',   chief: false,
+    persona: '话多 · 发散 · 稳 · 温和', traits: [] },
+  { id: 'xiaoyue',  name: '小月',     section: 'QA',     chief: false,
+    persona: null, traits: ['细心'] },
+  { id: 'ten',      name: 'ten',      section: null,     chief: false,
+    persona: null, traits: [] },
+];
+
+const AV = ['', 'g2', 'g3', 'g4'];
+
+/** 头像字：中文取首字，拉丁取前两位（跟 avatarOf 规则一致） */
+function avOf(name) {
+  const s = [...name];
+  return /[\u4e00-\u9fff]/.test(s[0]) ? s[0] : s.slice(0, 2).join('');
+}
+
+function renderFull(query) {
+  const q = (query || '').trim().toLowerCase();
+
+  /*
+   * ⚠️ **平铺，按 id 排序**（不是按昵称）——
+   *    昵称可改，按它排会让用户「刚看到的那个」改个名就跑位置。
+   *    id 永不改 ⇒ 顺序稳定（跟 org.toml 的 BTreeMap 同一个理由）。
+   */
+  const rows = [...PEOPLE]
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .filter(p => !q || p.name.toLowerCase().includes(q) || p.id.toLowerCase().includes(q));
+
+  if (!rows.length) {
+    document.getElementById('list').innerHTML = `
+      <div class="empty">
+        <div class="big">没找到「${escapeHtml(query)}」</div>
+        <div class="hint">换个词试试</div>
+      </div>`;
+    return;
+  }
+
+  let html = '';
+  rows.forEach((p, i) => {
+    html += `<div class="row ${SEL === p.id ? 'sel' : ''}" onclick="pick('${p.id}')">
+      <div class="av ${AV[i % 4]}">${avOf(p.name)}</div>
+      <div class="body">
+        <div class="name-line">
+          <span class="nm">${p.name}</span>
+          ${p.id !== p.name ? `<span class="id">${p.id}</span>` : ''}
+          ${p.chief ? '<span class="tag-chief">总管</span>' : ''}
+        </div>
+        ${p.persona ? `<div class="persona">${p.persona}</div>` : ''}
+      </div>
+      <div class="right"><span class="arrow">›</span></div>
+    </div>`;
+  });
+  document.getElementById('list').innerHTML = html;
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+/* ═══════════ 右栏：详情 ═══════════ */
+
+let SEL = null;   // 当前选中的 agent id
+
+/** 选一个人（窄屏时同时展开覆盖层） */
+function pick(id) {
+  SEL = id;
+  renderFull(document.getElementById('q')?.value || '');
+  renderDetail();
+  // ⚠️ 窄屏：给 .settings 加 show-detail，CSS 负责让详情盖上来
+  document.querySelector('.settings').classList.toggle('show-detail', !!id);
+}
+
+/** 窄屏「‹ 返回」*/
+function backToList() {
+  document.querySelector('.settings').classList.remove('show-detail');
+  SEL = null;
+  renderFull(document.getElementById('q')?.value || '');
+  renderDetail();
+}
+
+function renderDetail() {
+  const el = document.getElementById('detail');
+
+  if (!SEL) {
+    el.innerHTML = `
+      <div class="detail-empty">
+        <div class="ic">👤</div>
+        <div class="t">选一个伙伴看看</div>
+      </div>`;
+    return;
+  }
+
+  const p = PEOPLE.find(x => x.id === SEL);
+  if (!p) { SEL = null; return renderDetail(); }
+  const i = PEOPLE.indexOf(p);
+
+  el.innerHTML = `
+    <div class="d-back" onclick="backToList()">‹ 返回</div>
+    <div class="detail">
+      <div class="d-head">
+        <div class="d-av ${AV[i % 4]}">${avOf(p.name)}</div>
+        <div class="d-title">
+          ${
+            EDITING
+              ? `<input class="d-name-input" id="nick" value="${escapeHtml(p.name)}"
+                        onkeydown="nickKey(event)" onblur="saveNick()" autofocus />`
+              : `<div class="d-name d-name-edit" onclick="startEdit()" title="点一下改昵称">
+                   ${escapeHtml(p.name)}
+                   <span class="pencil">✏</span>
+                 </div>`
+          }
+          <div class="d-meta">
+            <span>${p.id}</span>
+            ${p.chief ? '<span class="sep">·</span><span style="color:var(--accent)">总管</span>' : ''}
+          </div>
+        </div>
+      </div>
+
+      <div class="d-sec">
+        <div class="d-sec-h">个性</div>
+        <div class="d-sec-body ${p.persona ? '' : 'muted'}">${p.persona || '未设定'}</div>
+      </div>
+
+      <div class="d-sec">
+        <div class="d-sec-h">评价</div>
+        ${
+          p.traits && p.traits.length
+            ? `<div class="chips">${p.traits.map(t => `<span class="chip">${escapeHtml(t)}</span>`).join('')}</div>`
+            : `<div class="d-sec-body muted">未填</div>`
+        }
+      </div>
+
+      <div class="d-note">
+        个性和评价<b>会注入它的 prompt</b>，所以创建后不可改（改了等于改人格）。<br>
+        真要改：自己编辑 <code>~/.legion/profiles/&lt;id&gt;/legion.toml</code>。
+      </div>
+
+      <div class="d-actions">
+        <button class="btn danger" onclick="askRemove()">移除</button>
+      </div>
+    </div>
+
+    <!-- ⭐ 移除的安全栏（GitHub 删 repo 那种） -->
+    <div class="modal-mask" id="mask">
+      <div class="confirm">
+        <div class="confirm-head">
+          <div class="confirm-title">⚠ 移除此伙伴</div>
+        </div>
+        <div class="confirm-body">
+          <div class="warnbox">
+            它会被<b>移进回收站</b>，不是真删 —— 记忆（人格）跟着目录一起过去，可以恢复。<br>
+            <span style="opacity:.75">位置：<code>~/.legion/trash/profiles/${p.id}-&lt;时间戳&gt;/</code></span>
+          </div>
+          <label>请输入它的 id <b>${p.id}</b> 确认：</label>
+          <input id="confirmId" placeholder="${p.id}" autocomplete="off"
+                 oninput="checkConfirm()" onkeydown="confirmKey(event)" />
+        </div>
+        <div class="confirm-foot">
+          <button class="btn ghost" onclick="cancelRemove()">取消</button>
+          <button class="btn danger" id="confirmBtn" disabled onclick="doRemove()">移进回收站</button>
+        </div>
+      </div>
+    </div>`;
+
+  if (EDITING) document.getElementById('nick')?.focus();
+}
+
+/* ── 昵称编辑 ── */
+let EDITING = false;
+
+function startEdit() {
+  EDITING = true;
+  renderDetail();
+}
+
+function nickKey(e) {
+  if (e.key === 'Enter') { e.preventDefault(); saveNick(); }
+  if (e.key === 'Escape') { EDITING = false; renderDetail(); }
+}
+
+function saveNick() {
+  const el = document.getElementById('nick');
+  if (!el) return;
+  const v = el.value.trim();
+  const p = PEOPLE.find(x => x.id === SEL);
+  if (p && v && v !== p.name) p.name = v;   // 空值不保存（昵称不能空）
+  EDITING = false;
+  renderFull(document.getElementById('q')?.value || '');
+  renderDetail();
+}
+
+/* ── 移除的安全栏 ── */
+function askRemove() {
+  document.getElementById('mask')?.classList.add('on');
+  document.getElementById('confirmId')?.focus();
+}
+
+function cancelRemove() {
+  document.getElementById('mask')?.classList.remove('on');
+  const inp = document.getElementById('confirmId');
+  if (inp) inp.value = '';
+  const btn = document.getElementById('confirmBtn');
+  if (btn) btn.disabled = true;
+}
+
+/** 输入必须**逐字等于** agent id 才解锁按钮 */
+function checkConfirm() {
+  const inp = document.getElementById('confirmId');
+  const btn = document.getElementById('confirmBtn');
+  if (!inp || !btn) return;
+  btn.disabled = inp.value.trim() !== SEL;
+}
+
+function confirmKey(e) {
+  if (e.key === 'Escape') cancelRemove();
+}
+
+function doRemove() {
+  // 稿子里只演示流程 —— 真实现调 IPC，后端走 `ProfileStore::delete`（已实现软删除）
+  alert(`→ 移进回收站：~/.legion/trash/profiles/${SEL}-<时间戳>/`);
+}
+
+renderFull('');
+renderDetail();
+</script>
+</body>
+</html>
