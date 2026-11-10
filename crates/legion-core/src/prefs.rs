@@ -106,12 +106,21 @@ mod tests {
         b: Option<String>,
     }
 
-    fn tmp_dir(tag: &str) -> PathBuf {
-        let d =
-            std::env::temp_dir().join(format!("legion-prefs-test-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).expect("建测试目录");
-        d
+    /// 测试用的临时目录 —— **每次调用都是全新且唯一的一个**，`TempDir` drop 时自动删。
+    ///
+    /// ⚠️ **为什么这个 `tag` 现在只是「标签」而不是「唯一性来源」**（#319）：
+    /// 改之前格式串是 `legion-prefs-test-{tag}-{pid}`，唯一性**全靠人起不重名的 tag** ——
+    /// 而本文件和 `preferences.rs` 的格式串一字不差，tag 又有
+    /// `missing` / `roundtrip` / `broken` 三个重名 ⇒ 并行跑时互相 `remove_dir_all`，
+    /// 实测 `cargo test -p legion-core --lib` 三次有两次红。
+    ///
+    /// 现在唯一性由 `TempDir` 的**随机后缀**保证（结构保证），tag 只留下做可读性 ——
+    /// 将来有人新加测试又起了重名的 tag，**也不会再撞**。
+    ///
+    /// 顺带：`remove_dir_all` 那一步本来就没意义（目录是 `create_dir_all` 刚建的），
+    /// 却制造了一个「删完到再用之间」可以被别人踩的时间窗口 —— 现在整段消失。
+    fn tmp_dir(tag: &str) -> tempfile::TempDir {
+        tempfile::TempDir::with_prefix(&format!("legion-prefs-{tag}-")).expect("建测试目录")
     }
 
     fn sample() -> Sample {
@@ -123,14 +132,16 @@ mod tests {
 
     #[test]
     fn 文件不存在返回_none() {
-        let dir = tmp_dir("missing");
+        let base = tmp_dir("missing");
+        let dir = base.path();
         let r: Result<Option<Sample>, _> = load_json(&dir.join("nope.json"));
         assert_eq!(r, Ok(None));
     }
 
     #[test]
     fn 存了能读回来() {
-        let dir = tmp_dir("roundtrip");
+        let base = tmp_dir("roundtrip");
+        let dir = base.path();
         let p = dir.join("a.json");
         save_json(&p, &sample()).unwrap();
         let got: Option<Sample> = load_json(&p).unwrap();
@@ -139,7 +150,8 @@ mod tests {
 
     #[test]
     fn 空文件当成没配过() {
-        let dir = tmp_dir("empty");
+        let base = tmp_dir("empty");
+        let dir = base.path();
         let p = dir.join("a.json");
         std::fs::write(&p, "  \n\t ").unwrap();
         let r: Result<Option<Sample>, _> = load_json(&p);
@@ -148,7 +160,8 @@ mod tests {
 
     #[test]
     fn 坏_json_如实报错_不静默吞() {
-        let dir = tmp_dir("broken");
+        let base = tmp_dir("broken");
+        let dir = base.path();
         let p = dir.join("a.json");
         std::fs::write(&p, "{ not json").unwrap();
         let r: Result<Option<Sample>, _> = load_json(&p);
@@ -158,7 +171,8 @@ mod tests {
 
     #[test]
     fn 目录不存在时保存会自己建() {
-        let dir = tmp_dir("mkdir").join("x").join("y");
+        let base = tmp_dir("mkdir");
+        let dir = base.path().join("x").join("y");
         let p = dir.join("a.json");
         save_json(&p, &sample()).unwrap();
         assert!(p.exists());
@@ -166,7 +180,8 @@ mod tests {
 
     #[test]
     fn 保存后不留_tmp() {
-        let dir = tmp_dir("no-tmp");
+        let base = tmp_dir("no-tmp");
+        let dir = base.path();
         let p = dir.join("a.json");
         save_json(&p, &sample()).unwrap();
         assert!(!tmp_path(&p).exists());
@@ -174,7 +189,8 @@ mod tests {
 
     #[test]
     fn 落盘是格式化的_能看能_diff() {
-        let dir = tmp_dir("pretty");
+        let base = tmp_dir("pretty");
+        let dir = base.path();
         let p = dir.join("a.json");
         save_json(&p, &sample()).unwrap();
         let text = std::fs::read_to_string(&p).unwrap();
@@ -183,7 +199,8 @@ mod tests {
 
     #[test]
     fn 泛型对_map_也成立() {
-        let dir = tmp_dir("map");
+        let base = tmp_dir("map");
+        let dir = base.path();
         let p = dir.join("m.json");
         let mut m: BTreeMap<String, String> = BTreeMap::new();
         m.insert("k".into(), "v".into());
@@ -194,7 +211,8 @@ mod tests {
 
     #[test]
     fn 覆盖写不会读到混合内容() {
-        let dir = tmp_dir("overwrite");
+        let base = tmp_dir("overwrite");
+        let dir = base.path();
         let p = dir.join("a.json");
         save_json(
             &p,

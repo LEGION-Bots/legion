@@ -103,29 +103,39 @@ pub fn save(root: &Path, prefs_value: &Preferences) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    fn tmp_root(tag: &str) -> PathBuf {
-        let d =
-            std::env::temp_dir().join(format!("legion-prefs-test-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).expect("建测试目录");
-        d
+    /// 测试用的临时根目录 —— **每次调用都是全新且唯一的一个**，`TempDir` drop 时自动删。
+    ///
+    /// ⚠️ **为什么这个 `tag` 现在只是「标签」而不是「唯一性来源」**（#319）：
+    /// 改之前格式串是 `legion-prefs-test-{tag}-{pid}`，唯一性**全靠人起不重名的 tag** ——
+    /// 而本文件和 `prefs.rs` 的格式串一字不差，tag 又有
+    /// `missing` / `roundtrip` / `broken` 三个重名 ⇒ 并行跑时互相 `remove_dir_all`，
+    /// 实测 `cargo test -p legion-core --lib` 三次有两次红。
+    ///
+    /// 现在唯一性由 `TempDir` 的**随机后缀**保证（结构保证），tag 只留下做可读性 ——
+    /// 将来有人新加测试又起了重名的 tag，**也不会再撞**。
+    ///
+    /// 顺带：`remove_dir_all` 那一步本来就没意义（目录是 `create_dir_all` 刚建的），
+    /// 却制造了一个「删完到再用之间」可以被别人踩的时间窗口 —— 现在整段消失。
+    fn tmp_root(tag: &str) -> tempfile::TempDir {
+        tempfile::TempDir::with_prefix(&format!("legion-prefs-{tag}-")).expect("建测试目录")
     }
 
     #[test]
     fn 没有文件时返回_none() {
-        assert_eq!(load(&tmp_root("missing")), Ok(None));
+        assert_eq!(load(tmp_root("missing").path()), Ok(None));
     }
 
     #[test]
     fn submit_mode_往返() {
-        let root = tmp_root("roundtrip");
+        let dir = tmp_root("roundtrip");
+        let root = dir.path();
         let p = Preferences {
             submit_mode: Some("double-enter".into()),
             ..Default::default()
         };
-        save(&root, &p).unwrap();
+        save(root, &p).unwrap();
         assert_eq!(
-            load(&root).unwrap().unwrap().submit_mode.as_deref(),
+            load(root).unwrap().unwrap().submit_mode.as_deref(),
             Some("double-enter")
         );
     }
@@ -156,23 +166,24 @@ mod tests {
 
     #[test]
     fn 未知字段必须原样保留_否则版本回滚会丢设置() {
-        let root = tmp_root("unknown");
+        let dir = tmp_root("unknown");
+        let root = dir.path();
         // 模拟「新版本写了一个本模块不认识的偏好」
         std::fs::write(
-            path(&root),
+            path(root),
             r#"{"submitMode":"send","futurePref":"whatever","nested":{"a":1}}"#,
         )
         .unwrap();
 
-        let mut p = load(&root).unwrap().unwrap();
+        let mut p = load(root).unwrap().unwrap();
         assert_eq!(p.submit_mode.as_deref(), Some("send"));
         assert_eq!(p.unknown.len(), 2, "未知字段要留下来");
 
         // 写回 —— 未知字段必须还在
         p.submit_mode = Some("newline".into());
-        save(&root, &p).unwrap();
+        save(root, &p).unwrap();
 
-        let text = std::fs::read_to_string(path(&root)).unwrap();
+        let text = std::fs::read_to_string(path(root)).unwrap();
         assert!(
             text.contains("futurePref"),
             "写回时把未知字段弄丢了 = 用户设置被静默删除"
@@ -183,30 +194,33 @@ mod tests {
 
     #[test]
     fn 缺字段时用默认_而不是报错() {
-        let root = tmp_root("missing-field");
-        std::fs::write(path(&root), r#"{"futurePref":1}"#).unwrap();
-        let p = load(&root).unwrap().unwrap();
+        let dir = tmp_root("missing-field");
+        let root = dir.path();
+        std::fs::write(path(root), r#"{"futurePref":1}"#).unwrap();
+        let p = load(root).unwrap().unwrap();
         assert_eq!(p.submit_mode, None, "没有 submitMode ⇒ None ⇒ 前端用默认");
     }
 
     #[test]
     fn 坏_json_如实报错() {
-        let root = tmp_root("broken");
-        std::fs::write(path(&root), "{ bad").unwrap();
-        assert!(load(&root).is_err());
+        let dir = tmp_root("broken");
+        let root = dir.path();
+        std::fs::write(path(root), "{ bad").unwrap();
+        assert!(load(root).is_err());
     }
 
     #[test]
     fn 跟_hotkeys_是两个文件_互不覆盖() {
-        let root = tmp_root("separate");
+        let dir = tmp_root("separate");
+        let root = dir.path();
         // hotkeys 自己的文件
         let mut hk = std::collections::BTreeMap::new();
         hk.insert("chat.abort".to_string(), Some("Mod+.".to_string()));
-        crate::hotkeys::save(&root, &hk).unwrap();
+        crate::hotkeys::save(root, &hk).unwrap();
 
         // preferences 自己的文件
         save(
-            &root,
+            root,
             &Preferences {
                 submit_mode: Some("send".into()),
                 ..Default::default()
@@ -217,7 +231,7 @@ mod tests {
         assert!(root.join("hotkeys.json").exists());
         assert!(root.join(FILE_NAME).exists());
         // 两个都能读回来
-        assert!(crate::hotkeys::load(&root).unwrap().is_some());
-        assert!(load(&root).unwrap().is_some());
+        assert!(crate::hotkeys::load(root).unwrap().is_some());
+        assert!(load(root).unwrap().is_some());
     }
 }
