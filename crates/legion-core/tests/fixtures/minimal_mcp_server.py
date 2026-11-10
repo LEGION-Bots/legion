@@ -28,7 +28,9 @@ MCP over stdio：一行一个 JSON-RPC，响应写到 stdout。
 """
 
 import json
+import os
 import sys
+import time
 
 PROTOCOL_VERSION = "2024-11-05"
 
@@ -150,6 +152,14 @@ def _ok(req_id, text):
 
 
 def main():
+    # ⚠️ **只为测试用**：让「并发 vs 串行」能测出差别（#314 批 1）
+    #
+    # 不 sleep 的话内置/这个 fixture 都是毫秒级，串行和并发量不出差异，
+    # 那种测试就是假绿。给个可配的延迟，串行 2 个 ≈ 2×delay，并发 ≈ delay。
+    delay_ms = int(os.environ.get("LEGION_FIXTURE_STARTUP_DELAY_MS", "0"))
+    if delay_ms > 0:
+        time.sleep(delay_ms / 1000.0)
+
     log("[minimal] 起来了，等握手")
     for line in sys.stdin:
         line = line.strip()

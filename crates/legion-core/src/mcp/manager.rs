@@ -28,6 +28,7 @@
 //! 别合并成一列 —— **来源是信息**（授权表只管工作台那一列，D14）。
 
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 
@@ -126,16 +127,8 @@ impl McpManager {
             return Ok(());
         }
 
-        let transport = match from_config(&entry.config.transport) {
-            Ok(t) => t,
-            Err(e) => {
-                entry.status = McpServerStatus::Failed { why: e.to_string() };
-                return Err(e);
-            }
-        };
-        let mut client = McpClient::new(transport);
-        match client.connect() {
-            Ok(cap) => {
+        match connect_one(&entry.config) {
+            Ok((client, cap)) => {
                 entry.status = McpServerStatus::Ready(cap);
                 entry.client = Some(client);
                 Ok(())
@@ -160,6 +153,13 @@ impl McpManager {
 
     pub fn status(&self, id: &str) -> Option<&McpServerStatus> {
         self.servers.get(id).map(|e| &e.status)
+    }
+    /// 这个 server 在配置里**启用了吗**（`None` = 压根没注册）。
+    ///
+    /// ⚠️ `attach` 必须查它 —— 否则 agent 一 attach，`start` 就把一个
+    /// **人明确关掉的** server 拉起来了 ⇒ enable/disable 形同虚设。
+    pub fn is_enabled(&self, id: &str) -> Option<bool> {
+        self.servers.get(id).map(|e| e.config.enabled)
     }
 
     /// 拿一个**就绪** server 的能力面（没就绪 ⇒ `None`）。
@@ -277,6 +277,185 @@ impl McpManager {
     }
 }
 
+// ============ 启动即拉起（#314 批 1）============
+
+/// 连一个 server（**不碰 manager**）—— 从配置到「客户端 + 能力面」。
+///
+/// ⚠️ 单独抽出来是为了**并发**：这一步慢（spawn + 握手，`uvx` 冷启动好几秒），
+/// 而它**不需要 `&mut McpManager`** —— 不握着锁就能并行跑完再统一收编。
+fn connect_one(config: &McpServerConfig) -> Result<(McpClient, ServerCapability), McpError> {
+    let transport = from_config(&config.transport)?;
+    let mut client = McpClient::new(transport);
+    let cap = client.connect()?;
+    Ok((client, cap))
+}
+
+/// 一次批量启动的账（调用方据此打日志 / 报错）。
+#[derive(Debug, Default)]
+pub struct StartReport {
+    /// 真的起来了的
+    pub started: Vec<String>,
+    /// 本来就在跑、没动它的（`start` 幂等 —— 有状态的 server 不能被重建）
+    pub already: Vec<String>,
+    /// 按配置跳过的（`enabled = false`）
+    pub disabled: Vec<String>,
+    /// 起不来的：id → 原因
+    pub failed: Vec<(String, String)>,
+}
+
+impl StartReport {
+    /// 起失败了吗（**不等于**启动流程失败 —— 一个坏的 server 不该拖垮平台）
+    pub fn has_failures(&self) -> bool {
+        !self.failed.is_empty()
+    }
+}
+
+/// ⭐ **启动所有启用的 server**（legion 起来时调一次，#314 批 1）。
+///
+/// ## 为什么是自由函数、接 `Arc<Mutex<..>>` 而不是 `&mut self`
+///
+/// 慢的动作（spawn + 握手）**必须在锁外面做**。捏着锁跑完整个启动的话：
+///
+/// ```text
+/// 前端启动 → invoke("listMcpServers") → 等锁 → 等所有 server 起来（可能十几秒）
+/// ```
+///
+/// ⇒ 界面白屏，而且看起来像「卡死」。所以分三段：
+///
+/// | 段 | 持锁？ | 干什么 |
+/// |---|---|---|
+/// | ① 挑选 | ✅ 极短 | 捞出「启用且没起」的配置 |
+/// | ② 并发连 | ❌ **不持锁** | 每个一个线程，各自 spawn + 握手 |
+/// | ③ 收编 | ✅ 极短 | 把连上的塞进注册表 |
+///
+/// ## 三条约束（#314 §11.5）
+///
+/// 1. **并发**，不串行 —— 串行起 N 个就是 N 倍等待
+/// 2. **起不来不阻塞别人** —— 一个坏 server 落 `failed`，其余照常起
+/// 3. **如实记账** —— `failed` 里带原因，**不许报成「不存在」**
+pub fn start_all(shared: &Arc<Mutex<McpManager>>) -> StartReport {
+    let mut report = StartReport::default();
+
+    // ① 挑：启用 + 还没起（幂等：Ready 的不重连 —— 有状态 server 重建 = 清库）
+    let mut todo: Vec<McpServerConfig> = Vec::new();
+    match shared.lock() {
+        Ok(mgr) => {
+            // ⚠️ 直接吃 `list()` 给的三元组 —— 别在里面再 `mgr.servers[id]`
+            //    （`list()` 已经借着 mgr 了，再索引一次是双重借用，编译不过）
+            for (id, cfg, st) in mgr.list() {
+                if !cfg.enabled {
+                    report.disabled.push(id.to_string());
+                } else if matches!(st, McpServerStatus::Ready(_)) {
+                    report.already.push(id.to_string());
+                } else {
+                    todo.push(cfg.clone());
+                }
+            }
+        }
+        // ⚠️ 锁中毒不是「没法启动」—— 是「有人 panic 过」。如实报，别静默当成功。
+        Err(_) => {
+            report
+                .failed
+                .push(("<manager>".to_string(), "MCP manager 锁中毒".to_string()));
+            return report;
+        }
+    }
+
+    if todo.is_empty() {
+        return report;
+    }
+
+    // ② 并发连（**锁已经放掉了**）
+    let mut connected: Vec<(String, McpClient, ServerCapability)> = Vec::new();
+    let mut failed: Vec<(String, String)> = Vec::new();
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = todo
+            .iter()
+            .map(|cfg| scope.spawn(move || (cfg.id.clone(), connect_one(cfg))))
+            .collect();
+        for h in handles {
+            match h.join() {
+                Ok((id, Ok((client, cap)))) => connected.push((id, client, cap)),
+                Ok((id, Err(e))) => failed.push((id, e.to_string())),
+                // 线程 panic 了 —— 别把 panic 吞成「没起来」，要说清是崩了
+                Err(_) => failed.push(("<unknown>".to_string(), "连接线程 panic".to_string())),
+            }
+        }
+    });
+
+    // ③ 收编
+    match shared.lock() {
+        Ok(mut mgr) => {
+            for (id, client, cap) in connected {
+                if let Some(entry) = mgr.servers.get_mut(&id) {
+                    entry.status = McpServerStatus::Ready(cap);
+                    entry.client = Some(client);
+                    report.started.push(id);
+                }
+            }
+        }
+        Err(_) => {
+            report
+                .failed
+                .push(("<manager>".to_string(), "MCP manager 锁中毒".to_string()));
+        }
+    }
+    report.failed.extend(failed);
+    report
+}
+
+/// ⭐ **在后台线程里跑 [`start_all`]**（legion 启动时**不该等 MCP**）。
+///
+/// ## 为什么要单开线程
+///
+/// `uvx` 类的 server 冷启动好几秒。同步跑 ⇒ **窗口要等它**才显示，
+/// 用户看到的是「点了图标没反应」。而窗口先出来、server 在后台陆续就绪，
+/// 体验差的是「工具晚几秒可用」，不是「整个 app 起不来」。
+///
+/// ⚠️ **线程由 core 开，不由壳开** —— `src-tauri` 只放窗口 + IPC 转发，
+/// 这条在 AGENTS.md §1.2 铁律 2。
+///
+/// 返回 `JoinHandle` 让调用方能选：要么不管（`let _ =`，正常启动路径），
+/// 要么在测试 / 探针里 join 拿账。
+pub fn spawn_start_all(
+    shared: Arc<Mutex<McpManager>>,
+) -> std::io::Result<std::thread::JoinHandle<StartReport>> {
+    std::thread::Builder::new()
+        .name("mcp-start-all".to_string())
+        .spawn(move || {
+            let report = start_all(&shared);
+            log_report(&report);
+            report
+        })
+}
+
+/// 把一次启动的账**打成人能看的日志**。
+///
+/// 判据（AGENTS.md §2.6）：**用户报「某个 MCP 没了」时，这几行能帮我定位吗？**
+/// —— 能：谁起了、谁按配置跳过、谁挂了以及为什么。
+fn log_report(r: &StartReport) {
+    if r.already.is_empty() && r.started.is_empty() && r.disabled.is_empty() && r.failed.is_empty()
+    {
+        return;
+    }
+    eprintln!(
+        "[legion] MCP 启动：{} 个已在跑，{} 个拉起，{} 个按配置停用",
+        r.already.len(),
+        r.started.len(),
+        r.disabled.len()
+    );
+    if !r.disabled.is_empty() {
+        eprintln!(
+            "[legion] MCP 停用（enabled = false）：{}",
+            r.disabled.join(", ")
+        );
+    }
+    // ⚠️ 失败**逐条**带原因 —— 「failed」三个字不算日志
+    for (id, why) in &r.failed {
+        eprintln!("[legion] MCP 起不来 {id}：{why}");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -286,6 +465,7 @@ mod tests {
         // 命令故意用一个**不存在的程序** —— 这些测只碰"注册表"逻辑，
         // 不 spawn 任何东西（真进程验证走 examples/）。
         McpServerConfig {
+            enabled: true,
             id: id.into(),
             name: id.to_uppercase(),
             transport: McpTransport::Stdio {

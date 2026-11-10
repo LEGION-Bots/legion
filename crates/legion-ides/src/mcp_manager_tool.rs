@@ -230,6 +230,7 @@ impl LegionMcpTool {
         };
 
         let config = McpServerConfig {
+            enabled: true,
             id: id.clone(),
             name: args
                 .get("name")
@@ -422,7 +423,7 @@ impl LegionMcpTool {
         let id = self.require_id(args)?;
         let agent = self.require_agent()?.to_string();
 
-        // ⚠️ lazy start：没起就先起（这是 attach 的副作用，不是独立动作）
+        // ⚠️ lazy start：没起就先起（这是 attach 的**兜底**，不是主路径）
         let started_now = {
             let mut mgr = self
                 .manager
@@ -431,10 +432,22 @@ impl LegionMcpTool {
             let Some(status) = mgr.status(&id) else {
                 return Err(anyhow::anyhow!("没有叫 {id:?} 的 server —— 先 install 它"));
             };
+            // ⚠️ **人关掉的不能 attach**（#314 §11.2 进程层）
+            //
+            // 不挡的话，下面那行 `start` 会把一个**人明确 disable 的** server
+            // 拉起来 ⇒ enable/disable 形同虚设（agent 绕过人的开关 = 提权）。
+            if !mgr.is_enabled(&id).unwrap_or(false) {
+                return Err(anyhow::anyhow!(
+                    "server {id:?} 已被停用（enabled = false）—— \
+                     这是**人的**开关，agent 改不了；要用来得让用户先启用它"
+                ));
+            }
             if matches!(status, McpServerStatus::Ready(_)) {
                 false
             } else {
-                // Failed / Stopped 都试着起一次（Failed 允许重试）
+                // 兜底：正常情况启动时已经拉起（#314 批 1），这里只处理
+                // 「起过一次但挂了」和「启动那一刻还没起完」。
+                // ⚠️ 这**不是**懒启动的主路径 —— 主路径是 legion 启动即拉起。
                 mgr.start(&id)
                     .map_err(|e| anyhow::anyhow!("server {id:?} 起不来：{e}"))?;
                 true

@@ -174,11 +174,23 @@ struct TomlConfig {
     // 那正是 workbuddy 的病（静默吃掉 tdesign）—— 用户以为配了，实际没生效。
     //
     // ⇒ 判据：**不认识的字段报错（挡打错），认识的但不支持的字段警告（不挡人）。**
-    /// ides 的「起不起」（配置层）。**legion 不用它** ——
-    /// 见 issue #175：`attach`/`detach` 直接回答「进不进上下文」，
-    /// 不需要绕道「起不起进程」。载入时忽略 + 警告。
-    #[serde(default)]
-    enabled: Option<bool>,
+    /// 本平台**要不要跑它**（配置层）。缺省 `true`。
+    ///
+    /// ## ⚠️ 2026-11-10 起**不再忽略**（#314 §11.2 进程层）
+    ///
+    /// 以前这里被忽略，因为「legion 一个 server 都不起」——
+    /// 那时候它确实没意义。**改成启动即拉起之后，它就有意义了**：
+    /// 不认它 ⇒ 用户写了 `enabled = false` 的 server 照样被拉起来。
+    ///
+    /// 它跟 `attach`/`detach` 是**两个维度**（#175 那条「不靠起停进程控制上下文」
+    /// 说的是「别用起停进程去实现 attach」，不是「不许有 enable」）：
+    ///
+    /// | 层 | 动作 | 回答什么 | 谁改 |
+    /// |---|---|---|---|
+    /// | 进程层 | enable/disable | 这台机器上跑不跑 | **只有人** |
+    /// | 上下文层 | attach/detach | 这个 agent 挂哪几把 | agent |
+    #[serde(default = "crate::domain::mcp::enabled_by_default")]
+    enabled: bool,
 
     /// ides 的工具名过滤（通配符）。**legion 还没实现**。
     /// ⚠️ 忽略它意味着这个 server 的工具会**全量**暴露给 agent ——
@@ -331,14 +343,10 @@ pub fn load_one(path: &Path) -> Result<(McpServerConfig, Vec<String>), String> {
     };
 
     // ── 见「已知但不支持」那几个字段的警告收集 ──
+    //
+    // ⚠️ `enabled` **不在这个名单里了**（2026-11-10）：它现在真生效
+    //    ⇒ 再报「被忽略」就是撒谎。
     let mut warnings = Vec::new();
-    if cfg.enabled.is_some() {
-        warnings.push(
-            "`enabled` 被忽略 —— legion 没有 enable/disable（见 #175：\
-             用 attach/detach 控制「进不进上下文」，不靠起停进程）"
-                .to_string(),
-        );
-    }
     if !cfg.exclude.is_empty() {
         warnings.push(format!(
             "`exclude`（{} 条）被忽略 —— legion 还没实现工具名过滤 ⇒ \
@@ -352,6 +360,7 @@ pub fn load_one(path: &Path) -> Result<(McpServerConfig, Vec<String>), String> {
 
     Ok((
         McpServerConfig {
+            enabled: cfg.enabled,
             id: id.clone(),
             // ⚠️ name 省略时退化成 id —— 一个文件只写 transport 也能用
             name: cfg.name.unwrap_or(id),
@@ -656,6 +665,7 @@ args = ["-y", "demo-mcp"]
 
         let mut m = McpManager::new();
         m.register(McpServerConfig {
+            enabled: true,
             id: "same".into(),
             name: "手工注册的".into(),
             transport: McpTransport::Stdio {
@@ -955,19 +965,30 @@ GITEA_ACCESS_TOKEN = "${LEGION_TEST_GITEA_TOKEN}"
         );
         assert!(!r.has_failures());
 
-        // ⚠️ 三个字段都被忽略，且**每条都有警告**（不许静默）
-        assert_eq!(r.warnings.len(), 3, "警告数不对：{:?}", r.warnings);
+        // ⚠️ `enabled` **不再**警告了（2026-11-10 起它真生效，见 #314 批 1）
+        //
+        // 这条断言是**反向**的：以前断言「必须警告」，现在要断言「不许再警告」——
+        // 否则就是在告诉用户「你配的 enabled 被忽略了」，而它其实生效了，那是撒谎。
+        assert!(
+            !r.warnings.iter().any(|w| w.message.contains("enabled")),
+            "enabled 已经生效，不该再报被忽略：{:?}",
+            r.warnings
+        );
+        // 剩下两个（exclude / guidance）仍然不支持 ⇒ 仍然要警告
+        assert_eq!(r.warnings.len(), 2, "警告数不对：{:?}", r.warnings);
         let joined: String = r
             .warnings
             .iter()
             .map(|w| w.message.as_str())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(joined.contains("enabled"), "{joined}");
         assert!(joined.contains("exclude"), "{joined}");
         assert!(joined.contains("guidance"), "{joined}");
         // ⚠️ exclude 的警告要说清后果（工具会全量暴露）
         assert!(joined.contains("全量"), "exclude 要说清后果：{joined}");
+
+        // ⭐ enabled 被**真读进来**了（不是忽略、也不是默认值兜住的）
+        assert!(m.list()[0].1.enabled, "enabled = true 应该被读进配置");
 
         // env 展开了
         let cfg = m.list()[0].1;

@@ -907,6 +907,24 @@ fn main() {
         }
     }
 
+    // ⭐ **启动即拉起**（#314 批 1，2026-11-10）
+    //
+    // ## 为什么必须在这儿拉起（而不是等 attach）
+    //
+    // 以前是**懒启动**：没人 attach 就不起进程。代价不是「慢」，是
+    // **`tools/list` 根本拿不到** ⇒ capability 空 ⇒ HUD 和 `legion-mcp list`
+    // 都报不出工具 ⇒ agent 读成「这东西不存在」，而它其实存在。
+    //
+    // 判据：**对 agent 可见的每一条信息，都必须指得回一个当下真实的状态。**
+    //
+    // ## 为什么在后台线程
+    //
+    // `uvx` 冷启动好几秒，同步跑的话窗口要等它才出来。
+    // 线程由 core 开（`spawn_start_all`）—— 壳不写后台线程（铁律 2）。
+    //
+    // ⚠️ 起不来**不阻塞**：坏 server 落 `failed` 打日志，其余照常起。
+    let _ = legion_core::mcp::spawn_start_all(Arc::clone(&mcp));
+
     let agent_state = match agent_cmds::AgentService::new(
         chat_log_db,
         Arc::clone(&mcp),
