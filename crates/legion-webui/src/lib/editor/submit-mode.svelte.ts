@@ -110,7 +110,27 @@ export function ipcPreferencesStorage(): SubmitModeStorage {
       } catch {
         /* 读不到就当空的 —— 至少把这次改动存下去 */
       }
-      await ipc.call("writePreferences", { prefs: { ...current, submitMode: mode as SubmitMode } });
+      /**
+       * ⚠️ **必须看返回值**（2026-11-10）。
+       *
+       * Rust 侧 `write_preferences` 返回 `bool`：`false` = 写盘失败
+       * （目录不可写 / 序列化出错）—— 它**不会 reject**，所以
+       * 光 `.catch()` 一个字都接不到，失败完全无声。
+       *
+       * 而调用方 `set()` 只关心「内存改了没」，不关心落盘结果 ⇒
+       * 这条如果不在这里报出来，**「存不住」就是永久的静默 bug**
+       * （实测代价：`~/.legion/preferences.json` 从来没被创建过，
+       *   而所有测试全绿）。
+       *
+       * ⇒ 转成 reject，让 `set()` 的 catch 能记一笔（见那边的注释）。
+       */
+      const ok = await ipc.call("writePreferences", {
+        prefs: { ...current, submitMode: mode as SubmitMode },
+      });
+      if (!ok) {
+        // i18n-exempt: 开发者看的异常文案，只进 console，不上屏
+        throw new Error("writePreferences 返回 false（写盘失败）");
+      }
     },
   };
 }
@@ -149,8 +169,19 @@ export function createSubmitModeStore(
   /** 内存里的值立刻生效，落盘异步（失败不打扰用户） */
   function set(next: SubmitMode): void {
     value = next;
-    void storage.save(next).catch(() => {
-      /* 存不住 = 下次启动丢，但这次操作是成功的 —— 不弹错 */
+    /**
+     * ⚠️ **失败要记日志，不能吞干净**（2026-11-10）。
+     *
+     * 「不弹错」是对的（用户点一下就该看到变化，不该被磁盘问题打断），
+     * 但「一句都不留」是错的 —— 正是这个吞掉让
+     * 「`writePreference` 参数名对不上 ⇒ 从来存不进去 ⇒ 重开就重置」
+     * 这个 bug 活得毫无痕迹（改了半年没人发现）。
+     *
+     * ⇒ 走 `console.error`：`logging_bridge` 会把它落进日志文件，
+     * 而且**界面上不打扰用户**（同一套判据用在下面 `load()` 的 catch）。
+     */
+    void storage.save(next).catch((e) => {
+      console.error("[legion] 回车发送方式没存住（本次生效，重启后会丢）：", e);
     });
   }
 

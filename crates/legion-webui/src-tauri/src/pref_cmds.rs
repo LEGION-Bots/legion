@@ -40,9 +40,34 @@ pub fn read_preferences() -> Option<Preferences> {
 /// 写偏好设置。
 ///
 /// `false` = 没存住。⚠️ **前端不该因此报错** —— 内存里已经生效了。
+///
+/// ## ⚠️⚠️ 参数名叫 `prefs` 而不是 `prefs_value`（2026-11-10 修复）
+///
+/// `#[tauri::command]` 生成的 wrapper 带 `rename_all = "camelCase"`
+/// ⇒ Rust 侧的 `prefs_value` 会期待前端传 **`prefsValue`**。
+/// 而契约（`contract.ts`）和调用方传的是 **`prefs`** ⇒ key 对不上
+/// ⇒ Tauri 报「missing required key」⇒ `submit-mode` 的 `set()` 里
+/// `.catch(() => {})` 把它吞了。
+///
+/// ### 症状有多静
+///
+/// · 界面上勾选**立刻生效**（内存里改了）
+/// · 但 `~/.legion/preferences.json` **根本没被创建过**（一次都没存成）
+/// · 重开应用 ⇒ 又是默认档位 ⇒ 用户报「这玩意儿没有记忆能力」
+///
+/// ### 为什么快通道 / 单测都抓不到
+///
+/// mock adapter 的 `writePreferences: async ({ prefs }) => ...`
+/// **跟着错的那一侧写的**（它只能对齐契约，看不到 Rust 签名）
+/// ⇒ mock 与前端互相印证、一致地错，测试全绿。
+///
+/// ### 为什么改成单词而不是把前端改成 `prefsValue`
+///
+/// 单词没有大小写转换环节 ⇒ **这个坑从结构上不存在**。
+/// 同一个文件里的 `write_hotkeys(bindings)` 就是先例（它一直是好的）。
 #[tauri::command]
-pub fn write_preferences(prefs_value: Preferences) -> bool {
-    match preferences::save(&data_root(), &prefs_value) {
+pub fn write_preferences(prefs: Preferences) -> bool {
+    match preferences::save(&data_root(), &prefs) {
         Ok(()) => true,
         Err(e) => {
             eprintln!("[legion] 偏好设置保存失败（本次生效，重启后会丢）：{e}");
