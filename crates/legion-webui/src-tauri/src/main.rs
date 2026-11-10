@@ -707,6 +707,15 @@ fn build_main_window(app: &tauri::App) -> tauri::Result<tauri::WebviewWindow> {
         // ↓ 以下对应原来 tauri.conf.json 的 app.windows[0]
         .title("legion")
         .inner_size(1280.0, 800.0)
+        // ⭐ 最小窗口 480×560（v17 / #321，煊 2026-11-10 拍板）。
+        //
+        // 这不是「限制用户」，是把「三档」变成**完整的**三档：
+        // 没有下限时，窗口能被拖到 100px 宽 —— 那是一个「比小档还小」的**第四态**，
+        // 界面在那一档没有任何合理表达，却得为它单独设计（或者干脆崩）。
+        //
+        // 480 = 小档下聊天区最小可读宽（375）+ 图标栏（56）+ 边距，刚好放得下。
+        // 560 是竖向：够放下「抬头 + 一轮对话 + 输入框」，再矮就只剩滚动条。
+        .min_inner_size(480.0, 560.0)
         .resizable(true)
         .on_navigation(move |url| {
             let ok = navigates_within_legion(url, is_dev);

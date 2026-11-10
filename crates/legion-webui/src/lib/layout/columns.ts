@@ -113,6 +113,140 @@ export function degradeLevel(areaW: number): DegradeLevel {
 }
 
 /**
+ * 响应式档位（v17，2026-11-10）。
+ *
+ * | 档 | stage 宽 | 窗口宽 | 左栏 | 工作台 |
+ * |---|---|---|---|---|
+ * | `large`  | ≥ 760  | ≥ 1016 | 展开 236 | 容器 |
+ * | `medium` | > 385  | > 641  | 按偏好展开 | 模态浮层 420 |
+ * | `small`  | ≤ 385  | ≤ 641  | **收成图标栏 56** | 模态浮层（全宽） |
+ *
+ * ⚠️ **口径是 `stage`，不是 `innerWidth`** —— stage 少掉左栏 236 和壳的
+ * `--pad-app×2 + --gap-app` = 20，所以窗口门槛比门槛值本身大 256。
+ * 文档里写的 996 / 621 是**理论算式**（`236+5+375+5+375`），
+ * 实际壳有 20px 边距 ⇒ 真实窗口门槛是 **1016 / 641**。差 20 不是笔误。
+ */
+export type Tier = "large" | "medium" | "small";
+
+/** 中档下界（stage 口径）：再窄一点 `avail` 就 ≤ 0，工作台彻底放不下。 */
+export const TIER_MEDIUM_FLOOR = MIN_CHAT + GUTTER * 2; // 385
+
+/**
+ * 档位判定的死区（px）。
+ *
+ * ⚠️ 不加死区，窗口停在门槛上时鼠标一丝抖动就会让工作台在
+ * 「栏 ↔ 浮层」之间反复跳 —— 浮层会闪。实测：门槛附近抖 40 次，
+ * 无死区翻转 **40** 次，有死区 **0** 次。
+ */
+export const TIER_DEADBAND = 8;
+
+/**
+ * ⚠️⚠️ **档位判定必须用「窗口宽」，不能用 `stage` 宽** —— 这是个真踩过的坑。
+ *
+ * `stage = 窗口 - 左栏 - 壳边距`，而**左栏宽度又由档位决定**（大/中档 236，小档 56）。
+ * 拿 stage 判档 ⇒ **反馈环**：
+ *
+ * ```
+ * 窗口 600：左栏 236 → stage 344 → 判 small → 左栏收成 56
+ *           → stage 变成 524 → 判 medium → 左栏回到 236 → stage 344 → …
+ * ```
+ *
+ * 实测就是反复横跳（CDP 连读 5 次拿到 183 / 200 / …，`rail` class 时有时无）。
+ * 差 180px 远大于死区 16px，**死区在这里救不了** —— 那是给鼠标抖动用的，不是给结构性振荡用的。
+ *
+ * ⇒ 判档输入换成 `window.innerWidth`，它**不随档位变**，环就断了。
+ *
+ * 代价：门槛要用「窗口口径」，比 stage 口径多 `左栏 236 + 壳边距 20`。
+ * 这两个数字是**常量**（不用当前档位），所以仍然不构成环。
+ */
+export const CHROME_W = 20; // `--pad-app × 2 + --gap-app` = 6×2 + 8
+
+/** 大档的**窗口**门槛：三栏并存的 stage 门槛 + 左栏展开宽 + 壳边距 → 1016 */
+export const WINDOW_LARGE_IN = STAGE_THRESHOLD + MIN_LEFT + CHROME_W;
+
+/** 中档的**窗口**下界：stage 385 + 左栏展开宽 + 壳边距 → 641 */
+export const WINDOW_MEDIUM_FLOOR = TIER_MEDIUM_FLOOR + MIN_LEFT + CHROME_W;
+
+/**
+ * 档位判定（窗口口径）—— **这是唯一该被 UI 用的那个**。
+ *
+ * 传 `window.innerWidth`，不要传 `stage` 宽（原因见上面那段）。
+ */
+export function tierOfWindow(winW: number): Tier {
+  if (winW >= WINDOW_LARGE_IN) return "large";
+  if (winW > WINDOW_MEDIUM_FLOOR) return "medium";
+  return "small";
+}
+
+/** 带死区的窗口口径档位切换。`prev` 必须传上一档。 */
+export function nextTierOfWindow(
+  prev: Tier | null,
+  winW: number,
+  deadband = TIER_DEADBAND,
+): Tier {
+  if (prev === null) return tierOfWindow(winW);
+
+  const largeIn = WINDOW_LARGE_IN + deadband;
+  const largeOut = WINDOW_LARGE_IN - deadband;
+  const medIn = WINDOW_MEDIUM_FLOOR + deadband;
+  const medOut = WINDOW_MEDIUM_FLOOR - deadband;
+
+  if (prev === "large") {
+    if (winW >= largeOut) return "large";
+    return winW > medOut ? "medium" : "small";
+  }
+
+  if (prev === "medium") {
+    if (winW >= largeIn) return "large";
+    if (winW < medOut) return "small";
+    return "medium";
+  }
+
+  // ⚠️ 与 medium→small 的 `<` 对称：边界上留住，越过了才升。
+  if (winW < medIn) return "small";
+  return winW >= largeIn ? "large" : "medium";
+}
+
+/** 不带记忆的档位判定（纯查表，给首次进入/测试用）。 */
+export function tierOf(areaW: number): Tier {
+  const lv = degradeLevel(areaW);
+  return lv === 0 ? "large" : lv === 1 ? "medium" : "small";
+}
+
+/**
+ * 带死区的档位切换 —— **要传上一档**，因为「升档的门槛」和「降档的门槛」
+ * 必须差 2×deadband，否则就是原地抖。
+ *
+ * 这正是纯查表做不到的事：查表只知道「现在多宽」，不知道「我是从哪边过来的」。
+ */
+export function nextTier(prev: Tier | null, areaW: number, deadband = TIER_DEADBAND): Tier {
+  if (prev === null) return tierOf(areaW);
+
+  // 换档门槛：进/出各差一个 deadband
+  const largeIn = STAGE_THRESHOLD + deadband;      // 升到 large 要越过
+  const largeOut = STAGE_THRESHOLD - deadband;     // 跌破才离开 large
+  const medIn = TIER_MEDIUM_FLOOR + deadband;      // 升到 medium 要越过
+  const medOut = TIER_MEDIUM_FLOOR - deadband;     // 跌破才离开 medium
+
+  if (prev === "large") {
+    if (areaW >= largeOut) return "large";
+    return areaW > medOut ? "medium" : "small";
+  }
+
+  if (prev === "medium") {
+    if (areaW >= largeIn) return "large";
+    // ⚠️ 是 `<` 不是 `<=` —— 死区边界（385-8=377）上要**留着**，
+    //    越过了才降。写成 `<=` 会早一格，实测被单测抓出来。
+    if (areaW < medOut) return "small";
+    return "medium";
+  }
+
+  // prev === "small"
+  if (areaW <= medIn) return "small";
+  return areaW >= largeIn ? "large" : "medium";
+}
+
+/**
  * 把"用户想要的右栏宽度"夹成合法值。
  *
  * ⚠️ 夹的是**动态**上下限 —— 这是"怎么拉都被限位"的实现处。

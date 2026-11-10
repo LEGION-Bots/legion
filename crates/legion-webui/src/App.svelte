@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import { t } from "$lib/i18n/index.svelte";
   import { ipc } from "$lib/ipc";
   import type { AgentStreamEvent } from "$lib/ipc";
@@ -23,7 +23,15 @@
   import AppShell from "$lib/components/AppShell.svelte";
   import Sidebar from "$lib/components/Sidebar.svelte";
   import { getLayoutStore } from "$lib/layout/layout.svelte";
-  import { rightLimits, clampRightWidth, GUTTER, MIN_LEFT } from "$lib/layout/columns";
+  import {
+    rightLimits,
+    clampRightWidth,
+    nextTierOfWindow,
+    tierOfWindow,
+    GUTTER,
+    MIN_LEFT,
+    type Tier,
+  } from "$lib/layout/columns";
   import ChatPane from "$lib/components/ChatPane.svelte";
   import WorkbenchPane from "$lib/components/WorkbenchPane.svelte";
   import StateWall from "$lib/components/StateWall.svelte";
@@ -92,21 +100,71 @@
    */
   let stageW = $state(0);
   let stageEl = $state<HTMLElement | null>(null);
+
+  /**
+   * ⭐ **窗口宽** —— 只给「档位判定」用，不要拿去算栏宽。
+   *
+   * ⚠️ 跟 `stageW` 是两个不同的量，**不能混用**：
+   * - `stageW`（= `.stage` 的实测宽）→ 算右栏/聊天宽，因为那是真的可用宽度
+   * - `winW`（= `window.innerWidth`）→ 判档位，因为它**不随档位变化**
+   *
+   * 混用会造成反馈环：`stageW` 里含左栏宽，而左栏宽由档位决定 ⇒
+   * 判档 → 左栏变 → stageW 变 → 判档…（实测在 600px 窗口反复横跳）。
+   * 详见 `columns.ts` 里 `tierOfWindow` 上面那段。
+   */
+  let winW = $state(0);
+
+  $effect(() => {
+    const update = () => {
+      winW = window.innerWidth;
+    };
+    update();
+    window.addEventListener("resize", update);
+    return () => window.removeEventListener("resize", update);
+  });
   
   /** 拖拽中（null = 没在拖） */
   let dragging = $state(false);
   let dragStartX = 0;
   let dragStartW = 0;
   
-  /** 右栏的动态上下限（跟着窗口宽变） */
-  const lim = $derived(rightLimits(stageW, layout.rightOpen));
-  
-  /** 右栏实际宽度：夹过的值（放不下时归 0） */
-  const rightW = $derived(
-    layout.rightOpen && lim.upper > 0
-      ? clampRightWidth(stageW, layout.rightW)
-      : 0
-  );
+  /**
+   * 响应式档位（v17 / #321）。
+   *
+   * ⚠️ **必须带记忆**（`nextTier(prev, w)` 不是 `tierOf(w)`）：
+   *    窗口停在门槛上时，鼠标一丝抖动就会让工作台在「栏 ↔ 浮层」之间
+   *    反复跳 —— 浮层会闪。死区 ±8px 见 `columns.ts`。
+   *
+   * ⚠️ 初值 `null` = 「还不知道」（`stageW` 第一帧是 0）。
+   *    渲染时用 `tierOf(stageW)` 兜底，等 `ResizeObserver` 报数后就锁定。
+   */
+  let tier = $state<Tier | null>(null);
+
+  $effect(() => {
+    const w = winW;
+    if (w <= 0) return;                       // 还没量到，别下结论
+    const prev = untrack(() => tier);
+    const next = nextTierOfWindow(prev, w);
+    if (next !== prev) tier = next;
+  });
+
+  /** 渲染用档位：还没量到时按「大档」画（第一帧不会闪成小档） */
+  const activeTier = $derived<Tier>(tier ?? (winW > 0 ? tierOfWindow(winW) : "large"));
+
+  /**
+   * 中/小档 ⇒ 工作台不占栏位，改成盖在聊天上的**浮层**。
+   *
+   * ⚠️ 这里**不是**「换一个容器去渲染」—— 是同一个 `WorkbenchPane` 实例
+   *    换 CSS 定位。理由见组件里 `.wb.overlay` 的注释（MCP iframe 不能重建）。
+   */
+  const wbOverlay = $derived(activeTier !== "large");
+
+  /** 小档 ⇒ 左栏收成图标栏 */
+  const sidebarRail = $derived(activeTier === "small");
+
+  // ⚠️ `lim` / `rightW` 依赖 `view`，而 `view` 在本文件更靠后的位置声明
+  //    （它由 `wb.view` 派生）—— 放这里会报 "used before its declaration"。
+  //    已挪到 `const view = ...` 后面，见下。
   
   function onDragStart(e: MouseEvent) {
     e.preventDefault();
@@ -668,6 +726,21 @@
 
   const view = $derived(wb.view);
 
+  /** 右栏的动态上下限（跟着窗口宽变） */
+  const lim = $derived(rightLimits(stageW, !view.collapsed));
+
+  /**
+   * 右栏实际宽度：夹过的值（放不下时归 0）。
+   *
+   * ⚠️ 浮层形态下**必须归 0** —— 否则它还是按 flex 占着栏位，
+   *    聊天区照样被压窄（那就是 v16「收窄」的老 bug）。
+   */
+  const rightW = $derived(
+    !view.collapsed && !wbOverlay && lim.upper > 0
+      ? clampRightWidth(stageW, layout.rightW)
+      : 0
+  );
+
   /**
    * ⭐ 当前要渲染的**平台模块**（v9 规范）。
    *
@@ -737,6 +810,7 @@
     onSelectNav={onSelectNav}
     onOpenAccount={openAccountSettings}
     onNewPartner={openPartnerSettings}
+    rail={sidebarRail}
   />
 
   <!-- ⭐ 调试界面 —— **只在 dev 构建里存在**（生产包连这块代码都不进）
@@ -836,7 +910,17 @@
     </div>
   {:else}
     <!-- ⭐⭐ 右侧：**一张浮起的 card**，内部左右两栏（聊天 + 工作台） -->
-    <div class="stage" class:collapsed={view.collapsed} data-testid="stage" bind:this={stageEl}>
+    <!-- `data-tier` 让 CSS 能按档位改尺寸（工作台浮层宽度 / 左栏 rail 由各自组件读档位）。
+         `--wb-overlay-w`：中档 420，小档全宽（M3 的 modal sheet 在 compact 就是全屏）。 -->
+    <div
+      class="stage"
+      class:collapsed={view.collapsed}
+      class:wb-overlay-open={wbOverlay && !view.collapsed}
+      data-testid="stage"
+      data-tier={activeTier}
+      style="--wb-overlay-w: {activeTier === 'small' ? '100%' : '420px'}"
+      bind:this={stageEl}
+    >
       <!-- ⚠️ 没有 agent（profiles 目录空 / 扫失败）⇒ **不渲染聊天区**。
            编一个假 agent 让界面「看起来完整」是最坏的选择：
            用户会对着一个不存在的伙伴说话。 -->
@@ -886,10 +970,43 @@
         ></div>
       {/if}
 
-      <!-- 收起 = 不渲染（聊天区自然撑满） -->
-      {#if !view.collapsed && rightW > 0}
+      <!--
+        ⭐ 工作台：**一份实例，两种画法**（v17 / #321）
+
+        - 大档（`wbOverlay=false`）→ 内联栏，宽度 `rightW`，gutter 可拖
+        - 中/小档（`wbOverlay=true`）→ `position:absolute` 盖在聊天上 + 遮罩
+
+        ⚠️⚠️ **只能用「一个 `{#if}` + 切 class」**，绝不能写成
+              `{#if large} <WorkbenchPane/> {:else} <Drawer><WorkbenchPane/></Drawer> {/if}`
+              —— 那样两个分支是不同的挂载点，切档会销毁重建组件，
+              里面的 MCP App iframe 重载 ⇒ 用户在工作台里打了一半的字全没。
+              煊拍板「抽屉可以临时操作一下」就是要求这个不丢。
+
+        ⚠️ 遮罩点一下就关 = 收起工作台（跟栏形态点 `[|]` 同一个动作），
+           走 `workbench/toggle` 事件，不新增状态。
+      -->
+      {#if !view.collapsed && (wbOverlay || rightW > 0)}
+        {#if wbOverlay}
+          <!--
+            遮罩：盖住聊天区，点它关闭（模态契约）。
+
+            ⚠️ `svelte-ignore` 的理由（同 `TodoDrawer` 的遮罩）：它**故意不可聚焦** ——
+               焦点应该被 `modalTrap` 关在浮层里，遮罩要是能 Tab 到，
+               键盘用户会在一个「按 Enter 就关掉」的东西上停一下，纯属陷阱。
+               所以不给 `role="button"` / `tabindex`，只做鼠标的礼貌退出口。
+          -->
+          <!-- svelte-ignore a11y_no_static_element_interactions -->
+          <div
+            class="wb-scrim"
+            data-testid="wb-scrim"
+            role="presentation"
+            onclick={() => bus.emit({ type: "workbench/toggle" })}
+          ></div>
+        {/if}
         <WorkbenchPane
-          width={rightW}
+          width={rightW || undefined}
+          overlay={wbOverlay}
+          onCloseOverlay={() => bus.emit({ type: "workbench/toggle" })}
           agentId={agent.id}
           tabs={view.tabs}
           active={view.active}
@@ -989,6 +1106,41 @@
       0 0 0 1px var(--border),
       0 1px 0 var(--card-hi) inset;
     overflow: hidden;
+    /* ⭐ 工作台浮层（v17）的定位基准 —— absolute 子元素挂在这上面。
+       没有它，浮层会跑到整个窗口右边（含左栏），盖错位置。 */
+    position: relative;
+  }
+
+  /**
+   * 工作台浮层（v17 / #321）—— 中/小档时盖住聊天区的后半边。
+   *
+   * ⚠️ 遮罩用**完整**的 `--scrim`，不是 `--scrim-soft`：
+   *    抽屉里能真实操作（按了秒表要真跑），不是纯浏览，
+   *    所以背后必须不可误点。对比：`TodoDrawer` 用 `--scrim-soft`
+   *    （「看得见列表还在那儿，但知道自己不在操作它」）。
+   *    判据：**能操作的用重遮罩，只看一眼的用轻遮罩。**
+   */
+  .wb-scrim {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    background: var(--scrim);
+    animation: wb-scrim-in 0.18s ease;
+  }
+
+  @keyframes wb-scrim-in {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .wb-scrim {
+      animation: none;
+    }
   }
   /**
    * ⭐ 分割条（issue 297）—— 只有右侧一条。

@@ -4,6 +4,8 @@
   import { WB_ICON } from "$lib/shell/nav";
   import { getWorkbenchRuntimes } from "$lib/workbench/runtimes.svelte";
   import type { WorkbenchTarget } from "$lib/workbench/runtimes.svelte";
+  // 浮层形态的键盘契约（Tab 陷阱 / Esc / 焦点归还）—— 与 #324 的抽屉共用
+  import { modalTrap } from "$lib/ui/modal-trap";
 
   /**
    * 工作台栏 —— ⭐ 2026-10-16 起它是**右侧那张融合 card 的右半**。
@@ -20,6 +22,15 @@
   let {
     /** ⭐ 宽度（issue 297）—— 由 App 算好传进来（右栏是唯一被拖的那一栏） */
     width = 620,
+    /**
+     * **浮层形态**（v17 / #321）—— 中档和小档为 `true`。
+     *
+     * ⚠️ 只是**换定位**，不是换容器：组件实例和内部的 MCP iframe 都不重建
+     *    （煊拍板「抽屉可以临时操作一下」⇒ 关掉再开，里面的东西得还在）。
+     */
+    overlay = false,
+    /** 浮层形态下按 Esc / 点遮罩时回调（App 负责收起） */
+    onCloseOverlay,
     agentId,
     tabs,
     active,
@@ -34,6 +45,8 @@
   }: {
     /** ⭐ 实例所属的会话（各一份实例的落点） */
     width?: number;
+    overlay?: boolean;
+    onCloseOverlay?: () => void;
     agentId: string;
     tabs: Workbench[];
     active: Workbench | null;
@@ -93,7 +106,20 @@
     "allow-forms allow-popups allow-popups-to-escape-sandbox allow-same-origin allow-scripts";
 </script>
 
-<section class="wb" data-testid="workbench" style="flex-basis: {width}px">
+<!-- 浮层形态下：role="dialog" + 焦点陷阱 + Esc（`modalTrap` action，与 #324 共用同一份实现）。
+     ⚠️ `class:overlay` 只改 CSS 定位，DOM 树和组件实例保持不变 ——
+        MCP App 的 iframe 不会重载。 -->
+<section
+  class="wb"
+  class:overlay
+  data-testid="workbench"
+  style="flex-basis: {width}px"
+  role={overlay ? "dialog" : undefined}
+  aria-modal={overlay ? "true" : undefined}
+  aria-label={overlay ? t().workbench.title : undefined}
+  tabindex={overlay ? -1 : undefined}
+  use:modalTrap={{ enabled: overlay, onEscape: onCloseOverlay }}
+>
   <!-- ⭐ tab 栏：像浏览器；pin 的没有 ✕（改图钉），且在最前 -->
   <div class="wb-tabs">
     {#each tabs as tb (tb.id)}
@@ -360,6 +386,50 @@
     overflow: hidden;
   }
 
+  /**
+   * 浮层形态（v17 / #321）—— 中档和小档，工作台不占栏位，盖在聊天区上。
+   *
+   * ⚠️ **为什么用「同一份 DOM 换定位」而不是「换个容器渲染」**：
+   * 这个组件里有 `frameEl`（MCP App 的 iframe）。换个 iframe 的位置 =
+   * 销毁重建 = **工作台里的临时输入全没了**（用户在工作台里打了一半的字）。
+   * 煊 2026-11-10 拍板：*「抽屉是为了可以看一眼或者打开来后在里面临时操作一下」*
+   * ⇒ 关掉浮层再打开，里面的东西必须还在。所以 **DOM 不能动，只能改定位**。
+   *
+   * 宽度走 CSS 变量 `--wb-overlay-w`，由 App 按档位给（中档 420px / 小档 100%）。
+   */
+  .wb.overlay {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: var(--wb-overlay-w, min(420px, 92%));
+    z-index: 2;
+    border-left: 1px solid var(--border-strong);
+    /* ⚠️ 用现成的 `--shadow-side`，别自己写 rgba ——
+       它的注释就写着「抽屉从**侧面**滑入，`--shadow-card` 是正下方投影，方向不对」。
+       我第一版手写了一份 `light-dark(rgba(0,0,0,.16), rgba(0,0,0,.42))`，
+       被 `check:tokens` 当场拦下（同一个语义在 app.css 里已有 token）。 */
+    box-shadow: var(--shadow-side);
+    animation: wb-slide-in 0.18s cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+
+  @keyframes wb-slide-in {
+    from {
+      transform: translateX(14px);
+      opacity: 0.6;
+    }
+    to {
+      transform: none;
+      opacity: 1;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .wb.overlay {
+      animation: none;
+    }
+  }
+
   /* ---- tab 栏 ---- */
   .wb-tabs {
     height: var(--h-chathead);
@@ -574,6 +644,18 @@
     justify-content: center;
     gap: 6px;
     padding: 24px;
+    /*
+     * ⚠️ `min-width: 0` 不能省。`.wb` 是 flex 容器（column 方向），
+     * `.blank` 是它的 flex item —— flex item 的默认 `min-width` 是 **auto**，
+     * 意思是「不小于内容的固有宽度」。于是里面的卡片墙（3×140+gap=436）
+     * 会把 `.blank` 撑到 484（436 + 24×2 padding），**超过工作台自己的 420**，
+     * 超出的部分被 `.wb` 的 `overflow: hidden` 直接裁掉 —— 没有滚动条、不报错。
+     *
+     * 实测：浮层 420px 时 `.blank` 被撑到 484，卡片右侧 64px 看不见。
+     * ⇒ 判据：**可压缩的 flex item 一律显式写 `min-width: 0`**，
+     *   否则「内容宽度」会悄悄变成「布局下限」。
+     */
+    min-width: 0;
   }
 
   .bl-ring {
@@ -611,10 +693,23 @@
 
   .bl-grid {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    /*
+     * ⚠️ **不能写 `repeat(3, 1fr)`** —— 那是「永远三列」，容器窄了它不会折叠，
+     * 只会把三列一起压扁（实测 167px 宽时列宽 60.86/63.36/60.85，卡片标题全被吃掉）。
+     * 而且 `1fr` 是可压缩单位，压到 0 也不报错、没有滚动条，只有人眼看得出来。
+     *
+     * `auto-fill + minmax(140px, 1fr)` = 「每列至少 140，放得下几列放几列」：
+     *   460px → 3 列（每列 148）· 395px → 2 列（每列 193）· 288px → 2 列（每列 140）
+     *   280px → 1 列 · 再窄就靠父容器的滚动兜底
+     *
+     * 判据：**列数是容器的结果，不是设计稿上数出来的。**
+     */
+    grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
     gap: 8px;
     width: 100%;
-    max-width: 460px;
+    /* ⚠️ 用 `min(460px, 100%)` 而不是 `460px` —— 浮层只有 420 时，
+       写死 460 会让列数按 460 算（3 列），然后整块被裁。 */
+    max-width: min(460px, 100%);
     margin-top: 16px;
   }
 
