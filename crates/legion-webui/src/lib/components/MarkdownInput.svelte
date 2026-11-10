@@ -83,6 +83,7 @@
   import {
     attachmentSchema,
     attachmentView,
+    imageView,
     remarkAttachment,
     baseName,
     isImagePath,
@@ -323,14 +324,36 @@
   onMount(() => {
     if (!acceptDrop || !isRich) return;
 
-    /** 落点在本输入框内吗？（Tauri 给物理像素，DOM 坐标是 CSS 像素） */
+    /**
+     * 落点在本输入框内吗？
+     *
+     * ⚠️⚠️ **坐标系有两套，不能无脑除 dpr**（2026-11-10 真机实测）
+     *
+     * Tauri 的类型叫 `PhysicalPosition`，但 macOS 上 wry 传的是
+     * `NSPoint`（`drag_info.draggingLocation()`）—— 那是 **Cocoa 的逻辑点**。
+     * 而 DOM 的 `getBoundingClientRect()` 返回的也是 CSS 像素。
+     * **两者单位相同** ⇒ 再除 dpr 就错了一半。
+     *
+     * 真机诊断输出（dpr=2，输入框 rect=[295,742,1004,942]）：
+     * ```
+     * pos=(536,875) ⇒ 原值 (536,875)   → 在框内 ✅
+     *               ⇒ 除 dpr (268,437.5) → 在框外 ❌（掉到左边图标栏）
+     * ```
+     * 那就是“拖进去毫无反应”的真因 —— 事件明明来了，只是被判成“不在框内”。
+     *
+     * ⚠️ 那为什么还留着除 dpr 那一路：Windows / Linux 上可能是真物理像素
+     * （本轮只在 macOS 验过）。两种都试，任一中就算命中。
+     * 代价：只有当“两种坐标恰好一个在框内、一个在框外”时才会误判 ——
+     * 那需要输入框正好卡在页面中线附近，而且只影响“多插一张或少插一张”。
+     */
     const insideDropZone = (pos?: { x: number; y: number }) => {
       if (!pos || !rootEl) return false;
       const dpr = window.devicePixelRatio || 1;
       const r = rootEl.getBoundingClientRect();
-      const x = pos.x / dpr;
-      const y = pos.y / dpr;
-      return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+      const inRect = (x: number, y: number) =>
+        x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+      // 原值优先（macOS 实测命中这侧），再试除 dpr
+      return inRect(pos.x, pos.y) || inRect(pos.x / dpr, pos.y / dpr);
     };
 
     /**
@@ -345,7 +368,7 @@
 
     void (async () => {
       const subs = await Promise.all([
-        listenSafe("tauri://drag-enter", (p: { position?: { x: number; y: number } }) => {
+        listenSafe("tauri://drag-enter", (p: { paths?: string[]; position?: { x: number; y: number } }) => {
           if (insideDropZone(p?.position)) dropActive = true;
         }),
         // `over` 只有 position（没有 paths）—— 用来跟手修正高亮
@@ -745,7 +768,17 @@
     const el = e.target as HTMLElement | null;
     if (!el || el.tagName !== "IMG") return;
     const img = el as HTMLImageElement;
-    const src = img.getAttribute("src") || img.getAttribute("alt") || "";
+    /**
+     * ⚠️ **优先读 `data-raw-src`**（2026-11-10）：
+     *
+     * 图片节点现在走 `imageView`，它的 `src` 是**显示值**（`asset://localhost/...`），
+     * 而 `makeBrokenImage` 比的是 `node.attrs.src`（**裸路径**）。
+     * 两边不对齐的话 → 图真的失效时占位**永远不会出现**（静默失灵）。
+     *
+     * 退化链：非 NodeView 的 img（比如气泡里）没有 data-raw-src，走 src 就行。
+     */
+    const src =
+      img.getAttribute("data-raw-src") || img.getAttribute("src") || img.getAttribute("alt") || "";
     if (!src || brokenSrcs.has(src)) return;
     brokenSrcs.add(src);
     // 触发一次重算 decorations（内容没变，只是让 PM 重画）
@@ -795,6 +828,11 @@
         .use(remarkAttachment)
         .use(attachmentSchema)
         .use(attachmentView)
+        // ⚠️ 图片节点必须走自己的 NodeView（2026-11-10 真机踩到）：
+        //    内置 image 节点的 toDOM 直接吐 `<img src="裸路径">` ⇒
+        //    webview 当 http 相对路径去请求 ⇒ vite 403（项目外文件）⇒ 图不显示。
+        //    气泡那边早就过 assetUrl 了，所以“气泡能看、输入框不能看”。
+        .use(imageView)
         .use(makePlaceholder(() => latest.onPlaceholder()))
         // 图片失效占位（Decoration，DOM 归 PM 管，不会被 MutationObserver 冲掉）
         .use(
@@ -1035,6 +1073,7 @@
     min-width: 0;
     min-height: 0;
   }
+
 
   /*
    * 文件正悬在本输入框上方 —— 用**轮廓**而不是改 border：
