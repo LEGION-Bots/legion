@@ -59,6 +59,53 @@ pub(super) fn locate_with(preferences: &[&str]) -> BrowserResult<BrowserSpec> {
     )))
 }
 
+// ─────────────────────── 命令行参数（纯函数，可测）───────────────────────
+
+/// 拼出启动浏览器的完整命令行参数（**不含可执行文件路径**）。
+///
+/// ## ⚠️ 为什么单独抽出来
+///
+/// 参数拼在 `open()` 里的话，“headless 真的发出去了吗”**测不了** ——
+/// 只能真起一个浏览器再 `ps` 看一眼，那是慢通道。抽成纯函数后，
+/// 单测能直接断言参数表，而且**变异验证**很容易做。
+///
+/// ## ⭐⭐ 一行判据：**headless 排斥 `--app=`**
+///
+/// `--app=` 说的是「开一个无地址栏的**窗口**」—— 它预设了有窗口。
+/// headless 下没有窗口，两个一起给没有意义（实测有风险起不来）。
+///
+/// ⚠️ 所以这里是 `if / else if`，**不是两个独立 `if`** ——
+/// 后者会让 `headless + app_mode` 两个参数同时发出去。
+pub(super) fn build_args(opts: &OpenOptions, url: &str, port: u16, profile: &Path) -> Vec<String> {
+    let mut args: Vec<String> = Vec::new();
+
+    // ── ① 窗口形态：headless > app > 普通──
+    if opts.headless {
+        args.push("--headless=new".to_string());
+        args.push(url.to_string());
+    } else if opts.app_mode {
+        // --app：无地址栏 / 无标签栏 / 无工具栏的「应用窗口」
+        args.push(format!("--app={url}"));
+    } else {
+        args.push(url.to_string());
+    }
+
+    // ── ② 固定参数 ──
+    args.push(format!("--remote-debugging-port={port}"));
+    args.push(format!("--user-data-dir={}", profile.display()));
+    args.push("--no-first-run".to_string());
+    args.push("--no-default-browser-check".to_string());
+    args.push("--disable-sync".to_string());
+    args.push("--disable-features=Translate,msEdgeIdentity,msImplicitSignin".to_string());
+
+    // ── ③ 窗口尺寸（只在有窗口时才有意义）──
+    if let Some((w, h)) = opts.window {
+        args.push(format!("--window-size={w},{h}"));
+    }
+
+    args
+}
+
 // ─────────────────────── 启动 ───────────────────────
 
 pub(super) fn open(browser: &BrowserSpec, opts: OpenOptions) -> BrowserResult<OpenedBrowser> {
@@ -100,23 +147,8 @@ pub(super) fn open(browser: &BrowserSpec, opts: OpenOptions) -> BrowserResult<Op
     };
 
     let mut cmd = Command::new(&browser.path);
-
-    if opts.app_mode {
-        // ⭐ --app：无地址栏 / 无标签栏 / 无工具栏的「应用窗口」
-        cmd.arg(format!("--app={url}"));
-    } else {
-        cmd.arg(&url);
-    }
-
-    cmd.arg(format!("--remote-debugging-port={port}"))
-        .arg(format!("--user-data-dir={}", profile.display()))
-        .arg("--no-first-run")
-        .arg("--no-default-browser-check")
-        .arg("--disable-sync")
-        .arg("--disable-features=Translate,msEdgeIdentity,msImplicitSignin");
-
-    if let Some((w, h)) = opts.window {
-        cmd.arg(format!("--window-size={w},{h}"));
+    for a in build_args(&opts, &url, port, &profile) {
+        cmd.arg(a);
     }
 
     // 不继承 stdio：浏览器的输出对我们没用，而且继承会挂住管道
@@ -344,4 +376,129 @@ pub(super) fn file_url_to_path(url: &str) -> Option<&str> {
     }
 
     Some(rest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_args;
+    use crate::browser::OpenOptions;
+    use std::path::Path;
+
+    fn profile() -> &'static Path {
+        Path::new("/tmp/legion-test-profile")
+    }
+
+    /// ⭐⭐ **默认无头** —— 这条是 2026-11-10 改动的主判据。
+    ///
+    /// 煊：「咱的 browser use 可不可以用 headless 启动……别每次挡着我。」
+    #[test]
+    fn headless_url_带_headless_new_且不带_app() {
+        let args = build_args(
+            &OpenOptions::headless_url("https://example.com"),
+            "https://example.com",
+            9333,
+            profile(),
+        );
+        assert!(
+            args.iter().any(|a| a == "--headless=new"),
+            "必须带 --headless=new，实际：{args:?}"
+        );
+        assert!(
+            !args.iter().any(|a| a.starts_with("--app=")),
+            "headless 下**不能**带 --app=（它预设了有窗口），实际：{args:?}"
+        );
+    }
+
+    /// ⚠️⚠️ **`headless` 和 `app_mode` 同时为 true 时，也必须只发一个。**
+    ///
+    /// 这条挡的是 `if/if` 写成两个独立分支 —— 那样两个参数都会发出去。
+    /// 判据：headless 优先（因为它描述的是「有没有窗口」，更本质）。
+    #[test]
+    fn headless_优先于_app_不会两个都发() {
+        let mut opts = OpenOptions::headless_url("https://example.com");
+        opts.app_mode = true; // 故意造出矛盾组合
+
+        let args = build_args(&opts, "https://example.com", 9333, profile());
+        assert!(args.iter().any(|a| a == "--headless=new"), "{args:?}");
+        assert!(
+            !args.iter().any(|a| a.starts_with("--app=")),
+            "矛盾组合下仍只能有一个窗口形态，实际：{args:?}"
+        );
+    }
+
+    /// ⚠️ **反向**：`legion_show` 那条路必须保持有窗口。
+    ///
+    /// `OpenOptions::app()` 是「给人看产物」的老语义 —— 它一旦变成 headless，
+    /// 用户点开报告会**什么都看不到**（而工具还返回 success）。
+    #[test]
+    fn app_模式仍然有窗口() {
+        let opts = OpenOptions::app("/tmp/a.html");
+        let args = build_args(&opts, "file:///tmp/a.html", 9333, profile());
+
+        assert!(
+            args.iter().any(|a| a.starts_with("--app=")),
+            "app 模式必须有 --app=，实际：{args:?}"
+        );
+        assert!(
+            !args.iter().any(|a| a == "--headless=new"),
+            "app 模式不能变成无头 —— 那是给人看的，实际：{args:?}"
+        );
+    }
+
+    /// 普通 URL（老语义）：无 --app、无 --headless。
+    #[test]
+    fn 普通_url_既不是_headless_也不是_app() {
+        let args = build_args(
+            &OpenOptions::url("https://example.com"),
+            "https://example.com",
+            9333,
+            profile(),
+        );
+        assert!(!args.iter().any(|a| a == "--headless=new"), "{args:?}");
+        assert!(!args.iter().any(|a| a.starts_with("--app=")), "{args:?}");
+        assert_eq!(args[0], "https://example.com", "URL 是第一个参数");
+    }
+
+    /// CDP 和 profile 是**所有模式**都必须有的 —— 没有它们连不上 / 撞单例锁。
+    #[test]
+    fn 三种模式都带_cdp_和_profile() {
+        for (label, opts) in [
+            ("headless", OpenOptions::headless_url("https://a.b")),
+            ("app", OpenOptions::app("/tmp/a.html")),
+            ("url", OpenOptions::url("https://a.b")),
+        ] {
+            let args = build_args(&opts, "https://a.b", 9399, profile());
+            assert!(
+                args.iter().any(|a| a == "--remote-debugging-port=9399"),
+                "{label} 缺 CDP 端口：{args:?}"
+            );
+            assert!(
+                args.iter()
+                    .any(|a| a == "--user-data-dir=/tmp/legion-test-profile"),
+                "{label} 缺 user-data-dir（会撞单例锁）：{args:?}"
+            );
+        }
+    }
+
+    /// 窗口尺寸只在**有窗口**时才有意义。
+    #[test]
+    fn window_size_跟着_opts_走() {
+        let opts = OpenOptions::app("/tmp/a.html").window_size(1100, 950);
+        let args = build_args(&opts, "file:///tmp/a.html", 9333, profile());
+        assert!(
+            args.iter().any(|a| a == "--window-size=1100,950"),
+            "{args:?}"
+        );
+
+        let no_size = build_args(
+            &OpenOptions::headless_url("https://a.b"),
+            "https://a.b",
+            9333,
+            profile(),
+        );
+        assert!(
+            !no_size.iter().any(|a| a.starts_with("--window-size=")),
+            "没要求尺寸就不该塞：{no_size:?}"
+        );
+    }
 }

@@ -63,6 +63,28 @@ pub struct OpenOptions {
     /// | `true` | 展示产物（报告 / 文档）—— 用户看到的只有内容本身 |
     /// | `false` | 需要用户能导航（点链接跳走、开新标签） |
     pub app_mode: bool,
+    /// ⭐ **无头模式**（`--headless=new`）—— 不开窗口，只走 CDP。
+    ///
+    /// ## 为什么默认是 `true`（2026-11-10，煊）
+    ///
+    /// > 「咱的 browser use 可不可以用 headless 启动……别每次挡着我。」
+    ///
+    /// agent 调浏览器是**干活**，不是给人看 —— 每开一次就弹一个窗口挡住桌子，
+    /// 一整天下来完全没法工作。
+    ///
+    /// ## ⚠️ 跟 `app_mode` 的关系：**二者互斥**
+    ///
+    /// `--app=` 是「无地址栏的应用窗口」—— 它预设了**有窗口**。headless 下没有
+    /// 窗口，两个参数一起给没有意义（实测有风险起不来）。
+    ///
+    /// ⇒ `launch.rs` 里：`headless == true` 时**跳过 `--app=`**。
+    ///
+    /// ## ⚠️ `legion_show` **必须**保持有头
+    ///
+    /// 它存在的目的就是**给人看文档**。那个走的是另一条路
+    /// （`document/mod.rs` + `main.rs`），不经过 `browser_tool.rs`，
+    /// 所以改这里的默认值**不会误伤它**。
+    pub headless: bool,
     /// 窗口尺寸（`app_mode` 下才有意义；`None` = 用浏览器默认）
     pub window: Option<(u32, u32)>,
     /// CDP 端口。`None` = 自动找空闲（从 9333 起扫）
@@ -73,10 +95,14 @@ pub struct OpenOptions {
 
 impl OpenOptions {
     /// 打开一个本地文件（`--app` 窗口，适合展示产物）。
+    ///
+    /// ⚠️ `app_mode: true` 意味着**要给人看** ⇒ `headless: false`。
+    /// （`--app=` 和 `--headless` 互斥，一起给没有意义。）
     pub fn app(path: impl AsRef<Path>) -> Self {
         Self {
             target: path.as_ref().to_string_lossy().to_string(),
             app_mode: true,
+            headless: false,
             window: None,
             cdp_port: None,
             profile: None,
@@ -84,10 +110,31 @@ impl OpenOptions {
     }
 
     /// 打开一个 URL（普通窗口，用户可以导航）。
+    ///
+    /// ⚠️ 这里**不是** `browser_tool` 的路径：那个会显式把 `headless` 设成
+    /// 它想要的（默认无头）。这个构造器是「开个普通窗口」的老语义。
     pub fn url(url: impl Into<String>) -> Self {
         Self {
             target: url.into(),
             app_mode: false,
+            headless: false,
+            window: None,
+            cdp_port: None,
+            profile: None,
+        }
+    }
+
+    /// ⭐ **无头打开一个 URL** —— agent 干活用的那条路。
+    ///
+    /// 不开窗口，只走 CDP（`snapshot` / `eval` / `click` / `screenshot` 全都照常）。
+    ///
+    /// 实现见 [`Self::url`]，只是把 `headless` 打开 —— 判据：
+    /// **“要不要打扰人”是一个独立的旋钮，不跟“打开什么”绑在一起。**
+    pub fn headless_url(url: impl Into<String>) -> Self {
+        Self {
+            target: url.into(),
+            app_mode: false,
+            headless: true,
             window: None,
             cdp_port: None,
             profile: None,

@@ -29,6 +29,71 @@ use legion_core::vision::{clamp_max_side, encode_image};
 struct Session {
     opened: OpenedBrowser,
     client: CdpClient,
+    /// [`Session::close`] 已经调过 —— 避免 `Drop` 重复关。
+    ///
+    /// ⚠️ 重复关本身不致命（`close_by_port` 表里没条目就 false），
+    /// 但**端口会被复用**：9333–9433 是个区间，上一个释放后下一个可能拿到同一个。
+    /// 那时第二次 `close` 就会**杀掉别人的浏览器**。
+    closed: bool,
+}
+
+impl Session {
+    /// 关掉这个会话（**幂等**）。返回「确定关了」。
+    fn close(&mut self) -> bool {
+        if self.closed {
+            return true;
+        }
+        self.closed = true;
+        self.opened.close()
+    }
+}
+
+/// ⚠️⚠️ **清理挂在生命周期上，不挂在代码路径上**（2026-11-10）。
+///
+/// ## 为什么必须加
+///
+/// 煊：「你们的 test 会开浏览器。。。开完就没 kill 😂」
+///
+/// 真机数出来的现场：一轮变异验证跑完，进程表里 **21 个孤儿 Edge**，
+/// 全是 `legion-browser-*` 临时 profile、`PPID=1`（cargo test 退出后没人管）。
+///
+/// 根因不是「忘了调 close」，是**错把清理绑在代码路径上**：
+///
+/// ```text
+/// let r = tool.call(open).await;
+/// assert!(...);            // ← 这里一 panic，后面的 close 永远不会被调
+/// tool.call(close).await;  // ← 跳过了
+/// ```
+///
+/// ⇒ 而 panic 路径是**无法穷举**的。测试里每一次断言失败、每一次变异验证，
+/// 都是一条新的泄漏路径。
+///
+/// ## ⚠️ 为什么加在 `Session` 而不是 `OpenedBrowser`
+///
+/// `OpenedBrowser` 的文档写得很清楚：「**它不会因为被 drop 而退出**」——
+/// 那是**故意的**。它是值对象（derive 了 `Serialize` / `Clone`），
+/// `main.rs::open_external` 把它**返回给前端**，加 `Drop` 会当场把刚开的窗口关掉。
+///
+/// 而 `Session` 的语义就是「**我持有一次打开的会话，我负责关**」—— 那才是 RAII 的位置。
+impl Drop for Session {
+    fn drop(&mut self) {
+        if self.closed {
+            return;
+        }
+        self.closed = true;
+
+        // ⚠️⚠️ **Drop 里绝不能 panic**。
+        //
+        // 正在 unwind 时再 panic ⇒ **整个进程 abort**（测试进程一 abort，
+        // 同一个二进制里的其他测试也不跑了，反而更难查）。
+        //
+        // 而 `close()` 内部有 `expect("browser 登记表锁中毒")` —— 真会 panic。
+        // ⇒ 必须兜住。
+        let opened = &self.opened;
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            opened.close();
+        }));
+    }
 }
 
 /// `legion_browser` 的执行体。
@@ -198,7 +263,7 @@ fn action_open(
     //
     // 新窗口起不来时，旧的已经关了 —— 但这是对的：
     // 不关也开不了（锁死），而「以为开了但连的是旧实例」比「明确失败」糟得多。
-    if let Some(old) = guard.take() {
+    if let Some(mut old) = guard.take() {
         // ⚠️ `close()` 内部是 SIGTERM → 等最多 1s → 强杀 → `wait()`，**同步的**，
         //    所以它返回时进程真的退了、`user-data-dir` 的锁真的放了。
         //
@@ -206,7 +271,7 @@ fn action_open(
         // （比如上个进程启的浏览器，登记表已随进程重启清空）。
         // ⇒ 锁还被它占着，继续 open 必然撞单例锁，等满 15 秒后报一个
         //    跟真实原因无关的错。**不如在这里说清楚。**
-        if !old.opened.close() {
+        if !old.close() {
             return Err(anyhow::anyhow!(
                 "上一个浏览器窗口关不掉（进程还活着）⇒ 不能开新窗口：\n\
                  同一个 profile 同时只能有一个实例，硬开会等 15 秒然后报一个\
@@ -217,7 +282,26 @@ fn action_open(
     }
 
     // 旧实例已经退了、user-data-dir 的锁已经放了，现在才开新的
-    let mut opts = OpenOptions::url(url);
+    //
+    // ⭐⭐ **默认无头**（2026-11-10）。
+    //
+    // agent 调浏览器是干活，不是给人看 —— 每开一次弹一个窗口挡在人面前，
+    // 一整天下来根本没法工作（煊的原话：「别每次挡着我」）。
+    //
+    // ⚠️ 要人看就显式传 `visible: true` —— **默认值选「不打扰」**，
+    //    因为「没被看见」的代价远小于「每轮都被挡住」。
+    //
+    // ⚠️ `unwrap_or(false)` 而不是报错：`visible` 是可选参数，不传是常态。
+    let headless = !args
+        .get("visible")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
+    let mut opts = if headless {
+        OpenOptions::headless_url(url)
+    } else {
+        OpenOptions::url(url)
+    };
     opts.profile = profile.map(|p| p.to_path_buf());
     let opened = browser::open(opts)?;
     let page = opened
@@ -232,8 +316,15 @@ fn action_open(
         "cdp_port": opened.cdp_port,
         "profile": profile.map(|p| p.display().to_string()),
         "persistent": profile.is_some(),
+        // ⭐ 如实报当前模式 —— agent 要知道「人看不看得见」，
+        //    否则它会跟 user 说「你看屏幕上」而屏幕上什么都没有。
+        "headless": headless,
     });
-    *guard = Some(Session { opened, client });
+    *guard = Some(Session {
+        opened,
+        client,
+        closed: false,
+    });
     Ok(serde_json::to_string_pretty(&info)?)
 }
 
@@ -516,8 +607,11 @@ fn action_close(session: &Arc<Mutex<Option<Session>>>) -> Result<String> {
         .map_err(|_| anyhow::anyhow!("浏览器会话锁中毒"))?;
 
     match guard.take() {
-        Some(s) => {
-            let closed = s.opened.close();
+        Some(mut s) => {
+            // ⚠️ 走 `s.close()`（幂等）而不是 `s.opened.close()` ——
+            //    否则 `s` 在作用域结束时 drop 会再关一次，
+            //    而那时端口可能已经被别人复用 ⇒ 杀错人。
+            let closed = s.close();
             Ok(serde_json::to_string(&serde_json::json!({
                 "closed": closed,
                 "message": if closed {
