@@ -125,6 +125,46 @@ for f in ['docs/design/README.md', 'docs/research/README.md']:
 
 **冲突了谁 rebase**：PR 的作者。解之前先 `git log main..HEAD` + `git diff` 看清对方改了什么。
 
+### 2.4.1 ⚠️ 盯 PR 用脚本，禁止内联命令
+
+**同一个坑踩过三次**（pr186 / pr325 / pr349），每次都是 watchdog 空转到超时，
+报告「没等到」，而**PR 其实早就合并了**。
+
+**根因**：把 `curl ... | python3 -c "..."` 塞进 `watchdog` 的 `command`。
+那条命令里有**三层引号嵌套**（shell 的 `"`、python 的 `'`、JSON 里的 `\"`）。
+在 watchdog 的包装执行下任何一层被改写，python 那块就退化成一个**永远输出 `PR_OPEN` 的空壳** ——
+**静默错误**，而且手动跑同一条命令完全正常（这就是三次都没当场发现的原因）。
+
+**正确做法**：`command` 只调一个脚本，不内联多行代码。
+
+```bash
+# ✅ 对（脚本随代码走，在 scripts/ 里）
+scripts/check-pr-state.py <owner> <repo> <pr_number>
+# matchRegex: ^DONE_(MERGED|CLOSED)$
+
+# ❌ 错（引号套引号，静默退化成永远 PR_OPEN）
+curl -s -H "Authorization: token $T" ".../pulls/1" | python3 -c "
+import sys,json
+d=json.load(sys.stdin)
+print('DONE_MERGED' if d.get('merged') else 'PR_OPEN')
+"
+```
+
+脚本输出四个值，**「查不到」和「还开着」必须是两个值**：
+
+| 输出 | 含义 |
+|---|---|
+| `DONE_MERGED` | 已合并 ← 终态 |
+| `DONE_CLOSED` | 已关闭未合并 ← 也是终态（被人否了） |
+| `PR_OPEN` | 还开着 ← 继续等 |
+| `ERR_*` | 查不到（token 失效 / 网络挂）← **不能当成「还要等」** |
+
+⚠️ 判据：**混成一个值的话，token 过期会让 watchdog 空转 30 分钟，
+而人以为「只是还没合」** —— 假信号比没信号贵。
+
+⚠️ 还有一条：**盯 PR 必须处理「已合并 / 已关闭」终态**。
+只写「等它变绿」的判据会在 PR 合并后永远等不到（`statuses` 列表会被 push 事件撑长）。
+
 ### 2.5 合并请求字段是假信号
 
 `pull_request_write method=merge, merge_when_checks_succeed=true` 返回 `merged:true`
@@ -243,3 +283,4 @@ git fetch origin && git ls-remote origin "refs/heads/*"   # 有人在做同名�
 | 所有 PR 都合不了、报 405 | `status_check_contexts` 填错，要求永远无法满足 | 按 §3.1 查实际 context，用**绿灯 PR** 验 |
 | `git ls-remote` 看不到新分支 | 没 `git fetch` | 推完即同步 |
 | 本地 worktree 分支攒一堆 | 删 worktree 时没删分支 | `--rm` 会连带删；定期清理非 main 的遗留分支 |
+| watchdog 报「没等到」，但 PR 早就合了 | `command` 里内联了引号套引号的 python，被重写成永远输出 `PR_OPEN` 的空壳 | 只调脚本（`scripts/check-pr-state.py`），见 §2.4.1。**踩过三次** |
