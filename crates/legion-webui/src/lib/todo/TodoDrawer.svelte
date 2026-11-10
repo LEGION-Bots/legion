@@ -30,6 +30,7 @@
   import MarkdownBody from "$lib/components/MarkdownBody.svelte";
   import MarkdownInput, { type MarkdownInputApi } from "$lib/components/MarkdownInput.svelte";
   import { t } from "$lib/i18n/index.svelte";
+  import { getManagers } from "$lib/managers/managers.svelte";
   import { todoStore } from "./store.svelte";
   import {
     assigneeCandidates,
@@ -280,8 +281,49 @@
   // ⚠️ 同一时刻只能编辑一项（一个 `editing` 变量）—— 两项同时开着，
   //    用户不知道焦点在哪儿（跟抽屉"焦点只在一处"是同一个判据）。
 
-  /** 归属候选（从现有数据推导，见 model.assigneeCandidates 的说明） */
-  const candidates = $derived(assigneeCandidates(todoStore.items));
+  /**
+   * 归属候选。
+   *
+   * ⭐ 2026-11-10 改（#354）：从 **agent manager（真源）** 取，不再从 items 反推。
+   *
+   * 收益：**能指派「从没在 todo 里出现过」的 agent** ——
+   * 以前只能在「已经碰过 todo 的人」里选，等于凭空少了一半候选。
+   *
+   * ⚠️ 仍然把 `items` 传进去 —— 那是为**历史数据兜底**：
+   *    老 todo 的 assignee 可能指向一个已经被删掉的 agent，
+   *    下拉里必须有它，否则用户没法把它改成别人（见 `assigneeCandidates` 注释）。
+   */
+  /**
+   * ⚠️ 装的是 **agent id**，不是显示名。
+   *
+   * 模板里候选人直接当 id 用（`agent:${name}`），而库里存的也是
+   * `agent:<id>`。混进显示名会**同一 agent 出现两条**
+   * （`@adai` 和 `@阿呆`）—— 实测踩过。
+   */
+  let realAgentIds = $state<string[]>([]);
+
+  const candidates = $derived(
+    assigneeCandidates(todoStore.items, realAgentIds),
+  );
+
+  /*
+   * 从 manager 拉真实 agent 列表。
+   *
+   * ⚠️ `list()` 是 async（manager 的契约就是 Promise），但它内部是
+   *    **同步读 store 快照**，所以这里拉一次就够 —— 不需要订阅。
+   *    新建/删除 agent 时抽屉本来就关着（在设置里操作），重开时会重新拉。
+   */
+  $effect(() => {
+    void (async () => {
+      try {
+        const rows = await getManagers().agents.list();
+        realAgentIds = rows.map((r) => r.instance.id);
+      } catch (e) {
+        // ⚠️ 拉不到就退回老行为（只有 items 里出现过的），不炸掉抽屉
+        console.error("[todo] 拉 agent 列表失败，归属候选退回历史推导", e);
+      }
+    })();
+  });
 
   function startEditDue() {
     dueDraft = isoToDateInput(item?.dueAt ?? null);

@@ -8,6 +8,7 @@
   import { turnsToChatMessages } from "$lib/chat/history";
   import { perf, afterFirstPaint } from "$lib/perf";
   import { createWorkbenchStore } from "$lib/workbench/store.svelte";
+  import { initManagers } from "$lib/managers/managers.svelte";
   import { getWorkbenchRuntimes } from "$lib/workbench/runtimes.svelte";
   import { registerDemoServers } from "$lib/workbench/demo-servers";
   import { getBus, eventLog, eventStats, clearEventLog } from "$lib/events/bus.svelte";
@@ -45,6 +46,23 @@
   const shell = createShellStore();
   const chat = createChatStore();
   const wb = createWorkbenchStore();
+
+  /**
+   * ⭐ **平台级 managers —— 全 App 唯一一份**（#354）。
+   *
+   * ## 为什么住在这儿
+   *
+   * 以前 `createManagers(...)` 只在 `ManagersPanel`（仅开发面板）里调，
+   * ⇒ manager 是局部实例 ⇒ 别的模块拿不到 ⇒ **每个模块自己找 agent 信息**
+   * （todo 从 items 反推、Sidebar 从 store 读、伙伴 tab 又读一遍）
+   * ⇒ 这就是「真相源散落」的实质。
+   *
+   * 挂在 App 根 = **一处装配**，`todo` / 侧栏 / 伙伴 tab 都向它要。
+   *
+   * ⚠️ 依赖 `wb`（它持有唯一一份真实 profiles + 各 agent 的 tabs），
+   *    所以必须在 `wb` 之后创建。
+   */
+  const managers = initManagers(wb);
 
   // ══════════════════════════════════════════════════════════════
   //  对话加载的批大小 —— **所有「一次拉几轮」都在这里定，别处只许引用**
@@ -883,7 +901,7 @@
       <h2>
         Managers <small>平台管理界面的工具面 · 骨架（只有"查"）</small>
       </h2>
-      <ManagersPanel />
+      <ManagersPanel {managers} />
 
       <h2>状态墙 <small>所有状态一次展现</small></h2>
       <StateWall />

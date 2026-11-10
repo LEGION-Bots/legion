@@ -2,61 +2,30 @@
   /**
    * Managers 面板（**仅开发面板**）—— 让骨架「活」起来。
    *
-   * 三个 manager 现在各只有一个能力，这里把它们**真调一遍**，
+   * 三个 manager 各只有一个能力，这里把它们**真调一遍**，
    * 证明骨架不是死代码（判据：能跑起来才算数）。
    *
-   * ⚠️ 骨架期：数据来自夹具；manager 只做「组装」。
+   * ## ⚠️ 2026-11-10 改（#354）：**不再自己 createManagers**
+   *
+   * 以前这里 `createManagers({...})` 并喂夹具，于是 manager 成了**局部实例** ——
+   * 别的模块拿不到，只能各自找 agent 信息（「真相源散落」的现场）。
+   *
+   * 现在 managers 由 `App.svelte` 在根上创建一次（`buildManagers(wb)`），
+   * 这里**接收注入**。面板只剩「演示怎么调」，不再定义数据从哪来。
    */
   import { onMount } from "svelte";
   import { ipc } from "$lib/ipc";
-  import { createManagers } from "$lib/managers";
+  import type { Managers } from "$lib/managers";
   import type { AgentRow, WorkbenchDef } from "$lib/managers";
   import type { DiscoveredAgent } from "$lib/ipc/contract";
-  import { AGENTS, WORKBENCHES } from "$lib/workbench/fixtures";
 
-  /** 夹具适配：把现在的形状映射到骨架类型（真实现来了这段就删） */
-  const managers = createManagers({
-    app: {
-      version: () => ipc.call("getVersion", {}),
-      runtime: "webui",
-    },
-    agents: {
-      instances: () =>
-        AGENTS.map((a) => ({
-          id: a.id,
-          profileId: a.id, // ⭐ 1:1 ⇒ 同一个 id，不引入第二套
-          name: a.name,
-          avatar: a.avatar,
-          online: a.online,
-        })),
-      previewOf: (agentId) => AGENTS.find((x) => x.id === agentId)?.preview ?? "",
-      // ⭐ 2026-10-16：不再是"绑哪个"（单个），而是"开着哪些 + pin 哪些"（复数）
-      tabsOf: (agentId) => {
-        const a = AGENTS.find((x) => x.id === agentId);
-        return { open: a?.openTabs ?? [], pinned: a?.pinnedTabs ?? [] };
-      },
-    },
-    workbenches: {
-      defs: () =>
-        WORKBENCHES.map((w) => ({
-          // ⚠️ 现在用夹具 id；真实 = 从 serverId + tool 推出（见 model.ts）
-          //    2026-10-18：MCP 连接搬 Rust 后 `serverUrl` 已改名 `serverId`，这里漏改过。
-          id: w.id,
-          serverId: w.mcp ? w.mcp.serverId : `builtin:${w.id}`,
-          tool: w.mcp?.tool ?? `builtin:${w.id}`,
-          resourceUri: w.mcp ? "ui://（从 tools/list 发现）" : `builtin:${w.id}`,
-          title: w.name,
-          // ⭐ 2026-10-16：不是"主理人"（单个），而是"被哪些会话开着"（复数）
-          openedBy: AGENTS.filter((a) => a.openTabs.includes(w.id)).map((a) => a.id),
-        })),
-      runtimeOf: () => null, // ⬜ TODO: 接到 sessions 的运行态（现在先空着）
-    },
-    tools: {
-      // ⭐ **从平台读**（Rust 的 `PlatformToolset::legion_default()`）——
-      //    前端不硬编码：加一条平台工具，这里自动多一条，界面一行不改
-      list: () => ipc.call("listPlatformTools", {}).then((r) => r.tools),
-    },
-  });
+  /**
+   * ⭐ **平台级 managers**（#354）—— 由 `App.svelte` 注入。
+   *
+   * ⚠️ 本面板**不创建** manager，也不决定数据从哪来 —— 那是 App 根的职责。
+   *    这样「有哪些 agent」全 App 只有一个答案。
+   */
+  let { managers }: { managers: Managers } = $props();
 
   let version = $state("…");
   let rows = $state<AgentRow[]>([]);

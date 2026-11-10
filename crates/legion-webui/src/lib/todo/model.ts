@@ -495,25 +495,63 @@ export function dateInputToIso(v: string): string | null {
 /**
  * 归属位的候选列表（「未指派 / 我 / 各 agent」）。
  *
- * ## ⚠️ 为什么从**现有数据**推导，而不是查 agent manager
+ * ## ⭐ 2026-11-10 改（#354）：数据源从「反推」换成「真源」
  *
- * `managers.agents` 是**局部实例**（只在 ManagersPanel 里 create），
- * todo 模块没有它。为了一个下拉去引一条跨模块依赖，成本高于收益。
+ * **以前**：从 `items` 里已经有过的 `assignee` / `createdBy` 反推。
+ * 已知限制写在那段注释里：**选不到「从没在 todo 里出现过」的 agent**。
  *
- * 判据：**够用优先**。能在 todo 里出现的 agent，必然已经在这批数据里出现过
- * （要么它创建的、要么被指派过）。
+ * **为什么当时那样**：`managers.agents` 是**局部实例**（只在 ManagersPanel 里
+ * create），todo 模块拿不到。为了一个下拉去引跨模块依赖，当时觉得不值。
  *
- * ⚠️ 已知限制：**选不到"从没在 todo 里出现过"的 agent**。
- * 等真需要"凭空指派"时再引 manager（那时顺便解决数据源问题）。
+ * **现在**：manager 成了平台级单例（#354 阶段 1/2），可以直接问它。
+ * 煊的定性：
+ * > todo 是我们 legion 内置模块，本身就会依赖 legion 的其他 service，是合理的。
+ *
+ * ⇒ 上面那个限制（「凭空指派」）**现在没有了**：
+ *   任何真实存在的 agent 都能被指派，哪怕它从没碰过 todo。
+ *
+ * ## ⚠️ 仍然是**纯函数**（agent 列表从参数进来，不在这里调 manager）
+ *
+ * 判据（AGENTS.md §2.4）：状态不能只活在组件里，纯函数才测得了。
+ * ⇒ 调用方（`TodoDrawer`）负责从 manager 取，这里只做**合并 + 去重 + 排序**。
+ *
+ * ## 三条合并规则
+ *
+ * 1. **真实 agent 全都要**（哪怕没在 todo 里出现过）—— 这是本 issue 的收益
+ * 2. **历史数据里出现过、但 agent 已经不存在的** 也要留着 ——
+ *    否则老 todo 的归属会变成「查无此人」，用户没法把它改掉
+ * 3. 排序：按名字，保证下拉顺序稳定（不随 items 变化抖动）
+ *
+ * ## ⚠️ 装的是 **id** 不是显示名
+ *
+ * 库里存的是 `agent:<id>`（见 `assigneeAgentName` 只认 `agent:` 前缀）。
+ * 混进显示名会让**同一个 agent 出现两条**（`@adai` 和 `@阿呆`）—— 实测踩过。
+ *
+ * @param items 现有 todo（**只为兜住历史数据**，不再是主要来源）
+ * @param agentIds 真实存在的 agent **id**（来自 `managers.agents.list()`）
  */
-export function assigneeCandidates(items: TodoItem[]): string[] {
+export function assigneeCandidates(
+  items: TodoItem[],
+  agentIds: string[] = [],
+): string[] {
   const seen = new Set<string>();
+
+  // ① 真源优先：所有真实存在的 agent（按 id）
+  for (const id of agentIds) {
+    if (id) seen.add(id);
+  }
+
+  // ② 历史兜底：items 里出现过的名字（可能 agent 已被删）
+  //
+  // ⚠️ 这一条**不能省** —— 老 todo 的 assignee 如果指向一个已经删掉的 agent，
+  //    下拉里没有它，用户就没法把它改成别人（选择器会把当前值当成「无效」）。
   for (const it of items) {
     for (const raw of [it.assignee, it.createdBy]) {
       const name = raw ? assigneeAgentName(raw) : null;
       if (name) seen.add(name);
     }
   }
+
   return [...seen].sort();
 }
 

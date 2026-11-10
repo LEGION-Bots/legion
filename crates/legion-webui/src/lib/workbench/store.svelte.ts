@@ -296,6 +296,20 @@ export function createWorkbenchStore() {
     },
     // 小工具
     nameOf,
+    /**
+     * ⭐ **任意 agent** 打开着 / pin 了哪些工作台（#354）。
+     *
+     * 上面那些（`candidates` / `isPinned`）都隐含「当前 agent」——
+     * 它们服务界面。而 manager 需要**按 id 遍历所有 agent**，
+     * 所以这里开一个按 id 读的口子。
+     *
+     * ⚠️ 是**只读快照拷贝**：返回新数组，调用方改它不会影响 store。
+     *    唯一真源仍是这里的 `openTabs` / `pinnedTabs`。
+     */
+    tabsOfAgent: (agentId: string): { open: string[]; pinned: string[] } => ({
+      open: [...(openTabs[agentId] ?? [])],
+      pinned: [...(pinnedTabs[agentId] ?? [])],
+    }),
     /** 会话行右侧的招牌（只看 pin 的） */
     badgesOf: (a: Agent) => pinnedBadges(a, WORKBENCHES),
     /** 当前 tab 是否 pin 了（组件据此决定"有没有 ✕"） */
