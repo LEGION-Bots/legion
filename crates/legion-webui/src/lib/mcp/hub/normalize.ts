@@ -1,0 +1,263 @@
+import type { EnvSpec, HubEntry, HubInstall } from "./types";
+
+/**
+ * 官方 MCP Registry 响应 → 我们的 `HubEntry[]`。
+ *
+ * ## 一条铁律：这是**解析层**，不可信输入在这里就挡住
+ *
+ * registry 是任何能提交 server.json 的人写的地方。⇒ **任何字段都可能是
+ * 缺的 / 类型不对的 / 故意塞坏的**。所以：
+ *
+ * - **绝不抛异常** —— 一条坏数据不该让整个列表消失（用户会以为「库里没东西」）
+ * - **逐条跳过**，其余照常返回
+ * - 连顶层都不是对象 ⇒ 返回 `[]`
+ *
+ * 不引 zod / valibot：这里要校验的形状只有十几个字段，
+ * 手写的守卫比「引库 + 写 schema + 引它的错误类型」少一半代码，且**零依赖**。
+ *
+ * ## 实测过的形状（2026-11-10，`GET /v0/servers?limit=100`）
+ *
+ * | 事实 | 数字 |
+ * |---|---|
+ * | 远程 vs 本地包 | 93 远程 / 11 本地包（4 条两者都有） |
+ * | `remotes[].type` | `streamable-http` 97 / `sse` 1 |
+ * | `packages[].registryType` | `npm` 33 / `pypi` 1（共 200 条） |
+ * | 同 name 多版本 | 107 个 name、48 个重名，每个重名组**恰好 1 条 isLatest=true** |
+ * | `remotes[].headers` | 25 条 remote 带，其中部分 `isRequired: true` |
+ * | `packages[].packageArguments` | 0 条（schema 里有，数据里没出现） |
+ */
+
+type Json = Record<string, unknown>;
+
+function isObj(v: unknown): v is Json {
+  // ⚠️ 排除 null 和数组 —— `typeof [] === "object"`，不排就会把数组当对象读属性
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+function str(v: unknown): string | undefined {
+  return typeof v === "string" && v.trim() !== "" ? v : undefined;
+}
+
+/** 逐条跳过时怎么让人知道「跳过了一条」—— 见 normalize.test.ts 的断言 */
+export type NormalizeStats = {
+  /** 输入里 `servers` 的条数（能读出来才有） */
+  received: number;
+  /** 成功转成 HubEntry 的 */
+  accepted: number;
+  /** 因为字段缺失 / 类型不对被跳过的 */
+  skipped: number;
+};
+
+export type NormalizeResult = {
+  entries: HubEntry[];
+  stats: NormalizeStats;
+};
+
+/**
+ * 归一化（带计数版本）。界面要用「跳过几条」来解释「为什么比 registry 说少」，
+ * 所以真正的实现在这里，`normalizeRegistryResponse` 只是它的 `entries` 投影。
+ */
+export function normalizeRegistryResponseDetailed(
+  raw: unknown,
+  sourceId: string,
+): NormalizeResult {
+  const empty: NormalizeStats = { received: 0, accepted: 0, skipped: 0 };
+
+  if (!isObj(raw)) return { entries: [], stats: empty };
+  const servers = raw["servers"];
+  if (!Array.isArray(servers)) return { entries: [], stats: empty };
+
+  const entries: HubEntry[] = [];
+  let skipped = 0;
+
+  for (const item of servers) {
+    const entry = toEntry(item, sourceId);
+    if (entry) entries.push(entry);
+    else skipped += 1;
+  }
+
+  return {
+    entries,
+    stats: { received: servers.length, accepted: entries.length, skipped },
+  };
+}
+
+/** 只要结果、不关心统计时用它（P4 接真源多半是这条路） */
+export function normalizeRegistryResponse(
+  raw: unknown,
+  sourceId: string,
+): HubEntry[] {
+  return normalizeRegistryResponseDetailed(raw, sourceId).entries;
+}
+
+function toEntry(item: unknown, sourceId: string): HubEntry | null {
+  if (!isObj(item)) return null;
+  const server = item["server"];
+  if (!isObj(server)) return null;
+
+  // `name` 是去重键，没有它这条就没意义 —— 直接跳过，不编一个假的
+  const name = str(server["name"]);
+  if (!name) return null;
+
+  // `description` 会进界面甚至 prompt。缺了给空串而不是丢掉整条：
+  // 一个可装的 server 不该因为作者没写描述就从列表里消失。
+  const description = str(server["description"]) ?? "";
+
+  // `version` 拿不到时有兜底 —— 但它**必须诚实**：写 "unknown" 而不是 "0.0.0"，
+  // 后者看起来像个真版本号（「状态陈旧 / 假成功比明确失败更贵」）。
+  const version = str(server["version"]) ?? "unknown";
+
+  const install = pickInstall(server);
+  // 既没有 remotes 也没有可用的 packages ⇒ 真的不知道该怎么装，跳过
+  if (!install) return null;
+
+  return {
+    name,
+    title: str(server["title"]),
+    description,
+    version,
+    install,
+    env: collectEnv(server),
+    source: sourceId,
+    isLatest: readIsLatest(item),
+  };
+}
+
+/**
+ * ⭐ **优先 remotes**（实测 93% 是远程），没有才看 packages。
+ *
+ * 为什么是这个顺序：两者都有时（实测 4 条），远程装起来是「粘贴一个 URL」，
+ * 本地包要选包管理器、可能还要 node/python 环境 —— 对人成本低得多的那条优先。
+ * 而且这跟 registry 自己的推荐一致：它先给出的也是 remotes。
+ */
+function pickInstall(server: Json): HubInstall | null {
+  const remotes = server["remotes"];
+  if (Array.isArray(remotes)) {
+    for (const r of remotes) {
+      const install = toRemote(r);
+      if (install) return install;
+    }
+  }
+
+  const packages = server["packages"];
+  if (Array.isArray(packages)) {
+    for (const p of packages) {
+      const install = toPackage(p);
+      if (install) return install;
+    }
+  }
+
+  return null;
+}
+
+function toRemote(raw: unknown): HubInstall | null {
+  if (!isObj(raw)) return null;
+  const url = str(raw["url"]);
+  if (!url) return null;
+
+  // 只认实测见过的两种。别的类型（以后可能加）**不猜** —— 猜 transport
+  // 猜错的后果是连不上，而报错位置跟真因（一个没听过的类型名）无关。
+  const type = str(raw["type"]);
+  if (type === "streamable-http") return { kind: "remote", url, transport: "http" };
+  if (type === "sse") return { kind: "remote", url, transport: "sse" };
+  return null;
+}
+
+function toPackage(raw: unknown): HubInstall | null {
+  if (!isObj(raw)) return null;
+  const registryType = str(raw["registryType"]);
+  const identifier = str(raw["identifier"]);
+  if (!registryType || !identifier) return null;
+
+  // ⚠️ `packageArguments` 实测 0 条（200 条样本），所以这里**不解析**它，
+  // 只透传 schema 里同名字段中形如 `{value:"…"}` 的静态位置参数。
+  // 为什么不做完整解析：schema 里它是 `Argument`（positional / named 两型，
+  // 还带 `variables` 模板替换），做成通用解析器 = 无限维护，而**没有任何真实数据**
+  // 撑着。留到 P4 真撞上再说（判据：没观测到的问题不提前治理）。
+  const args = staticArgs(raw["packageArguments"], raw["arguments"]);
+
+  return args
+    ? { kind: "package", registryType, identifier, args }
+    : { kind: "package", registryType, identifier };
+}
+
+/** 只取「写死的字符串位置参数」，带变量模板的一律丢（解不了就不假装解了） */
+function staticArgs(...candidates: unknown[]): string[] | undefined {
+  for (const c of candidates) {
+    if (!Array.isArray(c)) continue;
+    const out: string[] = [];
+    for (const a of c) {
+      if (!isObj(a)) continue;
+      const v = str(a["value"]);
+      if (v && a["type"] === "positional") out.push(v);
+    }
+    if (out.length > 0) return out;
+  }
+  return undefined;
+}
+
+/**
+ * 收集「装之前要填的东西」，**两条来源都收**：
+ * `packages[].environmentVariables`（注入进程环境）和 `remotes[].headers`（注入 HTTP 头）。
+ *
+ * 后者是任务说明里漏掉的一段（说明写「remotes 没有 env」）——
+ * 实测 200 条里 25 条 remote 带 headers，`ai.adside/adside` 的 `Authorization`
+ * 还是必填 + secret。不处理就等于「界面说不用填，装完 401」。
+ */
+function collectEnv(server: Json): EnvSpec[] {
+  const out: EnvSpec[] = [];
+
+  for (const p of asArray(server["packages"])) {
+    for (const v of asArray(isObj(p) ? p["environmentVariables"] : undefined)) {
+      const spec = toEnvSpec(v, "env");
+      if (spec) out.push(spec);
+    }
+  }
+
+  for (const r of asArray(server["remotes"])) {
+    for (const h of asArray(isObj(r) ? r["headers"] : undefined)) {
+      const spec = toEnvSpec(h, "header");
+      if (spec) out.push(spec);
+    }
+  }
+
+  return out;
+}
+
+function asArray(v: unknown): unknown[] {
+  return Array.isArray(v) ? v : [];
+}
+
+function toEnvSpec(raw: unknown, kind: EnvSpec["kind"]): EnvSpec | null {
+  if (!isObj(raw)) return null;
+  const name = str(raw["name"]);
+  if (!name) return null; // 没名字就没法注入，跳过
+
+  return {
+    name,
+    description: str(raw["description"]),
+    // ⚠️⚠️ **缺省是可选，不是必填**。实测：可选项整个不写 `isRequired`。
+    // 弄反的后果是界面把可选项标成必填，用户被挡住。
+    required: raw["isRequired"] === true,
+    // `isSecret` 只认真正的 `true`：类型不对（比如字符串 "true"）时**选保守那侧**
+    // —— 当成 secret 只会多引用一次 `${secret:}`，当成明文则是把 token 写进配置。
+    secret: raw["isSecret"] === true,
+    kind,
+  };
+}
+
+/**
+ * `_meta["io.modelcontextprotocol.registry/official"].isLatest`
+ *
+ * 三条语义要分清：`true` / `false` / **`undefined`（这个源不提供）**。
+ * 把 `undefined` 当 `false` 会让自定义 registry 的条目在去重时**永远输给**
+ * 官方源的同名条目 —— 而那可能是个完全不同的 server。
+ */
+function readIsLatest(item: Json): boolean | undefined {
+  const meta = item["_meta"];
+  if (!isObj(meta)) return undefined;
+  const official = meta["io.modelcontextprotocol.registry/official"];
+  if (!isObj(official)) return undefined;
+  const v = official["isLatest"];
+  return typeof v === "boolean" ? v : undefined;
+}
