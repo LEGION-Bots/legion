@@ -330,6 +330,41 @@ CI  ：error: unused imports        → 失败
 因为它**不响**：本地跑完不出错、不出红、没有任何提示告诉你「你跟 CI 不一样」。
 只有等 CI 红了才知道。属于「判断错了不会有声音」那一类（见 §7）。
 
+⚠️⚠️ **2026-11-10 又犯了同一件事**（#331）：跑了
+`cargo clippy -p legion-core --lib --all-features`，少了 `--all-targets` 和
+`-- -D warnings`，于是 `needless_borrows_for_generic_args` 本地不红、CI 红。
+⇒ **这条判据写成文字不管用，得变成动作**：改完 Rust 代码，先
+`grep -A2 "cargo clippy" .gitea/workflows/ci.yaml` 把那条命令**复制出来**跑，
+不要凭记忆敲。
+
+### 更阴的第二层：`grep ^error` 匹配不到带 ANSI 色的输出
+
+同一轮还踩了：跑 clippy 时用
+
+```bash
+cargo clippy -p legion-core --lib --all-features 2>&1 | grep -E "^(error|warning: unused)"
+# 输出：空  ⇒ 我判定「clippy 通过」
+```
+
+实际上 clippy 输出了两条 error，但**行首是 ANSI 转义码**：
+
+```
+\u001b[1m\u001b[91merror\u001b[0m\u001b[1m: the borrowed expression implements...
+```
+
+`^error` 锚在行首，而真正的行首是 `\u001b[1m` ⇒ **永远不命中**。
+⇒ **判据：给带颜色输出的命令做 grep 过滤，等于给自己造盲区。**
+要么去掉颜色（`--color=never` / `NO_COLOR=1` / `CARGO_TERM_COLOR=never`），
+要么干脆**不过滤、落盘看 exit code**：
+
+```bash
+cargo clippy --workspace --all-targets --all-features -- -D warnings \
+  > /tmp/clippy.txt 2>&1; echo "EXIT=$?"; tail -30 /tmp/clippy.txt
+```
+
+⚠️ 这条和「管道吞 exit code」「只 tail 尾部漏掉结论」是**同一个病的三张脸**：
+**都以「我看过了」结束，但看到的不是结论。**
+
 ### 更阴的一层：`#[cfg]` 让本地根本看不到 CI 的错误
 
 同一轮还踩了：`orphan_probe_win.rs` 里除了 `main()` 一句 println，**全部**代码
