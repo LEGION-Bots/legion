@@ -445,7 +445,10 @@ type LlmFactory =
 /// 「谁负责建 / 关掉谁清理 / 崩了怎么办」等真跑出痛点再定。
 pub struct IdesAgentHost {
     rt: tokio::runtime::Runtime,
-    agents: Mutex<HashMap<String, Entry>>,
+    /// ⚠️ `Arc` 是为了让 **agent-status 的态势查询闭包**能持有同一份句柄
+    /// （#354：sensor 要求 `Send + Sync + 'static`，`&self` 借不进去）。
+    /// 包一层 Arc 不影响语义 —— 里面还是同一个 Mutex、同一份数据。
+    agents: Arc<Mutex<HashMap<String, Entry>>>,
     /// 聊天记录落盘目标。
     ///
     /// ⚠️ `None` = 不落盘（测试路径默认如此）。
@@ -468,6 +471,14 @@ pub struct IdesAgentHost {
     /// ⚠️ `None` 表示**不知道**（还没同步过），不是「用户不在」——
     /// 边界由 `SessionFocus::Unknown` 兜住。
     active_agent: Arc<legion_core::sensing::MemoryActiveAgent>,
+    /// ⭐ **同事名册**（#354）—— 「有哪些 agent」。
+    ///
+    /// `None` = 没装（测试路径默认）。生产由壳调 [`Self::with_agent_roster`] 装进来。
+    ///
+    /// ⚠️ 走「可选 + 链式装配」而不是塞进 `new()`：
+    /// 跟 `chat_log` 同一个理由 —— 不动现有构造函数签名，
+    /// 又不让「忘了装」变成静默丢功能（漏装时 HUD 里就是没有同事名单）。
+    agent_roster: Option<Arc<dyn legion_core::sensing::AgentRoster>>,
     /// 造 LLM client 的工厂。
     ///
     /// ⚠️ 凭据来源**不单独存字段**，它被这个工厂闭包捕获了 ——
@@ -602,9 +613,11 @@ impl IdesAgentHost {
         let creds_for_factory = credentials.clone();
         Ok(Self {
             rt,
-            agents: Mutex::new(HashMap::new()),
+            agents: Arc::new(Mutex::new(HashMap::new())),
             // 默认不落盘；生产路径由壳显式调 `with_chat_log`
             chat_log: None,
+            // 默认不装名册；生产路径由壳显式调 `with_agent_roster`
+            agent_roster: None,
             workbench_caller: None,
             mcp_registry: Arc::new(Mutex::new(crate::mcp_registry::McpRegistry::new())),
             toolsets: Arc::new(Mutex::new(HashMap::new())),
@@ -627,6 +640,22 @@ impl IdesAgentHost {
     ///
     /// ⚠️ 为什么不放进 `new()` 的参数：那会改所有构造点（含 10+ 处测试），
     /// 而测试**本来就不该**写聊天记录。用 builder 让「要不要落盘」成为显式选择。
+    /// ⭐ 装**同事名册**（#354）—— 「有哪些 agent」。
+    ///
+    /// ## 为什么走「可选 + 链式装配」
+    ///
+    /// 跟 [`Self::with_chat_log`] 同一个理由：不动 `new()` 签名，
+    /// 又让「没装」是个**显式的 `None`** 而不是猜出来的状态。
+    ///
+    /// ⚠️ **不装的生产后果**：HUD 里没有 `agents:` 行 ——
+    /// agent 不知道自己有几个同事。这不会报错，所以装的时候别忘。
+    /// （`AgentInfoSensor` 在只有一个 agent 时也返回空，所以单 agent 用户
+    /// 即使没装也看不出差别 —— 但多 agent 时会。）
+    pub fn with_agent_roster(mut self, roster: Arc<dyn legion_core::sensing::AgentRoster>) -> Self {
+        self.agent_roster = Some(roster);
+        self
+    }
+
     pub fn with_chat_log(mut self, db: Arc<legion_core::db::Db>) -> Self {
         // ⚠️⚠️ **`run_id` 是必须的，不是锦上添花**（2026-10-27 真 bug）。
         //
@@ -1053,6 +1082,29 @@ impl AgentHost for IdesAgentHost {
                         })
                             as Arc<dyn legion_core::sensing::McpInventorySource>
                     }),
+                    // ⭐ 同事名册（#354）—— 由壳装进来；没装就是 `None`
+                    agent_roster: self.agent_roster.clone(),
+                    // ⭐ 同事态势（#354）—— **进程内查**（AGENTS.md §1.1：
+                    //    状态一致性要求读平台状态的一方必须进程内）。
+                    //
+                    // ⚠️ 闭包持有 `agents` 的 Arc 句柄 —— 所以上面那个字段
+                    //    必须是 `Arc<Mutex<..>>`：`create(&self, ..)` 里的
+                    //    `&self` 借不进 `'static` 闭包。
+                    agent_activity: {
+                        // 先把 Arc 句柄拿出来，再进闭包（闭包要 'static）
+                        let agents = Arc::clone(&self.agents);
+                        let probe =
+                            crate::sensing_sources::HostAgentActivity::new(move |id: &str| {
+                                agents
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .get(id)
+                                    .map(|e| e.runtime.is_busy())
+                                    // ⚠️ 查不到 = 不忙（`is_busy` 的语义就是「没有 agent ⇒ 不忙」）
+                                    .unwrap_or(false)
+                            });
+                        Some(Arc::new(probe) as Arc<dyn legion_core::sensing::AgentActivitySource>)
+                    },
                 }),
                 // ⭐ 工作台（2026-11-02 接线）：`mounts` 来自 spec，`caller` 来自 host
                 workbenches: workbench_binding,

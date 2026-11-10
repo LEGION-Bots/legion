@@ -176,6 +176,18 @@ impl ProfileStore for FsProfileStore {
                 joined,
                 nickname,
                 personality,
+                /*
+                 * ⚠️ **刻意不读 `legion.toml` 的 group / role**（#354）——
+                 *    那两个字段是**预留**，`ProfileStore` 也没有写路径。
+                 *
+                 * ⇒ 恒填默认值。这样「类型上有位置、行为上无变化」，
+                 *    等真要组织功能时再一起改读写两侧。
+                 *
+                 * ⚠️ 别「顺手」去解析它们 —— 读得到但永远写不进去的值
+                 *    比不读更误导（看着像有功能，其实是死的）。
+                 */
+                group: None,
+                role: crate::domain::AgentRole::NormalMember,
             });
         }
 

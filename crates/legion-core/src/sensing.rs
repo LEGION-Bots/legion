@@ -490,6 +490,268 @@ impl Sensor for McpSensor {
     }
 }
 
+// ═══════════════════════════════════════════════════════════════════
+//  ⑨ 同事：**两个 sensor**（#354，煊 2026-11-10 拍板拆分）
+// ═══════════════════════════════════════════════════════════════════
+//
+// ## 为什么是**两个**而不是一个
+//
+// 煊：
+// > agent sensor 我们拆成两个 sensor：
+// > 1. 通讯录 / 组织架构，用来看有哪些同事 —— 这个放**稳定块**
+// > 2. 同事在干嘛，态势感知 —— 这个放**不稳定块**
+//
+// 这正好是模块文档那条「稳定项在前、易变项在后」的直接应用：
+// **通讯录几乎不变（可缓存），态势每轮都在变（必然破坏缓存）**。
+// 合成一个 sensor 就意味着「有人忙起来 ⇒ 整个通讯录的缓存也作废」。
+//
+// ⚠️ **装配顺序必须是 `agent-info` 在前、`agent-status` 在后** ——
+//    反过来会让每轮都变的态势挡在稳定的通讯录前面，
+//    等于**主动放弃**通讯录的缓存收益。
+//
+// ## ⚠️⚠️ 一条旧决定的变更（必须写清楚）
+//
+// `SessionFocusSensor` 那里有一条 2026-11-08 的决定（issue #248）：
+//
+// > 只给动作，不给原因……「user is in another agent's session」泄露了平台结构，
+// > t1 读了之后长出了**存在焦虑**（每次干完活都写交接卡）。
+// > 这是「**不说是谁**」的自然延伸。
+//
+// **本节等于把那条撤销了** —— 现在明确告诉 agent「有哪些同事、谁在忙」。
+//
+// 为什么这不是「改错了」：
+// - 那条决定的前提是「**没有组织概念**」—— 一个房间一个 agent，互不相干，
+//   说了只是塞多余世界观，代价是真实出现过的焦虑。
+// - 现在要做 **group / leader 这类组织能力**（#354），**不告诉 agent 有谁，
+//   它就永远没法协作** —— 前提变了，结论就得跟着变。
+//
+// ⚠️ 但代价是**真实存在**的，不是「以前想多了」：
+//    知道有同事 ⇒ 可能长出比较、焦虑、多余的社会行为。
+//    ⇒ 所以这里**克制**（见下「只列非 idle」），不把能拿到的一切都倒进去。
+//
+// ## 数据从哪来（AGENTS.md §1.1）
+//
+// - **是谁**（id / 昵称 / 组 / 角色）⇒ 磁盘 `legion.toml`，但**走 roster 抽象**
+//   （将来接 IPC / 扫描都只是换实现）
+// - **在不在忙** ⇒ **进程内 host** —— 状态一致性要求「读平台状态的一方必须进程内」，
+//   不做跨进程读
+
+/// **同事名册**的权威源。
+///
+/// ## 实现方注意
+///
+/// - ⚠️ **必须返回全部 agent（含自己）** —— 筛选是 sensor 的事，不是数据源的事
+///   （数据源筛了，sensor 就分不清「没有同事」和「数据源漏了」）
+/// - ⚠️ **顺序必须稳定（按 id 排序）** —— 同 [`McpInventorySource`] 那条：
+///   prompt caching 是前缀匹配，顺序每次不同会让整块感知每轮都变
+pub trait AgentRoster: Send + Sync {
+    fn peers(&self) -> Vec<PeerEntry>;
+
+    /// ⚠️ 默认实现返回空 + 不 log —— 让它能当测试替身用而不刷屏。
+    fn name(&self) -> &str {
+        "agent-roster"
+    }
+}
+
+/// 一个同事在 HUD 里的样子 —— **只够渲染**。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeerEntry {
+    /// agent id（= 目录名，**不可改**）
+    pub id: String,
+    /// 显示名（昵称，**随便改**）
+    pub name: String,
+    /// 组织归属 —— ⚠️ 当前恒 `None`（#354 预留，没有写路径）
+    pub group: Option<String>,
+    /// 组织角色 —— ⚠️ 当前恒 `NormalMember`
+    pub role: crate::domain::AgentRole,
+}
+
+impl PeerEntry {
+    /// 渲染成 HUD 里的一行内容（**英文** —— HUD 是纯数据仪表盘）。
+    ///
+    /// `- adai (self, QA, member)` / `- er (member)`
+    ///
+    /// ⚠️ 昵称 / 组名是**用户数据**，必须 `sanitize_for_hud`
+    /// （可能带换行，会把「一行一同事」的结构搞乱）。
+    fn render(&self, is_self: bool) -> String {
+        let mut bits: Vec<String> = Vec::new();
+        if is_self {
+            bits.push("self".to_string());
+        }
+        if let Some(g) = self.group.as_deref().map(sanitize_for_hud) {
+            if !g.is_empty() {
+                bits.push(g);
+            }
+        }
+        bits.push(self.role.render().to_string());
+
+        let name = sanitize_for_hud(&self.name);
+        if bits.is_empty() {
+            name
+        } else {
+            format!("{name} ({})", bits.join(", "))
+        }
+    }
+}
+
+/// **通讯录 sensor** —— 「有哪些同事」（**稳定块**）。
+///
+/// ## ⚠️ 常态不注入
+///
+/// 只有自己一个人时返回空（`vec![]`）——
+/// 「没有同事」这件事不需要告诉它，那正是从前的默认状态。
+///
+/// ⇒ 单 agent 用户**一个字都不会多**（零回归，零 token）。
+pub struct AgentInfoSensor {
+    agent_id: String,
+    roster: Arc<dyn AgentRoster>,
+}
+
+impl AgentInfoSensor {
+    pub fn new(agent_id: impl Into<String>, roster: Arc<dyn AgentRoster>) -> Self {
+        Self {
+            agent_id: agent_id.into(),
+            roster,
+        }
+    }
+}
+
+impl Sensor for AgentInfoSensor {
+    fn name(&self) -> &str {
+        "agent-info"
+    }
+
+    fn read(&self) -> Vec<Reading> {
+        let mut peers = self.roster.peers();
+
+        // 一个人都没有（或只有自己）⇒ 没有「同事」这个概念，一个字都不注入
+        if peers.len() <= 1 {
+            return vec![];
+        }
+
+        // ⚠️ 顺序稳定：按 id 排（数据源该排好，这里再兜一层 —— 便宜的保险）
+        peers.sort_by(|a, b| a.id.cmp(&b.id));
+
+        let mut body = String::new();
+        for p in &peers {
+            let is_self = p.id == self.agent_id;
+            body.push_str(&format!("\n  - {}", p.render(is_self)));
+        }
+
+        // ⚠️ 单 key、多行值 —— 跟 McpSensor 同一个理由：
+        //    拆成每 agent 一个 key 会让 key 集合随人数变，将来按 key 过滤更难。
+        vec![("agents".to_string(), body)]
+    }
+}
+
+/// 一个同事**现在在干嘛**。
+///
+/// ⚠️ 只有两档 —— 「谁闲着」对决策没用（见 [`AgentStatusSensor`]）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentActivity {
+    /// 没在跑（空闲）
+    Idle,
+    /// 正在跑（处理一轮对话 / 工具）
+    Busy,
+}
+
+impl AgentActivity {
+    fn render(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Busy => "busy",
+        }
+    }
+}
+
+/// **同事态势**的权威源（进程内 host 提供）。
+pub trait AgentActivitySource: Send + Sync {
+    /// 某个 agent 现在在不在忙。
+    ///
+    /// ⚠️ 拿不到（agent 不存在 / 还没起）时返回 [`AgentActivity::Idle`] ——
+    /// 当作空闲是安全的：最多是「没告诉它有人在忙」，不会误判成「别去打扰」。
+    fn activity_of(&self, agent_id: &str) -> AgentActivity;
+
+    fn name(&self) -> &str {
+        "agent-activity"
+    }
+}
+
+/// **态势 sensor** —— 「同事在干嘛」（**不稳定块**）。
+///
+/// ## ⭐⭐ 只列非 idle 的（煊 2026-11-10 拍板）
+///
+/// 我提议、煊拍了「可以先这么弄」：
+///
+/// > 只列非 idle 的 —— 因为「谁闲着」对 agent 决策没用，
+/// > 「谁在忙」才有用（避免同时抓两个 agent 干同一件事）。
+/// > 而且**空块对缓存最友好**。
+///
+/// 两个后果都是好的：
+/// 1. **行数不随 agent 总数增长** —— 3 个 agent 各忙各的也只有 3 行，
+///    而且大多数轮通常是 **0-2 行**。
+/// 2. **大多数轮整块为空** ⇒ 返回 `vec![]` ⇒ **一个字都不注入** ⇒
+///    这个不稳定块对 prompt cache 的实际影响接近于零。
+///
+/// ## ⚠️ 不含自己
+///
+/// 它自己忙不忙它知道（正在处理这一轮就是忙）。告诉它「你 busy」是废话，
+/// 而且自己那条**每轮都变**，对缓存最伤。
+pub struct AgentStatusSensor {
+    agent_id: String,
+    roster: Arc<dyn AgentRoster>,
+    source: Arc<dyn AgentActivitySource>,
+}
+
+impl AgentStatusSensor {
+    pub fn new(
+        agent_id: impl Into<String>,
+        roster: Arc<dyn AgentRoster>,
+        source: Arc<dyn AgentActivitySource>,
+    ) -> Self {
+        Self {
+            agent_id: agent_id.into(),
+            roster,
+            source,
+        }
+    }
+}
+
+impl Sensor for AgentStatusSensor {
+    fn name(&self) -> &str {
+        "agent-status"
+    }
+
+    fn read(&self) -> Vec<Reading> {
+        let mut peers = self.roster.peers();
+        // 顺序稳定（同 agent-info）
+        peers.sort_by(|a, b| a.id.cmp(&b.id));
+
+        let mut body = String::new();
+        for p in &peers {
+            if p.id == self.agent_id {
+                continue; // 不含自己
+            }
+            let act = self.source.activity_of(&p.id);
+            if act == AgentActivity::Idle {
+                continue; // ⭐ 只列非 idle
+            }
+            body.push_str(&format!(
+                "\n  - {} ({})",
+                sanitize_for_hud(&p.name),
+                act.render()
+            ));
+        }
+
+        // ⭐ 常态：没人在忙 ⇒ 一个字都不注入（对缓存最友好）
+        if body.is_empty() {
+            return vec![];
+        }
+
+        vec![("agents busy".to_string(), body)]
+    }
+}
+
 // ─────────────────────────── ① 纯查询 sensor ───────────────────────────
 
 /// 时间 + 时区。
@@ -1248,6 +1510,294 @@ mod tests {
             n,
             "sensor 名字必须唯一（按名字开关/日志都靠它）"
         );
+    }
+
+    // ══════════════════════════════════════════════════════════
+    //  #354：agent-info（稳定块）+ agent-status（不稳定块）
+    // ══════════════════════════════════════════════════════════
+    //
+    // ⚠️ 这组用例挡的是**判据本身**，不是「跑通」：
+    //    - 单 agent 时不许注入（零回归）
+    //    - 顺序必须稳定（否则 prompt cache 每轮作废）
+    //    - status 只列非 idle（空块对缓存友好，这是拍板的核心理由）
+    //    - 不含自己（自己忙不忙它知道，且自己那条每轮都变）
+
+    use crate::domain::AgentRole;
+
+    /// 可控的名册替身
+    struct FakeRoster(Vec<PeerEntry>);
+
+    impl AgentRoster for FakeRoster {
+        fn peers(&self) -> Vec<PeerEntry> {
+            self.0.clone()
+        }
+    }
+
+    /// 可控的态势替身（没列到的 = Idle）
+    struct FakeActivity(Vec<(&'static str, AgentActivity)>);
+
+    impl AgentActivitySource for FakeActivity {
+        fn activity_of(&self, agent_id: &str) -> AgentActivity {
+            self.0
+                .iter()
+                .find(|(id, _)| *id == agent_id)
+                .map(|(_, a)| *a)
+                .unwrap_or(AgentActivity::Idle)
+        }
+    }
+
+    fn peer(id: &str, name: &str, group: Option<&str>, role: AgentRole) -> PeerEntry {
+        PeerEntry {
+            id: id.into(),
+            name: name.into(),
+            group: group.map(Into::into),
+            role,
+        }
+    }
+
+    fn info_of(agent_id: &str, peers: Vec<PeerEntry>) -> Vec<Reading> {
+        AgentInfoSensor::new(agent_id, Arc::new(FakeRoster(peers))).read()
+    }
+
+    // ── agent-info ──
+
+    #[test]
+    fn info_列出一个同事一行() {
+        let r = info_of(
+            "adai",
+            vec![
+                peer("adai", "阿呆", Some("开发"), AgentRole::NormalMember),
+                peer("er", "er", None, AgentRole::NormalMember),
+            ],
+        );
+        assert_eq!(r.len(), 1, "单 key、多行值（同 McpSensor）");
+        assert_eq!(r[0].0, "agents");
+        let body = &r[0].1;
+        assert!(body.contains("- 阿呆 (self, 开发, member)"), "实际：{body}");
+        assert!(body.contains("- er (member)"), "实际：{body}");
+    }
+
+    #[test]
+    fn info_只有自己时一个字都不注入() {
+        // 单 agent 用户的常态 —— 必须零回归
+        let r = info_of(
+            "adai",
+            vec![peer("adai", "阿呆", None, AgentRole::NormalMember)],
+        );
+        assert!(r.is_empty(), "没有同事 ⇒ 不注入，实际：{r:?}");
+    }
+
+    #[test]
+    fn info_顺序按_id_稳定_跟输入顺序无关() {
+        let a = info_of(
+            "adai",
+            vec![
+                peer("zzz", "Z", None, AgentRole::NormalMember),
+                peer("adai", "阿呆", None, AgentRole::NormalMember),
+                peer("bbb", "B", None, AgentRole::NormalMember),
+            ],
+        );
+        let b = info_of(
+            "adai",
+            vec![
+                peer("bbb", "B", None, AgentRole::NormalMember),
+                peer("zzz", "Z", None, AgentRole::NormalMember),
+                peer("adai", "阿呆", None, AgentRole::NormalMember),
+            ],
+        );
+        assert_eq!(a, b, "⭐ 输入顺序不同，输出必须一样（prompt cache 靠这个）");
+
+        // 而且确实是按 id 升序
+        let body = &a[0].1;
+        let pos_bbb = body.find("- B").unwrap();
+        let pos_zzz = body.find("- Z").unwrap();
+        assert!(pos_bbb < pos_zzz, "按 id 排：bbb 在 zzz 前");
+    }
+
+    #[test]
+    fn info_自己那条带_self_标记() {
+        let r = info_of(
+            "adai",
+            vec![
+                peer("adai", "阿呆", None, AgentRole::NormalMember),
+                peer("er", "er", None, AgentRole::NormalMember),
+            ],
+        );
+        let body = &r[0].1;
+        assert!(body.contains("阿呆 (self, member)"), "实际：{body}");
+        assert!(!body.contains("er (self"), "别人不该有 self，实际：{body}");
+    }
+
+    #[test]
+    fn info_没有组就不显示组的占位() {
+        let r = info_of(
+            "adai",
+            vec![
+                peer("adai", "阿呆", None, AgentRole::NormalMember),
+                peer("er", "er", None, AgentRole::NormalMember),
+            ],
+        );
+        let body = &r[0].1;
+        assert!(!body.contains("(-"), "不该有空组占位，实际：{body}");
+        assert!(body.contains("- er (member)"), "实际：{body}");
+    }
+
+    #[test]
+    fn info_昵称里的换行被打平_不会破坏一行一同事() {
+        // ⚠️ 昵称是用户数据，可能带换行 —— 那会把「一人一行」的结构搞乱
+        let r = info_of(
+            "adai",
+            vec![
+                peer("adai", "阿呆", None, AgentRole::NormalMember),
+                peer("bad", "带\n换行的\n名字", None, AgentRole::NormalMember),
+            ],
+        );
+        let body = &r[0].1;
+        // 除了开头的分隔换行，行数应该正好 = 2 条
+        let lines: Vec<&str> = body
+            .trim()
+            .lines()
+            .filter(|l| l.trim().starts_with('-'))
+            .collect();
+        assert_eq!(lines.len(), 2, "两条同事必须正好两行，实际：{body}");
+    }
+
+    #[test]
+    fn info_leader_角色渲染成_leader() {
+        let r = info_of(
+            "adai",
+            vec![
+                peer("adai", "阿呆", None, AgentRole::NormalMember),
+                peer("boss", "总管", None, AgentRole::Leader),
+            ],
+        );
+        assert!(r[0].1.contains("- 总管 (leader)"), "实际：{}", r[0].1);
+    }
+
+    #[test]
+    fn info_name_是唯一名字() {
+        let s = AgentInfoSensor::new("a", Arc::new(FakeRoster(vec![])));
+        assert_eq!(s.name(), "agent-info");
+    }
+
+    // ── agent-status ──
+
+    fn status_of(
+        agent_id: &str,
+        peers: Vec<PeerEntry>,
+        acts: Vec<(&'static str, AgentActivity)>,
+    ) -> Vec<Reading> {
+        AgentStatusSensor::new(
+            agent_id,
+            Arc::new(FakeRoster(peers)),
+            Arc::new(FakeActivity(acts)),
+        )
+        .read()
+    }
+
+    #[test]
+    fn status_只列非_idle_的() {
+        let r = status_of(
+            "adai",
+            vec![
+                peer("adai", "阿呆", None, AgentRole::NormalMember),
+                peer("er", "er", None, AgentRole::NormalMember),
+                peer("ten", "ten", None, AgentRole::NormalMember),
+            ],
+            vec![
+                ("er", AgentActivity::Busy),
+                ("ten", AgentActivity::Idle), // 闲着的不列
+            ],
+        );
+        let body = &r[0].1;
+        assert!(body.contains("- er (busy)"), "实际：{body}");
+        assert!(!body.contains("ten"), "⭐ idle 的必须不出现，实际：{body}");
+    }
+
+    #[test]
+    fn status_没人在忙时返回空_一个字都不注入() {
+        // 这是「空块对缓存最友好」的**实现保证** —— 常态就该是空
+        let r = status_of(
+            "adai",
+            vec![
+                peer("adai", "阿呆", None, AgentRole::NormalMember),
+                peer("er", "er", None, AgentRole::NormalMember),
+            ],
+            vec![("er", AgentActivity::Idle)],
+        );
+        assert!(r.is_empty(), "全 idle ⇒ 不注入，实际：{r:?}");
+    }
+
+    #[test]
+    fn status_不含自己() {
+        let r = status_of(
+            "adai",
+            vec![
+                peer("adai", "阿呆", None, AgentRole::NormalMember),
+                peer("er", "er", None, AgentRole::NormalMember),
+            ],
+            vec![
+                ("adai", AgentActivity::Busy), // 自己忙（正在跑这一轮）
+                ("er", AgentActivity::Busy),
+            ],
+        );
+        let body = &r[0].1;
+        assert!(body.contains("er"), "实际：{body}");
+        assert!(!body.contains("阿呆"), "⭐ 自己不该出现，实际：{body}");
+    }
+
+    #[test]
+    fn status_顺序按_id_稳定() {
+        let mk = |order: [&'static str; 2]| {
+            status_of(
+                "adai",
+                vec![
+                    peer("adai", "阿呆", None, AgentRole::NormalMember),
+                    peer("bbb", "B", None, AgentRole::NormalMember),
+                    peer("zzz", "Z", None, AgentRole::NormalMember),
+                ],
+                vec![
+                    (order[0], AgentActivity::Busy),
+                    (order[1], AgentActivity::Busy),
+                ],
+            )
+        };
+        assert_eq!(mk(["zzz", "bbb"]), mk(["bbb", "zzz"]), "输入顺序不影响输出");
+    }
+
+    #[test]
+    fn status_key_跟_info_不同_不会在_prompt_里撞名() {
+        let peers = vec![
+            peer("adai", "阿呆", None, AgentRole::NormalMember),
+            peer("er", "er", None, AgentRole::NormalMember),
+        ];
+        let info = info_of("adai", peers.clone());
+        let st = status_of("adai", peers, vec![("er", AgentActivity::Busy)]);
+        assert_ne!(info[0].0, st[0].0, "两个 sensor 的 key 必须不同");
+        assert_eq!(info[0].0, "agents");
+        assert_eq!(st[0].0, "agents busy");
+    }
+
+    #[test]
+    fn status_name_是唯一名字() {
+        let s = AgentStatusSensor::new(
+            "a",
+            Arc::new(FakeRoster(vec![])),
+            Arc::new(FakeActivity(vec![])),
+        );
+        assert_eq!(s.name(), "agent-status");
+    }
+
+    // 两个 sensor 的名字不能撞（HUD 按名字开关）
+    #[test]
+    fn 两个新_sensor_名字互不相同() {
+        let a = AgentInfoSensor::new("x", Arc::new(FakeRoster(vec![])));
+        let b = AgentStatusSensor::new(
+            "x",
+            Arc::new(FakeRoster(vec![])),
+            Arc::new(FakeActivity(vec![])),
+        );
+        assert_ne!(a.name(), b.name());
     }
 
     // ── 状态源 ──

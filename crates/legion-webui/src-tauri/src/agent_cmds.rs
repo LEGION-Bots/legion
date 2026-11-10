@@ -295,7 +295,21 @@ impl AgentService {
             //    它不知道自己挂了哪些 MCP，也不报错（坑⑦ 同一类）。
             //    `install_sensing` 会 warn，但那条 warn 在日志里很容易被淹。
             // ⚠️ manager 和 dir **一起传**（缺一个 = agent 装不了 MCP，且不报错）
-            .with_mcp(Arc::clone(&mcp), mcp_dir);
+            .with_mcp(Arc::clone(&mcp), mcp_dir)
+            // ⭐⭐ **同事名册**（#354）—— 「有哪些 agent」。
+            //
+            // ⚠️ 漏掉这一行 ⇒ agent 的 HUD 里永远没有 `agents:` 行，
+            //    它不知道自己有几个同事（多 agent 场景下这是真的功能缺失）。
+            //    **不报错，静默不生效** —— 跟上面 with_mcp 那一行同一类坑。
+            //
+            // ⚠️ 每次 `list()` 现扫磁盘，不缓存 —— 理由见
+            //    `FsAgentRoster` 的注释（便宜的事实就现查，别引入会漏的缓存）。
+            .with_agent_roster({
+                let root = legion_core::default_profiles_root();
+                Arc::new(legion_ides::sensing_sources::FsAgentRoster::new(
+                    move || FsProfileStore::new(root.clone()).list(),
+                )) as Arc<dyn legion_core::sensing::AgentRoster>
+            });
         // ⭐ 同一个 Db 实例（不是新开连接）—— 见 `main.rs` 的 `TodoDb::arc()`。
         let host = match chat_log_db {
             Some(db) => host.with_chat_log(db),

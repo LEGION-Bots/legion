@@ -109,6 +109,68 @@ impl SensingHook {
         ]
     }
 
+    /// 在 **`time` 之前**插入 `agent-info`（同事通讯录，#354）。
+    ///
+    /// ## ⚠️ 为什么不能 append 到末尾
+    ///
+    /// 同 [`Self::with_mcp`] 那条理由：prompt caching 是**前缀匹配**。
+    ///
+    /// | sensor | 多久变一次 |
+    /// |---|---|
+    /// | `platform` / `hostname` | 一辈子不变 |
+    /// | `mcp` | 开关 tab 时变 |
+    /// | **`agent-info`** | **加 / 删 agent 才变** |
+    /// | `time` | **每分钟变** |
+    ///
+    /// ⇒ 通讯录必须排在 `time` **前面**。排后面的话，每分钟 time 一变，
+    /// 它之后就跟着重算 —— 明明没人加进来。
+    pub fn with_agent_info(
+        sensors: Vec<Arc<dyn Sensor>>,
+        sensor: Arc<dyn Sensor>,
+    ) -> Vec<Arc<dyn Sensor>> {
+        Self::insert_before_time(sensors, sensor)
+    }
+
+    /// 追加 `agent-status`（同事态势，#354）到**末尾**。
+    ///
+    /// ## ⚠️ 为什么必须排最后（比 `session-focus` 还易变）
+    ///
+    /// | sensor | 多久变一次 |
+    /// |---|---|
+    /// | `session-focus` | 用户切走才变（可能几十分钟一次） |
+    /// | **`agent-status`** | **每轮都可能变**（几秒一次） |
+    ///
+    /// ⇒ 它排在**所有** sensor 之后。装配方必须**先** `with_session_focus`
+    /// **再**调这个 —— 反过来会让每轮都变的态势挡在前面。
+    ///
+    /// ⚠️ 但它**通常不产出任何内容**（只列非 idle，没人忙就返回空）——
+    /// 见 `AgentStatusSensor` 的注释。「可能最易变」和「通常为空」
+    /// 两个性质同时成立，这才是它被放在最后仍然便宜的原因。
+    pub fn with_agent_status(
+        sensors: Vec<Arc<dyn Sensor>>,
+        sensor: Arc<dyn Sensor>,
+    ) -> Vec<Arc<dyn Sensor>> {
+        let mut sensors = sensors;
+        sensors.push(sensor);
+        sensors
+    }
+
+    /// 把 sensor 插在 `time` 之前（找不到 time 就 append）。
+    ///
+    /// ⚠️ 「按名字找 `time` 的位置」看着有点隐晦，但**比硬编码下标好**：
+    /// 下标会在别人插入 sensor 时静默错位，名字不会。
+    fn insert_before_time(
+        mut sensors: Vec<Arc<dyn Sensor>>,
+        sensor: Arc<dyn Sensor>,
+    ) -> Vec<Arc<dyn Sensor>> {
+        let pos = sensors
+            .iter()
+            .position(|s| s.name() == "time")
+            .unwrap_or(sensors.len());
+        sensors.insert(pos, sensor);
+        sensors
+    }
+
     /// 在列表末尾追加 `session-focus`（最易变，所以放最后）。
     pub fn with_session_focus(
         mut sensors: Vec<Arc<dyn Sensor>>,
@@ -138,16 +200,10 @@ impl SensingHook {
     /// 下标会在别人插入 sensor 时静默错位，名字不会。
     /// `tests::mcp_sits_before_time` 钉住这个顺序。
     pub fn with_mcp(
-        mut sensors: Vec<Arc<dyn Sensor>>,
+        sensors: Vec<Arc<dyn Sensor>>,
         sensor: Arc<dyn Sensor>,
     ) -> Vec<Arc<dyn Sensor>> {
-        let pos = sensors
-            .iter()
-            .position(|s| s.name() == "time")
-            // 没有 time 就退化成 append（防御，不该发生）
-            .unwrap_or(sensors.len());
-        sensors.insert(pos, sensor);
-        sensors
+        Self::insert_before_time(sensors, sensor)
     }
 
     /// 读一遍所有 sensor（放开给测试与调试用）。
