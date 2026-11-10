@@ -159,6 +159,14 @@ pub mod prefs;
 /// 这是**行为偏好**（不参与任何匹配）。塞一起将来拆不开。
 pub mod preferences;
 
+/// ⭐ **秘密存储**（`~/.legion/secrets/<名字>`，600）—— `${secret:名字}` 的真值。
+///
+/// 判据：**配置可以到处飞（`mcp/*.toml` 里只留引用），真值只留在原地。**
+/// 名字会变成文件名 ⇒ 这层的名字校验就是**路径穿越防线**（不是洁癖）。
+///
+/// ⚠️ v1 不加密、不碰钥匙串 —— 理由见模块文档（都是实测出来的）。
+pub mod secrets;
+
 pub use domain::todo as todo_domain;
 
 pub use db::{Db, DbError};
