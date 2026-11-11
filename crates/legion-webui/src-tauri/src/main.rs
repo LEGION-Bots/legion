@@ -1008,6 +1008,25 @@ fn main() {
          */
         .menu(quit_guard::build_menu)
         .on_menu_event(|handle, event| quit_guard::on_menu_event(handle, event.id()))
+        /*
+         * ⭐⭐ **关窗也要确认**（2026-11-11 用户拍板 B）
+         *
+         * 之前**没处理任何关窗事件** ⇒ 走 Tauri 默认：窗口没了，全没了就退应用。
+         * 也就是说 **红灯 ≈ 直接退出，没有提示**，而且不走上面那个 Cmd+Q 的确认框。
+         *
+         * 用户明确要求：「先保证我不会误操作把你们 kill 断片」。
+         * ⇒ 红灯 / Cmd+W 走**同一套**：拦下 → 确认 → drain（abort 在跑的 agent、
+         *   等落库）→ 才退。
+         *
+         * ⚠️ 为什么挂在 `Builder` 上而不是 `WebviewWindowBuilder`：
+         *    Builder 级的是**全局**的（将来加多窗口也自动覆盖），
+         *    而且拿到的是 `tauri::Window`，与 `quit_guard::on_close_requested` 签名对得上。
+         */
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                quit_guard::on_close_requested(window, api);
+            }
+        })
         // ⭐ **主窗口在这里建**（不在 tauri.conf.json）—— 因为要挂 `on_navigation`。
         //    见 `build_main_window` 的注释（为什么必须拦、拦什么）。
         .setup(|app| {

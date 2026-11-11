@@ -36,18 +36,28 @@
 //!   其它一字不动。新项的 accelerator 还是 `CmdOrCtrl+Q`，
 //!   行为改成"先问一句"。
 //!
-//! ## ⚠️ 拦不住的那些退出路径（如实记下，别当成已解决）
+//! ## 四条退出路径的现状
 //!
-//! | 路径 | 拦住了吗 |
-//! |---|---|
-//! | **Cmd+Q / 菜单「退出 legion」** | ✅ 本模块干的 |
-//! | Dock 图标右键 →「退出」 | ❌ 走 AppKit 的 terminate，不过菜单 |
-//! | 系统关机 / 注销 | ❌ 同上 |
-//! | `kill -TERM <pid>` | ❌ 信号，管不着 |
-//! | 关窗口（Cmd+W / 红点） | ❌ 那是关窗，不是退出（见下） |
+//! | 路径 | 拦住了吗 | 怎么拦的 |
+//! |---|---|---|
+//! | **Cmd+Q / 菜单「退出 legion」** | ✅ 确认 + 收尾 | 换掉默认菜单的 Quit 项 |
+//! | **关窗口（红灯 / Cmd+W）** | ✅ 确认 + 收尾 | `CloseRequested` + `prevent_close()` |
+//! | `kill -TERM` / `Ctrl+C` / 系统关机 | ✅ 收尾（不确认） | SIGTERM / SIGINT 守卫 |
+//! | Dock 图标右键 →「退出」 | ❌ | 走 AppKit 的 terminate，不过菜单、不发信号 |
+//! | `kill -9` | ❌ | 内核直接收尸，物理上不可能 |
 //!
-//! ⚠️ 最后一行要澄清：**macOS 上关掉窗口 ≠ 退出应用**（应用还在 Dock 里）。
-//! 所以「关窗确认」是另一个问题，不在本模块范围内。
+//! ## ⚠️ 关窗为什么也算「退出」
+//!
+//! macOS 规范里**关窗和退出是两件事** —— 很多 app（Safari / 微信 / Notion）
+//! 点红灯只是隐藏，应用还在 Dock 里活着。
+//!
+//! 但 legion 是**单窗口应用**：那个窗口没了，应用就什么都不剩了。
+//! Tauri 的默认行为也是「所有窗口销毁 ⇒ 发 `ExitRequested` ⇒ 退出」。
+//!
+//! ⇒ 用户 2026-11-11 拍板 B：**红灯走同一套确认 + 收尾**（而不是让它静默退出）。
+//!    文案会明说「关闭窗口会退出 legion」，不让用户点完才发现。
+
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use tauri::menu::{Menu, MenuItem, MenuItemKind};
 use tauri::{AppHandle, Manager, Runtime};
@@ -150,18 +160,81 @@ pub fn on_menu_event<R: Runtime>(app: &AppHandle<R>, id: &tauri::menu::MenuId) {
     if id != QUIT_MENU_ID {
         return;
     }
+    /*
+     * 走**统一**的确认入口（与关窗path 同一套，用户 2026-11-11 拍板 B）。
+     * 具体为何用 `show(回调)` 而不是 `blocking_show()`，见 `confirm_quit_and_exit`。
+     */
+    confirm_quit_and_exit(app, QuitReason::Menu);
+}
+
+/// **确认后的统一退出动作**：先收尾，再退。
+///
+/// ## 为什么抽成函数（而不是两处各写一遍）
+///
+/// 现在有**两条**用户意图明确的退出路径：
+///
+/// | 路径 | 谁调 |
+/// |---|---|
+/// | Cmd+Q / 菜单「退出 legion」 | `on_menu_event` |
+/// | 关窗（红灯 / Cmd+W） | `on_close_requested` |
+///
+/// 两条都必须「先 drain 再 exit」—— 各写一遍必然漂移
+/// （某天只给其中一条调了 timeout，另一条就退得比 agent 落库快）。
+///
+/// ## 为什么 spawn 而不是阻塞
+///
+/// 调用方可能是**主线程**（对话框回调 / 窗口事件都是从 AppKit 主 runloop 派发的）。
+/// 收尾要轮询 `is_busy`，阻塞主线程 = 界面冻住、对话框卡在那儿。
+/// ⇒ 丢给异步运行时，完了再 `exit(0)`。
+pub fn quit_after_drain<R: Runtime>(handle: AppHandle<R>) {
+    tauri::async_runtime::spawn(async move {
+        /*
+         * ⭐⭐ **确认了也要留收尾时间**（用户 2026-11-11 重申）
+         *
+         * > 「真的被我确认了，也有余地可以做收尾 abort，至少不断片。」
+         *
+         * ⇒ 确认 ≠ 立即死。中间必须跑 `drain_running`：
+         *   叫停在跑的 agent → 等内核把这一轮落库 → 才 exit。
+         *   否则用户点了「退出」，正在跑的那一轮照样被砍断。
+         */
+        drain_running(&handle).await;
+        handle.exit(0);
+    });
+}
+
+/// **有人正在确认退出吗** —— 防重入（连点红灯不能弹两个框）。
+///
+/// 为什么用 `static` 而不是 App 状态：它就是进程级的一个布尔，
+/// 不需要跟 Tauri 的生命周期绑；而且 `on_window_event` 回调拿不到 `State<T>` 的便利。
+///
+/// ⚠️ **一旦设上就不重置** —— 用户确认之后应用就要退了，没有"回来了"这个分支。
+///   取消不退的话，在确认回调里把它清回去（见 `confirm_quit_and_exit`）。
+static EXIT_CONFIRMING: AtomicBool = AtomicBool::new(false);
+
+/// 弹退出确认框；确认了就**收尾后退**。
+///
+/// @param reason 这是从哪条路来的（`"menu"` / `"close"`）—— 只影响文案，
+///               不影响行为（两条路必须完全一样，用户 2026-11-11 拍板）。
+pub fn confirm_quit_and_exit<R: Runtime>(app: &AppHandle<R>, reason: QuitReason) {
+    /*
+     * ⚠️ **防重入**：用户可能连点红灯 / 连按 Cmd+Q。
+     * 不加这道闸，会弹出两个确认框 —— 点"取消"也只取消其中一个。
+     */
+    if EXIT_CONFIRMING.swap(true, Ordering::SeqCst) {
+        return;
+    }
 
     /*
      * ⚠️ 用 `show(回调)` 而不是 `blocking_show()`。
      *
-     * 这个回调跑在 **主线程**（macOS 的菜单事件是从 AppKit 的主 runloop 派发的），
+     * 这个回调跑在 **主线程**（菜单事件和窗口事件都是从 AppKit 主 runloop 派发的），
      * `blocking_show()` 会在这里原地等用户点按钮 ⇒ **死锁**（主线程被占着，对话框画不出来）。
      *
      * `show()` 是"弹出来就返回"，结果走回调 —— 那才是对的。
      */
     let handle = app.clone();
     app.dialog()
-        .message("确定要退出 legion 吗？")
+        .message(reason.message())
         .title("退出 legion")
         .buttons(MessageDialogButtons::OkCancelCustom(
             "退出".to_string(),
@@ -169,35 +242,70 @@ pub fn on_menu_event<R: Runtime>(app: &AppHandle<R>, id: &tauri::menu::MenuId) {
         ))
         .show(move |confirmed| {
             if !confirmed {
+                // 取消 ⇒ 放回闸（用户可以之后再次尝试退出），窗口/应用原样待着
+                EXIT_CONFIRMING.store(false, Ordering::SeqCst);
                 return;
             }
-            /*
-             * ⭐⭐ **确认后不是直接退，而是先收尾**（2026-11-11 用户要求）
-             *
-             * > 「正常 quit 操作系统都会给点时间去做工作收尾。
-             * >   我希望在这个时间里对正在工作的 agent 做个 abort，保证工作记忆落库。」
-             *
-             * ## 为什么必须放在这里（而不是 `RunEvent`）
-             *
-             * 查过源码：macOS 的 Cmd+Q 走 AppKit 的 `applicationWillTerminate:`
-             * → tao 的 `AppState::exit()` → 直接发 `RunEvent::LoopDestroyed`。
-             * **既没有 `ExitRequested` 也没有 `prevent_exit()` 的机会** ——
-             * 哪怕用原生路径，也一毫秒都抸不到。
-             *
-             * ⇒ 我们已经在 PR #401 拦下了 Cmd+Q（它走的是**我们自己的**菜单项），
-             *   所以这里就是唯一能拿到“退出前那点时间”的地方。
-             *
-             * ## 为什么 spawn 而不是阻塞
-             *
-             * 这个回调跑在主线程。收尾要等（轮询 `is_busy`）—— 阻塞主线程
-             * 就是界面冻住 + 对话框卡在那儿。⇒ 丢给异步运行时，完了再 `exit(0)`。
-             */
-            let h = handle.clone();
-            tauri::async_runtime::spawn(async move {
-                drain_running(&h).await;
-                h.exit(0);
-            });
+            // 确认 ⇒ 先收尾再退。⚠️ 这里**不重置** EXIT_CONFIRMING：正在退，不能再弹
+            quit_after_drain(handle);
         });
+}
+
+/// 退出请求的**来源** —— 只影响文案，不影响行为。
+///
+/// ## 为什么文案要分
+///
+/// 用户点红灯时心里想的是「关掉这个窗口」，而实际后果是**整个应用退出**
+/// （因为我们只有一个窗口，窗口全关 = 应用退）。
+/// 文案直接说"退出 legion"会让他意外；说清楚"关窗口 = 退出"才是诚实的。
+///
+/// ⚠️ **行为必须一样**（用户 2026-11-11 拍板 B：两条路走同一套），
+///    只是说法贴合场景 —— 别把文案差异误读成"红灯不退出"。
+#[derive(Debug, Clone, Copy)]
+pub enum QuitReason {
+    /// 菜单「退出 legion」/ Cmd+Q
+    Menu,
+    /// 关窗口（红灯 / Cmd+W）
+    CloseWindow,
+}
+
+impl QuitReason {
+    fn message(self) -> &'static str {
+        match self {
+            Self::Menu => "确定要退出 legion 吗？",
+            /*
+             * ⚠️ 把「关窗口 = 退出」说在前面。
+             * legion 是单窗口应用，关掉它就什么都没了 —— 用户有权知道这一点，
+             * 而不是点完红灯才发现应用整个退了。
+             */
+            Self::CloseWindow => "关闭窗口会退出 legion。确定吗？",
+        }
+    }
+}
+
+/// **关窗请求**（红灯 / Cmd+W）—— 在 `on_window_event` 里调。
+///
+/// ## 我们的现状与选择
+///
+/// 之前**没处理任何关窗事件** ⇒ Tauri 默认行为：窗口没了，全没了就退应用。
+/// 也就是说 **点红灯 ≈ 直接退出，没有任何提示**，而且不走 Cmd+Q 那个确认框。
+///
+/// 用户 2026-11-11 拍板 B：**红灯走同一套确认 + 收尾**。
+///
+/// ## ⚠️ 为什么必须 `prevent_close()`
+///
+/// 不拦的话窗口在事件回调里就已经开始关闭了，对话框弹出来时背景已经在拆 ——
+/// 用户点"取消"也回不去了。
+///
+/// ⇒ 拦下来 ⇒ 问 ⇒ 确认了才走 `quit_after_drain`（它会 `exit(0)`，
+///   `exit` 自己会把窗口收掉，不需要我们手动 close）。
+pub fn on_close_requested<R: Runtime>(window: &tauri::Window<R>, api: &tauri::CloseRequestApi) {
+    /*
+     * ⭐ 先拦下。后面只有「确认并退出」或「取消并保持原样」两种结果，
+     *   没有第三种"真的把窗口关掉、应用还在"—— 因为单窗口应用里那等于退出了。
+     */
+    api.prevent_close();
+    confirm_quit_and_exit(window.app_handle(), QuitReason::CloseWindow);
 }
 
 /// **装 SIGTERM / SIGINT 的守卫** —— 在 `setup` 里调一次。
@@ -331,7 +439,10 @@ pub fn next_drain_step(still: &[String], elapsed_ms: u64, timeout_ms: u64) -> Dr
 ///
 /// ⚠️ **超时也要退** —— 不能因为一个卡死的 agent 让用户永远退不出去。
 ///   超时后如实打日志（哪个 agent 没停下来），下次查问题时能对上。
-async fn drain_running<R: Runtime>(app: &AppHandle<R>) {
+///
+/// `pub` 是因为**三条退出路径共用它**（Cmd+Q 菜单 / 关窗 / 信号）：
+/// 收尾逻辑只能有一份，三处各写一遍必然漂移。
+pub async fn drain_running<R: Runtime>(app: &AppHandle<R>) {
     let Some(state) = app.try_state::<AgentState>() else {
         return; // 没有 agent 状态（比如壳里的测试）⇒ 无事可做
     };
@@ -456,6 +567,22 @@ fn drain_blocking<R: Runtime>(app: &AppHandle<R>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 关窗和菜单的文案必须**说清楚各自的后果**（2026-11-11 用户拍板 B）。
+    ///
+    /// ⚠️ 重点在关窗那条：legion 是单窗口应用，关掉窗口 = 应用退出。
+    /// 文案不写明白，用户点完红灯才会发现「怎么整个退了」。
+    #[test]
+    fn 关窗的文案要说清楚会退出应用() {
+        let close = QuitReason::CloseWindow.message();
+        assert!(
+            close.contains("退出"),
+            "关窗文案必须点明会退出应用，实际：{close}"
+        );
+        // 菜单那条就是普通退出确认
+        let menu = QuitReason::Menu.message();
+        assert!(menu.contains("退出"), "菜单文案应问是否退出，实际：{menu}");
+    }
 
     fn ids(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
