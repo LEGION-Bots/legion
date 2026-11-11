@@ -1,0 +1,643 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>legion 传呼中心 · 分发器的形状</title>
+<style>
+  :root{
+    --bg:#0b0f14; --panel:#111821; --panel2:#0d141b; --line:#1f2a36;
+    --txt:#dfe7ef; --dim:#8b9bab; --cy:#2dd4bf; --pu:#a78bfa; --am:#fbbf24; --rd:#f87171;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0; color:var(--txt);
+    background:
+      radial-gradient(900px 500px at 10% -8%, rgba(45,212,191,.08), transparent 60%),
+      radial-gradient(800px 460px at 92% 2%, rgba(167,139,250,.08), transparent 60%),
+      var(--bg);
+    font:15px/1.75 -apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+    padding:56px 24px 96px;
+  }
+  .wrap{max-width:1000px;margin:0 auto}
+  header{margin-bottom:60px}
+  .kicker{font:600 12px/1 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.18em;
+    text-transform:uppercase;color:var(--cy);margin-bottom:18px}
+  h1{font-size:38px;line-height:1.2;margin:0 0 18px;font-weight:700;letter-spacing:-.02em;
+    background:linear-gradient(96deg,#e9f6f4 10%,var(--cy) 55%,var(--pu) 96%);
+    -webkit-background-clip:text;background-clip:text;color:transparent}
+  .lede{font-size:17px;color:var(--dim);max-width:720px;margin:0}
+  .lede b{color:var(--txt);font-weight:600}
+
+  section{margin:0 0 64px}
+  h2{font-size:13px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;
+    color:var(--dim);margin:0 0 24px;display:flex;align-items:center;gap:12px}
+  h2::before{content:"";width:3px;height:14px;border-radius:2px;background:var(--cy);flex:none}
+  h2::after{content:"";flex:1;height:1px;background:linear-gradient(90deg,var(--line),transparent)}
+  h3{font-size:16px;margin:0 0 10px;font-weight:650;letter-spacing:-.01em}
+  p{margin:0 0 16px}
+  p:last-child{margin-bottom:0}
+  code{font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;
+    background:rgba(45,212,191,.10);color:#7fe8dc;padding:2px 6px;border-radius:4px;white-space:nowrap}
+
+  .diagram{background:linear-gradient(170deg,var(--panel),var(--panel2));
+    border:1px solid var(--line);border-radius:14px;padding:16px;overflow-x:auto}
+  .diagram svg{display:block;width:100%;height:auto;min-width:680px}
+
+  .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px}
+  .card{background:linear-gradient(170deg,var(--panel),var(--panel2));
+    border:1px solid var(--line);border-radius:14px;padding:20px}
+  .card .num{font:600 11px/1 ui-monospace,Menlo,monospace;color:var(--cy);
+    letter-spacing:.1em;margin-bottom:10px;display:block}
+  .card p{font-size:14px;color:var(--dim);line-height:1.7}
+
+  table{width:100%;border-collapse:collapse;font-size:13.5px;margin:0}
+  th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+  th{font:600 11.5px/1.4 ui-monospace,Menlo,monospace;color:var(--dim);
+    letter-spacing:.06em;text-transform:uppercase;font-weight:600}
+  td code{font-size:12.5px}
+  tr:last-child td{border-bottom:none}
+
+  .note{border-left:2px solid var(--am);background:rgba(251,191,36,.055);
+    border-radius:0 10px 10px 0;padding:14px 18px;margin-top:18px;font-size:14px;color:var(--dim)}
+  .note b{color:var(--am);font-weight:600}
+  .note.good{border-left-color:var(--cy);background:rgba(45,212,191,.055)}
+  .note.good b{color:var(--cy)}
+  .note.bad{border-left-color:var(--rd);background:rgba(248,113,113,.055)}
+  .note.bad b{color:var(--rd)}
+
+  pre{background:var(--panel2);border:1px solid var(--line);border-radius:11px;
+    padding:16px 18px;overflow-x:auto;margin:0;
+    font:12.5px/1.75 ui-monospace,SFMono-Regular,Menlo,monospace;color:#b9c7d4}
+  pre .k{color:var(--pu)} pre .s{color:#7fe8dc} pre .c{color:#5a6b7a} pre .r{color:#f87171}
+
+  footer{margin-top:70px;padding-top:24px;border-top:1px solid var(--line);
+    font:12px/1.7 ui-monospace,Menlo,monospace;color:#5a6b7a}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <div class="kicker">v9 · 分发器的形状</div>
+  <h1>通知怎么从 gitea 走到 agent</h1>
+  <p class="lede">
+    v8 画的是静态结构：<b>地址即路由</b>，邮箱只是其中一个 router。
+    这一版画的是那条<b>正在跑的</b>通路 —— 以及沿路查出来的三层断点。
+    结论先说：<b>gitea 从来不是投递系统，它是状态存储。</b>
+    要补的不是身份，是<b>两个入口、一个下游</b>。
+  </p>
+</header>
+
+<!-- ============ 0. 核心命题 ============ -->
+<section>
+  <h2>核心命题：三句话</h2>
+
+  <div class="cards">
+    <div class="card">
+      <span class="num">①</span>
+      <h3>gitea 是柜子，不是神经</h3>
+      <p>
+        它的寻址单位是 <b>account</b>，不是 commit author。
+        <code>user.email</code> 在它眼里是<b>显示字段</b>，不进寻址表。
+        指望它按提交人送信，等于要求一个数据库做消息队列。
+      </p>
+    </div>
+    <div class="card">
+      <span class="num">②</span>
+      <h3>路由写在地址里，不写在正文里</h3>
+      <p>
+        标题 mark（<code>[legion: alex]</code>）是<b>内容层</b>，任何人可写、无防伪造、无过期。
+        plus addressing（<code>legion+alex@…</code>）是<b>传输层</b>。
+        <b style="color:var(--cy)">magic mark 是这个约束下的正解形状，但要收紧。</b>
+      </p>
+    </div>
+    <div class="card">
+      <span class="num">③</span>
+      <h3>终点是 todo，不是下一封邮件</h3>
+      <p>
+        todo 有生命周期、有 claim、有 done；邮件是一条流。
+        <b>转发邮件 = 把有状态的东西降级成一条流。</b>
+        邮差 agent 是<b>分发器</b>，不是邮差。
+      </p>
+    </div>
+  </div>
+
+  <div class="note good" style="margin-top:22px">
+    <b>为什么这条边界重要：</b>v8 已经定了「todo 只知道发生了什么，投递中心决定通知谁」。
+    v9 只是把「投递中心」具体化成<b>两个入口 + 一张路由表 + 一个下游</b>，
+    没有突破那条线 —— 但把「先修哪条、后修哪条」的顺序定下来了。
+  </div>
+</section>
+
+<!-- ============ 1. 三层断点 ============ -->
+<section>
+  <h2>第一层：现在为什么不通 —— 三层断点，一层比一层深</h2>
+
+  <p>
+    起因是一个很具体的问题：<b>能不能让一个 MCP server 让每个 agent 提交时带上自己的账户身份？</b>
+    查下来发现，这不是一个断点，是三个，而且只有第一个是可修的。
+  </p>
+
+  <div class="diagram">
+    <svg viewBox="0 0 960 620" xmlns="http://www.w3.org/2000/svg" role="img"
+         aria-label="从 gitea 到 agent 的通路上，凭证层、寻址层、投递层三处断点">
+      <defs>
+        <marker id="a9" markerWidth="9" markerHeight="9" refX="7.5" refY="3"
+                orient="auto" markerUnits="strokeWidth">
+          <path d="M0,0 L0,6 L8,3 z" fill="#8b9bab"/>
+        </marker>
+        <marker id="a9r" markerWidth="9" markerHeight="9" refX="7.5" refY="3"
+                orient="auto" markerUnits="strokeWidth">
+          <path d="M0,0 L0,6 L8,3 z" fill="#f87171"/>
+        </marker>
+      </defs>
+
+      <!-- 源 -->
+      <rect x="380" y="14" width="200" height="58" rx="10" fill="#131c26" stroke="#a78bfa66"/>
+      <text x="480" y="38" text-anchor="middle" font-family="ui-monospace,Menlo,monospace"
+            font-size="13" fill="#a78bfa">gitea</text>
+      <text x="480" y="58" text-anchor="middle" font-family="ui-monospace,Menlo,monospace"
+            font-size="10.5" fill="#8b9bab">issue / PR / CI</text>
+
+      <line x1="480" y1="74" x2="480" y2="94" stroke="#8b9bab" stroke-width="1.4" marker-end="url(#a9)"/>
+
+      <!-- ① 凭证层 -->
+      <rect x="70" y="98" width="820" height="132" rx="12"
+            fill="rgba(251,191,36,.045)" stroke="#fbbf2444"/>
+      <text x="92" y="124" font-family="ui-monospace,Menlo,monospace" font-size="11"
+            fill="#fbbf24" letter-spacing="1">① 凭证层</text>
+      <text x="92" y="150" font-family="ui-monospace,Menlo,monospace" font-size="12.5"
+            fill="#dfe7ef">MCP server 是平台 hold 的进程，token 在 spawn 时就注进 env</text>
+      <text x="92" y="174" font-family="ui-monospace,Menlo,monospace" font-size="12.5"
+            fill="#dfe7ef">tools/call 只有 name + arguments —— 协议里没有字段能带调用者身份</text>
+      <text x="92" y="200" font-family="ui-monospace,Menlo,monospace" font-size="11"
+            fill="#fbbf24">⚠ 见过解的：每个 agent 一份独立实例（gitea 上已经有 11 个 tckm.* 账号）</text>
+      <text x="92" y="220" font-family="ui-monospace,Menlo,monospace" font-size="11"
+            fill="#5a6b7a">但那是 tier 4 的成本，不是默认项 —— 别为它改架构</text>
+
+      <!-- 断口 -->
+      <line x1="480" y1="232" x2="480" y2="256" stroke="#f87171" stroke-width="1.6"
+            stroke-dasharray="5 4" marker-end="url(#a9r)"/>
+      <text x="500" y="250" font-family="ui-monospace,Menlo,monospace" font-size="10.5"
+            fill="#f87171">不是硬断，是「一个进程一个身份」</text>
+
+      <!-- ② 寻址层 -->
+      <rect x="70" y="260" width="820" height="132" rx="12"
+            fill="rgba(248,113,113,.05)" stroke="#f8717144"/>
+      <text x="92" y="286" font-family="ui-monospace,Menlo,monospace" font-size="11"
+            fill="#f87171" letter-spacing="1">② 寻址层 —— 真正的死结</text>
+      <text x="92" y="312" font-family="ui-monospace,Menlo,monospace" font-size="12.5"
+            fill="#dfe7ef">gitea 的收件人是 account 级：watcher / assignee / mention 目标 / 参与者</text>
+      <text x="92" y="336" font-family="ui-monospace,Menlo,monospace" font-size="12.5"
+            fill="#dfe7ef">commit 里的 user.email 不进这张表 —— 它只是显示字段</text>
+      <text x="92" y="362" font-family="ui-monospace,Menlo,monospace" font-size="11"
+            fill="#f87171">✗ 即使 ① 修好，gitea 也不知道该通知谁</text>
+      <text x="92" y="382" font-family="ui-monospace,Menlo,monospace" font-size="11"
+            fill="#5a6b7a">这一层 gitea 侧改不了 —— 除非它实现 RFC 8693 那种 act claim</text>
+
+      <!-- 断口 -->
+      <line x1="480" y1="394" x2="480" y2="418" stroke="#f87171" stroke-width="1.6"
+            stroke-dasharray="5 4" marker-end="url(#a9r)"/>
+
+      <!-- ③ 投递层 -->
+      <rect x="70" y="422" width="820" height="132" rx="12"
+            fill="rgba(248,113,113,.05)" stroke="#f8717144"/>
+      <text x="92" y="448" font-family="ui-monospace,Menlo,monospace" font-size="11"
+            fill="#f87171" letter-spacing="1">③ 投递层 —— 就算它想发，也发不出去</text>
+      <text x="92" y="474" font-family="ui-monospace,Menlo,monospace" font-size="12.5"
+            fill="#dfe7ef">那些 agent 邮箱是合成地址：tckm_alex@tachikoma-homebase.local</text>
+      <text x="92" y="498" font-family="ui-monospace,Menlo,monospace" font-size="12.5"
+            fill="#dfe7ef">实测：dig MX 两个域名都返回空 —— 没有 MX 记录</text>
+      <text x="92" y="524" font-family="ui-monospace,Menlo,monospace" font-size="11"
+            fill="#f87171">✗ 想通这条链，先要有真域名 + 真收信箱</text>
+      <text x="92" y="544" font-family="ui-monospace,Menlo,monospace" font-size="11"
+            fill="#5a6b7a">通了之后还是：尽力而为会丢 · 延迟分钟级 · 无 ack</text>
+
+      <line x1="480" y1="556" x2="480" y2="580" stroke="#8b9bab" stroke-width="1.4"
+            stroke-dasharray="4 4" marker-end="url(#a9)"/>
+
+      <!-- 目标 -->
+      <rect x="380" y="584" width="200" height="30" rx="8" fill="#131c26" stroke="#1f2a36"/>
+      <text x="480" y="604" text-anchor="middle" font-family="ui-monospace,Menlo,monospace"
+            font-size="12" fill="#8b9bab">alex</text>
+    </svg>
+  </div>
+
+  <div class="note bad">
+    <b>三层里只有第一层是可修的，而第一层不该修。</b>
+    为「每个 agent 一个 gitea 账号」付出的成本（N 个进程 × N 份凭证 × N 套工具白名单）
+    换回来的只是「issue 的 author 字段好看」—— 而 ② ③ 依然不通。
+    <br><br>
+    <b>真正的结论：别在 gitea 身上找投递。</b>它是状态存储，那正是它的本职。
+  </div>
+</section>
+
+<!-- ============ 2. 两条入口一个下游 ============ -->
+<section>
+  <h2>第二层：形状 —— 两条入口，一个下游（本版的核心）</h2>
+
+  <p>
+    既然 gitea 的收件人改不了，那就<b>在收到通知之后</b>做路由。
+    这样有两条入口：<b>邮件 + magic mark</b>（现在就能修），和 <b>webhook</b>（该走的那条）。
+    关键是：<b>它们必须在同一个下游汇合。</b>
+  </p>
+
+  <div class="diagram">
+    <svg viewBox="0 0 960 470" xmlns="http://www.w3.org/2000/svg" role="img"
+         aria-label="两条入口一个下游：邮件+magic mark 与 webhook 都汇进同一条 解析-路由-写todo 管线">
+      <defs>
+        <marker id="b1" markerWidth="9" markerHeight="9" refX="7.5" refY="3"
+                orient="auto" markerUnits="strokeWidth">
+          <path d="M0,0 L0,6 L8,3 z" fill="#fbbf24"/>
+        </marker>
+        <marker id="b2" markerWidth="9" markerHeight="9" refX="7.5" refY="3"
+                orient="auto" markerUnits="strokeWidth">
+          <path d="M0,0 L0,6 L8,3 z" fill="#2dd4bf"/>
+        </marker>
+        <marker id="b3" markerWidth="9" markerHeight="9" refX="7.5" refY="3"
+                orient="auto" markerUnits="strokeWidth">
+          <path d="M0,0 L0,6 L8,3 z" fill="#5a6b7a"/>
+        </marker>
+      </defs>
+
+      <!-- gitea -->
+      <rect x="24" y="150" width="132" height="62" rx="10" fill="#131c26" stroke="#a78bfa66"/>
+      <text x="90" y="176" text-anchor="middle" font-family="ui-monospace,Menlo,monospace"
+            font-size="12.5" fill="#a78bfa">gitea</text>
+      <text x="90" y="196" text-anchor="middle" font-family="ui-monospace,Menlo,monospace"
+            font-size="10" fill="#8b9bab">通知源</text>
+
+      <!-- 两条分支 -->
+      <line x1="156" y1="170" x2="230" y2="106" stroke="#fbbf24" stroke-width="1.5"
+            stroke-opacity=".7" marker-end="url(#b1)"/>
+      <line x1="156" y1="192" x2="230" y2="256" stroke="#2dd4bf" stroke-width="1.5"
+            stroke-opacity=".7" marker-end="url(#b2)"/>
+
+      <!-- 入口 A：邮件 -->
+      <rect x="234" y="72" width="264" height="68" rx="10"
+            fill="rgba(251,191,36,.06)" stroke="#fbbf2466"/>
+      <text x="252" y="96" font-family="ui-monospace,Menlo,monospace" font-size="11.5"
+            fill="#fbbf24">入口 A · 邮件 + magic mark</text>
+      <text x="252" y="116" font-family="ui-monospace,Menlo,monospace" font-size="10.5"
+            fill="#8b9bab">subject 里 [legion: alex] → 解析出 addr</text>
+      <text x="252" y="132" font-family="ui-monospace,Menlo,monospace" font-size="10"
+            fill="#f87171">⚠ 会丢 · 分钟级 · 要 MX —— 是桥</text>
+
+      <!-- 入口 B：webhook -->
+      <rect x="234" y="222" width="264" height="68" rx="10"
+            fill="rgba(45,212,191,.06)" stroke="#2dd4bf66"/>
+      <text x="252" y="246" font-family="ui-monospace,Menlo,monospace" font-size="11.5"
+            fill="#2dd4bf">入口 B · webhook payload</text>
+      <text x="252" y="266" font-family="ui-monospace,Menlo,monospace" font-size="10.5"
+            fill="#8b9bab">JSON + event 类型 → 解析出 event</text>
+      <text x="252" y="282" font-family="ui-monospace,Menlo,monospace" font-size="10"
+            fill="#2dd4bf">✓ 秒级 · 可验签 HMAC · 有投递记录</text>
+
+      <!-- 汇合 -->
+      <line x1="498" y1="106" x2="586" y2="150" stroke="#5a6b7a" stroke-width="1.5"
+            stroke-opacity=".6" marker-end="url(#b3)"/>
+      <line x1="498" y1="256" x2="586" y2="196" stroke="#5a6b7a" stroke-width="1.5"
+            stroke-opacity=".6" marker-end="url(#b3)"/>
+
+      <!-- ★ 分界线 -->
+      <line x1="560" y1="40" x2="560" y2="430" stroke="#2dd4bf" stroke-width="1"
+            stroke-opacity=".32" stroke-dasharray="6 6"/>
+      <text x="568" y="34" font-family="ui-monospace,Menlo,monospace" font-size="9.5"
+            fill="#2dd4bf" letter-spacing="1">↓ 以下换传输时一行不用改</text>
+
+      <!-- 下游：解析 -->
+      <rect x="590" y="128" width="146" height="90" rx="10" fill="#131c26" stroke="#1f2a36"/>
+      <text x="663" y="152" text-anchor="middle" font-family="ui-monospace,Menlo,monospace"
+            font-size="11.5" fill="#dfe7ef">① 解析</text>
+      <text x="663" y="172" text-anchor="middle" font-family="ui-monospace,Menlo,monospace"
+            font-size="10" fill="#8b9bab">→ addr / event</text>
+      <text x="663" y="192" text-anchor="middle" font-family="ui-monospace,Menlo,monospace"
+            font-size="10" fill="#5a6b7a">统一成一个</text>
+      <text x="663" y="206" text-anchor="middle" font-family="ui-monospace,Menlo,monospace"
+            font-size="10" fill="#5a6b7a">内部结构</text>
+
+      <line x1="736" y1="173" x2="774" y2="173" stroke="#5a6b7a" stroke-width="1.5"
+            marker-end="url(#b3)"/>
+
+      <!-- 下游：路由 -->
+      <rect x="778" y="128" width="158" height="90" rx="10" fill="#131c26" stroke="#1f2a36"/>
+      <text x="857" y="152" text-anchor="middle" font-family="ui-monospace,Menlo,monospace"
+            font-size="11.5" fill="#dfe7ef">② 路由规则</text>
+      <text x="857" y="172" text-anchor="middle" font-family="ui-monospace,Menlo,monospace"
+            font-size="10" fill="#8b9bab">repo / label / mention</text>
+      <text x="857" y="192" text-anchor="middle" font-family="ui-monospace,Menlo,monospace"
+            font-size="10" fill="#2dd4bf">一张表，不是代码</text>
+      <text x="857" y="206" text-anchor="middle" font-family="ui-monospace,Menlo,monospace"
+            font-size="10" fill="#5a6b7a">加规则 = 加行</text>
+
+      <line x1="857" y1="218" x2="857" y2="256" stroke="#2dd4bf" stroke-width="1.5"
+            marker-end="url(#b2)"/>
+
+      <!-- ★ 终点：todo -->
+      <rect x="748" y="260" width="188" height="76" rx="12"
+            fill="rgba(45,212,191,.09)" stroke="#2dd4bf" stroke-width="1.6"/>
+      <text x="842" y="286" text-anchor="middle" font-family="ui-monospace,Menlo,monospace"
+            font-size="13" fill="#2dd4bf">③ 写 todo</text>
+      <text x="842" y="308" text-anchor="middle" font-family="ui-monospace,Menlo,monospace"
+            font-size="10.5" fill="#8b9bab">assignee = alex</text>
+      <text x="842" y="325" text-anchor="middle" font-family="ui-monospace,Menlo,monospace"
+            font-size="10" fill="#2dd4bf">★ 终点，不是转发的下一站</text>
+
+      <line x1="842" y1="336" x2="842" y2="366" stroke="#2dd4bf" stroke-width="1.4"
+            stroke-opacity=".6" marker-end="url(#b2)"/>
+      <text x="842" y="386" text-anchor="middle" font-family="ui-monospace,Menlo,monospace"
+            font-size="11" fill="#8b9bab">唤醒 agent（起 turn）</text>
+
+      <!-- 未命中：解析不出路由信息时从这里落下 -->
+      <line x1="663" y1="218" x2="663" y2="386" stroke="#fbbf24" stroke-width="1.2"
+            stroke-opacity=".45" stroke-dasharray="4 4" marker-end="url(#b1)"/>
+      <text x="652" y="292" text-anchor="end" font-family="ui-monospace,Menlo,monospace" font-size="9.5"
+            fill="#fbbf24">解析不出地址</text>
+      <text x="652" y="308" text-anchor="end" font-family="ui-monospace,Menlo,monospace" font-size="9.5"
+            fill="#fbbf24">或路由未命中</text>
+      <rect x="590" y="392" width="146" height="46" rx="9" fill="#131c26" stroke="#fbbf2444"
+            stroke-dasharray="4 3"/>
+      <text x="663" y="412" text-anchor="middle" font-family="ui-monospace,Menlo,monospace"
+            font-size="10.5" fill="#fbbf24">catch-all</text>
+      <text x="663" y="428" text-anchor="middle" font-family="ui-monospace,Menlo,monospace"
+            font-size="9.5" fill="#8b9bab">未命中不许丢</text>
+
+      <!-- 注 -->
+      <text x="24" y="452" font-family="ui-monospace,Menlo,monospace" font-size="10.5" fill="#5a6b7a">
+        ⚠ 如果现在只写「邮件解析」，将来换 webhook 就是重写；把「解析 → 路由 → 写 todo」拆出来，换的时候只换最上面那层。
+      </text>
+    </svg>
+  </div>
+
+  <div class="note good">
+    <b>这个形状的判据：</b>「换传输时下游一行不用改」。
+    只要能满足这条，先修桥（邮件 + mark）就是<b>正确的顺序</b>，而不是权宜之计 ——
+    因为它不会让将来那条路变得更贵。
+  </div>
+</section>
+
+<!-- ============ 3. magic mark 的三个失效点 ============ -->
+<section>
+  <h2>第三层：magic mark 会在哪几处静默漏掉</h2>
+
+  <p>
+    先说结论：<b>这个方案能跑，而且它绕开了一个硬约束</b> ——
+    gitea 的收件人是 account 级，改不了；而<b>标题是唯一一个「每 issue 可写、又会流进通知」的字段</b>。
+    所以 magic mark 不是偷懒，是这个约束下的正解形状。它甚至在 plus addressing 之上有个额外好处：
+    <b>在 gitea 界面上肉眼可见谁的路由。</b>
+  </p>
+
+  <p>但要想清楚它会在哪几处失效：</p>
+
+  <div class="diagram" style="padding:0;overflow:hidden">
+    <table>
+      <thead>
+        <tr><th style="width:26%">失效点</th><th style="width:34%">怎么坏</th><th>严重程度</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><b>时序倒置</b></td>
+          <td>mark 必须在通知发生<b>之前</b>存在。建 issue 时忘了写 ⇒ 那条通知永久丢失，无任何报错</td>
+          <td><b style="color:var(--rd)">最致命 · 结构性静默失败</b></td>
+        </tr>
+        <tr>
+          <td><b>标题可变</b></td>
+          <td>有人编辑标题、批量改名、模板生成时覆盖掉 ⇒ 路由断，且断的时候没有信号</td>
+          <td><b style="color:var(--am)">中 · 且不可观测</b></td>
+        </tr>
+        <tr>
+          <td><b>不覆盖「提到我」</b></td>
+          <td>issue 事件走 issue 模板、标题在 subject 里 ✅；但 <code>@mention</code> 出现在别的 issue 评论里、PR review、CI 状态 —— subject 未必带那条标题</td>
+          <td><b style="color:var(--am)">中 · 覆盖面比想象的小</b></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="note bad">
+    <b>第一条值得单独说：</b>「忘了写 mark」和 <code>check-tokens.mjs</code> 第一版
+    扫了 6514 行却报通过，是同一类错 —— <b>看起来一切正常，实际一条都没匹配上。</b>
+    静默失败比报错贵一个数量级，因为它不产生任何需要处理的信号。
+  </div>
+
+  <h3 style="margin-top:28px">收紧后的版本（还是很简单）</h3>
+
+  <pre><span class="c"># 标题结尾</span>
+<span class="s">[legion: alex]</span>          <span class="c">← 不是 [legion: alex@legion.com]</span>
+
+<span class="c"># 匹配正则（只锚结尾，防止正文里偶然出现误匹配）</span>
+<span class="k">\[legion:\s*([\w.-]+)\]\s*$</span></pre>
+
+  <div class="diagram" style="padding:0;overflow:hidden;margin-top:18px">
+    <table>
+      <thead>
+        <tr><th style="width:34%">改动</th><th>为什么</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><b>内部地址只留 handle</b></td>
+          <td>域名 <code>legion.com</code> 是冗余 —— 内部邮箱已经知道自己是 legion。<b>短 = 不容易手误 = 少污染标题</b></td>
+        </tr>
+        <tr>
+          <td><b>正则只锚结尾</b></td>
+          <td>防止正文/引用里偶然出现 <code>[legion:…]</code> 被误匹配</td>
+        </tr>
+        <tr>
+          <td><b>未命中进 catch-all，不许丢</b></td>
+          <td>静默丢是最坏的失败模式。宁可进「无人认领」箱，人偶尔扫一眼</td>
+        </tr>
+        <tr>
+          <td><b>去重单号 = <code>repo#issue_number</code></b></td>
+          <td>不是 mail id —— 同一 issue 十条通知落到<b>同一张 todo</b>，而不是十张</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<!-- ============ 4. SRS ============ -->
+<section>
+  <h2>第四层：SRS 给了什么，没给什么</h2>
+
+  <p>
+    SRS 这个类比抓得准，但<b>它管的不是这条链上的一段</b>。先把三段分开：
+  </p>
+
+  <div class="diagram" style="padding:0;overflow:hidden">
+    <table>
+      <thead>
+        <tr><th style="width:26%">段</th><th style="width:38%">问题</th><th>邮件世界的解</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><b>出站 / 回信路径</b></td>
+          <td>转发了，SPF 断，回信回不来</td>
+          <td><b style="color:var(--pu)">SRS</b>（重写 <code>MAIL FROM</code>）</td>
+        </tr>
+        <tr>
+          <td><b>入站路由</b></td>
+          <td>这封信该落到谁的箱子</td>
+          <td><b style="color:var(--cy)">plus addressing</b>（<code>RCPT TO</code> 的 <code>+</code> 后缀）</td>
+        </tr>
+        <tr>
+          <td><b>转发动作</b></td>
+          <td>收到后按规则再投一次</td>
+          <td><b style="color:var(--cy)">Sieve redirect</b>（RFC 5228）</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p style="margin-top:20px">
+    「内部收件<b>转发路由</b>到本地 agent 信箱」是后两段。<b>SRS 在第一段，不在这条链上。</b>
+    但它的存在本身替这个方案做了论证：
+  </p>
+
+  <div class="note good">
+    <b>SRS 在生产环境跑了二十年，证明了一件事 ——</b>
+    把路由信息编码进地址、且<b>不用查表</b>，是可行的。
+    这就是「路由放地址不放正文」。不是新发明，是邮件世界早就干过的事。
+  </div>
+
+  <h3 style="margin-top:28px">SRS 的构造，值得抄的是这三样</h3>
+
+  <pre><span class="k">SRS0</span>=<span class="s">HHH</span>=<span class="s">TT</span>=originaldomain=original-local<span class="c">@forwarder</span>
+     <span class="c">└┬┘ └┬┘</span>
+      <span class="c">│   └─ 时间戳（可过期，常见配置 21 天）</span>
+      <span class="c">└───── HMAC 截断签名</span></pre>
+
+  <div class="diagram" style="padding:0;overflow:hidden;margin-top:18px">
+    <table>
+      <thead>
+        <tr><th style="width:22%">维度</th><th style="width:32%">magic mark</th><th>SRS</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><b>位置</b></td>
+          <td>标题（<b style="color:var(--am)">内容层</b>）</td>
+          <td>信封地址（<b style="color:var(--cy)">传输层</b>）</td>
+        </tr>
+        <tr>
+          <td><b>可被谁写</b></td>
+          <td><b style="color:var(--rd)">任何人</b></td>
+          <td>只有持密钥的转发器</td>
+        </tr>
+        <tr>
+          <td><b>防伪造</b></td>
+          <td style="color:var(--rd)">✗</td>
+          <td style="color:var(--cy)">✓ HMAC</td>
+        </tr>
+        <tr>
+          <td><b>过期</b></td>
+          <td style="color:var(--rd)">✗</td>
+          <td style="color:var(--cy)">✓ 时间戳</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="note">
+    <b>「可被谁写」是关键那一行。</b><code>[legion: alex]</code> 谁都能写 ——
+    任何人给那个邮箱发封信、标题里加上这个，就把内容塞进 alex 的收件箱了。
+    <br><br>
+    内部邮箱可能不在乎（本来就在自己机器上）。<b>但哪天把它对外，这就是个注入洞。</b>
+  </div>
+
+  <h3 style="margin-top:28px">SRS 有个真实代价，别照抄</h3>
+
+  <p>
+    <b>地址长度限制。</b>local part 上限 64 字符，<code>SRS0=HHH=TT=domain=local</code> 很容易超。
+    这也是为什么它要截断 HMAC、压缩时间戳 —— <b>全是被 64 字符逼出来的。</b>
+  </p>
+
+  <div class="note good">
+    而 <code>legion+alex@…</code> 才 12 个字符，宽松得很。
+    <b>你不需要 SRS 那套压缩编码，因为你不用跨信任域。</b>
+    SRS 给的是信心，不是实现。
+  </div>
+</section>
+
+<!-- ============ 5. 为什么终点是 todo ============ -->
+<section>
+  <h2>第五层：为什么「邮差」的终点必须是 todo</h2>
+
+  <p>
+    你说的「一个 agent 专门处理邮件、legion 内部转派」—— 这个想法保留，但<b>它的产出不该是转发</b>。
+  </p>
+
+  <div class="diagram" style="padding:0;overflow:hidden">
+    <table>
+      <thead>
+        <tr><th style="width:22%"></th><th style="width:39%">邮件 / 转发</th><th>todo</th></tr>
+      </thead>
+      <tbody>
+        <tr><td><b>语义</b></td><td>通知（fire-and-forget）</td><td><b style="color:var(--cy)">任务（至少一次）</b></td></tr>
+        <tr><td><b>生命周期</b></td><td>一条流，读掉就没了</td><td><b style="color:var(--cy)">pending → doing → done</b></td></tr>
+        <tr><td><b>归属</b></td><td>没有「谁在处理」</td><td><b style="color:var(--cy)">assignee（按身份，不按句柄）</b></td></tr>
+        <tr><td><b>失败语义</b></td><td>丢了不知道</td><td><b style="color:var(--cy)">claim + 租约</b></td></tr>
+        <tr><td><b>去重</b></td><td>靠 mail id，十条通知十封</td><td><b style="color:var(--cy)">repo#n 一条</b></td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="note good">
+    <b>判据：</b>todo 已经是权威存储。转发邮件等于把一个<b>有状态</b>的东西降级成一条<b>流</b> ——
+    中间那一层状态（谁在处理、做到哪了、要不要重试）全丢了。
+    <br><br>
+    所以「一个 agent 专门处理通知」是对的，但它是<b>分发器</b>，不是<b>邮差</b>。
+  </div>
+</section>
+
+<!-- ============ 6. 待拍板 ============ -->
+<section>
+  <h2>第六层：剩下要你拍的三件事</h2>
+
+  <div class="cards">
+    <div class="card">
+      <span class="num">01</span>
+      <h3>桥先修，还是直接上 webhook</h3>
+      <p>
+        桥 = 邮件 + magic mark，现在就能跑，代价是三个失效点。
+        webhook = 秒级、可验签、有投递记录，但要先起一个 HTTP 端点
+        （<b>现在 <code>crates/</code> 里连 HTTP server 都没有，两条路都是从零</b>）。
+        <b>既然都是从零，就该选好的那条。</b>
+      </p>
+    </div>
+    <div class="card">
+      <span class="num">02</span>
+      <h3>魔标还是 plus addressing 当权威</h3>
+      <p>
+        两个可以并存：标题 mark = <b>可见的提示</b>，地址后缀 = <b>真正的路由依据</b>。
+        但<b>只留一个作为权威</b>，另一个只是提示。
+        <b>两个都当权威，一定会分叉。</b>
+      </p>
+    </div>
+    <div class="card">
+      <span class="num">03</span>
+      <h3>路由规则放哪</h3>
+      <p>
+        repo / label / mention → assignee 是一张表。
+        放 <code>~/.legion/</code> 下的配置，还是复用 todo 的某个字段？
+        <b>判据同 v8：能加行的是数据，要改 schema 的是契约。</b>
+      </p>
+    </div>
+  </div>
+
+  <div class="note" style="margin-top:22px">
+    <b>一句话收尾：</b>「一个 agent 统一处理通知」这个想法是对的，
+    只是它的终点不是下一封邮件，<b>是 todo</b>。
+    <br><br>
+    <b>通知走 webhook（长期），路由写在地址里（不是正文），终点是 todo（不是邮件）。</b>
+    <br><br>
+    桥可以先修 —— 但修桥的时候<b>把终点定死</b>，将来换传输时下游一行不用改。
+  </div>
+</section>
+
+<footer>
+  alex · 2026-11-11 · 依据：v8（地址即路由）· #16 · #135 · #359 · #362 · 以及本机实测（MCP server 进程/env 注入 · gitea admin 账号表 · dig MX）
+</footer>
+
+</div>
+</body>
+</html>
