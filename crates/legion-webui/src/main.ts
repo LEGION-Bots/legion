@@ -1,5 +1,8 @@
 import { mount } from "svelte";
 import "./app.css";
+// ⚠️ **必须排在 app.css 之后**：utilities 层要能盖住组件的 scoped 样式（#386 Phase 1）。
+//    （@theme 的变量不会反过来覆盖 app.css —— 那是 unlayered > layered 的规则，见该文件头）
+import "./tailwind.css";
 import App from "./App.svelte";
 import ViewerApp from "./ViewerApp.svelte";
 import { initLocale } from "$lib/i18n/index.svelte";

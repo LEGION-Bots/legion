@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath, URL } from "node:url";
 import { defineConfig } from "vite";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
+import tailwindcss from "@tailwindcss/vite";
 
 /**
  * ⭐ 应用版本号的**唯一前端来源** = `tauri.conf.json`（2026-11-04 加）。
@@ -31,7 +32,9 @@ const tauriConf = JSON.parse(
 ) as { version: string };
 
 export default defineConfig({
-  plugins: [svelte()],
+  // ⚠️ `tailwindcss()` 只负责编译 `tailwind.css`（@theme + utilities），
+  //    不做任何样式注入 —— 实际层叠全看 src/tailwind.css 里的 @layer 声明。
+  plugins: [svelte(), tailwindcss()],
   define: {
     __APP_VERSION__: JSON.stringify(tauriConf.version),
   },

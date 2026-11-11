@@ -325,6 +325,60 @@ fn current_is_signed_out_until_datasource_is_wired() {
 > **工作台色板**：跑在跨源 iframe 里 ⇒ 读不到宿主 `:root` ⇒ 由宿主**注入**
 > `hostContext.styles.variables`（映射表 `src/lib/theme/host-styles.ts`，只翻译不决策）。
 
+### 6.1 Tailwind（2026-11-11 接入，#386 Phase 1）
+
+**已接入，但现有组件一个都没用。** 接入 = 多一条新路，不是换掉老路。
+
+| 文件 | 作用 |
+|---|---|
+| `src/tailwind.css` | 接入层。只 `@import` theme + utilities，**不引 preflight** |
+| `src/app.css` | token 唯一事实源，**一行没动**（只把 `*` reset 挪进了 `@layer base`） |
+| `vite.config.ts` | 加了 `tailwindcss()` 插件 |
+| `src/main.ts` | `import "./tailwind.css"` **排在 app.css 之后** |
+
+**怎么用**：`@theme` 把 113 个 token 映射成 Tailwind 的设计语言，所以：
+
+```svelte
+<!-- 等价于 style="background: var(--pane); color: var(--text-2); border-radius: var(--r-item)" -->
+<div class="bg-pane text-text-2 rounded-item">…</div>
+```
+
+⚠️ 文字色的类名很丑（`text-text-1`）—— 因为 `--text-1..5` 是**颜色**，而 Tailwind 的
+`--text-*` 是**字号**命名空间，只能走 `--color-text-*`。改名 `--fg-1..5` 会动 9973 行
+CSS 里的引用，另开 PR。
+
+---
+
+#### ⚠️⚠️ 最重要的一条：**有竞争时，组件的 scoped CSS 赢**
+
+实测（2026-11-11）：给 `.side-item` 加 `bg-pane`，背景**没变**（仍是 `transparent`）；
+加 `opacity-50` / `font-bold` / `outline-2`，**都生效了**。
+
+根因：`.side-item { background: transparent }` 是**无层**样式，而 utilities 住在
+`@layer utilities` 里。CSS 规则 **unlayered 永远赢 layered**。
+
+| 情形 | 结果 |
+|---|---|
+| 该属性在 scoped CSS 里**有** | ❌ utility 被压死（静默） |
+| 该属性在 scoped CSS 里**没有** | ✅ utility 生效 |
+
+**⇒ 迁一个元素到 utilities 时，必须把 scoped CSS 里对应的那条规则删掉。**
+这不是叠加，是 1:1 替换。只在「没有并存」的前提下 utility 才能活。
+
+> 这同时也是「接入零视觉变化」的**机制**：老 CSS 无层 ⇒ 永远压过 utilities
+> ⇒ 不可能因接入而改变外观。（实测：全页 279 个节点 0 差异；截图 md5 完全相同）
+
+#### 其他三条硬约束
+
+1. **不引 preflight**。实测 **277/279 个节点被洗**（`html{line-height:1.5}` 撞上
+   `app.css` 的 body 没设 `line-height` ⇒ 13px×1.5=19.5px 全站行高被撑开）。
+   详情见 `src/tailwind.css` 里那行被注释掉的 import 及其上方说明。
+2. **token 的值不搬家**。`@theme` 里全是 `--color-pane: var(--pane)` 这种**引用**，
+   不是把值抄一份。搬值 = 两份事实源 = 改一处忘另一处的经典病。
+3. **`--font-*` / `--shadow-*` 这两组没映射**。它们跟 Tailwind 的命名空间同名，
+   写 `--font-sans: var(--font-sans)` 就是自我引用（变量引用自己 = 无效值，静默失效）。
+   所以暂时没有 `font-sans` / `shadow-card` 这类工具类可用。
+
 ---
 
 ## 7. 多语言（i18n）⭐
