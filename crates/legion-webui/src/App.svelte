@@ -365,7 +365,7 @@
                     isActive={view.agent?.id === a.id}
                     onclick={() => bus.emit({ type: "agent/select", agentId: a.id })}
                     tooltipContent={a.name}
-                    class="h-auto py-1.5 group-data-[collapsible=icon]:rounded-full! group-data-[collapsible=icon]:p-0! group-data-[collapsible=icon]:data-active:bg-transparent!"
+                    class="h-auto py-1.5 group-data-[collapsible=icon]:rounded-full! group-data-[collapsible=icon]:p-0! group-data-[collapsible=icon]:hover:bg-transparent! group-data-[collapsible=icon]:data-active:bg-transparent!"
                   >
                     <!--
                       ⚠️ Avatar 不带 `rounded-*`：折叠态（`collapsible=icon`）时
@@ -452,28 +452,38 @@
                 <Sidebar.MenuButton
                   {...props}
                   size="lg"
-                  class="data-[state=open]:bg-sidebar-accent data-[state=open]:text-sidebar-accent-foreground"
+                  class="data-[state=open]:bg-sidebar-accent data-[state=open]:text-sidebar-accent-foreground group-data-[collapsible=icon]:rounded-full! group-data-[collapsible=icon]:p-0! group-data-[collapsible=icon]:hover:bg-transparent!"
                 >
                   <!--
                     ⭐ 用户头像用**正圆**（2026-11-11 煊：「下方用户头像我才发现是方的样式」）
 
-                    原来写的是 `rounded-lg`（8px 圆角方块）—— 那是 shadcn sidebar-07
+                    原来写的是 `rounded-lg`（8 圆角方块）—— 那是 shadcn sidebar-07
                     官方示例的样子，但它跟**我们别处**的头像不一致：
                     侧栏伙伴、聊天消息行、聊天标题栏全是正圆。
-                    同一个界面里两种头像形状 = 看起来像没做完。
                   -->
                   <!--
-                    ⚠️ 收起态 hover 用**圈**，不是底色（2026-11-11）
+                    ⭐ 跟**伙伴头像完全同构**（2026-11-11 煊：「帮我把这两者视觉效果对齐」）
 
-                    跟伙伴头像同一个原因：头像底 `--muted`(0.269) 跟按钮的
-                    hover 底 `--sidebar-accent`(0.269) **同色**，而且头像把按钮
-                    盖满了 ⇒ 底色藏在后面，hover 完全看不见。
+                    ## 展开态：hover 时头像也变深
 
-                    `ring` 是 inset box-shadow，画在头像自己的底色之上 ⇒ 看得见。
+                    ```
+                    常态   按钮透明(侧栏底 0.205)  头像 --muted 0.269  → 头像亮一点
+                    hover  按钮 --sidebar-accent 0.269  头像 --sidebar 0.205 → 头像暗一点
+                    ```
+
+                    为什么要变：按钮 hover 底色（0.269）跟头像常态底色（0.269）**同值**，
+                    头像不变深的话，hover 时头像就跟背景糊成一块。变深之后两个状态
+                    都有对比，还形成了「头像沉下去」的层次 —— 跟伙伴项一模一样。
+
+                    ## 收起态：只留圈，不要底色
+
+                    收起态按钮的 hover/active 背景都被 `bg-transparent!` 压掉了
+                    （见按钮的 class），只剩 32px 的纯圆。状态全靠圈表达：
+                    hover = 灰圈 `--ring`，选中 = 暖橙圈（这个位没有选中态）。
                   -->
                   <Avatar.Root class="size-8 shrink-0">
                     <Avatar.Fallback
-                      class="transition-[box-shadow] duration-150 group-data-[collapsible=icon]:group-hover/menu-button:ring-2 group-data-[collapsible=icon]:group-hover/menu-button:ring-inset group-data-[collapsible=icon]:group-hover/menu-button:ring-[var(--ring)]"
+                      class="transition-[background-color,box-shadow] duration-150 group-hover/menu-button:bg-sidebar group-data-[collapsible=icon]:bg-muted! group-data-[collapsible=icon]:group-hover/menu-button:ring-2 group-data-[collapsible=icon]:group-hover/menu-button:ring-inset group-data-[collapsible=icon]:group-hover/menu-button:ring-[var(--ring)]"
                     >
                       {(account.info.name ?? "?").slice(0, 1)}
                     </Avatar.Fallback>
