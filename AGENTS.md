@@ -125,16 +125,32 @@ macOS 上那配置被**静默忽略**（`#[cfg(windows)]`，实测窗口正常�
 ⚠️ **即使在 Windows，CDP 也只看得到前端** —— Rust `println!` / panic、原生托盘菜单 / 文件对话框仍只能人肉。
 ⚠️ **打包只在发版做** —— 开发回路里没有打包这一步。
 
-### 2.3 三条硬约束（违反了快通道就散架）
+### 2.3 四条硬约束（违反了快通道就散架）
 
 | # | 约束 | 为什么 |
 |---|---|---|
 | 1 | 组件不许 `import "@tauri-apps/api"`，一律 `ipc.call()` | 浏览器里没有 Tauri runtime |
-| 2 | 颜色走 token `var(--x)`，不许写色值字面量 | 否则同一语义长出 97 种值（实测） |
+| 2 | 颜色走 token，不许写色值字面量 | 否则同一语义长出 97 种值（实测） |
 | 3 | 文案走 `t()`，不许写死中文 | 否则加一门语言要满仓翻 |
+| 4 | ⭐ **UI 一律走 Tailwind + shadcn —— 先查现成的，禁止手搓控件** | 见下 |
 
 **交付前必跑**：`check:tokens` · `check:i18n` · `typecheck` · `npx svelte-check`
 ⚠️ **`tsc` ≠ Svelte 编译** —— `tsc` 全绿、`svelte-check` 报错，踩过两次。
+
+#### 硬约束 4 的细则（UI 技术栈唯一标准）
+
+**新面板必须先调查 shadcn 有没有现成组件**：有 ⇒ 引入并优先使用；**禁止放飞自我手搓控件**。
+
+- **手搓前必须问**：确有必要（没有现成组件 / 行为差异本质上不是「同一种东西」）⇒
+  **先征求煊同意再写**，别自己拍板。
+- **旧面板**在迭代过程中替换成新实现，并**清理它的 scoped CSS**（换完不删 = 两套并存 = 下一次改的时候不知道哪套生效）。
+- **判据不是「能跑」，是「模型认不认识」**：让 agent 把 UI 写对的不是闸门，是它的先验分布里有没有这个东西。
+
+⚠️ **查组件的顺序**：先 `find` 本地仓库，再查线上 registry ——
+线上 `registry/index.json` **落后于本地仓库**，只查它会得出「shadcn 没有这个组件」的错误结论（2026-11-11 实测踩过）。
+
+> 做法 / 坑表 / 官方示例在哪 → `skill load shadcn-svelte`（含 legion 本地约定一节）
+> 老 CSS 怎么逐步退场 → `skill load frontend-dev`
 
 ### 2.4 两条前端架构规矩
 
@@ -144,7 +160,7 @@ macOS 上那配置被**静默忽略**（`#[cfg(windows)]`，实测窗口正常�
   ⚠️ **刷新不许打断用户** —— 抽屉 / 编辑中的草稿 / 滚动位置 / 选中项都不能重置。靠**状态分离**，不是靠「刷新时小心一点」。
   判据：用户看到的应该是「内容就地更新」，不是「界面重来一遍」。
 
-> 做法 → `skill load frontend-dev`（IPC 三步走 / mock / 状态墙 / i18n / 色板）· `platform-module-dev`（平台模块）
+> 做法 → `skill load frontend-dev`（IPC 三步走 / mock / 状态墙 / i18n / 老 CSS 退场）· `shadcn-svelte`（组件怎么做）· `platform-module-dev`（平台模块）
 
 ### 2.5 改版先出稿，改架构先出图
 
@@ -392,6 +408,7 @@ LEGION_HOME=/tmp/legion-dev npm run tauri dev
 
 | 你在改 | 判据 | 去哪 |
 |---|---|---|
+| **写界面 / 用组件** | **先查现成的**（本地 `src/lib/components/ui/` 27 个 + `~/Documents/shadcn-svelte` 的 examples）· 不许手搓控件 · 换完删旧 scoped CSS | ⭐ `skill load shadcn-svelte` |
 | 平台工具 | **照规范走，别自己发明形状**。⚠️ 界面自动生成（不许改 SettingsPanel）· 一个 tool 一个组件用槽 · `{#if DEV_MODE}` 只写一处 | `skill load platform-tool-dev` |
 | tool 的设计 | **tool = controller 的 action（薄）**，逻辑住 manager；**资源型 tool ⇒ 空参数 = 读当前值**；`action` 枚举只能用于动作型；危险设置**读写必须拆开** | `docs/tool-design.md` |
 | 工作台三通道 | **要说的话** → `ui/message` · **现在长什么样** → `ui/update-model-context` · **刚才发生了什么** → 工具面。判据：删掉旧值会损失 ⇒ 事件，不会 ⇒ 快照 | `docs/design.md` D12 |

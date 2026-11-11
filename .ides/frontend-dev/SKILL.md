@@ -1,6 +1,6 @@
 ---
 name: frontend-dev
-description: **legion WebUI（Svelte 5 + Vite）的完整开发指引**（2026-10-17 从 AGENTS.md §1–§2 拆出，内容未删减）。含：两条通路（快/慢通道，按任务性质选而不是按阶段）· IPC 适配层（硬约束 + 新增命令 SOP）· mock 设计三档（静态夹具/场景/脚本序列，禁 timer）· 状态墙（一次铺出全部状态）· 状态放哪（纯函数/store/组件三层）· 主题 token（`light-dark` 一份变量表）· i18n（中文基准 + TS 强制同形状）。**触发场景：改 legion 的 WebUI —— 改界面/样式/动画、加或改一条 IPC 命令、写 mock 夹具、搭状态墙、加文案、调色板、接新组件、或遇到"快通道跑不起来"时 load。**
+description: **legion WebUI（Svelte 5 + Vite）的完整开发指引**（2026-10-17 从 AGENTS.md §1–§2 拆出；2026-11-11 重写 §6 换成 shadcn 地基）。含：两条通路（快/慢通道，按任务性质选而不是按阶段）· IPC 适配层（硬约束 + 新增命令 SOP）· mock 设计三档（静态夹具/场景/脚本序列，禁 timer）· 状态墙（一次铺出全部状态）· 状态放哪（纯函数/store/组件三层）· 主题（两套 token 并存的过渡期 + 老 CSS 逐块退场）· i18n（中文基准 + TS 强制同形状）。**触发场景：改 legion 的 WebUI —— 改界面/样式/动画、加或改一条 IPC 命令、写 mock 夹具、搭状态墙、加文案、调色板、或遇到"快通道跑不起来"时 load。** ⚠️ 具体组件怎么写 / shadcn 的四条坑 → `shadcn-svelte`，不在这里。
 ---
 
 # legion WebUI 开发指引
@@ -293,91 +293,60 @@ fn current_is_signed_out_until_datasource_is_wired() {
 
 ---
 
-## 6. 主题 / 色板 ⭐
+## 6. 主题 / 色板
 
 **一句话：颜色一律走 token，组件里不许写色值字面量。**
 
-| 做什么 | 改哪 |
-|---|---|
-| 改配色 / 加主题 | `src/app.css`（颜色 / 字号 / 密度 **三合一的单一事实源**） |
-| 切主题（运行时） | 改 `:root[data-theme="light\|dark"]` **一个属性** |
-| 调**全局字号** | 改 `--fs-base` **一处**（其余五档按固定差值跟着走） |
-| 调界面**密度** | 改 `app.css` 的尺寸块（v4 定的 D2 紧凑档值） |
-| 校验 | `npm run check:tokens`（四条：色值 / 间距 / 圆角 / 裸元素） |
+⚠️ **2026-11-11 起这一块换了地基** —— 老的「app.css 是颜色唯一事实源」不再成立。
+现在**两套 token 并存**（过渡期，不是终态）：
 
-**机制：双主题用 `light-dark(浅, 深)`** —— **一个变量同时表达两套**，
-所以**不用复制整份变量表**（复制两套 = 改一个 token 要改两处 = 新的分岔源，
-跟这个文件存在的理由相悖）。代价是需要 Chromium 123+ / Safari 17.5+，我们都够。
+| 层 | 住哪 | 新代码用不用 |
+|---|---|---|
+| **shadcn 语义层**（`--background` / `--muted` / `--border` …） | `src/tailwind.css` 的 `@theme inline` | ✅ **用这个** |
+| **老 legion token**（`--pane` / `--text-1` / `--accent-soft` …） | `src/app.css` | 老 CSS 还在引用，**一个不删** |
 
-**豁免**：确有必要保留字面量的，行内注 `/* token-exempt: 理由 */`
-（目前仅 1 处：iframe 的默认白底 —— 那是「web 的默认底」，不是我们的主题色）。
+**判据：新写的东西用 shadcn 语义类**（`bg-background` / `text-muted-foreground`）；
+碰到老组件就跟着它原来那套走，别在同一处混着来。
 
-**判据（为什么必须自动化）**：2026-10-15 实测 —— 全项目 185 处硬编码色值里
-**只有 11 处走 token**。token 表是「理想值」，组件是照设计稿**肉眼配的近似值**，
-配着散、散着又配，最后**同一个语义有 97 种值**（11.5 / 11 / 10.5px 各 11 次）。
-归并是一次的，但**人会继续写新的** ⇒ 规矩必须能自动执行，别靠自觉。
-（同「TS 强制 mock adapter 同步」的手法。）
+**机制没变：双主题用 `light-dark(浅, 深)`** —— 一个变量同时表达两套，
+所以不用复制整份变量表。**两套 token 必须用同一个判据**
+（否则一边跟系统、一边硬编码 ⇒ 明暗交界处裂成「白底浅字」，2026-11-11 实测踩过）。
 
-> ⚠️ **改 token 值 = 改外观**（骨架元素一直走 `var()`）。所以归并散值时只能
-> 「把写死的值归到它」或「为没覆盖的语义新增 token」，**不要动在用的值**。
+切主题只改 `:root[data-theme]` **一个属性**：`auto`（删属性、跟系统）/ `light` / `dark`。
 
-> **设计稿**：`docs/design/spec/v5-palette.html`（36 个 token 深/浅并排 + 归并对照）。
-> **工作台色板**：跑在跨源 iframe 里 ⇒ 读不到宿主 `:root` ⇒ 由宿主**注入**
-> `hostContext.styles.variables`（映射表 `src/lib/theme/host-styles.ts`，只翻译不决策）。
+**校验**：`npm run check:tokens`（四条：色值 / 间距 / 圆角 / 裸元素）。
 
-### 6.1 Tailwind（2026-11-11 接入，#386 Phase 1）
+⚠️ **闸门会骗人**：它扫的是 CSS 声明 —— 值搬到 class 名里（`gap-[10px]`）它就看不见了，
+欠债数字反而下降。**也认不出「变量被上游覆盖」**（`--accent` 那次就是）。
+真正的判据是**量 computed style**，不是闸门绿。
 
-**已接入，但现有组件一个都没用。** 接入 = 多一条新路，不是换掉老路。
+> ⚠️ **别在 `tailwind.css` 的 `:root` 里重新定义 `--accent`** —— 它后加载，
+> 会把全仓 90 处 `var(--accent)` 的暖橙**静默覆盖成灰**。来龙去脉见
+> `src/tailwind.css` 里 `--color-accent` 上方那段注释。
 
-| 文件 | 作用 |
-|---|---|
-| `src/tailwind.css` | 接入层。只 `@import` theme + utilities，**不引 preflight** |
-| `src/app.css` | token 唯一事实源，**一行没动**（只把 `*` reset 挪进了 `@layer base`） |
-| `vite.config.ts` | 加了 `tailwindcss()` 插件 |
-| `src/main.ts` | `import "./tailwind.css"` **排在 app.css 之后** |
+### 6.1 Tailwind / shadcn（2026-11-11 转正）
 
-**怎么用**：`@theme` 把 113 个 token 映射成 Tailwind 的设计语言，所以：
+**UI 一律走 Tailwind + shadcn**（铁律见 `AGENTS.md` §2.3 第 4 条）。
+27 个组件已装在 `src/lib/components/ui/`。
 
-```svelte
-<!-- 等价于 style="background: var(--pane); color: var(--text-2); border-radius: var(--r-item)" -->
-<div class="bg-pane text-text-2 rounded-item">…</div>
-```
+做法、官方示例在哪、**四条只能踩一次的坑**（不引 preflight / 无层 CSS 赢 utilities /
+`--accent` 语义相反 / dark 变体认 `data-theme`）→ **`skill load shadcn-svelte`**
+（那份 SKILL.md 末尾有一节「legion 本地约定」）。
 
-⚠️ 文字色的类名很丑（`text-text-1`）—— 因为 `--text-1..5` 是**颜色**，而 Tailwind 的
-`--text-*` 是**字号**命名空间，只能走 `--color-text-*`。改名 `--fg-1..5` 会动 9973 行
-CSS 里的引用，另开 PR。
+⚠️ 这里**不再复述** —— 同一件事写两处必然漂移。
 
----
+### 6.2 老 CSS 怎么退场（忒修斯之船）
 
-#### ⚠️⚠️ 最重要的一条：**有竞争时，组件的 scoped CSS 赢**
+**不是一次重写，是「改到哪扫到哪」**：
 
-实测（2026-11-11）：给 `.side-item` 加 `bg-pane`，背景**没变**（仍是 `transparent`）；
-加 `opacity-50` / `font-bold` / `outline-2`，**都生效了**。
+1. 改某个组件时，把它的手搓 class **1:1 换成 utilities / shadcn 组件**
+2. ⚠️ **同时删掉 scoped CSS 里对应的那条规则** —— 不删的话 utility 会被**静默压死**
+   （unlayered > layered），你看到的是「改了没生效」
+3. 组件里全换完 ⇒ 整块 `<style>` 删掉（`svelte-check` 会报 `Unused CSS selector`，用它抓漏）
+4. `node scripts/token-probe.mjs` 看还剩多少老 token 引用（`--by-token` / `--by-file`）
 
-根因：`.side-item { background: transparent }` 是**无层**样式，而 utilities 住在
-`@layer utilities` 里。CSS 规则 **unlayered 永远赢 layered**。
-
-| 情形 | 结果 |
-|---|---|
-| 该属性在 scoped CSS 里**有** | ❌ utility 被压死（静默） |
-| 该属性在 scoped CSS 里**没有** | ✅ utility 生效 |
-
-**⇒ 迁一个元素到 utilities 时，必须把 scoped CSS 里对应的那条规则删掉。**
-这不是叠加，是 1:1 替换。只在「没有并存」的前提下 utility 才能活。
-
-> 这同时也是「接入零视觉变化」的**机制**：老 CSS 无层 ⇒ 永远压过 utilities
-> ⇒ 不可能因接入而改变外观。（实测：全页 279 个节点 0 差异；截图 md5 完全相同）
-
-#### 其他三条硬约束
-
-1. **不引 preflight**。实测 **277/279 个节点被洗**（`html{line-height:1.5}` 撞上
-   `app.css` 的 body 没设 `line-height` ⇒ 13px×1.5=19.5px 全站行高被撑开）。
-   详情见 `src/tailwind.css` 里那行被注释掉的 import 及其上方说明。
-2. **token 的值不搬家**。`@theme` 里全是 `--color-pane: var(--pane)` 这种**引用**，
-   不是把值抄一份。搬值 = 两份事实源 = 改一处忘另一处的经典病。
-3. **`--font-*` / `--shadow-*` 这两组没映射**。它们跟 Tailwind 的命名空间同名，
-   写 `--font-sans: var(--font-sans)` 就是自我引用（变量引用自己 = 无效值，静默失效）。
-   所以暂时没有 `font-sans` / `shadow-card` 这类工具类可用。
+⚠️ **老 token 一个都不删**：它们是唯一能 `grep` 出「哪里还欠着」的地图。
+删早了就再也找不到残留 —— 等扫干净了它们自然成孤岛，那时才删。
 
 ---
 
