@@ -17,7 +17,6 @@
   import { todoStore } from "$lib/todo/store.svelte";
   import { setupTelemetry } from "$lib/telemetry";
   import { initHotkeys, getHotkeyStore } from "$lib/hotkeys/index.svelte";
-  import { probe, probeSwitch } from "$lib/dev/focus-probe";
   import { getSubmitModeStore } from "$lib/editor/submit-mode.svelte";
   import { installHotkeyDispatcher } from "$lib/hotkeys/dispatcher";
   import { scenes } from "$lib/chat/fixtures";
@@ -783,34 +782,6 @@
   }
 
   const view = $derived(wb.view);
-
-  /*
-   * 🔬 **失焦探针：盯住「ChatPane 重挂」的两个前因**（2026-11-11，dev only）。
-   *
-   * 模板里 `{#if !view.agent} … {:else} <ChatPane/>` —— 只要 `view.agent` 闪一下
-   * `null`，整个 ChatPane（含输入框）就被销毁重建 ⇒ 新 DOM 节点 ⇒ **焦点必丢**。
-   *
-   * 而 `deriveView` 里 `agent = byId(agents, activeAgentId) ?? agents[0] ?? null`：
-   * 真机上能让它变 null 的只有一条路 —— **`agents` 数组变空**
-   * （`activeAgentId` 找不到会回落 `agents[0]`，只有数组空才 null）。
-   * `agents` 只由 `loadAgents()` 填（"先赋值再派生"，中间不会经过空数组），
-   * 但**两个 `$state` 赋值之间仍有中间态** —— 这就是要拿日志确认的东西。
-   *
-   * ⚠️ 这两个 effect 只读不写，不会造成自触发循环。
-   */
-  $effect(() => {
-    probe("agents changed", {
-      count: wb.agents.length,
-      ids: wb.agents.map((a) => a.id),
-      activeAgentId: wb.view.agent?.id ?? null,
-      loaded: wb.agentsLoaded,
-      error: wb.agentsError || null,
-    });
-  });
-
-  $effect(() => {
-    probe("view.agent", { agentId: wb.view.agent?.id ?? null, tier: activeTier, collapsed: view.collapsed });
-  });
 
   /**
    * **降档时自动收起工作台** —— 只在大档掉到中/小档的那一瞬间做一次。
