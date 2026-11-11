@@ -68,6 +68,16 @@ const EXEMPT_FILES = [
   // ⚠️ 只豁免这一个文件；`App.svelte` 里的调用点**逐个注了 `i18n-exempt`**，
   //    因为那个文件里其余文案都是真 UI。
   "lib/perf.ts",
+  // shadcn 试穿稿（2026-11-11，#386 Phase 2）—— 同性质：dev-only 挂载页
+  // （`main.ts` 里用 `import.meta.env.DEV` 包着，prod 访问 /demo 拿不到它）。
+  //
+  // 里面的中文是**模拟真实界面的假数据**：伙伴名（阿呆 / er / 小月）、
+  // 对话气泡、工具卡标题、右栏的统计说明。
+  //
+  // ⚠️ 它**不是产品 UI**，是「换完 shadcn 之后长什么样」的展示页。
+  //    真实界面迁完后这个文件会删掉（#386），那时的文案才需要走 t()。
+  //    所以给它逐句加 `i18n-exempt` 是浪费 —— 一个文件级豁免就够。
+  "DemoShadcn.svelte",
   // 开发期界面
   "lib/components/StateWall.svelte",
   "lib/components/ManagersPanel.svelte",
