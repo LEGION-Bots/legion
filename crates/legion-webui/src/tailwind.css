@@ -257,3 +257,91 @@
 
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
+
+/* ══════════════════════════════════════════════════════════════
+   ⭐ 聊天组件样式（2026-11-11，从 shadcn `style-luma.css` 搬的）
+
+   ## 为什么这些样式不在组件文件里
+
+   `message` / `bubble` 这两个组件里**只有 `cn-bubble` 这类类名**，
+   真正的样式住在 registry 的 style 文件里（luma 预设），用 `@apply` 写。
+
+   ⚠️ 所以「搬组件」= 搬 `.svelte` **+** 搬这一段 CSS，缺一个就只是个空壳。
+
+   ## 为什么从本地仓库 copy 而不是 `npx shadcn-svelte add`
+
+   registry 还没发布这两个组件（查过 `registry/index.json` 的 206 个条目，
+   `bubble` / `message` / `message-scroller` 一个都没有）。
+
+   shadcn 本来就是 **copy-in 模型** —— 组件是你的源码，不是依赖包。
+   从本地仓库拷进来跟从 registry 装是同一种做法，只是源不同。
+
+   ## ⚠️ `cn-*` 是 luma 预设的产物
+
+   我们的 `components.json` 是手配的，不复用 luma 的全套变量。
+   这些规则里用到的 `--primary` / `--muted` / `--border` 我们都有
+   （见上面的 `@theme inline` 映射），所以能直接生效。
+
+   但 `message-scroller` **没搬** —— 它依赖 `@shadcn-svelte/primitives`
+   这个还没发布的 npm 包，我们自己的滚动逻辑够用。
+   ══════════════════════════════════════════════════════════════ */
+
+/* ---- Bubble ---- */
+
+.cn-bubble {
+  @apply gap-1 max-w-[80%] data-[align=end]:self-end data-[variant=ghost]:max-w-full group-data-[align=end]/message:self-end;
+}
+
+.cn-bubble-content {
+  @apply rounded-3xl border border-transparent px-3.5 py-2.5 text-sm leading-relaxed [button,a]:outline-none [button,a]:focus-visible:border-ring [button,a]:focus-visible:ring-3 [button,a]:focus-visible:ring-ring/30 group-data-[align=end]/bubble:self-end;
+}
+
+.cn-bubble-variant-default {
+  @apply *:data-[slot=bubble-content]:bg-primary *:data-[slot=bubble-content]:text-primary-foreground;
+}
+
+.cn-bubble-variant-secondary {
+  @apply *:data-[slot=bubble-content]:bg-secondary *:data-[slot=bubble-content]:text-secondary-foreground;
+}
+
+.cn-bubble-variant-muted {
+  @apply *:data-[slot=bubble-content]:bg-muted *:data-[slot=bubble-content]:text-foreground;
+}
+
+.cn-bubble-variant-outline {
+  @apply *:data-[slot=bubble-content]:bg-background *:data-[slot=bubble-content]:border-border;
+}
+
+.cn-bubble-variant-ghost {
+  @apply *:data-[slot=bubble-content]:rounded-none *:data-[slot=bubble-content]:bg-transparent *:data-[slot=bubble-content]:p-0 border-none;
+}
+
+.cn-bubble-group {
+  @apply gap-2;
+}
+
+/* ---- Message ---- */
+
+.cn-message {
+  @apply gap-2 text-sm;
+}
+
+.cn-message-avatar {
+  @apply min-w-8;
+}
+
+.cn-message-content {
+  @apply gap-2.5 group-data-[align=end]/message:*:data-slot:self-end;
+}
+
+.cn-message-header {
+  @apply text-muted-foreground px-3.5 text-xs font-medium group-has-data-[variant=ghost]/message:px-0;
+}
+
+.cn-message-footer {
+  @apply text-muted-foreground px-3.5 text-xs font-medium group-has-data-[variant=ghost]/message:px-0;
+}
+
+.cn-message-group {
+  @apply gap-2;
+}

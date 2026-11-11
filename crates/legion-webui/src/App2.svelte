@@ -48,6 +48,8 @@
    * 骨架验收通过 → 一栏一栏搬真的 `ChatPane` / `WorkbenchPane` 进来 →
    * 全搬完、闸门绿 → 改名成 `App.svelte`，删掉原版。
    */
+  import ChatPane2 from "$lib/components/app2/ChatPane2.svelte";
+  import { FAKE_MESSAGES } from "$lib/components/app2/fake-messages.js";
   import * as Sidebar from "$lib/components/ui/sidebar/index.js";
   import * as Breadcrumb from "$lib/components/ui/breadcrumb/index.js";
   import * as Collapsible from "$lib/components/ui/collapsible/index.js";
@@ -310,35 +312,36 @@
     </header>
 
     <!--
-      ⭐ **三栏的中间层 —— 官方没有，我们自己补**
+      ⭐ 聊天栏 —— 用 ChatPane2（App2 私有版）
 
-      `Sidebar.Inset` 里只有「一栏」的位置。legion 要两栏：
-      聊天（`flex-1`，跟着窗口伸缩）+ 工作台（固定宽，将来可拖）。
+      ## 这里原本是「两栏」（聊天 + 工作台占位），2026-11-11 去掉工作台
+
+      煊：「我们把右侧工作台的占位去掉。」
+
+      理由（他自己早就说过）：工作台要**重新设计**，现在也没啥用 ——
+      摆一个假占位在那里，既占地方又看不出它最终长什么样。
+
+      ## ⚠️ 结构仍然是「两栏的壳」
+
+      那层 `flex min-h-0 flex-1` 保留着 —— 工作台迟早要回来
+      （`Sidebar.Inset` 里官方只给了一栏的位置，我们自己补的那层不能删）。
+      现在只是里面只坐一个聊天栏，`flex-1` 自然撑满。
+
+      ## 零业务提醒
+
+      `ChatPane2` 不知道 chat store 存在，只收 props。
+      消息来自 `fake-messages.ts`，**点发送没反应**（发完就没了）。
+
+      这是有意的 —— 先确认形状，形状点头了再接真 store（约 120 行装配）。
     -->
-    <div class="flex min-h-0 flex-1 gap-2 p-2 pt-0">
-      <!-- 聊天栏占位 -->
-      <div class="bg-card flex min-w-0 flex-1 flex-col rounded-xl border">
-        <div class="flex h-11 shrink-0 items-center border-b px-4">
-          <span class="text-sm font-medium">{activePartner.name}</span>
-        </div>
-        <div class="text-muted-foreground flex flex-1 items-center justify-center text-sm">
-          ChatPane 占位
-        </div>
-        <div class="shrink-0 border-t p-3">
-          <div class="bg-muted/50 text-muted-foreground flex h-16 items-center rounded-lg px-3 text-xs">
-            输入框占位
-          </div>
-        </div>
-      </div>
-
-      <!-- 工作台栏占位（固定 620px，对应原版 --w-workbench） -->
-      <div class="bg-card hidden w-[620px] shrink-0 flex-col rounded-xl border lg:flex">
-        <div class="flex h-11 shrink-0 items-center gap-2 border-b px-3">
-          <span class="text-sm font-medium">工作台</span>
-        </div>
-        <div class="text-muted-foreground flex flex-1 items-center justify-center text-sm">
-          WorkbenchPane 占位
-        </div>
+    <div class="flex min-h-0 flex-1 p-2 pt-0">
+      <div class="bg-card flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl border">
+        <ChatPane2
+          agentName={activePartner.name}
+          agentAvatar={activePartner.avatar}
+          agentOnline={true}
+          messages={FAKE_MESSAGES}
+        />
       </div>
     </div>
   </Sidebar.Inset>

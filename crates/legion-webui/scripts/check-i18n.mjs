@@ -95,6 +95,13 @@ const EXEMPT_FILES = [
   "lib/components/ManagersPanel.svelte",
   // 夹具假数据（是数据，不是文案）
   "fixtures.ts",
+  // ⭐ App2 骨架的假消息（2026-11-11）。
+  //
+  // 跟 `fixtures.ts` 同性质：里面是**假的聊天内容**（问行数、看文件大小这种），
+  // 是给 `ChatPane2` 喂数据看形状用的，不是产品 UI 文案。
+  //
+  // ⚠️ 这个文件在接真 store 那天就删掉（`ChatPane2` 改成从 chat store 拿消息）。
+  "app2/fake-messages.ts",
   "mock-adapter.ts",
   // todo 的假后端：里面是**假任务内容**（"买猫粮"这种），跟 fixtures.ts 同性质。
   // ⚠️ 只有 `mock.ts` 豁免；`TodoPanel.svelte` / `store.svelte.ts` 里**没有**豁免，

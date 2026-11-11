@@ -128,6 +128,19 @@
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: calc(var(--fs-body) - 1px);
   background: var(--sunken);
+  /**
+   * ⚠️ **必须显式设 color**（2026-11-11，搬进 shadcn Bubble 时踩的）
+   *
+   * 原来这里只有 `background`，文字色靠**继承**。在老界面上没问题——
+   * 用户气泡是浅色底 + 深色字，继承下来就是对的。
+   *
+   * 但 shadcn 的 `Bubble variant="default"` 会给内容区 `text-primary-foreground`
+   * （近白）。⇒ `--sunken` 的浅色背景 + 继承来的白色文字 = **白底白字**。
+   * 截图上看就是气泡里一个“白框子”，还以为 CSS 没生效。
+   *
+   * `--text-1` 跟 `--sunken` 是配套的（亮底深字 / 暗底浅字），所以直接绑它。
+   */
+  color: var(--text-1);
   padding: 1px 4px;
   border-radius: 4px;
 }
