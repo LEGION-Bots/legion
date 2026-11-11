@@ -158,7 +158,6 @@
   --secondary-foreground: light-dark(oklch(0.205 0 0), oklch(0.985 0 0));
   --muted: light-dark(oklch(0.97 0 0), oklch(0.269 0 0));
   --muted-foreground: light-dark(oklch(0.556 0 0), oklch(0.708 0 0));
-  --accent: light-dark(oklch(0.97 0 0), oklch(0.371 0 0));
   --accent-foreground: light-dark(oklch(0.205 0 0), oklch(0.985 0 0));
   --destructive: light-dark(oklch(0.577 0.245 27.325), oklch(0.704 0.191 22.216));
   --border: light-dark(oklch(0.922 0 0), oklch(1 0 0 / 10%));
@@ -195,7 +194,6 @@
   --secondary-foreground: oklch(0.985 0 0);
   --muted: oklch(0.269 0 0);
   --muted-foreground: oklch(0.708 0 0);
-  --accent: oklch(0.371 0 0);
   --accent-foreground: oklch(0.985 0 0);
   --destructive: oklch(0.704 0.191 22.216);
   --border: oklch(1 0 0 / 10%);
@@ -230,7 +228,6 @@
   --secondary-foreground: oklch(0.205 0 0);
   --muted: oklch(0.97 0 0);
   --muted-foreground: oklch(0.556 0 0);
-  --accent: oklch(0.97 0 0);
   --accent-foreground: oklch(0.205 0 0);
   --destructive: oklch(0.577 0.245 27.325);
   --border: oklch(0.922 0 0);
@@ -269,7 +266,25 @@
   --color-secondary-foreground: var(--secondary-foreground);
   --color-muted: var(--muted);
   --color-muted-foreground: var(--muted-foreground);
-  --color-accent: var(--accent);
+  /*
+   * ⚠️ **指向 `--hover` 而不是 `--accent`**（2026-11-11 修）
+
+   * `--accent` 这个词在两边**语义相反**：
+   *   · shadcn：hover / 选中态的**浅灰底**
+   *   · legion：**暖橙强调色**（`#9c6400` / `#f5a524`）
+   *
+   * `tailwind.css` 在 `app.css` **之后**加载 ⇒ 本文件 `:root` 里那份 shadcn
+   * 定义把 legion 的暖橙**覆盖成了灰**。后果：全仓 90 处 `var(--accent)`
+   * 悄悄变灰 —— 最先暴露的是聊天气泡旁边那个用户头像（橙底深灰字，看着"暗淡"）。
+   *
+   * 修法是**只改映射、不动任何一边的名字**：
+   *   · shadcn 组件的 `bg-accent` → `--hover`（本来就是「悬停灰底」，语义对得上）
+   *   · legion 的 `var(--accent)` → 继续拿 `app.css` 的暖橙
+   *
+   * ⇒ 下面 `:root` / `[data-theme]` 三块里的 `--accent` 定义一并删掉了，
+   *    让 `app.css` 那份成为唯一事实源。
+   */
+  --color-accent: var(--hover);
   --color-accent-foreground: var(--accent-foreground);
   --color-destructive: var(--destructive);
   --color-border: var(--border);
