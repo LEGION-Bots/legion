@@ -1,43 +1,81 @@
 /**
- * Tailwind v4 接入层 —— **只取 `@theme` + `utilities`，不引 preflight**。
+ * Tailwind v4 接入层 —— shadcn-svelte 的着色基础。
  *
- * 本文件是 #386 Phase 1。接入而不迁移：老 CSS 一行不动，只是多一条新路。
- *
- * ══════════════════════════════════════════════════════════════
- * ⭐ 设计判据：**token 的值不搬家，只把名字暴露给 Tailwind**
- * ══════════════════════════════════════════════════════════════
- *
- * `app.css` 里那 113 个 token 是唯一事实源，一行不动。
- * 这里每个映射都是 `--x: var(--原token)` —— **零重复值**。
- *
- * 为什么这么做而不是把值搬进 `@theme`：
- *   · 搬值 = 两份事实源 ⇒ 改一处忘另一处 ⇒ 正是 app.css 开头那条
- *     「为什么不用 [data-theme] 覆盖整块」要避免的病
- *   · 引用 = 老代码 `var(--pane)` 和新代码 `bg-pane` 拿到**同一个值**，
- *     且 CSS 变量是运行时解析，定义顺序无关
- *
- * ⚠️ 层叠安全性：本文件在 `main.ts` 里**排在 app.css 之后**。
- *   `@theme` 生成的变量住在 `@layer theme` 里，而 app.css 的 `:root {}` 是
- *   **无层**样式 —— 按 CSS 规则 **unlayered > layered**，
- *   所以即使顺序在后，也**不可能**覆盖掉 app.css 的原始 token。这是保险，不是巧合。
+ * 本文件是 #386 Phase 1/2 的产物。**2026-11-11 煊拍板改了方向**，见下。
  *
  * ══════════════════════════════════════════════════════════════
- * ⚠️ 实测撞到的命名空间冲突（不是猜的，见下方逐条注释）
+ * ⭐ 现在这里放的是 **shadcn 标准值**（官网 theming 的 neutral 那套 oklch）
  * ══════════════════════════════════════════════════════════════
  *
- * Tailwind v4 的 `@theme` 键名是**有语义的命名空间**，撞上就会生成工具类，
- * 撞得不好还会**自我引用**（CSS 变量引用自己 = 无效值 ⇒ 静默失效）。
+ * ## 为什么不是「映射到 legion 老 token」
  *
- *   · `--font-*`：现有 token 本来就叫 `--font-sans` / `--font-mono`
- *     ⇒ 写 `--font-sans: var(--font-sans)` = **自我引用**，必炸。
- *   · `--shadow-*`：现有 `--shadow-pop` / `--shadow-card` / `--shadow-side` /
- *     `--shadow-seg` / `--doc-shadow` **全部**撞 `--shadow-*` 阴影命名空间，同理自我引用。
- *   · `--text-*`：现有 `--text-1..5` 是**颜色**，而 Tailwind 的 `--text-*` 是**字号**。
- *     ⇒ 它们**不能**进 `--text-*` 命名空间，只能作为颜色走 `--color-text-1..5`。
+ * 第一版是把 20 多个 shadcn 变量映射到我们的 `--pane` / `--text-1` / `--accent`。
+ * 那样跑得通、暗色也对，但**被推翻了**，理由是煊的一句话：
  *
- * 这三组在本次「保守接入」里先**跳过**（不映射 ⇒ 老代码照常 `var(...)` 工作，
- * 只是暂时没有 `font-sans` / `shadow-card` 这类工具类可用）。
- * 彻底方案是把值搬进 `@theme`、原定义删掉 —— 那是后续 PR 的事，不在本 PR。
+ *   > 原本的 Token 配色是我们自己手搓的……它并不是我定的，只是临时随便生成的。
+ *   > Token 的存在只有一个目的：为了可以替换主题风格，除此之外没什么太大的价值。
+ *
+ * 而 shadcn 这套变量体系**本身就是干这个的**，还更成熟（官方 theme editor、社区预设、
+ * 每个组件都按它调校过）。把我们的临时值套进去，等于「用一个不成熟的体系去约束
+ * 一个成熟的体系」——反了。
+ *
+ * ⇒ **直接用标准值。** 想要点自己的味道，就在这上面加 token 做微调（而不是反过来）。
+ *
+ * ## ⚠️ 那老 token 怎么办 —— **一个都不删**
+ *
+ * `app.css` 那 113 个 token 原封不动，9973 行老 CSS 照常工作。
+ * 它们现在的唯一身份是：**清扫进度条的探针**。
+ *
+ *   只要 `--pane` 还有引用 ⇒ 那块代码还没迁
+ *   一个 token 引用降到 0 ⇒ 它成了孤岛 ⇒ 可以删
+ *
+ * 判据（煊的原话）：
+ *   > 最后这些 Token 都会变成孤岛和引用的探针，用来清扫剩下的角落。
+ *   > 现在删掉带来的问题很大 —— **将来你没有一个 root 去 grep 出哪里还残留。**
+ *
+ * 工具：`npm run probe:tokens`（按 token / 按文件两个视角，看还剩多少）
+ *
+ * ## ⚠️ 曾经有一大块「legion 语义 → Tailwind」的 @theme，已删
+ *
+ * 见文件中部那段说明。核心：留着它等于把腐化搬到 utility 层
+ * （同一个背景有 `bg-pane` 和 `bg-background` 两种写法）。
+ *
+ * ══════════════════════════════════════════════════════════════
+ * ⚠️ 两个必须知道的机制（都是实测的）
+ * ══════════════════════════════════════════════════════════════
+ *
+ * ### 1. 不引 preflight
+ *
+ * 实测打开它 **277 / 279 个节点被洗**（`html{line-height:1.5}` 撞上 app.css 的 body
+ * 没设 line-height ⇒ 13px×1.5=19.5px 全站行高撑开）。
+ *
+ * ⚠️ 副作用：shadcn 组件假设有 preflight，`<button>` 的 UA 默认值（`buttonface` /
+ *    `buttontext`）会露出来。已在 `app.css` 的 `@layer base` 里补了一小块 reset。
+ *
+ * ### 2. 层叠：unlayered 永远赢 layered
+ *
+ * `app.css` 的老样式是**无层**的，utilities 住 `@layer utilities`。
+ * ⇒ 有竞争时**组件的 scoped CSS 赢，utility 静默失效**。
+ *
+ * 这条的意思是：**迁一个元素到 utilities 时，必须删掉 scoped CSS 里对应那条规则。**
+ * 不是叠加，是 1:1 替换。
+ *
+ * 反面是好事：正因为老样式无层 ⇒ 永远压过 utilities ⇒
+ * **接入本身不可能改外观**（实测 0/279 节点差异，截图 md5 相同）。
+ *
+ * ══════════════════════════════════════════════════════════════
+ * ⚠️ 曾经撞过的命名空间坑（留意，以后加映射还会撞）
+ * ══════════════════════════════════════════════════════════════
+ *
+ * Tailwind v4 的 `@theme` 键名**带语义**，撞上会生成工具类，撞得不好会**自我引用**
+ * （CSS 变量引用自己 = 无效值 ⇒ 静默失效）：
+ *
+ *   · `--font-*`：我们的 `--font-sans` / `--font-mono` 跟它同名
+ *   · `--shadow-*`：我们的 `--shadow-pop/card/side/seg` 全撞
+ *   · `--text-*`：我们的 `--text-1..5` 是**颜色**，而 Tailwind 的 `--text-*` 是**字号**
+ *
+ * 现在这些都没映射（改走 shadcn 的 `--foreground` / `--muted-foreground`），
+ * 但老代码还在用 `var(--text-1)` —— 那是 app.css 的事，跟这里无关。
  */
 
 @layer theme, base, components, utilities;
@@ -56,159 +94,23 @@
 /* @import "tailwindcss/preflight.css" layer(base); */
 @import "tailwindcss/utilities.css" layer(utilities);
 
-@theme {
-  /* ════════ 层次（越浮越亮）════════ */
-  --color-bg: var(--bg);
-  --color-sunken-2: var(--sunken-2);
-  --color-sunken: var(--sunken);
-  --color-app-bg: var(--app-bg);
-  --color-pane: var(--pane);
-  --color-pane-2: var(--pane-2);
-  --color-hover: var(--hover);
-
-  /* ════════ 描边 ════════ */
-  --color-border-soft: var(--border-soft);
-  --color-border: var(--border);
-  --color-border-strong: var(--border-strong);
-  --color-border-hi: var(--border-hi);
-
-  /* ════════ 文字灰阶 ════════
-   * ⚠️ 工具类会叫 `text-text-1`（撞 Tailwind 的 `--text-*` 字号命名空间）。
-   *    难读但能跑。改名 `--fg-1..5` 会动 9973 行 CSS 里的引用，另开 PR。 */
-  --color-text-1: var(--text-1);
-  --color-text-2: var(--text-2);
-  --color-text-3: var(--text-3);
-  --color-text-4: var(--text-4);
-  --color-text-5: var(--text-5);
-
-  /* ════════ 品牌色（暖橙）════════
-   *
-   * ⚠️ 2026-11-11 改名：原来叫 `--color-accent`，但 **shadcn 的 `accent` 是反义** ——
-   *    shadcn 的 `--accent` 是「hover / 选中的浅灰底」，我们的是「暖橙强调色」。
-   *    直接映射会让全站所有 hover 变橙色（实测它在 dropdown-menu ×5、sidebar ×16、
-   *    select ×1 处被当 hover 底用）。
-   *
-   * ⇒ `accent` 这个词**让给 shadcn**（= var(--hover)），我们的暖橙改叫 `brand`。
-   *   改名的代价是零：Phase 1 接入后没有任何组件用 Tailwind utility。
-   */
-  --color-brand: var(--accent);
-  --color-brand-soft: var(--accent-soft);
-  --color-brand-hi: var(--accent-hi);
-  --color-brand-line: var(--accent-line);
-  --color-brand-text: var(--accent-text);
-  --color-on-brand: var(--on-accent);
-
-  /* ════════ 语义色 ════════ */
-  --color-on-solid: var(--on-solid);
-  --color-ok: var(--ok);
-  --color-ok-bg: var(--ok-bg);
-  --color-ok-line: var(--ok-line);
-  --color-danger: var(--danger);
-  --color-danger-bg: var(--danger-bg);
-  --color-danger-line: var(--danger-line);
-  --color-info: var(--info);
-  --color-info-bg: var(--info-bg);
-  --color-info-line: var(--info-line);
-
-  /* ════════ 分组色 ════════ */
-  --color-grp-1: var(--grp-1);
-  --color-grp-2: var(--grp-2);
-  --color-grp-3: var(--grp-3);
-  --color-grp-4: var(--grp-4);
-
-  /* ════════ 图表四段 ════════ */
-  --color-chart-name: var(--chart-name);
-  --color-chart-desc: var(--chart-desc);
-  --color-chart-schema: var(--chart-schema);
-  --color-chart-json: var(--chart-json);
-
-  /* ════════ 代码高亮 ════════ */
-  --color-hl-kw: var(--hl-kw);
-  --color-hl-str: var(--hl-str);
-  --color-hl-num: var(--hl-num);
-  --color-hl-fn: var(--hl-fn);
-  --color-hl-type: var(--hl-type);
-  --color-hl-comment: var(--hl-comment);
-
-  /* ════════ 浮层 / 遮罩 ════════ */
-  --color-scrim: var(--scrim);
-  --color-scrim-soft: var(--scrim-soft);
-  --color-overlay: var(--overlay);
-  --color-tool-bg: var(--tool-bg);
-  --color-card-hi: var(--card-hi);
-
-  /* ════════ 文档渲染专用 ════════ */
-  --color-doc-paper: var(--doc-paper);
-  --color-doc-bg: var(--doc-bg);
-  --color-doc-selection: var(--doc-selection);
-  --color-doc-ink: var(--doc-ink);
-  --color-doc-mark: var(--doc-mark);
-  --color-doc-mark-agent: var(--doc-mark-agent);
-  --color-doc-item-bg: var(--doc-item-bg);
-  --color-doc-badge-bg: var(--doc-badge-bg);
-
-  /* ════════ macOS 交通灯（常量）════════ */
-  --color-mac-red: var(--mac-red);
-  --color-mac-yellow: var(--mac-yellow);
-  --color-mac-green: var(--mac-green);
-
-  /* ════════ 圆角 ════════ */
-  --radius-win: var(--r-win);
-  --radius-pane: var(--r-pane);
-  --radius-item: var(--r-item);
-  --radius-sm: var(--r-sm);
-  --radius-bubble: var(--r-bubble);
-
-  /* ════════ 间距 ════════ */
-  --spacing-1: var(--sp-1);
-  --spacing-2: var(--sp-2);
-  --spacing-3: var(--sp-3);
-  --spacing-4: var(--sp-4);
-  --spacing-5: var(--sp-5);
-  --spacing-6: var(--sp-6);
-  --spacing-app: var(--gap-app);
-  --spacing-pad-app: var(--pad-app);
-  --spacing-se: var(--gap-se);
-  --spacing-pad-se: var(--pad-se);
-  --spacing-msg: var(--sp-msg);
-  --spacing-gap-msg: var(--gap-msg);
-
-  /* ════════ 字号 ════════ */
-  --text-base: var(--fs-base);
-  --text-body: var(--fs-body);
-  --text-title: var(--fs-title);
-  --text-name: var(--fs-name);
-  --text-meta: var(--fs-meta);
-  --text-label: var(--fs-label);
-
-  /* ════════ 字重 / 行高 ════════ */
-  --font-weight-normal: var(--fw-normal);
-  --font-weight-medium: var(--fw-medium);
-  --font-weight-strong: var(--fw-strong);
-  --leading-tight: var(--lh-tight);
-  --leading-body: var(--lh-body);
-  --leading-loose: var(--lh-loose);
-
-  /* ════════ 布局尺寸（自定义，不撞命名空间）════════ */
-  --size-w-sidebar: var(--w-sidebar);
-  --size-w-workbench: var(--w-workbench);
-  --size-h-titlebar: var(--h-titlebar);
-  --size-h-pane-head: var(--h-pane-head);
-  --size-h-chathead: var(--h-chathead);
-  --size-h-composer: var(--h-composer);
-  --size-railbtn: var(--sz-railbtn);
-  --size-avatar: var(--sz-avatar);
-  --size-avatar-sm: var(--sz-avatar-sm);
-  --size-round: var(--sz-round);
-
-  /* ⚠️ 故意**不映射**（命名空间撞车，详见文件头）：
-   *   --font-sans / --font-mono        → 撞 --font-* 自我引用
-   *   --shadow-pop/card/side/seg       → 撞 --shadow-* 自我引用
-   *   --doc-shadow                     → 同上
-   *   --sz-timeline-dot / --bw-* / --top-timeline-dot / --x-timeline-line
-   *                                    → 时间线专用，无工具类需求
-   */
-}
+/* ══════════════════════════════════════════════════════════════
+ * ⚠️ 这里原本有一大块 `@theme`，把 113 个 legion token 映射成 Tailwind 工具类
+ *    （`--color-pane: var(--pane)` ⇒ `bg-pane` / `text-text-1` / `rounded-item` …）。
+ *
+ * **2026-11-11 删掉了**（煊定 A 策略）：
+ *
+ *   既然要拥抱 shadcn 标准，就不该再有一整套「legion 语义 → Tailwind」的平行工具类。
+ *   那等于把腐化搬到 utility 层：以后同一个背景有 `bg-pane` 和 `bg-background`
+ *   两种写法，AI 和人都会两边乱用 —— 换了个地方散而已。
+ *
+ * ⚠️ **删的是「新代码的写法」，不是老 token 本身。**
+ *    `app.css` 那 113 个 token **一个没动**，9973 行老 CSS 照常工作。
+ *    它们现在只有一个身份：**清扫进度条的探针**（见 scripts/token-probe.mjs）。
+ *
+ *    判据（煊的原话）：最后这些 token 都会变成孤岛和引用的探针，用来清扫剩下的角落。
+ *    现在删掉带来的问题很大 —— **将来你没有一个 root 去 grep 出哪里还残留。**
+ */
 
 /* ══════════════════════════════════════════════════════════════
  * ⭐ shadcn-svelte 的语义层（2026-11-11，#386 Phase 2）

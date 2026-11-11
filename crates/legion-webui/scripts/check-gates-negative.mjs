@@ -54,6 +54,21 @@ function expect(name, cond, detail = "") {
   if (!cond) failures++;
 }
 
+/**
+ * ⚠️ **断言「fixture 有没有被拦」，不是「整个仓库干不干净」。**
+ *
+ * 踩过的（2026-11-11）：一开始 B1/C1/E1 这些「应该绿」的断言写的是 `code === 0`。
+ * 后来仓库里出现了真实欠债（`DemoShadcn.svelte` 的 38 处间距字面量 + 2 个裸 button），
+ * 闸门当然会红 ⇒ **四条跟 fixture 毫无关系的断言全挂**。
+ *
+ * ⇒ 判据：**负向验证测的是「这段代码会不会被这条规则拦住」，
+ *    而不是「这个仓库此刻有没有欠债」。** 后者是 check:tokens 的工作。
+ *
+ * 所以「应该绿」= 报错里**不含 fixture 文件名**；「应该红」= 含。
+ */
+const FIXTURE_NAME = "__gate-negative-fixture.svelte";
+const mentionsFixture = (out) => out.includes(FIXTURE_NAME);
+
 /** 写 fixture → 跑闸门 → 删 fixture */
 function withFixture(content, fn) {
   writeFileSync(FIXTURE, content, "utf8");
@@ -117,8 +132,12 @@ withFixture(
 `,
   () => {
     const { code, out } = runGate();
-    expect("B1 圆角白名单（50% / 999px / 99px / var / 0 / >=99px）全绿", code === 0, `exit=${code}\n${out.slice(-600)}`);
-    expect("B2 没有假阳性圆角报错", !out.includes("圆角字面量增长"), "");
+    expect(
+      "B1 圆角白名单（50% / 999px / 99px / var / 0 / >=99px）不产生 fixture 报错",
+      !mentionsFixture(out),
+      `exit=${code}\n${out.slice(-600)}`
+    );
+    expect("B2 没有假阳性圆角报错", !mentionsFixture(out), "");
   }
 );
 
@@ -167,7 +186,7 @@ withFixture(
     const { code, out } = runGate();
     expect(
       "C1 注释 / script JSDoc / style 选择器里的 <button> 都不算裸元素",
-      code === 0,
+      !mentionsFixture(out),
       `exit=${code}\n${out.slice(-800)}`
     );
   }
@@ -208,7 +227,7 @@ withFixture(
     const { code, out } = runGate();
     // <button-group> 不是 <button>，前瞻 (?=[\s/>]|$) 应该挡住
     // 但 <input-group> 同理
-    expect("E1 <button-group> / <input-group> 不被误算", code === 0, `exit=${code}\n${out.slice(-500)}`);
+    expect("E1 <button-group> / <input-group> 不被误算", !mentionsFixture(out), `exit=${code}\n${out.slice(-500)}`);
   }
 );
 

@@ -5,6 +5,7 @@
   "scripts": {
     "check:tokens": "node scripts/check-tokens.mjs",
     "check:gates": "node scripts/check-gates-negative.mjs",
+    "probe:tokens": "node scripts/token-probe.mjs",
     "token:baseline": "rm -f scripts/spacing-baseline.json scripts/radius-baseline.json scripts/bare-elements-baseline.json && node scripts/check-tokens.mjs",
     "dev": "node scripts/sync-pdfjs-assets.mjs && vite",
     "build": "node scripts/sync-pdfjs-assets.mjs && vite build",
