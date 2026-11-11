@@ -244,18 +244,45 @@ fn profile_lock_holder(_profile: &Path) -> Option<u32> {
 /// `pid` 还活着、且它的命令行里带着 `--user-data-dir=<profile>`？
 #[cfg(unix)]
 fn process_uses_profile(pid: u32, profile: &Path) -> bool {
-    // ⚠️ 用 `ps` 而不是 `/proc`：macOS 没有 `/proc`。
-    let Ok(out) = Command::new("ps")
-        .args(["-p", &pid.to_string(), "-o", "command=", "-ww"])
-        .output()
-    else {
+    let Some(cmdline) = process_cmdline(pid) else {
         return false;
     };
-    if !out.status.success() {
-        return false; // 进程不存在
-    }
-    let cmdline = String::from_utf8_lossy(&out.stdout);
     cmdline.contains(&format!("--user-data-dir={}", profile.display()))
+}
+
+/// `pid` 的命令行（argv 用空格拼起来）。取不到 ⇒ `None`。
+///
+/// ## 两套实现，不是冗余
+///
+/// | 平台 | 怎么取 | 为什么 |
+/// |---|---|---|
+/// | Linux | 直接读 `/proc/{pid}/cmdline` | 内核给的就是**原始 argv**（NUL 分隔），不经任何格式化，也不依赖 procps 的旗标解析 |
+/// | macOS / BSD | `ps -o command= -ww` | 没有 `/proc`，只能问 `ps` |
+///
+/// ⚠️ 先试 `/proc` 再退 `ps`，而不是用 `#[cfg]` 二选一：
+/// `/proc` 存在与否是**运行时**事实（某些 Linux 容器、某些 BSD 有 procfs 挂载），
+/// 用 cfg 只会在「不该配的地方」白掉。多一行 `if` 换掉一类环境差异，值。
+///
+/// ⚠️ Linux 上 `/proc/{pid}/cmdline` **读得到但内容为空** = 僵尸进程（argv 已被清）。
+/// 不能把它当「命令行是空的、所以不匹配」—— 那就是「僵尸也算活着」，语义上反了。
+#[cfg(unix)]
+fn process_cmdline(pid: u32) -> Option<String> {
+    if let Ok(raw) = std::fs::read(format!("/proc/{pid}/cmdline")) {
+        if raw.is_empty() {
+            return None; // 僵尸 / 已退出
+        }
+        let joined = String::from_utf8_lossy(&raw).replace('\0', " ");
+        return Some(joined.trim_end().to_string());
+    }
+
+    let out = Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "command=", "-ww"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None; // 进程不存在
+    }
+    Some(String::from_utf8_lossy(&out.stdout).to_string())
 }
 
 // ─────────────────────── 启动 ───────────────────────
@@ -791,6 +818,49 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// 起一个「占着这个 profile 的假浏览器」：argv 里带着 `--user-data-dir=<profile>`。
+    ///
+    /// ## ⚠️⚠️ 为什么不能用 `sh -c 'exec -a ...'`（2026-11-11，PR #388 CI 在 Linux 上红）
+    ///
+    /// `exec -a` 是 **bash 扩展**。macOS 的 `/bin/sh` 认，**Linux 的 `/bin/sh`（dash）不认** ——
+    /// 夹具进程当场退出，于是：
+    ///
+    /// | 用例 | 本机（macOS） | CI（Linux） |
+    /// |---|---|---|
+    /// | `锁指向活着的浏览器_报出它的_pid` | ✅ | ❌ 拿到 `None` |
+    /// | `持久_profile_被占_开之前就报错_不_spawn` | ✅ | ❌ 拿到 `LaunchDied`（预检查没看到占锁进程） |
+    ///
+    /// 两条在 CI 上的症状不一样，根因却是同一个 —— **夹具没起来**。
+    /// 这正是 #279 记过的「本机绿、CI 红」那一类。
+    ///
+    /// ## 现在的写法：只用 POSIX，且**不产生子进程**
+    ///
+    /// `sh -c 'read x' NAME ARG...` —— `NAME` 变 `$0`，其余是位置参数，
+    /// 于是 argv 是 `sh -c read x fake-browser --user-data-dir=<profile>`，
+    /// 而 shell 自己**阻塞在读 stdin 上**等。
+    ///
+    /// ✔️ 比 `sleep` 好的两个地方：
+    /// - **没有子进程** ⇒ `kill` 之后不会留一个孤儿 `sleep 30` 在 CI 机器上
+    /// - 不依赖 `sleep` 这个外部命令在哪
+    ///
+    /// ⚠️ **stdin 必须是 `piped()`**：继承（默认）的话 CI 上 stdin 常常是
+    /// `/dev/null`，`read` 立刻 EOF、shell 当场退出（实测）。而且那个 pipe 的写端
+    /// 存在 `Child.stdin` 里 —— **不要 `take()` 它**，一 take 就关掉写端、同样退出。
+    #[cfg(unix)]
+    fn spawn_profile_holder(profile: &Path) -> std::process::Child {
+        let child = std::process::Command::new("sh")
+            .args(["-c", "read x", "fake-browser"])
+            .arg(format!("--user-data-dir={}", profile.display()))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn 假浏览器");
+        // 给它一点时间 exec 完（fork 与 exec 之间看到的还是父进程的镜像）
+        std::thread::sleep(Duration::from_millis(300));
+        child
+    }
+
     /// ⭐ 锁指向一个活着的、真用这个 profile 的进程 ⇒ 把它的 pid 报出来。
     ///
     /// 这就是「再也不用等 15 秒猜」的那一步：pid 白写在锁文件里。
@@ -798,19 +868,7 @@ mod tests {
     #[cfg(unix)]
     fn 锁指向活着的浏览器_报出它的_pid() {
         let dir = tempdir("live-lock");
-        // `exec -a` 把 argv[0] 换成我们要的样子，顺手把 --user-data-dir 塞进去
-        // —— ps 看到的就是「一个用了这个 profile 的浏览器」。
-        let mut child = std::process::Command::new("sh")
-            .arg("-c")
-            .arg(format!(
-                "exec -a 'fakeedge --user-data-dir={}' sleep 30",
-                dir.display()
-            ))
-            .spawn()
-            .expect("spawn 假浏览器");
-        // exec 是同步的，但等调度器把它换上去再读 ps
-        std::thread::sleep(Duration::from_millis(300));
-
+        let mut child = spawn_profile_holder(&dir);
         let want = child.id();
         std::os::unix::fs::symlink(format!("some-host-{want}"), dir.join("SingletonLock"))
             .expect("造锁文件");
@@ -849,15 +907,7 @@ mod tests {
         let profile = tempdir("locked-profile");
 
         // 造一个「活着的、正用着这个 profile 的浏览器」
-        let mut holder = std::process::Command::new("sh")
-            .arg("-c")
-            .arg(format!(
-                "exec -a 'fakeedge --user-data-dir={}' sleep 30",
-                profile.display()
-            ))
-            .spawn()
-            .expect("spawn 占着锁的假浏览器");
-        std::thread::sleep(Duration::from_millis(300));
+        let mut holder = spawn_profile_holder(&profile);
         let holder_pid = holder.id();
         std::os::unix::fs::symlink(
             format!("some-host-{holder_pid}"),
