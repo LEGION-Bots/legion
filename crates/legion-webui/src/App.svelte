@@ -407,7 +407,7 @@
                     -->
                     <Avatar.Root class="size-8 shrink-0">
                       <Avatar.Fallback
-                        class="text-xs transition-colors group-hover/menu-button:bg-sidebar in-data-[active]:bg-sidebar"
+                        class="text-xs transition-colors group-hover/menu-button:bg-sidebar in-data-[active]:bg-sidebar group-data-[collapsible=icon]:in-data-[active]:ring-2 group-data-[collapsible=icon]:in-data-[active]:ring-inset group-data-[collapsible=icon]:in-data-[active]:ring-[var(--accent)]"
                         >{a.avatar}</Avatar.Fallback
                       >
                     </Avatar.Root>
