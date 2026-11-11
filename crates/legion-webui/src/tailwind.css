@@ -1,0 +1,202 @@
+/**
+ * Tailwind v4 接入层 —— **只取 `@theme` + `utilities`，不引 preflight**。
+ *
+ * 本文件是 #386 Phase 1。接入而不迁移：老 CSS 一行不动，只是多一条新路。
+ *
+ * ══════════════════════════════════════════════════════════════
+ * ⭐ 设计判据：**token 的值不搬家，只把名字暴露给 Tailwind**
+ * ══════════════════════════════════════════════════════════════
+ *
+ * `app.css` 里那 113 个 token 是唯一事实源，一行不动。
+ * 这里每个映射都是 `--x: var(--原token)` —— **零重复值**。
+ *
+ * 为什么这么做而不是把值搬进 `@theme`：
+ *   · 搬值 = 两份事实源 ⇒ 改一处忘另一处 ⇒ 正是 app.css 开头那条
+ *     「为什么不用 [data-theme] 覆盖整块」要避免的病
+ *   · 引用 = 老代码 `var(--pane)` 和新代码 `bg-pane` 拿到**同一个值**，
+ *     且 CSS 变量是运行时解析，定义顺序无关
+ *
+ * ⚠️ 层叠安全性：本文件在 `main.ts` 里**排在 app.css 之后**。
+ *   `@theme` 生成的变量住在 `@layer theme` 里，而 app.css 的 `:root {}` 是
+ *   **无层**样式 —— 按 CSS 规则 **unlayered > layered**，
+ *   所以即使顺序在后，也**不可能**覆盖掉 app.css 的原始 token。这是保险，不是巧合。
+ *
+ * ══════════════════════════════════════════════════════════════
+ * ⚠️ 实测撞到的命名空间冲突（不是猜的，见下方逐条注释）
+ * ══════════════════════════════════════════════════════════════
+ *
+ * Tailwind v4 的 `@theme` 键名是**有语义的命名空间**，撞上就会生成工具类，
+ * 撞得不好还会**自我引用**（CSS 变量引用自己 = 无效值 ⇒ 静默失效）。
+ *
+ *   · `--font-*`：现有 token 本来就叫 `--font-sans` / `--font-mono`
+ *     ⇒ 写 `--font-sans: var(--font-sans)` = **自我引用**，必炸。
+ *   · `--shadow-*`：现有 `--shadow-pop` / `--shadow-card` / `--shadow-side` /
+ *     `--shadow-seg` / `--doc-shadow` **全部**撞 `--shadow-*` 阴影命名空间，同理自我引用。
+ *   · `--text-*`：现有 `--text-1..5` 是**颜色**，而 Tailwind 的 `--text-*` 是**字号**。
+ *     ⇒ 它们**不能**进 `--text-*` 命名空间，只能作为颜色走 `--color-text-1..5`。
+ *
+ * 这三组在本次「保守接入」里先**跳过**（不映射 ⇒ 老代码照常 `var(...)` 工作，
+ * 只是暂时没有 `font-sans` / `shadow-card` 这类工具类可用）。
+ * 彻底方案是把值搬进 `@theme`、原定义删掉 —— 那是后续 PR 的事，不在本 PR。
+ */
+
+@layer theme, base, components, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+/* ⚠️ **结论是不引 preflight**，这行留着是为了下次不用重新试一遍。
+ *
+ * 实测（#386 §1.1）：打开它 **277 / 279 个节点被洗**，其中
+ *   line-height 250 处、border-style 245 处、font-family 73 处、height 63 处。
+ *
+ * 根因：preflight 设 `html { line-height: 1.5 }`，而 app.css 的 `body` 只设了
+ * `font-size` 没设 `line-height`，元素原本继承 `normal` ⇒ 13px × 1.5 = 19.5px
+ * ⇒ 全站行高被撑开（截图可见右栏说明文字直接折成两行）。
+ *
+ * ⇒ app.css 那套 reset 已经够用，不需要 preflight。
+ */
+/* @import "tailwindcss/preflight.css" layer(base); */
+@import "tailwindcss/utilities.css" layer(utilities);
+
+@theme {
+  /* ════════ 层次（越浮越亮）════════ */
+  --color-bg: var(--bg);
+  --color-sunken-2: var(--sunken-2);
+  --color-sunken: var(--sunken);
+  --color-app-bg: var(--app-bg);
+  --color-pane: var(--pane);
+  --color-pane-2: var(--pane-2);
+  --color-hover: var(--hover);
+
+  /* ════════ 描边 ════════ */
+  --color-border-soft: var(--border-soft);
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-border-hi: var(--border-hi);
+
+  /* ════════ 文字灰阶 ════════
+   * ⚠️ 工具类会叫 `text-text-1`（撞 Tailwind 的 `--text-*` 字号命名空间）。
+   *    难读但能跑。改名 `--fg-1..5` 会动 9973 行 CSS 里的引用，另开 PR。 */
+  --color-text-1: var(--text-1);
+  --color-text-2: var(--text-2);
+  --color-text-3: var(--text-3);
+  --color-text-4: var(--text-4);
+  --color-text-5: var(--text-5);
+
+  /* ════════ 强调色 ════════ */
+  --color-accent: var(--accent);
+  --color-accent-soft: var(--accent-soft);
+  --color-accent-hi: var(--accent-hi);
+  --color-accent-line: var(--accent-line);
+  --color-accent-text: var(--accent-text);
+  --color-on-accent: var(--on-accent);
+
+  /* ════════ 语义色 ════════ */
+  --color-on-solid: var(--on-solid);
+  --color-ok: var(--ok);
+  --color-ok-bg: var(--ok-bg);
+  --color-ok-line: var(--ok-line);
+  --color-danger: var(--danger);
+  --color-danger-bg: var(--danger-bg);
+  --color-danger-line: var(--danger-line);
+  --color-info: var(--info);
+  --color-info-bg: var(--info-bg);
+  --color-info-line: var(--info-line);
+
+  /* ════════ 分组色 ════════ */
+  --color-grp-1: var(--grp-1);
+  --color-grp-2: var(--grp-2);
+  --color-grp-3: var(--grp-3);
+  --color-grp-4: var(--grp-4);
+
+  /* ════════ 图表四段 ════════ */
+  --color-chart-name: var(--chart-name);
+  --color-chart-desc: var(--chart-desc);
+  --color-chart-schema: var(--chart-schema);
+  --color-chart-json: var(--chart-json);
+
+  /* ════════ 代码高亮 ════════ */
+  --color-hl-kw: var(--hl-kw);
+  --color-hl-str: var(--hl-str);
+  --color-hl-num: var(--hl-num);
+  --color-hl-fn: var(--hl-fn);
+  --color-hl-type: var(--hl-type);
+  --color-hl-comment: var(--hl-comment);
+
+  /* ════════ 浮层 / 遮罩 ════════ */
+  --color-scrim: var(--scrim);
+  --color-scrim-soft: var(--scrim-soft);
+  --color-overlay: var(--overlay);
+  --color-tool-bg: var(--tool-bg);
+  --color-card-hi: var(--card-hi);
+
+  /* ════════ 文档渲染专用 ════════ */
+  --color-doc-paper: var(--doc-paper);
+  --color-doc-bg: var(--doc-bg);
+  --color-doc-selection: var(--doc-selection);
+  --color-doc-ink: var(--doc-ink);
+  --color-doc-mark: var(--doc-mark);
+  --color-doc-mark-agent: var(--doc-mark-agent);
+  --color-doc-item-bg: var(--doc-item-bg);
+  --color-doc-badge-bg: var(--doc-badge-bg);
+
+  /* ════════ macOS 交通灯（常量）════════ */
+  --color-mac-red: var(--mac-red);
+  --color-mac-yellow: var(--mac-yellow);
+  --color-mac-green: var(--mac-green);
+
+  /* ════════ 圆角 ════════ */
+  --radius-win: var(--r-win);
+  --radius-pane: var(--r-pane);
+  --radius-item: var(--r-item);
+  --radius-sm: var(--r-sm);
+  --radius-bubble: var(--r-bubble);
+
+  /* ════════ 间距 ════════ */
+  --spacing-1: var(--sp-1);
+  --spacing-2: var(--sp-2);
+  --spacing-3: var(--sp-3);
+  --spacing-4: var(--sp-4);
+  --spacing-5: var(--sp-5);
+  --spacing-6: var(--sp-6);
+  --spacing-app: var(--gap-app);
+  --spacing-pad-app: var(--pad-app);
+  --spacing-se: var(--gap-se);
+  --spacing-pad-se: var(--pad-se);
+  --spacing-msg: var(--sp-msg);
+  --spacing-gap-msg: var(--gap-msg);
+
+  /* ════════ 字号 ════════ */
+  --text-base: var(--fs-base);
+  --text-body: var(--fs-body);
+  --text-title: var(--fs-title);
+  --text-name: var(--fs-name);
+  --text-meta: var(--fs-meta);
+  --text-label: var(--fs-label);
+
+  /* ════════ 字重 / 行高 ════════ */
+  --font-weight-normal: var(--fw-normal);
+  --font-weight-medium: var(--fw-medium);
+  --font-weight-strong: var(--fw-strong);
+  --leading-tight: var(--lh-tight);
+  --leading-body: var(--lh-body);
+  --leading-loose: var(--lh-loose);
+
+  /* ════════ 布局尺寸（自定义，不撞命名空间）════════ */
+  --size-w-sidebar: var(--w-sidebar);
+  --size-w-workbench: var(--w-workbench);
+  --size-h-titlebar: var(--h-titlebar);
+  --size-h-pane-head: var(--h-pane-head);
+  --size-h-chathead: var(--h-chathead);
+  --size-h-composer: var(--h-composer);
+  --size-railbtn: var(--sz-railbtn);
+  --size-avatar: var(--sz-avatar);
+  --size-avatar-sm: var(--sz-avatar-sm);
+  --size-round: var(--sz-round);
+
+  /* ⚠️ 故意**不映射**（命名空间撞车，详见文件头）：
+   *   --font-sans / --font-mono        → 撞 --font-* 自我引用
+   *   --shadow-pop/card/side/seg       → 撞 --shadow-* 自我引用
+   *   --doc-shadow                     → 同上
+   *   --sz-timeline-dot / --bw-* / --top-timeline-dot / --x-timeline-line
+   *                                    → 时间线专用，无工具类需求
+   */
+}

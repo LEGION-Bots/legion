@@ -319,10 +319,27 @@
   color-scheme: dark;
 }
 
-* {
-  box-sizing: border-box;
-  margin: 0;
-  padding: 0;
+/* ⭐ reset 必须住进 `@layer base` —— 不是风格偏好，是**功能前提**。
+ *
+ * 为什么（2026-11-11 实测，踩过）：
+ *
+ *   Tailwind 的 utilities 住在 `@layer utilities`，而 CSS 的层叠规则是
+ *   **unlayered 永远赢 layered**。这条 `*` 一旦留在无层，就会把
+ *   `px-[10px]` / `py-[7px]` / `p-4` / `m-2` —— **所有间距类全部压成 0，且不报错**。
+ *
+ *   实测现场：迁 `.side-item` 时 padding 死活是 0px，查了半天才定位到这里。
+ *
+ * 住进 base 后的层序：unlayered > utilities > components > base > theme
+ *   · 组件 scoped 样式（无层）照旧压过它 ✓
+ *   · utilities 也能压过它 ✓
+ *   两边都对，而且**视觉零变化**（实测 0/279 节点有差异）。
+ */
+@layer base {
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
 }
 
 html,
