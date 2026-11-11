@@ -524,7 +524,19 @@
       `InputGroup.Root` 自带 `h-8`（32px），会把 Milkdown 压死。
       它的 `has-[>textarea]:h-auto` 对我们不生效 —— 我们是 `<div>` 不是 textarea。
     -->
-    <InputGroup.Root class="bg-card h-auto rounded-xl px-3 py-2" data-resize-edge>
+    <!--
+      ⚠️ `w-[var(--content-w,min(92%,860px))] mx-auto` 不能丢（2026-11-11 踩到）
+
+      输入区必须**跟消息流等宽并居中** —— `--content-w` 由 ChatPane 算好（
+      跟随用户拖拽的宽度设置），消息区也读同一个变量。
+
+      第一版换壳时漏了这两条 utility，结果输入框**撑满整个面板宽**，
+      而消息还是窄的那一列 ⇒ 视觉上输入框比内容宽出一大截（煊截图打脸）。
+    -->
+    <InputGroup.Root
+      class="bg-card h-auto w-[var(--content-w,min(92%,860px))] mx-auto rounded-xl px-3 py-2"
+      data-resize-edge
+    >
       <MarkdownInput
         placeholder={t().chat.placeholder}
         mode="rich"

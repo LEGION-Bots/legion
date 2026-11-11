@@ -494,7 +494,16 @@
          给了上方空间，现在 header 没了，得自己留。
     -->
     <div class="flex min-h-0 flex-1 p-2">
-      <div class="bg-card flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl border">
+      <!--
+        ⚠️ **没有 border**（2026-11-11 煊定的）
+
+        聊天区本身就是内容区的全部，再套一圈描边等于「卡片里再画一个框」。
+        `Sidebar.Inset` 已经是浮起卡片（`m-2 rounded-xl shadow-sm`），
+        这里只需要一个底色把聊天区跟侧栏的底色分开，不需要第二层边界。
+
+        原来的 `Element Plus` 式「每个面板都要有框」是老的视觉语言。
+      -->
+      <div class="bg-card flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl">
         {#if view.agent}
           {@const agent = view.agent}
           <ChatPane
