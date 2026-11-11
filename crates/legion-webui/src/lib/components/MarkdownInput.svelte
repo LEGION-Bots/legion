@@ -919,6 +919,56 @@
     };
     el.addEventListener("focusin", onFocusIn);
 
+    /*
+     * ⭐⭐ **blur 守卫** —— 治「点任何按钮后，输入框失焦了但光标还赖着」（#396）。
+     *
+     * ## 为什么必须单独挂一个 `blur`
+     *
+     * `repairCaretIfLost` 原来只在两处跑：`setMarkdown` 后、编辑器 `focusin`。
+     * 而**点按钮**这两个都不触发 ⇒ 修复器完全不跑，选区就赖在那儿。
+     *
+     * 实测（快通道，Chromium）——点「更多」/「[|] 收起工作台」之后：
+     *
+     * ```text
+     * active=BUTTON.menu-item   ':focus'=false   selType=Caret   anchorInEditor=true
+     *                                            ↑ 焦点走了，光标还在
+     * ```
+     *
+     * ⚠️ 危害不是「不好看」——实测在「焦点在按钮」时按一个 `X`：
+     *
+     * ```text
+     * before: md="再来一次"    active=BUTTON.ch-btn
+     * after:  md="再来一次X"   active=DIV.ProseMirror   ← 字漏进去了，焦点还被拉回
+     * ```
+     *
+     * ## ⚠️ 为什么不能靠 `dispatch(tr.setSelection(...))`
+     *
+     * ProseMirror 的 `selectionToDOM()` 开头会判断 `editorOwnsSelection()`，
+     * **无焦点时直接中止**（见 prosemirror#1249）。⇒ 想清选区只能**直接动 DOM**：
+     * `window.getSelection().removeAllRanges()`
+     *
+     * ## `blur` vs `focusout`
+     *
+     * 用 `blur`：PM 自己的 `handlers.blur` 也挂在这个事件上（官方 commit 39a7617
+     * 里它会在改 class 前后 stop/start domObserver）。两者互不干扰 ——
+     * 我们只读 `document.activeElement` 和 `getSelection()`，不改 PM 状态。
+     *
+     * ⚠️ 事件顺序：`mousedown` → `blur`（焦点走）→ `mouseup` → `click`。
+     *    所以在 blur 里清，清发生得比按钮的 click 早 —— 正好。
+     */
+    const onBlur = () => {
+      /*
+       * ⚠️ **不在这里调 `repairCaretIfLost`** —— 它内部要 `editor?.action(...)`，
+       *   而 blur 那一刻 editor 可能还没建好（初次挂载）或正在销毁。
+       *   直接读 DOM 就好，不需要 PM 上下文。
+       */
+      const sel = window.getSelection();
+      if (!sel?.anchorNode) return;
+      if (!el.contains(sel.anchorNode)) return;
+      sel.removeAllRanges();
+    };
+    el.addEventListener("blur", onBlur, true);
+
     void (async () => {
       const created = await Editor.make()
         .config((ctx) => {
@@ -1034,6 +1084,7 @@
       destroyed = true;
       el.removeEventListener("error", onImgError, true);
       el.removeEventListener("focusin", onFocusIn);
+      el.removeEventListener("blur", onBlur, true);
       void editor?.destroy();
       editor = null;
     };

@@ -92,3 +92,45 @@ describe("shouldClearSelection", () => {
     }
   });
 });
+
+/**
+ * #396：点任何按钮后「输入框失焦了，但光标还赖着」
+ *
+ * 实测（Chromium）：点「更多」/「[|] 收起工作台」之后
+ * `:focus` 是 false（失焦了），但 `getSelection()` 的 range 还在编辑器里。
+ *
+ * 修复在 `MarkdownInput` 的 `blur` 监听里——它读的就是 `shouldClearSelection`。
+ * 这组用例保证「blur 那一刻」的判据是对的（编辑器已经没焦点）。
+ */
+describe("blur 时该不该清（#396）", () => {
+  it("blur 那一刻：没焦点 + 选区还在编辑器里 ⇒ 清", () => {
+    // blur 事件里读到的就是这个组合：activeElement 已经变了，选区还没
+    expect(
+      shouldClearSelection({
+        editorHasFocus: false,
+        hasSelection: true,
+        caretInEditor: true,
+      }),
+    ).toBe(true);
+  });
+
+  it("blur 之后再 blur（选区已清）⇒ 是幂等的，不会反复删", () => {
+    expect(
+      shouldClearSelection({
+        editorHasFocus: false,
+        hasSelection: false,
+        caretInEditor: false,
+      }),
+    ).toBe(false);
+  });
+
+  it("焦点还在编辑器里 ⇒ blur 监听不该误伤（比如点编辑器自己内部）", () => {
+    expect(
+      shouldClearSelection({
+        editorHasFocus: true,
+        hasSelection: true,
+        caretInEditor: true,
+      }),
+    ).toBe(false);
+  });
+});
