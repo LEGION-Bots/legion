@@ -1,0 +1,603 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>legion 传呼中心 · 技术选型</title>
+<style>
+  :root{
+    --bg:#0b0f14; --panel:#111821; --panel2:#0d141b; --line:#1f2a36;
+    --txt:#dfe7ef; --dim:#8b9bab; --cy:#2dd4bf; --pu:#a78bfa; --am:#fbbf24; --rd:#f87171;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0; color:var(--txt);
+    background:
+      radial-gradient(900px 500px at 10% -8%, rgba(45,212,191,.08), transparent 60%),
+      radial-gradient(800px 460px at 92% 2%, rgba(167,139,250,.08), transparent 60%),
+      var(--bg);
+    font:15px/1.75 -apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+    padding:56px 24px 96px;
+  }
+  .wrap{max-width:1000px;margin:0 auto}
+  header{margin-bottom:60px}
+  .kicker{font:600 12px/1 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.18em;
+    text-transform:uppercase;color:var(--cy);margin-bottom:18px}
+  h1{font-size:38px;line-height:1.2;margin:0 0 18px;font-weight:700;letter-spacing:-.02em;
+    background:linear-gradient(96deg,#e9f6f4 10%,var(--cy) 55%,var(--pu) 96%);
+    -webkit-background-clip:text;background-clip:text;color:transparent}
+  .lede{font-size:17px;color:var(--dim);max-width:720px;margin:0}
+  .lede b{color:var(--txt);font-weight:600}
+
+  section{margin:0 0 64px}
+  h2{font-size:13px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;
+    color:var(--dim);margin:0 0 24px;display:flex;align-items:center;gap:12px}
+  h2::before{content:"";width:3px;height:14px;border-radius:2px;background:var(--cy);flex:none}
+  h2::after{content:"";flex:1;height:1px;background:linear-gradient(90deg,var(--line),transparent)}
+  h3{font-size:16px;margin:0 0 10px;font-weight:650;letter-spacing:-.01em}
+  p{margin:0 0 16px}
+  p:last-child{margin-bottom:0}
+  code{font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;
+    background:rgba(45,212,191,.10);color:#7fe8dc;padding:2px 6px;border-radius:4px;white-space:nowrap}
+
+  .diagram{background:linear-gradient(170deg,var(--panel),var(--panel2));
+    border:1px solid var(--line);border-radius:14px;padding:16px;overflow-x:auto}
+  .diagram svg{display:block;width:100%;height:auto;min-width:680px}
+
+  .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px}
+  .card{background:linear-gradient(170deg,var(--panel),var(--panel2));
+    border:1px solid var(--line);border-radius:14px;padding:20px}
+  .card .num{font:600 11px/1 ui-monospace,Menlo,monospace;color:var(--cy);
+    letter-spacing:.1em;margin-bottom:10px;display:block}
+  .card p{font-size:14px;color:var(--dim);line-height:1.7}
+
+  table{width:100%;border-collapse:collapse;font-size:13.5px;margin:0}
+  th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+  th{font:600 11.5px/1.4 ui-monospace,Menlo,monospace;color:var(--dim);
+    letter-spacing:.06em;text-transform:uppercase;font-weight:600}
+  td code{font-size:12.5px}
+  tr:last-child td{border-bottom:none}
+
+  .note{border-left:2px solid var(--am);background:rgba(251,191,36,.055);
+    border-radius:0 10px 10px 0;padding:14px 18px;margin-top:18px;font-size:14px;color:var(--dim)}
+  .note b{color:var(--am);font-weight:600}
+  .note.good{border-left-color:var(--cy);background:rgba(45,212,191,.055)}
+  .note.good b{color:var(--cy)}
+  .note.bad{border-left-color:var(--rd);background:rgba(248,113,113,.055)}
+  .note.bad b{color:var(--rd)}
+
+  pre{background:var(--panel2);border:1px solid var(--line);border-radius:11px;
+    padding:16px 18px;overflow-x:auto;margin:0;
+    font:12.5px/1.75 ui-monospace,SFMono-Regular,Menlo,monospace;color:#b9c7d4}
+  pre .k{color:var(--pu)} pre .s{color:#7fe8dc} pre .c{color:#5a6b7a}
+
+  footer{margin-top:70px;padding-top:24px;border-top:1px solid var(--line);
+    font:12px/1.7 ui-monospace,Menlo,monospace;color:#5a6b7a}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <div class="kicker">v8 · 地址即路由</div>
+  <h1>@域名就是 channel</h1>
+  <p class="lede">
+    不是「把每个消息系统抽象成 channel」，而是
+    <b>地址的后缀本身就是 channel</b>。
+    地址 → 路由表 → transport（纯策略模式）。<b>邮箱只是其中一个 router。</b>
+    另一条并行的判断：事实层有两套（todo / gitea）是对的，不是二选一；
+    <b>通信层只有一套。</b>
+  </p>
+</header>
+
+<!-- ============ 0. 核心命题 ============ -->
+<section>
+  <h2>核心命题：三句话</h2>
+
+  <div class="cards">
+    <div class="card">
+      <span class="num">①</span>
+      <h3>@ 地址 = 寻址 + 路由</h3>
+      <p>
+        内部通信不发明身份，直接用 <code>name@scope</code> 这套已有语义。
+        <b>地址同时回答两个问题</b>：这是谁、往哪送。
+      </p>
+    </div>
+    <div class="card">
+      <span class="num">②</span>
+      <h3>后缀选 router（策略模式）</h3>
+      <p>
+        查 <code>to</code> 的后缀 → 查表 → 拿到一个 transport。
+        <b style="color:var(--cy)">channel 根本不需要存在 —— @域名就是 channel。</b>
+        加一个平台 = 加一行路由，接口不动。
+      </p>
+    </div>
+    <div class="card">
+      <span class="num">③</span>
+      <h3>邮箱只是其中一个 router</h3>
+      <p>
+        它不特殊。<code>@legion.local</code> 走进程内直投，
+        <code>@weixin.legion</code> 走 adapter，
+        <code>@tachikoma-homebase.local</code> 走 SMTP。<b>对 agent 全一样。</b>
+      </p>
+    </div>
+  </div>
+
+  <div class="note good" style="margin-top:22px">
+    <b>为什么这个形状赢了：</b>复杂度从「接口数」搬到了「路由表」，
+    而路由表是<b>数据</b>不是契约 —— 它能加行、能被配置、能热改，
+    不需要动任何一个 tool 的 schema。<b>N 个平台，永远只有 1 个工具面。</b>
+  </div>
+</section>
+
+<!-- ============ 1. 三层 ============ -->
+<section>
+  <h2>第一层：把三个问题分开</h2>
+
+  <div class="diagram">
+    <svg viewBox="0 0 960 430" xmlns="http://www.w3.org/2000/svg" role="img"
+         aria-label="事实层、通信层、传输层三层分工图">
+      <defs>
+        <marker id="a1" markerWidth="9" markerHeight="9" refX="7.5" refY="3"
+                orient="auto" markerUnits="strokeWidth">
+          <path d="M0,0 L0,6 L8,3 z" fill="#2dd4bf"/>
+        </marker>
+      </defs>
+
+      <!-- 分层标签 -->
+      <g font-family="ui-monospace,Menlo,monospace" font-size="10.5" fill="#5a6b7a"
+         letter-spacing="1.2">
+        <text x="10" y="26">① 事实层</text>
+        <text x="10" y="182">② 通信层</text>
+        <text x="10" y="330">③ 传输层</text>
+      </g>
+
+      <!-- ===== 事实层 ===== -->
+      <g>
+        <rect x="120" y="40" width="240" height="60" rx="10" fill="#131c26" stroke="#2dd4bf66"/>
+        <text x="240" y="64" text-anchor="middle" font-family="ui-monospace,Menlo,monospace"
+              font-size="13" fill="#2dd4bf">todo</text>
+        <text x="240" y="84" text-anchor="middle" font-family="ui-monospace,Menlo,monospace"
+              font-size="10.5" fill="#8b9bab">个人业务 · 小项目 · 无 git flow</text>
+
+        <rect x="384" y="40" width="240" height="60" rx="10" fill="#131c26" stroke="#a78bfa66"/>
+        <text x="504" y="64" text-anchor="middle" font-family="ui-monospace,Menlo,monospace"
+              font-size="13" fill="#a78bfa">gitea</text>
+        <text x="504" y="84" text-anchor="middle" font-family="ui-monospace,Menlo,monospace"
+              font-size="10.5" fill="#8b9bab">真项目开发 · issue + PR + CI</text>
+
+        <rect x="648" y="40" width="240" height="60" rx="10" fill="#131c26" stroke="#fbbf2466"/>
+        <text x="768" y="64" text-anchor="middle" font-family="ui-monospace,Menlo,monospace"
+              font-size="13" fill="#fbbf24">user chat</text>
+        <text x="768" y="84" text-anchor="middle" font-family="ui-monospace,Menlo,monospace"
+              font-size="10.5" fill="#8b9bab">实时对话 · 不进邮箱</text>
+      </g>
+
+      <!-- 层间说明 -->
+      <text x="240" y="124" text-anchor="middle" font-family="ui-monospace,Menlo,monospace"
+            font-size="10" fill="#5a6b7a">两套事实 = 正常</text>
+      <text x="504" y="124" text-anchor="middle" font-family="ui-monospace,Menlo,monospace"
+            font-size="10" fill="#5a6b7a">不是二选一</text>
+      <text x="768" y="124" text-anchor="middle" font-family="ui-monospace,Menlo,monospace"
+            font-size="10" fill="#5a6b7a">同步路径</text>
+
+      <!-- 向下箭头 -->
+      <line x1="240" y1="134" x2="240" y2="176" stroke="#2dd4bf" stroke-width="1.4"
+            stroke-opacity=".5" marker-end="url(#a1)"/>
+      <line x1="504" y1="134" x2="504" y2="176" stroke="#a78bfa" stroke-width="1.4"
+            stroke-opacity=".5" marker-end="url(#a1)"/>
+      <line x1="768" y1="134" x2="768" y2="176" stroke="#fbbf24" stroke-width="1.4"
+            stroke-opacity=".35" stroke-dasharray="4 4" marker-end="url(#a1)"/>
+
+      <!-- ===== 通信层 ===== -->
+      <rect x="120" y="186" width="768" height="72" rx="12"
+            fill="rgba(45,212,191,.055)" stroke="#2dd4bf" stroke-width="1.5"/>
+      <text x="504" y="212" text-anchor="middle" font-family="ui-monospace,Menlo,monospace"
+            font-size="13.5" fill="#2dd4bf">邮箱 · 地址即路由</text>
+      <text x="504" y="236" text-anchor="middle" font-family="ui-monospace,Menlo,monospace"
+            font-size="11" fill="#8b9bab">
+        只有一个 tool 面：mail_send(to, …) / mail_inbox()
+      </text>
+
+      <!-- 向下箭头 -->
+      <line x1="300" y1="266" x2="300" y2="322" stroke="#2dd4bf" stroke-width="1.4"
+            stroke-opacity=".5" marker-end="url(#a1)"/>
+      <line x1="504" y1="266" x2="504" y2="322" stroke="#2dd4bf" stroke-width="1.4"
+            stroke-opacity=".5" marker-end="url(#a1)"/>
+      <line x1="708" y1="266" x2="708" y2="322" stroke="#2dd4bf" stroke-width="1.4"
+            stroke-opacity=".5" marker-end="url(#a1)"/>
+
+      <!-- ===== 传输层 ===== -->
+      <g font-family="ui-monospace,Menlo,monospace" font-size="10.5">
+        <rect x="180" y="330" width="240" height="66" rx="10" fill="#131c26" stroke="#1f2a36"/>
+        <text x="300" y="354" text-anchor="middle" font-size="12" fill="#dfe7ef">进程内直投</text>
+        <text x="300" y="372" text-anchor="middle" fill="#5a6b7a">AgentHost::submit(Input)</text>
+        <text x="300" y="388" text-anchor="middle" fill="#2dd4bf">~微秒 · 已经在接口层了</text>
+
+        <rect x="384" y="330" width="240" height="66" rx="10" fill="#131c26" stroke="#1f2a36"/>
+        <text x="504" y="354" text-anchor="middle" font-size="12" fill="#dfe7ef">SMTP</text>
+        <text x="504" y="372" text-anchor="middle" fill="#5a6b7a">agentmail / 真实邮箱</text>
+        <text x="504" y="388" text-anchor="middle" fill="#8b9bab">秒级 · 现成协议</text>
+
+        <rect x="588" y="330" width="240" height="66" rx="10" fill="#131c26" stroke="#1f2a36"/>
+        <text x="708" y="354" text-anchor="middle" font-size="12" fill="#dfe7ef">adapter 中继</text>
+        <text x="708" y="372" text-anchor="middle" fill="#5a6b7a">微信 / telegram</text>
+        <text x="708" y="388" text-anchor="middle" fill="#fbbf24">不是 tool，是传输</text>
+      </g>
+    </svg>
+  </div>
+
+  <div class="note good">
+    <b>关键：</b>adapter 不暴露 tool。<code>weixin-send</code> / <code>weixin-receive</code>
+    这两个工具之所以要存在，是因为把「传输」误当成了「能力」。
+    真实世界里没人有 <code>gmail-send</code> 和 <code>qq-send</code> —— 只有一个 <code>send(to=…)</code>。
+  </div>
+</section>
+
+<!-- ============ 2. 地址 ============ -->
+<section>
+  <h2>第二层：地址命名空间（这是整套设计的核心）</h2>
+
+  <p>
+    你说「如果每个消息系统都抽象成 channel，就有三个 channel tool」——
+    对，所以别抽象成 channel。<b>抽象成地址，工具数量就永远是 1。
+    </b>复杂度从「接口数」搬到「路由表」，而路由表是数据，可以随时加行，不用改契约。
+  </p>
+
+  <div class="diagram" style="padding:0;overflow:hidden">
+    <table>
+      <thead>
+        <tr><th style="width:34%">地址</th><th style="width:22%">走哪条传输</th><th>谁维护</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>er@legion.local</code></td>
+          <td>进程内 <code>submit()</code></td>
+          <td>legion 自己 —— 一次函数调用，不落盘、不走协议</td>
+        </tr>
+        <tr>
+          <td><code>er@tachikoma-homebase.local</code></td>
+          <td>SMTP</td>
+          <td>用户的邮件服务商（那台自托管邮箱已经在跑）</td>
+        </tr>
+        <tr>
+          <td><code>ci@tachikoma-homebase.local</code></td>
+          <td>SMTP 收进来</td>
+          <td>gitea 的 mailer（CI / issue / PR 通知）</td>
+        </tr>
+        <tr>
+          <td><code>xuan@weixin.legion</code></td>
+          <td>adapter 中继</td>
+          <td><b style="color:var(--am)">adapter + 反向映射表</b>（唯一的新东西）</td>
+        </tr>
+        <tr>
+          <td><code>xuan@telegram.legion</code></td>
+          <td>adapter 中继</td>
+          <td>同上，换一个 adapter</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p style="margin-top:20px">
+    agent 看到的永远只有一件事：<b>「我有一封信，来自 <code>xuan@weixin.legion</code>」</b>。
+    它不需要知道微信是什么，也不需要调用任何微信工具。回信就是
+    <code>mail_send(to="xuan@weixin.legion")</code> —— 跟回一封普通邮件一模一样。
+  </p>
+
+  <div class="note">
+    <b>这正是 #135 里那句判断的延伸。</b>
+    那里结论是「只借邮箱原语，投递是进程级函数调用」。
+    你现在多走了一步，而且走对了：<b>原语之上加了一层寻址，让传输可插拔</b>。
+    <code>@legion.local</code> 和 <code>@weixin.legion</code> 对 agent 是同一种东西。
+  </div>
+</section>
+
+<!-- ============ 3. 一次投递 ============ -->
+<section>
+  <h2>第三层：一次投递的三条路</h2>
+
+  <div class="diagram">
+    <svg viewBox="0 0 960 400" xmlns="http://www.w3.org/2000/svg" role="img"
+         aria-label="三条投递路径：本地、SMTP、adapter 中继">
+      <defs>
+        <marker id="a2" markerWidth="9" markerHeight="9" refX="7.5" refY="3"
+                orient="auto" markerUnits="strokeWidth">
+          <path d="M0,0 L0,6 L8,3 z" fill="#2dd4bf"/>
+        </marker>
+        <marker id="a3" markerWidth="9" markerHeight="9" refX="7.5" refY="3"
+                orient="auto" markerUnits="strokeWidth">
+          <path d="M0,0 L0,6 L8,3 z" fill="#fbbf24"/>
+        </marker>
+        <marker id="a4" markerWidth="9" markerHeight="9" refX="7.5" refY="3"
+                orient="auto" markerUnits="strokeWidth">
+          <path d="M0,0 L0,6 L8,3 z" fill="#a78bfa"/>
+        </marker>
+      </defs>
+
+      <g font-family="ui-monospace,Menlo,monospace" font-size="11.5">
+        <!-- 左：事实层事件源 -->
+        <rect x="16" y="30" width="150" height="52" rx="9" fill="#131c26" stroke="#1f2a36"/>
+        <text x="91" y="52" text-anchor="middle" fill="#dfe7ef">todo 变更</text>
+        <text x="91" y="70" text-anchor="middle" font-size="10" fill="#5a6b7a">assigned / done</text>
+
+        <rect x="16" y="100" width="150" height="52" rx="9" fill="#131c26" stroke="#1f2a36"/>
+        <text x="91" y="122" text-anchor="middle" fill="#dfe7ef">gitea mailer</text>
+        <text x="91" y="140" text-anchor="middle" font-size="10" fill="#5a6b7a">CI / issue / PR</text>
+
+        <rect x="16" y="170" width="150" height="52" rx="9" fill="#131c26" stroke="#1f2a36"/>
+        <text x="91" y="192" text-anchor="middle" fill="#dfe7ef">微信消息</text>
+        <text x="91" y="210" text-anchor="middle" font-size="10" fill="#5a6b7a">用户手机发来的</text>
+
+        <!-- 中：投递中心 -->
+        <rect x="300" y="86" width="180" height="120" rx="12"
+              fill="rgba(45,212,191,.06)" stroke="#2dd4bf" stroke-width="1.5"/>
+        <text x="390" y="118" text-anchor="middle" font-size="13" fill="#2dd4bf">投递中心</text>
+        <text x="390" y="140" text-anchor="middle" font-size="10.5" fill="#8b9bab">查 to 的后缀</text>
+        <text x="390" y="158" text-anchor="middle" font-size="10.5" fill="#8b9bab">决定走哪条传输</text>
+        <text x="390" y="180" text-anchor="middle" font-size="10" fill="#5a6b7a">路由表是数据</text>
+
+        <!-- 右：agent -->
+        <rect x="700" y="86" width="150" height="120" rx="12" fill="#131c26" stroke="#a78bfa66"/>
+        <text x="775" y="122" text-anchor="middle" font-size="13" fill="#a78bfa">agent</text>
+        <text x="775" y="146" text-anchor="middle" font-size="10.5" fill="#8b9bab">inbox 里只有信</text>
+        <text x="775" y="164" text-anchor="middle" font-size="10.5" fill="#8b9bab">不知道微信是什么</text>
+        <text x="775" y="186" text-anchor="middle" font-size="10" fill="#2dd4bf">mail_inbox()</text>
+
+        <!-- 箭头 左→中 -->
+        <line x1="174" y1="56" x2="292" y2="112" stroke="#2dd4bf" stroke-width="1.5"
+              stroke-opacity=".55" marker-end="url(#a2)"/>
+        <line x1="174" y1="126" x2="292" y2="140" stroke="#2dd4bf" stroke-width="1.5"
+              stroke-opacity=".55" marker-end="url(#a2)"/>
+        <line x1="174" y1="196" x2="292" y2="176" stroke="#fbbf24" stroke-width="1.5"
+              stroke-opacity=".55" marker-end="url(#a3)"/>
+
+        <!-- 中→右 -->
+        <line x1="488" y1="146" x2="692" y2="146" stroke="#2dd4bf" stroke-width="1.6"
+              marker-end="url(#a2)"/>
+        <text x="590" y="136" text-anchor="middle" font-size="10.5" fill="#5a6b7a">
+          submit(Input)
+        </text>
+
+        <!-- 回信路径 -->
+        <path d="M 775 206 Q 600 300 390 212" fill="none" stroke="#a78bfa"
+              stroke-width="1.4" stroke-dasharray="5 4" marker-end="url(#a4)"/>
+        <text x="600" y="286" text-anchor="middle" font-size="10.5" fill="#a78bfa"
+              paint-order="stroke" stroke="#0b0f14" stroke-width="5" stroke-linejoin="round">
+          mail_send(to="xuan@weixin.legion")
+        </text>
+
+        <!-- 中→微信（回去） -->
+        <path d="M 300 206 Q 240 306 91 228" fill="none" stroke="#fbbf24"
+              stroke-width="1.4" stroke-dasharray="5 4" marker-end="url(#a3)"/>
+        <text x="176" y="286" text-anchor="middle" font-size="10" fill="#fbbf24"
+              paint-order="stroke" stroke="#0b0f14" stroke-width="5" stroke-linejoin="round">
+          反向映射 → 微信
+        </text>
+      </g>
+
+      <!-- 底部提示 -->
+      <text x="480" y="352" text-anchor="middle" font-family="ui-monospace,Menlo,monospace"
+            font-size="11" fill="#5a6b7a">
+        agent 视角永远是同一个：读 inbox → 回信。传输是平台的秘密。
+      </text>
+    </svg>
+  </div>
+</section>
+
+<!-- ============ 4. 要写什么 ============ -->
+<section>
+  <h2>第四层：真要写的东西，比你想的少</h2>
+
+  <div class="cards">
+    <div class="card">
+      <span class="num">要写 · 小</span>
+      <h3>地址路由表</h3>
+      <p>
+        <code>to</code> 的后缀 → 传输。一张表，几行配置。
+        后续加 telegram / 邮件 / 飞书，都是加一行，不动接口。
+      </p>
+    </div>
+    <div class="card">
+      <span class="num">要写 · 很小</span>
+      <h3>本地投递适配器</h3>
+      <p>
+        地址 → agent handle → <code>submit(Input)</code>。
+        接口已经在了，这是几十行。真正的成本是<b>把地址映射成 <code>Input</code> 的 origin</b>。
+      </p>
+    </div>
+    <div class="card">
+      <span class="num">要写 · 中</span>
+      <h3>反向映射表</h3>
+      <p>
+        <b style="color:var(--am)">唯一真正的新东西。</b>
+        合成地址 → 外部会话。会过期，要有 TTL 和失效处理。
+      </p>
+    </div>
+    <div class="card">
+      <span class="num">别写</span>
+      <h3>IMAP / SMTP 服务端</h3>
+      <p>
+        #135 已经定了：投递是进程级函数调用。
+        <b style="color:var(--cy)">本地投递根本不需要协议</b>——收信和投信在同一个进程里。
+      </p>
+    </div>
+    <div class="card">
+      <span class="num">别写</span>
+      <h3>channel 抽象</h3>
+      <p>
+        <code>channel_ingest</code> / <code>channel_emit</code> 那套是为「外部平台各自一套」设计的。
+        地址统一之后，它没有存在的理由。
+      </p>
+    </div>
+    <div class="card">
+      <span class="num">别写</span>
+      <h3>Matrix / A2A / P2P</h3>
+      <p>
+        已经论证过：进程内多实例，不需要网络寻址、路由、认证、注册表。
+        #135 §7.1 写过，理由仍然成立。
+      </p>
+    </div>
+  </div>
+
+  <div class="note good" style="margin-top:22px">
+    <b>#16 里已经踩过的一个坑，别重复：</b>
+    「内部邮箱不该进 <code>auto_sense_clients()</code> 轮询列表 —— 它走事件直投，不需要 IMAP 轮询。」
+    ⇒ 本地邮箱是<b>推</b>（<code>submit()</code> 直接进队列），不是<b>拉</b>。
+    只有外部邮箱才需要轮询。
+  </div>
+</section>
+
+<!-- ============ 5. 坑 ============ -->
+<section>
+  <h2>第五层：四个真实的坑</h2>
+
+  <div class="note bad">
+    <b>坑 1 · 合成地址是单向的。</b>
+    <code>xuan@weixin.legion</code> 是编出来的，不在任何 DNS 里。
+    「回这个地址就转发到微信」需要一张 <code>合成地址 → 外部会话 id</code> 的表。
+    <br><br>
+    email 世界管这叫 <b>VERP</b>（可变信封返回路径），本来是做退信追踪的。
+    <b>判据：合成地址必须带可解析的组成部分</b>（<code>xuan+w_8821@weixin.legion</code>），
+    别用纯随机 ID —— 否则表一丢，历史消息就再也归不到人。
+    <b>而且它有时效</b>：微信会话会失效、telegram 会换 chat_id。过期要有落点，不能静默丢弃。
+  </div>
+
+  <div class="note bad">
+    <b>坑 2 · 对话不是消息，别都塞进邮箱。</b>
+    你在聊天框里说「帮我改个按钮」，等的是<b>实时回复</b>；CI 挂了等多久都行。
+    <br><br>
+    如果对话也走邮箱，agent 会滞后一个 tick 才回话 —— 用户体验直接崩。
+    <b>判据：#135 §7.4 那个二维表（归属 × 在场）</b>——在场 + 归我 = 直接说，不进邮箱；
+    不在场 / 归别人 = 发信。agent 对 agent 永远走「不在场」那一侧。
+  </div>
+
+  <div class="note bad">
+    <b>坑 3 · 投递必须带「谁说的」。</b>
+    <code>ports.rs</code> 里有一条踩过的记录：如果一条消息被当成用户消息，
+    聊天记录里会<b>多出一条用户没打过的用户气泡</b>。
+    <br><br>
+    ⇒ 「谁说的」已经是 <code>Input</code> 契约的一部分。
+    邮箱投递转成 <code>Input</code> 时，<b>发件人必须映射成 origin，不能一律当 user</b>。
+    这是这次接线最容易漏的一处。
+  </div>
+
+  <div class="note bad">
+    <b>坑 4 · 「多建几个 inbox」要问清楚是为了什么。</b>
+    你说可以建多种 inbox 区分消息和普通邮件 —— 方向对，但要分清：
+    <br><br>
+    · 如果两个 inbox 只需要<b>不同的保留策略 / 优先级</b> ⇒ 那是一个 inbox + 标签（视图）
+    <br>
+    · 如果它们需要<b>不同的投递路径</b>（一个 SMTP、一个进程内投递）⇒ 那才是两个地址
+    <br><br>
+    <b>判据跟 todo 那句「存事实，不存状态」同源</b>：信只存在一个地方，分类是查询出来的。
+    每多一个 inbox，<code>idle_tick</code> 就多一次往返。
+  </div>
+</section>
+
+<!-- ============ 6. 即时性 ============ -->
+<section>
+  <h2>第六层：即时性到底是不是问题</h2>
+
+  <p>
+    你说「agent 本来就不需要像人那么即时」—— 对，但更准确的说法是：
+    <b>真正的约束不是延迟，是唤醒。</b>只要有「新邮件 → 起 turn」这条路，
+    等 1 分钟还是 1 秒，对 agent 没有区别。
+  </p>
+
+  <div class="diagram" style="padding:0;overflow:hidden">
+    <table>
+      <thead>
+        <tr><th style="width:30%">路径</th><th style="width:20%">延迟量级</th><th>能不能接受</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>用户 ↔ agent 对话</td>
+          <td>必须实时</td>
+          <td><b style="color:var(--rd)">唯一不能进邮箱的</b></td>
+        </tr>
+        <tr>
+          <td>本地 <code>@legion.local</code></td>
+          <td>微秒（函数调用）</td>
+          <td>比任何 IM 都快</td>
+        </tr>
+        <tr>
+          <td>gitea 通知（SMTP）</td>
+          <td>秒级</td>
+          <td>CI 从跑完到收到 3 秒 vs 30 秒，无感</td>
+        </tr>
+        <tr>
+          <td>微信 adapter</td>
+          <td>取决于平台</td>
+          <td>用户本来就不是秒回的人</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p style="margin-top:20px">
+    hermes 那套已经验证过这件事：<code>idle_tick</code> 轮询 → 打包 → <code>mark_seen</code> →
+    投递 → <code>consume_loop</code> 起 turn。整个链路是<b>分钟级</b>的，跑了几个月没人抱怨慢，
+    因为<b>通知本来就该是异步的</b>。
+  </p>
+
+  <div class="note good">
+    <b>所以你的判断成立：</b>邮箱当 inbox 完全合理 ——
+    因为邮箱天然带两个 agent 最需要的东西：<b>持久</b>（不丢）+ <b>可寻址</b>（能找到人）。
+    加上消息泵，「有货就起 turn」，即时性就不再是一个需要解决的问题。
+  </div>
+</section>
+
+<!-- ============ 7. 待拍板 ============ -->
+<section>
+  <h2>第七层：剩下要你拍的三件事</h2>
+
+  <div class="cards">
+    <div class="card">
+      <span class="num">01</span>
+      <h3>todo 的事件钩子发什么</h3>
+      <p>
+        #16 说「todo 作为发布者，谁订阅它不管」。所以事件应该只描述
+        <b>「发生了什么」</b>（<code>todo/assigned</code>），
+        不该知道「要发信」。<b>谁把它变成邮件，是投递中心的事。</b>
+      </p>
+    </div>
+    <div class="card">
+      <span class="num">02</span>
+      <h3>gitea 要不要也走同一条路</h3>
+      <p>
+        现在 gitea 是 SMTP → 邮箱 → agent，已经在跑了。
+        <b>它不需要改</b>。真正要决定的是：legion 内部的 <code>@legion.local</code>
+        要不要也走 SMTP（兼容外部 agent），还是只做进程内投递。
+      </p>
+    </div>
+    <div class="card">
+      <span class="num">03</span>
+      <h3>todo 的 task 语义放哪</h3>
+      <p>
+        邮件是<b>通知语义</b>（没有 correlation_id / ack / lease）。
+        agent 互派活如果要「至少一次」，那层还得靠 todo 的
+        <code>claim</code> + 租约。<b>邮件只是信使，权威在 todo。</b>
+      </p>
+    </div>
+  </div>
+
+  <div class="note" style="margin-top:22px">
+    <b>一句话收尾：</b>你纠结的「邮件还是传呼中心」其实是同一个东西的两种说法。
+    <b>传呼中心是它的语义，邮箱是它的实现形状。</b>
+    <br><br>
+    真正需要分开的只有一件事 ——
+    <b>事实层（todo / gitea）和通信层（邮箱）必须解耦。</b>
+    你已经在 #16 里写下了这条边界：
+    「todo 只知道发生了什么，投递中心决定通知谁」。
+    守住这条，后面加多少 adapter 都不会乱。
+  </div>
+</section>
+
+<footer>
+  alex · 2026-11-10 · 依据：legion #16 / #135 / #359 / #362 与 hermes #695
+</footer>
+
+</div>
+</body>
+</html>
