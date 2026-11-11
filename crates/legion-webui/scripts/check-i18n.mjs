@@ -82,14 +82,9 @@ const EXEMPT_FILES = [
   // 里面是「用 shadcn 的 sidebar 重做设置面板左栏」的展示内容，
   // 文案是模拟的，不是产品 UI。定稿后这个文件会删。
   "DemoSidebarSettings.svelte",
-  // ⭐ 主界面空骨架（2026-11-11，`App2.svelte`，dev-only `/app2` 路由）。
-  //
-  // 它是「按 shadcn sidebar-07 搭的三栏骨架」，**所有数据都是假的**
-  // （6 项导航 + 3 个伙伴 + 假账户），目的是先看形状对不对，再往里填肉。
-  //
-  // 现在的文案是**占位**，不是产品 UI —— 真界面从 `t()` 取。
-  // ⚠️ 转正（改名成 App.svelte）那天，这里要逐条换成 `t()` 并删掉这条豁免。
-  "App2.svelte",
+  // ⭐ `App2.svelte` 的豁免已在 2026-11-11 转正时删掉 ——
+  //    它改名成了 `App.svelte`，里面的文案逐条换成了 `t()`。
+  //    （历史：那是「按 shadcn sidebar-07 搭的三栏骨架」，数据全假。）
   // 开发期界面
   "lib/components/StateWall.svelte",
   "lib/components/ManagersPanel.svelte",

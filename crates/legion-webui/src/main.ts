@@ -67,15 +67,10 @@ const isViewer = window.location.pathname === "/doc";
  * 🗑️ **归宿**：真实界面迁完后删掉（#386）。
  */
 const isDemo = import.meta.env.DEV && window.location.pathname === "/demo";
-// 🧪 主界面空骨架（#386）：按 shadcn sidebar-07 搭的三栏，零业务
-const isApp2 = import.meta.env.DEV && window.location.pathname === "/app2";
 const isSidebarDemo = import.meta.env.DEV && window.location.pathname === "/demo-sidebar";
 
 let app;
-if (isApp2) {
-  const { default: App2 } = await import("./App2.svelte");
-  app = mount(App2, { target: document.getElementById("app")! });
-} else if (isSidebarDemo) {
+if (isSidebarDemo) {
   const { default: DemoSidebarSettings } = await import("./DemoSidebarSettings.svelte");
   app = mount(DemoSidebarSettings, { target: document.getElementById("app")! });
 } else if (isDemo) {

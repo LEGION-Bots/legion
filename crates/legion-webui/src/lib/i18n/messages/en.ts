@@ -42,6 +42,8 @@ export const en: Messages = {
 
   sidebar: {
     system: "System",
+    /** 顶部团队切换下拉的分组标签 */
+    workspace: "Workspace",
   },
 
   agent: {

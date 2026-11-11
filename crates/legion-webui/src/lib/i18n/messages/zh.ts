@@ -57,6 +57,8 @@ export const zh = {
   /** 左栏本身 */
   sidebar: {
     system: "系统",
+    /** 顶部团队切换下拉的分组标签 */
+    workspace: "工作区",
   },
 
   /** agent（= 会话，一个 agent 永远同一个会话）*/
