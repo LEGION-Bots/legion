@@ -337,7 +337,14 @@
           <Plus />
         </Sidebar.GroupAction>
         <Sidebar.GroupContent>
-          <Sidebar.Menu>
+          <!--
+            ⚠️ 加 `gap-1`（2026-11-11 煊：「两个 agent 的 item 没有 space 挨太近」）
+
+            `Sidebar.Menu` 默认是 `gap-0`（官方值）—— 导航项那样一行一个图标时够用，
+            但伙伴项在 **rail 态**会变成 32px 的纯头像，`p-0` 之后两个头像直接贴住，
+            看着像一块。留 4px 才分得清是「两个伙伴」。
+          -->
+          <Sidebar.Menu class="gap-1">
             {#if !wb.agentsLoaded}
               <!-- 还在扫 profiles 目录 —— 不假装「没有伙伴」 -->
               <Sidebar.MenuItem>
@@ -365,8 +372,44 @@
                       MenuButton 变成 `size-8 p-2`，`rounded-md` 会跟按钮圆角打架，
                       看着「没居中」。
                     -->
+                    <!--
+                      ⭐ 选中时头像**沉下去**（2026-11-11）
+
+                      ## 问题
+
+                      shadcn 里 `--muted`（Avatar 底）和 `--sidebar-accent`（选中项底）
+                      **是同一个值** `oklch(0.269 0 0)` ⇒ **选中那一项的头像整个消失在
+                      背景里**，只剩一个字（煊：「Avatar 的背景颜色跟选中的底色一样，
+                      有点怪」）。
+
+                      官方的 `Avatar.Root` 有 `after:border after:border-border` 兜底，
+                      但那是 `1px oklch(1 0 0 / 0.1)`（白 10%）—— 暗色下量都量不出来。
+
+                      ## 解法：换底色，不描边
+
+                      ```
+                      未选中   Avatar --muted(0.269)  在 透明/侧栏底(0.205) 上 → 亮一点 ✅
+                      选中     Avatar --sidebar(0.205) 在 选中底(0.269) 上     → 暗一点 ✅
+                      ```
+
+                      **两个状态都有对比，方向还相反** —— 头像在选中的时候「沉下去」，
+                      跟选中块形成层次。比描边干净，也不会额外占地方。
+
+                      ## ⚠️ 试过但否掉的：`ring-2 ring-sidebar`（挖空环）
+
+                      想法是「用侧栏底色在头像外圈画 2px，永远跟背景隔开」。
+                      **实测不行**：它跟 Avatar 自带的 `after:border` 叠成**两层环**
+                      （一深一浅），看着脏；而且 ring 是往外画的，32px 头像变成 36px
+                      外径，把 `gap-1` 的 4px 间距吃掉大半 ⇒ 两个头像**反而更黏**。
+
+                      判据：**修「分不清」优先改色差，而不是加描边** ——
+                      加描边是给已经看不清的东西再加一层线，只会更乱。
+                    -->
                     <Avatar.Root class="size-8 shrink-0">
-                      <Avatar.Fallback class="text-xs">{a.avatar}</Avatar.Fallback>
+                      <Avatar.Fallback
+                        class="text-xs transition-colors group-hover/menu-button:bg-sidebar in-data-[active]:bg-sidebar"
+                        >{a.avatar}</Avatar.Fallback
+                      >
                     </Avatar.Root>
                     <div class="grid min-w-0 flex-1 gap-0.5 text-start leading-tight">
                       <span class="truncate text-sm">{a.name}</span>
