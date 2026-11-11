@@ -37,6 +37,18 @@ pub mod launch;
 /// ⭐ 我们 spawn 的浏览器进程的登记表（防僵尸 / 防孤儿）。
 pub mod registry;
 
+/// ⚠️ **浏览器测试的全局串行锁**（2026-11-11，#385）。
+///
+/// `registry` 是**进程内全局表** —— 并行跑的测试会互相清空 / 互相
+/// `close_by_port`，症状是「单跑绿、全量红」。
+///
+/// 原来是 `registry_tests` 里一把私有锁，只串行化了 registry 自己的用例；
+/// 但 `launch` 的用例也会 `open()` → `register()`，所以**必须两边共用一把**，
+/// 否则等于没锁（#385 加用例时当场撞到：`close_by_port_only_affects_that_one`
+/// 期望剩 1 条，实际 3 条）。
+#[cfg(test)]
+pub(crate) static TEST_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -233,6 +245,38 @@ pub enum BrowserError {
     Launch(String),
     /// CDP 端口没在超时内就绪
     CdpTimeout { port: u16, seconds: u64 },
+    /// ⭐ **浏览器进程启动后立刻就退出了**（2026-11-11，#385）
+    ///
+    /// ## 为什么要有这个变体，而不是让 `CdpTimeout` 兜底
+    ///
+    /// 之前只有 `CdpTimeout`：子进程毫秒级 abort 之后，我们不知道，还在
+    /// `wait_cdp_ready()` 里轮询一个**没人监听的端口**，傻等满 15 秒，然后报
+    /// 「CDP 端口没就绪（浏览器可能没起来）」。
+    ///
+    /// 那句话**每一半都是误导**：
+    /// - 「CDP 端口」→ 把人送去查端口 / 防火墙 / 换端口
+    /// - 「可能没起来」→ 它**确实**没起来，但原因是 profile 锁，不是端口
+    ///
+    /// t2 就是这么被骗去自己起 `chrome-headless-shell` 顶着用的。
+    ///
+    /// ⇒ 进程死没死是**已知事实**，不该降级成一次超时猜测。
+    LaunchDied {
+        /// 我们 spawn 的那个 pid
+        pid: u32,
+        /// 退出状态（`exit code N` / `signal N`）
+        status: String,
+        /// 进程自己写在 stderr 上的话（**这才是真原因**）
+        stderr: String,
+    },
+    /// ⭐ **持久 profile 被另一个活着的浏览器占着**（2026-11-11，#385）
+    ///
+    /// 单独一个变体而不是并进 `Launch`：这个错误**有出路**（去关掉那个 pid），
+    /// 而且我们要把 pid 明确交出去 —— 调用方/用户不需要自己去猜。
+    ProfileLocked {
+        profile: String,
+        /// 占着锁的进程 pid（从 `SingletonLock` 符号链接里读出来的）
+        pid: u32,
+    },
     /// CDP 请求失败
     Cdp(String),
     /// 目标文件/路径不存在
@@ -247,9 +291,30 @@ impl std::fmt::Display for BrowserError {
             Self::CdpTimeout { port, seconds } => {
                 write!(
                     f,
-                    "CDP 端口 {port} 在 {seconds}s 内没就绪（浏览器可能没起来）"
+                    "CDP 端口 {port} 在 {seconds}s 内没就绪（浏览器进程还活着，但 CDP 一直没应答）"
                 )
             }
+            Self::LaunchDied {
+                pid,
+                status,
+                stderr,
+            } => {
+                write!(f, "浏览器启动后立刻退出了（pid {pid}，{status}）")?;
+                if stderr.is_empty() {
+                    write!(f, "。⚠️ 它没有在 stderr 上留下任何东西")
+                } else {
+                    write!(f, "。它自己说的话：\n{stderr}")
+                }
+            }
+            Self::ProfileLocked { profile, pid } => write!(
+                f,
+                "profile 被另一个浏览器占着：\n  {profile}\n  \
+                 持有者 pid = {pid}\n\
+                 Chromium 的 user-data-dir 是**单例**的 —— 同一个目录同时只能有一个实例，\
+                 硬开会撞锁、新进程立刻退出（CDP 端口永远等不到）。\n\
+                 出路：① 关掉那个 pid（`kill {pid}`）；\
+                 ② 或改用 guest 模式（不传持久 profile，每次新建临时目录）。"
+            ),
             Self::Cdp(s) => write!(f, "CDP 请求失败：{s}"),
             Self::BadTarget(s) => write!(f, "{s}"),
         }

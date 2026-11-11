@@ -27,6 +27,7 @@ use std::path::PathBuf;
 use std::process::Child;
 use std::sync::{Mutex, OnceLock};
 
+use super::launch::StderrTail;
 use crate::spawn::ProcessGroup;
 
 /// 一个我们 spawn 的浏览器。
@@ -48,6 +49,12 @@ struct Spawned {
     port: u16,
     profile: PathBuf,
     temp_profile: bool,
+    /// ⭐ 它自己的 stderr 尾巴（2026-11-11，#385）。
+    ///
+    /// 以前这里是 `Stdio::null()`，我们完全不知道子进程为什么死。
+    /// 现在由 [`super::launch::StderrTail`] 在后台抽着，死的时候由
+    /// [`take_exited`] 取出来当诊断。
+    stderr: StderrTail,
 }
 
 fn table() -> &'static Mutex<Vec<Spawned>> {
@@ -62,6 +69,7 @@ pub(super) fn register(
     port: u16,
     profile: PathBuf,
     temp_profile: bool,
+    stderr: StderrTail,
 ) {
     let mut t = table().lock().expect("browser 登记表锁中毒");
     // 顺手回收已经自己退出的（用户手动关窗口的情况）
@@ -72,7 +80,55 @@ pub(super) fn register(
         port,
         profile,
         temp_profile,
+        stderr,
     });
+}
+
+/// 如果登记表里这个 `port` 的进程**已经退出**，取出来并返回
+/// `(退出状态描述, 它的 stderr 尾巴)`；还活着 / 没这条 ⇒ `None`。
+///
+/// ## 调用时机（2026-11-11，#385）
+///
+/// `launch::wait_cdp_ready()` 每轮「端口还不通」之后问一句。
+///
+/// **为什么不是 spawn 后统一等一小段再查**：那样成功路径也会被拖慢（正常
+/// 冷启动 1~3 秒，观察窗得设得比它长才可靠）。现在这个形状**成功路径零开销**
+/// —— 端口一通就返回，根本不会调到这里。
+///
+/// ## 为什么顺手就把条目移除
+///
+/// 进程已死 ⇒ 条目没用了：没什么可 `kill`、`wait` 已经在 `try_wait` 里收过尸了。
+/// 但**临时 profile 目录还得删**（那就是这里的职责）。
+pub(super) fn take_exited(port: u16) -> Option<(String, String)> {
+    let mut t = table().lock().expect("browser 登记表锁中毒");
+    let idx = t.iter().position(|s| s.port == port)?;
+    let status = match t[idx].child.try_wait() {
+        Ok(Some(st)) => st,
+        _ => return None, // 还活着，或 try_wait 本身出错
+    };
+
+    let s = t.remove(idx);
+    drop(t); // 读 stderr / 删目录可能慢，先放锁
+
+    // 进程已死 ⇒ stderr 管道 EOF，抽线程几百毫秒内收尾（不等也能拿到已有的）
+    s.stderr
+        .finish_within(std::time::Duration::from_millis(500));
+    let stderr = s.stderr.text();
+
+    // 临时 profile 删掉（持久 profile 当然不能删）
+    if s.temp_profile {
+        let _ = std::fs::remove_dir_all(&s.profile);
+    }
+
+    Some((describe_exit(status), stderr))
+}
+
+/// 退出状态 → 人读的一句话。
+fn describe_exit(st: std::process::ExitStatus) -> String {
+    match st.code() {
+        Some(c) => format!("exit code {c}"),
+        None => "被信号终止".to_string(),
+    }
 }
 
 /// 关掉指定端口的浏览器：kill → `wait` → 删临时 profile → 从表里移除。
@@ -189,6 +245,26 @@ pub fn count() -> usize {
 // 试过一轮（扫临时目录 + 杀没人用的进程 + 删目录），结论是**不值得**：
 // 浏览器窗口是用户看得见的东西，他自己会关；残留目录也就是 /tmp 里几个文件夹，
 // 系统会清。为这个维护一套"判断谁在用"的逻辑 = 复杂度换不来对应收益。
+//
+// ──────────────────────────────────────────────────────────────────
+// ⚠️⚠️ **上面那条的「不值得」是有前提的，而前提已经失效了**（2026-11-11，#385）：
+//
+// | 当初的前提 | 现在的事实 |
+// |---|---|
+// | 「浏览器窗口是用户看得见的东西，他自己会关」 | 2026-11-10 #374 改成**默认无头** —— **那个窗口根本不存在了**，没人看得见，也没人会去关 |
+//
+// 2026-11-11 的现成代价：t2 在 11-10 22:30 留了一个孤儿（PPID=1，活了 11 小时），
+// 它手里握着 `~/.legion/browser/t2/SingletonLock`。legion 重启后登记表清空，
+// 它从视野里消失 —— 第二天 t2 的 `open` 连续两次撞锁失败，各等满 15 秒，
+// 报的却是「CDP 端口没就绪」。
+//
+// ⇒ **不是当初判断错了，是前提过期了。** 结论要重估，但这次**不做**：
+// 「构建一套判断谁在用的逻辑」正是 #377（BrowserManager）要干的事，
+// 它得先知道右侧栏的 viewer 模型。本节只**登记过期条件**，不实现。
+//
+// ⚠️ 也不要拿 `take_exited` / `profile_lock_holder` 当清扫：那两条是
+// **启动时的诊断**（把「等 15 秒猜」换成「立刻说清」），不是主动治理。
+// 它们只在有人调 `open()` 时才跑 —— 没人开浏览器的时候，孤儿依旧一直在。
 //
 // ⚠️ 但**下面的 `terminate` 里必须 `wait`** —— 那是**不产生**僵尸，
 //    不是"产生后清理"。两码事，成本只是一次系统调用。
