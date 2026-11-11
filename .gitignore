@@ -5,6 +5,8 @@
 
 # ---- Rust / Cargo ----
 target/
+# worktree --share-target 建的是符号链接（不是目录），`target/` 匹配不到它
+target
 **/*.rs.bk
 *.pdb
 
