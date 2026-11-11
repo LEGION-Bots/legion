@@ -59,7 +59,28 @@
 		"data-slot": "sidebar-menu-button",
 		"data-sidebar": "menu-button",
 		"data-size": size,
-		"data-active": isActive,
+		/**
+		 * ⭐ **本地改了一处**（2026-11-11，#386 实测 bug）
+		 *
+		 * 原代码是 `"data-active": isActive`。
+		 *
+		 * 问题：Svelte 把 `data-active={false}` 渲染成 **`data-active="false"`**
+		 * （`data-*` 不是 HTML boolean 属性，不会被移除）。
+		 * 而 Tailwind v4 的 `data-active:` 变体生成的是 **`[data-active]`
+		 * —— 属性存在性选择器，不看值**：
+		 *
+		 *     .data-active\:bg-sidebar-accent[data-active] { ... }
+		 *
+		 * ⇒ 所有项都被当成选中，全高亮（实测：5 个导航项背景全部
+		 *   是 `oklch(0.269 0 0)`，包括 `data-active="false"` 的）。
+		 *
+		 * 修法：`false` 时给 `undefined` ⇒ Svelte 不渲染这个属性。
+		 *
+		 * ⚠️ **这是我们对 vendored 组件的唯一改动。**
+		 *    每次 `npx shadcn-svelte add sidebar` 都会重新生成这个文件。
+		 *    重新 add 之后要回来检查这一处（或者考虑给上游提 issue）。
+		 */
+		"data-active": isActive || undefined,
 		...restProps,
 	});
 </script>
