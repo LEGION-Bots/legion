@@ -77,7 +77,6 @@
     ChevronRight,
     Plus,
     Settings,
-    LogOut,
   } from "@lucide/svelte";
 
   const shell = createShellStore();
@@ -224,9 +223,6 @@
     settingsSection = section;
     shell.selectNav("settings");
   }
-
-  /** 点侧栏账户条目 = 跳进设置的账户节（不是切视图） */
-  const openAccountSettings = () => openSettings("account");
 
   /** 点伙伴列表的 `＋` = 直接打开 settings/伙伴（唯一的那一处创建入口） */
   const openPartnerSettings = () => openSettings("partners");
@@ -423,28 +419,22 @@
               align="end"
               sideOffset={4}
             >
-              <DropdownMenu.Label class="p-0 font-normal">
-                <div class="flex items-center gap-2 px-1 py-1.5 text-start text-sm">
-                  <Avatar.Root class="size-8 rounded-lg">
-                    <Avatar.Fallback class="rounded-lg">
-                      {(account.info.name ?? "?").slice(0, 1)}
-                    </Avatar.Fallback>
-                  </Avatar.Root>
-                  <div class="grid flex-1 text-start leading-tight">
-                    <span class="truncate text-sm font-medium">{account.info.name ?? t().account.signedOut}</span>
-                    <span class="text-muted-foreground truncate text-xs">{account.info.email ?? ""}</span>
-                  </div>
-                </div>
-              </DropdownMenu.Label>
-              <DropdownMenu.Separator />
-              <DropdownMenu.Group>
-                <DropdownMenu.Item onclick={openAccountSettings}>
-                  <Settings />{t().nav.account}
-                </DropdownMenu.Item>
-              </DropdownMenu.Group>
-              <DropdownMenu.Separator />
-              <DropdownMenu.Item>
-                <LogOut />{t().account.signOut}
+              <!--
+                ⚠️ 这一档是「设置入口」，不是「账户卡」（2026-11-11 煊定的）
+
+                改前是个完整的账户下拉：顶部一块「头像 + 名字 + 邮箱」、
+                中间「账户」、底部「退出登录」。
+
+                改后**只留一项「设置」**：
+
+                · 顶部那块账户卡 —— **暂时去掉**（还没登录体系，显示「? 未登录」只是噪音；
+                  侧栏底部那个条目本身已经在显示同样信息了，下拉里再画一遍是重复）
+                · 「账户」→ **「设置」**（账户节只是设置里的一个 tab，从这里进应该到设置首页，
+                  想进账户节在设置里点就行 —— 入口不该比目的地更窄）
+                · 「退出登录」—— **去掉**（没有登录态可退；等真有登录再加回来）
+              -->
+              <DropdownMenu.Item onclick={() => openSettings()}>
+                <Settings />{t().nav.settings}
               </DropdownMenu.Item>
             </DropdownMenu.Content>
           </DropdownMenu.Root>
