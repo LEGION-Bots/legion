@@ -81,7 +81,7 @@
   //    用它们的插件工厂一律住在 `lib/editor/*.ts` 里。
   import { getMarkdown, replaceAll } from "@milkdown/kit/utils";
   import { TextSelection } from "@milkdown/kit/prose/state";
-  import { needsCaretRepair } from "$lib/editor/selection";
+  import { needsCaretRepair, shouldClearSelection } from "$lib/editor/selection";
   import {
     attachmentSchema,
     attachmentView,
@@ -672,10 +672,12 @@
    *
    * ## 调用时机（两处，缺一不可）
    *
-   * 1. `setMarkdown()` 之后 —— 替换是这个状态的**制造者**，改完立刻修一次
+   * 1. `setMarkdown()` 之后 —— 替换是这个状态的**制造者**，改完立刻处理
    * 2. 编辑器的 `focusin` —— 万一别处（搜索、点击）又制造了一次，那里兜住
    *
-   * 判据在 `$lib/editor/selection.ts` 的 `needsCaretRepair`（纯函数、6 条单测）。
+   * 判据在 `$lib/editor/selection.ts`（纯函数、单测覆盖）：
+   * - `needsCaretRepair` —— 有焦点但光标画不出来
+   * - `shouldClearSelection` —— 没焦点却还赖着选区
    */
   function repairCaretIfLost(why: string): void {
     if (!isRich) return;
@@ -688,6 +690,26 @@
         hasSelection: !!sel?.anchorNode,
         caretInEditor: !!(sel?.anchorNode && dom.contains(sel.anchorNode)),
       };
+
+      /*
+       * ⭐⭐ **分支一：没焦点，但选区还赖在编辑器里** ⇒ 清掉。
+       *
+       * 这是用户 2026-11-11 补报的现象：「光标焦点的情况下切 agent，
+       * 输入框失焦了，但光标还在」。
+       *
+       * 根因：`replaceAll` 会重设 DOM 选区，把 range 塞回编辑器里，
+       * **即使这个元素根本没有焦点**。结果 `:focus` 样式没了（看起来失焦），
+       * 但 `window.getSelection()` 的 range 还在里面（光标画着）。
+       *
+       * 判据：「没焦点却占着选区」是**表里不一** —— 清掉。
+       * 用户点回来时 `focusin` 会把光标重建出来（分支二），不丢。
+       */
+      if (shouldClearSelection(facts)) {
+        sel?.removeAllRanges();
+        return;
+      }
+
+      /* ⭐ **分支二：有焦点，但光标画不出来** ⇒ 重建选区 */
       if (!needsCaretRepair(facts)) return;
       const { state } = view;
       /*
