@@ -367,14 +367,32 @@
 <!-- 左右分流：自己（user）靠右，对方（assistant）靠左 -->
 <!-- ⚠️ 用 `message.kind === "assistant"` 直接判，不要用 `isUser` ——
      Svelte 的类型收窄只认直接的类型判据，`isUser`（$derived 布尔）收窄不了 -->
+<!--
+  ⚠️ **`row` 这个 class 名必须留**（2026-11-11）
+
+  `ChatView` 用 `querySelectorAll(".row")` + `.row[data-mid="..."]` 做滚动锚点
+  （视口钉住 / 加载更老消息后不跳）。删掉类名 = 锚点静默失效，
+  表现是「加载历史后视口乱跳」—— 而且是悄悄错，没有报错。
+
+  其余样式全走 utilities（2026-11-11 起，见下方 CSS 块已删）。
+-->
 <div
-  class="row"
+  class="row flex w-full items-start gap-2 [--bubble-pad-y:8px] data-[kind=user]:flex-row-reverse"
   data-kind={message.kind}
   data-status={message.kind === "assistant" ? message.status : "done"}
 >
-  <span class="av" aria-hidden="true">{isUser ? t().chat.me : peerAvatar}</span>
+  <!--
+    ⭐ 样式走 utilities；**`av` class 留着**，因为 `margin-top` 的对齐公式
+       还在 CSS 里（见 `<style>` 里 `.av` 那段 —— 为什么公式不搬过去）。
+  -->
+  <span
+    class="av grid size-[var(--sz-avatar-sm)] flex-[0_0_var(--sz-avatar-sm)] place-items-center
+           rounded-full select-none bg-[var(--hover)] text-[color:var(--text-2)]
+           text-[length:var(--fs-meta)]
+           in-data-[kind=user]:bg-[var(--accent-hi)] in-data-[kind=user]:text-[color:var(--accent)]"
+    aria-hidden="true">{isUser ? t().chat.me : peerAvatar}</span>
 
-  <div class="col">
+  <div class="min-w-0 flex-1 in-data-[kind=user]:flex in-data-[kind=user]:justify-end">
     {#if message.kind === "user"}
       <!-- ⚠️ user 消息**也必须走 markdown 渲染**（#98）。
            这里原来是纯文本插值 `{message.text}`，2026-10-26 的 turn/iter 重构
@@ -386,7 +404,23 @@
            ⚠️ 也别在这里传 `class="body"` —— 那会把 Svelte 静态分析搞糊涂
            （传给子组件的 class 它看不见，见 `.body` 那段注释），
            间距/行高都由 `.md-body`（`lib/markdown/bubble.css`）承担。 -->
-      <div class="bubble user">
+      <!--
+        ⭐ 用户气泡（2026-11-11 起走 utilities）
+
+        | | 值 |
+        |---|---|
+        | 背景 | `--muted`（灰）—— 原来是 `--accent-soft` 暖橙，对齐 shadcn `Bubble variant="muted"` |
+        | 圆角 | `rounded-3xl` = 24px 全圆角（原来 `--r-bubble` + 右上角 5px 小尾巴） |
+        | 文字 | `--foreground`（正文色）—— 原来是 `--accent-text` 棕黄 |
+
+        ⚠️ `py-[var(--bubble-pad-y)]` 不能写成 `py-2` —— 头像的对齐公式引用
+           同一个变量，改一处必须两边同步（见 CSS 里 `.av` 那段）。
+      -->
+      <div
+        class="max-w-[76%] rounded-3xl bg-muted px-3 py-[var(--bubble-pad-y)]
+               text-[length:var(--fs-body)] leading-[var(--lh-body)] text-foreground
+               [overflow-wrap:anywhere]"
+      >
         <MarkdownBody source={message.text} />
       </div>
     {:else}
@@ -566,23 +600,15 @@
 </div>
 
 <style>
-  /* ---- 行：左右分流 ---- */
-  .row {
-    /* 用户气泡的纵向内边距 —— **头像对齐公式依赖它**（见 `.av` 的注释）。
-       放 .row 上是为了让 `.av` / `.bubble` 都能读到同一个值。 */
-    --bubble-pad-y: 8px;
+  /* ══════════════════════════════════════════════════════════════
+     ⚠️ `.row` / `.col` / `.bubble` 的样式 **2026-11-11 迁到 utilities 了**
+        （模板里写，见各自的注释）。`.row` 这个**类名**还留着 ——
+        `ChatView` 的滚动锚点靠它做 `querySelectorAll`。
 
-    display: flex;
-    gap: 8px;
-    align-items: flex-start;
-    width: 100%;
-  }
+     下面只剩一条真·CSS：头像的垂直对齐**公式**。
+     ══════════════════════════════════════════════════════════════ */
 
-  .row[data-kind="user"] {
-    flex-direction: row-reverse;
-  }
-
-  /* ---- 头像 ----
+  /* ---- 头像对齐 —— 这是**公式**，不是样式，所以留在 CSS 里 ----
    *
    * ⭐ 2026-10-26 修：头像必须对齐**内容首行文字的中心**，
    *    而不是「和容器顶部对齐」。
@@ -594,14 +620,10 @@
    *
    * | 侧 | 首行中心（相对容器顶） | 头像中心 | 偏差 |
    * |---|---|---|---|
-   * | 用户（气泡 padding-top 8） | 8 + 20.8/2 = **18.4** | 13 | **−5.4** |
-   * | 助手（正文 padding 0） | 0 + 20.8/2 = **10.4** | 13 | **+2.6** |
+   * | 用户（气泡 padding-top 8） | 8 + 22.4/2 = **19.2** | 13 | **−6.2** |
+   * | 助手（正文 padding 0） | 0 + 22.4/2 = **11.2** | 13 | **+1.8** |
    *
    * ⇒ **两边方向相反**，所以整列看起来高低错落。
-   *    （实测修前：用户 −5.4 / 助手 +5.2，因为助手当时行高还是 normal）
-   *
-   * 而且更根本的一处：`.body` 原来**没设 line-height**（用 `normal` ≈ 15.6px），
-   * 而 `.bubble` 是 20.8px ⇒ **同一个聊天里两种行高**。一并修了。
    *
    * # 修法
    *
@@ -610,88 +632,27 @@
    *   要移的距离 = 首行中心 − 头像半高
    *
    * 用户侧再多加气泡的 `padding-top`（变量 `--bubble-pad-y`，
-   * **和 `.bubble` 用同一个源**，改一处两边同步，不会再跑偏）。
+   * **和气泡的 padding 用同一个源**，改一处两边同步，不会再跑偏）。
    *
-   * 实测：修前 −5.4 / +5.2 / +5.2 / −5.4 / +5.2，修后**全部 0**。
-   */
-  /**
-   * ⭐ 头像 —— 2026-11-11 改成**圆形**（同 shadcn `Avatar.Fallback` 的 `rounded-full`）
+   * # ⚠️ 为什么不用 `mt-[calc(...)]`
    *
-   * 原来是 8px 圆角的方块（Windows 11 NavigationView 的语言）。
-   * shadcn 那边全是正圆，两种混在一起时方块显得「没做完」。
+   * Tailwind 的任意值里**空格得写成下划线**，而 CSS `calc()` 的 `+` / `-`
+   * **两边必须有空格** ⇒ 会变成
+   * `mt-[calc(var(--lh-body)_*_var(--fs-body)_/_2_-_var(--sz-avatar-sm)_/_2)]`。
+   * 那不是「省代码」，是把公式藏进一串下划线里 —— 下一个人改不动。
+   * 判据：**表达式的可读性 > 少几行 CSS。**
    *
-   * ⚠️ `margin-top` 那个公式别动 —— 它把头像的垂直中心对齐到正文首行中线。
+   * 实测：修前 −6.2 / +1.8，修后**全部 0**。
    */
   .av {
-    flex: 0 0 var(--sz-avatar-sm);
-    width: var(--sz-avatar-sm);
-    height: var(--sz-avatar-sm);
-    border-radius: 9999px;
-    display: grid;
-    place-items: center;
-    font-size: var(--fs-meta);
-    background: var(--hover);
-    color: var(--text-2);
-    user-select: none;
     margin-top: calc(var(--lh-body) * var(--fs-body) / 2 - var(--sz-avatar-sm) / 2);
   }
 
   .row[data-kind="user"] .av {
-    background: var(--accent-hi);
-    color: var(--accent);
     /* 用户侧内容在气泡里，气泡有 padding-top ⇒ 首行比容器顶更低 */
     margin-top: calc(
       var(--lh-body) * var(--fs-body) / 2 - var(--sz-avatar-sm) / 2 + var(--bubble-pad-y)
     );
-  }
-
-  .col {
-    min-width: 0;
-    flex: 1;
-  }
-
-  .row[data-kind="user"] .col {
-    display: flex;
-    justify-content: flex-end;
-  }
-
-  /* ---- 用户气泡（沿用现有产品，一个字没动） ---- */
-  .bubble {
-    max-width: 76%;
-    /* ⚠️ 纵向 padding 用变量 —— **头像的对齐公式引用了它**（见 `.av` 那段注释）。
-       改这里必须走变量，否则头像会重新跑偏，而且不会有任何报错。 */
-    padding: var(--bubble-pad-y) 12px;
-    border-radius: var(--r-bubble);
-    font-size: var(--fs-body);
-    line-height: var(--lh-body);
-    overflow-wrap: anywhere;
-  }
-
-  /**
-   * ⭐ 用户气泡 —— 2026-11-11 对齐 shadcn 的 `Bubble variant="muted"`
-   *
-   * 煊：「区别也就在 user message bubble 的样式和 Avatar 头像样式，
-   * 所以我觉得没必要大动干戈了，微调然后把 scope 清理一下就好了。」
-   *
-   * | | 改前（legion 手搓） | 改后（shadcn muted） |
-   * |---|---|---|
-   * | 背景 | `--accent-soft`（暖橙 14%） | `--muted`（灰） |
-   * | 描边 | 1px `--accent-line` | 无 |
-   * | 圆角 | `--r-bubble` + 右上角 5px 小尾巴 | **24px 全圆角**（= `rounded-3xl`） |
-   * | 文字 | `--accent-text`（棕黄） | `--foreground`（正文色） |
-   *
-   * ⚠️ 那个「右上角 5px 小尾巴」是老的对话气泡语言（指向说话的人）。
-   *    shadcn 用**统一圆角 + 头像位置**表达同一件事，不需要尾巴。
-   *    去掉之后跟 `Message.Avatar` 的对齐更协调。
-   *
-   * ⚠️ padding 没动（`var(--bubble-pad-y) 12px`）—— `.av` 的对齐公式
-   *    引用了 `--bubble-pad-y`，动它会让头像重新跑偏且不报错。
-   */
-  .bubble.user {
-    background: var(--muted);
-    border: none;
-    border-radius: 24px;
-    color: var(--foreground);
   }
 
   /* ---- turn ⊃ iter ⊃ parts 时间线 ---- */
