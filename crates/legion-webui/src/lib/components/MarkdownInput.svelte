@@ -55,6 +55,7 @@
    * 设计稿：`docs/design/feature/rich-editor/v1-inline-attachment-input.html`
    */
   import { onMount, untrack } from "svelte";
+  import { probe, preview, stackLines } from "$lib/dev/focus-probe";
   import { Editor, rootCtx, defaultValueCtx, editorViewCtx } from "@milkdown/kit/core";
   // ⚠️ **不用 `commonmark` 现成那份** —— 见 `cardOnlySchema` 的说明。
   import {
@@ -654,6 +655,7 @@
     clear: () => {
       if (isRich) {
         if (!editor) return;
+        probe("clear()", { stack: stackLines(5) });
         editor.action(replaceAll(""));
         setTimeout(() => withView((v) => v.focus()), 0);
       } else {
@@ -666,11 +668,20 @@
 
     setMarkdown: (md: string) => {
       if (isRich) {
+        /*
+         * 🔬 **前后各记一条** —— `probe` 自带焦点快照，两条的 `active`
+         *   一比就知道「整篇替换到底有没有偷走焦点」。
+         * （快通道实测结论：**不偷** —— 但真机上同一代码可能不同时序，所以量。）
+         */
+        probe("setMarkdown BEFORE", { md: preview(md), stack: stackLines(6) });
         editor?.action(replaceAll(md));
+        probe("setMarkdown AFTER", { md: preview(md) });
       } else {
+        probe("setMarkdown plain BEFORE", { md: preview(md), stack: stackLines(5) });
         plainValue = md;
         hasContent = md.trim().length > 0;
         onchange?.(md);
+        probe("setMarkdown plain AFTER", { md: preview(md) });
       }
     },
 
@@ -911,6 +922,7 @@
         return;
       }
       editor = created;
+      probe("editor CREATED", { initialValue: preview(initialValue), variant });
       onapi?.(api);
       // ⚠️ **仅 DEV**：把 api 挂到 window，供 CDP 做端到端验证（round-trip 检查）。
       //    生产构建里 `import.meta.env.DEV` 是常量 false，这段会被摇掉。
@@ -921,6 +933,7 @@
 
     return () => {
       destroyed = true;
+      probe("editor DESTROYED", { variant, hadContent: hasContent });
       el.removeEventListener("error", onImgError, true);
       void editor?.destroy();
       editor = null;
@@ -932,7 +945,18 @@
     latest.disabled = disabled;
     if (!isRich || !editor) return;
     const d = disabled;
+    /*
+     * 🔬 **重点盯这个** —— `v.setProps({ editable: () => false })` 会让
+     * ProseMirror 把 contenteditable 设成 false，而**浏览器会立刻 blur**
+     * （`editable:false` 的节点保不住焦点）。
+     *
+     * 而 ChatPane 传的是 `disabled={!agent}` —— 只要 `view.agent` 闪一下 null，
+     * 这里就会 d=true ⇒ blur ⇒ **用户正在打的字当场失控**。
+     * ⇒ 这条日志跟 `view.agent` 的时间戳一对，就知道是不是它干的。
+     */
+    probe("disabled effect", { disabled: d });
     withView((v) => v.setProps({ editable: () => !d }));
+    probe("disabled effect applied", { disabled: d });
   });
 </script>
 

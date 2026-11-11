@@ -5,6 +5,7 @@ import ViewerApp from "./ViewerApp.svelte";
 import { initLocale } from "$lib/i18n/index.svelte";
 import { initTheme } from "$lib/theme/theme.svelte";
 import { installLogger } from "$lib/logger";
+import { installFocusProbe } from "$lib/dev/focus-probe";
 
 // ⭐ **日志最早装** —— 装晚了，启动阶段的错误就漏了。
 //
@@ -45,6 +46,16 @@ initTheme();
  * 会照跑一遍 —— 外部 viewer 里全是无用的初始化和副作用。
  */
 const isViewer = window.location.pathname === "/doc";
+
+/*
+ * 🔬 **输入框失焦探针**（2026-11-11，真机诊断）—— 只在 dev 生效。
+ *
+ * 装在这里而不是 `App.svelte` 的 `onMount`：跟 `installLogger()` 同一个理由 ——
+ * **越早装越不漏**。`onMount` 要等首次渲染完，那之前的事件就抓不到了。
+ *
+ * ⚠️ 不要装在 viewer 上：那个窗口里没有聊天输入框，白记一堆噪音。
+ */
+if (!isViewer) installFocusProbe();
 
 const app = mount(isViewer ? ViewerApp : App, {
   target: document.getElementById("app")!,
