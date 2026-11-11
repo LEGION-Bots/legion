@@ -1,114 +1,239 @@
 <script lang="ts">
   /**
-   * ⭐ App2 —— legion 主界面的**空骨架**（2026-11-11，按 shadcn `sidebar-07` 搭）
+   * ⭐ App2 —— legion 主界面（2026-11-11，按 shadcn `sidebar-07` 搭的三栏）
    *
-   * ## 这个文件是什么
+   * ## 历史
    *
-   * 一个**没有业务逻辑**的三栏骨架。数据全是假的（左栏 6 项导航 + 3 个伙伴），
-   * 中间和右边是两个占位块。
+   * 它出生时是**零业务骨架**（假数据 + 占位块），用来先确认形状。
+   * 形状验收通过后（2026-11-11 煊：「这个骨架我认可！非常好」），
+   * 开始**一栏一栏接线**。
    *
-   * 目的：先看**形状**对不对，再往里填肉。
+   * ## 接线范围（煊定的，2026-11-11）
    *
-   * 煊定的工作流：
-   *   > 做一个 <panel>2.svelte 骨架，在这里面先弄好，慢慢填肉，
-   *   > 等都 ok 了就转正，干掉原版。
+   * | 区域 | 接什么 | 状态 |
+   * |---|---|---|
+   * | 左栏 · 系统导航 | 只留「我的待办」「MCP」，其余注释掉 | ✅ |
+   * | 左栏 · 伙伴 | `wb.agents` 真实伙伴 | ✅ |
+   * | 聊天区 | **原版 `ChatPane` 直接嵌入** | ✅ |
+   * | 设置 | 点账户条目 / 设置项打开 `SettingsPanel` | ✅ |
+   * | 工作台 | **不接**（煊：要重新设计，现在也没啥用） | — |
    *
-   * ## 跟原版的区别（三处，都是煊拍的）
+   * ## ⚠️ 为什么聊天区用原版 `ChatPane` 而不是 `ChatPane2`
    *
-   * ### ① rail 折叠用官方的
+   * 煊：
+   *   > 聊天区我们不用 chatpane2，不要紧张 chatpane2 没有白费只是之后用来做参考而已。
+   *   > 我们直接用原来的 chatpane 嵌入，因为其实区别也就在 user message bubble 的样式
+   *   > 和 Avatar 头像样式 所以我觉得没必要大动干戈了，微调然后把 scope 清理一下就好了。
    *
-   * 原版 `Sidebar.svelte` 手搓 462 行 scoped CSS 管 rail 模式，煊：
-   *   > 我们的是手搓的……其实效果很垃圾。
+   * ⇒ `ChatPane2` 留着当参考（`app2/` 目录），真界面用原版 + 微调。
    *
-   * 官方 `collapsible="icon"` 自带：折叠动画、cookie 持久化（7 天）、
-   * `Cmd/Ctrl+B` 快捷键、折叠时 tooltip 显示文字、拖拽把手。
-   * ⚠️ `Sidebar.MenuButton` 已经内置 Tooltip，**不用自己传**。
+   * ## 三处设计（骨架阶段定下的，保留）
    *
-   * ### ② 内容区用浮起卡片（`variant="inset"`）
-   *
-   *   > 浮卡片，老样式没有层次感。这部分我们对齐 shadcn。
-   *
-   * `variant="inset"` 会让 `Sidebar.Inset` 得到 `m-2 rounded-xl shadow-sm`，
-   * 整个内容区浮在 `--sidebar` 底色上 —— 这就是「层次感」的来源。
-   *
-   * ### ③ 宽度用 shadcn 默认（16rem / 3rem）
-   *
-   *   > 空骨架以 shadcn 为准。
-   *
-   * 展开 256px、折叠 48px。原版是 236 / 56（手调过的），这里**不覆盖**。
+   * ① rail 折叠用官方的 `collapsible="icon"`（手搓的 462 行 scoped CSS 退休）
+   * ② 内容区浮起卡片（`variant="inset"`）
+   * ③ 宽度用 shadcn 默认 16rem / 3rem
    *
    * ## ⚠️ 三栏怎么塞进「两栏」的壳
    *
-   * `sidebar-07` 是**两栏**（侧栏 + 内容区）。legion 是**三栏**。
-   * 官方的 `Sidebar.Inset` 里只有一栏的位置，所以中间那层
-   * `flex flex-1 min-h-0` 是我们自己补的 —— 聊天栏（flex-1）+ 工作台栏（固定宽）。
-   *
-   * ## 🗑️ 归宿
-   *
-   * 骨架验收通过 → 一栏一栏搬真的 `ChatPane` / `WorkbenchPane` 进来 →
-   * 全搬完、闸门绿 → 改名成 `App.svelte`，删掉原版。
+   * `sidebar-07` 是两栏（侧栏 + 内容区）。`Sidebar.Inset` 里只有一栏的位置，
+   * 所以中间那层 `flex min-h-0 flex-1` 是我们自己补的。
+   * **工作台现在不接，但这一层保留** —— 它迟早要回来。
    */
-  import ChatPane2 from "$lib/components/app2/ChatPane2.svelte";
-  import { FAKE_MESSAGES } from "$lib/components/app2/fake-messages.js";
+  import { onMount } from "svelte";
+  import { t } from "$lib/i18n/index.svelte";
+  import { ipc } from "$lib/ipc";
+  import type { AgentStreamEvent } from "$lib/ipc";
+
+  // ---- store 装配 ----
+  import { createShellStore } from "$lib/shell/shell.svelte";
+  import { createChatStore } from "$lib/chat/chatStore.svelte";
+  import { turnsToChatMessages } from "$lib/chat/history";
+  import { createWorkbenchStore } from "$lib/workbench/store.svelte";
+  import { getWorkbenchRuntimes } from "$lib/workbench/runtimes.svelte";
+  import { registerDemoServers } from "$lib/workbench/demo-servers";
+  import { getBus } from "$lib/events/bus.svelte";
+  import { wireEvents } from "$lib/events/wire";
+  import { getAccountStore } from "$lib/account/store.svelte";
+
+  // ---- 组件 ----
   import * as Sidebar from "$lib/components/ui/sidebar/index.js";
-  import * as Breadcrumb from "$lib/components/ui/breadcrumb/index.js";
   import * as Collapsible from "$lib/components/ui/collapsible/index.js";
   import * as Avatar from "$lib/components/ui/avatar/index.js";
   import * as DropdownMenu from "$lib/components/ui/dropdown-menu/index.js";
-  import { Separator } from "$lib/components/ui/separator/index.js";
+  import ChatPane from "$lib/components/ChatPane.svelte";
+  import SettingsPanel from "$lib/components/SettingsPanel.svelte";
   import {
-    SquareTerminal, CalendarDays, Library, Clock, Plug, Sparkles,
-    GalleryVerticalEnd, ChevronsUpDown, ChevronRight, Plus,
-    Check, ChevronsUpDown as ChevronsUpDownIcon, Settings, LogOut,
+    SquareTerminal,
+    Plug,
+    GalleryVerticalEnd,
+    ChevronsUpDown,
+    ChevronRight,
+    Plus,
+    Settings,
+    LogOut,
   } from "@lucide/svelte";
 
-  /* ════════ 假数据（骨架用，不含任何业务）════════ */
+  const shell = createShellStore();
+  const chat = createChatStore();
+  const wb = createWorkbenchStore();
+  const account = getAccountStore();
+  const bus = getBus();
 
-  /** 左栏上部：功能导航。`items` 非空 = 可折叠展开 */
+  /** 当前会话（`agent` 可能为 null —— profiles 目录可以是空的） */
+  const view = $derived(wb.view);
+
+  /** 设置面板落在哪一节 */
+  let settingsSection = $state<"account" | "appearance" | "tools" | "partners">("appearance");
+
+  /** toast（给 `wireEvents` 的 `say` 用 —— 工作台代用户说话时提示） */
+  let toast = $state("");
+  let toastTimer: ReturnType<typeof setTimeout> | null = null;
+  function say(msg: string) {
+    toast = msg;
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => (toast = ""), 2400);
+  }
+
+  /* ══════════════════════════════════════════
+     ⭐ 系统导航 —— **只留两项**（煊 2026-11-11）
+     ══════════════════════════════════════════ */
+
+  /**
+   * 煊：「系统那边我们只留 我的待办 mcp 这两个其他的都不接 注释掉。」
+   *
+   * 为什么注释掉而不是删：那四项（我的日程 / 资料库 / 定时任务 / Skills）
+   * 界面迟早要做，删了下次还得想一遍「原来有哪些」。
+
+   * ⚠️ `items` 非空 = 可折叠展开。系统导航这两个都还没有子项，先留空数组。
+   */
   const navMain = [
     {
-      title: "我的待办",
+      title: t().nav.todo,
       icon: SquareTerminal,
-      isActive: true,
-      items: [{ title: "今天" }, { title: "本周" }, { title: "已归档" }],
+      isActive: false,
+      items: [] as { title: string }[],
     },
-    {
-      title: "我的日程",
-      icon: CalendarDays,
-      items: [{ title: "日视图" }, { title: "周视图" }],
-    },
-    { title: "资料库", icon: Library, items: [] },
-    { title: "定时任务", icon: Clock, items: [] },
-    { title: "MCP", icon: Plug, items: [] },
-    { title: "Skills", icon: Sparkles, items: [] },
+    // ---- 以下四项暂不接（2026-11-11 煊定）----
+    // { title: "我的日程", icon: CalendarDays, items: [{ title: "日视图" }, { title: "周视图" }] },
+    // { title: "资料库",     icon: Library,    items: [] },
+    // { title: "定时任务",   icon: Clock,      items: [] },
+    { title: t().nav.mcp, icon: Plug, isActive: false, items: [] as { title: string }[] },
+    // { title: "Skills",     icon: Sparkles,   items: [] },
   ];
 
-  /** 左栏中部：伙伴列表 */
-  const partners = [
-    { name: "阿呆", desc: "前端 / 架构 —", avatar: "阿" },
-    { name: "er", desc: "后端 —", avatar: "e" },
-    { name: "小月", desc: "设计 —", avatar: "小" },
-  ];
+  /* ══════════════════════════════════════════
+     聊天：加载历史
+     ══════════════════════════════════════════ */
 
-  /** 左栏底部：当前账户 */
-  const user = { name: "煊", email: "mima0000@…", avatar: "煊" };
+  const INITIAL_TURNS = 10;
+  const OLDER_TURNS = 10;
 
-  /** 顶部团队切换（骨架里只有一个） */
-  const teams = [{ name: "legion", plan: "Local", logo: GalleryVerticalEnd }];
+  /** 加载更老的聊天记录（ChatView 滚到顶端时调）—— 返回插入了几条 */
+  async function loadOlder(): Promise<{ inserted: number } | null> {
+    const agentId = chat.agentId;
+    const cursor = chat.oldestCursor;
+    if (!agentId || cursor === undefined || !chat.hasOlder) return null;
 
-  let activeTeam = $state(teams[0]);
-  let activePartner = $state(partners[0]);
+    const turns = await ipc.call("agentGetRecentTurns", {
+      agentId,
+      limit: OLDER_TURNS,
+      beforeSeq: cursor,
+    });
+    if (turns.length === 0) {
+      chat.prepend(agentId, [], { hasOlder: false });
+      return null;
+    }
+    const older = turnsToChatMessages([...turns].reverse());
+    chat.prepend(agentId, older, {
+      oldestCursor: turns[turns.length - 1].cursor,
+      hasOlder: turns.length >= OLDER_TURNS,
+    });
+    return { inserted: older.length };
+  }
+
+  async function loadMessages(agentId: string) {
+    chat.setAgent(agentId);
+
+    // 已有半截在流 ⇒ 保内存态，不拉库覆盖
+    if (chat.isHydrated(agentId) && chat.hasLiveStream(agentId)) return;
+
+    const isReset = chat.isHydrated(agentId);
+    const turns = await ipc.call("agentGetRecentTurns", { agentId, limit: INITIAL_TURNS });
+    const msgs = turnsToChatMessages([...turns].reverse());
+
+    const meta = {
+      oldestCursor: turns.length > 0 ? turns[turns.length - 1].cursor : undefined,
+      hasOlder: turns.length >= INITIAL_TURNS,
+    };
+    if (isReset) chat.loadFresh(agentId, msgs, meta);
+    else chat.load(agentId, msgs, meta);
+  }
+
+  /* ══════════════════════════════════════════
+     装配（不是业务逻辑 —— 跟 App.svelte 干的是同一件事，砍掉了
+     telemetry / perf / dev 面板 / 热键调度 / 工作台）
+     ══════════════════════════════════════════ */
+
+  let unwire: (() => void) | null = null;
+
+  onMount(() => {
+    void (async () => {
+      // ① 先拿到伙伴（真扫 profiles 目录），再设 agentId
+      await wb.loadAgents();
+      const first = wb.view.agent;
+      if (!first) {
+        console.warn("[app2] 没有扫到任何 agent —— 跳过聊天初始化");
+        return;
+      }
+      chat.setAgent(first.id);
+
+      // ② MCP server 注册（必须在预创建 agent 之前，见 App.svelte 的长注释）
+      try {
+        await registerDemoServers();
+      } catch (e) {
+        console.error("[app2] registerDemoServers 失败（不致命）", e);
+      }
+
+      // ③ 接线：事件 → 各域
+      const runtimes = getWorkbenchRuntimes();
+      unwire = wireEvents({ bus, chat, wb, say, loadMessages, runtimes });
+
+      // ④ 连上并拉历史
+      await chat.connect();
+      const cur = wb.view.agent;
+      if (cur) await loadMessages(cur.id);
+    })();
+  });
+
+  $effect(() => () => {
+    unwire?.();
+  });
+
+  /* ══════════════════════════════════════════
+     人的动作
+     ══════════════════════════════════════════ */
+
+  function openSettings(section: typeof settingsSection = "appearance") {
+    settingsSection = section;
+    shell.selectNav("settings");
+  }
+
+  /** 点侧栏账户条目 = 跳进设置的账户节（不是切视图） */
+  const openAccountSettings = () => openSettings("account");
+
+  /** 点伙伴列表的 `＋` = 直接打开 settings/伙伴（唯一的那一处创建入口） */
+  const openPartnerSettings = () => openSettings("partners");
 </script>
 
 <!--
-  ⚠️ 不加 `bind:open` —— 完全用官方默认逻辑（cookie 持久化 + Cmd/Ctrl+B）。
+  ⚠️ 不加 `bind:open` —— 用官方默认逻辑（cookie 持久化 + Cmd/Ctrl+B）。
      将来要接回 legion 的 layout store 时，在这里 `bind:open={rail}` 就行。
 -->
 <Sidebar.Provider>
   <!-- ════════════ 左栏 ════════════ -->
   <Sidebar.Root collapsible="icon" variant="inset">
     <Sidebar.Header>
-      <!-- 团队切换（sidebar-07 的 TeamSwitcher） -->
+      <!-- 团队切换（骨架阶段的设计，煊：「给了我新的启发，留着」） -->
       <Sidebar.Menu>
         <Sidebar.MenuItem>
           <DropdownMenu.Root>
@@ -120,32 +245,34 @@
                   class="data-[state=open]:bg-sidebar-accent data-[state=open]:text-sidebar-accent-foreground"
                 >
                   <div class="bg-sidebar-primary text-sidebar-primary-foreground flex aspect-square size-8 items-center justify-center rounded-lg">
-                    <activeTeam.logo class="size-4" />
+                    <GalleryVerticalEnd class="size-4" />
                   </div>
                   <div class="grid flex-1 text-start text-sm leading-tight">
-                    <span class="truncate font-medium">{activeTeam.name}</span>
-                    <span class="truncate text-xs">{activeTeam.plan}</span>
+                    <span class="truncate font-medium">legion</span>
+                    <span class="text-muted-foreground truncate text-xs">Local</span>
                   </div>
                   <ChevronsUpDown class="ms-auto" />
                 </Sidebar.MenuButton>
               {/snippet}
             </DropdownMenu.Trigger>
-            <DropdownMenu.Content class="w-(--bits-dropdown-menu-anchor-width) min-w-56 rounded-lg" align="start" sideOffset={4}>
+            <DropdownMenu.Content
+              class="w-(--bits-dropdown-menu-anchor-width) min-w-56 rounded-lg"
+              align="start"
+              sideOffset={4}
+            >
               <DropdownMenu.Label class="text-muted-foreground text-xs">工作区</DropdownMenu.Label>
-              {#each teams as team (team.name)}
-                <DropdownMenu.Item onSelect={() => (activeTeam = team)} class="gap-2 p-2">
-                  <div class="flex size-6 items-center justify-center rounded-md border">
-                    <team.logo class="size-3.5 shrink-0" />
-                  </div>
-                  {team.name}
-                </DropdownMenu.Item>
-              {/each}
+              <DropdownMenu.Item class="gap-2 p-2">
+                <div class="flex size-6 items-center justify-center rounded-md border">
+                  <GalleryVerticalEnd class="size-3.5 shrink-0" />
+                </div>
+                legion
+              </DropdownMenu.Item>
               <DropdownMenu.Separator />
               <DropdownMenu.Item class="gap-2 p-2">
                 <div class="flex size-6 items-center justify-center rounded-md border bg-transparent">
                   <Plus class="size-4" />
                 </div>
-                <div class="text-muted-foreground font-medium">新建工作区</div>
+                <div class="text-muted-foreground font-medium">{t().partners.newPartner}</div>
               </DropdownMenu.Item>
             </DropdownMenu.Content>
           </DropdownMenu.Root>
@@ -154,7 +281,7 @@
     </Sidebar.Header>
 
     <Sidebar.Content>
-      <!-- 功能导航（可折叠项 + 无子项项混排） -->
+      <!-- ───── 系统导航（只留两项）───── -->
       <Sidebar.Group>
         <Sidebar.GroupLabel>平台</Sidebar.GroupLabel>
         <Sidebar.Menu>
@@ -198,50 +325,61 @@
         </Sidebar.Menu>
       </Sidebar.Group>
 
-      <!-- 伙伴列表 -->
+      <!-- ───── 伙伴（真实数据）───── -->
       <Sidebar.Group>
         <Sidebar.GroupLabel>伙伴</Sidebar.GroupLabel>
-        <Sidebar.GroupAction title="新建伙伴">
+        <Sidebar.GroupAction title="新建伙伴" onclick={openPartnerSettings}>
           <Plus />
         </Sidebar.GroupAction>
         <Sidebar.GroupContent>
           <Sidebar.Menu>
-            {#each partners as p (p.name)}
+            {#if !wb.agentsLoaded}
+              <!-- 还在扫 profiles 目录 —— 不假装「没有伙伴」 -->
               <Sidebar.MenuItem>
-                <Sidebar.MenuButton
-                  isActive={activePartner.name === p.name}
-                  onclick={() => (activePartner = p)}
-                  tooltipContent={p.name}
-                  class="h-auto gap-2.5 py-1.5"
-                >
-                  <!--
-                    ⚠️ Avatar 不带 `rounded-*`，也不带固定 `size-*` 之外的类。
-                    折叠态（`collapsible=icon`）MenuButton 会变成 `size-8 p-2`，
-                    里面塞一个 24px 的元素居中；给了 `rounded-md` 会让它跟按钮
-                    的圆角打架，看着「没居中」。
-
-                    2026-11-11：24px → **32px**（炸要求大一点），
-                    跟底部账户头像（`size-8`）对齐。
-                    `size-8` 在折叠态（按钮内宽 16px）会被挤，所以外面给
-                    `shrink-0` 保证不被压缩。
-                  -->
-                  <Avatar.Root class="size-8 shrink-0">
-                    <Avatar.Fallback class="text-xs">{p.avatar}</Avatar.Fallback>
-                  </Avatar.Root>
-                  <!-- 名字 + 描述两行（煊给的参考样式：左边 Avatar，右边 name / description） -->
-                  <div class="grid min-w-0 flex-1 gap-0.5 text-start leading-tight">
-                    <span class="truncate text-sm">{p.name}</span>
-                    <span class="text-muted-foreground truncate text-xs">{p.desc}</span>
-                  </div>
-                </Sidebar.MenuButton>
+                <div class="text-muted-foreground px-2 py-1.5 text-xs">{t().partners.loading}</div>
               </Sidebar.MenuItem>
-            {/each}
+            {:else if wb.agentsError}
+              <Sidebar.MenuItem>
+                <div class="text-destructive px-2 py-1.5 text-xs">{wb.agentsError}</div>
+              </Sidebar.MenuItem>
+            {:else if wb.agents.length === 0}
+              <Sidebar.MenuItem>
+                <div class="text-muted-foreground px-2 py-1.5 text-xs">{t().partners.empty}</div>
+              </Sidebar.MenuItem>
+            {:else}
+              {#each wb.agents as a (a.id)}
+                <Sidebar.MenuItem>
+                  <Sidebar.MenuButton
+                    isActive={view.agent?.id === a.id}
+                    onclick={() => bus.emit({ type: "agent/select", agentId: a.id })}
+                    tooltipContent={a.name}
+                    class="h-auto py-1.5"
+                  >
+                    <!--
+                      ⚠️ Avatar 不带 `rounded-*`：折叠态（`collapsible=icon`）时
+                      MenuButton 变成 `size-8 p-2`，`rounded-md` 会跟按钮圆角打架，
+                      看着「没居中」。
+                    -->
+                    <Avatar.Root class="size-8 shrink-0">
+                      <Avatar.Fallback class="text-xs">{a.avatar}</Avatar.Fallback>
+                    </Avatar.Root>
+                    <div class="grid min-w-0 flex-1 gap-0.5 text-start leading-tight">
+                      <span class="truncate text-sm">{a.name}</span>
+                      <!-- ⚠️ 三态：`online === undefined` 时什么都不显示 -->
+                      <span class="text-muted-foreground truncate text-xs">
+                        {a.online === undefined ? t().account.noData : a.online ? t().agent.online : t().agent.offline}
+                      </span>
+                    </div>
+                  </Sidebar.MenuButton>
+                </Sidebar.MenuItem>
+              {/each}
+            {/if}
           </Sidebar.Menu>
         </Sidebar.GroupContent>
       </Sidebar.Group>
     </Sidebar.Content>
 
-    <!-- 底部：账户 -->
+    <!-- ───── 底部：账户 ───── -->
     <Sidebar.Footer>
       <Sidebar.Menu>
         <Sidebar.MenuItem>
@@ -254,34 +392,51 @@
                   class="data-[state=open]:bg-sidebar-accent data-[state=open]:text-sidebar-accent-foreground"
                 >
                   <Avatar.Root class="size-8 shrink-0 rounded-lg">
-                    <Avatar.Fallback class="rounded-lg">{user.avatar}</Avatar.Fallback>
+                    <Avatar.Fallback class="rounded-lg">
+                      {(account.info.name ?? "?").slice(0, 1)}
+                    </Avatar.Fallback>
                   </Avatar.Root>
                   <div class="grid flex-1 text-start leading-tight">
-                    <span class="truncate text-sm font-medium">{user.name}</span>
-                    <span class="text-muted-foreground truncate text-xs">{user.email}</span>
+                    <span class="truncate text-sm font-medium">
+                      {account.info.name ?? t().account.signedOut}
+                    </span>
+                    <span class="text-muted-foreground truncate text-xs">
+                      {account.info.email ?? ""}
+                    </span>
                   </div>
-                  <ChevronsUpDownIcon class="ms-auto size-4" />
+                  <ChevronsUpDown class="ms-auto size-4" />
                 </Sidebar.MenuButton>
               {/snippet}
             </DropdownMenu.Trigger>
-            <DropdownMenu.Content class="w-(--bits-dropdown-menu-anchor-width) min-w-56 rounded-lg" side="right" align="end" sideOffset={4}>
+            <DropdownMenu.Content
+              class="w-(--bits-dropdown-menu-anchor-width) min-w-56 rounded-lg"
+              side="right"
+              align="end"
+              sideOffset={4}
+            >
               <DropdownMenu.Label class="p-0 font-normal">
                 <div class="flex items-center gap-2 px-1 py-1.5 text-start text-sm">
                   <Avatar.Root class="size-8 rounded-lg">
-                    <Avatar.Fallback class="rounded-lg">{user.avatar}</Avatar.Fallback>
+                    <Avatar.Fallback class="rounded-lg">
+                      {(account.info.name ?? "?").slice(0, 1)}
+                    </Avatar.Fallback>
                   </Avatar.Root>
-                  <div class="grid flex-1 text-start text-sm leading-tight">
-                    <span class="truncate font-medium">{user.name}</span>
-                    <span class="truncate text-xs">{user.email}</span>
+                  <div class="grid flex-1 text-start leading-tight">
+                    <span class="truncate text-sm font-medium">{account.info.name ?? t().account.signedOut}</span>
+                    <span class="text-muted-foreground truncate text-xs">{account.info.email ?? ""}</span>
                   </div>
                 </div>
               </DropdownMenu.Label>
               <DropdownMenu.Separator />
               <DropdownMenu.Group>
-                <DropdownMenu.Item><Settings />设置</DropdownMenu.Item>
+                <DropdownMenu.Item onclick={openAccountSettings}>
+                  <Settings />{t().nav.account}
+                </DropdownMenu.Item>
               </DropdownMenu.Group>
               <DropdownMenu.Separator />
-              <DropdownMenu.Item><LogOut />退出登录</DropdownMenu.Item>
+              <DropdownMenu.Item>
+                <LogOut />{t().account.signOut}
+              </DropdownMenu.Item>
             </DropdownMenu.Content>
           </DropdownMenu.Root>
         </Sidebar.MenuItem>
@@ -293,56 +448,93 @@
 
   <!-- ════════════ 右侧：内容区 ════════════ -->
   <Sidebar.Inset>
-    <header class="flex h-16 shrink-0 items-center gap-2 transition-[width,height] ease-linear group-has-data-[collapsible=icon]/sidebar-wrapper:h-12">
-      <div class="flex items-center gap-2 px-4">
-        <Sidebar.Trigger class="-ms-1" />
-        <Separator orientation="vertical" class="me-2 data-vertical:h-4 data-vertical:self-auto" />
-        <Breadcrumb.Root>
-          <Breadcrumb.List>
-            <Breadcrumb.Item class="hidden md:block">
-              <Breadcrumb.Link href="##">{activePartner.name}</Breadcrumb.Link>
-            </Breadcrumb.Item>
-            <Breadcrumb.Separator class="hidden md:block" />
-            <Breadcrumb.Item>
-              <Breadcrumb.Page>搭好了，四栏：图标栏</Breadcrumb.Page>
-            </Breadcrumb.Item>
-          </Breadcrumb.List>
-        </Breadcrumb.Root>
-      </div>
-    </header>
-
     <!--
-      ⭐ 聊天栏 —— 用 ChatPane2（App2 私有版）
+      ⭐ **没有 header**（煊 2026-11-11 定）
 
-      ## 这里原本是「两栏」（聊天 + 工作台占位），2026-11-11 去掉工作台
+      > 我们主区域左上角的展开收起侧栏按钮去掉吧，其实不需要的，
+      > shadcn 本身左侧栏的垂直分割线点一下就收起来了，不需要那个按钮。
+      > 这样就可以直接让聊天区撑满顶部了。
 
-      煊：「我们把右侧工作台的占位去掉。」
+      ## 那个按钮为什么多余
 
-      理由（他自己早就说过）：工作台要**重新设计**，现在也没啥用 ——
-      摆一个假占位在那里，既占地方又看不出它最终长什么样。
+      `Sidebar.Rail`（侧栏右边缘那条 16px 宽的竖条）**点一下就能收起**，
+      鼠标移上去还会变宽提示可拖 —— 官方的折叠入口在这，不在内容区。
 
-      ## ⚠️ 结构仍然是「两栏的壳」
+      `Sidebar.Trigger`（那个 `[|]` 图标）是给「把 trigger 藏在 header 里」
+      的布局准备的。我们没有别的东西要放在 header 里，为了一个重复的入口
+      占掉 64px 高度不划算。
 
-      那层 `flex min-h-0 flex-1` 保留着 —— 工作台迟早要回来
-      （`Sidebar.Inset` 里官方只给了一栏的位置，我们自己补的那层不能删）。
-      现在只是里面只坐一个聊天栏，`flex-1` 自然撑满。
+      ## 顺带去掉的
 
-      ## 零业务提醒
+      header 里还有面包屑（`阿呆 > 我的待办`）。也去掉了 ——
+      **那两条信息在侧栏已经全都有了**（选中的伙伴高亮 + 导航项高亮）。
+      再画一遍是重复，不是提醒。
 
-      `ChatPane2` 不知道 chat store 存在，只收 props。
-      消息来自 `fake-messages.ts`，**点发送没反应**（发完就没了）。
-
-      这是有意的 —— 先确认形状，形状点头了再接真 store（约 120 行装配）。
+      ⚠️ 聊天区的头部由 `ChatPane` 自己画（`.chat-head`：头像 + 名字 + `⋯`），
+         所以去掉这层不会变成「没有标题」。
     -->
-    <div class="flex min-h-0 flex-1 p-2 pt-0">
+    <!--
+      ⭐ 聊天区 —— **原版 `ChatPane` 直接嵌入**（煊 2026-11-11 定）
+
+      > 我们直接用原来的 chatpane 嵌入，因为其实区别也就在 user message bubble
+      > 的样式和 Avatar 头像样式 所以我觉得没必要大动干戈了。
+
+      ⚠️ 外层那层 `flex min-h-0 flex-1` 保留 —— 工作台迟早回来，
+         `Sidebar.Inset` 官方只给了一栏的位置。
+      ⚠️ padding 是 `p-2`（不是 `pt-0`）—— 原来 pt-0 是因为 header 自己
+         给了上方空间，现在 header 没了，得自己留。
+    -->
+    <div class="flex min-h-0 flex-1 p-2">
       <div class="bg-card flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl border">
-        <ChatPane2
-          agentName={activePartner.name}
-          agentAvatar={activePartner.avatar}
-          agentOnline={true}
-          messages={FAKE_MESSAGES}
-        />
+        {#if view.agent}
+          {@const agent = view.agent}
+          <ChatPane
+            agent={agent}
+            messages={chat.messages}
+            onSend={(text) => bus.emit({ type: "chat/send", text, source: "user" })}
+            onStop={() => bus.emit({ type: "chat/stop" })}
+            onContinue={() => {
+              const agentId = agent?.id;
+              if (!agentId) {
+                console.error("[app2] 继续被点了但没有 agent —— 没有投递");
+                return false;
+              }
+              chat.submitContinue(agentId, "用户点击了「继续」，请接着往下做。");
+              return true;
+            }}
+            panelOpen={!view.collapsed}
+            onTogglePanel={() => bus.emit({ type: "workbench/toggle" })}
+            {loadOlder}
+            hasOlder={chat.hasOlder}
+            turnStartOf={chat.turnStartOf}
+          />
+        {:else}
+          <div class="text-muted-foreground flex h-full items-center justify-center text-sm">
+            {t().chat.noSelection}
+          </div>
+        {/if}
       </div>
     </div>
   </Sidebar.Inset>
 </Sidebar.Provider>
+
+<!--
+  ⭐ 设置面板 —— 覆盖层
+
+  ⚠️ 打开状态**复用 `shell.activeNav`**：点「设置」= 左栏高亮 + 打开覆盖层，
+     关掉 = 取消高亮 ⇒ 一处状态，不会两边不同步。
+-->
+<SettingsPanel
+  open={shell.activeNav === "settings"}
+  onClose={() => shell.selectNav("")}
+  section={settingsSection}
+  {wb}
+/>
+
+{#if toast}
+  <div
+    class="bg-foreground text-background fixed bottom-4 left-1/2 z-50 -translate-x-1/2 rounded-lg px-3 py-1.5 text-xs shadow-lg"
+  >
+    {toast}
+  </div>
+{/if}

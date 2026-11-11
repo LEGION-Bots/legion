@@ -614,11 +614,19 @@
    *
    * 实测：修前 −5.4 / +5.2 / +5.2 / −5.4 / +5.2，修后**全部 0**。
    */
+  /**
+   * ⭐ 头像 —— 2026-11-11 改成**圆形**（同 shadcn `Avatar.Fallback` 的 `rounded-full`）
+   *
+   * 原来是 8px 圆角的方块（Windows 11 NavigationView 的语言）。
+   * shadcn 那边全是正圆，两种混在一起时方块显得「没做完」。
+   *
+   * ⚠️ `margin-top` 那个公式别动 —— 它把头像的垂直中心对齐到正文首行中线。
+   */
   .av {
     flex: 0 0 var(--sz-avatar-sm);
     width: var(--sz-avatar-sm);
     height: var(--sz-avatar-sm);
-    border-radius: 8px;
+    border-radius: 9999px;
     display: grid;
     place-items: center;
     font-size: var(--fs-meta);
@@ -659,11 +667,31 @@
     overflow-wrap: anywhere;
   }
 
+  /**
+   * ⭐ 用户气泡 —— 2026-11-11 对齐 shadcn 的 `Bubble variant="muted"`
+   *
+   * 煊：「区别也就在 user message bubble 的样式和 Avatar 头像样式，
+   * 所以我觉得没必要大动干戈了，微调然后把 scope 清理一下就好了。」
+   *
+   * | | 改前（legion 手搓） | 改后（shadcn muted） |
+   * |---|---|---|
+   * | 背景 | `--accent-soft`（暖橙 14%） | `--muted`（灰） |
+   * | 描边 | 1px `--accent-line` | 无 |
+   * | 圆角 | `--r-bubble` + 右上角 5px 小尾巴 | **24px 全圆角**（= `rounded-3xl`） |
+   * | 文字 | `--accent-text`（棕黄） | `--foreground`（正文色） |
+   *
+   * ⚠️ 那个「右上角 5px 小尾巴」是老的对话气泡语言（指向说话的人）。
+   *    shadcn 用**统一圆角 + 头像位置**表达同一件事，不需要尾巴。
+   *    去掉之后跟 `Message.Avatar` 的对齐更协调。
+   *
+   * ⚠️ padding 没动（`var(--bubble-pad-y) 12px`）—— `.av` 的对齐公式
+   *    引用了 `--bubble-pad-y`，动它会让头像重新跑偏且不报错。
+   */
   .bubble.user {
-    background: var(--accent-soft);
-    border: 1px solid var(--accent-line);
-    border-top-right-radius: 5px;
-    color: var(--accent-text);
+    background: var(--muted);
+    border: none;
+    border-radius: 24px;
+    color: var(--foreground);
   }
 
   /* ---- turn ⊃ iter ⊃ parts 时间线 ---- */
