@@ -281,7 +281,10 @@
   bind:this={chatEl}
   style="--content-w: {contentW}px"
 >
-  <div class="chat-head">
+  <div
+    class="flex h-[var(--h-chathead)] flex-[0_0_var(--h-chathead)] items-center gap-[9px]
+           border-b border-[var(--border-soft)] pr-2 pl-3"
+  >
     {#if agent}
       <!--
         ⭐ 头像换成 shadcn `Avatar`（2026-11-11）
@@ -296,20 +299,27 @@
       <Avatar.Root class="size-6.5 shrink-0">
         <Avatar.Fallback class="text-xs">{agent.avatar}</Avatar.Fallback>
       </Avatar.Root>
-      <span class="chat-title">{agent.name}</span>
+      <span class="text-[length:var(--fs-name)] font-[var(--fw-medium)] text-[color:var(--text-1)]"
+        >{agent.name}</span
+      >
       <!-- ⚠️ **三态**，不是二态（2026-10-24）：
            真扫 profile 拿到的 `online` 是 `undefined` —— **我们不知道它在线否**。
            这时**什么都不显示**，而不是显示"离线"。
            （编一个"离线"跟编一个"在线"一样是假的，而且更容易误导：
              用户会以为 agent 真的掉线了。） -->
       {#if agent.online !== undefined}
-        <span class="chat-sub">{agent.online ? t().agent.online : t().agent.offline}</span>
+        <span class="text-[length:var(--fs-meta)] text-[color:var(--text-5)]"
+          >{agent.online ? t().agent.online : t().agent.offline}</span
+        >
       {/if}
     {:else}
-      <span class="chat-title muted">{t().chat.noSelection}</span>
+      <!-- 没选中 agent 时的那句提示 —— 弱化成 text-4 / 正常字重（原来是 `.chat-title.muted` 两个类叠加） -->
+      <span class="text-[length:var(--fs-name)] font-[var(--fw-normal)] text-[color:var(--text-4)]"
+        >{t().chat.noSelection}</span
+      >
     {/if}
 
-    <span class="head-spacer"></span>
+    <span class="flex-1"></span>
 
     <!-- ⭐ 2026-10-28：这个 `…` 之前是**假按钮**（有 aria-label 但没 onclick，
          点了没反应）。现在接上「记录查询」—— 从死按钮变成真入口。 -->
@@ -378,7 +388,7 @@
   <div class="msgs-wrap">
     <!-- ⚠️ `bind:this` 给虚拟列表用 —— 它要读 `scrollTop` / `clientHeight` 算渲染区间 -->
     <div class="msgs scroll" class:streaming data-testid="msgs" bind:this={msgsEl}>
-      <div class="msgs-inner">
+      <div class="mx-auto w-[var(--content-w,min(92%,860px))]">
       <ChatView
         {messages}
         peerAvatar={agent?.avatar ?? "AI"}
@@ -455,7 +465,11 @@
             title={t().chat.stop}
           >
             <!-- 方块用 CSS 画，不用字符 ■ —— 字符在不同字体下大小差很多 -->
-            <span class="stop-sq" aria-hidden="true"></span>
+            <!-- 方块用 span 画不用字符 ■ —— 字符在不同字体下大小差很多 -->
+            <span
+              class="size-[7px] flex-none rounded-[2px] bg-current"
+              aria-hidden="true"
+            ></span>
             <span class="whitespace-nowrap">{t().chat.stop}</span>
           </button>
         {/if}
@@ -622,6 +636,20 @@
 </main>
 
 <style>
+  /* ══════════════════════════════════════════════════════════════
+     ⚠️ `.chat-head` / `.chat-title` / `.chat-sub` / `.head-spacer` /
+        `.msgs-inner` / `.stop-sq` 的样式 **2026-11-11 迁到 utilities 了**
+        （模板里写）。
+
+     下面留着的三类，都是**跟行为耦合**、不适合搬的：
+       · `.chat` —— 一堆 CSS 自定义属性（`--stop-float-h` / `--jumpdown-size` /
+         `--float-bar-h` / `--float-bar-offset`）的**定义点**，搬不走
+       · `.msgs` —— `overflow-anchor: none` + `overscroll-behavior: contain`
+         两条都是真机白屏的修复（判据见块内注释），不能随手换
+       · `.ch-btn` / `.float-bar` / `.msgs.streaming` / `.composer` ——
+         伪元素/状态/`calc()` 派生，见各自注释
+     ══════════════════════════════════════════════════════════════ */
+
   /* ⚠️ 它是 stage（融合 card）的左半 —— 所以**不要**自己的背景/边框，
      只负责占满剩余宽度（右边的工作台栏是固定宽）。 */
   .chat {
@@ -649,35 +677,6 @@
     --float-bar-h: max(var(--jumpdown-size), var(--stop-float-h));
     /* 浮条距消息区底边的距离 */
     --float-bar-offset: var(--sp-3);
-  }
-
-  .chat-head {
-    height: var(--h-chathead);
-    flex: 0 0 var(--h-chathead);
-    display: flex;
-    align-items: center;
-    gap: 9px;
-    padding: 0 8px 0 12px;
-    border-bottom: 1px solid var(--border-soft);
-  }
-  .chat-title {
-    font-size: var(--fs-name);
-    color: var(--text-1);
-    font-weight: var(--fw-medium);
-  }
-
-  .chat-title.muted {
-    color: var(--text-4);
-    font-weight: var(--fw-normal);
-  }
-
-  .chat-sub {
-    font-size: var(--fs-meta);
-    color: var(--text-5);
-  }
-
-  .head-spacer {
-    flex: 1;
   }
 
   .ch-btn {
@@ -767,12 +766,7 @@
    * ⚠️ 它在 `.msgs`（滚动容器）**内部** ——
    *    滚动条仍贴面板右边，不跟着内容一起缩进来。
    */
-  .msgs-inner {
-    width: var(--content-w, min(92%, 860px));
-    margin: 0 auto;
-  }
-
-  /* ── 浮层条：所有「浮在消息上的操作」的**唯一布局者**（issue 294）──
+/* ── 浮层条：所有「浮在消息上的操作」的**唯一布局者**（issue 294）──
 
      ## 为什么要有这一层
 
@@ -845,14 +839,6 @@
      */
     padding: var(--sp-3) 0 var(--sp-4);
   }
-  .stop-sq {
-    width: 7px;
-    height: 7px;
-    border-radius: 2px;
-    background: currentColor;
-    flex: none;
-  }
-
-  /* 输入框的样式（高度 / 圆按钮）搬进了 `MarkdownInput.svelte` ——
+/* 输入框的样式（高度 / 圆按钮）搬进了 `MarkdownInput.svelte` ——
      三处共用一份，不再靠注释同步。这里只剩外壳的 padding 与分隔线。 */
 </style>
