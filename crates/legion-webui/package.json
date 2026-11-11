@@ -5,6 +5,7 @@
   "scripts": {
     "check:tokens": "node scripts/check-tokens.mjs",
     "check:gates": "node scripts/check-gates-negative.mjs",
+    "probe:tokens": "node scripts/token-probe.mjs",
     "token:baseline": "rm -f scripts/spacing-baseline.json scripts/radius-baseline.json scripts/bare-elements-baseline.json && node scripts/check-tokens.mjs",
     "dev": "node scripts/sync-pdfjs-assets.mjs && vite",
     "build": "node scripts/sync-pdfjs-assets.mjs && vite build",
@@ -27,9 +28,12 @@
     "pdfjs-dist": "^6.4.299"
   },
   "devDependencies": {
+    "@internationalized/date": "^3.12.0",
+    "@lucide/svelte": "^1.71.0",
     "@sveltejs/vite-plugin-svelte": "^5.0.0",
     "@tailwindcss/vite": "^4.3.5",
     "@tauri-apps/cli": "^2.0.0",
+    "bits-ui": "^2.20.0",
     "clsx": "^2.1.1",
     "svelte": "^5.0.0",
     "svelte-check": "^4.7.7",
