@@ -403,6 +403,37 @@
   button:disabled {
     cursor: default;
   }
+
+  /**
+   * ⭐ 列表去掉默认圆点（2026-11-11，App2 骨架实测加的）
+   *
+   * ## 为什么 —— 又一个「不引 preflight」的后果
+   *
+   * shadcn 的 `Sidebar.Menu` 是 `<ul>`、`MenuItem` 是 `<li>`，
+   * 组件**假设项目引了 preflight**（preflight 里有一条
+   * `ol, ul, menu { list-style: none; margin: 0; padding: 0 }`）。
+   *
+   * 我们拒绝了 preflight（它会把全站行高撑开，实测 277/279 节点被洗），
+   * 于是 `<li>` 保留浏览器默认的 `list-style: disc` ——
+   * **每个侧栏菜单项左边多出一个 4×4 的小黑点**。
+   *
+   * 实测现场（App2 骨架）：
+   *   `getComputedStyle(li).listStyleType` === `"disc"`
+   *   `listStylePosition` === `"outside"` ⇒ 圆点画在内容区左侧外面
+   *
+   * ## 影响面
+   *
+   * 全仓只有 `PartnersSection.svelte` 用过 `<ul>`（它自己设了 `list-style: none`），
+   * 没有其他地方依赖默认圆点。⇒ 全局归零是安全的。
+   *
+   * ⚠️ 只归零 `list-style`，**不动 `padding` / `margin`** ——
+   *    那两个已经被上面那条 `* { margin: 0; padding: 0 }` 管了。
+   */
+  ul,
+  ol,
+  menu {
+    list-style: none;
+  }
 }
 
 html,
