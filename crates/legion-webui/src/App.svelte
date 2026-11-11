@@ -254,7 +254,7 @@
                     <span class="truncate font-medium">legion</span>
                     <span class="text-muted-foreground truncate text-xs">Local</span>
                   </div>
-                  <ChevronsUpDown class="ms-auto" />
+                  <ChevronsUpDown class="ms-auto group-data-[collapsible=icon]:hidden" />
                 </Sidebar.MenuButton>
               {/snippet}
             </DropdownMenu.Trigger>
@@ -358,7 +358,7 @@
                     isActive={view.agent?.id === a.id}
                     onclick={() => bus.emit({ type: "agent/select", agentId: a.id })}
                     tooltipContent={a.name}
-                    class="h-auto py-1.5"
+                    class="h-auto py-1.5 group-data-[collapsible=icon]:p-0!"
                   >
                     <!--
                       ⚠️ Avatar 不带 `rounded-*`：折叠态（`collapsible=icon`）时
@@ -396,8 +396,16 @@
                   size="lg"
                   class="data-[state=open]:bg-sidebar-accent data-[state=open]:text-sidebar-accent-foreground"
                 >
-                  <Avatar.Root class="size-8 shrink-0 rounded-lg">
-                    <Avatar.Fallback class="rounded-lg">
+                  <!--
+                    ⭐ 用户头像用**正圆**（2026-11-11 煊：「下方用户头像我才发现是方的样式」）
+
+                    原来写的是 `rounded-lg`（8px 圆角方块）—— 那是 shadcn sidebar-07
+                    官方示例的样子，但它跟**我们别处**的头像不一致：
+                    侧栏伙伴、聊天消息行、聊天标题栏全是正圆。
+                    同一个界面里两种头像形状 = 看起来像没做完。
+                  -->
+                  <Avatar.Root class="size-8 shrink-0">
+                    <Avatar.Fallback>
                       {(account.info.name ?? "?").slice(0, 1)}
                     </Avatar.Fallback>
                   </Avatar.Root>
@@ -409,7 +417,7 @@
                       {account.info.email ?? ""}
                     </span>
                   </div>
-                  <ChevronsUpDown class="ms-auto size-4" />
+                  <ChevronsUpDown class="ms-auto size-4 group-data-[collapsible=icon]:hidden" />
                 </Sidebar.MenuButton>
               {/snippet}
             </DropdownMenu.Trigger>
