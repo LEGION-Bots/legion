@@ -599,9 +599,12 @@
   .composer {
     padding: 10px 20px 16px;
   }
-  .composer-card {
-    padding: 8px;
-  }
+  /* 🗑️ 这里原来有 `.composer-card { padding: 8px }` —— 2026-11-11 删掉。
+     ⚠️ 它**从来没生效过**：模板写的是 `<Card.Root class="composer-card">`，
+        class 传给的是**组件**不是 DOM，Svelte 的 scoped hash 加不到 Card.Root
+        渲染出来的 div 上 ⇒ 选择器永远命不中（svelte-check 报了 Unused CSS）。
+     要真生效得把 `p-2` 写进模板的 class（Tailwind 的 class 不靠 scoped hash）。
+     删掉视觉零变化 —— 因为本来就没按这条渲染过。 */
   .composer-bar {
     display: flex;
     align-items: center;

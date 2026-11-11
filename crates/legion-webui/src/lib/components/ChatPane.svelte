@@ -705,9 +705,8 @@
     color: var(--text-1);
   }
 
-  /* 按钮「开着」时的强调态（`[|]` 展开 / `…` 菜单弹出都用它） */
-  .ch-btn.on,
-  .ch-btn.panel.on {
+  /* 按钮「开着」时的强调态（`…` 菜单弹出时用它） */
+  .ch-btn.on {
     color: var(--accent);
     background: var(--accent-soft);
   }
