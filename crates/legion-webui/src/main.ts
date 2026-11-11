@@ -5,6 +5,7 @@ import "./app.css";
 import "./tailwind.css";
 import App from "./App.svelte";
 import ViewerApp from "./ViewerApp.svelte";
+import DemoShadcn from "./DemoShadcn.svelte";
 import { initLocale } from "$lib/i18n/index.svelte";
 import { initTheme } from "$lib/theme/theme.svelte";
 import { installLogger } from "$lib/logger";
@@ -48,8 +49,9 @@ initTheme();
  * 会照跑一遍 —— 外部 viewer 里全是无用的初始化和副作用。
  */
 const isViewer = window.location.pathname === "/doc";
+const isDemo = window.location.pathname === "/demo";
 
-const app = mount(isViewer ? ViewerApp : App, {
+const app = mount(isDemo ? DemoShadcn : isViewer ? ViewerApp : App, {
   target: document.getElementById("app")!,
 });
 

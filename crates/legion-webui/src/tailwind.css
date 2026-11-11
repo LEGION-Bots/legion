@@ -228,63 +228,130 @@
  *   组件只认最终颜色值，不关心你怎么定义 ⇒ 完全兼容。
  */
 
-@theme inline {
-  /* ── 基础表面 ── */
-  --color-background: var(--app-bg);          /* 应用窗口底 */
-  --color-foreground: var(--text-1);          /* 主文字 */
-  --color-card: var(--pane);                  /* 卡片 / 面板 */
-  --color-card-foreground: var(--text-1);
-  --color-popover: var(--pane-2);             /* 浮层（比卡片更浮一档） */
-  --color-popover-foreground: var(--text-1);
+/* ══════════════════════════════════════════════════════════════
+ * ⭐ shadcn 标准语义层（2026-11-11 煊定：拥抱标准，不再闭门造车）
+ * ══════════════════════════════════════════════════════════════
+ *
+ * 上一版是把这 20 多个变量**映射到 legion 自己的 token**（--pane / --text-1 …）。
+ * 煊的判断：那套 token 是临时手搓的，唯一价值是「能换主题」——而 shadcn
+ * 这套变量体系本身就是干这个的，还更成熟（有官方 theme editor、社区预设）。
+ *
+ * ⇒ 改用 shadcn 的**标准值**（官网 theming 页的 base color: neutral）。
+ *   老 legion token 还在（9973 行 CSS 还引用着），但**新代码不再往那边生**。
+ *   这是破坏性重构的必经中间态 —— 两套并存，慢慢把老的耗死。
+ */
 
-  /* ── 主色：⚠️ 这里接的是 legion 的暖橙 ──
-   * shadcn 的 primary 是「主按钮实底」⇒ 对应我们的 --accent（暖橙）。
-   * 这是唯一一处「品牌色」进 shadcn 语义的地方。 */
-  --color-primary: var(--accent);
-  --color-primary-foreground: var(--on-accent);
+:root {
+  --radius: 0.625rem;
 
-  /* ── 次要 / 弱化 ── */
-  --color-secondary: var(--sunken);
-  --color-secondary-foreground: var(--text-1);
-  --color-muted: var(--hover);
-  --color-muted-foreground: var(--text-3);
-
-  /* ── ⚠️ accent：shadcn 的 accent 是「hover / 选中底」，不是强调色 ──
-   * 实测它被用在 dropdown-menu 的项 hover、sidebar 的项选中、select 的项 hover。
-   * ⇒ 接 --hover（浅灰底），而不是我们的暖橙。 */
-  --color-accent: var(--hover);
-  --color-accent-foreground: var(--text-1);
-
-  /* ── 危险 / 描边 / 焦点 ── */
-  --color-destructive: var(--danger);
-  --color-input: var(--border-strong);
-  --color-ring: var(--accent-line);
-
-  /* ── 图表五段（复用我们已有的分组色 + 图表色）── */
-  --color-chart-1: var(--chart-name);
-  --color-chart-2: var(--chart-desc);
-  --color-chart-3: var(--chart-schema);
-  --color-chart-4: var(--grp-1);
-  --color-chart-5: var(--grp-2);
-
-  /* ── 侧栏（shadcn 的 sidebar 组件专用，8 个）── */
-  --color-sidebar: var(--pane);
-  --color-sidebar-foreground: var(--text-2);
-  --color-sidebar-primary: var(--accent);
-  --color-sidebar-primary-foreground: var(--on-accent);
-  --color-sidebar-accent: var(--hover);
-  --color-sidebar-accent-foreground: var(--text-1);
-  --color-sidebar-border: var(--border);
-  --color-sidebar-ring: var(--accent-line);
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.145 0 0);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.145 0 0);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.145 0 0);
+  --primary: oklch(0.205 0 0);
+  --primary-foreground: oklch(0.985 0 0);
+  --secondary: oklch(0.97 0 0);
+  --secondary-foreground: oklch(0.205 0 0);
+  --muted: oklch(0.97 0 0);
+  --muted-foreground: oklch(0.556 0 0);
+  --accent: oklch(0.97 0 0);
+  --accent-foreground: oklch(0.205 0 0);
+  --destructive: oklch(0.577 0.245 27.325);
+  --border: oklch(0.922 0 0);
+  --input: oklch(0.922 0 0);
+  --ring: oklch(0.708 0 0);
+  --chart-1: oklch(0.646 0.222 41.116);
+  --chart-2: oklch(0.6 0.118 184.704);
+  --chart-3: oklch(0.398 0.07 227.392);
+  --chart-4: oklch(0.828 0.189 84.429);
+  --chart-5: oklch(0.769 0.188 70.08);
+  --sidebar: oklch(0.985 0 0);
+  --sidebar-foreground: oklch(0.145 0 0);
+  --sidebar-primary: oklch(0.205 0 0);
+  --sidebar-primary-foreground: oklch(0.985 0 0);
+  --sidebar-accent: oklch(0.97 0 0);
+  --sidebar-accent-foreground: oklch(0.205 0 0);
+  --sidebar-border: oklch(0.922 0 0);
+  --sidebar-ring: oklch(0.708 0 0);
 }
 
-/* ⚠️ **必须配这一条**，否则 shadcn 组件的暗色态跟我们的主题脱钩。
- *
- * shadcn 组件里有一堆 `dark:bg-input/30` / `dark:hover:bg-muted/50` 这种。
- * Tailwind v4 的 `dark:` 变体默认跟 `prefers-color-scheme`，
- * 而我们的主题是 `[data-theme="dark"]` 属性（见 app.css 的 initTheme）。
- *
- * 不配的话：用户在设置里选「深色」但系统是浅色 ⇒ shadcn 组件以为自己还在浅色主题。
- */
+/* ⚠️ shadcn 用 `.dark` 类覆盖整份变量表 —— 跟我们的 `[data-theme="dark"]` 对齐，
+ *    这样 initTheme() 写的那一个属性就能同时驱动两边。 */
+.dark,
+:root[data-theme="dark"] {
+  --background: oklch(0.145 0 0);
+  --foreground: oklch(0.985 0 0);
+  --card: oklch(0.205 0 0);
+  --card-foreground: oklch(0.985 0 0);
+  --popover: oklch(0.269 0 0);
+  --popover-foreground: oklch(0.985 0 0);
+  --primary: oklch(0.922 0 0);
+  --primary-foreground: oklch(0.205 0 0);
+  --secondary: oklch(0.269 0 0);
+  --secondary-foreground: oklch(0.985 0 0);
+  --muted: oklch(0.269 0 0);
+  --muted-foreground: oklch(0.708 0 0);
+  --accent: oklch(0.371 0 0);
+  --accent-foreground: oklch(0.985 0 0);
+  --destructive: oklch(0.704 0.191 22.216);
+  --border: oklch(1 0 0 / 10%);
+  --input: oklch(1 0 0 / 15%);
+  --ring: oklch(0.556 0 0);
+  --chart-1: oklch(0.488 0.243 264.376);
+  --chart-2: oklch(0.696 0.17 162.48);
+  --chart-3: oklch(0.769 0.188 70.08);
+  --chart-4: oklch(0.627 0.265 303.9);
+  --chart-5: oklch(0.645 0.246 16.439);
+  --sidebar: oklch(0.205 0 0);
+  --sidebar-foreground: oklch(0.985 0 0);
+  --sidebar-primary: oklch(0.488 0.243 264.376);
+  --sidebar-primary-foreground: oklch(0.985 0 0);
+  --sidebar-accent: oklch(0.269 0 0);
+  --sidebar-accent-foreground: oklch(0.985 0 0);
+  --sidebar-border: oklch(1 0 0 / 10%);
+  --sidebar-ring: oklch(0.439 0 0);
+}
+
+@theme inline {
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+}
+
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
