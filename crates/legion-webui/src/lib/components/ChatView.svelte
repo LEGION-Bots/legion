@@ -573,7 +573,27 @@
   });
 </script>
 
-<div class="chat" data-testid="chat-view" bind:this={contentEl}>
+<!--
+  ⚠️ `chat` 这个 **class 名必须留** —— ChatView 自己的滚动逻辑和测试用它定位。
+
+  `flex-none` = `flex: 0 0 auto`，**不是** `flex-shrink-0`：
+    · `flex-shrink-0` 只给 `flex-shrink: 0`，`flex-basis` 还是 `auto` 但 grow 是 1
+    · 要的是「高度由内容决定 + 绝不收缩 + 不扩张」⇒ `flex: none`
+
+  ⭐⭐ **这一条不能丢**（2026-11-08 真机白屏）——
+  `.msgs`（ChatPane）是 `flex-direction:column` 的滚动容器，`.chat` 是它唯一的
+  flex 子项，而 flex 子项默认 `flex-shrink: 1`。内容一多，`.chat` 会被压到容器
+  高度：子元素 overflow 出来，但 `.msgs` 的 `scrollHeight` 只认 `.chat` 的高度
+  ⇒ **超出了却滚不到，甚至整片不绘制 ⇒ 看起来就是白屏**。
+
+  Chromium 有时能兜住这种 overflow（所以快通道看着正常），**WKWebView 更严格**，
+  真机上才露出来。⚠️ 改这行要想到这一层。
+-->
+<div
+  class="chat flex flex-none flex-col"
+  data-testid="chat-view"
+  bind:this={contentEl}
+>
   <!--
     ⭐ **加载更老的遮罩** —— 盖住「插入内容 + 位置调整」那一下的跳变。
 
@@ -604,9 +624,22 @@
   {#each messages as m, idx (m.id)}
     {#if dayBreaks.has(idx)}
       <!-- ⭐ 每日分割线（煊定稿：左右横线 + 居中日期） -->
-      <div class="daysep"><span>{dayLabel(dayBreaks.get(idx)!)}</span></div>
+      <!--
+        每日分割线：左右横线 + 居中日期。
+        两侧横线用 `before:` / `after:` 伪元素画（原来是 `.daysep::before/::after`）——
+        不额外加 DOM 节点，语义上这两条线不是内容。
+      -->
+      <div
+        class="flex items-center gap-2 pt-3 pb-2
+               before:h-px before:flex-1 before:bg-[var(--border-soft)] before:content-['']
+               after:h-px after:flex-1 after:bg-[var(--border-soft)] after:content-['']"
+      ><span
+          class="text-[length:var(--fs-label)] tracking-[0.3px] whitespace-nowrap text-[color:var(--text-5)]"
+        >{dayLabel(dayBreaks.get(idx)!)}</span
+        ></div>
     {/if}
-    <div class="row" data-mid={m.id}>
+    <!-- ⚠️ `row` 类名留着 —— `querySelectorAll(".row")` / `.row[data-mid]` 做滚动锚点 -->
+    <div class="row pb-4" data-mid={m.id}>
       <!--
         ⭐ 起点在这里算好再传下去（`turnIdOf` 剥掉段后缀）：
         组件层只负责渲染，不该各自知道「id 可能是段 id」这个格式细节。
@@ -622,34 +655,21 @@
   {/each}
 
   {#if messages.length === 0}
-    <p class="empty">{t().chat.empty}</p>
+    <p
+      class="m-0 px-4 py-6 text-center text-[length:var(--fs-meta)] text-[color:var(--text-4)]"
+    >{t().chat.empty}</p>
   {/if}
 </div>
 
 <style>
-  .chat {
-    display: flex;
-    flex-direction: column;
-    /* ⚠️ 不要 `gap` —— 间距在 `.row` 上（统一一处，好调） */
+  /* ══════════════════════════════════════════════════════════════
+     ⚠️ `.chat` / `.row` / `.daysep` / `.empty` 的样式 **2026-11-11 迁到
+        utilities 了**（模板里写）。两个**类名**留着 —— 它们被运行时依赖：
+        · `.chat` / `.row`：滚动锚点 `querySelectorAll(".row")`
+        · `data-testid="chat-view"`：测试
 
-    /*
-     * ⭐⭐ **不许被压缩**（2026-11-08 真机白屏）
-     *
-     * `.msgs`（ChatPane）是 `display:flex; flex-direction:column` 的**滚动容器**，
-     * `.chat` 是它唯一的 flex 子项 —— 而 flex 子项默认 `flex-shrink: 1`。
-     *
-     * 内容一多，`.chat` 就会被**压到容器高度**：
-     *   - 它自己的子元素（`.row`）overflow 出来
-     *   - 但 `.msgs` 的 scrollHeight 只认 `.chat` 的高度
-     *   ⇒ 超出了却滚不到（甚至整片不绘制）⇒ **看起来就是白屏**
-     *
-     * Chromium 有时能兜住这种 overflow，所以快通道看着正常；
-     * **WKWebView 更严格**，真机上就露出来了。
-     *
-     * `flex: 0 0 auto` = 高度由内容决定、绝不收缩。
-     */
-    flex: 0 0 auto;
-  }
+     下面只剩 `loadmask` 系列 —— **故意没换**，见该块顶部的说明。
+     ══════════════════════════════════════════════════════════════ */
 
   /* ── 加载更老的遮罩（贴消息区顶部，**不占文档流**）──
      ⚠️ `absolute` 相对 `.msgs-wrap`（ChatPane 里那个 position:relative 的 wrapper）。
@@ -702,38 +722,5 @@
     to {
       transform: rotate(360deg);
     }
-  }
-
-  .row {
-    padding-bottom: 16px;
-  }
-
-  /* ── 每日分割线（左右横线 + 居中日期）── */
-  .daysep {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
-    padding: var(--sp-3) 0 var(--sp-2);
-  }
-  .daysep::before,
-  .daysep::after {
-    content: "";
-    flex: 1;
-    height: 1px;
-    background: var(--border-soft);
-  }
-  .daysep span {
-    font-size: var(--fs-label);
-    color: var(--text-5);
-    letter-spacing: 0.3px;
-    white-space: nowrap;
-  }
-
-  .empty {
-    margin: 0;
-    padding: var(--sp-6) var(--sp-4);
-    text-align: center;
-    color: var(--text-4);
-    font-size: var(--fs-meta);
   }
 </style>
