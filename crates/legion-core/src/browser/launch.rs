@@ -106,6 +106,185 @@ pub(super) fn build_args(opts: &OpenOptions, url: &str, port: u16, profile: &Pat
     args
 }
 
+// ─────────────────────── 子进程 stderr（#385）───────────────────────
+
+/// 我们 spawn 的浏览器进程的 stderr 尾巴 ———— 只留最后 [`STDERR_TAIL_BYTES`] 字节。
+///
+/// ## 为什么必须有它（2026-11-11，#385）
+///
+/// 这里原来是 `Stdio::null()`，注释写着「浏览器的输出对我们没用」。
+/// 那句话**只在不失败的时候成立**。
+///
+/// 2026-11-11 上午 t2 的 `open` 连续两次失败、各等满 15 秒，报
+/// 「CDP 端口没就绪（浏览器可能没起来）」。拿同一个 profile 手动跑一次，
+/// Edge 用两行话把真原因写清楚了：
+///
+/// ```text
+/// Failed to create ~/.legion/browser/t2/SingletonLock: File exists (17)
+/// Failed to create a ProcessSingleton for your profile directory.
+///   ... Aborting now to avoid profile corruption.
+/// ```
+///
+/// **全部证据就在这里，被我们一个字节不留地扔掉了。**
+///
+/// ## 为什么必须是后台线程（不能「读完再 spawn」）
+///
+/// 管道有限（Linux/macOS 上 64 KiB）。浏览器跑起来后 stderr 可能超过它，
+/// 没人读就会把子进程**堵死**。所以从 spawn 那一刻就得有人潺潺地抽。
+/// 抽的人只留最后几 KB（我们只需要 abort 那两行，不需要一整页 GPU 日志）。
+pub(super) struct StderrTail {
+    buf: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    finished: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// 留多少字节。
+///
+/// 取 4 KiB：Edge 的 abort 原文两行 ≈ 400 字节，留 10 倍余量给
+/// 多层错误链（比如先报一次 sandbox 再报锁），又不至于把一页 GPU 日志塞进工具错误。
+const STDERR_TAIL_BYTES: usize = 4096;
+
+impl StderrTail {
+    /// 接住子进程的 stderr，后台线程开始抽。
+    pub(super) fn capture(stderr: Option<std::process::ChildStderr>) -> Self {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Arc, Mutex};
+
+        let buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+        let finished = Arc::new(AtomicBool::new(false));
+
+        // `None` = 子进程没给 stderr（理论上不会，只有我们没设 piped 时）
+        let Some(mut pipe) = stderr else {
+            finished.store(true, Ordering::SeqCst);
+            return Self { buf, finished };
+        };
+
+        let (b, f) = (Arc::clone(&buf), Arc::clone(&finished));
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let mut chunk = [0u8; 1024];
+            loop {
+                match pipe.read(&mut chunk) {
+                    Ok(0) => break, // EOF = 进程退了（或关了 stderr）
+                    Ok(n) => {
+                        // 锁中毒 = 别处 panic 了。诊断信息不值得再 panic 一次（
+                        // 在 unwind 里二次 panic 会 abort 整个进程），直接放弃。
+                        if let Ok(mut g) = b.lock() {
+                            g.extend_from_slice(&chunk[..n]);
+                            let len = g.len();
+                            if len > STDERR_TAIL_BYTES {
+                                g.drain(..len - STDERR_TAIL_BYTES);
+                            }
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            f.store(true, Ordering::SeqCst);
+        });
+
+        Self { buf, finished }
+    }
+
+    /// 等抽线程收尾（最多 `max`）。
+    ///
+    /// ⚠️ **不是必须的**：等不到也能把当前已有的拿出来。只是进程刚退那一下，
+    /// 最后一段可能还在管道里 —— 等几百毫秒能让诊断更完整。
+    pub(super) fn finish_within(&self, max: Duration) {
+        use std::sync::atomic::Ordering;
+        let deadline = Instant::now() + max;
+        while !self.finished.load(Ordering::SeqCst) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// 现在手上有的内容（去掉首尾空白）。
+    pub(super) fn text(&self) -> String {
+        let Some(g) = self.buf.lock().ok() else {
+            return String::new();
+        };
+        String::from_utf8_lossy(&g).trim().to_string()
+    }
+}
+
+// ─────────────────────── 持久 profile 的单例锁（#385）───────────────────────
+
+/// 读 `profile/SingletonLock`，返回**占着它的活进程**的 pid。
+///
+/// ## 为什么能这么便宜地知道
+///
+/// Chromium 的单例锁在 POSIX 上是个**符号链接**，链接名直接写着持有者：
+///
+/// ```text
+/// ~/.legion/browser/t2/SingletonLock -> MacBook-Pro.local-95710
+///                                       └─ hostname ──┘  └─ pid ─┘
+/// ```
+///
+/// 所以不用猜、不用扫进程表 —— pid 是白送的。
+///
+/// ## ⚠️ 为什么还要再确认一次「那个进程真的是浏览器」
+///
+/// 锁文件会**陈旧**：持锁进程崩了、机器重启了，链接还在。而 pid 会被系统复用 ——
+/// 一个陈旧锁加上一个恰好拿到同号的新进程，就会变成**假警报**。
+/// 所以必须验证那个 pid 的命令行里真有这个 `--user-data-dir`。
+#[cfg(unix)]
+fn profile_lock_holder(profile: &Path) -> Option<u32> {
+    let target = std::fs::read_link(profile.join("SingletonLock")).ok()?;
+    let name = target.file_name()?.to_string_lossy().into_owned();
+    let pid: u32 = name.rsplit('-').next()?.parse().ok()?;
+    process_uses_profile(pid, profile).then_some(pid)
+}
+
+/// Windows：Chromium 的单例机制是命名 mutex，不是可读的文件锁 —— 这里拿不到。
+/// （Windows 上这种情形仍会被 `LaunchDied` 接住，只是少一句「是谁占着」。）
+#[cfg(not(unix))]
+fn profile_lock_holder(_profile: &Path) -> Option<u32> {
+    None
+}
+
+/// `pid` 还活着、且它的命令行里带着 `--user-data-dir=<profile>`？
+#[cfg(unix)]
+fn process_uses_profile(pid: u32, profile: &Path) -> bool {
+    let Some(cmdline) = process_cmdline(pid) else {
+        return false;
+    };
+    cmdline.contains(&format!("--user-data-dir={}", profile.display()))
+}
+
+/// `pid` 的命令行（argv 用空格拼起来）。取不到 ⇒ `None`。
+///
+/// ## 两套实现，不是冗余
+///
+/// | 平台 | 怎么取 | 为什么 |
+/// |---|---|---|
+/// | Linux | 直接读 `/proc/{pid}/cmdline` | 内核给的就是**原始 argv**（NUL 分隔），不经任何格式化，也不依赖 procps 的旗标解析 |
+/// | macOS / BSD | `ps -o command= -ww` | 没有 `/proc`，只能问 `ps` |
+///
+/// ⚠️ 先试 `/proc` 再退 `ps`，而不是用 `#[cfg]` 二选一：
+/// `/proc` 存在与否是**运行时**事实（某些 Linux 容器、某些 BSD 有 procfs 挂载），
+/// 用 cfg 只会在「不该配的地方」白掉。多一行 `if` 换掉一类环境差异，值。
+///
+/// ⚠️ Linux 上 `/proc/{pid}/cmdline` **读得到但内容为空** = 僵尸进程（argv 已被清）。
+/// 不能把它当「命令行是空的、所以不匹配」—— 那就是「僵尸也算活着」，语义上反了。
+#[cfg(unix)]
+fn process_cmdline(pid: u32) -> Option<String> {
+    if let Ok(raw) = std::fs::read(format!("/proc/{pid}/cmdline")) {
+        if raw.is_empty() {
+            return None; // 僵尸 / 已退出
+        }
+        let joined = String::from_utf8_lossy(&raw).replace('\0', " ");
+        return Some(joined.trim_end().to_string());
+    }
+
+    let out = Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "command=", "-ww"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None; // 进程不存在
+    }
+    Some(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
 // ─────────────────────── 启动 ───────────────────────
 
 pub(super) fn open(browser: &BrowserSpec, opts: OpenOptions) -> BrowserResult<OpenedBrowser> {
@@ -151,10 +330,37 @@ pub(super) fn open(browser: &BrowserSpec, opts: OpenOptions) -> BrowserResult<Op
         cmd.arg(a);
     }
 
-    // 不继承 stdio：浏览器的输出对我们没用，而且继承会挂住管道
+    // ⭐⭐ **开之前先看门锁着没有**（2026-11-11，#385）
+    //
+    // 不查的话：spawn → 撞锁 → Edge 毫秒级 abort → 我们不知情 → 轮询一个
+    // 没人监听的端口 → **傻等满 15 秒** → 报一个「CDP 端口未就绪」的**假原因**。
+    //
+    // 而这个事实**白写在文件系统上**：`profile/SingletonLock` 是个符号链接，
+    // 链接名里直接就是 `{hostname}-{pid}`。读一下就能从「15 秒后猜错」
+    // 变成「立刻说清是谁占着、怎么解」。
+    //
+    // ⚠️ 只对**持久 profile** 有意义 —— 临时目录每次都是新的，不可能被占。
+    if !temp_profile {
+        if let Some(pid) = profile_lock_holder(&profile) {
+            return Err(BrowserError::ProfileLocked {
+                profile: profile.display().to_string(),
+                pid,
+            });
+        }
+    }
+
+    // stdin/stdout 不要。
+    //
+    // ⭐ **stderr 必须留着**（#385）—— 这里原来是 `Stdio::null()`，注释写
+    //    「浏览器的输出对我们没用」。那句话**只在不失败的时候成立**：
+    //    Edge 把自己 abort 的原因（profile 锁、缺库、沙箱拒绝…）**就写在 stderr 上**。
+    //    2026-11-11 那次，那两行是唯一的证据，被我们一个字节不留地扔了。
+    //
+    //    ⚠️ 必须有人**持续**读（见 [`StderrTail`] 的注释）：管道只有 64 KiB，
+    //    没人抽就会把子进程堵死。
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(Stdio::piped());
 
     #[cfg(windows)]
     {
@@ -170,22 +376,45 @@ pub(super) fn open(browser: &BrowserSpec, opts: OpenOptions) -> BrowserResult<Op
     //   会把 legion 一起杀掉。**别删**。
     crate::spawn::configure_process_group(&mut cmd);
 
-    let child = cmd
+    let mut child = cmd
         .spawn()
         .map_err(|e| BrowserError::Launch(format!("{}: {e}", browser.path.display())))?;
+
+    // ⭐ 紧贴 spawn 接住 stderr —— 从这一刻起它就在被抽，不会把子进程堵死
+    let stderr_tail = StderrTail::capture(child.stderr.take());
 
     // ⭐ 紧贴 spawn 建护栏（Windows 上这是唯一能建出 Job 的位置）
     let group = crate::spawn::ProcessGroup::attach(&child);
     let pid = child.id();
 
-    // ⭐ 立刻登记（所有权移进 registry —— 只有那里能 wait，避免 double-wait / 僵尸）
-    super::registry::register(child, group, port, profile.clone(), temp_profile);
+    // ⭐ 立刻登记（所有权移进 registry —— 只有那里能 wait，避免 double-wait / 僵尸）。
+    //    stderr 尾巴也一并交进去：后面查「它为什么死了」要读。
+    super::registry::register(
+        child,
+        group,
+        port,
+        profile.clone(),
+        temp_profile,
+        stderr_tail,
+    );
 
-    if !wait_cdp_ready(port, CDP_TIMEOUT_SECS) {
-        return Err(BrowserError::CdpTimeout {
-            port,
-            seconds: CDP_TIMEOUT_SECS,
-        });
+    // ⭐⭐ 等 CDP，**但绝不忽略子进程的生死**（#385）
+    match wait_cdp_ready(port, CDP_TIMEOUT_SECS) {
+        CdpWait::Ready => {}
+        CdpWait::Died { status, stderr } => {
+            // 进程已经退了。**这才是真原因**，而且我们现在有它自己的话。
+            return Err(BrowserError::LaunchDied {
+                pid,
+                status,
+                stderr,
+            });
+        }
+        CdpWait::Timeout => {
+            return Err(BrowserError::CdpTimeout {
+                port,
+                seconds: CDP_TIMEOUT_SECS,
+            });
+        }
     }
 
     // CDP 端口通了 ≠ 页面加载完了 —— 再等真正的 page 出现（最多 8s，超时不算失败）
@@ -222,15 +451,45 @@ fn get_json(port: u16, path: &str, secs: u64) -> BrowserResult<String> {
 }
 
 /// 等 CDP 的 HTTP 端点就绪（轮询 `/json/version`）。
-pub(super) fn wait_cdp_ready(port: u16, timeout_secs: u64) -> bool {
+///
+/// ## ⭐ 为什么不返回 `bool`（#385）
+///
+/// 原来返回 `false` 就是「没等到」。但那把**两件完全不同的事**揉成了一个信号：
+///
+/// | 真实情况 | 该怎么办 |
+/// |---|---|
+/// | 浏览器还在跑，就是慢 / CDP 卡了 | 可以再等会儿，或提超时 |
+/// | 浏览器**早就退出了** | 再等一刻都是浪费，而且等来的错误消息是假的 |
+///
+/// 2026-11-11 t2 撞的是后者：Edge 毫秒级 abort，我们傻等了 **15 秒**，
+/// 报了一句「CDP 端口没就绪」—— 把人送上去查端口。
+///
+/// ⇒ 每轮「端口还不通」之后，**先问一句子进程还活着吗**。
+pub(super) enum CdpWait {
+    /// 端口通了
+    Ready,
+    /// 子进程已经退出（带退出状态 + 它自己的 stderr）
+    Died { status: String, stderr: String },
+    /// 进程一直活着，但端口到超时都没通
+    Timeout,
+}
+
+pub(super) fn wait_cdp_ready(port: u16, timeout_secs: u64) -> CdpWait {
     let deadline = Instant::now() + Duration::from_secs(timeout_secs);
     while Instant::now() < deadline {
         if get_json(port, "/json/version", 2).is_ok() {
-            return true;
+            return CdpWait::Ready;
+        }
+        // ⭐ 端口不通 ⇒ **先看进程是否已经死了**。
+        //
+        // 顺序很重要：先试 CDP（正常启动时一次命中，零额外开销），
+        // 不通才问进程（失败路径上 ≈ 300ms 就能确认，而不是 15 秒）。
+        if let Some((status, stderr)) = super::registry::take_exited(port) {
+            return CdpWait::Died { status, stderr };
         }
         std::thread::sleep(Duration::from_millis(300));
     }
-    false
+    CdpWait::Timeout
 }
 
 /// 等**真正的页面**出现（刚 launch 时 `/json/list` 里只有扩展的 background_page）。
@@ -381,11 +640,339 @@ pub(super) fn file_url_to_path(url: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::build_args;
-    use crate::browser::OpenOptions;
+    use crate::browser::{BrowserError, BrowserSpec, OpenOptions};
     use std::path::Path;
+    use std::time::{Duration, Instant};
 
     fn profile() -> &'static Path {
         Path::new("/tmp/legion-test-profile")
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // #385：启动失败必须说真原因（2026-11-11）
+    // ═══════════════════════════════════════════════════════════════
+
+    fn tempdir(tag: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("legion-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).expect("建临时目录");
+        d
+    }
+
+    /// 造一个「假浏览器」：行为由脚本决定（真 spawn，不是 mock）。
+    fn fake_browser(script: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let base = tempdir("fake-browser");
+        let path = base.join("fake-browser.sh");
+        std::fs::write(&path, script).expect("写假浏览器脚本");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod +x 假浏览器");
+        }
+        (path, base)
+    }
+
+    /// ⭐⭐ **启动即退出必须立刻报，不能等满 CDP 超时**（#385）
+    ///
+    /// ## 这条挡的是什么
+    ///
+    /// 2026-11-11 t2 的 `open` 失败两次，**各 15.1 秒** —— 那个 15 就是
+    /// `CDP_TIMEOUT_SECS`。真实情况是子进程毫秒级 abort，我们**不知道**，
+    /// 于是轮询一个没人监听的端口直到超时。
+    ///
+    /// ## 判据不只是「错了」，而是「**多快**错」
+    ///
+    /// 把 `wait_cdp_ready` 里那句 `take_exited` 删掉，这条会从「1 秒内」
+    /// 变成「15 秒后」—— 所以必须断言**耗时**，否则测试绿着而 bug 还在。
+    #[test]
+    #[cfg(unix)]
+    fn 启动即退出_立刻报错_不等满_cdp_超时() {
+        // ⚠️ `open()` 会往**进程内全局登记表**里写 —— 必须跟别的用例串行，
+        //    否则会互相 `close_by_port` / 互相污染（#385 加用例时当场撞到）。
+        let _g = crate::browser::TEST_SERIAL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+
+        let (script, base) = fake_browser(
+            "#!/bin/sh\n\
+             echo 'FakeEdge: Failed to create SingletonLock: File exists (17)' >&2\n\
+             echo 'FakeEdge: Aborting now to avoid profile corruption.' >&2\n\
+             exit 7\n",
+        );
+        let spec = BrowserSpec {
+            name: "Fake".into(),
+            path: script,
+        };
+
+        let t0 = Instant::now();
+        let err = super::open(&spec, OpenOptions::headless_url("http://127.0.0.1:1/"))
+            .expect_err("假浏览器立刻退出，open 必须失败");
+        let elapsed = t0.elapsed();
+
+        match &err {
+            BrowserError::LaunchDied {
+                pid,
+                status,
+                stderr,
+            } => {
+                assert!(*pid > 0, "pid 应该是真的：{pid}");
+                assert!(
+                    status.contains("exit code 7"),
+                    "要带上退出码，实际：{status}"
+                );
+                // ⭐ 它自己说的话 —— 修复前这段被 Stdio::null 扔掉了
+                assert!(
+                    stderr.contains("SingletonLock"),
+                    "子进程的 stderr 没被保留，抓到的是：{stderr:?}"
+                );
+                assert!(
+                    stderr.contains("Aborting now"),
+                    "stderr 尾巴不完整（可能只留了开头）：{stderr:?}"
+                );
+            }
+            other => panic!(
+                "必须是 LaunchDied（进程已死是已知事实），实际是 {other:?}\nDisplay：{other}"
+            ),
+        }
+
+        // ⭐⭐ 这条是「15.1 秒」那个 bug 的直接判据
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "等了 {elapsed:?} —— 说明还在傻等 CDP 超时（修复前 15s，应该 < 5s）"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 子进程什么都不说的话，错误消息要**明说「它什么都没说」**。
+    ///
+    /// 为什么值得单独一条：诊断工具在「没有证据」时默默留空，会让人以为是
+    /// 「我们没去抓」而不是「它本来就没说」。这两种情况排查方向完全不同。
+    #[test]
+    #[cfg(unix)]
+    fn 子进程没说任何话时_错误消息要明确说出来() {
+        // ⚠️ `open()` 会往**进程内全局登记表**里写 —— 必须跟别的用例串行，
+        //    否则会互相 `close_by_port` / 互相污染（#385 加用例时当场撞到）。
+        let _g = crate::browser::TEST_SERIAL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+
+        let (script, base) = fake_browser("#!/bin/sh\nexit 1\n");
+        let spec = BrowserSpec {
+            name: "Fake".into(),
+            path: script,
+        };
+        let err = super::open(&spec, OpenOptions::headless_url("http://127.0.0.1:1/"))
+            .expect_err("立刻退出必须失败");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("没有在 stderr 上留下任何东西"),
+            "该明说它什么都没说，实际：{msg}"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// ⭐ 陈旧锁不能算「被占」（#385）
+    ///
+    /// 锁会残留：持锁进程崩了、机器重启了，链接还在；而 pid 会被系统复用。
+    /// 不验证「那个 pid 真是浏览器」的话，就会变成**假警报** ——
+    /// 明明可以开浏览器，却告诉用户「被 pid N 占着」。
+    #[test]
+    #[cfg(unix)]
+    fn 陈旧锁_指向已消失的进程_不算被占() {
+        let dir = tempdir("stale-lock");
+        std::os::unix::fs::symlink("some-host-999999999", dir.join("SingletonLock"))
+            .expect("造锁文件");
+        assert_eq!(
+            super::profile_lock_holder(&dir),
+            None,
+            "999999999 不存在，不该报被占（否则就是假警报）"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// ⭐ 锁指向一个**活着的、但跟这个 profile 无关**的进程 ⇒ 不算被占。
+    ///
+    /// 这条专门挡 PID 复用：光看「pid 还活着」是不够的。
+    #[test]
+    #[cfg(unix)]
+    fn 锁指向活着的无关进程_不算被占() {
+        let dir = tempdir("unrelated-lock");
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("spawn sleep");
+        let pid = child.id();
+        std::os::unix::fs::symlink(format!("some-host-{pid}"), dir.join("SingletonLock"))
+            .expect("造锁文件");
+
+        let got = super::profile_lock_holder(&dir);
+        let _ = child.kill();
+        let _ = child.wait();
+
+        assert_eq!(
+            got, None,
+            "pid {pid} 活着但命令行里没这个 --user-data-dir ⇒ 不该报被占"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 起一个「占着这个 profile 的假浏览器」：argv 里带着 `--user-data-dir=<profile>`。
+    ///
+    /// ## ⚠️⚠️ 为什么不能用 `sh -c 'exec -a ...'`（2026-11-11，PR #388 CI 在 Linux 上红）
+    ///
+    /// `exec -a` 是 **bash 扩展**。macOS 的 `/bin/sh` 认，**Linux 的 `/bin/sh`（dash）不认** ——
+    /// 夹具进程当场退出，于是：
+    ///
+    /// | 用例 | 本机（macOS） | CI（Linux） |
+    /// |---|---|---|
+    /// | `锁指向活着的浏览器_报出它的_pid` | ✅ | ❌ 拿到 `None` |
+    /// | `持久_profile_被占_开之前就报错_不_spawn` | ✅ | ❌ 拿到 `LaunchDied`（预检查没看到占锁进程） |
+    ///
+    /// 两条在 CI 上的症状不一样，根因却是同一个 —— **夹具没起来**。
+    /// 这正是 #279 记过的「本机绿、CI 红」那一类。
+    ///
+    /// ## 现在的写法：只用 POSIX，且**不产生子进程**
+    ///
+    /// `sh -c 'read x' NAME ARG...` —— `NAME` 变 `$0`，其余是位置参数，
+    /// 于是 argv 是 `sh -c read x fake-browser --user-data-dir=<profile>`，
+    /// 而 shell 自己**阻塞在读 stdin 上**等。
+    ///
+    /// ✔️ 比 `sleep` 好的两个地方：
+    /// - **没有子进程** ⇒ `kill` 之后不会留一个孤儿 `sleep 30` 在 CI 机器上
+    /// - 不依赖 `sleep` 这个外部命令在哪
+    ///
+    /// ⚠️ **stdin 必须是 `piped()`**：继承（默认）的话 CI 上 stdin 常常是
+    /// `/dev/null`，`read` 立刻 EOF、shell 当场退出（实测）。而且那个 pipe 的写端
+    /// 存在 `Child.stdin` 里 —— **不要 `take()` 它**，一 take 就关掉写端、同样退出。
+    #[cfg(unix)]
+    fn spawn_profile_holder(profile: &Path) -> std::process::Child {
+        let child = std::process::Command::new("sh")
+            .args(["-c", "read x", "fake-browser"])
+            .arg(format!("--user-data-dir={}", profile.display()))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn 假浏览器");
+        // 给它一点时间 exec 完（fork 与 exec 之间看到的还是父进程的镜像）
+        std::thread::sleep(Duration::from_millis(300));
+        child
+    }
+
+    /// ⭐ 锁指向一个活着的、真用这个 profile 的进程 ⇒ 把它的 pid 报出来。
+    ///
+    /// 这就是「再也不用等 15 秒猜」的那一步：pid 白写在锁文件里。
+    #[test]
+    #[cfg(unix)]
+    fn 锁指向活着的浏览器_报出它的_pid() {
+        let dir = tempdir("live-lock");
+        let mut child = spawn_profile_holder(&dir);
+        let want = child.id();
+        std::os::unix::fs::symlink(format!("some-host-{want}"), dir.join("SingletonLock"))
+            .expect("造锁文件");
+
+        let got = super::profile_lock_holder(&dir);
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(
+            got,
+            Some(want),
+            "应该认出 pid {want}（它的命令行里带着 --user-data-dir）"
+        );
+    }
+
+    /// ⭐⭐ **持久 profile 被占时，开之前就要报**（#385）
+    ///
+    /// 这是整条链上最值钱的一条：它把「等 15 秒然后报个假原因」直接变成
+    /// 「不 spawn、零等待、说清是谁占着」。
+    ///
+    /// ## 判据为什么要求「不 spawn」
+    ///
+    /// 假浏览器脚本是 `exit 0` —— 如果真的漏过了预检查、走到 spawn，
+    /// 错的会是 `LaunchDied`（进程秒退），而不是 `ProfileLocked`。
+    /// 两个错误分得很开，所以只要错误类型对，就能证明**那一刻根本没 spawn**。
+    #[test]
+    #[cfg(unix)]
+    fn 持久_profile_被占_开之前就报错_不_spawn() {
+        // ⚠️ 这条也会走到 `register` 以外的地方，但为了不跟别家抢全局表，还是串行
+        let _g = crate::browser::TEST_SERIAL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+
+        let (script, base) = fake_browser("#!/bin/sh\nexit 0\n");
+        let profile = tempdir("locked-profile");
+
+        // 造一个「活着的、正用着这个 profile 的浏览器」
+        let mut holder = spawn_profile_holder(&profile);
+        let holder_pid = holder.id();
+        std::os::unix::fs::symlink(
+            format!("some-host-{holder_pid}"),
+            profile.join("SingletonLock"),
+        )
+        .expect("造锁文件");
+
+        let spec = BrowserSpec {
+            name: "Fake".into(),
+            path: script,
+        };
+        let mut opts = OpenOptions::headless_url("http://127.0.0.1:1/");
+        opts.profile = Some(profile.clone());
+
+        let t0 = Instant::now();
+        let err = super::open(&spec, opts).expect_err("profile 被占必须失败");
+        let elapsed = t0.elapsed();
+
+        let _ = holder.kill();
+        let _ = holder.wait();
+        let _ = std::fs::remove_dir_all(&profile);
+        let _ = std::fs::remove_dir_all(&base);
+
+        match &err {
+            BrowserError::ProfileLocked { profile: p, pid } => {
+                assert_eq!(*pid, holder_pid, "要报出真正占着锁的 pid");
+                assert!(
+                    p.contains(&format!("legion-locked-profile-{}", std::process::id())),
+                    "要报出是哪个 profile，实际：{p}"
+                );
+            }
+            other => panic!(
+                "必须是 ProfileLocked（预检查在 spawn 之前），实际是 {other:?}\nDisplay：{other}"
+            ),
+        }
+
+        // 预检查是纯文件读 + 一次 ps ⇒ 应该是**毫秒级**，连 CDP 都不碰
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "等了 {elapsed:?} —— 预检查应该是毫秒级，这个耗时意味着它去 spawn 了"
+        );
+    }
+
+    /// 同样的条件下，**临时 profile 不受影响** —— 临时目录每次都是新的，不可能被占。
+    ///
+    /// 这条挡「把预检查加到了不该加的地方」：真那么改的话，
+    /// guest 模式（不传 profile）会开始误报。
+    #[test]
+    #[cfg(unix)]
+    fn 临时_profile_不做占用检查() {
+        let _g = crate::browser::TEST_SERIAL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (script, base) = fake_browser("#!/bin/sh\nexit 3\n");
+        let spec = BrowserSpec {
+            name: "Fake".into(),
+            path: script,
+        };
+        let err = super::open(&spec, OpenOptions::headless_url("http://127.0.0.1:1/"))
+            .expect_err("立刻退出必须失败");
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(
+            !matches!(err, BrowserError::ProfileLocked { .. }),
+            "临时 profile 不该报 ProfileLocked，实际：{err}"
+        );
     }
 
     /// ⭐⭐ **默认无头** —— 这条是 2026-11-10 改动的主判据。

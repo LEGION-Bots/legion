@@ -13,12 +13,21 @@ use std::time::{Duration, Instant};
 
 use super::*;
 
-/// ⚠️ **一把模块级共享锁** —— 这些测试都操作同一个进程内全局表，
-/// 并行跑会互相清空（第一版每个测试各声明一把 static，等于没锁）。
-static SERIAL: Mutex<()> = Mutex::new(());
+/// 一个「没有 stderr」的占位 —— 这些用例只关心进程 / 目录，不关心诊断内容。
+///
+/// （真正验 stderr 保留的是 `launch.rs` 里那几条 `启动即退出` 用例。）
+fn no_stderr() -> crate::browser::launch::StderrTail {
+    crate::browser::launch::StderrTail::capture(None)
+}
 
+/// ⚠️ **共享锁在 `browser` 模块级**（`TEST_SERIAL`）—— 不是这里私有的。
+///
+/// 理由：`launch` 的用例也会 `open()` → `register()`，写同一张全局表。
+/// 两把锁 = 没锁。详见 `browser/mod.rs` 里 `TEST_SERIAL` 的注释。
 fn serial() -> std::sync::MutexGuard<'static, ()> {
-    SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+    crate::browser::TEST_SERIAL
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
 }
 
 /// 起一个**能自己睡一会儿的假浏览器**（不依赖装了哪个浏览器）。
@@ -147,7 +156,14 @@ fn close_all_kills_spawned_and_removes_temp_profiles() {
         let profile = tmp_profile(&format!("a{i}"));
         profiles.push(profile.clone());
         // 端口随便给（不重复即可）—— 表里只拿它当 key
-        register(child, ProcessGroup::none(), 19000 + i as u16, profile, true);
+        register(
+            child,
+            ProcessGroup::none(),
+            19000 + i as u16,
+            profile,
+            true,
+            no_stderr(),
+        );
     }
     assert_eq!(count(), base + 2);
 
@@ -175,8 +191,22 @@ fn close_by_port_only_affects_that_one() {
     let b = spawn_live_sleeper(60);
     let pa = tmp_profile("pa");
     let pb = tmp_profile("pb");
-    register(a, ProcessGroup::none(), 19100, pa.clone(), true);
-    register(b, ProcessGroup::none(), 19101, pb.clone(), true);
+    register(
+        a,
+        ProcessGroup::none(),
+        19100,
+        pa.clone(),
+        true,
+        no_stderr(),
+    );
+    register(
+        b,
+        ProcessGroup::none(),
+        19101,
+        pb.clone(),
+        true,
+        no_stderr(),
+    );
 
     assert!(close_by_port(19100), "应该找到 19100");
     assert_eq!(count(), 1, "只该剩一个");
@@ -201,7 +231,14 @@ fn reap_cleans_profile_of_already_exited_child() {
     // 起一个立刻退出的
     let child = spawn_sleeper(0);
     let profile = tmp_profile("quick");
-    register(child, ProcessGroup::none(), 19200, profile.clone(), true);
+    register(
+        child,
+        ProcessGroup::none(),
+        19200,
+        profile.clone(),
+        true,
+        no_stderr(),
+    );
 
     // 等它真的退出
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -217,6 +254,7 @@ fn reap_cleans_profile_of_already_exited_child() {
             19201,
             tmp_profile("keeper"),
             true,
+            no_stderr(),
         );
         close_by_port(19201);
         std::thread::sleep(Duration::from_millis(150));
@@ -224,7 +262,14 @@ fn reap_cleans_profile_of_already_exited_child() {
 
     // 再来一次 register 触发 reap（这时 19200 那条如果还在，会被回收）
     let kick = spawn_live_sleeper(30);
-    register(kick, ProcessGroup::none(), 19202, tmp_profile("kick"), true);
+    register(
+        kick,
+        ProcessGroup::none(),
+        19202,
+        tmp_profile("kick"),
+        true,
+        no_stderr(),
+    );
     close_by_port(19202);
 
     close_all();
