@@ -365,7 +365,7 @@
                     isActive={view.agent?.id === a.id}
                     onclick={() => bus.emit({ type: "agent/select", agentId: a.id })}
                     tooltipContent={a.name}
-                    class="h-auto py-1.5 group-data-[collapsible=icon]:p-0!"
+                    class="h-auto py-1.5 group-data-[collapsible=icon]:rounded-full! group-data-[collapsible=icon]:p-0! group-data-[collapsible=icon]:data-active:bg-transparent!"
                   >
                     <!--
                       ⚠️ Avatar 不带 `rounded-*`：折叠态（`collapsible=icon`）时
@@ -373,41 +373,56 @@
                       看着「没居中」。
                     -->
                     <!--
-                      ⭐ 选中时头像**沉下去**（2026-11-11）
+                      ⭐ 收起态用**圈**表达状态，不用底色块（2026-11-11 煊定的）
 
-                      ## 问题
+                      > 收起状态下 头像 hover 不用底色了，用白色的圈或者一定灰度的圈
+                      > 来表示 hover 就可以了
 
-                      shadcn 里 `--muted`（Avatar 底）和 `--sidebar-accent`（选中项底）
-                      **是同一个值** `oklch(0.269 0 0)` ⇒ **选中那一项的头像整个消失在
-                      背景里**，只剩一个字（煊：「Avatar 的背景颜色跟选中的底色一样，
-                      有点怪」）。
+                      ## 两种状态，一种语言
 
-                      官方的 `Avatar.Root` 有 `after:border after:border-border` 兜底，
-                      但那是 `1px oklch(1 0 0 / 0.1)`（白 10%）—— 暗色下量都量不出来。
+                      | 状态 | 收起态（rail） | 展开态 |
+                      |---|---|---|
+                      | 常态 | 无圈 | 无圈 |
+                      | hover | **灰圈** 2px | 底色 `--sidebar-accent` |
+                      | 选中 | **暖橙圈** 2px | 底色 + 粗体字 |
 
-                      ## 解法：换底色，不描边
+                      收起态**连底色块都不要**（按钮的 `hover:` / `data-active:` 背景
+                      被 `bg-transparent!` 压掉了）—— 只剩 32px 的圆，干净。
 
-                      ```
-                      未选中   Avatar --muted(0.269)  在 透明/侧栏底(0.205) 上 → 亮一点 ✅
-                      选中     Avatar --sidebar(0.205) 在 选中底(0.269) 上     → 暗一点 ✅
-                      ```
+                      ## 为什么收起态不用底色
 
-                      **两个状态都有对比，方向还相反** —— 头像在选中的时候「沉下去」，
-                      跟选中块形成层次。比描边干净，也不会额外占地方。
+                      rail 只有 64px，「一块 32px 的圆角方块」跟「圆头像」形状不搭，
+                      而且方块比圆大一圈，看着像**光晕**而非选中。圈直接画在圆的边上，
+                      形状统一、不多占地方。
 
-                      ## ⚠️ 试过但否掉的：`ring-2 ring-sidebar`（挖空环）
+                      ## 颜色
 
-                      想法是「用侧栏底色在头像外圈画 2px，永远跟背景隔开」。
-                      **实测不行**：它跟 Avatar 自带的 `after:border` 叠成**两层环**
-                      （一深一浅），看着脏；而且 ring 是往外画的，32px 头像变成 36px
-                      外径，把 `gap-1` 的 4px 间距吃掉大半 ⇒ 两个头像**反而更黏**。
+                      · 选中：`--accent`（暗 #f5a524 / 浅 #9c6400）—— 品牌强调色
+                      · hover：`--ring`（暗 oklch 0.556 / 浅 0.708）—— 降一档的灰
+                        ⚠️ 不用 `--sidebar-border`：它在暗色是 `white 10%`，
+                        在 32px 的头像上几乎量不出来，当 hover 提示太淡。
+                        ⚠️ 也不用 `--muted-foreground`（暗 0.708）：实测**比橙圈还亮**，
+                        hover 抢了选中的戏。判据：**hover 的视觉重量必须低于选中。**
 
-                      判据：**修「分不清」优先改色差，而不是加描边** ——
-                      加描边是给已经看不清的东西再加一层线，只会更乱。
+                      ## ⚠️ `bg-muted!` 必须带 `!`
+
+                      未选中/选中的底色切换和 hover 底色是 shadcn 组件自带的
+                      （`in-data-[active]:bg-sidebar` / `group-hover/menu-button:bg-sidebar`），
+                      收起态要把它们**压回去**，不加 `!` 优先级不够。
+
+                      ⚠️ 也不能让它保持 `--sidebar`(0.205)：收起态没有底色块了，
+                      侧栏底就是 0.205，头像也 0.205 ⇒ **完全看不见**。
+
+                      ## 踩过的坑（留个记号）
+
+                      1. `ring-2`（往外画）被 `MenuButton` 的 `overflow-hidden` 裁成两段弧
+                         （32 + 2×2 = 36 > 32）
+                      2. `ring-inset` 挂 `Avatar.Root` 上完全看不见 —— 它被 `Avatar.Fallback`
+                         的底色盖住了。**inset 阴影要挂在「看得见底色的那一层」。**
                     -->
                     <Avatar.Root class="size-8 shrink-0">
                       <Avatar.Fallback
-                        class="text-xs transition-colors group-hover/menu-button:bg-sidebar in-data-[active]:bg-sidebar group-data-[collapsible=icon]:in-data-[active]:ring-2 group-data-[collapsible=icon]:in-data-[active]:ring-inset group-data-[collapsible=icon]:in-data-[active]:ring-[var(--accent)]"
+                        class="text-xs transition-[background-color,box-shadow] duration-150 group-hover/menu-button:bg-sidebar in-data-[active]:bg-sidebar group-data-[collapsible=icon]:bg-muted! group-data-[collapsible=icon]:group-hover/menu-button:ring-2 group-data-[collapsible=icon]:group-hover/menu-button:ring-inset group-data-[collapsible=icon]:group-hover/menu-button:ring-[var(--ring)] group-data-[collapsible=icon]:in-data-[active]:ring-2 group-data-[collapsible=icon]:in-data-[active]:ring-inset group-data-[collapsible=icon]:in-data-[active]:ring-[var(--accent)] group-data-[collapsible=icon]:in-data-[active]:group-hover/menu-button:ring-[var(--accent)]"
                         >{a.avatar}</Avatar.Fallback
                       >
                     </Avatar.Root>
@@ -447,8 +462,19 @@
                     侧栏伙伴、聊天消息行、聊天标题栏全是正圆。
                     同一个界面里两种头像形状 = 看起来像没做完。
                   -->
+                  <!--
+                    ⚠️ 收起态 hover 用**圈**，不是底色（2026-11-11）
+
+                    跟伙伴头像同一个原因：头像底 `--muted`(0.269) 跟按钮的
+                    hover 底 `--sidebar-accent`(0.269) **同色**，而且头像把按钮
+                    盖满了 ⇒ 底色藏在后面，hover 完全看不见。
+
+                    `ring` 是 inset box-shadow，画在头像自己的底色之上 ⇒ 看得见。
+                  -->
                   <Avatar.Root class="size-8 shrink-0">
-                    <Avatar.Fallback>
+                    <Avatar.Fallback
+                      class="transition-[box-shadow] duration-150 group-data-[collapsible=icon]:group-hover/menu-button:ring-2 group-data-[collapsible=icon]:group-hover/menu-button:ring-inset group-data-[collapsible=icon]:group-hover/menu-button:ring-[var(--ring)]"
+                    >
                       {(account.info.name ?? "?").slice(0, 1)}
                     </Avatar.Fallback>
                   </Avatar.Root>
