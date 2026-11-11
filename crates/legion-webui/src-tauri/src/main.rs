@@ -675,6 +675,8 @@ mod hotkey_cmds;
 mod logging_bridge;
 /// ⭐ 偏好设置的 IPC 转发（业务在 `legion_core::preferences`）。
 mod pref_cmds;
+/// ⭐ 退出确认 —— 拦 Cmd+Q，先问一句再退（见文件头：为什么必须在 Rust 侧）。
+mod quit_guard;
 /// ⭐ MCP 订阅源 + hub 缓存的转发（#355 P2）
 mod registry_cmds;
 mod todo_cmds;
@@ -993,6 +995,19 @@ fn main() {
     };
 
     let app = tauri::Builder::default()
+        /*
+         * ⭐⭐ **退出要确认**（2026-11-11 用户要求）
+         *
+         * Cmd+Q 是 macOS 的**应用菜单**快捷键，AppKit 在菜单层就吃掉了 ——
+         * webview 的 `keydown` 根本收不到，所以**纯前端拦不住**。
+         *
+         * ⇒ 在这里把默认菜单里那个 `Quit` 项换成「先弹确认」的版本。
+         * ⚠️ **只换那一项**，其余菜单原样保留 —— macOS 的 Cmd+C / Cmd+V
+         * 依赖 Edit 菜单项存在，重建时漏一个就是静默失效。
+         * 详见 `quit_guard.rs` 的头注释（含“拦不住的退出路径”那张表）。
+         */
+        .menu(quit_guard::build_menu)
+        .on_menu_event(|handle, event| quit_guard::on_menu_event(handle, event.id()))
         // ⭐ **主窗口在这里建**（不在 tauri.conf.json）—— 因为要挂 `on_navigation`。
         //    见 `build_main_window` 的注释（为什么必须拦、拦什么）。
         .setup(|app| {
