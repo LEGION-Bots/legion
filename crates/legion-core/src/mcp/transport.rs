@@ -505,6 +505,27 @@ mod tests {
     //
     // ⚠️ 这条测试**必须真起进程**（不能 mock）—— 它验的就是真实的进程语义。
 
+    /// 进程组里的所有进程 —— **包括孙进程**。
+    ///
+    /// ⚠️ 这是测试自己的尺子（跟被测代码无关），所以照旧只靠 `ps`。
+    #[cfg(unix)]
+    fn group_members(pgid: i32) -> Vec<i32> {
+        use std::process::Command;
+        let out = Command::new("ps")
+            .args(["-o", "pid=,pgid=", "-A"])
+            .output()
+            .expect("ps 失败");
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|l| {
+                let mut it = l.split_whitespace();
+                let pid: i32 = it.next()?.parse().ok()?;
+                let g: i32 = it.next()?.parse().ok()?;
+                (g == pgid).then_some(pid)
+            })
+            .collect()
+    }
+
     #[cfg(unix)]
     #[test]
     fn drop_kills_the_whole_process_tree() {
@@ -521,29 +542,34 @@ mod tests {
         )
         .expect("spawn 失败");
 
-        // 等 fork 完成（bash 起子进程是异步的）
-        std::thread::sleep(Duration::from_millis(500));
-
         let pgid = t.group.raw().expect("unix 上应该有 pgid");
-        // `ps -o pid,pgid` 找出这个进程组里的所有进程 —— **包括孙进程**
-        let out = Command::new("ps")
-            .args(["-o", "pid=,pgid=", "-A"])
-            .output()
-            .expect("ps 失败");
-        let members: Vec<i32> = String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .filter_map(|l| {
-                let mut it = l.split_whitespace();
-                let pid: i32 = it.next()?.parse().ok()?;
-                let g: i32 = it.next()?.parse().ok()?;
-                (g == pgid).then_some(pid)
-            })
-            .collect();
+
+        // ⭐ 等「进程组里真有孙进程」，**不等固定 500ms**（issue #411）
+        //
+        // ## ⚠️ 为什么不能 `sleep(500ms)` 然后扫一次
+        //
+        // bash 起子进程是异步的。本机空载时 500ms 绰绰有余，但在 Linux 容器里
+        // 跑 `cargo test`（几十个测试并行抢 CPU）时不够 —— 容器里实测：
+        //
+        // ```text
+        // 前提没成立：进程组 2161 里只有 1 个进程（该有 wrapper + 2 个 sleep）。
+        // members=[2161]
+        // ```
+        //
+        // ⇒ 等条件成立（最多 5 秒）。**前提没成立时依旧 fail**，不是跳过：
+        // 一条「前提不成立就什么也没验」的测试是假绿，它比不跑还坏。
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut members = group_members(pgid);
+        while members.len() < 3 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+            members = group_members(pgid);
+        }
 
         assert!(
             members.len() >= 3,
-            "前提没成立：进程组 {pgid} 里只有 {} 个进程（该有 wrapper + 2 个 sleep）。\
-             这条测试要在「真有孙进程」时才验证得了东西。members={members:?}",
+            "前提没成立：5 秒内进程组 {pgid} 一直只有 {} 个进程（该有 wrapper + 2 个 sleep）。\n\
+             这条测试要在「真有孙进程」时才验证得了东西。members={members:?}\n\
+             ⚠️ 两种可能：容器慢（那就调大超时）/ 容器里 bash 或 sleep 起不来（看上面 stderr）。",
             members.len()
         );
 
