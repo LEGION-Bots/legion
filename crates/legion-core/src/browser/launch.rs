@@ -856,9 +856,62 @@ mod tests {
             .stderr(std::process::Stdio::null())
             .spawn()
             .expect("spawn 假浏览器");
-        // 给它一点时间 exec 完（fork 与 exec 之间看到的还是父进程的镜像）
-        std::thread::sleep(Duration::from_millis(300));
+        // ⚠️ 等「真的 exec 成 fake-browser」，**不等固定 300ms**（issue #411）
+        wait_until_exec(child.id(), "fake-browser");
         child
+    }
+
+    /// 夹具自己的「exec 完了吗」探针 —— **故意不复用 `process_cmdline`**。
+    ///
+    /// 测试的尺子不该跟被测的东西共用：一旦共用，`process_cmdline` 坏了就会
+    /// 伪装成「夹具没起来」，而「夹具没起来」又会伪装成「被测代码错了」。
+    #[cfg(unix)]
+    fn fixture_argv(pid: u32) -> Option<String> {
+        if let Ok(raw) = std::fs::read(format!("/proc/{pid}/cmdline")) {
+            return Some(String::from_utf8_lossy(&raw).replace('\0', " "));
+        }
+        let out = std::process::Command::new("ps")
+            .args(["-p", &pid.to_string(), "-o", "command=", "-ww"])
+            .output()
+            .ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).to_string())
+    }
+
+    /// 等夹具真的 `exec` 成 `marker`（最多 5 秒）。
+    ///
+    /// ## ⚠️ 为什么不能 `sleep(300ms)` 然后祈祷（issue #411）
+    ///
+    /// fork 之后、exec 之前，`/proc/{pid}/cmdline` 显示的还是**父进程**的命令行
+    /// —— exec 才会换掉地址空间。这段窗口本机通常远小于 1ms，但在 Linux 容器里
+    /// 跑 `cargo test`（几十个测试并行抢 CPU）时能超过 300ms，于是
+    /// `process_uses_profile` 扫不到 `--user-data-dir`，测试拿到 `None`。
+    ///
+    /// | 环境 | 结果 |
+    /// |---|---|
+    /// | 本地 macOS 空载（3/3） | ✅ 每次 300ms 都够 |
+    /// | CI run 4633 / 4645（容器 + 并发） | ❌ `left: None, right: Some(1819)` |
+    ///
+    /// ⇒ **等条件成立，不等固定时长**。本机零成本（第一次轮询就命中），
+    /// 容器里多等几毫秒，结果确定。
+    #[cfg(unix)]
+    fn wait_until_exec(pid: u32, marker: &str) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut last = None;
+        while Instant::now() < deadline {
+            last = fixture_argv(pid);
+            if last.as_deref().is_some_and(|a| a.contains(marker)) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!(
+            "假浏览器（pid {pid}）5 秒内没 exec 成 `{marker}` —— 夹具没就绪，这条测试验不了东西。\n\
+             最后一次看到的命令行：{last:?}\n\
+             ⚠️ 两种可能都要查：① 夹具起不来；② 连命令行都取不到（/proc 和 ps 都失败）。\n\
+             别把它当成「被测代码错了」—— 那是另一回事。"
+        );
     }
 
     /// ⭐ 锁指向一个活着的、真用这个 profile 的进程 ⇒ 把它的 pid 报出来。
