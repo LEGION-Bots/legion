@@ -1,0 +1,440 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>legion 设置 · v1 · 账户 section（重做）</title>
+<!--
+  ════════════════════════════════════════════════════════════════
+  v1 · 设置「账户」section —— 重新设计（2026-11-12）
+
+  ## 这一稿要回答什么
+  1. 账户页**到底有几块**（上一版是六组小节，一屏塞满）
+  2. 「退出登录」用什么力度（中性 / 软红 / 实心红）
+  3. 「积分」怎么摆（大数字 + 四列拆分）
+
+  ## ⭐ 这一稿是给谁看的
+  **不是最终实现** —— 是形状稿。落地的 Svelte 在
+  `crates/legion-webui/src/lib/components/settings/AccountSection.svelte`，
+  零 scoped CSS、全 shadcn 组件、数据是假的（`PREVIEW` 常量）。
+
+  ## 核心判据
+
+  ⭐ **账户页只有三块，就三块。**
+     ① 账户卡（我是谁 · 去哪管理）
+     ② 积分详情（还剩多少 · 从哪来）
+     ③ 退出登录（一条整宽）
+
+     设备 / 安全 / 密码 / 两步验证 / 导出 / 删号 —— **全不做**。
+     它们不属于「我是谁」，做了会让这一页重新长成「设置项清单」。
+
+  ⭐ **只有已登录态。**
+     legion 必须登录才能进（煊 2026-11-12），所以这一页不存在
+     「未登录」这个状态 —— 未登录的人根本到不了设置。登录页是另一个界面的事。
+
+  ⭐ **退出登录不是「危险操作」，是「离开」。**
+     红颜色够了，不用红色实心块——整页最抢眼的东西不该是退出按钮。
+     真危险的是「删除账号」，那个将来要单独做（二次确认 + 输名字）。
+
+  ## 底子
+  · token：**shadcn 标准值**（`src/tailwind.css` 的 oklch neutral 那套），
+    不是 app.css 的老 token（`--pane` / `--text-1` 那批）。
+  · 尺寸：设置面板 1120×720（`SettingsPanel.svelte`），左栏 256，内容区 864。
+  · 间距：卡片内边距 20px（`--card-spacing: spacing(5)`）、卡片间距 20px。
+
+  ## ⚠️ 版本只增不改
+  这一稿定稿后不回头改；要改就出 v2。
+
+  ## 怎么拿它当模板做下一个 section
+  见页面最底部「复用指南」那段。
+
+  ## 署名
+  t3（legion agent）· 2026-11-12
+  ════════════════════════════════════════════════════════════════
+-->
+<style>
+/* ── shadcn token（跟 src/tailwind.css 一字不差地抄过来） ──
+   ⚠️ 用 light-dark() 同时表达两套 ⇒ 加一套主题不用复制整张变量表，
+      切主题只改 color-scheme 一个属性（跟 app.css 的机制一致）。 */
+:root{
+  color-scheme: light dark;
+
+  --radius: 0.625rem;
+
+  --background:         light-dark(oklch(1 0 0),              oklch(0.145 0 0));
+  --foreground:         light-dark(oklch(0.145 0 0),          oklch(0.985 0 0));
+  --card:               light-dark(oklch(1 0 0),              oklch(0.205 0 0));
+  --card-foreground:    light-dark(oklch(0.145 0 0),          oklch(0.985 0 0));
+  --popover:            light-dark(oklch(1 0 0),              oklch(0.269 0 0));
+  --primary:            light-dark(oklch(0.205 0 0),          oklch(0.922 0 0));
+  --primary-foreground: light-dark(oklch(0.985 0 0),          oklch(0.205 0 0));
+  --secondary:          light-dark(oklch(0.97 0 0),           oklch(0.269 0 0));
+  --secondary-foreground: light-dark(oklch(0.205 0 0),        oklch(0.985 0 0));
+  --muted:              light-dark(oklch(0.97 0 0),           oklch(0.269 0 0));
+  --muted-foreground:   light-dark(oklch(0.556 0 0),          oklch(0.708 0 0));
+  --accent:             light-dark(oklch(0.97 0 0),           oklch(0.269 0 0));
+  --accent-foreground:  light-dark(oklch(0.205 0 0),          oklch(0.985 0 0));
+  --destructive:        light-dark(oklch(0.577 0.245 27.325), oklch(0.704 0.191 22.216));
+  --border:             light-dark(oklch(0.922 0 0),          oklch(1 0 0 / 10%));
+  --input:              light-dark(oklch(0.922 0 0),          oklch(1 0 0 / 15%));
+  --ring:               light-dark(oklch(0.708 0 0),          oklch(0.556 0 0));
+  --sidebar:            light-dark(oklch(0.985 0 0),          oklch(0.205 0 0));
+  --sidebar-foreground: light-dark(oklch(0.145 0 0),          oklch(0.985 0 0));
+  --sidebar-accent:     light-dark(oklch(0.97 0 0),           oklch(0.269 0 0));
+  --sidebar-accent-foreground: light-dark(oklch(0.205 0 0),   oklch(0.985 0 0));
+
+  --card-spacing: 20px;
+}
+
+*{ box-sizing:border-box; }
+body{
+  margin:0; padding:32px 24px 64px;
+  font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Segoe UI",sans-serif;
+  background:light-dark(oklch(0.96 0 0), oklch(0.09 0 0));
+  color:var(--foreground);
+  -webkit-font-smoothing:antialiased;
+  font-size:14px;
+  line-height:1.5;
+}
+
+/* ── 页面自己的脚手架（不是设计稿的一部分） ── */
+.wrap{ max-width:1180px; margin:0 auto; }
+.doc-head{ margin-bottom:24px; }
+.doc-head h1{ font-size:18px; margin:0 0 6px; letter-spacing:-.01em; }
+.doc-head p{ margin:0; color:var(--muted-foreground); font-size:13px; max-width:78ch; line-height:1.6; }
+.doc-head code, .note code{
+  font-family:ui-monospace,"SF Mono",Menlo,monospace; font-size:12px;
+  background:light-dark(oklch(0.92 0 0), oklch(0.28 0 0));
+  padding:1px 5px; border-radius:4px;
+}
+
+.toolbar{ display:flex; gap:8px; align-items:center; margin:16px 0 24px; flex-wrap:wrap; }
+.toolbar .hint{ font-size:12px; color:var(--muted-foreground); }
+.seg{
+  display:inline-flex; gap:2px; padding:2px;
+  background:light-dark(oklch(0.93 0 0), oklch(0.25 0 0));
+  border-radius:8px;
+}
+.seg button{
+  font:inherit; font-size:12px; padding:4px 12px; border:0; cursor:pointer;
+  background:transparent; color:var(--muted-foreground); border-radius:6px;
+}
+.seg button[aria-pressed="true"]{
+  background:light-dark(oklch(1 0 0), oklch(0.35 0 0));
+  color:var(--foreground); font-weight:500;
+}
+
+/* ── 模拟设置面板的内容区（1120 - 256 左栏 = 864） ── */
+.panel{
+  width:864px; max-width:100%;
+  background:var(--popover);
+  border-radius:12px;
+  box-shadow:0 0 0 1px light-dark(oklch(0 0 0 / 8%), oklch(1 0 0 / 8%)),
+             0 8px 28px light-dark(oklch(0 0 0 / 10%), oklch(0 0 0 / 45%));
+  padding:16px; /* 对应 SettingsPanel 的 p-4 */
+}
+.crumb{
+  height:56px; display:flex; align-items:center; gap:8px;
+  font-size:14px; padding-right:4px;
+}
+.crumb .sep, .crumb .dim{ color:var(--muted-foreground); }
+
+/* 内容容器：flex 竖排 gap 20px（Svelte 里是 gap-5） */
+.section{ display:flex; flex-direction:column; gap:20px; }
+
+/* ── Card ── */
+.card{
+  background:var(--card); color:var(--card-foreground);
+  border-radius:calc(var(--radius) + 2px);
+  box-shadow:0 0 0 1px light-dark(oklch(0.145 0 0 / 10%), oklch(1 0 0 / 10%));
+  padding:var(--card-spacing);
+  display:flex; flex-direction:column; gap:var(--card-spacing);
+}
+.row{ display:flex; align-items:center; gap:12px; }
+.col{ display:flex; flex-direction:column; }
+.grow{ flex:1; min-width:0; }
+
+/* ── Avatar ── */
+.avatar{
+  width:48px; height:48px; border-radius:999px; flex:0 0 auto;
+  display:flex; align-items:center; justify-content:center;
+  background:light-dark(oklch(0.94 0 0), oklch(0.32 0 0));
+  color:var(--muted-foreground);
+  font-size:16px; font-weight:500;
+}
+
+/* ── Badge ── */
+.badge{
+  display:inline-flex; align-items:center; justify-content:center;
+  height:20px; padding:0 8px; border-radius:999px;
+  font-size:12px; font-weight:500; white-space:nowrap;
+  background:var(--secondary); color:var(--secondary-foreground);
+}
+
+/* ── Button ── */
+.btn{
+  font:inherit; font-size:14px; font-weight:500;
+  display:inline-flex; align-items:center; justify-content:center; gap:6px;
+  height:32px; padding:0 10px; border-radius:8px; cursor:pointer;
+  border:1px solid transparent; background:transparent;
+  white-space:nowrap; transition:background .14s, color .14s, border-color .14s;
+}
+.btn svg{ width:14px; height:14px; }
+.btn-outline{
+  border-color:var(--border);
+  background:light-dark(oklch(1 0 0), oklch(1 0 0 / 6%));
+  color:var(--foreground);
+}
+.btn-outline:hover{ background:var(--muted); }
+.btn-primary{ background:var(--primary); color:var(--primary-foreground); }
+.btn-primary:hover{ background:light-dark(oklch(0.28 0 0), oklch(0.85 0 0)); }
+.btn-ghost{ color:var(--muted-foreground); }
+.btn-ghost:hover{ background:var(--muted); color:var(--foreground); }
+.btn-icon{ width:24px; height:24px; padding:0; border-radius:6px; }
+.btn-sm{ height:28px; font-size:12.8px; padding:0 10px; border-radius:8px; }
+.btn-lg{ height:40px; }
+
+/* 两个 danger 候选 —— 见页面底部的对比区 */
+.btn-danger-soft{
+  background:color-mix(in oklch, var(--destructive) 10%, transparent);
+  color:var(--destructive);
+}
+.btn-danger-soft:hover{
+  background:color-mix(in oklch, var(--destructive) 20%, transparent);
+}
+.btn-danger-solid{
+  background:var(--destructive); color:#fff;
+}
+.btn-danger-solid:hover{ background:color-mix(in oklch, var(--destructive) 90%, transparent); }
+
+/* ── 积分大数字 ── */
+.kicker{ display:flex; align-items:center; gap:6px; font-size:14px; color:var(--muted-foreground); }
+.kicker svg{ width:14px; height:14px; }
+.big{
+  font-size:36px; font-weight:600; letter-spacing:-.02em; line-height:1.1;
+  font-variant-numeric:tabular-nums;
+}
+.total{ font-size:14px; color:var(--muted-foreground); }
+
+.sep-line{ height:1px; background:var(--border); }
+
+.grid4{
+  display:grid; grid-template-columns:repeat(4,minmax(0,1fr));
+  column-gap:24px; row-gap:16px;
+}
+.grid4 .lab{ font-size:12px; color:var(--muted-foreground); }
+.grid4 .val{ font-size:18px; font-weight:500; font-variant-numeric:tabular-nums; margin-top:4px; }
+
+/* ── 对比区 ── */
+.compare{ display:flex; flex-direction:column; gap:12px; margin-top:8px; }
+.compare-row{ display:flex; align-items:center; gap:16px; }
+.compare-row .tag{
+  flex:0 0 148px; font-size:12px; color:var(--muted-foreground);
+}
+.compare-row .tag b{ display:block; color:var(--foreground); font-size:13px; font-weight:600; }
+.compare-row .demo{ flex:1; }
+
+h2.sect{
+  font-size:13px; font-weight:600; text-transform:uppercase; letter-spacing:.06em;
+  color:var(--muted-foreground); margin:36px 0 12px;
+}
+.note{
+  font-size:12.5px; color:var(--muted-foreground); line-height:1.7;
+  max-width:80ch; margin:8px 0 0;
+}
+pre.guide{
+  background:light-dark(oklch(0.96 0 0), oklch(0.17 0 0));
+  border:1px solid var(--border);
+  border-radius:10px; padding:16px 18px; overflow-x:auto;
+  font-family:ui-monospace,"SF Mono",Menlo,monospace;
+  font-size:12px; line-height:1.75; color:var(--foreground);
+  margin:12px 0 0;
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="doc-head">
+    <h1>v1 · 设置「账户」section —— 重新设计</h1>
+    <p>
+      上一版把账户页做成了六组设置项（额度 / 设备 / 安全 / 数据 / 危险操作），一屏塞满。
+      煊 2026-11-12 定：<strong>账户页只有三块</strong> —— 账户卡、积分详情、退出登录。
+      这一稿就是那三块。落地代码在
+      <code>crates/legion-webui/src/lib/components/settings/AccountSection.svelte</code>。
+    </p>
+  </div>
+
+  <div class="toolbar">
+    <div class="seg" role="group" aria-label="主题">
+      <button type="button" data-mode="auto"  aria-pressed="true">跟随系统</button>
+      <button type="button" data-mode="light" aria-pressed="false">浅色</button>
+      <button type="button" data-mode="dark"  aria-pressed="false">深色</button>
+    </div>
+    <span class="hint">切主题只改一个 <code>color-scheme</code> —— 跟 legion 里的机制一致</span>
+  </div>
+
+  <!-- ══════════ 设计稿本体 ══════════ -->
+  <div class="panel">
+    <div class="crumb">
+      <span class="dim">设置</span>
+      <span class="sep">›</span>
+      <span>我的账户</span>
+    </div>
+
+    <div class="section">
+
+      <!-- ① 账户卡 -->
+      <div class="card">
+        <div class="row">
+          <div class="avatar">煊</div>
+          <div class="col grow" style="gap:4px">
+            <div class="row" style="gap:6px">
+              <span style="font-size:16px;font-weight:500">煊</span>
+              <button class="btn btn-ghost btn-icon" aria-label="修改资料">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                     stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/>
+                </svg>
+              </button>
+              <span class="badge">高级版</span>
+            </div>
+            <span style="font-size:14px;color:var(--muted-foreground)">个人版</span>
+          </div>
+          <button class="btn btn-outline btn-sm">
+            前往管理中心
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                 stroke-linecap="round" stroke-linejoin="round">
+              <path d="M7 7h10v10"/><path d="M7 17 17 7"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- ② 积分详情 -->
+      <div class="card">
+        <div class="col" style="gap:20px">
+
+          <div class="row" style="align-items:flex-start;gap:16px">
+            <div class="col grow" style="gap:6px">
+              <div class="kicker">
+                剩余积分
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                     stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>
+                </svg>
+              </div>
+              <div class="row" style="align-items:baseline;gap:4px">
+                <span class="big">8,659.23</span>
+                <span class="total">/ 9,800</span>
+              </div>
+            </div>
+            <button class="btn btn-primary btn-sm">购买积分</button>
+          </div>
+
+          <div class="sep-line"></div>
+
+          <div class="grid4">
+            <div><div class="lab">套餐基础积分</div><div class="val">3,559.23</div></div>
+            <div><div class="lab">套餐赠送积分</div><div class="val">5,000</div></div>
+            <div><div class="lab">购买积分</div><div class="val">0</div></div>
+            <div><div class="lab">平台奖励积分</div><div class="val">100</div></div>
+          </div>
+
+        </div>
+      </div>
+
+      <!-- ③ 退出登录 —— 默认用软红（见下方对比区说明） -->
+      <button class="btn btn-lg btn-danger-soft" style="width:100%;margin-top:4px">退出登录</button>
+
+    </div>
+  </div>
+
+  <!-- ══════════ 两个 danger 候选对比 ══════════ -->
+  <h2 class="sect">「退出登录」的三种力度 —— 请拍一个</h2>
+  <p class="note">
+    shadcn 里这个变体的名字叫 <code>destructive</code>（<strong>不叫 danger</strong>，
+    button / badge 两处都是这个名字）。而它默认的形态就是<strong>软红</strong>；
+    实心红要自己加类覆盖。上面那个稿默认选了软红。
+  </p>
+
+  <div class="compare">
+    <div class="compare-row">
+      <div class="tag"><b>A · 软红（默认）</b>bg-destructive/10</div>
+      <div class="demo"><button class="btn btn-lg btn-danger-soft" style="width:100%">退出登录</button></div>
+    </div>
+    <div class="compare-row">
+      <div class="tag"><b>B · 实心红</b>bg-destructive</div>
+      <div class="demo"><button class="btn btn-lg btn-danger-solid" style="width:100%">退出登录</button></div>
+    </div>
+    <div class="compare-row">
+      <div class="tag"><b>C · 中性描边</b>上一版用的</div>
+      <div class="demo"><button class="btn btn-lg btn-outline" style="width:100%;color:var(--muted-foreground)">退出登录</button></div>
+    </div>
+  </div>
+
+  <p class="note">
+    <strong>我倾向 A。</strong>
+    软红已经把「这是离开 / 不可逆」说清楚了，又不抢戏；
+    实心红在深色下饱和度很高，整页最抢眼的东西会变成退出按钮 —— 而用户进设置是来看自己还剩多少积分的。
+    实心红留给真正的不可逆操作（删号那种，将来要加二次确认）。
+  </p>
+
+  <!-- ══════════ 复用指南 ══════════ -->
+  <h2 class="sect">复用指南 —— 下一个 section 怎么照着做</h2>
+  <p class="note">
+    煊说「后面重做其他 section 可以复用」。照下面这五步走，
+    出来的一定跟这一稿同族，不用每次重新想间距和字号。
+  </p>
+
+<pre class="guide">① 骨架 —— 直接用这三段，别自己发明
+   .panel            = 864px 宽（1120 面板 - 256 左栏），padding 16px
+   .crumb            = 56px 高的面包屑（"设置 › 当前 section"）
+   .section          = flex 竖排，gap 20px   ← 所有 section 的统一节奏
+
+② 每块内容都包在 .card 里，不要裸着排
+   padding: var(--card-spacing) = 20px
+   圆角: calc(var(--radius) + 2px)   描边: 1px 半透明 ring，不用 border
+
+③ 间距只从这两档取
+   卡片之间 20px（gap-5）    卡片内部 20px（--card-spacing）
+   文字之间 4/6px，分组之间 16px —— 别出现 13px、18px 这种即兴值
+
+④ 文案一律走 t()，不要硬编码中文
+   src/lib/i18n/messages/zh.ts + en.ts 两处都要加
+   假数据里的演示名字要注 i18n-exempt: 理由
+
+⑤ 闸门跑完再交
+   npm run typecheck && npm run check:i18n && npm run check:tokens && npm test
+   ⚠️ 裸 button 元素会被 check:tokens 拦 —— 连铅笔那种图标钮也用 Button
+
+⚠️ 反例（上一版踩过的）
+   · 把每个可配置项做成一行「标题 + 说明 + 右侧控件」→ 会长成设置项清单
+   · 一页塞六个分组 → 用户的视线找不到落点
+   · 为了"看起来专业"加分隔线 → 底色差已经分层了，加线就三重分隔</pre>
+
+  <p class="note" style="margin-top:20px">
+    落地代码：<code>crates/legion-webui/src/lib/components/settings/AccountSection.svelte</code>（约 175 行，零 scoped CSS）<br>
+    假数据集中在文件顶上的 <code>PREVIEW</code> 常量 —— 接真实账号时整块换成 <code>account.info</code>，渲染代码一行不动。<br>
+    版本：v1 · 2026-11-12 · t3
+  </p>
+
+</div>
+
+<script>
+// 主题切换 —— 跟 legion 里同一个机制：只改 color-scheme
+const root = document.documentElement;
+const buttons = [...document.querySelectorAll('.seg button')];
+
+function apply(mode) {
+  root.style.colorScheme = mode === 'auto' ? 'light dark' : mode;
+  for (const b of buttons) {
+    b.setAttribute('aria-pressed', String(b.dataset.mode === mode));
+  }
+}
+
+for (const b of buttons) {
+  b.addEventListener('click', () => apply(b.dataset.mode));
+}
+</script>
+</body>
+</html>
