@@ -533,8 +533,19 @@
       第一版换壳时漏了这两条 utility，结果输入框**撑满整个面板宽**，
       而消息还是窄的那一列 ⇒ 视觉上输入框比内容宽出一大截（煊截图打脸）。
     -->
+    <!--
+      ⚠️ **不给 `bg-card`**（2026-11-11 煊：「双底色…感觉怪怪的」）
+
+      官方 `InputGroup.Root` 自带 `dark:bg-input/30` —— 暗色下是半透明底，
+      能透出下面一层的底色。我又叠了一个 `bg-card`（不透明）⇒ 输入框变成
+      一块跟背景脱节的深色板子。
+
+      ⚠️ `h-auto` 必须给（`InputGroup.Root` 自带 `h-8` 会把 Milkdown 压死，
+         而它的 `has-[>textarea]:h-auto` 对 `<div>` 不生效）。
+      ⚠️ `w-[var(--content-w)]` + `mx-auto` 必须给（跟消息流等宽并居中）。
+    -->
     <InputGroup.Root
-      class="bg-card h-auto w-[var(--content-w,min(92%,860px))] mx-auto rounded-xl px-3 py-2"
+      class="h-auto w-[var(--content-w,min(92%,860px))] mx-auto rounded-xl px-3 py-2"
       data-resize-edge
     >
       <MarkdownInput
@@ -562,8 +573,9 @@
                `MarkdownInput` 内部的 `disabled` prop 它看不见。
           -->
           <InputGroup.Button
-            variant="ghost"
-            size="icon-xs"
+            variant="outline"
+            size="icon-sm"
+            class="rounded-full"
             aria-label={t().editor.attach}
             title={t().editor.attach}
             disabled={!agent}
@@ -585,7 +597,7 @@
           -->
           <InputGroup.Button
             variant="default"
-            size="icon-xs"
+            size="icon-sm"
             class="rounded-full"
             aria-label={t().editor.submit}
             title={t().editor.submit}

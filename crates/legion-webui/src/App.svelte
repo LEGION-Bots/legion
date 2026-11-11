@@ -503,7 +503,18 @@
 
         原来的 `Element Plus` 式「每个面板都要有框」是老的视觉语言。
       -->
-      <div class="bg-card flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl">
+      <!--
+        ⚠️ **没有 `bg-card`**（2026-11-11 煊：「双底色…chatpane 最好不要有自己的底色，
+           吃上主区域的背景色」）
+
+        叠了三层底色：`body`（老 token `--bg`）→ `Sidebar.Inset`（shadcn `--background`）
+        → 这里（`--card`）。第三层是多余的 —— 聊天区本身就是内容区的全部，
+        它不需要「浮在内容区之上」。
+
+        去掉之后气泡（`--muted`）和输入框（`--input/30`）自己会在 `--background`
+        上浮起来，层次靠它们表达，而不是靠一块整片换色。
+      -->
+      <div class="flex min-w-0 flex-1 flex-col overflow-hidden">
         {#if view.agent}
           {@const agent = view.agent}
           <ChatPane
