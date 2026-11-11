@@ -49,37 +49,8 @@ initTheme();
  */
 const isViewer = window.location.pathname === "/doc";
 
-/**
- * ⭐ 两个 **只在 dev 模式存在**的试穿页（2026-11-11）
- *
- * | 路径 | 文件 | 看什么 |
- * |---|---|---|
- * | `/demo` | `DemoShadcn.svelte` | shadcn 拼出 legion 全界面的样子 |
- * | `/demo-sidebar` | `DemoSidebarSettings.svelte` | 用 shadcn `sidebar` 重做设置面板左栏 |
- *
- * ⚠️ 用 `import.meta.env.DEV` 包起来而不是直接挂：
- *    · 静态 import 会进依赖图（除非 tree-shake 掉）
- *    · prod 里访问拿到空白页比拿到能用的 demo 更糟 ——
- *      前者是 bug，后者是信息泄露（把内部试验田暴露给用户）
- *
- * ⇒ dev 下动态 import（不污染启动路径），prod 下回落到 App。
- *
- * 🗑️ **归宿**：真实界面迁完后删掉（#386）。
- */
-const isDemo = import.meta.env.DEV && window.location.pathname === "/demo";
-const isSidebarDemo = import.meta.env.DEV && window.location.pathname === "/demo-sidebar";
-
-let app;
-if (isSidebarDemo) {
-  const { default: DemoSidebarSettings } = await import("./DemoSidebarSettings.svelte");
-  app = mount(DemoSidebarSettings, { target: document.getElementById("app")! });
-} else if (isDemo) {
-  const { default: DemoShadcn } = await import("./DemoShadcn.svelte");
-  app = mount(DemoShadcn, { target: document.getElementById("app")! });
-} else {
-  app = mount(isViewer ? ViewerApp : App, {
-    target: document.getElementById("app")!,
-  });
-}
+let app = mount(isViewer ? ViewerApp : App, {
+  target: document.getElementById("app")!,
+});
 
 export default app;

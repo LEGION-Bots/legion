@@ -68,20 +68,8 @@ const EXEMPT_FILES = [
   // ⚠️ 只豁免这一个文件；`App.svelte` 里的调用点**逐个注了 `i18n-exempt`**，
   //    因为那个文件里其余文案都是真 UI。
   "lib/perf.ts",
-  // shadcn 试穿稿（2026-11-11，#386 Phase 2）—— 同性质：dev-only 挂载页
-  // （`main.ts` 里用 `import.meta.env.DEV` 包着，prod 访问 /demo 拿不到它）。
-  //
-  // 里面的中文是**模拟真实界面的假数据**：伙伴名（阿呆 / er / 小月）、
-  // 对话气泡、工具卡标题、右栏的统计说明。
-  //
-  // ⚠️ 它**不是产品 UI**，是「换完 shadcn 之后长什么样」的展示页。
-  //    真实界面迁完后这个文件会删掉（#386），那时的文案才需要走 t()。
-  //    所以给它逐句加 `i18n-exempt` 是浪费 —— 一个文件级豁免就够。
-  "DemoShadcn.svelte",
-  // shadcn sidebar 试穿稿（2026-11-11）—— 同性质：dev-only 挂载页（`/demo-sidebar`）。
-  // 里面是「用 shadcn 的 sidebar 重做设置面板左栏」的展示内容，
-  // 文案是模拟的，不是产品 UI。定稿后这个文件会删。
-  "DemoSidebarSettings.svelte",
+  // ⭐ 两个 shadcn 试穿稿的豁免已在 2026-11-11 删掉（文件物理删除、路由拆了）。
+  //    （历史：`DemoShadcn` 的 `/demo`、`DemoSidebarSettings` 的 `/demo-sidebar`）
   // ⭐ `App2.svelte` 的豁免已在 2026-11-11 转正时删掉 ——
   //    它改名成了 `App.svelte`，里面的文案逐条换成了 `t()`。
   //    （历史：那是「按 shadcn sidebar-07 搭的三栏骨架」，数据全假。）
