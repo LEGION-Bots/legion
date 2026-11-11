@@ -11,6 +11,8 @@
   import { fmtDay } from "$lib/records/date";
   import RecordsDialog from "$lib/records/RecordsDialog.svelte";
   import { hotkeyTip } from "$lib/hotkeys/hotkeyTip";
+  import { onMount } from "svelte";
+  import { probe, probeSwitch, preview, stackLines } from "$lib/dev/focus-probe";
 
   /**
    * 聊天栏 —— ⭐ 2026-10-16 起它是**右侧那张融合 card 的左半**。
@@ -133,6 +135,27 @@
    */
   let inputApi: MarkdownInputApi | null = $state(null);
 
+  /*
+   * 🔬 **探针：ChatPane 的挂载 / 销毁**（2026-11-11，dev only）。
+   *
+   * 这是失焦的**第一嫌疑**：模板里 `{#if !view.agent} … {:else} <ChatPane/>`，
+   * 只要 `view.agent` 闪一下 null，整个面板（含 `MarkdownInput`）就被销毁重建。
+   * 新 DOM 节点 ⇒ **焦点必丢**，而且 `lastAgentId` 被重置 ⇒ 下一帧会把草稿
+   * 当成「首次挂载」再 `take()` 一次（而 `take` 是取出即删）⇒ **输入框被清空**。
+   *
+   * ⇒ 这条日志只要出现一次，整个病因就钉死了。
+   */
+  onMount(() => {
+    probe("ChatPane MOUNTED", { agentId: agent?.id ?? null });
+    return () => {
+      probe("ChatPane DESTROYED", {
+        agentId: agent?.id ?? null,
+        hadInputApi: !!inputApi,
+        lastAgentId: lastAgentId ?? null,
+      });
+    };
+  });
+
   /* ══════════════════════════════════════════════════════════
      ⭐ 每个 agent 各一份草稿（#348，煊 2026-11-10 拍板 B）
      ══════════════════════════════════════════════════════════
@@ -165,7 +188,10 @@
     if (id === lastAgentId) return; // 没变（effect 会因无关依赖重跑）
 
     // API 还没挂上（首帧）⇒ 先不动 lastAgentId，等 inputApi 就绪再处理
-    if (!inputApi) return;
+    if (!inputApi) {
+      probe("switch effect: wait for api", { id, lastAgentId: lastAgentId ?? null });
+      return;
+    }
 
     const prev = lastAgentId;
     lastAgentId = id;
@@ -175,13 +201,53 @@
      *    （它是常驻实例，不会被重建）。
      *    顺序：先 save 旧的、再 take 新的，**不能反**（见 `switchDraft` 注释）。
      */
-    const next = switchDraft(
-      drafts,
-      prev,
-      id,
-      prev === undefined ? "" : inputApi.getMarkdown(),
-    );
-    inputApi.setMarkdown(next);
+    const before = prev === undefined ? "" : inputApi.getMarkdown();
+
+    /* 🔬 时间基准：用户眼里「切 agent 了」的那一瞬（本轮复现的时间轴原点） */
+    probeSwitch(id);
+
+    const next = switchDraft(drafts, prev, id, before);
+
+    /*
+     * 🔬 **这条日志是整个探针最值钱的一行**。
+     *
+     * 它同时能否掉三个假设：
+     *   `from === null`  ⇒ 是**首次挂载**（说明 ChatPane 重挂过），不是真切换
+     *   `wiped: true`    ⇒ 本来有内容、切完变空 ⇒ **草稿被吞了**（`take` 取出即删）
+     *   `next` 的 len   ⇒ 剩下的内容到底是多少字（对「只留了一半」直接量出来）
+     */
+    probe("switchDraft", {
+      from: prev ?? null,
+      to: id,
+      before: preview(before),
+      next: preview(next),
+      /** ⭐ 本来有内容、切完变空 = 草稿丢了 */
+      wiped: before.trim() !== "" && next.trim() === "",
+      /** `take()` 会删键 —— 切完还剩几条草稿，能看出有没有被误删 */
+      draftSizeAfter: drafts.size(),
+      stack: stackLines(5),
+    });
+
+    /*
+     * ⚠️ **内容一样就别替换**（2026-11-11）。
+     *
+     * `setMarkdown` 走的是 `replaceAll` 整篇换文档 —— 而整篇替换正是
+     * 「有焦点样式、没光标」那个病的**制造者**（见 `MarkdownInput` 的
+     * `repairCaretIfLost` 注释）。
+     *
+     * 切到「本来就没草稿的 agent」是常见路径：`next` 是 `""`，如果输入框
+     * 本来就是空的，这一次 `replaceAll` **什么也没改变**，却白冒一次风险。
+     * ⇒ 内容相同就跳过，不动文档就不会有选区悬空这回事。
+     *
+     * ⚠️ 判据用 `!==` 而不是 `trim()` 相等：两边都空但差一个尾部 `\n` 时
+     * （md 序列化常态），也当作「不同」—— 多替换一次只是回归现状，
+     * 而少替换一次可能让内容跟草稿对不上。宁多勿少。
+     */
+    if (next !== before) {
+      inputApi.setMarkdown(next);
+    } else {
+      probe("switchDraft: skip setMarkdown (same content)", { text: preview(next) });
+    }
   });
 
   function submit(md: string) {

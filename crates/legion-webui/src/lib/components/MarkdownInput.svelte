@@ -55,6 +55,7 @@
    * 设计稿：`docs/design/feature/rich-editor/v1-inline-attachment-input.html`
    */
   import { onMount, untrack } from "svelte";
+  import { probe, preview, stackLines } from "$lib/dev/focus-probe";
   import { Editor, rootCtx, defaultValueCtx, editorViewCtx } from "@milkdown/kit/core";
   // ⚠️ **不用 `commonmark` 现成那份** —— 见 `cardOnlySchema` 的说明。
   import {
@@ -80,6 +81,8 @@
   // ⚠️ 不 import `$prose` / `$view` 等 `$` 开头的名字 —— Svelte 保留 `$` 前缀会直接报错。
   //    用它们的插件工厂一律住在 `lib/editor/*.ts` 里。
   import { getMarkdown, replaceAll } from "@milkdown/kit/utils";
+  import { TextSelection } from "@milkdown/kit/prose/state";
+  import { needsCaretRepair } from "$lib/editor/selection";
   import {
     attachmentSchema,
     attachmentView,
@@ -645,6 +648,64 @@
     editor?.action((ctx) => fn(ctx.get(editorViewCtx)));
   }
 
+  /*
+   * ⭐⭐ **光标修复器** —— 治「有焦点样式、没光标、按键全吞」（2026-11-11 真机）。
+   *
+   * ## 病是什么
+   *
+   * `document.activeElement` 就是编辑器（`:focus` 样式亮着），但
+   * `window.getSelection()` 的锚点不在编辑器里（光标画不出来）。
+   * WebKit 在这个状态下把字符输入全丢掉 —— 找不到插入点。
+   *
+   * ## 为什么会进去（真机日志实测的链）
+   *
+   * ```text
+   * 用户点侧栏 → 输入框 focusout、焦点掉到 body
+   * 切 agent   → setMarkdown(replaceAll(md)) 在「无焦点」状态下整篇换掉文档
+   *            → PM 不同步 DOM 选区；旧选区指向的文本节点已销毁 ⇒ 悬空
+   * 用户点回来 → 元素拿到焦点，但**已经 active 的元素再 .focus() 是 no-op**
+   *            → 不派发 focus 事件 ⇒ PM 的 selectionToDOM 也不跑 ⇒ 一直是「没光标」
+   * ```
+   *
+   * ⚠️ **关键：光 `.focus()` 救不回来** —— 实测（快通道）把选区踢出编辑器后
+   * 再调 `ce.focus()`，`anchorInEditor` 仍是 `false`（元素已经 active，调用是 no-op）。
+   * ⇒ 必须**显式 dispatch 一个新的 selection**，让 PM 把 state 和 DOM 重新对齐。
+   *
+   * ## 调用时机（两处，缺一不可）
+   *
+   * 1. `setMarkdown()` 之后 —— 替换是这个状态的**制造者**，改完立刻修一次
+   * 2. 编辑器的 `focusin` —— 万一别处（搜索、点击）又制造了一次，那里兜住
+   *
+   * 判据在 `$lib/editor/selection.ts` 的 `needsCaretRepair`（纯函数、6 条单测）。
+   */
+  function repairCaretIfLost(why: string): void {
+    if (!isRich) return;
+    editor?.action((ctx) => {
+      const view = ctx.get(editorViewCtx);
+      const dom = view.dom as HTMLElement;
+      const sel = window.getSelection();
+      const facts = {
+        editorHasFocus: document.activeElement === dom,
+        hasSelection: !!sel?.anchorNode,
+        caretInEditor: !!(sel?.anchorNode && dom.contains(sel.anchorNode)),
+      };
+      if (!needsCaretRepair(facts)) return;
+      probe("caret REPAIR", { why, ...facts });
+      const { state } = view;
+      /*
+       * 落到**文档末尾**而不是「记住原来位置」：这个修复只在
+       * 「选区已经悬空」时跑，原来的位置本身就没意义了。
+       * @see TextSelection.atEnd
+       */
+      view.dispatch(state.tr.setSelection(TextSelection.atEnd(state.doc)));
+      /*
+       * ⚠️ dispatch 之后还要再 `focus()` 一次 —— 这次不是 no-op：
+       *    dispatch 会重建 DOM 节点，焦点可能在重建中掉了。
+       */
+      view.focus();
+    });
+  }
+
   /* ══════════════════════════════════════════════════════════
      统一 API（两个内核同一形状）
      ══════════════════════════════════════════════════════════ */
@@ -654,6 +715,7 @@
     clear: () => {
       if (isRich) {
         if (!editor) return;
+        probe("clear()", { stack: stackLines(5) });
         editor.action(replaceAll(""));
         setTimeout(() => withView((v) => v.focus()), 0);
       } else {
@@ -666,11 +728,28 @@
 
     setMarkdown: (md: string) => {
       if (isRich) {
+        /*
+         * 🔬 **前后各记一条** —— `probe` 自带焦点快照，两条的 `active`
+         *   一比就知道「整篇替换到底有没有偷走焦点」。
+         * （快通道实测结论：**不偷** —— 但真机上同一代码可能不同时序，所以量。）
+         */
+        probe("setMarkdown BEFORE", { md: preview(md), stack: stackLines(6) });
         editor?.action(replaceAll(md));
+        probe("setMarkdown AFTER", { md: preview(md) });
+        /*
+         * ⭐ **替换完立刻修一次光标**。
+         *
+         * 整篇替换是「有焦点没光标」的**制造者**：视图没焦点时 PM 不同步
+         * DOM 选区，而旧选区指向的文本节点已经随文档一起销毁。
+         * ⇒ 不在这里修，就要等用户点回来也没用（那时候 `.focus()` 已是 no-op）。
+         */
+        repairCaretIfLost("setMarkdown");
       } else {
+        probe("setMarkdown plain BEFORE", { md: preview(md), stack: stackLines(5) });
         plainValue = md;
         hasContent = md.trim().length > 0;
         onchange?.(md);
+        probe("setMarkdown plain AFTER", { md: preview(md) });
       }
     },
 
@@ -808,6 +887,28 @@
     let destroyed = false;
     el.addEventListener("error", onImgError, true);
 
+    /*
+     * ⭐ **focusin 守卫** —— 治「有焦点样式、没光标」的第二道网。
+     *
+     * `setMarkdown` 里已经修了一次，但那个状态可以被别处制造
+     * （编辑器重建、程序化换内容、浏览器的焦点恢复……）。
+     * 这里守的是**用户真正点进输入框那一刻**：等他拿到焦点之后，
+     * 如果选区还是悬空的，就就地修。
+     *
+     * ⚠️ 为什么用 `queueMicrotask` 而不是直接调：
+     *    `focusin` 派发时 PM 自己的 focus handler 可能还没跑完（它在同一个事件上
+     *    挂了自己的监听）。等一个微任务，让渡给 PM 先处理 —— 它自己修好了就不动。
+     *
+     * ⚠️ 为什么不会死循环：`repairCaretIfLost` 修完就不满足判据了
+     *    （重建后选区就在编辑器里），而且 `focus()` 不重复派发 `focusin`。
+     */
+    const onFocusIn = () => {
+      queueMicrotask(() => {
+        if (!destroyed) repairCaretIfLost("focusin");
+      });
+    };
+    el.addEventListener("focusin", onFocusIn);
+
     void (async () => {
       const created = await Editor.make()
         .config((ctx) => {
@@ -911,6 +1012,7 @@
         return;
       }
       editor = created;
+      probe("editor CREATED", { initialValue: preview(initialValue), variant });
       onapi?.(api);
       // ⚠️ **仅 DEV**：把 api 挂到 window，供 CDP 做端到端验证（round-trip 检查）。
       //    生产构建里 `import.meta.env.DEV` 是常量 false，这段会被摇掉。
@@ -921,7 +1023,9 @@
 
     return () => {
       destroyed = true;
+      probe("editor DESTROYED", { variant, hadContent: hasContent });
       el.removeEventListener("error", onImgError, true);
+      el.removeEventListener("focusin", onFocusIn);
       void editor?.destroy();
       editor = null;
     };
@@ -932,7 +1036,18 @@
     latest.disabled = disabled;
     if (!isRich || !editor) return;
     const d = disabled;
+    /*
+     * 🔬 **重点盯这个** —— `v.setProps({ editable: () => false })` 会让
+     * ProseMirror 把 contenteditable 设成 false，而**浏览器会立刻 blur**
+     * （`editable:false` 的节点保不住焦点）。
+     *
+     * 而 ChatPane 传的是 `disabled={!agent}` —— 只要 `view.agent` 闪一下 null，
+     * 这里就会 d=true ⇒ blur ⇒ **用户正在打的字当场失控**。
+     * ⇒ 这条日志跟 `view.agent` 的时间戳一对，就知道是不是它干的。
+     */
+    probe("disabled effect", { disabled: d });
     withView((v) => v.setProps({ editable: () => !d }));
+    probe("disabled effect applied", { disabled: d });
   });
 </script>
 
