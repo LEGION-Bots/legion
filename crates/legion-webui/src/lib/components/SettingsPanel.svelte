@@ -187,21 +187,52 @@
 
           ⚠️ 导航清单仍是 **8 个项平铺**，不是删项 —— `NAV_GROUPS` 现在叫 `NAV_ITEMS`。
         -->
+        <!--
+          ⚠️ 2026-11-11 加回 Group / GroupContent（跟官方 sidebar-13 结构一致）
+
+          ## 我上一版的误读
+
+          煊说「不需要分组了，直接平铺」时，我把 `Sidebar.Group` 当成分组一起删了。
+          **那是错的** —— 「分组」指的是 `GroupLabel`（那个小标题），
+          `Group` 只是「一组的内边距盒」（`p-2`）。
+
+          删掉之后菜单项左右贴着侧栏边缘，官方那个 8px 边距没了。
+
+          ## 为什么带 `py-0`
+
+          `Group` 默认 `p-2` = 上下左右各 8px。左右要保留（贴边难看），
+          上下要砍掉（否则内容区顶部会多 8px 空白，跟 Header 之间显得断档）。
+
+          这正是官方 `sidebar-12` 的写法：`<Sidebar.Group class="py-0">`。
+
+          ## 一层都不能少
+
+          | 容器 | 管什么 |
+          |---|---|
+          | `Content` | 滚动 |
+          | `Group` | 内边距（p-2，这里 py-0） |
+          | `GroupContent` | 语义包装，无间距 |
+          | `Menu` | 列表（gap-0） |
+        -->
         <Sidebar.Content>
-          <Sidebar.Menu>
-            {#each NAV_ITEMS as item (item.id)}
-              <Sidebar.MenuItem>
-                <Sidebar.MenuButton
-                  isActive={activeSection === item.id}
-                  onclick={() => (activeSection = item.id)}
-                  data-testid="nav-{item.id}"
-                >
-                  <item.icon />
-                  <span>{item.label()}</span>
-                </Sidebar.MenuButton>
-              </Sidebar.MenuItem>
-            {/each}
-          </Sidebar.Menu>
+          <Sidebar.Group class="py-0">
+            <Sidebar.GroupContent>
+              <Sidebar.Menu>
+                {#each NAV_ITEMS as item (item.id)}
+                  <Sidebar.MenuItem>
+                    <Sidebar.MenuButton
+                      isActive={activeSection === item.id}
+                      onclick={() => (activeSection = item.id)}
+                      data-testid="nav-{item.id}"
+                    >
+                      <item.icon />
+                      <span>{item.label()}</span>
+                    </Sidebar.MenuButton>
+                  </Sidebar.MenuItem>
+                {/each}
+              </Sidebar.Menu>
+            </Sidebar.GroupContent>
+          </Sidebar.Group>
         </Sidebar.Content>
       </Sidebar.Root>
 
@@ -216,23 +247,48 @@
             ⚠️ 面包屑只是**位置指示**，不是导航（设置面板只有一层），
                所以第一段 "Settings" 没有链接（`aria-current` 之外不带 href）。
           -->
-          <header class="flex h-14 shrink-0 items-center border-b px-6">
-            <Breadcrumb.Root>
-              <Breadcrumb.List>
-                <Breadcrumb.Item>
-                  <Breadcrumb.Page class="text-muted-foreground font-normal">
-                    {t().settings.title}
-                  </Breadcrumb.Page>
-                </Breadcrumb.Item>
-                <Breadcrumb.Separator />
-                <Breadcrumb.Item>
-                  <Breadcrumb.Page>{currentSectionLabel()}</Breadcrumb.Page>
-                </Breadcrumb.Item>
-              </Breadcrumb.List>
-            </Breadcrumb.Root>
+          <!--
+            ⚠️ 没有 `border-b`（煊 2026-11-11 指出）
+
+            我之前给 header 加了条下边框当分隔线，但**官方没有**。
+            侧栏和内容区靠底色差分界，header 和内容区之间靠留白和字号区分 ——
+            再加一条线就是三处分隔手段叠在一起，反而脏。
+
+            ⚠️ 里面那层 `px-4` 也是照官方：header 撑满宽度，
+               内容用 padding 缩进，而不是给 header 自己加 padding。
+          -->
+          <header class="flex h-14 shrink-0 items-center">
+            <div class="flex items-center gap-2 px-4">
+              <Breadcrumb.Root>
+                <Breadcrumb.List>
+                  <Breadcrumb.Item>
+                    <Breadcrumb.Page class="text-muted-foreground font-normal">
+                      {t().settings.title}
+                    </Breadcrumb.Page>
+                  </Breadcrumb.Item>
+                  <Breadcrumb.Separator />
+                  <Breadcrumb.Item>
+                    <Breadcrumb.Page>{currentSectionLabel()}</Breadcrumb.Page>
+                  </Breadcrumb.Item>
+                </Breadcrumb.List>
+              </Breadcrumb.Root>
+            </div>
           </header>
 
-          <div class="min-h-0 flex-1 overflow-y-auto p-6">
+          <!--
+            ⭐ 内容区是**一个 flex 容器**，每个 Section 组件坐进去，靠 `gap-4` 自动排。
+
+            （煊 2026-11-11：「这块似乎是每个 setting section 都单独一个组件塞进去，
+             然后自动排。而不是一个大 svelte 全往里写。」）
+
+            这正是官方 sidebar-13 的写法：
+              `flex flex-1 flex-col gap-4 overflow-y-auto p-4 pt-0`
+
+            ⚠️ `pt-0`：header 自己 h-14 已经给了上方空间，内容再顶一个 pt-4 就双倍了。
+            ⚠️ `p-4`（16px）比原来的 `p-6`（24px）紧 —— 官方就是 16px。
+               内容密的时候 16px 更合适，24px 会让长页面显得空。
+          -->
+          <div class="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4 pt-0">
           {#if activeSection === "partners"}
             <PartnersSection {wb} />
           {:else if activeSection === "account"}
