@@ -303,7 +303,7 @@ fn current_is_signed_out_until_datasource_is_wired() {
 | 切主题（运行时） | 改 `:root[data-theme="light\|dark"]` **一个属性** |
 | 调**全局字号** | 改 `--fs-base` **一处**（其余五档按固定差值跟着走） |
 | 调界面**密度** | 改 `app.css` 的尺寸块（v4 定的 D2 紧凑档值） |
-| 校验 | `npm run check:tokens` |
+| 校验 | `npm run check:tokens`（四条：色值 / 间距 / 圆角 / 裸元素） |
 
 **机制：双主题用 `light-dark(浅, 深)`** —— **一个变量同时表达两套**，
 所以**不用复制整份变量表**（复制两套 = 改一个 token 要改两处 = 新的分岔源，
@@ -391,10 +391,36 @@ say(t().workbenchEvent.switched(name, owner));   // 普通 .ts：读当前值
 cd crates/legion-webui
 npm run typecheck        # 类型（⚠️ 不等于 Svelte 编译，见下）
 npm test                 # 纯函数单测
-npm run check:tokens     # 颜色字面量
+npm run check:tokens     # 四条：色值 / 间距 / 圆角 / 裸元素
+npm run check:gates      # ⚠️ 闸门自己的负向验证（改闸门才必跑）
 npm run check:i18n       # 硬编码文案
 npx svelte-check         # ⚠️ 这条 tsc 替代不了
 ```
+
+### ⭐ 改闸门的人必看：`check:gates`
+
+`check:tokens` 现在管四条（2026-11-11 起，#386 Phase 0）：
+
+| 闸门 | 机制 | 基线文件 |
+|---|---|---|
+| 色值 | **硬规则** | — |
+| 间距 | 基线制 | `spacing-baseline.json` |
+| 圆角 | 基线制 | `radius-baseline.json` |
+| 裸元素 | 基线制 + `src/lib/ui/**` 豁免 | `bare-elements-baseline.json` |
+
+⚠️ **改了 `check-tokens.mjs` 就必须跑 `check:gates`。**
+
+理由是这个脚本自己被坑过两次（都在它的文件头里）：
+
+1. 第一版没锚行首 → 扫了 6514 行却报通过，实际一条都没匹配上
+2. 加裸元素时前瞻写了 `(?=[\s/>])` 没加 `|$` → **多行标签全漏了**
+   （TodoPanel 数出 7 个，真实 29 个）
+
+⇒ 判据：**一条闸门如果没被验过「违规会红」，它的绿不构成任何证据。**
+`check:gates` 用 14 条断言把「违规红 / 合规绿」都钉住，并已进 CI。
+
+⚠️ **欠债变少时**要重生基线：`npm run token:baseline`（三个文件一起重生）。
+
 
 ⚠️ **`npm run typecheck` 过了 ≠ Svelte 编译通过**（实测踩过两次：`bind:value` 用法错、
 删代码时误删函数，`tsc` 都不报，`svelte-check` 才报）。改 Svelte 组件后**必须跑 svelte-check**。

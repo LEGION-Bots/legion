@@ -1,6 +1,28 @@
 #!/usr/bin/env node
 /**
- * 间距字面量校验 —— 拦「组件里写死间距」。
+ * 样式纪律校验 —— 四条闸门，一个脚本。
+ *
+ * | # | 管什么 | 机制 |
+ * |---|---|---|
+ * | ① | 色值字面量（`#fff` / `rgb()` / `hsl()`） | **硬规则**，0 容忍 |
+ * | ② | 间距字面量（`padding` / `margin` / `gap`） | 基线制（`spacing-baseline.json`） |
+ * | ③ | 圆角字面量（`border-radius`） | 基线制（`radius-baseline.json`） |
+ * | ④ | 裸元素（`<button>` / `<input>` / `<textarea>` / `<select>`） | 基线制（`bare-elements-baseline.json`）+ `src/lib/ui/**` 豁免 |
+ *
+ * ⚠️ ③④ 是 2026-11-11 加的（#386 Phase 0）。
+ *    ③ 补的是 #383 §2.5 指出的盲区：`border-radius` **从来不在覆盖范围**。
+ *    ④ 是「先上闸门，后上基元」的第一步（#383 P8）—— 但**只上基线制**，
+ *       因为基元还没有，收紧成硬规则会让新代码没东西可用（详见 #386 §三）。
+ *
+ * ## 为什么四条挤在一个脚本里（而不是拆成四个工具）
+ *
+ * 它们共用**同一套扫描底座**：同一个 `walk()`、同一套「先剥注释再匹配」的
+ * 四层状态机（HTML 注释 / `<style>` 块 / `<script>` 块 / CSS 块注释）。
+ * 拆开就得把这套底座复制四份 —— 而它恰好是**踩坑最多**的地方（见下）。
+ *
+ * ⚠️ 拆文件应该单独一个 PR，别混进加规则的那个。
+ *
+ * ## 间距字面量校验（原主体部分）
  *
  * ## 为什么要有这个（2026-10-25 加）
  *
@@ -15,8 +37,8 @@
  * 328 处全拦 = **当天全红**，谁也不会有动力修（规矩一开始就把人挡住，
  * 人第一反应是关掉规矩）。
  *
- * ⇒ 记下**当前的欠债数**（`spacing-baseline.json`），之后：
- *   - 某个文件的间距字面量 **超过基线** ⇒ ❌ 报错（新增的不许有）
+ * ⇒ 记下**当前的欠债数**（`*-baseline.json`），之后：
+ *   - 某个文件的字面量 **超过基线** ⇒ ❌ 报错（新增的不许有）
  *   - **少于基线** ⇒ ✅ 变好了，提示更新基线
  *
  * ⭐ 判据：**重做时痛不痛，取决于欠债是在停止增长，还是在持续增长。**
@@ -36,7 +58,8 @@
  *
  * ## 豁免
  *
- * 行内或上方 5 行内写 `spacing-exempt: <理由>`。
+ * 行内或上方 5 行内写 `spacing-exempt: <理由>` / `token-exempt: <理由>`。
+ * 裸元素另有：`src/lib/ui/**` 整个目录豁免（基元住那儿）。
  *
  * 用法：`npm run check:tokens`
  */
@@ -49,7 +72,20 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const SRC = join(ROOT, "src");
-const BASELINE = join(ROOT, "scripts", "spacing-baseline.json");
+const SPACING_BASELINE = join(ROOT, "scripts", "spacing-baseline.json");
+const RADIUS_BASELINE = join(ROOT, "scripts", "radius-baseline.json");
+const BARE_BASELINE = join(ROOT, "scripts", "bare-elements-baseline.json");
+
+/**
+ * ⭐ 基元目录 —— **裸元素闸门的豁免区**。
+ *
+ * 基元（Button / IconButton / Input / Textarea）本身**必须**用到裸 `<button>` / `<input>`，
+ * 它们就是那个「可拿的东西」。闸门拦的是「**绕过基元**直接写裸元素」。
+ *
+ * ⚠️ 但豁免不是免费的：基元层的样式纪律靠 **code review + #383 的 P5/P6** 守，
+ *    闸门不管。因为基元本来就得直接写样式。
+ */
+const UI_PRIMITIVES = "src/lib/ui/";
 
 /** 色值字面量：hex / rgb() / rgba() / hsl() */
 const COLOR_RE = /#[0-9a-fA-F]{3,8}\b|\brgba?\([^)]*\)|\bhsla?\([^)]*\)/g;
@@ -73,6 +109,54 @@ function hasHardcodedPx(value) {
   const withoutVars = value.replace(/var\([^)]*\)/g, "");
   return /\b\d+(?:\.\d+)?px\b/.test(withoutVars);
 }
+
+/**
+ * 圆角字面量：`border-radius: 5px` / `border-top-left-radius: 4px` 等。
+ *
+ * ⚠️ **与间距的关键区别：圆角有两种语义，不能一视同仁。**
+ *
+ *   · **尺寸语义**（`4px` / `5px` / `6px` / `7px`）—— 那是「多大圆角」，
+ *     应该走 `var(--r-sm)` / `var(--r-item)` 那套 token。这就是要收的东西。
+ *   · **形状语义**（`50%` = 圆、`999px` / `99px` = pill）—— 那是「什么形状」，
+ *     不是「多少像素」。而 token 表里**没有** `--r-pill` / `--r-round`，
+ *     强行拦下只会逼人写 `50%` 加一行 `token-exempt` 注释。
+ *
+ * ⇒ 所以分两层：
+ *   1. **白名单**（不算欠债）：`var(...)` / `0` / `50%` / `>=99px` / 关键字
+ *   2. **其余进制基线制**（只拦新增）
+ *
+ * ⚠️ `calc(var(--r-sm) - 2px)` **算欠债** —— 它确实含 `var()`，
+ *    但 `- 2px` 是个没名字的微调值，正是「即兴决定尺寸」的形态。
+ *    判据：**看含不含字面量，不是看含不含 `var`。**
+ */
+const RADIUS_RE = /\bborder(?:-(?:top|right|bottom|left|start|end))*-radius\s*:\s*([^;{}]+);/g;
+
+/**
+ * 圆角值算不算欠债。
+ *
+ * 白名单的四个分支都在这里，**不要在调用处再判断** —— 一处定义，到处一致。
+ */
+function radiusIsDebt(value) {
+  const v = value.trim().toLowerCase();
+  // ① 纯关键字 / 0
+  if (/^(?:0|inherit|initial|unset|revert)$/.test(v)) return false;
+  // ② 纯 var() 引用，**不含任何其它字面量**
+  if (/^var\([^)]*\)$/.test(v)) return false;
+  // ③ 形状语义：50% = 圆；>=99px = pill（比任何元素都大 ⇒ 实际就是随元素变圆）
+  if (v === "50%") return false;
+  const pxOnly = v.match(/^(\d+(?:\.\d+)?)px$/);
+  if (pxOnly && Number(pxOnly[1]) >= 99) return false;
+  // ④ 其余：只要含数值单位（px / % / rem / em）就算欠债
+  return /\b\d+(?:\.\d+)?(?:px|%|rem|em)\b/.test(v);
+}
+
+/**
+ * 裸元素 —— 「绕过基元直接写原生控件」。
+ *
+ * ⚠️ **`<select>` 是 0，但也要列上**：一旦有人加第一个，闸门得拦得住。
+ *    只拦「当前非 0 的标签」就是拿现状给未来开口子。
+ */
+const BARE_TAGS = ["button", "input", "textarea", "select"];
 
 /** 豁免标记 */
 const EXEMPT_RE = /(?:token-exempt|spacing-exempt)/;
@@ -100,6 +184,19 @@ let scanned = 0;
 const spacingCounts = {};
 const spacingDetails = [];
 
+// ────────────────────────────────────────────────────────────
+// ③ 圆角（基线制，只拦「新增」）
+// ────────────────────────────────────────────────────────────
+const radiusCounts = {};
+const radiusDetails = [];
+
+// ────────────────────────────────────────────────────────────
+// ④ 裸元素（基线制，只拦「新增」；`src/lib/ui/**` 豁免）
+// ────────────────────────────────────────────────────────────
+const bareCounts = {}; // { "src/x.svelte": { button: 3, input: 1 } }
+const bareDetails = []; // { file, line, tag, text }
+
+
 for (const file of walk(SRC)) {
   const lines = readFileSync(file, "utf8").split("\n");
   // ⚠️ Windows: `relative()` 给的是**反斜杠**（`src\App.svelte`），
@@ -114,8 +211,16 @@ for (const file of walk(SRC)) {
   const isCss = file.endsWith(".css");
   let inStyle = isCss; // 纯 .css 文件整份都是样式
   let count = 0;
+  let radiusCount = 0;
   let inBlockComment = false; // ⚠️ 块注释状态机，见下面的 `codeOnly`
   let inHtmlComment = false; // ⚠️ HTML 注释状态机，见下面的 `noHtml`
+  // ⚠️ `<script>` 块状态机 —— 里面的 `<button>` 是 JSDoc/字符串，不是元素。
+  //    实测：光靠 HTML 注释不夠，src/ 里有 **10 处** `<button>` / `<input>` / `<textarea>`
+  //    躺在 `<script>` 块的 JSDoc 里（DbgRow / ToolCard / MarkdownInput 的用法示例）。
+  let inScript = false;
+
+  // 基元目录整个豁免裸元素闸门（见 UI_PRIMITIVES 注释）
+  const isUiPrimitive = rel.startsWith(UI_PRIMITIVES);
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
@@ -157,7 +262,42 @@ for (const file of walk(SRC)) {
       noHtml = noHtml.slice(0, start) + noHtml.slice(end + 3);
     }
 
+    // ⭐ ④ 裸元素 —— 只扫**模板区**。
+    //
+    // ⚠️ 条件用的是「处理这一行**之前**」的 inStyle / inScript ——
+    //    因为 `<style>` 块里的 `button` 是 CSS 选择器，
+    //    `<script>` 块里的 `<button>` 是 JSDoc 示例或字符串，**都不是元素**。
+    //
+    // ⚠️ 用 `(?=[\s/>]|$)` 而不是裸 `<button` —— 否则 `<buttons>` 这种会被误算。
+    //
+    // ⚠️⚠️ 结尾那个 `|$` **不可省**，踩过的：
+    //    多行标签的写法是
+    //        <button
+    //          onclick={...}>
+    //    `<button` 落在**行末**，而 `split("\n")` 已经去掉了换行符 ——
+    //    前瞻 `(?=[\s/>])` 对空尾巴失败 ⇒ **15 个多行标签全漏了**
+    //    （实测 TodoPanel 只数出 7 个，真实 29 个）。
+    //
+    //    ⇒ 判据与脚本头那条「不锚行首」**同一个病**：
+    //      **按行做文本匹配的闸门，必须为「跨行语法」留出口。**
+    //      行首、行尾，两边都得想一遍。
+    if (!isCss && !inStyle && !inScript && !isUiPrimitive) {
+      for (const tag of BARE_TAGS) {
+        const re = new RegExp(`<${tag}(?=[\\s/>]|$)`, "g");
+        const hits = noHtml.match(re);
+        if (!hits) continue;
+        bareCounts[rel] = (bareCounts[rel] ?? 0) + hits.length;
+        for (let k = 0; k < hits.length; k++) {
+          bareDetails.push({ file: rel, line: i + 1, tag, text: line.trim().slice(0, 110) });
+        }
+      }
+    }
+
     if (!isCss) {
+      // ⚠️ script 状态**先于** style 判断 —— 两者独立，但同一行可能同时收尾。
+      if (/<script[^>]*>/.test(noHtml)) inScript = true;
+      if (/<\/script>/.test(noHtml)) inScript = false;
+
       if (/<style[^>]*>/.test(noHtml)) inStyle = true;
       if (/<\/style>/.test(noHtml)) inStyle = false;
     }
@@ -227,10 +367,22 @@ for (const file of walk(SRC)) {
       }
     }
 
+    // ③ 圆角（同上，但白名单判定在 radiusIsDebt 里一处做完）
+    //
+    // ⚠️ 这里**不 break** —— 与间距不同，圆角想报到具体是哪个值，
+    //    同比往基线里存的也是「处数」，一致就行。
+    for (const m of codeOnly.matchAll(RADIUS_RE)) {
+      if (radiusIsDebt(m[1]) && !exempt) {
+        radiusCount++;
+        radiusDetails.push({ file: rel, line: i + 1, value: m[1].trim(), text: line.trim() });
+      }
+    }
+
     if (!isCss && /<\/style>/.test(line)) inStyle = false;
   }
 
   if (count > 0) spacingCounts[rel] = count;
+  if (radiusCount > 0) radiusCounts[rel] = radiusCount;
 }
 
 // ────────────────────────────────────────────────────────────
@@ -254,59 +406,139 @@ if (colorProblems.length > 0) {
   console.log(`✅ 色值校验通过（扫了 ${scanned} 行样式代码，无字面量）`);
 }
 
-// ② 间距（基线制）
+// ────────────────────────────────────────────────────────────
+// 通用基线制校验 —— ② 间距 / ③ 圆角 / ④ 裸元素 三条共用
 //
-// ⚠️ **首次运行（没有基线文件）⇒ 生成基线并直接通过** ——
-//    那是「初始化」，不是「回归」。否则第一次跑就全红，规矩一开始就把人挡住。
-const isFirstRun = !existsSync(BASELINE);
-if (isFirstRun) {
-  writeFileSync(BASELINE, JSON.stringify(spacingCounts, null, 2) + "\n");
-  const total = Object.values(spacingCounts).reduce((a, b) => a + b, 0);
-  console.log(
-    `📝 已生成间距基线：scripts/spacing-baseline.json` +
-      `（${Object.keys(spacingCounts).length} 个文件 / ${total} 处）`
-  );
-  console.log(`   ⚠️ 这是**初始化**，之后新代码必须走 var(--sp-N)。`);
-}
+// ⚠️ **抽成一个函数而不是复制三遍**：复制三遍的代码，三份会漂移。
+//    而这三条恰好都在同一批“容易写错”的地方上（isFirstRun 的语义、
+//    improved 的提示、details 的 slice 取法）—— 一处对就全对。
+// ────────────────────────────────────────────────────────────
+const countTotal = (obj) => Object.values(obj).reduce((a, b) => a + b, 0);
 
-const baseline = isFirstRun
-  ? spacingCounts
-  : JSON.parse(readFileSync(BASELINE, "utf8"));
-const regressions = []; // 超过基线的文件
-const improved = []; // 比基线少的文件
+/**
+ * 跑一条基线制闸门。
+ *
+ * @returns {{ failed: boolean, improved: string[] }}
+ */
+function checkBaseline({ label, baselinePath, counts, details, unit, renderDetail, help, guide }) {
+  const baselineRel = relative(ROOT, baselinePath);
 
-for (const [file, n] of Object.entries(spacingCounts)) {
-  const base = baseline[file] ?? 0;
-  if (n > base) regressions.push({ file, got: n, base, over: n - base });
-  else if (n < base) improved.push({ file, got: n, base });
-}
-
-if (regressions.length > 0) {
-  failed = true;
-  console.error(`\n❌ 间距字面量增长 —— 新代码必须走 \`var(--sp-N)\`\n`);
-  for (const r of regressions) {
-    console.error(`  ${r.file}: ${r.base} → ${r.got}（多了 ${r.over} 处）`);
-    const details = spacingDetails.filter((d) => d.file === r.file).slice(-r.over);
-    for (const d of details) console.error(`      L${d.line}  ${d.text}`);
+  // ⚠️ **首次运行（没有基线文件）⇒ 生成基线并直接通过** ——
+  //    那是「初始化」，不是「回归」。否则第一次跑就全红，规矩一开始就把人挡住。
+  if (!existsSync(baselinePath)) {
+    writeFileSync(baselinePath, JSON.stringify(counts, null, 2) + "\n");
+    console.log(
+      `📝 已生成${label}基线：${baselineRel}` +
+        `（${Object.keys(counts).length} 个文件 / ${countTotal(counts)} ${unit}）`
+    );
+    console.log(`   ⚠️ 这是**初始化**，之后${help.short}`);
+    return { failed: false, improved: [] };
   }
-  console.error(`
-阶梯：--sp-1(4) --sp-2(8) --sp-3(12) --sp-4(16) --sp-5(24) --sp-6(32)
-允许不 token 的：0 / auto / inherit
-确有必要（如某个第三方组件迁就原尺寸）：加注释 \`/* spacing-exempt: 理由 */\`
 
-为什么：328 处间距用了 12 种值 = 有词汇没语法，换设计风格时得逐处改。
-      规矩不拦住「新增」，欠债就会一直涨，「最后统一整一遍」的那个「最后」永远在远处。
-`);
-} else {
-  const total = Object.values(spacingCounts).reduce((a, b) => a + b, 0);
-  console.log(`✅ 间距校验通过（现有基线 ${total} 处，无增长）`);
+  const baseline = JSON.parse(readFileSync(baselinePath, "utf8"));
+  const regressions = [];
+  const improved = [];
+
+  for (const [file, n] of Object.entries(counts)) {
+    const base = baseline[file] ?? 0;
+    if (n > base) regressions.push({ file, got: n, base, over: n - base });
+    else if (n < base) improved.push({ file, got: n, base });
+  }
+
+  if (regressions.length > 0) {
+    console.error(`\n❌ ${label}增长 —— ${guide}\n`);
+    for (const r of regressions) {
+      console.error(`  ${r.file}: ${r.base} → ${r.got}（多了 ${r.over} ${unit}）`);
+      // ⚠️ slice(-over)：details 是**按行序**堆积的，超出的部分在尾巴上。
+      //    取全部会吧陈年旧账一起打出来，噪音淹没了真信号。
+      const ds = details.filter((d) => d.file === r.file).slice(-r.over);
+      for (const d of ds) console.error(renderDetail(d));
+    }
+    console.error(`\n${help.text}\n`);
+    return { failed: true, improved };
+  }
+
+  console.log(`✅ ${label}校验通过（现有基线 ${countTotal(counts)} ${unit}，无增长）`);
+  return { failed: false, improved };
 }
 
-// ③ 变好时提示更新基线（不失败）
-if (improved.length > 0) {
-  console.log(`\n💡 ${improved.length} 个文件的间距欠债少了 —— 可以更新基线：`);
-  for (const i of improved) console.log(`   ${i.file}: ${i.base} → ${i.got}`);
+/** 统一打印「欠债少了」的提示（不失败） */
+function reportImproved(label, improved) {
+  if (improved.length === 0) return;
+  console.log(`\n💡 ${improved.length} 个文件的${label}欠债少了 —— 可以更新基线：`);
+  const sorted = [...improved].sort((a, b) => b.base - b.got - (a.base - a.got));
+  for (const i of sorted) console.log(`   ${i.file}: ${i.base} → ${i.got}`);
   console.log(`   npm run token:baseline`);
 }
+
+// ② 间距
+const spacingResult = checkBaseline({
+  label: "间距字面量",
+  baselinePath: SPACING_BASELINE,
+  counts: spacingCounts,
+  details: spacingDetails,
+  unit: "处",
+  renderDetail: (d) => `      L${d.line}  ${d.text}`,
+  guide: "新代码必须走 `var(--sp-N)`",
+  help: {
+    short: "新代码必须走 var(--sp-N)。",
+    text: `阶梯：--sp-1(4) --sp-2(8) --sp-3(12) --sp-4(16) --sp-5(24) --sp-6(32)
+允许不 token 的：0 / auto / inherit
+确有必要（如某个第三方组件迁就原尺寸）：加注释 /* spacing-exempt: 理由 */
+
+为什么：328 处间距用了 12 种值 = 有词汇没语法，换设计风格时得逐处改。
+      规矩不拦住「新增」，欠债就会一直涨，「最后统一整一遍」的那个「最后」永远在远处。`,
+  },
+});
+failed ||= spacingResult.failed;
+
+// ③ 圆角
+const radiusResult = checkBaseline({
+  label: "圆角字面量",
+  baselinePath: RADIUS_BASELINE,
+  counts: radiusCounts,
+  details: radiusDetails,
+  unit: "处",
+  renderDetail: (d) => `      L${d.line}  border-radius: ${d.value}`,
+  guide: "新代码必须走 `var(--r-*)`",
+  help: {
+    short: "新代码必须走 var(--r-*)。",
+    text: `可用：--r-win(14) --r-pane(12) --r-item(10) --r-sm(8) --r-bubble(12)
+允许不 token 的（形状语义，不是尺寸）：
+  0 / inherit / initial / unset    50%（圆）    >=99px（pill）
+确有必要：加注释 /* token-exempt: 理由 */
+
+为什么：border-radius 之前**完全不在闸门覆盖范围**（#383 §2.5 的盲区），
+      实测有 4px / 5px / 6px / 7px 四种圆角并存，一声不嗝。`,
+  },
+});
+failed ||= radiusResult.failed;
+
+// ④ 裸元素
+const bareResult = checkBaseline({
+  label: "裸元素",
+  baselinePath: BARE_BASELINE,
+  counts: bareCounts,
+  details: bareDetails,
+  unit: "个",
+  renderDetail: (d) => `      L${d.line}  <${d.tag}>${d.text.slice(0, 80)}`,
+  guide: "新代码必须用 `src/lib/ui/` 下的基元",
+  help: {
+    short: "新代码必须用 src/lib/ui/ 下的基元。",
+    text: `豁免：src/lib/ui/** （基元自己就得用裸元素）
+
+⚠️ 现在基元层还没建（Phase 2）—— 所以这条闸门现在只拦「新增」。
+   Phase 2 基元就位后，新增裸元素才算真违规；在那之前请先报一声。
+
+为什么：#383 P8「先上闸门，后上基元」—— 基元写完没人用 100% 会发生
+      （AI 不知道它存在，或觉得手搓快）。`,
+  },
+});
+failed ||= bareResult.failed;
+
+// ⑤ 变好时提示（不失败）
+reportImproved("间距", spacingResult.improved);
+reportImproved("圆角", radiusResult.improved);
+reportImproved("裸元素", bareResult.improved);
 
 process.exit(failed ? 1 : 0);
