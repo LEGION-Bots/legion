@@ -244,13 +244,21 @@
 
   /* ════════ 字号 ════════
      ⭐ **基准 + 相对**：想整体调大/调小文字，**只改 `--fs-base` 这一个值**，
-     其余五档按固定差值跟着走（不用一处一处打地鼠）。 */
-  --fs-base: 13px; /* ⭐ 全局基准 */
-  --fs-body: var(--fs-base); /* 13    正文 / 气泡 */
-  --fs-title: calc(var(--fs-base) - 0.5px); /* 12.5  标题栏 */
-  --fs-name: calc(var(--fs-base) - 0.5px); /* 12.5  会话名 / 面板头 */
-  --fs-meta: calc(var(--fs-base) - 2px); /* 11    次级（预览、工具块、badge） */
-  --fs-label: calc(var(--fs-base) - 4px); /* 9     最小（图标栏标签） */
+     其余五档按固定差值跟着走（不用一处一处打地鼠）。
+
+     ⚠️ 2026-11-11：**13px → 14px**（#386 换 shadcn）。
+     理由：shadcn 的组件全按 `rem`（相对 html 的 16px）设计 ——
+     `text-sm` = 14px、`text-xs` = 12px。而我们的 body 是 13px，
+     ⇒ 同一屏里两种节奏（左侧导航 14px、右侧内容 13px），看着"差得远"。
+
+     抬高基准比压低 shadcn 划算：后者要改 26 个组件的每一处 `text-*`，
+     而且下次 `add` 新组件又会漂回来。 */
+  --fs-base: 14px; /* ⭐ 全局基准（原 13px） */
+  --fs-body: var(--fs-base); /* 14    正文 / 气泡 */
+  --fs-title: calc(var(--fs-base) - 0.5px); /* 13.5  标题栏 */
+  --fs-name: calc(var(--fs-base) - 0.5px); /* 13.5  会话名 / 面板头 */
+  --fs-meta: calc(var(--fs-base) - 2px); /* 12    次级（预览、工具块、badge） */
+  --fs-label: calc(var(--fs-base) - 4px); /* 10    最小（图标栏标签） */
 
   /* ════════ ⭐ 间距阶梯（2026-10-25 加）════════
 

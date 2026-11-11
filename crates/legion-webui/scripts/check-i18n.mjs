@@ -78,6 +78,10 @@ const EXEMPT_FILES = [
   //    真实界面迁完后这个文件会删掉（#386），那时的文案才需要走 t()。
   //    所以给它逐句加 `i18n-exempt` 是浪费 —— 一个文件级豁免就够。
   "DemoShadcn.svelte",
+  // shadcn sidebar 试穿稿（2026-11-11）—— 同性质：dev-only 挂载页（`/demo-sidebar`）。
+  // 里面是「用 shadcn 的 sidebar 重做设置面板左栏」的展示内容，
+  // 文案是模拟的，不是产品 UI。定稿后这个文件会删。
+  "DemoSidebarSettings.svelte",
   // 开发期界面
   "lib/components/StateWall.svelte",
   "lib/components/ManagersPanel.svelte",

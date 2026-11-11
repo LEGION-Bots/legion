@@ -30,6 +30,25 @@
   import { SUBMIT_MODE_ORDER, type SubmitMode } from "$lib/editor/enter";
   import { THEME_MODES, type ThemeMode } from "$lib/theme/mode";
   import GenericTool from "$lib/tools/GenericTool.svelte";
+  // ⭐ shadcn 组件（2026-11-11，设置面板换过来）
+  import * as Dialog from "$lib/components/ui/dialog/index.js";
+  import * as Sidebar from "$lib/components/ui/sidebar/index.js";
+  import { Button } from "$lib/components/ui/button/index.js";
+  import * as ToggleGroup from "$lib/components/ui/toggle-group/index.js";
+  import * as Breadcrumb from "$lib/components/ui/breadcrumb/index.js";
+  import * as Avatar from "$lib/components/ui/avatar/index.js";
+  import { Badge } from "$lib/components/ui/badge/index.js";
+  import { Progress } from "$lib/components/ui/progress/index.js";
+  import { Separator } from "$lib/components/ui/separator/index.js";
+  import { Switch } from "$lib/components/ui/switch/index.js";
+  import {
+    User as IconAccount,
+    Users as IconPartners,
+    Palette as IconAppearance,
+    Keyboard as IconShortcut,
+    Wrench as IconTools,
+    X as IconClose,
+  } from "@lucide/svelte";
   import { toolComponentFor } from "$lib/tools/registry";
   import { formatCredits, quotaLevel, quotaRatio } from "$lib/account/model";
   import { getAccountStore } from "$lib/account/store.svelte";
@@ -41,6 +60,51 @@
    * ⚠️ 顺序不在这里定：nav 的顺序看模板（账户组在最上，煊 10-18 拍）。
    */
   type SettingsSection = "account" | "partners" | "appearance" | "shortcut" | "tools";
+
+  /**
+   * ⭐ 导航清单（2026-11-11 换 shadcn 时重建）
+   *
+   * ## 为什么去掉了 4 项
+   *
+   * 原来多了一个「通用 / 模型 / 授权 / 关于 legion」，全部标着 `soon` + `disabled`。
+   * 煊 2026-11-11 拍：**「禁用是多余的 —— 功能还没预留，当时 agent 多此一举加禁用样式。」**
+   *
+   * 实测也对：`SettingsSection` 类型只有五个值，那四项**根本不在类型里**，
+   * 纯属装饰。列出来反而像一份「待办清单」而不是导航。
+   *
+   * ⇒ 只列真有的。将来做了功能，再往 `SettingsSection` 里加值 + 这里加一项。
+   *
+   * ## 分组标题走 i18n
+   *
+   * `label` 是 key，模板里过 `t()` —— 不是写死中文。
+   */
+  const NAV_GROUPS: {
+    id: string;
+    label: () => string;
+    items: { id: SettingsSection; label: () => string; icon: typeof IconAccount }[];
+  }[] = [
+    {
+      id: "account",
+      label: () => t().settings.groupAccount,
+      items: [
+        { id: "account", label: () => t().settings.navAccount, icon: IconAccount },
+        { id: "partners", label: () => t().settings.navPartners, icon: IconPartners },
+      ],
+    },
+    {
+      id: "interface",
+      label: () => t().settings.groupInterface,
+      items: [
+        { id: "appearance", label: () => t().settings.navAppearance, icon: IconAppearance },
+        { id: "shortcut", label: () => t().settings.navShortcut, icon: IconShortcut },
+      ],
+    },
+    {
+      id: "platform",
+      label: () => t().settings.groupPlatform,
+      items: [{ id: "tools", label: () => t().settings.navTools, icon: IconTools }],
+    },
+  ];
 
   /**
    * `section`：**从外部指定打开时落在哪一节**（2026-10-18 加）。
@@ -109,6 +173,20 @@
    * 操作是"我现在要用它做件事"，两者的入口不该挤在一起。
    */
   let activeSection = $state<SettingsSection>("appearance");
+
+  /**
+   * 当前节的显示名 —— 给面包屑用。
+   *
+   * ⚠️ 从 `NAV_GROUPS` 里查，不另写一份映射：两份清单必然漂移
+   *    （加了节忘了改这里 ⇒ 面包屑显示上一节的标题）。
+   */
+  function currentSectionLabel(): string {
+    for (const g of NAV_GROUPS) {
+      const hit = g.items.find((i) => i.id === activeSection);
+      if (hit) return hit.label();
+    }
+    return "";
+  }
 
   /**
    * ⭐ 外部指定落点 —— **只认 prop，不在面板里另存一份 "希望打开的节"**。
@@ -219,1084 +297,425 @@
 
 <svelte:window onkeydown={onKey} />
 
-{#if open}
-  <!-- 点遮罩关闭（点面板内部不关 —— 所以判断 target 是不是遮罩本身） -->
-  <div class="ov" data-testid="settings-overlay" onclick={(e) => e.target === e.currentTarget && onClose()} role="presentation">
-    <div class="sheet" role="dialog" aria-label={t().settings.title} aria-modal="true">
-      <div class="sh-head">
-        <span class="sh-title">{t().settings.title}</span>
-        <span class="sp"></span>
-        <button class="x" data-testid="settings-close" title={t().settings.close} onclick={onClose}>✕</button>
-      </div>
+<Dialog.Root open={open} onOpenChange={(v) => {
+  if (!v) onClose();
+}}>
+  <Dialog.Content
+    class="gap-0 overflow-hidden p-0 sm:max-w-[1120px] md:h-[720px] md:max-h-[720px]"
+    trapFocus={false}
+    showCloseButton={false}
+    data-testid="settings-sheet"
+  >
+    <!--
+      a11y：bits-ui 的 Dialog 要求有 Title/Description，否则屏幕阅读器读出来是匿名对话框。
+      视觉上隐藏（`sr-only`）—— 标题已经画在左栏顶部了，不需要再来一遍。
+    -->
+    <Dialog.Title class="sr-only">{t().settings.title}</Dialog.Title>
+    <Dialog.Description class="sr-only">{t().settings.title}</Dialog.Description>
 
-      <div class="sh-body">
-        <!-- 左：分类（只有「外观」有内容，其余是样子） -->
-        <nav class="snav">
-          <!-- ⭐ 账户组放最上（2026-10-18 煊拍：通用做法 —— 先是我，然后才是界面偏好） -->
-          <div class="grp">{t().settings.groupAccount}</div>
-          <button
-            class="item"
-            class:on={activeSection === "account"}
-            data-testid="nav-account"
-            onclick={() => (activeSection = "account")}
-          ><span class="ic">●</span>{t().settings.navAccount}</button>
-          <button
-            class="item"
-            class:on={activeSection === "partners"}
-            data-testid="nav-partners"
-            onclick={() => (activeSection = "partners")}
-          ><span class="ic">◎</span>{t().settings.navPartners}</button>
+    <Sidebar.Provider class="h-full min-h-0">
+      <!--
+        ⚠️ `collapsible="none"` —— 设置面板的左栏**不该折叠成图标栏**。
+        它不是主界面的侧栏，没有「腾出空间」的需求；折叠反而是负担
+        （用户得先展开才能看到分类名）。
+      -->
+      <Sidebar.Root collapsible="none" class="border-r">
+        <Sidebar.Header>
+          <div class="flex items-center justify-between gap-2 px-2 py-1">
+            <span class="text-sm font-medium">{t().settings.title}</span>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              data-testid="settings-close"
+              onclick={onClose}
+              aria-label={t().settings.close}
+            >
+              <IconClose />
+            </Button>
+          </div>
+        </Sidebar.Header>
 
-          <div class="grp">{t().settings.groupInterface}</div>
-          <button
-            class="item"
-            class:on={activeSection === "appearance"}
-            onclick={() => (activeSection = "appearance")}
-          ><span class="ic">◐</span>{t().settings.navAppearance}</button>
-          <button
-            class="item"
-            class:on={activeSection === "shortcut"}
-            data-testid="nav-shortcut"
-            onclick={() => (activeSection = "shortcut")}
-          ><span class="ic">⌨</span>{t().settings.navShortcut}</button>
+        <Sidebar.Content>
+          {#each NAV_GROUPS as group (group.id)}
+            <Sidebar.Group>
+              <Sidebar.GroupLabel>{group.label()}</Sidebar.GroupLabel>
+              <Sidebar.GroupContent>
+                <Sidebar.Menu>
+                  {#each group.items as item (item.id)}
+                    <Sidebar.MenuItem>
+                      <Sidebar.MenuButton
+                        isActive={activeSection === item.id}
+                        onclick={() => (activeSection = item.id)}
+                        tooltipContent={item.label()}
+                        data-testid="nav-{item.id}"
+                      >
+                        <item.icon />
+                        <span>{item.label()}</span>
+                      </Sidebar.MenuButton>
+                    </Sidebar.MenuItem>
+                  {/each}
+                </Sidebar.Menu>
+              </Sidebar.GroupContent>
+            </Sidebar.Group>
+          {/each}
+        </Sidebar.Content>
+      </Sidebar.Root>
 
-          <div class="grp">{t().settings.groupPlatform}</div>
-          <!-- ⭐ 平台工具（2026-10-17）：能看清单 + 能执行 -->
-          <button
-            class="item"
-            class:on={activeSection === "tools"}
-            data-testid="nav-tools"
-            onclick={() => (activeSection = "tools")}
-          ><span class="ic">◇</span>{t().settings.navTools}</button>
-          <button class="item soon" disabled><span class="ic">⚙</span>{t().settings.navGeneral}<span class="tag">{t().settings.soon}</span></button>
-          <button class="item soon" disabled><span class="ic">◈</span>{t().settings.navModel}<span class="tag">{t().settings.soon}</span></button>
-          <!-- ⚠️ 授权先不做（煊：D14 授权表复杂，先搭好 panel 的样） -->
-          <button class="item soon" disabled><span class="ic">⛨</span>{t().settings.navAuth}<span class="tag">{t().settings.soon}</span></button>
+        <main class="flex min-w-0 flex-1 flex-col overflow-hidden" data-testid="settings-main">
+          <!--
+            ⭐ 面包屑 header（2026-11-11，对齐 shadcn 的 settings-dialog）
 
-          <div class="grp">{t().settings.groupAbout}</div>
-          <button class="item soon" disabled><span class="ic">ⓘ</span>{t().settings.navAbout}<span class="tag">{t().settings.soon}</span></button>
-        </nav>
+            官方 demo 的右侧顶部是一条 `h-16` 的 header，放 `Settings > 当前节`。
+            我们没有它的时候，内容直接从 h2 开始 —— 视觉上「贴顶」，跟官方的
+            呼吸感差一大截。这是对比截图里最明显的一处。
 
-        <!-- 右：内容 -->
-        <div class="main">
+            ⚠️ 面包屑只是**位置指示**，不是导航（设置面板只有一层），
+               所以第一段 "Settings" 没有链接（`aria-current` 之外不带 href）。
+          -->
+          <header class="flex h-14 shrink-0 items-center border-b px-6">
+            <Breadcrumb.Root>
+              <Breadcrumb.List>
+                <Breadcrumb.Item>
+                  <Breadcrumb.Page class="text-muted-foreground font-normal">
+                    {t().settings.title}
+                  </Breadcrumb.Page>
+                </Breadcrumb.Item>
+                <Breadcrumb.Separator />
+                <Breadcrumb.Item>
+                  <Breadcrumb.Page>{currentSectionLabel()}</Breadcrumb.Page>
+                </Breadcrumb.Item>
+              </Breadcrumb.List>
+            </Breadcrumb.Root>
+          </header>
+
+          <div class="min-h-0 flex-1 overflow-y-auto p-6">
           {#if activeSection === "partners"}
           <PartnersSection {wb} />
           {:else if activeSection === "account"}
-          <h2>{t().account.title}</h2>
-          <p class="sub">{t().account.subtitle}</p>
+          <!--
+            ⭐ 2026-11-11 重写：**零 scoped CSS**，全部 shadcn + Tailwind（#386）
 
-          {#if account.error}
-            <!-- ⚠️ 读失败要**如实说**，不能假装未登录（那是编造） -->
-            <div class="row"><div class="lab"><div class="t">{t().account.loadFailed(account.error)}</div></div></div>
-          {:else if !acct.signedIn}
-            <!-- ① 未登录：引导登录，其余灰掉（可先本地使用） -->
-            <div class="gate" data-testid="acct-gate">
-              <div class="g-ic">?</div>
-              <h3>{t().account.gateTitle}</h3>
-              <p>{t().account.gateBody}</p>
-              <div class="acts">
-                <button class="btn pri">{t().account.signInOrRegister}</button>
-                <button class="btn">{t().account.useLocally}</button>
-              </div>
-              <div class="gate-note">{t().account.gateNote}</div>
-            </div>
+            原来的 `.row` / `.lab` / `.btn` / `.grp-title` / `.id-block` / `.quota`
+            全部换成 shadcn 组件 + 语义类。判据：这些类在暗色下用的是**老 token**
+            （`--sunken` / `--pane` / `--text-*`），跟 shadcn 的 oklch 体系是两种黑，
+            挨在一起一眼就看出不是一家人。
 
-            <div class="dim">
-              <div class="grp-title">{t().account.groupDevices}</div>
-              <div class="row">
-                <div class="lab"><div class="t">—</div><div class="d">{t().account.signedInPlaceholder}</div></div>
-              </div>
-              <div class="grp-title">{t().account.groupSecurity}</div>
-              <div class="row">
-                <div class="lab"><div class="t">{t().account.password} / {t().account.twoFactor}</div><div class="d">{t().account.signedInPlaceholder}</div></div>
-              </div>
-            </div>
-          {:else}
-            <!-- ② 已登录（正常 / 告急共用一套；差别只在额度块的色和那条警示） -->
-            <div class="id-block">
-              <div class="big-av">{(acct.name ?? "?").slice(0, 1)}</div>
-              <div class="who">
-                <div class="n">{acct.name ?? t().account.signedOut}</div>
-                <div class="m">
-                  {#if acct.email}<span>{acct.email}</span>{/if}
-                  {#if acct.provider}<span class="pill ok">{acct.provider}</span>{/if}
+            ⚠️ 布局仍用 Tailwind 工具类（`flex` / `gap-*` / `text-sm`）——
+               「不用老 CSS」不等于「不写样式」，而是**样式只从语义 token 来**。
+          -->
+          <section class="flex flex-col gap-6">
+            <header class="flex flex-col gap-1">
+              <h2 class="text-base font-semibold">{t().account.title}</h2>
+              <p class="text-muted-foreground text-sm">{t().account.subtitle}</p>
+            </header>
+
+            {#if account.error}
+              <!-- ⚠️ 读失败要**如实说**，不能假装未登录（那是编造） -->
+              <p class="text-destructive text-sm">{t().account.loadFailed(account.error)}</p>
+            {:else if !acct.signedIn}
+              <!-- ① 未登录：引导登录，其余灰掉（可先本地使用） -->
+              <div
+                class="bg-muted/40 flex flex-col items-center gap-3 rounded-xl px-6 py-10 text-center"
+                data-testid="acct-gate"
+              >
+                <div class="bg-background flex size-12 items-center justify-center rounded-xl border text-lg">
+                  ?
                 </div>
-              </div>
-              <button class="btn danger">{t().account.signOut}</button>
-            </div>
-
-            <div class="grp-title">{t().account.groupQuota}</div>
-            <div class="row">
-              <div class="lab">
-                <div class="t">
-                  {t().account.creditsBalance}
-                  <b class:accent={level === "low" || level === "out"}>
-                    {formatCredits(acct.balance, t().account.noData)}
-                  </b>
+                <h3 class="text-sm font-medium">{t().account.gateTitle}</h3>
+                <p class="text-muted-foreground max-w-sm text-xs leading-relaxed">
+                  {t().account.gateBody}
+                </p>
+                <div class="mt-1 flex gap-2">
+                  <Button size="sm">{t().account.signInOrRegister}</Button>
+                  <Button size="sm" variant="outline">{t().account.useLocally}</Button>
                 </div>
-                {#if ratio !== null}
-                  <div class="quota">
-                    <div class="bar"><i class:warn={level === "low" || level === "out"} style="width:{ratio * 100}%"></i></div>
-                    <div class="lb">
-                      <span>{t().account.monthProgress(formatCredits(acct.usedThisMonth, t().account.noData), formatCredits(acct.monthlyQuota, t().account.noData))}</span>
-                      <span>{t().account.resetMonthly} · <a class="lnk">{t().account.details}</a></span>
+                <p class="text-muted-foreground text-xs">{t().account.gateNote}</p>
+              </div>
+
+              <div class="flex flex-col gap-6 opacity-45">
+                <div class="flex flex-col gap-2">
+                  <h3 class="text-muted-foreground text-xs font-medium">{t().account.groupDevices}</h3>
+                  <div class="flex items-center justify-between gap-4">
+                    <div class="flex flex-col gap-0.5">
+                      <span class="text-sm">—</span>
+                      <span class="text-muted-foreground text-xs">{t().account.signedInPlaceholder}</span>
                     </div>
                   </div>
-                {/if}
+                </div>
+                <div class="flex flex-col gap-2">
+                  <h3 class="text-muted-foreground text-xs font-medium">{t().account.groupSecurity}</h3>
+                  <div class="flex items-center justify-between gap-4">
+                    <div class="flex flex-col gap-0.5">
+                      <span class="text-sm">{t().account.password} / {t().account.twoFactor}</span>
+                      <span class="text-muted-foreground text-xs">{t().account.signedInPlaceholder}</span>
+                    </div>
+                  </div>
+                </div>
               </div>
-              <button class="btn" class:pri={level === "low" || level === "out"}>{t().account.recharge}</button>
-            </div>
+            {:else}
+              <!-- ② 已登录 -->
+              <div class="bg-muted/40 flex items-center gap-3 rounded-xl p-3">
+                <Avatar.Root class="size-10 rounded-lg">
+                  <Avatar.Fallback class="rounded-lg text-sm">
+                    {(acct.name ?? "?").slice(0, 1)}
+                  </Avatar.Fallback>
+                </Avatar.Root>
+                <div class="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <span class="truncate text-sm font-medium">{acct.name ?? t().account.signedOut}</span>
+                  <div class="text-muted-foreground flex items-center gap-2 text-xs">
+                    {#if acct.email}<span class="truncate">{acct.email}</span>{/if}
+                    {#if acct.provider}
+                      <Badge variant="secondary" class="text-[10px]">{acct.provider}</Badge>
+                    {/if}
+                  </div>
+                </div>
+                <Button size="sm" variant="outline" class="text-destructive">
+                  {t().account.signOut}
+                </Button>
+              </div>
 
-            {#if level === "low" || level === "out"}
-              <div class="alert">
-                <span class="ic">▲</span>
-                <span class="sp">
-                  {#if level === "out"}{t().account.outHint}{:else}{t().account.alertLow}{/if}
-                </span>
-                <button class="btn sm">{t().account.gotIt}</button>
+              <!-- 额度 -->
+              <div class="flex flex-col gap-2">
+                <h3 class="text-muted-foreground text-xs font-medium">{t().account.groupQuota}</h3>
+                <div class="flex items-start justify-between gap-4">
+                  <div class="flex min-w-0 flex-1 flex-col gap-2">
+                    <span class="text-sm">
+                      {t().account.creditsBalance}
+                      <b class={level === "low" || level === "out" ? "text-destructive" : ""}>
+                        {formatCredits(acct.balance, t().account.noData)}
+                      </b>
+                    </span>
+                    {#if ratio !== null}
+                      <Progress
+                        value={ratio * 100}
+                        class={level === "low" || level === "out" ? "[&_[data-slot=progress-indicator]]:bg-destructive" : ""}
+                      />
+                      <div class="text-muted-foreground flex items-center justify-between text-xs">
+                        <span>
+                          {t().account.monthProgress(
+                            formatCredits(acct.usedThisMonth, t().account.noData),
+                            formatCredits(acct.monthlyQuota, t().account.noData)
+                          )}
+                        </span>
+                        <span>{t().account.resetMonthly} · <a class="underline">{t().account.details}</a></span>
+                      </div>
+                    {/if}
+                  </div>
+                  <Button size="sm">{t().account.recharge}</Button>
+                </div>
+              </div>
+
+              {#if level === "low" || level === "out"}
+                <div
+                  class="border-destructive/40 bg-destructive/10 flex items-center gap-2 rounded-lg border px-3 py-2"
+                >
+                  <span class="text-destructive text-xs">▲</span>
+                  <span class="flex-1 text-xs">
+                    {#if level === "out"}{t().account.outHint}{:else}{t().account.alertLow}{/if}
+                  </span>
+                  <Button size="xs" variant="outline">{t().account.gotIt}</Button>
+                </div>
+              {/if}
+
+              <Separator />
+
+              <!-- 设备 -->
+              <div class="flex flex-col gap-3">
+                <h3 class="text-muted-foreground text-xs font-medium">{t().account.groupDevices}</h3>
+                <div class="flex items-center justify-between gap-4">
+                  <div class="flex flex-col gap-0.5">
+                    <span class="text-sm">{t().account.thisDevice}</span>
+                    {#if acct.deviceCount !== null && acct.deviceCount > 1}
+                      <span class="text-muted-foreground text-xs">
+                        {t().account.otherDevices(acct.deviceCount - 1)}
+                      </span>
+                    {/if}
+                  </div>
+                  <Button size="sm" variant="outline">{t().account.manage}</Button>
+                </div>
+              </div>
+
+              <Separator />
+
+              <!-- 安全 -->
+              <div class="flex flex-col gap-3">
+                <h3 class="text-muted-foreground text-xs font-medium">{t().account.groupSecurity}</h3>
+                <div class="flex items-center justify-between gap-4">
+                  <div class="flex flex-col gap-0.5">
+                    <span class="text-sm">{t().account.password}</span>
+                    <span class="text-muted-foreground text-xs">{t().account.signedInPlaceholder}</span>
+                  </div>
+                  <Button size="sm" variant="outline">{t().account.change}</Button>
+                </div>
+                <div class="flex items-center justify-between gap-4">
+                  <div class="flex flex-col gap-0.5">
+                    <span class="text-sm">{t().account.twoFactor}</span>
+                    <span class="text-muted-foreground text-xs">{t().account.twoFactorHint}</span>
+                  </div>
+                  <Switch />
+                </div>
+              </div>
+
+              <Separator />
+
+              <!-- 数据 -->
+              <div class="flex flex-col gap-3">
+                <h3 class="text-muted-foreground text-xs font-medium">{t().account.groupData}</h3>
+                <div class="flex items-center justify-between gap-4">
+                  <div class="flex flex-col gap-0.5">
+                    <span class="text-sm">{t().account.exportData}</span>
+                    <span class="text-muted-foreground text-xs">{t().account.exportDataHint}</span>
+                  </div>
+                  <Button size="sm" variant="outline">{t().account.exportAction}</Button>
+                </div>
+                <p class="text-muted-foreground text-xs">
+                  {t().account.deleteAccount}<a class="text-destructive underline">{t().account.deleteContinue}</a>
+                </p>
               </div>
             {/if}
-
-            <div class="grp-title">{t().account.groupDevices}</div>
-            <div class="row">
-              <div class="lab">
-                <div class="t">{t().account.thisDevice}</div>
-                {#if acct.deviceCount !== null && acct.deviceCount > 1}
-                  <div class="d">{t().account.otherDevices(acct.deviceCount - 1)}</div>
-                {/if}
-              </div>
-              <button class="btn sm">{t().account.manage}</button>
-            </div>
-
-            <div class="grp-title">{t().account.groupSecurity}</div>
-            <div class="row">
-              <div class="lab">
-                <div class="t">{t().account.password}</div>
-                <div class="d">{t().account.signedInPlaceholder}</div>
-              </div>
-              <button class="btn sm">{t().account.change}</button>
-            </div>
-            <div class="row">
-              <div class="lab"><div class="t">{t().account.twoFactor}</div><div class="d">{t().account.twoFactorHint}</div></div>
-              <div class="sw"><i></i></div>
-            </div>
-
-            <div class="grp-title">{t().account.groupData}</div>
-            <div class="row">
-              <div class="lab"><div class="t">{t().account.exportData}</div><div class="d">{t().account.exportDataHint}</div></div>
-              <button class="btn sm">{t().account.exportAction}</button>
-            </div>
-            <div class="danger-line">
-              {t().account.deleteAccount}<a class="lnk danger">{t().account.deleteContinue}</a>
-            </div>
-          {/if}
-
+          </section>
           {:else if activeSection === "appearance"}
-          <h2>{t().settings.navAppearance}</h2>
-          <p class="sub">{t().settings.appearanceSub}</p>
+          <section class="flex flex-col gap-6">
+            <header class="flex flex-col gap-1">
+              <h2 class="text-base font-semibold">{t().settings.navAppearance}</h2>
+              <p class="text-muted-foreground text-sm">{t().settings.appearanceSub}</p>
+            </header>
 
-          <div class="row">
-            <div class="lab">
-              <div class="t">{t().settings.themeMode}</div>
-              <div class="d">{t().settings.themeAutoHint}</div>
+            <div class="flex items-center justify-between gap-6">
+              <div class="flex min-w-0 flex-col gap-0.5">
+                <span class="text-sm">{t().settings.themeMode}</span>
+                <span class="text-muted-foreground text-xs">{t().settings.themeAutoHint}</span>
+              </div>
+              <ToggleGroup.Root
+                type="single"
+                value={theme.mode}
+                onValueChange={(v) => v && theme.set(v as ThemeMode)}
+                variant="outline"
+                size="sm"
+                data-testid="theme-seg"
+              >
+                {#each THEME_MODES as m (m)}
+                  <ToggleGroup.Item value={m} data-mode={m}>{modeName(m)}</ToggleGroup.Item>
+                {/each}
+              </ToggleGroup.Root>
             </div>
-            <div class="seg" data-testid="theme-seg">
-              {#each THEME_MODES as m (m)}
-                <button
-                  class:on={theme.mode === m}
-                  data-mode={m}
-                  onclick={() => theme.set(m)}
-                >{modeName(m)}</button>
-              {/each}
-            </div>
-          </div>
 
-          <!-- 效果预览：让「主题」这个设置可见（不是抽象名字） -->
-          <div class="prev">
-            <span class="pv-lab">{t().settings.preview}</span>
-            <div class="sw">
-              <i style="background:var(--app-bg)"></i>
-              <i style="background:var(--pane)"></i>
-              <i style="background:var(--accent)"></i>
-              <i style="background:var(--text-1)"></i>
-            </div>
-            <span class="pv-txt">{t().settings.previewText} <small>· {t().settings.previewSecondary}</small></span>
-          </div>
-
-          <!-- ======================================================
-               ⭐ 正文出现动画（issue 265）
-
-               **卡片本身就是预览** —— 悬停/点击时卡片里那行示例文字播一次动画。
-               没有单独预览框、没有播放按钮（煊 2026-11-09：不要占太多空间，简约点）。
-               ====================================================== -->
-          <div class="row col" data-testid="enter-anim-row">
-            <div class="lab" style="margin-bottom:var(--sp-3)">
-              <div class="t">{t().settings.enterAnim}</div>
-              <div class="d">{t().settings.enterAnimHint}</div>
-            </div>
+            <Separator />
 
             <!--
-              ⚠️ **没有「启用」开关**（2026-11-09 煊拍）：
-              「这个效果不是可以关闭的，而是默认就得选一个的。」
+              ⭐ 正文出现动画（issue 265）
 
-              这一刀同时消掉了「关掉 vs 选中」那整类冲突 ——
-              原先 off 和"选了哪个"共用一个存储键，关掉就把选择覆盖了。
-              现在只有"选哪个"一个维度。
+              **卡片本身就是预览** —— 悬停/点击时卡片里那行示例文字播一次动画。
+              没有单独预览框、没有播放按钮（煊 2026-11-09：不要占太多空间，简约点）。
+
+              ⚠️ **没有「启用」开关**（煊同日拍）：这个效果不是可以关闭的，
+                 而是默认就得选一个的。这一刀消掉了「关掉 vs 选中」那整类冲突。
+
+              ⚠️ 动画 class（`enter-fade` 等）来自 `src/lib/markdown/bubble.css`，
+                 **不在这里的 scoped CSS 里** —— 所以这个文件可以删光样式，
+                 动效照样工作。
             -->
-            <div class="cards4">
-              {#each ENTER_ANIMATION_META as m (m.id)}
-                <button
-                  type="button"
-                  class="card4"
-                  class:on={enterAnim.value === m.id}
-                  data-enter={m.id}
-                  onclick={() => enterAnim.set(m.id)}
-                  onmouseenter={() => replayEnter(m.id)}
-                >
-                  <div class="hd"><b>{m.letter}</b><span>{enterLabel(m.id)}</span></div>
-                  <div class="demo"><p class={enterSampleClass(m.id)}>{t().settings.enterAnimSample}</p></div>
-                </button>
-              {/each}
-            </div>
-          </div>
+            <div class="flex flex-col gap-3" data-testid="enter-anim-row">
+              <div class="flex flex-col gap-0.5">
+                <span class="text-sm">{t().settings.enterAnim}</span>
+                <span class="text-muted-foreground text-xs">{t().settings.enterAnimHint}</span>
+              </div>
 
+              <div class="grid grid-cols-4 gap-2">
+                {#each ENTER_ANIMATION_META as m (m.id)}
+                  <button
+                    type="button"
+                    data-enter={m.id}
+                    onclick={() => enterAnim.set(m.id)}
+                    onmouseenter={() => replayEnter(m.id)}
+                    class="flex flex-col gap-2 rounded-lg border p-3 text-left transition-colors
+                           {enterAnim.value === m.id
+                      ? 'border-primary bg-card'
+                      : 'bg-muted/40 hover:border-border border-transparent'}"
+                  >
+                    <div class="flex items-center gap-1.5">
+                      <b class="text-xs font-semibold">{m.letter}</b>
+                      <span class="text-muted-foreground truncate text-xs">{enterLabel(m.id)}</span>
+                    </div>
+                    <div class="text-foreground/80 overflow-hidden text-xs">
+                      <p class={enterSampleClass(m.id)}>{t().settings.enterAnimSample}</p>
+                    </div>
+                  </button>
+                {/each}
+              </div>
+            </div>
+          </section>
           {:else if activeSection === "shortcut"}
-          <h2>{t().settings.navShortcut}</h2>
-          <p class="sub">{t().settings.shortcutSub}</p>
+          <section class="flex flex-col gap-6">
+            <header class="flex flex-col gap-1">
+              <h2 class="text-base font-semibold">{t().settings.navShortcut}</h2>
+              <p class="text-muted-foreground text-sm">{t().settings.shortcutSub}</p>
+            </header>
 
-          <div class="row col" data-testid="submit-mode-row">
-            <div class="lab" style="margin-bottom:var(--sp-3)">
-              <div class="t">{t().settings.submitMode}</div>
-              <div class="d">{t().settings.submitModeHint}</div>
+            <div class="flex flex-col gap-3" data-testid="submit-mode-row">
+              <div class="flex flex-col gap-0.5">
+                <span class="text-sm">{t().settings.submitMode}</span>
+                <span class="text-muted-foreground text-xs">{t().settings.submitModeHint}</span>
+              </div>
+
+              <!-- 没有 on/off 开关，跟上面那四张卡的规则一样：不是可选关闭的，永远有一档选中 -->
+              <div class="grid grid-cols-4 gap-2">
+                {#each SUBMIT_MODE_ORDER as m (m)}
+                  <button
+                    type="button"
+                    data-submit-mode={m}
+                    onclick={() => submitMode.set(m)}
+                    class="flex flex-col gap-2 rounded-lg border p-3 text-left transition-colors
+                           {submitMode.value === m
+                      ? 'border-primary bg-card'
+                      : 'bg-muted/40 hover:border-border border-transparent'}"
+                  >
+                    <div class="flex items-center gap-1.5">
+                      <b class="text-xs font-semibold">{submitKey(m)}</b>
+                      <span class="text-muted-foreground truncate text-xs">{submitLabel(m)}</span>
+                    </div>
+                    <div class="text-foreground/80 text-xs">{submitHintText(m)}</div>
+                  </button>
+                {/each}
+              </div>
             </div>
 
-            <!--
-             No on/off switch, same rule as the enter-animation cards:
-             it is not optional, one mode is always selected.
-            -->
-            <div class="cards4">
-              {#each SUBMIT_MODE_ORDER as m (m)}
-                <button
-                  type="button"
-                  class="card4"
-                  class:on={submitMode.value === m}
-                  data-submit-mode={m}
-                  onclick={() => submitMode.set(m)}
-                >
-                  <div class="hd"><b>{submitKey(m)}</b><span>{submitLabel(m)}</span></div>
-                  <div class="demo"><p>{submitHintText(m)}</p></div>
-                </button>
-              {/each}
-            </div>
-          </div>
+            <Separator />
 
-          <!-- ⭐ 命令键位（#304 基建）—— 在「回车发送方式」**下面**，两块语义不同：
-               上面是输入框行为偏好，这里是真正可配的键位。 -->
-          <HotkeyPanel />
+            <!-- ⭐ 命令键位（#304 基建）—— 在「回车发送方式」**下面**，两块语义不同：
+                 上面是输入框行为偏好，这里是真正可配的键位。
 
+                 ⚠️ `HotkeyPanel` 是独立组件，**这批没动它**（还有自己的 scoped CSS）。
+                    #386 的下一步：它内部也要换成 shadcn。 -->
+            <HotkeyPanel />
+          </section>
           {:else}
-          <!-- ════════ 平台工具 ════════ -->
-          <h2>{t().settings.navTools}</h2>
-          <p class="sub">{t().settings.toolsSub}</p>
+          <section class="flex flex-col gap-6">
+            <header class="flex flex-col gap-1">
+              <h2 class="text-base font-semibold">{t().settings.navTools}</h2>
+              <p class="text-muted-foreground text-sm">{t().settings.toolsSub}</p>
+            </header>
 
-          <!-- ⭐ 平台工具清单：**从平台读**（不是前端写死的） -->
-          {#each platformTools as tool (tool.name)}
-            <!-- ⭐ 一张 tool 卡 —— **这里不认识任何 tool 的名字**。
-                 查注册表：有专属组件用它，没有就走 GenericTool。
-                 dev 调试区由 `ToolCard` 内部决定（`{#if DEV_MODE}` 只写在那里）。
-                 ⇒ 加平台工具 = 加一条 core +（可选）登记一行 registry，这里一行不动。 -->
-            {@const Entry = toolComponentFor(tool.name) ?? GenericTool}
-            <Entry {tool} onDone={onClose} />
-          {/each}
+            <!-- ⭐ 平台工具清单：**从平台读**（不是前端写死的） -->
+            {#each platformTools as tool (tool.name)}
+              <!-- ⭐ 一张 tool 卡 —— **这里不认识任何 tool 的名字**。
+                   查注册表：有专属组件用它，没有就走 GenericTool。
+                   dev 调试区由 `ToolCard` 内部决定（`{#if DEV_MODE}` 只写在那里）。
+                   ⇒ 加平台工具 = 加一条 core +（可选）登记一行 registry，这里一行不动。
+
+                   ⚠️ `Entry` 组件**还是老的**（`GenericTool` / 各 tools/*.svelte 有自己的
+                      scoped CSS 和老 token）。#386 下一步：它们内部也换成 shadcn。 -->
+              {@const Entry = toolComponentFor(tool.name) ?? GenericTool}
+              <Entry {tool} onDone={onClose} />
+            {/each}
+          </section>
           {/if}
 
-        </div>
-      </div>
-    </div>
-  </div>
-{/if}
+          </div>
+        </main>
+    </Sidebar.Provider>
+  </Dialog.Content>
+</Dialog.Root>
 
-<style>
-  /* ⚠️ 类名统一 `st-` 前缀：这个文件的样式跟全局 CSS 同处一个命名空间，
-     前缀是防撞（v7 设计稿踩过 `.row` 撞 v6 的坑）。 */
 
-  .ov {
-    position: absolute;
-    inset: 0;
-    z-index: 50;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    /* ⭐ 用项目的遮罩 token（`--scrim`，浅/深各一档）——
-       我原来凭手感配了 0.42，而项目**早就有**这个语义的 token。
-       （同 AGENTS.md §2.4：散值要归到 token，不是新写一个） */
-    background: var(--scrim);
-    -webkit-backdrop-filter: blur(4px);
-    backdrop-filter: blur(4px);
-    animation: st-fade 0.18s ease-out;
-  }
 
-  @keyframes st-fade {
-    from {
-      opacity: 0;
-    }
-    to {
-      opacity: 1;
-    }
-  }
-
-  .sheet {
-    width: 1120px;
-    height: 720px;
-    /* ⭐ 面板尺寸 1120×720 —— **不按内容自动大小**（煊：留白就留白，以后会丰满） */
-    max-width: calc(100% - 72px);
-    max-height: calc(100% - 72px);
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-    background: var(--pane);
-    border-radius: var(--r-pane);
-    box-shadow:
-      var(--shadow-pop),
-      0 0 0 1px var(--border-strong);
-    animation: st-rise 0.2s cubic-bezier(0.2, 0.8, 0.3, 1);
-  }
-
-  @keyframes st-rise {
-    from {
-      transform: translateY(8px) scale(0.99);
-      opacity: 0.6;
-    }
-    to {
-      transform: none;
-      opacity: 1;
-    }
-  }
-
-  .sh-head {
-    flex: 0 0 50px;
-    height: 50px;
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 0 14px 0 18px;
-    border-bottom: 1px solid var(--border);
-  }
-
-  .sh-title {
-    font-size: var(--fs-name);
-    font-weight: var(--fw-medium);
-    color: var(--text-1);
-  }
-
-  .sp {
-    flex: 1;
-  }
-
-  .x {
-    width: 26px;
-    height: 26px;
-    border: 0;
-    border-radius: 7px;
-    background: transparent;
-    color: var(--text-3);
-    font-size: var(--fs-meta);
-    line-height: 1;
-    cursor: pointer;
-  }
-
-  .x:hover {
-    background: var(--hover);
-    color: var(--text-1);
-  }
-
-  .sh-body {
-    flex: 1;
-    min-height: 0;
-    display: flex;
-  }
-
-  .snav {
-    flex: 0 0 196px;
-    width: 196px;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    padding: 12px 10px;
-    border-right: 1px solid var(--border);
-    overflow: auto;
-  }
-
-  .grp {
-    padding: 9px 8px 6px;
-    font-size: var(--fs-meta);
-    color: var(--text-4);
-  }
-
-  .item {
-    display: flex;
-    align-items: center;
-    gap: 9px;
-    width: 100%;
-    padding: 7px 10px;
-    border: 0;
-    border-radius: var(--r-sm);
-    background: transparent;
-    color: var(--text-2);
-    font: inherit;
-    font-size: var(--fs-body);
-    text-align: left;
-    cursor: pointer;
-  }
-
-  .item:hover {
-    background: var(--hover);
-    color: var(--text-1);
-  }
-
-  .item.on {
-    background: var(--accent-soft);
-    color: var(--accent-text);
-    font-weight: var(--fw-medium);
-  }
-
-  .item.soon,
-  .item.soon:hover {
-    background: transparent;
-    color: var(--text-5);
-    cursor: default;
-  }
-
-  .ic {
-    width: 15px;
-    text-align: center;
-  }
-
-  .tag {
-    margin-left: auto;
-    font-size: var(--fs-meta);
-    color: var(--text-5);
-  }
-
-  .main {
-    flex: 1;
-    min-width: 0;
-    padding: 26px 30px 30px;
-    overflow: auto;
-  }
-
-  .main h2 {
-    margin: 0 0 4px;
-    font-size: var(--fs-body);
-    font-weight: var(--fw-medium);
-    color: var(--text-1);
-  }
-
-  .sub {
-    margin: 0 0 22px;
-    font-size: var(--fs-meta);
-    color: var(--text-3);
-  }
-
-  .row {
-    display: flex;
-    align-items: center;
-    gap: 20px;
-    padding: 14px 0;
-  }
-
-  .lab {
-    flex: 1;
-    min-width: 0;
-  }
-
-  .lab .t {
-    font-size: var(--fs-body);
-    color: var(--text-1);
-  }
-
-  .lab .d {
-    margin-top: 3px;
-    font-size: var(--fs-meta);
-    color: var(--text-3);
-  }
-
-  .seg {
-    display: inline-flex;
-    gap: 2px;
-    padding: 2px;
-    background: var(--sunken);
-    border: 1px solid var(--border);
-    border-radius: var(--r-sm);
-  }
-
-  .seg button {
-    padding: 5px 15px;
-    border: 0;
-    border-radius: 6px;
-    background: transparent;
-    color: var(--text-2);
-    font: inherit;
-    font-size: var(--fs-name);
-    cursor: pointer;
-    transition: background 0.12s, color 0.12s;
-  }
-
-  .seg button:hover {
-    background: var(--hover);
-    color: var(--text-1);
-  }
-
-  .seg button.on {
-    background: var(--pane-2);
-    color: var(--text-1);
-    font-weight: var(--fw-medium);
-  }
-
-  .prev {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    margin-top: 12px;
-    padding: 11px 14px;
-    border: 1px solid var(--border-soft);
-    border-radius: var(--r-sm);
-    background: var(--sunken);
-  }
-
-  .pv-lab {
-    flex: 0 0 auto;
-    font-size: var(--fs-meta);
-    color: var(--text-4);
-  }
-
-  .sw {
-    display: flex;
-    gap: 6px;
-  }
-
-  .sw i {
-    display: block;
-    width: 26px;
-    height: 26px;
-    border-radius: 6px;
-    /* ⚠️ 用 `--border-strong` 而不是 `--border` —— 前两格（app-bg / pane）
-       在浅色下本来就接近白，淡边框下**看不出边界**（实测发现的）。 */
-    box-shadow: 0 0 0 1px var(--border-strong);
-  }
-
-  .pv-txt {
-    margin-left: auto;
-    font-size: var(--fs-name);
-    color: var(--text-1);
-  }
-
-  .pv-txt small {
-    color: var(--text-3);
-  }
-
-  /* ══════════════════════════════════════════════════════════
-     ⭐ 正文出现动画的四个卡片（issue 265）
-
-     判据：**卡片本身就是预览** —— 不额外占地方（煊 2026-11-09）。
-     所以示例文字高度钉死，动画不会把卡片撑开。
-     ══════════════════════════════════════════════════════════ */
-  .row.col {
-    display: block;
-    padding-top: var(--sp-4);
-  }
-
-
-
-  .cards4 {
-    display: grid;
-    /* ⚠️ minmax(0, 1fr) —— 不用 1fr：内容宽度会把列撑破（四张不等宽） */
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: var(--sp-2);
-  }
-
-
-  .card4 {
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-1);
-    padding: var(--sp-2) var(--sp-3);
-    border: 1px solid var(--border);
-    border-radius: var(--r-item);
-    background: var(--sunken);
-    color: inherit;
-    font: inherit;
-    text-align: left;
-    cursor: pointer;
-    overflow: hidden;
-    transition:
-      border-color 0.12s,
-      background-color 0.12s;
-  }
-
-  .card4:hover {
-    border-color: var(--border-hi);
-    background: var(--pane-2);
-  }
-
-  .card4.on {
-    border-color: var(--accent);
-    background: var(--pane-2);
-    /* 用内阴影画第二道边 —— 比 outline 少一层盒模型影响 */
-    box-shadow: inset 0 0 0 1px var(--accent-line);
-  }
-
-  .card4 .hd {
-    display: flex;
-    align-items: baseline;
-    gap: var(--sp-1);
-    font-size: var(--fs-meta);
-    color: var(--text-4);
-    min-width: 0;
-  }
-
-  .card4 .hd b {
-    font-family: var(--font-mono);
-    font-size: var(--fs-meta);
-    font-weight: var(--fw-strong);
-    color: var(--text-2);
-    flex: 0 0 auto;
-  }
-
-  .card4.on .hd b {
-    color: var(--accent);
-  }
-
-  .card4 .hd span {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  /*
-   * 示例文字 —— **高度钉死**。
-   *
-   * 不钉的话：B 的 translateY / C 的 scale 会在动画期间改变
-   * 这段文字的**视觉高度**，四张卡片高度互相顶，整排跳动。
-   * 用 em（跟着字号走）+ 两行截断，是最省的固定法。
-   */
-  .card4 .demo {
-    height: 2.9em;
-    overflow: hidden;
-  }
-
-  .card4 .demo p {
-    margin: 0;
-    font-size: var(--fs-meta);
-    line-height: 1.45;
-    color: var(--text-2);
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
-  }
-
-  .tcard {
-    margin-top: 18px;
-    padding: 14px 16px;
-    border: 1px solid var(--border);
-    border-radius: var(--r-item);
-    background: var(--sunken-2);
-  }
-
-  .tc-head {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 9px;
-    margin-bottom: 9px;
-  }
-
-  .badge {
-    padding: 2px 7px;
-    border: 1px solid var(--accent-line);
-    border-radius: 5px;
-    background: var(--accent-soft);
-    color: var(--accent-text);
-    font-size: var(--fs-meta);
-  }
-
-  .tc-head code {
-    color: var(--text-1);
-    font-family: var(--font-mono);
-    font-size: var(--fs-body);
-  }
-
-  .who {
-    font-size: var(--fs-meta);
-    color: var(--text-3);
-  }
-
-  /**
-   * 工具说明 —— 文字**来自平台**（`ToolDescriptor.description`）。
-   * 现在用普通排版（不是等宽）：说明是自然语言，不是签名。
-   * ⚠️ 将来 `ToolDescriptor` 加了参数 schema，这个块换成渲染签名（那时才用等宽）。
-   */
-  .tc-body {
-    padding: 10px 12px;
-    border: 1px solid var(--border-soft);
-    border-radius: var(--r-sm);
-    background: var(--sunken);
-    color: var(--text-2);
-    font-size: var(--fs-meta);
-    line-height: var(--lh-loose);
-  }
-
-  .tc-foot {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    margin-top: 11px;
-  }
-
-  .btn {
-    padding: 5px 12px;
-    border: 1px solid var(--border-strong);
-    border-radius: var(--r-sm);
-    background: var(--pane-2);
-    color: var(--text-1);
-    font: inherit;
-    font-size: var(--fs-meta);
-    cursor: pointer;
-  }
-
-  .btn:hover {
-    background: var(--hover);
-  }
-
-  .hint {
-    font-size: var(--fs-meta);
-    color: var(--text-4);
-  }
-
-  /* ── ⭐ dev 调试区（工具卡内部，只在 dev 构建里存在）──
-   *
-   * 视觉上跟"设置"部分拉开：虚线框 + 灰底 + 一个 dev 角标。
-   * 目的：让人一眼看出"这块不是设置，是调试"。
-   */
-  .st-dbg {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 10px;
-    margin-top: 12px;
-    padding: 10px 12px;
-    border: 1px dashed var(--border);
-    border-radius: var(--r-sm);
-    background: var(--sunken);
-  }
-  .st-dbg-tag {
-    font-size: 10px;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
-    color: var(--text-4);
-    border: 1px solid var(--border);
-    border-radius: 4px;
-    padding: 1px 5px;
-  }
-  .st-dbg-input {
-    flex: 1;
-    min-width: 220px;
-    padding: 5px 9px;
-    border: 1px solid var(--border);
-    border-radius: var(--r-sm);
-    background: var(--pane);
-    color: var(--text-1);
-    font-family: var(--font-mono, ui-monospace, monospace);
-    font-size: var(--fs-meta);
-  }
-  .st-dbg-input::placeholder {
-    color: var(--text-4);
-  }
-  .st-dbg-hint {
-    font-size: var(--fs-meta);
-    color: var(--text-4);
-  }
-
-  .said {
-    display: flex;
-    align-items: flex-start;
-    gap: 9px;
-    /* 现在它挂在工具卡**外面**（可能有多张卡）⇒ 跟上面拉开点 */
-    margin-top: 14px;
-    padding: 9px 12px;
-    border: 1px solid var(--accent-line);
-    border-radius: var(--r-sm);
-    background: var(--accent-soft);
-    color: var(--text-2);
-    font-size: var(--fs-name);
-  }
-
-  .said .av {
-    display: flex;
-    flex: 0 0 20px;
-    align-items: center;
-    justify-content: center;
-    width: 20px;
-    height: 20px;
-    border-radius: 50%;
-    background: var(--accent);
-    color: var(--pane);
-    font-size: var(--fs-meta);
-    font-weight: var(--fw-medium);
-  }
-
-  /* ════════════ ⭐ 账户节（2026-10-18） ════════════ */
-
-  .grp-title {
-    margin: 22px 0 2px;
-    padding-top: 12px;
-    border-top: 1px solid var(--border);
-    font-size: var(--fs-meta);
-    letter-spacing: 0.05em;
-    color: var(--text-4);
-  }
-
-  /* 身份块 */
-  .id-block {
-    display: flex;
-    align-items: center;
-    gap: 14px;
-    padding: 14px 16px;
-    border-radius: var(--r-pane);
-    border: 1px solid var(--border);
-    background: var(--sunken);
-  }
-
-  .big-av {
-    width: 44px;
-    height: 44px;
-    flex: 0 0 44px;
-    border-radius: var(--r-item);
-    display: grid;
-    place-items: center;
-    font-size: var(--fs-title);
-    font-weight: var(--fw-strong);
-    background: var(--accent-soft);
-    color: var(--accent);
-  }
-
-  .id-block .who {
-    flex: 1;
-    min-width: 0;
-  }
-
-  .id-block .n {
-    font-size: var(--fs-title);
-    font-weight: var(--fw-strong);
-    color: var(--text-1);
-  }
-
-  .id-block .m {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin-top: 3px;
-    font-size: var(--fs-meta);
-    color: var(--text-3);
-  }
-
-  .pill {
-    padding: 1px 7px;
-    border-radius: var(--r-sm);
-    border: 1px solid var(--border);
-    background: var(--pane-2);
-    color: var(--text-3);
-    font-size: var(--fs-label);
-  }
-
-  .pill.ok {
-    border-color: var(--ok-line);
-    background: var(--ok-bg);
-    color: var(--ok);
-  }
-
-  /* 按钮 */
-  .btn {
-    padding: 6px 13px;
-    border-radius: var(--r-sm);
-    border: 1px solid var(--border-strong);
-    background: var(--pane-2);
-    color: var(--text-2);
-    font-family: inherit;
-    font-size: var(--fs-meta);
-    cursor: pointer;
-  }
-
-  .btn:hover {
-    border-color: var(--border-hi);
-    color: var(--text-1);
-  }
-
-  .btn.pri {
-    border-color: var(--accent);
-    background: var(--accent);
-    color: var(--pane);
-    font-weight: var(--fw-medium);
-  }
-
-  .btn.danger {
-    border-color: var(--danger-line);
-    background: transparent;
-    color: var(--danger);
-  }
-
-  .btn.sm {
-    padding: 4px 10px;
-    font-size: var(--fs-meta);
-  }
-
-  /* 额度条 */
-  .quota {
-    margin-top: 8px;
-  }
-
-  .quota .bar {
-    height: 5px;
-    border-radius: var(--r-sm);
-    background: var(--sunken-2);
-    overflow: hidden;
-  }
-
-  .quota .bar i {
-    display: block;
-    height: 100%;
-    border-radius: var(--r-sm);
-    background: var(--accent);
-  }
-
-  .quota .bar i.warn {
-    background: var(--danger);
-  }
-
-  .quota .lb {
-    display: flex;
-    justify-content: space-between;
-    margin-top: 5px;
-    font-size: var(--fs-meta);
-    color: var(--text-4);
-  }
-
-  .lab .t b.accent {
-    color: var(--accent);
-    font-weight: var(--fw-strong);
-  }
-
-  /* 告急条 */
-  .alert {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    margin-top: 12px;
-    padding: 10px 13px;
-    border-radius: var(--r-sm);
-    border: 1px solid var(--accent-line);
-    background: var(--accent-soft);
-    font-size: var(--fs-meta);
-    color: var(--text-1);
-  }
-
-  .alert .ic {
-    color: var(--accent);
-  }
-
-  .alert .sp {
-    flex: 1;
-  }
-
-  /* 未登录引导 */
-  .gate {
-    padding: 30px 20px 24px;
-    text-align: center;
-  }
-
-  .gate .g-ic {
-    width: 50px;
-    height: 50px;
-    margin: 0 auto 14px;
-    border-radius: var(--r-pane);
-    display: grid;
-    place-items: center;
-    font-size: var(--fs-title);
-    border: 1px dashed var(--border-hi);
-    background: var(--sunken);
-    color: var(--text-4);
-  }
-
-  .gate h3 {
-    margin-bottom: 6px;
-    font-size: var(--fs-title);
-    font-weight: var(--fw-strong);
-    color: var(--text-1);
-  }
-
-  .gate p {
-    max-width: 420px;
-    margin: 0 auto 18px;
-    font-size: var(--fs-meta);
-    line-height: 1.7;
-    color: var(--text-3);
-  }
-
-  .gate .acts {
-    display: flex;
-    justify-content: center;
-    gap: 10px;
-  }
-
-  .gate-note {
-    margin-top: 16px;
-    font-size: var(--fs-meta);
-    color: var(--text-5);
-  }
-
-  .dim {
-    opacity: 0.46;
-  }
-
-  /* 链接 / 危险行 */
-  .lnk {
-    color: var(--accent);
-    cursor: pointer;
-    text-decoration: none;
-    border-bottom: 1px dashed var(--accent-line);
-  }
-
-  .lnk.danger {
-    color: var(--danger);
-    border-bottom-color: var(--danger-line);
-  }
-
-  .danger-line {
-    margin-top: 4px;
-    padding-top: 9px;
-    border-top: 1px solid var(--border-soft);
-    font-size: var(--fs-meta);
-    color: var(--text-4);
-  }
-
-  /* 开关 */
-  .sw {
-    position: relative;
-    width: 34px;
-    height: 19px;
-    flex: 0 0 34px;
-    border-radius: var(--r-sm);
-    background: var(--border-strong);
-  }
-
-  .sw i {
-    position: absolute;
-    top: 2px;
-    left: 2px;
-    width: 15px;
-    height: 15px;
-    border-radius: var(--r-sm);
-    background: var(--pane-2);
-  }
-</style>
