@@ -783,11 +783,40 @@ fn build_main_window(app: &tauri::App) -> tauri::Result<tauri::WebviewWindow> {
             ok
         });
 
+    /*
+     * ⭐⭐ **露原生标题栏**（2026-11-11 用户拍板）
+     *
+     * ## 为什么改回来
+     *
+     * 原来是 `Overlay` + `hidden_title(true)`：原生标题栏藏起来，红绿灯**浮在 HTML 上**。
+     * 配合当时 `AppShell.svelte` 里那个自带 `data-tauri-drag-region` 的 `.titlebar`，
+     * 看着像“自绘标题栏 + 左边红绿灯”（网易云那种）。
+     *
+     * 2026-11-11 的 shadcn 重构把 `AppShell` 退休了，那个 `.titlebar` 一起没了
+     * ⇒ **窗口拖不动、双击也没法放大**（用户："这次重构把 titlebar 搞没了"）。
+     *
+     * 用户最后拍板：**干脆露原生算了**。
+     *
+     * ## 这么改的好处（比自绘拖拽带强在哪）
+     *
+     * | | 自绘拖拽带 | 原生标题栏 |
+     * |---|---|---|
+     * | 拖动 | 要自己铺 `data-tauri-drag-region` | 系统自带 |
+     * | 双击放大 | 同上（同一属性） | 系统自带 |
+     * | 红绿灯避让 | 要自己算位置、生怕盖住内容 | 布局自动给它留位 |
+     * | 全屏 / 缩放 / 双击行为 | 自己跟苹果的习惯对 | **就是苹果自己** |
+     * | 以后改布局 | 可能又把它碰掉 | **碰不到** |
+     *
+     * 最后一条是决定性的：自绘那套每次改布局都可能再丢一次（这次就是这么丢的），
+     * 原生标题栏是**结构性的**，碰不到。
+     *
+     * ## 代价
+     *
+     * 顶部多 28px 系统灰带，侧栏不再“顶到窗口边”——
+     * 这是 macOS 标准窗口模样（Finder / Safari / Xcode 都这样）。
+     */
     #[cfg(target_os = "macos")]
-    let builder = builder
-        .title_bar_style(tauri::TitleBarStyle::Overlay)
-        .hidden_title(true)
-        .traffic_light_position(tauri::LogicalPosition::new(20.0, 17.0));
+    let builder = builder.title_bar_style(tauri::TitleBarStyle::Visible);
 
     builder.build()
 }
