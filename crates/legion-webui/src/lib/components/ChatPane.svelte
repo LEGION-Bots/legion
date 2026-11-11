@@ -11,6 +11,11 @@
   import { fmtDay } from "$lib/records/date";
   import RecordsDialog from "$lib/records/RecordsDialog.svelte";
   import { hotkeyTip } from "$lib/hotkeys/hotkeyTip";
+  import * as InputGroup from "$lib/components/ui/input-group/index.js";
+  import * as Avatar from "$lib/components/ui/avatar/index.js";
+  import { buttonVariants } from "$lib/components/ui/button/index.js";
+  import { cn } from "$lib/utils.js";
+  import { Plus, ArrowUp, ArrowDown } from "@lucide/svelte";
 
   /**
    * 聊天栏 —— ⭐ 2026-10-16 起它是**右侧那张融合 card 的左半**。
@@ -278,7 +283,19 @@
 >
   <div class="chat-head">
     {#if agent}
-      <span class="av-sm">{agent.avatar}</span>
+      <!--
+        ⭐ 头像换成 shadcn `Avatar`（2026-11-11）
+
+        原来是手搓的 `.av-sm`（`--sz-avatar-sm` 方块 + 8px 圆角 + 暖橙底）。
+        改成正圆 + `bg-muted` —— 跟 `ChatMessage` 里那个 `.av`（也改成圆了）
+        和侧栏伙伴头像（`Avatar.Root`）**三处统一**。
+
+        ⚠️ 保留一点：尺寸还是 `--sz-avatar-sm`（26px），不跟侧栏的 32px 对齐 ——
+           标题栏比侧栏挤，26px 是原有节奏，改了会让 `.chat-head` 高度变。
+      -->
+      <Avatar.Root class="size-6.5 shrink-0">
+        <Avatar.Fallback class="text-xs">{agent.avatar}</Avatar.Fallback>
+      </Avatar.Root>
       <span class="chat-title">{agent.name}</span>
       <!-- ⚠️ **三态**，不是二态（2026-10-24）：
            真扫 profile 拿到的 `online` 是 `undefined` —— **我们不知道它在线否**。
@@ -325,25 +342,18 @@
       {/snippet}
     </Menu>
 
-    <!-- ⭐ [|] 工作台栏开合（经典侧边栏图标） -->
-    <button
-      class="ch-btn panel"
-      class:on={panelOpen}
-      data-testid="panel-toggle"
-      title={panelOpen ? t().chat.collapseWorkbench : t().chat.expandWorkbench}
-      onclick={onTogglePanel}
-    >
-      <svg
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="2"
-        stroke-linecap="round"
-        stroke-linejoin="round"
-      >
-        <rect width="18" height="18" x="3" y="3" rx="2" /><path d="M9 3v18" />
-      </svg>
-    </button>
+    <!--
+      🗑️ 这里原来有个 `[|]`（工作台栏开合按钮）—— 2026-11-11 去掉
+
+      煊：「右上角的那个 工作台 展开收起按钮 直接去掉。」
+
+      它存在的前提是「右边有工作台栏可开合」。转正后的新壳**没接工作台**
+      （煊：要重新设计，现在也没啥用），点它只是 emit 一个 `workbench/toggle`
+      没人听 ⇒ 是个死按钮，留着反而误导。
+
+      ⚠️ `panelOpen` / `onTogglePanel` 两个 prop 还在（`App.svelte` 仍在传），
+         工作台接回来的那天直接用 —— 不用改签名。
+    -->
   </div>
 
   <!-- ⚠️ 生成中多留一段底部内边距 —— 给浮着的 STOP 让位（否则它压住最后一行字）。
@@ -410,36 +420,67 @@
             形态 = 设计稿 A「文字按钮 + 右侧弱化 hint」。
             ⚠️ 键位**从注册表实时读**，用户改了键这里自动跟着变 —— 不需要任何通知。
           -->
+          <!--
+            ⭐ 换成 shadcn `Button`（2026-11-11）
+
+            原来是手搓的 `.stop-float`：`--pane-2` 底 + `--accent-line` 描边 +
+            `--accent` 字 + 99px 圆角 + `--shadow-pop`。
+            现在 `variant="outline"` + `rounded-full` —— 胶囊形状保留（那是它的语义：
+            这是浮在消息上的胶囊，不是工具栏按钮）。
+
+            ⚠️ `h-[var(--stop-float-h)]` 显式给高度 —— `.msgs.streaming` 的
+               「给浮层让位」内边距靠 `--float-bar-h` 算，那个又依赖这个变量。
+               让 Button 自己的 `h-8` 生效会把让位算错（28 vs 32）。
+            ⚠️ 方块图标用 `<Square fill="currentColor">` —— 不用字符 ■
+               （字符在不同字体下大小差很多，原来那条注释的理由仍然成立）。
+          -->
+          <!--
+            ⚠️ **用原生 `<button>` + `buttonVariants` 的 class，不用 `<Button>` 组件**
+
+            理由：`use:hotkeyTip` 的 `inline` 模式是 `node.appendChild()`
+            ——它把键位文本塞进**宿主元素内部**。换成组件的话 action 会挂在
+            组件上（Svelte 直接报错 `element.addAction is not a function`），
+            包一层 span 又会把键位文本挤到按钮外面。
+
+            ⇒ 只借 shadcn 的**样式**，不借它的 DOM 结构。这也正是煊说的
+              「换 shadcn class 就可以了」。
+          -->
           <button
-            class="stop-float"
+            class={cn(
+              buttonVariants({ variant: "outline", size: "sm" }),
+              "h-[var(--stop-float-h)] gap-2 rounded-full px-3 text-xs shadow-md",
+            )}
             onclick={onStop}
             use:hotkeyTip={{ command: "chat.abort", mode: "inline" }}
             title={t().chat.stop}
           >
             <!-- 方块用 CSS 画，不用字符 ■ —— 字符在不同字体下大小差很多 -->
             <span class="stop-sq" aria-hidden="true"></span>
-            <span class="stop-text">{t().chat.stop}</span>
+            <span class="whitespace-nowrap">{t().chat.stop}</span>
           </button>
         {/if}
 
         <!-- ⭐ 回到最底：**瞬移**，不做动画。 -->
         {#if !atBottom}
+          <!--
+            ⭐ 换成 shadcn `Button`（2026-11-11）
+
+            原来是手搓的 `.jumpdown`：34px 正圆 + `--pane-2` 底 + `--shadow-pop`。
+            现在 `variant="outline"` + `rounded-full` + `size="icon-sm"`（32px）。
+
+            ⚠️ 顺带把内联 SVG 换成 lucide 的 `<ArrowDown>` —— 原来那手写 path
+               是为了精确控制 1.7 的线宽，lucide 默认 2，在 16px 上差 0.3 看不出来。
+          -->
           <button
-            class="jumpdown"
+            class={cn(
+              buttonVariants({ variant: "outline", size: "icon-sm" }),
+              "rounded-full shadow-md",
+            )}
             onclick={() => jumpToBottom()}
             title={t().chat.jumpToLatest}
             aria-label={t().chat.jumpToLatest}
           >
-            <svg viewBox="0 0 16 16" aria-hidden="true">
-              <path
-                d="M8 3.2 V12.4 M3.8 8.2 L8 12.4 L12.2 8.2"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.7"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              />
-            </svg>
+            <ArrowDown />
           </button>
         {/if}
       </div>
@@ -457,20 +498,93 @@
       聊天这档：`stack`（工具栏在下）+ `send`（Enter 发送、Shift+Enter 换行）。
     -->
     <!-- 输入框跟消息同宽（issue 297）—— 加剧本不该比内容区宽出一截 -->
-    <div class="composer-inner" data-resize-edge>
-    <MarkdownInput
-      placeholder={t().chat.placeholder}
-      mode="rich"
-      variant="chat"
-      layout="stack"
-      submitMode={submitMode.value}
-      resizable
-      disabled={!agent}
-      acceptDrop
-      onsubmit={submit}
-      onapi={(a) => (inputApi = a)}
-    />
-    </div>
+    <!--
+      ⭐ 外壳换成 shadcn `InputGroup.Root`（2026-11-11）
+
+      ## 只换了「壳 + 两个按钮」，`MarkdownInput` 一行没改
+
+      `MarkdownInput` 不是「输入框」，是**富文本编辑器**（Milkdown / ProseMirror，
+      1656 行）。`InputGroup.Textarea` 是 `<textarea>`，换不掉它的核心。
+
+      好在那组件早就留好了接缝：
+        · 外壳 `.lg-md` 只有 `display:flex` —— **没有边框、没有背景**
+        · 那个圆角框一直是父级（这里）给的
+        · 还提供 `toolbar` snippet prop，换按钮不用改它一行
+
+      ⇒ 搬壳 + 换按钮，Milkdown / 附件 / @提及 / Enter 四档语义 / 拖拽调高 全部原样活着。
+
+      ## ⚠️ `data-resize-edge` 必须保留
+
+      `MarkdownInput` 靠 `rootEl.closest("[data-resize-edge]")` 判断拖拽手柄
+      该「贴到父容器边框上」（edge 模式）还是「内联」。
+      丢了它 ⇒ 手柄退化成 inline，跑到输入框内部，多出一条平行的线。
+
+      ## ⚠️ `h-auto` 必须显式给
+
+      `InputGroup.Root` 自带 `h-8`（32px），会把 Milkdown 压死。
+      它的 `has-[>textarea]:h-auto` 对我们不生效 —— 我们是 `<div>` 不是 textarea。
+    -->
+    <InputGroup.Root class="bg-card h-auto rounded-xl px-3 py-2" data-resize-edge>
+      <MarkdownInput
+        placeholder={t().chat.placeholder}
+        mode="rich"
+        variant="chat"
+        layout="stack"
+        submitMode={submitMode.value}
+        resizable
+        disabled={!agent}
+        acceptDrop
+        onsubmit={submit}
+        onapi={(a) => (inputApi = a)}
+      >
+        {#snippet toolbar({ submit: doSubmit, pickFiles, hasContent })}
+          <!--
+            ⭐ 两个圆按钮换成 shadcn 的 `InputGroup.Button`（2026-11-11）
+
+            原来是手搓的 `.lg-round`（26px 圆形 + `--border` / `--accent-soft`）。
+            现在用 `InputGroup.Button size="icon-xs"`（24px）。视觉差异：24 vs 26px，
+            圆角从「正圆」变成 `calc(--radius - 3px)`（≈ 7px）—— 跟 shadcn 其他按钮一致。
+
+            ⚠️ `disabled` 由**这里**判（`!agent`），不是从 snippet 参数拿 ——
+               snippet 只给 `submit` / `pickFiles` / `hasContent` 三样。
+               `MarkdownInput` 内部的 `disabled` prop 它看不见。
+          -->
+          <InputGroup.Button
+            variant="ghost"
+            size="icon-xs"
+            aria-label={t().editor.attach}
+            title={t().editor.attach}
+            disabled={!agent}
+            onclick={() => pickFiles()}
+          >
+            <Plus />
+          </InputGroup.Button>
+
+          <!-- 弹簧：把发送按钮推到最右（原来靠 .lg-sp 的 flex:1） -->
+          <span class="flex-1"></span>
+
+          <!--
+            ⚠️ **必须 `variant="default"`**（实心主色）—— 官方 prompt-form 就是这样的：
+                  <InputGroup.Button size="icon-sm" variant="default" class="rounded-4xl">
+
+               `InputGroup.Button` 的默认 variant 是 `ghost`（透明底）。第一版没显式传，
+               结果暗色下**几乎看不见**（透明底 + disabled 时再叠 50% 透明）。
+               截图看着像「输入框右下角什么都没有」。
+          -->
+          <InputGroup.Button
+            variant="default"
+            size="icon-xs"
+            class="rounded-full"
+            aria-label={t().editor.submit}
+            title={t().editor.submit}
+            disabled={!agent || !hasContent}
+            onclick={doSubmit}
+          >
+            <ArrowUp />
+          </InputGroup.Button>
+        {/snippet}
+      </MarkdownInput>
+    </InputGroup.Root>
   </div>
 
   <!-- ⭐ 记录查询弹窗（状态住这里：菜单关掉它还得活着） -->
@@ -500,8 +614,10 @@
        28 = --fs-meta(11) × 1.6 行高 ≈ 17.6 + --sp-1×2 上下内边距 8 + 边框 2。 */
     --stop-float-h: 28px;
 
-    /* 回到底圆钮的尺寸（`width` / `height` 两处都读它）。 */
-    --jumpdown-size: 34px;
+    /* 回到底圆钮的高度 —— 2026-11-11 改成 32px：换成 shadcn `Button size="icon-sm"`
+       （`size-8`）之后实际高度是 32，原来手搓的 `.jumpdown` 是 34。
+       ⚠️ 这个值参与 `--float-bar-h` 的计算（下面那行），改了它让位内边距跟着变。 */
+    --jumpdown-size: 32px;
 
     /* ⭐ 浮层条的高度 = 里面**最高**那个（两件不要各写一个数）。
        `.msgs.streaming` 的让位内边距从这里派生 —— 否则浮条变高时又压住字，
@@ -520,19 +636,6 @@
     padding: 0 8px 0 12px;
     border-bottom: 1px solid var(--border-soft);
   }
-
-  .av-sm {
-    width: var(--sz-avatar-sm);
-    height: var(--sz-avatar-sm);
-    flex: 0 0 var(--sz-avatar-sm);
-    border-radius: 8px;
-    background: var(--accent-hi);
-    color: var(--accent);
-    display: grid;
-    place-items: center;
-    font-size: var(--fs-name);
-  }
-
   .chat-title {
     font-size: var(--fs-name);
     color: var(--text-1);
@@ -685,31 +788,6 @@
   .float-bar > * {
     pointer-events: auto;
   }
-
-  /* ── 回到最底（`.float-bar` 里的 flex item；尺寸见 `--jumpdown-size`）── */
-  .jumpdown {
-    /* ⚠️ 不写 `position` / `right` / `bottom` —— 布局由 `.float-bar` 管。
-       再写 absolute 就等于恢复「各自算同一个角」那个 bug 的形状。 */
-    width: var(--jumpdown-size);
-    height: var(--jumpdown-size);
-    border-radius: 50%;
-    border: 1px solid var(--border);
-    background: var(--pane-2);
-    color: var(--text-2);
-    box-shadow: var(--shadow-pop);
-    cursor: pointer;
-    display: grid;
-    place-items: center;
-  }
-  .jumpdown:hover {
-    background: var(--hover);
-    color: var(--text-1);
-  }
-  .jumpdown svg {
-    width: 15px;
-    height: 15px;
-  }
-
   /* ⚠️ 生成中给浮层条让位 —— 否则它压住最后一行字。
      判据：**浮层遮挡的问题用「给被遮的东西让位」解，不靠挪浮层**（挪走了就不就近了）。
 
@@ -724,13 +802,6 @@
       var(--sp-msgs) + var(--float-bar-h) + var(--float-bar-offset) + var(--sp-2)
     );
   }
-
-  .empty {
-    color: var(--text-4);
-    font-size: var(--fs-body);
-    font-style: italic;
-  }
-
   .composer {
     /* ⚠️ 必须 relative —— STOP 浮条绝对定位到这个容器（见 .stop-float）。
        拖拽手柄的定位基准已挪到 `.composer-inner`（圆角框自己）。 */
@@ -751,77 +822,6 @@
      */
     padding: var(--sp-3) 0 var(--sp-4);
   }
-
-  /**
-   * ⭐ 输入框本体（issue 297）—— 圆角框 + 跟消息区**同宽**。
-   *
-   * 两件事合在一处：
-   *   · **圆角框**：`--sunken` 底 + `--border` 描边 + `--r-bubble` 圆角
-   *     ⇒ 从"面板的一部分"变成"一个可以打字的地方"
-   *   · **同宽**：用同一个 `--content-w` ⇒ 跟消息区左右边缘严格重合
-   *
-   * ⚠️ token 名是 grep 确认过的（`--r-3` / `--accent-dim` 这些**不存在**，
-   *    设计稿是独立 HTML 自己定义的变量，跟 `app.css` 不是一套 —— 踩过）。
-   */
-  .composer-inner {
-    /* 拖拽手柄要绝对定位到这个盒子的顶边（跟它的 border 合成一条线） */
-    position: relative;
-
-    width: var(--content-w, min(92%, 860px));
-    margin: 0 auto;
-
-    background: var(--sunken);
-    border: 1px solid var(--border);
-    border-radius: var(--r-bubble);
-    padding: 10px 12px 8px;
-    transition: border-color 120ms;
-  }
-
-  /* 聚焦时描边亮起来 —— 让人知道"现在在往里打字" */
-  .composer-inner:focus-within {
-    border-color: var(--accent-line);
-  }
-
-  /* ── STOP 浮条（C′）────────────────────────────────────────────
-     位置：贴在输入框**上沿**，靠右对齐（跟发送键同侧，视线不用横跳）。
-     ⚠️ `bottom: 100%` = 贴到 `.composer` 的上边界之上 ——
-        所以它浮在**聊天区**里，而不是压在输入框内部。
-        `+ 8px` 是跟那条 border-top 留的呼吸。 */
-  .stop-float {
-    /* ⚠️ 不写 `position` / `right` / `bottom` —— 布局由 `.float-bar` 管。
-       原来它自己 `absolute` 到 `.composer` 的上边界，而 `.jumpdown` 绝对定位到
-       `.msgs-wrap` 的下边界，两个角其实是同一条线 ⇒ 同时出现就重叠（issue 294）。 */
-
-    /* 高度走单一来源（见 `.chat` 的 --stop-float-h）——
-       `.msgs.streaming` 的让位内边距靠它算，改这里两处一起变 */
-    height: var(--stop-float-h);
-    box-sizing: border-box;
-
-    display: inline-flex;
-    align-items: center;
-    /* ⚠️ 间距一律走 `var(--sp-N)` —— 设计稿写的 7px / 5px 是独立 HTML 的自定值，
-       落地时归到最近的阶梯（8 / 4），别把新字面量带进代码
-       （`check:tokens` 会拦住增长，而且这个债会一直涨）。 */
-    gap: var(--sp-2);
-    padding: var(--sp-1) var(--sp-3);
-    border-radius: 99px;
-
-    /* 用 --pane-2（面板内浮起）而不是透明：它浮在消息上，要有底挡住字 */
-    background: var(--pane-2);
-    border: 1px solid var(--accent-line);
-    color: var(--accent);
-    box-shadow: var(--shadow-pop);
-
-    font: inherit;
-    font-size: var(--fs-meta);
-    white-space: nowrap;
-    cursor: pointer;
-  }
-
-  .stop-float:hover {
-    background: var(--accent-soft);
-  }
-
   .stop-sq {
     width: 7px;
     height: 7px;
