@@ -81,13 +81,22 @@
   --color-text-4: var(--text-4);
   --color-text-5: var(--text-5);
 
-  /* ════════ 强调色 ════════ */
-  --color-accent: var(--accent);
-  --color-accent-soft: var(--accent-soft);
-  --color-accent-hi: var(--accent-hi);
-  --color-accent-line: var(--accent-line);
-  --color-accent-text: var(--accent-text);
-  --color-on-accent: var(--on-accent);
+  /* ════════ 品牌色（暖橙）════════
+   *
+   * ⚠️ 2026-11-11 改名：原来叫 `--color-accent`，但 **shadcn 的 `accent` 是反义** ——
+   *    shadcn 的 `--accent` 是「hover / 选中的浅灰底」，我们的是「暖橙强调色」。
+   *    直接映射会让全站所有 hover 变橙色（实测它在 dropdown-menu ×5、sidebar ×16、
+   *    select ×1 处被当 hover 底用）。
+   *
+   * ⇒ `accent` 这个词**让给 shadcn**（= var(--hover)），我们的暖橙改叫 `brand`。
+   *   改名的代价是零：Phase 1 接入后没有任何组件用 Tailwind utility。
+   */
+  --color-brand: var(--accent);
+  --color-brand-soft: var(--accent-soft);
+  --color-brand-hi: var(--accent-hi);
+  --color-brand-line: var(--accent-line);
+  --color-brand-text: var(--accent-text);
+  --color-on-brand: var(--on-accent);
 
   /* ════════ 语义色 ════════ */
   --color-on-solid: var(--on-solid);
@@ -200,3 +209,82 @@
    *                                    → 时间线专用，无工具类需求
    */
 }
+
+/* ══════════════════════════════════════════════════════════════
+ * ⭐ shadcn-svelte 的语义层（2026-11-11，#386 Phase 2）
+ * ══════════════════════════════════════════════════════════════
+ *
+ * shadcn 的组件（`npx shadcn-svelte add xxx` 生成的）只认下面这 20 多个
+ * **语义变量名**，不认我们的 token。这一层就是翻译。
+ *
+ * 用 `@theme inline` 而不是 `@theme`：
+ *   · `@theme` 会生成 `--color-x: var(--y)` 的中间变量（多一层）
+ *   · `inline` 直接把值写进 utility ⇒ `.bg-background { background: var(--app-bg) }`
+ *   · 好处：**不产生第二份变量定义**，单一事实源仍然在 app.css
+ *
+ * ⚠️ 双主题怎么办：**用 `light-dark()`，不用 shadcn 的 `.dark` 覆盖**。
+ *   `--app-bg` 本身就是 `light-dark(#f4f4f7, #0f0f13)` ⇒ 一个引用同时表达两套。
+ *   shadcn 那套要写两份变量表（改一个 token 改两处），正是 app.css 开头拒绝的做法。
+ *   组件只认最终颜色值，不关心你怎么定义 ⇒ 完全兼容。
+ */
+
+@theme inline {
+  /* ── 基础表面 ── */
+  --color-background: var(--app-bg);          /* 应用窗口底 */
+  --color-foreground: var(--text-1);          /* 主文字 */
+  --color-card: var(--pane);                  /* 卡片 / 面板 */
+  --color-card-foreground: var(--text-1);
+  --color-popover: var(--pane-2);             /* 浮层（比卡片更浮一档） */
+  --color-popover-foreground: var(--text-1);
+
+  /* ── 主色：⚠️ 这里接的是 legion 的暖橙 ──
+   * shadcn 的 primary 是「主按钮实底」⇒ 对应我们的 --accent（暖橙）。
+   * 这是唯一一处「品牌色」进 shadcn 语义的地方。 */
+  --color-primary: var(--accent);
+  --color-primary-foreground: var(--on-accent);
+
+  /* ── 次要 / 弱化 ── */
+  --color-secondary: var(--sunken);
+  --color-secondary-foreground: var(--text-1);
+  --color-muted: var(--hover);
+  --color-muted-foreground: var(--text-3);
+
+  /* ── ⚠️ accent：shadcn 的 accent 是「hover / 选中底」，不是强调色 ──
+   * 实测它被用在 dropdown-menu 的项 hover、sidebar 的项选中、select 的项 hover。
+   * ⇒ 接 --hover（浅灰底），而不是我们的暖橙。 */
+  --color-accent: var(--hover);
+  --color-accent-foreground: var(--text-1);
+
+  /* ── 危险 / 描边 / 焦点 ── */
+  --color-destructive: var(--danger);
+  --color-input: var(--border-strong);
+  --color-ring: var(--accent-line);
+
+  /* ── 图表五段（复用我们已有的分组色 + 图表色）── */
+  --color-chart-1: var(--chart-name);
+  --color-chart-2: var(--chart-desc);
+  --color-chart-3: var(--chart-schema);
+  --color-chart-4: var(--grp-1);
+  --color-chart-5: var(--grp-2);
+
+  /* ── 侧栏（shadcn 的 sidebar 组件专用，8 个）── */
+  --color-sidebar: var(--pane);
+  --color-sidebar-foreground: var(--text-2);
+  --color-sidebar-primary: var(--accent);
+  --color-sidebar-primary-foreground: var(--on-accent);
+  --color-sidebar-accent: var(--hover);
+  --color-sidebar-accent-foreground: var(--text-1);
+  --color-sidebar-border: var(--border);
+  --color-sidebar-ring: var(--accent-line);
+}
+
+/* ⚠️ **必须配这一条**，否则 shadcn 组件的暗色态跟我们的主题脱钩。
+ *
+ * shadcn 组件里有一堆 `dark:bg-input/30` / `dark:hover:bg-muted/50` 这种。
+ * Tailwind v4 的 `dark:` 变体默认跟 `prefers-color-scheme`，
+ * 而我们的主题是 `[data-theme="dark"]` 属性（见 app.css 的 initTheme）。
+ *
+ * 不配的话：用户在设置里选「深色」但系统是浅色 ⇒ shadcn 组件以为自己还在浅色主题。
+ */
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+

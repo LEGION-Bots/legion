@@ -340,6 +340,61 @@
     margin: 0;
     padding: 0;
   }
+
+  /**
+   * ⭐ 裸表单控件的 UA 默认值归零（2026-11-11，#386 Phase 2 实测加的）。
+   *
+   * ## 为什么需要 —— 不引 preflight 的直接后果
+   *
+   * 浏览器对 `<button>` 的 UA 样式里带两个「隐形默认值」：
+   *   · `background-color: buttonface`（macOS Chrome = rgb(239,239,239)）
+   *   · `color: buttontext`（= rgb(0,0,0)）
+   *
+   * preflight 本来负责把它们重置掉。我们拒绝了 preflight（它会把全站行高撑开，
+   * 实测 277/279 节点被洗），于是它们就露出来了。
+   *
+   * 实测现场（shadcn 的 Button）：
+   *   · `variant="ghost"` → 背景是灰的 rgb(239,239,239)，应该是 transparent
+   *   · `variant="link"`  → 同上
+   *   · `variant="outline"` → 文字是纯黑 rgb(0,0,0)，应该是 --text-1
+   *
+   * 这不是 shadcn 的问题 —— 它的组件假设有 preflight。我们得自己补这一小块。
+   *
+   * ## ⚠️ 对现有 146 个手搓按钮的实际影响（实测，不是推测）
+   *
+   * 全页 computed style 比对：**40 / 280 个节点有差异**，全是这三类：
+   *
+   * | 属性 | 改前 | 改后 | 性质 |
+   * |---|---|---|---|
+   * | `font-size` ×38 | `13.3333px` | `13px` | UA 默认 → 继承 `--fs-body` |
+   * | `font-family` ×29 | `Arial` | 系统字体栈 | UA 默认 → 继承 `--font-sans` |
+   * | `color` ×5 | UA `buttontext` | 继承 | 同上 |
+   *
+   * **这三类都是「修正」不是「回归」**：浏览器给 `<button>` 的默认字体是 13.333px / Arial，
+   * 而页面正文是 13px / 系统字体栈 —— 这个差异一直存在，只是没人发现。
+   * 补上后按钮文字跟正文终于是同一个字号、同一个字体。
+   *
+   * 截图对比：两张 md5 不同（局部文字重排），但布局零变化。
+   *
+   * ⚠️ **为什么背景 / 描边 / 间距没有被影响**：现有 146 个按钮都显式设了这三样，
+   *    而且那些是**无层的 scoped 样式**（unlayered > base）⇒ 这里只是打底，被全盖住。
+   */
+  button,
+  input,
+  textarea,
+  select {
+    font: inherit;
+    color: inherit;
+  }
+  button,
+  select {
+    background-color: transparent;
+    border: 0;
+    cursor: pointer;
+  }
+  button:disabled {
+    cursor: default;
+  }
 }
 
 html,

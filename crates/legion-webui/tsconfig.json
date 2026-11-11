@@ -13,8 +13,29 @@
     "noEmit": true,
     "baseUrl": ".",
     "paths": {
+      "$lib": ["src/lib"],
       "$lib/*": ["src/lib/*"]
     }
   },
-  "include": ["src"]
+  "include": ["src"],
+  /**
+   * ⚠️ **shadcn 的组件目录不归 tsc 管**（2026-11-11，实测）。
+   *
+   * 原因：`tsc` **无法理解 `.svelte` 文件的具名导出**。
+   * 而 shadcn 生成的 `button/index.ts` 恰恰写的是：
+   *
+   *     import Root, { type ButtonProps, buttonVariants } from "./button.svelte";
+   *
+   * `tsc` 只看得见 `.svelte` 的 default export（`/// <reference types="svelte" />` 给的那个）
+   * ⇒ 报 TS2614 `has no exported member 'ButtonProps'`。
+   *
+   * 这是 Svelte 的固有局限，不是配置错 —— 官方做法就是用 **`svelte-check`** 查这部分。
+   * 而 `typecheck` 脚本本来就是 `tsc --noEmit && svelte-check`，所以**没漏检查**：
+   *   · `.ts` 的纯逻辑 → tsc 管
+   *   · `.svelte` 及其导出 → svelte-check 管（实测 0 error）
+   *
+   * ⚠️ 不要为了「让 tsc 也过」去改 shadcn 生成的 `index.ts` ——
+   *    那是每次 `add` 都会重新生成的文件，改了也会被盖掉。
+   */
+  "exclude": ["src/lib/components/ui"]
 }

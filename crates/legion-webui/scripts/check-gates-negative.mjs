@@ -23,10 +23,23 @@ const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const FIXTURE = join(ROOT, "src", "__gate-negative-fixture.svelte");
 const GATE = join(ROOT, "scripts", "check-tokens.mjs");
 
-/** 跑一次闸门，返回 { code, out } */
+/**
+ * 跑一次闸门，返回 { code, out }
+ *
+ * ⚠️ **必须用 GATES_BLOCKING=1 跑** —— 闸门默认是「报告模式」（不 exit 1，
+ *    见 check-tokens.mjs 的 BLOCKING 说明）。不设这个环境变量，
+ *    所有「违规应该红」的断言都会以为闸门没拦住。
+ *
+ * ⇒ 判据：**被测对象有开关时，测试必须显式钉住它要测的那一档。**
+ */
 function runGate() {
   try {
-    const out = execFileSync(process.execPath, [GATE], { cwd: ROOT, encoding: "utf8", stdio: "pipe" });
+    const out = execFileSync(process.execPath, [GATE], {
+      cwd: ROOT,
+      encoding: "utf8",
+      stdio: "pipe",
+      env: { ...process.env, GATES_BLOCKING: "1" },
+    });
     return { code: 0, out };
   } catch (e) {
     return { code: e.status ?? 1, out: (e.stdout ?? "") + (e.stderr ?? "") };
@@ -209,8 +222,12 @@ withFixture(
 {
   const fs = await import("node:fs");
   const text = fs.readFileSync(GATE, "utf8");
-  expect("F1 豁免路径是 src/lib/ui/", text.includes('const UI_PRIMITIVES = "src/lib/ui/"'), "");
-  expect("F2 豁免条件真的用上了", /rel\.startsWith\(UI_PRIMITIVES\)/.test(text), "");
+  expect(
+    "F1 豁免路径含 src/lib/ui/ 和 src/lib/components/ui/",
+    text.includes('"src/lib/ui/"') && text.includes('"src/lib/components/ui/"'),
+    ""
+  );
+  expect("F2 豁免条件真的用上了", /UI_PRIMITIVES\.some/.test(text), "");
 }
 
 // ════════════════════════════════════════════════════════════

@@ -77,15 +77,27 @@ const RADIUS_BASELINE = join(ROOT, "scripts", "radius-baseline.json");
 const BARE_BASELINE = join(ROOT, "scripts", "bare-elements-baseline.json");
 
 /**
- * ⭐ 基元目录 —— **裸元素闸门的豁免区**。
+ * ⭐ UI 组件目录 —— **裸元素闸门的豁免区**。
  *
- * 基元（Button / IconButton / Input / Textarea）本身**必须**用到裸 `<button>` / `<input>`，
- * 它们就是那个「可拿的东西」。闸门拦的是「**绕过基元**直接写裸元素」。
+ * ## 为什么是两个路径
  *
- * ⚠️ 但豁免不是免费的：基元层的样式纪律靠 **code review + #383 的 P5/P6** 守，
+ * | 路径 | 里面是什么 |
+ * |---|---|
+ * | `src/lib/ui/` | 我们自己的逻辑工具：`clipboard.ts` / `modal-trap.ts` / `follow-bottom.ts` |
+ * | `src/lib/components/ui/` | **shadcn 生成的组件**（`npx shadcn-svelte add xxx` 的默认落点） |
+ *
+ * 两者都在豁免区：前者是行为层、后者是基元层，都不是「业务组件手捧裸元素」。
+ *
+ * ⚠️ 为什么用 shadcn 的惯例而不是把它拽到 `src/lib/ui/`：
+ *    改 `components.json` 的 `aliases.ui` 也能做到，但那样 shadcn 的组件就跟
+ *    我们的逻辑工具混在一个目录里（`button.svelte` 旁边放 `clipboard.ts`），
+ *    而它们生命周期差很远（前者 vendored、后者自己维护）。
+ *    分开放，以后升级/删改互不干扰。
+ *
+ * ⚠️ 豁免不是免费的：基元层的样式纪律靠 **code review + #383 的 P5/P6** 守，
  *    闸门不管。因为基元本来就得直接写样式。
  */
-const UI_PRIMITIVES = "src/lib/ui/";
+const UI_PRIMITIVES = ["src/lib/ui/", "src/lib/components/ui/"];
 
 /** 色值字面量：hex / rgb() / rgba() / hsl() */
 const COLOR_RE = /#[0-9a-fA-F]{3,8}\b|\brgba?\([^)]*\)|\bhsla?\([^)]*\)/g;
@@ -220,7 +232,7 @@ for (const file of walk(SRC)) {
   let inScript = false;
 
   // 基元目录整个豁免裸元素闸门（见 UI_PRIMITIVES 注释）
-  const isUiPrimitive = rel.startsWith(UI_PRIMITIVES);
+  const isUiPrimitive = UI_PRIMITIVES.some((p) => rel.startsWith(p));
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
@@ -388,6 +400,31 @@ for (const file of walk(SRC)) {
 // ────────────────────────────────────────────────────────────
 // 报告
 // ────────────────────────────────────────────────────────────
+
+/**
+ * ⭐ 阻塞开关（2026-11-11 焕定）
+ *
+ * ## 为什么降级
+ *
+ * webui 要大改（全盘 shadcn 组件化）。中间态会有大量「正在迁一半」的违规：
+ * 一个组件刚拆成 shadcn 版、调用的地方还没改，两道同时存在。
+ * 要阻塞的话，这个重构期间**一个 PR 都合不了**。
+ *
+ * ⇒ 降级成**报告模式**：照跑、照打印、**不 exit 1**。
+ *
+ * ## ⚠️ 为什么不直接删掉
+ *
+ * 焕最初担心的不是「有违规」，是「**看不见违规**」（原话：害怕风格继续腐化下去、没按住）。
+ * 降级成报告，欠债是在涨还是跌一直看得见；
+ * 删掉就真的黑了 —— 那才是「没按住」的定义。
+ *
+ * ## 🔄 怎么切回阻塞
+ *
+ * `GATES_BLOCKING=1 npm run check:tokens`
+ * （负向验证脚本 `check-gates-negative.mjs` 就是这么跑的 —— 它必须验证闸门真能红）
+ */
+const BLOCKING = process.env.GATES_BLOCKING === "1";
+
 let failed = false;
 
 // ① 色值
@@ -541,4 +578,9 @@ reportImproved("间距", spacingResult.improved);
 reportImproved("圆角", radiusResult.improved);
 reportImproved("裸元素", bareResult.improved);
 
-process.exit(failed ? 1 : 0);
+// ⭐ 报告模式：有问题也 exit 0（只是打印）。见文件头 BLOCKING 的说明。
+if (failed && !BLOCKING) {
+  console.log("\nℹ️  **报告模式**：上面这些不阻塞交付（GATES_BLOCKING=1 可切回阻塞）。");
+  console.log("   大重构期间刻意降级 —— 但请随时看欠债是在涨还是在跌。\n");
+}
+process.exit(BLOCKING && failed ? 1 : 0);
