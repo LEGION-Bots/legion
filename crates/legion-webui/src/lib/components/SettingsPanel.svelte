@@ -25,7 +25,6 @@
   import { t } from "$lib/i18n/index.svelte";
   import * as Dialog from "$lib/components/ui/dialog/index.js";
   import * as Sidebar from "$lib/components/ui/sidebar/index.js";
-  import { Button } from "$lib/components/ui/button/index.js";
   import * as Breadcrumb from "$lib/components/ui/breadcrumb/index.js";
 
   // 四个内容 section（2026-11-11 抽出去）
@@ -41,7 +40,6 @@
     Palette as IconAppearance,
     Keyboard as IconShortcut,
     Wrench as IconTools,
-    X as IconClose,
   } from "@lucide/svelte";
 
   /**
@@ -159,17 +157,22 @@
       -->
       <Sidebar.Root collapsible="none">
         <Sidebar.Header>
-          <div class="flex items-center justify-between gap-2 px-2 py-1">
+          <!--
+            ⚠️ 2026-11-12 煊：「左侧栏右上角有个关闭按钮。。。也顺便帮我干掉。。。
+               多此一举 模态窗口弄了个关闭按钮」
+
+            拆除的是那个 ✕。理由（也是为什么删得心安）：
+              · 它本来就不该存在 —— 这是个**模态对话框**，关掉它有三条路：
+                Esc / 点遮罩 / 走完向导自己关。右上角再来一个按钮是第四余。
+              · Dialog.Content 的 `showCloseButton={false}` 已经关掉了**官方那个**，
+                这个是当年手搓的残留 —— 官方 skeleton 里就没它。
+              · 它驻在左栏顶部，跟「设置」标题并排，看着像标题的附属品，
+                而不是一个全局动作。
+
+            ⇒ 左栏顶部只剩「设置」两个字，干干净净。
+          -->
+          <div class="flex items-center gap-2 px-2 py-1">
             <span class="text-sm font-medium">{t().settings.title}</span>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              data-testid="settings-close"
-              onclick={onClose}
-              aria-label={t().settings.close}
-            >
-              <IconClose />
-            </Button>
           </div>
         </Sidebar.Header>
 
