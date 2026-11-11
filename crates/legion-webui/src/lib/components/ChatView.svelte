@@ -51,7 +51,7 @@
    */
   import { tick, untrack } from "svelte";
   import { t } from "$lib/i18n/index.svelte";
-  import { turnIdOf } from "$lib/chat/reducer";
+  import { turnIdOf, isStreaming } from "$lib/chat/reducer";
   import type { ChatMessage } from "$lib/chat/reducer";
   import { localDayKey } from "$lib/records/date";
   import ChatMessageView from "./ChatMessage.svelte";
@@ -211,6 +211,90 @@
     scrollEl.scrollTop = scrollEl.scrollHeight;
     await tick();
     scrollEl.scrollTop = scrollEl.scrollHeight;
+    syncAtBottom();
+  }
+
+  /**
+   * ⭐⭐ **本轮的用户消息 id** —— 从末尾往前找最近的一条 `user`。
+   *
+   * ## 为什么是「往前找」而不是「取 turn 起点」
+   *
+   * 一个 turn 可能被插嘴切成多段（`t1` / `t1#s1` / `t1#s2`，见 `turnIdOf`）。
+   * 插嘴时序列长这样：
+   *
+   * ```text
+   * user u1
+   * assistant t1      ← 第一段
+   * user u2           ← 插嘴
+   * assistant t1#s1   ← 第二段
+   * ```
+   *
+   * 这时候「最靠近末尾的那条 user」就是 `u2` —— 正是触发**最后一段**的那条，
+   * 也就是用户看完总结后最想从它开始重看的那条。
+   *
+   * 若按 turnId 去追第一条 user，会退到 `u1`，把整段插嘴历史都带出来。
+   */
+  function findTurnUserMid(): string | null {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].kind === "user") return messages[i].id;
+    }
+    return null;
+  }
+
+  /**
+   * ⭐⭐ **把本轮的用户消息钉到视口顶部**（turn 结束时用）。
+   *
+   * ## 为什么要这个
+   *
+   * agent 的总结动辄几十行（带结论 / 前提 / 耗时表）。流式时一路跟底，
+   * 输出完就**停在最后一行** —— 用户看到的是后半个总结，得自己往上拖，
+   * 还经常拖过头把上一轮也带出来。
+   *
+   * ⇒ 滚到「本轮用户消息」的顶部：提问在最上面，总结从它下面完整展开。
+   *
+   * ## 三道闸门（少一道都会变得难用）
+   *
+   * 1. **内容够不够一屏** —— 不够就别滚。滚了也会被浏览器夹回底部，
+   *    白跳一下；而且会出现「内容挤在顶部、下面一大片空白」。
+   * 2. **已经在顶部了** —— 别动（阈值 2px，避免无谓的写入）。
+   * 3. **用户自己滑过** —— 这道闸门不在函数里，在调用点（看 `pinnedToBottom`）。
+   *    用户正在往上翻历史，turn 结束突然把他拽回去是灾难。
+   *
+   * ## 为什么不直接写 `el.scrollTop`
+   *
+   * 用 `scrollTop += (elTop - box)` —— 跟 `restoreAnchor()` 同一套算法。
+   * 直接赋 `offsetTop` 会被最近的 positioned 祖先影响（`.chat` / 内层 wrapper
+   * 都可能是），而 `getBoundingClientRect()` 差值**跟 DOM 层级无关**。
+   *
+   * ⚠️ 副作用：这次写入会触发 `scroll` 事件 ⇒ 若高度接近顶部，可能顺带触发
+   *    `doLoadOlder()` 加载更老一批。这本身是合理行为（用户确实滚到顶了），
+   *    但要知道它会发生。
+   */
+  async function snapToTurnStart() {
+    if (!scrollEl) return;
+    const mid = findTurnUserMid();
+    if (!mid) return;
+
+    // ⚠️ 等一帧 —— turn 结束时「总耗时 / 复制」那一行是**刚插进来的**，
+    //    DOM 还没稳定就去量位置，会量到旧的高度。
+    await tick();
+    if (!scrollEl) return;
+
+    const el = scrollEl.querySelector<HTMLElement>(`.row[data-mid="${CSS.escape(mid)}"]`);
+    if (!el) return;
+
+    const box = scrollEl.getBoundingClientRect().top;
+    const delta = el.getBoundingClientRect().top - box;
+
+    // 闸门 2：已经在顶部（±2px）
+    if (Math.abs(delta) < 2) return;
+
+    const target = scrollEl.scrollTop + delta;
+
+    // 闸门 1：滚过去之后装不满一屏 ⇒ 不动
+    if (target + scrollEl.clientHeight > scrollEl.scrollHeight) return;
+
+    scrollEl.scrollTop = target;
     syncAtBottom();
   }
 
@@ -570,6 +654,46 @@
     if (!scrollEl || messages.length === 0) return;
     // ⚠️ 用 untrack 读自己会写的 state（否则 Svelte 5 判「读写同一块」⇒ 卡死）
     if (untrack(() => pinnedToBottom)) void snapToBottom();
+  });
+
+  /*
+   * ⭐⭐ **turn 结束 ⇒ 把本轮的用户消息钉到顶部**（2026-11-11）
+   *
+   * ## 病
+   *
+   * 流式时一路跟底（`roContent` 每帧 `snapToBottom`），输出完就**停在最后一行**。
+   * 而 agent 的总结动辄几十行 —— 用户看到的是后半个总结，
+   * 得自己往上拖，还经常拖过头把上一轮也带出来。
+   *
+   * ## 判据：只用「边沿」，不用「状态」
+   *
+   * 看的是 `streaming: true → false` 这一下，不是「现在 streaming 为 false」。
+   * 后者会在任何一次重算（比如窗口缩放）时又跑一次，把用户正在看的位置抢走。
+   *
+   * ## ⭐ 为什么 `wasStreaming` 用**普通变量**，不用 `$state`
+   *
+   * 它只在本 effect 内部读写。做成 `$state` 的话，写它会让这个 effect 自己重跑
+   * （读了 `wasStreaming` ⇒ 建了依赖 ⇒ 写它 ⇒ 再跑）—— 就是自锁环。
+   * 普通变量不参与响应式，当作「跨次调用的记忆」用刚好。
+   *
+   * ## ⭐ 闸门 3：用户自己滑过就一个字不动
+   *
+   * `pinnedToBottom` 在用户 `wheel` / `touchstart` / `keydown` 时被置 false。
+   * 用户正在往上翻历史，turn 结束突然把他拽回去是灾难 —— 宁可不动。
+   *
+   * ⚠️ 读它必须 `untrack`（跟上面那个 effect 同理）。
+   */
+  let wasStreaming = false;
+  $effect(() => {
+    const nowStreaming = isStreaming(messages);
+    const justEnded = wasStreaming && !nowStreaming;
+    wasStreaming = nowStreaming;
+
+    if (!justEnded) return;
+    if (!scrollEl) return;
+    if (!untrack(() => pinnedToBottom)) return;
+
+    void snapToTurnStart();
   });
 </script>
 
