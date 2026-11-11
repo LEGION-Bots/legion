@@ -228,7 +228,26 @@
       stack: stackLines(5),
     });
 
-    inputApi.setMarkdown(next);
+    /*
+     * ⚠️ **内容一样就别替换**（2026-11-11）。
+     *
+     * `setMarkdown` 走的是 `replaceAll` 整篇换文档 —— 而整篇替换正是
+     * 「有焦点样式、没光标」那个病的**制造者**（见 `MarkdownInput` 的
+     * `repairCaretIfLost` 注释）。
+     *
+     * 切到「本来就没草稿的 agent」是常见路径：`next` 是 `""`，如果输入框
+     * 本来就是空的，这一次 `replaceAll` **什么也没改变**，却白冒一次风险。
+     * ⇒ 内容相同就跳过，不动文档就不会有选区悬空这回事。
+     *
+     * ⚠️ 判据用 `!==` 而不是 `trim()` 相等：两边都空但差一个尾部 `\n` 时
+     * （md 序列化常态），也当作「不同」—— 多替换一次只是回归现状，
+     * 而少替换一次可能让内容跟草稿对不上。宁多勿少。
+     */
+    if (next !== before) {
+      inputApi.setMarkdown(next);
+    } else {
+      probe("switchDraft: skip setMarkdown (same content)", { text: preview(next) });
+    }
   });
 
   function submit(md: string) {
