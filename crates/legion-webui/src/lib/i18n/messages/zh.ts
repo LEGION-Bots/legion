@@ -375,6 +375,28 @@ export const zh = {
 
     /** 读失败（如实说读不到，不假装未登录） */
     loadFailed: (why: string) => `读不到账户信息：${why}`,
+
+    /* ── 账户页（2026-11-12 重新设计，#410 账号那一节） ── */
+    /** 账户卡上的套餐徽章 */
+    planPro: "高级版",
+    planPersonal: "个人版",
+    /** 头像旁那支铅笔（改名/换头像） */
+    editProfile: "修改资料",
+    /** 账户卡右上：去网页端管理账号 */
+    manageCenter: "前往管理中心",
+
+    /** 积分卡 */
+    remainingCredits: "剩余积分",
+    /** 大数字右侧的 `/ 9,800`（总数） */
+    creditsOf: (total: string) => ` / ${total}`,
+    buyCredits: "购买积分",
+    /** 「剩余积分」旁边 ⓘ 的说明 */
+    creditsHint: "积分用于对话与工具调用，按实际用量扣减。",
+    /** 四列拆分 —— 积分从哪来 */
+    creditsBase: "套餐基础积分",
+    creditsBonus: "套餐赠送积分",
+    creditsPurchased: "购买积分",
+    creditsReward: "平台奖励积分",
   },
 
   /**

@@ -1,215 +1,176 @@
 <script lang="ts">
   /**
-   * 设置 · 账户 —— 从 `SettingsPanel.svelte` 抽出来的（2026-11-11，#386）。
+   * 设置 · 账户 —— **2026-11-12 重新设计（#410 第 1 节）**。
    *
-   * ## 为什么抽
+   * ## 这一版是「设计稿」，不是最终实现
    *
-   * 煊：「settings 这个分支我们只解决骨架。本来 settings 的骨架可以直接抄，
-   * 然后把里面的 panel 内容全抽出去，这样就不会被碍着。」
+   * ⚠️ **全是假数据**（`PREVIEW`）—— 账号登录还没接，先做出来看形状。
+   *    接真数据时：把 `PREVIEW` 换成 `account.info`（`$lib/account/store.svelte`），
+   *    其余渲染不用动（下面所有数字都从同一个对象取）。
    *
-   * 抽出前 SettingsPanel 里这一段有 180 行，改骨架时总被它挡着。
-   * 现在 SettingsPanel 只剩「Dialog 壳 + 导航 + 分发」。
+   * ## 为什么推倒重来（煊 2026-11-12）
    *
-   * ## 数据从哪来
+   * 上一版是「六组小节」：账户卡 + 额度 + 设备 + 安全 + 数据 + 危险操作，
+   * 一屏塞满、每条都是一个「设置项」的样子。
    *
-   * 账户 store（`$lib/account/store.svelte`）+ 纯函数（`$lib/account/model.ts`）。
-   * 本组件**只管渲染**；额度等级判断在 `quotaLevel()`（纯函数，有单测）。
+   * 煊定了账户页真正的形态 —— **三块，就三块**：
+   *   ① 账户卡（我是谁 · 去哪管理）
+   *   ② 积分详情（还剩多少 · 从哪来）
+   *   ③ 退出登录（一条整宽）
+   *
+   * 设备 / 安全 / 导出 / 删号**先不做** —— 不属于这一版的范围（将来另说）。
+   *
+   * ## 为什么只有「已登录」态
+   *
+   * legion 是**必须登录才能进**的（煊：「legion 是必须登录才能进的」），
+   * 所以账户页不存在「未登录」这个状态；未登录的人根本到不了这里。
+   * 登录页本身还没做 —— 那是另一个界面的事。
+   *
+   * ## 组件纪律
+   *
+   * 零 scoped CSS · 全 shadcn + Tailwind · 文案全走 `t()`。
+   * 裸 `<button>` 会被 `check:tokens` 拦（基线制），所以连铅笔那种小图标钮
+   * 也用 `Button variant="ghost" size="icon-xs"`。
    */
   import { t } from "$lib/i18n/index.svelte";
-  import { getAccountStore } from "$lib/account/store.svelte";
-  import { formatCredits, quotaLevel, quotaRatio } from "$lib/account/model";
-  import { Button } from "$lib/components/ui/button/index.js";
+  import { formatCredits } from "$lib/account/model";
+  import * as Card from "$lib/components/ui/card/index.js";
   import * as Avatar from "$lib/components/ui/avatar/index.js";
+  import * as Tooltip from "$lib/components/ui/tooltip/index.js";
   import { Badge } from "$lib/components/ui/badge/index.js";
-  import { Progress } from "$lib/components/ui/progress/index.js";
+  import { Button } from "$lib/components/ui/button/index.js";
   import { Separator } from "$lib/components/ui/separator/index.js";
-  import { Switch } from "$lib/components/ui/switch/index.js";
+  import { ArrowUpRight, Info, Pencil } from "@lucide/svelte";
 
-  const account = getAccountStore();
-  const acct = $derived(account.info);
-  const level = $derived(quotaLevel(acct));
-  const ratio = $derived(quotaRatio(acct));
+  /**
+   * ⚠️ 假数据 —— 只为看清形状。接真实账号时整块换成 `account.info`。
+   *
+   * 数字照参考稿取，好对照：余额 8,659.23 / 总额 9,800，
+   * 拆成 基础 3,559.23 + 赠送 5,000 + 购买 0 + 奖励 100。
+   */
+  const PREVIEW = {
+    // i18n-exempt: 设计稿假数据（演示名字），不是 UI 文案；接真实账号时整块换成 account.info
+    name: "煊",
+    email: "xuan@legion.dev",
+    plan: "pro" as "pro" | "personal",
+    balance: 8659.23,
+    total: 9800,
+    /** 积分从哪来 —— 四列（顺序即展示顺序） */
+    breakdown: [
+      { key: "creditsBase", value: 3559.23 },
+      { key: "creditsBonus", value: 5000 },
+      { key: "creditsPurchased", value: 0 },
+      { key: "creditsReward", value: 100 },
+    ] as const,
+  };
+
+  /** 首字母当头像（没头像图时） */
+  const initial = $derived(PREVIEW.name.slice(0, 1));
 </script>
 
 <!--
-  ⭐ 2026-11-11 重写：**零 scoped CSS**，全部 shadcn + Tailwind（#386）
-
-  原来的 `.row` / `.lab` / `.btn` / `.grp-title` / `.id-block` / `.quota`
-  全部换成 shadcn 组件 + 语义类。判据：这些类在暗色下用的是**老 token**
-  （`--sunken` / `--pane` / `--text-*`），跟 shadcn 的 oklch 体系是两种黑，
-  挨在一起一眼就看出不是一家人。
-
-  ⚠️ 布局仍用 Tailwind 工具类（`flex` / `gap-*` / `text-sm`）——
-     「不用老 CSS」不等于「不写样式」，而是**样式只从语义 token 来**。
+  ⚠️ 页面本身就是三段竖排，`gap-4` 跟 SettingsPanel 内容容器的节奏一致。
 -->
-<section class="flex flex-col gap-6">
-  <header class="flex flex-col gap-1">
-    <h2 class="text-base font-semibold">{t().account.title}</h2>
-    <p class="text-muted-foreground text-sm">{t().account.subtitle}</p>
-  </header>
-
-  {#if account.error}
-    <!-- ⚠️ 读失败要**如实说**，不能假装未登录（那是编造） -->
-    <p class="text-destructive text-sm">{t().account.loadFailed(account.error)}</p>
-  {:else if !acct.signedIn}
-    <!-- ① 未登录：引导登录，其余灰掉（可先本地使用） -->
-    <div
-      class="bg-muted/40 flex flex-col items-center gap-3 rounded-xl px-6 py-10 text-center"
-      data-testid="acct-gate"
-    >
-      <div class="bg-background flex size-12 items-center justify-center rounded-xl border text-lg">
-        ?
-      </div>
-      <h3 class="text-sm font-medium">{t().account.gateTitle}</h3>
-      <p class="text-muted-foreground max-w-sm text-xs leading-relaxed">
-        {t().account.gateBody}
-      </p>
-      <div class="mt-1 flex gap-2">
-        <Button size="sm">{t().account.signInOrRegister}</Button>
-        <Button size="sm" variant="outline">{t().account.useLocally}</Button>
-      </div>
-      <p class="text-muted-foreground text-xs">{t().account.gateNote}</p>
-    </div>
-
-    <div class="flex flex-col gap-6 opacity-45">
-      <div class="flex flex-col gap-2">
-        <h3 class="text-muted-foreground text-xs font-medium">{t().account.groupDevices}</h3>
-        <div class="flex items-center justify-between gap-4">
-          <div class="flex flex-col gap-0.5">
-            <span class="text-sm">—</span>
-            <span class="text-muted-foreground text-xs">{t().account.signedInPlaceholder}</span>
-          </div>
-        </div>
-      </div>
-      <div class="flex flex-col gap-2">
-        <h3 class="text-muted-foreground text-xs font-medium">{t().account.groupSecurity}</h3>
-        <div class="flex items-center justify-between gap-4">
-          <div class="flex flex-col gap-0.5">
-            <span class="text-sm">{t().account.password} / {t().account.twoFactor}</span>
-            <span class="text-muted-foreground text-xs">{t().account.signedInPlaceholder}</span>
-          </div>
-        </div>
-      </div>
-    </div>
-  {:else}
-    <!-- ② 已登录 -->
-    <div class="bg-muted/40 flex items-center gap-3 rounded-xl p-3">
-      <Avatar.Root class="size-10 rounded-lg">
-        <Avatar.Fallback class="rounded-lg text-sm">
-          {(acct.name ?? "?").slice(0, 1)}
-        </Avatar.Fallback>
+<section class="flex flex-col gap-5" data-testid="account-section">
+  <!-- ① 账户卡：我是谁 + 去哪管理 -->
+  <Card.Root class="[--card-spacing:--spacing(5)]">
+    <Card.Content class="flex items-center gap-3">
+      <Avatar.Root class="size-12 shrink-0">
+        <Avatar.Fallback class="text-base font-medium">{initial}</Avatar.Fallback>
       </Avatar.Root>
-      <div class="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span class="truncate text-sm font-medium">{acct.name ?? t().account.signedOut}</span>
-        <div class="text-muted-foreground flex items-center gap-2 text-xs">
-          {#if acct.email}<span class="truncate">{acct.email}</span>{/if}
-          {#if acct.provider}
-            <Badge variant="secondary" class="text-[10px]">{acct.provider}</Badge>
-          {/if}
+
+      <div class="flex min-w-0 flex-1 flex-col gap-1">
+        <div class="flex min-w-0 items-center gap-1.5">
+          <span class="truncate text-base font-medium">{PREVIEW.name}</span>
+          <!--
+            ⚠️ 铅笔用 Button（不是裸 button）：裸 `<button>` 会被 check:tokens 拦。
+               视觉上就是一个图标钮，不占位。
+          -->
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            aria-label={t().account.editProfile}
+            class="text-muted-foreground"
+          >
+            <Pencil />
+          </Button>
+          <Badge variant="secondary">
+            {PREVIEW.plan === "pro" ? t().account.planPro : t().account.planPersonal}
+          </Badge>
         </div>
+        <span class="text-muted-foreground truncate text-sm">{t().account.planPersonal}</span>
       </div>
-      <Button size="sm" variant="outline" class="text-destructive">
-        {t().account.signOut}
+
+      <Button variant="outline" size="sm" class="shrink-0">
+        {t().account.manageCenter}
+        <ArrowUpRight />
       </Button>
-    </div>
+    </Card.Content>
+  </Card.Root>
 
-    <!-- 额度 -->
-    <div class="flex flex-col gap-2">
-      <h3 class="text-muted-foreground text-xs font-medium">{t().account.groupQuota}</h3>
+  <!-- ② 积分详情：还剩多少 + 从哪来 -->
+  <Card.Root class="[--card-spacing:--spacing(5)]">
+    <Card.Content class="flex flex-col gap-5">
       <div class="flex items-start justify-between gap-4">
-        <div class="flex min-w-0 flex-1 flex-col gap-2">
-          <span class="text-sm">
-            {t().account.creditsBalance}
-            <b class={level === "low" || level === "out" ? "text-destructive" : ""}>
-              {formatCredits(acct.balance, t().account.noData)}
-            </b>
-          </span>
-          {#if ratio !== null}
-            <Progress
-              value={ratio * 100}
-              class={level === "low" || level === "out" ? "[&_[data-slot=progress-indicator]]:bg-destructive" : ""}
-            />
-            <div class="text-muted-foreground flex items-center justify-between text-xs">
-              <span>
-                {t().account.monthProgress(
-                  formatCredits(acct.usedThisMonth, t().account.noData),
-                  formatCredits(acct.monthlyQuota, t().account.noData)
-                )}
-              </span>
-              <span>{t().account.resetMonthly} · <a class="underline">{t().account.details}</a></span>
-            </div>
-          {/if}
-        </div>
-        <Button size="sm">{t().account.recharge}</Button>
-      </div>
-    </div>
-
-    {#if level === "low" || level === "out"}
-      <div
-        class="border-destructive/40 bg-destructive/10 flex items-center gap-2 rounded-lg border px-3 py-2"
-      >
-        <span class="text-destructive text-xs">▲</span>
-        <span class="flex-1 text-xs">
-          {#if level === "out"}{t().account.outHint}{:else}{t().account.alertLow}{/if}
-        </span>
-        <Button size="xs" variant="outline">{t().account.gotIt}</Button>
-      </div>
-    {/if}
-
-    <Separator />
-
-    <!-- 设备 -->
-    <div class="flex flex-col gap-3">
-      <h3 class="text-muted-foreground text-xs font-medium">{t().account.groupDevices}</h3>
-      <div class="flex items-center justify-between gap-4">
-        <div class="flex flex-col gap-0.5">
-          <span class="text-sm">{t().account.thisDevice}</span>
-          {#if acct.deviceCount !== null && acct.deviceCount > 1}
-            <span class="text-muted-foreground text-xs">
-              {t().account.otherDevices(acct.deviceCount - 1)}
+        <div class="flex flex-col gap-1.5">
+          <div class="text-muted-foreground flex items-center gap-1.5 text-sm">
+            {t().account.remainingCredits}
+            <Tooltip.Provider>
+              <Tooltip.Root>
+                <Tooltip.Trigger>
+                  {#snippet child({ props })}
+                    <span {...props} class="inline-flex cursor-help items-center">
+                      <Info class="size-3.5" />
+                    </span>
+                  {/snippet}
+                </Tooltip.Trigger>
+                <Tooltip.Content class="max-w-60 text-xs">
+                  {t().account.creditsHint}
+                </Tooltip.Content>
+              </Tooltip.Root>
+            </Tooltip.Provider>
+          </div>
+          <div class="flex items-baseline gap-1">
+            <span class="text-4xl font-semibold tracking-tight tabular-nums">
+              {formatCredits(PREVIEW.balance)}
             </span>
-          {/if}
+            <span class="text-muted-foreground text-sm">
+              {t().account.creditsOf(formatCredits(PREVIEW.total))}
+            </span>
+          </div>
         </div>
-        <Button size="sm" variant="outline">{t().account.manage}</Button>
-      </div>
-    </div>
 
-    <Separator />
-
-    <!-- 安全 -->
-    <div class="flex flex-col gap-3">
-      <h3 class="text-muted-foreground text-xs font-medium">{t().account.groupSecurity}</h3>
-      <div class="flex items-center justify-between gap-4">
-        <div class="flex flex-col gap-0.5">
-          <span class="text-sm">{t().account.password}</span>
-          <span class="text-muted-foreground text-xs">{t().account.signedInPlaceholder}</span>
-        </div>
-        <Button size="sm" variant="outline">{t().account.change}</Button>
+        <Button size="sm" class="shrink-0">{t().account.buyCredits}</Button>
       </div>
-      <div class="flex items-center justify-between gap-4">
-        <div class="flex flex-col gap-0.5">
-          <span class="text-sm">{t().account.twoFactor}</span>
-          <span class="text-muted-foreground text-xs">{t().account.twoFactorHint}</span>
-        </div>
-        <Switch />
-      </div>
-    </div>
 
-    <Separator />
+      <Separator />
 
-    <!-- 数据 -->
-    <div class="flex flex-col gap-3">
-      <h3 class="text-muted-foreground text-xs font-medium">{t().account.groupData}</h3>
-      <div class="flex items-center justify-between gap-4">
-        <div class="flex flex-col gap-0.5">
-          <span class="text-sm">{t().account.exportData}</span>
-          <span class="text-muted-foreground text-xs">{t().account.exportDataHint}</span>
-        </div>
-        <Button size="sm" variant="outline">{t().account.exportAction}</Button>
+      <!--
+        四列平铺（窄了自动折成两列）——
+        参考稿是「一行四个标签 + 下面一行四个数字」，这里用 grid 的 label/value 成对。
+      -->
+      <div class="grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-4">
+        {#each PREVIEW.breakdown as item (item.key)}
+          <div class="flex flex-col gap-1">
+            <span class="text-muted-foreground text-xs">{t().account[item.key]}</span>
+            <span class="text-lg font-medium tabular-nums">{formatCredits(item.value)}</span>
+          </div>
+        {/each}
       </div>
-      <p class="text-muted-foreground text-xs">
-        {t().account.deleteAccount}<a class="text-destructive underline">{t().account.deleteContinue}</a>
-      </p>
-    </div>
-  {/if}
+    </Card.Content>
+  </Card.Root>
+
+  <!--
+    ③ 退出登录 —— **整宽一条**，居中。
+
+    ⚠️ shadcn 里这个变体叫 `destructive`（不叫 `danger`）——
+        button / badge 两处都是这个名字，官方没有 `danger` 这个名。
+
+    它的**默认形态是软红**（`bg-destructive/10` 浅红底 + 红字），
+    不是实心红块 —— 正好匹配「整宽一条、不嘶吼」的诉求，
+    而红颜色已经把「这是离开/危险动作」说清楚了。
+  -->
+  <Button variant="destructive" class="mt-1 h-10 w-full">
+    {t().account.signOut}
+  </Button>
 </section>
