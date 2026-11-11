@@ -77,3 +77,43 @@ export function needsCaretRepair(f: CaretFacts): boolean {
   if (!f.hasSelection) return true;
   return !f.caretInEditor;
 }
+
+/**
+ * 要不要**把 DOM 选区从编辑器里清掉**？
+ *
+ * ## 治的是「失焦了，但光标还在」
+ *
+ * 用户 2026-11-11 补充的现象：
+ *
+ * > 「如果我光标焦点的情况下切 agent 聊天，输入框是失焦了，但是光标还在」
+ *
+ * 实测复现（快通道，Chromium 同样能见 —— 不是 WebKit 特有的）：
+ *
+ * ```text
+ * 1 有焦点                 activeIsEditor=true   ':focus'=true   selType=Caret  anchorInEditor=true
+ * 2 blur 后                activeIsEditor=false  ':focus'=false  selType=Caret  anchorInEditor=true   ← 光标还在
+ * 3 无焦点 setMarkdown("")  activeIsEditor=false  ':focus'=false  selType=Caret  anchorInEditor=true   ← 还是没清
+ * ```
+ *
+ * ## 为什么
+ *
+ * `replaceAll` 会重设 DOM 选区（ProseMirror 的 `selectionToDOM`），
+ * 把 range 塞回编辑器里 —— **即使这个元素根本没有焦点**。
+ * 于是留下一个半吊子状态：`:focus` 样式没了（看起来失焦），
+ * 但 `window.getSelection()` 的 range 还在编辑器里（光标画着）。
+ *
+ * ## 为什么必须清
+ *
+ * 不是美观问题 —— 它是「表里不一」：视觉上告诉用户「不在这儿了」，
+ * 实际却还占着选区。用户下一次点别处、或浏览器做焦点恢复时，
+ * 都会基于一个假的前提行事。
+ *
+ * 判据：**没焦点却占着选区** ⇒ 清。
+ * （有焦点时不归它管 —— 那是 `needsCaretRepair` 的地盘。）
+ *
+ * ⚠️ 清掉之后不会丢光标：用户点回来时 `focusin` 守卫会把光标重建出来
+ * （实测：清完 `selType=None` → `focus()` + focusin → `selType=Caret`）。
+ */
+export function shouldClearSelection(f: CaretFacts): boolean {
+  return !f.editorHasFocus && f.caretInEditor;
+}

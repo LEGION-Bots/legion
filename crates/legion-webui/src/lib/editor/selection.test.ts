@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { needsCaretRepair, type CaretFacts } from "./selection";
+import { needsCaretRepair, shouldClearSelection, type CaretFacts } from "./selection";
 
 /**
  * 「有焦点、没光标」的判据（买 2026-11-11 真机失焦报障）
@@ -44,5 +44,51 @@ describe("needsCaretRepair", () => {
     const b = needsCaretRepair(f({ hasSelection: false, caretInEditor: false }));
     expect(a).toBe(b);
     expect(a).toBe(true);
+  });
+});
+
+/**
+ * 「失焦了，但光标还在」（用户 2026-11-11 补报）
+ *
+ * 根因：`replaceAll` 会重设 DOM 选区把 range 塞回编辑器里，**即使没有焦点**。
+ * 结果是 `:focus` 样式没了（看起来失焦）但光标画着 —— **表里不一**。
+ */
+describe("shouldClearSelection", () => {
+  const f = (over: Partial<CaretFacts> = {}): CaretFacts => ({
+    editorHasFocus: true,
+    hasSelection: true,
+    caretInEditor: true,
+    ...over,
+  });
+
+  it("没焦点 + 选区赖在编辑器里 ⇒ **清**（就是「失焦但有光标」）", () => {
+    expect(shouldClearSelection(f({ editorHasFocus: false, caretInEditor: true }))).toBe(true);
+  });
+
+  it("有焦点 ⇒ 不清（那是 needsCaretRepair 的地盘，别抢用户的选区）", () => {
+    expect(shouldClearSelection(f({ editorHasFocus: true, caretInEditor: true }))).toBe(false);
+  });
+
+  it("没焦点 + 选区本来就在外面 ⇒ 不清（无事可做）", () => {
+    expect(shouldClearSelection(f({ editorHasFocus: false, caretInEditor: false }))).toBe(false);
+  });
+
+  /**
+   * ⚠️ 这两条合起来保证「清」和「修」**互斥** ——
+   * 同一个状态下不能既清又修，否则会互相抵消（清完又重建，白做一轮）。
+   */
+  it("⭐ 与 needsCaretRepair 互斥：没有任何一个事实组合能同时成立", () => {
+    const bools = [true, false];
+    for (const editorHasFocus of bools) {
+      for (const hasSelection of bools) {
+        for (const caretInEditor of bools) {
+          const facts = { editorHasFocus, hasSelection, caretInEditor };
+          expect(
+            needsCaretRepair(facts) && shouldClearSelection(facts),
+            `冲突组合：${JSON.stringify(facts)}`,
+          ).toBe(false);
+        }
+      }
+    }
   });
 });

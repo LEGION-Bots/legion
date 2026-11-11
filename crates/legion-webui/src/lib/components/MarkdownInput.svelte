@@ -55,7 +55,6 @@
    * 设计稿：`docs/design/feature/rich-editor/v1-inline-attachment-input.html`
    */
   import { onMount, untrack } from "svelte";
-  import { probe, preview, stackLines } from "$lib/dev/focus-probe";
   import { Editor, rootCtx, defaultValueCtx, editorViewCtx } from "@milkdown/kit/core";
   // ⚠️ **不用 `commonmark` 现成那份** —— 见 `cardOnlySchema` 的说明。
   import {
@@ -82,7 +81,7 @@
   //    用它们的插件工厂一律住在 `lib/editor/*.ts` 里。
   import { getMarkdown, replaceAll } from "@milkdown/kit/utils";
   import { TextSelection } from "@milkdown/kit/prose/state";
-  import { needsCaretRepair } from "$lib/editor/selection";
+  import { needsCaretRepair, shouldClearSelection } from "$lib/editor/selection";
   import {
     attachmentSchema,
     attachmentView,
@@ -673,10 +672,12 @@
    *
    * ## 调用时机（两处，缺一不可）
    *
-   * 1. `setMarkdown()` 之后 —— 替换是这个状态的**制造者**，改完立刻修一次
+   * 1. `setMarkdown()` 之后 —— 替换是这个状态的**制造者**，改完立刻处理
    * 2. 编辑器的 `focusin` —— 万一别处（搜索、点击）又制造了一次，那里兜住
    *
-   * 判据在 `$lib/editor/selection.ts` 的 `needsCaretRepair`（纯函数、6 条单测）。
+   * 判据在 `$lib/editor/selection.ts`（纯函数、单测覆盖）：
+   * - `needsCaretRepair` —— 有焦点但光标画不出来
+   * - `shouldClearSelection` —— 没焦点却还赖着选区
    */
   function repairCaretIfLost(why: string): void {
     if (!isRich) return;
@@ -689,8 +690,27 @@
         hasSelection: !!sel?.anchorNode,
         caretInEditor: !!(sel?.anchorNode && dom.contains(sel.anchorNode)),
       };
+
+      /*
+       * ⭐⭐ **分支一：没焦点，但选区还赖在编辑器里** ⇒ 清掉。
+       *
+       * 这是用户 2026-11-11 补报的现象：「光标焦点的情况下切 agent，
+       * 输入框失焦了，但光标还在」。
+       *
+       * 根因：`replaceAll` 会重设 DOM 选区，把 range 塞回编辑器里，
+       * **即使这个元素根本没有焦点**。结果 `:focus` 样式没了（看起来失焦），
+       * 但 `window.getSelection()` 的 range 还在里面（光标画着）。
+       *
+       * 判据：「没焦点却占着选区」是**表里不一** —— 清掉。
+       * 用户点回来时 `focusin` 会把光标重建出来（分支二），不丢。
+       */
+      if (shouldClearSelection(facts)) {
+        sel?.removeAllRanges();
+        return;
+      }
+
+      /* ⭐ **分支二：有焦点，但光标画不出来** ⇒ 重建选区 */
       if (!needsCaretRepair(facts)) return;
-      probe("caret REPAIR", { why, ...facts });
       const { state } = view;
       /*
        * 落到**文档末尾**而不是「记住原来位置」：这个修复只在
@@ -715,7 +735,6 @@
     clear: () => {
       if (isRich) {
         if (!editor) return;
-        probe("clear()", { stack: stackLines(5) });
         editor.action(replaceAll(""));
         setTimeout(() => withView((v) => v.focus()), 0);
       } else {
@@ -728,14 +747,7 @@
 
     setMarkdown: (md: string) => {
       if (isRich) {
-        /*
-         * 🔬 **前后各记一条** —— `probe` 自带焦点快照，两条的 `active`
-         *   一比就知道「整篇替换到底有没有偷走焦点」。
-         * （快通道实测结论：**不偷** —— 但真机上同一代码可能不同时序，所以量。）
-         */
-        probe("setMarkdown BEFORE", { md: preview(md), stack: stackLines(6) });
         editor?.action(replaceAll(md));
-        probe("setMarkdown AFTER", { md: preview(md) });
         /*
          * ⭐ **替换完立刻修一次光标**。
          *
@@ -745,11 +757,9 @@
          */
         repairCaretIfLost("setMarkdown");
       } else {
-        probe("setMarkdown plain BEFORE", { md: preview(md), stack: stackLines(5) });
         plainValue = md;
         hasContent = md.trim().length > 0;
         onchange?.(md);
-        probe("setMarkdown plain AFTER", { md: preview(md) });
       }
     },
 
@@ -1012,7 +1022,6 @@
         return;
       }
       editor = created;
-      probe("editor CREATED", { initialValue: preview(initialValue), variant });
       onapi?.(api);
       // ⚠️ **仅 DEV**：把 api 挂到 window，供 CDP 做端到端验证（round-trip 检查）。
       //    生产构建里 `import.meta.env.DEV` 是常量 false，这段会被摇掉。
@@ -1023,7 +1032,6 @@
 
     return () => {
       destroyed = true;
-      probe("editor DESTROYED", { variant, hadContent: hasContent });
       el.removeEventListener("error", onImgError, true);
       el.removeEventListener("focusin", onFocusIn);
       void editor?.destroy();
@@ -1036,18 +1044,7 @@
     latest.disabled = disabled;
     if (!isRich || !editor) return;
     const d = disabled;
-    /*
-     * 🔬 **重点盯这个** —— `v.setProps({ editable: () => false })` 会让
-     * ProseMirror 把 contenteditable 设成 false，而**浏览器会立刻 blur**
-     * （`editable:false` 的节点保不住焦点）。
-     *
-     * 而 ChatPane 传的是 `disabled={!agent}` —— 只要 `view.agent` 闪一下 null，
-     * 这里就会 d=true ⇒ blur ⇒ **用户正在打的字当场失控**。
-     * ⇒ 这条日志跟 `view.agent` 的时间戳一对，就知道是不是它干的。
-     */
-    probe("disabled effect", { disabled: d });
     withView((v) => v.setProps({ editable: () => !d }));
-    probe("disabled effect applied", { disabled: d });
   });
 </script>
 
