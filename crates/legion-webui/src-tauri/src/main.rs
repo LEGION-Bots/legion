@@ -1012,6 +1012,15 @@ fn main() {
         //    见 `build_main_window` 的注释（为什么必须拦、拦什么）。
         .setup(|app| {
             build_main_window(app)?;
+            /*
+             * ⭐ **信号守卫**（SIGTERM / SIGINT）—— 退出前先把在跑的 agent 叫停、
+             * 等它们的这一轮落完库（用户 2026-11-11 要求）。
+             *
+             * 为什么不在 `RunEvent` 做：macOS 的 `kill <pid>` / 系统关机
+             * 走的是 SIGTERM，**根本不经过 Tauri 的事件循环** —— 收不到任何 RunEvent。
+             * ⇒ 必须自己装 handler。详见 `quit_guard::install_signal_guard`。
+             */
+            quit_guard::install_signal_guard(app.handle().clone());
             Ok(())
         })
         // ⭐ 用系统默认程序打开文件（点附件卡片）—— 见 `open_with_default` 的注释

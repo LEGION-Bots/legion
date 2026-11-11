@@ -419,6 +419,31 @@ impl AgentService {
             e.to_string()
         })
     }
+
+    /// 当前**正在跑**的 agent。
+    ///
+    /// 用途只有一个：**退出前收尾**（见 `quit_guard::drain_running`）——
+    /// 退出时要知道该对谁喊停，否则只能干等着进程被杀、这一轮记忆丢掉。
+    ///
+    /// ## 为什么以 `created` 为枚举源
+    ///
+    /// `created` 是「这个进程建过哪些 agent」的唯一事实源（`ensure_created` 写的）。
+    /// 不在里面 ⇒ 内核里压根没有这个 runtime ⇒ 不可能在跑。
+    ///
+    /// ⚠️ **只返回在跑的**，不是全部 —— 叫停一个闲着的 agent 是无意义的动作，
+    ///    而且 `abort()` 对没有 runtime 的 handle 会报错（见它自己的注释：
+    ///    「查询可以兜底，动作不能假装」）。这里先滤一遍，把那个错误提前消掉。
+    pub fn busy_agents(&self) -> Vec<String> {
+        let ids: Vec<String> = {
+            let guard = self.created.lock().unwrap_or_else(|e| e.into_inner());
+            guard.keys().cloned().collect()
+        };
+        /*
+         * ⚠️ **查 `is_busy` 必须在锁外** —— 它要拿 host 的锁，
+         *    持着 `created` 的锁去拿另一把锁，是死锁的标准配方。
+         */
+        ids.into_iter().filter(|id| self.is_busy(id)).collect()
+    }
 }
 
 /// agent 服务的**就绪状态** —— 跟 `TodoDb::Ready / Broken` 同一个形状。
@@ -433,7 +458,10 @@ pub enum AgentState {
 
 impl AgentState {
     /// 取出服务，没起好就把它**当时为什么没起来**原样报出去。
-    fn get(&self) -> Result<&Arc<AgentService>, String> {
+    ///
+    /// ⚠️ `pub` 是给 `quit_guard` 用的（它要跨模块做退出前收尾）——
+    ///    否则退出时就只能干等着被杀，正在跑的那一轮记忆直接丢。
+    pub fn get(&self) -> Result<&Arc<AgentService>, String> {
         match self {
             Self::Ready(s) => Ok(s),
             Self::Broken(e) => Err(format!("agent 服务没起来：{e}")),

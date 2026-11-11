@@ -66,3 +66,10 @@ legion-core = { path = "../../legion-core" }
 # 所以这里出现的每一行都该是「翻译」：create 时把 IPC 出口包装成一个 AgentEventSink，
 # submit 时把参数原样转过去。**一旦出现业务 `if`，就越线了。**
 legion-ides = { path = "../../legion-ides" }
+# ⭐ **退出前收尾要等**（`quit_guard::drain_running` 轮询 agent 状态）
+#
+# ⚠️ 只加 `time` 一个 feature —— 不要 `full`。
+#    tokio 本来就在依赖图里（tauri 自己用的），这里显式声明只是为了能写
+#    `tokio::time::sleep`。加 `full` 会显著拉长编译时间，而我们只需要一个 sleep。
+tokio = { version = "1", features = ["time"] }
+signal-hook = "0.4.6"

@@ -50,8 +50,10 @@
 //! 所以「关窗确认」是另一个问题，不在本模块范围内。
 
 use tauri::menu::{Menu, MenuItem, MenuItemKind};
-use tauri::{AppHandle, Runtime};
+use tauri::{AppHandle, Manager, Runtime};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+
+use crate::agent_cmds::AgentState;
 
 /// 我们自己的「退出」菜单项 id。`on_menu_event` 靠它认人。
 ///
@@ -166,10 +168,356 @@ pub fn on_menu_event<R: Runtime>(app: &AppHandle<R>, id: &tauri::menu::MenuId) {
             "取消".to_string(),
         ))
         .show(move |confirmed| {
-            if confirmed {
-                handle.exit(0);
+            if !confirmed {
+                return;
             }
-            // 取消 ⇒ 什么都不做。**不要**在这里做任何"恢复"动作 ——
-            // 用户只是改了主意，应用状态本来就该原样待着。
+            /*
+             * ⭐⭐ **确认后不是直接退，而是先收尾**（2026-11-11 用户要求）
+             *
+             * > 「正常 quit 操作系统都会给点时间去做工作收尾。
+             * >   我希望在这个时间里对正在工作的 agent 做个 abort，保证工作记忆落库。」
+             *
+             * ## 为什么必须放在这里（而不是 `RunEvent`）
+             *
+             * 查过源码：macOS 的 Cmd+Q 走 AppKit 的 `applicationWillTerminate:`
+             * → tao 的 `AppState::exit()` → 直接发 `RunEvent::LoopDestroyed`。
+             * **既没有 `ExitRequested` 也没有 `prevent_exit()` 的机会** ——
+             * 哪怕用原生路径，也一毫秒都抸不到。
+             *
+             * ⇒ 我们已经在 PR #401 拦下了 Cmd+Q（它走的是**我们自己的**菜单项），
+             *   所以这里就是唯一能拿到“退出前那点时间”的地方。
+             *
+             * ## 为什么 spawn 而不是阻塞
+             *
+             * 这个回调跑在主线程。收尾要等（轮询 `is_busy`）—— 阻塞主线程
+             * 就是界面冻住 + 对话框卡在那儿。⇒ 丢给异步运行时，完了再 `exit(0)`。
+             */
+            let h = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                drain_running(&h).await;
+                h.exit(0);
+            });
         });
+}
+
+/// **装 SIGTERM / SIGINT 的守卫** —— 在 `setup` 里调一次。
+///
+/// ## 为什么还要单独处理信号
+///
+/// Cmd+Q 那条路我们已经拦下了（菜单项），但**下面这些不经过菜单**：
+///
+/// | 路径 | 发什么 | 拦得住吗 |
+/// |---|---|---|
+/// | 终端 `kill <pid>` | SIGTERM | ✅ 本函数 |
+/// | 终端 `Ctrl+C`（`cargo tauri dev` 很常用） | SIGINT | ✅ 本函数 |
+/// | 系统关机 / 注销 | SIGTERM | ✅ 本函数 |
+/// | `kill -9` | SIGKILL | ❌ **不可能**（内核直接收尸，不给任何时间） |
+///
+/// 用户原话：「只要不是被强杀，正常的 quit 操作系统都会给点时间做收尾。」
+/// ⇒ SIGTERM / SIGINT 正是「给点时间」的那一类（一旦装了 handler，内核就不再执行默认的终止）。
+///
+/// ## 为什么要专用线程（而不是在 handler 里直接干活）
+///
+/// 信号处理函数里**只能做 async-signal-safe 的事** —— 不能 `malloc`、不能拿 `Mutex`。
+/// 而我们的收尾必须拿锁（`busy_agents()` / `abort()`）。
+/// 在 handler 里直接调 = **随机死锁**（如果主线程恰好持着那把锁）。
+///
+/// ⇒ `signal_hook::iterator::Signals` 用 self-pipe 把信号转成**普通事件流**，
+///   我们在自己的线程里 `for` 它 —— 那就是一个普通线程，想加锁加锁。
+///   这就是用 `signal-hook` 而不是裸 `libc::signal` 的全部理由。
+pub fn install_signal_guard<R: Runtime>(app: AppHandle<R>) {
+    use signal_hook::consts::{SIGINT, SIGTERM};
+
+    /*
+     * ⚠️ `Signals::new` 失败（极少见，比如系统限制了 signal fd）⇒ **只告警不阻止启动**。
+     *    没有信号守卫的后果是「这些退出路径不保证落库」——
+     *    比让整个应用起不来轻得多。
+     */
+    let mut signals = match signal_hook::iterator::Signals::new([SIGTERM, SIGINT]) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("[quit] ⚠️ 装不上信号守卫（SIGTERM/SIGINT 退出时不会收尾）：{e}");
+            return;
+        }
+    };
+
+    std::thread::spawn(move || {
+        /*
+         * ⚠️ 只要**第一个**信号（`forever()` + `return` 会被 clippy 判成
+         *    「这个循环其实不循环」）。确实只需要一个：
+         *    处理完就退出了，第二个信号永远不会到。
+         */
+        if let Some(sig) = signals.forever().next() {
+            eprintln!("[quit] 收到信号 {sig}，先收尾再退");
+            /*
+             * ⚠️ 这里用**同步版** `drain_blocking`，不是 `.await` 那个 ——
+             *    这是个普通线程，没有 tokio 上下文。阻塞它正好（业务就是"等"）。
+             */
+            drain_blocking(&app);
+            /*
+             * ⚠️ 用 `app.exit(0)` 而不是 `std::process::exit`：
+             *    前者走 Tauri 的退出流程（会发 `RunEvent::Exit`）⇒
+             *    `session_end` 那条日志能正常写上，下次启动不会被当成崩溃。
+             */
+            app.exit(0);
+        }
+    });
+}
+
+/// 退出前收尾的**默认上限**（毫秒）。
+///
+/// 为什么是 3 秒：
+/// - 太短 ⇒ 内核还没跑到检查点就被砍了，白做
+/// - 太长 ⇒ 用户按了 Cmd+Q 后乾等着，会以为卡死了
+///
+/// 实测依据：abort 后的收尾是「结算 turn + 落 raw + 补悬空 tool_call」——
+/// 本地写入，不涉及网络重试，正常在几百毫秒内完成。3 秒是给慢机器留的余量。
+pub const DRAIN_TIMEOUT_MS: u64 = 3_000;
+
+/// 轮询间隔。50ms 足够细（用户感知不到），又不至于把 CPU 跑满。
+const DRAIN_POLL_MS: u64 = 50;
+
+/// 收尾轮询的**下一步**。
+///
+/// 抽成纯函数是为了能测 —— 「等多久、什么时候放弃」是这段逻辑里唯一
+/// 容易写错又很难在真机上观测的部分（真机上只能看到「卡了一下」）。
+#[derive(Debug, PartialEq, Eq)]
+pub enum DrainStep {
+    /// 没人忙了 —— 收尾完成，可以退
+    Done,
+    /// 还没完，但已经等超时了 —— 也退，但要告警
+    TimedOut,
+    /// 还没完，继续等
+    KeepWaiting,
+}
+
+/// 根据「还有谁在跑」+ 「已经等了多久」决定下一步。
+///
+/// ⚠️ **`still` 非空优先于超时判定** —— 两个条件的顺序反过来会出错：
+/// 如果先判超时，那么「刚好在超时那一瞬间完成」的收尾会被当成没写完，
+/// 白白报一条假告警。而反过来（先判空）最坏只是多等一个轮询周期。
+///
+/// 判据：**能确定成功时，不要报失败。**
+pub fn next_drain_step(still: &[String], elapsed_ms: u64, timeout_ms: u64) -> DrainStep {
+    if still.is_empty() {
+        return DrainStep::Done;
+    }
+    if elapsed_ms >= timeout_ms {
+        return DrainStep::TimedOut;
+    }
+    DrainStep::KeepWaiting
+}
+
+/// **退出前收尾**：叫停所有在跑的 agent，等它们把这一轮落完库。
+///
+/// ## 为什么需要这一步
+///
+/// 内核里的 `drive()` 有一条硬保证：
+///
+/// > 「**收尾是无条件的** —— 不管正常结束、abort、超迭代、还是出错，
+/// >   `settle` 和 `TurnEnd` 都必须跑」
+/// > 「`TurnEnd` 是落 raw 的地方。不跑 ⇒ 这一轮对话丢了。」
+///
+/// ⇒ 只要 `abort()` 的请求能在进程死之前被内核看到，这一轮的对话（含半截）
+///   就会被写进 `memory.redb`。我们要做的就是**把进程撑到那一刻**。
+///
+/// ## 它做了什么
+///
+/// ```text
+/// ① 拿在跑的 agent 列表（`busy_agents()`）
+/// ② 对每一个发 `abort()`（只是请求，立即返回 —— 内核在下一个检查点发现）
+/// ③ 轮询 `is_busy()` 直到全部不忙，或超时
+/// ```
+///
+/// ⚠️ **超时也要退** —— 不能因为一个卡死的 agent 让用户永远退不出去。
+///   超时后如实打日志（哪个 agent 没停下来），下次查问题时能对上。
+async fn drain_running<R: Runtime>(app: &AppHandle<R>) {
+    let Some(state) = app.try_state::<AgentState>() else {
+        return; // 没有 agent 状态（比如壳里的测试）⇒ 无事可做
+    };
+
+    // `Broken` 状态也算“没事可做”——服务都没起来，不可能有在跑的 agent
+    let Ok(svc) = state.get() else {
+        return;
+    };
+
+    let busy = svc.busy_agents();
+    if busy.is_empty() {
+        return; // 最常见的路径：没人在跑，直接退
+    }
+
+    eprintln!(
+        "[quit] {} 个 agent 还在跑，先叫停再退：{busy:?}",
+        busy.len()
+    );
+
+    for id in &busy {
+        if let Err(e) = svc.abort(id) {
+            // ⚠️ 单个 abort 失败不该拦住退出 —— 但要留痕，不能静默
+            eprintln!("[quit] abort {id} 失败（继续收尾其它）：{e}");
+        }
+    }
+
+    /*
+     * ⭐ **轮询等它们停下来**。
+     *
+     * 为什么不是“等 Done 事件”：那需要跨模块接一条事件流，
+     * 而 `is_busy()` 本来就读的是**内核的真实状态**（见 host.rs 的注释：
+     * 「读内核的真实状态，不靠事件重建（上游明确要求）」）。
+     * 用现成的真值源，比新接一条事件链更不容易漂移。
+     */
+    let start = std::time::Instant::now();
+    loop {
+        let still = svc.busy_agents();
+        match next_drain_step(&still, start.elapsed().as_millis() as u64, DRAIN_TIMEOUT_MS) {
+            DrainStep::Done => {
+                eprintln!("[quit] 全部收尾完成（{}ms）", start.elapsed().as_millis());
+                return;
+            }
+            DrainStep::TimedOut => {
+                /*
+                 * ⚠️ **超时了就如实报告是谁没停**。
+                 *
+                 * 不报的话，用户会看到「退出时卡了一下」，而日志里什么都没有 ——
+                 * 下次查「为什么退出丢了一轮对话」时无从下手。
+                 */
+                eprintln!(
+                    "[quit] ⚠️ 收尾超时（{}ms），仍在跑：{still:?} —— 照常退出（不拖死用户）",
+                    start.elapsed().as_millis()
+                );
+                return;
+            }
+            DrainStep::KeepWaiting => {
+                tokio::time::sleep(std::time::Duration::from_millis(DRAIN_POLL_MS)).await;
+            }
+        }
+    }
+}
+
+/// **同步版**收尾 —— 给信号线程用（那里没有 tokio 上下文）。
+///
+/// ⚠️ 为什么有两份（`drain_running` async / 本函数 sync）：
+///
+/// | 调用方 | 环境 | 能 `.await` 吗 |
+/// |---|---|---|
+/// | Cmd+Q 的确认回调 | 主线程 → 丢进 `async_runtime` | ✅ |
+/// | src 信号守卫 | 普通线程 | ❌ |
+///
+/// 两份之间唯一不同的是「怎么等」—— **判据共用 `next_drain_step`**（有单测），
+/// 所以不存在「两份逻辑漂移」的风险：真要改等待策略，只有那一处。
+fn drain_blocking<R: Runtime>(app: &AppHandle<R>) {
+    let Some(state) = app.try_state::<AgentState>() else {
+        return;
+    };
+    let Ok(svc) = state.get() else {
+        return;
+    };
+
+    let busy = svc.busy_agents();
+    if busy.is_empty() {
+        return;
+    }
+
+    eprintln!(
+        "[quit/sig] {} 个 agent 还在跑，先叫停再退：{busy:?}",
+        busy.len()
+    );
+    for id in &busy {
+        if let Err(e) = svc.abort(id) {
+            eprintln!("[quit/sig] abort {id} 失败（继续收尾其它）：{e}");
+        }
+    }
+
+    let start = std::time::Instant::now();
+    loop {
+        let still = svc.busy_agents();
+        match next_drain_step(&still, start.elapsed().as_millis() as u64, DRAIN_TIMEOUT_MS) {
+            DrainStep::Done => {
+                eprintln!(
+                    "[quit/sig] 全部收尾完成（{}ms）",
+                    start.elapsed().as_millis()
+                );
+                return;
+            }
+            DrainStep::TimedOut => {
+                eprintln!(
+                    "[quit/sig] ⚠️ 收尾超时（{}ms），仍在跑：{still:?} —— 照常退出",
+                    start.elapsed().as_millis()
+                );
+                return;
+            }
+            DrainStep::KeepWaiting => {
+                std::thread::sleep(std::time::Duration::from_millis(DRAIN_POLL_MS));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ids(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// 收尾轮询的判据（用户 2026-11-11 要求：退出时先把正在跑的 agent abort 掉，保证落库）
+    ///
+    /// ⚠️ 这张表就是判据本身 —— 改动 `next_drain_step` 必须让其中一条红。
+    #[test]
+    fn 没人忙就立刻放行() {
+        assert_eq!(next_drain_step(&[], 0, 3_000), DrainStep::Done);
+    }
+
+    #[test]
+    fn 没人忙的时候哪怕超时了也算完成() {
+        // ⭐ 这条是「能确定成功时不要报失败」的直接体现
+        assert_eq!(next_drain_step(&[], 99_999, 3_000), DrainStep::Done);
+    }
+
+    #[test]
+    fn 还有人跑且没超时就继续等() {
+        assert_eq!(
+            next_drain_step(&ids(&["t1"]), 500, 3_000),
+            DrainStep::KeepWaiting
+        );
+    }
+
+    #[test]
+    fn 还有人跑且刚好到上限就放弃() {
+        assert_eq!(
+            next_drain_step(&ids(&["t1"]), 3_000, 3_000),
+            DrainStep::TimedOut
+        );
+    }
+
+    #[test]
+    fn 还有人跑且超过上限就放弃() {
+        assert_eq!(
+            next_drain_step(&ids(&["t1", "t2"]), 3_001, 3_000),
+            DrainStep::TimedOut
+        );
+    }
+
+    #[test]
+    fn 差一毫秒不放弃() {
+        // 边界要精确：2999 还在等，3000 才放弃
+        assert_eq!(
+            next_drain_step(&ids(&["t1"]), 2_999, 3_000),
+            DrainStep::KeepWaiting
+        );
+    }
+
+    /// 退出前收尾的默认上限必须有值，且不能长得离谱（用户会以为卡死）。
+    ///
+    /// ⚠️ 用 `const` block 而不是 `#[test]`：
+    ///    `DRAIN_TIMEOUT_MS` 是编译期常量 ⇒ 让它**在编译期**就挡住，
+    ///    比等测试跑起来才发现更早（clippy 的 `assertions_on_constants` 也是这个意思）。
+    const _: () = {
+        assert!(
+            DRAIN_TIMEOUT_MS >= 1_000,
+            "太短：内核还没跑到检查点就被砍了"
+        );
+        assert!(DRAIN_TIMEOUT_MS <= 10_000, "太长：用户会以为应用卡死了");
+    };
 }
