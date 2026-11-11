@@ -50,23 +50,30 @@ initTheme();
 const isViewer = window.location.pathname === "/doc";
 
 /**
- * ⭐ `/demo` —— **只在 dev 模式存在**（2026-11-11）
+ * ⭐ 两个 **只在 dev 模式存在**的试穿页（2026-11-11）
  *
- * 它是 shadcn 全盘试穿的展示页（`src/DemoShadcn.svelte`），用来看「换完之后长什么样」。
+ * | 路径 | 文件 | 看什么 |
+ * |---|---|---|
+ * | `/demo` | `DemoShadcn.svelte` | shadcn 拼出 legion 全界面的样子 |
+ * | `/demo-sidebar` | `DemoSidebarSettings.svelte` | 用 shadcn `sidebar` 重做设置面板左栏 |
  *
  * ⚠️ 用 `import.meta.env.DEV` 包起来而不是直接挂：
- *    · 静态 import 会被 Vite 在 dev 下加载、在 prod 下仍然打进依赖图（除非 tree-shake 掉）
- *    · 而 prod 里访问 `/demo` 拿到一个空白页比拿到一个能用的 demo 更糟 ——
+ *    · 静态 import 会进依赖图（除非 tree-shake 掉）
+ *    · prod 里访问拿到空白页比拿到能用的 demo 更糟 ——
  *      前者是 bug，后者是信息泄露（把内部试验田暴露给用户）
  *
- * ⇒ dev 下动态 import（不污染启动路径），prod 下直接回落到 App。
+ * ⇒ dev 下动态 import（不污染启动路径），prod 下回落到 App。
  *
- * 🗑️ **这个文件的归宿**：真实界面迁完后删掉它（#386）。
+ * 🗑️ **归宿**：真实界面迁完后删掉（#386）。
  */
 const isDemo = import.meta.env.DEV && window.location.pathname === "/demo";
+const isSidebarDemo = import.meta.env.DEV && window.location.pathname === "/demo-sidebar";
 
 let app;
-if (isDemo) {
+if (isSidebarDemo) {
+  const { default: DemoSidebarSettings } = await import("./DemoSidebarSettings.svelte");
+  app = mount(DemoSidebarSettings, { target: document.getElementById("app")! });
+} else if (isDemo) {
   const { default: DemoShadcn } = await import("./DemoShadcn.svelte");
   app = mount(DemoShadcn, { target: document.getElementById("app")! });
 } else {

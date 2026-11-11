@@ -30,6 +30,20 @@
   import { SUBMIT_MODE_ORDER, type SubmitMode } from "$lib/editor/enter";
   import { THEME_MODES, type ThemeMode } from "$lib/theme/mode";
   import GenericTool from "$lib/tools/GenericTool.svelte";
+  // ⭐ shadcn 组件（2026-11-11，设置面板换过来）
+  import * as Dialog from "$lib/components/ui/dialog/index.js";
+  import * as Sidebar from "$lib/components/ui/sidebar/index.js";
+  import { Button } from "$lib/components/ui/button/index.js";
+  import * as ToggleGroup from "$lib/components/ui/toggle-group/index.js";
+  import * as Breadcrumb from "$lib/components/ui/breadcrumb/index.js";
+  import {
+    User as IconAccount,
+    Users as IconPartners,
+    Palette as IconAppearance,
+    Keyboard as IconShortcut,
+    Wrench as IconTools,
+    X as IconClose,
+  } from "@lucide/svelte";
   import { toolComponentFor } from "$lib/tools/registry";
   import { formatCredits, quotaLevel, quotaRatio } from "$lib/account/model";
   import { getAccountStore } from "$lib/account/store.svelte";
@@ -41,6 +55,51 @@
    * ⚠️ 顺序不在这里定：nav 的顺序看模板（账户组在最上，煊 10-18 拍）。
    */
   type SettingsSection = "account" | "partners" | "appearance" | "shortcut" | "tools";
+
+  /**
+   * ⭐ 导航清单（2026-11-11 换 shadcn 时重建）
+   *
+   * ## 为什么去掉了 4 项
+   *
+   * 原来多了一个「通用 / 模型 / 授权 / 关于 legion」，全部标着 `soon` + `disabled`。
+   * 煊 2026-11-11 拍：**「禁用是多余的 —— 功能还没预留，当时 agent 多此一举加禁用样式。」**
+   *
+   * 实测也对：`SettingsSection` 类型只有五个值，那四项**根本不在类型里**，
+   * 纯属装饰。列出来反而像一份「待办清单」而不是导航。
+   *
+   * ⇒ 只列真有的。将来做了功能，再往 `SettingsSection` 里加值 + 这里加一项。
+   *
+   * ## 分组标题走 i18n
+   *
+   * `label` 是 key，模板里过 `t()` —— 不是写死中文。
+   */
+  const NAV_GROUPS: {
+    id: string;
+    label: () => string;
+    items: { id: SettingsSection; label: () => string; icon: typeof IconAccount }[];
+  }[] = [
+    {
+      id: "account",
+      label: () => t().settings.groupAccount,
+      items: [
+        { id: "account", label: () => t().settings.navAccount, icon: IconAccount },
+        { id: "partners", label: () => t().settings.navPartners, icon: IconPartners },
+      ],
+    },
+    {
+      id: "interface",
+      label: () => t().settings.groupInterface,
+      items: [
+        { id: "appearance", label: () => t().settings.navAppearance, icon: IconAppearance },
+        { id: "shortcut", label: () => t().settings.navShortcut, icon: IconShortcut },
+      ],
+    },
+    {
+      id: "platform",
+      label: () => t().settings.groupPlatform,
+      items: [{ id: "tools", label: () => t().settings.navTools, icon: IconTools }],
+    },
+  ];
 
   /**
    * `section`：**从外部指定打开时落在哪一节**（2026-10-18 加）。
@@ -109,6 +168,20 @@
    * 操作是"我现在要用它做件事"，两者的入口不该挤在一起。
    */
   let activeSection = $state<SettingsSection>("appearance");
+
+  /**
+   * 当前节的显示名 —— 给面包屑用。
+   *
+   * ⚠️ 从 `NAV_GROUPS` 里查，不另写一份映射：两份清单必然漂移
+   *    （加了节忘了改这里 ⇒ 面包屑显示上一节的标题）。
+   */
+  function currentSectionLabel(): string {
+    for (const g of NAV_GROUPS) {
+      const hit = g.items.find((i) => i.id === activeSection);
+      if (hit) return hit.label();
+    }
+    return "";
+  }
 
   /**
    * ⭐ 外部指定落点 —— **只认 prop，不在面板里另存一份 "希望打开的节"**。
@@ -219,66 +292,98 @@
 
 <svelte:window onkeydown={onKey} />
 
-{#if open}
-  <!-- 点遮罩关闭（点面板内部不关 —— 所以判断 target 是不是遮罩本身） -->
-  <div class="ov" data-testid="settings-overlay" onclick={(e) => e.target === e.currentTarget && onClose()} role="presentation">
-    <div class="sheet" role="dialog" aria-label={t().settings.title} aria-modal="true">
-      <div class="sh-head">
-        <span class="sh-title">{t().settings.title}</span>
-        <span class="sp"></span>
-        <button class="x" data-testid="settings-close" title={t().settings.close} onclick={onClose}>✕</button>
-      </div>
+<Dialog.Root open={open} onOpenChange={(v) => {
+  if (!v) onClose();
+}}>
+  <Dialog.Content
+    class="gap-0 overflow-hidden p-0 sm:max-w-[1120px] md:h-[720px] md:max-h-[720px]"
+    trapFocus={false}
+    showCloseButton={false}
+    data-testid="settings-sheet"
+  >
+    <!--
+      a11y：bits-ui 的 Dialog 要求有 Title/Description，否则屏幕阅读器读出来是匿名对话框。
+      视觉上隐藏（`sr-only`）—— 标题已经画在左栏顶部了，不需要再来一遍。
+    -->
+    <Dialog.Title class="sr-only">{t().settings.title}</Dialog.Title>
+    <Dialog.Description class="sr-only">{t().settings.title}</Dialog.Description>
 
-      <div class="sh-body">
-        <!-- 左：分类（只有「外观」有内容，其余是样子） -->
-        <nav class="snav">
-          <!-- ⭐ 账户组放最上（2026-10-18 煊拍：通用做法 —— 先是我，然后才是界面偏好） -->
-          <div class="grp">{t().settings.groupAccount}</div>
-          <button
-            class="item"
-            class:on={activeSection === "account"}
-            data-testid="nav-account"
-            onclick={() => (activeSection = "account")}
-          ><span class="ic">●</span>{t().settings.navAccount}</button>
-          <button
-            class="item"
-            class:on={activeSection === "partners"}
-            data-testid="nav-partners"
-            onclick={() => (activeSection = "partners")}
-          ><span class="ic">◎</span>{t().settings.navPartners}</button>
+    <Sidebar.Provider class="h-full min-h-0">
+      <!--
+        ⚠️ `collapsible="none"` —— 设置面板的左栏**不该折叠成图标栏**。
+        它不是主界面的侧栏，没有「腾出空间」的需求；折叠反而是负担
+        （用户得先展开才能看到分类名）。
+      -->
+      <Sidebar.Root collapsible="none" class="border-r">
+        <Sidebar.Header>
+          <div class="flex items-center justify-between gap-2 px-2 py-1">
+            <span class="text-sm font-medium">{t().settings.title}</span>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              data-testid="settings-close"
+              onclick={onClose}
+              aria-label={t().settings.close}
+            >
+              <IconClose />
+            </Button>
+          </div>
+        </Sidebar.Header>
 
-          <div class="grp">{t().settings.groupInterface}</div>
-          <button
-            class="item"
-            class:on={activeSection === "appearance"}
-            onclick={() => (activeSection = "appearance")}
-          ><span class="ic">◐</span>{t().settings.navAppearance}</button>
-          <button
-            class="item"
-            class:on={activeSection === "shortcut"}
-            data-testid="nav-shortcut"
-            onclick={() => (activeSection = "shortcut")}
-          ><span class="ic">⌨</span>{t().settings.navShortcut}</button>
+        <Sidebar.Content>
+          {#each NAV_GROUPS as group (group.id)}
+            <Sidebar.Group>
+              <Sidebar.GroupLabel>{group.label()}</Sidebar.GroupLabel>
+              <Sidebar.GroupContent>
+                <Sidebar.Menu>
+                  {#each group.items as item (item.id)}
+                    <Sidebar.MenuItem>
+                      <Sidebar.MenuButton
+                        isActive={activeSection === item.id}
+                        onclick={() => (activeSection = item.id)}
+                        tooltipContent={item.label()}
+                        data-testid="nav-{item.id}"
+                      >
+                        <item.icon />
+                        <span>{item.label()}</span>
+                      </Sidebar.MenuButton>
+                    </Sidebar.MenuItem>
+                  {/each}
+                </Sidebar.Menu>
+              </Sidebar.GroupContent>
+            </Sidebar.Group>
+          {/each}
+        </Sidebar.Content>
+      </Sidebar.Root>
 
-          <div class="grp">{t().settings.groupPlatform}</div>
-          <!-- ⭐ 平台工具（2026-10-17）：能看清单 + 能执行 -->
-          <button
-            class="item"
-            class:on={activeSection === "tools"}
-            data-testid="nav-tools"
-            onclick={() => (activeSection = "tools")}
-          ><span class="ic">◇</span>{t().settings.navTools}</button>
-          <button class="item soon" disabled><span class="ic">⚙</span>{t().settings.navGeneral}<span class="tag">{t().settings.soon}</span></button>
-          <button class="item soon" disabled><span class="ic">◈</span>{t().settings.navModel}<span class="tag">{t().settings.soon}</span></button>
-          <!-- ⚠️ 授权先不做（煊：D14 授权表复杂，先搭好 panel 的样） -->
-          <button class="item soon" disabled><span class="ic">⛨</span>{t().settings.navAuth}<span class="tag">{t().settings.soon}</span></button>
+        <main class="main" data-testid="settings-main">
+          <!--
+            ⭐ 面包屑 header（2026-11-11，对齐 shadcn 的 settings-dialog）
 
-          <div class="grp">{t().settings.groupAbout}</div>
-          <button class="item soon" disabled><span class="ic">ⓘ</span>{t().settings.navAbout}<span class="tag">{t().settings.soon}</span></button>
-        </nav>
+            官方 demo 的右侧顶部是一条 `h-16` 的 header，放 `Settings > 当前节`。
+            我们没有它的时候，内容直接从 h2 开始 —— 视觉上「贴顶」，跟官方的
+            呼吸感差一大截。这是对比截图里最明显的一处。
 
-        <!-- 右：内容 -->
-        <div class="main">
+            ⚠️ 面包屑只是**位置指示**，不是导航（设置面板只有一层），
+               所以第一段 "Settings" 没有链接（`aria-current` 之外不带 href）。
+          -->
+          <header class="flex h-14 shrink-0 items-center border-b px-6">
+            <Breadcrumb.Root>
+              <Breadcrumb.List>
+                <Breadcrumb.Item>
+                  <Breadcrumb.Page class="text-muted-foreground font-normal">
+                    {t().settings.title}
+                  </Breadcrumb.Page>
+                </Breadcrumb.Item>
+                <Breadcrumb.Separator />
+                <Breadcrumb.Item>
+                  <Breadcrumb.Page>{currentSectionLabel()}</Breadcrumb.Page>
+                </Breadcrumb.Item>
+              </Breadcrumb.List>
+            </Breadcrumb.Root>
+          </header>
+
+          <div class="main-scroll">
           {#if activeSection === "partners"}
           <PartnersSection {wb} />
           {:else if activeSection === "account"}
@@ -400,28 +505,20 @@
               <div class="t">{t().settings.themeMode}</div>
               <div class="d">{t().settings.themeAutoHint}</div>
             </div>
-            <div class="seg" data-testid="theme-seg">
+            <ToggleGroup.Root
+              type="single"
+              value={theme.mode}
+              onValueChange={(v) => v && theme.set(v as ThemeMode)}
+              variant="outline"
+              size="sm"
+              data-testid="theme-seg"
+            >
               {#each THEME_MODES as m (m)}
-                <button
-                  class:on={theme.mode === m}
-                  data-mode={m}
-                  onclick={() => theme.set(m)}
-                >{modeName(m)}</button>
+                <ToggleGroup.Item value={m} data-mode={m}>{modeName(m)}</ToggleGroup.Item>
               {/each}
-            </div>
+            </ToggleGroup.Root>
           </div>
 
-          <!-- 效果预览：让「主题」这个设置可见（不是抽象名字） -->
-          <div class="prev">
-            <span class="pv-lab">{t().settings.preview}</span>
-            <div class="sw">
-              <i style="background:var(--app-bg)"></i>
-              <i style="background:var(--pane)"></i>
-              <i style="background:var(--accent)"></i>
-              <i style="background:var(--text-1)"></i>
-            </div>
-            <span class="pv-txt">{t().settings.previewText} <small>· {t().settings.previewSecondary}</small></span>
-          </div>
 
           <!-- ======================================================
                ⭐ 正文出现动画（issue 265）
@@ -510,161 +607,19 @@
           {/each}
           {/if}
 
-        </div>
-      </div>
-    </div>
-  </div>
-{/if}
+          </div>
+        </main>
+    </Sidebar.Provider>
+  </Dialog.Content>
+</Dialog.Root>
+
 
 <style>
   /* ⚠️ 类名统一 `st-` 前缀：这个文件的样式跟全局 CSS 同处一个命名空间，
      前缀是防撞（v7 设计稿踩过 `.row` 撞 v6 的坑）。 */
 
-  .ov {
-    position: absolute;
-    inset: 0;
-    z-index: 50;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    /* ⭐ 用项目的遮罩 token（`--scrim`，浅/深各一档）——
-       我原来凭手感配了 0.42，而项目**早就有**这个语义的 token。
-       （同 AGENTS.md §2.4：散值要归到 token，不是新写一个） */
-    background: var(--scrim);
-    -webkit-backdrop-filter: blur(4px);
-    backdrop-filter: blur(4px);
-    animation: st-fade 0.18s ease-out;
-  }
-
-  @keyframes st-fade {
-    from {
-      opacity: 0;
-    }
-    to {
-      opacity: 1;
-    }
-  }
-
-  .sheet {
-    width: 1120px;
-    height: 720px;
-    /* ⭐ 面板尺寸 1120×720 —— **不按内容自动大小**（煊：留白就留白，以后会丰满） */
-    max-width: calc(100% - 72px);
-    max-height: calc(100% - 72px);
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-    background: var(--pane);
-    border-radius: var(--r-pane);
-    box-shadow:
-      var(--shadow-pop),
-      0 0 0 1px var(--border-strong);
-    animation: st-rise 0.2s cubic-bezier(0.2, 0.8, 0.3, 1);
-  }
-
-  @keyframes st-rise {
-    from {
-      transform: translateY(8px) scale(0.99);
-      opacity: 0.6;
-    }
-    to {
-      transform: none;
-      opacity: 1;
-    }
-  }
-
-  .sh-head {
-    flex: 0 0 50px;
-    height: 50px;
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 0 14px 0 18px;
-    border-bottom: 1px solid var(--border);
-  }
-
-  .sh-title {
-    font-size: var(--fs-name);
-    font-weight: var(--fw-medium);
-    color: var(--text-1);
-  }
-
   .sp {
     flex: 1;
-  }
-
-  .x {
-    width: 26px;
-    height: 26px;
-    border: 0;
-    border-radius: 7px;
-    background: transparent;
-    color: var(--text-3);
-    font-size: var(--fs-meta);
-    line-height: 1;
-    cursor: pointer;
-  }
-
-  .x:hover {
-    background: var(--hover);
-    color: var(--text-1);
-  }
-
-  .sh-body {
-    flex: 1;
-    min-height: 0;
-    display: flex;
-  }
-
-  .snav {
-    flex: 0 0 196px;
-    width: 196px;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    padding: 12px 10px;
-    border-right: 1px solid var(--border);
-    overflow: auto;
-  }
-
-  .grp {
-    padding: 9px 8px 6px;
-    font-size: var(--fs-meta);
-    color: var(--text-4);
-  }
-
-  .item {
-    display: flex;
-    align-items: center;
-    gap: 9px;
-    width: 100%;
-    padding: 7px 10px;
-    border: 0;
-    border-radius: var(--r-sm);
-    background: transparent;
-    color: var(--text-2);
-    font: inherit;
-    font-size: var(--fs-body);
-    text-align: left;
-    cursor: pointer;
-  }
-
-  .item:hover {
-    background: var(--hover);
-    color: var(--text-1);
-  }
-
-  .item.on {
-    background: var(--accent-soft);
-    color: var(--accent-text);
-    font-weight: var(--fw-medium);
-  }
-
-  .item.soon,
-  .item.soon:hover {
-    background: transparent;
-    color: var(--text-5);
-    cursor: default;
   }
 
   .ic {
@@ -672,17 +627,29 @@
     text-align: center;
   }
 
-  .tag {
-    margin-left: auto;
-    font-size: var(--fs-meta);
-    color: var(--text-5);
-  }
 
+  /**
+   * 内容区外壳 —— **只管布局，不管间距**（2026-11-11 改）。
+   *
+   * 原来这里是 `padding: 26px 30px 30px; overflow: auto`（自己兼滚动）。
+   * 加了面包屑 header 之后不够了：header 要被滚走、内容要自己滚。
+   *
+   * ⇒ 拆成两层：`.main` 负责 flex column，`.main-scroll` 负责内边距 + 滚动。
+   *    （这也是 shadcn 官方 settings-dialog 的结构：`header` + `overflow-y-auto` 内容区）
+   */
   .main {
     flex: 1;
     min-width: 0;
-    padding: 26px 30px 30px;
-    overflow: auto;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .main-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 22px 30px 30px;
   }
 
   .main h2 {
@@ -753,47 +720,11 @@
     font-weight: var(--fw-medium);
   }
 
-  .prev {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    margin-top: 12px;
-    padding: 11px 14px;
-    border: 1px solid var(--border-soft);
-    border-radius: var(--r-sm);
-    background: var(--sunken);
-  }
 
-  .pv-lab {
-    flex: 0 0 auto;
-    font-size: var(--fs-meta);
-    color: var(--text-4);
-  }
 
-  .sw {
-    display: flex;
-    gap: 6px;
-  }
 
-  .sw i {
-    display: block;
-    width: 26px;
-    height: 26px;
-    border-radius: 6px;
-    /* ⚠️ 用 `--border-strong` 而不是 `--border` —— 前两格（app-bg / pane）
-       在浅色下本来就接近白，淡边框下**看不出边界**（实测发现的）。 */
-    box-shadow: 0 0 0 1px var(--border-strong);
-  }
 
-  .pv-txt {
-    margin-left: auto;
-    font-size: var(--fs-name);
-    color: var(--text-1);
-  }
 
-  .pv-txt small {
-    color: var(--text-3);
-  }
 
   /* ══════════════════════════════════════════════════════════
      ⭐ 正文出现动画的四个卡片（issue 265）
@@ -1281,22 +1212,5 @@
   }
 
   /* 开关 */
-  .sw {
-    position: relative;
-    width: 34px;
-    height: 19px;
-    flex: 0 0 34px;
-    border-radius: var(--r-sm);
-    background: var(--border-strong);
-  }
 
-  .sw i {
-    position: absolute;
-    top: 2px;
-    left: 2px;
-    width: 15px;
-    height: 15px;
-    border-radius: var(--r-sm);
-    background: var(--pane-2);
-  }
 </style>
