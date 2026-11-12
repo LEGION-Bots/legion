@@ -132,6 +132,16 @@
   const streaming = $derived(isStreaming(messages));
 
   /**
+   * ⭐ **背景水印**（试验，煊 2026-11-12）。
+   *
+   * ⚠️ 开关先留着 —— 这是个视觉试验，觉得吵就直接 `false` 关掉，
+   *    不用去翻模板。
+   */
+  const showWatermark = true;
+  /** 水印边长（px）。**故意大于容器** —— 让它出界，只露一部分。 */
+  const watermarkSize = 520;
+
+  /**
    * ⭐ **头像的 mood —— 事件驱动，不是轮询**（煊 2026-11-12：
    *    「我们有 agent event 所以这些状态都可以事件驱动的获得 订阅就行了」）。
    *
@@ -458,6 +468,42 @@
     `.msgs` 在里面继续 `flex: 1`。
   -->
   <div class="msgs-wrap">
+    <!--
+      ⭐ **背景水印头像**（煊 2026-11-12 的试验）
+
+      > 这玩意儿能不能作为 chatpane 的背景存在的
+      > 放个 大水印 Avatar 到这里 效果 不知道怎么样
+      > 作为背景图片 而不是 元素 就算出界了也没关系 就是个背景
+
+      ## 为什么挂在 `.msgs-wrap` 而不是 `.msgs`
+
+      `.msgs` 是**滚动容器内部**，在里面 absolute 会跟着内容一起滚走。
+      `.msgs-wrap` 是 `position: relative` 且**不滚动** ⇒ 水印钉在消息区，
+      内容从它上面滚过去 —— 这才像「墙纸」，而不是「跟着你跑的一张图」。
+
+      ## 为什么可以出界
+
+      它是**背景**，不是元素：不占布局、不参与 flex、`pointer-events: none`。
+      超出 `.msgs-wrap` 的部分被父级裁掉 —— 那是想要的效果（只露一角更有氛围）。
+
+      ## ⚠️ 三条硬约束
+
+      1. `pointer-events-none` —— 否则整个消息区点不动了
+      2. `aria-hidden` —— 纯装饰，读屏不该念它
+      3. `followPointer={false}` —— 背景跟着鼠标转太抢戏（眼睛是跟着「看」的，
+         背景应该是被忽略的）。idle 的轻微呼吸还留着，所以不是死图。
+    -->
+    {#if agent?.avatarSpec && showWatermark}
+      <div class="watermark" aria-hidden="true">
+        <AgentAvatar
+          avatar={agent.avatarSpec}
+          fallback={agent.avatar}
+          size={watermarkSize}
+          followPointer={false}
+        />
+      </div>
+    {/if}
+
     <!-- ⚠️ `bind:this` 给虚拟列表用 —— 它要读 `scrollTop` / `clientHeight` 算渲染区间 -->
     <div class="msgs scroll" class:streaming data-testid="msgs" bind:this={msgsEl}>
       <div class="mx-auto w-[var(--content-w,min(92%,860px))]">
@@ -791,6 +837,53 @@
     flex-direction: column;
     /* ⭐ 按钮 relative 到这一层 = 相对**消息区**，不是整个聊天面板 */
     position: relative;
+  }
+
+  /*
+   * ⭐ **背景水印**（煊 2026-11-12 的试验）
+   *
+   * ## 定位：居中偏下，**故意出界**
+   *
+   * `left: 50%` + `translateX(-50%)` 水平居中；
+   * `bottom: -8%` 让它往下沉一点 —— 头像在「地面」下面露一角，
+   * 比正中间摆一个更像背景。
+   *
+   * ⚠️ 尺寸 520px 明确**大于**聊天区高度（720 面板里消息区 ~560）——
+   *    出界是**要的效果**，不是 bug。父级没有 `overflow: hidden` 的话
+   *    它会露到面板外面，那也认了（用户原话：「就算出界了也没关系」）。
+   *
+   * ## 透明度
+   *
+   * 4.5% —— 能看出「那儿有个东西」，但读文字时不会分心。
+   * 再高就开始像水印纸了。
+   *
+   * ## ⚠️ 三条硬约束
+   *
+   * 1. `pointer-events: none` —— 否则整个消息区点不动
+   * 2. `z-index: 0` + `.msgs` 没背景色 ⇒ 内容能盖在它上面
+   * 3. 不吃任何布局（absolute 不参与 flex）
+   */
+  .watermark {
+    position: absolute;
+    left: 50%;
+    bottom: -8%;
+    transform: translateX(-50%);
+    opacity: 0.045;
+    pointer-events: none;
+    z-index: 0;
+    /* 水印不该被选中/拖拽 */
+    user-select: none;
+  }
+
+  /*
+   * ⚠️ 深色主题下水印要更淡一点 —— 亮色在深底上对比更强，
+   *    同样的 4.5% 会更扎眼。
+   *
+   * 判据：**同一个透明度在两种主题下的「视觉重量」不一样**，
+   *      不能只调一个值两边共用。
+   */
+  :global([data-theme="dark"]) .watermark {
+    opacity: 0.035;
   }
 
   .msgs {
