@@ -27,42 +27,70 @@ installLogger();
 // macOS 的语言设置 —— ⚠️ 这一条是**分析未实测**（快通道浏览器里成立；
 // 慢通道真窗口待验证）。若需要更精确（如区分 zh-Hans / zh-Hant），
 // 换成 `@tauri-apps/plugin-os` 的 `locale()`，传进 initLocale 即可。
-initLocale();
-
-// ⭐ 主题：mount **之前**把存的主题落到 DOM —— 免得先闪一下默认主题再变
-// （跟上面 initLocale 同一个位置、同一个理由）
-initTheme();
-
 /**
- * ⭐ **头像显示偏好**（外观页那五个开关）。
+ * ⭐ **启动流程包在一个 async 函数里**（2026-11-12 修构建失败）。
  *
- * ⚠️ 是 `await` —— 因为它决定「头转动不动、水印在不在」。
- *    不 await 的话首帧会用默认值渲染一遍，用户会看到
- *    「水印先出来、然后又消失」这种闪一下。
+ * ## ⚠️⚠️ 不能用顶层 `await`
+ *
+ * 我一开始直接把 `await getAvatarPrefs().load();` 写在模块顶层 ——
+ * **dev 能跑，`vite build` 挂**：
+ *
+ * ```text
+ * [vite:esbuild-transpile] Transform failed:
+ * ERROR: Top-level await is not available in the configured target environment
+ *        ("chrome87", "edge88", "es2020", "firefox78", "safari14")
+ * ```
+ *
+ * 原因：dev 走原生 ESM（浏览器直接支持 TLA），而生产构建要按 `build.target`
+ * 降级到 ES2020 —— 那个 target 里没有顶层 await。
+ *
+ * ⚠️ 这个坑**快通道永远碰不到**：`npm run dev` 一路正常、typecheck 正常、
+ *    测试全绿，只有真的打包才炸。⇒ **改 `main.ts` 之后要跑一次 `npm run build`。**
+ *
+ * ## 为什么仍然要 `await` 那个 load
+ *
+ * 它决定「水印在不在、头转动不动」。不 await 的话首帧用默认值渲染，
+ * 用户会看到「水印先出来又消失」闪一下。
+ * IPC 读一个本地 JSON 通常 <10ms，阻塞一下换掉这个闪烁是划算的。
  *
  * ⚠️ 失败不阻塞启动：`load()` 内部已经 catch（读不到就用默认值）。
  */
-await getAvatarPrefs().load();
+async function bootstrap(): Promise<void> {
+  // ⭐ 语言 / 主题：**mount 之前**落到 DOM —— 免得先闪一下默认值再变
+  initLocale();
+  initTheme();
+
+  await getAvatarPrefs().load();
+
+  /**
+   * ⭐ **两个入口，按 URL 分**。
+   *
+   * | 环境 | URL | 挂哪个 |
+   * |---|---|---|
+   * | Tauri 主窗口 | `tauri://localhost/` | `App`（侧栏 + 聊天 + …） |
+   * | **外部 viewer** | `/doc?file=…&token=…` | `ViewerApp`（**只有文档**） |
+   * | `npm run dev` | `localhost:1420/` | `App`（快通道，mock 数据） |
+   *
+   * 判据：外部窗口里**不该出现侧栏/聊天** —— 用户要的是看这份文档。
+   *
+   * ⚠️ 为什么在这里分而不是在 `App.svelte` 里 `{#if}`：
+   * 在 App 里判断的话，那堆 store / 事件接线（`wireEvents` / `registerDemoServers`）
+   * 会照跑一遍 —— 外部 viewer 里全是无用的初始化和副作用。
+   */
+  const isViewer = window.location.pathname === "/doc";
+  app = mount(isViewer ? ViewerApp : App, {
+    target: document.getElementById("app")!,
+  });
+}
 
 /**
- * ⭐ **两个入口，按 URL 分**。
+ * 挂载出来的 app —— 用 live binding 导出（`export { app as default }`），
+ * 这样 `bootstrap()` 里后赋的值也能被读到。
  *
- * | 环境 | URL | 挂哪个 |
- * |---|---|---|
- * | Tauri 主窗口 | `tauri://localhost/` | `App`（侧栏 + 聊天 + …） |
- * | **外部 viewer** | `/doc?file=…&token=…` | `ViewerApp`（**只有文档**） |
- * | `npm run dev` | `localhost:1420/` | `App`（快通道，mock 数据） |
- *
- * 判据：外部窗口里**不该出现侧栏/聊天** —— 用户要的是看这份文档。
- *
- * ⚠️ 为什么在这里分而不是在 `App.svelte` 里 `{#if}`：
- * 在 App 里判断的话，那堆 store / 事件接线（`wireEvents` / `registerDemoServers`）
- * 会照跑一遍 —— 外部 viewer 里全是无用的初始化和副作用。
+ * ⚠️ `export default app` 那种写法是**一次性求值**，这里会是 `undefined`。
  */
-const isViewer = window.location.pathname === "/doc";
+let app: ReturnType<typeof mount> | undefined;
 
-let app = mount(isViewer ? ViewerApp : App, {
-  target: document.getElementById("app")!,
-});
+void bootstrap();
 
-export default app;
+export { app as default };
