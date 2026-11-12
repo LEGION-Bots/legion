@@ -2568,7 +2568,7 @@ checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 
 [[package]]
 name = "legion-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64 0.21.7",
  "browser-locations-core",
@@ -2592,7 +2592,7 @@ dependencies = [
 
 [[package]]
 name = "legion-ides"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2611,7 +2611,7 @@ dependencies = [
 
 [[package]]
 name = "legion-webui"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "clipboard-rs",
  "legion-core",
