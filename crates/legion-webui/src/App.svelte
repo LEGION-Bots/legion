@@ -493,13 +493,54 @@
 
                       ⚠️ 别再把这个 div 删掉退化成裸 AgentAvatar —— 红点会飞掉。
                     -->
+                    <!--
+                      ⭐ **头像圆环 —— 所有 item 都有，不分展开/收起**（煊 2026-11-12）
+
+                      > 我们干脆直接点 item里的avatar 都加这个圆圈。
+                      > 没选中就默认颜色但是 width 2px。选中就我图里这么大
+                      > 不区分 缩小和展开。
+
+                      ## 改之前是什么样
+
+                      三档环全挂着 `group-data-[collapsible=icon]:` 前缀 ⇒
+                      **只有收起态（rail）才有环，展开态一个都没有**。
+
+                      ## 现在
+
+                      | 状态 | 环 |
+                      |---|---|
+                      | 未选中 | `var(--border)`，2px（贴着） |
+                      | hover | `var(--ring)`（比 border 亮一档） |
+                      | **选中** | `var(--accent)`，并**往外扩 1px** |
+
+                      ## ⚠️ 两种颜色都是 token，一个都没写死
+
+                      | 变量 | 是什么 |
+                      |---|---|
+                      | `--accent` | **品牌暖橙**（`app.css`：「强调色（暖橙，全站唯一）」）|
+                      | `--border` | shadcn 标准边框色 |
+
+                      ⚠️ 别把 `#9c6400` / `#f5a524` 抄进来 —— 那是 `--accent` 在
+                         浅色/深色主题下**解析出来的值**，不是源头。抄了就失去换肤能力。
+
+                      ⚠️ 也别用 Tailwind 的 `ring-accent` 简写：那个映射到 shadcn 的
+                         `--color-accent`，而它被刻意指向 `--hover`（灰）——
+                         见 `tailwind.css` 里那段「`--accent` 在两个体系里语义相反」。
+                         ⇒ 必须显式写 `var(--accent)`。
+
+                      ⚠️ 选中时 `-inset-[1px]` 让它比头像大一圈 —— 这是
+                         「图里那么大」的观感来源：环不是贴着画，是包在外面。
+                         不用 `ring-offset` 是因为父级 `overflow-hidden`
+                         会把 offset 画到圆外面被裁掉（红点踩过同一个坑）。
+                    -->
                     <div
                       class="relative size-8 shrink-0
                              after:pointer-events-none after:absolute after:inset-0
-                             after:rounded-full after:ring-2 after:ring-transparent
-                             group-data-[collapsible=icon]:group-hover/menu-button:after:ring-[var(--ring)]
-                             group-data-[collapsible=icon]:in-data-[active]:after:ring-[var(--accent)]
-                             group-data-[collapsible=icon]:in-data-[active]:group-hover/menu-button:after:ring-[var(--accent)]"
+                             after:rounded-full after:ring-2
+                             after:ring-[var(--border)]
+                             group-hover/menu-button:after:ring-[var(--ring)]
+                             in-data-[active]:after:-inset-[1px]
+                             in-data-[active]:after:ring-[var(--accent)]"
                     >
                       <!--
                         ⭐ **会动的头像**（2026-11-12，煊：
