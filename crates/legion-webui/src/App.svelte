@@ -528,18 +528,36 @@
                          见 `tailwind.css` 里那段「`--accent` 在两个体系里语义相反」。
                          ⇒ 必须显式写 `var(--accent)`。
 
-                      ⚠️ 选中时 `-inset-[1px]` 让它比头像大一圈 —— 这是
-                         「图里那么大」的观感来源：环不是贴着画，是包在外面。
-                         不用 `ring-offset` 是因为父级 `overflow-hidden`
-                         会把 offset 画到圆外面被裁掉（红点踩过同一个坑）。
+                      ## ⚠️⚠️ 必须是 `ring-inset`（圆环**向内**画）
+
+                      2026-11-12 煊在真机上报「收起后圆圈没了」，实测根因：
+
+                      ```
+                      收起态按钮 = 32px + rounded-full + overflow-hidden
+                      ⇒ 裁剪圆半径 16px
+                      ::after 在外侧画 2px 环 ⇒ 半径 16~18px
+                      ⇒ 整个环落在裁剪圈外 ⇒ 完全看不见
+                      ```
+
+                      ⚠️ 这个坑**用 computed style 量不出来** ——
+                         我在 `getComputedStyle(el,'::after')` 里明明读到
+                         `box-shadow: rgb(156,100,0) 0 0 0 2px`，
+                         以为它可见，实际一个像素都没画出来。
+                         **判据：环/描边这类视觉，只能靠扫像素或放大截图验，
+                         不能只看 computed style。**
+
+                      ⚠️ 也不能去掉 `overflow-hidden` 解决 —— 收起态靠它裁掉
+                         名字和 murmur 文字（那两段**没有被隐藏，只是被裁掉**）。
+
+                      ⇒ `ring-inset`：环画在 32px 内的 14~16px 半径上，
+                         落在裁剪圈里，两态都可见。
                     -->
                     <div
                       class="relative size-8 shrink-0
                              after:pointer-events-none after:absolute after:inset-0
-                             after:rounded-full after:ring-2
+                             after:rounded-full after:ring-2 after:ring-inset
                              after:ring-[var(--border)]
                              group-hover/menu-button:after:ring-[var(--ring)]
-                             in-data-[active]:after:-inset-[1px]
                              in-data-[active]:after:ring-[var(--accent)]"
                     >
                       <!--
