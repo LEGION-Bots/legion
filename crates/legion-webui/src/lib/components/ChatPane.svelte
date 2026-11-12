@@ -15,7 +15,7 @@
   import * as Avatar from "$lib/components/ui/avatar/index.js";
   import { buttonVariants } from "$lib/components/ui/button/index.js";
   import { cn } from "$lib/utils.js";
-  import { Plus, ArrowUp, ArrowDown } from "@lucide/svelte";
+  import { Plus, ArrowUp, ArrowDown, MoreHorizontal } from "@lucide/svelte";
 
   /**
    * 聊天栏 —— ⭐ 2026-10-16 起它是**右侧那张融合 card 的左半**。
@@ -334,20 +334,8 @@
           data-testid="chat-more"
           onclick={toggle}
         >
-          <svg
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          >
-            <circle cx="5" cy="12" r="1" /><circle cx="12" cy="12" r="1" /><circle
-              cx="19"
-              cy="12"
-              r="1"
-            />
-          </svg>
+          <!-- ⭐ lucide 的 `MoreHorizontal` —— 手写三个 circle 就是它的形状 -->
+          <MoreHorizontal class="size-4" />
         </button>
       {/snippet}
     </Menu>

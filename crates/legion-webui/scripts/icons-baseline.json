@@ -1,0 +1,32 @@
+{
+  "_note": [
+    "图标纪律的欠债基线（check-icons.mjs）。",
+    "",
+    "charIcons = 模板区里拿字符当图标用的处数（✕ ★ ⚠ ▶ ❌ …）",
+    "svg       = 模板区里手写 <svg> 的处数（内容写死在组件里，不含 sprite 引用）",
+    "",
+    "⚠️ 这两个数只能**降**。要清哪个文件，就把那个组件的图标换成 lucide 或 icons.ts，",
+    "   然后跑 npm run icons:baseline 重刷。",
+    "⚠️ 别为了让闸门绿而手工改小这里的数字 —— 那是把仪表盘砸了。",
+    "⚠️ 注释里的 ⚠️ ⭐ ⇒ 是**判据标记**，不算图标，不在统计范围。"
+  ],
+  "charIcons": {
+    "src/lib/components/DocViewer.svelte": 1,
+    "src/lib/components/HotkeyPanel.svelte": 1,
+    "src/lib/components/ManagersPanel.svelte": 2,
+    "src/lib/components/app2/ChatMessage2.svelte": 1,
+    "src/lib/mcp/views/SubsView.svelte": 2,
+    "src/lib/todo/TodoDrawer.svelte": 3,
+    "src/lib/todo/TodoPanel.svelte": 3,
+    "src/lib/tools/legion_show/Tool.svelte": 1,
+    "src/lib/tools/legion_theme/Tool.svelte": 1
+  },
+  "svg": {
+    "src/lib/mcp/views/HubView.svelte": 1,
+    "src/lib/mcp/views/InstalledView.svelte": 1,
+    "src/lib/records/DayPicker.svelte": 2,
+    "src/lib/records/RecordsDialog.svelte": 15,
+    "src/lib/records/ToolCallDrawer.svelte": 1,
+    "src/lib/records/TurnDrawer.svelte": 2
+  }
+}

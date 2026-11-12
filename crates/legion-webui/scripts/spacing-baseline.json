@@ -11,8 +11,6 @@
   "src/lib/components/PlatformPanel.svelte": 2,
   "src/lib/components/settings/PartnersSection.svelte": 54,
   "src/lib/components/SettingsPanel.svelte": 59,
-  "src/lib/components/Sidebar.svelte": 20,
-  "src/lib/components/WorkbenchPane.svelte": 35,
   "src/lib/markdown/bubble.css": 23,
   "src/lib/todo/TodoDrawer.svelte": 32,
   "src/lib/todo/TodoPanel.svelte": 82,
