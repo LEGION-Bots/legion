@@ -1,0 +1,521 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>legion 设置 · v2 · 外观 section（重做）</title>
+<!--
+  ════════════════════════════════════════════════════════════════
+  v2 · 设置「外观」section —— 重新设计（2026-11-12）
+
+  ## 这一稿要回答什么
+  1. 主题模式怎么选（现在是「一行文字 + 右侧分段按钮」）
+  2. 正文出现动画怎么选（现在是四张裸 <button> 卡片）
+
+  ## ⭐ 范围：就这两项（煊 2026-11-12 拍）
+
+     我问「只改形态 / 顺手补字号密度 / 你自己有想法」，
+     煊答：「a 就这两项。。以后还会加的。 到时候就丰富了」
+
+     ⇒ **不加新设置项**。这一稿只把现有两项做精致，
+       骨架要能容纳将来新增的项（所以延续 v1 的 .section + .card 节奏）。
+
+  ## 核心判据
+
+  ⭐ **主题模式：三张卡，每张自己就是那个主题的缩略。**
+
+     现在的实现是右侧一个「自动/浅色/深色」分段按钮 ——
+     用户得先在脑子里把「深色」翻译成一张图。改成卡片后不用翻译：
+     卡里就是一块迷你界面，直接看到那个主题长什么样。
+
+  ⭐ **正文出现动画：保留「卡片即预览」（煊 2026-11-09 定的）。**
+
+     卡片里那行示例文字**本身**播那个动画，悬停/点击就播一次。
+     没有独立预览框、没有播放按钮 —— 那是 v1 之前被否掉的形态。
+
+  ⭐ **两个都是必选，没有「关闭」。**
+
+     主题三态必选其一；动画四选一必选其一（煊 2026-11-09：
+     「这个效果不是可以关闭的，而是默认就得选一个的」）。
+     ⇒ 界面上不出现任何开关，避免「关掉 vs 选中」那整类冲突。
+
+  ## ⭐ 技术关键：如何在一个主题下预览另一个主题
+
+     深色模式下要能看见「浅色主题长什么样」，反之亦然。
+
+     ### ⚠️ 先说一个坑：这个稿子里的写法，**搬到 legion 里会失效**
+
+     本文件是独立单文件，主题机制是**纯 `light-dark()`** ——
+     JS 只改根元素的 `color-scheme`。这里给预览块强制 `color-scheme`
+     **是生效的**（实测：force-light 得到 oklch(1 0 0)）。
+
+     但落地到 legion 就不行。因为 `src/tailwind.css` 除了 `:root` 那套
+     `light-dark()`，**还有一层按主题重声明**：
+
+         :root[data-theme="dark"]  { --background: oklch(0.145 0 0); ... }
+         :root[data-theme="light"] { --background: oklch(1 0 0); ... }
+
+     深色时 `--background` 被重声明成**固定值**，`light-dark()` 已经不在了
+     ⇒ 子元素再强制 `color-scheme` 也没用（`light-dark()` 是在**声明它的
+     元素**上求值的，继承下来的是算好的值）。
+
+     ⭐ 判据：**「同一段 CSS 在两个环境里行为不同」时，先去看两边的变量
+        定义层**，不要先去怀疑浏览器。
+
+     ### ✅ 所以落地版（Svelte）用的是另一套：直接写两套值
+
+     见 `AppearanceSection.svelte` 里的 `PREVIEW_THEME` 常量 —— 浅色一套、
+     深色一套，内联 style 绑上去。注释里逐条标了它对应 tailwind.css 的哪个
+     token，改了那边要一起改（`grep PREVIEW_THEME` 能定位）。
+
+     为什么不把 tailwind.css 拆成 `--bg-light` / `--bg-dark` 两层？
+     那确实能保住「单一事实源」，但那份文件是 **shadcn 标准值的单一事实源**，
+     多一层间接会让将来同步官方 theming 值时对不上；而且那层 `[data-theme]`
+     重声明是 legion 自己的主题机制，动它风险更大。为一个缩略图不值得。
+
+     ### 本稿子里的写法（独立文件里成立）
+
+         预览块 { color-scheme: light }  → var(--background) = oklch(1 0 0)
+         预览块 { color-scheme: dark }   → var(--background) = oklch(0.145 0 0)
+
+  ## 底子
+  跟 v1（账户）同一套：.panel 864px / .crumb 56px / .section gap 20px /
+  .card padding 20px。token 是 shadcn 标准值。
+
+  ## 署名
+  t3（legion agent）· 2026-11-12
+  ════════════════════════════════════════════════════════════════
+-->
+<style>
+/* ── shadcn token（跟 src/tailwind.css 一字不差） ── */
+:root{
+  color-scheme: light dark;
+  --radius: 0.625rem;
+
+  --background:         light-dark(oklch(1 0 0),              oklch(0.145 0 0));
+  --foreground:         light-dark(oklch(0.145 0 0),          oklch(0.985 0 0));
+  --card:               light-dark(oklch(1 0 0),              oklch(0.205 0 0));
+  --card-foreground:    light-dark(oklch(0.145 0 0),          oklch(0.985 0 0));
+  --popover:            light-dark(oklch(1 0 0),              oklch(0.269 0 0));
+  --primary:            light-dark(oklch(0.205 0 0),          oklch(0.922 0 0));
+  --primary-foreground: light-dark(oklch(0.985 0 0),          oklch(0.205 0 0));
+  --secondary:          light-dark(oklch(0.97 0 0),           oklch(0.269 0 0));
+  --muted:              light-dark(oklch(0.97 0 0),           oklch(0.269 0 0));
+  --muted-foreground:   light-dark(oklch(0.556 0 0),          oklch(0.708 0 0));
+  --border:             light-dark(oklch(0.922 0 0),          oklch(1 0 0 / 10%));
+  --ring:               light-dark(oklch(0.708 0 0),          oklch(0.556 0 0));
+  --sidebar:            light-dark(oklch(0.985 0 0),          oklch(0.205 0 0));
+
+  --card-spacing: 20px;
+}
+
+*{ box-sizing:border-box; }
+body{
+  margin:0; padding:32px 24px 64px;
+  font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Segoe UI",sans-serif;
+  background:light-dark(oklch(0.96 0 0), oklch(0.09 0 0));
+  color:var(--foreground);
+  -webkit-font-smoothing:antialiased; font-size:14px; line-height:1.5;
+}
+
+.wrap{ max-width:1180px; margin:0 auto; }
+.doc-head{ margin-bottom:24px; }
+.doc-head h1{ font-size:18px; margin:0 0 6px; letter-spacing:-.01em; }
+.doc-head p{ margin:0; color:var(--muted-foreground); font-size:13px; max-width:78ch; line-height:1.6; }
+.doc-head code, .note code{
+  font-family:ui-monospace,"SF Mono",Menlo,monospace; font-size:12px;
+  background:light-dark(oklch(0.92 0 0), oklch(0.28 0 0));
+  padding:1px 5px; border-radius:4px;
+}
+
+.toolbar{ display:flex; gap:8px; align-items:center; margin:16px 0 24px; flex-wrap:wrap; }
+.toolbar .hint{ font-size:12px; color:var(--muted-foreground); }
+.seg{
+  display:inline-flex; gap:2px; padding:2px;
+  background:light-dark(oklch(0.93 0 0), oklch(0.25 0 0)); border-radius:8px;
+}
+.seg button{
+  font:inherit; font-size:12px; padding:4px 12px; border:0; cursor:pointer;
+  background:transparent; color:var(--muted-foreground); border-radius:6px;
+}
+.seg button[aria-pressed="true"]{
+  background:light-dark(oklch(1 0 0), oklch(0.35 0 0));
+  color:var(--foreground); font-weight:500;
+}
+
+/* ── 模拟设置面板 ── */
+.panel{
+  width:864px; max-width:100%; background:var(--popover); border-radius:12px;
+  box-shadow:0 0 0 1px light-dark(oklch(0 0 0 / 8%), oklch(1 0 0 / 8%)),
+             0 8px 28px light-dark(oklch(0 0 0 / 10%), oklch(0 0 0 / 45%));
+  padding:16px;
+}
+.crumb{ height:56px; display:flex; align-items:center; gap:8px; font-size:14px; }
+.crumb .sep, .crumb .dim{ color:var(--muted-foreground); }
+
+.section{ display:flex; flex-direction:column; gap:20px; }
+
+.card{
+  background:var(--card); color:var(--card-foreground);
+  border-radius:calc(var(--radius) + 2px);
+  box-shadow:0 0 0 1px light-dark(oklch(0.145 0 0 / 10%), oklch(1 0 0 / 10%));
+  padding:var(--card-spacing);
+}
+
+/* 卡片里的「标题 + 说明」小块 */
+.field-head{ display:flex; flex-direction:column; gap:2px; margin-bottom:14px; }
+.field-head .lab{ font-size:14px; }
+.field-head .hint{ font-size:12px; color:var(--muted-foreground); }
+
+/* ════════ 主题三张预览卡 ════════ */
+.theme-grid{ display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; }
+
+/*
+  ⭐ 卡片**默认就有底色**（煊 2026-11-12：「这个是别人的，默认有个底色 好像」）
+
+  参考稿（别人的设置页）量出来的：页面背景 rgb(247,247,247)、
+  卡片默认底 rgb(235,235,235) —— 卡比背景深，所以每一张都是个实体块。
+
+  legion 里用 --muted（浅色 oklch(0.97)）。注意 panel 本身是纯白
+  （--popover），所以卡底跟它差一档就能看出来。
+
+  ⚠️ 别用 bg-muted/50：叠在白底上只差 4 个灰度，基本看不见（踩过）。
+*/
+.theme-card{
+  display:flex; flex-direction:column; gap:10px; padding:10px;
+  border-radius:10px; cursor:pointer; text-align:left;
+  background:var(--muted);
+  transition:box-shadow .14s;
+}
+/*
+  ⚠️ **不要给卡片加描边**（煊 2026-11-12：「你把描边去掉应该就可以了」）
+
+  加了描边 + 灰底 = Windows 设置页那种「单色方块」的味道。
+  卡和 panel 之间靠**色差**分层就够，描边是多余的手段。
+
+  hover 用轻微阴影（不着色、不描边）。
+*/
+.theme-card:hover{ box-shadow:0 1px 3px light-dark(oklch(0 0 0 / 8%), oklch(0 0 0 / 35%)); }
+
+/* 选中：2px ring —— 这个**不能去**，不然不知道选了哪个 */
+.theme-card[aria-pressed="true"]{
+  box-shadow:0 0 0 2px var(--ring);
+}
+
+/*
+  ⭐ 预览块：强制 color-scheme ⇒ 里面的 light-dark() 解析成对应主题。
+  ⚠️ 这个属性是这个设计的支点，删了预览就全变成当前主题。
+*/
+.mini{
+  height:76px; border-radius:8px; overflow:hidden; position:relative;
+  background:var(--background);
+  /* ⚠️ **不要描边** —— 白底缩略图放在浅灰卡底上，色差已经够分边界了。 */
+  display:flex;
+}
+.mini .side{
+  width:22%; background:var(--sidebar); flex:0 0 auto;
+  display:flex; flex-direction:column; gap:3px; padding:6px 4px;
+}
+.mini .main{ flex:1; display:flex; flex-direction:column; gap:4px; padding:7px 8px; }
+
+/* 用色块模拟界面元素 —— 不是文字，是「这里有一行东西」 */
+.bar{ border-radius:2px; background:var(--foreground); opacity:.75; }
+.bar.dim{ background:var(--muted-foreground); opacity:.5; }
+.bar.dot{ width:60%; }
+
+.mini.force-light{ color-scheme: light; }
+.mini.force-dark{ color-scheme: dark; }
+
+/* 「自动」= 左右分半：左浅右深 ⇒ 一眼看出「跟着系统走」 */
+.mini.split{ display:grid; grid-template-columns:1fr 1fr; background:none; }
+.mini.split > .half{ position:relative; display:flex; }
+.mini.split > .half:first-child{ color-scheme: light; background:var(--background); }
+.mini.split > .half:last-child{ color-scheme: dark; background:var(--background); }
+.mini.split .half .side{ background:var(--sidebar); }
+.mini.split .half .main{ display:flex; flex-direction:column; gap:4px; padding:7px 6px; flex:1; }
+
+.theme-name{ font-size:13px; font-weight:500; }
+.theme-sub{ font-size:11.5px; color:var(--muted-foreground); }
+
+/* ════════ 动画四张卡（卡片即预览） ════════ */
+.anim-grid{ display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; }
+
+.anim-card{
+  display:flex; flex-direction:column; gap:8px; padding:12px; text-align:left;
+  border-radius:10px; cursor:pointer;
+  background:var(--muted);
+  transition:box-shadow .14s;
+}
+.anim-card:hover{ box-shadow:0 1px 3px light-dark(oklch(0 0 0 / 8%), oklch(0 0 0 / 35%)); }
+.anim-card[aria-pressed="true"]{ box-shadow:0 0 0 2px var(--ring); }
+
+.anim-head{ display:flex; align-items:center; gap:6px; }
+.anim-head b{ font-size:11px; font-weight:600; letter-spacing:.02em; }
+.anim-head .nm{ font-size:11.5px; color:var(--muted-foreground); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+
+/* 示例文字 —— 它本身就是预览 */
+.sample{ font-size:11.5px; line-height:1.5; color:var(--card-foreground); opacity:.82; height:34px; overflow:hidden; }
+
+@keyframes enter-fade{ from{opacity:0} to{opacity:1} }
+@keyframes enter-rise{ from{opacity:0;transform:translateY(6px)} to{opacity:1;transform:translateY(0)} }
+@keyframes enter-scale{ from{opacity:0;transform:scale(.985)} to{opacity:1;transform:scale(1)} }
+@keyframes enter-blur{ from{opacity:0;filter:blur(4px)} to{opacity:1;filter:blur(0)} }
+
+.demo .enter-a{ animation:enter-fade 250ms ease-out both; }
+.demo .enter-b{ animation:enter-rise 250ms cubic-bezier(.22,.61,.36,1) both; }
+.demo .enter-c{ animation:enter-scale 270ms cubic-bezier(.22,.61,.36,1) both; transform-origin:50% 0; }
+.demo .enter-d{ animation:enter-blur 300ms ease-out both; }
+
+h2.sect{
+  font-size:13px; font-weight:600; text-transform:uppercase; letter-spacing:.06em;
+  color:var(--muted-foreground); margin:36px 0 12px;
+}
+.note{ font-size:12.5px; color:var(--muted-foreground); line-height:1.7; max-width:80ch; margin:8px 0 0; }
+pre.guide{
+  background:light-dark(oklch(0.96 0 0), oklch(0.17 0 0));
+  border:1px solid var(--border); border-radius:10px; padding:16px 18px; overflow-x:auto;
+  font-family:ui-monospace,"SF Mono",Menlo,monospace;
+  font-size:12px; line-height:1.75; color:var(--foreground); margin:12px 0 0;
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="doc-head">
+    <h1>v2 · 设置「外观」section —— 重新设计</h1>
+    <p>
+      现在的外观页是「一行文字 + 右侧分段按钮」和「四张裸 button 卡片」。
+      这一稿只做<b>形态</b>，不加新设置项（煊：「a 就这两项。。以后还会加的」）。
+      两块都改成<b>自己就是预览</b>的卡片 —— 不用在脑子里把「深色」翻译成一张图。
+    </p>
+  </div>
+
+  <div class="toolbar">
+    <div class="seg" role="group" aria-label="主题">
+      <button type="button" data-mode="auto"  aria-pressed="true">跟随系统</button>
+      <button type="button" data-mode="light" aria-pressed="false">浅色</button>
+      <button type="button" data-mode="dark"  aria-pressed="false">深色</button>
+    </div>
+    <span class="hint">切主题只改 <code>color-scheme</code> —— 预览块则各自强制自己的 color-scheme</span>
+  </div>
+
+  <div class="panel">
+    <div class="crumb">
+      <span class="dim">设置</span><span class="sep">›</span><span>外观</span>
+    </div>
+
+    <div class="section">
+
+      <!-- ① 主题模式 -->
+      <div class="card">
+        <div class="field-head">
+          <span class="lab">主题模式</span>
+          <span class="hint">界面用亮色还是暗色。自动 = 跟随系统外观。</span>
+        </div>
+
+        <div class="theme-grid" data-theme-grid>
+          <!-- 自动：左右分半 -->
+          <button class="theme-card" data-theme-mode="auto" aria-pressed="true">
+            <div class="mini split">
+              <div class="half">
+                <div class="side">
+                  <div class="bar dim" style="width:80%;height:3px"></div>
+                  <div class="bar dim" style="width:90%;height:3px"></div>
+                  <div class="bar dim" style="width:70%;height:3px"></div>
+                </div>
+                <div class="main">
+                  <div class="bar" style="width:55%;height:4px"></div>
+                  <div class="bar dim" style="width:85%;height:3px"></div>
+                  <div class="bar dim" style="width:70%;height:3px"></div>
+                </div>
+              </div>
+              <div class="half">
+                <div class="side">
+                  <div class="bar dim" style="width:80%;height:3px"></div>
+                  <div class="bar dim" style="width:90%;height:3px"></div>
+                  <div class="bar dim" style="width:70%;height:3px"></div>
+                </div>
+                <div class="main">
+                  <div class="bar" style="width:55%;height:4px"></div>
+                  <div class="bar dim" style="width:85%;height:3px"></div>
+                  <div class="bar dim" style="width:70%;height:3px"></div>
+                </div>
+              </div>
+            </div>
+            <div>
+              <div class="theme-name">自动</div>
+              <div class="theme-sub">跟随系统</div>
+            </div>
+          </button>
+
+          <!-- 浅色 -->
+          <button class="theme-card" data-theme-mode="light" aria-pressed="false">
+            <div class="mini force-light">
+              <div class="side">
+                <div class="bar dim" style="width:80%;height:3px"></div>
+                <div class="bar dim" style="width:90%;height:3px"></div>
+                <div class="bar dim" style="width:70%;height:3px"></div>
+              </div>
+              <div class="main">
+                <div class="bar" style="width:55%;height:4px"></div>
+                <div class="bar dim" style="width:85%;height:3px"></div>
+                <div class="bar dim" style="width:70%;height:3px"></div>
+              </div>
+            </div>
+            <div>
+              <div class="theme-name">浅色</div>
+              <div class="theme-sub">始终亮色</div>
+            </div>
+          </button>
+
+          <!-- 深色 -->
+          <button class="theme-card" data-theme-mode="dark" aria-pressed="false">
+            <div class="mini force-dark">
+              <div class="side">
+                <div class="bar dim" style="width:80%;height:3px"></div>
+                <div class="bar dim" style="width:90%;height:3px"></div>
+                <div class="bar dim" style="width:70%;height:3px"></div>
+              </div>
+              <div class="main">
+                <div class="bar" style="width:55%;height:4px"></div>
+                <div class="bar dim" style="width:85%;height:3px"></div>
+                <div class="bar dim" style="width:70%;height:3px"></div>
+              </div>
+            </div>
+            <div>
+              <div class="theme-name">深色</div>
+              <div class="theme-sub">始终暗色</div>
+            </div>
+          </button>
+        </div>
+      </div>
+
+      <!-- ② 正文出现动画 -->
+      <div class="card">
+        <div class="field-head">
+          <span class="lab">正文出现动画</span>
+          <span class="hint">汇报正文在轮次结束时出现，选一种过渡方式。悬停卡片可以再看一次。</span>
+        </div>
+
+        <div class="anim-grid demo" data-anim-grid>
+          <button class="anim-card" data-anim="a" aria-pressed="true">
+            <div class="anim-head"><b>A</b><span class="nm">淡入</span></div>
+            <p class="sample enter-a" data-sample>根因找到了。不是这次改坏的，是一直存在的老问题。</p>
+          </button>
+          <button class="anim-card" data-anim="b" aria-pressed="false">
+            <div class="anim-head"><b>B</b><span class="nm">淡入 + 上移</span></div>
+            <p class="sample enter-b" data-sample>根因找到了。不是这次改坏的，是一直存在的老问题。</p>
+          </button>
+          <button class="anim-card" data-anim="c" aria-pressed="false">
+            <div class="anim-head"><b>C</b><span class="nm">淡入 + 缩放</span></div>
+            <p class="sample enter-c" data-sample>根因找到了。不是这次改坏的，是一直存在的老问题。</p>
+          </button>
+          <button class="anim-card" data-anim="d" aria-pressed="false">
+            <div class="anim-head"><b>D</b><span class="nm">模糊 → 清晰</span></div>
+            <p class="sample enter-d" data-sample>根因找到了。不是这次改坏的，是一直存在的老问题。</p>
+          </button>
+        </div>
+      </div>
+
+    </div>
+  </div>
+
+  <h2 class="sect">三张主题卡的读法 —— 请确认这个方向</h2>
+  <p class="note">
+    <b>自动</b>那张是左右分半：左浅右深 ⇒ 一眼看出「跟着系统走」。
+    <b>浅色 / 深色</b>是整块的纯缩略。
+    <br>
+    ⚠️ 关键点：在深色模式下，你依然能看见「浅色」那张是白的 ——
+    因为每个预览块<b>强制了自己的 <code>color-scheme</code></b>，
+    而不是跟着当前主题走。不然深色模式下三张卡全是黑的，比较个啥。
+  </p>
+
+  <h2 class="sect">两个细节</h2>
+  <p class="note">
+    <b>1. 卡片默认有底色</b>（煊 2026-11-12 指着别人的稿子：「默认有个底色 好像」）。
+    量了参考稿：页面背景 rgb(247,247,247)、卡片底 rgb(235,235,235) ——
+    卡比背景<b>深</b>，所以每张都是个实体块，不是浮在背景上的透明区域。
+    legion 里用 <code>--muted</code>（浅色 oklch(0.97)），panel 本身是纯白，差一档就看得出来。<br>
+    <b>2. 选中态</b>现在是 <code>2px ring</code>（跟参考稿那个「粗描边」同一个意思）。
+    上面默认选中的是第一张（自动）。
+  </p>
+  <p class="note">
+    动画卡片的示例文字沿用之前那句「根因找到了。不是这次改坏的…」，
+    31 字，两行内看得完。
+  </p>
+
+  <h2 class="sect">复用指南（v1 那份的补充）</h2>
+<pre class="guide">⭐⭐ 在别的主题下预览另一个主题 —— 先看清楚你处在哪套主题机制里
+
+  ┌─ 情况 A：纯 light-dark()（比如本设计稿这种独立单文件）
+  │
+  │    .mini-light { color-scheme: light }   /* 里面的 light-dark() 解析成浅色 */
+  │    .mini-dark  { color-scheme: dark }
+  │
+  │  ✅ 实测：根 color-scheme="light dark" 时，
+  │     强制 light → var(--background) = oklch(1 0 0)
+  │     强制 dark  → var(--background) = oklch(0.145 0 0)
+  │
+  └─ 情况 B：还有一层 :root[data-theme] 重声明（← legion 就是这样）
+
+       :root[data-theme="dark"] { --background: oklch(0.145 0 0) }
+
+     ⇒ 深色时变量已被重声明成**固定值**，light-dark() 不在了。
+       ❌ 强制子元素 color-scheme 没用（实测：仍是深色值）。
+
+     ✅ 解法：直接把两套值写出来（legion 的 PREVIEW_THEME 常量就是这么做的）
+
+  ⭐ 为什么 legion 那边不写 var()：light-dark() 在**声明它的元素**上求值，
+     继承下来的是算好的值 —— 子元素改 color-scheme 改不动它。
+
+  ⭐ 判据：「同一段 CSS 在两个环境行为不同」→ 先看两边的变量定义层，
+     别先怀疑浏览器。
+
+⚠️ 卡片式选择器要满足的两条
+   · 必须是 <button> 语义（能 Tab 到、能回车选中）—— 所以用 Button 或
+     ToggleGroup.Item 承载，不要用 div + onclick（那是 a11y 事故）
+   · 裸 button 会被 check:tokens 拦 —— 这正是这次要顺手清掉的欠债</pre>
+
+  <p class="note" style="margin-top:20px">
+    版本：v2 · 2026-11-12 · t3 · 上一版 v1 = 账户 section
+  </p>
+
+</div>
+
+<script>
+const root = document.documentElement;
+const modeBtns = [...document.querySelectorAll('.seg button')];
+function applyMode(mode) {
+  root.style.colorScheme = mode === 'auto' ? 'light dark' : mode;
+  for (const b of modeBtns) b.setAttribute('aria-pressed', String(b.dataset.mode === mode));
+}
+for (const b of modeBtns) b.addEventListener('click', () => applyMode(b.dataset.mode));
+
+// 主题卡：点击选中
+const themeCards = [...document.querySelectorAll('[data-theme-mode]')];
+for (const c of themeCards) {
+  c.addEventListener('click', () => {
+    for (const o of themeCards) o.setAttribute('aria-pressed', String(o === c));
+    applyMode(c.dataset.themeMode);
+  });
+}
+
+// 动画卡：点击选中 + 播一次；悬停也播一次
+function replay(el) {
+  const cls = [...el.classList].filter(c => c.startsWith('enter-'));
+  el.classList.remove(...cls);
+  void el.offsetWidth;          // 强制 reflow —— 不然同一个 class 再加是 no-op
+  el.classList.add(...cls);
+}
+const animCards = [...document.querySelectorAll('[data-anim]')];
+for (const c of animCards) {
+  const sample = c.querySelector('[data-sample]');
+  c.addEventListener('click', () => {
+    for (const o of animCards) o.setAttribute('aria-pressed', String(o === c));
+    replay(sample);
+  });
+  c.addEventListener('mouseenter', () => replay(sample));
+}
+</script>
+</body>
+</html>

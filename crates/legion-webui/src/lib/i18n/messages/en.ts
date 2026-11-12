@@ -276,6 +276,10 @@ export const en: Messages = {
     themeLight: "Light",
     themeDark: "Dark",
     themeAutoHint: "Auto = follow the system appearance",
+
+    themeAutoSub: "Follows system",
+    themeLightSub: "Always light",
+    themeDarkSub: "Always dark",
     preview: "Preview",
     previewText: "Body text Aa 中文",
     previewSecondary: "secondary text",

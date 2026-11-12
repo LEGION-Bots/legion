@@ -139,7 +139,21 @@
     <Dialog.Title class="sr-only">{t().settings.title}</Dialog.Title>
     <Dialog.Description class="sr-only">{t().settings.title}</Dialog.Description>
 
-    <Sidebar.Provider class="h-full min-h-0">
+    <!--
+      ⭐ `--sidebar-width`：默认 16rem（256px），对设置面板来说太富裕了 ——
+         导航项文字最长才 56px（「我的账户」「平台工具」），
+         加上图标 16 + gap 8 + 两侧 padding 16 = 96px，剩 144px 全是空白。
+
+         ⇐ 煊 2026-11-12：「Settings 左侧栏 宽度太富裕了 哈哈 给太多了 咱们收点？」
+
+         收到 13rem（208px）：内容还有 112px 余量，够将来的长条目。
+         代价：内容区从 864 → 912px，更宽裕（本来就不窄）。
+
+      ⚠️ 官方 sidebar-13 那个 settings dialog 用的就是默认 16rem —— 但它面板宽只 800px，
+         256px 侧栏占 32%，比例上是合理的。我们 1120px 下同为 256px 就只占 23%，
+         显得空。判据：**侧栏宽度要跟着面板宽度看，不能照搬绝对值。**
+    -->
+    <Sidebar.Provider class="h-full min-h-0" style="--sidebar-width: 13rem">
       <!--
         ⚠️ `collapsible="none"` —— 设置面板的左栏**不该折叠成图标栏**。
         它不是主界面的侧栏，没有「腾出空间」的需求；折叠反而是负担
@@ -287,11 +301,23 @@
             这正是官方 sidebar-13 的写法：
               `flex flex-1 flex-col gap-4 overflow-y-auto p-4 pt-0`
 
-            ⚠️ `pt-0`：header 自己 h-14 已经给了上方空间，内容再顶一个 pt-4 就双倍了。
+            ⚠️ **`pt-0` 是错误的，2026-11-12 改成 `pt-4`**
+
+            当年写 `pt-0` 的理由是「header 自己 h-14 已经给了上方空间」——
+            **那是视觉错觉**：header 里的面包屑垂直居中，看着上面有空白；
+            但**容器边界就是贴着内容的**。
+
+            后果（煊 2026-11-12 指出，并截图圈出来）：
+            第一个 card 的 1px ring 画在容器 top = 0 处，
+            被 `overflow-y-auto` 裁掉了上半边 ⇒ 「第一个 card 的上边框不见了」。
+            实测：滚动容器 top=146，第一个 card top=146 —— 完全重合。
+
+            ⇒ `p-4`（16px）给足呼吸，ring 不再被裁。
+
             ⚠️ `p-4`（16px）比原来的 `p-6`（24px）紧 —— 官方就是 16px。
                内容密的时候 16px 更合适，24px 会让长页面显得空。
           -->
-          <div class="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4 pt-0">
+          <div class="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
           {#if activeSection === "partners"}
             <PartnersSection {wb} />
           {:else if activeSection === "account"}

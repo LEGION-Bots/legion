@@ -464,6 +464,11 @@ export const zh = {
     themeLight: "浅色",
     themeDark: "深色",
     themeAutoHint: "自动 = 跟随系统外观",
+
+    /* 主题卡片的第二行短说明（2026-11-12 外观页重做） */
+    themeAutoSub: "跟随系统",
+    themeLightSub: "始终亮色",
+    themeDarkSub: "始终暗色",
     preview: "效果预览",
     previewText: "正文示例 Aa 中文",
     previewSecondary: "次要文字",
