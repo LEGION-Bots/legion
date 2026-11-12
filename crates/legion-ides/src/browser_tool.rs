@@ -214,9 +214,10 @@ fn dispatch(
         "click" => action_click(session, args),
         "type" => action_type(session, args),
         "screenshot" => action_screenshot(session, last_shot, args),
+        "status" => action_status(session),
         "close" => action_close(session),
         other => Err(anyhow::anyhow!(
-            "不认识的 action {other:?}（可用：open / snapshot / eval / click / type / screenshot / close）"
+            "不认识的 action {other:?}（可用：open / snapshot / eval / click / type / screenshot / status / close）"
         )),
     }
 }
@@ -597,6 +598,80 @@ fn action_screenshot(
         "note": "截图已落盘，并回流缩略图给你自己看（下一轮你会看到图）。原图在 path 里，可发给用户。",
         "changed": []
     }))?)
+}
+
+// ─────────────── status ───────────────
+
+/// ⭐⭐ **查当前会话状态**（issue #420）。
+///
+/// ## 这个 action 存在的全部理由
+///
+/// 端口的全项目唯一出口原来是 `open` 的返回值 —— **之后拿不到**。
+/// 于是 agent 想写脚本驱动自己的浏览器时只能**猜**。2026-11-12 真出事了：
+///
+/// ```text
+/// t3 猜 9334 → 自己的浏览器关了、t2 拿到了 9334
+///            → t3 的脚本连到了 t2 的浏览器，把它导航走了
+/// ```
+///
+/// ⇒ **根本原因不是「硬编码」，是在一个「拿不到」的能力面前用了「猜」。**
+///
+/// ## 为什么直接读 `session.opened` 就够，不需要缓存
+///
+/// `registry::table()` 是**进程级全局表**，而 `Session.opened` 就是这个
+/// 进程里那次 open 的返回值 —— **进程内真值，不可能过期**。
+/// 再加一个 `profile → port` 缓存只会是第二份事实源，必然漂。
+/// （详细理由见 `legion_core::browser::portfile` 的头注释。）
+///
+/// ## ⚠️ `closed` 那条语义（`Session` 上那个字段的注释）
+///
+/// 端口会被复用。一个**已经关掉**的会话如果还报端口，那个数就是毒的 ——
+/// 它可能已经指向别人的浏览器。
+/// ⇒ 这里多查一道 `closed`：`true` 就报 `open: false`，**不报旧端口**。
+///
+/// （注：`action_close` 会把整个 `Session` 从 `Option` 里 `take()` 掉，
+///   所以正常情况下根本进不到 `Some(closed=true)` —— 但那是**另一个函数的**
+///   行为，将来有人改成「只置 closed 不 take」时，这条判据得自己站得住。）
+fn action_status(session: &Arc<Mutex<Option<Session>>>) -> Result<String> {
+    let guard = session
+        .lock()
+        .map_err(|_| anyhow::anyhow!("浏览器会话锁中毒"))?;
+
+    let info = match guard.as_ref() {
+        // ⚠️ 已关的会话不算开着 —— 端口可能已经属于别人了
+        Some(s) if !s.closed && s.opened.is_alive() => serde_json::json!({
+            "open": true,
+            "cdp_port": s.opened.cdp_port,
+            /*
+             * ⚠️ **跟 `open` 的语义对齐**（不是直接给 `opened.profile`）。
+             *
+             * `open` 报的是「调用方给的那个 profile 参数」，guest 模式就是 `null`；
+             * 而 `opened.profile` 在 guest 模式下是一个**随机临时目录**。
+             *
+             * 两个接口对同一个概念给出不同答案 = 使用的人必须自己猜哪个是真的。
+             * ⇒ 这里跟 `open` 走：guest 模式就报 `null`。
+             *   （临时目录对 agent 也没用 —— 它 `close` 时就被删了。）
+             */
+            "profile": (!s.opened.temp_profile)
+                .then(|| s.opened.profile.display().to_string()),
+            "persistent": !s.opened.temp_profile,
+            "url": s.opened.url,
+            "pid": s.opened.pid,
+            // ⭐ 实例指纹（跟 `<profile>/cdp-port` 文件里的一致）——
+            //    脚本该拿它跟 `/json/version` 比一下再信任这个端口
+            "browser_id": s.opened.browser_id,
+        }),
+        /*
+         * 没开 / 已关 / 进程已死 ⇒ 一律 `open: false`。
+         *
+         * ⚠️ **不报错**（跟 issue 的验收里写的一样）：这是一个正常的回答，
+         *    「现在没开」不是错误。报错会逼 agent 写 try/except，
+         *    而且分不清「真没开」和「查状态本身挂了」。
+         */
+        _ => serde_json::json!({ "open": false }),
+    };
+
+    Ok(serde_json::to_string(&info)?)
 }
 
 // ─────────────── close ───────────────

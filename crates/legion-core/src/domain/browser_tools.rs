@@ -27,10 +27,9 @@ pub fn tools() -> Vec<ToolDescriptor> {
         icons: vec![],
         name: NAME.to_string(),
         description: Some(
-            "驱动一个**真实浏览器**：打开网页 → 读内容 → 执行 JS → 关掉。\n\
-             一个工具 + action 路由。\n\
+            "驱动一个**真实浏览器**：一个工具 + action 路由。\n\
              \n\
-             ⚠️ 这是**你自己**驱动浏览器，不是给用户看 —— 给用户看用 `legion_show`。\n\
+             ⚠️ 驱动你自己的浏览器，不是给用户看（那个用 `legion_show`）。\n\
              \n\
              · `open` —— 打开 URL（网页或本地文件）。**默认无头**，不弹窗口\n\
              · `snapshot` —— 读当前页面的文本内容（`innerText`）\n\
@@ -39,11 +38,13 @@ pub fn tools() -> Vec<ToolDescriptor> {
              · `type` —— 往输入框打字（**真实输入**，不是改 `value`）\n\
              · `screenshot` —— 截图：落盘 + 回流给你自己看\n\
              · `close` —— 关掉窗口\n\
+             · `status` —— 查当前会话：端口 / profile / url / 指纹。没开就 `open:false`，不报错\n\
+             · ⚠️ **写脚本驱动浏览器先调 status 拿端口，别猜** —— 端口动态分配且会复用，猜会连到别人的\n\
              · ⚠️ **单会话** —— 同一时刻只有一个窗口，再 `open` 会关掉旧的\n\
              · ⚠️ **无头默认**（不弹窗）。**别**说「你看屏幕上」—— 他看不到\n\
-             · `screenshot` 落盘：不传 `path` ⇒ /tmp（系统会清）；传 `path` ⇒ 指定位置（给用户转发用）。两种都**回流缩略图**（默认长边 512），`max_side` 传大（1024/1920）能看清更多\n\
+             · `screenshot` 落盘：不传 `path` ⇒ /tmp；传 ⇒ 指定位置。两种都回流缩略图（默认长边 512），`max_side` 传大（1024/1920）能看清更多\n\
              · ⚠️ **eval 的结果要真看**：`undefined` / `null` / 空串都可能是「真的没有」，也可能脚本没跑对 —— 自己读 `type` 判断，别把空当成功\n\
-             · ⚠️ **要验交互就用 click / type，别用 eval** —— 它们发 CDP 的 `Input.*`（`isTrusted: true`）走完整输入管线；`eval` 里 `el.click()` / `el.value = '...'` 是合成事件（`isTrusted: false`），React / Vue 常直接忽略，表现为「点了但没反应」\n\
+             · ⚠️ **验交互用 click / type，别用 eval** —— `eval` 里 `el.click()` / `el.value=` 是合成事件（`isTrusted: false`），React / Vue 常忽略，表现为「点了没反应」\n\
              · `click` 要 `selector`，找不到元素 ⇒ **明确报错**（不会「点了但没效果」）；`type` 要 `text`，给 `selector` 会先点它拿焦点\n\
              · 滚动用 `eval` 就够：`window.scrollTo(0, 800)` 或 `el.scrollTop = N` 会触发 scroll 事件"
                 .to_string(),
@@ -53,7 +54,7 @@ pub fn tools() -> Vec<ToolDescriptor> {
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["open", "snapshot", "eval", "click", "type", "screenshot", "close"],
+                    "enum": ["open", "snapshot", "eval", "click", "type", "screenshot", "status", "close"],
                     "description": "要做什么"
                 },
                 "url": {

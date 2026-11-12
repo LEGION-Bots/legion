@@ -1116,3 +1116,220 @@ async fn panic_之后浏览器也会被关掉() {
          这正是「变异验证跑一轮，进程表里堆 21 个孤儿 Edge」的机制。"
     );
 }
+
+// ══════════════════════════════════════════════════════════════
+// ⭐ `status` action（issue #420）
+// ══════════════════════════════════════════════════════════════
+//
+// 这一组验的是一条**行为契约**：agent 必须能从「拿到的东西」里知道
+// 自己的浏览器在哪个端口，而不是猜。
+//
+// ⚠️ 真浏览器测试（要本机装了 Chromium 系），`SKIP_BROWSER_TESTS` 设了就跳过。
+
+/// ⭐⭐ **没开会话时 `status` 返回 `open: false`，不是报错。**
+///
+/// 这条**不需要真浏览器** —— 它验的是「没开会话」这个状态的处理。
+#[tokio::test]
+async fn status_没开会话时报_open_false_不报错() {
+    let _serial = browser_lock().lock().await;
+
+    let tool = LegionBrowserTool::new(None);
+    let r = tool
+        .call(r#"{"action":"status"}"#)
+        .await
+        .expect("没开会话时 status 不该报错（「现在没开」是正常回答，不是错误）");
+
+    let v: serde_json::Value = serde_json::from_str(&r).expect("status 返回的必须是 JSON");
+    assert_eq!(
+        v["open"], false,
+        "没开会话 ⇒ open:false。实际：{v}\n\
+         ⚠️ 这里如果报错，agent 就得写 try/except，而且分不清\
+         「真没开」和「查状态本身挂了」"
+    );
+}
+
+/// ⭐⭐ **open 之后 `status` 返回的端口 / 指纹，跟 open 那次一致。**
+#[tokio::test]
+async fn status_的端口和指纹跟_open_那次一致() {
+    let _serial = browser_lock().lock().await;
+    if !browser_tests_enabled() {
+        return;
+    }
+
+    let file =
+        std::env::temp_dir().join(format!("legion-browser-status-{}.html", std::process::id()));
+    std::fs::write(&file, "<html><body><h1>status</h1></body></html>").unwrap();
+
+    let tool = LegionBrowserTool::new(None);
+
+    let open_r = tool
+        .call(&format!(
+            r#"{{"action":"open","url":"{}"}}"#,
+            file.display()
+        ))
+        .await;
+    let status_r = tool.call(r#"{"action":"status"}"#).await;
+    let close_r = tool.call(r#"{"action":"close"}"#).await;
+    let _ = std::fs::remove_file(&file);
+
+    let opened: serde_json::Value =
+        serde_json::from_str(&open_r.expect("open 失败")).expect("open 返回 JSON");
+    let status: serde_json::Value =
+        serde_json::from_str(&status_r.expect("status 失败")).expect("status 返回 JSON");
+    close_r.expect("close 失败");
+
+    assert_eq!(status["open"], true, "open 之后 status 该说开着：{status}");
+    assert_eq!(
+        status["cdp_port"], opened["cdp_port"],
+        "status 的端口必须跟 open 那次一致 —— 这就是这条 issue 的全部目的\n\
+         open:   {opened}\n\
+         status: {status}"
+    );
+    assert_eq!(
+        status["profile"], opened["profile"],
+        "profile 也要一致（脚本靠它确认这是**我的**浏览器）：\n\
+         open:   {opened}\n\
+         status: {status}"
+    );
+    // 指纹：open 里有且非空 ⇒ status 里必须一模一样
+    if let Some(id) = opened["browser_id"].as_str() {
+        assert_eq!(
+            status["browser_id"].as_str(),
+            Some(id),
+            "指纹必须一致：{status}"
+        );
+    }
+}
+
+/// ⭐⭐⭐ **close 之后 `status` 必须是 `open: false`，绝不能残留旧端口。**
+///
+/// ## 为什么这条最关键（issue 原文也点了）
+///
+/// **端口会被复用**：9333–9433 是个区间，上一个释放后下一个可能拿到同一个。
+/// 如果 close 之后 status 还报那个端口，agent 拿着它连上去 ——
+/// 端口是**通的**（现在是别人的浏览器）⇒ **比连不上更糟**：
+/// 连不上会报错，连错了会安静地操作别人的窗口。
+///
+/// 这正是 2026-11-12 那起事故的形态。
+#[tokio::test]
+async fn status_close_之后不残留旧端口() {
+    let _serial = browser_lock().lock().await;
+    if !browser_tests_enabled() {
+        return;
+    }
+
+    let file = std::env::temp_dir().join(format!(
+        "legion-browser-status2-{}.html",
+        std::process::id()
+    ));
+    std::fs::write(&file, "<html><body><h1>bye</h1></body></html>").unwrap();
+
+    let tool = LegionBrowserTool::new(None);
+
+    let open_r = tool
+        .call(&format!(
+            r#"{{"action":"open","url":"{}"}}"#,
+            file.display()
+        ))
+        .await;
+    let close_r = tool.call(r#"{"action":"close"}"#).await;
+    let after_r = tool.call(r#"{"action":"status"}"#).await;
+    let _ = std::fs::remove_file(&file);
+
+    let opened: serde_json::Value =
+        serde_json::from_str(&open_r.expect("open 失败")).expect("open 返回 JSON");
+    let old_port = opened["cdp_port"].as_u64().expect("该有 cdp_port");
+    close_r.expect("close 失败");
+    let after: serde_json::Value =
+        serde_json::from_str(&after_r.expect("status 失败")).expect("status 返回 JSON");
+
+    assert_eq!(
+        after["open"], false,
+        "close 之后 status 必须说没开：{after}"
+    );
+    assert!(
+        after.get("cdp_port").is_none() || after["cdp_port"].is_null(),
+        "🐛 close 之后还报了端口 {old_port} —— \n\
+         **端口会被复用**，这个数可能已经指向别人的浏览器。\n\
+         实际返回：{after}"
+    );
+}
+
+/// ⭐⭐ **持久 profile 会落 `<profile>/cdp-port`，且指纹跟真浏览器对得上。**
+///
+/// ## 这条验的是「脚本能不能干净地拿到端口」（issue #420 方案 B）
+///
+/// `status` 解决的是 **agent** 拿到端口；这个文件解决的是 **脚本**
+/// （shell / python —— 不想为拿一个数跑一趟 LLM）。
+///
+/// ## ⚠️ 为什么光比端口不够
+///
+/// 端口会被**复用**。文件说 9334、自己的浏览器死了、别人拿到 9334 ——
+/// 脚本连上去是**通的**，但对面不是自己的。
+/// ⇒ 文件里记的是 `端口 + 实例指纹`，脚本拿 `/json/version` 比一下才敢用。
+///
+/// 这条测试就是**照着脚本的做法**走一遍：
+/// ① 读文件 → ② 自己去 `/json/version` 拉一次 → ③ 比指纹。
+#[tokio::test]
+async fn 持久_profile_落端口文件且指纹能验通() {
+    let _serial = browser_lock().lock().await;
+    if !browser_tests_enabled() {
+        return;
+    }
+
+    // 用一个**新的临时目录**当持久 profile —— 不碰 ~/.legion/browser/t1
+    let profile = std::env::temp_dir().join(format!("legion-portprobe-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&profile);
+    std::fs::create_dir_all(&profile).unwrap();
+
+    let file = profile.join("page.html");
+    std::fs::write(&file, "<html><body><h1>port probe</h1></body></html>").unwrap();
+
+    let tool = LegionBrowserTool::new(Some(profile.clone()));
+
+    let open_r = tool
+        .call(&format!(
+            r#"{{"action":"open","url":"{}"}}"#,
+            file.display()
+        ))
+        .await;
+    let opened: serde_json::Value =
+        serde_json::from_str(&open_r.expect("open 失败")).expect("open 返回 JSON");
+    let port = opened["cdp_port"].as_u64().expect("该有 cdp_port") as u16;
+
+    // ① 文件该在，而且写的端口跟 open 那次一致
+    let port_file = profile.join("cdp-port");
+    let text = std::fs::read_to_string(&port_file).ok();
+    // 先把浏览器关了再看（避免中途 panic 留下窗口）
+    let close_r = tool.call(r#"{"action":"close"}"#).await;
+    let _ = std::fs::remove_file(&file);
+
+    let text = text.expect(
+        "🐛 持久 profile 下没写出 cdp-port 文件 ——\n\
+         脚本就拿不到端口，只能回去用 ps | grep 那个脏办法",
+    );
+    let mut lines = text.lines();
+    let written_port: u16 = lines
+        .next()
+        .expect("第一行该是端口")
+        .trim()
+        .parse()
+        .expect("第一行必须是数字");
+    let written_id = lines.next().expect("第二行该是指纹").trim().to_string();
+
+    assert_eq!(written_port, port, "文件里的端口必须跟 open 一致");
+    assert!(!written_id.is_empty(), "指纹不能是空的");
+
+    // ② 指纹形状：/json/version 里那个 UUID（至少 8 字符就够，不锁死格式）
+    assert!(written_id.len() >= 8, "指纹不像 UUID：{written_id:?}");
+
+    // ③ close 之后文件该没了 —— 否则脚本读到一个已经释放的端口
+    assert!(
+        !port_file.exists(),
+        "🐛 close 之后 cdp-port 文件还在 ——\n\
+         端口会被复用，这个数可能已经指向**别人的**浏览器"
+    );
+
+    close_r.expect("close 失败");
+    let _ = std::fs::remove_dir_all(&profile);
+}

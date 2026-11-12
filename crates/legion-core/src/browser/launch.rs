@@ -450,6 +450,27 @@ pub(super) fn open(browser: &BrowserSpec, opts: OpenOptions) -> BrowserResult<Op
     // CDP 端口通了 ≠ 页面加载完了 —— 再等真正的 page 出现（最多 8s，超时不算失败）
     let _ = wait_page_ready(port, 8);
 
+    /*
+     * ⭐ **取实例指纹 + 落盘**（issue #420）
+     *
+     * 指纸来自 `/json/version` 的 `webSocketDebuggerUrl` 尾段 ——
+     * 一个每个浏览器实例唯一的 UUID。取不到就是 `None`（**不编一个**）。
+     *
+     * ⚠️ 这两步都不算失败：浏览器已经好了，拿不到指纹只是少一道校验，
+     *    不能把一个成功的 `open` 变成失败。
+     */
+    let browser_id = get_json(port, "/json/version", 3)
+        .ok()
+        .and_then(|body| super::portfile::browser_id_from_version_json(&body));
+    if let Some(id) = &browser_id {
+        super::portfile::write_port_file(&profile, port, id, temp_profile);
+    } else {
+        eprintln!(
+            "[browser] ⚠️ 拿不到 CDP 实例指纹（端口 {port}）—— 端口文件不写，\
+             脚本只能自己从 status 拿端口并自行确认对面是谁"
+        );
+    }
+
     Ok(OpenedBrowser {
         browser: browser.clone(),
         cdp_port: port,
@@ -458,6 +479,7 @@ pub(super) fn open(browser: &BrowserSpec, opts: OpenOptions) -> BrowserResult<Op
         pid,
         url,
         reclaimed_orphan: reclaimed,
+        browser_id,
     })
 }
 

@@ -34,6 +34,8 @@
 /// ⭐ CDP 的 WebSocket 客户端（#189 —— agent 自己驱动浏览器的「发命令」这半边）。
 pub mod cdp;
 pub mod launch;
+/// ⭐ **CDP 端口的落盘与校验**（issue #420）—— 给脚本一个不靠猜的出口。
+pub mod portfile;
 /// ⭐ **回收孤儿** —— 我们起的、但起它们的那次 legion 已经死了的进程。
 pub mod reclaim;
 /// ⭐ 我们 spawn 的浏览器进程的登记表（防僵尸 / 防孤儿）。
@@ -193,6 +195,21 @@ pub struct OpenedBrowser {
     /// ⚠️ 只在**持久 profile** 上有意义（临时目录不会撞锁）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reclaimed_orphan: Option<u32>,
+    /// ⭐ **这个浏览器实例的指纹**（issue #420）。
+    ///
+    /// 取的是 CDP `/json/version` 里 `webSocketDebuggerUrl` 的尾段 ——
+    /// 一个**每个浏览器实例唯一的 UUID**（实测）。
+    ///
+    /// ## 为什么端口号不够
+    ///
+    /// 端口会被**复用**：文件说 9334，自己的浏览器死了，别人拿到 9334 ——
+    /// 脚本连上去是**通的**，但对面不是自己的。
+    /// ⇒ 验证时得比指纹，不能只比端口。
+    ///
+    /// 取不到就是 `None`（**不编一个**）—— 那就退化成「只验端口」，
+    /// 会少一道保险，但不会给假的安全感。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_id: Option<String>,
 }
 
 impl OpenedBrowser {
@@ -209,6 +226,13 @@ impl OpenedBrowser {
         //    直接 kill 有可能留下半写的配置。
         let _ = launch::close_all_targets(self.cdp_port);
         let handled = registry::close_by_port(self.cdp_port);
+        // ⭐ **端口文件也一并删**（issue #420）。
+        //
+        // ⚠️ 这条必须在**真的关掉之后**做，而且不管 `handled` 是什么 ——
+        //    用户可能自己先关了窗口（`close_by_port` 返回 false），
+        //    那时端口同样会释放、同样会被别人复用 ⇒ 文件里那个数就是毒的。
+        //    `remove_port_file` 对不存在的文件不报错（幂等）。
+        portfile::remove_port_file(&self.profile, self.temp_profile);
         // 用户可能自己先关了窗口（表里还在，但 try_wait 已退出）⇒ 也算关掉
         handled || !self.is_alive()
     }
