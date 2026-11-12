@@ -143,31 +143,6 @@
   /** 水印边长（px）。**故意大于容器** —— 让它出界，只露一部分。 */
   const watermarkSize = 520;
 
-  /**
-   * ⭐ **实际绘制尺寸** —— 故意 < 128，让库走 30fps 那一档（2026-11-12）。
-   *
-   * ## 为什么（煊：「频率太高了吧」「阻塞了渲染」）
-   *
-   * 库按绘制尺寸分帧率：`< 128px` 走 30fps，`≥ 128px` 走满帧 60fps。
-   * 水印原来 520px ⇒ **满帧重绘一张 828×828 的位图**（dpr 2 = 68 万像素）。
-   *
-   * 实测（2 秒主线程耗时）：
-   *
-   * | 配置 | 净开销 |
-   * |---|---|
-   * | canvas 520px | 103ms |
-   * | scene 520px | 119ms |
-   * | **120px 绘制 + CSS 放大** | **11ms** |
-   *
-   * ⇒ 便宜约 **10 倍**。
-   *
-   * ⚠️ 能这么干的前提是 `renderer="scene"` —— CSS 3D 是**矢量**的，
-   *    放大不糊（截图对比看不出差别）。canvas 是位图，放大会糊。
-   *
-   * ⚠️ 别把水印的 `watermarkFollow` 和这个小 drawSize 一起用：
-   *    指针坐标按绘制尺寸算，放大后会偏。水印默认不跟随，所以现在没事。
-   */
-  const watermarkDrawSize = 120;
 
   /**
    * ⭐ **头像的 mood —— 事件驱动，不是轮询**（煊 2026-11-12：
@@ -529,15 +504,20 @@
              混用会让「头像跟随开到、水印跟随关掉」这个组合表达不出来。
         -->
         <!--
-          ⚠️ **水印必须用 `renderer="scene"`**（2026-11-12，煊：「频率太高了吧」）。
+          ⭐ **水印用 `renderer="scene"`**（2026-11-12，煊：「频率太高了吧」）。
 
-          库按尺寸分帧率：< 128px 走 30fps，≥ 128px 走**满帧 60fps**。
-          我们的头像全是 32px（30fps，不费电），但**水印 520px 是唯一一个满帧的**，
-          而且每帧重绘一张 828×828 的位图（dpr 2 = 68 万像素）。
+          ⚠️ 但**不是**为了省 CPU —— 实测 scene 比 canvas 还贵一点
+             （2 秒主线程：scene 119ms vs canvas 103ms）。
+             真正省的是**内存**：canvas 要一张 828×828 的位图，
+             scene 是 CSS 3D 切片。
 
-          `scene` 是 CSS 3D + `will-change: transform` ⇒ 动画在**合成器线程**跑，
-          主线程只算姿态。库文档原话：「less video memory for a single avatar
-          several hundred pixels wide」—— 大尺寸正是它的设计目标。
+          ⚠️ 我曾经在这里搞过「按 120px 绘制再 CSS 放大」，被煊一句话点醒：
+
+          > 「其实他这个是 svg 本来就是无损放大的吧。不需要真的弄那么大分辨率。」
+
+          **对。这个库渲染的是矢量（SVG / CSS 3D），本来就随容器缩放且无损。**
+          搞个低分辨率再放大是多余的 hack —— 既没省到（scene 的切片还是要按尺寸布局），
+          又多了一层 DOM 和一次 transform。已撤。
         -->
         <AgentAvatar
           avatar={agent.avatarSpec}
@@ -546,7 +526,6 @@
           followPointer={prefs.value.watermarkFollow}
           anim={prefs.value.watermarkAnim}
           renderer="scene"
-          drawSize={watermarkDrawSize}
         />
       </div>
     {/if}
