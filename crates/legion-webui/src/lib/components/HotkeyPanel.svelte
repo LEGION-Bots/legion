@@ -12,9 +12,13 @@
   import { onDestroy } from "svelte";
   import { t } from "$lib/i18n/index.svelte";
   import { getHotkeyStore } from "$lib/hotkeys/index.svelte";
-  import { parseCombo, stringifyCombo, comboFromEvent } from "$lib/hotkeys/combo";
+  // ⚠️ 2026-11-12：去掉了 `parseCombo` / `stringifyCombo` —— 它们原来就是**死 import**
+  //    （只在 import 那行出现过一次，全文件没用）。不是这次改坏的。
+  import { comboFromEvent } from "$lib/hotkeys/combo";
   import { beginRecording, endRecording } from "$lib/hotkeys/dispatcher";
   import { GROUP_LABEL_KEY, COMMAND_BY_ID } from "$lib/hotkeys/registry";
+  import { Button } from "$lib/components/ui/button/index.js";
+  import { Input } from "$lib/components/ui/input/index.js";
 
   const hs = getHotkeyStore();
 
@@ -146,226 +150,101 @@
   onbeforeunload={() => { if (recording) endRecording(); }}
 />
 
-<div class="hk" data-testid="hotkey-panel">
-  <div class="hk-hd">
-    <div class="hk-t">{t().settings.hotkeys.title}</div>
-    <div class="hk-cnt">{t().settings.hotkeys.count(total)}</div>
-    <input
-      class="hk-search"
+<!--
+  ⚠️ **本组件不带外框**（2026-11-12 重做）—— 它输出纯内容，
+     由 `ShortcutSection` 的 `<Card>` 包住。
+     判据：布局归 section，功能归组件。
+
+  ⚠️ `<svelte:window>` 和录制浮层留在组件里 —— 它们是**行为**，不是布局。
+-->
+<div class="flex flex-col gap-4" data-testid="hotkey-panel">
+  <!-- 标题行：命令键位 + 数量 + 搜索 -->
+  <div class="flex items-center gap-3">
+    <span class="text-sm">{t().settings.hotkeys.title}</span>
+    <span class="text-muted-foreground text-xs">{t().settings.hotkeys.count(total)}</span>
+    <Input
       type="search"
       placeholder={t().settings.hotkeys.search}
       bind:value={query}
+      class="ml-auto h-8 w-56"
       data-testid="hotkey-search"
     />
   </div>
 
-  {#each filtered as g (g.group)}
-    <div class="hk-group">
-      <div class="hk-gt">{labelOf(GROUP_LABEL_KEY[g.group])}</div>
-      {#each g.commands as c (c.id)}
-        {@const clash = hs.conflictFor(c.id)}
-        <div class="hk-row" data-testid="hotkey-row" data-cmd={c.id}>
-          <span class="hk-name">{labelOf(c.labelKey)}</span>
-          <span class="hk-sp"></span>
-          <button
-            class="hk-kbd"
-            class:rec={recording === c.id}
-            class:clash={clash != null}
-            data-testid="hotkey-kbd"
-            onclick={() => clearKey(c.id)}
-            title={t().settings.hotkeys.hint}
-          >
-            {#if recording === c.id}
-              {preview || t().settings.hotkeys.recording}
-            {:else if c.text}
-              {c.text}
-            {:else}
-              <span class="unbound">{t().settings.hotkeys.unbound}</span>
-            {/if}
-          </button>
+  <!-- 分组列表 -->
+  <div class="flex flex-col gap-3">
+    {#each filtered as g (g.group)}
+      <div class="flex flex-col gap-0.5">
+        <div class="text-muted-foreground px-2 py-1 text-xs font-medium">
+          {labelOf(GROUP_LABEL_KEY[g.group])}
         </div>
-        {#if clash}
-          <div class="hk-clash" data-testid="hotkey-clash">
-            ⚠ {t().settings.hotkeys.clash(otherName(clash.others[0]))}
-          </div>
-        {/if}
-      {/each}
-    </div>
-  {:else}
-    <div class="hk-empty">{t().settings.hotkeys.empty}</div>
-  {/each}
+        {#each g.commands as c (c.id)}
+          {@const clash = hs.conflictFor(c.id)}
+          <div
+            class="hover:bg-muted/60 flex items-center gap-3 rounded-lg px-2 py-1.5 transition-colors"
+            data-testid="hotkey-row"
+            data-cmd={c.id}
+          >
+            <span class="min-w-0 flex-1 truncate text-sm">{labelOf(c.labelKey)}</span>
 
-  <div class="hk-ft">
-    <span>{t().settings.hotkeys.hint}</span>
-    <button class="btn" onclick={() => void hs.resetAll()} data-testid="hotkey-reset-all">
+            <!--
+              键位胶囊 —— 三种状态用 Button 的三个现成 variant，不手写颜色：
+                · 正常   ⇒ outline
+                · 录制中 ⇒ default（醒目，用户要知道「现在在听你按键」）
+                · 冲突   ⇒ destructive（软红）
+
+              ⚠️ `font-mono` 保留 —— 「键帽」必须是等宽字体，不然 ⌘ 和字母
+                 宽度不一致，一组键位看着会歪。
+              ⚠️ `min-w-16`：让「未绑定」和「⌘.」两种宽度不一的胶囊右边缘对齐。
+            -->
+            <Button
+              variant={clash != null ? "destructive" : recording === c.id ? "default" : "outline"}
+              size="xs"
+              class="min-w-16 shrink-0 font-mono"
+              onclick={() => clearKey(c.id)}
+              title={t().settings.hotkeys.hint}
+              data-testid="hotkey-kbd"
+            >
+              {#if recording === c.id}
+                {preview || t().settings.hotkeys.recording}
+              {:else if c.text}
+                {c.text}
+              {:else}
+                <span class="text-muted-foreground font-sans">{t().settings.hotkeys.unbound}</span>
+              {/if}
+            </Button>
+          </div>
+
+          {#if clash}
+            <div class="text-destructive px-2 text-xs" data-testid="hotkey-clash">
+              ⚠ {t().settings.hotkeys.clash(otherName(clash.others[0]))}
+            </div>
+          {/if}
+        {/each}
+      </div>
+    {:else}
+      <div class="text-muted-foreground py-8 text-center text-sm">
+        {t().settings.hotkeys.empty}
+      </div>
+    {/each}
+  </div>
+
+  <!-- 底部：提示 + 恢复默认 -->
+  <div class="flex items-center justify-between gap-3 border-t pt-3">
+    <span class="text-muted-foreground text-xs">{t().settings.hotkeys.hint}</span>
+    <Button variant="outline" size="sm" onclick={() => void hs.resetAll()} data-testid="hotkey-reset-all">
       {t().settings.hotkeys.resetAll}
-    </button>
+    </Button>
   </div>
 </div>
 
 <!-- 录制中的浮层提示 -->
 {#if recording}
-  <div class="hk-rec" data-testid="hotkey-recbar">
+  <div
+    class="bg-foreground text-background fixed bottom-4 left-1/2 z-50 flex -translate-x-1/2 items-center gap-2 rounded-lg px-3 py-1.5 text-xs shadow-lg"
+    data-testid="hotkey-recbar"
+  >
     <span>{t().settings.hotkeys.recordingHint}</span>
-    <kbd>{preview || "…"}</kbd>
+    <kbd class="bg-background/20 rounded px-1.5 py-0.5 font-mono">{preview || "…"}</kbd>
   </div>
 {/if}
-
-<style>
-  /* ⚠️ 类名统一 `hk-` 前缀 —— 通用词（如 `.row` `.item`）会撞车（踩过） */
-  .hk {
-    margin-top: var(--sp-5);
-    border-top: 1px solid var(--border-soft);
-    padding-top: var(--sp-4);
-  }
-  .hk-hd {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-3);
-    margin-bottom: var(--sp-3);
-  }
-  .hk-t {
-    font-size: var(--fs-body);
-    font-weight: 600;
-    color: var(--text-1);
-  }
-  .hk-cnt {
-    font-size: var(--fs-small);
-    color: var(--text-4);
-  }
-  .hk-search {
-    margin-left: auto;
-    width: 200px;
-    background: var(--sunken);
-    border: 1px solid var(--border);
-    border-radius: var(--r-sm);
-    color: var(--text-1);
-    font: inherit;
-    font-size: var(--fs-small);
-    padding: var(--sp-1) var(--sp-2);
-    outline: none;
-  }
-  .hk-search:focus {
-    border-color: var(--accent-line);
-    background: var(--pane-2);
-  }
-  .hk-search::placeholder {
-    color: var(--text-5);
-  }
-
-  .hk-group {
-    margin-top: var(--sp-3);
-  }
-  .hk-gt {
-    font-size: var(--fs-micro);
-    color: var(--text-5);
-    text-transform: uppercase;
-    letter-spacing: 0.8px;
-    padding: 0 var(--sp-1) var(--sp-1);
-  }
-  .hk-row {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-3);
-    padding: var(--sp-2) var(--sp-1);
-    border-radius: var(--r-sm);
-  }
-  .hk-row:hover {
-    background: var(--hover);
-  }
-  .hk-name {
-    font-size: var(--fs-body);
-    color: var(--text-1);
-  }
-  .hk-sp {
-    flex: 1;
-  }
-  .hk-kbd {
-    min-width: 64px;
-    justify-content: center;
-    display: inline-flex;
-    align-items: center;
-    font-family: var(--font-mono);
-    font-size: var(--fs-small);
-    line-height: 1;
-    color: var(--text-2);
-    background: var(--sunken);
-    border: 1px solid var(--border-strong);
-    border-bottom-width: 2px;
-    border-radius: var(--r-sm);
-    padding: var(--sp-1) var(--sp-2);
-    cursor: pointer;
-    white-space: nowrap;
-  }
-  .hk-kbd:hover {
-    border-color: var(--border-hi);
-    color: var(--text-1);
-    background: var(--pane-2);
-  }
-  .hk-kbd.rec {
-    background: var(--accent-soft);
-    border-color: var(--accent-line);
-    color: var(--accent);
-  }
-  .hk-kbd.clash {
-    background: var(--danger-bg);
-    border-color: var(--danger-line);
-    color: var(--danger);
-  }
-  .unbound {
-    color: var(--text-5);
-    font-style: italic;
-    font-family: var(--font-sans);
-  }
-  .hk-clash {
-    font-size: var(--fs-small);
-    color: var(--danger);
-    padding: 0 var(--sp-1) var(--sp-1);
-  }
-  .hk-empty {
-    padding: var(--sp-5) 0;
-    text-align: center;
-    color: var(--text-5);
-    font-size: var(--fs-small);
-  }
-  .hk-ft {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-3);
-    margin-top: var(--sp-4);
-    padding-top: var(--sp-3);
-    border-top: 1px solid var(--border-soft);
-    font-size: var(--fs-small);
-    color: var(--text-4);
-  }
-  .hk-ft .btn {
-    margin-left: auto;
-  }
-  .hk-rec {
-    position: fixed;
-    bottom: var(--sp-5);
-    left: 50%;
-    transform: translateX(-50%);
-    display: flex;
-    align-items: center;
-    gap: var(--sp-3);
-    padding: var(--sp-2) var(--sp-4);
-    background: var(--pane-2);
-    border: 1px solid var(--accent-line);
-    border-radius: var(--r-item);
-    box-shadow: var(--shadow-pop);
-    font-size: var(--fs-small);
-    color: var(--text-3);
-    z-index: 200;
-  }
-  .hk-rec kbd {
-    font-family: var(--font-mono);
-    font-size: var(--fs-small);
-    color: var(--accent);
-    background: var(--accent-soft);
-    padding: var(--sp-1) var(--sp-2);
-    border-radius: var(--r-sm);
-    min-width: 56px;
-    text-align: center;
-  }
-</style>
