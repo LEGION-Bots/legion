@@ -22,6 +22,7 @@
    * 组件不该知道「什么是最新」「什么算异常」，那些是业务判据。
    */
   import { t } from "$lib/i18n/index.svelte";
+  import { Copy, Download, RotateCcw } from "@lucide/svelte";
 
   let {
     /** 有没有可复制的正文 —— `false` 时复制/下载**禁用**（不做静默空复制） */
@@ -65,10 +66,7 @@
       aria-label={t().chat.continueReply}
       onclick={onContinue}
     >
-      <svg viewBox="0 0 24 24" aria-hidden="true">
-        <path d="M20.5 12a8.5 8.5 0 1 1-2.49-6.01" />
-        <path d="M20.5 3.5v5.5H15" />
-      </svg>
+      <RotateCcw class="size-3.5" aria-hidden="true" />
     </button>
   {/if}
 
@@ -88,10 +86,7 @@
     disabled={!hasReportText}
     onclick={onCopy}
   >
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <rect x="9" y="9" width="11" height="11" rx="2" />
-      <path d="M5 15V5a2 2 0 0 1 2-2h8" />
-    </svg>
+    <Copy class="size-3.5" aria-hidden="true" />
   </button>
 
   <button
@@ -104,11 +99,7 @@
     disabled={!hasReportText}
     onclick={onDownload}
   >
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M12 3v12" />
-      <path d="M7 11l5 5 5-5" />
-      <path d="M4 20h16" />
-    </svg>
+    <Download class="size-3.5" aria-hidden="true" />
   </button>
 </div>
 

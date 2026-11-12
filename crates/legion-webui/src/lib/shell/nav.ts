@@ -70,7 +70,8 @@ export const navMain: NavItem[] = [
  * 混在一个数组里马上会撞上「点了账户，高亮算设置还是账户」这个假问题 ——
  * 而账户入口本来也不是个按钮，它是**一块带状态的条目**（头像 + 名字 + 额度）。
  *
- * 位置：`Sidebar.svelte` 的 `.side-foot` 顶部，单独渲染。
+ * 位置：设置入口 —— 2026-11-12 起在 `App.svelte` 的 `Sidebar.Footer` 里。
+ * （`Sidebar.svelte` 已随转正删除，见 App.svelte 头部「转正时丢掉的东西」。）
  */
 export const navBottom: NavItem[] = [
   {

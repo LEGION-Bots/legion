@@ -75,7 +75,7 @@
   import { Button } from "$lib/components/ui/button/index.js";
   import { Input } from "$lib/components/ui/input/index.js";
   import { Badge } from "$lib/components/ui/badge/index.js";
-  import { Plus, X, ChevronLeft, Pencil } from "@lucide/svelte";
+  import { Plus, X, ChevronLeft, Pencil, User } from "@lucide/svelte";
 
   /**
    * ⭐ **列表的唯一事实源在 workbench store 里**，本组件不发 `listAgents`。
@@ -1093,19 +1093,13 @@
     {:else}
       <!-- ──────── 空态（没选人） ──────── -->
       <div class="flex flex-1 flex-col items-center justify-center gap-2.5" data-testid="partner-detail-empty">
-        <!-- ⚠️ 单色 SVG，不用 emoji —— 彩色 emoji 在深色主题下会跳色（v2 稿定的） -->
-        <svg
-          class="text-muted-foreground size-8 opacity-50"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.4"
-          stroke-linecap="round"
-          aria-hidden="true"
-        >
-          <circle cx="12" cy="8" r="3.6" />
-          <path d="M4.5 20c0-3.6 3.4-6 7.5-6s7.5 2.4 7.5 6" />
-        </svg>
+        <!--
+          ⚠️ 用 lucide 的 `User`，**不手写 SVG**。
+             v2 稿当时写的判据是「单色 SVG，不用 emoji —— 彩色 emoji 在深色主题下会跳色」——
+             那个判据对，但它只否掉了 emoji，没想到「有现成的图标库」。
+             ⇒ 判据补全：**不用 emoji ≠ 自己画**，先去 lucide 找（`check:icons` 会拦手写）。
+        -->
+        <User class="text-muted-foreground size-8 opacity-50" />
         <span class="text-muted-foreground text-xs">{t().settings.partnersPickOne}</span>
       </div>
     {/if}

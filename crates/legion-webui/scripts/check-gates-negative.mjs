@@ -22,6 +22,7 @@ import { fileURLToPath } from "node:url";
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const FIXTURE = join(ROOT, "src", "__gate-negative-fixture.svelte");
 const GATE = join(ROOT, "scripts", "check-tokens.mjs");
+const ICONS_GATE = join(ROOT, "scripts", "check-icons.mjs");
 
 /**
  * 跑一次闸门，返回 { code, out }
@@ -39,6 +40,26 @@ function runGate() {
       encoding: "utf8",
       stdio: "pipe",
       env: { ...process.env, GATES_BLOCKING: "1" },
+    });
+    return { code: 0, out };
+  } catch (e) {
+    return { code: e.status ?? 1, out: (e.stdout ?? "") + (e.stderr ?? "") };
+  }
+}
+
+/**
+ * 跑一次**图标闸门**。
+ *
+ * ⚠️ 同样必须钉住 `ICONS_BLOCKING=1` —— 它默认也是报告模式
+ *    （煊 2026-11-12：「不用硬栏，有提示就行」）。
+ */
+function runIconsGate() {
+  try {
+    const out = execFileSync(process.execPath, [ICONS_GATE], {
+      cwd: ROOT,
+      encoding: "utf8",
+      stdio: "pipe",
+      env: { ...process.env, ICONS_BLOCKING: "1" },
     });
     return { code: 0, out };
   } catch (e) {
@@ -247,6 +268,107 @@ withFixture(
     ""
   );
   expect("F2 豁免条件真的用上了", /UI_PRIMITIVES\.some/.test(text), "");
+}
+
+// ════════════════════════════════════════════════════════════
+// I. 图标纪律（check-icons.mjs）—— 2026-11-12 加
+// ════════════════════════════════════════════════════════════
+//
+// ⚠️ 这一组要验的是**三件事**，第三件最容易被忽略：
+//   ① 拿字符当图标会被拦
+//   ② 手写 <svg> 会被拦
+//   ③ **注释里的 ⚠️ ⭐ ⇒ 不能被拦** —— 那是判据标记语法，全仓 200+ 文件在用。
+//      只验 ①② 的话，一个「把整个文件都扫」的实现照样全绿，
+//      然后仓库里 219 个文件全红。
+
+// I1/I2：违规（模板区里有 ✕ 和手写 svg）⇒ 必须红
+withFixture(
+  `<script lang="ts">
+  // ⚠️ 这是注释里的判据标记 —— 不该被算成图标
+  // ⭐ 计划：以后换成 lucide
+  let x = 1;
+</script>
+
+<div>
+  <span>✕</span>
+  <svg viewBox="0 0 24 24"><path d="M1 2h3" /></svg>
+</div>
+
+<style>
+  .a { color: red; }
+</style>
+`,
+  () => {
+    const { code, out } = runIconsGate();
+    expect("I1 模板区字符图标 + 手写 svg → 闸门红", code === 1, `exit=${code}`);
+    expect("I2 报错指向 字符图标", /字符图标增长/.test(out), out.slice(-500));
+    expect("I3 报错指向 手写 SVG", /手写 SVG增长/.test(out), out.slice(-500));
+    expect("I4 报错带文件名", out.includes(FIXTURE_NAME), "");
+  }
+);
+
+// I5：合规写法 ⇒ 不该红
+//
+//   · lucide 组件（`<X />`）—— 不是字符，也不是手写 svg
+//   · sprite（`<svg><use href="#i-x"/></svg>`）—— 引用已有 symbol，闸门豁免
+//   · HTML 注释里的 ⚠️
+//   · 排版字符（`·` `–` `→`）—— 不是图标
+withFixture(
+  `<script lang="ts">
+  import { X } from "@lucide/svelte";
+</script>
+
+<!-- ⚠️ 这是 HTML 注释里的判据标记 —— 不该被算成图标 -->
+<div>
+  <X />
+  <svg class="mi"><use href="#i-plus" /></svg>
+  <span>a · b</span>
+  <span>30s → 0s</span>
+  <span>2020–2021</span>
+</div>
+`,
+  () => {
+    const { out } = runIconsGate();
+    expect(
+      "I5 lucide / sprite / 注释里的标记 / 排版字符 → 都不报 fixture",
+      !mentionsFixture(out),
+      out.slice(-800)
+    );
+  }
+);
+
+// I6：`/script` 之后的内联处理器里，`// ⚠️` 也不能被算成图标
+//
+// ⚠️ 踩过：第一版只剥 HTML 注释，`TodoDrawer.svelte` 里
+//    `e.stopPropagation(); // ⚠️ 同标题` 报了 4 处假阳性。
+withFixture(
+  `<div
+  onclick={(e) => {
+    // ⚠️ 行尾注释不能被算成图标
+    e.stopPropagation();
+  }}
+>
+  ok
+</div>
+`,
+  () => {
+    const { out } = runIconsGate();
+    expect("I6 模板区内联处理器里的 // 注释不算图标", !mentionsFixture(out), out.slice(-600));
+  }
+);
+
+// I7：i18n 文件整个不管（煊 2026-11-12 拍板：那是文案不是图标）
+//
+// ⚠️ 结构断言（不落真文件）：闸门只 walk `.svelte`，且 i18n 是 `.ts`。
+{
+  const fs = await import("node:fs");
+  const text = fs.readFileSync(ICONS_GATE, "utf8");
+  expect(
+    "I7 图标闸门只扫 .svelte（i18n 是 .ts，天然不扫）",
+    text.includes('name.endsWith(".svelte")') && !text.includes('name.endsWith(".ts")'),
+    ""
+  );
+  expect("I8 默认报告模式（不硬拦）", text.includes("ICONS_BLOCKING"), "");
 }
 
 // ════════════════════════════════════════════════════════════

@@ -7,7 +7,7 @@
  * |---|---|
  * | 类型 + 状态推导 | **本文件**（纯函数） |
  * | 接线到界面 | `account/store.svelte.ts` |
- * | 渲染 | `components/Sidebar.svelte` 的账户条目 / `SettingsPanel` 的 account 节 |
+ * | 渲染 | `App.svelte` 的 `Sidebar.Footer` 账户条目 / `SettingsPanel` 的 account 节 |
  *
  * ## ⭐ 一条纪律：**存事实，不存状态**
  *
