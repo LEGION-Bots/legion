@@ -215,6 +215,21 @@ export const en: Messages = {
     gotIt: "Got it",
 
     loadFailed: (why: string) => `Could not read account info: ${why}`,
+
+    /* ── Account page (redesigned 2026-11-12) ── */
+    planPro: "Pro",
+    planPersonal: "Personal",
+    editProfile: "Edit profile",
+    manageCenter: "Open management console",
+
+    remainingCredits: "Credits left",
+    creditsOf: (total: string) => ` / ${total}`,
+    buyCredits: "Buy credits",
+    creditsHint: "Credits are spent on conversations and tool calls, deducted by actual usage.",
+    creditsBase: "Plan credits",
+    creditsBonus: "Bonus credits",
+    creditsPurchased: "Purchased",
+    creditsReward: "Platform rewards",
   },
 
   workbenchEvent: {
