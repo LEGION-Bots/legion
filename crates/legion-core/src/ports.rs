@@ -11,7 +11,7 @@
 
 use crate::domain::agent::{AgentEvent, AgentSpec, HostError};
 use crate::domain::input::Input;
-use crate::domain::{AgentProfile, ProfileError};
+use crate::domain::{AgentProfile, AvatarSpec, ProfileError};
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -79,6 +79,31 @@ pub trait ProfileStore {
     /// - 这个人不存在 ⇒ `NotFound`
     /// - 返回**改完重新读出来的** profile（不是把入参回显）
     fn update_nickname(&self, id: &str, nickname: &str) -> Result<AgentProfile, ProfileError>;
+
+    /// 换一个 agent 的头像（或清除：传 `None`）。
+    ///
+    /// ## 语义
+    ///
+    /// - `None` ⇒ **清掉头像**，UI 退回首字母（不是「设成默认头像」）
+    /// - 这个人不存在 ⇒ `NotFound`
+    /// - 返回**改完重新读出来的** profile
+    ///
+    /// ## ⚠️ 跟 `update_nickname` 完全同一个坑
+    ///
+    /// `legion.toml` 是整文件覆盖写的。必须先读、只改 `avatar`、原子写回 ——
+    /// 否则会把 `nickname` 和 `personality` 一起清空（静默的）。
+    ///
+    /// ## 为什么不校验 `path` 的形状
+    ///
+    /// 「这个 path 画出来到底像什么」是渲染层的事，不是存储层的事。
+    /// 存储层只负责**诚实存放**用户选的那个 spec。
+    /// 真正需要拦的（JSON 能否解析、路径是不是闭合、坐标是不是 0-100）
+    /// 应该在**写入前的 IPC 层**做，那里拿得到完整的错误信息能给用户看。
+    fn update_avatar(
+        &self,
+        id: &str,
+        avatar: Option<AvatarSpec>,
+    ) -> Result<AgentProfile, ProfileError>;
 
     /// 让一个 agent 离开（= 把它的房间整个挪走）。
     ///
