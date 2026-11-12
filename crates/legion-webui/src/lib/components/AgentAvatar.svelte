@@ -53,6 +53,24 @@
     mood = "idle",
     /** 无障碍标签。默认空串 = 装饰性（旁边本来就有名字文字） */
     label = "",
+    /**
+     * 眼睛跟着鼠标转。**默认开**（2026-11-12 煊：「我们是不是没做鼠标跟随」）。
+     *
+     * ## 为什么值得默认开
+     *
+     * 这是这个库最值钱的那个细节 —— 「它在看着我」的在线感，
+     * 比任何状态圆点都强。而且成本几乎为零：
+     *
+     * · 指针是**全局监听一次**（`trackPointer` 引用计数，最后一个头像释放时
+     *   才卸载），不是每个头像装一套
+     * · 所有头像共用**一个** rAF 循环（`clock.js` 里同一个 rAF）
+     *
+     * ## ⚠️ 什么时候关掉
+     *
+     * `still: true` 时它自动失效（库自己判断）。
+     * 另外列表里那一堆小头像**可以不关** —— 开销是共享的，不是线性的。
+     */
+    followPointer = true,
     class: className,
   }: {
     avatar?: AvatarSpec | null;
@@ -60,6 +78,7 @@
     size?: number;
     mood?: AvatarOptions["mood"];
     label?: string;
+    followPointer?: boolean;
     class?: string;
   } = $props();
 
@@ -109,6 +128,7 @@
       color: spec.color ?? undefined,
       mood,
       label,
+      followPointer,
       // ⚠️ `"system"` 而不是 `false`：前庭功能障碍用户会被这类位移/缩放
       //    搞出真实不适。这是无障碍设置，不是产品开关。
       reducedMotion: "system",
@@ -120,10 +140,15 @@
     };
   });
 
-  /** mood / label 变了只更新，不重建 */
+  /**
+   * mood / label / followPointer 变了**只 update，不重建**。
+   *
+   * ⚠️ `followPointer` 也走这里 —— 库的 `update()` 内部会按引用计数
+   *    装/卸全局指针监听（见 `dom/pointer.js`），不需要我们重建实例。
+   */
   $effect(() => {
     if (!mounted) return;
-    mounted.update({ mood, label });
+    mounted.update({ mood, label, followPointer });
   });
 </script>
 
