@@ -1335,3 +1335,15 @@ legion 现在**没有任何快捷键机制**，只有 55 处散落的 `e.metaKey
 
 **落地代码**：`crates/legion-webui/src/lib/components/settings/AccountSection.svelte`
 （零 scoped CSS，全 shadcn；假数据集中在文件顶上的 `PREVIEW` 常量，接真实账号时整块换成 `account.info`，渲染代码一行不动）
+
+**⚠️ 踩过的坑：往 shadcn 组件传 class 会被 tailwind-merge 吃**
+
+想在 `Card.Root` 上直接加 `bg-gradient-to-t from-primary/5 to-card`，
+结果**浅色下卡片变透明底**、深色下却正常。根因是 `to-card` 和基类的 `bg-card`
+被 cn() 当作同一组，`bg-card` 被删；`dark:bg-card` 因带 modifier 前缀而幸存。
+
+✅ 渐变类要写在**父容器**上（官方也是这么写的）：
+`[&>[data-slot=card]]:bg-gradient-to-t` …
+
+判据：**这个 bug 肉眼看不出（只像「渐变不太明显」），要量 computed 值才能抓到。**
+详细推演见 `v1-account-section.html` 底部的「复用指南」。
