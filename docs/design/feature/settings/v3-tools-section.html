@@ -1,0 +1,618 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>legion 设置 · v3 · 平台工具 section（重做）</title>
+<!--
+  ════════════════════════════════════════════════════════════════
+  v3 · 设置「平台工具」section —— 重新设计（2026-11-12 · t1）
+
+  ## 这一稿要回答什么
+
+  1. 15 个平台工具，现在的界面是**15 张独立卡**（每张 border + padding +
+     margin-bottom:10px）—— 一屏拉不完，而且它们看起来像「15 个设置项」
+  2. 卡片里那句摘要是**写给 agent 读的**（"这是你的眼睛"、"你上次接了
+     没做完"）—— 出现在给人看的设置界面里，读者错位
+  3. `ToolCard` / `DbgRow` / `legion_show/Tool.svelte` 还全是**老 token**
+     （--pane / --text-3 / --fs-meta / --r-md），跟 shadcn 体系不搭
+
+  ## 范围
+
+  只改 `ToolsSection` 这一页的**形态 + 换基元**。
+
+  ⚠️ **不动 core、不动 IPC 契约** —— 工具清单仍然从平台读
+     （`listPlatformTools`），前端不认识任何 tool 的实现。
+     唯一的例外是「分组」（见下面「决策 ②」），那是**呈现层**的知识，
+     跟 `registry.ts`（tool → 组件）同一层。
+
+  ## 核心判据
+
+  ⭐ **这一页是「能力清单」，不是「设置项清单」。**
+
+     判据来自它自己的副标题：「全体 agent 默认继承，不需要装」——
+     既然没什么可配的，它就不该长得像一叠设置卡。
+     一叠卡的形态适合 3~5 项；15 项要的是**目录**。
+
+  ⭐ **文案分两层：摘要给人读，完整描述给 agent 读。**
+
+     现在 UI 里显示的是 `toolSummary(description)` —— 它只做了 markdown
+     去噪（去 `**` / 反引号 / 换行），**语言风格没变**。所以你在设置页
+     读到的是"这是你的眼睛"、"⚠️ 别贴整段代码或日志"这种 agent 训导。
+
+     ⇒ 摘要要**另写**（15 条短的，走 i18n），完整 description 留在
+       `title=` 和（dev 态）展开区里。
+
+  ⭐ **组是能力家族，不是分类学。**
+
+     三组：呈现（让用户看见）/ 自查（agent 查自己）/ 待办。
+     分组**只为了让人一眼扫得出「平台给了我哪几类能力」**，
+     不是给工具做体系分类 —— 别为边界案例纠结。
+  ════════════════════════════════════════════════════════════════
+-->
+<style>
+/* ── shadcn token（跟 src/tailwind.css 一字不差地抄过来，同 v1/v2） ── */
+:root{
+  color-scheme: light dark;
+
+  --radius: 0.625rem;
+
+  --background:         light-dark(oklch(1 0 0),              oklch(0.145 0 0));
+  --foreground:         light-dark(oklch(0.145 0 0),          oklch(0.985 0 0));
+  --card:               light-dark(oklch(1 0 0),              oklch(0.205 0 0));
+  --card-foreground:    light-dark(oklch(0.145 0 0),          oklch(0.985 0 0));
+  --popover:            light-dark(oklch(1 0 0),              oklch(0.269 0 0));
+  --primary:            light-dark(oklch(0.205 0 0),          oklch(0.922 0 0));
+  --primary-foreground: light-dark(oklch(0.985 0 0),          oklch(0.205 0 0));
+  --secondary:          light-dark(oklch(0.97 0 0),           oklch(0.269 0 0));
+  --muted:              light-dark(oklch(0.97 0 0),           oklch(0.269 0 0));
+  --muted-foreground:   light-dark(oklch(0.556 0 0),          oklch(0.708 0 0));
+  --accent:             light-dark(oklch(0.97 0 0),           oklch(0.269 0 0));
+  --destructive:        light-dark(oklch(0.577 0.245 27.325), oklch(0.704 0.191 22.216));
+  --border:             light-dark(oklch(0.922 0 0),          oklch(1 0 0 / 10%));
+  --input:              light-dark(oklch(0.922 0 0),          oklch(1 0 0 / 15%));
+  --ring:               light-dark(oklch(0.708 0 0),          oklch(0.556 0 0));
+
+  --card-spacing: 20px;
+}
+
+*{ box-sizing:border-box; }
+body{
+  margin:0; padding:32px 24px 64px;
+  font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Segoe UI",sans-serif;
+  background:light-dark(oklch(0.96 0 0), oklch(0.09 0 0));
+  color:var(--foreground);
+  -webkit-font-smoothing:antialiased;
+  font-size:14px;
+  line-height:1.5;
+}
+.mono{ font-family:ui-monospace,"SF Mono",Menlo,monospace; }
+
+/* ── 页面脚手架（不是设计稿的一部分） ── */
+.wrap{ max-width:1180px; margin:0 auto; }
+.doc-head{ margin-bottom:24px; }
+.doc-head h1{ font-size:18px; margin:0 0 6px; letter-spacing:-.01em; }
+.doc-head p{ margin:0; color:var(--muted-foreground); font-size:13px; max-width:78ch; line-height:1.6; }
+.doc-head code, .note code{
+  font-family:ui-monospace,"SF Mono",Menlo,monospace; font-size:12px;
+  background:light-dark(oklch(0.92 0 0), oklch(0.28 0 0));
+  padding:1px 5px; border-radius:4px;
+}
+.toolbar{ display:flex; gap:8px; align-items:center; margin:16px 0 24px; flex-wrap:wrap; }
+.toolbar .hint{ font-size:12px; color:var(--muted-foreground); }
+.seg{
+  display:inline-flex; gap:2px; padding:2px;
+  background:light-dark(oklch(0.93 0 0), oklch(0.25 0 0));
+  border-radius:8px;
+}
+.seg button{
+  font:inherit; font-size:12px; padding:4px 12px; border:0; cursor:pointer;
+  background:transparent; color:var(--muted-foreground); border-radius:6px;
+}
+.seg button[aria-pressed="true"]{
+  background:light-dark(oklch(1 0 0), oklch(0.35 0 0));
+  color:var(--foreground); font-weight:500;
+}
+
+/* ── 模拟设置面板（864 = 1120 - 256 左栏） ── */
+.panel{
+  width:864px; max-width:100%; background:var(--popover); border-radius:12px;
+  box-shadow:0 0 0 1px light-dark(oklch(0 0 0 / 8%), oklch(1 0 0 / 8%)),
+             0 8px 28px light-dark(oklch(0 0 0 / 10%), oklch(0 0 0 / 45%));
+  padding:16px;
+}
+.crumb{ height:56px; display:flex; align-items:center; gap:8px; font-size:14px; }
+.crumb .sep, .crumb .dim{ color:var(--muted-foreground); }
+
+.section{ display:flex; flex-direction:column; gap:20px; }
+.sec-head{ display:flex; flex-direction:column; gap:4px; }
+.sec-head h2{ font-size:16px; font-weight:600; margin:0; }
+.sec-head p{ margin:0; font-size:13px; color:var(--muted-foreground); }
+
+.card{
+  background:var(--card); color:var(--card-foreground);
+  border-radius:calc(var(--radius) + 2px);
+  box-shadow:0 0 0 1px light-dark(oklch(0.145 0 0 / 10%), oklch(1 0 0 / 10%));
+  padding:var(--card-spacing);
+}
+
+/* ════════ 组头 ════════ */
+.group-head{
+  display:flex; align-items:baseline; gap:8px; margin-bottom:6px;
+}
+.group-head .gname{ font-size:14px; font-weight:600; }
+.group-head .gsub{ font-size:12px; color:var(--muted-foreground); }
+.group-head .gcount{
+  margin-left:auto; font-size:11px; color:var(--muted-foreground);
+  background:light-dark(oklch(0.955 0 0), oklch(0.26 0 0));
+  border-radius:999px; padding:1px 8px;
+}
+
+/* ════════ 工具行 ════════ */
+/* ⚠️ 行用 padding + hover，不用分隔线 —— 15 条线会变成一张表格 */
+.trow{
+  display:flex; align-items:flex-start; gap:12px;
+  padding:9px 10px; border-radius:8px;
+  margin:0 -10px;              /* 让 hover 底色比文字宽出去一点 */
+}
+.trow:hover{ background:var(--muted); }
+.trow .tname{
+  flex:0 0 176px; font-size:12px; color:var(--foreground);
+  padding-top:1px; word-break:break-all;
+}
+.trow .tdesc{
+  flex:1; min-width:0; font-size:13px; color:var(--muted-foreground);
+  line-height:1.45;
+}
+.trow .tact{ flex:0 0 auto; }
+
+/* 没有专属 UI 的工具 —— 名字后面缀一个极淡的标记，不占一列 */
+.tag-plain{
+  display:inline-block; font-size:10px; letter-spacing:.04em;
+  text-transform:uppercase; color:var(--muted-foreground);
+  border:1px solid var(--border); border-radius:4px;
+  padding:0 4px; margin-left:6px; vertical-align:1px;
+}
+
+/* ════════ dev 态：展开的调试区 ════════ */
+.dbg{
+  display:flex; align-items:center; flex-wrap:wrap; gap:10px;
+  margin:6px 0 2px 188px;               /* 对齐 tname 右边 */
+  padding:10px 12px;
+  border:1px dashed var(--border); border-radius:8px;
+  background:light-dark(oklch(0.975 0 0), oklch(0.18 0 0));
+}
+/*
+  ⚠️ **这一行是必需的，不是凑数的**（本稿第一版就载在这上面）
+
+  HTML 的 `hidden` 属性只是 **user-agent 样式** `display:none`，
+  优先级比作者样式的 `.dbg{display:flex}` 低 ⇒ **写了 `hidden` 也照样显示**。
+  截图结果：正式态下 legion_show 的调试区直接展开着。
+
+  ⇒ 要么用 `!important` 把 `hidden` 抬起来，要么改用 class 缱辑。
+     这里选前者：JS 只改 `hidden` 一个属性，不用同步两套状态。
+*/
+.dbg[hidden]{ display:none !important; }
+.dbg .dbg-tag{
+  font-size:10px; letter-spacing:.06em; text-transform:uppercase;
+  color:var(--muted-foreground);
+  border:1px solid var(--border); border-radius:4px; padding:1px 5px;
+}
+.dbg .dbg-hint{ font-size:12px; color:var(--muted-foreground); }
+
+/* 小控件（模拟 shadcn Button / Input） */
+.btn{
+  font:inherit; font-size:12px; height:28px; padding:0 10px;
+  display:inline-flex; align-items:center; gap:5px;
+  border-radius:6px; cursor:pointer;
+  border:1px solid var(--border);
+  background:var(--card); color:var(--foreground);
+}
+.btn:hover{ background:var(--muted); }
+.btn.ghost{ border-color:transparent; background:transparent; color:var(--muted-foreground); }
+.btn.ghost:hover{ background:var(--muted); color:var(--foreground); }
+.inp{
+  font:inherit; font-size:12px; height:28px; padding:0 9px;
+  flex:1; min-width:200px;
+  border-radius:6px; border:1px solid var(--input);
+  background:transparent; color:var(--foreground);
+}
+.inp::placeholder{ color:var(--muted-foreground); }
+
+/* ════════ 「现状」示意（压缩版，不是完整复刻） ════════ */
+.old-card{
+  border:1px solid light-dark(oklch(0.9 0 0), oklch(1 0 0 / 12%));
+  border-radius:8px; padding:13px 15px; margin-bottom:10px;
+}
+.old-card .oc-head{ display:flex; align-items:center; gap:8px; }
+.old-card .oc-badge{
+  font-size:11px; color:var(--muted-foreground);
+  border:1px solid light-dark(oklch(0.9 0 0), oklch(1 0 0 / 12%));
+  border-radius:4px; padding:0 5px;
+}
+.old-card .oc-name{ font-size:11px; color:light-dark(oklch(0.35 0 0), oklch(0.8 0 0)); }
+.old-card .oc-body{ margin-top:8px; font-size:12px; color:var(--muted-foreground); line-height:1.55; }
+
+.oldnote{
+  font-size:12px; color:var(--muted-foreground); line-height:1.6;
+  margin:10px 0 0; padding-left:2px;
+}
+
+/* ════════ 说明段 ════════ */
+h2.sect{
+  font-size:15px; margin:44px 0 12px; padding-top:20px;
+  border-top:1px solid light-dark(oklch(0.9 0 0), oklch(1 0 0 / 10%));
+}
+h2.sect:first-of-type{ margin-top:36px; }
+.note{ font-size:13px; color:light-dark(oklch(0.35 0 0), oklch(0.78 0 0)); line-height:1.65; max-width:82ch; }
+.note b{ color:var(--foreground); }
+.note ul{ margin:8px 0; padding-left:20px; }
+.note li{ margin:4px 0; }
+pre.guide{
+  font-family:ui-monospace,"SF Mono",Menlo,monospace; font-size:11.5px; line-height:1.7;
+  background:light-dark(oklch(0.97 0 0), oklch(0.19 0 0));
+  border:1px solid light-dark(oklch(0.9 0 0), oklch(1 0 0 / 10%));
+  border-radius:10px; padding:16px 18px; overflow-x:auto;
+  white-space:pre-wrap; word-break:break-word;
+  color:light-dark(oklch(0.3 0 0), oklch(0.82 0 0));
+}
+
+/* 决策编号 */
+.k{
+  display:inline-flex; align-items:center; justify-content:center;
+  width:18px; height:18px; border-radius:50%;
+  background:var(--primary); color:var(--primary-foreground);
+  font-size:11px; font-weight:600; margin-right:6px;
+  vertical-align:1px;
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="doc-head">
+    <h1>v3 · 设置「平台工具」section —— 重新设计</h1>
+    <p>
+      15 个平台工具，三组。这一稿改的是<b>形态</b>和<b>文案分层</b>，不动 core、不动 IPC。
+      下面是真实面板的复刻（工具名和数量是 <code>PlatformToolset::legion_default()</code> 的当前实况），
+      往下的「现状」是新旧对比的压缩示意。
+    </p>
+  </div>
+
+  <div class="toolbar">
+    <div class="seg">
+      <button data-mode="auto" aria-pressed="true">自动</button>
+      <button data-mode="light" aria-pressed="false">浅色</button>
+      <button data-mode="dark" aria-pressed="false">深色</button>
+    </div>
+    <div class="seg" id="devseg">
+      <button data-dev="off" aria-pressed="true">正式态</button>
+      <button data-dev="on" aria-pressed="false">dev 态</button>
+    </div>
+    <span class="hint">← 两套都要看：dev 态多一个调试区</span>
+  </div>
+
+  <!-- ══════════════════ 新设计 ══════════════════ -->
+  <div class="panel" id="new-panel">
+    <div class="crumb"><span class="dim">设置</span><span class="sep">/</span><span>平台工具</span></div>
+
+    <div class="section">
+      <div class="sec-head">
+        <h2>平台工具</h2>
+        <p>legion 自己提供给 agent 的能力。全体 agent 默认继承，不需要装。</p>
+      </div>
+
+      <!-- ── 组 1：呈现 ── -->
+      <div class="card">
+        <div class="group-head">
+          <span class="gname">呈现</span>
+          <span class="gsub">让用户看见东西</span>
+          <span class="gcount">3</span>
+        </div>
+
+        <div class="trow">
+          <div class="tname mono">legion_show</div>
+          <div class="tdesc">把文档推给用户看 —— 一律开副本，原件不改</div>
+          <div class="tact"><button class="btn ghost" data-toggle="show">调试</button></div>
+        </div>
+        <!-- dev 态下展开 -->
+        <div class="dbg dev-only" data-panel="show" hidden>
+          <input class="inp mono" value="/tmp/docviewer-test.pdf">
+          <button class="btn">▶ 打开文档</button>
+          <span class="dbg-hint mono">editing → /tmp/docviewer-test.副本.pdf</span>
+        </div>
+
+        <div class="trow">
+          <div class="tname mono">legion_vision</div>
+          <div class="tdesc">看本地图片 —— 截图、UI 稿、图表</div>
+          <div class="tact"><button class="btn ghost" data-toggle="vision">调试</button></div>
+        </div>
+        <div class="dbg dev-only" data-panel="vision" hidden>
+          <input class="inp mono" placeholder="/tmp/shot.png">
+          <button class="btn">看</button>
+          <span class="dbg-hint">调一次真看图（会消耗额度）</span>
+        </div>
+
+        <div class="trow">
+          <div class="tname mono">legion_theme</div>
+          <div class="tdesc">读或切界面主题（auto / light / dark）</div>
+          <div class="tact"><button class="btn ghost" data-toggle="theme">调试</button></div>
+        </div>
+        <div class="dbg dev-only" data-panel="theme" hidden>
+          <button class="btn">读当前</button>
+          <button class="btn">切 dark</button>
+          <span class="dbg-hint">跟设置里的外观 section 是同一个实现</span>
+        </div>
+      </div>
+
+      <!-- ── 组 2：自查 ── -->
+      <div class="card">
+        <div class="group-head">
+          <span class="gname">自查</span>
+          <span class="gsub">agent 查自己</span>
+          <span class="gcount">3</span>
+        </div>
+
+        <div class="trow">
+          <div class="tname mono">legion_account</div>
+          <div class="tdesc">读账户与额度 —— 余额、今日 / 本月已用</div>
+          <div class="tact"></div>
+        </div>
+        <div class="trow">
+          <div class="tname mono">legion_audit</div>
+          <div class="tdesc">查自己干过什么（工具调用流水，最近 20 条）</div>
+          <div class="tact"></div>
+        </div>
+        <div class="trow">
+          <div class="tname mono">legion_audit_detail</div>
+          <div class="tdesc">某一次调用的完整记录（原文，不截断）</div>
+          <div class="tact"><span class="tag-plain">无专属界面</span></div>
+        </div>
+      </div>
+
+      <!-- ── 组 3：待办 ── -->
+      <div class="card">
+        <div class="group-head">
+          <span class="gname">待办</span>
+          <span class="gsub">读写 todo，9 个动作</span>
+          <span class="gcount">9</span>
+        </div>
+
+        <div class="trow">
+          <div class="tname mono">legion_todo_list</div>
+          <div class="tdesc">读条目（原始查询，不预置「我的」）</div>
+          <div class="tact"></div>
+        </div>
+        <div class="trow">
+          <div class="tname mono">legion_todo_my</div>
+          <div class="tdesc">派给我、还没做完的</div>
+          <div class="tact"></div>
+        </div>
+        <div class="trow">
+          <div class="tname mono">legion_todo_status</div>
+          <div class="tdesc">只回计数不回正文 —— 看全貌用这个</div>
+          <div class="tact"></div>
+        </div>
+        <div class="trow">
+          <div class="tname mono">legion_todo_groups</div>
+          <div class="tdesc">目录结构：分组 → 列表 → 哪条没归组</div>
+          <div class="tact"></div>
+        </div>
+        <div class="trow">
+          <div class="tname mono">legion_todo_add</div>
+          <div class="tdesc">新建一条</div>
+          <div class="tact"></div>
+        </div>
+        <div class="trow">
+          <div class="tname mono">legion_todo_update</div>
+          <div class="tdesc">改内容 / 状态 / 归属 / 截止 / 标签 / 星标</div>
+          <div class="tact"></div>
+        </div>
+        <div class="trow">
+          <div class="tname mono">legion_todo_note</div>
+          <div class="tdesc">追加笔记（只能增，不能改删）</div>
+          <div class="tact"></div>
+        </div>
+        <div class="trow">
+          <div class="tname mono">legion_todo_claim</div>
+          <div class="tdesc">认领 = 归属设成我 + 状态 doing，一次改完</div>
+          <div class="tact"></div>
+        </div>
+        <div class="trow">
+          <div class="tname mono">legion_todo_delete</div>
+          <div class="tdesc">删除（进废纸篓，不是永久删）</div>
+          <div class="tact"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ══════════════════ 现状（压缩示意） ══════════════════ -->
+  <h2 class="sect">现状长什么样（压缩示意，只画前 3 张）</h2>
+  <div class="panel">
+    <div class="crumb"><span class="dim">设置</span><span class="sep">/</span><span>平台工具</span></div>
+    <div class="section">
+      <div class="sec-head">
+        <h2>平台工具</h2>
+        <p>legion 自己提供给 agent 的能力。全体 agent 默认继承，不需要装。</p>
+      </div>
+      <div>
+        <div class="old-card">
+          <div class="oc-head"><span class="oc-badge">平台</span><span class="oc-name mono">legion_theme</span></div>
+          <div class="oc-body">读取或切换 legion 界面的主题模式（auto / light / dark）。 不带参数=读当前；带 mode 参数=切换…</div>
+        </div>
+        <div class="old-card">
+          <div class="oc-head"><span class="oc-badge">平台</span><span class="oc-name mono">legion_account</span></div>
+          <div class="oc-body">读取当前用户的账户信息：积分余额 / 今日已用 / 本月已用 / 额度上限。 用法：legion_account()（没有参数 —— 资源型工具…</div>
+        </div>
+        <div class="old-card">
+          <div class="oc-head"><span class="oc-badge">平台</span><span class="oc-name mono">legion_show</span></div>
+          <div class="oc-body">把一份文档展示给用户看（PDF / markdown / HTML / 其他）。 · ⚠️ 这是给用户看的，不是给自己读的 —— 你要读文件用 read…</div>
+        </div>
+        <p class="oldnote">× 15 张。每张间隔 34px（内容区 gap-4 + section gap-6 + 卡自己的 margin-bottom:10px —— 三层间距叠在一起）。
+          实测：单张 73px + 34px 间隔 ⇒ 15 张估 <b>1606px</b>，而新形态量出来是 913px。</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- ══════════════════ 决策说明 ══════════════════ -->
+  <h2 class="sect">三个决策</h2>
+  <p class="note"><span class="k">1</span><b>从「15 张卡」改成「3 组 × 紧凑行」</b></p>
+  <p class="note">
+    这是这一稿的主改点。判据是这一页自己的副标题：<b>「全体 agent 默认继承，不需要装」</b> ——
+    没什么可配的，它就不是设置项清单。
+  </p>
+  <ul class="note">
+    <li><b>卡的形态适合 3~5 项</b>（账户页正好 3 块，外观页 2 块）。15 项排下来一屏拉不完，
+        而且「每张都是卡」意味着<b>每张都同样重要</b> —— 但它们显然不是。</li>
+    <li>行比卡省一半高度：<b>实测</b>——旧样式单张卡 73px + 34px 间隔 = 107px/张，
+        15 张估算 <b>1606px</b>；新形态三组卡片实测 <b>913px</b>
+        ⇒ 少 <b>694px（-43%）</b>。</li>
+    <li>⚠️ <b>但「一屏能看完」是错的</b>（本节第一版就这么写的，实测推翻）：
+        真窗口里滚动容器只有 <b>664px</b> 高，新形态内容 <b>1024px</b>
+        ⇒ 仍然是 <b>1.5 屏</b>。旧形态是 <b>2.4 屏</b>。
+        改善明显但没到一屏 —— <b>15 项的东西不该假装能一屏装下</b>。</li>
+    <li>行用 <code>padding + hover 底色</code>，<b>不加分隔线</b> —— 15 条线会把它变成一张表格，
+        那是另一种「太密」。</li>
+  </ul>
+
+  <p class="note" style="margin-top:20px"><span class="k">2</span><b>分组在前端做（显式表 + 前缀规则），不动 core</b></p>
+  <p class="note">
+    ⚠️ 这条是<b>权宜</b>，我要说清楚它为什么可以接受、以及正解是什么。
+  </p>
+  <ul class="note">
+    <li><b>纪律</b>：<code>registry.ts</code> 的头注释写着「前端不认识任何 tool 名」——
+        加一个平台工具不该改界面代码。</li>
+    <li><b>但</b> <code>registry.ts</code> 本身就是「tool 名 → 组件」的一张表。也就是说
+        <b>「呈现层的知识」是可以住在前端的</b>，只要它是「一个工具一处」、且漏了有兜底
+        （现在漏了走 <code>GenericTool</code>）。分组跟它同一层。</li>
+    <li>所以：<code>TOOL_GROUP</code> 显式表（6 条）+ 一条前缀规则（<code>/^legion_todo_/</code>），
+        <b>未登记的新工具落「其他」组，不会消失</b>。
+        加一个 <code>legion_foo</code> ⇒ 界面自动多一行，落在「其他」里。</li>
+    <li><b>正解</b>（将来该做）：core 的 <code>ToolDescriptor</code> 加 <code>group</code> 字段。
+        但那个类型 <b>MCP 工具也在用</b> —— 给 MCP 的工具加 group 没有意义，
+        等于污染一个共用契约。真要做得给它加一个 platform 专属的 view 类型。
+        <b>这一版先不动</b>，因为它要改 IPC contract + 所有构造点，而收益只是「分组更权威」。</li>
+  </ul>
+
+  <p class="note" style="margin-top:20px"><span class="k">3</span><b>摘要另写 15 条，不再直接显示给 agent 的 description</b></p>
+  <p class="note">
+    现状是 <code>toolSummary(tool.description)</code> —— 它只做 markdown 去噪，
+    <b>语言风格没变</b>。所以在设置页读到的是：
+  </p>
+  <pre class="guide">legion_vision   看本地图片（截图 / UI 稿 / 图表 / 照片）—— <b>这是你的眼睛</b>。
+legion_todo_my  <b>每次开始干活前先调一次</b> —— 可能有上次没做完的
+
+  ⚠️ 这两句都是**对 agent 说的话**，出现在给人看的界面里，读者错位。</pre>
+  <p class="note">
+    ⇒ 新增 <code>settings.toolSummary.&lt;name&gt;</code> 15 条（zh + en），
+    <b>一句话，说「它能干什么」</b>。完整 description 保留在
+    <code>title=</code> 上（悬停可看全文）和 dev 态的展开区。
+  </p>
+  <p class="note">
+    ⚠️ 这<b>不是加新设置项</b>（煊 2026-11-12 对 account/appearance 的要求是「只改形态」）——
+    工具数量一个没变，只是把每一行的字换成人话。
+  </p>
+
+  <h2 class="sect">备选方案（如果你觉得不该分组）</h2>
+  <p class="note">
+    <b>不分组，15 行平铺。</b>好处：零前端知识、绝对不违反纪律、加工具真的零改动。
+    坏处：9 个 <code>legion_todo_*</code> 连在一起，人扫不出「这是一族 9 个动作」，
+    会以为是 9 个独立能力。
+  </p>
+  <p class="note">
+    我的判断是<b>要分组</b> —— 因为这一页的价值就是「让我一眼看到平台给了我哪几类能力」，
+    平铺只给了「有 15 个东西」。但这条你拍。
+  </p>
+
+  <h2 class="sect">落地约定（v1 / v2 那份的补充）</h2>
+  <pre class="guide">⭐ 三个组件各自的归属
+
+  ToolsSection.svelte   ← 页面（分组 + 列表）。零 scoped CSS。
+  ToolCard.svelte       ← 保留！但改成「一行」的形态（原来是「一张卡」）
+                          它的三件事不变：{#if DEV_MODE} 只写这一处 /
+                          setting 槽 / debugPanel 槽
+  DbgRow.svelte         ← 保留，换成 shadcn 的虚线框样式
+  GenericTool.svelte    ← 不动（17 行，只转发）
+  legion_show/Tool.svelte ← 内部的裸 input/button 换成 Input / Button
+
+⚠️ 间距只有一层
+
+  内容区 gap-4（16px，SettingsPanel 定的，别动）
+    └─ section 内部 gap-5（20px）
+         └─ 组件**不许再带 margin**
+
+  ToolCard 现在的 `margin-bottom: 10px` 要删掉 —— 它跟父容器的 gap 叠加，
+  实测 15 张卡每个间隔 34px。这是本次顺手修的。
+
+⚠️ 裸元素（check:tokens 基线制）
+
+  <button> / <input> 一律换 Button / Input / ToggleGroup.Item。
+  注意 Modal 里 `Button variant="ghost" size="icon-xs"` 那档最小。
+
+⚠️ 空态
+
+  listPlatformTools 失败 ⇒ 现在 `platformTools = []` 然后渲染**空页面**，
+  用户看到一片空白 + 标题，会以为是界面坏了。
+  ⇒ 加一句「拿不到平台工具清单」，并保留重试。
+
+⚠️ 数量是活的
+
+  别在任何地方写死 15。组头的 count 从数组算；
+  某个组空了就**整组不渲染**（否则会出现「待办 · 0」）。
+</pre>
+
+  <p class="note" style="margin-top:20px">
+    版本：v3 · 2026-11-12 · t1 · 系列：v1 = 账户，v2 = 外观，v3 = 平台工具
+  </p>
+
+</div>
+
+<script>
+/* 主题切换（同 v1/v2：只改根 color-scheme） */
+const root = document.documentElement;
+const modeBtns = [...document.querySelectorAll('.seg:first-child button')];
+function applyMode(mode) {
+  root.style.colorScheme = mode === 'auto' ? 'light dark' : mode;
+  for (const b of modeBtns) b.setAttribute('aria-pressed', String(b.dataset.mode === mode));
+}
+for (const b of modeBtns) b.addEventListener('click', () => applyMode(b.dataset.mode));
+
+/* dev 态切换 */
+let devOn = false;
+const devBtns = [...document.querySelectorAll('#devseg button')];
+
+/**
+ * 正式态：调试按钮不出现、所有调试区收起。
+ * dev 态：按钮出现、调试区**仍然默认收起**（点一下展开）。
+ *
+ * ⚠️ 两个状态都只改 `hidden` / `display` 各一处 ——
+ *    不要写成「先按条件算 hidden 再算 display」，那段逻辑第一版就是错的
+ *    （`(!on || el.dataset.panel) ? el.hidden : !on` 看着对，实际把自己的
+ *     初始值又写回去了，永远不隐藏）。
+ */
+function applyDev(on) {
+  devOn = on;
+  for (const b of devBtns) {
+    b.setAttribute('aria-pressed', String((b.dataset.dev === 'on') === on));
+  }
+  // 调试按钮：只在 dev 态出现
+  document.querySelectorAll('.tact [data-toggle]').forEach(b => {
+    b.style.display = on ? '' : 'none';
+  });
+  // 调试区：一律收起（`.dbg[hidden]` 有 !important 抬着）
+  document.querySelectorAll('.dbg').forEach(el => { el.hidden = true; });
+}
+for (const b of devBtns) b.addEventListener('click', () => applyDev(b.dataset.dev === 'on'));
+applyDev(false);
+
+/* 每个工具的调试面板展开/收起 */
+for (const b of document.querySelectorAll('[data-toggle]')) {
+  b.addEventListener('click', () => {
+    if (!devOn) return;                     // 正式态没这个按钮
+    const panel = document.querySelector(`[data-panel="${b.dataset.toggle}"]`);
+    if (panel) panel.hidden = !panel.hidden;
+  });
+}
+</script>
+</body>
+</html>

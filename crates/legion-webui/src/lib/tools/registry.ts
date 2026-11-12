@@ -87,3 +87,69 @@ export function toolComponentFor(name: string): ToolComponent | undefined {
 export function hasCustomUi(name: string): boolean {
   return !!TOOL_UI[name];
 }
+
+/* ════════════════════════════════════════════════════════════════
+   ⭐ 分组 —— 设置页「平台工具」那一页按能力家族分组（2026-11-12）
+
+   ## 为什么分组住在 UI 层
+
+   `registry.ts` 的头注释写着「前端不认识任何 tool 名」—— 那句话的判据是
+   **「加一个平台工具不该改界面代码」**，不是「前端一个工具名都不能写」。
+   这两张表是**呈现层的知识**（谁跟谁是一伙的），跟 tool → 组件 同一层：
+
+       一个工具一处登记，漏了有兜底 ⇒ 加工具仍然是「core 加一条 + 界面自动多一行」
+
+   ⚠️ **未登记的落「其他」组，不会消失**。这跟 `TOOL_UI` 漏了走 GenericTool
+      是同一个纪律：「界面上少一个工具」比「多一行朴素条目」更糟。
+
+   ## 正解（将来）
+
+   core 的 `ToolDescriptor` 加 `group` 字段 —— 但那个类型 **MCP 工具也在用**，
+   给它加 group 等于污染一个共用契约。真要做得另开一个 platform 专属 view。
+   现在不值得（要动 IPC contract + 所有构造点，收益只是「分组更权威」）。
+   ════════════════════════════════════════════════════════════════ */
+
+/** 组 id ——— 新增组要同时在 i18n 里加 `toolGroup<X>` / `toolGroup<X>Sub` 两条 */
+export type ToolGroup = "present" | "self" | "todo" | "other";
+
+/**
+ * 显式表：
+ *
+ * | 组 | 判据 |
+ * |---|---|
+ * | `present` | 把东西**推给用户看**（文档 / 图片 / 界面主题） |
+ * | `self`    | agent **查自己**（账户 / 自己的调用流水） |
+ * | `todo`    | 待办家族的 9 个动作（用前缀规则，不逐个列） |
+ *
+ * ⚠️ `legion_theme` 归 `present` 而不是单独一组：对人的意义是
+ *    「我能让界面被我想要的样子」 —— 跟 show / vision 同一个动机。
+ */
+const TOOL_GROUP: Record<string, ToolGroup> = {
+  legion_show: "present",
+  legion_vision: "present",
+  legion_theme: "present",
+  legion_account: "self",
+  legion_audit: "self",
+  legion_audit_detail: "self",
+};
+
+/**
+ * 前缀规则 —— 给成族的工具用，免得逐个列（todo 现在 9 个，还会长）。
+ *
+ * ⚠️ **顺序无关**（现在只有一条）。真出现两条重叠时**先命中先生效**，
+ *    所以更具体的写在前面。
+ */
+const GROUP_RULES: [RegExp, ToolGroup][] = [[/^legion_todo_/, "todo"]];
+
+/** 查一个工具属于哪组。未登记 ⇒ `"other"`（**永远返回一个能用的值**）。 */
+export function toolGroupFor(name: string): ToolGroup {
+  const explicit = TOOL_GROUP[name];
+  if (explicit) return explicit;
+  for (const [re, group] of GROUP_RULES) {
+    if (re.test(name)) return group;
+  }
+  return "other";
+}
+
+/** 组的展示顺序 —— 也是数组顺序，所以「其他」永远吊在最下面 */
+export const TOOL_GROUP_ORDER: ToolGroup[] = ["present", "self", "todo", "other"];

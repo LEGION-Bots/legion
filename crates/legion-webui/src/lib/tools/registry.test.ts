@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { hasCustomUi, TOOL_UI, toolComponentFor } from "./registry";
+import {
+  hasCustomUi,
+  TOOL_UI,
+  TOOL_GROUP_ORDER,
+  toolComponentFor,
+  toolGroupFor,
+} from "./registry";
 
 /**
  * 注册表的**契约**测试。
@@ -36,5 +42,78 @@ describe("tool 界面注册表", () => {
 
   it("注册表不为空（否则所有工具都掉通用卡，等于没做）", () => {
     expect(Object.keys(TOOL_UI).length).toBeGreaterThan(0);
+  });
+});
+
+/**
+ * 分组的**契约**（2026-11-12，#410 第 3 节）。
+ *
+ * ⚠️ 这些测试保护的是「加平台工具不会把界面搞坏」：
+ * - 没登记的工具 **不会消失**（落「其他」组）
+ * - 每个工具**恰好**属于一个组（不能既 present 又 self）
+ * - 9 个 todo 靠**前缀**分，不是逐个登记（否则加第 10 个 todo 就漏）
+ */
+describe("平台工具分组", () => {
+  /** 当前 PlatformToolset 里的 15 个（跟 core 对齐，加工具时这里会红 —— 那是提醒） */
+  const REAL_TOOLS = [
+    "legion_show",
+    "legion_vision",
+    "legion_theme",
+    "legion_account",
+    "legion_audit",
+    "legion_audit_detail",
+    "legion_todo_list",
+    "legion_todo_my",
+    "legion_todo_status",
+    "legion_todo_groups",
+    "legion_todo_add",
+    "legion_todo_update",
+    "legion_todo_note",
+    "legion_todo_claim",
+    "legion_todo_delete",
+  ];
+
+  it("没登记的工具落「其他」组 —— 不会消失", () => {
+    // ⭐ 这是最重要的一条：加一个 legion_foo，界面会自动多一行（在「其他」里），
+    //    而不是静默不见。
+    expect(toolGroupFor("legion_some_brand_new_tool")).toBe("other");
+    expect(toolGroupFor("")).toBe("other");
+    expect(toolGroupFor("完全不像工具名")).toBe("other");
+  });
+
+  it("todo 家族靠前缀分 —— 加第 10 个 todo 不用改分组表", () => {
+    expect(toolGroupFor("legion_todo_list")).toBe("todo");
+    expect(toolGroupFor("legion_todo_my")).toBe("todo");
+    // ⭐ 这条是前缀规则的**存在理由**：一个还不存在的 todo 动作
+    expect(toolGroupFor("legion_todo_brand_new_action")).toBe("todo");
+  });
+
+  it("显式登记的几个各就各位", () => {
+    expect(toolGroupFor("legion_show")).toBe("present");
+    expect(toolGroupFor("legion_vision")).toBe("present");
+    expect(toolGroupFor("legion_theme")).toBe("present");
+    expect(toolGroupFor("legion_account")).toBe("self");
+    expect(toolGroupFor("legion_audit")).toBe("self");
+    // ⚠️ audit_detail 必须以**显式登记**为准，不能被别的规则抢走
+    expect(toolGroupFor("legion_audit_detail")).toBe("self");
+  });
+
+  it("15 个真实工具**没有一个**掉进「其他」", () => {
+    // 掉进去说明分组表漏了 —— 界面还是能用（其他组会渲染），但分组就白做了
+    const ungrouped = REAL_TOOLS.filter((n) => toolGroupFor(n) === "other");
+    expect(ungrouped, `这些工具没归类：${ungrouped.join(", ")}`).toEqual([]);
+  });
+
+  it("每个工具恰好属于一个组（枚举）", () => {
+    const valid = new Set(["present", "self", "todo", "other"]);
+    for (const n of REAL_TOOLS) {
+      const g = toolGroupFor(n);
+      expect(valid.has(g), `${n} 的组 "${g}" 不在 ToolGroup 枚举里`).toBe(true);
+    }
+  });
+
+  it("组的展示顺序固定 —— 「其他」永远在最后", () => {
+    expect(TOOL_GROUP_ORDER).toEqual(["present", "self", "todo", "other"]);
+    expect(TOOL_GROUP_ORDER[TOOL_GROUP_ORDER.length - 1]).toBe("other");
   });
 });
