@@ -135,28 +135,49 @@
    * ⭐ **头像的 mood —— 事件驱动，不是轮询**（煊 2026-11-12：
    *    「我们有 agent event 所以这些状态都可以事件驱动的获得 订阅就行了」）。
    *
-   * 映射（全部来自 reducer 已经落好的 status，不需要新数据源）：
-   *
-   * | 状态 | mood |
+   * | 时刻 | mood |
    * |---|---|
    * | 正在跑一轮（`status === "streaming"`） | `thinking` |
-   * | 刚跑完（`streaming` 由 true → false） | `happy`，亮 2.5 秒再回 idle |
+   * | 一轮结束（streaming → 非 streaming） | `happy`，亮 2.5 秒回 `idle` |
    * | 其它 | `idle` |
+   *
+   * ## ⭐ 不看「怎么结束的」（煊 2026-11-12 拍）
+   *
+   * > 「其实用 turn end 就行了 不管任何 reason。如果以后要做 reason 区分，
+   * >   再 switch 分支判断就完事了。」
+   *
+   * 理由站得住：**mood 表达的是生命周期，不是成功/失败的评价。**
+   *
+   * ```
+   *   thinking = 在处理    happy = 刚处理完    idle = 待命
+   * ```
+   *
+   * 这是「它此刻在干什么」，不是「它干得好不好」。出错也是「这一轮结束了、
+   * 我回到待命了」—— 那时候板着脸没有信息量。
+   *
+   * ⚠️ 我第一版反而写岔了方向：先写成「streaming 变 false 就 happy」
+   *    （其实这就是对的），中间又「修」成要区分 done/error。
+   *    现在按煊这条回到最简单的那个。
+   *
+   * ## 以后真要区分 reason，怎么加
+   *
+   * `reducer` 里三种终态是现成的：`status` 有
+   * `"streaming" | "done" | "error"`，`iter.endReason` 有
+   * `"aborted" | "max_iterations"`。真要做就是在这个 effect 里 switch，
+   * **不需要新的数据源** —— 判据：能加分支解决的事，不要加订阅。
    *
    * ⚠️ **只有聊天头用它**，消息上的头像是历史记录 —— 让「几个月前那轮」
    *    现在还在 happy 是错的。头像是「它此刻什么样」，只有一处需要「此刻」。
-   *
-   * ⚠️ `happy` 需要一个「刚跑完」的边沿，光看 `streaming === false` 分不出
-   *    「刚跑完」和「从来没跑」。所以记一个 `prevStreaming`。
    */
   let mood = $state<"idle" | "thinking" | "happy">("idle");
+  /** 上一帧是不是在跑 —— 只为识别「刚结束」这个**边沿**（不是为看 reason） */
   let prevStreaming = false;
   let happyTimer: ReturnType<typeof setTimeout> | null = null;
 
   $effect(() => {
-    const now = streaming;
+    const running = streaming;
 
-    if (now) {
+    if (running) {
       // 开始跑了 ⇒ 清掉可能还挂着的 happy 计时器
       if (happyTimer) {
         clearTimeout(happyTimer);
@@ -164,7 +185,7 @@
       }
       mood = "thinking";
     } else if (prevStreaming) {
-      // 刚跑完 ⇒ 开心一下
+      // ⭐ turn end ⇒ happy（不管 reason，理由见上）
       mood = "happy";
       happyTimer = setTimeout(() => {
         happyTimer = null;
@@ -172,10 +193,11 @@
         if (!streaming) mood = "idle";
       }, 2500);
     } else {
+      // 还没开始过 / 从来没有 assistant ⇒ 平静
       mood = "idle";
     }
 
-    prevStreaming = now;
+    prevStreaming = running;
   });
 
   // ⚠️ 卸载时清掉计时器 —— 不清的话组件没了还在改 $state（Svelte 会警告/泄漏）
