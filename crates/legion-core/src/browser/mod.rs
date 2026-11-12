@@ -34,6 +34,8 @@
 /// ⭐ CDP 的 WebSocket 客户端（#189 —— agent 自己驱动浏览器的「发命令」这半边）。
 pub mod cdp;
 pub mod launch;
+/// ⭐ **回收孤儿** —— 我们起的、但起它们的那次 legion 已经死了的进程。
+pub mod reclaim;
 /// ⭐ 我们 spawn 的浏览器进程的登记表（防僵尸 / 防孤儿）。
 pub mod registry;
 
@@ -180,6 +182,17 @@ pub struct OpenedBrowser {
     pub pid: u32,
     /// 实际打开的 URL（本地路径已转成 `file://`）
     pub url: String,
+    /// ⭐ **这次 open 顺手回收掉的孤儿 pid**（`None` = 没回收任何东西）。
+    ///
+    /// ## 为什么要把它透出来而不只是打日志
+    ///
+    /// 「关闭留痕」是这个模块反复踩到的坑：**agent 不知道发生过什么，就会自己编一个解释**。
+    /// 没这条的话，agent 可能以为「上次失败是我自己程序错了」，或者以为「现在开着的是上一次的窗口」。
+    /// 说清楚「起步之前我把上个孤儿收了」，它才知道当前的浏览器是它自己刚开的。
+    ///
+    /// ⚠️ 只在**持久 profile** 上有意义（临时目录不会撞锁）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reclaimed_orphan: Option<u32>,
 }
 
 impl OpenedBrowser {
