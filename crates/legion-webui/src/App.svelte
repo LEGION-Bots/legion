@@ -218,8 +218,53 @@
       await murmur.connect();
       const cur = wb.view.agent;
       if (cur) await loadMessages(cur.id);
+
+      // ⑤ 回填「它上次说到哪了」—— 侧栏第二行不该一启动就是空的
+      //
+      // ⚠️ **不 await**：每个 agent 一次 IPC，五六个伙伴就是五六次往返。
+      //    侧栏那一行是「顺便看一眼」的东西，不该挡住首屏可用。
+      //    回填慢一点无所谓，反正实时 delta 一到就覆盖了。
+      void hydrateMurmur();
     })();
   });
+
+  /**
+   * 给**所有** agent 回填「上次说的最后一句话」（2026-11-12 煊要的）。
+   *
+   * ## 为什么要回填
+   *
+   * 实时 murmur 只覆盖「本次进程里跑过的 turn」。应用一重启，`entries` 是空的
+   * ⇒ 侧栏所有伙伴的第二行都退回空。而「它上次说了什么」**在库里**，拉一下就有。
+   *
+   * ## 为什么用 `agentGetMessages` 而不是 `agentGetRecentTurns`
+   *
+   * `agentGetMessages` 返回的 `TurnBrief` 里有一个 `lastReply` 字段，契约里的原文是：
+   *
+   * > agent 这一轮的**结论段**（最后一条 assistant 消息的最后一个非空段）
+   *
+   * 正好就是我们要的「它最后说了什么」—— 不用自己钻进 messages 里
+   * 挑 assistant、再挑最后一段正文（那段逻辑很容易挑错：要跳过 tool part、
+   * 跳过 thinking、还要处理「这一轮只有工具调用没有正文」）。
+   *
+   * ## ⚠️ 为什么拉 3 条而不是 1 条
+   *
+   * 最新那一轮可能是：还在跑 / 被中断 / 只有工具调用没有正文
+   * ⇒ `lastReply` 是 `undefined`。只拉 1 条就回填不出东西。
+   * 往前往下找第一条有 `lastReply` 的（3 条足够应付绝大多数情况，
+   * 真连着三轮都没正文，那这个 agent 本来就没什么好显示的）。
+   */
+  async function hydrateMurmur() {
+    for (const a of wb.agents) {
+      try {
+        const turns = await ipc.call("agentGetMessages", { agentId: a.id, limit: 3 });
+        const last = turns.find((t) => t.lastReply)?.lastReply;
+        murmur.hydrate(a.id, last);
+      } catch {
+        // ⚠️ 静默：拉不到就是「没有」，不该在侧栏显示一个错误。
+        //    侧栏那一行回答的是「它说了啥」，不是「库读不出来」。
+      }
+    }
+  }
 
   $effect(() => () => {
     unwire?.();
@@ -502,7 +547,7 @@
                     <div class="grid min-w-0 flex-1 gap-0.5 text-start leading-tight">
                       <span class="truncate text-sm">{a.name}</span>
                       <span class="text-muted-foreground truncate text-xs">
-                        {murmur.of(a.id)?.text || t().account.noData}
+                        {murmur.of(a.id)?.text || t().partners.idle}
                       </span>
                     </div>
                   </Sidebar.MenuButton>

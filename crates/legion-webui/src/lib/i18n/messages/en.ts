@@ -62,6 +62,8 @@ export const en: Messages = {
     loading: "Scanning profiles…",
     /** a11y label for the completion dot (issue #414) */
     unread: "New messages",
+    /** Sidebar second line when the agent isn't talking (was a bare em-dash) */
+    idle: "Idle…",
   },
 
   chat: {
