@@ -1,5 +1,5 @@
 <script lang="ts">
-  import AgentAvatar from "./AgentAvatar.svelte";
+  import LiveAgentAvatar from "./LiveAgentAvatar.svelte";
   import { t } from "$lib/i18n/index.svelte";
   import type { AssistantTurn, ChatMessage, Iter } from "$lib/chat/reducer";
   import { buildTrace, formatToolElapsed, type TraceEvent, type TraceTool } from "$lib/chat/trace";
@@ -49,10 +49,21 @@
      * @returns `false` = 父层拒绝了（比如拿不到 agentId）
      */
     onContinue,
+    /**
+     * ⭐ **这条消息现在是不是在流式生成**（2026-11-12，煊：
+     *    「聊天消息流的头像要有动作」）。
+     *
+     * 由 `ChatView` 算好传下来 —— 它才知道「这条是不是最新那条」。
+     *
+     * ⚠️ **历史消息一律 `false`**（几个月前那轮不该现在还在笑），
+     *    只有最新那条才可能为真。
+     */
+    streaming = false,
   }: {
     message: ChatMessage;
     peerAvatar?: string;
     peerAvatarSpec?: import("$lib/ipc/contract").AvatarSpec;
+    streaming?: boolean;
     startedAt?: number;
     isLatest?: boolean;
     onContinue?: () => boolean;
@@ -408,7 +419,13 @@
       aria-hidden="true">{t().chat.me}</span>
   {:else}
     <span class="av size-[var(--sz-avatar-sm)] flex-[0_0_var(--sz-avatar-sm)]">
-      <AgentAvatar avatar={peerAvatarSpec} fallback={peerAvatar} size={32} />
+      <LiveAgentAvatar
+        avatar={peerAvatarSpec}
+        fallback={peerAvatar}
+        {streaming}
+        resetKey={message.id}
+        size={32}
+      />
     </span>
   {/if}
 

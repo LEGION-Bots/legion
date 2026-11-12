@@ -144,84 +144,6 @@
   const watermarkSize = 520;
 
 
-  /**
-   * ⭐ **头像的 mood —— 事件驱动，不是轮询**（煊 2026-11-12：
-   *    「我们有 agent event 所以这些状态都可以事件驱动的获得 订阅就行了」）。
-   *
-   * | 时刻 | mood |
-   * |---|---|
-   * | 正在跑一轮（`status === "streaming"`） | `thinking` |
-   * | 一轮结束（streaming → 非 streaming） | `happy`，亮 2.5 秒回 `idle` |
-   * | 其它 | `idle` |
-   *
-   * ## ⭐ 不看「怎么结束的」（煊 2026-11-12 拍）
-   *
-   * > 「其实用 turn end 就行了 不管任何 reason。如果以后要做 reason 区分，
-   * >   再 switch 分支判断就完事了。」
-   *
-   * 理由站得住：**mood 表达的是生命周期，不是成功/失败的评价。**
-   *
-   * ```
-   *   thinking = 在处理    happy = 刚处理完    idle = 待命
-   * ```
-   *
-   * 这是「它此刻在干什么」，不是「它干得好不好」。出错也是「这一轮结束了、
-   * 我回到待命了」—— 那时候板着脸没有信息量。
-   *
-   * ⚠️ 我第一版反而写岔了方向：先写成「streaming 变 false 就 happy」
-   *    （其实这就是对的），中间又「修」成要区分 done/error。
-   *    现在按煊这条回到最简单的那个。
-   *
-   * ## 以后真要区分 reason，怎么加
-   *
-   * `reducer` 里三种终态是现成的：`status` 有
-   * `"streaming" | "done" | "error"`，`iter.endReason` 有
-   * `"aborted" | "max_iterations"`。真要做就是在这个 effect 里 switch，
-   * **不需要新的数据源** —— 判据：能加分支解决的事，不要加订阅。
-   *
-   * ⚠️ **只有聊天头用它**，消息上的头像是历史记录 —— 让「几个月前那轮」
-   *    现在还在 happy 是错的。头像是「它此刻什么样」，只有一处需要「此刻」。
-   */
-  let mood = $state<"idle" | "thinking" | "happy">("idle");
-  /** 上一帧是不是在跑 —— 只为识别「刚结束」这个**边沿**（不是为看 reason） */
-  let prevStreaming = false;
-  let happyTimer: ReturnType<typeof setTimeout> | null = null;
-
-  $effect(() => {
-    const running = streaming;
-
-    if (running) {
-      // 开始跑了 ⇒ 清掉可能还挂着的 happy 计时器
-      if (happyTimer) {
-        clearTimeout(happyTimer);
-        happyTimer = null;
-      }
-      mood = "thinking";
-    } else if (prevStreaming) {
-      // ⭐ turn end ⇒ happy（不管 reason，理由见上）
-      mood = "happy";
-      happyTimer = setTimeout(() => {
-        happyTimer = null;
-        // ⚠️ 2.5 秒内又开跑了就别覆盖回 idle（那时 effect 已经把它设成 thinking）
-        if (!streaming) mood = "idle";
-      }, 2500);
-    } else {
-      // 还没开始过 / 从来没有 assistant ⇒ 平静
-      mood = "idle";
-    }
-
-    prevStreaming = running;
-  });
-
-  // ⚠️ 卸载时清掉计时器 —— 不清的话组件没了还在改 $state（Svelte 会警告/泄漏）
-  $effect(() => {
-    return () => {
-      if (happyTimer) {
-        clearTimeout(happyTimer);
-        happyTimer = null;
-      }
-    };
-  });
 
   /**
    * ⚠️ 草稿的真相在 `MarkdownInput` 内部（ProseMirror 持有文档状态），
@@ -379,23 +301,30 @@
   >
     {#if agent}
       <!--
-        ⭐ 头像换成 shadcn `Avatar`（2026-11-11）
+        ⚠️ **这里原本有个头像，2026-11-12 撤掉了**（煊：
 
-        原来是手搓的 `.av-sm`（`--sz-avatar-sm` 方块 + 8px 圆角 + 暖橙底）。
-        改成正圆 + `bg-muted` —— 跟 `ChatMessage` 里那个 `.av`（也改成圆了）
-        和侧栏伙伴头像（`Avatar.Root`）**三处统一**。
+        > 顶栏我打算去掉了 没意义 整个屏幕 有3个头像了 太多了。
+        > 顶栏 其实不需要头像。
 
-        ⭐ **2026-11-12 统一到 32px**（煊：「聊天区的这个头像不是 32x32，
-           其实可以扩大到一样，那么就都可以稳定显示这个 Avatar 了」）。
+        ## 为什么它对
 
-           原来这里刻意保持 26px（「标题栏比侧栏挤」），但那个理由在引入
-           bot 头像之后不成立了 —— 这个库在 24px 是**下限**，16px 就糊了
-           （实测 16/20/24/32/48/64 六档）。要显示头像就得到 32px。
+        一屏三个头像（侧栏 / 顶栏 / 每条消息）本来就是重复信息：
+        顶栏旁边**已经有名字**了，而消息旁那个才是「这是谁说的话」的锚点。
+        装饰性重复 = 噪音。
 
-           聊天头高 42px，32px 头像上下还剩 5px，不会撑破。
-           三处（侧栏 / 聊天头 / 消息）现在**同一个组件、同一个尺寸**。
+        ## ⚠️ mood 也跟着挪走了
+
+        thinking / happy 原来挂在这里。现在靠**消息旁那个头像**表达 ——
+        它的语义还更准（见 `ChatMessage` 的 `mood` prop 注释）：
+
+        | 头像 | 语义 |
+        |---|---|
+        | 顶栏（已删） | 「此刻」 |
+        | **消息旁** | 「**这条**是怎么结束的」 |
+
+        跑起来之后，最新那条消息的头像会 thinking → happy，
+        比盯一个顶栏小图标直观得多。
       -->
-      <AgentAvatar avatar={agent.avatarSpec} fallback={agent.avatar} size={32} {mood} />
       <span class="text-[length:var(--fs-name)] font-[var(--fw-medium)] text-[color:var(--text-1)]"
         >{agent.name}</span
       >

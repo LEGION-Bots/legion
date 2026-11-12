@@ -69,7 +69,7 @@
   import * as Sidebar from "$lib/components/ui/sidebar/index.js";
   import * as Collapsible from "$lib/components/ui/collapsible/index.js";
   import * as Avatar from "$lib/components/ui/avatar/index.js";
-  import AgentAvatar from "$lib/components/AgentAvatar.svelte";
+  import LiveAgentAvatar from "$lib/components/LiveAgentAvatar.svelte";
   import * as DropdownMenu from "$lib/components/ui/dropdown-menu/index.js";
   import ChatPane from "$lib/components/ChatPane.svelte";
   import SettingsPanel from "$lib/components/SettingsPanel.svelte";
@@ -501,7 +501,25 @@
                              group-data-[collapsible=icon]:in-data-[active]:after:ring-[var(--accent)]
                              group-data-[collapsible=icon]:in-data-[active]:group-hover/menu-button:after:ring-[var(--accent)]"
                     >
-                      <AgentAvatar avatar={a.avatarSpec} fallback={a.avatar} size={32} />
+                      <!--
+                        ⭐ **会动的头像**（2026-11-12，煊：
+                           「左侧 item 要有动作，然后聊天消息流的头像要有动作」）
+
+                        这里传的是 `chat.hasLiveStream(a.id)` —— **按 agent 各自判断**，
+                        不是「当前打开的那个在不在跑」。侧栏本来就是「所有人的此刻状态」。
+
+                        ⚠️ 用 `LiveAgentAvatar` 而不是裸 `AgentAvatar`：
+                           它内部做 streaming → mood 的**边沿检测**（识别「刚跑完」）。
+                           那段状态每个 agent 要独立一份，塞在这里会变成
+                           `Record<string, boolean>` 一堆。
+                      -->
+                      <LiveAgentAvatar
+                        avatar={a.avatarSpec}
+                        fallback={a.avatar}
+                        streaming={chat.hasLiveStream(a.id)}
+                        resetKey={a.id}
+                        size={32}
+                      />
                       <!--
                         ⭐ **完成红点**（issue #414，煊 2026-11-12）
 
