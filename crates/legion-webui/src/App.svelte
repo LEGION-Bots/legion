@@ -54,6 +54,9 @@
   // ---- store 装配 ----
   import { createShellStore } from "$lib/shell/shell.svelte";
   import { createChatStore } from "$lib/chat/chatStore.svelte";
+  // ⭐ 侧栏「伙伴」第二行的数据源（issue #414）—— 跟 chatStore 是两个订阅者，
+  //    它只记「最新一行 + 红点」，不建完整 chat state。见该文件头部的长注释。
+  import { createMurmurStore } from "$lib/chat/murmur.svelte";
   import { turnsToChatMessages } from "$lib/chat/history";
   import { createWorkbenchStore } from "$lib/workbench/store.svelte";
   import { getWorkbenchRuntimes } from "$lib/workbench/runtimes.svelte";
@@ -81,6 +84,8 @@
 
   const shell = createShellStore();
   const chat = createChatStore();
+  /** 侧栏每项第二行：「它正在嘟囔什么」+ 跑完的红点 */
+  const murmur = createMurmurStore();
   const wb = createWorkbenchStore();
   const account = getAccountStore();
   const bus = getBus();
@@ -159,6 +164,9 @@
 
   async function loadMessages(agentId: string) {
     chat.setAgent(agentId);
+    // ⭐ 「点开就消」红点（煊 2026-11-12 拍板）—— 这里是切会话的**唯一入口**
+    //    （初次 onMount 也走这里），所以不会漏掉哪次切换。
+    murmur.setCurrent(agentId);
 
     // 已有半截在流 ⇒ 保内存态，不拉库覆盖
     if (chat.isHydrated(agentId) && chat.hasLiveStream(agentId)) return;
@@ -206,6 +214,8 @@
 
       // ④ 连上并拉历史
       await chat.connect();
+      // ⚠️ 跟 chat.connect() 是两个独立的订阅（Tauri / MockBus 都支持多订阅者）
+      await murmur.connect();
       const cur = wb.view.agent;
       if (cur) await loadMessages(cur.id);
     })();
@@ -213,6 +223,7 @@
 
   $effect(() => () => {
     unwire?.();
+    murmur.disconnect();
   });
 
   /* ══════════════════════════════════════════
@@ -420,17 +431,78 @@
                       2. `ring-inset` 挂 `Avatar.Root` 上完全看不见 —— 它被 `Avatar.Fallback`
                          的底色盖住了。**inset 阴影要挂在「看得见底色的那一层」。**
                     -->
-                    <Avatar.Root class="size-8 shrink-0">
+                    <Avatar.Root class="relative size-8 shrink-0">
                       <Avatar.Fallback
                         class="text-xs transition-[background-color,box-shadow] duration-150 group-hover/menu-button:bg-sidebar in-data-[active]:bg-sidebar group-data-[collapsible=icon]:bg-muted! group-data-[collapsible=icon]:group-hover/menu-button:ring-2 group-data-[collapsible=icon]:group-hover/menu-button:ring-inset group-data-[collapsible=icon]:group-hover/menu-button:ring-[var(--ring)] group-data-[collapsible=icon]:in-data-[active]:ring-2 group-data-[collapsible=icon]:in-data-[active]:ring-inset group-data-[collapsible=icon]:in-data-[active]:ring-[var(--accent)] group-data-[collapsible=icon]:in-data-[active]:group-hover/menu-button:ring-[var(--accent)]"
                         >{a.avatar}</Avatar.Fallback
                       >
+                      <!--
+                        ⭐ **完成红点**（issue #414，煊 2026-11-12）
+
+                        > 其实两个形态都可以放头像左上角，这样就不用做差异了。
+
+                        ⇒ 展开态和 rail 态**用同一个位置**，不需要
+                        `group-data-[collapsible=icon]:` 前缀 —— 省掉一整个分支。
+
+                        ## ⚠️ 为什么是 `top-1 left-1`，不能贴 `top-0 left-0`
+
+                        **rail 态下裁切的不是一个矩形，是一个圆。**
+
+                        为了让头像在收起态看起来是「一个圆」而不是「圆角方块」，
+                        伙伴按钮带了 `group-data-[collapsible=icon]:rounded-full!`
+                        ⇒ 按钮是 32px 的**圆** + `overflow-hidden`。
+
+                        红点贴 `top-0 left-0` 时圆心落在按钮圆**外面**
+                        （头像左上角到圆心的距离 √2×16 ≈ 22.6 > 16）
+                        ⇒ 实测被裁成**一道月牙**：8×8 的红点只剩 16 个像素可见。
+                        更阴的是 DOM 量不出来 —— `getBoundingClientRect` 仍是完整的
+                        8×8（布局尺寸不受裁剪影响），只能靠扫像素或放大截图看到。
+
+                        内缩 4px 后圆心距按钮圆心 √2×8 ≈ 11.3 < 16−4
+                        ⇒ 整个圆点在裁剪框内，两种形态都是完整圆。
+
+                        ## 为什么不做形态差异（煊拍过板）
+
+                        > 其实两个形态都可以放头像左上角，这样就不用做差异了。
+
+                        展开态按钮是 224×50 的矩形，内缩 4px 没有任何影响；
+                        用同一个位置两边都对 —— 省掉一整个分支。
+
+                        ## 颜色用 `--destructive`
+
+                        不是 `--accent`（那个暗色 #f5a524 / 浅色 #9c6400 是品牌题，
+                        在暖橙头像上分不出来）。也不是 `--primary`（那是主按钮色）。
+
+                        红点跟「收起态的橙圈」会在同一张头像上出现（选中 + 有未读），
+                        一红一橙分得开，不会看成同一个信号。
+                      -->
+                      {#if murmur.of(a.id)?.pending}
+                        <span
+                          class="bg-destructive ring-sidebar absolute top-1 left-1 size-2 rounded-full ring-1"
+                          aria-label={t().partners.unread}
+                        ></span>
+                      {/if}
                     </Avatar.Root>
+                    <!--
+                      ⭐ 第二行 = **murmur**（issue #414）
+
+                      原来写的是 `online` 三态：
+                      `{a.online === undefined ? t().account.noData : ...}`
+                      但 `online` 从来没有数据源（`model.ts:165` 注释：「不编在线」）
+                      ⇒ 永远走 `undefined` ⇒ 永远显示「—」。
+
+                      煊（2026-11-12）：
+                      > 其实这块主要是告诉用户 agent 的**意图**，他在**自言自语什么**。
+
+                      ⇒ 换成「最新一行流式输出」。没说过话就回到「—」（不编一句话）。
+
+                      ⚠️ `truncate` 靠父容器的 `min-w-0`（上面那层 `grid min-w-0 flex-1`）
+                         才生效 —— 漏了就是「文字把侧栏撞宽」而不是省略号。
+                    -->
                     <div class="grid min-w-0 flex-1 gap-0.5 text-start leading-tight">
                       <span class="truncate text-sm">{a.name}</span>
-                      <!-- ⚠️ 三态：`online === undefined` 时什么都不显示 -->
                       <span class="text-muted-foreground truncate text-xs">
-                        {a.online === undefined ? t().account.noData : a.online ? t().agent.online : t().agent.offline}
+                        {murmur.of(a.id)?.text || t().account.noData}
                       </span>
                     </div>
                   </Sidebar.MenuButton>

@@ -93,6 +93,8 @@ export const zh = {
     loadFailed: "扫不到伙伴列表",
     /** 还在扫 */
     loading: "正在扫 profiles…",
+    /** ⭐ 头像左上角红点的无障碍文案（issue #414）—— 跑完了、还没去看 */
+    unread: "有新消息",
   },
 
   /** 聊天区 */

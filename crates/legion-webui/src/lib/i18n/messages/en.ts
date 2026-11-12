@@ -60,6 +60,8 @@ export const en: Messages = {
     emptyHint: "Nothing found in the profiles directory",
     loadFailed: "Couldn't load partners",
     loading: "Scanning profiles…",
+    /** a11y label for the completion dot (issue #414) */
+    unread: "New messages",
   },
 
   chat: {
