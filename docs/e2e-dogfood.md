@@ -218,6 +218,22 @@ tauri-utils-2.10.1/src/config.rs:2124
 
 ---
 
+## 4.6 基线事实（2026-10-13 实测，不用再怀疑）
+
+跑慢通道之前先知道这五件事**已经是通的**，别重复验证：
+
+| 事实 | 怎么算验过 |
+|---|---|
+| 前端构建可用 | `npm run build` 通过 |
+| Rust workspace 通过 | `cargo build --workspace` 通过 |
+| 窗口能起 | `npm run tauri dev` 弹出真窗口，不白屏 |
+| 真 IPC 通 | 窗口里 `invoke('greet',{name:'e2e'})` → 「来自 Rust：你好，e2e！」 |
+| 快通道能跑 | `npm run dev` 起来后 `__IPC_MODE__="mock"` |
+
+⚠️ **这五条只是基线，不证明你要验的那件事** —— 换到 Windows 上的 CDP 自动化见 §4.4，macOS 的死路见 §4.5。
+
+---
+
 ## 5. 能力边界（诚实清单）
 
 ### ✅ 能做（实测过）
