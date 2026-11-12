@@ -199,6 +199,8 @@ mod tests {
             nickname: None,
             joined: None,
             personality: None,
+            // 2026-11-12：AgentProfile 加了 avatar（纯显示层，可改）
+            avatar: None,
         }
     }
 
