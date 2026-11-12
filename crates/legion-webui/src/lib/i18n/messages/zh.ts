@@ -635,6 +635,15 @@ export const zh = {
     partnersBack: "返回列表",
     partnersPickOne: "选一个伙伴看看",
     partnerRemove: "移除",
+
+    /* ── ⭐ 换头像 dialog（2026-11-12） ── */
+    avatarPickTitle: "换个头像",
+    avatarPickHint: "选一个形状和颜色。它的头像会显示在侧栏、聊天头和你跟它的每条对话旁边。",
+    avatarPreviewLabel: "预览",
+    avatarPreviewHint: "选好之后点「保存」",
+    avatarShape: "形状",
+    avatarColor: "颜色",
+    save: "保存",
     /* ⚠️ 不给改的理由要说出来，否则用户以为「平台懒得做」 */
     partnersImmutableNote:
       "个性和评价会注入它的 prompt，所以创建后不可改（改了等于改人格）。真要改，自己编辑它的 profile 配置。",

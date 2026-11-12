@@ -407,6 +407,14 @@ export const en: Messages = {
     partnersBack: "Back to list",
     partnersPickOne: "Pick a partner",
     partnerRemove: "Remove",
+
+    avatarPickTitle: "Change avatar",
+    avatarPickHint: "Pick a shape and a color. It shows in the sidebar, the chat header, and beside every message from this agent.",
+    avatarPreviewLabel: "Preview",
+    avatarPreviewHint: "Hit Save when you like it",
+    avatarShape: "Shape",
+    avatarColor: "Color",
+    save: "Save",
     partnersImmutableNote:
       "Personality and notes are injected into its prompt, so they can't be changed after creation (changing them would change who it is). Edit its profile config by hand if you really need to.",
 

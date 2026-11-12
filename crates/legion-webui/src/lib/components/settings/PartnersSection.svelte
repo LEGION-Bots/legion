@@ -78,6 +78,8 @@
   import { Input } from "$lib/components/ui/input/index.js";
   import { Badge } from "$lib/components/ui/badge/index.js";
   import { Plus, X, ChevronLeft, Pencil, User } from "@lucide/svelte";
+  import AgentAvatar from "$lib/components/AgentAvatar.svelte";
+  import AvatarPickerDialog from "./AvatarPickerDialog.svelte";
 
   /**
    * ⭐ **列表的唯一事实源在 workbench store 里**，本组件不发 `listAgents`。
@@ -241,6 +243,31 @@
 
   const loaded = $derived(wb.agentsLoaded);
   const loadError = $derived(wb.agentsError || null);
+
+  /* ══════════ ⭐ 换头像（2026-11-12） ══════════ */
+
+  /**
+   * 换头像 dialog 开着没有。
+   *
+   * ⚠️ **只有详情区那个头像会打开它**（煊：「现在就只在 settings/伙伴 详情
+   *    Avatar 那里做这个换头像。其他 Avatar 组件都不做点击换头像。」）
+   *    —— 侧栏 / 聊天头 / 消息里的头像都不响应点击。
+   */
+  let avatarOpen = $state(false);
+
+  /**
+   * 存头像。
+   *
+   * ⚠️ 存完要 **`wb.loadAgents()` 重新拉一次** —— 不能只改本地那个 `detail`：
+   *    左栏列表、侧栏、聊天头读的都是 `wb.profiles` **同一份真源**
+   *    （见本文件开头那条判据）。只改本地对象会立刻长出两个事实源，
+   *    表现是「设置里换了、侧栏还是旧的」。
+   */
+  async function saveAvatar(spec: import("$lib/ipc/contract").AvatarSpec) {
+    if (!detail) return;
+    await ipc.call("updateAgentAvatar", { id: detail.id, avatar: spec });
+    await wb.loadAgents();
+  }
 
   /* ══════════ 昵称就地改 ══════════ */
 
@@ -763,9 +790,14 @@
             data-testid="partner-{a.id}"
             onclick={() => selectAgent(a.id)}
           >
-            <Avatar.Root class="size-6.5 shrink-0">
-              <Avatar.Fallback class="text-[11px] font-medium">{avatarOf(name)}</Avatar.Fallback>
-            </Avatar.Root>
+            <!--
+              ⚠️ 列表里这个头像**只显示、不可点击** —— 换头像的入口只在右栏详情那个。
+                 点整行是「选中这个人」，不是「换头像」。
+
+              ⚠️ 但它得跟详情区**显示同一个东西**：不然「详情里换了蓝气泡、
+                 列表里还是首字母」会让人以为没存上。
+            -->
+            <AgentAvatar avatar={a.avatar} fallback={avatarOf(name)} size={26} />
             <div class="grid min-w-0 flex-1 gap-px">
               <div class="flex min-w-0 items-baseline gap-1.5">
                 <span class="truncate text-[13px] {selected === a.id ? 'font-medium' : ''}"
@@ -1016,9 +1048,29 @@
       <div class="flex min-h-0 flex-1 flex-col">
         <!-- 头部 -->
         <div class="flex items-center gap-3 pb-4">
-          <Avatar.Root class="size-10 shrink-0">
-            <Avatar.Fallback class="font-medium">{avatarOf(name)}</Avatar.Fallback>
-          </Avatar.Root>
+          <!--
+            ⭐ **这个头像是全应用唯一可点击换的**（煊 2026-11-12）。
+
+            > 现在就只再 settings/伙伴 详情 Avatar 那里做这个换头像。
+            > 其他 Avatar 组件都不做点击换头像。
+
+            ⇒ 用 `Button` 包而不是给 div 加 onclick：
+              能 Tab 到、能回车触发、有可见的 hover 反馈。
+
+            ⚠️ 尺寸 40px（`size-10`），比统一的 32 大一点 —— 这是「大头像」位，
+               不是列表项。`AgentAvatar` 的 size 参数就是为这种场景留的。
+          -->
+          <Button
+            variant="ghost"
+            size="icon"
+            class="size-10 shrink-0 rounded-full p-0 hover:bg-transparent"
+            data-testid="partner-avatar-{detail.id}"
+            aria-label={t().settings.avatarPickTitle}
+            title={t().settings.avatarPickTitle}
+            onclick={() => (avatarOpen = true)}
+          >
+            <AgentAvatar avatar={detail.avatar} fallback={avatarOf(name)} size={40} />
+          </Button>
           <div class="flex min-w-0 flex-col gap-px">
             {#if renamingId === detail.id}
               <!-- 编辑态：回车提交 / Esc 取消 / 失焦提交 -->
@@ -1107,6 +1159,14 @@
     {/if}
   </Card.Root>
 </div>
+
+<!-- ⭐ 换头像 dialog（只有详情区那个头像会打开它） -->
+<AvatarPickerDialog
+  current={detail?.avatar}
+  fallback={detail ? avatarOf(detail.nickname || detail.id) : "?"}
+  bind:open={avatarOpen}
+  onSave={saveAvatar}
+/>
 
 <!-- ══════════ 创建前二次确认 ══════════ -->
 <Dialog.Root bind:open={confirmOpen}>
