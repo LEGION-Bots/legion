@@ -2,10 +2,10 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<title>legion 设置 · v3 · 伙伴 section（重做）</title>
+<title>legion 设置 · v5 · 伙伴 section（重做）</title>
 <!--
   ════════════════════════════════════════════════════════════════
-  v3 · 设置「伙伴」section —— 重新设计（2026-11-12）
+  v5 · 设置「伙伴」section —— 重新设计（2026-11-12）
 
   ## 这一稿要回答什么
 
@@ -71,6 +71,17 @@
      两者的填法完全不同，只是**归宿相同**（都拼进 system prompt 的「你 <tags>」）。
      ⇒ 视觉上必须分开：四轴逐行、评价单独一块放 chips。
        别为了整齐把六样东西排成同一个列表，那会让人以为评价也是从选项里选的。
+
+  ## ⚠️ 编号是 v5，不是 v3（2026-11-12 合并时改的）
+
+     写稿时我以为这一族只有 v1 / v2（主仓当时确实如此），取了 v3。
+     同时 t1 在做「平台工具」也取了 v3，t3 做「快捷键」让到 v4。
+
+     ⇒ 三个 section 并行，各自看主仓都只有 v1、v2，**三个都取了 v3**。
+       按族分目录挡得住「跨族撞号」，挡不住「同族并行撞号」。
+
+     t1 的稿先合进 main（`v3-tools-section.html`）⇒ 我让位改 v5。
+     判据（t3 记进 README 了）：**并行时取号要么先沟通，要么让一步 —— 编号有洞比撞号好。**
 
   ## 两个方案
 
@@ -514,7 +525,7 @@ table.cmp th{ font-weight:500; color:var(--muted-foreground); }
 <div class="wrap">
 
   <div class="doc-head">
-    <h1>v3 · 设置「伙伴」section —— 重新设计</h1>
+    <h1>v5 · 设置「伙伴」section —— 重新设计</h1>
     <p>
       伙伴这一节还完全是<b>老 CSS 体系</b>（暖橙主按钮、裸列表、1056 行 scoped CSS、21 个裸元素），
       跟 t3 重做过的账户 / 外观不是一个世界。这一稿把它搬进同一个家族：
@@ -863,7 +874,7 @@ shadcn 的 --accent 是**中性灰** oklch(0.97 0 0) / oklch(0.269 0 0)：
     落地代码会是 <code>crates/legion-webui/src/lib/components/settings/PartnersSection.svelte</code>。<br>
     现在 2192 行（其中 scoped CSS 1056 行）→ 目标：零 scoped CSS、全 shadcn 组件、
     数据仍走 <code>wb.profiles</code>（唯一事实源，不发第二次 listAgents）。<br>
-    版本：v3 · 2026-11-12 · t2 · 对应 issue #410 第 3 节
+    版本：v5 · 2026-11-12 · t2 · 对应 issue #410 第 3 节
   </p>
 
 </div>

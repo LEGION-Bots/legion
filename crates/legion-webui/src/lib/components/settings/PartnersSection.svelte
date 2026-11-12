@@ -2,7 +2,9 @@
   /**
    * 设置 · 第四节「伙伴」—— **列表 + 详情双栏，新建走右栏内联**。
    *
-   * 设计稿：`docs/design/feature/settings/v3-partners-section.html`（v3 · 2026-11-12）
+   * 设计稿：`docs/design/feature/settings/v5-partners-section.html`（v5 · 2026-11-12）
+   * ⚠️ 编号是 **v5** —— 写稿时取的 v3，合并时发现跟 t1 的「平台工具」撞号（两个 v3），
+   *    他的先合进 main ⇒ 我让位改 v5。判据：**并行取号要么先沟通，要么让一步。**
    * 范围与判据：issue #410 第 3 节
    *
    * ## 这一版改了什么（为什么不是微调）
