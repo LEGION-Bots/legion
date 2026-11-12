@@ -96,6 +96,8 @@
       fg: "oklch(0.145 0 0)", //      --foreground      浅
       muted: "oklch(0.556 0 0)", //   --muted-foreground 浅
       border: "oklch(0.922 0 0)", //  --border          浅
+      /** 缩略图外圈 —— 比 --border 深，否则白底缩略图放在浅灰卡底上看不出边界 */
+      edge: "oklch(0.145 0 0 / 14%)",
     },
     dark: {
       bg: "oklch(0.145 0 0)", //      --background      深
@@ -103,6 +105,7 @@
       fg: "oklch(0.985 0 0)", //      --foreground      深
       muted: "oklch(0.708 0 0)", //   --muted-foreground 深
       border: "oklch(1 0 0 / 10%)", // --border         深
+      edge: "oklch(1 0 0 / 18%)",
     },
   } as const;
 
@@ -161,7 +164,7 @@
   {@const p = PREVIEW_THEME[scheme]}
   <div
     class="flex h-full w-full overflow-hidden rounded-lg ring-1"
-    style="background: {p.bg}; --tw-ring-color: {p.border};"
+    style="background: {p.bg}; --tw-ring-color: {p.edge};"
   >
     <!-- 侧栏：三条"导航项" -->
     <div class="flex w-[22%] shrink-0 flex-col gap-[3px] px-1 py-1.5" style="background: {p.sidebar}">
@@ -207,7 +210,7 @@
           <ToggleGroup.Item
             value={m}
             data-mode={m}
-            class="h-auto w-full flex-col items-stretch gap-2.5 rounded-[10px] border border-transparent p-2.5 text-left transition-colors hover:bg-muted data-[state=on]:border-ring data-[state=on]:bg-muted"
+            class="h-auto w-full flex-col items-stretch gap-2.5 rounded-[10px] bg-muted p-2.5 text-left transition-all hover:ring-1 hover:ring-border data-[state=on]:ring-2 data-[state=on]:ring-ring"
           >
             {#if m === "auto"}
               <!--
@@ -268,7 +271,7 @@
             value={m.id}
             data-enter={m.id}
             onmouseenter={() => replayEnter(m.id)}
-            class="demo h-auto w-full flex-col items-stretch gap-2 rounded-[10px] border border-transparent bg-muted p-3 text-left transition-colors hover:border-border data-[state=on]:border-ring data-[state=on]:bg-card"
+            class="demo h-auto w-full flex-col items-stretch gap-2 rounded-[10px] bg-muted p-3 text-left transition-all hover:ring-1 hover:ring-border data-[state=on]:ring-2 data-[state=on]:ring-ring"
           >
             <div class="flex items-center gap-1.5">
               <b class="text-[11px] font-semibold tracking-wide">{m.letter}</b>

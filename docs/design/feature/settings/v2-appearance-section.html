@@ -169,16 +169,28 @@ body{
 /* ════════ 主题三张预览卡 ════════ */
 .theme-grid{ display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; }
 
+/*
+  ⭐ 卡片**默认就有底色**（煊 2026-11-12：「这个是别人的，默认有个底色 好像」）
+
+  参考稿（别人的设置页）量出来的：页面背景 rgb(247,247,247)、
+  卡片默认底 rgb(235,235,235) —— 卡比背景深，所以每一张都是个实体块。
+
+  legion 里用 --muted（浅色 oklch(0.97)）。注意 panel 本身是纯白
+  （--popover），所以卡底跟它差一档就能看出来。
+
+  ⚠️ 别用 bg-muted/50：叠在白底上只差 4 个灰度，基本看不见（踩过）。
+*/
 .theme-card{
   display:flex; flex-direction:column; gap:10px; padding:10px;
   border-radius:10px; cursor:pointer; text-align:left;
-  background:transparent; border:1px solid transparent;
-  transition:background .14s, border-color .14s;
-}
-.theme-card:hover{ background:var(--muted); }
-.theme-card[aria-pressed="true"]{
-  border-color:var(--ring);
   background:var(--muted);
+  transition:box-shadow .14s;
+}
+/* hover 出现细边框（不是变淡 —— 变淡方向是反的） */
+.theme-card:hover{ box-shadow:0 0 0 1px var(--border); }
+/* 选中：2px ring，跟别人的「粗描边」同一个意思 */
+.theme-card[aria-pressed="true"]{
+  box-shadow:0 0 0 2px var(--ring);
 }
 
 /*
@@ -188,7 +200,8 @@ body{
 .mini{
   height:76px; border-radius:8px; overflow:hidden; position:relative;
   background:var(--background);
-  box-shadow:0 0 0 1px var(--border);
+  /* ⚠️ 外圈要比 --border 深一档 —— 否则白底缩略图放在浅灰卡底上看不出边界 */
+  box-shadow:0 0 0 1px light-dark(oklch(0.145 0 0 / 14%), oklch(1 0 0 / 18%));
   display:flex;
 }
 .mini .side{
@@ -222,11 +235,11 @@ body{
 .anim-card{
   display:flex; flex-direction:column; gap:8px; padding:12px; text-align:left;
   border-radius:10px; cursor:pointer;
-  background:var(--muted); border:1px solid transparent;
-  transition:background .14s, border-color .14s;
+  background:var(--muted);
+  transition:box-shadow .14s;
 }
-.anim-card:hover{ border-color:var(--border); }
-.anim-card[aria-pressed="true"]{ border-color:var(--ring); background:var(--card); }
+.anim-card:hover{ box-shadow:0 0 0 1px var(--border); }
+.anim-card[aria-pressed="true"]{ box-shadow:0 0 0 2px var(--ring); }
 
 .anim-head{ display:flex; align-items:center; gap:6px; }
 .anim-head b{ font-size:11px; font-weight:600; letter-spacing:.02em; }
@@ -410,12 +423,18 @@ pre.guide{
     而不是跟着当前主题走。不然深色模式下三张卡全是黑的，比较个啥。
   </p>
 
-  <h2 class="sect">两个都要确认的细节</h2>
+  <h2 class="sect">两个细节</h2>
   <p class="note">
-    <b>1. 选中态</b>：现在是「描边 + 底色加深」。上面默认选中的是第一张（自动）。
-    如果你想要更明确的（比如加个勾），说一声。<br>
-    <b>2. 动画卡片的示例文字</b>：沿用 v1 之前那句「根因找到了。不是这次改坏的…」，
-    31 字，两行内看得完。换成别的（比如更短的）也行。
+    <b>1. 卡片默认有底色</b>（煊 2026-11-12 指着别人的稿子：「默认有个底色 好像」）。
+    量了参考稿：页面背景 rgb(247,247,247)、卡片底 rgb(235,235,235) ——
+    卡比背景<b>深</b>，所以每张都是个实体块，不是浮在背景上的透明区域。
+    legion 里用 <code>--muted</code>（浅色 oklch(0.97)），panel 本身是纯白，差一档就看得出来。<br>
+    <b>2. 选中态</b>现在是 <code>2px ring</code>（跟参考稿那个「粗描边」同一个意思）。
+    上面默认选中的是第一张（自动）。
+  </p>
+  <p class="note">
+    动画卡片的示例文字沿用之前那句「根因找到了。不是这次改坏的…」，
+    31 字，两行内看得完。
   </p>
 
   <h2 class="sect">复用指南（v1 那份的补充）</h2>
