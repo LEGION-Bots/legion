@@ -253,6 +253,13 @@ export type OpenedBrowser = {
   pid: number;
   /** 实际打开的 URL（本地路径已转成 `file://`） */
   url: string;
+  /**
+   * ⭐ 这次 open 顺手回收掉的孤儿 pid（`None` = 没回收任何东西）。
+   *
+   * 「上个 legion 挂了、留了个孤儿占着 profile」时，open 会自己把它收了再开，
+   * 而不是报错让 agent 自己动手。
+   */
+  reclaimedOrphan?: number;
 };
 
 /**

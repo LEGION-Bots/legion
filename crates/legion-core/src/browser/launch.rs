@@ -227,7 +227,7 @@ impl StderrTail {
 /// 一个陈旧锁加上一个恰好拿到同号的新进程，就会变成**假警报**。
 /// 所以必须验证那个 pid 的命令行里真有这个 `--user-data-dir`。
 #[cfg(unix)]
-fn profile_lock_holder(profile: &Path) -> Option<u32> {
+pub(super) fn profile_lock_holder(profile: &Path) -> Option<u32> {
     let target = std::fs::read_link(profile.join("SingletonLock")).ok()?;
     let name = target.file_name()?.to_string_lossy().into_owned();
     let pid: u32 = name.rsplit('-').next()?.parse().ok()?;
@@ -243,7 +243,7 @@ fn profile_lock_holder(_profile: &Path) -> Option<u32> {
 
 /// `pid` 还活着、且它的命令行里带着 `--user-data-dir=<profile>`？
 #[cfg(unix)]
-fn process_uses_profile(pid: u32, profile: &Path) -> bool {
+pub(super) fn process_uses_profile(pid: u32, profile: &Path) -> bool {
     let Some(cmdline) = process_cmdline(pid) else {
         return false;
     };
@@ -330,6 +330,8 @@ pub(super) fn open(browser: &BrowserSpec, opts: OpenOptions) -> BrowserResult<Op
         cmd.arg(a);
     }
 
+    let mut reclaimed: Option<u32> = None;
+
     // ⭐⭐ **开之前先看门锁着没有**（2026-11-11，#385）
     //
     // 不查的话：spawn → 撞锁 → Edge 毫秒级 abort → 我们不知情 → 轮询一个
@@ -342,10 +344,38 @@ pub(super) fn open(browser: &BrowserSpec, opts: OpenOptions) -> BrowserResult<Op
     // ⚠️ 只对**持久 profile** 有意义 —— 临时目录每次都是新的，不可能被占。
     if !temp_profile {
         if let Some(pid) = profile_lock_holder(&profile) {
-            return Err(BrowserError::ProfileLocked {
-                profile: profile.display().to_string(),
-                pid,
-            });
+            // ⭐⭐ **是孤儿就自己收拾，不把球踢回给 agent**（2026-11-12 煊拍板）
+            //
+            // > 「总不能每次都要撞南墙、agent 自己 kill。」
+            //
+            // 判据在 [`super::reclaim::is_orphan`]（PPID==1 + 命令行里真有这个 profile，
+            // 三条都成立）。**不是孤儿的一律不碰** —— 那可能正是用户 / 另一个 legion
+            // 实例正在用的浏览器。
+            if super::reclaim::is_orphan(pid, &profile) {
+                let target = [super::reclaim::Orphan {
+                    pid,
+                    profile: profile.clone(),
+                }];
+                let killed = super::reclaim::reclaim(&target);
+                if killed.is_empty() {
+                    // 回收失败（杀不掉）⇒ 跟以前一样报锁，但说清楚已经试过了
+                    return Err(BrowserError::ProfileLocked {
+                        profile: profile.display().to_string(),
+                        pid,
+                    });
+                }
+                eprintln!(
+                    "[browser] 回收了孤儿浏览器 pid {pid}（PPID=1，{}），profile 现在是干净的",
+                    profile.display()
+                );
+                reclaimed = Some(pid);
+            } else {
+                // 不是孤儿 ⇒ 别人（或当前的自己）正在用，绝不碰
+                return Err(BrowserError::ProfileLocked {
+                    profile: profile.display().to_string(),
+                    pid,
+                });
+            }
         }
     }
 
@@ -427,6 +457,7 @@ pub(super) fn open(browser: &BrowserSpec, opts: OpenOptions) -> BrowserResult<Op
         temp_profile,
         pid,
         url,
+        reclaimed_orphan: reclaimed,
     })
 }
 

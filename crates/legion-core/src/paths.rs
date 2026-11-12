@@ -316,6 +316,14 @@ impl Roots {
         self.data.join("browser").join(agent)
     }
 
+    /// 所有浏览器 profile 的**根目录**（`~/.legion/browser/`）。
+    ///
+    /// 用途：启动时扫一遍有没有上一回剩下的孤儿（[`crate::browser::reclaim`]）。
+    /// 跟 [`Self::browser_profile`] 是父子关系 —— 只改一个会漂。
+    pub fn browser_root(&self) -> PathBuf {
+        self.data.join("browser")
+    }
+
     /// 构建产物（node_modules / target）—— **不是资产**，可清理
     pub fn build_dir(&self, agent: &str) -> PathBuf {
         self.data.join("build").join(agent)
