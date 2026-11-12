@@ -54,9 +54,33 @@ describe("toAgent —— 真实 profile 转界面对象", () => {
   it("⚠️ 不认识的字段就是没有 —— 不许从 home 之类的地方猜", () => {
     const a = toAgent(profile({ home: "/a/b/c/an-agent" }));
     // 只给三个字段，就别指望变出别的
+    //
+    // ⚠️ `avatarSpec` 在列表里**是因为它是 `Agent` 上的一个真实字段**
+    //    （2026-11-12 加的 bot 头像），不是因为「随便多给一个」。
+    //    但它必须是 `undefined` —— 见下一条。
     expect(Object.keys(a).sort()).toEqual(
-      ["avatar", "id", "name", "online", "openTabs", "pinnedTabs", "preview"].sort(),
+      ["avatar", "avatarSpec", "id", "name", "online", "openTabs", "pinnedTabs", "preview"].sort(),
     );
+  });
+
+  it("⚠️ 没有头像 ⇒ avatarSpec 是 undefined，不许编一个默认的形状", () => {
+    // 老 profile 全都没有 avatar 字段。平台**不能替它决定「你长什么样」** ——
+    // 编一个默认头像跟编一个假昵称是同一种错。
+    const a = toAgent(profile());
+    expect(a.avatarSpec).toBeUndefined();
+    // 但首字母兜底**一定在**（那是「还没定」的诚实表达）
+    expect(a.avatar).toBeTruthy();
+  });
+
+  it("有头像 ⇒ 原样带出来（不加工、不裁剪）", () => {
+    const spec = {
+      id: "mug",
+      path: "M20 20 H80 V80 H20 Z",
+      eyes: { x: 50, y: 46, spacing: 15, scale: 1 },
+      color: "#ff6a1a",
+    };
+    const a = toAgent(profile({ avatar: spec }));
+    expect(a.avatarSpec).toEqual(spec);
   });
 });
 

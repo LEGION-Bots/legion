@@ -158,7 +158,10 @@ export function toAgent(profile: DiscoveredAgent): Agent {
   return {
     id: profile.id,
     name: profile.name,
+    // 首字母兜底（没设头像时用）
     avatar: avatarOf(profile.name),
+    // ⭐ 真头像。`undefined` = 没设过 ⇒ 用上面那个兜底
+    avatarSpec: profile.avatar,
     // ⚠️ 没有数据源 ⇒ 空字符串（不是编一句话）
     preview: "",
     // ⚠️ 没有数据源 ⇒ 不设（不编「在线」）

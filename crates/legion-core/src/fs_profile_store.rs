@@ -33,7 +33,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::domain::{AgentProfile, Personality, ProfileError};
+use crate::domain::{AgentProfile, AvatarSpec, Personality, ProfileError};
 use crate::ports::ProfileStore;
 
 /// legion 自己的 profile 元数据文件名（**不是** ides-core 的 `config.toml`）
@@ -111,6 +111,53 @@ impl FsProfileStore {
         }
         Ok(())
     }
+    /// ⭐ **读 → 只改一个字段 → 原子写回**，然后返回磁盘真相。
+    ///
+    /// ## 为什么抽成函数（而不是两个 update 各写一遍）
+    ///
+    /// `legion.toml` 是**整文件覆盖**写的，里面同时装着
+    /// `nickname` + `personality` + `avatar`。
+    /// 每个 update 都手写一遍「先读、只改一个字段」，**迟早有人漏掉**——
+    /// 而漏掉的后果是静默清空别人的人格。
+    ///
+    /// ⇒ 把「不可能写坏别的字段」这件事**做成结构**，而不是靠每次记得。
+    ///
+    /// ## 原子写（`temp → rename`）
+    ///
+    /// 直接写目标文件的话，进程写一半被杀 ⇒ 用户拿到**截断的 toml**
+    /// ⇒ 昵称、人格、头像一起没了。这几个都是低频操作，
+    /// 但代价是「人格丢失」，不值得省这一步。
+    fn write_meta_patched(
+        &self,
+        home: &Path,
+        patch: impl FnOnce(&mut LegionMeta),
+    ) -> Result<AgentProfile, ProfileError> {
+        // ⚠️ `read_meta` 返回 None = 没有 legion.toml（历史 profile）
+        //    ⇒ 用默认值起步，那时别的字段本来就是空的，不算丢
+        let mut meta = self.read_meta(home)?.unwrap_or_default();
+        patch(&mut meta);
+
+        let path = home.join(LEGION_TOML);
+        let text = toml::to_string_pretty(&meta).map_err(|e| ProfileError::BadConfig {
+            path: path.clone(),
+            source: e.to_string(),
+        })?;
+
+        let tmp = path.with_extension("toml.tmp");
+        std::fs::write(&tmp, text.as_bytes()).map_err(ProfileError::Write)?;
+        std::fs::rename(&tmp, &path).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp); // 失败了别留垃圾
+            ProfileError::Write(e)
+        })?;
+
+        // ⭐ 返回**重新读出来的**，不是把入参回显 —— 返回值必须代表磁盘真相
+        let id = home
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        self.get(id)?
+            .ok_or_else(|| ProfileError::NotFound(id.to_string()))
+    }
 }
 
 /// `legion.toml` 的形状。
@@ -123,6 +170,15 @@ struct LegionMeta {
     nickname: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     personality: Option<Personality>,
+    /// 头像（`open-bot-avatar` 的定义）—— **纯显示层**，可改。
+    ///
+    /// ⭐ 跟 `nickname` 归一类，不跟 `personality` 归一类：
+    /// 人格是「出生时设定、创建后不可改」，头像只是外观，随时可以换。
+    ///
+    /// ⚠️ `None` = **没设过头像**（老 profile 全都没有）⇒ UI 退回首字母。
+    /// 不要回填一个默认头像 —— 那等于平台替它决定「你长什么样」。
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    avatar: Option<AvatarSpec>,
 }
 
 impl ProfileStore for FsProfileStore {
@@ -163,6 +219,8 @@ impl ProfileStore for FsProfileStore {
             // ⭐ 昵称 / 个性来自 legion.toml（**没有这个文件就是老 profile**）
             let meta = self.read_meta(&path)?;
             let nickname = meta.as_ref().and_then(|m| m.nickname.clone());
+            // ⚠️ avatar 要在 personality 之前取 —— `meta` 下一行就被 move 掉了
+            let avatar = meta.as_ref().and_then(|m| m.avatar.clone());
             let personality = meta.and_then(|m| m.personality);
 
             // ⭐ 入职日期 = 目录创建时间（**不写进 legion.toml** —— 一个事实只存一处）
@@ -176,6 +234,7 @@ impl ProfileStore for FsProfileStore {
                 joined,
                 nickname,
                 personality,
+                avatar,
             });
         }
 
@@ -236,6 +295,8 @@ impl ProfileStore for FsProfileStore {
         let meta = LegionMeta {
             nickname: Some(nickname.trim().to_string()),
             personality,
+            // ⭐ 新建时不设头像 —— 头像走 `update_avatar`，且**不编默认值**
+            avatar: None,
         };
 
         // 昵称必填 ⇒ 这个文件**一定写**（老 profile 没有它是历史包袱，新建的一律有）
@@ -276,30 +337,35 @@ impl ProfileStore for FsProfileStore {
          * `read_meta` 返回 `None` = 没有 legion.toml（历史 profile）⇒ 用默认值起步，
          * 那时 personality 本来就是空的，不算丢。
          */
-        let mut meta = self.read_meta(&home)?.unwrap_or_default();
-        meta.nickname = Some(nickname.trim().to_string());
+        let nickname = nickname.trim().to_string();
+        self.write_meta_patched(&home, move |m| m.nickname = Some(nickname))
+    }
 
-        let path = home.join(LEGION_TOML);
-        let text = toml::to_string_pretty(&meta).map_err(|e| ProfileError::BadConfig {
-            path: path.clone(),
-            source: e.to_string(),
-        })?;
+    fn update_avatar(
+        &self,
+        id: &str,
+        avatar: Option<AvatarSpec>,
+    ) -> Result<AgentProfile, ProfileError> {
+        Self::validate_id(id)?;
 
-        // ---- 原子写：先写 .tmp 再 rename ----
-        //
-        // ⚠️ 直接写目标文件的话，进程在写一半被杀 ⇒ 用户拿到的就是
-        //    **截断的 legion.toml** ⇒ 昵称和**人格**一起没了。
-        //    改名是低频操作，但代价是「人格丢失」，不值得省这一步。
-        let tmp = path.with_extension("toml.tmp");
-        std::fs::write(&tmp, text.as_bytes()).map_err(ProfileError::Write)?;
-        std::fs::rename(&tmp, &path).map_err(|e| {
-            let _ = std::fs::remove_file(&tmp); // 失败了别留垃圾
-            ProfileError::Write(e)
-        })?;
+        let home = self.root.join(id);
+        if !home.exists() {
+            return Err(ProfileError::NotFound(id.to_string()));
+        }
 
-        // ⭐ 返回**重新读出来的**，不是把入参回显 —— 返回值必须代表磁盘真相
-        self.get(id)?
-            .ok_or_else(|| ProfileError::NotFound(id.to_string()))
+        /*
+         * ⚠️⚠️ 跟 `update_nickname` **完全同一个坑**，别图省事。
+         *
+         * `legion.toml` 是一次**整文件覆盖**写的，里面同时装着
+         * `nickname` + `personality` + `avatar`。
+         * 如果这里写成 `LegionMeta { avatar: 新的, ..Default::default() }`，
+         * 就把**昵称和人格一起清空**了 —— 而且是静默的：
+         * 用户只是换了个头像，结果它连名字和性格都没了。
+         *
+         * ⇒ 先读、只改一个字段、原子写。这条规矩两个 update 共用
+         *   （抽成 `write_meta_patched`，见下）。
+         */
+        self.write_meta_patched(&home, |m| m.avatar = avatar)
     }
 
     /// 让一个 agent 离开 —— **移进回收站，不是 `rm -rf`**。
@@ -406,7 +472,7 @@ fn unix_to_ymd(secs: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{Expressiveness, Thinking};
+    use crate::domain::{AvatarEyes, Expressiveness, Thinking};
 
     fn store() -> (tempfile::TempDir, FsProfileStore) {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -498,6 +564,146 @@ mod tests {
             Some(p),
             "⭐ 人格必须原封不动 —— 改昵称不是改人格"
         );
+    }
+
+    // ══════════════════ avatar（2026-11-12）══════════════════
+
+    /// 造一个普通的头像 spec
+    fn sample_avatar() -> AvatarSpec {
+        AvatarSpec {
+            id: "mug".into(),
+            path: "M20 20 H80 V80 H20 Z".into(),
+            eyes: AvatarEyes {
+                x: 50.0,
+                y: 46.0,
+                spacing: 15.0,
+                scale: 1.0,
+            },
+            color: Some("#ff6a1a".into()),
+        }
+    }
+
+    #[test]
+    fn update_avatar_存得下_也读得回() {
+        let (_d, s) = store();
+        s.create("adai", "阿呆", None).unwrap();
+
+        let spec = sample_avatar();
+        let after = s
+            .update_avatar("adai", Some(spec.clone()))
+            .expect("应该成功");
+
+        assert_eq!(after.avatar, Some(spec.clone()));
+
+        // ⭐ 关键是**重新 list 也要读得到** —— 只测返回值等于自证
+        //    （返回值是从磁盘重读的，但这里再确认一次 list 这条路径也通）
+        let all = s.list().unwrap();
+        let found = all.iter().find(|p| p.id == "adai").unwrap();
+        assert_eq!(found.avatar, Some(spec), "list 也必须能读出头像");
+    }
+
+    #[test]
+    fn update_avatar_不能弄丢昵称和人格() {
+        // ⚠️⚠️ 跟 `update_nickname_不能弄丢人格` 是**同一个坑的另一面**。
+        //
+        // legion.toml 是整文件覆盖写的。如果这里拿默认值重建 LegionMeta，
+        // 换头像会把**昵称和人格一起清空** —— 用户只是想换个头像，
+        // 结果它连名字和性格都没了。
+        let (_d, s) = store();
+        let p = Personality {
+            expressiveness: Some(Expressiveness::Terse),
+            thinking: Some(Thinking::Rigorous),
+            tags: vec!["较真".into()],
+            ..Default::default()
+        };
+        s.create("adai", "阿呆", Some(p.clone())).unwrap();
+
+        let after = s
+            .update_avatar("adai", Some(sample_avatar()))
+            .expect("应该成功");
+
+        assert_eq!(
+            after.nickname.as_deref(),
+            Some("阿呆"),
+            "⭐ 昵称不能被换头像弄没"
+        );
+        assert_eq!(after.personality, Some(p), "⭐ 人格不能被换头像弄没");
+    }
+
+    #[test]
+    fn update_avatar_传_none_是清除_不是没改() {
+        // ⚠️ 「清除头像」和「不动头像」是两件事，不能混成一个 None 语义。
+        //    这里的接口传 None = 明确要求清掉。
+        let (_d, s) = store();
+        s.create("adai", "阿呆", None).unwrap();
+        s.update_avatar("adai", Some(sample_avatar())).unwrap();
+
+        let after = s.update_avatar("adai", None).expect("应该成功");
+        assert_eq!(after.avatar, None, "传 None 必须真的清掉");
+
+        // 而且磁盘上也要没了
+        let all = s.list().unwrap();
+        let found = all.iter().find(|p| p.id == "adai").unwrap();
+        assert_eq!(found.avatar, None);
+    }
+
+    #[test]
+    fn update_avatar_找不到人就是_not_found() {
+        let (_d, s) = store();
+        let err = s
+            .update_avatar("nobody", Some(sample_avatar()))
+            .unwrap_err();
+        assert!(matches!(err, ProfileError::NotFound(_)), "得到 {err:?}");
+    }
+
+    #[test]
+    fn update_avatar_给没有_legion_toml_的老_profile_也能用() {
+        // 老 profile 没有 legion.toml（nickname / personality / avatar 全空）
+        // ⇒ 加头像要能凭空建出这个文件
+        let (d, s) = store();
+        // ⚠️ store 的根是 `<tmp>/profiles`（见 `store()`），别写少一级
+        std::fs::create_dir_all(d.path().join("profiles").join("oldie")).unwrap();
+
+        let after = s
+            .update_avatar("oldie", Some(sample_avatar()))
+            .expect("老 profile 也该能用");
+        assert!(after.avatar.is_some());
+        assert!(d
+            .path()
+            .join("profiles")
+            .join("oldie")
+            .join("legion.toml")
+            .exists());
+    }
+
+    #[test]
+    fn update_avatar_原子写不留_tmp_垃圾() {
+        let (d, s) = store();
+        s.create("adai", "阿呆", None).unwrap();
+        s.update_avatar("adai", Some(sample_avatar())).unwrap();
+
+        let leftovers: Vec<_> = std::fs::read_dir(d.path().join("profiles").join("adai"))
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.contains("tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "不该留下临时文件：{leftovers:?}");
+    }
+
+    #[test]
+    fn 老的_legion_toml_没有_avatar_字段_也能读() {
+        // ⚠️ 向前兼容：现在磁盘上的 profile 全都没有 avatar 字段。
+        //    加字段不能让它们读不出来（serde 的 default 兜住 + skip_serializing 不写空值）
+        let (d, s) = store();
+        let home = d.path().join("profiles").join("legacy");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join(LEGION_TOML), "nickname = \"老家伙\"\n").unwrap();
+
+        let all = s.list().unwrap();
+        let found = all.iter().find(|p| p.id == "legacy").expect("必须能读出来");
+        assert_eq!(found.nickname.as_deref(), Some("老家伙"));
+        assert_eq!(found.avatar, None, "没有 avatar 字段 ⇒ None，不是报错");
     }
 
     #[test]

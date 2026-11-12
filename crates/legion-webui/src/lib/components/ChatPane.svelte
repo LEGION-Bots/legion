@@ -12,7 +12,8 @@
   import RecordsDialog from "$lib/records/RecordsDialog.svelte";
   import { hotkeyTip } from "$lib/hotkeys/hotkeyTip";
   import * as InputGroup from "$lib/components/ui/input-group/index.js";
-  import * as Avatar from "$lib/components/ui/avatar/index.js";
+  import AgentAvatar from "./AgentAvatar.svelte";
+  import { getAvatarPrefs } from "$lib/appearance/avatar-prefs.svelte";
   import { buttonVariants } from "$lib/components/ui/button/index.js";
   import { cn } from "$lib/utils.js";
   import { Plus, ArrowUp, ArrowDown, MoreHorizontal } from "@lucide/svelte";
@@ -130,6 +131,96 @@
    * ⚠️ 只认**最后一条** assistant：中间那些 `done` 才是常态。
    */
   const streaming = $derived(isStreaming(messages));
+
+  /**
+   * ⭐ **背景水印**（煊 2026-11-12）。
+   *
+   * 三个开关都在**外观页**里（`avatar-prefs`），默认：显 / 动画开 / **不跟随**。
+   * 我把「跟随」默认关掉的理由：520px 跟着鼠标转会带跑整个区域的视线。
+   * 但那是口味问题 ⇒ 交给用户自己定。
+   */
+  const prefs = getAvatarPrefs();
+  /** 水印边长（px）。**故意大于容器** —— 让它出界，只露一部分。 */
+  const watermarkSize = 520;
+
+  /**
+   * ⭐ **头像的 mood —— 事件驱动，不是轮询**（煊 2026-11-12：
+   *    「我们有 agent event 所以这些状态都可以事件驱动的获得 订阅就行了」）。
+   *
+   * | 时刻 | mood |
+   * |---|---|
+   * | 正在跑一轮（`status === "streaming"`） | `thinking` |
+   * | 一轮结束（streaming → 非 streaming） | `happy`，亮 2.5 秒回 `idle` |
+   * | 其它 | `idle` |
+   *
+   * ## ⭐ 不看「怎么结束的」（煊 2026-11-12 拍）
+   *
+   * > 「其实用 turn end 就行了 不管任何 reason。如果以后要做 reason 区分，
+   * >   再 switch 分支判断就完事了。」
+   *
+   * 理由站得住：**mood 表达的是生命周期，不是成功/失败的评价。**
+   *
+   * ```
+   *   thinking = 在处理    happy = 刚处理完    idle = 待命
+   * ```
+   *
+   * 这是「它此刻在干什么」，不是「它干得好不好」。出错也是「这一轮结束了、
+   * 我回到待命了」—— 那时候板着脸没有信息量。
+   *
+   * ⚠️ 我第一版反而写岔了方向：先写成「streaming 变 false 就 happy」
+   *    （其实这就是对的），中间又「修」成要区分 done/error。
+   *    现在按煊这条回到最简单的那个。
+   *
+   * ## 以后真要区分 reason，怎么加
+   *
+   * `reducer` 里三种终态是现成的：`status` 有
+   * `"streaming" | "done" | "error"`，`iter.endReason` 有
+   * `"aborted" | "max_iterations"`。真要做就是在这个 effect 里 switch，
+   * **不需要新的数据源** —— 判据：能加分支解决的事，不要加订阅。
+   *
+   * ⚠️ **只有聊天头用它**，消息上的头像是历史记录 —— 让「几个月前那轮」
+   *    现在还在 happy 是错的。头像是「它此刻什么样」，只有一处需要「此刻」。
+   */
+  let mood = $state<"idle" | "thinking" | "happy">("idle");
+  /** 上一帧是不是在跑 —— 只为识别「刚结束」这个**边沿**（不是为看 reason） */
+  let prevStreaming = false;
+  let happyTimer: ReturnType<typeof setTimeout> | null = null;
+
+  $effect(() => {
+    const running = streaming;
+
+    if (running) {
+      // 开始跑了 ⇒ 清掉可能还挂着的 happy 计时器
+      if (happyTimer) {
+        clearTimeout(happyTimer);
+        happyTimer = null;
+      }
+      mood = "thinking";
+    } else if (prevStreaming) {
+      // ⭐ turn end ⇒ happy（不管 reason，理由见上）
+      mood = "happy";
+      happyTimer = setTimeout(() => {
+        happyTimer = null;
+        // ⚠️ 2.5 秒内又开跑了就别覆盖回 idle（那时 effect 已经把它设成 thinking）
+        if (!streaming) mood = "idle";
+      }, 2500);
+    } else {
+      // 还没开始过 / 从来没有 assistant ⇒ 平静
+      mood = "idle";
+    }
+
+    prevStreaming = running;
+  });
+
+  // ⚠️ 卸载时清掉计时器 —— 不清的话组件没了还在改 $state（Svelte 会警告/泄漏）
+  $effect(() => {
+    return () => {
+      if (happyTimer) {
+        clearTimeout(happyTimer);
+        happyTimer = null;
+      }
+    };
+  });
 
   /**
    * ⚠️ 草稿的真相在 `MarkdownInput` 内部（ProseMirror 持有文档状态），
@@ -293,12 +384,17 @@
         改成正圆 + `bg-muted` —— 跟 `ChatMessage` 里那个 `.av`（也改成圆了）
         和侧栏伙伴头像（`Avatar.Root`）**三处统一**。
 
-        ⚠️ 保留一点：尺寸还是 `--sz-avatar-sm`（26px），不跟侧栏的 32px 对齐 ——
-           标题栏比侧栏挤，26px 是原有节奏，改了会让 `.chat-head` 高度变。
+        ⭐ **2026-11-12 统一到 32px**（煊：「聊天区的这个头像不是 32x32，
+           其实可以扩大到一样，那么就都可以稳定显示这个 Avatar 了」）。
+
+           原来这里刻意保持 26px（「标题栏比侧栏挤」），但那个理由在引入
+           bot 头像之后不成立了 —— 这个库在 24px 是**下限**，16px 就糊了
+           （实测 16/20/24/32/48/64 六档）。要显示头像就得到 32px。
+
+           聊天头高 42px，32px 头像上下还剩 5px，不会撑破。
+           三处（侧栏 / 聊天头 / 消息）现在**同一个组件、同一个尺寸**。
       -->
-      <Avatar.Root class="size-6.5 shrink-0">
-        <Avatar.Fallback class="text-xs">{agent.avatar}</Avatar.Fallback>
-      </Avatar.Root>
+      <AgentAvatar avatar={agent.avatarSpec} fallback={agent.avatar} size={32} {mood} />
       <span class="text-[length:var(--fs-name)] font-[var(--fw-medium)] text-[color:var(--text-1)]"
         >{agent.name}</span
       >
@@ -374,12 +470,55 @@
     `.msgs` 在里面继续 `flex: 1`。
   -->
   <div class="msgs-wrap">
+    <!--
+      ⭐ **背景水印头像**（煊 2026-11-12 的试验）
+
+      > 这玩意儿能不能作为 chatpane 的背景存在的
+      > 放个 大水印 Avatar 到这里 效果 不知道怎么样
+      > 作为背景图片 而不是 元素 就算出界了也没关系 就是个背景
+
+      ## 为什么挂在 `.msgs-wrap` 而不是 `.msgs`
+
+      `.msgs` 是**滚动容器内部**，在里面 absolute 会跟着内容一起滚走。
+      `.msgs-wrap` 是 `position: relative` 且**不滚动** ⇒ 水印钉在消息区，
+      内容从它上面滚过去 —— 这才像「墙纸」，而不是「跟着你跑的一张图」。
+
+      ## 为什么可以出界
+
+      它是**背景**，不是元素：不占布局、不参与 flex、`pointer-events: none`。
+      超出 `.msgs-wrap` 的部分被父级裁掉 —— 那是想要的效果（只露一角更有氛围）。
+
+      ## ⚠️ 三条硬约束
+
+      1. `pointer-events-none` —— 否则整个消息区点不动了
+      2. `aria-hidden` —— 纯装饰，读屏不该念它
+      3. `followPointer` **默认关**（可在外观页打开）—— 520px 跟着鼠标转
+         会带跑整个区域的视线。idle 的轻微呼吸还留着，所以不是死图。
+    -->
+    {#if agent?.avatarSpec && prefs.value.watermarkOn}
+      <div class="watermark" aria-hidden="true">
+        <!--
+          ⚠️ 水印的两个值**显式传**，不走 AgentAvatar 的全局默认 ——
+             水印有自己的一套开关（外观页里是两个独立分组）。
+             混用会让「头像跟随开到、水印跟随关掉」这个组合表达不出来。
+        -->
+        <AgentAvatar
+          avatar={agent.avatarSpec}
+          fallback={agent.avatar}
+          size={watermarkSize}
+          followPointer={prefs.value.watermarkFollow}
+          anim={prefs.value.watermarkAnim}
+        />
+      </div>
+    {/if}
+
     <!-- ⚠️ `bind:this` 给虚拟列表用 —— 它要读 `scrollTop` / `clientHeight` 算渲染区间 -->
     <div class="msgs scroll" class:streaming data-testid="msgs" bind:this={msgsEl}>
       <div class="mx-auto w-[var(--content-w,min(92%,860px))]">
       <ChatView
         {messages}
         peerAvatar={agent?.avatar ?? "AI"}
+        peerAvatarSpec={agent?.avatarSpec}
         scrollEl={msgsEl}
         resetKey={agent?.id ?? ""}
         bind:atBottom
@@ -706,6 +845,53 @@
     flex-direction: column;
     /* ⭐ 按钮 relative 到这一层 = 相对**消息区**，不是整个聊天面板 */
     position: relative;
+  }
+
+  /*
+   * ⭐ **背景水印**（煊 2026-11-12 的试验）
+   *
+   * ## 定位：居中偏下，**故意出界**
+   *
+   * `left: 50%` + `translateX(-50%)` 水平居中；
+   * `bottom: -8%` 让它往下沉一点 —— 头像在「地面」下面露一角，
+   * 比正中间摆一个更像背景。
+   *
+   * ⚠️ 尺寸 520px 明确**大于**聊天区高度（720 面板里消息区 ~560）——
+   *    出界是**要的效果**，不是 bug。父级没有 `overflow: hidden` 的话
+   *    它会露到面板外面，那也认了（用户原话：「就算出界了也没关系」）。
+   *
+   * ## 透明度
+   *
+   * 4.5% —— 能看出「那儿有个东西」，但读文字时不会分心。
+   * 再高就开始像水印纸了。
+   *
+   * ## ⚠️ 三条硬约束
+   *
+   * 1. `pointer-events: none` —— 否则整个消息区点不动
+   * 2. `z-index: 0` + `.msgs` 没背景色 ⇒ 内容能盖在它上面
+   * 3. 不吃任何布局（absolute 不参与 flex）
+   */
+  .watermark {
+    position: absolute;
+    left: 50%;
+    bottom: -8%;
+    transform: translateX(-50%);
+    opacity: 0.045;
+    pointer-events: none;
+    z-index: 0;
+    /* 水印不该被选中/拖拽 */
+    user-select: none;
+  }
+
+  /*
+   * ⚠️ 深色主题下水印要更淡一点 —— 亮色在深底上对比更强，
+   *    同样的 4.5% 会更扎眼。
+   *
+   * 判据：**同一个透明度在两种主题下的「视觉重量」不一样**，
+   *      不能只调一个值两边共用。
+   */
+  :global([data-theme="dark"]) .watermark {
+    opacity: 0.035;
   }
 
   .msgs {

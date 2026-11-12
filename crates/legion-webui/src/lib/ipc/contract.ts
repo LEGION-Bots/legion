@@ -748,6 +748,53 @@ export type DiscoveredAgent = {
    * ⚠️ 拿不到 ⇒ `undefined`，UI **不显示这一行**，**不要编「今天」**。
    */
   joined?: string;
+  /**
+   * 头像（`open-bot-avatar` 的 spec）—— **纯显示层，可改**。
+   *
+   * ⭐ 跟 `nickname` 归一类，不跟 `personality` 归一类：
+   * 人格是出生时设定、创建后不可改；头像只是外观，随时可以换。
+   *
+   * ⚠️ 缺省 = **没设过**（老 profile 全都没有）⇒ UI **退回首字母**。
+   * **不编默认头像** —— 同上，那是平台替它决定「你长什么样」。
+   */
+  avatar?: AvatarSpec;
+};
+
+/**
+ * 头像的**形状定义** —— 跟 `open-bot-avatar` 的 spec 一一对应。
+ *
+ * ## ⭐ 为什么是数据，不是一个形状名
+ *
+ * 形状名的话只能用库里内置的 7 个，而且升级库时枚举会漂。
+ * 这个 spec 本来就是数据驱动的：一条 `0 0 100 100` 的 SVG path + 眼睛位置。
+ * ⇒ 官网编辑器导出的 22 种都能用、agent 自己生成的样子也能存。
+ */
+export type AvatarSpec = {
+  /**
+   * 形状 id（`mug` / `chat` / 自定义）。
+   *
+   * ⚠️ **只用于显示和高亮选中项**，别拿它当「到底是哪个形状」的依据 ——
+   * 真正的真相是 `path`。
+   */
+  id: string;
+  /** `0 0 100 100` 坐标系下的一条闭合路径 */
+  path: string;
+  /** 眼睛：中心点 + 间距 + 缩放 */
+  eyes: AvatarEyes;
+  /** 主体颜色（`#rrggbb`）。缺省 = 用渲染器的默认色 */
+  color?: string;
+};
+
+/** 眼睛在头像里的位置（跟 `open-bot-avatar` 的 `eyes` 字段一一对应） */
+export type AvatarEyes = {
+  /** 两眼中心 x（0-100） */
+  x: number;
+  /** 眼睛的高度（0-100） */
+  y: number;
+  /** 两眼间距（0-100） */
+  spacing: number;
+  /** 眼睛大小倍率 */
+  scale: number;
 };
 
 /**
@@ -806,8 +853,20 @@ export interface Agent {
   id: string;
   /** 显示名 */
   name: string;
-  /** 头像文字（1-2 字） */
+  /**
+   * 头像文字（1-2 字）—— **首字母兜底**。
+   *
+   * ⚠️ 它不是「头像」，是**没有头像时的退路**。
+   * 真头像在 `avatarSpec` 里；两个字段同时存在不是重复，
+   * 因为「有 bot 头像」和「只有首字母」是两种诚实的状态。
+   */
   avatar: string;
+  /**
+   * ⭐ bot 头像的 spec。`undefined` = **没设过**（老 profile）⇒ 用 `avatar` 兜底。
+   *
+   * ⚠️ 不要从 `avatar` 反推一个默认 spec —— 那等于平台替你决定「你长什么样」。
+   */
+  avatarSpec?: AvatarSpec;
   /** 最后一条消息预览（**属于这个 agent 的那一段对话**，不是"某个会话"的） */
   preview: string;
   /**
@@ -1013,6 +1072,24 @@ export interface Commands {
    */
   updateAgentNickname: {
     args: { id: string; nickname: string };
+    result: DiscoveredAgent;
+  };
+  /**
+   * ⭐ **换头像**（或清除：传 `null`）。
+   *
+   * ## 语义
+   *
+   * · `avatar: null` ⇒ **清掉头像**，UI 退回首字母（不是「设成默认头像」）
+   * · 返回**改完重新读出来的** profile
+   *
+   * ## ⚠️ 跟 `updateAgentNickname` 完全同一个坑
+   *
+   * 后端写 `legion.toml` 是整文件覆盖，所以两条命令都走
+   * `write_meta_patched`（读 → 只改一个字段 → 原子写回）。
+   * 谁要是绕过它手写一遍，就会**静默清空别人的昵称和人格**。
+   */
+  updateAgentAvatar: {
+    args: { id: string; avatar: AvatarSpec | null };
     result: DiscoveredAgent;
   };
   /**
@@ -2067,6 +2144,26 @@ export type HotkeyBindings = Record<string, string | null>;
  */
 export type PreferencesFile = {
   submitMode?: SubmitModeValue;
+
+  /**
+   * ⭐ **头像显示偏好**（2026-11-12，煊定）—— 五个开关。
+   *
+   * 为什么要做成可配：我在水印上先替用户关掉了「跟随鼠标」，
+   * 理由是「520px 跟着转太抢戏」。那个判断未必错，但**它是个口味问题**。
+   * ⇒ 拿出来做成开关，默认给一个合理的值，剩下的交给用户。
+   *
+   * ⚠️ `undefined` = **用户从没设过** ⇒ 用默认值，**不是 `false`**。
+   *    混成一个的话，老用户升级上来会发现「动画莫名其妙没了」。
+   *
+   * 默认值见 `lib/appearance/avatar-prefs.svelte.ts` 的 `AVATAR_PREFS_DEFAULTS`：
+   * 头像（动画开 / 跟随开）、水印（背景开 / 动画开 / **跟随关**）。
+   */
+  avatarAnim?: boolean;
+  avatarFollow?: boolean;
+  watermarkOn?: boolean;
+  watermarkAnim?: boolean;
+  watermarkFollow?: boolean;
+
   /** 本版本不认识的偏好 —— 原样保留，别删（见上面注释） */
   [k: string]: unknown;
 };

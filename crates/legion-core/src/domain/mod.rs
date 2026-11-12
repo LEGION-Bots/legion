@@ -50,7 +50,12 @@ use std::path::PathBuf;
 /// - ❌ 暂时没有权限 / 门牌（那是"分配档"，骨架期不碰）
 ///
 /// 将来做「配置修改 / 管理」时再加字段 —— 但那时也不难，**能找到它就信手拈来**。
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+///
+/// ⚠️ **只实现 `PartialEq`，没有 `Eq`** —— 头像里的眼睛坐标是 `f32`，
+/// 而 `f32: !Eq`（NaN ≠ NaN）。为此把坐标改成整数是可能的，但那会逼着
+/// schema 为一个「比较便利」而失真（眼睛坐标本来就可以是小数）。
+/// 判据：**`Eq` 是给「集合/作键」用的，不需要就不勉强**。
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AgentProfile {
     /// agent 标识 —— **= profile 名 = 房间名**（D8）。
     /// （1:1 所以这三样是同一个东西，不做多套 id。）
@@ -81,6 +86,12 @@ pub struct AgentProfile {
     /// ⚠️ `None` = **从没设定过**（老 profile）。UI 显示「未设定」，
     /// **绝不能编一组默认值** —— 那等于平台替它决定「你是谁」。
     pub personality: Option<Personality>,
+    /// 头像 —— **纯显示层，可改**（跟 `nickname` 归一类，不跟 `personality` 归一类）。
+    ///
+    /// ⚠️ `None` = **从没设过**（老 profile 全都没）⇒ UI 退回首字母。
+    /// **不编默认头像** —— 同上，那是平台替它决定「你长什么样」。
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub avatar: Option<AvatarSpec>,
 }
 
 /// **个性底色** —— 4 个对立轴（每轴取一端或不选）+ 1 个自定义标签。
@@ -145,6 +156,54 @@ impl Personality {
             && self.temperament.is_none()
             && self.tags.is_empty()
     }
+}
+
+/// **头像的形状**（`open-bot-avatar` 的 spec）—— **纯显示层**。
+///
+/// ## ⭐ 为什么存整个 JSON，不存一个「形状名」
+///
+/// 存形状名的话，能用的只有库里内置的那 7 个，且**升级库时枚举会漂**。
+/// 而这个 spec 本来就是**数据驱动的**：一个 `100×100` 的 SVG path + 眼睛位置。
+/// 存完整定义 ⇒
+///
+/// · 从官网编辑器导出的 22 种都能直接用（它们**不在 npm 包里**，是个坑）
+/// · 将来换渲染库、换形状都不需要动 schema
+/// · agent 自己生成的形状也能落盘（不用等我们加枚举）
+///
+/// ## 为什么同时存 `color`
+///
+/// 定义里只有**形状**，没有颜色。而颜色是这套头像最显眼的区分手段
+/// （7 个形状 × 不同颜色 ≫ 7 个形状）。分两个字段存，不把颜色揉进 path。
+///
+/// ⚠️ `path` 的校验（真的是一个 path？在 0-100 框内？）**在写入端做**，
+/// 不在这个结构里。领域层只负责诚实存放，不做业务判断。
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AvatarSpec {
+    /// 形状 id（`mug` / `chat` / 自定义）—— **只用于显示和人读**，不参与渲染逻辑。
+    ///
+    /// ⚠️ 拿它当「到底是哪个形状」的唯一依据是**错的** —— 真正的真相是 `path`。
+    /// 留这个字段纯粹是为了人能看懂「它是哪个」、以及 UI 里高亮选中项。
+    pub id: String,
+    /// `0 0 100 100` 坐标系下的一条闭合路径。
+    pub path: String,
+    /// 眼睛：中心点 + 间距 + 缩放。
+    pub eyes: AvatarEyes,
+    /// 主体颜色（`#rrggbb`）。
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub color: Option<String>,
+}
+
+/// 眼睛在头像里的位置（跟 `open-bot-avatar` 的 `eyes` 字段一一对应）。
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AvatarEyes {
+    /// 两眼中心 x（0-100）
+    pub x: f32,
+    /// 眼睛的高度（0-100）
+    pub y: f32,
+    /// 两眼间距（0-100）
+    pub spacing: f32,
+    /// 眼睛大小倍率
+    pub scale: f32,
 }
 
 /// 表达量：话少 / 话多

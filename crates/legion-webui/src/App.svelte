@@ -69,6 +69,7 @@
   import * as Sidebar from "$lib/components/ui/sidebar/index.js";
   import * as Collapsible from "$lib/components/ui/collapsible/index.js";
   import * as Avatar from "$lib/components/ui/avatar/index.js";
+  import AgentAvatar from "$lib/components/AgentAvatar.svelte";
   import * as DropdownMenu from "$lib/components/ui/dropdown-menu/index.js";
   import ChatPane from "$lib/components/ChatPane.svelte";
   import SettingsPanel from "$lib/components/SettingsPanel.svelte";
@@ -476,11 +477,31 @@
                       2. `ring-inset` 挂 `Avatar.Root` 上完全看不见 —— 它被 `Avatar.Fallback`
                          的底色盖住了。**inset 阴影要挂在「看得见底色的那一层」。**
                     -->
-                    <Avatar.Root class="relative size-8 shrink-0">
-                      <Avatar.Fallback
-                        class="text-xs transition-[background-color,box-shadow] duration-150 group-hover/menu-button:bg-sidebar in-data-[active]:bg-sidebar group-data-[collapsible=icon]:bg-muted! group-data-[collapsible=icon]:group-hover/menu-button:ring-2 group-data-[collapsible=icon]:group-hover/menu-button:ring-inset group-data-[collapsible=icon]:group-hover/menu-button:ring-[var(--ring)] group-data-[collapsible=icon]:in-data-[active]:ring-2 group-data-[collapsible=icon]:in-data-[active]:ring-inset group-data-[collapsible=icon]:in-data-[active]:ring-[var(--accent)] group-data-[collapsible=icon]:in-data-[active]:group-hover/menu-button:ring-[var(--accent)]"
-                        >{a.avatar}</Avatar.Fallback
-                      >
+                    <!--
+                      ⭐ **头像统一成 `AgentAvatar`**（2026-11-12）——
+                         侧栏 / 聊天头 / 消息三处同一个组件、同一个尺寸（32px）。
+
+                      ## ⚠️ 为什么外面还包一层 `div.relative`
+
+                      两件事都靠它：
+                        ① 完成红点是 `absolute`，得有定位祖先
+                        ② 收起态（rail）的选中/悬停圆环要画在**头像上面** ——
+                           原来是 `ring-inset` 挂在 `Avatar.Fallback` 的底上；
+                           现在头像是 canvas，`ring-inset` 会被 canvas 盖住。
+                           ⇒ 改用 `::after` 覆盖层（见下面的 after:* 类），
+                             它在 paint order 里排在 canvas 之后。
+
+                      ⚠️ 别再把这个 div 删掉退化成裸 AgentAvatar —— 红点会飞掉。
+                    -->
+                    <div
+                      class="relative size-8 shrink-0
+                             after:pointer-events-none after:absolute after:inset-0
+                             after:rounded-full after:ring-2 after:ring-transparent
+                             group-data-[collapsible=icon]:group-hover/menu-button:after:ring-[var(--ring)]
+                             group-data-[collapsible=icon]:in-data-[active]:after:ring-[var(--accent)]
+                             group-data-[collapsible=icon]:in-data-[active]:group-hover/menu-button:after:ring-[var(--accent)]"
+                    >
+                      <AgentAvatar avatar={a.avatarSpec} fallback={a.avatar} size={32} />
                       <!--
                         ⭐ **完成红点**（issue #414，煊 2026-11-12）
 
@@ -527,7 +548,7 @@
                           aria-label={t().partners.unread}
                         ></span>
                       {/if}
-                    </Avatar.Root>
+                    </div>
                     <!--
                       ⭐ 第二行 = **murmur**（issue #414）
 
