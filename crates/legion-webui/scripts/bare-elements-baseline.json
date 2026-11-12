@@ -11,7 +11,7 @@
   "src/lib/components/SettingsPanel.svelte": 21,
   "src/lib/components/Sidebar.svelte": 4,
   "src/lib/components/WorkbenchPane.svelte": 6,
-  "src/lib/components/settings/PartnersSection.svelte": 21,
+  "src/lib/components/settings/PartnersSection.svelte": 0,
   "src/lib/mcp/McpPanel.svelte": 3,
   "src/lib/mcp/views/HubView.svelte": 5,
   "src/lib/mcp/views/InstalledView.svelte": 5,

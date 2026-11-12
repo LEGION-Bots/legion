@@ -582,30 +582,16 @@ export const zh = {
 
     newPartner: "新建伙伴",
     /* 老 profile 没有个性设定 —— ⚠️ 显示「未设定」，不编默认值 */
-    personalityUnset: "未设定个性底色",
-    hasMemory: "有记忆",
     noMemory: "还没有记忆",
 
     /* ── 创建表单 ── */
-    createTitle: "新伙伴登记",
+    createTitle: "新建伙伴",
     /* 入职申请表（v2 稿的视觉：表格线 / 编号 / 签署栏）
        ⚠️ 不为像表而加无用字段 —— 工号/部门对 agent 不成立 */
-    docTitle: "入职申请",
-    docSub: "LEGION · 伙伴登记",
-    docNo: (n: string) => `No. ${n}`,
-    docFootNote: "提交后 id 和个性底色不能再改；昵称可以。",
-    docApplyBy: "申请人：你",
-    docApplyDate: "日期：今天",
-    rowId: "id",
-    rowNick: "昵称",
-    rowTags: "标签",
-    createSub: "提交后 id 和个性底色就不能改了",
-    back: "返回",
+    rowId: "标识",
     cancel: "取消",
 
     /* ① id */
-    idSection: "一 · 身份",
-    idDesc: "这是它的名字，也是它在这个家的位置。",
     idPlaceholder: "例如 adai",
     idHint: "英文小写字母、数字、下划线",
     idTooShort: "至少 2 个字符",
@@ -626,10 +612,9 @@ export const zh = {
     nickHint: "你平时怎么叫它 —— 工牌和左栏头像都取这个名字。",
 
     /* ② 个性底色 */
-    personalitySection: "二 · 个性底色",
+    personalitySection: "个性底色",
     personalityDesc: "挑几笔就好。不选也行 —— 让它自己长。",
     notSet: "不预设",
-    isSet: "已设定",
 
     /* 四个轴 */
     axisExpressiveness: "表达量",
@@ -642,7 +627,7 @@ export const zh = {
     calm: "冷静", warm: "热忱",
 
     /* ③ 自定义 */
-    customSection: "三 · 评价",
+    customSection: "评价",
     customDesc: "用一个词说说它给你什么感觉。",
     customPlaceholder: "输入后按 Enter",
     /* ⚠️ 标准 Tag Input 的提示语：只在超长/到上限/重复时才出现，不常驻 */
@@ -656,13 +641,8 @@ export const zh = {
 
     /* 工牌 */
     badgeUnnamed: "未命名",
-    badgeTraits: "个性",
     badgeTags: "评价",
-    badgeJoined: "加入",
-    badgeUnset: "未设定",
     badgeUntagged: "未填",
-    badgeToday: "今天",
-    badgeNeverJoins: "—",
 
     /* 移除（⚠️ 是移进回收站，不是真删 —— 所以叫「移除」不叫「删除」） */
     deleteTitle: (name: string) => `移除 ${name}？`,
@@ -674,7 +654,6 @@ export const zh = {
     deleteConfirm: "移进回收站",
     deleteNoMemory: "还没有记忆",
     /* 归档里的「记忆大小」用 MB —— 字节用户没法一眼判断大小 */
-    memoryMb: (mb: string) => `${mb} MB`,
     toastDeleted: (name: string) => `${name} 已移进回收站`,
     toastRenamed: (name: string) => `昵称改成「${name}」了`,
     toastRenameFailed: (why: string) => `改昵称失败：${why}`,

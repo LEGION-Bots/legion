@@ -1,31 +1,64 @@
 <script lang="ts">
   /**
-   * 设置 · 第四节「伙伴」—— **列出 agent + 创建 agent**。
+   * 设置 · 第四节「伙伴」—— **列表 + 详情双栏，新建走右栏内联**。
    *
-   * 设计稿：`docs/design/feature/agent-manager/v1-agents-tab.html`（已定稿）
-   * 范围与判据：issue #50
+   * 设计稿：`docs/design/feature/settings/v3-partners-section.html`（v3 · 2026-11-12）
+   * 范围与判据：issue #410 第 3 节
    *
-   * ## 这个组件管什么
+   * ## 这一版改了什么（为什么不是微调）
    *
-   * - 列表：真扫 `~/.legion/profiles/` 的结果（**不是夹具**）
-   * - 创建：id + 昵称 + 个性底色（4 轴 + 1 自定义）
+   * 上一版是**老 CSS 体系**：暖橙实心主按钮、裸列表、1056 行 scoped CSS、21 个裸元素。
+   * 而 t3 重做过的账户 / 外观是 **shadcn + card + ring** 那一套。
+   * 同一屏里两套视觉语汇，摆在一起看就知道哪块没改造。
    *
-   * ## ⚠️ 界面上不出现技术细节（2026-10-25 煊定）
+   * | | 账户 / 外观 | 伙伴（这一版之前） |
+   * |---|---|---|
+   * | token | shadcn 中性灰 | 老 token（`--accent` 暖橙 / `--pane`） |
+   * | 内容块 | 每块一张 card | 裸列表 |
+   * | 主按钮 | `--primary` | 暖橙实心 |
+   * | scoped CSS | 0 行 | **1056 行** |
    *
-   * 不显示 `~/.legion/profiles/` 路径、不显示「字节数」、不用「房间」这种域模型术语。
-   * 用户只需要知道「我身边有谁」和「新建一个要填什么」。
-   * （设计稿里那些是给评审看的，落地时剥掉。）
+   * ## 四块（对应稿子的四个判据）
    *
-   * ## 三种「空」必须分开显示
+   * ① **双栏 = 两张卡**（列表卡 + 详情卡，gap 16）。不是「一张大卡切两半」——
+   *    账户三张竖排、外观两张竖排、伙伴两张横排，是同一句法。
    *
-   * **还在找 ≠ 找不到 ≠ 一个都没有。** 合并成一个空列表 = 三种含义混成一个，
-   * 用户没法判断该重试还是该新建。
+   * ② **列表卡内部不套 `--card-spacing`**。列表卡 `py-0`，只有头部那一条带内边距，
+   *    行自己 padding 贴边。否则每行缩在中间 ⇒ 看像「卡片里塞了一堆小卡片」。
    *
-   * ## ⚠️ 创建后不可改
+   * ③ **选中态用底色不用竖条**。v4 稿（老 token）定的「左侧 2px `--accent` 竖条」
+   *    在 shadcn 里失效：老 `--accent` 是暖橙品牌色，新 `--accent` 是中性灰，
+   *    竖条画出来跟背景一个色。改用跟 `Sidebar.MenuButton` 一致的 `bg-muted` + `font-medium`。
    *
-   * `id` 和 `personality` 写进 `legion.toml`，`id` 还进 system prompt
-   * ⇒ 改只能删掉重建（记忆一起消失）。
-   * ⚠️ 但**昵称可以改**（纯显示层，不刻入上下文）—— 界面上要讲清这个区别。
+   * ④ **新建走右栏内联**。上一版点「+ 新建」是**整页**换成「入职申请表」
+   *    （表格线 + 编号 + 暖橙工牌 + 「提交申请」）。问题不是丑，是它不在这个语汇里：
+   *    表格线是纸质表单的比喻，整页切换丢掉左边的上下文，「提交申请」是角色扮演措辞。
+   *    ⇒ 右栏本来就有个空态，点新建就让它变成表单；建完右栏直接显示新伙伴。
+   *
+   * ## 保留的业务逻辑（一行没动语义）
+   *
+   * · id 校验（大小写 / 中文 / 空格 / 字符 / 保留字 / 长度 / 重名）
+   * · 昵称必填 + 就地改（只有昵称能改，`id` 和 `personality` 创建后不可改）
+   * · 评价 = **标准 Tag Input**（Enter / 逗号加，Backspace 删最后，点 × 删，粘贴拆分）
+   * · 删除 = 输入 id 才能确认（移进回收站，可找回）
+   * · 创建前二次确认
+   * · 列表三态分开（载入中 / 读失败 / 一个都没有）+ 搜索无结果第四态
+   *
+   * ## ⚠️ 窄屏：容器查询用 JS 量，不用 CSS
+   *
+   * 判据是「**这个面板自己多宽**」而不是「窗口多宽」（设置面板宽度 ≠ 窗口宽度）。
+   * 但两屏切换要跟「右栏显示详情 / 表单 / 空态」组合，用 CSS 类表达是 2×3 六种组合，
+   * 容易写错 ⇒ 用 ResizeObserver 量到一个 `narrow` 布尔，模板里直接判。
+   *
+   * ⚠️ **不用 `position: absolute` 覆盖层**（v3 稿踩过，见 #373）：
+   *    覆盖层要一个 `position: relative` 的祖先，而那个祖先同时挂 `container-type`
+   *    ⇒ 容器查询查不到自己 ⇒ 包含块跑到整个窗口。两屏切换只切 `display`，没这回事。
+   *
+   * ## 组件纪律
+   *
+   * 零 scoped CSS · 全 shadcn + Tailwind · 文案全走 `t()`。
+   * 裸元素（`<button>` / `<input>` / `<textarea>` / `<select>`）会被 `check:tokens` 拦（基线制）
+   * ⇒ 列表行 / 图标钮一律用 `Button`，chips 里的文字入口用 `Input` 压扁。
    */
   import { ipc } from "$lib/ipc";
   // ⭐ 头像规则**共用**主界面那一份 —— 不要两边各写一遍
@@ -34,6 +67,15 @@
   import { filterAndSortAgents, resolveSelected } from "./partners-logic";
   import { t } from "$lib/i18n/index.svelte";
   import type { DiscoveredAgent, Personality } from "$lib/ipc/contract";
+
+  import * as Card from "$lib/components/ui/card/index.js";
+  import * as Dialog from "$lib/components/ui/dialog/index.js";
+  import * as Avatar from "$lib/components/ui/avatar/index.js";
+  import * as ToggleGroup from "$lib/components/ui/toggle-group/index.js";
+  import { Button } from "$lib/components/ui/button/index.js";
+  import { Input } from "$lib/components/ui/input/index.js";
+  import { Badge } from "$lib/components/ui/badge/index.js";
+  import { Plus, X, ChevronLeft, Pencil } from "@lucide/svelte";
 
   /**
    * ⭐ **列表的唯一事实源在 workbench store 里**，本组件不发 `listAgents`。
@@ -51,7 +93,7 @@
 
   /* ══════════ 个性底色：4 个对立轴 ══════════
      ⚠️ 「不选」是有意义的选项（= 没有先验设定，全靠 SELF 长），**不是漏填**。
-     所以每轴是三态（左 / 不选 / 右），不是 radio。 */
+     所以每轴是三态（左 / 不预设 / 右），不是 radio。 */
 
   type AxisKey = "expressiveness" | "thinking" | "posture" | "temperament";
 
@@ -107,65 +149,77 @@
     warm: () => t().settings.warm,
   };
 
-  /** 把一个 agent 的 personality 摊成显示用的标签列表（顺序固定：四轴 → 自定义） */
-  function personalityLabels(p: Personality): string[] {
-    const out: string[] = [];
-    for (const k of ["expressiveness", "thinking", "posture", "temperament"] as const) {
-      const v = p[k];
-      if (v) out.push(AXIS_LABELS[v]?.() ?? v);
-    }
-    // ⭐ 评价标签**全都要**（原来只取第一个，其余会丢）
-    if (p.tags?.length) out.push(...p.tags);
-    return out;
+  /** 一个 personality 的单轴显示文案（没设 ⇒ `undefined`，渲染层自己决定写什么） */
+  function axisLabel(p: Personality | undefined, key: AxisKey): string | undefined {
+    const v = p?.[key];
+    if (!v) return undefined;
+    return AXIS_LABELS[v]?.() ?? v;
   }
 
-  /* ══════════ 状态 ══════════ */
+  /**
+   * 把 personality 摊成一行短标签 —— **只给列表第二行用**。
+   *
+   * ⚠️ 跟详情里的「四轴逐行」不是一个东西：
+   *    列表要一行装得下（`话少 · 严谨`），详情要每轴单独一行（能看见哪轴设了）。
+   *    两个视图不同粒度，别想着抽成一个函数。
+   */
+  function personalityLine(p: Personality | undefined): string {
+    if (!p) return "";
+    const out: string[] = [];
+    for (const ax of AXES) {
+      const l = axisLabel(p, ax.key);
+      if (l) out.push(l);
+    }
+    return out.join(" · ");
+  }
 
-  type View = "list" | "create";
-
-  let view = $state<View>("list");
+  /* ══════════ 视图状态 ══════════ */
 
   /**
-   * ⭐ 通讯录视图的状态（v3 稿）
+   * 右栏显示哪一块。
    *
-   * ## 为什么 `query` / `selected` 放组件里而不是 store
-   *
-   * 这两个是**纯视图状态**（用户在不在搜、选中了谁），不是数据：
-   * 数据源是 `wb.profiles`（唯一事实源，创建/删除后一起刷新）。
-   * 视图状态跟着这个面板走 —— 换一个设置页回来重置成「没搜、没选」是对的。
-   *
-   * ⚠️ 但**派生逻辑（过滤 + 排序）是纯函数**（见下方 `visible`），可单测。
+   * ⚠️ 跟 `narrowScreen` 是**两个维度**，别混成一个（这一版之前混过一次）：
+   *    宽屏下三块都摆得下（只是右栏内容变），窄屏下一次只有一屏。
    */
+  type RightPane = "detail" | "form" | "empty";
+  let rightPane = $state<RightPane>("empty");
+
+  /**
+   * 窄屏时在**哪一屏**（列表 / 详情）。
+   *
+   * ⚠️ 为什么不能直接用 `selected` 判：
+   *    「选中了谁」和「现在看哪屏」是两个东西 —— 按「‹ 返回列表」只该换屏，
+   *    **不该清掉选中**（否则回来时详情是空的，用户得再点一次同一个人）。
+   */
+  let narrowScreen = $state<"list" | "detail">("list");
+
   let query = $state("");
   let selected = $state<string | null>(null);
 
   /**
-   * 窄屏（单栏）时是否在「详情屏」。宽屏下这个值不起作用。
+   * 容器宽度（像素）+ 窄屏判定。
    *
-   * ## ⚠️ 为什么不能直接用 `selected` 判
-   *
-   * 窄屏是**两屏切换**（列表 ⇄ 详情），所以「选中了谁」和「现在看哪屏」
-   * 是**两个东西**：按「‹ 返回列表」只该换屏，**不该清掉选中** ——
-   * 否则回来时详情是空的，用户得再点一次同一个人。
-   *
-   * ⚠️ **不用 absolute 覆盖层**（v3 踩过的坑，见 #373）：
-   *    覆盖层要一个 `position: relative` 的祖先，而那个祖先同时挂着
-   *    `container-type` ⇒ 容器查询查不到自己 ⇒ 包含块跑到整个窗口去了。
-   *    两屏切换只切 `display`，没有包含块这回事。
+   * ⚠️ 用 ResizeObserver 而不是媒体查询：判据是「**这个面板自己多宽**」，
+   *    设置面板宽度 ≠ 窗口宽度（面板上限 1120，窗口宽时面板不跟着变）。
    */
-  let detailOpen = $state(false);
+  let containerEl = $state<HTMLElement | null>(null);
+  let containerW = $state(0);
+  /** 切单栏的阈值 —— 内容区 620（双栏时列表 300 + gap 16，再窄详情就挤了） */
+  const NARROW_AT = 620;
+  const narrow = $derived(containerW > 0 && containerW < NARROW_AT);
 
-  /**
-   * 正在改昵称的那个人（`null` = 没在改）。
-   *
-   * ⚠️ 用 id 而不是 bool + 另一个字段：**"在改谁"和"改什么"是两件事**，
-   *    但"在改谁"只能有一个，所以一个 id 就够。
-   */
-  let renamingId = $state<string | null>(null);
-  /** 编辑框里的草稿（回车/失焦时提交） */
-  let renameDraft = $state("");
-  /** 提交中（防连点 + 让按钮显示忙态） */
-  let renameBusy = $state(false);
+  $effect(() => {
+    const el = containerEl;
+    if (!el) return;
+    const ro = new ResizeObserver(([entry]) => {
+      containerW = entry.contentRect.width;
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  });
+
+  /** 窄屏下详情卡要不要显示（宽屏下永远显示，这一条不起作用） */
+  const showRight = $derived(!narrow || narrowScreen === "detail");
 
   // 列表三态：加载中 / 有数据 / 出错。⚠️ 三者互斥，不能合并。
   // ⭐ 全部来自 store（**不自己发 IPC**）
@@ -182,12 +236,26 @@
   /** 右栏要显示谁 —— 选中的人（或 null）。
    *  ⚠️ 选中的人被移除后会返回 null（安静退回空态，不留幽灵）。 */
   const detail = $derived(resolveSelected(agents, selected));
-  /** 窄屏该不该显示详情屏 —— `!!detail` 兜一道：选中的人没了（被移除）就自动退回列表 */
-  const showDetail = $derived(!!detail && detailOpen);
+
   const loaded = $derived(wb.agentsLoaded);
   const loadError = $derived(wb.agentsError || null);
 
-  // 创建表单
+  /* ══════════ 昵称就地改 ══════════ */
+
+  /**
+   * 正在改昵称的那个人（`null` = 没在改）。
+   *
+   * ⚠️ 用 id 而不是 bool + 另一个字段：**「在改谁」和「改什么」是两件事**，
+   *    但「在改谁」只能有一个，所以一个 id 就够。
+   */
+  let renamingId = $state<string | null>(null);
+  let renameDraft = $state("");
+  let renameBusy = $state(false);
+
+  /** 提交中（防连点 + 让按钮显示忙态） */
+
+  /* ══════════ 创建表单 ══════════ */
+
   let newId = $state("");
   let newNick = $state("");
   let picked = $state<Record<AxisKey, "left" | "right" | null>>({
@@ -195,6 +263,16 @@
     thinking: null,
     posture: null,
     temperament: null,
+  });
+
+  /** 四轴选中的那一串文案（给创建前二次确认弹窗用，顺序跟 AXES 一致） */
+  const pickedLabels = $derived.by((): string[] => {
+    const out: string[] = [];
+    for (const ax of AXES) {
+      const side = picked[ax.key];
+      if (side) out.push(side === "left" ? ax.left.label() : ax.right.label());
+    }
+    return out;
   });
   /**
    * 评价标签 —— ⚠️ **标准 Tag Input**（UI Anatomy `#tag-input` / Material Chips）：
@@ -218,8 +296,14 @@
   let deleteBusy = $state(false);
   let deleteError = $state<string | null>(null);
 
-  /** 删除后的一次性提示（「已移进回收站」） */
+  /** 删除 / 改名后的一次性提示 */
   let toast = $state<string | null>(null);
+  let toastTimer: ReturnType<typeof setTimeout> | null = null;
+  function say(msg: string, ms = 3000) {
+    toast = msg;
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => (toast = null), ms);
+  }
 
   /* ══════════ 加载 ══════════ */
 
@@ -254,42 +338,6 @@
     return null;
   });
 
-
-  /* ══════════ 评价标签（按码点算，不是 UTF-16 码元）══════════ */
-
-  /** 单个标签的字数上限 */
-  const TAG_ONE_MAX = 5;
-  /** 标签个数上限 */
-  const TAG_MAX = 5;
-
-  const tagDraftLen = $derived([...tagDraft].length);
-
-  /**
-   * 申请表编号（表头右上角那个 `No. 20261025-01`）。
-   *
-   * ⚠️ 纯**视觉**——它不代表任何真实登记序号（我们没这个概念）。
-   *   像真表格有编号，是为了让「填一张表」的感觉成立；
-   *   **别真去后端生成序号**（那是为了装饰而加机制）。
-   */
-  const docNo = $derived.by(() => {
-    const d = new Date();
-    const ymd =
-      String(d.getFullYear()) +
-      String(d.getMonth() + 1).padStart(2, "0") +
-      String(d.getDate()).padStart(2, "0");
-    return `${ymd}-01`;
-  });
-
-  /**
-   * ⚠️ **不预截断**（2026-10-25 煊：哪有输完帮用户截断的）。
-   *
-   * 打第 6 个字**就该看到那个字**，同时提示变红 —— 他才知道自己超了、才能自己删。
-   * 偷偷吞掉输入 = 用户以为自己打进去了，实际没有（**最糟的一种**：
-   * 既没提示，结果又和他想的不一样）。
-   */
-  const tagDraftTooLong = $derived(tagDraftLen > TAG_ONE_MAX);
-  const tagsFull = $derived(tags.length >= TAG_MAX);
-
   /**
    * 昵称校验 —— ⚠️ **必填**（2026-10-25 煊定）。
    * 工牌和左栏头像都取它；没有它左栏一排 id 看不出谁是谁。
@@ -306,70 +354,27 @@
     newId.trim().length > 0 && newNick.trim().length > 0 && idError === null && nickError === null,
   );
 
-  /* ══════════ 工牌实时数据 ══════════ */
+  /* ══════════ 评价标签（按码点算，不是 UTF-16 码元）══════════ */
+
+  /** 单个标签的字数上限 */
+  const TAG_ONE_MAX = 5;
+  /** 标签个数上限 */
+  const TAG_MAX = 5;
+
+  const tagDraftLen = $derived([...tagDraft].length);
 
   /**
-   * ⭐ 头像取**昵称**（昵称必填），规则跟主界面**共用** `avatarOf`。
+   * ⚠️ **不预截断**（2026-10-25 煊：哪有输完帮用户截断的）。
    *
-   * ⚠️ 我第一版写的是 `id[0].toUpperCase()` —— 那样「er」显示「E」
-   * 而主界面显示「er」，**同一个 agent 在两处长得不一样**（煊指出）。
+   * 打第 6 个字**就该看到那个字**，同时提示变红 —— 他才知道自己超了、才能自己删。
+   * 偷偷吞掉输入 = 用户以为自己打进去了，实际没有（**最糟的一种**：
+   * 既没提示，结果又和他想的不一样）。
    */
-  const avatarChar = $derived(avatarOf(newNick.trim() || newId.trim()));
+  const tagDraftTooLong = $derived(tagDraftLen > TAG_ONE_MAX);
+  const tagsFull = $derived(tags.length >= TAG_MAX);
 
-  const badgeNick = $derived(
-    newNick.trim() || newId.trim() || t().settings.badgeUnnamed,
-  );
-
-  /** 已选的标签（按轴顺序 + 自定义放最后） */
-  const pickedLabels = $derived.by((): string[] => {
-    const out: string[] = [];
-    for (const ax of AXES) {
-      const side = picked[ax.key];
-      if (side) out.push(side === "left" ? ax.left.label() : ax.right.label());
-    }
-
-    return out;
-  });
-
-  /* ══════════ 3D 倾斜 ══════════
-     ⭐ 用 CSS 变量而不是直接写 style.transform：
-     "回正"就是清空变量、CSS 默认值 0deg 生效 —— JS 不负责恢复，少一处状态。 */
-
-  const MAX_TILT = 12; // 度。超过 15 会失真（果冻感）
-
-  let badgeEl = $state<HTMLElement | null>(null);
-
-  function onBadgeMove(e: MouseEvent) {
-    const el = badgeEl;
-    if (!el) return;
-    // 尊重「减少动效」偏好 —— 不接管
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-
-    const r = el.getBoundingClientRect();
-    const px = (e.clientX - r.left) / r.width;
-    const py = (e.clientY - r.top) / r.height;
-
-    // 鼠标在右 ⇒ 右边被压下去 ⇒ rotateY 正；鼠标在上 ⇒ 上边翘起 ⇒ rotateX 负
-    el.style.setProperty("--rx", `${(-(py - 0.5) * 2 * MAX_TILT).toFixed(2)}deg`);
-    el.style.setProperty("--ry", `${((px - 0.5) * 2 * MAX_TILT).toFixed(2)}deg`);
-    el.style.setProperty("--mx", `${(px * 100).toFixed(1)}%`);
-    el.style.setProperty("--my", `${(py * 100).toFixed(1)}%`);
-  }
-
-  function onBadgeEnter() {
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    badgeEl?.classList.add("tilting");
-  }
-
-  function onBadgeLeave() {
-    const el = badgeEl;
-    if (!el) return;
-    el.classList.remove("tilting");
-    el.style.removeProperty("--rx");
-    el.style.removeProperty("--ry");
-    el.style.removeProperty("--mx");
-    el.style.removeProperty("--my");
-  }
+  /** 新建表单里的实时头像 —— `avatarOf` 跟主界面共用 */
+  const formAvatar = $derived(avatarOf(newNick.trim() || newId.trim()));
 
   /* ══════════ 创建 ══════════ */
 
@@ -383,6 +388,35 @@
     tagHintIsErr = false;
     createError = null;
     confirmOpen = false;
+  }
+
+  /** 点「+」—— 右栏变成表单（列表不动，左栏还看得见） */
+  function openCreate() {
+    resetForm();
+    rightPane = "form";
+    narrowScreen = "detail"; // 窄屏：进右栏那一屏
+    selected = null;
+    renamingId = null;
+  }
+
+  /** 取消 / 建完 —— 回到「没选人」的空态 */
+  function cancelCreate() {
+    resetForm();
+    rightPane = "empty";
+    narrowScreen = "list";
+  }
+
+  /** 点列表行 —— 右栏显示这个人 */
+  function selectAgent(id: string) {
+    selected = id;
+    rightPane = "detail";
+    narrowScreen = "detail";
+    renamingId = null;
+  }
+
+  /** 窄屏「‹ 返回列表」—— **只换屏，不清选中** */
+  function backToList() {
+    narrowScreen = "list";
   }
 
   /* ══════════ 评价标签 —— 标准 Tag Input ══════════
@@ -490,7 +524,7 @@
     }
   }
 
-  /* ══════════ 删除（移进回收站）══════════ */
+  /* ══════════ 昵称就地改 ══════════ */
 
   /**
    * ⭐ 开始改昵称 —— 点名字进编辑态。
@@ -525,15 +559,11 @@
     try {
       await ipc.call("updateAgentNickname", { id, nickname: next });
       cancelRename();
-      toast = t().settings.toastRenamed(next);
+      say(t().settings.toastRenamed(next));
       // ⭐ 刷 store —— 左栏和这里同时更新（一处刷新两处都变）
       await wb.loadAgents();
-      setTimeout(() => (toast = null), 3000);
     } catch (e) {
-      toast = t().settings.toastRenameFailed(
-        e instanceof Error ? e.message : String(e),
-      );
-      setTimeout(() => (toast = null), 4000);
+      say(t().settings.toastRenameFailed(e instanceof Error ? e.message : String(e)), 4000);
     } finally {
       renameBusy = false;
     }
@@ -563,6 +593,8 @@
     }
   }
 
+  /* ══════════ 移除（移进回收站）══════════ */
+
   function openDelete(a: { id: string; name: string }): void {
     // 记忆大小拿不到真实值（前端不知道 memory.redb 多大）⇒ 不显示具体数字
     // ⚠️ 不编数字。这里只说「它的全部记忆」，不给假的大小。
@@ -585,28 +617,17 @@
             否则列表回到去之后，选中的 id 还指着一个不存在的人。 */
       if (selected === target.id) {
         selected = null;
-        detailOpen = false;
+        rightPane = "empty";
+        narrowScreen = "list";
       }
-      toast = t().settings.toastDeleted(target.name);
+      say(t().settings.toastDeleted(target.name));
       // ⭐ 刷 store —— 左栏和这里同时更新
       await wb.loadAgents();
-      // 提示 3 秒后自己消失
-      setTimeout(() => (toast = null), 3000);
     } catch (e) {
       deleteError = e instanceof Error ? e.message : String(e);
     } finally {
       deleteBusy = false;
     }
-  }
-
-  function openCreate() {
-    resetForm();
-    view = "create";
-  }
-
-  function backToList() {
-    resetForm();
-    view = "list";
   }
 
   /** 把 form 状态装成契约要的 `Personality`（缺省项**不写空串**） */
@@ -633,14 +654,19 @@
     creating = true;
     createError = null;
     try {
+      const created = newId.trim();
       await ipc.call("createAgent", {
-        id: newId.trim(),
+        id: created,
         // ⚠️ 必填，不再是条件展开
         nickname: newNick.trim(),
         ...(buildPersonality() ? { personality: buildPersonality() } : {}),
       });
       confirmOpen = false;
-      backToList();
+      resetForm();
+      // ⭐ 建完右栏直接显示新伙伴的详情（不是退回空态，也不是回到列表）
+      selected = created;
+      rightPane = "detail";
+      narrowScreen = "detail";
       // ⭐ 刷 store —— 左栏和本节列表是**同一份数据**，一次刷新两处都更新
       await wb.loadAgents();
     } catch (e) {
@@ -651,1542 +677,531 @@
   }
 </script>
 
-<!-- ══════════ 列表 ══════════ -->
-{#if view === "list"}
-  <!-- ⭐ 根容器：撑满 .main 的高度。
-       ⚠️ 不写死 min-height —— 煊 2026-11-10：
-       「不要怕空 应该撑满就撑满。现在 东西少而已，将来会变多的。」
-       东西少的时候留白是对的，但不能靠固定高度把面板钉死。 -->
-  <div class="partners-root">
-  <div class="head">
-    <h2>{t().settings.navPartners}</h2>
-    <p class="sub">{t().settings.partnersSub}</p>
-    <button class="btn primary" data-testid="partner-new" onclick={openCreate}>
-      + {t().settings.newPartner}
-    </button>
-  </div>
-
-  {#if !loaded}
-    <!-- ① 还在找 -->
-    <div class="state" data-testid="partners-loading">{t().settings.partnersLoading}</div>
-  {:else if loadError}
-    <!-- ② 找失败了 —— 如实说，别装成"没有" -->
-    <div class="state err" data-testid="partners-error">
-      {t().settings.partnersError(loadError)}
-      <button class="btn" onclick={() => void reload()}>{t().settings.partnersRetry}</button>
+<!--
+  ⚠️ 根给了 `flex-1` —— 它是 `.main`（flex column，`overflow-y-auto`）的唯一子元素。
+     不写的话双栏高度靠内容撑，列表里的「滚动」就永远不会发生。
+-->
+<div class="flex min-h-0 flex-1 gap-4" bind:this={containerEl}>
+  <!-- ══════════════ 左：列表卡 ══════════════ -->
+  <!--
+    ⚠️ `py-0` 覆盖 Card 默认的 `py-(--card-spacing)` —— 列表内部**不套 20px**
+       （否则每行缩在中间 = 卡中卡的翻版）。行自己 padding 贴边。
+  -->
+  <Card.Root
+    class="flex w-[300px] shrink-0 flex-col gap-0 py-0 [--card-spacing:--spacing(4)] {showRight
+      ? ''
+      : 'w-full'} {narrow && showRight ? 'hidden' : ''}"
+  >
+    <!-- 头部：只有这一条用大内边距 -->
+    <div class="flex items-center gap-1.5 pt-3.5 pr-2 pb-2.5 pl-4">
+      <span class="text-sm font-medium">{t().settings.navPartners}</span>
+      <span class="text-muted-foreground text-xs">{visible.length}</span>
+      <Button
+        variant="ghost"
+        size="icon-xs"
+        class="ml-auto"
+        data-testid="partner-new"
+        aria-label={t().settings.newPartner}
+        title={t().settings.newPartner}
+        onclick={openCreate}
+      >
+        <Plus />
+      </Button>
     </div>
-  {:else if agents.length === 0}
-    <!-- ③ 真的一个都没有 -->
-    <div class="state" data-testid="partners-empty">{t().settings.partnersEmpty}</div>
-  {:else}
-    <!-- ⭐ 通讯录（v3 定的形 → v4 去掉卡壳）—— 一行一个人，微信 / 企业微信那种。
-         ⚠️ 不是工牌墙：卡片网格在窄屏会参差、宽屏大片留白，
-            「一行就是一行」没有重排这件事 ⇒ 响应式天然好（实测 719→320 行高不变）。
-         ⚠️⚠️ v4（#373）：**外面不再套一张卡**。
-            这个 class 上一版挂着 border + radius + container-type —— 三层都是错的：
-            设置面板自己就是一张浮起的卡（`.sheet`），里面再套一层壳 = 卡中卡；
-            而 container-type 挂在带 border 的元素上，@container 又去查它自己 ⇒
-            「容器查询查不到自己」（规则永不命中，详情跑到窗口上）。
-            现在壳和 container-type 都给了无视觉的 `.partners-root`。 -->
-    <div class="contacts" class:show-detail={showDetail}>
-      <div class="pane-left">
-        <div class="search">
-          <input
-            type="search"
-            data-testid="partner-search"
-            placeholder={t().settings.partnersSearch}
-            bind:value={query}
-          />
-        </div>
 
-        <div class="plist" data-testid="partner-list">
-          {#each visible as a (a.id)}
-            {@const name = a.nickname || a.id}
-            <!-- ⭐ 第二行：个性底色 + 评价（v3 稿有，上一版漏了 —— 只渲染了名字） -->
-            {@const traits = a.personality ? personalityLabels(a.personality) : []}
-            <button
-              class="prow"
-              class:sel={selected === a.id}
-              data-testid="partner-{a.id}"
-              onclick={() => {
-                selected = a.id;
-                detailOpen = true;
-              }}
-            >
-              <span class="rav">{avatarOf(name)}</span>
-              <span class="rbody">
-                <span class="rline">
-                  <span class="rname">{name}</span>
-                  <!-- ⚠️ 昵称跟 id 相同 ⇒ 不重复显示 id（"adai adai" 是噪音） -->
-                  {#if a.nickname && a.nickname !== a.id}<span class="rid">{a.id}</span>{/if}
-                </span>
-                {#if traits.length}<span class="rtraits">{traits.join(" · ")}</span>{/if}
-              </span>
-            </button>
-          {:else}
-            <!-- ⚠️ 搜不到 ≠ 一个都没有 —— 这两种空必须分开说 -->
-            <div class="state" data-testid="partner-nomatch">
-              {t().settings.partnersNoMatch(query)}
-            </div>
-          {/each}
-        </div>
+    <!-- 搜索 -->
+    {#if loaded && !loadError && agents.length > 0}
+      <div class="px-3 pb-2.5">
+        <Input
+          type="search"
+          class="h-8"
+          data-testid="partner-search"
+          placeholder={t().settings.partnersSearch}
+          aria-label={t().settings.partnersSearch}
+          bind:value={query}
+        />
       </div>
+    {/if}
 
-      <div class="pane-right" data-testid="partner-detail">
-        {#if detail}
-          {@const name = detail.nickname || detail.id}
-          {@const traits = detail.personality ? personalityLabels(detail.personality) : []}
-          <!-- 窄屏时才有：返回列表（⚠️ 只换屏，不清选中 —— 回去时它还是选中的） -->
-          <button class="dback" onclick={() => (detailOpen = false)}>
-            ‹ {t().settings.partnersBack}
-          </button>
-
-          <div class="dbody">
-            <div class="dhead">
-              <div class="dav">{avatarOf(name)}</div>
-              <div class="dtitle">
-                {#if renamingId === detail.id}
-                <!-- 编辑态：回车提交 / Esc 取消 / 失焦提交 -->
-                <input
-                  class="dname-input"
-                  data-testid="partner-rename-input"
-                  bind:value={renameDraft}
-                  onkeydown={onRenameKey}
-                  onblur={() => void commitRename()}
-                  disabled={renameBusy}
-                  aria-label={t().settings.renameHint}
-                />
-              {:else}
-                <!-- ⚠️ 用 button 不是 div —— 键盘可达（Tab 到、回车进） -->
-                <button
-                  class="dname"
-                  data-testid="partner-rename-{detail.id}"
-                  title={t().settings.renameHint}
-                  onclick={() => startRename(detail)}
+    <!-- 行 -->
+    <div class="flex min-h-0 flex-1 flex-col gap-px overflow-y-auto px-2 pb-2.5">
+      {#if !loaded}
+        <!-- ① 还在找 —— 不假装「没有伙伴」 -->
+        <div class="text-muted-foreground px-2 py-6 text-center text-xs" data-testid="partners-loading">
+          {t().settings.partnersLoading}
+        </div>
+      {:else if loadError}
+        <!-- ② 找失败了 —— 如实说，别装成"没有" -->
+        <div class="px-2 py-6 text-center text-xs" data-testid="partners-error">
+          <p class="text-destructive">{t().settings.partnersError(loadError)}</p>
+          <Button variant="outline" size="sm" class="mt-2" onclick={() => void reload()}>
+            {t().settings.partnersRetry}
+          </Button>
+        </div>
+      {:else if agents.length === 0}
+        <!-- ③ 真的一个都没有 -->
+        <div class="text-muted-foreground px-2 py-6 text-center text-xs" data-testid="partners-empty">
+          {t().settings.partnersEmpty}
+        </div>
+      {:else}
+        {#each visible as a (a.id)}
+          {@const name = a.nickname || a.id}
+          {@const line = personalityLine(a.personality)}
+          <!--
+            ⚠️ 行用 `Button variant="ghost"` 承载，不是裸 `<button>`（check:tokens 也会拦 `<input>`），
+               也不是 `<div role="button">`（键盘要自己写）。
+            ⚠️ `h-auto` 必须显式写 —— Button 基类带 `h-8`，两行内容会被压死。
+          -->
+          <Button
+            variant="ghost"
+            class="h-auto w-full justify-start gap-2.5 px-2 py-1.5 text-left font-normal {selected ===
+            a.id
+              ? 'bg-muted'
+              : ''}"
+            data-testid="partner-{a.id}"
+            onclick={() => selectAgent(a.id)}
+          >
+            <Avatar.Root class="size-6.5 shrink-0">
+              <Avatar.Fallback class="text-[11px] font-medium">{avatarOf(name)}</Avatar.Fallback>
+            </Avatar.Root>
+            <div class="grid min-w-0 flex-1 gap-px">
+              <div class="flex min-w-0 items-baseline gap-1.5">
+                <span class="truncate text-[13px] {selected === a.id ? 'font-medium' : ''}"
+                  >{name}</span
                 >
-                  {name}<span class="pencil" aria-hidden="true">✏</span>
-                </button>
-              {/if}
-                <!-- ⚠️ 昵称跟 id 相同时不重复显示（跟左栏同一判据 —— "adai / adai" 是噪音） -->
-                {#if detail.nickname && detail.nickname !== detail.id}
-                  <div class="dmeta">{detail.id}</div>
+                <!-- ⚠️ 昵称跟 id 相同 ⇒ 不重复显示 id（"adai adai" 是噪音） -->
+                {#if a.nickname && a.nickname !== a.id}
+                  <span class="text-muted-foreground truncate text-[11px]">{a.id}</span>
                 {/if}
               </div>
-            </div>
-
-            <div class="dsec">
-              <div class="dseck">{t().settings.badgeTraits}</div>
-              <div class="dsecv" class:empty={traits.length === 0}>
-                {traits.length ? traits.join(" · ") : t().settings.badgeUnset}
-              </div>
-            </div>
-
-            <div class="dsec">
-              <div class="dseck">{t().settings.badgeTags}</div>
-              {#if detail.personality?.tags?.length}
-                <div class="chips">
-                  {#each detail.personality.tags as tag (tag)}
-                    <span class="chip">{tag}</span>
-                  {/each}
-                </div>
-              {:else}
-                <div class="dsecv empty">{t().settings.badgeUntagged}</div>
+              {#if line}
+                <span class="text-muted-foreground truncate text-[11.5px]">{line}</span>
               {/if}
             </div>
-
-            <div class="dactions">
-              <button
-                class="btn danger"
-                data-testid="partner-del-{detail.id}"
-                onclick={() => openDelete({ id: detail.id, name })}
-              >
-                {t().settings.partnerRemove}
-              </button>
-            </div>
-          </div>
+          </Button>
         {:else}
-          <div class="dempty" data-testid="partner-detail-empty">
-            <!-- ⚠️ 单色 SVG，不用 emoji —— 彩色 emoji 在深色主题下会跳色（v2 稿定的） -->
-            <svg
-              class="dempty-ic"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.4"
-              stroke-linecap="round"
-              aria-hidden="true"
-            >
-              <circle cx="12" cy="8" r="3.6" />
-              <path d="M4.5 20c0-3.6 3.4-6 7.5-6s7.5 2.4 7.5 6" />
-            </svg>
-            {t().settings.partnersPickOne}
+          <!-- ⚠️ 搜不到 ≠ 一个都没有 —— 这两种空必须分开说 -->
+          <div class="text-muted-foreground px-2 py-6 text-center text-xs" data-testid="partner-nomatch">
+            {t().settings.partnersNoMatch(query)}
           </div>
-        {/if}
-      </div>
+        {/each}
+      {/if}
     </div>
-  {/if}
-  </div>
+  </Card.Root>
 
-<!-- ══════════ 创建 ══════════ -->
-{:else}
-  <!-- ⚠️ 这里必须包一层 flex column：`.main` 是 `overflow:auto`，
-       直接放 head/split/foot 的话，内容一多 foot 就被推到下面看不见了
-       （2026-10-25 煊：「提交取消跑下面去了」）。
-       ⇒ `.scroll` 内部滚动，`.foot` 永远贴底。 -->
-  <div class="create">
-    <div class="head">
-      <h2>{t().settings.createTitle}</h2>
-      <!-- ⚠️ 这句约束**只在这里说一次**。
-           2026-10-25 踩过：标题下一处 + 表格签署栏一处 = 说两遍（煊指出了）。
-           签署栏已经删掉（「申请人：你 / 日期：今天」纯装饰，没人要看），
-           这句是真实约束（id 和个性底色确实改不了），所以留在这里。 -->
-      <p class="sub">{t().settings.createSub}</p>
-      <button class="btn" onclick={backToList}>{t().settings.back}</button>
-    </div>
-
-    <div class="scroll">
-      <div class="split">
-    <!-- ⭐ **入职申请表** —— 表格线是这张表的核心视觉（v2 稿）。
-         ⚠️ 但**不为像表而加无用字段**：工号/部门/入职日期对人类员工成立、对 agent 不成立。
-         这张表只有三样真东西：它叫什么、你怎么叫它、它什么样。 -->
-    <div class="doc" data-testid="apply-doc">
-      <!-- 表头：标题 + 副标题 + 编号 -->
-      <div class="doc-head">
-        <div class="doc-title">{t().settings.docTitle}</div>
-        <div class="doc-sub">{t().settings.docSub}</div>
-        <div class="doc-no" data-testid="doc-no">{t().settings.docNo(docNo)}</div>
+  <!-- ══════════════ 右：详情 / 表单 / 空态 ══════════════ -->
+  <Card.Root
+    class="flex min-h-0 min-w-0 flex-1 flex-col gap-0 px-(--card-spacing) [--card-spacing:--spacing(5)] {showRight
+      ? ''
+      : 'hidden'}"
+  >
+    <!-- 窄屏才有：返回列表（⚠️ 只换屏，不清选中） -->
+    {#if narrow && rightPane !== "empty"}
+      <div class="px-3 pt-2.5">
+        <Button variant="ghost" size="sm" class="-ml-1" onclick={backToList}>
+          <ChevronLeft />
+          {t().settings.navPartners}
+        </Button>
       </div>
+    {/if}
 
-      <!-- 一 · 身份 -->
-      <div class="doc-sec">
-        <div class="doc-sec-h">{t().settings.idSection}</div>
+    {#if rightPane === "form"}
+      <!-- ──────── 新建（右栏内联） ──────── -->
+      <div class="flex min-h-0 flex-1 flex-col gap-4">
+        <div class="flex items-center gap-2">
+          <span class="text-sm font-medium">{t().settings.createTitle}</span>
+        </div>
 
-        <div class="row">
-          <div class="rk">{t().settings.rowId} <span class="req">*</span></div>
-          <div class="rv">
-            <input
-              class="input"
-              class:bad={idError !== null}
+        <!--
+          ⭐ 极简工牌预览：40px 头像 + 昵称 + 标识，昵称一改它就变。
+             上一版是一整张「LEGION 工牌」卡片（表格线 + 编号 + 暖橙渐变）——
+             意图是对的（回答「我填的这个看起来是谁」），但形式太重，
+             跟这个家族的 flat 卡片打架。
+        -->
+        <div class="bg-muted flex items-center gap-3 rounded-lg px-3.5 py-3">
+          <Avatar.Root class="size-10 shrink-0">
+            <Avatar.Fallback class="font-medium" data-testid="badge-avatar">{formAvatar}</Avatar.Fallback>
+          </Avatar.Root>
+          <div class="flex min-w-0 flex-col gap-px">
+            <span class="truncate text-sm font-medium" data-testid="badge-nick">
+              {newNick.trim() || newId.trim() || t().settings.badgeUnnamed}
+            </span>
+            <span class="text-muted-foreground truncate font-mono text-[11.5px]" data-testid="badge-id">
+              {newId.trim() || "—"}
+            </span>
+          </div>
+        </div>
+
+        <!-- 表单本体（唯一滚动区） -->
+        <div class="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto">
+          <!-- 昵称 -->
+          <div class="flex flex-col gap-1.5">
+            <label class="text-[12.5px] font-medium" for="in-nick">
+              {t().settings.nickLabel}
+              <span class="text-destructive">*</span>
+            </label>
+            <Input
+              id="in-nick"
+              class={nickError ? "border-destructive" : ""}
+              data-testid="in-nick"
+              bind:value={newNick}
+              placeholder={t().settings.nickPlaceholder}
+              autocomplete="off"
+            />
+            <p class="text-muted-foreground text-[11.5px] {nickError ? 'text-destructive' : ''}">
+              {#if nickError}
+                {nickError}
+              {:else if newNick.trim()}
+                {t().settings.nickAvatarHint(formAvatar)}
+              {:else}
+                {t().settings.nickHint}
+              {/if}
+            </p>
+          </div>
+
+          <!-- 标识 -->
+          <div class="flex flex-col gap-1.5">
+            <label class="text-[12.5px] font-medium" for="in-id">
+              {t().settings.rowId}
+              <span class="text-destructive">*</span>
+            </label>
+            <Input
+              id="in-id"
+              class={idError ? "border-destructive" : ""}
               data-testid="in-id"
               bind:value={newId}
               placeholder={t().settings.idPlaceholder}
               autocomplete="off"
               spellcheck="false"
             />
-            <div class="hint" class:err={idError !== null}>
+            <p class="text-muted-foreground text-[11.5px] {idError ? 'text-destructive' : ''}">
               {idError ?? t().settings.idHint}
+            </p>
+          </div>
+
+          <!-- 个性底色 -->
+          <div class="flex flex-col gap-1.5">
+            <span class="text-[12.5px] font-medium">{t().settings.personalitySection}</span>
+            <p class="text-muted-foreground -mt-0.5 text-[11.5px]">
+              {t().settings.personalityDesc}
+            </p>
+            <div class="mt-1 flex flex-col gap-2">
+              {#each AXES as ax (ax.key)}
+                <!--
+                  ⭐ 三态（左 / 右 / 不预设）用 ToggleGroup 承载 —— 顺手拿到方向键切换。
+                  ⚠️ `spacing={2}` 必须有：默认 `spacing=0` 会走「连体分段」那套
+                     class（`rounded-none` + `border-l-0`），三个胶囊会被粘成一片。
+                -->
+                <div class="flex items-center gap-3">
+                  <span class="text-muted-foreground w-[52px] shrink-0 text-[12.5px]">{ax.name()}</span>
+                  <ToggleGroup.Root
+                    type="single"
+                    value={picked[ax.key] ?? "none"}
+                    onValueChange={(v) =>
+                      (picked[ax.key] = v === "none" || !v ? null : (v as "left" | "right"))}
+                    spacing={2}
+                    class="bg-muted rounded-lg p-0.5"
+                    data-testid="axis-{ax.key}"
+                  >
+                    <ToggleGroup.Item
+                      value="left"
+                      size="sm"
+                      class="data-[state=on]:bg-background data-[state=on]:text-foreground data-[state=on]:shadow-xs"
+                      >{ax.left.label()}</ToggleGroup.Item
+                    >
+                    <ToggleGroup.Item
+                      value="right"
+                      size="sm"
+                      class="data-[state=on]:bg-background data-[state=on]:text-foreground data-[state=on]:shadow-xs"
+                      >{ax.right.label()}</ToggleGroup.Item
+                    >
+                    <ToggleGroup.Item
+                      value="none"
+                      size="sm"
+                      class="data-[state=on]:bg-background data-[state=on]:text-foreground data-[state=on]:shadow-xs"
+                      >{t().settings.notSet}</ToggleGroup.Item
+                    >
+                  </ToggleGroup.Root>
+                </div>
+              {/each}
             </div>
           </div>
-        </div>
 
-        <!-- 昵称 —— ⚠️ 必填（工牌和左栏头像都取它） -->
-        <div class="row">
-          <div class="rk">{t().settings.rowNick} <span class="req">*</span></div>
-          <div class="rv">
-            <input
-              id="in-nick"
-              class="input sans"
-              class:bad={nickError !== null}
-              data-testid="in-nick"
-              bind:value={newNick}
-              placeholder={t().settings.nickPlaceholder}
-              autocomplete="off"
-            />
-            <div class="hint" class:err={nickError !== null}>
-              {#if nickError}
-                {nickError}
-              {:else if newNick.trim()}
-                {t().settings.nickAvatarHint(avatarOf(newNick.trim()))}
-              {:else}
-                {t().settings.nickHint}
-              {/if}
+          <!-- 评价 —— ⭐ 标准 Tag Input：标签和输入框**同一个外框**，
+               Enter / 逗号加，Backspace 删最后一个，点 × 删。
+               ⚠️ 没有「+」按钮（那不是标准）。 -->
+          <div class="flex flex-col gap-1.5">
+            <span class="text-[12.5px] font-medium">{t().settings.customSection}</span>
+            <p class="text-muted-foreground -mt-0.5 text-[11.5px]">{t().settings.customDesc}</p>
+
+            <!--
+              ⚠️ 自己拼外框而不是用 InputGroup：这个框里既有 chips 又有输入框，
+                 InputGroup 的 h-8 会把它压死（换组件最容易丢的三样之一）。
+            -->
+            <div
+              class="border-input focus-within:border-ring focus-within:ring-ring/50 flex min-h-8 flex-wrap items-center gap-1 rounded-lg border bg-transparent px-2 py-1.5 transition-colors focus-within:ring-3 {tagDraftTooLong
+                ? 'border-destructive'
+                : ''}"
+              data-testid="chips"
+            >
+              {#each tags as tag, i (tag + i)}
+                <Badge variant="secondary" class="gap-0 pr-0.5">
+                  {tag}
+                  <!--
+                    ⚠️ 用 `Button` 但把尺寸压到 3.5（14px）—— `icon-xs` 是 24px，
+                       会把 20px 高的 Badge 撑开。所有基类尺寸都要显式覆盖。
+                  -->
+                  <Button
+                    variant="ghost"
+                    size="icon-xs"
+                    class="text-muted-foreground hover:text-foreground size-3.5 min-w-0 rounded-sm p-0 hover:bg-transparent"
+                    data-testid="tag-rm-{i}"
+                    aria-label={t().settings.tagRemove(tag)}
+                    title={t().settings.tagRemove(tag)}
+                    onclick={() => removeTag(i)}
+                  >
+                    <X class="size-3" />
+                  </Button>
+                </Badge>
+              {/each}
+              <!--
+                ⚠️ 用 `Input` 但把它的「独立控件」那套全压掉：`h-8` / `border` /
+                   `rounded-lg` / `px-2.5` / `focus-visible:ring` 一个不留。
+                   它在这里是 chips 容器里的**一行文字入口**（跟着 chips 流），
+                   不是表单控件 —— 保留任何一项都会把 chips 框撑变形。
+                   （裸 `<input>` 同样会被 check:tokens 拦，不是只有 `<button>`。）
+              -->
+              <Input
+                class="placeholder:text-muted-foreground h-6 min-w-20 flex-1 rounded-none border-0 bg-transparent px-0 py-0 focus-visible:ring-0 md:text-sm"
+                data-testid="in-tag"
+                bind:value={tagDraft}
+                oninput={onTagInput}
+                onkeydown={onTagKeydown}
+                onpaste={onTagPaste}
+                placeholder={tagsFull ? t().settings.tagFull(TAG_MAX) : t().settings.customPlaceholder}
+                disabled={tagsFull}
+                aria-label={t().settings.customSection}
+                autocomplete="off"
+              />
             </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- 二 · 个性底色 -->
-      <div class="doc-sec">
-        <div class="doc-sec-h">{t().settings.personalitySection}</div>
-        <div class="row">
-          <div class="rk"></div>
-          <div class="rv">
-            <div class="hint" style="margin:0 0 6px">{t().settings.personalityDesc}</div>
-            <div class="axes">
-          {#each AXES as ax (ax.key)}
-            <div class="axis">
-              <div class="aname">{ax.name()}</div>
-              <div class="aopts">
-                {#each [{ side: "left" as const, label: ax.left.label() }, { side: "right" as const, label: ax.right.label() }] as o (o.side)}
-                  <button
-                    class="opt"
-                    class:on={picked[ax.key] === o.side}
-                    data-testid="axis-{ax.key}-{o.side}"
-                    onclick={() =>
-                      (picked[ax.key] = picked[ax.key] === o.side ? null : o.side)}
-                  >{o.label}</button>
-                {/each}
-              </div>
-              <span class="astate" class:set={picked[ax.key] !== null}>
-                {picked[ax.key] === null ? t().settings.notSet : t().settings.isSet}
-              </span>
-            </div>
-            {/each}
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- 三 · 评价 —— ⭐ 标准 Tag Input：
-           标签和输入框**同一个外框**，Enter / 逗号加，Backspace 删最后一个，点 × 删。
-           ⚠️ 没有「+」按钮（那不是标准）。 -->
-      <div class="doc-sec">
-        <div class="doc-sec-h">{t().settings.customSection}</div>
-        <div class="row">
-          <div class="rk">{t().settings.rowTags}</div>
-          <div class="rv">
-            <div class="hint" style="margin:0 0 6px">{t().settings.customDesc}</div>
-
-        <div class="chips" class:bad={tagDraftTooLong} data-testid="chips">
-          <ul class="chips-list" role="list">
-            {#each tags as tag, i (tag + i)}
-              <li class="tag">
-                {tag}
-                <button
-                  class="tag-x"
-                  data-testid="tag-rm-{i}"
-                  aria-label={t().settings.tagRemove(tag)}
-                  title={t().settings.tagRemove(tag)}
-                  onclick={() => removeTag(i)}
-                >
-                  <svg viewBox="0 0 8 8" fill="none" stroke="currentColor" stroke-width="1.6"
-                       stroke-linecap="round" aria-hidden="true">
-                    <path d="M1.5 1.5l5 5M6.5 1.5l-5 5"/>
-                  </svg>
-                </button>
-              </li>
-            {/each}
-          </ul>
-          <input
-            class="chips-entry"
-            data-testid="in-tag"
-            bind:value={tagDraft}
-            oninput={onTagInput}
-            onkeydown={onTagKeydown}
-            onpaste={onTagPaste}
-            placeholder={tagsFull ? t().settings.tagFull(TAG_MAX) : t().settings.customPlaceholder}
-            disabled={tagsFull}
-            aria-label={t().settings.customSection}
-            autocomplete="off"
-          />
-        </div>
             <!-- ⚠️ 提示不常驻：正常时一个字都不显示 -->
             {#if tagHintText}
-              <div class="chips-hint" class:err={tagHintIsErr} data-testid="tag-hint">{tagHintText}</div>
+              <p class="text-[11.5px] {tagHintIsErr ? 'text-destructive' : 'text-muted-foreground'}" data-testid="tag-hint">
+                {tagHintText}
+              </p>
             {/if}
           </div>
         </div>
-      </div>
-    </div>
 
-    <!-- ⭐ 工牌：用户填什么，它显示什么 -->
-    <aside class="badge-col">
-      <div
-        class="badge"
-        class:tilting={false}
-        bind:this={badgeEl}
-        onmouseenter={onBadgeEnter}
-        onmousemove={onBadgeMove}
-        onmouseleave={onBadgeLeave}
-        data-testid="badge"
-      >
-        <div class="shine"></div>
-        <div class="hole"></div>
-        <div class="bf">
-          <div class="bav" data-testid="badge-avatar">{avatarChar}</div>
-          <div class="bnick" class:empty={!newNick.trim() && !newId.trim()} data-testid="badge-nick">
-            {badgeNick}
-          </div>
-          <div class="bid" class:empty={!newId.trim()} data-testid="badge-id">
-            {newId.trim() ? `id ${newId.trim()}` : "id —"}
+        <!-- 底部（钉住，不跟着滚） -->
+        <div class="flex items-center gap-2 pt-1">
+          {#if createError}
+            <span class="text-destructive mr-auto text-xs">{t().settings.createFailed(createError)}</span>
+          {:else}
+            <span class="mr-auto"></span>
+          {/if}
+          <Button variant="outline" onclick={cancelCreate}>{t().settings.cancel}</Button>
+          <Button
+            data-testid="btn-create"
+            disabled={!canSubmit || creating}
+            onclick={() => (confirmOpen = true)}>{t().settings.submitApply}</Button
+          >
+        </div>
+      </div>
+    {:else if detail}
+      <!-- ──────── 详情 ──────── -->
+      {@const name = detail.nickname || detail.id}
+      <div class="flex min-h-0 flex-1 flex-col">
+        <!-- 头部 -->
+        <div class="flex items-center gap-3 pb-4">
+          <Avatar.Root class="size-10 shrink-0">
+            <Avatar.Fallback class="font-medium">{avatarOf(name)}</Avatar.Fallback>
+          </Avatar.Root>
+          <div class="flex min-w-0 flex-col gap-px">
+            {#if renamingId === detail.id}
+              <!-- 编辑态：回车提交 / Esc 取消 / 失焦提交 -->
+              <Input
+                class="h-7 w-[180px]"
+                data-testid="partner-rename-input"
+                bind:value={renameDraft}
+                onkeydown={onRenameKey}
+                onblur={() => void commitRename()}
+                disabled={renameBusy}
+                aria-label={t().settings.renameHint}
+              />
+            {:else}
+              <!-- ⚠️ 用 Button 不是 div —— 键盘可达（Tab 到、回车进） -->
+              <Button
+                variant="ghost"
+                size="sm"
+                class="group -ml-1.5 h-7 justify-start px-1.5 text-base font-medium"
+                data-testid="partner-rename-{detail.id}"
+                title={t().settings.renameHint}
+                onclick={() => startRename(detail)}
+              >
+                {name}
+                <Pencil class="size-3 opacity-0 transition-opacity group-hover:opacity-60" />
+              </Button>
+            {/if}
+            <!-- ⚠️ 昵称跟 id 相同时不重复显示（跟左栏同一判据 —— "adai / adai" 是噪音） -->
+            {#if detail.nickname && detail.nickname !== detail.id}
+              <span class="text-muted-foreground text-xs">{detail.id}</span>
+            {/if}
           </div>
         </div>
-        <div class="bb">
-          <div class="brow">
-            <span class="bk">{t().settings.badgeTraits}</span>
-            <span class="bv" class:empty={pickedLabels.length === 0} data-testid="badge-traits">
-              {pickedLabels.length ? pickedLabels.join("、") : t().settings.notSet}
-            </span>
-          </div>
-          <!-- ⭐ 评价：自己加的标签（煊说「工卡太空」⇒ 多一行填满版面） -->
-          <div class="brow">
-            <span class="bk">{t().settings.badgeTags}</span>
-            <span class="bv" class:empty={tags.length === 0} data-testid="badge-tags">
-              {tags.length ? tags.join("、") : t().settings.badgeUntagged}
-            </span>
-          </div>
-          <div class="brow">
-            <span class="bk">{t().settings.badgeJoined}</span>
-            <span class="bv">{t().settings.badgeToday}</span>
+
+        <!-- 四轴逐行 —— 把卡片宽度用起来（堆在左上角会像「内容没加载完」） -->
+        <div class="flex flex-col">
+          {#each AXES as ax (ax.key)}
+            {@const v = axisLabel(detail.personality, ax.key)}
+            <div
+              class="grid grid-cols-[88px_minmax(0,1fr)] gap-3 py-2.5 text-[13.5px] {ax.key ===
+              AXES[0].key
+                ? ''
+                : 'shadow-[0_-1px_0_var(--border)]'}"
+            >
+              <span class="text-muted-foreground text-[12.5px]">{ax.name()}</span>
+              <span class={v ? "" : "text-muted-foreground"}>{v ?? t().settings.notSet}</span>
+            </div>
+          {/each}
+        </div>
+
+        <!-- 评价 —— ⭐ 单独一块：它是**用户自由写的标签**，跟四轴（从固定选项里挑）不是一类东西 -->
+        <div class="shadow-[0_-1px_0_var(--border)] pt-2.5 pb-2.5">
+          <span class="text-muted-foreground mb-1.5 block text-[12.5px]">{t().settings.badgeTags}</span>
+          <div class="flex flex-wrap gap-1.5">
+            {#each detail.personality?.tags ?? [] as tag (tag)}
+              <Badge variant="secondary">{tag}</Badge>
+            {:else}
+              <span class="text-muted-foreground text-[13.5px]">{t().settings.badgeUntagged}</span>
+            {/each}
           </div>
         </div>
-        <div class="bfoot">LEGION</div>
-      </div>
-      </aside>
-      </div>
-    </div>
 
-    <div class="foot">
-    {#if createError}
-      <span class="cerr">{t().settings.createFailed(createError)}</span>
+        <!-- 动作（底部右下角） -->
+        <div class="mt-auto flex justify-end pt-5">
+          <Button
+            variant="destructive"
+            size="sm"
+            data-testid="partner-del-{detail.id}"
+            onclick={() => openDelete({ id: detail.id, name })}
+          >
+            {t().settings.partnerRemove}
+          </Button>
+        </div>
+      </div>
+    {:else}
+      <!-- ──────── 空态（没选人） ──────── -->
+      <div class="flex flex-1 flex-col items-center justify-center gap-2.5" data-testid="partner-detail-empty">
+        <!-- ⚠️ 单色 SVG，不用 emoji —— 彩色 emoji 在深色主题下会跳色（v2 稿定的） -->
+        <svg
+          class="text-muted-foreground size-8 opacity-50"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.4"
+          stroke-linecap="round"
+          aria-hidden="true"
+        >
+          <circle cx="12" cy="8" r="3.6" />
+          <path d="M4.5 20c0-3.6 3.4-6 7.5-6s7.5 2.4 7.5 6" />
+        </svg>
+        <span class="text-muted-foreground text-xs">{t().settings.partnersPickOne}</span>
+      </div>
     {/if}
-    <button class="btn" onclick={backToList}>{t().settings.cancel}</button>
-    <button
-      class="btn primary"
-      data-testid="btn-create"
-      disabled={!canSubmit || creating}
-      onclick={() => (confirmOpen = true)}
-      >{t().settings.submitApply}</button>
-    </div>
-  </div>
-{/if}
+  </Card.Root>
+</div>
 
-<!-- ══════════ 二次确认 ══════════ -->
-{#if confirmOpen}
-  <div class="mscrim" role="presentation">
-    <div class="modal" role="dialog" aria-modal="true">
-      <h3>{t().settings.confirmTitle}</h3>
-      <p>{t().settings.confirmBody}</p>
-      <div class="who">
-        <div>{t().settings.confirmId(newId.trim())}</div>
-        {#if newNick.trim()}<div>{t().settings.confirmNick(newNick.trim())}</div>{/if}
-        <div>
-          {pickedLabels.length
-            ? t().settings.confirmTraits(pickedLabels.join("、"))
-            : t().settings.confirmTraitsUnset}
-        </div>
-        <div>
-          {tags.length
-            ? t().settings.confirmTags(tags.join("、"))
-            : t().settings.confirmTagsUnset}
-        </div>
+<!-- ══════════ 创建前二次确认 ══════════ -->
+<Dialog.Root bind:open={confirmOpen}>
+  <Dialog.Content class="sm:max-w-md">
+    <Dialog.Header>
+      <Dialog.Title>{t().settings.confirmTitle}</Dialog.Title>
+      <Dialog.Description>{t().settings.confirmBody}</Dialog.Description>
+    </Dialog.Header>
+
+    <div class="bg-muted grid gap-1 rounded-lg p-3 text-sm">
+      <div class="text-muted-foreground">{t().settings.confirmId(newId.trim())}</div>
+      {#if newNick.trim()}
+        <div class="text-muted-foreground">{t().settings.confirmNick(newNick.trim())}</div>
+      {/if}
+      <div>
+        {pickedLabels.length
+          ? t().settings.confirmTraits(pickedLabels.join("、"))
+          : t().settings.confirmTraitsUnset}
       </div>
-      <p class="warn">{t().settings.confirmWarn}</p>
-      <div class="mact">
-        <button class="btn" onclick={() => (confirmOpen = false)}>
-          {t().settings.confirmThinkAgain}
-        </button>
-        <button class="btn primary" disabled={creating} onclick={() => void doCreate()}>
-          {creating ? t().settings.creating : t().settings.confirmOk}
-        </button>
+      <div>
+        {tags.length ? t().settings.confirmTags(tags.join("、")) : t().settings.confirmTagsUnset}
       </div>
     </div>
-  </div>
-{/if}
 
-<!-- ══════════ 删除确认 ══════════
+    <p class="text-muted-foreground text-xs">{t().settings.confirmWarn}</p>
+
+    <Dialog.Footer>
+      <Button variant="outline" onclick={() => (confirmOpen = false)}>
+        {t().settings.confirmThinkAgain}
+      </Button>
+      <Button disabled={creating} onclick={() => void doCreate()}>
+        {creating ? t().settings.creating : t().settings.confirmOk}
+      </Button>
+    </Dialog.Footer>
+  </Dialog.Content>
+</Dialog.Root>
+
+<!-- ══════════ 移除确认 ══════════
      ⚠️ 删的是**人格**（profile 里是 memory.redb），不是配置。
      所以：① 要输 id 才能删（不是点一下就删）② **明说会进回收站、能找回来**
      ⚠️ 但**不写磁盘路径**（2026-10-25 煊：技术性 tips 不上 UI）——
         用户不需要知道东西被挪到哪，只需要知道「还能找回来」。 -->
-{#if deleting}
-  <div class="mscrim" role="presentation">
-    <div class="modal" role="dialog" aria-modal="true" data-testid="delete-modal">
-      <h3>{t().settings.deleteTitle(deleting.name)}</h3>
-      <p>{t().settings.deleteBody(deleting.memory)}</p>
+<Dialog.Root open={deleting !== null} onOpenChange={(v) => { if (!v) deleting = null; }}>
+  <Dialog.Content class="sm:max-w-md" data-testid="delete-modal">
+    <Dialog.Header>
+      <Dialog.Title>{deleting ? t().settings.deleteTitle(deleting.name) : ""}</Dialog.Title>
+      <Dialog.Description>{deleting ? t().settings.deleteBody(deleting.memory) : ""}</Dialog.Description>
+    </Dialog.Header>
 
-      <p class="confirm-prompt">{t().settings.deleteConfirmPrompt}</p>
-      <input
-        class="confirm-input"
+    <div class="flex flex-col gap-1.5">
+      <label class="text-[12.5px] font-medium" for="del-confirm">
+        {t().settings.deleteConfirmPrompt}
+      </label>
+      <Input
+        id="del-confirm"
         data-testid="delete-confirm-input"
         bind:value={deleteConfirmText}
         placeholder={t().settings.deleteConfirmPlaceholder}
         autocomplete="off"
         spellcheck="false"
       />
-
-      {#if deleteError}
-        <p class="warn">{t().settings.deleteFailed(deleteError)}</p>
-      {/if}
-
-      <div class="safe-note">{t().settings.deleteSafeNote}</div>
-
-      <div class="mact">
-        <button class="btn" onclick={() => (deleting = null)}>
-          {t().settings.deleteCancel}
-        </button>
-        <button
-          class="btn danger"
-          data-testid="delete-ok"
-          disabled={deleteConfirmText.trim() !== deleting.id || deleteBusy}
-          onclick={() => void doDelete()}
-        >
-          {t().settings.deleteConfirm}
-        </button>
-      </div>
     </div>
+
+    {#if deleteError}
+      <p class="text-destructive text-xs">{t().settings.deleteFailed(deleteError)}</p>
+    {/if}
+
+    <p class="text-muted-foreground text-xs">{t().settings.deleteSafeNote}</p>
+
+    <Dialog.Footer>
+      <Button variant="outline" onclick={() => (deleting = null)}>
+        {t().settings.deleteCancel}
+      </Button>
+      <Button
+        variant="destructive"
+        data-testid="delete-ok"
+        disabled={!deleting || deleteConfirmText.trim() !== deleting.id || deleteBusy}
+        onclick={() => void doDelete()}
+      >
+        {t().settings.deleteConfirm}
+      </Button>
+    </Dialog.Footer>
+  </Dialog.Content>
+</Dialog.Root>
+
+<!-- 改名 / 移除后的一次性提示 -->
+{#if toast}
+  <div
+    class="bg-popover text-popover-foreground ring-foreground/10 fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-lg px-3.5 py-2 text-sm shadow-lg ring-1"
+    data-testid="toast"
+  >
+    {toast}
   </div>
 {/if}
-
-<!-- 删除后的一次性提示 -->
-{#if toast}
-  <div class="toast" data-testid="toast">{toast}</div>
-{/if}
-
-<style>
-  /* ══════════ 通用 ══════════ */
-  .head {
-    position: relative;
-    padding-right: 120px;
-  }
-  /* ⚠️ 跟 SettingsPanel 的 `.main h2` **同值** —— 别自己写 15px/650。
-     煊 2026-11-10：「伙伴的标题跟其他的 大小不一样」。
-     同名同语义的标题只有一个尺寸（`--fs-body` / `--fw-medium`）。 */
-  .head h2 {
-    margin: 0 0 var(--sp-1);
-    font-size: var(--fs-body);
-    font-weight: var(--fw-medium);
-    color: var(--text-1);
-  }
-  .sub {
-    margin: 0 0 var(--sp-5);
-    font-size: var(--fs-meta);
-    color: var(--text-3);
-  }
-  .head > :global(.btn),
-  .head > .btn {
-    position: absolute;
-    top: 0;
-    right: 0;
-  }
-  .btn {
-    font: inherit;
-    font-size: 12px;
-    padding: 6px 12px;
-    border-radius: var(--r-sm);
-    border: 1px solid var(--border-strong);
-    background: var(--pane-2);
-    color: var(--text-1);
-    cursor: pointer;
-  }
-  .btn:hover {
-    background: var(--hover);
-    border-color: var(--border-hi);
-  }
-  .btn.primary {
-    background: var(--accent);
-    border-color: var(--accent);
-    color: var(--on-accent);
-    font-weight: 600;
-  }
-  .btn.primary:disabled {
-    opacity: 0.45;
-    cursor: not-allowed;
-  }
-
-  /* ══════════ 列表 ══════════ */
-  .state {
-    padding: 22px 0;
-    font-size: 12px;
-    color: var(--text-3);
-  }
-  .state.err {
-    color: var(--danger);
-  }
-  .state :global(.btn) {
-    margin-left: 10px;
-  }
-
-  /* ══════════ ① 通讯录（v4 稿 · 无卡片）══════════
-     ⭐ 一行一个人。不是卡片网格 ——
-        「一行就是一行」没有重排这件事 ⇒ 响应式天然好
-        （实测 719px → 320px 行高完全不变，无横向溢出；
-          卡片网格那种是结构性问题，调 padding 救不回来）。
-
-     ## ⚠️⚠️ v4（#373）：这一节**不再套容器卡**
-
-     设置面板本身就是一张浮起的卡（`.sheet`：pane 底 + 12px 圆角 + 阴影 + 一圈 ring）。
-     上一版在里面又画了一层 `border` + `radius` ⇒ **卡中卡**
-     （煊 2026-11-10：「本来就不应该在里面搞个 card」）。
-
-     判据：**面板里的一节只允许出现「分隔手段」（一条缝 / 间距 / 底色），不允许出现「壳」。**
-     对照：同一张卡里的外观 / 快捷键 / 平台工具 / 账户都是 `.row { padding: 14px 0 }`，
-     无边框无底色 —— 伙伴这一节不该比它们多一层。
-
-     ## 分栏靠什么
-
-     一条 1px hairline（`--border-soft`）+ 选中行左侧一根 2px accent 竖条。
-     不靠底色差、不做浮起、不做圆角。
-
-     ## ⚠️⚠️ container-type 必须挂在**无视觉的容器**上
-
-     上一版挂在带 border 的 `.contacts` 上，而 `@container` 里的规则又写给它自己
-     ⇒ **容器查询查不到自己**：针对自身的规则没有祖先容器可查、永不命中
-     （`position: relative` 塌成 `static`，`display: block` 也失效），
-     而针对后代的 `absolute; inset: 0` 全都生效 ⇒ 详情跑到整个窗口上。
-
-     现在挂在 `.partners-root`（这个 div 自己没任何视觉）。 */
-  /* ⭐ 撑满 —— 让 `.contacts` 吃掉剩余高度，列表和详情各自滚。
-     ⚠️ 留白是正常的（东西少的时候），但不能靠固定高度把面板钉在 380px。 */
-  .partners-root {
-    display: flex;
-    flex-direction: column;
-    /* 100% = .main 的内容盒高度（它有确定高度，来自 flex:1） */
-    height: 100%;
-    min-height: 0;
-    /* ⚠️ 挂在这里而不是 `.contacts` —— 见上面那段（查不到自己） */
-    container-type: inline-size;
-    container-name: contacts;
-  }
-  .head {
-    flex: 0 0 auto;
-  }
-
-  /* ⚠️ 叫 `.contacts` 不叫 `.split` —— 创建页那边已经有一个 `.split`（左右分栏表单），
-     同名会互相覆盖（实测：那边 `align-items: flex-start` 盖掉了这里的 `stretch`，
-     结果两栏都不撑满）。 */
-  .contacts {
-    display: flex;
-    align-items: stretch;
-    /* ⭐ 弹性吃掉剩余高度；min-height 0 让内部滚动生效（否则会撑破） */
-    flex: 1 1 auto;
-    min-height: 0;
-    /* 无 border / radius / 背景 —— 那就是「卡片壳」，是这一版要否掉的东西 */
-  }
-  .pane-left {
-    flex: 0 0 250px;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    /* ⭐ 分栏就靠这 1px，别的什么都不加 */
-    border-right: 1px solid var(--border-soft);
-  }
-  .pane-right {
-    flex: 1 1 auto;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    /* ⚠️ 跟面板同底 —— 上一版是 `--pane-2`（第三种底色）⇒ 看着像面板里又开了一个面板 */
-    padding-left: var(--sp-2);
-  }
-
-  /* 搜索 */
-  .search {
-    padding: var(--sp-2);
-    border-bottom: 1px solid var(--border);
-  }
-  .search input {
-    width: 100%;
-    font: inherit;
-    font-size: 12px;
-    padding: var(--sp-1) var(--sp-2);
-    background: var(--sunken);
-    color: var(--text-1);
-    border: 1px solid var(--border);
-    border-radius: 5px;
-    outline: none;
-  }
-  .search input::placeholder {
-    color: var(--text-4);
-  }
-  .search input:focus {
-    border-color: var(--accent);
-  }
-
-  /* 列表 —— 一行一个人 */
-  /* ⚠️ 有内边距 —— 行的底色（hover / 选中）不能贴着面板边框，
-     否则看起来像一整块糊在框上（煊 2026-11-10：「没有 padding 显得跟边框贴一起」）。 */
-  .plist {
-    flex: 1 1 auto;
-    overflow-y: auto;
-    /* 上下 4 / 左右 8 —— 行内还有 12px，合计离边框 20px（设计稿的间距节奏） */
-    padding: var(--sp-1) var(--sp-2);
-  }
-  /* ⭐ item 的样子**照抄侧栏的会话项**（Sidebar.svelte 的 `.agent`）——
-     同一个应用里「一行一个人」只该有一种长相，不另发明一套。
-     实测差异点：侧栏是 **9px 圆角方块 + 琥珀色头像**，不是蓝色圆形。 */
-  /* ⚠️ 叫 `.prow` 不叫 `.row` —— 创建页那边已有 `.row`（表单行 `padding: 4px 20px`
-     + 虚线分隔），同名会盖掉这里的内边距（实测发生）。 */
-  .prow {
-    /* ⭐ 选中竖条要相对它定位 */
-    position: relative;
-    width: 100%;
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
-    padding: var(--sp-2) var(--sp-3);
-    border: 0;
-    background: transparent;
-    cursor: pointer;
-    border-radius: var(--r-item);
-    text-align: left;
-    font-family: inherit;
-    color: inherit;
-    transition: background 0.13s;
-  }
-  .prow:hover {
-    background: var(--hover);
-  }
-  /* ⭐ 选中态（v4 方案 A）：**不换底**，靠左侧 2px accent 竖条 + 名字加粗。
-     ⚠️ 上一版是 `background: var(--pane-2)` —— 而面板底就是 `--pane`，
-        两者贴得太近，暗色下几乎看不出选中；而竖条吃的是 accent，跟底色无关。 */
-  .prow.sel .rname {
-    font-weight: var(--fw-medium);
-  }
-  .prow.sel::before {
-    content: "";
-    position: absolute;
-    /* 往左探到 `.plist` 的内边距里（那里有 8px 空地，不压内容） */
-    left: calc(var(--sp-2) * -1 + 2px);
-    top: var(--sp-2);
-    bottom: var(--sp-2);
-    width: 2px;
-    border-radius: 1px;
-    background: var(--accent);
-  }
-  .rav {
-    width: 30px;
-    height: 30px;
-    flex: 0 0 30px;
-    border-radius: 9px;
-    display: grid;
-    place-items: center;
-    font-size: var(--fs-name);
-    font-weight: var(--fw-strong);
-    background: var(--accent-soft);
-    color: var(--accent);
-    user-select: none;
-  }
-  /* ⭐ 两行：上面「名字 + id」，下面「个性底色 + 评价」（v3 稿有，上一版漏了） */
-  .rbody {
-    flex: 1 1 auto;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-  .rline {
-    display: flex;
-    align-items: baseline;
-    gap: var(--sp-1);
-    min-width: 0;
-    /* ⚠️ 不换行 —— 名字太长就省略号 */
-    white-space: nowrap;
-  }
-  .rname {
-    font-size: 12.5px;
-    color: var(--text-1);
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .rid {
-    font-size: 11px;
-    color: var(--text-4);
-    flex: 0 0 auto;
-  }
-  .rtraits {
-    font-size: 11px;
-    color: var(--text-4);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  /* ══════════ 右栏：详情 ══════════ */
-  .dbody {
-    flex: 1 1 auto;
-    overflow-y: auto;
-    padding: var(--sp-4);
-    /* ⚠️ 纵向 flex —— 让「移除」靠 margin-top:auto 落到右下角 */
-    display: flex;
-    flex-direction: column;
-  }
-  .dhead {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-3);
-    padding-bottom: var(--sp-3);
-    border-bottom: 1px solid var(--border);
-  }
-  .dav {
-    flex: 0 0 44px;
-    width: 44px;
-    height: 44px;
-    border-radius: 13px;
-    display: grid;
-    place-items: center;
-    font-size: 17px;
-    font-weight: var(--fw-strong);
-    background: var(--accent-soft);
-    color: var(--accent);
-    user-select: none;
-  }
-  .dtitle {
-    min-width: 0;
-  }
-  /* 昵称 —— 可点击进入编辑（是个 button，键盘可达） */
-  .dname {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--sp-1);
-    padding: 0;
-    margin: 0;
-    font: inherit;
-    font-size: var(--fs-body);
-    font-weight: var(--fw-strong);
-    color: var(--text-1);
-    background: transparent;
-    border: 0;
-    border-radius: 4px;
-    cursor: text;
-    text-align: left;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    max-width: 100%;
-  }
-  .dname:hover {
-    background: var(--hover);
-  }
-  /* 铅笔：平时淡，悬停/聚焦变亮 —— 暗示「这里能改」 */
-  .pencil {
-    font-size: 10px;
-    color: var(--text-4);
-    opacity: 0.45;
-    flex: 0 0 auto;
-  }
-  .dname:hover .pencil,
-  .dname:focus-visible .pencil {
-    opacity: 1;
-  }
-  .dname-input {
-    width: 100%;
-    max-width: 220px;
-    font: inherit;
-    font-size: var(--fs-body);
-    font-weight: var(--fw-strong);
-    padding: var(--sp-1) var(--sp-2);
-    color: var(--text-1);
-    background: var(--pane);
-    border: 1px solid var(--accent);
-    border-radius: 4px;
-    outline: none;
-  }
-  .dmeta {
-    margin-top: var(--sp-1);
-    font-size: 11.5px;
-    color: var(--text-4);
-  }
-
-  .dsec {
-    padding-top: var(--sp-3);
-  }
-  .dseck {
-    font-size: 11px;
-    font-weight: 650;
-    color: var(--text-4);
-    letter-spacing: 0.03em;
-    margin-bottom: var(--sp-1);
-  }
-  .dsecv {
-    font-size: 12.5px;
-    color: var(--text-1);
-    line-height: 1.6;
-  }
-  .dsecv.empty {
-    color: var(--text-4);
-  }
-  .chips {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--sp-1);
-  }
-  .chip {
-    font-size: 11px;
-    line-height: 1;
-    padding: var(--sp-1) var(--sp-2);
-    border-radius: 4px;
-    background: var(--sunken);
-    color: var(--text-2);
-    border: 1px solid var(--border);
-    white-space: nowrap;
-  }
-
-  /* ⭐ action 在底部右下角 */
-  .dactions {
-    display: flex;
-    gap: var(--sp-2);
-    justify-content: flex-end;
-    margin-top: auto;
-    padding-top: var(--sp-4);
-  }
-
-  .dempty {
-    flex: 1 1 auto;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: var(--sp-2);
-    padding: var(--sp-6) var(--sp-4);
-    font-size: 12px;
-    color: var(--text-4);
-    text-align: center;
-  }
-  .dempty-ic {
-    width: 30px;
-    height: 30px;
-    color: var(--text-5);
-    opacity: 0.7;
-  }
-
-  /* 窄屏返回条 —— 宽屏不存在 */
-  .dback {
-    display: none;
-    /* ⚠️ 不要 width: 100% —— 它是个「回去」的链接，不是一条栏，
-       拉满整行会看着像又一个按钮区 */
-    align-self: flex-start;
-    font: inherit;
-    font-size: 12.5px;
-    text-align: left;
-    padding: var(--sp-1) var(--sp-2);
-    margin-bottom: var(--sp-2);
-    background: transparent;
-    color: var(--text-2);
-    border: 0;
-    border-radius: var(--r-sm);
-    cursor: pointer;
-  }
-  .dback:hover {
-    background: var(--hover);
-    color: var(--text-1);
-  }
-
-  /* ⭐ 窄屏（内容区 < 620）：**两屏切换**，不是覆盖层
-
-     ⚠️⚠️ 这里换掉了 v3 的做法。v3 是：
-         `.pane-right { position: absolute; inset: 0 }` + `.contacts { position: relative }`，
-         而那条 `position: relative` 写在 `@container` 里、查的又是 `.contacts` 自己
-         ⇒ 永不命中、盒子塌成 `static` ⇒ 详情盖满整个窗口（#373）。
-
-     现在：不动定位，只切 `display`。没有包含块 → 也就没有「盖住谁」这个问题。
-     ⚠️ `.pane-left` 的 `flex: 0 0 250px` 在 column 方向下是**高度**，必须改回弹性。 */
-  @container contacts (max-width: 620px) {
-    .contacts {
-      flex-direction: column;
-    }
-    .pane-left {
-      flex: 1 1 auto;
-      border-right: 0;
-    }
-    .pane-right {
-      display: none;
-      flex: 1 1 auto;
-      padding-left: 0;
-    }
-    /* 点了人 ⇒ 列表让位、详情上来（**不是盖**，是同一块地方的另一个人） */
-    .contacts.show-detail .pane-left {
-      display: none;
-    }
-    .contacts.show-detail .pane-right {
-      display: flex;
-    }
-    .contacts.show-detail .dback {
-      display: flex;
-    }
-    .head .sub {
-      display: none;
-    }
-    .dbody {
-      padding: var(--sp-3);
-    }
-  }
-
-  .btn.danger {
-    color: var(--danger);
-    border-color: var(--danger);
-  }
-  .btn.danger:hover {
-    background: var(--danger);
-    color: var(--pane);
-  }
-
-  /* ══════════ 创建：左右分栏 ══════════
-     ⚠️ 尺寸算过：可用宽约 872，表单弹性 + gap 28 + 工牌 300。 */
-  /* ⚠️ 创建视图必须自己撑满 + 内部滚动，否则 `.main` 的 `overflow:auto`
-     会把 foot 推到内容后面（用户要滚才能看到提交按钮）。 */
-  .create {
-    display: flex;
-    flex-direction: column;
-    height: 100%;
-    min-height: 0;
-  }
-  .scroll {
-    flex: 1;
-    min-height: 0;
-    overflow-y: auto;
-    /* ⚠️ 留底部余量：内容刚好撑满时，1-2px 的渲染差异会切到最后一行的下半
-       （实测签署栏「日期：今天」被切） */
-    padding-bottom: 14px;
-  }
-
-  .split {
-    display: flex;
-    gap: 28px;
-    align-items: flex-start;
-  }
-  /* ══════════ 入职申请表（v2 稿的视觉）══════════
-     ⚠️ **表格线是这张表的核心视觉** —— 它让用户知道自己在「办一件事」，
-        不是在「改设置」。但**不为像表而加无用字段**。 */
-  .doc {
-    flex: 1;
-    min-width: 0;
-    border: 1px solid var(--border-strong);
-    border-radius: 6px;
-    background: var(--pane-2);
-    overflow: hidden;
-  }
-
-  /* 表头：标题 + 副标题 + 编号，下边一条**粗线**（表格的气质来源） */
-  .doc-head {
-    display: flex;
-    align-items: flex-end;
-    gap: 12px;
-    padding: 8px 20px 6px;
-    border-bottom: 2px solid var(--border-strong);
-  }
-  .doc-title {
-    font-size: 19px;
-    font-weight: 700;
-    letter-spacing: 0.12em;
-    color: var(--text-1);
-  }
-  .doc-sub {
-    font-size: 11px;
-    color: var(--text-4);
-    letter-spacing: 0.06em;
-    padding-bottom: 3px;
-  }
-  .doc-no {
-    margin-left: auto;
-    font-family: var(--font-mono);
-    font-size: 11px;
-    color: var(--text-4);
-  }
-
-  /* 分节：每节下面一条细线 */
-  .doc-sec {
-    border-bottom: 1px solid var(--border-soft);
-  }
-  .doc-sec:last-of-type {
-    border-bottom: 0;
-  }
-  .doc-sec-h {
-    padding: 6px 20px 0;
-    font-size: 10.5px;
-    font-weight: 700;
-    letter-spacing: 0.1em;
-    color: var(--accent);
-  }
-
-  /* 表行：左栏标题 + 右栏内容，行间**虚线**（像真表格的格线） */
-  .row {
-    display: flex;
-    align-items: flex-start;
-    gap: 14px;
-    padding: 4px 20px;
-  }
-  .row + .row {
-    border-top: 1px dashed var(--border-soft);
-  }
-  .rk {
-    flex: 0 0 72px;
-    padding-top: 7px;
-    font-size: 12px;
-    color: var(--text-3);
-  }
-  .rv {
-    flex: 1;
-    min-width: 0;
-  }
-
-  .input.sans {
-    font-family: var(--font-sans);
-  }
-  .input {
-    font: inherit;
-    font-family: var(--font-mono);
-    font-size: 13px;
-    padding: 8px 11px;
-    width: 220px;
-    border-radius: var(--r-sm);
-    border: 1px solid var(--border-strong);
-    background: var(--pane-2);
-    color: var(--text-1);
-  }
-  .input:focus {
-    outline: none;
-    border-color: var(--accent);
-    box-shadow: 0 0 0 3px var(--accent-soft);
-  }
-  .input.bad {
-    border-color: var(--danger);
-    box-shadow: 0 0 0 3px var(--danger-bg);
-  }
-  .hint {
-    font-size: 11px;
-    color: var(--text-4);
-    margin-top: 5px;
-  }
-  .hint.err {
-    color: var(--danger);
-  }
-
-  .axes {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-  .axis {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    padding: 6px 10px;
-    border-radius: var(--r-sm);
-  }
-  .axis:hover {
-    background: var(--sunken);
-  }
-  .aname {
-    width: 56px;
-    flex: 0 0 56px;
-    font-size: 12px;
-    color: var(--text-3);
-  }
-  .aopts {
-    display: flex;
-    gap: 6px;
-  }
-  .opt {
-    font: inherit;
-    font-size: 12px;
-    padding: 4px 13px;
-    border-radius: 999px;
-    cursor: pointer;
-    border: 1px solid var(--border-strong);
-    background: var(--pane-2);
-    color: var(--text-2);
-  }
-  .opt:hover {
-    border-color: var(--border-hi);
-    color: var(--text-1);
-  }
-  .opt.on {
-    background: var(--accent-soft);
-    border-color: var(--accent);
-    color: var(--accent);
-    font-weight: 600;
-  }
-  /* 紧跟选项，不 margin-left:auto（那会拉开一大片空白，读起来像另一列） */
-  .astate {
-    margin-left: 10px;
-    font-size: 11px;
-    color: var(--text-5);
-  }
-  .astate.set {
-    color: var(--accent);
-  }
-
-  /* ══════════ 评价标签 = 标准 Tag Input / Chips Input ══════════
-     ⚠️ 关键契约（UI Anatomy #tag-input）：
-        标签和输入框**同一个外框** · Enter/分隔符加 · Backspace 删最后一个 · 点 × 删
-     ⚠️ 没有「+」按钮 —— 那是我想出来的，不是标准。 */
-  .chips {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px;
-    min-height: 34px;
-    padding: 4px 8px;
-    width: 280px;
-    border-radius: var(--r-sm);
-    border: 1px solid var(--border-strong);
-    background: var(--pane);
-  }
-  .chips:focus-within {
-    border-color: var(--accent);
-    box-shadow: 0 0 0 3px var(--accent-soft);
-  }
-  .chips.bad {
-    border-color: var(--danger);
-    box-shadow: 0 0 0 3px var(--danger-soft);
-  }
-  .chips-list {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 5px;
-    list-style: none;
-    margin: 0;
-    padding: 0;
-  }
-  .chips-list:empty {
-    display: none;
-  }
-  .tag {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    font-size: 11.5px;
-    padding: 2px 4px 2px 9px;
-    border-radius: 999px;
-    background: var(--accent-soft);
-    border: 1px solid var(--accent-line);
-    color: var(--accent);
-  }
-  .tag-x {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 15px;
-    height: 15px;
-    padding: 0;
-    border: 0;
-    background: none;
-    color: inherit;
-    opacity: 0.55;
-    cursor: pointer;
-    border-radius: 50%;
-  }
-  .tag-x:hover {
-    opacity: 1;
-    background: var(--accent-hi);
-  }
-  .tag-x:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 1px;
-  }
-  .tag-x svg {
-    width: 8px;
-    height: 8px;
-    display: block;
-  }
-  .chips-entry {
-    flex: 1;
-    min-width: 76px;
-    padding: 3px 2px;
-    border: 0;
-    outline: none;
-    background: none;
-    font: inherit;
-    font-size: 12.5px;
-    color: var(--text-1);
-  }
-  .chips-entry::placeholder {
-    color: var(--text-5);
-  }
-  .chips-hint {
-    margin-top: 5px;
-    font-size: 11px;
-    color: var(--text-4);
-  }
-  .chips-hint.err {
-    color: var(--danger);
-  }
-  .req {
-    color: var(--accent);
-  }
-  .confirm-prompt {
-    margin-top: 12px;
-  }
-  .confirm-input {
-    width: 100%;
-    margin-top: 8px;
-    padding: 7px 10px;
-    font: inherit;
-    font-family: var(--font-mono);
-    font-size: 13px;
-    border-radius: var(--r-sm);
-    border: 1px solid var(--border-strong);
-    background: var(--pane);
-    color: var(--text-1);
-  }
-  .confirm-input:focus {
-    outline: none;
-    border-color: var(--danger);
-    box-shadow: 0 0 0 3px var(--danger-soft);
-  }
-  .safe-note {
-    margin-top: 10px;
-    padding: 9px 11px;
-    border-radius: var(--r-sm);
-    background: var(--sunken);
-    font-size: 11.5px;
-    line-height: 1.65;
-    color: var(--text-3);
-  }
-  .btn.danger {
-    color: var(--danger);
-    border-color: var(--danger-line);
-    background: var(--danger-soft);
-  }
-  .btn.danger:disabled {
-    opacity: 0.45;
-    cursor: not-allowed;
-  }
-  .toast {
-    position: fixed;
-    bottom: 24px;
-    left: 50%;
-    transform: translateX(-50%);
-    padding: 9px 16px;
-    border-radius: var(--r-sm);
-    background: var(--pane-2);
-    border: 1px solid var(--border-strong);
-    box-shadow: var(--shadow-pop);
-    font-size: 12px;
-    color: var(--text-1);
-    z-index: 20;
-  }
-
-  /* ══════════ 工牌 ══════════
-     perspective 放在**父层** —— 它只对子元素的 3D 变换生效。 */
-  /* ⚠️ **不用 `position: sticky`** —— 它在一个 `overflow-y: auto` 的滚动容器里
-     会被「贴住」，结果工牌下面的说明文字被裁掉一半（2026-10-25 实测）。
-     整页内容不高，跟着一起滚就行。 */
-  .badge-col {
-    flex: 0 0 300px;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 10px;
-    padding-bottom: 4px;
-    perspective: 900px;
-  }
-  /* ⚠️ **标准证件比例 CR80 54:86 = 0.628**，跟工牌墙同一套。
-     300 宽 ⇒ 300 / 0.628 = 478 高。
-     ⚠️ 用 `aspect-ratio` 锁死，不靠内容撑 —— 靠内容撑实测只有 339（比例漂成 0.89）。 */
-  .badge {
-    width: 300px;
-    aspect-ratio: 54 / 86;
-    display: flex;
-    flex-direction: column;
-    border-radius: 16px;
-    overflow: hidden;
-    position: relative;
-    background: var(--pane-2);
-    border: 1px solid var(--border-strong);
-    box-shadow: var(--shadow-card);
-    /* 默认回正：--rx / --ry 不设就是 0deg */
-    transform: rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg));
-    transform-style: preserve-3d;
-    will-change: transform;
-    transition:
-      transform 0.45s cubic-bezier(0.22, 0.61, 0.36, 1),
-      box-shadow 0.45s ease;
-  }
-  /* 鼠标进入后关掉过渡 —— 否则每次 mousemove 都在追一个 0.45s 动画（橡皮筋感） */
-  .badge.tilting {
-    transition:
-      transform 0.06s linear,
-      box-shadow 0.2s ease;
-    box-shadow: var(--shadow-pop);
-  }
-  .badge.tilting .shine {
-    opacity: 1;
-  }
-
-  .shine {
-    position: absolute;
-    inset: 0;
-    pointer-events: none;
-    z-index: 3;
-    opacity: 0;
-    transition: opacity 0.3s ease;
-    /* token-exempt: 这是 3D 倾斜时的**材质高光**（光照在卡片表面），
-       跟主题色无关 —— 高光永远是"白"的，深色主题下反而更明显。
-       用主题 token 会让它变成"跟界面同色的亮斑"，那就不是高光了。 */
-    background: radial-gradient(
-      420px circle at var(--mx, 50%) var(--my, 0%),
-      rgba(255, 255, 255, 0.16),
-      transparent 55%
-    );
-  }
-
-  .hole {
-    position: absolute;
-    top: 13px;
-    left: 50%;
-    transform: translateX(-50%);
-    width: 44px;
-    height: 10px;
-    border-radius: 999px;
-    background: var(--bg);
-    border: 1px solid var(--border-strong);
-    /* token-exempt: 挂绳孔的「凹槽暗部」—— 表达的是**物理凹陷的明暗关系**，不是主题色。
-       它必须在浅色和深色主题下都成立（黑色半透明遮罩两种底都吃），
-       换成主题 token 反而会让凹槽在某个主题下失去凹陷感（浅底上浅阴影 = 看不见）。 */
-    box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.28);
-    z-index: 2;
-  }
-
-  /* ⚠️ 脸区 `flex:1` + 内容**垂直居中** —— 标准比例下身高 478，
-     脸区按内容高度的话下半会空一大块（设计稿踩过：空 180px）。 */
-  .bf {
-    flex: 1;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    padding: 24px 20px;
-    text-align: center;
-    background: linear-gradient(180deg, var(--accent-soft) 0%, transparent 85%);
-    border-bottom: 1px solid var(--border-soft);
-  }
-  .bav {
-    width: 88px;
-    height: 88px;
-    border-radius: 50%;
-    margin: 0 auto 14px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-size: 36px;
-    font-weight: 600;
-    color: var(--accent);
-    background: var(--pane);
-    border: 2px solid var(--accent-line);
-  }
-  .bnick {
-    font-size: 19px;
-    font-weight: 650;
-    line-height: 1.3;
-    word-break: break-word;
-  }
-  .bnick.empty {
-    color: var(--text-5);
-    font-weight: 400;
-    font-style: italic;
-  }
-  .bid {
-    font-family: var(--font-mono);
-    font-size: 12px;
-    color: var(--text-4);
-    margin-top: 5px;
-    word-break: break-all;
-  }
-  .bid.empty {
-    color: var(--text-5);
-  }
-
-  .bb {
-    flex: 0 0 auto;
-    padding: 16px 20px 18px;
-    display: flex;
-    flex-direction: column;
-    gap: 11px;
-  }
-  .brow {
-    display: flex;
-    gap: 10px;
-    font-size: 13px;
-    line-height: 1.55;
-  }
-  .bk {
-    flex: 0 0 32px;
-    color: var(--text-4);
-  }
-  .bv {
-    flex: 1;
-    min-width: 0;
-    word-break: break-word;
-  }
-  .bv.empty {
-    color: var(--text-5);
-  }
-  .bfoot {
-    background: var(--accent);
-    color: var(--on-accent);
-    font-size: 10px;
-    font-weight: 700;
-    letter-spacing: 0.26em;
-    text-align: center;
-    padding: 7px 0;
-  }
-
-  /* ⚠️ 无障碍：用户要求减少动效时不倾斜（硬要求，不是可选项） */
-  @media (prefers-reduced-motion: reduce) {
-    .badge {
-      transform: none !important;
-      transition: none !important;
-    }
-    .shine {
-      display: none;
-    }
-  }
-
-  /* ══════════ 底部按钮 ══════════ */
-  .foot {
-    flex: 0 0 auto;
-    display: flex;
-    justify-content: flex-end;
-    align-items: center;
-    gap: 10px;
-    padding-top: 14px;
-    margin-top: 14px;
-    border-top: 1px solid var(--border-soft);
-  }
-  .cerr {
-    margin-right: auto;
-    font-size: 12px;
-    color: var(--danger);
-  }
-
-  /* ══════════ 二次确认 ══════════ */
-  .mscrim {
-    position: fixed;
-    inset: 0;
-    background: var(--scrim);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    z-index: 20;
-  }
-  .modal {
-    width: 420px;
-    padding: 20px 22px 16px;
-    border-radius: var(--r-pane);
-    background: var(--pane-2);
-    border: 1px solid var(--border);
-    box-shadow: var(--shadow-pop);
-  }
-  .modal h3 {
-    margin: 0 0 8px;
-    font-size: 14px;
-  }
-  .modal p {
-    margin: 0 0 8px;
-    font-size: 12px;
-    color: var(--text-2);
-    line-height: 1.7;
-  }
-  .who {
-    font-family: var(--font-mono);
-    font-size: 12px;
-    background: var(--sunken);
-    border: 1px solid var(--border);
-    border-radius: var(--r-sm);
-    padding: 9px 11px;
-    margin: 12px 0;
-    line-height: 1.7;
-    color: var(--text-1);
-  }
-  .warn {
-    color: var(--danger);
-  }
-  .mact {
-    display: flex;
-    justify-content: flex-end;
-    gap: 8px;
-    margin-top: 14px;
-  }
-</style>

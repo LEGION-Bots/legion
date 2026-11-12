@@ -1,0 +1,1037 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>legion 设置 · v3 · 伙伴 section（重做）</title>
+<!--
+  ════════════════════════════════════════════════════════════════
+  v3 · 设置「伙伴」section —— 重新设计（2026-11-12）
+
+  ## 这一稿要回答什么
+
+  1. 伙伴这块的**卡片怎么包**（现在是一整套老 CSS，没有任何卡）
+  2. **新建流程**长什么样（现在是整页换成「入职申请表 + 工牌」）
+  3. 选中态用什么手段（v4 定的「左侧 2px accent 竖条」在 shadcn 里失效了）
+
+  ## ⚠️ 先看现状：这一节跟兄弟 section 不是一个世界
+
+  实测（legion 跑起来，点左栏伙伴的 ＋）：
+
+  | | 账户 / 外观（t3 重做过） | 伙伴（还没动） |
+  |---|---|---|
+  | token | shadcn 标准值（中性灰） | 老 token（`--accent` 暖橙 / `--pane` / `--sunken`） |
+  | 内容块 | 每块一张 `card`（ring + 圆角） | **裸列表**，什么都没有 |
+  | 主按钮 | `--primary`（黑白） | **暖橙实心** |
+  | scoped CSS | 0 行 | **1056 行** |
+  | 裸元素 | 0 | **21 个** |
+
+  ⇒ 所以这一节的重做**不是「微调」**，是「搬进同一个家族」。
+
+  ## 三个核心判据
+
+  ⭐ **① 双栏 = 两张卡，不是一张大卡切两半。**
+
+     t3 的复用指南第 ② 条：「每块内容都包在 .card 里，不要裸着排」。
+     列表和详情是**两块**内容（它们的滚动、内边距、层级都不同）
+     ⇒ 两张卡、gap 16，跟账户页的「三张卡竖排」是同一个节奏，只是横过来。
+
+     方案 B 试了「一张卡里切两个窗格」—— 也成立（就是 v4 的 A 方案形态），
+     但它跟兄弟 section 的「一屏几块卡」不是同一种语汇。摆在一起看差别。
+
+  ⭐ **② 列表卡内部不要 20px 内边距，让行贴到卡边。**
+
+     卡片标准 padding 是 20px（`--card-spacing`）。但列表要是也 20px，
+     每一行都缩在中间，看起来像「卡片里塞了一堆小卡片」（卡中卡的翻版）。
+
+     做法：列表卡 padding 0，只有**头部那一条**带 16px 内边距；
+     行自带 `padding: 8px`、`margin: 0 8px`、圆角 6px ⇒ 贴边，但留一口气。
+
+  ⭐ **③ 选中态用底色，不用「左侧 accent 竖条」。**
+
+     v4 稿（老 token 体系）定的选中态是「左侧 2px `--accent` 竖条」。
+     那时 `--accent` 是**暖橙**（品牌色），竖条一眼就看见。
+
+     shadcn 的 `--accent` 是**中性灰**（`oklch(0.97 0 0)` / `oklch(0.269 0 0)`）
+     —— 竖条画出来跟背景几乎一个色，等于没有。
+
+     ⇒ 改用 shadcn 自家的语汇（跟 `Sidebar.MenuButton` 一致）：
+       选中 `bg-muted` + 名字 `font-medium`；悬停 `bg-muted/60`。
+       判据：**换 token 体系时，凡是用「颜色」表达状态的地方都要重新验一遍。**
+
+  ⭐ **④ 详情用「行」不用「堆」。**
+
+     现状详情只有两行（个性 / 评价），缩在 500px 卡的左上角，右边全空。
+     ⇒ 四轴拆成四行、label 定宽 88 + 值左对齐，把宽度用起来。
+
+  ⭐ **⑤ 评价要跟四轴分开表达（煊 2026-11-12 补的判据）**
+
+     > 本来评价就是用户自定义的注入 tag，应该单独体现。
+
+     四轴是从**固定选项**里挑（terse / verbose …），评价是**用户自由写的词** ——
+     两者的填法完全不同，只是**归宿相同**（都拼进 system prompt 的「你 <tags>」）。
+     ⇒ 视觉上必须分开：四轴逐行、评价单独一块放 chips。
+       别为了整齐把六样东西排成同一个列表，那会让人以为评价也是从选项里选的。
+
+  ## 两个方案
+
+  | | 卡怎么分 | 列表/详情之间 | 适合 |
+  |---|---|---|---|
+  | **A · 两张卡** | 左一张、右一张，gap 16 | 两张卡各自的圆角 | 跟账户/外观的「一屏几块卡」同族 |
+  | **B · 一张卡两窗格** | 一张卡，内部 1px 分隔线 | 内部分隔线 + 内部滚动 | 更整合，但跟兄弟 section 不同族 |
+
+  ⭐ **两版都不做「卡中卡」**：卡是内容分组（跟账户页一样），不是容器壳。
+     #373 否掉的是「设置面板里再套一层容器卡」，不是「内容块用 card」。
+
+  ## 新建流程 —— 两个方案都用**右栏内联**（这是这一稿的主要改动）
+
+  现状：点「+ 新建伙伴」⇒ **整页**换成「入职申请表」（表格线 + 编号
+  No.20261112-01 + 暖橙工牌预览 + 底部「取消 / 提交申请」）。
+
+  问题不是它丑，是**它不在设置面板的语汇里**：
+  · 表格线 + 编号是「纸质表单」的比喻，跟 shadcn 的 flat 卡片打架
+  · 整页切换让用户丢掉上下文（左边那些人不见了）
+  · 「提交申请」是角色扮演措辞 —— 用户是在**创建**一个伙伴，不是求职
+
+  ⇒ 改成：**右栏本来就有个空态（「选一个伙伴看看」），点新建就让右栏变成表单**。
+     列表不动，左栏还看得见。建完右栏直接显示新伙伴的详情。
+
+  ⭐ 工牌预览**保留但极简**：就是表单顶部一个 40px 头像 + 昵称，
+     昵称一改它跟着变（原来那张「LEGION 工牌」卡片的意图是对的，形式太重）。
+
+  ## 窄屏（面板 < 620）—— 沿用 v4 的两屏切换
+
+  不覆盖、不定位，只用 `display` 切：列表 ⇄ 详情 + 一条「‹ 返回列表」。
+  （v3 稿踩过「容器查询查不到自己」，v4 改成 display 切换是对的，保留。）
+
+  ## 底子
+
+  token：shadcn 标准值，跟 v1（账户）/ v2（外观）**一字不差**。
+  尺寸：面板 1120×720，左栏 **208**（t3 在 #417 里改的，原来 256），
+        内容区 912，内容 padding 16 ⇒ 卡片区 880。
+  间距：卡片之间 16（双栏）/ 20（竖排），卡片内 20。
+
+  ## 怎么试
+
+  顶部工具条：切 **方案 A / B** · 切 **列表 / 详情 / 新建** 三种状态 · 切宽窄 · 切主题。
+
+  ## ✅ 定稿（2026-11-12 煊拍板）
+
+     · **A（两张卡）** —— 跟账户 / 外观的「一屏几块卡」同族
+     · **新建走右栏内联**
+     · **详情用四轴逐行 + 评价单独一块**
+
+     落地：`crates/legion-webui/src/lib/components/settings/PartnersSection.svelte`
+     （2192 → 1207 行 · scoped CSS 1056 → 0 · 裸元素 21 → 0）
+
+  ## 署名
+  t2（legion agent）· 2026-11-12 · 对应 issue #410 第 3 节
+  ════════════════════════════════════════════════════════════════
+-->
+<style>
+/* ── shadcn token（跟 v1/v2 一字不差地抄过来） ── */
+:root{
+  color-scheme: light dark;
+  --radius: 0.625rem;
+
+  --background:         light-dark(oklch(1 0 0),              oklch(0.145 0 0));
+  --foreground:         light-dark(oklch(0.145 0 0),          oklch(0.985 0 0));
+  --card:               light-dark(oklch(1 0 0),              oklch(0.205 0 0));
+  --card-foreground:    light-dark(oklch(0.145 0 0),          oklch(0.985 0 0));
+  --popover:            light-dark(oklch(1 0 0),              oklch(0.269 0 0));
+  --primary:            light-dark(oklch(0.205 0 0),          oklch(0.922 0 0));
+  --primary-foreground: light-dark(oklch(0.985 0 0),          oklch(0.205 0 0));
+  --secondary:          light-dark(oklch(0.97 0 0),           oklch(0.269 0 0));
+  --secondary-foreground: light-dark(oklch(0.205 0 0),        oklch(0.985 0 0));
+  --muted:              light-dark(oklch(0.97 0 0),           oklch(0.269 0 0));
+  --muted-foreground:   light-dark(oklch(0.556 0 0),          oklch(0.708 0 0));
+  --accent:             light-dark(oklch(0.97 0 0),           oklch(0.269 0 0));
+  --accent-foreground:  light-dark(oklch(0.205 0 0),          oklch(0.985 0 0));
+  --destructive:        light-dark(oklch(0.577 0.245 27.325), oklch(0.704 0.191 22.216));
+  --border:             light-dark(oklch(0.922 0 0),          oklch(1 0 0 / 10%));
+  --input:              light-dark(oklch(0.922 0 0),          oklch(1 0 0 / 15%));
+  --ring:               light-dark(oklch(0.708 0 0),          oklch(0.556 0 0));
+  --sidebar:            light-dark(oklch(0.985 0 0),          oklch(0.205 0 0));
+
+  --card-spacing: 20px;
+}
+
+*{ box-sizing:border-box; }
+body{
+  margin:0; padding:32px 24px 64px;
+  font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Segoe UI",sans-serif;
+  background:light-dark(oklch(0.96 0 0), oklch(0.09 0 0));
+  color:var(--foreground);
+  -webkit-font-smoothing:antialiased; font-size:14px; line-height:1.5;
+}
+
+.wrap{ max-width:1000px; margin:0 auto; }
+.doc-head{ margin-bottom:20px; }
+.doc-head h1{ font-size:18px; margin:0 0 6px; letter-spacing:-.01em; }
+.doc-head p{ margin:0; color:var(--muted-foreground); font-size:13px; max-width:80ch; line-height:1.6; }
+.doc-head code,.note code,.guide code{
+  font-family:ui-monospace,"SF Mono",Menlo,monospace; font-size:12px;
+  background:light-dark(oklch(0.92 0 0), oklch(0.28 0 0));
+  padding:1px 5px; border-radius:4px;
+}
+
+.toolbar{ display:flex; gap:8px; align-items:center; margin:16px 0 20px; flex-wrap:wrap; }
+.toolbar .hint{ font-size:12px; color:var(--muted-foreground); margin-left:4px; }
+.seg{
+  display:inline-flex; gap:2px; padding:2px;
+  background:light-dark(oklch(0.93 0 0), oklch(0.25 0 0)); border-radius:8px;
+}
+.seg button{
+  font:inherit; font-size:12px; padding:4px 11px; border:0; cursor:pointer;
+  background:transparent; color:var(--muted-foreground); border-radius:6px;
+}
+.seg button[aria-pressed="true"]{
+  background:light-dark(oklch(1 0 0), oklch(0.35 0 0));
+  color:var(--foreground); font-weight:500;
+}
+
+/* ── 模拟设置面板（内容区 912 = 1120 − 左栏 208） ── */
+.pv-panel{
+  width:912px; max-width:100%; background:var(--popover); border-radius:12px;
+  box-shadow:0 0 0 1px light-dark(oklch(0 0 0 / 8%), oklch(1 0 0 / 8%)),
+             0 8px 28px light-dark(oklch(0 0 0 / 10%), oklch(0 0 0 / 45%));
+  padding:16px;
+}
+.pv-crumb{ height:56px; display:flex; align-items:center; gap:8px; font-size:14px; }
+.pv-crumb .dim{ color:var(--muted-foreground); }
+.pv-crumb .sep{ color:var(--muted-foreground); }
+
+/* ── 卡片（跟账户页同一条：ring 不用 border） ── */
+.pv-card{
+  background:var(--card); color:var(--card-foreground);
+  border-radius:calc(var(--radius) + 2px);
+  box-shadow:0 0 0 1px light-dark(oklch(0.145 0 0 / 10%), oklch(1 0 0 / 10%));
+}
+
+/* ══════════ 方案 A：两张卡并排 ══════════ */
+/*
+  ⚠️ `stretch`（grid 默认）：两张卡等高。
+     不等高的话，列表 3 行、详情 3 行，两个矮墩墩的块浮在大片空白里 ——
+     等高之后它们读起来是「一列」而不是「两块碎片」。
+*/
+/* ⚠️ 默认隐藏 —— 别写成 `.pv-a{ display:grid }` 然后靠 `.pv-b` 盖住：
+   那样两版会**同时渲染**（B 只是接在 A 下面），切换看着像没反应。 */
+/*
+  ⚠️ 高度 632 = 真实内容区（面板 720 − 面包屑 56 − padding 32）。
+     不给固定高度的话，卡片会被内容撑成 282 高 —— 新建表单立刻挤成一团，
+     而且看不出「真实面板里这块有多高」。
+     煊 2026-11-10：「不要怕空 应该撑满就撑满。现在 东西少而已，将来会变多的。」
+*/
+.pv-a{ display:none; grid-template-columns:300px minmax(0,1fr); gap:16px; align-items:stretch; height:632px; }
+.pv-a.on{ display:grid; }
+
+/* ══════════ 方案 B：一张卡切两个窗格 ══════════ */
+.pv-b{ display:none; }
+.pv-b.on{ display:block; }
+.pv-b .pv-card{ display:grid; grid-template-columns:300px minmax(0,1fr); overflow:hidden; height:632px; }
+.pv-b .pv-card > .pv-listpane{ border-right:1px solid var(--border); }
+
+/* ══════════ 列表卡 / 列表窗格 ══════════ */
+/*
+  ⭐ 列表内部不套 20px 内边距 —— 行自己带 padding，贴着卡边走。
+     否则每一行都缩在中间，看起来像「卡片里塞了一堆小卡片」。
+     （判据见文件头 ②）
+*/
+.pv-listpane{ display:flex; flex-direction:column; min-height:0; }
+
+.pv-listhead{
+  display:flex; align-items:center; gap:6px;
+  padding:14px 12px 10px 16px;                 /* 只有头部这条用大内边距 */
+}
+.pv-listhead .ttl{ font-size:14px; font-weight:500; letter-spacing:-.01em; }
+.pv-listhead .cnt{ font-size:12px; color:var(--muted-foreground); margin-right:auto; }
+
+/* 新建按钮：ghost 图标钮（不用暖橙实心 —— 那不是这一族的语汇） */
+.pv-iconbtn{
+  display:inline-flex; align-items:center; justify-content:center;
+  width:26px; height:26px; border:0; border-radius:6px; cursor:pointer;
+  background:transparent; color:var(--muted-foreground);
+  transition:background-color .12s, color .12s;
+}
+.pv-iconbtn:hover{ background:var(--muted); color:var(--foreground); }
+.pv-iconbtn svg{ width:15px; height:15px; }
+
+/* 搜索框（shadcn Input 的形：h-8、圆角 6、1px input 边） */
+.pv-search{ padding:0 12px 10px; }
+.pv-search input{
+  width:100%; height:32px; padding:0 10px; font:inherit; font-size:13px;
+  color:var(--foreground); background:light-dark(oklch(1 0 0), oklch(0.16 0 0));
+  border:1px solid var(--input); border-radius:6px; outline:none;
+}
+.pv-search input::placeholder{ color:var(--muted-foreground); }
+.pv-search input:focus-visible{ border-color:var(--ring); box-shadow:0 0 0 3px light-dark(oklch(0.708 0 0 / 25%), oklch(0.556 0 0 / 30%)); }
+
+.pv-rows{ display:flex; flex-direction:column; gap:1px; padding:0 8px 10px; min-height:0; overflow-y:auto; }
+
+/* 行：贴边但留一口气 */
+.pv-row{
+  display:flex; align-items:center; gap:10px; width:100%;
+  padding:7px 8px; border:0; border-radius:6px; cursor:pointer;
+  background:transparent; color:inherit; font:inherit; text-align:left;
+  transition:background-color .12s;
+}
+.pv-row:hover{ background:var(--muted); }
+/*
+  ⭐ 选中态：底色 + 名字加粗（shadcn 自家语汇，跟 Sidebar.MenuButton 一致）
+  ⚠️ 不用「左侧 2px accent 竖条」—— shadcn 的 --accent 是中性灰，
+     竖条画出来跟背景几乎一个色（判据见文件头 ③）
+*/
+.pv-row.sel{ background:var(--muted); }
+.pv-row.sel .nm{ font-weight:500; }
+
+.pv-av{
+  display:flex; align-items:center; justify-content:center; flex:0 0 auto;
+  width:26px; height:26px; border-radius:999px;
+  background:var(--muted); color:var(--muted-foreground);
+  font-size:11px; font-weight:500; letter-spacing:.02em;
+  box-shadow:0 0 0 1px light-dark(oklch(0.145 0 0 / 8%), oklch(1 0 0 / 10%));
+}
+.pv-row.sel .pv-av{ background:light-dark(oklch(1 0 0), oklch(0.32 0 0)); color:var(--foreground); }
+.pv-av.lg{ width:40px; height:40px; font-size:15px; }
+
+.pv-rbody{ display:flex; flex-direction:column; gap:1px; min-width:0; flex:1; }
+.pv-rline{ display:flex; align-items:baseline; gap:6px; min-width:0; }
+.pv-row .nm{ font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.pv-row .id{ font-size:11px; color:var(--muted-foreground); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.pv-row .tr{ font-size:11.5px; color:var(--muted-foreground); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+
+/* 空 / 载入 / 失败 —— 三种分开说 */
+.pv-state{
+  padding:20px 16px; font-size:12.5px; color:var(--muted-foreground); text-align:center;
+}
+.pv-state.err{ color:var(--destructive); }
+
+/* ══════════ 详情窗格 ══════════ */
+.pv-detailpane{
+  padding:var(--card-spacing); display:flex; flex-direction:column; gap:0; min-height:0;
+  overflow-y:auto;
+}
+
+.pv-dhead{ display:flex; align-items:center; gap:12px; padding-bottom:16px; }
+.pv-dtitle{ display:flex; flex-direction:column; gap:1px; min-width:0; }
+.pv-dname{
+  display:inline-flex; align-items:center; gap:5px;
+  font-size:16px; font-weight:500; letter-spacing:-.01em;
+  background:transparent; border:0; padding:0; cursor:pointer; color:inherit; font-family:inherit;
+}
+.pv-dname .pencil{ font-size:11px; color:var(--muted-foreground); opacity:0; transition:opacity .12s; }
+.pv-dname:hover .pencil{ opacity:1; }
+.pv-did{ font-size:12px; color:var(--muted-foreground); }
+
+/*
+  ⭐ 属性用「行」不用「堆」
+
+  堆着写（个性 / 话少 · 严谨 / 评价 / 未填）在 500+ px 宽的卡里
+  只占左上角一小块，右边全空 —— 看起来像“内容没加载完”。
+
+  ⇒ 改成 label 定宽 + value 左对齐的行，把宽度用起来。
+     ⚠️ 不用分隔线：卡内的底色已经是同一个面，加线就是三重分隔
+        （t3 在 v1 的复用指南里点过这一条）。
+*/
+.pv-attrs{ display:flex; flex-direction:column; gap:0; }
+.pv-attr{
+  display:grid; grid-template-columns:88px minmax(0,1fr); gap:12px;
+  padding:9px 0; font-size:13.5px;
+}
+.pv-attr + .pv-attr{ box-shadow:0 -1px 0 light-dark(oklch(0.145 0 0 / 6%), oklch(1 0 0 / 7%)); }
+.pv-attr .k{ font-size:12.5px; color:var(--muted-foreground); }
+.pv-attr .v{ min-width:0; }
+.pv-attr .v.empty{ color:var(--muted-foreground); }
+
+/* 评价单独一块：lab 在上、chips 在下（chips 是可换行的，不适合挤在 label 列里） */
+.pv-blk{ padding:9px 0; box-shadow:0 -1px 0 light-dark(oklch(0.145 0 0 / 6%), oklch(1 0 0 / 7%)); }
+.pv-blk .k{ font-size:12.5px; color:var(--muted-foreground); display:block; margin-bottom:6px; }
+
+/* 标签用 Badge 的形 */
+.pv-chips{ display:flex; flex-wrap:wrap; gap:5px; }
+.pv-chip{
+  display:inline-flex; align-items:center; height:22px; padding:0 8px;
+  font-size:11.5px; border-radius:6px;
+  background:var(--muted); color:var(--foreground);
+  box-shadow:0 0 0 1px light-dark(oklch(0.145 0 0 / 6%), oklch(1 0 0 / 8%));
+}
+
+.pv-dactions{ margin-top:auto; padding-top:20px; display:flex; justify-content:flex-end; }
+
+/* 空态（没选人 / 没点新建） */
+.pv-dempty{
+  display:flex; flex-direction:column; align-items:center; justify-content:center; gap:10px;
+  min-height:280px; color:var(--muted-foreground); font-size:12.5px;
+}
+.pv-dempty svg{ width:30px; height:30px; opacity:.5; }
+
+/* ══════════ 按钮（shadcn Button 的形） ══════════ */
+.pv-btn{
+  display:inline-flex; align-items:center; justify-content:center; gap:6px;
+  height:32px; padding:0 12px; font:inherit; font-size:13px; font-weight:500;
+  border-radius:6px; cursor:pointer; border:1px solid transparent;
+  transition:background-color .12s, box-shadow .12s;
+}
+.pv-btn.solid{ background:var(--primary); color:var(--primary-foreground); }
+.pv-btn.solid:hover{ background:light-dark(oklch(0.28 0 0), oklch(0.87 0 0)); }
+.pv-btn.outline{ background:var(--card); color:var(--foreground); border-color:var(--input); }
+.pv-btn.outline:hover{ background:var(--muted); }
+.pv-btn.ghost{ background:transparent; color:var(--foreground); }
+.pv-btn.ghost:hover{ background:var(--muted); }
+/* 「移除」= 软红：描边 + 红字，不用实心红（一页最抢眼的不该是它） */
+.pv-btn.danger{ background:transparent; color:var(--destructive); border-color:light-dark(oklch(0.577 0.245 27.325 / 30%), oklch(0.704 0.191 22.216 / 35%)); }
+.pv-btn.danger:hover{ background:light-dark(oklch(0.577 0.245 27.325 / 8%), oklch(0.704 0.191 22.216 / 12%)); }
+.pv-btn.sm{ height:28px; padding:0 10px; font-size:12.5px; }
+
+/* ══════════ 新建表单（在右栏里） ══════════ */
+/*
+  ⚠️ 右栏是 `flex column`，而 `[data-slot-view]` 那层是**普通 div** ——
+     它的 height 是 auto ⇒ 里面 `.pv-form { height:100% }` 参照不到东西，塌成 0。
+     ⇒ 给「表单」那一层自己撑满（`flex:1 1 0` + `display:flex`），链才接得上。
+     （这类"高度传不下去"的坑，量一次 clientHeight:0 就露馅。）
+*/
+.pv-slotform{ display:flex; flex-direction:column; flex:1 1 0; min-height:0; }
+.pv-form{ display:flex; flex-direction:column; gap:16px; flex:1 1 0; min-height:0; }
+.pv-formhead{ display:flex; align-items:center; gap:8px; }
+.pv-formhead .ttl{ font-size:14px; font-weight:500; margin-right:auto; }
+
+/*
+  ⭐ 工牌预览（极简版）—— 原来的「LEGION 工牌」卡片意图对，形式太重：
+     表格线 + 编号 + 暖橙渐变。这里只留「头像 + 你怎么叫它」，
+     昵称一改它就变，回答的仍是同一个问题：「我填的这个，看起来是谁」。
+*/
+.pv-idcard{
+  display:flex; align-items:center; gap:12px; padding:12px 14px;
+  border-radius:8px; background:var(--muted);
+}
+.pv-idcard .nm{ font-size:14px; font-weight:500; }
+.pv-idcard .id{ font-size:11.5px; color:var(--muted-foreground); font-family:ui-monospace,"SF Mono",Menlo,monospace; }
+.pv-idcard .ph{ font-size:12px; color:var(--muted-foreground); }
+
+/*
+  ⚠️ `flex:1 1 0` + `min-height:0` 一个都不能少：
+     · 没有 `flex:1` ⇒ 内容多的时候它不收缩，把底部的「取消 / 创建」挤出卡片外
+     · 没有 `min-height:0` ⇒ flex 子项的默认 `min-height:auto` 让它被内容撑开，
+                              `overflow-y:auto` 永远不生效
+     （这两个是同一类坑：flex 里做滚动容器，两行都要写。）
+*/
+.pv-formbody{ display:flex; flex-direction:column; gap:16px; flex:1 1 0; min-height:0; overflow-y:auto; padding-right:2px; }
+
+.pv-fld{ display:flex; flex-direction:column; gap:5px; }
+.pv-fld > .lab{ font-size:12.5px; font-weight:500; }
+.pv-fld > .lab .req{ color:var(--destructive); }
+.pv-fld > .hint{ font-size:11.5px; color:var(--muted-foreground); }
+.pv-fld > .hint.err{ color:var(--destructive); }
+.pv-fld input{
+  width:100%; height:32px; padding:0 10px; font:inherit; font-size:13px;
+  color:var(--foreground); background:light-dark(oklch(1 0 0), oklch(0.16 0 0));
+  border:1px solid var(--input); border-radius:6px; outline:none;
+}
+.pv-fld input::placeholder{ color:var(--muted-foreground); }
+.pv-fld input:focus-visible{ border-color:var(--ring); box-shadow:0 0 0 3px light-dark(oklch(0.708 0 0 / 25%), oklch(0.556 0 0 / 30%)); }
+.pv-fld input.bad{ border-color:var(--destructive); }
+
+/* 4 轴：三态（左 / 不预设 / 右）—— 用 ToggleGroup 的形 */
+.pv-axes{ display:flex; flex-direction:column; gap:8px; }
+.pv-axis{ display:flex; align-items:center; gap:10px; }
+.pv-axis .an{ font-size:12.5px; color:var(--muted-foreground); width:52px; flex:0 0 auto; }
+.pv-tg{ display:inline-flex; gap:2px; padding:2px; background:var(--muted); border-radius:7px; }
+.pv-tg button{
+  font:inherit; font-size:12px; height:24px; padding:0 10px; border:0; cursor:pointer;
+  background:transparent; color:var(--muted-foreground); border-radius:5px;
+}
+.pv-tg button[aria-pressed="true"]{
+  background:light-dark(oklch(1 0 0), oklch(0.35 0 0));
+  color:var(--foreground); font-weight:500;
+  box-shadow:0 1px 2px light-dark(oklch(0 0 0 / 8%), oklch(0 0 0 / 40%));
+}
+.pv-formfoot{ display:flex; gap:8px; justify-content:flex-end; padding-top:4px; }
+
+/* ══════════ 窄屏（< 620）—— 两屏切换，不用定位 ══════════ */
+/*
+  ⚠️ 只用 `display` 切，**不用** `position:absolute; inset:0` ——
+     后者在 v3 稿里踩过「容器查询查不到自己」，详情直接盖满整个窗口（#373）。
+
+  ⚠️ A / B 两版共用同一套判据：列表那块挂 `.pv-pane-list`、
+     详情那块挂 `.pv-pane-detail` —— 不靠 nth-child 数卡片
+     （结构一变就数错，而且 B 版根本没有「第二张卡」）。
+*/
+body.narrow .pv-panel{ width:620px; }
+
+body.narrow .pv-a.on{ display:block; height:auto; }
+body.narrow .pv-b.on .pv-card{ grid-template-columns:1fr; height:auto; }
+body.narrow .pv-b.on .pv-card > .pv-listpane{ border-right:0; }
+
+/* 默认：只显示列表那块。⚠️ 还原成 flex，别写 block —— 它们本来是 flex 容器 */
+body.narrow .pv-pane-list{ display:flex; }
+body.narrow .pv-pane-detail{ display:none; }
+
+/* 进「详情 / 新建」屏：反过来 */
+body.narrow .pv-show-detail .pv-pane-list{ display:none; }
+body.narrow .pv-show-detail .pv-pane-detail{ display:flex; }
+
+/*
+  ⚠️ 窄屏下**取消所有内部滚动**，让整页滚 —— 两个理由：
+
+  ① 一块 620px 宽的屏里再套一个滚动区，手指/滚轮很难分区；
+  ② 更要命的是**技术原因**：`.pv-formbody` 那些 `flex:1 1 0; min-height:0`
+     是为「固定高度」准备的。窄屏卡片高度是 `auto` ⇒ basis 没有多余空间可分
+     ⇒ 直接塌成 0 高度，新建表单只剩一个标题（实测就是这么坏的）。
+
+  ⇒ 窄屏一律 `flex:0 0 auto` + `overflow:visible`。
+*/
+body.narrow .pv-slotform,
+body.narrow .pv-form,
+body.narrow .pv-formbody{ flex:0 0 auto; }
+body.narrow .pv-formbody{ overflow:visible; }
+body.narrow .pv-detailpane{ overflow:visible; }
+
+.pv-back{
+  display:none; align-items:center; gap:4px;
+  height:28px; padding:0 8px 0 4px; margin:10px 12px 0; font-size:12.5px;
+  background:transparent; border:0; border-radius:6px; cursor:pointer;
+  color:var(--muted-foreground); font-family:inherit;
+}
+.pv-back:hover{ background:var(--muted); color:var(--foreground); }
+body.narrow .pv-back{ display:inline-flex; }
+
+/* ── 文档区（看图用，不属于设计） ── */
+h2.sect{ font-size:15px; margin:36px 0 10px; letter-spacing:-.01em; }
+p.note{ font-size:13px; color:var(--muted-foreground); line-height:1.65; max-width:80ch; }
+pre.guide{
+  font-family:ui-monospace,"SF Mono",Menlo,monospace; font-size:11.5px; line-height:1.7;
+  background:light-dark(oklch(0.97 0 0), oklch(0.19 0 0));
+  border-radius:10px; padding:16px 18px; overflow-x:auto;
+  box-shadow:0 0 0 1px light-dark(oklch(0.145 0 0 / 8%), oklch(1 0 0 / 8%));
+  color:var(--foreground); white-space:pre-wrap;
+}
+table.cmp{ border-collapse:collapse; font-size:12.5px; margin:12px 0; }
+table.cmp th,table.cmp td{ text-align:left; padding:6px 14px 6px 0; border-bottom:1px solid var(--border); }
+table.cmp th{ font-weight:500; color:var(--muted-foreground); }
+</style>
+</head>
+<body>
+
+<div class="wrap">
+
+  <div class="doc-head">
+    <h1>v3 · 设置「伙伴」section —— 重新设计</h1>
+    <p>
+      伙伴这一节还完全是<b>老 CSS 体系</b>（暖橙主按钮、裸列表、1056 行 scoped CSS、21 个裸元素），
+      跟 t3 重做过的账户 / 外观不是一个世界。这一稿把它搬进同一个家族：
+      <b>双栏 = 两张卡</b>，新建改成<b>右栏内联</b>，选中态换成 shadcn 的底色语汇。
+    </p>
+  </div>
+
+  <div class="toolbar">
+    <div class="seg" role="group" aria-label="方案">
+      <button type="button" data-variant="a" aria-pressed="true">A · 两张卡</button>
+      <button type="button" data-variant="b" aria-pressed="false">B · 一张卡两窗格</button>
+    </div>
+    <div class="seg" role="group" aria-label="状态">
+      <button type="button" data-state="detail" aria-pressed="true">列表 + 详情</button>
+      <button type="button" data-state="form" aria-pressed="false">新建中</button>
+      <button type="button" data-state="empty" aria-pressed="false">没选人</button>
+    </div>
+    <div class="seg" role="group" aria-label="宽度">
+      <button type="button" data-width="wide" aria-pressed="true">宽 912</button>
+      <button type="button" data-width="narrow" aria-pressed="false">窄 620</button>
+    </div>
+    <div class="seg" role="group" aria-label="主题">
+      <button type="button" data-mode="auto" aria-pressed="true">跟随系统</button>
+      <button type="button" data-mode="light" aria-pressed="false">浅色</button>
+      <button type="button" data-mode="dark" aria-pressed="false">深色</button>
+    </div>
+  </div>
+
+  <!-- ══════════ 设计稿本体 ══════════ -->
+  <div class="pv-panel">
+    <div class="pv-crumb">
+      <span class="dim">设置</span><span class="sep">›</span><span>伙伴</span>
+    </div>
+
+    <!-- ════════ 方案 A：两张卡 ════════ -->
+    <div class="pv-a on" data-view="a">
+      <!-- 左：列表卡 -->
+      <div class="pv-card pv-listpane pv-pane-list">
+        <div class="pv-listhead">
+          <span class="ttl">伙伴</span>
+          <span class="cnt">3</span>
+          <button class="pv-iconbtn" data-act="new" aria-label="新建伙伴" title="新建伙伴">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+          </button>
+        </div>
+        <div class="pv-search">
+          <input type="search" placeholder="搜索伙伴…" aria-label="搜索伙伴">
+        </div>
+        <div class="pv-rows">
+          <button class="pv-row" data-row="adai">
+            <span class="pv-av">ad</span>
+            <span class="pv-rbody">
+              <span class="pv-rline"><span class="nm">adai</span></span>
+            </span>
+          </button>
+          <button class="pv-row sel" data-row="er">
+            <span class="pv-av">er</span>
+            <span class="pv-rbody">
+              <span class="pv-rline"><span class="nm">er</span></span>
+              <span class="tr">话少 · 严谨</span>
+            </span>
+          </button>
+          <button class="pv-row" data-row="yue">
+            <span class="pv-av">月</span>
+            <span class="pv-rbody">
+              <span class="pv-rline"><span class="nm">小月</span><span class="id">yue</span></span>
+              <span class="tr">多话 · 发散 · 主动 · 热忱</span>
+            </span>
+          </button>
+        </div>
+      </div>
+
+      <!-- 右：详情卡（点新建 → 这块变成表单） -->
+      <div class="pv-card pv-detailpane pv-pane-detail">
+        <button class="pv-back" data-act="back">‹ 返回列表</button>
+
+        <!-- 详情 -->
+        <div data-slot-view="detail">
+          <div class="pv-dhead" id="pv-head-a"></div>
+
+          <div id="pv-detail-a"></div>
+
+          <div class="pv-dactions">
+            <button class="pv-btn danger sm">移除</button>
+          </div>
+        </div>
+
+        <!-- 空态 -->
+        <div data-slot-view="empty" style="display:none">
+          <div class="pv-dempty">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round">
+              <circle cx="12" cy="8" r="3.6"/><path d="M4.5 20c0-3.6 3.4-6 7.5-6s7.5 2.4 7.5 6"/>
+            </svg>
+            <span>选一个伙伴看看</span>
+          </div>
+        </div>
+
+        <!-- 新建表单 -->
+        <div class="pv-slotform" data-slot-view="form" style="display:none">
+          <div class="pv-form">
+            <div class="pv-formhead">
+              <span class="ttl">新建伙伴</span>
+            </div>
+
+            <!-- 极简工牌预览 -->
+            <div class="pv-idcard">
+              <span class="pv-av lg" id="pv-live-av">?</span>
+              <span style="display:flex;flex-direction:column;gap:1px;min-width:0">
+                <span class="nm" id="pv-live-nm">未命名</span>
+                <span class="id" id="pv-live-id">—</span>
+              </span>
+            </div>
+
+            <div class="pv-formbody">
+              <div class="pv-fld">
+                <span class="lab">昵称 <span class="req">*</span></span>
+                <input id="pv-in-nick" placeholder="例如 阿呆" autocomplete="off">
+                <span class="hint">你平时怎么叫它 —— 头像取它的第一个字。</span>
+              </div>
+
+              <div class="pv-fld">
+                <span class="lab">标识 <span class="req">*</span></span>
+                <input id="pv-in-id" placeholder="例如 adai" autocomplete="off" spellcheck="false">
+                <span class="hint">英文小写字母、数字、下划线。创建后不可修改。</span>
+              </div>
+
+              <div class="pv-fld">
+                <span class="lab">个性底色</span>
+                <span class="hint">随便选选，不进也行 —— 让它自己长。创建后不可修改。</span>
+                <div class="pv-axes" style="margin-top:6px">
+                  <div class="pv-axis">
+                    <span class="an">表达量</span>
+                    <div class="pv-tg"><button aria-pressed="false">话少</button><button aria-pressed="false">多话</button><button aria-pressed="true">不预设</button></div>
+                  </div>
+                  <div class="pv-axis">
+                    <span class="an">思维</span>
+                    <div class="pv-tg"><button aria-pressed="true">严谨</button><button aria-pressed="false">发散</button><button aria-pressed="false">不预设</button></div>
+                  </div>
+                  <div class="pv-axis">
+                    <span class="an">姿态</span>
+                    <div class="pv-tg"><button aria-pressed="false">主动</button><button aria-pressed="false">随和</button><button aria-pressed="true">不预设</button></div>
+                  </div>
+                  <div class="pv-axis">
+                    <span class="an">情绪</span>
+                    <div class="pv-tg"><button aria-pressed="false">冷静</button><button aria-pressed="false">热忱</button><button aria-pressed="true">不预设</button></div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="pv-fld">
+                <span class="lab">评价</span>
+                <input placeholder="输入后按回车">
+                <span class="hint">会注入它的 system prompt，影响人格 —— 创建后不可修改。</span>
+              </div>
+            </div>
+
+            <div class="pv-formfoot">
+              <button class="pv-btn outline sm" data-act="cancel">取消</button>
+              <button class="pv-btn solid sm">创建</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ════════ 方案 B：一张卡两窗格 ════════ -->
+    <div class="pv-b" data-view="b">
+      <div class="pv-card">
+        <div class="pv-listpane pv-pane-list">
+          <div class="pv-listhead">
+            <span class="ttl">伙伴</span>
+            <span class="cnt">3</span>
+            <button class="pv-iconbtn" data-act="new" aria-label="新建伙伴" title="新建伙伴">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+            </button>
+          </div>
+          <div class="pv-search">
+            <input type="search" placeholder="搜索伙伴…" aria-label="搜索伙伴">
+          </div>
+          <div class="pv-rows">
+            <button class="pv-row" data-row="adai">
+              <span class="pv-av">ad</span>
+              <span class="pv-rbody"><span class="pv-rline"><span class="nm">adai</span></span></span>
+            </button>
+            <button class="pv-row sel" data-row="er">
+              <span class="pv-av">er</span>
+              <span class="pv-rbody">
+                <span class="pv-rline"><span class="nm">er</span></span>
+                <span class="tr">话少 · 严谨</span>
+              </span>
+            </button>
+            <button class="pv-row" data-row="yue">
+              <span class="pv-av">月</span>
+              <span class="pv-rbody">
+                <span class="pv-rline"><span class="nm">小月</span><span class="id">yue</span></span>
+                <span class="tr">多话 · 发散 · 主动 · 热忱</span>
+              </span>
+            </button>
+          </div>
+        </div>
+
+        <div class="pv-detailpane pv-pane-detail">
+          <button class="pv-back" data-act="back">‹ 返回列表</button>
+          <div data-slot-view="detail">
+            <div class="pv-dhead" id="pv-head-b"></div>
+            <div id="pv-detail-b"></div>
+            <div class="pv-dactions"><button class="pv-btn danger sm">移除</button></div>
+          </div>
+          <div data-slot-view="empty" style="display:none">
+            <div class="pv-dempty">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round">
+                <circle cx="12" cy="8" r="3.6"/><path d="M4.5 20c0-3.6 3.4-6 7.5-6s7.5 2.4 7.5 6"/>
+              </svg>
+              <span>选一个伙伴看看</span>
+            </div>
+          </div>
+          <div class="pv-slotform" data-slot-view="form" style="display:none">
+            <div class="pv-form">
+              <div class="pv-formhead">
+                <span class="ttl">新建伙伴</span>
+              </div>
+              <div class="pv-idcard">
+                <span class="pv-av lg">?</span>
+                <span style="display:flex;flex-direction:column;gap:1px">
+                  <span class="nm">未命名</span>
+                  <span class="id">—</span>
+                </span>
+              </div>
+              <div class="pv-formbody">
+                <div class="pv-fld">
+                  <span class="lab">昵称 <span class="req">*</span></span>
+                  <input placeholder="例如 阿呆">
+                  <span class="hint">你平时怎么叫它 —— 头像取它的第一个字。</span>
+                </div>
+                <div class="pv-fld">
+                  <span class="lab">标识 <span class="req">*</span></span>
+                  <input placeholder="例如 adai">
+                  <span class="hint">英文小写字母、数字、下划线。创建后不可修改。</span>
+                </div>
+                <div class="pv-fld">
+                  <span class="lab">个性底色</span>
+                  <span class="hint">随便选选，不进也行 —— 让它自己长。创建后不可修改。</span>
+                  <div class="pv-axes" style="margin-top:6px">
+                    <div class="pv-axis"><span class="an">表达量</span><div class="pv-tg"><button aria-pressed="false">话少</button><button aria-pressed="false">多话</button><button aria-pressed="true">不预设</button></div></div>
+                    <div class="pv-axis"><span class="an">思维</span><div class="pv-tg"><button aria-pressed="true">严谨</button><button aria-pressed="false">发散</button><button aria-pressed="false">不预设</button></div></div>
+                    <div class="pv-axis"><span class="an">姿态</span><div class="pv-tg"><button aria-pressed="false">主动</button><button aria-pressed="false">随和</button><button aria-pressed="true">不预设</button></div></div>
+                    <div class="pv-axis"><span class="an">情绪</span><div class="pv-tg"><button aria-pressed="false">冷静</button><button aria-pressed="false">热忱</button><button aria-pressed="true">不预设</button></div></div>
+                  </div>
+                </div>
+                <div class="pv-fld">
+                  <span class="lab">评价</span>
+                  <input placeholder="输入后按回车">
+                  <span class="hint">会注入它的 system prompt，影响人格 —— 创建后不可修改。</span>
+                </div>
+              </div>
+              <div class="pv-formfoot">
+                <button class="pv-btn outline sm" data-act="cancel">取消</button>
+                <button class="pv-btn solid sm">创建</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ══════════ 说明 ══════════ -->
+  <h2 class="sect">两版的差别（只看这一处就够）</h2>
+
+  <table class="cmp">
+    <tr><th></th><th>A · 两张卡</th><th>B · 一张卡两窗格</th></tr>
+    <tr><td>跟账户/外观同族？</td><td>✅ 都是「一屏几块卡」</td><td>❌ 别人是几块卡，它是一块</td></tr>
+    <tr><td>列表/详情边界</td><td>两张卡各自的圆角 + 16px 缝</td><td>1px 分隔线，共用一张卡的圆角</td></tr>
+    <tr><td>视觉重量</td><td>轻（两块独立）</td><td>重（一整块）</td></tr>
+    <tr><td>滚动手感</td><td>两块各自滚</td><td>两块各自滚（一样）</td></tr>
+  </table>
+
+  <p class="note">
+    我倾向 <b>A</b>：t3 的复用指南写死了「每块内容都包在 card 里」，账户页是三张卡竖排，
+    外观是两张卡竖排 —— 伙伴是两张卡横排，**同一句法**。B 也能看，但它在一屏里是唯一一块大卡，
+    摆到其他 section 旁边会觉得「这块好像不是同一套设计」。
+  </p>
+
+  <h2 class="sect">这一稿改掉的四个东西</h2>
+
+<pre class="guide">① 暖橙主按钮 → primary（黑白）
+   现状：「+ 新建伙伴」「提交申请」都是 --accent 暖橙实心。
+   那是老 token 体系里的品牌色，跟账户 / 外观用的 --primary 完全不是一回事。
+   ⇒ 主按钮一律 --primary。新建那个位置改成 ghost 图标钮（+ 号），
+     因为它在标题行里，实心块会把「伙伴」两个字压下去。
+
+② 裸列表 → 卡片 + 行
+   现状：列表直接铺在 panel 底上，只有一条 border 竖线分左右。
+   ⇒ 列表进卡（两张卡方案），行本身是 ghost button：
+     hover bg-muted、选中 bg-muted + font-medium、头像跟着变亮一档。
+   ⚠️ 列表卡**不套 20px 内边距**（否则行缩在中间 = 卡中卡的翻版），
+     只有头部那一条带大内边距，行自己 padding 7px/8px 贴边。
+
+③ 整页「入职申请表」 → 右栏内联表单
+   现状：点新建 ⇒ 整页换成表格线 + 编号 No.20261112-01 + 暖橙工牌 + 「提交申请」。
+   问题不在丑，在**它不在这个家族里**：表格线是纸质表单的比喻，
+   整页切换让人丢掉左边的上下文，「提交申请」是角色扮演措辞。
+   ⇒ 右栏本来就有个「选一个伙伴看看」的空态 —— 让它在点新建时变成表单。
+     左栏不动，建完右栏直接显示新伙伴详情。
+   ⭐ 工牌预览**保留但极简**：40px 头像 + 昵称 + 标识，昵称一改它就变。
+     它回答的问题是对的（「我填的这个看起来是谁」），只是不需要一张卡来回答。
+
+④ 详情从「两行标签」→「四轴逐行 + 评价」
+   现状：详情只有两行 —— 「个性：话少 · 严谨」「评价：未填」。
+   在 500+ px 宽的卡里，这两行缩在左上角，右边全空，像内容没加载完。
+
+   ⇒ 四轴拆成四行（表达量 / 思维 / 姿态 / 情绪，label 定宽 88px + 值左对齐），
+     评价单独一块放 chips。宽度用起来了，信息也更实（能看见具体哪一轴设了）。
+
+   ⚠️ 行间那 1px 是 `box-shadow: 0 -1px 0`，不是 `border` ——
+      border 会占布局（相邻行之间变 1px 抖动），shadow 不占。
+      也**不要每行都加线**：卡内的底色已经是同一个面，行间只用极淡的一根。</pre>
+
+  <h2 class="sect">⚠️ 一个 token 体系切换才会暴露的问题</h2>
+
+<pre class="guide">v4 稿（老 token）定的选中态是：
+
+    「左侧 2px --accent 竖条 + 名字加粗」
+
+那时 --accent 是**暖橙** #f5a524 / #9c6400 —— 竖条一眼看见。
+
+shadcn 的 --accent 是**中性灰** oklch(0.97 0 0) / oklch(0.269 0 0)：
+竖条画出来跟卡片底几乎一个色 ⇒ **等于没有选中态**。
+
+⇒ 这一稿换成 shadcn 自家语汇（跟 Sidebar.MenuButton 一致）：
+   选中 bg-muted、悬停 bg-muted/60、名字 font-medium、头像底面亮一档。
+
+判据：**换 token 体系时，凡是用「颜色」表达状态的地方都要重新验一遍。**
+     不是「同样的 CSS 换个变量名」就完事 —— 语义可能变了
+     （老 --accent = 品牌色，新 --accent = hover 灰）。</pre>
+
+  <h2 class="sect">窄屏（切到「窄 620」看）</h2>
+
+  <p class="note">
+    沿用 v4 定案：<b>两屏切换</b>，列表 ⇄ 详情，详情顶部一条「‹ 返回列表」。
+    用 <code>display</code> 切，不用 <code>position:absolute</code> —— 后者在
+    v3 稿里踩过「容器查询查不到自己」，详情直接盖满整个窗口（#373）。
+  </p>
+
+  <p class="note" style="margin-top:20px">
+    落地代码会是 <code>crates/legion-webui/src/lib/components/settings/PartnersSection.svelte</code>。<br>
+    现在 2192 行（其中 scoped CSS 1056 行）→ 目标：零 scoped CSS、全 shadcn 组件、
+    数据仍走 <code>wb.profiles</code>（唯一事实源，不发第二次 listAgents）。<br>
+    版本：v3 · 2026-11-12 · t2 · 对应 issue #410 第 3 节
+  </p>
+
+</div>
+
+<script>
+/* ── 主题（跟 legion 同一个机制：只改 color-scheme） ── */
+const root = document.documentElement;
+for (const b of document.querySelectorAll('[data-mode]')) {
+  b.addEventListener('click', () => {
+    const mode = b.dataset.mode;
+    root.style.colorScheme = mode === 'auto' ? 'light dark' : mode;
+    for (const o of document.querySelectorAll('[data-mode]'))
+      o.setAttribute('aria-pressed', String(o.dataset.mode === mode));
+  });
+}
+
+/* ── 假数据（静态稿，不是应用） ── */
+const AXIS_LABEL = { expressiveness: '表达量', thinking: '思维', posture: '姿态', temperament: '情绪' };
+
+const PEOPLE = {
+  adai: { name: 'adai', id: 'adai', axes: {}, tags: [] },
+  er:   { name: 'er',   id: 'er',   axes: { expressiveness: '话少', thinking: '严谨' },
+          tags: ['较真', '先看代码再说话'] },
+  yue:  { name: '小月', id: 'yue',  axes: { expressiveness: '多话', thinking: '发散', posture: '主动', temperament: '热忱' },
+          tags: ['爱提问'] },
+};
+
+function avatarOf(name) {
+  if (!name) return '?';
+  const first = [...name][0];
+  return /[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/.test(first) ? first : [...name].slice(0, 2).join('');
+}
+
+/** 详情头部：头像 + 昵称（可点改名）+ 标识（昵称 === id 时不重复显示） */
+function headHTML(p) {
+  const showId = p.name !== p.id;
+  return `
+    <span class="pv-av lg">${avatarOf(p.name)}</span>
+    <div class="pv-dtitle">
+      <button class="pv-dname">${p.name}<span class="pencil">✏</span></button>
+      ${showId ? `<span class="pv-did">${p.id}</span>` : ''}
+    </div>`;
+}
+
+/** 详情身体：四轴逐行 + 评价 chips */
+function bodyHTML(p) {
+  const axes = Object.entries(AXIS_LABEL).map(([k, label]) => {
+    const v = p.axes[k];
+    return `<div class="pv-attr"><span class="k">${label}</span><span class="v${v ? '' : ' empty'}">${v || '未预设'}</span></div>`;
+  }).join('');
+  const tags = p.tags.length
+    ? `<div class="pv-chips">${p.tags.map(t => `<span class="pv-chip">${t}</span>`).join('')}</div>`
+    : `<div class="pv-chips"><span class="v empty" style="font-size:13.5px">未填</span></div>`;
+  return `
+    <div class="pv-attrs">${axes}</div>
+    <div class="pv-blk"><span class="k">评价</span>${tags}</div>`;
+}
+
+let selectedId = 'er';
+function renderDetail() {
+  const p = PEOPLE[selectedId];
+  for (const [headId, bodyId] of [['pv-head-a', 'pv-detail-a'], ['pv-head-b', 'pv-detail-b']]) {
+    const head = document.getElementById(headId);
+    const body = document.getElementById(bodyId);
+    if (head) head.innerHTML = headHTML(p);
+    if (body) body.innerHTML = bodyHTML(p);
+  }
+}
+
+/* ── 三个开关的状态：方案 / 视图状态 / 宽窄 ── */
+const views = { a: document.querySelector('[data-view="a"]'), b: document.querySelector('[data-view="b"]') };
+let variant = 'a';
+/**
+ * 右栏显示哪一块：detail | form | empty
+ * 宽屏下三块都摆得下（只是右栏内容变），窄屏下 —— 见 narrowScreen。
+ */
+let viewState = 'detail';
+/**
+ * ⚠️ **窄屏是另一个维度，不能跟 viewState 混用一个变量。**
+ *
+ * 宽屏：列表 + 详情并排，viewState 决定右栏显示详情还是表单。
+ * 窄屏：一次只有一屏 —— 列表屏 / 详情屏。而「详情屏」里既可能是详情、也可能是表单。
+ *
+ * 混用的症状：窄屏点一行没反应（viewState 已经 = 'detail'，
+ * 而 pv-show-detail 的条件是 viewState !== 'detail' ⇒ 永远进不去详情屏）。
+ */
+let narrowScreen = 'list';   // list | detail
+
+/**
+ * 一次渲染 —— 所有开关都只改类名，不改 DOM。
+ *
+ * ⚠️ `pv-show-detail` **两个根都设**（不只是当前那个）：
+ *    切方案时状态要跟着走，否则从「新建中」切到 B 版会突然跳回列表。
+ */
+function render() {
+  views.a.classList.toggle('on', variant === 'a');
+  views.b.classList.toggle('on', variant === 'b');
+
+  for (const v of [views.a, views.b])
+    v.classList.toggle('pv-show-detail', narrowScreen === 'detail');
+
+  // 右栏里显示哪一块（详情 / 空态 / 表单）
+  for (const slot of document.querySelectorAll('[data-slot-view]'))
+    slot.style.display = slot.dataset.slotView === viewState ? '' : 'none';
+
+  for (const o of document.querySelectorAll('[data-variant]'))
+    o.setAttribute('aria-pressed', String(o.dataset.variant === variant));
+  for (const o of document.querySelectorAll('[data-state]'))
+    o.setAttribute('aria-pressed', String(o.dataset.state === viewState));
+}
+
+for (const b of document.querySelectorAll('[data-variant]'))
+  b.addEventListener('click', () => { variant = b.dataset.variant; render(); });
+
+for (const b of document.querySelectorAll('[data-state]'))
+  b.addEventListener('click', () => {
+    viewState = b.dataset.state;
+    narrowScreen = viewState === 'detail' ? 'list' : 'detail';
+    render();
+  });
+
+for (const b of document.querySelectorAll('[data-width]')) {
+  b.addEventListener('click', () => {
+    document.body.classList.toggle('narrow', b.dataset.width === 'narrow');
+    for (const o of document.querySelectorAll('[data-width]'))
+      o.setAttribute('aria-pressed', String(o.dataset.width === b.dataset.width));
+  });
+}
+
+/* ── 点行 / 点动作 ── */
+document.addEventListener('click', (e) => {
+  const row = e.target.closest('.pv-row');
+  if (row) {
+    for (const r of document.querySelectorAll('.pv-row')) r.classList.remove('sel');
+    row.classList.add('sel');
+    selectedId = row.dataset.row;
+    renderDetail();
+    viewState = 'detail';
+    narrowScreen = 'detail';     // 窄屏：点一行进详情屏
+    render();
+    return;
+  }
+  const act = e.target.closest('[data-act]')?.dataset.act;
+  if (act === 'new') { viewState = 'form'; narrowScreen = 'detail'; render(); }
+  if (act === 'cancel') { viewState = 'detail'; narrowScreen = 'detail'; render(); }
+  if (act === 'back') { viewState = 'detail'; narrowScreen = 'list'; render(); }
+});
+
+/* ── 新建表单：昵称实时反映到极简工牌（A 版那块） ── */
+const nick = document.getElementById('pv-in-nick');
+const idIn = document.getElementById('pv-in-id');
+if (nick) {
+  nick.addEventListener('input', () => {
+    const v = nick.value.trim();
+    const first = v ? [...v][0] : '?';
+    const isCjk = /[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/.test(first);
+    document.getElementById('pv-live-av').textContent = v ? (isCjk ? first : [...v].slice(0, 2).join('')) : '?';
+    document.getElementById('pv-live-nm').textContent = v || '未命名';
+  });
+}
+if (idIn) {
+  idIn.addEventListener('input', () => {
+    document.getElementById('pv-live-id').textContent = idIn.value.trim() || '—';
+  });
+}
+
+renderDetail();
+render();
+</script>
+</body>
+</html>
