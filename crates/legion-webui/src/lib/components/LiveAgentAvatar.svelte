@@ -40,6 +40,21 @@
      * 不能让上一次的 happy 残留到新的那个头上。
      */
     resetKey,
+    /**
+     * ⭐ **这个位置是否允许跟随**（默认 `true`）。
+     *
+     * 侧栏只有**选中的那个**传 `true`，其它传 `false` —— 见 `AgentAvatar`
+     * 里 `canFollow` 的长注释（issue #432：「只有选中的聊天的 avatar
+     * 才开启视线跟随」）。
+     */
+    canFollow = true,
+    /**
+     * 播不播动画（默认 `true`）。
+     *
+     * 消息流传「是不是最后一个 turn 所属的」——
+     * 旧消息一律 `false` ⇒ 走库的 `still` 模式（**一张静态 SVG，零帧开销**）。
+     */
+    animate = true,
     size = 32,
     class: className,
   }: {
@@ -47,6 +62,8 @@
     fallback: string;
     streaming: boolean;
     resetKey?: string;
+    canFollow?: boolean;
+    animate?: boolean;
     size?: number;
     class?: string;
   } = $props();
@@ -101,4 +118,12 @@
   });
 </script>
 
-<AgentAvatar {avatar} {fallback} {size} {mood} class={className} />
+<AgentAvatar
+  {avatar}
+  {fallback}
+  {size}
+  {mood}
+  {canFollow}
+  anim={animate}
+  class={className}
+/>

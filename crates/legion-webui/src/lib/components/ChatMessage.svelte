@@ -59,11 +59,20 @@
      *    只有最新那条才可能为真。
      */
     streaming = false,
+    /**
+     * 这个头像要不要播动画（默认 `true`）。
+     *
+     * ⚠️ **旧消息传 `false`** ⇒ 走库的 `still` 模式（一张静态 SVG，零帧开销）。
+     *    理由见 `ChatView` 里 `lastTurnId` 的注释（issue #432）：
+     *    一屏几十个头像全在呼吸，既没用又费。
+     */
+    animate = true,
   }: {
     message: ChatMessage;
     peerAvatar?: string;
     peerAvatarSpec?: import("$lib/ipc/contract").AvatarSpec;
     streaming?: boolean;
+    animate?: boolean;
     startedAt?: number;
     isLatest?: boolean;
     onContinue?: () => boolean;
@@ -419,10 +428,24 @@
       aria-hidden="true">{t().chat.me}</span>
   {:else}
     <span class="av size-[var(--sz-avatar-sm)] flex-[0_0_var(--sz-avatar-sm)]">
+      <!--
+        ⚠️ **`canFollow={false}`** —— 消息流的头像**不跟随鼠标**
+           （issue #432，2026-11-12 晚）。
+
+        判据：一屏跟着你转的眼睛**越少越好**。
+
+        · 侧栏选中的那个跟 → 表达「我在跟你说话」✓
+        · 消息旁这些再跟 → 就变成「一排人在盯着你」✗
+
+        而且消息流的头像已经能演 thinking → happy 了，
+        那是它该表达的东西（「这条在想 / 这条说完了」），不需要再加视线。
+      -->
       <LiveAgentAvatar
         avatar={peerAvatarSpec}
         fallback={peerAvatar}
         {streaming}
+        {animate}
+        canFollow={false}
         resetKey={message.id}
         size={32}
       />
