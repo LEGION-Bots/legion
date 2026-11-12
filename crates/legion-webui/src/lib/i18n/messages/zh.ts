@@ -553,6 +553,55 @@ export const zh = {
     toolsSub: "legion 自己提供给 agent 的能力。全体 agent 默认继承，不需要装。",
 
     /* ══════════════════════════════════════════════════════════
+       平台工具页：分组（2026-11-12 重做，#410 第 3 节）
+
+       ⚠️ 分组是**呈现层**的知识（谁跟谁是一伙的），定义在
+          `$lib/tools/registry.ts` 的 `TOOL_GROUP`。这里只管文案。
+       */
+    toolGroupPresent: "呈现",
+    toolGroupPresentSub: "让用户看见东西",
+    toolGroupSelf: "自查",
+    toolGroupSelfSub: "agent 查自己",
+    toolGroupTodo: "待办",
+    toolGroupTodoSub: "读写 todo",
+    toolGroupOther: "其他",
+    toolGroupOtherSub: "还没归类的",
+
+    /**
+     * ⭐ **给人读的一句摘要**（2026-11-12）
+     *
+     * ⚠️ 跟 `ToolDescriptor.description` 是**两回事**：那个是写给 agent 的
+     * （“这是你的眼睛” / “你上次接了没做完”），不能直接放在给人看的界面里。
+     *
+     * 查不到的名字 ⇒ 兜底回 `toolSummary(description)`（还是能用，只是语气错位）。
+     * 所以加平台工具时**不强制**在这里登记。
+     */
+    toolSummary: {
+      legion_show: "把文档推给用户看 —— 一律开副本，原件不改",
+      legion_vision: "看本地图片 —— 截图、UI 稿、图表",
+      legion_theme: "读或切界面主题（auto / light / dark）",
+      legion_account: "读账户与额度 —— 余额、今日 / 本月已用",
+      legion_audit: "查自己干过什么（工具调用流水，最近 20 条）",
+      legion_audit_detail: "某一次调用的完整记录（原文，不截断）",
+      legion_todo_list: "读条目（原始查询，不预置「我的」）",
+      legion_todo_my: "派给我、还没做完的",
+      legion_todo_status: "只回计数不回正文 —— 看全貌用这个",
+      legion_todo_groups: "目录结构：分组 → 列表 → 哪条没归组",
+      legion_todo_add: "新建一条",
+      legion_todo_update: "改内容 / 状态 / 归属 / 截止 / 标签 / 星标",
+      legion_todo_note: "追加笔记（只能增，不能改删）",
+      legion_todo_claim: "认领 = 归属设成我 + 状态 doing，一次改完",
+      legion_todo_delete: "删除（进废纸篓，不是永久删）",
+    } as Record<string, string>,
+
+    /** dev 态：展开/收起某个工具的调试区 */
+    toolDebug: "调试",
+    toolDebugCollapse: "收起",
+    /** 拿不到平台工具清单（IPC 失败）—— 不要渲染一片空白让人以为界面坏了 */
+    toolsEmpty: "拿不到平台工具清单。",
+    toolsRetry: "重试",
+
+    /* ══════════════════════════════════════════════════════════
        伙伴（第 4 节）—— 列表 + 创建 agent
        ══════════════════════════════════════════════════════════
 

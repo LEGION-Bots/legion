@@ -348,6 +348,47 @@ export const en: Messages = {
 
     toolsSub: "Capabilities legion itself gives to agents. Every agent inherits them — nothing to install.",
 
+    /* ── Platform tools: grouping (#410 section 3, 2026-11-12) ── */
+    toolGroupPresent: "Present",
+    toolGroupPresentSub: "What the user gets to see",
+    toolGroupSelf: "Self-check",
+    toolGroupSelfSub: "The agent inspecting itself",
+    toolGroupTodo: "To-dos",
+    toolGroupTodoSub: "Read & write to-dos",
+    toolGroupOther: "Other",
+    toolGroupOtherSub: "Not grouped yet",
+
+    /**
+     * ⭐ One human-facing sentence per tool.
+     *
+     * ⚠️ NOT the same thing as `ToolDescriptor.description` — that one is
+     * written for the agent ("this is your eyes"). Unknown names fall back to
+     * `toolSummary(description)`, so registering a new platform tool does not
+     * *require* touching this table.
+     */
+    toolSummary: {
+      legion_show: "Pushes a document to the user — always a copy, never the original",
+      legion_vision: "Looks at local images — screenshots, UI mocks, charts",
+      legion_theme: "Reads or switches the UI theme (auto / light / dark)",
+      legion_account: "Reads account & quota — balance, used today / this month",
+      legion_audit: "Shows what the agent itself did (tool-call log, latest 20)",
+      legion_audit_detail: "The full record of one call (verbatim, untruncated)",
+      legion_todo_list: "Reads entries (raw query, no \"mine\" filter)",
+      legion_todo_my: "Assigned to me, still open",
+      legion_todo_status: "Counts only, no bodies — use this for the big picture",
+      legion_todo_groups: "Structure: groups → lists → what is ungrouped",
+      legion_todo_add: "Creates an entry",
+      legion_todo_update: "Edits text / status / assignee / due / tags / star",
+      legion_todo_note: "Appends a note (append-only, no edit or delete)",
+      legion_todo_claim: "Claims = assign to me + set status doing, in one go",
+      legion_todo_delete: "Deletes (to trash, not permanently)",
+    } as Record<string, string>,
+
+    toolDebug: "Debug",
+    toolDebugCollapse: "Collapse",
+    toolsEmpty: "Could not load the platform tool list.",
+    toolsRetry: "Retry",
+
     /* ── Partners (4th section) — list + create agent ── */
     navPartners: "Partners",
     partnersSub: "Agents living on this machine",

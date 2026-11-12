@@ -1211,6 +1211,26 @@ export const MOCK_PLATFORM_TOOLS: ToolDescriptor[] = [
     description:
       "把一份文档展示给用户看（PDF / markdown / HTML 报告），并读写上面的标注。不带参数=读回当前展示的文档与标注。",
   },
+  /*
+   * ⚠️ 下面三条是 2026-11-12 补的（#410 第 3 节）。
+   *
+   * 原来 mock 只有 12 条（缺 vision / audit / audit_detail）—— 而真环境是 15 条。
+   * 快通道跟真环境**条数不一样**时，「设置页少了两行」会被当成 bug 去查实现。
+   * 判据：mock 保证**名字和参数集合**对得上（那是 UI 真正消费的），
+   *       description 给摘要（完整说明书只有 Rust 那一处）。
+   */
+  {
+    name: "legion_vision",
+    description: "看本地图片（截图 / UI 稿 / 图表 / 照片）。给文件路径，不是 URL。",
+  },
+  {
+    name: "legion_audit",
+    description: "查你自己干过什么（工具调用流水：读了哪些文件、跑了哪些命令）。",
+  },
+  {
+    name: "legion_audit_detail",
+    description: "看某一次工具调用的完整记录（原始参数全文，一个字都不截）。",
+  },
 
   // ══════════ todo（8 个）══════════
   //
