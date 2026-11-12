@@ -1,26 +1,119 @@
 <script lang="ts">
   /**
-   * 设置 · 外观 —— 从 `SettingsPanel.svelte` 抽出来的（2026-11-11，#386）。
+   * 设置 · 外观 —— **2026-11-12 重做（#410 第 2 节）**。
    *
-   * 主题三态 + 正文出现动画四选一。两个都是**必选**，没有开关（煊 2026-11-09 拍）。
+   * ## 只做形态，不加新设置项（煊 2026-11-12 拍）
    *
-   * ⚠️ 动画 class（`enter-fade` 等）住在 `src/lib/markdown/bubble.css`，
-   *    不在组件里 —— 所以这里可以零 scoped CSS 而动效照跑。
+   * > 「a 就这两项。。以后还会加的。 到时候就丰富了」
+   *
+   * ⇒ 现在只有主题模式 + 正文出现动画两块。**刻意没有加**字号 / 界面密度 /
+   *   气泡圆角那些 —— 那是产品决定，等煊想清楚了往里加。
+   *   骨架（Card + 20px 节奏）容得下新项，加了不用重排。
+   *
+   * ## 改了什么
+   *
+   * | | 改前 | 改后 |
+   * |---|---|---|
+   * | 主题模式 | 一行文字 + 右侧分段按钮 | **三张卡，每张自己是那个主题的缩略** |
+   * | 正文出现动画 | 四张裸 `<button>` 卡片 | 同样四张，但改用 `ToggleGroup.Item` 承载 |
+   *
+   * ⚠️ 动画那块**形态没变** —— 煊 2026-11-09 定的「卡片即预览」本来就对
+   *    （卡片里那行示例文字自己播动画，悬停/点击再播一次）。
+   *    这次换 `ToggleGroup.Item` 是为了**清掉裸 `<button>` 的债**
+   *    （`check:tokens` 一直在报那两个），顺带拿到方向键切换的键盘支持。
+   *
+   * ## 两个都是必选，没有「关闭」（煊 2026-11-09）
+   *
+   * 主题三态必选其一；动画四选一必选其一。界面上不出现任何开关 ——
+   * 这一刀消掉了「关掉 vs 选中」那整类冲突。
    */
   import { t } from "$lib/i18n/index.svelte";
   import { getThemeStore } from "$lib/theme/theme.svelte";
   import { THEME_MODES, type ThemeMode } from "$lib/theme/mode";
   import { enterAnimationClass, ENTER_ANIMATION_META, type EnterAnimation } from "$lib/appearance/enter";
   import { getEnterAnimationStore } from "$lib/appearance/enter.svelte";
+  import * as Card from "$lib/components/ui/card/index.js";
   import * as ToggleGroup from "$lib/components/ui/toggle-group/index.js";
-  import { Separator } from "$lib/components/ui/separator/index.js";
 
   const theme = getThemeStore();
   const enterAnim = getEnterAnimationStore();
 
+  /**
+   * ⭐ 主题缩略图的**两套**配色 —— 因为缩略图要在当前主题下预览另一个主题。
+   *
+   * ## 为什么不能直接 `var(--background)`
+   *
+   * ### 直接原因：`light-dark()` 在**声明它的元素**上求值
+   *
+   * 那些 token 声明在 `:root`（`src/tailwind.css`），继承下来的是**已经按当前
+   * 主题算好的那个值** —— 在子元素上强制 `color-scheme` 改不了它。
+   *
+   * ✅ 实测（2026-11-12 快通道）：
+   *     继承 :root 变量 + 强制 color-scheme:light ⇒ 仍是 `oklch(0.145 0 0)` ❌
+   *     在自己身上声明 `light-dark(...)` + 强制 light ⇒ `oklch(1 0 0)` ✅
+   *
+   * ### 更深一层：明明设计稿里那个写法能跑
+   *
+   * ⚠️ 这是本次最值得记的一条。`docs/design/feature/settings/v2-*.html`
+   * 是独立单文件，它的主题机制是**纯 `light-dark()`**（JS 只改根元素的
+   * `color-scheme`）—— 在那里强制子元素的 `color-scheme` **是生效的**
+   * （实测：force-light 得到 `oklch(1 0 0)`）。
+   *
+   * 但落地到 legion 就不行了。因为 `tailwind.css` 除了 `:root` 那套
+   * `light-dark()`，**还有一层按主题重声明**：
+   *
+   *     :root[data-theme="dark"] { --background: oklch(0.145 0 0); ... }
+   *     :root[data-theme="light"] { --background: oklch(1 0 0); ... }
+   *
+   * 也就是说深色时 `--background` 被**重声明成固定值**，`light-dark()` 已经不在了
+   * ⇒ 子元素再怎么强制 `color-scheme` 都没用。
+   *
+   * ⭐ 判据：**“同一段 CSS 在两个环境里行为不同”时，先去看两边的变量定义层**，
+   *    不要去怀疑浏览器。
+   *
+   * ## 为什么没去改 tailwind.css 拆成两层
+   *
+   * 拆成 `--bg-light` / `--bg-dark` 再由 `--background: light-dark(...)` 组合，
+   * 确实能保住「单一事实源」。但那份文件是 **shadcn 标准值的单一事实源** ——
+   * 多一层间接会让将来同步官方 theming 值时对不上。为一个缩略图不值得动它。
+   * 而且那层 `[data-theme]` 重声明是 **legion 自己的主题机制**
+   * （`initTheme()` 写一个属性同时驱动 shadcn 和 app.css 两套），动它风险更大。
+   *
+   * ## ⚠️ 所以这里是**抄的** —— 要维护
+   *
+   * 下面每个值都逐字抄自 `src/tailwind.css` 的 `:root`（每对 `light-dark()` 的两侧），
+   * 注释里标了它对应哪个 token。**改那边时这里要一起改**：
+   *
+   *     grep -rn "PREVIEW_THEME" crates/legion-webui/src
+   *
+   * 判据：这是示意图，不是真 UI。它只需要正确表达「白底」和「黑底」，
+   *      不需要逐像素跟踪主题；但主题值真变了它就该跟着变，所以要可 grep。
+   */
+  const PREVIEW_THEME = {
+    light: {
+      bg: "oklch(1 0 0)", //          --background      浅
+      sidebar: "oklch(0.985 0 0)", // --sidebar         浅
+      fg: "oklch(0.145 0 0)", //      --foreground      浅
+      muted: "oklch(0.556 0 0)", //   --muted-foreground 浅
+      border: "oklch(0.922 0 0)", //  --border          浅
+    },
+    dark: {
+      bg: "oklch(0.145 0 0)", //      --background      深
+      sidebar: "oklch(0.205 0 0)", // --sidebar         深
+      fg: "oklch(0.985 0 0)", //      --foreground      深
+      muted: "oklch(0.708 0 0)", //   --muted-foreground 深
+      border: "oklch(1 0 0 / 10%)", // --border         深
+    },
+  } as const;
+
   /** 三态的人类可读名 */
   function modeName(m: ThemeMode): string {
     return m === "auto" ? t().settings.themeAuto : m === "light" ? t().settings.themeLight : t().settings.themeDark;
+  }
+
+  /** 卡片第二行 —— 比名字多一句「它到底什么意思」 */
+  function modeSub(m: ThemeMode): string {
+    return m === "auto" ? t().settings.themeAutoSub : m === "light" ? t().settings.themeLightSub : t().settings.themeDarkSub;
   }
 
   /** 动画方案的副标题（A/B/C/D）。字母是稳定标识，副标题只描述观感。 */
@@ -32,7 +125,7 @@
       : s0.enterAnimD;
   }
 
-  /** 示例文字的 class —— 和真实正文用同一套 CSS（`bubble.css` 里 `.md-body.enter-*`） */
+  /** 示例文字的 class —— 和真实正文用同一套 CSS（`bubble.css` 里 `.demo .enter-*`） */
   function enterSampleClass(id: EnterAnimation): string {
     return enterAnimationClass(id).join(" ");
   }
@@ -55,73 +148,154 @@
   }
 </script>
 
-<section class="flex flex-col gap-6">
-  <header class="flex flex-col gap-1">
-    <h2 class="text-base font-semibold">{t().settings.navAppearance}</h2>
-    <p class="text-muted-foreground text-sm">{t().settings.appearanceSub}</p>
-  </header>
+<!--
+  ⭐ 缩略图本体 —— 一个迷你界面：左侧栏 + 主区的几条「假文字」。
 
-  <div class="flex items-center justify-between gap-6">
-    <div class="flex min-w-0 flex-col gap-0.5">
-      <span class="text-sm">{t().settings.themeMode}</span>
-      <span class="text-muted-foreground text-xs">{t().settings.themeAutoHint}</span>
+  它只是色块，不是真组件：要的是「一眼看出这是浅还是深」，
+  放真组件进来反而会引入一堆无关的样式依赖。
+
+  ⚠️ 用内联 style 而不是 Tailwind 类，因为这些颜色是**两套固定值**
+     （见 PREVIEW_THEME 的说明），不走当前主题的 token。
+-->
+{#snippet miniThumb(scheme: "light" | "dark")}
+  {@const p = PREVIEW_THEME[scheme]}
+  <div
+    class="flex h-full w-full overflow-hidden rounded-lg ring-1"
+    style="background: {p.bg}; --tw-ring-color: {p.border};"
+  >
+    <!-- 侧栏：三条"导航项" -->
+    <div class="flex w-[22%] shrink-0 flex-col gap-[3px] px-1 py-1.5" style="background: {p.sidebar}">
+      <div class="h-[3px] w-[80%] rounded-[2px]" style="background: {p.muted}; opacity: 0.5;"></div>
+      <div class="h-[3px] w-[90%] rounded-[2px]" style="background: {p.muted}; opacity: 0.5;"></div>
+      <div class="h-[3px] w-[70%] rounded-[2px]" style="background: {p.muted}; opacity: 0.5;"></div>
     </div>
-    <ToggleGroup.Root
-      type="single"
-      value={theme.mode}
-      onValueChange={(v) => v && theme.set(v as ThemeMode)}
-      variant="outline"
-      size="sm"
-      data-testid="theme-seg"
-    >
-      {#each THEME_MODES as m (m)}
-        <ToggleGroup.Item value={m} data-mode={m}>{modeName(m)}</ToggleGroup.Item>
-      {/each}
-    </ToggleGroup.Root>
-  </div>
-
-  <Separator />
-
-  <!--
-    ⭐ 正文出现动画（issue 265）
-
-    **卡片本身就是预览** —— 悬停/点击时卡片里那行示例文字播一次动画。
-    没有单独预览框、没有播放按钮（煊 2026-11-09：不要占太多空间，简约点）。
-
-    ⚠️ **没有「启用」开关**（煊同日拍）：这个效果不是可以关闭的，
-       而是默认就得选一个的。这一刀消掉了「关掉 vs 选中」那整类冲突。
-
-    ⚠️ 动画 class（`enter-fade` 等）来自 `src/lib/markdown/bubble.css`，
-       **不在这里的 scoped CSS 里** —— 所以这个文件可以删光样式，
-       动效照样工作。
-  -->
-  <div class="flex flex-col gap-3" data-testid="enter-anim-row">
-    <div class="flex flex-col gap-0.5">
-      <span class="text-sm">{t().settings.enterAnim}</span>
-      <span class="text-muted-foreground text-xs">{t().settings.enterAnimHint}</span>
-    </div>
-
-    <div class="grid grid-cols-4 gap-2">
-      {#each ENTER_ANIMATION_META as m (m.id)}
-        <button
-          type="button"
-          data-enter={m.id}
-          onclick={() => enterAnim.set(m.id)}
-          onmouseenter={() => replayEnter(m.id)}
-          class="flex flex-col gap-2 rounded-lg border p-3 text-left transition-colors
-                 {enterAnim.value === m.id
-            ? 'border-primary bg-card'
-            : 'bg-muted/40 hover:border-border border-transparent'}"
-        >
-          <div class="flex items-center gap-1.5">
-            <b class="text-xs font-semibold">{m.letter}</b>
-            <span class="text-muted-foreground truncate text-xs">{enterLabel(m.id)}</span>
-          </div>
-          <div class="text-foreground/80 overflow-hidden text-xs">
-            <p data-enter-sample class={enterSampleClass(m.id)}>{t().settings.enterAnimSample}</p>
-          </div>
-        </button>
-      {/each}
+    <!-- 主区：一行"标题" + 两行"正文" -->
+    <div class="flex min-w-0 flex-1 flex-col gap-1 px-1.5 py-1.5">
+      <div class="h-[4px] w-[55%] rounded-[2px]" style="background: {p.fg}; opacity: 0.75;"></div>
+      <div class="h-[3px] w-[85%] rounded-[2px]" style="background: {p.muted}; opacity: 0.5;"></div>
+      <div class="h-[3px] w-[70%] rounded-[2px]" style="background: {p.muted}; opacity: 0.5;"></div>
     </div>
   </div>
+{/snippet}
+
+<!--
+  ⚠️ 页面节奏沿用 v1 账户页：每块内容包在 Card 里，卡片之间 gap-5（20px）。
+-->
+<section class="flex flex-col gap-5" data-testid="appearance-section">
+  <!-- ① 主题模式：三张卡，每张自己是那个主题的缩略 -->
+  <Card.Root class="[--card-spacing:--spacing(5)]">
+    <Card.Content class="flex flex-col gap-4">
+      <div class="flex flex-col gap-0.5">
+        <span class="text-sm">{t().settings.themeMode}</span>
+        <span class="text-muted-foreground text-xs">{t().settings.themeAutoHint}</span>
+      </div>
+
+      <!--
+        ⚠️ `spacing={2}` 是必须的 —— ToggleGroup 默认 `spacing=0`，
+           会走「连体分段」那套 class（`rounded-none` + `border-l-0`），
+           卡片就被切成一片一片的了。非 0 值让每一项自己独立成块。
+      -->
+      <ToggleGroup.Root
+        type="single"
+        value={theme.mode}
+        onValueChange={(v) => v && theme.set(v as ThemeMode)}
+        spacing={2}
+        class="grid w-full grid-cols-3 gap-3 rounded-none"
+        data-testid="theme-cards"
+      >
+        {#each THEME_MODES as m (m)}
+          <ToggleGroup.Item
+            value={m}
+            data-mode={m}
+            class="h-auto w-full flex-col items-stretch gap-2.5 rounded-[10px] border border-transparent p-2.5 text-left transition-colors hover:bg-muted data-[state=on]:border-ring data-[state=on]:bg-muted"
+          >
+            {#if m === "auto"}
+              <!--
+                自动 = 左右分半：左浅右深 ⇒ 一眼看出「跟着系统走」。
+                两个半块各自渲染自己的配色，所以不依赖当前主题。
+              -->
+              <div class="grid h-[76px] grid-cols-2 gap-px overflow-hidden rounded-lg">
+                {#each ["light", "dark"] as const as scheme (scheme)}
+                  {@render miniThumb(scheme)}
+                {/each}
+              </div>
+            {:else}
+              <div class="h-[76px]">
+                {@render miniThumb(m)}
+              </div>
+            {/if}
+
+            <div class="flex flex-col gap-0.5">
+              <span class="text-[13px] font-medium">{modeName(m)}</span>
+              <span class="text-muted-foreground text-[11.5px]">{modeSub(m)}</span>
+            </div>
+          </ToggleGroup.Item>
+        {/each}
+      </ToggleGroup.Root>
+    </Card.Content>
+  </Card.Root>
+
+  <!-- ② 正文出现动画：卡片即预览（形态沿用，换成 ToggleGroup 承载） -->
+  <Card.Root class="[--card-spacing:--spacing(5)]">
+    <Card.Content class="flex flex-col gap-4" data-testid="enter-anim-row">
+      <div class="flex flex-col gap-0.5">
+        <span class="text-sm">{t().settings.enterAnim}</span>
+        <span class="text-muted-foreground text-xs">{t().settings.enterAnimHint}</span>
+      </div>
+
+      <!--
+        ⭐ **卡片本身就是预览**（煊 2026-11-09 拍）——
+           卡片里那行示例文字自己播这个动画，悬停/点击再播一次。
+           没有独立预览框、没有播放按钮。
+
+        ⚠️ **没有「启用」开关** —— 这个效果不是可以关闭的，是默认就得选一个。
+           这一刀消掉了「关掉 vs 选中」那整类冲突。
+
+        ⚠️ 动画 class 来自 `src/lib/markdown/bubble.css` 的 `.demo .enter-*`，
+           **不在这个文件的 scoped CSS 里** —— 所以本文件零 scoped CSS，
+           动效照样工作。
+      -->
+      <ToggleGroup.Root
+        type="single"
+        value={enterAnim.value}
+        onValueChange={(v) => v && enterAnim.set(v as EnterAnimation)}
+        spacing={2}
+        class="grid w-full grid-cols-4 gap-2.5 rounded-none"
+        data-testid="enter-anim-cards"
+      >
+        {#each ENTER_ANIMATION_META as m (m.id)}
+          <ToggleGroup.Item
+            value={m.id}
+            data-enter={m.id}
+            onmouseenter={() => replayEnter(m.id)}
+            class="demo h-auto w-full flex-col items-stretch gap-2 rounded-[10px] border border-transparent bg-muted p-3 text-left transition-colors hover:border-border data-[state=on]:border-ring data-[state=on]:bg-card"
+          >
+            <div class="flex items-center gap-1.5">
+              <b class="text-[11px] font-semibold tracking-wide">{m.letter}</b>
+              <span class="text-muted-foreground truncate text-[11.5px]">{enterLabel(m.id)}</span>
+            </div>
+            <!--
+              ⚠️ 三个坑都在这一行，别随手改：
+
+              ① `whitespace-normal` 必须加 —— ToggleGroup.Item 的基类
+                 （toggleVariants）带 `whitespace-nowrap`，会**继承给子元素**。
+                 不覆盖的话文字不换行，直接横向蹿出卡片（实测过）。
+              ② 高度用 `min-h` 不写死 —— 四张卡高度由 grid 的 items-stretch
+                 拉齐（默认就是）。写死 `h-[34px] overflow-hidden` 配
+                 leading-relaxed（18.7px 行高）只放得下 1.8 行，字被切一半。
+              ③ `leading-snug` 而不是 `leading-relaxed` —— 小卡里塞两行，紧凑点合适。
+            -->
+            <p
+              data-enter-sample
+              class="text-foreground/80 min-h-[34px] text-[11.5px] leading-snug whitespace-normal {enterSampleClass(
+                m.id
+              )}"
+            >
+              {t().settings.enterAnimSample}
+            </p>
+          </ToggleGroup.Item>
+        {/each}
+      </ToggleGroup.Root>
+    </Card.Content>
+  </Card.Root>
 </section>
