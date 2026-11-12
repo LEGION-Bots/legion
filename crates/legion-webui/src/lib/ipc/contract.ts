@@ -2144,6 +2144,26 @@ export type HotkeyBindings = Record<string, string | null>;
  */
 export type PreferencesFile = {
   submitMode?: SubmitModeValue;
+
+  /**
+   * ⭐ **头像显示偏好**（2026-11-12，煊定）—— 五个开关。
+   *
+   * 为什么要做成可配：我在水印上先替用户关掉了「跟随鼠标」，
+   * 理由是「520px 跟着转太抢戏」。那个判断未必错，但**它是个口味问题**。
+   * ⇒ 拿出来做成开关，默认给一个合理的值，剩下的交给用户。
+   *
+   * ⚠️ `undefined` = **用户从没设过** ⇒ 用默认值，**不是 `false`**。
+   *    混成一个的话，老用户升级上来会发现「动画莫名其妙没了」。
+   *
+   * 默认值见 `lib/appearance/avatar-prefs.svelte.ts` 的 `AVATAR_PREFS_DEFAULTS`：
+   * 头像（动画开 / 跟随开）、水印（背景开 / 动画开 / **跟随关**）。
+   */
+  avatarAnim?: boolean;
+  avatarFollow?: boolean;
+  watermarkOn?: boolean;
+  watermarkAnim?: boolean;
+  watermarkFollow?: boolean;
+
   /** 本版本不认识的偏好 —— 原样保留，别删（见上面注释） */
   [k: string]: unknown;
 };

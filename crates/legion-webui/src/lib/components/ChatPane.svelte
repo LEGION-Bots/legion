@@ -13,6 +13,7 @@
   import { hotkeyTip } from "$lib/hotkeys/hotkeyTip";
   import * as InputGroup from "$lib/components/ui/input-group/index.js";
   import AgentAvatar from "./AgentAvatar.svelte";
+  import { getAvatarPrefs } from "$lib/appearance/avatar-prefs.svelte";
   import { buttonVariants } from "$lib/components/ui/button/index.js";
   import { cn } from "$lib/utils.js";
   import { Plus, ArrowUp, ArrowDown, MoreHorizontal } from "@lucide/svelte";
@@ -132,12 +133,13 @@
   const streaming = $derived(isStreaming(messages));
 
   /**
-   * ⭐ **背景水印**（试验，煊 2026-11-12）。
+   * ⭐ **背景水印**（煊 2026-11-12）。
    *
-   * ⚠️ 开关先留着 —— 这是个视觉试验，觉得吵就直接 `false` 关掉，
-   *    不用去翻模板。
+   * 三个开关都在**外观页**里（`avatar-prefs`），默认：显 / 动画开 / **不跟随**。
+   * 我把「跟随」默认关掉的理由：520px 跟着鼠标转会带跑整个区域的视线。
+   * 但那是口味问题 ⇒ 交给用户自己定。
    */
-  const showWatermark = true;
+  const prefs = getAvatarPrefs();
   /** 水印边长（px）。**故意大于容器** —— 让它出界，只露一部分。 */
   const watermarkSize = 520;
 
@@ -490,16 +492,22 @@
 
       1. `pointer-events-none` —— 否则整个消息区点不动了
       2. `aria-hidden` —— 纯装饰，读屏不该念它
-      3. `followPointer={false}` —— 背景跟着鼠标转太抢戏（眼睛是跟着「看」的，
-         背景应该是被忽略的）。idle 的轻微呼吸还留着，所以不是死图。
+      3. `followPointer` **默认关**（可在外观页打开）—— 520px 跟着鼠标转
+         会带跑整个区域的视线。idle 的轻微呼吸还留着，所以不是死图。
     -->
-    {#if agent?.avatarSpec && showWatermark}
+    {#if agent?.avatarSpec && prefs.value.watermarkOn}
       <div class="watermark" aria-hidden="true">
+        <!--
+          ⚠️ 水印的两个值**显式传**，不走 AgentAvatar 的全局默认 ——
+             水印有自己的一套开关（外观页里是两个独立分组）。
+             混用会让「头像跟随开到、水印跟随关掉」这个组合表达不出来。
+        -->
         <AgentAvatar
           avatar={agent.avatarSpec}
           fallback={agent.avatar}
           size={watermarkSize}
-          followPointer={false}
+          followPointer={prefs.value.watermarkFollow}
+          anim={prefs.value.watermarkAnim}
         />
       </div>
     {/if}

@@ -7,6 +7,7 @@ import App from "./App.svelte";
 import ViewerApp from "./ViewerApp.svelte";
 import { initLocale } from "$lib/i18n/index.svelte";
 import { initTheme } from "$lib/theme/theme.svelte";
+import { getAvatarPrefs } from "$lib/appearance/avatar-prefs.svelte";
 import { installLogger } from "$lib/logger";
 
 // ⭐ **日志最早装** —— 装晚了，启动阶段的错误就漏了。
@@ -31,6 +32,17 @@ initLocale();
 // ⭐ 主题：mount **之前**把存的主题落到 DOM —— 免得先闪一下默认主题再变
 // （跟上面 initLocale 同一个位置、同一个理由）
 initTheme();
+
+/**
+ * ⭐ **头像显示偏好**（外观页那五个开关）。
+ *
+ * ⚠️ 是 `await` —— 因为它决定「头转动不动、水印在不在」。
+ *    不 await 的话首帧会用默认值渲染一遍，用户会看到
+ *    「水印先出来、然后又消失」这种闪一下。
+ *
+ * ⚠️ 失败不阻塞启动：`load()` 内部已经 catch（读不到就用默认值）。
+ */
+await getAvatarPrefs().load();
 
 /**
  * ⭐ **两个入口，按 URL 分**。

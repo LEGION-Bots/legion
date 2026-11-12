@@ -643,6 +643,22 @@ export const zh = {
     avatarPreviewHint: "选好之后点「保存」",
     avatarShape: "形状",
     avatarColor: "颜色",
+
+    /* ── ⭐ 头像与水印（2026-11-12） ── */
+    avatarSection: "头像",
+    avatarSectionHint: "伙伴在你身边的样子",
+    avatarAnim: "动画",
+    avatarAnimHint: "关掉之后头像是一张静态图",
+    avatarFollow: "跟随鼠标",
+    avatarFollowHint: "眼睛跟着光标转",
+    watermarkSection: "聊天头像水印",
+    watermarkSectionHint: "聊天区背景里那个很大的半透明头像",
+    watermarkOn: "背景水印",
+    watermarkOnHint: "关掉之后聊天区是纯色背景",
+    watermarkAnim: "水印动画",
+    watermarkAnimHint: "轻微呼吸，让它不像一张贴图",
+    watermarkFollow: "跟随鼠标视线",
+    watermarkFollowHint: "开着之后整张水印会朝向光标 —— 面积大，可能会抢注意力",
     save: "保存",
     /* ⚠️ 不给改的理由要说出来，否则用户以为「平台懒得做」 */
     partnersImmutableNote:

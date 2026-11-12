@@ -34,9 +34,13 @@
   import { getEnterAnimationStore } from "$lib/appearance/enter.svelte";
   import * as Card from "$lib/components/ui/card/index.js";
   import * as ToggleGroup from "$lib/components/ui/toggle-group/index.js";
+  import { Switch } from "$lib/components/ui/switch/index.js";
+  import { getAvatarPrefs, type AvatarPrefs } from "$lib/appearance/avatar-prefs.svelte";
 
   const theme = getThemeStore();
   const enterAnim = getEnterAnimationStore();
+  /** ⭐ 头像 / 水印的五个开关（煊 2026-11-12：「让用户自己决定吧」） */
+  const avatarPrefs = getAvatarPrefs();
 
   /**
    * ⭐ 主题缩略图的**两套**配色 —— 因为缩略图要在当前主题下预览另一个主题。
@@ -185,6 +189,28 @@
   ⚠️ 页面节奏沿用 v1 账户页：每块内容包在 Card 里，卡片之间 gap-5（20px）。
 -->
 <section class="flex flex-col gap-5" data-testid="appearance-section">
+  <!--
+    ⭐ **一行开关**（两处复用：头像那张卡、水印那张卡）
+
+    ⚠️ snippet 必须定义在**用它之前**（Svelte 5 的作用域是词法的）——
+       我第一版把它写在第一张 Card.Content 里面，第二张卡就够不着，
+       typecheck 报 "Cannot find name 'prefRow'"。
+  -->
+  {#snippet prefRow(key: keyof AvatarPrefs, label: string, hint: string)}
+    <div class="flex items-start justify-between gap-4 py-1">
+      <div class="flex min-w-0 flex-col gap-0.5">
+        <label class="text-[13.5px]" for="pref-{key}">{label}</label>
+        <span class="text-muted-foreground text-xs">{hint}</span>
+      </div>
+      <Switch
+        id="pref-{key}"
+        checked={avatarPrefs.value[key]}
+        onCheckedChange={(v: boolean) => avatarPrefs.set(key, v)}
+        data-testid="pref-{key}"
+      />
+    </div>
+  {/snippet}
+
   <!-- ① 主题模式：三张卡，每张自己是那个主题的缩略 -->
   <Card.Root class="[--card-spacing:--spacing(5)]">
     <Card.Content class="flex flex-col gap-4">
@@ -299,6 +325,64 @@
           </ToggleGroup.Item>
         {/each}
       </ToggleGroup.Root>
+    </Card.Content>
+  </Card.Root>
+
+  <!--
+    ══════════ ⭐ 头像（2026-11-12，煊定） ══════════
+
+    > 1. 头像 —— 动画 开关 / 实现跟随鼠标 开关
+
+    ⚠️ 这两个是**全局**的（侧栏 / 聊天头 / 消息都受影响）。
+       水印有自己的一套，见下面那张卡。
+  -->
+  <Card.Root class="[--card-spacing:--spacing(5)]">
+    <Card.Content class="flex flex-col gap-3" data-testid="avatar-prefs-row">
+      <div class="flex flex-col gap-0.5">
+        <span class="text-sm">{t().settings.avatarSection}</span>
+        <span class="text-muted-foreground text-xs">{t().settings.avatarSectionHint}</span>
+      </div>
+
+      {@render prefRow("avatarAnim", t().settings.avatarAnim, t().settings.avatarAnimHint)}
+      {@render prefRow("avatarFollow", t().settings.avatarFollow, t().settings.avatarFollowHint)}
+    </Card.Content>
+  </Card.Root>
+
+  <!--
+    ══════════ ⭐ 聊天头像水印（2026-11-12，煊定） ══════════
+
+    > 2. 聊天头像水印 —— 聊天头像水印背景 开关 / 聊天头像水印动画 开关 /
+    >    跟随鼠标视线 开关
+
+    ⚠️ 「跟随」默认**关**，而且文案里要**说出代价**（面积大会抢注意力）——
+       用户有权知道自己在开什么。
+  -->
+  <Card.Root class="[--card-spacing:--spacing(5)]">
+    <Card.Content class="flex flex-col gap-3" data-testid="watermark-prefs-row">
+      <div class="flex flex-col gap-0.5">
+        <span class="text-sm">{t().settings.watermarkSection}</span>
+        <span class="text-muted-foreground text-xs">{t().settings.watermarkSectionHint}</span>
+      </div>
+
+      {@render prefRow("watermarkOn", t().settings.watermarkOn, t().settings.watermarkOnHint)}
+
+      <!--
+        ⚠️ 水印关掉之后，下面两个开关**没有意义** —— 置灰而不是隐藏。
+           隐藏会让面板「跳」一下（用户看到条目消失，以为点错了）；
+           置灰还顺带告诉他「这俩是属于上面那个的」。
+      -->
+      <div class={avatarPrefs.value.watermarkOn ? "" : "pointer-events-none opacity-45"}>
+        {@render prefRow(
+          "watermarkAnim",
+          t().settings.watermarkAnim,
+          t().settings.watermarkAnimHint
+        )}
+        {@render prefRow(
+          "watermarkFollow",
+          t().settings.watermarkFollow,
+          t().settings.watermarkFollowHint
+        )}
+      </div>
     </Card.Content>
   </Card.Root>
 </section>

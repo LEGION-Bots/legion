@@ -41,6 +41,7 @@
   import * as Avatar from "$lib/components/ui/avatar/index.js";
   import type { AvatarSpec } from "$lib/ipc/contract";
   import { cn } from "$lib/utils.js";
+  import { getAvatarPrefs } from "$lib/appearance/avatar-prefs.svelte";
 
   let {
     /** agent 的头像 spec。`undefined` / `null` ⇒ 退回首字母 */
@@ -65,12 +66,17 @@
      *   才卸载），不是每个头像装一套
      * · 所有头像共用**一个** rAF 循环（`clock.js` 里同一个 rAF）
      *
-     * ## ⚠️ 什么时候关掉
+     * ## ⚠️ 不传就用**用户全局设置**（外观页那个开关）
      *
-     * `still: true` 时它自动失效（库自己判断）。
-     * 另外列表里那一堆小头像**可以不关** —— 开销是共享的，不是线性的。
+     * 2026-11-12 改：原来是硬编码 `true`。煊说「让用户自己决定吧」——
+     * 这本来就是个口味问题，不该由我替他定。
+     *
+     * ⇒ `undefined` = 读 `avatarPrefs.avatarFollow`；
+     *    传布尔值 = **显式覆盖**（水印用得上，它有自己的开关）。
      */
-    followPointer = true,
+    followPointer,
+    /** 播不播动画。`undefined` = 读全局 `avatarAnim`；传布尔值 = 覆盖 */
+    anim,
     class: className,
   }: {
     avatar?: AvatarSpec | null;
@@ -79,8 +85,16 @@
     mood?: AvatarOptions["mood"];
     label?: string;
     followPointer?: boolean;
+    anim?: boolean;
     class?: string;
   } = $props();
+
+  /** ⭐ 用户的外观偏好（外观页那五个开关） */
+  const prefs = getAvatarPrefs();
+
+  /** 实际生效的两个值：显式 prop 优先，否则跟全局设置 */
+  const follow = $derived(followPointer ?? prefs.value.avatarFollow);
+  const animated = $derived(anim ?? prefs.value.avatarAnim);
 
   /**
    * `AvatarSpec`（legion 的存储形状）→ `AvatarDefinition`（库的形状）。
@@ -128,7 +142,10 @@
       color: spec.color ?? undefined,
       mood,
       label,
-      followPointer,
+      followPointer: follow,
+      // ⚠️ `still: true` 才是「关动画」—— 库里没有 `animate: false` 这种写法，
+      //    它的静帧模式就叫 `still`（输出一张不动的 SVG）
+      still: !animated,
       // ⚠️ `"system"` 而不是 `false`：前庭功能障碍用户会被这类位移/缩放
       //    搞出真实不适。这是无障碍设置，不是产品开关。
       reducedMotion: "system",
@@ -148,7 +165,7 @@
    */
   $effect(() => {
     if (!mounted) return;
-    mounted.update({ mood, label, followPointer });
+    mounted.update({ mood, label, followPointer: follow, still: !animated });
   });
 </script>
 
@@ -165,7 +182,31 @@
   -->
   <div
     bind:this={host}
-    class={cn("bg-muted shrink-0 overflow-hidden rounded-full", className)}
+    class={cn(
+      "bg-muted shrink-0 overflow-hidden rounded-full",
+      /*
+       * ⚠️⚠️ **`[&_svg]:size-full` 不能少**（2026-11-12 煊指出：
+       *      「关闭头像动画 agent item 的头像变小了 缩到左上角了」）
+       *
+       * 库的两种渲染形态的 DOM 结构**不一样**：
+       *
+       * ```
+       * canvas 模式：div[width:100%] > canvas[绝对定位 + 内缩]
+       * still 模式 ：<svg viewBox="0 0 100 100">   ← 直接是子元素，
+       *                                             **没有 width / height 属性**
+       * ```
+       *
+       * 没有 width/height 的 SVG 走浏览器默认尺寸（150×300 的 inline 元素），
+       * 在 flex 容器里被压成 **16×16 并贴在左上角**，而宿主是 32×32。
+       *
+       * ⇒ 强制让它铺满宿主。canvas 模式不受影响（那里没有 svg）。
+       *
+       * ⭐ 教训：**只验了 canvas 模式就以为两种都对了**。
+       *    `still` 是另一条渲染路径，得单独看。
+       */
+      "[&_svg]:size-full",
+      className,
+    )}
     style="width: {size}px; height: {size}px;"
     role={label ? "img" : "presentation"}
     aria-label={label || undefined}
