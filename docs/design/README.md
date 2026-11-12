@@ -1324,6 +1324,7 @@ legion 现在**没有任何快捷键机制**，只有 55 处散落的 `e.metaKey
 | 编号 | 日期 | 主题 | 状态 |
 |---|---|---|---|
 | [v1](./feature/settings/v1-account-section.html) | 2026-11-12 | ⭐ **账户 section 推倒重做 —— 只剩三块**。① 账户卡（头像 + 名字 + 铅笔 + 「高级版」badge / 下行「个人版」+ 右侧「前往管理中心 ↗」描边钮）② 积分详情（「剩余积分 ⓘ」+ `8,659.23 / 9,800` 超大数字 + 「购买积分」实心钮 + 分隔线 + 四列拆分）③ 退出登录（整宽一条）。**旧的六组全删**（额度进度条 / 设备 / 密码 / 两步验证 / 导出 / 删号）—— 它们不属于「我是谁」，留着这页就长成设置项清单。⭐ 页面里带**三种 danger 力度对比**（软红 / 实心红 / 中性描边）待煊拍，以及一段**复用指南**给下一个 section 照做。 | 毛胚 · 待煊过定稿 |
+| [v2](./feature/settings/v2-appearance-section.html) | 2026-11-12 | ⭐ **外观 section 只做形态，不加新设置项**（煊：「a 就这两项。。以后还会加的」）。① **主题模式改成三张预览卡** —— 每张自己是那个主题的缩略（自动 = 左右分半，左浅右深），不用在脑子里把「深色」翻译成一张图 ② **正文出现动画**保留「卡片即预览」（煊 2026-11-09 定的形态），但改用 `ToggleGroup.Item` 承载 ⇒ 顺手清掉 `AppearanceSection` 的裸 `<button>` 债 ③ ⭐ 页面里记了**同一个写法在两个环境行为不同**的坑：设计稿（纯 `light-dark()`）能靠强制 `color-scheme` 预览另一主题，legion 里不行（`tailwind.css` 有 `:root[data-theme]` 重声明层，变量已变固定值）—— 落地版改用显式两套值。 | 毛胚 · 待煊过定稿 |
 
 **判据（这一族要守的）**
 
@@ -1331,9 +1332,20 @@ legion 现在**没有任何快捷键机制**，只有 55 处散落的 `e.metaKey
 - ⭐ **只有已登录态** —— legion 必须登录才能进，这一页不存在「未登录」。登录页是另一个界面的事。
 - ⭐ **间距只取两档**：卡片之间 20px、卡片内部 20px。别出现 13px / 18px 这种即兴值。
 - ⭐ **文案一律走 `t()`**，假数据里的演示名字注 `i18n-exempt: 理由`。
-- ⚠️ **裸 `<button>` 会被 `check:tokens` 拦** —— 连铅笔那种图标钮也用 `Button variant="ghost" size="icon-xs"`。
+- ⚠️ **裸 `<button>` 会被 `check:tokens` 拦** —— 连铅笔那种图标钮也用 `Button variant="ghost" size="icon-xs"`；
+  卡片式选择器（四选一那种）用 `ToggleGroup.Item` 承载。
+  ⚠️ 用 `ToggleGroup` 记得设 `spacing={非0}` —— 默认 `spacing=0` 会走「连体分段」
+  那套 class（`rounded-none` + `border-l-0`），卡片会被切成一片片。
+  ⚠️ `ToggleGroup.Item` 的基类带 `whitespace-nowrap`，**会继承给子元素** ——
+  卡片里要换行的文字必须显式加 `whitespace-normal`。
+- ⭐ **想在一个主题下预览另一个主题**：先看主题机制是哪一套 ——
+  · 纯 `light-dark()` ⇒ 给预览块强制 `color-scheme` 就够
+  · 还有 `:root[data-theme]` 重声明层（**legion 就是这样**）⇒ 没用，
+    变量已是固定值，得直接写两套值。详见 v2 的「复用指南」。
 
-**落地代码**：`crates/legion-webui/src/lib/components/settings/AccountSection.svelte`
+**落地代码**：
+- 账户：`crates/legion-webui/src/lib/components/settings/AccountSection.svelte`
+- 外观：`crates/legion-webui/src/lib/components/settings/AppearanceSection.svelte`
 （零 scoped CSS，全 shadcn；假数据集中在文件顶上的 `PREVIEW` 常量，接真实账号时整块换成 `account.info`，渲染代码一行不动）
 
 **⚠️ 踩过的坑：往 shadcn 组件传 class 会被 tailwind-merge 吃**
