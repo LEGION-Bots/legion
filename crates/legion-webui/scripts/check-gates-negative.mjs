@@ -357,6 +357,29 @@ withFixture(
   }
 );
 
+// I6b：表达式里的 `/* */` 块注释也不能被算成图标
+//
+// ⚠️ 踩过（2026-11-12，写 #433 的 tooltip 时）：
+//    在 `tooltipContentProps={{ /* 含 ⭐ / ⚠️ 的说明 */ hidden: ... }}` 里写了注释，
+//    闸门报「App.svelte: 0 → 5」，全是假阳性 —— 剥注释只剥了 HTML 和 `//`，
+//    漏了 `{}` 表达式里的块注释。
+withFixture(
+  `<div
+  props={{ /* ⭐ 判据：这次改的是什么 ⚠️ 坑在哪 */ hidden: true }}
+  other={{ /* 跨行
+    块注释里的 ⭐ 也不算 */
+    x: 1
+  }}
+>
+  ok
+</div>
+`,
+  () => {
+    const { out } = runIconsGate();
+    expect("I6b 模板区表达式里的 /* */ 块注释不算图标", !mentionsFixture(out), out.slice(-600));
+  }
+);
+
 // I7：i18n 文件整个不管（煊 2026-11-12 拍板：那是文案不是图标）
 //
 // ⚠️ 结构断言（不落真文件）：闸门只 walk `.svelte`，且 i18n 是 `.ts`。
