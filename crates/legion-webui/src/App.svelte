@@ -64,6 +64,18 @@
   import { getBus } from "$lib/events/bus.svelte";
   import { wireEvents } from "$lib/events/wire";
   import { getAccountStore } from "$lib/account/store.svelte";
+  /*
+   * ⚠️ 为什么这里要自己造一个 `IsMobile`，而不是 `useSidebar()`：
+   *
+   * `useSidebar()` 是 `getContext()`，只能在 **Sidebar.Provider 的子孙组件**里调用。
+   * 而 `App.svelte` 本身在 Provider **外面**（Provider 是它模板里的一层）
+   * ⇒ 顶层调用拿不到 context。
+   *
+   * 这里只需要一个「是不是手机」的布尔（给 tooltip 的 `hidden` 用），
+   * 所以直接用同一个 `IsMobile` 类 —— 跟 sidebar 内部那个是**同一个实现、
+   * 同一个断点**（768px），只是各自的实例。
+   */
+  import { IsMobile } from "$lib/hooks/is-mobile.svelte";
 
   // ---- 组件 ----
   import * as Sidebar from "$lib/components/ui/sidebar/index.js";
@@ -85,6 +97,8 @@
 
   const shell = createShellStore();
   const chat = createChatStore();
+  /** 手机/窄窗判断（只给伙伴项的 tooltip 用，见 import 处那段说明） */
+  const isMobile = new IsMobile();
   /** 侧栏每项第二行：「它正在嘟囔什么」+ 跑完的红点 */
   const murmur = createMurmurStore();
   const wb = createWorkbenchStore();
@@ -421,9 +435,110 @@
                   <Sidebar.MenuButton
                     isActive={view.agent?.id === a.id}
                     onclick={() => bus.emit({ type: "agent/select", agentId: a.id })}
-                    tooltipContent={a.name}
+                    tooltipContentProps={{
+                      /*
+                       * ⭐ **展开态也显示 tooltip**（2026-11-12，issue #433）
+                       *
+                       * `menu-button.svelte` 里那句是
+                       *     hidden={sidebar.state !== "collapsed" || sidebar.isMobile}
+                       * ⇒ 默认只有**收起态**才有 tooltip。
+                       *
+                       * ⚠️ 但展开态才是截断最狠的地方：第二行只有 168px ≈ 14 个中文字，
+                       *    而 murmur 是 MURMUR_MAX=64 字 ⇒ **50 字看不见**。
+                       *    tooltip 是唯一能「看全」的兜底，把它锁在收起态等于白搭。
+                       *
+                       * 传 `hidden` 覆盖：`{...tooltipContentProps}` 在那句之后展开，
+                       * 所以这里给的值赢。只留 `isMobile`（手机上侧栏是抽屉，不该再挂 tooltip）。
+                       */
+                      hidden: isMobile.current,
+                      /*
+                       * ⚠️ 必须限宽 + 允许换行 —— 64 个中文字一行排下来能横穿半个屏幕。
+                       * `max-w-72` = 288px，差不多是侧栏宽度（208px）的 1.4 倍，
+                       * 读得下又不至于糊一大片。`break-words` 兜住没有空格的长串。
+                       */
+                      class: "max-w-72 break-words",
+                    }}
                     class="h-auto py-1.5 group-data-[collapsible=icon]:rounded-full! group-data-[collapsible=icon]:p-0! group-data-[collapsible=icon]:hover:bg-transparent! group-data-[collapsible=icon]:data-active:bg-transparent!"
                   >
+                    <!--
+                      ⭐ **tooltip = 「名字: 咕哝」**（issue #433，煊 2026-11-12 定）
+
+                      > 左侧 agent item 有个 tooltip，我觉得改成显示 murmur 全文更合理。
+                      > 格式 `<agent-name>: <murmur>`
+
+                      ## 改之前是什么
+
+                      写的是 `tooltipContent={a.name}` —— 光秃秃一个「阿呆」。
+                      名字展开态本来就有、收起态头像本身也能认 ⇒ **这条 tooltip 没提供任何信息**。
+
+                      ## 「全文」= 那 64 字（方案 A，煊拍板）
+
+                      store 里的 `text` 已经是 `clamp(buf, MURMUR_MAX)` 的结果，跟聊天区
+                      折叠块**共用一份实现**（#424 立的判据）。所以这里直接拿来用，
+                      **不为 tooltip 单开一条数据通路** —— 否则侧栏、tooltip、聊天区
+                      三处会对同一轮显示出三种长度，用户一眼看出不一致。
+
+                      ## ⚠️ 分隔符是英文 `": "`，**不进 i18n**（煊拍板）
+
+                      「中文习惯全角冒号」这条我提过，煊的判断是统一用英文标点。
+                      ⇒ 硬编码 `": "` 是对的，别「顺手」包个 `t()`。
+
+                      ## ⚠️ 名字用 `opacity-70`，**不是** `text-muted-foreground`
+
+                      名字是**标签**、咕哝是**内容** —— 视觉上要分得出来
+                      （跟「四轴 vs 评价」那条判据同一个思路：不同性质的东西视觉上分开）。
+
+                      但这里有个 token **用错地方**的坑（2026-11-12 实测量出来的）：
+
+                      `--muted-foreground` 的语义是「**正常底色上的次要文字**」
+                      （浅色 0.556 / 深色 0.708）。而 tooltip 是**反色**的
+                      （`bg-foreground text-background`）—— 浅色模式下它是**深底**、
+                      深色模式下它反而是**白底**。
+
+                      实测两主题下名字离底色的明度差：
+
+                      | 主题 | 底 | 名字（muted-fg） | 内容（主色） |
+                      |---|---|---|---|
+                      | light | 0.145 | 0.556（差 0.41） | 1.0（差 0.86） |
+                      | dark | 0.985 | 0.708（**差 0.28**） | 0.145（差 0.84） |
+
+                      ⇒ 深色模式下名字几乎是糊在白底上的一层灰，读起来费劲。
+
+                      **改用 `opacity-70`**：颜色继承父级（天然跟随反色），只降透明度 ——
+                      两个主题下跟底色的对比**一致**，都约 0.6。
+                    -->
+                    {#snippet tooltipContent()}
+                      <!--
+                        ⚠️ **空格必须写成 `{" "}`**，不能靠模板里的字面空格（2026-11-12 实测踩过）
+
+                        第一版是 `<span>{a.name}: </span>{murmur}` —— 看着对，实测渲染出来是
+                        **「阿呆:收工，晚安 煊」**，冒号后面的空格没了。
+
+                        原因：Svelte 5 编译器会把**元素边界处的纯空白文本节点**当成缩进 trim 掉
+                        （它没法区分「排版用的缩进」和「作者想要的空格」）。
+                        ⇒ 想要一个真的空格，就得写成一个显式表达式 `{" "}`。
+
+                        ⚠️ 别换成 `&nbsp;` —— 不换行空格在 `max-w-72` 换行时会把
+                           「名字:」和后面第一段内容**粘成不可分割的一坨**。
+                      -->
+                      <!--
+                        ⚠️ **必须再包一层 `<span>`**（2026-11-12 实测踩过）
+
+                        `tooltip-content.svelte` 的类串里有 `inline-flex items-center` ——
+                        tooltip 的内容区是**弹性容器**。
+
+                        第一版没包这层，直接写 `<span>名字:</span>{" "}正文` ⇒ 名字那个
+                        span 和文本节点各自成了 flex item，长文本把它挤到 `max-w-72` 的
+                        边角上，**「阿呆」被压成一字一行**（截图验出来的，不是猜的）。
+
+                        包一层之后，flex 只有一个子元素，内部回到正常的行内文本流：
+                        名字跟正文连着排、整体按 `max-w` 换行。
+                      -->
+                      <span>
+                        <span class="opacity-70">{a.name}:</span>{" "}{murmur.of(a.id)?.text ||
+                          t().partners.idle}
+                      </span>
+                    {/snippet}
                     <!--
                       ⚠️ Avatar 不带 `rounded-*`：折叠态（`collapsible=icon`）时
                       MenuButton 变成 `size-8 p-2`，`rounded-md` 会跟按钮圆角打架，

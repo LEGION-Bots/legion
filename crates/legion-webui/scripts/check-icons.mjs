@@ -144,9 +144,52 @@ function templateRegion(text) {
 function stripComments(lines) {
   const out = [];
   let inHtmlComment = false;
+  let inBlockComment = false;
 
   for (const line of lines) {
     let s = line;
+
+    // ⓪ JS 块注释 `/* ... */`（可跨行）
+    //
+    // ⚠️ 2026-11-12 补：这一条是**踩出来的**。
+    //    我在 `App.svelte` 的 `tooltipContentProps={{ /* 长注释 */ hidden: ... }}`
+    //    里写了含 `⭐` / `⚠️` 的说明 ⇒ 闸门报「字符图标增长 0 → 5」，
+    //    全是**假阳性**（那是 `{}` 表达式里的 JS 注释，不是模板文本）。
+    //
+    //    模板区的注释有三种写法，之前只剥了一种半：
+    //      · `<!-- -->`  HTML 注释      ✅ 有
+    //      · `//`       表达式里的行注释 ✅ 有
+    //      · `/* */`    表达式里的块注释 ❌ 缺这个
+    //
+    // ⚠️ 顺序要在 ② `//` **之前**处理，否则 `/* a // b */` 会先被 `//` 切断，
+    //    `*/` 配对不上，把后面整段代码当注释吞掉。
+    //    ⇒ 但如果本行 `//` 出现在 `/*` **之前**，那 `/*` 是行注释里的文字，不能当块注释。
+    if (inBlockComment) {
+      const end = s.indexOf("*/");
+      if (end === -1) {
+        s = "";
+      } else {
+        s = s.slice(end + 2);
+        inBlockComment = false;
+      }
+    }
+    for (;;) {
+      const start = s.indexOf("/*");
+      if (start === -1) break;
+      const lineComment = s.search(/(?<!:)\/\//);
+      if (lineComment !== -1 && lineComment < start) break;
+      const end = s.indexOf("*/", start + 2);
+      if (end === -1) {
+        s = s.slice(0, start);
+        inBlockComment = true;
+        break;
+      }
+      s = s.slice(0, start) + s.slice(end + 2);
+    }
+    if (!s.trim()) {
+      out.push(s);
+      continue;
+    }
 
     // ① HTML 注释（可跨行）
     if (inHtmlComment) {
