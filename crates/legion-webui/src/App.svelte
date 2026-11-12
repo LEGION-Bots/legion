@@ -493,13 +493,72 @@
 
                       ⚠️ 别再把这个 div 删掉退化成裸 AgentAvatar —— 红点会飞掉。
                     -->
+                    <!--
+                      ⭐ **头像圆环 —— 所有 item 都有，不分展开/收起**（煊 2026-11-12）
+
+                      > 我们干脆直接点 item里的avatar 都加这个圆圈。
+                      > 没选中就默认颜色但是 width 2px。选中就我图里这么大
+                      > 不区分 缩小和展开。
+
+                      ## 改之前是什么样
+
+                      三档环全挂着 `group-data-[collapsible=icon]:` 前缀 ⇒
+                      **只有收起态（rail）才有环，展开态一个都没有**。
+
+                      ## 现在
+
+                      | 状态 | 环 |
+                      |---|---|
+                      | 未选中 | `var(--border)`，2px（贴着） |
+                      | hover | `var(--ring)`（比 border 亮一档） |
+                      | **选中** | `var(--accent)`，并**往外扩 1px** |
+
+                      ## ⚠️ 两种颜色都是 token，一个都没写死
+
+                      | 变量 | 是什么 |
+                      |---|---|
+                      | `--accent` | **品牌暖橙**（`app.css`：「强调色（暖橙，全站唯一）」）|
+                      | `--border` | shadcn 标准边框色 |
+
+                      ⚠️ 别把 `#9c6400` / `#f5a524` 抄进来 —— 那是 `--accent` 在
+                         浅色/深色主题下**解析出来的值**，不是源头。抄了就失去换肤能力。
+
+                      ⚠️ 也别用 Tailwind 的 `ring-accent` 简写：那个映射到 shadcn 的
+                         `--color-accent`，而它被刻意指向 `--hover`（灰）——
+                         见 `tailwind.css` 里那段「`--accent` 在两个体系里语义相反」。
+                         ⇒ 必须显式写 `var(--accent)`。
+
+                      ## ⚠️⚠️ 必须是 `ring-inset`（圆环**向内**画）
+
+                      2026-11-12 煊在真机上报「收起后圆圈没了」，实测根因：
+
+                      ```
+                      收起态按钮 = 32px + rounded-full + overflow-hidden
+                      ⇒ 裁剪圆半径 16px
+                      ::after 在外侧画 2px 环 ⇒ 半径 16~18px
+                      ⇒ 整个环落在裁剪圈外 ⇒ 完全看不见
+                      ```
+
+                      ⚠️ 这个坑**用 computed style 量不出来** ——
+                         我在 `getComputedStyle(el,'::after')` 里明明读到
+                         `box-shadow: rgb(156,100,0) 0 0 0 2px`，
+                         以为它可见，实际一个像素都没画出来。
+                         **判据：环/描边这类视觉，只能靠扫像素或放大截图验，
+                         不能只看 computed style。**
+
+                      ⚠️ 也不能去掉 `overflow-hidden` 解决 —— 收起态靠它裁掉
+                         名字和 murmur 文字（那两段**没有被隐藏，只是被裁掉**）。
+
+                      ⇒ `ring-inset`：环画在 32px 内的 14~16px 半径上，
+                         落在裁剪圈里，两态都可见。
+                    -->
                     <div
                       class="relative size-8 shrink-0
                              after:pointer-events-none after:absolute after:inset-0
-                             after:rounded-full after:ring-2 after:ring-transparent
-                             group-data-[collapsible=icon]:group-hover/menu-button:after:ring-[var(--ring)]
-                             group-data-[collapsible=icon]:in-data-[active]:after:ring-[var(--accent)]
-                             group-data-[collapsible=icon]:in-data-[active]:group-hover/menu-button:after:ring-[var(--accent)]"
+                             after:rounded-full after:ring-2 after:ring-inset
+                             after:ring-[var(--border)]
+                             group-hover/menu-button:after:ring-[var(--ring)]
+                             in-data-[active]:after:ring-[var(--accent)]"
                     >
                       <!--
                         ⭐ **会动的头像**（2026-11-12，煊：
