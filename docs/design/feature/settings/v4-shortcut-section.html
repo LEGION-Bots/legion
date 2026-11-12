@@ -1,0 +1,434 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>legion 设置 · v4 · 快捷键 section（重做）</title>
+<!--
+  ════════════════════════════════════════════════════════════════
+  v4 · 设置「快捷键」section —— 重新设计（2026-11-12）
+
+  ## ⚠️ 为什么是 v4 不是 v3
+
+  写这一稿时，t1 在做「平台工具」（占 v3）、t2 在做「伙伴」（占 v3）
+  —— **三个 agent 并行做同一个 settings 族，撞号了**。
+
+  README 的规矩是「族内递增、取号前看该族目录占到几号」，
+  但并行时大家看到的是同一个起点（主仓只有 v1、v2），所以都取了 v3。
+
+  ⇒ 我让一步取 v4。**洞比撞号好**：撞号是 README 里明确点名的「事故」，
+     编号不连续只是不好看。
+
+  ⭐ 判据：**按族分目录挡得住「跨族撞号」，挡不住「同族并行撞号」**。
+     并行时取号只能靠沟通，或者接受洞。
+
+  ## 这一稿要回答什么
+
+  1. 这页有**两块语义不同的东西**，怎么摆
+  2. 「命令键位」那 371 行老组件怎么搬进 shadcn
+
+  ## ⭐ 两块，语义不同（这个区分不能丢）
+
+  | 块 | 是什么 |
+  |---|---|---|
+  | 回车发送方式 | **输入框行为偏好** —— 不是键位映射 |
+  | 命令键位 | **真正可配的键位表** |
+
+  判据：回车发送方式**不该进 hotkey 表** —— 它没有「换成别的键」这回事，
+  只有「回车到底干什么」这一个维度。混进键位表会让「冲突检测」失去意义。
+
+  ## 核心判据
+
+  ⭐ **删掉页头大标题。** 面包屑已经显示「设置 › 快捷键」，
+     再来一个「快捷键 / 键盘怎么用」是重复（v1 账户页重做时就这么干了）。
+
+  ⭐ **`HotkeyPanel` 的逻辑一行不动。** 搜索过滤 / 分组 / 录制状态机 /
+     冲突检测 / 卸载收尾全部原样，只换模板和样式。
+
+  ⭐ **用现成的 Button variant 表达三种状态**，不手写颜色：
+     正常 = outline / 录制中 = default / 冲突 = destructive。
+
+  ## 底子
+  跟 v1（账户）、v2（外观）同一套骨架：panel 864 / crumb 56 /
+  section gap 20 / card padding 20。token 是 shadcn 标准值。
+
+  ## 署名
+  t3（legion agent）· 2026-11-12
+  ════════════════════════════════════════════════════════════════
+-->
+<style>
+:root{
+  color-scheme: light dark;
+  --radius: 0.625rem;
+
+  --background:         light-dark(oklch(1 0 0),              oklch(0.145 0 0));
+  --foreground:         light-dark(oklch(0.145 0 0),          oklch(0.985 0 0));
+  --card:               light-dark(oklch(1 0 0),              oklch(0.205 0 0));
+  --card-foreground:    light-dark(oklch(0.145 0 0),          oklch(0.985 0 0));
+  --popover:            light-dark(oklch(1 0 0),              oklch(0.269 0 0));
+  --primary:            light-dark(oklch(0.205 0 0),          oklch(0.922 0 0));
+  --primary-foreground: light-dark(oklch(0.985 0 0),          oklch(0.205 0 0));
+  --secondary:          light-dark(oklch(0.97 0 0),           oklch(0.269 0 0));
+  --muted:              light-dark(oklch(0.97 0 0),           oklch(0.269 0 0));
+  --muted-foreground:   light-dark(oklch(0.556 0 0),          oklch(0.708 0 0));
+  --destructive:        light-dark(oklch(0.577 0.245 27.325), oklch(0.704 0.191 22.216));
+  --border:             light-dark(oklch(0.922 0 0),          oklch(1 0 0 / 10%));
+  --input:              light-dark(oklch(0.922 0 0),          oklch(1 0 0 / 15%));
+  --ring:               light-dark(oklch(0.708 0 0),          oklch(0.556 0 0));
+  --sidebar:            light-dark(oklch(0.985 0 0),          oklch(0.205 0 0));
+
+  --card-spacing: 20px;
+}
+
+*{ box-sizing:border-box; }
+body{
+  margin:0; padding:32px 24px 64px;
+  font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Segoe UI",sans-serif;
+  background:light-dark(oklch(0.96 0 0), oklch(0.09 0 0));
+  color:var(--foreground);
+  -webkit-font-smoothing:antialiased; font-size:14px; line-height:1.5;
+}
+.wrap{ max-width:1180px; margin:0 auto; }
+.doc-head{ margin-bottom:24px; }
+.doc-head h1{ font-size:18px; margin:0 0 6px; letter-spacing:-.01em; }
+.doc-head p{ margin:0; color:var(--muted-foreground); font-size:13px; max-width:80ch; line-height:1.6; }
+code{
+  font-family:ui-monospace,"SF Mono",Menlo,monospace; font-size:12px;
+  background:light-dark(oklch(0.92 0 0), oklch(0.28 0 0));
+  padding:1px 5px; border-radius:4px;
+}
+
+.toolbar{ display:flex; gap:8px; align-items:center; margin:16px 0 24px; flex-wrap:wrap; }
+.toolbar .hint{ font-size:12px; color:var(--muted-foreground); }
+.seg{ display:inline-flex; gap:2px; padding:2px; background:light-dark(oklch(0.93 0 0), oklch(0.25 0 0)); border-radius:8px; }
+.seg button{ font:inherit; font-size:12px; padding:4px 12px; border:0; cursor:pointer; background:transparent; color:var(--muted-foreground); border-radius:6px; }
+.seg button[aria-pressed="true"]{ background:light-dark(oklch(1 0 0), oklch(0.35 0 0)); color:var(--foreground); font-weight:500; }
+
+.panel{
+  width:864px; max-width:100%; background:var(--popover); border-radius:12px;
+  box-shadow:0 0 0 1px light-dark(oklch(0 0 0 / 8%), oklch(1 0 0 / 8%)),
+             0 8px 28px light-dark(oklch(0 0 0 / 10%), oklch(0 0 0 / 45%));
+  padding:16px;
+}
+.crumb{ height:56px; display:flex; align-items:center; gap:8px; font-size:14px; }
+.crumb .sep, .crumb .dim{ color:var(--muted-foreground); }
+
+.section{ display:flex; flex-direction:column; gap:20px; }
+
+.card{
+  background:var(--card); color:var(--card-foreground);
+  border-radius:calc(var(--radius) + 2px);
+  box-shadow:0 0 0 1px light-dark(oklch(0.145 0 0 / 10%), oklch(1 0 0 / 10%));
+  padding:var(--card-spacing);
+  display:flex; flex-direction:column; gap:16px;
+}
+
+.field-head{ display:flex; flex-direction:column; gap:2px; }
+.field-head .lab{ font-size:14px; }
+.field-head .hint{ font-size:12px; color:var(--muted-foreground); }
+
+/* ════════ ① 回车发送方式：四张卡 ════════ */
+.mode-grid{ display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; }
+
+/*
+  ⚠️ 刻意跟 v2 外观页的动画卡**保持一致**：无描边、bg-muted、选中加 ring。
+     同一个设置面板里两种卡片形态会显得很随意。
+*/
+.mode-card{
+  display:flex; flex-direction:column; gap:8px; padding:12px; text-align:left;
+  border-radius:10px; cursor:pointer; background:var(--muted);
+  transition:box-shadow .14s; font:inherit; color:inherit;
+}
+.mode-card:hover{ box-shadow:0 1px 3px light-dark(oklch(0 0 0 / 8%), oklch(0 0 0 / 35%)); }
+.mode-card[aria-pressed="true"]{ box-shadow:0 0 0 2px var(--ring); }
+
+.mode-head{ display:flex; align-items:center; gap:6px; }
+.mode-head b{ font-family:ui-monospace,"SF Mono",Menlo,monospace; font-size:11px; font-weight:600; }
+.mode-head .nm{ font-size:11.5px; color:var(--muted-foreground); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.mode-hint{ font-size:11.5px; line-height:1.45; color:var(--card-foreground); opacity:.8; }
+
+/* ════════ ② 命令键位 ════════ */
+.hk-head{ display:flex; align-items:center; gap:12px; }
+.hk-title{ font-size:14px; }
+.hk-count{ font-size:12px; color:var(--muted-foreground); }
+.hk-search{
+  margin-left:auto; height:32px; width:224px; padding:0 10px;
+  border:1px solid var(--input); border-radius:8px; background:transparent;
+  font:inherit; font-size:13px; color:var(--foreground); outline:none;
+}
+.hk-search::placeholder{ color:var(--muted-foreground); }
+
+.hk-groups{ display:flex; flex-direction:column; gap:12px; }
+.hk-group{ display:flex; flex-direction:column; gap:2px; }
+.hk-gt{ font-size:12px; font-weight:500; color:var(--muted-foreground); padding:4px 8px; }
+
+.hk-row{
+  display:flex; align-items:center; gap:12px;
+  padding:6px 8px; border-radius:8px; transition:background .12s;
+}
+.hk-row:hover{ background:color-mix(in oklch, var(--muted) 60%, transparent); }
+.hk-name{ flex:1; min-width:0; font-size:14px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+
+/* 键位胶囊 —— 三种状态 */
+.kbd-btn{
+  min-width:64px; height:24px; padding:0 8px; flex:0 0 auto;
+  display:inline-flex; align-items:center; justify-content:center;
+  font-family:ui-monospace,"SF Mono",Menlo,monospace; font-size:12px; font-weight:500;
+  border-radius:6px; cursor:pointer; white-space:nowrap;
+  border:1px solid var(--border);
+  background:light-dark(oklch(1 0 0), oklch(1 0 0 / 6%));
+  color:var(--foreground);
+}
+.kbd-btn:hover{ background:var(--muted); }
+/* 未绑定：淡一点，跟「已绑定」区分开 */
+.kbd-btn.unbound{
+  font-family:inherit; color:var(--muted-foreground);
+}
+/* 录制中：实心的 primary（醒目 —— 用户要知道「现在在听你按键」） */
+.kbd-btn.rec{
+  background:var(--primary); color:var(--primary-foreground); border-color:transparent;
+}
+/* 冲突：软红（跟账户页退出登录同一个力度） */
+.kbd-btn.clash{
+  background:color-mix(in oklch, var(--destructive) 10%, transparent);
+  color:var(--destructive); border-color:transparent;
+}
+
+.hk-clash{ font-size:12px; color:var(--destructive); padding:0 8px; }
+
+.hk-foot{
+  display:flex; align-items:center; justify-content:space-between; gap:12px;
+  border-top:1px solid var(--border); padding-top:12px;
+}
+.hk-foot .hint{ font-size:12px; color:var(--muted-foreground); }
+.hk-reset{
+  height:28px; padding:0 10px; font:inherit; font-size:12.8px; font-weight:500;
+  border-radius:8px; cursor:pointer; border:1px solid var(--border);
+  background:light-dark(oklch(1 0 0), oklch(1 0 0 / 6%)); color:var(--foreground);
+}
+.hk-reset:hover{ background:var(--muted); }
+
+h2.sect{
+  font-size:13px; font-weight:600; text-transform:uppercase; letter-spacing:.06em;
+  color:var(--muted-foreground); margin:36px 0 12px;
+}
+.note{ font-size:12.5px; color:var(--muted-foreground); line-height:1.7; max-width:80ch; margin:8px 0 0; }
+pre.guide{
+  background:light-dark(oklch(0.96 0 0), oklch(0.17 0 0));
+  border:1px solid var(--border); border-radius:10px; padding:16px 18px; overflow-x:auto;
+  font-family:ui-monospace,"SF Mono",Menlo,monospace;
+  font-size:12px; line-height:1.75; color:var(--foreground); margin:12px 0 0;
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="doc-head">
+    <h1>v4 · 设置「快捷键」section —— 重新设计</h1>
+    <p>
+      这页有<b>两块语义不同的东西</b>：回车发送方式是「输入框行为偏好」，
+      命令键位是「真正可配的键位表」。
+      第二块原来是 371 行老组件（158 行 scoped CSS + 31 种老 token），
+      这一稿把它搬进 shadcn 体系，<b>逻辑一行不动</b>。
+    </p>
+  </div>
+
+  <div class="toolbar">
+    <div class="seg" role="group" aria-label="主题">
+      <button type="button" data-mode="auto"  aria-pressed="true">跟随系统</button>
+      <button type="button" data-mode="light" aria-pressed="false">浅色</button>
+      <button type="button" data-mode="dark"  aria-pressed="false">深色</button>
+    </div>
+    <span class="hint">切主题只改 <code>color-scheme</code></span>
+  </div>
+
+  <div class="panel">
+    <div class="crumb">
+      <span class="dim">设置</span><span class="sep">›</span><span>快捷键</span>
+    </div>
+
+    <div class="section">
+
+      <!-- ① 回车发送方式 -->
+      <div class="card">
+        <div class="field-head">
+          <span class="lab">回车发送方式</span>
+          <span class="hint">只影响聊天输入框</span>
+        </div>
+
+        <div class="mode-grid" data-mode-grid>
+          <button class="mode-card" data-mode-val="send" aria-pressed="true">
+            <div class="mode-head"><b>↵</b><span class="nm">回车直接发送</span></div>
+            <div class="mode-hint">Shift + 回车换行</div>
+          </button>
+          <button class="mode-card" data-mode-val="cmd-enter" aria-pressed="false">
+            <div class="mode-head"><b>⌘↵</b><span class="nm">Ctrl / ⌘ + 回车发送</span></div>
+            <div class="mode-hint">回车只是换行</div>
+          </button>
+          <button class="mode-card" data-mode-val="double-enter" aria-pressed="false">
+            <div class="mode-head"><b>↵↵</b><span class="nm">双击回车发送</span></div>
+            <div class="mode-hint">按一次换行，连按两次发送</div>
+          </button>
+          <button class="mode-card" data-mode-val="newline" aria-pressed="false">
+            <div class="mode-head"><b>⏎</b><span class="nm">回车只换行</span></div>
+            <div class="mode-hint">要发送只能点按钮</div>
+          </button>
+        </div>
+      </div>
+
+      <!-- ② 命令键位 -->
+      <div class="card">
+        <div class="hk-head">
+          <span class="hk-title">命令键位</span>
+          <span class="hk-count">6 项</span>
+          <input class="hk-search" type="search" placeholder="搜索命令…" />
+        </div>
+
+        <div class="hk-groups">
+          <div class="hk-group">
+            <div class="hk-gt">对话</div>
+            <div class="hk-row">
+              <span class="hk-name">停止生成</span>
+              <button class="kbd-btn">⌘.</button>
+            </div>
+          </div>
+
+          <div class="hk-group">
+            <div class="hk-gt">界面</div>
+            <div class="hk-row">
+              <span class="hk-name">打开设置</span>
+              <button class="kbd-btn">⌘,</button>
+            </div>
+            <div class="hk-row">
+              <span class="hk-name">收起 / 展开侧栏</span>
+              <button class="kbd-btn unbound">未绑定</button>
+            </div>
+          </div>
+
+          <div class="hk-group">
+            <div class="hk-gt">导航</div>
+            <div class="hk-row">
+              <span class="hk-name">聚焦输入框</span>
+              <button class="kbd-btn unbound">未绑定</button>
+            </div>
+            <div class="hk-row">
+              <span class="hk-name">切换到下一个伙伴</span>
+              <button class="kbd-btn unbound">未绑定</button>
+            </div>
+            <div class="hk-row">
+              <span class="hk-name">切换到上一个伙伴</span>
+              <button class="kbd-btn unbound">未绑定</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="hk-foot">
+          <span class="hint">点键位即可修改，按 Esc 取消</span>
+          <button class="hk-reset">全部恢复默认</button>
+        </div>
+      </div>
+
+    </div>
+  </div>
+
+  <!-- 三种状态 -->
+  <h2 class="sect">键位胶囊的三种状态</h2>
+  <p class="note">
+    用现成的 Button variant 表达，<b>不手写颜色</b> —— 换主题时自动跟着走。
+  </p>
+  <div class="card" style="width:864px;max-width:100%;margin-top:12px">
+    <div class="hk-row">
+      <span class="hk-name">① 正常（已绑定）</span>
+      <button class="kbd-btn">⌘.</button>
+    </div>
+    <div class="hk-row">
+      <span class="hk-name">② 未绑定</span>
+      <button class="kbd-btn unbound">未绑定</button>
+    </div>
+    <div class="hk-row">
+      <span class="hk-name">③ 录制中（等待按键）</span>
+      <button class="kbd-btn rec">按下按键…</button>
+    </div>
+    <div class="hk-row">
+      <span class="hk-name">④ 有冲突</span>
+      <button class="kbd-btn clash">⌘K</button>
+    </div>
+    <div class="hk-clash">⚠ 与「打开设置」重复 —— 后者会赢，但你应该知道</div>
+  </div>
+
+  <p class="note">
+    冲突行单独占一行（不是塞进胶囊），因为那句提示有十几个字，塞进去会撑爆。
+    它是<b>警告而不是错误</b>：后者会赢，功能不会坏，但用户应该知道。
+  </p>
+
+  <h2 class="sect">复用指南（v1/v2 那两份的补充）</h2>
+<pre class="guide">⭐ 这节最值得抄的一条：**只换模板和样式，逻辑一行不动**
+
+  HotkeyPanel 原来是 371 行（含 158 行 scoped CSS + 31 种老 token，
+  用的是 --pane-2 / --border-soft / --fs-* 那套，跟 shadcn 是两种黑）。
+
+  做法：保留 <script> 一个字不改，只重写模板、删光 <style>。
+  ⇒ 371 → 248 行，<style> 块 0 个。
+
+  ⚠️ 前提是**逻辑和视图真的分得开**。这个组件分得开：
+     搜索过滤 / 分组 / 录制状态机 / 冲突检测 / onDestroy 收尾
+     全在 script 里，模板只是把它们铺出来。
+
+  ⚠️ 改完必须**逐条验证功能**，不能只看截图 —— 模板改了，
+     事件绑定、data-testid、状态文案都可能断。
+
+⭐ 键位胶囊三种状态用 Button 的三个现成 variant
+   正常 = outline / 录制中 = default / 冲突 = destructive
+   不手写颜色 ⇒ 换主题自动跟着走。
+
+⚠️ 删页头大标题
+   面包屑已经显示「设置 › 快捷键」，再一个大标题是重复。
+   v1（账户）重做时就删了，这里保持一致。
+
+⚠️ 并行做同一个族会撞号
+   这次 t1 占 v3、t2 占 v3、我本来也是 v3 ⇒ 让一步取 v4。
+   按族分目录挡得住跨族撞号，挡不住同族并行撞号。</pre>
+
+  <p class="note" style="margin-top:20px">
+    落地代码：<code>crates/legion-webui/src/lib/components/settings/ShortcutSection.svelte</code>
+    + <code>crates/legion-webui/src/lib/components/HotkeyPanel.svelte</code><br>
+    版本：v4 · 2026-11-12 · t3
+  </p>
+
+</div>
+
+<script>
+const root = document.documentElement;
+const modeBtns = [...document.querySelectorAll('.seg button')];
+function applyMode(mode) {
+  root.style.colorScheme = mode === 'auto' ? 'light dark' : mode;
+  for (const b of modeBtns) b.setAttribute('aria-pressed', String(b.dataset.mode === mode));
+}
+for (const b of modeBtns) b.addEventListener('click', () => applyMode(b.dataset.mode));
+
+// 回车发送方式：四选一
+const modeCards = [...document.querySelectorAll('[data-mode-val]')];
+for (const c of modeCards) {
+  c.addEventListener('click', () => {
+    for (const o of modeCards) o.setAttribute('aria-pressed', String(o === c));
+  });
+}
+
+// 键位胶囊：点一下模拟「进入录制」
+const kbdBtns = [...document.querySelectorAll('.kbd-btn')];
+for (const b of kbdBtns) {
+  b.addEventListener('click', () => {
+    if (b.classList.contains('rec')) {
+      b.classList.remove('rec');
+      b.textContent = b.dataset.prev || '未绑定';
+      return;
+    }
+    b.dataset.prev = b.textContent;
+    b.classList.remove('unbound');
+    b.classList.add('rec');
+    b.textContent = '按下按键…';
+  });
+}
+</script>
+</body>
+</html>
