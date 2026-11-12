@@ -143,6 +143,7 @@
   /** 水印边长（px）。**故意大于容器** —— 让它出界，只露一部分。 */
   const watermarkSize = 520;
 
+
   /**
    * ⭐ **头像的 mood —— 事件驱动，不是轮询**（煊 2026-11-12：
    *    「我们有 agent event 所以这些状态都可以事件驱动的获得 订阅就行了」）。
@@ -502,12 +503,29 @@
              水印有自己的一套开关（外观页里是两个独立分组）。
              混用会让「头像跟随开到、水印跟随关掉」这个组合表达不出来。
         -->
+        <!--
+          ⭐ **水印用 `renderer="scene"`**（2026-11-12，煊：「频率太高了吧」）。
+
+          ⚠️ 但**不是**为了省 CPU —— 实测 scene 比 canvas 还贵一点
+             （2 秒主线程：scene 119ms vs canvas 103ms）。
+             真正省的是**内存**：canvas 要一张 828×828 的位图，
+             scene 是 CSS 3D 切片。
+
+          ⚠️ 我曾经在这里搞过「按 120px 绘制再 CSS 放大」，被煊一句话点醒：
+
+          > 「其实他这个是 svg 本来就是无损放大的吧。不需要真的弄那么大分辨率。」
+
+          **对。这个库渲染的是矢量（SVG / CSS 3D），本来就随容器缩放且无损。**
+          搞个低分辨率再放大是多余的 hack —— 既没省到（scene 的切片还是要按尺寸布局），
+          又多了一层 DOM 和一次 transform。已撤。
+        -->
         <AgentAvatar
           avatar={agent.avatarSpec}
           fallback={agent.avatar}
           size={watermarkSize}
           followPointer={prefs.value.watermarkFollow}
           anim={prefs.value.watermarkAnim}
+          renderer="scene"
         />
       </div>
     {/if}

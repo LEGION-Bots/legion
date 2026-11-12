@@ -77,6 +77,13 @@
     followPointer,
     /** 播不播动画。`undefined` = 读全局 `avatarAnim`；传布尔值 = 覆盖 */
     anim,
+    /**
+     * 渲染器。`"scene"` = CSS 3D（矢量、要合成层），默认 canvas（位图）。
+     *
+     * ⚠️ 大尺寸（水印 520px）用 scene：canvas 要一张 828×828 的位图，
+     *    scene 是切片，省**显存**（CPU 其实略贵一点）。
+     */
+    renderer,
     class: className,
   }: {
     avatar?: AvatarSpec | null;
@@ -86,15 +93,42 @@
     label?: string;
     followPointer?: boolean;
     anim?: boolean;
+    renderer?: AvatarOptions["renderer"];
     class?: string;
   } = $props();
 
   /** ⭐ 用户的外观偏好（外观页那五个开关） */
   const prefs = getAvatarPrefs();
 
-  /** 实际生效的两个值：显式 prop 优先，否则跟全局设置 */
-  const follow = $derived(followPointer ?? prefs.value.avatarFollow);
+  /**
+   * ⭐ **实际生效的「跟不跟鼠标」**。
+   *
+   * 除了 prop / 全局设置，还多一道：**只有 `idle` 才跟**。
+   *
+   * ## 为什么（2026-11-12，煊：「a 只有空闲的时候才看鼠标 才是合理的」）
+   *
+   * 库的实现里，鼠标一开就**完全接管视线**：
+   *
+   * ```js
+   * if (pose.eyeShape === 'pill') {
+   *   pose.gazeX = mix(pose.gazeX, given[0] * share);   // ← 覆盖掉 thinking 的 gaze
+   *   pose.gazeY = mix(pose.gazeY, given[1] * share);
+   * }
+   * ```
+   *
+   * 而 `thinking` 的「在思考」正是靠 `gazeX = 0.55, gazeY = -0.8`（往右上、眯眼）
+   * 表达的 —— 被鼠标抢走之后就只剩「头歪 5 度」，32px 下根本看不出来。
+   * ⇒ **这既是语义问题（思考时注意力在里面，不该追着鼠标），也是可见性问题。**
+   *
+   * `happy` 不受影响（那时 `eyeShape === 'happy'`，眼睛变 `^^`，不走这支）。
+   *
+   * ⚠️ 动态开关是安全的：库的 `update()` 里 `followPointer` 走**引用计数**
+   *    （`dom/pointer.js` 的 `users++`），最后一个头像放开时才卸全局监听。
+   */
+  const follow = $derived((followPointer ?? prefs.value.avatarFollow) && mood === "idle");
+
   const animated = $derived(anim ?? prefs.value.avatarAnim);
+
 
   /**
    * `AvatarSpec`（legion 的存储形状）→ `AvatarDefinition`（库的形状）。
@@ -143,6 +177,7 @@
       mood,
       label,
       followPointer: follow,
+      renderer,
       // ⚠️ `still: true` 才是「关动画」—— 库里没有 `animate: false` 这种写法，
       //    它的静帧模式就叫 `still`（输出一张不动的 SVG）
       still: !animated,
@@ -165,7 +200,7 @@
    */
   $effect(() => {
     if (!mounted) return;
-    mounted.update({ mood, label, followPointer: follow, still: !animated });
+    mounted.update({ mood, label, followPointer: follow, still: !animated, renderer });
   });
 </script>
 
@@ -180,6 +215,7 @@
     ⚠️ `rounded-full overflow-hidden` 必须一起来 —— 库渲染的是方形 canvas，
        圆角靠外层裁（跟侧栏那个圆头像视觉一致）。
   -->
+
   <div
     bind:this={host}
     class={cn(
@@ -208,6 +244,8 @@
       className,
     )}
     style="width: {size}px; height: {size}px;"
+    data-mood={mood}
+    data-follow={follow ? "1" : "0"}
     role={label ? "img" : "presentation"}
     aria-label={label || undefined}
   ></div>
