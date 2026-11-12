@@ -35,6 +35,11 @@
      红颜色够了，不用红色实心块——整页最抢眼的东西不该是退出按钮。
      真危险的是「删除账号」，那个将来要单独做（二次确认 + 输名字）。
 
+  ⭐ **浅色下卡片跟底色是一个色，靠 ring 撑 —— 这是官方的行为，不是 bug。**
+     官方 `--card` 和 `--background` 在浅色下都是 oklch(1)，就是靠 1px ring。
+     所以**账户卡用了官方 dashboard-01 那道渐变**把它托起来（记分卡不用——
+     它里面已经有超大数字和大留白，不缺呼吸感）。
+
   ## 底子
   · token：**shadcn 标准值**（`src/tailwind.css` 的 oklch neutral 那套），
     不是 app.css 的老 token（`--pane` / `--text-1` 那批）。
@@ -148,6 +153,21 @@ body{
   box-shadow:0 0 0 1px light-dark(oklch(0.145 0 0 / 10%), oklch(1 0 0 / 10%));
   padding:var(--card-spacing);
   display:flex; flex-direction:column; gap:var(--card-spacing);
+}
+
+/*
+  渐变卡（跟官方 dashboard-01 的 section-cards 学）。
+
+  为什么只在第一张（账户卡）用：浅色下 card 和 pane 底色**完全一样**
+  （都是 oklch(1)），只靠 1px ring 撑；账户卡是这一页的「头」，
+  给它一道从下往上的淡色，层次就出来了。
+
+  ⚠️ 官方深色下是**取消渐变**的（dark:bg-card），这里保留 ——
+     底部略亮一丁点，像有光从下面打上来，不难看。
+*/
+.card-accent{
+  background-image:linear-gradient(to top, color-mix(in oklch, var(--primary) 5%, transparent), var(--card));
+  box-shadow:0 0 0 1px light-dark(oklch(0.145 0 0 / 10%), oklch(1 0 0 / 10%)), 0 1px 2px light-dark(oklch(0 0 0 / 5%), oklch(0 0 0 / 30%));
 }
 .row{ display:flex; align-items:center; gap:12px; }
 .col{ display:flex; flex-direction:column; }
@@ -283,8 +303,8 @@ pre.guide{
 
     <div class="section">
 
-      <!-- ① 账户卡 -->
-      <div class="card">
+      <!-- ① 账户卡（带渐变） -->
+      <div class="card card-accent">
         <div class="row">
           <div class="avatar">煊</div>
           <div class="col grow" style="gap:4px">
@@ -410,7 +430,34 @@ pre.guide{
 ⚠️ 反例（上一版踩过的）
    · 把每个可配置项做成一行「标题 + 说明 + 右侧控件」→ 会长成设置项清单
    · 一页塞六个分组 → 用户的视线找不到落点
-   · 为了"看起来专业"加分隔线 → 底色差已经分层了，加线就三重分隔</pre>
+   · 为了"看起来专业"加分隔线 → 底色差已经分层了，加线就三重分隔
+
+═══ 🕳 一个真实踩到的坑（2026-11-12，值得每个写 shadcn 的人知道）═══
+
+想把渐变直接写在 Card 的 class 上：
+
+    ❌ <Card.Root class="bg-gradient-to-t from-primary/5 to-card">
+
+结果：**浅色下卡片变成透明底**，深色下反而正常。
+
+根因：Card 组件内部用 cn()（tailwind-merge）合并 class，
+     它认为 `to-card` 和基类的 `bg-card` 同属一组 ⇒ **把 bg-card 删了**。
+      而 `dark:bg-card` 因为带 `dark:` 前缀，没被合并而幸存。
+      ⇒ “只有深色对”这种症状，最容易让人以为问题在深色。
+
+✅ 正确写法：渐变类写在**父容器**上，不经过同一元素的 cn 合并
+      （官方也是这么写的：`*:data-[slot=card]:bg-gradient-to-t`）
+
+    <div class="[&>[data-slot=card]]:bg-gradient-to-t
+                [&>[data-slot=card]]:from-primary/5
+                [&>[data-slot=card]]:to-card
+                [&>[data-slot=card]]:shadow-xs">
+      <Card.Root>…</Card.Root>
+    </div>
+
+判据：**往 shadcn 组件传 class 时，想不到后果就先量 computed 值。**
+      这个 bug 肉眼看是“渐变不太明显”，不会看出“底色没了”——
+      是 getComputedStyle 里那个 rgba(0,0,0,0) 把它抓出来的。</pre>
 
   <p class="note" style="margin-top:20px">
     落地代码：<code>crates/legion-webui/src/lib/components/settings/AccountSection.svelte</code>（约 175 行，零 scoped CSS）<br>

@@ -52,7 +52,14 @@
     // i18n-exempt: 设计稿假数据（演示名字），不是 UI 文案；接真实账号时整块换成 account.info
     name: "煊",
     email: "xuan@legion.dev",
-    plan: "pro" as "pro" | "personal",
+    /**
+     * 套餐 —— ⚠️ **正式版可能根本没有「订阅」这回事**（煊 2026-11-12）。
+     *
+     * 所以这里故意写成 `| null`：将来接真实数据，没订阅就是 null，
+     * 下面那个 badge 自动不渲染（`{#if}` 拦着）。
+     * 别把它写成必填 —— 那会逼着调用方编一个假套餐名出来。
+     */
+    plan: "pro" as "pro" | "personal" | null,
     balance: 8659.23,
     total: 9800,
     /** 积分从哪来 —— 四列（顺序即展示顺序） */
@@ -72,9 +79,31 @@
   ⚠️ 页面本身就是三段竖排，`gap-4` 跟 SettingsPanel 内容容器的节奏一致。
 -->
 <section class="flex flex-col gap-5" data-testid="account-section">
-  <!-- ① 账户卡：我是谁 + 去哪管理 -->
-  <Card.Root class="[--card-spacing:--spacing(5)]">
-    <Card.Content class="flex items-center gap-3">
+  <!--
+    ① 账户卡：我是谁 + 去哪管理
+
+    ⭐ 带渐变（照官方 dashboard-01 的 `section-cards`，煊 2026-11-12 定的）：
+       浅色下卡片跟内容区底色**一模一样**（都是 oklch(1)），只靠 1px ring 撑，
+       账户卡是这一页的「头」，该比积分卡多一口气 —— 用一道从下往上的淡色渐变把它托起来。
+
+    ⚠️ **渐变类必须写在包装 div 上，不能直接写 Card.Root 的 class**
+
+      写在 Card.Root 上会被 `cn()` 里的 tailwind-merge 吃掉：
+      它认为 `to-card` 和基类的 `bg-card` 同属一组 ⇒ 把 `bg-card` 删了 ⇒
+      卡片变成**透明底**（渐变底部是 5% 透明度，会透出下层）。
+      实测：浅色下 `background-color` 算成 `rgba(0,0,0,0)`，只有 `dark:bg-card`
+      因为带 `dark:` 前缀没被合并而幸存 —— **所以只有深色对，浅色错**。
+
+      官方也是这么写的（`*:data-[slot=card]:bg-gradient-to-t` 在父容器上），
+      不是为了省事 —— 在同一个元素上叠会和 cn/base 打架。
+
+    ⚠️ `dark:bg-card`：官方在深色下**取消渐变**（深色靠亮度差已经能分层）。
+      这里保留它 —— 渐变本身在深色下会变成「底部略亮」，有光从下面打上来的感觉，不难看；
+      想要官方那样纯色，把它换成 `dark:bg-none` 即可。
+  -->
+  <div class="[&>[data-slot=card]]:bg-gradient-to-t [&>[data-slot=card]]:from-primary/5 [&>[data-slot=card]]:to-card [&>[data-slot=card]]:shadow-xs">
+    <Card.Root class="[--card-spacing:--spacing(5)]">
+      <Card.Content class="flex items-center gap-3">
       <Avatar.Root class="size-12 shrink-0">
         <Avatar.Fallback class="text-base font-medium">{initial}</Avatar.Fallback>
       </Avatar.Root>
@@ -94,19 +123,36 @@
           >
             <Pencil />
           </Button>
-          <Badge variant="secondary">
-            {PREVIEW.plan === "pro" ? t().account.planPro : t().account.planPersonal}
-          </Badge>
+          {#if PREVIEW.plan}
+            <Badge variant="secondary">
+              {PREVIEW.plan === "pro" ? t().account.planPro : t().account.planPersonal}
+            </Badge>
+          {/if}
         </div>
-        <span class="text-muted-foreground truncate text-sm">{t().account.planPersonal}</span>
+        <!--
+          第二行 —— 参考稿这里写的是「个人版」（**账号类型**，不是套餐名）。
+
+          ⚠️ 所以它跟上面 badge 的套餐名（「高级版」）不是同一件事，
+            两行写两个词不矛盾（煊 2026-11-12：「不矛盾，反正是假的」）。
+
+          ⚠️ 煊：「正式版可能根本没有这个订阅」
+          ⇒ 没订阅时（plan === null）整个订阅概念都不该出现：
+            badge 不渲染，这行也不写「个人版」——
+            但**不能空着**（留一个没意义的高度），也不能编个字（造假），
+            回退显示邮箱 —— 邮箱是账户卡本来就想告诉人的东西。
+        -->
+        <span class="text-muted-foreground truncate text-sm">
+          {PREVIEW.plan ? t().account.planPersonal : PREVIEW.email}
+        </span>
       </div>
 
       <Button variant="outline" size="sm" class="shrink-0">
         {t().account.manageCenter}
         <ArrowUpRight />
       </Button>
-    </Card.Content>
-  </Card.Root>
+      </Card.Content>
+    </Card.Root>
+  </div>
 
   <!-- ② 积分详情：还剩多少 + 从哪来 -->
   <Card.Root class="[--card-spacing:--spacing(5)]">
