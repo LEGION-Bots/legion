@@ -1348,6 +1348,22 @@ legion 现在**没有任何快捷键机制**，只有 55 处散落的 `e.metaKey
   · 还有 `:root[data-theme]` 重声明层（**legion 就是这样**）⇒ 没用，
     变量已是固定值，得直接写两套值。详见 v2 的「复用指南」。
 
+**⭐ 骨架尺寸（2026-11-12 定的，后面所有 section 照这个）**
+
+| 项 | 值 | 备注 |
+|---|---|---|
+| 面板 | 1120×720 | `SettingsPanel` 的 Dialog.Content |
+| 左栏 | **208px**（`--sidebar-width: 13rem`） | 默认 16rem 太宽；导航文字最长才 56px |
+| 内容区 | 912px | = 1120 − 208 |
+| 内容 padding | **16px 四边** | ⚠️ 曾经是 `pt-0`，见下 |
+| 卡片间距 | 16px（`gap-4`） | |
+| 卡片内边距 | 20px（`--card-spacing`） | |
+
+⚠️ **内容区顶部必须有 padding**：曾写 `p-4 pt-0`，理由是「header h-14 已经给了上方空间」
+—— 那是**视觉错觉**（面包屑垂直居中）。实际滚动容器和第一个 card 的 top 完全重合，
+card 的 1px ring 被 `overflow-y-auto` 裁掉上半边 ⇒「第一个卡片的上边框不见了」。
+判据：**`overflow` 容器里放带 ring/shadow 的元素，顶部必须留 ≥ ring 宽度的 padding。**
+
 **落地代码**：
 - 账户：`crates/legion-webui/src/lib/components/settings/AccountSection.svelte`
 - 外观：`crates/legion-webui/src/lib/components/settings/AppearanceSection.svelte`
