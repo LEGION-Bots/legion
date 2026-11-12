@@ -77,6 +77,61 @@
     followPointer,
     /** 播不播动画。`undefined` = 读全局 `avatarAnim`；传布尔值 = 覆盖 */
     anim,
+    /**
+     * ⭐ **内部绘制尺寸**（< `size` 时降级渲染再放大）。默认 = `size`。
+     *
+     * ## 为什么要这个（2026-11-12，煊：「频率太高了吧」「阻塞了渲染」）
+     *
+     * 库按**绘制尺寸**分帧率（`dom/mount.js`）：
+     *
+     * ```
+     * < 128px → 30fps
+     * ≥ 128px → 60fps   ← 水印 520px 落在这里
+     * ```
+     *
+     * 实测（2 秒主线程耗时，Chromium）：
+     *
+     * | 配置 | 净开销 |
+     * |---|---|
+     * | canvas 520px | 103ms |
+     * | scene 520px | 119ms（**比 canvas 还贵**）|
+     * | **120px 绘制 + CSS 放大** | **11ms** |
+     *
+     * ⇒ 真正的杠杆是**尺寸/帧率**，不是 canvas vs scene。
+     *   一个装饰性水印按 520px 满帧重绘是纯浪费。
+     *
+     * ⚠️ **只有矢量渲染器（scene）能这样放大** —— CSS 3D 是矢量的，
+     *    放大不糊（实测截图对比看不出差别）。
+     *    canvas 是位图，放大会糊，所以 `drawSize` 只在 `renderer="scene"` 时有意义。
+     *
+     * ⚠️ 副作用：`followPointer` 的坐标映射按**绘制尺寸**算，
+     *    放大后指针位置会偏。水印默认不跟随（且面积大不该跟随），所以不影响。
+     *    **别对跟随中的头像用小 drawSize。**
+     */
+    /**
+     * ## ⚠️ 为什么大尺寸必须用 scene（2026-11-12，煊：「频率太高了吧」）
+     *
+     * 库内部按尺寸分帧率（`dom/mount.js`）：
+     *
+     * ```
+     * < 128px  → 30fps   （"the difference doesn't show, and pages often hold many"）
+     * ≥ 128px  → 60fps   （满帧）
+     * ```
+     *
+     * 我们的头像全是 32px ⇒ 本来就在 30fps，不费电。
+     * **但水印 520px ⇒ 满帧重绘一张 828×828 的位图**（dpr 2）——
+     * 每帧 68 万像素，那是真机上卡顿的来源。
+     *
+     * `"scene"` 是 CSS 3D + `will-change: transform` ⇒ 动画跑在**合成器线程**，
+     * 主线程只算姿态（纯数学），不重画位图。
+     * 库的注释原话：「less video memory for a single avatar several hundred
+     * pixels wide」—— 这正是大尺寸的设计目标。
+     *
+     * ⚠️ 小尺寸**不要**用 scene：它会为每个可见切片建一个合成层，
+     *    小而多的场合反而更贵。
+     */
+    renderer,
+    drawSize,
     class: className,
   }: {
     avatar?: AvatarSpec | null;
@@ -86,6 +141,8 @@
     label?: string;
     followPointer?: boolean;
     anim?: boolean;
+    renderer?: AvatarOptions["renderer"];
+    drawSize?: number;
     class?: string;
   } = $props();
 
@@ -95,6 +152,8 @@
   /** 实际生效的两个值：显式 prop 优先，否则跟全局设置 */
   const follow = $derived(followPointer ?? prefs.value.avatarFollow);
   const animated = $derived(anim ?? prefs.value.avatarAnim);
+  /** 实际绘制尺寸 —— 没传 `drawSize` 就等于视觉尺寸（不分两层） */
+  const draw = $derived(drawSize ?? size);
 
   /**
    * `AvatarSpec`（legion 的存储形状）→ `AvatarDefinition`（库的形状）。
@@ -143,6 +202,7 @@
       mood,
       label,
       followPointer: follow,
+      renderer,
       // ⚠️ `still: true` 才是「关动画」—— 库里没有 `animate: false` 这种写法，
       //    它的静帧模式就叫 `still`（输出一张不动的 SVG）
       still: !animated,
@@ -165,7 +225,7 @@
    */
   $effect(() => {
     if (!mounted) return;
-    mounted.update({ mood, label, followPointer: follow, still: !animated });
+    mounted.update({ mood, label, followPointer: follow, still: !animated, renderer });
   });
 </script>
 
@@ -180,8 +240,21 @@
     ⚠️ `rounded-full overflow-hidden` 必须一起来 —— 库渲染的是方形 canvas，
        圆角靠外层裁（跟侧栏那个圆头像视觉一致）。
   -->
+  <!--
+    ⭐ 两层结构（只在 `drawSize` < `size` 时真的分两层）：
+
+    ```
+    外层：视觉尺寸 size（布局占位、圆角、裁剪）
+      └ 内层：实际绘制尺寸 drawSize，CSS scale 放大到 size
+     ```
+
+    ⚠️ `mountAvatar` 挂**内层** —— 库读 `getBoundingClientRect()` 判断尺寸，
+       它必须看到小尺寸才会走 30fps 那一档。
+
+    ⚠️ `transform-origin: top left` 配合 scale 才能对齐左上角，
+       否则会从中心放大、整体偏移。
+  -->
   <div
-    bind:this={host}
     class={cn(
       "bg-muted shrink-0 overflow-hidden rounded-full",
       /*
@@ -210,7 +283,12 @@
     style="width: {size}px; height: {size}px;"
     role={label ? "img" : "presentation"}
     aria-label={label || undefined}
-  ></div>
+  >
+    <div
+      bind:this={host}
+      style="width: {draw}px; height: {draw}px; transform: scale({size / draw}); transform-origin: top left;"
+    ></div>
+  </div>
 {:else}
   <!-- 没有 spec ⇒ 退回首字母，跟改造前一模一样 -->
   <Avatar.Root class={cn("shrink-0", className)} style="width: {size}px; height: {size}px;">

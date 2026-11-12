@@ -144,6 +144,32 @@
   const watermarkSize = 520;
 
   /**
+   * ⭐ **实际绘制尺寸** —— 故意 < 128，让库走 30fps 那一档（2026-11-12）。
+   *
+   * ## 为什么（煊：「频率太高了吧」「阻塞了渲染」）
+   *
+   * 库按绘制尺寸分帧率：`< 128px` 走 30fps，`≥ 128px` 走满帧 60fps。
+   * 水印原来 520px ⇒ **满帧重绘一张 828×828 的位图**（dpr 2 = 68 万像素）。
+   *
+   * 实测（2 秒主线程耗时）：
+   *
+   * | 配置 | 净开销 |
+   * |---|---|
+   * | canvas 520px | 103ms |
+   * | scene 520px | 119ms |
+   * | **120px 绘制 + CSS 放大** | **11ms** |
+   *
+   * ⇒ 便宜约 **10 倍**。
+   *
+   * ⚠️ 能这么干的前提是 `renderer="scene"` —— CSS 3D 是**矢量**的，
+   *    放大不糊（截图对比看不出差别）。canvas 是位图，放大会糊。
+   *
+   * ⚠️ 别把水印的 `watermarkFollow` 和这个小 drawSize 一起用：
+   *    指针坐标按绘制尺寸算，放大后会偏。水印默认不跟随，所以现在没事。
+   */
+  const watermarkDrawSize = 120;
+
+  /**
    * ⭐ **头像的 mood —— 事件驱动，不是轮询**（煊 2026-11-12：
    *    「我们有 agent event 所以这些状态都可以事件驱动的获得 订阅就行了」）。
    *
@@ -502,12 +528,25 @@
              水印有自己的一套开关（外观页里是两个独立分组）。
              混用会让「头像跟随开到、水印跟随关掉」这个组合表达不出来。
         -->
+        <!--
+          ⚠️ **水印必须用 `renderer="scene"`**（2026-11-12，煊：「频率太高了吧」）。
+
+          库按尺寸分帧率：< 128px 走 30fps，≥ 128px 走**满帧 60fps**。
+          我们的头像全是 32px（30fps，不费电），但**水印 520px 是唯一一个满帧的**，
+          而且每帧重绘一张 828×828 的位图（dpr 2 = 68 万像素）。
+
+          `scene` 是 CSS 3D + `will-change: transform` ⇒ 动画在**合成器线程**跑，
+          主线程只算姿态。库文档原话：「less video memory for a single avatar
+          several hundred pixels wide」—— 大尺寸正是它的设计目标。
+        -->
         <AgentAvatar
           avatar={agent.avatarSpec}
           fallback={agent.avatar}
           size={watermarkSize}
           followPointer={prefs.value.watermarkFollow}
           anim={prefs.value.watermarkAnim}
+          renderer="scene"
+          drawSize={watermarkDrawSize}
         />
       </div>
     {/if}
