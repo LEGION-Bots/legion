@@ -163,8 +163,8 @@
 {#snippet miniThumb(scheme: "light" | "dark")}
   {@const p = PREVIEW_THEME[scheme]}
   <div
-    class="flex h-full w-full overflow-hidden rounded-lg ring-1"
-    style="background: {p.bg}; --tw-ring-color: {p.edge};"
+    class="flex h-full w-full overflow-hidden rounded-lg"
+    style="background: {p.bg};"
   >
     <!-- 侧栏：三条"导航项" -->
     <div class="flex w-[22%] shrink-0 flex-col gap-[3px] px-1 py-1.5" style="background: {p.sidebar}">
@@ -210,7 +210,7 @@
           <ToggleGroup.Item
             value={m}
             data-mode={m}
-            class="h-auto w-full flex-col items-stretch gap-2.5 rounded-[10px] bg-muted p-2.5 text-left transition-all hover:ring-1 hover:ring-border data-[state=on]:ring-2 data-[state=on]:ring-ring"
+            class="h-auto w-full flex-col items-stretch gap-2.5 rounded-[10px] bg-muted p-2.5 text-left transition-shadow hover:shadow-sm data-[state=on]:shadow-sm data-[state=on]:ring-2 data-[state=on]:ring-ring"
           >
             {#if m === "auto"}
               <!--
@@ -271,7 +271,7 @@
             value={m.id}
             data-enter={m.id}
             onmouseenter={() => replayEnter(m.id)}
-            class="demo h-auto w-full flex-col items-stretch gap-2 rounded-[10px] bg-muted p-3 text-left transition-all hover:ring-1 hover:ring-border data-[state=on]:ring-2 data-[state=on]:ring-ring"
+            class="demo h-auto w-full flex-col items-stretch gap-2 rounded-[10px] bg-muted p-3 text-left transition-shadow hover:shadow-sm data-[state=on]:shadow-sm data-[state=on]:ring-2 data-[state=on]:ring-ring"
           >
             <div class="flex items-center gap-1.5">
               <b class="text-[11px] font-semibold tracking-wide">{m.letter}</b>

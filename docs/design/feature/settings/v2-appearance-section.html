@@ -186,9 +186,17 @@ body{
   background:var(--muted);
   transition:box-shadow .14s;
 }
-/* hover 出现细边框（不是变淡 —— 变淡方向是反的） */
-.theme-card:hover{ box-shadow:0 0 0 1px var(--border); }
-/* 选中：2px ring，跟别人的「粗描边」同一个意思 */
+/*
+  ⚠️ **不要给卡片加描边**（煊 2026-11-12：「你把描边去掉应该就可以了」）
+
+  加了描边 + 灰底 = Windows 设置页那种「单色方块」的味道。
+  卡和 panel 之间靠**色差**分层就够，描边是多余的手段。
+
+  hover 用轻微阴影（不着色、不描边）。
+*/
+.theme-card:hover{ box-shadow:0 1px 3px light-dark(oklch(0 0 0 / 8%), oklch(0 0 0 / 35%)); }
+
+/* 选中：2px ring —— 这个**不能去**，不然不知道选了哪个 */
 .theme-card[aria-pressed="true"]{
   box-shadow:0 0 0 2px var(--ring);
 }
@@ -200,8 +208,7 @@ body{
 .mini{
   height:76px; border-radius:8px; overflow:hidden; position:relative;
   background:var(--background);
-  /* ⚠️ 外圈要比 --border 深一档 —— 否则白底缩略图放在浅灰卡底上看不出边界 */
-  box-shadow:0 0 0 1px light-dark(oklch(0.145 0 0 / 14%), oklch(1 0 0 / 18%));
+  /* ⚠️ **不要描边** —— 白底缩略图放在浅灰卡底上，色差已经够分边界了。 */
   display:flex;
 }
 .mini .side{
@@ -238,7 +245,7 @@ body{
   background:var(--muted);
   transition:box-shadow .14s;
 }
-.anim-card:hover{ box-shadow:0 0 0 1px var(--border); }
+.anim-card:hover{ box-shadow:0 1px 3px light-dark(oklch(0 0 0 / 8%), oklch(0 0 0 / 35%)); }
 .anim-card[aria-pressed="true"]{ box-shadow:0 0 0 2px var(--ring); }
 
 .anim-head{ display:flex; align-items:center; gap:6px; }
