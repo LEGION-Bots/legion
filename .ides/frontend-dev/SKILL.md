@@ -90,6 +90,23 @@ npm run tauri dev           # 真 Tauri 窗口
 ⚠️ **起 tauri dev 前先看 1420 端口**：它自己会跑 `beforeDevCommand: npm run dev`，
 如果已经有个 vite 在占 1420，会撞（实测会静默失败）。
 
+### 1.3.1 ⚠️ 破坏性测试前必须覆盖数据根
+
+**`npm run tauri dev` 用的是真数据** —— dev 和打包版共用同一个 `~/.legion`（同一份 `memory.redb`）。
+后果两条都是真的（`paths.rs:152` 有完整追因）：
+
+1. **文件锁** —— 第二个进程报 `Database already open. Cannot acquire lock.` 硬失败
+2. **污染** —— 删记忆 / 验 REM 提炼 / 模拟损坏，**打的是用户真正的 agent 人格**
+
+⇒ 任何会改数据的行为，先覆盖数据根（**必须是绝对路径**）：
+
+```bash
+LEGION_HOME=/tmp/legion-dev npm run tauri dev
+```
+
+⚠️ **只隔离数据根，不隔离产出区** —— 同一个 agent 的家只有一间（有意为之，见 `paths.rs:171`）。
+⚠️ 启动第一行会打 `[legion] 数据根 = ...`，**报「记忆不对」先看这行**。
+
 ### 1.4 衔接与并行
 
 **两条通路的交接面 = IPC 契约**（`src/lib/ipc/contract.ts`）。
