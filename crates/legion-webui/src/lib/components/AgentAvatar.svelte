@@ -1,0 +1,155 @@
+<script lang="ts">
+  /**
+   * ⭐ **agent 头像 —— 全应用唯一的一处实现**（2026-11-12）。
+   *
+   * ## 为什么要抽成一个组件（煊的原话）
+   *
+   * > Avatar 可以用同一个组件这样可以用同一套了。
+   *
+   * 之前三处各写各的：
+   *
+   * | 位置 | 尺寸 | 实现 |
+   * |---|---|---|
+   * | 侧栏伙伴项 | 32px（`size-8`） | `Avatar.Root` + `Avatar.Fallback` |
+   * | 聊天头 | 26px（`size-6.5`） | 同上 |
+   * | 每条消息 | 26px（`--sz-avatar-sm`） | 手写的 `.av` span |
+   *
+   * 三处尺寸不一样、实现也不一样，加个新能力（比如现在这个 bot 头像）
+   * 就得改三遍，而且改漏一处没人发现。
+   *
+   * ## 两条路径
+   *
+   * ```
+   * 有 avatar spec  → open-bot-avatar 渲染（会动、会看人、有 mood）
+   * 没有 spec       → 退回首字母（跟原来一模一样）
+   * ```
+   *
+   * ⚠️ **`None` 不编默认头像** —— 老 profile 全都没设，平台不该替它决定
+   *    「你长什么样」。退回首字母是诚实的：那就是「还没定」。
+   *
+   * ## 尺寸
+   *
+   * 统一 **32px**（煊 2026-11-12：「聊天区的这个头像不是 32x32 其实可以扩大到一样，
+   * 那么就都可以稳定显示这个 Avatar 了」）。
+   *
+   * ⚠️ 「稳定显示」是实测出来的硬约束：这个库在 24px 是**下限**，
+   *    16px 就只剩一团颜色、眼睛糊掉了（我量过 16/20/24/32/48/64 六档）。
+   *    32px 以上才舒服 —— 所以三处统一到 32，不给「随手写个 20px」的机会。
+   */
+  import { mountAvatar, type MountedAvatar, type AvatarOptions } from "open-bot-avatar/dom";
+  import type { AvatarDefinition } from "open-bot-avatar";
+  import * as Avatar from "$lib/components/ui/avatar/index.js";
+  import type { AvatarSpec } from "$lib/ipc/contract";
+  import { cn } from "$lib/utils.js";
+
+  let {
+    /** agent 的头像 spec。`undefined` / `null` ⇒ 退回首字母 */
+    avatar,
+    /** 首字母（没有 spec 时显示）。调用方传 `avatarOf(name)` */
+    fallback,
+    /** 边长（px）。**默认 32** —— 别随手传更小的，见文件头那条实测约束 */
+    size = 32,
+    /** 状态。只有聊天区会传（那里有事件流）；其它地方保持 idle */
+    mood = "idle",
+    /** 无障碍标签。默认空串 = 装饰性（旁边本来就有名字文字） */
+    label = "",
+    class: className,
+  }: {
+    avatar?: AvatarSpec | null;
+    fallback: string;
+    size?: number;
+    mood?: AvatarOptions["mood"];
+    label?: string;
+    class?: string;
+  } = $props();
+
+  /**
+   * `AvatarSpec`（legion 的存储形状）→ `AvatarDefinition`（库的形状）。
+   *
+   * ⚠️ 两个形状**故意不一样**，不是笔误：
+   *   · legion 存的是**平铺的 `path`**，因为它只是我们自己的数据；
+   *   · 库要的是 `body: { path }` + `version` + `name`。
+   *
+   * 存库的形状会把库的 schema 泄漏到 `legion.toml` 里 ——
+   * 将来换渲染库就得迁移所有人的 profile。
+   * 转换只在这一处发生，换库只改这个函数。
+   */
+  function toDefinition(spec: AvatarSpec): AvatarDefinition {
+    return {
+      version: 1,
+      id: spec.id,
+      // 我们没存 name（那个是给 aria-label 用的，见下面的 label 选项）
+      name: spec.id,
+      body: { path: spec.path },
+      eyes: spec.eyes,
+    };
+  }
+
+  let host = $state<HTMLDivElement | null>(null);
+  let mounted: MountedAvatar | null = null;
+
+  /**
+   * 挂载 / 卸载。
+   *
+   * ⚠️ 依赖里**只放 `avatar` 和元素本身**，不放 `mood` ——
+   *    mood 变了只需要 `update()`，整个重建是浪费（而且会闪一下）。
+   */
+  $effect(() => {
+    const spec = avatar;
+    const el = host;
+
+    // 先收掉旧的（spec 可能整个换了一个，或者被清空了）
+    mounted?.destroy();
+    mounted = null;
+
+    if (!el || !spec) return;
+
+    mounted = mountAvatar(el, {
+      definition: toDefinition(spec),
+      color: spec.color ?? undefined,
+      mood,
+      label,
+      // ⚠️ `"system"` 而不是 `false`：前庭功能障碍用户会被这类位移/缩放
+      //    搞出真实不适。这是无障碍设置，不是产品开关。
+      reducedMotion: "system",
+    });
+
+    return () => {
+      mounted?.destroy();
+      mounted = null;
+    };
+  });
+
+  /** mood / label 变了只更新，不重建 */
+  $effect(() => {
+    if (!mounted) return;
+    mounted.update({ mood, label });
+  });
+</script>
+
+{#if avatar}
+  <!--
+    ⭐ 有 spec ⇒ bot 头像。
+
+    ⚠️ 尺寸用内联 style 而不是 Tailwind 类 —— `size` 是运行时数字，
+       Tailwind 的 JIT 扫不到动态拼出来的类名（`size-[{size}px]` 生成不出规则）。
+       踩过同类坑：`[color-scheme:light]` 任意属性类也没生成。
+
+    ⚠️ `rounded-full overflow-hidden` 必须一起来 —— 库渲染的是方形 canvas，
+       圆角靠外层裁（跟侧栏那个圆头像视觉一致）。
+  -->
+  <div
+    bind:this={host}
+    class={cn("bg-muted shrink-0 overflow-hidden rounded-full", className)}
+    style="width: {size}px; height: {size}px;"
+    role={label ? "img" : "presentation"}
+    aria-label={label || undefined}
+  ></div>
+{:else}
+  <!-- 没有 spec ⇒ 退回首字母，跟改造前一模一样 -->
+  <Avatar.Root class={cn("shrink-0", className)} style="width: {size}px; height: {size}px;">
+    <Avatar.Fallback class="font-medium" style="font-size: {Math.round(size * 0.42)}px;">
+      {fallback}
+    </Avatar.Fallback>
+  </Avatar.Root>
+{/if}

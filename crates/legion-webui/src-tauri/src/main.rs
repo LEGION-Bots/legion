@@ -294,6 +294,30 @@ fn update_agent_nickname(id: String, nickname: String) -> Result<AgentProfile, S
         .map_err(|e| e.to_string())
 }
 
+/// ⭐ **换头像**（或清除：传 `null`）。
+///
+/// ## 形状（同 `update_agent_nickname`）
+///
+/// **不含逻辑**：叫 core 改 + 把结果转出去。校验（人存在 / 保住昵称和人格）
+/// 全在 core 里，且已单测。
+///
+/// ## 为什么要过 core 的 `write_meta_patched` 而不是在这里直接写 toml
+///
+/// `legion.toml` 是**整文件覆盖**写的，里面同时装着 nickname / personality / avatar。
+/// 在这里手写一遍「读 → 改 → 写」，漏一个字段就是**静默清空别人的昵称和人格**。
+/// 那是 core 的职责，壳里不该有第二份实现（同 `update_agent_nickname` 的判据）。
+///
+/// ⚠️ 跟 create/nickname 一样：**这是平台 UI 动作，不是工具**，
+/// 不要注册进 PlatformToolset。
+#[tauri::command]
+fn update_agent_avatar(
+    id: String,
+    avatar: Option<legion_core::domain::AvatarSpec>,
+) -> Result<AgentProfile, String> {
+    let store = FsProfileStore::new(default_profiles_root());
+    store.update_avatar(&id, avatar).map_err(|e| e.to_string())
+}
+
 /// ⭐ **列出平台工具**（D8 的「平台工具集」）—— legion 自己给 agent 的能力。
 ///
 /// ## 这个命令的形状（同 `list_agents`）
@@ -1127,6 +1151,7 @@ fn main() {
             create_agent,
             delete_agent,
             update_agent_nickname,
+            update_agent_avatar,
             // ⭐ agent（2026-10-24）—— 发消息 + 读忙闲
             agent_cmds::agent_prewarm,
             // ⭐ 感知层（issue #145 §9.2）—— 告诉平台「用户在看哪个 agent」

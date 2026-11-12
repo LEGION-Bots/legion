@@ -2,6 +2,7 @@ import { MINIMAL_PDF, MOCK_DOC_ANNOTATIONS } from "../document/fixtures";
 import { todoMockHandlers } from "../todo/mock";
 import type {
   Agent,
+  AvatarSpec,
   DiscoveredAgent,
   HubCacheInfo,
   McpServerConfig,
@@ -311,6 +312,22 @@ export const mockHandlers: MockHandlers = {
     // ⚠️ 只改 nickname 和派生的 name —— personality 等原样保留
     target.nickname = trimmed;
     target.name = trimmed;
+    return { ...target };
+  },
+
+  updateAgentAvatar: async ({ id, avatar }) => {
+    await maybeDelay();
+    const target = mockDiscovered.find((a) => a.id === id);
+    if (!target) {
+      throw new Error(`agent "${id}" not found`);
+    }
+    // ⚠️ 只改 avatar —— 昵称/人格原样保留（跟真后端同一条判据：
+    //    `legion.toml` 是整文件覆盖写的，改一处不能碰别的）
+    if (avatar) {
+      target.avatar = avatar;
+    } else {
+      delete target.avatar;
+    }
     return { ...target };
   },
 
@@ -1383,6 +1400,28 @@ const MOCK_PROFILES_ROOT = "~/.legion/profiles";
  * ⚠️ **老 profile 故意不带 `personality`** —— 用来验「未设定时显示『未设定』，
  * 而不是编一组默认标签」这条。改这里时别手贱给它们补上。
  */
+/**
+ * 快通道的样例头像 —— **两个形状 + 两个颜色**，好让「不同 agent 长得不一样」可见。
+ *
+ * ⚠️ 这里是 **mock 夹具**，不是产品默认值。
+ *    真环境里 `avatar: None` ⇒ 退回首字母（平台不替 agent 决定长相）。
+ *    快通道给样例行是为了能看见渲染效果，否则这个功能在 dev 下永远看不到。
+ */
+const MOCK_AVATARS: Record<string, AvatarSpec> = {
+  adai: {
+    id: "mug",
+    path: "M26 30 H74 V62 C74 74 66 80 50 80 C34 80 26 74 26 62 Z M74 38 C86 38 90 44 90 50 C90 56 86 62 74 62",
+    eyes: { x: 50, y: 46, spacing: 15, scale: 1 },
+    color: "#ff6a1a",
+  },
+  er: {
+    id: "chat",
+    path: "M18 26 H82 C88 26 90 30 90 36 V60 C90 66 88 70 82 70 H48 L32 82 V70 H18 C12 70 10 66 10 60 V36 C10 30 12 26 18 26 Z",
+    eyes: { x: 50, y: 46, spacing: 15, scale: 1 },
+    color: "#4b8bff",
+  },
+};
+
 const mockDiscovered: DiscoveredAgent[] = mockAgents.map((a, i) => ({
   id: a.id,
   name: a.name,
@@ -1398,6 +1437,8 @@ const mockDiscovered: DiscoveredAgent[] = mockAgents.map((a, i) => ({
         },
       }
     : {}),
+  // ⭐ 样例头像（见 MOCK_AVATARS 的说明）
+  ...(MOCK_AVATARS[a.id] ? { avatar: MOCK_AVATARS[a.id] } : {}),
 }));
 
 /**

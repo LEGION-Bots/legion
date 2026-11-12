@@ -59,6 +59,7 @@
   let {
     messages,
     peerAvatar = "AI",
+    peerAvatarSpec,
     /**
      * 滚动容器（由 `ChatPane` 提供）。
      *
@@ -104,6 +105,7 @@
   }: {
     messages: ChatMessage[];
     peerAvatar?: string;
+    peerAvatarSpec?: import("$lib/ipc/contract").AvatarSpec;
     scrollEl?: HTMLElement | null;
     onLoadOlder?: () => Promise<{ inserted: number } | null>;
     hasOlder?: boolean;
@@ -771,6 +773,7 @@
       <ChatMessageView
         message={m}
         {peerAvatar}
+        {peerAvatarSpec}
         startedAt={m.kind === "assistant" ? turnStartOf?.(turnIdOf(m.id)) : undefined}
         isLatest={idx === messages.length - 1}
         onContinue={onContinue ? () => onContinue(m) : undefined}

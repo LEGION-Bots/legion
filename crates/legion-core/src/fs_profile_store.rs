@@ -33,7 +33,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::domain::{AgentProfile, AvatarEyes, AvatarSpec, Personality, ProfileError};
+use crate::domain::{AgentProfile, AvatarSpec, Personality, ProfileError};
 use crate::ports::ProfileStore;
 
 /// legion 自己的 profile 元数据文件名（**不是** ides-core 的 `config.toml`）
@@ -472,7 +472,7 @@ fn unix_to_ymd(secs: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{Expressiveness, Thinking};
+    use crate::domain::{AvatarEyes, Expressiveness, Thinking};
 
     fn store() -> (tempfile::TempDir, FsProfileStore) {
         let dir = tempfile::tempdir().expect("tempdir");

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import AgentAvatar from "./AgentAvatar.svelte";
   import { t } from "$lib/i18n/index.svelte";
   import type { AssistantTurn, ChatMessage, Iter } from "$lib/chat/reducer";
   import { buildTrace, formatToolElapsed, type TraceEvent, type TraceTool } from "$lib/chat/trace";
@@ -20,8 +21,10 @@
 
   let {
     message,
-    /** 对方（assistant）的头像文字；缺省 "AI" */
+    /** 对方（assistant）的头像文字（首字母兜底）；缺省 "AI" */
     peerAvatar = "AI",
+    /** 对方的 bot 头像 spec；`undefined` ⇒ 用 `peerAvatar` 兜底 */
+    peerAvatarSpec,
     /**
      * 这一轮开始于什么时候（`performance.now()` 基准）。
      *
@@ -49,6 +52,7 @@
   }: {
     message: ChatMessage;
     peerAvatar?: string;
+    peerAvatarSpec?: import("$lib/ipc/contract").AvatarSpec;
     startedAt?: number;
     isLatest?: boolean;
     onContinue?: () => boolean;
@@ -385,12 +389,28 @@
     ⭐ 样式走 utilities；**`av` class 留着**，因为 `margin-top` 的对齐公式
        还在 CSS 里（见 `<style>` 里 `.av` 那段 —— 为什么公式不搬过去）。
   -->
-  <span
-    class="av grid size-[var(--sz-avatar-sm)] flex-[0_0_var(--sz-avatar-sm)] place-items-center
-           rounded-full select-none bg-[var(--hover)] text-[color:var(--text-2)]
-           text-[length:var(--fs-meta)]
-           in-data-[kind=user]:bg-[var(--accent-hi)] in-data-[kind=user]:text-[color:var(--accent)]"
-    aria-hidden="true">{isUser ? t().chat.me : peerAvatar}</span>
+  <!--
+    ⭐ 三处头像统一成 `AgentAvatar`（2026-11-12，煊：「Avatar 可以用同一个组件
+       这样可以用同一套了」）。
+
+    ⚠️ 外面这层 `span.av` **必须留着** —— `margin-top` 的居中对齐公式写在
+       它的 scoped CSS 里（`.av { margin-top: calc(...) }`），
+       而那个公式要跟 `--sz-avatar-sm` 联动。把它删了头像就会跟首行错位。
+
+    ⚠️ user 那侧**不用 bot 头像** —— 那是「我」，不是 agent。
+       保持首字母 + accent 底色（跟 agent 视觉上分开是好事）。
+  -->
+  {#if isUser}
+    <span
+      class="av grid size-[var(--sz-avatar-sm)] flex-[0_0_var(--sz-avatar-sm)] place-items-center
+             rounded-full select-none bg-[var(--accent-hi)] text-[color:var(--accent)]
+             text-[length:var(--fs-meta)]"
+      aria-hidden="true">{t().chat.me}</span>
+  {:else}
+    <span class="av size-[var(--sz-avatar-sm)] flex-[0_0_var(--sz-avatar-sm)]">
+      <AgentAvatar avatar={peerAvatarSpec} fallback={peerAvatar} size={32} />
+    </span>
+  {/if}
 
   <div class="min-w-0 flex-1 in-data-[kind=user]:flex in-data-[kind=user]:justify-end">
     {#if message.kind === "user"}

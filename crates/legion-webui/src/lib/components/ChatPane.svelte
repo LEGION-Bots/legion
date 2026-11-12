@@ -12,7 +12,7 @@
   import RecordsDialog from "$lib/records/RecordsDialog.svelte";
   import { hotkeyTip } from "$lib/hotkeys/hotkeyTip";
   import * as InputGroup from "$lib/components/ui/input-group/index.js";
-  import * as Avatar from "$lib/components/ui/avatar/index.js";
+  import AgentAvatar from "./AgentAvatar.svelte";
   import { buttonVariants } from "$lib/components/ui/button/index.js";
   import { cn } from "$lib/utils.js";
   import { Plus, ArrowUp, ArrowDown, MoreHorizontal } from "@lucide/svelte";
@@ -130,6 +130,63 @@
    * ⚠️ 只认**最后一条** assistant：中间那些 `done` 才是常态。
    */
   const streaming = $derived(isStreaming(messages));
+
+  /**
+   * ⭐ **头像的 mood —— 事件驱动，不是轮询**（煊 2026-11-12：
+   *    「我们有 agent event 所以这些状态都可以事件驱动的获得 订阅就行了」）。
+   *
+   * 映射（全部来自 reducer 已经落好的 status，不需要新数据源）：
+   *
+   * | 状态 | mood |
+   * |---|---|
+   * | 正在跑一轮（`status === "streaming"`） | `thinking` |
+   * | 刚跑完（`streaming` 由 true → false） | `happy`，亮 2.5 秒再回 idle |
+   * | 其它 | `idle` |
+   *
+   * ⚠️ **只有聊天头用它**，消息上的头像是历史记录 —— 让「几个月前那轮」
+   *    现在还在 happy 是错的。头像是「它此刻什么样」，只有一处需要「此刻」。
+   *
+   * ⚠️ `happy` 需要一个「刚跑完」的边沿，光看 `streaming === false` 分不出
+   *    「刚跑完」和「从来没跑」。所以记一个 `prevStreaming`。
+   */
+  let mood = $state<"idle" | "thinking" | "happy">("idle");
+  let prevStreaming = false;
+  let happyTimer: ReturnType<typeof setTimeout> | null = null;
+
+  $effect(() => {
+    const now = streaming;
+
+    if (now) {
+      // 开始跑了 ⇒ 清掉可能还挂着的 happy 计时器
+      if (happyTimer) {
+        clearTimeout(happyTimer);
+        happyTimer = null;
+      }
+      mood = "thinking";
+    } else if (prevStreaming) {
+      // 刚跑完 ⇒ 开心一下
+      mood = "happy";
+      happyTimer = setTimeout(() => {
+        happyTimer = null;
+        // ⚠️ 2.5 秒内又开跑了就别覆盖回 idle（那时 effect 已经把它设成 thinking）
+        if (!streaming) mood = "idle";
+      }, 2500);
+    } else {
+      mood = "idle";
+    }
+
+    prevStreaming = now;
+  });
+
+  // ⚠️ 卸载时清掉计时器 —— 不清的话组件没了还在改 $state（Svelte 会警告/泄漏）
+  $effect(() => {
+    return () => {
+      if (happyTimer) {
+        clearTimeout(happyTimer);
+        happyTimer = null;
+      }
+    };
+  });
 
   /**
    * ⚠️ 草稿的真相在 `MarkdownInput` 内部（ProseMirror 持有文档状态），
@@ -293,12 +350,17 @@
         改成正圆 + `bg-muted` —— 跟 `ChatMessage` 里那个 `.av`（也改成圆了）
         和侧栏伙伴头像（`Avatar.Root`）**三处统一**。
 
-        ⚠️ 保留一点：尺寸还是 `--sz-avatar-sm`（26px），不跟侧栏的 32px 对齐 ——
-           标题栏比侧栏挤，26px 是原有节奏，改了会让 `.chat-head` 高度变。
+        ⭐ **2026-11-12 统一到 32px**（煊：「聊天区的这个头像不是 32x32，
+           其实可以扩大到一样，那么就都可以稳定显示这个 Avatar 了」）。
+
+           原来这里刻意保持 26px（「标题栏比侧栏挤」），但那个理由在引入
+           bot 头像之后不成立了 —— 这个库在 24px 是**下限**，16px 就糊了
+           （实测 16/20/24/32/48/64 六档）。要显示头像就得到 32px。
+
+           聊天头高 42px，32px 头像上下还剩 5px，不会撑破。
+           三处（侧栏 / 聊天头 / 消息）现在**同一个组件、同一个尺寸**。
       -->
-      <Avatar.Root class="size-6.5 shrink-0">
-        <Avatar.Fallback class="text-xs">{agent.avatar}</Avatar.Fallback>
-      </Avatar.Root>
+      <AgentAvatar avatar={agent.avatarSpec} fallback={agent.avatar} size={32} {mood} />
       <span class="text-[length:var(--fs-name)] font-[var(--fw-medium)] text-[color:var(--text-1)]"
         >{agent.name}</span
       >
@@ -380,6 +442,7 @@
       <ChatView
         {messages}
         peerAvatar={agent?.avatar ?? "AI"}
+        peerAvatarSpec={agent?.avatarSpec}
         scrollEl={msgsEl}
         resetKey={agent?.id ?? ""}
         bind:atBottom
