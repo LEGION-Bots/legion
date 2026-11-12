@@ -75,6 +75,34 @@
      *    传布尔值 = **显式覆盖**（水印用得上，它有自己的开关）。
      */
     followPointer,
+    /**
+     * ⭐ **这个位置是否允许跟随**（默认 `true`）。
+     *
+     * ## 为什么需要它（2026-11-12 晚，issue #432）
+     *
+     * > 「只有选中的聊天的 avatar 才开启视线跟随。」
+     *
+     * ## 三层判据（缺一不可）
+     *
+     * ```
+     * canFollow        ← 位置层：这个头像有没有资格跟（侧栏只有选中项有）
+     *   && 用户偏好     ← 设置层：外观页那个总开关
+     *   && mood==="idle" ← 状态层：思考/高兴时不跟（视线是它自己的）
+     * ```
+     *
+     * ⚠️ 为什么不复用 `followPointer`：那个的语义是「**显式覆盖用户偏好**」，
+     *    传 `false` 会连全局开关都盖掉。而这里要表达的是「**没资格**」——
+     *    是个正交的维度，得单独一个 prop。
+     *
+     * ## 为什么这条值得做
+     *
+     * **语义**：一屏 5~8 个头像同时追着鼠标转，那不是「在看着你」，
+     * 是「一排人在盯着你」。只有当前对话的那个跟才符合直觉。
+     *
+     * **性能**：每个开着的头像都在**每帧根据指针位置重算 gaze**。
+     * 一屏只有一两个眼睛跟，比八个都在算便宜得多。
+     */
+    canFollow = true,
     /** 播不播动画。`undefined` = 读全局 `avatarAnim`；传布尔值 = 覆盖 */
     anim,
     /**
@@ -92,6 +120,7 @@
     mood?: AvatarOptions["mood"];
     label?: string;
     followPointer?: boolean;
+    canFollow?: boolean;
     anim?: boolean;
     renderer?: AvatarOptions["renderer"];
     class?: string;
@@ -125,7 +154,9 @@
    * ⚠️ 动态开关是安全的：库的 `update()` 里 `followPointer` 走**引用计数**
    *    （`dom/pointer.js` 的 `users++`），最后一个头像放开时才卸全局监听。
    */
-  const follow = $derived((followPointer ?? prefs.value.avatarFollow) && mood === "idle");
+  const follow = $derived(
+    canFollow && (followPointer ?? prefs.value.avatarFollow) && mood === "idle",
+  );
 
   const animated = $derived(anim ?? prefs.value.avatarAnim);
 

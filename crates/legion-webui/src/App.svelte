@@ -572,11 +572,25 @@
                            那段状态每个 agent 要独立一份，塞在这里会变成
                            `Record<string, boolean>` 一堆。
                       -->
+                      <!--
+                        ⭐ **只有选中的那个跟随鼠标**（issue #432，2026-11-12 晚）
+
+                        > 只有选中的聊天的 avatar 才开启视线跟随。
+
+                        判据 `a.id === chat.agentId` —— **当前打开的那个**。
+
+                        ⚠️ 为什么不给未选中的也开：
+                           · **语义**：一屏 5~8 个头像同时追着鼠标转，那不是
+                             「在看着你」，是「一排人在盯着你」。
+                           · **性能**：每个开着的头像都在每帧重算 gaze。
+                             一屏只有一两个眼睛跟，比八个都在算便宜得多。
+                      -->
                       <LiveAgentAvatar
                         avatar={a.avatarSpec}
                         fallback={a.avatar}
                         streaming={chat.hasLiveStream(a.id)}
                         resetKey={a.id}
+                        canFollow={a.id === chat.agentId}
                         size={32}
                       />
                       <!--

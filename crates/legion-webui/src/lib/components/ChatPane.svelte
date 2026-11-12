@@ -140,8 +140,27 @@
    * 但那是口味问题 ⇒ 交给用户自己定。
    */
   const prefs = getAvatarPrefs();
-  /** 水印边长（px）。**故意大于容器** —— 让它出界，只露一部分。 */
-  const watermarkSize = 520;
+  /**
+   * 水印边长（px）。**故意大于容器** —— 让它出界，只露一部分。
+   *
+   * ## ⚠️ 从 520 降到 380（2026-11-12 晚，根据真机 Timeline 数据）
+   *
+   * 实测（煊录的 6.34 秒）：
+   *
+   * ```
+   * 40 帧 / 6.34s = 6.3 fps        每帧 150ms
+   * composite 累计 795ms / 40 次 = 19.9ms/次   ← 瓶颈在这
+   * script + style + layout + paint ≈ 3ms/帧
+   * ```
+   *
+   * ⇒ **JS 不是瓶颈，慢在 GPU 合成。**
+   *
+   * 而 `renderer="scene"` 的成本是「每个可见切片一个合成层」——
+   * 尺寸越大，切片越多，合成越贵。降到 380 直接减少切片数。
+   *
+   * ⚠️ 别再往上调。好看是次要的，它只是个装饰性水印。
+   */
+  const watermarkSize = 380;
 
 
 
@@ -433,20 +452,40 @@
              混用会让「头像跟随开到、水印跟随关掉」这个组合表达不出来。
         -->
         <!--
-          ⭐ **水印用 `renderer="scene"`**（2026-11-12，煊：「频率太高了吧」）。
+          ⭐ **水印用默认的 `canvas` 渲染器**（2026-11-12 晚，根据真机 Timeline 改回）
 
-          ⚠️ 但**不是**为了省 CPU —— 实测 scene 比 canvas 还贵一点
-             （2 秒主线程：scene 119ms vs canvas 103ms）。
-             真正省的是**内存**：canvas 要一张 828×828 的位图，
-             scene 是 CSS 3D 切片。
+          ## 我在这里错过两次，如实记下
 
-          ⚠️ 我曾经在这里搞过「按 120px 绘制再 CSS 放大」，被煊一句话点醒：
+          ### 第一次：换成 `scene`，理由看了一半
 
-          > 「其实他这个是 svg 本来就是无损放大的吧。不需要真的弄那么大分辨率。」
+          库的注释写着「less video memory for a single avatar several hundred
+          pixels wide」—— 我据此换了。**但同一段话的后半句是**：
 
-          **对。这个库渲染的是矢量（SVG / CSS 3D），本来就随容器缩放且无损。**
-          搞个低分辨率再放大是多余的 hack —— 既没省到（scene 的切片还是要按尺寸布局），
-          又多了一层 DOM 和一次 transform。已撤。
+          > `renderer: 'scene'` ... **it costs a compositor layer per visible slice**
+
+          ### 第二次：用错了测量工具
+
+          我在 Chromium 里量主线程耗时，看到 scene 119ms vs canvas 103ms，
+          以为「差不多」。**但 `Performance.getMetrics` 的 `TaskDuration`
+          只统计主线程 —— GPU 合成那部分它看不见。**
+
+          ### 真机 Timeline 才看清
+
+          ```
+          6.34s → 40 帧 = 6.3 fps，每帧 150ms
+          composite 累计 795ms / 40 次 = 19.9ms  ← 瓶颈
+          script + style + layout + paint ≈ 3ms/帧
+          ```
+
+          ⇒ **慢在 GPU 合成，而 scene 是「每切片一个合成层」**。
+
+          ## 现在
+
+          `canvas` = **一张位图、一个合成层**，不管多大都只有一个层。
+          配合把尺寸从 520 降到 380，切片/位图规模都下来了。
+
+          ⚠️ 代价是显存（380px × dpr 2 = 760×760 的位图），
+             但那比「几十个合成层每帧重估」便宜得多。
         -->
         <AgentAvatar
           avatar={agent.avatarSpec}
@@ -454,7 +493,6 @@
           size={watermarkSize}
           followPointer={prefs.value.watermarkFollow}
           anim={prefs.value.watermarkAnim}
-          renderer="scene"
         />
       </div>
     {/if}

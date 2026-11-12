@@ -715,6 +715,47 @@
    * ⇒ 这里只回答「在不在跑」，表情由组件自己演。
    *    **历史消息永远 `false`** —— 几个月前那轮不该现在还笑。
    */
+  /**
+   * ⭐ **最后一个 turn 的 id** —— 只有它里面的头像才播动画
+   *    （issue #432，2026-11-12 晚）。
+   *
+   * > 聊天里的头像，只有最后一个 turn 的头像开动画。旧的都冻结不动。
+   * > 避免太多动画导致卡。
+   *
+   * ## 为什么要做
+   *
+   * 消息流是**长历史**。一屏能滚出几十条 assistant 消息，每条旁边一个头像。
+   * 如果全跑动画，那是几十个 rAF 订阅者。
+   *
+   * 虽然库有 `IntersectionObserver`（不可见时不画），但：
+   * · 一屏内可见的那几个仍然在跑
+   * · 而且它们**没有任何信息量** —— 几个月前那轮的呼吸动画，谁看
+   *
+   * ## ⚠️ 「冻结」用的是 `still` 模式
+   *
+   * 库的 `still` 输出**一张静态 SVG，never animate**（它的原话），
+   * 完全不走 rAF。这是最彻底的「冻住」，不是「降帧」。
+   */
+  const lastTurnId = $derived.by(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i];
+      if (m.kind === "assistant") return turnIdOf(m.id);
+    }
+    return null;
+  });
+
+  /**
+   * 这条消息的头像**要不要播动画**。
+   *
+   * ⚠️ 按 **turn** 判断，不是「最后一条消息」——
+   *    一个 turn 可能被插嘴切成多段（`t1` / `t1#s1`），
+   *    那几段都属于同一个 turn，都该动。
+   */
+  function isInLastTurn(m: ChatMessage): boolean {
+    if (m.kind !== "assistant" || lastTurnId === null) return false;
+    return turnIdOf(m.id) === lastTurnId;
+  }
+
   function isLive(m: ChatMessage, idx: number): boolean {
     if (idx !== messages.length - 1) return false;
     return m.kind === "assistant" && m.status === "streaming";
@@ -799,6 +840,7 @@
         startedAt={m.kind === "assistant" ? turnStartOf?.(turnIdOf(m.id)) : undefined}
         isLatest={idx === messages.length - 1}
         streaming={isLive(m, idx)}
+        animate={isInLastTurn(m)}
         onContinue={onContinue ? () => onContinue(m) : undefined}
       />
     </div>
