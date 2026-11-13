@@ -26,10 +26,12 @@
 //! 这里目前只有**声明**（`ToolDescriptor`：名字 + 说明）。
 //! ⚠️ **参数 schema 还没加** —— 见 `ToolDescriptor` 的注释（等接内核时补）。
 //!
-//! **执行体在哪**：`legion_theme` 这类工具的**执行端在前端**
-//! （主题状态住在 DOM / localStorage）——
-//! 但**定义权在平台**（本文件）⇒ 这就是这个集的意义：
-//! **前端只是消费者，不是定义者。**
+//! **执行体在哪**：执行体在适配层（`legion-ides`），但**定义权在平台**（本文件）
+//! ⇒ 这就是这个集的意义：**前端只是消费者，不是定义者。**
+//!
+//! ⚠️ 2026-11-13：这里原本举 `legion_theme` 当「执行端在前端」的例子 ——
+//!    那个工具已删除（#453，它只是个 Rust 侧镜像，从没真的改过界面）。
+//!    现在**没有任何工具的权威数据住在前端**，所以那半句也删了。
 
 use super::agent::ToolDescriptor;
 
@@ -49,34 +51,25 @@ impl PlatformToolset {
 
     /// ⭐ **legion 内置的工具集** —— 平台自己提供的能力都在这儿。
     ///
-    /// 现在只有一条（`legion_theme`）。加新工具 = **往这个数组里加一条**，
-    /// 不用改别的地方（前端从 IPC 读，不硬编码 —— 见 `listPlatformTools`）。
+    /// 加新工具 = **往这个数组里加一条**，不用改别的地方
+    /// （前端从 IPC 读，不硬编码 —— 见 `listPlatformTools`）。
+    ///
+    /// ## 2026-11-13：`legion_theme` 已删除（issue #453）
+    ///
+    /// 它当初是为了让 `ToolStart` / `ToolComplete` 事件**真的跑起来**而造的
+    /// **样板工具**（验证多 iter 的时间线），不是真能力：
+    ///
+    /// - 权威主题状态住在前端（DOM / localStorage），工具执行体在 Rust
+    ///   ⇒ **Rust 拿不到 DOM**
+    /// - 所以它只是个**镜像**：写只改 Rust 侧一个进程内的 `RwLock`，
+    ///   **界面不会跟着变**，而且不落盘（重启即回 `auto`）
+    /// - 而它的 description 却写着「跟人在设置界面上点的是同一个实现」
+    ///   ⇒ **让 agent 以为改成功了**，这是最不能接受的一类错
+    ///
+    /// 换真实现需要一条 Rust → 前端的反向通道，那是新机制，至今未做。
+    /// 而主题在设置→外观页已有完整入口，agent 并不需要这个能力。
     pub fn legion_default() -> Self {
         let mut tools = vec![
-            ToolDescriptor {
-                icons: vec![],
-                name: "legion_theme".to_string(),
-                description: Some(
-                    "读取或切换 legion 界面的主题模式（auto / light / dark）。\
-                     不带参数=读当前；带 mode 参数=切换（跟人在设置界面上点的是同一个实现）。"
-                        .to_string(),
-                ),
-                input_schema: Some(serde_json::json!({
-                    "type": "object",
-                    "properties": {
-                        "mode": {
-                            "type": "string",
-                            "enum": ["auto", "light", "dark"],
-                            "description": "要切到的模式。**不传 = 读当前值**"
-                        }
-                    }
-                    // 没有 required —— 空参是正当用法（资源型：空参 = 读）
-                })),
-                // ⚠️ 平台工具**没有界面** ⇒ 永远 None。
-                //    （`ui_resource` 是给**工作台**用的：MCP 那条路的工具才有。）
-                ui_resource: None,
-                visibility: None,
-            },
             ToolDescriptor {
                 icons: vec![],
                 name: "legion_account".to_string(),

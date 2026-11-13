@@ -378,7 +378,7 @@ fn mount_now_只加不清() {
         "mcp_other__keep",
     )));
     t.add(Arc::new(legion_ides::workbench_tool::FakeTool::new(
-        "legion_theme",
+        "legion_account",
     )));
 
     let m = ToolsetMounter::new(
@@ -395,7 +395,7 @@ fn mount_now_只加不清() {
 
     assert_eq!(
         names(&t),
-        vec!["legion_theme", "mcp_other__keep", "mcp_probe__echo"],
+        vec!["legion_account", "mcp_other__keep", "mcp_probe__echo"],
         "别的 server 的工具和平台工具都不该被动"
     );
 }

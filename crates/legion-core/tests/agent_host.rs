@@ -240,8 +240,9 @@ fn create把平台工具也一起交过去() {
         .iter()
         .map(|t| t.name.as_str())
         .collect();
+    // ⚠️ 2026-11-13：样本原先用 `legion_theme`，那个工具已删（#453）。换成 `legion_account`。
     assert!(
-        names.contains(&"legion_theme"),
+        names.contains(&"legion_account"),
         "平台工具没交过去：{names:?}"
     );
 }
@@ -262,7 +263,7 @@ fn 平台工具和工作台工具是两列_来源分得开() {
         .collect();
 
     assert!(
-        !wb_tools.contains(&"legion_theme"),
+        !wb_tools.contains(&"legion_account"),
         "平台工具漏进工作台那一列了"
     );
 
@@ -274,7 +275,7 @@ fn 平台工具和工作台工具是两列_来源分得开() {
         .iter()
         .map(|t| t.name.as_str())
         .collect();
-    assert!(names.contains(&"legion_theme"), "主题工具不在内置集里");
+    assert!(names.contains(&"legion_account"), "账户工具不在内置集里");
     assert!(!names.is_empty(), "内置集不该是空的");
 }
 

@@ -337,9 +337,6 @@ export const en: Messages = {
 
     toolBadge: "Platform tool",
     toolInherit: "Inherited by every agent by default (platform-injected, not MCP)",
-    tryTool: "Simulate agent call",
-    twoDoors: "An agent call is just a command — not a second implementation",
-    agentSaid: (name) => `Switched the theme to "${name}".`,
     openDoc: "Open document",
     docPathPlaceholder: "/path/to/document.pdf",
     docOpened: (name, pages) => `Opened ${name} (${pages} pages)`,
@@ -371,7 +368,6 @@ export const en: Messages = {
     toolSummary: {
       legion_show: "Pushes a document to the user — always a copy, never the original",
       legion_vision: "Looks at local images — screenshots, UI mocks, charts",
-      legion_theme: "Reads or switches the UI theme (auto / light / dark)",
       legion_account: "Reads account & quota — balance, used today / this month",
       legion_audit: "Shows what the agent itself did (tool-call log, latest 20)",
       legion_audit_detail: "The full record of one call (verbatim, untruncated)",

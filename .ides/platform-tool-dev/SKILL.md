@@ -1,6 +1,6 @@
 ---
 name: platform-tool-dev
-description: **给 legion 加一个平台工具（provider 注入，非 MCP）的完整开发指引**（2026-10-17 沉淀；已实践 9 条：legion_theme / legion_show / legion_account / legion_audit / legion_audit_detail / read·write·edit·bash。声明↔执行体有闸门 `tests/toolset_coverage.rs`）。含：归属判断 · 三步落地 · 三条结构性判据（界面自动生成不许改 SettingsPanel / 一个 tool 一个组件用 ToolCard 的槽 / `{#if DEV_MODE}` 只在框架层写）· ⭐ `description` 六条硬规范（首行≤100 字 / 决策场景≤900 字一行一个 / 总≤1000 / 禁小作文 / 禁参数说明段 / 冷指令）· dev-prod 规矩 · 交付前四验（带命令）· 流水账查询工具的实现坑（§11）· 13 项检查表 · 9 种失败形态对照 · 十个真踩过的反例。**触发场景：要新增/修改一个平台工具（legion_xxx）、要给 agent 加一个能力、要动 toolset.rs / tools/registry.ts / tools/<name>/Tool.svelte、要写流水账查询/游标翻页/DB 迁移、或接到这类 issue 时 load。**
+description: **给 legion 加一个平台工具（provider 注入，非 MCP）的完整开发指引**（2026-10-17 沉淀；已实践 9 条（其中 legion_theme 已删，见 §12）: legion_show / legion_show / legion_account / legion_audit / legion_audit_detail / read·write·edit·bash。声明↔执行体有闸门 `tests/toolset_coverage.rs`）。含：归属判断 · 三步落地 · 三条结构性判据（界面自动生成不许改 SettingsPanel / 一个 tool 一个组件用 ToolCard 的槽 / `{#if DEV_MODE}` 只在框架层写）· ⭐ `description` 六条硬规范（首行≤100 字 / 决策场景≤900 字一行一个 / 总≤1000 / 禁小作文 / 禁参数说明段 / 冷指令）· dev-prod 规矩 · 交付前四验（带命令）· 流水账查询工具的实现坑（§11）· 13 项检查表 · 9 种失败形态对照 · 十个真踩过的反例。**触发场景：要新增/修改一个平台工具（legion_xxx）、要给 agent 加一个能力、要动 toolset.rs / tools/registry.ts / tools/<name>/Tool.svelte、要写流水账查询/游标翻页/DB 迁移、或接到这类 issue 时 load。**
 ---
 
 # 平台工具开发指引
@@ -664,7 +664,7 @@ Windows 的「优雅退出」等价物是 `WM_CLOSE`（对无窗口的 `cmd.exe 
 
 | 工具 | 核心收获 |
 |---|---|
-| `legion_theme` | 资源型形状（空参=读/带参=写）；人机两个入口一个实现 |
+| ~~`legion_theme`~~ | ⚠️ **已于 2026-11-13 删除**（issue #453）。它留下的教训是**反面**的：资源型形状（空参=读/带参=写）本身对，但**实现是假的**（Rust 侧镜像，界面不会变），而 description 却声称「跟设置界面同一个实现」 ⇒ **一个会说谎的工具比没有更糟** |
 | `legion_show` | **一律开副本**（谁要写谁拿副本）；状态住进程内；中文 UTF-16BE；真实 PDF 有读不出的标注必须容错 |
 | `legion_account` | ⭐ **只读工具**的完整形状（见下）—— 同样空参=读，但**写侧压根不存在** |
 | `read` / `write` / `bash` | ⭐ **需要「上下文」的工具**：`call()` 拿不到 turn 信息 ⇒ **scope 必须在构造时绑死**；超时要真杀进程（见 §10） |

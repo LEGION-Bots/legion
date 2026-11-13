@@ -124,7 +124,7 @@ impl Tool for LegionAccountTool {
 
     async fn call(&self, arguments: &str) -> Result<String> {
         let args: serde_json::Value = if arguments.trim().is_empty() {
-            // 资源型：空参 = 读当前值（跟 `legion_theme` 同一个语义）
+            // 资源型：空参 = 读当前值（不带参数的正当用法，不是错）
             serde_json::json!({})
         } else {
             serde_json::from_str(arguments)

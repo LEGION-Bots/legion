@@ -25,7 +25,10 @@
  * | `list()` | 平台工具清单（**从 Rust 读，前端不写死**） |
  * | `show(path)` | 执行 `legion_show` —— 打开一份文档给用户看 |
  * | `current()` | 当前展示的文档（`legion_show()` 空参数） |
- * | `setTheme(mode)` | 执行 `legion_theme` |
+ *
+ * ⚠️ 2026-11-13：`setTheme(mode)` 已随 `legion_theme` 一起删除（issue #453）。
+ *    那个工具的写侧从来只是 Rust 侧镜像（**不改界面**），是个会说谎的工具。
+ *    改主题走 `$lib/theme/theme.svelte` 的 store（设置→外观页在用）。
  */
 
 import { ipc } from "../ipc";

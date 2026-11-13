@@ -10,78 +10,27 @@
 //! ⚠️ **声明不许在这里抄第二份。** 本文件从 `PlatformToolset` 读，读不到就 panic ——
 //! 一个工具的描述若有两处写法，迟早变成「模型看到的说明和实际行为不一致」。
 //!
-//! # ⚠️ 当前的诚实状态（2026-10-26）
+//! # ⚠️ `legion_theme` 已于 2026-11-13 删除（issue #453）
 //!
-//! `legion_theme` 的**权威数据住在前端**（DOM / localStorage），
-//! 见 `legion-webui/src-tauri/src/change_events.rs` 的分工表。
+//! 它曾经住在本文件里，是**样板工具**：为了让 `ToolStart` / `ToolComplete`
+//! 事件真的跑起来（验证多 iter 的时间线），不是为了提供真能力。
 //!
-//! 而工具的执行体在 Rust 侧 ⇒ **Rust 拿不到 DOM**。
-//! 所以这一版是**镜像实现**：
+//! 为什么删：
 //!
-//! - 读：返回 Rust 侧记的值（默认 `auto`）
-//! - 写：改 Rust 侧的值，并**在返回文本里明确说清「界面不会变」**
+//! - 权威主题状态住在前端（DOM / localStorage），而执行体在 Rust
+//!   ⇒ **Rust 拿不到 DOM**，它只能写自己一个进程内的 `RwLock`（不落盘）
+//! - 但它的 description 写着「跟人在设置界面上点的是同一个实现」
+//!   ⇒ **让 agent 以为改成功了**（实际返回值里才有「界面不会跟着变」的警告）
+//! - 主题在设置→外观页已有完整入口，agent 不需要这个能力
 //!
-//! ⇒ **绝不让 agent 以为它改了界面。** 「界面编数据」是最不能接受的一类错，
-//!    而一个说谎的工具会让 agent 顺理成章地告诉用户「已切换」。
-//!
-//! ⭐ 这一版存在的目的是让 `ToolStart` / `ToolComplete` 事件**真的跑起来**
-//!    （验证多 iter 的时间线）。接真实现要一条 Rust → 前端的反向通道，
-//!    那是新机制，得单独定。
+//! ⚠️ 要恢复的话，**先接上 Rust → 前端的反向通道**，别再把镜像版搬回来。
+//!    注意本文件顶部的判据仍然成立：**声明不许在这里抄第二份** —— 声明在
+//!    `legion_core::PlatformToolset`，这里只放执行体。
 
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
-use anyhow::Result;
-use async_trait::async_trait;
-use ides_core::tool::{Tool, ToolSpec};
+use ides_core::tool::ToolSpec;
 use legion_core::PlatformToolset;
-
-/// 主题模式。取值必须和 `PlatformToolset` 里 `legion_theme` 的 enum 一致。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ThemeMode {
-    Auto,
-    Light,
-    Dark,
-}
-
-impl ThemeMode {
-    fn as_str(self) -> &'static str {
-        match self {
-            ThemeMode::Auto => "auto",
-            ThemeMode::Light => "light",
-            ThemeMode::Dark => "dark",
-        }
-    }
-
-    fn parse(s: &str) -> Result<Self> {
-        match s {
-            "auto" => Ok(ThemeMode::Auto),
-            "light" => Ok(ThemeMode::Light),
-            "dark" => Ok(ThemeMode::Dark),
-            // 明确报错而不是静默回落 —— 静默回落会让 agent 以为切换成功了
-            other => anyhow::bail!("未知主题模式 `{other}`，只能是 auto / light / dark"),
-        }
-    }
-}
-
-/// `legion_theme` 的执行体。
-pub struct LegionThemeTool {
-    /// Rust 侧的镜像值（**不是**权威值 —— 权威在前端）。
-    mode: Arc<RwLock<ThemeMode>>,
-}
-
-impl Default for LegionThemeTool {
-    fn default() -> Self {
-        Self {
-            mode: Arc::new(RwLock::new(ThemeMode::Auto)),
-        }
-    }
-}
-
-impl LegionThemeTool {
-    pub fn new() -> Self {
-        Self::default()
-    }
-}
 
 /// 从平台声明里取一个工具的 spec（**单一事实源**）。
 ///
@@ -107,42 +56,6 @@ pub(crate) fn platform_spec(name: &str) -> ToolSpec {
             .as_ref()
             .map(|s| s.to_string())
             .unwrap_or_else(|| r#"{"type":"object","properties":{}}"#.to_string()),
-    }
-}
-
-#[async_trait]
-impl Tool for LegionThemeTool {
-    fn spec(&self) -> ToolSpec {
-        platform_spec("legion_theme")
-    }
-
-    async fn call(&self, arguments: &str) -> Result<String> {
-        // 空参数是**正当用法**（资源型：空参 = 读当前值），不能当错误
-        let args: serde_json::Value = if arguments.trim().is_empty() {
-            serde_json::json!({})
-        } else {
-            serde_json::from_str(arguments)
-                .map_err(|e| anyhow::anyhow!("参数不是合法 JSON：{e}（收到：{arguments}）"))?
-        };
-
-        match args.get("mode").and_then(|m| m.as_str()) {
-            // ── 读 ──
-            None => {
-                let cur = *self.mode.read().expect("主题锁中毒");
-                Ok(format!("当前主题：{}", cur.as_str()))
-            }
-            // ── 写 ──
-            Some(m) => {
-                let new = ThemeMode::parse(m)?;
-                *self.mode.write().expect("主题锁中毒") = new;
-                Ok(format!(
-                    "已记录主题：{}。\n\
-                     ⚠️ 注意：这是 Rust 侧的镜像，**界面还没跟着变** —— \
-                     切换主题的执行端在前端（DOM），反向通道尚未接通。",
-                    new.as_str()
-                ))
-            }
-        }
     }
 }
 
@@ -239,7 +152,6 @@ impl ToolDeps {
 ///
 /// | 工具 | 需要 scope | 说明 |
 /// |---|---|---|
-/// | `legion_theme` | ❌ | 全局状态，跟房间无关 |
 /// | `legion_account` | ❌ | 账户是**用户**的，全体共用 ⇒ 不跨房间 |
 /// | `legion_show` | ❌ | `document::show` 自己管副本根目录 |
 /// | `legion_audit` / `_detail` | ✅ | 「往哪个库查自己的流水」 |
@@ -269,7 +181,7 @@ impl ToolDeps {
 ///
 /// 工具名会带 `<server>__` 前缀（见 [`crate::workbench_tool::NAME_SEP`]），
 /// 所以工作台之间不会撞。**但跟平台工具之间理论上会撞** ——
-/// 如果某个 server 恰好叫 `legion`、工具有个 `theme`，就会跟 `legion_theme` 冲突。
+/// 如果某个 server 恰好叫 `legion`、工具有个 `account`，就会跟 `legion_account` 冲突。
 ///
 /// ⚠️ 现在的处理是**不处理**（`ToolSet` 后加的覆盖先加的），因为：
 /// 起一个叫 `legion` 的 server 是用户自己的选择，且这种撞名一眼能看出来。
@@ -281,7 +193,6 @@ pub fn legion_toolset(deps: ToolDeps) -> ides_core::tool::ToolSet {
         memory,
     } = deps;
     let set = ides_core::tool::ToolSet::new();
-    set.add(Arc::new(LegionThemeTool::new()));
     // 账户信息：只读，给全体 agent（用户一个账号）
     set.add(Arc::new(crate::account_tool::LegionAccountTool::new()));
     // 展示文档给用户看（全走外部浏览器，语义层在 core）

@@ -127,7 +127,7 @@ fn 挂了工作台_工具集里就有它的工具() {
     );
 
     // ⚠️ 反向：平台工具**不许**被挤掉
-    for want in ["legion_theme", "read", "write", "bash"] {
+    for want in ["legion_account", "read", "write", "bash"] {
         assert!(
             names.iter().any(|n| n == want),
             "平台工具 `{want}` 被工作台挤掉了：{names:?}"

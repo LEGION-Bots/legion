@@ -228,7 +228,7 @@ agent 忘了 handle 就靠它找回来（见 §3.5.5 判据 3）。
 |---|---|
 | `legion_account` 未登录 | 「如实说**看不到**，不要说成 0」（skill §9.1） |
 | `doing` 卡住 | 「**就是为了卡住**，让用户知道转了 2 天」—— 故障信号不能被优化掉 |
-| `legion_theme` 空参 | 空参 = 读当前值（**状态本身可被查询**） |
+| `legion_account` 空参 | 空参 = 读当前值（**状态本身可被查询**） |
 | 日志纪律 | 「用户报 bug 时这条日志能帮我定位吗？不能就别打」 |
 
 ⭐ 还有一条来自**小月的实感**（§0.5.1.1）：她说不清自己「知不知道」——
@@ -301,7 +301,7 @@ Manager  service        ⭐ 业务逻辑住这儿（持状态）
 | 几百个**同类**操作 | ❌ | ✅ 用这个 |
 
 **legion 现状**：设置项撑死几十个 ⇒ **平铺**。
-（`legion_theme` 就是第一个；以后加设置项 = 加 tool。）
+（`legion_theme` 曾是第一个，2026-11-13 已删；设置项走设置界面，不必都做成 tool。）
 
 ### 2.3 聚合的形态（**别混**）
 
@@ -386,7 +386,7 @@ desc 是每轮常驻的决策文本，**拆得越细，总量越大**。
 
 ## 3. ⭐⭐ 读写：**资源型 / 动作型**
 
-（2026-10-16 定。核心例子：`legion_theme`。）
+（2026-10-16 定。当初的核心例子是 `legion_theme` —— **已于 2026-11-13 删除**，见本段末尾。）
 
 ### 3.1 资源型 ⇒ **空参数 = 读当前值**
 
@@ -394,10 +394,25 @@ desc 是每轮常驻的决策文本，**拆得越细，总量越大**。
 
 > **同一个值的「读」和「写」用同一个 tool**：
 > ```
-> legion_theme()                  → { mode: "dark" }     ← 不带参数 = 读
-> legion_theme({mode: "light"})   → 改
+> legion_account()                 → { balance: 120, usedToday: 3 }   ← 不带参数 = 读
+> legion_account({...})            → 改（若该资源可写；账户是只读的，见下）
 > ```
 > 读写作用于**同一个值** ⇒ **"给没给值"本身就区分了** —— 不需要另做"读"的工具。
+
+⚠️ **当前活例子是 `legion_account`**，但它是**只读的** —— 只演示了「空参=读」这一半，
+**「读写同源」的完整形状现在没有活例子了**。
+
+⚠️⚠️ **原来的核心例子 `legion_theme` 已于 2026-11-13 删除**（issue #453）。
+它当年就是按本节这个形状设计的（`legion_theme()` 读 / `legion_theme({mode})` 写），
+但**它是个假的**：
+
+- 权威主题状态住在前端（DOM / localStorage），执行体在 Rust ⇒ Rust 拿不到 DOM
+- 所以「写」只改了 Rust 侧一个进程内的 `RwLock`：**界面不会变**，也不落盘
+- 而它的 description 写着「跟人在设置界面上点的是同一个实现」⇒ **让 agent 以为改成功了**
+
+⇒ **本节这套「资源型」判据本身依然成立**（`legion_account` 就遵循它），
+但 `legion_theme` 是「形状对、实现假」的反面教材：
+**一个工具的描述必须和它的真实副作用一致，否则它比没有更糟。**
 
 ⚠️⚠️ **但这有个前提：agent 得读懂"不带参数=读"** —— 那是**隐式**约定，
 只写在 `description` 里（schema 里表现为 `required: []`，**什么都没说**）。
@@ -624,7 +639,7 @@ agent 想同时计「编译花了多久」和「写测试花了多久」，那�
 
 **agent 没眼睛 ⇒ description 是它唯一的通道。**
 
-- **把"不带参数=读"写进去**（`legion_theme` 现在的写法就是）
+- **把"不带参数=读"写进去**（`legion_account` 现在的写法就是）
 - 说清**什么时候该用**（不是功能说明，是**判断依据**）
 
 > ⚠️ **2026-11-08 收敛**：原来这里还有一条「能**给例子**就给（agent 照着例子调，比读一句话稳）」——
@@ -751,7 +766,7 @@ agent 想同时计「编译花了多久」和「写测试花了多久」，那�
 #### 2026-11-09 校准：这条判据终于有实测了
 
 2026-10-28 立了判据，只治了 3 个遗留（`legion_account` 1166→538 · `legion_show` 1387→918 ·
-`legion_theme` 107→82），**剩下 21 个没动，新工具继续按老写法长**。今天量出来的：
+`legion_theme` 107→82 · 该工具已删），**剩下 21 个没动，新工具继续按老写法长**。今天量出来的：
 
 | 项 | 数 |
 |---|---|
@@ -787,14 +802,17 @@ desc 没跟上。而**以后只会有人改 schema**（强类型、有测试）�
 而它的 `input_schema` 是 `{"type":"object","properties":{}}` —— 空对象。
 一半篇幅在描述**返回结构**（`signedIn` / `quotaLevel` 四档 / 余额字段为 null）。
 
-⚠️ **正例**：`legion_theme` 的 description **107 字符**就够，因为
+⚠️ **正例（历史，该工具已删）**：`legion_theme` 的 description **107 字符**就够，因为
 `"enum": ["auto","light","dark"]` 在 schema 里，"不传=读" 写在那个 property 的 `description` 上。
+
+⚠️ 它删掉的原因**不在本节讨论范围**（是「镜像实现，不改界面」，见 §3.1），
+但它作为**description 长度的正面样本**依然成立 —— 判据没变：**能放进 schema 的别写进 description。**
 
 #### 实测：长度和 schema 丰富度**反相关**
 
 | tool | description | input_schema 属性数 |
 |---|---|---|
-| `legion_theme` | 107 字符 | 1 |
+| `legion_theme`（已删） | 107 字符 | 1 |
 | `legion_account` | 1166 字符 | **0** |
 | `legion_show` | 1387 字符 | 1 |
 
@@ -885,7 +903,7 @@ shi 核实：`Tool::call(&self, arguments: &str) -> Result<String>`（`ides-core
 1. **会撞空 schema** —— `strict: true` 要求所有 properties 进 `required` + `additionalProperties: false`；
    `legion_account` 那种 `{type:object, properties:{}}` 加了可能直接报错。
 2. **跟「不传=读」冲突** —— strict 限制模型省略可选参数，而我们的设计**靠「不传某字段」表达语义**
-   （`legion_theme` 就是「不传=读」）。
+   （`legion_account` 就是「不传=读」）。
 3. 真要开，得先有「**哪些工具适合 strict**」的清单，不能是全局开关。
 
 ⚠️ 这是**共享内核的形状**，不是我们单方面能改的。
@@ -898,7 +916,7 @@ shi 核实：`Tool::call(&self, arguments: &str) -> Result<String>`（`ides-core
 
 | | 规范 |
 |---|---|
-| 平台工具 | `legion_<域>`（`legion_theme`）—— `legion_` 前缀划清"谁提供的" |
+| 平台工具 | `legion_<域>`（`legion_account`）—— `legion_` 前缀划清"谁提供的" |
 | 工作台工具 | 继承各自 server 的命名，**平台不干预** |
 | Rust 命令名 | snake_case（`list_platform_tools`）—— ⚠️ **前端契约写 camelCase，适配器转**（`toSnake`，2026-10-16 实测踩坑） |
 
@@ -1061,7 +1079,7 @@ i18n 靠 `const en: Messages` 强制同形状。**TS 就是校验器。**
 | ✅ 算 | ❌ 不算 |
 |---|---|
 | 工具调用日志（`legion_audit`） | `read`（文件内容，随机访问） |
-| 聊天记录 | `legion_theme`（单个值） |
+| 聊天记录 | `legion_account`（单个值） |
 | **记忆记录**（将来） | `legion_todo_list`（定长集合，不是流） |
 
 ⚠️ **别把读文件当成流水账查**：`read` 要的是「第几行到第几行」，那是**字节/行坐标**，
@@ -1184,5 +1202,5 @@ status: {
 
 | tool | 形态 | 说明 |
 |---|---|---|
-| `legion_theme` | **资源型** | `legion_theme()` 读 / `legion_theme({mode})` 写。声明在 `crates/legion-core/src/domain/toolset.rs` |
+| ~~`legion_theme`~~ | ~~**资源型**~~ | ⚠️ **已于 2026-11-13 删除**（issue #453）。它是「形状对、实现假」的反面教材 —— 写侧只改 Rust 侧镜像，**界面不会变**，description 却说「跟设置界面同一个实现」。见 §3.1 |
 | `legion_show` | **资源型 + 动作** | 打开文档给用户看 / 读回当前文档与标注。⚠️ **一律开副本**（原件永不被改）。见 §8 |

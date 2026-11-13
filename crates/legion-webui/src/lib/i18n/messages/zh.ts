@@ -542,12 +542,6 @@ export const zh = {
     /** ⭐ provider 那一面（同一个动作，agent 也能调） */
     toolBadge: "平台工具",
     toolInherit: "全体 agent 默认继承（平台注入，非 MCP）",
-    /** dev 调试区：模拟 agent 调用（只在 dev 构建里渲染） */
-    tryTool: "模拟 agent 调用",
-    /** dev 调试区：legion_theme 的默认提示 */
-    twoDoors: "agent 调的是一条命令，不是另写一套逻辑",
-    /** agent 模拟调用的回话（后面接模式名） */
-    agentSaid: (name: string) => `帮你把主题切成「${name}」了。`,
     /** dev 调试区：legion_show 的打开按钮 */
     openDoc: "打开文档",
     docPathPlaceholder: "/path/to/document.pdf",
@@ -589,7 +583,6 @@ export const zh = {
     toolSummary: {
       legion_show: "把文档推给用户看 —— 一律开副本，原件不改",
       legion_vision: "看本地图片 —— 截图、UI 稿、图表",
-      legion_theme: "读或切界面主题（auto / light / dark）",
       legion_account: "读账户与额度 —— 余额、今日 / 本月已用",
       legion_audit: "查自己干过什么（工具调用流水，最近 20 条）",
       legion_audit_detail: "某一次调用的完整记录（原文，不截断）",

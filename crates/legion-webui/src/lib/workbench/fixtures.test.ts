@@ -101,7 +101,9 @@ describe("工作台夹具 —— 挂载时必须用读操作", () => {
   it("检测器本身有效（负向：写动词能被认出来）", () => {
     expect(looksLikeWrite("stopwatch_start")).toBe("start");
     expect(looksLikeWrite("todo_add")).toBe("add");
-    expect(looksLikeWrite("legion_theme")).toBeNull();
+    // ⚠️ 2026-11-13：这里原本拿 `legion_theme` 当反例，那个工具已删（#453）。
+    //    换成同样「名字里不含写动词」的 `legion_account`（它还在）。
+    expect(looksLikeWrite("legion_account")).toBeNull();
     // ⚠️ 整词匹配 —— "restart" 不该被 "start" 误伤（虽然它其实也算写…
     //    但那是另一个判断，这里只保证不误报）
     expect(looksLikeWrite("get-time")).toBeNull();

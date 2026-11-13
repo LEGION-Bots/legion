@@ -1214,11 +1214,6 @@ let MOCK_CURRENT: import("./contract").ShowResult | null = null;
 
 export const MOCK_PLATFORM_TOOLS: ToolDescriptor[] = [
   {
-    name: "legion_theme",
-    description:
-      "读取或切换 legion 界面的主题模式（auto / light / dark）。不带参数=读当前；带 mode 参数=切换（跟人在设置界面上点的是同一个实现）。",
-  },
-  {
     name: "legion_account",
     description:
       "读取当前用户的账户信息：积分余额 / 今日已用 / 本月已用 / 额度上限。空参数=读当前值（只读；登录/退出/充值都不是工具）。",

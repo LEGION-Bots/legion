@@ -114,7 +114,7 @@ fn 真_server_的工具进了_agent_工具集_且带前缀() {
     );
 
     // 平台工具没被挤掉
-    for want in ["legion_theme", "read", "write", "bash"] {
+    for want in ["legion_account", "read", "write", "bash"] {
         assert!(
             names.contains(&want.to_string()),
             "平台工具 {want} 被挤掉了：{names:?}"

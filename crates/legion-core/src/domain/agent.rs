@@ -228,7 +228,7 @@ pub struct ToolDescriptor {
     ///
     /// ## 为什么必须有（2026-10-21 加的）
     ///
-    /// 前面三个工具（`legion_theme` / `legion_account` / `legion_show`）参数都极简
+    /// 最早那批工具（`legion_account` / `legion_show`）参数都极简
     /// （空参、一个 `mode`、一个 `path`），所以曾经只有 `description` 靠文字描述参数。
     ///
     /// **todo 这套不行**：`legion_todo_update` 有 7 个可选参数，
