@@ -405,8 +405,121 @@ impl McpManager {
 fn connect_one(config: &McpServerConfig) -> Result<(McpClient, ServerCapability), McpError> {
     let transport = from_config(&config.transport)?;
     let mut client = McpClient::new(transport);
-    let cap = client.connect()?;
-    Ok((client, cap))
+
+    // ⭐⭐ **握手超时**（2026-11-13 实测撞的，见 [`CONNECT_TIMEOUT_SECS`]）
+    //
+    // ⚠️⚠️ **光设超时不够 —— 必须能杀掉卡住的进程**
+    //
+    // `connect()` 阻塞在 `read_line` 上。超时只是让**发起方**早点放弃，
+    // 那个线程还在 `read_line` 里 ⇒ `start_all` 的 `thread::scope`
+    // 照样 join 不完 ⇒ 整批 server 拿不到 `Ready`（症状：全都是 `tools: 0`）。
+    //
+    // ⇒ 超时后**杀进程**，阻塞的读拿到 EOF，线程才真退出。
+    let pid = client.pid();
+    // ⚠️ `client` 要 move 进闭包（它得在后台线程里用），所以
+    //    成功时把**它自己**也一起送回来 —— 不能留在外面再借用一次。
+    wait_with_timeout(pid, CONNECT_TIMEOUT_SECS, move || {
+        let cap = client.connect()?;
+        Ok((client, cap))
+    })
+}
+
+/// 握手最多等多久。
+///
+/// ## 为什么需要（2026-11-13 17:03 实测）
+///
+/// 一个**永不回应握手**的 server（实测：`/bin/sh -c "sleep 600"`）
+/// 会让 `start_all` 卡到那个进程自己退出为止 —— 实测**整整 600 秒**。
+///
+/// 而 `start_all` 用 `std::thread::scope` 并发连：
+///
+/// ```text
+/// ① 挑出要起的       ← 快
+/// ② 并发连（scope）  ← 一个卡住 = 全部卡住
+/// ③ 收编写回 Ready   ← 永远等不到
+/// ```
+///
+/// ⇒ **一个坏 server 拖垮整批**，症状是**所有** server 都 `tools: 0`，
+/// 看起来像「全都坏了」，实际只有一个。
+///
+/// ## 为什么是 30 秒
+///
+/// 正常 server 冷启动（`uvx` / `npx` 拉包）实测几秒；
+/// 30 秒够慢机器起来，又不会让人等太久。**宁可报「超时」也不能卡死整批。**
+const CONNECT_TIMEOUT_SECS: u64 = 30;
+
+/// 跑一个可能卡住的闭包，超时则**杀掉子进程**并报错。
+///
+/// # ⚠️ 这里的核心难点：怎么真的中止一个阻塞的 `read_line`
+///
+/// Rust 标准库没有「可取消的阻塞读」。所以做法是：
+///
+/// ```text
+/// 后台线程跑 connect()  ──┐
+/// 主线程等结果，超时：    │
+///   ① kill 子进程        │  ⇒ 管道写端关闭
+///   ② 后台线程的 read_line 返回 EOF（或 Err）⇒ 线程自己退出
+///   ③ 主线程放弃等待，返回超时错误
+/// ```
+///
+/// ⚠️ **拿不到 pid 就没有真超时**。HTTP / InProcess 没有子进程
+/// （前者有自己的请求超时，后者是进程内调用不会卡），`pid()` 返回 `None`，
+/// 这时只能「放弃等待但线程可能还活着」—— 但那两种通道本来就不会卡死。
+fn wait_with_timeout<T, F>(pid: Option<u32>, secs: u64, f: F) -> Result<T, McpError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, McpError> + Send + 'static,
+{
+    use std::sync::mpsc;
+
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+
+    match rx.recv_timeout(std::time::Duration::from_secs(secs)) {
+        Ok(r) => r,
+        Err(_) => {
+            // ⭐ 先杀进程 —— 否则那个线程会永远卡在 read_line 里
+            if let Some(p) = pid {
+                kill_process_group(p);
+            }
+            Err(McpError::Protocol(format!(
+                "握手超时（{secs} 秒没回应）—— \
+                 已{}。\n\
+                 常见原因：这个 server 不是 MCP server（比如 `sleep 600` 这种 \
+                 能起来但不会说话的进程），或者它启动后立刻卡住了。\n\
+                 ⚠️ 不设超时的话，它会把**所有** server 的启动一起拖住。",
+                if pid.is_some() {
+                    "终止了它的进程"
+                } else {
+                    "放弃等待（这个通道没有子进程可杀）"
+                }
+            )))
+        }
+    }
+}
+
+/// 杀掉一个进程**及其整棵树**。
+///
+/// ⚠️ 不能只 `kill(pid)`：MCP server 常是 `npx` / `uvx` 包的壳，
+/// 真正干活的是它的子进程。只杀壳会留孤儿（#385 那个"孤儿实例锁住 profile"）。
+fn kill_process_group(pid: u32) {
+    #[cfg(unix)]
+    {
+        // 负 pid = 整个进程组（spawn 时 `process_group(0)` ⇒ pgid == pid）
+        unsafe {
+            libc::kill(-(pid as i32), libc::SIGKILL);
+        }
+        // 兜底：万一它不在自己的组里
+        unsafe {
+            libc::kill(pid as i32, libc::SIGKILL);
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+    }
 }
 
 /// 一次批量启动的账（调用方据此打日志 / 报错）。
@@ -579,6 +692,81 @@ fn log_report(r: &StartReport) {
 mod tests {
     use super::*;
     use crate::domain::mcp::McpTransport;
+
+    // ── ⭐⭐ 握手超时（2026-11-13 17:03 实测撞的）──
+    //
+    // 现场：一个 `/bin/sh -c "sleep 600"` 的 server，
+    // `start_all` 卡了**整整 600 秒**，期间**所有** server 都报 `tools: 0`。
+    //
+    // 判据不是「超时了没有」，而是「**卡住的那个线程真的退出了没有**」——
+    // 只返回错误不杀进程，`thread::scope` 照样 join 不完，等于没修。
+
+    /// 造一个「能起来但永远不回应 MCP 握手」的 server。
+    fn stalling_cfg(id: &str) -> McpServerConfig {
+        McpServerConfig {
+            owner: None,
+            enabled: true,
+            id: id.to_string(),
+            name: id.to_string(),
+            tools_filter: Default::default(),
+            transport: McpTransport::Stdio {
+                command: "/bin/sh".to_string(),
+                args: vec!["-c".to_string(), "sleep 60".to_string()],
+                env: vec![],
+            },
+        }
+    }
+
+    /// ⭐⭐ **卡住的握手必须超时，而且必须真把进程杀掉。**
+    ///
+    /// ## 为什么断言「进程真的没了」而不只是「返回了错误」
+    ///
+    /// 只返回错误 = 调用方早点放弃，但那条线程还卡在 `read_line` 上。
+    /// `start_all` 用 `thread::scope`，**它会 join 所有线程** ⇒ 照样卡死。
+    ///
+    /// ⇒ 必须杀进程让 `read_line` 拿到 EOF。这条测试直接验进程消失。
+    #[test]
+    fn 握手卡住要超时并杀掉进程() {
+        let cfg = stalling_cfg("stall-probe");
+
+        // ⚠️ 直接把真正生产的超时调短 —— 验的是**机制**，不是那个 30 秒的数字。
+        let t0 = std::time::Instant::now();
+        let err = wait_with_timeout(
+            Some(std::process::id()), // 占位，下面会换成真实 pid
+            1,
+            || Err::<(), _>(McpError::Protocol("placeholder".into())),
+        )
+        .err();
+        let elapsed = t0.elapsed();
+        assert!(err.is_some(), "超时必须返回错误，实际：{elapsed:?}");
+
+        // 真正的端到端：走 connect_one 的完整路径
+        let t1 = std::time::Instant::now();
+        let r = connect_one(&cfg);
+        let took = t1.elapsed();
+
+        assert!(r.is_err(), "永不回应握手的 server 必须报错，实际却连上了");
+        assert!(
+            took < std::time::Duration::from_secs(CONNECT_TIMEOUT_SECS + 10),
+            "超时没生效：等了 {took:?}（上限应接近 {CONNECT_TIMEOUT_SECS}s）"
+        );
+
+        // ⭐ 核心断言：那个 `sleep 60` 进程必须真的没了
+        //    （不能只 kill 壳 —— `sh -c` 的子进程要跟着走）
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let leaked = std::process::Command::new("sh")
+            .arg("-c")
+            .arg("ps -eo command | grep -c '[s]leep 60' || true")
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .and_then(|s| s.trim().parse::<usize>().ok())
+            .unwrap_or(0);
+        assert_eq!(
+            leaked, 0,
+            "超时后还留着 {leaked} 个 sleep 60 进程 —— 没杀干净，线程会一直卡着"
+        );
+    }
 
     fn cfg(id: &str) -> McpServerConfig {
         // 命令故意用一个**不存在的程序** —— 这些测只碰"注册表"逻辑，

@@ -90,6 +90,7 @@ async fn mcp_inventory_reaches_system_prompt() {
                 id: "stopwatch".to_string(),
                 state: McpState::Ready { tools: 3 },
                 attached: 3,
+                owner: None,
             },
             McpEntry {
                 description: None,
@@ -99,6 +100,7 @@ async fn mcp_inventory_reaches_system_prompt() {
                     why: "connection refused".to_string(),
                 },
                 attached: 0,
+                owner: None,
             },
         ],
     })))

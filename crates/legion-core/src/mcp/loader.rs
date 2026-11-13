@@ -316,6 +316,35 @@ impl McpManager {
 /// 读一个 toml 文件 → [`McpServerConfig`]（校验全在这一层）。
 ///
 /// 返回 `(配置, 被忽略字段的警告)` —— 警告不是失败，只是「有些东西没生效」。
+///
+/// # ⚠️⚠️ `owner` 决定 secret 按哪个作用域展开（#444 阶段 5 的漏）
+///
+/// 一个 toml 的 `env` 里写 `${secret:gitea}` 时，**用谁的域解析**？
+///
+/// | toml 里 | 展开用 | 语义 |
+/// |---|---|---|
+/// | `owner = "t1"` | `Scope::Agent("t1")` | 这是 t1 的私人 server，读 t1 房间里的 |
+/// | 省略 `owner` | `Scope::Root` | 公共 server，只读 `~/.legion/secrets/` |
+///
+/// ## 🐛 2026-11-13 的 bug：这里固定用了 `Scope::Root`
+///
+/// 后果是**「装完能用、重启就废」**：
+///
+/// ```text
+/// install（内存，走 Scope::Agent(t1)）→ 读到 t1 的 secret ✓
+/// 重启 → load_one（固定 Scope::Root）→ 读不到 → 加载失败 ✗
+/// ```
+///
+/// ⇒ 而 `install` 返回的是 `status: connected`，所以**装的时候完全看不出问题**。
+/// 这是最难受的形态：**成功和失败隔了一次重启**。
+///
+/// ## 为什么「按 `owner` 定 scope」是对的，不是权宜之计
+///
+/// 这正是 #444 第四节的判据：**展开在定义处求值**。
+/// 「定义处」= 这个文件自己声明的归属，跟谁加载它、谁 attach 它无关。
+///
+/// ⚠️ 反过来做（按调用者/加载者的身份）就是动态作用域 ——
+/// 同一个文件换个 agent 加载就读到不同的值，没人会怀疑文件本身。
 pub fn load_one(path: &Path) -> Result<(McpServerConfig, Vec<String>), String> {
     // ── id = 文件名 ──
     let id = path
@@ -330,8 +359,11 @@ pub fn load_one(path: &Path) -> Result<(McpServerConfig, Vec<String>), String> {
     let cfg: TomlConfig = toml::from_str(&raw).map_err(|e| format!("toml 解析失败：{e}"))?;
 
     // ── 展开 `${VAR}` + 校验占位符（⚠️ 只查**秘密载体**：env / headers）──
-    let env = expand_map(&cfg.env)?;
-    let headers = expand_map(&cfg.headers)?;
+    //
+    // ⭐ 按**这个文件自己声明的归属**选作用域（定义处求值，见函数文档）
+    let scope = crate::domain::scope::Scope::from_agent(cfg.owner.clone());
+    let env = expand_map_in_scope(&cfg.env, &scope)?;
+    let headers = expand_map_in_scope(&cfg.headers, &scope)?;
 
     // ── 三种传输各自必填什么 ──
     let transport = match cfg.transport.as_str() {
@@ -453,19 +485,28 @@ pub(crate) fn validate_id(id: &str) -> Result<(), String> {
 ///
 /// ⇒ 判据：**`${VAR}` 展开后的最终值如果还是占位符样子，就在这里报错**，
 /// 别让它活到运行时。
-fn expand_map(raw: &BTreeMap<String, String>) -> Result<BTreeMap<String, String>, String> {
-    expand_map_scoped(
-        raw,
-        &crate::paths::Roots::detect(),
-        &crate::domain::scope::Scope::Root,
-    )
+/// 按 `scope` 展开一张表（生产路径）。
+///
+/// ⚠️ 参数里带 `scope` 而不是固定根域 —— 见 [`load_one`] 的文档：
+/// 一个文件用哪个域展开，由**它自己声明的 `owner`** 决定（定义处求值）。
+fn expand_map_in_scope(
+    raw: &BTreeMap<String, String>,
+    scope: &crate::domain::scope::Scope,
+) -> Result<BTreeMap<String, String>, String> {
+    expand_map_scoped(raw, &crate::paths::Roots::detect(), scope)
 }
 
-/// [`expand_map`] 的**作用域版本** —— 秘密按 `scope` 解析（#444 阶段 3）。
+/// 秘密按 `scope` 解析（#444 阶段 3）。
 ///
-/// ⚠️ 现在只有根域会调到这里（`load_from_dir` 扫的是 `~/.legion/mcp/`）。
-/// 但**参数先立住**：将来子域有加载点时，同一个 `load_one` 换个 scope 就行，
-/// 不用再改一遍调用链。
+/// 两个调用方各有各的 scope 来源：
+///
+/// | 调用方 | scope 来自 |
+/// |---|---|
+/// | `load_one`（从磁盘加载） | 文件里的 `owner` 字段 |
+/// | `install`（从参数构造） | `LegionScope::agent_id` |
+///
+/// ⇒ **同一个文件在哪加载，用哪个域就一致了** —— 这是阶段 5 那个
+/// 「装完能用、重启就废」的 bug 的修法。
 ///
 /// ⚠️ 走 [`crate::secrets::resolve_with_roots`] 而不是 `read_from` 的**唯一理由**：
 /// 根域引用了一个只在子域存在的名字时，要报 [`crate::secrets::SecretError::WrongScope`]
@@ -874,6 +915,74 @@ command = "echo"
         assert_eq!(cfg.owner.as_deref(), Some("t1"));
     }
 
+    // ── ⭐⭐ `load_one` 按 `owner` 选作用域（2026-11-13 的 bug）──
+    //
+    // 🐛 事故：一个 `owner="t1"` 的配置，`env` 里写 `${secret:probeonly}`
+    //    （它只在 `profiles/t1/secrets/` 里）。`install` 时能读到（走 agent 域），
+    //    但**重启后加载失败** —— 因为 `load_one` 固定用根域。
+    //
+    // ⇒ 症状是「装完能用、重启就废」，而且**失败还没进日志**（另一处修）。
+
+    /// ⭐⭐ **`owner` 决定 secret 按哪个域展开**（定义处求值）。
+    ///
+    /// 这条是那个 bug 的直接判据：同样的 toml，`owner="t1"` 时能读到
+    /// t1 私有的 secret，省略 owner 时读不到（会报 WrongScope）。
+    #[test]
+    fn load_one_按owner选择secret作用域() {
+        // ⚠️ 这条**必须**走真实的 `Roots::detect()`（`load_one` 是生产路径，
+        //    没有注入点）。所以用一个**本次进程独有**的 secret 名，
+        //    并把它写在真实 t1 房间里 —— 验完就删，不污染用户数据。
+        let roots = crate::paths::Roots::detect();
+        let name = "legiontestloadone";
+        let pdir = roots.profile("t1").join("secrets");
+        crate::secrets::write_to(&pdir, name, "T1-ONLY").unwrap();
+
+        // 确保根域**没有**这个名（否则验不出作用域，只会读兜底）
+        let gpath = roots.secrets().join(name);
+        let had_global = gpath.exists();
+        if had_global {
+            std::fs::remove_file(&gpath).unwrap();
+        }
+
+        let d = tmpdir("load-one-scope");
+
+        // ① 私人：owner="t1" ⇒ 该读得到
+        write(
+            &d,
+            "private.toml",
+            &format!(
+                "owner = \"t1\"\ntransport = \"stdio\"\ncommand = \"echo\"\n\n[env]\nTOKEN = \"${{secret:{name}}}\"\n"
+            ),
+        );
+        let (cfg, _w) = load_one(&d.join("private.toml"))
+            .unwrap_or_else(|e| panic!("owner=t1 该能读到 t1 私有的 secret：{e}"));
+        match &cfg.transport {
+            McpTransport::Stdio { env, .. } => {
+                let tok = env
+                    .iter()
+                    .find(|(k, _)| k == "TOKEN")
+                    .map(|(_, v)| v.as_str());
+                assert_eq!(tok, Some("T1-ONLY"), "要拿到 t1 的真值");
+            }
+            other => panic!("{other:?}"),
+        }
+
+        // ② 公共：省略 owner ⇒ 根域没有，必须报错（不能悄悄读到子域）
+        write(
+            &d,
+            "public.toml",
+            &format!(
+                "transport = \"stdio\"\ncommand = \"echo\"\n\n[env]\nTOKEN = \"${{secret:{name}}}\"\n"
+            ),
+        );
+        let err = load_one(&d.join("public.toml"))
+            .expect_err("公共配置不该读到 t1 私有的 secret —— 那是单向可见的核心");
+        assert!(err.contains(name), "报错要说清是哪个 secret：{err}");
+
+        // 清理
+        let _ = std::fs::remove_file(pdir.join(name));
+    }
+
     /// ⭐ 省略 `owner` ⇒ **公共（客厅）**，不是「没设置」。
     ///
     /// ⚠️ 这条是 `None` 语义的定海神针：一旦有人把它改成
@@ -1092,7 +1201,7 @@ command = "echo"
                 .into_iter()
                 .collect();
 
-        let out = expand_map(&raw).unwrap();
+        let out = expand_map_in_scope(&raw, &crate::domain::scope::Scope::Root).unwrap();
         assert_eq!(out["K"], "real-secret-123");
     }
 
@@ -1372,7 +1481,7 @@ command = "echo"
         )]
         .into_iter()
         .collect();
-        let err = expand_map(&raw).unwrap_err();
+        let err = expand_map_in_scope(&raw, &crate::domain::scope::Scope::Root).unwrap_err();
         assert!(err.contains("没设置"), "{err}");
         assert!(err.contains("LEGION_TEST_DEFINITELY_NOT_SET"), "{err}");
     }

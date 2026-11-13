@@ -86,6 +86,8 @@ impl McpInventorySource for RegistryInventory {
                         state: McpState::Stopped,
                         attached: 0,
                         // 拿不到状态 ⇒ 更拿不到 description / title（没握手）
+                        // ⚠️ 也拿不到 owner（锁中毒，读不到 cfg）—— none 是如实，不是「公共」
+                        owner: None,
                     })
                     .collect();
             }
@@ -121,6 +123,8 @@ impl McpInventorySource for RegistryInventory {
                     id: id.to_string(),
                     state,
                     attached,
+                    // ⭐ 归属：`None` = 公共（客厅），`Some(x)` = x 的私人
+                    owner: _cfg.owner.clone(),
                 }
             })
             .collect()
@@ -150,6 +154,8 @@ impl McpInventorySource for RegistryOnlyInventory {
                         id,
                         state: McpState::Stopped,
                         attached: 0,
+                        // ⚠️ 这个 impl 只读 registry、不读 manager ⇒ 拿不到 owner
+                        owner: None,
                     })
                     .collect()
             })
