@@ -611,42 +611,92 @@ impl LegionMcpTool {
 
         write_toml_atomic(&path, &config)?;
 
-        // ── 注册 + 起进程 ──
+        // ══════════════════════════════════════════════════════════════
+        // 注册 + 起进程 —— ⭐ **三段式，中间那段绝不持锁**（issue #464）
+        //
+        // ## 为什么不能像原来那样「一把锁包住注册 + 握手」
+        //
+        // 原来是这样：
+        //
+        // ```text
+        // let mut mgr = self.manager.lock()?;   ← 上锁
+        // ...
+        // match mgr.start(&id) { ... }          ← 握手（最长 30 秒）一直握着
+        // ```
+        //
+        // `start(&mut self)` 要 `&mut self` ⇒ 必然持锁，而连接是最慢的一步
+        // （spawn + 握手，`CONNECT_TIMEOUT_SECS` = 30 秒上限）。
+        //
+        // 后果**不只是这个 turn 卡住**：这份 manager 是全平台共享的，
+        // 卡住期间 `list` / HUD 态势 / 别的 agent 的 attach **全部排队**。
+        // ⇒ 「装一个坏 server」= 整个 MCP 子系统冻结 30 秒，
+        //    而用户按 STOP 也没用（abort 是协作式的，`select!` 里
+        //    `call_one` 不返回 Pending 就永远轮不到 abort 分支）。
+        //
+        // ## 正确形态就在同一个 crate 里：`start_all` 早就这么写了
+        //
+        // ```text
+        // ① 挑（短锁）        ← 锁放掉
+        // ② 并发连            ← 锁外，各自 spawn + 握手
+        // ③ 收编（短锁）
+        // ```
+        //
+        // 而且 `connect_one` 自己的文档就写着：
+        // 「⚠️ 单独抽出来是为了**并发**…它**不需要 `&mut McpServerConfig`**」
+        //
+        // ⇒ 全仓只有这一处「握着锁调 connect_one」，改掉它就齐了。
+        // ══════════════════════════════════════════════════════════════
+
+        // ── ① 短锁：替换 + 注册 + 取一份配置 ──
+        //
+        // ⚠️ 连的配置要**先 clone 出来**，不能留借用 —— 下一步要放锁。
+        let connect_config = {
+            let mut mgr = self
+                .manager
+                .lock()
+                .map_err(|_| anyhow::anyhow!("MCP manager 锁中毒"))?;
+
+            // ⚠️⚠️ **覆盖语义**：install 的意思是「装成这个样子」，同名就要能覆盖。
+            //
+            // 🐛 之前这里只调了 `shutdown` —— 那只停进程、**Entry 还在**，
+            //    于是下一行 `register` 仍然撞 "server id 重了"，**永远装不回去**。
+            //    必须 shutdown（停）+ unregister（忘）**两件都做**。
+            // ⚠️ 用 `full_id`（私有 MCP 带 `<agent>.` 前缀，#467）——
+            //    注册 / 覆盖 / 报错里说到的都必须是**同一个名字**，
+            //    否则 agent 拿短名去 remove 会失败，而不知道错在哪。
+            if replaced {
+                mgr.shutdown(&full_id).ok();
+                mgr.unregister(&full_id);
+            }
+            let cfg = runtime_config.clone();
+            mgr.register(runtime_config).map_err(|e| {
+                // ⚠️ 这里失败时配置**已经写盘了** —— 必须说清文件在哪，
+                //    否则 agent 只看到「注册失败」+ 磁盘上一个它不知道的残留文件
+                //    （t1 2026-11-03 指出：之前这条消息里没提路径）
+                anyhow::anyhow!(
+                    "注册失败：{e}\n\
+                     \n\
+                     配置已写到：{}\n\
+                     不想要了就 remove id={full_id}。",
+                    path.display()
+                )
+            })?;
+            cfg
+        }; // ← ⭐ 锁在这里放掉。下面握手最长 30 秒，**全平台都不再被它堵住**。
+
+        // ── ② 锁外：连接（慢的那一步，也是可能卡的那一步） ──
+        //
+        // ⚠️ 这里**绝不能**出现 `.lock()` —— 判据就是这条。
+        let connected = legion_core::mcp::manager::connect_one(&connect_config);
+
+        // ── ③ 短锁：收编（把结果写回注册表） ──
         let mut mgr = self
             .manager
             .lock()
             .map_err(|_| anyhow::anyhow!("MCP manager 锁中毒"))?;
-
-        // ⚠️⚠️ **覆盖语义**：install 的意思是「装成这个样子」，同名就要能覆盖。
-        //
-        // 🐛 之前这里只调了 `shutdown` —— 那只停进程、**Entry 还在**，
-        //    于是下一行 `register` 仍然撞 "server id 重了"，**永远装不回去**。
-        //    必须 shutdown（停）+ unregister（忘）**两件都做**。
-        if replaced {
-            mgr.shutdown(&full_id).ok();
-            mgr.unregister(&full_id);
-        }
-        mgr.register(runtime_config).map_err(|e| {
-            // ⚠️ 这里失败时配置**已经写盘了** —— 必须说清文件在哪，
-            //    否则 agent 只看到「注册失败」+ 磁盘上一个它不知道的残留文件
-            //    （t1 2026-11-03 指出：之前这条消息里没提路径）
-            anyhow::anyhow!(
-                "注册失败：{e}\n\
-                 \n\
-                 配置已写到：{}\n\
-                 不想要了就 remove id={full_id}。",
-                path.display()
-            )
-        })?;
-
-        // ⚠️⚠️ **握手失败不回滚配置**（照 ides 的做法，2026-11-03 定）
-        //
-        // 理由：失败通常是「环境没装好 / token 还没 export」，
-        // 用户（或 agent 自己）修一下就好 —— 删了配置等于让他重写一遍。
-        //
-        // ⇒ 保留现场，错误信息里**说清是哪个文件**，让 agent 自己决定
-        //    「修完重试」还是「remove 掉」。
-        match mgr.start(&full_id) {
+        // ⚠️ 收编用 `full_id`（#467 私有 MCP 带前缀）——
+        //    跟 ① 段注册用的名字必须一致。
+        match mgr.adopt(&full_id, connected) {
             Ok(()) => {
                 let n = mgr.capability(&full_id).map(|c| c.tools.len()).unwrap_or(0);
                 let tool_names: Vec<String> = mgr
