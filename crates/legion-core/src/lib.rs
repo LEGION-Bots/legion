@@ -180,6 +180,12 @@ pub mod registries;
 /// ⚠️ v1 不加密、不碰钥匙串 —— 理由见模块文档（都是实测出来的）。
 pub mod secrets;
 
+/// ⭐ **网页正文抓取**（issue #441）—— `legion_fetch` 的语义层。
+///
+/// 判据：抓 + 提取是**有 IO 的语义**（跟 `vision` / `document` 同层），
+/// 不收参数、不拼返回 —— 那是 `legion-ides::fetch_tool` 的事。
+pub mod fetch;
+
 pub use domain::todo as todo_domain;
 
 pub use db::{Db, DbError};
