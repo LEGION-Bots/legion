@@ -45,6 +45,28 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["r
 #    ⚠️ 它是【阻塞】客户端 —— 骨架期够用（MCP 是请求-响应）。
 #    将来要并发再换/包一层，那时是**加实现**，不是改契约。
 ureq = "3.4.2"
+# ⭐ 网页正文提取（issue #441）—— Mozilla **Readability.js 的 Rust 移植**，MIT。
+#    Edge / Firefox 的阅读模式就是这套技术。`legion_fetch` 用它把 HTML 抽成正文。
+#
+# ⚠️⚠️ **必须锁死 `=0.18.2`，别随手升** —— 版本差 5 倍（在真实依赖树上实测）：
+#
+#    | 版本 | Cargo.lock 新增 | 症状 |
+#    |---|---|---|
+#    | `0.19` | **20 个** | 要 `dom_query ^0.29`，跟已有的 `0.28` 并存
+#    |      |          | ⇒ html5ever / cssparser / selectors / string_cache / phf 全家编两遍 |
+#    | `0.18.2` | **4 个** | 要 `dom_query ^0.28.0` = tauri-utils / wry **已在树上**的那个 |
+#
+#    0.18.2 实际只新增 dom_smoothie / flagset / gjson / html-escape 四个，
+#    其余全部复用。编译增量实测 **3.4 秒**（共享 target）。
+#    提取质量两者在 MDN / rust doc / GitHub 三个页面上**数字完全一致**。
+#
+# ⚠️ **这条锁会自动过期**，在下面任一情况发生时它变成错的：
+#    · tauri / wry 升级到把 `dom_query` 拖到 0.29+ ⇒ 那时 0.19 反而零增量，
+#      **该升上去并删掉这条锁**
+#    · legion-core 不再依赖 tauri 系（比如拆成独立 crate）⇒ 同理重新算
+#
+#    到期了别默默升 —— 先跑一遍 `cargo metadata` 数新增，按上面的表重算。
+dom_smoothie = "=0.18.2"
 # ⭐ CDP 的 WebSocket 客户端（#189 legion_browser 的驱动层）。
 #    ⚠️ 为什么是【同步】tungstenite 而不是 tokio-tungstenite：
 #    core 契约纯同步、故意不引 tokio（见 ports.rs / spawn.rs 顶部注释），

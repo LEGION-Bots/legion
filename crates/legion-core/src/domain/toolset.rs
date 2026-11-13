@@ -210,6 +210,12 @@ impl PlatformToolset {
         // ⭐⭐ 浏览器驱动（一个工具 + action 路由）住在 `browser_tools.rs`（issue #189）。
         tools.extend(super::browser_tools::tools());
 
+        // ⭐⭐ 网页正文抓取住在 `fetch_tools.rs`（issue #441）。
+        //
+        // 跟 `legion_browser` 的分工：这一条是**纯 HTTP**（快、可并发、不占会话），
+        // 抽不出来的（SPA / 要登录 / 反爬）才回浏览器。工具描述里写清了。
+        tools.extend(super::fetch_tools::tools());
+
         // ⭐⭐ 记忆三件套（recall / read / status）住在 `memory_tools.rs`（issue #215）。
         //
         // ⚠️ **声明在这里、执行体在 `legion-ides`** —— 跟 fs / browser 同一个模式。

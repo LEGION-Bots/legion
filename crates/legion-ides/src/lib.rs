@@ -27,6 +27,7 @@ pub mod audit_tool;
 pub mod browser_tool;
 pub mod chat_adapter;
 pub mod chat_log_hook;
+pub mod fetch_tool;
 pub mod fs_tools;
 pub mod host;
 /// ⭐ **MCP 注册表** —— 「这个 agent 当前拥有哪些 MCP server」。

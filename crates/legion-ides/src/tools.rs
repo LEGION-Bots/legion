@@ -316,6 +316,19 @@ pub fn legion_toolset(deps: ToolDeps) -> ides_core::tool::ToolSet {
     set.add(Arc::new(crate::browser_tool::LegionBrowserTool::new(
         browser_profile,
     )));
+    // ⭐ 抓网页正文（issue #441）—— **纯 HTTP**，不占浏览器会话。
+    //
+    // ## 为什么它跟在 browser 后面
+    //
+    // 两个是**黄金搭档，不是二选一**：先拿这一个试（快、可并发、开销小），
+    // 抽不出来（SPA / 要登录 / 反爬）再换 `legion_browser`。
+    // 工具描述里写清了这条分工 —— 否则 agent 会以为它能抓一切。
+    //
+    // ## 为什么不需要 `scope`
+    //
+    // 它不碰文件系统、不碰身份（只有 `legion_browser` 因为按 agent 分 profile
+    // 才需要身份）。无状态意味着它**天然可并发**。
+    set.add(Arc::new(crate::fetch_tool::LegionFetchTool::new()));
     // 三个绑了 scope 的文件系统工具
     for tool in crate::fs_tools::scoped_tools(scope.fs()) {
         set.add(tool);
