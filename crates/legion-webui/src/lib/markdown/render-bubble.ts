@@ -329,8 +329,46 @@ function ensureMarked() {
   registerLanguages();
   marked.use({
     renderer: {
-      // 闸 1：丢原始 HTML
-      html: () => "",
+      /**
+       * 闸 1：**不输出原始 HTML** —— 转义成文本显示（2026-11-13 改，issue #437）。
+       *
+       * ## 为什么从「丢弃」改成「转义」
+       *
+       * 判据：**闸 1 的目的是「不让外部 HTML 变成活 DOM」，不是「把 HTML 从内容里删掉」。**
+       * 这两件事的安全效果**完全一样**（转义后进 `{@html}` 只会渲染成文字，
+       * 构造不出任何元素），但对「不丢用户内容」的差别是毁灭性的。
+       *
+       * 旧写法 `html: () => ""` 的实际症状（2026-11-13 实测，marked 自己的判定）：
+       *
+       * ```text
+       * 输入                          旧（丢弃）              现在（转义）
+       * "看这个 <xxx> 标签"        →  "看这个  标签"         "看这个 &lt;xxx&gt; 标签"
+       * "泛型 <T>"                 →  "泛型 "               "泛型 &lt;T&gt;"
+       * "<div>真的html</div>"      →  ""   ← 整块蒸发        "&lt;div&gt;真的html&lt;/div&gt;"
+       * "<script>alert(1)</script>"→  ""                    "&lt;script&gt;alert(1)&lt;/script&gt;"
+       * ```
+       *
+       * ⚠️ **静默失败**：不报错、不留占位、无从判断哪一段没了。
+       * 更糟的是它打的是 agent 自己 —— agent 说「我发现了 `<script>alert(1)</script>`
+       * 这种注入」，整句话消失，用户只觉得它答非所问。
+       *
+       * ⚠️ 症状看起来随机，其实是 **marked 的标签名规则**在决定：
+       *    `<xxx>` / `<T>` / `<foo-bar>` → 判成 html token（旧写法下消失）
+       *    `<agent_id>` / `<你的名字>` / `a < b` → 本就是普通文本（一直正常）
+       * 所以只测 `<>` 那一侧是测不出来的 —— 见 `render-bubble.test.ts` 的用例表。
+       *
+       * ## 为什么块级要包 `<p>`
+       *
+       * 块级 token 返回裸字符串时**没有 `<p>` 包裹**，多块会粘成一行
+       * （实测 `<div>a</div>\n<div>b</div>` 是**一个** block token，内含换行；
+       * HTML 里换行塌成空格）。包一层 `<p>` 让每块独占一行。
+       * ⚠️ 多行 HTML 块内部的换行仍会塌成空格 —— 内容一个字不少，只是视觉上连成一行，
+       *    刻意不为此加复杂度（要真保留得靠 `white-space: pre-wrap`，那是另一件事）。
+       */
+      html: (token) => {
+        const escaped = escapeHtml(token.text ?? "");
+        return token.block ? `<p>${escaped}</p>` : escaped;
+      },
 
       /**
        * 代码块 —— 语法高亮。
