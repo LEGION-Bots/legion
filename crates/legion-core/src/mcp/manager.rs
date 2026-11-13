@@ -162,6 +162,40 @@ impl McpManager {
         self.servers.get(id).map(|e| e.config.enabled)
     }
 
+    /// ⭐ **这个 server 是谁的**。
+    ///
+    /// 返回值：
+    ///
+    /// | 返回 | 含义 |
+    /// |---|---|
+    /// | `None` | **压根没注册**这个 id |
+    /// | `Some(None)` | 注册了，而且是**公共**（客厅） |
+    /// | `Some(Some("t1"))` | 是 t1 的私人 server |
+    ///
+    /// ## ⚠️ 为什么要单独一个方法，而不是让调用方自己 `list()` 里找
+    ///
+    /// `attach` 的校验必须在**拿 manager 锁的那一刻**做，而且要在
+    /// `start()` **之前** —— 否则会先起一个进程再报错，留下一个白起的子进程
+    /// （`start` 是有副作用的）。单独一个方法就能嵌在那个锁作用域里，
+    /// 既不用绑一个 `Vec`，也不会跟 `list()` 的排序走。
+    ///
+    /// ## 跟 `is_enabled` 是**同一个形状**的两条轴
+    ///
+    /// | 方法 | 轴 | 返回 |
+    /// |---|---|---|
+    /// | `is_enabled` | 进程层（人的开关） | `Some(false)` = 人关掉了 |
+    /// | `owner_of` | 归属层（谁装的） | `Some(None)` = 公共；`Some(Some(x))` = x 的 |
+    ///
+    /// ⚠️ **两层 `Option` 不是写错了**，它们回答不同的问题：
+    /// - 外层：**有没有这个 server**（否则拿不到配置，不能说「你是对的主人」）
+    /// - 内层：**它是不是公共的**
+    ///
+    /// 把它们压成一层（比如「没有 owner 就返回自己的名字」）就把「不存在」
+    /// 和「公共」混了 —— 而这两个的处理方式完全相反（前者报错，后者放行）。
+    pub fn owner_of(&self, id: &str) -> Option<Option<&str>> {
+        self.servers.get(id).map(|e| e.config.owner.as_deref())
+    }
+
     /// 拿一个**就绪** server 的能力面（没就绪 ⇒ `None`）。
     pub fn capability(&self, id: &str) -> Option<&ServerCapability> {
         match self.status(id)? {

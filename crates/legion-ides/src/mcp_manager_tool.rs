@@ -527,6 +527,41 @@ impl LegionMcpTool {
                      这是**人的**开关，agent 改不了；要用来得让用户先启用它"
                 ));
             }
+
+            // ⭐⭐ **归属校验**（#444 阶段 2）—— 别人私有的不能挂
+            //
+            // ## ⚠️⚠️ 位置很关键：必须在 `start()` **之前**
+            //
+            // `start()` 有副作用（起进程 / 建连接）。先起再报错的话，
+            // 一个**本来不属于你**的 server 会被你拉起来跑着 ——
+            // 报错看起来拦住了，实际什么都没拦住（连接、成本、凭据全已经发生了）。
+            //
+            // ## 为什么拒绝时要把 owner 说出来
+            //
+            // 不说的话，agent 只知道「挂不上」，会去猜（改名冒充？换个 id？）。
+            // 说清了它就知道这是**别人的**，该走的路是「找用户给你一份」。
+            match mgr.owner_of(&id) {
+                // 公共（客厅）—— 谁都能挂。这是 `owner = None` 的语义，不是「没设置」
+                Some(None) => {}
+                // 自己的
+                Some(Some(owner)) if owner == agent => {}
+                // 别人的私有 —— 拒
+                Some(Some(owner)) => {
+                    return Err(anyhow::anyhow!(
+                        "server {id:?} 是 **{owner}** 的私人 server，你不能挂。\n\
+                         \n\
+                         归属来自 `McpServerConfig.owner`（install 时从 scope 自动填的）——\n\
+                         这是**结构约束**，不是命名约定：改名 / 换 id / 传参都绕不过去。\n\
+                         \n\
+                         想用的话：让用户给你装一份（你自己 install 出来的就是你的），\n\
+                         或者用公共的那份（如果存在）。"
+                    ));
+                }
+                // 没有这个 server
+                None => {
+                    return Err(anyhow::anyhow!("没有叫 {id:?} 的 server —— 先 install 它"));
+                }
+            }
             if matches!(status, McpServerStatus::Ready(_)) {
                 false
             } else {
