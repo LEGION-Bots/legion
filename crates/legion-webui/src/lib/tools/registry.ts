@@ -6,7 +6,7 @@
  * 之前的写法是在 `SettingsPanel` 里写死：
  *
  * ```svelte
- * {#if tool.name === "legion_theme"} ... {:else if tool.name === "legion_show"} ...
+ * {#if tool.name === "legion_show"} ... {:else if tool.name === "legion_vision"} ...
  * ```
  *
  * ⇒ **加一个工具就要改 SettingsPanel**（O(N) 个改点），
@@ -57,7 +57,6 @@
 import type { Component } from "svelte";
 import type { ToolDescriptor } from "../ipc/contract";
 
-import ThemeTool from "./legion_theme/Tool.svelte";
 import ShowTool from "./legion_show/Tool.svelte";
 
 /** 一个 Tool 组件的形状（所有工具组件都必须能接受这两个 props）。 */
@@ -74,7 +73,6 @@ export type ToolComponent = Component<{
  *    （人会以为工具没装上）。
  */
 export const TOOL_UI: Record<string, ToolComponent> = {
-  legion_theme: ThemeTool,
   legion_show: ShowTool,
 };
 
@@ -117,17 +115,15 @@ export type ToolGroup = "present" | "self" | "todo" | "other";
  *
  * | 组 | 判据 |
  * |---|---|
- * | `present` | 把东西**推给用户看**（文档 / 图片 / 界面主题） |
+ * | `present` | 把东西**推给用户看**（文档 / 图片） |
  * | `self`    | agent **查自己**（账户 / 自己的调用流水） |
  * | `todo`    | 待办家族的 9 个动作（用前缀规则，不逐个列） |
  *
- * ⚠️ `legion_theme` 归 `present` 而不是单独一组：对人的意义是
- *    「我能让界面被我想要的样子」 —— 跟 show / vision 同一个动机。
+ * ⚠️ 2026-11-13：`legion_theme` 已删除（issue #453），它原本归 `present`。
  */
 const TOOL_GROUP: Record<string, ToolGroup> = {
   legion_show: "present",
   legion_vision: "present",
-  legion_theme: "present",
   legion_account: "self",
   legion_audit: "self",
   legion_audit_detail: "self",

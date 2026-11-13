@@ -431,7 +431,7 @@ mod tests {
     fn 刷新只清_mcp_工具_平台工具不动() {
         let t = ToolSet::new();
         t.add(Arc::new(crate::workbench_tool::FakeTool::new(
-            "legion_theme",
+            "legion_account",
         )));
         t.add(Arc::new(crate::workbench_tool::FakeTool::new(
             "mcp_stopwatch__start",
@@ -450,7 +450,7 @@ mod tests {
         h.refresh();
 
         let got = names(&t);
-        assert_eq!(got, vec!["legion_theme"], "平台工具不该被清掉");
+        assert_eq!(got, vec!["legion_account"], "平台工具不该被清掉");
     }
 
     /// ⭐ 核心：按注册表装

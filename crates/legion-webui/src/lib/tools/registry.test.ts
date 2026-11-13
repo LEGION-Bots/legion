@@ -24,7 +24,6 @@ describe("tool 界面注册表", () => {
   });
 
   it("登记过的工具拿得到组件", () => {
-    expect(hasCustomUi("legion_theme")).toBe(true);
     expect(hasCustomUi("legion_show")).toBe(true);
     expect(toolComponentFor("legion_show")).toBeTruthy();
   });
@@ -58,7 +57,6 @@ describe("平台工具分组", () => {
   const REAL_TOOLS = [
     "legion_show",
     "legion_vision",
-    "legion_theme",
     "legion_account",
     "legion_audit",
     "legion_audit_detail",
@@ -91,7 +89,6 @@ describe("平台工具分组", () => {
   it("显式登记的几个各就各位", () => {
     expect(toolGroupFor("legion_show")).toBe("present");
     expect(toolGroupFor("legion_vision")).toBe("present");
-    expect(toolGroupFor("legion_theme")).toBe("present");
     expect(toolGroupFor("legion_account")).toBe("self");
     expect(toolGroupFor("legion_audit")).toBe("self");
     // ⚠️ audit_detail 必须以**显式登记**为准，不能被别的规则抢走

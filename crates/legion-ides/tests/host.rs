@@ -301,7 +301,12 @@ fn real_llm_calls_tool_and_produces_multiple_iters() {
     // 明确指着工具问 —— 模型不调就没法回答
     host.submit(
         &handle,
-        "用 legion_theme 工具查一下当前主题是什么，只回答主题名，不要做别的。",
+        // ⚠️ 2026-11-13：原样本是 `legion_theme`，那个工具已删（issue #453）。
+        //    换成 `legion_account` —— 形状最接近的替代：同为资源型（空参=读）、
+        //    常量级开销、无副作用、返回确定文本。
+        // ⚠️ 本条是 **ToolCall 时间线唯一的真覆盖**（iter 连续 / Call↔Result 成对），
+        //    删工具时不能连它对删，只能换被调的样本。
+        "用 legion_account 工具查一下我的账户余额，只回答数字或「未登录」，不要做别的。",
     )
     .expect("submit");
     assert!(sink.wait(120), "应当在 120s 内收到终态");
@@ -316,7 +321,7 @@ fn real_llm_calls_tool_and_produces_multiple_iters() {
         .collect();
     assert!(
         !calls.is_empty(),
-        "模型应当调用 legion_theme，实际没看到 ToolCall。\n\
+        "模型应当调用 legion_account，实际没看到 ToolCall。\n\
          ⚠️ 两种可能：(a) 装配没装工具；(b) prompt 里没带工具说明。\n\
          事件：{events:#?}"
     );
@@ -334,8 +339,10 @@ fn real_llm_calls_tool_and_produces_multiple_iters() {
     // 工具名和成功标志
     match results[0] {
         LE::ToolResult { name, ok, .. } => {
-            assert_eq!(name, "legion_theme");
-            assert!(*ok, "查主题不该失败");
+            assert_eq!(name, "legion_account");
+            // ⚠️ 未登录时它仍然**成功**（如实返回「看不到额度」）⇒ ok 必须是 true。
+            //    失败和「未登录」是两件事，别混。
+            assert!(*ok, "查账户不该失败（未登录也是成功返回）");
         }
         _ => unreachable!(),
     }

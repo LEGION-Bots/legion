@@ -1384,7 +1384,7 @@ export interface Commands {
    * ## 为什么前端要读它
    *
    * 判据（2026-10-16）：**工具的定义权在平台，前端只是消费者。**
-   * 所以设置界面里那个 `legion_theme` 卡片**不该是前端写死的字符串** ——
+   * 所以设置界面里那些工具卡片（如 `legion_show`）**不该是前端写死的字符串** ——
    * 它得从平台（`PlatformToolset`）来。将来加一条平台工具，
    * 前端**一行不用改**就多出一张卡。
    *
@@ -2071,7 +2071,7 @@ export interface Events {
    *
    * ## ⚠️ 为什么必须跨进程，不能只用前端事件总线
    *
-   * | | `legion_theme` | `todo` |
+   * | | `legion_theme`（已删） | `todo` |
    * |---|---|---|
    * | 数据住哪 | **前端**（DOM/localStorage） | **Rust**（SQLite） |
    * | 改的人 | 前端 | 执行体在 Rust |

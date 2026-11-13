@@ -14,7 +14,7 @@ description: **给 legion 加一个「平台模块」（我的待办 / 我的日
 
 | | 是什么 | 谁消费 | 例子 |
 |---|---|---|---|
-| **平台工具** | 给 **agent** 调的能力（provider 注入，非 MCP） | agent | `legion_theme` / `legion_show` |
+| **平台工具** | 给 **agent** 调的能力（provider 注入，非 MCP） | agent | `legion_show` / `legion_account` |
 | **平台模块** | 给 **人** 用的管理界面 | 用户 | 我的待办 / 资料库 |
 | **工作台** | 会话内的 MCP app（iframe） | 用户 + agent | 侧栏挂载的第三方 app |
 
@@ -275,7 +275,7 @@ type Selection =
 
 **先判断数据住哪**，这决定走哪条路：
 
-| | `legion_theme` | `todo` |
+| | `legion_theme`（已删） | `todo` |
 |---|---|---|
 | 数据住哪 | **前端**（DOM / localStorage） | **Rust**（SQLite） |
 | 改的人 | 前端 | 执行体在 Rust |

@@ -11,7 +11,7 @@
 //!
 //! ## 为什么必须跨进程，不能只用前端事件总线
 //!
-//! | | `legion_theme` | `todo` |
+//! | | `legion_theme`（已删） | `todo` |
 //! |---|---|---|
 //! | 数据住哪 | **前端**（DOM / localStorage） | **Rust**（SQLite） |
 //! | 改的人 | 前端 | 执行体在 Rust |

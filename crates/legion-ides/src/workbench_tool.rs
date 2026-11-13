@@ -76,7 +76,7 @@ pub const NAME_SEP: &str = "__";
 ///
 /// ```text
 /// ToolSet {
-///   "legion_theme"          ← 平台工具（常驻，不该动）
+///   "legion_account"        ← 平台工具（常驻，不该动）
 ///   "read" / "write"        ← 平台工具
 ///   "mcp_stopwatch__start"  ← MCP 工具（要重装）
 /// }

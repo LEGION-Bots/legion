@@ -72,4 +72,4 @@ pub use assembly::{
 };
 pub use chat_adapter::ChatAdapter;
 pub use host::{system_prompt_for, system_prompt_for_test, IdesAgentHost};
-pub use tools::{legion_toolset, LegionThemeTool, ThemeMode, ToolDeps};
+pub use tools::{legion_toolset, ToolDeps};
