@@ -326,6 +326,34 @@ pub struct McpEntry {
     /// ⇒ `McpEntry` **如实**分开存（这里不加工），
     ///    fallback 的取值优先序是**显示层**的事，在 `McpSensor::read` 里做。
     pub title: Option<String>,
+
+    /// ⭐⭐ **归属层**：这个 server 是谁的（#444 阶段 4 的态势部分）。
+    ///
+    /// ```text
+    /// None        → 公共（客厅），谁都能挂
+    /// Some("t1")  → t1 的私人 server，别人挂不上
+    /// ```
+    ///
+    /// # ⚠️ 为什么态势里必须有它
+    ///
+    /// id 有了不等于不混乱。假设 t1 看到三行：
+    ///
+    /// ```text
+    /// - gitea           (公共?)      ← 分不清
+    /// - t1.gitea-mcp    (我的?)      ← 分不清
+    /// - t2.gitea-mcp    (别人的?)    ← 看不出我挂不上
+    /// ```
+    ///
+    /// **id 能看见了，但「谁的」看不见** ⇒ 还是要靠前缀猜。
+    ///
+    /// ⭐ 而 `list` 已经分了 `public` / `mine` / `others` 三段 ——
+    /// **态势不能跟它不一致**，否则同一件事两个出口两个说法。
+    ///
+    /// # ⚠️ 显示时机（HUD 每轮付钱）
+    ///
+    /// **只在非公共时显示**。公共是常态，给它加「(公共)」等于每轮白付两个字符 ×
+    /// 每个公共 server × 每一轮。
+    pub owner: Option<String>,
 }
 
 /// server 的连接状态 —— ⚠️ 这是 [`McpServerStatus`] 的**投影**，不是第二个事实源。
@@ -505,9 +533,43 @@ impl Sensor for McpSensor {
                 .find(|d| !d.is_empty())
                 .map(|d| format!(" \"{d}\""))
                 .unwrap_or_default();
+            // ⭐ **归属标记**（#444）—— 只在**非公共**时加
+            //
+            // ## 为什么必须加
+            //
+            // `list` 已经分了 public / mine / others 三段，但态势只有 id：
+            //
+            // ```text
+            // - gitea          ← 公共？还是别人的？
+            // - t1.gitea-mcp   ← 我的？还是我挂不上的？
+            // ```
+            //
+            // **id 能看见了，但「谁的」看不见** ⇒ 还是要靠前缀猜。
+            // 而「靠名字猜归属」正是 2026-11-13 那起覆盖事故的成因。
+            //
+            // ## 为什么只给非公共的加
+            //
+            // HUD **每轮都付钱**。公共是常态（大多数 server 都是公共的），
+            // 给它加「(公共)」= 每轮白付 4 个字符 × N 个 server × 轮数。
+            // ⇒ **沉默的才是默认值**：不标 = 公共，标了 = 某人的。
+            //
+            // ## 两种读法
+            //
+            // | 谁在看 | 这行的意思 |
+            // |---|---|
+            // | **别人** | 「这是 t2 的，我挂不上」 |
+            // | **本人** | 「这是我的」 |
+            //
+            // ⇒ 措辞不带人称代词（不是「你的」也不是「别人的」），
+            //   因为同一行会被两个 agent 看到，而它俩的理解不同。
+            let owner_tag = match e.owner.as_deref() {
+                None => String::new(),
+                Some(o) => format!(" [{o}]"),
+            };
             body.push_str(&format!(
-                "\n  - {}{} ({})",
+                "\n  - {}{}{} ({})",
                 e.id,
+                owner_tag,
                 desc,
                 e.state.render(e.attached)
             ));
@@ -1218,6 +1280,7 @@ mod tests {
             attached,
             description: None,
             title: None,
+            owner: None,
         }
     }
 
@@ -1229,6 +1292,7 @@ mod tests {
             attached,
             description: Some(desc.to_string()),
             title: None,
+            owner: None,
         }
     }
 
@@ -1240,11 +1304,80 @@ mod tests {
             attached,
             description: None,
             title: Some(title.to_string()),
+            owner: None,
         }
     }
 
     fn mcp_sensor(entries: Vec<McpEntry>) -> McpSensor {
         McpSensor::new("t1", Arc::new(FakeInventory { entries }))
+    }
+
+    /// 造一条带归属的（公共传 `None`）。
+    fn entry_owned(id: &str, owner: Option<&str>, attached: usize) -> McpEntry {
+        McpEntry {
+            id: id.to_string(),
+            state: McpState::Ready { tools: 3 },
+            attached,
+            description: None,
+            title: None,
+            owner: owner.map(String::from),
+        }
+    }
+
+    // ── ⭐⭐ 态势里的归属标记（#444）──
+    //
+    // 守的是：**id 有了不等于不混乱**。
+    // 有了命名空间前缀之后，t1 会看到 `gitea` / `t1.gitea-mcp` / `t2.gitea-mcp`
+    // 三行 —— 不看归属就只能靠前缀猜，而「靠名字猜」正是 11-13 事故的成因。
+
+    /// ⭐ **私有的要标出是谁的** —— 否则别人看不出自己挂不上。
+    #[test]
+    fn hud_私有server标出归属() {
+        let s = mcp_sensor(vec![
+            entry_owned("gitea", None, 0),
+            entry_owned("t2gitea", Some("t2"), 0),
+        ]);
+        let out = s.read();
+        let body = &out[0].1;
+
+        assert!(
+            body.contains("[t2]"),
+            "私有 server 要标出归属，否则看不出挂不上：{body}"
+        );
+    }
+
+    /// ⭐⭐ **公共的不加标记** —— HUD 每轮付钱，沉默才是默认值。
+    ///
+    /// 这条同时锁两个方向：
+    /// ① 公共不加「(公共)」之类的字（省 token）
+    /// ② 但也**不能因此漏掉私有的标记**（上面那条守）
+    #[test]
+    fn hud_公共server不加归属标记() {
+        let s = mcp_sensor(vec![entry_owned("gitea", None, 0)]);
+        let body = &s.read()[0].1;
+
+        assert!(
+            !body.contains("公共"),
+            "公共是默认，不该每轮白付这几个字：{body}"
+        );
+        assert!(!body.contains("["), "公共的不该有任何归属括号：{body}");
+    }
+
+    /// ⚠️ 措辞**不带人称代词** —— 同一行会被两个 agent 看到。
+    ///
+    /// t2 看到 `t2gitea [t2]` 的理解是「我的」，t1 看到同一行是「别人的」。
+    /// 写成「你的」或「别人的」都会对其中一方撒谎。
+    #[test]
+    fn hud_归属标记不带人称代词() {
+        let s = mcp_sensor(vec![entry_owned("x", Some("t2"), 0)]);
+        let body = &s.read()[0].1;
+
+        for bad in ["你的", "别人的", "我的"] {
+            assert!(
+                !body.contains(bad),
+                "措辞不能带人称代词（同一行两个 agent 都要看）：{body}"
+            );
+        }
     }
 
     /// ⭐ 三种状态各自渲染成什么样。
