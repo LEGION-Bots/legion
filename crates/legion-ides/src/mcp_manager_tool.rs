@@ -285,6 +285,17 @@ impl LegionMcpTool {
             // ⚠️ agent install 不带平台域过滤（那只有人能定）。
             // 平台域是**硬边界** —— agent 能给自己设就等于没有边界。
             tools_filter: legion_core::domain::mcp::ToolFilter::default(),
+            // ⭐⭐ **归属层**（#444）—— 从 scope 自动填，**不开 `to` 参数**
+            //
+            // | 谁在 install | owner | 含义 |
+            // |---|---|---|
+            // | agent（有 LegionScope） | `Some(自己)` | 私人房间 |
+            // | 没 scope（人 / 测试 / 探针） | `None` | 公共（客厅） |
+            //
+            // ⚠️ **为什么不开参数**：带 `to=` 的原语是假原语 ——
+            //    t1 写 `to=t2` 就当场失效，而且比没有更糟（多一层假安全）。
+            //    归属必须跟身份一样从 LegionScope 来：构造时绑定，agent 不能自称。
+            owner: self.agent_id.clone(),
             transport,
         };
 
@@ -706,6 +717,15 @@ fn write_toml_atomic(path: &Path, config: &McpServerConfig) -> anyhow::Result<()
 fn to_toml(config: &McpServerConfig) -> String {
     let mut s = String::new();
     s.push_str(&format!("name = {}\n", toml_str(&config.name)));
+    // ⭐ 归属层（#444）—— 省略 = 公共。
+    //
+    // ⚠️⚠️ **漏了这行就是静默失效**：`install` 从 scope 填了 owner、
+    //    内存里也对，但**磁盘上没有** ⇒ 重启（走 `load_one`）后归属就没了，
+    //    而界面上、日志里都看不出任何异常。
+    //    手写序列化的通病：加字段时忘了同步三个地方（to_toml / TomlConfig / struct）。
+    if let Some(owner) = &config.owner {
+        s.push_str(&format!("owner = {}\n", toml_str(owner)));
+    }
     match &config.transport {
         McpTransport::Stdio { command, args, env } => {
             s.push_str("transport = \"stdio\"\n");
@@ -846,6 +866,138 @@ fn clip_instructions(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::clip_instructions;
+    use legion_core::domain::mcp::{McpServerConfig, McpTransport};
+    // ── ⭐⭐ 归属层 `owner`（#444 阶段 1）──
+
+    /// `to_toml` 必须把 owner 写进磁盘 —— 否则重启后归属静默消失。
+    #[test]
+    fn to_toml_写owner() {
+        let cfg = McpServerConfig {
+            owner: Some("t1".to_string()),
+            enabled: true,
+            id: "x".to_string(),
+            name: "X".to_string(),
+            tools_filter: Default::default(),
+            transport: McpTransport::Stdio {
+                command: "/bin/true".to_string(),
+                args: vec![],
+                env: vec![],
+            },
+        };
+        let body = super::to_toml(&cfg);
+        assert!(
+            body.contains("owner = \"t1\""),
+            "磁盘上必须有 owner，否则重启就丢：{body}"
+        );
+    }
+
+    /// ⭐ 公共（`None`）**不写**这个字段 —— 省略就是公共，别写 `owner = ""`。
+    #[test]
+    fn to_toml_公共时不写owner() {
+        let cfg = McpServerConfig {
+            owner: None,
+            enabled: true,
+            id: "x".to_string(),
+            name: "X".to_string(),
+            tools_filter: Default::default(),
+            transport: McpTransport::Stdio {
+                command: "/bin/true".to_string(),
+                args: vec![],
+                env: vec![],
+            },
+        };
+        let body = super::to_toml(&cfg);
+        assert!(
+            !body.contains("owner"),
+            "公共的不该落 owner 字段（省略即公共）：{body}"
+        );
+    }
+
+    /// ⭐⭐ **`install` 的 owner 来自 scope，且不认 `to` 参数**。
+    ///
+    /// 这是整条 #444 最重要的设计约束：
+    /// **带 `to=` 的原语是假原语** —— t1 写 `to=t2` 就当场失效，
+    /// 而且比没有更糟（多一层假安全）。
+    ///
+    /// 所以这条测试故意传 `to = "t2"`，断言 owner 仍是 `t1`。
+    #[test]
+    fn install_的owner来自scope且不认to参数() {
+        use std::sync::{Arc, Mutex};
+
+        use legion_core::McpManager;
+
+        let dir = std::env::temp_dir().join(format!("legion-install-owner-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let tool = super::LegionMcpTool::new(
+            Some("t1"),
+            Arc::new(Mutex::new(super::McpRegistry::new())),
+            Arc::new(Mutex::new(McpManager::new())),
+            &dir,
+        );
+
+        let args = serde_json::json!({
+            "id": "probe-owner",
+            "transport": "stdio",
+            "command": "/bin/true",
+            // ⚠️ 这个参数**不该存在**。传了也必须无效。
+            "to": "t2",
+        });
+
+        // start 会失败（/bin/true 不会说 MCP 协议），但配置已经写盘 —— 这正是我们要看的
+        let _ = tool.action_install(&args);
+
+        let written = std::fs::read_to_string(dir.join("probe-owner.toml"))
+            .expect("配置应该已经写盘（握手失败不回滚）");
+        assert!(
+            written.contains("owner = \"t1\""),
+            "owner 必须来自 scope（t1）：{written}"
+        );
+        assert!(
+            !written.contains("t2"),
+            "`to` 参数绝不能生效，否则就是假原语：{written}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// ⚠️ 没有 scope（人 / 测试 / 探针）⇒ 装出来的就是**公共**的。
+    #[test]
+    fn install_没有scope时装成公共() {
+        use std::sync::{Arc, Mutex};
+
+        use legion_core::McpManager;
+
+        let dir =
+            std::env::temp_dir().join(format!("legion-install-noscope-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let tool = super::LegionMcpTool::new(
+            None,
+            Arc::new(Mutex::new(super::McpRegistry::new())),
+            Arc::new(Mutex::new(McpManager::new())),
+            &dir,
+        );
+
+        let args = serde_json::json!({
+            "id": "probe-public",
+            "transport": "stdio",
+            "command": "/bin/true",
+        });
+        let _ = tool.action_install(&args);
+
+        let written =
+            std::fs::read_to_string(dir.join("probe-public.toml")).expect("配置应该已经写盘");
+        assert!(
+            !written.contains("owner"),
+            "没 scope 就不该有归属（省略=公共）：{written}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// ⭐ **install 落盘与注册是两份 config**（2026-11-13 的真事故）。
     ///
     /// 这里锁的是**失败路径**：`${secret:}` 展开不了时（名字不存在）

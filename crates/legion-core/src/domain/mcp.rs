@@ -232,6 +232,38 @@ pub struct McpServerConfig {
     pub tools_filter: ToolFilter,
     /// 怎么连
     pub transport: McpTransport,
+
+    /// ⭐ **归属层**（#444）—— 这个 server 是谁的。
+    ///
+    /// ## ⚠️ 跟 `enabled` / `by_agent` 是**三条不同的轴**，别合并
+    ///
+    /// | 轴 | 字段 | 回答什么 | 谁改 |
+    /// |---|---|---|---|
+    /// | 进程层 | `enabled` | 这台机器**跑不跑** | **人** |
+    /// | 上下文层 | `McpRegistry.by_agent` | **谁此刻挂着** | agent |
+    /// | **归属层**（本字段） | `owner` | **谁装的** | **scope 自动** |
+    ///
+    /// 混轴的后果很具体：`legion_mcp list` 里一个 `attached_to_me` 布尔
+    /// 同时想回答「我挂了吗」和「我该不该碰它」——
+    /// 于是「公共的、我没挂」和「别人私有的、我不该碰」看起来一模一样。
+    ///
+    /// ## ⚠️ `None` = **公共**（客厅），不是「没设置」
+    ///
+    /// ```toml
+    /// owner = "t1"     # t1 的私人房间
+    /// # 字段省略     = 公共，任何 agent 都能 attach
+    /// ```
+    ///
+    /// 为什么用 `Option<String>` 而不用 `Owner` 枚举：
+    /// **toml 里要能省略**（写 `owner = { Agent = "t1" }` 没人受得了），
+    /// 而省略必须有缺省语义 —— `None` 就是那个缺省。
+    ///
+    /// ## ⚠️ **不能由 agent 从 tool 参数填**
+    ///
+    /// 带 `to=` 参数的原语是**假原语** —— t1 写 `to=t2` 就当场失效。
+    /// 它必须来自 `LegionScope`（构造时绑定，agent 不能自称，跟 uid 同构）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
 }
 
 /// `enabled` 的缺省值 —— **`true`**。
@@ -830,6 +862,7 @@ mod tests {
     #[test]
     fn config_roundtrips_through_json() {
         let cfg = McpServerConfig {
+            owner: None,
             tools_filter: Default::default(),
             enabled: true,
             id: "map".into(),
@@ -844,6 +877,7 @@ mod tests {
         assert_eq!(serde_json::from_str::<McpServerConfig>(&s).unwrap(), cfg);
 
         let http = McpServerConfig {
+            owner: None,
             tools_filter: Default::default(),
             enabled: true,
             id: "remote".into(),

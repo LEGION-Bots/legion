@@ -139,6 +139,17 @@ struct TomlConfig {
     /// 显示名。**省略时退化成 id**（一个文件只写 transport 也能用）。
     #[serde(default)]
     name: Option<String>,
+    /// ⭐ **归属层**（#444）—— 省略 = 公共（客厅）。
+    ///
+    /// ```toml
+    /// owner = "t1"     # t1 的私人房间
+    /// # 省略         = 公共，任何 agent 都能 attach
+    /// ```
+    ///
+    /// ⚠️ 这是 **legion 自己写的字段**（`install` 从 `LegionScope` 自动填），
+    /// 用户手写也合法 —— 但**人写的它就是人的意图**，agent 写的由 scope 决定。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    owner: Option<String>,
     /// `"stdio"` | `"http"` | `"inprocess"`
     transport: String,
 
@@ -361,6 +372,8 @@ pub fn load_one(path: &Path) -> Result<(McpServerConfig, Vec<String>), String> {
 
     Ok((
         McpServerConfig {
+            // ⭐ 归属从 toml 读 —— 不然 install 写进去的 owner 重启就丢了
+            owner: cfg.owner,
             enabled: cfg.enabled,
             id: id.clone(),
             // ⚠️ name 省略时退化成 id —— 一个文件只写 transport 也能用
@@ -506,6 +519,8 @@ fn expand_secrets_in(cfg: &McpServerConfig, secrets_dir: &Path) -> Result<McpSer
         other => other.clone(),
     };
     Ok(McpServerConfig {
+        // ⚠️ 归属必须跟着走 —— 展开只换 env / headers，其余字段一个字都不能动
+        owner: cfg.owner.clone(),
         enabled: cfg.enabled,
         id: cfg.id.clone(),
         name: cfg.name.clone(),
@@ -719,6 +734,77 @@ args = ["-y", "demo-mcp"]
         assert_eq!(m.list()[0].1.name, "bare");
     }
 
+    // ── ⭐⭐ `owner` 归属层（#444 阶段 1）──
+    //
+    // 判据：**写进去的要能读回来**。阶段 1 只做「载体」——
+    // 还不拦 attach（那是阶段 2），但如果这里丢了 owner，
+    // 阶段 2 就永远没有东西可校验。
+
+    /// `owner` 能从 toml 读出来 —— 否则 install 写进去的重启就丢。
+    #[test]
+    fn owner_从toml读出来() {
+        let d = tmpdir("owner-present");
+        write(
+            &d,
+            "t1gitea.toml",
+            r#"
+name = "Gitea (t1)"
+owner = "t1"
+transport = "stdio"
+command = "echo"
+"#,
+        );
+
+        let (cfg, _w) = load_one(&d.join("t1gitea.toml")).unwrap();
+        assert_eq!(cfg.owner.as_deref(), Some("t1"));
+    }
+
+    /// ⭐ 省略 `owner` ⇒ **公共（客厅）**，不是「没设置」。
+    ///
+    /// ⚠️ 这条是 `None` 语义的定海神针：一旦有人把它改成
+    /// 「省略=只有装机者能用」，现有所有公共 server（gitea / magpie …）
+    /// 都会突然变成某人的私有物，而且是**静默**的。
+    #[test]
+    fn owner_省略时是公共() {
+        let d = tmpdir("owner-absent");
+        write(
+            &d,
+            "shared.toml",
+            "transport = \"stdio\"\ncommand = \"echo\"\n",
+        );
+
+        let (cfg, _w) = load_one(&d.join("shared.toml")).unwrap();
+        assert_eq!(cfg.owner, None, "省略 owner 必须是公共，不是别的含义");
+    }
+
+    /// ⚠️ `expand_secrets` 只换 env / headers，**归属一个字都不能动**。
+    ///
+    /// 🐛 这条防的是「展开时重新构造 config，顺手把别的字段写成缺省值」——
+    /// 阶段 0 刚在 `expand_secrets_in` 里手动拷 5 个字段，
+    /// 少拷一个就是静默丢失。
+    #[test]
+    fn expand_secrets_保留owner() {
+        let sdir = tmpdir("expand-owner");
+        crate::secrets::write_to(&sdir, "k", "real").unwrap();
+        let cfg = McpServerConfig {
+            owner: Some("t1".to_string()),
+            enabled: true,
+            id: "x".to_string(),
+            name: "x".to_string(),
+            tools_filter: Default::default(),
+            transport: McpTransport::Stdio {
+                command: "/bin/true".to_string(),
+                args: vec![],
+                env: [("TOKEN".to_string(), "${secret:k}".to_string())]
+                    .into_iter()
+                    .collect(),
+            },
+        };
+        let out = expand_secrets_in(&cfg, &sdir).unwrap();
+        assert_eq!(out.owner.as_deref(), Some("t1"), "展开不能丢掉归属");
+        assert!(out.enabled, "也不能丢掉 enabled");
+    }
+
     /// ⭐ 三种传输都能读
     #[test]
     fn 三种传输都认() {
@@ -789,6 +875,7 @@ args = ["-y", "demo-mcp"]
 
         let mut m = McpManager::new();
         m.register(McpServerConfig {
+            owner: None,
             tools_filter: Default::default(),
             enabled: true,
             id: "same".into(),
@@ -952,6 +1039,7 @@ args = ["-y", "demo-mcp"]
         crate::secrets::write_to(&sdir, "t1gitea", "real-token-abc\n").unwrap();
 
         let cfg = McpServerConfig {
+            owner: None,
             enabled: true,
             id: "t1gitea".to_string(),
             name: "Gitea (t1)".to_string(),
@@ -990,6 +1078,7 @@ args = ["-y", "demo-mcp"]
     fn expand_secrets_明文env原样保留() {
         let sdir = tmpdir("expand-secrets-plain");
         let cfg = McpServerConfig {
+            owner: None,
             enabled: true,
             id: "x".to_string(),
             name: "x".to_string(),
@@ -1016,6 +1105,7 @@ args = ["-y", "demo-mcp"]
     fn expand_secrets_引用不存在时报错不静默() {
         let sdir = tmpdir("expand-secrets-missing");
         let cfg = McpServerConfig {
+            owner: None,
             enabled: true,
             id: "x".to_string(),
             name: "x".to_string(),
@@ -1038,6 +1128,7 @@ args = ["-y", "demo-mcp"]
         let sdir = tmpdir("expand-secrets-http");
         crate::secrets::write_to(&sdir, "corp", "xyz").unwrap();
         let cfg = McpServerConfig {
+            owner: None,
             enabled: true,
             id: "h".to_string(),
             name: "h".to_string(),
@@ -1073,6 +1164,7 @@ args = ["-y", "demo-mcp"]
         let sdir = tmpdir("expand-secrets-pure");
         crate::secrets::write_to(&sdir, "k", "real").unwrap();
         let cfg = McpServerConfig {
+            owner: None,
             enabled: true,
             id: "p".to_string(),
             name: "p".to_string(),

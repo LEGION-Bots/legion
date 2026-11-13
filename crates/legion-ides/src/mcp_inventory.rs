@@ -179,6 +179,7 @@ mod tests {
         let mut m = McpManager::new();
         for id in ids {
             m.register(McpServerConfig {
+                owner: None,
                 tools_filter: Default::default(),
                 enabled: true,
                 id: (*id).to_string(),

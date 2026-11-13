@@ -550,6 +550,7 @@ mod tests {
         // 命令故意用一个**不存在的程序** —— 这些测只碰"注册表"逻辑，
         // 不 spawn 任何东西（真进程验证走 examples/）。
         McpServerConfig {
+            owner: None,
             tools_filter: Default::default(),
             enabled: true,
             id: id.into(),
@@ -573,6 +574,7 @@ mod tests {
     fn start_之后有成本数据() {
         let mut m = McpManager::new();
         m.register(McpServerConfig {
+            owner: None,
             tools_filter: Default::default(),
             enabled: true,
             id: "sw".to_string(),
@@ -684,6 +686,7 @@ mod tests {
         ] {
             let mut m = McpManager::new();
             let c = McpServerConfig {
+                owner: None,
                 enabled: true,
                 id: "x".to_string(),
                 name: "x".to_string(),

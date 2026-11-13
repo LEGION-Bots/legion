@@ -47,6 +47,7 @@ fn server_script() -> PathBuf {
 
 fn probe_config() -> McpServerConfig {
     McpServerConfig {
+        owner: None,
         tools_filter: Default::default(),
         enabled: true,
         id: "probe".to_string(),
