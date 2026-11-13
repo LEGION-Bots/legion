@@ -93,7 +93,7 @@ async fn list_不报状态() {
     let out = call(&tool, serde_json::json!({"action": "list"}))
         .await
         .unwrap();
-    let server = &out["servers"][0];
+    let server = &out["mine"][0];
 
     // ① 硬禁：不许有 `state` 这个键
     assert!(
@@ -129,8 +129,13 @@ async fn list_空空如也时不报错() {
     let out = call(&tool, serde_json::json!({"action": "list"}))
         .await
         .unwrap();
-    assert_eq!(out["count"], 0);
-    assert!(out["servers"].as_array().unwrap().is_empty());
+    // ⭐ 三段都是空的（#444 阶段 4：list 按归属分段）
+    for seg in ["public", "mine", "others"] {
+        assert!(
+            out[seg].as_array().unwrap().is_empty(),
+            "`{seg}` 应该是空的：{out}"
+        );
+    }
 }
 
 /// ⚠️ 没有 agent 身份 ⇒ **如实说不知道**，不能瞎挂
@@ -289,7 +294,11 @@ async fn remove_之后_list_里真的没了() {
     let before = call(&tool, serde_json::json!({"action": "list"}))
         .await
         .unwrap();
-    assert_eq!(before["count"], 1, "装完之后应该能看到它");
+    assert_eq!(
+        before["mine"].as_array().unwrap().len(),
+        1,
+        "装完之后应该出现在「我的」那段里：{before}"
+    );
 
     // ② 卸载
     let removed = call(
@@ -305,7 +314,8 @@ async fn remove_之后_list_里真的没了() {
         .await
         .unwrap();
     assert_eq!(
-        after["count"], 0,
+        after["mine"].as_array().unwrap().len(),
+        0,
         "🐛 remove 之后注册表里还留着它 —— 就是 t1 报的那个 bug。实际：{after}"
     );
 }
@@ -343,7 +353,8 @@ async fn remove_之后能重装同名() {
         .await
         .unwrap();
     assert_eq!(
-        after_remove["count"], 0,
+        after_remove["mine"].as_array().unwrap().len(),
+        0,
         "前提没成立：remove 之后注册表里还有它，后面的「能重装」证明不了 remove 是对的"
     );
 
@@ -388,7 +399,7 @@ async fn config_present_跟着磁盘走() {
         .await
         .unwrap();
     assert_eq!(
-        out["servers"][0]["config_present"], true,
+        out["mine"][0]["config_present"], true,
         "install 之后配置应该在磁盘上"
     );
 
@@ -407,7 +418,7 @@ async fn config_present_跟着磁盘走() {
     let out = call(&tool, serde_json::json!({"action": "list"}))
         .await
         .unwrap();
-    assert_eq!(out["servers"][0]["config_present"], true);
+    assert_eq!(out["mine"][0]["config_present"], true);
 }
 
 // ═══════════════ attach / detach ═══════════════
@@ -621,7 +632,8 @@ async fn list_带上_server_自报的_title_description_instructions() {
     let out = call(&tool, serde_json::json!({"action": "list"}))
         .await
         .unwrap();
-    let server = &out["servers"][0];
+    // ⚠️ `start_builtin` 用 `owner: None` 注册 ⇒ 它是**公共**的，在 `public` 段
+    let server = &out["public"][0];
 
     // ① stopwatch（内置）实报 33 字符 description —— 这是唯一填了 description 的样本
     let desc = server["description"].as_str().unwrap_or_else(|| {
@@ -669,7 +681,8 @@ async fn list_没起来的_server_三个字段都是_null() {
     let out = call(&tool, serde_json::json!({"action": "list"}))
         .await
         .unwrap();
-    let server = &out["servers"][0];
+    // ⚠️ 这条也是 `owner: None` 注册的 ⇒ 公共
+    let server = &out["public"][0];
 
     for key in ["title", "description", "instructions"] {
         assert!(
@@ -906,4 +919,211 @@ async fn owner_不存在的server说没有而不是说不是你的() {
         "要说「没有」，不能说成「不属于你」：{err}"
     );
     assert!(!err.contains("私人"), "不存在的 server 谈不上归属：{err}");
+}
+
+// ═══════════════ ⭐⭐ list 按归属分三段（#444 阶段 4）═══════════════
+//
+// 守的是「**看不到的边界会诱发取巧**」：
+//
+//   旧输出是一个扁平数组 + 一个 `attached_to_me` 布尔。
+//   「公共的、我没挂」和「别人私有的、我不该碰」在 agent 眼里**一模一样**，
+//   于是它只能靠 id 名字猜（`t2gitea`？看起来像 t2 的）。
+//
+//   ⚠️ 而名字不携带可信信息 —— 2026-11-13 上午那起覆盖事故就是照名字猜出来的。
+
+/// 造一个指定归属的 server（不起进程，只验 list 的形状）。
+fn register_owned(manager: &Arc<Mutex<McpManager>>, id: &str, owner: Option<&str>) {
+    manager
+        .lock()
+        .unwrap()
+        .register(legion_core::domain::mcp::McpServerConfig {
+            owner: owner.map(String::from),
+            enabled: true,
+            id: id.to_string(),
+            name: id.to_string(),
+            tools_filter: Default::default(),
+            transport: legion_core::domain::mcp::McpTransport::Stdio {
+                command: "__list_test_should_not_spawn__".to_string(),
+                args: vec![],
+                env: vec![],
+            },
+        })
+        .unwrap();
+}
+
+/// ⭐⭐ **三段各归各位**：公共 / 我的 / 别人的。
+#[tokio::test]
+async fn list_按归属分成三段() {
+    let (tool, _reg, manager, _dir) = make("list-3g", Some("t1"));
+    register_owned(&manager, "shared", None); // 公共
+    register_owned(&manager, "t1thing", Some("t1")); // 我的
+    register_owned(&manager, "t2thing", Some("t2")); // 别人的
+
+    let out = call(&tool, serde_json::json!({"action": "list"}))
+        .await
+        .unwrap();
+
+    let ids = |seg: &str| -> Vec<String> {
+        out[seg]
+            .as_array()
+            .unwrap_or_else(|| panic!("`{seg}` 应该是数组：{out}"))
+            .iter()
+            .map(|s| s["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+
+    assert_eq!(ids("public"), vec!["shared"], "公共的进 public：{out}");
+    assert_eq!(ids("mine"), vec!["t1thing"], "我的进 mine：{out}");
+    assert_eq!(ids("others"), vec!["t2thing"], "别人的进 others：{out}");
+}
+
+/// ⭐⭐ **`others` 只有 id + owner** —— 不给 tools / cost。
+///
+/// ## 为什么这条是判据而不是洁癖
+///
+/// 那些字段对 agent **没有用**（它反正挂不上），带上就是**每轮白付 token**。
+/// 给 agent 的每个字都是每轮付的钱 —— 这跟 toolset 描述那条 1000 字闸门同一个纪律。
+#[tokio::test]
+async fn list_others_只给id和owner() {
+    let (tool, _reg, manager, _dir) = make("list-others-min", Some("t1"));
+    register_owned(&manager, "t2thing", Some("t2"));
+
+    let out = call(&tool, serde_json::json!({"action": "list"}))
+        .await
+        .unwrap();
+    let o = &out["others"][0];
+
+    assert_eq!(o["id"], "t2thing");
+    assert_eq!(o["owner"], "t2", "要说清楚是谁的");
+    // ⚠️ 下面这些**一个都不能有**
+    for forbidden in ["tools", "cost", "title", "description", "instructions"] {
+        assert!(
+            o.get(forbidden).is_none(),
+            "`others` 里不该有 `{forbidden}`（反正挂不上，白付 token）：{o}"
+        );
+    }
+}
+
+/// ⚠️ **别人私有的信息不泄漏**：`others` 里不该出现「我能不能挂」这种暗示。
+///
+/// `attached_to_me` 在 others 里恒为 false，写上去只是多花 token 说一句废话 ——
+/// 更糟的是它会让「别人的」看起来像「公共但没挂的」。
+#[tokio::test]
+async fn list_others_里没有_attached_to_me() {
+    let (tool, _reg, manager, _dir) = make("list-others-noatt", Some("t1"));
+    register_owned(&manager, "t2thing", Some("t2"));
+
+    let out = call(&tool, serde_json::json!({"action": "list"}))
+        .await
+        .unwrap();
+    assert!(
+        out["others"][0].get("attached_to_me").is_none(),
+        "others 里不该有 attached_to_me：{}",
+        out["others"][0]
+    );
+}
+
+/// ⚠️ **`public` / `mine` 仍然带 `attached_to_me`** —— 那两个段是真的要看的。
+///
+/// `mine`（我装的）和 `attached_to_me`（我挂的）是**两条不同的轴**：
+/// 自己装的不等于已经挂上。
+#[tokio::test]
+async fn list_mine_和_public_仍然带attached_to_me() {
+    let (tool, _reg, manager, _dir) = make("list-att", Some("t1"));
+    register_owned(&manager, "shared", None);
+    register_owned(&manager, "t1thing", Some("t1"));
+
+    let out = call(&tool, serde_json::json!({"action": "list"}))
+        .await
+        .unwrap();
+
+    assert!(
+        out["public"][0].get("attached_to_me").is_some(),
+        "public 要报挂没挂：{}",
+        out["public"][0]
+    );
+    assert!(
+        out["mine"][0].get("attached_to_me").is_some(),
+        "mine 要报挂没挂：{}",
+        out["mine"][0]
+    );
+    // 都没挂
+    assert_eq!(out["public"][0]["attached_to_me"], false);
+    assert_eq!(out["mine"][0]["attached_to_me"], false);
+}
+
+/// ⭐ **t2 看同一批 server，三段的内容跟 t1 不同** —— 这才是「按归属」的意思。
+///
+/// 同一份注册表，换个 agent 视角：
+/// - t1 眼里：`t1thing` 在 mine，`t2thing` 在 others
+/// - t2 眼里：`t2thing` 在 mine，`t1thing` 在 others
+#[tokio::test]
+async fn list_同一个注册表不同agent视角不同() {
+    let t1 = make("list-view-t1", Some("t1"));
+    let t2 = make("list-view-t2", Some("t2"));
+
+    // ⚠️ 两条工具各自一份 manager —— 造同样的注册内容
+    for (_, _, manager, _) in [&t1, &t2] {
+        register_owned(manager, "shared", None);
+        register_owned(manager, "t1thing", Some("t1"));
+        register_owned(manager, "t2thing", Some("t2"));
+    }
+
+    let got = |out: &serde_json::Value, seg: &str| -> Vec<String> {
+        out[seg]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+
+    let o1 = call(&t1.0, serde_json::json!({"action": "list"}))
+        .await
+        .unwrap();
+    let o2 = call(&t2.0, serde_json::json!({"action": "list"}))
+        .await
+        .unwrap();
+
+    assert_eq!(got(&o1, "mine"), vec!["t1thing"]);
+    assert_eq!(got(&o1, "others"), vec!["t2thing"]);
+    assert_eq!(got(&o2, "mine"), vec!["t2thing"]);
+    assert_eq!(got(&o2, "others"), vec!["t1thing"]);
+    // 公共的两人都看得全
+    assert_eq!(got(&o1, "public"), vec!["shared"]);
+    assert_eq!(got(&o2, "public"), vec!["shared"]);
+}
+
+/// ⚠️ **没有别人的私有 server 时，`hint` 是 null** —— 不多说一句废话。
+#[tokio::test]
+async fn list_没有别人私有时hint是null() {
+    let (tool, _reg, manager, _dir) = make("list-nohint", Some("t1"));
+    register_owned(&manager, "shared", None);
+
+    let out = call(&tool, serde_json::json!({"action": "list"}))
+        .await
+        .unwrap();
+    assert!(
+        out["hint"].is_null(),
+        "没别人的就不该多一句提示（白付 token）：{out}"
+    );
+}
+
+/// ⭐ 有别人的私有 server 时，`hint` 要告诉 agent **该怎么办**。
+#[tokio::test]
+async fn list_有别人私有时hint说清怎么办() {
+    let (tool, _reg, manager, _dir) = make("list-hint", Some("t1"));
+    register_owned(&manager, "t2thing", Some("t2"));
+
+    let out = call(&tool, serde_json::json!({"action": "list"}))
+        .await
+        .unwrap();
+    let hint = out["hint"].as_str().unwrap_or_else(|| {
+        panic!("有别人的私有 server 时该给 hint：{out}");
+    });
+    assert!(hint.contains("others"), "要点名是那段：{hint}");
+    assert!(
+        hint.contains("install") || hint.contains("自己"),
+        "要告诉它该怎么办（自己装一份），而不是只说「不行」：{hint}"
+    );
 }
