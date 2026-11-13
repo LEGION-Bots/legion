@@ -454,7 +454,34 @@ pub(crate) fn validate_id(id: &str) -> Result<(), String> {
 /// ⇒ 判据：**`${VAR}` 展开后的最终值如果还是占位符样子，就在这里报错**，
 /// 别让它活到运行时。
 fn expand_map(raw: &BTreeMap<String, String>) -> Result<BTreeMap<String, String>, String> {
-    expand_map_in(raw, &crate::secrets::dir())
+    expand_map_scoped(
+        raw,
+        &crate::paths::Roots::detect(),
+        &crate::domain::scope::Scope::Root,
+    )
+}
+
+/// [`expand_map`] 的**作用域版本** —— 秘密按 `scope` 解析（#444 阶段 3）。
+///
+/// ⚠️ 现在只有根域会调到这里（`load_from_dir` 扫的是 `~/.legion/mcp/`）。
+/// 但**参数先立住**：将来子域有加载点时，同一个 `load_one` 换个 scope 就行，
+/// 不用再改一遍调用链。
+///
+/// ⚠️ 走 [`crate::secrets::resolve_with_roots`] 而不是 `read_from` 的**唯一理由**：
+/// 根域引用了一个只在子域存在的名字时，要报 [`crate::secrets::SecretError::WrongScope`]
+/// —— 那条错误会明确说「**别把它复制到根域**」。
+/// 换成 `read_from` 的话报错是「请写入 ~/.legion/secrets/x」，
+/// 照做就把私人凭据变成公共的了。
+fn expand_map_scoped(
+    raw: &BTreeMap<String, String>,
+    roots: &crate::paths::Roots,
+    scope: &crate::domain::scope::Scope,
+) -> Result<BTreeMap<String, String>, String> {
+    expand_map_with(raw, |name| {
+        crate::secrets::resolve_with_roots(roots, name, scope)
+            .map(|r| r.value)
+            .map_err(|e| e.to_string())
+    })
 }
 
 /// 把一个**已经解析出来的** config 里的 `${secret:}` / `${VAR}` 展开成真值。
@@ -530,14 +557,31 @@ fn expand_secrets_in(cfg: &McpServerConfig, secrets_dir: &Path) -> Result<McpSer
 }
 
 /// [`expand_map`] 的**纯函数版本**（secret 目录由外面给，测试不碰用户数据）。
+///
+/// ⚠️ 它只认**一层**（根域），**不做跨作用域提示** —— 那是 [`expand_map_scoped`] 的事。
+/// 保留它是因为大量测试只关心「`${secret:x}` 能不能展开」，
+/// 不该为了一个报错提示被迫搭一棵假的 `Roots` 树。
 fn expand_map_in(
     raw: &BTreeMap<String, String>,
     secrets_dir: &Path,
 ) -> Result<BTreeMap<String, String>, String> {
+    expand_map_with(raw, |name| {
+        crate::secrets::read_from(secrets_dir, name).map_err(|e| e.to_string())
+    })
+}
+
+/// [`expand_map_in`] / [`expand_map_scoped`] 的共同实现 —— 区别只在「怎么解析一个名字」。
+fn expand_map_with<F>(
+    raw: &BTreeMap<String, String>,
+    resolve_secret: F,
+) -> Result<BTreeMap<String, String>, String>
+where
+    F: Fn(&str) -> Result<String, String>,
+{
     let mut out = BTreeMap::new();
     for (k, v) in raw {
-        let expanded =
-            expand_vars_in(v, secrets_dir).map_err(|e| format!("{k} 的值 {v:?} 展开失败：{e}"))?;
+        let expanded = expand_vars_with(v, &resolve_secret)
+            .map_err(|e| format!("{k} 的值 {v:?} 展开失败：{e}"))?;
         if looks_like_placeholder(&expanded) {
             return Err(format!(
                 "{k} 的值展开后还是占位符 {expanded:?}。\n\
@@ -577,8 +621,26 @@ fn expand_map_in(
 ///
 /// 默认目录要读 `HOME`，而测试**绝不能被用户真实数据影响** ——
 /// 用户机器上有没有 `~/.legion/secrets/gitea` 不该决定单测红不红。
-/// 生产路径在 [`expand_map`] 里注入了真实目录。
+/// 生产路径在 [`expand_map_scoped`] 里注入了真实 `Roots` + `Scope`。
+///
+/// ⚠️ 这个薄包装现在**只给测试用**（生产走 [`expand_vars_with`]）；
+/// 保留它是因为一批用例只想验「`${secret:x}` 能不能展开」，
+/// 不该为了作用域被迫搭一棵假 `Roots` 树。
+#[cfg(test)]
 fn expand_vars_in(value: &str, secrets_dir: &Path) -> Result<String, String> {
+    expand_vars_with(value, &|name| {
+        crate::secrets::read_from(secrets_dir, name).map_err(|e| e.to_string())
+    })
+}
+
+/// [`expand_vars_in`] 的**依赖注入版** —— 「怎么解析一个 secret 名」由调用方给。
+///
+/// ⚠️ 抽这一层的理由：`${VAR}`（环境变量）跟 `${secret:NAME}` 的**解析时机不同**
+/// 但语法是同一个循环。分开写就会有两份 `${` 解析，早晚漂移。
+fn expand_vars_with<F>(value: &str, resolve_secret: &F) -> Result<String, String>
+where
+    F: Fn(&str) -> Result<String, String>,
+{
     let mut out = String::with_capacity(value.len());
     let mut rest = value;
 
@@ -596,8 +658,9 @@ fn expand_vars_in(value: &str, secrets_dir: &Path) -> Result<String, String> {
         //    空串会让 server 用空 token 去连，症状跟「token 错」一模一样
         let val = match var.strip_prefix(SECRET_PREFIX) {
             // ⭐ `${secret:NAME}` —— 从 `~/.legion/secrets/NAME` 读
-            Some(name) => crate::secrets::read_from(secrets_dir, name)
-                .map_err(|e| format!("`${{secret:{name}}}` 展开失败：{e}"))?,
+            Some(name) => {
+                resolve_secret(name).map_err(|e| format!("`${{secret:{name}}}` 展开失败：{e}"))?
+            }
             // ⚠️ `${VAR}` 走环境变量 —— **这条路的行为不许改**（有用例依赖）
             None => std::env::var(var)
                 .map_err(|_| format!("环境变量 {var} 没设置（用 export {var}=... 补上）"))?,
@@ -1019,6 +1082,44 @@ command = "echo"
             expand_vars_in("Bearer ${secret:corp}", &sdir).unwrap(),
             "Bearer xyz"
         );
+    }
+
+    // ── ⭐⭐ 作用域感知的展开（#444 阶段 3）──
+
+    /// ⭐⭐ **B3 的入口版**：根域 toml 引用子域 secret ⇒ 加载报错里带「别复制」。
+    ///
+    /// 上面 `secrets::tests::b3_*` 验的是 `resolve` 本身；
+    /// 这条验的是**它真的接到了 mcp 加载路径上** ——
+    /// 一个提示再好在 `resolve` 里，没接上来也等于没有。
+    #[test]
+    fn b3_根域toml引用子域secret时加载报错带提示() {
+        // 假 home：根域 secrets 空，t1 房间有 corp
+        let home = tmpdir("scope-toml-home");
+        let roots = crate::paths::Roots::from_home(&home);
+        std::fs::create_dir_all(roots.secrets()).unwrap();
+        let t1dir = roots.profile("t1").join("secrets");
+        std::fs::create_dir_all(&t1dir).unwrap();
+        crate::secrets::write_to(&t1dir, "corp", "T1-ONLY").unwrap();
+
+        let raw: BTreeMap<String, String> = [(
+            "GITEA_ACCESS_TOKEN".to_string(),
+            "${secret:corp}".to_string(),
+        )]
+        .into_iter()
+        .collect();
+
+        let err = expand_map_scoped(&raw, &roots, &crate::domain::scope::Scope::Root)
+            .expect_err("根域不该读到子域的 secret");
+
+        // ① 要说清是哪个 key 失败
+        assert!(err.contains("GITEA_ACCESS_TOKEN"), "{err}");
+        // ② 要带上「别复制」那句 —— 这是这条提示的全部价值
+        assert!(
+            err.contains("别把它复制"),
+            "加载报错必须带上跨作用域提示，否则用户会照旧报错去根域写一份：{err}"
+        );
+        // ③ 要说出在谁那儿
+        assert!(err.contains("t1"), "要说清在 t1 那儿有：{err}");
     }
 
     // ── ⭐⭐ `expand_secrets`（整个 config，给 `legion_mcp install` 用）──

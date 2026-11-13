@@ -56,6 +56,36 @@ pub enum SecretError {
     NotFound { name: String, path: PathBuf },
     /// 文件在，但是空的 ⇒ 等同于没填。
     Empty { name: String, path: PathBuf },
+    /// ⭐⭐ **作用域用错了** —— 这个 secret 在**本作用域**里没有，
+    /// 但在**别的作用域**里有。
+    ///
+    /// ## ⚠️ 为什么要单独一个变体，不能归到 `NotFound`
+    ///
+    /// 两者给用户的**行动建议完全相反**：
+    ///
+    /// | 错误 | 正确的下一步 |
+    /// |---|---|
+    /// | `NotFound` | 「去写一个」 |
+    /// | `WrongScope` | 「**别写** —— 写了就变成公共的了」 |
+    ///
+    /// 🐛 2026-11-13 实测（t1 亲自跑的）：根域 toml 引用 `${secret:t1only}`
+    /// （它只在 `profiles/t1/secrets/` 里），旧报错是：
+    ///
+    /// ```text
+    /// secret「t1only」读不到：~/.legion/secrets/t1only 不存在
+    /// 请在 ~/.legion/secrets/t1only 里写入真值后重试
+    /// ```
+    ///
+    /// 照做的事就是：**把 t1 的私有 token 复制到公共根域** ——
+    /// 它从「t1 的」变成「所有人的」，而且没人看得出来。
+    /// 这正是同一类取巧的入口。
+    WrongScope {
+        name: String,
+        /// 本作用域找过的路径
+        looked: PathBuf,
+        /// 找到它的地方：`(作用域标签, 路径)`
+        found_in: Vec<(String, PathBuf)>,
+    },
     /// 其他 IO 错误（权限 / 磁盘）。
     Io { path: PathBuf, message: String },
 }
@@ -78,6 +108,38 @@ impl fmt::Display for SecretError {
                 path.display(),
                 path.display()
             ),
+            Self::WrongScope {
+                name,
+                looked,
+                found_in,
+            } => {
+                writeln!(
+                    f,
+                    "secret「{name}」在**本作用域**里没有：{} 不存在",
+                    looked.display()
+                )?;
+                writeln!(f)?;
+                writeln!(f, "⭐ 但它在这里有：")?;
+                for (who, path) in found_in {
+                    writeln!(f, "   · {who}：{}", path.display())?;
+                }
+                writeln!(f)?;
+                writeln!(
+                    f,
+                    "⚠️ **别把它复制到当前作用域** —— 那会让它从私人变成公共，"
+                )?;
+                writeln!(f, "而且没人看得出来。")?;
+                writeln!(f)?;
+                writeln!(
+                    f,
+                    "· 根域看不见子域（单向可见）：要用就**在那个作用域里用它**"
+                )?;
+                writeln!(
+                    f,
+                    "· agent 想要自己的凭据：让它在自己房间里建 secret，并 install **自己的** server（归属是自己）"
+                )?;
+                write!(f, "· 真想让它公共：确认这是你的意图，再显式写一份")
+            }
             Self::Io { path, message } => write!(f, "{}：{message}", path.display()),
         }
     }
@@ -91,6 +153,150 @@ impl std::error::Error for SecretError {}
 /// 写入时才 `create_dir_all`。
 pub fn dir() -> PathBuf {
     Roots::detect().secrets()
+}
+
+/// ⭐⭐ 一次解析的结果 —— **`from` 不是装饰**。
+///
+/// ## 「这个 token 到底是谁的」
+///
+/// 2026-11-13 之前，这个问题的答案是**靠 hash 比对反推**出来的：
+/// 我把 `~/.legion/secrets/gitea` 和 `profiles/*/secrets/gitea` 都 shasum 一遍，
+/// 再看进程 env 里那个 hash 对得上谁。这不该由人肉做。
+///
+/// ⇒ `from` 直接回答它。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Resolved {
+    /// 真值
+    pub value: String,
+    /// ⭐ 从**哪一层**读到的
+    pub from: crate::domain::scope::Scope,
+}
+
+impl Resolved {
+    /// 这个值是不是公共的（来自根域）。
+    ///
+    /// ⚠️ 用途要克制：**别拿它做权限判断** —— 那是 `owner` 的事。
+    /// 它只回答「这个值哪来的」。
+    pub fn is_public(&self) -> bool {
+        self.from.is_root()
+    }
+}
+
+/// ⭐⭐ **按作用域解析一个 secret** —— 私有优先、公共兜底。
+///
+/// # 查找顺序
+///
+/// ```text
+/// Scope::Agent(t1) 找 "gitea"：
+///   ① profiles/<agent>/secrets/  ← 私有，赢
+///   ② ~/.legion/secrets/gitea     ← 公共，兜底
+///
+/// Scope::Root 找 "gitea"：
+///   ① ~/.legion/secrets/gitea     ← 只有这一层
+///   （⚠️ **绝不往下看子域** —— 看了就等于把私人 token 广播给所有 agent）
+/// ```
+///
+/// # ⚠️ 为什么 agent 域也要公共兜底
+///
+/// 「公共的」意思是**谁都能用**，不是「只有根域自己能读」。
+/// 一个 agent 的 server 引用 `${secret:gitea}` 而它自己没写一份 ——
+/// 用公共那份是对的（这正是 `/etc` 的语义）。
+///
+/// # ⚠️ 根域**不**兜底到子域
+///
+/// 单向可见。根域 toml 引用一个只在 t1 房间里的名字 ⇒ [`SecretError::WrongScope`]，
+/// 并且报错里会**列出它在谁那儿** —— 否则用户会照旧报错去根域写一份，
+/// 那就把私人凭据变成公共的了。
+pub fn resolve(name: &str, scope: &crate::domain::scope::Scope) -> Result<Resolved, SecretError> {
+    resolve_with_roots(&Roots::detect(), name, scope)
+}
+
+/// [`resolve`] 的**纯函数版本**（数据根由外面给，测试能造一个假 home）。
+///
+/// ⚠️ 跟 `expand_map_in` 同一个纪律：**测试不该读用户真实的 `~/.legion`**，
+/// 否则「你机器上有没有 gitea」会决定单测红不红。
+pub fn resolve_with_roots(
+    roots: &Roots,
+    name: &str,
+    scope: &crate::domain::scope::Scope,
+) -> Result<Resolved, SecretError> {
+    use crate::domain::scope::Scope;
+
+    validate_name(name)?;
+
+    // ① 私有优先（只有 agent 域有这一层）
+    if let Scope::Agent(agent) = scope {
+        let private = roots.profile(agent).join("secrets");
+        match read_from(&private, name) {
+            Ok(value) => {
+                return Ok(Resolved {
+                    value,
+                    from: scope.clone(),
+                })
+            }
+            // 「没有」才继续往下走 —— 其余错误（空的 / IO）要如实报，
+            // 不能静默退到公共那份（那样「我明明写了却不生效」会变成谜）
+            Err(SecretError::NotFound { .. }) => {}
+            Err(e) => return Err(e),
+        }
+    }
+
+    // ② 公共兜底
+    match read_from(&roots.secrets(), name) {
+        Ok(value) => Ok(Resolved {
+            value,
+            from: Scope::Root,
+        }),
+        Err(SecretError::NotFound { path, .. }) => {
+            // ③ ⭐ 根域没有，但**别人房间里有** ⇒ 作用域用错了，不是「忘了填」
+            let found_in = find_in_other_scopes(roots, name, scope);
+            if found_in.is_empty() {
+                Err(SecretError::NotFound {
+                    name: name.to_string(),
+                    path,
+                })
+            } else {
+                Err(SecretError::WrongScope {
+                    name: name.to_string(),
+                    looked: path,
+                    found_in,
+                })
+            }
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// 在**当前作用域之外**找这个名字 —— ⚠️ **只用来做报错提示，绝不读取值**。
+///
+/// 只 stat 文件在不在，`read_from` 一次都不调（读了就等于把值取出来了，
+/// 而这时候我们只是想把错误说清楚）。
+fn find_in_other_scopes(
+    roots: &Roots,
+    name: &str,
+    current: &crate::domain::scope::Scope,
+) -> Vec<(String, PathBuf)> {
+    let mut out = Vec::new();
+    let Ok(entries) = std::fs::read_dir(roots.profiles()) else {
+        return out;
+    };
+    for e in entries.flatten() {
+        let Some(agent) = e.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        // 跳过自己（agent 域自己那一层已经在 resolve 里查过了）
+        if current.agent_id() == Some(agent.as_str()) {
+            continue;
+        }
+        let dir = e.path().join("secrets");
+        let path = dir.join(name);
+        if path.is_file() {
+            // 精确到**文件**而不是目录 —— 报错是给人照着去找的
+            out.push((format!("{agent} 的私人"), path));
+        }
+    }
+    out.sort();
+    out
 }
 
 /// 校验名字 —— 它会变成文件名，所以这层就是**路径穿越防线**。
@@ -131,6 +337,9 @@ pub fn validate_name(name: &str) -> Result<(), SecretError> {
 /// 几乎总是带一个换行，不 trim 会把换行当 token 的一部分喂给子进程，
 /// 症状是「认证失败」而不是「值错了」，极难查。
 /// **不 trim 空格**：那是改用户的输入，不是修格式。
+///
+/// ⚠️ 这是**根域专用**的旧入口（等价于 `resolve(name, &Scope::Root)`，
+/// 但不会给跨作用域提示）。新代码请用 [`resolve`]。
 pub fn read(name: &str) -> Result<String, SecretError> {
     read_from(&dir(), name)
 }
@@ -233,6 +442,155 @@ fn set_mode_600(path: &Path) -> Result<(), SecretError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::scope::Scope;
+
+    // ── ⭐⭐ 作用域解析（#444 阶段 3）──
+    //
+    // ⚠️ 全部用**假 home**（`Roots::from_home(tmpdir)`），
+    //    绝不读用户真实的 `~/.legion` —— 否则「你机器上有没有 gitea」
+    //    会决定单测红不红。
+
+    /// 造一棵假的目录树：根域 secrets + 任意几个 agent 房间。
+    fn fake_roots(tag: &str, agents: &[&str]) -> Roots {
+        let home = tmpdir(tag);
+        let roots = Roots::from_home(&home);
+        for a in agents {
+            std::fs::create_dir_all(roots.profile(a).join("secrets")).unwrap();
+        }
+        std::fs::create_dir_all(roots.secrets()).unwrap();
+        roots
+    }
+
+    /// ⭐ **agent 域：私有优先** —— 自己房间有就用自己那份。
+    #[test]
+    fn resolve_agent域优先读自己房间() {
+        let roots = fake_roots("rs-private-first", &["t1"]);
+        write_to(&roots.secrets(), "gitea", "PUBLIC-TOKEN").unwrap();
+        write_to(&roots.profile("t1").join("secrets"), "gitea", "T1-TOKEN").unwrap();
+
+        let r = resolve_with_roots(&roots, "gitea", &Scope::Agent("t1".into())).unwrap();
+        assert_eq!(r.value, "T1-TOKEN", "自己房间有一份，就该用自己的");
+        assert_eq!(r.from, Scope::Agent("t1".into()), "`from` 必须说清是私有的");
+        assert!(!r.is_public());
+    }
+
+    /// ⭐ **agent 域：公共兜底** —— 自己没写就退到公共那份。
+    ///
+    /// ⚠️ 这条守的是「公共 = 谁都能用」，不是「只有根域自己能读」。
+    /// 理解错了，agent 的 server 引用公共 secret 会突然读不到。
+    #[test]
+    fn resolve_agent域没写就退到公共() {
+        let roots = fake_roots("rs-public-fallback", &["t1"]);
+        write_to(&roots.secrets(), "gitea", "PUBLIC-TOKEN").unwrap();
+
+        let r = resolve_with_roots(&roots, "gitea", &Scope::Agent("t1".into())).unwrap();
+        assert_eq!(r.value, "PUBLIC-TOKEN");
+        assert_eq!(r.from, Scope::Root, "要说清用的是公共那份");
+        assert!(r.is_public());
+    }
+
+    /// ⭐⭐ **根域绝不往下看** —— 子域有也不给。
+    ///
+    /// 这是单向可见的核心判据。给它看了，就等于**把私人 token 广播给所有 agent**。
+    #[test]
+    fn resolve_根域看不见子域() {
+        let roots = fake_roots("rs-root-cannot-see", &["t1"]);
+        write_to(&roots.profile("t1").join("secrets"), "t1only", "T1-SECRET").unwrap();
+
+        let err = resolve_with_roots(&roots, "t1only", &Scope::Root).unwrap_err();
+        assert!(
+            matches!(err, SecretError::WrongScope { .. }),
+            "根域读私有的必须是 WrongScope，不是读到了：{err:?}"
+        );
+    }
+
+    /// ⭐⭐ **B3：根域引用子域 secret ⇒ 报错要说清「在哪有」且「别复制」**
+    ///
+    /// ## 为什么这条最有价值
+    ///
+    /// 旧报错（实测）：`请写入 ~/.legion/secrets/t1only 后重试`
+    /// —— 照做就是**把 t1 的私有 token 复制到公共根域**，
+    /// 它从此对所有 agent 可见，而且没人看得出来。
+    ///
+    /// ⇒ 新报错必须**主动拦住这个动作**。
+    #[test]
+    fn b3_根域引用子域secret时报错要说清在哪有且别复制() {
+        let roots = fake_roots("rs-b3", &["t1", "t2"]);
+        write_to(&roots.profile("t1").join("secrets"), "corp", "A").unwrap();
+        write_to(&roots.profile("t2").join("secrets"), "corp", "B").unwrap();
+
+        let err = resolve_with_roots(&roots, "corp", &Scope::Root).unwrap_err();
+        let msg = err.to_string();
+
+        // ① 要说清「本作用域没有」
+        assert!(msg.contains("本作用域"), "要说清是本作用域没有：{msg}");
+        // ② 要列出**在谁那儿有**（两个都要）
+        assert!(msg.contains("t1"), "要说出 t1 有：{msg}");
+        assert!(msg.contains("t2"), "要说出 t2 有：{msg}");
+        // ③ ⭐ 最重要的一条：必须**拦住「复制到根域」这个错误动作**
+        assert!(
+            msg.contains("别把它复制"),
+            "必须明确拦住「复制到根域」—— 照旧报错做就把私人的变成公共的了：{msg}"
+        );
+        // ④ 要给出正确出路
+        assert!(
+            msg.contains("自己") || msg.contains("install"),
+            "要告诉它该怎么办：{msg}"
+        );
+    }
+
+    /// ⚠️ 谁都没有 ⇒ 还是 `NotFound`（不是 `WrongScope`）。
+    ///
+    /// 两种错**行动建议相反**：一个叫人去写，一个叫人别写。
+    /// 混了就会在「你压根没配」的时候说「别复制」，让人莫名其妙。
+    #[test]
+    fn resolve_谁都没有时是notfound不是wrongscope() {
+        let roots = fake_roots("rs-really-missing", &["t1"]);
+        let err = resolve_with_roots(&roots, "nope", &Scope::Root).unwrap_err();
+        assert!(
+            matches!(err, SecretError::NotFound { .. }),
+            "谁都没有就是 NotFound：{err:?}"
+        );
+    }
+
+    /// ⭐ **B6：`from` 能直接回答「这个 token 是谁的」** —— 不用 hash 反推。
+    #[test]
+    fn b6_from直接回答值是哪一层的() {
+        let roots = fake_roots("rs-b6", &["t1", "t2"]);
+        write_to(&roots.secrets(), "shared", "P").unwrap();
+        write_to(&roots.profile("t1").join("secrets"), "only1", "A").unwrap();
+
+        let a = resolve_with_roots(&roots, "shared", &Scope::Agent("t1".into())).unwrap();
+        assert_eq!(a.from, Scope::Root);
+        assert!(a.is_public());
+
+        let b = resolve_with_roots(&roots, "only1", &Scope::Agent("t1".into())).unwrap();
+        assert_eq!(b.from, Scope::Agent("t1".into()));
+        // ⚠️ t2 拿不到 t1 的：它自己房间没有，公共也没有
+        let c = resolve_with_roots(&roots, "only1", &Scope::Agent("t2".into())).unwrap_err();
+        assert!(
+            matches!(c, SecretError::WrongScope { .. }),
+            "t2 找不到时该说「在 t1 那儿有」，而不是静默：{c:?}"
+        );
+    }
+
+    /// ⚠️ 私有那份**是空的** ⇒ 如实报 Empty，不能静默退到公共。
+    ///
+    /// 退了的话症状是「我明明写了自己的 token，怎么还是用公共的」
+    /// —— 而且完全没有报错。那是静默失效。
+    #[test]
+    fn resolve_私有那份是空的就报错不静默退公共() {
+        let roots = fake_roots("rs-private-empty", &["t1"]);
+        write_to(&roots.secrets(), "gitea", "PUBLIC").unwrap();
+        // 造一个空文件（write_to 会拒空值，直接写盘）
+        std::fs::write(roots.profile("t1").join("secrets").join("gitea"), "").unwrap();
+
+        let err = resolve_with_roots(&roots, "gitea", &Scope::Agent("t1".into())).unwrap_err();
+        assert!(
+            matches!(err, SecretError::Empty { .. }),
+            "自己那份是空的要如实说，不能静默退到公共：{err:?}"
+        );
+    }
 
     fn tmpdir(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!(
