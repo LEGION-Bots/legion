@@ -99,7 +99,7 @@ fn startup_fields(roots: &Roots) -> serde_json::Value {
         "dataRoot": roots.data().to_string_lossy(),
         // ⭐ 产出区（工作区 / 资料库）—— 它跟数据根**可以不是同一个地方**
         //    （设了 LEGION_HOME 时），只说一个会让人以为它们还在一起
-        "documents": roots.documents().to_string_lossy(),
+        "output": roots.output().to_string_lossy(),
     })
 }
 
@@ -263,12 +263,12 @@ mod startup_fields_tests {
     ///
     /// 只说一个会让人以为它们还在一起（设了 `LEGION_HOME` 时就不是了）。
     #[test]
-    fn carries_documents_too() {
+    fn carries_output_too() {
         let roots = Roots::from_home(Path::new("/home/tester"));
         let f = startup_fields(&roots);
 
         assert_eq!(
-            f["documents"],
+            f["output"],
             serde_json::json!("/home/tester/Documents/legion_home")
         );
     }
@@ -287,7 +287,7 @@ mod startup_fields_tests {
 
         assert_eq!(f["dataRoot"], serde_json::json!("/tmp/legion-dev"));
         assert_eq!(
-            f["documents"],
+            f["output"],
             serde_json::json!("/home/tester/Documents/legion_home"),
             "产出区不该跟着搬家"
         );

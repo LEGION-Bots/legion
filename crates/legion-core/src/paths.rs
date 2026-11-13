@@ -100,7 +100,7 @@ pub struct Roots {
     /// 实际它是 `%APPDATA%` 那一档（每用户）。
     data: PathBuf,
     /// ⭐ **agent 的合租房**（`~/Documents/legion_home`）—— 产出区。
-    documents: PathBuf,
+    output: PathBuf,
 }
 
 impl Roots {
@@ -132,15 +132,15 @@ impl Roots {
             // ⚠️ 这也跟「agent 的家」形成一致的隐喻：
             //    agent 的家 = `legion_home/workspace/<id>/`
             //    legion 的家 = `~/Documents/legion_home`
-            documents: home.join("Documents").join("legion_home"),
+            output: home.join("Documents").join("legion_home"),
         }
     }
 
     /// 测试 / 特殊宿主（便携模式等）用：直接指定两个根。
-    pub fn new(data: impl Into<PathBuf>, documents: impl Into<PathBuf>) -> Self {
+    pub fn new(data: impl Into<PathBuf>, output: impl Into<PathBuf>) -> Self {
         Self {
             data: data.into(),
-            documents: documents.into(),
+            output: output.into(),
         }
     }
 
@@ -163,14 +163,14 @@ impl Roots {
     ///
     /// ⇒ 需要一个「这次跑在别处」的开关。
     ///
-    /// ## 为什么**只**覆盖数据根，不动 `documents`
+    /// ## 为什么**只**覆盖数据根，不动 `output`
     ///
     /// 判据就是两棵树的判据（**身份 vs 产出**）：
     ///
     /// | 树 | 内容 | 要不要隔离 |
     /// |---|---|---|
     /// | `data`（`~/.legion`） | agent 记忆 / 人格 / 聊天记录 / MCP 配置 | ✅ **必须** —— 这是「它是谁」 |
-    /// | `documents`（`legion_home`） | 工作区 / 资料库 / skills | ❌ **不隔离** —— 同一个 agent 的家只有一间 |
+    /// | `output`（`legion_home`） | 工作区 / 资料库 / skills | ❌ **不隔离** —— 同一个 agent 的家只有一间 |
     ///
     /// ⚠️ **代价要说清**：dev 里跑的 agent 和打包版里那个同名 agent
     /// **共用同一个工作区**（文件会互相看见），但**记忆是分开的**。
@@ -248,14 +248,27 @@ impl Roots {
     ///
     /// 煊的比喻：**agent 默认的工作区，用来拉粑粑的。**
     ///
-    /// ⚠️ 所以它**不是**「用户资产」那一层（早先这个命名不准确）——
+    /// ⚠️ 它**不是**「用户资产」那一层 ——
     /// 用户资产（记忆 / 聊天记录 / 配置）在 [`Self::data`] 那棵树上。
     /// 这棵树上放的是**产出**：工作区、资料库、skills。
     ///
+    /// # 为什么叫 `output`（2026-11-13 改名，issue #439）
+    ///
+    /// 早先叫 `documents` —— 说的是**位置**（`~/Documents` 下面那棵树），
+    /// 不是**身份**。2026-10-26 目录从 `legion` 改叫 `legion_home` 之后，
+    /// 这层「我在 Documents 里」的语义就断了：值是对的，名字在骗人。
+    ///
+    /// ⇒ 改成 `output`：跟 [`Self::data`]（身份）配对，正好是
+    /// `AGENTS.md §5.1` 那对判据（**身份 vs 产出**）的原话；
+    /// 也跟启动时打印的 `产出区 = …` 对上，不再两套叫法并存。
+    ///
+    /// ⚠️ **只改了名字，路径一个字节没动** —— `~/Documents/legion_home`
+    /// 是对的（当初避开源码仓库同名正是为了它）。
+    ///
     /// ⚠️ 但**也别把它当垃圾堆**：`library/`（资料库）是有价值的东西。
     /// 准确说：**丢了不心疼 ≠ 应该丢**。
-    pub fn documents(&self) -> &Path {
-        &self.documents
+    pub fn output(&self) -> &Path {
+        &self.output
     }
 
     // ─────────── 本体 + 用户资产（~/.legion）───────────
@@ -308,7 +321,7 @@ impl Roots {
     /// ⇒ 分开放，将来「重登一次」不必碰本体（本体里有 redb 文件锁，
     /// 动它会打断正在跑的 agent）。
     ///
-    /// # ⚠️ 绝不能放 `documents`（`~/Documents/legion_home/workspace/`）
+    /// # ⚠️ 绝不能放 `output`（`~/Documents/legion_home/workspace/`）
     ///
     /// 那是 **cwd** —— agent 所有工具的默认作用目标。一次 `git clean -fdx`
     /// / `rm -rf *` 就把登录态删了。**这不是小概率，那正是它干活的地方。**
@@ -445,17 +458,17 @@ impl Roots {
 
     /// ⭐ 资料库（公共区，用户和所有 agent 共用）
     pub fn library(&self) -> PathBuf {
-        self.documents.join("library")
+        self.output.join("library")
     }
 
     /// ⭐ agent 的家 —— **cwd 在这**，随便搞
     pub fn workspace(&self, agent: &str) -> PathBuf {
-        self.documents.join("workspace").join(agent)
+        self.output.join("workspace").join(agent)
     }
 
     /// Skills 目录（用户自己往里放技能）
     pub fn skills(&self) -> PathBuf {
-        self.documents.join("skills")
+        self.output.join("skills")
     }
 
     // ─────────── 造目录（显式动作）───────────
@@ -491,10 +504,10 @@ impl Roots {
             self.attachments(),
             self.cron(),
             self.logs(),
-            self.documents.clone(),
+            self.output.clone(),
             self.library(),
             self.skills(),
-            self.documents.join("workspace"),
+            self.output.join("workspace"),
         ] {
             std::fs::create_dir_all(&dir)?;
         }
@@ -514,10 +527,7 @@ mod tests {
     fn two_trees_from_home() {
         let r = roots();
         assert_eq!(r.data(), Path::new("/home/tester/.legion"));
-        assert_eq!(
-            r.documents(),
-            Path::new("/home/tester/Documents/legion_home")
-        );
+        assert_eq!(r.output(), Path::new("/home/tester/Documents/legion_home"));
     }
 
     #[test]
@@ -565,10 +575,7 @@ mod tests {
         assert_eq!(r.mcp(), Path::new("/tmp/legion-dev/mcp"));
 
         // 产出区 ⇒ 不搬（这是**有意的**，不是漏了）
-        assert_eq!(
-            r.documents(),
-            Path::new("/home/tester/Documents/legion_home")
-        );
+        assert_eq!(r.output(), Path::new("/home/tester/Documents/legion_home"));
         assert_eq!(
             r.workspace("adai"),
             Path::new("/home/tester/Documents/legion_home/workspace/adai")
@@ -598,11 +605,11 @@ mod tests {
     }
 
     #[test]
-    fn logs_never_live_in_the_synced_documents_tree() {
+    fn logs_never_live_in_the_synced_output_tree() {
         // 日志会被写得很勤、可能含路径/token ⇒ 绝不能进 OneDrive 同步目录
         let r = roots();
         assert!(r.logs().starts_with(r.data()));
-        assert!(!r.logs().starts_with(r.documents()));
+        assert!(!r.logs().starts_with(r.output()));
     }
 
     /// ⚠️⚠️ **agent 合租房不能叫 `legion`**（2026-10-26 踩过，用测试钉死）。
@@ -615,7 +622,7 @@ mod tests {
     #[test]
     fn user_assets_dir_must_not_be_named_after_the_product() {
         let r = Roots::from_home(Path::new("/home/tester"));
-        let name = r.documents().file_name().unwrap().to_string_lossy();
+        let name = r.output().file_name().unwrap().to_string_lossy();
 
         assert_ne!(
             name, "legion",
@@ -626,7 +633,7 @@ mod tests {
     }
 
     #[test]
-    fn user_assets_live_under_documents() {
+    fn user_assets_live_under_output() {
         let r = roots();
         assert_eq!(
             r.library(),
@@ -655,7 +662,7 @@ mod tests {
     fn build_and_workspace_are_different_trees() {
         // v5 那条纪律：产出（Documents）vs 中间产物（~/.legion）
         let r = roots();
-        assert!(r.workspace("adai").starts_with(r.documents()));
+        assert!(r.workspace("adai").starts_with(r.output()));
         assert!(r.build_dir("adai").starts_with(r.data()));
         assert_ne!(r.workspace("adai"), r.build_dir("adai"));
     }
@@ -681,11 +688,11 @@ mod tests {
         assert!(r.profiles().is_dir());
         assert!(r.library().is_dir());
         assert!(r.skills().is_dir());
-        assert!(r.documents().join("workspace").is_dir());
+        assert!(r.output().join("workspace").is_dir());
 
         // 不建 agent 的子目录，也不建 build/
         assert!(!r.profile("adai").exists());
-        assert!(!r.documents().join("workspace").join("adai").exists());
+        assert!(!r.output().join("workspace").join("adai").exists());
         assert!(!r.data().join("build").exists());
 
         // 幂等
