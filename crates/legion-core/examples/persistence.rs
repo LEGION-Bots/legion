@@ -19,10 +19,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let detected = Roots::detect();
     println!("① 检测到的两棵树");
     println!("   本体+资产 data      = {}", detected.data().display());
-    println!(
-        "   合租房    documents = {}",
-        detected.documents().display()
-    );
+    println!("   产出区    output    = {}", detected.output().display());
     println!();
     println!("   派生路径：");
     println!("     legion_db        = {}", detected.legion_db().display());

@@ -921,7 +921,7 @@ fn main() {
     //    这里留着是为了 **dev 时终端里第一眼就能看见**（不用去翻日志文件）。
     //    **别只改这一处就以为修好了。**
     eprintln!("[legion] 数据根 = {}", roots.data().display());
-    eprintln!("[legion] 产出区 = {}", roots.documents().display());
+    eprintln!("[legion] 产出区 = {}", roots.output().display());
 
     let session = logging_bridge::new_session_id();
     let log = logging_bridge::init(&roots, &session);

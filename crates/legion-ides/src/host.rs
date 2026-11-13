@@ -1464,15 +1464,15 @@ fn whereabouts(spec: &AgentSpec) -> String {
     ));
 
     // ⚠️ 资料库 / 平台根从**家**推出来（不另外传一份，否则两个事实源）
-    //    家 = <documents>/workspace/<agent> ⇒ 上两级就是 documents
-    if let Some(documents) = spec.workspace().parent().and_then(|p| p.parent()) {
+    //    家 = <产出区根>/workspace/<agent> ⇒ 上两级就是产出区根
+    if let Some(output_root) = spec.workspace().parent().and_then(|p| p.parent()) {
         s.push_str(&format!(
             "· **资料库**（用户和所有 agent 共用，只读为主）：\n  `{}`\n",
-            documents.join("library").display()
+            output_root.join("library").display()
         ));
         s.push_str(&format!(
             "· **平台根**（`workspace/` 下是各个 agent 的家）：\n  `{}`\n",
-            documents.display()
+            output_root.display()
         ));
     }
 
