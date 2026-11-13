@@ -94,6 +94,41 @@
 /* @import "tailwindcss/preflight.css" layer(base); */
 @import "tailwindcss/utilities.css" layer(utilities);
 
+/**
+ * ⭐ **tw-animate-css** —— `animate-in` / `fade-in-0` / `zoom-in-95` / `slide-in-from-*`
+ * 这组工具类的**定义来源**（2026-11-13 装，issue #446）
+ *
+ * ## 为什么当初漏了
+ *
+ * shadcn-svelte 的组件模板里到处都是 `data-open:animate-in data-closed:animate-out
+ * data-closed:fade-out-0 data-open:zoom-in-95 …`，但**这些类不是 Tailwind 自带的** ——
+ * 它们由官方模板引入的 `tw-animate-css` 提供（Tailwind v4 时代替代 `tailwindcss-animate`）。
+ *
+ * 我们抄了组件、也补了 `@custom-variant`，但**没装这个包**
+ * ⇒ 组件里 59 处动画类全部没有对应的 CSS 规则。
+ *
+ * ## 实测证据（两层缺失，缺一不可）
+ *
+ * ```text
+ * 只补变体、没装包：  { state: "open", animName: "none",   anims: 0 }
+ * 补变体 + 装包：      { state: "open", animName: "enter",  anims: 1 }   ← 真的在跑
+ * ```
+ *
+ * ## ⚠️ 装的代价
+ *
+ * 1.4.0 · 解包 47KB · **零运行时依赖** · 纯 CSS（`@property` + `@theme inline` + `@utility`）。
+ *
+ * ## ⚠️ 副作用（知道就好）
+ *
+ * 这 59 处会**同时活过来**。最明显的是 **dialog / sheet / dropdown / tooltip 的开关动画**
+ * —— 它们之前是**瞬时**的（因为没有规则），现在会有 150ms 的淡入 + 缩放。
+ * 如果哪个手感不对，调对应组件里的 `duration-*` / `data-[state=...]` 类。
+ *
+ * ⚠️ `@import` 必须放在其它 `@import` **同一个区块**（CSS 要求所有 `@import` 在其它规则前）。
+ * ⚠️ 不写 `layer()` —— 包自己内部已经分好层了。
+ */
+@import "tw-animate-css";
+
 /* ══════════════════════════════════════════════════════════════
  * ⚠️ 这里原本有一大块 `@theme`，把 113 个 legion token 映射成 Tailwind 工具类
  *    （`--color-pane: var(--pane)` ⇒ `bg-pane` / `text-text-1` / `rounded-item` …）。
@@ -306,6 +341,112 @@
 }
 
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+/* ══════════════════════
+   shadcn 的 data-* 变体映射（2026-11-13 补，issue #446）
+
+   ## 为什么必须补这些
+
+   Tailwind v4 的 `data-checked:` 编译成 **`[data-checked]`（属性存在性选择器）**：
+
+   ```css
+   .data-checked\:bg-primary[data-checked] { background-color: var(--primary); }
+   ```
+
+   而 **bits-ui 2.20 只设 `data-state`，从不设 `data-checked` / `data-open` / …**
+   （`grep -r data-checked node_modules/bits-ui/dist/` → 0 命中）
+   ⇒ 选择器**永远匹配不上** ⇒ 样式静默不生效。
+
+   shadcn 官方能工作，是因为它在 `packages/cli/src/tailwind.css` 里**自己定义了
+   这组变体**，把 `data-checked` 等映射到 bits-ui 实际设的属性上。
+   我们当初只抄了组件文件，**没抄这段管线定义**（`add` 一个组件时，它不会跟着生成）。
+
+   ## 症状为什么一直没人报
+
+   失效的形式是「**该有的样式不出现**」，不是「出现错的样式」：
+
+   · `data-open:animate-in` / `data-closed:animate-out` 全是**动画类**
+     ⇒ dialog / sheet / dropdown / tooltip 的打开关闭**从来没有过动画**，
+       看着像「本来就这样」（实测：`data-state="open"` 的元素 `animation-name` 是 `none`）
+   · 不从 A 切到 B，看不出 A 是坏的
+
+   ## ⚠️ 判据：「这个属性是谁设的」
+
+   | 属性来源 | 例子 | 要不要变体 |
+   |---|---|---|
+   | **bits-ui 设的** | `data-state` / `data-orientation` / `data-disabled` | ✅ **要**（本段）|
+   | **shadcn 组件自己设的 prop** | `data-inset` / `data-size` / `data-variant` / `data-slot` | ❌ **不要** |
+
+   ⚠️ 特别是 **`data-inset:` 千万不要补** —— 它生成 `[data-inset]` **本来就是对的**
+   （`dropdown-menu-item.svelte` 里自己 `"data-inset": inset`），补了反而可能弄坏。
+
+   ## 为什么「官方那 8 个全抄」而不是只补差集
+
+   差集算下来是 6 个（open/closed/active/disabled/horizontal/vertical），
+   但全抄只多 40 行、且**定义了没用的没有副作用**（Tailwind 只生成用到的类）。
+   而「只补差集」意味着下次 `add` 新组件又要重新判一遍 —— 这就是它被漏的结构性原因。
+
+   ⚠️ 官方自己也把 `data-selected` 注释掉了（不是有效变体），这里跟随官方，不加。
+   ⚠️ 本段是从 ~/Documents/shadcn-svelte/packages/cli/src/tailwind.css 拄的，
+     上游改了这里要跟着对。
+   ⚠️ 下面「能工作」的组件不受影响：`sidebar/sidebar-menu-button.svelte` 的
+     `data-active` 是 shadcn 自己设的 prop，新定义对它语义等价（`true` → `data-active=""`
+     ⇒ `:not([data-active="false"])` 成立；`undefined` → 属性不存在 ⇒ 不匹配，跟改前一样）。
+     但这是静态推理，V3 还是要真改前改后逐像素比。
+   ══════════════════════ */
+@custom-variant data-open {
+	&:where([data-state="open"]),
+	&:where([data-open]:not([data-open="false"])) {
+		@slot;
+	}
+}
+
+@custom-variant data-closed {
+	&:where([data-state="closed"]),
+	&:where([data-closed]:not([data-closed="false"])) {
+		@slot;
+	}
+}
+
+@custom-variant data-checked {
+	&:where([data-state="checked"]),
+	&:where([data-checked]:not([data-checked="false"])) {
+		@slot;
+	}
+}
+
+@custom-variant data-unchecked {
+	&:where([data-state="unchecked"]),
+	&:where([data-unchecked]:not([data-unchecked="false"])) {
+		@slot;
+	}
+}
+
+@custom-variant data-disabled {
+	&:where([data-disabled="true"]),
+	&:where([data-disabled]:not([data-disabled="false"])) {
+		@slot;
+	}
+}
+
+@custom-variant data-active {
+	&:where([data-state="active"]),
+	&:where([data-active]:not([data-active="false"])) {
+		@slot;
+	}
+}
+
+@custom-variant data-horizontal {
+	&:where([data-orientation="horizontal"]) {
+		@slot;
+	}
+}
+
+@custom-variant data-vertical {
+	&:where([data-orientation="vertical"]) {
+		@slot;
+	}
+}
 
 
 /* ══════════════════════════════════════════════════════════════
