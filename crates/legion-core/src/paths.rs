@@ -387,6 +387,35 @@ impl Roots {
         self.data.join("mcp")
     }
 
+    /// ⭐⭐ **某个 agent 的私有 MCP 配置目录**（`~/.legion/profiles/<agent>/mcp/`）。
+    ///
+    /// # 为什么私有 MCP 要单独一个目录（#465，2026-11-13 t2 实测提出）
+    ///
+    /// 之前公共和私人都平铺在 [`Self::mcp`] 里，靠文件名区分归属。代价是**靠自觉**：
+    ///
+    /// ```text
+    /// ~/.legion/mcp/gitea.toml       ← 谁都能装一个同名 id，直接覆盖
+    /// ~/.legion/mcp/mygitea.toml     ← 文件名看不出 owner
+    /// ```
+    ///
+    /// 两个真实问题：
+    ///
+    /// | # | 问题 | 后果 |
+    /// |---|---|---|
+    /// | ① | **同 id install 会覆盖** | t2 装 `id=gitea` ⇒ kill 掉公共 gitea 的进程 + 覆盖配置 + owner 变 t2 |
+    /// | ② | **生命周期不跟 agent** | agent 删了，它的配置和里面的 secret 引用留在原地 = 一个无主凭证 |
+    ///
+    /// ## ⚠️ 这**不是**安全边界
+    ///
+    /// 同一 uid + 文件 644 ⇒ 换个路径**拦不住**任何 agent（t1 实测能 `cat` t2 的 secret）。
+    /// 真正拦越权的是代码里的 owner 检查（install / attach / remove）。
+    ///
+    /// ⇒ **判据：「放哪里」不是权限问题，是命名空间和生命周期问题。**
+    ///    别拿「安全」当这条改动的理由 —— 那个理由是错的。
+    pub fn profile_mcp(&self, agent: &str) -> PathBuf {
+        self.profile(agent).join("mcp")
+    }
+
     /// ⭐ **hub 缓存目录**（`~/.legion/mcp/hub-cache/`）—— 一个源一个 `<source-id>.json`。
     ///
     /// ## 为什么是「源的缓存」而不是「一张大表」

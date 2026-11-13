@@ -41,15 +41,26 @@ fn make(
     Arc<Mutex<McpManager>>,
     std::path::PathBuf,
 ) {
-    let dir = tmpdir(tag);
+    // ⭐ #465：私有配置落 `profiles/<agent>/mcp/`，公共落 `~/.legion/mcp/`。
+    //    所以用**假 home**注入 Roots —— 既让路径可预测，也不碰真实 ~/.legion。
+    let home = tmpdir(tag);
+    let roots = legion_core::Roots::from_home(&home);
     let registry = Arc::new(Mutex::new(McpRegistry::new()));
     let manager = Arc::new(Mutex::new(McpManager::new()));
     let tool = LegionMcpTool::new(
         agent,
         Arc::clone(&registry),
         Arc::clone(&manager),
-        dir.clone(),
-    );
+        roots.mcp(),
+    )
+    .with_roots(roots.clone());
+
+    // 返回**这个 agent 实际落盘的那个目录** —— 测试断言直接打在它上面
+    let dir = match agent {
+        Some(a) => roots.profile_mcp(a),
+        None => roots.mcp(),
+    };
+    std::fs::create_dir_all(&dir).unwrap();
     (tool, registry, manager, dir)
 }
 
@@ -303,7 +314,7 @@ async fn remove_之后_list_里真的没了() {
     // ② 卸载
     let removed = call(
         &tool,
-        serde_json::json!({"action": "remove", "id": "ghost"}),
+        serde_json::json!({"action": "remove", "id": "t1.ghost"}),
     )
     .await
     .unwrap();
@@ -342,7 +353,7 @@ async fn remove_之后能重装同名() {
     let _ = call(&tool, install_args.clone()).await;
     call(
         &tool,
-        serde_json::json!({"action": "remove", "id": "again"}),
+        serde_json::json!({"action": "remove", "id": "t1.again"}),
     )
     .await
     .unwrap();
@@ -403,9 +414,12 @@ async fn config_present_跟着磁盘走() {
         "install 之后配置应该在磁盘上"
     );
 
-    call(&tool, serde_json::json!({"action": "remove", "id": "c1"}))
-        .await
-        .unwrap();
+    call(
+        &tool,
+        serde_json::json!({"action": "remove", "id": "t1.c1"}),
+    )
+    .await
+    .unwrap();
 
     // remove 之后条目整个没了，所以只能另起一条验证 —— 用「手工删文件」模拟
     // 「Entry 还在但配置没了」那个僵尸态（P1 修好后正常流程不会出现，
@@ -549,14 +563,20 @@ async fn remove_之后_attach_不能再起进程() {
         serde_json::json!({"action": "install", "id": "gone", "command": "echo", "args": []}),
     )
     .await;
-    call(&tool, serde_json::json!({"action": "remove", "id": "gone"}))
-        .await
-        .unwrap();
+    call(
+        &tool,
+        serde_json::json!({"action": "remove", "id": "t1.gone"}),
+    )
+    .await
+    .unwrap();
 
     // ⚠️ 现在 attach 必须说「先 install」，而不是拿内存里那份配置起进程
-    let err = call(&tool, serde_json::json!({"action": "attach", "id": "gone"}))
-        .await
-        .unwrap_err();
+    let err = call(
+        &tool,
+        serde_json::json!({"action": "attach", "id": "t1.gone"}),
+    )
+    .await
+    .unwrap_err();
     assert!(
         err.contains("install"),
         "🐛 remove 之后 attach 还能起来 —— Entry 里的 config 还在。实际：{err}"
@@ -1168,6 +1188,85 @@ fn registered_env(manager: &Arc<Mutex<McpManager>>, id: &str) -> Vec<(String, St
     panic!("注册表里没有 {id}");
 }
 
+// ── ⭐⭐ attach 找不到时的**回显**（#465）──
+//
+// 煊 2026-11-13 拍板：**不做** PATH 式「attach 短名自动找私有」，
+// 因为「黑箱操作 agent 理解不了，可能会进入侦探模式」。
+//
+// ⇒ 不猜，但**把候选摆出来**。这几条守的就是「摆出来的东西够不够用」。
+
+/// ⭐ 传短名 ⇒ 报错必须指出**带前缀的那个**，并给出可直接复制的完整 id。
+///
+/// 没有这个提示的话，agent 看到的是「没有叫 gitea 的 server」——
+/// 而它明明刚装了 gitea。那才会进侦探模式。
+#[tokio::test]
+async fn attach_短名找不到时要回显带前缀的那个() {
+    let (tool, ..) = make("hint-short-name", Some("t1"));
+
+    // 用短名装 ⇒ 注册成 t1.mygitea
+    let _ = call(
+        &tool,
+        serde_json::json!({"action": "install", "id": "mygitea", "command": "/bin/true", "args": []}),
+    )
+    .await;
+
+    // 用短名 attach ⇒ 必须失败
+    let err = call(
+        &tool,
+        serde_json::json!({"action": "attach", "id": "mygitea"}),
+    )
+    .await
+    .expect_err("短名不该直接挂上 —— 那是 fallback，煊明确不做");
+
+    assert!(
+        err.contains("t1.mygitea"),
+        "报错必须给出完整 id，否则 agent 只能猜：{err}"
+    );
+    assert!(
+        err.contains("你自己的") || err.contains("attach id=t1."),
+        "还要说清「这是你自己的」，别只丢一个 id：{err}"
+    );
+}
+
+/// ⚠️ 传**别人的**完整 id ⇒ 要区分「没有这个」和「不是你的」。
+///
+/// 两种错混淆的话，agent 会以为「我没装过」，于是去重装一个同名的 ——
+/// 那正好撞车。
+#[tokio::test]
+async fn attach_别人的完整id要说清是别人的() {
+    let (tool, _, manager, _) = make("hint-others", Some("t1"));
+
+    // 手工往注册表里塞一个 t2 的（模拟 t2 装过）
+    {
+        let mut m = manager.lock().unwrap();
+        let cfg = legion_core::domain::mcp::McpServerConfig {
+            enabled: true,
+            id: "t2.gitea".to_string(),
+            name: "t2 的 gitea".to_string(),
+            tools_filter: Default::default(),
+            owner: Some("t2".to_string()),
+            transport: legion_core::domain::mcp::McpTransport::Stdio {
+                command: "/bin/true".to_string(),
+                args: vec![],
+                env: vec![],
+            },
+        };
+        m.register(cfg).unwrap();
+    }
+
+    let err = call(
+        &tool,
+        serde_json::json!({"action": "attach", "id": "t2.gitea"}),
+    )
+    .await
+    .expect_err("别人的私有 server 不该能挂");
+
+    assert!(
+        err.contains("t2") && (err.contains("私人") || err.contains("不能挂")),
+        "要说清「这是 t2 的、你挂不上」：{err}"
+    );
+}
+
 /// ⭐⭐ **t1 install ⇒ 读到的是 t1 自己的 token**（私有优先）。
 #[tokio::test]
 async fn install_按agent作用域解析secret_读到自己那份() {
@@ -1180,7 +1279,7 @@ async fn install_按agent作用域解析secret_读到自己那份() {
         Arc::clone(&manager),
         &dir,
     )
-    .with_roots(roots);
+    .with_roots(roots.clone());
 
     let _ = call(
         &tool,
@@ -1193,7 +1292,7 @@ async fn install_按agent作用域解析secret_读到自己那份() {
     )
     .await;
 
-    let env = registered_env(&manager, "mygitea");
+    let env = registered_env(&manager, "t1.mygitea");
     let tok = env
         .iter()
         .find(|(k, _)| k == "GITEA_ACCESS_TOKEN")
@@ -1206,7 +1305,10 @@ async fn install_按agent作用域解析secret_读到自己那份() {
     );
 
     // ⚠️ 但**落盘**必须是引用形式，不能是明文
-    let written = std::fs::read_to_string(dir.join("mygitea.toml")).unwrap();
+    // ⭐ #465：私有配置落 `profiles/t1/mcp/`
+    let private_path = roots.profile_mcp("t1").join("mygitea.toml");
+    let written = std::fs::read_to_string(&private_path)
+        .unwrap_or_else(|e| panic!("私有配置该在 {}：{e}", private_path.display()));
     assert!(
         written.contains("${secret:gitea}"),
         "磁盘上必须是引用形式，否则明文 token 就落在配置里了：{written}"
@@ -1235,7 +1337,7 @@ async fn install_没有身份时读公共那份() {
         Arc::clone(&manager),
         &dir,
     )
-    .with_roots(roots);
+    .with_roots(roots.clone());
 
     let _ = call(
         &tool,
@@ -1284,7 +1386,7 @@ async fn install_换个agent读的是它自己那份() {
         Arc::clone(&manager),
         &dir,
     )
-    .with_roots(roots);
+    .with_roots(roots.clone());
 
     let _ = call(
         &tool,
@@ -1297,7 +1399,7 @@ async fn install_换个agent读的是它自己那份() {
     )
     .await;
 
-    let env = registered_env(&manager, "t2gitea");
+    let env = registered_env(&manager, "t2.t2gitea");
     let tok = env
         .iter()
         .find(|(k, _)| k == "GITEA_ACCESS_TOKEN")

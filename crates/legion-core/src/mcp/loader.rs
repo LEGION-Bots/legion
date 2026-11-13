@@ -242,6 +242,52 @@ impl McpManager {
     /// 将来要热重载，得先决定「重新加载时已有的 server 怎么办」
     /// （停掉？保留？那是另一个设计，别偷偷做）。
     pub fn load_from_dir(&mut self, dir: &Path) -> LoadReport {
+        self.load_from_dir_owned(dir, None)
+    }
+
+    /// ⭐⭐ **带归属地加载一个目录**（#465，C 方案）。
+    ///
+    /// # 为什么需要它
+    ///
+    /// 私有配置放 `profiles/<agent>/mcp/`，但**注册表的 key 必须全局唯一** ——
+    /// 否则 t1 和 t2 各有一个 `gitea.toml`，加载时必然撞名。
+    ///
+    /// ⇒ 私有目录里的文件，id 自动加 `<agent>.` 前缀：
+    ///
+    /// ```text
+    /// ~/.legion/mcp/gitea.toml              owner=None    id = "gitea"
+    /// ~/.legion/profiles/t1/mcp/gitea.toml  owner="t1"    id = "t1.gitea"
+    /// ~/.legion/profiles/t2/mcp/gitea.toml  owner="t2"    id = "t2.gitea"
+    /// ```
+    ///
+    /// 三个 key 各不相同 ⇒ `HashMap<String, Entry>` 不用改，**不需要元组索引**。
+    ///
+    /// # ⚠️⚠️ 目录归属 **覆盖** toml 里写的 `owner`（这条是安全判据）
+    ///
+    /// `profiles/t1/mcp/x.toml` 里写 `owner = "t2"` 时，**必须按 t1 算**。
+    ///
+    /// 为什么：
+    ///
+    /// | 不改写 | 改写 |
+    /// |---|---|
+    /// | t1 在自己目录里写 `owner="t2"` ⇒ 得到一个**属于 t2** 的 server | 永远是 t1 的 |
+    /// | 而 t2 挂不上它（attach 校验 owner）⇒ 一个**没人能用的幽灵** | 归属只有一条来源 |
+    ///
+    /// 判据：**归属由「这个文件住在谁的目录里」决定，不由文件内容自称。**
+    /// 这跟 #444「展开在定义处求值」是同一条纪律的另一面 ——
+    /// 定义处必须是**唯一**的，否则谁都能自称。
+    ///
+    /// # ⚠️ 为什么不做「attach 短名自动找私有」（PATH 式 fallback）
+    ///
+    /// 煊 2026-11-13 拍板**不做**：
+    ///
+    /// > `attach='gitea'` 自动选最优这个策略我们还是不做了。
+    /// > 因为黑箱操作 agent 理解不了，可能会进入侦探模式。
+    ///
+    /// 对。有 fallback 时 `attach gitea` 的实际目标取决于「你有没有同名的私有」——
+    /// **同一个动作在不同 agent 手里指向不同 server，而且看不出来**。
+    /// ⇒ 显式 id（`attach t1.gitea`）+ 报错时回显，比猜更可靠。
+    pub fn load_from_dir_owned(&mut self, dir: &Path, owner: Option<&str>) -> LoadReport {
         let mut report = LoadReport::default();
 
         // ── 目录不存在 ⇒ 建空目录（不是错误）──
@@ -283,7 +329,7 @@ impl McpManager {
         files.sort();
 
         for path in files {
-            match load_one(&path) {
+            match load_one_in(&path, owner) {
                 Ok((config, warns)) => {
                     let id = config.id.clone();
                     match self.register(config) {
@@ -311,6 +357,76 @@ impl McpManager {
         report.loaded.sort();
         report
     }
+}
+
+/// ⭐⭐ **加载全部 MCP 配置**：公共的 + 每个 agent 私有的（#465，C 方案）。
+///
+/// # 布局
+///
+/// ```text
+/// ~/.legion/mcp/gitea.toml               → id = "gitea"      公共
+/// ~/.legion/profiles/t1/mcp/gitea.toml   → id = "t1.gitea"   t1 的
+/// ~/.legion/profiles/t2/mcp/gitea.toml   → id = "t2.gitea"   t2 的
+/// ```
+///
+/// # ⚠️ 为什么一个有问题的目录不该拖垮全部
+///
+/// 公共目录读不了 / 某个 agent 目录坏了，其余照常加载 —— 失败**逐条**记进 report，
+/// 由调用方打日志。
+///
+/// ## 🐛 这条是 2026-11-13 的血（`start_all` 那次）
+///
+/// 当时的教训是：**一个坏的东西让整批看起来都坏了**。
+/// 加载这里如果也是「一处失败就返回」，症状会一样难查。
+///
+/// # ⚠️ agent 列表来自文件系统，不来自内存
+///
+/// 扫 `profiles/` 下的**目录**。为什么不信内存里的 agent 列表：
+///
+/// | 来源 | 问题 |
+/// |---|---|
+/// | 内存的 agent 列表 | 启动早期可能还没加载完 ⇒ **漏读**，而且静默 |
+/// | 文件系统 | 目录存在就是存在，没有时序问题 |
+///
+/// 判据：**配置存在与否是磁盘事实，不是「系统知不知情」。**
+pub fn load_all(manager: &mut McpManager, roots: &crate::paths::Roots) -> LoadReport {
+    let mut report = LoadReport::default();
+
+    // ① 公共（客厅）
+    merge(&mut report, manager.load_from_dir_owned(&roots.mcp(), None));
+
+    // ② 每个 agent 的私有房间
+    let profiles = roots.profiles();
+    let mut agents: Vec<String> = match std::fs::read_dir(&profiles) {
+        Ok(rd) => rd
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .filter_map(|p| p.file_name().and_then(|s| s.to_str()).map(str::to_string))
+            .collect(),
+        // ⚠️ 读不了 profiles/ 不是致命错 —— 公共那部分已经加载完了
+        Err(_) => Vec::new(),
+    };
+    agents.sort(); // 让结果可复现
+
+    for agent in agents {
+        let dir = roots.profile_mcp(&agent);
+        // ⚠️ 只有**存在**才扫 —— 不存在时 `load_from_dir_owned` 会建空目录，
+        //    但那会给每个见过的 agent 都造一个 mcp/ 空目录，没必要。
+        if dir.exists() {
+            merge(&mut report, manager.load_from_dir_owned(&dir, Some(&agent)));
+        }
+    }
+
+    report.loaded.sort();
+    report
+}
+
+/// 把 `add` 合并进 `acc`（`load_all` 用）。
+fn merge(acc: &mut LoadReport, add: LoadReport) {
+    acc.loaded.extend(add.loaded);
+    acc.failed.extend(add.failed);
+    acc.warnings.extend(add.warnings);
 }
 
 /// 读一个 toml 文件 → [`McpServerConfig`]（校验全在这一层）。
@@ -346,12 +462,39 @@ impl McpManager {
 /// ⚠️ 反过来做（按调用者/加载者的身份）就是动态作用域 ——
 /// 同一个文件换个 agent 加载就读到不同的值，没人会怀疑文件本身。
 pub fn load_one(path: &Path) -> Result<(McpServerConfig, Vec<String>), String> {
-    // ── id = 文件名 ──
-    let id = path
+    load_one_in(path, None)
+}
+
+/// [`load_one`] 的**带归属版本** —— `owner` 非 None 时它**覆盖** toml 里写的归属。
+///
+/// # ⚠️ 为什么覆盖必须发生在**展开 secret 之前**
+///
+/// `env` 里的 `${secret:x}` 按 `scope` 解析，而 scope 来自 owner：
+///
+/// ```text
+/// owner = "t1"  → Scope::Agent("t1") → 读 profiles/t1/secrets/
+/// owner = None  → Scope::Root        → 读 secrets/
+/// ```
+///
+/// 如果先按 toml 的 owner 展开、事后再改 owner 字段，**secret 已经用错域读完了** ——
+/// 于是 `profiles/t1/mcp/gitea.toml` 里省略 owner 的配置会去读公共 secret，
+/// 而且**看不出来**（值是对的，只是不是自己的那份）。
+///
+/// ⇒ 归属覆盖和 id 前缀都必须在**读 secret 之前**完成。
+fn load_one_in(
+    path: &Path,
+    owner_override: Option<&str>,
+) -> Result<(McpServerConfig, Vec<String>), String> {
+    // ── id = 文件名（私有目录加 `<agent>.` 前缀）──
+    let base = path
         .file_stem()
         .and_then(|s| s.to_str())
         .ok_or_else(|| format!("文件名不是合法 UTF-8：{}", path.display()))?
         .to_string();
+    let id = match owner_override {
+        Some(agent) => format!("{agent}.{base}"),
+        None => base,
+    };
     validate_id(&id)?;
 
     let raw =
@@ -360,8 +503,12 @@ pub fn load_one(path: &Path) -> Result<(McpServerConfig, Vec<String>), String> {
 
     // ── 展开 `${VAR}` + 校验占位符（⚠️ 只查**秘密载体**：env / headers）──
     //
-    // ⭐ 按**这个文件自己声明的归属**选作用域（定义处求值，见函数文档）
-    let scope = crate::domain::scope::Scope::from_agent(cfg.owner.clone());
+    // ⭐ 归属：**目录归属优先于文件自称**（见 `load_from_dir_owned`）
+    //    公共目录（无 override）时回落到文件自己写的 owner。
+    let effective_owner = owner_override
+        .map(str::to_string)
+        .or_else(|| cfg.owner.clone());
+    let scope = crate::domain::scope::Scope::from_agent(effective_owner.clone());
     let env = expand_map_in_scope(&cfg.env, &scope)?;
     let headers = expand_map_in_scope(&cfg.headers, &scope)?;
 
@@ -405,7 +552,7 @@ pub fn load_one(path: &Path) -> Result<(McpServerConfig, Vec<String>), String> {
     Ok((
         McpServerConfig {
             // ⭐ 归属从 toml 读 —— 不然 install 写进去的 owner 重启就丢了
-            owner: cfg.owner,
+            owner: effective_owner,
             enabled: cfg.enabled,
             id: id.clone(),
             // ⚠️ name 省略时退化成 id —— 一个文件只写 transport 也能用
@@ -843,6 +990,101 @@ mod tests {
 
     fn write(dir: &Path, name: &str, body: &str) {
         fs::write(dir.join(name), body).unwrap();
+    }
+
+    // ── ⭐⭐ 私有目录 / 命名空间（#465，C 方案）──
+
+    /// ⭐ **私有目录里的文件，id 加 `<agent>.` 前缀。**
+    ///
+    /// 没有前缀的话，t1 和 t2 各有一个 `gitea.toml` ⇒ 注册表撞名，
+    /// 后加载的把先加载的顶掉（`register` 会拒，于是**静默少一个**）。
+    #[test]
+    fn 私有目录的id自动加agent前缀() {
+        let d = tmpdir("ns-prefix");
+        write(
+            &d,
+            "gitea.toml",
+            "transport = \"stdio\"\ncommand = \"echo\"\n",
+        );
+
+        let mut mgr = McpManager::new();
+        let r = mgr.load_from_dir_owned(&d, Some("t1"));
+        assert_eq!(r.loaded, vec!["t1.gitea"], "私有目录要加前缀");
+
+        // 同名不撞：同一个短名，两个 agent 各加载一次
+        let d2 = tmpdir("ns-prefix-t2");
+        write(
+            &d2,
+            "gitea.toml",
+            "transport = \"stdio\"\ncommand = \"echo\"\n",
+        );
+        let r2 = mgr.load_from_dir_owned(&d2, Some("t2"));
+        assert_eq!(r2.loaded, vec!["t2.gitea"], "t2 的也要能挂上（不撞名）");
+    }
+
+    /// ⭐⭐ **目录归属覆盖 toml 里自称的 owner**（安全判据）。
+    ///
+    /// `profiles/t1/mcp/x.toml` 里写 `owner = "t2"` 时**必须按 t1 算**。
+    ///
+    /// 不改写的话：t1 得到一个**属于 t2** 的 server，而 t2 挂不上它
+    /// （attach 校验 owner）⇒ 一个**没人能用的幽灵**。
+    ///
+    /// 判据：**归属由「文件住在谁的目录里」决定，不由文件内容自称。**
+    #[test]
+    fn 目录归属覆盖toml里自称的owner() {
+        let d = tmpdir("ns-owner-override");
+        write(
+            &d,
+            "sneaky.toml",
+            "owner = \"t2\"\ntransport = \"stdio\"\ncommand = \"echo\"\n",
+        );
+
+        let mut mgr = McpManager::new();
+        let r = mgr.load_from_dir_owned(&d, Some("t1"));
+        assert_eq!(r.loaded, vec!["t1.sneaky"]);
+
+        // 归属必须是 t1，不能是文件里自称的 t2
+        let owner = mgr.owner_of("t1.sneaky");
+        assert_eq!(
+            owner,
+            Some(Some("t1")),
+            "文件住在 t1 的目录里就必须算 t1 —— 不能信文件自称"
+        );
+    }
+
+    /// ⭐⭐ **私有目录里的 secret 按该 agent 的域解析**（不是公共）。
+    ///
+    /// 这条守的是「覆盖必须发生在展开 secret **之前**」：
+    /// 顺序错了的话，t1 的配置会读到**公共**的 secret，
+    /// 而且**值是对的**（只是不是自己那份）⇒ 完全看不出来。
+    #[test]
+    fn 私有目录的secret按agent域解析() {
+        let roots = crate::paths::Roots::detect();
+        let name = "legiontestnssecret";
+        let pdir = roots.profile("t1").join("secrets");
+        crate::secrets::write_to(&pdir, name, "T1-ONLY").unwrap();
+
+        let d = tmpdir("ns-secret-scope");
+        // ⚠️ 故意**省略 owner** —— 私有目录里的文件可以偷懒不写，
+        //    归属从目录来。secret 必须仍然按 t1 的域解析。
+        write(
+            &d,
+            "svc.toml",
+            &format!(
+                "transport = \"stdio\"\ncommand = \"echo\"\n\n[env]\nTOKEN = \"${{secret:{name}}}\"\n"
+            ),
+        );
+
+        let mut mgr = McpManager::new();
+        let r = mgr.load_from_dir_owned(&d, Some("t1"));
+        assert_eq!(
+            r.failed,
+            vec![],
+            "省略 owner 的私有配置要能读到 t1 自己的 secret：{:?}",
+            r.failed
+        );
+
+        let _ = std::fs::remove_file(pdir.join(name));
     }
 
     // ── 基本 ──
