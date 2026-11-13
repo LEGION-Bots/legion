@@ -683,3 +683,227 @@ async fn list_没起来的_server_三个字段都是_null() {
         );
     }
 }
+
+// ═══════════════ ⭐⭐ 归属层：attach 校验 owner（#444 阶段 2）═══════════════
+//
+// 这一批守的是 **2026-11-13 那起真事故**：
+//
+//   t1 想用自己的 gitea 身份，给配置改名成 `t1gitea` —— 名字上写着是 t1 的，
+//   但 `action_attach` 只校验 `enabled`，于是 **t2 照样能 attach，拿到的是 t1 的身份**。
+//
+// ⇒ 判据：**归属必须是结构约束，不是命名约定。** 改名 / 换 id / 传参都绕不过去。
+
+/// 造一个「某人的私有 server」，不走 install（避免依赖真命令握手）。
+///
+/// ⚠️ 直接往 manager 里 register —— 这批测的是 **attach 的校验**，
+/// 不是 install 的落盘，两步分开测才不会互相掩盖。
+fn register_private(manager: &Arc<Mutex<McpManager>>, id: &str, owner: Option<&str>) {
+    manager
+        .lock()
+        .unwrap()
+        .register(legion_core::domain::mcp::McpServerConfig {
+            owner: owner.map(String::from),
+            enabled: true,
+            id: id.to_string(),
+            name: id.to_string(),
+            tools_filter: Default::default(),
+            transport: legion_core::domain::mcp::McpTransport::Stdio {
+                // 故意用不存在的程序：这批测**不该把它起来**（起了就说明校验太晚）
+                command: "__legion_owner_test_should_not_spawn__".to_string(),
+                args: vec![],
+                env: vec![],
+            },
+        })
+        .unwrap();
+}
+
+/// 造一个**能真起来**的私有 server（内置 stopwatch，不起外部进程）。
+///
+/// ## ⚠️ 为什么「允许」的用例必须用它，而「拒绝」的用坏命令
+///
+/// `attach` 会 lazy start。所以：
+///
+/// | 用例 | 命令 | 能证明什么 |
+/// |---|---|---|
+/// | **允许**（公共 / 自己） | inprocess stopwatch（真能起来） | 走得通 |
+/// | **拒绝**（别人私有） | 不存在的命令 | 拒绝发生在 start **之前**（否则会变成 Failed 而不是 Stopped） |
+///
+/// 用坏命令去验「允许」只会得到「起不来」——那是另一个 bug，会把归属的判据淹掉。
+fn register_private_runnable(manager: &Arc<Mutex<McpManager>>, id: &str, owner: Option<&str>) {
+    manager
+        .lock()
+        .unwrap()
+        .register(legion_core::domain::mcp::McpServerConfig {
+            owner: owner.map(String::from),
+            enabled: true,
+            id: id.to_string(),
+            name: id.to_string(),
+            tools_filter: Default::default(),
+            transport: legion_core::domain::mcp::McpTransport::InProcess {
+                builtin: "stopwatch".to_string(),
+            },
+        })
+        .unwrap();
+}
+
+/// ⭐⭐ **B1：t2 attach t1 的私有 server ⇒ 必须失败，且说清它是谁的。**
+#[tokio::test]
+async fn b1_别人的私有server挂不上() {
+    let (tool, _reg, manager, _dir) = make("owner-b1", Some("t2"));
+    register_private(&manager, "t1gitea", Some("t1"));
+
+    let err = call(
+        &tool,
+        serde_json::json!({"action": "attach", "id": "t1gitea"}),
+    )
+    .await
+    .expect_err("t2 挂 t1 的私有 server 必须失败");
+
+    // ① 要说清是**谁的** —— 不说的话 agent 只会去猜（改名冒充？换个 id？）
+    assert!(
+        err.contains("t1"),
+        "拒绝时要说出 owner 的名字，否则 agent 会去猜：{err}"
+    );
+    // ② 要说明这是结构约束，不是命名约定
+    assert!(
+        err.contains("私人"),
+        "要说清这是「别人的私人 server」：{err}"
+    );
+    // ③ 要给出路（找用户给你一份），而不是只说「不行」
+    assert!(
+        err.contains("install") || err.contains("用户"),
+        "拒绝时该告诉它该怎么办：{err}"
+    );
+}
+
+/// ⭐⭐ **B1 的加强版：拒绝必须发生在 `start()` 之前。**
+///
+/// ## 为什么这条单独一条
+///
+/// `start()` 有副作用（起进程 / 建连接）。如果校验在 `start()` **之后**，
+/// 报错看起来一样「拦住了」，但那个**不属于你的 server 已经被你拉起来跑着了** ——
+/// 连接建了、成本付了、凭据已经进了那个进程的 env。
+///
+/// ⇒ 判据：拒绝之后**进程没起来**。这里用「命令是个不存在的程序」来验：
+/// 真起来了会变成 `Failed`（有 error），而没起来应该是 `Stopped`。
+#[tokio::test]
+async fn b1_拒绝发生在start之前() {
+    let (tool, _reg, manager, _dir) = make("owner-b1-order", Some("t2"));
+    register_private(&manager, "t1gitea", Some("t1"));
+
+    let _ = call(
+        &tool,
+        serde_json::json!({"action": "attach", "id": "t1gitea"}),
+    )
+    .await;
+
+    let status = manager.lock().unwrap();
+    let s = status.status("t1gitea").expect("server 应该还在注册表里");
+    assert!(
+        matches!(s, legion_core::domain::mcp::McpServerStatus::Stopped),
+        "拒绝必须在 start() 之前 —— 现在状态是 {s:?}，说明先起了进程才报错"
+    );
+}
+
+/// ⭐⭐ **B2：自己的私有 server 能挂上。**
+#[tokio::test]
+async fn b2_自己的server能挂() {
+    let (tool, reg, manager, _dir) = make("owner-b2", Some("t1"));
+    register_private_runnable(&manager, "t1gitea", Some("t1"));
+
+    let out = call(
+        &tool,
+        serde_json::json!({"action": "attach", "id": "t1gitea"}),
+    )
+    .await
+    .expect("自己的 server 应该挂得上");
+    assert_eq!(out["attached"], "t1gitea");
+    assert_eq!(out["agent"], "t1");
+    assert!(
+        reg.lock()
+            .unwrap()
+            .servers_of("t1")
+            .iter()
+            .any(|s| s == "t1gitea"),
+        "注册表里应该有它"
+    );
+}
+
+/// ⭐ **公共的（`owner = None`）谁都能挂。**
+///
+/// ⚠️ 这条守的是 `None` 的语义：**公共（客厅）**，不是「没设置」也不是
+/// 「只有装机者能用」。理解错了，现有所有公共 server 都会静默变成私有物。
+#[tokio::test]
+async fn b1_公共的谁都能挂() {
+    for agent in ["t1", "t2", "t3"] {
+        let (tool, _reg, manager, _dir) = make(&format!("owner-public-{agent}"), Some(agent));
+        register_private_runnable(&manager, "gitea", None);
+
+        let out = call(
+            &tool,
+            serde_json::json!({"action": "attach", "id": "gitea"}),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{agent} 应该能挂公共 server，实际：{e}"));
+        assert_eq!(out["attached"], "gitea");
+    }
+}
+
+/// ⚠️ 归属是**结构约束**：换个 id / 传 `to` 参数都绕不过去。
+///
+/// 这条跟阶段 1 的 `install_的owner来自scope且不认to参数` 是一对：
+/// 那条守「装的时候不认 to」，这条守「挂的时候也不认任何花招」。
+#[tokio::test]
+async fn b1_改名和传参都绕不过归属() {
+    let (tool, _reg, manager, _dir) = make("owner-bypass", Some("t2"));
+    register_private(&manager, "t1gitea", Some("t1"));
+
+    // ① 传 `to` 参数（阶段 1 已经证明 install 不认它，这里证明 attach 也不认）
+    let err = call(
+        &tool,
+        serde_json::json!({"action": "attach", "id": "t1gitea", "to": "t1"}),
+    )
+    .await
+    .expect_err("传 to 不能绕过归属");
+    // ⚠️ 不能只断言 `contains("t1")` —— id 本身就叫 `t1gitea`，
+    //    哪怕根本没做归属校验、只是启动失败，错误里也含 "t1"。那是**假绿**。
+    //    ⇒ 必须断言那句只有归属校验才会说的话。
+    assert!(
+        err.contains("私人"),
+        "必须是归属校验拒绝的，不能是「起不来」冒充的：{err}"
+    );
+    assert!(
+        err.contains("**t1** 的私人"),
+        "要点名 owner 是 t1（不是 id 里那个 t1）：{err}"
+    );
+
+    // ② 换个「看起来像自己的」id —— 没有这个 server，不能靠猜名字通过
+    let err2 = call(
+        &tool,
+        serde_json::json!({"action": "attach", "id": "t2gitea"}),
+    )
+    .await
+    .expect_err("不存在就是不存在");
+    assert!(
+        err2.contains("没有叫"),
+        "不存在的 id 要如实说没有，不能编一个「被拒绝」：{err2}"
+    );
+}
+
+/// ⚠️ 有 scope 但 server 不存在 ⇒ 说「没有」而不是「不是你的」。
+///
+/// 两种错的性质完全不同：前者是「你没装」，后者是「你不许」。
+/// 混了会让 agent 白跑一趟去求权限。
+#[tokio::test]
+async fn owner_不存在的server说没有而不是说不是你的() {
+    let (tool, _reg, _manager, _dir) = make("owner-missing", Some("t1"));
+
+    let err = call(&tool, serde_json::json!({"action": "attach", "id": "nope"}))
+        .await
+        .expect_err("不存在的 server 必须失败");
+    assert!(
+        err.contains("没有叫"),
+        "要说「没有」，不能说成「不属于你」：{err}"
+    );
+    assert!(!err.contains("私人"), "不存在的 server 谈不上归属：{err}");
+}
