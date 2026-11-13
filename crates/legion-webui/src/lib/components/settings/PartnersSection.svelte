@@ -781,11 +781,24 @@
           <!--
             ⚠️ 行用 `Button variant="ghost"` 承载，不是裸 `<button>`（check:tokens 也会拦 `<input>`），
                也不是 `<div role="button">`（键盘要自己写）。
-            ⚠️ `h-auto` 必须显式写 —— Button 基类带 `h-8`，两行内容会被压死。
+
+            ⚠️⚠️ **行高是固定的 `h-[50px]`，不是 `h-auto`**（issue #466）。
+
+            原来写的是 `h-auto`（必须写，否则 Button 基类的 `h-8` 会把两行内容压死），
+            于是行高由内容撑开 ⇒ **有「个性标签」第二行的行比没有的高 10px**
+            （实测 49.98 vs 40），列表看着参差不齐。
+
+            ⚠️ 50 是怎么来的：双行的自然高度 = padding 12 + [ name 18.56 + gap 1
+               + 标签 16.42 ] + border 2 = **49.98**。
+               ⇒ **改字号 / padding / gap 之后这个数要重算**，否则内容会被压。
+
+            ⚠️ 光固定高度不够 —— 第二行还必须**常驻占位**（见下面那个 span），
+               否则无标签的行内容会垂直居中、有标签的贴顶，
+               **名字基线仍然错位**，只是把「行高不齐」换成了「文字位置不齐」。
           -->
           <Button
             variant="ghost"
-            class="h-auto w-full justify-start gap-2.5 px-2 py-1.5 text-left font-normal {selected ===
+            class="h-[50px] w-full justify-start gap-2.5 px-2 py-1.5 text-left font-normal {selected ===
             a.id
               ? 'bg-muted'
               : ''}"
@@ -816,9 +829,20 @@
                   <span class="text-muted-foreground truncate text-[11px]">{a.id}</span>
                 {/if}
               </div>
-              {#if line}
-                <span class="text-muted-foreground truncate text-[11.5px]">{line}</span>
-              {/if}
+              <!--
+                ⚠️⚠️ 这一行**必须常驻**，不能用 `{#if line}` 包起来（issue #466）。
+
+                没设个性底色的 agent，`personalityLine()` 返回**空字符串** ⇒
+                原来的 `{#if line}` 直接把整个 span 跳过，行内容矮 17px。
+
+                现在行高虽然已经用 `h-[50px]` 钉死了，但**空 span 在 grid 里高度是 0**
+                （grid item 会被 blockify，没有 line box 就没有高度）⇒ 不补 `min-h`
+                的话，无标签那行的名字会被 `items-center` 拉到中间，
+                有标签那行的名字贴顶 —— **基线错位**。
+
+                `min-h-4` = 16px ≈ 标签行的 line-height（实测 16.42）。
+              -->
+              <span class="text-muted-foreground min-h-4 truncate text-[11.5px]">{line}</span>
             </div>
           </Button>
         {:else}
