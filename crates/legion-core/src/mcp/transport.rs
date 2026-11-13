@@ -64,6 +64,27 @@ pub trait Transport: Send {
     fn is_alive(&mut self) -> bool {
         true
     }
+
+    /// ⭐ **这个通道底下子进程的 pid**（没有子进程 ⇒ `None`）。
+    ///
+    /// ## 为什么需要它（2026-11-13 实测撞的）
+    ///
+    /// `connect()` 是**阻塞**的（`read_line` 等 server 回应）。一个永远不回应
+    /// 握手的 server（实测：`/bin/sh -c "sleep 600"`）会让
+    /// [`super::manager::start_all`] 卡死 —— 而它用 `thread::scope`，
+    /// **一个线程卡住 = 整批 server 都拿不到 `Ready`**。
+    ///
+    /// 症状极难查：所有 server 都显示 `tools: 0`，看起来像「全都坏了」，
+    /// 实际只有一个是坏的。（实测 2026-11-13 17:03）
+    ///
+    /// ⇒ 超时后调用方需要**能杀掉那个进程**，卡住的 `read_line` 才会返回 EOF、
+    ///   线程才会退出。拿不到 pid 就没法中止，**超时就是假的**。
+    ///
+    /// ⚠️ 默认 `None`：HTTP / InProcess 没有子进程可杀
+    /// （HTTP 请求本来就有自己的超时语义）。
+    fn pid(&self) -> Option<u32> {
+        None
+    }
 }
 
 // ============ stdio ============
@@ -235,6 +256,10 @@ impl Transport for StdioTransport {
 
     fn describe(&self) -> String {
         format!("stdio({})", self.label)
+    }
+
+    fn pid(&self) -> Option<u32> {
+        Some(self.child.id())
     }
 
     /// ⭐ **子进程还在吗** —— 这是「保活重启」的**唯一判据**（#314 批 2）。

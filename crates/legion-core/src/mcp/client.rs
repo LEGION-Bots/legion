@@ -155,6 +155,21 @@ impl McpClient {
         self.transport.describe()
     }
 
+    /// ⭐ **底层通道的子进程 pid**（没有子进程 ⇒ `None`）。
+    ///
+    /// ## 为什么 `start_all` 的超时需要它
+    ///
+    /// `connect()` 是阻塞的（`read_line` 等回应）。**光设一个超时返回是不够的** ——
+    /// 那个卡在 `read_line` 上的线程还在，`thread::scope` 照样 join 不完。
+    ///
+    /// ⇒ 必须拿到 pid、**杀掉进程**，阻塞的读才会拿到 EOF、线程才真退出。
+    ///
+    /// ⚠️ 拿不到 pid 的超时是**假超时**：它只是让调用方早点放弃，
+    ///    `start_all` 该卡还是卡（实测 2026-11-13 17:03 卡了整整 600 秒）。
+    pub fn pid(&self) -> Option<u32> {
+        self.transport.pid()
+    }
+
     fn id(&mut self) -> i64 {
         let id = self.next_id;
         self.next_id += 1;
