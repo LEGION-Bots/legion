@@ -12,6 +12,7 @@
 //! | [`toolset`] | 平台工具集（legion 自己给 agent 的能力，非 MCP） |
 //! | [`mcp`] | MCP / 工作台（**真连接、要 spawn 进程**那一路） |
 //! | [`input`] | 投给 agent 的一条输入（**「谁说的」**：#292 / #276） |
+//! | [`scope`] | ⭐ **作用域**（客厅 / 私人房间）—— mcp 与 secrets 的共享内核（#444） |
 
 pub mod account;
 pub mod agent;
@@ -24,6 +25,7 @@ pub mod input;
 pub mod mcp;
 pub mod mcp_tools;
 pub mod memory_tools;
+pub mod scope;
 pub mod todo;
 pub mod todo_tools;
 pub mod toolset;
@@ -34,6 +36,8 @@ pub mod toolset;
 /// 让调用方写 `legion_core::domain::AgentIdentity` 而不是
 /// `legion_core::domain::agent::AgentIdentity`。
 pub use agent::AgentIdentity;
+/// ⭐ **作用域**（#444）—— 同样 re-export：它是 mcp / secrets / skill 三方共用的原语。
+pub use scope::Scope;
 
 use std::path::PathBuf;
 
