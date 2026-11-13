@@ -1127,3 +1127,184 @@ async fn list_有别人私有时hint说清怎么办() {
         "要告诉它该怎么办（自己装一份），而不是只说「不行」：{hint}"
     );
 }
+
+// ═══════════════ ⭐⭐ install 按 scope 展开 secret（#444 阶段 5）═══════════════
+//
+// 这是整条 #444 的**目标判据**：
+//
+//   t1 install 一个 `env: {TOKEN: "${secret:gitea}"}` 的 server，
+//   应该拿到 **t1 自己的** token，而不是公共那份。
+//
+//   ⚠️ 2026-11-13 之前做不到，于是当天早上我走了两条取巧路：
+//     ① 把 t1 的 token 复制进公共目录（**私人变公共**）
+//     ② 写 wrapper 脚本读私有文件（**绕过 secrets 机制**，而且让 t2 的
+//        server 依赖 t1 家目录里的文件）
+//
+//   这条测试守的就是「这两条取巧路都不再必要」。
+
+/// 造一棵假的 `~/.legion`：根域有一份 `gitea`，t1 房间有一份**不同值**的。
+fn fake_roots_for_secrets(tag: &str) -> (legion_core::Roots, std::path::PathBuf) {
+    let home = tmpdir(tag);
+    let roots = legion_core::Roots::from_home(&home);
+    std::fs::create_dir_all(roots.secrets()).unwrap();
+    let t1dir = roots.profile("t1").join("secrets");
+    std::fs::create_dir_all(&t1dir).unwrap();
+    legion_core::secrets::write_to(&roots.secrets(), "gitea", "PUBLIC-TOKEN").unwrap();
+    legion_core::secrets::write_to(&t1dir, "gitea", "T1-OWN-TOKEN").unwrap();
+    (roots, home)
+}
+
+/// 从 manager 里读某个 server 注册时的 env 值。
+fn registered_env(manager: &Arc<Mutex<McpManager>>, id: &str) -> Vec<(String, String)> {
+    let m = manager.lock().unwrap();
+    for (sid, cfg, _) in m.list() {
+        if sid != id {
+            continue;
+        }
+        if let legion_core::domain::mcp::McpTransport::Stdio { env, .. } = &cfg.transport {
+            return env.clone();
+        }
+    }
+    panic!("注册表里没有 {id}");
+}
+
+/// ⭐⭐ **t1 install ⇒ 读到的是 t1 自己的 token**（私有优先）。
+#[tokio::test]
+async fn install_按agent作用域解析secret_读到自己那份() {
+    let (roots, home) = fake_roots_for_secrets("install-scope-t1");
+    let dir = tmpdir("install-scope-t1-mcp");
+    let manager = Arc::new(Mutex::new(McpManager::new()));
+    let tool = LegionMcpTool::new(
+        Some("t1"),
+        Arc::new(Mutex::new(McpRegistry::new())),
+        Arc::clone(&manager),
+        &dir,
+    )
+    .with_roots(roots);
+
+    let _ = call(
+        &tool,
+        serde_json::json!({
+            "action": "install",
+            "id": "mygitea",
+            "command": "/bin/true",
+            "env": { "GITEA_ACCESS_TOKEN": "${secret:gitea}" }
+        }),
+    )
+    .await;
+
+    let env = registered_env(&manager, "mygitea");
+    let tok = env
+        .iter()
+        .find(|(k, _)| k == "GITEA_ACCESS_TOKEN")
+        .map(|(_, v)| v.clone())
+        .expect("env 里应该有 token");
+
+    assert_eq!(
+        tok, "T1-OWN-TOKEN",
+        "🐛 t1 install 读到的是公共那份（{tok}）—— 那样「用自己的凭据」就又要靠取巧了"
+    );
+
+    // ⚠️ 但**落盘**必须是引用形式，不能是明文
+    let written = std::fs::read_to_string(dir.join("mygitea.toml")).unwrap();
+    assert!(
+        written.contains("${secret:gitea}"),
+        "磁盘上必须是引用形式，否则明文 token 就落在配置里了：{written}"
+    );
+    assert!(
+        !written.contains("T1-OWN-TOKEN"),
+        "明文 token 绝不能写进 toml：{written}"
+    );
+
+    let _ = std::fs::remove_dir_all(&home);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// ⭐ **没有 agent 身份 ⇒ 读公共那份**（人 / 测试 / 探针的默认）。
+///
+/// ⚠️ 这条不是「顺便验一下」，它守的是 `None` 的语义：
+/// 没身份就不该猜「这是谁的」，该老实读客厅那份。
+#[tokio::test]
+async fn install_没有身份时读公共那份() {
+    let (roots, home) = fake_roots_for_secrets("install-scope-none");
+    let dir = tmpdir("install-scope-none-mcp");
+    let manager = Arc::new(Mutex::new(McpManager::new()));
+    let tool = LegionMcpTool::new(
+        None,
+        Arc::new(Mutex::new(McpRegistry::new())),
+        Arc::clone(&manager),
+        &dir,
+    )
+    .with_roots(roots);
+
+    let _ = call(
+        &tool,
+        serde_json::json!({
+            "action": "install",
+            "id": "sharedgitea",
+            "command": "/bin/true",
+            "env": { "GITEA_ACCESS_TOKEN": "${secret:gitea}" }
+        }),
+    )
+    .await;
+
+    let env = registered_env(&manager, "sharedgitea");
+    let tok = env
+        .iter()
+        .find(|(k, _)| k == "GITEA_ACCESS_TOKEN")
+        .map(|(_, v)| v.clone())
+        .unwrap();
+    assert_eq!(tok, "PUBLIC-TOKEN", "没身份就该用公共那份");
+
+    let _ = std::fs::remove_dir_all(&home);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// ⭐ **t2 装的时候读 t2 自己那份**（同一份配置，不同 agent 不同结果）。
+///
+/// 这条跟 `install_按agent作用域解析secret_读到自己那份` 是一对 ——
+/// 只验 t1 的话，「恰好根域和 t1 值一样」也能蒙混过关。
+#[tokio::test]
+async fn install_换个agent读的是它自己那份() {
+    let home = tmpdir("install-scope-t2");
+    let roots = legion_core::Roots::from_home(&home);
+    std::fs::create_dir_all(roots.secrets()).unwrap();
+    for (a, tok) in [("t1", "T1-OWN-TOKEN"), ("t2", "T2-OWN-TOKEN")] {
+        let d = roots.profile(a).join("secrets");
+        std::fs::create_dir_all(&d).unwrap();
+        legion_core::secrets::write_to(&d, "gitea", tok).unwrap();
+    }
+    legion_core::secrets::write_to(&roots.secrets(), "gitea", "PUBLIC-TOKEN").unwrap();
+
+    let dir = tmpdir("install-scope-t2-mcp");
+    let manager = Arc::new(Mutex::new(McpManager::new()));
+    let tool = LegionMcpTool::new(
+        Some("t2"),
+        Arc::new(Mutex::new(McpRegistry::new())),
+        Arc::clone(&manager),
+        &dir,
+    )
+    .with_roots(roots);
+
+    let _ = call(
+        &tool,
+        serde_json::json!({
+            "action": "install",
+            "id": "t2gitea",
+            "command": "/bin/true",
+            "env": { "GITEA_ACCESS_TOKEN": "${secret:gitea}" }
+        }),
+    )
+    .await;
+
+    let env = registered_env(&manager, "t2gitea");
+    let tok = env
+        .iter()
+        .find(|(k, _)| k == "GITEA_ACCESS_TOKEN")
+        .map(|(_, v)| v.clone())
+        .unwrap();
+    assert_eq!(tok, "T2-OWN-TOKEN", "t2 该用自己那份");
+
+    let _ = std::fs::remove_dir_all(&home);
+    let _ = std::fs::remove_dir_all(&dir);
+}
