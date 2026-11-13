@@ -13,6 +13,7 @@
   import { hotkeyTip } from "$lib/hotkeys/hotkeyTip";
   import * as InputGroup from "$lib/components/ui/input-group/index.js";
   import AgentAvatar from "./AgentAvatar.svelte";
+  import AgentName from "./AgentName.svelte";
   import { getAvatarPrefs } from "$lib/appearance/avatar-prefs.svelte";
   import { buttonVariants } from "$lib/components/ui/button/index.js";
   import { cn } from "$lib/utils.js";
@@ -41,8 +42,18 @@
     panelOpen,
     onTogglePanel,
     turnStartOf,
+    memoryCount,
   }: {
     agent: Agent | null;
+    /**
+     * ⭐ 当前 agent 的记忆条数（issue #443）—— 标题栏名字后面的 `Lv.N`。
+     *
+     * ⚠️ **由上层给**（`ChatPane` 不碰 workbench store），
+     *    跟 `agent` / `onSend` 同一个纪律：组件层不知道数据从哪来。
+     *
+     * `undefined` = 不知道 ⇒ **不显示 Lv**（不编 Lv.0）。
+     */
+    memoryCount?: number;
     /** ⭐ 加载更老的聊天记录 —— 返回插入了几条（位置补偿由 `ChatView` 自己做） */
     loadOlder?: () => Promise<{ inserted: number } | null>;
     /** 还有没有更老的 */
@@ -344,9 +355,15 @@
         跑起来之后，最新那条消息的头像会 thinking → happy，
         比盯一个顶栏小图标直观得多。
       -->
-      <span class="text-[length:var(--fs-name)] font-[var(--fw-medium)] text-[color:var(--text-1)]"
-        >{agent.name}</span
-      >
+      <!--
+        ⭐ **名字走 `AgentName`**（issue #443）—— 全应用唯一的名字出口。
+        等级跟着名字走，所以聊天标题栏也自动有了。
+      -->
+      <AgentName
+        name={agent.name}
+        count={memoryCount}
+        class="text-[length:var(--fs-name)] font-[var(--fw-medium)] text-[color:var(--text-1)]"
+      />
       <!-- ⚠️ **三态**，不是二态（2026-10-24）：
            真扫 profile 拿到的 `online` 是 `undefined` —— **我们不知道它在线否**。
            这时**什么都不显示**，而不是显示"离线"。

@@ -79,6 +79,8 @@
   import { Badge } from "$lib/components/ui/badge/index.js";
   import { Plus, X, ChevronLeft, Pencil, User } from "@lucide/svelte";
   import AgentAvatar from "$lib/components/AgentAvatar.svelte";
+  import AgentName from "$lib/components/AgentName.svelte";
+  import { levelFromCount } from "$lib/agent/level";
   import AvatarPickerDialog from "./AvatarPickerDialog.svelte";
 
   /**
@@ -800,9 +802,15 @@
             <AgentAvatar avatar={a.avatar} fallback={avatarOf(name)} size={26} />
             <div class="grid min-w-0 flex-1 gap-px">
               <div class="flex min-w-0 items-baseline gap-1.5">
-                <span class="truncate text-[13px] {selected === a.id ? 'font-medium' : ''}"
-                  >{name}</span
-                >
+                <!--
+                  ⭐ 名字走 `AgentName`（issue #443）—— 等级跟名字绑在一起。
+                  ⚠️ 这里**不用** `hideLevel`：列表是「看谁多大了」的地方之一。
+                -->
+                <AgentName
+                  name={name}
+                  count={wb.growth[a.id] ?? undefined}
+                  class="text-[13px] {selected === a.id ? 'font-medium' : ''}"
+                />
                 <!-- ⚠️ 昵称跟 id 相同 ⇒ 不重复显示 id（"adai adai" 是噪音） -->
                 {#if a.nickname && a.nickname !== a.id}
                   <span class="text-muted-foreground truncate text-[11px]">{a.id}</span>
@@ -1093,7 +1101,12 @@
                 title={t().settings.renameHint}
                 onclick={() => startRename(detail)}
               >
-                {name}
+                <!--
+                  ⚠️ 这里是**重命名入口**（点了变输入框）⇒ `hideLevel`。
+                  等级放在它旁边会跟「铅笔图标 + hover 变输入框」抢位置，
+                  而等级在同一个面板的下方（经验条那块）已经有了。
+                -->
+                <AgentName name={name} count={wb.growth[detail.id] ?? undefined} hideLevel />
                 <Pencil class="size-3 opacity-0 transition-opacity group-hover:opacity-60" />
               </Button>
             {/if}
@@ -1103,6 +1116,58 @@
             {/if}
           </div>
         </div>
+
+        <!--
+          ⭐⭐ **等级 / 经验条**（issue #443，2026-11-13 煊定）
+
+          > 我认为经验条只出现在详情页就行了。
+
+          ## 为什么只在详情页
+          侧栏已经有了 `Lv.N`（名字后面的小字）—— 那是「看一眼谁多大」。
+          而经验条是**细看**的东西（还差多少、进度几成），
+          侧栏那一行（名字 + murmur 两行）根本放不下。
+
+          ## 数据是 `wb.growth[detail.id]`
+          `undefined` / `null` = **不知道** ⇒ **整块不渲染**。
+          ⚠️ 不能画成 0% —— 那等于说「它一条记忆都没有」，而可能是读失败了。
+        -->
+        {#if wb.growth[detail.id] !== undefined && wb.growth[detail.id] !== null}
+          {@const count = wb.growth[detail.id] as number}
+          {@const lv = levelFromCount(count)}
+          <div class="mb-3 flex flex-col gap-1.5" data-testid="partner-growth">
+            <div class="flex items-baseline justify-between gap-2">
+              <span class="text-[13px] font-medium" data-testid="growth-level">Lv.{lv.level}</span>
+              <!--
+                ⚠️ `tabular-nums`：数字变化时不能抖（跟 AgentName 里同一个理由）
+                ⚠️ 用「还差 N 条」而不是只给进度百分比 —— 具体的数给人确定感，
+                   百分比是给「感觉」的。
+              -->
+              <span class="text-muted-foreground text-[11.5px] tabular-nums">
+                {t().settings.growthAmount(count, lv.nextFloor, lv.remaining)}
+              </span>
+            </div>
+            <!--
+              ⚠️ 进度条用 `--accent`（品牌暖橙，跟选中环同一个色）
+                 —— 别抄 `#f5a524` 那种解析后的值，抄了就失去换肤能力。
+
+              `role="progressbar"` + aria 值：屏幕阅读器能读出来。
+              视觉上是两条 div，语义上必须是一个进度条。
+            -->
+            <div
+              class="bg-muted h-1.5 w-full overflow-hidden rounded-full"
+              role="progressbar"
+              aria-valuenow={Math.round(lv.progress * 100)}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-label={t().settings.growthBar}
+            >
+              <div
+                class="bg-[var(--accent)] h-full rounded-full transition-[width] duration-500"
+                style="width: {Math.round(lv.progress * 100)}%"
+              ></div>
+            </div>
+          </div>
+        {/if}
 
         <!-- 四轴逐行 —— 把卡片宽度用起来（堆在左上角会像「内容没加载完」） -->
         <div class="flex flex-col">

@@ -1181,6 +1181,35 @@ export interface Commands {
   };
 
   /**
+   * ⭐ **每个 agent 攒了多少条记忆**（issue #443）—— 「等级 / 经验条」的数据源。
+   *
+   * # 为什么不能另开一条「去打开 redb 数一下」的实现
+   *
+   * `memory.redb` **有文件锁**，agent 活着时已经被持有 ——
+   * 从外面再 open 一次就是 `Database already open. Cannot acquire lock.`。
+   * ⇒ 只能走 host 里已经持有的那个查询面
+   * （`LegionMemoryView::rem_count()`，跟 `memory_status` 工具同一个方法）。
+   *
+   * # `count: null` 是「不知道」，不是 0
+   *
+   * | 值 | 含义 | 界面 |
+   * |---|---|---|
+   * | `number` | 数出来了（含 0 —— 新 agent 确实是 0 条） | 显示 `Lv.N` |
+   * | **`null`** | **不知道**（还没 create / 数失败） | **只显示名字，不显示 Lv** |
+   *
+   * ⚠️ 编一个 Lv.0 等于告诉用户「它一条记忆都没有」，而那可能是假的。
+   *
+   * # 只有本进程 create 过的 agent 才有数
+   *
+   * ⇒ 调它之前先 `agentPrewarm`（否则大部分 agent 是 `null`）。
+   */
+  agentGrowth: {
+    args: Record<string, never>;
+    /** `count: null` = 不知道。见上表。 */
+    result: { id: string; count: number | null }[];
+  };
+
+  /**
    * ⭐ **告诉平台：用户现在在看哪个 agent**（issue #145 §9.2）。
    *
    * # 为什么这个状态归 Rust 管

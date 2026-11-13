@@ -692,6 +692,11 @@ export const zh = {
     personalitySection: "个性底色",
     personalityDesc: "挑几笔就好。不选也行 —— 让它自己长。",
     notSet: "不预设",
+    /** ⭐ 经验条的 aria-label（issue #443）—— 屏幕阅读器读它，不是可见文案 */
+    growthBar: "记忆成长进度",
+    /** ⭐ 经验条的数值（issue #443）：`136 / 160 条（还差 24）` */
+    growthAmount: (count: number, next: number, remaining: number) =>
+      remaining > 0 ? `${count} / ${next} 条（还差 ${remaining}）` : `${count} / ${next} 条`,
 
     /* 四个轴 */
     axisExpressiveness: "表达量",

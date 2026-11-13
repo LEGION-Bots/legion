@@ -348,6 +348,14 @@ impl AgentService {
         self.host.set_active_agent(agent_id);
     }
 
+    /// ⭐ 每个 agent 攒了多少条记忆（issue #443）—— **只转发，不判断**。
+    ///
+    /// 数数走的是 host 里已经持有的那个查询面（`LegionMemoryView::rem_count()`），
+    /// 不是另开一条去开 `memory.redb` 的路 —— 那会撞文件锁。详见 `agent_growth`。
+    pub fn memory_counts(&self) -> Vec<(String, Option<usize>)> {
+        self.host.memory_counts()
+    }
+
     /// 确保这个 agent 已经建好（**幂等**：建过就跳过）。
     ///
     /// # ⚠️ 为什么 create 要带 sink
@@ -771,6 +779,43 @@ pub async fn agent_prewarm(
     })
     .await
     .map_err(|e| format!("预创建任务异常退出：{e}"))?
+}
+
+/// ⭐ **每个 agent 攒了多少条记忆**（issue #443）—— 「等级 / 经验条」的数据源。
+///
+/// # 返回形状：`{ id, count }[]`
+///
+/// `count: None` = **不知道**（那个 agent 还没 create，或者数失败）。
+/// ⚠️ **不要把 `None` 当成 0 显示成 Lv.0** —— 「还没记忆」和「读不出来」是两件事。
+/// 前端应当：`undefined` ⇒ **只显示名字，不显示等级**。
+///
+/// # ⚠️ 为什么不能另开一条「去数一下」的实现
+///
+/// `memory.redb` 有文件锁，agent 活着时已经被持有 ——
+/// 从外面再 `open` 一次就是 `Database already open. Cannot acquire lock.`。
+/// ⇒ 必须走 host 里已经持有的那个查询面
+/// （`memory_counts()` → `LegionMemoryView::rem_count()`，
+///  跟 `memory_status` 工具用的是同一个方法）。
+///
+/// # 只有本进程 create 过的 agent 才有数
+///
+/// 所以前端要在 **`agentPrewarm` 之后** 再调这个 —— 否则还没开场的就是空。
+#[tauri::command]
+pub fn agent_growth(state: tauri::State<'_, AgentState>) -> Result<Vec<AgentGrowth>, String> {
+    let svc = state.get()?;
+    Ok(svc
+        .memory_counts()
+        .into_iter()
+        .map(|(id, count)| AgentGrowth { id, count })
+        .collect())
+}
+
+/// `agent_growth` 的一条："这个 agent 有多少条记忆"。
+#[derive(serde::Serialize)]
+pub struct AgentGrowth {
+    pub id: String,
+    /// `None` = 不知道（没 create / 读失败）。**不是 0**。
+    pub count: Option<usize>,
 }
 
 /// 发一条用户消息 —— **立刻返回**，不等 agent 跑完。

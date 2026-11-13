@@ -457,6 +457,11 @@ export const en: Messages = {
     personalitySection: "Personality",
     personalityDesc: "Pick a few strokes. Leaving them unset is fine — let it grow.",
     notSet: "Not set",
+    /** aria-label for the growth bar (issue #443) — screen readers only */
+    growthBar: "Memory growth progress",
+    /** Growth bar numbers (issue #443): `136 / 160 memories (24 to go)` */
+    growthAmount: (count: number, next: number, remaining: number) =>
+      remaining > 0 ? `${count} / ${next} memories (${remaining} to go)` : `${count} / ${next} memories`,
 
     axisExpressiveness: "Expressiveness",
     axisThinking: "Thinking",

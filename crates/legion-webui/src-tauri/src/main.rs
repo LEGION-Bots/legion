@@ -1154,6 +1154,8 @@ fn main() {
             update_agent_avatar,
             // ⭐ agent（2026-10-24）—— 发消息 + 读忙闲
             agent_cmds::agent_prewarm,
+            // ⭐ 等级 / 经验条（issue #443）—— 每个 agent 攒了多少条记忆
+            agent_cmds::agent_growth,
             // ⭐ 感知层（issue #145 §9.2）—— 告诉平台「用户在看哪个 agent」
             agent_cmds::set_active_agent,
             agent_cmds::agent_submit_message,

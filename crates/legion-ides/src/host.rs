@@ -407,6 +407,28 @@ struct Entry {
     /// ⚠️ 用 `Arc` 包着：`AgentRuntime` 不是 `Clone`（内含 `JoinHandle`），
     /// 而 `submit` 要在**锁外**调（持锁调外部方法容易埋死锁）。
     runtime: Arc<AgentRuntime>,
+    /// ⭐ **记忆的只读视图**（issue #443，2026-11-13）—— 给「等级/经验条」用。
+    ///
+    /// ## 为什么存它
+    ///
+    /// 平台要数「这个 agent 攒了多少条记忆」（`rem_count()`），而
+    /// **不能从进程外部去开 `memory.redb` 数** —— redb 有文件锁，
+    /// agent 活着时它已经被持有，再开一次就是
+    /// `Database already open. Cannot acquire lock.`
+    ///
+    /// 所以必须**走实例里的查询面**（就是 `memory_status` 工具用的那个）。
+    /// 而 `open_memory_full` 拿到的 view 原来被 move 进装配流程就丢了 ——
+    /// 这里留一份把手。
+    ///
+    /// ## 为什么存一份是安全的
+    ///
+    /// `LegionMemoryView` 内部**只有一个 `Arc<dyn MemoryQuery>`**，Clone 是廉价的。
+    /// 而且它**只有读方法**（写方法在类型上根本不存在）
+    /// ⇒ 平台多拿一份也拿不到写能力，作不到「平台替 agent 改记忆」。
+    ///
+    /// ⚠️ 别为了方便把它换成 `Arc<GnmMemory>` —— 那等于把 `append_rem` /
+    ///    `write_self` 一起交给平台。
+    memory: crate::memory_view::LegionMemoryView,
 }
 
 /// 「怎么给一个 agent 造 LLM 客户端」—— 抽成可注入的，**主要为了测试**。
@@ -889,6 +911,45 @@ impl IdesAgentHost {
         self.active_agent.active_agent_id()
     }
 
+    /// ⭐ **每个 agent 攒了多少条记忆**（issue #443）—— 「等级 / 经验条」的数据源。
+    ///
+    /// ## 为什么走这里，而不是另开一条「去数一下」的路
+    ///
+    /// `memory.redb` **有文件锁**，agent 活着时它已经被持有 ——
+    /// 从外面再 `open` 一次就是 `Database already open. Cannot acquire lock.`。
+    /// 所以必须**走实例里已经持有的那个查询面**
+    /// （`LegionMemoryView::rem_count()` → `Arc<dyn MemoryQuery>`，
+    ///  跟 `memory_status` 工具用的是同一个方法）。
+    ///
+    /// ## 为什么返回 `(id, Option<usize>)` 而不是只返回数
+    ///
+    /// `None` = **不知道**（这个 agent 还没 create，或者数失败了）。
+    ///
+    /// ⚠️ 不能把 `None` 在开成 0 —— 「新 agent 还没记忆」和「读不出来」
+    /// 是两件事，前者是真实状态，后者是错误。编成 0 会让界面显示 Lv.0，
+    /// 而实际可能是个几百条条的老 agent 读挂了。
+    ///
+    /// ⚠️ 只返回**本进程 create 过的** agent —— 没 create 的没有 Entry，
+    /// 也就没有把手。这是诚实的（前端拿到 `None` 就不显示 Lv）。
+    /// 若要「全部 agent 都有 Lv」，得先把预创建接回去（`agentPrewarm`）。
+    pub fn memory_counts(&self) -> Vec<(String, Option<usize>)> {
+        let guard = self.lock();
+        guard
+            .iter()
+            .map(|(id, e)| {
+                // ⚠️ 单条读数失败不能拖垮整批 —— 其他 agent 的等级还是得显示。
+                let count = match e.memory.rem_count() {
+                    Ok(n) => Some(n),
+                    Err(err) => {
+                        tracing::warn!(agent = %id, %err, "数记忆条数失败（该 agent 的等级暂不显示）");
+                        None
+                    }
+                };
+                (id.clone(), count)
+            })
+            .collect()
+    }
+
     /// 有没有别的 agent 已经占了这个 home？
     ///
     /// 判据用**路径相等**（不做 canonify）：
@@ -1050,7 +1111,10 @@ impl AgentHost for IdesAgentHost {
                 system_prompt: system_prompt_for(spec),
                 memory: opened.memory,
                 // ⭐ 记忆工具的只读视图（`Some` ⇒ 装 recall_memory / read_memory / memory_status）
-                memory_view: Some(opened.view),
+                //
+                // ⚠️ `clone()` 在这里是**必须的**，不是浪费：原值要往下交给
+                //    `Entry`（给「等级」数条数用）。内部只有一个 `Arc`，clone 是廉价的。
+                memory_view: Some(opened.view.clone()),
                 events: event_sink, // 事件过审计
                 // ⭐ 身份从这直接进去（issue #222）：`id` / `home` / `workspace` 一起，
                 //    不再「只挑 workspace」⇒ 工具层永远问得到「我是谁」
@@ -1208,6 +1272,7 @@ impl AgentHost for IdesAgentHost {
             Entry {
                 home: spec.home().to_path_buf(),
                 runtime: Arc::new(maintenance),
+                memory: opened.view,
             },
         );
 

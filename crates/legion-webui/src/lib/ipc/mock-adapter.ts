@@ -338,6 +338,29 @@ export const mockHandlers: MockHandlers = {
     /* no-op：快通道没有真内核可建 */
   },
 
+  /**
+   * 等级 / 经验条的数据（issue #443）。
+   *
+   * ⚠️ 快通道里**得给真数据**，不能返回空数组 —— 空的话等级永远不显示，
+   *    那等于这个功能在 dev 里看不见（也就白测了）。
+   *
+   * ⇒ 给每个 mock agent 一个**不同**的固定条数（涵盖 Lv.0 / 几个中间档），
+   *    这样能看到「有等级 / 没等级」两态，也能看到数字宽度变化。
+   */
+  agentGrowth: async () => {
+    const counts: Record<string, number> = {
+      adai: 136, // Lv.3（跟真实 t3 一个量级）
+      er: 42, // Lv.2
+      alex: 8, // Lv.0（还没到 Lv.1）
+    };
+    return mockDiscovered.map((a) => ({
+      id: a.id,
+      // ⚠️ 没有 mock 数据的 agent 返回 null（= 不知道），
+      //    顺便把「不带 Lv」那条分支也覆盖到。
+      count: counts[a.id] ?? null,
+    }));
+  },
+
   // ⭐ 感知层（issue #145 §9.2）：记录「用户在看谁」。
   //
   // ⚠️ **必须是真记录，不能是纯 no-op。**
