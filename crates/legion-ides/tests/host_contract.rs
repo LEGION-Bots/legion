@@ -555,6 +555,84 @@ mod prompt {
     use legion_core::domain::{Expressiveness, Personality, Posture, Temperament, Thinking};
     use std::path::PathBuf;
 
+    // ── ⭐⭐ 本体里有 secrets/（#438）──
+    //
+    // 判据（照 issue A1~A4）：
+    //   A1 有 —— prompt 里出现 `secrets/`
+    //   A2 对不对 —— 措辞对「空目录 / 没有这个目录」都成立
+    //   A3 不越界 —— 不硬编码任何**密钥文件名**
+    //   A4 哨兵不红 —— sensing 那条 forbidden 用例还绿
+
+    /// A1：**说了**。
+    #[test]
+    fn whereabouts_提到本体里有_secrets() {
+        let prompt = legion_ides::system_prompt_for_test(&spec_with(None));
+        assert!(
+            prompt.contains("secrets/"),
+            "agent 不知道自己有钥匙 —— 它不会 ls 一个不知道该有东西的目录：{prompt}"
+        );
+    }
+
+    /// A2：**措辞对「没有这个目录」也成立** —— 必须是「可能有」。
+    ///
+    /// 老 profile 可以压根没建过 `secrets/`。说「里面有钥匙」就成了谎言，
+    /// 而 agent 会发现目录不存在、于是不信整段「你在哪」。
+    #[test]
+    fn whereabouts_的_secrets_措辞是可能有而不是一定有() {
+        let prompt = legion_ides::system_prompt_for_test(&spec_with(None));
+        assert!(
+            prompt.contains("可能"),
+            "必须说「可能有」—— 「有」在空 profile 上就是假话：{prompt}"
+        );
+    }
+
+    /// A3：**不硬编码密钥文件名**。
+    ///
+    /// `secrets/` 是用户可写的，名字由用户定（今天 `gitea`，明天可能是别的）。
+    /// 写死一个名字 ⇒ 用户加第二把钥匙时没人知道。
+    ///
+    /// ⚠️ 这里断言的是「不出现**具体的密钥名**」，不是「不出现 secrets 这个词」。
+    #[test]
+    fn whereabouts_不硬编码密钥文件名() {
+        let prompt = legion_ides::system_prompt_for_test(&spec_with(None));
+
+        // ⚠️ 只看**我加的那一段**，不是整个 prompt。
+        //
+        // 一开始我把断言打在全文上，结果 `ssh` 命中了 —— 那是**既有的**
+        // 「`~/.ssh` 这类地方，动了就是事故」那句（在讲「别去」，不是在举钥匙的例子）。
+        // ⇒ 断言范围过宽 = 假阳性。要精确到「描述 secrets 的那几句」。
+        let seg_start = prompt.find("`secrets/` 里可能").expect("这段必须存在");
+        let seg_end = prompt[seg_start..]
+            .find("\n·")
+            .map(|i| seg_start + i)
+            .unwrap_or(prompt.len());
+        let seg = &prompt[seg_start..seg_end];
+
+        for name in ["gitea", "openai", "ssh", "github", "密码"] {
+            assert!(
+                !seg.to_lowercase().contains(name),
+                "secrets 那段里出现了具体名字 {name:?} —— 名字是用户给的，写死就漂：\n{seg}"
+            );
+        }
+    }
+
+    /// A4 的实体：**说清「跟公共那把不同」**。
+    ///
+    /// 不说的话 agent 会去翻 `~/.legion/mcp/*.toml` 找 token，
+    /// 或者反过来以为改了这儿 MCP 就跟着变。
+    #[test]
+    fn whereabouts_说清自己的钥匙跟公共的不同() {
+        let prompt = legion_ides::system_prompt_for_test(&spec_with(None));
+        assert!(
+            prompt.contains("公共"),
+            "要说清「跟公共那把不同」，否则会去翻 mcp 配置找：{prompt}"
+        );
+        assert!(
+            prompt.contains("你自己的"),
+            "要说清这把是「你自己的」—— 归属是这条的全部意义：{prompt}"
+        );
+    }
+
     fn spec_with(personality: Option<Personality>) -> AgentSpec {
         AgentSpec::new(
             AgentIdentity {

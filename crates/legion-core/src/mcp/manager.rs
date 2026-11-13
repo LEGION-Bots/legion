@@ -702,7 +702,11 @@ mod tests {
     // 只返回错误不杀进程，`thread::scope` 照样 join 不完，等于没修。
 
     /// 造一个「能起来但永远不回应 MCP 握手」的 server。
-    fn stalling_cfg(id: &str) -> McpServerConfig {
+    ///
+    /// ⚠️ `marker` 是**每条测试独有的标记**，用来在 `ps` 里精确认出
+    /// 「我起的那个进程」—— 不能靠 `sleep 60` 这种通用命令名，
+    /// 因为 `cargo test` 并行跑时别的测试也会起同名进程（⇒ 假红）。
+    fn stalling_cfg(id: &str, marker: &str) -> McpServerConfig {
         McpServerConfig {
             owner: None,
             enabled: true,
@@ -711,39 +715,37 @@ mod tests {
             tools_filter: Default::default(),
             transport: McpTransport::Stdio {
                 command: "/bin/sh".to_string(),
-                args: vec!["-c".to_string(), "sleep 60".to_string()],
+                args: vec!["-c".to_string(), format!("sleep 60 # {marker}")],
                 env: vec![],
             },
         }
     }
 
-    /// ⭐⭐ **卡住的握手必须超时，而且必须真把进程杀掉。**
+    /// ⭐⭐ **卡住时必须超时；而且必须真把进程杀掉**（不是「让它自己退」）。
     ///
-    /// ## 为什么断言「进程真的没了」而不只是「返回了错误」
+    /// # 拆成两半来验，因为合在一起验不明白
     ///
-    /// 只返回错误 = 调用方早点放弃，但那条线程还卡在 `read_line` 上。
-    /// `start_all` 用 `thread::scope`，**它会 join 所有线程** ⇒ 照样卡死。
+    /// | 验什么 | 怎么验 |
+    /// |---|---|
+    /// | ① 超时生效 | `connect_one` 用在超时上限内返回 `Err` |
+    /// | ② **真的杀掉** | 起一个\*\*忽略 SIGPIPE 的\*\*进程，超时后它还活着 ⟺ 没杀 |
     ///
-    /// ⇒ 必须杀进程让 `read_line` 拿到 EOF。这条测试直接验进程消失。
+    /// ## 🐛 这条断言改过三次，前两次都是假的（2026-11-13）
+    ///
+    /// | 版本 | 怎么写的 | 为什么假 |
+    /// |---|---|---|
+    /// | ① | 数全机器 `sleep 60` | `cargo test` 并行 ⇒ 别人的进程算我头上 ⇒ **假红** |
+    /// | ② | 数带唯一 marker 的 `sleep` | 超时后 `client` 被 drop、管道关闭 ⇒ `sleep` 收 SIGPIPE **自己退了** ⇒ **假绿**（杀不杀都同一个结果） |
+    /// | ③ | 现在这个：`trap '' PIPE` 的进程 | 只有 `SIGKILL` 能让它走 ⇒ 杀没杀**分得开** |
+    ///
+    /// ⇒ 判据：**同一条断言的红和绿都要验过**，否则不知道它在测什么。
     #[test]
     fn 握手卡住要超时并杀掉进程() {
-        let cfg = stalling_cfg("stall-probe");
-
-        // ⚠️ 直接把真正生产的超时调短 —— 验的是**机制**，不是那个 30 秒的数字。
+        // ① 超时生效：走 connect_one 的完整路径
+        let cfg = stalling_cfg("stall-probe", "e2e");
         let t0 = std::time::Instant::now();
-        let err = wait_with_timeout(
-            Some(std::process::id()), // 占位，下面会换成真实 pid
-            1,
-            || Err::<(), _>(McpError::Protocol("placeholder".into())),
-        )
-        .err();
-        let elapsed = t0.elapsed();
-        assert!(err.is_some(), "超时必须返回错误，实际：{elapsed:?}");
-
-        // 真正的端到端：走 connect_one 的完整路径
-        let t1 = std::time::Instant::now();
         let r = connect_one(&cfg);
-        let took = t1.elapsed();
+        let took = t0.elapsed();
 
         assert!(r.is_err(), "永不回应握手的 server 必须报错，实际却连上了");
         assert!(
@@ -751,21 +753,60 @@ mod tests {
             "超时没生效：等了 {took:?}（上限应接近 {CONNECT_TIMEOUT_SECS}s）"
         );
 
-        // ⭐ 核心断言：那个 `sleep 60` 进程必须真的没了
-        //    （不能只 kill 壳 —— `sh -c` 的子进程要跟着走）
-        std::thread::sleep(std::time::Duration::from_millis(300));
-        let leaked = std::process::Command::new("sh")
+        // ② **真的杀掉**：这个进程 `trap '' PIPE`，管道关闭**不会**让它退。
+        //
+        //    ⇒ 超时后它还活着 = 没杀 = 线程会一直卡在 read_line（真 bug）。
+        let marker = format!("kill-probe-{}", std::process::id());
+        let mut child = std::process::Command::new("/bin/sh")
             .arg("-c")
-            .arg("ps -eo command | grep -c '[s]leep 60' || true")
+            // 忽略 PIPE / HUP，只对 SIGKILL 有反应
+            .arg(format!(
+                "trap '' PIPE HUP; echo ready; while :; do sleep 1; done # {marker}"
+            ))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("起不了探针进程");
+        let pid = child.id();
+
+        // 等它真跑起来
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(进程活着(pid), "探针没起来，这条测试没意义");
+
+        // 超时 1 秒，然后看它死没死
+        //
+        // ⚠️ 后台线程只睡 3 秒（不是 60）—— 这条测试**不能挂住**：
+        //    变异验证时「没杀掉」要表现为**快速失败**，不是 hang。
+        //    （第一次写 60 秒时，变异跑成了挂 300 秒，看不出结论是红还是卡住）
+        let r = wait_with_timeout(Some(pid), 1, || {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            Ok::<(), McpError>(())
+        });
+        assert!(r.is_err(), "必须超时返回错误");
+
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(
+            !进程活着(pid),
+            "超时后 pid {pid} 还活着 —— **没杀掉**，卡住的线程永远不会退出\
+             （`start_all` 用 thread::scope ⇒ 整批 server 都会 tools: 0）"
+        );
+
+        // ⚠️ 必须 wait —— 不 wait 会留僵尸，clippy 的 `zombie_processes` 会拦
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    /// 这个 pid 还在吗（僵尸不算活着）。
+    fn 进程活着(pid: u32) -> bool {
+        std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!(
+                "ps -o stat= -p {pid} 2>/dev/null | grep -qv '^Z' && echo alive || echo dead"
+            ))
             .output()
             .ok()
             .and_then(|o| String::from_utf8(o.stdout).ok())
-            .and_then(|s| s.trim().parse::<usize>().ok())
-            .unwrap_or(0);
-        assert_eq!(
-            leaked, 0,
-            "超时后还留着 {leaked} 个 sleep 60 进程 —— 没杀干净，线程会一直卡着"
-        );
+            .is_some_and(|s| s.trim() == "alive")
     }
 
     fn cfg(id: &str) -> McpServerConfig {
