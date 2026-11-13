@@ -307,6 +307,32 @@ impl LegionMcpTool {
             .lock()
             .map(|m| m.list().iter().any(|(existing, _, _)| *existing == id))
             .unwrap_or(false);
+
+        // ⚠️⚠️ **落盘用引用形式，注册用展开后的** —— 两者不能是同一份
+        //
+        // | 位置 | 该是什么 | 为什么 |
+        // |---|---|---|
+        // | 磁盘 toml | `"${secret:t1gitea}"` | 配置可以到处飞，真值只留在原地 |
+        // | 内存 config | 真值 | 起进程要真值，它是 `Command::env()` 的参数 |
+        //
+        // 🐛 2026-11-13：这里原来只写了一行 `write_toml_atomic(&path, &config)`，
+        //    然后拿**同一份** `config` 去 `register` —— 磁盘对了，内存错了。
+        //    后果：进程 env 里是字面量 `${secret:t1gitea}`（17 字符），
+        //    gitea-mcp 报 `invalid token`，**必须重启 legion 才好**
+        //    （重启走 `load_one`，它天然会展开）。
+        //
+        // ⚠️ 展开失败（secret 文件不存在 / 名字不合法 / 展开后还是占位符）
+        //    必须**在写盘之前**就报错 —— 否则磁盘上留一份装不起来的配置，
+        //    而 agent 只看到「注册失败」，不知道该去修哪里。
+        let runtime_config = legion_core::mcp::loader::expand_secrets(&config).map_err(|e| {
+            anyhow::anyhow!(
+                "env / headers 里的引用展开失败，**没有写盘**：{e}\n\
+                 \n\
+                 ⚠️ `${{secret:名字}}` 读的是 `~/.legion/secrets/名字`。\n\
+                 先确认那个文件在、内容非空，再重试 install。"
+            )
+        })?;
+
         write_toml_atomic(&path, &config)?;
 
         // ── 注册 + 起进程 ──
@@ -324,7 +350,7 @@ impl LegionMcpTool {
             mgr.shutdown(&id).ok();
             mgr.unregister(&id);
         }
-        mgr.register(config.clone()).map_err(|e| {
+        mgr.register(runtime_config).map_err(|e| {
             // ⚠️ 这里失败时配置**已经写盘了** —— 必须说清文件在哪，
             //    否则 agent 只看到「注册失败」+ 磁盘上一个它不知道的残留文件
             //    （t1 2026-11-03 指出：之前这条消息里没提路径）
@@ -820,6 +846,57 @@ fn clip_instructions(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::clip_instructions;
+    /// ⭐ **install 落盘与注册是两份 config**（2026-11-13 的真事故）。
+    ///
+    /// 这里锁的是**失败路径**：`${secret:}` 展开不了时（名字不存在）
+    /// 必须**一个字节都不写盘**，并在错误里说清是哪个 key。
+    ///
+    /// ⚠️ 为什么这条比「成功路径」更重要：
+    /// 失败时如果已经把 toml 写下去了，磁盘上就留一份**永远起不来的配置**，
+    /// 而 agent 只看到「注册失败」，不知道该去修哪里 —— 下次启动还会再加载它。
+    #[test]
+    fn install_展开失败时一个字节都不写盘() {
+        use std::sync::{Arc, Mutex};
+
+        use legion_core::McpManager;
+
+        let dir =
+            std::env::temp_dir().join(format!("legion-install-no-write-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let tool = super::LegionMcpTool::new(
+            Some("t1"),
+            Arc::new(Mutex::new(super::McpRegistry::new())),
+            Arc::new(Mutex::new(McpManager::new())),
+            &dir,
+        );
+
+        // 名字保证不存在：`~/.legion/secrets/` 里不可能有这个名字
+        let args = serde_json::json!({
+            "id": "probe-no-write",
+            "transport": "stdio",
+            "command": "/bin/true",
+            "env": { "TOKEN": "${secret:legion-test-definitely-not-a-real-secret}" }
+        });
+
+        let err = tool.action_install(&args).unwrap_err().to_string();
+        assert!(err.contains("TOKEN"), "要说清是哪个 key 展开失败：{err}");
+        assert!(
+            err.contains("没有写盘"),
+            "要明确告诉调用方磁盘上没留东西：{err}"
+        );
+        assert!(
+            !dir.join("probe-no-write.toml").exists(),
+            "展开失败时磁盘上不能有配置文件，实际目录：{:?}",
+            std::fs::read_dir(&dir).map(|d| d
+                .filter_map(Result::ok)
+                .map(|e| e.file_name())
+                .collect::<Vec<_>>())
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// ⚠️ `instructions` 超长必须**截断并明说原长** —— 不能悄悄砍。
     ///
