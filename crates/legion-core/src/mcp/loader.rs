@@ -444,6 +444,76 @@ fn expand_map(raw: &BTreeMap<String, String>) -> Result<BTreeMap<String, String>
     expand_map_in(raw, &crate::secrets::dir())
 }
 
+/// 把一个**已经解析出来的** config 里的 `${secret:}` / `${VAR}` 展开成真值。
+///
+/// ## 这是给谁用的：`legion_mcp install`
+///
+/// ⚠️⚠️ **磁盘上和内存里的 config 是两种形态，别搞混**
+///
+/// | 位置 | env / headers 里是什么 | 为什么 |
+/// |---|---|---|
+/// | **磁盘上的 toml** | `"${secret:t1gitea}"`（引用） | 配置可以到处飞，真值只留在原地 |
+/// | **内存里的 `McpServerConfig`** | 真值 | 起进程要真值，它是 `Command::env()` 的参数 |
+///
+/// [`load_one`] 从磁盘读时天然走完这条链（读引用 → 展开 → 返回真值）。
+/// 但 `install` 是**从参数直接造 config**的，它没经过 `load_one` ——
+/// 于是 `register` 拿到的是引用形式，进程 env 里躺着字面量
+/// `${secret:t1gitea}`（**17 字符**），gitea-mcp 报 `invalid token`。
+///
+/// 🐛 2026-11-13 实测（t1 装自己的 gitea 时撞的）：`legion_mcp install` 之后
+/// 立刻调 `get_me` 报错；`ps eww` 看到进程 env 是字面量；
+/// **重启 legion 就好了**（重启走 `load_one`，会展开）。
+/// 「装完要重启」这个行为本身就是 bug 的证词。
+///
+/// ## ⚠️ 不能反过来用：别拿它的输出去落盘
+///
+/// 展开后的 config 写进 toml 就是**明文 token**
+/// —— 那正好推翻 `secrets` 的初衷（[`crate::secrets`] 模块文档：
+/// 「配置可以到处飞，真值只留在原地」）。
+/// ⇒ `install` 必须**写盘用原 config、注册用返回值**。
+pub fn expand_secrets(cfg: &McpServerConfig) -> Result<McpServerConfig, String> {
+    expand_secrets_in(cfg, &crate::secrets::dir())
+}
+
+/// [`expand_secrets`] 的**纯函数版本**（secret 目录由外面给，测试不碰用户数据）。
+fn expand_secrets_in(cfg: &McpServerConfig, secrets_dir: &Path) -> Result<McpServerConfig, String> {
+    let transport = match &cfg.transport {
+        McpTransport::Stdio { command, args, env } => {
+            let env = expand_map_in(
+                &env.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+                secrets_dir,
+            )?;
+            McpTransport::Stdio {
+                command: command.clone(),
+                args: args.clone(),
+                env: env.into_iter().collect(),
+            }
+        }
+        McpTransport::Http { url, headers } => {
+            let headers = expand_map_in(
+                &headers
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect(),
+                secrets_dir,
+            )?;
+            McpTransport::Http {
+                url: url.clone(),
+                headers: headers.into_iter().collect(),
+            }
+        }
+        // 进程内 builtin 没有 env / headers —— 原样返回，别造一个新东西
+        other => other.clone(),
+    };
+    Ok(McpServerConfig {
+        enabled: cfg.enabled,
+        id: cfg.id.clone(),
+        name: cfg.name.clone(),
+        tools_filter: cfg.tools_filter.clone(),
+        transport,
+    })
+}
+
 /// [`expand_map`] 的**纯函数版本**（secret 目录由外面给，测试不碰用户数据）。
 fn expand_map_in(
     raw: &BTreeMap<String, String>,
@@ -862,6 +932,168 @@ args = ["-y", "demo-mcp"]
             expand_vars_in("Bearer ${secret:corp}", &sdir).unwrap(),
             "Bearer xyz"
         );
+    }
+
+    // ── ⭐⭐ `expand_secrets`（整个 config，给 `legion_mcp install` 用）──
+    //
+    // 🐛 这几条对应 2026-11-13 的真事故：install 写完就直接 register，
+    //    进程 env 里躺着字面量 `${secret:t1gitea}`，gitea-mcp 报 invalid token，
+    //    **必须重启 legion 才好**。
+
+    /// `Stdio.env` 是 `Vec<(String, String)>` 不是 map —— 测试里查键用这个。
+    fn env_get(pairs: &[(String, String)], key: &str) -> Option<String> {
+        pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())
+    }
+
+    /// 真值要能进到 `McpTransport::Stdio.env`。
+    #[test]
+    fn expand_secrets_stdio的env被展开() {
+        let sdir = tmpdir("expand-secrets-stdio");
+        crate::secrets::write_to(&sdir, "t1gitea", "real-token-abc\n").unwrap();
+
+        let cfg = McpServerConfig {
+            enabled: true,
+            id: "t1gitea".to_string(),
+            name: "Gitea (t1)".to_string(),
+            tools_filter: Default::default(),
+            transport: McpTransport::Stdio {
+                command: "/bin/true".to_string(),
+                args: vec![],
+                env: [(
+                    "GITEA_ACCESS_TOKEN".to_string(),
+                    "${secret:t1gitea}".to_string(),
+                )]
+                .into_iter()
+                .collect(),
+            },
+        };
+
+        let out = expand_secrets_in(&cfg, &sdir).unwrap();
+        match &out.transport {
+            McpTransport::Stdio { env, .. } => {
+                assert_eq!(
+                    env_get(env, "GITEA_ACCESS_TOKEN").as_deref(),
+                    Some("real-token-abc"),
+                    "进程要拿到真值，不是字面量"
+                );
+            }
+            other => panic!("transport 类型变了：{other:?}"),
+        }
+        // ⚠️ 其他字段一个都不能动
+        assert_eq!(out.id, "t1gitea");
+        assert_eq!(out.name, "Gitea (t1)");
+        assert!(out.enabled);
+    }
+
+    /// ⚠️ **明文 env 不能被碰**（修 bug 不能把原有行为搞坏）
+    #[test]
+    fn expand_secrets_明文env原样保留() {
+        let sdir = tmpdir("expand-secrets-plain");
+        let cfg = McpServerConfig {
+            enabled: true,
+            id: "x".to_string(),
+            name: "x".to_string(),
+            tools_filter: Default::default(),
+            transport: McpTransport::Stdio {
+                command: "/bin/true".to_string(),
+                args: vec![],
+                env: [("PLAIN".to_string(), "not-a-placeholder".to_string())]
+                    .into_iter()
+                    .collect(),
+            },
+        };
+        let out = expand_secrets_in(&cfg, &sdir).unwrap();
+        match &out.transport {
+            McpTransport::Stdio { env, .. } => {
+                assert_eq!(env_get(env, "PLAIN").as_deref(), Some("not-a-placeholder"));
+            }
+            other => panic!("transport 类型变了：{other:?}"),
+        }
+    }
+
+    /// ⚠️ **展开失败必须报错** —— 静默返回原文就是同一类 bug 的另一种形态。
+    #[test]
+    fn expand_secrets_引用不存在时报错不静默() {
+        let sdir = tmpdir("expand-secrets-missing");
+        let cfg = McpServerConfig {
+            enabled: true,
+            id: "x".to_string(),
+            name: "x".to_string(),
+            tools_filter: Default::default(),
+            transport: McpTransport::Stdio {
+                command: "/bin/true".to_string(),
+                args: vec![],
+                env: [("TOKEN".to_string(), "${secret:nope}".to_string())]
+                    .into_iter()
+                    .collect(),
+            },
+        };
+        let err = expand_secrets_in(&cfg, &sdir).unwrap_err();
+        assert!(err.contains("TOKEN"), "要说清是哪个 key：{err}");
+    }
+
+    /// http 的 headers 同样是秘密载体，也要展开。
+    #[test]
+    fn expand_secrets_http的headers被展开() {
+        let sdir = tmpdir("expand-secrets-http");
+        crate::secrets::write_to(&sdir, "corp", "xyz").unwrap();
+        let cfg = McpServerConfig {
+            enabled: true,
+            id: "h".to_string(),
+            name: "h".to_string(),
+            tools_filter: Default::default(),
+            transport: McpTransport::Http {
+                url: "http://example.invalid/mcp".to_string(),
+                headers: [(
+                    "Authorization".to_string(),
+                    "Bearer ${secret:corp}".to_string(),
+                )]
+                .into_iter()
+                .collect(),
+            },
+        };
+        let out = expand_secrets_in(&cfg, &sdir).unwrap();
+        match &out.transport {
+            McpTransport::Http { headers, url } => {
+                assert_eq!(
+                    env_get(headers, "Authorization").as_deref(),
+                    Some("Bearer xyz")
+                );
+                assert_eq!(url, "http://example.invalid/mcp");
+            }
+            other => panic!("transport 类型变了：{other:?}"),
+        }
+    }
+
+    /// ⭐ 落盘 vs 注册：`expand_secrets` 必须**不动入参**。
+    ///
+    /// 锁住的是「install 不能拿展开后的去写盘」—— 那会把明文 token 写进 toml。
+    #[test]
+    fn expand_secrets_不修改入参_调用方可以拿原样去落盘() {
+        let sdir = tmpdir("expand-secrets-pure");
+        crate::secrets::write_to(&sdir, "k", "real").unwrap();
+        let cfg = McpServerConfig {
+            enabled: true,
+            id: "p".to_string(),
+            name: "p".to_string(),
+            tools_filter: Default::default(),
+            transport: McpTransport::Stdio {
+                command: "/bin/true".to_string(),
+                args: vec![],
+                env: [("TOKEN".to_string(), "${secret:k}".to_string())]
+                    .into_iter()
+                    .collect(),
+            },
+        };
+        let _ = expand_secrets_in(&cfg, &sdir).unwrap();
+        match &cfg.transport {
+            McpTransport::Stdio { env, .. } => assert_eq!(
+                env_get(env, "TOKEN").as_deref(),
+                Some("${secret:k}"),
+                "入参必须保持引用形式 —— 调用方要拿它去写盘"
+            ),
+            other => panic!("{other:?}"),
+        }
     }
 
     /// ⭐ 报错要说人话：带 key 名、带路径、带「怎么办」
