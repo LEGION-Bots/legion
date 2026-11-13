@@ -52,6 +52,14 @@ pub struct LegionMcpTool {
     /// ⚠️ **只给 attach 用**：detach 有真错位风险（LLM 可能调用刚删掉的工具），
     /// 必须留在 turn 边界。两个动作风险不对称，就不该长得一样。
     mount_now: Option<Arc<dyn MountNow>>,
+    /// ⭐ **数据根**（`~/.legion` 那一棵树）—— `install` 展开 secret 时要用。
+    ///
+    /// `None` = 生产路径，走 `Roots::detect()`。
+    ///
+    /// ⚠️ **为什么要能注入**：`install` 的 `${secret:gitea}` 要按 scope 解析，
+    /// 而测试**绝不能读用户真实的 `~/.legion`** —— 否则「你机器上有没有某个
+    /// secret」会决定单测红不红（这条纪律见 `expand_map_in` 的文档）。
+    roots: Option<legion_core::Roots>,
 }
 
 impl LegionMcpTool {
@@ -67,7 +75,24 @@ impl LegionMcpTool {
             manager,
             mcp_dir: mcp_dir.into(),
             mount_now: None,
+            roots: None,
         }
+    }
+
+    /// ⭐ 指定数据根（**测试专用**；生产不调它，走 `Roots::detect()`）。
+    ///
+    /// 判据：`install` 里每一处「要读 ~/.legion 某个位置」都应该走 `self.roots()`，
+    /// 否则就会有一条路径**测试造不出来**（只能靠用户环境），那种测试是假绿。
+    pub fn with_roots(mut self, roots: legion_core::Roots) -> Self {
+        self.roots = Some(roots);
+        self
+    }
+
+    /// 生产走 `detect()`，测试走注入的那份。
+    fn roots(&self) -> legion_core::Roots {
+        self.roots
+            .clone()
+            .unwrap_or_else(legion_core::Roots::detect)
     }
 
     /// ⭐ 装上「attach 立即生效」的通道（issue #216）。
@@ -393,14 +418,27 @@ impl LegionMcpTool {
         // ⚠️ 展开失败（secret 文件不存在 / 名字不合法 / 展开后还是占位符）
         //    必须**在写盘之前**就报错 —— 否则磁盘上留一份装不起来的配置，
         //    而 agent 只看到「注册失败」，不知道该去修哪里。
-        let runtime_config = legion_core::mcp::loader::expand_secrets(&config).map_err(|e| {
-            anyhow::anyhow!(
-                "env / headers 里的引用展开失败，**没有写盘**：{e}\n\
+        // ⭐⭐ **按装它的那个 agent 的域解析 secret**（#444 阶段 5）
+        //
+        // 这是「agent 能用自己的凭据」的最后一块：
+        // `env: {GITEA_ACCESS_TOKEN: "${secret:gitea}"}` 在 t1 手里读
+        // `profiles/t1/secrets/gitea`（t1 自己的），不是全局那份。
+        //
+        // ⚠️ 没有 agent 身份（人 / 测试 / 探针）⇒ 根域，只看 `~/.legion/secrets/`。
+        //
+        // ⚠️ 落盘**仍然**用未展开的 `config`（引用形式）——
+        //    这条纪律在阶段 0 立的，展开只喂给 `register`。
+        let scope = legion_core::domain::scope::Scope::from_agent(self.agent_id.clone());
+        let runtime_config =
+            legion_core::mcp::loader::expand_secrets_scoped(&config, &self.roots(), &scope)
+                .map_err(|e| {
+                    anyhow::anyhow!(
+                        "env / headers 里的引用展开失败，**没有写盘**：{e}\n\
                  \n\
                  ⚠️ `${{secret:名字}}` 读的是 `~/.legion/secrets/名字`。\n\
                  先确认那个文件在、内容非空，再重试 install。"
-            )
-        })?;
+                    )
+                })?;
 
         write_toml_atomic(&path, &config)?;
 

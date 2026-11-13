@@ -512,17 +512,69 @@ fn expand_map_scoped(
 /// 「配置可以到处飞，真值只留在原地」）。
 /// ⇒ `install` 必须**写盘用原 config、注册用返回值**。
 pub fn expand_secrets(cfg: &McpServerConfig) -> Result<McpServerConfig, String> {
-    expand_secrets_in(cfg, &crate::secrets::dir())
+    expand_secrets_scoped(
+        cfg,
+        &crate::paths::Roots::detect(),
+        &crate::domain::scope::Scope::Root,
+    )
 }
 
-/// [`expand_secrets`] 的**纯函数版本**（secret 目录由外面给，测试不碰用户数据）。
+/// ⭐⭐ [`expand_secrets`] 的**作用域版本** —— 秘密按 `scope` 解析（#444 阶段 5）。
+///
+/// ## 这是「agent 能用自己的凭据」的最后一块拼图
+///
+/// `install` 的 `env` 写 `${secret:gitea}`，展开时按**装它的那个 agent 的域**解析：
+///
+/// ```text
+/// t1 install：${secret:gitea}
+///   ① profiles/t1/secrets/gitea   ← t1 自己的（赢）
+///   ② ~/.legion/secrets/gitea     ← 公共兜底
+///
+/// 没有 scope（人 / 测试 / 探针）：只看 ~/.legion/secrets/
+/// ```
+///
+/// ⚠️ **为什么必须按 scope 展开，而不是固定读根域**
+///
+/// 固定读根域的话，t1 想用自己的 token 就只有两条路：
+/// 把 token 复制进公共目录（**私人变公共**），或者写 wrapper 脚本读私有文件
+/// （**配置里不含秘密但绕过了 secrets 机制**）。
+/// 2026-11-13 这两条我都走过 —— 前者让 t1 的 token 对所有 agent 可见，
+/// 后者让 t2 的 server 依赖 t1 家目录里的文件。两个都是取巧。
+///
+/// ## ⚠️ 展开只影响**内存里的那份**，落盘仍是引用
+///
+/// `action_install` 的纪律没变：**写盘用原 config（引用形式）、注册用返回值**。
+/// 那条纪律在阶段 0 立的，本函数不改它。
+pub fn expand_secrets_scoped(
+    cfg: &McpServerConfig,
+    roots: &crate::paths::Roots,
+    scope: &crate::domain::scope::Scope,
+) -> Result<McpServerConfig, String> {
+    expand_secrets_with(cfg, |m| expand_map_scoped(m, roots, scope))
+}
+
+/// [`expand_secrets_scoped`] 的**纯函数版本**（secret 目录由外面给，测试不碰用户数据）。
+///
+/// ⚠️ 它只认**一层**（根域），**不做跨作用域解析** —— 那是
+/// [`expand_secrets_scoped`] 的事。保留它是因为一批测试只想验
+/// 「`${secret:x}` 展开成什么」，不该为了作用域被迫搭一棵假 `Roots` 树。
+#[cfg(test)]
 fn expand_secrets_in(cfg: &McpServerConfig, secrets_dir: &Path) -> Result<McpServerConfig, String> {
+    expand_secrets_with(cfg, |m| expand_map_in(m, secrets_dir))
+}
+
+/// [`expand_secrets_scoped`] / [`expand_secrets_in`] 的**共同实现**。
+///
+/// 区别只在「整张 env/headers 表怎么解析」—— 一个带 scope、一个只认目录。
+/// ⚠️ 抽这一层的理由跟 `expand_map_with` 一样：**「遍历几种 transport」
+/// 这套骨架只该写一份**，否则加第四种 transport 时必然漏一个。
+fn expand_secrets_with<F>(cfg: &McpServerConfig, expand_map: F) -> Result<McpServerConfig, String>
+where
+    F: Fn(&BTreeMap<String, String>) -> Result<BTreeMap<String, String>, String>,
+{
     let transport = match &cfg.transport {
         McpTransport::Stdio { command, args, env } => {
-            let env = expand_map_in(
-                &env.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
-                secrets_dir,
-            )?;
+            let env = expand_map(&env.iter().map(|(k, v)| (k.clone(), v.clone())).collect())?;
             McpTransport::Stdio {
                 command: command.clone(),
                 args: args.clone(),
@@ -530,12 +582,11 @@ fn expand_secrets_in(cfg: &McpServerConfig, secrets_dir: &Path) -> Result<McpSer
             }
         }
         McpTransport::Http { url, headers } => {
-            let headers = expand_map_in(
+            let headers = expand_map(
                 &headers
                     .iter()
                     .map(|(k, v)| (k.clone(), v.clone()))
                     .collect(),
-                secrets_dir,
             )?;
             McpTransport::Http {
                 url: url.clone(),
@@ -561,6 +612,7 @@ fn expand_secrets_in(cfg: &McpServerConfig, secrets_dir: &Path) -> Result<McpSer
 /// ⚠️ 它只认**一层**（根域），**不做跨作用域提示** —— 那是 [`expand_map_scoped`] 的事。
 /// 保留它是因为大量测试只关心「`${secret:x}` 能不能展开」，
 /// 不该为了一个报错提示被迫搭一棵假的 `Roots` 树。
+#[cfg(test)]
 fn expand_map_in(
     raw: &BTreeMap<String, String>,
     secrets_dir: &Path,
