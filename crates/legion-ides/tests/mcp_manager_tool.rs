@@ -432,6 +432,7 @@ async fn 停用的_server_不能_attach() {
         .lock()
         .unwrap()
         .register(legion_core::domain::mcp::McpServerConfig {
+            owner: None,
             tools_filter: Default::default(),
             // ⚠️ 这里是全场唯一的 `false`
             enabled: false,
@@ -484,6 +485,7 @@ async fn 没有_agent_身份时_attach_报错() {
         .lock()
         .unwrap()
         .register(legion_core::domain::mcp::McpServerConfig {
+            owner: None,
             tools_filter: Default::default(),
             enabled: true,
             id: "x".into(),
@@ -591,6 +593,7 @@ fn start_builtin(
         .lock()
         .unwrap()
         .register(legion_core::domain::mcp::McpServerConfig {
+            owner: None,
             tools_filter: Default::default(),
             enabled: true,
             id: "sw".into(),
@@ -652,6 +655,7 @@ async fn list_没起来的_server_三个字段都是_null() {
         .lock()
         .unwrap()
         .register(legion_core::domain::mcp::McpServerConfig {
+            owner: None,
             tools_filter: Default::default(),
             enabled: true,
             id: "never".into(),

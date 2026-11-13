@@ -21,6 +21,7 @@ use legion_core::McpManager;
 /// 内置 stopwatch —— 真握手、真 `tools/list`，但**不用**spawn 外部进程。
 fn builtin(id: &str) -> McpServerConfig {
     McpServerConfig {
+        owner: None,
         tools_filter: Default::default(),
         enabled: true,
         id: id.to_string(),
@@ -34,6 +35,7 @@ fn builtin(id: &str) -> McpServerConfig {
 /// 一个**保证起不来**的 stdio server（命令不存在）。
 fn broken(id: &str) -> McpServerConfig {
     McpServerConfig {
+        owner: None,
         tools_filter: Default::default(),
         enabled: true,
         id: id.to_string(),
@@ -161,6 +163,7 @@ fn 两个_server_是并发连的() {
     let script =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/minimal_mcp_server.py");
     let slow = |id: &str| McpServerConfig {
+        owner: None,
         tools_filter: Default::default(),
         enabled: true,
         id: id.to_string(),

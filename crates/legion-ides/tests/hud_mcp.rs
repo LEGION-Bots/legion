@@ -159,6 +159,7 @@ async fn registered_but_not_started_reports_no_state() {
     let mut manager = McpManager::new();
     manager
         .register(McpServerConfig {
+            owner: None,
             tools_filter: Default::default(),
             enabled: true,
             id: "stopwatch".to_string(),
@@ -225,6 +226,7 @@ async fn other_agents_attachment_does_not_leak() {
     for id in ["t1-own-server", "t2-only-server"] {
         manager
             .register(McpServerConfig {
+                owner: None,
                 tools_filter: Default::default(),
                 enabled: true,
                 id: id.to_string(),

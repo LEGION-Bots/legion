@@ -28,6 +28,7 @@ use legion_core::McpManager;
 
 fn stdio(id: &str, name: &str, cmd: &str, args: &[&str]) -> McpServerConfig {
     McpServerConfig {
+        owner: None,
         tools_filter: Default::default(),
         enabled: true,
         id: id.into(),
@@ -186,6 +187,7 @@ fn main() {
     println!("\n③ 注册 + 启动：HTTP 传输");
     println!("   （需要外部先起：PORT=3011 npx -y @modelcontextprotocol/server-everything streamableHttp）");
     m.register(McpServerConfig {
+        owner: None,
         tools_filter: Default::default(),
         enabled: true,
         id: "remote".into(),
