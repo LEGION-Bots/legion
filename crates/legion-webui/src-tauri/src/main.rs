@@ -1004,15 +1004,30 @@ fn main() {
                 }
                 // ⚠️ 失败要**逐条**打出来（含文件路径 + 原因），
                 //    否则用户只会看到「某个 MCP 没了」而不知道为什么
+                //
+                // ⚠️⚠️ **必须同时进日志文件**（2026-11-13 踩的）：
+                //    打包版 legion 的 stdout / stderr **都指向 `/dev/null`**
+                //    （实测 `lsof -p <pid>` 看到 `1u /dev/null`、`2u /dev/null`）。
+                //    ⇒ 只 `eprintln!` 等于**什么都没说**。
+                //
+                // 🐛 具体事故：一个 `owner="t1"` 的配置因为 secret 作用域 bug
+                //    加载失败，日志里**一个字都没有**（`grep probe-stage5` 命中 0 次），
+                //    只能靠「它没出现在 list 里」反推 —— 那是最难查的形态。
                 for f in &report.failed {
-                    eprintln!(
+                    let msg = format!(
                         "[legion] MCP 配置加载失败 {}：{}",
                         f.path.display(),
                         f.reason
                     );
+                    eprintln!("{msg}");
+                    write_log(&log, &session, legion_core::logging::LogLevel::Warn, &msg);
                 }
             }
-            Err(e) => eprintln!("[legion] MCP manager 锁中毒，跳过配置加载：{e}"),
+            Err(e) => {
+                let msg = format!("[legion] MCP manager 锁中毒，跳过配置加载：{e}");
+                eprintln!("{msg}");
+                write_log(&log, &session, legion_core::logging::LogLevel::Error, &msg);
+            }
         }
     }
 
@@ -1334,6 +1349,35 @@ fn main() {
         //    而且信号那条路在仓促情况下不一定走到这里。放在 `quit_guard` 里是
         //    **在 drain 之后、exit 之前** —— 那才是唯一能保证「agent 已落库、浏览器还没关」的那个点。
     });
+}
+
+/// 把一条消息**同时**写进日志文件（不只 stderr）。
+///
+/// # ⚠️ 为什么需要它：打包版的 stderr 是 `/dev/null`
+///
+/// 实测（2026-11-13）：打包版 legion 进程 `lsof -p <pid>` 显示
+/// `1u /dev/null`、`2u /dev/null` —— **stdout 和 stderr 全丢了**。
+///
+/// ⇒ 任何只 `eprintln!` 的诊断信息，**在用户机器上等于不存在**。
+///
+/// 🐛 具体事故：一个 MCP 配置加载失败，日志里 `grep` 命中 0 次，
+/// 只能靠「它没出现在 list 里」反推。那是查起来最费劲的形态 ——
+/// **不是报错说错了，是根本没报。**
+///
+/// ⚠️ 反过来也别只写文件不 eprintln：开发时（`cargo tauri dev`）
+/// 终端里能立刻看见更顺手。两个都给。
+fn write_log(
+    log: &legion_core::logging::LogWriter,
+    session: &str,
+    level: legion_core::logging::LogLevel,
+    msg: &str,
+) {
+    use legion_core::logging::{LogRecord, LogSource};
+    let rec = LogRecord::new(LogSource::Rust, level, msg).with_session(session.to_string());
+    if let Err(e) = log.write(rec) {
+        // ⚠️ 这里只能 eprintln（日志本身坏了，没有别的通道）
+        eprintln!("[legion] 日志写盘失败：{e}（原消息：{msg}）");
+    }
 }
 
 #[cfg(test)]
