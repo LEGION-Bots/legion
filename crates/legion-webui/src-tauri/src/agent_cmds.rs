@@ -801,9 +801,7 @@ pub async fn agent_prewarm(
 ///
 /// 所以前端要在 **`agentPrewarm` 之后** 再调这个 —— 否则还没开场的就是空。
 #[tauri::command]
-pub fn agent_growth(
-    state: tauri::State<'_, AgentState>,
-) -> Result<Vec<AgentGrowth>, String> {
+pub fn agent_growth(state: tauri::State<'_, AgentState>) -> Result<Vec<AgentGrowth>, String> {
     let svc = state.get()?;
     Ok(svc
         .memory_counts()
