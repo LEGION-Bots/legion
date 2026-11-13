@@ -113,7 +113,7 @@ impl LegionMcpTool {
     // ─────────────── list ───────────────
 
     fn action_list(&self) -> anyhow::Result<String> {
-        // 「谁挂了它」反查：从 registry 出发（它才是归属的事实源）
+        // 「谁挂了它」反查：从 registry 出发（它才是**上下文**的事实源）
         let agent = self.require_agent()?;
         let mine: Vec<String> = self
             .registry
@@ -126,15 +126,49 @@ impl LegionMcpTool {
             .lock()
             .map_err(|_| anyhow::anyhow!("MCP manager 锁中毒"))?;
 
-        let mut servers = Vec::new();
+        // ⭐⭐ **按归属分三段**（#444 阶段 4）
+        //
+        // ## 为什么必须分段（这是「看不到的边界会诱发取巧」的直接修法）
+        //
+        // 旧输出是**一个扁平数组** + 每条的 `attached_to_me` 布尔。结果：
+        //
+        // | 条目 | `attached_to_me` | 对 agent 来说 |
+        // |---|---|---|
+        // | 公共的、我没挂 | `false` | ← 一模一样 |
+        // | **别人私有的、我不该碰** | `false` | ← 一模一样 |
+        //
+        // ⇒ agent 只能靠 id 名字猜（`t2gitea`？看起来像 t2 的）。
+        // 而**名字不携带可信信息** —— 今天上午那起覆盖事故就是照名字猜出来的。
+        //
+        // ## 三段各给什么（读者错位：给 agent 的每个字都是每轮付的钱）
+        //
+        // | 段 | 内容 | 为什么不给更多 |
+        // |---|---|---|
+        // | `public` | 全字段 | 谁都能挂，值得看全 |
+        // | `mine` | 全字段 | 我的，值得看全 |
+        // | `others` | **只有 id + owner** | 反正挂不上；带上 tools / cost 是**白付 token** |
+        let mut public = Vec::new();
+        let mut owned = Vec::new();
+        let mut others = Vec::new();
+
         for (id, cfg, status) in manager.list() {
+            let attached = mine.iter().any(|m| m == id);
+
+            // ⭐ 别人的私有 —— 只报「有这么个东西、是谁的」，到此为止
+            if let Some(owner) = cfg.owner.as_deref() {
+                if owner != agent {
+                    others.push(serde_json::json!({
+                        "id": id,
+                        "owner": owner,
+                    }));
+                    continue;
+                }
+            }
+
             // ⚠️⭐ **不报状态**（2026-11-09 晚，煊定）
             //
             // > 「去掉这个 status 可能更好，不用告诉 agent 状态了。
             // > 因为状态不是 agent 要考虑的，而是 mcp-manager / legion 要考虑的。」
-            //
-            // 所以「进程在不在 / 健不健康」**不进 list 的输出**。
-            // agent 只需要两件：**这 server 有几个工具** + **我挂了没**。
             //
             // ⚠️ 但 `error` 保留 —— 它不是状态，是「**拿不到工具，因为……**」。
             //    去掉它，agent 会以为这是个空 server，而不是坏了。
@@ -156,7 +190,7 @@ impl LegionMcpTool {
             // 不看这个字段，两者在 `list` 里**一字不差**。
             let config_present = self.mcp_dir.join(format!("{id}.toml")).exists();
 
-            servers.push(serde_json::json!({
+            let entry = serde_json::json!({
                 "id": id,
                 "name": cfg.name,
                 "tools": tools,
@@ -178,11 +212,11 @@ impl LegionMcpTool {
                 "title": cap.and_then(|c| c.title.clone()),
                 "description": cap.and_then(|c| c.description.clone()),
                 "instructions": cap.and_then(|c| c.instructions.as_deref()).map(clip_instructions),
-                // ⭐ 第三层：挂给我了没
-                "attached_to_me": mine.iter().any(|m| m == id),
-                // ⭐ 第四层：配置还在不在磁盘上
+                // ⭐ 挂给我了没
+                "attached_to_me": attached,
+                // ⭐ 配置还在不在磁盘上
                 "config_present": config_present,
-                // ⭐ **第五层：装它要多少 token**（#341）
+                // ⭐ **装它要多少 token**（#341）
                 //
                 // ## 为什么要把这个报给 agent
                 //
@@ -210,21 +244,45 @@ impl LegionMcpTool {
                         },
                     })
                 }),
-            }));
+            });
+
+            if cfg.owner.as_deref() == Some(agent) {
+                owned.push(entry);
+            } else {
+                // owner 是 None ⇒ 公共（客厅）
+                public.push(entry);
+            }
         }
 
         // ⚠️ 也报「我挂着但 manager 里没有」的悬空引用 ——
         //    那是 bug 现场，不能藏（正常流程不会出现，出现了要能看见）。
+        //
+        // ⚠️ 只在 public + mine 里找：`others` 里的是别人的，我本来就不该挂上；
+        //    真挂上了也是有东西坏了，但不该拿它去污染这条判据。
         let dangling: Vec<&String> = mine
             .iter()
-            .filter(|m| !servers.iter().any(|s| s["id"] == m.as_str()))
+            .filter(|m| {
+                !public.iter().any(|s| s["id"] == m.as_str())
+                    && !owned.iter().any(|s| s["id"] == m.as_str())
+            })
             .collect();
 
         Ok(serde_json::to_string_pretty(&serde_json::json!({
             "mcp_dir": self.mcp_dir.display().to_string(),
-            "count": servers.len(),
-            "servers": servers,
+            // ⭐ 三段：公共（谁都能挂）/ 我的（只有我能挂）/ 别人的（我挂不上）
+            "public": public,
+            "mine": owned,
+            "others": others,
             "dangling_attachments": dangling,
+            // ⚠️ `hint` 只在**真有别人的**时候出现 —— 没这条时多说一句就是白付 token
+            "hint": if others.is_empty() {
+                serde_json::Value::Null
+            } else {
+                serde_json::json!(
+                    "`others` 里是**别的 agent 的**私人 server（只有 id 和 owner）—— \
+                     你挂不上它们，也别去改它们。要用就自己 install 一份。"
+                )
+            },
         }))?)
     }
 
