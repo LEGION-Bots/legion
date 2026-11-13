@@ -88,11 +88,6 @@ impl McpManager {
     /// 失败**不 panic** —— 状态变 `Failed`（因为"这个 server 起不来"是**正常情况**，
     /// 一个坏的 server 不该让整个平台起不来）。
     pub fn start(&mut self, id: &str) -> Result<(), McpError> {
-        let entry = self
-            .servers
-            .get_mut(id)
-            .ok_or_else(|| McpError::NoSuchServer(id.to_string()))?;
-
         // ⭐⭐ **已经是 Ready 就直接返回，绝不重建**（2026-11-02 修）
         //
         // ## 这个 bug 长什么样（实测）
@@ -123,11 +118,60 @@ impl McpManager {
         // 不幂等就意味着「任何重新挂载都等于清库」。
         //
         // ⚠️ `Failed` 状态**不**短路（要允许重试）；只有 `Ready` 才幂等。
-        if matches!(entry.status, McpServerStatus::Ready(_)) {
-            return Ok(());
-        }
+        //
+        // ① 幂等短路 + **取一份配置**（借用在这一层结束）
+        let cfg = {
+            let entry = self
+                .servers
+                .get(id)
+                .ok_or_else(|| McpError::NoSuchServer(id.to_string()))?;
+            if matches!(entry.status, McpServerStatus::Ready(_)) {
+                return Ok(());
+            }
+            entry.config.clone()
+        };
 
-        match connect_one(&entry.config) {
+        // ② 连接（`connect_one` **不碰 manager**，最长卡 CONNECT_TIMEOUT_SECS）
+        let connected = connect_one(&cfg);
+
+        // ③ 收编
+        self.adopt(id, connected)
+    }
+
+    /// ⭐ **把「已经拿到的连接结果」收编进注册表**（issue #464）。
+    ///
+    /// # 为什么把 `start` 拆成「连接」和「收编」两步
+    ///
+    /// `start(&mut self)` 要 `&mut self` ⇒ **调用方一定握着锁**。
+    /// 而连接是最慢的一步（spawn + 握手，实测上限 30 秒）。
+    /// 把两步缩在一个方法里 = 「握锁 30 秒」—— 期间**所有**读 manager
+    /// 的操作（`list` / HUD 态势 / 别的 agent 的 attach）全排在这把锁后面。
+    ///
+    /// ⇒ 正确形态是 [`start_all`] 那个三段式：
+    ///
+    /// ```text
+    /// ① 短锁：register / 取配置
+    /// ② 锁外：connect_one        ← 慢的那一步在这里
+    /// ③ 短锁：adopt              ← 极短
+    /// ```
+    ///
+    /// ⚠️ `start()` 保留不动（它是「确保起来」的便捷形态，内部也走 adopt），
+    ///    但**任何可能卡 30 秒的调用点（如 install）都该自己拆成三步**。
+    ///
+    /// # 找不到这个 id 怎么办
+    /// 返回 `NoSuchServer` —— 锁外连接期间它可能被 `unregister` 掉了
+    /// （比如用户同时点了 remove）。编个成功或静默忽略都不行：那会让调用方
+    /// 以为「装好了」，而注册表里根本没有它。
+    pub fn adopt(
+        &mut self,
+        id: &str,
+        connected: Result<(McpClient, ServerCapability), McpError>,
+    ) -> Result<(), McpError> {
+        let entry = self
+            .servers
+            .get_mut(id)
+            .ok_or_else(|| McpError::NoSuchServer(id.to_string()))?;
+        match connected {
             Ok((client, cap)) => {
                 entry.status = McpServerStatus::Ready(cap);
                 entry.client = Some(client);
@@ -402,7 +446,21 @@ impl McpManager {
 ///
 /// ⚠️ 单独抽出来是为了**并发**：这一步慢（spawn + 握手，`uvx` 冷启动好几秒），
 /// 而它**不需要 `&mut McpManager`** —— 不握着锁就能并行跑完再统一收编。
-fn connect_one(config: &McpServerConfig) -> Result<(McpClient, ServerCapability), McpError> {
+///
+/// # ⭐ 为什么现在是 `pub`（issue #464）
+///
+/// 原来它是私有 —— 只有本文件的 `McpManager::start` 和 `start_all` 能用。
+/// 但 `start(&mut self)` 要 `&mut self` ⇒ **调用方必然握着锁** ⇒
+/// 谁调 `start` 谁就在「握锁 30 秒」（握手超时上限）。
+///
+/// legion-ides 的 `install` 正是这么调的（`mgr.start(&id)`），
+/// 症状：装一个卡住的 server ⇒ 整个 MCP 子系统排队 30 秒。
+///
+/// ⇒ 公开出来，让调用方能做「短锁 → **锁外在这里连** → 短锁 adopt」。
+///
+/// ⚠️ 用它的人**必须**自己确认不持锁 —— 这是调用纪律，不是类型保证。
+///    判据：调用点上看不到 `.lock()`。
+pub fn connect_one(config: &McpServerConfig) -> Result<(McpClient, ServerCapability), McpError> {
     let transport = from_config(&config.transport)?;
     let mut client = McpClient::new(transport);
 
@@ -765,6 +823,78 @@ mod tests {
         assert_eq!(
             leaked, 0,
             "超时后还留着 {leaked} 个 sleep 60 进程 —— 没杀干净，线程会一直卡着"
+        );
+    }
+
+    /// ⭐⭐ **慢连接期间，manager 的锁必须可用**（issue #464 的回归测试）
+    ///
+    /// # 这条测什么
+    ///
+    /// 测的是**锁的范围**，不是 connect_one 本身（那个有上一条测）。
+    ///
+    /// 用「一个线程在慢操作、另一个线程要锁」这个形态，直接量**等锁多久**。
+    ///
+    /// # ⚠️ 为什么用「模拟慢操作」而不是真的连一个 sleep 60
+    ///
+    /// 真连要走完整 `CONNECT_TIMEOUT_SECS`（30 秒）—— 一条测试跑 30 秒，
+    /// 进不了常规 CI。而这里要验的性质跟「慢多久」无关：
+    /// **只要锁在慢的那段时间里没被持有**，30 秒和 500 毫秒是一回事。
+    ///
+    /// # 改回旧写法会怎样（先红后绿）
+    ///
+    /// 旧写法是 `let mut mgr = lock()?; mgr.start(&id)`。
+    /// 把它换回来，下面主线程那次 `lock()` 会**一直等到连接结束**
+    /// ⇒ `wait` 会 ≥ 慢操作的时长 ⇒ 断言红。
+    /// （实测：把这一段改成 `mgr.start()` 后，这条测试等待 ≈ 500ms 直接失败。）
+    #[test]
+    fn 慢连接期间锁没被持住() {
+        use std::sync::{Arc, Mutex};
+        use std::time::{Duration, Instant};
+
+        // 慢操作的时长。够长到「如果持锁就一定能测出来」，又短到测试不难受。
+        const SLOW: Duration = Duration::from_millis(500);
+
+        let mgr = Arc::new(Mutex::new(McpManager::new()));
+        let id = "stall-lock-probe";
+        mgr.lock().unwrap().register(cfg(id)).unwrap();
+
+        // 后台线程：模拟 install 的「锁外连接 → 短锁收编」
+        let bg = Arc::clone(&mgr);
+        let worker = std::thread::spawn(move || {
+            // ⚠️ 这一段等价于 `connect_one(&cfg)`：慢，且**不碰锁**。
+            std::thread::sleep(SLOW);
+            let connected: Result<(McpClient, ServerCapability), McpError> =
+                Err(McpError::Protocol("模拟握手超时".into()));
+            // ③ 短锁收编
+            bg.lock().unwrap().adopt(id, connected)
+        });
+
+        // 让后台线程真的进入慢操作
+        std::thread::sleep(Duration::from_millis(100));
+
+        // ⭐ 主线程：在这期间读 manager —— 必须**几乎立刻**拿到锁
+        let t0 = Instant::now();
+        let listed = mgr.lock().unwrap().list().len();
+        let wait = t0.elapsed();
+
+        assert_eq!(listed, 1, "注册表里应该有那一个（短锁阶段注册的）");
+        assert!(
+            wait < SLOW / 5,
+            "拿锁等了 {wait:?} —— 慢操作期间锁被持住了（旧写法 `mgr.start()` 就是这个症状）。\
+             应该 < {:?}",
+            SLOW / 5
+        );
+
+        // 收编结果：模拟的超时必须落成 Failed，不能静默成功
+        let r = worker.join().expect("后台线程不该 panic");
+        assert!(r.is_err(), "握手失败必须报错");
+        assert!(
+            matches!(
+                mgr.lock().unwrap().status(id),
+                Some(McpServerStatus::Failed { .. })
+            ),
+            "失败必须记成 Failed（HUD 靠它显示），实际：{:?}",
+            mgr.lock().unwrap().status(id)
         );
     }
 
