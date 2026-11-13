@@ -141,5 +141,107 @@ describe("代码块语法高亮", () => {
     const html = renderBubbleMarkdown('```html\n<div class="c">文本</div>\n```');
     expect(html).toMatch(/hljs-(tag|name)/);
   });
+});
 
+/**
+ * 闸 1 的两条不变量（issue #437）——
+ *
+ * ⭐ **A1 内容不丢**：任何被 marked 判成 html token 的文本，必须原样可见。
+ * ⭐ **A2 安全不降级**：`<script>` / `<img onerror>` 不进 DOM（只能以 `&lt;` 出现）。
+ *
+ * ⚠️ 这两条看着矛盾，其实不矛盾：**转义**同时满足两者。
+ *    旧写法 `html: () => ""` 只满足 A2，把 A1 整个牺牲掉了 —— 而且是**静默**的。
+ *
+ * ⚠️ **为什么必须两侧都测**：症状看起来随机，真判据是「标签名是不是纯 ASCII
+ *    字母数字连字符」（marked 的 inline HTML 规则）。只测 `<xxx>` 那一侧，
+ *    测不出「本来就没被当 tag」的那一侧有没有被误伤。
+ *
+ * ⚠️ **这两组用例在旧写法下必红** —— 11 条老用例全绿、bug 活着的教训：
+ *    闸门没覆盖到的地方，绿也没意义。
+ */
+describe("HTML 转义 —— 内容不丢，安全不降级（issue #437）", () => {
+  /** issue 里那张对照表 —— 逐条都是实测过的真实输入，不是编的 */
+  const mustSurvive = [
+    ["看这个 <xxx> 标签", "看这个 &lt;xxx&gt; 标签"],
+    ["泛型 <T>", "泛型 &lt;T&gt;"],
+    ["<div>真的html</div>", "&lt;div&gt;真的html&lt;/div&gt;"],
+    ["<script>alert(1)</script>", "&lt;script&gt;alert(1)&lt;/script&gt;"],
+    ["<foo-bar>", "&lt;foo-bar&gt;"],
+    // 下面两条**本来就不会被当 tag** —— 它们守的是「转义有没有误伤普通内容」
+    ["参数是 <agent_id>", "参数是 &lt;agent_id&gt;"],
+    ["a < b", "a &lt; b"],
+  ] as const;
+
+  it.each(mustSurvive)("A1 内容不丢：%s", (input, expected) => {
+    expect(renderBubbleMarkdown(input)).toContain(expected);
+  });
+
+  /**
+   * ⭐ **负向验证**：这是这次改动的安全底线，必须有人复核。
+   *
+   * 断言的是「输出里不存在真正的危险标签」，不是「输出里没有 payload 字样」——
+   * 转义后 payload 当然还在（那正是 A1），但它只能是文本。
+   */
+  it("A2 安全不降级：危险标签进不了 DOM", () => {
+    const payloads = [
+      "<script>alert(1)</script>",
+      '<img src=x onerror="alert(1)">',
+      '<svg onload="alert(1)"></svg>',
+      '<iframe src="javascript:alert(1)"></iframe>',
+      '<object data="x"></object>',
+    ];
+    for (const payload of payloads) {
+      const html = renderBubbleMarkdown(payload);
+      expect(html, `${payload} 产出了活标签`).not.toMatch(
+        /<(script|img|svg|iframe|object|embed)\b/i,
+      );
+      // 内容还在（以转义形式）—— 只满足「不输出」而不满足「不丢」是不合格的
+      expect(html).toContain("&lt;");
+    }
+  });
+
+  /**
+   * 块级 html token 必须自己包 `<p>`。
+   *
+   * 不包的话是**裸串**进 `{@html}` —— 多块会粘成一行（实测
+   * `<div>a</div>\n<div>b</div>` 是**一个** block token，内含换行，
+   * 而 HTML 把换行塌成空格）。
+   */
+  it("块级 html 包在 <p> 里（不传裸串）", () => {
+    expect(renderBubbleMarkdown("<T>").trim()).toBe("<p>&lt;T&gt;</p>");
+  });
+
+  /**
+   * 句中（inline）的 html token **不能**额外包 `<p>` ——
+   * 那会把一句话切断成两段。
+   */
+  it("句中的 html token 不额外包 <p>", () => {
+    const html = renderBubbleMarkdown("看这个 <xxx> 标签");
+    expect(html).not.toContain("<p>&lt;xxx&gt;</p>");
+    expect(html).toContain("看这个 &lt;xxx&gt; 标签");
+  });
+
+  /**
+   * **A4 代码块不受影响** —— 代码块走的是另一个 renderer（`code`），
+   * 但两者都在「不丢内容」这条线上，顺手守一道。
+   *
+   * ⚠️ 别把这条写成「代码块里有 `&lt;` 就算过」—— 那测不出高亮是否还活着，
+   *    必须断言真有 `hljs-` span（老用例守的就是这个，这里只补内容侧）。
+   */
+  it("A4 代码块里的 HTML 内容一个字不少", () => {
+    const html = renderBubbleMarkdown('```html\n<div class="c">文本</div>\n```');
+    expect(html).toContain("&lt;");
+    expect(html).toContain("文本");
+  });
+
+  /**
+   * **转义不能误伤普通 markdown** —— 这是最容易被我忽略的一面：
+   * 光想着「HTML 要显示」，可能顺手把 `**粗体**` 也转义了。
+   */
+  it("普通 markdown 不受影响（不该出现转义字符）", () => {
+    const html = renderBubbleMarkdown("**粗** 和 *斜* 和 `code`");
+    expect(html).toContain("<strong>粗</strong>");
+    expect(html).toContain("<em>斜</em>");
+    expect(html).not.toContain("&lt;");
+  });
 });
