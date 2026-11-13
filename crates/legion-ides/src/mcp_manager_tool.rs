@@ -79,6 +79,156 @@ impl LegionMcpTool {
         }
     }
 
+    /// ⭐⭐ **这个 tool 该把配置写到哪、注册成什么 id**（#465，C 方案）。
+    ///
+    /// # 两条路
+    ///
+    /// | 谁在装 | 落盘 | 注册表 key |
+    /// |---|---|---|
+    /// | agent（有 `agent_id`） | `profiles/<agent>/mcp/<短名>.toml` | `<agent>.<短名>` |
+    /// | 人 / 测试（无 `agent_id`） | `~/.legion/mcp/<短名>.toml` | `<短名>` |
+    ///
+    /// # ⚠️ 为什么 id 要加前缀，而不是加元组索引
+    ///
+    /// `McpManager.servers` 是 `HashMap<String, Entry>` —— **全局单例**。
+    /// 如果 t1 和 t2 各有一个 `gitea.toml` 都注册成 `"gitea"`，后装的会覆盖先装的。
+    ///
+    /// ⇒ 把命名空间**拼进 id**（`t1.gitea` / `t2.gitea`），key 天然唯一，
+    ///   `HashMap` 一行不用改。
+    ///
+    /// ⭐ 这也是煊 2026-11-13 拍板的方向：
+    ///
+    /// > 我们用 c 方案 + install。attach 的回显来解决。
+    /// > a 方案有点黑箱了，不合适。
+    ///
+    /// 『黑箱』指的是「attach 短名自动找私有」那种 PATH 式 fallback ——
+    /// 同一个动作在不同 agent 手里指向不同 server，而且看不出来。
+    fn target(&self, short: &str) -> (std::path::PathBuf, String) {
+        match self.agent_id.as_deref() {
+            Some(agent) => {
+                let dir = match &self.roots {
+                    Some(r) => r.profile_mcp(agent),
+                    // 生产：`mcp_dir` = `<data>/mcp` ⇒ parent 就是 `<data>`
+                    None => self
+                        .mcp_dir
+                        .parent()
+                        .unwrap_or(&self.mcp_dir)
+                        .join("profiles")
+                        .join(agent)
+                        .join("mcp"),
+                };
+                (
+                    dir.join(format!("{short}.toml")),
+                    format!("{agent}.{short}"),
+                )
+            }
+            None => (
+                self.mcp_dir.join(format!("{short}.toml")),
+                short.to_string(),
+            ),
+        }
+    }
+
+    /// ⭐ **从完整 id 反推它该在哪个文件**（`target` 的逆运算，`remove` 用）。
+    ///
+    /// ```text
+    /// "t1.gitea"  → ~/.legion/profiles/t1/mcp/gitea.toml
+    /// "gitea"     → ~/.legion/mcp/gitea.toml
+    /// ```
+    ///
+    /// ⚠️ **只有 `自己.` 前缀才反推成私有路径** —— 别人的私有（`t2.gitea`）不该被
+    /// 反推到 `profiles/t2/mcp/`，否则「猜一个路径就能删别人的配置」。
+    /// 那种情况统一按公共路径算，**删不到就是删不到**（会落在报错里）。
+    fn config_path_of(&self, full_id: &str) -> std::path::PathBuf {
+        if let Some(agent) = self.agent_id.as_deref() {
+            if let Some(short) = full_id.strip_prefix(&format!("{agent}.")) {
+                let (p, _) = self.target(short);
+                return p;
+            }
+        }
+        self.mcp_dir.join(format!("{full_id}.toml"))
+    }
+
+    /// ⭐⭐ **找不到 id 时，把「你可能想找的」列出来**（#465）。
+    ///
+    /// # ⚠️ 为什么是**报错带提示**，不是**自动 fallback**
+    ///
+    /// 煊 2026-11-13 拍板：
+    ///
+    /// > `attach='gitea'` 自动选最优这个策略我们还是不做了。
+    /// > 因为黑箱操作 agent 理解不了，可能会进入侦探模式。
+    ///
+    /// 对。有 fallback 时 `attach gitea` 的实际目标取决于「你有没有同名私有」：
+    ///
+    /// | agent | `attach gitea` 实际挂到 |
+    /// |---|---|
+    /// | t1（有 `t1.gitea`） | `t1.gitea` |
+    /// | t2（没有） | 公共 `gitea` |
+    ///
+    /// **同一个动作指向不同 server，而且从返回里看不出来。** 那比报错糟得多 ——
+    /// 报错至少是**看得见的**，agent 可以据此纠正。
+    ///
+    /// ⇒ 做法：不猜，但**把候选摆出来**，让 agent 自己选。
+    ///
+    /// ```text
+    /// ✗ 没有叫 "gitea" 的 server
+    ///
+    /// 你可能是想找（同一个短名的其他归属）：
+    ///   · t1.gitea   ← 你自己的
+    ///
+    /// 用完整 id：action=attach id=t1.gitea
+    /// ```
+    fn not_found(&self, id: &str, mgr: &McpManager) -> anyhow::Error {
+        // 短名相同、但带前缀的那些（`t1.gitea` / `t2.gitea` 之于 `gitea`）
+        let candidates: Vec<String> = mgr
+            .list()
+            .iter()
+            .map(|(existing, _, _)| existing.to_string())
+            .filter(|existing| {
+                existing != id
+                    && existing
+                        .rsplit_once('.')
+                        .is_some_and(|(_, short)| short == id)
+            })
+            .collect();
+
+        // 反过来：传了全名但注册的是短名（少见，但报错要说清）
+        let bare = (!candidates.is_empty()).then_some(());
+        let _ = bare;
+
+        if candidates.is_empty() {
+            return anyhow::anyhow!(
+                "没有叫 {id:?} 的 server —— 先 install 它，或者 action=list 看看有哪些。"
+            );
+        }
+
+        let mine: Vec<&String> = candidates
+            .iter()
+            .filter(|c| {
+                self.agent_id
+                    .as_deref()
+                    .is_some_and(|a| c.starts_with(&format!("{a}.")))
+            })
+            .collect();
+        let others: Vec<&String> = candidates.iter().filter(|c| !mine.contains(c)).collect();
+
+        let mut lines = format!("没有叫 {id:?} 的 server。\n\n同一个短名的还有：");
+        if !mine.is_empty() {
+            lines.push_str(&format!(
+                "\n  · {}  ← **你自己的**（用 action=attach id={}）",
+                mine[0], mine[0]
+            ));
+        }
+        for o in &others {
+            lines.push_str(&format!("\n  · {o}  ← 别人的私人 server，你挂不上"));
+        }
+        lines.push_str(
+            "\n\n⚠️ 私有 MCP 的注册名带 `<agent>.` 前缀 —— \
+             这样不同 agent 可以各叫一个同名 server 而不撞车。",
+        );
+        anyhow::anyhow!(lines)
+    }
+
     /// ⭐ 指定数据根（**测试专用**；生产不调它，走 `Roots::detect()`）。
     ///
     /// 判据：`install` 里每一处「要读 ~/.legion 某个位置」都应该走 `self.roots()`，
@@ -213,7 +363,8 @@ impl LegionMcpTool {
             //                          但**重启必丢**，而且磁盘上什么都没了
             //
             // 不看这个字段，两者在 `list` 里**一字不差**。
-            let config_present = self.mcp_dir.join(format!("{id}.toml")).exists();
+            // ⭐ 按归属反推路径（私有的在 `profiles/<agent>/mcp/`）
+            let config_present = self.config_path_of(id).exists();
 
             let entry = serde_json::json!({
                 "id": id,
@@ -357,9 +508,28 @@ impl LegionMcpTool {
             }
         };
 
+        // ⚠️⚠️ **别传前缀**：`install id=t1.gitea` 会变成 `t1.t1.gitea`。
+        //
+        // 这条不是防恶意（agent 给自己加前缀无害），是防**静默的双前缀** ——
+        // 那样它会得到一个 `t1.t1.gitea`，然后 `attach t1.gitea` 找不到，
+        // 而报错里只有「没有叫 t1.gitea 的 server」，看不出是双前缀造成的。
+        if let Some(agent) = self.agent_id.as_deref() {
+            if id.starts_with(&format!("{agent}.")) {
+                let short = id.strip_prefix(&format!("{agent}.")).unwrap_or(&id);
+                return Err(anyhow::anyhow!(
+                    "id 不用带 \"{agent}.\" 前缀 —— 私有 MCP 会自动加。\n\n直接传短名：action=install id={short}\n\n（传 \"{id}\" 会变成 \"{agent}.{id}\"，多一层前缀，之后 attach 找不到）"
+                ));
+            }
+        }
+
+        // ⭐ 先算「写到哪、注册成什么」—— 后面的 config 和 start 都要用
+        let (path, full_id) = self.target(&id);
+        let dir = path.parent().unwrap_or(&self.mcp_dir).to_path_buf();
+
         let config = McpServerConfig {
             enabled: true,
-            id: id.clone(),
+            // ⭐ 注册表 key = 完整 id（私有带 `<agent>.` 前缀，见 `target`）
+            id: full_id.clone(),
             name: args
                 .get("name")
                 .and_then(|v| v.as_str())
@@ -389,9 +559,8 @@ impl LegionMcpTool {
         //
         // ⚠️ 为什么原子改名：写到一半崩了会留半残 toml，
         //    下次启动加载就报一个看不懂的解析错。
-        std::fs::create_dir_all(&self.mcp_dir)
-            .map_err(|e| anyhow::anyhow!("建不了 {}：{e}", self.mcp_dir.display()))?;
-        let path = self.mcp_dir.join(format!("{id}.toml"));
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| anyhow::anyhow!("建不了 {}：{e}", dir.display()))?;
         // ⚠️ 这个字段问的是**注册表里原本有没有同名条目**，不是「磁盘上文件在不在」。
         //
         // 🐛 之前写成 `path.exists()` —— 覆盖安装时文件本来就在（马上就重写），
@@ -399,7 +568,7 @@ impl LegionMcpTool {
         let replaced = self
             .manager
             .lock()
-            .map(|m| m.list().iter().any(|(existing, _, _)| *existing == id))
+            .map(|m| m.list().iter().any(|(existing, _, _)| *existing == full_id))
             .unwrap_or(false);
 
         // ⚠️⚠️ **落盘用引用形式，注册用展开后的** —— 两者不能是同一份
@@ -454,8 +623,8 @@ impl LegionMcpTool {
         //    于是下一行 `register` 仍然撞 "server id 重了"，**永远装不回去**。
         //    必须 shutdown（停）+ unregister（忘）**两件都做**。
         if replaced {
-            mgr.shutdown(&id).ok();
-            mgr.unregister(&id);
+            mgr.shutdown(&full_id).ok();
+            mgr.unregister(&full_id);
         }
         mgr.register(runtime_config).map_err(|e| {
             // ⚠️ 这里失败时配置**已经写盘了** —— 必须说清文件在哪，
@@ -465,7 +634,7 @@ impl LegionMcpTool {
                 "注册失败：{e}\n\
                  \n\
                  配置已写到：{}\n\
-                 不想要了就 remove id={id}。",
+                 不想要了就 remove id={full_id}。",
                 path.display()
             )
         })?;
@@ -477,25 +646,40 @@ impl LegionMcpTool {
         //
         // ⇒ 保留现场，错误信息里**说清是哪个文件**，让 agent 自己决定
         //    「修完重试」还是「remove 掉」。
-        match mgr.start(&id) {
+        match mgr.start(&full_id) {
             Ok(()) => {
-                let n = mgr.capability(&id).map(|c| c.tools.len()).unwrap_or(0);
+                let n = mgr.capability(&full_id).map(|c| c.tools.len()).unwrap_or(0);
                 let tool_names: Vec<String> = mgr
-                    .capability(&id)
+                    .capability(&full_id)
                     .map(|c| c.tools.iter().map(|t| t.name.clone()).collect())
                     .unwrap_or_default();
                 Ok(serde_json::to_string_pretty(&serde_json::json!({
                     "status": "connected",
-                    "id": id,
+                    // ⭐⭐ **回显完整 id** —— 私有装成 `t1.gitea` 而不是 `gitea`。
+                    //
+                    // 为什么这项不能省：agent 传的是短名 `gitea`，实际注册的却带前缀。
+                    // 不回显的话，它下一步 `attach gitea` 会失败，而**不知道为什么会失败**
+                    // —— 那正是今天一直在修的那类静默失效。
+                    "id": full_id,
+                    "requested_id": id,
                     "toml": path.display().to_string(),
                     "replaced_existing": replaced,
                     "tool_count": n,
                     "tools": tool_names,
                     "warnings": warnings,
-                    "hint": format!(
-                        "装好并握手成功（{n} 个工具）。\
-                         ⚠️ 还没挂给你 —— 调 action=attach id={id} 才会出现在你的 schema 里。"
-                    )
+                    "hint": if full_id != id {
+                        format!(
+                            "装好并握手成功（{n} 个工具）。\n\n\
+                             ⚠️ 注册名是 **{full_id}**（不是 {id}）—— 私有 MCP 自动带 \"<agent>.\" 前缀，\
+                             这样不同 agent 可以各叫 {id} 而不撞车。\n\
+                             调 action=attach id={full_id} 才会出现在你的 schema 里。"
+                        )
+                    } else {
+                        format!(
+                            "装好并握手成功（{n} 个工具）。\
+                             ⚠️ 还没挂给你 —— 调 action=attach id={full_id} 才会出现在你的 schema 里。"
+                        )
+                    }
                 }))?)
             }
             Err(e) => {
@@ -560,8 +744,8 @@ impl LegionMcpTool {
             .forget_server(&id);
         drop(mgr);
 
-        // ④ 删文件
-        let path = self.mcp_dir.join(format!("{id}.toml"));
+        // ④ 删文件（⭐ 路径按归属反推 —— 私有的在 `profiles/<agent>/mcp/`）
+        let path = self.config_path_of(&id);
         let file_removed = if path.exists() {
             std::fs::remove_file(&path)
                 .map_err(|e| anyhow::anyhow!("删不了 {}：{e}", path.display()))?;
@@ -611,7 +795,8 @@ impl LegionMcpTool {
                 .lock()
                 .map_err(|_| anyhow::anyhow!("MCP manager 锁中毒"))?;
             let Some(status) = mgr.status(&id) else {
-                return Err(anyhow::anyhow!("没有叫 {id:?} 的 server —— 先 install 它"));
+                // ⭐ 报错带候选（不自动 fallback，见 `not_found`）
+                return Err(self.not_found(&id, &mgr));
             };
             // ⚠️ **人关掉的不能 attach**（#314 §11.2 进程层）
             //
@@ -655,7 +840,7 @@ impl LegionMcpTool {
                 }
                 // 没有这个 server
                 None => {
-                    return Err(anyhow::anyhow!("没有叫 {id:?} 的 server —— 先 install 它"));
+                    return Err(self.not_found(&id, &mgr));
                 }
             }
             if matches!(status, McpServerStatus::Ready(_)) {
@@ -774,7 +959,7 @@ impl LegionMcpTool {
             "was_attached": was_attached,
             // ⭐ 这三个字段是判据：detach ≠ 卸载
             "server_still_running": still_running,
-            "config_still_on_disk": self.mcp_dir.join(format!("{id}.toml")).exists(),
+            "config_still_on_disk": self.config_path_of(&id).exists(),
             "hint": "已从你身上摘掉（下一轮生效）。server 还在跑、配置还在 —— \
                      想彻底删掉用 remove。"
         }))?)
@@ -1057,16 +1242,22 @@ mod tests {
 
         use legion_core::McpManager;
 
-        let dir = std::env::temp_dir().join(format!("legion-install-owner-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        // ⭐ #465 之后私有配置落到 `profiles/<agent>/mcp/` ——
+        //    所以要用**假的 Roots**（不要写到共享的 /tmp，也别碰真实 ~/.legion）
+        let home =
+            std::env::temp_dir().join(format!("legion-install-owner-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let roots = legion_core::Roots::from_home(&home);
+        let dir = roots.mcp();
 
         let tool = super::LegionMcpTool::new(
             Some("t1"),
             Arc::new(Mutex::new(super::McpRegistry::new())),
             Arc::new(Mutex::new(McpManager::new())),
             &dir,
-        );
+        )
+        .with_roots(roots.clone());
 
         let args = serde_json::json!({
             "id": "probe-owner",
@@ -1077,10 +1268,36 @@ mod tests {
         });
 
         // start 会失败（/bin/true 不会说 MCP 协议），但配置已经写盘 —— 这正是我们要看的
-        let _ = tool.action_install(&args);
+        let out = tool.action_install(&args);
+        // ⭐ #465：**回显**。agent 传的是短名 `probe-owner`，注册名却是 `t1.probe-owner`。
+        //    不回显的话它下一步 attach 短名会失败，而不知道为什么。
+        // ⚠️ 不能只看返回的 json：`/bin/true` 握手必失败，成功分支根本不执行
+        //    ⇒ 那会是一条**假绿**（断言写在一个进不去的 if 里）。
+        //    直接查注册表 —— register 发生在 start 之前，所以它一定已经在了。
+        let _ = out;
+        {
+            let mgr = tool.manager.lock().unwrap();
+            let ids: Vec<String> = mgr.list().iter().map(|(i, _, _)| i.to_string()).collect();
+            assert!(
+                ids.contains(&"t1.probe-owner".to_string()),
+                "注册名必须是带前缀的完整 id（#465），实际：{ids:?}"
+            );
+            assert!(
+                !ids.contains(&"probe-owner".to_string()),
+                "不能注册成无前缀的短名，否则会和别人的撞车：{ids:?}"
+            );
+        }
 
-        let written = std::fs::read_to_string(dir.join("probe-owner.toml"))
-            .expect("配置应该已经写盘（握手失败不回滚）");
+        // ⭐ #465：私有配置必须落在 `profiles/t1/mcp/`，不是公共目录
+        let private_path = roots.profile_mcp("t1").join("probe-owner.toml");
+        let written = std::fs::read_to_string(&private_path).unwrap_or_else(|e| {
+            panic!(
+                "私有配置该落在 {}（#465），实际读不到：{e}\n\
+                 公共目录里有没有？{}",
+                private_path.display(),
+                roots.mcp().join("probe-owner.toml").exists()
+            )
+        });
         assert!(
             written.contains("owner = \"t1\""),
             "owner 必须来自 scope（t1）：{written}"
@@ -1090,7 +1307,7 @@ mod tests {
             "`to` 参数绝不能生效，否则就是假原语：{written}"
         );
 
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// ⚠️ 没有 scope（人 / 测试 / 探针）⇒ 装出来的就是**公共**的。

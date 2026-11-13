@@ -991,10 +991,16 @@ fn main() {
     // ⚠️ **加载 ≠ 启动**：这里只 register（进程一个都不起）。
     //    什么时候起由 `attach` 决定（#175）。
     {
-        let dir = roots.mcp();
         match mcp.lock() {
             Ok(mut g) => {
-                let report = g.load_from_dir(&dir);
+                // ⭐⭐ 加载**全部**：公共（`~/.legion/mcp/`）+ 每个 agent 私有的
+                //    （`~/.legion/profiles/<agent>/mcp/`）—— #465，C 方案。
+                //
+                // 私有目录里的文件 id 自动加 `<agent>.` 前缀 ⇒ 注册表 key 全局唯一，
+                // 于是 `HashMap<String, Entry>` 不用改，**不需要元组索引**。
+                //
+                // ⚠️ 归属由目录决定，**覆盖** toml 里自称的 owner（见 `load_one_in`）。
+                let report = legion_core::mcp::loader::load_all(&mut g, &roots);
                 if !report.loaded.is_empty() {
                     eprintln!(
                         "[legion] 侧载 MCP 加载 {} 个：{}",
