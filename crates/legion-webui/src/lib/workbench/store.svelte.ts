@@ -68,6 +68,21 @@ export function createWorkbenchStore() {
   /** 扫失败的原因（为空 = 没失败） */
   let agentsError = $state<string>("");
 
+  /**
+   * ⭐ **每个 agent 的记忆条数**（issue #443）—— 「等级 / 经验条」的数据。
+   *
+   * `Record<id, count>`，**没这个 key = 不知道**（还没 create / 读失败）。
+   *
+   * ⚠️ 为什么不塞进 `agents` 数组里：它是**另一个数据源**
+   * （代理体在 Rust 侧的 host 里，不在 profile 目录），而且**会变**
+   * （agent 聊一轮就多几条）。塞进去就要想办法「让列表重新渲染」。
+   * 而 `Record` 是纯查找，组件读 `growth[a.id]` 就行。
+   *
+   * ⚠️ 也不写进 `DiscoveredAgent` 契约 —— 那是「扫目录能得到的东西」，
+   * 条数扫不出来（要开 redb，有文件锁）。
+   */
+  let growth = $state<Record<string, number | null>>({});
+
   let activeAgentId = $state<string>("");
   let wbOpen = $state(true); // 右栏展开？
 
@@ -125,6 +140,71 @@ export function createWorkbenchStore() {
       agentsError = e instanceof Error ? e.message : String(e);
       agentsLoaded = true;
     }
+  }
+
+  /**
+   * ⭐ **拉每个 agent 的记忆条数**（issue #443）—— 等级的数据源。
+   *
+   * # 调用时机（顺序是硬要求）
+   *
+   * `loadAgents()` 之后 → `prewarmAll()` 之后 → `loadGrowth()`。
+   * 因为 `agentGrowth` 只返回**本进程 create 过的** agent ——
+   * 没 create 的没有 Entry，也就没有「实例里那个查询面」。
+   *
+   * # 失败不致命
+   *
+   * 拉不到就拉不到，等级不显示而已 —— **不能拖垮首屏**（那是整个应用）。
+   * 所以这里是静默失败 + 保留旧值（`growth` 不清空）。
+   *
+   * ⚠️ 不编造数据（比如失败就写 0）—— 那会让界面显示「大家都没记忆」。
+   */
+  async function loadGrowth() {
+    try {
+      const rows = await ipc.call("agentGrowth", {});
+      const next: Record<string, number | null> = {};
+      for (const r of rows) next[r.id] = r.count;
+      growth = next;
+    } catch (e) {
+      // 静默：等级是锦上添花，不该因为它报错刷屏 / 挡首屏
+      console.warn("[legion] 拉记忆条数失败（等级不显示）：", e);
+    }
+  }
+
+  /**
+   * ⭐ **预创建全部 agent**（issue #443 修回归）—— 启动时调一次。
+   *
+   * ## ⚠️ 这是修一个回归，不是新功能
+   *
+   * 它原本写在原版 `App.svelte` 里（`8ed25d2` 「启动时预创建全部 agent ——
+   * 修「第一句话卡 1 秒」」），在 `2288c0a`「App2 转正、删掉原版 1162 行」时丢了。
+   *
+   * 丢了之后两个后果：
+   * 1. 「第一句话卡 1 秒」回来了 —— 点开没聊过的 agent，第一句话要等 create
+   * 2. **等级没数据** —— Entry 不存在 ⇒ `agentGrowth` 里它是 `null`
+   *
+   * （`demo-servers.ts:102` 的注释还写着「`registerDemoServers()` 必须在
+   *  `agentPrewarm` 之前」—— 注释还在，代码没了。）
+   *
+   * ## 为什么 `void` + 不 await
+   *
+   * 每个 agent 一次 IPC（create 要开 redb、起后台循环，~300ms）。
+   * 五六个伙伴就是一两秒 —— **不能挡首屏**。界面先出来，后台慢慢建。
+   *
+   * ⚠️ 失败不致命：`agent_submit_message` 里还有一次 `ensure_created`（幂等），
+   *    走现状路径照样能建起来 —— 只是回到「点发送要等」的旧行为。
+   */
+  function prewarmAll() {
+    void (async () => {
+      for (const a of agents) {
+        try {
+          await ipc.call("agentPrewarm", { agentId: a.id });
+        } catch (e) {
+          console.warn(`[legion] 预创建 ${a.id} 失败（不致命）：`, e);
+        }
+      }
+      // ⚠️ 建完之后才拉条数 —— 顺序反了就是「一个 Lv 都看不见」
+      await loadGrowth();
+    })();
   }
 
   /**
@@ -282,7 +362,29 @@ export function createWorkbenchStore() {
     get agentsError(): string {
       return agentsError;
     },
+    /**
+     * ⭐ **每个 agent 的记忆条数**（issue #443）—— 等级的数据源。
+     *
+     * 用法：`wb.growth[a.id]`。
+     *
+     * | 取到的值 | 含义 | 界面 |
+     * |---|---|---|
+     * | `number` | 数出来了（含 0） | 显示 `Lv.N` |
+     * | `null` | **不知道**（还没 create / 读失败） | 只显示名字 |
+     * | `undefined` | **还没拉过**（启动中） | 只显示名字 |
+     *
+     * ⚠️ `null` 和 `undefined` 对界面是**同一个效果**，但对排查不是：
+     *    `undefined` = `loadGrowth` 还没跑 / 没这个 id；
+     *    `null` = 跑过了，那个 agent 确实数不出来。
+     */
+    get growth(): Record<string, number | null> {
+      return growth;
+    },
     loadAgents,
+    /** 重新拉一遍条数（记忆长了之后手动刷新用；启动走 `prewarmAll`）*/
+    loadGrowth,
+    /** ⭐ 启动时预创建全部 agent（+ 建完拉条数）—— 见函数头的回归说明 */
+    prewarmAll,
     get workbenches(): Workbench[] {
       return WORKBENCHES;
     },

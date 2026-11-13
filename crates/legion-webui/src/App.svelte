@@ -82,6 +82,7 @@
   import * as Collapsible from "$lib/components/ui/collapsible/index.js";
   import * as Avatar from "$lib/components/ui/avatar/index.js";
   import LiveAgentAvatar from "$lib/components/LiveAgentAvatar.svelte";
+  import AgentName from "$lib/components/AgentName.svelte";
   import * as DropdownMenu from "$lib/components/ui/dropdown-menu/index.js";
   import ChatPane from "$lib/components/ChatPane.svelte";
   import SettingsPanel from "$lib/components/SettingsPanel.svelte";
@@ -222,6 +223,16 @@
       } catch (e) {
         console.error("[app2] registerDemoServers 失败（不致命）", e);
       }
+
+      // ②.5 ⭐ **预创建全部 agent**（issue #443 修回归，2026-11-13）
+      //
+      // 必须在 `registerDemoServers()` **之后** —— 见 `demo-servers.ts:102`：
+      // `AgentSpec.workbenches` 是**建 agent 那一刻**装配的，`create` 幂等
+      // ⇒ agent 先建好的话，toolset 里**永远没有**工作台工具，而且不报错。
+      //
+      // ⚠️ **不 await**（内部已经自己 `void` 了）：五六个 agent × ~300ms
+      //    会挡住首屏。建完之后它会自己拉记忆条数（等级要用）。
+      wb.prewarmAll();
 
       // ③ 接线：事件 → 各域
       const runtimes = getWorkbenchRuntimes();
@@ -772,7 +783,12 @@
                          才生效 —— 漏了就是「文字把侧栏撞宽」而不是省略号。
                     -->
                     <div class="grid min-w-0 flex-1 gap-0.5 text-start leading-tight">
-                      <span class="truncate text-sm">{a.name}</span>
+                      <!--
+                        ⭐ **名字走 `AgentName`**（issue #443）—— 等级跟名字绑在一起显示。
+                        ⚠️ `growth[a.id]` 是 `number | null | undefined`：
+                           只有 `number` 才显示 Lv（`null` = 不知道，不编 Lv.0）。
+                      -->
+                      <AgentName name={a.name} count={wb.growth[a.id] ?? undefined} class="text-sm" />
                       <span class="text-muted-foreground truncate text-xs">
                         {murmur.of(a.id)?.text || t().partners.idle}
                       </span>
@@ -940,6 +956,7 @@
           {@const agent = view.agent}
           <ChatPane
             agent={agent}
+            memoryCount={wb.growth[agent.id] ?? undefined}
             messages={chat.messages}
             onSend={(text) => bus.emit({ type: "chat/send", text, source: "user" })}
             onStop={() => bus.emit({ type: "chat/stop" })}
