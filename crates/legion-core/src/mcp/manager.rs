@@ -857,12 +857,13 @@ mod tests {
         // ② **真的杀掉**：探针「管道关了也不退」，所以杀没杀**分得开**。
         //
         //    ⇒ 超时后它还活着 = 没杀 = 线程会一直卡在 read_line（真 bug）。
-        let mut child = spawn_stuck_probe();
-        let pid = child.id();
+        // ⚠️ 用 guard 持有，**不是裸 Child** —— 见下面 `KillOnDrop` 的说明。
+        let mut probe = KillOnDrop::new(spawn_stuck_probe());
+        let pid = probe.child().id();
 
         // ⭐ 紧贴 spawn attach 进程组 —— Windows 上这是**唯一**能建出 Job 的时机
         //    （std 不给 CREATE_SUSPENDED，见 `ProcessGroup::attach` 的注释）。
-        let group = crate::spawn::ProcessGroup::attach(&child);
+        let group = crate::spawn::ProcessGroup::attach(probe.child());
         assert!(
             group.is_supported(),
             "探针没能挂上进程组护栏（unix=pgid / windows=job）\
@@ -897,7 +898,11 @@ mod tests {
         // 等它真跑起来
         std::thread::sleep(std::time::Duration::from_millis(300));
         assert!(
-            child.try_wait().expect("try_wait 失败").is_none(),
+            probe
+                .child_mut()
+                .try_wait()
+                .expect("try_wait 失败")
+                .is_none(),
             "探针没起来，这条测试没意义"
         );
 
@@ -926,21 +931,63 @@ mod tests {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         let mut dead = false;
         while std::time::Instant::now() < deadline {
-            if child.try_wait().expect("try_wait 失败").is_some() {
+            if probe
+                .child_mut()
+                .try_wait()
+                .expect("try_wait 失败")
+                .is_some()
+            {
                 dead = true;
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
+        // ⚠️ 这里**故意不清理**：清理交给 `KillOnDrop`。
+        //    早先是在 assert 之后写 `let _ = child.kill(); let _ = child.wait();`，
+        //    结果**断言一失败这两行就不可达** ⇒ 探针变孤儿、无限跑下去。
+        //    实测（2026-11-14 负向验证）：留下一个 `sh -c while :;` 常驻进程，
+        //    还把 cargo test 的 stdout 管道撑住不关，整个命令挂住 162 秒。
+        //    ——「修僵尸 bug 的测试自己造僵尸」，这个形状必须用 RAII 断掉。
         assert!(
             dead,
             "超时后探针 pid {pid} 还活着 —— **没杀掉**，卡住的线程永远不会退出\
              （`start_all` 用 thread::scope ⇒ 整批 server 都会 tools: 0）"
         );
+    }
 
-        // ⚠️ 必须 wait —— 不 wait 会留僵尸，clippy 的 `zombie_processes` 会拦
-        let _ = child.kill();
-        let _ = child.wait();
+    /// 探针的 **panic-safe 清理**：`Drop` 里 kill + wait。
+    ///
+    /// ## 为什么不能裸写 `child.kill()` 在测试末尾（实测踩过）
+    ///
+    /// 这条测试最重要的一次运行是**它失败的那次**（负向验证）。而失败 = `assert!` panic
+    /// ⇒ panic 之后的清理代码**一行都不会执行** ⇒ 探针（它是 `while :;` 无限循环）
+    /// 变成孤儿常驻，还握着 stdout 管道 ⇒ 调用方（`cargo test | tail`）挂住不返回。
+    ///
+    /// ⇒ 判据：**清理要跟着作用域走，不跟着控制流走。**
+    ///
+    /// ⚠️ 另外 `wait()` 也在 Drop 里做 —— 不 wait 会留僵尸进程，
+    /// clippy 的 `zombie_processes` 同样会拦。
+    struct KillOnDrop(Option<std::process::Child>);
+
+    impl KillOnDrop {
+        fn new(child: std::process::Child) -> Self {
+            Self(Some(child))
+        }
+        fn child(&self) -> &std::process::Child {
+            self.0.as_ref().expect("guard 已释放")
+        }
+        fn child_mut(&mut self) -> &mut std::process::Child {
+            self.0.as_mut().expect("guard 已释放")
+        }
+    }
+
+    impl Drop for KillOnDrop {
+        fn drop(&mut self) {
+            if let Some(mut child) = self.0.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
     }
 
     /// 起一个「跑着、但不会自己退」的探针进程。
@@ -959,27 +1006,49 @@ mod tests {
     #[cfg(unix)]
     fn spawn_stuck_probe() -> std::process::Child {
         use std::process::{Command, Stdio};
-        Command::new("/bin/sh")
-            .arg("-c")
-            // 忽略 PIPE / HUP，只对 SIGKILL 有反应
-            .arg("trap '' PIPE HUP; while :; do sleep 1; done")
+        let mut cmd = Command::new("/bin/sh");
+        // 忽略 PIPE / HUP，只对 SIGKILL 有反应。
+        //
+        // ⚠️ **循环要有上限（实测踩过）**：原来写 `while :;` 是无限循环，
+        //    测试一旦失败（清理不可达）它就**永远活着**。
+        //    120 秒是「足够跑完这条测试、又不至于真变成常驻」的兜底 ——
+        //    它**不是**主清理手段（那是 `KillOnDrop`），是最后一道保险。
+        cmd.arg("-c")
+            .arg("trap '' PIPE HUP; i=0; while [ $i -lt 120 ]; do sleep 1; i=$((i+1)); done")
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .expect("起不了探针进程")
+            .stdout(Stdio::piped());
+        // ⭐⭐⭐ **这一行是必须的，漏了这条测试在 unix 上必红**（CI 抓过一次）
+        //
+        // `ProcessGroup::attach` 在 unix 上就是 `from_child_id(child.id())`
+        // ⇒ 它**假定**这个子进程已经是新组的组长。不设 `process_group(0)` 的话，
+        // 探针继承的是 **cargo test 自己那个组**，于是：
+        //
+        //   pgid = Some(探针pid)，但 `kill(-探针pid)` 打的是一个**不存在的组**
+        //   ⇒ ESRCH ⇒ 杀不掉 ⇒ 「超时后还活着」
+        //
+        // ⚠️ 而且 `is_supported()` 在这里**救不了你** —— unix 上它只看
+        //    `pgid.is_some()`，永远是 true。所以「护栏看着在、其实打不中」。
+        //
+        // ⇒ 走 `configure_process_group`（**生产同一份实现**，不自己写
+        //    `process_group(0)`）：规则只留一处，两平台各自的行为由它兜。
+        crate::spawn::configure_process_group(&mut cmd);
+        cmd.spawn().expect("起不了探针进程")
     }
 
     /// 见上面 unix 版本的说明。
     #[cfg(windows)]
     fn spawn_stuck_probe() -> std::process::Child {
         use std::process::{Command, Stdio};
+        let mut cmd = Command::new("cmd.exe");
         // `ping -n 60` ≈ 60 秒；`> NUL` 把输出丢掉，免得灌满 stdout 管道。
-        Command::new("cmd.exe")
-            .args(["/C", "ping -n 60 127.0.0.1 > NUL"])
+        cmd.args(["/C", "ping -n 60 127.0.0.1 > NUL"])
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .expect("起不了探针进程")
+            .stdout(Stdio::piped());
+        // Windows 上它是 **no-op**（没有进程组概念，"整棵树"靠 Job Object，
+        // 由 `ProcessGroup::attach` 建）。调用它是为了两个平台**同构** ——
+        // 「这里漏了」这件事不该只在一个平台上看得出来。
+        crate::spawn::configure_process_group(&mut cmd);
+        cmd.spawn().expect("起不了探针进程")
     }
 
     /// ⭐⭐ **慢连接期间，manager 的锁必须可用**（issue #464 的回归测试）
