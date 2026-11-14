@@ -421,6 +421,172 @@ async fn judge4_status_still_reports_real_blank_after_birth() {
     );
 }
 
+// ══════════════════════════════════════════════════════════
+//  #516 —— 窗口边界不是事实边界
+// ══════════════════════════════════════════════════════════
+
+/// 从 `memory_status` 输出里抠出「连续 N 天没有记忆」的那个 N。
+///
+/// ⚠️ 不抠日期字符串而是抠天数：日期跟本地时区 / 夏令时挂钩，
+/// 抠日期会让测试在不同时区上假红；天数跨 DST 最多差 1 天，断言给容差就行。
+fn blank_run_days(out: &str) -> Option<usize> {
+    const MARK: &str = "连续 ";
+    let mut rest = out;
+    while let Some(i) = rest.find(MARK) {
+        let after = &rest[i + MARK.len()..];
+        if let Some(sp) = after.find(' ') {
+            if let Ok(n) = after[..sp].parse::<usize>() {
+                // 「连续 N 天没有记忆」—— 排除其他带「连续」的措辞
+                if after[sp..].starts_with(" 天没有记忆") {
+                    return Some(n);
+                }
+            }
+        }
+        rest = after;
+    }
+    None
+}
+
+/// 从「有记忆 N 天 / 活过 M 天」那一行抠出 M。
+fn lived_days(out: &str) -> Option<usize> {
+    let i = out.find("活过 ")?;
+    let after = &out[i + "活过 ".len()..];
+    let sp = after.find(' ')?;
+    after[..sp].parse().ok()
+}
+
+/// ⭐⭐ **#516 主修**：窗口外的空白不能被报成「从窗口首日起」。
+///
+/// ## 真实现场（不是构造的）
+///
+/// 2026-11-14，rush 的库（4187 条）：IDES 时代最后一条是 `10月10日 21:11`，
+/// 下一条是 `11月14日 18:44`。旧输出报：
+///
+/// ```text
+/// ⚠️ 从 10月16日 起连续 29 天没有记忆
+/// ```
+///
+/// **10月16日 是 30 天窗口的首日，不是空白起点。**
+/// 真空白从 10月11日 开始，旧输出少报了 6 天。
+///
+/// ## 形状
+///
+/// ```text
+///   ← 窗口外（旧版看不见）→ | ←──── 30 天窗口 ────→
+///   [出生那条]  ......空......  |  空 · · · · · · · [今天]
+///   ↑ 真空白起点在这里           ↑ 旧版误报从这里起
+/// ```
+///
+/// ## 为什么这条必须断言「**超过** STATUS_DAYS」
+///
+/// 旧实现下，空白天数**恒 ≤ STATUS_DAYS - 1**（窗口就那么大）。
+/// ⇒ 「报出的天数 > STATUS_DAYS」本身就是「它真的往回看了」的硬证据，
+///    比断言某个具体日期可靠得多。
+#[tokio::test]
+async fn fix516_blank_start_not_clipped_by_window() {
+    let store = Arc::new(InMemoryStore::new());
+    // 出生点故意放在**窗口外 5 天**
+    seed_one(
+        &store,
+        "窗口外的最后一条记忆",
+        now() - (STATUS_DAYS + 5) * DAY,
+    );
+    seed_one(&store, "今天的记忆", now() - 60_000);
+
+    let view = LegionMemoryView::new(store);
+    let out = LegionMemoryStatusTool::new(view)
+        .call("{}")
+        .await
+        .expect("不该报错");
+
+    let days = blank_run_days(&out)
+        .unwrap_or_else(|| panic!("必须报出连续空白段 —— 否则 agent 不知道自己有洞：\n{out}"));
+
+    // 真空白：从「窗口外那条」的次日 → 昨天，共 STATUS_DAYS + 4 天。
+    // 给 ±1 容差（夏令时那天只有 23/25 小时，按固定 DAY 倒推会差一天）。
+    let expected = (STATUS_DAYS as usize) + 4;
+    assert!(
+        ((expected - 1)..=(expected + 1)).contains(&days),
+        "❌ 空白天数报成 {days}，真实约 {expected} 天。\n\
+         {STATUS_DAYS} 天窗口下旧实现最多只能报 {} 天 —— 报出 {} 说明窗口**没有往回看**（#516）：\n{out}",
+        STATUS_DAYS - 1,
+        days
+    );
+}
+
+/// ⭐⭐ **#516 副修**：「活过多少天」不能等于窗口长度。
+///
+/// ## 根因
+///
+/// 旧写法 `lived_days = activity.len() - pre_birth_days` 藏了一个假设：**出生在窗口内**。
+/// 出生在窗口外时 `pre_birth_days == 0`，分母直接等于窗口长度。
+///
+/// 实测 rush 的库：最早一条 `7月6日`，窗口 30 天 ⇒ 报「活过 30 天」（真实 132）。
+#[tokio::test]
+async fn fix516_lived_days_is_not_window_length() {
+    let store = Arc::new(InMemoryStore::new());
+    // 100 天前出生（远超 30 天窗口）
+    seed_one(&store, "很久以前出生那天的记忆", now() - 100 * DAY);
+    seed_one(&store, "今天的记忆", now() - 60_000);
+
+    let view = LegionMemoryView::new(store);
+    let out = LegionMemoryStatusTool::new(view)
+        .call("{}")
+        .await
+        .expect("不该报错");
+
+    let lived = lived_days(&out).unwrap_or_else(|| panic!("必须报「活过 N 天」：\n{out}"));
+
+    assert_ne!(
+        lived, STATUS_DAYS as usize,
+        "❌ 「活过」报成了 `STATUS_DAYS` —— 那是窗口长度，不是寿命（#516）：\n{out}"
+    );
+    assert!(
+        (99..=101).contains(&lived),
+        "❌ 100 天前出生 ⇒ 应报「活过约 100 天」，实际报 {lived}（±1 是夏令时容差）：\n{out}"
+    );
+    // 分子也跟窗口走 —— 扩窗后它数的是「活过的所有天里有记忆的天数」，
+    // 跟分母同范围。⚠️ 旧实现里这两个数**不同范围**（分子窗口内、分母窗口长度），
+    // 那才是这条测试能在旧实现下红的原因。
+    assert!(
+        out.contains("有记忆 2 天"),
+        "✅ 种了两天的记忆，扩窗后应该都能看到（旧实现只数窗口内 ⇒ 会报 1 天）：\n{out}"
+    );
+}
+
+/// #516 的反面：**没被戳断时不能多报**。
+///
+/// 扩窗只在「窗口第一天就是真空白」时触发。若第一天就有记忆，
+/// 那空白段本来就看得到头 —— 扩窗是多余动作，结果必须与旧行为一致。
+///
+/// ⚠️ 这条防的是「为了修一个边角把主路搞坏」：扩窗写错成「总是扩」时，
+/// 图上会被塞进一段用户没要求的更长历史（#242 修掉的毛病会回来）。
+#[tokio::test]
+async fn fix516_no_extra_backtrack_when_head_has_memory() {
+    let store = Arc::new(InMemoryStore::new());
+    // 窗口首日就有一条 —— 空白看得见头，不该扩窗
+    seed_one(&store, "窗口首日的记忆", now() - (STATUS_DAYS - 1) * DAY);
+    seed_one(&store, "今天的记忆", now() - 60_000);
+
+    let view = LegionMemoryView::new(store);
+    let out = LegionMemoryStatusTool::new(view)
+        .call("{}")
+        .await
+        .expect("不该报错");
+
+    let days = blank_run_days(&out).unwrap();
+    assert_eq!(
+        days,
+        STATUS_DAYS as usize - 2,
+        "⚠️ 首日有记忆 ⇒ 空白就是 STATUS_DAYS-2 天，多报就是扩窗过头了：\n{out}"
+    );
+    // 图还是 30 格，不能被扩长
+    assert!(
+        out.contains(&format!("最近 {STATUS_DAYS} 天")),
+        "⚠️ 图宽必须是 STATUS_DAYS，不能跟着回溯变长：\n{out}"
+    );
+}
+
 /// **空库**：说「还是空的」，不能报一堆 0。
 ///
 /// ⚠️ 这是判据 5 的反面锚点：空库和「有库但没搜到」是**两件事**，
