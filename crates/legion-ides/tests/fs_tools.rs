@@ -2606,7 +2606,17 @@ async fn ui_snapshot_does_not_steal_agent_output() {
             "UI 反复看该每次都看得到"
         );
     }
-    assert_eq!(snap.aggregated, "precious\n", "内容要完整");
+    // ⚠️ **别断言换行符**（Windows CI 抓到的）
+    //
+    // `echo` 在 Unix 产 `\n`、在 Windows 产 `\r\n`。写死 "precious\n"
+    // 就是又一个「假设平台 = Unix」—— 而 CI 现在两个平台都跑。
+    //
+    // 判据只该是「内容没丢」：
+    assert_eq!(
+        snap.aggregated.trim(),
+        "precious",
+        "内容要完整（⚠️ 别断言换行符，两个平台的 echo 不一样）"
+    );
 
     // ⭐ 关键：UI 看了 6 次之后，agent 仍然能完整拿到
     let agent_text = wait_for_output(&id_str, "test-agent", 3000).await;
