@@ -170,6 +170,15 @@ impl McpClient {
         self.transport.pid()
     }
 
+    /// ⭐ **底层通道的进程组** —— 超时回收用这个，**不要用 [`Self::pid`]**。
+    ///
+    /// pid 只能杀直接子进程，且 Windows 上建不出 Job Object
+    /// ⇒ 用 pid 做超时回收在 Windows 上等于没做（issue #479）。
+    /// 语义与「为什么」见 [`crate::spawn::ProcessGroup`]。
+    pub fn group(&self) -> Option<crate::spawn::ProcessGroup> {
+        self.transport.group()
+    }
+
     fn id(&mut self) -> i64 {
         let id = self.next_id;
         self.next_id += 1;
