@@ -66,6 +66,43 @@ const CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-
  */
 const RENDER_TIMEOUT_MS = 8000;
 
+/**
+ * mermaid **代码块**加载的最长等待。
+ *
+ * ## ⚠️⚠️ 这个常量是补一个真实事故的（2026-11-14，煊真机报告）
+ *
+ * 煊在 Tauri 里看到：**图卡片出来了、标题和「↗ 全屏」都在，但 body 是空白，
+ * 而且没有降级成源码**。
+ *
+ * 排查过程（值得记下来，因为环境层面全都被排除了）：
+ *
+ * | 测的 | 结果 |
+ * |---|---|
+ * | Chromium + 6 种 iframe/sandbox/CSP 组合 | ✅ 全过 |
+ * | **WKWebView** + 同样 6 种组合 | ✅ 全过 |
+ * | WKWebView + 生产构建（http） | ✅ 图正常 |
+ * | WKWebView + **`tauri://` 自定义协议** + 生产构建 | ✅ 图正常 |
+ *
+ * ⇒ 环境没问题。**唯一的解释是卡在 `await loadMermaid()` 上** ——
+ * `import("mermaid")` 是**动态 import 一个大 chunk（684KB）**，
+ * 在自定义协议下完全可能**挂起**（既不 resolve 也不 reject）。
+ *
+ * 而原来的代码：
+ *
+ * ```ts
+ * const mermaid = await loadMermaid();   // ← 没有超时保护！
+ * if (!mermaid) return null;             // ← 只有 reject 才会走到这
+ * ```
+ *
+ * 挂起 ⇒ `renderSvg` 永远 pending ⇒ **既不显示图、也不走降级** ⇒
+ * 卡片永久空白。**而且 `↗ 全屏` 按钮还亮着**（它只依赖 `mode === "expanded"`，
+ * 不依赖渲染成功）—— 这个细节把我一开始的排查带偏过。
+ *
+ * ⭐ 教训：**任何 `await` 一个可能挂起的异步操作，都要有超时**。
+ *    超时之后至少能**降级成看得见的源码 + 一句原因**，比永久空白好一万倍。
+ */
+const LOAD_TIMEOUT_MS = 10000;
+
 /** 图解展示模式（用户偏好，见 `appearance/figure-prefs.svelte.ts`） */
 export type FigureMode = "expanded" | "collapsed";
 
@@ -102,8 +139,13 @@ export type MermaidFigureLabels = {
   fullScreen: string;
   /** 大图 dialog 的关闭按钮 aria-label */
   close: string;
-  /** 渲染失败时压在源码上面的那行 */
-  failTag: string;
+  /**
+   * 失败原因 → 显示在源码上方的那行。
+   *
+   * ⚠️ **分三类是刻意的**：真机出问题时用户只能截图，
+   * 笼统的「渲染失败」定位不了任何东西（见 `LOAD_TIMEOUT_MS` 的事故记录）。
+   */
+  failTags: Record<MermaidFailReason, string>;
 };
 
 /**
@@ -126,7 +168,18 @@ type MermaidApi = {
   render(id: string, src: string): Promise<{ svg: string }>;
 };
 
-let mermaidPromise: Promise<MermaidApi | null> | null = null;
+/**
+ * 加载结果。
+ *
+ * ⚠️ **为什么要区分失败原因**：真机事故里最痛的是「空白且不知道为什么」。
+ * 把原因显示在卡片上（而不是只 `console.warn`），用户截个图我就能定位。
+ */
+type LoadOutcome = { api: MermaidApi } | { fail: MermaidFailReason };
+
+/** 图解失败的三类原因（会显示在降级卡片的 tag 上） */
+export type MermaidFailReason = "loadFailed" | "loadTimeout" | "renderFailed";
+
+let mermaidPromise: Promise<LoadOutcome> | null = null;
 
 /**
  * 动态 import mermaid（**首屏零成本**）。
@@ -137,14 +190,24 @@ let mermaidPromise: Promise<MermaidApi | null> | null = null;
  *
  * ⚠️ 失败返回 `null` 而不是抛 —— 图渲染不了不该让整条消息挂掉（降级成源码）。
  */
-function loadMermaid(): Promise<MermaidApi | null> {
+function loadMermaid(): Promise<LoadOutcome> {
   if (!mermaidPromise) {
-    mermaidPromise = import("mermaid")
-      .then((m) => (m.default ?? m) as unknown as MermaidApi)
-      .catch((e) => {
-        console.error("[mermaid] 加载失败", e);
-        return null;
-      });
+    mermaidPromise = Promise.race([
+      import("mermaid").then(
+        (m): LoadOutcome => ({ api: (m.default ?? m) as unknown as MermaidApi }),
+      ),
+      /**
+       * ⚠️ **超时兜底** —— 见 `LOAD_TIMEOUT_MS` 的注释（真机事故）。
+       * 注意 `Promise.race` 不会取消那个 import，只是不再等它 ——
+       * 对这里够用（大不了那次 chunk 加载白费，但界面不会永远空白）。
+       */
+      new Promise<LoadOutcome>((resolve) =>
+        setTimeout(() => resolve({ fail: "loadTimeout" }), LOAD_TIMEOUT_MS),
+      ),
+    ]).catch((e): LoadOutcome => {
+      console.error("[mermaid] 加载失败", e);
+      return { fail: "loadFailed" };
+    });
   }
   return mermaidPromise;
 }
@@ -422,11 +485,14 @@ let renderSeq = 0;
  *
  * @returns SVG 串；失败返回 `null`（调用方降级成源码展示）
  */
-async function renderSvg(src: string, host: Element): Promise<string | null> {
-  const mermaid = await loadMermaid();
-  if (!mermaid) return null;
+type RenderOutcome = { svg: string } | { fail: MermaidFailReason };
 
-  return serialize(async () => {
+async function renderSvg(src: string, host: Element): Promise<RenderOutcome> {
+  const loaded = await loadMermaid();
+  if ("fail" in loaded) return loaded;
+  const mermaid = loaded.api;
+
+  return serialize(async (): Promise<RenderOutcome> => {
     try {
       /**
        * ⚠️ 每次渲染前都 `initialize` —— 因为深浅色是**每条消息各自**的宿主决定的，
@@ -451,13 +517,13 @@ async function renderSvg(src: string, host: Element): Promise<string | null> {
       ]);
       if (!result) {
         console.warn(`[mermaid] 渲染超时（${RENDER_TIMEOUT_MS}ms）`);
-        return null;
+        return { fail: "renderFailed" };
       }
-      return result.svg;
+      return { svg: result.svg };
     } catch (e) {
       // 语法错 / 不支持的图类型都走这里 —— 正常降级，不是异常
       console.warn("[mermaid] 渲染失败", e);
-      return null;
+      return { fail: "renderFailed" };
     }
   });
 }
@@ -715,12 +781,22 @@ function createFigureCard(
   /* ── 渲染 ── */
   const render = async () => {
     if (state.svg || state.failed) return;
-    const svg = await renderSvg(state.src, fig);
-    if (!svg) {
+    const out = await renderSvg(state.src, fig);
+    if ("fail" in out) {
       /**
        * ⚠️ 降级必须是**看得见的难看**，不能静默。
        * 静默的话：agent 画了图、用户看到一片空白、双方都不知道发生了什么，
        * agent 从此不再尝试 —— 这正是 issue #208 要避免的那个坑。
+       *
+       * ## ⚠️⚠️ 而且**必须说出原因**（2026-11-14 真机事故换来的）
+       *
+       * 原来这里只显示一句笼统的「图渲染失败」。真机出问题时，
+       * 用户只能截一张**空白卡片**给我，我完全不知道卡在哪一步 ——
+       * 最后靠我在 WKWebView 里搭一整套模拟环境才定位到
+       * 「动态 import 挂起」。
+       *
+       * ⇒ 现在把三类原因分开显示（加载失败 / 加载超时 / 渲染失败）。
+       *    代价是两句 i18n 文案，收益是**用户截一张图就能定位**。
        */
       state.failed = true;
       body.hidden = true;
@@ -728,13 +804,13 @@ function createFigureCard(
       fallback.textContent = state.src;
       const tag = document.createElement("span");
       tag.className = "lg-figure-fallback-tag";
-      tag.textContent = labels.failTag;
+      tag.textContent = labels.failTags[out.fail];
       fallback.prepend(tag);
       fullBtn.hidden = true;
       return;
     }
-    state.svg = svg;
-    frame.srcdoc = srcdocFor(svg, fig);
+    state.svg = out.svg;
+    frame.srcdoc = srcdocFor(out.svg, fig);
     onRendered();
   };
 

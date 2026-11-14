@@ -437,7 +437,9 @@ export const en: Messages = {
     figureExpandHint: "Click to expand",
     figureFullScreen: "Full screen",
     figureClose: "Close",
-    figureFailTag: "⚠ Diagram failed to render — raw source below",
+    figureFailRender: "⚠ Diagram failed to render — raw source below",
+    figureFailLoad: "⚠ Diagram library failed to load — raw source below",
+    figureFailTimeout: "⚠ Diagram library timed out loading — raw source below",
     /* mermaid diagram type names (the label in the card header) */
     figureKinds: {
       chart: "Chart",
