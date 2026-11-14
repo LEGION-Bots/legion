@@ -1624,10 +1624,25 @@ impl Tool for BashTool {
         // `sleep` 是 `sh` 的**子进程**，杀掉 `sh` 之后 `sleep` 会变孤儿。
         //
         // ⇒ 两步：
-        //   ① `process_group(0)`：让 sh 成为**新进程组**的组长（pgid = pid）
-        //   ② 超时时 `killpg(-pid)`：把**整组**杀掉（sh + 它派生的一切）
-        let mut cmd = tokio::process::Command::new("sh");
-        cmd.arg("-c")
+        //   ① `process_group(0)`：让 shell 成为**新进程组**的组长（pgid = pid）
+        //   ② 超时时 `killpg(-pid)`：把**整组**杀掉（shell + 它派生的一切）
+        //
+        // ⭐⭐ **用哪个 shell 不再写死**（issue #391，2026-11-14）
+        //
+        // 以前这里是 `Command::new("sh")` + `.arg("-c")`，代价三个：
+        //   ① Windows 上根本找不到 `sh` —— 整条路废
+        //   ② macOS 上 `/bin/sh` 是 bash 3.2 的 **POSIX 受限模式**
+        //      （不是 4/5，`readarray` / `${x^^}` / `shopt globstar` 全无）
+        //   ③ 描述里写「sh -c 语义」 —— **那句话是错的**
+        //
+        // ⚠️ 提示和执行必须是**同一个解析**：`shell_hint()`（发给 agent 的）
+        //    和这里的 `effective_shell()` / `get_shell_args()` 只差一次包装。
+        //    两边各写一份 `cfg!(windows)` 必然漂。
+        let shell_name = legion_core::platform::effective_shell();
+        let shell_flag = legion_core::platform::get_shell_args(&shell_name);
+
+        let mut cmd = tokio::process::Command::new(&shell_name);
+        cmd.arg(shell_flag)
             .arg(command)
             .current_dir(&cwd)
             // ⚠️ **不设 `.env("PATH", ...)`** —— 继承主进程的（已由
@@ -1645,8 +1660,10 @@ impl Tool for BashTool {
                 return Ok(err_envelope(
                     "spawn_failed",
                     &format!("起不了进程：{e}"),
-                    "可能是 sh 不在 PATH，或者 cwd 不可访问。",
-                ))
+                    // ⚠️ 这里**不能写死 shell 名** —— 一旦写死，这个 hint 就
+                    //    变成第二个事实源（issue #391 的 S1 同样适用于它）。
+                    &format!("可能是 {shell_name} 不在 PATH，或者 cwd 不可访问。"),
+                ));
             }
         };
         // ⭐⭐ **紧贴 spawn 建整树回收护栏**（2026-11-08，issue #70）。
@@ -1805,6 +1822,14 @@ impl Tool for BashTool {
             "exitCode": out.status.code(),
             "stdout": stdout_t,
             "stderr": stderr_t,
+            // ⭐ 常驻返回：**agent 事后看到自己用的是哪个 shell**（issue #391）
+            //
+            // 为什么不只在失败时给：agent 在**写**命令之前就该知道该用哪种
+            // 语法 / 路径写法。#385 修的是「踩了」，这个字段修的是「不用踩」。
+            //
+            // ⚠️ 与 `Command::new(&shell_name)` 用**同一个解析**（见上面）。
+            //    提示和执行不一致比没提示更糟 —— 那会让 agent 建立错误认知。
+            "shellHint": legion_core::platform::shell_hint(),
             "cwd": cwd.display().to_string(),
             "durationMs": duration_ms,
             "status": {

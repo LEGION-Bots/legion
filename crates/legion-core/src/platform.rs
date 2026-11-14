@@ -79,6 +79,452 @@ pub fn os_info() -> OsInfo {
     }
 }
 
+// ============================================================================
+// shell —— agent 的 bash 工具该用哪个 shell（issue #391）
+// ============================================================================
+//
+// ## 为什么是「写死 + env 覆盖」，不是「嗅探用户登录 shell」
+//
+// 嗅探技术上**完全可行**：`getpwuid(getuid()).pw_shell` 就是它
+// （Node 的 `os.userInfo().shell`、社区包 `default-shell` 都这么干），
+// VS Code 的 terminal profile 探测也走这套。
+// 本仓库 `spawn.rs` 的 L3 PATH 探测也早就在读 `$SHELL`。
+//
+// **但嗅探到的是「用户的登录 shell」，不是「该塞给 agent 跑的 shell」。**
+//
+// 这一步之差是关键：
+//
+// | 用户把登录 shell 设成 | 塞给 agent 会怎样 |
+// |---|---|
+// | fish | `export FOO=1 && cmd` / `$()` / `2>&1` 全不兼容 —— **直接挂** |
+// | zsh | 最阴：**默认不做 word splitting**。`files=$(ls); rm $files`
+//        在 bash 删多个、在 zsh 当一个 —— **跑成功了，但行为不同** |
+// | csh / tcsh / nushell | 完全是另一套语法 |
+//
+// 第二行才是真危险：**它不报错**。而这个工具要治的恰恰是「agent 不知道
+// 自己用的什么」—— 嗅探会把「知道是 bash」变成「不知道是 bash 还是 zsh」，
+// **方向反了**。
+//
+// ⇒ agent 要的不是「和用户一致」，是**一个语义确定的 shell**。
+//   要变通就显式设 [`SHELL_BACKEND_ENV`]。
+//
+// ⚠️ 本仓库已经为这件事付过一次代价：`spawn.rs` 的 L3 探测失败清单里
+//    明确写着「fish 语法不同」—— 所以才有了 L1 保底。
+//
+// ## ⚠️ macOS 上的 `bash` 是 3.2（2007）
+//
+// 实测（2026-11-14，macOS x86_64）：`/bin/sh` 和 `/bin/bash` **都是**
+// bash 3.2.57，`readarray` / `${x^^}` / `shopt -s globstar` / `&>>` 全无。
+// ⇒ 从 `sh` 改成 `bash` **在能力上零提升**，只是名字对了、「不是 POSIX 受限模式」了。
+//
+// 所以这里**不带路径**、走 PATH 解析：装了 Homebrew bash 5 的用户
+// 自动拿到新版，没装的落到 `/bin/bash` 3.2 —— **跟现状一样，不会更坏**。
+// 真实落点是哪一个，由 [`resolve_shell_path`] 算出、由 `shellHint` 告诉 agent。
+
+/// env 覆盖 —— 设了就优先用它当 shell（对应 issue #391 的 D4）。
+///
+/// 为什么留这个口子：`pwsh` 不是每台 Windows 都有；某台机器上 shell 装在
+/// 怪地方、或就想用 git-bash，得有一条**不改代码**的路。
+///
+/// ⚠️ 名字带 `LEGION_` 而不是沿用 hermes 的 `IDES_SHELL_BACKEND` ——
+/// 那是另一个产品，它的 env 不该悄悄管到 legion 头上（同一个变量名
+/// 两个含义是最坏的情况）。
+pub const SHELL_BACKEND_ENV: &str = "LEGION_SHELL_BACKEND";
+
+/// 当前平台的**默认 shell 名**（不带路径 ⇒ 交给 PATH 解析）。
+///
+/// ## Windows 为什么是 `pwsh` 而不是 `cmd`（决策 D1/D2）
+///
+/// `cmd` 是 1987 年的产物：无管道对象、无 `$()`、旧版不认 `&&`、引号规则
+/// 反直觉，另加 UTF-8 中文输出乱码（除非每次 `chcp 65001`）。
+/// 更要紧的是 **LLM 训练量**：PowerShell 语料远多于 cmd。
+///
+/// ⚠️ 这与 hermes 的默认值**不一样**（那边选 `cmd`，因为它 `run_script`
+/// 在 Windows 只能生成 `.bat`、走不了 pwsh）。legion 没有 `run_script`
+/// 这个包袱 ⇒ **可以选更好的那个**。
+pub const fn shell() -> &'static str {
+    #[cfg(target_os = "windows")]
+    {
+        "pwsh"
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        "bash"
+    }
+}
+
+/// 实际生效的 shell：`LEGION_SHELL_BACKEND` 非空 → 用它；空/缺失 → [`shell()`] 兜底。
+///
+/// ⚠️ 空白串当「没设」—— `FOO="  "` 是运维常态，不该当 shell 名。
+pub fn effective_shell() -> String {
+    effective_shell_from(
+        std::env::var(SHELL_BACKEND_ENV).ok(),
+        pick_available_shell().as_deref(),
+    )
+}
+
+/// [`effective_shell`] 的**纯函数内核**。
+///
+/// ## 为什么拆出来
+///
+/// 改 `std::env` 的测试在多线程里**互相打架**（env 是进程全局的）—— 那就是
+/// 典型 flaky 的来源。把判定逻辑抽成「接两个参数」，测试就不必动 env 了。
+///
+/// ## 三级优先级
+///
+/// 1. **env 覆盖**（`LEGION_SHELL_BACKEND`）—— 人显式指定的，最高
+/// 2. **探测到的可用 shell**（[`pick_available_shell`]）—— 本机真能跑的那个
+/// 3. **平台默认**（[`shell()`]）—— 探测全部失败时的名实兼容值
+///
+/// ⚠️ 第 3 层给的是**名字**，这时 `Command::new` 可能还是找不到 —— 但那是
+/// 真的没有 shell 可用，应该让它报出真实的 spawn 错误，而不是我们预先
+/// 编一个看上去正常的路径。
+fn effective_shell_from(raw: Option<String>, available: Option<&str>) -> String {
+    custom_shell_from_env(raw)
+        .or_else(|| available.map(str::to_string))
+        .unwrap_or_else(|| shell().to_string())
+}
+
+/// env 覆盖值的清洗。`None` = 没设（或设了空白）。
+fn custom_shell_from_env(raw: Option<String>) -> Option<String> {
+    raw.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// 候选链 —— **按顺序探测，取第一个真能启动的**。
+///
+/// ## 这是「探测可用性」，不是「嗅探用户偏好」
+///
+/// 两者必须分清（我在 2026-11-14 的调查里一开始混了）：
+///
+/// | 探什么 | 例子 | 结论 |
+/// |---|---|---|
+/// | **用户偏好** | `$SHELL` / `getpwuid().pw_shell` | ⚠️ **不能用**（fish / nu 语义不同，且 GUI 启动时可能为空） |
+/// | **可用性** | 这个候选能不能 stat 到、是不是 WSL 假 bash | 该用 |
+/// | 主流 agent 做法（Docker / penguin-harness / MinimalCode / worktrunk / Pi） |
+/// | 全是后者 |
+/// | 反面教材：opencode issue #8396 | 优先 `$SHELL` | ⇒ Windows 上用 WSL bash，**Windows 环境变量全丢** |
+///
+/// ⇒ 候选链里**没有 `$SHELL` 的位置**。想要用户的 shell，请显式设
+/// `LEGION_SHELL_BACKEND`。
+///
+/// ## 顺序
+///
+/// | 平台 | 顺序 | 理由 |
+/// |---|---|---|
+/// | Windows | `pwsh` → `powershell` → `bash` → `cmd` | 煊 11-14 拍：默认 pwsh（D1/D2） |
+/// | 其他 | `bash` → `zsh` → `sh` | 煊 11-14 拍：Linux/macOS 用 bash |
+///
+/// ⚠️ **Windows 上的 `bash` 可能是 WSL 启动器**（`%SystemRoot%\System32\bash.exe`）
+/// —— 它会把命令扔进 Linux 命名空间，**而且不报错**。见 [`is_wsl_launcher_path`]。
+///
+/// ⚠️ 内部候选链**不是**用户偏好。比如 `bash` 不在时退到 `zsh`：agent 会通过
+/// `shellHint` 知道自己拿到的是 zsh（分词差异就在提示里）。
+fn shell_candidates() -> &'static [&'static str] {
+    #[cfg(target_os = "windows")]
+    {
+        &["pwsh", "powershell", "bash", "cmd"]
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        &["bash", "zsh", "sh"]
+    }
+}
+
+/// 本机真的有哪个候选 shell（名字，不是路径）。
+///
+/// ## 为什么要缓存
+///
+/// 探测要遍历 PATH（几十个目录 × 几个候选 = 上百次 `stat`）。
+/// 每条 bash 工具调用都做一次就是白发开销。
+///
+/// 参考量级：Rust 的 `envvars` crate 完整探测一套要 **~1s（Windows）/ ~10ms（Unix）**
+/// —— 那是它会把每个 shell 起起来拿环境变量。我们只 `stat`，便宜很多，
+/// 但也没便宜到能每条命令都做。
+///
+/// 缓存到进程生命周期：改了 `LEGION_SHELL_BACKEND` 要重启才生效。
+/// 这是**有意**的 —— shell 在会话中途变会让 agent 已经建立的语法认知失准。
+pub fn pick_available_shell() -> Option<String> {
+    static CACHED: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    CACHED
+        .get_or_init(|| {
+            shell_candidates().iter().find_map(|cand| {
+                let path = find_in_path(cand)?;
+                // ⚠️ Windows 上的 WSL "bash.exe" 不是 git-bash —— 跳过它，
+                //    否则会静默把命令扔进 Linux（opencode #8396 就是这么坏的）
+                if is_wsl_launcher(&path) {
+                    return None;
+                }
+                Some((*cand).to_string())
+            })
+        })
+        .clone()
+}
+
+/// 从 shell 名/路径推导「把一条命令当参数传」用的 flag。
+///
+/// ## 为什么从名字推导，不按平台硬编码（决策 D3）
+///
+/// Windows 上装了 git-bash 时，用户可能把 `LEGION_SHELL_BACKEND` 指到
+/// `bash.exe` —— 那得走 `-c` 而不是 `/C`。按平台判断会错，按名字不会。
+///
+/// 用 `file_stem` 取主干 ⇒ `pwsh`（命令名）和
+/// `C:\Program Files\PowerShell\7\pwsh.exe`（完整路径）两种都能判对。
+///
+/// ## 返回值
+///
+/// 只给 flag —— **没用的值不造**。
+/// （hermes 那个版本还多返一个 `bool`，它自己的调用点也是拿 `_` 丢掉。
+/// 哪天真需要再改契约，而不是先把空位占上。）
+///
+/// ## ⚠️ 名字认不出来时返回 `-c`
+///
+/// 因为「不认识」的绝大多数是我们自己设的昵称或 POSIX 家族的变体
+/// （`bash` / `zsh` / `sh` / `dash` / `ksh` / `fish*`），`-c` 它们都认。
+/// 宁可走对大多数，不要把陌生的东西一律当 cmd —— 那只会在 Windows 上
+/// 把一个 git-bash 用户弄成硬错。
+pub fn get_shell_args(shell_path: &str) -> &'static str {
+    match shell_basename(shell_path).as_str() {
+        "cmd" => "/C",
+        "powershell" | "pwsh" => "-Command",
+        _ => "-c", // bash / zsh / sh / dash / ksh / fish / git-bash …
+    }
+}
+
+/// 取 shell 的**主干名字**（去掉目录和可执行后缀），小写。
+///
+/// ## ⚠️ 为什么不用 `Path::file_stem()`（这里踩过一次）
+///
+/// `Path` 的目录分隔符是**平台相关的**。在 macOS 上解析
+/// `C:\\Program Files\\PowerShell\\7\\pwsh.exe` 时，`Path` 不认为 `\\` 是分隔符
+/// ⇒ 整个字符串被当成一个文件名 ⇒ 主干变成 `...\\7\\pwsh` ⇒ 判成 `-c`。
+///
+/// 而**这正是 D3 要避免的东西**：说好了「从名字推导、不按平台硬编码」，
+/// 结果底层用了平台相关的 API，等于把平台依赖偷偷装回去了。
+///
+/// ⇒ 两种分隔符都切，**不依赖宿主平台**。这是被测试
+/// `shell_args_by_name` 里的 Windows 路径用例抓住的。
+///
+/// ## ⚠️ 只剥已知的可执行后缀
+///
+/// 不能无差别地 `rsplit_once('.')` —— 那样 `python3.11` 会被切成 `python3`。
+/// 只认 `.exe` / `.cmd` / `.bat` 这三个，其余原样保留。
+fn shell_basename(shell_path: &str) -> String {
+    // `rsplit(['/', '\\'])` 两种分隔符都当边界
+    let last = shell_path.rsplit(['/', '\\']).next().unwrap_or(shell_path);
+
+    let stem = match last.rsplit_once('.') {
+        Some((stem, ext))
+            if !stem.is_empty() && matches!(ext.to_lowercase().as_str(), "exe" | "cmd" | "bat") =>
+        {
+            stem
+        }
+        _ => last,
+    };
+
+    stem.to_lowercase()
+}
+
+/// `shellHint` 用的**完整路径**（拿不到就返回原名）。
+///
+/// ## 为什么报路径而不是只报名字
+///
+/// 名字 `bash` 在 macOS 上同时可能是 `/bin/bash`（3.2）和
+/// `/opt/homebrew/bin/bash`（5.x）—— **相差一代的能力**。
+/// 路径一眼就能看出来是哪一个，而版本号得再起一个子进程去问（且每平台
+/// 语法不同：`$BASH_VERSION` / `$ZSH_VERSION` / `$PSVersionTable`）。
+/// ⇒ 报路径是用**一个字段**买到了两件事。
+///
+/// ## 已在 PATH 里带路径的就不找了
+///
+/// `LEGION_SHELL_BACKEND=/opt/homebrew/bin/bash` 这种值直接用；
+/// `LEGION_SHELL_BACKEND=bash` 这种名字才去 PATH 里找。
+pub fn resolve_shell_path(shell: &str) -> String {
+    // 带路径分隔符（`/` 或 Windows 的 `\`）⇒ 已经是路径了，不再搜。
+    if shell.contains('/') || shell.contains('\\') {
+        return shell.to_string();
+    }
+    find_in_path(shell)
+        .map(|p| p.display().to_string())
+        // 找不到就老实返回原名 —— 不猜、不编造路径。
+        .unwrap_or_else(|| shell.to_string())
+}
+
+/// 在 PATH 里找一个可执行文件，返回**绝对路径**。
+///
+/// ## Windows 后缀处理
+///
+/// 把 `.exe` / `.cmd` / `.bat` 三个常见可执行后缀全列上，
+/// 并**先试原名**（`LEGION_SHELL_BACKEND=pwsh.exe` 这种已经带了后缀的）。
+///
+/// 不读 `PATHEXT` —— 它是个半文档化的变量，写死常用的三个更稳。
+///
+/// ## ⚠️ 走 PATH = 可能被执行路径劫持（CWE-426）
+///
+/// Docker 的 `shellpath` 包专门为此把 `cmd.exe` 固定走 `ComSpec` / `SystemRoot`
+/// 而不是 PATH。我们这里**没跟**，理由两条：
+///
+/// 1. **已存在的前提**：PATH 本来就是用户 / 系统定的，而且本工具处处要用
+///    PATH 找 `git` / `node` / `cargo` —— 把一个 shell 从 PATH 里拿掉不能降低
+///    任何真实风险（能改 PATH 的人能改的东西太多了）。
+/// 2. **能改的话**：`LEGION_SHELL_BACKEND` 已经支持绝对路径，那里完全可控。
+///
+/// ⚠️ 但这不代表可以随便挑：Windows 上 `bash.exe` 在 `System32` 里是 **WSL 启动器**，
+/// 不是 git-bash —— 那个必须排除（见 [`is_wsl_launcher_path`]）。
+fn find_in_path(name: &str) -> Option<std::path::PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+
+    #[cfg(windows)]
+    let candidates: Vec<String> = {
+        let mut v = vec![name.to_string()];
+        for ext in [".exe", ".cmd", ".bat"] {
+            v.push(format!("{name}{ext}"));
+        }
+        v
+    };
+    #[cfg(not(windows))]
+    let candidates: Vec<String> = vec![name.to_string()];
+
+    for dir in std::env::split_paths(&path_var) {
+        for cand in &candidates {
+            let full = dir.join(cand);
+            if is_executable(&full) {
+                return Some(full);
+            }
+        }
+    }
+    None
+}
+
+/// 这个路径是不是 **WSL 启动器**（`%SystemRoot%\System32\bash.exe`）。
+///
+/// ## 为什么这是个必须拦的东西
+///
+/// 装了 WSL 的 Windows 上，`bash` 在 PATH 里解析到 `C:\Windows\System32\bash.exe`
+/// —— 那不是 git-bash，是个 **WSL 入口**。它会把命令扔进 Linux 命名空间：
+///
+/// - Windows 的环境变量（PATH / PYTHONPATH / 自定义的）**全部丢失**
+/// - 路径全对不上（`C:\Users\...` 在 Linux 里不存在）
+/// - 依赖 Windows 工具的命令全失败
+/// - ⭐ **退出码可能是 0，不报错**
+///
+/// 实证（不是理论）：
+/// - opencode #8396：优先 `$SHELL` 导致用 WSL bash，**Windows 环境变量全丢**
+/// - MinimalCode / lingagent / penguin-harness 都明确写了「跳过 System32 的 bash」
+/// - pi 专门写了 `isLegacyWslBashPath()` + 一组测试
+///
+/// ⇒ 宁可退到 `cmd`，也不能用 WSL 假 bash。
+fn is_wsl_launcher(path: &std::path::Path) -> bool {
+    #[cfg(windows)]
+    {
+        is_wsl_launcher_path(
+            &path.display().to_string(),
+            std::env::var("SystemRoot").ok().as_deref(),
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+/// [`is_wsl_launcher`] 的**纯函数内核**（纯字符串 —— 所以能跨平台测）。
+///
+/// ## ⚠️ 为什么不能用 `Path`
+///
+/// 同一个坑踩第二次：`Path` 的分隔符是平台相关的。在 macOS 上解析
+/// `C:\Windows\System32\bash.exe` 时，`Path` 不认 `\` 是分隔符
+/// ⇒ 整个字符串被当成一个文件名 ⇒ 判定永远 false。
+/// 而这又是 Windows-only 的逻辑，本地跑不到，到了 CI（Linux）也跑不到 ——
+/// **只能在字符串层面判，然后拿假值在 mac/Linux 上测**。
+///
+/// ## 判定规则（对齐 pi 的 `isLegacyWslBashPath`）
+///
+/// 1. 文件名必须是 `bash.exe`（或不带后缀的 `bash`）
+/// 2. 已知 `SystemRoot` ⇒ 只认**那个 root 下**的 `System32` / `Sysnative`
+/// 3. 未知 `SystemRoot` ⇒ 看父目录名是不是 `System32` / `Sysnative`
+///
+/// ⚠️ 第 2 条的「只认那个 root」很重要：`C:\Windows\System32\bash.exe`
+/// 在 `SystemRoot=D:\WinNT` 的机器上**不该**被当成 WSL —— 那是个真的
+/// 我们认不出来的东西，不该靠猜把它排掉。
+///
+/// ## ⚠️ 非 Windows 上这个函数「没被用到」是故意的
+///
+/// 调用方 [`is_wsl_launcher`] 在非 Windows 上直接 `false`，碰不到它。
+/// 但它**必须编译**、必须能被 `cargo test` 调到 —— 否则这段 Windows-only
+/// 逻辑要一直到真 Windows 机上才会发现写错了。
+///
+/// CI 跑 `cargo clippy -- -D warnings`，所以这里精准 `allow`。
+#[cfg_attr(not(windows), allow(dead_code))]
+fn is_wsl_launcher_path(path: &str, system_root: Option<&str>) -> bool {
+    fn norm(p: &str) -> String {
+        p.replace('/', "\\").to_lowercase()
+    }
+
+    let full = norm(path);
+    let Some((dir, file)) = full.rsplit_once('\\') else {
+        return false;
+    };
+    if file != "bash.exe" && file != "bash" {
+        return false;
+    }
+
+    if let Some(root) = system_root {
+        if root.is_empty() {
+            // 空串等同未知 —— 落到下面的形状判定
+        } else {
+            let root = norm(root);
+            let root = root.trim_end_matches('\\');
+            return ["system32", "sysnative"].iter().any(|sub| {
+                let want = format!("{root}\\{sub}\\{file}");
+                full == want
+            });
+        }
+    }
+
+    // SystemRoot 未知：只看父目录名
+    let parent = dir.rsplit('\\').next().unwrap_or("");
+    parent == "system32" || parent == "sysnative"
+}
+
+/// 这个文件是不是可执行（unix 看执行位；其他平台只看存在 + 是文件）。
+#[cfg(unix)]
+fn is_executable(path: &std::path::Path) -> bool {
+    use std::os::unix::fs::PermissionsExt as _;
+    path.metadata()
+        .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
+}
+
+#[cfg(not(unix))]
+fn is_executable(path: &std::path::Path) -> bool {
+    path.is_file()
+}
+
+/// 给 agent 看的一句话：**我到底用的哪个 shell**。
+///
+/// ## 为什么常驻返回（不是只在失败时提醒）
+///
+/// agent 在**写**命令之前就该知道该用哪种语法 / 路径写法，而不是踩了再改。
+/// 这就是 `#391` 与 `#385` 的区别：#385 修的是「踩了」，#391 修的是「不用踩」。
+///
+/// ## ⚠️ 必须和实际执行用**同一个解析**
+///
+/// 提示和执行不一致，比没提示更糟 —— 那会让 agent 建立错误认知。
+/// 所以 [`effective_shell`] / [`resolve_shell_path`] 只在这里被调用，
+/// 执行点（`legion-ides` 的 bash 工具）也调同一对函数。
+pub fn shell_hint() -> String {
+    let shell = effective_shell();
+    let path = resolve_shell_path(&shell);
+
+    // 名字和路径相同（已经给了路径 / 没找到）就别重复。
+    if path == shell {
+        shell
+    } else {
+        format!("{shell} ({path})")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -128,5 +574,198 @@ mod tests {
     #[test]
     fn is_deterministic() {
         assert_eq!(os_info(), os_info());
+    }
+
+    // ---- shell（issue #391）----
+
+    #[test]
+    fn shell_is_non_empty() {
+        assert!(!shell().is_empty(), "默认 shell 名不该是空串");
+    }
+
+    /// ⭐ **钉住平台默认值** —— 这两个值是两个决策（D1 / 切换点）。
+    ///
+    /// 改了它就等于改了「agent 写的命令该是什么语法」，应该有人看一眼。
+    #[test]
+    fn platform_default_shell() {
+        #[cfg(target_os = "windows")]
+        assert_eq!(
+            shell(),
+            "pwsh",
+            "Windows 默认必须是 pwsh（决策 D1，不是 cmd）"
+        );
+        #[cfg(not(target_os = "windows"))]
+        assert_eq!(
+            shell(),
+            "bash",
+            "非 Windows 默认用 bash（Linux/macOS 都有）"
+        );
+    }
+
+    /// 从名字推导参数 = 决策 D3（不按平台硬编码）。
+    #[test]
+    fn shell_args_by_name() {
+        // cmd / cmd.exe → /C
+        assert_eq!(get_shell_args("cmd"), "/C");
+        assert_eq!(get_shell_args("cmd.exe"), "/C");
+        // PowerShell 家族 → -Command
+        assert_eq!(get_shell_args("pwsh"), "-Command");
+        assert_eq!(get_shell_args("pwsh.exe"), "-Command");
+        assert_eq!(get_shell_args("powershell"), "-Command");
+        assert_eq!(get_shell_args("powershell.exe"), "-Command");
+        // ⭐ 完整路径也要判对（file_stem）
+        assert_eq!(
+            get_shell_args("C:\\Program Files\\PowerShell\\7\\pwsh.exe"),
+            "-Command"
+        );
+        // POSIX 家族 → -c
+        for s in [
+            "bash",
+            "bash.exe",
+            "/bin/bash",
+            "/opt/homebrew/bin/bash",
+            "zsh",
+            "sh",
+            "dash",
+            "ksh",
+        ] {
+            assert_eq!(get_shell_args(s), "-c", "{s} 应该走 -c");
+        }
+        // ⭐ Windows 上配了 git-bash：按**平台**硬编码会错成 /C，按**名字**才对
+        assert_eq!(
+            get_shell_args("C:\\Program Files\\Git\\bin\\bash.exe"),
+            "-c"
+        );
+    }
+
+    /// 名字大小写不敏感（`PWSH.EXE` 也得认）。
+    #[test]
+    fn shell_args_case_insensitive() {
+        assert_eq!(get_shell_args("PWSH.EXE"), "-Command");
+        assert_eq!(get_shell_args("Cmd.EXE"), "/C");
+    }
+
+    /// 不认识的走 `-c`（安全兜底，不是硬错）。
+    #[test]
+    fn shell_args_unknown_falls_back_to_dash_c() {
+        assert_eq!(get_shell_args("some-weird-shell"), "-c");
+        assert_eq!(get_shell_args(""), "-c");
+    }
+
+    /// env 覆盖的判定（纯函数内核，不动真实 env）。
+    #[test]
+    fn effective_shell_priority() {
+        // 1️⃣ env 设了 → 用它（最高优先级，连探测结果也不好使）
+        assert_eq!(
+            effective_shell_from(Some("zsh".into()), Some("bash")),
+            "zsh"
+        );
+        // 两边空白要剥
+        assert_eq!(
+            effective_shell_from(Some("  /bin/zsh  ".into()), None),
+            "/bin/zsh"
+        );
+
+        // 2️⃣ 没设 env → 用探测到的
+        assert_eq!(effective_shell_from(None, Some("zsh")), "zsh");
+
+        // ⚠️ 空白串当「没设」—— 否则会去 spawn 一个叫 "  " 的进程，且挡住探测
+        assert_eq!(effective_shell_from(Some("   ".into()), Some("zsh")), "zsh");
+        assert_eq!(effective_shell_from(Some(String::new()), None), shell());
+
+        // 3️⃣ env 没设 + 探测也没结果 → 平台默认
+        assert_eq!(effective_shell_from(None, None), shell());
+    }
+
+    /// 候选链必须非空，且**第一项就是平台默认** ——
+    /// 否则「没装首选」的机器会拿到一个让人意外的 shell。
+    #[test]
+    fn candidates_start_with_platform_default() {
+        let c = shell_candidates();
+        assert!(!c.is_empty(), "候选链不能为空");
+        assert_eq!(c[0], shell(), "候选链第一项应该就是平台默认");
+    }
+
+    // ---- WSL 启动器识别（⭐ 全是跨平台的字符串测试）----
+    //
+    // 这段逻辑是 Windows-only 的，但**必须在 mac / Linux 上能测** ——
+    // 否则一直到真 Windows 才会发现问题。所以内核是纯字符串。
+
+    /// ⭐ 核心用例：**已知 SystemRoot 时，只认它下面那两个目录**。
+    ///
+    /// 这组数据抄自 pi 的 `isLegacyWslBashPath` 测试（那些都是它踩过的真实形状）。
+    #[test]
+    fn wsl_launcher_detection() {
+        // (SystemRoot, 路径, 是不是 WSL)
+        let cases: &[(Option<&str>, &str, bool)] = &[
+            // ✅ System32 / Sysnative 下 = WSL 启动器
+            (Some("D:\\WinNT\\"), "d:/WINNT/System32/BASH.EXE", true),
+            (Some("D:\\WinNT"), "D:\\WinNT\\Sysnative\\bash.exe", true),
+            (None, "E:\\Windows\\System32\\bash.exe", true),
+            (Some("C:\\Windows"), "C:\\Windows\\System32\\bash.exe", true),
+            // ✅ 真的 git-bash 不是 WSL
+            (Some("D:\\WinNT"), "D:\\Git\\bin\\bash.exe", false),
+            // ⭐ 路径不在当前 SystemRoot 下 → **不当 WSL**（不靠猜）
+            (Some("D:\\WinNT"), "E:\\Windows\\System32\\bash.exe", false),
+            // ⭐ SystemRoot 是个相对名 → 拼不出绝对路径 → 不当 WSL
+            (Some("WinNT"), "C:\\Windows\\System32\\bash.exe", false),
+            // 其他 shell 永远不被当成 WSL
+            (
+                Some("C:\\Windows"),
+                "C:\\Windows\\System32\\pwsh.exe",
+                false,
+            ),
+            // 相对路径 / 裸名字
+            (None, "bash", false),
+            (None, "System32\\bash.exe", true),
+        ];
+
+        for (root, path, want) in cases {
+            assert_eq!(
+                is_wsl_launcher_path(path, *root),
+                *want,
+                "is_wsl_launcher_path({path:?}, root={root:?}) 应该 = {want}"
+            );
+        }
+    }
+
+    /// 空串 SystemRoot 等同未知（走形状判定）—— 不能当成「空目录」拼出 `\system32\bash.exe`。
+    #[test]
+    fn wsl_empty_system_root_falls_back_to_shape() {
+        assert!(
+            is_wsl_launcher_path("C:\\Windows\\System32\\bash.exe", Some("")),
+            "空 SystemRoot 应该走形状判定，不改判成非 WSL"
+        );
+    }
+
+    /// 已经是路径的不再去 PATH 里找（原样返回）。
+    #[test]
+    fn resolve_keeps_existing_path() {
+        let p = if cfg!(windows) {
+            "C:\\Windows\\system32\\cmd.exe"
+        } else {
+            "/bin/bash"
+        };
+        assert_eq!(resolve_shell_path(p), p);
+    }
+
+    /// 找不到时**原样返回名字**，不编造路径。
+    #[test]
+    fn resolve_unknown_returns_name() {
+        let ghost = "definitely-not-a-real-shell-xyzzy";
+        assert_eq!(resolve_shell_path(ghost), ghost);
+    }
+
+    /// `shellHint` 非空，且**包含真实 shell 名** ——
+    /// 它是 agent 判断该写哪种语法的唯一依据，不能是空串。
+    #[test]
+    fn shell_hint_mentions_shell() {
+        let hint = shell_hint();
+        assert!(!hint.is_empty(), "shellHint 不能为空");
+        let effective = effective_shell();
+        assert!(
+            hint.contains(&effective),
+            "shellHint [{hint}] 里没有生效 shell [{effective}]"
+        );
     }
 }
