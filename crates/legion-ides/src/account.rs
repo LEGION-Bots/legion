@@ -33,6 +33,23 @@
 //! ⇒ 靠「向上找」是**碰运气**：取决于从哪个目录启动。
 //!    所以这里默认从 **`CARGO_MANIFEST_DIR` 往上找到 workspace 根**（编译期固定），
 //!    也允许显式指定路径。
+//!
+//! ## ⭐ 打包版不走这里（issue #30，2026-11-14）
+//!
+//! 上面那张表里「打包后」那一行写着「不该有（生产不读）」—— 但**实际不是**：
+//! 壳里曾经直接 `FakeAccount::new()`，它的 `CARGO_MANIFEST_DIR` 是**构建机的
+//! 绝对路径**，装到别人机器上压根不存在。能 work 靠的是「打包机 == 开发机」。
+//!
+//! ⇒ 现在壳调 [`FakeAccount::from_file`]，路径由
+//! `legion_core::paths::Roots::credentials_env(cfg!(dev))` 算：
+//!
+//! | 构建 | 路径 |
+//! |---|---|
+//! | dev | 仓库根 `.env`（还是 `CARGO_MANIFEST_DIR` —— dev 本来就意味着源码在本机） |
+//! | 打包版 | `~/.legion/.env`（跟着 `LEGION_HOME` 走） |
+//!
+//! ⚠️ 所以 [`FakeAccount::new`] 现在**只剩 `cargo test` 在用** —— 那里没有壳，
+//! 只能自己往上找。别把它当生产路径。
 
 use std::path::{Path, PathBuf};
 use std::sync::Once;
@@ -65,6 +82,14 @@ impl FakeAccount {
     ///
     /// ⚠️ 用 `CARGO_MANIFEST_DIR`（编译期固定的 crate 目录）而不是 cwd ——
     /// `cwd` 随启动方式变（见模块注释的实测表），靠它等于靠运气。
+    ///
+    /// ## ⚠️ **只给 `cargo test` 用**（issue #30）
+    ///
+    /// 壳（`src-tauri`）不用这个 —— 它走 [`Self::from_file`]，路径由
+    /// `Roots::credentials_env(cfg!(dev))` 算。因为 `CARGO_MANIFEST_DIR` 是
+    /// **构建机的绝对路径**，打包版拿它找 `.env` 是找不到的。
+    ///
+    /// 测试里没这个问题：测试本来就在构建机上跑。
     pub fn new() -> Self {
         Self::from_search_roots()
     }
