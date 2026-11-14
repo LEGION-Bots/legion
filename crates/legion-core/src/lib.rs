@@ -153,6 +153,16 @@ pub mod todo;
 /// 能单跑：`cargo test -p legion-core hotkeys`。
 pub mod hotkeys;
 
+/// ⭐ **测试专用工具**（issue #339）—— 只在 `#[cfg(test)]` 下编译，不进产品二进制。
+///
+/// 目前只有 [`test_support::TestDir`]：测试临时目录的**唯一**做法。
+///
+/// ⚠️ **不要再自己写 `std::env::temp_dir().join(format!("...-{tag}-{pid}"))`** ——
+/// 那个模式有三个缺陷（唯一性靠人记得、remove/create 空窗、从不清理），
+/// 详见模块文档。判据：**唯一性要靠结构保证，不能靠「人记得起不重名的 tag」。**
+#[cfg(test)]
+pub mod test_support;
+
 /// ⭐ **偏好设置文件的通用读写**（原子写 / 坏数据降级）。
 ///
 /// 抽出来是因为**第二个消费者出现了**（`preferences` 的 submitMode）——

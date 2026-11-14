@@ -177,11 +177,14 @@ pub fn cleanup_copies(root: &Path) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
-    fn tmp_root(tag: &str) -> PathBuf {
-        let mut p = std::env::temp_dir();
-        p.push(format!("legion-shown-test-{}-{tag}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&p);
-        p
+    /// 测试用临时目录 —— 见 [`crate::test_support::TestDir`]（issue #339）。
+    ///
+    /// 原来自己拼 `{pid}-{tag}` + `remove_dir_all`：唯一性靠人记得起不重名的 tag，
+    /// 而且从不清理（`%TEMP%` 里会一直堆）。
+    ///
+    /// ⚠️ `TestDir` 实现 `Deref<Target = Path>` ⇒ 调用点写法不变。
+    fn tmp_root(tag: &str) -> crate::test_support::TestDir {
+        crate::test_support::TestDir::new(&format!("legion-shown-{tag}-"))
     }
 
     #[test]
