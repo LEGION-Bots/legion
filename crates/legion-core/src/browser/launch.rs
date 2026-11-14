@@ -675,10 +675,23 @@ impl PortLease {
 
 impl Drop for PortLease {
     fn drop(&mut self) {
-        if let Ok(mut g) = PORT_RESERVED.lock() {
-            if let Some(set) = g.as_mut() {
-                set.remove(&self.0);
-            }
+        // ⚠️ **锁中毒也要清** —— 原来这里写的是 `if let Ok(mut g) = ...lock()`。
+        //
+        // 后果是：只要有一次「持着锁的时候 panic」，锁就中毒，之后**所有**
+        // `PortLease` 的 Drop 都静默不清理 ⇒ 端口一个个泄漏到满。
+        //
+        // 而同一个文件的 `reserved()` / `find_free_port()` 都用的是
+        // `unwrap_or_else(PoisonError::into_inner)` —— 照常读写。
+        // ⇒ 读写能走、**只有清理走不了**，这是最坏的一种不对称：
+        //    泄漏无声，而且越漏越多。
+        //
+        // 判据：`PortLease` 存在的理由就是「纪律挡不住，只有 Drop 挡得住」
+        //      —— 那 Drop 自己不能留一个静默旁路。
+        let mut g = PORT_RESERVED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(set) = g.as_mut() {
+            set.remove(&self.0);
         }
     }
 }
@@ -892,36 +905,60 @@ mod tests {
 
     /// ⭐ 租约 drop ⇒ 端口**从池里摘掉**（否则跑几十次就「端口全被占用」）。
     ///
-    /// ## 为什么直接查 `PORT_RESERVED` 而不是「再要一次端口看是不是同一个」
+    /// ## ⚠️ 为什么用「池外的探针端口」，而不是 `find_free_port()` 拿一个
     ///
-    /// 第一版就是这么写的，**在全量并行下 flaky**（实测 `cargo test --workspace`
-    /// 抓到 `租约_drop_之后端口能再分配` 失败）：
+    /// 前两版都是拿**真实**端口再检查，**两版都 flaky**，机理不同：
     ///
-    /// ```rust,ignore
-    /// let p1 = { let l = find_free_port()?; l.port() };   // drop
-    /// assert_eq!(find_free_port()?.port(), p1);           // ← 错在这里
-    /// ```
+    /// | 版本 | 写法 | 为何红 |
+    /// |---|---|---|
+    /// | v1 | `assert_eq!(find_free_port()?.port(), p1)` | 并发时别人先一步拿走 ⇒ 在测「别人别抢先」 |
+    /// | v2 | `assert!(!reserved(p1))` | 同样会被抢 —— **「状态断言」不等于「不受并发影响」** |
     ///
-    /// 并发时别的线程可能**先一步拿走** `p1`，或者**真的 bind 住**了它
-    /// ⇒ 断言失败，但代码是对的。**这在测「别人别抢先」，不是在测 `Drop`。**
+    /// v2 的注释当时写的是「状态不受并发时序影响，行为会」—— **这句是错的**。
+    /// `PORT_RESERVED` 是**进程级共享**的：同一进程里
+    /// [`find_free_port_并发调用会拿到同一个端口`] 还开着 8 个线程在抢，
+    /// 它们每轮拿→sleep 30ms→还，恰好落在本测试的窗口里。
     ///
-    /// ⇒ 判据：**要验的是状态（池里有没有），不是行为（下一次拿到啥）。**
-    ///    状态不受并发时序影响，行为会。
+    /// 实测（临时探针，2026-11-14，观察 500 次）：
+    ///
+    /// | 「drop 之后仍在池里」 | 占比 |
+    /// |---|---|
+    /// | **118 次** | **23.6%** |
+    ///
+    /// 而**代码是对的** —— 那 118 次全是别的线程在我 drop 之后又把它租走了。
+    /// 这就是 `cargo test --workspace` 上 `租约_drop_之后端口从池里摘掉`
+    /// 反复红的原因。
+    ///
+    /// ⇒ 判据：**要验的是「Drop 会不会摘掉自己那一个」，不是「这个端口此刻
+    ///    有没有被别人租走」。** 后者是共享状态的瞬时快照，本来就不该拿来做
+    ///    确定性断言。
+    ///
+    /// 所以这里用一个 **range 外**的端口：`find_free_port` 只扫
+    /// `PORT_RANGE_START..PORT_RANGE_END`，**永远不会发出它** ⇒ 全程没并发者。
+    ///
+    /// ⚠️ 仍然走**真的 `Drop` impl**（不是手动 `set.remove`）—— 那才是被测对象。
+    ///    写成「拿锁 → remove → 观察」的话，有人把 `Drop` 删了这条照样绿。
     #[test]
     fn 租约_drop_之后端口从池里摘掉() {
-        let (port, was_reserved) = {
-            let lease = super::find_free_port().expect("要端口");
-            let p = lease.port();
-            (p, reserved(p))
-        }; // lease 在这里 drop ⇒ 应当从池里摘掉
+        // 池只按「在不在里面」看：不 bind、不连通 ⇒ 这个端口不需要真实可用。
+        const PROBE: u16 = super::PORT_RANGE_END + 1000;
+
+        // ① 造现场：假装它已经被发出去（`PortLease` 活着）
+        {
+            let mut g = super::PORT_RESERVED
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            g.get_or_insert_with(std::collections::HashSet::new)
+                .insert(PROBE);
+        }
+        assert!(reserved(PROBE), "准备阶段：端口应当在池里");
+
+        // ② 走真的 Drop
+        drop(super::PortLease(PROBE));
 
         assert!(
-            was_reserved,
-            "拿着租约期间端口必须在池里 —— 否则别处会重复分配"
-        );
-        assert!(
-            !reserved(port),
-            "租约 drop 之后端口 {port} 还在池里 —— 跑几十次就『端口全被占用』"
+            !reserved(PROBE),
+            "租约 drop 之后端口 {PROBE} 还在池里 —— 跑几十次就『端口全被占用』"
         );
     }
 
