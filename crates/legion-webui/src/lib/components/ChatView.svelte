@@ -198,6 +198,9 @@
     atBottom = !scrollEl || distanceToBottom() <= JUMP_THRESHOLD;
   }
 
+  /** 上一次看到的 `scrollTop` —— 用来区分「用户滚动」和「内容变高」 */
+  let lastScrollTop = 0;
+
   /**
    * **瞬移到底** —— 不做动画（煊 2026-10-28 定）。
    *
@@ -207,12 +210,61 @@
    * ⚠️ 宁可**多落一次**（`tick` 前后各一次），也不做平滑动画：
    *    全量渲染时内容高度在同一帧里就定了，两次赋值很便宜；
    *    而漏掉一次 = 用户看到「差一点没到底」。
+   *
+   * ## ⭐⭐ 每次写完都要同步 `lastScrollTop`（2026-11-14 真机 bug）
+   *
+   * ## 病
+   *
+   * **「切 agent 后滚不到底，mermaid 图把内容撑下去」**。实测时序：
+   *
+   * ```text
+   * t=16~68ms   snapToBottom 写了 10 次 scrollTop（写 scrollHeight=719，被钳到 401）
+   * t=1471ms    scroll 事件才派发 ← 浏览器延迟了 1.4 秒！
+   *             此时 mermaid 已渲染 2/3 张图，scrollHeight 涨到 1239
+   *             ⇒ onScroll 看到 dist=520px
+   * t≈1500ms    第 3 张图渲染，内容再涨到 1711
+   * ```
+   *
+   * `onScroll` 的判据是「`scrollTop` 变了 = 用户真的滚了」：
+   *
+   * ```js
+   * const userScrolled = st !== lastScrollTop;
+   * if (userScrolled) pinnedToBottom = dist <= BOTTOM_EPS;
+   * ```
+   *
+   * 那个**延迟 1.4 秒的 scroll 事件**是我们自己写 `scrollTop` 引起的，
+   * 但 `lastScrollTop` 还停在旧值 ⇒ 被当成「用户滚了」⇒
+   * `dist=520 > 8` ⇒ **`pinnedToBottom = false`** ⇒ 后续内容长高时
+   * `roContent` 走 else 分支，**永远不跟底**。
+   *
+   * 结论：停在 401px，距底 992px，用户得自己拖到底。
+   *
+   * ## 为什么以前没露出来
+   *
+   * 以前消息是**同步渲染**的 —— 内容高度在 scroll 事件派发前就定死了，
+   * 事件晚到也不影响 `dist`。mermaid 是**异步渲染**（动态 import + 布局），
+   * 把这个潜伏的竞态暴露了出来。
+   *
+   * ## 修法
+   *
+   * 程序写完 `scrollTop` 立刻把 `lastScrollTop` 对齐 —— 这样延迟的 scroll
+   * 事件到来时 `st === lastScrollTop` ⇒ `userScrolled=false` ⇒
+   * **不动 `pinnedToBottom`**，保持吸底。
+   *
+   * ⚠️ 必须**读回实际值**（`scrollEl.scrollTop`），不能直接赋值 `scrollHeight` ——
+   *    浏览器会把写入**钳到最大可滚值**，写 719 实际是 401。
+   *
+   * ⚠️ 两次写入后**都要同步**，不能只在函数末尾同步一次：
+   *    `await tick()` 期间可能已经过了一个渲染步，scroll 事件会在
+   *    第一次写之后、末尾赋值之前派发。
    */
   async function snapToBottom() {
     if (!scrollEl) return;
     scrollEl.scrollTop = scrollEl.scrollHeight;
+    lastScrollTop = scrollEl.scrollTop;
     await tick();
     scrollEl.scrollTop = scrollEl.scrollHeight;
+    lastScrollTop = scrollEl.scrollTop;
     syncAtBottom();
   }
 
@@ -510,9 +562,6 @@
       loadingOlder = false;
     }
   }
-
-  /** 上一次看到的 `scrollTop` —— 用来区分「用户滚动」和「内容变高」 */
-  let lastScrollTop = 0;
 
   /** 滚动回调：只做三件事（判断到底 / 改吸底意图 / 触顶加载） */
   function onScroll() {
