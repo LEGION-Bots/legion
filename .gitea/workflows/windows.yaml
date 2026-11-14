@@ -25,9 +25,44 @@
 #
 # | 坑 | 症状 | 这里的对策 |
 # |---|---|---|
-# | 继承用户级环境变量 | 本机 `CARGO_TARGET_DIR=F:\rust-target`（674 GB） ⇒ CI 蹭开发机缓存，27 秒编完整个依赖树，**数字是假的** | job 级覆盖成 `F:\rust-target-ci` |
+# | 继承用户级环境变量 | 本机 `CARGO_TARGET_DIR=F:\rust-target`（674 GB） ⇒ CI 蹭开发机缓存，27 秒编完整个依赖树，**数字是假的** | 每个 job 自己算 target（见下） |
+# | **target 跨运行共用** | ⚠️ **最毒的一个** —— 二进制里焊死的源码路径指向**已删除**的 workspace ⇒ 运行期读 fixture 的测试静默全红 | **每 run 一份独立 target**（见下） |
 # | `$env:USERPROFILE` 就是开发者本人 | 写 `~/.git-credentials` 会**覆盖开发机的凭证文件** | 凭证写到独立目录 + 用 `GIT_CONFIG_*` 环境变量注入 |
 # | `git config --global` 改用户配置 | 指向 job 临时目录 ⇒ job 结束文件被删 ⇒ **开发机 git 全废** | 同上：**一行 config 都不写** |
+#
+# ## ⭐ 为什么 target 必须「每次运行一份」（2026-11-14 实测，run 5069 / job 10770）
+#
+# 一开始我把 target 固定成 `F:\rust-target-ci` 想省编译时间。**结果它制造了 flaky**：
+#
+# ```text
+# python.exe: can't open file
+#   'C:\...\act\7242ecbf11db4889\hostexecutor\crates\legion-core\tests/fixtures/minimal_mcp_server.py'
+#   [Errno 2] No such file or directory
+# ⇒ test 两个_server_是并发连的 ... FAILED
+# ```
+#
+# 机理：
+#
+# 1. `env!("CARGO_MANIFEST_DIR")` 是**编译期**常量 ⇒ 源码绝对路径**焊进二进制**
+# 2. act 每次运行给一个**新的** workspace（`act\<hash>\hostexecutor`），**跑完删掉**
+# 3. target 共用 ⇒ 复用了 hashA 那份二进制，而它找的是**已删除**的 hashA 目录
+#
+# ⚠️ **cargo 不会因为源码路径变了就重编** ⇒ 这种污染是**静默**的：
+#    同一份代码，有时绿有时红，取决于上一次是哪个 workspace 编译的。
+#
+# 本地可复现（不依赖 CI）：
+#
+# ```powershell
+# # 这个二进制是 hashA 编的，hashA 已被删
+# F:\rust-target-ci\debug\deps\mcp_start_all-12c3f5fc68a5e3b5.exe 两个_server_是并发连的
+# # → 一模一样的报错
+# ```
+#
+# ⇒ **判据：target 的生命周期不能长于它编译时所在的那个 workspace。**
+#
+# 代价：每次全量编译（≈174 秒），没有跨 run 缓存。
+# 想拿回缓存，得让 workspace 路径稳定 —— `C:\act_runner\config.yaml` 的
+# `host.workdir_parent`（现在是空 ⇒ act 用随机 hash）。那是基础设施层的改动。
 #
 # ## 为什么用 `GIT_CONFIG_COUNT` 而不是 `git config`
 #
@@ -66,9 +101,9 @@ jobs:
     timeout-minutes: 45
 
     env:
-      # ⚠️ 必须覆盖 —— 否则继承开发机的 `F:\rust-target`（674 GB 旧产物），
-      #    CI 会「蹭」出假耗时，而且和开发机编译抢文件锁。
-      CARGO_TARGET_DIR: F:\rust-target-ci
+      # ⚠️ `CARGO_TARGET_DIR` **不在这里设** —— 它必须是**每次运行独立**的，
+      #    理由见下面 cargo 那一步的注释（共享 target 会让二进制焊死的源码路径失效）。
+      #
       # 凭证注入，不写任何 config 文件（见文件头说明）
       GIT_CONFIG_COUNT: "1"
       GIT_CONFIG_KEY_0: credential.helper
@@ -102,7 +137,25 @@ jobs:
       # 两个平台的闸门**必须是同一条**，否则「Windows 绿」就不代表「和 Linux 同一个标准」。
       # 实测全量 57 秒，没必要省。
       - name: clippy
-        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+        shell: powershell
+        run: |
+          # ── 本次运行独有的 target（见文件头「为什么不能共用 target」）──
+          $ws  = (Get-Location).Path
+          $key = Split-Path (Split-Path $ws -Parent) -Leaf
+          if ([string]::IsNullOrWhiteSpace($key)) { $key = 'fallback' }
+          # ⚠️ 用**独立的根目录** `rust-target-ci-runs`，不和别的（开发机复用的
+          #    `F:\rust-target-ci`）混在一起 —— 下面那句清理会删 1 天前的目录，
+          #    混着放容易误删别人的东西。
+          $env:CARGO_TARGET_DIR = "F:\rust-target-ci-runs\$key-clippy"
+          Write-Output "CARGO_TARGET_DIR = $env:CARGO_TARGET_DIR"
+          Write-Output "workspace        = $ws"
+
+          # 顺手清掉 1 天前的旧目录（每 run 一份，不清理会一直堆）
+          Get-ChildItem 'F:\rust-target-ci-runs' -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-1) } |
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+
+          cargo clippy --workspace --all-targets --all-features -- -D warnings
 
   # ── 闸门 ②：测试 ───────────────────────────────────────────────
   test:
@@ -111,7 +164,6 @@ jobs:
     timeout-minutes: 60
 
     env:
-      CARGO_TARGET_DIR: F:\rust-target-ci
       GIT_CONFIG_COUNT: "1"
       GIT_CONFIG_KEY_0: credential.helper
       GIT_CONFIG_VALUE_0: store --file=C:/act_runner-ci/.git-credentials
@@ -137,7 +189,39 @@ jobs:
           Set-Content -Path "C:\act_runner-ci\.git-credentials" -Value $line -Encoding ascii -NoNewline
 
       - name: cargo test
-        run: cargo test --workspace
+        shell: powershell
+        run: |
+          # ── 本次运行独有的 target ⚠️⚠️ **这一行不能删** ──────────────
+          #
+          # 2026-11-14 实测（job 10770，run 5069）：
+          #   `两个_server_是并发连的` 报
+          #   `python.exe: can't open file '...\act\<hashA>\hostexecutor\...\minimal_mcp_server.py'`
+          #
+          # 机理（**不是抢锁，是复用过期产物**）：
+          #
+          #   1. `env!("CARGO_MANIFEST_DIR")` 是**编译期**常量 ⇒ 源码绝对路径焊进二进制
+          #   2. act 每次运行给一个**新的** workspace（`act\<hash>\hostexecutor`），跑完删掉
+          #   3. target 若共用 ⇒ 复用了 hashA 那份二进制，而它找的是**已删除**的 hashA 目录
+          #      ⇒ 运行期读 fixture 的测试全红（全仓 **16 处**用 CARGO_MANIFEST_DIR）
+          #
+          # ⚠️ cargo **不会**因为源码路径变了就重编 ⇒ 这种污染是静默的。
+          # ⇒ 判据：**target 的生命周期不能长于它编译时所在的那个 workspace。**
+          #
+          # 代价：每次全量编译（≈174 秒），拿不到跨 run 缓存。
+          # 想要缓存就得让 runner 的 workspace 路径稳定
+          # （`C:\act_runner\config.yaml` 的 `host.workdir_parent`），那是基础设施层的事。
+          $ws  = (Get-Location).Path
+          $key = Split-Path (Split-Path $ws -Parent) -Leaf
+          if ([string]::IsNullOrWhiteSpace($key)) { $key = 'fallback' }
+          $env:CARGO_TARGET_DIR = "F:\rust-target-ci-runs\$key-test"
+          Write-Output "CARGO_TARGET_DIR = $env:CARGO_TARGET_DIR"
+          Write-Output "workspace        = $ws"
+
+          Get-ChildItem 'F:\rust-target-ci-runs' -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-1) } |
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+
+          cargo test --workspace
 
 # ## 已知边界（写在这里，别让后来人以为「接了矩阵就全覆盖了」）
 #
@@ -149,5 +233,5 @@ jobs:
 # 3. **`LEGION_SHELL_BACKEND` 只测默认（自动探测）路径**。
 #    实测 `powershell`(5.1) / `cmd` 家族各有 2 条 fs_tools 测试红
 #    （命令字面量是 POSIX 语法）—— 那是候选链兜底，见 issue #491 的后续。
-# 4. **`rust-cache` 没接**。host 模式下能否用未知；现在靠 `F:\rust-target-ci`
-#    持久化（10.9 GB），比每次全量快，但**依赖那台机器的磁盘状态**。
+# 4. **没有跨运行缓存**。每 run 一份独立 target（理由见文件头），
+#    代价是每次全量编译 ≈174 秒。想恢复缓存 ⇒ 先把 workspace 路径弄稳定。
