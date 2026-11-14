@@ -15,7 +15,6 @@
 //! | 救不活 ⇒ 如实报 Failed | 救不活就如实报_不假装成功 |
 
 use std::path::PathBuf;
-use std::process::Command;
 
 use legion_core::domain::mcp::{McpError, McpServerConfig, McpServerStatus, McpTransport};
 use legion_core::McpManager;
@@ -83,27 +82,39 @@ fn last_pid(log: &std::path::Path) -> u32 {
         .expect("pid 不是数字")
 }
 
-/// `kill -9` 掉那个子进程（模拟「server 自己崩了」）。
+/// 硬杀掉那个子进程（模拟「server 自己崩了」）。
+///
+/// ## 为什么调 `spawn::kill_pid_hard` 而不是自己敲 `kill -9`（issue #338）
+///
+/// 原来这里是：
+///
+/// ```rust,ignore
+/// Command::new("kill").arg("-9").arg(pid)      // Windows 上没有任何 kill.exe
+/// Command::new("kill").arg("-0").arg(pid)      // 同上，探活也没有
+/// ```
+///
+/// | 平台 | 原写法 | 结果 |
+/// |---|---|---|
+/// | Linux（CI） | `kill` 在 PATH 里 | ✅ 绿 |
+/// | **Windows** | 没有原生 `kill.exe`（Git Bash 那个是 MSYS 的，**只认 MSYS 管的进程**） | ❌ `执行 kill 失败` panic |
+///
+/// ⇒ 这两条用例在 Windows 上**从来没绿过**，而 CI 只在 Linux 跑 ⇒ 永远发现不了。
+///
+/// ## 为什么不在这里写 `#[cfg(windows)] taskkill`
+///
+/// 那会让「怎么杀进程」这件事长在**测试**里，而 `spawn.rs` 已经是全仓唯一
+/// 该知道平台生杀差异的地方（`ProcessGroup` / `configure_process_group` 都在这）。
+/// ⇒ 收到 `spawn::kill_pid_hard` / `spawn::pid_alive`，测试零平台分支。
 fn kill9(pid: u32) {
-    let st = Command::new("kill")
-        .arg("-9")
-        .arg(pid.to_string())
-        .status()
-        .expect("执行 kill 失败");
-    assert!(st.success(), "kill -9 没成功");
-    // 等它真的退（退到能被 wait 拿到还要一会儿）
+    legion_core::spawn::kill_pid_hard(pid).expect("硬杀进程失败");
+    // 等它真的退（信号发出 ≠ 已经退出）
     for _ in 0..50 {
-        let alive = Command::new("kill")
-            .arg("-0")
-            .arg(pid.to_string())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
-        if !alive {
+        if !legion_core::spawn::pid_alive(pid) {
             return;
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
+    panic!("kill9 之后 pid {pid} 还活着 —— 没杀掉");
 }
 
 /// ⭐ **主判据**：进程死了 ⇒ 救一次 ⇒ 这次调用还能成功。
