@@ -39,6 +39,7 @@
   import { mountAvatar, type MountedAvatar, type AvatarOptions } from "open-bot-avatar/dom";
   import type { AvatarDefinition } from "open-bot-avatar";
   import * as Avatar from "$lib/components/ui/avatar/index.js";
+  import ThinkingDots from "./ThinkingDots.svelte";
   import type { AvatarSpec } from "$lib/ipc/contract";
   import { cn } from "$lib/utils.js";
   import { getAvatarPrefs } from "$lib/appearance/avatar-prefs.svelte";
@@ -245,12 +246,18 @@
 
     ⚠️ `rounded-full overflow-hidden` 必须一起来 —— 库渲染的是方形 canvas，
        圆角靠外层裁（跟侧栏那个圆头像视觉一致）。
+
+    ⚠️⚠️ **外面那层 `relative`（2026-11-14 加，为了 thinking 三点）**：
+       `overflow-hidden` 是裁圆角用的，但它同时会**裁掉任何悬出去的浮层**。
+       三点指示器要露在头像外面 ⇒ 必须挂在**不被裁剪**的父层上。
+       两层都是 `size × size`，所以布局尺寸没变。
   -->
 
-  <div
-    bind:this={host}
-    class={cn(
-      "bg-muted shrink-0 overflow-hidden rounded-full",
+  <div class="relative shrink-0" style="width: {size}px; height: {size}px;">
+    <div
+      bind:this={host}
+      class={cn(
+        "bg-muted overflow-hidden rounded-full",
       /*
        * ⚠️⚠️ **`[&_svg]:size-full` 不能少**（2026-11-12 煊指出：
        *      「关闭头像动画 agent item 的头像变小了 缩到左上角了」）
@@ -274,17 +281,25 @@
       "[&_svg]:size-full",
       className,
     )}
-    style="width: {size}px; height: {size}px;"
-    data-mood={mood}
-    data-follow={follow ? "1" : "0"}
-    role={label ? "img" : "presentation"}
-    aria-label={label || undefined}
-  ></div>
+      style="width: {size}px; height: {size}px;"
+      data-mood={mood}
+      data-follow={follow ? "1" : "0"}
+      role={label ? "img" : "presentation"}
+      aria-label={label || undefined}
+    ></div>
+
+    <!-- 三点指示器：悬在头像外，所以必须挂在这层（不被 overflow 裁） -->
+    <ThinkingDots {size} active={mood === "thinking"} />
+  </div>
 {:else}
   <!-- 没有 spec ⇒ 退回首字母，跟改造前一模一样 -->
-  <Avatar.Root class={cn("shrink-0", className)} style="width: {size}px; height: {size}px;">
-    <Avatar.Fallback class="font-medium" style="font-size: {Math.round(size * 0.42)}px;">
-      {fallback}
-    </Avatar.Fallback>
-  </Avatar.Root>
+  <div class="relative shrink-0" style="width: {size}px; height: {size}px;">
+    <Avatar.Root class={className} style="width: {size}px; height: {size}px;">
+      <Avatar.Fallback class="font-medium" style="font-size: {Math.round(size * 0.42)}px;">
+        {fallback}
+      </Avatar.Fallback>
+    </Avatar.Root>
+
+    <ThinkingDots {size} active={mood === "thinking"} />
+  </div>
 {/if}
