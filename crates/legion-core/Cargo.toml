@@ -40,6 +40,27 @@ tiny_http = "0.12.0"
 #    （都在 0.1.x / 0.3.x，同一个 crate 版本 ⇒ 事件类型是同一个类型，不会各打各的）。
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry"] }
+# ⭐ 感知的**本地时间**（#521）。
+#
+# 为什么非得引入它：`TimeSensor` 以前只给 UTC —— 本地时区靠读 `/etc/localtime`
+# 符号链接拿，**Windows 上没有这个链接** ⇒ 永远 `None` ⇒ 感知里只有 UTC。
+# 后果不是「不好看」：本地 00:00–08:00 时 UTC 落在前一天，agent 会算错今天是哪天。
+#
+# ⚠️ **零新增下载**：`chrono 0.4.45` 和 `iana-time-zone 0.1.65` **都已在 Cargo.lock**
+#    （`legion-ides` 拉的）⇒ 在这里升为直接依赖不拉新东西。
+#    `clock` feature 会带 `iana-time-zone`（chrono 自己就靠它在 Win/mac/linux 拿系统时区）。
+#
+# ⚠️ 只用**系统本地时区**，**不开** `serde` / `unstable-locales` / 全时区数据库
+#    —— 那是 `chrono-tz` 的活（一张几百 KB 的时区表），我们不需要。
+chrono = "0.4"
+# ⭐ 系统时区的 **IANA 名**（`Asia/Shanghai`）—— Windows 上唯一能拿到名字的路。
+#
+# `chrono::Local` 能算出正确的**偏移**，但它不暴露**名字**；而在 Windows 上
+# 读 `/etc/localtime` 那条路根本不存在。这个 crate 走 `GetDynamicTimeZoneInformation`，
+# 在 Win/mac/linux 上都能直接返回 IANA 名。
+#
+# ⚠️ 它已经是 `chrono`（clock feature）的传递依赖 ⇒ 同样是零新增下载。
+iana-time-zone = "0.1"
 # ⭐ HTTP 传输（MCP 的另一种传输方式；stdio 走 std::process，不需要库）。
 #    判据：**传输层必须在 Rust**（stdio 前端物理做不到）⇒ 两种传输都得在这儿。
 #    ⚠️ 它是【阻塞】客户端 —— 骨架期够用（MCP 是请求-响应）。
