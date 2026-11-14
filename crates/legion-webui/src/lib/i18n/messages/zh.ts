@@ -1137,6 +1137,8 @@ export const zh = {
     // ── 订阅源接真数据（#473 / S4）──
     /** 从没拉过 —— ⚠️ 不能显示「0 个」，那是撒谎（不知道≠没有）*/
     loadingSources: "正在读订阅源…",
+    /** 已安装列表的错误条标题（2026-11-14 加：错误必须看得见）*/
+    installedErrorTitle: "操作没成功",
     // ── 内置源的显示名（#473 / S4：从 mock-sources 搬进 i18n）──
     sourceBuiltin: "内置精选",
     sourceOfficial: "官方 Registry",

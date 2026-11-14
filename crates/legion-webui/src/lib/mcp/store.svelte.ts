@@ -122,6 +122,7 @@ function createMcpStore() {
        * `installed` 保持上一次的值，界面靠 `installedError` 标「这是旧的」。
        */
       installedError = e instanceof Error ? e.message : String(e);
+      console.error("[mcp] 拉已安装列表失败", e);
     } finally {
       installedLoading = false;
     }
@@ -162,6 +163,7 @@ function createMcpStore() {
       registries = await ipc.call("listMcpRegistries", {});
     } catch (e) {
       registriesError = e instanceof Error ? e.message : String(e);
+      console.error("[mcp] 拉订阅源失败", e);
     } finally {
       registriesLoading = false;
     }
@@ -188,7 +190,21 @@ function createMcpStore() {
       // 用返回值覆盖那一行（它是最新的），省一次全量拉
       installed = installed.map((s) => (s.id === id ? updated : s));
     } catch (e) {
+      /*
+       * ⚠️⚠️ **必须落日志**（2026-11-14 真机教训）。
+       *
+       * 第一版这里只设了 `installedError`，而那个字段**界面上根本没渲染** ——
+       * 于是「点开关失败」的完整症状就是：**转一下，什么都不变**，
+       * 没有提示、没有日志、没有红点。
+       *
+       * 那次真因是命令的 `State<'_, AgentService>` 写错了（应该是 `AgentState`），
+       * 但我**花了一整轮才找到**，因为在界面上它跟「后端没响应」长得一模一样。
+       *
+       * ⇒ 判据：**任何 catch 都要么显示给人，要么落进日志，不能两样都不做。**
+       *    `console.error` 会经 logging_bridge 落进 `~/.legion/logs/*.jsonl`。
+       */
       installedError = e instanceof Error ? e.message : String(e);
+      console.error("[mcp] 切换 enable/disable 失败", { id, enabled, error: e });
       // ⚠️ 失败要重拉 —— 后端可能已经改了内存/盘，界面不能停在旧状态
       await loadInstalled();
     } finally {

@@ -58,6 +58,23 @@
   <span class="sp">{t().mcp.estimatedNote} · {win.toFixed(0)}%</span>
 </div>
 
+<!--
+  ⚠️⚠️ **错误必须看得见**（2026-11-14 真机教训）。
+
+  第一版这里什么都不显示，而 `installedError` 是唯一的失败出口 ——
+  于是「点开关失败」在界面上的完整表现就是：**转一下，什么都没变**。
+  那次真因是命令的 State 类型写错，但我找了一整轮才定位，
+  因为在界面上它跟「后端慢/没响应」完全分不开。
+
+  ⇒ 判据：**有错就显示错**。宁可变丑，不要变哑。
+-->
+{#if mcpStore.installedError}
+  <div class="errbar" role="alert">
+    <b>⚠️ {t().mcp.installedErrorTitle}</b>
+    <span>{mcpStore.installedError}</span>
+  </div>
+{/if}
+
 <div class="list">
   {#each mcpStore.installedGroups as g (g.owner ?? "__public__")}
     <!--
@@ -243,6 +260,25 @@
     display: flex;
     flex-direction: column;
     gap: var(--sp-4);
+  }
+
+  /* 错误条：红底、可换行、不挤压列表 */
+  .errbar {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: var(--sp-2) var(--sp-3);
+    margin-bottom: var(--sp-3);
+    border: 1px solid var(--danger-line);
+    border-radius: var(--r-sm);
+    background: var(--danger-bg);
+    font-size: var(--fs-caption);
+    color: var(--text-2);
+    line-height: 1.6;
+  }
+
+  .errbar b {
+    color: var(--danger);
   }
 
   /* ── owner 分组 ──

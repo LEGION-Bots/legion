@@ -810,6 +810,7 @@ export const en: Messages = {
     countServers: (n: number) => n + (n === 1 ? " server" : " servers"),
     // ── registries from real IPC (#473 / S4) ──
     loadingSources: "Reading registries…",
+    installedErrorTitle: "That didn't work",
     sourceBuiltin: "Built-in picks",
     sourceOfficial: "Official registry",
     neverFetched: "Never fetched yet",
