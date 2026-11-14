@@ -25,10 +25,10 @@ async fn open_eval_snapshot_close_roundtrip() {
 
     // 先收集所有结果（不中途 panic），确保 close 一定会被调、文件一定会被删
     let open_r = tool
-        .call(&format!(
-            r#"{{"action":"open","url":"{}"}}"#,
-            file.display()
-        ))
+        .call(&args(serde_json::json!({
+            "action": "open",
+            "url": file.display().to_string()
+        })))
         .await;
     let eval_r = tool.call(r#"{"action":"eval","expression":"1+2"}"#).await;
     let snap_r = tool.call(r#"{"action":"snapshot"}"#).await;
@@ -85,10 +85,10 @@ async fn screenshot_saves_file_and_reflows() {
 
     let tool = LegionBrowserTool::new(None);
     let _ = tool
-        .call(&format!(
-            r#"{{"action":"open","url":"{}"}}"#,
-            file.display()
-        ))
+        .call(&args(serde_json::json!({
+            "action": "open",
+            "url": file.display().to_string()
+        })))
         .await;
 
     let shot_r = tool.call(r#"{"action":"screenshot"}"#).await;
@@ -1163,10 +1163,10 @@ async fn status_的端口和指纹跟_open_那次一致() {
     let tool = LegionBrowserTool::new(None);
 
     let open_r = tool
-        .call(&format!(
-            r#"{{"action":"open","url":"{}"}}"#,
-            file.display()
-        ))
+        .call(&args(serde_json::json!({
+            "action": "open",
+            "url": file.display().to_string()
+        })))
         .await;
     let status_r = tool.call(r#"{"action":"status"}"#).await;
     let close_r = tool.call(r#"{"action":"close"}"#).await;
@@ -1227,10 +1227,10 @@ async fn status_close_之后不残留旧端口() {
     let tool = LegionBrowserTool::new(None);
 
     let open_r = tool
-        .call(&format!(
-            r#"{{"action":"open","url":"{}"}}"#,
-            file.display()
-        ))
+        .call(&args(serde_json::json!({
+            "action": "open",
+            "url": file.display().to_string()
+        })))
         .await;
     let close_r = tool.call(r#"{"action":"close"}"#).await;
     let after_r = tool.call(r#"{"action":"status"}"#).await;
@@ -1288,10 +1288,10 @@ async fn 持久_profile_落端口文件且指纹能验通() {
     let tool = LegionBrowserTool::new(Some(profile.clone()));
 
     let open_r = tool
-        .call(&format!(
-            r#"{{"action":"open","url":"{}"}}"#,
-            file.display()
-        ))
+        .call(&args(serde_json::json!({
+            "action": "open",
+            "url": file.display().to_string()
+        })))
         .await;
     let opened: serde_json::Value =
         serde_json::from_str(&open_r.expect("open 失败")).expect("open 返回 JSON");
