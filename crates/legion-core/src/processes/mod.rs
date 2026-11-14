@@ -57,6 +57,7 @@
 //! 判据：**基建和第一个消费者分开验**。否则 bash 一接上出问题，
 //! 分不清是表错了还是 bash 接错了。
 
+pub mod output;
 pub mod registry;
 pub mod types;
 
@@ -77,5 +78,9 @@ pub(crate) static TEST_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[cfg(test)]
 mod registry_tests;
 
-pub use registry::{close_all, count, get, list, register, stop};
+pub use output::{OutputSnapshot, PendingChunk};
+pub use registry::{
+    close_all, count, expect_drains, get, list, mark_drain_finished, push_output, register,
+    snapshot_output, stop, take_output, TakenOutput,
+};
 pub use types::{ProcessId, ProcessKind, ProcessRow, ProcessStatus};

@@ -313,6 +313,37 @@ impl PlatformToolset {
             visibility: None,
         });
 
+        // ⭐ 后台任务的输出（issue #495 阶段 ③，bash 的 background 配套）
+        tools.push(ToolDescriptor {
+            icons: vec![],
+            name: "process_output".to_string(),
+            description: Some(
+                "取一个后台任务**上次读完之后的新增输出**。\n\
+                 \n\
+                 ⚠️ **读了就清** —— 同样的内容不会给第二次。要反复看请让 UI 去读，不要靠重复调用。\n\
+                 \n\
+                 · 没有新内容 ⇒ `pending: null`（不是空串，别当成「它没说话」）\n\
+                 · `status` 顺便告诉你它还在不在跑（比反复查更省）\n\
+                 · `droppedBytes > 0` ⇒ 你没读的时候它输出太多，中间**丢了这么多**，别当成完整日志\n\
+                 · id 不存在 ⇒ `error: no_such_process`（可能已经结束了很久，或 id 打错）\n\
+                 \n\
+                 ⚠️ 只看得到**你自己起的**任务。"
+                    .to_string(),
+            ),
+            input_schema: Some(serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "string",
+                        "description": "后台任务返回的那个 id（形如 `proc_0000000a`）"
+                    }
+                },
+                "required": ["id"]
+            })),
+            ui_resource: None,
+            visibility: None,
+        });
+
         Self::new(tools)
     }
 

@@ -2468,3 +2468,349 @@ fn stop_by_id(id: &str) {
         let _ = legion_core::processes::stop(&pid);
     }
 }
+
+// ══════════════════════════════════════════════════════════════
+//  process_output —— 后台任务的增量输出（issue #495 阶段 ③）
+// ══════════════════════════════════════════════════════════════
+
+use legion_ides::process_tools::ProcessOutputTool;
+
+/// 起一个后台命令（async 版），返回 id。
+async fn start_background_async(scope: FsScope, agent: &str, command: &str) -> String {
+    let out = call(
+        &BashTool::new(scope).with_agent(agent),
+        serde_json::json!({ "command": command, "background": true }),
+    )
+    .await;
+    out["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("后台没返回 id：{out}"))
+        .to_string()
+}
+
+/// ⭐⭐ **端到端：后台命令的输出真的能取到。**
+///
+/// 这是阶段 ③ 的全部价值 —— 阶段 ② 之前 agent 只能看到「起了个任务」。
+#[tokio::test]
+async fn process_output_returns_background_stdout() {
+    let (_d, scope) = setup();
+    let id = start_background_async(scope, "test-agent", "echo hello-from-bg").await;
+
+    // ⚠️ 输出是**异步**到达的（排空线程 + 进程退出），要等一下
+    let text = wait_for_output(&id, "test-agent", 5000).await;
+    assert!(
+        text.contains("hello-from-bg"),
+        "该拿到后台命令的输出，实际：{text:?}"
+    );
+}
+
+/// ⭐⭐ **增量语义**：第二次只拿到新增的（第一次读过的不再给）。
+///
+/// ## ⚠️ 时序必须精确控制（我第一版写错过）
+///
+/// 第一版用 `wait_for_output` 等第一次读 —— 但那个 helper 会**一直等到进程退出**，
+/// 于是把 `second-part` 也一起读走了，第二次自然是空。
+///
+/// ⇒ 正确做法：用 **UI 的只读接口**探「A 到了没」（它不消耗 agent 游标），
+/// 到了就让 agent 读一次；然后再等 B 到，再读。
+///
+/// 这也顺带又验了一遍双游标：探路用的是 UI 接口，agent 的内容一点没少。
+#[tokio::test]
+async fn process_output_is_incremental() {
+    let (_d, scope) = setup();
+    // 中间 sleep 2 秒 —— 足够我们「在 B 输出之前先读掉 A」
+    let id_str = start_background_async(
+        scope,
+        "test-agent",
+        "echo first-part; sleep 2; echo second-part",
+    )
+    .await;
+    let id: legion_core::processes::ProcessId = id_str.parse().expect("id 形状该对");
+
+    // ① 等 A 到达（用只读接口探，**不消耗** agent 游标）
+    wait_until_snapshot_contains(&id, "first-part").await;
+
+    // ② agent 读第一次 —— 此刻 B 还没输出
+    let out1 = call(
+        &ProcessOutputTool::new(Some("test-agent")),
+        serde_json::json!({ "id": id_str }),
+    )
+    .await;
+    let t1 = out1["pending"].as_str().unwrap_or("");
+    assert!(t1.contains("first-part"), "第一次该拿到 first-part：{t1:?}");
+    assert!(
+        !t1.contains("second-part"),
+        "B 还没输出呢，不该在第一次里：{t1:?}"
+    );
+
+    // ③ 等 B 到达
+    wait_until_snapshot_contains(&id, "second-part").await;
+
+    // ④ 读第二次 —— **不该**再有 A
+    let out2 = call(
+        &ProcessOutputTool::new(Some("test-agent")),
+        serde_json::json!({ "id": id_str }),
+    )
+    .await;
+    let t2 = out2["pending"].as_str().unwrap_or("");
+    assert!(
+        !t2.contains("first-part"),
+        "第一次已经读走的内容不该再给：{t2:?}"
+    );
+    assert!(
+        t2.contains("second-part"),
+        "第二次该拿到 second-part：{t2:?}"
+    );
+}
+
+/// 等 UI 快照里出现某段文本（**只读，不消耗 agent 游标**）。
+async fn wait_until_snapshot_contains(id: &legion_core::processes::ProcessId, needle: &str) {
+    for _ in 0..120 {
+        if let Some(snap) = legion_core::processes::snapshot_output(id) {
+            if snap.aggregated.contains(needle) {
+                return;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("6 秒内没等到输出 {needle:?}");
+}
+
+/// ⭐⭐⚠️ **UI 读快照不消耗 agent 的游标** —— issue §4.4 那条「唯一真会咬人」。
+///
+/// 顺序刻意是「UI 先看很多次、agent 后读」—— 那正是会出事的顺序。
+#[tokio::test]
+async fn ui_snapshot_does_not_steal_agent_output() {
+    let (_d, scope) = setup();
+    let id_str = start_background_async(scope, "test-agent", "echo precious").await;
+    let id: legion_core::processes::ProcessId = id_str.parse().expect("id 形状该对");
+
+    // 等输出到达（用 UI 的只读接口探，**不消耗**）
+    let mut snap = None;
+    for _ in 0..100 {
+        if let Some(s) = legion_core::processes::snapshot_output(&id) {
+            if s.aggregated.contains("precious") {
+                snap = Some(s);
+                break;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let snap = snap.expect("5 秒内该收到输出");
+
+    // ⚠️ 反复看 —— 每次都在（这是「只读」的定义）
+    for _ in 0..5 {
+        let again = legion_core::processes::snapshot_output(&id).expect("该还在表里");
+        assert!(
+            again.aggregated.contains("precious"),
+            "UI 反复看该每次都看得到"
+        );
+    }
+    // ⚠️ **别断言换行符**（Windows CI 抓到的）
+    //
+    // `echo` 在 Unix 产 `\n`、在 Windows 产 `\r\n`。写死 "precious\n"
+    // 就是又一个「假设平台 = Unix」—— 而 CI 现在两个平台都跑。
+    //
+    // 判据只该是「内容没丢」：
+    assert_eq!(
+        snap.aggregated.trim(),
+        "precious",
+        "内容要完整（⚠️ 别断言换行符，两个平台的 echo 不一样）"
+    );
+
+    // ⭐ 关键：UI 看了 6 次之后，agent 仍然能完整拿到
+    let agent_text = wait_for_output(&id_str, "test-agent", 3000).await;
+    assert!(
+        agent_text.contains("precious"),
+        "⚠️ UI 看过了就把 agent 的内容偷走了！agent 拿到：{agent_text:?}"
+    );
+}
+
+/// 没有新内容时 `pending` 是 **null**，不是空串。
+#[tokio::test]
+async fn process_output_returns_null_when_no_new_content() {
+    let (_d, scope) = setup();
+    let id = start_background_async(scope, "test-agent", "echo once").await;
+
+    // 先把内容读干净
+    let _ = wait_for_output(&id, "test-agent", 5000).await;
+
+    // 再读 —— 该是 null
+    let out = call(
+        &ProcessOutputTool::new(Some("test-agent")),
+        serde_json::json!({ "id": id }),
+    )
+    .await;
+
+    assert_eq!(
+        out["pending"],
+        serde_json::Value::Null,
+        "没新内容该是 null，不是空串：{out}"
+    );
+}
+
+/// ⚠️ **看不到别人的任务** —— 而且不说「不是你的」（那等于确认存在）。
+#[tokio::test]
+async fn process_output_refuses_other_agents_tasks() {
+    let (_d, scope) = setup();
+    let id = start_background_async(scope, "owner-agent", "echo secret").await;
+
+    // 换个 agent 去读
+    let out = call(
+        &ProcessOutputTool::new(Some("intruder")),
+        serde_json::json!({ "id": id }),
+    )
+    .await;
+
+    assert_eq!(out["error"], "no_such_process", "该当成不存在：{out}");
+    let msg = out["message"].as_str().unwrap_or("");
+    assert!(
+        !msg.contains("不是你的") && !msg.contains("无权"),
+        "⚠️ 别确认「有这个 id 但你没权限」—— 那本身就是信息泄漏：{msg}"
+    );
+
+    stop_by_id(&id);
+}
+
+/// ⚠️ id 打错 ⇒ 明确说是 id 的问题（不让 agent 以为「任务没了」）。
+#[tokio::test]
+async fn process_output_rejects_malformed_id() {
+    let (_d, _scope) = setup();
+    let out = call(
+        &ProcessOutputTool::new(Some("test-agent")),
+        serde_json::json!({ "id": "not-a-real-id" }),
+    )
+    .await;
+    assert_eq!(out["error"], "bad_id", "{out}");
+}
+
+/// 缺 id 参数 ⇒ 明确的 `missing_id`。
+#[tokio::test]
+async fn process_output_requires_id() {
+    let (_d, _scope) = setup();
+    let out = call(
+        &ProcessOutputTool::new(Some("test-agent")),
+        serde_json::json!({}),
+    )
+    .await;
+    assert_eq!(out["error"], "missing_id", "{out}");
+}
+
+/// 没有 agent 身份 ⇒ 拒绝（不能变成「谁都能读」）。
+#[tokio::test]
+async fn process_output_without_agent_is_refused() {
+    let (_d, scope) = setup();
+    let id = start_background_async(scope, "test-agent", "echo x").await;
+
+    let out = call(
+        &ProcessOutputTool::new(None::<String>),
+        serde_json::json!({ "id": id }),
+    )
+    .await;
+    assert_eq!(out["error"], "no_agent", "{out}");
+
+    stop_by_id(&id);
+}
+
+/// 信封里带 `status` —— agent 读输出时顺便知道「还在跑没」。
+#[tokio::test]
+async fn process_output_reports_status() {
+    let (_d, scope) = setup();
+    let id = start_background_async(scope, "test-agent", "echo done-now").await;
+
+    let out = wait_for_output_envelope(&id, "test-agent", 5000).await;
+    assert!(out.get("status").is_some(), "信封里该有 status：{out}");
+    assert!(out.get("statusLabel").is_some(), "该有人话的状态：{out}");
+}
+
+/// 轮询直到「输出真的搬完了」，返回累积文本。
+///
+/// ## ⚠️ 判据必须是 `outputComplete`，不是「status 退出了」
+///
+/// 我第一版用「status 是 exited 且 pending 是 null」判断收工 ——
+/// **那是错的**，而且全量并行跑时真的 flaky 了一次（单跑绿）。
+///
+/// 时序：
+///
+/// ```text
+/// ① 进程退出          → reconcile 把 status 改成 Exited
+/// ② 排空线程读到 EOF  → 才把最后一块 push 进来
+/// ```
+///
+/// ①② 之间的窗口里，`status=exited` 且 `pending=null`
+/// ⇒ 旧判据认为「收工了」⇒ **最后那块输出丢了**。
+///
+/// ⇒ 用 `outputComplete`（= 所有排空线程都结束了）。
+///
+/// ⚠️ 这是**产品接口**存在的理由之一 —— agent 也需要这个信号，
+/// 见 `processes::TakenOutput::output_complete` 的文档。
+async fn wait_for_output(id: &str, agent: &str, timeout_ms: u64) -> String {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
+    let mut acc = String::new();
+    loop {
+        let out = call(
+            &ProcessOutputTool::new(Some(agent)),
+            serde_json::json!({ "id": id }),
+        )
+        .await;
+        if let Some(s) = out["pending"].as_str() {
+            acc.push_str(s);
+        }
+        // ⭐ 唯一正确判据：输出全部搬完
+        if out["outputComplete"].as_bool() == Some(true) {
+            return acc;
+        }
+        if std::time::Instant::now() >= deadline {
+            return acc;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
+/// 同上，但返回**最后一个**信封（测字段用）。
+async fn wait_for_output_envelope(id: &str, agent: &str, timeout_ms: u64) -> serde_json::Value {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
+    loop {
+        let out = call(
+            &ProcessOutputTool::new(Some(agent)),
+            serde_json::json!({ "id": id }),
+        )
+        .await;
+        // ⚠️ 同 `wait_for_output`：判据是 `outputComplete`，不是 status
+        if out["outputComplete"].as_bool() == Some(true) || std::time::Instant::now() >= deadline {
+            return out;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
+/// ⭐⭐ **进程还在跑时 `outputComplete` 必须是 false。**
+///
+/// ## 为什么这条必须有
+///
+/// 上面那些用例都用 `outputComplete == true` 当「收工」判据。
+/// 如果实现里把它**恒返回 true**（比如漏了 `pending_drains` 的初始化），
+/// 那些用例会**照样绿**（它们只是提前返回了，而输出恰好已经到了）。
+///
+/// ⇒ 这条锁住「它至少会在跑着的时候说 false」。
+///
+/// ⚠️ 这是负向断言：它守的是「这个字段不是个摆设」。
+#[tokio::test]
+async fn output_complete_is_false_while_process_is_running() {
+    let (_d, scope) = setup();
+    let id = start_background_async(scope, "test-agent", "echo started; sleep 30").await;
+
+    // 立刻查 —— 进程还在睡，输出不可能「搬完」
+    let out = call(
+        &ProcessOutputTool::new(Some("test-agent")),
+        serde_json::json!({ "id": id }),
+    )
+    .await;
+
+    assert_eq!(
+        out["outputComplete"], false,
+        "⚠️ 进程还在跑（sleep 30）时不该说输出搬完了：{out}"
+    );
+
+    stop_by_id(&id);
+}

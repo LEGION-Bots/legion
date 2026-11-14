@@ -1516,6 +1516,65 @@ where
     }
 }
 
+/// ⭐ **排空一个管道**，把内容塞进进程表的输出缓冲（issue #495 阶段 ③）。
+///
+/// ## 参数
+///
+/// - `pipe`：`child.stdout` / `child.stderr`（`Option` 是因为 `take()` 出来的）
+/// - `id`：哪个进程的
+/// - `label`：`stdout` / `stderr`（**只用于线程名**，不参与逻辑）
+///
+/// ## ⚠️ 为什么 stderr 也塞同一个缓冲
+///
+/// 阶段 ③ 先不区分通道 —— agent 关心的是「它说了什么、错在哪」，
+/// 分开反而要两套游标（`pending` × 2）。真需要区分时再加一个字段，不是现在。
+///
+/// ## ⚠️ 线程什么时候退出
+///
+/// 1. `read` 返回 0（EOF）⇒ 进程退了、写端全关
+/// 2. `read` 报错 ⇒ 管道坏了（进程被杀时常见，**正常**）
+/// 3. `push_output` 返回 `false` ⇒ **表里没这个 id 了**（被 `stop` / `reap` 掉）
+///
+/// 第 3 条是刻意加的：`process_stop` 之后表里就没那行了，继续读就是白烧
+/// CPU（而且永远塞不进去）。判据：**表说不要了，就别再给它攒东西。**
+fn daemon_drain(
+    pipe: Option<impl std::io::Read + Send + 'static>,
+    id: legion_core::processes::ProcessId,
+    label: &'static str,
+) {
+    // ⚠️ `pipe` 是 `None`（调用方没接这个通道）⇒ **根本没线程**，
+    //    所以 `expect_drains` 那边也不该数它（调用方用 `is_some()` 算的）。
+    //    ⇒ 这里直接返回，不报 finished。
+    let Some(mut pipe) = pipe else {
+        return;
+    };
+
+    std::thread::Builder::new()
+        .name(format!("bg-drain-{label}-{}", id.as_str()))
+        .spawn(move || {
+            let mut buf = [0u8; 8192];
+            loop {
+                match pipe.read(&mut buf) {
+                    // EOF：进程退了，写端全关
+                    Ok(0) => break,
+                    Ok(n) => {
+                        if !legion_core::processes::push_output(&id, &buf[..n]) {
+                            // 表里没这个 id 了 —— 被 stop 掉了，别白读
+                            break;
+                        }
+                    }
+                    // ⚠️ 被杀进程时 `read` 报错是**正常**的（EINTR / EPIPE），
+                    //    不是要上报的故障。
+                    Err(_) => break,
+                }
+            }
+            // ⚠️⚠️ **每条退出路径都要报**（EOF / 管道坏 / 被 stop）——
+            //    漏了的话 `pending_drains` 永远减不到 0 ⇒ agent 以为输出还没完。
+            legion_core::processes::mark_drain_finished(&id);
+        })
+        .ok(); // ⚠️ 线程起不来（资源耗尽）不致命：读不到输出 ≠ 命令跑不了
+}
+
 /// 把 channel 里已经到达的块收成一个 Vec。
 fn drain_chunks(rx: &mut tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>) -> Vec<u8> {
     let mut out = Vec::new();
@@ -1594,20 +1653,18 @@ impl BashTool {
     /// - `id` —— **agent 后面要靠它查输出 / 停掉**（阶段 ③④）
     /// - `pid` —— 给人看的观察值（用户说「那个 41234 是啥」时能对上）
     ///
-    /// ## ⚠️ 阶段 ② 的边界：**输出被丢弃**
+    /// ## ⭐ 输出接回来了（阶段 ③）
     ///
-    /// 用 `Stdio::null()`，不是 `.piped()`。
+    /// 管道 + **两个排空线程**，一直读到 EOF。内容进
+    /// [`legion_core::processes`] 的输出缓冲，agent 用 `process_output` 增量取。
     ///
-    /// 两个理由，缺一不可：
+    /// ## ⚠️ 为什么必须有人排空（阶段 ② 丢输出就是为了躲这个）
     ///
-    /// 1. **不丢会卡死** —— 管道缓冲（约 64KB）满了而没人读，写端会**阻塞**
-    ///    ⇒ 后台命令跑到第 65KB 就停在那儿，而 agent 以为它还在正常跑。
-    ///    这比丢输出糟得多（静默卡死 vs 明说看不见）。
-    /// 2. **输出通道是阶段 ③ 的事** —— 那一步要设计双游标
-    ///    （agent 增量消费 × UI 只读快照），不能先随便塞一个。
+    /// 管道缓冲（约 64KB）满了而**没人读**，写端会**阻塞**
+    /// ⇒ 后台命令跑到第 65KB 就卡死，而 agent 以为它还在跑。
     ///
-    /// ⚠️ 所以**现在** agent 只知道「起了个任务」，看不到它说什么。
-    /// 这是预期的分步，不是缺陷 —— 返回信封里也不假装给输出。
+    /// 阶段 ② 用 `Stdio::null()` 绕开它（代价是看不到输出）；
+    /// 阶段 ③ 用排空线程正面解决 —— `daemon_drain` 的存在理由就是这个。
     ///
     /// ## ⚠️ `timeout_secs` 在这里**没有意义**
     ///
@@ -1653,9 +1710,13 @@ impl BashTool {
             // ⚠️ 不设 PATH —— 继承主进程的（已由 `ensure_path()` 修好）。
             //    和前台同一个理由：显式覆盖会盖掉用户当场的 `export PATH=…`。
             //
-            // ⚠️ 输出丢弃 —— 见函数文档「为什么不能 piped」。
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
+            // ⭐ **输出接回来了**（issue #495 阶段 ③）—— 但**必须有人排空**。
+            //
+            // ⚠️ 只 piped 不读 = 更糟：管道缓冲（约 64KB）满了写端会**阻塞**
+            //    ⇒ 后台命令跑到第 65KB 就卡死，而 agent 以为它还在跑。
+            //    所以下面会起两个排空线程，一直读到 EOF。
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
 
         #[cfg(unix)]
         {
@@ -1683,6 +1744,12 @@ impl BashTool {
         //    两者做的事情一样：unix 拿 pid 做 pgid，Windows 拿 HANDLE 建 Job。
         let group = legion_core::spawn::ProcessGroup::attach(&child);
 
+        let mut child = child;
+        // ⭐ 在把 child 交给表**之前**把管道摘出来 —— 之后它归表所有，
+        //    我们再也拿不到 `child.stdout` 了。
+        let stdout_pipe = child.stdout.take();
+        let stderr_pipe = child.stderr.take();
+
         let row = legion_core::processes::register(
             child,
             group,
@@ -1691,6 +1758,30 @@ impl BashTool {
             command,
             cwd.display().to_string(),
         );
+
+        // ⭐⭐ **起两个排空线程**（issue #495 阶段 ③）。
+        //
+        // ## 为什么必须是线程而不是 tokio task
+        //
+        // 1. 这里是 `std::process::Child`（不是 tokio 的），阻塞 `read` 天然同步
+        // 2. `legion-core` 的 `push_output` 是纯同步 API —— 线程直接调，不用桥
+        // 3. 这两条线程的活就是「阻塞在 read 上」，**用 async 反而要 spawn_blocking**
+        //
+        // ## ⚠️ 它们什么时候退出
+        //
+        // ① 管道 EOF（进程退出 + 所有写端关闭）—— 正常路径
+        // ② `push_output` 返回 `false`（这个 id 已经从表里没了）—— 表说不要了
+        //
+        // ② 很重要：`process_stop` 之后表里就没这行了，读取线程再往里塞
+        // 就是白烧 CPU（而且永远塞不进去）。看到 false 就退出。
+        let n_drains = usize::from(stdout_pipe.is_some()) + usize::from(stderr_pipe.is_some());
+        legion_core::processes::expect_drains(&row.id, n_drains);
+
+        // ⚠️ **必须先报数再起线程** —— 反过来的话线程可能先跑完并
+        //    `mark_drain_finished`，而那时 `pending_drains` 还是 0，
+        //    saturating_sub 就把它保持在 0（看起来"已经排空"，其实没到）。
+        daemon_drain(stdout_pipe, row.id.clone(), "stdout");
+        daemon_drain(stderr_pipe, row.id.clone(), "stderr");
 
         json!({
             "background": true,
@@ -1702,8 +1793,8 @@ impl BashTool {
             "cwd": row.cwd,
             // 和前台一样报真实 shell —— agent 写命令前该知道用哪种语法
             "shellHint": legion_core::platform::shell_hint(),
-            // ⚠️ 明确说清「看不到输出」，别让 agent 以为能取
-            "note": "输出在阶段 ③ 之前不可见（不走管道，避免长命令把管道写满卡死）。                     要停掉它用 process_stop（阶段 ④）。",
+            // ⭐ 输出**能取了**（阶段 ③）—— 明确告诉它怎么取，否则只会盯着信封发呆
+            "note": "输出用 `process_output` 取（增量，读了就清）。⚠️ 目前还没有停掉它的工具。",
             "changed": []
         })
         .to_string()
