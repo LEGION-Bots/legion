@@ -787,6 +787,59 @@ mod prompt {
         );
     }
 
+    /// ⭐⭐ **告知 agent「回复里可以画图解」**（issue #208）
+    ///
+    /// # 守的是什么
+    ///
+    /// 渲染器能把 ```` ```mermaid ```` 变成图卡片 —— 但**agent 不知道**就不会画。
+    /// issue #208 自己写着「渲染器和告知**必须同时上线**，否则围栏画了不渲染，比不改还糟」。
+    /// 对称的那句是：**渲染了但不告知 = 有门没门牌**。
+    ///
+    /// 不告知时的默认行为不是「用表格」，而是**画 ASCII 字符画** ——
+    /// nextclaw 的四轮真机前向验收里第三轮就撞到：
+    /// 「独立的五环节关系请求仍用 ASCII 流程代替 Mermaid」。
+    ///
+    /// # ⚠️ 为什么必须包含「不必等用户要求」（煊 2026-11-14 定）
+    ///
+    /// > mermaid 而已，不是 svg，不用 skill，属于正常 markdown 行为。
+    ///
+    /// 模型的默认假设是「用户没提 = 别自作主张」。不点破这一句，它就永远等点名 ——
+    /// 而这个功能的全部价值恰恰是**主动把话说得更清楚**。
+    ///
+    /// ⚠️ 注意它跟「只告知能力，不规定时机」**不矛盾**：
+    /// 去掉的是一个**错误假设**，不是给一条规矩。
+    /// （对比：煊那条「半转比全不转更伤用户」是**择时机的品味**，那个没往 guidance 里写。）
+    #[test]
+    fn prompt_tells_agent_it_can_draw_mermaid() {
+        let prompt = legion_ides::system_prompt_for_test(&spec_with(None));
+
+        assert!(
+            prompt.contains("mermaid"),
+            "prompt 里没告诉 agent 能画 mermaid —— 它会退回 ASCII 字符画：{prompt}"
+        );
+
+        // ⚠️ 光说「能画」不够 —— 模型的默认假设是「用户没提就别自作主张」。
+        assert!(
+            prompt.contains("不必等用户要求"),
+            "没点破「不用等点名」—— agent 会一直等用户明说才画：{prompt}"
+        );
+
+        // ⚠️ 实测过的硬坑：中文轴标签不加引号直接报词法错误。
+        //    agent 不可能预想到（这跟 HTML 不同），不写它第一次画图就撞墙。
+        assert!(
+            prompt.contains("x-axis") && prompt.contains("引号"),
+            "没写「中文轴标签要加引号」这个硬坑 —— 它第一次画 xychart 就会报词法错误：{prompt}"
+        );
+
+        // ⚠️ 文案规矩：给 agent 读的要短、无装饰（跟上面那条同一个纪律）。
+        let start = prompt.find("关于回复里的图解").expect("该有图解段");
+        let section = &prompt[start..];
+        assert!(
+            !section.contains("⚠️"),
+            "图解段不该塞 warning emoji（t1 抱怨过「眼睛都花了」）：{section}"
+        );
+    }
+
     /// ⭐⭐ **身份锚必须说「什么会持续下去」**（issue #248）
     ///
     /// # 守的是什么
