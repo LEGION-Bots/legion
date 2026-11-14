@@ -79,6 +79,23 @@ pub struct LlmStatus {
     pub revoked: bool,
 }
 
+/// LLM 令牌的**存在性**。
+///
+/// ⚠️ 这个枚举存在的理由：服务端用 **404** 表示「尚未申请过令牌」——
+/// 那是**新账号的正常状态**，不是错误。如果让它走 `Err`，
+/// 调用方（和日志）就会把正常状态当成故障去排查。
+///
+/// ⇒ 把「有没有」表达在**类型**里，而不是让调用方去比状态码。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LlmTokenState {
+    /// 有令牌 —— 里面的值可以拿去判断额度。
+    Present(LlmStatus),
+    /// **尚未申请过令牌**（新账号正常状态）。
+    ///
+    /// 该做的是调一次 [`DgcAccount::llm_credentials`] 把令牌建出来，**不是**报错给用户。
+    NotRequested,
+}
+
 /// **一次 LLM 401 的真正原因** —— 见 [`DgcAccount::diagnose_llm_auth_401`]。
 ///
 /// ⚠️ 这几种情况的**处置完全不同**，混在一起就会死循环或误导用户：
@@ -470,26 +487,38 @@ impl DgcAccount {
 
     /// 读 LLM 令牌状态（`/v1/llm/status`，**不含 key**）。
     ///
-    /// ⚠️ 前置条件：**必须先调过 [`Self::llm_credentials`]**。
-    /// 从没申请过令牌的账号，这里会回 502 `尚未申请 LLM 令牌` ——
-    /// 那不是错误，是「还没申请」。诊断逻辑要把这种情况和真的故障分开。
-    pub fn llm_status(&self) -> DgcResult<LlmStatus> {
+    /// ⚠️ 前置条件：**令牌必须先存在**（`status` 只读/操作已有令牌，不负责创建）。
+    ///
+    /// ⭐ **「尚未申请」从返回值里就看得出来，不用调用方去判状态码** ——
+    /// 见 [`LlmTokenState`]。
+    ///
+    /// 契约 §6.0 的状态码语义（2026-11-14 与 ten 对齐后定的）：
+    ///
+    /// | 状态码 | 含义 | 这里怎么处理 |
+    /// |---|---|---|
+    /// | 200 | 有令牌 | `Ok(Present(..))` |
+    /// | 404 | **尚未申请过令牌**（新账号正常状态） | `Ok(NotRequested)` |
+    /// | 502 | 上游 New API 不可用 | `Err(Status{502})` —— 这才是真故障 |
+    ///
+    /// ⚠️ 404 曾经是 502（服务端复用 `NewApiError` 的 bug，2026-11-14 改成 404）。
+    /// 当时 502 会让人误以为「云服务挂了」，把新账号的正常状态当成故障去排查。
+    /// 这里保留这个注释是因为：**同一个数字换过一次含义**，将来看到旧日志别搞混。
+    pub fn llm_status(&self) -> DgcResult<LlmTokenState> {
         let token = self.access_token()?;
         let resp = self.call("GET", "/v1/llm/status", None, Some(token))?;
-        if resp.status == 502 {
-            // 「尚未申请」不是故障 —— 单独一个变体，别让调用方去解析中文
-            return Err(DgcError::Status {
-                code: 502,
-                body: resp.body,
-            });
+
+        // 404 = 还没申请。这不是错误，是「新账号」的正常状态。
+        if resp.status == 404 {
+            return Ok(LlmTokenState::NotRequested);
         }
         expect_ok(&resp, "读 LLM 令牌状态")?;
+
         let v: serde_json::Value = serde_json::from_str(&resp.body)
             .map_err(|e| DgcError::BadResponse(format!("令牌状态响应不是 JSON：{e}")))?;
-        Ok(LlmStatus {
+        Ok(LlmTokenState::Present(LlmStatus {
             remain_quota: v.get("remain_quota").and_then(|x| x.as_i64()).unwrap_or(0),
             revoked: v.get("revoked").and_then(|x| x.as_bool()).unwrap_or(false),
-        })
+        }))
     }
 
     /// ⭐ **诊断一次「LLM 调用返回 401」到底是什么原因**。
@@ -540,8 +569,19 @@ impl DgcAccount {
         }
 
         let status = match self.llm_status() {
-            Ok(s) => s,
-            // 尚未申请令牌 / 服务端故障 ⇒ 诊断不了，别硬给结论
+            Ok(LlmTokenState::Present(s)) => s,
+            // ⚠️ **「尚未申请」和「key 坏了」不是一回事**，别归到 KeyInvalid
+            //    —— 那会让用户去重登一次，而真正该做的是取一次令牌。
+            //
+            //    而且注意一个反直觉的点：能走到这里说明客户端**手上已经有过一把 key**
+            //    （401 是拿 key 调 LLM 才产生的）。所以撞 404 意味着
+            //    **状态不一致**（令牌被清 / 账号切了）—— 这时重登是有效的，
+            //    但**不能引导用户去「等云服务恢复」**。
+            Ok(LlmTokenState::NotRequested) => {
+                return LlmAuthIssue::Unknown(
+                    "服务端说没有 LLM 令牌，但本地手上已有 key（状态不一致）。建议重新登录".into(),
+                )
+            }
             Err(e) => return LlmAuthIssue::Unknown(format!("读令牌状态失败：{e}")),
         };
 
@@ -1175,9 +1215,54 @@ mod tests {
     }
 
     #[test]
-    fn 诊断_尚未申请令牌时给_unknown_而不是_key_失效() {
-        // `/v1/llm/status` 对「从没申请过令牌」的账号回 502「尚未申请 LLM 令牌」。
-        // 那不是 key 坏了 —— 是还没申请。归到 KeyInvalid 会让人白重登。
+    fn status_404_是尚未申请_不是错误() {
+        // ⭐ 服务端用 404 表示「尚未申请过令牌」—— 那是新账号的**正常状态**。
+        //    ⚠️ 它一度是 502（服务端复用 NewApiError 的 bug，2026-11-14 改成 404）。
+        //    这条守的是「别把正常状态当故障报出去」：404 必须走 Ok(NotRequested)。
+        let (acc, _fake, _dir) = account(vec![
+            ok_token_body("a1", "r1"),
+            ok_token_body("a2", "r2"),
+            (
+                404,
+                serde_json::json!({"detail":"尚未申请 LLM 令牌；请先调用 GET /v1/llm/token"})
+                    .to_string(),
+            ),
+        ]);
+        acc.login("me@example.com", "123456").unwrap();
+
+        assert_eq!(
+            acc.llm_status().unwrap(),
+            LlmTokenState::NotRequested,
+            "404 必须表达成「尚未申请」，不能是 Err"
+        );
+    }
+
+    #[test]
+    fn status_502_仍然是错误_那是上游真的挂了() {
+        // 404 挪走之后 502 的含义变纯粹了：只剩「上游 New API 不可用」。
+        // 这正是当初把它俩分开的价值 —— 同为错误码，处置完全不同。
+        let (acc, _fake, _dir) = account(vec![
+            ok_token_body("a1", "r1"),
+            ok_token_body("a2", "r2"),
+            (
+                502,
+                serde_json::json!({"detail":"New API 不可用"}).to_string(),
+            ),
+        ]);
+        acc.login("me@example.com", "123456").unwrap();
+
+        let err = acc.llm_status().unwrap_err();
+        assert!(
+            matches!(err, DgcError::Status { code: 502, .. }),
+            "实际：{err:?}"
+        );
+    }
+
+    #[test]
+    fn 诊断_撞到_404_不归_key_失效_而是提示状态不一致() {
+        // 能走到 401 说明客户端手上已经有过 key，而服务端说没有令牌 ⇒ 状态不一致。
+        // 归 QuotaExhausted 会让人白充值，归 KeyInvalid 措辞不准确；
+        // 必须说清「状态不一致，建议重新登录」。
         let (acc, _fake, _dir) = account(vec![
             ok_token_body("a1", "r1"),
             ok_token_body("a2", "r2"),
@@ -1187,15 +1272,18 @@ mod tests {
             ),
             ok_token_body("a3", "r3"),
             (
-                502,
+                404,
                 serde_json::json!({"detail":"尚未申请 LLM 令牌"}).to_string(),
             ),
         ]);
         acc.login("me@example.com", "123456").unwrap();
-        assert!(matches!(
-            acc.diagnose_llm_auth_401(),
-            LlmAuthIssue::Unknown(_)
-        ));
+
+        let issue = acc.diagnose_llm_auth_401();
+        assert!(matches!(issue, LlmAuthIssue::Unknown(_)), "实际：{issue:?}");
+        assert!(
+            issue.to_string().contains("重新登录"),
+            "要给出可执行动作：{issue}"
+        );
     }
 
     #[test]
