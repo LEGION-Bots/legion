@@ -1,0 +1,1272 @@
+//! **云账户（digitego-cloud）** —— 生产环境的凭据来源（issue #472）。
+//!
+//! # 它和 `FakeAccount` 是同一件事的两个答案
+//!
+//! 同一个问题「`api_key` / `base_url` 从哪拿」：
+//!
+//! | | 来源 | 类型 |
+//! |---|---|---|
+//! | 开发 / 测试 | `.env` 文件 | [`crate::FakeAccount`] |
+//! | 生产 | 登录 digitego-cloud 下发 | [`DgcAccount`] |
+//!
+//! 组装方只认 `Arc<dyn CredentialSource>`，**不知道来源** —— 这是那层 trait 的全部意义。
+//!
+//! # ⚠️ `DGC_BASE_URL` 和 `IDES_BASE_URL` 是两件事
+//!
+//! | 变量 | 是什么 |
+//! |---|---|
+//! | `IDES_BASE_URL` | **LLM 的 OpenAI 兼容网关**（LLM provider，如 `https://api.deepseek.com`） |
+//! | `DGC_BASE_URL` | **账户服务**的地址（digitego-cloud，如 `http://127.0.0.1:8100`） |
+//!
+//! 混用会得到一个很迷惑的现象：登录请求打到 LLM 网关上，回 404 或者模型报错。
+//! ⇒ 本模块**只读 `DGC_BASE_URL`**，绝不碰 `IDES_*`。
+//!
+//! # 登录态：`~/.legion/session.toml`，**只存 refresh_token**
+//!
+//! 判据（不是取舍，是硬约束）：
+//!
+//! - `access_token` 只有 **7200 秒**，每次用之前现刷 ⇒ 存它没有任何收益，只有风险。
+//! - `refresh_token` 有 **30 天**（`refresh_token_ttl_seconds = 2592000`），
+//!   不存 ⇒ 每次开 app 都要重新收验证码邮件（桌面应用不可接受）。
+//! - ⇒ **存最不坏的那一个**：短命、可 logout 立刻作废、可服务端撤销。
+//!
+//! ⚠️ **明文**（v1 不加密，与 `secrets.rs` 当初的拍板一致）。
+//! 这里记下边界：`~/.legion` 是**用户资产**（人格/记忆/聊天记录，卸载不删、用户会想带走），
+//! 而登录态是**设备级凭据**（该删、绝不能跟着备份上云）。
+//! 两者的生命周期不同 ⇒ 将来上 OS 钥匙串时，**这个文件是第一个要搬走的**。
+//!
+//! # ⚠️ 为什么不复用 `secrets.rs`
+//!
+//! `secrets::resolve(name, scope)` 的语义是**按名字解析某个 agent 的某个 MCP server 的凭据**，
+//! 给 `${secret:xxx}` 做插值，读一次、值不变。而登录态是**会话状态**——
+//! 会过期、会轮换、全体 agent 共用一个用户账号（`domain/account.rs`：「不跨房间」）。
+//!
+//! 塞进 `Scope::Agent` 会变成「每个 agent 一份登录态」，**语义是错的**。
+//! 塞进 `Scope::Root` 技术上能跑，但只是借用了那个目录 —— 机制对不上。
+//! ⇒ 单独一个文件，不蹭别人的机制。
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use legion_core::credentials::{CredentialError, CredentialSource, LlmCredentials};
+
+/// 会话文件名（在 `~/.legion/` 下）。
+pub const SESSION_FILE: &str = "session.toml";
+
+/// 账户服务地址的环境变量名。
+///
+/// ⚠️ **不是** `IDES_BASE_URL` —— 那个是 LLM 网关（见模块注释的表）。
+pub const BASE_URL_ENV: &str = "DGC_BASE_URL";
+
+/// 账户余额快照（`GET /v1/billing/balance`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Balance {
+    /// 总余额（积分）。
+    pub balance: i64,
+    /// 当前可动用 —— 有冻结时**小于** `balance`。
+    ///
+    /// ⚠️ 「有钱但不能动」跟「没钱」不是一件事。额度判断按 `balance`
+    /// （服务端设计者的判据），别拿这个当是否该充值的依据。
+    pub available: i64,
+}
+
+/// LLM 令牌状态（`GET /v1/llm/status`，**不含 key**）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LlmStatus {
+    /// 上次同步时 New API 那边剩下的额度。
+    pub remain_quota: i64,
+    /// 令牌被撤销了（`revoked_at` 非空）。
+    pub revoked: bool,
+}
+
+/// **一次 LLM 401 的真正原因** —— 见 [`DgcAccount::diagnose_llm_auth_401`]。
+///
+/// ⚠️ 这几种情况的**处置完全不同**，混在一起就会死循环或误导用户：
+///
+/// | 变体 | 用户该做什么 | 能自动重试吗 |
+/// |---|---|---|
+/// | [`Self::QuotaExhausted`] | 去充值 | ❌ 重试多少次都还是 401 |
+/// | [`Self::MirrorLagging`] | 等几秒（刚充值） | ✅ 可以 |
+/// | [`Self::KeyInvalid`] | 重新登录 | ❌ |
+/// | [`Self::Unknown`] | 看具体消息 | ❓ 取决于原因 |
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LlmAuthIssue {
+    /// 余额不足 —— **不要重取 key**（重取还是同一把，还是 401）。
+    QuotaExhausted { balance: i64 },
+    /// 镜像滞后：账户已充值，但 New API 那边的额度还没同步 —— 等几秒重试。
+    MirrorLagging { remain_quota: i64 },
+    /// key 真有问题（被撤销 / 额度正常却仍 401）—— 这才考虑重新登录。
+    KeyInvalid,
+    /// 诊断不出来（网络、服务端故障、尚未申请令牌）—— 别硬给结论。
+    Unknown(String),
+}
+
+impl std::fmt::Display for LlmAuthIssue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::QuotaExhausted { balance } => {
+                write!(f, "账户额度不足（余额 {balance}），请充值后再试")
+            }
+            Self::MirrorLagging { remain_quota } => write!(
+                f,
+                "充值尚未同步到 LLM 网关（remain_quota={remain_quota}），请稍后重试"
+            ),
+            Self::KeyInvalid => write!(f, "LLM 令牌无效，请重新登录"),
+            Self::Unknown(why) => write!(f, "无法判断 LLM 401 的原因：{why}"),
+        }
+    }
+}
+
+/// 云账户出的错。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DgcError {
+    /// 没配 `DGC_BASE_URL`。
+    NoBaseUrl,
+    /// 没登录（没有 session 文件）。
+    NotLoggedIn,
+    /// 服务端明确拒绝（401/403，refresh 已失效 ⇒ 需要重新登录）。
+    Unauthorized(String),
+    /// 服务端回了个非 2xx。
+    Status { code: u16, body: String },
+    /// 网络层失败。
+    Net(String),
+    /// 响应不是预期形状（多半是接口变了）。
+    BadResponse(String),
+    /// 读写 session 文件失败。
+    Session(String),
+}
+
+impl std::fmt::Display for DgcError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoBaseUrl => write!(f, "没配 {BASE_URL_ENV}"),
+            Self::NotLoggedIn => write!(f, "未登录（没有 session 文件）"),
+            Self::Unauthorized(why) => write!(f, "登录态已失效：{why}"),
+            Self::Status { code, body } => write!(f, "服务端返回 {code}：{body}"),
+            Self::Net(why) => write!(f, "网络失败：{why}"),
+            Self::BadResponse(why) => write!(f, "响应形状不对：{why}"),
+            Self::Session(why) => write!(f, "session 文件读写失败：{why}"),
+        }
+    }
+}
+
+impl std::error::Error for DgcError {}
+
+// ─────────────────────────────────────────────────────────────
+// 传输层：抽成 trait 只为一件事 —— 测试不需要网络
+// ─────────────────────────────────────────────────────────────
+
+/// 一次 HTTP 调用的最小描述。
+#[derive(Debug, Clone)]
+pub struct DgcRequest {
+    pub method: &'static str,
+    /// 路径（`/v1/auth/login`），拼在 `base_url` 后面。
+    pub path: String,
+    pub body: Option<String>,
+    /// 有就带 `Authorization: Bearer <token>`。
+    pub bearer: Option<String>,
+}
+
+/// 响应：只要状态码和正文。
+///
+/// ⚠️ **4xx/5xx 不当作 `Err`** —— 那会把「验证码错了」和「网线断了」糊成一件事，
+/// 而这两种情况给用户的提示完全不同（一个是「重新输」一个是「检查网络」）。
+#[derive(Debug, Clone)]
+pub struct DgcResponse {
+    pub status: u16,
+    pub body: String,
+}
+
+pub type DgcResult<T> = Result<T, DgcError>;
+
+/// **HTTP 传输** —— 唯一的目的：让测试能在没有服务端的情况下跑完整链路。
+///
+/// 判据：这一层只做「发出去、拿回来」，**不做任何判断**
+/// （不看状态码含义、不解析 JSON）。判断都在 [`DgcAccount`] 里——
+/// 那样 mock 换掉传输层时，被测逻辑一行都不会变。
+pub trait DgcTransport: Send + Sync {
+    fn call(&self, req: DgcRequest) -> DgcResult<DgcResponse>;
+}
+
+/// 真传输：`ureq`（阻塞）。
+///
+/// ⚠️ 用 `ureq` 不是「够用」——是它**已经在树上**（`legion-core` 的
+/// `fetch.rs` / `mcp/transport.rs` 在用）⇒ 零新增下载。
+pub struct UreqTransport;
+
+impl DgcTransport for UreqTransport {
+    fn call(&self, req: DgcRequest) -> DgcResult<DgcResponse> {
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .timeout_global(Some(std::time::Duration::from_secs(15)))
+            .user_agent(concat!("legion/", env!("CARGO_PKG_VERSION")))
+            // ⚠️⚠️ **必须关掉「4xx/5xx 当错误」**。
+            //
+            // ureq 默认把非 2xx 变成 `Err(StatusCode(u16))` —— 那个错误**只带码不带正文**，
+            // 而 digitego-cloud 的关键信息全在正文里：
+            //   `{"detail":"New API 未启用（DGC_NEWAPI_ENABLED=false）"}`
+            //   `{"detail":"验证码错误"}`
+            // 丢掉正文就只能报「失败」，用户不知道是「重输验证码」还是「找人开配置」。
+            //
+            // ⇒ 让所有响应都从 `Ok` 出来，状态码 + 正文都拿得到，判断交给上层。
+            .http_status_as_error(false)
+            .build()
+            .into();
+
+        let auth = req.bearer.as_ref().map(|t| format!("Bearer {t}"));
+
+        // ⚠️ `get` / `post` 返回的是**不同类型**（`RequestBuilder<WithoutBody>` vs
+        //    `<WithBody>`）⇒ 不能塞进同一个 `match` 表达式。分支各写一遍，
+        //    收口在 `finish`。
+        let result = match req.method {
+            "GET" => {
+                let mut r = agent
+                    .get(&req.path)
+                    .header("Content-Type", "application/json");
+                if let Some(a) = &auth {
+                    r = r.header("Authorization", a);
+                }
+                // WithoutBody 上没有 `send` / `send_empty`，只有 `call`。
+                // （GET 本来也不带 body —— 有 body 的 GET 不是我们需要的形状）
+                r.call()
+            }
+            _ => {
+                let mut r = agent
+                    .post(&req.path)
+                    .header("Content-Type", "application/json");
+                if let Some(a) = &auth {
+                    r = r.header("Authorization", a);
+                }
+                match &req.body {
+                    Some(b) => r.send(b.as_str()),
+                    None => r.send_empty(),
+                }
+            }
+        };
+
+        // 网络层失败（DNS/连接/超时）仍然要区分出来 —— 那是「检查网络」，
+        // 跟「服务端说不行」是两件事。
+        let mut resp = result.map_err(|e| DgcError::Net(e.to_string()))?;
+        let status = resp.status().as_u16();
+        let body = resp
+            .body_mut()
+            .read_to_string()
+            .map_err(|e| DgcError::Net(e.to_string()))?;
+
+        Ok(DgcResponse { status, body })
+    }
+}
+
+// ─────────────────────────────────────────────────────────────
+// 会话文件
+// ─────────────────────────────────────────────────────────────
+
+/// 落盘的登录态 —— **只有 refresh_token**。
+///
+/// ⚠️ 别加 `access_token` 字段。理由见模块注释：它 7200 秒就废，
+/// 存下来只会多一个泄露面、换不到任何好处。
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct Session {
+    /// 服务端给的、30 天有效的那一个。
+    refresh_token: String,
+    /// 上次登录用的 identifier（邮箱/手机号）。
+    ///
+    /// ⚠️ 存它不是为了「自动重登」（做不到），是为了两件事：
+    ///   1. 界面上能显示「当前登录的是谁」；
+    ///   2. refresh 失效时，用户知道该用哪个邮箱重新收码。
+    identifier: String,
+}
+
+// ─────────────────────────────────────────────────────────────
+// 账户
+// ─────────────────────────────────────────────────────────────
+
+/// 去 digitego-cloud 登录、并下发 LLM 凭据。
+///
+/// 构造后**不持有任何 token** —— 每次都从 session 文件读、现刷。
+/// 判据同 `CredentialSource` 的注释：缓存等于用过期凭据。
+pub struct DgcAccount {
+    base_url: String,
+    transport: Arc<dyn DgcTransport>,
+    session_path: PathBuf,
+}
+
+impl DgcAccount {
+    /// 生产构造：地址从 `DGC_BASE_URL`，会话在 `~/.legion/session.toml`。
+    pub fn from_env() -> DgcResult<Self> {
+        let Ok(base) = std::env::var(BASE_URL_ENV) else {
+            return Err(DgcError::NoBaseUrl);
+        };
+        let base = base.trim();
+        if base.is_empty() {
+            return Err(DgcError::NoBaseUrl);
+        }
+        Ok(Self {
+            base_url: base.trim_end_matches('/').to_string(),
+            transport: Arc::new(UreqTransport),
+            session_path: default_session_path(),
+        })
+    }
+
+    /// 显式指定地址 / 传输 / 会话路径（**测试用**）。
+    pub fn with_transport(
+        base_url: impl Into<String>,
+        transport: Arc<dyn DgcTransport>,
+        session_path: impl Into<PathBuf>,
+    ) -> Self {
+        Self {
+            base_url: base_url.into().trim_end_matches('/').to_string(),
+            transport,
+            session_path: session_path.into(),
+        }
+    }
+
+    pub fn session_path(&self) -> &Path {
+        &self.session_path
+    }
+
+    // ── 协议三步 ────────────────────────────────────────────
+
+    /// 发验证码。
+    ///
+    /// ⚠️ 请求体是 `{channel, target}`，**不是** `{identifier}`——
+    /// 这个字段名我按 `{identifier}` 写过一次，服务端回 422 说
+    /// `body.channel: Field required`。契约的实际形状以 openapi 为准。
+    pub fn request_code(&self, identifier: &str) -> DgcResult<()> {
+        let body = serde_json::json!({
+            "channel": "email",
+            "target": identifier,
+        });
+        let resp = self.call("POST", "/v1/auth/email/code", Some(body), None)?;
+        expect_ok(&resp, "发验证码")?;
+        Ok(())
+    }
+
+    /// 登录。首次登录会在服务端**自动建号**（`find_or_create_user`）。
+    ///
+    /// 成功 ⇒ 把 `refresh_token` 写进 session 文件，**`access_token` 直接丢掉**。
+    pub fn login(&self, identifier: &str, code: &str) -> DgcResult<()> {
+        let body = serde_json::json!({
+            "identifier": identifier,
+            "code": code,
+        });
+        let resp = self.call("POST", "/v1/auth/login", Some(body), None)?;
+        expect_ok(&resp, "登录")?;
+
+        let v: serde_json::Value = serde_json::from_str(&resp.body)
+            .map_err(|e| DgcError::BadResponse(format!("登录响应不是 JSON：{e}")))?;
+        let refresh = v
+            .get("refresh_token")
+            .and_then(|x| x.as_str())
+            .ok_or_else(|| DgcError::BadResponse("登录响应里没有 refresh_token".into()))?;
+
+        self.save_session(&Session {
+            refresh_token: refresh.to_string(),
+            identifier: identifier.to_string(),
+        })
+    }
+
+    /// 登出：先让服务端作废，**再删本地文件**。
+    ///
+    /// ⚠️ 顺序不能反。先删本地再请求，网络一失败就变成
+    /// 「本地看着已退出、服务端那把钥匙还活着 30 天」—— 用户以为退了，其实没有。
+    /// 所以：**服务端成功或明确说「本来就没有」才删本地**，网络失败就把本地留着，
+    /// 让用户能重试（留着一把废钥匙，比留下一把不知道自己还活着的钥匙安全）。
+    pub fn logout(&self) -> DgcResult<()> {
+        let session = self.load_session()?;
+        let resp = self.call(
+            "POST",
+            "/v1/auth/logout",
+            Some(serde_json::json!({ "refresh_token": session.refresh_token })),
+            None,
+        )?;
+
+        match resp.status {
+            // 204 正常；401 说明本来就已经废了 —— 两种都算「服务端已经不认它」
+            204 | 200 | 401 => self.clear_session(),
+            code => Err(DgcError::Status {
+                code,
+                body: resp.body,
+            }),
+        }
+    }
+
+    // ── token ──────────────────────────────────────────────
+
+    /// 拿一个可用的 access_token：读 refresh → 换新的。
+    ///
+    /// 每次现刷，不缓存（见 `CredentialSource` 注释）。
+    pub fn access_token(&self) -> DgcResult<String> {
+        let session = self.load_session()?;
+        let resp = self.call(
+            "POST",
+            "/v1/auth/refresh",
+            Some(serde_json::json!({ "refresh_token": session.refresh_token })),
+            None,
+        )?;
+
+        if resp.status == 401 || resp.status == 403 {
+            return Err(DgcError::Unauthorized(resp.body));
+        }
+        expect_ok(&resp, "刷新 token")?;
+
+        let v: serde_json::Value = serde_json::from_str(&resp.body)
+            .map_err(|e| DgcError::BadResponse(format!("刷新响应不是 JSON：{e}")))?;
+
+        // ⚠️⚠️ **必须把轮换后的 refresh_token 写回**。
+        //
+        // 契约 §1.5：每次 refresh 都会**发出新 refresh 并作废旧的**。
+        // 不写回的话，第二次刷新就会 401 —— 表现是
+        // **「第一次调 LLM 好使，第二次就报登录失效」**，
+        // 而用户刚登录完，看起来像是「登录没生效」。
+        //
+        // 这不是理论风险：2026-11-14 拿真服务联调时，
+        // 探针先跑 `token` 再跑 `llm` 就撞上了（第一次成功、第二次 401）。
+        // 单测里如果只刷一次，永远看不到这个 bug。
+        if let Some(new_refresh) = v.get("refresh_token").and_then(|x| x.as_str()) {
+            if new_refresh != session.refresh_token {
+                // ⚠️ 写回失败**不能吞掉**：吞掉的后果是「这次能用、下次神秘失效」，
+                //    比直接报错难查得多。
+                self.save_session(&Session {
+                    refresh_token: new_refresh.to_string(),
+                    identifier: session.identifier.clone(),
+                })?;
+            }
+        }
+
+        v.get("access_token")
+            .and_then(|x| x.as_str())
+            .map(str::to_string)
+            .ok_or_else(|| DgcError::BadResponse("刷新响应里没有 access_token".into()))
+    }
+
+    /// 当前登录的是谁（没登录 ⇒ `None`）。
+    ///
+    /// ⚠️ 只读本地文件，**不发请求** —— 界面渲染不该因为网络卡住。
+    pub fn signed_in_as(&self) -> Option<String> {
+        self.load_session()
+            .ok()
+            .map(|s| s.identifier)
+            .filter(|s| !s.is_empty())
+    }
+
+    pub fn is_signed_in(&self) -> bool {
+        self.signed_in_as().is_some()
+    }
+
+    // ── 诊断 401 ────────────────────────────────────────────
+
+    /// 读账户余额（`/v1/billing/balance`）。
+    pub fn balance(&self) -> DgcResult<Balance> {
+        let token = self.access_token()?;
+        let resp = self.call("GET", "/v1/billing/balance", None, Some(token))?;
+        expect_ok(&resp, "读余额")?;
+        let v: serde_json::Value = serde_json::from_str(&resp.body)
+            .map_err(|e| DgcError::BadResponse(format!("余额响应不是 JSON：{e}")))?;
+        Ok(Balance {
+            balance: v.get("balance").and_then(|x| x.as_i64()).unwrap_or(0),
+            available: v.get("available").and_then(|x| x.as_i64()).unwrap_or(0),
+        })
+    }
+
+    /// 读 LLM 令牌状态（`/v1/llm/status`，**不含 key**）。
+    ///
+    /// ⚠️ 前置条件：**必须先调过 [`Self::llm_credentials`]**。
+    /// 从没申请过令牌的账号，这里会回 502 `尚未申请 LLM 令牌` ——
+    /// 那不是错误，是「还没申请」。诊断逻辑要把这种情况和真的故障分开。
+    pub fn llm_status(&self) -> DgcResult<LlmStatus> {
+        let token = self.access_token()?;
+        let resp = self.call("GET", "/v1/llm/status", None, Some(token))?;
+        if resp.status == 502 {
+            // 「尚未申请」不是故障 —— 单独一个变体，别让调用方去解析中文
+            return Err(DgcError::Status {
+                code: 502,
+                body: resp.body,
+            });
+        }
+        expect_ok(&resp, "读 LLM 令牌状态")?;
+        let v: serde_json::Value = serde_json::from_str(&resp.body)
+            .map_err(|e| DgcError::BadResponse(format!("令牌状态响应不是 JSON：{e}")))?;
+        Ok(LlmStatus {
+            remain_quota: v.get("remain_quota").and_then(|x| x.as_i64()).unwrap_or(0),
+            revoked: v.get("revoked").and_then(|x| x.as_bool()).unwrap_or(false),
+        })
+    }
+
+    /// ⭐ **诊断一次「LLM 调用返回 401」到底是什么原因**。
+    ///
+    /// # 为什么需要这个（不是过度设计）
+    ///
+    /// New API 对「**额度耗尽**」和「**key 失效**」返回**完全相同**的 401：
+    ///
+    /// ```json
+    /// {"error":{"code":"","message":"Invalid token","type":"new_api_error"}}
+    /// ```
+    ///
+    /// ⚠️⚠️ 所以**绝不能**「见 401 就重新申请 key」—— dgc 设计上 **key 永不更换**
+    /// （充值只改令牌额度，不换 key），重取还是同一把，还是 401 ⇒ **死循环**。
+    ///
+    /// # 判定顺序（跟服务端设计者对齐过，2026-11-14）
+    ///
+    /// ```text
+    /// 401 →
+    ///   GET /v1/billing/balance
+    ///     balance <= 0        → QuotaExhausted（提示充值，不重取 key）
+    ///     balance >  0        → GET /v1/llm/status
+    ///         remain_quota==0 → MirrorLagging（刚充值、同步未跑，等几秒重试）
+    ///         remain_quota> 0 → KeyInvalid（这才考虑重新登录）
+    /// ```
+    ///
+    /// # ⚠️ 它不在 [`CredentialSource`] 里，也不该自动调用
+    ///
+    /// 取凭据成功 ≠ 调用成功。**不能**每次 `llm_credentials()` 都打三个端点
+    /// （那是给每次创建 agent 加三倍延迟）。这个方法要由「真的收到 401」的那一层调。
+    ///
+    /// 现在的状态：**能力已就绪，接线是下一件事** —— 因为上层只认
+    /// `Arc<dyn CredentialSource>`，要让它能调到得动 trait（骨架），
+    /// 那条已经开 issue 单独评估。
+    pub fn diagnose_llm_auth_401(&self) -> LlmAuthIssue {
+        let balance = match self.balance() {
+            Ok(b) => b,
+            Err(e) => return LlmAuthIssue::Unknown(format!("读余额失败：{e}")),
+        };
+
+        // 判据用 `balance`（服务端设计者的原话是 `balance <= 0`）。
+        // `available` 是「当前可动用」，被冻结时它会小于 balance ——
+        // 那种情况是「有钱但不能动」，跟「没钱」不是一件事，别混。
+        if balance.balance <= 0 {
+            return LlmAuthIssue::QuotaExhausted {
+                balance: balance.balance,
+            };
+        }
+
+        let status = match self.llm_status() {
+            Ok(s) => s,
+            // 尚未申请令牌 / 服务端故障 ⇒ 诊断不了，别硬给结论
+            Err(e) => return LlmAuthIssue::Unknown(format!("读令牌状态失败：{e}")),
+        };
+
+        if status.revoked {
+            return LlmAuthIssue::KeyInvalid;
+        }
+        if status.remain_quota <= 0 {
+            return LlmAuthIssue::MirrorLagging {
+                remain_quota: status.remain_quota,
+            };
+        }
+        LlmAuthIssue::KeyInvalid
+    }
+
+    // ── 内部 ────────────────────────────────────────────────
+
+    fn call(
+        &self,
+        method: &'static str,
+        path: &str,
+        body: Option<serde_json::Value>,
+        bearer: Option<String>,
+    ) -> DgcResult<DgcResponse> {
+        self.transport.call(DgcRequest {
+            method,
+            // ⚠️ 拼完整 URL 在这里、不在传输层 —— 传输层不知道 base_url 存在。
+            path: format!("{}{}", self.base_url, path),
+            body: body.map(|v| v.to_string()),
+            bearer,
+        })
+    }
+
+    fn load_session(&self) -> DgcResult<Session> {
+        let raw = std::fs::read_to_string(&self.session_path).map_err(|_| DgcError::NotLoggedIn)?;
+        toml::from_str(&raw).map_err(|e| DgcError::Session(format!("解析失败：{e}")))
+    }
+
+    /// 原子写：先写 `.tmp` 再 rename。
+    ///
+    /// ⚠️ 直接写目标文件的话，写一半被 kill 会留下一个**语法坏掉**的 session ——
+    /// 而下一次启动读它失败，用户看到的是「莫名其妙要重新登录」，
+    /// 真实原因（文件损坏）不会有人知道。
+    fn save_session(&self, s: &Session) -> DgcResult<()> {
+        if let Some(dir) = self.session_path.parent() {
+            std::fs::create_dir_all(dir)
+                .map_err(|e| DgcError::Session(format!("建目录失败：{e}")))?;
+        }
+        let text = toml::to_string(s).map_err(|e| DgcError::Session(format!("序列化失败：{e}")))?;
+        let tmp = self.session_path.with_extension("toml.tmp");
+
+        std::fs::write(&tmp, text)
+            .map_err(|e| DgcError::Session(format!("写临时文件失败：{e}")))?;
+        // Unix 上收紧权限；Windows 上 `mode` 无意义，靠 ACL 默认（当前用户私有）。
+        set_private_permissions(&tmp);
+        std::fs::rename(&tmp, &self.session_path).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            DgcError::Session(format!("替换失败：{e}"))
+        })
+    }
+
+    fn clear_session(&self) -> DgcResult<()> {
+        match std::fs::remove_file(&self.session_path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(DgcError::Session(format!("删文件失败：{e}"))),
+        }
+    }
+}
+
+/// 非 2xx 统一成错误，但把**服务端的话**带上。
+///
+/// ⚠️ 只报「失败」是不够的：digitego-cloud 在 New API 没开时回
+/// `{"detail":"New API 未启用"}`，那句话直接决定用户下一步该做什么
+/// （找 ten 开配置，还是检查自己的网络）。
+fn expect_ok(resp: &DgcResponse, what: &str) -> DgcResult<()> {
+    if (200..300).contains(&resp.status) {
+        return Ok(());
+    }
+    if resp.status == 401 || resp.status == 403 {
+        return Err(DgcError::Unauthorized(format!("{what}：{}", resp.body)));
+    }
+    Err(DgcError::Status {
+        // 状态码和正文分开给，调用方要按码分支时不用再解析文本
+        code: resp.status,
+        body: resp.body.clone(),
+    })
+}
+
+#[cfg(unix)]
+fn set_private_permissions(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+}
+
+#[cfg(not(unix))]
+fn set_private_permissions(_path: &Path) {
+    // Windows：`mode` 没有语义。文件落在 %USERPROFILE%\.legion 下，
+    // 默认 ACL 已是「当前用户 + Administrators」。
+}
+
+fn default_session_path() -> PathBuf {
+    // ⚠️ 走 `Roots` 而不是自己拼 `$HOME/.legion` —— 那样 `LEGION_HOME`
+    //    的隔离会失灵（破坏性测试会写进真实配置，`submit-mode.svelte.ts:14` 记过同一个坑）。
+    legion_core::paths::Roots::detect()
+        .data()
+        .join(SESSION_FILE)
+}
+
+// ─────────────────────────────────────────────────────────────
+// CredentialSource —— 这才是组装方唯一看见的那一面
+// ─────────────────────────────────────────────────────────────
+
+impl CredentialSource for DgcAccount {
+    /// 拿 LLM 凭据：**先刷 token，再去问云服务要 key**。
+    ///
+    /// 错误映射的判据 —— 调用方据此决定「提示用户重新登录」还是「报故障」：
+    ///
+    /// | 情况 | 映射成 | 用户该做什么 |
+    /// |---|---|---|
+    /// | 没登录 / refresh 失效 | `NotAvailable` | 重新登录 |
+    /// | 网络断 / 5xx / New API 未启用 | `Failed` | 不是用户能修的，报出来 |
+    fn llm_credentials(&self) -> Result<LlmCredentials, CredentialError> {
+        let token = self.access_token().map_err(|e| match e {
+            DgcError::NotLoggedIn => {
+                CredentialError::NotAvailable("未登录 digitego-cloud".to_string())
+            }
+            DgcError::Unauthorized(why) => {
+                CredentialError::NotAvailable(format!("登录态已失效，请重新登录（{why}）"))
+            }
+            other => CredentialError::Failed(other.to_string()),
+        })?;
+
+        let resp = self
+            .call("GET", "/v1/llm/token", None, Some(token))
+            .map_err(|e| CredentialError::Failed(e.to_string()))?;
+
+        if !(200..300).contains(&resp.status) {
+            // ⚠️ 502 在这里是**正常可能**：dev 环境 `DGC_NEWAPI_ENABLED=false` 时
+            //    服务端就这么回，正文写着「New API 未启用」。原样传上去，
+            //    别改写成「未知错误」——那句话是唯一能定位问题的线索。
+            return Err(CredentialError::Failed(format!(
+                "取 LLM 凭据失败（HTTP {}）：{}",
+                resp.status, resp.body
+            )));
+        }
+
+        let v: serde_json::Value = serde_json::from_str(&resp.body)
+            .map_err(|e| CredentialError::Failed(format!("LLM 凭据响应不是 JSON：{e}")))?;
+
+        let api_key = v
+            .get("key")
+            .and_then(|x| x.as_str())
+            .ok_or_else(|| CredentialError::Failed("LLM 凭据响应里没有 key".into()))?;
+
+        // ⚠️ `base_url` 服务端可能不回。回退到 `IDES_BASE_URL`
+        //    **只在「云服务没说要走哪」时**成立 —— 一旦云服务给了地址，
+        //    以它为准（那是能计费、能审计的那条路）。
+        let base_url = v
+            .get("base_url")
+            .and_then(|x| x.as_str())
+            .map(str::to_string)
+            .or_else(|| std::env::var("IDES_BASE_URL").ok())
+            .ok_or_else(|| {
+                CredentialError::Failed("LLM 凭据里没有 base_url，且没配 IDES_BASE_URL 兜底".into())
+            })?;
+
+        Ok(LlmCredentials {
+            api_key: api_key.to_string(),
+            base_url,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    /// **假 DGC** —— 记录收到的请求、按预设脚本回话。
+    ///
+    /// ⚠️ 用「脚本队列」而不是「按 path 打表」是有意的：
+    /// 打表会让测试退化成「只要调用过就行」，而队列能断言**顺序**——
+    /// 「先 refresh 再取 token」这个顺序是契约的一部分（拿旧 token 去取会 401）。
+    struct FakeDgc {
+        /// (状态码, 正文) 队列，按调用顺序消费。
+        script: Mutex<Vec<(u16, String)>>,
+        /// 收到的请求原文（断言「发了什么」用）。
+        seen: Mutex<Vec<DgcRequest>>,
+    }
+
+    impl FakeDgc {
+        fn new(script: Vec<(u16, String)>) -> Arc<Self> {
+            Arc::new(Self {
+                script: Mutex::new(script),
+                seen: Mutex::new(vec![]),
+            })
+        }
+
+        fn seen(&self) -> Vec<DgcRequest> {
+            self.seen.lock().unwrap().clone()
+        }
+    }
+
+    impl DgcTransport for FakeDgc {
+        fn call(&self, req: DgcRequest) -> DgcResult<DgcResponse> {
+            self.seen.lock().unwrap().push(req);
+            let mut s = self.script.lock().unwrap();
+            if s.is_empty() {
+                // 脚本用完了还在调 ⇒ 是「多发了一次请求」的 bug，别静默放过
+                panic!("假 DGC 脚本已用尽，但还收到了请求");
+            }
+            let (status, body) = s.remove(0);
+            Ok(DgcResponse { status, body })
+        }
+    }
+
+    fn ok_token_body(access: &str, refresh: &str) -> (u16, String) {
+        (
+            200,
+            serde_json::json!({
+                "access_token": access,
+                "refresh_token": refresh,
+                "token_type": "Bearer",
+                "expires_in": 7200
+            })
+            .to_string(),
+        )
+    }
+
+    /// 临时目录 + 账户。用 `tempfile`（已是 dev-dep）避免碰真实 `~/.legion`。
+    fn account(script: Vec<(u16, String)>) -> (DgcAccount, Arc<FakeDgc>, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = FakeDgc::new(script);
+        let acc = DgcAccount::with_transport(
+            "http://dgc.test",
+            Arc::clone(&fake) as Arc<dyn DgcTransport>,
+            dir.path().join(SESSION_FILE),
+        );
+        (acc, fake, dir)
+    }
+
+    // ── 登录 ────────────────────────────────────────────────
+
+    #[test]
+    fn 登录成功会落盘_refresh_并且不落盘_access() {
+        let (acc, fake, _dir) = account(vec![ok_token_body("access-AAA", "refresh-RRR")]);
+
+        acc.login("me@example.com", "123456").unwrap();
+
+        // ① 发了什么
+        let seen = fake.seen();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].method, "POST");
+        assert!(seen[0].path.ends_with("/v1/auth/login"));
+        let sent: serde_json::Value = serde_json::from_str(seen[0].body.as_ref().unwrap()).unwrap();
+        assert_eq!(sent["identifier"], "me@example.com");
+        assert_eq!(sent["code"], "123456");
+
+        // ② 落了什么
+        let raw = std::fs::read_to_string(acc.session_path()).unwrap();
+        assert!(raw.contains("refresh-RRR"), "refresh_token 必须落盘");
+        assert!(
+            !raw.contains("access-AAA"),
+            "⚠️ access_token 绝不能落盘（7200 秒就废，存它只有风险没有收益）"
+        );
+
+        // ③ 状态
+        assert!(acc.is_signed_in());
+        assert_eq!(acc.signed_in_as().as_deref(), Some("me@example.com"));
+    }
+
+    #[test]
+    fn 验证码错_不写_session() {
+        let (acc, _fake, _dir) = account(vec![(
+            400,
+            serde_json::json!({"detail":"验证码错误"}).to_string(),
+        )]);
+
+        let err = acc.login("me@example.com", "000000").unwrap_err();
+        assert!(
+            matches!(err, DgcError::Status { code: 400, .. }),
+            "实际：{err:?}"
+        );
+        assert!(
+            !acc.session_path().exists(),
+            "登录失败绝不能留下 session 文件（否则下次启动会以为自己登录了）"
+        );
+        assert!(!acc.is_signed_in());
+    }
+
+    #[test]
+    fn 响应里没有_refresh_token_要报错而不是存个空串() {
+        let (acc, _fake, _dir) = account(vec![(
+            200,
+            serde_json::json!({"access_token":"a","token_type":"Bearer"}).to_string(),
+        )]);
+        let err = acc.login("me@example.com", "123456").unwrap_err();
+        assert!(matches!(err, DgcError::BadResponse(_)), "实际：{err:?}");
+        assert!(!acc.session_path().exists());
+    }
+
+    #[test]
+    fn 重新登录会覆盖旧_session_而不是叠加() {
+        let (acc, _fake, _dir) = account(vec![
+            ok_token_body("a1", "refresh-OLD"),
+            ok_token_body("a2", "refresh-NEW"),
+        ]);
+        acc.login("me@example.com", "111111").unwrap();
+        acc.login("me@example.com", "222222").unwrap();
+
+        let raw = std::fs::read_to_string(acc.session_path()).unwrap();
+        assert!(raw.contains("refresh-NEW"));
+        assert!(!raw.contains("refresh-OLD"), "旧 refresh 必须被覆盖");
+    }
+
+    // ── token 刷新 ──────────────────────────────────────────
+
+    #[test]
+    fn access_token_每次现刷_不缓存() {
+        let (acc, fake, _dir) = account(vec![
+            ok_token_body("a1", "r1"),
+            ok_token_body("a2", "r2"),
+            ok_token_body("a3", "r3"),
+        ]);
+        acc.login("me@example.com", "123456").unwrap();
+
+        assert_eq!(acc.access_token().unwrap(), "a2");
+        assert_eq!(acc.access_token().unwrap(), "a3");
+
+        // 三次请求：login + 两次 refresh
+        let seen = fake.seen();
+        assert_eq!(seen.len(), 3);
+        assert!(seen[1].path.ends_with("/v1/auth/refresh"));
+        assert!(seen[2].path.ends_with("/v1/auth/refresh"));
+    }
+
+    #[test]
+    fn 刷新会把轮换后的_refresh_写回_否则第二次必死() {
+        // ⚠️ 这条守的是**只在真服务上才暴露**的 bug（2026-11-14 联调撞上）：
+        //    契约里 refresh 是**轮换**的（发新作废旧），不写回的话
+        //    第一次刷成功、第二次 401 —— 用户视角是「刚登录就没登录」。
+        let (acc, fake, _dir) = account(vec![
+            ok_token_body("a1", "r1"), // login
+            ok_token_body("a2", "r2"), // 第一次刷：发 r2，作废 r1
+            ok_token_body("a3", "r3"), // 第二次刷：发 r3，作废 r2
+        ]);
+        acc.login("me@example.com", "123456").unwrap();
+
+        assert_eq!(acc.access_token().unwrap(), "a2");
+        assert_eq!(acc.access_token().unwrap(), "a3");
+
+        // ⭐ 关键断言：第二次刷新带的必须是**轮换后的 r2**，不是老的 r1
+        let seen = fake.seen();
+        let second_refresh: serde_json::Value =
+            serde_json::from_str(seen[2].body.as_ref().unwrap()).unwrap();
+        assert_eq!(
+            second_refresh["refresh_token"], "r2",
+            "⚠️ 没有把轮换后的 refresh 写回 ⇒ 第二次刷新会用已作废的 r1（真服务上必 401）"
+        );
+
+        // 磁盘上也必须是 r3（最新那个）
+        let raw = std::fs::read_to_string(acc.session_path()).unwrap();
+        assert!(
+            raw.contains("r3"),
+            "落盘的 refresh 必须是最新一次轮换的结果"
+        );
+        assert!(!raw.contains("r2") && !raw.contains("r1"));
+    }
+
+    #[test]
+    fn 没登录时拿_token_报_not_logged_in() {
+        let (acc, _fake, _dir) = account(vec![]);
+        assert_eq!(acc.access_token().unwrap_err(), DgcError::NotLoggedIn);
+        assert_eq!(acc.signed_in_as(), None);
+    }
+
+    #[test]
+    fn refresh_被拒_映射成_unauthorized() {
+        let (acc, _fake, _dir) = account(vec![
+            ok_token_body("a1", "r1"),
+            (
+                401,
+                serde_json::json!({"detail":"invalid refresh"}).to_string(),
+            ),
+        ]);
+        acc.login("me@example.com", "123456").unwrap();
+        let err = acc.access_token().unwrap_err();
+        assert!(matches!(err, DgcError::Unauthorized(_)), "实际：{err:?}");
+    }
+
+    // ── logout ─────────────────────────────────────────────
+
+    #[test]
+    fn logout_成功后删掉_session() {
+        let (acc, _fake, _dir) = account(vec![ok_token_body("a1", "r1"), (204, String::new())]);
+        acc.login("me@example.com", "123456").unwrap();
+        assert!(acc.session_path().exists());
+
+        acc.logout().unwrap();
+        assert!(!acc.session_path().exists());
+        assert!(!acc.is_signed_in());
+    }
+
+    #[test]
+    fn logout_网络失败时保留_session_让用户能重试() {
+        // ⚠️ 这条守的是「用户以为退出了、其实没退」——
+        //    如果先删本地再请求，这里就会留下「本地干净、服务端钥匙还活着 30 天」。
+        struct Boom;
+        impl DgcTransport for Boom {
+            fn call(&self, _req: DgcRequest) -> DgcResult<DgcResponse> {
+                Err(DgcError::Net("断网".into()))
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(SESSION_FILE);
+        std::fs::write(
+            &path,
+            "refresh_token = \"r1\"\nidentifier = \"me@example.com\"\n",
+        )
+        .unwrap();
+
+        let acc = DgcAccount::with_transport("http://dgc.test", Arc::new(Boom), &path);
+        assert!(acc.logout().is_err());
+        assert!(path.exists(), "网络失败时不该删本地 session");
+    }
+
+    // ── 传输层 ─────────────────────────────────────────────
+
+    #[test]
+    fn base_url_末尾斜杠不会拼出双斜杠() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = FakeDgc::new(vec![ok_token_body("a", "r")]);
+        let acc = DgcAccount::with_transport(
+            "http://dgc.test/",
+            Arc::clone(&fake) as Arc<dyn DgcTransport>,
+            dir.path().join(SESSION_FILE),
+        );
+        acc.login("me@example.com", "1").unwrap();
+        assert_eq!(fake.seen()[0].path, "http://dgc.test/v1/auth/login");
+    }
+
+    #[test]
+    fn 带_bearer_的请求会带上_header() {
+        let (acc, fake, _dir) = account(vec![
+            ok_token_body("a1", "r1"),
+            ok_token_body("a2", "r2"),
+            (
+                200,
+                serde_json::json!({"key":"sk-dgc-xxx","base_url":"https://gw.example"}).to_string(),
+            ),
+        ]);
+        acc.login("me@example.com", "123456").unwrap();
+        let _ = acc.llm_credentials().unwrap();
+
+        let seen = fake.seen();
+        let last = seen.last().unwrap();
+        assert_eq!(last.method, "GET");
+        assert!(last.path.ends_with("/v1/llm/token"));
+        assert_eq!(
+            last.bearer.as_deref(),
+            Some("a2"),
+            "取 LLM 凭据必须带刚刷出来的 access_token"
+        );
+    }
+
+    // ── CredentialSource ───────────────────────────────────
+
+    #[test]
+    fn llm_凭据_先刷新再取_并能拿到_key() {
+        let (acc, _fake, _dir) = account(vec![
+            ok_token_body("access-1", "refresh-1"),
+            ok_token_body("access-2", "refresh-2"),
+            (
+                200,
+                serde_json::json!({
+                    "key": "sk-dgc-abcdefghij",
+                    "base_url": "https://gw.example.com"
+                })
+                .to_string(),
+            ),
+        ]);
+        acc.login("me@example.com", "123456").unwrap();
+
+        let c = acc.llm_credentials().unwrap();
+        assert_eq!(c.api_key, "sk-dgc-abcdefghij");
+        assert_eq!(c.base_url, "https://gw.example.com");
+    }
+
+    #[test]
+    fn 云服务没给_base_url_时回退到_ides_base_url() {
+        // ⚠️ 这是 dev 兜底，不是常态。临时环境变量，测完必须清掉
+        //    （否则会污染同进程里其他测试）。
+        std::env::set_var("IDES_BASE_URL", "https://api.deepseek.com");
+        let (acc, _fake, _dir) = account(vec![
+            ok_token_body("a1", "r1"),
+            ok_token_body("a2", "r2"),
+            (200, serde_json::json!({"key":"sk-x"}).to_string()),
+        ]);
+        acc.login("me@example.com", "123456").unwrap();
+        let c = acc.llm_credentials().unwrap();
+        assert_eq!(c.base_url, "https://api.deepseek.com");
+        std::env::remove_var("IDES_BASE_URL");
+    }
+
+    #[test]
+    fn new_api_未启用_502_要把服务端原话带上来() {
+        // ⚠️ 这是**真实会发生**的情况：dev 环境 `DGC_NEWAPI_ENABLED=false`。
+        //    如果这里只报「取凭据失败」，用户就得自己去猜；带上「New API 未启用」
+        //    他才知道该找谁开配置。
+        let (acc, _fake, _dir) = account(vec![
+            ok_token_body("a1", "r1"),
+            ok_token_body("a2", "r2"),
+            (
+                502,
+                serde_json::json!({"detail":"New API 未启用（DGC_NEWAPI_ENABLED=false）"})
+                    .to_string(),
+            ),
+        ]);
+        acc.login("me@example.com", "123456").unwrap();
+
+        let err = acc.llm_credentials().unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("502"), "要带状态码：{msg}");
+        assert!(msg.contains("New API 未启用"), "要带服务端原话：{msg}");
+        // 这是「环境问题」不是「登录问题」⇒ 必须是 Failed 不是 NotAvailable
+        assert!(matches!(err, CredentialError::Failed(_)), "实际：{err:?}");
+    }
+
+    #[test]
+    fn 没登录时取凭据是_not_available_而不是_failed() {
+        // 判据：NotAvailable = 用户能修（去登录）；Failed = 用户修不了。
+        // 没登录是前者，不能混。
+        let (acc, _fake, _dir) = account(vec![]);
+        let err = acc.llm_credentials().unwrap_err();
+        assert!(
+            matches!(err, CredentialError::NotAvailable(_)),
+            "实际：{err:?}"
+        );
+    }
+
+    #[test]
+    fn refresh_失效时取凭据提示重新登录() {
+        let (acc, _fake, _dir) = account(vec![ok_token_body("a1", "r1"), (401, "{}".to_string())]);
+        acc.login("me@example.com", "123456").unwrap();
+        let err = acc.llm_credentials().unwrap_err();
+        assert!(
+            matches!(err, CredentialError::NotAvailable(_)),
+            "实际：{err:?}"
+        );
+        assert!(err.to_string().contains("重新登录"), "提示要可执行：{err}");
+    }
+
+    // ── 401 诊断 ───────────────────────────────────────────
+
+    /// 帮诊断测试搭一个「已登录 + 余额 X + 令牌状态 Y」的账户。
+    ///
+    /// 脚本顺序严格跟着 `diagnose_llm_auth_401` 的执行顺序：
+    /// login → refresh → balance →（可能）refresh → status
+    fn diag_account(
+        balance: i64,
+        remain: i64,
+        revoked: bool,
+    ) -> (DgcAccount, Arc<FakeDgc>, tempfile::TempDir) {
+        let script = vec![
+            ok_token_body("a1", "r1"), // login
+            ok_token_body("a2", "r2"), // balance 前的 refresh
+            (
+                200,
+                serde_json::json!({"balance": balance, "available": balance, "currency": "credit"})
+                    .to_string(),
+            ),
+            ok_token_body("a3", "r3"), // status 前的 refresh
+            (
+                200,
+                serde_json::json!({"remain_quota": remain, "revoked": revoked}).to_string(),
+            ),
+        ];
+        let (acc, fake, dir) = account(script);
+        acc.login("me@example.com", "123456").unwrap();
+        (acc, fake, dir)
+    }
+
+    #[test]
+    fn 诊断_余额为零是额度不足_不是_key_失效() {
+        // ⚠️⚠️ 这条是整个诊断存在的理由：
+        //    New API 对「额度耗尽」和「key 失效」返回**同一个 401**，
+        //    而处置完全相反 —— 前者去充值，后者重新登录。
+        //    判错就会把用户的「充值」引导成「重新登录」，白折腾。
+        let (acc, _fake, _dir) = diag_account(0, 0, false);
+        assert_eq!(
+            acc.diagnose_llm_auth_401(),
+            LlmAuthIssue::QuotaExhausted { balance: 0 }
+        );
+    }
+
+    #[test]
+    fn 诊断_有余额但镜像为零是滞后_不是额度不足() {
+        // 刚充值、New API 那边还没同步 ⇒ 等几秒就好，不是让用户再充一次
+        let (acc, _fake, _dir) = diag_account(100, 0, false);
+        assert_eq!(
+            acc.diagnose_llm_auth_401(),
+            LlmAuthIssue::MirrorLagging { remain_quota: 0 }
+        );
+    }
+
+    #[test]
+    fn 诊断_余额和镜像都正常才是_key_真有问题() {
+        let (acc, _fake, _dir) = diag_account(100, 100, false);
+        assert_eq!(acc.diagnose_llm_auth_401(), LlmAuthIssue::KeyInvalid);
+    }
+
+    #[test]
+    fn 诊断_令牌被撤销直接判定_key_失效() {
+        // revoked 比 remain_quota 更权威 —— 撤销了就是撤销了
+        let (acc, _fake, _dir) = diag_account(100, 999, true);
+        assert_eq!(acc.diagnose_llm_auth_401(), LlmAuthIssue::KeyInvalid);
+    }
+
+    #[test]
+    fn 诊断_读余额失败就给_unknown_不硬给结论() {
+        // ⚠️ 诊断不出来时必须说「不知道」，不能默认成某个结论 ——
+        //    默认成 QuotaExhausted 会误导用户去充值，默认成 KeyInvalid 会让他白重登。
+        let (acc, _fake, _dir) =
+            account(vec![ok_token_body("a1", "r1"), (500, "boom".to_string())]);
+        acc.login("me@example.com", "123456").unwrap();
+        assert!(matches!(
+            acc.diagnose_llm_auth_401(),
+            LlmAuthIssue::Unknown(_)
+        ));
+    }
+
+    #[test]
+    fn 诊断_尚未申请令牌时给_unknown_而不是_key_失效() {
+        // `/v1/llm/status` 对「从没申请过令牌」的账号回 502「尚未申请 LLM 令牌」。
+        // 那不是 key 坏了 —— 是还没申请。归到 KeyInvalid 会让人白重登。
+        let (acc, _fake, _dir) = account(vec![
+            ok_token_body("a1", "r1"),
+            ok_token_body("a2", "r2"),
+            (
+                200,
+                serde_json::json!({"balance": 100, "available": 100}).to_string(),
+            ),
+            ok_token_body("a3", "r3"),
+            (
+                502,
+                serde_json::json!({"detail":"尚未申请 LLM 令牌"}).to_string(),
+            ),
+        ]);
+        acc.login("me@example.com", "123456").unwrap();
+        assert!(matches!(
+            acc.diagnose_llm_auth_401(),
+            LlmAuthIssue::Unknown(_)
+        ));
+    }
+
+    #[test]
+    fn 诊断过程里绝不重新申请_key() {
+        // ⚠️⚠️ 这条守的是**死循环**：
+        //    dgc 设计上 key 永不更换，所以「401 ⇒ 重取 key」会拿到同一把、还是 401，
+        //    无限循环。断言「诊断全程没打过 /v1/llm/token」。
+        let (acc, fake, _dir) = diag_account(0, 0, false);
+        let _ = acc.diagnose_llm_auth_401();
+
+        let paths: Vec<String> = fake.seen().iter().map(|r| r.path.clone()).collect();
+        assert!(
+            !paths.iter().any(|p| p.ends_with("/v1/llm/token")),
+            "⚠️ 诊断过程绝不能申请新 key（会死循环）：{paths:?}"
+        );
+    }
+
+    #[test]
+    fn 诊断的文案对用户是可执行的() {
+        assert!(LlmAuthIssue::QuotaExhausted { balance: 0 }
+            .to_string()
+            .contains("充值"));
+        assert!(LlmAuthIssue::MirrorLagging { remain_quota: 0 }
+            .to_string()
+            .contains("重试"));
+        assert!(LlmAuthIssue::KeyInvalid.to_string().contains("重新登录"));
+    }
+
+    // ── 其他 ───────────────────────────────────────────────
+
+    #[test]
+    fn 没配_base_url_时报_no_base_url_而不是默认打到某个地址() {
+        // ⚠️ 默认一个地址是危险的：dev 请求会静默打到生产。
+        std::env::remove_var(BASE_URL_ENV);
+        // ⚠️ 用 `matches!` 不用 `unwrap_err()` —— `unwrap_err` 要求 `T: Debug`，
+        //    而 `DgcAccount` 故意不实现 `Debug`（里面装着 transport，Debug 出来没意义）。
+        assert!(matches!(DgcAccount::from_env(), Err(DgcError::NoBaseUrl)));
+    }
+
+    #[test]
+    fn 损坏的_session_文件只当没登录不_crash() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(SESSION_FILE);
+        std::fs::write(&path, "这不是 toml {{{").unwrap();
+
+        let acc = DgcAccount::with_transport("http://dgc.test", FakeDgc::new(vec![]), &path);
+        // 界面渲染走这条：不能因为文件坏了就 panic
+        assert_eq!(acc.signed_in_as(), None);
+        assert!(matches!(
+            acc.access_token().unwrap_err(),
+            DgcError::Session(_) | DgcError::NotLoggedIn
+        ));
+    }
+
+    #[test]
+    fn 落盘文件在_unix_上是_600() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let (acc, _fake, _dir) = account(vec![ok_token_body("a", "r")]);
+            acc.login("me@example.com", "1").unwrap();
+            let mode = std::fs::metadata(acc.session_path())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "session 文件必须只有本人可读");
+        }
+        #[cfg(not(unix))]
+        {
+            // Windows 上 `mode` 无意义，跳过（见 `set_private_permissions` 注释）
+        }
+    }
+}

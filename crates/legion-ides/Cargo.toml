@@ -291,6 +291,18 @@ dotenvy = "0.15"
 
 # 只用工具执行体里解析 args（`legion_theme` 的 `{"mode":"dark"}`）。
 serde_json = "1"
+
+# ── 云账户（dgc_account，issue #472）─────────────────────────
+#
+# 这三个都**已在 Cargo.lock 里**（legion-core 用着）⇒ 零新增下载。
+# 判据：不为了「一次登录」引 reqwest + tokio 全家桶。
+#
+# serde: `session.toml` 的 derive（legion-core 已开 derive feature）
+# toml:  session 文件格式，跟 ~/.legion 下其它文件一致（legion.toml / config.toml）
+# ureq:  阻塞 HTTP 客户端，`legion-core::fetch` 与 mcp http 传输已在用
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+ureq = "3.4.2"
 # ⚠️ 只用来**格式化日期**（memory_status 要报「10月25日 这一天没有记忆」）。
 #    版本跟着 ides-gnm 走（它也用 chrono，已在 lock 里，不引入新东西）。
 chrono = "0.4"

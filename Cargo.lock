@@ -2641,10 +2641,13 @@ dependencies = [
  "image",
  "legion-core",
  "libc",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",
+ "toml 0.8.2",
  "tracing",
+ "ureq",
 ]
 
 [[package]]
