@@ -435,6 +435,13 @@ export const zh = {
     /** server 上找不到带 UI 的工具 */
     noUiTool: (tool: string, available: string) =>
       `server 上没有带 UI 的工具 ${tool}（有的是：${available}）`,
+    /**
+     * 建 bridge 前拿不到应用版本号（IPC 失败）。
+     *
+     * ⚠️ 这**不是**致命错（版本号是给 View 看的元信息，降级就能跑），
+     * 但得说出来 —— 静默兜底会让「环境不全」永远没人发现。
+     */
+    noVersion: (reason: string) => `拿不到应用版本（View 会看到空版本号）：${reason}`,
   },
 
   /**

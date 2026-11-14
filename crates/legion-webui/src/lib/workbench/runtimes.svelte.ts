@@ -227,7 +227,7 @@ export function createWorkbenchRuntimes() {
         const version = await ipc.call("getVersion", {}).catch((e: unknown) => {
           emit({
             type: "log",
-            text: `⚠️ 拿不到应用版本（View 会看到空版本号）：${e instanceof Error ? e.message : String(e)}`,
+            text: t().status.noVersion(e instanceof Error ? e.message : String(e)),
           });
           return "";
         });
