@@ -57,6 +57,31 @@
 #
 set -euo pipefail
 
+# ── 测试进程的数据根（issue #514）─────────────────────────────
+#
+# ⚠️ **这一条和 CI 那五个 workflow 是同一件事，缺一个都不算修好。**
+#
+# 只隔离 CI 更坏：CI 干净了 ⇒ 意味着「问题解决了」⇒ 本地跑 gate 照样污染，
+# 而**没人再怀疑它**。
+#
+# 判据同 `windows.yaml`：`Roots::detect()` 是唯一读环境的地方
+# （`crates/legion-core/src/paths.rs`），设了它全部测试自动隔离，
+# 一行测试代码都不用改。
+#
+# ⚠️ **路径形态必须跟平台一致**：Windows 上 `/tmp/x` 的 `is_absolute()` 是
+#    **false**（有 root、没 prefix）⇒ `detect_from` 会忽略它并只打一行
+#    eprintln，等于没设，而且看起来是绿的。
+#
+# 已有 LEGION_HOME 时不覆盖 —— 想跑真数据的人自己会说。
+if [ -z "${LEGION_HOME:-}" ]; then
+  case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*) LEGION_HOME="$(cygpath -w "$(mktemp -d)")" ;;
+    *)                     LEGION_HOME="$(mktemp -d)" ;;
+  esac
+  export LEGION_HOME
+  printf '\033[2m  LEGION_HOME = %s（issue #514：测试不碰真实 ~/.legion）\033[0m\n' "$LEGION_HOME"
+fi
+
 cd "$(dirname "$0")/.."
 ROOT=$(pwd)
 MODE=${1:-full}

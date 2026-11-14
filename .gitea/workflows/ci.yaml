@@ -158,6 +158,19 @@ jobs:
     container: tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/legion-ci:1.99.0
     # 依赖树缓存见 `Swatinem/rust-cache` 那一步的注释（含**顺序**为什么这么做）。
     timeout-minutes: 40
+    env:
+      # ⭐ 测试进程的数据根（issue #514）
+      #
+      # 这个 job 跑在干净容器里，本来就不碰开发机的 `~/.legion`。
+      # 设它有两个理由：
+      #   ① **统一** —— 五个闸门的 LEGION_HOME 都指向临时目录，
+      #      哪天谁把它改成 host 模式也还是安全的（`windows.yaml` 就是 host）
+      #   ② 那些「故意用真实 `Roots::detect()`」的测试（`mcp/loader.rs` 两条）
+      #      在这里拿到的是这个目录，而不是某个「碰巧存在」的位置
+      #
+      # ⚠️ 必须是**绝对路径**：`paths.rs::detect_from` 对非绝对路径会
+      #    **忽略 + 只打一行 eprintln** ⇒ 等于没设，而且看起来是绿的。
+      LEGION_HOME: /tmp/legion-home-ci
     steps:
       - name: 取代码
         uses: actions/checkout@v4
