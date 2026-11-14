@@ -69,6 +69,33 @@ struct Entry {
     /// ⚠️ 它**不替代** [`stop`]：正常停止仍走「kill 组 → wait」，
     /// 护栏是**兜底**，不是主路径。
     group: ProcessGroup,
+    /// ⭐ **输出缓冲**（issue #495 阶段 ③）。
+    ///
+    /// ## 为什么它住在这里而不是在读取线程里
+    ///
+    /// 读取线程只负责「从管道搬到内存」；**内存归表所有**。
+    /// 这样：读取线程死了 / 进程退了，**已经读到的内容还在**，
+    /// agent 仍然能取到（晚一步也有总比丢了强）。
+    output: super::output::OutputBuffer,
+    /// 还有几个排空线程没读完（stdout / stderr 各一个）。
+    ///
+    /// ## ⚠️ 为什么必须有这个（真 bug，不是保险）
+    ///
+    /// **进程退出 ≠ 输出读完了。** 时序是这样的：
+    ///
+    /// ```text
+    /// ① 进程退出          → reconcile 把 status 改成 Exited
+    /// ② 排空线程读到 EOF  → 才把最后一块 push 进 output
+    /// ```
+    ///
+    /// ①② 之间有个窗口。在这个窗口里 agent 看到的是
+    /// 「status=exited 且 pending=null」⇒ 它会以为**读完了**，
+    /// 但最后那一块输出还在管道里没搬过来 ⇒ **丢了**。
+    ///
+    /// 实测撞到过（全量并行测试时 flaky 一次，单跑绿）。
+    ///
+    /// ⇒ 用这个计数告诉 agent「输出还在路上」，让它知道该再等一步。
+    pending_drains: usize,
 }
 
 fn table() -> &'static Mutex<Vec<Entry>> {
@@ -154,6 +181,10 @@ pub fn register(
         row: row.clone(),
         child: Some(child),
         group,
+        output: Default::default(),
+        // ⚠️ 默认 0 = 「没有排空线程」（比如调用方不接管道）。
+        //    接管道的调用方要显式调 `expect_drains()` 报上来。
+        pending_drains: 0,
     });
     row
 }
@@ -180,6 +211,132 @@ fn short_name(command: &str) -> String {
         out.push('…');
     }
     out
+}
+
+/// ⭐ **读取线程调**：往某个进程的输出缓冲里塞一块。
+///
+/// ## 谁调它
+///
+/// `legion-ides` 里 `spawn_background` 起的**排空线程**
+/// （`std::thread` + 阻塞 `read`）。它一直读管道直到 EOF，每读到一块就调这里。
+///
+/// ## ⚠️ 为什么这个必须在 core（同步），而不是在读取线程里自己存
+///
+/// 见 [`super::output`] 模块文档：`pending` / `aggregated` **两个游标都在这里**，
+/// 分开存就没法保证「UI 看了不影响 agent」。
+///
+/// ## 返回值
+///
+/// `false` = 这个 id 不在表里（已经 `stop` 或者被 `reap` 掉了）。
+/// 调用方（读取线程）看到 `false` 就该退出 —— 进程已经没人要了，
+/// 继续读只会白烧 CPU。
+pub fn push_output(id: &ProcessId, bytes: &[u8]) -> bool {
+    let mut t = lock();
+    match t.iter_mut().find(|e| &e.row.id == id) {
+        Some(e) => {
+            e.output.push(bytes);
+            // ⭐ 软观测同步到行上 —— UI 直接读 `ProcessRow.last_output_at`
+            //    就能画「还在动吗」，不用再拉一次输出。
+            //
+            // ⚠️ 用 `last_output_at()` 不用 `snapshot()`：后者会克隆 200KB，
+            //    而这个函数是读取线程每 8KB 调一次的热路径。
+            e.row.last_output_at = e.output.last_output_at().map(|s| s.to_string());
+            true
+        }
+        None => false,
+    }
+}
+
+/// 登记「这个进程有几个排空线程」—— **接了管道的调用方必须调**。
+///
+/// ## 参数
+///
+/// `n`：打算起几个（stdout / stderr 各一个 ⇒ 通常 2）
+///
+/// ## ⚠️ 为什么调用方要主动报，而不是表自己数
+///
+/// 表看不见调用方的线程 —— 它不知道你接了一个管道还是两个，
+/// 也不知道你打算什么时候起线程。硬猜（比如固定当 2）会在
+/// 「只接 stdout」的场景下**永远等不到 drained**。
+///
+/// ## ⚠️ 和 `mark_drain_finished` 的配对
+///
+/// 每个线程**结束时必须**调一次 [`mark_drain_finished`]，
+/// 否则 `pending_drains` 永远减不到 0 ⇒ agent 永远以为「输出还没完」。
+pub fn expect_drains(id: &ProcessId, n: usize) {
+    let mut t = lock();
+    if let Some(e) = t.iter_mut().find(|e| &e.row.id == id) {
+        e.pending_drains = n;
+    }
+}
+
+/// 一个排空线程读完了（EOF / 管道坏了 / 进程被 stop 了）。
+///
+/// ⚠️ 每个 `expect_drains` 报的线程**都要调一次**（成功退出、出错退出都算）。
+pub fn mark_drain_finished(id: &ProcessId) {
+    let mut t = lock();
+    if let Some(e) = t.iter_mut().find(|e| &e.row.id == id) {
+        e.pending_drains = e.pending_drains.saturating_sub(1);
+    }
+}
+
+/// ⭐ **agent 专用**：取走增量（**读了就清**）。
+///
+/// ## ⚠️⚠️ 只有 agent 的 `process_output` 该调这个
+///
+/// UI 调它会**静默偷走模型永远看不到的字节**，而且不报错。
+/// 详细理由见 [`super::output`] 模块文档。
+///
+/// ## 返回
+///
+/// - `None` = 这个 id 不存在
+/// - `Some(None)` = 存在但**没有新内容**（agent 上次已经读干净了）
+/// - `Some(Some(chunk))` = 有增量
+///
+/// ⚠️ 为什么是双层 `Option` 而不是把「不存在」和「没新内容」揉成一个 `None`：
+/// agent 要能区分「我读完了」和「这个 id 是错的」—— 前者该等，后者该报错。
+pub fn take_output(id: &ProcessId) -> Option<TakenOutput> {
+    let mut t = lock();
+    // ⚠️ 先对账：进程可能刚退出，让 status 跟上（agent 要同时知道「跑完了」）
+    reconcile_locked(&mut t);
+    t.iter_mut().find(|e| &e.row.id == id).map(|e| TakenOutput {
+        chunk: e.output.take_pending(),
+        // ⚠️ 「输出排空完了没」和「进程退了没」是**两件事**：
+        //    进程退了但排空线程还在搬最后一块 ⇒ 这里还是 false。
+        output_complete: e.pending_drains == 0,
+    })
+}
+
+/// [`take_output`] 的返回。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TakenOutput {
+    /// 这次拿到的新增（`None` = 没有新内容）
+    pub chunk: Option<super::output::PendingChunk>,
+    /// 输出是否**已经全部搬完**（排空线程都结束了）。
+    ///
+    /// ## ⚠️ 它和 `status` 是两个独立的维度
+    ///
+    /// | status | output_complete | 意味着 |
+    /// |---|---|---|
+    /// | Running | false | 还在跑，输出还会有 —— **该等** |
+    /// | Exited | false | 退了，但最后一块还在路上 —— **该等一下再来** |
+    /// | Exited | true | 真的完了 —— **可以收工** |
+    pub output_complete: bool,
+}
+
+/// ⭐ **UI 专用**：看一眼输出（**只读，不消耗**）。
+///
+/// 反复调永远返回同一份（除非期间有新输出）。
+///
+/// ## ⚠️ 它和 [`take_output`] 不是同一件事
+///
+/// 这个不推进 agent 的游标。UI 面板**必须**用这个。
+pub fn snapshot_output(id: &ProcessId) -> Option<super::output::OutputSnapshot> {
+    let mut t = lock();
+    reconcile_locked(&mut t);
+    t.iter()
+        .find(|e| &e.row.id == id)
+        .map(|e| e.output.snapshot())
 }
 
 /// 当前时刻（ISO 8601 / UTC / 毫秒）。

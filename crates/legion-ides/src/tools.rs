@@ -248,6 +248,16 @@ pub fn legion_toolset(deps: ToolDeps) -> ides_core::tool::ToolSet {
     for tool in crate::fs_tools::scoped_tools_for(scope.fs(), scope.agent_id()) {
         set.add(tool);
     }
+    // ⭐ 后台任务的输出（issue #495 阶段 ③）—— **只能看自己的**
+    //
+    // 和 `legion_audit` 同一条纪律：`agent_id` 构造时绑死。
+    // ⚠️ 没有身份时不装这个工具（而不是装一个永远报 no_agent 的空壳）——
+    //    那会让 agent 反复试错。
+    if let Some(agent) = scope.agent_id() {
+        set.add(Arc::new(crate::process_tools::ProcessOutputTool::new(
+            Some(agent),
+        )));
+    }
     // 审计：**只看自己**（agent_id 在构造时绑死）
     set.add(Arc::new(crate::audit_tool::LegionAuditTool::new(&scope)));
     set.add(Arc::new(crate::audit_tool::LegionAuditDetailTool::new(
