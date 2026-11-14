@@ -692,3 +692,221 @@
     animation: none;
   }
 }
+
+/* ══════════════════════════════════════════════════════════════
+   图解（回复里的 ```mermaid 围栏 → 一张图卡片）
+
+   视觉语言对齐气泡里已有的附件卡片（`.lg-att`）：同样的边框、圆角、
+   下沉底色。判据：**同一个气泡里不该有两种卡片方言**。
+
+   ⚠️ 结构由 `mermaid-figure.ts` 命令式创建（不是 Svelte 组件）——
+      所以这里的类名是**契约**，改名字要同步改那个文件。
+   ══════════════════════════════════════════════════════════════ */
+
+.lg-figure {
+  margin: var(--sp-2) 0;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-md);
+  background: var(--sunken);
+  overflow: hidden;
+}
+
+.lg-figure-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  padding: var(--sp-1) var(--sp-2);
+  font-size: var(--fs-meta);
+  color: var(--text-2);
+  user-select: none;
+}
+
+/**
+ * ⚠️ 只有 collapse 模式才给 `cursor: pointer`。
+ * expanded 模式下点 header **没有任何动作** —— 那时给它手型是骗人。
+ */
+.lg-figure-head-toggle {
+  cursor: pointer;
+  border-radius: var(--radius-sm);
+}
+
+.lg-figure-head-toggle:hover {
+  background: var(--accent-soft);
+}
+
+.lg-figure-head-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.lg-figure-caret {
+  flex: 0 0 auto;
+  width: var(--sp-3);
+  text-align: center;
+  color: var(--text-3);
+  font-size: var(--fs-label);
+}
+
+.lg-figure-icon {
+  flex: 0 0 auto;
+  line-height: 1;
+}
+
+.lg-figure-label {
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-1);
+  font-weight: var(--fw-medium);
+}
+
+.lg-figure-kind {
+  flex: 0 0 auto;
+  color: var(--text-4);
+  font-size: var(--fs-label);
+}
+
+.lg-figure-grow {
+  flex: 1 1 auto;
+}
+
+.lg-figure-full {
+  flex: 0 0 auto;
+  font-family: inherit;
+  font-size: var(--fs-label);
+  line-height: 1.4;
+  color: var(--text-3);
+  background: transparent;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-sm);
+  padding: 0 var(--sp-2);
+  cursor: pointer;
+}
+
+.lg-figure-full:hover {
+  color: var(--accent);
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+
+.lg-figure-body {
+  /**
+   * ⚠️ 高度由 JS 内联设置（`FIGURE_HEIGHT`）——
+   * 那里是**单一事实源**，这里不重复写死一个数字。
+   */
+  position: relative;
+  background: var(--card);
+  border-top: 1px solid var(--border-soft);
+  overflow: hidden;
+}
+
+/**
+ * ⚠️ iframe 内部**不滚动**（沙箱里 body 是 `overflow:hidden` + flex 居中）。
+ * 这是煊定的 B+C 方案：气泡里只看形状，细看进 dialog。
+ * 好处是不用跟「嵌套滚动吃掉滚轮」那个坑打架。
+ */
+.lg-figure-frame {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+
+.lg-figure-fallback {
+  padding: var(--sp-2);
+  border-top: 1px solid var(--border-soft);
+  background: var(--sunken-2);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: var(--fs-label);
+  color: var(--text-3);
+  white-space: pre-wrap;
+  max-height: 200px;
+  overflow: auto;
+}
+
+/**
+ * ⚠️ 降级时的提示**必须看得见**。
+ * 静默的话：agent 画了图、用户看到一片空白、双方都不知道发生了什么，
+ * agent 从此不再尝试 —— 那正是 issue #208 要避免的坑。
+ */
+.lg-figure-fallback-tag {
+  display: block;
+  font-family: inherit;
+  color: var(--accent);
+  font-weight: var(--fw-medium);
+  margin-bottom: var(--sp-1);
+}
+
+/* ══════════════════════════════════════════════════════════════
+   大图 dialog（单例，挂在 body 上 —— 不在 .md-body 里）
+   ══════════════════════════════════════════════════════════════ */
+
+.lg-figure-dialog {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--sp-5);
+  background: var(--scrim);
+}
+
+.lg-figure-dialog[hidden] {
+  display: none;
+}
+
+.lg-figure-dialog-panel {
+  display: flex;
+  flex-direction: column;
+  width: min(900px, 92vw);
+  max-height: 88vh;
+  background: var(--card);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+}
+
+.lg-figure-dialog-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  border-bottom: 1px solid var(--border-soft);
+  font-size: var(--fs-title);
+  color: var(--text-1);
+}
+
+.lg-figure-dialog-title {
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: var(--fw-medium);
+}
+
+.lg-figure-dialog-close {
+  flex: 0 0 auto;
+  font-family: inherit;
+  font-size: var(--fs-body);
+  line-height: 1;
+  color: var(--text-3);
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-sm);
+  padding: var(--sp-1) var(--sp-2);
+  cursor: pointer;
+}
+
+.lg-figure-dialog-close:hover {
+  color: var(--text-1);
+  background: var(--sunken);
+}
+
+.lg-figure-dialog-frame {
+  display: block;
+  width: 100%;
+  height: min(62vh, 520px);
+  border: 0;
+  background: var(--card);
+}

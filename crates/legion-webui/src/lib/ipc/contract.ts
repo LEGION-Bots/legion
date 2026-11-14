@@ -2193,6 +2193,22 @@ export type PreferencesFile = {
   watermarkAnim?: boolean;
   watermarkFollow?: boolean;
 
+  /**
+   * ⭐ **图解的展示模式**（2026-11-14，煊定）—— 回复里 ```` ```mermaid ```` 围栏的默认状态。
+   *
+   * | 值 | 表现 |
+   * |---|---|
+   * | `"expanded"`（默认）| 直接展开 300px |
+   * | `"collapsed"` | 只剩 header 一行，点开原地展开 |
+   *
+   * ⚠️ 它只决定**初始状态**，不锁死 —— 用户点开某一张折叠的图
+   *    是那条消息的临时状态，**不会**倒改这个偏好。
+   *
+   * ⚠️ `undefined` = 用户从没设过 ⇒ 用默认值 `"expanded"`。
+   *    别把「没设过」当成 `"collapsed"` —— 老用户升级上来会突然发现图全收起来了。
+   */
+  figureMode?: "expanded" | "collapsed";
+
   /** 本版本不认识的偏好 —— 原样保留，别删（见上面注释） */
   [k: string]: unknown;
 };

@@ -260,6 +260,45 @@ function normalizeFileEmbeds(md: string): string {
 export const FILE_CARD_MARK = "data-file-card";
 
 /**
+ * 标记属性：`attachMermaidFigures()` 靠它认出「这个占位要渲染成图」。
+ *
+ * ⭐ 为什么要占位、而不是在这里直接渲染：
+ * `renderBubbleMarkdown` 是**同步纯函数**，而 `mermaid.render()` 是**异步**的。
+ * 硬塞进来就得把整个渲染链改成 async（`$derived` 撑不住 async）。
+ *
+ * 所以照抄仓库里已有的那套「**同步占位 → DOM 挂载后异步增强**」
+ * （`FILE_CARD_MARK` + `attachFileCards` 就是同一个模式，2026-10-22 起就在用）。
+ * 判据：**同一个问题用同一个解法**，别为这件事开第二条架构。
+ */
+export const MERMAID_MARK = "data-mermaid";
+
+/**
+ * `data-src` 存源码的方式：`encodeURIComponent`。
+ *
+ * ⚠️ **不能用 `escapeAttr` 直接塞源码** —— 源码是**用户可控的任意文本**，
+ * 里面有换行 / 引号 / 反引号。`escapeAttr` 只处理 `& " < >`，
+ * 而换行在 HTML 属性里的解析行为各实现有差异（不值得赌）。
+ * 用一个**纯 ASCII 且可逆**的编码最稳：编码后只剩 `%XX` 和字母数字。
+ *
+ * 代价：体积膨胀（中文约 3×）。一个 5 行的 mermaid 图 ≈ 200 字符 → 500。
+ * 可以接受 —— 这个占位在 DOM 里活不过一次 enhance。
+ */
+function encodeMermaidSrc(src: string): string {
+  return encodeURIComponent(src);
+}
+
+/**
+ * 这个围栏语言算不算 mermaid？
+ *
+ * ⚠️ **只认精确匹配**（大小写归一 + 去空格），不做「包含」匹配：
+ * 用 `includes("mermaid")` 会让 ```` ```not-mermaid ```` 也命中 —— 那类误判
+ * 会让一段**本来就是代码**的内容被当成图渲染，而且报一个看不懂的解析错。
+ */
+function isMermaidLang(lang: string | undefined): boolean {
+  return (lang ?? "").trim().toLowerCase() === "mermaid";
+}
+
+/**
  * 这个 `src` 要不要转成 `asset://`？（2026-10-31）
  *
  * ## 为什么需要判断，不能无脑转
@@ -383,6 +422,24 @@ function ensureMarked() {
        *    那会在 `{@html}` 更新时重复跑，而且改完 DOM 还要跟 Svelte 抢控制权。
        */
       code(token) {
+        /**
+         * ⭐ ```` ```mermaid ```` 围栏 ⇒ 输出**图解占位**（不做语法高亮）。
+         *
+         * ## 为什么必须是 mermaid 而不是自创语法
+         *
+         * ```` ```mermaid ```` 是 GitHub README 里的标准写法，模型训练时见过**海量**样本；
+         * 自创 ```` ```svg ```` 让它手算坐标 —— 实测布局缺陷率 20/24（83%），
+         * 而 mermaid 只有 7/24。**这是训练分布问题，不是能力问题**，改提示词补不上。
+         *
+         * ## 现状是「安全的」，这只是在它上面开一扇门
+         *
+         * 改之前 ```` ```mermaid ```` 落到 `codeBlock` 的降级路径 ——
+         * hljs 没有 mermaid 语言 ⇒ 渲染成 `hljs language-mermaid` 的纯文本代码块。
+         * 也就是说**今天画了会显示成源码**，不是消失。所以这个改动是纯增益。
+         */
+        if (isMermaidLang(token.lang)) {
+          return `<span ${MERMAID_MARK} data-src="${encodeMermaidSrc(token.text ?? "")}"></span>`;
+        }
         return codeBlock(token.text, token.lang, currentWithHighlight);
       },
 

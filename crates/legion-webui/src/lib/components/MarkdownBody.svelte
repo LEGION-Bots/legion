@@ -39,6 +39,8 @@
   } from "$lib/markdown/img-fallback";
   import { attachCardPreview } from "$lib/markdown/card-preview";
   import { attachLinkClick } from "$lib/markdown/link-click";
+  import { attachMermaidFigures } from "$lib/markdown/mermaid-figure";
+  import { getFigurePrefs } from "$lib/appearance/figure-prefs.svelte";
   import { t } from "$lib/i18n/index.svelte";
   import { ipc } from "$lib/ipc";
   import "$lib/markdown/bubble.css";
@@ -88,6 +90,8 @@
    * 判据：**同一件事只有一个实现**。留着它 = 两条路径迟早漂移。
    */
 
+  const figurePrefs = getFigurePrefs();
+
   /**
    * 渲染结果。
    *
@@ -133,6 +137,31 @@
     const cardPreview = interactive ? attachCardPreview(node) : { dispose: () => {} };
 
     /**
+     * ⭐ 图解（```` ```mermaid ```` 围栏）。
+     *
+     * **不受 `interactive` 控制** —— `interactive` 的语义是「附件卡片能不能点开文件」，
+     * 跟图卡片没关系。笔记里（TodoDrawer）也该能看图。
+     *
+     * ⚠️ 模式在**挂载时**读一次：`opts.mode` 只决定**初始**展开状态，
+     *    之后用户单条展开/收起是那条消息自己的事，不回写偏好。
+     *    改偏好后重新渲染走的是整条消息重建，自然拿到新值。
+     */
+    const figures = attachMermaidFigures(node, {
+      mode: figurePrefs.value.figureMode,
+      /**
+       * 文案从 i18n 传进来 —— `.ts` 模块里不能硬编码 UI 文案
+       * （`check:i18n` 闸门抓的就是这个：加一门语言要满仓翻是 ides 踩过的坑）。
+       */
+      labels: {
+        kinds: t().settings.figureKinds,
+        expandHint: t().settings.figureExpandHint,
+        fullScreen: t().settings.figureFullScreen,
+        close: t().settings.figureClose,
+        failTag: t().settings.figureFailTag,
+      },
+    });
+
+    /**
      * ⭐ 点普通链接 ⇒ 系统 open（2026-10-31 加）。
      *
      * 之前前端**没有任何 `<a>` 点击拦截器** ⇒ 点一下就在主 webview 里真导航，
@@ -160,6 +189,12 @@
       // 顺序：先换卡片，再扫图片失效（卡片里没有 img，互不干扰）
       attachFileCards(node);
       imgFallback.sweep();
+      /**
+       * 图解最后扫 —— 它会把 `[data-mermaid]` 占位换成卡片。
+       * ⚠️ **每一步都是幂等的**：找到才处理，找不到就什么也不做
+       * （`{@html}` 更新会把已经换好的卡片一起冲掉，所以必须重扫）。
+       */
+      figures.sweep();
     };
     run();
 
@@ -178,6 +213,7 @@
         cardClick.dispose();
         cardPreview.dispose();
         linkClick.dispose();
+        figures.dispose();
       },
     };
   }

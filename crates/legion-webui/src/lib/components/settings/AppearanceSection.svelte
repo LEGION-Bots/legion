@@ -36,11 +36,19 @@
   import * as ToggleGroup from "$lib/components/ui/toggle-group/index.js";
   import { Switch } from "$lib/components/ui/switch/index.js";
   import { getAvatarPrefs, type AvatarPrefs } from "$lib/appearance/avatar-prefs.svelte";
+  import { getFigurePrefs, type FigureMode } from "$lib/appearance/figure-prefs.svelte";
 
   const theme = getThemeStore();
   const enterAnim = getEnterAnimationStore();
   /** ⭐ 头像 / 水印的五个开关（煊 2026-11-12：「让用户自己决定吧」） */
   const avatarPrefs = getAvatarPrefs();
+  const figurePrefs = getFigurePrefs();
+
+  /**
+   * 图解展示的两档（顺序就是界面上的顺序）。
+   * ⚠️ 默认第一位是 `expanded` —— 图不多时不该让用户多点一下。
+   */
+  const FIGURE_MODES: FigureMode[] = ["expanded", "collapsed"];
 
   /**
    * ⭐ 主题缩略图的**两套**配色 —— 因为缩略图要在当前主题下预览另一个主题。
@@ -383,6 +391,71 @@
           t().settings.watermarkFollowHint
         )}
       </div>
+    </Card.Content>
+  </Card.Root>
+
+  <!--
+    ══════════ ⭐ 图解展示模式（2026-11-14，煊定） ══════════
+
+    > 我们可以留个开关，给 2 个模式在外观里选择切换
+    > 1. 模式1 300px 尽可能展示
+    > 2. 模式2 collapse 模式 收起，点击展开
+    > 默认展开模式，只有用户觉得碍事他自己去选 collapse
+
+    ⚠️ 这两个**只决定初始状态**。用户点开某一张折叠的图不会倒改这个设置 ——
+      否则他点开一张，后面所有图全变展开了，而自己没改过任何东西。
+  -->
+  <Card.Root class="[--card-spacing:--spacing(5)]">
+    <Card.Content class="flex flex-col gap-3" data-testid="figure-prefs-row">
+      <div class="flex flex-col gap-0.5">
+        <span class="text-sm">{t().settings.figureSection}</span>
+        <span class="text-muted-foreground text-xs">{t().settings.figureSectionHint}</span>
+      </div>
+
+      <ToggleGroup.Root
+        type="single"
+        value={figurePrefs.value.figureMode}
+        onValueChange={(v) => v && figurePrefs.set(v as FigureMode)}
+        spacing={2}
+        class="grid w-full grid-cols-2 gap-3 rounded-none"
+        data-testid="figure-modes"
+      >
+        {#each FIGURE_MODES as m (m)}
+          <ToggleGroup.Item
+            value={m}
+            data-mode={m}
+            class="h-auto w-full flex-col items-stretch gap-2 rounded-[10px] bg-muted p-2.5 text-left transition-shadow hover:shadow-sm data-[state=on]:shadow-sm data-[state=on]:ring-2 data-[state=on]:ring-ring"
+          >
+            <!-- 卡片缩略：直接画出两种形态的差别，不靠文字解释 -->
+            <div class="flex h-[52px] items-center justify-center overflow-hidden rounded-md bg-background">
+              {#if m === "expanded"}
+                <div class="flex w-full flex-col gap-1 px-2">
+                  <div class="h-1.5 w-2/3 rounded-full bg-muted-foreground/40"></div>
+                  <div class="h-6 rounded-sm bg-accent-soft ring-1 ring-accent-line"></div>
+                </div>
+              {:else}
+                <div class="flex w-full flex-col gap-1 px-2">
+                  <div class="h-1.5 w-2/3 rounded-full bg-muted-foreground/40"></div>
+                  <div class="h-1.5 w-1/2 rounded-full bg-muted-foreground/25"></div>
+                </div>
+              {/if}
+            </div>
+
+            <div class="flex flex-col gap-0.5">
+              <span class="text-[13px] font-medium">
+                {m === "expanded"
+                  ? t().settings.figureModeExpanded
+                  : t().settings.figureModeCollapsed}
+              </span>
+              <span class="text-muted-foreground text-[11.5px]">
+                {m === "expanded"
+                  ? t().settings.figureModeExpandedHint
+                  : t().settings.figureModeCollapsedHint}
+              </span>
+            </div>
+          </ToggleGroup.Item>
+        {/each}
+      </ToggleGroup.Root>
     </Card.Content>
   </Card.Root>
 </section>

@@ -8,6 +8,7 @@ import ViewerApp from "./ViewerApp.svelte";
 import { initLocale } from "$lib/i18n/index.svelte";
 import { initTheme } from "$lib/theme/theme.svelte";
 import { getAvatarPrefs } from "$lib/appearance/avatar-prefs.svelte";
+import { getFigurePrefs } from "$lib/appearance/figure-prefs.svelte";
 import { installLogger } from "$lib/logger";
 
 // ⭐ **日志最早装** —— 装晚了，启动阶段的错误就漏了。
@@ -61,6 +62,14 @@ async function bootstrap(): Promise<void> {
   initTheme();
 
   await getAvatarPrefs().load();
+  /**
+   * ⭐ 图解展示模式也要**在 mount 之前**载入。
+   *
+   * ⚠️ 不 await 的话首帧用的是默认 `expanded`：选了 `collapsed` 的用户
+   *    会看到「图先展开、然后突然收起来」—— 跟水印那个闪烁是同一类问题。
+   *    读本地 JSON 通常 <10ms，不值得为它省这点时间。
+   */
+  await getFigurePrefs().load();
 
   /**
    * ⭐ **两个入口，按 URL 分**。
