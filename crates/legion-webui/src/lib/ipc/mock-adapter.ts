@@ -174,12 +174,21 @@ export const mockHubCacheStore = {
 };
 
 /**
- * 应用版本号 —— 跟真实现**同一个来源**（`vite.config.ts` 从 `tauri.conf.json` 注入）。
+ * 应用版本号 —— **故意写死的假值**（`mock` 后缀一眼能认出是假后端）。
  *
- * ⚠️ 不能在这里写死：mock 的职责是「跟 Rust 侧一致」（AGENTS.md §3 的纪律），
- * 写死就等于给同一件事开第二个事实源，而且**漂了不会报错**。
+ * ## 为什么现在写死反而是对的（#365，2026-11-14）
+ *
+ * 以前它读 `__APP_VERSION__`（vite 从 `tauri.conf.json` 注入）。
+ * 那个宏在 #285 之后就恒为 `undefined` 了，于是 mock 也跟着假到看不见。
+ *
+ * 现在真版本只有一条路：`ipc.call("getVersion")` → Rust `env!("CARGO_PKG_VERSION")`。
+ * mock adapter 的职责是「假后端」——它**根本拿不到**编译期常量。
+ * ⇒ 与其造一个「看着像真的」值（那才是静默失败），不如给一个
+ * **一看就知道是假的**值：`0.0.0-mock`。
+ *
+ * ⚠️ mock 模式下看到 `0.0.0-mock` 是**正确的**，不是 bug。
  */
-const APP_VERSION = __APP_VERSION__;
+const APP_VERSION = "0.0.0-mock";
 
 export const mockHandlers: MockHandlers = {
   greet: async ({ name }) => {
