@@ -1,5 +1,11 @@
 //! **孤儿回收**的测试。
 //!
+//! ⚠️ **只在 unix 上编**（`#![cfg(unix)]`，见下方属性）。理由不是「懒得适配」：
+//! 下面每一件事在 Windows 上**都没有对应物** —— `sh -c "… &"`、把子进程交给
+//! init 收养（造 PPID==1）、`SingletonLock` 符号链接、`chmod`。
+//! 硬写一套 Windows 版就不是在测同一个东西了（Windows 压根没有「孤儿浏览器」
+//! 这个概念：`reclaim.rs` 在那边整段是空实现）。
+//!
 //! ## ⚠️ 这些测试真起进程、真 kill
 //!
 //! 不能 mock —— 它验的就是**真实的进程语义**（PPID 到底是不是 1、kill 之后
@@ -22,6 +28,9 @@
 //! 脚本最后一条如果是简单命令（`sleep 30`），dash 会**直接 exec 掉自己**，
 //! argv 就变成 `sleep 30` —— `--user-data-dir` 凭空消失，判据③永远不成立。
 //! 以 `:` 收尾逼它必须 fork。（这个坑 #411 那次踩过。）
+
+// ⚠️ 整份测试只编 unix（理由见模块注释）。
+#![cfg(unix)]
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
