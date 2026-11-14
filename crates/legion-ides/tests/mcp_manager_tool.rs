@@ -1410,3 +1410,293 @@ async fn install_换个agent读的是它自己那份() {
     let _ = std::fs::remove_dir_all(&home);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ═══════════════ #471：`attach include=` ═══════════════
+//
+// 守的是「**agent 真能只挂自己需要的工具**」。这条路上的静默失效长这样：
+// `attach` 返回成功、`tool_count: 0`、agent 下一轮发现自己一个工具都没有，
+// 而不知道是名字写错还是被策略挡了。
+
+/// 注册一个内置秒表（4 个工具：start / stop / read / list），
+/// 可带**平台域**过滤 —— 用来验「agent 的 include 绕不过平台 exclude」。
+fn register_stopwatch(
+    manager: &Arc<Mutex<McpManager>>,
+    id: &str,
+    filter: legion_core::domain::mcp::ToolFilter,
+) {
+    manager
+        .lock()
+        .unwrap()
+        .register(legion_core::domain::mcp::McpServerConfig {
+            owner: Some("t1".to_string()),
+            enabled: true,
+            id: id.to_string(),
+            name: id.to_string(),
+            tools_filter: filter,
+            transport: legion_core::domain::mcp::McpTransport::InProcess {
+                builtin: "stopwatch".to_string(),
+            },
+        })
+        .unwrap();
+}
+
+/// 起好 server，返回它的**全量**工具名。
+///
+/// ⚠️ 不硬编码工具名/个数：它们会随秒表演进，而**判据要引用被测系统**，
+/// 不是引用我记忆里的四个字。硬编码会让这条测试在秒表改名时假红（或者更糟，
+/// 在它加工具时假绿）。
+fn start_and_names(manager: &Arc<Mutex<McpManager>>, id: &str) -> Vec<String> {
+    manager.lock().unwrap().start(id).unwrap();
+    manager
+        .lock()
+        .unwrap()
+        .capability(id)
+        .map(|c| c.tools.iter().map(|t| t.name.clone()).collect())
+        .unwrap_or_default()
+}
+
+fn count_of(out: &serde_json::Value) -> u64 {
+    out["tool_count"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("tool_count 应该是数字：{out}"))
+}
+
+/// ⭐ **A1 + A3：`include` 真能筛。**
+///
+/// 这条是 issue #471 的**主判据** —— 改动之前 `include` 在 schema 里都不存在，
+/// agent 传了也不会被模型生成，`attach` 永远是全量。
+#[tokio::test]
+async fn attach_include_只挂匹配的工具() {
+    let (tool, _reg, manager, _dir) = make("471-a1a3", Some("t1"));
+    register_stopwatch(&manager, "sw", Default::default());
+    let names = start_and_names(&manager, "sw");
+    assert!(names.len() >= 2, "秒表至少 2 个工具，实际 {names:?}");
+
+    // A1：精确一个（用**真实存在的**名字，不硬编码）
+    let out = call(
+        &tool,
+        serde_json::json!({"action": "attach", "id": "sw", "include": names[0]}),
+    )
+    .await
+    .expect("精确名应该挂得上");
+    assert_eq!(count_of(&out), 1, "include 精确名 ⇒ 只挂 1 个：{out}");
+
+    // A3：glob 全匹配 = 全量（同时证明 glob 没把一切挡掉）
+    let out = call(
+        &tool,
+        serde_json::json!({"action": "attach", "id": "sw", "include": "stopwatch_*"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        count_of(&out),
+        names.len() as u64,
+        "stopwatch_* 应匹配全部：{out}"
+    );
+
+    // A3：窄 glob 只拿一半
+    let out = call(
+        &tool,
+        serde_json::json!({"action": "attach", "id": "sw", "include": "stopwatch_st*"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(count_of(&out), 2, "stopwatch_st* ⇒ start + stop：{out}");
+}
+
+/// ⭐ **A2：省略 `include` = 全量**（不是「都不给」）。
+///
+/// ⚠️ 源码里那句注释写着「这是最容易写反的地方」。写反的后果是**灾难性的**：
+/// 所有现有 attach 会一秒全空，而 `tool_count` 显示正常 —— 没人知道发生了什么。
+#[tokio::test]
+async fn attach_不传_include_是全量() {
+    let (tool, _reg, manager, _dir) = make("471-a2", Some("t1"));
+    register_stopwatch(&manager, "sw", Default::default());
+    let names = start_and_names(&manager, "sw");
+    assert!(!names.is_empty(), "秒表该有工具");
+
+    let out = call(&tool, serde_json::json!({"action": "attach", "id": "sw"}))
+        .await
+        .expect("不传 include 是合法的默认形态");
+
+    assert_eq!(
+        count_of(&out),
+        names.len() as u64,
+        "省略 include ⇒ 全量，不能变成「都不给」：{out}"
+    );
+}
+
+/// ⭐⭐ **A4：一个都没匹配上 ⇒ 报错，且列出它有哪些。**
+///
+/// 不报错的话最贵：注册表挂了个空集合、TTL 还要跑 2 小时，
+/// agent 会以为「挂上了但暂时没工具」，而不是「我名字写错了」。
+#[tokio::test]
+async fn attach_include_一个都没匹配上要报错并列出工具() {
+    let (tool, reg, manager, _dir) = make("471-a4", Some("t1"));
+    register_stopwatch(&manager, "sw", Default::default());
+    let names = start_and_names(&manager, "sw");
+
+    let err = call(
+        &tool,
+        serde_json::json!({"action": "attach", "id": "sw", "include": "teehee*"}),
+    )
+    .await
+    .expect_err("一个都没匹配上必须报错，不能挂个空集合");
+
+    // ① 回显写错的那个模式 —— 不然 agent 不知道是哪个写错了
+    assert!(err.contains("teehee"), "要回显写错的模式：{err}");
+    // ② 列出它有哪些 —— 不然 agent 只能猜
+    assert!(
+        err.contains(&names[0]),
+        "要列出真实存在的工具（如 {}）：{err}",
+        names[0]
+    );
+    // ③ ⭐ 注册表必须是**干净的** —— 报错发生在挂之前
+    assert!(
+        reg.lock().unwrap().servers_of("t1").is_empty(),
+        "报错时不该在注册表里留下痕迹：{:?}",
+        reg.lock().unwrap().servers_of("t1")
+    );
+}
+
+/// ⭐⭐ **A5：`include` 绕不过平台域 `exclude`（硬边界）。**
+///
+/// `include=["*"]` 是 agent 能写的**最大范围**。它如果拿回了被平台排除的工具，
+/// 「平台域是硬边界」这句话就是假的 —— 而且没有任何东西会拦。
+#[tokio::test]
+async fn attach_include_拿不回平台排除的() {
+    use legion_core::domain::mcp::ToolFilter;
+
+    let (tool, reg, manager, _dir) = make("471-a5", Some("t1"));
+    register_stopwatch(
+        &manager,
+        "sw",
+        ToolFilter {
+            include: vec![],
+            exclude: vec!["stopwatch_st*".to_string()],
+        },
+    );
+    let all = start_and_names(&manager, "sw");
+    let visible = manager.lock().unwrap().mount("sw").unwrap().tools.len();
+    assert_eq!(
+        visible,
+        all.len() - 2,
+        "前提：平台 exclude 掉了 start / stop，全量 {all:?}"
+    );
+
+    // ① 最大范围也拿不回被平台排除的
+    let out = call(
+        &tool,
+        serde_json::json!({"action": "attach", "id": "sw", "include": "*"}),
+    )
+    .await
+    .expect("include=* 应该挂得上（只是拿不到被排除的）");
+    assert_eq!(
+        count_of(&out),
+        visible as u64,
+        "include=* 不能绕过平台 exclude：{out}"
+    );
+    assert!(
+        count_of(&out) < all.len() as u64,
+        "如果这里相等，说明硬边界被破了：{out}"
+    );
+
+    // ② 精确指向被平台排除的工具 ⇒ 报错，且要说清**是平台挡的**
+    //    （agent 改名字怎么试都没用，得找用户 —— 这条不给方向的话它会白折腾）
+    let err = call(
+        &tool,
+        serde_json::json!({"action": "attach", "id": "sw", "include": "stopwatch_start"}),
+    )
+    .await
+    .expect_err("只匹配到被平台排除的 ⇒ 必须报错，不能挂个空集合");
+    assert!(
+        err.contains("平台"),
+        "要说明是**平台域**挡的（agent 自己解决不了）：{err}"
+    );
+    // ③ ⭐ **失败的 attach 不能顺手把已有规则改掉**
+    //
+    // 上一步已经挂上了 `include=*`。这次挂了 —— 如果它先把 filter 写进注册表
+    // 再报错，agent 会落在一条「说得通但自己不知道」的规则上（更难查）。
+    assert_eq!(
+        reg.lock()
+            .unwrap()
+            .filter_of("t1", "sw")
+            .map(|f| f.include.clone()),
+        Some(vec!["*".to_string()]),
+        "失败的 attach 不该改动已经生效的规则"
+    );
+}
+
+/// ⭐ **A6：`include` 是规则不是快照** —— 改主意就重算，不累积、不粘住。
+///
+/// ⚠️ 这条验的是「重复 attach 换规则 ⇒ 立即按新规则求值」。
+/// 「server 工具面自己变了也跟着变」那一半靠 `workbench_refresh` 每 turn 现算，
+/// 这里造不出那个场景 —— **没验到的部分我说出来，不假装验完了。**
+#[tokio::test]
+async fn attach_include_重复挂是换规则不是叠加() {
+    let (tool, _reg, manager, _dir) = make("471-a6", Some("t1"));
+    register_stopwatch(&manager, "sw", Default::default());
+    let names = start_and_names(&manager, "sw");
+
+    let seq = [
+        (names[0].clone(), 1u64),
+        ("stopwatch_*".to_string(), names.len() as u64),
+        (names[0].clone(), 1u64),
+    ];
+    for (rule, want) in seq {
+        let out = call(
+            &tool,
+            serde_json::json!({"action": "attach", "id": "sw", "include": rule}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            count_of(&out),
+            want,
+            "include={rule:?} 应挂 {want} 个（规则要重算，不能是快照/并集）：{out}"
+        );
+    }
+}
+
+/// ⭐ **逗号分隔真的被拆开**（#471 里我自己写进 issue 的形态）。
+///
+/// ⚠️ 这条是**实跑发现的坑**：`read_glob_list` 原先对字符串是
+/// `vec![s.clone()]` —— 整串当一个 pattern。照那个实现，
+/// `"a,b"` 会变成一个含字面逗号的 glob，**一个都匹配不上且悄无声息**。
+#[tokio::test]
+async fn attach_include_逗号分隔() {
+    let (tool, _reg, manager, _dir) = make("471-comma", Some("t1"));
+    register_stopwatch(&manager, "sw", Default::default());
+    let names = start_and_names(&manager, "sw");
+
+    let two = format!("{}, {}", names[0], names[1]);
+    let out = call(
+        &tool,
+        serde_json::json!({"action": "attach", "id": "sw", "include": two}),
+    )
+    .await
+    .unwrap_or_else(|e| panic!("逗号分隔应该被拆开（含空格）：{e}"));
+    assert_eq!(count_of(&out), 2, "两个名字 ⇒ 挂两个：{out}");
+}
+
+/// ⭐ **`include` 给了但是空的 ⇒ 报错**，不能静默当全量。
+///
+/// `"include": ""` 看起来像「什么都不限制」，实际写的是一个**筛选意图**。
+/// 当成全量就是：以为限制了实际没限制，agent 每轮都在多付钱而不自知。
+#[tokio::test]
+async fn attach_include_空串要报错() {
+    let (tool, _reg, manager, _dir) = make("471-empty", Some("t1"));
+    register_stopwatch(&manager, "sw", Default::default());
+    let _ = start_and_names(&manager, "sw");
+
+    let err = call(
+        &tool,
+        serde_json::json!({"action": "attach", "id": "sw", "include": ""}),
+    )
+    .await
+    .expect_err("空串不能静默当成全量");
+    assert!(
+        err.contains("别传") || err.contains("空的"),
+        "要说清正确做法（要全量就别传）：{err}"
+    );
+}

@@ -917,6 +917,39 @@ impl LegionMcpTool {
             exclude: vec![],
         };
 
+        // ⭐⭐ **include 一个都没匹配上 ⇒ 报错**（issue #471）
+        //
+        // ## 为什么必须在 `reg.attach` **之前**
+        //
+        // 注册表一旦挂上就留了一个**空集合**，而且 TTL 还要跑 2 小时 ——
+        // agent 会觉得「挂上了」，其实什么都不在。先校验再挂，失败时注册表是干净的
+        // （跟上面 owner 校验「必须在 start 之前」同一个道理）。
+        let n = {
+            let m = self
+                .manager
+                .lock()
+                .map_err(|_| anyhow::anyhow!("MCP manager 锁中毒"))?;
+            // 全量工具面（未经任何过滤）
+            let all: Vec<String> = m
+                .capability(&id)
+                .map(|c| c.tools.iter().map(|t| t.name.clone()).collect())
+                .unwrap_or_default();
+            // 平台域放行后的 —— `mount` 是那道**硬边界**的唯一出口
+            let kept: Option<Vec<String>> = m
+                .mount(&id)
+                .ok()
+                .map(|w| w.tools.iter().map(|t| t.name.clone()).collect());
+            ensure_include_matches(&filter.include, &all, kept.as_deref())?;
+            // ⭐ **实际会挂上的** = 平台放行 ∩ include。
+            //
+            // 拿不到 `mount`（还没握手完）就退回全量 —— 宁可报得大，
+            // 也不能报 0 让 agent 以为没挂上。
+            match kept {
+                Some(k) => k.iter().filter(|t| filter.allows(t)).count(),
+                None => all.iter().filter(|t| filter.allows(t)).count(),
+            }
+        };
+
         let was_attached = {
             let mut reg = self
                 .registry
@@ -928,12 +961,6 @@ impl LegionMcpTool {
             reg.attach(&agent, &id, filter.clone());
             already
         };
-
-        let n = self
-            .manager
-            .lock()
-            .map(|m| m.capability(&id).map(|c| c.tools.len()).unwrap_or(0))
-            .unwrap_or(0);
 
         // ⭐⭐ **立即生效**（issue #216）
         //
@@ -1184,22 +1211,124 @@ fn warn_plaintext_secrets(config: &McpServerConfig) -> Vec<String> {
 ///
 /// 静默当空 = 全量暴露，而写的人以为自己限制了范围 ——
 /// 那是**假绿灯**，比报错危险得多（同一个判据见 #314 §11.5 的 `Failed` 处理）。
+/// ⭐ **`include` 一个都没匹配上就报错** —— 不静默（issue #471）。
+///
+/// ## 为什么必须报错
+///
+/// `attach` 返回成功 + `tool_count: 0` 是**最难查的形态**：注册表挂上了、
+/// hint 说「已生效」，而 agent 下一轮发现自己一个工具都没有 ——
+/// 它**分不清是名字写错还是被策略挡了**，只能反复试名字。
+///
+/// ## 为什么要分两种「空」
+///
+/// | 成因 | agent 该做什么 |
+/// |---|---|
+/// | include 在全量工具面里**就没沾边** | 改名字（它能自己解决）|
+/// | 沾边了，但被**平台域 exclude** 挡掉 | 找用户（它写什么都拿不回来）|
+///
+/// 混成一句「没匹配上」会让 agent 在第二种上白折腾 —— 那是硬边界。
+///
+/// ## ⚠️ 拿不到工具面时**不拦**
+///
+/// `all` 为空 = 还没握手完 / 没有 capability。这时候拦会把
+/// 「暂时查不到」变成「永远挂不上」，比静默更糟。
+fn ensure_include_matches(
+    include: &[String],
+    all: &[String],
+    platform_kept: Option<&[String]>,
+) -> anyhow::Result<()> {
+    use legion_core::domain::mcp::glob_match;
+
+    if include.is_empty() || all.is_empty() {
+        return Ok(());
+    }
+    let hit = |names: &[String]| {
+        names
+            .iter()
+            .any(|t| include.iter().any(|p| glob_match(p, t)))
+    };
+
+    if !hit(all) {
+        return Err(anyhow::anyhow!(
+            "include {:?} 一个工具都没匹配上 —— 什么都没挂上。\n\n\
+             它现在有这 {} 个工具：\n  {}\n\n\
+             （glob 只支持 `*` 和 `?`；多个模式用逗号分隔）",
+            include,
+            all.len(),
+            preview_tool_names(all),
+        ));
+    }
+
+    if let Some(kept) = platform_kept {
+        if !hit(kept) {
+            let matched: Vec<String> = all
+                .iter()
+                .filter(|t| include.iter().any(|p| glob_match(p, t)))
+                .cloned()
+                .collect();
+            return Err(anyhow::anyhow!(
+                "include {:?} 匹配到了 {}，但它们**全被平台域 exclude 挡掉了**。\n\n\
+                 那是**人的开关**（server 配置里的 `exclude`），agent 写什么都拿不回来 ——\n\
+                 想用的话得让用户改那个 server 的平台配置。",
+                include,
+                preview_tool_names(&matched),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// 列出工具名，太长就截断 —— 报错文案本身也在付 token。
+fn preview_tool_names(names: &[String]) -> String {
+    const MAX: usize = 40;
+    if names.len() <= MAX {
+        names.join(", ")
+    } else {
+        format!("{} …（共 {} 个）", names[..MAX].join(", "), names.len())
+    }
+}
+
 pub(crate) fn read_glob_list(args: &serde_json::Value, key: &str) -> anyhow::Result<Vec<String>> {
-    match args.get(key) {
-        None | Some(serde_json::Value::Null) => Ok(Vec::new()),
-        Some(serde_json::Value::String(s)) => Ok(vec![s.clone()]),
+    // ⚠️ **字符串按逗号拆**（issue #471）
+    //
+    // 工具声明里 `include` 是 `string`（不是 array，因为让模型写数组容易写错括号）。
+    // 但**只把整串当一个 pattern** 的话，`"issue_*,get_me"` 会被当成
+    // 一个包含字面逗号的 glob —— 一个工具都匹配不上，而且**悄无声息**。
+    //
+    // MCP 工具名是 `^[a-zA-Z0-9_-]+$`（不含逗号），所以拿逗号当分隔符没有歧义。
+    let raw: Vec<String> = match args.get(key) {
+        // 完全没给 —— 「不限制」，这是合法且最常见的形态
+        None | Some(serde_json::Value::Null) => return Ok(Vec::new()),
+        Some(serde_json::Value::String(s)) => s.split(',').map(|x| x.trim().to_string()).collect(),
         Some(serde_json::Value::Array(a)) => a
             .iter()
             .map(|v| {
                 v.as_str()
-                    .map(|s| s.to_string())
+                    .map(|s| s.trim().to_string())
                     .ok_or_else(|| anyhow::anyhow!("{key} 里有一项不是字符串：{v}"))
             })
-            .collect(),
-        Some(other) => Err(anyhow::anyhow!(
-            "{key} 只能是字符串或字符串数组，收到的是：{other}"
-        )),
+            .collect::<anyhow::Result<Vec<_>>>()?,
+        Some(other) => {
+            return Err(anyhow::anyhow!(
+                "{key} 只能是字符串或字符串数组，收到的是：{other}"
+            ))
+        }
+    };
+
+    let items: Vec<String> = raw.into_iter().filter(|s| !s.is_empty()).collect();
+
+    // ⚠️ **给了但空的 ⇒ 报错**，不能静默当成「全量」
+    //
+    // `"include": ""` 看起来像「什么都没限制」，但它写的是一个**筛选意图**。
+    // 当成全量就是：以为限制了实际没限制（最贵的那种失效）——
+    // agent 以为自己只挂了 2 个工具，实际挂了 13 个，每轮都在付钱。
+    if items.is_empty() {
+        return Err(anyhow::anyhow!(
+            "{key} 给了但是空的。要「不限制」就**别传这个参数**；要筛就写工具名\
+             （glob，多个用逗号分隔，如 `issue_*,get_me`）"
+        ));
     }
+    Ok(items)
 }
 
 /// 把 `instructions` 压到**一次工具返回扛得住的长度**。
