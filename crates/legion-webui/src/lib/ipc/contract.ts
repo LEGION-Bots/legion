@@ -332,6 +332,38 @@ export type McpUiResource = {
 };
 
 /**
+ * 一条工具的成本（对齐 Rust `ToolCost`）。
+ *
+ * ⚠️ 全是**估算**（`cl100k_base` 基准，不是目标模型的 tokenizer）——
+ * 字段名里的 `Est` 是刻意的，不让人当成精确值。
+ */
+export type McpToolCost = {
+  name: string;
+  /** 工具名本身的 token（tushare 269 个工具名 ≈ 958 tokens，不是零头）*/
+  nameTokensEst: number;
+  descriptionTokensEst: number;
+  /** ⭐ 通常是大头（实测 tushare 占 85%）*/
+  schemaTokensEst: number;
+  /** 原始字符数（「多少字」比「多少 token」直观） */
+  descriptionChars: number;
+  schemaChars: number;
+};
+
+/**
+ * 一个 server 的总成本（对齐 Rust `McpCost`）。
+ *
+ * ⚠️⚠️ `toolsTokensEst` **不是三块相加** —— 它按完整序列化后的 payload 算，
+ * 含 JSON 结构开销（`"name"` 重复 N 次、花括号、引号、逗号）。
+ * 实测三块相加 1,381 vs 实际 1,666，**差 17%**。
+ * ⇒ UI 必须把差额单独显示，否则人会以为数字算错了。
+ */
+export type McpCost = {
+  toolsTokensEst: number;
+  /** 每个工具的细分（给 UI 排序 / 看谁最贵）*/
+  perTool: McpToolCost[];
+};
+
+/**
  * 一个 MCP server 的**视图**（配置 + 状态拍平，给前端用）。
  *
  * ⚠️ 判据：前端**不该认识 Rust 的枚举布局**（那是适配器的活 —— 只翻译）。
@@ -340,6 +372,29 @@ export type McpUiResource = {
 export type McpServerView = {
   id: string;
   name: string;
+  /**
+   * ⭐ **这份配置住在谁的目录里** —— MCP hub 唯一的「归属」轴。
+   *
+   * | 值 | 意思是 |
+   * |---|---|
+   * | `undefined` / `null` | **公共**：`~/.legion/mcp/<id>.toml` |
+   * | `"t1"` | `~/.legion/profiles/t1/mcp/<id>.toml` |
+   *
+   * ## ⚠️ 它**不是**「此刻谁在用」
+   *
+   * 「谁在用」是 attach —— 存在内存注册表里、带 TTL，不落盘。
+   * owner 决定**谁能 attach**，attach 决定**谁在付 token**，两件事。
+   *
+   * ⚠️ 之前这个字段根本没传——前端 grep `owner` 是 0 命中（#473）。
+   */
+  owner?: string;
+  /**
+   * 本平台要不要跑它（**人的开关**，不是状态）。
+   *
+   * `false` ⇒ 启动时不拉起、agent 也 attach 不了（软删除）。
+   * ⚠️ 跟 `status` 是两件事：`enabled: true` + `status: "failed"` 是「人想跑但它挂了」。
+   */
+  enabled: boolean;
   status: "stopped" | "ready" | "failed";
   /** `status === "failed"` 时的原因（不猜，是 server 给的） */
   error?: string;
@@ -347,6 +402,16 @@ export type McpServerView = {
   tools: ToolDescriptor[];
   /** 就绪时有：它提供哪些界面资源 */
   uiResources: McpUiResource[];
+  /**
+   * ⭐ **这套工具面要花多少 token**（`null` = 还没测过）。
+   *
+   * ## 为什么是 `null` 而不是 `0`
+   *
+   * 只有 `status === "ready"` 才有 —— 没起进程就拿不到 `tools/list`，
+   * 无从算起。**`0` 会被读成「不花钱」**，那是假的（静默失效）。
+   * 界面上要显示「未检测」/「开一下才知道」。
+   */
+  cost: McpCost | null;
 };
 
 /**
