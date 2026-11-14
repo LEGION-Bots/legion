@@ -34,12 +34,26 @@ import { readHostStyles } from "$lib/theme/host-styles";
 import { ipc } from "$lib/ipc";
 
 /**
- * 宿主身份 —— **工作台 View 看到的「我是被谁加载的」**。
+ * 宿主身份 —— **工作台 View 看到的「我是被谁加载的」**（MCP 标准 `Implementation`）。
  *
- * ⚠️ `version` 由 `vite.config.ts` 从 `tauri.conf.json` 注入，
- * **不许在这里写死**（那会让「工作台看到的版本」和「产物版本」分岔）。
+ * ⚠️ 它**不是常量了**（2026-11-14，#365）：`version` 由调用方传进来。
+ *
+ * ## 为什么
+ *
+ * 曾经有个 `export const HOST_INFO = { name: "legion", version: __APP_VERSION__ }`
+ * —— 那个 `__APP_VERSION__` 是 vite 构建期注入的全局宏，而它的源头
+ * （`tauri.conf.json` 的 `version`）在 #285 单源化时已被删掉 ⇒ 宏恒为
+ * `undefined` ⇒ 传给 View 的是空版本号，**不报错、不警告**。
+ *
+ * 现在版本号只走一条路：`ipc.call("getVersion")` → Rust 的
+ * `env!("CARGO_PKG_VERSION")`（= 根 `Cargo.toml` 的 workspace 版本）。
+ * 这条是 async 的，而本模块是**纯同步**的（见文件头「这里只放原语」），
+ * ⇒ 不让它自己去 await，改成**入参**：谁建 bridge 谁先拿版本。
  */
-export const HOST_INFO = { name: "legion", version: __APP_VERSION__ } as const;
+type HostInfo = {
+  name: string;
+  version: string;
+};
 
 /** 带 UI 的工具（有 `_meta.ui.resourceUri` 的那些） */
 export type UiTool = {
@@ -227,13 +241,18 @@ function byteLength(s: string): number {
  *   | ① `ui/message`             | `bridge.onmessage`            | 消息丢掉   |
  *   | ② `ui/update-model-context`| `bridge.onupdatemodelcontext` | **View 调用报错** |
  *   | ③ `tools/call`             | `bridge.oncalltool`           | 默认转发，开箱即通 |
+ *
+ * ⚠️ `version` **必须由调用方传**（#365）—— 本模块不自己去 IPC。
+ * 传进来的应该是 `ipc.call("getVersion")` 的结果，不是任何写死的字符串。
  */
 export function createBridge(
   conn: ServerConnection,
   emit: HostEmit = () => {},
+  version: string,
   styles: McpUiStyles = readHostStyles(),
 ) {
   const log = logVia(emit);
+  const hostInfo: HostInfo = { name: "legion", version };
   const bridge = new AppBridge(
     // ⭐ **传 `null`**（2026-10-16 起）—— MCP client 在 Rust，前端没有它。
     //
@@ -242,7 +261,7 @@ export function createBridge(
     // ⇒ 所以下面那些 handler **不是可选的**：不设，View 一调就报
     //   `No oncalltool handler set`。
     null,
-    HOST_INFO,
+    hostInfo,
     { openLinks: {}, serverTools: {}, serverResources: {} },
     {
       hostContext: {

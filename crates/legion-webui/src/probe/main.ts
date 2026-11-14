@@ -137,7 +137,9 @@ async function boot() {
   const html = await readUiResource(conn, uiTool.resourceUri, onEvent);
 
   // ③ 建 bridge + 接上 View（先 connect，后导航）
-  bridge = createBridge(conn, onEvent);
+  //    ⚠️ 版本号必须显式传（#365）—— 这里用真 IPC 拿，别写死。
+  const version = await ipc.call("getVersion", {});
+  bridge = createBridge(conn, onEvent, version);
   await attachView(bridge, iframe, { kind: "html", html }, onEvent);
 
   $("handshake").textContent = "✓ 已握手";

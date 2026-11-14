@@ -1,43 +1,46 @@
 /// <reference types="vitest/config" />
-import { readFileSync } from "node:fs";
 import { fileURLToPath, URL } from "node:url";
 import { defineConfig } from "vite";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 import tailwindcss from "@tailwindcss/vite";
 
 /**
- * ⭐ 应用版本号的**唯一前端来源** = `tauri.conf.json`（2026-11-04 加）。
+ * ⭐ 应用版本号**不经过这里**了（2026-11-14，#365）。
  *
- * ## 为什么不再在 TS 里写死
+ * ## 曾经的做法，和它为什么废了
  *
- * 打 0.2 之前，`host.ts` 的 `HOST_INFO.version` 和 `mock-adapter.ts` 的
- * `APP_VERSION` 各写死了一个 `"0.1.0"` —— 跟 `Cargo.toml` / `tauri.conf.json`
- * 一起，**同一个事实有四个来源**。
+ * 2026-11-04 加过一个 `define: { __APP_VERSION__: ... }`：构建时读
+ * `src-tauri/tauri.conf.json` 的 `version`，注入成全局常量。当时的判据是
+ * 「**谁决定产物**」—— 打包 dmg 的版本号来自那个文件，所以前端该跟它对。
  *
- * 后果不是「可能不一致」，是**必然不一致**：发版时改了两处、忘了另两处，
- * 而界面/工作台看到的版本号**不会报错**，只会悄悄说谎。
+ * 后来 #285 把版本号单源到 `Cargo.toml`（`tauri.conf.json` 的 `version` 键
+ * 删掉，Tauri 2 缺省自动读 `src-tauri/Cargo.toml` 的 `package.version`，
+ * 一路 `version.workspace = true` 通到根 `Cargo.toml`）。**那一步是对的。**
  *
- * ## 为什么读 `tauri.conf.json` 而不是 `Cargo.toml`
+ * 但没人数过这个消费者：键没了 ⇒ `tauriConf.version` 是 `undefined` ⇒
+ * `JSON.stringify(undefined)` 返回的是 **`undefined`**（不是字符串 `"undefined"`）
+ * ⇒ 打包进 bundle 就是 `void 0`。**dmg 里实锤过**：
  *
- * 判据：**谁决定产物**。打包出来的 app/dmg 的版本号来自 `tauri.conf.json`，
- * Finder 里看到的、dmg 文件名里的都是它。前端显示「我是哪个版本」应该跟
- * **产物**一致，而不是跟 Rust crate 的版本一致。
+ *     name:"legion",version:void 0
  *
- * ⚠️ 剩下 `Cargo.toml` 那份是 Tauri 固有的（`env!("CARGO_PKG_VERSION")` 给
- * `getVersion` 命令用），两个文件必须同版本 —— 这条靠人守，写在这里是为了
- * 下次改版本时**知道有两处**。
+ * ## 现在只有一条路
+ *
+ *     HOST_INFO / 关于页 → ipc.call("getVersion")
+ *                        → #[tauri::command] get_version()
+ *                        → env!("CARGO_PKG_VERSION")   ← 编译期常量，跟着 cargo bump 走
+ *
+ * 判据从「谁决定产物」换成 **「谁是真的单一真相源」**：`Cargo.toml` 的
+ * workspace 版本是 cargo release 真正 bump 的那一行，`env!` 是编译期烙进去的
+ * —— 它**不可能**跟 Cargo.toml 漂。而读文件的这条路每多一个消费者，就多一次
+ * 「单源化时漏掉一处」的机会（这次就漏了一个）。
+ *
+ * ✅ 因此 `vite.config.ts` 里**不再有任何版本号逻辑** —— 想拿版本，走 IPC。
+ * ⚠️ 别再加回 `define.__APP_VERSION__`，也别在 TS 里写死字符串：那都是第二个源。
  */
-const tauriConf = JSON.parse(
-  readFileSync(fileURLToPath(new URL("./src-tauri/tauri.conf.json", import.meta.url)), "utf8"),
-) as { version: string };
-
 export default defineConfig({
   // ⚠️ `tailwindcss()` 只负责编译 `tailwind.css`（@theme + utilities），
   //    不做任何样式注入 —— 实际层叠全看 src/tailwind.css 里的 @layer 声明。
   plugins: [svelte(), tailwindcss()],
-  define: {
-    __APP_VERSION__: JSON.stringify(tauriConf.version),
-  },
   resolve: {
     alias: {
       $lib: fileURLToPath(new URL("./src/lib", import.meta.url)),

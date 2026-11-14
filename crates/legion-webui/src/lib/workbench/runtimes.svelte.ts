@@ -31,6 +31,7 @@ import {
   type UiTool,
 } from "./host";
 import { t } from "$lib/i18n/index.svelte";
+import { ipc } from "$lib/ipc";
 
 export type SessionStatus = "idle" | "connecting" | "ready" | "error";
 
@@ -215,8 +216,25 @@ export function createWorkbenchRuntimes() {
         const html = await readUiResource(conn, uiTool.resourceUri, emit);
         if (cancelled) return;
 
+        // ⭐ 版本号走 IPC（#365）—— 全仓只有这一条路，**没有构建期宏了**。
+        //
+        //    ipc.call("getVersion") → Rust `get_version()` → `env!("CARGO_PKG_VERSION")`
+        //    ⇒ 跟根 `Cargo.toml` 的 workspace 版本同源，不可能漂。
+        //
+        // ⚠️ 拿不到**不该拖垮工作台**（版本号是给 View 看的元信息），
+        //    降级成空串 —— 但要**出声**：静默兜底会让「环境不全」永远没人发现。
+        //    （外部 viewer 的 http adapter 就不支持 getVersion，见 `http-adapter.ts`）
+        const version = await ipc.call("getVersion", {}).catch((e: unknown) => {
+          emit({
+            type: "log",
+            text: t().status.noVersion(e instanceof Error ? e.message : String(e)),
+          });
+          return "";
+        });
+        if (cancelled) return;
+
         // ⭐ 传 `conn`（不是 `conn.client` —— MCP client 现在在 Rust 了）
-        const bridge = createBridge(conn, emit);
+        const bridge = createBridge(conn, emit, version);
         await attachView(bridge, el, { kind: "html", html }, emit);
         if (cancelled) return;
 

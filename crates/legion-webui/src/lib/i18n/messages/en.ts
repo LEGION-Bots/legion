@@ -251,6 +251,8 @@ export const en: Messages = {
   status: {
     noUiTool: (tool, available) =>
       `No UI-bearing tool "${tool}" on the server (available: ${available})`,
+    /** Building the bridge failed to read the app version (IPC error). Not fatal — says it out loud. */
+    noVersion: (reason: string) => `Couldn't read the app version (the View will see an empty one): ${reason}`,
   },
 
   settings: {
