@@ -482,7 +482,8 @@ where
 ///
 /// **只报一个总数，人就不知道钱花在哪，也就没法决定砍什么。**
 /// 而且真要去优化时，方向完全不同：description 短了不影响能力，schema 短了可能就传错参数。
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ToolCost {
     pub name: String,
     /// `name` 本身的 token 估算。
@@ -524,7 +525,8 @@ pub struct ToolCost {
 ///
 /// 用 `cl100k_base`（不是目标模型的 tokenizer），字段名带 `_est`、
 /// 文档里明写，是为了不让人以为是精确值 —— 跟「假绿灯比红灯危险」是同一条判据。
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct McpCost {
     /// 所有工具合起来的估算 token（name + description + schema）
     pub tools_tokens_est: usize,

@@ -5,6 +5,7 @@ import type {
   AvatarSpec,
   DiscoveredAgent,
   HubCacheInfo,
+  McpCost,
   McpServerConfig,
   McpServerView,
   RegistryInfo,
@@ -1067,12 +1068,61 @@ function mockMcpView(e: MockMcpEntry): McpServerView {
   const ready = e.status === "ready";
   const isStopwatch = e.config.id === "stopwatch";
   const uri = isStopwatch ? STOPWATCH_UI_URI : MOCK_UI_URI;
+  const tools = ready ? mockToolsOf(e) : [];
   return {
     id: e.config.id,
     name: e.config.name,
+    /*
+     * ⚠️ owner 不在这层造。
+     *
+     * 快通道的 `McpServerConfig`（`contract.ts`）**没有 owner 字段** ——
+     * 它是「怎么连」的形状，不是「住谁家」。
+     * 真实现那边 owner 跟 transport 是**两个轴**，这里不编一个假的出来：
+     * 漏掉 = `undefined` = 公共，恰好就是快通道夹具的语义（不装给谁）。
+     */
+    // 夹具里注册上就是「人没关」
+    enabled: true,
     status: e.status,
-    tools: ready ? mockToolsOf(e) : [],
+    tools,
     uiResources: ready ? [{ uri, mime: "text/html;profile=mcp-app" }] : [],
+    /*
+     * ⭐ 成本照样算：用跟 Rust `McpCost::probe` **同一套估法**太重了，
+     * 这里只要**形状对**（UI 才能验渲染），数字是假的。
+     * 判据：形状错了接真数据那天要重写 UI；值错了没人看得出来。
+     */
+    cost: ready ? mockCostOf(tools) : null,
+  };
+}
+
+/**
+ * mock 的成本 —— **只求形状对**（`McpCost` / `McpToolCost`）。
+ *
+ * ⚠️ 数字是**粗估**（英文 4 字符 / token），不跟 Rust 的 CJK 规则对齐 ——
+ * 快通道不靠它做决策，只拿它验「UI 能不能把数字排版好」。
+ */
+function mockCostOf(tools: ToolDescriptor[]): McpCost {
+  const perTool = tools.map((t) => {
+    const descChars = (t.description ?? "").length;
+    const schemaChars = t.inputSchema ? JSON.stringify(t.inputSchema).length : 0;
+    return {
+      name: t.name,
+      nameTokensEst: Math.ceil(t.name.length / 4),
+      descriptionTokensEst: Math.ceil(descChars / 4),
+      schemaTokensEst: Math.ceil(schemaChars / 4),
+      descriptionChars: descChars,
+      schemaChars,
+    };
+  });
+  return {
+    // ⚠️ 不是三块相加 —— 真实实现按完整 payload 算（含 JSON 结构开销）。
+    // 这里顺带加 15% 把那个差额**演出来**，免得 UI 真以为能直接相加。
+    toolsTokensEst: Math.ceil(
+      perTool.reduce(
+        (n, t) => n + t.nameTokensEst + t.descriptionTokensEst + t.schemaTokensEst,
+        0,
+      ) * 1.15,
+    ),
+    perTool,
   };
 }
 
