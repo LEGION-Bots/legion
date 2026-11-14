@@ -607,7 +607,20 @@ function inlineSvg(
   if (mode === "fit") {
     el.style.width = "100%";
     el.style.height = "auto";
-    el.style.maxHeight = "100%";
+    /**
+     * ⚠️⚠️ **这里绝对不能写 `max-height`**（2026-11-14 踩过两次）。
+     *
+     * ① 写过 `"100%"` —— 父级只有 `max-height`，百分比无法解析，等于没写
+     * ② 改成具体值后，又在 CSS 里写 `var(--figure-max-h)` —— 结果
+     *    `getComputedStyle(svg).maxHeight` 还是旧值，因为**内联 style 的
+     *    优先级高于任何选择器**，CSS 那条规则被静默盖掉了
+     *
+     * ⇒ **高度上限只由父级 `.lg-figure-body` 的 `max-height` + `overflow:hidden`
+     *    负责**。SVG 只定 `width/height`，让它在垂直方向自然溢出、被父级裁掉。
+     *
+     * ⭐ 教训：**同一件事不要在两个地方都设**（一个内联、一个样式表），
+     *    后者的修改会静默失效 —— 不报错、不警告，只能靠量 computed 值发现。
+     */
     return el;
   }
 
@@ -941,6 +954,15 @@ function createFigureCard(
    * 内联之后浏览器知道 SVG 的真实比例 ⇒ 让高度**跟着比例走**，
    * 只用 `max-height` 兜住极端情况。图会自己长得刚刚好。
    */
+  /**
+   * 高度上限（煊 2026-11-14 定：「不用全显示，显示顶部 300px」）。
+   *
+   * ⚠️ **从顶部裁**，不是居中裁 —— flex 居中会上下各裁掉一半，
+   *    那正是「只剩中间两个框」的原因（见 `bubble.css` 的注释）。
+   *
+   * ⚠️ **不要给 `<svg>` 设 `max-height`** —— 实测纵向图会被压成 69×300
+   *    （缩放 26%，字看不清）。这里只限制 body，让 SVG 自然超出。
+   */
   body.style.maxHeight = `${FIGURE_HEIGHT}px`;
   body.hidden = !state.expanded;
 
@@ -952,6 +974,27 @@ function createFigureCard(
   fig.append(head, body, fallback);
 
   /* ── 渲染 ── */
+  /**
+   * 内容比 body 高吗？是 ⇒ 打 `data-clipped`，CSS 就会画底部渐隐。
+   *
+   * ⚠️ 必须在 **body 可见** 时量（`hidden` 的元素 `clientHeight` 是 0，
+   *    会把「溢出」判成「不溢出」）—— 所以 `setExpanded` 里也要再调一次。
+   *
+   * ⚠️ 用 `scrollHeight > clientHeight + 1` 而不是拿 svg 高度比：
+   *    padding / border 都会影响，直接量容器自己最可靠。
+   *    `+1` 是容忍亚像素取整误差。
+   */
+  const updateClipped = () => {
+    if (body.hidden) return;
+    // 下一帧再量 —— 布局还没完成时 scrollHeight 可能不准
+    requestAnimationFrame(() => {
+      if (body.hidden) return;
+      const clipped = body.scrollHeight > body.clientHeight + 1;
+      if (clipped) body.setAttribute("data-clipped", "");
+      else body.removeAttribute("data-clipped");
+    });
+  };
+
   const render = async () => {
     if (state.svg || state.failed) return;
     const out = await renderSvg(state.src, fig);
@@ -1002,6 +1045,7 @@ function createFigureCard(
       return;
     }
     body.append(node);
+    updateClipped();
     onRendered();
   };
 
@@ -1013,6 +1057,11 @@ function createFigureCard(
     kind.textContent = next ? "" : labels.expandHint;
     fullBtn.hidden = !next;
     head.setAttribute("aria-expanded", String(next));
+    /**
+     * ⚠️ 展开后**必须重新量一次** —— 收起状态下 body 是 `hidden`，
+     *    `clientHeight` 为 0，那一刻的溢出判断毫无意义。
+     */
+    if (next && state.svg) updateClipped();
     /**
      * ⭐ **懒渲染**：折叠状态下根本不调 `mermaid.render()`。
      * 实测意义：一个图 100-180ms，一屏 10 张折叠图能省 1-2 秒。

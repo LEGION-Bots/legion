@@ -790,16 +790,35 @@
   background: var(--accent-soft);
 }
 
+/**
+ * 图卡片的 body。
+ *
+ * ## 高度策略（煊 2026-11-14 定的）
+ *
+ * > 没关系不用全显示，显示顶部 300px，宽度缩小放得下，
+ * > 然后下方加个阴影渐变提示用户下面还有就行了，他自己点开看。
+ *
+ * ```
+ * max-height: 300px   ← 由 JS 内联设置（FIGURE_HEIGHT，单一事实源）
+ * overflow: hidden    ← 超出部分裁掉
+ * ↑ 从**顶部**开始裁，不是居中裁
+ * ```
+ *
+ * ## ⚠️ 为什么**不能**用 flex 居中
+ *
+ * 之前这里是 `display:flex; align-items:center`。纵向长图（1:4 那种）
+ * 被塞进 300px 后，**上下两边都被裁掉一半** —— 煊看到的就是
+ * 「只剩中间两个框，上下都看不见」。
+ *
+ * ⇒ 改成**普通块级流式布局**：内容从顶部排，矮图 body 自己收缩到内容高度
+ *    （不需要居中），高图从第 300px 处被裁掉。
+ *
+ * ## 底部渐隐
+ *
+ * 见 `[data-clipped]::after` —— 只有**真的溢出**时才出现（JS 判断）。
+ * 它是「下面还有内容」的唯一提示，所以不能省。
+ */
 .lg-figure-body {
-  /**
-   * ⚠️ 高度用 `max-height`（由 JS 内联设置 `FIGURE_HEIGHT`），**不是固定高度**。
-   *
-   * 内联 SVG 之后浏览器知道图的真实比例 ⇒ 让它自己长得刚刚好，
-   * 只有极端高的图才被 `max-height` 截住。
-   *
-   * （iframe 时代必须给死高度 —— 它不会量内容，于是扁图四周一大片空白。
-   *   这是内联方案白送的好处。）
-   */
   position: relative;
   background: var(--card);
   border-top: 1px solid var(--border-soft);
@@ -809,9 +828,43 @@
    * 不留就会看起来被切掉一截。
    */
   padding: var(--sp-2);
-  display: flex;
-  align-items: center;
-  justify-content: center;
+}
+
+/**
+ * ⭐ **裁切提示：底部渐隐**。只在 `data-clipped` 存在时出现。
+ *
+ * ## 为什么需要它（煊的原话）
+ *
+ * > 然后下方加个阴影渐变提示用户下面还有就行了
+ *
+ * 没有它的话，用户看到一张「下边缘被硬切掉」的图，第一反应是
+ * **「这图是不是坏了」**，而不是「下面还有，我该点开」。
+ *
+ * ## 实现要点
+ *
+ * · `pointer-events: none` —— 只是个视觉提示，不能挡住点全屏
+ * · 渐变色用 `--card`（卡片背景），所以浅色/深色都自动正确
+ * · 高度 `3rem`：太薄看着像阴影，太厚会盖掉内容
+ */
+.lg-figure-body[data-clipped]::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 3rem;
+  pointer-events: none;
+  /*
+   * ⚠️ 从 `transparent` 直接到 `--card` 会有「灰带」感（transparent 是
+   * rgba(0,0,0,0)，在浅色底上渐变过程偏灰）。用一个中间点压一下，
+   * 保证过渡是「背景色逐渐变实」而不是「蒙一层灰」。
+   */
+  background: linear-gradient(
+    to bottom,
+    color-mix(in oklab, var(--card) 0%, transparent) 0%,
+    color-mix(in oklab, var(--card) 65%, transparent) 55%,
+    var(--card) 100%
+  );
 }
 
 /**
@@ -834,7 +887,30 @@
   display: block;
   width: 100%;
   height: auto;
-  max-height: 100%;
+  /**
+   * ⚠️⚠️ **这里不设 `max-height`**（2026-11-14 定的）。
+   *
+   * ## 曾经踩过的两个坑（都别再踩回去）
+   *
+   * ① 写过 `max-height: 100%` —— `.lg-figure-body` 只有 `max-height`
+   *    没有确定 `height`，**百分比无法解析，等于没写**。纵向长图于是
+   *    按宽度算出真实高度，被 `overflow:hidden` 从**上下两边**裁掉。
+   *
+   * ② 改成 `max-height: var(--figure-max-h)`（具体 300px）能「完整缩小
+   *    显示」，但实测纵向图（viewBox 262×1140）只渲染成 **69×300**，
+   *    缩放剩 26%，**字根本看不清**。
+   *
+   * ## 现在的做法
+   *
+   * 煊：「不用全显示，显示顶部 300px，宽度缩小放得下，下方加渐变提示」。
+   *
+   * ⇒ 这里**只管宽度**（`width:100%; height:auto` 按 viewBox 比例算高度），
+   *    高度**不设上限**；裁切交给父级的 `max-height` + `overflow:hidden`
+   *    （从顶部裁）。溢出时父级会有底部渐隐提示（`[data-clipped]::after`）。
+   *
+   * ⭐ 判据：**看得清一部分 + 明确提示「还有」** 优于
+   *    **全部塞进来但全都看不清**。
+   */
   /*
    * ⚠️ 不能 overflow:hidden —— mermaid 的箭头/阴影会画到 viewBox 外面
    * （它给 `<svg>` 设了 `overflow="visible"`），裁掉就少一块。
