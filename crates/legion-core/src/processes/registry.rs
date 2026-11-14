@@ -35,13 +35,15 @@
 //!
 //! 壳只准调 [`close_all`]（壳归壳）。
 //!
-//! ## ⚠️ 阶段 ① 的状态
+//! ## 消费者
 //!
-//! 本文件**完整可用**，但现在**没有消费者**（bash 在阶段 ② 接）。
-//! `#[allow(dead_code)]` 是**暂时的** —— 阶段 ② 接上之后就该删掉。
-//! 留一个显眼的标记，免得住进永久豁免。
-
-#![allow(dead_code)] // ← 阶段 ② 接上 bash 之后删掉这一行
+//! `bash` 的后台模式（`legion-ides` 的 `BashTool::spawn_background`，
+//! issue #495 阶段 ②）。
+//!
+//! ⚠️ 阶段 ① 里这里挂过一行 `#![allow(dead_code)]`（那时没有消费者），
+//! **阶段 ② 已经删掉了** —— 现在 `register` / `list` / `get` / `count` /
+//! `stop` / `close_all` 都有真实调用点。留着 `allow` 会让「死的代码」
+//! 再也长不出警告。
 
 use std::process::Child;
 use std::sync::atomic::{AtomicU64, Ordering};

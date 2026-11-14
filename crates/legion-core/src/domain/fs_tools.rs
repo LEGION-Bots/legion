@@ -220,7 +220,9 @@ fn bash() -> ToolDescriptor {
 · ⭐ **返回里有 `shellHint`** —— 它告诉你这条命令实际由哪个 shell 跑（`bash (/bin/bash)` / `pwsh` / `cmd` …）。
   **写命令前先看它**：`bash` / `zsh` 写 `export FOO=1`、`cmd` 写 `set FOO=1`、`pwsh` 写 `$env:FOO=1`；
   管道和引号规则也不同。**别假设是 bash** —— 三个平台的默认值不一样，而且用户可能覆盖。
-· ⚠️ `timeout_secs` 别给超大值 —— 卡住的命令会白占你一整轮；`stdout` 截断到 32KB"#
+· ⭐ **长任务用 `background: true`** —— 后台跑、立刻回 `id`+`pid`，不阻塞这一轮。
+  ⚠️ 看不到输出，也不受 `timeout_secs` 管；要停掉它用 `process_stop`。
+· ⚠️ `timeout_secs` 别给超大值；`stdout` 截断到 32KB"#
                 .to_string(),
         ),
         input_schema: Some(serde_json::json!({
@@ -238,7 +240,12 @@ fn bash() -> ToolDescriptor {
                 "timeout_secs": {
                     "type": "integer",
                     "default": 120,
-                    "description": "超时秒数。长任务给大一点，但别给超大值。"
+                    "description": "超时秒数。长任务给大一点，但别给超大值。⚠️ 后台模式（background: true）忽略这个参数。"
+                },
+                "background": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "⭐ 起在后台、立刻返回 handle（id + pid），不阻塞当前轮。\n长任务（dev server / build / watch）用这个。⚠️ 后台模式看不到输出，也不受 timeout_secs 约束。"
                 }
             },
             "required": ["command"]
