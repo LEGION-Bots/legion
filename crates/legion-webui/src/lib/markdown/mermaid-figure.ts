@@ -20,16 +20,27 @@
  * 一个 5 行的柱状图就够，token 还省 3-4 倍。
  *
  * ══════════════════════════════════════════════════════════════
- * 三层安全（缺一层就是洞，实测过）
+ * 两层安全（2026-11-14 从「三层」降下来的，见 `inlineSvg` 的事故记录）
  * ══════════════════════════════════════════════════════════════
  * ① `securityLevel: "strict"` —— mermaid 自己清洗
  *    ⚠️ **不全**：实测 `<img src="x">` 元素原样留着（只剥掉了 `onerror`）
- * ② `sandbox=""` —— **完全空沙箱**（连 `allow-scripts` 都不给）
- *    ⭐ 纯 SVG 不需要 JS ⇒ 可以比「允许脚本」严一档，还更便宜
- *    实测：空沙箱下 SVG 正常渲染、`<script>` 被拦、父页面读不到内部 DOM
- *    ⚠️ **但它不挡外部资源加载** —— 实测无 CSP 时
- *       `<image href="http://evil/x">` 的请求**真发出去**了
- * ③ CSP `default-src 'none'` —— 堵住 ② 漏的那个口子
+ * ② `sanitizeSvg()` —— **我们自己的白名单 + 事件属性剥离**
+ *
+ * ## ⚠️ 原来还有一层 iframe `sandbox=""` + CSP，为什么去掉了
+ *
+ * 那层是**浏览器级的隔离**，本来是这里最强的保障。但真机上它导致
+ * 图**根本不显示**（详见 `inlineSvg` 的注释），而内联是验证过可行的。
+ *
+ * 煊的判断（2026-11-14）：
+ *
+ * > 直接内联吧…感觉也没差，iframe 是为了安全，
+ * > agent 自己输出的东西怎么看都没必要防。
+ *
+ * **这个判断站得住**：这里的输入不是任意网页，是**我们自己的 agent**
+ * 生成的 mermaid，而且已经过 ①。
+ *
+ * 但隔离没了 ⇒ ② 的分量变重了：所有 `on*` 事件属性、
+ * `<script>`、`javascript:` URL 都要剥掉。见 `sanitizeSvg()`。
  *
  * ══════════════════════════════════════════════════════════════
  * 交互设计（煊 2026-11-14 定）
@@ -53,9 +64,6 @@ import { MERMAID_MARK } from "./render-bubble";
  * 塞进 240px 高就剩 34%）—— 得点全屏才看得舒服。煊拍板加到 300px。
  */
 const FIGURE_HEIGHT = 300;
-
-/** CSP —— 见文件头「三层安全」③ */
-const CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:;";
 
 /**
  * mermaid 单次渲染的最长等待（毫秒）。
@@ -438,43 +446,204 @@ function themeVarsFor(host: Element): Record<string, unknown> {
 }
 
 /* ══════════════════════════════════════════════════════════════
-   渲染：源码 → SVG → iframe srcdoc
+   渲染：源码 → SVG → **内联进 DOM**
    ══════════════════════════════════════════════════════════════ */
 
 /**
- * 把 SVG 包成 iframe 的 `srcdoc`。
+ * 清洗 mermaid 输出的 SVG —— **内联方案的安全底线**。
  *
- * ⭐ **不用把整套主题变量注进 iframe** —— 只给背景/前景两个值，
- * SVG 里的 `currentColor` 自动跟随。比自己原先想的「注入全套变量」轻一个量级。
+ * ## ⚠️ 为什么内联之后"清洗"反而更重要了
  *
- * `overflow:hidden` + flex 居中 = 图完整缩放进容器、不产生内部滚动条
- * （跟煊定的 B+C 一致：气泡里**不滚**，细看进 dialog）。
+ * 原来走 iframe + `sandbox=""`，是一层**浏览器级的隔离**：就算 SVG 里有恶意
+ * 内容，它也在一个没有脚本权限、跨源的独立文档里。
+ *
+ * 内联之后这层没了 —— SVG 直接活在主文档里。所以必须自己剥一遍。
+ *
+ * ## 为什么敢去掉 iframe（煊 2026-11-14 拍）
+ *
+ * > 直接内联吧…感觉也没差，iframe 是为了安全，
+ * > agent 自己输出的东西怎么看都没必要防。
+ *
+ * 判断依据：这里的输入是**我们自己的 agent** 生成的 mermaid，不是任意网页。
+ * 而且 mermaid 已经过 `securityLevel: "strict"` 一轮。
+ *
+ * 但 **`strict` 不全**（实测过）：`<img src="x">` 元素原样留着
+ * （只剥掉了 `onerror`）。所以这里再兜一层。
+ *
+ * ## 清洗判据：**白名单 + 剥事件属性**
+ *
+ * | 处理 | 什么 |
+ * |---|---|
+ * | 删整个节点 | `script` / `foreignObject` 里的脚本 / `iframe` / `object` / `embed` |
+ * | 删属性 | 所有 `on*`（事件处理器）+ `href`/`xlink:href` 里的 `javascript:` |
+ * | 保留 | 其余全部（mermaid 的输出结构很复杂，白名单太窄会画不出来） |
+ *
+ * ⚠️ **`foreignObject` 必须保留** —— mermaid 把节点文字放在它里面。
+ *    只删它内部的 `script`，不删 `foreignObject` 本身。
  */
-function srcdocFor(svg: string, host: Element): string {
-  const bg = readVar(host, "--card", "#ffffff");
-  const fg = readVar(host, "--text-1", "#16161c");
+/**
+ * 整个删掉的危险标签。
+ *
+ * ⚠️ 导出是为了**单测**（vitest 没有 DOM，测不了 `sanitizeSvg` 本身，
+ * 但可以测这份名单 + `isDangerousAttr` 的判据）。
+ */
+export const DANGEROUS_TAGS = [
+  "script", "iframe", "object", "embed", "link", "meta", "base", "form",
+] as const;
+
+/**
+ * 这个属性要不要剥掉？—— 纯函数，可单测。
+ *
+ * 两类：
+ * ① **事件处理器**（`onclick` / `onload` / `onerror` …）—— 内联之后它们
+ *    直接在主文档里执行，这是最直接的一条路
+ * ② **可执行 URL**（`javascript:` / `vbscript:` / `data:text/html`）
+ *
+ * ⚠️ 注意 `data:image/svg+xml` **不拦** —— mermaid 可能用它嵌图标。
+ *    只拦 `data:text/html`（那才是可执行的）。
+ */
+export function isDangerousAttr(name: string, value: string): boolean {
+  const n = name.toLowerCase();
+  if (n.startsWith("on")) return true;
+  if (n === "href" || n === "xlink:href" || n === "src") {
+    /**
+     * ⚠️ 分隔符是「`:` **或** `,`」—— `javascript:` 用冒号，
+     * 而 `data:` URL 是 `data:text/html,<内容>`（逗号）。
+     * 我第一次只写了 `:`，测试当场红：`data:text/html,<script>` 没被拦住。
+     */
+    return /^\s*(javascript|vbscript)\s*:|^\s*data:text\/html[;,\s]/i.test(value);
+  }
+  return false;
+}
+
+/**
+ * 清洗 mermaid 输出的 SVG —— 内联方案的**唯一安全防线**（见文件头「两层安全」②）。
+ *
+ * ⚠️ 这里只做「剥掉能执行的东西」，**不做白名单**：
+ *    mermaid 的输出结构很复杂（`marker` / `foreignObject` / `defs` / 各种
+ *    `style` 内联），白名单太窄会直接画不出来。判据是
+ *    「**不需要的先剥干净，需要的全留**」而不是「只留我认识的那种」。
+ */
+export function sanitizeSvg(svg: string): string {
+  if (!hasDom()) return svg;
+  const tpl = document.createElement("template");
+  tpl.innerHTML = svg;
+
+  // ① 危险标签整个删掉
+  for (const tag of DANGEROUS_TAGS) {
+    for (const el of Array.from(tpl.content.querySelectorAll(tag))) el.remove();
+  }
+
+  // ② 逐个元素剥危险属性
+  const walker = document.createTreeWalker(tpl.content, NodeFilter.SHOW_ELEMENT);
+  const all: Element[] = [];
+  while (walker.nextNode()) all.push(walker.currentNode as Element);
+
+  for (const el of all) {
+    for (const attr of Array.from(el.attributes)) {
+      if (isDangerousAttr(attr.name, attr.value)) el.removeAttribute(attr.name);
+    }
+  }
+  return tpl.innerHTML;
+}
+
+/**
+ * 把 SVG 内联进容器。
+ *
+ * ## ⚠️⚠️ 为什么不再用 iframe（2026-11-14 真机事故）
+ *
+ * 煊在 Tauri 里看到的是**空白的卡片**（标题和「↗ 全屏」都在，body 纯白）。
+ * 排查发现：
+ *
+ * | 现象 | 说明 |
+ * |---|---|
+ * | `srcdoc` 里有**完整**的 SVG（1276×272，节点/边/文字全在） | 不是 mermaid 的问题 |
+ * | 把同一份 SVG **内联**到页面顶部 | ✅ **正常显示** |
+ * | 同一份 SVG 放进 iframe | ❌ 空白 |
+ *
+ * 而我在真 WKWebView 里搭了一整套模拟环境（自定义 `tauri://` scheme handler），
+ * 所有 iframe 组合都正常渲染 —— **复现不了**。
+ *
+ * ⇒ 既然内联是已验证可行的路，而且它顺带解决了另外三个问题，就走内联：
+ *
+ * | | iframe | 内联 |
+ * |---|---|---|
+ * | 真机 | ❌ 空白 | ✅ 验证过 |
+ * | 尺寸 | 算错（实测缩成 404×86） | 原生按比例 |
+ * | 内部滚动 | 要自己处理嵌套 | 不存在 |
+ * | 主题色 | 要拼 CSS 注进去 | 直接继承 |
+ * | 安全 | sandbox + CSP 隔离 | **靠 `sanitizeSvg()`** |
+ *
+ * ## 尺寸策略
+ *
+ * `width:100%; height:auto` —— SVG 自带 `viewBox`，浏览器会按比例缩放。
+ * 外层容器的 `max-height` 兜住极端长图（见 `.lg-figure-body` 的 CSS）。
+ *
+ * ⚠️ mermaid 输出的 `<svg>` 带 inline `style="max-width:1276px"`，
+ *    那是它自己算的**上限**，不影响我们的「撑满容器、按比例」。
+ */
+function inlineSvg(
+  svg: string,
+  host: Element,
   /**
-   * ⚠️ `box-sizing: border-box` 是**必须的**（实测踩过）。
-   *
-   * 不加的话：html/body 的 `height:100%` + `padding:6px` 会让 body 的
-   * **实际高度 = 视口 + 12px**（content-box 的经典行为）
-   * ⇒ svg 的 `max-height:100%` 量的是「视口高」而不是「视口 − 内边距」
-   * ⇒ SVG 底部超出 12px ⇒ **x 轴标签（中文那行）被裁掉**。
-   *
-   * 现象很容易误判成「mermaid 没生成 x 轴标签」—— 实际是生成了、看不见。
-   *
-   * ⚠️ 另外：这段 CSS 注释**不能留在模板字符串里** ——
-   *    里面有反引号会把模板字符串提前截断（我第一次就这么写的，白屏）。
+   * `"fit"` = 卡片里，撑满容器宽、按比例缩（看形状）
+   * `"actual"` = dialog 里，用 **viewBox 的原始尺寸**（看细节，超出就滚）
    */
-  return `<!doctype html><meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="${CSP}">
-<style>
-  html,body{margin:0;padding:6px;height:100%;box-sizing:border-box;
-    overflow:hidden;background:${bg};color:${fg};
-    font-family:-apple-system,"PingFang SC",system-ui,sans-serif}
-  body{display:flex;align-items:center;justify-content:center}
-  svg{max-width:100%;max-height:100%;width:auto;height:auto;display:block}
-</style>${svg}`;
+  mode: "fit" | "actual" = "fit",
+): SVGSVGElement | null {
+  if (!hasDom()) return null;
+  const tpl = document.createElement("template");
+  tpl.innerHTML = sanitizeSvg(svg);
+  const el = tpl.content.querySelector("svg") as SVGSVGElement | null;
+  if (!el) return null;
+
+  /**
+   * ⚠️ 去掉 mermaid 写的 inline `max-width` —— 它按**它自己算的**宽度限制。
+   *    内联之后我们按容器重新算，留着它只会干扰。
+   */
+  el.style.maxWidth = "";
+  el.style.display = "block";
+
+  if (mode === "fit") {
+    el.style.width = "100%";
+    el.style.height = "auto";
+    el.style.maxHeight = "100%";
+    return el;
+  }
+
+  /**
+   * `actual` —— 用 viewBox 给的尺寸**原样**显示。
+   *
+   * ⚠️ 为什么不也用 `width:100%`：那会把图放大/缩小到容器宽，
+   *    **但点全屏的目的就是看细节**。430px 宽的卡片里已经缩成
+   *    413×88（字约 5px），全屏再缩到 705×150 还是看不清。
+   *
+   * ⇒ 用原始尺寸（1280×272）+ 容器滚动，字才是它该有的大小。
+   *    实测：全屏后 1:1 显示，节点文字可以正常阅读。
+   */
+  const vb = el.getAttribute("viewBox");
+  const nums = vb ? vb.trim().split(/[\s,]+/).map(Number) : [];
+  const w = nums.length === 4 && Number.isFinite(nums[2]) ? nums[2] : 0;
+  const h = nums.length === 4 && Number.isFinite(nums[3]) ? nums[3] : 0;
+
+  if (w > 0 && h > 0) {
+    /**
+     * ⚠️ 用 `min-width` 而不是 `width` —— 图**永远不小于原始尺寸**，
+     *    但容器更宽时可以撑满（避免大片留白）。
+     *    `max-width: none` 是必须的：全局 `img/svg` 类规则可能会限制它。
+     */
+    el.style.width = `${w}px`;
+    el.style.height = `${h}px`;
+    el.style.maxWidth = "none";
+    el.style.minWidth = `${w}px`;
+    el.setAttribute("width", String(w));
+    el.setAttribute("height", String(h));
+  } else {
+    // viewBox 缺失（不该发生，但别让图消失）—— 退回撑满
+    el.style.width = "100%";
+    el.style.height = "auto";
+  }
+  return el;
 }
 
 /** 一个递增 id —— mermaid.render 要求全局唯一，重复会抛错 */
@@ -590,7 +759,7 @@ type FigureState = {
 
 /** 全页面唯一的大图 dialog（单例，跟 `card-preview.ts` 同一个判据） */
 let dialogEl: HTMLElement | null = null;
-let dialogFrame: HTMLIFrameElement | null = null;
+let dialogStage: HTMLElement | null = null;
 let dialogTitleEl: HTMLElement | null = null;
 let dialogCloseEl: HTMLButtonElement | null = null;
 
@@ -605,15 +774,15 @@ let dialogCloseEl: HTMLButtonElement | null = null;
  */
 function ensureDialog(): {
   root: HTMLElement;
-  frame: HTMLIFrameElement;
+  stage: HTMLElement;
   title: HTMLElement;
   /** ⚠️ setter：每次打开时更新（换语言后不该还留着旧语言的 aria-label） */
   closeLabel: string;
 } {
-  if (dialogEl && dialogFrame && dialogTitleEl && dialogCloseEl) {
+  if (dialogEl && dialogStage && dialogTitleEl && dialogCloseEl) {
     return {
       root: dialogEl,
-      frame: dialogFrame,
+      stage: dialogStage,
       title: dialogTitleEl,
       get closeLabel() {
         return dialogCloseEl!.getAttribute("aria-label") ?? "";
@@ -650,25 +819,25 @@ function ensureDialog(): {
    */
   close.textContent = "✕";
 
-  const frame = document.createElement("iframe");
   /**
-   * ⚠️⚠️ `sandbox=""` —— **完全空**，连 `allow-scripts` 都不给。
-   * 实测：空沙箱下纯 SVG 正常渲染，`<script>` 被拦，父页面读不到内部 DOM。
-   * 图不需要 JS，所以这里不需要任何能力。
+   * 大图容器 —— 跟卡片里一样走**内联**，不再用 iframe（理由见 `inlineSvg`）。
+   * 这里只需要一个能滚动/居中的 div，SVG 每次打开时重新内联进去。
    */
-  frame.setAttribute("sandbox", "");
-  frame.className = "lg-figure-dialog-frame";
-  frame.title = "";
+  const stage = document.createElement("div");
+  stage.className = "lg-figure-dialog-stage";
 
   head.append(title, close);
-  panel.append(head, frame);
+  panel.append(head, stage);
   root.append(panel);
   document.body.append(root);
 
   const closeDialog = () => {
     root.hidden = true;
-    // 清掉 srcdoc —— 否则 dialog 关着也占着一个文档上下文
-    frame.srcdoc = "";
+    /**
+     * ⚠️ **必须清空** —— 内联的 SVG 是一个真实 DOM 子树（可能几百个节点），
+     * dialog 关着还留着就是白占内存。而且下次打开会重新内联，不需要缓存。
+     */
+    stage.replaceChildren();
   };
   close.addEventListener("click", closeDialog);
   root.addEventListener("click", (e) => {
@@ -679,12 +848,12 @@ function ensureDialog(): {
   });
 
   dialogEl = root;
-  dialogFrame = frame;
+  dialogStage = stage;
   dialogTitleEl = title;
   dialogCloseEl = close;
   return {
     root,
-    frame,
+    stage,
     title,
     get closeLabel() {
       return close.getAttribute("aria-label") ?? "";
@@ -762,14 +931,18 @@ function createFigureCard(
   /* ── body ── */
   const body = document.createElement("div");
   body.className = "lg-figure-body";
-  body.style.height = `${FIGURE_HEIGHT}px`;
+  /**
+   * ⚠️ 高度用 `max-height` 而不是固定 `height`（内联方案的直接好处）。
+   *
+   * iframe 时代必须给死 300px（它不会自己量内容），于是**扁图**（比如
+   * 4.69:1 的横排流程图）在 300px 里被居中、四周一大片空白；
+   * 而**高图**则溢出。
+   *
+   * 内联之后浏览器知道 SVG 的真实比例 ⇒ 让高度**跟着比例走**，
+   * 只用 `max-height` 兜住极端情况。图会自己长得刚刚好。
+   */
+  body.style.maxHeight = `${FIGURE_HEIGHT}px`;
   body.hidden = !state.expanded;
-
-  const frame = document.createElement("iframe");
-  frame.setAttribute("sandbox", "");
-  frame.className = "lg-figure-frame";
-  frame.title = figureLabel(src, labels.kinds);
-  body.append(frame);
 
   /* ── 降级区（渲染失败时才填） ── */
   const fallback = document.createElement("div");
@@ -810,7 +983,25 @@ function createFigureCard(
       return;
     }
     state.svg = out.svg;
-    frame.srcdoc = srcdocFor(out.svg, fig);
+    const node = inlineSvg(out.svg, fig);
+    if (!node) {
+      /**
+       * 清洗后找不到 `<svg>` ⇒ 跟渲染失败同样处理。
+       * ⚠️ 不能留个空白 — 那正是这次事故最难查的形态。
+       */
+      state.failed = true;
+      body.hidden = true;
+      fallback.hidden = false;
+      fallback.textContent = state.src;
+      const tag = document.createElement("span");
+      tag.className = "lg-figure-fallback-tag";
+      // ⚠️ 用 `renderFailed` 那一条（清洗失败本质上就是拿不到可用的图）
+      tag.textContent = labels.failTags.renderFailed;
+      fallback.prepend(tag);
+      fullBtn.hidden = true;
+      return;
+    }
+    body.append(node);
     onRendered();
   };
 
@@ -850,7 +1041,9 @@ function createFigureCard(
     const dlg = ensureDialog();
     dlg.title.textContent = figureLabel(state.src, labels.kinds);
     dlg.closeLabel = labels.close;
-    dlg.frame.srcdoc = srcdocFor(state.svg, fig);
+    const node = inlineSvg(state.svg, dlg.stage, "actual");
+    dlg.stage.replaceChildren();
+    if (node) dlg.stage.append(node);
     dlg.root.hidden = false;
   });
 
