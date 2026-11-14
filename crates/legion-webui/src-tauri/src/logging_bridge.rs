@@ -247,16 +247,43 @@ mod startup_fields_tests {
     use super::*;
     use std::path::Path;
 
+    /// 假装的 home —— **两边平台都用同一个字面量**，因为这里只关心「怎么拼」，
+    /// 不关心「具体在哪」。
+    fn home() -> &'static Path {
+        Path::new("/home/tester")
+    }
+
+    /// ⚠️ **期望值必须由 `Path::join` 算出来，不能手写字符串**（issue #282）
+    ///
+    /// 原来这里是：
+    ///
+    /// ```rust,ignore
+    /// assert_eq!(f["dataRoot"], serde_json::json!("/home/tester/.legion"));
+    /// ```
+    ///
+    /// 在 Linux 上恰好对；**在 Windows 上必红**：
+    ///
+    /// ```text
+    /// left : "/home/tester\\.legion"      ← 产品 join 出来的（Windows 分隔符）
+    /// right: "/home/tester/.legion"       ← 测试手写的（POSIX 分隔符）
+    /// ```
+    ///
+    /// ⇒ 病根是**同一份逻辑写了两份**：产品用 `Path::join`（对），
+    ///    测试用手写字符串（硬编码了分隔符）。判据：**路径别用字符串拼，让 `Path` 算。**
+    fn as_json(p: &Path) -> serde_json::Value {
+        serde_json::json!(p.display().to_string())
+    }
+
     /// ⭐ `session_start` 必须带**数据根**。
     ///
     /// 这条守的是「打包版没有 stderr」那个坑（2026-11-04 dmg 装验撞出来的）：
     /// 排查线索只落在 stderr 上 = 打包版里不存在。
     #[test]
     fn carries_data_root() {
-        let roots = Roots::from_home(Path::new("/home/tester"));
+        let roots = Roots::from_home(home());
         let f = startup_fields(&roots);
 
-        assert_eq!(f["dataRoot"], serde_json::json!("/home/tester/.legion"));
+        assert_eq!(f["dataRoot"], as_json(&home().join(".legion")));
     }
 
     /// ⭐ 也要带**产出区** —— 它跟数据根可以不是同一个地方。
@@ -264,12 +291,12 @@ mod startup_fields_tests {
     /// 只说一个会让人以为它们还在一起（设了 `LEGION_HOME` 时就不是了）。
     #[test]
     fn carries_output_too() {
-        let roots = Roots::from_home(Path::new("/home/tester"));
+        let roots = Roots::from_home(home());
         let f = startup_fields(&roots);
 
         assert_eq!(
             f["output"],
-            serde_json::json!("/home/tester/Documents/legion_home")
+            as_json(&home().join("Documents").join("legion_home"))
         );
     }
 
@@ -279,16 +306,15 @@ mod startup_fields_tests {
     /// 「这次是隔离跑的」还是「跟真库共用的」。
     #[test]
     fn override_is_visible_in_the_log() {
-        let roots = Roots::from_home_with_data(
-            Path::new("/home/tester"),
-            Some(Path::new("/tmp/legion-dev")),
-        );
+        // LEGION_HOME 覆盖用的路径也走 `Path`，理由同上（别手写分隔符）
+        let overridden = Path::new("/tmp/legion-dev");
+        let roots = Roots::from_home_with_data(home(), Some(overridden));
         let f = startup_fields(&roots);
 
-        assert_eq!(f["dataRoot"], serde_json::json!("/tmp/legion-dev"));
+        assert_eq!(f["dataRoot"], as_json(overridden));
         assert_eq!(
             f["output"],
-            serde_json::json!("/home/tester/Documents/legion_home"),
+            as_json(&home().join("Documents").join("legion_home")),
             "产出区不该跟着搬家"
         );
     }

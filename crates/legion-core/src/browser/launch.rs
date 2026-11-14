@@ -775,9 +775,20 @@ pub(super) fn file_url_to_path(url: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::build_args;
-    use crate::browser::{BrowserError, BrowserSpec, OpenOptions};
+    // ⚠️ 这两个只有 **unix-only 测试**用（那些测试都用 `#!/bin/sh` 假脚本）。
+    //    门控跟着调用点走 —— 否则 Windows 上 `cargo clippy -D warnings` 报
+    //    `unused imports`，而 CI 只跑 Linux 永远看不见（issue #282 记的第 N 个实例）。
+    //
+    // ⚠️ **`OpenOptions` 不在里面**：它有跨平台的使用点（`build_args` 那组测试），
+    //    一起门控会 `cannot find type OpenOptions` —— 实测踩过（2026-11-14）。
+    use crate::browser::OpenOptions;
+    #[cfg(unix)]
+    use crate::browser::{BrowserError, BrowserSpec};
     use std::path::Path;
-    use std::time::{Duration, Instant};
+    // `Duration` 是**跨平台**的（#460 的并发端口测试要用它 sleep）。
+    use std::time::Duration;
+    #[cfg(unix)]
+    use std::time::Instant;
 
     fn profile() -> &'static Path {
         Path::new("/tmp/legion-test-profile")
@@ -787,6 +798,8 @@ mod tests {
     // #385：启动失败必须说真原因（2026-11-11）
     // ═══════════════════════════════════════════════════════════════
 
+    /// 测试用临时目录。⚠️ **只在 unix 上编** —— 见下面 `fake_browser` 的说明。
+    #[cfg(unix)]
     fn tempdir(tag: &str) -> std::path::PathBuf {
         let d = std::env::temp_dir().join(format!("legion-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
@@ -869,27 +882,66 @@ mod tests {
         }
     }
 
-    /// ⭐ **租约 drop 之后端口必须能再发出去**（否则 100 个端口用完就废了）。
-    ///
-    /// 这条防的是「修 TOCTOU 修过头」：把端口永久占住，跑几十次就
-    /// 「端口全被占用」。`open()` 有多条提前返回路径，靠纪律释放不住，
-    /// 所以必须是 `Drop` —— 这条测试就是验 `Drop` 真的在起作用。
-    #[test]
-    fn 租约_drop_之后端口能再分配() {
-        let p1 = {
-            let lease = super::find_free_port().expect("第一次要端口");
-            lease.port()
-        }; // lease 在这里 drop ⇒ 端口被放回
+    /// `PORT_RESERVED` 里有没有这个端口（锁中毒也读得出来）。
+    fn reserved(port: u16) -> bool {
+        let g = super::PORT_RESERVED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        g.as_ref().is_some_and(|s| s.contains(&port))
+    }
 
-        let lease2 = super::find_free_port().expect("第二次要端口");
-        assert_eq!(
-            lease2.port(),
-            p1,
-            "端口 drop 之后应当能被重新分配 —— 否则跑几十次就『全被占用』"
+    /// ⭐ 租约 drop ⇒ 端口**从池里摘掉**（否则跑几十次就「端口全被占用」）。
+    ///
+    /// ## 为什么直接查 `PORT_RESERVED` 而不是「再要一次端口看是不是同一个」
+    ///
+    /// 第一版就是这么写的，**在全量并行下 flaky**（实测 `cargo test --workspace`
+    /// 抓到 `租约_drop_之后端口能再分配` 失败）：
+    ///
+    /// ```rust,ignore
+    /// let p1 = { let l = find_free_port()?; l.port() };   // drop
+    /// assert_eq!(find_free_port()?.port(), p1);           // ← 错在这里
+    /// ```
+    ///
+    /// 并发时别的线程可能**先一步拿走** `p1`，或者**真的 bind 住**了它
+    /// ⇒ 断言失败，但代码是对的。**这在测「别人别抢先」，不是在测 `Drop`。**
+    ///
+    /// ⇒ 判据：**要验的是状态（池里有没有），不是行为（下一次拿到啥）。**
+    ///    状态不受并发时序影响，行为会。
+    #[test]
+    fn 租约_drop_之后端口从池里摘掉() {
+        let (port, was_reserved) = {
+            let lease = super::find_free_port().expect("要端口");
+            let p = lease.port();
+            (p, reserved(p))
+        }; // lease 在这里 drop ⇒ 应当从池里摘掉
+
+        assert!(
+            was_reserved,
+            "拿着租约期间端口必须在池里 —— 否则别处会重复分配"
+        );
+        assert!(
+            !reserved(port),
+            "租约 drop 之后端口 {port} 还在池里 —— 跑几十次就『端口全被占用』"
         );
     }
 
     /// 造一个「假浏览器」：行为由脚本决定（真 spawn，不是 mock）。
+    ///
+    /// ⚠️ **只在 unix 上编** —— 它写的是 `#!/bin/sh` 脚本。
+    ///
+    /// ## 这**不是**「门控掉 ⇒ 没人站岗」，两件事要分清
+    ///
+    /// | | 是什么 | 该不该门控 |
+    /// |---|---|---|
+    /// | **helper**（本函数 / `tempdir`） | 造夹具的工具，只对 unix 脚本有意义 | ✅ 门控 = **让门控跟调用点一致** |
+    /// | **测试本身**（那 11 条 `#[cfg(unix)]`） | 真的回归判据 | ❌ 门控掉就变盲区 |
+    ///
+    /// 这里做的是前者：所有调用点已经全是 unix-only，helper 不门控只会让
+    /// Windows 上 `clippy -D warnings` 报 `never used`（而 CI 只跑 Linux，看不见）。
+    ///
+    /// ⚠️ 后者（那 11 条测试在 Windows 上不跑）仍然是**真缺口**，要补就得为
+    /// Windows 写 `.bat` 版假浏览器 —— 那是另一笔工作，别混在这个清理里。
+    #[cfg(unix)]
     fn fake_browser(script: &str) -> (std::path::PathBuf, std::path::PathBuf) {
         let base = tempdir("fake-browser");
         let path = base.join("fake-browser.sh");
