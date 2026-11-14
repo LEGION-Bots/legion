@@ -1076,3 +1076,13 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(test, windows))]
+mod windows_ci_probe {
+    /// 🧪 临时哨兵 —— 验证 `#[cfg(windows)]` 测试真的在 Windows CI 上跑。
+    /// 证明完立刻删。
+    #[test]
+    fn this_must_appear_in_windows_ci() {
+        panic!("哨兵：如果你在 Windows CI 日志里看到这行，说明 cfg(windows) 测试确实在跑");
+    }
+}
