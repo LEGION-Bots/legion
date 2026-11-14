@@ -1067,6 +1067,128 @@ pub fn configure_process_group(cmd: &mut std::process::Command) {
     }
 }
 
+/// ⭐ **硬杀一个「只知道 pid」的进程**（拿不到 `Child` / `ProcessGroup` 时用）。
+///
+/// ## 为什么需要它（issue #338）
+///
+/// [`ProcessGroup`] 要的是 `Child`（Windows 上必须拿**进程句柄**建 Job，
+/// 而 PID 不是 HANDLE）。但有些场景**只有 pid**：测试里从日志读出的 pid
+/// （server 是别人起的），或者跨过了持有 `Child` 的作用域。
+///
+/// ## ⚠️ 语义边界：**只杀这一个，不收进程树**
+///
+/// 收整棵树用 [`ProcessGroup::kill`]（unix=pgid、Windows=Job Object）。
+/// 本函数是「一个进程」的最后手段，**别拿它当 reap 用** —— 对 `npx` / `uvx`
+/// 这类 wrapper，杀壳会留孙进程（#385）。
+///
+/// ## 平台实现
+///
+/// | 平台 | 怎么做 | 为什么 |
+/// |---|---|---|
+/// | unix | `libc::kill(pid, SIGKILL)` | 系统调用，不派生进程 |
+/// | windows | `taskkill /F /PID` | 见下 |
+///
+/// ⚠️ **Windows 为什么用 `taskkill` 而不是 `windows_sys`**：本模块的先例是
+/// 「用安全封装的 crate，不手写 `windows_sys`」（见 `Cargo.toml` 里 `win32job`
+/// 的注释）。按 pid 杀单进程要 `OpenProcess` + `TerminateProcess` + 两个
+/// `CloseHandle`，约 15 行 unsafe，为它破先例不划算 —— 这个操作**不在热路径上**。
+///
+/// ⚠️ `taskkill` 的退出码坑（#338 记过）：**目标不存在时返回 `128`**，不是 0。
+/// ⇒ 返回 `Err` 时先看 [`pid_alive`]，别把「本来就没这个进程」当成失败。
+pub fn kill_pid_hard(pid: u32) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        // SAFETY: kill 一个整数没有内存安全含义；pid 不存在就是 ESRCH。
+        let rc = unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    }
+    #[cfg(windows)]
+    {
+        let out = std::process::Command::new("taskkill")
+            .args(["/F", "/PID", &pid.to_string()])
+            .output()?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            // 把 taskkill 的 stderr 带出来，否则调用方只看到「失败」两个字
+            let msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            Err(std::io::Error::other(format!(
+                "taskkill /F /PID {pid} 失败（退出码 {:?}）：{msg}",
+                out.status.code()
+            )))
+        }
+    }
+}
+
+/// 这个 pid 还活着吗 —— **僵尸算「不在了」**。
+///
+/// ## 「活着」的判据
+///
+/// | 状态 | 算活？ |
+/// |---|---|
+/// | 查不到 | ❌ |
+/// | 僵尸（unix `Z`，已死等父进程 reap） | ❌ ← 这条最容易搞错 |
+/// | 运行中 | ✅ |
+///
+/// ⚠️ unix 上**别用 `kill(pid, 0)` 实现它**：那个对僵尸返回成功。
+/// 实测见实现里的注释。
+///
+/// ## 什么时候用它 / 不用它
+///
+/// - 用它：只想问「这个 pid 还在不在」，手里**没有 `Child`**
+///   （与 [`kill_pid_hard`] 配对）
+/// - 不用它：有 `Child` ⇒ 用 `Child::try_wait()`（标准库，跨平台，还带退出码）
+///
+/// ⚠️ **两个平台都是起子进程查的**（unix `ps` / Windows `tasklist`，
+/// 实测 Windows 150~240ms），别放进高频轮询。测试里「杀完等它退」够用
+/// （通常 1~2 次就返回）。
+pub fn pid_alive(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        // ⚠️ **不能用 `kill(pid, 0)`** —— 它对**僵尸**照样返回成功。
+        //
+        // 实测（2026-11-14，WSL）：SIGKILL 之后父进程没 reap 时
+        //   `/proc/<pid>/stat` 的 state = `Z`（僵尸）
+        //   `os.kill(pid, 0)`        = 成功
+        // ⇒ 「已死但没回收」会被判成「活着」。
+        //
+        // 这正是本函数区分不了的那条语义：僵尸**不算活着**。
+        // 同一个坑在 `spawn::tests::really_alive` 里已经躲过一次（用 `ps -o stat=`）。
+        //
+        // ⚠️ 用 `ps` 而不是读 `/proc`：`/proc` 只有 Linux 有，macOS 要 `ps`。
+        //    为了「一份实现」选 `ps`（`-o stat=` GNU / BSD 都认）。
+        let Ok(out) = std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .output()
+        else {
+            return false;
+        };
+        let st = String::from_utf8_lossy(&out.stdout);
+        let st = st.trim();
+        // 查不到（空）⇒ 不存在；`Z` 开头 ⇒ 僵尸（已死，只等父进程 reap）
+        !st.is_empty() && !st.starts_with('Z')
+    }
+    #[cfg(windows)]
+    {
+        let Ok(out) = std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+            .output()
+        else {
+            // 查不出来就当「不在了」—— 调用方（等它退）会立刻继续，而不是卡满
+            // 整个超时。⚠️ 这是**有意的**取舍，不是吞错误：反向（当它还活着）
+            // 会让「等它退」白等 1 秒。
+            return false;
+        };
+        let text = String::from_utf8_lossy(&out.stdout);
+        // 没有匹配时 tasklist 输出 `INFO: No tasks are running which match...`
+        !text.contains("INFO:") && text.contains(&pid.to_string())
+    }
+}
+
 // ⚠️ **没有** `tokio::process::Command` 版本 —— 不是漏了。
 //
 // `legion-core` 故意不引 tokio（契约是纯同步的，桥只存在于适配层）。
