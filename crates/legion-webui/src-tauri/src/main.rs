@@ -15,7 +15,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use legion_core::domain::mcp::McpServerStatus;
+use legion_core::domain::mcp::{McpServerStatus, McpTransport};
 use legion_core::{
     default_profiles_root, AgentProfile, Db, FsProfileStore, McpManager, McpServerConfig,
     PlatformToolset, ProfileStore,
@@ -37,6 +37,12 @@ use legion_core::{
 /// 挪过去就得 `move` 一个**能带进闭包**的引用 ⇒ `Arc`。
 struct PlatformState {
     mcp: Arc<Mutex<McpManager>>,
+    /// ⭐ 算「这份配置在哪」要用 —— `~/.legion/mcp/` 和 `profiles/<agent>/mcp/`
+    /// 两个目录都从它来。
+    ///
+    /// ⚠️ 不用 `Roots::detect()` 每次现拿：那要读环境变量拼路径，
+    /// 而 `list_mcp_servers` 是界面刷新时反复调的。
+    roots: legion_core::Roots,
 }
 
 /// ⭐ **工作台工具的执行通道** —— `legion_core::WorkbenchCaller` 的 Tauri 侧实现。
@@ -114,6 +120,23 @@ struct McpServerView {
     /// 只有 `Ready` 时才有 —— 没起拿不到 `tools/list`，就无从算起。
     /// 界面上必须明说「装完才知道」，不拿 0 冒充「不花钱」。
     cost: Option<legion_core::McpCost>,
+    /// ⭐⭐ **盘上真有这份配置文件吗**（#473 / S3，煊 2026-11-14 定的判据）
+    ///
+    /// 界面**只显示 `true` 的** —— 因为 hub 的语义就是
+    /// 「这份配置在哪些目录里有」。没有目录的（`stopwatch` / `demo`
+    /// 这类运行时注册的）**不该出现在给人的界面里**：
+    /// 既无法开关，找到也打不开，纯噪音。
+    ///
+    /// ⚠️ 但**别在数据层过滤掉** —— `legion_mcp` 工具那边照旧要能看见它们
+    /// （agent 是真能用 stopwatch 的）。只在 UI 层过滤。
+    config_present: bool,
+    /// **怎么连的**（人话摘要，给界面做副标题）
+    ///
+    /// `npx -y @magpie/mcp-hub` / `https://api.example.com/mcp` / `builtin:stopwatch`
+    ///
+    /// ⚠️⚠️ **绝不包含 `env`** —— 那里面的 `${VAR}` 在加载时就展开成真 token 了。
+    /// 把它显示到界面上 = 把密钥写进截图、写进 issue。只显示命令和参数。
+    endpoint: String,
 }
 
 #[derive(serde::Serialize)]
@@ -124,7 +147,47 @@ struct UiResourceView {
     name: Option<String>,
 }
 
-fn view_of(cfg: &McpServerConfig, st: &McpServerStatus) -> McpServerView {
+/// **「怎么连的」的人话摘要** —— 界面副标题用。
+///
+/// # ⚠️⚠️ 为什么这里绝对不能带上 `env`
+///
+/// `McpTransport::Stdio.env` 里存的是**已经展开过的真值** ——
+/// 加载时 `${secret:gitea}` 会被替换成真 token（那是刻意的，见 secrets 模块）。
+///
+/// 把它打到界面上 = 密钥进了截图、进了 issue、进了别人发给同事的截图。
+/// **只显示命令和参数，一个字的环境变量都不带。**
+///
+/// # 为什么截断
+///
+/// gitea-mcp 那种一串参数的，整行能到 200 字符，会把副标题撑爆。
+/// 60 字符够认出是哪个 server 了，剩下的悬停/展开都能看。
+fn endpoint_of(t: &McpTransport) -> String {
+    let raw = match t {
+        McpTransport::Stdio { command, args, .. } => {
+            if args.is_empty() {
+                command.clone()
+            } else {
+                format!("{command} {}", args.join(" "))
+            }
+        }
+        McpTransport::Http { url, .. } => url.clone(),
+        McpTransport::InProcess { builtin } => format!("builtin:{builtin}"),
+    };
+    // 按字符（不是字节）截 —— 中文路径不能截半个字
+    const MAX: usize = 60;
+    if raw.chars().count() <= MAX {
+        raw
+    } else {
+        let head: String = raw.chars().take(MAX).collect();
+        format!("{head}…")
+    }
+}
+
+fn view_of(
+    cfg: &McpServerConfig,
+    st: &McpServerStatus,
+    roots: &legion_core::Roots,
+) -> McpServerView {
     let mut v = McpServerView {
         id: cfg.id.clone(),
         name: cfg.name.clone(),
@@ -139,6 +202,8 @@ fn view_of(cfg: &McpServerConfig, st: &McpServerStatus) -> McpServerView {
         tools: vec![],
         ui_resources: vec![],
         cost: None,
+        config_present: legion_core::mcp::config_path(cfg, roots).exists(),
+        endpoint: endpoint_of(&cfg.transport),
     };
     match st {
         McpServerStatus::Ready(cap) => {
@@ -586,10 +651,12 @@ async fn register_mcp_server(
 async fn list_mcp_servers(
     state: tauri::State<'_, PlatformState>,
 ) -> Result<Vec<McpServerView>, String> {
-    with_mcp(&state, |m| {
+    // ⚠️ roots 要先 clone 出来 move 进去 —— `with_mcp` 的闭包是 `'static`
+    let roots = state.roots.clone();
+    with_mcp(&state, move |m| {
         Ok(m.list()
             .iter()
-            .map(|(_, cfg, st)| view_of(cfg, st))
+            .map(|(_, cfg, st)| view_of(cfg, st, &roots))
             .collect())
     })
     .await
@@ -603,6 +670,7 @@ async fn start_mcp_server(
     id: String,
     state: tauri::State<'_, PlatformState>,
 ) -> Result<McpServerView, String> {
+    let roots = state.roots.clone();
     with_mcp(&state, move |m| {
         m.start(&id).map_err(|e| e.to_string())?;
         // 起完再取一次视图（此时状态已是 Ready，带上了工具/资源）
@@ -611,7 +679,7 @@ async fn start_mcp_server(
             .into_iter()
             .find(|(sid, _, _)| *sid == id)
             .ok_or_else(|| format!("刚启动就找不到了：{id}"))?;
-        Ok(view_of(cfg, st))
+        Ok(view_of(cfg, st, &roots))
     })
     .await
 }
@@ -1183,7 +1251,7 @@ fn main() {
         // ⚠️ 用上面那个 `mcp`（不是再造一个）—— agent 那边的 caller 和
         //    这里的命令必须操作**同一批**连接，否则「命令能列出 server、
         //    agent 调工具却找不到」（两个 manager 实例）。
-        .manage(PlatformState { mcp })
+        .manage(PlatformState { mcp, roots })
         .manage(db)
         // ⭐ agent 服务（2026-10-24 接上）—— 起不来说明适配器/凭据有问题，
         //    但**不让整个 app 起不来**（用户还能用别的功能，且能看到日志）。
@@ -1583,19 +1651,39 @@ mod mcp_view_tests {
         serde_json::to_value(v).expect("McpServerView 该能序列化")
     }
 
+    /// `cfg_owner(id, owner)` —— `cfg()` 的显式 id 版本（测 config_path 相关）。
+    fn cfg_owner(id: &str, owner: Option<&str>) -> McpServerConfig {
+        let mut c = cfg(owner);
+        c.id = id.into();
+        c.name = id.into();
+        c
+    }
+
+    /// 一个临时的假 home —— 测 `config_present` 用。
+    ///
+    /// ⚠️ 每个测试用不同的 tag，否则并行跑时互相删目录。
+    fn fake_roots(tag: &str) -> (legion_core::Roots, std::path::PathBuf) {
+        let home =
+            std::env::temp_dir().join(format!("legion-473-view-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        (legion_core::Roots::from_home(&home), home)
+    }
+
     /// ⭐⭐ **`owner` 必须真的到前端** —— 这是整个 MCP hub 的归属轴。
     ///
     /// 红的样子：JSON 里没有 `owner`，UI 只能把所有 server 平铺（分不了组）。
     #[test]
     fn owner_传到前端了() {
-        let j = to_json(&view_of(&cfg(Some("t1")), &McpServerStatus::Stopped));
+        let (r, _home) = fake_roots("owner");
+        let j = to_json(&view_of(&cfg(Some("t1")), &McpServerStatus::Stopped, &r));
         assert_eq!(
             j["owner"], "t1",
             "profile 装的 server，owner 该是那个 agent：{j}"
         );
 
         // 公共的（owner=None）⇒ 显式 null，不是字段消失
-        let j = to_json(&view_of(&cfg(None), &McpServerStatus::Stopped));
+        let j = to_json(&view_of(&cfg(None), &McpServerStatus::Stopped, &r));
         assert!(
             j.get("owner").is_some(),
             "公共 server 也要有 owner 这个键（值为 null），否则前端分不清\
@@ -1609,9 +1697,10 @@ mod mcp_view_tests {
     /// 红的样子：UI 会把「人关掉了」显示成「挂了」，或者反过来。
     #[test]
     fn enabled_和_status_是两个字段() {
+        let (r, _home) = fake_roots("enabled");
         let mut c = cfg(None);
         c.enabled = false;
-        let j = to_json(&view_of(&c, &McpServerStatus::Stopped));
+        let j = to_json(&view_of(&c, &McpServerStatus::Stopped, &r));
         assert_eq!(j["enabled"], false, "人关掉了：{j}");
         assert_eq!(j["status"], "stopped", "状态是另一条轴：{j}");
     }
@@ -1619,9 +1708,10 @@ mod mcp_view_tests {
     /// ⭐ **Ready 才有 cost**，而且数值来自 capability。
     #[test]
     fn ready_时带成本() {
+        let (r, _home) = fake_roots("cost");
         let cap = cap_with(vec![tool("a"), tool("b")]);
         let expect = cap.cost.tools_tokens_est;
-        let j = to_json(&view_of(&cfg(None), &McpServerStatus::Ready(cap)));
+        let j = to_json(&view_of(&cfg(None), &McpServerStatus::Ready(cap), &r));
 
         assert_eq!(j["status"], "ready");
         assert!(j["cost"].is_object(), "Ready 时 cost 该是个对象：{j}");
@@ -1643,12 +1733,13 @@ mod mcp_view_tests {
     /// 界面上要显示「未检测」，让人知道「开一下才知道」。
     #[test]
     fn 没起时成本是_null_不是零() {
+        let (r, _home) = fake_roots("nullcost");
         let stopped = McpServerStatus::Stopped;
         let failed = McpServerStatus::Failed {
             why: "connection refused".into(),
         };
         for (st, why) in [(stopped, "未启动"), (failed, "起不来")] {
-            let j = to_json(&view_of(&cfg(None), &st));
+            let j = to_json(&view_of(&cfg(None), &st, &r));
             assert!(
                 j["cost"].is_null(),
                 "{why} 时 cost 必须是 null（0 会被读成「不花钱」）：{j}"
@@ -1656,12 +1747,106 @@ mod mcp_view_tests {
         }
     }
 
+    /// ⭐⭐ **`config_present`：盘上真有配置文件吗**（煊 2026-11-14 的判据）。
+    ///
+    /// 界面只显示 `true` 的 —— 因为 hub 回答的是「这份配置在哪些目录里有」。
+    /// `stopwatch` / `demo` 那种运行时注册的**没有目录**，出现在界面里
+    /// 既无法开关也打不开，纯噪音。
+    ///
+    /// ⚠️ 红的样子：全 `true` ⇒ 界面把 stopwatch / demo 也列出来（10 个而不是 8 个）；
+    ///    或者全 `false` ⇒ 界面一个都不显示（更糟，而且看着像「没装」）。
+    #[test]
+    fn config_present_按真实文件判断() {
+        let (r, _home) = fake_roots("present");
+
+        // 公共的真有一份配置
+        std::fs::create_dir_all(r.mcp()).unwrap();
+        std::fs::write(r.mcp().join("gitea.toml"), "").unwrap();
+        // 私有的也真有一份
+        std::fs::create_dir_all(r.profile_mcp("t1")).unwrap();
+        std::fs::write(r.profile_mcp("t1").join("gitea.toml"), "").unwrap();
+
+        let cases = [
+            (cfg_owner("gitea", None), true, "公共 gitea 有 toml"),
+            (
+                cfg_owner("t1.gitea", Some("t1")),
+                true,
+                "t1 的 gitea 有 toml",
+            ),
+            (cfg_owner("t2.gitea", Some("t2")), false, "t2 的目录里没有"),
+            (cfg_owner("stopwatch", None), false, "运行时注册的没有 toml"),
+            (cfg_owner("demo", None), false, "运行时注册的没有 toml"),
+        ];
+
+        for (c, expect, why) in cases {
+            let j = to_json(&view_of(&c, &McpServerStatus::Stopped, &r));
+            assert_eq!(
+                j["configPresent"], expect,
+                "{why} ⇒ config_present 该是 {expect}：{j}"
+            );
+        }
+    }
+
+    /// ⚠️⚠️ **`endpoint` 里绝不能出现环境变量**（安全判据）。
+    ///
+    /// `McpTransport::Stdio.env` 存的是**展开后的真 token**（加载时
+    /// `${secret:gitea}` 就被替换掉了）。它一旦进了 endpoint，就会出现在
+    /// 界面截图、issue 附件、别人转发给同事的图里。
+    ///
+    /// ⚠️ 红的样子：界面副标题上明晃晃写着 `GITEA_ACCESS_TOKEN=ghp_xxx`。
+    #[test]
+    fn endpoint_绝不带环境变量() {
+        let (r, _home) = fake_roots("endpoint");
+        let mut c = cfg(None);
+        c.transport = McpTransport::Stdio {
+            command: "npx".into(),
+            args: vec!["-y".into(), "@magpie/mcp-hub".into()],
+            env: vec![("GITEA_ACCESS_TOKEN".into(), "ghp_SUPER_SECRET_VALUE".into())],
+        };
+        let j = to_json(&view_of(&c, &McpServerStatus::Stopped, &r));
+        let ep = j["endpoint"].as_str().expect("endpoint 该是字符串");
+
+        // ① 命令和参数要在（那是给人认东西的）
+        assert!(ep.contains("npx"), "要能认出怎么起的：{ep}");
+        assert!(ep.contains("@magpie/mcp-hub"), "参数要带上：{ep}");
+        // ② ⚠️ 密钥一个字都不能有
+        assert!(!ep.contains("ghp_"), "密钥泄漏进 endpoint 了：{ep}");
+        assert!(
+            !ep.contains("GITEA_ACCESS_TOKEN"),
+            "环境变量名也不该出现：{ep}"
+        );
+        assert!(!ep.contains("SUPER_SECRET"), "密钥值泄漏：{ep}");
+    }
+
+    /// `endpoint` 的三种传输都要有人话，且 in-process 能认出来。
+    #[test]
+    fn endpoint_三种传输都是人话() {
+        let (r, _home) = fake_roots("endpoint2");
+
+        let mut c = cfg(None);
+        c.transport = McpTransport::Http {
+            url: "https://api.example.com/mcp".into(),
+            headers: vec![],
+        };
+        let j = to_json(&view_of(&c, &McpServerStatus::Stopped, &r));
+        assert_eq!(j["endpoint"], "https://api.example.com/mcp");
+
+        let mut c = cfg(None);
+        c.transport = McpTransport::InProcess {
+            builtin: "stopwatch".into(),
+        };
+        let j = to_json(&view_of(&c, &McpServerStatus::Stopped, &r));
+        assert_eq!(j["endpoint"], "builtin:stopwatch", "内置的要能认出来");
+    }
+
     /// 空工具面 ⇒ 成本是 0（不是 null）—— 它**真测过了**，就是一个都没有。
     #[test]
     fn 空工具面是真零不是未检测() {
+        let (r, _home) = fake_roots("empty");
         let j = to_json(&view_of(
             &cfg(None),
             &McpServerStatus::Ready(cap_with(vec![])),
+            &r,
         ));
         assert!(j["cost"].is_object(), "Ready 了就该有 cost 对象：{j}");
         assert_eq!(j["cost"]["toolsTokensEst"], 0, "空工具面就是 0：{j}");

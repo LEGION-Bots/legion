@@ -389,6 +389,54 @@ impl McpManager {
 /// | 文件系统 | 目录存在就是存在，没有时序问题 |
 ///
 /// 判据：**配置存在与否是磁盘事实，不是「系统知不知情」。**
+/// ⭐ **这份配置在盘上该是哪个文件** —— 归属规则的**唯一出口**。
+///
+/// ## 它回答什么、不回答什么
+///
+/// | 回答 | 不回答 |
+/// |---|---|
+/// | 路径怎么拼（公共 vs 私有、去不去前缀）| **文件在不在** —— 那是调用方 `.exists()` 的事 |
+///
+/// 分开的理由：这样它可以**纯函数地测**（不用真建文件、不用碰磁盘）。
+///
+/// ## 规则（煊 2026-11-14 定的语义）
+///
+/// ```text
+/// owner = None      ⇒ ~/.legion/mcp/<id>.toml
+/// owner = Some(t1)  ⇒ ~/.legion/profiles/t1/mcp/<短名>.toml
+/// ```
+///
+/// ⭐ **id 里的 `<agent>.` 前缀要去掉** —— 那是注册表的键，不是文件名。
+/// `t1.gitea` 的文件叫 `gitea.toml`（住在 `profiles/t1/mcp/` 下）。
+///
+/// # ⚠️ 这跟 `legion-ides` 的 `LegionMcpTool::target()` 是同一套规则的**两个方向**
+///
+/// | 函数 | 输入 | 回答 |
+/// |---|---|---|
+/// | `target(short)` | 「**我**要装一个叫 short 的」 | 往哪写 |
+/// | 本函数 | 「**这份已有的配置**」 | 它住在哪 |
+///
+/// 两者拼路径的方式必须一致，但输入不同：`target` 依赖「我是谁」（`agent_id`），
+/// 本函数只看配置自己（`owner` + `id`）。
+/// 所以本函数能回答「**别人**的 server 住哪」，而 `target` 不能 ——
+/// 那正是 `legion-ides` 注释里那句「别人的私有不该被反推」的道理。
+///
+/// ## 边界：owner 有值但 id 没前缀（脏数据）
+///
+/// 不回退到公共（那会算错地方），也不 panic —— 用**整个 id 当文件名**。
+/// 这样 `.exists()` 大概率返回 false，上层会把它归到「没配置文件」而不是凭空多一份。
+pub fn config_path(cfg: &McpServerConfig, roots: &crate::paths::Roots) -> PathBuf {
+    match cfg.owner.as_deref() {
+        Some(agent) => {
+            // `t1.gitea` → `gitea`；`gitea`（脏数据）→ `gitea`
+            let prefix = format!("{agent}.");
+            let short = cfg.id.strip_prefix(&prefix).unwrap_or(&cfg.id);
+            roots.profile_mcp(agent).join(format!("{short}.toml"))
+        }
+        None => roots.mcp().join(format!("{}.toml", cfg.id)),
+    }
+}
+
 pub fn load_all(manager: &mut McpManager, roots: &crate::paths::Roots) -> LoadReport {
     let mut report = LoadReport::default();
 
@@ -2006,5 +2054,113 @@ GITEA_ACCESS_TOKEN = "${LEGION_TEST_GITEA_TOKEN}"
         let mut m = McpManager::new();
         let r = m.load_from_dir(&d);
         assert_eq!(r.loaded, vec!["a", "b", "c"], "loaded 要排序");
+    }
+}
+
+/// **`config_path` —— 「这份配置住在哪」的唯一出口**（#473 / S3）。
+///
+/// # 为什么单独测这个
+///
+/// 界面上要回答「哪些目录有这份配置」。这条判据的正确性全押在这个函数上：
+///
+/// ```text
+/// 算对了 ⇒ 按 owner 分组是对的、内置的能被过滤掉
+/// 算错了 ⇒ 公共的去 profiles/ 找、私有的去公共找 —— 全都显示成「没有配置」
+/// ```
+///
+/// ⚠️ 而且错了**不会报错** —— 症状只是「界面少了几行」。
+#[cfg(test)]
+mod config_path_tests {
+    use super::config_path;
+    use crate::domain::mcp::{McpServerConfig, McpTransport};
+
+    fn cfg(id: &str, owner: Option<&str>) -> McpServerConfig {
+        McpServerConfig {
+            owner: owner.map(str::to_string),
+            enabled: true,
+            id: id.into(),
+            name: id.into(),
+            tools_filter: Default::default(),
+            transport: McpTransport::InProcess {
+                builtin: "stopwatch".into(),
+            },
+        }
+    }
+
+    fn roots(tag: &str) -> (crate::paths::Roots, std::path::PathBuf) {
+        let home = std::env::temp_dir().join(format!(
+            "legion-473-configpath-{tag}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        (crate::paths::Roots::from_home(&home), home)
+    }
+
+    /// 公共配置 ⇒ `~/.legion/mcp/<id>.toml`
+    #[test]
+    fn 公共的落在根目录() {
+        let (r, _home) = roots("public");
+        let p = config_path(&cfg("gitea", None), &r);
+        assert_eq!(p, r.mcp().join("gitea.toml"), "实际: {}", p.display());
+    }
+
+    /// ⭐ 私有配置 ⇒ `profiles/<agent>/mcp/<短名>.toml`，**id 前缀要去掉**
+    #[test]
+    fn 私有的落在自己的房间且去掉前缀() {
+        let (r, _home) = roots("private");
+        let p = config_path(&cfg("t1.gitea", Some("t1")), &r);
+        assert_eq!(
+            p,
+            r.profile_mcp("t1").join("gitea.toml"),
+            "注册表的键是 t1.gitea，但文件名只是 gitea.toml —— 实际: {}",
+            p.display()
+        );
+        // 前缀去掉这件事必须真的发生（否则会去找 t1.gitea.toml）
+        assert!(!p.to_string_lossy().contains("t1.gitea.toml"), "{p:?}");
+    }
+
+    /// ⚠️ **别人的私有也算得出来** —— 这正是它跟 `target()` 的区别。
+    ///
+    /// `LegionMcpTool::target()` 依赖「我是谁」，算不出别人的；
+    /// 界面要显示所有人的配置，必须能算。
+    #[test]
+    fn 别人的私有也算得出来() {
+        let (r, _home) = roots("others");
+        let p = config_path(&cfg("t2.gitea", Some("t2")), &r);
+        assert_eq!(p, r.profile_mcp("t2").join("gitea.toml"));
+    }
+
+    /// ⭐⭐ **内置的（运行时注册、没有 toml）⇒ 路径算得出来但那儿没文件。**
+    ///
+    /// 这就是界面过滤的依据 —— 而 `legion_mcp` 那边照旧能看见它（不走这个判断）。
+    #[test]
+    fn 内置的算出来指向不存在的文件() {
+        let (r, _home) = roots("builtin");
+        // 造一份真的公共配置，确认 exists() 是有区分力的
+        std::fs::create_dir_all(r.mcp()).unwrap();
+        std::fs::write(r.mcp().join("gitea.toml"), "").unwrap();
+
+        assert!(
+            config_path(&cfg("gitea", None), &r).exists(),
+            "真有配置的该 exists"
+        );
+        assert!(
+            !config_path(&cfg("stopwatch", None), &r).exists(),
+            "stopwatch 没有 toml ⇒ exists 必须是 false（界面靠它过滤）"
+        );
+    }
+
+    /// 边界：owner 有值但 id 没前缀（脏数据）⇒ 不 panic、不退回公共。
+    #[test]
+    fn owner有值但id没前缀不崩也不退回公共() {
+        let (r, _home) = roots("dirty");
+        let p = config_path(&cfg("gitea", Some("t1")), &r);
+        assert_eq!(
+            p,
+            r.profile_mcp("t1").join("gitea.toml"),
+            "用整个 id 当文件名，仍然落在 owner 的房间（不是公共）"
+        );
+        assert!(!p.to_string_lossy().contains("/mcp/gitea.toml\""));
     }
 }

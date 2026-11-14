@@ -37,6 +37,6 @@ pub mod transport;
 pub use client::McpClient;
 pub use hub_cache::HubCache;
 pub use inprocess::InProcessTransport;
-pub use loader::{LoadFailure, LoadReport, LoadWarning};
+pub use loader::{config_path, LoadFailure, LoadReport, LoadWarning};
 pub use manager::{spawn_start_all, start_all, McpManager, StartReport};
 pub use transport::Transport;

@@ -403,6 +403,29 @@ export type McpServerView = {
   /** 就绪时有：它提供哪些界面资源 */
   uiResources: McpUiResource[];
   /**
+   * ⭐⭐ **盘上真有这份配置文件吗** —— 界面**只显示 `true` 的**。
+   *
+   * ## 为什么需要它（煊 2026-11-14 定的判据）
+   *
+   * hub 回答的是「这份配置在**哪些目录**里有」。没有目录的（`stopwatch` /
+   * `demo` 这类运行时注册的）**不该出现在给人的界面里** ——
+   * 既无法开关，找到也打不开，纯噪音。
+   *
+   * > stopwatch / demo 属于内置的，无法开关，也不需要被用户知道。
+   *
+   * ⚠️ 但后端**不会**在数据层过滤掉：`legion_mcp` 工具那边照旧要能看见它们
+   * （agent 是真能用 stopwatch 的）。过滤只在 UI 层。
+   */
+  configPresent: boolean;
+  /**
+   * **怎么连的**（人话摘要，做副标题）。
+   *
+   * `npx -y @magpie/mcp-hub` / `https://api.example.com/mcp` / `builtin:stopwatch`
+   *
+   * ⚠️⚠️ **绝不含环境变量** —— 那里是展开后的真 token。Rust 侧有测试钉住。
+   */
+  endpoint: string;
+  /**
    * ⭐ **这套工具面要花多少 token**（`null` = 还没测过）。
    *
    * ## 为什么是 `null` 而不是 `0`

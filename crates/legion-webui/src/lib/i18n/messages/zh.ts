@@ -1089,6 +1089,20 @@ export const zh = {
     /** 工具开关的硬边界 —— ⚠️ 不能写成「只是不显示」 */
     toolBoundary: "这里关掉的工具，本平台所有 agent 都不能用 —— 这是硬边界，不是「只是不显示」。",
 
+    // ── owner 分组（#473 / S3）──
+    /**
+     * 公共组的组名。
+     *
+     * 煊 2026-11-14 定的：就叫「公共」。
+     * ⚠️ 不要换成长句（「所有 agent 都能用」）—— 它是分组标题，不是说明。
+     */
+    publicGroup: "公共",
+    /** 组标题右边的目录路径（告诉人「这份配置在哪」） */
+    publicPath: "~/.legion/mcp/",
+    agentPath: (agent: string) => "profiles/" + agent + "/mcp/",
+    /** 组里几个 —— ⚠️ 不要写成「N 个工具」，这里是「N 个 server」 */
+    serverCount: (n: number) => n + " 个",
+
     // ── 成本细节 ──
     /** 「最贵的那条占 N%」 */
     dominantShare: (pct: number) => "（最贵的那条占 " + pct + "%）",

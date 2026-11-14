@@ -90,12 +90,9 @@ const EXEMPT_FILES = [
   // ⚠️ 只有 `mock.ts` 豁免；`TodoPanel.svelte` / `store.svelte.ts` 里**没有**豁免，
   //    那些是真 UI 文案，走 t()。
   "lib/todo/mock.ts",
-  // MCP 已安装列表的假后端（2026-11-10，#355 P3）—— 同上：里面是
-  // **假的 server 描述 / 工具描述**（tushare 的接口说明、stopwatch 的工具名），
-  // 是**数据**不是文案。接真 IPC 后这个文件整个消失。
-  // ⚠️ 只有 `mock-installed.ts` 豁免；`views/*.svelte` 里**没有**豁免，
-  //    那些是真 UI 文案，走 t()。
-  "lib/mcp/mock-installed.ts",
+  // ⭐ `lib/mcp/mock-installed.ts` 已删（2026-11-14，#473 S3）——
+  //    已安装列表接上真 IPC 了，假后端**整个消失**（注释里当初预告的就是这一步）。
+  //    `breakdown` / `CostBreakdown` 搬进了 `lib/mcp/model.ts`（那是纯函数，该在的地方）。
   // MCP 订阅源的占位数据（2026-11-10，#355 P3）—— 同性质：源的名字、
   // 上次拉取时间、错误原因都是**假数据**，不是 UI 文案。
   // 从 `.svelte` 里抽出来正是为了能在这里豁免（组件里其余文案是真 UI）。

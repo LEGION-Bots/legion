@@ -770,6 +770,14 @@ export const en: Messages = {
     toolBoundary:
       "Tools disabled here are unavailable to every agent on this platform — a hard boundary, not just hidden.",
 
+    // ── owner grouping (#473 / S3) ──
+    /** The shared group label — Xuan picked the short form on 2026-11-14. */
+    publicGroup: "Shared",
+    publicPath: "~/.legion/mcp/",
+    agentPath: (agent: string) => "profiles/" + agent + "/mcp/",
+    /** How many servers in a group — NOT tools. */
+    serverCount: (n: number) => (n === 1 ? "1 server" : n + " servers"),
+
     // ── cost details ──
     dominantShare: (pct: number) => " (the priciest one is " + pct + "%)",
     disabledNote: "Takes no context at all, so there is no cost to report.",
