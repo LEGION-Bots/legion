@@ -189,43 +189,82 @@ fn stop_kills_the_whole_tree_not_just_the_shell() {
     // ⚠️ 给 kill 一点时间生效
     std::thread::sleep(std::time::Duration::from_millis(400));
 
-    // ⚠️ 判定用「在不在」而不是 `kill -0` —— 后者对僵尸也返回成功
-    //    （详见产品侧那条测试的长注释）
-    let alive = process_exists(grandchild);
+    // ⚠️⚠️ **判定必须看进程状态，不能只看「在不在」**（CI 在 Linux 上抓到的）
+    //
+    // 这条在 macOS 上一直是绿的，在 Linux 容器里红。原因不是 kill 没生效，
+    // 是**判定错了**：
+    //
+    // 孙子进程被 SIGKILL 后，父进程（sh）已死 ⇒ 它被挂到 **PID 1** 名下，
+    // 而**容器的 PID 1 未必及时回收** ⇒ 它变成**僵尸**（`<defunct>`）。
+    // 僵尸在 `ps` 里**还看得见**（`ps -o pid=` 有输出）⇒ 被判成「还活着」。
+    //
+    // ⇒ 判据（照 `legion-ides/tests/fs_tools.rs` 那条）：
+    //   · 查不到进程   → 死了 ✅
+    //   · 状态是 Z     → 僵尸（已死，等回收）✅
+    //   · R/S/D        → 真的还活着 ❌
+    //
+    // ⚠️ 我第一版就是只判「在不在」—— 明明读过产品侧那条测试的注释，
+    //    却没照着做。**读到 ≠ 用上。**
+    let state = process_state(grandchild);
+    let dead = match state.as_deref() {
+        None => true,
+        Some(s) if s.starts_with('Z') => true,
+        Some(_) => false,
+    };
+
     assert!(
-        !alive,
-        "⚠️ 孙进程 {grandchild} 还活着！stop 只杀了 sh，sleep 变孤儿继续跑 ——\n\
+        dead,
+        "⚠️ 孙进程 {grandchild} 还活着（状态 {state:?}）！stop 只杀了 sh，\
+         sleep 变孤儿继续跑 ——\n\
          这正是 fs_tools.rs 里 kill_on_drop 那段注释记的账。"
     );
 }
 
-/// 进程还在不在（不判僵尸 —— 这里只关心「内核里还有没有这个 pid」）。
+/// 查进程状态。
 ///
-/// ⚠️ Windows 上没有 `ps`，用 `tasklist`（和产品侧 `process_state` 同一个思路）。
-fn process_exists(pid: i32) -> bool {
+/// 返回 `None` = 进程不存在；`Some("Z…")` = 僵尸；`Some("S")` = 在睡（活着）。
+///
+/// ## ⚠️ 为什么返回**状态**而不是 bool
+///
+/// 僵尸在 `ps` 里**看得见**，但它已经死了。只回答「在不在」的接口
+/// 在 Linux 容器里会给出**错的答案**（详见调用点那段长注释）。
+///
+/// ## ⚠️ Windows 上没有 `ps` 也没有僵尸
+///
+/// Win32 用户态没有僵尸概念（进程退出即消失），所以那边只回答「在不在」：
+/// 活着给 `Some("R")`、不在给 `None`。
+///
+/// ⚠️ 之前只调 `ps` 的版本在 Windows 上会 `output()` 失败 ⇒ 返回 `None`
+/// ⇒ 测试判成「已死」⇒ **永远绿**（那是 issue #491 修的同一个坑）。
+fn process_state(pid: i32) -> Option<String> {
     #[cfg(unix)]
     {
         let out = Command::new("ps")
-            .args(["-o", "pid=", "-p", &pid.to_string()])
-            .output();
-        match out {
-            Ok(o) => {
-                let s = String::from_utf8_lossy(&o.stdout);
-                !s.trim().is_empty()
-            }
-            // ps 自己跑不起来 ⇒ 说「不在」是**猜**。
-            // ⚠️ 但那比「一律说在」强：会红的测试会被人看见。
-            Err(_) => false,
+            .args(["-o", "state=", "-p", &pid.to_string()])
+            .output()
+            .ok()?;
+        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if s.is_empty() {
+            None
+        } else {
+            Some(s)
         }
     }
     #[cfg(not(unix))]
     {
         let out = Command::new("tasklist")
             .args(["/FI", &format!("PID eq {pid}"), "/NH"])
-            .output();
-        match out {
-            Ok(o) => String::from_utf8_lossy(&o.stdout).contains(&pid.to_string()),
-            Err(_) => false,
+            .output()
+            .ok()?;
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        // ⚠️ 只认 PID 列（index 1），不能 `contains` —— 见 issue #491 里
+        //    `100,000 K` 那个坑
+        if stdout.lines().any(|l| {
+            l.split(',').nth(1).map(|f| f.trim().trim_matches('"')) == Some(&pid.to_string())
+        }) {
+            Some("R".to_string())
+        } else {
+            None
         }
     }
 }
