@@ -716,10 +716,19 @@ async fn set_mcp_server_enabled(
     id: String,
     enabled: bool,
     state: tauri::State<'_, PlatformState>,
-    agents: tauri::State<'_, agent_cmds::AgentService>,
+    // ⚠️⚠️ **是 `AgentState` 不是 `AgentService`**。
+    //
+    // `.manage(agent_state)` 管的是 `AgentState`（一个枚举：Ready / Broken），
+    // 不是 `AgentService` 本体。写成 `State<'_, AgentService>` **编译能过**
+    // （`State<T>` 是运行时解析的），但 invoke 时 Tauri 找不到这个类型 ⇒
+    // 命令一调就返回 "state not managed"。
+    //
+    // 这个 bug 在真机上表现为：点开关 → 转一下 → 什么都不变。
+    // 而**单测和 typecheck 都是绿的**（测试不碰 State）。
+    agents: tauri::State<'_, agent_cmds::AgentState>,
 ) -> Result<McpServerView, String> {
     let roots = state.roots.clone();
-    let registry = agents.mcp_registry();
+    let registry = agents.get()?.mcp_registry();
 
     let start_err = {
         // ⚠️ 闭包是 `'static`，所以 roots 得 clone 一份进去。
