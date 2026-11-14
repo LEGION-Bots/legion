@@ -110,6 +110,12 @@ pub fn tools() -> Vec<ToolDescriptor> {
                 "name": {
                     "type": "string",
                     "description": "install 用：显示名（可中文）。省略时用 id"
+                },
+                "include": {
+                    "type": "string",
+                    "description": "attach 用：只挂**匹配的工具**（glob：`*` 任意串 / `?` 单字符；多个用逗号分隔，如 `issue_*,get_me`）。\
+                                   省略 = 全部。一个都没匹配上会**报错并列出它有哪些工具**。\
+                                   注意：它只能**再筛**，平台排除掉的工具写什么都拿不回来"
                 }
             },
             "required": ["action"]
@@ -117,4 +123,61 @@ pub fn tools() -> Vec<ToolDescriptor> {
         ui_resource: None,
         visibility: None,
     }]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// ⭐⭐ **#471 的真正判据：`include` 必须在**声明里**看得见。**
+    ///
+    /// ## 为什么这条非有不可
+    ///
+    /// `mcp_manager_tool.rs` 里 `read_glob_list(args, "include")` 一直存在 ——
+    /// 代码路径是通的。但工具声明（模型看到的那份 schema）里没有这个字段，
+    /// 所以**模型永远生成不出这个参数**。
+    ///
+    /// 作者读代码会看到「已经实现了」，只有用的人会发现门上没把手。
+    /// 「代码有 ≠ 我拿到」—— 判据是**schema 里看得见的才算数**。
+    ///
+    /// ⚠️ 断言打在整个 `input_schema` 上而不是 `to_string().contains("include")`：
+    /// 后者会被任何一段提到 include 的说明文字命中（**断言范围过宽 = 假阳性**）。
+    #[test]
+    fn attach_的_include_在声明里看得见() {
+        let mcp = tools()
+            .into_iter()
+            .find(|t| t.name == "legion_mcp")
+            .expect("应该有 legion_mcp 这个工具");
+
+        let props = mcp
+            .input_schema
+            .as_ref()
+            .and_then(|s| s.get("properties"))
+            .and_then(|p| p.as_object())
+            .expect("legion_mcp 应该有 properties");
+
+        let inc = props
+            .get("include")
+            .expect("⚠️ schema 里没有 include —— agent 永远传不进来（#471）");
+
+        // ① 要是 `string`：`read_glob_list` 两种都吃，但让模型写数组容易写错括号，
+        //    而那种错会变成一个看不懂的 JSON 解析失败
+        assert_eq!(
+            inc.get("type").and_then(|t| t.as_str()),
+            Some("string"),
+            "include 该声明成 string（逗号分隔）：{inc}"
+        );
+
+        // ② 说明里要说清「省略 = 全部」—— 这是最容易写反的语义
+        let desc = inc
+            .get("description")
+            .and_then(|d| d.as_str())
+            .unwrap_or("");
+        assert!(
+            desc.contains("省略"),
+            "必须说清省略的语义（省略 = 全部，不是都不给）：{desc}"
+        );
+        // ③ 也要说清它绕不过平台 exclude —— 不然 agent 会以为这是权限边界
+        assert!(desc.contains("平台"), "必须说清它拿不回平台排除的：{desc}");
+    }
 }
