@@ -216,6 +216,27 @@ pub struct AgentService {
 }
 
 impl AgentService {
+    /// ⭐ **MCP 注册表句柄**（#473 / S2）—— 界面的 enable/disable 要连带 detach 用。
+    ///
+    /// ## 为什么要暴露它
+    ///
+    /// `disable` 必须**连带把 agent 手里的 attach 摘掉**，否则：
+    ///
+    /// ```text
+    /// 人关掉了 server
+    ///   → 进程停了
+    ///   → 但 agent 的 schema 里还有那几个工具（注册表里挂着一条指向死 server 的记录）
+    ///   → agent 调它 → 报错
+    /// ```
+    ///
+    /// 那是**假可用** —— 比「不可用」危险：agent 会以为能用，试了才发现不行。
+    ///
+    /// ⚠️ 返回的是**同一个 Arc**（`Arc::clone`），不是新造的 ——
+    /// 造第二个注册表 = 两份状态，界面关了 agent 那边还挂着。
+    pub fn mcp_registry(&self) -> Arc<Mutex<legion_ides::mcp_registry::McpRegistry>> {
+        self.host.mcp_registry()
+    }
+
     /// # 参数
     ///
     /// `chat_log_db`：聊天记录落盘用哪个库。

@@ -684,6 +684,95 @@ async fn start_mcp_server(
     .await
 }
 
+/// ⭐⭐ **打开 / 关掉一个 MCP server**（#473 / S2）—— 界面上那个开关。
+///
+/// # 四步，顺序不能换
+///
+/// ```text
+/// ① 改内存（manager.set_enabled）      ← 失败就整体失败，什么都没动
+/// ② 落盘（loader::write_config_atomic） ← 失败要说清「内存改了但盘没改」
+/// ③ 停进程（set_enabled 内部做）        ← 关掉时
+/// ④ 连带 detach（registry.forget_server）← 关掉时
+/// ```
+///
+/// ## ⚠️ 为什么 ④ 不能省
+///
+/// 关掉之后进程没了，但**注册表里还挂着一条指向死 server 的记录** ⇒
+/// agent 的 schema 里那几个工具还在，调它报错。
+///
+/// 那是**假可用**（煊 2026-11-14 原话：「disable 必须连带 detach，
+/// 否则 agent 手里留着指向死进程的工具，比不可用更危险」）。
+///
+/// ## ⚠️ 为什么打开时不自动 attach
+///
+/// `enable` 是**人的**开关（这台机器跑不跑），`attach` 是 **agent 的**意图
+/// （我要不要用）。人打开 ≠ 所有 agent 立刻都挂上 —— 那是两件事（#314 §11.2）。
+///
+/// 但**要顺带 start**：界面上「开着但进程没起」看着像坏了。
+/// start 失败**不算 enable 失败**（配置已经对了，进程可以后来再起），
+/// 如实写进返回的 `error` 里。
+#[tauri::command]
+async fn set_mcp_server_enabled(
+    id: String,
+    enabled: bool,
+    state: tauri::State<'_, PlatformState>,
+    agents: tauri::State<'_, agent_cmds::AgentService>,
+) -> Result<McpServerView, String> {
+    let roots = state.roots.clone();
+    let registry = agents.mcp_registry();
+
+    let start_err = {
+        // ⚠️ 闭包是 `'static`，所以 roots 得 clone 一份进去。
+        //    外面那份留着给最后生成 view 用（那边要算 config_present）。
+        let roots_for_write = roots.clone();
+        let id2 = id.clone();
+        with_mcp(&state, move |m| {
+            // ① 改内存（关掉时内部会停进程 —— 那是 set_enabled 的事）
+            let cfg = m.set_enabled(&id2, enabled).map_err(|e| e.to_string())?;
+
+            // ② 落盘。**失败要明说「内存改了、盘没改」** ——
+            //    静默跳过的话，重启后开关会「自己弹回去」，而人以为已经设好了。
+            legion_core::mcp::loader::write_config_atomic(&cfg, &roots_for_write).map_err(|e| {
+                format!("内存里已经改了，但**写配置失败**（重启后会弹回原状）：{e}")
+            })?;
+
+            // ③ 关掉 ⇒ 连带 detach（煊 2026-11-14：不然是假可用）
+            if !enabled {
+                let n = registry
+                    .lock()
+                    .map_err(|_| "注册表锁中毒，摘不掉 attach".to_string())?
+                    .forget_server(&id2);
+                eprintln!("[legion] disable {id2}：摘掉了 {n} 个 agent 的 attach");
+            }
+
+            // ④ 打开 ⇒ 顺带起进程。**失败不算 enable 失败**（配置已经对了），
+            //    但要把原因带回去让界面显示在行上 —— 不装作成功。
+            let start_err = if enabled {
+                m.start(&id2).err().map(|e| e.to_string())
+            } else {
+                None
+            };
+            Ok(start_err)
+        })
+        .await?
+    };
+
+    with_mcp(&state, move |m| {
+        let (_, cfg2, st) = m
+            .list()
+            .into_iter()
+            .find(|(sid, _, _)| *sid == id)
+            .ok_or_else(|| format!("刚改完就找不到了：{id}"))?;
+        let mut v = view_of(cfg2, st, &roots);
+        // 打开时没起来 ⇒ 把原因带回去（界面显示在行上，不是装作成功）
+        if let Some(e) = start_err {
+            v.error = Some(format!("打开了，但进程没起来：{e}"));
+        }
+        Ok(v)
+    })
+    .await
+}
+
 /// 停一个 server（收进程 / 断连接）。配置**留着**（下次还能起）。
 #[tauri::command]
 async fn stop_mcp_server(id: String, state: tauri::State<'_, PlatformState>) -> Result<(), String> {
@@ -1310,6 +1399,7 @@ fn main() {
             add_doc_highlight,
             register_mcp_server,
             list_mcp_servers,
+            set_mcp_server_enabled,
             start_mcp_server,
             stop_mcp_server,
             call_mcp_tool,
@@ -1319,6 +1409,7 @@ fn main() {
             registry_cmds::list_mcp_registries,
             registry_cmds::save_mcp_registries,
             registry_cmds::get_mcp_hub_cache,
+            registry_cmds::mark_mcp_registry_fetched,
             // ⭐ 工作台注册（2026-11-02）—— 开/关 tab 只记「拥有什么」，
             //    真正装工具在 turn 开始时（见 legion-ides 的 workbench_refresh）
             agent_cmds::attach_workbench,

@@ -27,7 +27,6 @@
   import { t } from "$lib/i18n/index.svelte";
 
   import { mcpStore, MCP_VIEWS } from "./store.svelte";
-  import { FAKE_SOURCES } from "./mock-sources";
   import type { McpView } from "./store.svelte";
   import HubView from "./views/HubView.svelte";
   import InstalledView from "./views/InstalledView.svelte";
@@ -46,7 +45,8 @@
     // ⚠️ 用 `installedVisible` 不是 `installed` —— 后者含内置的（stopwatch / demo），
     //    那些不出现在列表里，计数带它们就是「说 10 个只显示 8 个」。
     if (v === "installed") return mcpStore.installedVisible.length;
-    if (v === "subs") return FAKE_SOURCES.length;
+    // ⚠️ 真源数，不是 `FAKE_SOURCES.length`（那是写死的 3 —— 截图里那个假「订阅 3」）
+    if (v === "subs") return mcpStore.registries.length;
     return null;
   }
 

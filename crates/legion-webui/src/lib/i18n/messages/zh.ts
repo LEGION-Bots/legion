@@ -1134,6 +1134,20 @@ export const zh = {
     cacheNoteReason2: "而且跟用户数据是一类东西，该跟着 ~/.legion 走。",
     cacheNoteWarning: "⚠️ 明文缓存只存公开元信息（名字 / 描述 / env 清单），不存凭据。",
     countServers: (n: number) => n + " 个",
+    // ── 订阅源接真数据（#473 / S4）──
+    /** 从没拉过 —— ⚠️ 不能显示「0 个」，那是撒谎（不知道≠没有）*/
+    loadingSources: "正在读订阅源…",
+    // ── 内置源的显示名（#473 / S4：从 mock-sources 搬进 i18n）──
+    sourceBuiltin: "内置精选",
+    sourceOfficial: "官方 Registry",
+    neverFetched: "还没拉过",
+    /** 源被用户在订阅视图里关掉了 */
+    sourceDisabled: "已关掉",
+    /** 关掉一个源的后果说明 —— 不能让人以为是「删掉了」*/
+    sourceDisabledNote: "关掉 ≠ 删除：它的数据还在，重新打开就回来了。",
+    sourcesEmpty: "一个订阅源都没有。",
+    /** 订阅源加载失败 —— 要说清是「读不出来」不是「没有源」*/
+    sourcesLoadFailed: "读不出订阅源列表",
   },
 };
 

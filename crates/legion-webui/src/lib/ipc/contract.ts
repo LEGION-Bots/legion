@@ -1735,6 +1735,30 @@ export interface Commands {
     result: void;
   };
   /**
+   * ⭐⭐ **打开 / 关掉一个 server**（#473 / S2）—— 界面上那个开关。
+   *
+   * ## 关掉 = 软删除
+   *
+   * | 做 | 不做 |
+   * |---|---|
+   * | `enabled = false` 落盘 | ❌ **不删配置文件** |
+   * | 停进程 | ❌ 不 unregister（重启后还看得见它「被关着」）|
+   * | **连带 detach** | |
+   *
+   * ⚠️ 第三条不能省：不摘掉 attach 的话，agent 的 schema 里那几个工具还在，
+   * 调它报错 —— 那是**假可用**，比「不可用」危险。
+   *
+   * ## 打开 = 只改人的开关
+   *
+   * **不自动 attach** —— attach 是 agent 的意图，人打开 ≠ agent 要用。
+   * 但会顺带 `start`（界面上「开着但没起」看着像坏了）；
+   * 起不来时 `result.error` 里带原因，界面把原因显示在行上。
+   */
+  setMcpServerEnabled: {
+    args: { id: string; enabled: boolean };
+    result: McpServerView;
+  };
+  /**
    * ⭐ 调一个工具 —— **View 里点的按钮走的就是这条**。
    *
    * ⚠️ 返回的是**完整 `CallToolResult`**（`content` 块数组 + 可选
@@ -1829,6 +1853,30 @@ export interface Commands {
   getMcpHubCache: {
     args: { sourceId: string };
     result: HubCacheInfo | null;
+  };
+
+  /**
+   * ⭐ **记一次拉取结果**（#473 / S4）—— 成功写时间、失败写原因。
+   *
+   * ## 为什么必须有它
+   *
+   * `RegistryInfo.lastFetchedAt` 之前**没人写** ⇒ 订阅页永远显示「还没拉过」。
+   * 那个字段写在契约里，注释说「每次拉取成功都要更新」—— 但实现从来没做。
+   *
+   * ## ⚠️ 为什么不让前端整份存回去
+   *
+   * `registries.toml` 是一份整文件。前端拿它渲染 → 去拉网络（几秒）→ 
+   * 回来整份写回，中间别人改了别的源就被覆盖了。
+   * 这条命令在 Rust 侧**一次调用里读-改-写**，窗口小得多。
+   *
+   * ## 两种结果都记
+   *
+   * - `ok: true` ⇒ 记时间，**清掉**旧错误（拉成功了，旧错误不再是当前状态）
+   * - `ok: false` ⇒ 只记 `error`，**不动**时间（「上次成功是什么时候」是独立信息）
+   */
+  markMcpRegistryFetched: {
+    args: { sourceId: string; ok: boolean; error?: string };
+    result: void;
   };
 
   // ============ ⭐ Todo（「我的待办」—— 平台模块第一个真实现）============

@@ -174,3 +174,59 @@ pub fn get_mcp_hub_cache(source_id: String) -> Result<Option<HubCache>, String> 
     hub_cache::read_cache(&cache_dir(), &source_id)
         .map_err(|e| err_ctx(&format!("读 hub 缓存 {source_id:?} 失败"), e))
 }
+
+/// ⭐⭐ **记一次拉取结果**（#473 / S4）—— 成功写时间、失败写原因。
+///
+/// # 为什么必须在 Rust 侧读-改-写
+///
+/// `registries.toml` 是一份**整文件**。前端拿着它渲染，然后去掉一次网络
+/// （可能几秒），回来再整份存回去 —— 中间要是有人改了别的源，就被覆盖了。
+///
+/// 这里在**同一次调用里**读-改-写，窗口小到只有这一条命令的执行时间。
+///
+/// ## ⚠️ 为什么失败也记
+///
+/// 只记成功的话，界面分不清两件事：
+///
+/// | 症状 | 真相 |
+/// |---|---|
+/// | 从没拉过（`last_fetched_at` 空）| 用户没点过 |
+/// | 一直失败（有时间 + `last_error`）| 点了，但源挂了 |
+///
+/// 混成一句「还没拉过」，用户会一直以为是自己没点。
+///
+/// ## 参数
+///
+/// - `ok = true` ⇒ 记 `lastFetchedAt = now`，**清掉** `lastError`
+///   （拉成功了，旧错误就不再是当前状态 —— 留着会让人以为它还在坏）
+/// - `ok = false` ⇒ 只记 `lastError`，**不动** `lastFetchedAt`
+///   （「上次成功是什么时候」是独立信息，被一次失败冲掉就没了）
+#[tauri::command]
+pub fn mark_mcp_registry_fetched(
+    source_id: String,
+    ok: bool,
+    error: Option<String>,
+) -> Result<(), String> {
+    let root = data_root();
+    let mut list = match core_registries::load(&root) {
+        Ok(Some(l)) => l,
+        // 没有落盘过 ⇒ 用默认清单（里面有这个源）
+        Ok(None) => core_registries::default_list(),
+        Err(e) => return Err(err_ctx("拉取记录写不进去（读失败）", e)),
+    };
+
+    let Some(reg) = list.registries.iter_mut().find(|r| r.id == source_id) else {
+        // ⚠️ 不静默：记一个不存在的源，说明前端的 id 跟盘上对不上 ——
+        //    那本身就是 bug，吞掉就永远发现不了。
+        return Err(format!("没有这个订阅源：{source_id}"));
+    };
+
+    if ok {
+        reg.last_fetched_at = Some(legion_core::mcp::hub_cache::now_secs());
+        reg.last_error = None;
+    } else {
+        reg.last_error = Some(error.unwrap_or_else(|| "未知错误".to_string()));
+    }
+
+    core_registries::save(&root, &list).map_err(|e| err_ctx("拉取记录写不进去", e))
+}

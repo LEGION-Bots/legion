@@ -728,7 +728,7 @@ export const mockHandlers: MockHandlers = {
 
   registerMcpServer: async ({ config: cfg }) => {
     await maybeDelay();
-    mockMcpRegistry.set(cfg.id, { config: cfg, status: "stopped" });
+    mockMcpRegistry.set(cfg.id, { config: cfg, status: "stopped", enabled: true });
   },
 
   listMcpServers: async () => {
@@ -750,6 +750,30 @@ export const mockHandlers: MockHandlers = {
     if (e) e.status = "stopped";
   },
 
+  /*
+   * 快通道的 enable/disable。
+   *
+   * ⚠️ 它跟真实现的差别**必须在注释里说清**，不然快通道会给出假保证：
+   *
+   * | 真实现 | 这里的便利 |
+   * |---|---|
+   * | 落盘到 `~/.legion/mcp/<id>.toml` | ❌ 只活内存，刷新即失效 |
+   * | 连带 `registry.forget_server`（摘 attach）| ❌ 不做（夹具里没有 attach 概念）|
+   * | 打开时顺带 start，失败带 error | ✅ 照做（这条界面行为验得到）|
+   *
+   * 判据（同 `mockHotkeyStore` 那批）：**不假装持久化** ——
+   * 用 localStorage 会让「落了盘」在浏览器里假成立，而真路径根本没被验过。
+   */
+  setMcpServerEnabled: async ({ id, enabled }) => {
+    await maybeDelay();
+    const e = mockMcpRegistry.get(id);
+    if (!e) throw new Error(`没有这个 server：${id}`);
+    e.enabled = enabled;
+    // ⚠️ 关掉 ⇒ 进程也停（真实现是 shutdown）。这是**两条轴各自变**，不是一条。
+    e.status = enabled ? "ready" : "stopped";
+    return mockMcpView(e);
+  },
+
   // ── ⭐ MCP 订阅源 + hub 缓存（#355 P2）──
   //
   // ⚠️ **内存态，刷新即失效**（同 `mockHotkeyStore` / `mockPrefStore` 的判据）：
@@ -763,6 +787,26 @@ export const mockHandlers: MockHandlers = {
     await maybeDelay();
     mockRegistryStore.set(registries);
   },
+  /*
+   * 快通道的「记拉取结果」。
+   *
+   * ⚠️ 真实现写 `~/.legion/registries.toml`；这里只更内存 —— **刷新即失效**。
+   * 不假装持久化（同那批 mock 的判据）。
+   */
+  markMcpRegistryFetched: async ({ sourceId, ok, error }) => {
+    await maybeDelay();
+    const list = mockRegistryStore.get() ?? defaultMockRegistries();
+    const reg = list.find((r) => r.id === sourceId);
+    if (!reg) throw new Error(`没有这个订阅源：${sourceId}`);
+    if (ok) {
+      reg.lastFetchedAt = Math.floor(Date.now() / 1000);
+      reg.lastError = undefined;
+    } else {
+      reg.lastError = error ?? "未知错误";
+    }
+    mockRegistryStore.set(list);
+  },
+
   getMcpHubCache: async ({ sourceId }) => {
     await maybeDelay();
     return mockHubCacheStore.get(sourceId);
@@ -911,6 +955,17 @@ export const mockHandlers: MockHandlers = {
 type MockMcpEntry = {
   config: McpServerConfig;
   status: "stopped" | "ready";
+  /**
+   * ⭐ **人的开关** —— 跟 `status` 是两条轴（真实现也一样）。
+   *
+   * ⚠️ 我第一版没这个字段、想用 `status` 表达「关掉了」——
+   * 结果视图层 `enabled` 是写死 `true` 的，**点了开关不翻**，
+   * 但工具数变成 0（因为 status 变了）。两边不一致 ⇒ 界面自相矛盾。
+   *
+   * 教训：**夹具的字段形状和语义都要跟真实现对齐**，
+   * 不然快通道验出来的「对」是假的。
+   */
+  enabled: boolean;
 };
 
 /** mock 的注册表（**只活在内存里**，刷新页面就没了 —— 夹具该有的样子）。 */
@@ -1080,8 +1135,7 @@ function mockMcpView(e: MockMcpEntry): McpServerView {
      * 真实现那边 owner 跟 transport 是**两个轴**，这里不编一个假的出来：
      * 漏掉 = `undefined` = 公共，恰好就是快通道夹具的语义（不装给谁）。
      */
-    // 夹具里注册上就是「人没关」
-    enabled: true,
+    enabled: e.enabled,
     status: e.status,
     tools,
     uiResources: ready ? [{ uri, mime: "text/html;profile=mcp-app" }] : [],

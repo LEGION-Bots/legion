@@ -1102,61 +1102,15 @@ fn write_toml_atomic(path: &Path, config: &McpServerConfig) -> anyhow::Result<()
     Ok(())
 }
 
-/// [`McpServerConfig`] → 磁盘上的扁平 toml 形状（跟 loader 读的形状**必须一致**）。
+/// [`McpServerConfig`] → 磁盘上的扁平 toml 形状。
 ///
-/// ⚠️ 不用 serde derive：`McpTransport` 是 internally tagged（`kind`），
-/// 而磁盘形状是 `transport = "stdio"` + 平铺字段 —— 两边对不上。
-/// 手写转换还能顺手保证「写出来的东西自己一定能读回来」。
-fn to_toml(config: &McpServerConfig) -> String {
-    let mut s = String::new();
-    s.push_str(&format!("name = {}\n", toml_str(&config.name)));
-    // ⭐ 归属层（#444）—— 省略 = 公共。
-    //
-    // ⚠️⚠️ **漏了这行就是静默失效**：`install` 从 scope 填了 owner、
-    //    内存里也对，但**磁盘上没有** ⇒ 重启（走 `load_one`）后归属就没了，
-    //    而界面上、日志里都看不出任何异常。
-    //    手写序列化的通病：加字段时忘了同步三个地方（to_toml / TomlConfig / struct）。
-    if let Some(owner) = &config.owner {
-        s.push_str(&format!("owner = {}\n", toml_str(owner)));
-    }
-    match &config.transport {
-        McpTransport::Stdio { command, args, env } => {
-            s.push_str("transport = \"stdio\"\n");
-            s.push_str(&format!("command = {}\n", toml_str(command)));
-            if !args.is_empty() {
-                let list: Vec<String> = args.iter().map(|a| toml_str(a)).collect();
-                s.push_str(&format!("args = [{}]\n", list.join(", ")));
-            }
-            if !env.is_empty() {
-                s.push_str("\n[env]\n");
-                for (k, v) in env {
-                    s.push_str(&format!("{k} = {}\n", toml_str(v)));
-                }
-            }
-        }
-        McpTransport::Http { url, headers } => {
-            s.push_str("transport = \"http\"\n");
-            s.push_str(&format!("url = {}\n", toml_str(url)));
-            if !headers.is_empty() {
-                s.push_str("\n[headers]\n");
-                for (k, v) in headers {
-                    s.push_str(&format!("{} = {}\n", toml_str(k), toml_str(v)));
-                }
-            }
-        }
-        // ⚠️ inprocess 是内置工作台用的，侧载不该出现 ⇒ 不写
-        McpTransport::InProcess { builtin } => {
-            s.push_str("transport = \"inprocess\"\n");
-            s.push_str(&format!("builtin = {}\n", toml_str(builtin)));
-        }
-    }
-    s
-}
-
-fn toml_str(s: &str) -> String {
-    // 用 serde_json 的转义（比手写可靠），再换成 toml 的双引号基本串
-    format!("{:?}", s)
-}
+/// ⚠️ **实现在 `legion-core::mcp::loader::to_toml`**（2026-11-14 搬过去的）——
+/// 因为**两个调用方**要写配置：这里的 `install`，和界面的 enable/disable。
+/// 留两份迟早写出不同形状，而症状是「写进去的读不回来」，只有重启才发现。
+///
+/// 这个 `use` 是**故意的**：让本文件里的 `to_toml(...)` 调用点一个字都不用改，
+/// 同时结构上保证只有一份实现。
+use legion_core::mcp::loader::to_toml;
 
 /// 明文密钥检测（照 ides）—— 只**警告**不拦。
 fn warn_plaintext_secrets(config: &McpServerConfig) -> Vec<String> {
