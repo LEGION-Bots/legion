@@ -346,7 +346,15 @@ impl MountSource for ManagerMountSource {
 
         let tools: Vec<Arc<dyn Tool>> = WorkbenchTool::from_mount(&mount, touched_caller)
             .into_iter()
-            .filter(|t| filter.allows(&t.spec().name))
+            // ⚠️⭐ **用原始名，不用 `spec().name`**（#497）
+            //
+            // `spec().name` 是 `mcp_<server>__<tool>`（给 agent 看的展示名），
+            // 而规则里的模式是**原始名** —— agent 在 `list` / capability / mount
+            // 里看到的全是原始名，它写不出前缀。
+            //
+            // 拿展示名去比 ⇒ **永远匹配不上**：include 筛成空（说筛到了 0 个），
+            // exclude 一个都挡不住。两边都不报错，只是静静地做错。
+            .filter(|t| filter.allows(t.tool_name()))
             .map(|t| Arc::new(t) as Arc<dyn Tool>)
             .collect();
 

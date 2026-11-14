@@ -118,6 +118,22 @@ pub struct WorkbenchBinding {
 }
 
 impl WorkbenchTool {
+    /// ⭐ **MCP 侧的原始工具名**（**不带** `mcp_<server>__` 前缀）。
+    ///
+    /// ## 为什么单独开一个 getter（#497）
+    ///
+    /// `spec().name` 是给 agent 看的**展示名**（`mcp_t1.gitea__get_me`），
+    /// 而过滤规则（`include` / `exclude`）里的模式是**原始名**（`get_me`）——
+    /// 因为 agent 在 `list` / capability / mount 里看到的全是原始名。
+    ///
+    /// ⚠️ 拿 `spec().name` 去跟规则比 ⇒ **永远匹配不上**，而且不报错：
+    /// `include` 会筛成空（说筛到了 0 个），`exclude` 会一个都挡不住。
+    ///
+    /// ⇒ **过滤一律用这个，不用 `spec().name`。**
+    pub(crate) fn tool_name(&self) -> &str {
+        &self.tool_name
+    }
+
     /// 从一个 MCP 工具声明造执行体。
     pub fn from_descriptor(
         server_id: &str,
