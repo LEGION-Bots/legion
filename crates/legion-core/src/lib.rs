@@ -81,6 +81,7 @@ pub mod org;
 /// 报不报、报哪个字段全在前端。壳那边只做一行转发。
 pub mod platform;
 pub mod ports;
+pub mod processes;
 /// ⭐ **感知层**（issue #145）—— agent 的 HUD：时间 / 平台 / 路径 / **用户是否在看它**。
 ///
 /// 判据：**纯业务逻辑，零 UI，零 Tauri** ⇒ `cargo test -p legion-core` 能单跑。

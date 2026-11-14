@@ -372,3 +372,96 @@ pub trait WorkbenchCaller: Send + Sync {
         args: serde_json::Value,
     ) -> Result<serde_json::Value, crate::domain::mcp::McpError>;
 }
+
+// ============================================================================
+// 后台任务的通知出口（issue #495 阶段 ①）
+// ============================================================================
+
+/// **后台任务跑完了，告诉 agent 一声**。
+///
+/// ## 为什么需要这个 port（而不是直接用 `AgentHost::submit`）
+///
+/// [`AgentHost`] 的 `submit` 签名是：
+///
+/// ```rust,ignore
+/// fn submit(&self, handle: &Self::Handle, input: impl Into<Input>) -> Result<(), HostError>;
+/// ```
+///
+/// `impl Into<Input>` 让这个 trait **不是 object-safe** —— `ports.rs` 里
+/// `AgentHost::submit` 的文档自己写了这件事。
+///
+/// ⇒ **后台线程不能持 `Arc<dyn AgentHost>`**。而进程结束是在后台线程里发生的
+/// （我们不可能也不应该阻塞在工具调用里等它）。
+///
+/// 所以这里开一个**只做一件事**的小 port：
+///
+/// - 实现方在 `legion-ides`（内部转成 `host.submit(&id, Input::system(text))`）
+/// - 假实现只要记下「收到了什么」，测试里能断言「通知确实发了」
+/// - [`crate::processes`] 不认识 `AgentHost`，依赖方向干净
+///
+/// ## ⚠️ 只在**结束时**通知，不做中间进度
+///
+/// 煊 2026-11-14 下午拍的：**中间进度太频繁会打断 agent 正在做的工作。**
+///
+/// ⇒ 现在只实现「跑完了 / 挂了」这一条。签名留了 `ProcessNotice` 这个
+/// 枚举形状 —— 将来真要加「进度」是加一个变体，不是改方法签名。
+///
+/// ⚠️ 但**别提前加**。真第二个使用者出现之前不抽（legion 自己的纪律）。
+pub trait ProcessNotifier: Send + Sync {
+    /// 一个后台进程**结束了**。
+    ///
+    /// ## 谁调它
+    ///
+    /// - [`crate::processes::stop`]（我们主动停的）
+    /// - 后台 wait 线程（它自己退出的）
+    /// - [`crate::processes::close_all`]（宿主退出 —— ⚠️ 这时**不该**通知，
+    ///   因为整个进程都要没了，见 §4.1 的讨论）
+    ///
+    /// ## ⚠️ 实现方必须**不阻塞**
+    ///
+    /// 调用点在后台线程 / 持锁的路径上。实现里只该做「投递」，不该做 IO 等待。
+    fn finished(&self, agent: &str, notice: ProcessNotice);
+}
+
+/// 一个后台进程结束时，agent 需要知道的最小事实集。
+///
+/// ## ⚠️ 这里**故意不带输出全文**
+///
+/// 输出走 [`crate::processes`] 的双游标（阶段 ③）。通知只负责说
+/// 「它结束了，你自己去取 / 或者这是摘要」。
+///
+/// 理由：`Input::System` 是**一条注入消息**，塞几 MB 输出进去会把上下文撑爆。
+/// hermes 那边截到 4000 字节，我们这里让工具层决定塞多少（阶段 ②/③），
+/// 这个类型只管事实。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcessNotice {
+    /// 哪个进程（agent 拿这个去 `process_output` 取增量）
+    pub id: String,
+    /// 人类的短名（`npm run dev`）—— 消息里要能一眼认出是哪个任务
+    pub name: String,
+    /// 结束了没有 / 怎么结束的
+    pub status: crate::processes::ProcessStatus,
+    /// 跑了多久（秒）
+    pub elapsed_secs: u64,
+}
+
+impl ProcessNotice {
+    /// 拼成给 agent 看的一句话。
+    ///
+    /// ## ⚠️ 为什么文案在 core 而不是在工具层
+    ///
+    /// 四个 kind（bash / watchdog / cron / subagent）都要发这条通知。
+    /// 文案放工具层 ⇒ 四份，迟早漂。放这里 ⇒ 一处。
+    ///
+    /// `kind` 的差异通过 [`crate::processes::ProcessKind::label`] 带进来。
+    pub fn message(&self, kind: crate::processes::ProcessKind) -> String {
+        format!(
+            "【后台{}结束】{} —— {}，耗时 {} 秒。\n取输出：`process_output`（id: {}）",
+            kind.label(),
+            self.name,
+            self.status.label(),
+            self.elapsed_secs,
+            self.id
+        )
+    }
+}
