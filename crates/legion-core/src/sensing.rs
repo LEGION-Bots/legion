@@ -874,6 +874,29 @@ impl Sensor for AgentStatusSensor {
 /// 全部重新计费。而 agent 用时间只需要知道「现在几点」，分钟完全够。
 ///
 /// ⇒ 一分钟内同一份感知是**逐字节相同**的，缓存能命中。
+///
+/// ## ⭐⭐ 为什么现在给 `now_local`（#521）
+///
+/// 以前只给 `now_utc` + 尽力而为的 `timezone` 名，设计的隐含假设是
+/// **agent 会自己按 `Asia/Shanghai` 心算** —— 这个假设是错的。
+///
+/// IDES 时代就踩过：让模型自己换算时区，它不认、直接退回 UTC（#95 / #100）。
+///
+/// 而更要命的是 Windows：`local_timezone_name()` 靠读 `/etc/localtime` 符号链接，
+/// **Windows 上没有这个链接** ⇒ 连名字都没有 ⇒ agent 手上只剩一个 UTC 串。
+///
+/// 后果不是「不好看」：本地 00:00–08:00 时 UTC 落在前一天，感知说「今天是 14 日」
+/// 而记忆里已有「15 日 01:50」—— agent 会以为那条记忆来自未来。
+///
+/// ⇒ **直接把算好的本地时间给它**，不让它心算。UTC 留作参考：
+///
+/// | key | 例 | 谁用 |
+/// |---|---|---|
+/// | `now_local` | `2026-11-14T19:57+08:00` | **主** —— agent 直接用这个 |
+/// | `now_utc` | `2026-11-14T11:57Z` | 跳机器对账 / 日志对时 |
+/// | `timezone` | `Asia/Shanghai` | 尽力而为；“今天”这种词靠它 |
+///
+/// ⚠️ `now_local` **自带偏移**（`+08:00`）⇒ 就算时区名拿不到，也不会理解错。
 pub struct TimeSensor;
 
 impl Sensor for TimeSensor {
@@ -882,14 +905,29 @@ impl Sensor for TimeSensor {
     }
 
     fn read(&self) -> Vec<Reading> {
-        let mut out = vec![("now_utc".to_string(), now_minute_utc())];
-        // ⚠️ 拿不到时区就**不出现**这个 key（不编 "UTC" 冒充）
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+
+        // ⭐ `now_local` 放第一个 —— 它是主信号。
+        //    ⚠️ 拿不到系统时区时**退回 UTC 串**（带 Z），而不是省略 ——
+        //    「不知道几点」比「退一层」更坏；而 `+00:00` 和 `Z` 语义都是诚实的。
+        let now_local = format_minute_local(secs).unwrap_or_else(|| format_minute_utc(secs));
+        let mut out = vec![
+            ("now_local".to_string(), now_local),
+            ("now_utc".to_string(), format_minute_utc(secs)),
+        ];
+
+        // ⚠️ 拿不到时区**名**就不出现这个 key（不编 "UTC" 冒充）
         if let Some(tz) = local_timezone_name() {
             out.push(("timezone".to_string(), tz));
         } else {
+            // ⚠️ 措辞已经变了（#521）：以前说「agent 只能按 UTC 理解时间」——
+            //    现在 `now_local` 一定在，**偏移是准的**，缺的只是名字。
             tracing::warn!(
                 target: "legion::sensing",
-                "拿不到本地时区 —— 感知里不会有 timezone，agent 只能按 UTC 理解时间"
+                "拿不到系统时区的 IANA 名 —— 感知里仍有 now_local（带偏移），但没有 timezone 名"
             );
         }
         out
@@ -910,30 +948,72 @@ fn format_minute_utc(secs: u64) -> String {
     )
 }
 
-fn now_minute_utc() -> String {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    format_minute_utc(secs)
+/// 当前**本地**时间，分钟精度（`2026-11-14T19:57:00+08:00`）。
+///
+/// ## 为什么带偏移
+///
+/// `2026-11-14T19:57:00+08:00` 是**自解释**的：即使时区名没拿到、
+/// 即使 agent 不知道服务器在哪，这个串也能被正确理解成「那个地方的 19:57」。
+///
+/// ⚠️ 不写成 `2026-11-14T19:57`（不带偏移）—— 那就变成了一个
+/// **无法回算成绝对时间**的浮空字符串，agent 拿它和 `now_utc` 对不上账。
+///
+/// ## ⚠️ 为什么带秒（尽管精度是分钟）
+///
+/// 不带秒的 `2026-11-14T19:57+08:00` 是合法 ISO 8601，但**不是合法 RFC3339**
+/// （RFC3339 要求 `:SS` 必须在）。
+///
+/// 实测撞到：`chrono::DateTime::parse_from_rfc3339` 对省秒的串直接报
+/// `input contains invalid characters`。
+///
+/// 多给一个 `:00` 换「任何标准解析器都能吃」—— 这笔买买值得：
+/// agent 要拿它和 `now_utc` 对账，不能多一个「你能不能解析我」的坑。
+/// 秒恒为 `00` ⇒ 不影响 prompt caching。
+///
+/// ## 为什么返回 `Option`
+///
+/// 系统时区在极少数环境下真取不到（容器 / 嵌久系统）。
+/// 这时调用方退回 UTC 串，而不是漏掉这个 key（#521）。
+///
+/// ## ⚠️ 夏令时（DST）
+///
+/// `timestamp_opt` 在 DST 回拨的那个重复小时会返回 `Ambiguous`。
+/// 用 `.earliest()` 取第一个 —— 这与 ides-core 的 `bucket_by_day`
+/// 选同一天的起点的逻辑一致（宁可往前取，不要漏掉）。
+fn format_minute_local(secs: u64) -> Option<String> {
+    use chrono::TimeZone;
+
+    // 秒归零 ⇒ 同一分钟内逐字节相同（prompt caching）
+    let trunc = secs - secs % 60;
+    let dt = chrono::Local.timestamp_opt(trunc as i64, 0).earliest()?;
+
+    // `%:z` = 带冒号的偏移（`+08:00`）；`:00` 秒为了符合 RFC3339
+    Some(dt.format("%Y-%m-%dT%H:%M:%S%:z").to_string())
 }
 
 /// 本地时区的 IANA 名（`Asia/Shanghai`）。
 ///
-/// ## 为什么没有 chrono 还能拿到
+/// ## 三条路，按轻→重
 ///
-/// 不解析 TZif 二进制，只**读符号链接**：
+/// | # | 依据 | 适用 | 代价 |
+/// |---|---|---|---|
+/// | ① | 环境变量 `TZ` | 用户 / 容器显式覆盖 | 一次 `getenv` |
+/// | ② | `/etc/localtime` 符号链接 | macOS / Linux | 一次 `readlink` |
+/// | ③ | `iana-time-zone` | **Windows**、以及前两条都失败的场合 | 一次系统 API 调用 |
 ///
-/// ```text
-/// /etc/localtime -> /var/db/timezone/zoneinfo/Asia/Shanghai   (macOS)
-/// /etc/localtime -> /usr/share/zoneinfo/Asia/Shanghai          (Linux)
-/// ```
+/// ## ⚠️ 为什么必须加第 ③ 条（#521）
 ///
-/// ⇒ 取 `zoneinfo/` 之后那段就是 IANA 名。
+/// 前两条在 Windows 上**一条都不成立**：没有 `/etc/localtime`，
+/// 而用户一般也不会设 `TZ` ⇒ 永远返回 `None`。
 ///
-/// ⚠️ **已知局限（诚实记账）**：
-/// - Windows 没有这个链接 ⇒ 返回 `None`（那一版就只报 UTC）
-/// - 若 `/etc/localtime` 是**文件副本**（某些容器镜像）而不是链接 ⇒ 也返回 `None`
+/// 真实现场：2026-11-14 本机日志里那条「拿不到本地时区」一天打了 **49 次**。
+///
+/// `iana-time-zone` 在 Windows 上走 `GetDynamicTimeZoneInformation`，
+/// 能直接返回 `Asia/Shanghai` —— 而且它已经是 `chrono` 的传递依赖，
+/// **零新增下载**。
+///
+/// ⚠️ 前两条**保留**：Unix 上它们比系统 API 调用更轻，且是既有行为，
+/// 没理由为了统一而退化。
 ///
 /// ⇒ **拿不到就说拿不到**，不编一个 "UTC" 冒充本地时间。
 fn local_timezone_name() -> Option<String> {
@@ -945,17 +1025,22 @@ fn local_timezone_name() -> Option<String> {
         }
     }
 
-    // ② 读 /etc/localtime 符号链接
-    let target = std::fs::read_link("/etc/localtime").ok()?;
-    let s = target.to_string_lossy();
-    // 取 zoneinfo/ 之后的部分（兼容 macOS 的 /var/db/timezone/zoneinfo/）
-    let idx = s.find("zoneinfo/")?;
-    let name = &s[idx + "zoneinfo/".len()..];
-    if name.is_empty() {
-        None
-    } else {
-        Some(name.to_string())
+    // ② 读 /etc/localtime 符号链接（macOS / Linux）
+    if let Ok(target) = std::fs::read_link("/etc/localtime") {
+        let s = target.to_string_lossy();
+        // 取 zoneinfo/ 之后的部分（兼容 macOS 的 /var/db/timezone/zoneinfo/）
+        if let Some(idx) = s.find("zoneinfo/") {
+            let name = &s[idx + "zoneinfo/".len()..];
+            if !name.is_empty() {
+                return Some(name.to_string());
+            }
+        }
     }
+
+    // ③ 系统 API 兜底 —— **Windows 上唯一能拿到名字的路**（#521）
+    iana_time_zone::get_timezone()
+        .ok()
+        .filter(|s| !s.is_empty())
 }
 
 /// legion 自己的版本号（`0.3.0`）—— #283。
@@ -1761,6 +1846,162 @@ mod tests {
         let out = TimeSensor.read();
         let key = out.iter().find(|(k, _)| k == "now_utc");
         assert!(key.is_some(), "now_utc 是必须项");
+    }
+
+    // ══════════════════════════════════════════════════════
+    //  #521 —— 感知必须给本地时间，不只是 UTC
+    // ══════════════════════════════════════════════════════
+
+    /// 从感知读数里取某个 key。
+    fn reading(out: &[Reading], key: &str) -> Option<String> {
+        out.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())
+    }
+
+    /// 把 `now_utc` 的省略秒形态补成 RFC3339 再解析。
+    ///
+    /// ## ⚠️ 为什么需要这个补丁
+    ///
+    /// `now_utc` 的历史格式是 `2026-11-14T11:57Z`（**17 字符、省秒**），
+    /// 已有测试钉着 `len()==17` / `ends_with('Z')`，而且 #521 明确写了「不改它」。
+    ///
+    /// 但省秒的串**不是合法 RFC3339**（`parse_from_rfc3339` 会报
+    /// `input contains invalid characters`）。
+    ///
+    /// ⇒ 测试里补一个 `:00` 再解析。**只动测试，不动产品格式** ——
+    ///   改 `now_utc` 会连带动老测试和下游对账，不属于这条的范围。
+    fn parse_utc_reading(s: &str) -> Result<chrono::DateTime<chrono::FixedOffset>, String> {
+        let fixed = if s.ends_with('Z') && s.len() == 17 {
+            // `2026-11-14T11:57Z` → `2026-11-14T11:57:00Z`
+            format!("{}:00Z", &s[..s.len() - 1])
+        } else {
+            s.to_string()
+        };
+        chrono::DateTime::parse_from_rfc3339(&fixed).map_err(|e| e.to_string())
+    }
+
+    /// ⭐ **判据 1**：`now_local` 必须存在。
+    ///
+    /// ## 为什么这条是地基（#521）
+    ///
+    /// 旧实现只给 `now_utc` + 尽力而为的 `timezone` 名，隐含假设是
+    /// **agent 会自己按 `Asia/Shanghai` 心算**。
+    ///
+    /// 本机（Windows）实情：没有 `/etc/localtime`、`TZ` 也没设 ⇒ 连名字都没有 ⇒
+    /// agent 手上只剩一个 UTC 串，而本地 00:00–08:00 时 UTC 落在**前一天**。
+    /// 日志里那条 warn 一天打了 **49 次**，却从来没进过测试。
+    ///
+    /// ⇒ 断言「有一个算好的本地时间」—— 这是本条要修的全部。
+    #[test]
+    fn now_local_is_always_present() {
+        let out = TimeSensor.read();
+        assert!(
+            reading(&out, "now_local").is_some(),
+            "`now_local` 是必须项（#521）—— 缺了 agent 就只能看 UTC，应实际读数：{out:?}"
+        );
+    }
+
+    /// ⭐⭐ **判据 3（最硬的一条）**：`now_local` 与 `now_utc` 必须是**同一绝对时刻**。
+    ///
+    /// ## 为什么这比「格式对不对」重要
+    ///
+    /// 格式对而时刻错，比没给更坏 —— agent 会以为读到了本地时间。
+    ///
+    /// 两个串都按 RFC3339 解析 ⇒ 绝对时刻应该完全相等（`read()` 只取一次 `secs`）：
+    ///
+    /// ```text
+    /// now_local: 2026-11-14T19:57+08:00  →  绝对时刻 X
+    /// now_utc:   2026-11-14T11:57Z      →  绝对时刻 X   ← 必须相等
+    /// ```
+    ///
+    /// ⚠️ 这条能同时揭出两类错：
+    /// · 偏移算反（`-08:00`）⇒ 差 16 小时
+    /// · 给的是 UTC 串忘了转 ⇒ 差 8 小时
+    #[test]
+    fn now_local_is_the_same_instant_as_now_utc() {
+        let out = TimeSensor.read();
+        let local = reading(&out, "now_local").expect("now_local 必须存在");
+        let utc = reading(&out, "now_utc").expect("now_utc 必须存在");
+
+        let l = chrono::DateTime::parse_from_rfc3339(&local)
+            .unwrap_or_else(|e| panic!("now_local 不是合法 RFC3339（必须带偏移）：{local} / {e}"));
+        let u = parse_utc_reading(&utc)
+            .unwrap_or_else(|e| panic!("now_utc 不是 2026-11-14T11:57Z 这种形态：{utc} / {e}"));
+
+        assert_eq!(
+            l.timestamp(),
+            u.timestamp(),
+            "❌ now_local（{local}）与 now_utc（{utc}）不是同一绝对时刻 —— 偏移算错了"
+        );
+    }
+
+    /// ⭐ **判据 3 的另一半**：偏移必须等于**本机真实偏移**，不是写死的。
+    ///
+    /// ⚠️ 不能用 `assert!(local.ends_with("+08:00"))` —— 那是拿开发机的时区冒充全部。
+    /// CI 跑在 ubuntu 容器里通常是 `+00:00`，写死 `+08:00` 就是给未来的人埋一个反红。
+    ///
+    /// ⇒ 用 `chrono::Local` **独立算一遍**当基准（被测表达式不参与期望值计算）。
+    #[test]
+    fn now_local_offset_matches_system_offset() {
+        let out = TimeSensor.read();
+        let local = reading(&out, "now_local").expect("now_local 必须存在");
+        let parsed = chrono::DateTime::parse_from_rfc3339(&local).expect("必须可解析");
+
+        let expected = chrono::Local::now().offset().local_minus_utc();
+        assert_eq!(
+            parsed.offset().local_minus_utc(),
+            expected,
+            "❌ now_local（{local}）的偏移跟系统真实偏移对不上（应 {expected} 秒）"
+        );
+    }
+
+    /// ⭐ **判据 2**：`now_local` 也必须分钟精度 —— 否则 prompt caching 全毁。
+    ///
+    /// `format_minute_utc` 有同类测试，但 `now_local` 是新加的：
+    /// 它若带了秒，**每一轮感知都变** ⇒ 它之后的所有内容全部重新计费。
+    #[test]
+    fn now_local_is_minute_precision_and_stable_within_a_minute() {
+        // 同一秒内的两个时刻（差 59 秒）必须渲染成同一个字符串
+        let base = 1_861_919_400u64; // 2028-12-31T09:10:00Z 附近，具体值不重要
+        let a = format_minute_local(base).expect("本机应该能拿到系统时区");
+        let b = format_minute_local(base + 59).expect("本机应该能拿到系统时区");
+        assert_eq!(a, b, "同一分钟内必须逐字节相同，否则缓存永远不命中");
+
+        // 跨分钟必须变
+        let c = format_minute_local(base + 60).expect("本机应该能拿到系统时区");
+        assert_ne!(a, c, "跨分钟必须变化");
+
+        // 形如 2026-11-14T19:57:00+08:00 —— 固定长度（偏移带冒号）
+        assert_eq!(a.len(), 25, "形如 `2026-11-14T19:57:00+08:00`，实际：{a}");
+        assert!(
+            a.contains('T') && (a.contains('+') || a.contains('-')),
+            "必须带偏移（`+08:00` / `-05:00`），否则无法回算绝对时间：{a}"
+        );
+        // ⚠️ 必须能被标准 RFC3339 解析器吃 —— 这是给 agent 对账用的前提
+        assert!(
+            chrono::DateTime::parse_from_rfc3339(&a).is_ok(),
+            "必须是合法 RFC3339（省秒就不合法，实测 `input contains invalid characters`）：{a}"
+        );
+    }
+
+    /// **判据 4**：本机能拿到时区的 IANA 名（Windows 靠 `iana-time-zone` 兜底）。
+    ///
+    /// ## ⚠️ 为什么不断言具体名字
+    ///
+    /// 开发机是 `Asia/Shanghai`，CI 容器可能是 `UTC` / `Etc/UTC` / 完全没有。
+    /// 断言具体名字 = 给别的环境埋反红。
+    ///
+    /// ⇒ 只断言「**拿得到的话，它是个像样的 IANA 名**」。
+    /// 真正的判据 4（Windows 上有 `timezone` 行）靠 PR 里的本机实跑截图 + 日志对账，
+    /// 单测不应该越界去断言一台机器的具体配置。
+    #[test]
+    fn local_timezone_name_looks_like_iana_when_available() {
+        if let Some(tz) = local_timezone_name() {
+            assert!(!tz.is_empty(), "拿到了名字就不该是空串");
+            assert!(!tz.contains("zoneinfo"), "不该把路径当名字返回：{tz}");
+            assert!(!tz.contains('\\'), "IANA 名用 `/` 不用 `\\`：{tz}");
+        }
+        // ⚠️ 拿不到时不红：那是环境的诚实状态，不是代码错。
+        //    （本机 Windows 实测能拿到 `Asia/Shanghai` —— 见 #521 的 PR 说明。）
     }
 
     /// #283：感知里的版本号必须等于**根 `Cargo.toml` 的 workspace 版本**。
