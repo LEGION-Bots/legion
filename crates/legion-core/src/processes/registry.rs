@@ -1,0 +1,479 @@
+//! **我们 spawn 的后台进程的登记表**（内存，唯一真相）。
+//!
+//! ## 为什么需要它
+//!
+//! 和 [`crate::browser::registry`] 是**同一类问题**（我们拉起的独立进程，
+//! 不是我们自己的线程）。不登记就会出三个问题：
+//!
+//! | 问题 | 现象 |
+//! |---|---|
+//! | **不 `wait`** | 进程退出后变**僵尸**（`<defunct>`），直到 legion 自己退出 |
+//! | **退出时不清理** | legion 关了，后台命令还在跑 ⇒ 用户机器上堆**孤儿进程** |
+//! | 进程自己死了 | 我们不知道 ⇒ 表里永远是 `Running`（**说谎的表**） |
+//!
+//! ## 设计：`Child` 的所有权住在这里（单一所有权）
+//!
+//! [`ProcessRow`] 只是个**快照**，真正的 `Child` + `ProcessGroup` 在表里。
+//! 这样：
+//!
+//! - 只有一个地方能 `wait`（避免 double-wait）
+//! - `stop()` 按 id 找到它、kill 整组、`wait`、移除
+//! - 进程内状态 ⇒ 符合 AGENTS.md「读平台状态的一方必须在进程内」
+//!
+//! ## 三层回收（照搬 [`crate::browser::registry`] 的形状）
+//!
+//! | 层 | 挂在哪 | 堵什么 |
+//! |---|---|---|
+//! | **对账** | 每次 `list()` / `get()`（[`reconcile`]） | 进程自己死了我们不知道 |
+//! | **退出时** | [`close_all`]（宿主 quit 流程里调一次） | Cmd+Q / SIGTERM / SIGINT |
+//! | **兜底** | `ProcessGroup` 的 `KILL_ON_JOB_CLOSE`（Windows） | legion 崩了 / 被 `kill -9` |
+//!
+//! ⚠️ 第三层**不用我们写代码** —— `ProcessGroup::attach` 时已经挂上了。
+//! 这也是 #479 修的那件事，前置已解除。
+//!
+//! ## ⚠️ 壳里不许写清理逻辑
+//!
+//! 壳只准调 [`close_all`]（壳归壳）。
+//!
+//! ## ⚠️ 阶段 ① 的状态
+//!
+//! 本文件**完整可用**，但现在**没有消费者**（bash 在阶段 ② 接）。
+//! `#[allow(dead_code)]` 是**暂时的** —— 阶段 ② 接上之后就该删掉。
+//! 留一个显眼的标记，免得住进永久豁免。
+
+#![allow(dead_code)] // ← 阶段 ② 接上 bash 之后删掉这一行
+
+use std::process::Child;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, OnceLock};
+
+use crate::spawn::ProcessGroup;
+
+use super::types::{ProcessId, ProcessKind, ProcessRow, ProcessStatus};
+
+/// 表里真正存的东西 —— **`Child` 和 `ProcessGroup` 只住在这里**。
+struct Entry {
+    /// 快照（给外面看的那部分）
+    row: ProcessRow,
+    /// ⭐ **单一所有权**：`wait` / `try_wait` 只能经由这里
+    child: Option<Child>,
+    /// ⭐ **整树回收护栏**
+    ///
+    /// 和 `browser/registry.rs:56` 同一个理由：legion 自己崩溃/被杀时
+    /// `stop()` 根本不会跑，整棵树会留在用户机器上。挂上 `ProcessGroup`
+    /// 之后（Windows = Job + `KILL_ON_JOB_CLOSE`），我们的句柄随进程消失
+    /// ⇒ 内核替我们收尸。
+    ///
+    /// ⚠️ 它**不替代** [`stop`]：正常停止仍走「kill 组 → wait」，
+    /// 护栏是**兜底**，不是主路径。
+    group: ProcessGroup,
+}
+
+fn table() -> &'static Mutex<Vec<Entry>> {
+    static T: OnceLock<Mutex<Vec<Entry>>> = OnceLock::new();
+    T.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn id_counter() -> &'static AtomicU64 {
+    static C: AtomicU64 = AtomicU64::new(1);
+    &C
+}
+
+/// 拿锁（中毒了就恢复 —— 见下）。
+///
+/// ## ⚠️ 为什么不用 `.expect("表锁中毒")`
+///
+/// 和 `browser/registry.rs` 的做法有出入，这里**故意不同**：
+///
+/// 浏览器的表里只有 `Child` + 路径；这张表里的 `ProcessRow` 会被
+/// `serde_json::to_string` 序列化给前端（阶段 ③/④ 的 UI 要用）。
+/// 一个 panic 发生在**持锁期间**（比如序列化炸了）⇒ 锁中毒 ⇒ 之后
+/// 所有 `list()` 全 panic ⇒ UI 永久读不到进程表，**而进程还在跑**。
+///
+/// ⇒ 宁可**带着可能不一致的一行**继续（进程表本来就是缓存，`reconcile`
+/// 会把死亡的对上账），也不要让整个模块永久不可用。
+fn lock() -> MutexGuard<'static, Vec<Entry>> {
+    table().lock().unwrap_or_else(|poisoned| {
+        // 出声：中毒说明有 bug，但不该连锁到「UI 再也读不到」
+        eprintln!(
+            "⚠️ processes 表锁曾中毒 —— 已恢复（内部状态可能有一行不一致，reconcile 会修正）"
+        );
+        poisoned.into_inner()
+    })
+}
+
+/// 登记一个刚 spawn 的进程。
+///
+/// ## 参数
+///
+/// - `child` / `group`：spawn 的产物（**所有权交给表**）
+/// - `agent` / `kind` / `command` / `cwd`：展示用
+///
+/// ## 返回
+///
+/// 新行的**快照** —— 调用方拿 `snapshot.id` 就够（阶段 ② 的 bash 把它
+/// 立刻返回给 agent）。
+///
+/// ## ⚠️ 这里会把 `name` 从 `command` 里算出来
+///
+/// 规则：**取首行 + 截到一个合理长度**。理由 —— UI 一行放不下 `npm run dev
+/// -- --watch --verbose ...` 这种；而 `command` 字段留着完整的（kill 确认框
+/// 要重述它，截断了就不可信）。
+pub fn register(
+    child: Child,
+    group: ProcessGroup,
+    agent: impl Into<String>,
+    kind: ProcessKind,
+    command: impl Into<String>,
+    cwd: impl Into<String>,
+) -> ProcessRow {
+    let command = command.into();
+    let pid = child.id();
+
+    let row = ProcessRow {
+        id: ProcessId::new(id_counter().fetch_add(1, Ordering::Relaxed)),
+        agent: agent.into(),
+        kind,
+        name: short_name(&command),
+        command,
+        cwd: cwd.into(),
+        pid: Some(pid),
+        started_at: now_iso(),
+        ended_at: None,
+        status: ProcessStatus::Starting,
+        last_output_at: None,
+    };
+
+    let mut t = lock();
+    // ⭐ 顺手对账 + 清理：避免长期运行时表里堆一堆早就死掉的行
+    reconcile_locked(&mut t);
+    reap_locked(&mut t);
+    t.push(Entry {
+        row: row.clone(),
+        child: Some(child),
+        group,
+    });
+    row
+}
+
+/// 把命令压成一行短名（UI 用）。
+///
+/// ## 规则（故意保守）
+///
+/// 1. 取**第一行** —— 多行命令（heredoc / `&&` 串）首行通常就是「它在干嘛」
+/// 2. 去首尾空白
+/// 3. 超过 60 个**字符**截断 + `…`
+///
+/// ⚠️ 按 `chars()` 不按 `bytes()` —— 按字节切会切碎 UTF-8，中文命令直接乱码。
+fn short_name(command: &str) -> String {
+    const MAX_CHARS: usize = 60;
+
+    let first = command.lines().next().unwrap_or("").trim();
+    if first.is_empty() {
+        return "（空命令）".to_string();
+    }
+
+    let mut out: String = first.chars().take(MAX_CHARS).collect();
+    if first.chars().count() > MAX_CHARS {
+        out.push('…');
+    }
+    out
+}
+
+/// 当前时刻（ISO 8601 / UTC / 毫秒）。
+///
+/// ## ⚠️ 复用 `logging::now_iso8601()`，不引 `chrono`
+///
+/// 仓库里已经有这个轮子，而且它是 **UTC**：
+/// 「存储统一 UTC，显示时才转本地」—— 混着存会在跨时区/夏令时炸。
+///
+/// 同一份代码里 `chat_tool_call.started_at` 用的也是它 ⇒ 进程表和审计表
+/// **时间格式一致**，界面上并排看不会一个带 Z 一个不带。
+fn now_iso() -> String {
+    crate::logging::now_iso8601()
+}
+
+/// **对账** —— 把已经自己退出的进程状态更新掉。
+///
+/// ## 为什么必须有（不是可选优化）
+///
+/// 进程自己跑完了，我们**不会收到任何回调** —— 除非有人去 `try_wait`。
+/// 不对账的话，表里那条永远是 `Running` ⇒ **表在说谎**，而且：
+///
+/// - UI 会一直显示「还在跑」
+/// - 计数永远是错的
+/// - `list()` 越积越多
+///
+/// ## 谁调它
+///
+/// [`list`] / [`get`] / [`register`] 内部都会调一次 —— 也就是**任何读表
+/// 动作都会先对账**。判据：**读的人不该看到过一个时的表。**
+///
+/// ⚠️ 这里只**更新状态**，不删行 —— 删行是 [`reap_locked`] 的事。
+/// 分开的理由：刚结束的进程，agent 可能还想看一眼「它到底怎么结束的」。
+fn reconcile_locked(t: &mut [Entry]) {
+    for e in t.iter_mut() {
+        // 已经结束的不用再问内核
+        if e.row.status.is_terminal() {
+            continue;
+        }
+        let Some(child) = e.child.as_mut() else {
+            continue;
+        };
+
+        match child.try_wait() {
+            // 还活着
+            Ok(None) => {
+                e.row.status = ProcessStatus::Running;
+            }
+            // 自己退了
+            Ok(Some(status)) => {
+                e.row.status = ProcessStatus::Exited {
+                    code: status.code(),
+                };
+                e.row.ended_at = Some(now_iso());
+                // ⚠️ `try_wait` 已经把它回收了 —— child 留着也无害，
+                //    但置空能防止将来误调 `wait`（那是 double-wait panic）
+                e.child = None;
+            }
+            // `try_wait` 自己失败（极少见：句柄被关了 / 权限）
+            Err(err) => {
+                e.row.status = ProcessStatus::Failed {
+                    reason: format!("查不到进程状态：{err}"),
+                };
+                e.row.ended_at = Some(now_iso());
+                e.child = None;
+            }
+        }
+    }
+}
+
+/// 已结束的行最多保留几条。
+///
+/// ## 为什么**要保留**（不是结束就删）
+///
+/// 「它到底怎么结束的」是 agent 和人都想看的信息 —— 结束即删的话，
+/// 命令刚跑完 100ms，agent 再去 `get()` 就查无此进程。
+///
+/// ## 为什么**要有上限**
+///
+/// 一个长期运行的 legion 会起成千上万个后台命令。不封顶 ⇒ 表无限涨。
+///
+/// ## 这个数怎么来的
+///
+/// 100 条 ≈ 一屏能翻完的量，也远小于内存压力（一行几百字节）。
+/// 阶段 ③ 接上输出缓冲之后要重新看这个数 —— 那时每条行还挂着输出内存。
+const MAX_FINISHED: usize = 100;
+
+/// 表太大时清掉**最老的已结束行**（防止无限增长）。
+///
+/// ## 判据
+///
+/// - **活着的永远不清** —— 那是用户/agent 正在用的东西
+/// - 只清 `terminal`（已结束）的，且只清到 `MAX_FINISHED` 为止
+/// - 从**最老的**开始清（表按登记顺序 push，前面就是老的）
+///
+/// ⚠️ 阶段 ③（`process_output`）要把「结束但输出还没被读走」的行**排除在外**
+/// —— 那才是「一结束就删」真正会丢数据的地方。现在还没有输出通道，所以
+/// 只要行还在表里，`stop`/`get` 都能拿到它的状态。
+fn reap_locked(t: &mut Vec<Entry>) {
+    let finished = t.iter().filter(|e| e.row.status.is_terminal()).count();
+    if finished <= MAX_FINISHED {
+        return;
+    }
+    let mut to_drop = finished - MAX_FINISHED;
+    t.retain(|e| {
+        if to_drop > 0 && e.row.status.is_terminal() {
+            to_drop -= 1;
+            false
+        } else {
+            true
+        }
+    });
+}
+
+/// 列出**所有**后台进程的快照（读之前先对账）。
+///
+/// ## ⚠️ 它给谁用
+///
+/// - UI：渲染「这个 agent 跑了几个后台任务」
+/// - 编排层：诊断
+///
+/// ⚠️ **不给 agent 的 `process_list` 直接转发** —— agent 看到的应该**只有
+/// 自己起的**（`agent` 过滤），否则 t2 能看到 t1 在跑什么。
+/// 那一步在阶段 ② 的工具层做，这里保持中性（这里不认识「谁在问」）。
+pub fn list() -> Vec<ProcessRow> {
+    let mut t = lock();
+    reconcile_locked(&mut t);
+    reap_locked(&mut t);
+    t.iter().map(|e| e.row.clone()).collect()
+}
+
+/// 按 id 拿一行快照。
+pub fn get(id: &ProcessId) -> Option<ProcessRow> {
+    let mut t = lock();
+    reconcile_locked(&mut t);
+    reap_locked(&mut t);
+    t.iter().find(|e| &e.row.id == id).map(|e| e.row.clone())
+}
+
+/// 现在活着几个（`Starting` / `Running`）。
+///
+/// ⚠️ 这个数是**表的一个查询结果**，不是独立维护的计数器 ——
+/// 独立计数器会和表漂（忘了减就是永久偏高）。
+pub fn count() -> usize {
+    list().iter().filter(|r| !r.status.is_terminal()).count()
+}
+
+/// **主动停掉**一个后台进程（kill 整棵树 + wait）。
+///
+/// ## 返回
+///
+/// - `Some(行)`：停掉了（行的 status 已经是 `Killed`）
+/// - `None`：这个 id 不存在（已经清掉了 / 从来没登记过）
+///
+/// ## ⚠️ 杀的是**整棵树**，不是直接子进程
+///
+/// `ProcessGroup::kill` 在 unix 上是 `killpg(-pid)`、Windows 上是
+/// Job Object 的 `KILL_ON_JOB_CLOSE`。只杀直接子进程的话，
+/// `sh -c 'sleep 300 &'` 里的 `sleep` 会变成孤儿继续跑。
+///
+/// 这正是 `fs_tools.rs` 里那段长注释记的账（`kill_on_drop` 只杀掉 `sh`，
+/// `sleep` 留下来）。
+///
+/// ## ⚠️ 必须 `wait`，否则变僵尸
+pub fn stop(id: &ProcessId) -> Option<ProcessRow> {
+    let mut t = lock();
+
+    let idx = t.iter().position(|e| &e.row.id == id)?;
+
+    // ① 先 kill 整组（此刻 child 还活着，护栏有效）
+    t[idx].group.kill();
+
+    // ② 再 wait 回收 —— 给一个上限，别无限等
+    //
+    // ⚠️ 只等 3 秒：SIGKILL 生效是毫秒级的。等太久说明有别的问题
+    //    （比如 kill 根本没生效），而这里卡住会拖死整个调用。
+    if let Some(child) = t[idx].child.as_mut() {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) => {
+                    if std::time::Instant::now() >= deadline {
+                        eprintln!(
+                            "⚠️ processes::stop —— {} 杀了 3 秒还没退，放弃等待（进程可能还在）",
+                            id
+                        );
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                Err(_) => break,
+            }
+        }
+    }
+
+    // ③ 更新状态 + 拿出来
+    t[idx].row.status = ProcessStatus::Killed;
+    t[idx].row.ended_at = Some(now_iso());
+    t[idx].child = None;
+
+    let row = t[idx].row.clone();
+    t.remove(idx);
+    Some(row)
+}
+
+/// **退出时全停** —— 宿主在 quit 流程里调**一次**。
+///
+/// ## 返回
+///
+/// 停掉了几个。
+///
+/// ## ⚠️ 重复调用安全
+///
+/// 表空了就是 0。宿主可能在 Cmd+Q / SIGTERM / panic hook 里各调一次。
+///
+/// ## ⚠️ 这里**不能**只 `drop` child
+///
+/// 那样内核里的进程还活着（只是我们不要句柄了）⇒ 就是孤儿。
+/// 必须显式 kill 整组。
+pub fn close_all() -> usize {
+    let drained: Vec<Entry> = {
+        let mut t = lock();
+        std::mem::take(&mut *t)
+    };
+
+    let n = drained.len();
+    for mut e in drained {
+        e.group.kill();
+        // ⚠️ 给一点时间让 SIGKILL 生效并回收
+        //
+        // 这里**不用** `stop()` 那套 3 秒轮询：退出流程里宁可快，
+        // 而且 `ProcessGroup`（Windows Job）已经保证内核会替我们收尸。
+        // unix 上没 wait 可能留僵尸 —— 但进程马上就退了，僵尸跟着消失。
+        if let Some(child) = e.child.as_mut() {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+            while std::time::Instant::now() < deadline {
+                match child.try_wait() {
+                    Ok(Some(_)) => break,
+                    Ok(None) => std::thread::sleep(std::time::Duration::from_millis(10)),
+                    Err(_) => break,
+                }
+            }
+        }
+    }
+    n
+}
+
+/// 测试用：清空表（**只在测试里用** —— 生产没有「忘掉所有进程」这个语义）。
+#[cfg(test)]
+pub(crate) fn reset_for_test() {
+    let mut t = lock();
+    t.clear();
+}
+
+#[cfg(test)]
+mod short_name_tests {
+    use super::short_name;
+
+    #[test]
+    fn takes_first_line_and_trims() {
+        assert_eq!(short_name("npm run dev\n--watch"), "npm run dev");
+        assert_eq!(short_name("  git status  "), "git status");
+    }
+
+    #[test]
+    fn empty_command_gets_a_placeholder() {
+        assert_eq!(short_name(""), "（空命令）");
+        assert_eq!(short_name("   "), "（空命令）");
+        assert_eq!(short_name("\n\n"), "（空命令）");
+    }
+
+    #[test]
+    fn truncates_long_input_with_ellipsis() {
+        let long = "a".repeat(100);
+        let got = short_name(&long);
+        // 60 个 a + 一个省略号
+        assert_eq!(got.chars().count(), 61);
+        assert!(got.ends_with('…'));
+    }
+
+    /// ⚠️ 按**字符**截断，不是按字节 —— 否则中文命令会被切成乱码。
+    #[test]
+    fn truncates_by_chars_not_bytes() {
+        let long = "中".repeat(100); // 每个字 3 字节 = 300 字节
+        let got = short_name(&long);
+        assert_eq!(got.chars().count(), 61, "应该是 60 个字 + 省略号");
+        assert!(got.ends_with('…'));
+        // 没切碎：全是合法 UTF-8 的「中」
+        assert!(got.trim_end_matches('…').chars().all(|c| c == '中'));
+    }
+
+    /// 刚好 60 个字符不加省略号（边界）。
+    #[test]
+    fn exactly_max_chars_has_no_ellipsis() {
+        let exactly = "a".repeat(60);
+        assert!(!short_name(&exactly).ends_with('…'));
+    }
+}
