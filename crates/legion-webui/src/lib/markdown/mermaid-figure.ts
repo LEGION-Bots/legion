@@ -631,21 +631,25 @@ function inlineSvg(
   el.style.display = "block";
 
   if (mode === "fit") {
-    el.style.width = "100%";
-    el.style.height = "auto";
     /**
-     * ⚠️⚠️ **这里绝对不能写 `max-height`**（2026-11-14 踩过两次）。
+     * ⚠️⚠️ **这里一个字都不设**（宽度/高度/边距全交给 `bubble.css`）。
      *
-     * ① 写过 `"100%"` —— 父级只有 `max-height`，百分比无法解析，等于没写
-     * ② 改成具体值后，又在 CSS 里写 `var(--figure-max-h)` —— 结果
-     *    `getComputedStyle(svg).maxHeight` 还是旧值，因为**内联 style 的
-     *    优先级高于任何选择器**，CSS 那条规则被静默盖掉了
+     * ## 踩过三次，全是同一个坑
      *
-     * ⇒ **高度上限只由父级 `.lg-figure-body` 的 `max-height` + `overflow:hidden`
-     *    负责**。SVG 只定 `width/height`，让它在垂直方向自然溢出、被父级裁掉。
+     * | 我写过的内联 style | 后果 |
+     * |---|---|
+     * | `maxHeight = "100%"` | 父级只有 max-height，百分比解析不了，等于没写 |
+     * | CSS 里加 `var(--figure-max-h)` | 被这行内联 `maxHeight` **静默盖掉** |
+     * | `width = "100%"` | CSS 改成 80% 后**又被这行盖掉**（就是现在这次）|
      *
-     * ⭐ 教训：**同一件事不要在两个地方都设**（一个内联、一个样式表），
-     *    后者的修改会静默失效 —— 不报错、不警告，只能靠量 computed 值发现。
+     * **内联 style 的优先级高于任何选择器** ⇒ 只要这里写了一句，
+     * `bubble.css` 里对应的规则就永久失效，而且**不报错、不警告**。
+     *
+     * 所以：**样式只在一个地方定义**（`bubble.css` 的 `.lg-figure-body > svg`），
+     * JS 这边清掉 mermaid 自带的干扰后就撒手。
+     *
+     * ⚠️ `el.style.maxWidth = ""` 上面那几行仍然必要 —— 那是**清除**
+     *    mermaid 写的 inline style（它按自己算的宽度限制），不是设置。
      */
     return el;
   }
