@@ -93,11 +93,10 @@ const EXEMPT_FILES = [
   // ⭐ `lib/mcp/mock-installed.ts` 已删（2026-11-14，#473 S3）——
   //    已安装列表接上真 IPC 了，假后端**整个消失**（注释里当初预告的就是这一步）。
   //    `breakdown` / `CostBreakdown` 搬进了 `lib/mcp/model.ts`（那是纯函数，该在的地方）。
-  // MCP 订阅源的占位数据（2026-11-10，#355 P3）—— 同性质：源的名字、
-  // 上次拉取时间、错误原因都是**假数据**，不是 UI 文案。
-  // 从 `.svelte` 里抽出来正是为了能在这里豁免（组件里其余文案是真 UI）。
-  // P2 接上 registries.toml 后这个文件消失。
-  "lib/mcp/mock-sources.ts",
+  // ⭐ `lib/mcp/mock-sources.ts` 已删（2026-11-14，#473 S4）——
+  //    订阅视图接上真 IPC 了，假源数据整个消失。
+  //    里面那个 `SOURCE_LABELS`（"内置精选" / "官方 Registry"）是**真 UI 文案**，
+  //    一直靠这条豁免绕过 i18n —— 搬进 `t().mcp.sourceBuiltin/sourceOfficial` 了。
   // MCP 官方源的技术诊断（2026-11-10，#355 P4）—— **这一条跟上面几条性质不同，说明白**。
   //
   // 里面是 4 条 `throw new Error(...)`：HTTP 状态码、超时秒数、被挡住的可能。

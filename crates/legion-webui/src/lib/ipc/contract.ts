@@ -1855,6 +1855,30 @@ export interface Commands {
     result: HubCacheInfo | null;
   };
 
+  /**
+   * ⭐ **记一次拉取结果**（#473 / S4）—— 成功写时间、失败写原因。
+   *
+   * ## 为什么必须有它
+   *
+   * `RegistryInfo.lastFetchedAt` 之前**没人写** ⇒ 订阅页永远显示「还没拉过」。
+   * 那个字段写在契约里，注释说「每次拉取成功都要更新」—— 但实现从来没做。
+   *
+   * ## ⚠️ 为什么不让前端整份存回去
+   *
+   * `registries.toml` 是一份整文件。前端拿它渲染 → 去拉网络（几秒）→ 
+   * 回来整份写回，中间别人改了别的源就被覆盖了。
+   * 这条命令在 Rust 侧**一次调用里读-改-写**，窗口小得多。
+   *
+   * ## 两种结果都记
+   *
+   * - `ok: true` ⇒ 记时间，**清掉**旧错误（拉成功了，旧错误不再是当前状态）
+   * - `ok: false` ⇒ 只记 `error`，**不动**时间（「上次成功是什么时候」是独立信息）
+   */
+  markMcpRegistryFetched: {
+    args: { sourceId: string; ok: boolean; error?: string };
+    result: void;
+  };
+
   // ============ ⭐ Todo（「我的待办」—— 平台模块第一个真实现）============
   //
   // ## 形状跟 core 一一对应

@@ -787,6 +787,26 @@ export const mockHandlers: MockHandlers = {
     await maybeDelay();
     mockRegistryStore.set(registries);
   },
+  /*
+   * 快通道的「记拉取结果」。
+   *
+   * ⚠️ 真实现写 `~/.legion/registries.toml`；这里只更内存 —— **刷新即失效**。
+   * 不假装持久化（同那批 mock 的判据）。
+   */
+  markMcpRegistryFetched: async ({ sourceId, ok, error }) => {
+    await maybeDelay();
+    const list = mockRegistryStore.get() ?? defaultMockRegistries();
+    const reg = list.find((r) => r.id === sourceId);
+    if (!reg) throw new Error(`没有这个订阅源：${sourceId}`);
+    if (ok) {
+      reg.lastFetchedAt = Math.floor(Date.now() / 1000);
+      reg.lastError = undefined;
+    } else {
+      reg.lastError = error ?? "未知错误";
+    }
+    mockRegistryStore.set(list);
+  },
+
   getMcpHubCache: async ({ sourceId }) => {
     await maybeDelay();
     return mockHubCacheStore.get(sourceId);

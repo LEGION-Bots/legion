@@ -13,7 +13,6 @@
    * 永远不进 agent 的 context。界面上也标了「装完才知道要花多少」。
    */
   import { mcpStore } from "../store.svelte";
-  import { SOURCE_LABELS } from "../mock-sources";
   import { t } from "$lib/i18n/index.svelte";
   import {
     ALL_SOURCES,
@@ -45,7 +44,11 @@
    */
 
   function sourceLabel(id: string): string {
-    return SOURCE_LABELS[id] ?? id;
+    // 两个内置源的**人话名字**在 i18n 里（切语言要跟着变）。
+    // 未知 id 原样显示 —— 自定义源的名字就是它自己的 id，没有翻译的必要。
+    if (id === "builtin") return t().mcp.sourceBuiltin;
+    if (id === "official") return t().mcp.sourceOfficial;
+    return id;
   }
 
   /**

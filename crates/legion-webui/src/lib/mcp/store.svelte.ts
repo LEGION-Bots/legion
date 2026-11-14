@@ -16,7 +16,7 @@
  * | 发现 | `OfficialRegistrySource`（真网络）| ✅ P4 |
  * | 发现（离线）| `FakeHubSource`，`?hub=fake` 切 | ✅ |
  * | 已安装 | IPC `listMcpServers`（真数据）| ✅ S3（2026-11-14）|
- * | 订阅 | `mock-sources.ts` | ⚠️ **仍是 mock**（P2 的 IPC 有了，没接） |
+ * | 订阅 | IPC `listMcpRegistries`（真数据）| ✅ S4（2026-11-14）|
  *
  * ⚠️ **两处仍是 mock 的，接上时都只动这个文件** —— 组件不认识具体数据源。
  */
@@ -25,7 +25,7 @@ import type { HubEntry } from "./hub/types";
 import { FakeHubSource } from "./hub/fake-source";
 import { OfficialRegistrySource } from "./hub/official-source";
 import type { HubSource } from "./hub/source";
-import type { McpServerView } from "$lib/ipc/contract";
+import type { McpServerView, RegistryInfo } from "$lib/ipc/contract";
 import { ipc } from "$lib/ipc";
 import { ALL_SOURCES, groupByOwner } from "./model";
 
@@ -63,6 +63,11 @@ function createMcpStore() {
   let installedError = $state<string | null>(null);
   /** 正在切换的那个 server id（`null` = 没有在切的）—— 防连点 */
   let togglingId = $state<string | null>(null);
+
+  /** ⭐ 订阅源（#473 / S4）—— 真 IPC `listMcpRegistries` */
+  let registries = $state<RegistryInfo[]>([]);
+  let registriesLoading = $state(false);
+  let registriesError = $state<string | null>(null);
 
   /** 展开的是哪个 server（一行） */
   let expandedId = $state<string | null>(null);
@@ -123,6 +128,46 @@ function createMcpStore() {
   }
 
   /**
+   * 记一次拉取结果（#473 / S4）。
+   *
+   * ⚠️ **失败不往上抛** —— 记不上拉取时间不该让「发现页拿到的数据」失效。
+   * 但也不静默：打一条日志（用户报「订阅页一直说没拉过」时这是唯一线索）。
+   */
+  async function markFetched(sourceId: string, ok: boolean, error?: string) {
+    try {
+      await ipc.call("markMcpRegistryFetched", { sourceId, ok, error });
+      // 订阅页可能正开着 —— 重拉一次让它显示新的时间
+      if (registries.length > 0) void loadRegistries();
+    } catch (e) {
+      console.warn("[mcp] 记录拉取结果失败（不影响发现页）", e);
+    }
+  }
+
+  /**
+   * ⭐ **拉订阅源**（#473 / S4）—— `~/.legion/registries.toml`。
+   *
+   * ⚠️ 这里拿的是**配置**（有哪些源、上次拉成功没），不是「源里有什么」。
+   * 后者是「发现」页的事。两块分开，因为它们的失败面完全不同：
+   *
+   * | 问题 | 症状 |
+   * |---|---|
+   * | 源列表读不出来 | 订阅页空（`registriesError`）|
+   * | 某个源拉不动 | 发现页少一批（那个源的 `lastError`）|
+   */
+  async function loadRegistries() {
+    if (registriesLoading) return;
+    registriesLoading = true;
+    registriesError = null;
+    try {
+      registries = await ipc.call("listMcpRegistries", {});
+    } catch (e) {
+      registriesError = e instanceof Error ? e.message : String(e);
+    } finally {
+      registriesLoading = false;
+    }
+  }
+
+  /**
    * ⭐⭐ **打开 / 关掉一个 server**（#473 / S2）—— 界面上那个开关。
    *
    * ## 为什么失败要**刷新整张列表**，而不是只标那一行
@@ -167,12 +212,16 @@ function createMcpStore() {
       const page = await source.fetch(null);
       hubEntries = page.entries;
       nextCursor = page.nextCursor;
+      // ⭐ 记一次成功（#473 / S4）—— 不记的话订阅页永远显示「还没拉过」
+      void markFetched(source.id, true);
     } catch (e) {
       /**
        * ⚠️ 失败**不静默吞**，也不假装成空列表（那是撒谎：用户会以为「没有可装的」）。
        * 这里留 `hubEntries` 不动 —— 拉失败时继续显示上一次拿到的，界面要标「这是旧的」。
        */
       hubError = e instanceof Error ? e.message : String(e);
+      // ⚠️ 失败也记 —— 只记成功的话，界面分不清「没点过」和「点了但源挂了」
+      void markFetched(source.id, false, hubError ?? undefined);
     } finally {
       loading = false;
       hubLoading = false;
@@ -309,6 +358,15 @@ function createMcpStore() {
     get togglingId() {
       return togglingId;
     },
+    get registries() {
+      return registries;
+    },
+    get registriesLoading() {
+      return registriesLoading;
+    },
+    get registriesError() {
+      return registriesError;
+    },
     get expandedId() {
       return expandedId;
     },
@@ -321,6 +379,7 @@ function createMcpStore() {
     loadHub,
     loadMore,
     loadInstalled,
+    loadRegistries,
     setEnabled,
     setView,
     setSearch,

@@ -808,5 +808,14 @@ export const en: Messages = {
     cacheNoteWarning:
       "⚠️ The plaintext cache holds only public metadata (names / descriptions / env lists), never credentials.",
     countServers: (n: number) => n + (n === 1 ? " server" : " servers"),
+    // ── registries from real IPC (#473 / S4) ──
+    loadingSources: "Reading registries…",
+    sourceBuiltin: "Built-in picks",
+    sourceOfficial: "Official registry",
+    neverFetched: "Never fetched yet",
+    sourceDisabled: "Turned off",
+    sourceDisabledNote: "Turned off is not deleted — its data is still there; turn it back on anytime.",
+    sourcesEmpty: "No registries configured.",
+    sourcesLoadFailed: "Couldn't read the registry list",
   },
 };

@@ -1409,6 +1409,7 @@ fn main() {
             registry_cmds::list_mcp_registries,
             registry_cmds::save_mcp_registries,
             registry_cmds::get_mcp_hub_cache,
+            registry_cmds::mark_mcp_registry_fetched,
             // ⭐ 工作台注册（2026-11-02）—— 开/关 tab 只记「拥有什么」，
             //    真正装工具在 turn 开始时（见 legion-ides 的 workbench_refresh）
             agent_cmds::attach_workbench,
