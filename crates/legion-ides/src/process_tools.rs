@@ -151,6 +151,100 @@ impl Tool for ProcessOutputTool {
     }
 }
 
+/// 停掉一个后台任务（issue #495 阶段 ④）。
+///
+/// ## 与 [`ProcessOutputTool`] 的关系
+///
+/// 同一个纪律：**只看得到自己的任务**。区别只是 `output` 读增量、`stop` 杀整树。
+///
+/// ## ⚠️ 杀的是**整棵进程树**
+///
+/// `sh -c 'sleep 300 &'` 里的 `sleep` 也会被收走 —— 底层走
+/// [`legion_core::processes::stop`]，它用 `ProcessGroup`（unix `killpg` /
+/// Windows Job Object）。
+///
+/// ⚠️ 只杀直接子进程的话，孙进程变孤儿继续跑，而且我们再也管不到它——
+/// 那比没停更糟（用户机器上留一个无主的进程，没人知道是谁起的）。
+pub struct ProcessStopTool {
+    /// ⭐ 谁在用这个工具（构造时绑死，**结构上停不了别人的任务**）
+    agent: Option<String>,
+}
+
+impl ProcessStopTool {
+    pub fn new(agent: Option<impl Into<String>>) -> Self {
+        Self {
+            agent: agent.map(Into::into),
+        }
+    }
+}
+
+#[async_trait]
+impl Tool for ProcessStopTool {
+    fn spec(&self) -> ToolSpec {
+        platform_spec("process_stop")
+    }
+
+    async fn call(&self, arguments: &str) -> Result<String> {
+        let args: serde_json::Value = if arguments.trim().is_empty() {
+            serde_json::json!({})
+        } else {
+            serde_json::from_str(arguments)
+                .map_err(|e| anyhow::anyhow!("参数不是合法 JSON：{e}（收到：{arguments}）"))?
+        };
+
+        let Some(raw_id) = args.get("id").and_then(|v| v.as_str()) else {
+            return Ok(serde_json::json!({
+                "error": "missing_id",
+                "message": "process_stop 需要 id 参数",
+                "hint": "用 bash 的 background: true 起任务时返回的那个 id（形如 proc_0000000a）"
+            })
+            .to_string());
+        };
+
+        let Ok(id) = raw_id.parse::<ProcessId>() else {
+            return Ok(serde_json::json!({
+                "error": "bad_id",
+                "message": format!("`{raw_id}` 不是合法的任务 id"),
+                "hint": "形如 `proc_0000000a`。它应该来自 bash 的返回信封，不要自己编。"
+            })
+            .to_string());
+        };
+
+        // ── ① 先查归属（**在停之前**）──
+        //
+        // ⚠️ 顺序不能反：先停再判归属 = 把别人的任务杀了再告诉调用方「不是你的」。
+        //    那不是报错，那是事故。
+        let Some(agent) = self.agent.as_deref() else {
+            return Ok(no_agent_envelope());
+        };
+
+        let Some(row) = processes::get(&id) else {
+            return Ok(no_such_process(raw_id));
+        };
+        if row.agent != agent {
+            // ⚠️ 不说「不是你的」—— 那等于确认了「有这个 id」
+            return Ok(no_such_process(raw_id));
+        }
+
+        // ── ② 停（kill 整树 + wait 回收）──
+        let Some(stopped) = processes::stop(&id) else {
+            // ⚠️ get 之后到 stop 之间被清掉了（极窄的窗）—— 如实说没了
+            return Ok(no_such_process(raw_id));
+        };
+
+        // ── ③ 组信封 ──
+        let out = serde_json::json!({
+            "id": id.as_str(),
+            "status": stopped.status,
+            "statusLabel": stopped.status.label(),
+            "name": stopped.name,
+            "changed": []
+        });
+
+        Ok(out.to_string())
+    }
+}
+
 /// 没有 agent 身份 —— 平台装配问题，不是 agent 的错。
 fn no_agent_envelope() -> String {
     serde_json::json!({

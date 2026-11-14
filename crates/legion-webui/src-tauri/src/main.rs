@@ -83,6 +83,24 @@ impl legion_core::WorkbenchCaller for TauriWorkbenchCaller {
 struct McpServerView {
     id: String,
     name: String,
+    /// ⭐ **这份配置住在谁的目录里**（`None` = 公共 = `~/.legion/mcp/`）
+    ///
+    /// ## 这就是 MCP hub 唯一的「归属」轴（煊 2026-11-14 定的语义）
+    ///
+    /// > 不选就装到 `~/.legion/mcp/<id>.toml`（public），
+    /// > 选了就装到 `~/.legion/profiles/<agent>/mcp/<id>.toml`。
+    /// > 界面只回答「这份配置在哪些目录里有」。
+    ///
+    /// ⚠️ 它**不是**「此刻谁在用」（那是 attach，存在内存注册表里、带 TTL）。
+    /// 两件事在 legion 里结构上不同：owner 决定**谁能 attach**，attach 决定**谁在付 token**。
+    ///
+    /// 之前这个字段没往 UI 传，前端 `lib/mcp/` 里 grep `owner` 是 **0 命中** ——
+    /// 所以界面根本不知道哪份是谁的（#473）。
+    owner: Option<String>,
+    /// 本平台要不要跑它（人的开关）。`false` ⇒ 启动时不拉起、agent 也 attach 不了。
+    ///
+    /// ⚠️ 界面上这是**开关**，不是状态。状态是下面的 `status`。
+    enabled: bool,
     /// `"stopped" | "ready" | "failed"`（前端只认字符串，不认枚举布局）
     status: String,
     /// `status == failed` 时的原因（**不猜**，是 core 给的）
@@ -91,6 +109,11 @@ struct McpServerView {
     tools: Vec<legion_core::ToolDescriptor>,
     /// 就绪时有：它提供哪些**界面资源**（`ui://` 那些 = 可做工作台的）
     ui_resources: Vec<UiResourceView>,
+    /// ⭐ **这套工具面要花多少 token**（#341 / #355 的核心价值）
+    ///
+    /// 只有 `Ready` 时才有 —— 没起拿不到 `tools/list`，就无从算起。
+    /// 界面上必须明说「装完才知道」，不拿 0 冒充「不花钱」。
+    cost: Option<legion_core::McpCost>,
 }
 
 #[derive(serde::Serialize)]
@@ -105,6 +128,8 @@ fn view_of(cfg: &McpServerConfig, st: &McpServerStatus) -> McpServerView {
     let mut v = McpServerView {
         id: cfg.id.clone(),
         name: cfg.name.clone(),
+        owner: cfg.owner.clone(),
+        enabled: cfg.enabled,
         status: match st {
             McpServerStatus::Stopped => "stopped".into(),
             McpServerStatus::Ready(_) => "ready".into(),
@@ -113,6 +138,7 @@ fn view_of(cfg: &McpServerConfig, st: &McpServerStatus) -> McpServerView {
         error: None,
         tools: vec![],
         ui_resources: vec![],
+        cost: None,
     };
     match st {
         McpServerStatus::Ready(cap) => {
@@ -126,8 +152,20 @@ fn view_of(cfg: &McpServerConfig, st: &McpServerStatus) -> McpServerView {
                     name: r.name.clone(),
                 })
                 .collect();
+            // ⭐ 成本直接读 `cap.cost` —— **它在 `connect()` 里就算好了**
+            //
+            // `client.rs` 那句注释是准的：「这是**唯一**知道这个 server
+            // 到底有哪些工具的时刻（`tools/list` 刚回来）」。
+            //
+            // ⚠️ 我一开始写的是在这里 `McpCost::probe(&cap.tools)` 现算，
+            //    理由是「两个来源会不同步」—— **那个理由是猜的，而且反了**：
+            //    `cap.cost` 和 `cap.tools` 是**同一次 `connect()` 一起造出来的**，
+            //    不可能不同步；而现算才是引入第二个口径。
+            v.cost = Some(cap.cost.clone());
         }
         McpServerStatus::Failed { why } => v.error = Some(why.clone()),
+        // ⚠️ Stopped / Failed 时 **cost 保持 None** —— 没起就没拿到 tools/list。
+        //    界面上要显示「未检测」而不是 0，0 会被读成「不花钱」。
         McpServerStatus::Stopped => {}
     }
     v
@@ -1108,7 +1146,7 @@ fn main() {
             /*
              * ⭐ **启动时回收上一回留下的孤儿浏览器**（2026-11-12 煊拍板）。
              *
-             * 退出时关（`quit_guard::close_browsers`）只能堵「正常退出」。
+             * 退出时关（`quit_guard::close_agent_spawned`）只能堵「正常退出」。
              * 这三种情况那条路根本不跑：
              *
              * ```text
@@ -1347,7 +1385,7 @@ fn main() {
         //
         // | 层 | 挂在哪 | 堵什么 |
         // |---|---|---|
-        // | 退出时 | `quit_guard::close_browsers`（菜单/关窗/信号三条路共用） | Cmd+Q / SIGTERM / SIGINT |
+        // | 退出时 | `quit_guard::close_agent_spawned`（菜单/关窗/信号三条路共用） | Cmd+Q / SIGTERM / SIGINT |
         // | 撞墙时 | `browser::launch::open`（是孤儿就自收，不报错） | 当下卡着的那一个 |
         // | 启动时 | 上面 `setup` 里的 `reclaim_all` | `kill -9` / 崩溃 / 断电 |
         //
@@ -1479,5 +1517,153 @@ mod navigation_tests {
             &u("https://localhost:1420/"),
             false
         ));
+    }
+}
+
+/// **`McpServerView` 到底往 UI 传了什么**（#473 / S1）。
+///
+/// # ⚠️ 为什么必须测「序列化后的 JSON」而不是「结构体里有这个字段」
+///
+/// 这个 bug 的形状就是「结构体里有、但没传」：
+///
+/// ```text
+/// McpServerConfig 有 owner ✅
+/// manager.list() 也返回了 cfg ✅
+/// 但 view_of 没往外抄 ❌  ⇒ 前端 grep owner 0 命中
+/// ```
+///
+/// 判据只能是**序列化出来的那个 JSON 里有没有** —— 那才是前端收到的。
+#[cfg(test)]
+mod mcp_view_tests {
+    use super::{view_of, McpServerView};
+    use legion_core::domain::agent::ToolDescriptor;
+    use legion_core::{McpCost, McpServerConfig, McpServerStatus, McpTransport, ServerCapability};
+
+    fn tool(name: &str) -> ToolDescriptor {
+        ToolDescriptor {
+            name: name.into(),
+            description: Some("一个工具".into()),
+            input_schema: Some(serde_json::json!({"type": "object"})),
+            ui_resource: None,
+            icons: vec![],
+            visibility: None,
+        }
+    }
+
+    fn cap_with(tools: Vec<ToolDescriptor>) -> ServerCapability {
+        ServerCapability {
+            server_name: "probe".into(),
+            server_version: "1.0".into(),
+            protocol_version: "2025-06-18".into(),
+            description: None,
+            title: None,
+            instructions: None,
+            icons: vec![],
+            website_url: None,
+            cost: McpCost::probe(&tools),
+            tools,
+            resources: vec![],
+        }
+    }
+
+    fn cfg(owner: Option<&str>) -> McpServerConfig {
+        McpServerConfig {
+            owner: owner.map(str::to_string),
+            enabled: true,
+            id: "x.y".into(),
+            name: "X".into(),
+            tools_filter: Default::default(),
+            transport: McpTransport::InProcess {
+                builtin: "stopwatch".into(),
+            },
+        }
+    }
+
+    fn to_json(v: &McpServerView) -> serde_json::Value {
+        serde_json::to_value(v).expect("McpServerView 该能序列化")
+    }
+
+    /// ⭐⭐ **`owner` 必须真的到前端** —— 这是整个 MCP hub 的归属轴。
+    ///
+    /// 红的样子：JSON 里没有 `owner`，UI 只能把所有 server 平铺（分不了组）。
+    #[test]
+    fn owner_传到前端了() {
+        let j = to_json(&view_of(&cfg(Some("t1")), &McpServerStatus::Stopped));
+        assert_eq!(
+            j["owner"], "t1",
+            "profile 装的 server，owner 该是那个 agent：{j}"
+        );
+
+        // 公共的（owner=None）⇒ 显式 null，不是字段消失
+        let j = to_json(&view_of(&cfg(None), &McpServerStatus::Stopped));
+        assert!(
+            j.get("owner").is_some(),
+            "公共 server 也要有 owner 这个键（值为 null），否则前端分不清\
+             「公共」和「老版本没这字段」：{j}"
+        );
+        assert!(j["owner"].is_null(), "公共的 owner 该是 null：{j}");
+    }
+
+    /// ⭐ **`enabled` 是人的开关**，跟 `status` 不是一回事。
+    ///
+    /// 红的样子：UI 会把「人关掉了」显示成「挂了」，或者反过来。
+    #[test]
+    fn enabled_和_status_是两个字段() {
+        let mut c = cfg(None);
+        c.enabled = false;
+        let j = to_json(&view_of(&c, &McpServerStatus::Stopped));
+        assert_eq!(j["enabled"], false, "人关掉了：{j}");
+        assert_eq!(j["status"], "stopped", "状态是另一条轴：{j}");
+    }
+
+    /// ⭐ **Ready 才有 cost**，而且数值来自 capability。
+    #[test]
+    fn ready_时带成本() {
+        let cap = cap_with(vec![tool("a"), tool("b")]);
+        let expect = cap.cost.tools_tokens_est;
+        let j = to_json(&view_of(&cfg(None), &McpServerStatus::Ready(cap)));
+
+        assert_eq!(j["status"], "ready");
+        assert!(j["cost"].is_object(), "Ready 时 cost 该是个对象：{j}");
+        assert_eq!(
+            j["cost"]["toolsTokensEst"].as_u64().unwrap() as usize,
+            expect,
+            "成本该跟 capability 一致：{j}"
+        );
+        assert_eq!(
+            j["cost"]["perTool"].as_array().map(|a| a.len()),
+            Some(2),
+            "两个工具的细分都要在（UI 要能排序看谁最贵）：{j}"
+        );
+    }
+
+    /// ⚠️⚠️ **没起的时候 cost 必须是 `null`，不能是 0。**
+    ///
+    /// 0 会被读成「不花钱」—— 那是假的（静默失效）。
+    /// 界面上要显示「未检测」，让人知道「开一下才知道」。
+    #[test]
+    fn 没起时成本是_null_不是零() {
+        let stopped = McpServerStatus::Stopped;
+        let failed = McpServerStatus::Failed {
+            why: "connection refused".into(),
+        };
+        for (st, why) in [(stopped, "未启动"), (failed, "起不来")] {
+            let j = to_json(&view_of(&cfg(None), &st));
+            assert!(
+                j["cost"].is_null(),
+                "{why} 时 cost 必须是 null（0 会被读成「不花钱」）：{j}"
+            );
+        }
+    }
+
+    /// 空工具面 ⇒ 成本是 0（不是 null）—— 它**真测过了**，就是一个都没有。
+    #[test]
+    fn 空工具面是真零不是未检测() {
+        let j = to_json(&view_of(
+            &cfg(None),
+            &McpServerStatus::Ready(cap_with(vec![])),
+        ));
+        assert!(j["cost"].is_object(), "Ready 了就该有 cost 对象：{j}");
+        assert_eq!(j["cost"]["toolsTokensEst"], 0, "空工具面就是 0：{j}");
     }
 }

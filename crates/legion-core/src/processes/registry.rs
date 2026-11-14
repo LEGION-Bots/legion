@@ -96,6 +96,17 @@ struct Entry {
     ///
     /// ⇒ 用这个计数告诉 agent「输出还在路上」，让它知道该再等一步。
     pending_drains: usize,
+    /// ⭐ **什么时候起的（单调时钟）** —— 算耗时用（阶段 ④）。
+    ///
+    /// ## ⚠️ 为什么存 `Instant` 而不是靠 `row.started_at` 算
+    ///
+    /// `started_at` 是 RFC3339 **字符串**（给人和 UI 看的）。拿它算差值要
+    /// 解析时间 + 处理时区 + 处理墙上时钟被 NTP 调回去的情况 ——
+    /// 而耗时这个数**根本不需要跟日历对齐**，只需要一个单调计时。
+    ///
+    /// ⚠️ 这也避开了一个真错：墙上时钟可被调（对时 / 用户改时区），
+    /// 用它会算出**负数耗时**。`Instant` 不受影响。
+    started: std::time::Instant,
 }
 
 fn table() -> &'static Mutex<Vec<Entry>> {
@@ -175,7 +186,10 @@ pub fn register(
 
     let mut t = lock();
     // ⭐ 顺手对账 + 清理：避免长期运行时表里堆一堆早就死掉的行
-    reconcile_locked(&mut t);
+    //
+    // ⚠️ 对账会产出「刚结束的」—— 那些要通知。但通知**必须在锁外**发
+    //    （实现方会回调 host，持锁调外部代码是死锁配方）。
+    let just_finished = reconcile_locked(&mut t);
     reap_locked(&mut t);
     t.push(Entry {
         row: row.clone(),
@@ -185,7 +199,10 @@ pub fn register(
         // ⚠️ 默认 0 = 「没有排空线程」（比如调用方不接管道）。
         //    接管道的调用方要显式调 `expect_drains()` 报上来。
         pending_drains: 0,
+        started: std::time::Instant::now(),
     });
+    drop(t); // ⚠️ 投递前必须放锁
+    super::notify::fire(just_finished);
     row
 }
 
@@ -296,15 +313,20 @@ pub fn mark_drain_finished(id: &ProcessId) {
 /// ⚠️ 为什么是双层 `Option` 而不是把「不存在」和「没新内容」揉成一个 `None`：
 /// agent 要能区分「我读完了」和「这个 id 是错的」—— 前者该等，后者该报错。
 pub fn take_output(id: &ProcessId) -> Option<TakenOutput> {
-    let mut t = lock();
-    // ⚠️ 先对账：进程可能刚退出，让 status 跟上（agent 要同时知道「跑完了」）
-    reconcile_locked(&mut t);
-    t.iter_mut().find(|e| &e.row.id == id).map(|e| TakenOutput {
-        chunk: e.output.take_pending(),
-        // ⚠️ 「输出排空完了没」和「进程退了没」是**两件事**：
-        //    进程退了但排空线程还在搬最后一块 ⇒ 这里还是 false。
-        output_complete: e.pending_drains == 0,
-    })
+    let (out, just_finished) = {
+        let mut t = lock();
+        // ⚠️ 先对账：进程可能刚退出，让 status 跟上（agent 要同时知道「跑完了」）
+        let finished = reconcile_locked(&mut t);
+        let out = t.iter_mut().find(|e| &e.row.id == id).map(|e| TakenOutput {
+            chunk: e.output.take_pending(),
+            // ⚠️ 「输出排空完了没」和「进程退了没」是**两件事**：
+            //    进程退了但排空线程还在搬最后一块 ⇒ 这里还是 false。
+            output_complete: e.pending_drains == 0,
+        });
+        (out, finished)
+    };
+    super::notify::fire(just_finished); // ⚠️ 锁外
+    out
 }
 
 /// [`take_output`] 的返回。
@@ -332,11 +354,17 @@ pub struct TakenOutput {
 ///
 /// 这个不推进 agent 的游标。UI 面板**必须**用这个。
 pub fn snapshot_output(id: &ProcessId) -> Option<super::output::OutputSnapshot> {
-    let mut t = lock();
-    reconcile_locked(&mut t);
-    t.iter()
-        .find(|e| &e.row.id == id)
-        .map(|e| e.output.snapshot())
+    let (snap, just_finished) = {
+        let mut t = lock();
+        let finished = reconcile_locked(&mut t);
+        let snap = t
+            .iter()
+            .find(|e| &e.row.id == id)
+            .map(|e| e.output.snapshot());
+        (snap, finished)
+    };
+    super::notify::fire(just_finished); // ⚠️ 锁外
+    snap
 }
 
 /// 当前时刻（ISO 8601 / UTC / 毫秒）。
@@ -370,7 +398,70 @@ fn now_iso() -> String {
 ///
 /// ⚠️ 这里只**更新状态**，不删行 —— 删行是 [`reap_locked`] 的事。
 /// 分开的理由：刚结束的进程，agent 可能还想看一眼「它到底怎么结束的」。
-fn reconcile_locked(t: &mut [Entry]) {
+/// ⭐ **一个后台任务刚刚结束**（阶段 ④ 的通知载体）。
+///
+/// ## 为什么不是直接用 [`ProcessRow`]
+///
+/// 因为通知要带**耗时**，而耗时不在行里 —— 行只有 `started_at` / `ended_at`
+/// 两个 RFC3339 字符串（那是给人看的）。耗时靠 [`Entry::started`] 这个
+/// 单调时钟算，只有表自己知道。
+///
+/// ⚠️ **为什么不把耗时塞进 `ProcessRow`**：行是「快照」语义，`get()` / `list()`
+/// 返回的也是它。而「耗时」只在「它结束的那一刻」有意义 —— 一个还在跑的
+/// 行返回一个不断变大的耗时，会让同一行两次读到的内容不一样（并且没法缓存）。
+pub struct Finished {
+    /// 结束时的行快照
+    pub row: ProcessRow,
+    /// 从起到结束多少秒（向上取整不算了 —— 秒级就够，agent 不差这一秒）
+    pub elapsed_secs: u64,
+}
+
+impl Finished {
+    fn new(row: &ProcessRow, started: std::time::Instant) -> Self {
+        Self {
+            row: row.clone(),
+            elapsed_secs: started.elapsed().as_secs(),
+        }
+    }
+
+    /// 转成投递口要的形状。
+    ///
+    /// ⚠️ **`kind` 在这里从行里带过去**，不让调用方再传一遍 ——
+    /// 两个地方各知道一次「这是什么类型的任务」，迟早传错一个。
+    pub fn notice(&self) -> crate::ports::ProcessNotice {
+        crate::ports::ProcessNotice {
+            id: self.row.id.as_str().to_string(),
+            name: self.row.name.clone(),
+            kind: self.row.kind,
+            status: self.row.status.clone(),
+            elapsed_secs: self.elapsed_secs,
+        }
+    }
+}
+
+/// ⭐ **扫一遍，返回这一轮刚结束的**（阶段 ④ 的轮询线程用）。
+///
+/// ## ⚠️ 为什么这个函数存在（而不是让线程自己调 `list()`）
+///
+/// `list()` 会触发 `reap_locked`（按上限清终态行），那是**对的**；
+/// 但它要返回整张表的拷贝，而线程只关心「刚结束的那几个」。这一点差别
+/// 让「扫一遍的成本」从 O(全表) 降到 O(全表)（对账仍要算全表）——
+/// 真正的收益是**语义**：线程拿到的就是它该发的，不用再筛。
+///
+/// ## ⚠️ 幂等
+///
+/// 同一行**只会被返回一次** —— 因为下一轮它已经是终态了，
+/// `reconcile_locked` 的 `is_terminal` 会直接 `continue`。
+/// ⇒ 不需要额外的「已通知过」集合（那会变成第二份状态）。
+pub fn sweep_finished() -> Vec<Finished> {
+    let mut t = lock();
+    let finished = reconcile_locked(&mut t);
+    reap_locked(&mut t);
+    finished
+}
+
+fn reconcile_locked(t: &mut [Entry]) -> Vec<Finished> {
+    let mut just_finished = Vec::new();
     for e in t.iter_mut() {
         // 已经结束的不用再问内核
         if e.row.status.is_terminal() {
@@ -394,6 +485,7 @@ fn reconcile_locked(t: &mut [Entry]) {
                 // ⚠️ `try_wait` 已经把它回收了 —— child 留着也无害，
                 //    但置空能防止将来误调 `wait`（那是 double-wait panic）
                 e.child = None;
+                just_finished.push(Finished::new(&e.row, e.started));
             }
             // `try_wait` 自己失败（极少见：句柄被关了 / 权限）
             Err(err) => {
@@ -402,9 +494,11 @@ fn reconcile_locked(t: &mut [Entry]) {
                 };
                 e.row.ended_at = Some(now_iso());
                 e.child = None;
+                just_finished.push(Finished::new(&e.row, e.started));
             }
         }
     }
+    just_finished
 }
 
 /// 已结束的行最多保留几条。
@@ -462,18 +556,32 @@ fn reap_locked(t: &mut Vec<Entry>) {
 /// 自己起的**（`agent` 过滤），否则 t2 能看到 t1 在跑什么。
 /// 那一步在阶段 ② 的工具层做，这里保持中性（这里不认识「谁在问」）。
 pub fn list() -> Vec<ProcessRow> {
-    let mut t = lock();
-    reconcile_locked(&mut t);
-    reap_locked(&mut t);
-    t.iter().map(|e| e.row.clone()).collect()
+    let (rows, just_finished) = {
+        let mut t = lock();
+        let finished = reconcile_locked(&mut t);
+        reap_locked(&mut t);
+        (
+            t.iter().map(|e| e.row.clone()).collect::<Vec<_>>(),
+            finished,
+        )
+    };
+    super::notify::fire(just_finished); // ⚠️ 锁外
+    rows
 }
 
 /// 按 id 拿一行快照。
 pub fn get(id: &ProcessId) -> Option<ProcessRow> {
-    let mut t = lock();
-    reconcile_locked(&mut t);
-    reap_locked(&mut t);
-    t.iter().find(|e| &e.row.id == id).map(|e| e.row.clone())
+    let (row, just_finished) = {
+        let mut t = lock();
+        let finished = reconcile_locked(&mut t);
+        reap_locked(&mut t);
+        (
+            t.iter().find(|e| &e.row.id == id).map(|e| e.row.clone()),
+            finished,
+        )
+    };
+    super::notify::fire(just_finished); // ⚠️ 锁外
+    row
 }
 
 /// 现在活着几个（`Starting` / `Running`）。
@@ -533,13 +641,29 @@ pub fn stop(id: &ProcessId) -> Option<ProcessRow> {
         }
     }
 
-    // ③ 更新状态 + 拿出来
-    t[idx].row.status = ProcessStatus::Killed;
-    t[idx].row.ended_at = Some(now_iso());
+    // ③ 更新状态
+    //
+    // ⚠️ 已经结束了的**不改写成 `Killed`** —— 它怎么结束的是**事实**。
+    //    agent 停一个早就退出的任务，该看到「它当时是 Exited(code 1)」，
+    //    而不是被我们这次 kill 篡改成「你杀的」。篡改审计信息不该顺手做。
+    if !t[idx].row.status.is_terminal() {
+        t[idx].row.status = ProcessStatus::Killed;
+        t[idx].row.ended_at = Some(now_iso());
+    }
     t[idx].child = None;
 
+    let finished = Finished::new(&t[idx].row, t[idx].started);
     let row = t[idx].row.clone();
-    t.remove(idx);
+
+    // ⚠️ **不从表里删**（阶段 ④ 改的；之前是 `t.remove(idx)`）
+    //
+    // 停掉之后 agent 往往还想读最后那段输出：「我停了它，但它到底报错了吗？」
+    // 删掉 = 输出缓冲跟着一起走，而且**不报错** —— 又一个静默丢数据。
+    //
+    // 表有 `MAX_FINISHED` 上限（`reap_locked`），终态行会自己清掉，
+    // 而且这跟「进程自己退出」那条路的处理**终于一致了**（那条一直是保留的）。
+    drop(t); // ⚠️ 投递前放锁
+    super::notify::fire(vec![finished]);
     Some(row)
 }
 

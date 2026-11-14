@@ -344,10 +344,36 @@ impl PlatformToolset {
             visibility: None,
         });
 
+        // ⭐ 停掉一个后台任务（issue #495 阶段 ④）
+        tools.push(ToolDescriptor {
+            icons: vec![],
+            name: "process_stop".to_string(),
+            description: Some(
+                "停掉一个后台任务 —— **整棵进程树**一起杀，不只是直接子进程。\n\
+                 \n\
+                 · `sh -c 'sleep 300 &'` 里的 `sleep` 也会被收走（按进程组杀）\n\
+                 · 停成功 ⇒ 返回它最后的状态；id 不存在 ⇒ `no_such_process`\n\
+                 · 已经结束了的任务再停 ⇒ 不算错（返回它当时怎么结束的）\n\
+                 \n\
+                 ⚠️ 只看得到 / 停得了**你自己起的**任务。"
+                    .to_string(),
+            ),
+            input_schema: Some(serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "id": {
+                        "type": "string",
+                        "description": "后台任务返回的那个 id（形如 `proc_0000000a`）"
+                    }
+                },
+                "required": ["id"]
+            })),
+            ui_resource: None,
+            visibility: None,
+        });
+
         Self::new(tools)
     }
-
-    /// 这个集里有哪几条工具（前端列表 / 注册进 agent 时都读它）。
     pub fn tools(&self) -> &[ToolDescriptor] {
         &self.tools
     }

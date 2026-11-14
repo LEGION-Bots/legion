@@ -326,8 +326,26 @@ impl AgentService {
                 host
             }
         };
+        let host = Arc::new(host);
+
+        // ⭐ **后台任务结束的投递口**（issue #495 阶段 ④）
+        //
+        // ## ⚠️ 为什么在这里装
+        //
+        // 因为这里是**唯一**造 host 的地方，而投递口要的正是 host 里那份
+        // `Arc<Mutex<HashMap<..>>>`。早装拿不到 host，晚装则晚于第一批 agent。
+        //
+        // ## ⚠️ 为什么装完就不用再管
+        //
+        // `set_notifier` 顺带起轮询线程（见 `processes::notify` 的模块文档）——
+        // **先装、后用** 是它唯一要求的顺序，而装配完再开张天然满足。
+        //
+        // ⚠️ 建多个 host 时后一个会覆盖前一个的投递口。当前只造一个
+        //    （AppState 起一次），真要支持多 host 得改成按 host 分发。
+        legion_core::processes::set_notifier(host.process_notifier());
+
         Ok(Self {
-            host: Arc::new(host),
+            host,
             created: Mutex::new(HashMap::new()),
         })
     }

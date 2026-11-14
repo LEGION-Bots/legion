@@ -210,8 +210,8 @@ pub use domain::capability::{
     AuthorityError, Decision, Principal, Reason, ToolHints, ToolPolicy, ToolRef,
 };
 pub use domain::mcp::{
-    McpError, McpServerConfig, McpServerStatus, McpTransport, ResourceRef, ServerCapability,
-    UiResource,
+    McpCost, McpError, McpServerConfig, McpServerStatus, McpTransport, ResourceRef,
+    ServerCapability, ToolCost, UiResource,
 };
 pub use domain::toolset::PlatformToolset;
 pub use domain::{AgentProfile, ProfileError};

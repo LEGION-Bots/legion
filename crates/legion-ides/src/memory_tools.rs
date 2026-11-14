@@ -122,7 +122,23 @@ pub const DEFAULT_WINDOW: usize = 10;
 ///
 /// 30 天 ≈ 一个月，是「一眼看出大致形状」的最小窗口。
 /// 代价：字符图一行 30 格，加上解释行约 **350 字符**（原来约 225）。
+///
+/// ⚠️ **这只是「图表显示几格」，不是「能看见多少」（#516）**——
+/// 找空白起点时可以往回要更长的一段，见 [`activity_for_status`]。
 pub const STATUS_DAYS: u64 = 30;
+
+/// 回溯找空白起点时，最多往回要多少天。
+///
+/// ## 为什么有上限
+///
+/// `activity_by_day(days)` 内部是 **先 `all_rem()` 全量读、再分桶**，
+/// 所以多要几天几乎零 IO 成本。但**桶数是实打实的分配**：
+/// 没有上限的话，一个 `earliest` 坏成 `0` 的库会让这里要出
+/// 五十六万个桶。
+///
+/// 10 年 = 3650 天。正常 agent 的记忆不会比这更长；
+/// 真超过 10 年的库，报一个「≥ 3650 天」也是诚实答案。
+const STATUS_BACKTRACK_MAX_DAYS: u64 = 3_650;
 
 /// 工具名 —— **必须和 `PlatformToolset` 里的声明逐字一致**
 /// （`tests/toolset_coverage.rs` 会拦）。
@@ -698,6 +714,16 @@ fn is_pre_birth(day_start_ms: u64, earliest_ms: Option<u64>) -> bool {
     }
 }
 
+/// 毫秒 → **本地日期**（只用于算「活过多少天」）。
+///
+/// ⚠️ 用 `NaiveDate` 相减而不是拿毫秒除 `DAY_MS`：
+/// 夏令时切换那天只有 23 或 25 小时，按固定 86400000 除会**算错一天**。
+/// 这也是 ides-core 的 `bucket_by_day` 用 `NaiveDate` 做桶 key 的同一个理由。
+fn local_date(ms: u64) -> Option<chrono::NaiveDate> {
+    chrono::DateTime::from_timestamp((ms / 1000) as i64, 0)
+        .map(|dt| dt.with_timezone(&chrono::Local).date_naive())
+}
+
 /// 把 `activity_by_day` 里的 0 天**合并成连续段**，并按「出生前 / 真空白」分开。
 ///
 /// ## ⚠️ 为什么必须合并
@@ -760,6 +786,72 @@ fn zero_runs(activity: &[(u64, u32)], earliest_ms: Option<u64>) -> Vec<ZeroRun> 
     out
 }
 
+/// 给 `memory_status` 取"看得到的窗口" —— **窗口被戳断时自动往回扩**（#516）。
+///
+/// ## 要解决的问题
+///
+/// `activity_by_day(STATUS_DAYS)` 只能看见最近 30 天。若**窗口第一天就是真空白**，
+/// 那一片空白到底从哪天开始 —— **从这 30 个桶里永远看不出来**。
+///
+/// 真实现场（2026-11-14，rush 的库 4187 条）：
+///
+/// ```text
+/// 最后一条：10月10日 21:11        下一条：11月14日 18:44
+/// 旧输出：「从 10月16日 起连续 29 天没有记忆」   ← 10月16日 是窗口首日，不是空白起点
+/// ```
+///
+/// 而 `render_status` 自己的注释写着「空在哪才是 agent 决定要不要去搜那一段的依据」——
+/// 起点少报 6 天，agent 搜的就是**错的范围**。
+///
+/// ## 为什么扩窗几乎不要钱
+///
+/// `activity_by_day` 的实现是：
+///
+/// ```text
+/// activity_by_day(days) = bucket_by_day(&all_rem()?, days, now)
+/// ```
+///
+/// **全量读 + 分桶**。多要 30 天只是多几十个空桶，不多读一字节。
+///
+/// ## 什么时候不扩
+///
+/// 窗口第一天**不是真空白** ⇒ 空白找不到头只可能是「被有记忆的天挡住」⇒ 没截断，原样返回：
+///
+/// - 那天 `count > 0` —— 空白在这里就断了，看得见
+/// - 那天是 `PreBirth` —— 撞到出生了，也看得见
+fn activity_for_status(
+    memory: &LegionMemoryView,
+    days: u64,
+    earliest_ms: Option<u64>,
+) -> Result<Vec<(u64, u32)>> {
+    let activity = memory.activity_by_day(days)?;
+    let Some(&(head_ms, head_count)) = activity.first() else {
+        return Ok(activity);
+    };
+
+    // 头非空白 ⇒ 没被戳断
+    if head_count > 0 || is_pre_birth(head_ms, earliest_ms) {
+        return Ok(activity);
+    }
+
+    // 头是真空白 ⇒ 往回扩。要够长才能看到「最早一条」所在的那天。
+    let Some(earliest) = earliest_ms else {
+        // ⚠️ 读不出最早时间就**不猜**——保持原窗口，宁可少报（空白段会被标成
+        //    「从窗口首日起」，那也是诚实的：我们确实不知道它真从哪天起）。
+        return Ok(activity);
+    };
+
+    // 从最早一条到今天需要多少天。`+2`：首尾各取整一天。
+    let need = now_ms().saturating_sub(earliest) / DAY_MS + 2;
+    let wider = need.clamp(days, STATUS_BACKTRACK_MAX_DAYS);
+    if wider <= days {
+        // 库没那么老，原窗口已经盖到出生了，再要也一样
+        return Ok(activity);
+    }
+
+    memory.activity_by_day(wider)
+}
+
 /// 渲染「我的记忆体状态」。
 ///
 /// ## ⭐ 为什么不塞「最近的经历」
@@ -770,7 +862,23 @@ fn zero_runs(activity: &[(u64, u32)], earliest_ms: Option<u64>) -> Vec<ZeroRun> 
 ///
 /// ⇒ 这个工具的职责是「**我有多少、哪段是空的**」，不是「给我看内容」。
 /// 要看内容用 `recall_memory`（按话题）或 `read_memory`（按位置）。
-fn render_status(total: usize, earliest_ms: Option<u64>, activity: &[(u64, u32)]) -> String {
+///
+/// ## ⭐ 两个窗口，别撚（#516）
+///
+/// | 窗口 | 谁决定的 | 干什么 |
+/// |---|---|---|
+/// | `activity`（可能很长） | [`activity_for_status`] | **找真实起点** —— 空白段、出生前段、「活过多少天」 |
+/// | `chart_days`（恒为 `STATUS_DAYS`） | #242 | **只画图** —— 一行最多 30 格 |
+///
+/// 为什么不能合成一个：为了看见起点就把 130 天全画出来，那一行回到
+/// #242 修掉的那个毛病（一行几十格，一眼看不出形状）。
+/// 反之只画 30 格却不往回看，就是本条要修的错。
+fn render_status(
+    total: usize,
+    earliest_ms: Option<u64>,
+    activity: &[(u64, u32)],
+    chart_days: usize,
+) -> String {
     let mut out = String::with_capacity(512);
     out.push_str("<memory_status>\n");
 
@@ -808,18 +916,39 @@ fn render_status(total: usize, earliest_ms: Option<u64>, activity: &[(u64, u32)]
         .filter(|r| r.kind == ZeroKind::PreBirth)
         .map(|r| r.days)
         .sum();
-    let lived_days = activity.len().saturating_sub(pre_birth_days);
+
+    // ⭐ 「活过多少天」= 从**出生那天**到**窗口最后一天**，含两端（#516）。
+    //
+    // ⚠️ 旧写法 `activity.len() - pre_birth_days` 藏了一个假设：
+    //    **出生在窗口内**。出生在窗口外时 `pre_birth_days == 0`，
+    //    分母直接等于窗口长度 —— 实测 rush 的库就变成「活过 30 天」（真实 132）。
+    //
+    // 用真实日期相减，两种情形自动统一：窗口内有出生 ⇒ 结果跟旧写法一样。
+    let lived_days = match (
+        earliest_ms.and_then(local_date),
+        activity.last().and_then(|(ms, _)| local_date(*ms)),
+    ) {
+        (Some(birth), Some(last)) => {
+            (last.signed_duration_since(birth).num_days().max(0) as usize) + 1
+        }
+        // 读不出日期就不硬算 —— 退回旧口径，宁可少报
+        _ => activity.len().saturating_sub(pre_birth_days),
+    };
     let filled = activity.iter().filter(|(_, c)| *c > 0).count();
 
     // ── ⭐⭐ 字符图（#242）—— 一眼看出形状，不是一堆文字统计 ──
     //
     // 30 行表格吃掉 30 行上下文；一行图是**二维压缩**：形状一眼可见。
-    let runs = zero_runs(activity, earliest_ms);
-    let first_day = activity.first().map(|(ms, _)| *ms).unwrap_or(0);
-    let last_day = activity.last().map(|(ms, _)| *ms).unwrap_or(0);
+    //
+    // ⚠️ 只取**尾巴** `chart_days` 格：`activity` 可能为了找起点回溯到很久前，
+    //    但图表宽度是 #242 定的，不能跟着往回长。
+    let chart_from = activity.len().saturating_sub(chart_days);
+    let chart_slice = &activity[chart_from..];
+    let first_day = chart_slice.first().map(|(ms, _)| *ms).unwrap_or(0);
+    let last_day = chart_slice.last().map(|(ms, _)| *ms).unwrap_or(0);
 
     // 每一格：出生前 ─ / 真空白 · / 有记忆 ▁▂▃▄▅▆
-    let chart: String = activity
+    let chart: String = chart_slice
         .iter()
         .map(|(ms, count)| {
             if *count > 0 {
@@ -834,14 +963,15 @@ fn render_status(total: usize, earliest_ms: Option<u64>, activity: &[(u64, u32)]
 
     out.push_str(&format!(
         "\n最近 {} 天（{} → {}，每格 1 天）\n  {}\n",
-        activity.len(),
+        chart_slice.len(),
         fmt_day(first_day),
         fmt_day(last_day),
         chart
     ));
 
     // 峰值 —— 「哪天最多」是态势的一部分（柱高只表形状，精确数看这里）
-    if let Some((peak_ms, peak_n)) = activity.iter().max_by_key(|(_, c)| *c) {
+    // ⚠️ 在**图表那段**里找峰值，跟图上看到的一致；用全窗口会报出一个图上没有的日子。
+    if let Some((peak_ms, peak_n)) = chart_slice.iter().max_by_key(|(_, c)| *c) {
         if *peak_n > 0 {
             out.push_str(&format!("  峰值 {peak_n} 条（{}）\n", fmt_day(*peak_ms)));
         }
@@ -1057,7 +1187,13 @@ impl Tool for LegionMemoryStatusTool {
     async fn call(&self, _arguments: &str) -> Result<String> {
         let total = self.memory.rem_count()?;
         let earliest = self.memory.earliest_rem_ms()?;
-        let activity = self.memory.activity_by_day(STATUS_DAYS)?;
-        Ok(render_status(total, earliest, &activity))
+        // ⚠️ 不是 `activity_by_day(STATUS_DAYS)` —— 窗口被戳断时它看不见起点（#516）。
+        let activity = activity_for_status(&self.memory, STATUS_DAYS, earliest)?;
+        Ok(render_status(
+            total,
+            earliest,
+            &activity,
+            STATUS_DAYS as usize,
+        ))
     }
 }

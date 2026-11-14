@@ -2814,3 +2814,176 @@ async fn output_complete_is_false_while_process_is_running() {
 
     stop_by_id(&id);
 }
+
+// ══════════════════════════════════════════════════════════════
+//  process_stop —— 停掉后台任务（issue #495 阶段 ④）
+// ══════════════════════════════════════════════════════════════
+
+use legion_ides::process_tools::ProcessStopTool;
+
+/// ⭐⭐ **端到端：停掉一个后台任务，它真的不在了。**
+#[tokio::test]
+async fn process_stop_kills_the_background_task() {
+    let (_d, scope) = setup();
+    let id = start_background_async(scope, "test-agent", "sleep 30").await;
+
+    let out = call(
+        &ProcessStopTool::new(Some("test-agent")),
+        serde_json::json!({ "id": id }),
+    )
+    .await;
+
+    // ⚠️ `ProcessStatus` 序列化成 `{"state":"killed"}`（不是裸字符串）
+    assert_eq!(out["status"]["state"], "killed", "该是 killed：{out}");
+    assert_eq!(out["id"], id.as_str());
+    assert_eq!(out["statusLabel"], "已停止", "给人看的那句也要对：{out}");
+
+    // ⚠️ 停完之后**行还在**（阶段 ④ 改的：留给 agent 读最后一段输出）
+    let pid: legion_core::processes::ProcessId = id.parse().expect("id 形状该对");
+    let row = legion_core::processes::get(&pid).expect("停掉之后行该还在");
+    assert_eq!(row.status, legion_core::processes::ProcessStatus::Killed);
+}
+
+/// ⭐ **杀的是整棵树，不只是 `sh`。**
+///
+/// `sh -c 'sleep 300 &'` —— sleep 是 sh 的**孙**进程。
+/// 只杀直接子进程的话它会变孤儿继续睡 300 秒，而且我们再也管不到它。
+#[tokio::test]
+async fn process_stop_kills_the_whole_tree() {
+    let (_d, scope) = setup();
+    let dir = tempfile::tempdir().expect("临时目录");
+    let pid_file = dir.path().join("grandchild.pid");
+
+    // ⚠️ 复用已有的跨平台命令构造器（POSIX / pwsh 各一份），别自己拼 `sh -c`
+    //    —— 那个在 Windows 上根本没有 `sh`，测试会红成「命令没跑起来」，
+    //    看起来像「整树杀没生效」。
+    //
+    // ⚠️ 路径必须**转成正斜杠**：`display()` 在 Windows 上给 `C:\Users\...`，
+    //    而在 shell 里反斜杠是转义符（`\U` / `\c` 会被吃掉）⇒ 文件写不出来。
+    let pid_path = pid_file.display().to_string().replace('\\', "/");
+    let cmd = cmd_background_sleeper(&pid_path);
+    let id = start_background_async(scope, "test-agent", &cmd).await;
+
+    // 等孙进程把 pid 写出来
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        if let Ok(s) = std::fs::read_to_string(&pid_file) {
+            if !s.trim().is_empty() {
+                break;
+            }
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "10 秒内孙进程没写出 pid —— 命令根本没跑起来"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+
+    call(
+        &ProcessStopTool::new(Some("test-agent")),
+        serde_json::json!({ "id": id }),
+    )
+    .await;
+
+    // ⚠️ 给 kill 一点时间生效
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+
+    let pid: i32 = std::fs::read_to_string(&pid_file)
+        .expect("pid 文件该在")
+        .trim()
+        .parse()
+        .expect("pid 该是数字");
+
+    // ⚠️⚠️ 判定必须看**进程状态**，不能只看「在不在」（#479 的教训）：
+    //    SIGKILL 之后父进程已死 ⇒ 它被挂到 PID 1 名下，容器里未必及时回收
+    //    ⇒ 僵尸在 `ps` 里**还看得见**，`kill -0` 也返回成功。
+    //
+    // ⚠️ 用本文件已有的 `process_state`（Unix `ps` / Windows `tasklist`）——
+    //    别在这儿再写一份平台分支（那是第二个事实源）。
+    let state = process_state(pid);
+    let dead = match state.as_deref() {
+        None => true,                          // 查不到 ⇒ 没了
+        Some(s) if s.starts_with('Z') => true, // 僵尸 ⇒ 已死
+        Some(_) => false,                      // 还在跑
+    };
+    assert!(
+        dead,
+        "⚠️ 孙进程（pid {pid}）还活着，状态 {state:?} —— 整树杀没生效"
+    );
+}
+
+/// ⚠️ **别人的任务停不了**，而且不能泄漏「有这么个 id」。
+#[tokio::test]
+async fn process_stop_cannot_touch_another_agents_task() {
+    let (_d, scope) = setup();
+    let id = start_background_async(scope, "test-agent", "sleep 30").await;
+
+    let out = call(
+        // ⚠️ 换个身份来停
+        &ProcessStopTool::new(Some("intruder")),
+        serde_json::json!({ "id": id }),
+    )
+    .await;
+
+    assert_eq!(
+        out["error"], "no_such_process",
+        "⚠️ 要说「没有这个任务」，不能说「不是你的」（那等于确认了它存在）：{out}"
+    );
+
+    // ⭐ 关键：那个任务**必须还活着** —— 拒绝不能是「先杀了再拒绝」
+    let pid: legion_core::processes::ProcessId = id.parse().expect("id 形状该对");
+    let row = legion_core::processes::get(&pid).expect("该还在");
+    assert!(
+        !row.status.is_terminal(),
+        "⚠️ 越权那次调用把它杀了 —— 判归属必须在 kill 之前：{:?}",
+        row.status
+    );
+
+    stop_by_id(&id);
+}
+
+/// 没有 agent 身份 ⇒ 明确拒绝（不是「谁都能停」）。
+#[tokio::test]
+async fn process_stop_refuses_without_agent_identity() {
+    let (_d, scope) = setup();
+    let id = start_background_async(scope, "test-agent", "sleep 30").await;
+
+    let out = call(
+        &ProcessStopTool::new(None::<String>),
+        serde_json::json!({ "id": id }),
+    )
+    .await;
+
+    assert_eq!(out["error"], "no_agent", "该说不知道你是谁：{out}");
+    stop_by_id(&id);
+}
+
+/// id 不存在 / 形状不对 —— 两种都要说清是哪种。
+#[tokio::test]
+async fn process_stop_reports_bad_and_missing_ids() {
+    let (_d, _scope) = setup();
+
+    // 形状不对
+    let out = call(
+        &ProcessStopTool::new(Some("test-agent")),
+        serde_json::json!({ "id": "not-an-id" }),
+    )
+    .await;
+    assert_eq!(out["error"], "bad_id", "该说是 id 形状的问题：{out}");
+
+    // 形状对但不存在
+    let out = call(
+        &ProcessStopTool::new(Some("test-agent")),
+        serde_json::json!({ "id": "proc_9999999" }),
+    )
+    .await;
+    assert_eq!(out["error"], "no_such_process", "该说没有这个任务：{out}");
+
+    // 连 id 都没给
+    let out = call(
+        &ProcessStopTool::new(Some("test-agent")),
+        serde_json::json!({}),
+    )
+    .await;
+    assert_eq!(out["error"], "missing_id", "该说缺参数：{out}");
+}

@@ -581,6 +581,45 @@ pub struct IdesAgentHost {
 }
 
 impl IdesAgentHost {
+    /// ⭐ **后台任务结束的投递口**（issue #495 阶段 ④）。
+    ///
+    /// 壳拿到它之后交给 [`legion_core::processes::set_notifier`]，
+    /// 之后「哪个后台任务跑完了」就会以 `Input::system` 插回那个 agent 的
+    /// 队列里 —— 即使发起它的那一轮早就结束了。
+    ///
+    /// # ⚠️⚠️ 为什么不是「把 `Arc<Self>` 给出去」
+    ///
+    /// 这是本阶段唯一的硬骨头，记清楚免得以后有人绕回去：
+    ///
+    /// | 想法 | 为什么不行 |
+    /// |---|---|
+    /// | 让 notifier 持 `Arc<IdesAgentHost>` | `create(&self)` **拿不到** `Arc<Self>`；`Arc::new(host)` 在壳里，比装配晚 |
+    /// | 给 host 内部再包一层 `Arc<Inner>` | 能动，但为了一个通知把整个 host 的形状改了 |
+    /// | 懒绑定 `OnceLock<Weak<Host>>` | 能动，但「什么时候绑」是个隐式时序 —— 漏了不报错 |
+    ///
+    /// ⭐ **这四条都不用** —— 因为 `agents` 这个字段**本来就是 `Arc`**：
+    ///
+    /// ```text
+    /// agents: Arc<Mutex<HashMap<String, Entry>>>
+    /// Entry.runtime: Arc<AgentRuntime>
+    /// ```
+    ///
+    /// `Arc::clone(&self.agents)` 拿到的就是**同一个 Mutex、同一份数据**
+    /// —— 跟 `submit()` 完全等价，而 `create(&self)` 里就能拿到。
+    ///
+    /// ⚠️ 那个 `Arc` 不是为了今天才加的：它 2026-11（#354）就是为「sensor
+    /// 要持有 `Send + Sync + 'static` 的句柄」而包的。**同一个把手，第二次用。**
+    ///
+    /// # ⚠️ 装它的时机：什么时候都行
+    ///
+    /// 因为 `Arc::clone` 指向同一份 map —— 装完再 `create` 的 agent 也在里面。
+    /// 没有「先装还是先建」的陷阱（这正是懒绑定方案做不到的）。
+    pub fn process_notifier(&self) -> Arc<dyn legion_core::ports::ProcessNotifier> {
+        Arc::new(HostProcessNotifier {
+            agents: Arc::clone(&self.agents),
+        })
+    }
+
     /// 建一个 host（内部持有一个 tokio runtime，供异步的 ides 侧跑）。
     ///
     /// LLM 客户端**从环境读**（`IDES_API_KEY` / `IDES_BASE_URL` / `IDES_MODEL`）。
@@ -1677,4 +1716,54 @@ fn guidance() -> String {
      xychart 的坐标轴标签带中文时要加引号：\
      `x-axis [\"周一\", \"周二\"]`（不加会报词法错误）。\n"
         .to_string()
+}
+
+/// ⭐ **`ProcessNotifier` 的实现**（issue #495 阶段 ④）—— 把「跑完了」插回 agent。
+///
+/// # 它为什么这么小
+///
+/// 因为它要干的只有一件事，而且**借的是 `submit()` 的现成路径**：
+///
+/// ```text
+/// 拿锁 → 找到这个 agent 的 Entry → clone 出 Arc<AgentRuntime> → 放锁 → submit
+/// ```
+///
+/// 跟 [`IdesAgentHost::submit`] 的 ①②③ 一模一样的顺序 ——
+/// **锁内只查表 + clone Arc，锁外才调外部方法**。持锁调外部代码是死锁配方。
+///
+/// # ⚠️ 三种「静默返回」都是**故意的**
+///
+/// | 情况 | 为什么不该报错 |
+/// |---|---|
+/// | agent 已经被关掉了 | 通知没人接是**正常**的（用户关了这个会话）。报错只会给日志添噪音 |
+/// | `submit` 失败 | 同上 —— 没有调用方在等这个结果，它发生在后台线程里 |
+/// | 表中毒 | 跟 `lock()` 一样，带病继续比永久不可用强 |
+///
+/// ⚠️ **不要**把这些改成 `panic!` / `unwrap`：它们跑在轮询线程上，
+/// 线程死掉 = **后续所有后台任务都不再通知**，而且没人会发现
+/// （表照常工作，只是没人被叫）。
+pub struct HostProcessNotifier {
+    /// ⚠️ 是**同一份** `Arc`，不是拷贝 —— 跟 host 共享同一个 Mutex
+    agents: Arc<Mutex<HashMap<String, Entry>>>,
+}
+
+impl legion_core::ports::ProcessNotifier for HostProcessNotifier {
+    fn finished(&self, agent: &str, notice: legion_core::ports::ProcessNotice) {
+        // ── ① 锁内只做「查表 + clone Arc」──
+        let runtime = {
+            let guard = self.agents.lock().unwrap_or_else(|e| e.into_inner());
+            guard.get(agent).map(|e| e.runtime.clone())
+        };
+
+        // ⚠️ agent 不在了 ⇒ 静默（用户关了它 / 重启过）。不是错误。
+        let Some(runtime) = runtime else {
+            return;
+        };
+
+        // ── ② 锁外投递 ──
+        //
+        // ⚠️ 文案在 core（`ProcessNotice::message`）—— 四个 kind 共用一句，
+        //    放这儿就成了一份私有副本，迟早跟别的 kind 漂。
+        runtime.submit(Input::system(notice.message()));
+    }
 }

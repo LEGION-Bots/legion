@@ -439,6 +439,13 @@ pub struct ProcessNotice {
     pub id: String,
     /// 人类的短名（`npm run dev`）—— 消息里要能一眼认出是哪个任务
     pub name: String,
+    /// 哪一类（bash / watchdog / cron / subagent）
+    ///
+    /// ⚠️ **它在这，不是 `message()` 的参数**（阶段 ④ 改的）。
+    /// 原来让调用方把 kind 传给 `message(kind)` —— 那是**两个地方各知道一次**
+    /// 「这是什么类型的任务」，迟早传错一个（而传错了没人能发现：
+    /// 消息会照样发出去，只是把 cron 说成 bash）。
+    pub kind: crate::processes::ProcessKind,
     /// 结束了没有 / 怎么结束的
     pub status: crate::processes::ProcessStatus,
     /// 跑了多久（秒）
@@ -453,11 +460,12 @@ impl ProcessNotice {
     /// 四个 kind（bash / watchdog / cron / subagent）都要发这条通知。
     /// 文案放工具层 ⇒ 四份，迟早漂。放这里 ⇒ 一处。
     ///
-    /// `kind` 的差异通过 [`crate::processes::ProcessKind::label`] 带进来。
-    pub fn message(&self, kind: crate::processes::ProcessKind) -> String {
+    /// `kind` 的差异通过 [`crate::processes::ProcessKind::label`] 带进来 ——
+    /// 从 `self.kind` 取，不由调用方传。
+    pub fn message(&self) -> String {
         format!(
             "【后台{}结束】{} —— {}，耗时 {} 秒。\n取输出：`process_output`（id: {}）",
-            kind.label(),
+            self.kind.label(),
             self.name,
             self.status.label(),
             self.elapsed_secs,

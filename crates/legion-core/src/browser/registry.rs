@@ -27,7 +27,7 @@
 //!
 //! | 层 | 挂在哪 | 堵什么 |
 //! |---|---|---|
-//! | 退出时 | `quit_guard::close_browsers` → [`close_all`] | Cmd+Q / SIGTERM / SIGINT |
+//! | 退出时 | `quit_guard::close_agent_spawned` → [`close_all`] | Cmd+Q / SIGTERM / SIGINT |
 //! | 撞墙时 | `launch::open`（是孤儿就自收） | 当下卡着的那一个 |
 //! | 启动时 | `reclaim::reclaim_all` | `kill -9` / 崩溃 / 断电 |
 //!
