@@ -241,7 +241,11 @@ pub fn legion_toolset(deps: ToolDeps) -> ides_core::tool::ToolSet {
     // 才需要身份）。无状态意味着它**天然可并发**。
     set.add(Arc::new(crate::fetch_tool::LegionFetchTool::new()));
     // 三个绑了 scope 的文件系统工具
-    for tool in crate::fs_tools::scoped_tools(scope.fs()) {
+    //
+    // ⭐ 带上 agent 身份（issue #495 阶段 ②）—— bash 的后台模式要把
+    //    「谁起的这个进程」登记进进程表。没身份时后台模式会**拒绝**
+    //    （而不是登记一个无主的行），前台完全不受影响。
+    for tool in crate::fs_tools::scoped_tools_for(scope.fs(), scope.agent_id()) {
         set.add(tool);
     }
     // 审计：**只看自己**（agent_id 在构造时绑死）

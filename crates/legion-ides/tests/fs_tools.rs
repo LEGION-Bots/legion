@@ -2327,3 +2327,144 @@ async fn edit_no_match_falls_back_when_nothing_similar() {
         "应该提示先 read 确认：{out}"
     );
 }
+
+// ══════════════════════════════════════════════════════════════
+//  bash —— 后台形态（issue #495 阶段 ②）
+// ══════════════════════════════════════════════════════════════
+
+/// 造一个**绑了 agent 身份**的 BashTool（后台模式要求有归属）。
+fn bash_with_agent(scope: FsScope, agent: &str) -> BashTool {
+    BashTool::new(scope).with_agent(agent)
+}
+
+/// ⭐⭐ **后台模式必须立刻返回，不能等到命令结束。**
+///
+/// 这是整个后台形态存在的理由 —— agent 不该在一条长命令上卡死一整个 turn。
+///
+/// 判据：命令睡 30 秒，工具必须**远小于** 30 秒就返回（这里卡 5 秒）。
+/// 实现错了（比如还是 `child.wait()`）会等满 30 秒。
+#[tokio::test]
+async fn bash_background_returns_immediately() {
+    let (_d, scope) = setup();
+    let started = std::time::Instant::now();
+
+    let out = call(
+        &bash_with_agent(scope, "test-agent"),
+        serde_json::json!({ "command": "sleep 30", "background": true }),
+    )
+    .await;
+
+    let elapsed = started.elapsed();
+    assert_eq!(
+        out["background"], true,
+        "该明确告诉 agent 这是后台形态：{out}"
+    );
+    assert!(
+        elapsed < std::time::Duration::from_secs(5),
+        "⚠️ 后台模式等了 {elapsed:?} —— 它没有立刻返回！\
+         后台存在的理由就是不阻塞这一轮。"
+    );
+
+    // 收尾：把它停掉，别留 30 秒的孤儿
+    if let Some(id) = out["id"].as_str() {
+        stop_by_id(id);
+    }
+}
+
+/// ⭐⭐ **登记的进程真的进了表**，而且归属是对的。
+///
+/// 这条不绿，UI 里「这个 agent 跑了几个后台任务」永远是 0。
+#[tokio::test]
+async fn bash_background_registers_in_the_process_table() {
+    let (_d, scope) = setup();
+
+    let out = call(
+        &bash_with_agent(scope, "who-am-i"),
+        serde_json::json!({ "command": "sleep 30", "background": true }),
+    )
+    .await;
+
+    let id_str = out["id"].as_str().expect("后台必须返回 id");
+    let id: legion_core::processes::ProcessId = id_str.parse().expect("id 形状该对");
+
+    let row = legion_core::processes::get(&id).expect("刚登记的该在表里");
+    assert_eq!(row.agent, "who-am-i", "归属必须是起它的那个 agent");
+    assert_eq!(row.kind, legion_core::processes::ProcessKind::Bash);
+    assert_eq!(row.command, "sleep 30");
+    assert!(row.pid.is_some(), "该记下 pid（观察值）");
+    // 立刻看应该是活着的
+    assert!(
+        !row.status.is_terminal(),
+        "刚起的 30 秒 sleep 不该是终态：{:?}",
+        row.status
+    );
+
+    stop_by_id(id_str);
+}
+
+/// ⚠️ **没有 agent 身份时后台模式要拒绝**，不能登记一个无主的行。
+///
+/// 进程表里出现 `agent: ""` 的行，UI 和计数全是错的，而且**不报错**。
+#[tokio::test]
+async fn bash_background_without_agent_is_refused() {
+    let (_d, scope) = setup();
+
+    // ⚠️ 用 `BashTool::new`（不 with_agent）= 测试/探针路径
+    let out = call(
+        &BashTool::new(scope),
+        serde_json::json!({ "command": "sleep 30", "background": true }),
+    )
+    .await;
+
+    assert_eq!(out["error"], "no_agent", "该明确拒绝：{out}");
+    let hint = out["hint"].as_str().unwrap_or("");
+    assert!(
+        hint.contains("不是你的错"),
+        "平台侧装配问题不该让 agent 自责：{hint}"
+    );
+}
+
+/// ⚠️ 前台模式**不受**「有没有 agent」影响 —— 这条守的是别把前台弄坏。
+#[tokio::test]
+async fn bash_foreground_still_works_without_agent() {
+    let (_d, scope) = setup();
+
+    let out = call(
+        &BashTool::new(scope),
+        serde_json::json!({ "command": "echo hi" }),
+    )
+    .await;
+
+    assert_eq!(out["exitCode"], 0);
+    assert_eq!(out["stdout"].as_str().unwrap().trim(), "hi");
+    // 前台不该有 background 字段
+    assert!(out.get("background").is_none(), "前台不该报后台标记");
+}
+
+/// 后台返回的信封里要带 `shellHint`（和前台一致）。
+#[tokio::test]
+async fn bash_background_reports_shell_hint() {
+    let (_d, scope) = setup();
+
+    let out = call(
+        &bash_with_agent(scope, "test-agent"),
+        serde_json::json!({ "command": "sleep 30", "background": true }),
+    )
+    .await;
+
+    let hint = out["shellHint"].as_str().expect("后台也要报 shellHint");
+    assert!(!hint.is_empty());
+
+    if let Some(id) = out["id"].as_str() {
+        stop_by_id(id);
+    }
+}
+
+/// 按 id 停掉（测试收尾用）。
+///
+/// ⚠️ `processes::stop` 要 `ProcessId`，而信封里给的是 `&str` —— 走 `FromStr`。
+fn stop_by_id(id: &str) {
+    if let Ok(pid) = id.parse::<legion_core::processes::ProcessId>() {
+        let _ = legion_core::processes::stop(&pid);
+    }
+}

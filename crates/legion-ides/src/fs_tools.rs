@@ -1423,11 +1423,29 @@ const BASH_MAX_OUTPUT: usize = 32 * 1024;
 
 pub struct BashTool {
     scope: FsScope,
+    /// ⭐ 起这个工具的 agent（后台任务要登记归属，issue #495 阶段 ②）。
+    ///
+    /// ## 为什么不能从 `FsScope` 里掏
+    ///
+    /// `FsScope` 只有 `root`（家目录）。「我是谁」是**身份**，不是路径 ——
+    /// 混进 `FsScope` 会让「按路径解析相对路径」和「我是哪个 agent」两件事
+    /// 挤在一个类型里，而且它被十几处测试/example 用着。
+    ///
+    /// ⚠️ `None` = 不知道（测试 / 探针）。这时后台模式**拒绝**而不是
+    /// 登记一个 `agent: ""` 的空行 —— 进程表里出现无主的行，UI 和
+    /// 「这个 agent 跑了几个任务」的计数全是错的。
+    agent: Option<String>,
 }
 
 impl BashTool {
     pub fn new(scope: FsScope) -> Self {
-        Self { scope }
+        Self { scope, agent: None }
+    }
+
+    /// 绑上 agent 身份（生产装配走这条）。
+    pub fn with_agent(mut self, agent: impl Into<String>) -> Self {
+        self.agent = Some(agent.into());
+        self
     }
 }
 
@@ -1563,6 +1581,135 @@ async fn ensure_path_ready() {
     let _ = tokio::task::spawn_blocking(legion_core::spawn::ensure_path).await;
 }
 
+impl BashTool {
+    /// ⭐ **后台起一条命令，立刻返回 handle**（issue #495 阶段 ②）。
+    ///
+    /// ## 返回什么
+    ///
+    /// ```json
+    /// { "background": true, "id": "proc_0000000a", "pid": 41234,
+    ///   "shellHint": "bash (/bin/bash)", "cwd": "/…", "command": "npm run dev" }
+    /// ```
+    ///
+    /// - `id` —— **agent 后面要靠它查输出 / 停掉**（阶段 ③④）
+    /// - `pid` —— 给人看的观察值（用户说「那个 41234 是啥」时能对上）
+    ///
+    /// ## ⚠️ 阶段 ② 的边界：**输出被丢弃**
+    ///
+    /// 用 `Stdio::null()`，不是 `.piped()`。
+    ///
+    /// 两个理由，缺一不可：
+    ///
+    /// 1. **不丢会卡死** —— 管道缓冲（约 64KB）满了而没人读，写端会**阻塞**
+    ///    ⇒ 后台命令跑到第 65KB 就停在那儿，而 agent 以为它还在正常跑。
+    ///    这比丢输出糟得多（静默卡死 vs 明说看不见）。
+    /// 2. **输出通道是阶段 ③ 的事** —— 那一步要设计双游标
+    ///    （agent 增量消费 × UI 只读快照），不能先随便塞一个。
+    ///
+    /// ⚠️ 所以**现在** agent 只知道「起了个任务」，看不到它说什么。
+    /// 这是预期的分步，不是缺陷 —— 返回信封里也不假装给输出。
+    ///
+    /// ## ⚠️ `timeout_secs` 在这里**没有意义**
+    ///
+    /// 后台模式存在的理由就是「这条命令要跑很久」（煊 11-14 拍的口子 A）。
+    /// 给它一个默认 120 秒的超时等于把它变回前台模式。
+    ///
+    /// 将来真要加超时，也**不用改这里**：起一个定时器到点调
+    /// `processes::stop(&id)` 就行（`stop` 阶段 ④ 就有，超时只是换个触发者）。
+    /// ⚠️ 那个定时器**不能写进 legion-core** —— 那边故意不引 tokio
+    /// （契约纯同步），定时器属于调用方。
+    async fn spawn_background(&self, command: &str, cwd: &std::path::Path) -> String {
+        // ⚠️ 没有身份就拒绝 —— 不能登记一个 `agent: ""` 的无主行。
+        //
+        // 进程表里出现无主的行，UI 和「这个 agent 跑了几个任务」的计数
+        // 全是错的，而且**不报错**（那些行就静静躺在那儿）。
+        let Some(agent) = self.agent.clone() else {
+            return err_envelope(
+                "no_agent",
+                "后台模式需要知道是哪个 agent 起的（进程表要记归属）",
+                "这是平台侧的装配问题，不是你的错 —— 告诉用户。                 前台模式（不带 background）不受影响。",
+            );
+        };
+
+        let shell_name = legion_core::platform::effective_shell();
+        let shell_flag = legion_core::platform::get_shell_args(&shell_name);
+
+        // ⚠️⚠️ **用 `std::process::Command`，不是 `tokio::process::Command`**
+        //
+        // 两件事决定了这个选择：
+        //
+        // 1. **进程表持的是 `std::process::Child`** —— `processes::register`
+        //    要拿走它的所有权来 `try_wait` / `wait`。tokio 的 Child 是另一个类型。
+        // 2. **`legion-core` 故意不引 tokio**（契约纯同步）—— 那条纪律让
+        //    「表」和「执行」解耦，表才能在纯同步的测试里跑。
+        //
+        // 那前台的 tokio 是干什么用的？——**等**和**读管道**（`child.wait()`、
+        // `pump` 读 stdout）。后台这两样都不做（立刻返回、输出丢弃）
+        // ⇒ `std::process::Command::spawn` 就够，而且它本身很快（不等任何东西）。
+        let mut cmd = std::process::Command::new(&shell_name);
+        cmd.arg(shell_flag)
+            .arg(command)
+            .current_dir(cwd)
+            // ⚠️ 不设 PATH —— 继承主进程的（已由 `ensure_path()` 修好）。
+            //    和前台同一个理由：显式覆盖会盖掉用户当场的 `export PATH=…`。
+            //
+            // ⚠️ 输出丢弃 —— 见函数文档「为什么不能 piped」。
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt as _;
+            cmd.process_group(0); // 独立进程组 ⇒ 能整组杀
+        }
+
+        let child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                return err_envelope(
+                    "spawn_failed",
+                    &format!("起不了进程：{e}"),
+                    &format!("可能是 {shell_name} 不在 PATH，或者 cwd 不可访问。"),
+                )
+            }
+        };
+
+        // ⭐⭐ **紧贴 spawn 建整树回收护栏**（和前台同一个理由，见 `fs_tools.rs`
+        //    里 `process_group_for` 的注释）：Windows 的 assign 只能事后做，
+        //    中间插任何活都在放大「孙进程逃出 Job」的窗口。
+        //
+        // ⚠️ 这里用 `ProcessGroup::attach`（收 `std::process::Child`），
+        //    不是前台的 `process_group_for`（收 `tokio::process::Child`）。
+        //    两者做的事情一样：unix 拿 pid 做 pgid，Windows 拿 HANDLE 建 Job。
+        let group = legion_core::spawn::ProcessGroup::attach(&child);
+
+        let row = legion_core::processes::register(
+            child,
+            group,
+            agent,
+            legion_core::processes::ProcessKind::Bash,
+            command,
+            cwd.display().to_string(),
+        );
+
+        json!({
+            "background": true,
+            // ⭐ agent 后面靠它查输出 / 停掉
+            "id": row.id.as_str(),
+            // 给人看的观察值（不是我们的 key —— pid 会被系统复用）
+            "pid": row.pid,
+            "command": row.command,
+            "cwd": row.cwd,
+            // 和前台一样报真实 shell —— agent 写命令前该知道用哪种语法
+            "shellHint": legion_core::platform::shell_hint(),
+            // ⚠️ 明确说清「看不到输出」，别让 agent 以为能取
+            "note": "输出在阶段 ③ 之前不可见（不走管道，避免长命令把管道写满卡死）。                     要停掉它用 process_stop（阶段 ④）。",
+            "changed": []
+        })
+        .to_string()
+    }
+}
+
 #[async_trait]
 impl Tool for BashTool {
     fn spec(&self) -> ToolSpec {
@@ -1605,6 +1752,21 @@ impl Tool for BashTool {
         //    ⚠️ 必须在 `started` 计时**之前** —— 首次可能要 spawn 一次探测 shell，
         //    那 ~0.1s 是平台开销，不该记在用户的命令头上。
         ensure_path_ready().await;
+
+        // ⭐⭐ **后台形态**（issue #495 阶段 ②）—— 起进程、登记、**立刻返回**。
+        //
+        // 判据：agent 不该在一条长命令上卡死一整个 turn。它拿到 id + pid
+        // 就能继续干别的，跑完了再回来取（阶段 ③ 的输出通道 / 阶段 ④ 的通知）。
+        //
+        // ⚠️ 分支放在 `ensure_path_ready` **之后**：后台命令同样要正确的
+        //    PATH（否则 `cargo` / `node` 一进去就找不到）。
+        if args
+            .get("background")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+        {
+            return Ok(self.spawn_background(command, &cwd).await);
+        }
 
         let started = Instant::now();
 
@@ -1848,10 +2010,28 @@ impl Tool for BashTool {
 /// ⚠️ 每个 agent 调一次 —— 家不同，实例就不同。
 /// 它们不是「全局工具」，所以给全体 agent 不构成跨房间。
 pub fn scoped_tools(scope: FsScope) -> Vec<Arc<dyn Tool>> {
+    scoped_tools_for(scope, None)
+}
+
+/// 同上，但**绑上 agent 身份**（生产装配走这条）。
+///
+/// ## 为什么参数是 `Option<&str>` 而不是必填 `&str`
+///
+/// 只有 `bash` 的后台模式需要身份（进程表要记归属）。另外三个工具
+/// （read / edit / write）跟身份无关，测试和 example 也用不着编一个假 id。
+///
+/// ⚠️ `None` 的后果是**受限的**：后台模式会拒绝（`no_agent`），前台完全不受影响。
+/// 这比「让测试必须编个假 agent」诚实 —— 编出来的假 id 一旦真进了表，
+/// 就是无主的行。
+pub fn scoped_tools_for(scope: FsScope, agent: Option<&str>) -> Vec<Arc<dyn Tool>> {
+    let bash = match agent {
+        Some(a) => BashTool::new(scope.clone()).with_agent(a),
+        None => BashTool::new(scope.clone()),
+    };
     vec![
         Arc::new(ReadTool::new(scope.clone())),
         Arc::new(EditTool::new(scope.clone())),
         Arc::new(WriteTool::new(scope.clone())),
-        Arc::new(BashTool::new(scope)),
+        Arc::new(bash),
     ]
 }
