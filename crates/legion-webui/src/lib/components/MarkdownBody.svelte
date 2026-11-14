@@ -157,7 +157,11 @@
         expandHint: t().settings.figureExpandHint,
         fullScreen: t().settings.figureFullScreen,
         close: t().settings.figureClose,
-        failTag: t().settings.figureFailTag,
+        failTags: {
+          loadFailed: t().settings.figureFailLoad,
+          loadTimeout: t().settings.figureFailTimeout,
+          renderFailed: t().settings.figureFailRender,
+        },
       },
     });
 

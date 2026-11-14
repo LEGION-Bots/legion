@@ -792,13 +792,26 @@
 
 .lg-figure-body {
   /**
-   * ⚠️ 高度由 JS 内联设置（`FIGURE_HEIGHT`）——
-   * 那里是**单一事实源**，这里不重复写死一个数字。
+   * ⚠️ 高度用 `max-height`（由 JS 内联设置 `FIGURE_HEIGHT`），**不是固定高度**。
+   *
+   * 内联 SVG 之后浏览器知道图的真实比例 ⇒ 让它自己长得刚刚好，
+   * 只有极端高的图才被 `max-height` 截住。
+   *
+   * （iframe 时代必须给死高度 —— 它不会量内容，于是扁图四周一大片空白。
+   *   这是内联方案白送的好处。）
    */
   position: relative;
   background: var(--card);
   border-top: 1px solid var(--border-soft);
   overflow: hidden;
+  /*
+   * 上下留一点气 —— SVG 的边线/箭头经常贴着 viewBox 边缘，
+   * 不留就会看起来被切掉一截。
+   */
+  padding: var(--sp-2);
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
 /**
@@ -806,11 +819,27 @@
  * 这是煊定的 B+C 方案：气泡里只看形状，细看进 dialog。
  * 好处是不用跟「嵌套滚动吃掉滚轮」那个坑打架。
  */
-.lg-figure-frame {
+/**
+ * ⭐ **内联的 SVG 本体**（2026-11-14 从 iframe 改成内联）。
+ *
+ * ⚠️ 尺寸三件套：
+ * · `width: 100%` —— 撑满容器宽
+ * · `height: auto` —— 高度**按 viewBox 比例**算（这就是内联的关键好处）
+ * · `max-height: 100%` —— 高图不许撑破 `.lg-figure-body` 的 max-height
+ *
+ * `viewBox` + 默认 `preserveAspectRatio="xMidYMid meet"` 保证
+ * 上面三者互相冲突时**仍然是等比缩放**，不会拉变形。
+ */
+.lg-figure-body > svg {
   display: block;
   width: 100%;
-  height: 100%;
-  border: 0;
+  height: auto;
+  max-height: 100%;
+  /*
+   * ⚠️ 不能 overflow:hidden —— mermaid 的箭头/阴影会画到 viewBox 外面
+   * （它给 `<svg>` 设了 `overflow="visible"`），裁掉就少一块。
+   */
+  overflow: visible;
 }
 
 .lg-figure-fallback {
@@ -903,10 +932,30 @@
   background: var(--sunken);
 }
 
-.lg-figure-dialog-frame {
-  display: block;
-  width: 100%;
-  height: min(62vh, 520px);
-  border: 0;
+/**
+ * 大图舞台 —— 同样内联（不再 iframe）。
+ *
+ * ⚠️ 这里**允许滚动**（跟气泡里相反）：用户点「全屏」就是要细看，
+ * 图比屏幕大时能滚比被裁好。
+ */
+.lg-figure-dialog-stage {
+  padding: var(--sp-3);
   background: var(--card);
+  overflow: auto;
+  max-height: 78vh;
+}
+
+/**
+ * ⚠️ 尺寸**不在这里定** —— `inlineSvg(..., "actual")` 会把 viewBox 的
+ * 原始宽高写成内联 style（`width/min-width`），并用 `text-align` 居中。
+ *
+ * 理由：点全屏就是为了**看细节**，图必须是 1:1 的原始尺寸，
+ * 超出容器就让它滚（`.lg-figure-dialog-stage` 有 `overflow: auto`）。
+ * 这里再写一套 `max-width:100%` 会把那个意图废掉（实测：1280 宽的图
+ * 被压到 705，字还是看不清）。
+ */
+.lg-figure-dialog-stage > svg {
+  display: block;
+  margin: 0 auto;
+  overflow: visible;
 }
