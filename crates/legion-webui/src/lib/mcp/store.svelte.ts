@@ -61,6 +61,8 @@ function createMcpStore() {
   /** 已安装的加载状态 —— 跟发现那边分开（两个 tab 各自独立刷新） */
   let installedLoading = $state(false);
   let installedError = $state<string | null>(null);
+  /** 正在切换的那个 server id（`null` = 没有在切的）—— 防连点 */
+  let togglingId = $state<string | null>(null);
 
   /** 展开的是哪个 server（一行） */
   let expandedId = $state<string | null>(null);
@@ -117,6 +119,35 @@ function createMcpStore() {
       installedError = e instanceof Error ? e.message : String(e);
     } finally {
       installedLoading = false;
+    }
+  }
+
+  /**
+   * ⭐⭐ **打开 / 关掉一个 server**（#473 / S2）—— 界面上那个开关。
+   *
+   * ## 为什么失败要**刷新整张列表**，而不是只标那一行
+   *
+   * 后端是四步（改内存 → 落盘 → 停进程 → 摘 attach）。**任何一步失败，
+   * 前面成功的都可能生效了** —— 所以「这一行现在到底是什么状态」只有重拉才知道。
+   *
+   * 局部更新的话，界面会显示一个**不存在于任何地方**的状态。
+   *
+   * ⚠️ 刻意**不做乐观更新**：先改 UI 再等后端，失败时界面会闪一下再弹回来 ——
+   * 那种闪烁比「转 300ms 再变」更让人怀疑是不是点错了。
+   */
+  async function setEnabled(id: string, enabled: boolean) {
+    if (togglingId) return; // 防连点（后端四步，连点会打架）
+    togglingId = id;
+    try {
+      const updated = await ipc.call("setMcpServerEnabled", { id, enabled });
+      // 用返回值覆盖那一行（它是最新的），省一次全量拉
+      installed = installed.map((s) => (s.id === id ? updated : s));
+    } catch (e) {
+      installedError = e instanceof Error ? e.message : String(e);
+      // ⚠️ 失败要重拉 —— 后端可能已经改了内存/盘，界面不能停在旧状态
+      await loadInstalled();
+    } finally {
+      togglingId = null;
     }
   }
 
@@ -275,6 +306,9 @@ function createMcpStore() {
     get installedError() {
       return installedError;
     },
+    get togglingId() {
+      return togglingId;
+    },
     get expandedId() {
       return expandedId;
     },
@@ -287,6 +321,7 @@ function createMcpStore() {
     loadHub,
     loadMore,
     loadInstalled,
+    setEnabled,
     setView,
     setSearch,
     setSourceFilter,

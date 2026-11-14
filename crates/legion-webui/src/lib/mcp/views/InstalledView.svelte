@@ -80,30 +80,58 @@
         {@const open = mcpStore.expandedId === s.id}
         {@const bd = s.cost ? breakdown(s.cost) : null}
     <div class="srv" class:open class:off={!s.enabled}>
-      <button class="row" onclick={() => mcpStore.toggleExpanded(s.id)}>
-        <span class="nm">
-          {s.name}
-          <span class="dot" class:off={!s.enabled}></span>
-          {#if s.enabled}
-            <span class="cnt">{t().mcp.toolCount(s.tools.length)}</span>
-          {:else}
-            <span class="cnt">{t().mcp.disabled}</span>
-          {/if}
-        </span>
-
-        {#if s.cost}
-          <span class="cost {lvl(s.cost.toolsTokensEst)}">
-            {formatTokens(s.cost.toolsTokensEst)}<span class="u"> tok</span>
+      <!--
+        ⚠️ **开关不能放在 `.row` 那个 button 里面** —— `<button>` 里嵌 `<button>`
+        是非法 HTML，浏览器会把它挪出去（行为诡异且不报错）。
+        所以这层 `.head` 是 flex：左边是可点展开的整行，右边是开关。
+      -->
+      <div class="head">
+        <button class="row" onclick={() => mcpStore.toggleExpanded(s.id)}>
+          <span class="nm">
+            {s.name}
+            <span class="dot" class:off={!s.enabled}></span>
+            {#if s.enabled}
+              <span class="cnt">{t().mcp.toolCount(s.tools.length)}</span>
+            {:else}
+              <span class="cnt">{t().mcp.disabled}</span>
+            {/if}
           </span>
-        {:else}
-          <!-- ⚠️ 停用时是 `—` 不是 `0`：`0` 和「不知道」是两件事 -->
-          <span class="cost">—</span>
-        {/if}
 
-        <svg class="chev" viewBox="0 0 24 24" aria-hidden="true">
-          <path d="m9 6 6 6-6 6" />
-        </svg>
-      </button>
+          {#if s.cost}
+            <span class="cost {lvl(s.cost.toolsTokensEst)}">
+              {formatTokens(s.cost.toolsTokensEst)}<span class="u"> tok</span>
+            </span>
+          {:else}
+            <!-- ⚠️ 停用时是 `—` 不是 `0`：`0` 和「不知道」是两件事 -->
+            <span class="cost">—</span>
+          {/if}
+
+          <svg class="chev" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="m9 6 6 6-6 6" />
+          </svg>
+        </button>
+
+        <!--
+          ⭐ **人的开关**（#473 / S2）。
+
+          关掉 = 软删除：不拉起、agent 挂不上、连带把 attach 摘掉。
+          配置文件**留着**（重启后还看得见它「被关着」）。
+
+          ⚠️ 切换中禁用（`togglingId`）—— 后端是四步，连点会打架。
+        -->
+        <button
+          class="sw"
+          class:on={s.enabled}
+          class:busy={mcpStore.togglingId === s.id}
+          role="switch"
+          aria-checked={s.enabled}
+          aria-label={s.name}
+          disabled={mcpStore.togglingId === s.id}
+          onclick={() => mcpStore.setEnabled(s.id, !s.enabled)}
+        >
+          <span class="knob"></span>
+        </button>
+      </div>
 
       <div class="endpoint">{s.endpoint}</div>
 
@@ -273,12 +301,21 @@
   }
 
   /* ⚠️ 停用整个条目压暗 —— 状态要「看得出来」，不能只靠一个小圆点 */
+  /* 关掉的行压暗，但**别压太狠** —— 0.62 时「已停用」自己也灰得看不清了。
+     0.72 够区分「它没在跑」，又不影响读它是什么。 */
   .srv.off {
-    opacity: 0.62;
+    opacity: 0.72;
+  }
+
+  /* 行 = 「展开区」+「开关」两层 flex —— 开关不能塞进 button 里 */
+  .head {
+    display: flex;
+    align-items: center;
   }
 
   .row {
-    width: 100%;
+    flex: 1;
+    min-width: 0;
     display: flex;
     align-items: center;
     gap: var(--sp-2);
@@ -289,6 +326,55 @@
     font: inherit;
     cursor: pointer;
     text-align: left;
+  }
+
+  /* ── 开关（人的开关：这台机器跑不跑） ──
+     ⚠️ 尺寸走 --sp 刻度，跟其他控件一个节奏 */
+  .sw {
+    flex: none;
+    width: 30px;
+    height: 17px;
+    /* 左边跟 chevron 留一点呼吸，右边跟卡片边缘对齐 */
+    margin-left: var(--sp-1, 4px);
+    margin-right: var(--sp-3);
+    padding: 0;
+    border: 0;
+    border-radius: 999px;
+    background: var(--border-strong);
+    cursor: pointer;
+    position: relative;
+    transition: background 0.14s;
+  }
+
+  .sw .knob {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 13px;
+    height: 13px;
+    border-radius: 50%;
+    background: var(--pane-2);
+    box-shadow: 0 1px 2px rgb(0 0 0 / 25%);
+    transition: transform 0.14s;
+  }
+
+  .sw.on {
+    background: var(--ok);
+  }
+
+  .sw.on .knob {
+    transform: translateX(13px);
+  }
+
+  /* 切换中：禁用 + 半透明（后端四步，别让人连点） */
+  .sw.busy {
+    opacity: 0.5;
+    cursor: wait;
+  }
+
+  .sw:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
   }
 
   .row:hover {

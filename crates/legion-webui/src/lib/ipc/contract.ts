@@ -1735,6 +1735,30 @@ export interface Commands {
     result: void;
   };
   /**
+   * ⭐⭐ **打开 / 关掉一个 server**（#473 / S2）—— 界面上那个开关。
+   *
+   * ## 关掉 = 软删除
+   *
+   * | 做 | 不做 |
+   * |---|---|
+   * | `enabled = false` 落盘 | ❌ **不删配置文件** |
+   * | 停进程 | ❌ 不 unregister（重启后还看得见它「被关着」）|
+   * | **连带 detach** | |
+   *
+   * ⚠️ 第三条不能省：不摘掉 attach 的话，agent 的 schema 里那几个工具还在，
+   * 调它报错 —— 那是**假可用**，比「不可用」危险。
+   *
+   * ## 打开 = 只改人的开关
+   *
+   * **不自动 attach** —— attach 是 agent 的意图，人打开 ≠ agent 要用。
+   * 但会顺带 `start`（界面上「开着但没起」看着像坏了）；
+   * 起不来时 `result.error` 里带原因，界面把原因显示在行上。
+   */
+  setMcpServerEnabled: {
+    args: { id: string; enabled: boolean };
+    result: McpServerView;
+  };
+  /**
    * ⭐ 调一个工具 —— **View 里点的按钮走的就是这条**。
    *
    * ⚠️ 返回的是**完整 `CallToolResult`**（`content` 块数组 + 可选

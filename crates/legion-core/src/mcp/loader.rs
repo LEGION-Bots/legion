@@ -389,6 +389,87 @@ impl McpManager {
 /// | 文件系统 | 目录存在就是存在，没有时序问题 |
 ///
 /// 判据：**配置存在与否是磁盘事实，不是「系统知不知情」。**
+/// [`McpServerConfig`] → 磁盘上的扁平 toml 形状（跟 loader 读的形状**必须一致**）。
+///
+/// ## ⭐ 为什么它住在 core（2026-11-14 从 `legion-ides` 搬过来）
+///
+/// 因为**两个调用方**都要写配置：`legion_mcp` 的 install，和界面的 enable/disable。
+/// 留一份在 ides、再抄一份给界面，迟早两边写出不同形状的 toml ——
+/// 而症状是「写进去的读不回来」，只有重启后才发现。
+///
+/// 判据：**同一份格式规则，只能有一个出口。**
+///
+/// ⚠️ 不用 serde derive：`McpTransport` 是 internally tagged（`kind`），
+/// 而磁盘形状是 `transport = "stdio"` + 平铺字段 —— 两边对不上。
+/// 手写转换还能顺手保证「写出来的东西自己一定能读回来」。
+pub fn to_toml(config: &McpServerConfig) -> String {
+    let mut s = String::new();
+    s.push_str(&format!("name = {}\n", toml_str(&config.name)));
+    // ⭐ 归属层（#444）—— 省略 = 公共。
+    //
+    // ⚠️⚠️ **漏了这行就是静默失效**：`install` 从 scope 填了 owner、
+    //    内存里也对，但**磁盘上没有** ⇒ 重启（走 `load_one`）后归属就没了，
+    //    而界面上、日志里都看不出任何异常。
+    //    手写序列化的通病：加字段时忘了同步三个地方（to_toml / TomlConfig / struct）。
+    if let Some(owner) = &config.owner {
+        s.push_str(&format!("owner = {}\n", toml_str(owner)));
+    }
+    // ⭐ **`enabled` 只在 `false` 时写出来**（#473 / S2，2026-11-14 补）
+    //
+    // # ⚠️ 之前这里一个字都不写 —— 那让「disable 落盘」变成空操作
+    //
+    // 省略 = `enabled_by_default()` = `true`（loader 那边就是这么读的）。
+    // 所以：
+    //
+    // | 内存 | 写出来 | 读回来 |
+    // |---|---|---|
+    // | `true`  | （省略）| `true` ✅ |
+    // | `false` | `enabled = false` | `false` ✅ |
+    //
+    // 「true 时不写」不是偷懒：整文件重写时，从 `false` 改回 `true`
+    // 只要不写那行，旧的那行就跟着整份文件一起没了。
+    if !config.enabled {
+        s.push_str("enabled = false\n");
+    }
+    match &config.transport {
+        McpTransport::Stdio { command, args, env } => {
+            s.push_str("transport = \"stdio\"\n");
+            s.push_str(&format!("command = {}\n", toml_str(command)));
+            if !args.is_empty() {
+                let list: Vec<String> = args.iter().map(|a| toml_str(a)).collect();
+                s.push_str(&format!("args = [{}]\n", list.join(", ")));
+            }
+            if !env.is_empty() {
+                s.push_str("\n[env]\n");
+                for (k, v) in env {
+                    s.push_str(&format!("{k} = {}\n", toml_str(v)));
+                }
+            }
+        }
+        McpTransport::Http { url, headers } => {
+            s.push_str("transport = \"http\"\n");
+            s.push_str(&format!("url = {}\n", toml_str(url)));
+            if !headers.is_empty() {
+                s.push_str("\n[headers]\n");
+                for (k, v) in headers {
+                    s.push_str(&format!("{} = {}\n", toml_str(k), toml_str(v)));
+                }
+            }
+        }
+        // ⚠️ inprocess 是内置工作台用的，侧载不该出现 ⇒ 不写
+        McpTransport::InProcess { builtin } => {
+            s.push_str("transport = \"inprocess\"\n");
+            s.push_str(&format!("builtin = {}\n", toml_str(builtin)));
+        }
+    }
+    s
+}
+
+fn toml_str(s: &str) -> String {
+    // 用 serde_json 的转义（比手写可靠），再换成 toml 的双引号基本串
+    format!("{:?}", s)
+}
+
 /// ⭐ **这份配置在盘上该是哪个文件** —— 归属规则的**唯一出口**。
 ///
 /// ## 它回答什么、不回答什么
@@ -435,6 +516,32 @@ pub fn config_path(cfg: &McpServerConfig, roots: &crate::paths::Roots) -> PathBu
         }
         None => roots.mcp().join(format!("{}.toml", cfg.id)),
     }
+}
+
+/// ⭐ **把一份配置写回它该在的文件**（原子写）—— enable/disable 和 install 共用。
+///
+/// ## 为什么路径从 `config_path` 算，不从参数传
+///
+/// 「这份配置住哪」只有一条规则（`owner` 决定）。让调用方自己算路径 =
+/// 允许它算错 —— 而算错的症状是「写到别处去了，界面上还是旧的」。
+///
+/// ## 原子性
+///
+/// `temp → rename`：写到一半断电/崩溃时，**要么旧的要么新的**，没有半截文件。
+/// 直接 `File::create` 覆盖的话，崩在中间就是一个坏 toml ——
+/// 而坏 toml 的加载失败**会让那个 server 从列表里消失**（看着像被删了）。
+pub fn write_config_atomic(
+    cfg: &McpServerConfig,
+    roots: &crate::paths::Roots,
+) -> Result<PathBuf, String> {
+    let path = config_path(cfg, roots);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("建不了目录 {}：{e}", dir.display()))?;
+    }
+    let tmp = path.with_extension("toml.tmp");
+    std::fs::write(&tmp, to_toml(cfg)).map_err(|e| format!("写不了 {}：{e}", tmp.display()))?;
+    std::fs::rename(&tmp, &path).map_err(|e| format!("改名不了 {}：{e}", path.display()))?;
+    Ok(path)
 }
 
 pub fn load_all(manager: &mut McpManager, roots: &crate::paths::Roots) -> LoadReport {
@@ -2162,5 +2269,179 @@ mod config_path_tests {
             "用整个 id 当文件名，仍然落在 owner 的房间（不是公共）"
         );
         assert!(!p.to_string_lossy().contains("/mcp/gitea.toml\""));
+    }
+}
+
+/// **`to_toml` / `write_config_atomic` —— 「写出去的东西自己能读回来」**（#473 / S2）。
+///
+/// # 为什么这是唯一值得守的判据
+///
+/// 手写序列化的通病是**加字段时忘了同步三个地方**（`to_toml` / `TomlConfig` / struct）。
+/// 症状极其阴：内存里对、磁盘上少一个，**重启之后才发现**（`install` 的 `owner`
+/// 就漏过一次 —— 见 `to_toml` 里那段注释）。
+///
+/// ⇒ 这里不逐个字段断言「写了 owner」，而是**走完整一圈**：
+/// 写 → 读 → 跟原来的结构比。少了哪一块立刻红。
+#[cfg(test)]
+mod to_toml_roundtrip_tests {
+    use super::write_config_atomic;
+    use crate::domain::mcp::{McpServerConfig, McpTransport, ToolFilter};
+
+    fn roots(tag: &str) -> (crate::paths::Roots, std::path::PathBuf) {
+        let home =
+            std::env::temp_dir().join(format!("legion-473-roundtrip-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        (crate::paths::Roots::from_home(&home), home)
+    }
+
+    /// 三种 transport 各来一份 —— 每一份都要能原样回来。
+    fn samples() -> Vec<McpServerConfig> {
+        vec![
+            McpServerConfig {
+                owner: None,
+                enabled: true,
+                id: "gitea".into(),
+                name: "Gitea".into(),
+                tools_filter: ToolFilter::default(),
+                transport: McpTransport::Stdio {
+                    command: "npx".into(),
+                    args: vec!["-y".into(), "@gitea/mcp".into()],
+                    env: vec![("TOKEN".into(), "literal-value".into())],
+                },
+            },
+            McpServerConfig {
+                owner: Some("t1".into()),
+                enabled: false,
+                id: "t1.remote".into(),
+                name: "远程".into(),
+                tools_filter: ToolFilter::default(),
+                transport: McpTransport::Http {
+                    url: "https://api.example.com/mcp".into(),
+                    headers: vec![("Authorization".into(), "Bearer literal".into())],
+                },
+            },
+            McpServerConfig {
+                owner: Some("t2".into()),
+                enabled: true,
+                id: "t2.stopwatch".into(),
+                name: "秒表".into(),
+                tools_filter: ToolFilter::default(),
+                transport: McpTransport::InProcess {
+                    builtin: "stopwatch".into(),
+                },
+            },
+        ]
+    }
+
+    /// ⭐⭐ **写 → 读 → 一模一样**（三种 transport 都过一遍）。
+    ///
+    /// 红的样子：`to_toml` 漏写一个字段（owner / enabled / env / headers / builtin），
+    /// 读回来就少一块 —— 而**内存里那份是对的**，所以只有重启后才暴露。
+    ///
+    /// ⚠️ 走**真文件 + 生产路径 `load_from_dir_owned`** —— 不用另一套解析。
+    ///
+    /// ## 为什么不能直接 `load_one(path)`
+    ///
+    /// `id` 是「目录 + 文件名」推出来的（注册表的键必须全局唯一）：
+    ///
+    /// ```text
+    /// load_one(path)                          → "remote"       （只有文件名）
+    /// load_from_dir_owned(profiles/t1/mcp, "t1") → "t1.remote"  （生产路径）
+    /// ```
+    ///
+    /// 我第一版就是用 `load_one` 然后断言 `id` 相等 —— **测试写错了**，
+    /// 不是代码错：那条路径本来就不该产出带前缀的 id。
+    #[test]
+    fn 写出来的配置能被原样读回来() {
+        let (r, _home) = roots("roundtrip");
+        for orig in samples() {
+            let p = write_config_atomic(&orig, &r).unwrap_or_else(|e| panic!("写不进去：{e}"));
+            let text = std::fs::read_to_string(&p).unwrap();
+
+            // 按 owner 选「哪个目录」读 —— 跟 load_all 的做法一致
+            let dir = p.parent().unwrap();
+            let mut mgr = crate::mcp::McpManager::new();
+            let report = mgr.load_from_dir_owned(dir, orig.owner.as_deref());
+            assert!(
+                report.failed.is_empty(),
+                "自己写的读不回来：{:?}\n--- 写出来的 ---\n{text}",
+                report.failed
+            );
+            let back = mgr
+                .list()
+                .into_iter()
+                .find(|(id, _, _)| *id == orig.id)
+                .map(|(_, c, _)| c.clone())
+                .unwrap_or_else(|| {
+                    panic!(
+                        "读回来找不到 {:?}，实际有：{:?}\n{text}",
+                        orig.id,
+                        mgr.list().iter().map(|(i, _, _)| *i).collect::<Vec<_>>()
+                    )
+                });
+
+            assert_eq!(back.owner, orig.owner, "owner 丢了\n{text}");
+            assert_eq!(back.enabled, orig.enabled, "enabled 丢了\n{text}");
+            assert_eq!(back.id, orig.id, "id 变了\n{text}");
+            assert_eq!(back.name, orig.name, "name 丢了\n{text}");
+            assert_eq!(back.transport, orig.transport, "transport 变了\n{text}");
+        }
+    }
+
+    /// ⭐ **私有的写到 owner 房间，公共的写到根目录**（跟 `config_path` 一致）。
+    #[test]
+    fn 写的位置和_config_path_一致() {
+        let (r, _home) = roots("write");
+        for cfg in samples() {
+            let p = write_config_atomic(&cfg, &r).unwrap_or_else(|e| panic!("写不进去：{e}"));
+            assert_eq!(
+                p,
+                super::config_path(&cfg, &r),
+                "写到别处去了（界面会显示旧的）"
+            );
+            assert!(p.exists(), "写完文件该在：{}", p.display());
+        }
+    }
+
+    /// ⚠️ 原子性：写完不该留下 `.tmp` 残留。
+    #[test]
+    fn 写完不留临时文件() {
+        let (r, _home) = roots("tmp");
+        let cfg = samples().remove(0);
+        let p = write_config_atomic(&cfg, &r).unwrap();
+        let tmp = p.with_extension("toml.tmp");
+        assert!(!tmp.exists(), "残留了临时文件：{}", tmp.display());
+    }
+
+    /// ⭐ **重复写同一份 = 覆盖，不是追加**（disable → enable → disable 要能来回）。
+    #[test]
+    fn 重复写是覆盖不是追加() {
+        let (r, _home) = roots("overwrite");
+        let mut cfg = samples().remove(0);
+
+        cfg.enabled = false;
+        write_config_atomic(&cfg, &r).unwrap();
+        let after_off = std::fs::read_to_string(super::config_path(&cfg, &r)).unwrap();
+        assert!(
+            after_off.contains("enabled = false"),
+            "关掉要写进去：{after_off}"
+        );
+
+        cfg.enabled = true;
+        write_config_atomic(&cfg, &r).unwrap();
+        let after_on = std::fs::read_to_string(super::config_path(&cfg, &r)).unwrap();
+        // ⭐ 打开时**不写**这行 —— 省略 = `enabled_by_default()` = true。
+        //    （所以我第一版断言 `contains("enabled = true")` 是**测试写错了**，
+        //    不是代码错。写成那样等于把实现细节钉死。）
+        assert!(
+            !after_on.contains("enabled ="),
+            "打开时该省掉那行（省略即默认 true）：\n{after_on}"
+        );
+        // 关键：旧的那行 `enabled = false` 必须跟着整文件重写**一起没了**
+        assert!(
+            !after_on.contains("enabled = false"),
+            "关掉时写的那行没被清掉 —— 那就是「关掉打不开」：\n{after_on}"
+        );
     }
 }

@@ -404,6 +404,50 @@ impl McpManager {
         Ok(())
     }
 
+    /// ⭐⭐ **打开 / 关掉一个 server**（#473 / S2，2026-11-14）—— **人的开关**。
+    ///
+    /// ## 它做什么、不做什么
+    ///
+    /// | 做 | 不做 |
+    /// |---|---|
+    /// | 改内存里的 `config.enabled` | ❌ **不写盘** —— 那是调用方的事（core 不认识 Roots 之外的东西没关系，但它不知道该写到哪个文件的那套规则在 `loader::write_config_atomic`）|
+    /// | 关掉时**停进程**（`shutdown`）| ❌ **不 unregister** —— 配置还在，重启后 load 回来还要看得见它「被关着」|
+    ///
+    /// ## ⚠️ 为什么 shutdown 不 unregister
+    ///
+    /// `unregister` 是 **remove** 用的（那时候配置文件也删了）。
+    /// disable 是**软删除**：等价 uninstall，但**不删配置**。
+    ///
+    /// ```text
+    /// disable 之后重启：
+    ///   load_all 读到 enabled = false
+    ///   ⇒ 不拉起进程
+    ///   ⇒ 但**仍然注册**（界面上看得见：「已停用」）
+    /// ```
+    ///
+    /// 如果这里 unregister，重启后它还在（load 会重新注册），
+    /// 但**代码读起来会以为 disable = 删掉**，下一个人就会把配置文件也删了。
+    ///
+    /// ## 返回
+    ///
+    /// 改完的配置（调用方要拿它去落盘）。id 不存在时报「没这个 server」。
+    pub fn set_enabled(&mut self, id: &str, enabled: bool) -> Result<McpServerConfig, McpError> {
+        let entry = self
+            .servers
+            .get_mut(id)
+            .ok_or_else(|| McpError::NoSuchServer(id.to_string()))?;
+        entry.config.enabled = enabled;
+        let cfg = entry.config.clone();
+        if !enabled {
+            // 关掉 ⇒ 进程不该继续烧内存。
+            //
+            // ⚠️ 已经有 `shutdown` 就别自己动 `entry.client` —— 那里写着
+            //    「Drop ⇒ 收进程」是**一条规则**，抄第二份迟早两边不一致。
+            self.shutdown(id)?;
+        }
+        Ok(cfg)
+    }
+
     /// ⭐ 把一条 Entry **从注册表里摘掉**（issue #175 的 P1）。
     ///
     /// ## ⚠️⚠️ 跟 [`Self::shutdown`] 是**两件事**，别混
@@ -1312,5 +1356,105 @@ mod tests {
         m.shutdown("s").unwrap();
         assert_eq!(m.status("s"), Some(&McpServerStatus::Stopped));
         assert_eq!(m.list().len(), 1, "配置不该被停掉带走");
+    }
+}
+
+/// **`set_enabled` —— 人的开关**（#473 / S2）。
+///
+/// 用内置秒表当被测对象（in-process，不用起子进程，秒级跑完）。
+#[cfg(test)]
+mod set_enabled_tests {
+    use super::*;
+    use crate::domain::mcp::McpTransport;
+
+    fn mgr_with_sw() -> McpManager {
+        let mut m = McpManager::new();
+        m.register(McpServerConfig {
+            owner: None,
+            tools_filter: Default::default(),
+            enabled: true,
+            id: "sw".to_string(),
+            name: "秒表".to_string(),
+            transport: McpTransport::InProcess {
+                builtin: "stopwatch".to_string(),
+            },
+        })
+        .unwrap();
+        m
+    }
+
+    /// ⭐ **关掉 ⇒ enabled 变 false 且进程停了。**
+    #[test]
+    fn 关掉之后进程停了() {
+        let mut m = mgr_with_sw();
+        m.start("sw").unwrap();
+        assert!(matches!(m.status("sw"), Some(McpServerStatus::Ready(_))));
+
+        let cfg = m.set_enabled("sw", false).unwrap();
+
+        assert!(!cfg.enabled, "返回的配置该是关着的");
+        assert_eq!(m.is_enabled("sw"), Some(false), "内存里也要是关的");
+        assert!(
+            matches!(m.status("sw"), Some(McpServerStatus::Stopped)),
+            "关掉必须停进程（否则白烧内存）：{:?}",
+            m.status("sw")
+        );
+    }
+
+    /// ⭐⭐ **关掉之后 Entry 还在** —— 不能 unregister。
+    ///
+    /// 判据：disable 是**软删除**（等价 uninstall，但不删配置）。
+    /// 卸载了的话，重启后 load 回来会重新出现 —— 那代码读起来就像
+    /// 「disable = 删掉」，下一个人会顺手把配置文件也删了。
+    #[test]
+    fn 关掉之后条目还在列表里() {
+        let mut m = mgr_with_sw();
+        m.start("sw").unwrap();
+        m.set_enabled("sw", false).unwrap();
+
+        let ids: Vec<&str> = m.list().iter().map(|(id, _, _)| *id).collect();
+        assert_eq!(ids, vec!["sw"], "disable 不该把它从注册表摘掉");
+    }
+
+    /// **打开 ⇒ enabled 变 true**。进程要不要顺带起，由调用方决定（不是这里）。
+    #[test]
+    fn 打开只改标志不自动起进程() {
+        let mut m = mgr_with_sw();
+        m.set_enabled("sw", false).unwrap();
+        let cfg = m.set_enabled("sw", true).unwrap();
+
+        assert!(cfg.enabled);
+        assert_eq!(m.is_enabled("sw"), Some(true));
+        // ⚠️ 这条钉的是**职责边界**：管理器的 set_enabled 只管标志。
+        //    「打开时顺带起进程」是**编排层**的事（它才知道要不要容错、
+        //    失败要不要算 enable 失败）。
+        assert!(
+            matches!(m.status("sw"), Some(McpServerStatus::Stopped)),
+            "set_enabled(true) 不该自己 start"
+        );
+    }
+
+    /// 不存在的 id ⇒ 明确报错，不是静默成功。
+    #[test]
+    fn 不存在的_id_报错() {
+        let mut m = mgr_with_sw();
+        let err = m.set_enabled("nope", false).unwrap_err();
+        // 要能认出是「没这个 server」，而不是别的错
+        assert!(
+            matches!(err, McpError::NoSuchServer(_)),
+            "该报 NoSuchServer，实际：{err:?}"
+        );
+    }
+
+    /// ⭐ 关两次 / 开两次都不炸（幂等）—— 界面上快速点两下很正常。
+    #[test]
+    fn 重复开关不炸() {
+        let mut m = mgr_with_sw();
+        m.start("sw").unwrap();
+        m.set_enabled("sw", false).unwrap();
+        m.set_enabled("sw", false).unwrap();
+        m.set_enabled("sw", true).unwrap();
+        m.set_enabled("sw", true).unwrap();
+        assert_eq!(m.is_enabled("sw"), Some(true));
     }
 }
