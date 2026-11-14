@@ -473,10 +473,14 @@ pub fn connect_one(config: &McpServerConfig) -> Result<(McpClient, ServerCapabil
     // 照样 join 不完 ⇒ 整批 server 拿不到 `Ready`（症状：全都是 `tools: 0`）。
     //
     // ⇒ 超时后**杀进程**，阻塞的读拿到 EOF，线程才真退出。
-    let pid = client.pid();
+    //
+    // ⚠️ 这里要的是 **group（整棵树）**，不是 pid（只有直接子进程）。
+    //    `ProcessGroup` 是 `Clone` 的，所以 `client` move 进闭包之后
+    //    外面这份仍然指向同一个 job / 同一个 pgid（issue #479）。
+    let group = client.group();
     // ⚠️ `client` 要 move 进闭包（它得在后台线程里用），所以
     //    成功时把**它自己**也一起送回来 —— 不能留在外面再借用一次。
-    wait_with_timeout(pid, CONNECT_TIMEOUT_SECS, move || {
+    wait_with_timeout(group, CONNECT_TIMEOUT_SECS, move || {
         let cap = client.connect()?;
         Ok((client, cap))
     })
@@ -520,10 +524,27 @@ const CONNECT_TIMEOUT_SECS: u64 = 30;
 ///   ③ 主线程放弃等待，返回超时错误
 /// ```
 ///
-/// ⚠️ **拿不到 pid 就没有真超时**。HTTP / InProcess 没有子进程
-/// （前者有自己的请求超时，后者是进程内调用不会卡），`pid()` 返回 `None`，
+/// ⚠️ **拿不到进程组就没有真超时**。HTTP / InProcess 没有子进程
+/// （前者有自己的请求超时，后者是进程内调用不会卡），`group()` 返回 `None`，
 /// 这时只能「放弃等待但线程可能还活着」—— 但那两种通道本来就不会卡死。
-fn wait_with_timeout<T, F>(pid: Option<u32>, secs: u64, f: F) -> Result<T, McpError>
+///
+/// ## 为什么参数是 `ProcessGroup` 而不是 pid（issue #479）
+///
+/// 早先这里是 `pid: Option<u32>` + 一个本地手写的 `kill_process_group(pid)`。
+/// 那个函数 **Windows 分支是空的** ⇒ 超时后进程原地留着，而调用方以为处理完了。
+///
+/// 病根不是「Windows 忘了实现」，是**同一件事写了两份**：
+/// `StdioTransport` 的 `Drop` 早在 #200 就改成走 [`crate::spawn::ProcessGroup`]
+/// （unix = 进程组、Windows = Job Object + `KILL_ON_JOB_CLOSE`），
+/// 而超时这条路还停在 pid 上 —— 改一份漏一份，必然漂。
+///
+/// ⇒ 现在两边共用同一个 [`crate::spawn::ProcessGroup`]，
+/// **Windows 上不需要 `taskkill`，也不需要新增任何平台分支**。
+fn wait_with_timeout<T, F>(
+    group: Option<crate::spawn::ProcessGroup>,
+    secs: u64,
+    f: F,
+) -> Result<T, McpError>
 where
     T: Send + 'static,
     F: FnOnce() -> Result<T, McpError> + Send + 'static,
@@ -539,44 +560,33 @@ where
         Ok(r) => r,
         Err(_) => {
             // ⭐ 先杀进程 —— 否则那个线程会永远卡在 read_line 里
-            if let Some(p) = pid {
-                kill_process_group(p);
-            }
+            //
+            // `is_supported()` = 「这个 group 真有护栏吗」（attach 成没成）。
+            // ⚠️ 不能用 `is_some()` 判断：Windows 上 `ProcessGroup::from_child_id`
+            //    会返回一个**没有 job 的** group（`is_supported() == false`）——
+            //    那时杀不掉，错报「终止了它的进程」就是在骗人。
+            let killed = match &group {
+                Some(g) if g.is_supported() => {
+                    g.kill();
+                    true
+                }
+                _ => false,
+            };
             Err(McpError::Protocol(format!(
                 "握手超时（{secs} 秒没回应）—— \
                  已{}。\n\
                  常见原因：这个 server 不是 MCP server（比如 `sleep 600` 这种 \
                  能起来但不会说话的进程），或者它启动后立刻卡住了。\n\
                  ⚠️ 不设超时的话，它会把**所有** server 的启动一起拖住。",
-                if pid.is_some() {
+                if killed {
                     "终止了它的进程"
+                } else if group.is_some() {
+                    "放弃等待（这个通道的进程组没有护栏，杀不掉）"
                 } else {
                     "放弃等待（这个通道没有子进程可杀）"
                 }
             )))
         }
-    }
-}
-
-/// 杀掉一个进程**及其整棵树**。
-///
-/// ⚠️ 不能只 `kill(pid)`：MCP server 常是 `npx` / `uvx` 包的壳，
-/// 真正干活的是它的子进程。只杀壳会留孤儿（#385 那个"孤儿实例锁住 profile"）。
-fn kill_process_group(pid: u32) {
-    #[cfg(unix)]
-    {
-        // 负 pid = 整个进程组（spawn 时 `process_group(0)` ⇒ pgid == pid）
-        unsafe {
-            libc::kill(-(pid as i32), libc::SIGKILL);
-        }
-        // 兜底：万一它不在自己的组里
-        unsafe {
-            libc::kill(pid as i32, libc::SIGKILL);
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = pid;
     }
 }
 
@@ -761,21 +771,46 @@ mod tests {
 
     /// 造一个「能起来但永远不回应 MCP 握手」的 server。
     ///
-    /// ⚠️ `marker` 是**每条测试独有的标记**，用来在 `ps` 里精确认出
-    /// 「我起的那个进程」—— 不能靠 `sleep 60` 这种通用命令名，
-    /// 因为 `cargo test` 并行跑时别的测试也会起同名进程（⇒ 假红）。
+    /// ⚠️ `marker` 是**每条测试独有的标记**，用来精确认出「我起的那个进程」——
+    /// 不能靠 `sleep 60` 这种通用命令名，因为 `cargo test` 并行跑时
+    /// 别的测试也会起同名进程（⇒ 假红）。
+    ///
+    /// ## 跨平台（issue #479）
+    ///
+    /// 两个平台都要一个「起来了、但永远不说话」的进程：
+    ///
+    /// | 平台 | 命令 | 为什么行 |
+    /// |---|---|---|
+    /// | unix | `sh -c "sleep 60"` | `sleep` 不读 stdin，也不往 stdout 写 |
+    /// | windows | `cmd /C "ping -n 60 127.0.0.1 > NUL"` | 同上 |
+    ///
+    /// ⚠️ Windows 上**必须带 `> NUL`**：不带的话 `ping` 的输出会灌进 stdout，
+    /// `read_line` 虽然会跳过非 JSON 行（见 `transport::skips_noise_lines`），
+    /// 但那测的就不是「不说话」而是「说废话」—— 前提漂了，结论就不可信。
     fn stalling_cfg(id: &str, marker: &str) -> McpServerConfig {
+        #[cfg(unix)]
+        let transport = McpTransport::Stdio {
+            command: "/bin/sh".to_string(),
+            args: vec!["-c".to_string(), format!("sleep 60 # {marker}")],
+            env: vec![],
+        };
+        #[cfg(windows)]
+        let transport = McpTransport::Stdio {
+            command: "cmd.exe".to_string(),
+            args: vec![
+                "/C".to_string(),
+                format!("ping -n 60 127.0.0.1 > NUL & rem {marker}"),
+            ],
+            env: vec![],
+        };
+
         McpServerConfig {
             owner: None,
             enabled: true,
             id: id.to_string(),
             name: id.to_string(),
             tools_filter: Default::default(),
-            transport: McpTransport::Stdio {
-                command: "/bin/sh".to_string(),
-                args: vec!["-c".to_string(), format!("sleep 60 # {marker}")],
-                env: vec![],
-            },
+            transport,
         }
     }
 
@@ -797,15 +832,14 @@ mod tests {
     /// | ③ | 现在这个：`trap '' PIPE` 的进程 | 只有 `SIGKILL` 能让它走 ⇒ 杀没杀**分得开** |
     ///
     /// ⇒ 判据：**同一条断言的红和绿都要验过**，否则不知道它在测什么。
-    // ⚠️ **只在 unix 上编**：这条测试验的是「超时后进程真的死了」，
-    //    而 `kill_process_group` 在 Windows 上是空实现（见那个函数的
-    //    `#[cfg(not(unix))]` 分支）⇒ 在 Windows 上它**必然红**，
-    //    而且红的原因不是测试写错了，是**功能真的缺**。
+    // ⚠️ **这个门控已经拆掉了**（issue #479 修完）。
     //
-    //    ⇒ 不用「Windows 上跳过断言」来粉饰：那会让这条一直绿着，
-    //      也就再没人知道 Windows 的 MCP 超时不会被杀。
-    //      留着 `#[cfg(unix)]` + 这段注释，缺口才看得见。
-    #[cfg(unix)]
+    //    它原本是 PR #478 加的，注释写着「红的原因是功能真的缺，不用跳过断言
+    //    粉饰」—— 那个判断是对的。现在功能补上了（超时收进程改走
+    //    `ProcessGroup`，Windows = Job Object），所以它**该在 Windows 上也跑**。
+    //
+    //    ⇒ 判据：门控在「缺功能」时是对的，在「功能补上之后」就是假绿。
+    //      拆门控这一步本身就是验收动作，不是顺手清理。
     #[test]
     fn 握手卡住要超时并杀掉进程() {
         // ① 超时生效：走 connect_one 的完整路径
@@ -820,41 +854,87 @@ mod tests {
             "超时没生效：等了 {took:?}（上限应接近 {CONNECT_TIMEOUT_SECS}s）"
         );
 
-        // ② **真的杀掉**：这个进程 `trap '' PIPE`，管道关闭**不会**让它退。
+        // ② **真的杀掉**：探针「管道关了也不退」，所以杀没杀**分得开**。
         //
         //    ⇒ 超时后它还活着 = 没杀 = 线程会一直卡在 read_line（真 bug）。
-        let marker = format!("kill-probe-{}", std::process::id());
-        let mut child = std::process::Command::new("/bin/sh")
-            .arg("-c")
-            // 忽略 PIPE / HUP，只对 SIGKILL 有反应
-            .arg(format!(
-                "trap '' PIPE HUP; echo ready; while :; do sleep 1; done # {marker}"
-            ))
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .expect("起不了探针进程");
+        let mut child = spawn_stuck_probe();
         let pid = child.id();
+
+        // ⭐ 紧贴 spawn attach 进程组 —— Windows 上这是**唯一**能建出 Job 的时机
+        //    （std 不给 CREATE_SUSPENDED，见 `ProcessGroup::attach` 的注释）。
+        let group = crate::spawn::ProcessGroup::attach(&child);
+        assert!(
+            group.is_supported(),
+            "探针没能挂上进程组护栏（unix=pgid / windows=job）\
+             ⇒ 这条测试验不到「杀掉」这件事，别当成通过"
+        );
+
+        // 🔴⚠️ **这一行是这条测试成立的前提，删掉它测试就变成假绿**
+        //
+        // ## 为什么必须多留一份
+        //
+        // `ProcessGroup` 没有 `Drop` impl，但 Windows 那侧的 `Job` 在
+        // **最后一个 `Arc` 释放**时会 `CloseHandle` ⇒ 按 `KILL_ON_JOB_CLOSE`
+        // **兜底把整棵树带走**。
+        //
+        // ⇒ 如果测试只持有一份、把它 move 进 `wait_with_timeout`，函数返回时
+        //    这份被 drop ⇒ job 关 ⇒ 进程照样死。
+        //    于是「`kill()` 到底有没有被调用」**验不出来** ——
+        //    实测过：把 `g.kill()` 注释掉，不加这一行，测试**依然绿**（假绿）。
+        //
+        // ## 生产路径就是这样
+        //
+        // `StdioTransport` 自己也持有同一份 group（`Arc` 共享），而它在
+        // **后台线程**的闭包里——所以主线程超时返回、把自己的那份 drop 掉时，
+        // job **不会**关。⇒ 生产上只能靠 `kill()` 收进程，兜底不了。
+        // 这里用 `keep_alive` 重现那个状态，让测试与生产**同构**。
+        let keep_alive = group.clone();
+        assert!(
+            keep_alive.is_supported(),
+            "clone 之后护栏丢了 —— `ProcessGroup::clone` 应当共享同一个 job"
+        );
 
         // 等它真跑起来
         std::thread::sleep(std::time::Duration::from_millis(300));
-        assert!(进程活着(pid), "探针没起来，这条测试没意义");
+        assert!(
+            child.try_wait().expect("try_wait 失败").is_none(),
+            "探针没起来，这条测试没意义"
+        );
 
         // 超时 1 秒，然后看它死没死
         //
         // ⚠️ 后台线程只睡 3 秒（不是 60）—— 这条测试**不能挂住**：
         //    变异验证时「没杀掉」要表现为**快速失败**，不是 hang。
         //    （第一次写 60 秒时，变异跑成了挂 300 秒，看不出结论是红还是卡住）
-        let r = wait_with_timeout(Some(pid), 1, || {
+        let r = wait_with_timeout(Some(group), 1, || {
             std::thread::sleep(std::time::Duration::from_secs(3));
             Ok::<(), McpError>(())
         });
         assert!(r.is_err(), "必须超时返回错误");
 
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        // ⭐ 轮询等它真死 —— **不用固定 sleep**
+        //
+        // ## 为什么这里换成 `try_wait()`，而不是原来的 `sh -c "ps | grep"`
+        //
+        // `try_wait()` 是**标准库的跨平台**接口：活着 → `None`，退了 → `Some(status)`。
+        // 原来那套 `ps -o stat=` 只有 unix 有，Windows 上得另写一份
+        // powershell `Get-CimInstance` —— **两份实现又是漂的来源**，
+        // 而「同一件事写两份、改一份漏一份」正是 #479 的成因。
+        //
+        // ⚠️ 负向验证时（把 `kill()` 改回空实现）这里要**快速失败**：
+        //    探针自己得跑 60 秒才退，所以最多等 5 秒就必须断言红。
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut dead = false;
+        while std::time::Instant::now() < deadline {
+            if child.try_wait().expect("try_wait 失败").is_some() {
+                dead = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
         assert!(
-            !进程活着(pid),
-            "超时后 pid {pid} 还活着 —— **没杀掉**，卡住的线程永远不会退出\
+            dead,
+            "超时后探针 pid {pid} 还活着 —— **没杀掉**，卡住的线程永远不会退出\
              （`start_all` 用 thread::scope ⇒ 整批 server 都会 tools: 0）"
         );
 
@@ -863,17 +943,43 @@ mod tests {
         let _ = child.wait();
     }
 
-    /// 这个 pid 还在吗（僵尸不算活着）。
-    fn 进程活着(pid: u32) -> bool {
-        std::process::Command::new("sh")
+    /// 起一个「跑着、但不会自己退」的探针进程。
+    ///
+    /// ## 为什么探针要「不退」（这条测试的关键，别改回去）
+    ///
+    /// 只验超时的话，普通 `sleep 60` 在管道关闭时收 `SIGPIPE` **自己就退了** ——
+    /// 杀掉和没杀掉**结果一样**，那是假绿。
+    ///
+    /// ⇒ 探针必须对「管道关闭」免疫，只对真正的 kill 有反应：
+    ///
+    /// | 平台 | 怎么做到 |
+    /// |---|---|
+    /// | unix | `trap '' PIPE HUP` ⇒ 只有 `SIGKILL` 能带走 |
+    /// | windows | 进程压根不读 stdin（`ping`）+ 输出去 `NUL` ⇒ 关管道不影响它 |
+    #[cfg(unix)]
+    fn spawn_stuck_probe() -> std::process::Child {
+        use std::process::{Command, Stdio};
+        Command::new("/bin/sh")
             .arg("-c")
-            .arg(format!(
-                "ps -o stat= -p {pid} 2>/dev/null | grep -qv '^Z' && echo alive || echo dead"
-            ))
-            .output()
-            .ok()
-            .and_then(|o| String::from_utf8(o.stdout).ok())
-            .is_some_and(|s| s.trim() == "alive")
+            // 忽略 PIPE / HUP，只对 SIGKILL 有反应
+            .arg("trap '' PIPE HUP; while :; do sleep 1; done")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("起不了探针进程")
+    }
+
+    /// 见上面 unix 版本的说明。
+    #[cfg(windows)]
+    fn spawn_stuck_probe() -> std::process::Child {
+        use std::process::{Command, Stdio};
+        // `ping -n 60` ≈ 60 秒；`> NUL` 把输出丢掉，免得灌满 stdout 管道。
+        Command::new("cmd.exe")
+            .args(["/C", "ping -n 60 127.0.0.1 > NUL"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("起不了探针进程")
     }
 
     /// ⭐⭐ **慢连接期间，manager 的锁必须可用**（issue #464 的回归测试）

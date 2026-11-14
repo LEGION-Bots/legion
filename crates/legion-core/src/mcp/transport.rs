@@ -85,6 +85,28 @@ pub trait Transport: Send {
     fn pid(&self) -> Option<u32> {
         None
     }
+
+    /// ⭐ **这个通道的进程组** —— 超时时靠它杀**整棵树**（issue #479）。
+    ///
+    /// ## 为什么不是 `pid()`
+    ///
+    /// 拿 pid 只能杀**直接子进程**。MCP server 常是 `npx` / `uvx` 起的，
+    /// 真正干活的是孙进程 ⇒ 只杀壳会留孤儿（#385 那个"孤儿实例锁住 profile"）。
+    ///
+    /// 而且 pid 在 **Windows 上根本建不出 Job**（`ProcessGroup::from_child_id`
+    /// 拿不到进程句柄）⇒ 用 pid 做超时回收，Windows 那条路**必然退化成空实现**。
+    /// 这正是 #479 的成因：`Drop` 路径早改成了 `ProcessGroup`（#200），
+    /// 超时路径还停在 pid 上，于是 Windows 上两边行为不一致。
+    ///
+    /// ## 契约
+    ///
+    /// - 返回的 group 必须**已经 attach 好**（`StdioTransport` 在 spawn 时做的）
+    /// - `None` = 没有子进程可杀（HTTP / InProcess），超时只能放弃等待
+    /// - 判断「能不能真杀」用 `is_supported()`，**别用 `is_some()`**：
+    ///   Windows 上 attach 失败时 group 存在但没护栏，那时要如实说「没杀掉」。
+    fn group(&self) -> Option<crate::spawn::ProcessGroup> {
+        None
+    }
 }
 
 // ============ stdio ============
@@ -260,6 +282,13 @@ impl Transport for StdioTransport {
 
     fn pid(&self) -> Option<u32> {
         Some(self.child.id())
+    }
+
+    fn group(&self) -> Option<crate::spawn::ProcessGroup> {
+        // `clone()` 是共享同一个 job（`Arc<Mutex<_>>`）/ 同一个 pgid，不是复制一份状态。
+        // ⇒ 超时路径 kill() 之后，`Drop` 里那次 reap 看到的是「已经没护栏」，
+        //    不会重复杀、也不会 panic（`ProcessGroup::kill` 幂等）。
+        Some(self.group.clone())
     }
 
     /// ⭐ **子进程还在吗** —— 这是「保活重启」的**唯一判据**（#314 批 2）。
