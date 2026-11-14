@@ -934,10 +934,24 @@ mod tests {
         assert!(err.tried.contains(&"HOME"));
     }
 
+    /// 造一个**平台无关的绝对路径**。
+    ///
+    /// ⚠️ 测试里**不能写死** `/home/x` —— Windows 上 `Path::is_absolute()` 对它
+    /// 返回 **false**（有 root 没 prefix），那会让这几条测试在 Windows CI 上必红。
+    /// 这正是本 issue 要修的那个陷阱本身，测试不能自己踩进去。
+    fn abs_path(leaf: &str) -> PathBuf {
+        if cfg!(windows) {
+            PathBuf::from(format!(r"C:\{leaf}"))
+        } else {
+            PathBuf::from(format!("/{leaf}"))
+        }
+    }
+
     #[test]
     fn absolute_home_is_used_as_is() {
-        let home = home_from(&fake_env(&[("HOME", "/home/tester")])).unwrap();
-        assert_eq!(home, Path::new("/home/tester"));
+        let p = abs_path("home/tester");
+        let home = home_from(&fake_env(&[("HOME", p.to_str().unwrap())])).unwrap();
+        assert_eq!(home, p);
     }
 
     /// Unix 上 `USERPROFILE` 不参与 —— 免得有人在 Mac 上设了它就把家目录弄歪。
@@ -987,24 +1001,23 @@ mod tests {
     /// ⭐ **跨平台可验的那一半**：顺序机制本身 —— 第一个可用的胜出，
     /// 不可用的（相对路径 / 缺失）跳过继续试，全不行才 Err。
     ///
-    /// ⚠️ 这里用 posix 形态的假路径，所以能在这台 mac 上跑。
-    /// **验证不了**的是「Windows 路径形态下 `is_absolute` 的行为」—— 那部分见
+    /// ⚠️ 路径用 [`abs_path`] 造（平台无关），所以这条在 Windows CI 上也跑。
+    /// **验证不了**的是「Windows 路径形态下 `is_absolute` 的边界行为」—— 那部分见
     /// 下面 `#[cfg(windows)]` 那几条。
     #[test]
     fn order_is_respected_first_usable_wins() {
         let order: &[&'static str] = &["FIRST", "SECOND", "THIRD"];
+        let second = abs_path("home/second");
+        let second_s = second.to_str().unwrap();
 
         // 第一个不在 ⇒ 用第二个
-        let home = home_from_with_order(&fake_env(&[("SECOND", "/home/second")]), order).unwrap();
-        assert_eq!(home, Path::new("/home/second"));
+        let home = home_from_with_order(&fake_env(&[("SECOND", second_s)]), order).unwrap();
+        assert_eq!(home, second);
 
         // 第一在但是相对路径 ⇒ 跳过，用第二个
-        let home = home_from_with_order(
-            &fake_env(&[("FIRST", "."), ("SECOND", "/home/second")]),
-            order,
-        )
-        .unwrap();
-        assert_eq!(home, Path::new("/home/second"));
+        let home = home_from_with_order(&fake_env(&[("FIRST", "."), ("SECOND", second_s)]), order)
+            .unwrap();
+        assert_eq!(home, second);
 
         // 全都不行 ⇒ Err，且 tried 按顺序全部列出来
         let err = home_from_with_order(&fake_env(&[("FIRST", ".")]), order)
