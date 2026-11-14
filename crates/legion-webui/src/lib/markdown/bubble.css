@@ -998,7 +998,27 @@
 .lg-figure-dialog-panel {
   display: flex;
   flex-direction: column;
-  width: min(900px, 92vw);
+  /**
+   * 面板宽度 —— **上限从 900px 放到 1600px**（2026-11-14 煊报的 4K 问题）。
+   *
+   * ## 病
+   *
+   * > legion 现在不是 dpi 的，所以在 4k 屏幕上显得 mermaid dialog 很小
+   *
+   * `min(900px, 92vw)` 里 `900px` 是**硬上限**：4K 屏（视口 3840）时
+   * `92vw = 3532`，取小值 ⇒ 面板永远只有 **900px = 屏宽的 23%**。
+   * 屏幕越大，它占的比例越小 —— 这就是「4K 上显得小」的直接原因。
+   *
+   * ## 为什么不是干脆 `92vw`（不设上限）
+   *
+   * 超宽屏（带鱼屏 / 5K）上会让面板宽到「眼睛要左右扫」，
+   * 1600px 已经能装下大多数图的原始尺寸 2 倍。
+   *
+   * ⚠️ 这里**不能靠全局 DPI 缩放解决** —— 煊的判断：
+   *   整站放大后将来加右侧栏，工作区会显得更小。
+   *   而 dialog 是**全屏覆盖、不占工作区**，单独放大它零副作用。
+   */
+  width: min(1600px, 92vw);
   max-height: 88vh;
   background: var(--card);
   border-radius: var(--radius-lg);
@@ -1055,13 +1075,17 @@
 }
 
 /**
- * ⚠️ 尺寸**不在这里定** —— `inlineSvg(..., "actual")` 会把 viewBox 的
- * 原始宽高写成内联 style（`width/min-width`），并用 `text-align` 居中。
+ * ⚠️ 尺寸**不在这里定** —— `inlineSvg(..., "actual")` 会把宽度写成
+ * `min(100%, 原始宽 × DIALOG_MAX_SCALE)` 的内联 style，并用 `margin: 0 auto` 居中。
  *
- * 理由：点全屏就是为了**看细节**，图必须是 1:1 的原始尺寸，
- * 超出容器就让它滚（`.lg-figure-dialog-stage` 有 `overflow: auto`）。
- * 这里再写一套 `max-width:100%` 会把那个意图废掉（实测：1280 宽的图
- * 被压到 705，字还是看不清）。
+ * 理由：点全屏就是为了**看细节** ——
+ * ① 图不能小于原始尺寸（容器更窄时横向滚，`.lg-figure-dialog-stage`
+ *    有 `overflow: auto`）；
+ * ② 屏幕大时也不能浪费空间（2026-11-14 煊报的 4K 问题，
+ *    面板已从 900px 放到 1600px）。
+ *
+ * 这里再写一套 `max-width:100%` 会把①那个意图废掉
+ * （实测：1280 宽的图被压到 705，字还是看不清）。
  */
 .lg-figure-dialog-stage > svg {
   display: block;
