@@ -86,6 +86,7 @@
   import * as DropdownMenu from "$lib/components/ui/dropdown-menu/index.js";
   import ChatPane from "$lib/components/ChatPane.svelte";
   import SettingsPanel from "$lib/components/SettingsPanel.svelte";
+  import { moduleFor } from "$lib/platform/registry";
   import {
     SquareTerminal,
     Plug,
@@ -98,6 +99,23 @@
 
   const shell = createShellStore();
   const chat = createChatStore();
+
+  /**
+   * ⭐ **主区要渲染哪个平台模块** —— 查 `platform/registry.ts` 那张表。
+   *
+   * 四种情况（顺序写在 `registry.ts` 文件头的注释里）：
+   *
+   * | `activeNav` | 渲染 |
+   * |---|---|
+   * | `""` | **stage**（聊天 + 工作台）—— 默认态 |
+   * | `"settings"` | 覆盖层（不在这个分支里，见文件尾）|
+   * | `"dev"` | 调试面板 |
+   * | `"todo"` / `"mcp"` | 查表；**查不到就回 stage**（不是空白）|
+   *
+   * ⚠️ 以前这个函数**全仓零引用** —— 表建好了、没人查，所以左栏点什么都
+   *    只会把 `activeNav` 改掉，主区永远还是聊天。这就是「入口断了」的第三处。
+   */
+  const platformModule = $derived(moduleFor(shell.activeNav));
   /** 手机/窄窗判断（只给伙伴项的 tooltip 用，见 import 处那段说明） */
   const isMobile = new IsMobile();
   /** 侧栏每项第二行：「它正在嘟囔什么」+ 跑完的红点 */
@@ -135,16 +153,20 @@
    */
   const navMain = [
     {
+      // ⭐ **id 就是路由键** —— `shell.selectNav(id)` 和 `moduleFor(id)` 都靠它
+      //
+      // ⚠️ 以前这里只有 title，没有 id ⇒ 点下去无处可去（#sidebar 入口断了）。
+      //    title 是**给人看的**（会随语言变），id 是**给路由用的**（永不变）。
+      id: "todo" as const,
       title: t().nav.todo,
       icon: SquareTerminal,
-      isActive: false,
       items: [] as { title: string }[],
     },
     // ---- 以下四项暂不接（2026-11-11 煊定）----
     // { title: "我的日程", icon: CalendarDays, items: [{ title: "日视图" }, { title: "周视图" }] },
     // { title: "资料库",     icon: Library,    items: [] },
     // { title: "定时任务",   icon: Clock,      items: [] },
-    { title: t().nav.mcp, icon: Plug, isActive: false, items: [] as { title: string }[] },
+    { id: "mcp" as const, title: t().nav.mcp, icon: Plug, items: [] as { title: string }[] },
     // { title: "Skills",     icon: Sparkles,   items: [] },
   ];
 
@@ -374,7 +396,7 @@
         <Sidebar.Menu>
           {#each navMain as item (item.title)}
             {#if item.items.length > 0}
-              <Collapsible.Root open={item.isActive} class="group/collapsible">
+              <Collapsible.Root open={shell.activeNav === item.id} class="group/collapsible">
                 {#snippet child({ props })}
                   <Sidebar.MenuItem {...props}>
                     <Collapsible.Trigger>
@@ -402,7 +424,24 @@
               </Collapsible.Root>
             {:else}
               <Sidebar.MenuItem>
-                <Sidebar.MenuButton tooltipContent={item.title}>
+                <!--
+                  ⭐⭐ **入口接线**（2026-11-14 修）
+
+                  ## 之前漏了什么
+
+                  `2288c0a feat(shell)!: App2 转正` 那次三栏重构把这行写成了只有
+                  `tooltipContent` —— **没有 `onclick`**。后果：左栏「MCP」和
+                  「我的待办」渲染得出来、点了没反应，`McpPanel` + 3 个视图 +
+                  约 1700 行代码**从 UI 完全不可达**。
+
+                  ⚠️ 这类 bug 不会报错也不会变红 —— 它只是**静静地不工作**。
+                  判据只能是「真点一次看主区变不变成那个面板」。
+                -->
+                <Sidebar.MenuButton
+                  tooltipContent={item.title}
+                  isActive={shell.activeNav === item.id}
+                  onclick={() => shell.selectNav(item.id)}
+                >
                   <item.icon />
                   <span>{item.title}</span>
                 </Sidebar.MenuButton>
@@ -444,8 +483,20 @@
               {#each wb.agents as a (a.id)}
                 <Sidebar.MenuItem>
                   <Sidebar.MenuButton
-                    isActive={view.agent?.id === a.id}
-                    onclick={() => bus.emit({ type: "agent/select", agentId: a.id })}
+                    isActive={view.agent?.id === a.id && !platformModule}
+                    onclick={() => {
+                      bus.emit({ type: "agent/select", agentId: a.id });
+                      /*
+                       * ⭐ **点伙伴 = 回聊天**（2026-11-14）
+                       *
+                       * 不这么做的话，人在 MCP / 待办 里就**出不去**了 ——
+                       * 唯一回去的路是那条 16px 的 sidebar rail（那是折叠侧栏的，不是切主区）。
+                       *
+                       * 判据：「点伙伴 → 看到跟它的对话」是人已经有的肌肉记忆，
+                       * 平台模块不该把它抢掉。
+                       */
+                      shell.selectNav("");
+                    }}
                     tooltipContentProps={{
                       /*
                        * ⭐ **展开态也显示 tooltip**（2026-11-12，issue #433）
@@ -930,6 +981,31 @@
       ⚠️ padding 是 `p-2`（不是 `pt-0`）—— 原来 pt-0 是因为 header 自己
          给了上方空间，现在 header 没了，得自己留。
     -->
+    <!--
+      ⭐⭐ **主区分支：平台模块 vs stage**
+
+      ## 为什么必须在这里分支
+
+      左栏点「MCP」/「我的待办」只是把 `shell.activeNav` 改了 ——
+      主区不改的话，人看到的是「点了没反应」。
+
+      ## 为什么查不到就回 stage
+
+      `activeNav` 可能是 `"calendar"` 这种**还没做界面**的 id（或将来某个拼写错误）。
+      那时候渲染空白面板比「什么都不变」更让人困惑 ——
+      `registry.ts` 文件头那句「不登记灰条占位」说的是同一件事。
+
+      ## ⚠️ `settings` 不走这里
+
+      它是**覆盖层**（同文件尾那个 `SettingsPanel`）——「路过」不是「待着」。
+      它没登记在表里，所以自然落到 stage 分支，同时被覆盖层盖上。
+    -->
+    {#if platformModule}
+      {@const Module = platformModule}
+      <div class="flex min-h-0 flex-1 overflow-hidden p-2">
+        <Module />
+      </div>
+    {:else}
     <div class="flex min-h-0 flex-1 p-2">
       <!--
         ⚠️ **没有 border**（2026-11-11 煊定的）
@@ -987,6 +1063,7 @@
         {/if}
       </div>
     </div>
+    {/if}
   </Sidebar.Inset>
 </Sidebar.Provider>
 
