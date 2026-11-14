@@ -245,3 +245,75 @@ describe("HTML 转义 —— 内容不丢，安全不降级（issue #437）", ()
     expect(html).not.toContain("&lt;");
   });
 });
+
+/**
+ * 图解围栏（```` ```mermaid ````）
+ *
+ * 这里守四件事，都是**会静默失效**的那种：
+ *
+ * ① 认出 mermaid ⇒ 输出占位（不是代码块）
+ * ② 不认识的围栏**仍是代码块**（别把普通代码当图渲染）
+ * ③ 源码能**原样取回**（中文 / 引号 / 换行 / 反引号都不许丢）
+ * ④ 精确匹配 —— `not-mermaid` 不该被当成 mermaid
+ *
+ * ⚠️ 这里**不测渲染出来的图**（那要真 DOM + 真 mermaid，属于快通道/人肉的活）。
+ *    这层只守「同步部分对不对」—— 占位的形状是跟 `mermaid-figure.ts` 的契约。
+ */
+describe("mermaid 图解围栏", () => {
+  /** 从占位里把源码还原回来（跟 `attachMermaidFigures` 里同一个解码方式） */
+  const readSrc = (html: string): string => {
+    const m = /data-src="([^"]*)"/.exec(html);
+    return m ? decodeURIComponent(m[1]) : "";
+  };
+
+  it("```mermaid 输出图解占位，不是代码块", () => {
+    const html = renderBubbleMarkdown('```mermaid\nflowchart LR\n  A --> B\n```');
+    expect(html).toContain("data-mermaid");
+    // ⚠️ 关键：不能落进代码块 —— 那会让用户看到一堆源码而不是图
+    expect(html).not.toContain("<pre>");
+    expect(html).not.toContain("language-mermaid");
+  });
+
+  it("⭐ 源码能原样取回（中文 / 引号 / 换行）", () => {
+    const src = 'xychart-beta\n    title "本周提交量"\n    x-axis ["周一", "周二"]\n    bar [12, 18]';
+    const html = renderBubbleMarkdown("```mermaid\n" + src + "\n```");
+    /**
+     * ⚠️ 判据不是「包含某个子串」，而是**取回来一字不差**。
+     * 我第一次只想断言 contains("周一") —— 那测不出换行被吃掉、引号被转义。
+     */
+    expect(readSrc(html).trim()).toBe(src);
+  });
+
+  it("⭐ 反引号 / HTML 尖括号也能安全往返（编码不能炸）", () => {
+    const src = "flowchart LR\n  A[`code`] --> B[<div>]";
+    const html = renderBubbleMarkdown("```mermaid\n" + src + "\n```");
+    const back = readSrc(html).trim();
+    expect(back).toBe(src);
+    // ⚠️ 属性值里绝不能出现裸的 `"` 或 `<` —— 那会截断属性 / 破坏 DOM
+    const rawAttr = /data-src="([^"]*)"/.exec(html)?.[1] ?? "";
+    expect(rawAttr).not.toContain("<");
+    expect(rawAttr).not.toContain('"');
+  });
+
+  it("不认识的围栏仍然是代码块（别把普通代码当图）", () => {
+    const html = renderBubbleMarkdown("```rust\nfn main() {}\n```");
+    expect(html).toContain("<pre>");
+    expect(html).not.toContain("data-mermaid");
+  });
+
+  it("⭐ 精确匹配 —— `not-mermaid` 不算 mermaid", () => {
+    /**
+     * 这条守的是 `isMermaidLang` 用 `===` 而不是 `includes`。
+     * 写成 `includes("mermaid")` 的话，这段本该是**代码**的内容
+     * 会被当成 mermaid 去渲染，然后报一个看不懂的词法错误。
+     */
+    const html = renderBubbleMarkdown("```not-mermaid\nsome text\n```");
+    expect(html).not.toContain("data-mermaid");
+    expect(html).toContain("<pre>");
+  });
+
+  it("大小写不敏感（```Mermaid 也该认）", () => {
+    const html = renderBubbleMarkdown("```Mermaid\nflowchart LR\n  A --> B\n```");
+    expect(html).toContain("data-mermaid");
+  });
+});
