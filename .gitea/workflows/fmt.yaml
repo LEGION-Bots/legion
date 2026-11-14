@@ -101,6 +101,11 @@ jobs:
     name: rustfmt --check
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      # ⭐ 测试进程的数据根（issue #514）—— 统一口径，理由见 `ci.yaml`。
+      # 这个 job 只跑 `rustfmt --check`，不跑测试；设它是为了五个闸门同一个口径，
+      # 不让「哪个 job 会碰数据」变成将来要重新想一遍的问题。
+      LEGION_HOME: /tmp/legion-home-ci
     steps:
       - name: 取代码
         uses: actions/checkout@v4

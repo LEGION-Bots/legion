@@ -86,6 +86,7 @@
 //! - 目录什么时候建？调用方显式调 [`Roots::ensure_dirs`] —— **算路径和造目录是两件事**
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 /// 家目录取不到 —— 带着「试过哪些变量」出来，进日志就是线索。
 ///
@@ -187,6 +188,154 @@ fn home_from(
     lookup: &dyn Fn(&str) -> Option<std::ffi::OsString>,
 ) -> Result<PathBuf, HomeUnavailable> {
     home_from_with_order(lookup, home_var_order())
+}
+
+// ─────────── 测试进程隔离（issue #514）───────────
+
+/// 当前进程**是不是 cargo 的 test harness**。
+///
+/// ## 判据为什么是 `deps/`，不是 `cfg!(test)`
+///
+/// ⚠️⚠️ **`cfg!(test)` 挡不住集成测试。**
+/// `crates/*/tests/*.rs` 是**独立的测试 crate**，它们链接的是本 crate 的
+/// **普通编译产物** —— `cfg!(test)` 在那里恒为 **false**。
+/// 而污染恰恰大量发生在 `tests/` 里（`legion-ides/tests/mcp_manager_tool.rs` /
+/// `legion-ides/tests/account_tool_e2e.rs` …）。
+/// ⇒ 「在 `detect()` 里加一句 `debug_assert!(!cfg!(test))`」这条看着对的修法，
+/// **只覆盖 unit test，覆盖不到同目录下一层的 `tests/`**。
+///
+/// 运行时判据：cargo 的 test harness 二进制**一定**在
+/// `target/<profile>/deps/<name>-<hash>[.exe]` —— unit test 和集成测试都在那儿。
+///
+/// | 怎么起 | 二进制在哪 | 会误判吗 |
+/// |---|---|---|
+/// | `cargo test`（unit + 集成） | `target/<profile>/deps/` | ✅ **该命中** |
+/// | `cargo run` | `target/<profile>/` | 否 |
+/// | `cargo run --example x` | `target/<profile>/examples/` | 否 |
+/// | 打包版 / `cargo install` | 安装目录 | 否 |
+fn is_test_process() -> bool {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .and_then(|d| d.file_name().map(|n| n.to_string_lossy() == "deps"))
+        .unwrap_or(false)
+}
+
+/// 测试进程用的隔离家目录 —— **同一进程内恒定**。
+///
+/// ⚠️ **必须恒定**（不能每次算一个新的）：`Roots::detect()` 在一个测试进程里
+/// 会被调用很多次 —— 测试自己一次、被测的生产函数（如 `mcp::loader::load_one`）
+/// 再一次。两次拿到不同的根 ⇒ 看着像「写进去的 secret 读不出来」，
+/// 实际是两次 `detect` 各说各话，而且**报错位置跟真因无关**。
+///
+/// 用 `std::process::id()` 而不是随机数：一个测试进程一个根，进程内所有测试
+/// 共享它 —— 跟真实环境一样是共享的（不比现状更糟），且不同进程之间互不干扰。
+///
+/// 返回 `&'static Path` 而不是 `PathBuf`：它只算一次，调用方不该拿到一份能随手
+/// clone 的拷贝 —— 这是在热路径上（见 [`should_isolate_test_home`]）。
+fn isolated_test_home() -> &'static Path {
+    static ISOLATED: OnceLock<PathBuf> = OnceLock::new();
+    ISOLATED
+        .get_or_init(|| {
+            std::env::temp_dir().join(format!("legion-test-home-{}", std::process::id()))
+        })
+        .as_path()
+}
+
+/// 隔离后的 [`Roots`] —— **整个进程只算一次**。
+///
+/// ⚠️ 不能每次 `detect()` 都重新 `from_home()`：那是两次 `PathBuf` 分配
+/// （`data` + `output`），而 `detect()` 在**热路径**上。
+fn isolated_roots() -> &'static Roots {
+    static ROOTS: OnceLock<Roots> = OnceLock::new();
+    ROOTS.get_or_init(|| Roots::from_home(isolated_test_home()))
+}
+
+/// 本进程要不要把测试的数据根隔离掉 —— **判一次就够**。
+///
+/// ## 它解决的是什么（issue #514）
+///
+/// 之前唯一的防线是几条测试注释里写的「验完就删，不污染用户数据」——
+/// 那条**已经证伪**：
+///
+/// ```text
+/// mcp/loader.rs 的两条测试
+///   write_to(pdir, ..)  → 内部 create_dir_all(pdir)   ← 建了目录
+///   验证完只 remove_file(pdir/name)                  ← 只删文件
+/// ⇒ ~/.legion/profiles/t1/secrets/ 每跑一次 cargo test 就重建一次
+/// ```
+///
+/// 而 CI 的 `windows` job 是 **host 模式**（直接跑在开发者这台 Windows 上，
+/// `USERPROFILE` 就是真人），`cargo test --workspace` 一路落到真实 `~/.legion`。
+///
+/// 判据同 `legion-ides::account` 那条：**靠结构，不靠判断**。
+/// 「记得设 `LEGION_HOME`」和「记得删」是同一类东西 —— 都会忘。
+///
+/// ## 为什么必须缓存（实测代价，不是猜的）
+///
+/// `detect()` 在**热路径**上：一转弯里 `context_builder` / 工具执行 / secret
+/// 展开都会调。每次多做几次 `var_os` + 一次 `current_exe` 就够了 —— 实测：
+///
+/// | | `host_contract::deltas_arrive_in_real_time_not_batched` |
+/// |---|---|
+/// | 不缓存 | 整轮 **1.32~1.41s**，四次里**两次红** |
+/// | 缓存后 | 整轮 **1.20s**，跟无改动基线一致 |
+///
+/// 那个测试量的是「首段增量到达时机」（阈值是整轮时长的一半），
+/// 所以它对「每轮固定多出的开销」比任何帧测都敏感 —— 它先红是正常的。
+///
+/// 环境变量在进程生命周期内不变（Rust 2024 把 `set_var` 标 unsafe 也是这个
+/// 前提）⇒ 缓存是安全的。
+///
+/// ## 三道放行（任一成立就**不**隔离）
+///
+/// 1. **`LEGION_ALLOW_REAL_HOME` 有值** —— 显式声明「我就要碰真实数据」
+///    （真机探针、手工验数据这类）。给不解封的阀门是死路。
+/// 2. **不是测试进程** —— 生产路径，一个字节都不改。
+/// 3. **`LEGION_HOME` 已是绝对路径** —— CI / `gate.sh` 已经自己做过了，尊重它。
+///
+/// ⚠️ 第 3 条**必须验绝对路径**：相对路径会被 `detect_from` 忽略并只打一行
+/// eprintln ⇒ 如果这里把它当成「已隔离」，测试照样落到真实根，
+/// 而且**看起来是绿的**（那行 eprintln 淹没在测试输出里）。
+fn should_isolate_test_home() -> bool {
+    static CACHED: OnceLock<bool> = OnceLock::new();
+    *CACHED.get_or_init(|| {
+        // ① 显式 opt-in
+        if std::env::var_os("LEGION_ALLOW_REAL_HOME").is_some() {
+            return false;
+        }
+
+        // ② 生产路径：不是 test harness
+        if !is_test_process() {
+            return false;
+        }
+
+        // ③ 调用方已经隔离过（**必须是绝对路径**，理由见上面那条 ⚠️）
+        let already_isolated = std::env::var_os("LEGION_HOME")
+            .map(|v| !v.is_empty() && Path::new(&v).is_absolute())
+            .unwrap_or(false);
+        !already_isolated
+    })
+}
+
+/// 隔离真的发生时，打一行提示 —— **只打一次**。
+///
+/// ⚠️ 不能每次 `detect()` 都打，两个后果都实测过：
+///
+/// 1. **刷屏**：一次 `cargo test --workspace` 里几百行一样的提示，
+///    真问题的那一行淹在里面。
+/// 2. ⚠️ **拖慢启动路径**：`mcp_start_all` 的「两个 server 并发连」测试
+///    （两个各 sleep 400ms，阈值 650ms）从 **0.54s 变成 1.0s** ⇒ 直接红。
+///    那 400ms 是公平性阈值 —— 所以这条 **不能** 靠改阈值绕过。
+fn announce_test_isolation_once() {
+    static ANNOUNCED: OnceLock<()> = OnceLock::new();
+    ANNOUNCED.get_or_init(|| {
+        eprintln!(
+            "[legion] 🧪 测试进程：数据根已隔离到 {} —— \
+             真实 ~/.legion 不会被读写。（要碰真实数据：LEGION_ALLOW_REAL_HOME=1）",
+            isolated_roots().data().display()
+        );
+    });
 }
 
 /// 两棵树的根 —— 持久化层所有路径都从这里派生。
@@ -338,6 +487,18 @@ impl Roots {
     /// `dirs` 还带 XDG / 各平台 known folder 一整套，用不上。
     /// 跟 [`crate::platform`] 那条「零依赖」纪律一致。
     pub fn try_detect() -> Result<Self, HomeUnavailable> {
+        // ⭐ 测试进程兜底（issue #514）—— **放在最前面，连 home 环境变量都不读**。
+        //
+        // 两个好处：
+        //   ① 隔离得彻底 —— 连「真实 home 是多少」都不去算，更不会用到它
+        //   ② 不多花一次 `var_os` —— 这是热路径，理由见 [`should_isolate_test_home`]
+        //
+        // ⚠️ 隔离是**在纯函数核外面**做的：`detect_from` 保持「环境由调用方注入」
+        //    的纯函数纪律，那些「造一个没有家目录的环境」的测试才能继续成立。
+        if should_isolate_test_home() {
+            announce_test_isolation_once();
+            return Ok(isolated_roots().clone());
+        }
         Self::detect_from(&|k| std::env::var_os(k))
     }
 
@@ -1074,5 +1235,68 @@ mod tests {
             "产出根必须是绝对路径，拿到：{}",
             r.output().display()
         );
+    }
+
+    // ═══════════════ 测试进程隔离（issue #514）═══════════════
+
+    /// ⭐⭐ **回归哨兵：测试进程永远拿不到真实数据根。**
+    ///
+    /// 这条守的是「#514 那个洞」。它自己就是判据：
+    /// 一旦 `apply_test_isolation` 被拆掉、或 `is_test_process()` 的判据失效，
+    /// 这条测试立刻红。
+    ///
+    /// ⚠️ 它不能断言一个**具体路径** —— 那个路径就是开发机的路径，
+    /// 写成常量等于把「开发机长什么样」当契约（换个用户就红）。
+    /// 所以断言的是「**不等于真实那个**」。
+    #[test]
+    fn 测试进程里_detect_绝不落到真实数据根() {
+        if !is_test_process() {
+            eprintln!("⏭  跳过：不在 cargo test 的 test harness 里（判据是 exe 在 deps/ 下）");
+            return;
+        }
+        if std::env::var_os("LEGION_ALLOW_REAL_HOME").is_some() {
+            eprintln!(
+                "⏭  跳过：LEGION_ALLOW_REAL_HOME 已设 —— 显式要碰真实数据，保护本来就不该生效"
+            );
+            return;
+        }
+
+        let r = Roots::detect();
+        let real_home = home_from(&|k| std::env::var_os(k)).expect("这台机器上应当取得到家目录");
+        let real_data = real_home.join(".legion");
+
+        assert_ne!(
+            r.data(),
+            real_data.as_path(),
+            "测试进程拿到了真实数据根 —— 这正是 #514 要堵的洞。\n\
+             ~/.legion/profiles/ 里是 agent 的人格和记忆，测试不该碰它。\n\
+             拿到：{}",
+            r.data().display()
+        );
+
+        // 正向：根只能来自「临时目录」或「调用方（CI / gate.sh）指定的 LEGION_HOME」。
+        // ⚠️ 这条正向断言很重要：光有 assert_ne 的话，一个 return 了空路径的实现也能过。
+        let from_temp = r.data().starts_with(std::env::temp_dir());
+        let from_env = std::env::var_os("LEGION_HOME")
+            .map(|v| Path::new(&v).is_absolute() && r.data() == Path::new(&v))
+            .unwrap_or(false);
+        assert!(
+            from_temp || from_env,
+            "隔离根只能来自临时目录或 LEGION_HOME，实际：{}",
+            r.data().display()
+        );
+    }
+
+    /// **同一个进程里两次 `detect` 必须是同一个根。**
+    ///
+    /// ⚠️ 这条不是凑数：`Roots::detect()` 在一条测试里会被调多次
+    /// （测试自己一次、被测生产函数一次）。两次不同 ⇒ 看着像「写进去的读不出来」，
+    /// 而且报错位置跟真因无关 —— 比直接红还费时间。
+    #[test]
+    fn 检测两次拿到的是同一个根() {
+        let a = Roots::detect();
+        let b = Roots::detect();
+        assert_eq!(a.data(), b.data(), "两次 detect 的数据根必须一致");
+        assert_eq!(a.output(), b.output(), "两次 detect 的产出根必须一致");
     }
 }

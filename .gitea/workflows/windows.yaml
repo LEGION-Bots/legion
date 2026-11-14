@@ -108,6 +108,19 @@ jobs:
       GIT_CONFIG_COUNT: "1"
       GIT_CONFIG_KEY_0: credential.helper
       GIT_CONFIG_VALUE_0: store --file=C:/act_runner-ci/.git-credentials
+      # ⭐ 测试进程的数据根（issue #514）—— **这一行不能删**
+      #
+      # host 模式直接跑在开发机上，`$env:USERPROFILE` 就是真人 ⇒
+      # 不设这个，`cargo test --workspace` 会读写**真实的 `~/.legion`**。
+      #
+      # 实测证据（2026-11-14）：`~/.legion/profiles/t1/secrets/` 每跑一次测试
+      # 就重建一次 —— 肇事是 `mcp/loader.rs` 那两条「验完就删，不污染用户数据」
+      # 的测试：它们只 `remove_file` 掉 secret，而 `write_to` 里的
+      # `create_dir_all(pdir)` 建出的目录没人删。
+      #
+      # ⚠️ 必须是**绝对路径**：`paths.rs::detect_from` 对非绝对路径会
+      #    **忽略 + 只打一行 eprintln** ⇒ 等于没设，而且看起来是绿的。
+      LEGION_HOME: C:/act_runner-ci/legion-home
 
     steps:
       - name: 取代码
@@ -170,6 +183,8 @@ jobs:
       # ⚠️ 和 `ci.yaml` 的 test job 保持一致：真连浏览器的测试在 CI 上跳过
       #    （runner 上没有「用户装好的 Chromium」这种东西）。
       SKIP_BROWSER_TESTS: "1"
+      # ⭐ 测试进程的数据根（issue #514）—— **这一行不能删**（理由同 clippy job）
+      LEGION_HOME: C:/act_runner-ci/legion-home
 
     steps:
       - name: 取代码

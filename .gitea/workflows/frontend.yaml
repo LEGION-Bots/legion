@@ -94,6 +94,11 @@ jobs:
     name: 前端四闸门（typecheck/tokens/i18n/test）
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      # ⭐ 测试进程的数据根（issue #514）—— 统一口径，理由见 `ci.yaml`。
+      # 前端四闸门不跑 cargo test；但 `npm test` 里有探针页/构建脚本，
+      # 将来若有人在里面调 Rust 工具，这个变量已经在位。
+      LEGION_HOME: /tmp/legion-home-ci
 
     # 所有 step 都在 webui 目录里跑 —— 那里才有 package.json
     defaults:
