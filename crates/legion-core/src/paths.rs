@@ -87,6 +87,108 @@
 
 use std::path::{Path, PathBuf};
 
+/// 家目录取不到 —— 带着「试过哪些变量」出来，进日志就是线索。
+///
+/// ⚠️ 这个类型存在的理由：**光说「取不到 home」查不出来**。
+/// 得知道是「三个变量都没有」，还是「有但是相对路径」—— 后者是另一种病
+/// （有人在某个 shell 里 `export USERPROFILE=.`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HomeUnavailable {
+    /// 试过的变量名，按尝试顺序。
+    pub tried: Vec<&'static str>,
+}
+
+impl std::fmt::Display for HomeUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "取不到家目录（试过：{}）—— 拒绝猜。\n\
+             legion 的数据根（profiles/ 记忆、legion.db、mcp 配置）都从家目录算出来，\n\
+             猜错了会让数据落在用户找不到的地方（比如从资源管理器双击启动 exe 时的\n\
+             安装目录）。\n\
+             ⇒ 请设置一个**绝对路径**的家目录变量，或用 LEGION_HOME 直接指定数据根。",
+            self.tried.join(" / ")
+        )
+    }
+}
+
+impl std::error::Error for HomeUnavailable {}
+
+/// 这个候选值能不能当家目录用。
+///
+/// 两条都要：**非空** + **绝对路径**。
+///
+/// ⚠️ 相对路径会随 cwd 漂 —— 在仓库根跑一次、在 `crates/` 跑一次，
+/// 落到两个不同的库，而且**看起来都正常**。这种坑查起来极贵。
+/// ⇒ 非绝对路径**直接忽略 + 继续试下一个**，不静默采用。
+fn is_usable(p: &Path) -> bool {
+    !p.as_os_str().is_empty() && p.is_absolute()
+}
+
+/// Windows 上找家目录的变量顺序。
+///
+/// ⚠️ `HOME` 排最后是**有意的** —— Windows 上它不是标准变量，只有 MSYS 会补，
+/// 而补出来的是 `/c/Users/x` 这种 POSIX 形式（`is_absolute()` 为 false）。
+/// 详见 [`Roots::try_detect`]。
+const WINDOWS_HOME_VARS: &[&str] = &["USERPROFILE", "HOMEDRIVE+HOMEPATH", "HOME"];
+
+/// Unix 上就只有 `HOME`。
+const UNIX_HOME_VARS: &[&str] = &["HOME"];
+
+/// 当前平台的顺序。
+fn home_var_order() -> &'static [&'static str] {
+    if cfg!(windows) {
+        WINDOWS_HOME_VARS
+    } else {
+        UNIX_HOME_VARS
+    }
+}
+
+/// 按给定顺序找家目录 —— **纯函数**（环境和顺序都由调用方注入）。
+///
+/// ⚠️ `order` 是参数而不是内部读 `cfg!(windows)`，**是为了能跨平台测 Windows 的顺序**：
+/// 在 macOS / Linux 上也能把 `WINDOWS_HOME_VARS` 传进来验「第一个可用者胜出」
+/// 这个机制（不能验的是 Windows 路径形态下的 `is_absolute`，那份归 `#[cfg(windows)]`）。
+///
+/// `lookup` 传 `std::env::var_os` 就是生产路径；测试传一个假环境查找
+/// ⇒ **不用 `set_var`**（Rust 2024 已标 unsafe，且多线程测试里不安全）。
+fn home_from_with_order(
+    lookup: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    order: &[&'static str],
+) -> Result<PathBuf, HomeUnavailable> {
+    let mut tried: Vec<&'static str> = Vec::with_capacity(order.len());
+
+    for name in order {
+        tried.push(name);
+
+        // `HOMEDRIVE` + `HOMEPATH` 是两个变量拼一个，单独处理。
+        let candidate = if *name == "HOMEDRIVE+HOMEPATH" {
+            // ⚠️ 两个变量缺一不可 —— 只有一个也算没取到。
+            match (lookup("HOMEDRIVE"), lookup("HOMEPATH")) {
+                (Some(d), Some(p)) => Some(PathBuf::from(d).join(Path::new(&p))),
+                _ => None,
+            }
+        } else {
+            lookup(name).map(PathBuf::from)
+        };
+
+        if let Some(p) = candidate {
+            if is_usable(&p) {
+                return Ok(p);
+            }
+        }
+    }
+
+    Err(HomeUnavailable { tried })
+}
+
+/// 生产路径：用当前平台的顺序。
+fn home_from(
+    lookup: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+) -> Result<PathBuf, HomeUnavailable> {
+    home_from_with_order(lookup, home_var_order())
+}
+
 /// 两棵树的根 —— 持久化层所有路径都从这里派生。
 ///
 /// ⚠️ **不要**在模块里自己拼 `format!("{}/...", home)`：路径只有一个来源，
@@ -186,12 +288,76 @@ impl Roots {
     /// 相对路径会随 cwd 漂 —— 在仓库根跑一次、在 `crates/` 跑一次，
     /// 落到两个不同的库，而且**看起来都正常**。这种坑查起来极贵。
     /// ⇒ 非绝对路径**直接忽略 + 报警**，不静默采用。
+    ///
+    /// ## ⚠️ 家目录取不到 ⇒ **起不来**，不退回当前目录
+    ///
+    /// 旧版这里是 `HOME` 取不到就 `unwrap_or_else(|| PathBuf::from("."))`。
+    /// 那条 fallback 在 macOS / Linux 上是**异常兜底**（`HOME` 基本不可能没有），
+    /// 但在 **Windows 上它不是兜底，它变成了默认路径** —— 见 [`Self::try_detect`]。
+    ///
+    /// 判据：**一个路径算不出来，宁可让它起不来，也不能让它起在一个用户
+    /// 永远找不到的地方。**
+    ///
+    /// > 一个起不来的 app，用户会来问；
+    /// > 一个数据在安装目录里的 app，用户会在**丢数据那天**才发现。
+    ///
+    /// 这条跟 `init_db()` 那条纪律同源（「不用内存库兜底 —— 那等于告诉用户
+    /// 你没有任何待办，而事实是读不到」）。
+    ///
+    /// # 为什么这个签名不是 `Result`
+    ///
+    /// 35 处调用点，绝大多数在「程序已经起来了」的路径上 —— 那时候取不到 home
+    /// 说明环境真被破坏了，panic 是对的。**启动路径**要优雅报错，用
+    /// [`Self::try_detect`]。
     pub fn detect() -> Self {
-        let home = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("."));
+        Self::try_detect().unwrap_or_else(|e| panic!("{e}"))
+    }
 
-        let override_data = match std::env::var_os("LEGION_HOME") {
+    /// [`Self::detect`] 的可失败版本 —— **启动路径用这个**。
+    ///
+    /// 失败时返回的错里带着「试过哪些环境变量」，照原样打进日志就是可查的线索。
+    ///
+    /// # ⚠️ 为什么 Windows 的读取顺序跟 Unix 不同
+    ///
+    /// | 平台 | 顺序 | 理由 |
+    /// |---|---|---|
+    /// | Unix | `HOME` | 唯一标准 |
+    /// | Windows | `USERPROFILE` → `HOMEDRIVE`+`HOMEPATH` → `HOME` | 见下 |
+    ///
+    /// **`HOME` 在 Windows 上反而最不可信**：它不是 Windows 的标准变量
+    /// （标准的是 `USERPROFILE`），只有 Git Bash / MSYS / Cygwin 那一层会自己补，
+    /// 而补出来的是 **POSIX 形式**（`/c/Users/x`）—— `Path::is_absolute()` 在
+    /// Windows 上对它返回 **false**（有 root 没 prefix）⇒ 会被 `is_usable` 拒掉。
+    ///
+    /// ⇒ 就算只有 MSYS 补了 `HOME`，只要 `USERPROFILE` 在，我们就拿到正确的
+    /// `C:\Users\x`，而不是那个 POSIX 形式。
+    ///
+    /// # 为什么不引 `home` / `dirs`
+    ///
+    /// `home` crate 在 Windows 上做的就是「读 `USERPROFILE`」，一样的三行；
+    /// `dirs` 还带 XDG / 各平台 known folder 一整套，用不上。
+    /// 跟 [`crate::platform`] 那条「零依赖」纪律一致。
+    pub fn try_detect() -> Result<Self, HomeUnavailable> {
+        Self::detect_from(&|k| std::env::var_os(k))
+    }
+
+    /// [`Self::try_detect`] 的**纯函数核** —— 环境由调用方注入。
+    ///
+    /// ⚠️ **为什么要把这一层抽出来**（2026-11-14，写测试时发现的）：
+    ///
+    /// 一开始测试是打 `detect()` 的，但那条测试**永远绿** —— 开发机的 `HOME`
+    /// 当然存在，旧版那条 `unwrap_or_else(|| ".")` 压根不触发。
+    /// 负向验证（把 fallback 改回去）它照样绿 ⇒ **假测试**。
+    ///
+    /// 抽成注入式之后，测试能造一个「没有任何家目录变量的环境」，
+    /// 真正走到那条分支。这跟 `from_home` / `from_home_with_data` 是同一个手法
+    /// （见本文件头「纯函数纪律」）。
+    fn detect_from(
+        lookup: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    ) -> Result<Self, HomeUnavailable> {
+        let home = home_from(lookup)?;
+
+        let override_data = match lookup("LEGION_HOME") {
             None => None,
             Some(v) => {
                 let p = PathBuf::from(&v);
@@ -211,7 +377,7 @@ impl Roots {
             }
         };
 
-        Self::from_home_with_data(&home, override_data.as_deref())
+        Ok(Self::from_home_with_data(&home, override_data.as_deref()))
     }
 
     // ─────────── 根 ───────────
@@ -728,10 +894,172 @@ mod tests {
         r.ensure_dirs().unwrap();
     }
 
+    // ============ 家目录探测（issue #507）============
+
+    /// 假环境 —— **不碰真环境变量**（`set_var` 在 Rust 2024 是 unsafe，
+    /// 且多线程测试里会互相踩）。
+    fn fake_env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<std::ffi::OsString> {
+        let owned: Vec<(String, String)> = pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect();
+        move |k| {
+            owned
+                .iter()
+                .find(|(name, _)| name == k)
+                .map(|(_, v)| std::ffi::OsString::from(v))
+        }
+    }
+
+    /// ⭐ **取不到家目录 ⇒ Err，不是 `"."`**。
+    ///
+    /// 这条守着 issue #507 的根因：旧版 `unwrap_or_else(|| ".")` 在 Windows 上
+    /// 不是兜底而是默认路径（从资源管理器双击启动的 GUI 进程 cwd = exe 目录）
+    /// ⇒ 数据落到安装目录，不报错、能跑、用户永远不知道。
     #[test]
-    fn detect_does_not_panic_without_home() {
-        // 不能依赖环境，这里只断言它返回一个非空路径
+    fn no_home_at_all_is_an_error_not_a_relative_path() {
+        let err = home_from(&fake_env(&[])).expect_err("一个变量都没有时必须报错");
+        // 错误里得说清「试过哪些」—— 否则查不出来是哪一种情况
+        assert!(err.tried.contains(&"HOME"), "错误里要带上试过的变量：{err}");
+        assert!(err.to_string().contains("家目录"));
+    }
+
+    /// ⭐ **相对路径不算数** —— 继续试下一个，全都相对 ⇒ Err。
+    ///
+    /// 判据：相对路径会随 cwd 漂，落到哪个库不确定，而且看起来都正常。
+    #[test]
+    fn relative_home_is_rejected() {
+        let err = home_from(&fake_env(&[("HOME", ".")]))
+            .expect_err("`HOME=.` 必须被拒，这正是 #507 那条链的终点");
+        assert!(err.tried.contains(&"HOME"));
+    }
+
+    #[test]
+    fn absolute_home_is_used_as_is() {
+        let home = home_from(&fake_env(&[("HOME", "/home/tester")])).unwrap();
+        assert_eq!(home, Path::new("/home/tester"));
+    }
+
+    /// Unix 上 `USERPROFILE` 不参与 —— 免得有人在 Mac 上设了它就把家目录弄歪。
+    #[cfg(unix)]
+    #[test]
+    fn unix_ignores_userprofile() {
+        let err = home_from(&fake_env(&[("USERPROFILE", "/home/other")]))
+            .expect_err("unix 不该认 USERPROFILE");
+        assert_eq!(err.tried, vec!["HOME"]);
+    }
+
+    /// Windows 顺序：`USERPROFILE` → `HOMEDRIVE`+`HOMEPATH` → `HOME`。
+    ///
+    /// ⚠️ `HOME` 排最后是**有意的**：Windows 上它不是标准变量，只有 MSYS 会补，
+    /// 而补出来的是 `/c/Users/x` 这种 POSIX 形式（`is_absolute()` 为 false）。
+    #[cfg(windows)]
+    #[test]
+    fn windows_prefers_userprofile_over_home() {
+        let home = home_from(&fake_env(&[
+            ("USERPROFILE", r"C:\Users\tester"),
+            ("HOME", "/c/Users/msys"),
+        ]))
+        .unwrap();
+        assert_eq!(home, Path::new(r"C:\Users\tester"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_falls_back_to_drive_plus_path() {
+        let home = home_from(&fake_env(&[
+            ("HOMEDRIVE", "C:"),
+            ("HOMEPATH", r"\Users\tester"),
+        ]))
+        .unwrap();
+        assert_eq!(home, Path::new(r"C:\Users\tester"));
+    }
+
+    /// 半套 `HOMEDRIVE` / `HOMEPATH` 不算 —— 缺一不可。
+    #[cfg(windows)]
+    #[test]
+    fn windows_needs_both_drive_and_path() {
+        let err = home_from(&fake_env(&[("HOMEDRIVE", "C:")]))
+            .expect_err("只有 HOMEDRIVE 时不能当成家目录");
+        assert!(err.tried.contains(&"HOMEDRIVE+HOMEPATH"));
+    }
+
+    /// ⭐ **跨平台可验的那一半**：顺序机制本身 —— 第一个可用的胜出，
+    /// 不可用的（相对路径 / 缺失）跳过继续试，全不行才 Err。
+    ///
+    /// ⚠️ 这里用 posix 形态的假路径，所以能在这台 mac 上跑。
+    /// **验证不了**的是「Windows 路径形态下 `is_absolute` 的行为」—— 那部分见
+    /// 下面 `#[cfg(windows)]` 那几条。
+    #[test]
+    fn order_is_respected_first_usable_wins() {
+        let order: &[&'static str] = &["FIRST", "SECOND", "THIRD"];
+
+        // 第一个不在 ⇒ 用第二个
+        let home = home_from_with_order(&fake_env(&[("SECOND", "/home/second")]), order).unwrap();
+        assert_eq!(home, Path::new("/home/second"));
+
+        // 第一在但是相对路径 ⇒ 跳过，用第二个
+        let home = home_from_with_order(
+            &fake_env(&[("FIRST", "."), ("SECOND", "/home/second")]),
+            order,
+        )
+        .unwrap();
+        assert_eq!(home, Path::new("/home/second"));
+
+        // 全都不行 ⇒ Err，且 tried 按顺序全部列出来
+        let err = home_from_with_order(&fake_env(&[("FIRST", ".")]), order)
+            .expect_err("全部不可用时必须 Err");
+        assert_eq!(err.tried, vec!["FIRST", "SECOND", "THIRD"]);
+    }
+
+    /// 生产顺序常量本身的形状 —— 不含意外重复。
+    #[test]
+    fn home_var_orders_are_well_formed() {
+        assert_eq!(UNIX_HOME_VARS, &["HOME"]);
+        assert_eq!(
+            WINDOWS_HOME_VARS,
+            &["USERPROFILE", "HOMEDRIVE+HOMEPATH", "HOME"]
+        );
+        // ⚠️ Windows 上 `HOME` 必须在最后 —— 它是 MSYS 补的 POSIX 形态，最不可信
+        assert_eq!(WINDOWS_HOME_VARS.last(), Some(&"HOME"));
+    }
+
+    /// ⭐⭐ **回归哨兵（真能红的版本）**：没有家目录时，`detect_from` 必须 **Err**，
+    /// 不是返回一个以 `.` 开头的路径。
+    ///
+    /// ⚠️ 这条测试的来历值得记：最初版本打的是真环境 `Roots::detect()`，
+    /// 只断言「非空」—— 旧 bug 的 `"."` 完全满足它，而开发机的 `HOME` 又永远存在，
+    /// 于是**负向验证（把 fallback 改回去）它照样绿** ⇒ 它曾经是条假测试。
+    ///
+    /// 现在打注入式的 `detect_from`，能造出「一个家目录变量都没有」的环境。
+    #[test]
+    fn detect_from_without_home_is_err_never_a_relative_path() {
+        let err =
+            Roots::detect_from(&fake_env(&[])).expect_err("没有家目录时必须 Err —— 不能退到 `.`");
+        assert!(err.tried.contains(&"HOME"));
+
+        // 同一条链的另一个出口：家目录变量存在但是相对路径（`HOME=.`）
+        let err2 =
+            Roots::detect_from(&fake_env(&[("HOME", ".")])).expect_err("`HOME=.` 也必须 Err");
+        assert!(err2.tried.contains(&"HOME"));
+    }
+
+    /// 真实环境冒烟 —— 开发机 / CI 上 `HOME` 在，应该能正常算出来。
+    ///
+    /// ⚠️ 这条**不能**当回归哨兵（它只能证明「这台机器的环境是好的」），
+    /// 真正守 bug 的是上面那条。
+    #[test]
+    fn detect_works_in_this_environment() {
         let r = Roots::detect();
-        assert!(!r.data().as_os_str().is_empty());
+        assert!(
+            r.data().is_absolute(),
+            "数据根必须是绝对路径，拿到：{}",
+            r.data().display()
+        );
+        assert!(
+            r.output().is_absolute(),
+            "产出根必须是绝对路径，拿到：{}",
+            r.output().display()
+        );
     }
 }
