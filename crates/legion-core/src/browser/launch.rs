@@ -237,7 +237,7 @@ pub(super) fn profile_lock_holder(profile: &Path) -> Option<u32> {
 /// Windows：Chromium 的单例机制是命名 mutex，不是可读的文件锁 —— 这里拿不到。
 /// （Windows 上这种情形仍会被 `LaunchDied` 接住，只是少一句「是谁占着」。）
 #[cfg(not(unix))]
-fn profile_lock_holder(_profile: &Path) -> Option<u32> {
+pub(super) fn profile_lock_holder(_profile: &Path) -> Option<u32> {
     None
 }
 

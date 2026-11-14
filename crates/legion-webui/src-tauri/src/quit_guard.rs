@@ -379,6 +379,7 @@ pub fn on_close_requested<R: Runtime>(window: &tauri::Window<R>, api: &tauri::Cl
 /// ⇒ `signal_hook::iterator::Signals` 用 self-pipe 把信号转成**普通事件流**，
 ///   我们在自己的线程里 `for` 它 —— 那就是一个普通线程，想加锁加锁。
 ///   这就是用 `signal-hook` 而不是裸 `libc::signal` 的全部理由。
+#[cfg(unix)]
 pub fn install_signal_guard<R: Runtime>(app: AppHandle<R>) {
     use signal_hook::consts::{SIGINT, SIGTERM};
 
@@ -419,6 +420,24 @@ pub fn install_signal_guard<R: Runtime>(app: AppHandle<R>) {
         }
     });
 }
+
+/// Windows：**没有 SIGTERM / SIGINT 这回事**，所以没有对应的守卫可装。
+///
+/// ## 为什么是空实现而不是「换个机制」
+///
+/// Windows 上「用户想退出」只有两条路：关窗、菜单退出。两条都走
+/// [`confirm_quit_and_exit`] → [`quit_after_drain`]（**异步**版），
+/// 收尾逻辑一样跑（`drain_running` → `close_browsers` → `exit`）。
+///
+/// 也就是说：这里缺的不是「一个 Windows 版信号守卫」，而是
+/// **「Windows 根本没有 SIGTERM / SIGINT」**。
+/// 上面那个 unix 版存在的唯一理由，是补偿「信号不经过事件循环」——
+/// 这个问题在 Windows 上不存在。
+///
+/// ⚠️ 真正的硬杀（任务管理器结束进程 / `TerminateProcess`）在所有平台上
+///    都收不到通知，那不是这一段能解决的。
+#[cfg(not(unix))]
+pub fn install_signal_guard<R: Runtime>(_app: AppHandle<R>) {}
 
 /// 退出前收尾的**默认上限**（毫秒）。
 ///
@@ -564,6 +583,7 @@ pub async fn drain_running<R: Runtime>(app: &AppHandle<R>) {
 ///
 /// 两份之间唯一不同的是「怎么等」—— **判据共用 `next_drain_step`**（有单测），
 /// 所以不存在「两份逻辑漂移」的风险：真要改等待策略，只有那一处。
+#[cfg(unix)]
 fn drain_blocking<R: Runtime>(app: &AppHandle<R>) {
     let Some(state) = app.try_state::<AgentState>() else {
         return;

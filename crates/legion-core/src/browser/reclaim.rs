@@ -55,6 +55,10 @@
 //! 我们在 macOS —— 崩溃路径上没有任何东西替我们收尸，必须自己扫。
 
 use std::path::{Path, PathBuf};
+
+// ⚠️ 只有 `reclaim()` 里的「等它退」用到这两个（unix 实现）。
+//    Windows 那边整段是桩 ⇒ 不门控就是一条 unused_imports 警告。
+#[cfg(unix)]
 use std::time::{Duration, Instant};
 
 /// 一个**孤儿浏览器**：进程还活着、但起它的 legion 已经死了。
@@ -118,6 +122,7 @@ pub fn is_orphan(pid: u32, profile: &Path) -> bool {
 ///
 /// 让测试能指向临时目录 —— 否则这函数没法写单测（真去动用户的
 /// `~/.legion/browser/` 是不可接受的）。
+#[cfg(unix)]
 pub fn find_orphans_in(root: &Path) -> Vec<Orphan> {
     let mut out = Vec::new();
     let Ok(entries) = std::fs::read_dir(root) else {
@@ -140,6 +145,7 @@ pub fn find_orphans_in(root: &Path) -> Vec<Orphan> {
 }
 
 /// 扫默认位置（`~/.legion/browser/`）下的孤儿。
+#[cfg(unix)]
 pub fn find_orphans() -> Vec<Orphan> {
     find_orphans_in(&crate::paths::Roots::detect().browser_root())
 }
@@ -147,6 +153,7 @@ pub fn find_orphans() -> Vec<Orphan> {
 /// **一步到位**：扫默认位置 → 回收 → 返回真收掉的。
 ///
 /// 启动清理和退出前清理都只需要这一个调用（逻辑在上面两个函数里，不重复）。
+#[cfg(unix)]
 pub fn reclaim_all() -> Vec<Orphan> {
     let orphans = find_orphans();
     if orphans.is_empty() {
