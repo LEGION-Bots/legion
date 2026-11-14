@@ -1255,6 +1255,14 @@ fn main() {
         Arc::clone(&mcp),
         // ⭐ agent 自己装 MCP 的配置目录（issue #175）—— 跟启动加载同一个
         roots.mcp(),
+        // ⭐ 凭据文件读哪个（issue #30）
+        //
+        // ⚠️ **`cfg!(dev)` 不是 `cfg!(debug_assertions)`**（2026-11-06 实测）：
+        //    `tauri build --debug` 打出来的包 `dev=false`，用 `debug_assertions`
+        //    会把「给用户调试的 debug 包」误判成开发态 ⇒ 去读一个不存在的源码路径。
+        //    `cfg(dev)` 是 tauri 自己给的，它才真正区分
+        //    「tauri dev / tauri build --debug / tauri build」。
+        roots.credentials_env(cfg!(dev)),
     ) {
         Ok(svc) => agent_cmds::AgentState::Ready(Arc::new(svc)),
         Err(e) => {

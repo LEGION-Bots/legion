@@ -260,6 +260,7 @@ impl AgentService {
         chat_log_db: Option<Arc<legion_core::db::Db>>,
         mcp: Arc<std::sync::Mutex<legion_core::McpManager>>,
         mcp_dir: std::path::PathBuf,
+        credentials_env: std::path::PathBuf,
     ) -> Result<Self, String> {
         // ⚠️⚠️ **开发期临时用 `FakeAccount`（读 `.env`）** —— 上线前必须换掉。
         //
@@ -267,10 +268,32 @@ impl AgentService {
         //   「`FakeAccount` 是本 crate **唯一** import `dotenvy` 的类型。
         //     生产环境里根本不会构造 `FakeAccount` ⇒ 那段代码不可能被执行。」
         //
-        // ⇒ **壳里出现 `FakeAccount::new()` 就等于破了那个保证。**
+        // ⇒ **壳里出现 `FakeAccount` 就等于破了那个保证。**
         //    这是当前唯一的「生产不该有」的东西，等 `DgcAccount`（云登录）接上就换。
         //    TODO(上线前): 换成 `DgcAccount`，并让这里的 `FakeAccount` 编译不过。
-        let account = Arc::new(legion_ides::FakeAccount::new());
+        //
+        // ## ⭐ 读哪个 `.env` 由调用方决定（issue #30）
+        //
+        // 以前这里写的是 `FakeAccount::new()` —— 它用 **`CARGO_MANIFEST_DIR`**
+        // 往上找 `.env`。那是**构建机上的绝对路径**，dmg 装到别人机器上不存在。
+        // 现在路径从外面传进来（`roots.credentials_env(cfg!(dev))`）。
+        //
+        // ⚠️ **`cfg!(dev)` 的判定在 `main.rs`**，不在这个函数里 ——
+        //    因为这里拿不到 `Roots`，而且「我是哪种构建」是壳的事。
+        let exists = credentials_env.exists();
+        let account = Arc::new(legion_ides::FakeAccount::from_file(&credentials_env));
+        if !exists {
+            // ⚠️ **一定要吭声**，不能静默：
+            //   没 `.env` ⇒ 没 LLM 凭据 ⇒ agent 能建但一发消息就报错。
+            //   而用户看到的只是「点了没反应」—— 那条日志是他唯一的线索。
+            eprintln!(
+                "[legion] ⚠️ 没找到凭据文件：{} —— agent 能建起来，但一发消息就会报没凭据。\n\
+                 \
+                 打包版把它放 ~/.legion/.env（跟 secrets/ 同层）；\n\
+                 dev 读仓库根那个。",
+                credentials_env.display()
+            );
+        }
 
         // ⚠️ caller 要**造一份、用两处**（执行通道 + 挂载源），所以先绑出来。
         //    直接 `Arc::new(...)` 内联会让 `mcp` 被 move 走、第二处拿不到。

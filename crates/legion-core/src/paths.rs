@@ -796,6 +796,79 @@ impl Roots {
         self.data.join("secrets")
     }
 
+    /// ⭐ **开发凭据文件**（`.env`）—— 打包版与 dev 各读各的（issue #30）。
+    ///
+    /// # 它解决什么
+    ///
+    /// `FakeAccount` 以前靠 **`CARGO_MANIFEST_DIR`** 往上找 `.env`。
+    /// 而 `CARGO_MANIFEST_DIR` 是 **编译期写死的、构建机上的绝对路径** ——
+    /// dmg 装到别人机器上，那个路径根本不存在。
+    ///
+    /// ⇒ 现在能 work，靠的是「**打包机 == 开发机 == 用户的机器**」这个巧合。
+    /// 一旦真发给别人，就是「装上了、点不动、日志里一个看不懂的错」。
+    ///
+    /// # 两张表
+    ///
+    /// | 构建 | 读哪里 | 为什么 |
+    /// |---|---|---|
+    /// | **dev**（`cargo tauri dev`） | `<workspace>/.env` | 开发者的机器上就在仓库里，方便改 |
+    /// | **打包版** | `~/.legion/.env` | 跟 `secrets/` 同住一层：**凭据归一处** |
+    ///
+    /// ⚠️ **`dev` 不是 `cfg!(debug_assertions)`**。
+    /// 它由调用方从 tauri 的 `cfg!(dev)` 传进来 —— 那个 flag 才真正区分
+    /// 「`tauri dev` / `tauri build --debug` / `tauri build`」。
+    /// 用 `debug_assertions` 会把「打包一份 debug 包给用户调」误判成开发态。
+    ///
+    /// ⚠️ **判定不进这个函数**（这里是纯计算）：`paths.rs` 不依赖 tauri 是铁律，
+    /// 而这个文件也**不读环境变量**。谁调就谁把自己的构建类型传进来。
+    ///
+    /// ## ⚠️ dev 的路径怎么算出来的
+    ///
+    /// 用 **`CARGO_MANIFEST_DIR`**（编译期常量，本 crate 的目录）往上两级：
+    ///
+    /// ```text
+    /// <ws>/crates/legion-core      ← CARGO_MANIFEST_DIR
+    /// <ws>/crates
+    /// <ws>                         ← 要回到这
+    /// ```
+    ///
+    /// ⚠️ **dev 用 `CARGO_MANIFEST_DIR` 是正当的，打包版不行** —— 这两件事
+    /// 不一样：
+    ///
+    /// | | 它在说什么 |
+    /// |---|---|
+    /// | dev | “源码就在本机” —— 这本来就是 dev 的定义 |
+    /// | 打包版 | “源码在本机” **不成立** —— 用户拿到的是 dmg |
+    ///
+    /// 所以说「`CARGO_MANIFEST_DIR` 靠不住」不够准 —— 准确的说法是：
+    /// **它只对 dev 成立，而以前它被用在了两条路上。**
+    ///
+    /// ⚠️ `env!` 是**编译期常量**，不依赖框架、不读环境 —— 不破这个文件的规矩。
+    ///
+    /// ⚠️ 算出来的文件**存不存在不归这里管** —— 这里是纯计算，
+    /// `exists()` 是 IO。调用方拿着路径去读，读不到再报错。
+    pub fn credentials_env(&self, dev: bool) -> PathBuf {
+        if dev {
+            // `<ws>/crates/legion-core` 往上两级 = workspace 根
+            //
+            // ⚠️ 不写死 `../..` 字符串，也不靠 `data` 反推：
+            //    `data` 默认是 `~/.legion`（不跟源码同住），
+            //    而 `LEGION_HOME` 可以把它指到任何地方 ⇒ 从它推不出源码路径。
+            //    （我第一版就是拿 `data` 往上数了两级 —— 在 macOS 上会落到
+            //     `/Users/`。**算错了而且会静默用一个不存在的路径**。）
+            let crate_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+            crate_dir
+                .ancestors()
+                .nth(2)
+                .map(|p| p.join(".env"))
+                .unwrap_or_else(|| crate_dir.join(".env"))
+        } else {
+            // ⚠️ 跟 `secrets/` 同一层：凭据的东西住一起，别一个在 `~/.legion/.env`
+            //    一个在 `~/.legion/secrets/x` —— 那样找 token 要跑两个地方。
+            self.data.join(".env")
+        }
+    }
+
     /// ⭐ 日志目录（`~/.legion/logs`）。
     ///
     /// ⚠️ **必须落在 `~/.legion`，不能落 `~/Documents/legion_home`** ——
@@ -1216,6 +1289,87 @@ mod tests {
         let err2 =
             Roots::detect_from(&fake_env(&[("HOME", ".")])).expect_err("`HOME=.` 也必须 Err");
         assert!(err2.tried.contains(&"HOME"));
+    }
+
+    // ═══════════ 凭据文件（issue #30 · 打包运行时）═══════════
+
+    /// ⭐ **打包版读 `~/.legion/.env`** —— 跟 `secrets/` 同住一层。
+    #[test]
+    fn packaged_credentials_live_under_data_root() {
+        let r = roots();
+        assert_eq!(
+            r.credentials_env(false),
+            Path::new("/home/tester/.legion/.env"),
+            "打包版必须从数据根读 —— 跟 secrets/ 同一层"
+        );
+    }
+
+    /// ⚠️ **它必须跟着 `LEGION_HOME` 走。**
+    ///
+    /// 这是 CI 要的：paxc 在 workflow 里设 `LEGION_HOME=/tmp/ci`，
+    /// 那凭据也得从 `/tmp/ci/.env` 读 —— 否则 CI 会去碰用户真库那边的东西。
+    ///
+    /// ⚠️ 这条也是「显式 env 优先于任何默认值」的哨兵：
+    /// `credentials_env` 里**不许**出现“为了方便”而写死的 `~/.legion`。
+    #[test]
+    fn packaged_credentials_follow_legion_home() {
+        let r = Roots::from_home_with_data(
+            Path::new("/home/tester"),
+            Some(Path::new("/tmp/ci-legion")),
+        );
+        assert_eq!(
+            r.credentials_env(false),
+            Path::new("/tmp/ci-legion/.env"),
+            "LEGION_HOME 改了，凭据路径必须跟着改 —— 否则 CI 会读到真库旁边的 .env"
+        );
+    }
+
+    /// ⭐ **dev 读 workspace 根那个** —— 不是数据根。
+    ///
+    /// 断言「它以 `/.env` 结尾、而且**不在**数据根下面」——
+    /// 不断言完整路径（那是构建机的绝对路径，换台机器就不一样）。
+    #[test]
+    fn dev_credentials_are_the_workspace_one() {
+        let r = roots();
+        let dev = r.credentials_env(true);
+        assert_eq!(dev.file_name().unwrap(), ".env");
+        assert!(
+            !dev.starts_with(r.data()),
+            "dev 的 .env 不该落在数据根下面（那是打包版的位置），实际：{}",
+            dev.display()
+        );
+        assert!(dev.is_absolute(), "dev 路径该是绝对路径：{}", dev.display());
+
+        // ⚠️⚠️ **这条才是真判据** —— 断言它的父目录**就是 workspace 根**。
+        //
+        // 只断言「以 .env 结尾 / 不在数据根下」是不够的：我第一版就是这么写的，
+        // 然后做负向验证（把算法改成「从 data 往上数两级」）时**测试照样全绿** ——
+        // 因为 `/home/.env` 也满足那两条。**形状对不等于算得对。**
+        //
+        // 判据：「workspace 根下面必须有 `crates/`」。
+        // ⚠️ 这不是 IO 偶发依赖：CI 和本机都是从源码构建的，
+        //    `CARGO_MANIFEST_DIR` 必然存在 ⇒ 它往上两级的 `crates/` 也必然存在。
+        let parent = dev.parent().expect("算了 .env 就该有父目录");
+        assert!(
+            parent.join("crates").is_dir(),
+            "⚠️ dev 的 .env 该在 workspace 根（下面有 crates/），\
+             实际父目录：{} —— 算法是不是改成从 data 反推了？",
+            parent.display()
+        );
+    }
+
+    /// ⚠️ **`dev` 不能用 `cfg!(debug_assertions)` 推** —— 这条守的是「谁传这个值」。
+    ///
+    /// 断言的是**行为差异**：两种构建类型必须算出**不同**的路径。
+    /// 相同的话，说明某个分支没生效（比如全走了 else）。
+    #[test]
+    fn dev_and_packaged_paths_must_differ() {
+        let r = roots();
+        assert_ne!(
+            r.credentials_env(true),
+            r.credentials_env(false),
+            "⚠️ dev 和打包版算出同一个路径 —— 说明有一条分支是死的"
+        );
     }
 
     /// 真实环境冒烟 —— 开发机 / CI 上 `HOME` 在，应该能正常算出来。

@@ -1533,10 +1533,17 @@ where
 ///
 /// 1. `read` 返回 0（EOF）⇒ 进程退了、写端全关
 /// 2. `read` 报错 ⇒ 管道坏了（进程被杀时常见，**正常**）
-/// 3. `push_output` 返回 `false` ⇒ **表里没这个 id 了**（被 `stop` / `reap` 掉）
+/// 3. `push_output` 返回 `false` ⇒ **表里没这个 id 了**（被 `reap` 清掉，或宿主退出 `close_all`）
 ///
-/// 第 3 条是刻意加的：`process_stop` 之后表里就没那行了，继续读就是白烧
-/// CPU（而且永远塞不进去）。判据：**表说不要了，就别再给它攒东西。**
+/// 第 3 条是刻意加的：**表说不要了，就别再给它攒东西**（继续读就是白烧
+/// CPU，而且永远塞不进去）。
+///
+/// ⚠️ **`process_stop` 不在这条路上**（阶段 ④ 改的）：停掉之后**行还在**
+/// （状态 `Killed`）—— 因为 agent 往往停完还想读最后一段输出。
+/// 所以停一个后台任务靠的是第 1 条（SIGKILL ⇒ 管道 EOF），不是第 3 条。
+///
+/// （旧注释这里写的是「`process_stop` 之后表里就没那行了」—— 在阶段 ④ 之前
+/// 是对的；改完语义没回头改这句，它就成了错误依据。）
 fn daemon_drain(
     pipe: Option<impl std::io::Read + Send + 'static>,
     id: legion_core::processes::ProcessId,
@@ -1794,7 +1801,12 @@ impl BashTool {
             // 和前台一样报真实 shell —— agent 写命令前该知道用哪种语法
             "shellHint": legion_core::platform::shell_hint(),
             // ⭐ 输出**能取了**（阶段 ③）—— 明确告诉它怎么取，否则只会盯着信封发呆
-            "note": "输出用 `process_output` 取（增量，读了就清）。⚠️ 目前还没有停掉它的工具。",
+            //
+            // ⚠️ 旧文案写的是「目前还没有停掉它的工具」—— **那句在阶段 ④ 合入后就是错的**
+            //    （`process_stop` 就躺在隔壁的 `process_tools.rs` 里）。
+            //    改完实现没回头改旧话，它立刻变成**错误依据** ——
+            //    下一个 agent 读到会以为停不了，转而去 `kill` 或者干脆不管。
+            "note": "输出用 `process_output` 取（增量，读了就清）。要停掉它用 `process_stop`。",
             "changed": []
         })
         .to_string()
