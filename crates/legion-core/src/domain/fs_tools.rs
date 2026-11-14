@@ -217,6 +217,9 @@ fn bash() -> ToolDescriptor {
 · ⚠️ `rm -rf *` / `git clean -fdx` / `npm init` **都打在你的家里**，不误伤 legion 本体或别人的房间；但**这不是沙箱**，你仍可 `cd /` —— **别去**，真想碰家外面的东西先问用户
 · ⚠️ **退出码非 0 不是工具失败** —— `grep` 没匹配到 = 1 是**正常结果**，`error` 不会出现，你得自己看 `exitCode` 判断
 · 真正的工具失败只有：超时 / 起不了进程 / cwd 不存在
+· ⭐ **返回里有 `shellHint`** —— 它告诉你这条命令实际由哪个 shell 跑（`bash (/bin/bash)` / `pwsh` / `cmd` …）。
+  **写命令前先看它**：`bash` / `zsh` 写 `export FOO=1`、`cmd` 写 `set FOO=1`、`pwsh` 写 `$env:FOO=1`；
+  管道和引号规则也不同。**别假设是 bash** —— 三个平台的默认值不一样，而且用户可能覆盖。
 · ⚠️ `timeout_secs` 别给超大值 —— 卡住的命令会白占你一整轮；`stdout` 截断到 32KB"#
                 .to_string(),
         ),
@@ -225,7 +228,12 @@ fn bash() -> ToolDescriptor {
             "properties": {
                 "command": {
                     "type": "string",
-                    "description": "要执行的 shell 命令（sh -c 语义，支持管道和重定向）。"
+                    // ⭐ 不写死任何 shell 名（issue #391 的 S1）——
+                    //    描述是静态文本（占固定 token），而真实 shell 是运行时
+                    //    决定的（平台默认 + `LEGION_SHELL_BACKEND` 覆盖）。
+                    //    在描述里断言「就是 sh」= 让工具对自己的行为说谎。
+                    //    真值走返回信封里的 `shellHint`。
+                    "description": "要执行的 shell 命令（支持管道和重定向）。⚠️ 具体语法看返回的 `shellHint` —— 它可能是 bash / zsh / pwsh / cmd，不是固定的 sh。"
                 },
                 "timeout_secs": {
                     "type": "integer",

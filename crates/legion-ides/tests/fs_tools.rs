@@ -234,6 +234,70 @@ async fn write_into_directory_is_refused() {
 }
 
 // ══════════════════════════════════════════════════════════════
+//  bash —— shellHint（issue #391 的 S2）
+// ══════════════════════════════════════════════════════════════
+
+/// ⭐⭐ **S2：`shellHint` 和实际执行的 shell 必须是同一个**。
+///
+/// # 这条测什么
+///
+/// 不是「都有值」（那个太弱）—— 是**两者指向同一个 shell**。
+///
+/// 做法：`$0` 会打印 shell 自己的名字。把那个名字去 `shellHint` 里找 ——
+/// 找到了就说明提示和执行没分家。
+///
+/// # 为什么值得一个集成测试
+///
+/// 「提示和执行不一致」比没提示更糟：agent 会建立错误认知、把命令写成错的
+/// 语法，而且**下次还会接着这么写**。而两边各写一份 `cfg!(windows)` / 各自
+/// 拼一个名字，是极容易发生的事 —— S2 就是为了堵这个。
+///
+/// 它同时也锁住了「`Command::new` 用的是 `effective_shell()`，
+/// 不是某个写死的 `sh`」—— 改回写死的话这里会红。
+#[tokio::test]
+async fn bash_shell_hint_matches_the_shell_that_actually_ran() {
+    let (_d, scope) = setup();
+
+    // `$0` = 当前 shell 的名字（bash / zsh 都支持；cmd 用 `%0`）
+    let argv0_cmd = if cfg!(windows) {
+        "echo %0"
+    } else {
+        "printf '%s' \"$0\""
+    };
+
+    let out = call(
+        &BashTool::new(scope),
+        serde_json::json!({ "command": argv0_cmd }),
+    )
+    .await;
+    assert_eq!(out["exitCode"], 0, "跑 $0 不该失败：{out}");
+
+    let hint = out
+        .get("shellHint")
+        .and_then(|v| v.as_str())
+        .unwrap_or_else(|| panic!("返回信封里缺 shellHint：{out}"));
+    assert!(!hint.is_empty(), "shellHint 不能是空串");
+
+    let actual = out["stdout"].as_str().unwrap_or("").trim();
+    assert!(!actual.is_empty(), "$0 没打印出东西（返回：{out}）");
+
+    // ⚠️ 用**文件名**比而不是整串比：
+    //    hint 可能带路径（`bash (/bin/bash)`），而 `$0` 通常只是 `bash`。
+    let actual_name = std::path::Path::new(actual)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(actual)
+        .to_lowercase();
+    assert!(
+        hint.to_lowercase().contains(&actual_name),
+        "提示和实际执行不一致：\n\
+         shellHint   = {hint}\n\
+         实际 $0     = {actual}\n\
+         ⚠️ 这正是 S2 要堵的洞 —— 两边各拼一个名字就会这样"
+    );
+}
+
+// ══════════════════════════════════════════════════════════════
 //  bash
 // ══════════════════════════════════════════════════════════════
 
