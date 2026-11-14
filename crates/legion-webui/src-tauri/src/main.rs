@@ -1092,7 +1092,119 @@ fn navigates_within_legion(url: &tauri::Url, is_dev: bool) -> bool {
     false
 }
 
+/// Windows release：**分配一个隐藏的 console**（issue #532 —— MCP 子进程弹窗）。
+///
+/// # 现象
+///
+/// release 包启动后，**每个 MCP server 都会弹一个黑色控制台窗口**。
+/// 装几个 server 就弹几个。
+///
+/// # 根因
+///
+/// 本文件第 2 行：`windows_subsystem = "windows"` ⇒ release 包是 **GUI 程序，
+/// 自己没 console**。而 MCP server 大多是 **console 程序**（`npx` / `uvx` / `node`）。
+///
+/// Windows 的规则：**console 子进程没有父 console 可继承时，系统给它新建一个**
+/// —— 而且是**可见的**。于是每个 server 一个窗口。
+///
+/// # ⭐ 为什么**不**给子进程加 `CREATE_NO_WINDOW`（反直觉，重要）
+///
+/// 那是第一反应，但**错**，而且错得很隐蔽：
+///
+/// ```text
+/// app ─┬─ mcp_server （加了 CREATE_NO_WINDOW，没 console）
+///      └─ 它再起的孙进程（uvx → python / npx → node）—— 孙进程**没得继承**
+///         ⇒ 重新弹窗
+/// ```
+///
+/// 而 MCP 的主流形态恰恰是**两层**：`npx some-server` / `uvx some-server`。
+/// 剥掉子进程的 console 只是把弹窗往下推一层，**而且更乱**（你改了子进程，
+/// 但真正弹的是孙进程，ST 在中间看不到因果关系）。
+///
+/// # ⭐ 正确解法：给**自己**配一个隐藏 console
+///
+/// 主进程先 `AllocConsole`（现在整条链有 console 可继承了），
+/// 立即 `SW_HIDE` 把它藏起来。之后：
+///
+/// ```text
+/// app（隐藏 console）─┬─ mcp_server（继承它）─┐
+///                     │                     └─ 孙进程（也继承它）
+///                     └─ 另一个 mcp_server（同理）
+/// ```
+///
+/// 整条链都有 console，**一个窗口都不会弹**。
+///
+/// # 为什么 debug 模式不需要它
+///
+/// debug 包是 `windows_subsystem = "console"` ⇒ 自带一个控制台（开发者开着的那
+/// 个终端）。子进程有东西可继承 ⇒ 本来就不弹。
+/// 这个函数只是把 release 的那个缺失的 console “补上并藏起来”，让两种模式行为一致。
+///
+/// ⚠️ **必须在 `main()` 最开头调**：只要有任何 spawn 发生在它之前，
+/// 那个子进程就已经弹过窗了（弹了不会收回去）。
+///
+/// # ⚠️ 为什么带 `not(debug_assertions)`（比 ides 更窄）
+///
+/// ides 那边是 `#[cfg(windows)]` —— **无条件**调。那样在 debug 模式下：
+///
+/// ```text
+/// tauri dev（带 console）→ AllocConsole 失败（已有 console）
+///                        → GetConsoleWindow() 拿到**开发者那个终端窗口**
+///                        → SW_HIDE 把它藏起来 ⇒ 终端直接消失
+/// ```
+///
+/// 而 debug 模式**本来就不需要这个函数**（自带 console，子进程有得继承）。
+///
+/// ⇒ 用跟第 2 行 `windows_subsystem` **一模一样的判据**：
+///   那两个 `cfg` 表达的是同一件事「这个二进制是不是无声的 GUI 程序」，
+///   写成两种就迟早分叉。
+///
+/// # ⚠️ 为什么判别放在**调用处**用 `cfg!`，不是这里的 `#[cfg]`
+///
+/// 那样写（`#[cfg(all(windows, not(debug_assertions)))]`）会让**整个函数在
+/// debug 构建里消失** —— 而 CI 的 windows job 跑的是 `cargo test` / `clippy`，
+/// **全是 debug**。⇒ **CI 根本不会编译这段代码**。
+///
+/// 那就成了一个盲区：它可能在 Windows 上根本编不过，而 CI 全绿。
+///
+/// ⇒ 函数只按平台门控（`#[cfg(windows)]`，debug 下也编），
+///   「要不要调」在 `main()` 里用运行时的 `cfg!(debug_assertions)` 判。
+///   `cfg!` 在 release 下会被常量折叠，没有运行时开销。
+#[cfg(windows)]
+fn alloc_hidden_console() {
+    use windows::Win32::System::Console::{AllocConsole, GetConsoleWindow};
+    use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+
+    // SAFETY: 两个调用都是进程自己的 console，没有跨线程共享状态。
+    // `AllocConsole` 失败（比如已经有 console）也无所谓 —— 那就本来不会弹窗。
+    unsafe {
+        let _ = AllocConsole();
+        let hwnd = GetConsoleWindow();
+        // ⚠️ 用 `is_invalid()` 而不是 `hwnd.0.is_null()`（ides 那边是后者）——
+        //    两者**完全等价**（前者的实现就是后者），但前者不依赖
+        //    `HWND` 的 `.0` 是裸指针这个**实现细节**。
+        if !hwnd.is_invalid() {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+        }
+    }
+}
+
 fn main() {
+    // ⚠️⚠️ **必须是第一件事** —— 在任何 spawn 之前（issue #532）。
+    //
+    // 它只做一件事：给进程自己配一个**隐藏的** console。
+    // 为什么这是对的解法（而不是给子进程加 `CREATE_NO_WINDOW`）见函数注释。
+    //
+    // ⚠️ **判别用运行时 `cfg!`，不是 `#[cfg]`** —— 理由见函数注释：
+    //    编译期排除会让 CI（跑 debug）完全验不到这段代码。
+    //    条件本身跟第 2 行的 `windows_subsystem` **同一个**（`not(debug_assertions)`）。
+    #[cfg(windows)]
+    {
+        if !cfg!(debug_assertions) {
+            alloc_hidden_console();
+        }
+    }
+
     // ⭐ **日志最先装配** —— 后面每一步（包括持久化层起不来）都该留下证据。
     //
     // 这是 ides 的教训：它把粒度写死成 ERROR，正常跑一个字节都不写，

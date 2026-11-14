@@ -73,3 +73,20 @@ legion-ides = { path = "../../legion-ides" }
 #    `tokio::time::sleep`。加 `full` 会显著拉长编译时间，而我们只需要一个 sleep。
 tokio = { version = "1", features = ["time"] }
 signal-hook = "0.4.6"
+
+# ⭐ Windows 专属：给进程配一个隐藏 console（issue #532 —— MCP 子进程弹窗）
+#
+# 只用两个 feature：
+#   · `Win32_System_Console`   —— `AllocConsole` / `GetConsoleWindow`
+#   · `Win32_UI_WindowsAndMessaging` —— `ShowWindow` / `SW_HIDE`
+#
+# ⚠️ **放 `target` 段** —— Unix 上不需要（那边没有 console 继承这回事），
+#    放普通 `[dependencies]` 会让 mac/Linux 也去解析它。
+#
+# ⚠️ **零新增下载**：`windows 0.62.2` 已在 Cargo.lock（tauri 拉进来的）⇒
+#    在这里升为直接依赖不拉新东西。
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_System_Console",
+    "Win32_UI_WindowsAndMessaging",
+] }
