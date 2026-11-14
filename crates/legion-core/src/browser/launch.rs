@@ -301,9 +301,22 @@ pub(super) fn open(browser: &BrowserSpec, opts: OpenOptions) -> BrowserResult<Op
         }
     }
 
+    // ⭐ 租约必须**活到函数结束**，所以先在外层声明、在 `None` 分支里初始化。
+    //
+    // ⚠️ 不能写成 `None => find_free_port()?.port()` —— 那样租约在这条语句结束
+    //    就 drop 了，端口提前放回去，TOCTOU 的窗口又回来了（等于没修）。
+    //
+    // `opts.cdp_port` 是调用方**显式指定**的 ⇒ 不走分配、不占租约（那是它的责任）。
+    let _port_lease: Option<PortLease>;
     let port = match opts.cdp_port {
-        Some(p) => p,
-        None => find_free_port()?,
+        Some(p) => {
+            _port_lease = None;
+            p
+        }
+        None => {
+            _port_lease = Some(find_free_port()?);
+            _port_lease.as_ref().expect("刚赋的值").port()
+        }
     };
 
     // ⚠️ 独立 profile 是**必需的**（不是洁癖）：
@@ -615,11 +628,80 @@ pub(super) fn close_all_targets(port: u16) -> bool {
 
 // ─────────────────────── 工具 ───────────────────────
 
-/// 找空闲端口（从 9333 起扫）。
-fn find_free_port() -> BrowserResult<u16> {
+/// 进程内「已经分配出去、但真实子进程还没占住」的端口。
+///
+/// ⭐ **它防的是一个 TOCTOU**（#460）：
+///
+/// ```text
+/// T1: bind(9333) 成功 → 释放监听器 → 返回 9333
+///                                    ↑ 这里开始建 profile / spawn / 等浏览器启动
+/// T2:                          bind(9333) 成功（因为 T1 已经释放了）→ 也返回 9333
+/// ```
+///
+/// 两条测试拿到同一个 port ⇒ `registry::take_exited(port)` 按 port 查会拿到
+/// **别人的**子进程 ⇒ `try_wait` 返回 `None` ⇒ 继续傻等 ⇒ 偶发变慢（5.7s 而不是 0.3s）。
+///
+/// ⚠️ 只在本进程内有效：`legion-core` 的 lib 测试和 `tests/cdp.rs` 是**不同进程**，
+/// 各自一份表。跨进程的端口复用是另一个问题（`portfile.rs` / #420 用指纹解决）。
+static PORT_RESERVED: std::sync::Mutex<Option<std::collections::HashSet<u16>>> =
+    std::sync::Mutex::new(None);
+
+/// ⭐ **一个端口租约** —— 拿到它期间，本进程不会把同一个端口再发出去。
+///
+/// ## 为什么是租约（RAII）而不是「用完记得释放」
+///
+/// `open()` 有**多条提前返回路径**（坏目标 / 建 profile 失败 / spawn 失败 /
+/// 等 CDP 超时 / 各种 `?`）。任何一条漏掉释放，那个端口就被永久占掉 ⇒
+/// 跑几十次之后「端口全被占用」。这是纪律挡不住的，只有 `Drop` 挡得住。
+///
+/// ## 什么时候释放才对
+///
+/// `Drop` 时把自己从 [`PORT_RESERVED`] 摘掉。此时真实状态已经确定：
+///
+/// | `open` 结果 | 端口实况 | 摘掉之后 |
+/// |---|---|---|
+/// | 成功 | 浏览器正占着 | 下次 `bind` 会失败 ⇒ 不会重复分配 ✅ |
+/// | 失败 | 空着 | 下次可以复用 ✅ |
+///
+/// ⇒ 两种情况都对，所以「作用域结束就释放」是安全且充分的。
+pub(crate) struct PortLease(u16);
+
+impl PortLease {
+    /// 端口号。
+    pub(crate) fn port(&self) -> u16 {
+        self.0
+    }
+}
+
+impl Drop for PortLease {
+    fn drop(&mut self) {
+        if let Ok(mut g) = PORT_RESERVED.lock() {
+            if let Some(set) = g.as_mut() {
+                set.remove(&self.0);
+            }
+        }
+    }
+}
+
+/// 找空闲端口（从 9333 起扫），**并在返回前把它标记为已分配**。
+///
+/// ⚠️ 返回的是 [`PortLease`] 不是 `u16` —— 租约活着期间这个端口不会被发第二次。
+/// 调用方**必须让它活到子进程真正占住端口**（`open()` 里就是整个函数体）。
+fn find_free_port() -> BrowserResult<PortLease> {
+    // 整个「找 + 标记」在同一把锁里完成，否则两个线程还是可能都看到「没被标记」。
+    let mut guard = PORT_RESERVED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let set = guard.get_or_insert_with(std::collections::HashSet::new);
+
     for port in PORT_RANGE_START..PORT_RANGE_END {
+        if set.contains(&port) {
+            // 已发出去、子进程还没起来 ⇒ 跳过。**这就是 TOCTOU 的那一刀。**
+            continue;
+        }
         if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
-            return Ok(port);
+            set.insert(port);
+            return Ok(PortLease(port));
         }
     }
     Err(BrowserError::Launch(format!(
@@ -710,6 +792,101 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).expect("建临时目录");
         d
+    }
+
+    // ═══════════════════════════════════════════════════════════════
+    // #460：端口分配的 TOCTOU（2026-11-14）
+    // ═══════════════════════════════════════════════════════════════
+
+    /// 🔴 **并发要端口会拿到同一个** ⇒ 这是 #460 那个 flaky 的根因。
+    ///
+    /// ## 机理（比 issue 里写的「抢 9333」更具体）
+    ///
+    /// `find_free_port` 原来是：
+    ///
+    /// ```rust,ignore
+    /// if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+    ///     return Ok(port);        // ← 临时值在这里 drop，监听器立刻没了
+    /// }
+    /// ```
+    ///
+    /// ⇒ 从「bind 成功」到「子进程真的 bind 上」之间有**几十毫秒空窗**
+    /// （要建 profile 目录、拼 args、spawn、浏览器启动）。
+    /// 另一个线程在这段时间里 bind 同一个端口，**照样成功**。
+    ///
+    /// ## 为什么用 `Barrier` 而不是直接起 8 个线程
+    ///
+    /// 这是**竞态**，不是确定性 bug：线程起得有先后，窗口就错开了。
+    /// `Barrier` 把它们卡在同一条起跑线上，窗口重合度最大。
+    ///
+    /// ## 为什么要 `sleep(30ms)` 再还端口
+    ///
+    /// 真实场景里，「拿到端口」到「浏览器真的 bind 上」之间要建 profile、拼 args、
+    /// spawn、等启动 —— **几十毫秒**。这段窗口正是 TOCTOU 的发生地。
+    /// 不在这里 sleep，测试就只测了「连续两次调用」而不是「并发持有期间」，
+    /// 修没修都是绿的（假绿）。
+    ///
+    /// ⚠️ 租约在**线程结束**时 drop（`lease` 是局部变量），所以它在 sleep 期间
+    /// 一直有效 —— 这正是要验的行为。
+    #[test]
+    fn find_free_port_并发调用会拿到同一个端口() {
+        use std::sync::{Arc, Barrier};
+
+        const N: usize = 8;
+        // 多来几轮：单轮的窗口重合是概率事件
+        const ROUNDS: usize = 5;
+
+        for round in 0..ROUNDS {
+            let barrier = Arc::new(Barrier::new(N));
+            let handles: Vec<_> = (0..N)
+                .map(|_| {
+                    let b = Arc::clone(&barrier);
+                    std::thread::spawn(move || {
+                        b.wait(); // 同时起跑，把空窗撑到最大重合
+                        let lease = super::find_free_port().expect("要一个端口");
+                        let port = lease.port();
+                        // 模拟「拿到端口 → 浏览器真正 bind」的窗口
+                        std::thread::sleep(Duration::from_millis(30));
+                        // lease 在这里 drop（真实场景里是 open() 结束）
+                        port
+                    })
+                })
+                .collect();
+
+            let mut ports: Vec<u16> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+            let total = ports.len();
+            ports.sort_unstable();
+            ports.dedup();
+
+            assert_eq!(
+                ports.len(),
+                total,
+                "第 {round} 轮：**拿到重复端口** {ports:?} ⇒ `find_free_port` 有 TOCTOU \
+                 （bind 成功后立刻 drop，「返回」到「真正 bind」之间别的线程能抢到同一个）。\n\
+                 这正是 #460 里 `启动即退出_立刻报错` 偶发变慢的根因：\
+                 两条测试拿到同一个 port ⇒ `take_exited(port)` 按 port 查会拿到**别人的**子进程。"
+            );
+        }
+    }
+
+    /// ⭐ **租约 drop 之后端口必须能再发出去**（否则 100 个端口用完就废了）。
+    ///
+    /// 这条防的是「修 TOCTOU 修过头」：把端口永久占住，跑几十次就
+    /// 「端口全被占用」。`open()` 有多条提前返回路径，靠纪律释放不住，
+    /// 所以必须是 `Drop` —— 这条测试就是验 `Drop` 真的在起作用。
+    #[test]
+    fn 租约_drop_之后端口能再分配() {
+        let p1 = {
+            let lease = super::find_free_port().expect("第一次要端口");
+            lease.port()
+        }; // lease 在这里 drop ⇒ 端口被放回
+
+        let lease2 = super::find_free_port().expect("第二次要端口");
+        assert_eq!(
+            lease2.port(),
+            p1,
+            "端口 drop 之后应当能被重新分配 —— 否则跑几十次就『全被占用』"
+        );
     }
 
     /// 造一个「假浏览器」：行为由脚本决定（真 spawn，不是 mock）。
