@@ -1091,6 +1091,15 @@ function mockMcpView(e: MockMcpEntry): McpServerView {
      * 判据：形状错了接真数据那天要重写 UI；值错了没人看得出来。
      */
     cost: ready ? mockCostOf(tools) : null,
+    /*
+     * 快通道（`npm run dev`）里所有 server 都当作「有配置文件」——
+     * 夹具里它们本来就是人加进来的。
+     *
+     * ⚠️ 真实现靠 `~/.legion/mcp/<id>.toml` 存不存在来判，
+     * 界面行为（过滤掉内置的）在真机上才验得到。
+     */
+    configPresent: true,
+    endpoint: "npx -y @mock/mcp-server",
   };
 }
 

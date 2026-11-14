@@ -5,7 +5,7 @@
  *
  * 筛选 / 搜索 / 格式化 / 成本分档全在 `./model.ts`（有单测）。
  * 这里只做三件事：
- * 1. 从数据源取数（发现：官方 registry 真源 / 已安装：mock-installed）
+ * 1. 从数据源取数（发现：官方 registry 真源 / 已安装：真 IPC `listMcpServers`）
  * 2. 把结果塞进 `$state`
  * 3. 记住「用户在看哪个视图 / 展开了谁」—— **组件卸载会丢 `$state`，所以必须在 store 里**
  *
@@ -15,7 +15,7 @@
  * |---|---|---|
  * | 发现 | `OfficialRegistrySource`（真网络）| ✅ P4 |
  * | 发现（离线）| `FakeHubSource`，`?hub=fake` 切 | ✅ |
- * | 已安装 | `mock-installed.ts` | ⚠️ **仍是 mock** |
+ * | 已安装 | IPC `listMcpServers`（真数据）| ✅ S3（2026-11-14）|
  * | 订阅 | `mock-sources.ts` | ⚠️ **仍是 mock**（P2 的 IPC 有了，没接） |
  *
  * ⚠️ **两处仍是 mock 的，接上时都只动这个文件** —— 组件不认识具体数据源。
@@ -25,9 +25,9 @@ import type { HubEntry } from "./hub/types";
 import { FakeHubSource } from "./hub/fake-source";
 import { OfficialRegistrySource } from "./hub/official-source";
 import type { HubSource } from "./hub/source";
-import type { InstalledServer } from "./mock-installed";
-import { FAKE_INSTALLED } from "./mock-installed";
-import { ALL_SOURCES } from "./model";
+import type { McpServerView } from "$lib/ipc/contract";
+import { ipc } from "$lib/ipc";
+import { ALL_SOURCES, groupByOwner } from "./model";
 
 /** 三个视图 —— 内容区头部的切换 */
 export type McpView = "hub" | "installed" | "subs";
@@ -47,8 +47,20 @@ function createMcpStore() {
   let search = $state("");
   let sourceFilter = $state<string>(ALL_SOURCES);
 
-  /** 已安装 —— 目前是 mock，接 IPC 后换成真数据 */
-  let installed = $state<InstalledServer[]>(FAKE_INSTALLED);
+  /**
+   * ⭐ **已安装 = 后端注册表里的全部 server**（#473 / S3，2026-11-14 接真数据）。
+   *
+   * ## ⚠️ 这里**不**过滤 `configPresent: false` 的
+   *
+   * 过滤是**界面的事**（`installedVisible` 那个 derived）。原因：
+   * 调试时想知道「注册表里到底有什么」，而界面只想让人看见有配置文件的。
+   * 两件事分开，谁都不会被另一方的需求带偏。
+   */
+  let installed = $state<McpServerView[]>([]);
+
+  /** 已安装的加载状态 —— 跟发现那边分开（两个 tab 各自独立刷新） */
+  let installedLoading = $state(false);
+  let installedError = $state<string | null>(null);
 
   /** 展开的是哪个 server（一行） */
   let expandedId = $state<string | null>(null);
@@ -62,7 +74,7 @@ function createMcpStore() {
   let installTarget = $state<HubEntry | null>(null);
 
   /** 设置弹层里正在改的 server（`null` = 没打开） */
-  let settingsTarget = $state<InstalledServer | null>(null);
+  let settingsTarget = $state<McpServerView | null>(null);
 
   /**
    * ⭐ **默认用官方 registry 真源**（{}P4）。
@@ -81,6 +93,32 @@ function createMcpStore() {
   let nextCursor = $state<string | null>(null);
   /** 正在加载下一页（跟首次加载分开 —— 界面上是「显示更多」按钮转圈，不是整页骨架） */
   let loadingMore = $state(false);
+
+  /**
+   * ⭐ **拉已安装**（#473 / S3）—— 从真 IPC 拿，不再是 mock。
+   *
+   * ## 为什么「有配置文件的」要在这里算两次
+   *
+   * `installedVisible` 过滤掉 `configPresent: false`（内置的，煊定的：
+   * 「无法开关，也不需要被用户知道」）。但 `installed` 本身保留全量 ——
+   * 那是注册表的真相，调试和「为什么 stopwatch 不在列表里」都要能查。
+   */
+  async function loadInstalled() {
+    if (installedLoading) return;
+    installedLoading = true;
+    installedError = null;
+    try {
+      installed = await ipc.call("listMcpServers", {});
+    } catch (e) {
+      /**
+       * ⚠️ 失败**不静默吞、不假装成空列表** —— 那会让人以为「一个都没装」。
+       * `installed` 保持上一次的值，界面靠 `installedError` 标「这是旧的」。
+       */
+      installedError = e instanceof Error ? e.message : String(e);
+    } finally {
+      installedLoading = false;
+    }
+  }
 
   /**
    * 拉发现数据。
@@ -166,7 +204,7 @@ function createMcpStore() {
     installTarget = null;
   }
 
-  function openSettings(server: InstalledServer) {
+  function openSettings(server: McpServerView) {
     settingsTarget = server;
   }
 
@@ -212,6 +250,31 @@ function createMcpStore() {
     get installed() {
       return installed;
     },
+    /**
+     * ⭐ **按 owner 分好组的已安装列表** —— 界面直接渲染这个。
+     *
+     * ⚠️ 它**过滤掉了 `configPresent: false`**（内置的）。
+     * `installed` 保留全量，两者都要能拿到。
+     */
+    get installedGroups() {
+      return groupByOwner(installed);
+    },
+    /**
+     * 界面上真能看到的那些（展平分组）—— tab 计数、总账都用它。
+     *
+     * ⚠️ **不要在外面写 `installed.filter(s => s.configPresent)`** ——
+     * 那就是把「哪个该显示」的规则抄第二份，迟早两边不一致。
+     * 规则只在 `groupByOwner` 里。
+     */
+    get installedVisible() {
+      return groupByOwner(installed).flatMap((g) => g.servers);
+    },
+    get installedLoading() {
+      return installedLoading;
+    },
+    get installedError() {
+      return installedError;
+    },
     get expandedId() {
       return expandedId;
     },
@@ -223,6 +286,7 @@ function createMcpStore() {
     },
     loadHub,
     loadMore,
+    loadInstalled,
     setView,
     setSearch,
     setSourceFilter,

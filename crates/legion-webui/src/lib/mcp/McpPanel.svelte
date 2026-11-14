@@ -19,7 +19,7 @@
    * ## ⚠️ 数据是临时的
    *
    * 前端 IPC 还没有 mcp 命令。发现用 `FakeHubSource`（换真源时前端一行不用改），
-   * 已安装用 `mock-installed.ts`（形状对齐 Rust `ServerCapability`）。
+   * 已安装走真 IPC（`McpServerView`），不再有 mock。
    */
   import { onMount } from "svelte";
 
@@ -43,7 +43,9 @@
 
   /** tab 上的计数 —— ⚠️ 只给「有意义的」两栏加，发现那栏计数会一直变（搜索/筛选） */
   function viewCount(v: McpView): number | null {
-    if (v === "installed") return mcpStore.installed.length;
+    // ⚠️ 用 `installedVisible` 不是 `installed` —— 后者含内置的（stopwatch / demo），
+    //    那些不出现在列表里，计数带它们就是「说 10 个只显示 8 个」。
+    if (v === "installed") return mcpStore.installedVisible.length;
     if (v === "subs") return FAKE_SOURCES.length;
     return null;
   }
@@ -58,6 +60,17 @@
     if (mcpStore.hubEntries.length === 0) {
       void mcpStore.loadHub();
     }
+    /*
+     * ⭐ **已安装也要在挂载时拉**（#473 / S3）。
+     *
+     * ⚠️ 这一步我之前漏了 —— `loadInstalled()` 写好了、没人调，
+     * 界面就一直是「已安装 0」（初始值是空数组）。
+     * **「函数存在」≠「它会被调」** —— 跟前面几次撞的“代码有、数据没到”同一个形状。
+     *
+     * 为什么不放在「切到已安装 tab 时」再拉：
+     * tab 上的数字（`已安装 N`）也得是真数 —— 否则就是现在那个假的 「3」。
+     */
+    void mcpStore.loadInstalled();
   });
 </script>
 

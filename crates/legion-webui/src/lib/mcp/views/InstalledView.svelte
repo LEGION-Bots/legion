@@ -29,11 +29,17 @@
     totalEnabledCost,
     windowShare,
   } from "../model";
-  import { breakdown } from "../mock-installed";
-  import type { InstalledServer } from "../mock-installed";
+  import { breakdown, groupByOwner } from "../model";
 
-  let total = $derived(totalEnabledCost(mcpStore.installed));
-  let share = $derived(dominantShare(mcpStore.installed));
+  /*
+   * ⚠️ 总账算的是**界面上真能看到的那些**（`installedGroups` 已过滤掉内置的）。
+   *
+   * 用 `installed` 算会把 stopwatch 也算进「全平台总代价」——
+   * 而它根本不在这张列表里，数字就对不上了。
+   */
+  let visible = $derived(mcpStore.installedVisible);
+  let total = $derived(totalEnabledCost(visible));
+  let share = $derived(dominantShare(visible));
   let win = $derived(windowShare(total));
 
   /** 成本着色档位 → class（只影响颜色，不是「危险等级」） */
@@ -53,9 +59,26 @@
 </div>
 
 <div class="list">
-  {#each mcpStore.installed as s (s.id)}
-    {@const open = mcpStore.expandedId === s.id}
-    {@const bd = s.cost ? breakdown(s.cost) : null}
+  {#each mcpStore.installedGroups as g (g.owner ?? "__public__")}
+    <!--
+      ⭐ **owner 分组**（#473 / S3）—— 界面唯一的归属呈现。
+
+      `g.owner` 是「这份配置住在谁的目录里」：`null` = 公共。
+      `configPresent: false` 的（stopwatch / demo）已经在 `groupByOwner` 里滤掉了。
+    -->
+    <div class="grp">
+      <div class="grp-head">
+        <span class="grp-name">{g.owner ?? t().mcp.publicGroup}</span>
+        <span class="grp-cnt">{t().mcp.serverCount(g.servers.length)}</span>
+        <span class="grp-path">
+          {g.owner ? t().mcp.agentPath(g.owner) : t().mcp.publicPath}
+        </span>
+        <span class="grp-line"></span>
+      </div>
+
+      {#each g.servers as s (s.id)}
+        {@const open = mcpStore.expandedId === s.id}
+        {@const bd = s.cost ? breakdown(s.cost) : null}
     <div class="srv" class:open class:off={!s.enabled}>
       <button class="row" onclick={() => mcpStore.toggleExpanded(s.id)}>
         <span class="nm">
@@ -66,14 +89,11 @@
           {:else}
             <span class="cnt">{t().mcp.disabled}</span>
           {/if}
-          {#if s.builtin}
-            <span class="bdg">builtin</span>
-          {/if}
         </span>
 
         {#if s.cost}
-          <span class="cost {lvl(s.cost.tools_tokens_est)}">
-            {formatTokens(s.cost.tools_tokens_est)}<span class="u"> tok</span>
+          <span class="cost {lvl(s.cost.toolsTokensEst)}">
+            {formatTokens(s.cost.toolsTokensEst)}<span class="u"> tok</span>
           </span>
         {:else}
           <!-- ⚠️ 停用时是 `—` 不是 `0`：`0` 和「不知道」是两件事 -->
@@ -94,7 +114,7 @@
             <div class="bd">
               <div class="bd-lbl">
                 <span>{t().mcp.serverCost}</span>
-                <b>{formatTokens(s.cost.tools_tokens_est)}</b>
+                <b>{formatTokens(s.cost.toolsTokensEst)}</b>
               </div>
               <div class="bar">
                 <i class="b-name" style="width:{p.name}%"></i>
@@ -117,25 +137,25 @@
 
           <!-- 工具列表（只列最贵的几条 + 余量，避免几百行撑爆面板） -->
           {#if s.cost}
-            {#each s.cost.per_tool.slice(0, 5) as t2 (t2.name)}
+            {#each s.cost.perTool.slice(0, 5) as t2 (t2.name)}
               <div class="tool">
                 <span class="t-main">
                   <span class="t-nm">{t2.name}</span>
                   <span class="t-chars">
-                    {t().mcp.toolChars(t2.description_chars, t2.schema_chars)}
+                    {t().mcp.toolChars(t2.descriptionChars, t2.schemaChars)}
                   </span>
                 </span>
                 <span class="t-cost">
                   {formatTokens(
-                    t2.name_tokens_est + t2.description_tokens_est + t2.schema_tokens_est,
+                    t2.nameTokensEst + t2.descriptionTokensEst + t2.schemaTokensEst,
                   )}
                 </span>
                 <input class="tg" type="checkbox" checked aria-label={t2.name} />
               </div>
             {/each}
-            {#if s.cost.per_tool.length > 5}
+            {#if s.cost.perTool.length > 5}
               <div class="tool more">
-                {t().mcp.moreTools(s.cost.per_tool.length - 5)}
+                {t().mcp.moreTools(s.cost.perTool.length - 5)}
               </div>
             {/if}
 
@@ -152,6 +172,8 @@
           </div>
         </div>
       {/if}
+      </div>
+      {/each}
     </div>
   {/each}
 </div>
@@ -192,7 +214,51 @@
   .list {
     display: flex;
     flex-direction: column;
+    gap: var(--sp-4);
+  }
+
+  /* ── owner 分组 ──
+     ⚠️ 路径用 --text-4 不是 --text-5：后者在这个底色上几乎看不见
+        （设计稿上踩过一次，别再来一次）。 */
+  .grp {
+    display: flex;
+    flex-direction: column;
     gap: var(--sp-2);
+  }
+
+  .grp-head {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    padding: 0 2px;
+  }
+
+  .grp-name {
+    font-size: var(--fs-caption);
+    font-weight: 600;
+    color: var(--text-2);
+  }
+
+  .grp-cnt {
+    font-size: var(--fs-micro);
+    color: var(--text-4);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .grp-path {
+    font-family: var(--mono, ui-monospace);
+    font-size: var(--fs-micro);
+    color: var(--text-4);
+    padding: 1px 6px;
+    border-radius: var(--r-xs, 4px);
+    background: var(--sunken);
+  }
+
+  .grp-line {
+    flex: 1;
+    height: 1px;
+    min-width: 20px;
+    background: var(--border);
   }
 
   .srv {

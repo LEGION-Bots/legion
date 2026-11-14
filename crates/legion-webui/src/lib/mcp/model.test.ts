@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 
 import type { HubEntry } from "./hub/types";
-import type { CostBreakdown } from "./mock-installed";
+import type { CostBreakdown } from "./model";
 import {
   ALL_SOURCES,
+  groupByOwner,
   breakdownPercent,
   costLevel,
   countBySource,
@@ -169,7 +170,7 @@ describe("breakdownPercent", () => {
 /* ── 总账 ───────────────────────────────────────────────── */
 
 describe("totalEnabledCost", () => {
-  const cost = (n: number) => ({ tools_tokens_est: n, per_tool: [] });
+  const cost = (n: number) => ({ toolsTokensEst: n, perTool: [] });
 
   it("只算 enabled 的", () => {
     const servers = [
@@ -194,7 +195,7 @@ describe("totalEnabledCost", () => {
 });
 
 describe("dominantShare", () => {
-  const cost = (n: number) => ({ tools_tokens_est: n, per_tool: [] });
+  const cost = (n: number) => ({ toolsTokensEst: n, perTool: [] });
 
   it("一条独大时接近 100", () => {
     const servers = [
@@ -250,5 +251,80 @@ describe("installKind", () => {
     expect(installKind(pkg("pypi"))).toBe("pypi");
     expect(installKind(pkg("oci"))).toBe("oci");
     expect(installKind(pkg("something-else"))).toBe("package");
+  });
+});
+
+/* ══════════════════════════════════════════════════════════
+   ⭐ owner 分组（#473 / S3）
+   ══════════════════════════════════════════════════════════ */
+
+describe("groupByOwner", () => {
+  type View = Parameters<typeof groupByOwner>[0][number];
+
+  /** 造一条最小的 view —— 只填这个函数真的会看的字段 */
+  const v = (id: string, owner: string | null, present = true): View =>
+    ({
+      id,
+      name: id,
+      owner: owner ?? undefined,
+      enabled: true,
+      status: "stopped",
+      tools: [],
+      uiResources: [],
+      cost: null,
+      configPresent: present,
+      endpoint: "",
+    }) as View;
+
+  it("公共（owner 为 null）排在最前", () => {
+    const groups = groupByOwner([v("t2.gitea", "t2"), v("gitea", null)]);
+    expect(groups[0].owner).toBeNull();
+    expect(groups[0].servers.map((s) => s.id)).toEqual(["gitea"]);
+  });
+
+  it("其余按 owner 名字母序（不按工具数、不按成本）", () => {
+    const groups = groupByOwner([
+      v("t3.gitea", "t3"),
+      v("adai.gitea", "adai"),
+      v("t1.gitea", "t1"),
+    ]);
+    expect(groups.map((g) => g.owner)).toEqual(["adai", "t1", "t3"]);
+  });
+
+  it("同一个 owner 的多条归到一组，组内保持原顺序", () => {
+    const groups = groupByOwner([
+      v("t1.alpha", "t1"),
+      v("t1.beta", "t1"),
+      v("gitea", null),
+    ]);
+    const t1 = groups.find((g) => g.owner === "t1")!;
+    expect(t1.servers.map((s) => s.id)).toEqual(["t1.alpha", "t1.beta"]);
+  });
+
+  it("⭐⭐ configPresent 为 false 的不出现在分组里（内置的）", () => {
+    // 这条守的就是煊那句：「stopwatch / demo 属于内置的，不需要被用户知道」
+    const groups = groupByOwner([
+      v("gitea", null),
+      v("stopwatch", null, false),
+      v("demo", null, false),
+    ]);
+    const ids = groups.flatMap((g) => g.servers.map((s) => s.id));
+    expect(ids).toEqual(["gitea"]);
+    expect(ids).not.toContain("stopwatch");
+    expect(ids).not.toContain("demo");
+  });
+
+  it("全都被过滤掉时返回空数组（不是返回一组空的）", () => {
+    expect(groupByOwner([v("stopwatch", null, false)])).toEqual([]);
+  });
+
+  it("空输入 ⇒ 空输出", () => {
+    expect(groupByOwner([])).toEqual([]);
+  });
+
+  it("过滤后某组没了就不出现那个组", () => {
+    // t2 唯一那条是内置的 ⇒ 整个 t2 组不该出现
+    const groups = groupByOwner([v("gitea", null), v("t2.x", "t2", false)]);
+    expect(groups.map((g) => g.owner)).toEqual([null]);
   });
 });

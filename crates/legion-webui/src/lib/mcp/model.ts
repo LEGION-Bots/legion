@@ -9,7 +9,7 @@
  */
 
 import type { HubEntry } from "./hub/types";
-import type { CostBreakdown, McpCost } from "./mock-installed";
+import type { McpCost, McpServerView } from "$lib/ipc/contract";
 
 /* ══════════════════════════════════════════════════════════
    来源筛选
@@ -77,6 +77,101 @@ export function searchEntries(entries: HubEntry[], query: string): HubEntry[] {
  * ⚠️ **别四舍五入到整数** —— `88k` 和 `88.1k` 对「要不要细看」这个判断没差别，
  * 但 `1.5k` 和 `2k` 有（后者看起来是前者的 1.3 倍，实际只差 0.5）。
  */
+/* ══════════════════════════════════════════════════════════
+   成本构成
+   ══════════════════════════════════════════════════════════ */
+
+/**
+ * 成本的四个来源 —— 给界面画堆叠条。
+ *
+ * ⚠️ `jsonOverhead` 是**差额**，不是独立测量值：
+ * `toolsTokensEst - (name + description + schema)`。实测差 12–17%（JSON 结构开销：
+ * 引号、花括号、N 次重复的 `"name"`）。不单独显示，人会以为「三块加起来应该等于总数」。
+ */
+export interface CostBreakdown {
+  name: number;
+  description: number;
+  schema: number;
+  jsonOverhead: number;
+}
+
+/**
+ * 从 `McpCost` 拆出四块。
+ *
+ * ⚠️ 字段名是 **camelCase** —— Rust 侧 `#[serde(rename_all = "camelCase")]`。
+ * 之前那份 mock 用的是 `snake_case`（对齐更早的 Rust 形状），接真数据时整批改过来。
+ * 这正是 mock 注释自己警告过的：「形状错了，接真数据那天整块 UI 要重写」。
+ */
+export function breakdown(cost: McpCost): CostBreakdown {
+  const name = cost.perTool.reduce((a, t) => a + t.nameTokensEst, 0);
+  const description = cost.perTool.reduce((a, t) => a + t.descriptionTokensEst, 0);
+  const schema = cost.perTool.reduce((a, t) => a + t.schemaTokensEst, 0);
+  return {
+    name,
+    description,
+    schema,
+    jsonOverhead: Math.max(0, cost.toolsTokensEst - (name + description + schema)),
+  };
+}
+
+/* ══════════════════════════════════════════════════════════
+   ⭐ owner 分组（#473 / S3）
+   ══════════════════════════════════════════════════════════ */
+
+/** 一组「同一个 owner 的 server」 */
+export interface OwnerGroup {
+  /** `null` = 公共（`~/.legion/mcp/`） */
+  owner: string | null;
+  servers: McpServerView[];
+}
+
+/**
+ * ⭐⭐ **把已安装的按 owner 分组** —— 界面唯一的归属呈现方式。
+ *
+ * ## 判据（煊 2026-11-14）
+ *
+ * > hub 只显示「**这份配置在哪些目录里有**」。
+ *
+ * ⇒ `owner` 就是唯一的分组轴。**没有第二轴**（attach 不做：那是 agent 自己的事）。
+ *
+ * ## ⚠️ 这里过滤掉 `configPresent: false`
+ *
+ * 内置的（`stopwatch` / `demo`）没有配置文件、无法开关，
+ * 「不需要被用户知道」。它们留在 store 的 `installed` 里（调试要看），
+ * 但**不进这个函数的输出**。
+ *
+ * ## 排序
+ *
+ * **公共在最前**（那是所有人共享的、最常看的），然后按 owner 名字母序。
+ * 组内保持后端给的顺序（它自己按 id 排好了）。
+ *
+ * ⚠️ 不按「工具多少」或「成本」排 —— 那会让列表在 server 起停之间跳来跳去，
+ * 每次刷新都找不到上次看的那一行。
+ */
+export function groupByOwner(servers: McpServerView[]): OwnerGroup[] {
+  const map = new Map<string | null, McpServerView[]>();
+  for (const s of servers) {
+    if (!s.configPresent) continue;
+    const key = s.owner ?? null;
+    const arr = map.get(key);
+    if (arr) arr.push(s);
+    else map.set(key, [s]);
+  }
+
+  const groups: OwnerGroup[] = [...map.entries()].map(([owner, servers]) => ({
+    owner,
+    servers,
+  }));
+
+  // 公共（null）排最前，其余按名字
+  groups.sort((a, b) => {
+    if (a.owner === null) return -1;
+    if (b.owner === null) return 1;
+    return a.owner.localeCompare(b.owner);
+  });
+  return groups;
+}
+
 export function formatTokens(n: number): string {
   if (!Number.isFinite(n) || n < 0) return "—";
   if (n < 1000) return String(Math.round(n));
@@ -147,7 +242,7 @@ export function totalEnabledCost(
 ): number {
   let sum = 0;
   for (const s of servers) {
-    if (s.enabled && s.cost) sum += s.cost.tools_tokens_est;
+    if (s.enabled && s.cost) sum += s.cost.toolsTokensEst;
   }
   return sum;
 }
@@ -163,7 +258,7 @@ export function dominantShare(
   const enabled = servers.filter((s) => s.enabled && s.cost);
   const total = totalEnabledCost(servers);
   if (total <= 0 || enabled.length === 0) return 0;
-  const max = Math.max(...enabled.map((s) => s.cost?.tools_tokens_est ?? 0));
+  const max = Math.max(...enabled.map((s) => s.cost?.toolsTokensEst ?? 0));
   return (max / total) * 100;
 }
 

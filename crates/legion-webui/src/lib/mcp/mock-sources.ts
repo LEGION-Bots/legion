@@ -4,7 +4,7 @@
  * ## ⚠️ 为什么单独一个文件
  *
  * 里面是**假数据**（源的名字、上次拉取时间、错误原因），不是 UI 文案。
- * 跟 `mock-installed.ts` / `lib/todo/mock.ts` 同性质 ⇒ 登记进
+ * 跟 `lib/todo/mock.ts` 同性质 ⇒ 登记进
  * `scripts/check-i18n.mjs` 的 `EXEMPT_FILES`。
  *
  * 放在 `.svelte` 里就没法豁免（组件里其余文案是真 UI），
