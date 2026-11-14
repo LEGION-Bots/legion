@@ -979,13 +979,20 @@ mod tests {
     use super::*;
     use std::fs;
 
-    /// 每个测试用独立目录（并行跑不打架）。
-    fn tmpdir(tag: &str) -> PathBuf {
-        let d =
-            std::env::temp_dir().join(format!("legion-mcp-loader-{tag}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
-        fs::create_dir_all(&d).unwrap();
-        d
+    /// 每个测试用独立目录 —— 见 [`crate::test_support::TestDir`]（issue #339）。
+    ///
+    /// ## ⚠️ 原来这里写着「并行跑不打架」，那句话是**错的**
+    ///
+    /// 旧实现靠 `{tag}-{pid}` 保证唯一：pid 相同（同一个测试进程里并行跑），
+    /// tag 全靠写测试的人记得起不重名。#319 就是这么撞的 —— 两处**碰巧**
+    /// 用了同一个格式串，谁都没违规，但它们互相踩。
+    ///
+    /// 现在唯一性由**随机后缀**保证（结构），tag 只留可读性 ——
+    /// 所以**两个测试就算用同一个 tag 也不会打架**。
+    ///
+    /// ⚠️ `TestDir` 实现 `Deref<Target = Path>` ⇒ 37 个调用点写法不变。
+    fn tmpdir(tag: &str) -> crate::test_support::TestDir {
+        crate::test_support::TestDir::new(&format!("legion-mcp-loader-{tag}-"))
     }
 
     fn write(dir: &Path, name: &str, body: &str) {
@@ -1369,9 +1376,14 @@ command = "echo"
     /// ⚠️ 目录不存在 ⇒ 建空目录，不报错
     #[test]
     fn 目录不存在时建空目录() {
-        let d =
-            std::env::temp_dir().join(format!("legion-mcp-loader-create-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
+        // 这条测试**要**一个不存在的目录。`TestDir` 自己创建时就是存在的，
+        // 所以取它的一个**子路径**：父目录在、`nested` 不在 ⇒ 语义不变，
+        // 而且整棵树仍归 `holder` 管（drop 时清掉）。
+        //
+        // ⚠️ 原来这里是 `temp_dir().join(format!("...-create-{pid}"))` +
+        //    `remove_dir_all`，跑完**从不清理** —— 实测这处一直在堆。
+        let holder = tmpdir("create");
+        let d = holder.join("nested-not-yet");
         assert!(!d.exists());
 
         let mut m = McpManager::new();

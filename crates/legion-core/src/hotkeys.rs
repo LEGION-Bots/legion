@@ -85,12 +85,29 @@ mod tests {
     use super::*;
 
     /// 每个测试用独立临时目录 —— ⚠️ 绝不能碰真实的 `~/.legion`
-    fn tmp_root(tag: &str) -> PathBuf {
-        let d =
-            std::env::temp_dir().join(format!("legion-hotkeys-test-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).expect("建测试目录");
-        d
+    ///
+    /// ## 为什么返回 `TempDir` 而不是 `PathBuf`（issue #339）
+    ///
+    /// 原来的写法：
+    ///
+    /// ```rust,ignore
+    /// temp_dir().join(format!("legion-hotkeys-test-{tag}-{}", process::id()))
+    /// // 然后 remove_dir_all + create_dir_all
+    /// ```
+    ///
+    /// 唯一性靠 **`{tag}-{pid}`** ⇒ 全靠「人记得每次起不重名的 tag」。
+    /// #319 就是两处**碰巧**用了同一个格式串撞出来的（#331 用 TempDir 修了那一处）。
+    ///
+    /// 而且 `remove_dir_all` 之后到 `create_dir_all` 之间有个**空窗**：
+    /// 那一瞬间目录不存在，并行的另一个用同名目录的测试会在那儿翻车。
+    ///
+    /// ⇒ `TempDir` 一个动作解决三件事：**随机后缀（结构保证唯一）+ 立即建好（无空窗）+
+    /// drop 自动删（不再堆 `%TEMP%`）**。
+    ///
+    /// ⚠️ 返回值 [`TestDir`] 实现了 `Deref<Target = Path>` ⇒ 调用点的
+    /// `&root` / `root.join(..)` **写法完全不用改**。
+    fn tmp_root(tag: &str) -> crate::test_support::TestDir {
+        crate::test_support::TestDir::new(&format!("legion-hotkeys-{tag}-"))
     }
 
     fn sample() -> Bindings {
@@ -134,7 +151,13 @@ mod tests {
 
     #[test]
     fn 目录不存在时保存会自己建() {
-        let root = tmp_root("mkdir").join("nested").join("deeper");
+        // ⚠️ **必须先绑定 holder，不能写成 `tmp_root("mkdir").join(..)`**
+        //
+        // 那样的临时值在这条语句结束时就被 drop ⇒ 守卫过期 ⇒ 后面 `save()`
+        // 自己 `create_dir_all` 重建出来的目录**没人管**，永远留在 `%TEMP%`。
+        // 实测（2026-11-14）：改完 B 级 4 处后跑全量，`legion-hotkeys-*` 仍 +1。
+        let holder = tmp_root("mkdir");
+        let root = holder.join("nested").join("deeper");
         assert!(!root.exists());
         save(&root, &sample()).unwrap();
         assert_eq!(load(&root), Ok(Some(sample())));
