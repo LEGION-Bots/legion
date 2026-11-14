@@ -20,6 +20,210 @@ async fn call<T: Tool>(tool: &T, args: serde_json::Value) -> serde_json::Value {
 }
 
 // ══════════════════════════════════════════════════════════════
+//  命令的方言适配（issue #491）
+// ══════════════════════════════════════════════════════════════
+//
+// ## 为什么需要这一节
+//
+// 下面的测试测的是 bash 工具的**管道**（cwd 绑定 / 信封形状 / 截断 /
+// 进程组回收 / 固定开销），**不是 shell 语法**。但命令必须由**产品实际
+// 用的那个 shell** 来跑。
+//
+// `a3dd78b`（#391）之后 Windows 上产品探测到的是 **pwsh**，而命令字面量
+// 还全是 bash 写法 ⇒ 7 条测试在 Windows 上全红，而 CI 全是 ubuntu 所以
+// 永远绿（issue #491）。
+//
+// ## ⚠️ 判方言**不能用 `cfg!(windows)`**
+//
+// 那是「假设 Windows = pwsh」。而产品是**探测**出来的
+// （`pick_available_shell()`，`LEGION_SHELL_BACKEND` 还能覆盖）。
+// 测里写 `cfg!(windows)` = 给测试开**第二个事实源**，产品换候选链
+// （比如以后 Windows 改成 Git Bash 优先）它会再红一次。
+//
+// ⭐ 这里用 `get_shell_args()` 判家族 —— 那正是产品决定「怎么调这个
+// shell」的**同一个函数**。产品怎么调，测试就怎么写命令。
+//
+// ## ⭐ 怎么在本地把 PowerShell 分支真跑一遍（mac/Linux 也能做）
+//
+// 「Windows 上没机器验」不是借口 —— 产品选哪个 shell 是 `LEGION_SHELL_BACKEND`
+// 说了算，装一份**便携版** pwsh（不用装系统，解压即用）：
+//
+// ```sh
+// # 下载解压到 /tmp（不进系统）
+// curl -sL -o /tmp/pwsh.tar.gz \
+//   https://github.com/PowerShell/PowerShell/releases/download/v7.4.6/powershell-7.4.6-osx-x64.tar.gz
+// mkdir -p /tmp/pwsh && tar xzf /tmp/pwsh.tar.gz -C /tmp/pwsh && chmod +x /tmp/pwsh/pwsh
+//
+// # 让产品以为自己在 PowerShell 上（配置链优先级最高）
+// LEGION_SHELL_BACKEND=/tmp/pwsh/pwsh \
+//   cargo test -p legion-ides --test fs_tools
+// ```
+//
+// ⭐ 这套跑过之后，本文件 **66 条在 bash 和 pwsh 两种模式下全绿**。
+// 它盖不到的东西只有：Job Object / `tasklist` / Windows 路径写法 ——
+// 那几样才真需要 Windows 机器。
+
+/// shell 家族的三个可区分类型。
+///
+/// ⭐ 与 [`legion_core::platform::get_shell_args`] 一一对应 ——
+/// 不自己再维护一套「哪些名字算 bash」的列表。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ShellFamily {
+    /// bash / zsh / sh / dash / ksh —— flag 是 `-c`
+    Posix,
+    /// pwsh / powershell —— flag 是 `-Command`
+    PowerShell,
+    /// cmd.exe —— flag 是 `/C`
+    Cmd,
+}
+
+/// 产品实际会用哪个 shell 家族。
+fn shell_family() -> ShellFamily {
+    let effective = legion_core::platform::effective_shell();
+    match legion_core::platform::get_shell_args(&effective) {
+        "-c" => ShellFamily::Posix,
+        "-Command" => ShellFamily::PowerShell,
+        "/C" => ShellFamily::Cmd,
+        other => panic!(
+            "未知的 shell flag `{other}`（effective_shell = `{effective}`）—— \
+             `get_shell_args` 加了新的 flag，`shell_family()` 要跟着加"
+        ),
+    }
+}
+
+/// 「把当前路径打印到 stdout」—— cwd 绑定测试用。
+fn cmd_print_cwd() -> &'static str {
+    match shell_family() {
+        ShellFamily::Posix => "pwd",
+        // ⚠️ 不用 `$PWD` —— 它是 PowerShell 的自动变量，但打印出来可能带引号
+        //    / 被格式化；`(Get-Location).Path` 是明确的字符串。
+        ShellFamily::PowerShell => "(Get-Location).Path",
+        ShellFamily::Cmd => "cd",
+    }
+}
+
+/// 「把整个 PATH 打印成一行」—— PATH 测试用。
+fn cmd_print_path() -> &'static str {
+    match shell_family() {
+        ShellFamily::Posix => r#"printf '%s' "$PATH""#,
+        // ⚠️ `$env:PATH` 不是 `$PATH` —— 这正是 issue #491 里第 4 条的内容
+        //    （`$PATH` 在 pwsh 里未定义 ⇒ 输出空串）。
+        ShellFamily::PowerShell => "Write-Output $env:PATH",
+        ShellFamily::Cmd => "echo %PATH%",
+    }
+}
+
+/// 「打印一行字然后带着指定退出码结束」—— 信封测试用。
+///
+/// ⚠️ 用 `;` 而不是 `&&`：PowerShell 5.1 **不支持 `&&`**（parse error），
+/// 而候选链里 `powershell` 是 `pwsh` 的后一个。`;` 三种 shell 都认。
+fn cmd_echo_then_exit(code: i32) -> String {
+    match shell_family() {
+        ShellFamily::Posix | ShellFamily::PowerShell => format!("echo hello; exit {code}"),
+        // cmd 的 `&` 是顺序分隔，`exit /b` 才是设退出码（不是 `exit`）
+        ShellFamily::Cmd => format!("echo hello & exit /b {code}"),
+    }
+}
+
+/// 「把一个大文件全倒到 stdout」—— 截断测试用。
+///
+/// ⚠️ 不用 `yes abcdefgh | head -c 100000`（那是 bash 专属）。
+/// 改成「先造文件再 cat」：`cat` 在 bash 里是本体、在 pwsh 里是
+/// `Get-Content` 的别名、在 cmd 里是 `type`。
+fn cmd_dump_big_file(path: &str) -> String {
+    match shell_family() {
+        ShellFamily::Posix | ShellFamily::PowerShell => format!("cat {path}"),
+        ShellFamily::Cmd => format!("type {path}"),
+    }
+}
+
+/// 「后台起一个长睡进程，把它的 pid 写进文件，然后等它」
+/// —— 进程组回收测试用。
+///
+/// 形状必须和 POSIX 版一一对应：
+///
+/// | POSIX | PowerShell |
+/// |---|---|
+/// | `sleep 30 &` | `Start-Process ... -PassThru` |
+/// | `echo $! > file` | `$p.Id \| Out-File file` |
+/// | `wait` | `Wait-Process -Id $p.Id` |
+///
+/// ⚠️ 两方面都得是「孙进程」：工具 spawn 的是 shell（直接子进程），
+/// 而 sleep / Start-Process 起来的是 shell 的子进程（工具的孙进程）。
+/// 这样才能验证「只杀直接子进程 ⇒ 孙进程会活下来」这个缺陷。
+///
+/// ## ⚠️ cmd 家族没写
+///
+/// cmd 里没有 `$!` 这种「拿上一个后台进程的 pid」的东西，要拿 pid 只能
+/// `wmic` / `tasklist` 反查，脆且不好写。而 Windows 默认是 pwsh，cmd
+/// 只在候选链最后兜底时才会用到。
+///
+/// ⇒ **直接 panic**，不静默跳过 —— 「门控掉 ⇒ 没人站岗」正是 #479 的
+/// 病根，而一条悄悄不测的测试比一条红的测试危险得多。
+fn cmd_background_sleeper(pid_path: &str) -> String {
+    match shell_family() {
+        ShellFamily::Posix => format!("sleep 30 >/dev/null 2>&1 & echo $! > {pid_path}; wait"),
+        ShellFamily::PowerShell => format!(
+            // `(Get-Process -Id $PID).Path` = 当前 shell 自己的可执行文件路径。
+            // ⚠️ 不用裸 `pwsh`：候选链里可能是 `powershell`（5.1），那时
+            //    PATH 里未必有 `pwsh`。用「我自己」最保险。
+            "$p = Start-Process -FilePath (Get-Process -Id $PID).Path \
+             -ArgumentList '-NoProfile','-Command','Start-Sleep -Seconds 30' -PassThru; \
+             $p.Id | Out-File -Encoding ascii -NoNewline {pid_path}; \
+             Wait-Process -Id $p.Id"
+        ),
+        ShellFamily::Cmd => panic!(
+            "`bash_timeout_kills_the_whole_process_group` 还没为 cmd 家族写命令。\n\
+             Windows 默认是 pwsh，cmd 只在候选链最后兜底时才会用到。\n\
+             如果真跑到这里，来 `cmd_background_sleeper()` 补上（见 issue #491）。"
+        ),
+    }
+}
+
+/// 「让 shell 报出自己的名字」—— S2（hint == 实际）测试用。
+///
+/// ⚠️ issue #491 的第 1 条就是我在这里写错了：原来写的是 `echo %0`，
+/// 那是 **cmd.exe 的语法**。pwsh 里 `%0` 不是变量 ⇒ 原样输出字面量 `%0`
+/// ⇒ 断言必红。
+fn cmd_self_shell_name() -> &'static str {
+    match shell_family() {
+        ShellFamily::Posix => r#"printf '%s' "$0""#,
+        // pwsh / powershell 里没有 `$0`。取**当前进程自己的进程名**最直接 ——
+        // 输出 `pwsh` / `powershell`，正是 hint 里会出现的东西。
+        ShellFamily::PowerShell => "(Get-Process -Id $PID).ProcessName",
+        // cmd 里 `%0` 是脚本名（不是 shell）；`%COMSPEC%` 才是 cmd.exe 本体
+        ShellFamily::Cmd => "echo %COMSPEC%",
+    }
+}
+
+/// 把 shell 打印出来的 PATH 串切成段 —— **用平台自己的分隔符**。
+///
+/// ## ⚠️ 不能用 `split(':')`
+///
+/// - Windows 的分隔符是 `;`
+/// - 而段里本身就有冒号（`C:\Windows` 的盘符）⇒ 按 `:` 切会把一段拆成两段
+///
+/// `std::env::split_paths` 按**编译目标**选分隔符，正是我们要的。
+///
+/// ## ⚠️ 每段要 trim
+///
+/// 不同 shell 的「打印一个变量」尾巴不一样：
+///
+/// | shell | 命令 | 尾巴 |
+/// |---|---|---|
+/// | bash | `printf '%s' "$PATH"` | 无 |
+/// | pwsh | `Write-Output $env:PATH` | **多一个 `\n`** |
+///
+/// 不 trim 的话最后一段会是 `/opt/homebrew/bin\n`，跟进程 PATH 的
+/// `/opt/homebrew/bin` 对不上 ⇒ 报「PATH 丢了」（issue #491 实测踩到）。
+fn split_path_list(s: &str) -> Vec<String> {
+    std::env::split_paths(s)
+        .map(|p| p.to_string_lossy().trim().to_string())
+        .filter(|p| !p.is_empty())
+        .collect()
+}
+
+// ══════════════════════════════════════════════════════════════
 //  spec：一定要从平台声明里来
 // ══════════════════════════════════════════════════════════════
 
@@ -258,12 +462,9 @@ async fn write_into_directory_is_refused() {
 async fn bash_shell_hint_matches_the_shell_that_actually_ran() {
     let (_d, scope) = setup();
 
-    // `$0` = 当前 shell 的名字（bash / zsh 都支持；cmd 用 `%0`）
-    let argv0_cmd = if cfg!(windows) {
-        "echo %0"
-    } else {
-        "printf '%s' \"$0\""
-    };
+    // `$0`（或等价物）= 当前 shell 的身份。三种 shell 写法完全不同
+    // （issue #491 第 1 条 —— 我原来在这里写了 cmd 的 `%0`）
+    let argv0_cmd = cmd_self_shell_name();
 
     let out = call(
         &BashTool::new(scope),
@@ -312,25 +513,24 @@ async fn bash_runs_in_agent_home_not_process_cwd() {
     //    这条测试要验的是「cwd 是不是这个 agent 的家」，不是「软链解析对不对」。
     let home = dir.path().to_string_lossy().to_string();
 
-    // ⚠️ Windows 上 `pwd` 给的是 Git Bash 的 **unix 形式**（`/tmp/.tmpXYZ`），
-    //    而 `home` 是 **Windows 形式**（`C:\Users\...\Temp\.tmpXYZ`）——
-    //    两者其实是**同一个目录**，只是 Git Bash 把 `%TEMP%` 映射成了 `/tmp`。
-    //    ⇒ 用 `pwd -W` 直接要 Windows 形式，才比得起来。
-    //    （`-W` 是 Git Bash 的扩展；macOS / linux 的 `pwd` 没有这个选项。）
-    let pwd_cmd = if cfg!(windows) { "pwd -W" } else { "pwd" };
-
+    // 命令跟着**产品实际用的 shell** 走（issue #491）—— 不是跟着 `cfg!(windows)`。
+    //
+    // ⚠️ 以前这里是 `pwd` / `pwd -W`（后者是 Git Bash 的扩展）。Windows 上
+    //    现在产品探测到的是 pwsh，`pwd` 虽然也是个别名，但 `-W` 它不认。
     let out = call(
         &BashTool::new(scope),
-        serde_json::json!({ "command": pwd_cmd }),
+        serde_json::json!({ "command": cmd_print_cwd() }),
     )
     .await;
 
     assert_eq!(out["exitCode"], 0);
     let printed = out["stdout"].as_str().unwrap().trim();
     // macOS 上 tempdir 可能是 /var 也可能是 /private/var ⇒ 都接受
+    // Windows 上大小写可能不一致（`C:\` vs `c:\`）⇒ 忽略大小写再比一次
     let same = printed == home
         || std::path::Path::new(printed).canonicalize().ok()
-            == std::path::Path::new(&home).canonicalize().ok();
+            == std::path::Path::new(&home).canonicalize().ok()
+        || (cfg!(windows) && printed.eq_ignore_ascii_case(&home));
     assert!(
         same,
         "bash 跑在 {printed} 而不是家 {home}\n⚠️ 这意味着 rm -rf * 会打错地方"
@@ -343,7 +543,7 @@ async fn bash_returns_stdout_and_exit_code() {
     let (_d, scope) = setup();
     let out = call(
         &BashTool::new(scope),
-        serde_json::json!({ "command": "echo hello && exit 3" }),
+        serde_json::json!({ "command": cmd_echo_then_exit(3) }),
     )
     .await;
 
@@ -450,11 +650,25 @@ async fn bash_timeout_kills_the_whole_process_group() {
     //
     //    判据：**给 shell 的路径一律正斜杠**，别把 Windows 原生表示法递进去。
     let pid_path = pid_file.display().to_string().replace('\\', "/");
-    let cmd = format!("sleep 30 >/dev/null 2>&1 & echo $! > {pid_path}; wait");
+    let cmd = cmd_background_sleeper(&pid_path);
+
+    // ⚠️ **超时不能写死 1 秒**（issue #491 实测）。
+    //
+    // pwsh 启动就要 ~1s（本机 macOS 实测 1.05s；Windows 也有几百毫秒）——
+    // 1 秒超时会把 shell 杀在「写 pid」**之前**，于是报的是
+    // 「pid 文件不存在」，而不是「没杀干净」。那会把一个真实的
+    // 断言失败成一个看起来像命令没跑起来的谜。
+    //
+    // POSIX 维持 1 秒：快，而且原判据没变（后台进程睡 30 秒）。
+    let timeout_secs = if shell_family() == ShellFamily::PowerShell {
+        8
+    } else {
+        1
+    };
 
     let out = call(
         &BashTool::new(scope),
-        serde_json::json!({ "command": cmd, "timeout_secs": 1 }),
+        serde_json::json!({ "command": cmd, "timeout_secs": timeout_secs }),
     )
     .await;
 
@@ -499,22 +713,150 @@ async fn bash_timeout_kills_the_whole_process_group() {
     );
 }
 
-/// 查进程状态（`ps -o state=`）。
+/// 查进程状态（Unix 走 `ps -o state=`；Windows 走 `tasklist`）。
 ///
 /// 返回 `None` = 进程不存在；`Some("Z…")` = 僵尸；`Some("S")` = 在睡（活着）。
 ///
-/// ⚠️ 不用 `kill -0` —— 它对僵尸也返回成功，判不出「已死但未回收」。
+/// ## ⚠️ 两个平台的语义不一样（issue #491）
+///
+/// - **Unix**：`ps -o state=` 有真正的状态字符，`Z` 是僵尸
+/// - **Windows**：Win32 用户态**没有僵尸**这个概念（进程退出即消失），
+///   所以只能回答「在不在」。活着返回 `Some("R")`（借用 Unix 的「运行中」），
+///   不在返回 `None`。
+///
+/// ## ⚠️ 以前这里只有 `ps`，而 `ps` 在 Windows 上不存在
+///
+/// `output()` 失败 ⇒ `.ok()?` 返回 `None` ⇒ 测试判成**「进程已死」**
+/// ⇒ 那条进程组回收测试在 Windows 上**永远是绿的**。
+///
+/// 这跟 issue #491 里其他几条是同一类病：**「工具不可用」被当成了「符合预期」**。
+/// 一个跑不起来的检查返回“通过”，比直接报错危险得多。
 fn process_state(pid: i32) -> Option<String> {
-    let out = std::process::Command::new("ps")
-        .args(["-o", "state=", "-p", &pid.to_string()])
-        .output()
-        .ok()?;
-    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if s.is_empty() {
-        None
-    } else {
-        Some(s)
+    #[cfg(unix)]
+    {
+        let out = std::process::Command::new("ps")
+            .args(["-o", "state=", "-p", &pid.to_string()])
+            .output()
+            .ok()?;
+        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if s.is_empty() {
+            None
+        } else {
+            Some(s)
+        }
     }
+    #[cfg(not(unix))]
+    {
+        let out = std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
+            .output()
+            .ok()?;
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        if tasklist_has_pid(&stdout, pid) {
+            Some("R".to_string())
+        } else {
+            None
+        }
+    }
+}
+
+/// 从 `tasklist /FO CSV` 的输出判断某个 pid 在不在（**纯函数 —— 能跨平台测**）。
+///
+/// ## 两种输出形状
+///
+/// ```text
+/// 找到了：  "chrome.exe","1234","Console","1","100,000 K"
+/// 没找到：  INFO: No tasks are running which match the specified criteria.
+/// ```
+///
+/// ## ⚠️ 为什么不能 `stdout.contains("1234")`
+///
+/// 内存那一列（`"100,000 K"`）里也会出现数字子串 —— 比如查 pid `100`
+/// 时 `100,000 K` 会误命中。必须**按 CSV 字段切开、整个字段比对**。
+///
+/// ## ⚠️ 为什么这个函数要能在 mac/Linux 上编译
+///
+/// 它是 Windows-only 逻辑，但**不能只在 Windows 上才测试** ——
+/// 否则写错了要等到真 Windows 机上买账。所以内核做成纯字符串，
+/// 用假数据在三个平台上都跑。
+#[cfg_attr(unix, allow(dead_code))]
+fn tasklist_has_pid(stdout: &str, pid: i32) -> bool {
+    let want = pid.to_string();
+    stdout.lines().any(|line| {
+        // ⚠️ 只认 **PID 列（index 1）**，不是「任何一列中于本 pid」
+        csv_fields(line)
+            .get(1)
+            .is_some_and(|f| f.trim() == want.as_str())
+    })
+}
+
+/// 把一行 CSV（`tasklist /FO CSV` 的输出）拆成字段。
+///
+/// ⚠️ 不能用 `line.split(',')` —— **内存列本身就带逗号**
+/// （`"100,000 K"`），一切就错位，PID 不再落在 index 1。
+///
+/// 只支持 `tasklist` 会出现的形状：每个字段都被双引号包着，
+/// 字段内的双引号用 `""` 转义（RFC 4180）。
+///
+/// 对不带引号的行（比如未找到时的 `INFO: ...`）它返回一个单字段列表
+/// ⇒ `get(1)` 是 `None` ⇒ 不命中。正好。
+#[cfg_attr(unix, allow(dead_code))]
+fn csv_fields(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut in_quotes = false;
+    let mut chars = line.chars().peekable();
+
+    while let Some(c) = chars.next() {
+        match c {
+            '"' if in_quotes => {
+                if chars.peek() == Some(&'"') {
+                    // `""` = 一个字面双引号（RFC 4180）
+                    cur.push('"');
+                    chars.next();
+                } else {
+                    in_quotes = false;
+                }
+            }
+            '"' => in_quotes = true,
+            ',' if !in_quotes => out.push(std::mem::take(&mut cur)),
+            _ => cur.push(c),
+        }
+    }
+    out.push(cur);
+    out
+}
+
+/// `tasklist` 输出解析的用例 —— **在 mac / Linux 上也要跑**。
+///
+/// 用的是 Windows 真输出的形状（全部带引号，内存列里带逗号）。
+#[test]
+fn tasklist_output_parsing() {
+    // 列：Image Name, PID, Session Name, Session#, Mem Usage
+    let found = "\"chrome.exe\",\"1234\",\"Console\",\"1\",\"100,000 K\"\r\n";
+    let not_found = "INFO: No tasks are running which match the specified criteria.\r\n";
+
+    assert!(tasklist_has_pid(found, 1234), "在的 pid 却没认出来");
+    assert!(!tasklist_has_pid(not_found, 1234), "不在却认成了在");
+
+    // ⚠️ 下面两条是真正的陷阱，也是这个函数不该偷懒的理由
+    //
+    // 1️⃣ 内存列 `"100,000 K"` 里有 `100` 的子串
+    // 2️⃣ Session# 列就是 `"1"`，而 PID 列不是
+    //
+    // ⇒ 「切完扫一遍有没有相等字段」和 `contains` 都会误命中。
+    assert!(
+        !tasklist_has_pid(found, 100),
+        "pid=100 被内存列 `100,000 K` 的子串误命中"
+    );
+    assert!(
+        !tasklist_has_pid(found, 1),
+        "pid=1 被 Session# 列的 `1` 误命中 —— 必须只认 PID 列"
+    );
+
+    // CSV 转义：`"a""b"` → `a"b`（不改 PID 列的语义，只验解析不崩）
+    let escaped = "\"weird\"\"name.exe\",\"42\",\"Console\",\"1\",\"1 K\"\r\n";
+    assert!(tasklist_has_pid(escaped, 42), "带转义引号的行没解析对");
 }
 
 /// ⭐⭐⭐ **命令立刻结束，就不能等后台进程**（2026-10-26 慢通道抓到的 bug）。
@@ -596,15 +938,25 @@ async fn bash_does_not_wait_for_background_daemon() {
 /// 只是不含它的额外逻辑（进程组、channel、timeout、JSON 包装）
 /// ⇒ 它天然是 `BashTool` 的**下界**，差值里不会混进无关开销。
 async fn light_subprocess_cost() -> std::time::Duration {
+    // ⚠️ **基线必须用产品实际用的那个 shell**（issue #491 第 7 条）。
+    //
+    // 以前这里写死 `sh`。在 mac/Linux 上这无所谓（产品原来也是 sh），
+    // 但 Windows 上就变成了「拿 Git Bash 当基线、量 pwsh」—— 差的不是
+    // drain 开销，是两个 shell 的**启动成本**（实测 +363ms）。
+    //
+    // ⇒ 两边用同一个 shell，差值才是这条测试真正要量的东西。
+    let shell = legion_core::platform::effective_shell();
+    let flag = legion_core::platform::get_shell_args(&shell);
+
     let started = std::time::Instant::now();
-    let _ = tokio::process::Command::new("sh")
-        .arg("-c")
+    let _ = tokio::process::Command::new(&shell)
+        .arg(flag)
         .arg("echo hi")
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .output()
         .await
-        .expect("基线子进程（sh 不在 PATH？）");
+        .expect("基线子进程（shell 启动不了？）");
     started.elapsed()
 }
 
@@ -718,11 +1070,19 @@ async fn bash_missing_cwd_is_platform_fault_not_agents() {
 
 #[tokio::test]
 async fn bash_truncates_huge_output() {
-    let (_d, scope) = setup();
-    // 输出 100KB（超过 32KB 上限）
+    let (dir, scope) = setup();
+
+    // ⚠️ 不用 `yes abcdefgh | head -c 100000`（bash 专属，issue #491 第 5 条）。
+    //    改成「先造文件再 cat」—— `cat` 三种 shell 都认（pwsh 里是 Get-Content 的别名）。
+    //    造 108KB，超过 32KB 上限。
+    let big = dir.path().join("big.txt");
+    std::fs::write(&big, "abcdefgh\n".repeat(12_000)).expect("造大文件");
+    // 给 shell 的路径一律正斜杠（Windows 上反斜杠是转义符）
+    let big_arg = big.display().to_string().replace('\\', "/");
+
     let out = call(
         &BashTool::new(scope),
-        serde_json::json!({ "command": "yes abcdefgh | head -c 100000" }),
+        serde_json::json!({ "command": cmd_dump_big_file(&big_arg) }),
     )
     .await;
 
@@ -1452,7 +1812,7 @@ async fn bash_path_includes_fallback_dirs() {
     let (_d, scope) = setup();
     let out = call(
         &BashTool::new(scope),
-        serde_json::json!({ "command": "printf %s \"$PATH\"" }),
+        serde_json::json!({ "command": cmd_print_path() }),
     )
     .await;
 
@@ -1462,7 +1822,8 @@ async fn bash_path_includes_fallback_dirs() {
         "PATH 不许为空 —— 那会让所有命令都找不到，比修之前更糟"
     );
 
-    let segs: Vec<&str> = path.split(':').collect();
+    // ⚠️ 用平台自己的分隔符切（Windows 是 `;`，而且段里有盘符冒号）
+    let segs = split_path_list(path);
 
     // ⭐ 跨平台不变式：**rustup 落点必须在**（这是本模块存在的起因 —— 找不到 cargo）。
     //
@@ -1470,16 +1831,22 @@ async fn bash_path_includes_fallback_dirs() {
     //    （issue #254），而且 Git Bash 会把 `C:\Users\k\.cargo\bin`
     //    转成 `/c/Users/k/...` 或 `/tmp/...` 之类的 unix 形式。
     // ⇒ 判据是「有没有一段以 .cargo/bin 结尾」，而不是「等于某个字符串」。
+    //    ⚠️ 两种分隔符都要剥 —— Windows 上是 `.cargo\bin`
     assert!(
-        segs.iter()
-            .any(|s| s.trim_end_matches('/').ends_with(".cargo/bin")),
+        segs.iter().any(|s| {
+            let t = s.trim_end_matches(['/', '\\']);
+            t.ends_with(".cargo/bin") || t.ends_with(".cargo\\bin")
+        }),
         "PATH 缺 rustup 落点（.cargo/bin），实际：{path}"
     );
 
     // 这两条是 mac/linux 专属的兜底目录，Windows 上不该有（也不该被期待）。
     #[cfg(not(windows))]
     for want in ["/usr/local/bin", "/opt/homebrew/bin"] {
-        assert!(segs.contains(&want), "PATH 缺 {want}，实际：{path}");
+        assert!(
+            segs.iter().any(|s| s == want),
+            "PATH 缺 {want}，实际：{path}"
+        );
     }
 }
 
@@ -1492,44 +1859,49 @@ async fn bash_path_keeps_process_path() {
     let (_d, scope) = setup();
     let out = call(
         &BashTool::new(scope),
-        serde_json::json!({ "command": "printf %s \"$PATH\"" }),
+        serde_json::json!({ "command": cmd_print_path() }),
     )
     .await;
 
     let path = out["stdout"].as_str().unwrap_or("");
-    let segs: Vec<&str> = path.split(':').collect();
+    let segs = split_path_list(path);
 
     let process_path = std::env::var("PATH").unwrap_or_default();
 
-    // ⚠️ **Windows 上不能直接逐段比**（2026-11-08）：
-    //    bash 里的 `$PATH` 是 Git Bash 的 **unix 表示法**（`/c/Users/...`、
-    //    `:` 分隔），而进程 PATH 是 **Windows 表示法**（`C:\Users\...`、`;` 分隔）。
-    //    两套表示法逐段比较**永远不可能相等** —— 那测的不是「有没有丢」。
+    // ⚠️ **只有「Windows + POSIX 家族（Git Bash）」这一种组合需要转换**。
     //
-    //    ⇒ 用 `cygpath -p -u` 把整条 PATH 转成同一套表示法再比。
-    //      实测：`C:\Windows;C:\Program Files\Git\bin` → `/c/Windows:/bin`。
-    let expected: Vec<String> = if cfg!(windows) {
+    //    Git Bash 里 `$PATH` 是 **unix 表示法**（`/c/Users/...`、`:` 分隔），
+    //    而进程 PATH 是 **Windows 表示法**（`C:\Users\...`、`;` 分隔）——
+    //    两套逐段比**永远不可能相等**，那测的不是「有没有丢」。
+    //    ⇒ 用 `cygpath -p -u` 统一表示法。
+    //
+    //    ⭐ 而 **pwsh 家族不需要转换** —— 它打印的就是原生 Windows 表示法
+    //      （`$env:PATH`），和 `std::env::var("PATH")` 是同一套。
+    //      而 pwsh 正是 issue #491 之后 Windows 的默认。
+    let needs_cygpath = cfg!(windows) && shell_family() == ShellFamily::Posix;
+
+    let expected: Vec<String> = if needs_cygpath {
         let out = std::process::Command::new("cygpath")
             .args(["-p", "-u", &process_path])
             .output();
         match out {
-            Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
-                .trim()
-                .split(':')
-                .filter(|s| !s.is_empty())
-                .map(|s| s.to_string())
-                .collect(),
+            Ok(o) if o.status.success() => {
+                split_path_list(String::from_utf8_lossy(&o.stdout).trim())
+            }
             _ => {
-                eprintln!("[skip] cygpath 不可用（不是 Git Bash 环境？），跳过逐段核对");
+                // ⚠️ 这里确实是一条「静默跳过」—— 坦白记一笔（见 issue #491 正文：
+                //    这类 skip 是 #479 病根的同族）。但换个角度：真跑到这里说明
+                //    机器上有 Git Bash 且产品选了它，而 cygpath 居然不在它的
+                //    bin 里 —— 那本身就不正常，值得人看一眼。
+                eprintln!(
+                    "⚠️ [skip] 产品选了 POSIX shell 但 cygpath 不可用，跳过逐段核对\n\
+                     PATH 内容：{path}"
+                );
                 return;
             }
         }
     } else {
-        process_path
-            .split(':')
-            .filter(|s| !s.is_empty())
-            .map(|s| s.to_string())
-            .collect()
+        split_path_list(&process_path)
     };
 
     // ⚠️ 比较时**忽略末尾斜杠**：同一个目录在两边可能一个带一个不带。
