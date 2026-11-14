@@ -257,6 +257,10 @@ pub fn legion_toolset(deps: ToolDeps) -> ides_core::tool::ToolSet {
         set.add(Arc::new(crate::process_tools::ProcessOutputTool::new(
             Some(agent),
         )));
+        // ⭐ 停后台任务（阶段 ④）—— 跟 output 同一道归属门：只能停自己的
+        set.add(Arc::new(crate::process_tools::ProcessStopTool::new(Some(
+            agent,
+        ))));
     }
     // 审计：**只看自己**（agent_id 在构造时绑死）
     set.add(Arc::new(crate::audit_tool::LegionAuditTool::new(&scope)));

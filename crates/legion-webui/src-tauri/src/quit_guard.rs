@@ -206,12 +206,15 @@ pub fn quit_after_drain<R: Runtime>(handle: AppHandle<R>) {
          * 那个错还可能被当成「abort 引发的真问题」写进日志。
          * ⇒ 先把人安顿好（落库），再收它的工具。
          */
-        close_browsers();
+        close_agent_spawned();
         handle.exit(0);
     });
 }
 
-/// ⭐⭐ **关掉所有我们 spawn 的浏览器**（2026-11-12 煊拍板）。
+/// ⭐⭐ **关掉所有我们 spawn 的东西** —— 浏览器 + 后台任务。
+///
+/// 2026-11-12 先只收了浏览器（当时还没有后台任务）；2026-11-14 阶段 ④
+/// 把后台任务也挂在这里。**两份不各写一套退出逻辑** —— 那个理由下面说。
 ///
 /// ## 为什么要做（翻了 2026-10-17 的定案）
 ///
@@ -240,11 +243,34 @@ pub fn quit_after_drain<R: Runtime>(handle: AppHandle<R>) {
 /// ## ⚠️ 它拦不住的
 ///
 /// `kill -9` / 崩溃 / 断电 —— 退出流程根本不跑。那种情况靠启动时扫一遍
-/// （[`close_browsers`] 的姊妹：`cleanup_stale_browsers`）。两层都要有。
-fn close_browsers() {
+/// （[`close_agent_spawned`] 的姊妹：`cleanup_stale_browsers`）。两层都要有。
+fn close_agent_spawned() {
     let n = legion_core::browser::registry::close_all();
     if n > 0 {
         eprintln!("[quit] 关掉了 {n} 个浏览器（legion 起的，跟着一起收）");
+    }
+    // ⭐ 后台任务也一起收（issue #495 阶段 ④）
+    //
+    // ## 为什么就挂在这里
+    //
+    // 同一个判据：**legion spawn 的就归 legion 收**（用户 2026-11-12 拍：
+    // 「其实随着 legion 一起杀也是合理。因为毕竟是 legion agent 起的。」）
+    //
+    // 而且这里是**三条退出路径共用的那一个点**（菜单 Cmd+Q / 关窗红灯 / 信号）。
+    // 各写一遍必然漂移，而且很容易漏掉某一条 —— 浏览器的账已经记过一次。
+    //
+    // ## ⚠️ 顺序：在 `drain_running` 之后
+    //
+    // 跟浏览器同一个理由：刚被叫停的 agent 可能正在等一个后台任务的结果。
+    // 先杀进程会让它报一个完全无关的错（而且那错会被当成「abort 引发的真问题」）。
+    //
+    // ## ⚠️ 这里**不发结束通知**
+    //
+    // 整个进程都要没了，通知没人接（agent 的 runtime 也在退）。
+    // `ProcessNotifier` 的文档里写明了这一条。
+    let m = legion_core::processes::close_all();
+    if m > 0 {
+        eprintln!("[quit] 停掉了 {m} 个后台任务（legion 起的，跟着一起收）");
     }
 }
 
@@ -409,8 +435,8 @@ pub fn install_signal_guard<R: Runtime>(app: AppHandle<R>) {
              *    这是个普通线程，没有 tokio 上下文。阻塞它正好（业务就是"等"）。
              */
             drain_blocking(&app);
-            // ⭐ 浏览器在 drain 之后关（理由见 `close_browsers` 的注释）
-            close_browsers();
+            // ⭐ 浏览器在 drain 之后关（理由见 `close_agent_spawned` 的注释）
+            close_agent_spawned();
             /*
              * ⚠️ 用 `app.exit(0)` 而不是 `std::process::exit`：
              *    前者走 Tauri 的退出流程（会发 `RunEvent::Exit`）⇒
@@ -427,7 +453,7 @@ pub fn install_signal_guard<R: Runtime>(app: AppHandle<R>) {
 ///
 /// Windows 上「用户想退出」只有两条路：关窗、菜单退出。两条都走
 /// [`confirm_quit_and_exit`] → [`quit_after_drain`]（**异步**版），
-/// 收尾逻辑一样跑（`drain_running` → `close_browsers` → `exit`）。
+/// 收尾逻辑一样跑（`drain_running` → `close_agent_spawned` → `exit`）。
 ///
 /// 也就是说：这里缺的不是「一个 Windows 版信号守卫」，而是
 /// **「Windows 根本没有 SIGTERM / SIGINT」**。

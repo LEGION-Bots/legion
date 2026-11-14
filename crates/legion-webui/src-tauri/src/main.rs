@@ -1108,7 +1108,7 @@ fn main() {
             /*
              * ⭐ **启动时回收上一回留下的孤儿浏览器**（2026-11-12 煊拍板）。
              *
-             * 退出时关（`quit_guard::close_browsers`）只能堵「正常退出」。
+             * 退出时关（`quit_guard::close_agent_spawned`）只能堵「正常退出」。
              * 这三种情况那条路根本不跑：
              *
              * ```text
@@ -1347,7 +1347,7 @@ fn main() {
         //
         // | 层 | 挂在哪 | 堵什么 |
         // |---|---|---|
-        // | 退出时 | `quit_guard::close_browsers`（菜单/关窗/信号三条路共用） | Cmd+Q / SIGTERM / SIGINT |
+        // | 退出时 | `quit_guard::close_agent_spawned`（菜单/关窗/信号三条路共用） | Cmd+Q / SIGTERM / SIGINT |
         // | 撞墙时 | `browser::launch::open`（是孤儿就自收，不报错） | 当下卡着的那一个 |
         // | 启动时 | 上面 `setup` 里的 `reclaim_all` | `kill -9` / 崩溃 / 断电 |
         //

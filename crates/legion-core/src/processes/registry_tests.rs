@@ -354,3 +354,202 @@ fn row_serializes_to_json() {
 
     processes::stop(&id);
 }
+
+// ═══════════════════════════════════════════════════════════════════
+// 阶段 ④：结束通知 + stop 的新语义
+// ═══════════════════════════════════════════════════════════════════
+
+/// ⭐ **`stop` 之后那行要还在** —— 否则 agent 停完就读不到最后一段输出了。
+///
+/// ## 这是阶段 ④ 改掉的旧行为
+///
+/// 之前 `stop()` 最后一句是 `t.remove(idx)`：一停，行和它的输出缓冲一起没。
+/// agent 的典型动作恰恰是「跑了 3 分钟太久了 → 停 → 看看它报了什么错」——
+/// 停完查无此进程，**而且不报错**。又一个静默丢数据。
+#[test]
+fn stop_keeps_the_row_so_the_output_is_still_readable() {
+    let _guard = reset();
+    let id = spawn_sleep(30, ProcessKind::Bash);
+
+    let stopped = processes::stop(&id).expect("该能停掉");
+    assert_eq!(stopped.status, ProcessStatus::Killed);
+
+    // ⭐ 关键断言：还能查到
+    let after = processes::get(&id).expect("停掉之后行该还在（留给 agent 读最后输出）");
+    assert_eq!(after.status, ProcessStatus::Killed);
+    assert!(after.ended_at.is_some(), "停了就该有 ended_at");
+}
+
+/// ⚠️ **停一个已经结束的任务，不该把它的死因改写成 `Killed`。**
+///
+/// 它是 `Exited(code 1)` 还是被我们杀的，是两个不同的事实。
+/// 顺手篡改审计信息 = 事后没人能查清「到底是谁杀的」。
+#[test]
+fn stop_does_not_rewrite_an_already_finished_status() {
+    let _guard = reset();
+    // `sleep 0` 立刻自己退；退出码 0
+    let id = spawn_sleep(0, ProcessKind::Bash);
+
+    // 等它真的退掉
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        if let Some(r) = processes::get(&id) {
+            if r.status.is_terminal() {
+                break;
+            }
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "5 秒还没退 —— 环境有问题"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+
+    let before = processes::get(&id).expect("该在表里").status;
+    assert!(
+        matches!(before, ProcessStatus::Exited { .. }),
+        "前提：它已经自己退出了，实际 {before:?}"
+    );
+
+    let stopped = processes::stop(&id).expect("停一个已结束的不该返回 None");
+    assert_eq!(
+        stopped.status, before,
+        "⚠️ 死因被篡改了：本来是 {before:?}，停完之后变成 {:?}",
+        stopped.status
+    );
+}
+
+/// ⭐ **`sweep_finished` 要报出「这一轮刚结束的」。**
+///
+/// 这就是通知线程的判据 —— 它不需要知道进程表怎么实现的，
+/// 只需要「有谁刚结束」。
+#[test]
+fn sweep_finished_reports_a_process_that_exited_on_its_own() {
+    let _guard = reset();
+    let id = spawn_sleep(0, ProcessKind::Bash);
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut reported = Vec::new();
+    loop {
+        let batch = processes::sweep_finished();
+        reported.extend(batch);
+        if reported.iter().any(|f| f.row.id == id) {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "5 秒内 sweep 一直没报出这条 —— 通知线程会永远静默"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+
+    let f = reported
+        .iter()
+        .find(|f| f.row.id == id)
+        .expect("刚才已确认在里面");
+    assert_eq!(f.row.agent, "test-agent");
+    // ⚠️ 通知里必须带上 kind，否则消息里说不出「是什么任务结束了」
+    assert_eq!(f.notice().kind, ProcessKind::Bash);
+    assert_eq!(f.notice().id, id.as_str());
+}
+
+/// ⚠️⚠️ **`sweep_finished` 必须幂等** —— 同一行只报一次。
+///
+/// 不幂等的话，轮询线程每秒都会重发同一条通知 ⇒ agent 的上下文里
+/// 每秒多一句「后台任务结束了」，而且**永远不会停**。
+///
+/// （这也是「不需要额外的『已通知过』集合」的依据：判据是状态本身。）
+#[test]
+fn sweep_finished_is_idempotent() {
+    let _guard = reset();
+    let id = spawn_sleep(0, ProcessKind::Bash);
+
+    // 第一条必须先出现
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let batch = processes::sweep_finished();
+        if batch.iter().any(|f| f.row.id == id) {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "5 秒还没报出来");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+
+    // 再扫几次，**都不该再报同一条**
+    for round in 0..3 {
+        let again = processes::sweep_finished();
+        assert!(
+            !again.iter().any(|f| f.row.id == id),
+            "第 {round} 次重扫又把 {id} 报了一遍 —— 通知线程会无限刷屏"
+        );
+    }
+}
+
+/// ⭐⭐ **整条链：进程结束 ⇒ 投递口真的被调到。**
+///
+/// ## 它守的是那半根**接线**
+///
+/// `sweep_finished` 和 `fire` 各有自己的用例 —— 但「扫出来的东西**有没有
+/// 交给** `fire`」是第三件事，而那正是最容易漏的一步：
+/// 漏了之后生产里**通知永远发不出去**，而表照常工作、测试照常全绿
+/// （因为两半各自都对）。
+///
+/// ## ⚠️ 为什么手动调 `tick` 而不是等真线程
+///
+/// 真线程每 1 秒自己抢一次，会把「刚结束的」先扫走 ⇒ 这个用例拿到空 ⇒
+/// **随机失败**。所以用 `set_notifier_no_thread` 只装不启线程，
+/// 一拍一拍地推进 —— 断言就确定了。
+#[test]
+fn tick_actually_delivers_to_the_notifier() {
+    use std::sync::Mutex as StdMutex;
+
+    #[derive(Default)]
+    struct Fake {
+        got: StdMutex<Vec<(String, crate::ports::ProcessNotice)>>,
+    }
+
+    impl crate::ports::ProcessNotifier for Fake {
+        fn finished(&self, agent: &str, notice: crate::ports::ProcessNotice) {
+            self.got.lock().unwrap().push((agent.to_string(), notice));
+        }
+    }
+
+    let _guard = reset();
+    let fake = std::sync::Arc::new(Fake::default());
+    super::notify::set_notifier_no_thread(fake.clone());
+
+    let id = spawn_sleep(0, ProcessKind::Bash);
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        super::notify::tick();
+        let arrived = {
+            let got = fake.got.lock().unwrap();
+            got.iter().any(|(_, n)| n.id == id.as_str())
+        };
+        if arrived {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "tick 推进了 5 秒还没把通知投出去 —— sweep 和 fire 之间的接线断了"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+
+    // ⚠️ 收尾：清掉投递口，免得污染后面的用例
+    super::notify::clear_notifier();
+
+    let got = fake.got.lock().unwrap();
+    let (agent, notice) = got
+        .iter()
+        .find(|(_, n)| n.id == id.as_str())
+        .expect("刚才已确认在里面");
+    assert_eq!(agent, "test-agent", "归属要带对");
+    assert_eq!(notice.kind, ProcessKind::Bash, "kind 要带对");
+    assert_eq!(
+        notice.id,
+        id.as_str(),
+        "id 要是 `proc_xxx` 那个形状，不是别的"
+    );
+}
