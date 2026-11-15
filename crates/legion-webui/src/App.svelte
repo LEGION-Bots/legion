@@ -64,6 +64,7 @@
   import { getBus } from "$lib/events/bus.svelte";
   import { wireEvents } from "$lib/events/wire";
   import { getAccountStore } from "$lib/account/store.svelte";
+  import { getPinnedAgents, orderAgents } from "$lib/agent/pinned-agents.svelte";
   /*
    * ⚠️ 为什么这里要自己造一个 `IsMobile`，而不是 `useSidebar()`：
    *
@@ -95,6 +96,7 @@
     ChevronRight,
     Plus,
     Settings,
+    Pin,
   } from "@lucide/svelte";
 
   const shell = createShellStore();
@@ -121,6 +123,20 @@
   /** 侧栏每项第二行：「它正在嘟囔什么」+ 跑完的红点 */
   const murmur = createMurmurStore();
   const wb = createWorkbenchStore();
+  /**
+   * ⭐ **伙伴置顶**（issue #527）—— 侧栏顺序的唯一来源。
+   *
+   * ⚠️ 排序只在这里做一次，**不在 `wb.agents` 上改**：
+   * 设置里的「伙伴」列表要的仍然是字母序（那里是管理视图，不是常用列表）。
+   * 两个消费者两个顺序 ⇒ 各取所需，源头只有一份数据。
+   */
+  const pinnedAgents = getPinnedAgents();
+  const orderedAgents = $derived(orderAgents(wb.agents, pinnedAgents.value));
+  /** 有置顶、且不是全部都置顶 ⇒ 才值得画那条分界 */
+  const showPinDivider = $derived(
+    pinnedAgents.value.length > 0 &&
+      orderedAgents.some((a) => !pinnedAgents.isPinned(a.id)),
+  );
   const account = getAccountStore();
   const bus = getBus();
 
@@ -232,6 +248,9 @@
     void (async () => {
       // ① 先拿到伙伴（真扫 profiles 目录），再设 agentId
       await wb.loadAgents();
+      // ⚠️ 置顶跟扫目录是**两个独立的异步源**。放在 `loadAgents()` 之后并发出去就行 ——
+      //    `orderedAgents` 是 $derived，两边谁先到都会自己重算，不用手动重排。
+      void pinnedAgents.load();
       const first = wb.view.agent;
       if (!first) {
         console.warn("[app2] 没有扫到任何 agent —— 跳过聊天初始化");
@@ -480,7 +499,39 @@
                 <div class="text-muted-foreground px-2 py-1.5 text-xs">{t().partners.empty}</div>
               </Sidebar.MenuItem>
             {:else}
-              {#each wb.agents as a (a.id)}
+              <!--
+                ⭐ **顺序 = `orderedAgents`**（issue #527）
+
+                置顶按用户定的顺序在前，其余按 id 字典序在后 ——
+                排序在 `$lib/agent/pinned-agents.svelte.ts` 里做，**不在这里**。
+
+                ⚠️ 不能改回去用 `wb.agents`：那是原始的字母序，
+                    设置里的「伙伴」列表还要用它。
+              -->
+              {#each orderedAgents as a, i (a.id)}
+                <!--
+                  ⭐ **分界：一条缝**（煊 2026-11-15 定稿）
+                  画在「第一个没被置顶的项」上面，而且只在「既有置顶、也有没置顶的」时画。
+
+                  ## 为什么用 `--border-strong` 而不是 `--border`
+
+                  实测：`--border`（#232329）铺在 sidebar（#1b1b1b）上只差 8 个灰阶，
+                  **深色下完全看不见**（看截图像根本没画）。
+
+                  ## ⚠️ 为什么不写 `<Sidebar.Separator>`
+
+                  那个组件带自己的 `mx-2` 上下间距（比这里要的 6px 大一倍），
+                  且它是 shadcn 的「语义分隔」，会被平白继承主题描边 —— 还得再盖一次。
+                  这一条是**列表内部的排版缝**，不是两个区块之间的分隔
+                  （整个列表仍然是一层平铺的 item）。
+                -->
+                {#if showPinDivider && i > 0 && !pinnedAgents.isPinned(a.id) && pinnedAgents.isPinned(orderedAgents[i - 1].id)}
+                  <li
+                    class="bg-[var(--border-strong)] mx-1 my-1.5 h-px shrink-0 list-none"
+                    role="presentation"
+                    data-slot="agents-pin-divider"
+                  ></li>
+                {/if}
                 <Sidebar.MenuItem>
                   <Sidebar.MenuButton
                     isActive={view.agent?.id === a.id && !platformModule}
@@ -845,6 +896,75 @@
                       </span>
                     </div>
                   </Sidebar.MenuButton>
+                  <!--
+                    ⭐⭐ **置顶**（issue #527，UE 定稿 2026-11-15）
+
+                    ## 为什么用现成的 `MenuAction`，不手搓 hover 按钮
+
+                    `sidebar-menu-action.svelte` 全库**没人用过**，而它自带三件我们要的事：
+
+                    | 自带 | 类 |
+                    |---|---|
+                    | hover 才出现 | `showOnHover` → `md:opacity-0 group-hover/menu-item:opacity-100` |
+                    | rail 态自动隐藏 | `group-data-[collapsible=icon]:hidden` |
+                    | 文字区自动让位 | MenuButton 的 `group-has-data-[sidebar=menu-action]/menu-item:pr-8` |
+
+                    ⇒ **零新增 CSS**。第三条是自动的：只要 MenuAction 在 MenuItem 里，
+                    MenuButton 自己就加上了 `pr-8`（右 padding 8→32px）。
+
+                    ## ⚠️ `pr-8` 的代价（已实测，不是估）
+
+                    文字区 **184px → 160px**，同一句 18 字咕哝从显示 14 字掉到 12 字。
+                    这是 MenuAction 已经付了的价，不是这个功能新加的。
+
+                    ## ⭐ 一个形状扛两种状态
+
+                    | 状态 | 图形 | 颜色 | 出现 |
+                    |---|---|---|---|
+                    | 未置顶 | 钉**描边** | `--text-3`（弱） | 只在 hover |
+                    | 已置顶 | 钉**实心** | `--accent`（暖橙） | 常驻 |
+
+                    ⇒ 不加第二个视觉元素（不额外画星、不画角标）。
+                    **颜色 = 状态，形状 = 动作。**
+
+                    ⚠️ 未置顶用 `--text-3` 不是 `--text-4`：后者在 hover 底
+                    （`--sidebar-accent` #292929）上对比不足 3:1，实测淡到像渲染残影。
+
+                    ## ⚠️ rail 态**不给入口**（煊 2026-11-15 拍板）
+
+                    > 用户要 pin 就自己展开来 pin。
+
+                    置顶在 rail 态**只靠顺序表达**（钉住的就在最上面），不加额外标记。
+                    判据：rail 是「快速切换」，不是「管理模式」—— 那 32px 里连名字都没有，
+                    再加一个标记只会让人更不知道自己在看什么。
+
+                    ## 为什么图标是钉不是星
+
+                    星的语义是**收藏**（我怕它没了），钉的语义是**钉住不动**（它得在最前面）。
+                    这个功能是后者。
+                  -->
+                  <Sidebar.MenuAction
+                    showOnHover={!pinnedAgents.isPinned(a.id)}
+                    onclick={(e: MouseEvent) => {
+                      /* ⚠️ 不 stopPropagation 的话，MenuAction 在 MenuButton **外面**
+                         （它是兄弟节点），所以其实不会冒到按钮的 onclick 上去 ——
+                         但 Tauri 里这一点不保证，手一抖就会变成「点钉 = 切会话」。 */
+                      e.stopPropagation();
+                      pinnedAgents.toggle(a.id);
+                    }}
+                    class={pinnedAgents.isPinned(a.id)
+                      ? "text-[var(--accent)]! hover:text-[var(--accent)]! hover:bg-[var(--accent-soft)]"
+                      : "text-[var(--text-3)]! hover:text-[var(--text-1)]!"}
+                    title={pinnedAgents.isPinned(a.id) ? t().partners.unpin : t().partners.pin}
+                    aria-label={pinnedAgents.isPinned(a.id) ? t().partners.unpin : t().partners.pin}
+                    aria-pressed={pinnedAgents.isPinned(a.id)}
+                  >
+                    <!--
+                      ⚠️ lucide 图标默认 `fill="none"` —— 实心靠 `fill="currentColor"`。
+                          `<Square fill="currentColor">` 有这个先例（PromptInput）。
+                    -->
+                    <Pin fill={pinnedAgents.isPinned(a.id) ? "currentColor" : "none"} />
+                  </Sidebar.MenuAction>
                 </Sidebar.MenuItem>
               {/each}
             {/if}
