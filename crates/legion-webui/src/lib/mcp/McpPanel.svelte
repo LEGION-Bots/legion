@@ -69,8 +69,29 @@
      *
      * 为什么不放在「切到已安装 tab 时」再拉：
      * tab 上的数字（`已安装 N`）也得是真数 —— 否则就是现在那个假的 「3」。
+     *
+     * ## ⚠️ 2026-11-15 补：#524 的对账就跑在这个命令里
+     *
+     * `list_mcp_servers` 现在会先 `sync_from_disk` ⇒ **只有调它才会对账**。
+     * 所以“只在 onMount 拉” 就意味着“只有重新挂载面板才会对账”：
+     *
+     * | 改完 toml 之后 | 结果 |
+     * |---|---|
+     * | 关掉面板再打开（重挂载） | ✅ 生效 |
+     * | 只切了个 tab | ❌ 旧值 |
+     *
+     * 那是真的踩到过（煊 18:42 那次）。
+     * ⇒ 切到「已安装」tab 时**再拉一次** —— 那正是最可能刚改完文件的时刻。
+     * 代价是一次 IPC（服务端只扫 8 个小 toml），比“看到旧值”便宜得多。
      */
     void mcpStore.loadInstalled();
+  });
+
+  // ⭐ 切到「已安装」时重新拉（见上面那段：对账发生在那个命令里）
+  $effect(() => {
+    if (mcpStore.view === "installed") {
+      void mcpStore.loadInstalled();
+    }
   });
 </script>
 
@@ -99,7 +120,14 @@
             {t().mcp.recheck}
           </button>
         {:else if mcpStore.view === "installed"}
-          <button class="btn ghost" onclick={() => mcpStore.loadHub()}>
+          <!--
+            ⚠️ **这里以前调的是 `loadHub()`** —— 已安装页的刷新按钮拉的是发现页的数据。
+            点下去看起来“刷了”（转圈、按钮变灰），但已安装列表本身**没更新**。
+
+            2026-11-15 真机踩出来的：#524 的对账发生在 `listMcpServers` 里，
+            而这个按钮没调那个命令 ⇒ 「点刷新也不生效」。
+          -->
+          <button class="btn ghost" onclick={() => mcpStore.loadInstalled()}>
             {t().mcp.recheck}
           </button>
         {/if}
