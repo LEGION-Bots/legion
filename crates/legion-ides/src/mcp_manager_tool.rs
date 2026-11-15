@@ -296,6 +296,45 @@ impl LegionMcpTool {
             .map_err(|_| anyhow::anyhow!("MCP 注册表锁中毒"))?
             .servers_of(agent);
 
+        // ⭐⭐ **先跟磁盘对账**（#524，2026-11-15 真机踩出来的）
+        //
+        // # 为什么 agent 侧也得调（只靠界面不够）
+        //
+        // 上一版只把 `sync_from_disk` 接在界面的 `list_mcp_servers` 里，
+        // 而那个命令只在一处被调：`McpPanel` 的 `onMount`。于是：
+        //
+        // | 场景 | 结果 |
+        // |---|---|
+        // | 改完 toml，重新打开 MCP 面板 | ✅ 生效 |
+        // | 改完 toml，不碰面板 | ❌ 永远是旧值 |
+        // | 改完 toml，只切了个 tab（没重新挂载） | ❌ 旧值 |
+        //
+        // 而 agent 根本不经过界面 —— `legion_mcp list` 读的是同一个 manager。
+        // ⇒ **“改了不重启就生效”这个承诺对 agent 是假的**，而 agent 才是
+        //   最常读这份清单的那个（每轮 HUD 都靠它）。
+        //
+        // 真机现场（煊 2026-11-15 18:42）：把 `gitea.toml` 的 name 改回 `Gitea`，
+        // 界面没重挂载，`legion_mcp list` 仍报 `Gitea2`。
+        {
+            let roots = self.roots();
+            let mut m = self
+                .manager
+                .lock()
+                .map_err(|_| anyhow::anyhow!("MCP manager 锁中毒"))?;
+            let sync = legion_core::mcp::loader::sync_from_disk(&mut m, &roots);
+            // ⚠️ 对账失败**不该让 list 整个失败** —— 配置好坏照盘，
+            //    只是这一次拿到的可能是旧值。说清楚，不静默。
+            if !sync.load.failed.is_empty() {
+                eprintln!(
+                    "[legion] MCP 对账有 {} 个问题（下面看到的部分值可能是旧的）",
+                    sync.load.failed.len()
+                );
+                for f in &sync.load.failed {
+                    eprintln!("  {} -> {}", f.path.display(), f.reason);
+                }
+            }
+        }
+
         let manager = self
             .manager
             .lock()

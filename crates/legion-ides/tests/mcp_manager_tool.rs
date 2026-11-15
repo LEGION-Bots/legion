@@ -1700,3 +1700,102 @@ async fn attach_include_空串要报错() {
         "要说清正确做法（要全量就别传）：{err}"
     );
 }
+
+// ═══════════════ list 会先跟磁盘对账（#524）═══════════════
+
+/// ⭐⭐ **改了 toml，agent 侧的 `list` 也看得到新值**（不重启、不碰界面）。
+///
+/// # 真机现场（煊 2026-11-15 18:42）
+///
+/// 上一版只把 `sync_from_disk` 接在**界面的** `list_mcp_servers` 里，
+/// 而那个命令只在一处被调（`McpPanel` 的 `onMount`）。于是：
+///
+/// ```
+/// 18:40  改 name → Gitea2，煊刷了面板  → list 看到 Gitea2  ✅
+/// 18:42  改回 name → Gitea，没碰面板   → list 仍报 Gitea2 ❌
+/// ```
+///
+/// 而 agent 根本不经过界面 —— 它读同一个 manager。
+/// ⇒ 「改了不重启就生效」这个承诺**对 agent 是假的**，而 agent 才是最常读它的那个。
+///
+/// # 这条测试怎么造
+///
+/// 直接改盘（不走 `install`，因为 `install` 自己会注册 —— 那验不到对账），
+/// 然后只调 `list`，断言看到的是盘上的新值。
+#[tokio::test]
+async fn list_会先跟磁盘对账() {
+    let (tool, _registry, _manager, dir) = make("sync-on-list", Some("t1"));
+
+    // ① 盘上放一份配置（**不注册**，模拟「文件被外面改了」）
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("handedit.toml"),
+        r#"
+name = "手改的"
+transport = "http"
+url = "http://127.0.0.1:1/mcp"
+"#,
+    )
+    .unwrap();
+
+    // ② 内存里压根没有它 —— 对账前 list 必然看不到
+    let out = call(&tool, serde_json::json!({"action": "list"}))
+        .await
+        .unwrap();
+    let all = serde_json::to_string(&out).unwrap();
+    assert!(
+        all.contains("handedit"),
+        "`list` 该先跟磁盘对账，把新文件收进来。实际：{all}"
+    );
+}
+
+/// ⭐ **改一个已注册 server 的 name，`list` 看到的是新名字**。
+///
+/// 这条比上面更接近真机：先 install 一个，再手改盘上的 name。
+#[tokio::test]
+async fn list_看到手改之后的name() {
+    let (tool, _registry, _manager, dir) = make("sync-rename", Some("t1"));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let p = dir.join("probe.toml");
+    std::fs::write(
+        &p,
+        r#"
+name = "旧名字"
+transport = "http"
+url = "http://127.0.0.1:1/mcp"
+"#,
+    )
+    .unwrap();
+
+    // 第一次 list：把它收进来
+    let first = call(&tool, serde_json::json!({"action": "list"}))
+        .await
+        .unwrap();
+    assert!(
+        serde_json::to_string(&first).unwrap().contains("旧名字"),
+        "第一次该看到旧名字"
+    );
+
+    // 手改 name（**不重启、也不调 install**）
+    std::fs::write(
+        &p,
+        r#"
+name = "新名字"
+transport = "http"
+url = "http://127.0.0.1:1/mcp"
+"#,
+    )
+    .unwrap();
+
+    // 第二次 list：该跟着变
+    let second = call(&tool, serde_json::json!({"action": "list"}))
+        .await
+        .unwrap();
+    let s = serde_json::to_string(&second).unwrap();
+    assert!(
+        s.contains("新名字"),
+        "改了 name 之后 list 该看到新值（这是 #524 的核心判据）。实际：{s}"
+    );
+    assert!(!s.contains("旧名字"), "旧名字不该还留着。实际：{s}");
+}
