@@ -839,7 +839,7 @@
                         ⚠️ `growth[a.id]` 是 `number | null | undefined`：
                            只有 `number` 才显示 Lv（`null` = 不知道，不编 Lv.0）。
                       -->
-                      <AgentName name={a.name} count={wb.growth[a.id] ?? undefined} class="text-sm" />
+                      <AgentName name={a.name} growth={wb.growthOf(a.id)} class="text-sm" />
                       <span class="text-muted-foreground truncate text-xs">
                         {murmur.of(a.id)?.text || t().partners.idle}
                       </span>
@@ -1032,7 +1032,7 @@
           {@const agent = view.agent}
           <ChatPane
             agent={agent}
-            memoryCount={wb.growth[agent.id] ?? undefined}
+            growth={wb.growthOf(agent.id)}
             messages={chat.messages}
             onSend={(text) => bus.emit({ type: "chat/send", text, source: "user" })}
             onStop={() => bus.emit({ type: "chat/stop" })}

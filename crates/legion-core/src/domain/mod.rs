@@ -12,6 +12,7 @@
 //! | [`toolset`] | 平台工具集（legion 自己给 agent 的能力，非 MCP） |
 //! | [`mcp`] | MCP / 工作台（**真连接、要 spawn 进程**那一路） |
 //! | [`input`] | 投给 agent 的一条输入（**「谁说的」**：#292 / #276） |
+//! | [`level`] | ⭐ **等级曲线**（记忆条数 → Lv / 经验条）—— #443 开、#528 搬进 core |
 //! | [`scope`] | ⭐ **作用域**（客厅 / 私人房间）—— mcp 与 secrets 的共享内核（#444） |
 
 pub mod account;
@@ -22,6 +23,7 @@ pub mod chat;
 pub mod fetch_tools;
 pub mod fs_tools;
 pub mod input;
+pub mod level;
 pub mod mcp;
 pub mod mcp_tools;
 pub mod memory_tools;

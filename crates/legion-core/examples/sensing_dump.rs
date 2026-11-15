@@ -13,10 +13,22 @@
 //! 加新 sensor 时先跑这个，比读代码快。
 
 use legion_core::sensing::{
-    compose, HostnameSensor, LegionSensor, MemoryActiveAgent, PlatformSensor, Sensor,
-    SessionFocusSensor, TimeSensor,
+    compose, AgentLevelSensor, AgentMemorySource, HostnameSensor, LegionSensor, MemoryActiveAgent,
+    PlatformSensor, Sensor, SessionFocusSensor, TimeSensor,
 };
 use std::sync::Arc;
+
+/// 手验用的假条数源 —— 只认识 `t3`。
+struct FakeCounts(Vec<(&'static str, Option<usize>)>);
+
+impl AgentMemorySource for FakeCounts {
+    fn rem_count_of(&self, agent_id: &str) -> Option<usize> {
+        self.0
+            .iter()
+            .find(|(id, _)| *id == agent_id)
+            .and_then(|(_, n)| *n)
+    }
+}
 
 fn main() {
     println!("=== 默认清单（不含 session-focus）===\n");
@@ -57,5 +69,24 @@ fn main() {
         let sensor = SessionFocusSensor::new("t1", src.clone());
         let r = sensor.read();
         println!("{label:<26} -> {r:?}");
+    }
+
+    println!("\n=== agent-level（自己的等级，#528）=== \n");
+    for (label, count) in [
+        ("t3 = 160 条", Some(160usize)),
+        ("t3 = 3 条（未满 Lv.1）", Some(3)),
+        ("读不出来（没 create / 读失败）", None),
+    ] {
+        let sensor = AgentLevelSensor::new(
+            "t3",
+            Arc::new(FakeCounts(vec![("t3", count), ("adai", Some(3664))])),
+        );
+        let r = sensor.read();
+        println!("{label:<30} -> {r:?}");
+        // ⚠️ 同事的 3664 条就在同一个源里 —— 看这个 sensor 会不会把它念出来
+        match compose(&r) {
+            Some(body) => println!("{:<30}    compose: {body}", ""),
+            None => println!("{:<30}    compose: (空 —— 一个字都不注入)", ""),
+        }
     }
 }

@@ -349,25 +349,58 @@ export const mockHandlers: MockHandlers = {
   },
 
   /**
-   * 等级 / 经验条的数据（issue #443）。
+   * 等级 / 经验条的数据（issue #443 开、#528 改形状）。
    *
    * ⚠️ 快通道里**得给真数据**，不能返回空数组 —— 空的话等级永远不显示，
    *    那等于这个功能在 dev 里看不见（也就白测了）。
    *
-   * ⇒ 给每个 mock agent 一个**不同**的固定条数（涵盖 Lv.0 / 几个中间档），
+   * ⇒ 给每个 mock agent 一个**不同**的档位（涵盖 Lv.0 / 中间档 / 不知道），
    *    这样能看到「有等级 / 没等级」两态，也能看到数字宽度变化。
+   *
+   * ## ⚠️⚠️ 这些是**写死的假响应**，不是第二份曲线
+   *
+   * #528 之后曲线只住在 Rust（`legion_core::domain::level`）。
+   * 这里**故意不**把 `10n²` 再写一遍 —— 那就又变成两份实现了。
+   * 这个 mock 扮演的是「后端」，返回的是一组**录好的响应**。
+   *
+   * 代价：改了 `LEVEL_COEFFICIENT` 这几个数会跟真后端对不上（仅 dev）。
+   * 但那是**假的假**（假数据跟假曲线不一致），不影响用户看到的任何东西；
+   * 而多一份曲线实现是**真的真**的漂移风险。两害相权。
    */
   agentGrowth: async () => {
-    const counts: Record<string, number> = {
-      adai: 136, // Lv.3（跟真实 t3 一个量级）
-      er: 42, // Lv.2
-      alex: 8, // Lv.0（还没到 Lv.1）
+    /** 136 条 → Lv.3（地板 90 / 天花板 160 / 还差 24） */
+    const adai = {
+      count: 136,
+      level: 3,
+      currentFloor: 90,
+      nextFloor: 160,
+      progress: 46 / 70,
+      remaining: 24,
     };
+    /** 42 条 → Lv.2（地板 40 / 天花板 90 / 还差 48） */
+    const er = {
+      count: 42,
+      level: 2,
+      currentFloor: 40,
+      nextFloor: 90,
+      progress: 2 / 50,
+      remaining: 48,
+    };
+    /** 8 条 → Lv.0（还没到 Lv.1） */
+    const alex = {
+      count: 8,
+      level: 0,
+      currentFloor: 0,
+      nextFloor: 10,
+      progress: 0.8,
+      remaining: 2,
+    };
+    const canned: Record<string, typeof adai> = { adai, er, alex };
     return mockDiscovered.map((a) => ({
       id: a.id,
       // ⚠️ 没有 mock 数据的 agent 返回 null（= 不知道），
       //    顺便把「不带 Lv」那条分支也覆盖到。
-      count: counts[a.id] ?? null,
+      growth: canned[a.id] ?? null,
     }));
   },
 

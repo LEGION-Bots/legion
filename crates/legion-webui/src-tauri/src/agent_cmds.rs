@@ -843,13 +843,33 @@ pub async fn agent_prewarm(
     .map_err(|e| format!("预创建任务异常退出：{e}"))?
 }
 
-/// ⭐ **每个 agent 攒了多少条记忆**（issue #443）—— 「等级 / 经验条」的数据源。
+/// ⭐ **每个 agent 的成长状态**（issue #443 开、#528 改形状）—— 「等级 / 经验条」的数据源。
 ///
-/// # 返回形状：`{ id, count }[]`
+/// # 返回形状：`{ id, growth: GrowthInfo | null }[]`
 ///
-/// `count: None` = **不知道**（那个 agent 还没 create，或者数失败）。
-/// ⚠️ **不要把 `None` 当成 0 显示成 Lv.0** —— 「还没记忆」和「读不出来」是两件事。
-/// 前端应当：`undefined` ⇒ **只显示名字，不显示等级**。
+/// `growth: null` = **不知道**（那个 agent 还没 create，或者数失败）。
+/// ⚠️ **不要把 `null` 当成 0 显示成 Lv.0** —— 「还没记忆」和「读不出来」是两件事。
+/// 前端应当：`null` ⇒ **只显示名字，不显示等级**。
+///
+/// # ⚠️⚠️ 为什么是「一个 Option 包整组」而不是两个并列
+///
+/// 曾经想过的形状：
+///
+/// ```text
+/// { id, count: Option<usize>, level: Option<LevelInfo> }   // ❌
+/// ```
+///
+/// 它允许「count 有、level 没有」这种**不可能的状态** —— 那两条信息是同一次
+/// 读数算出来的，分开就可能被组装成互相矛盾的组合。
+/// ⇒ 「不知道」是一个**整体状态**，所以只包一层。
+///
+/// # ⚠️ 为什么曲线搬到了 core（#528）
+///
+/// 以前这里只回 `count`，前端自己用 `level.ts` 算 Lv。而后端要往
+/// 感知里注入「你自己几级」时，说不了 TS —— 于是同一件事要算两遍，
+/// 迟早漂移（「名字后面 Lv.3、详情页 Lv.4」）。
+/// ⇒ 曲线现在住 `legion_core::domain::level`（唯一真源），
+///   前端**不再自己算**，直接吃这里给的 [`GrowthInfo`]。
 ///
 /// # ⚠️ 为什么不能另开一条「去数一下」的实现
 ///
@@ -868,16 +888,24 @@ pub fn agent_growth(state: tauri::State<'_, AgentState>) -> Result<Vec<AgentGrow
     Ok(svc
         .memory_counts()
         .into_iter()
-        .map(|(id, count)| AgentGrowth { id, count })
+        .map(|(id, count)| AgentGrowth {
+            id,
+            // ⚠️ `None`（不知道）**原样透传**，不能 map 成 0
+            growth: count.map(legion_core::domain::level::growth_from_count),
+        })
         .collect())
 }
 
-/// `agent_growth` 的一条："这个 agent 有多少条记忆"。
+/// `agent_growth` 的一条："这个 agent 的成长状态"。
 #[derive(serde::Serialize)]
 pub struct AgentGrowth {
     pub id: String,
     /// `None` = 不知道（没 create / 读失败）。**不是 0**。
-    pub count: Option<usize>,
+    ///
+    /// ⚠️ `GrowthInfo` 自己的字段也加了 `rename_all = "camelCase"` ——
+    ///    `rename_all` **不会**往嵌套结构体里传播，不写就是 `current_floor`
+    ///    这种 snake_case 字段跑到前端去（静默得到 `undefined`）。
+    pub growth: Option<legion_core::domain::level::GrowthInfo>,
 }
 
 /// 发一条用户消息 —— **立刻返回**，不等 agent 跑完。
