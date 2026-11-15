@@ -3,6 +3,7 @@ import "./app.css";
 // ⚠️ **必须排在 app.css 之后**：utilities 层要能盖住组件的 scoped 样式（#386 Phase 1）。
 //    （@theme 的变量不会反过来覆盖 app.css —— 那是 unlayered > layered 的规则，见该文件头）
 import "./tailwind.css";
+import Root from "./Root.svelte";
 import App from "./App.svelte";
 import ViewerApp from "./ViewerApp.svelte";
 import { initLocale } from "$lib/i18n/index.svelte";
@@ -74,20 +75,58 @@ async function bootstrap(): Promise<void> {
   /**
    * ⭐ **两个入口，按 URL 分**。
    *
+   *
    * | 环境 | URL | 挂哪个 |
    * |---|---|---|
-   * | Tauri 主窗口 | `tauri://localhost/` | `App`（侧栏 + 聊天 + …） |
+   * | Tauri 主窗口 | `tauri://localhost/` | `Root`（**登录门** → `App` / `LoginPage`）|
    * | **外部 viewer** | `/doc?file=…&token=…` | `ViewerApp`（**只有文档**） |
-   * | `npm run dev` | `localhost:1420/` | `App`（快通道，mock 数据） |
+   * | `npm run dev` | `localhost:1420/` | `Root`（快通道，mock 数据） |
    *
    * 判据：外部窗口里**不该出现侧栏/聊天** —— 用户要的是看这份文档。
    *
    * ⚠️ 为什么在这里分而不是在 `App.svelte` 里 `{#if}`：
    * 在 App 里判断的话，那堆 store / 事件接线（`wireEvents` 等）
    * 会照跑一遍 —— 外部 viewer 里全是无用的初始化和副作用。
+   *
+   * ## ⚠️⚠️ 登录门默认**不挂**（煎 2026-11-15 拍板）
+   *
+   * > 「万一你套上去了，我打个新包进不去咋办？」
+   *
+   * 这个担心是对的，而且比“提前挂上好”重要得多。具体风险：
+   *
+   * 1. **登录是 mock 的** —— `auth/state.svelte.ts` 里 `signIn()` 立刻返回成功，
+   *    一条 IPC 都没接。它能把人放进去，但那个“进去”不是真的。
+   * 2. **打包版 sessionStorage 是空的** —— 所以每次全新启动都会停在登录页。
+   *    一旦哪天 mock 被改坏（或者将来接真 IPC 时接了一半），
+   *    **打了包的用户就再也进不了主界面**，而且他跟本不知道该怎么绕。
+   * 3. 登录页现在还没定稿（手机号那条后端根本没有，见 `LoginPage.svelte`）。
+   *
+   * ⇒ 判据：**未验完的东西不能挡在主路径上。**
+   *
+   * ## 那怎么看登录页
+   *
+   * 加 `?login=1`：
+   *
+   * ```
+   * http://localhost:1420/?login=1     ← 快通道看设计
+   * ```
+   *
+   * ⚠️ 用**显式 URL 参数**而不是 `import.meta.env.DEV`：
+   * 后者在 `vite build` 后就被抽掉了，**打包版里想看也看不了**；
+   * 而 URL 参数在打包版里也能用 —— 将来真接线后要在真 Tauri 里验登录页，
+   * 这一步是必须的。（真接线后的门禁另说，不是这个开关的事。）
    */
   const isViewer = window.location.pathname === "/doc";
-  app = mount(isViewer ? ViewerApp : App, {
+  /**
+   * 登录门开关 —— **默认关**。
+   *
+   * ⚠️ 不是 `Root` 里那个 `{#if}` 开关，是「要不要挂 `Root`」这个开关。
+   *    现在挂的是 `App`（跟加登录页之前**一模一样**），所以打新包的行为不会变。
+   */
+  const wantLogin = new URLSearchParams(window.location.search).has("login");
+
+  const screen = isViewer ? ViewerApp : wantLogin ? Root : App;
+  app = mount(screen, {
     target: document.getElementById("app")!,
   });
 }
