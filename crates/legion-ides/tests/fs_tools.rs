@@ -2987,3 +2987,174 @@ async fn process_stop_reports_bad_and_missing_ids() {
     .await;
     assert_eq!(out["error"], "missing_id", "该说缺参数：{out}");
 }
+
+// ══════════════════════════════════════════════════════════════
+//  process_list —— 列出自己的后台任务（issue #495 §五 ① 的验收判据）
+// ══════════════════════════════════════════════════════════════
+//
+// ## 为什么这一节每个用例都用**自己独有的 agent 名**
+//
+// 进程表是进程内全局的（不落库，见 processes 模块文档），而 `cargo test`
+// 是并行跑的。别的用例用 "test-agent" 起的后台任务会出现在 `list()` 里 ——
+// 用共用名字的话，「只该看到我这一条」随时会红。
+//
+// ⚠️ 这不是「为了好写测试」放宽判据：判据本来就是「按归属过滤」，
+//    那就得给每个用例一个不跟别人交叉的归属。
+//
+// 也因此这一节**不需要** `TEST_SERIAL` 那把锁 —— 那把锁是给「造表状态」
+// 的用例的，这里的用例只读自己名下那一条。
+
+use legion_ides::process_tools::ProcessListTool;
+
+/// 每个用例一个不跟别人撞的 agent 名。
+fn list_agent(tag: &str) -> String {
+    format!("list-agent-{}-{tag}", std::process::id())
+}
+
+/// 等一个任务真的结束。
+///
+/// ⚠️ 判据是**对账之后**的 status（`processes::get` 内部会 reconcile），
+/// 不是我们自己记的账 —— 否则这里「等到了」，agent 那边看到的还是 Running。
+async fn wait_until_terminal(id: &str, timeout_ms: u64) {
+    let pid: legion_core::processes::ProcessId = id.parse().expect("id 形状该对");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
+    loop {
+        let row =
+            legion_core::processes::get(&pid).unwrap_or_else(|| panic!("任务 {id} 从表里消失了"));
+        if row.status.is_terminal() {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{timeout_ms}ms 内 {id} 没结束"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
+/// ⭐⭐ **端到端：起了任务，`process_list` 能把它找回来。**
+///
+/// 这就是 §五 ① 的验收判据原文 ——「`process_list` 能看到它」。
+#[tokio::test]
+async fn process_list_shows_my_background_task() {
+    let (_d, scope) = setup();
+    let agent = list_agent("shows");
+    let id = start_background_async(scope, &agent, "sleep 30").await;
+
+    let out = call(&ProcessListTool::new(Some(agent)), serde_json::json!({})).await;
+
+    assert_eq!(out["count"], 1, "该看到自己那一条：{out}");
+    assert_eq!(out["runningCount"], 1, "{out}");
+    assert_eq!(out["tasks"][0]["id"], id.as_str(), "{out}");
+    // ⚠️ `ProcessStatus` 序列化成 `{"state":"running"}`，不是裸字符串
+    assert_eq!(out["tasks"][0]["status"]["state"], "running", "{out}");
+    assert_eq!(out["tasks"][0]["statusLabel"], "运行中", "{out}");
+    assert_eq!(out["tasks"][0]["kindLabel"], "命令", "{out}");
+    assert!(
+        out["tasks"][0]["pid"].as_u64().is_some(),
+        "pid 该带上（对账用）：{out}"
+    );
+    // 完整命令 —— id 丢了之后，这是重新认出这个任务最硬的线索
+    assert_eq!(out["tasks"][0]["command"], "sleep 30", "{out}");
+
+    stop_by_id(&id);
+}
+
+/// ⚠️ **看不到别人的任务**，而且整个信封里不能漏出别人的 id。
+#[tokio::test]
+async fn process_list_cannot_see_another_agents_task() {
+    let (_d, scope) = setup();
+    let mine = list_agent("hide-mine");
+    let other = list_agent("hide-other");
+
+    let other_id = start_background_async(scope, &other, "sleep 30").await;
+
+    let out = call(&ProcessListTool::new(Some(mine)), serde_json::json!({})).await;
+
+    assert_eq!(out["count"], 0, "⚠️ 看到了别人的任务：{out}");
+    assert!(
+        !out.to_string().contains(&other_id),
+        "⚠️ 别人的 id 从信封里泄漏了（等于确认「有这么个任务」）：{out}"
+    );
+
+    stop_by_id(&other_id);
+}
+
+/// 默认**不列已结束的**，但必须**说出来有几个** —— 静默丢信息是这里最容易犯的错。
+#[tokio::test]
+async fn process_list_hides_finished_but_says_how_many() {
+    let (_d, scope) = setup();
+    let agent = list_agent("finished");
+    let running_id = start_background_async(scope.clone(), &agent, "sleep 30").await;
+    let done_id = start_background_async(scope, &agent, "echo done").await;
+
+    wait_until_terminal(&done_id, 10_000).await;
+
+    // ── 默认：只列还在跑的，但要把藏了几个说出来 ──
+    let out = call(
+        &ProcessListTool::new(Some(agent.clone())),
+        serde_json::json!({}),
+    )
+    .await;
+    assert_eq!(out["count"], 1, "默认只列还在跑的：{out}");
+    assert_eq!(
+        out["finishedHidden"].as_u64(),
+        Some(1),
+        "⚠️ 藏了已结束的却不说，agent 就以为它凭空消失了：{out}"
+    );
+    assert!(
+        out["hint"].is_string(),
+        "要说清怎么办（includeFinished）：{out}"
+    );
+
+    // ── includeFinished：两条都在 ──
+    let all = call(
+        &ProcessListTool::new(Some(agent.clone())),
+        serde_json::json!({ "includeFinished": true }),
+    )
+    .await;
+    assert_eq!(all["count"], 2, "{all}");
+    assert_eq!(all["runningCount"], 1, "{all}");
+    let ids: Vec<&str> = all["tasks"]
+        .as_array()
+        .expect("tasks 该是数组")
+        .iter()
+        .filter_map(|t| t["id"].as_str())
+        .collect();
+    assert!(ids.contains(&done_id.as_str()), "已结束的也该列出来：{all}");
+    assert!(
+        all["finishedHidden"].is_null(),
+        "都列出来了就不该再喊「还藏着 N 个」：{all}"
+    );
+
+    stop_by_id(&running_id);
+}
+
+/// 一个全新的 agent ⇒ 空列表 + 一句「怎么起一个」（**不是报错**）。
+#[tokio::test]
+async fn process_list_is_empty_and_says_how_to_start_one() {
+    let (_d, _scope) = setup();
+    let agent = list_agent("empty");
+
+    let out = call(&ProcessListTool::new(Some(agent)), serde_json::json!({})).await;
+
+    assert_eq!(out["count"], 0, "{out}");
+    assert_eq!(out["runningCount"], 0, "{out}");
+    assert!(
+        out["tasks"].as_array().expect("tasks 该是数组").is_empty(),
+        "{out}"
+    );
+    assert!(out["note"].is_string(), "空的时候该说一句怎么办：{out}");
+    // ⚠️ 空是**正常结果**，不是错误
+    assert!(out["error"].is_null(), "空列表不该是 error：{out}");
+}
+
+/// 没有 agent 身份 ⇒ 明确拒绝（不是「谁都能看全表」）。
+#[tokio::test]
+async fn process_list_refuses_without_agent_identity() {
+    let (_d, _scope) = setup();
+
+    let out = call(&ProcessListTool::new(None::<String>), serde_json::json!({})).await;
+
+    assert_eq!(out["error"], "no_agent", "该说不知道你是谁：{out}");
+}
