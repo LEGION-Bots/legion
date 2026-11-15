@@ -975,3 +975,39 @@
   font-weight: var(--fw-medium);
   margin-bottom: var(--sp-1);
 }
+
+/**
+ * 错误详情（#548）—— 一个折叠区，默认收起。
+ *
+ * ⚠️ 它必须**在源码上面**（`<pre>` 会被拉得很长），否则人要先滚过一百行
+ * mermaid 源码才能看到「第 3 行出错了」。
+ */
+.lg-figure-error {
+  margin-bottom: var(--sp-1);
+  padding: var(--sp-1) var(--sp-2);
+  border-left: 2px solid var(--accent);
+  background: var(--sunken);
+  border-radius: var(--r-sm);
+}
+
+.lg-figure-error-summary {
+  cursor: pointer;
+  color: var(--text-2);
+  font-weight: var(--fw-medium);
+  /* ⚠️ 长错误串要折行，不能把卡片撑宽 */
+  overflow-wrap: anywhere;
+}
+
+.lg-figure-error-raw {
+  margin: var(--sp-1) 0 0;
+  padding: 0;
+  font-family: inherit;
+  font-size: var(--fs-label);
+  color: var(--text-3);
+  /* ⚠️ 那段 `Expecting …` 可能很长，单独滚，不拖累整张卡片 */
+  max-height: 120px;
+  overflow: auto;
+  /* 保留空白 —— 箭头 `^^^^` 靠它对齐 */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

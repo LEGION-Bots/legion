@@ -180,6 +180,8 @@
           loadTimeout: t().settings.figureFailTimeout,
           renderFailed: t().settings.figureFailRender,
         },
+        /** ⭐ #548：语法错的行号摘要（agent 靠这个自己改图） */
+        errorAtLine: t().settings.figureErrorAtLine,
       },
     });
 
