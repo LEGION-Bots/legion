@@ -62,6 +62,14 @@ export const en: Messages = {
     loading: "Scanning profiles…",
     /** a11y label for the completion dot (issue #414) */
     unread: "New messages",
+    /**
+     * Pin to the top of the sidebar (issue #527).
+     *
+     * ⚠️ NOT the same as the `pin` key under `workbench` (that one means
+     * "don't let this tab get closed by accident").
+     */
+    pin: "Pin to top",
+    unpin: "Unpin",
     /** Sidebar second line when the agent isn't talking (was a bare em-dash) */
     idle: "Idle…",
   },
