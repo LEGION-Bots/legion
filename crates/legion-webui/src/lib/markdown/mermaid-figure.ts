@@ -492,6 +492,218 @@ function themeVarsFor(host: Element): Record<string, unknown> {
 }
 
 /* ══════════════════════════════════════════════════════════════
+   配色可读性校正（#531）—— 渲染后纠偏
+   ══════════════════════════════════════════════════════════════ */
+
+/**
+ * WCAG AA 正文门槛。低于它就算「看不清」，不是「有点淡」。
+ */
+export const MIN_CONTRAST = 4.5;
+
+/** `rgb(219, 234, 254)` / `#dbeafe` → `[r,g,b]`；解析不了返回 `null`。 */
+function parseRgbString(s: string): [number, number, number] | null {
+  const m = /rgba?\(([^)]+)\)/i.exec(s);
+  if (!m) return null;
+  const p = m[1].split(",").map((x) => parseFloat(x.trim()));
+  if (p.length < 3 || p.slice(0, 3).some((n) => !Number.isFinite(n))) return null;
+  return [p[0], p[1], p[2]];
+}
+
+/** hex（`#rgb` / `#rrggbb`）→ `[r,g,b]`；解析不了返回 `null`。 */
+function parseHexColor(s: string): [number, number, number] | null {
+  const m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(s.trim());
+  if (!m) return null;
+  const h = m[1];
+  if (h.length === 3) {
+    return [
+      parseInt(h[0] + h[0], 16),
+      parseInt(h[1] + h[1], 16),
+      parseInt(h[2] + h[2], 16),
+    ];
+  }
+  return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
+}
+
+/**
+ * 一个颜色串 → `[r,g,b]`。只认 **hex 和 `rgb()`**，别的（命名色 / `oklch()`）返回 `null`。
+ *
+ * ⚠️ **只认这两种是刻意的**：这里处理的是 **agent 手写在 mermaid 源码里的颜色**，
+ *    它们几乎全是 `#dbeafe` / `#fee` / `rgb(...)`。认不出来的保守跳过 ——
+ *    跳过 = 维持原样 = 跟今天一样，不会比现在更糟。
+ */
+export function parseColor(s: string | null | undefined): [number, number, number] | null {
+  if (!s) return null;
+  const t = s.trim();
+  if (!t) return null;
+  return parseHexColor(t) ?? parseRgbString(t);
+}
+
+/** WCAG 相对亮度（含 sRGB 线性化 —— 直接用 0-255 平均是错的）。 */
+function relativeLuminance(rgb: [number, number, number]): number {
+  const lin = (c: number) => {
+    const v = c / 255;
+    return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * lin(rgb[0]) + 0.7152 * lin(rgb[1]) + 0.0722 * lin(rgb[2]);
+}
+
+/**
+ * WCAG 对比度，`1`（同色）~ `21`（纯黑纯白）。
+ *
+ * 任一边解析不了 ⇒ 返回 `0` —— 调用方据此**不动**（保守：看不懂就不改）。
+ */
+export function contrastRatio(a: string, b: string): number {
+  const A = parseColor(a);
+  const B = parseColor(b);
+  if (!A || !B) return 0;
+  const la = relativeLuminance(A);
+  const lb = relativeLuminance(B);
+  const hi = Math.max(la, lb);
+  const lo = Math.min(la, lb);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+/**
+ * ⭐ **这条 bug 的心脏**：背景已经定了，文字该用黑还是白 —— 还是说根本不用动。
+ *
+ * @param bg    节点实际的填充色（hex）
+ * @param current 当前文字色（hex）；`null` = 不知道
+ * @returns 要写的新颜色；`null` = **已达标，一个像素都别动**
+ *
+ * ## 判据是「对比度」，不是「深色模式」
+ *
+ * 双向都要管：深色主题里 `fill:#dbeafe`（浅底浅字）是 1.02:1，
+ * 浅色主题里 `fill:#1a1a1a`（深底深字）是 1.04:1 —— **两个方向一样坏**。
+ * 所以这里不接收 "dark/light"，只算数值。
+ *
+ * ## 为什么只在 `#000` / `#fff` 里挑
+ *
+ * 节点底色是**别人给的**（可能是任意颜色），要在这个底色上保证 4.5:1，
+ * 黑或白总有一个够（数学上：任何底色的 max(黑对比, 白对比) ≥ 4.58）。
+ * 挑个「更配主题的中间色」反而可能不达标 —— 为好看牺牲可读性是反的。
+ */
+export function pickReadableTextColor(bg: string, current: string | null): string | null {
+  const bgRgb = parseColor(bg);
+  if (!bgRgb) return null;
+  /**
+   * ⚠️ `current === null`（不知道当前字色）⇒ **不动**。
+   *
+   * 这条跟「看不懂就不改」是同一个原则。实际调用链里拿不到的情况几乎不会发生
+   * （`fixNodeTextContrast` 已经确保主题字色可解析），所以这只是防御性保守 ——
+   * 但方向要一致：**没把握的事不做**，别在「我不知道」的时候赌一把。
+   */
+  if (!current || !parseColor(current)) return null;
+  // 已经够清楚 ⇒ 不动（这是 A2/A5 那两条负向验收的落点）
+  if (contrastRatio(bg, current) >= MIN_CONTRAST) return null;
+
+  const black = contrastRatio(bg, "#000000");
+  const white = contrastRatio(bg, "#ffffff");
+  const best = black >= white ? "#000000" : "#ffffff";
+  // 黑/白都救不回来（理论上不会发生）⇒ 别瞎改
+  return Math.max(black, white) >= MIN_CONTRAST ? best : null;
+}
+
+/**
+ * 从内联 style 串里取 `fill` 的值。
+ *
+ * `"fill:#dbeafe !important"` → `"#dbeafe"`
+ * 没有 fill → `null`。
+ *
+ * ⚠️ 用**字符串解析**而不是 `el.style.getPropertyValue("fill")`：
+ *    这条路径要在**还没挂进文档**的元素上跑（`template` 里），
+ *    属性串是唯一不依赖 CSSOM 求值的来源。
+ */
+export function fillFromInlineStyle(style: string | null | undefined): string | null {
+  if (!style) return null;
+  const m = /(?:^|;)\s*fill\s*:\s*([^;]+)/i.exec(style);
+  if (!m) return null;
+  const v = m[1].replace(/!important/i, "").trim();
+  if (!v || v === "none" || /^url\(/i.test(v)) return null;
+  return v;
+}
+
+/** 从内联 style 串里取 `color` 的值（同上，字符串解析）。 */
+export function colorFromInlineStyle(style: string | null | undefined): string | null {
+  if (!style) return null;
+  const m = /(?:^|;)\s*color\s*:\s*([^;]+)/i.exec(style);
+  if (!m) return null;
+  const v = m[1].replace(/!important/i, "").trim();
+  return v || null;
+}
+
+/**
+ * 遍历 SVG 里的节点，把「底色和字色对比度不达标」的那些的文字色改掉。
+ *
+ * ## 只动**不达标**的（这是全部设计里最重要的约束）
+ *
+ * | 节点 | 对比度 | 动不动 |
+ * |---|---|---|
+ * | 没写 style / classDef（主题默认） | 10.6:1 | **不动** |
+ * | 写了风格合适的深底 | 达标 | **不动** |
+ * | 显式写了 `color:` 且合适 | 15.5:1 | **不动** |
+ * | 浅底 + 主题浅字 | 1.02:1 | 改 |
+ *
+ * 最大的风险不是「改错了」，而是「顺手把所有节点都改成黑白」——
+ * 那会把精心调过的主题色（深棕底 + 浅字）一起毁掉。
+ *
+ * ## ⚠️ 为什么不需要把 SVG 挂进文档
+ *
+ * 触发这条 bug 的填充色**一定是内联的**（`style fill:` / `classDef` 都会被
+ * mermaid 写成 `rect style="fill:#xxx !important"`，2026-11-15 实测）。
+ * 内联值在 `template` 里就能读，所以不用挂载、不用 `getComputedStyle`、
+ * **不用触发一次布局**。
+ *
+ * 反过来：没写内联 fill 的节点用的是 `<style>` 里的主题规则（本身就是好的），
+ * 我们**根本不去碰**它们 —— 连读都不读。
+ *
+ * @returns 改了几个节点（0 = 这张图本来就是好的）
+ */
+export function fixNodeTextContrast(svg: Element, themeTextColor: string): number {
+  if (!hasDom()) return 0;
+  const themeColor = parseColor(themeTextColor) ? themeTextColor : null;
+  let fixed = 0;
+
+  for (const node of Array.from(svg.querySelectorAll("g.node"))) {
+    let fill: string | null = null;
+    for (const shape of Array.from(node.querySelectorAll("rect, polygon, path, circle, ellipse"))) {
+      fill = fillFromInlineStyle(shape.getAttribute("style"));
+      if (fill) break;
+    }
+    // 没有自己改过底色 ⇒ 主题默认配色（已验证 10.6:1）⇒ 不碰
+    if (!fill) continue;
+
+    /**
+     * 节点自己的字色：如果它显式写了 `color:`（mermaid 会落到 span 的内联 style 上），
+     * 就用它；否则是主题给的字色。
+     */
+    let current: string | null = null;
+    for (const lab of Array.from(node.querySelectorAll("span, div, text, tspan"))) {
+      current = colorFromInlineStyle(lab.getAttribute("style"));
+      if (current) break;
+    }
+    const next = pickReadableTextColor(fill, current ?? themeColor);
+    if (!next) continue;
+
+    /**
+     * ⚠️ 两类元素、两个属性：
+     * · `foreignObject` 里的 HTML（div / span / p）→ `color`
+     * · 原生 SVG 文本（text / tspan）→ `fill`（`color` 对它们无效）
+     *
+     * 都带 `important`：mermaid 自己写的就是 `color:#111 !important`，
+     * 不带就跟它同一优先级、按出现顺序赌运气。
+     */
+    for (const el of Array.from(node.querySelectorAll("div, span, p"))) {
+      (el as HTMLElement).style?.setProperty("color", next, "important");
+    }
+    for (const el of Array.from(node.querySelectorAll("text, tspan"))) {
+      (el as SVGElement).style?.setProperty("fill", next, "important");
+    }
+    fixed++;
+  }
+  return fixed;
+}
+
+/* ══════════════════════════════════════════════════════════════
    渲染：源码 → SVG → **内联进 DOM**
    ══════════════════════════════════════════════════════════════ */
 
@@ -642,6 +854,25 @@ function inlineSvg(
   tpl.innerHTML = sanitizeSvg(svg);
   const el = tpl.content.querySelector("svg") as SVGSVGElement | null;
   if (!el) return null;
+
+  /**
+   * #531 —— 有人给节点改过底色（`style fill:` / `classDef`）时才校正字色。
+   *
+   * ⚠️ **预检在前**：`querySelector` 只遍历 DOM 树、不触发布局，而
+   * `themeVarsFor()` 会 append 探针读 4 个 CSS 变量（会强制样式计算）。
+   * 绝大多数图没有 style 指令 ⇒ 连预检就返回，**一个字都不多算**。
+   *
+   * ⚠️ 校正失败不能连累出图 —— 宁可字色差，也不能整张图没了。
+   */
+  try {
+    if (el.querySelector('g.node [style*="fill"]')) {
+      const themed = themeVarsFor(host) as Record<string, unknown>;
+      const fg = themed.primaryTextColor;
+      if (typeof fg === "string" && fg) fixNodeTextContrast(el, fg);
+    }
+  } catch (e) {
+    console.warn("[mermaid] 字色校正失败（忽略，不影响出图）", e);
+  }
 
   /**
    * ⚠️ 去掉 mermaid 写的 inline `max-width` —— 它按**它自己算的**宽度限制。
