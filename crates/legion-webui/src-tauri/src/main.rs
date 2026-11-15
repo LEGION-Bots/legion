@@ -690,7 +690,7 @@ async fn start_mcp_server(
 ///
 /// ```text
 /// ① 改内存（manager.set_enabled）      ← 失败就整体失败，什么都没动
-/// ② 落盘（loader::write_config_atomic） ← 失败要说清「内存改了但盘没改」
+/// ② 落状态（`mcp-state.json`） ← 失败要说清「内存改了但盘没改」
 /// ③ 停进程（set_enabled 内部做）        ← 关掉时
 /// ④ 连带 detach（registry.forget_server）← 关掉时
 /// ```
@@ -733,16 +733,38 @@ async fn set_mcp_server_enabled(
     let start_err = {
         // ⚠️ 闭包是 `'static`，所以 roots 得 clone 一份进去。
         //    外面那份留着给最后生成 view 用（那边要算 config_present）。
-        let roots_for_write = roots.clone();
+        let roots_for_state = roots.clone();
         let id2 = id.clone();
         with_mcp(&state, move |m| {
             // ① 改内存（关掉时内部会停进程 —— 那是 set_enabled 的事）
-            let cfg = m.set_enabled(&id2, enabled).map_err(|e| e.to_string())?;
+            m.set_enabled(&id2, enabled).map_err(|e| e.to_string())?;
 
-            // ② 落盘。**失败要明说「内存改了、盘没改」** ——
-            //    静默跳过的话，重启后开关会「自己弹回去」，而人以为已经设好了。
-            legion_core::mcp::loader::write_config_atomic(&cfg, &roots_for_write).map_err(|e| {
-                format!("内存里已经改了，但**写配置失败**（重启后会弹回原状）：{e}")
+            // ② **落状态到 `mcp-state.json`**（2026-11-15 改）
+            //
+            // # ⚠️⚠️ 这里以前是 `write_config_atomic(&cfg, &roots)`
+            //
+            // 它把 `set_enabled` 返回的内存那份配置**整份重写回 toml** ——
+            // 而那份的 `env` 已经被 `expand_secrets` 展开成真值：
+            //
+            // ```text
+            // 磁盘:  GITEA_ACCESS_TOKEN = "${secret:gitea}"
+            // 内存:  40 字节真 token
+            // 写回:  GITEA_ACCESS_TOKEN = "……明文 admin token……"  ← 实际发生过
+            // ```
+            //
+            // ⇒ **不再碰配置文件**。开关状态存在 `mcp-state.json`，那个文件
+            //   结构上只装 `id -> bool`，**写它不可能泄露凭据** —— 不靠纪律，靠结构。
+            //
+            // 顺带治好三件事：注释不再丢、字段顺序不再重排、用户手写的格式不再被覆盖。
+            //
+            // **失败要明说「内存改了、盘没改」** —— 静默跳过的话，
+            // 重启后开关会「自己弹回去」，而人以为已经设好了。
+            let state_path = roots_for_state.mcp_state();
+            let mut st = legion_core::mcp::state::McpState::load(&state_path)
+                .map_err(|e| format!("内存里已经改了，但**读不了开关状态文件**：{e}"))?;
+            st.set_enabled(&id2, enabled);
+            st.save(&state_path).map_err(|e| {
+                format!("内存里已经改了，但**写开关状态失败**（重启后会弹回原状）：{e}")
             })?;
 
             // ③ 关掉 ⇒ 连带 detach（煊 2026-11-14：不然是假可用）

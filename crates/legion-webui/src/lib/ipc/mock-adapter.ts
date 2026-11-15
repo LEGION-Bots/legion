@@ -755,9 +755,9 @@ export const mockHandlers: MockHandlers = {
    *
    * ⚠️ 它跟真实现的差别**必须在注释里说清**，不然快通道会给出假保证：
    *
-   * | 真实现 | 这里的便利 |
+   * | 真实现 | 这里的便利（2026-11-15：落点从 toml 改成 mcp-state.json）|
    * |---|---|
-   * | 落盘到 `~/.legion/mcp/<id>.toml` | ❌ 只活内存，刷新即失效 |
+   * | 落状态到 `~/.legion/mcp-state.json` | ❌ 只活内存，刷新即失效 |
    * | 连带 `registry.forget_server`（摘 attach）| ❌ 不做（夹具里没有 attach 概念）|
    * | 打开时顺带 start，失败带 error | ✅ 照做（这条界面行为验得到）|
    *

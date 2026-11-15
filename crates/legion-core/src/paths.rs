@@ -777,6 +777,21 @@ impl Roots {
         self.data.join("registries.toml")
     }
 
+    /// ⭐⭐ **MCP 开关状态**（`~/.legion/mcp-state.json`）—— #473 / S2 修订。
+    ///
+    /// # 为什么不跟 `mcp/<id>.toml` 同居
+    ///
+    /// 1. **放不进 `mcp/`**：那个目录的 `.toml` 被 `load_from_dir` 逐个当 server 配置扫，
+    ///    多一个非 server 文件进去，`failed` 列表里就永远挂一条（跟 [`Self::registries`] 同理）。
+    /// 2. **它跟配置的「起源」不同**：配置是 `install` 写的一次性产物，
+    ///    状态是人点开关的高频偏好。高频的东西不该去重写低频的文件
+    ///    ——「为了记一个 bool 而重写整份配置」那天直接漏了一个 admin token。
+    ///
+    /// ⇒ 与 `registries.toml` 同级（平台级偏好），不在 `secrets/` 里（它装不下凭据）。
+    pub fn mcp_state(&self) -> PathBuf {
+        self.data.join("mcp-state.json")
+    }
+
     /// ⭐ **秘密目录**（`~/.legion/secrets/`）—— `${secret:名字}` 的真值住这儿。
     ///
     /// ## 为什么跟 `mcp/` 分开
