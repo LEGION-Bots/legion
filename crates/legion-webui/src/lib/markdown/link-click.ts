@@ -234,6 +234,15 @@ export function classifyLinkHref(rawHref: string | null | undefined): LinkTarget
  * ⇒ 这是一条要靠记忆的歪知识。现在统一：**图片也能点开**
  * （`[]()` 只管打开，`![]()` 既能显示也能打开，行为一致）。
  *
+ * ## ⭐ 2026-11-15 又改了一次：图片不再「交给系统看图软件」
+ *
+ * 上一版把 `<img>` 和 `<a>` 归成同一条路：**都调 `openWithDefault`**。
+ * 实际用起来很别扭 —— 想看大图却弹出一个 Windows 照片查看器，
+ * 看完还得关两个窗口。
+ *
+ * ⇒ 图片走**原地放大**（`openImage` 回调 → `$lib/ui/lightbox`），
+ * 链接继续走系统 open。两者从此是**两个主人**（见下方“一个事件只有一个主人”）。
+ *
  * ## 为什么跳过附件卡片
  *
  * 卡片（`[data-attachment-card]`）有**自己的**点击处理（`attachCardClick`），
@@ -244,11 +253,60 @@ export function classifyLinkHref(rawHref: string | null | undefined): LinkTarget
  *
  * `[![alt](a.png)](https://x.com)` 会渲染成 `<a><img></a>`。
  * 此时**优先当链接处理**（外层作者的意图是「点图去这个链接」），
- * 不能既 open 图片又 open 链接。
+ * 不能既预览图片又 open 链接。
  */
+
+/**
+ * 图片点击 → 预览的请求。
+ *
+ * ⚠️ `src` 和 `localPath` **不是一回事**，别合并成一个字段：
+ * · `src` 是**能直接显示**的地址（`asset://` / `data:` / `http(s)://`）
+ * · `localPath` 只对本地文件有，用来决定「打开文件 / 打开目录 / 另存为」能不能点
+ *
+ * 合并的话总有一头是错的：把 `asset://` 当路径传给 Rust（文件不存在），
+ * 或者把 `data:` 当路径（根本没有这个文件）。
+ */
+export type ImagePreviewRequest = {
+  src: string;
+  localPath: string | null;
+  alt: string;
+};
+
+/**
+ * 从 `<img>` 的 `src` 属性算出预览要的两个字段。
+ *
+ * 抽成**纯函数**而不是写在点击回调里，理由只有一个：
+ * **能单测**。项目里没有 jsdom（不为一条测试加依赖），DOM 那半截靠快通道 + CDP 验。
+ *
+ * ⚠️ 不返回 `alt` —— 那得从元素上读，属于 DOM 那侧的事。
+ */
+export function imagePreviewOf(rawAttr: string): {
+  src: string;
+  localPath: string | null;
+} {
+  const raw = assetSrcToLocalPath(rawAttr);
+  const t = classifyLinkHref(raw);
+  return {
+    // ⚠️ `src` 用**原始的 `rawAttr`**，不是还原后的 `raw`：
+    // 预览要的是“能直接显示”的地址（`asset://` / `data:` / `http(s)://`），
+    // 还原成裸路径后浏览器反而加载不了（这是 2026-10-31 那条回归的另一面）。
+    src: rawAttr,
+    // 只有「本地绝对路径」才给三个按钮；远程 / data / 相对路径都没有可指向的文件
+    localPath: t.kind === "path" ? t.target : null,
+  };
+}
+
 export function attachLinkClick(
   root: HTMLElement,
-  open: (t: LinkTarget) => void | Promise<void>
+  open: (t: LinkTarget) => void | Promise<void>,
+  /**
+   * 图片点击回调。
+   *
+   * ⚠️ **不传 = 图片回到旧行为**（交给 `open`，即系统看图软件）。
+   * 保留这个退化路径是**有意的**：`MarkdownInput` 那边复用了本模块，
+   * 输入框里的图是**编辑对象**，点它不该弹预览（跟卡片同一条判据）。
+   */
+  openImage?: (req: ImagePreviewRequest) => void,
 ): { dispose: () => void } {
   const onClick = (e: Event) => {
     const target = e.target;
@@ -263,10 +321,11 @@ export function attachLinkClick(
     //
     // ① 优先 `<a>`（含 `<a><img></a>` 的嵌套 —— 外层意图是链接）
     const a = target.closest("a[href]");
+    // ② 其次 `<img>` —— 但**只有不在 `<a>` 里**才算图片（见上方「一个主人」）
+    const imgEl = a ? null : target.closest("img[src]");
     const rawAttr = a
       ? a.getAttribute("href")
-      : // ② 其次 `<img>` —— 图片也能点开（2026-10-31 加）
-        target.closest("img[src]")?.getAttribute("src") ?? null;
+      : (imgEl?.getAttribute("src") ?? null);
 
     if (rawAttr === null) return;
 
@@ -282,6 +341,26 @@ export function attachLinkClick(
 
     // ⚠️ **先拦，再分类**。反过来就会有 case 漏成默认导航。
     e.preventDefault();
+
+    /**
+     * ⭐ 图片：**原地预览**（2026-11-15）。
+     *
+     * ⚠️ 必须排在 `t.kind === "empty"` **之前**：
+     * `data:image/png;base64,...` 这种图 `classifyLinkHref` 会判成 `empty`
+     * （`SAFE_SCHEMES` 不认 `data`）—— 对链接来说那个判法是对的（data URL 不能 open），
+     * 但对图片来说它**完全可显示**，挡在前面就是“粘贴的图点了没反应”。
+     *
+     * ⚠️ `src` 用**原始的 `rawAttr`**（不经过 `assetSrcToLocalPath`）：
+     * 预览要的是“能直接显示”的地址，而 `asset://` 正是那个形式；
+     * 还原成路径后浏览器反而加载不了。
+     */
+    if (imgEl && openImage) {
+      openImage({
+        ...imagePreviewOf(rawAttr),
+        alt: imgEl.getAttribute("alt") ?? "",
+      });
+      return;
+    }
 
     // `data:image/png;base64,...` 之类会落到这里 —— 它没有对应文件，不能 open。
     // （`classifyLinkHref` 的 SAFE_SCHEMES 不认 `data`，判成 empty，正合适。）

@@ -549,6 +549,75 @@ async fn open_with_default(path: String) -> Result<(), String> {
     tauri_plugin_opener::open_path(&path, None::<&str>).map_err(|e| e.to_string())
 }
 
+/// ⭐ 在系统文件管理器里**定位并选中**这个文件（lightbox 的「在文件夹中显示」）。
+///
+/// ## 为什么不是「打开所在的文件夹」
+///
+/// 那就把用户丢到一屏文件里自己找 —— 他要的是「**这个**文件在哪儿」。
+/// `reveal_item_in_dir` 会：macOS 在 Finder 里选中它、Windows 用
+/// `explorer /select,` 选中它、Linux 走 DBus。三平台都包好了，不用自己写。
+///
+/// ⚠️ 跟 `open_with_default` 同一条判据：**路径不存在要明确报错**，
+/// 静默失败会被当成「卡了」。
+#[tauri::command]
+async fn reveal_in_folder(path: String) -> Result<(), String> {
+    if !std::path::Path::new(&path).exists() {
+        return Err(format!("路径不存在：{path}"));
+    }
+    tauri_plugin_opener::reveal_item_in_dir(&path).map_err(|e| e.to_string())
+}
+
+/// ⭐ **另存为**（lightbox 的「下载」按钮，**仅本地图**）。
+///
+/// 弹系统保存对话框（默认文件名 = `file_name`），用户确认后复制过去。
+///
+/// ## 为什么这里可以直接做（不往 legion-core 放）
+///
+/// `AGENTS.md` 的判据是「壳里不写业务逻辑」—— 这条还剩**一次 `fs::copy`**，
+/// 没有任何判断分支，也不需要领域类型。而保存对话框**必须**拿 `AppHandle`
+/// （它绑窗口），放 core 里就得把 tauri 拖进核心 —— 那是更严重的越线。
+///
+/// ## ⚠️ 用户取消 = `Ok(None)`，不是错误
+///
+/// 判据跟 `pick_files` 一致：取消是**正常操作**，前端靠判空，不靠 catch。
+/// 报成 `Err` 会让前端弹一个「另存为失败」—— 用户只是改主意了。
+///
+/// ## ⚠️ 不做远程图 / data URL
+///
+/// 那要先 HTTP 拉取 / base64 解码，是另一条链路。前端已经把这两种情况
+/// 的按钮禁用了（见 `$lib/ui/lightbox.ts` 的 `openImageLightbox`）。
+#[tauri::command]
+async fn save_image_as(
+    app: tauri::AppHandle,
+    src: String,
+    file_name: String,
+) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+
+    let src_path = std::path::Path::new(&src);
+    if !src_path.is_file() {
+        return Err(format!("文件不存在：{src}"));
+    }
+
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        // ⚠️ 两行不能合成一行：`app.dialog()` 返回**临时值**，`.file()` 借它
+        //    —— 合成一行时临时值在语句末就 drop 了（同 `pick_files`）。
+        let dialog = app.dialog();
+        let builder = dialog.file().set_title("另存为").set_file_name(&file_name);
+        builder.blocking_save_file()
+    })
+    .await
+    .map_err(|e| format!("保存对话框异常：{e}"))?;
+
+    let Some(dest) = picked else {
+        return Ok(None); // 用户取消
+    };
+    let dest_path = dest.into_path().map_err(|e| format!("目标路径无效：{e}"))?;
+
+    std::fs::copy(src_path, &dest_path).map_err(|e| format!("复制失败：{e}"))?;
+    Ok(Some(dest_path.to_string_lossy().into_owned()))
+}
+
 /// 判断一个文件该用哪种方式展示（`inline` = 内置 viewer / `external` = 浏览器窗口）。
 #[tauri::command]
 fn show_mode(path: String) -> String {
@@ -1547,6 +1616,8 @@ fn main() {
             read_current_doc,
             open_external,
             open_with_default,
+            reveal_in_folder,
+            save_image_as,
             show_mode,
             doc_info,
             read_doc_file,

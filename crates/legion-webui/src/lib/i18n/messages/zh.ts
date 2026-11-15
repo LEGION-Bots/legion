@@ -210,6 +210,25 @@ export const zh = {
   },
 
   /**
+   * 图片 / 图解的全屏浮层（`$lib/ui/lightbox.ts`）。
+   *
+   * ⚠️ 单独一个命名空间而不是塞进 `editor` 或 `settings`：
+   * 这个浮层的消费者已经不止一个（聊天气泡的图、mermaid 的 ↗，将来还有文档预览），
+   * 塞进任何一个消费者下面都会让其他调用方“去借别人的文案”。
+   */
+  lightbox: {
+    close: "关闭",
+    /** 右上角三个动作按钮（悬停显示） */
+    openFile: "用默认程序打开",
+    revealInFolder: "在文件夹中显示",
+    saveAs: "下载",
+    /** 首次打开时的提示 —— **只显示一次**，用来教“没有可见入口”的滚轮缩放 */
+    zoomHint: "滚轮缩放 · 放大后拖动",
+    /** 三个动作按钮失败时的通用提示（具体原因看 console） */
+    actionFailed: "操作失败",
+  },
+
+  /**
    * 通用 markdown 输入框（`MarkdownInput.svelte`）—— 三处输入框共用。
    *
    * ⚠️ 只放「组件自己的」文案；**placeholder 由调用方传**，

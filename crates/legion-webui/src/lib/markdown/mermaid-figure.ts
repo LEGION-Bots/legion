@@ -56,6 +56,7 @@
  */
 
 import { MERMAID_MARK } from "./render-bubble";
+import { openLightbox } from "$lib/ui/lightbox";
 
 /**
  * 卡片展开后的高度上限（**超出就裁掉**，靠「↗ 全屏」看全）。
@@ -106,8 +107,8 @@ const FIGURE_HEIGHT = 500;
  * 而且 2 倍把 4K 的视觉尺寸拉回到等价于 1080p 的「原始大小」——
  * 这正是煊说的「4K 上显得小」想要的效果。
  *
- * ⚠️ 改这个值记得同步调 `.lg-figure-dialog-panel` 的 `width` 上限 ——
- *    面板比 `图宽 × 本值` 还小的话，倍数就白设了。
+ * ⚠️ 改这个值记得同步调 `lightbox.css` 里 `.lg-lightbox[data-mode="panel"] .lg-lightbox-inner`
+ *    的 `width` 上限 —— 面板比 `图宽 × 本值` 还小的话，倍数就白设了。
  */
 const DIALOG_MAX_SCALE = 2;
 
@@ -956,7 +957,7 @@ function inlineSvg(
      * | 4K | 1600 | 1400×1000 | 1685 | ✅ 装下 |
      * | 1080p | 1600 | 1400×1000 | **842** | ❌ **要滚动** |
      *
-     * 那个 842 是 `.lg-figure-dialog-stage` 的 `max-height: 78vh`。
+     * 那个 842 是 `.lg-lightbox-stage` 的 `max-height`（`--lb-panel-stage-h`）。
      * 加上这条后，1080p 上图会缩到 1145×818，**仍然比原来的 700×500 大**，
      * 而且一眼能看全 —— 比「更大但要滚」好。
      *
@@ -966,7 +967,7 @@ function inlineSvg(
     const ratio = w / h;
     el.style.width = `min(100%, ${Math.round(
       w * DIALOG_MAX_SCALE,
-    )}px, calc((78vh - 24px) * ${ratio.toFixed(4)}))`;
+    )}px, calc((var(--lb-panel-stage-h, 78vh) - var(--sp-5)) * ${ratio.toFixed(4)}))`;
     el.style.height = "auto";
     el.style.maxWidth = "none";
     el.style.minWidth = `${w}px`;
@@ -1091,112 +1092,6 @@ type FigureState = {
   failed: boolean;
 };
 
-/** 全页面唯一的大图 dialog（单例，跟 `card-preview.ts` 同一个判据） */
-let dialogEl: HTMLElement | null = null;
-let dialogStage: HTMLElement | null = null;
-let dialogTitleEl: HTMLElement | null = null;
-let dialogCloseEl: HTMLButtonElement | null = null;
-
-/**
- * 懒创建大图 dialog。
- *
- * ⚠️ 不用 shadcn 的 `Dialog` 组件：那是 Svelte 组件，而这里是**命令式 DOM 构造**
- * （占位元素换成卡片的那一刻，Svelte 已经不知道这棵树了）。
- * 硬要混用就得把整条增强链改成声明式 —— 那是另一个量级的重构，不值得。
- *
- * 行为对齐 `card-preview.ts` 的既有做法：单例 + Esc 关闭 + 点遮罩关闭。
- */
-function ensureDialog(): {
-  root: HTMLElement;
-  stage: HTMLElement;
-  title: HTMLElement;
-  /** ⚠️ setter：每次打开时更新（换语言后不该还留着旧语言的 aria-label） */
-  closeLabel: string;
-} {
-  if (dialogEl && dialogStage && dialogTitleEl && dialogCloseEl) {
-    return {
-      root: dialogEl,
-      stage: dialogStage,
-      title: dialogTitleEl,
-      get closeLabel() {
-        return dialogCloseEl!.getAttribute("aria-label") ?? "";
-      },
-      set closeLabel(v: string) {
-        dialogCloseEl!.setAttribute("aria-label", v);
-      },
-    };
-  }
-
-  const root = document.createElement("div");
-  root.className = "lg-figure-dialog";
-  root.setAttribute("role", "dialog");
-  root.setAttribute("aria-modal", "true");
-  root.hidden = true;
-
-  const panel = document.createElement("div");
-  panel.className = "lg-figure-dialog-panel";
-
-  const head = document.createElement("div");
-  head.className = "lg-figure-dialog-head";
-
-  const title = document.createElement("span");
-  title.className = "lg-figure-dialog-title";
-
-  const close = document.createElement("button");
-  close.type = "button";
-  close.className = "lg-figure-dialog-close";
-  /**
-   * ⚠️ `aria-label` **不在这里写死** —— dialog 是**懒创建**的，创建那一刻
-   * 还不知道当前语言（而且换语言时也不该留着旧文案）。
-   * ⇒ 每次打开时由 `closeLabel` setter 填（见 `ensureDialog` 的返回类型）。
-   * 不填之前 dialog 是 `hidden` 的，键盘也到不了，不存在「无标签可聚焦」的窗口。
-   */
-  close.textContent = "✕";
-
-  /**
-   * 大图容器 —— 跟卡片里一样走**内联**，不再用 iframe（理由见 `inlineSvg`）。
-   * 这里只需要一个能滚动/居中的 div，SVG 每次打开时重新内联进去。
-   */
-  const stage = document.createElement("div");
-  stage.className = "lg-figure-dialog-stage";
-
-  head.append(title, close);
-  panel.append(head, stage);
-  root.append(panel);
-  document.body.append(root);
-
-  const closeDialog = () => {
-    root.hidden = true;
-    /**
-     * ⚠️ **必须清空** —— 内联的 SVG 是一个真实 DOM 子树（可能几百个节点），
-     * dialog 关着还留着就是白占内存。而且下次打开会重新内联，不需要缓存。
-     */
-    stage.replaceChildren();
-  };
-  close.addEventListener("click", closeDialog);
-  root.addEventListener("click", (e) => {
-    if (e.target === root) closeDialog();
-  });
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && !root.hidden) closeDialog();
-  });
-
-  dialogEl = root;
-  dialogStage = stage;
-  dialogTitleEl = title;
-  dialogCloseEl = close;
-  return {
-    root,
-    stage,
-    title,
-    get closeLabel() {
-      return close.getAttribute("aria-label") ?? "";
-    },
-    set closeLabel(v: string) {
-      close.setAttribute("aria-label", v);
-    },
-  };
-}
 
 /**
  * 建一张图卡片。
@@ -1408,13 +1303,23 @@ function createFigureCard(
   /* ── 全屏 ── */
   fullBtn.addEventListener("click", () => {
     if (!state.svg) return;
-    const dlg = ensureDialog();
-    dlg.title.textContent = figureLabel(state.src, labels.kinds);
-    dlg.closeLabel = labels.close;
-    const node = inlineSvg(state.svg, dlg.stage, "actual");
-    dlg.stage.replaceChildren();
-    if (node) dlg.stage.append(node);
-    dlg.root.hidden = false;
+    /**
+     * ⚠️ **先开浮层拿到 stage，再 inlineSvg** —— 顺序不能反。
+     *
+     * `inlineSvg(..., "actual")` 会调 `themeVarsFor(host)` 读 4 个 CSS 变量做字色纠偏。
+     * 而 CSS 变量靠 **DOM 祖先链**继承 —— 一个还没插进文档的节点
+     * 读不到 `:root` 上的值（实测拿到的全是空串）。
+     * 所以 host 必须是**已经在文档里的** stage。
+     */
+    const stage = openLightbox({
+      mode: "panel",
+      title: figureLabel(state.src, labels.kinds),
+      labels: { close: labels.close },
+      content: document.createElement("div"),
+    });
+    const node = inlineSvg(state.svg, stage, "actual");
+    stage.replaceChildren();
+    if (node) stage.append(node);
   });
 
   // 初始状态：expanded 立即渲染；collapsed 等到点开

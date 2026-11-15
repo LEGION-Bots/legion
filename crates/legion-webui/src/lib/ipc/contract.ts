@@ -1720,6 +1720,37 @@ export interface Commands {
     result: void;
   };
   /**
+   * ⭐ 在系统文件管理器里**定位并选中**这个文件（lightbox 的「在文件夹中显示」）。
+   *
+   * ⚠️ 不是「打开所在的文件夹」—— 那会把用户丢到一堆文件里自己找。
+   * 判据：用户点这个按钮，想要的是「**这个**文件在哪儿」。
+   *
+   * 实现是 `tauri_plugin_opener::reveal_item_in_dir`（macOS Finder / Windows
+   * Explorer `/select,` / Linux DBus，都包好了）。**路径不存在要明确报错** ——
+   * 静默失败会被当成「卡了」。
+   */
+  revealInFolder: {
+    args: { path: string };
+    result: void;
+  };
+  /**
+   * ⭐ **另存为**（lightbox 的「下载」按钮，**仅本地图**）。
+   *
+   * 弹一个系统保存对话框（默认文件名 = `fileName`），用户确认后把 `src` 复制过去。
+   * 用户取消 ⇒ **正常返回**（不报错）—— 取消不是失败。
+   *
+   * ⚠️ 名字叫 `saveImageAs` 却不说 image：将来若要支持「导出附件」可以复用，
+   * 但现在**只给图片用**（调用方保证 src 是本地文件路径）。
+   *
+   * ⚠️ **远程图 / data URL 不归它管** —— 那要先 HTTP 拉取 / 解码，是另一条链路。
+   * 本轮（#542）先不做，前端已经把那两种情况禁用了。
+   */
+  saveImageAs: {
+    args: { src: string; fileName: string };
+    /** 用户选定的目标路径；取消时是 `null` */
+    result: string | null;
+  };
+  /**
    * ⭐ 读一份 PDF 的原始字节 —— **给 pdf.js 渲染用**。
    *
    * ⚠️ 返回的是**二进制**（Tauri 2 的 `ipc::Response`），不是 JSON。

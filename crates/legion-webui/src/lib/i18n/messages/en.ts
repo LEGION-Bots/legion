@@ -117,6 +117,19 @@ export const en: Messages = {
     expandWorkbench: "Expand workbench panel",
   },
 
+  /** Full-screen overlay for images / diagrams (`$lib/ui/lightbox.ts`). */
+  lightbox: {
+    close: "Close",
+    /** The three action buttons in the top-right (shown on hover) */
+    openFile: "Open with default app",
+    revealInFolder: "Show in folder",
+    saveAs: "Download",
+    /** First-run hint — shown **once**, teaching a gesture with no visible affordance */
+    zoomHint: "Scroll to zoom · drag to pan when zoomed",
+    /** Generic failure toast for the three action buttons (details in console) */
+    actionFailed: "Action failed",
+  },
+
   editor: {
     attach: "Add file",
     submit: "Submit",

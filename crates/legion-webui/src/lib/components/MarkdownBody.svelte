@@ -40,6 +40,7 @@
   import { attachCardPreview } from "$lib/markdown/card-preview";
   import { attachLinkClick } from "$lib/markdown/link-click";
   import { attachMermaidFigures } from "$lib/markdown/mermaid-figure";
+  import { openImageLightbox } from "$lib/ui/lightbox";
   import { getFigurePrefs } from "$lib/appearance/figure-prefs.svelte";
   import { t } from "$lib/i18n/index.svelte";
   import { ipc } from "$lib/ipc";
@@ -91,6 +92,23 @@
    */
 
   const figurePrefs = getFigurePrefs();
+
+  /**
+   * lightbox 的文案 —— **每次都重新读**（同 `attachImageFallback` 收到的
+   * `getText` 那条判据）。传死值的话，切语言后已挂的闭包里还是旧语言。
+   */
+  function lightboxLabels() {
+    const m = t();
+    return {
+      close: m.lightbox.close,
+      zoomHint: m.lightbox.zoomHint,
+      actions: {
+        openFile: m.lightbox.openFile,
+        revealInFolder: m.lightbox.revealInFolder,
+        saveAs: m.lightbox.saveAs,
+      },
+    };
+  }
 
   /**
    * 渲染结果。
@@ -178,15 +196,56 @@
      *    其实存在的文件，白查半天。
      */
     const linkClick = interactive
-      ? attachLinkClick(node, async (link) => {
-          try {
-            await ipc.call("openWithDefault", { path: link.target });
-          } catch (e) {
-            console.error("[openWithDefault]", link.kind, link.target, e);
-            const hint = link.kind === "relative" ? `\n\n${t().editor.linkRelative}` : "";
-            alert(`${t().editor.openFailed}\n\n${link.target}${hint}`);
-          }
-        })
+      ? attachLinkClick(
+          node,
+          async (link) => {
+            try {
+              await ipc.call("openWithDefault", { path: link.target });
+            } catch (e) {
+              console.error("[openWithDefault]", link.kind, link.target, e);
+              const hint = link.kind === "relative" ? `\n\n${t().editor.linkRelative}` : "";
+              alert(`${t().editor.openFailed}\n\n${link.target}${hint}`);
+            }
+          },
+          /**
+   * ⭐ 图片：**原地放大**（不再是「交给系统看图软件」）。
+   *
+   * ⚠️ 文案走 `lightboxLabels()`（每次读最新的），不在 enhance 时快照 ——
+   * 切语言后旧快照会留在已挂的闭包里，直到整条消息重建。
+   */
+          (img) => {
+            openImageLightbox({
+              src: img.src,
+              localPath: img.localPath,
+              alt: img.alt,
+              labels: lightboxLabels(),
+              onOpenFile: async (path) => {
+                try {
+                  await ipc.call("openWithDefault", { path });
+                } catch (e) {
+                  console.error("[openWithDefault]", path, e);
+                  alert(`${t().editor.openFailed}\n\n${path}`);
+                }
+              },
+              onRevealInFolder: async (path) => {
+                try {
+                  await ipc.call("revealInFolder", { path });
+                } catch (e) {
+                  console.error("[revealInFolder]", path, e);
+                  alert(`${t().lightbox.actionFailed}\n\n${path}`);
+                }
+              },
+              onSaveAs: async (path, fileName) => {
+                try {
+                  await ipc.call("saveImageAs", { src: path, fileName });
+                } catch (e) {
+                  console.error("[saveImageAs]", path, e);
+                  alert(`${t().lightbox.actionFailed}\n\n${fileName}`);
+                }
+              },
+            });
+          },
+        )
       : { dispose: () => {} };
 
     const run = () => {
