@@ -182,8 +182,10 @@ export function createWorkbenchStore() {
    * 1. 「第一句话卡 1 秒」回来了 —— 点开没聊过的 agent，第一句话要等 create
    * 2. **等级没数据** —— Entry 不存在 ⇒ `agentGrowth` 里它是 `null`
    *
-   * （`demo-servers.ts:102` 的注释还写着「`registerDemoServers()` 必须在
-   *  `agentPrewarm` 之前」—— 注释还在，代码没了。）
+   * （原注释里那条「`registerDemoServers()` 必须在 `agentPrewarm` 之前」的
+   *  顺序约束 **2026-11-15 已随 demo server 注册一起拆掉** ——
+   *  它的唯一来源就是 `AgentSpec.workbenches` 在建 agent 那一刻装配，
+   *  而现在没有任何 demo server 被注册了。）
    *
    * ## 为什么 `void` + 不 await
    *

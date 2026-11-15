@@ -60,7 +60,6 @@
   import { turnsToChatMessages } from "$lib/chat/history";
   import { createWorkbenchStore } from "$lib/workbench/store.svelte";
   import { getWorkbenchRuntimes } from "$lib/workbench/runtimes.svelte";
-  import { registerDemoServers } from "$lib/workbench/demo-servers";
   import { getBus } from "$lib/events/bus.svelte";
   import { wireEvents } from "$lib/events/wire";
   import { getAccountStore } from "$lib/account/store.svelte";
@@ -239,21 +238,22 @@
       }
       chat.setAgent(first.id);
 
-      // ② MCP server 注册（必须在预创建 agent 之前，见 App.svelte 的长注释）
-      try {
-        await registerDemoServers();
-      } catch (e) {
-        console.error("[app2] registerDemoServers 失败（不致命）", e);
-      }
-
-      // ②.5 ⭐ **预创建全部 agent**（issue #443 修回归，2026-11-13）
-      //
-      // 必须在 `registerDemoServers()` **之后** —— 见 `demo-servers.ts:102`：
-      // `AgentSpec.workbenches` 是**建 agent 那一刻**装配的，`create` 幂等
-      // ⇒ agent 先建好的话，toolset 里**永远没有**工作台工具，而且不报错。
+      // ② ⭐ **预创建全部 agent**（issue #443 修回归，2026-11-13）
       //
       // ⚠️ **不 await**（内部已经自己 `void` 了）：五六个 agent × ~300ms
       //    会挡住首屏。建完之后它会自己拉记忆条数（等级要用）。
+      //
+      // ## ⚠️ 这里原来还有一步「注册 demo MCP server」
+      //
+      // 2026-11-15 拆掉（煊的决定）：`stopwatch` / `demo` 只是**探 MCP App 能力边界**
+      // 的调研件，正式发布不载入。它们的注册逻辑就是那个 `demo-servers.ts`，已删。
+      //
+      // **拆的是接线，不是构想**：`InProcess` 传输层和 `legion-core/src/builtin/`
+      // 都留着 —— 内置 MCP 是我们对 MCP App 三种形态（内置 / 本地 / 云端）之一，
+      // 只是形态**还没定**（无配置内部直连？还是另有载体？），等真做工作台时再盘。
+      //
+      // ⇒ 连带地，原来那条「注册必须在 prewarm 之前」的顺序硬约束**也一起没了**
+      //   （它存在的唯一理由就是 `AgentSpec.workbenches` 在建 agent 那一刻装配）。
       wb.prewarmAll();
 
       // ③ 接线：事件 → 各域
