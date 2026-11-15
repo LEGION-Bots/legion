@@ -93,6 +93,45 @@ describe("classifyLinkHref", () => {
     expect(classifyLinkHref("C:weird").kind).not.toBe("path");
   });
 
+  /**
+   * ⭐ **marked 编码过的盘符**（2026-11-15，#530 实测抓出来的）。
+   *
+   * `renderBubbleMarkdown` 走的是 marked，而 marked 会对链接 href 做 `encodeURI`：
+   *
+   *     [x](C:\Users\a.md)  →  <a href="C:%5CUsers%5Ca.md">
+   *
+   * 盘符正则要求分隔符**紧跟冒号**，而那里的位置被 `%5C` 占了 ⇒ 匹配不上
+   * ⇒ 落进 scheme 分支，scheme `"c"` 不在白名单 ⇒ `empty` ⇒ **点了没反应**。
+   *
+   * ⚠️ 也就是说：渲染侧放行了、DOM 里有 `<a href>`，但点不动 —— 「看起来修好了」的假绿。
+   *
+   * 下面的字串是**真实现场**（`probe-530.html` 在 Windows 上跑出来的），不是手造的。
+   */
+  it("⭐ marked 编码过的盘符（`C:%5C…`）也当路径", () => {
+    const r = classifyLinkHref("C:%5CUsers%5Ckalul%5Ca.md");
+    expect(r.kind).toBe("path");
+    // target 必须是解码后的真路径，否则系统 open 还是找不到
+    expect(r.target).toBe("C:\\Users\\kalul\\a.md");
+
+    // 正斜杠被编码成 %2F 也一样
+    const fwd = classifyLinkHref("C:%2FUsers%2Fkalul%2Fa.md");
+    expect(fwd.kind).toBe("path");
+    expect(fwd.target).toBe("C:/Users/kalul/a.md");
+  });
+
+  /**
+   * ⚠️ 上一条的**负向护栏**：只给「解码后是盘符」这一种情况解码。
+   *
+   * URL 里的 `%5C` / `%20` 是有语义的，解码了就毁—— 所以 http 那条**一个字都不能变**。
+   */
+  it("负向：非盘符的 %5C 不被这层解码（URL 保持原样）", () => {
+    const r = classifyLinkHref("http://x/a%5Cb");
+    expect(r.kind).toBe("url");
+    expect(r.target).toBe("http://x/a%5Cb");
+    // 解码后才像盘符、但原文本来就带分隔符的，走 ⓪ 不走 ⓪b（结果一致，这里守行为不变）
+    expect(classifyLinkHref("C:\\x\\a.md").target).toBe("C:\\x\\a.md");
+  });
+
   // ───────────────────────── 相对路径 ─────────────────────────
 
   /**

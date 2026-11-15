@@ -179,6 +179,20 @@ export function classifyLinkHref(rawHref: string | null | undefined): LinkTarget
   // （原来这行检查写在 ③ 后面，**永远执行不到** —— 2026-10-31 补测试时抓出来的。）
   if (WINDOWS_DRIVE.test(raw)) return { kind: "path", target: raw };
 
+  // ⓪b ⚠️ **marked 会把 href 做 `encodeURI`** ⇒ `C:\x\a.md` 变成 `C:%5Cx%5Ca.md`（#530 实测）。
+  //
+  // 盘符正则要求分隔符**紧跟冒号**，而那里现在是 `%` ⇒ 匹配不上
+  // ⇒ 会落进 ② 被 scheme `"c"` 判成 `empty`，**点了一下没反应**。
+  // （渲染侧 `isSafeHref` 已放行，所以链接在 DOM 里是真的，只是点不动 —— 假绿的一种。）
+  //
+  // 只解一次码**用来判盘符**；解出来是盘符就用解码值当 target
+  // （本地路径没有「保留 %5C」的意义，不解码就还是打不开）。
+  // ⚠️ 其它分支一行不动 —— `http://x/a%5Cb` 解码后不是盘符，仍走「URL 不解码」那条。
+  const decodedRaw = safeDecode(raw);
+  if (decodedRaw !== raw && WINDOWS_DRIVE.test(decodedRaw)) {
+    return { kind: "path", target: decodedRaw };
+  }
+
   // ② 带 scheme 的
   const m = URL_SCHEME.exec(raw);
   if (m) {
