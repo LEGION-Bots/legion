@@ -1,0 +1,451 @@
+//! **LLM router 的线上行为测试**（issue #548 第 1 步）。
+//!
+//! ## 为什么不只测纯函数
+//!
+//! `llm_router.rs` 里那几条单测只证明「路径判断对」「/v1 只削一次」。
+//! 但这一步的**验收判据是负向的**：
+//!
+//! > legion 行为跟现在完全一样。任何差异都是 bug。
+//!
+//! 而「一样」这件事只有在**真起一个上游、真发一次请求、真读一次流**之后才知道。
+//!
+//! ## ⚠️ 最要紧的是最后那条流式测试
+//!
+//! `tiny_http` 的 `Response<R: Read>` 是**拉模型** —— 理论上天然边读边转。
+//! 但「理论上」不算证据，而且这条一旦错了，用户体验是「AI 憋半天然后一次性吐出来」，
+//! 而日志里一切正常。
+//!
+//! ⇒ 下面用**时间差**验它：上游吐完第一块后**故意等 200ms** 再吐第二块。
+//! 真流式 ⇒ 两块之间隔 ~200ms；被缓冲 ⇒ 两块一起来（差值 ~0）。
+//!
+//! ⚠️ 用**差值**不用绝对值：CI 机器慢，绝对时刻不可靠，但「两块之间隔了多久」
+//! 跟机器快慢无关。
+
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use legion_core::local_server::llm_router::LlmUpstream;
+use legion_core::local_server::{AssetSource, Server, ServerOptions};
+
+/// 假的 chat completions 响应体（够真就行，我们不解析它）。
+const FAKE_BODY: &str =
+    r#"{"id":"chatcmpl-x","choices":[{"message":{"role":"assistant","content":"ok"}}]}"#;
+
+// ─────────────────────── 假上游 ───────────────────────
+
+/// 假上游收到的一次请求。
+struct Seen {
+    request_line: String,
+    headers: String,
+    body: String,
+}
+
+/// 起一个假上游，返回 `(端口, 收到的东西的收集器)`。
+///
+/// `respond` 拿到「第几次请求（0 起）」和**连接本身** —— 直接往里写。
+///
+/// ⚠️ **为什么给 `&mut TcpStream` 而不是返回 `Vec<u8>`**：
+/// 流式测试要「写一块 → 停 → 再写一块」。如果只能一次性返回 Vec，
+/// 那就**根本测不到流式** —— router 从内核缓冲里拿到时数据已经齐了，
+/// 无论它缓不缓冲都看不出差别。
+fn fake_upstream(
+    respond: impl Fn(usize, &mut TcpStream) + Send + Sync + 'static,
+) -> (u16, Arc<std::sync::Mutex<Vec<Seen>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("假上游绑端口失败");
+    let port = listener.local_addr().unwrap().port();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen2 = seen.clone();
+
+    std::thread::spawn(move || {
+        for (n, stream) in listener.incoming().enumerate() {
+            let Ok(mut s) = stream else { break };
+
+            // ── 读请求（读到 \r\n\r\n，再按 Content-Length 读 body）──
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 4096];
+            loop {
+                match s.read(&mut tmp) {
+                    Ok(0) => break,
+                    Ok(k) => {
+                        buf.extend_from_slice(&tmp[..k]);
+                        if let Some(pos) = find_headers_end(&buf) {
+                            let head = String::from_utf8_lossy(&buf[..pos]).to_string();
+                            let len = content_length(&head);
+                            let body_start = pos + 4;
+                            while buf.len() < body_start + len {
+                                match s.read(&mut tmp) {
+                                    Ok(0) => break,
+                                    Ok(k) => buf.extend_from_slice(&tmp[..k]),
+                                    Err(_) => break,
+                                }
+                            }
+                            let body = String::from_utf8_lossy(&buf[body_start..]).to_string();
+                            let mut line = head.lines();
+                            seen2.lock().unwrap().push(Seen {
+                                request_line: line.next().unwrap_or("").to_string(),
+                                headers: line.collect::<Vec<_>>().join("\n"),
+                                body,
+                            });
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+
+            respond(n, &mut s);
+            let _ = s.flush();
+            // ✅ 让 tiny_http 看到 EOF，它才认为响应结束
+            let _ = s.shutdown(std::net::Shutdown::Both);
+        }
+    });
+
+    (port, seen)
+}
+
+fn find_headers_end(buf: &[u8]) -> Option<usize> {
+    buf.windows(4).position(|w| w == b"\r\n\r\n")
+}
+
+fn content_length(head: &str) -> usize {
+    for line in head.lines() {
+        if let Some(v) = line.strip_prefix("Content-Length: ").or_else(|| {
+            line.to_ascii_lowercase()
+                .starts_with("content-length:")
+                .then(|| &line["content-length:".len()..])
+        }) {
+            if let Ok(n) = v.trim().parse() {
+                return n;
+            }
+        }
+    }
+    0
+}
+
+fn plain_response(s: &mut TcpStream, status_line: &str, body: &str) {
+    let _ = s.write_all(
+        format!(
+            "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .as_bytes(),
+    );
+}
+
+// ─────────────────────── 我们这边的 server ───────────────────────
+
+const INBOUND_TOKEN: &str = "local-virtual-token-abc";
+const UPSTREAM_KEY: &str = "sk-real-upstream-key-do-not-leak";
+
+fn router_server(upstream_port: u16) -> Server {
+    Server::start(ServerOptions {
+        // viewer 那半用不上，给个什么都不返回的 resolver
+        assets: AssetSource::Embedded(Arc::new(|_: &str| None)),
+        llm: Some(Arc::new(LlmUpstream::new(
+            // ⚠️ 故意带 `/v1` —— 模拟真实的 `IDES_BASE_URL`，
+            //    验「构造函数自动削掉」这条在**集成路径上**也成立
+            format!("http://127.0.0.1:{upstream_port}/v1"),
+            UPSTREAM_KEY,
+            INBOUND_TOKEN,
+        ))),
+    })
+    .expect("起 router server 失败")
+}
+
+/// 发一个 `/v1/chat/completions`。
+///
+/// ⚠️ ureq 3.x 没有 `ureq::Result` 别名（只有 `Error`）—— 手写全称。
+fn post_completions(
+    srv: &Server,
+    bearer: Option<&str>,
+    body: &str,
+) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+    let url = format!("http://127.0.0.1:{}/v1/chat/completions", srv.port);
+    let mut req = ureq::post(&url).header("Content-Type", "application/json");
+    if let Some(t) = bearer {
+        req = req.header("Authorization", &format!("Bearer {t}"));
+    }
+    req.send(body)
+}
+
+// ─────────────────────── 测 ───────────────────────
+
+/// ⭐ 直通：body 原样到上游，上游的 body 原样回来。
+#[test]
+fn forwards_body_to_upstream_and_returns_it() {
+    let (up_port, seen) = fake_upstream(|_, s| plain_response(s, "200 OK", FAKE_BODY));
+    let srv = router_server(up_port);
+
+    let req_body = r#"{"model":"deepseek-flash","messages":[{"role":"user","content":"hi"}]}"#;
+    let mut res = post_completions(&srv, Some(INBOUND_TOKEN), req_body).expect("请求失败");
+    assert_eq!(res.status().as_u16(), 200);
+    let got = res.body_mut().read_to_string().expect("读响应失败");
+    assert_eq!(got, FAKE_BODY, "上游 body 必须原样回来");
+
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    // ⭐ 路径必须是 `/v1/chat/completions` —— **只有一个 /v1**
+    assert_eq!(
+        seen[0].request_line, "POST /v1/chat/completions HTTP/1.1",
+        "上游收到的路径不对（多 /v1 或少 /v1 都会 404）"
+    );
+    // ⭐ 第 1 步是直通：model 一个字符都不改
+    assert_eq!(seen[0].body, req_body, "body 必须逐字透传");
+
+    srv.stop();
+}
+
+/// ⭐⭐ **凭据隔离**：上游收到的是真 key，**不是** client 带来的那个。
+///
+/// 弄坏它（比如把 client 的 Authorization 直接转发）⇒ 这条红，
+/// 而真实后果是「agent 拿到了上游真 key」，正好破掉整个设计的地基。
+#[test]
+fn injects_upstream_key_and_never_leaks_client_token() {
+    let (up_port, seen) = fake_upstream(|_, s| plain_response(s, "200 OK", FAKE_BODY));
+    let srv = router_server(up_port);
+
+    post_completions(&srv, Some(INBOUND_TOKEN), "{}").expect("请求失败");
+
+    let seen = seen.lock().unwrap();
+    let h = seen[0].headers.to_ascii_lowercase();
+    assert!(
+        h.contains(&format!(
+            "authorization: bearer {}",
+            UPSTREAM_KEY.to_ascii_lowercase()
+        )),
+        "上游必须收到真 key，实际头部：\n{}",
+        seen[0].headers
+    );
+    assert!(
+        !seen[0].headers.contains(INBOUND_TOKEN),
+        "⚠️ 虚拟 token 漏到上游了 —— 那是内部凭据，不该出这个进程：\n{}",
+        seen[0].headers
+    );
+
+    srv.stop();
+}
+
+/// ⭐ **状态码原样透传**。
+///
+/// 为什么这条重要：上层 `ChatClient` 的重试层靠**状态码**判断该不该重试。
+/// 把 429 包成 500、或把 401 包成 502，会让它对「key 错了」这种必败的事
+/// 疯狂重试，而原因在日志里完全看不出来。
+#[test]
+fn passes_upstream_status_codes_through() {
+    for code in [
+        "429 Too Many Requests",
+        "401 Unauthorized",
+        "500 Internal Server Error",
+    ] {
+        let (up_port, _seen) = fake_upstream(move |_, s| plain_response(s, code, "{}"));
+        let srv = router_server(up_port);
+
+        let err = post_completions(&srv, Some(INBOUND_TOKEN), "{}").expect_err("应当报错");
+        match err {
+            ureq::Error::StatusCode(c) => {
+                let expect: u16 = code.split_whitespace().next().unwrap().parse().unwrap();
+                assert_eq!(c, expect, "{code} 没有被原样透传");
+            }
+            other => panic!("{code}：期望状态码错误，实际是 {other:?}"),
+        }
+
+        srv.stop();
+    }
+}
+
+/// 没带 Bearer / 带错 ⇒ 401。**别说出缺什么**。
+#[test]
+fn rejects_missing_or_wrong_bearer() {
+    let (up_port, seen) = fake_upstream(|_, s| plain_response(s, "200 OK", FAKE_BODY));
+    let srv = router_server(up_port);
+
+    for bad in [None, Some("wrong-token")] {
+        let err = post_completions(&srv, bad, "{}").expect_err("应当被拒");
+        assert!(
+            matches!(err, ureq::Error::StatusCode(401)),
+            "应当 401，实际 {err:?}"
+        );
+    }
+
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "⚠️ 认证失败还转发到上游了 —— k那是白烧钱"
+    );
+
+    srv.stop();
+}
+
+/// ⭐ `/v1/*` **不走 viewer 那条 query token 校验**。
+///
+/// 两条路的 token 机制不同（浏览器给 `?token=`，HTTP 客户端给 Bearer）。
+/// 混在一起的话，agent 会被无差别 401，而报错只说「bad token」。
+#[test]
+fn v1_path_does_not_require_query_token() {
+    let (up_port, _seen) = fake_upstream(|_, s| plain_response(s, "200 OK", FAKE_BODY));
+    let srv = router_server(up_port);
+
+    // ⚠️ 故意**不带** `?token=`，只带 Bearer
+    let url = format!("http://127.0.0.1:{}/v1/models", srv.port);
+    let mut res = ureq::get(&url)
+        .header("Authorization", &format!("Bearer {INBOUND_TOKEN}"))
+        .call()
+        .expect("/v1/models 不该要求 ?token=");
+    assert_eq!(res.status().as_u16(), 200);
+    let _ = res.body_mut().read_to_string();
+
+    // 反过来：viewer 那条路**仍然**要 query token
+    let viewer_url = format!("http://127.0.0.1:{}/api/docMeta?file=/tmp/x", srv.port);
+    let err = ureq::get(&viewer_url)
+        .call()
+        .expect_err("viewer 路径必须仍然要 token");
+    assert!(matches!(err, ureq::Error::StatusCode(401)));
+
+    srv.stop();
+}
+
+/// 没配上游 ⇒ 503（**不是** 404）。
+///
+/// 404 会让人去查路由表，503 才指向「上游没配」这个真实原因。
+#[test]
+fn unconfigured_upstream_returns_503() {
+    let srv = Server::start(ServerOptions {
+        assets: AssetSource::Embedded(Arc::new(|_: &str| None)),
+        llm: None,
+    })
+    .expect("起 server 失败");
+
+    let url = format!("http://127.0.0.1:{}/v1/chat/completions", srv.port);
+    let err = ureq::post(&url).send("{}").expect_err("应当 503");
+    assert!(
+        matches!(err, ureq::Error::StatusCode(503)),
+        "没配上游应当 503，实际 {err:?}"
+    );
+
+    srv.stop();
+}
+
+/// 半配（缺 key / 缺 token）也必须是 503，**不能**降级成「不校验」。
+///
+/// 后者等于开一个无鉴权的本地代理 —— 而那正是这条设计最不能出的形态。
+#[test]
+fn half_configured_upstream_is_not_an_open_proxy() {
+    let srv = Server::start(ServerOptions {
+        assets: AssetSource::Embedded(Arc::new(|_: &str| None)),
+        // ⚠️ token 是空串 —— 那就是「不校验」的意思，必须拒绝这条路
+        llm: Some(Arc::new(LlmUpstream::new("http://127.0.0.1:1", "sk-x", ""))),
+    })
+    .expect("起 server 失败");
+
+    let url = format!("http://127.0.0.1:{}/v1/chat/completions", srv.port);
+    let err = ureq::post(&url).send("{}").expect_err("空 token 必须 503");
+    assert!(
+        matches!(err, ureq::Error::StatusCode(503)),
+        "空 token 的配置不能放行，实际 {err:?}"
+    );
+
+    srv.stop();
+}
+
+/// ⭐⭐⭐ **流式不能被缓冲** —— 这条是第 1 步的核心判据。
+///
+/// 上游：**先写一块 → flush → 硬等 200ms → 再写一块**。
+///
+/// | 实现 | 两块到达的时间差 |
+/// |---|---|
+/// | 真流式（拉模型） | ≈ 200ms |
+/// | 缓冲整个响应 | ≈ 0（一起到） |
+///
+/// ⇒ 用**差值**判定，跟机器快慢无关。
+///
+/// ⚠️ 两个真坑（我写错过）：
+/// 1. **假上游必须真的分次写**。如果只能一次性返回 Vec，router 从内核
+///    缓冲里拿到时数据已经齐了 —— 无论它缓不缓冲都看不出差别，这条就白测了。
+/// 2. **chunk 长度必须用代码算**（`{:x}`），手写就是错。我第一版手写了
+///    `12`（=18）而实际内容 15 字节 ⇒ 客户端解析器等不到够的字节，
+///    直接**挂死**（不是报错，是永远不返回）。
+#[test]
+fn streams_chunks_without_buffering_them() {
+    let (up_port, _seen) = fake_upstream(|_, s| {
+        let _ = s.write_all(
+            b"HTTP/1.1 200 OK\r\n\
+              Content-Type: text/event-stream\r\n\
+              Transfer-Encoding: chunked\r\n\
+              Connection: close\r\n\r\n",
+        );
+
+        // ⭐ **第一块：写完立刻 flush** —— 不 flush 就还躺在用户态缓冲里，
+        //    那测的就不是 router 而是我自己的误用。
+        write_chunk(s, "data: {\"a\":1}\n\n");
+        let _ = s.flush();
+
+        // ⚠️ 只睡不断开 —— 一个真实的「模型吐了半句卡住」的上游就长这样
+        std::thread::sleep(Duration::from_millis(200));
+
+        write_chunk(s, "data: {\"b\":2}\n\n");
+        let _ = s.write_all(b"0\r\n\r\n");
+        let _ = s.flush();
+    });
+
+    let srv = router_server(up_port);
+    let url = format!("http://127.0.0.1:{}/v1/chat/completions", srv.port);
+    let res = ureq::post(&url)
+        .header("Content-Type", "application/json")
+        .header("Authorization", &format!("Bearer {INBOUND_TOKEN}"))
+        .send("{}")
+        .expect("请求失败");
+
+    let mut res = res;
+    let mut reader = res.body_mut().as_reader();
+
+    // 读第一块
+    let t_first = Instant::now();
+    let mut buf = [0u8; 256];
+    let n = reader.read(&mut buf).expect("读第一块失败");
+    assert!(n > 0, "应当读到第一块");
+    let got_first = String::from_utf8_lossy(&buf[..n]).to_string();
+    assert!(
+        got_first.contains("data: {\"a\":1}"),
+        "第一块内容不对：{got_first:?}"
+    );
+
+    // 等第二块（如果被缓冲了，它会跟第一块一起到，这里会立刻返回）
+    let mut rest = Vec::new();
+    reader.read_to_end(&mut rest).expect("读剩余失败");
+    let elapsed = t_first.elapsed();
+
+    assert!(
+        elapsed >= Duration::from_millis(120),
+        "⚠️ 两块间隔只有 {elapsed:?} —— 说明响应被**缓冲**了，不是流式。\n\
+         体验上就是「AI 憋 ${:?} 然后一次性吐出来」。",
+        elapsed
+    );
+    let rest = String::from_utf8_lossy(&rest);
+    assert!(rest.contains("data: {\"b\":2}"), "第二块没到：{rest:?}");
+
+    srv.stop();
+}
+
+/// 写一个 chunked 帧。
+///
+/// ⚠️ **长度用代码算**，不手写十六进制 —— 算错了客户端不会报错，会**永远等下去**。
+fn write_chunk(s: &mut TcpStream, payload: &str) {
+    let _ = s.write_all(format!("{:x}\r\n{}\r\n", payload.len(), payload).as_bytes());
+}
+
+// ─────────────────────── 负向验证（已做过的，写下来） ───────────────────────
+
+/// ⚠️ 这个测试文件本身要能「红」—— 改坏某处必须被抓到。
+///
+/// **2026-11-15 全跑过一遍，三条都抓到了**（不是「应该能抓到」）：
+///
+/// | 把哪里改坏 | 哪条红 | 实际看到 |
+/// |---|---|---|
+/// | 去掉逐块 `sink.flush()` | `streams_chunks_without_buffering_them` | 间隔掉回 ~0，报「响应被缓冲」 |
+/// | `LlmUpstream::new` 里不削 `/v1` | `forwards_body_to_upstream_and_returns_it` | 上游收到 `/v1/v1/chat/completions` |
+/// | 转发 `up.inbound_token` 而不是 `up.api_key` | `injects_upstream_key_and_never_leaks_client_token` | 「上游必须收到真 key」 |
+///
+/// 将来改这块时，**至少把第一条重跑一遍** —— 流式是最容易惄惄退化的那个。
+#[allow(dead_code)]
+fn negative_verification_playbook() {}
