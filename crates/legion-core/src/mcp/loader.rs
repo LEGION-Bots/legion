@@ -185,23 +185,36 @@ struct TomlConfig {
     // 那正是 workbuddy 的病（静默吃掉 tdesign）—— 用户以为配了，实际没生效。
     //
     // ⇒ 判据：**不认识的字段报错（挡打错），认识的但不支持的字段警告（不挡人）。**
-    /// 本平台**要不要跑它**（配置层）。缺省 `true`。
+    /// ⚠️⚠️ **此字段已废弃（2026-11-15）—— 读进来但一律不用。**
     ///
-    /// ## ⚠️ 2026-11-10 起**不再忽略**（#314 §11.2 进程层）
+    /// # 为什么还留着它
     ///
-    /// 以前这里被忽略，因为「legion 一个 server 都不起」——
-    /// 那时候它确实没意义。**改成启动即拉起之后，它就有意义了**：
-    /// 不认它 ⇒ 用户写了 `enabled = false` 的 server 照样被拉起来。
+    /// `TomlConfig` 带 `deny_unknown_fields`。把字段删掉 ⇒ **所有带 `enabled` 的老配置
+    /// 当场加载失败**（ides 的 7 个文件全带它）。所以留着它只为了**吃掉**这个键，
+    /// 让文件能正常加载。
     ///
-    /// 它跟 `attach`/`detach` 是**两个维度**（#175 那条「不靠起停进程控制上下文」
-    /// 说的是「别用起停进程去实现 attach」，不是「不许有 enable」）：
+    /// # 为什么不用它（B2：状态唯一事实源在 `mcp-state.json`）
     ///
-    /// | 层 | 动作 | 回答什么 | 谁改 |
-    /// |---|---|---|---|
-    /// | 进程层 | enable/disable | 这台机器上跑不跑 | **只有人** |
-    /// | 上下文层 | attach/detach | 这个 agent 挂哪几把 | agent |
-    #[serde(default = "crate::domain::mcp::enabled_by_default")]
-    enabled: bool,
+    /// 曾经它真生效，代价是「改一个 bool 要重写整份配置文件」，而内存那份 env
+    /// 已经被 `expand_secrets` 展开了 ⇒ **明文 token 落盘**（2026-11-15 事故）。
+    ///
+    /// 现在开关状态只在 `~/.legion/mcp-state.json`。这里读到什么值都**不影响行为**。
+    ///
+    /// # ⚠️ 但**必须报警告**，不能静默吃掉
+    ///
+    /// 用户（或从 ides 抄过来的配置）写了 `enabled = false`，而 legion 不认，
+    /// 结果那个 server 照样被拉起来 —— 不告诉他的话，他会以为设生效了。
+    /// 那正是 workbuddy 静默吃掉 tdesign 那个病。
+    ///
+    /// ⇒ 判据：**废弃字段要吵，但不要挡人。**
+    ///
+    /// ## 为什么是 `Option<bool>` 而不是 `bool`
+    ///
+    /// 要分得清「用户写了 `enabled = true`」（该警告：你写的没用）跟
+    /// 「文件里根本没这个键」（不该吵）。用 `bool` + `default` 就分不出 ——
+    /// 每条老配置都弹一条警告，那不是提醒，那是噪音。
+    #[serde(default)]
+    enabled: Option<bool>,
 
     /// ⭐ **平台域工具排除**（#314 批 4，2026-11-10 起**真生效**）。
     ///
@@ -414,23 +427,24 @@ pub fn to_toml(config: &McpServerConfig) -> String {
     if let Some(owner) = &config.owner {
         s.push_str(&format!("owner = {}\n", toml_str(owner)));
     }
-    // ⭐ **`enabled` 只在 `false` 时写出来**（#473 / S2，2026-11-14 补）
+    // ⭐⭐ **`enabled` 不再写进 toml**（2026-11-15，状态外置到 `mcp-state.json`）
     //
-    // # ⚠️ 之前这里一个字都不写 —— 那让「disable 落盘」变成空操作
+    // # 为什么拿掉了（一次真事故）
     //
-    // 省略 = `enabled_by_default()` = `true`（loader 那边就是这么读的）。
-    // 所以：
+    // 以前为了记一个 bool，点一下开关就要**整份重写配置**。而写回去的是
+    // `set_enabled` 返回的内存那份 —— 它的 env **已经被 `expand_secrets` 展开成真值**：
     //
-    // | 内存 | 写出来 | 读回来 |
-    // |---|---|---|
-    // | `true`  | （省略）| `true` ✅ |
-    // | `false` | `enabled = false` | `false` ✅ |
+    // ```text
+    // 磁盘:  GITEA_ACCESS_TOKEN = "${secret:gitea}"     ← 16 字节引用
+    // 内存:  展开之后是 40 字节真 token                  ← 进程要用，应该的
+    // 写回:  直接序列化内存那份 ⇒ 明文 admin token 落盘
+    // ```
     //
-    // 「true 时不写」不是偷懒：整文件重写时，从 `false` 改回 `true`
-    // 只要不写那行，旧的那行就跟着整份文件一起没了。
-    if !config.enabled {
-        s.push_str("enabled = false\n");
-    }
+    // ⇒ 根因不是「忘了反展开」，是**这个写盘动作本身不该发生**。
+    //   开关状态现在住在 `mcp-state.json`（结构上装不下凭据）。
+    //
+    // ⚠️ 连带好处：本函数不再需要区分「true 时省略 / false 时写出」那套规则 ——
+    //    一个分支少一处漂移的机会。
     match &config.transport {
         McpTransport::Stdio { command, args, env } => {
             s.push_str("transport = \"stdio\"\n");
@@ -530,6 +544,20 @@ pub fn config_path(cfg: &McpServerConfig, roots: &crate::paths::Roots) -> PathBu
 /// `temp → rename`：写到一半断电/崩溃时，**要么旧的要么新的**，没有半截文件。
 /// 直接 `File::create` 覆盖的话，崩在中间就是一个坏 toml ——
 /// 而坏 toml 的加载失败**会让那个 server 从列表里消失**（看着像被删了）。
+/// ## ⚠️⚠️ 它现在**不该用来写开关状态**（2026-11-15）
+///
+/// 它仍是「把一份配置写到它该住的地方」的唯一出口（路径从 [`config_path`] 算），
+/// 但它做的是**整份重写**。而开关（`enabled`）已经搬到 `mcp-state.json`：
+///
+/// ```text
+/// 为了记一个 bool 而整份重写配置文件 ⇒ 内存那份 env 已被展开 ⇒ 明文 token 落盘
+/// ```
+///
+/// 这条代价 2026-11-15 实际付过一次（admin token 进了 `~/.legion/mcp/gitea.toml`）。
+/// ⇒ `set_mcp_server_enabled` **不再调它**，改调 `McpState::save`（那个文件装不下凭据）。
+///
+/// 保留它是因为 `install` 那条路径真的需要「写一份新配置」（写的是**原** config，
+/// 引用形式、没展开）——用的人要自己确保传进来的是那份。
 pub fn write_config_atomic(
     cfg: &McpServerConfig,
     roots: &crate::paths::Roots,
@@ -574,6 +602,60 @@ pub fn load_all(manager: &mut McpManager, roots: &crate::paths::Roots) -> LoadRe
     }
 
     report.loaded.sort();
+
+    // ⭐⭐ ③ **应用开关状态**（`~/.legion/mcp-state.json`，2026-11-15）
+    //
+    // 必须在 `spawn_start_all` **之前** —— `start_all` 只看 `config.enabled`，
+    // 先起再关等于白起一堆进程（而那正是 #535 要治的 156 MB 常驻）。
+    //
+    // # ⚠️ 为什么读失败不拖垮加载
+    //
+    // 状态文件坏了（JSON 语法错）时，配置还是好的 —— 把整批 server 弄没
+    // 比「全部退回默认开」重得多。⇒ 记进 `report.failed`（带路径 + 原因，
+    // 让上层 `write_log` 能写到日志文件），然后**当空的继续**。
+    //
+    // ⚠️ 「当空的」= 全部当开。那是**已知的降级方向**：宁可多起几个 server
+    //    （人能看见、能再关），也不要凭空把人的设置全清掉还不说。
+    let state_path = roots.mcp_state();
+    match crate::mcp::state::McpState::load(&state_path) {
+        Ok(state) => {
+            if state.version > crate::mcp::state::FILE_VERSION {
+                report.warnings.push(LoadWarning {
+                    path: state_path.clone(),
+                    message: format!(
+                        "状态文件版本 {} 比 legion 认识的新（{}）—— 已按认识的部分读取，\
+                         未知内容会在下次写盘时丢失",
+                        state.version,
+                        crate::mcp::state::FILE_VERSION
+                    ),
+                });
+            }
+            // ⚠️ 遍历 `loaded`（刚加载成功的）而不是直接遍历 state ——
+            //    state 里可能有**已被删掉配置**的残留 id，那不是错误，
+            //    但也不该把不存在的 server 「应用」一遍。
+            for id in &report.loaded {
+                if state.is_enabled(id) {
+                    continue; // 默认就是开 —— 绝大多数情况走这里，一次锁也不拿
+                }
+                // ⚠️ 不能 `let _ =` 静默吞掉：id 来自 `report.loaded`，理论上一定在，
+                //    但「理论上」不是防线 —— 真不在的话，用户会看到 server 开着（错的），
+                //    却没有任何线索说是状态没应用上。
+                if let Err(e) = manager.set_enabled(id, false) {
+                    report.failed.push(LoadFailure {
+                        path: state_path.clone(),
+                        reason: format!("状态里说 {id} 该关着，但应用失败：{e}"),
+                    });
+                }
+            }
+        }
+        Err(e) => {
+            report.failed.push(LoadFailure {
+                path: state_path.clone(),
+                reason: format!("{e}（本次全部按「开」处理）"),
+            });
+        }
+    }
+
     report
 }
 
@@ -696,9 +778,24 @@ fn load_one_in(
 
     // ── 见「已知但不支持」那几个字段的警告收集 ──
     //
-    // ⚠️ `enabled` **不在这个名单里了**（2026-11-10）：它现在真生效
-    //    ⇒ 再报「被忽略」就是撒谎。
+    // ⚠️ `enabled` 现在回到这个名单了，但**理由跟以前完全不同**（2026-11-15）：
+    //
+    // | 时期 | 为什么不生效 |
+    // |---|---|
+    // | 2026-11-10 之前 | 「工具过滤 / 启动逻辑还没做」—— 那时它真的没意义 |
+    // | 2026-11-10 ~ 11-15 | **生效**，代价是改一个 bool 要重写整份配置 ⇒ 明文 token 落盘 |
+    // | 现在 | 状态搬到 `mcp-state.json`（结构上装不下凭据），toml 里这个键只剩向后兼容 |
+    //
+    // ⚠️ 所以**必须报警告**：用户改了 toml 里的 `enabled` 发现没反应，
+    //    不告诉他的话，他会一直以为自己设生效了。
     let mut warnings = Vec::new();
+    if cfg.enabled.is_some() {
+        warnings.push(
+            "`enabled` 已废弃（状态改存在 `~/.legion/mcp-state.json`）—— \
+             这里写的值**不生效**，请用界面上的开关"
+                .to_string(),
+        );
+    }
     // ⚠️ `exclude` **不在这个名单里了**（#314 批 4）：它现在真生效。
     if cfg.guidance.is_some() {
         warnings.push("`guidance` 被忽略 —— legion 还没实现 server 级行为铁则".to_string());
@@ -708,7 +805,9 @@ fn load_one_in(
         McpServerConfig {
             // ⭐ 归属从 toml 读 —— 不然 install 写进去的 owner 重启就丢了
             owner: effective_owner,
-            enabled: cfg.enabled,
+            // ⚠️ **不用 `cfg.enabled`**（废弃字段，见 `TomlConfig::enabled` 的说明）。
+            //    真正的开关状态在 `load_all` 里从 `mcp-state.json` 覆盖。
+            enabled: true,
             id: id.clone(),
             // ⚠️ name 省略时退化成 id —— 一个文件只写 transport 也能用
             name: cfg.name.unwrap_or(id),
@@ -2068,13 +2167,19 @@ GITEA_ACCESS_TOKEN = "${LEGION_TEST_GITEA_TOKEN}"
         );
         assert!(!r.has_failures());
 
-        // ⚠️ `enabled` **不再**警告了（2026-11-10 起它真生效，见 #314 批 1）
+        // ⚠️ `enabled` **2026-11-15 重新回到这个名单**（状态外置到 `mcp-state.json`）。
         //
-        // 这条断言是**反向**的：以前断言「必须警告」，现在要断言「不许再警告」——
-        // 否则就是在告诉用户「你配的 enabled 被忽略了」，而它其实生效了，那是撒谎。
+        // | 时期 | 应不应该警告 |
+        // |---|---|
+        // | 2026-11-10 之前 | 应该（那时它真不生效）|
+        // | 2026-11-10 ~ 11-15 | **不该**（那时它真生效，再警告就是错的）|
+        // | 现在 | **应该**（它又不生效了，理由不同：改它要重写整份配置 ⇒ 漏 token）|
+        //
+        // ⇒ 这条断言翻过两次，每次都是**行为真的变了**才翻的。
+        //
         assert!(
-            !r.warnings.iter().any(|w| w.message.contains("enabled")),
-            "enabled 已经生效，不该再报被忽略：{:?}",
+            r.warnings.iter().any(|w| w.message.contains("enabled")),
+            "enabled 已废弃，用户写了它却不警告 = 让他以为生效了：{:?}",
             r.warnings
         );
         // ⚠️ `exclude` **不再**警告了（2026-11-10，#314 批 4）：它现在真生效
@@ -2083,11 +2188,19 @@ GITEA_ACCESS_TOKEN = "${LEGION_TEST_GITEA_TOKEN}"
             "exclude 已经生效，不该再报被忽略：{:?}",
             r.warnings
         );
-        // 只剩 guidance 一个仍然不支持
-        assert_eq!(r.warnings.len(), 1, "警告数不对：{:?}", r.warnings);
+        // 两条：`enabled`（已废弃，2026-11-15）和 `guidance`（不支持）
+        //
+        // ⚠️ 这里断言**具体条数**而不是「至少有一条」：以后哪个字段变成「静默吃掉」
+        //    时，条数会变 —— 那时我们应该被迫来看一眼，而不是让它默默少一条。
+        assert_eq!(r.warnings.len(), 2, "警告数不对：{:?}", r.warnings);
         assert!(
-            r.warnings[0].message.contains("guidance"),
-            "剩下的警告应该是 guidance：{:?}",
+            r.warnings[0].message.contains("enabled"),
+            "第一条应该是 enabled 废弃：{:?}",
+            r.warnings
+        );
+        assert!(
+            r.warnings[1].message.contains("guidance"),
+            "第二条应该是 guidance：{:?}",
             r.warnings
         );
 
@@ -2382,7 +2495,16 @@ mod to_toml_roundtrip_tests {
                 });
 
             assert_eq!(back.owner, orig.owner, "owner 丢了\n{text}");
-            assert_eq!(back.enabled, orig.enabled, "enabled 丢了\n{text}");
+            // ⚠️⚠️ `enabled` **不在往返范围内了**（2026-11-15）—— 它不再写进 toml，
+            //    开关状态在 `~/.legion/mcp-state.json`。
+            //
+            // 这条断言原来写的是 `assert_eq!(back.enabled, orig.enabled)`，
+            // 它今天红了一次 —— 而**红得对**：行为真的变了。
+            // 现在改成守住**新**语义：写出去的文件里不该出现 `enabled`。
+            assert!(
+                !text.contains("enabled"),
+                "enabled 不该再写进 toml（状态在 mcp-state.json）：\n{text}"
+            );
             assert_eq!(back.id, orig.id, "id 变了\n{text}");
             assert_eq!(back.name, orig.name, "name 丢了\n{text}");
             assert_eq!(back.transport, orig.transport, "transport 变了\n{text}");
@@ -2414,34 +2536,238 @@ mod to_toml_roundtrip_tests {
         assert!(!tmp.exists(), "残留了临时文件：{}", tmp.display());
     }
 
-    /// ⭐ **重复写同一份 = 覆盖，不是追加**（disable → enable → disable 要能来回）。
+    /// ⭐ **重复写同一份 = 覆盖，不是追加**。
+    ///
+    /// ⚠️ 这条测试原来用 `enabled` 来回翻来验（disable → enable → disable）。
+    /// 现在 `enabled` **不再进 toml 了**（状态在 `mcp-state.json`），那套场景没了 ——
+    /// 但「覆盖不是追加」这个性质还得有人守，改用 `name`。
+    ///
+    /// 红的样子：`std::fs::write` 写成了 append ⇒ 文件里两行 `name`，
+    /// 读回来的是先那个（→ 改了名但界面还显示旧的）。
     #[test]
     fn 重复写是覆盖不是追加() {
         let (r, _home) = roots("overwrite");
         let mut cfg = samples().remove(0);
+        let p = super::config_path(&cfg, &r);
 
-        cfg.enabled = false;
+        let first = format!("{}第一版", cfg.name);
+        cfg.name = first.clone();
         write_config_atomic(&cfg, &r).unwrap();
-        let after_off = std::fs::read_to_string(super::config_path(&cfg, &r)).unwrap();
-        assert!(
-            after_off.contains("enabled = false"),
-            "关掉要写进去：{after_off}"
-        );
+        let after1 = std::fs::read_to_string(&p).unwrap();
+        assert!(after1.contains(&first), "第一次写该在里面：{after1}");
 
-        cfg.enabled = true;
+        cfg.name = "第二版".to_string();
         write_config_atomic(&cfg, &r).unwrap();
-        let after_on = std::fs::read_to_string(super::config_path(&cfg, &r)).unwrap();
-        // ⭐ 打开时**不写**这行 —— 省略 = `enabled_by_default()` = true。
-        //    （所以我第一版断言 `contains("enabled = true")` 是**测试写错了**，
-        //    不是代码错。写成那样等于把实现细节钉死。）
+        let after2 = std::fs::read_to_string(&p).unwrap();
+
+        assert!(after2.contains("第二版"), "新值该在里面：{after2}");
         assert!(
-            !after_on.contains("enabled ="),
-            "打开时该省掉那行（省略即默认 true）：\n{after_on}"
+            !after2.contains(&first),
+            "旧值还在 ⇒ 是追加不是覆盖：\n{after2}"
         );
-        // 关键：旧的那行 `enabled = false` 必须跟着整文件重写**一起没了**
+        assert_eq!(
+            after2.matches("name =").count(),
+            1,
+            "文件里只能有一个 name 行：\n{after2}"
+        );
+    }
+}
+
+/// ⭐⭐ **`load_all` 真的把 `mcp-state.json` 的开关应用上去**（2026-11-15）。
+///
+/// 这一组守的是那个新契约：**状态唯一事实源是 `~/.legion/mcp-state.json`，
+/// toml 里的 `enabled` 一律不认。**
+///
+/// 为什么这组必须存在：整件事的判据不是「文件写对了」，而是
+/// **「重启之后那个 server 到底起没起」**。中间隔着
+/// `load_all → set_enabled → config.enabled → start_all` 四跳，
+/// 每一跳都可能断，而断了之后界面只会显示「开着」—— 静默。
+#[cfg(test)]
+mod mcp_state_apply_tests {
+    use super::*;
+
+    fn roots(tag: &str) -> (crate::paths::Roots, std::path::PathBuf) {
+        let home =
+            std::env::temp_dir().join(format!("legion-473-mcpstate-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        (crate::paths::Roots::from_home(&home), home)
+    }
+
+    /// 在公共目录里放一个能加载的 server 配置。
+    fn put_server(r: &crate::paths::Roots, id: &str) {
+        let cfg = crate::domain::mcp::McpServerConfig {
+            owner: None,
+            enabled: true,
+            id: id.to_string(),
+            name: id.to_string(),
+            tools_filter: Default::default(),
+            transport: crate::domain::mcp::McpTransport::Http {
+                url: "http://127.0.0.1:1/mcp".to_string(),
+                headers: vec![],
+            },
+        };
+        write_config_atomic(&cfg, r).expect("写配置");
+    }
+
+    /// 这个 id 在 manager 里是开的吗？**找不到就 panic**（测试里不该出现）
+    fn is_on(m: &McpManager, id: &str) -> bool {
+        m.list()
+            .into_iter()
+            .find(|(sid, _, _)| *sid == id)
+            .map(|(_, cfg, _)| cfg.enabled)
+            .unwrap_or_else(|| panic!("{id} 不在注册表里：{:?}", m.list().len()))
+    }
+
+    /// 基线：没有状态文件 ⇒ 开着。
+    #[test]
+    fn 没有状态文件时是开着的() {
+        let (r, _h) = roots("nostate");
+        put_server(&r, "s1");
+
+        let mut m = McpManager::new();
+        let rep = load_all(&mut m, &r);
+        assert!(rep.failed.is_empty(), "加载不该失败：{:?}", rep.failed);
+        assert!(is_on(&m, "s1"), "没有状态文件 ⇒ 默认开");
+    }
+
+    /// ⭐⭐ 核心：状态文件说关 ⇒ 加载完就是关的。
+    #[test]
+    fn 状态文件说关_加载完就是关的() {
+        let (r, _h) = roots("off");
+        put_server(&r, "s1");
+
+        let mut st = crate::mcp::state::McpState::default();
+        st.set_enabled("s1", false);
+        st.save(&r.mcp_state()).expect("写状态");
+
+        let mut m = McpManager::new();
+        let rep = load_all(&mut m, &r);
+        assert!(rep.failed.is_empty(), "{:?}", rep.failed);
+
         assert!(
-            !after_on.contains("enabled = false"),
-            "关掉时写的那行没被清掉 —— 那就是「关掉打不开」：\n{after_on}"
+            !is_on(&m, "s1"),
+            "状态说关，加载完必须是关的 —— 否则重启就把它拉起来了"
+        );
+    }
+
+    /// ⭐⭐ B2 的核心：**toml 里的 `enabled` 一律不认**。
+    ///
+    /// 红的样子：`load_one_in` 里还写着 `enabled: cfg.enabled`（旧实现）。
+    /// 那样 toml 的 `enabled = false` 会覆盖状态文件里的「开」——
+    /// 两个事实源打架，谁赢取决于谁后跑。那正是要消灭的东西。
+    #[test]
+    fn toml里的enabled不再生效() {
+        let (r, _h) = roots("ignore-toml");
+
+        // 手写一份 toml，里面明确写着 enabled = false
+        std::fs::create_dir_all(r.mcp()).unwrap();
+        std::fs::write(
+            r.mcp().join("s1.toml"),
+            r#"
+name = "s1"
+enabled = false
+transport = "http"
+url = "http://127.0.0.1:1/mcp"
+"#,
+        )
+        .unwrap();
+
+        // 状态文件里**没有**它 ⇒ 该是开的
+        let mut m = McpManager::new();
+        let rep = load_all(&mut m, &r);
+        assert!(rep.failed.is_empty(), "{:?}", rep.failed);
+
+        assert!(
+            is_on(&m, "s1"),
+            "toml 里的 enabled 已废弃，不该再影响行为（状态文件才是事实源）"
+        );
+        // 但**必须警告**，不然用户以为自己设生效了
+        assert!(
+            rep.warnings.iter().any(|w| w.message.contains("enabled")),
+            "废弃字段没警告 = 让用户以为生效：{:?}",
+            rep.warnings
+        );
+    }
+
+    /// 状态文件坏了 ⇒ **不拖垮加载**：配置照常加载，全部按「开」处理，并且**报出来**。
+    ///
+    /// 判据：宁可多起几个 server（人能看见、能再关），
+    /// 也不要凭空把人的设置清掉还不说。
+    #[test]
+    fn 状态文件坏了不拖垮加载但要报出来() {
+        let (r, _h) = roots("broken");
+        put_server(&r, "s1");
+        std::fs::write(r.mcp_state(), "{ 这不是 json").unwrap();
+
+        let mut m = McpManager::new();
+        let rep = load_all(&mut m, &r);
+
+        assert_eq!(rep.loaded, vec!["s1".to_string()], "配置该照常加载");
+        assert!(
+            rep.failed.iter().any(|f| f.path == r.mcp_state()),
+            "状态文件坏了必须报出来：{:?}",
+            rep.failed
+        );
+        assert!(is_on(&m, "s1"), "读不到状态 ⇒ 按开处理");
+    }
+
+    /// 状态里有「已删掉配置」的残留 id ⇒ 不报错、不影响别人。
+    #[test]
+    fn 状态里的残留id不报错() {
+        let (r, _h) = roots("stale");
+        put_server(&r, "s1");
+
+        let mut st = crate::mcp::state::McpState::default();
+        st.set_enabled("早就删掉的server", false);
+        st.save(&r.mcp_state()).unwrap();
+
+        let mut m = McpManager::new();
+        let rep = load_all(&mut m, &r);
+        assert!(
+            rep.failed.is_empty(),
+            "残留 id 不该变成错误：{:?}",
+            rep.failed
+        );
+        assert!(is_on(&m, "s1"), "s1 不在状态名单里 ⇒ 开着");
+    }
+
+    /// ⭐ 私有 server 也能被状态关掉（id 带 agent 前缀）。
+    ///
+    /// ⚠️ 这条防的是「状态按文件名存而不是按注册表 id 存」那种实现：
+    /// 那样 `profiles/t1/mcp/gitea.toml` 会存成 `gitea`，
+    /// 而注册表里的 id 是 `t1.gitea` —— 永远对不上，**静默失效**。
+    #[test]
+    fn 私有的按带前缀的id匹配() {
+        let (r, _h) = roots("private");
+        let dir = r.profile_mcp("t1");
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = crate::domain::mcp::McpServerConfig {
+            owner: Some("t1".to_string()),
+            enabled: true,
+            id: "t1.gitea".to_string(),
+            name: "gitea".to_string(),
+            tools_filter: Default::default(),
+            transport: crate::domain::mcp::McpTransport::Http {
+                url: "http://127.0.0.1:1/mcp".to_string(),
+                headers: vec![],
+            },
+        };
+        // 注意：写盘时用 config_path，它会去掉前缀 ⇒ 文件叫 gitea.toml
+        write_config_atomic(&cfg, &r).expect("写配置");
+        assert!(dir.join("gitea.toml").exists(), "文件的短名该是 gitea.toml");
+
+        let mut st = crate::mcp::state::McpState::default();
+        st.set_enabled("t1.gitea", false); // ← 带前缀，跟注册表 id 一致
+        st.save(&r.mcp_state()).unwrap();
+
+        let mut m = McpManager::new();
+        let rep = load_all(&mut m, &r);
+        assert!(rep.failed.is_empty(), "{:?}", rep.failed);
+        assert_eq!(rep.loaded, vec!["t1.gitea".to_string()]);
+        assert!(
+            !is_on(&m, "t1.gitea"),
+            "私有 server 的状态该按注册表 id（t1.gitea）匹配上"
         );
     }
 }
