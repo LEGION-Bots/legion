@@ -161,6 +161,8 @@ export const zh = {
     copyFailed: "复制失败",
     /** 下载完成反馈 */
     downloaded: "已下载",
+    /** 下载/保存失败 —— 同 `copyFailed`，**必须明说**（#334） */
+    downloadFailed: "下载失败",
     /** 继续已发出 */
     continueSent: "已发送",
     /* ⚠️ 时间单位也是**文案**，不能拼在代码里 —— 语序由文案表决定，

@@ -149,32 +149,82 @@ export async function copyText(
 }
 
 /**
- * 触发一次浏览器下载（`Blob + <a download>`）。
+ * `saveTextAs` 的结局 —— **三态，不是布尔**（issue #334）。
  *
- * ## 为什么不用 Tauri 的文件对话框
- *
- * 前端**没有写文件能力**（`contract.ts` 里 0 条 save / dialog 命令），
- * 走对话框要新 IPC + 慢通道人肉验。
- *
- * 而 `Blob + <a download>` 是**纯前端、零 IPC、快通道可验**的。
- * 代价：没有「另存为」，固定下到系统下载目录 —— 那条尾巴单独开了
- * issue（#334），不阻塞这里。
+ * ⚠️ 「取消」和「失败」必须分开：
+ * - 揉成「成功」⇒ 用户取消后界面说「已保存」，**说谎**
+ * - 揉成「失败」⇒ 用户正常取消被弹错，**惊吠**
  */
-export function downloadText(
-  text: string,
-  fileName: string,
-  mime = "text/markdown;charset=utf-8",
-): void {
-  if (typeof document === "undefined") return;
+export type SaveOutcome = {
+  outcome: "saved" | "cancelled" | "failed";
+  /** 只给 `failed` 用：Rust 侧的原话（`写入失败（<路径>）：<原因>`） */
+  reason?: string;
+};
 
-  const blob = new Blob([text], { type: mime });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = fileName;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  // ⚠️ 立刻 revoke 会让部分浏览器下载失败 —— 延后一点
-  setTimeout(() => URL.revokeObjectURL(url), 1500);
+/**
+ * 把一段文本存成文件 —— 弹系统「另存为」对话框，用户选路径。
+ *
+ * ## 为什么**不**判 `isTauri`（这是踩了一下才定下来的）
+ *
+ * 第一版写的是「非 Tauri ⇒ 退回 `Blob + <a download>`」，看着很安全，实际上：
+ *
+ * 1. 快通道（mock）里 `isTauri` 永远是 `false` ⇒ 永远走 Blob ⇒
+ *    **mock 里的三种结局一次也演不到**，那三个开关成了假旋钮。
+ * 2. 跟同构的 `pickFiles` 不一致 —— 那个也是直接 `ipc.call`，
+ *    快通道里靠 mock 返回假路径（`MarkdownInput.svelte`）。
+ *
+ * ⇒ 判据：**能不能拿到 Tauri 能力，是适配器的事，不是调用方的事。**
+ * 调用方只管发命令，`ipc` 自己知道自己在哪（tauri / mock / http）。
+ *
+ * ## 三种结局从哪来
+ *
+ * - Tauri：真对话框。取消 ⇒ `null`，写失败 ⇒ reject（见 `contract.saveTextFile`）
+ * - mock：`mockConfig.saveText` 三档模拟（快通道可验 UI 三分）
+ * - http（外部 viewer）：reject「不支持」⇒ failed。viewer 里没有下载按钮，走不到
+ *
+ * ## ⚠️ `import("$lib/ipc")` 必须是动态的
+ *
+ * `$lib/ipc` 会拉进 `tauri-adapter`，而它顶层 import `@tauri-apps/api`
+ * —— 在 vitest / node 里跑不起来（同 `telemetry/env.ts` 那条注释）。
+ * 动态导入把「只有真有 Tauri 时才加载 Tauri 代码」变成结构保证，
+ * 而不是「记得别在单测里调它」。
+ */
+export async function saveTextAs(text: string, fileName: string): Promise<SaveOutcome> {
+  const { ipc } = await import("$lib/ipc");
+
+  try {
+    const path = await ipc.call("saveTextFile", {
+      content: text,
+      suggestedName: fileName,
+      // ⚠️ 只在保存对话框里显示 markdown —— 用户改扩展名也随他（那是他的文件）
+      filters: [{ name: "Markdown", extensions: ["md"] }],
+    });
+    // `null` = 用户点了取消 —— 正常操作，不是错误
+    return path ? { outcome: "saved" } : { outcome: "cancelled" };
+  } catch (e) {
+    return { outcome: "failed", reason: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+/**
+ * 三态 → 界面该闪什么。`null` = **什么都不闪**。
+ *
+ * ## 为什么要单独抽成函数
+ *
+ * 「取消」那一条是整个功能里最容易写错的地方，而它的错法**很安静**：
+ *
+ * ```ts
+ * if (outcome !== "saved") flash("downloadFailed");  // ← 按一下 Esc 就报错
+ * ```
+ *
+ * 为了让它能被一条单测抓住（而不是靠人读代码），决策从组件里搬到这里。
+ * 组件只做 `const fb = downloadFeedbackFor(r.outcome); if (fb) flash(fb);`
+ * —— 判据住在这儿，组件不再有机会自己发挥。
+ */
+export function downloadFeedbackFor(
+  outcome: SaveOutcome["outcome"],
+): "downloaded" | "downloadFailed" | null {
+  if (outcome === "saved") return "downloaded";
+  if (outcome === "failed") return "downloadFailed";
+  return null; // 取消：界面不动（不是失败，不给反馈）
 }

@@ -89,6 +89,7 @@ export const en: Messages = {
     copied: "Copied",
     copyFailed: "Copy failed",
     downloaded: "Downloaded",
+    downloadFailed: "Download failed",
     continueSent: "Sent",
     elapsedSec: "{s}s",
     elapsedMin: "{m}m",

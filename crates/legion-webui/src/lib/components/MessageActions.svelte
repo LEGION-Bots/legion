@@ -42,11 +42,12 @@
     onDownload: () => void;
     onContinue: () => void;
     /**
-     * 瞬时反馈：`"copied"` / `"copyFailed"` / `"downloaded"` / `"sent"`。
+     * 瞬时反馈：`"copied"` / `"copyFailed"` / `"downloaded"` / `"downloadFailed"` / `"sent"`。
      *
-     * ⚠️ **失败也要能表达**（`copyFailed`）—— 静默假装成功比不做更糟。
+     * ⚠️ **失败也要能表达**（`copyFailed` / `downloadFailed`）—— 静默假装成功比不做更糟。
+     * ⚠️ 但「用户取消保存」**不是失败**，不给任何反馈（#334）—— 那一条在调用方就 return 了。
      */
-    feedback?: "copied" | "copyFailed" | "downloaded" | "sent" | null;
+    feedback?: "copied" | "copyFailed" | "downloaded" | "downloadFailed" | "sent" | null;
   } = $props();
 </script>
 
@@ -93,7 +94,8 @@
     class="ico-btn"
     data-role="download"
     data-done={feedback === "downloaded" ? "" : undefined}
-    data-label={t().chat.downloaded}
+    data-failed={feedback === "downloadFailed" ? "" : undefined}
+    data-label={feedback === "downloadFailed" ? t().chat.downloadFailed : t().chat.downloaded}
     title={t().chat.downloadReply}
     aria-label={t().chat.downloadReply}
     disabled={!hasReportText}
