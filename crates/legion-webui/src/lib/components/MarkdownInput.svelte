@@ -69,6 +69,42 @@
     hardbreakKeymap,
     imageAttr,
     imageSchema,
+    /**
+     * ⭐ 链接 mark（2026-11-15, issue #557）。
+     *
+     * ## 不加会怎样（实测报的 bug）
+     *
+     * 从网页上复制一个带标题的链接粘进来，**URL 直接消失**，只剩标题文字。
+     *
+     * 根因链：
+     * 1. `asFilePath` 只认路径前缀 ⇒ URL 判 null
+     * 2. 所以走 `plugins.ts` 的放行口 ⇒ 交给浏览器默认粘贴
+     * 3. milkdown 的 clipboard 插件看到剪贴板里有 `text/html`，
+     *    就 `DOMParser.parseSlice(dom)` —— **不经 remark**
+     * 4. 而 schema 里没有 link mark ⇒ `<a href>` 被丢弃，**只留子文本**
+     *
+     * ⇒ URL 在粘贴那一刻就没了，发出去的消息里根本没有链接。
+     *
+     * ## 为什么不能靠 remark 那一侧
+     *
+     * 剪贴板**只有** text/plain 时（比如地址栏复制 URL），走的是 markdown parser，
+     * 那条路能保住 URL。但只要剪贴板带 html（网页上复制的一定带），就走 DOMParser。
+     * 所以「有时候没事」不是随机 —— 是复制方式的差别。
+     *
+     * ## 它自带的东西（不用我们写解析代码）
+     *
+     * · `parseDOM: [{ tag: "a[href]" }]` —— 粘来的 `<a>` 自动认
+     * · `parseMarkdown` / `toMarkdown` —— 存盘时写成 `[文字](url)`
+     * · `sanitizeLinkHref` —— 只放行 http/https/mailto/tel/ftp，
+     *   `javascript:` 这类直接被靖空（跟 `render-bubble.ts` 的协议过滤同一条判据）
+     *
+     * ⚠️ **只装 mark，不装 `inputRules` / `markInputRules`** —— 后者会做
+     * 「打 `[]()` 实时变链接」这种自动转换，那正是本文件要避免的。
+     * 这跟 `hardbreak` 那个坑是同一个道理：preset 里 schema 和规则是**分开的**，
+     * 我们只挑 schema。
+     */
+    linkAttr,
+    linkSchema,
   } from "@milkdown/kit/preset/commonmark";
   // md 语法一概不转：在 remark 层把非卡片结构拍平成字面量文本
   import { remarkPlainTextOnly } from "$lib/editor/plain-text-only";
@@ -150,6 +186,21 @@
     hardbreakSchema,
     imageAttr,
     imageSchema,
+    /**
+     * ⭐ 链接 mark —— 为什么它算「卡片」而不是「md 语法」
+     *
+     * 本文件的总原则是「md 语法一概不转」（见 `plain-text-only.ts`），
+     * 判据是「会不会让用户看到『这不是我打的字符』」。
+     *
+     * 链接**不适用这条判据**：
+     * · 用户手打的 `[文字](url)` 仍然是字面量（remark 那条路拍平）
+     * · 而**粘贴进来的链接是别人给的结构** —— 它本来就是链接，
+     *   不是「用户打的字符」。不保留它就是**丢信息**（实测：URL 直接消失）
+     *
+     * ⇒ 判据补一句：**自己打的字要原样，别人给的结构要留住。**
+     */
+    linkAttr,
+    linkSchema,
   ].flat();
 
   /**
@@ -1580,6 +1631,26 @@
 
   .lg-md :global(.ProseMirror p + p) {
     margin-top: 4px;
+  }
+
+  /**
+   * ⭐ 链接（issue #557）—— **必须和正文区分开**。
+   *
+   * 不加样式的话，粘进来的链接在输入框里跟普通文字长得一模一样。
+   * 用户看不出“这是个链接”，就会以为 URL 还在里面（或者反过来以为没粘上）。
+   *
+   * ⚠️ 只给**颜色 + 下划线**，不给 `pointer-events` / `cursor`：
+   * 输入框里点链接应当是**定位光标**（编辑行为），不是跳转。
+   * 跟附件卡同一个判据 —— 输入框里的东西是**编辑对象**，
+   * “打开”是气泡那边的语义（`attachLinkClick`）。
+   *
+   * ⚠️ 用 `--accent` 跟气泡侧（`bubble.css` 的 `.md-body a`）保持一致 ——
+   * 同一份内容在输入框和气泡里应该长得一样。
+   */
+  .lg-md :global(.ProseMirror a) {
+    color: var(--accent);
+    text-decoration: underline;
+    text-underline-offset: 2px;
   }
 
   /* placeholder：空文档时显示（实现在 plugins.ts 的 makePlaceholder） */
