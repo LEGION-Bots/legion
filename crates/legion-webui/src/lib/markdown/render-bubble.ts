@@ -174,9 +174,27 @@ function codeBlock(
  * ⚠️ **不含 `data:`** —— `data:text/html,<script>` 这类是经典 XSS 载体。
  * 但图片要放行 `data:image/*`，那是另一条判据，见 `isSafeImageSrc`。
  */
+/**
+ * ⚠️ **Windows 盘符必须先于 scheme 判断**（issue #530）。
+ *
+ * `C:\Users\x\a.png` 里的 `C` 符合 `[a-z]`，而 `[a-z0-9+.-]*` 是「零个或多个」
+ * ⇒ **`C` 单独就够** ⇒ `^([a-z][a-z0-9+.-]*):` 匹配出 scheme `"c"`，
+ * 不在白名单 ⇒ 本地文件被当成危险协议**整条抹掉**。
+ *
+ * 判据要精确：`[a-zA-Z]:` **后面必须跟分隔符**（`C:\x` / `C:/x`）。
+ * `C:weird` 不算盘符 —— 那是 NTFS 的「驱动器相对路径」，webview 里本来就不工作，
+ * 按 scheme `c` 拒掉是**正确**行为（负向验证 A4 就守这条）。
+ *
+ * ⚠️ 同一个坑 `link-click.ts` 的 `WINDOWS_DRIVE` 早修过一次（2026-10-31），
+ * 这次是**渲染那一路没跟上** —— 判据散在多处，就必然会漏一处。
+ */
+const WINDOWS_DRIVE = /^[a-zA-Z]:[\\/]/;
+
 function isSafeHref(href: string): boolean {
   const h = (href ?? "").trim().toLowerCase();
   if (!h) return false;
+  // ⓪ Windows 盘符先判 —— 否则 `C:` 会被下面匹配成 scheme `"c"`（见 WINDOWS_DRIVE）
+  if (WINDOWS_DRIVE.test(h)) return true;
   const m = /^([a-z][a-z0-9+.-]*):/.exec(h);
   if (!m) return true; // 相对路径 / #锚点 / //host
   return ["http", "https", "mailto", "file"].includes(m[1]);
@@ -199,6 +217,8 @@ function isSafeHref(href: string): boolean {
 function isSafeImageSrc(src: string): boolean {
   const s = (src ?? "").trim().toLowerCase();
   if (!s) return false;
+  // ⓪ Windows 盘符先判（同 `isSafeHref`）—— 否则本地图被 scheme `"c"` 拒掉（issue #530）
+  if (WINDOWS_DRIVE.test(s)) return true;
   if (s.startsWith("data:")) {
     const mime = s.slice(5).split(/[;,]/, 1)[0];
     // 只认位图；`svg+xml` 有脚本能力，拒绝
@@ -322,8 +342,8 @@ function isMermaidLang(lang: string | undefined): boolean {
 export function needsAssetScheme(src: string): boolean {
   if (!src) return false;
 
-  // Windows 盘符先判（`C:` 会被下面的 scheme 正则匹配成 scheme）
-  if (/^[a-zA-Z]:[\\/]/.test(src)) return true;
+  // Windows 盘符先判（`C:` 会被下面的 scheme 正则匹配成 scheme）—— 判据见 `WINDOWS_DRIVE`
+  if (WINDOWS_DRIVE.test(src)) return true;
 
   // 任何带 scheme 的（http(s)/data/asset/file/blob…）都不动
   if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(src)) return false;

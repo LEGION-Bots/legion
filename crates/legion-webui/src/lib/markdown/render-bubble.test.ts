@@ -317,3 +317,69 @@ describe("mermaid 图解围栏", () => {
     expect(html).toContain("data-mermaid");
   });
 });
+
+/**
+ * Windows 盘符 vs URL scheme（issue #530）
+ *
+ * ⭐ 这是**安全边界**的一次放宽，所以每条放宽都配了一条负向验证。
+ * 判据：`[a-zA-Z]:` **后面必须跟分隔符**才认盘符 —— 别把 `C:weird` 放进来。
+ */
+describe("Windows 盘符不被当成 scheme（#530）", () => {
+  const winImg = "![图](C:\\Users\\kalul\\AppData\\Local\\Temp\\legion-paste-abc.png)";
+  const winImgFwd = "![图](C:/Users/kalul/AppData/Local/Temp/legion-paste-abc.png)";
+
+  it("⭐ A1 反斜杠盘符：图片真的出 <img>，不是只剩文件名", () => {
+    const html = renderBubbleMarkdown(winImg);
+    // ⚠️ 别只断言包含路径 —— 真正的回归是「图被换成 alt 文本」
+    expect(html).toContain("<img");
+    expect(html).toMatch(/src="[^"]*legion-paste-abc\.png"/);
+  });
+
+  it("A1 正斜杠盘符也一样（用户/agent 两种写法都有）", () => {
+    const html = renderBubbleMarkdown(winImgFwd);
+    expect(html).toContain("<img");
+    expect(html).toMatch(/src="[^"]*legion-paste-abc\.png"/);
+  });
+
+  it("A2 回归：macOS 绝对路径照旧出图（别修 Windows 坏了 Mac）", () => {
+    const html = renderBubbleMarkdown("![图](/var/folders/xy/T/legion-paste-abc.png)");
+    expect(html).toContain("<img");
+    expect(html).toMatch(/src="[^"]*legion-paste-abc\.png"/);
+  });
+
+  it("A3 回归：我们自己产出的 data:image/png 仍然出图", () => {
+    const dataUrl = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==";
+    const html = renderBubbleMarkdown(`![图](${dataUrl})`);
+    expect(html).toContain("<img");
+    expect(html).toContain("data:image/png");
+  });
+
+  it("⭐ A4 负向：危险协议仍然被抹掉（安全边界没被冲垮）", () => {
+    // data:text/html 是 XSS 载体；data:image/svg+xml 有脚本能力
+    for (const bad of ["data:text/html,<script>alert(1)</script>", "data:image/svg+xml,<svg onload=alert(1)>"]) {
+      const html = renderBubbleMarkdown(`![图](${bad})`);
+      expect(html).not.toContain("<img");
+    }
+    const js = renderBubbleMarkdown("![图](javascript:alert(1))");
+    expect(js).not.toContain("<img");
+  });
+
+  it("⭐ A4 负向：`C:weird` 不是盘符 —— 单字母冒号没分隔符，照旧拒掉", () => {
+    // 判据是 `[a-zA-Z]:[\\/]`，不是 `[a-zA-Z]:`
+    const html = renderBubbleMarkdown("![图](C:weird)");
+    expect(html).not.toContain("<img");
+  });
+
+  it("⭐ A5 文字链接指向 Windows 路径：是链接，不是纯文本", () => {
+    const html = renderBubbleMarkdown("[看这个](C:\\Users\\kalul\\a.md)");
+    expect(html).toContain("<a ");
+    expect(html).toMatch(/href="[^"]*a\.md"/);
+    expect(html).toContain("看这个");
+  });
+
+  it("A5 负向：`[x](javascript:alert(1))` 仍然不出 href", () => {
+    const html = renderBubbleMarkdown("[点我](javascript:alert(1))");
+    expect(html).not.toMatch(/href="javascript/i);
+    expect(html).toContain("点我");
+  });
+});
