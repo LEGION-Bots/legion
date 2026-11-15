@@ -80,15 +80,80 @@ on:
   push:
     branches: [main]
 
-# ⭐ **同一个 ref 只留一个在跑**
+# ⭐⭐ **这台机器上同时只能有一个 windows job**（2026-11-15 修 flaky）
 #
-# host 模式共用同一台机器 + 同一个 `CARGO_TARGET_DIR`
-# ⇒ 两个 job 同时跑会抢 cargo 的文件锁
-#   （症状：`Blocking waiting for file lock on build directory`，看起来像卡死），
-#   而且会同时吃满这台**正在被开发使用**的机器。
+# ## ⚠️ 先说清楚：这里是**两层**并发，要用**两个**机制各自解决
+#
+# | 层级 | 谁和谁撞 | 靠什么串行 |
+# |---|---|---|
+# | **跨 run** | PR A / PR B / main 的 run 同时跑 | 下面的 `concurrency` |
+# | **同一个 run 内** | `clippy` 和 `cargo test` 同一秒起跑 | **`needs`**（在 `test` job 里） |
+#
+# ⚠️⚠️ **`concurrency` 管不了第二层** —— 它只做跨 run 互斥。
+# 实测（2026-11-15，run 5364，就是本文件改完后的那次）：
+#
+# ```text
+# windows / clippy     started: 07:31:58Z
+# windows / cargo test started: 07:31:58Z   ← 同一秒，concurrency 没拦住
+# ```
+#
+# 我当时以为改了 `concurrency` 就够了 —— **不够**。两个 job 依旧并行，
+# 依旧会同时删同一批目录、同时踩进程树。第二层必须靠 `test` 的 `needs: [clippy]`。
+#
+# ## 以前 `group: windows-ci-${{ github.ref }}` 为什么不对
+#
+# 那是**按分支分组**：不同 ref = 不同组 = **互不阻塞**。
+# 但真正被共享的不是「分支」，是**这一台开发机**（host 模式、无隔离）：
+#
+# | 共享的东西 | 后果 |
+# |---|---|
+# | `F:\rust-target-ci-runs` | 两个 job 同时跑清理命令 ⇒ check-then-act 竞态 |
+# | `LEGION_HOME: C:/act_runner-ci/legion-home` | 两个跑测试的 job 同时读写**同一份假数据根** ⇒ 互相污染（mcp loader 那几条「验完就删」的测试尤其敏感） |
+# | 整台机器的进程树 | 三个 job 同时起/杀子进程 ⇒ `could not be terminated` |
+# | CPU / 磁盘 | 开发机被吃满，人还在用 |
+#
+# ⚠️ **实测证据（2026-11-15，PR #543）**：
+#
+# ```text
+# job 11110 windows / clippy   cargo 步骤 07:03:12 开始 → 07:03:13 失败（1 秒）
+# job 11111 windows / cargo test cargo 步骤 07:03:11 开始
+# ```
+#
+# 同一秒。两个 job 开头都执行那句清理，cargo test 先把目录删了，
+# clippy 列出的目录已经没了 ⇒ `Remove-Item` 报
+# `The system cannot find the file specified` ⇒ **exit code 1** ⇒
+# `cargo clippy` 一个字都没跑。
+#
+# 重跑就绿（这次两个 job 排队串行了）—— 这就是竞态的反证。
+#
+# 同一时段还有另外两个 windows job 挂了，但根因不同：
+# `spawn::tests::windows_job_reaps_grandchildren` 报
+# `The process with PID … could not be terminated`（杀不掉孙进程）——
+# 那是**进程树互踩**，同样是「多个 job 共用一台机器」的另一面。
+# 两层串行（跨 run + 同 run 内）对这两类都有效。
+#
+# ## ⚠️⚠️ 为什么 `cancel-in-progress` 必须同时改成 false
+#
+# 这是**改全局 group 时最容易踩的坑**：
+#
+# | 配置 | 后果 |
+# |---|---|
+# | group 全局 + `cancel-in-progress: true` | 新 job 进来会**取消正在跑的其他 ref** ⇒ PR 之间互相杀 CI，比现在更 flaky |
+# | group 全局 + `cancel-in-progress: false` | ✅ 排队，谁也不杀谁 |
+#
+# ⇒ 两者必须一起改。**只改 group 不改 cancel-in-progress 是一次事故。**
+#
+# ## 代价（认了）
+#
+# 同一个 PR 连续推三次，三个 run 会排队跑完（不再互相取消）。
+# 慢一点，但**慢是确定的，flaky 是不确定的** —— 后者会让人开始怀疑绿灯。
+# 另外每个 job 都有 `timeout-minutes`（45 / 60），卡死的 job 不会永久堵住队列。
+#
+# ⚠️ 再加上 `test` 的 `needs: [clippy]`，一次 run 的总时长变成
+# clippy + test（≈6 min）而不是 max（≈4 min）。多两分钟买「不假红」。
 concurrency:
-  group: windows-ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: windows-ci
+  cancel-in-progress: false
 
 jobs:
   # ── 闸门 ①：clippy ─────────────────────────────────────────────
@@ -164,9 +229,31 @@ jobs:
           Write-Output "workspace        = $ws"
 
           # 顺手清掉 1 天前的旧目录（每 run 一份，不清理会一直堆）
+          # ⚠️⚠️ 每个目录单独 try/catch —— 删不掉就跳过，**绝不让清理杀死 job**
+          #
+          # 2026-11-15 实测（PR #543 job 11110）：原来是
+          #   ... | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+          # 两个 job 同时跑这句 ⇒ 后到的那个拿到**已被删掉的路径** ⇒
+          #   Remove-Item : The system cannot find the file specified
+          #   ##[error]Process completed with exit code 1
+          # ⇒ cargo clippy 一个字都没跑，job 1 秒就死。
+          #
+          # ⚠️ `-ErrorAction SilentlyContinue` 救不了：它只压制**显示**，
+          #    不改变「这条命令失败了」⇒ 退出码照样是 1。
+          #    必须用 `-ErrorAction Stop`（升级成可捕获异常）+ catch。
+          #
+          # ⚠️ 方向上也该如此：清理是**顺手的卫生工作**，不是闸门。
+          #    删不掉最多磁盘多占点 —— 一个「清理失败 = 构建失败」的闸门
+          #    就是在生产假红。
           Get-ChildItem 'F:\rust-target-ci-runs' -Directory -ErrorAction SilentlyContinue |
             Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-1) } |
-            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+            ForEach-Object {
+              try {
+                Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction Stop
+              } catch {
+                Write-Output "cleanup skipped: $($_.FullName) -- $($_.Exception.Message)"
+              }
+            }
 
           cargo clippy --workspace --all-targets --all-features -- -D warnings
 
@@ -174,6 +261,39 @@ jobs:
   test:
     name: windows / cargo test
     runs-on: windows-latest
+    # ⭐⭐ **必须等 clippy 跑完**（2026-11-15 修 flaky 的第二层）
+    #
+    # ## 为什么 `concurrency` 管不了这个
+    #
+    # 上面的 `concurrency` 是**跨 run**的互斥（不同 PR / main 之间排队）。
+    # 它**不能**让**同一个 run 内的两个 job** 串行 —— 实测（2026-11-15，run 5364）：
+    #
+    # ```text
+    # windows / clippy     started: 07:31:58Z
+    # windows / cargo test started: 07:31:58Z   ← 同一秒
+    # ```
+    #
+    # 两个 job 依旧同时跑 ⇒ 它们依旧会同时执行那句「删旧 target 目录」+ 同时踩进程树。
+    # `concurrency` 改完之后这里仍然会撞 —— 只是换成外层不撞了。
+    #
+    # ⇒ **同一个 run 内的串行只能靠 `needs`**。
+    #
+    # ## 为什么还加 `if: always()`
+    #
+    # `needs` 的默认行为是「上游失败就不跑下游」。那会丢掉这个文件**本来特意拆两个 job 的理由**：
+    #
+    # > 单独一个 job 而不是和 test 串在一步里，理由和 `ci.yaml` 一样：
+    # > **测试挂了先看测试，别被 lint 噪音盖住**。
+    #
+    # 加了 `if: always()` 之后：**串行（不撞），但两个闸门依旧各自独立报告结果**
+    # —— clippy 红不代表 test 不跑，user 一次能看到两边的结论。
+    #
+    # ## 代价
+    #
+    # 总时长 = clippy（≈2 min）+ test（≈4 min）而不是 max。多≈两分钟，
+    # 但这两分钟买的是「不假红」。
+    needs: [clippy]
+    if: always()
     timeout-minutes: 60
 
     env:
@@ -232,9 +352,31 @@ jobs:
           Write-Output "CARGO_TARGET_DIR = $env:CARGO_TARGET_DIR"
           Write-Output "workspace        = $ws"
 
+          # ⚠️⚠️ 每个目录单独 try/catch —— 删不掉就跳过，**绝不让清理杀死 job**
+          #
+          # 2026-11-15 实测（PR #543 job 11110）：原来是
+          #   ... | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+          # 两个 job 同时跑这句 ⇒ 后到的那个拿到**已被删掉的路径** ⇒
+          #   Remove-Item : The system cannot find the file specified
+          #   ##[error]Process completed with exit code 1
+          # ⇒ cargo clippy 一个字都没跑，job 1 秒就死。
+          #
+          # ⚠️ `-ErrorAction SilentlyContinue` 救不了：它只压制**显示**，
+          #    不改变「这条命令失败了」⇒ 退出码照样是 1。
+          #    必须用 `-ErrorAction Stop`（升级成可捕获异常）+ catch。
+          #
+          # ⚠️ 方向上也该如此：清理是**顺手的卫生工作**，不是闸门。
+          #    删不掉最多磁盘多占点 —— 一个「清理失败 = 构建失败」的闸门
+          #    就是在生产假红。
           Get-ChildItem 'F:\rust-target-ci-runs' -Directory -ErrorAction SilentlyContinue |
             Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-1) } |
-            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+            ForEach-Object {
+              try {
+                Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction Stop
+              } catch {
+                Write-Output "cleanup skipped: $($_.FullName) -- $($_.Exception.Message)"
+              }
+            }
 
           cargo test --workspace
 
