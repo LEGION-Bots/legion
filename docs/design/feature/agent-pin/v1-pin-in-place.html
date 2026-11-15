@@ -1,0 +1,742 @@
+<!DOCTYPE html>
+<!--
+  ════════════ legion UI · agent-pin · v1 · 钉在哪、界怎么分 ════════════
+
+  ## 这一稿回答什么（issue #527）
+
+  > 煊 2026-11-15：「置顶 要用右键菜单还是 agent item 右上角加个 🌟按钮
+  > 还是置顶按钮 我不是很确定」
+
+  #527 已经把**数据形状**钉死了（preferences.json + `Vec<String>` 有序数组 +
+  悬空 id 选 B「保留记录」）⇒ **只剩 UE**。
+
+  ## 结论：三个候选都不合适，走第四个 —— 用现成的 MenuAction 槽位
+
+  `crates/legion-webui/src/lib/components/ui/sidebar/sidebar-menu-action.svelte`
+  **全库没人用过**，白放着，而它自带三件我们要的事：
+
+  | 自带 | 类 |
+  |---|---|
+  | hover 才出现 | `showOnHover` → `md:opacity-0 group-hover/menu-item:opacity-100` |
+  | rail 态自动隐藏 | `group-data-[collapsible=icon]:hidden` |
+  | 文字区自动让位 | MenuButton 的 `group-has-data-[sidebar=menu-action]/menu-item:pr-8` |
+
+  ⇒ **零新增 CSS**，只加一个 `<Sidebar.MenuAction>`。
+
+  ## 为什么否掉另两个
+
+  - **右键菜单**：全库只有 `TodoPanel.svelte` 用（做的是重命名），而它自己还配了
+    `ondblclick` + `title` 两道兜底 —— 作者知道右键难发现。置顶是主动作，
+    放在最难的入口上等于功能不存在。Tauri 里还得 `preventDefault` 跟系统菜单抢。
+  - **常驻 🌟**：5~8 个伙伴 = 一排灰星。未置顶的星说「你可以点我」，
+    不是「发生了什么」⇒ **没有信息的图标不配常驻**。
+
+  ## ⚠️ 图标：钉，不是星
+
+  星的语义是收藏（我怕它没了）；钉的语义是钉住不动（它得在最前面）。
+  这个功能是后者。稿里可切三种看差别（钉 / 星 / emoji 📌）。
+
+  ## ⚠️ 一个形状承担两种状态
+
+  | 状态 | 图形 | 颜色 | 出现 |
+  |---|---|---|---|
+  | 未置顶 | 钉**描边** | `--text-4`（弱） | 只在 hover |
+  | 已置顶 | 钉**实心** | `--accent`（暖橙） | 常驻 |
+
+  ⇒ 不加第二个视觉元素（不额外画星、不画角标）。**钉本身就是「入口 + 状态」**。
+
+  ## ⚠️ 命名陷阱（真会撞 —— 这条比 UE 重要）
+
+  `togglePin` 已经被占了：`workbench/store.svelte.ts:336`、`events/wire.ts:54`、
+  i18n `pin: "Pin (prevent closing by accident)"` —— 那是**工作台 tab 防误关**，
+  跟「排前面」完全两回事。新功能用 `pinnedAgents`（照 issue 里写的）。
+  i18n 也得另起键，别复用 `pin`。
+
+  ## ⚠️ `pr-8` 的代价（右侧「量尺」里是**实测数字**，不是估的）
+
+  有 `MenuAction` 时 MenuButton 多 `pr-8`（右 padding 8→32px），
+  而咕哝本来就在 `truncate` ⇒ **少显示约 2 个中文字**。
+  名字那行有 `Lv.N` 顶着，也一起变窄。
+
+  这是**已经付了的价**（MenuAction 的既有行为），不是本稿新增的。
+  量出来的数字在右边，你决定这个价能不能接受。
+
+  ## 本稿开放给你拍的（右下「待拍」）
+
+  ① 分界怎么表达 ② 图标用哪个 ③ 新钉的落在置顶区**最前**还是**最后**
+
+  ## 明确不做
+
+  拖拽排序 / 分组标题栏 / 收藏夹 / 按活跃度自动排 / 动 `fs_profile_store.rs` 的
+  sort（那是阿呆地盘，而且它挡的是「文件系统顺序」这个真问题）。
+
+  t3 · 2026-11-15 · 对应 issue #527
+  （本稿已按 `light dark` 画，工具条可强制浅/深）
+-->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>legion UI · 伙伴置顶 v1 · 钉在哪、界怎么分</title>
+<style>
+/* ══════════════════════════════════════════════════════════════
+   token —— 抄自 crates/legion-webui/src/app.css + tailwind.css（单一事实源）
+   preview 内联只是为了「单文件、浏览器直接打开」
+   ══════════════════════════════════════════════════════════════ */
+:root{
+  color-scheme: light dark;
+  --bg:        light-dark(#e6e6ea, #08080a);
+  --sunken:    light-dark(#f0f0f3, #101015);
+  --app-bg:    light-dark(#f4f4f7, #0f0f13);
+  --pane:      light-dark(#f9f9fb, #14141a);
+  --pane-2:    light-dark(#ffffff, #1c1c23);
+  --hover:     light-dark(#eef0f4, #23232b);
+  --border-soft:   light-dark(#ededf0, #202027);
+  --border:        light-dark(#e2e2e7, #232329);
+  --border-strong: light-dark(#d4d4da, #2a2a33);
+  --border-hi:     light-dark(#b8b8c2, #3a3a45);
+  --text-1: light-dark(#16161c, #e6e6ec);
+  --text-2: light-dark(#4a4a55, #a5a5b1);
+  --text-3: light-dark(#6b6b75, #8f8f99);
+  --text-4: light-dark(#8a8a94, #6b6b75);
+  --text-5: light-dark(#a8a8b2, #4d4d57);
+  --accent:      light-dark(#9c6400, #f5a524);
+  --accent-soft: light-dark(rgba(156,100,0,.12), rgba(245,165,36,.14));
+  --ok:     light-dark(#1e7a44, #6fae86);
+  --danger: light-dark(#c0392b, #e06c75);
+  /* tailwind.css:206-213 —— sidebar 那一套 shadcn 中性色（oklch 的近似 hex） */
+  --sidebar:          light-dark(#fafafa, #1b1b1b);
+  --sidebar-foreground: light-dark(#252525, #fafafa);
+  --sidebar-accent:   light-dark(#f3f3f3, #292929);
+  --sidebar-border:   light-dark(#e9e9e9, rgba(255,255,255,.10));
+  --r-item:6px; --r-md:6px;
+  --font-sans:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Helvetica Neue",Arial,sans-serif;
+  --fs-base:13px;
+}
+:root[data-theme="light"]{ color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+
+*{ box-sizing:border-box; margin:0; padding:0; }
+html,body{ height:100%; }
+body{
+  background:var(--bg); color:var(--text-1);
+  font-family:var(--font-sans); font-size:var(--fs-base);
+  -webkit-font-smoothing:antialiased;
+}
+svg{ display:block; }
+button{ font:inherit; color:inherit; background:none; border:0; cursor:pointer; }
+
+/* ════════════ 稿纸 ════════════ */
+.page{ min-height:100%; display:flex; flex-direction:column; }
+
+.topbar{
+  position:sticky; top:0; z-index:50;
+  display:flex; flex-wrap:wrap; align-items:center; gap:14px;
+  padding:10px 16px;
+  background:color-mix(in srgb, var(--app-bg) 92%, transparent);
+  backdrop-filter:blur(8px);
+  border-bottom:1px solid var(--border);
+}
+.brand{ font-size:12px; color:var(--text-3); letter-spacing:.02em; }
+.brand b{ color:var(--text-1); font-weight:600; }
+.grp{ display:flex; align-items:center; gap:6px; }
+.grp>span{ font-size:11px; color:var(--text-4); }
+.seg{ display:flex; border:1px solid var(--border); border-radius:var(--r-md); overflow:hidden; }
+.seg button{
+  padding:4px 9px; font-size:12px; color:var(--text-3);
+  border-left:1px solid var(--border); line-height:1.5;
+}
+.seg button:first-child{ border-left:0; }
+.seg button.on{ background:var(--accent-soft); color:var(--accent); font-weight:600; }
+.seg button:hover:not(.on){ background:var(--hover); color:var(--text-1); }
+
+/* ⚠️ 窗口固定 820px，**不随视口缩** —— 侧栏尺寸本身就是本稿要论证的东西，
+   缩了就量不准了。窄屏就横向滚，真实使用宽度还是 1080+。 */
+.main{
+  flex:1; display:grid; gap:22px;
+  grid-template-columns:820px minmax(320px,1fr);
+  align-items:start; padding:22px;
+}
+
+/* ════════════ 窗口（假 Tauri 窗，只为了给侧栏一个语境）════════════ */
+.window{
+  width:820px; height:560px; display:flex; overflow:hidden;
+  background:var(--app-bg); border-radius:12px;
+  border:1px solid var(--border-strong);
+  box-shadow: light-dark(0 10px 28px rgba(0,0,0,.10), 0 18px 44px rgba(0,0,0,.5));
+  transition:width .18s ease;
+}
+
+/* ════════════ 侧栏（尺寸按 App.svelte 现在那套）════════════
+   展开 256px（SIDEBAR_WIDTH = 16rem）· rail 64px（3rem 图标宽 + 16px gap）
+   内边距 p-2 = 8px · 头像 32px · 名字 text-sm(14) · 咕哝 text-xs(12)
+   ═══════════════════════════════════════════════════════════ */
+.sb{
+  width:256px; flex:0 0 256px; height:100%;
+  background:var(--sidebar); color:var(--sidebar-foreground);
+  border-right:1px solid var(--sidebar-border);
+  padding:8px; display:flex; flex-direction:column; gap:6px;
+  overflow:hidden; transition:width .18s ease, flex-basis .18s ease;
+}
+.sb-head{ display:flex; align-items:center; gap:8px; padding:4px 6px 8px; }
+.sb-logo{ width:20px; height:20px; border-radius:5px; background:var(--accent-soft);
+  display:grid; place-items:center; color:var(--accent); font-size:11px; font-weight:700; }
+.sb-title{ font-size:12.5px; font-weight:600; letter-spacing:.01em; }
+
+.nav{ display:flex; flex-direction:column; gap:2px; }
+.nav-item{
+  display:flex; align-items:center; gap:8px;
+  padding:6px 8px; border-radius:var(--r-item);
+  font-size:14px; color:var(--text-2);
+}
+.nav-item:hover{ background:var(--sidebar-accent); }
+.nav-item .ic{ width:16px; height:16px; flex:0 0 16px; opacity:.75; }
+
+.grp-label{
+  display:flex; align-items:center; justify-content:space-between;
+  padding:8px 8px 4px; font-size:11.5px; color:var(--text-4);
+  letter-spacing:.04em; text-transform:uppercase;
+}
+.grp-add{ width:18px; height:18px; border-radius:4px; display:grid; place-items:center;
+  color:var(--text-4); font-size:14px; }
+.grp-add:hover{ background:var(--sidebar-accent); color:var(--text-1); }
+
+.agents{ display:flex; flex-direction:column; gap:4px; list-style:none; }
+
+/* ── item ─────────────────────────────────────────────────── */
+.row{
+  position:relative;
+  display:flex; align-items:center; gap:8px;
+  padding:6px 8px; border-radius:var(--r-item);
+  cursor:pointer; overflow:hidden;
+  transition:background .1s;
+}
+.row:hover{ background:var(--sidebar-accent); }
+.row.active{ background:var(--sidebar-accent); }
+.row.active .nm-t{ font-weight:600; }
+
+.av{
+  position:relative; width:32px; height:32px; flex:0 0 32px; border-radius:999px;
+  display:grid; place-items:center; color:#fff; font-size:13px; font-weight:600;
+  box-shadow:inset 0 0 0 2px var(--border);
+}
+.row.active .av{ box-shadow:inset 0 0 0 2px var(--accent); }
+
+.txt{ display:grid; gap:2px; min-width:0; flex:1; line-height:1.25; }
+.nm{ display:inline-flex; min-width:0; align-items:baseline; gap:6px; }
+.nm-t{ font-size:14px; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.lv{ font-size:12px; color:var(--text-4); flex:0 0 auto; font-variant-numeric:tabular-nums; }
+.mur{
+  font-size:12px; color:var(--text-4);
+  overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+}
+
+/* ── 钉：MenuAction 的等价物 ────────────────────────────────
+   真实类：absolute top-1.5 right-1 aspect-square w-5 rounded-md
+          md:opacity-0 group-hover/menu-item:opacity-100
+   有钉时 MenuButton 加 pr-8 ⇒ .row.has-pin{ padding-right:32px }
+   ═══════════════════════════════════════════════════════════ */
+.row.has-pin{ padding-right:32px; }
+.pin{
+  position:absolute; right:4px; top:6px;
+  width:20px; height:20px; border-radius:var(--r-md);
+  display:grid; place-items:center;
+  /* ⚠️ 不能用 `--text-4` —— 在 hover 底（#23232b）上对比不足 3:1，
+     实测淡到像渲染残影。用 `--text-3`：仍弱于正文，但看得出是颗钉。 */
+  color:var(--text-3); opacity:0;
+  transition:opacity .12s, color .12s, background .12s;
+}
+.row:hover .pin, .row:focus-within .pin{ opacity:1; }
+.pin:hover{ background:var(--border-soft); color:var(--text-1); }
+.row.pinned .pin{ opacity:1; color:var(--accent); }
+.row.pinned .pin:hover{ background:var(--accent-soft); }
+.pin svg{ width:16px; height:16px; }   /* = MenuAction 的 [&>svg]:size-4 */
+/* 描边 → 实心：同一个 path，只换 fill */
+.pin .fill{ fill:none; }
+.row.pinned .pin .fill{ fill:currentColor; }
+
+/* 「冻结 hover」开关：把 hover 态钉死在某个 item 上，方便截图 */
+body[data-freeze="2"] .row[data-i="2"]{ background:var(--sidebar-accent); }
+body[data-freeze="2"] .row[data-i="2"] .pin{ opacity:1; }
+
+/* ── 分界（本稿待拍的第一条）─────────────────────────────── */
+.sep{ display:none; }
+.sep span{ display:none; }          /* 「其余」只在「小标题」模式里出现 */
+body[data-sep="line"] .sep{
+  display:block; height:0; margin:6px 4px;
+  /* ⚠️ 不能用 `--border`（#232329）—— 在 sidebar 的 #1b1b1b 上差 8 个灰阶，
+     深色下实测**完全看不见**。改用 `--border-strong` 再抬一档。 */
+  border-top:1px solid var(--border-strong);
+}
+body[data-sep="gap"] .sep{ display:block; height:8px; }
+body[data-sep="label"] .sep{
+  display:flex; align-items:center; gap:6px;
+  padding:7px 8px 3px; font-size:11px; color:var(--text-5);
+  letter-spacing:.04em;
+}
+body[data-sep="label"] .sep span{ display:inline; }
+body[data-sep="label"] .sep::after{
+  content:""; flex:1; height:1px; background:var(--border);
+}
+
+.sb-foot{ margin-top:auto; padding-top:8px; border-top:1px solid var(--sidebar-border); }
+.me{ display:flex; align-items:center; gap:8px; padding:6px; border-radius:var(--r-item); }
+.me:hover{ background:var(--sidebar-accent); }
+.me .av{ box-shadow:none; background:var(--text-3); }
+
+/* ════════════ rail 态（32px 纯头像 · 钉在这里必须消失）════════════ */
+body[data-shape="rail"] .sb{ width:64px; flex-basis:64px; }
+body[data-shape="rail"] .sb-head{ justify-content:center; padding:4px 0 8px; }
+body[data-shape="rail"] .sb-title,
+body[data-shape="rail"] .nav-item span,
+body[data-shape="rail"] .grp-label,
+body[data-shape="rail"] .txt,
+body[data-shape="rail"] .me .txt,
+body[data-shape="rail"] .sep{ display:none; }
+body[data-shape="rail"] .nav-item{ justify-content:center; padding:8px; }
+body[data-shape="rail"] .agents{ align-items:center; gap:4px; }
+body[data-shape="rail"] .row{
+  padding:0; width:32px; height:32px; justify-content:center; border-radius:999px;
+}
+body[data-shape="rail"] .row:hover{ background:transparent; }
+body[data-shape="rail"] .av{ box-shadow:inset 0 0 0 2px var(--border); }
+body[data-shape="rail"] .row:hover .av{ box-shadow:inset 0 0 0 2px var(--border-hi); }
+body[data-shape="rail"] .row.active .av{ box-shadow:inset 0 0 0 2px var(--accent); }
+/* ⚠️ 这就是 MenuAction 的 `group-data-[collapsible=icon]:hidden` */
+body[data-shape="rail"] .pin{ display:none; }
+body[data-shape="rail"] .sb-foot .me{ justify-content:center; padding:6px 0; }
+
+/* ════════════ 内容区（只是给侧栏一个语境，不是设计对象）════════ */
+.content{
+  flex:1; min-width:0; display:flex; flex-direction:column;
+  background:var(--app-bg);
+}
+.c-head{
+  display:flex; align-items:center; gap:10px;
+  padding:10px 16px; border-bottom:1px solid var(--border);
+  font-size:13px; color:var(--text-2);
+}
+.c-head .av{ width:22px; height:22px; flex:0 0 22px; font-size:10px; box-shadow:none; }
+.c-body{ flex:1; display:grid; place-items:center; color:var(--text-5); font-size:12px; }
+
+/* ════════════ 右侧说明纸 ════════════ */
+.notes{ display:flex; flex-direction:column; gap:16px; max-width:620px; }
+.card{
+  background:var(--pane); border:1px solid var(--border);
+  border-radius:10px; padding:16px 18px;
+}
+.card h2{
+  font-size:12px; font-weight:600; letter-spacing:.06em; text-transform:uppercase;
+  color:var(--text-3); margin-bottom:10px;
+}
+.card p{ font-size:12.5px; line-height:1.75; color:var(--text-2); }
+.card p+p{ margin-top:8px; }
+.card b{ color:var(--text-1); font-weight:600; }
+.card code{
+  font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:11.5px;
+  background:var(--sunken); padding:1px 5px; border-radius:4px; color:var(--text-2);
+}
+.card ul{ list-style:none; display:flex; flex-direction:column; gap:7px; margin-top:2px; }
+.card li{ font-size:12.5px; line-height:1.7; color:var(--text-2); padding-left:14px; position:relative; }
+.card li::before{ content:"·"; position:absolute; left:4px; color:var(--text-5); }
+.card li.no::before{ content:"✕"; font-size:10px; color:var(--danger); left:1px; }
+.card li.yes::before{ content:"✓"; font-size:10px; color:var(--ok); left:1px; }
+
+.chip{
+  display:inline-block; font-size:11px; padding:1px 7px; border-radius:999px;
+  border:1px solid var(--border-strong); color:var(--text-3); margin-right:5px;
+}
+.chip.hot{ border-color:var(--accent); color:var(--accent); background:var(--accent-soft); }
+
+/* 量尺 */
+.ruler{ display:flex; flex-direction:column; gap:10px; }
+.ruler-row{ display:flex; align-items:center; gap:10px; }
+.ruler-label{ font-size:11.5px; color:var(--text-4); width:64px; flex:0 0 64px; }
+.bar{
+  height:26px; border:1px dashed var(--border-strong); border-radius:4px;
+  display:flex; align-items:center; padding:0 4px; overflow:hidden;
+  background:var(--sunken);
+}
+.bar .t{ font-size:12px; white-space:nowrap; color:var(--text-2); }
+.bar.w184{ width:184px; }
+.bar.w160{ width:160px; }
+.ruler-num{ font-size:11.5px; color:var(--text-3); font-variant-numeric:tabular-nums; }
+.ruler-num b{ color:var(--accent); }
+.hr{ height:1px; background:var(--border); margin:12px 0; }
+</style>
+</head>
+<body data-sep="line" data-icon="pin" data-shape="full" data-freeze="off" data-new-at="last">
+
+<div class="page">
+  <div class="topbar">
+    <div class="brand"><b>伙伴置顶</b> · v1 · 钉在哪、界怎么分</div>
+
+    <div class="grp">
+      <span>分界</span>
+      <div class="seg">
+        <button data-set="sep:none">无</button>
+        <button data-set="sep:line" class="on">一条缝</button>
+        <button data-set="sep:gap">留空 8px</button>
+        <button data-set="sep:label">小标题</button>
+      </div>
+    </div>
+
+    <div class="grp">
+      <span>图标</span>
+      <div class="seg">
+        <button data-set="icon:pin" class="on">钉（推荐）</button>
+        <button data-set="icon:star">星</button>
+        <button data-set="icon:emoji">📌 emoji</button>
+      </div>
+    </div>
+
+    <div class="grp">
+      <span>形态</span>
+      <div class="seg">
+        <button data-set="shape:full" class="on">展开 256</button>
+        <button data-set="shape:rail">收起 64</button>
+      </div>
+    </div>
+
+    <div class="grp">
+      <span>主题</span>
+      <div class="seg">
+        <button data-theme-btn="">自动</button>
+        <button data-theme-btn="light">浅</button>
+        <button data-theme-btn="dark">深</button>
+      </div>
+    </div>
+
+    <div class="grp">
+      <span>新钉排</span>
+      <div class="seg">
+        <button data-set="newAt:last" class="on">最后</button>
+        <button data-set="newAt:top">最前</button>
+      </div>
+    </div>
+
+    <div class="grp">
+      <span>hover</span>
+      <div class="seg">
+        <button data-set="freeze:off" class="on">真 hover</button>
+        <button data-set="freeze:2">冻结在 YAN·砚</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="main">
+    <!-- ═════════ 窗 ═════════ -->
+    <div class="window">
+      <aside class="sb">
+        <div class="sb-head">
+          <div class="sb-logo">L</div>
+          <div class="sb-title">legion</div>
+        </div>
+
+        <div class="nav">
+          <div class="nav-item">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+            <span>聊天</span>
+          </div>
+          <div class="nav-item">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+            <span>MCP</span>
+          </div>
+          <div class="nav-item">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 11l3 3 8-8"/><path d="M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h9"/></svg>
+            <span>待办</span>
+          </div>
+        </div>
+
+        <div class="grp-label"><span>伙伴</span><button class="grp-add" title="新建伙伴">+</button></div>
+
+        <ul class="agents">
+          <!-- ── 置顶区（钉常驻）── -->
+          <li class="row pinned active has-pin" data-i="0">
+            <div class="av" style="background:#4b8bff">R</div>
+            <div class="txt">
+              <div class="nm"><span class="nm-t">RUSH·暗河</span><span class="lv">Lv.7</span></div>
+              <div class="mur">在量置顶的入口，右键和常驻星都被否了</div>
+            </div>
+            <button class="pin" aria-label="取消置顶"></button>
+          </li>
+          <li class="row pinned has-pin" data-i="1">
+            <div class="av" style="background:#7c5cff">Y</div>
+            <div class="txt">
+              <div class="nm"><span class="nm-t">YAN·砚</span><span class="lv">Lv.5</span></div>
+              <div class="mur">mcp 那个黑窗修完了，等 CI</div>
+            </div>
+            <button class="pin" aria-label="取消置顶"></button>
+          </li>
+
+          <!-- 分界（data-sep 控制显不显示、怎么显） -->
+          <li class="sep" aria-hidden="true"><span>其余</span></li>
+
+          <!-- ── 其余（字母序）── -->
+          <li class="row has-pin" data-i="2">
+            <div class="av" style="background:#1e7a44">阿</div>
+            <div class="txt">
+              <div class="nm"><span class="nm-t">阿德</span><span class="lv">Lv.0</span></div>
+              <div class="mur">刚出生，还没有记忆</div>
+            </div>
+            <button class="pin" aria-label="置顶"></button>
+          </li>
+          <li class="row has-pin" data-i="3">
+            <div class="av" style="background:#c0392b">H</div>
+            <div class="txt">
+              <div class="nm"><span class="nm-t">HEMO·赫默</span><span class="lv">Lv.2</span></div>
+              <div class="mur">等 gitea 那批通知走完再睡</div>
+            </div>
+            <button class="pin" aria-label="置顶"></button>
+          </li>
+          <li class="row has-pin" data-i="4">
+            <div class="av" style="background:#b0731a">P</div>
+            <div class="txt">
+              <div class="nm"><span class="nm-t">PAXC</span><span class="lv">Lv.3</span></div>
+              <div class="mur">在排下周的里程碑，别催</div>
+            </div>
+            <button class="pin" aria-label="置顶"></button>
+          </li>
+        </ul>
+
+        <div class="sb-foot">
+          <div class="me">
+            <div class="av">煊</div>
+            <div class="txt"><div class="nm"><span class="nm-t">邓煊</span></div><div class="mur">已登录</div></div>
+          </div>
+        </div>
+      </aside>
+
+      <div class="content">
+        <div class="c-head">
+          <div class="av" style="background:#4b8bff">R</div>
+          <span>RUSH·暗河</span>
+          <span style="margin-left:auto;font-size:11.5px;color:var(--text-5)">（内容区只是语境，不是本稿对象）</span>
+        </div>
+        <div class="c-body">侧栏才是这一稿要看的地方 →</div>
+      </div>
+    </div>
+
+    <!-- ═════════ 说明 ═════════ -->
+    <div class="notes">
+      <div class="card">
+        <h2>结论</h2>
+        <p><b>三个候选都不合适，走第四个</b> —— 用现成的
+          <code>Sidebar.MenuAction</code>。全库没人用过它，而它自带 hover 出现、
+          rail 态自动隐藏、文字区自动让位（<code>pr-8</code>）三件事。
+          <b>零新增 CSS</b>。</p>
+        <p>悬停某个伙伴 → 右上角出现钉 → 点它置顶。已置顶的钉<b>常驻且实心</b>，
+          再点一次取消。</p>
+        <p><span class="chip hot">能点</span>本稿的钉是<b>真能点的</b> ——
+          顺序会真的变。因为「③ 新钉排哪」这条靠文字判不了，亲手点两次才知道哪个顺手。</p>
+        <div class="hr"></div>
+        <p><b>两条边界行为</b></p>
+        <ul>
+          <li><b>一个都不置顶</b> ⇒ 不画分界、顺序完全回到字母序 ——
+            <b>这必须跟现在一模一样</b>（回归基线，要写一条测试）。</li>
+          <li><b>rail 态没有入口</b>（煊拍板 2026-11-15：「用户要 pin 就自己展开来 pin」）。
+            置顶在 rail 态<b>只靠顺序表达</b> —— 钉住的就在最上面，不额外加标记。
+            rail 是「快速切换」，不是「管理模式」。</li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <h2>为什么否掉另两个</h2>
+        <ul>
+          <li class="no"><b>右键菜单</b> —— 全库只有 <code>TodoPanel</code> 用（重命名），
+            而它自己配了 <code>ondblclick</code> + <code>title</code> 两道兜底，
+            说明作者知道右键难发现。置顶是主动作，放最难的入口 = 功能不存在。
+            Tauri 里还得 <code>preventDefault</code> 跟系统菜单抢。</li>
+          <li class="no"><b>常驻 🌟</b> —— 5~8 个伙伴就是一排灰星。未置顶的星说
+            「你可以点我」，不是「发生了什么」⇒ 没有信息的图标不配常驻。</li>
+          <li class="yes"><b>钉</b> —— 一个形状扛两种状态：未置顶是<b>描边淡色 +
+            仅 hover</b>，已置顶是<b>实心暖橙 + 常驻</b>。</li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <h2>量尺 · <code>pr-8</code> 的代价（实测，不是估）</h2>
+        <p>有 MenuAction 时 MenuButton 多 <code>pr-8</code>（右 padding 8→32px），
+          文字区从 <b>184px</b> 掉到 <b>160px</b>。下面是同一句咕哝在两种宽度下的真实截断：</p>
+        <div class="hr"></div>
+        <div class="ruler">
+          <div class="ruler-row">
+            <div class="ruler-label">无钉</div>
+            <div class="bar w184"><span class="t" id="m1">在量置顶的入口，右键和常驻星都被否了</span></div>
+            <div class="ruler-num" id="n1">—</div>
+          </div>
+          <div class="ruler-row">
+            <div class="ruler-label">有钉</div>
+            <div class="bar w160"><span class="t" id="m2">在量置顶的入口，右键和常驻星都被否了</span></div>
+            <div class="ruler-num" id="n2">—</div>
+          </div>
+        </div>
+        <div class="hr"></div>
+        <p>这是 <code>MenuAction</code> <b>已经付了的价</b>，不是本稿新增的。
+          可选的省法：钉只在 hover 时才让位（<code>pr-8</code> 换成 hover 态才加 padding）——
+          但那会让文字在鼠标移入时抖一下，我认为<b>不值</b>。</p>
+      </div>
+
+      <div class="card">
+        <h2>待你拍</h2>
+        <ul>
+          <li><span class="chip hot">①</span><b>分界怎么表达</b> ——
+            「无 / 一条缝 / 留空 8px / 小标题」四选一（顶部工具条切）。
+            我的倾向：<b>一条缝</b>。留空太虚（4px 的 gap 本来就有，8px 分不出来），
+            小标题在 256px 里抢地方。</li>
+          <li><span class="chip hot">②</span><b>图标</b> —— 钉 / 星 / emoji 📌。
+            我的倾向：<b>钉（lucide 描边）</b>。emoji 不跟 <code>currentColor</code>，
+            在深色底上是一张贴纸，跟整套端子风格打架。</li>
+          <li><span class="chip hot">③</span><b>新钉的落在置顶区最前还是最后</b> ——
+            我倾向<b>最后</b>（追加）。理由：钉是「加入常用区」，插入位置该稳定；
+            每次都插队会持续搅动你已经熟悉的顺序，而置顶区通常只有 2~4 个，
+            位置差异本来就小。想真调顺序那是拖拽的事（明确不做）。
+            <b>顶部工具条「新钉排」可以真点着试。</b></li>
+        </ul>
+      </div>
+
+      <div class="card">
+        <h2>⚠️ 命名陷阱（比 UE 更该先看）</h2>
+        <p><code>togglePin</code> 已经被占用了：</p>
+        <ul>
+          <li><code>workbench/store.svelte.ts:336</code></li>
+          <li><code>events/wire.ts:54</code></li>
+          <li>i18n <code>pin: "Pin (prevent closing by accident)"</code></li>
+        </ul>
+        <p>那是<b>工作台 tab 防误关</b>，跟「排前面」完全是两回事。
+          新功能一律用 <code>pinnedAgents</code>（照 issue），i18n 另起键，
+          <b>别复用 <code>pin</code></b>。</p>
+      </div>
+
+      <div class="card">
+        <h2>明确不做</h2>
+        <ul>
+          <li>拖拽排序（那是「完整自定义顺序」，大一圈）</li>
+          <li>分组标题栏 / 收藏夹（真第二个使用者出现前不抽）</li>
+          <li>按活跃度自动排（机器猜我想看谁，跟置顶打架）</li>
+          <li>动 <code>fs_profile_store.rs</code> 的 sort（阿呆地盘，且它挡的是
+            「文件系统顺序」这个真问题）</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+// ════════════ 图标（lucide 的两个 path，直接内联）════════════
+const ICON = {
+  pin:  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path class="fill" d="M12 17v5"/><path class="fill" d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>',
+  star: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon class="fill" points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>',
+  emoji:'<span class="emo" style="font-size:12px;line-height:1">📌</span>',
+};
+
+function paintIcons(){
+  const kind = document.body.dataset.icon || 'pin';
+  document.querySelectorAll('.pin').forEach(b => { b.innerHTML = ICON[kind]; });
+}
+
+// ════════════ 工具条 ════════════
+document.querySelectorAll('[data-set]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const [k, v] = btn.dataset.set.split(':');
+    document.body.dataset[k] = v;
+    document.querySelectorAll(`[data-set^="${k}:"]`).forEach(x => x.classList.toggle('on', x === btn));
+    if (k === 'icon') paintIcons();
+  });
+});
+document.querySelectorAll('[data-theme-btn]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const v = btn.dataset.themeBtn;
+    if (v) document.documentElement.dataset.theme = v;
+    else delete document.documentElement.dataset.theme;
+    document.querySelectorAll('[data-theme-btn]').forEach(x => x.classList.toggle('on', x === btn));
+  });
+});
+document.querySelector('[data-theme-btn=""]').classList.add('on');
+
+// ════════════ 量尺：按真实字体逐字二分，算 174/150px 能放几个字 ════════════
+// ⚠️ 可用宽取自 **.bar**（border-box 184/160 − 2×1px border − 2×4px padding），
+//    不是 span 自己的宽度 —— span 是 flex item，会被内容撑开再被 overflow 裁掉，
+//    拿它量只会得到「全部放得下」这个假答案（第一版就栽在这）。
+function fitCount(bar, textEl){
+  const node = textEl.firstChild;
+  if (!node || !node.textContent) return 0;
+  const text = node.textContent;
+  const cs = getComputedStyle(bar);
+  const w = bar.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+  const r = document.createRange();
+  let lo = 0, hi = text.length;
+  while (lo < hi){
+    const mid = (lo + hi + 1) >> 1;
+    r.setStart(node, 0); r.setEnd(node, mid);
+    if (r.getBoundingClientRect().width <= w) lo = mid; else hi = mid - 1;
+  }
+  return lo;
+}
+function measure(){
+  const b1 = document.querySelector('.bar.w184'), b2 = document.querySelector('.bar.w160');
+  const t1 = document.getElementById('m1').textContent;
+  const c1 = fitCount(b1, document.getElementById('m1'));
+  const c2 = fitCount(b2, document.getElementById('m2'));
+  document.getElementById('n1').innerHTML =
+    `<b>${c1}</b> / ${t1.length} 字（截 ${t1.length - c1}）`;
+  document.getElementById('n2').innerHTML =
+    `<b>${c2}</b> / ${t1.length} 字（截 ${t1.length - c2}）　<span style="color:var(--danger)">比无钉少 ${c1 - c2} 字</span>`;
+}
+
+paintIcons();
+// 等字体就位再量（否则用 fallback 字体量出来的宽度会偏）
+(document.fonts ? document.fonts.ready : Promise.resolve()).then(measure);
+window.addEventListener('resize', measure);
+
+// ════════════ 真能点：让「③ 新钉排最前/最后」可试 ════════════
+// 设计稿本来可以静态，但这一条靠看文字判不了 —— 亲手点两次就知道哪个顺手。
+const agentsEl = document.querySelector('.agents');
+const sepEl = agentsEl.querySelector('.sep');
+const pinnedRows = () => [...agentsEl.querySelectorAll('.row.pinned')];
+
+/** 取消置顶 → 回到字母序（用 data-i 模拟 id 字典序） */
+function placeBack(row){
+  const i = Number(row.dataset.i);
+  const next = [...agentsEl.querySelectorAll('.row:not(.pinned)')]
+    .find(r => Number(r.dataset.i) > i);
+  if (next) agentsEl.insertBefore(row, next);
+  else agentsEl.appendChild(row);
+}
+
+/** 新置顶 → 按工具条的策略插最前 / 最后 */
+function applyPin(row){
+  row.classList.add('pinned');
+  if (document.body.dataset.newAt === 'top'){
+    const first = pinnedRows().find(r => r !== row);
+    agentsEl.insertBefore(row, first || sepEl);
+  } else {
+    agentsEl.insertBefore(row, sepEl);   // 追加到置顶区末尾
+  }
+}
+
+/** 没置顶 / 全置顶 ⇒ 分界无意义，隐掉 */
+function syncSep(){
+  const has = pinnedRows().length > 0
+    && agentsEl.querySelectorAll('.row:not(.pinned)').length > 0;
+  sepEl.style.display = has ? '' : 'none';
+}
+
+agentsEl.addEventListener('click', e => {
+  const pin = e.target.closest('.pin');
+  if (!pin) return;
+  e.stopPropagation();
+  const row = pin.closest('.row');
+  if (row.classList.contains('pinned')){
+    row.classList.remove('pinned');
+    placeBack(row);
+  } else {
+    applyPin(row);
+  }
+  pin.setAttribute('aria-label', row.classList.contains('pinned') ? '取消置顶' : '置顶');
+  syncSep();
+});
+syncSep();
+</script>
+</body>
+</html>
