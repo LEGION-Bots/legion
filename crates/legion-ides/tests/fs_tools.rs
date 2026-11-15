@@ -3158,3 +3158,169 @@ async fn process_list_refuses_without_agent_identity() {
 
     assert_eq!(out["error"], "no_agent", "该说不知道你是谁：{out}");
 }
+
+// ══════════════════════════════════════════════════════════════
+//  git 身份注入（issue #518）
+// ══════════════════════════════════════════════════════════════
+//
+// ## 为什么这一节必须**两种形态各一条**
+//
+// `BashTool` 有两个 spawn 点：后台（`std::process::Command`）和前台
+// （`tokio::process::Command`）。**只改一个不会报错** —— 那个形态的
+// 提交静默还是「邓煊」，另一种形态的测试照样绿。
+//
+// ⇒ 两条注入测试各守一个 spawn 点，漏一处就有一半红。
+//
+// ## ⚠️ 为什么判据用 `git var` / `git cat-file`，不用 `git log --format`
+//
+// `git log --format='%an'` 里的 `%` 在 **cmd 家族**里会被当环境变量展开
+// （`%an` ⇒ 空）。那会红成「名字是空的」，看起来像注入没生效，
+// 其实是命令方言问题 —— 正是 #491 那类假信号。
+//
+// 这两个命令**没有任何特殊字符**，三个 shell 家族跑起来一模一样。
+
+/// 前台形态：injected。
+///
+/// 守的是 `BashTool::call` 里那个 `tokio::process::Command` 的 spawn 点。
+#[tokio::test]
+async fn bash_foreground_injects_git_identity() {
+    let (_d, scope) = setup();
+
+    let out = call(
+        &BashTool::new(scope).with_agent("test-agent"),
+        serde_json::json!({ "command": "git var GIT_AUTHOR_IDENT" }),
+    )
+    .await;
+
+    assert_eq!(out["exitCode"], 0, "命令没跑成：{out}");
+    let stdout = out["stdout"].as_str().unwrap_or("");
+    assert!(
+        stdout.contains("test-agent <test-agent@legion.local>"),
+        "⚠️ 前台 spawn 点没注入 git 身份 —— {stdout:?}（该看到 test-agent <test-agent@legion.local>）"
+    );
+}
+
+/// 后台形态：injected。
+///
+/// 守的是 `BashTool::spawn_background` 里那个 `std::process::Command` 的 spawn 点。
+#[tokio::test]
+async fn bash_background_injects_git_identity() {
+    let (_d, scope) = setup();
+    let id = start_background_async(scope, "git-id-bg-agent", "git var GIT_AUTHOR_IDENT").await;
+
+    let text = wait_for_output(&id, "git-id-bg-agent", 10_000).await;
+
+    assert!(
+        text.contains("git-id-bg-agent <git-id-bg-agent@legion.local>"),
+        "⚠️ 后台 spawn 点没注入 git 身份 —— {text:?}"
+    );
+}
+
+/// ⭐ **端到端：真的 commit 一次，author 和 committer 都是 agent。**
+///
+/// 单测证明「env 被设了」，不证明「git 真认了它」。
+///
+/// ⚠️ 这条同时守一个具体的坑：**只设 `GIT_AUTHOR_*` 不够** ——
+/// 那样 `%an` 对了但 `%cn` 还是邓煊。2026-11-15 实测过
+/// （干净环境 + 只设 AUTHOR ⇒ committer 是「邓煊」）。
+///
+/// 判据用 `git cat-file commit HEAD`（读原始 commit 对象）而不是
+/// `git log --format` —— 理由见本节开头那个注释。
+#[tokio::test]
+async fn bash_git_commit_is_attributed_to_the_agent() {
+    let (_d, scope) = setup();
+
+    let out = call(
+        &BashTool::new(scope).with_agent("e2e-agent"),
+        serde_json::json!({
+            // ⚠️ `--allow-empty` 而不是真写文件：跨平台稳（不碰编码，
+            //    也不用关心 pwsh 的 `>` 写出来是 UTF-16）。
+            // ⚠️ 命令里没有 `%` / 单引号 —— 三个 shell 家族通吃。
+            "command": "git init -q . && git commit --allow-empty -q -m probe && git cat-file commit HEAD"
+        }),
+    )
+    .await;
+
+    assert_eq!(out["exitCode"], 0, "git 命令没跑成：{out}");
+    let stdout = out["stdout"].as_str().unwrap_or("");
+
+    assert!(
+        stdout.contains("author e2e-agent <e2e-agent@legion.local>"),
+        "⚠️ commit 的 **author** 不是这个 agent：{stdout:?}"
+    );
+    assert!(
+        stdout.contains("committer e2e-agent <e2e-agent@legion.local>"),
+        "⚠️ commit 的 **committer** 不是这个 agent —— \
+         是不是只注入了 GIT_AUTHOR_* 没注入 GIT_COMMITTER_*？：{stdout:?}"
+    );
+}
+
+/// 命令里显式写的身份**仍然能盖掉**注入（注入不是锁死）。
+///
+/// 这是「无条件注入」这个取舍成立的前提：想临时换身份的人有路可走。
+#[tokio::test]
+async fn bash_git_identity_can_be_overridden_by_the_command() {
+    let (_d, scope) = setup();
+
+    // ⚠️ `env VAR=... cmd` 前缀是 POSIX 语法，所以按家族分。
+    //    `shell_family()` 是本文件已有的真相源（#491 立的）——
+    //    这里不写第二套 `cfg!(windows)`。
+    let command = match shell_family() {
+        ShellFamily::Posix => "GIT_AUTHOR_NAME=someone-else GIT_AUTHOR_EMAIL=x@y.z git var GIT_AUTHOR_IDENT",
+        ShellFamily::PowerShell => {
+            "$env:GIT_AUTHOR_NAME='someone-else'; $env:GIT_AUTHOR_EMAIL='x@y.z'; git var GIT_AUTHOR_IDENT"
+        }
+        // ⚠️ cmd 家族：`set VAR=x&&` 用 `&&` 连，且 **`set` 后面那个空格
+        //    会进变量值**（`set X=1 && ...` ⇒ 值是 `1 `）—— 所以写 `set X=1&&`。
+        //
+        // ⚠️ **这一支没在本机验过**（macOS 上没有 cmd）。
+        //    实际上也走不到：legion 在 Windows 上探测到的是 pwsh，
+        //    cmd 要显式 `LEGION_SHELL_BACKEND` 才会走（#491 的口径）。
+        //    真走到这里而语法错了，这条测试会红在 cmd 环境的 CI 上 —— 比静默跳过好。
+        ShellFamily::Cmd => {
+            "set GIT_AUTHOR_NAME=someone-else&& set GIT_AUTHOR_EMAIL=x@y.z&& git var GIT_AUTHOR_IDENT"
+        }
+    };
+
+    let out = call(
+        &BashTool::new(scope).with_agent("test-agent"),
+        serde_json::json!({ "command": command }),
+    )
+    .await;
+
+    assert_eq!(out["exitCode"], 0, "命令没跑成：{out}");
+    let stdout = out["stdout"].as_str().unwrap_or("");
+    assert!(
+        stdout.contains("someone-else <x@y.z>"),
+        "⚠️ 命令里显式设的身份被注入盖掉了 —— 注入**不该**锁死：{stdout:?}"
+    );
+    assert!(
+        !stdout.contains("test-agent"),
+        "⚠️ 注入赢了命令 —— 那 agent 就没法临时换身份了：{stdout:?}"
+    );
+}
+
+/// 没有 agent 身份（测试 / 探针）⇒ **什么都不注入**。
+///
+/// 不是漏洞，是诚实：不知道是谁就不编一个。宁可让 git 回落到系统默认，
+/// 也不冒充一个身份。
+///
+/// ⚠️ 断言的是「**不含** `@legion.local`」而不是「等于邓煊」——
+/// 后者会依赖跑测试那台机器的 git config，在别的机器上必红。
+#[tokio::test]
+async fn bash_without_agent_identity_does_not_inject() {
+    let (_d, scope) = setup();
+
+    let out = call(
+        &BashTool::new(scope),
+        serde_json::json!({ "command": "git var GIT_AUTHOR_IDENT" }),
+    )
+    .await;
+
+    assert_eq!(out["exitCode"], 0, "命令没跑成：{out}");
+    let stdout = out["stdout"].as_str().unwrap_or("");
+    assert!(
+        !stdout.contains("@legion.local"),
+        "⚠️ 没有 agent 身份却注入了 —— 那是在冒充一个不知道是谁的身份：{stdout:?}"
+    );
+}
