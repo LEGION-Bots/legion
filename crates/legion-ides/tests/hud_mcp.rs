@@ -93,6 +93,7 @@ async fn mcp_inventory_reaches_system_prompt() {
                 state: McpState::Ready { tools: 3 },
                 attached: 3,
                 owner: None,
+                tools: vec![],
             },
             McpEntry {
                 description: None,
@@ -103,6 +104,7 @@ async fn mcp_inventory_reaches_system_prompt() {
                 },
                 attached: 0,
                 owner: None,
+                tools: vec![],
             },
         ],
     })))
