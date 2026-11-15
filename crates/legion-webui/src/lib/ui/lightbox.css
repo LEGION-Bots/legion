@@ -1,0 +1,317 @@
+/**
+ * lightbox 的样式 —— 蒙版层 + 两套外观（`data-mode`）。
+ *
+ * ⚠️ 这个文件在 `src/lib/ui/` 下 ⇒ **token 闸门豁免**（`check-tokens.mjs` 的
+ * `UI_PRIMITIVES`）。但**仍然走 token**，因为豁免是给"基元本来就得直接写样式"
+ * 留的口子，不是给"随便写色值"留的口子。
+ *
+ * ══════════════════════════════════════════════════════════════
+ * 两套外观为什么要分开（不是"顺手写两段样式"）
+ * ══════════════════════════════════════════════════════════════
+ *
+ * · `panel`（mermaid）：**卡片** —— 有背景、圆角、标题栏、可滚动。
+ *   标题栏是必须的：一堆图里得知道现在看的是哪个（图名来自 md 的标题）。
+ * · `immersive`（图片）：**无边框全屏** —— 图就是主角，任何外框都在抢空间。
+ *
+ * 判据：**内容需要什么，而不是两者长一样省事。**
+ */
+
+/* ══════════════════════════════════════════════════════════════
+   外壳
+   ══════════════════════════════════════════════════════════════ */
+
+.lg-lightbox {
+  position: fixed;
+  inset: 0;
+  /**
+   * 压过应用内的所有常规浮层（工作台 60 / 侧栏 50 / 上下文菜单 999 / 待办面板 999）。
+   * 跟 `bubble.css` 里代码块复制按钮的 9999 同级 —— 两个都是"临时全屏"，
+   * 实际不会同屏出现（复制按钮在气泡里，lightbox 盖住它）。
+   */
+  z-index: 2000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/**
+ * ⚠️ `[hidden]` 必须在这里显式写 `display:none`。
+ * 只加 `hidden` 属性是**不够的** —— 它会被上面那条 `display:flex` 盖掉
+ * （属性选择器的 UA 规则优先级最低），于是"关掉"的浮层仍然占满全屏、吃掉所有点击。
+ */
+.lg-lightbox[hidden] {
+  display: none;
+}
+
+.lg-lightbox-inner {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+
+/* ══════════════════════════════════════════════════════════════
+   panel（mermaid）
+   ══════════════════════════════════════════════════════════════ */
+
+.lg-lightbox[data-mode="panel"] {
+  /**
+   * 舞台高度上限 —— ⚠️ **这个值 JS 也在读**（`mermaid-figure.ts` 的 `inlineSvg`
+   * 拿它乘宽高比算最大宽度）。写成 CSS 变量而不是两边各写一个 `78vh`,
+   * 否则改一边忘了另一边 —— 图像宽度会跟舞台高度对不上。
+   */
+  --lb-panel-stage-h: 78vh;
+  padding: var(--sp-5);
+  background: var(--scrim);
+}
+
+.lg-lightbox[data-mode="panel"] .lg-lightbox-inner {
+  /**
+   * 宽度上限 **1600px**，不是 900（2026-11-14 煊报的 4K 问题）。
+   *
+   * `min(900px, 92vw)` 里 `900px` 是**硬上限**：4K 屏（视口 3840）时
+   * `92vw = 3532`，取小值 ⇒ 面板永远只有屏宽的 23%。屏幕越大它占得越小。
+   *
+   * ⚠️ 为什么不干脆 `92vw`（不设上限）：超宽屏 / 带鱼屏上会宽到要左右扫眼。
+   * 1600px 已经能装下大多数图原始尺寸的 2 倍。
+   */
+  width: min(1600px, 92vw);
+  max-height: 88vh;
+  background: var(--card);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+}
+
+.lg-lightbox[data-mode="panel"] .lg-lightbox-bar {
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.lg-lightbox[data-mode="panel"] .lg-lightbox-stage {
+  padding: var(--sp-3);
+  overflow: auto;
+  max-height: var(--lb-panel-stage-h);
+}
+
+/* ══════════════════════════════════════════════════════════════
+   immersive（图片）
+   ══════════════════════════════════════════════════════════════ */
+
+/**
+ * 底色用 `--overlay` 而不是 `--scrim`。
+ *
+ * `--scrim` 是"模态遮罩"（浅色 0.35 黑 / 深色 0.55 黑）—— 它盖在**内容**上，
+ * 目的是让人意识到"背后不能动"。而看图要的是**干净的底板**，不是"背后隐约可见"。
+ *
+ * `--overlay`（浅色 = 白 0.94 / 深色 = 黑 0.93）正好：浅色主题白底看图，
+ * 深色主题黑底看图 —— 跟 macOS 预览一个思路。
+ */
+.lg-lightbox[data-mode="immersive"] {
+  background: var(--overlay);
+}
+
+.lg-lightbox[data-mode="immersive"] .lg-lightbox-inner {
+  width: 100%;
+  height: 100%;
+}
+
+/**
+ * 动作栏**悬停才显形**（煊：给用户自己选择，别一直挡着图）。
+ *
+ * ⚠️ 两条不能少：
+ * ① `pointer-events: none` —— 隐形时不该还能点到。
+ * ② `:focus-within` —— **键盘用户救回来了**：Tab 进去时按钮得看得见，
+ *    否则就是"焦点在一个你看不见的按钮上"。
+ */
+.lg-lightbox[data-mode="immersive"] .lg-lightbox-bar {
+  position: absolute;
+  top: 0;
+  right: 0;
+  z-index: 2;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.18s ease;
+  background: var(--card);
+  border-bottom-left-radius: var(--radius-lg);
+  box-shadow: var(--shadow-pop);
+}
+
+.lg-lightbox[data-mode="immersive"]:hover .lg-lightbox-bar,
+.lg-lightbox[data-mode="immersive"] .lg-lightbox-bar:focus-within {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.lg-lightbox[data-mode="immersive"] .lg-lightbox-stage {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* ══════════════════════════════════════════════════════════════
+   动作栏（两套模式共用）
+   ══════════════════════════════════════════════════════════════ */
+
+.lg-lightbox-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  padding: var(--sp-2) var(--sp-3);
+  font-size: var(--fs-title);
+  color: var(--text-1);
+}
+
+.lg-lightbox-title {
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: var(--fw-medium);
+  padding-right: var(--sp-2);
+}
+
+/**
+ * ⚠️ immersive 下标题**不可见** —— 不是 `display:none`，是不让它把动作栏挤开。
+ *
+ * 图片没有"图名"这回事（`alt` 通常是空或"图片"），
+ * 但传了也别让它占位置：`flex:0` + `width:0`。
+ */
+.lg-lightbox[data-mode="immersive"] .lg-lightbox-title {
+  flex: 0 0 auto;
+  width: 0;
+  padding-right: 0;
+  overflow: hidden;
+}
+
+.lg-lightbox-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  flex: 0 0 auto;
+}
+
+.lg-lightbox-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  font-family: inherit;
+  color: var(--text-2);
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.lg-lightbox-btn > svg {
+  width: 16px;
+  height: 16px;
+}
+
+.lg-lightbox-btn:hover:not(:disabled) {
+  color: var(--text-1);
+  background: var(--sunken);
+}
+
+.lg-lightbox-btn:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 1px;
+}
+
+/**
+ * ⚠️ 禁用状态**要看得出来**，但不能让它消失（`display:none` 会让剩下的按钮跳位置）。
+ * `opacity` + `cursor: not-allowed`，位置纹丝不动。
+ */
+.lg-lightbox-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+/* ══════════════════════════════════════════════════════════════
+   舞台
+   ══════════════════════════════════════════════════════════════ */
+
+.lg-lightbox-stage {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/**
+ * ⭐ 图片 —— **absolute 居中 + CSS 变量驱动的 transform**。
+ *
+ * 为什么不直接改 `width`：改尺寸会触发布局（每次滚轮都重排一次），
+ * `transform` 只走合成层。看图是高频交互，这个差别手感上能感觉出来。
+ *
+ * ⚠️ `translate(-50%,-50%)` 必须在**最左边**（最后应用）：
+ * 它按元素的**布局尺寸**算，跟 `scale` 无关 ⇒ 图片中心恒定落在
+ * `left/top:50%` 那个点上，不随缩放漂移。
+ */
+.lg-lightbox-img {
+  --lb-x: 0px;
+  --lb-y: 0px;
+  --lb-z: 1;
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  transform: translate(-50%, -50%) translate(var(--lb-x), var(--lb-y))
+    scale(var(--lb-z));
+  /**
+   * 从 1 倍跳到 2 倍时给一点点过渡，否则滚一格"啪"地变大很生硬。
+   * ⚠️ 但**拖拽期间不能有过渡** —— 那会让图追着鼠标"滑"过去，手感像在冰上。
+   * 所以过渡只在 `data-zoomed` 切换时靠浏览器补间，拖拽时 transform 变化是连续的。
+   */
+  transition: transform 0.12s ease-out;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+.lg-lightbox[data-zoomed="1"] .lg-lightbox-img:active {
+  transition: none;
+}
+
+/* ══════════════════════════════════════════════════════════════
+   首次提示
+   ══════════════════════════════════════════════════════════════ */
+
+/**
+ * 「滚轮缩放 · 中键拖动」——**只显示一次**（`localStorage` 记着）。
+ *
+ * 为什么不每次显示：一行提示反复出现就是噪音，用户第二次就开始烦它。
+ * 为什么不写在文档里：滚动缩放**没有可见的入口**（没有加号按钮），
+ * 不教一次的话，一辈子发现不了。
+ */
+.lg-lightbox-hint {
+  position: absolute;
+  left: 50%;
+  bottom: var(--sp-6);
+  transform: translateX(-50%);
+  z-index: 3;
+  padding: var(--sp-2) var(--sp-4);
+  font-size: var(--fs-meta);
+  color: var(--text-2);
+  background: var(--card);
+  border-radius: 999px;
+  box-shadow: var(--shadow-pop);
+  pointer-events: none;
+  animation: lg-lightbox-hint-in 0.24s ease-out;
+}
+
+.lg-lightbox-hint[hidden] {
+  display: none;
+}
+
+@keyframes lg-lightbox-hint-in {
+  from {
+    opacity: 0;
+    transform: translateX(-50%) translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
+}

@@ -15,7 +15,11 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { assetSrcToLocalPath, classifyLinkHref } from "$lib/markdown/link-click";
+import {
+  assetSrcToLocalPath,
+  classifyLinkHref,
+  imagePreviewOf,
+} from "$lib/markdown/link-click";
 import { needsAssetScheme } from "$lib/markdown/render-bubble";
 
 describe("classifyLinkHref", () => {
@@ -364,5 +368,62 @@ describe("assetSrcToLocalPath", () => {
   it("畸形 asset URL 不抛异常（原样返回）", () => {
     expect(() => assetSrcToLocalPath("asset://")).not.toThrow();
     expect(() => assetSrcToLocalPath("asset://localhost/%ZZ")).not.toThrow();
+  });
+});
+
+/**
+ * `imagePreviewOf` —— 点图片时该给 lightbox 什么（2026-11-15, issue #542）。
+ *
+ * # 这个函数守什么
+ *
+ * 图片预览有两个**不能合并**的字段：
+ * · `src` —— 能直接显示的地址（要 `asset://`，不能是裸路径）
+ * · `localPath` —— 只有本地文件才有，决定三个按钮能不能点
+ *
+ * 合并的话总有一头是错的：把 `asset://` 当路径传给 Rust（文件不存在），
+ * 或者把 `data:` 当路径（根本没这个文件）。这个 describe 就是钉住这两头。
+ */
+describe("imagePreviewOf", () => {
+  it("⭐ 本地图：src 保留 asset://，localPath 是还原后的绝对路径", () => {
+    const url = `asset://localhost/${encodeURIComponent("/Users/x/a.png")}`;
+    const r = imagePreviewOf(url);
+    // ⚠️ src **不能**被还原成裸路径 —— 浏览器加载不了
+    expect(r.src).toBe(url);
+    expect(r.localPath).toBe("/Users/x/a.png");
+  });
+
+  it("Windows 盘符路径也能拿到 localPath（不会被当成 URL scheme）", () => {
+    const r = imagePreviewOf("C:\\Users\\kalul\\Temp\\a.png");
+    expect(r.localPath).toBe("C:\\Users\\kalul\\Temp\\a.png");
+  });
+
+  it("远程图：localPath 是 null（没有本地文件可指）", () => {
+    const r = imagePreviewOf("https://example.com/a.png");
+    expect(r.src).toBe("https://example.com/a.png");
+    expect(r.localPath).toBeNull();
+  });
+
+  it("data URL：src 原样保留（它自己就能显示），localPath 是 null", () => {
+    const d = "data:image/png;base64,iVBORw0KGgo=";
+    const r = imagePreviewOf(d);
+    expect(r.src).toBe(d);
+    expect(r.localPath).toBeNull();
+  });
+
+  it("相对路径：localPath 是 null（Rust 侧按 cwd 解析，给了也是错的）", () => {
+    expect(imagePreviewOf("./a.png").localPath).toBeNull();
+    expect(imagePreviewOf("img/a.png").localPath).toBeNull();
+  });
+
+  it("⭐ src 永远等于传入值 —— 不管哪种来源", () => {
+    // 这条是“别把两个字段搞混”的总闸：谁能显示就用谁，不做任何变换。
+    for (const s of [
+      "https://x/a.png",
+      "data:image/png;base64,AA",
+      "/Users/x/a.png",
+      `asset://localhost/${encodeURIComponent("/a.png")}`,
+    ]) {
+      expect(imagePreviewOf(s).src).toBe(s);
+    }
   });
 });

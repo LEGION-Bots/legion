@@ -17,16 +17,21 @@
  *   这三件事对两者是**一字不差**的。
  *
  * ══════════════════════════════════════════════════════════════
- * 三条契约（照 `TodoDrawer` v13 定的六条里的③④，原文搬过来别重写）
+ * ⚠️ 核心逻辑**不在这里**（2026-11-15 拆出去）
  * ══════════════════════════════════════════════════════════════
  *
- * ① **Tab 循环在浮层内** —— 键盘用户不可能 Tab 到背后去点别的
- * ② **打开落焦点** —— 否则第一个 Tab 从页首开始走
- * ③ **关闭回原焦点** —— 不还的话焦点掉到 `<body>`，键盘用户按 Tab
- *    是从页面最开头重新走，等于迷路
+ * 那个「一字不差」正是问题：lightbox 是**命令式构造**的 DOM
+ * （`document.createElement` 建出来的树，Svelte 不认识），`use:` 无处可用。
  *
- * ⚠️ 这三条**鼠标用户永远发现不了**（点遮罩就关了），所以只能靠实现保证。
+ * 抄一份核心逻辑就是双胞胎，判据必然漂移。
+ * ⇒ 核心搬到 `lib/ui/focus-trap.ts`（纯 DOM 函数），本文件只剩一层薄包装：
+ *   **把 action 的 `enabled` / `update` 生命周期翻译成 `activate` / `deactivate`**。
+ *
+ * 三条契约（Tab 循环 / 打开落焦点 / 关闭回原焦点）的说明在 `focus-trap.ts` 里，
+ * 那才是单一事实源，别在这里复制。
  */
+
+import { createFocusTrap } from "./focus-trap";
 
 export type ModalTrapOptions = {
   /**
@@ -47,17 +52,6 @@ export type ModalTrapOptions = {
   restoreFocus?: boolean;
 };
 
-/** 可聚焦元素的选择器（跟 `TodoDrawer` 一字不差 —— 同一套判据）。 */
-const FOCUSABLE =
-  'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])';
-
-function focusablesIn(node: HTMLElement): HTMLElement[] {
-  return [...node.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(
-    // `offsetParent === null` 是「渲染上不可见」的判断（display:none / 祖先隐藏）
-    (el) => !el.hasAttribute("disabled") && el.offsetParent !== null,
-  );
-}
-
 /**
  * 用法：
  *
@@ -66,82 +60,26 @@ function focusablesIn(node: HTMLElement): HTMLElement[] {
  * ```
  */
 export function modalTrap(node: HTMLElement, opts: ModalTrapOptions) {
-  let active = false;
-  let prevFocus: HTMLElement | null = null;
+  const trap = createFocusTrap(node);
 
-  function onKeydown(e: KeyboardEvent) {
-    if (!active) return;
+  /** `enabled` 时的 opts（`activate` 只在真正激活那一刻读一次） */
+  const pass = () => ({
+    onEscape: () => opts.onEscape?.(),
+    initialFocus: opts.initialFocus,
+    restoreFocus: opts.restoreFocus,
+  });
 
-    if (e.key === "Escape") {
-      e.preventDefault();
-      e.stopPropagation();
-      opts.onEscape?.();
-      return;
-    }
-
-    if (e.key !== "Tab") return;
-
-    const items = focusablesIn(node);
-    if (items.length === 0) {
-      // 浮层里一个可聚焦元素都没有 —— 别让 Tab 跑掉
-      e.preventDefault();
-      return;
-    }
-
-    const first = items[0];
-    const last = items[items.length - 1];
-    const current = document.activeElement;
-
-    // ⚠️ `!node.contains(current)` 这一条不能省：
-    //    焦点从外面进来时（比如点在浮层上），Tab 应该落到 last（Shift）或 first，
-    //    否则「焦点在浮层外」这个状态会一直溜下去。
-    if (!e.shiftKey && current === last) {
-      e.preventDefault();
-      first.focus();
-    } else if (e.shiftKey && (current === first || !node.contains(current))) {
-      e.preventDefault();
-      last.focus();
-    }
-  }
-
-  function attach() {
-    if (active) return;
-    active = true;
-    prevFocus = (document.activeElement as HTMLElement | null) ?? null;
-
-    node.addEventListener("keydown", onKeydown);
-
-    const target = opts.initialFocus?.() ?? focusablesIn(node)[0] ?? node;
-    // 等 DOM 更新完再落焦点（浮层可能刚显示）
-    queueMicrotask(() => {
-      if (active) target?.focus?.();
-    });
-  }
-
-  function detach() {
-    if (!active) return;
-    active = false;
-    node.removeEventListener("keydown", onKeydown);
-
-    if (opts.restoreFocus === false) {
-      prevFocus = null;
-      return;
-    }
-    const back = prevFocus;
-    prevFocus = null;
-    // 等浮层收起后还焦点（目标元素可能刚恢复可见）
-    queueMicrotask(() => {
-      if (back && back.isConnected) back.focus();
-    });
-  }
-
-  if (opts.enabled) attach();
+  if (opts.enabled) trap.activate(pass());
 
   return {
     update(next: ModalTrapOptions) {
       opts = next;
-      if (next.enabled) attach();
-      else detach();
+      /**
+       * ⚠️ 已经激活时**也要再 activate 一次** —— 它不重挂监听，只换 opts。
+       * 不传的话，切语言后 Esc 的回调 / 落焦点目标会一直留在第一次那个闭包上。
+       */
+      if (next.enabled) trap.activate(pass());
+      else trap.deactivate();
     },
     /**
      * ⚠️⚠️ **组件被卸载时也要还焦点** —— 这是实测踩出来的一个真 bug。
@@ -153,19 +91,11 @@ export function modalTrap(node: HTMLElement, opts: ModalTrapOptions) {
      *
      * 症状很有欺骗性：listener 明明在（Esc 能关），但焦点就是不回来。
      * 诊断靠打点才发现日志里只有 `attach`、**没有 `detach`**。
+     *
+     * ⚠️ 这里**只转发**，实现（含这段判据的来龙去脉）在 `focus-trap.ts` 的 `destroy`。
      */
     destroy() {
-      node.removeEventListener("keydown", onKeydown);
-      if (!active) return;
-      active = false;
-
-      const back = prevFocus;
-      prevFocus = null;
-      if (opts.restoreFocus === false) return;
-      // 等卸载完再还焦点（触发按钮可能刚恢复可见）
-      queueMicrotask(() => {
-        if (back && back.isConnected) back.focus();
-      });
+      trap.destroy();
     },
   };
 }

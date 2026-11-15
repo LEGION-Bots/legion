@@ -657,6 +657,27 @@ export const mockHandlers: MockHandlers = {
     console.info("[mock] openWithDefault（快通道无原生程序，未真实打开）:", path);
   },
 
+  /**
+   * 在文件管理器里定位 —— 浏览器里**也做不到**。
+   *
+   * ⚠️ 跟 `openWithDefault` 一样**不伪装成功**：假成功会让人以为「验过了」。
+   */
+  revealInFolder: async ({ path }) => {
+    await maybeDelay();
+    console.info("[mock] revealInFolder（快通道无文件管理器，未真实定位）:", path);
+  },
+
+  /**
+   * 另存为 —— 浏览器里倒是能做，但**会变成浏览器下载**（不是系统保存对话框）。
+   *
+   * 判据同 `openWithDefault`：不冒充。返回 `null` = 用户取消，跟真实实现一致。
+   */
+  saveImageAs: async ({ src, fileName }) => {
+    await maybeDelay();
+    console.info("[mock] saveImageAs（快通道无系统保存框，未真实写入）:", src, "→", fileName);
+    return null;
+  },
+
   // ⚠️ **浏览器窗口在 mock 里开不出来**（浏览器环境没有子进程）。
   //    这里只回一个形状正确的假结果，让 UI 逻辑能走通；
   //    "真能拉起 Edge"只能慢通道验（`cargo run --example browser` 也行）。
