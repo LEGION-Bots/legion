@@ -1134,6 +1134,12 @@ async function renderSvg(src: string, host: Element): Promise<RenderOutcome> {
   const mermaid = loaded.api;
 
   return serialize(async (): Promise<RenderOutcome> => {
+    /**
+     * ⚠️ 必须在 `try` **外面** —— `finally` 里的兑底清理要用它（#553）。
+     * 容器 id 是 `d` + 这个 id（见下面那句 `document.getElementById`）。
+     */
+    const id = `legion-mermaid-${++renderSeq}`;
+
     try {
       /**
        * ⚠️ 每次渲染前都 `initialize` —— 因为深浅色是**每条消息各自**的宿主决定的，
@@ -1145,9 +1151,42 @@ async function renderSvg(src: string, host: Element): Promise<RenderOutcome> {
         theme: "base",
         fontFamily: '-apple-system,"PingFang SC",system-ui,sans-serif',
         themeVariables: themeVarsFor(host),
+        /**
+         * ⭐⭐ **不画那张 150px 的「Syntax error in text」大图**（#553）
+         *
+         * ## 不加这行的后果（2026-11-15 真机截图）
+         *
+         * legion 窗口**左下角**盖着一张巨大的错误图，压住侧栏底部和输入框，
+         * 没有任何关闭入口。那不是我们画的卡片 —— 是 mermaid 包自己
+         * 往 `document.body` 上插的残留。
+         *
+         * ## 为什么它会留下来
+         *
+         * `mermaid.core.mjs` 的 `render()` 末尾（实测 12.3.0）：
+         *
+         * ```js
+         * const svgCode = serializeSvg();
+         * if (parseEncounteredException) {
+         *   throw parseEncounteredException;   // ← 先抛
+         * }
+         * removeTempElements();                 // ← 后清，永远到不了
+         * ```
+         *
+         * ⇒ **`removeTempElements()` 排在 `throw` 之后**。解析一失败，
+         *   那个 `#dlegion-mermaid-N` 就永久留在 body 上（而且会累积）。
+         *
+         * 开了这个开关后走的是另一条路：
+         * `removeTempElements(); throw error;` —— **先清再抛**，
+         * 异常照样抛给我们，下面的 catch 原样接住降级。
+         *
+         * ## 判据：那张图对我们零价值
+         *
+         * 真正有用的是 `Parse error on line 3: …` 那条信息 —— 它现在已经
+         * 在卡片上了（#548），而且完整原文在 `console.warn` 里。
+         * 一张铺满 body 宽度的 150px 错误图只会撞别人的脸。
+         */
+        suppressErrorRendering: true,
       });
-
-      const id = `legion-mermaid-${++renderSeq}`;
       /**
        * ⚠️ 超时闸：`render()` 内部是同步解析 + 异步排版，
        * 一条画错的图可能很久不返回。超时后降级成源码，**不让消息无限期挂着**。
@@ -1173,6 +1212,30 @@ async function renderSvg(src: string, host: Element): Promise<RenderOutcome> {
       const detail = parseMermaidError(e);
       console.warn("[mermaid] 渲染失败：", detail.message);
       return { fail: "renderFailed", detail };
+    } finally {
+      /**
+       * ⭐ **兑底清理**（#553）—— `suppressErrorRendering` 只盖住「解析失败」那条路。
+       *
+       * 它盖不住的两条：
+       *
+       * | 场景 | 为什么盖不住 |
+       * |---|---|
+       * | **超时**（`RENDER_TIMEOUT_MS`）| `Promise.race` 先 resolve，`render()` 还在跑。它内部那个 await 继续走，可能晚一步才结束 |
+       * | mermaid 将来改实现 | 开关名 / 行为变了，我们不知道 |
+       *
+       * ⇒ 按 id 精确清。`id` 是我们自己生成的，容器 id 就是 `d${id}` ——
+       *   **不用模糊匹配**（`[id^="dlegion-mermaid-"]` 那种会误删别人正在渲染的）。
+       *
+       * ⚠️ 前缀是 `d`（`enclosingDivID = "d" + id38`），svg 自己的 id 是裸 id。
+       *    `getElementById(id)` 会拿到 svg，`getElementById("d"+id)` 才是容器。
+       *
+       * ⚠️ 这里**不能抛错** —— 它在 finally 里，抛了会盖掉上面真正的返回值。
+       */
+      try {
+        document.getElementById(`d${id}`)?.remove();
+      } catch {
+        // 清理失败不影响出图 —— 宁可留个残留，也不能让消息卡死
+      }
     }
   });
 }
