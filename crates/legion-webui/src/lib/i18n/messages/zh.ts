@@ -702,6 +702,8 @@ export const zh = {
     figureFailRender: "⚠ 图渲染失败，下面是原始内容",
     figureFailLoad: "⚠ 图库加载失败，下面是原始内容",
     figureFailTimeout: "⚠ 图库加载超时，下面是原始内容",
+    /** ⭐ #548：带行号的错误摘要（给 agent 看的关键线索） */
+    figureErrorAtLine: (line: number, message: string) => `第 ${line} 行：${message}`,
     /* mermaid 图类型名（header 上的标签） */
     figureKinds: {
       chart: "图表",

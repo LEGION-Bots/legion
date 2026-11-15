@@ -201,6 +201,19 @@ export type MermaidFigureLabels = {
    * 笼统的「渲染失败」定位不了任何东西（见 `LOAD_TIMEOUT_MS` 的事故记录）。
    */
   failTags: Record<MermaidFailReason, string>;
+  /**
+   * 带上行号的错误摘要（#548）：`(第 3 行) Parse error on line 3:`
+   *
+   * ## ⚠️ 为什么这条值得一句 i18n
+   *
+   * 它是**给 agent 看的**（人也可以看，但主要受益者是写图的那个）。
+   * 以前这里只显示「渲染失败」四个字，agent 只能猜原因 ——
+   * 实测有一次 agent 写 `16:51:05` 撞了 timeline 的分隔符,
+   * 而 user 因此以为「mermaid 不支持 timeline」。
+   *
+   * 有了行号，agent 自己就能定位。
+   */
+  errorAtLine: (line: number, message: string) => string;
 };
 
 /**
@@ -989,7 +1002,131 @@ let renderSeq = 0;
  *
  * @returns SVG 串；失败返回 `null`（调用方降级成源码展示）
  */
-type RenderOutcome = { svg: string } | { fail: MermaidFailReason };
+/**
+ * 把错误详情做成降级块里的一个折叠区（#548）。
+ *
+ * ## 为什么是 `<details>` 而不是直接铺开
+ *
+ * 卡片里默认要看到的是**一句人话 + 源码**。错误详情是给「想深挖的人 / agent」的：
+ * 展开才有，不展开不占地方。
+ *
+ * ## ⚠️ 全程 `textContent`，不拼 HTML
+ *
+ * 这段文本里有**agent 写的源码片段**（mermaid 报错会回显那一行）——
+ * 里面完全可能有 `<` `>` `&`。用 `textContent` 就不可能被解析成标签。
+ * （这个仓已经因为「以为反正会转义」踩过坑，见 `render-bubble.ts` 的注释。）
+ */
+function buildErrorDetail(
+  detail: MermaidErrorDetail,
+  labels: MermaidFigureLabels,
+): HTMLElement {
+  const wrap = document.createElement("details");
+  wrap.className = "lg-figure-error";
+
+  const summary = document.createElement("summary");
+  summary.className = "lg-figure-error-summary";
+  /**
+   * ⚠️ 摘要行就是**最有用的那一句**：有行号就带行号。
+   * agent 看到「第 3 行」就知道去改哪里，看到「渲染失败」就只能猜。
+   */
+  summary.textContent =
+    detail.line !== null
+      ? labels.errorAtLine(detail.line, detail.message)
+      : detail.message;
+  wrap.append(summary);
+
+  /** 完整原文（mermaid 那段带 `Expecting …` 的长串）—— 默认收起 */
+  if (detail.raw && detail.raw !== detail.message) {
+    const pre = document.createElement("pre");
+    pre.className = "lg-figure-error-raw";
+    pre.textContent = detail.raw;
+    wrap.append(pre);
+  }
+  return wrap;
+}
+
+/**
+ * ⭐ **从 mermaid 的报错里取出「该怎么改」的信息**（#548）。纯函数，可单测。
+ *
+ * ## 为什么需要它（2026-11-15 真机事故）
+ *
+ * 一张 timeline 图渲染失败了。卡片只显示「⚠ 图渲染失败，下面是原始内容」，
+ * 而 user 看到后的结论是「**mermaid 不支持 timeline**」—— 那是错的。
+ * 真相是时间点写了 `16:51:05`，而 timeline 用 `:` 做分隔符。
+ *
+ * ```text
+ * Parse error on line 3:
+ * ...16:51:05 : legion 启动
+ * ----------------------^
+ * Expecting 'EOF', 'SPACE', ..., got 'INVALID'
+ * ```
+ *
+ * ⇒ **这条报错本来就在手上**，只是被 `console.warn` 吞了。
+ *    agent 看不到它 ⇒ 只能猜 ⇒ 猜错方向（“不支持” = 功能缺失，而实际上只是语法）。
+ *
+ * ## ⚠️ 为什么要“取”而不是直接显示原串
+ *
+ * mermaid 的错误是多行 + 带一大段 `Expecting '...'` 列表。直接塞进卡片：
+ * 1. 把 UI 撑爆（那段 Expecting 就三百字）
+ * 2. 人看不懂，agent 也只要「哪一行 + 什么坏了」
+ *
+ * ⇒ 只抽 **行号 + 单行消息**，原文放折叠里。
+ */
+export type MermaidErrorDetail = {
+  /** 出错在第几行（mermaid 报的是源码的行号；拿不到就是 `null`） */
+  line: number | null;
+  /** 一行话的错误描述（取了 mermaid 的 `got 'XXX'`，没有就用原串首行） */
+  message: string;
+  /** 原始完整错误（放进可折叠里，供 agent 深看） */
+  raw: string;
+};
+
+export function parseMermaidError(e: unknown): MermaidErrorDetail {
+  const raw = e instanceof Error ? e.message : String(e ?? "");
+  const text = raw.trim();
+
+  /** `Parse error on line 3:` → 3 */
+  const lineMatch = /\bon line (\d+)/i.exec(text);
+  const line = lineMatch ? Number(lineMatch[1]) : null;
+
+  /**
+   * ⚠️ 只要**首个** `got '…'` —— 后面跟的是一串 `Expecting`，对改代码没帮助。
+   * （实测原文：`Expecting 'EOF', 'SPACE', ..., got 'INVALID'`）
+   */
+  const gotMatch = /got '([^']+)'/i.exec(text);
+  const got = gotMatch?.[1];
+
+  /**
+   * 人读的那一行优先用 mermaid 的第一句（`Parse error on line 3:`），
+   * 因为它已经是引擎给出的**归因**；`got 'INVALID'` 只当补充。
+   */
+  const firstLine = text.split(/\r?\n/)[0]?.trim() ?? "";
+  let message = firstLine || "未知错误";
+  if (got && !message.includes(got)) message = `${message}（got '${got}'）`;
+
+  return { line, message: scrub(message), raw: scrub(text) };
+}
+
+/**
+ * 把一段不可控文本洗成**可以安全放进 DOM** 的纯文本。
+ *
+ * ## 为什么需要（不是过度防御）
+ *
+ * 这段文本来自 mermaid 的解析器，而输入是 **agent 写的任意字符串** ——
+ * 报错里会原样包含那段源码（`...16:51:05 : legion 启动`）。
+ * 那意味着这段“错误信息”里会有 `<` `>` `&`（图里可能有 HTML / 实体）。
+ *
+ * ⚠️ 只要把 `innerText` / `textContent` 就能避开注入，但本项目已有两处
+ * 因为「以为反正会转义」而踩坑（见 `render-bubble.ts` 的转义注释）。
+ * ⇒ 统一在**入口**处把长度截断并归一化空白，让下游能放心用 textContent。
+ */
+function scrub(s: string): string {
+  const MAX = 600;
+  const flat = s.replace(/\s+/g, " ").trim();
+  return flat.length > MAX ? `${flat.slice(0, MAX)}…` : flat;
+}
+
+type RenderOutcome = { svg: string } | { fail: MermaidFailReason; detail?: MermaidErrorDetail };
 
 async function renderSvg(src: string, host: Element): Promise<RenderOutcome> {
   const loaded = await loadMermaid();
@@ -1025,9 +1162,17 @@ async function renderSvg(src: string, host: Element): Promise<RenderOutcome> {
       }
       return { svg: result.svg };
     } catch (e) {
-      // 语法错 / 不支持的图类型都走这里 —— 正常降级，不是异常
-      console.warn("[mermaid] 渲染失败", e);
-      return { fail: "renderFailed" };
+      /**
+       * 语法错 / 不支持的图类型都走这里 —— 正常降级，不是异常。
+       *
+       * ⚠️ **但错误必须被留下**（#548）：以前这里只 `console.warn`，
+       * 卡片上只显示一句笼统的「渲染失败」—— 导致 agent 和 user
+       * 只能猜原因（实测：user 因此以为「mermaid 不支持 timeline」）。
+       * ⇒ 把摘要带到 UI 上去。
+       */
+      const detail = parseMermaidError(e);
+      console.warn("[mermaid] 渲染失败：", detail.message);
+      return { fail: "renderFailed", detail };
     }
   });
 }
@@ -1238,6 +1383,16 @@ function createFigureCard(
       tag.className = "lg-figure-fallback-tag";
       tag.textContent = labels.failTags[out.fail];
       fallback.prepend(tag);
+      /**
+       * ⭐ #548：把**具体原因**也带上（行号 + 引擎给的归因）。
+       *
+       * ⚠️ 以前这里什么都没有 —— 一条 timeline 图的 `16:51:05` 因为冒号
+       * 撞了分隔符，而卡片只说「渲染失败」，于是 user 的结论变成了
+       * 「mermaid 不支持 timeline」（错，而且会让人去“加上支持”）。
+       *
+       * ⇒ agent 自己看到「第 3 行」就能改，不需要我们预判每个语法坑。
+       */
+      if (out.detail) fallback.append(buildErrorDetail(out.detail, labels));
       fullBtn.hidden = true;
       return;
     }

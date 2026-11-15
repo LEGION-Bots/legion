@@ -840,6 +840,54 @@ mod prompt {
         );
     }
 
+    /// ⭐ **timeline 的冒号坑**（#548，2026-11-15 真机）
+    ///
+    /// # 守的是什么
+    ///
+    /// 一张 timeline 图渲染失败了，卡片只显示「⚠ 图渲染失败」。
+    /// user 看到后的结论是「**mermaid 不支持 timeline**」—— 那是错的：
+    /// 真正的原因是时间点写了 `16:51:05`，而 timeline 用 `:` 做分隔符。
+    ///
+    /// 实测（mermaid 12.3.0，本机跑过 30 种 period 写法）：
+    ///
+    /// | period | 结果 |
+    /// |---|---|
+    /// | `16:51:05` / `16:51` / `T16:51:05` / `@16:51` | ❌ Parse error |
+    /// | `16.51.05` `16-51-05` `16/51/05` `16点51分` `周一` … | ✅ |
+    ///
+    /// ⇒ **唯一会炸的就是半角冒号**。所以要告诉 agent 的就一句：
+    /// 时间点里不能有冒号，换个分隔符就行。
+    ///
+    /// # ⚠️ 为什么还要写「事件里不受影响」
+    ///
+    /// 不写的话，agent 会**过度规避** —— 连事件文本里的冒号都不敲了
+    /// （实测：`disabled={gitea:true}` 这种写法是完全合法的）。
+    /// 一条只说「不能做什么」的规矩，会把它能做的事一起吓掉。
+    #[test]
+    fn prompt_warns_about_timeline_colon() {
+        let prompt = legion_ides::system_prompt_for_test(&spec_with(None));
+
+        assert!(
+            prompt.contains("timeline"),
+            "prompt 里没提 timeline 的冒号坑 —— agent 写 `16:51:05` 就会撞墙：{prompt}"
+        );
+        assert!(
+            prompt.contains("冒号"),
+            "提了 timeline 但没说清是**冒号**的问题 —— agent 不知道该改什么：{prompt}"
+        );
+        // ⚠️ 光说「不能用冒号」不够 —— 得给一个**能直接抄**的写法，
+        //    否则它知道规则但还要自己试哪种分隔符能过。
+        assert!(
+            prompt.contains("16.51.05") || prompt.contains("16-51-05"),
+            "只说了不行、没给替代写法 —— agent 还得自己试：{prompt}"
+        );
+        // ⚠️ 边界：事件里的冒号是合法的。不写这句它会过度规避。
+        assert!(
+            prompt.contains("事件"),
+            "没划边界 —— agent 会把事件文本里的冒号也一起忌掉：{prompt}"
+        );
+    }
+
     /// ⭐⭐ **身份锚必须说「什么会持续下去」**（issue #248）
     ///
     /// # 守的是什么

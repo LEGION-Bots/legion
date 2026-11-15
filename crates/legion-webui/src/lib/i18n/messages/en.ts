@@ -462,6 +462,8 @@ export const en: Messages = {
     figureFailRender: "⚠ Diagram failed to render — raw source below",
     figureFailLoad: "⚠ Diagram library failed to load — raw source below",
     figureFailTimeout: "⚠ Diagram library timed out loading — raw source below",
+    /** #548: error summary with line number */
+    figureErrorAtLine: (line: number, message: string) => `Line ${line}: ${message}`,
     /* mermaid diagram type names (the label in the card header) */
     figureKinds: {
       chart: "Chart",
