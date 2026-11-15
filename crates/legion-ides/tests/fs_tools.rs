@@ -3302,11 +3302,31 @@ async fn bash_git_identity_can_be_overridden_by_the_command() {
 
 /// 没有 agent 身份（测试 / 探针）⇒ **什么都不注入**。
 ///
-/// 不是漏洞，是诚实：不知道是谁就不编一个。宁可让 git 回落到系统默认，
+/// 不是漏洞，是诚实：不知道是谁就不编一个。宁可让 git 自己回落（或自己报错），
 /// 也不冒充一个身份。
 ///
-/// ⚠️ 断言的是「**不含** `@legion.local`」而不是「等于邓煊」——
-/// 后者会依赖跑测试那台机器的 git config，在别的机器上必红。
+/// ## ⚠️⚠️ 这条测试的判据不能是 `exitCode == 0`（2026-11-15 CI 抓到的）
+///
+/// 第一版就是这么写的，macOS 上绿，**Linux CI 红**：
+///
+/// ```
+/// exitCode: 128
+/// stderr: "Author identity unknown ...
+///          fatal: unable to auto-detect email address (got 'root@d5124d5af68f.(none)')"
+/// ```
+///
+/// 原因：**三个平台对「没配身份」的反应不一样** ——
+///
+/// | 平台 | 无注入时 git 怎么办 |
+/// |---|---|
+/// | macOS | GECOS 有「邓煊」⇒ 给出一个身份 |
+/// | Linux 容器 root | **没有 GECOS** ⇒ 直接报错 exit 128 |
+/// | Windows | USERNAME 兜底 ⇒ 给出一个身份 |
+///
+/// 我第一版把「git 总能给出个身份」当成了通用事实 —— 那只是 **macOS 的事实**。
+///
+/// ⇒ 真正的判据是「**不管它怎么兜底，我们都没冒充**」：
+/// 输出里不能出现 `@legion.local`。**成功失败都成立。**
 #[tokio::test]
 async fn bash_without_agent_identity_does_not_inject() {
     let (_d, scope) = setup();
@@ -3317,10 +3337,17 @@ async fn bash_without_agent_identity_does_not_inject() {
     )
     .await;
 
-    assert_eq!(out["exitCode"], 0, "命令没跑成：{out}");
+    // ⚠️ **不断言 exitCode** —— 见上面那张表：没 GECOS 的环境里 git 会直接失败，
+    //    那也是「没注入」的正确表现。
     let stdout = out["stdout"].as_str().unwrap_or("");
+    let stderr = out["stderr"].as_str().unwrap_or("");
+
     assert!(
         !stdout.contains("@legion.local"),
-        "⚠️ 没有 agent 身份却注入了 —— 那是在冒充一个不知道是谁的身份：{stdout:?}"
+        "⚠️ 没有 agent 身份却注入了 —— 那是在冒充一个不知道是谁的身份：{out}"
+    );
+    assert!(
+        !stderr.contains("@legion.local"),
+        "⚠️ 没有 agent 身份却注入了（出现在 stderr）：{out}"
     );
 }
