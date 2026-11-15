@@ -355,7 +355,84 @@ pub struct McpEntry {
     /// **只在非公共时显示**。公共是常态，给它加「(公共)」等于每轮白付两个字符 ×
     /// 每个公共 server × 每一轮。
     pub owner: Option<String>,
+
+    /// ⭐⭐ **这个 server 有哪些工具**（名字 + 一行说明），只用于**小 server 在感知里直达**。
+    ///
+    /// ## 为什么 HUD 要带工具名（#563）
+    ///
+    /// 只有 server 名时，agent 看到 `ade.volcengine-search (1 tool, 1 attach)` ——
+    /// 它知道「这里有个东西」，但**不知道该调什么**。于是：
+    ///
+    /// ```text
+    /// 需要网页搜索 → 感知里只说「有 1 tool」→ 不知道叫 web_search
+    ///              → 只能 attach 或 action=list 再问一次（多一段）
+    ///              → 或者干脆绕道 bash / curl（实测就是这么绕的）
+    /// ```
+    ///
+    /// 带上工具名之后，**感知本身就是索引** ⇒ 不需要 discovery，
+    /// 也不需要先 attach 才能知道调什么。这是「感知即索引」那条设计的落点。
+    ///
+    /// ## ⚠️ 只给小 server 带（见 [`MAX_TOOLS_INLINE`]）
+    ///
+    /// 工具多的时候（gitea 54 个）列全了就变成噪音，反而把真信号淹了。
+    /// 那时只报数量，需要时走 `legion_mcp action=list`。
+    ///
+    /// ## ⚠️ 不可信输入
+    ///
+    /// 名字和说明都是 server 自己报的（同 `description` / `title`）——
+    /// 只用于显示，绝不进决策。
+    pub tools: Vec<ToolBrief>,
 }
+
+/// **一个工具的简要信息**（#563）—— 只够「让人知道该调什么」，不带 schema。
+///
+/// ## ⚠️ 为什么不直接用 [`crate::domain::agent::ToolDescriptor`]
+///
+/// 那个带着 `input_schema: Option<serde_json::Value>`（完整 JSON Schema）
+/// 和 `icons` / `ui` 等一堆显示用字段。拷进感知层是纯浪费 ——
+/// 感知**每轮都要付 token**，而这里只要两样：「叫什么」和「干嘛的」。
+///
+/// ⚠️ schema 到底占多少，**不要去猜** —— legion 已经能量了：
+/// `domain::mcp::McpCost::probe` 会逐工具算出 name / description / schema
+/// 三段的 `*_tokens_est`（挂在 `ServerCapability` 上）。要数字就去读它，
+/// 别在注释里写一个没量过的值。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolBrief {
+    /// 工具名（要能直接写进 tool call，**逐字原样**，不改大小写）。
+    pub name: String,
+    /// 一行用途（server 自报的 `description`，会被压成一行并截断）。
+    pub description: Option<String>,
+}
+
+/// **感知里最多列几个工具名**（超过就只报数量）。
+///
+/// ## 这个数怎么定的
+///
+/// 没有实测数据，是按**可算的字符预算**定的，不假装量过：
+///
+/// | 工具数 | 每工具约 | 合计约 |
+/// |---|---|---|
+/// | 1~3 | 名字 ~20 字符 + 说明 ~80 字符 | 100~300 字符 |
+/// | 5 | 同上 | ~500 字符 |
+/// | 54（gitea） | 同上 | ~5400 字符 |
+///
+/// ⇒ 5 个大概是「一屏里还能看完、又不会淹没后面的行」的拐点。
+/// 往上一档（一个 server 几十个工具）继续列就变成噪音了。
+///
+/// ⚠️ 这只是**上限**，不是目标：工具多的 server（gitea 54 个）仍然只报数量。
+/// ⚠️ 真要知道 token，就用 `McpCost::probe` 算 —— 别信任何拍出来的数。
+pub const MAX_TOOLS_INLINE: usize = 5;
+
+/// **未挂载时的提醒** —— 抽成常量，不写死在 `read` 里。
+///
+/// ## 为什么要抽出来
+///
+/// 它出现在列表输出的尾部，**测试会断言它**（“必须说同轮生效”）。
+/// 写死两处就意味着：以后改措辞时，测试会一次假红（措辞变了）——
+/// 而测试真正该守的是「**有没有说同轮生效**」这件事，不是字面。
+/// 常量一道，改措辞就只改这一行，测试继续守着语义。
+const UNMOUNTED_HINT: &str = "\n\nTools need `legion-mcp action=attach` first \
+     — attaching takes effect immediately, in this same turn.";
 
 /// server 的连接状态 —— ⚠️ 这是 [`McpServerStatus`] 的**投影**，不是第二个事实源。
 ///
@@ -480,14 +557,57 @@ impl McpState {
 /// 截断长度取 **80 字符**：够表达「我是干嘛的」，又不至于把别的行挤掉。
 /// 超了用 `…` 收尾（**明确显示被截断了**，而不是悄悄砍掉让人以为原文就那样）。
 fn sanitize_for_hud(raw: &str) -> String {
-    const MAX: usize = 80;
+    sanitize_one_line(raw, 80)
+}
+
+/// 工具说明压成一行 —— **比 server 说明更短**。
+///
+/// server 说明一条一行，80 字符不痛；工具说明可能一行里挤 5 个，
+/// 再给 80 字符就把「叫什么」这个真信号淹了。
+fn sanitize_tool_desc(raw: &str) -> String {
+    sanitize_one_line(raw, 60)
+}
+
+/// 把任意 server 自报的文本压成「一行 + 最长 `max` 字符」。
+fn sanitize_one_line(raw: &str, max: usize) -> String {
     // 先把所有空白（含换行 / tab）压成单个空格 —— 保证它**一定是一行**
     let one_line: String = raw.split_whitespace().collect::<Vec<_>>().join(" ");
-    if one_line.chars().count() <= MAX {
+    if one_line.chars().count() <= max {
         return one_line;
     }
-    let head: String = one_line.chars().take(MAX).collect();
+    let head: String = one_line.chars().take(max).collect();
     format!("{head}…")
+}
+
+/// 把一个 server 的工具列成感知里的续行（**小 server 才列**）。
+///
+/// 返回空 `Vec` 表示「不列」—— 两种原因，都是故意的：
+///
+/// | 情况 | 为什么不列 |
+/// |---|---|
+/// | `tools` 为空 | 没握手 / 拿不到 `tools/list` ⇒ **编一个比不报更坑** |
+/// | 超过 [`MAX_TOOLS_INLINE`] | 列全就成噪音（gitea 54 个）⇒ 只报数量 |
+///
+/// ⚠️ **抽成纯函数**是为了能单独测「什么情况下不列」—— 那个分支比值格式重要得多。
+fn tool_lines(tools: &[ToolBrief]) -> Vec<String> {
+    if tools.is_empty() || tools.len() > MAX_TOOLS_INLINE {
+        return Vec::new();
+    }
+    tools
+        .iter()
+        .map(|t| {
+            let desc = t
+                .description
+                .as_deref()
+                .map(sanitize_tool_desc)
+                .filter(|d| !d.is_empty())
+                .map(|d| format!("「{d}」"))
+                .unwrap_or_default();
+            // ⚠️ 名字**逐字原样**，不 sanitize —— 它要能直接写进 tool call，
+            //    大小写和分隔符改一个字符就是另一个工具（或不存在）。
+            format!("\n      · {}{}", t.name, desc)
+        })
+        .collect()
 }
 
 pub struct McpSensor {
@@ -574,12 +694,22 @@ impl Sensor for McpSensor {
                 desc,
                 e.state.render(e.attached)
             ));
+            // ⭐ 小 server 直接把工具名录在后面（感知即索引，见 `McpEntry::tools`）
+            //
+            // ⚠️ 放在 server 行的**下一行**、缩进 6 格，而不是拼在同一行：
+            //    一行里既放 server 又放工具，server 名一长就换行错位了。
+            for line in tool_lines(&e.tools) {
+                body.push_str(&line);
+            }
         }
 
         // ⚠️ **只有存在「没挂的」才给那句提示** ——
         //    全挂上了就没人需要它（省 token，也少一处每轮都变的内容）。
+        // ⚠️ 这句必须说「**挂了就能用、同轮生效**」（#563）：
+        //    早先只说 "use list / attach"，没交代后果 ⇒ agent 把 `0 attach`
+        //    读成「这条路这一轮走不通」，绕道 bash / curl（实测代价见 `McpEntry::attached`）。
         if entries.iter().any(|e| e.attached == 0) {
-            body.push_str("\n\nUse legion-mcp list / attach to attach tools to use.");
+            body.push_str(UNMOUNTED_HINT);
         }
 
         // ⚠️ 单 key、多行值。**不拆成每 server 一个 key**：
@@ -1479,6 +1609,7 @@ mod tests {
             description: None,
             title: None,
             owner: None,
+            tools: vec![],
         }
     }
 
@@ -1491,6 +1622,7 @@ mod tests {
             description: Some(desc.to_string()),
             title: None,
             owner: None,
+            tools: vec![],
         }
     }
 
@@ -1503,6 +1635,7 @@ mod tests {
             description: None,
             title: Some(title.to_string()),
             owner: None,
+            tools: vec![],
         }
     }
 
@@ -1519,6 +1652,7 @@ mod tests {
             description: None,
             title: None,
             owner: owner.map(String::from),
+            tools: vec![],
         }
     }
 
@@ -1598,7 +1732,161 @@ mod tests {
         assert_eq!(out[0].0, "mcp manager");
         assert_eq!(
             out[0].1,
-            "\n  - stopwatch (3 tools, 3 attach)\n  - excalidraw (0 attach)\n  - github (failed: connection refused)\n\nUse legion-mcp list / attach to attach tools to use."
+            format!(
+                "\n  - stopwatch (3 tools, 3 attach)\n  - excalidraw (0 attach)\n  - github (failed: connection refused){UNMOUNTED_HINT}"
+            )
+        );
+    }
+
+    // ── ⭐⭐ 感知即索引：小 server 把工具名列出来（#563）──
+    //
+    // 守的是：**agent 不需要 discovery 就知道该调什么。**
+    //
+    // 只有 server 名时，它知道「这里有个东西」但不知道该写什么工具名 ⇒
+    // 只能先 attach 或 `action=list` 再问一次（多一段），
+    // 或者干脆绕道 bash / curl（实测就绕了）。
+
+    fn brief(name: &str, desc: Option<&str>) -> ToolBrief {
+        ToolBrief {
+            name: name.to_string(),
+            description: desc.map(String::from),
+        }
+    }
+
+    /// 造一条带工具的 server 条目。
+    fn entry_with_tools(id: &str, tools: Vec<ToolBrief>, attached: usize) -> McpEntry {
+        let n = tools.len();
+        McpEntry {
+            id: id.to_string(),
+            state: McpState::Ready { tools: n },
+            attached,
+            description: None,
+            title: None,
+            owner: None,
+            tools,
+        }
+    }
+
+    /// ⭐ 小 server：工具名 + 说明真的出现在感知里。
+    #[test]
+    fn hud_小server列出工具名() {
+        let body = &mcp_sensor(vec![entry_with_tools(
+            "ade.volcengine-search",
+            vec![brief("web_search", Some("联网搜索，可查实时信息"))],
+            0,
+        )])
+        .read()[0]
+            .1;
+
+        assert!(
+            body.contains("web_search「联网搜索，可查实时信息」"),
+            "工具名没进感知 —— agent 就不知道叫什么，只能另开一段去问。实际：\n{body}"
+        );
+        assert!(
+            body.contains("0 attach"),
+            "工具名不能把 attach 计数冲掉：那个数仍然是「要不要先挂」的信号。实际：\n{body}"
+        );
+    }
+
+    /// ⭐⭐ **工具太多就不列** —— 列全变成噪音，反而把真信号淹了。
+    ///
+    /// 这是一个纯函数分支，直接打 `tool_lines`（不用组整个 sensor）。
+    #[test]
+    fn 工具太多就不列() {
+        let many: Vec<ToolBrief> = (0..=MAX_TOOLS_INLINE)
+            .map(|i| brief(&format!("t{i}"), None))
+            .collect();
+        assert_eq!(many.len(), MAX_TOOLS_INLINE + 1, "构造要刚好超一个");
+        assert!(
+            tool_lines(&many).is_empty(),
+            "超过 MAX_TOOLS_INLINE 就不该列 —— 列全了就是噪音"
+        );
+
+        // 边界：刚好等于上限 ⇒ 仍然列
+        let at_limit: Vec<ToolBrief> = (0..MAX_TOOLS_INLINE)
+            .map(|i| brief(&format!("t{i}"), None))
+            .collect();
+        assert_eq!(
+            tool_lines(&at_limit).len(),
+            MAX_TOOLS_INLINE,
+            "刚好 MAX_TOOLS_INLINE 个应当列出来（上限是包含的）"
+        );
+    }
+
+    /// ⚠️ 没拿到工具列表（没握手 / 锁中毒）⇒ **一个字也不编**。
+    #[test]
+    fn 没有工具列表就不列() {
+        assert!(tool_lines(&[]).is_empty(), "空列表不能编出东西来");
+    }
+
+    /// ⚠️ **工具名逐字原样** —— 大小写和分隔符改一个字符就是另一个工具。
+    ///
+    /// 这条守的是 `sanitize` 被误用到名字上的情况（说明会被 sanitize，名字不会）。
+    #[test]
+    fn 工具名逐字不改() {
+        let lines = tool_lines(&[brief("dataPro_search", Some("Datapro 搜索"))]);
+        assert!(
+            lines[0].contains("dataPro_search"),
+            "工具名被改了大小写 / 分隔符 ⇒ 直接写进 tool call 就找不到工具。实际：{}",
+            lines[0]
+        );
+    }
+
+    /// ⚠️ 说明里的换行 / 多空格要压成一行 —— 不然一个工具占好几行。
+    #[test]
+    fn 工具说明压成一行() {
+        let lines = tool_lines(&[brief("t", Some("第一行\n\n    第二行\t第三行"))]);
+        assert!(
+            !lines[0].contains('\n') || lines[0].matches('\n').count() == 1,
+            "每个工具只应当占**一行**（前面那个前导换行）。实际：{:?}",
+            lines[0]
+        );
+        assert!(lines[0].contains("第一行 第二行 第三行"), "{} ", lines[0]);
+    }
+
+    /// ⚠️ **没说明就不加空引号** —— `t「」` 比 `t` 多两个字符还没信息。
+    #[test]
+    fn 没有说明就不加引号() {
+        let lines = tool_lines(&[brief("bare", None)]);
+        assert!(
+            !lines[0].contains('「'),
+            "没有说明就不该出空引号。实际：{}",
+            lines[0]
+        );
+    }
+
+    /// ⚠️ 说明全是空白（server 填了 "   "）也要当成「没有」。
+    #[test]
+    fn 空白说明等于没有说明() {
+        let lines = tool_lines(&[brief("t", Some("   \n  "))]);
+        assert!(
+            !lines[0].contains('「'),
+            "空白说明不该变出一对空引号：{}",
+            lines[0]
+        );
+    }
+
+    /// ⭐⭐ **提示必须说「挂了就能用、同轮生效」**（#563）。
+    ///
+    /// 早先只说 `use list / attach`，没交代后果 ⇒ `0 attach` 被读成
+    /// 「这条路这一轮走不通」，于是绕道 bash / curl（实测）。
+    /// 这句是抵消那个误读的唯一地方，掉了就白改。
+    #[test]
+    fn 未挂提示说明同轮生效() {
+        let body = &mcp_sensor(vec![entry("x", McpState::Ready { tools: 1 }, 0)]).read()[0].1;
+        assert!(
+            body.contains("immediately") && body.contains("same turn"),
+            "提示里必须说「同轮生效」—— 否则 `0 attach` 又会被读成不能用。实际：\n{body}"
+        );
+    }
+
+    /// ⚠️ 全挂上了就不该再提醒（省 token，也少一处每轮都变的内容）。
+    #[test]
+    fn 全挂上就不出提示() {
+        let body = &mcp_sensor(vec![entry("x", McpState::Ready { tools: 1 }, 1)]).read()[0].1;
+        assert!(
+            !body.contains("action=attach"),
+            "都挂上了还提醒 = 每轮白付。实际：\n{body}"
         );
     }
 
@@ -1887,7 +2175,7 @@ mod tests {
 
         assert_eq!(
             out[0].1,
-            "\n  - zzz (0 attach)\n  - aaa (0 attach)\n\nUse legion-mcp list / attach to attach tools to use.",
+            format!("\n  - zzz (0 attach)\n  - aaa (0 attach){UNMOUNTED_HINT}"),
             "sensor 不该重排 —— 顺序由 source 决定"
         );
     }

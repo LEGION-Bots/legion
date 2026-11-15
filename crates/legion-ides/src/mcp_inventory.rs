@@ -85,9 +85,10 @@ impl McpInventorySource for RegistryInventory {
                         id,
                         state: McpState::Stopped,
                         attached: 0,
-                        // 拿不到状态 ⇒ 更拿不到 description / title（没握手）
+                        // 拿不到状态 ⇒ 更拿不到 description / title / tools（没握手）
                         // ⚠️ 也拿不到 owner（锁中毒，读不到 cfg）—— none 是如实，不是「公共」
                         owner: None,
+                        tools: vec![],
                     })
                     .collect();
             }
@@ -102,9 +103,22 @@ impl McpInventorySource for RegistryInventory {
                 //
                 // ⚠️ 两个都取，**不在这里合并**：`McpEntry` 如实分开存，
                 //    fallback 优先序（description → title）是显示层的事。
-                let (description, title) = match status {
-                    McpServerStatus::Ready(cap) => (cap.description.clone(), cap.title.clone()),
-                    _ => (None, None),
+                let (description, title, tools) = match status {
+                    McpServerStatus::Ready(cap) => (
+                        cap.description.clone(),
+                        cap.title.clone(),
+                        // ⭐⭐ 工具名 + 一行说明（#563）—— 只给小 server 用（见
+                        // `MAX_TOOLS_INLINE`），但**这里不筛**：筛是显示层的事，
+                        // `McpEntry` 如实存“这个 server 到底有哪些工具”。
+                        cap.tools
+                            .iter()
+                            .map(|t| legion_core::sensing::ToolBrief {
+                                name: t.name.clone(),
+                                description: t.description.clone(),
+                            })
+                            .collect(),
+                    ),
+                    _ => (None, None, vec![]),
                 };
                 let state = McpState::from_status(status);
                 // ⚠️ `attach` 现在是 **server 粒度**（`mcp_registry.rs` 的
@@ -125,6 +139,7 @@ impl McpInventorySource for RegistryInventory {
                     attached,
                     // ⭐ 归属：`None` = 公共（客厅），`Some(x)` = x 的私人
                     owner: _cfg.owner.clone(),
+                    tools,
                 }
             })
             .collect()
@@ -154,8 +169,9 @@ impl McpInventorySource for RegistryOnlyInventory {
                         id,
                         state: McpState::Stopped,
                         attached: 0,
-                        // ⚠️ 这个 impl 只读 registry、不读 manager ⇒ 拿不到 owner
+                        // ⚠️ 这个 impl 只读 registry、不读 manager ⇒ 拿不到 owner / tools
                         owner: None,
+                        tools: vec![],
                     })
                     .collect()
             })
