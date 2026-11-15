@@ -8,6 +8,8 @@
 //! | `GET /api/docMeta?file=…` | 文件信息（类型/大小）—— viewer 据此选渲染器 |
 //! | `GET /api/docBytes?file=…` | 文件字节（pdf.js / markdown 都要） |
 //! | `GET /assets/…` | 静态资源（**仅 prod**；dev 归 vite） |
+//! | `POST /v1/chat/completions` | ⭐ **LLM router**（#548）—— 转到上游网关，见 [`super::llm_router`] |
+//! | `GET /v1/models` | 同上 |
 //!
 //! ⚠️ **没有通用文件服务** —— `docBytes` 只读"被 show 的那个文件"，
 //! 不是"任意路径都能读"。这是刻意的（否则 server 就成了文件系统的洞）。
@@ -24,6 +26,14 @@ pub struct Ctx {
     pub assets: AssetSource,
     /// 实际监听端口（校验 Host header 要用；`tiny_http::Request` 拿不到）
     pub port: u16,
+    /// ⭐ **LLM router 的上游**（#548）。
+    ///
+    /// `None` ⇒ `/v1/*` 整条路 503。
+    ///
+    /// ⚠️ **这不是「可选功能」那种 None**：viewer 用不上它（测试里也不起真上游），
+    /// 但一旦有人以为「不配也能跑」就会得到一堆 503。
+    /// 所以装配方漏传时要 **warn**（见 `mod.rs::init` 的兄弟函数）。
+    pub llm: Option<Arc<super::llm_router::LlmUpstream>>,
 }
 
 type Q = HashMap<String, String>;
@@ -97,6 +107,17 @@ pub fn handle(req: Request, ctx: &Arc<Ctx>) {
     let url = req.url().to_string();
     let (path, query) = split_url(&url);
     let q = parse_query(query);
+
+    // ── ④ LLM router（#548）—— 放在 token 那条之前 ──
+    //
+    // ⚠️ **顺序有讲究**：它用 `Authorization: Bearer`，不是 `?token=`。
+    //    放进下面那条 query token 校验里会被无差别 401。
+    //
+    // ⚠️ 但 Host / Origin 两层（上面 ①②）**必须已经过完** ——
+    //    router 那边只管自己的 Bearer，不重复做 rebinding / 跨源检查。
+    if super::llm_router::owns(path) {
+        return super::llm_router::handle(req, ctx, path);
+    }
 
     // ⚠️ **只能放行 `/assets/` 前缀**，不能用 catch-all 放行。
     //    下面的 `match` 有个 catch-all 分支 `p => serve_asset(...)`，

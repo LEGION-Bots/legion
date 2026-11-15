@@ -41,6 +41,7 @@
 //! ```
 
 pub mod auth;
+pub mod llm_router;
 pub mod router;
 
 use std::net::SocketAddr;
@@ -68,6 +69,13 @@ pub struct Server {
 pub struct ServerOptions {
     /// 静态资源从哪来。
     pub assets: AssetSource,
+    /// ⭐ **LLM router 的上游**（#548）。
+    ///
+    /// `None` ⇒ `/v1/*` 整条路回 503（viewer 不靠它，测试也不起真上游）。
+    ///
+    /// ⚠️ **生产必须传** —— 漏传的后果是「agent 一句话都说不出」而且
+    /// 报的是 503，不报「谁忘了配」，很难查。所以 `main.rs` 那里漏传要 warn。
+    pub llm: Option<Arc<llm_router::LlmUpstream>>,
 }
 
 /// 内嵌资源的取用函数：`(路径) → Option<(字节, MIME)>`。
@@ -178,6 +186,7 @@ impl Server {
             token: token.clone(),
             assets: opts.assets,
             port,
+            llm: opts.llm,
         });
 
         let stop2 = stop.clone();

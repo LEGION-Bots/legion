@@ -127,6 +127,8 @@ fn vite_server() -> Server {
         assets: AssetSource::Vite {
             origin: "http://localhost:1420".to_string(),
         },
+        // ⚠️ viewer 测试不起真 LLM 上游 ⇒ `/v1/*` 会 503，这是预期
+        llm: None,
     })
     .expect("起 server 失败")
 }
@@ -282,6 +284,7 @@ fn embedded_server() -> Server {
         });
     Server::start(ServerOptions {
         assets: AssetSource::Embedded(getter),
+        llm: None,
     })
     .expect("起 server 失败")
 }

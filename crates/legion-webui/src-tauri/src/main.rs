@@ -1734,7 +1734,49 @@ fn main() {
             ))
         };
 
-        match legion_core::local_server::init(legion_core::local_server::ServerOptions { assets }) {
+        // ⭐⭐ **LLM router 的上游**（#548 第 1 步：直通）
+        //
+        // 这一步**不改写任何东西** —— `model` 原样传、key 用配置里这个。
+        // 验的是「多一跳会不会出问题」，尤其**流式**。
+        //
+        // ⚠️ **agent 现在还不走这条路**（`build_llm` 没改）。这一步只把端点立起来，
+        //    可以用 curl 验。把它接给 agent 是第 2 步的事（那时要先有逻辑名）。
+        let llm_upstream = {
+            // ⚠️ **显式再加载一次 `.env`，不依赖「上面某行的 FakeAccount 已经加载过」**。
+            //
+            //    那是隐式顺序依赖 —— 一旦有人把 `local_server::init` 挪到前面，
+            //    这里就读到空值 ⇒ 503，而报错不会说「谁把顺序改了」。
+            //    判据：能靠结构挡的别押在顺序上。
+            //    （`LOAD_ONCE` 幂等，重复调不会重复读盘。）
+            let r = legion_core::Roots::detect();
+            legion_ides::FakeAccount::from_file(r.credentials_env(cfg!(dev)));
+
+            let base = std::env::var("IDES_BASE_URL").unwrap_or_default();
+            let key = std::env::var("IDES_API_KEY").unwrap_or_default();
+
+            if base.trim().is_empty() || key.trim().is_empty() {
+                // ⚠️ **不静默降级成「不校验」** —— 那等于开一个无鉴权代理。
+                //    宁可整条 `/v1/*` 503，而且日志里说清楚缺什么。
+                eprintln!("[llm-router] ⚠️ 缺 IDES_BASE_URL / IDES_API_KEY ⇒ /v1/* 会回 503");
+                None
+            } else {
+                let token = legion_core::local_server::auth::new_token();
+                // dev 才打 token（方便 curl 验）；release 不打 —— 那是长期凭据，
+                // 日志文件在 `~/.legion/logs/`，没必要让它在盘上多躺一份。
+                if cfg!(debug_assertions) {
+                    eprintln!("[llm-router] 上游 {base}（已自动削 /v1）");
+                    eprintln!("[llm-router] curl 用的 token: {token}");
+                }
+                Some(std::sync::Arc::new(
+                    legion_core::local_server::llm_router::LlmUpstream::new(base, key, token),
+                ))
+            }
+        };
+
+        match legion_core::local_server::init(legion_core::local_server::ServerOptions {
+            assets,
+            llm: llm_upstream,
+        }) {
             Ok(()) => {
                 if let Some(srv) = legion_core::local_server::global() {
                     eprintln!("[server] http://127.0.0.1:{} （viewer 用）", srv.port);
