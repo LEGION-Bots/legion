@@ -3,7 +3,10 @@ import {
   CODE_LENGTH,
   RESEND_SECONDS,
   createAuthStore,
+  isIdentifierShaped,
+  isPhoneShaped,
   memoryAuthStorage,
+  normalizePhoneInput,
   isCodeShaped,
   isEmailShaped,
   normalizeCodeInput,
@@ -140,7 +143,7 @@ describe("store", () => {
     auth.load();
     auth.requestCode("xuan@example.com");
 
-    auth.backToEmail();
+    auth.backToIdentifier();
     expect(auth.phase).toBe("email");
     // ⚠️ 标识留着的理由：用户改主意点回来时，输入框里还是原来那个
     expect(auth.identifier).toBe("xuan@example.com");
@@ -151,6 +154,86 @@ describe("store", () => {
     auth.load();
     auth.requestCode("  xuan@example.com  ");
     expect(auth.identifier).toBe("xuan@example.com");
+  });
+});
+
+describe("isPhoneShaped", () => {
+  it("11 位 / 1 开头的过", () => {
+    expect(isPhoneShaped("13800138000")).toBe(true);
+    expect(isPhoneShaped("19912345678")).toBe(true);
+  });
+
+  it("带分隔符的过（从通讯录复制常见）", () => {
+    expect(isPhoneShaped("138 0013 8000")).toBe(true);
+    expect(isPhoneShaped("138-0013-8000")).toBe(true);
+    expect(isPhoneShaped(" (138) 0013-8000 ")).toBe(true);
+  });
+
+  it("带区号的过", () => {
+    expect(isPhoneShaped("+8613800138000")).toBe(true);
+    expect(isPhoneShaped("8613800138000")).toBe(true);
+  });
+
+  it("位数不对、不以 1 开头、含字母的不过", () => {
+    expect(isPhoneShaped("")).toBe(false);
+    expect(isPhoneShaped("1380013800")).toBe(false); // 10 位
+    expect(isPhoneShaped("138001380001")).toBe(false); // 12 位
+    expect(isPhoneShaped("23800138000")).toBe(false); // 2 开头
+    expect(isPhoneShaped("1380013800a")).toBe(false);
+  });
+});
+
+describe("isIdentifierShaped", () => {
+  it("按渠道分派 —— 一份定义，两处不再各写一遍", () => {
+    expect(isIdentifierShaped("email", "a@b.co")).toBe(true);
+    expect(isIdentifierShaped("email", "13800138000")).toBe(false);
+    expect(isIdentifierShaped("phone", "13800138000")).toBe(true);
+    expect(isIdentifierShaped("phone", "a@b.co")).toBe(false);
+  });
+});
+
+describe("normalizePhoneInput", () => {
+  it("洗掉空格和横线", () => {
+    expect(normalizePhoneInput("138 0013 8000")).toBe("13800138000");
+    expect(normalizePhoneInput("138-0013-8000")).toBe("13800138000");
+  });
+
+  it("⚠️ 保留开头的 +（区号是号码的一部分）", () => {
+    expect(normalizePhoneInput("+86 138 0013 8000")).toBe("+8613800138000");
+  });
+});
+
+describe("store · 渠道", () => {
+  it("默认邮箱，可以切到手机", () => {
+    const auth = createAuthStore(memoryAuthStorage());
+    auth.load();
+    expect(auth.channel).toBe("email");
+    auth.setChannel("phone");
+    expect(auth.channel).toBe("phone");
+  });
+
+  it("手机号也能走完整条「发码 → 登录」", () => {
+    const auth = createAuthStore(memoryAuthStorage());
+    auth.load();
+    auth.setChannel("phone");
+    auth.requestCode("13800138000");
+    expect(auth.identifier).toBe("13800138000");
+    expect(auth.phase).toBe("code");
+    auth.signIn();
+    expect(auth.signedIn).toBe(true);
+  });
+
+  it("⚠️ 退出登录**不重置**渠道（习惯，不是会话状态）", () => {
+    const auth = createAuthStore(memoryAuthStorage());
+    auth.load();
+    auth.setChannel("phone");
+    auth.requestCode("13800138000");
+    auth.signIn();
+    auth.signOut();
+
+    expect(auth.signedIn).toBe(false);
+    expect(auth.identifier).toBe("");
+    expect(auth.channel).toBe("phone"); // 上次用手机，这次默认还是手机
   });
 });
 

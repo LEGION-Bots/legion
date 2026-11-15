@@ -37,6 +37,23 @@
 /** 登录流程的阶段 */
 export type AuthPhase = "email" | "code";
 
+/**
+ * 登录方式 —— **两条路，两个验证码**（煎 2026-11-15）。
+ *
+ * > 「我们是 邮箱 + 手机 两个验证码登录的。」
+ *
+ * ⚠️ **后端现在只有 email 一条**：
+ * `dgc_account.rs::request_code()` 里路径写死 `/v1/auth/email/code`、
+ * `channel` 写死 `"email"` —— 整个 crate 里搜不到任何 sms / phone 实现。
+ *
+ * 所以这个枚举在**当前**只影响 UI 和校验；真接线时要么后端补 phone，
+ * 要么先只上 email、phone 那条留 disabled。
+ *
+ * ⚠️ 但 `login()` 那一步用的是 `identifier`（不分渠道），所以手机号登录
+ *    **只有发码那一步缺**，后面的链路是现成的。
+ */
+export type AuthChannel = "email" | "phone";
+
 /** 验证码位数（服务端 `POST /v1/auth/email/code` 回 `ttl: 300`） */
 export const CODE_LENGTH = 6;
 
@@ -64,6 +81,47 @@ export function isEmailShaped(v: string): boolean {
 /** 验证码形状校验：恰好 6 位数字 */
 export function isCodeShaped(v: string): boolean {
   return new RegExp(`^\\d{${CODE_LENGTH}}$`).test(v.trim());
+}
+
+/**
+ * 手机号形状校验 —— **只判形状，不判真假**。
+ *
+ * 接受：
+ * - `13800138000`（11 位，1 开头）
+ * - `+8613800138000` / `8613800138000`（带区号）
+ * - 中间带空格/横线：`138 0013 8000` / `138-0013-8000`
+ *
+ * ⚠️ 只认中国大陆手机号形态（11 位 / 1 开头）。
+ *    国际号留到真有人用时再说 —— 现在放宽成「任意数字」只会让“少打一位”
+ *    这种真错误漏过去。真实能否发出，服务端说了算。
+ */
+export function isPhoneShaped(v: string): boolean {
+  const digits = v.replace(/[\s\-()]/g, "");
+  // 去掉 +86 / 86 前缀
+  const body = digits.replace(/^\+?86/, "");
+  return /^1\d{10}$/.test(body);
+}
+
+/**
+ * 按渠道校验输入框里的东西。
+ *
+ * ⚠️ **一处定义** —— 提交、按钮可用性、错误文案都读它，
+ *    别在组件里再写一份 `channel === "email" ? isEmailShaped : ...`
+ *    （两份判断一定会分叉，然后出现「按钮亮了但提交报错」）。
+ */
+export function isIdentifierShaped(channel: AuthChannel, v: string): boolean {
+  return channel === "email" ? isEmailShaped(v) : isPhoneShaped(v);
+}
+
+/**
+ * 把用户敲的手机号洗干净（只留数字和开头的 `+`）。
+ *
+ * ⚠️ 只洗**空格和横线**这类分隔符，**不洗掉 `+`**：
+ *    区号是它的一部分，抹了会让 `+8613800138000` 变成 `8613800138000`，
+ *    后者也是合法写法，但改变了用户输入的东西 —— 不到必要时不动它。
+ */
+export function normalizePhoneInput(raw: string): string {
+  return raw.replace(/[^\d+]/g, "").slice(0, 16);
 }
 
 /**
@@ -151,8 +209,10 @@ export function createAuthStore(storage: AuthStorage = sessionAuthStorage()) {
    * 迟早有一处漏掉（然后就出现「登录页说没登录、侧栏显示着用户」）。
    */
   let signedIn = $state(false);
-  /** 登录用的邮箱/手机号（未登录 = 空串） */
+  /** 登录用的邮箱 / 手机号（未登录 = 空串） */
   let identifier = $state("");
+  /** 当前选的是哪条路（邮箱 / 手机）—— 就在第一步的 tab 里切 */
+  let channel = $state<AuthChannel>("email");
   /** 流程阶段（登录页内部用） */
   let phase = $state<AuthPhase>("email");
   /** 是否已经从存储读过一次（区分「还没读」和「读了但没有」） */
@@ -168,9 +228,18 @@ export function createAuthStore(storage: AuthStorage = sessionAuthStorage()) {
     ready = true;
   }
 
-  /** 发送验证码（本版：立刻成功，只是把流程推到下一步） */
-  function requestCode(email: string): void {
-    identifier = email.trim();
+  /** 切到邮箱/手机 —— 只影响第一步的输入形式 */
+  function setChannel(next: AuthChannel): void {
+    channel = next;
+  }
+
+  /**
+   * 发送验证码（本版：立刻成功，只是把流程推到下一步）。
+   *
+   * ⚠️ 参数叫 `target` 不叫 `email` —— 手机号也要走这里。
+   */
+  function requestCode(target: string): void {
+    identifier = target.trim();
     phase = "code";
   }
 
@@ -186,11 +255,13 @@ export function createAuthStore(storage: AuthStorage = sessionAuthStorage()) {
     signedIn = false;
     phase = "email";
     identifier = "";
+    // ⚠️ 渠道**不重置** —— 它是个习惯，不是会话状态。
+    //    上一回用手机登的，退出后默认还是手机（少点一次）。
     storage.write(null);
   }
 
-  /** 换一个邮箱重来 */
-  function backToEmail(): void {
+  /** 换一个号码 / 邮箱重来 */
+  function backToIdentifier(): void {
     phase = "email";
   }
 
@@ -201,6 +272,9 @@ export function createAuthStore(storage: AuthStorage = sessionAuthStorage()) {
     get identifier() {
       return identifier;
     },
+    get channel() {
+      return channel;
+    },
     get phase() {
       return phase;
     },
@@ -208,10 +282,11 @@ export function createAuthStore(storage: AuthStorage = sessionAuthStorage()) {
       return ready;
     },
     load,
+    setChannel,
     requestCode,
     signIn,
     signOut,
-    backToEmail,
+    backToIdentifier,
   };
 }
 

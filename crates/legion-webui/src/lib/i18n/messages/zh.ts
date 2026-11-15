@@ -453,15 +453,24 @@ export const zh = {
     /** 产品名 —— 跟侧栏顶部那个一致 */
     appName: "legion",
     title: "登录 legion",
-    subtitle: "用邮箱验证码登录，不需要密码。",
+    subtitle: "收验证码登录，不需要密码。",
+
+    /** 两条路：邮箱 / 手机（煎 2026-11-15：「我们是 邮箱 + 手机 两个验证码登录的」）*/
+    channelEmail: "邮箱",
+    channelPhone: "手机号",
 
     emailLabel: "邮箱",
     emailPlaceholder: "you@example.com",
     emailInvalid: "邮箱格式不对",
+
+    phoneLabel: "手机号",
+    phonePlaceholder: "138 0000 0000",
+    phoneInvalid: "请输入 11 位手机号",
+
     sendCode: "发送验证码",
 
     codeLabel: "验证码",
-    /** 把码发到哪个邮箱了 —— 用户得能确认自己没打错 */
+    /** 把码发到哪了 —— 用户得能确认自己没打错 */
     codeSentTo: (email: string) => `已发到 ${email}`,
     codeInvalid: "请输入 6 位数字",
     signIn: "登录",
@@ -470,8 +479,8 @@ export const zh = {
     resendIn: (seconds: number) => `${seconds} 秒后可重新发送`,
     resendNow: "重新发送",
 
-    /** 回到第一步（邮箱打错了） */
-    changeEmail: "换个邮箱",
+    /** 回到第一步（邮箱/号码打错了） */
+    changeEmail: "换一个",
 
     /** 退出登录后在侧栏 toast 里说一句 */
     signedOut: "已退出登录",

@@ -1,9 +1,16 @@
 <script lang="ts">
   /**
-   * ⭐ **登录页**（issue #552）—— 全屏，不登录进不去主界面。
+   * ⭐ **登录页**（issue #552）—— 全屏。
    *
    * > 煊 2026-11-15：「legion 的设计里用户不登录就不能进入主界面，
    * > 所以这个登录是个完全全屏页面。退出登录也是回到这个页面。」
+   *
+   * ## ⚠️ 这一页**没有挂到启动流程上**（煊 2026-11-15 拍板）
+   *
+   * 看它：`http://localhost:1420/?login=1`
+   *
+   * 理由见 `main.ts` 那段长注释 —— 一句话：**登录还是 mock 的，
+   * 不能让它挡在主路径上**（万一打包后 mock 坏了，用户就再也进不去）。
    *
    * ## 骨架来自 shadcn-svelte 官方 `login-02`，**但表单内容不是**
    *
@@ -12,32 +19,20 @@
    *
    * ## ⚠️⚠️ 表单**重写了**，因为官方那版里四个动作 legion 一个都没有
    *
-   * 我打开 `/view/login-02` 看了它渲染出来的真实 DOM，它有：
-   *
    * | 官方有 | legion 实际 |
    * |---|---|
-   * | Email + **Password** | **没有密码** —— 邮箱验证码，两段式 |
+   * | Email + **Password** | **没有密码** —— 邮箱/手机 验证码，两段式 |
    * | Login with **GitHub** | 没有 OAuth |
    * | **Forgot your password?** | 不成立（没有密码可忘） |
    * | Don't have an account? **Sign up** | **不成立** —— `login()` 是首次自动建号 |
    *
-   * ⇒ 照抄会得到一个**语义全错的页面**：用户填密码、点 GitHub、找注册入口，
-   *    三个动作背后都没有东西。所以中间那截换成了：
+   * ## ⭐ 两条路：邮箱 / 手机号（煊 2026-11-15）
    *
-   * ```
-   * ① 邮箱 → [发送验证码]
-   * ② 验证码（6 位）→ [登录]       ← 带重发倒计时
-   * ```
+   * > 「我们是 邮箱 + 手机 两个验证码登录的。」
    *
-   * ## ⚠️ 这一版**没有接线**（刻意的）
-   *
-   * 状态全在 `$lib/auth/state.svelte.ts`，那里是 mock。后端其实早就通了
-   * （`dgc_account.rs`），缺的是 IPC 契约。见那个文件头的对照表。
-   *
-   * ## ⚠️ 为什么是**两个阶段**而不是一个表单里放两个输入框
-   *
-   * 因为「验证码」这个输入框在没发码之前**没有意义** —— 同时摆出来，
-   * 用户会先盯着验证码框想「这码哪来的」。分两步是让顺序自己说话。
+   * ⚠️ **后端现在只有 email 一条**：`dgc_account.rs::request_code()` 里
+   * 路径写死 `/v1/auth/email/code`、`channel` 写死 `"email"`。
+   * 手机那条要接线时得后端先补 —— 见 `auth/state.svelte.ts` 的 `AuthChannel`。
    */
 
   import GalleryVerticalEnd from "@lucide/svelte/icons/gallery-vertical-end";
@@ -49,27 +44,30 @@
     CODE_LENGTH,
     RESEND_SECONDS,
     isCodeShaped,
-    isEmailShaped,
+    isIdentifierShaped,
     normalizeCodeInput,
+    normalizePhoneInput,
+    type AuthChannel,
     type AuthStore,
   } from "$lib/auth/state.svelte";
 
   let { auth }: { auth: AuthStore } = $props();
 
-  let email = $state("");
+  let identifier = $state("");
   let code = $state("");
   /** 格式错误提示（**不是**服务端错误 —— 这版没有服务端） */
   let error = $state("");
   /** 重发倒计时剩余秒数（0 = 可以点） */
   let secondsLeft = $state(0);
 
-  const emailOk = $derived(isEmailShaped(email));
+  const isEmail = $derived(auth.channel === "email");
+  const identifierOk = $derived(isIdentifierShaped(auth.channel, identifier));
   const codeOk = $derived(isCodeShaped(code));
 
   /**
    * 倒计时。
    *
-   * ⚠️ 用 `$effect` 的清理函数停掉 interval —— 组件卸载（登录成功切走）时
+   * ⚠️ 用 `$effect` 的清理函数停掉 timeout —— 组件卸载（登录成功切走）时
    *    必须停，否则它会在后台一秒一次地写一个已经没人看的 `$state`。
    */
   $effect(() => {
@@ -80,17 +78,30 @@
     return () => clearTimeout(id);
   });
 
+  /**
+   * 切换邮箱 / 手机。
+   *
+   * ⚠️ **清空输入框**：`13800138000` 留着当邮箱是垃圾，`a@b.com` 留着当手机号也是。
+   *    不清的话用户会看到一个「形状合法但归属不对」的值，还得自己判断要不要删。
+   */
+  function switchChannel(next: AuthChannel) {
+    if (next === auth.channel) return;
+    auth.setChannel(next);
+    identifier = "";
+    error = "";
+  }
+
   function startCountdown() {
     secondsLeft = RESEND_SECONDS;
   }
 
   function sendCode() {
-    if (!emailOk) {
-      error = t().auth.emailInvalid;
+    if (!identifierOk) {
+      error = isEmail ? t().auth.emailInvalid : t().auth.phoneInvalid;
       return;
     }
     error = "";
-    auth.requestCode(email);
+    auth.requestCode(identifier);
     startCountdown();
   }
 
@@ -108,10 +119,10 @@
     auth.signIn();
   }
 
-  function changeEmail() {
+  function changeIdentifier() {
     error = "";
     code = "";
-    auth.backToEmail();
+    auth.backToIdentifier();
   }
 </script>
 
@@ -147,16 +158,52 @@
             </div>
 
             {#if auth.phase === "email"}
+              <!--
+                ⭐ **邮箱 / 手机 两个 tab**（煊 2026-11-15）。
+
+                ⚠️ 为什么用 tab 而不是「一个输入框自动识别」：
+                自动识别要用户先打几个字符才看得出是哪种，中途行为会变
+                （刚打 `138` 时算不算手机？）；tab 一眼就说清「有两种方式」。
+              -->
+              <div class="bg-muted text-muted-foreground grid grid-cols-2 gap-1 rounded-md p-1 text-sm">
+                <button
+                  type="button"
+                  class={isEmail
+                    ? "bg-background text-foreground rounded-sm font-medium shadow-sm"
+                    : "rounded-sm"}
+                  onclick={() => switchChannel("email")}
+                >
+                  {t().auth.channelEmail}
+                </button>
+                <button
+                  type="button"
+                  class={!isEmail
+                    ? "bg-background text-foreground rounded-sm font-medium shadow-sm"
+                    : "rounded-sm"}
+                  onclick={() => switchChannel("phone")}
+                >
+                  {t().auth.channelPhone}
+                </button>
+              </div>
+
               <Field>
-                <FieldLabel for="auth-email">{t().auth.emailLabel}</FieldLabel>
+                <FieldLabel for="auth-identifier">
+                  {isEmail ? t().auth.emailLabel : t().auth.phoneLabel}
+                </FieldLabel>
                 <Input
-                  id="auth-email"
-                  type="email"
-                  name="email"
-                  autocomplete="email"
-                  inputmode="email"
-                  placeholder={t().auth.emailPlaceholder}
-                  bind:value={email}
+                  id="auth-identifier"
+                  type={isEmail ? "email" : "tel"}
+                  name="identifier"
+                  autocomplete={isEmail ? "email" : "tel"}
+                  inputmode={isEmail ? "email" : "numeric"}
+                  placeholder={isEmail ? t().auth.emailPlaceholder : t().auth.phonePlaceholder}
+                  bind:value={identifier}
+                  /* ⚠️ 手机号顺手洗掉空格/横线（复制来的号码常带），邮箱不动 */
+                  oninput={(e) => {
+                    if (!isEmail) {
+                      identifier = normalizePhoneInput((e.currentTarget as HTMLInputElement).value);
+                    }
+                  }}
                   aria-invalid={error ? true : undefined}
                   autofocus
                 />
@@ -166,7 +213,15 @@
               </Field>
 
               <Field>
-                <Button type="submit" disabled={!emailOk}>{t().auth.sendCode}</Button>
+                <!--
+                  ⚠️ **不 disabled**（煊 2026-11-15 实测反馈）。
+
+                  第一版写成 `disabled={!identifierOk}`，效果是「没填就是灰的、点不了」。
+                  煊：「我也点不了」—— 他不知道要先填对格式。
+                  灰按钮把「为什么点不了」藏起来了。
+                  ⇒ 一直可点，点了才告诉你缺什么。跟浏览器原生表单一个脾气。
+                -->
+                <Button type="submit">{t().auth.sendCode}</Button>
               </Field>
             {:else}
               <Field>
@@ -177,10 +232,9 @@
                   inputmode="numeric"
                   autocomplete="one-time-code"
                   maxlength={CODE_LENGTH}
-                  placeholder={"0".repeat(CODE_LENGTH)}
                   bind:value={code}
                   /*
-                   * ⚠️ 边打边洗，不是提交时再洗 —— 用户从邮件里
+                   * ⚠️ 边打边洗，不是提交时再洗 —— 用户从邮件/短信里
                    * 复制「您的验证码是 123456」粘进来时，这一步让它直接可用。
                    */
                   oninput={(e) => {
@@ -201,14 +255,13 @@
 
               <div class="flex items-center justify-between gap-2">
                 <!--
-                  ⭐ **倒计时不是按钮**（2026-11-15 截图量出来的）
+                  ⭐ **倒计时不是按钮**（截图量出来的）
 
                   第一版写的是 `<Button disabled>{n} 秒后可重新发送</Button>` ——
                   截图一看几乎看不见：ghost 本身已经淡，再乘 disabled 的 opacity 0.5，
                   剩一层灰，像坏掉了。
 
                   ⇒ 正在倒计时的时候它**不是可操作的东西**，就别画成按钮。
-                  静文本（`text-muted-foreground`）+ 真按钮，两种状态形状不同。
                 -->
                 {#if secondsLeft > 0}
                   <span class="text-muted-foreground px-2 text-xs tabular-nums">
@@ -219,7 +272,7 @@
                     {t().auth.resendNow}
                   </Button>
                 {/if}
-                <Button type="button" variant="ghost" size="sm" onclick={changeEmail}>
+                <Button type="button" variant="ghost" size="sm" onclick={changeIdentifier}>
                   {t().auth.changeEmail}
                 </Button>
               </div>
@@ -231,14 +284,6 @@
   </div>
 
   <!--
-    ═══════════ 右：视觉 ═══════════
-
-    ⚠️ **这里是占位，等煊定**（issue #552 §7 待拍第 1 条）。
-       官方 login-02 这半边是 `<img src="/placeholder.svg">` —— legion 里没有那个资源。
-       我不编营销文案（「让 AI 成为你的伙伴」那种），所以只放一个极淡的应用标记：
-       看得出「这半边是故意留白的」，又不假装它已经是最终设计。
-  -->
-  <!--
     ═══════════ 右：**先留空**（煊 2026-11-15 定）═══════════
 
     > 右半边留空，将来确定了要放什么图再补就好了。
@@ -247,24 +292,19 @@
 
     ## ⚠️ 为什么还是不能直接删这个 div
 
-    两个理由：
     - 两栅骨架本身就是定稿的一部分（左表单右视觉），删了左半边会拉到整屏，
       那是一个**不同的设计**，不是这一稿。
     - 这个 div 就是将来放图的那个坑 —— 现在它只是空着，不是不存在。
 
-    ## ⚠️ 底色用 `--sunken` 不是 `--muted`（之前截图量出来的）
+    ## ⚠️ 底色用 `--sunken` 不是 `--muted`（截图量出来的）
 
     官方 login-02 用 `bg-muted`。深色下 `--muted` 比 `--background` 亮好几档，
     一块占半屏的灰底**比左边的表单还抢眼** —— 主角反了。
 
-    `--sunken`（暗 `#101015` vs 底 `#08080a`）差 8 个灰阶：
-    看得见「这是另一块地方」，但它不抢眼。
-
     ⚠️ 跟 #527 那条分界线是同一个教训：**底色差 8 个灰阶够分区，
-       但不够做“视觉重心”**。要抢眼得靠内容，不靠底色。
+       但不够做“视觉重心”**。
 
-    ⚠️ `border-l` 保留 —— 没有它两块同色区在中间会“糊”成一块，
-       看不出是两栅。
+    ⚠️ `border-l` 保留 —— 没有它两块同色区在中间会“糊”成一块。
   -->
   <div class="bg-[var(--sunken)] relative hidden overflow-hidden border-l lg:block">
     <!-- 将来放图的地方（现在故意是空的，见上面） -->

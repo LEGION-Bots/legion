@@ -269,15 +269,24 @@ export const en: Messages = {
     /** 产品名 —— 跟侧栏顶部那个一致 */
     appName: "legion",
     title: "Sign in to legion",
-    subtitle: "Sign in with an email code — no password needed.",
+    subtitle: "Sign in with a one-time code — no password needed.",
+
+    /** 两条路：邮箱 / 手机 */
+    channelEmail: "Email",
+    channelPhone: "Phone",
 
     emailLabel: "Email",
     emailPlaceholder: "you@example.com",
     emailInvalid: "That doesn't look like an email",
+
+    phoneLabel: "Phone number",
+    phonePlaceholder: "138 0000 0000",
+    phoneInvalid: "Enter an 11-digit phone number",
+
     sendCode: "Send code",
 
     codeLabel: "Code",
-    /** 把码发到哪个邮箱了 —— 用户得能确认自己没打错 */
+    /** 把码发到哪了 */
     codeSentTo: (email) => `Sent to ${email}`,
     codeInvalid: "Enter the 6-digit code",
     signIn: "Sign in",
@@ -286,8 +295,8 @@ export const en: Messages = {
     resendIn: (seconds) => `Resend in ${seconds}s`,
     resendNow: "Resend",
 
-    /** 回到第一步（邮箱打错了） */
-    changeEmail: "Use a different email",
+    /** 回到第一步（邮箱/号码打错了） */
+    changeEmail: "Use a different one",
 
     /** 退出登录后在侧栏 toast 里说一句 */
     signedOut: "Signed out",
