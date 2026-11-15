@@ -723,12 +723,78 @@ async fn list_mcp_servers(
     // ⚠️ roots 要先 clone 出来 move 进去 —— `with_mcp` 的闭包是 `'static`
     let roots = state.roots.clone();
     with_mcp(&state, move |m| {
+        // ⭐⭐ **先跟磁盘对账**（#524，2026-11-15）—— 改了 `~/.legion/mcp/x.toml`
+        // 不用重启。
+        //
+        // # 为什么放在 `list` 里（而不是 watch / 定时）
+        //
+        // 煊 2026-11-14 定的：「list 的时候刷一下就可以，不需要真的 watch file change 那么重」。
+        // 而且 watch 有个回环：`install` 自己写 toml → watcher 触发 → 又刷一次 ——
+        // 要防它就得做防抖 + 区分「我写的」和「用户写的」。**为了一个懒刷新引进一整套状态机。**
+        //
+        // 对账天然绕开：磁盘是唯一真值，读的时候比一下。
+        //
+        // # ⚠️ 代价：`changed` 会收掉旧进程
+        //
+        // 配置改了就得重连，那是对的。但**只在真的变了时才发生** ——
+        // `sync_from_disk` 逐条比内容（`same_content`），没变就什么都不做。
+        // 所以正常刷新是零成本（就多扫一遍 8 个小文件）。
+        let sync = legion_core::mcp::loader::sync_from_disk(m, &roots);
+        report_sync(&sync);
+
         Ok(m.list()
             .iter()
             .map(|(_, cfg, st)| view_of(cfg, st, &roots))
             .collect())
     })
     .await
+}
+
+/// 把一次对账的结果打到日志。
+///
+/// # ⚠️ 为什么只在有事时打
+///
+/// `list` 是界面刷新时反复调的 —— 没事也打一行就是刷屏，
+/// 而**刷屏的日志跟没有日志一样**（没人会去翻 200 行「无变化」）。
+///
+/// # ⚠️⚠️ `eprintln!` 在打包版看不见
+///
+/// legion 的 stdout / stderr 都指向 `/dev/null`（实测 `lsof -p <pid>`：`1u /dev/null`、
+/// `2u /dev/null`）。⇒ 这里只能保证 **dev 时终端能看见**。
+/// 要让打包版也能查，得接 `write_log` —— 而 `PlatformState` 里现在没有 log 句柄。
+/// **这是个已知缺口，不是“已经做好了”。**
+fn report_sync(sync: &legion_core::mcp::loader::SyncReport) {
+    if sync.is_empty() {
+        return;
+    }
+    // ⚠️ `removed` 要说清「我们没删」—— 不然看到这行的人会以为 server 被卸了
+    if !sync.removed.is_empty() {
+        eprintln!(
+            "[legion] MCP 配置消失 {}（保留在注册表里，要真删请用 remove）：{}",
+            sync.removed.len(),
+            sync.removed.join(", ")
+        );
+    }
+    if !sync.added.is_empty() {
+        eprintln!(
+            "[legion] MCP 新发现 {}：{}",
+            sync.added.len(),
+            sync.added.join(", ")
+        );
+    }
+    if !sync.changed.is_empty() {
+        eprintln!(
+            "[legion] MCP 配置变了 {}（已重连）：{}",
+            sync.changed.len(),
+            sync.changed.join(", ")
+        );
+    }
+    for f in &sync.load.failed {
+        eprintln!("[legion] MCP 对账失败 {}：{}", f.path.display(), f.reason);
+    }
+    for w in &sync.load.warnings {
+        eprintln!("[legion] MCP 对账警告 {}：{}", w.path.display(), w.message);
+    }
 }
 
 /// ⭐ **启动**一个 server（spawn 子进程 / 建 HTTP 连接）并握手 —— 然后返回它的能力面。

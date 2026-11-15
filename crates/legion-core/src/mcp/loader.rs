@@ -573,97 +573,411 @@ pub fn write_config_atomic(
 }
 
 pub fn load_all(manager: &mut McpManager, roots: &crate::paths::Roots) -> LoadReport {
-    let mut report = LoadReport::default();
+    let (found, mut report) = scan_all(roots);
 
-    // ① 公共（客厅）
-    merge(&mut report, manager.load_from_dir_owned(&roots.mcp(), None));
-
-    // ② 每个 agent 的私有房间
-    let profiles = roots.profiles();
-    let mut agents: Vec<String> = match std::fs::read_dir(&profiles) {
-        Ok(rd) => rd
-            .filter_map(|e| e.ok())
-            .map(|e| e.path())
-            .filter(|p| p.is_dir())
-            .filter_map(|p| p.file_name().and_then(|s| s.to_str()).map(str::to_string))
-            .collect(),
-        // ⚠️ 读不了 profiles/ 不是致命错 —— 公共那部分已经加载完了
-        Err(_) => Vec::new(),
-    };
-    agents.sort(); // 让结果可复现
-
-    for agent in agents {
-        let dir = roots.profile_mcp(&agent);
-        // ⚠️ 只有**存在**才扫 —— 不存在时 `load_from_dir_owned` 会建空目录，
-        //    但那会给每个见过的 agent 都造一个 mcp/ 空目录，没必要。
-        if dir.exists() {
-            merge(&mut report, manager.load_from_dir_owned(&dir, Some(&agent)));
+    for f in found {
+        let id = f.config.id.clone();
+        match manager.register(f.config) {
+            Ok(()) => report.loaded.push(id),
+            // ⚠️ 重名不静默覆盖（`register` 自己就拦了）——
+            //    这里只是把它记进报告，让人知道哪个文件没生效
+            Err(e) => report.failed.push(LoadFailure {
+                path: f.path,
+                reason: format!("注册失败：{e}"),
+            }),
         }
     }
 
     report.loaded.sort();
 
-    // ⭐⭐ ③ **应用开关状态**（`~/.legion/mcp-state.json`，2026-11-15）
+    // ⭐⭐ ③ **应用开关状态**（必须在 `spawn_start_all` 之前）
     //
-    // 必须在 `spawn_start_all` **之前** —— `start_all` 只看 `config.enabled`，
-    // 先起再关等于白起一堆进程（而那正是 #535 要治的 156 MB 常驻）。
-    //
-    // # ⚠️ 为什么读失败不拖垮加载
-    //
-    // 状态文件坏了（JSON 语法错）时，配置还是好的 —— 把整批 server 弄没
-    // 比「全部退回默认开」重得多。⇒ 记进 `report.failed`（带路径 + 原因，
-    // 让上层 `write_log` 能写到日志文件），然后**当空的继续**。
-    //
-    // ⚠️ 「当空的」= 全部当开。那是**已知的降级方向**：宁可多起几个 server
-    //    （人能看见、能再关），也不要凭空把人的设置全清掉还不说。
-    let state_path = roots.mcp_state();
-    match crate::mcp::state::McpState::load(&state_path) {
-        Ok(state) => {
-            if state.version > crate::mcp::state::FILE_VERSION {
-                report.warnings.push(LoadWarning {
-                    path: state_path.clone(),
-                    message: format!(
-                        "状态文件版本 {} 比 legion 认识的新（{}）—— 已按认识的部分读取，\
-                         未知内容会在下次写盘时丢失",
-                        state.version,
-                        crate::mcp::state::FILE_VERSION
-                    ),
-                });
-            }
-            // ⚠️ 遍历 `loaded`（刚加载成功的）而不是直接遍历 state ——
-            //    state 里可能有**已被删掉配置**的残留 id，那不是错误，
-            //    但也不该把不存在的 server 「应用」一遍。
-            for id in &report.loaded {
-                if state.is_enabled(id) {
-                    continue; // 默认就是开 —— 绝大多数情况走这里，一次锁也不拿
-                }
-                // ⚠️ 不能 `let _ =` 静默吞掉：id 来自 `report.loaded`，理论上一定在，
-                //    但「理论上」不是防线 —— 真不在的话，用户会看到 server 开着（错的），
-                //    却没有任何线索说是状态没应用上。
-                if let Err(e) = manager.set_enabled(id, false) {
-                    report.failed.push(LoadFailure {
-                        path: state_path.clone(),
-                        reason: format!("状态里说 {id} 该关着，但应用失败：{e}"),
-                    });
-                }
-            }
-        }
-        Err(e) => {
-            report.failed.push(LoadFailure {
-                path: state_path.clone(),
-                reason: format!("{e}（本次全部按「开」处理）"),
-            });
-        }
-    }
+    // ⚠️ `loaded` 先 clone 一份 —— `apply_state` 要同时读 ids 和写 report，
+    //    推一个 `&report.loaded` 进去借用会打架（而这个 clone 只有十几个字符串）。
+    let ids = report.loaded.clone();
+    apply_state(manager, roots, &ids, &mut report);
 
     report
 }
 
-/// 把 `add` 合并进 `acc`（`load_all` 用）。
-fn merge(acc: &mut LoadReport, add: LoadReport) {
-    acc.loaded.extend(add.loaded);
-    acc.failed.extend(add.failed);
-    acc.warnings.extend(add.warnings);
+/// 磁盘上读到的一份配置 + 它从哪来。
+pub struct LoadedConfig {
+    pub config: McpServerConfig,
+    /// 源文件（报错 / 日志里要能指回它）
+    pub path: PathBuf,
+}
+
+/// `profiles/` 下那些**有 `mcp/` 子目录**的 agent（字母序，结果可复现）。
+fn agents_with_mcp_dir(roots: &crate::paths::Roots) -> Vec<String> {
+    let profiles = roots.profiles();
+    let mut agents: Vec<String> = match std::fs::read_dir(&profiles) {
+        Ok(rd) => rd
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| p.is_dir() && p.join("mcp").is_dir())
+            .filter_map(|p| p.file_name().and_then(|s| s.to_str()).map(str::to_string))
+            .collect(),
+        // ⚠️ 读不了 profiles/ 不是致命错 —— 公共那部分照常扫
+        Err(_) => Vec::new(),
+    };
+    agents.sort();
+    agents
+}
+
+/// ⭐⭐ **扫一遍磁盘上的全部 MCP 配置**：解析成 [`McpServerConfig`]，
+/// **但不 register、不 start、不建目录**（纯读）。
+///
+/// # 它和 `load_from_dir_owned` 的关系
+///
+/// `load_from_dir_owned` 是「**解析 + 注册**」一体；这个只做前半。
+/// `load_all` 和 [`sync_from_disk`] 都建在它上面 ——
+/// **遍历目录、过滤 `.toml`、排序、解析**这套骨架只该有一份，
+/// 否则「启动加载」和「运行时重扫」迟早对同一个目录扫出不同结果。
+///
+/// # ⚠️ 不建目录
+///
+/// `load_from_dir_owned` 会 `create_dir_all`（它得保证首次启动有地方写）。
+/// 这里**不能** —— 它会被 `list` 反复调，而「看一眼列表」不该产生副作用。
+/// 一个手滑输入错路径的人，不该因为刷新了一下界面就多出一批空目录。
+pub fn scan_all(roots: &crate::paths::Roots) -> (Vec<LoadedConfig>, LoadReport) {
+    let mut found = Vec::new();
+    let mut report = LoadReport::default();
+
+    // ① 公共（客厅）
+    scan_dir(&roots.mcp(), None, &mut found, &mut report);
+
+    // ② 每个 agent 的私有房间
+    for agent in agents_with_mcp_dir(roots) {
+        scan_dir(
+            &roots.profile_mcp(&agent),
+            Some(&agent),
+            &mut found,
+            &mut report,
+        );
+    }
+
+    (found, report)
+}
+
+/// 扫一个目录（[`scan_all`] 的一段）。
+fn scan_dir(dir: &Path, owner: Option<&str>, out: &mut Vec<LoadedConfig>, report: &mut LoadReport) {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(e) => e,
+        // 目录不存在 = 合法状态（零个侧载 MCP），不是错
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+        Err(e) => {
+            report.failed.push(LoadFailure {
+                path: dir.to_path_buf(),
+                reason: format!("读不了目录：{e}"),
+            });
+            return;
+        }
+    };
+
+    // ⚠️ `read_dir` 顺序不保证稳定（文件系统决定），
+    //    「哪个文件先加载」会影响「重名时谁成功」—— 排序让结果可复现。
+    let mut files: Vec<PathBuf> = entries
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| {
+            // 只认 `.toml`：目录里可能有 README.md / 备份文件 / .tmp 残留
+            p.is_file()
+                && p.extension()
+                    .is_some_and(|x| x.eq_ignore_ascii_case("toml"))
+        })
+        .collect();
+    files.sort();
+
+    for path in files {
+        match load_one_in(&path, owner) {
+            Ok((config, warns)) => {
+                report
+                    .warnings
+                    .extend(warns.into_iter().map(|message| LoadWarning {
+                        path: path.clone(),
+                        message,
+                    }));
+                out.push(LoadedConfig { config, path });
+            }
+            Err(reason) => report.failed.push(LoadFailure { path, reason }),
+        }
+    }
+}
+
+/// ⭐⭐ **两份配置是不是「同一份」——`enabled` 不参与比较**（2026-11-15）。
+///
+/// # 为什么必须排除 `enabled`（不这样做就是灾难）
+///
+/// `enabled` 现在有两个不同来源：
+///
+/// | 来源 | 值 |
+/// |---|---|
+/// | 磁盘 toml（`to_toml` 不写它，读时置 true） | 永远 `true` |
+/// | 内存里（`set_enabled` 改过 / 状态文件覆盖过） | 可能是 `false` |
+///
+/// ⇒ 直接 `a == b` 的话，一个**被人关掉的 server 永远“内容变了”**，
+/// 于是每次 sync 都 unregister + register 一次 ——
+/// **每次都把进程杀了重建，而且把用户的“关掉”重置成“开”**。
+///
+/// 开关是【状态】，住 `mcp-state.json`；配置是【配置】，住 toml。
+/// 两条轴不同，不该在一个等式里碰面。
+///
+/// # 为什么不用「手写比每个字段」
+///
+/// 那会漏：以后给 `McpServerConfig` 加字段时，人得记得回来同步这里。
+/// （`to_toml` 漏写 `enabled` 就是这么发生的。）
+/// 用 clone + 归一化，新字段**自动被覆盖**，只有 `enabled` 被排除。
+fn same_content(a: &McpServerConfig, b: &McpServerConfig) -> bool {
+    let mut a = a.clone();
+    let mut b = b.clone();
+    a.enabled = true;
+    b.enabled = true;
+    a == b
+}
+
+/// 一次磁盘对齐发生了什么。
+#[derive(Debug, Default)]
+pub struct SyncReport {
+    /// 磁盘有、内存没有 ⇒ 刚注册上
+    pub added: Vec<String>,
+    /// 两边都有但内容不同 ⇒ 已重注册（⚠️ 原进程被收掉了）
+    pub changed: Vec<String>,
+    /// 内存有、磁盘没有了 ⇒ **只报告，不动**（见 [`sync_from_disk`] 的说明）
+    pub removed: Vec<String>,
+    /// 解析 / 注册时的问题
+    pub load: LoadReport,
+}
+
+impl SyncReport {
+    /// 什么都没变（调用方据此决定要不要打日志 —— 静默的正常的 list 不该刷屏）。
+    pub fn is_empty(&self) -> bool {
+        self.added.is_empty()
+            && self.changed.is_empty()
+            && self.removed.is_empty()
+            && self.load.failed.is_empty()
+            && self.load.warnings.is_empty()
+    }
+}
+
+/// ⭐⭐ **磁盘 → 内存对齐**（#524，2026-11-15）—— 不重启就生效。
+///
+/// # 病是什么
+///
+/// `load_all` 全仓只有一个调用点（启动时 `setup()`）。之后**没有任何回读路径**：
+/// 用户改了 `~/.legion/mcp/x.toml`，内存里永远是旧的，而 `list` / `attach`
+/// 又都读内存 ⇒ **只能重启**。
+///
+/// # 为什么是「读的时候对账」而不是 watch（煊 2026-11-14 定的）
+///
+/// watch 有个回环：`install` 自己写 toml → watcher 触发 → 又刷一次 → …
+/// 要防它就得做防抖 + 区分「我写的」和「用户写的」。
+/// **为了一个懒刷新，引进一整套状态机。**
+/// 对账天然绕开：磁盘是唯一真值，读的时候比一下。
+///
+/// # 三个分类，为什么第三个不能自动删
+///
+/// | 磁盘 | 内存 | 做了什么 |
+/// |---|---|---|
+/// | 有 | 无 | `register` |
+/// | 有（变了）| 有 | `unregister` + `register` |
+/// | **无** | 有 | **只报告** |
+///
+/// ⚠️ 第三个不自动删的理由：`unregister` 会连带把 attach 也弄没，
+/// 而**“文件不见了”不等于“你想删掉它”** —— 人的 `rm` 可能是手滑、
+/// 可能是编辑器存盘时改名、可能是挂载盘掉了。
+/// 真想删走 `remove`（它会删配置 + 摘 attach + 清注册表），那才是有意图的动作。
+///
+/// # ⚠️ 第二个的代价：进程会被收掉
+///
+/// `unregister` 删 Entry ⇒ `client` Drop ⇒ 子进程被杀。这是对的
+/// （配置变了就该重连），但调用方得知道：**别在对话中途悄悄 sync**。
+///
+/// # ⚠️ 不能用 `register` 去覆盖
+///
+/// `register` 重名直接报错（D14 的防呆，对）—— 所以改配置必须先 `unregister`。
+pub fn sync_from_disk(manager: &mut McpManager, roots: &crate::paths::Roots) -> SyncReport {
+    let (found, load) = scan_all(roots);
+    let mut out = SyncReport {
+        load,
+        ..Default::default()
+    };
+
+    // 磁盘：(id -> config)，同 id 多份时**先到的算**（跟注册表一致）
+    let mut disk: std::collections::BTreeMap<String, (McpServerConfig, PathBuf)> =
+        std::collections::BTreeMap::new();
+    for f in found {
+        match disk.get(&f.config.id) {
+            None => {
+                disk.insert(f.config.id.clone(), (f.config, f.path));
+            }
+            // ⚠️ 不静默吞：两个文件抢同一个 id，得说清哪个没生效
+            Some(first) => out.load.failed.push(LoadFailure {
+                path: f.path,
+                reason: format!(
+                    "id \"{}\" 跟 {} 重了，以先扫到的那个为准",
+                    f.config.id,
+                    first.1.display()
+                ),
+            }),
+        }
+    }
+
+    // 内存：(id -> config)，**只取配置，不看状态**
+    let mem: std::collections::BTreeMap<String, McpServerConfig> = manager
+        .list()
+        .into_iter()
+        .map(|(id, cfg, _)| (id.to_string(), cfg.clone()))
+        .collect();
+
+    // ⚠️ 收集完再改：不能一边遍历 `disk` 一边改 manager
+    //    （manager.list() 的返回值借了 manager，上面已经 clone 完了，没问题）
+    for (id, (cfg, path)) in &disk {
+        match mem.get(id) {
+            None => match manager.register(cfg.clone()) {
+                Ok(()) => out.added.push(id.clone()),
+                Err(e) => out.load.failed.push(LoadFailure {
+                    path: path.clone(),
+                    reason: format!("注册失败：{e}"),
+                }),
+            },
+            Some(old) if !same_content(old, cfg) => {
+                // ⚠️ **先记住开关，重建后要还回去**。
+                //
+                // `register` 用的是磁盘那份，它的 `enabled` **永远是 true**
+                // （`to_toml` 不写这个字段）⇒ 不还回去的话，一个被人关掉的
+                // server 只要配置改一下就**自己变回开着**，而人以为自己只改了行 url。
+                //
+                // 为什么不靠「反正 `apply_state` 会从状态文件读回来」：
+                // 那要求“开关一定已落盘”。而内存里的状态比磁盘**新**的情况是存在的
+                // （刚点完开关，写盘还失败过）——那时以内存为准才对。
+                let was_enabled = old.enabled;
+
+                // 先 `unregister` 再 `register`：`register` 重名会报错。
+                // ⚠️ `unregister` 删 Entry ⇒ `client` Drop ⇒ 进程被杀（故意的）。
+                manager.unregister(id);
+                match manager.register(cfg.clone()) {
+                    Ok(()) => {
+                        if !was_enabled {
+                            // 刚 register 进来 ⇒ 确定在，`set_enabled` 不会报 NoSuchServer
+                            if let Err(e) = manager.set_enabled(id, false) {
+                                out.load.failed.push(LoadFailure {
+                                    path: path.clone(),
+                                    reason: format!(
+                                        "新配置已生效，但把「关着」还回去时失败了：{e}"
+                                    ),
+                                });
+                            }
+                        }
+                        out.changed.push(id.clone());
+                    }
+                    Err(e) => out.load.failed.push(LoadFailure {
+                        path: path.clone(),
+                        reason: format!("重新注册失败（旧的那份已从注册表移除）：{e}"),
+                    }),
+                }
+            }
+            // 内容一样 ⇒ 什么都不做（绝大多数情况走这里）
+            Some(_) => {}
+        }
+    }
+
+    // 内存有、磁盘没了的 —— **只报告**
+    for id in mem.keys() {
+        if !disk.contains_key(id) {
+            out.removed.push(id.clone());
+        }
+    }
+
+    // ⭐ 新注册的 / 重注册的要**重新应用开关状态**
+    //
+    // ⚠️ 不重应用的话：一个被人关掉的 server，在它的配置被改过之后
+    //    （走 `changed` 分支重建了 Entry）会**变回开着的** ——
+    //    而人以为自己只是改了行 url。
+    let need_state: Vec<String> = out
+        .added
+        .iter()
+        .chain(out.changed.iter())
+        .cloned()
+        .collect();
+    if !need_state.is_empty() {
+        let mut state_report = LoadReport::default();
+        apply_state(manager, roots, &need_state, &mut state_report);
+        out.load.failed.extend(state_report.failed);
+        out.load.warnings.extend(state_report.warnings);
+    }
+
+    out.added.sort();
+    out.changed.sort();
+    out.removed.sort();
+    out
+}
+
+/// ⭐⭐ **把 `mcp-state.json` 的开关状态应用到这批 id 上**（2026-11-15）。
+///
+/// # 为什么要单独一层（`load_all` 和 `sync_from_disk` 共用）
+///
+/// 两处都需要「新来的/变了的 server 要按人设的开关走」。写两份的话，
+/// 早晚有一边忘了调用 —— 而症状是那个 server 被人关掉后又自己起来了（静默）。
+///
+/// # ⚠️ 必须在 `spawn_start_all` 之前跑
+///
+/// `start_all` 只看 `config.enabled`。先起再关 = 白起一堆进程
+/// （那正是 #535 要治的 156 MB 常驻）。
+///
+/// # ⚠️ 为什么读失败不拖垮调用方
+///
+/// 状态文件坏了（JSON 语法错）时，配置还是好的 —— 把整批 server 弄没
+/// 比「全部退回默认开」重得多。⇒ 记进 `report.failed`（带路径 + 原因，
+/// 让上层 `write_log` 能写到日志文件），然后**当空的继续**。
+///
+/// ⚠ 「当空的」= 全部当开。那是**已知的降级方向**：宁可多起几个 server
+/// （人能看见、能再关），也不要凭空把人的设置全清掉还不说。
+fn apply_state(
+    manager: &mut McpManager,
+    roots: &crate::paths::Roots,
+    ids: &[String],
+    report: &mut LoadReport,
+) {
+    let state_path = roots.mcp_state();
+    let state = match crate::mcp::state::McpState::load(&state_path) {
+        Ok(s) => s,
+        Err(e) => {
+            report.failed.push(LoadFailure {
+                path: state_path,
+                reason: format!("{e}（本次全部按「开」处理）"),
+            });
+            return;
+        }
+    };
+
+    if state.version > crate::mcp::state::FILE_VERSION {
+        report.warnings.push(LoadWarning {
+            path: state_path.clone(),
+            message: format!(
+                "状态文件版本 {} 比 legion 认识的新（{}）—— 已按认识的部分读取，\
+                 未知内容会在下次写盘时丢失",
+                state.version,
+                crate::mcp::state::FILE_VERSION
+            ),
+        });
+    }
+
+    // ⚠️ 遍历**调用方给的 id**（刚加载/刚注册的）而不是直接遍历 state ——
+    //    state 里可能有**已被删掉配置**的残留 id，那不是错误，
+    //    但也不该把不存在的 server 「应用」一遍。
+    for id in ids {
+        if state.is_enabled(id) {
+            continue; // 默认就是开 —— 绝大多数情况走这里
+        }
+        // ⚠️ 不能 `let _ =` 静默吞掉：真不在的话，用户会看到 server 开着（错的），
+        //    却没有任何线索说是状态没应用上。
+        if let Err(e) = manager.set_enabled(id, false) {
+            report.failed.push(LoadFailure {
+                path: state_path.clone(),
+                reason: format!("状态里说 {id} 该关着，但应用失败：{e}"),
+            });
+        }
+    }
 }
 
 /// 读一个 toml 文件 → [`McpServerConfig`]（校验全在这一层）。
@@ -2769,5 +3083,303 @@ url = "http://127.0.0.1:1/mcp"
             !is_on(&m, "t1.gitea"),
             "私有 server 的状态该按注册表 id（t1.gitea）匹配上"
         );
+    }
+}
+
+/// ⭐⭐ **`sync_from_disk` —— 改了 toml 不重启就生效**（#524，2026-11-15）。
+///
+/// 这一组守的是一条**用户能直接感知**的判据：
+///
+/// ```text
+/// 改 ~/.legion/mcp/x.toml  →  下次 list（不重启）→ 看到的是新值
+/// ```
+///
+/// ⚠️ 为什么必须用真磁盘、真 manager：
+/// 这个功能的全部价值就是「磁盘和内存对账」，用 mock 只能证明「我调了 sync」，
+/// 证明不了「对账结果对」。
+#[cfg(test)]
+mod sync_from_disk_tests {
+    use super::*;
+    use crate::domain::mcp::{McpServerConfig, McpTransport};
+
+    fn roots(tag: &str) -> (crate::paths::Roots, std::path::PathBuf) {
+        let home =
+            std::env::temp_dir().join(format!("legion-524-sync-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        (crate::paths::Roots::from_home(&home), home)
+    }
+
+    fn cfg(id: &str, url: &str) -> McpServerConfig {
+        McpServerConfig {
+            owner: None,
+            enabled: true,
+            id: id.to_string(),
+            name: id.to_string(),
+            tools_filter: Default::default(),
+            transport: McpTransport::Http {
+                url: url.to_string(),
+                headers: vec![],
+            },
+        }
+    }
+
+    /// 写一个配置到它该在的地方（走生产路径的 `write_config_atomic`）
+    fn put(r: &crate::paths::Roots, c: &McpServerConfig) {
+        write_config_atomic(c, r).expect("写配置");
+    }
+
+    fn url_of(mgr: &McpManager, id: &str) -> Option<String> {
+        mgr.list()
+            .into_iter()
+            .find(|(i, _, _)| *i == id)
+            .map(|(_, c, _)| match &c.transport {
+                McpTransport::Http { url, .. } => url.clone(),
+                other => panic!("期望 http，实际 {other:?}"),
+            })
+    }
+
+    /// ⭐⭐ **这条就是 #524 的判据本身**：改了 url，不重启，sync 一下就变了。
+    ///
+    /// 红的样子：`sync_from_disk` 是空实现 / 只 register 不处理「变了」。
+    #[test]
+    fn 改了配置不重启就生效() {
+        let (r, _h) = roots("changed");
+        put(&r, &cfg("s1", "http://old.example.com/mcp"));
+
+        let mut m = McpManager::new();
+        load_all(&mut m, &r);
+        assert_eq!(
+            url_of(&m, "s1").as_deref(),
+            Some("http://old.example.com/mcp")
+        );
+
+        // —— 用户在编辑器里改了 url（模拟：直接落盘）——
+        put(&r, &cfg("s1", "http://new.example.com/mcp"));
+
+        // 不重启，直接 sync
+        let rep = sync_from_disk(&mut m, &r);
+
+        assert_eq!(rep.changed, vec!["s1".to_string()], "该报「变了」");
+        assert_eq!(
+            url_of(&m, "s1").as_deref(),
+            Some("http://new.example.com/mcp"),
+            "内存里必须是新值 —— 否则还是「只能重启」"
+        );
+    }
+
+    /// 新增一个配置文件 ⇒ 不重启就出现在注册表里。
+    #[test]
+    fn 新加的文件不重启就出现() {
+        let (r, _h) = roots("added");
+        let mut m = McpManager::new();
+        load_all(&mut m, &r);
+        assert!(m.list().is_empty(), "一开始是空的");
+
+        put(&r, &cfg("fresh", "http://x/mcp"));
+        let rep = sync_from_disk(&mut m, &r);
+
+        assert_eq!(rep.added, vec!["fresh".to_string()]);
+        assert_eq!(url_of(&m, "fresh").as_deref(), Some("http://x/mcp"));
+    }
+
+    /// ⭐⭐ **删掉文件 ⇒ 只报告，不动内存**。
+    ///
+    /// 判据：「文件不见了」≠「你想删掉这个 server」。
+    /// 真删走 `remove`（删配置 + 摘 attach + 清注册表）。
+    ///
+    /// 红的样子：sync 里对 removed 调了 unregister ⇒ attach 连带被弄没，
+    /// 而用户只是手滑 `mv` 了一下。
+    #[test]
+    fn 删了文件只报告不动内存() {
+        let (r, _h) = roots("removed");
+        put(&r, &cfg("gone", "http://x/mcp"));
+        let mut m = McpManager::new();
+        load_all(&mut m, &r);
+        assert_eq!(m.list().len(), 1);
+
+        std::fs::remove_file(r.mcp().join("gone.toml")).unwrap();
+        let rep = sync_from_disk(&mut m, &r);
+
+        assert_eq!(rep.removed, vec!["gone".to_string()], "该报告出来");
+        assert_eq!(m.list().len(), 1, "但注册表里那条**必须还在**");
+    }
+
+    /// ⭐⭐ **被关掉的 server，配置变了之后仍然是关着的**。
+    ///
+    /// 这是 `same_content` 排除 `enabled` 的理由。
+    ///
+    /// 红的样子：用 `a == b` 直接比 ⇒
+    /// ① 每次 sync 都认为「内容变了」（磁盘永远 true，内存是 false）
+    /// ② 于是 unregister+register 把用户的「关掉」重置成「开」
+    /// ③ 而且每次 list 都白杀一次进程
+    #[test]
+    fn 关掉的server改了配置还是关着() {
+        let (r, _h) = roots("disabled");
+        put(&r, &cfg("s1", "http://old/mcp"));
+        let mut m = McpManager::new();
+        load_all(&mut m, &r);
+
+        // 人把它关了
+        m.set_enabled("s1", false).unwrap();
+
+        // 然后改了配置
+        put(&r, &cfg("s1", "http://new/mcp"));
+        let rep = sync_from_disk(&mut m, &r);
+
+        assert_eq!(rep.changed, vec!["s1".to_string()], "内容确实变了");
+        assert_eq!(
+            url_of(&m, "s1").as_deref(),
+            Some("http://new/mcp"),
+            "新配置要生效"
+        );
+        assert!(
+            !m.is_enabled("s1").unwrap(),
+            "但「关着」不能被改配置这件事重置掉"
+        );
+    }
+
+    /// ⭐⭐ **关掉的 server，配置没变时 sync 必须是空操作**。
+    ///
+    /// ⚠️ 这条是我写完上一版**漏掉**的角落，靠变异验证才补上：
+    ///
+    /// 我把 `same_content` 换成不排除 `enabled` 的裸 `a == b`，9 条测试**全绿**。
+    /// 因为 `changed` 分支里会把 `was_enabled` 还回去，最终状态看着是对的 ——
+    /// 但它每次 sync 都先 unregister + register 一遍：
+    ///
+    /// ```text
+    /// 磁盘 toml 的 enabled 永远是 true（to_toml 不写这字段）
+    /// 内存里是 false（人关掉了）
+    /// ⇒ a == b 永远不成立 ⇒ 每次 list 都「内容变了」
+    /// ⇒ 每次 unregister（Drop ⇒ 杀进程）+ register
+    /// ```
+    ///
+    /// **症状：界面上看不出任何不对，但进程每刷新一次列表就被杀一次重建。**
+    /// 这是那种「数据都对、代价全付」的静默失效 —— 必须有一条测试钉住它。
+    #[test]
+    fn 关掉的server配置没变时sync是空操作() {
+        let (r, _h) = roots("disabled-noop");
+        put(&r, &cfg("s1", "http://x/mcp"));
+        let mut m = McpManager::new();
+        load_all(&mut m, &r);
+
+        m.set_enabled("s1", false).unwrap();
+
+        let rep = sync_from_disk(&mut m, &r);
+        assert!(
+            rep.is_empty(),
+            "配置一个字都没改，sync 不该报任何动作（否则每次都白杀进程）：\
+             added={:?} changed={:?} removed={:?}",
+            rep.added,
+            rep.changed,
+            rep.removed
+        );
+        assert!(!m.is_enabled("s1").unwrap(), "而且还得是关着的");
+    }
+
+    /// ⭐ **什么都没变 ⇒ sync 是空操作**（不能每次都白杀一遍进程）。
+    #[test]
+    fn 没变化时什么都不做() {
+        let (r, _h) = roots("noop");
+        put(&r, &cfg("s1", "http://x/mcp"));
+        put(&r, &cfg("s2", "http://y/mcp"));
+        let mut m = McpManager::new();
+        load_all(&mut m, &r);
+
+        let rep = sync_from_disk(&mut m, &r);
+        assert!(
+            rep.is_empty(),
+            "第二次 sync 该是空的：added={:?} changed={:?} removed={:?}",
+            rep.added,
+            rep.changed,
+            rep.removed
+        );
+    }
+
+    /// 幂等：连续 sync 两次，第二次一定是空的。
+    ///
+    /// ⚠️ 这条单独写，因为它抓的是「sync 自己产生副作用」——
+    /// 比如它写回磁盘、或者改了内存里某个让它下次觉得不一样的东西。
+    #[test]
+    fn 连续sync两次第二次是空的() {
+        let (r, _h) = roots("idempotent");
+        put(&r, &cfg("s1", "http://x/mcp"));
+        let mut m = McpManager::new();
+        load_all(&mut m, &r);
+
+        let first = sync_from_disk(&mut m, &r);
+        assert!(first.is_empty(), "加载完立刻 sync 该是空的");
+
+        put(&r, &cfg("s1", "http://changed/mcp"));
+        let second = sync_from_disk(&mut m, &r);
+        assert_eq!(second.changed, vec!["s1".to_string()]);
+
+        // 第三次：变化已经被吸收，该回到空
+        let third = sync_from_disk(&mut m, &r);
+        assert!(
+            third.is_empty(),
+            "变化吸收后不该反复报：changed={:?}",
+            third.changed
+        );
+    }
+
+    /// 坏文件（toml 语法错）⇒ 报进 failed，但**不拖垮其他 server**。
+    ///
+    /// 判据：一个坏配置不该让整批看起来都没了。
+    #[test]
+    fn 坏文件不拖垮其他() {
+        let (r, _h) = roots("broken");
+        put(&r, &cfg("good", "http://good/mcp"));
+        let mut m = McpManager::new();
+        load_all(&mut m, &r);
+
+        std::fs::write(r.mcp().join("bad.toml"), "这不是 toml {{{").unwrap();
+        let rep = sync_from_disk(&mut m, &r);
+
+        assert!(
+            rep.load.failed.iter().any(|f| f.path.ends_with("bad.toml")),
+            "坏文件要报出来：{:?}",
+            rep.load.failed
+        );
+        assert_eq!(
+            url_of(&m, "good").as_deref(),
+            Some("http://good/mcp"),
+            "好的那个不该受影响"
+        );
+    }
+
+    /// 私有 server 也能被 sync 到（id 带 agent 前缀，路径在自己的房间）。
+    #[test]
+    fn 私有的也能sync() {
+        let (r, _h) = roots("private");
+        let mut mine = cfg("t1.gitea", "http://old/mcp");
+        mine.owner = Some("t1".to_string());
+        mine.name = "gitea".to_string();
+
+        let mut m = McpManager::new();
+        load_all(&mut m, &r);
+        assert!(m.list().is_empty(), "一开始空");
+
+        put(&r, &mine);
+        let rep = sync_from_disk(&mut m, &r);
+
+        assert_eq!(rep.added, vec!["t1.gitea".to_string()]);
+        assert_eq!(url_of(&m, "t1.gitea").as_deref(), Some("http://old/mcp"));
+    }
+
+    /// `scan_all` 是纯读：**不该创建目录**。
+    ///
+    /// 红的样子：拿 `load_from_dir_owned` 当 scan 用（它会 `create_dir_all`）⇒
+    /// 每次刷新界面都给所有 agent 造一遍空 `mcp/` 目录。
+    #[test]
+    fn scan不建目录() {
+        let (r, _h) = roots("nodir");
+        // 故意不建 mcp/ 目录
+        assert!(!r.mcp().exists());
+
+        let (found, rep) = scan_all(&r);
+        assert!(found.is_empty());
+        assert!(!rep.has_failures(), "目录不存在不是错误：{:?}", rep.failed);
+        assert!(!r.mcp().exists(), "扫一下不该把目录建出来（那是副作用）");
     }
 }
