@@ -1592,6 +1592,45 @@ export interface Commands {
     result: string[];
   };
   /**
+   * ⭐ **弹系统「另存为」对话框，把一段文本写到用户选的路径**（issue #334）。
+   *
+   * ## 为什么必须过 Rust
+   *
+   * 浏览器能「下载」，但**下到哪由浏览器定**（系统下载目录 + 它自己的命名策略）。
+   * `showSaveFilePicker()` 是 Web API，但 Chromium **在 webview 里没实现**
+   * （WebView2 / WKWebView 都不给）⇒ 只能过壳。
+   *
+   * ## ⚠️ 三种结局，不能揉成两种
+   *
+   * | 结局 | 返回 | 前端语义 |
+   * |---|---|---|
+   * | 保存成功 | `path: string` | 反馈「已保存」 |
+   * | 用户取消 / Esc | **`null`** | **什么都不做** —— 不是失败，不该弹错 |
+   * | 只读 / 无权限 / 磁盘满 | **reject** | 反馈「保存失败」+ 原因 |
+   *
+   * 揉成两种就必然错一种：都当成功 ⇒ 用户取消后界面说「已保存」（**说谎**）；
+   * 都当失败 ⇒ 用户正常取消被弹错（**惊吠**）。
+   *
+   * （同 `pickFiles` 的取消语义：空数组不是错误；也同 `readClipboardImage`：
+   * 「这一级真没东西」用 reject，因为调用方需要知道。本例两者都要区分，所以分两路。）
+   *
+   * ## 编码
+   *
+   * UTF-8 **无 BOM** —— 跟 `Blob + <a download>` 那条路落盘的字节完全一致。
+   * 判据「两条出口内容一致」靠的就是这个（实测见 PR）。
+   */
+  saveTextFile: {
+    args: {
+      content: string;
+      /** 默认文件名（含扩展名）。规则住在前端：`chat/turn-footer.ts` 的 `downloadFileName` */
+      suggestedName: string;
+      /** 对话框的扩展名过滤（同 `pickFiles` 的形状） */
+      filters?: { name: string; extensions: string[] }[];
+    };
+    /** 保存到的**绝对路径**；`null` = 用户取消 */
+    result: string | null;
+  };
+  /**
    * ⭐ **读剪贴板里的文件路径列表** —— 智能粘贴的第一级。
    *
    * ## 为什么必须过 Rust

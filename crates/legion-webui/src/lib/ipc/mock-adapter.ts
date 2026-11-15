@@ -47,7 +47,18 @@ export type MockHandlers = {
  * latency 默认 **0 = 确定性**（AGENTS.md §2.1）。想看 loading 态时，
  * 在 CDP 里 `__MOCK_CONFIG__.latency = 300` 即可，不要写死在 handler 里。
  */
-export const mockConfig = { latency: 0 };
+export const mockConfig = {
+  latency: 0,
+  /**
+   * 「保存对话框」的结局 —— 快通道里没有系统对话框，只能开关模拟（#334）。
+   *
+   * CDP 里切：`__MOCK_CONFIG__.saveText = "cancel"`
+   *
+   * ⚠️ 三种结局 **必须都能演** —— 这个命令的价值全在「取消 ≠ 失败」上，
+   * 只模拟成功的话，快通道对这一条毫无证据。
+   */
+  saveText: "ok" as "ok" | "cancel" | "fail",
+};
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const maybeDelay = () =>
@@ -618,6 +629,27 @@ export const mockHandlers: MockHandlers = {
   pickFiles: async () => {
     await maybeDelay();
     return ["/Users/x/Desktop/合页总图.pdf", "/Users/x/Desktop/现场照片.png"];
+  },
+
+  /**
+   * ⭐ 「另存为」对话框（#334）—— 三种结局由 `mockConfig.saveText` 切。
+   *
+   * | 开关 | 返回 | 前端应该看到 |
+   * |---|---|---|
+   * | `"ok"`（默认） | 假路径 | 「已保存」 |
+   * | `"cancel"` | `null` | **什么都不发生**（不是报错） |
+   * | `"fail"` | reject | 「保存失败」 |
+   *
+   * ⚠️ 拒绝时的错误文案抄的是 Rust 侧真格式（`写入失败（<路径>）：<原因>`）——
+   * 抄错的话快通道永远看不到用户真会看到的那句话。
+   */
+  saveTextFile: async ({ suggestedName }) => {
+    await maybeDelay();
+    if (mockConfig.saveText === "cancel") return null;
+    if (mockConfig.saveText === "fail") {
+      throw new Error(`写入失败（/readonly/${suggestedName}）：Permission denied`);
+    }
+    return `/Users/x/Desktop/${suggestedName}`;
   },
 
   /**

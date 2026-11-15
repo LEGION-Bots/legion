@@ -898,6 +898,8 @@ mod audit_cmds;
 mod change_events;
 /// ⭐ 剪贴板平台原语（文件 / 图片 / 文本）—— 粘贴附件走这条路，见文件头注释。
 mod clipboard_cmds;
+/// ⭐ 保存对话框 + 落盘（issue #334）—— 见文件头：为什么它在壳里而不在 core。
+mod file_cmds;
 /// ⭐ 快捷键配置的 IPC 转发（业务在 `legion_core::hotkeys`）。
 mod hotkey_cmds;
 mod logging_bridge;
@@ -1490,6 +1492,8 @@ fn main() {
             clipboard_cmds::read_clipboard_text,
             // ⭐ 文件选择框（「＋」按钮）—— 契约早就声明了，Rust 侧之前一直没实现
             clipboard_cmds::pick_files,
+            // ⭐ 另存为对话框（issue #334）—— 目录下载的「用户选路径」那一半
+            file_cmds::save_text_file,
             // ⭐ 平台信息原语（issue #2）—— 「壳开原语」的模板
             os_info,
             list_agents,

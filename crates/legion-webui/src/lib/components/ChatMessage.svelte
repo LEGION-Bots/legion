@@ -17,7 +17,7 @@
     downloadFileName,
     buildMarkdownFile,
   } from "$lib/chat/turn-footer";
-  import { copyText, downloadText } from "$lib/ui/clipboard";
+  import { copyText, downloadFeedbackFor, saveTextAs } from "$lib/ui/clipboard";
 
   let {
     message,
@@ -309,7 +309,9 @@
    *
    * ⚠️ 必须能表达**失败** —— 静默假装成功比不做更糟（复制那块实测踩过）。
    */
-  let feedback = $state<"copied" | "copyFailed" | "downloaded" | "sent" | null>(null);
+  let feedback = $state<
+    "copied" | "copyFailed" | "downloaded" | "downloadFailed" | "sent" | null
+  >(null);
   let feedbackTimer: ReturnType<typeof setTimeout> | undefined;
 
   function flash(state: NonNullable<typeof feedback>, ms = 1400): void {
@@ -325,11 +327,24 @@
     flash(r.ok ? "copied" : "copyFailed");
   }
 
-  function handleDownload(): void {
+  /**
+   * 下载 / 保存 markdown —— **三态处理**（#334）。
+   *
+   * | 结局 | 界面 |
+   * |---|---|
+   * | 已保存 | 瞬时「已保存」角标 |
+   * | 用户取消 | **什么都不变** —— 不是失败，不给任何反馈 |
+   * | 写失败 | 瞬时「保存失败」角标 + 原因进日志 |
+   *
+   * ⚠️ 取消那一条特别容易写错：`if (r.outcome !== "saved") flash(...)`
+   * 会让用户按一下 Esc 就被告知「失败」。判据是**三分，不是二分**。
+   */
+  async function handleDownload(): Promise<void> {
     const text = copyBody;
     if (text === null) return;
     const at = message.kind === "assistant" ? message.at : undefined;
-    downloadText(
+
+    const r = await saveTextAs(
       buildMarkdownFile(text, {
         agentId: undefined, // 由调用方给太绕；文件名里已经有 turn 时间，够了
         at,
@@ -337,7 +352,15 @@
       }),
       downloadFileName(at),
     );
-    flash("downloaded");
+
+    // ⚠️ 三态判据住在 `downloadFeedbackFor` 里（有单测），这里**不再自己判断**
+    // —— 「取消被当成失败」就住在那种手写的 if 里。
+    if (r.outcome === "failed") {
+      // 角标上只能写四个字，原因得落到日志里 —— 否则用户报问题时没有现场
+      console.warn("[download] 保存失败：", r.reason);
+    }
+    const fb = downloadFeedbackFor(r.outcome);
+    if (fb) flash(fb); // 取消 ⇒ fb 是 null ⇒ 界面一动不动
   }
 
   function handleContinue(): void {
