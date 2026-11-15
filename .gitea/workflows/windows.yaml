@@ -185,7 +185,23 @@ jobs:
       #
       # ⚠️ 必须是**绝对路径**：`paths.rs::detect_from` 对非绝对路径会
       #    **忽略 + 只打一行 eprintln** ⇒ 等于没设，而且看起来是绿的。
-      LEGION_HOME: C:/act_runner-ci/legion-home
+      #
+      # ⚠️⚠️ **必须每个 run 一份**（2026-11-15 加）。原来是写死的
+      #    `C:/act_runner-ci/legion-home`，两个 job 同时跑就共用一份数据根。
+      #    实测证据：run 5440 的 cargo test 和 run 5456 的 clippy **同一秒起跑**
+      #    （10:25:03），两个不同 commit 的 windows job 真的会重叠 ——
+      #    全局 `concurrency` 本该让它们串行，但 Gitea 的 admission bug
+      #    （上游 #39459 / 修复 #39461）让通过 gate 仍在等 runner 的 job 没 hold 住 group。
+      #
+      #    共用会怎样：`paths.rs` 本来给每个测试进程分独立临时根
+      #    （`isolated_test_home()`，用 `process::id()`），**但 `LEGION_HOME`
+      #    一旦是绝对路径就优先用它** ⇒ 进程级隔离被绕过，所有 job 共享一份。
+      #    而 `mcp/loader.rs` 里 `load_one_按owner选择secret作用域` 这类测试
+      #    走真实的 `Roots::detect()`，流程是**写 secret → 验 → remove_file**：
+      #    两个 job 同时跑时，A 的 secret 会被 B 的 remove_file 删掉。
+      #
+      #    判据：目录名里必须带 run_id + attempt，两个 run 永远不可能是同一份。
+      LEGION_HOME: C:/act_runner-ci/legion-home-${{ github.run_id }}-${{ github.run_attempt }}
 
     steps:
       - name: 取代码
@@ -304,7 +320,9 @@ jobs:
       #    （runner 上没有「用户装好的 Chromium」这种东西）。
       SKIP_BROWSER_TESTS: "1"
       # ⭐ 测试进程的数据根（issue #514）—— **这一行不能删**（理由同 clippy job）
-      LEGION_HOME: C:/act_runner-ci/legion-home
+      # ⚠️ 带 run_id + attempt：两个 run 共用一份数据根会在 `memory.redb`
+      #    （redb 有文件锁）和 `secrets/` 的「写了又删」上互相踩（理由同 clippy job）。
+      LEGION_HOME: C:/act_runner-ci/legion-home-${{ github.run_id }}-${{ github.run_attempt }}
 
     steps:
       - name: 取代码
@@ -369,6 +387,18 @@ jobs:
           #    删不掉最多磁盘多占点 —— 一个「清理失败 = 构建失败」的闸门
           #    就是在生产假红。
           Get-ChildItem 'F:\rust-target-ci-runs' -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-1) } |
+            ForEach-Object {
+              try {
+                Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction Stop
+              } catch {
+                Write-Output "cleanup skipped: $($_.FullName) -- $($_.Exception.Message)"
+              }
+            }
+
+          # 顺手清掉 1 天前的旧数据根（每 run 一份，不清理会一直堆）。
+          # ⚠️ 只删 **1 天前** 的：可能还有别的 run 正在用自己那份，删新的就是制造假红。
+          Get-ChildItem 'C:\act_runner-ci' -Directory -Filter 'legion-home-*' -ErrorAction SilentlyContinue |
             Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-1) } |
             ForEach-Object {
               try {
