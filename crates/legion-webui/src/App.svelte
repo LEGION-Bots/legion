@@ -63,6 +63,7 @@
   import { getBus } from "$lib/events/bus.svelte";
   import { wireEvents } from "$lib/events/wire";
   import { getAccountStore } from "$lib/account/store.svelte";
+  import { getAuth } from "$lib/auth/state.svelte";
   import { getPinnedAgents, orderAgents } from "$lib/agent/pinned-agents.svelte";
   /*
    * ⚠️ 为什么这里要自己造一个 `IsMobile`，而不是 `useSidebar()`：
@@ -96,7 +97,11 @@
     Plus,
     Settings,
     Pin,
+    LogOut,
   } from "@lucide/svelte";
+
+  /** 登录态（issue #552）—— 侧栏底部下拉里的「退出登录」要用 */
+  const auth = getAuth();
 
   const shell = createShellStore();
   const chat = createChatStore();
@@ -1049,10 +1054,19 @@
                   侧栏底部那个条目本身已经在显示同样信息了，下拉里再画一遍是重复）
                 · 「账户」→ **「设置」**（账户节只是设置里的一个 tab，从这里进应该到设置首页，
                   想进账户节在设置里点就行 —— 入口不该比目的地更窄）
-                · 「退出登录」—— **去掉**（没有登录态可退；等真有登录再加回来）
+                · 「退出登录」—— **当时去掉了**（原文：「没有登录态可退；**等真有登录再加回来**」）
+
+                ## ⭐ 2026-11-15：真有登录了 ⇒ **加回来了**（issue #552）
+
+                它是**第二个**入口（第一个在 设置 → 账户 底部那条整宽红条）。
+                两处都该有：「我想走」这个念头冒出来时，人不一定在设置里。
               -->
               <DropdownMenu.Item onclick={() => openSettings()}>
                 <Settings />{t().nav.settings}
+              </DropdownMenu.Item>
+              <DropdownMenu.Separator />
+              <DropdownMenu.Item onclick={() => auth.signOut()}>
+                <LogOut />{t().account.signOut}
               </DropdownMenu.Item>
             </DropdownMenu.Content>
           </DropdownMenu.Root>

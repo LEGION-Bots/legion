@@ -442,6 +442,42 @@ export const zh = {
   },
 
   /**
+   * **登录页**（issue #552）。
+   *
+   * ⚠️ 这里**没有** password / forgot / signup / oauth 这几个词 ——
+   * 那是因为 legion 的登录方式真的不允许它们存在：
+   * 邮箱验证码（两段式）、首次登录自动建号、没有密码。
+   * 从官方模板拷文案时最容易把这几句一起拷过来，拷过来就是错。
+   */
+  auth: {
+    /** 产品名 —— 跟侧栏顶部那个一致 */
+    appName: "legion",
+    title: "登录 legion",
+    subtitle: "用邮箱验证码登录，不需要密码。",
+
+    emailLabel: "邮箱",
+    emailPlaceholder: "you@example.com",
+    emailInvalid: "邮箱格式不对",
+    sendCode: "发送验证码",
+
+    codeLabel: "验证码",
+    /** 把码发到哪个邮箱了 —— 用户得能确认自己没打错 */
+    codeSentTo: (email: string) => `已发到 ${email}`,
+    codeInvalid: "请输入 6 位数字",
+    signIn: "登录",
+
+    /** 倒计时未结束 */
+    resendIn: (seconds: number) => `${seconds} 秒后可重新发送`,
+    resendNow: "重新发送",
+
+    /** 回到第一步（邮箱打错了） */
+    changeEmail: "换个邮箱",
+
+    /** 退出登录后在侧栏 toast 里说一句 */
+    signedOut: "已退出登录",
+  },
+
+  /**
    * 工作台操作的**实时反馈** —— 由 `events/wire.ts` 推送到聊天区。
    * （这是用户操作后立刻看到的「系统消息」，属于产品文案。）
    */

@@ -41,6 +41,16 @@
   import { Button } from "$lib/components/ui/button/index.js";
   import { Separator } from "$lib/components/ui/separator/index.js";
   import { ArrowUpRight, Info, Pencil } from "@lucide/svelte";
+  import { getAuth } from "$lib/auth/state.svelte";
+
+  /**
+   * 退出登录（issue #552）—— 点击 ⇒ 清登录态 ⇒ `Root` 自动切回登录页。
+   *
+   * ⚠️ 不需要在这里做任何导航：`Root.svelte` 的 `{#if auth.signedIn}`
+   * 会把整个 `App`（含本设置面板）卸掉。**不要**再手写「关闭设置面板」之类 ——
+   * 那层组件跟着一起没了。
+   */
+  const auth = getAuth();
 
   /**
    * ⚠️ 假数据 —— 只为看清形状。接真实账号时整块换成 `account.info`。
@@ -216,7 +226,7 @@
     不是实心红块 —— 正好匹配「整宽一条、不嘶吼」的诉求，
     而红颜色已经把「这是离开/危险动作」说清楚了。
   -->
-  <Button variant="destructive" class="mt-1 h-10 w-full">
+  <Button variant="destructive" class="mt-1 h-10 w-full" onclick={() => auth.signOut()}>
     {t().account.signOut}
   </Button>
 </section>

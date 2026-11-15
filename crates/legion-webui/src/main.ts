@@ -3,7 +3,7 @@ import "./app.css";
 // ⚠️ **必须排在 app.css 之后**：utilities 层要能盖住组件的 scoped 样式（#386 Phase 1）。
 //    （@theme 的变量不会反过来覆盖 app.css —— 那是 unlayered > layered 的规则，见该文件头）
 import "./tailwind.css";
-import App from "./App.svelte";
+import Root from "./Root.svelte";
 import ViewerApp from "./ViewerApp.svelte";
 import { initLocale } from "$lib/i18n/index.svelte";
 import { initTheme } from "$lib/theme/theme.svelte";
@@ -74,20 +74,29 @@ async function bootstrap(): Promise<void> {
   /**
    * ⭐ **两个入口，按 URL 分**。
    *
+   *
    * | 环境 | URL | 挂哪个 |
    * |---|---|---|
-   * | Tauri 主窗口 | `tauri://localhost/` | `App`（侧栏 + 聊天 + …） |
+   * | Tauri 主窗口 | `tauri://localhost/` | `Root`（**登录门** → `App` / `LoginPage`）|
    * | **外部 viewer** | `/doc?file=…&token=…` | `ViewerApp`（**只有文档**） |
-   * | `npm run dev` | `localhost:1420/` | `App`（快通道，mock 数据） |
+   * | `npm run dev` | `localhost:1420/` | `Root`（快通道，mock 数据） |
    *
    * 判据：外部窗口里**不该出现侧栏/聊天** —— 用户要的是看这份文档。
    *
    * ⚠️ 为什么在这里分而不是在 `App.svelte` 里 `{#if}`：
    * 在 App 里判断的话，那堆 store / 事件接线（`wireEvents` 等）
    * 会照跑一遍 —— 外部 viewer 里全是无用的初始化和副作用。
+   *
+   * ## ⭐ `Root` 是登录门（issue #552）—— 同一个判据，同一种理由
+   *
+   * 未登录时 `App.svelte` 的 `onMount` 会扫 `~/.legion/profiles/`、注册 MCP、
+   * 预创建全部 agent。那些都不该在登录前发生 ⇒ 判断必须**在装配之前**。
+   * 而登录/退出要来回切，`mount()` 只能调一次 ⇒ 中间垫一个最薄的 `Root`。
+   *
+   * ⚠️ `Root` 内部用 `{#if}`，但那是**懒的**：分支为假时子组件根本没被实例化。
    */
   const isViewer = window.location.pathname === "/doc";
-  app = mount(isViewer ? ViewerApp : App, {
+  app = mount(isViewer ? ViewerApp : Root, {
     target: document.getElementById("app")!,
   });
 }

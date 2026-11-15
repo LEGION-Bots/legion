@@ -258,6 +258,41 @@ export const en: Messages = {
     creditsReward: "Platform rewards",
   },
 
+  /**
+   * **登录页**（issue #552）。
+   *
+   * ⚠️ 这里**没有** password / forgot / signup / oauth 这几个词 ——
+   * 那是因为 legion 的登录方式真的不允许它们存在：
+   * 邮箱验证码（两段式）、首次登录自动建号、没有密码。
+   */
+  auth: {
+    /** 产品名 —— 跟侧栏顶部那个一致 */
+    appName: "legion",
+    title: "Sign in to legion",
+    subtitle: "Sign in with an email code — no password needed.",
+
+    emailLabel: "Email",
+    emailPlaceholder: "you@example.com",
+    emailInvalid: "That doesn't look like an email",
+    sendCode: "Send code",
+
+    codeLabel: "Code",
+    /** 把码发到哪个邮箱了 —— 用户得能确认自己没打错 */
+    codeSentTo: (email) => `Sent to ${email}`,
+    codeInvalid: "Enter the 6-digit code",
+    signIn: "Sign in",
+
+    /** 倒计时未结束 */
+    resendIn: (seconds) => `Resend in ${seconds}s`,
+    resendNow: "Resend",
+
+    /** 回到第一步（邮箱打错了） */
+    changeEmail: "Use a different email",
+
+    /** 退出登录后在侧栏 toast 里说一句 */
+    signedOut: "Signed out",
+  },
+
   workbenchEvent: {
     opened: (name, agent) => `Opened "${name}" · registered to ${agent}`,
     closed: (name, agent) => `Closed "${name}" · unmounted from ${agent} (history kept)`,
