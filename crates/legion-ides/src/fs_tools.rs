@@ -1449,6 +1449,80 @@ impl BashTool {
     }
 }
 
+/// git 提交签名要注入的四个环境变量（issue #518）。
+///
+/// # 它解决什么
+///
+/// 这台机器上 `git config` 三级（system / global / local）**全空**，
+/// 于是 git 回落到 GECOS ⇒ **任何 agent 提交，`git log` 都记成「邓煊」**。
+/// 5 个 agent 一起干活之后，「哪个 commit 是谁写的」这个唯一客观依据就没了。
+///
+/// # ⚠️ 四个都必须设
+///
+/// 只设 `GIT_AUTHOR_*` 的话，`%an` 对了但 `%cn` 还是邓煊。
+///（2026-11-15 实测：干净环境下只设 AUTHOR，`git log --format='%cn'` 出的是「邓煊」。）
+///
+/// # 为什么是 `@legion.local`
+///
+/// 煊 2026-11-14 定的：邮箱中心做好之后每个 agent 会有个 `legion.local` 本地邮箱，
+/// **自动映射**。所以现在就写这个地址 —— 而不是先编一个再回头改代码。
+///
+/// ⚠️ **但这个地址现在收不到信**（本地邮箱中心还没做）。
+/// 它不是「即将可用」，是「地址先占着」—— 别据此认为能给 agent 发邮件。
+/// 唯一能用的场景：`git log` 里看得出这是谁。
+///
+/// # ⚠️ 为什么用 `cmd.env()` 而不是拼在命令前面
+///
+/// 拼前缀（`GIT_AUTHOR_NAME=x git commit`）是 **shell 方言相关**的：
+/// POSIX 能这么写，pwsh 要写 `$env:GIT_AUTHOR_NAME='x'`，cmd 又是另一种。
+/// 而 legion 有三种 shell 家族（让 `effective_shell()` 探测）。
+///
+/// `.env()` 设的是**进程环境块** —— 子进程直接继承，**跟 shell 方言无关**。
+/// 一种写法盖住三个家族。
+///
+/// # ⚠️ 无条件注入，但**不锁死**
+///
+/// 用 `cmd.env()`（覆盖），不是「没设才注入」—— 有意识的取舍：
+/// legion spawn 的这个 shell 是**给 agent 用的**，agent 的提交就该记成 agent。
+///
+/// 谁要临时用别的身份，命令里显式写就行 —— git 的优先级是
+/// 「命令行 env > 环境变量 > config > GECOS」，实测仍然能盖掉。
+fn git_identity_env(agent: &str) -> [(&'static str, String); 4] {
+    // ⚠️ `agent` 来自 profile 目录名（字母数字 / `-` / `_` / `.`），
+    //    拼进 email 不会出非法字符。不在这里做校验/转义 ——
+    //    那等于造第二套身份规则，真出问题应该在装配层拦。
+    let email = format!("{agent}@legion.local");
+    [
+        ("GIT_AUTHOR_NAME", agent.to_string()),
+        ("GIT_AUTHOR_EMAIL", email.clone()),
+        ("GIT_COMMITTER_NAME", agent.to_string()),
+        ("GIT_COMMITTER_EMAIL", email),
+    ]
+}
+
+/// 把 git 签名注入到一个子进程命令上。
+///
+/// # ⚠️ 任何新的 spawn 点都必须调它
+///
+/// 这个文件里有**两个**往 shell 里 spawn 的地方（后台 `std::process::Command`
+/// / 前台 `tokio::process::Command`），两个都调了。
+///
+/// ⚠️ **漏一个不会报错** —— 那个形态的提交静默还是「邓煊」。
+/// 所以测试对两种形态各有一条注入断言（`bash_foreground_injects_git_identity`
+/// / `bash_background_injects_git_identity`），漏一处就有一半红。
+///
+/// `agent` 是 `None`（测试 / 探针路径）时**什么都不做** —— 不知道是谁，
+/// 就不编一个。这不是漏洞，是诚实：宁可让 git 回落，也不冒充一个身份。
+fn apply_git_identity<F>(agent: Option<&str>, mut set_env: F)
+where
+    F: FnMut(&str, &str),
+{
+    let Some(agent) = agent else { return };
+    for (key, value) in git_identity_env(agent) {
+        set_env(key, &value);
+    }
+}
+
 /// 给 **tokio** 子进程建「整棵进程树」回收护栏。
 ///
 /// ## 2026-11-05（#200）：语义搬到 `legion_core::spawn`
@@ -1711,6 +1785,17 @@ impl BashTool {
         // `pump` 读 stdout）。后台这两样都不做（立刻返回、输出丢弃）
         // ⇒ `std::process::Command::spawn` 就够，而且它本身很快（不等任何东西）。
         let mut cmd = std::process::Command::new(&shell_name);
+
+        // ⭐⭐ **git 提交签名 = 这个 agent**（issue #518）
+        //
+        // 不注入的话，`git config` 三级全空 ⇒ git 回落到 GECOS ⇒
+        // 后台命令里所有 `git commit` 都记成「邓煊」，而且**不报错**。
+        //
+        // ⚠️ 前台那个 spawn 点也必须调（下文），漏一个就是「一种形态静默错」。
+        apply_git_identity(Some(&agent), |key, value| {
+            cmd.env(key, value);
+        });
+
         cmd.arg(shell_flag)
             .arg(command)
             .current_dir(cwd)
@@ -1907,6 +1992,19 @@ impl Tool for BashTool {
         let shell_flag = legion_core::platform::get_shell_args(&shell_name);
 
         let mut cmd = tokio::process::Command::new(&shell_name);
+
+        // ⭐⭐ **git 提交签名 = 这个 agent**（issue #518）
+        //
+        // 和后台那个 spawn 点同一个理由、同一个函数。
+        // ⚠️ 这一处漏了的话，**前台 bash 的提交静默还是「邓煊」**，
+        //    而测试里后台那条照样绿 —— 所以两种形态各有一条注入测试。
+        //
+        // ⚠️ `agent` 是 `None` 时（没身份的测试 / 探针）什么都不做 ——
+        //    不知道是谁就不编一个。前台没身份照样能跑（不是拒绝）。
+        apply_git_identity(self.agent.as_deref(), |key, value| {
+            cmd.env(key, value);
+        });
+
         cmd.arg(shell_flag)
             .arg(command)
             .current_dir(&cwd)
