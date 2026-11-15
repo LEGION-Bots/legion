@@ -1208,6 +1208,38 @@ impl AgentHost for IdesAgentHost {
                             });
                         Some(Arc::new(probe) as Arc<dyn legion_core::sensing::AgentActivitySource>)
                     },
+                    // ⭐ **自己的等级**（#528）—— 只查自己那一个 id 的条数。
+                    //
+                    // ⚠️ 走的是 host 里**已经持有的那个查询面**
+                    //    （`Entry.memory` → `MemoryQuery::rem_count()`），
+                    //    不是另开一条去 open `memory.redb` 的路 —— 那会撞文件锁
+                    //    （见 `memory_counts()` 的注释）。
+                    //
+                    // ⚠️ 查不到（没 create / 读失败）⇒ `None` ⇒ sensor 一个字都不注入，
+                    //    绝不退化成 Lv.0。
+                    agent_memory: {
+                        let agents = Arc::clone(&self.agents);
+                        let probe =
+                            crate::sensing_sources::HostAgentMemoryCount::new(move |id: &str| {
+                                agents
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .get(id)
+                                    .and_then(|e| match e.memory.rem_count() {
+                                        Ok(n) => Some(n),
+                                        Err(err) => {
+                                            // ⚠️ 读失败不能拖垮整轮感知 —— 只是这一行不出现
+                                            tracing::warn!(
+                                                agent = %id,
+                                                %err,
+                                                "数记忆条数失败（本轮感知不会有等级）"
+                                            );
+                                            None
+                                        }
+                                    })
+                            });
+                        Some(Arc::new(probe) as Arc<dyn legion_core::sensing::AgentMemorySource>)
+                    },
                 }),
                 // ⭐ 工作台（2026-11-02 接线）：`mounts` 来自 spec，`caller` 来自 host
                 workbenches: workbench_binding,

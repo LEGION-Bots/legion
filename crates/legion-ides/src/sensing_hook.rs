@@ -134,6 +134,31 @@ impl SensingHook {
         Self::insert_before_time(sensors, sensor)
     }
 
+    /// 在 **`time` 之前**插入 `agent-level`（自己的等级，#528）。
+    ///
+    /// ## ⚠️⚠️ 排 `time` 之前的理由要说准
+    ///
+    /// **不是**「几十条才变一次」—— 那一行带了精确条数，**这个理由不成立**：
+    /// `160/250` 在**有 REM 被提炼的那一轮**就变。
+    ///
+    /// 正确的说法：**它只在有记忆被提炼的那轮变，比 `time` 的每分钟一次稀疏。**
+    ///
+    /// | sensor | 多久变一次 |
+    /// |---|---|
+    /// | `platform` / `hostname` | 一辈子不变 |
+    /// | `agent-info` | 加 / 删 agent 才变 |
+    /// | **`agent-level`** | **有记忆被提炼的那轮**（比每分钟稀疏） |
+    /// | `time` | **每分钟变** |
+    ///
+    /// 写错理由的后果：下一个人看到这行会变，会当成 bug 去「修」
+    /// （改成只注入 Lv 不带条数 —— 那就丢掉了「这是事实不是评价」这一层）。
+    pub fn with_agent_level(
+        sensors: Vec<Arc<dyn Sensor>>,
+        sensor: Arc<dyn Sensor>,
+    ) -> Vec<Arc<dyn Sensor>> {
+        Self::insert_before_time(sensors, sensor)
+    }
+
     /// 追加 `agent-status`（同事态势，#354）到**末尾**。
     ///
     /// ## ⚠️ 为什么必须排最后（比 `session-focus` 还易变）
@@ -395,6 +420,110 @@ mod tests {
         assert!(
             sp.contains("mcp: stopwatch (ready, 3 tools)"),
             "MCP 清单必须进 system prompt，实际：{sp}"
+        );
+    }
+
+    // ── 自己的等级的位置（#528）──
+
+    /// ⭐⭐ **`agent-level` 必须排在 `time` 之前**（阿呆 2026-11-15 点名要的）。
+    ///
+    /// ⚠️ 这是**顺序断言**，不是「存在断言」—— 只断言「列表里有它」
+    /// 根本拦不住「它被 append 到了末尾」那个错（append 也满足存在）。
+    ///
+    /// ⚠️ 理由要说准：加这一行**不是**因为「几十条才变一次」
+    /// （带了精确条数，这行在有 REM 被提炼的那轮就变）——
+    /// 而是因为它比 `time` 的**每分钟一次**稀疏。
+    #[test]
+    fn agent_level_sits_before_time() {
+        let sensors = SensingHook::default_sensors();
+        assert!(
+            sensors.iter().any(|s| s.name() == "time"),
+            "默认清单里应该有 time，否则这条测试是空的"
+        );
+
+        let sensors = SensingHook::with_agent_level(sensors, fixed("agent-level", "level", "Lv.4"));
+        let names: Vec<&str> = sensors.iter().map(|s| s.name()).collect();
+
+        let level_pos = names
+            .iter()
+            .position(|n| *n == "agent-level")
+            .unwrap_or_else(|| panic!("agent-level 必须在，实际：{names:?}"));
+        let time_pos = names.iter().position(|n| *n == "time").expect("time 在");
+        assert!(
+            level_pos < time_pos,
+            "agent-level 必须排在 time 之前（实际：{names:?}）——\
+             排在后面会被每分钟的 time 带着重算"
+        );
+        // 且它不该跑到 legion / platform / hostname 前面去（那些一辈子不变）
+        assert!(
+            level_pos > 0 && level_pos >= names.iter().position(|n| *n == "hostname").unwrap_or(0),
+            "agent-level 不该插到最前面（最前面应该是永远不变的）：{names:?}"
+        );
+    }
+
+    /// ⭐ 端到端：等级那行真的进了 `<perception>` 块。
+    #[tokio::test]
+    async fn agent_level_line_reaches_system_prompt() {
+        let hook = SensingHook::new(vec![fixed(
+            "agent-level",
+            "level",
+            "Lv.4 (160 / 250 条，还差 90 条升级)",
+        )]);
+        let mut c = ctx();
+        hook.apply(&mut c).await.unwrap();
+
+        let sp = c.system_prompt();
+        assert!(
+            sp.contains("level: Lv.4 (160 / 250 条，还差 90 条升级)"),
+            "等级那行必须进 system prompt，实际：{sp}"
+        );
+    }
+
+    /// ⚠️ 负向：读不出来 ⇒ **一个字都不注入**（走**真** sensor，不是假值）。
+    ///
+    /// ## ⚠️ 为什么这里必须用真 `AgentLevelSensor`
+    ///
+    /// 我第一次写这条测试时用的是 `fixed("agent-level", "level", "")` ——
+    /// 模拟「sensor 返回一个空字符串」。但它**当场红了**，而且红得对：
+    ///
+    /// ```text
+    /// <perception>
+    /// level:
+    /// </perception>
+    /// ```
+    ///
+    /// 因为 `compose` 不会过滤空值（`format!("{k}: {v}")`）。
+    /// 而我的 sensor **根本不会返回空字符串** —— 它返回的是**空 Vec**。
+    /// ⇒ 那条测试测的是一个不存在的路径。
+    ///
+    /// 真正的契约在 sensor 那一层：「读不出来就一个字也不给」。
+    /// 所以这里用真 sensor + 一个「永远不知道」的数据源，把整条链路跑一遍。
+    #[tokio::test]
+    async fn unknown_level_injects_nothing() {
+        struct NeverKnows;
+        impl legion_core::sensing::AgentMemorySource for NeverKnows {
+            fn rem_count_of(&self, _agent_id: &str) -> Option<usize> {
+                None
+            }
+        }
+
+        let sensor = Arc::new(legion_core::sensing::AgentLevelSensor::new(
+            "t3",
+            Arc::new(NeverKnows),
+        )) as Arc<dyn Sensor>;
+
+        let hook = SensingHook::new(vec![sensor]);
+        let mut c = ctx();
+        hook.apply(&mut c).await.unwrap();
+        let sp = c.system_prompt();
+        assert!(
+            !sp.contains("level"),
+            "读不出来时不该有 level 行，实际：{sp}"
+        );
+        assert!(!sp.contains("Lv.0"), "更不能编成 Lv.0，实际：{sp}");
+        assert!(
+            !sp.contains("<perception>"),
+            "全空 ⇒ 整个块都不该出现，实际：{sp}"
         );
     }
 

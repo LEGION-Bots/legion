@@ -19,7 +19,7 @@
  */
 
 import { ipc } from "$lib/ipc";
-import type { DiscoveredAgent } from "$lib/ipc/contract";
+import type { DiscoveredAgent, GrowthInfo } from "$lib/ipc/contract";
 import {
   deriveView,
   openCandidates,
@@ -69,19 +69,21 @@ export function createWorkbenchStore() {
   let agentsError = $state<string>("");
 
   /**
-   * ⭐ **每个 agent 的记忆条数**（issue #443）—— 「等级 / 经验条」的数据。
+   * ⭐ **每个 agent 的成长状态**（issue #443 开、#528 改成 GrowthInfo）——
+   * 「等级 / 经验条」的数据。
    *
-   * `Record<id, count>`，**没这个 key = 不知道**（还没 create / 读失败）。
+   * `Record<id, GrowthInfo>`，**没这个 key / 值是 null = 不知道**
+   * （还没 create / 读失败）。
    *
    * ⚠️ 为什么不塞进 `agents` 数组里：它是**另一个数据源**
    * （代理体在 Rust 侧的 host 里，不在 profile 目录），而且**会变**
    * （agent 聊一轮就多几条）。塞进去就要想办法「让列表重新渲染」。
-   * 而 `Record` 是纯查找，组件读 `growth[a.id]` 就行。
+   * 而 `Record` 是纯查找，组件读 `growthOf(id)` 就行。
    *
    * ⚠️ 也不写进 `DiscoveredAgent` 契约 —— 那是「扫目录能得到的东西」，
    * 条数扫不出来（要开 redb，有文件锁）。
    */
-  let growth = $state<Record<string, number | null>>({});
+  let growth = $state<Record<string, GrowthInfo | null>>({});
 
   let activeAgentId = $state<string>("");
   let wbOpen = $state(true); // 右栏展开？
@@ -161,13 +163,30 @@ export function createWorkbenchStore() {
   async function loadGrowth() {
     try {
       const rows = await ipc.call("agentGrowth", {});
-      const next: Record<string, number | null> = {};
-      for (const r of rows) next[r.id] = r.count;
+      const next: Record<string, GrowthInfo | null> = {};
+      for (const r of rows) next[r.id] = r.growth;
       growth = next;
     } catch (e) {
       // 静默：等级是锦上添花，不该因为它报错刷屏 / 挡首屏
-      console.warn("[legion] 拉记忆条数失败（等级不显示）：", e);
+      console.warn("[legion] 拉成长数据失败（等级不显示）：", e);
     }
+  }
+
+  /**
+   * ⭐ **读某个 agent 的成长状态**（`null` = 不知道）。
+   *
+   * ## ⚠️ 为什么要这个访问器，而不是让组件自己 `growth[id]`
+   *
+   * 形状从 `number` 变成 `GrowthInfo` 后，读它的地方有 6+ 处。
+   * 让每处自己去挖 `growth[id]?.level` / `?.nextFloor` 的话：
+   *
+   * · 每个组件都要重复一遍「undefined 和 null 都是不知道」这个判断
+   * · 以后再加字段（比如成就）又要改一圈
+   *
+   * ⇒ 读的语义只在这一处定义。组件说「给我这个 agent 的成长」就行。
+   */
+  function growthOf(id: string): GrowthInfo | null {
+    return growth[id] ?? null;
   }
 
   /**
@@ -365,13 +384,14 @@ export function createWorkbenchStore() {
       return agentsError;
     },
     /**
-     * ⭐ **每个 agent 的记忆条数**（issue #443）—— 等级的数据源。
+     * ⭐ **每个 agent 的成长状态**（issue #443 开、#528 改成 `GrowthInfo`）。
      *
-     * 用法：`wb.growth[a.id]`。
+     * ⚠️ **别直接用它，用 `growthOf(id)`** —— 这个 getter 主要给
+     * 「需要遍历/长度」的场合（类型调试、测试）。
      *
      * | 取到的值 | 含义 | 界面 |
      * |---|---|---|
-     * | `number` | 数出来了（含 0） | 显示 `Lv.N` |
+     * | `GrowthInfo` | 数出来了（含 0 条） | 显示 `Lv.N` + 条数 |
      * | `null` | **不知道**（还没 create / 读失败） | 只显示名字 |
      * | `undefined` | **还没拉过**（启动中） | 只显示名字 |
      *
@@ -379,9 +399,10 @@ export function createWorkbenchStore() {
      *    `undefined` = `loadGrowth` 还没跑 / 没这个 id；
      *    `null` = 跑过了，那个 agent 确实数不出来。
      */
-    get growth(): Record<string, number | null> {
+    get growth(): Record<string, GrowthInfo | null> {
       return growth;
     },
+    growthOf,
     loadAgents,
     /** 重新拉一遍条数（记忆长了之后手动刷新用；启动走 `prewarmAll`）*/
     loadGrowth,

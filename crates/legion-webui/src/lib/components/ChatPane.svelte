@@ -5,6 +5,7 @@
   import { isStreaming, type ChatMessage } from "$lib/chat/reducer";
   import { createDraftStore, switchDraft } from "$lib/chat/drafts";
   import type { Agent } from "$lib/workbench/model";
+  import type { GrowthInfo } from "$lib/ipc/contract";
   import ChatView from "./ChatView.svelte";
   import MarkdownInput, { type MarkdownInputApi } from "./MarkdownInput.svelte";
   import Menu, { type MenuItem } from "./Menu.svelte";
@@ -42,18 +43,20 @@
     panelOpen,
     onTogglePanel,
     turnStartOf,
-    memoryCount,
+    growth,
   }: {
     agent: Agent | null;
     /**
-     * ⭐ 当前 agent 的记忆条数（issue #443）—— 标题栏名字后面的 `Lv.N`。
+     * ⭐ 当前 agent 的成长状态（issue #443 开、#528 改成 `GrowthInfo`）——
+     * 标题栏名字后面的 `Lv.N`。
      *
      * ⚠️ **由上层给**（`ChatPane` 不碰 workbench store），
      *    跟 `agent` / `onSend` 同一个纪律：组件层不知道数据从哪来。
      *
-     * `undefined` = 不知道 ⇒ **不显示 Lv**（不编 Lv.0）。
+     * `undefined` / `null` = 不知道 ⇒ **不显示 Lv**（不编 Lv.0）。
+     * ⚠️ 等级是 Rust 算好的（#528），这里只传不计算。
      */
-    memoryCount?: number;
+    growth?: GrowthInfo | null;
     /** ⭐ 加载更老的聊天记录 —— 返回插入了几条（位置补偿由 `ChatView` 自己做） */
     loadOlder?: () => Promise<{ inserted: number } | null>;
     /** 还有没有更老的 */
@@ -361,7 +364,7 @@
       -->
       <AgentName
         name={agent.name}
-        count={memoryCount}
+        growth={growth}
         class="text-[length:var(--fs-name)] font-[var(--fw-medium)] text-[color:var(--text-1)]"
       />
       <!-- ⚠️ **三态**，不是二态（2026-10-24）：

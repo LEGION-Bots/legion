@@ -81,6 +81,7 @@
 
 use std::sync::{Arc, RwLock};
 
+use crate::domain::level::{growth_from_count, GrowthInfo};
 use crate::domain::mcp::McpServerStatus;
 
 /// 一条感知读数：`(key, value)`。
@@ -786,6 +787,118 @@ pub trait AgentActivitySource: Send + Sync {
 
     fn name(&self) -> &str {
         "agent-activity"
+    }
+}
+
+/// ⭐ **等级数据源**（#528）—— 「这个 agent 攒了多少条记忆」。
+///
+/// ## ⚠️⚠️ 只给**单点查询**，**没有**「列出所有人」
+///
+/// 这不是简化，是**刻意的**：
+///
+/// 如果签名是 `fn counts(&self) -> Vec<(String, usize)>`，那下一个写代码的人
+/// 会顺手在 HUD 里列一下「大家各几级」—— 而那正是坑①（权威梯度）。
+/// 一个不需要遍历同事的接口，让那个错误**写起来就很别扭**。
+///
+/// 等级是**工龄**，不是**判断力**：[`AgentLevelSensor`] 只注入**自己**那一行。
+/// 将来若真要显示别人的等级，得单开 issue 重新讨论（见 #528 第七节）。
+///
+/// ## 为什么返回值是 `Option<usize>` 而不是 `usize`
+///
+/// `None` = **不知道**（这个 agent 还没 create，或者读挂了）。
+///
+/// ⚠️ 不能把 `None` 开成 0 —— 「新 agent 还没记忆」和「读不出来」是两件事。
+/// 编成 0 会让 agent 以为自己 Lv.0，而实际上可能是个几百条的老 agent 读挂了。
+pub trait AgentMemorySource: Send + Sync {
+    /// 某个 agent 攒了多少条记忆。`None` = 不知道（不是 0）。
+    fn rem_count_of(&self, agent_id: &str) -> Option<usize>;
+
+    /// ⚠️ 默认实现返回空 + 不 log —— 让它能当测试替身用而不刷屏。
+    fn name(&self) -> &str {
+        "agent-memory"
+    }
+}
+
+/// ⭐⭐ **自己的等级**（#528）—— 「我陪用户多久了」。
+///
+/// 输出一行：
+///
+/// ```text
+/// level: Lv.4 (160 / 250 条，还差 90 条升级)
+/// ```
+///
+/// ## ⚠️⚠️ 只给自己，**绝不碰 `agents:` 那一栏**
+///
+/// `Lv` 是记忆条数的函数 —— 阿呆 Lv.19 是因为他活了 489 个 commit、攒了
+/// 3664 条记忆，那是**他活得久**，不是**他更对**。
+///
+/// 一旦通讯录里出现「阿呆 Lv.19」，一个低等级 agent 会有很自然的反应：
+/// **在 Lv.19 的地盘上更不敢说「你错了」**。而 legion 最需要的能力恰恰是
+/// 反方向的 —— 「被更准的说法按住当场改口」。等级梯度会压制它。
+///
+/// ⇒ 这个 sensor 只读**自己那一个 id**，接口（[`AgentMemorySource`]）
+///    本身就没有「列出所有人」的能力。两重保险。
+///
+/// ## ⚠️ 为什么要带精确条数（阿呆 2026-11-15 拍的）
+///
+/// 裸给一个 `Lv.4` 会被读成一句**评价**；带上「160 / 250 条」才立刻是**事实**。
+/// 所以即使它让这一行更容易变，也值。
+///
+/// ## ⚠️⚠️ 它“多久变一次”的**正确**说法
+///
+/// **不是**「几十条才变一次」——**带精确条数就不成立了**：
+/// `160/250` 这个数在**有 REM 被提炼的那一轮**就变，prompt cache 的前缀照样断。
+///
+/// 正确的说法是：**只在有记忆被提炼的那轮变 —— 比 `time` 的每分钟一次稀疏。**
+///
+/// 写错理由的后果：下一个人看到这行每轮都变，会当成 bug 去「修」。
+/// （这句是阿呆提醒的，见 #528 评论。）
+///
+/// ⇒ 仍然要排 `time` 之前（`insert_before_time`），但理由要说准。
+pub struct AgentLevelSensor {
+    agent_id: String,
+    source: Arc<dyn AgentMemorySource>,
+}
+
+impl AgentLevelSensor {
+    pub fn new(agent_id: impl Into<String>, source: Arc<dyn AgentMemorySource>) -> Self {
+        Self {
+            agent_id: agent_id.into(),
+            source,
+        }
+    }
+}
+
+impl Sensor for AgentLevelSensor {
+    fn name(&self) -> &str {
+        "agent-level"
+    }
+
+    fn read(&self) -> Vec<Reading> {
+        /// 一行人话。
+        ///
+        /// ⚠️ 读不出来（`None`）时**一个字都不注入** —— 见 [`AgentMemorySource`]。
+        fn render(g: &GrowthInfo) -> String {
+            if g.level == 0 {
+                format!(
+                    "Lv.0 ({} / {} 条，还差 {} 条升级)",
+                    g.count, g.next_floor, g.remaining
+                )
+            } else {
+                format!(
+                    "Lv.{} ({} / {} 条，还差 {} 条升级)",
+                    g.level, g.count, g.next_floor, g.remaining
+                )
+            }
+        }
+
+        // ⚠️ 读不出来 ⇒ 空 Vec ⇒ `compose` 返回 None ⇒ 一个字都不注入。
+        //    绝不能退化成 Lv.0。
+        let Some(count) = self.source.rem_count_of(&self.agent_id) else {
+            return Vec::new();
+        };
+
+        vec![("level".to_string(), render(&growth_from_count(count)))]
     }
 }
 
@@ -2400,5 +2513,84 @@ mod tests {
         assert_eq!(src.active_agent_id().as_deref(), Some("t1"));
         src.set(None::<String>);
         assert_eq!(src.active_agent_id(), None, "清空后回到「不知道」");
+    }
+
+    // ── 自己的等级（#528）──
+
+    /// 假数据源：给 `t3` 160 条，其他一律「不知道」。
+    struct FakeMemory(Vec<(&'static str, Option<usize>)>);
+
+    impl AgentMemorySource for FakeMemory {
+        fn rem_count_of(&self, agent_id: &str) -> Option<usize> {
+            self.0
+                .iter()
+                .find(|(id, _)| *id == agent_id)
+                .and_then(|(_, n)| *n)
+        }
+    }
+
+    fn level_sensor(rows: Vec<(&'static str, Option<usize>)>) -> AgentLevelSensor {
+        AgentLevelSensor::new("t3", Arc::new(FakeMemory(rows)))
+    }
+
+    /// ⭐ 核心：读到自己的条数 ⇒ 输出一行「Lv + 条数 + 还差」。
+    #[test]
+    fn renders_own_level_with_count() {
+        let out = level_sensor(vec![("t3", Some(160))]).read();
+        assert_eq!(out.len(), 1, "只输出一行：{out:?}");
+        assert_eq!(out[0].0, "level");
+        assert_eq!(out[0].1, "Lv.4 (160 / 250 条，还差 90 条升级)");
+    }
+
+    /// ⭐⭐ 负向：读不出来 ⇒ **一个字都不注入**，绝不编成 Lv.0。
+    ///
+    /// 这是 issue #528 验收第 4 条。「还没记忆」和「读不出来」是两件事：
+    /// 编成 0 会让一个几百条的老 agent 以为自己是新的。
+    #[test]
+    fn unknown_count_injects_nothing() {
+        let out = level_sensor(vec![("t3", None)]).read();
+        assert!(out.is_empty(), "读不出来必须空，实际：{out:?}");
+
+        // 数据源完全不认识这个 id（没 create）—— 也是空
+        let out = level_sensor(vec![("t1", Some(999))]).read();
+        assert!(out.is_empty(), "没有自己那一条必须是空，实际：{out:?}");
+    }
+
+    /// ⭐⭐ 只给**自己**：同事的条数在数据源里也不能被念出来。
+    ///
+    /// 坑①（权威梯度）的机制级保险 —— 就算有人给了「所有人」的数据，
+    /// 这个 sensor 也只会挑自己那一个 id。
+    #[test]
+    fn never_renders_peers() {
+        let out = level_sensor(vec![
+            ("t3", Some(160)),
+            ("阿呆", Some(3664)),
+            ("t1", Some(640)),
+        ])
+        .read();
+        let joined = out
+            .iter()
+            .map(|(k, v)| format!("{k}: {v}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(joined.contains("160"), "自己的条数要在：{joined}");
+        assert!(!joined.contains("3664"), "阿呆的条数绝不能出现：{joined}");
+        assert!(!joined.contains("640"), "t1 的条数绝不能出现：{joined}");
+        assert!(!joined.contains("阿呆"), "同事名字也不能出现：{joined}");
+        assert!(!joined.contains("t1"), "同事名字也不能出现：{joined}");
+    }
+
+    /// 未满 Lv.1（< 10 条）⇒ 显示 Lv.0，但仍然是**真实的 0 附近**，不是编的。
+    #[test]
+    fn below_first_level_shows_level_zero() {
+        let out = level_sensor(vec![("t3", Some(3))]).read();
+        assert_eq!(out[0].1, "Lv.0 (3 / 10 条，还差 7 条升级)");
+    }
+
+    /// ⚠️ 名字是契约：`insert_before_time` 靠 `"time"`，而这个要靠 `"agent-level"`
+    /// 做存在性断言（测试里会 find 它）。改了名字会让顺序测试静默失效。
+    #[test]
+    fn sensor_name_is_stable() {
+        assert_eq!(level_sensor(vec![]).name(), "agent-level");
     }
 }

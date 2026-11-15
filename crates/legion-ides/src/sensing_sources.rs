@@ -13,7 +13,9 @@
 
 use legion_core::domain::{AgentProfile, ProfileError};
 use legion_core::org::OrgChart;
-use legion_core::sensing::{AgentActivity, AgentActivitySource, AgentRoster, PeerEntry};
+use legion_core::sensing::{
+    AgentActivity, AgentActivitySource, AgentMemorySource, AgentRoster, PeerEntry,
+};
 
 /// **同事名册** = 磁盘上的 profiles（`~/.legion/profiles/`）。
 ///
@@ -182,6 +184,55 @@ where
 
     fn name(&self) -> &str {
         "host-activity"
+    }
+}
+
+/// ⭐ **等级数据源** = 进程内 host 里那个 agent 攒了多少条记忆（#528）。
+///
+/// ## ⚠️ 为什么用闭包而不是直接依赖 `IdesAgentHost`
+///
+/// 同 [`HostAgentActivity`]：`IdesAgentHost` 是**整个** host 类型（平台相关、
+/// 要起真进程），而这里只需要一个 `&str -> Option<usize>` 的能力。
+/// 接口窄了，测试就不用起真 host。
+///
+/// ## ⚠️ `None` 的语义是「不知道」，**不是 0**
+///
+/// 那个 agent 还没 create（没有 Entry 就没有把手）或者数数失败 ——
+/// 两种都是「不知道」。编成 0 会让一个几百条的老 agent 以为自己是新的。
+///
+/// ## ⚠️⚠️ 这个闭包会拿锁（它会进 host 的 `Mutex`）
+///
+/// `AgentMemorySource::rem_count_of` 在 `TurnStart` 的 async 上下文里被调。
+/// 拿的是 `std::sync::Mutex`（跟 `activity_of` 同形状，先例在那儿）。
+///
+/// ⇒ **拿到锁的闭包里只能做廉价的读**（`rem_count()` 是一次 redb 查询），
+///    不许 await、不许做重活。如果实测 turn 开始变慢，回头看这里。
+pub struct HostAgentMemoryCount<F>
+where
+    F: Fn(&str) -> Option<usize> + Send + Sync,
+{
+    rem_count: F,
+}
+
+impl<F> HostAgentMemoryCount<F>
+where
+    F: Fn(&str) -> Option<usize> + Send + Sync,
+{
+    pub fn new(rem_count: F) -> Self {
+        Self { rem_count }
+    }
+}
+
+impl<F> AgentMemorySource for HostAgentMemoryCount<F>
+where
+    F: Fn(&str) -> Option<usize> + Send + Sync,
+{
+    fn rem_count_of(&self, agent_id: &str) -> Option<usize> {
+        (self.rem_count)(agent_id)
+    }
+
+    fn name(&self) -> &str {
+        "host-memory"
     }
 }
 

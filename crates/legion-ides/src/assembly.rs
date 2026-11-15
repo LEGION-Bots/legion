@@ -565,6 +565,27 @@ pub struct SensingTarget {
     /// 态势必须来自**进程内 host**（§1.1 状态一致性）。
     /// 两个来源天然不同，硬合成一个参数反而不好装配。
     pub agent_activity: Option<Arc<dyn legion_core::sensing::AgentActivitySource>>,
+
+    /// ⭐ **等级数据源**（#528）—— 「我自己攒了多少条记忆」。
+    ///
+    /// `None` ⇒ HUD 里没有 `level:` 行（agent 不知道自己几级）。
+    ///
+    /// ## ⚠️ 为什么是 `Option`
+    ///
+    /// 它要 host 里那本已打开的 `memory.redb`（拿到查询面），
+    /// 而测试路径（`host.create` 的替身）不一定有。
+    ///
+    /// ## ⚠️⚠️ 但漏传的后果要留痕
+    ///
+    /// 表现是「agent 不知道自己几级」而**不报错**。
+    /// 判据同 `mcp_inventory`：**能静默漏掉的东西，要么做成必填，
+    /// 要么在漏掉的地方喊一声。** 这里选后者（`install_sensing` 里发 warn）。
+    ///
+    /// ## ⚠️ 只查自己
+    ///
+    /// 这个源的接口（[`legion_core::sensing::AgentMemorySource`]）
+    /// **故意只有单点查询**，没有「列出所有人」—— 见那里关于坑①的注释。
+    pub agent_memory: Option<Arc<dyn legion_core::sensing::AgentMemorySource>>,
 }
 
 /// 把感知 hook 装到 agent 上（issue #145）。
@@ -642,9 +663,43 @@ fn install_sensing(agent: Agent, sensing: Option<SensingTarget>) -> Agent {
             );
         }
 
-        // ⚠️ session-focus 放**最后** —— 它最容易变（用户随时可能切走），
-        //    而 prompt caching 是前缀匹配，易变的必须靠后。
+        // ⭐⭐ 自己的等级（#528）—— **插在 `time` 之前**。
         //
+        // ## ⚠️ 为什么排 `time` 之前（理由要说准，别说错）
+        //
+        // **不是**「几十条才变一次」—— 这行带了精确条数，那个理由不成立：
+        // `160/250` 在**有 REM 被提炼的那一轮**就变。
+        // 正确的说法：**它只在有记忆被提炼的那轮变，比 `time` 的每分钟一次稀疏。**
+        //（这句是阿呆 2026-11-15 提醒的 —— 写错理由会让下一个人把正常行为当 bug。）
+        //
+        // ## ⚠️ 只装**自己**，绝不碰 `agents:` 那一栏
+        //
+        // 等级是**工龄**（记忆条数），不是**判断力**。
+        // 一旦同事通讯录里出现「阿呆 Lv.19」，低等级的 agent 会在它地盘上
+        // 更不敢说「你错了」—— 而 legion 最需要的恰恰是当场改口。
+        // 数据源接口本身只有单点查询（坑①的机制级保险）。
+        if let Some(memory) = &t.agent_memory {
+            sensors = super::sensing_hook::SensingHook::with_agent_level(
+                sensors,
+                Arc::new(legion_core::sensing::AgentLevelSensor::new(
+                    t.agent_id.clone(),
+                    memory.clone(),
+                )),
+            );
+        } else {
+            // ⚠️ 漏传不能静默：表现是「agent 不知道自己几级」而**不报错**。
+            //    判据同 `mcp_inventory` —— 能静默漏掉的东西，要么做成必填，
+            //    要么在漏掉的地方喊一声。这里选后者（测试路径确实没有它）。
+            tracing::warn!(
+                target: "legion::sensing",
+                agent = %t.agent_id,
+                "SensingTarget 没给 agent_memory —— 感知里不会有 `level:` 行\
+                 （agent 不知道自己几级；测试路径见下，生产见 host.create）"
+            );
+        }
+
+        // ⚠️ session-focus 放**最后** —— 它最容易变（用户随时可能切走），
+        //    而 prompt caching 是前缀匹配，易变的必须靠后。        //
         // ⭐ 但 `agent-status` 比它还易变（每轮都可能变）⇒ status 在 session-focus 之后。
         sensors = super::sensing_hook::SensingHook::with_session_focus(
             sensors,

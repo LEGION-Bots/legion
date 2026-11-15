@@ -66,6 +66,8 @@ async fn system_prompt_with(inventory: Option<Arc<dyn McpInventorySource>>) -> S
             // （`AgentInfoSensor` 在 roster=None 时根本不装）
             agent_roster: None,
             agent_activity: None,
+            // #528：这个测试也不测等级 ⇒ 留空
+            agent_memory: None,
         })
         .build();
 

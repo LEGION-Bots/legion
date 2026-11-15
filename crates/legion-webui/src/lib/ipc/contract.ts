@@ -986,13 +986,41 @@ export interface Agent {
   pinnedTabs: string[];
 }
 
+/**
+ * ⭐ **一个 agent 的成长状态**（记忆条数 → 等级）—— #443 开、#528 搬到 core。
+ *
+ * ## ⚠️ Shape 来自 Rust，**不要在前端再算一遍**
+ *
+ * 镜像 `legion_core::domain::level::GrowthInfo`（serde `rename_all = "camelCase"`）。
+ *
+ * 以前前端自己用 `lib/agent/level.ts` 算（`10n²` 曲线）。那条曲线现在只住在
+ * Rust 里 —— 因为后端要往感知块里注入「你自己几级」，而它说不了 TS。
+ * 两边各算一遍的结局是漂移（「名字后面 Lv.3、详情页 Lv.4」），
+ * 那种不一致比没有等级更糟（用户不知道信哪个）。
+ *
+ * ⇒ 前端只**显示**，不计算。
+ */
+export type GrowthInfo = {
+  /** 攒了多少条记忆 —— ⚠️ 必须显示（裸给 Lv 会被读成评价，带条数才是事实） */
+  count: number;
+  /** 当前等级（0 = 还没到 Lv.1） */
+  level: number;
+  /** 当前等级的门槛（已达标的那条线） */
+  currentFloor: number;
+  /** 下一级的门槛 */
+  nextFloor: number;
+  /** 0~1 的进度 */
+  progress: number;
+  /** 还差多少条升级 */
+  remaining: number;
+};
+
 export interface Commands {
   /** 骨架探针：验证 IPC 链路 */
   greet: {
     args: { name: string };
     result: string;
-  };
-  /**
+  };  /**
    * 应用版本号 —— **App manager 的基础能力**（管家工作台工具面第一项）。
    *
    * 现在住在哪：管理"legion 应用本身"的那个 manager（`lib/managers/app.ts`）。
@@ -1293,8 +1321,8 @@ export interface Commands {
    */
   agentGrowth: {
     args: Record<string, never>;
-    /** `count: null` = 不知道。见上表。 */
-    result: { id: string; count: number | null }[];
+    /** `growth: null` = 不知道。见上表。 */
+    result: { id: string; growth: GrowthInfo | null }[];
   };
 
   /**
