@@ -10,8 +10,8 @@
 //! ready.iter().filter_map(|id| mcp.mount(id).ok()).collect()
 //! ```
 //!
-//! 后果：秒表一启动（`registerDemoServers` 里「注册完立刻 start」），
-//! **t1、t2、所有人都拿到秒表工具** —— 哪怕根本没打开过那个工作台 tab。
+//! 后果：秒表一启动（原 `registerDemoServers` 里「注册完立刻 start」，
+//! 2026-11-15 已拆），**t1、t2、所有人都拿到秒表工具** —— 哪怕根本没打开过那个工作台 tab。
 //!
 //! 这违反了两条既有设计：
 //!

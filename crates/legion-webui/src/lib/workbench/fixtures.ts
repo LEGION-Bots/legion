@@ -86,8 +86,10 @@ export const WORKBENCHES: Workbench[] = [
     src: "官方 quickstart get-time · 真 MCP App（server :3001，View 从 ui:// 读）",
     // ⭐ 真 MCP App：走宿主链路（连 server → 握手 → 喂数据），不是内建演示
     mcp: {
-      // ⭐ 连的是 **Rust 注册表里的一个 id**（不再是 url）——
-      //    配置由 `demo-servers.ts` 在启动时灌给 Rust。
+      // ⚠️ **这个 server 现在不再被注册了**（2026-11-15：demo 注册逻辑已拆）。
+      //    ⇒ 开这个工作台 tab 会报「连不上 server」。
+      //    留着不删是因为它是**工作台形态的样本**，不是生产接线；
+      //    目前没有开工作台 tab 的入口（`openTabs` 默认空），碰不到。
       serverId: "demo",
       tool: "get-time",
     },
@@ -100,9 +102,13 @@ export const WORKBENCHES: Workbench[] = [
     //    不需要 npx、不需要网络、不起子进程。
     src: "内置 MCP App · 进程内 server（第一个自研工作台）",
     mcp: {
-      // ⚠️ 这两处必须跟 `demo-servers.ts` 和 `builtin/stopwatch.rs` **逐字一致**：
+      // ⚠️ 这两处必须跟 `builtin/stopwatch.rs` **逐字一致**：
       //    - serverId 对不上 ⇒ 宿主连不到 server
       //    - tool 对不上   ⇒ 找不到工具，工作台打不开
+      //
+      // ⚠️⚠️ **这个 server 现在也不再被注册了**（2026-11-15：stopwatch 注册逻辑已拆）。
+      //    它和 `wb-time` 一起等「工作台形态」那轮重新接线 ——
+      //    到时候先定：内置 / 本地 / 云端 三种 MCP App 怎么区分、怎么管。
       serverId: "stopwatch",
       // ⚠️⚠️ **挂载时喂数据必须用「读」工具，不能用「写」工具**（2026-11-02 踩过）
       //

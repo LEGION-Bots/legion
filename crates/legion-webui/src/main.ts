@@ -83,7 +83,7 @@ async function bootstrap(): Promise<void> {
    * 判据：外部窗口里**不该出现侧栏/聊天** —— 用户要的是看这份文档。
    *
    * ⚠️ 为什么在这里分而不是在 `App.svelte` 里 `{#if}`：
-   * 在 App 里判断的话，那堆 store / 事件接线（`wireEvents` / `registerDemoServers`）
+   * 在 App 里判断的话，那堆 store / 事件接线（`wireEvents` 等）
    * 会照跑一遍 —— 外部 viewer 里全是无用的初始化和副作用。
    */
   const isViewer = window.location.pathname === "/doc";
