@@ -261,6 +261,12 @@ pub fn legion_toolset(deps: ToolDeps) -> ides_core::tool::ToolSet {
         set.add(Arc::new(crate::process_tools::ProcessStopTool::new(Some(
             agent,
         ))));
+        // ⭐ 列出自己的后台任务（issue #495 §五 ① 的验收判据）
+        //
+        // ⚠️ 这个不装的话，「id 丢了」就等于**这个任务再也找不回来了**。
+        set.add(Arc::new(crate::process_tools::ProcessListTool::new(Some(
+            agent,
+        ))));
     }
     // 审计：**只看自己**（agent_id 在构造时绑死）
     set.add(Arc::new(crate::audit_tool::LegionAuditTool::new(&scope)));

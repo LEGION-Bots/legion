@@ -1,6 +1,12 @@
-//! `process_output` 的**执行体**（issue #495 阶段 ③）。
+//! 后台任务的三个 agent 侧工具（issue #495）。
 //!
-//! ## 它解决什么
+//! | 工具 | 干什么 | 阶段 |
+//! |---|---|---|
+//! | `process_output` | 增量取输出（**消费性**，读了就清） | ③ |
+//! | `process_stop` | 停掉任务（整棵进程树） | ④ |
+//! | `process_list` | 列出**自己起的**任务 | ① 的验收判据，补做 |
+//!
+//! ## 先说三个工具共同的那件事：`process_output` 是**消费性**的
 //!
 //! 阶段 ② 让 `bash` 能后台跑，但**输出被丢弃**（那时没有通道）。
 //! 现在把输出接回来：agent 拿 `id` 就能**增量**取走命令说的每一句话。
@@ -29,7 +35,7 @@ use anyhow::Result;
 use async_trait::async_trait;
 use ides_core::tool::{Tool, ToolSpec};
 
-use legion_core::processes::{self, ProcessId};
+use legion_core::processes::{self, ProcessId, ProcessRow};
 
 use crate::tools::platform_spec;
 
@@ -240,6 +246,149 @@ impl Tool for ProcessStopTool {
             "name": stopped.name,
             "changed": []
         });
+
+        Ok(out.to_string())
+    }
+}
+
+/// 列出**你自己起的**后台任务。
+///
+/// ## 它补的是一个「验收判据没兑现」的洞
+///
+/// issue #495 §五 ① 的验收判据原文就是「`process_list` 能看到它」，但这个
+/// 工具一直没做：`processes::list()` 阶段 ① 就写好了，而 toolset 里只声明了
+/// `process_output`（③）和 `process_stop`（④）—— 它漏在两头中间。
+///
+/// ⇒ 实际后果：agent 起了后台任务拿到 id，**id 一丢就再也找不回来**
+/// （上下文压缩、跨 turn、自己忘了）。而结束通知是**结束之后**才发一条，
+/// 进程还活着的那段时间里 agent 完全是盲的，只能靠记性。
+///
+/// ## ⚠️ 为什么归属过滤必须在**这一层**
+///
+/// [`legion_core::processes::list`] 是**中性**的 —— 它不认识「谁在问」
+/// （它的文档注释明写「不给 agent 的 `process_list` 直接转发」）。
+/// 直接把结果转给 agent ⇒ t2 能看到 t1 在跑什么。
+///
+/// 所以过滤在这里做，和另外两个工具同一道门：**只看得到自己起的**。
+///
+/// ## ⚠️ 它返回的不是输出
+///
+/// 输出走 [`ProcessOutputTool`]（消费性）。这里只回答「有什么在跑」。
+pub struct ProcessListTool {
+    /// ⭐ 谁在用这个工具（构造时绑死，**结构上看不到别人的任务**）
+    agent: Option<String>,
+}
+
+impl ProcessListTool {
+    pub fn new(agent: Option<impl Into<String>>) -> Self {
+        Self {
+            agent: agent.map(Into::into),
+        }
+    }
+
+    /// 表里的一行 → agent 看的 JSON。
+    ///
+    /// ⚠️ `status` 是**对账后**的（`processes::list` 内部会 reconcile）——
+    /// agent 看到的「还在跑没」必须是此刻的事实。
+    fn row_json(row: &ProcessRow) -> serde_json::Value {
+        // ⚠️ `row` 是**引用** —— `String` / `Option<String>` 字段必须 clone，
+        //    直接写 `row.name` 是「move out of borrow」（E0507）。
+        serde_json::json!({
+            "id": row.id.as_str(),
+            "name": row.name.clone(),
+            // ⚠️ 给**完整**命令行：id 丢了的时候，命令是重新认领这个任务的最强线索。
+            //    `name` 只是首行（给 UI 一行显示用）。
+            "command": row.command.clone(),
+            "kind": row.kind,
+            "kindLabel": row.kind.label(),
+            "status": row.status.clone(),
+            "statusLabel": row.status.label(),
+            "pid": row.pid,
+            "cwd": row.cwd.clone(),
+            "startedAt": row.started_at.clone(),
+            "endedAt": row.ended_at.clone(),
+            // ⭐ 软观测：「还在正常干活」只能靠这个推，status 只回答「活着没」
+            "lastOutputAt": row.last_output_at.clone(),
+        })
+    }
+}
+
+#[async_trait]
+impl Tool for ProcessListTool {
+    fn spec(&self) -> ToolSpec {
+        platform_spec("process_list")
+    }
+
+    async fn call(&self, arguments: &str) -> Result<String> {
+        let args: serde_json::Value = if arguments.trim().is_empty() {
+            serde_json::json!({})
+        } else {
+            serde_json::from_str(arguments)
+                .map_err(|e| anyhow::anyhow!("参数不是合法 JSON：{e}（收到：{arguments}）"))?
+        };
+
+        // 默认只列**还在跑**的：结束那一刻通知会自己送到，不用专门来看。
+        let include_finished = args
+            .get("includeFinished")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+
+        // ⚠️ 没有 agent 身份（测试/探针路径）时**一律拒绝** ——
+        //    不拒绝就等于「谁都能看全表」，那是隔离的洞。
+        let Some(agent) = self.agent.as_deref() else {
+            return Ok(no_agent_envelope());
+        };
+
+        // ── ① 归属过滤（⚠️ 在**这一层**做，`list()` 是中性的）──
+        let mut mine: Vec<ProcessRow> = processes::list()
+            .into_iter()
+            .filter(|r| r.agent == agent)
+            .collect();
+
+        let finished_n = mine.iter().filter(|r| r.status.is_terminal()).count();
+        if !include_finished {
+            mine.retain(|r| !r.status.is_terminal());
+        }
+
+        // 新的在前。
+        // ⚠️ `started_at` 是 RFC3339 —— 同时区下按字符串倒序就是按时间倒序
+        //    （同一个进程里生成的，时区必然一致）。
+        mine.sort_by(|a, b| b.started_at.cmp(&a.started_at));
+
+        let running = mine.iter().filter(|r| !r.status.is_terminal()).count();
+        let is_empty = mine.is_empty();
+        let tasks: Vec<_> = mine.iter().map(Self::row_json).collect();
+
+        let mut out = serde_json::json!({
+            "count": tasks.len(),
+            "runningCount": running,
+            "tasks": tasks,
+            "changed": []
+        });
+
+        let obj = out.as_object_mut().expect("刚构造的是 object");
+
+        // ⚠️ 藏了东西就**说出来** —— 静默丢掉「还有 N 个已结束的」是这里最容易犯的错
+        if !include_finished && finished_n > 0 {
+            obj.insert("finishedHidden".to_string(), serde_json::json!(finished_n));
+            obj.insert(
+                "hint".to_string(),
+                serde_json::json!(format!(
+                    "还有 {finished_n} 个**已结束**的任务没列出来 —— \
+                     想看退出码 / 找回刚跑完的 id，传 includeFinished: true。"
+                )),
+            );
+        }
+
+        // 空表时说一句「怎么起一个」—— 这个工具多半就是用来发现「原来还能后台跑」的
+        if is_empty && (include_finished || finished_n == 0) {
+            obj.insert(
+                "note".to_string(),
+                serde_json::json!(
+                    "你现在没有后台任务在跑。要起一个：`bash` 传 `background: true`。"
+                ),
+            );
+        }
 
         Ok(out.to_string())
     }

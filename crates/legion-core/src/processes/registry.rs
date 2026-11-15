@@ -554,7 +554,8 @@ fn reap_locked(t: &mut Vec<Entry>) {
 ///
 /// ⚠️ **不给 agent 的 `process_list` 直接转发** —— agent 看到的应该**只有
 /// 自己起的**（`agent` 过滤），否则 t2 能看到 t1 在跑什么。
-/// 那一步在阶段 ② 的工具层做，这里保持中性（这里不认识「谁在问」）。
+/// 那一步在**工具层**做（`ProcessListTool`，在 `legion-ides` 的
+/// `process_tools.rs`），这里保持中性（这里不认识「谁在问」）。
 pub fn list() -> Vec<ProcessRow> {
     let (rows, just_finished) = {
         let mut t = lock();

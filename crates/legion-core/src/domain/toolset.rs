@@ -372,6 +372,38 @@ impl PlatformToolset {
             visibility: None,
         });
 
+        // ⭐ 列出自己的后台任务（issue #495 §五 ① 的验收判据）
+        //
+        // ⚠️ 这个工具是「验收判据漏掉的」—— ① 的判据原文就是
+        //    「`process_list` 能看到它」，但当时只做了表、没做工具。
+        //    没有它：agent 的 id 一丢（上下文压缩 / 跨 turn）就找不回来了。
+        tools.push(ToolDescriptor {
+            icons: vec![],
+            name: "process_list".to_string(),
+            description: Some(
+                "列出**你自己起的**后台任务 —— 「我还有什么在跑」有答案了。\n\
+                 \n\
+                 · 默认只列**还在跑**的；`includeFinished: true` 连已结束的一起列（想确认退出码时用）\n\
+                 · 拿到 `id` 就能用 `process_output` 取输出、`process_stop` 停掉\n\
+                 · 空列表 ⇒ `count: 0` 加一句 note（不是出错）\n\
+                 \n\
+                 ⚠️ 只看得到**你自己起的** —— 别人的任务对你完全不存在。"
+                    .to_string(),
+            ),
+            input_schema: Some(serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "includeFinished": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "连已结束的任务一起列（看退出码 / 找回刚跑完的 id 时用）"
+                    }
+                }
+            })),
+            ui_resource: None,
+            visibility: None,
+        });
+
         Self::new(tools)
     }
     pub fn tools(&self) -> &[ToolDescriptor] {
