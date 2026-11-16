@@ -35,6 +35,105 @@ use legion_ides::IdesAgentHost;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
 
+// ============ ⭐ 凭据源装配：dev / release 的差别**只在这一处** ============
+//
+// ## ⚠️⚠️ 为什么是两个同名函数，而不是一个 `if`（issue #486 的整个重点）
+//
+// | 写法 | release 二进制里 `FakeAccount` | 能不能绕过 |
+// |---|---|---|
+// | `if cfg!(dev) { .. } else { .. }` | **还在**（两个分支都编译） | ✅ 能 |
+// | `#[cfg(dev)]` / `#[cfg(not(dev))]` 两份 | **不存在**（整块没参与编译） | ❌ 不能 |
+//
+// 判据：**`cfg!(..)` 是运行期取一个布尔值，`#[cfg(..)]` 是编译期删代码。**
+// 要「那个能力在产物里不存在」，只能用后者。
+//
+// ## ⚠️ 为什么判据是 `dev` 而不是 `debug_assertions`
+//
+// 2026-11-06 实测：`tauri build --debug` 打出来的包 `dev=false` 但
+// `debug_assertions=true`。用 `debug_assertions` 会把「给用户调试的 debug 包」
+// 误判成开发态 ⇒ 去读一个在用户机器上不存在的源码路径。
+//
+// `cfg(dev)` 由 `tauri-build` 设（`tauri-build/src/lib.rs:714` 的
+// `cfg_alias("dev", is_dev())`，底层读 tauri crate 传出的 `DEP_TAURI_DEV`），
+// 它才真正区分「tauri dev / tauri build --debug / tauri build」。
+//
+// （tauri 自己在 `tauri/src/lib.rs:360` 也用了 `#[cfg(dev)]` —— 属性位置可用，
+//   不是只能用在 `cfg!()` 宏里。）
+
+/// **dev**：从仓库根的 `.env` 读 —— 出门在外没有 dgc dev server 时的唯一活路。
+///
+/// ⚠️ 这个函数**只在 dev 编译**。release 产物里搜不到它，也就搜不到 `dotenvy`。
+#[cfg(dev)]
+fn build_credential_source(
+    credentials_env: std::path::PathBuf,
+) -> Result<Arc<dyn legion_core::CredentialSource>, String> {
+    let exists = credentials_env.exists();
+    if !exists {
+        // ⚠️ **一定要吭声**，不能静默：
+        //   没 `.env` ⇒ 没 LLM 凭据 ⇒ agent 能建但一发消息就报错。
+        //   而用户看到的只是「点了没反应」—— 那条日志是他唯一的线索。
+        eprintln!(
+            "[legion] ⚠️ 没找到凭据文件：{} —— agent 能建起来，但一发消息就会报没凭据。\n\
+             \
+             打包版把它放 ~/.legion/.env（跟 secrets/ 同层）；\n\
+             dev 读仓库根那个。",
+            credentials_env.display()
+        );
+    }
+    Ok(Arc::new(legion_ides::FakeAccount::from_file(
+        &credentials_env,
+    )))
+}
+
+/// **release**：只有 dgc 一条路 —— 没登录就**构造失败**，不是静默降级。
+///
+/// ⚠️ 这条「构造失败」就是 issue #486 要的那个保证的落点：
+///
+/// ```text
+/// release 没有 FakeAccount ⇒ 没登录就拿不到凭据 ⇒ agent 起不来
+/// ```
+///
+/// 「不登录不能用」是**结构结果**，不是一条 `if !logged_in { return Err }` ——
+/// 不依赖「记得检查」。
+///
+/// ## ⚠️ 为什么先判 `is_signed_in` 而不是直接用
+///
+/// `from_env()` 成功**只代表有 `DGC_BASE_URL`**，不代表登录过。
+/// 不判的话 `DgcAccount` 会构造成功，然后第一次发消息才静默报 NotAvailable ——
+/// 用户看到的又是「点了没反应」。这里提前拦，报错能说清是「没登录」。
+#[cfg(not(dev))]
+fn build_credential_source(
+    _credentials_env: std::path::PathBuf,
+) -> Result<Arc<dyn legion_core::CredentialSource>, String> {
+    use legion_ides::dgc_account::DgcAccount;
+
+    let dgc = DgcAccount::from_env().map_err(|e| {
+        // ⚠️ 走到这里有两种可能，错误文案要能区分（用户分不清就是我们的错）：
+        //
+        // | 可能 | 该谁修 |
+        // |---|---|
+        // | **构建配置缺失**（打 release 包时没注 `DGC_BASE_URL`） | 我们（CI / 打包脚本） |
+        // | **用户环境异常**（路径权限导致读不到） | 用户（但极少见） |
+        //
+        // 实际几乎总是前者：`DgcAccount::from_env()` 现在会**先**看运行期 env，
+        // 没才落到 `option_env!` 焊进二进制的那个值。两个都没有 ⇒ 包本身就打错了。
+        //
+        // ⇒ 文案必须说「这是构建配置缺失，不是你的操作问题」，否则用户会去
+        //    重装、重启、查网络 —— 而真正的修法在打包机上。
+        format!(
+            "legion 未配置 DGC 服务地址（{e}）。\n\
+             这是**构建配置缺失**，不是你的操作问题：\n\
+             release 包必须在构建时注入 DGC_BASE_URL（见 dgc_account::resolve_base_url）。"
+        )
+    })?;
+
+    if !dgc.is_signed_in() {
+        return Err("未登录。legion 需要登录后才能使用 —— 请先登录 DGC 账号。".to_string());
+    }
+
+    Ok(Arc::new(dgc))
+}
+
 /// IPC 事件名 —— **必须跟前端 `contract.ts` 里的字符串一致**。
 ///
 /// ⚠️ 两个地方各写一份是没办法（Rust 和 TS 不共享常量），
@@ -262,38 +361,20 @@ impl AgentService {
         mcp_dir: std::path::PathBuf,
         credentials_env: std::path::PathBuf,
     ) -> Result<Self, String> {
-        // ⚠️⚠️ **开发期临时用 `FakeAccount`（读 `.env`）** —— 上线前必须换掉。
+        // ⭐ 凭据源由 [`build_credential_source`] 按**编译期**决定 —— 看那个函数的文档。
         //
-        // 上游 `account.rs` 写得很清楚：
-        //   「`FakeAccount` 是本 crate **唯一** import `dotenvy` 的类型。
-        //     生产环境里根本不会构造 `FakeAccount` ⇒ 那段代码不可能被执行。」
-        //
-        // ⇒ **壳里出现 `FakeAccount` 就等于破了那个保证。**
-        //    这是当前唯一的「生产不该有」的东西，等 `DgcAccount`（云登录）接上就换。
-        //    TODO(上线前): 换成 `DgcAccount`，并让这里的 `FakeAccount` 编译不过。
+        // ⚠️ 这一行**不再出现 `FakeAccount`**。issue #486 的验收判据是
+        //    「release 产物里搜不到 `FakeAccount` 的可达路径」，
+        //    所以只要这里还写着那个名字，release 里就有一条静态路径过去。
+        //    现在它只活在 dev 那个函数体里。
         //
         // ## ⭐ 读哪个 `.env` 由调用方决定（issue #30）
         //
         // 以前这里写的是 `FakeAccount::new()` —— 它用 **`CARGO_MANIFEST_DIR`**
         // 往上找 `.env`。那是**构建机上的绝对路径**，dmg 装到别人机器上不存在。
-        // 现在路径从外面传进来（`roots.credentials_env(cfg!(dev))`）。
-        //
-        // ⚠️ **`cfg!(dev)` 的判定在 `main.rs`**，不在这个函数里 ——
-        //    因为这里拿不到 `Roots`，而且「我是哪种构建」是壳的事。
-        let exists = credentials_env.exists();
-        let account = Arc::new(legion_ides::FakeAccount::from_file(&credentials_env));
-        if !exists {
-            // ⚠️ **一定要吭声**，不能静默：
-            //   没 `.env` ⇒ 没 LLM 凭据 ⇒ agent 能建但一发消息就报错。
-            //   而用户看到的只是「点了没反应」—— 那条日志是他唯一的线索。
-            eprintln!(
-                "[legion] ⚠️ 没找到凭据文件：{} —— agent 能建起来，但一发消息就会报没凭据。\n\
-                 \
-                 打包版把它放 ~/.legion/.env（跟 secrets/ 同层）；\n\
-                 dev 读仓库根那个。",
-                credentials_env.display()
-            );
-        }
+        // 现在路径从外面传进来（`roots.credentials_env(cfg!(dev))`），
+        // 而且只有 dev 那个函数体才用它。
+        let account = build_credential_source(credentials_env)?;
 
         // ⚠️ caller 要**造一份、用两处**（执行通道 + 挂载源），所以先绑出来。
         //    直接 `Arc::new(...)` 内联会让 `mcp` 被 move 走、第二处拿不到。

@@ -307,18 +307,77 @@ pub struct DgcAccount {
     session_path: PathBuf,
 }
 
-impl DgcAccount {
-    /// 生产构造：地址从 `DGC_BASE_URL`，会话在 `~/.legion/session.toml`。
-    pub fn from_env() -> DgcResult<Self> {
-        let Ok(base) = std::env::var(BASE_URL_ENV) else {
-            return Err(DgcError::NoBaseUrl);
-        };
-        let base = base.trim();
-        if base.is_empty() {
-            return Err(DgcError::NoBaseUrl);
+/// **编译期注入的账户服务地址**（release 包自带）。
+///
+/// ## ⭐ 为什么需要它（issue #486 的最后一个缺口）
+///
+/// release 包发给用户时不带环境变量 —— 用户机器上没人会替他 `export DGC_BASE_URL`。
+/// 只靠 `std::env::var` 的话，**每一个打包出去的 release 都启动即死**。
+///
+/// 而这个地址不是密钥：它是公开的服务端点（用户随便 curl 一下就知道）。
+/// 焊进二进制没有保密问题，恰恰相反 —— 焊进去才能「双击就能用」。
+///
+/// ## ⚠️ 优先级在 [`resolve_base_url`]，别单独用这个常量
+const COMPILED_BASE_URL: Option<&str> = option_env!("DGC_BASE_URL");
+
+/// 解析账户服务地址 —— **两级，运行期优先**。
+///
+/// ```text
+/// ① std::env::var("DGC_BASE_URL")   ← dev / 排障：随时能改，不重编
+/// ② option_env!("DGC_BASE_URL")     ← release：构建时从 secrets 焊进来
+/// ③ 都没有 → NoBaseUrl               ← 明确报错，绝不给默认值
+/// ```
+///
+/// ## ⚠️ 为什么运行期优先而不是编译期优先
+///
+/// 编译期优先的话，`tauri build --release` 打出来的包**永远**只能连构建时那个地址。
+/// 用户想连自己的服务器？无解。我们想远程排查？无解。
+///
+/// 反过来，运行期没有时自动落到编译期那个值 —— 恰恰就是 release 包在用户机器上的情形。
+/// 两种场景都照顾到了，而且**不需要判断自己是哪个构建**（`legion-ides` 根本不知道
+/// tauri 的 `cfg(dev)`，它也不该知道）。
+///
+/// ## ⚠️ 空串和纯空白算「没配」
+///
+/// `.env` 里写了 `DGC_BASE_URL=` 是很常见的事故（复制模板忘了填）。
+/// 把它当成「配了一个空地址」的话，ureq 会报一个跟真实原因完全无关的错。
+fn resolve_base_url() -> DgcResult<String> {
+    // ① 运行期（可覆盖，用于 dev / 排障）
+    if let Ok(raw) = std::env::var(BASE_URL_ENV) {
+        if let Some(v) = normalize_base_url(&raw) {
+            return Ok(v);
         }
+    }
+
+    // ② 编译期（release 包自带）
+    if let Some(v) = COMPILED_BASE_URL.and_then(normalize_base_url) {
+        return Ok(v);
+    }
+
+    // ③ ⚠️ 不默认到任何地址 —— dev 请求会静默打到生产。
+    Err(DgcError::NoBaseUrl)
+}
+
+/// 修边：去首尾空白 + 去尾部 `/`。
+///
+/// ⚠️ 去尾部 `/` 是**防双斜杠**，不是「顺手规范化」：
+/// `http://host/` + `/v1/auth/login` 会拼出 `http://host//v1/auth/login`，
+/// 有的服务端网关会把它当另一个路径 404。
+/// （跟 `LlmUpstream::new` 削 `/v1` 是同一条判据：让构造函数负责，
+///   比让每个调用方记得强。）
+fn normalize_base_url(raw: &str) -> Option<String> {
+    let t = raw.trim();
+    if t.is_empty() {
+        return None;
+    }
+    Some(t.trim_end_matches('/').to_string())
+}
+
+impl DgcAccount {
+    /// 生产构造：地址见 [`resolve_base_url`]，会话在 `~/.legion/session.toml`。
+    pub fn from_env() -> DgcResult<Self> {
         Ok(Self {
-            base_url: base.trim_end_matches('/').to_string(),
+            base_url: resolve_base_url()?,
             transport: Arc::new(UreqTransport),
             session_path: default_session_path(),
         })
@@ -1318,9 +1377,55 @@ mod tests {
     fn 没配_base_url_时报_no_base_url_而不是默认打到某个地址() {
         // ⚠️ 默认一个地址是危险的：dev 请求会静默打到生产。
         std::env::remove_var(BASE_URL_ENV);
+
+        // ⚠️ 2026-11-16：加了编译期注入（`COMPILED_BASE_URL`）之后，这条测试有个前提 ——
+        //    「构建这个 crate 的时候也没人从环境里注入过」。
+        //    在 CI / 干净机器上成立；在一个 `export DGC_BASE_URL=...` 过的 shell 里跑
+        //    `cargo test` 就不成立。
+        //
+        //    **不静默跳过** —— 那样这条测试会变成一个永远绿的装饰。
+        //    说出来：「这次没验到」，而不是「验过了，通过」。
+        if COMPILED_BASE_URL.and_then(normalize_base_url).is_some() {
+            eprintln!(
+                "⚠️ 构建时注入了 DGC_BASE_URL ⇒ 本次运行验不到「都没配」这条。\
+                 \n   想验就在干净的 shell 里重跑（`env -u DGC_BASE_URL cargo test`）。"
+            );
+            return;
+        }
+
         // ⚠️ 用 `matches!` 不用 `unwrap_err()` —— `unwrap_err` 要求 `T: Debug`，
         //    而 `DgcAccount` 故意不实现 `Debug`（里面装着 transport，Debug 出来没意义）。
         assert!(matches!(DgcAccount::from_env(), Err(DgcError::NoBaseUrl)));
+    }
+
+    // ── 地址解析（issue #486）─────────────────────────────
+
+    #[test]
+    fn 空串和纯空白算没配_不是配了一个空地址() {
+        // `.env` 里写 `DGC_BASE_URL=`（复制模板忘了填）是很常见的事故。
+        // 把它当「配了个空地址」的话，ureq 会报一个跟真实原因完全无关的错。
+        assert_eq!(normalize_base_url(""), None);
+        assert_eq!(normalize_base_url("   "), None);
+        assert_eq!(normalize_base_url("\t\n "), None);
+    }
+
+    #[test]
+    fn 尾部斜杠会被削掉_防双斜杠() {
+        // `http://host/` + `/v1/auth/login` = `http://host//v1/auth/login`
+        // 有的网关会把它当另一个路径 404。
+        assert_eq!(
+            normalize_base_url("http://127.0.0.1:8100/"),
+            Some("http://127.0.0.1:8100".into())
+        );
+        assert_eq!(
+            normalize_base_url("http://127.0.0.1:8100///"),
+            Some("http://127.0.0.1:8100".into())
+        );
+        // 首尾空白也算事故（`.env` 里手滑打空格很常见）
+        assert_eq!(
+            normalize_base_url("  http://dgc.test/  "),
+            Some("http://dgc.test".into())
+        );
     }
 
     #[test]
