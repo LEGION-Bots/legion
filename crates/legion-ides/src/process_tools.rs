@@ -153,6 +153,27 @@ impl Tool for ProcessOutputTool {
             );
         }
 
+        // ⭐ **还在跑 ⇒ 提醒它别轮询**（煊 11-16）
+        //
+        // 这个时机是**最准的**：agent 调 `process_output` 的那一刻，
+        // 就是它拿这个工具当「sleep 完再查一次」用。参数描述它可能不读，
+        // 但这是它**正在做的事**的返回值 —— 一定会读。
+        //
+        // ⚠️ 讲机制而不是下禁令：LLM 的训练先验里「起个任务 → sleep → 再查」
+        //    太常见了（其它 agent 工具的示例里全是这么写的），光说「别 sleep」
+        //    它照睡。得说清「通知要等这轮结束才进来」这个**本平台特有的机制**。
+        if !row.status.is_terminal() {
+            let obj = out.as_object_mut().expect("刚构造的是 object");
+            obj.insert(
+                "hint".to_string(),
+                serde_json::json!(
+                    "任务还在跑。⭐ **它跑完会主动通知你，别用 `sleep` 轮询**：\
+                     通知走队列、**要等这一轮结束才进来** —— 你 sleep 多久它都不会来，只是白占时间。\
+                     去做别的事、把这轮正常结束，通知会把你叫醒。"
+                ),
+            );
+        }
+
         Ok(out.to_string())
     }
 }
