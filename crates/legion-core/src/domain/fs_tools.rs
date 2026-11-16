@@ -212,16 +212,17 @@ fn bash() -> ToolDescriptor {
 
 · 跑构建 / 测试 / git / 包管理器 —— 任何「要调用外部程序」的场合
 · 看目录结构（`ls` / `find` / `tree`）；管道组合（`grep` / `awk` / `sort` 这些 `read` 做不到的）
-· ⚠️ 这是**逃生舱不是主路**：读文件用 `read`（有分页）、写文件用 `write`（会告诉你覆盖了什么）、改几行用 `edit`
-· 理由是 bash 的输出是一坨 stdout 没有结构 —— 你没法知道「命中了几处」「改了哪个字段」，只能从文本里猜
-· ⚠️ `rm -rf *` / `git clean -fdx` / `npm init` **都打在你的家里**，不误伤 legion 本体或别人的房间；但**这不是沙箱**，你仍可 `cd /` —— **别去**，真想碰家外面的东西先问用户
-· ⚠️ **退出码非 0 不是工具失败** —— `grep` 没匹配到 = 1 是**正常结果**，`error` 不会出现，你得自己看 `exitCode` 判断
-· 真正的工具失败只有：超时 / 起不了进程 / cwd 不存在
-· ⭐ **返回里有 `shellHint`** —— 它告诉你这条命令实际由哪个 shell 跑（`bash (/bin/bash)` / `pwsh` / `cmd` …）。
-  **写命令前先看它**：`bash` / `zsh` 写 `export FOO=1`、`cmd` 写 `set FOO=1`、`pwsh` 写 `$env:FOO=1`；
-  管道和引号规则也不同。**别假设是 bash** —— 三个平台的默认值不一样，而且用户可能覆盖。
-· ⭐ **长任务用 `background: true`** —— 后台跑、立刻回 `id`+`pid`，不阻塞这一轮。
-  ⚠️ 看不到输出，也不受 `timeout_secs` 管；要停掉它用 `process_stop`。
+· ⚠️ 逃生舱不是主路：读用 `read`、写用 `write`、改几行用 `edit`（bash 的 stdout 没结构，你只能从文本猜）
+· ⚠️ `rm -rf *` / `git clean -fdx` 打在**你的家里**，不误伤别人；但这**不是沙箱**（你能 `cd /`）—— 别去，要碰家外面先问用户
+· ⚠️ **退出码非 0 不是工具失败**（`grep` 没匹配到 = 1 是正常结果）—— 自己看 `exitCode`；真正的失败只有超时 / 起不了进程 / cwd 不存在
+· ⭐ **`shellHint` 说这条命令实际用哪个 shell 跑** —— 写命令前先看它（`bash`/`zsh` 写 `export FOO=1`、
+  `cmd` 写 `set FOO=1`、`pwsh` 写 `$env:FOO=1`；管道和引号规则也不同）。**别假设是 bash**，用户可能覆盖。
+· ⭐⭐ **长任务用 `background: true`**：立刻回 `id`+`pid`，不阻塞这一轮；
+  **它跑完，平台会主动发一条消息插回对话**（带 id、耗时，不用你问）。
+  ⚠️ **别用 `sleep` 去等它**（前台 sleep 或后台轮询都一样）：那条通知走队列，
+  **要等这一轮结束才进来** ⇒ 只要你不结束这轮，睡多久它都不会进来。
+  正确做法：起完就去干别的、把这轮正常结束，通知会把你叫醒。
+  输出用 `process_output` 增量取，停掉用 `process_stop`；不受 `timeout_secs` 管。
 · ⚠️ `timeout_secs` 别给超大值；`stdout` 截断到 32KB"#
                 .to_string(),
         ),
@@ -245,7 +246,7 @@ fn bash() -> ToolDescriptor {
                 "background": {
                     "type": "boolean",
                     "default": false,
-                    "description": "⭐ 起在后台、立刻返回 handle（id + pid），不阻塞当前轮。\n长任务（dev server / build / watch）用这个。⚠️ 后台模式看不到输出，也不受 timeout_secs 约束。"
+                    "description": "⭐ 起在后台、立刻返回 handle（id + pid），不阻塞当前轮。\n长任务（dev server / build / watch）用这个。\n⭐ **它跑完会自动通知你**（一条带 id 和耗时的消息插回对话）—— **别用 `sleep` 轮询**：\n通知要等这一轮结束才进来，在 turn 里 sleep 等它结构上就等不到，是白等。\n输出用 `process_output` 增量取，不受 `timeout_secs` 约束。"
                 }
             },
             "required": ["command"]

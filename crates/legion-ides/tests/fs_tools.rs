@@ -3372,3 +3372,115 @@ async fn bash_without_agent_identity_does_not_inject() {
         "⚠️ 没有 agent 身份却注入了（出现在 stderr）：{out}"
     );
 }
+
+// ─────────────────────────────────────────────────────────────────────────
+// 「别用 sleep 等后台任务」—— 两条 hint 的闸门（煊 11-16 提出）
+// ─────────────────────────────────────────────────────────────────────────
+//
+// # 为什么钉在 hint 上，而不是工具描述上
+//
+// 煊的原话：**「参数不读，但 tool result 的 hint 他肯定会注意」**。
+//
+// 实测也是这样：agent 拿到 `id` 之后，默认反应是 `sleep` 一下再回来取输出
+// —— 因为训练数据里其它 agent 工具的后台任务全是这么等的。它不会去重读
+// `bash` 的参数描述，但**自己刚拿到的返回值**它一定会看。
+//
+// 而那个 sleep **结构上等不到**：通知走 `submit()` 排队，要等这一轮结束
+// 才进来。在 turn 里 sleep 等它，永远白等。
+//
+// ⇒ 光在 desc 里写不够（desc 是常驻成本，也只能写薄薄几句），
+//    必须在**它正在做这件事的当下**说。
+
+/// ⭐ **后台信封必须告诉 agent「跑完会通知你、别 sleep 等」**。
+///
+/// ⚠️ 还钉了**顺序**：重点必须先出现。agent 读信封时注意力递减，
+/// 把「会通知你」放在「输出用 process_output 取」后面，等于没说。
+#[tokio::test]
+async fn bash_background_note_says_it_will_be_notified() {
+    let (_d, scope) = setup();
+    let out = call(
+        &bash_with_agent(scope, "test-agent"),
+        serde_json::json!({ "command": "sleep 30", "background": true }),
+    )
+    .await;
+
+    let note = out["hint"].as_str().unwrap_or("");
+    assert!(
+        !note.is_empty(),
+        "后台信封没有 `hint` —— agent 拿到 id 之后没有任何指引，\
+         只会按训练先验去 sleep 等一个结构上等不到的通知：{out}"
+    );
+    assert!(
+        note.contains("通知"),
+        "note 里没提「通知」—— 通知链路（#495 阶段 ④）是装着的，\
+         但 agent 读不到就等于没有，它只会 sleep 去等一个结构上等不到的东西。note 是：{note}"
+    );
+    assert!(
+        note.contains("sleep"),
+        "note 里没提 `sleep` —— 只说「会通知」不够，得把 agent 的默认反应\
+         （sleep 完再查一次）明确否掉。note 是：{note}"
+    );
+
+    // ⚠️ 顺序：先讲「会通知你」，再提「输出怎么取」
+    let pos_notice = note.find("通知").expect("上面刚断言过");
+    let pos_output = note.find("process_output").expect("note 该说清输出怎么取");
+    assert!(
+        pos_notice < pos_output,
+        "「会通知你」排在了「输出用 process_output 取」后面 —— \
+         顺序就是重点（注意力递减），最重要的话必须最先读到。note 是：{note}"
+    );
+
+    if let Some(id) = out["id"].as_str() {
+        stop_by_id(id);
+    }
+}
+
+/// ⭐ **任务还在跑时调 `process_output`，信封要泼一盆冷水**。
+///
+/// 这个时机最准：agent 调这个工具的那一刻，就是它拿它当「sleep 完再查一次」用。
+#[tokio::test]
+async fn process_output_hints_against_polling_while_still_running() {
+    let (_d, scope) = setup();
+    let id = start_background_async(scope, "test-agent", "sleep 30").await;
+
+    let out = call(
+        &ProcessOutputTool::new(Some("test-agent")),
+        serde_json::json!({ "id": id }),
+    )
+    .await;
+
+    let hint = out["hint"]
+        .as_str()
+        .unwrap_or_else(|| panic!("任务还在跑，信封就该带 hint（别让它轮询）：{out}"));
+    assert!(
+        hint.contains("通知"),
+        "hint 里没提「通知」—— 得告诉它「跑完会叫你」，否则它只会继续睡。hint 是：{hint}"
+    );
+    assert!(
+        hint.contains("sleep"),
+        "hint 里没提 `sleep` —— 得明确否掉它的默认反应。hint 是：{hint}"
+    );
+
+    stop_by_id(&id);
+}
+
+/// ⚠️ **已经结束了就别再带这条 hint** —— 恒带就是噪音。
+///
+/// 判据用 `outputComplete`（跟 `wait_for_output_envelope` 一致）：
+/// 输出搬完 ⇒ 进程已终态 ⇒ 这时不该再说「还在跑」。
+#[tokio::test]
+async fn process_output_drops_the_polling_hint_once_finished() {
+    let (_d, scope) = setup();
+    let id = start_background_async(scope, "test-agent", "echo done").await;
+
+    let out = wait_for_output_envelope(&id, "test-agent", 5000).await;
+    assert_eq!(
+        out["outputComplete"].as_bool(),
+        Some(true),
+        "5 秒内没搬完输出，这条测试的前提没成立：{out}"
+    );
+    assert!(
+        out.get("hint").is_none() || out["hint"].is_null(),
+        "任务都结束了还在说「还在跑、别轮询」—— 恒带就是噪音：{out}"
+    );
+}
