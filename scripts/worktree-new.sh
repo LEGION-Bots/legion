@@ -15,16 +15,29 @@
 #   ./scripts/worktree-new.sh <branch>                  # 新分支，从 main 拉
 #   ./scripts/worktree-new.sh <branch> --from <base>    # 新分支，从指定 base 拉
 #   ./scripts/worktree-new.sh <branch> --share-target   # 顺带软链 target（省首次编译）
-#   ./scripts/worktree-new.sh <branch> --no-link        # 不软链 node_modules
+#   ./scripts/worktree-new.sh <branch> --link           # 软链 node_modules（默认**不**软链，见下）
 #   ./scripts/worktree-new.sh --list                    # 看现有 worktree
 #   ./scripts/worktree-new.sh --rm <branch>             # 删 worktree（连带分支）
 #   ./scripts/worktree-new.sh --rm <worktree 名>        # 同上，两种名字都认（issue #214）
 #
-# ⚠️ 三个必须知道的代价（都写在输出里，不藏）：
-#   1. 软链的 node_modules 是**共享**的 —— 在 worktree 里跑 npm install 会写主仓。
-#      脚本会比对 package.json + package-lock.json：不一致就**不软链**，让你自己装。
-#   2. --share-target 会让 cargo 加**文件锁** —— 两个 worktree 同时编译会**串行等待**。
-#   3. --share-target 还会让**增量编译失效** —— 来回切分支时反复重编同一批 crate。
+# ⚠️ 两个必须知道的代价（都写在输出里，不藏）：
+#   1. --share-target 会让 cargo 加**文件锁** —— 两个 worktree 同时编译会**串行等待**。
+#   2. --share-target 还会让**增量编译失效** —— 来回切分支时反复重编同一批 crate。
+#
+# ## node_modules：**默认不共享**（煊 2026-11-16 拍板）
+#
+# 早先默认是把主仓的 node_modules 用 junction 共享给每个 worktree（省 500MB / 省安装）。
+# **这个设计退场了**，原因不是「链接有 bug」，是代价**不对称**：
+#
+#   `npm ci` 的语义就是「先清空再装」，而 junction 让那个清空 **落到主仓头上**。
+#   在 worktree 里手滑跑一次 ci ⇒ 主仓 node_modules 被掏空、`.bin` 消失，
+#   四条前端闸门全哑（issue #342）。而 `preinstall` **拦不住** ——
+#   实测它跑的时候 node_modules 已经被删/摘了（详见 src/.../scripts/check-deps.mjs 头注释）。
+#
+# 不共享的代价：每个 worktree +500MB，建的时候多等 ~15s（npm 缓存热时实测 14~18s）。
+# 换来的是：**最坏情况从「主仓被写残」降级成「这个 worktree 重装一次」**。
+#
+# 真需要省那 500MB 仍然可以 `--link`，但那个 ⚠️ 会照旧印出来。
 #
 # ## 跨平台（issue #71）
 #
@@ -271,17 +284,19 @@ fi
 
 # ---------- 参数 ----------
 BRANCH="${1:-}"
-[ -z "$BRANCH" ] && die "用法：$0 <branch> [--from <base>] [--share-target] [--no-link]"
+[ -z "$BRANCH" ] && die "用法：$0 <branch> [--from <base>] [--share-target] [--link]"
 shift
 
 FROM="main"
 SHARE_TARGET=0
-LINK_NODE=1
+# 默认 0 = 不共享 node_modules（煊 2026-11-16 拍板，理由见文件头）
+LINK_NODE=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --from)         FROM="${2:?--from 需要一个 base 分支}"; shift 2 ;;
     --share-target) SHARE_TARGET=1; shift ;;
-    --no-link)      LINK_NODE=0; shift ;;
+    --link)         LINK_NODE=1; shift ;;
+    --no-link)      LINK_NODE=0; shift ;;   # 兼容旧命令（现在是默认值，等于空操作）
     *) die "未知参数：$1" ;;
   esac
 done
@@ -388,6 +403,38 @@ if [ "$LINK_NODE" = 1 ]; then
       warn "${YELLOW}这个分支的 package.json / lock 跟主仓不一致，**不软链**${OFF}"
       say "     （软链会用到主仓的旧依赖，报错位置还跟真因无关，很难查）"
       say "     装依赖：${BLUE}cd $WT_PATH/$WEBUI && npm ci${OFF}"
+    fi
+  fi
+else
+  # ---------- 默认路径：自己装一份 ----------
+  #
+  # 不共享 ⇒ 这个 worktree 需要自己一份 node_modules。
+  # 实测（2026-11-16，Windows / npm 缓存热）：全新目录 npm ci ≈ 14~18s，
+  # 落盘后 500MB 左右。既然只多等十几秒，就顺手装好 ——
+  # 否则每次建完还得记得跑第二条命令（而「忘了装」的表现就是一堆 not recognized）。
+  say ""
+  say "${BLUE}▶ 前端依赖${OFF}"
+
+  if [ ! -f "$WT_PATH/$WEBUI/package-lock.json" ]; then
+    warn "没有 package-lock.json，跳过（需要时手动 npm install）"
+  elif [ -d "$WT_NM" ] && [ ! -L "$WT_NM" ]; then
+    say "${DIM}  已有 node_modules，跳过${OFF}"
+  else
+    say "${DIM}  npm ci（缓存热时约 15s）…${OFF}"
+    if ( cd "$WT_PATH/$WEBUI" && npm ci --no-audit --no-fund >/dev/null 2>&1 ); then
+      # ⚠️ 不只看 exit code：npm 有好几种「exit 0 但没真正装好」的历史形态（#342）。
+      #    判据落在一个具体事实：`node_modules/.bin` 在不在 ——
+      #    它不在，四条前端闸门就全哑（现在至少会报「怎么修」了，见 check-deps.mjs）。
+      if [ -d "$WT_NM/.bin" ]; then
+        ok "依赖已装（$(ls -1 "$WT_NM" 2>/dev/null | wc -l | tr -d ' ') 项，node_modules/.bin 就位）"
+      else
+        warn "npm ci 退了 0，但 node_modules/.bin 没建出来"
+        say "     ${DIM}手动重跑：cd $WT_PATH/$WEBUI && npm ci${OFF}"
+      fi
+    else
+      warn "npm ci 失败（不影响 worktree 本身）"
+      say "     手动装：${BLUE}cd $WT_PATH/$WEBUI && npm ci${OFF}"
+      say "     ${DIM}如果报 EPERM / EBUSY：先停掉其他在跑的 dev server（lightningcss 的 .node 会被锁）${OFF}"
     fi
   fi
 fi
