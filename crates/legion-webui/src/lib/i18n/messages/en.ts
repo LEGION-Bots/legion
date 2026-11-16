@@ -72,6 +72,8 @@ export const en: Messages = {
     unpin: "Unpin",
     /** Sidebar second line when the agent isn't talking (was a bare em-dash) */
     idle: "Idle…",
+    /** Screen-reader label for the `·23` iter counter (issue #582) */
+    iterCount: "iter",
   },
 
   chat: {

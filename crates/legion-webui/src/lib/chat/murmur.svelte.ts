@@ -7,8 +7,23 @@ import { ipc, type AgentStreamEvent, type UnlistenFn } from "$lib/ipc";
  *
  * 两处必须**同一份实现**，否则侧栏和聊天区会对同一轮显示出两句话 ——
  * 用户一眼就看出不一致。
+ *
+ * ## ⚠️ 2026-11-16：这条纪律原来只兑现了一半（issue #582）
+ *
+ * 第一版只在**正文**这条路上对齐：两边都 `clamp(text)`。但 `murmurOf()`
+ * 还有第二个分支 —— **没有正文时退回 thinking 末句**，而侧栏那条路上
+ * 直接 `_ => {}` 丢掉了 `thinkingDelta`。
+ *
+ * 后果不是「慢半拍」，是**整轮不动**：实测全库 assistant 消息 2180 条里
+ * 1572 条（72%）正文为空，其中 1525 条只有 thinking ⇒ 侧栏平均每 3~4 跳
+ * 才换一次；极端样本（`rush#…#10`，19 条 assistant 18 条无正文）整轮
+ * 一个字都没换过。用户从右边看到「它想到第 N+2 跳了」，左边停在最后一跳
+ * 它**开口说话**的时候。
+ *
+ * ⇒ 现在补上第二个分支：`advanceThinking()` —— 正文优先，没有正文才退回
+ *    thinking 末句，判据与 `murmurOf()` 一字不差。
  */
-import { clamp, MURMUR_MAX } from "./trace";
+import { clamp, lastSentence, MURMUR_MAX } from "./trace";
 
 /**
  * **murmur（咕哝）—— 每个 agent 正在说的最新一句话**（issue #414）。
@@ -110,6 +125,23 @@ export type MurmurEntry = {
    * - **点开就消**（`setCurrent()` 里清）
    */
   pending: boolean;
+  /**
+   * 这是**第几跳**（issue #582）。`undefined` = 本轮还没收到过带 `iter` 的事件。
+   *
+   * ## 为什么要它
+   *
+   * murmur 是一句**压扁的文本**，前后两跳可能长得很像（甚至一字不差：
+   * 「先查一下」连跳两次）。光看文字分不出「它在推进」和「它卡住了」。
+   * 有数字就能看出：这一轮跑了 23 跳。
+   *
+   * ## ⚠️ 不自己计数
+   *
+   * `iterStart` / `delta` / `thinkingDelta` 事件**本身就带 `iter: number`**
+   * （`contract.ts:2132/2134/2143`），直接存就行。自己 `++` 一旦漏收一个事件
+   * （热重载断流、窗口重新监听）就会跟右侧聊天区的跳数对不上 —— 而两处
+   * 对不上才是真正贵的（用户只能认为两边都在骗他）。
+   */
+  iter?: number;
 };
 
 const blank = (): MurmurEntry => ({ text: "", streaming: false, pending: false });
@@ -149,6 +181,24 @@ export function createMurmurStore() {
    */
   const iterBuf = new Map<string, string>();
 
+  /**
+   * 每个 agent **当前 iter** 的**思维链**缓冲（issue #582）。
+   *
+   * ## 为什么需要第二份 buffer
+   *
+   * 因为 `murmurOf()` 是**两个分支**：有正文用正文，没正文退回 thinking 末句。
+   * 侧栏原来只实现了第一个分支 ⇒ 72% 的 iter（只有 thinking）根本不推进。
+   * 详见文件头那段。
+   *
+   * ## 为什么不是「一个 buffer 两种写」
+   *
+   * 「正文优先」需要一个**能在任意时刻回答「这个 iter 有过正文吗」**的地方。
+   * 把两者倒进同一个 buffer 就丢了那个信息（只能变成“最后写的是哪个”）。
+   *
+   * ⚠️ 同样**不是** `$state`：它只是算 murmur 的原料，变了不需重渲染。
+   */
+  const thinkBuf = new Map<string, string>();
+
   let unlisten: UnlistenFn | null = null;
 
   /** 改一个 agent 的条目（不存在就建） */
@@ -181,7 +231,7 @@ export function createMurmurStore() {
    * 而且 `ITER_BUFFER_MAX` 兜了上限 ⇒ 每段最多 4096 字符的拼接 +
    * 一次 clamp，跟流式跑多久无关。
    */
-  function advance(id: string, text: string): void {
+  function advance(id: string, text: string, iter: number): void {
     const buf = ((iterBuf.get(id) ?? "") + text).slice(-ITER_BUFFER_MAX);
     iterBuf.set(id, buf);
 
@@ -191,7 +241,54 @@ export function createMurmurStore() {
     // 还是空的（刚开个 iter、只吐了空白）⇒ 保留现状，别写空串进去
     if (!line) return;
 
-    touch(id, { text: line, streaming: true });
+    touch(id, { text: line, streaming: true, iter });
+  }
+
+  /**
+   * ⭐⭐ **思维链回退** —— `murmurOf()` 的第二个分支（issue #582）。
+   *
+   * ## 它修的是什么
+   *
+   * 侧栏原来只认 `delta`（正文）。而实测**72% 的 iter 只有 thinking、没有正文**
+   * （全库 2180 条 assistant 消息里 1572 条正文为空）。
+   *
+   * ⇒ 那些 iter 侧栏**一个字都不会动**。用户看到的是：右边聊天的折叠块已经
+   *   推到第 N+2 跳了，左边停在最后一跳它**开口说话**的时候。
+   *   煊报的「总是延后 2 个 iter 才刷新」就是这个（实测里极端样本是整个 turn
+   *   一个字没换 —— `rush#…#10`：19 条 assistant 18 条无正文）。
+   *
+   * ## 取法必须与 `trace.ts` 的 `murmurOf()` 一字不差
+   *
+   * | `murmurOf(parts)` | 侧栏这里 |
+   * |---|---|
+   * | 有 `text` ⇒ `clamp(拼起来的正文)` | `iterBuf` 非空 ⇒ `clamp(iterBuf)`（在 `advance`） |
+   * | 无 `text` 有 `thinking` ⇒ `lastSentence(thinking)` | `iterBuf` 空 ⇒ `lastSentence(thinkBuf)` |
+   *
+   * ## ⚠️ 为什么是**末句**不是开头
+   *
+   * 思维链是一个**一直在往前写**的流水账。它的开头永远是「用户说 xxx，我要…」，
+   * 一百跳都是那一句 ⇒ 取开头等于永远不变。末句才是「它现在打算干什么」——
+   * `trace.ts` 里 `lastSentence()` 的注释写的就是这个（2026-11-12 定的判据）。
+   *
+   * ## ⚠️ 正文优先是**持续**的，不是「谁后到听谁的」
+   *
+   * 同一个 iter 里有可能先吐 thinking 后吐 text。一旦 `iterBuf` 有东西，
+   * thinking 就不该再把那一行拉回去 —— `murmurOf()` 也是这个口径（有 text 就用 text，
+   * 完全不看 thinking）。
+   */
+  function advanceThinking(id: string, text: string, iter: number): void {
+    const buf = ((thinkBuf.get(id) ?? "") + text).slice(-ITER_BUFFER_MAX);
+    thinkBuf.set(id, buf);
+
+    // ⚠️ 正文优先（跟 `murmurOf()` 同一个判据）
+    if (iterBuf.get(id)) return;
+
+    const line = lastSentence(buf, MURMUR_MAX);
+
+    // 全是空白 / 刚开个 iter ⇒ 保留现状
+    if (!line) return;
+
+    touch(id, { text: line, streaming: true, iter });
   }
 
   /**
@@ -199,9 +296,10 @@ export function createMurmurStore() {
    *
    * | 事件 | 做什么 | 为什么 |
    * |---|---|---|
-   * | `turnStart` | 清 buffer + `streaming = true` | 新一轮从零开始 |
-   * | `iterStart` | **清 buffer** | ⭐ 每个 iter 一条 murmur（跟聊天区折叠块一致） |
-   * | `delta` | 追加 + `clamp` | **只有正文算 murmur** |
+   * | `turnStart` | 清两个 buffer + `streaming = true` | 新一轮从零开始 |
+   * | `iterStart` | **清两个 buffer** + 记 `iter` | ⭐ 每个 iter 一条 murmur（跟聊天区折叠块一致） |
+   * | `delta` | 追正文 + `clamp` | 正文优先（跟 `murmurOf()` 同） |
+   * | `thinkingDelta` | 追思维链 + `lastSentence` | ⭐ 正文没有时才用（issue #582） |
    * | `done` / `error` | `streaming = false` + 视情况置红点 | 一轮结束 |
    *
    * ## ⚠️ `iterStart` 清 buffer 是 2026-11-12 修的那个 bug 的正解
@@ -210,13 +308,21 @@ export function createMurmurStore() {
    * 每个 iter 自己一条 —— 这样 iter 一换，侧栏那句整个换掉，
    * 而不是在旧文本后面接一截（那截会被省略号吃掉）。
    *
-   * ## ⚠️ 为什么 `thinkingDelta` / `toolCall` / `toolResult` 都不算
+   * ## ⚠️ 为什么 `toolCall` / `toolResult` / `iterDone` 不算
    *
    * 煊：「只取正文就好，工具有点噪音了。」
    *
    * 判据：**murmur 回答的是「它在想什么 / 在说什么」，不是「它在做什么」。**
-   * 思维链是它不想让你看见的草稿，工具名是流水账 —— 都不该出现在
-   * 「路过瞄一眼」的那一行里。
+   * 工具名是流水账 —— 不该出现在「路过瞄一眼」的那一行里。
+   *
+   * ## ⚠️ 但 `thinkingDelta` **算**（issue #582，2026-11-16 改）
+   *
+   * 这条跟上面那句「只取正文」不矛盾 —— 它的判据是**与聊天区折叠块对齐**：
+   * `murmurOf()` 在没有正文时**本来就退回 thinking 末句**。
+   * 侧栏不跟，就会出现「右边已经在说话、左边一个字不动」。
+   *
+   * 实测：全库 2180 条 assistant 消息里 1572 条（72%）正文为空
+   * ⇒ 这不是边角情况，是**多数情况**。
    *
    * ## ⚠️ `done` 之后**不清** `text`
    *
@@ -236,6 +342,7 @@ export function createMurmurStore() {
       case "turnStart":
         // ⚠️ 只清缓冲，不清 `text`（见上面那段注释）
         iterBuf.delete(owner);
+        thinkBuf.delete(owner);
         touch(owner, { streaming: true });
         return;
 
@@ -245,13 +352,26 @@ export function createMurmurStore() {
          *
          * ⚠️ 只清 buffer，**不动 `text`** —— 新 iter 可能先跑工具、
          *    一句话都还没说，那时侧栏该继续显示上一句，而不是闪成空白。
-         *    等第一条有内容的 delta 来了自然覆盖。
+         *    等第一条有内容的 delta / thinkingDelta 来了自然覆盖。
+         *
+         * ⚠️ ⭐ **两个 buffer 一起清**：只清一个的话，`iterBuf` 空但 `thinkBuf`
+         *    还留着上一跳的内容 ⇒ 新 iter 的第一段 thinking 会把上一跳的末句
+         *    拼进去，显示出一句**不存在的话**。
+         *
+         * ⚠️ 顺手把 `iter` 记下来 —— 这是跳号的**权威来源**，见 `MurmurEntry.iter`。
          */
         iterBuf.delete(owner);
+        thinkBuf.delete(owner);
+        touch(owner, { iter: e.iter });
         return;
 
       case "delta":
-        advance(owner, e.text);
+        advance(owner, e.text, e.iter);
+        return;
+
+      case "thinkingDelta":
+        // ⭐ 正文优先；这个 iter 没有正文时才顶上来（issue #582）
+        advanceThinking(owner, e.text, e.iter);
         return;
 
       case "done":
@@ -273,7 +393,7 @@ export function createMurmurStore() {
         return;
       }
 
-      // 其余事件（thinkingDelta / toolCall / toolResult / iterDone）
+      // 其余事件（toolCall / toolResult / iterDone）
       // —— **故意什么都不做**，见函数头那张表。
     }
   }
