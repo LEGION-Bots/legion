@@ -186,6 +186,15 @@ struct LegionMeta {
     /// 把 key 塞进 agent 能读的文件。
     #[serde(skip_serializing_if = "Option::is_none", default)]
     model: Option<String>,
+    /// ⭐ **那个模型属于哪个 provider**（#487）。
+    ///
+    /// ⚠️ 跟 `model` 一样只存**引用**（provider 的 id），不存凭据 ——
+    /// base_url / api_key 在 `providers.toml` + `secrets/` 那侧，agent 碰不到。
+    ///
+    /// ⚠️ `None` = **用平台默认 provider**（跟 `model: None` 同理，不编默认值）。
+    /// 老 `legion.toml` 里没有这个键 ⇒ 反序列化成 `None` ⇒ 行为不变。
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    provider: Option<String>,
 }
 
 impl ProfileStore for FsProfileStore {
@@ -229,6 +238,8 @@ impl ProfileStore for FsProfileStore {
             // ⚠️ avatar / model 要在 personality 之前取 —— `meta` 下一行就被 move 掉了
             let avatar = meta.as_ref().and_then(|m| m.avatar.clone());
             let model = meta.as_ref().and_then(|m| m.model.clone());
+            // ⚠️ provider 也要在 `meta` 被 move 掉之前取（同上一行的理由）
+            let provider = meta.as_ref().and_then(|m| m.provider.clone());
             let personality = meta.and_then(|m| m.personality);
 
             // ⭐ 入职日期 = 目录创建时间（**不写进 legion.toml** —— 一个事实只存一处）
@@ -244,6 +255,7 @@ impl ProfileStore for FsProfileStore {
                 personality,
                 avatar,
                 model,
+                provider,
             });
         }
 
@@ -309,6 +321,8 @@ impl ProfileStore for FsProfileStore {
             // ⭐ 新建时不设模型 —— `None` ⇒ 用 agent id 做逻辑名。
             //    **不编默认模型**：那是平台替它决定用什么（同头像的判据）。
             model: None,
+            // ⭐ 同理不编默认 provider —— `None` ⇒ 用平台的。
+            provider: None,
         };
 
         // 昵称必填 ⇒ 这个文件**一定写**（老 profile 没有它是历史包袱，新建的一律有）

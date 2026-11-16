@@ -1,0 +1,74 @@
+# Legion 模型供应商目录（#487）
+#
+# 放在：~/.legion/providers.toml
+#
+# ⚠️⚠️ 这个文件里**没有 key**。
+#     只有 `api_key_secret = "名字"` 这种引用，真值在
+#     ~/.legion/secrets/<名字>（权限 600）。
+#
+#     这样这个文件被误传 / 贴进 issue / 进了备份，
+#     泄漏的只是「你有哪些 provider」，不是 key 本身。
+#
+#     ⚠️ 别把 key 直接写进来 —— 它是配置文件，会被备份、会被贴进对话。
+
+# ── 1. Legion 云端（默认，不用配）─────────────────────────────────
+#
+# 登录后用 `/v1/llm/token` 现换临时 sk。
+# ⚠️ 所以这里**不写 base_url**（它来自 DGC_BASE_URL，打包时注进二进制）
+#    也**不写 api_key_secret**（key 是运行时换的，不落盘）。
+#
+# 不写任何配置时，legion 就是一条这样的默认 —— 下面这段只是写出来给你看。
+
+[[providers]]
+id = "dgc"
+display_name = "Legion 云端"
+kind = "dgc"
+
+
+# ── 2. 自己的网关（BYOK）──────────────────────────────────────────
+#
+# 取消注释即可用。三步：
+#
+#   ① 把 key 存进 secrets（会自动 chmod 600）：
+#        mkdir -p ~/.legion/secrets
+#        printf '%s' 'sk-你的key' > ~/.legion/secrets/magpie-key
+#        chmod 600 ~/.legion/secrets/magpie-key
+#
+#   ② 取消下面这段注释
+#   ③ 重启 legion
+#
+# ⚠️ `id` 只能有字母 / 数字 / `-` / `_` ——
+#    它会被写进每个 agent 的 legion.toml，字符集越窄越不会出事。
+#
+# ⚠️ 改 `id` 等于让所有配了这个 provider 的 agent **回落到平台默认**
+#    （它们的 legion.toml 里存的是旧 id）。建的时候要当回事。
+#
+# ⚠️ `base_url` **不带 /v1**（带了也会被自动削掉，但写对更省事）。
+
+# [[providers]]
+# id = "magpie"
+# display_name = "本地网关"
+# kind = "custom"
+# base_url = "http://127.0.0.1:3425"
+# api_key_secret = "magpie-key"
+
+
+# [[providers]]
+# id = "openai"
+# display_name = "OpenAI"
+# kind = "custom"
+# base_url = "https://api.openai.com"
+# api_key_secret = "openai-key"
+
+
+# ── 3. 怎么让某个 agent 用它 ─────────────────────────────────────
+#
+# 改了 provider 之后，还得告诉 agent 用它的哪个模型：
+#
+#   ~/.legion/profiles/<agent-id>/legion.toml
+#
+#   model    = "gpt-4o"        # 用 /models 返回的 id，不是显示名
+#   provider = "openai"        # ← 就是上面那个 id
+#
+# ⚠️ 两个字段必须**成对**。只写 model 不写 provider ⇒ 用平台默认 provider
+#    的同名模型（不同 provider 必然重名，e.g. gpt-4o 谁都有）。

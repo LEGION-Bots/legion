@@ -2,14 +2,25 @@
 //!
 //! # 为什么单独一层
 //!
-//! 同一个问题「`api_key` / `base_url` 从哪拿」，三个阶段的答案完全不同：
+//! 同一个问题「`api_key` / `base_url` 从哪拿」，不同处的答案完全不同：
 //!
 //! | 场景 | 从哪来 | 谁实现 |
 //! |---|---|---|
-//! | 本地开发 / 测试 | `.env` 文件 | `FakeAccount`（在 legion-ides） |
-//! | 生产 | 云服务登录下发（new-api 临时 sk） | `DgcAccount`（在账号适配器） |
+//! | 登录了 dgc | 云服务登录下发（new-api **临时** sk） | `DgcAccount`（`legion-ides`） |
+//! | 自己的网关（BYOK） | `~/.legion/providers.toml` + `secrets/<名字>` | `ProvidersCredentials`（`legion-ides`） |
+//! | 测试 | 假的 | `NeverUsedCredentials` / 各测试自己造 |
 //!
 //! ⇒ **组装方只认 trait，不认来源。** 换来源不动装配逻辑。
+//!
+//! ## ⚠️ `.env` 已退役（2026-11-16，#487）
+//!
+//! 原来这张表的第一行是「本地开发 → `.env` → `FakeAccount`」。
+//! `IDES_API_KEY` / `IDES_BASE_URL` / `IDES_MODEL` **三个全部退役** ——
+//! 只有一组凭据、一个全局模型，撑不起多 provider。
+//!
+//! 现在 `.env` 只剩 **dev 专用**的环境变量（`DGC_BASE_URL` 之类），
+//! 而且由 `main.rs` 在 `#[cfg(dev)]` 下加载 —— **跟凭据无关**，
+//! 更不该藏在一个叫 account 的类型构造里（那是原来的毛病：副作用藏在构造里）。
 //!
 //! # ⚠️ 两条硬约束（都来自 tckm.ten 的机制说明）
 //!

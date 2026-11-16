@@ -777,6 +777,25 @@ impl Roots {
         self.data.join("registries.toml")
     }
 
+    /// ⭐⭐ **模型供应商目录**（`~/.legion/providers.toml`）—— #487。
+    ///
+    /// # 为什么住 `~/.legion/`（物业层）而不是 `profiles/<id>/`
+    ///
+    /// 凭据是**物业的东西**，不是房间的（`credentials.rs` 那条判据）。
+    /// `profiles/<id>/` 里 agent 用 read 工具能读自己的房间 ——
+    /// key 放那儿就是「把 key 塞进 agent 能读的文件」。
+    ///
+    /// # ⚠️ 这个文件里**没有真 key**
+    ///
+    /// 只有 `api_key_secret = "名字"` 这种**引用**，真值在
+    /// `~/.legion/secrets/<名字>`（权限 600，见 [`Self::secrets`]）。
+    ///
+    /// ⇒ 这个文件被误传 / 贴进 issue / 进了备份，泄漏的只是「你有哪些 provider」，
+    ///    不是 key 本身。（同 `registries.toml` 的 `secret_ref` 手法。）
+    pub fn providers(&self) -> PathBuf {
+        self.data.join("providers.toml")
+    }
+
     /// ⭐⭐ **MCP 开关状态**（`~/.legion/mcp-state.json`）—— #473 / S2 修订。
     ///
     /// # 为什么不跟 `mcp/<id>.toml` 同居

@@ -68,7 +68,7 @@ pub mod vision_tool;
 pub mod workbench_refresh;
 pub mod workbench_tool;
 
-pub use account::FakeAccount;
+pub use account::ProvidersCredentials;
 pub use assembly::{
     assemble_agent, assemble_agent_with_refresh, assemble_streaming,
     assemble_streaming_with_refresh, memory_db_path, open_memory, open_memory_in_ram,

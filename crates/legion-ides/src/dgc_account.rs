@@ -959,16 +959,30 @@ impl CredentialSource for DgcAccount {
             .and_then(|x| x.as_str())
             .ok_or_else(|| CredentialError::Failed("LLM 凭据响应里没有 key".into()))?;
 
-        // ⚠️ `base_url` 服务端可能不回。回退到 `IDES_BASE_URL`
-        //    **只在「云服务没说要走哪」时**成立 —— 一旦云服务给了地址，
-        //    以它为准（那是能计费、能审计的那条路）。
+        // ⚠️ **`base_url` 只认云服务给的那个，没有环境变量兜底**（#487）。
+        //
+        // # 以前有一段 `.or_else(|| std::env::var("IDES_BASE_URL").ok())`
+        //
+        // 那是 `.env` 时代的补丁：云服务没回地址时，退到本地配的那个。
+        //
+        // # 为什么现在把它删了（不是「退役了所以顺手删」）
+        //
+        // 去掉之后语义才**正确**：dgc 这条路的钱是从账户扣的，
+        // 地址必须由云服务指定（能计费、能审计的那条）。
+        //
+        // 兜底到本地环境变量会让请求**发去别的地方而账户照样以为在用** ——
+        // 静默降级，且用户/我们都看不出来。
+        //
+        // ⇒ 云服务没给地址 ⇒ **明确报错**。这是它的接口问题，不是让本地去猜。
         let base_url = v
             .get("base_url")
             .and_then(|x| x.as_str())
             .map(str::to_string)
-            .or_else(|| std::env::var("IDES_BASE_URL").ok())
             .ok_or_else(|| {
-                CredentialError::Failed("LLM 凭据里没有 base_url，且没配 IDES_BASE_URL 兜底".into())
+                CredentialError::Failed(
+                    "LLM 凭据响应里没有 base_url —— 这是云服务的接口问题（dgc 这条路必须由它指定网关），                     不要试图用本地环境变量兜底：那会让请求发去别处而账户以为在用。"
+                        .into(),
+                )
             })?;
 
         Ok(LlmCredentials {
@@ -1344,18 +1358,35 @@ mod tests {
     }
 
     #[test]
-    fn 云服务没给_base_url_时回退到_ides_base_url() {
-        // ⚠️ 这是 dev 兜底，不是常态。临时环境变量，测完必须清掉
-        //    （否则会污染同进程里其他测试）。
-        std::env::set_var("IDES_BASE_URL", "https://api.deepseek.com");
+    fn 云服务没给_base_url_时明确报错_而不是拿本地环境变量兜底() {
+        // ⚠️ 2026-11-16 改了语义（#487）：原来这里断言「回退到 IDES_BASE_URL」。
+        //
+        //    那条兜底是**错的**：dgc 这条路的钱从账户扣，地址必须由云服务指定。
+        //    兜底到本地环境变量会让请求发去别处、而账户以为在用 ——
+        //    静默降级，且谁都看不出来。
+        //
+        // ⇒ 现在的判据：**没有就是没有，明确报错**。
+        //
+        // ⚠️ 顺便：即使环境里有 IDES_BASE_URL，也必须报错 ——
+        //    所以这条顺手把环境变量设上，验它**不生效**。
+        std::env::set_var("IDES_BASE_URL", "https://should-not-be-used.example");
         let (acc, _fake, _dir) = account(vec![
             ok_token_body("a1", "r1"),
             ok_token_body("a2", "r2"),
             (200, serde_json::json!({"key":"sk-x"}).to_string()),
         ]);
         acc.login("me@example.com", "123456").unwrap();
-        let c = acc.llm_credentials().unwrap();
-        assert_eq!(c.base_url, "https://api.deepseek.com");
+        match acc.llm_credentials() {
+            Err(CredentialError::Failed(msg)) => {
+                assert!(msg.contains("base_url"), "错误要点名缺什么：{msg}");
+                assert!(
+                    msg.contains("云服务"),
+                    "错误要说清这是服务端的问题，不是让本地去猜：{msg}"
+                );
+            }
+            Ok(c) => panic!("不该成功，实际拿到了 base_url={}", c.base_url),
+            Err(e) => panic!("应当是 Failed，实际：{e:?}"),
+        }
         std::env::remove_var("IDES_BASE_URL");
     }
 

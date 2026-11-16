@@ -111,6 +111,26 @@ pub struct AgentProfile {
     /// 这正是 #548 要解决的「改完要重启」。
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub model: Option<String>,
+    /// ⭐ **这个模型属于哪个 provider**（#487）。
+    ///
+    /// # ⚠️ 为什么不把它并进 `model`（比如 `"dgc/gpt-4o"`）
+    ///
+    /// 拼成一个字符串就得**解析**它，而解析就意味着：
+    ///
+    /// | 问题 | 后果 |
+    /// |---|---|
+    /// | provider id 里能不能含 `/` | 含了就分不开 |
+    /// | model 名里能不能含 `/` | ⚠️ **能** —— magpie 现在就有一堆 `opencode-go/xxx` |
+    ///
+    /// 实测：本机网关 93 个模型里，`deepseek-flash` / `opencode-go/qwen3.8-flash`
+    /// 两种形状同时存在。拿 `/` 当分隔符只能**猜**哪个是前缀。
+    ///
+    /// ⇒ 两个维度就存两个字段。靠字符串拼接省一个字段，代价是两类名字互相污染。
+    ///
+    /// ⚠️ `None` = **用平台默认 provider**（跟 `model: None` 同理：不编默认值）。
+    /// 老 profile 也没有这个字段 ⇒ 自动落到平台默认，行为不变。
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub provider: Option<String>,
 }
 
 /// **个性底色** —— 4 个对立轴（每轴取一端或不选）+ 1 个自定义标签。

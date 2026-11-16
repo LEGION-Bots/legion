@@ -9,7 +9,19 @@ rust-version.workspace = true
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
+[features]
+# ⭐ 转发 `legion-core` 的 BYOK 开关（#487）。
+#
+# ⚠️ 壳里**没有自己的判断** —— `cfg!(feature = "byok")` 只写在
+# `legion-core/src/providers.rs` 一处。这里只是把开关透传下去，
+# 否则「两个地方各写一遍判据」会漂。
+default = []
+byok = ["legion-core/byok"]
+
 [dependencies]
+# ⚠️ 只有 dev 编译时才真的被调（`#[cfg(dev)]` 那段）。
+# release 产物里连这个符号都不该有 —— 见 main.rs 里 `.env 的加载归这里`。
+dotenvy = "0.15"
 # ⭐ `protocol-asset`：注册 `asset://` 协议 —— **气泡里的图片靠它才显示得出来**（2026-10-31）。
 #
 # 没有它的话：`convertFileSrc()` 会拼出 `asset://localhost/...` 这个 URL，

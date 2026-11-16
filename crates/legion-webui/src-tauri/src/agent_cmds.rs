@@ -83,36 +83,32 @@ use tauri::{AppHandle, Emitter};
 /// 实测（2026-11-16）：`.env` 里写了 `DGC_BASE_URL`、不设环境变量，直接跑
 /// `cargo run -p legion-ides --example dgc_probe -- whoami` ⇒ 报「没配 DGC_BASE_URL」。
 /// 所以下面**必须先构造本地那份**（触发 dotenvy），再去判。
+/// **dev**：两条路 —— 配了 `DGC_BASE_URL` 就走真账户（能测登录），
+/// 否则从 `providers.toml` 读 custom provider 的凭据。
 ///
-/// ## ⚠️ 那个「白建的 local」是故意的，别急着省掉
+/// # ⚠️⚠️ 这个函数**不再碰 `.env`**（煊 2026-11-16 拍板）
 ///
-/// 看着像浪费，但它换来一条结构性质：**`FakeAccount` 仍是本 crate 唯一
-/// import `dotenvy` 的类型**。一旦把 dotenvy 加载抽成独立函数，别人就能在
-/// release 路径里调它 —— #486 的审计判据（「想审计生产会不会读 `.env`，
-/// 只看有没有人构造 `FakeAccount`」）当场就破了。**一条判据比一行代码贵。**
+/// 以前它调 `FakeAccount::from_file()` —— 那一步**顺带把 `.env` 注进进程环境**。
+/// 副作用藏在类型构造里，而且「读哪个文件」被一个叫 account 的类型决定了。
+///
+/// 现在：
+///
+/// | 事 | 归谁 |
+/// |---|---|
+/// | 加载 `.env`（dev 便利，如 `DGC_BASE_URL`） | **`main.rs`**，`#[cfg(dev)]` 门控 |
+/// | 凭据从哪来 | `providers.toml`（本函数） |
+///
+/// `IDES_API_KEY` / `IDES_BASE_URL` / `IDES_MODEL` **全部退役** ——
+/// 它们只有「一组」凭据 + 一个全局模型，撑不起多 provider（#487 的起因）。
 #[cfg(dev)]
 fn build_credential_source(
-    credentials_env: std::path::PathBuf,
+    data_root: std::path::PathBuf,
 ) -> Result<Arc<dyn legion_core::CredentialSource>, String> {
-    let exists = credentials_env.exists();
-    if !exists {
-        // ⚠️ **一定要吭声**，不能静默：
-        //   没 `.env` ⇒ 没 LLM 凭据 ⇒ agent 能建但一发消息就报错。
-        //   而用户看到的只是「点了没反应」—— 那条日志是他唯一的线索。
-        eprintln!(
-            "[legion] ⚠️ 没找到凭据文件：{} —— agent 能建起来，但一发消息就会报没凭据。\n\
-             \
-             打包版把它放 ~/.legion/.env（跟 secrets/ 同层）；\n\
-             dev 读仓库根那个。",
-            credentials_env.display()
-        );
-    }
-
-    // ① ⚠️ **先**构造本地凭据源 —— 它顺带把 `.env` 注入进程环境。
-    //    顺序反了 ⇒ 下面读不到 `.env` 里的 `DGC_BASE_URL`（见本函数文档）。
-    let local = Arc::new(legion_ides::FakeAccount::from_file(&credentials_env));
-
-    // ② 配了 `DGC_BASE_URL` ⇒ 接真账户，dev 也能测登录
+    // ① 配了 `DGC_BASE_URL` ⇒ 接真账户，dev 也能测登录。
+    //
+    // ⚠️ 这一条**先判**：它优先于 providers.toml 里的 custom。
+    //    理由：dev 想测登录链路时，用的必须是 dgc 的凭据，
+    //    不然「登录成功了但请求发去了 magpie」这种组合根本验不了。
     if let Some(base) = dev_dgc_base_url() {
         eprintln!("[legion] 🔗 dev 连账户服务：{base}");
         let dgc = legion_ides::dgc_account::DgcAccount::from_env().map_err(|e| {
@@ -120,13 +116,23 @@ fn build_credential_source(
         })?;
         // ⚠️ **这里不判 `is_signed_in()`** —— 那是 release 的判据（#486）。
         //    dev 第一次测登录时**必然**没登录，提前拦就永远走不到登录页。
-        //    没登录的表现交给 `llm_credentials()`：第一次发消息报 NotAvailable，
-        //    那个错误会自然把人推向登录页。
         return Ok(Arc::new(dgc));
     }
 
-    // ③ 没配 ⇒ 本地模式，原样。
-    Ok(local)
+    // ② 没配 ⇒ 从 providers.toml 读 custom provider 的凭据。
+    let prov = legion_ides::ProvidersCredentials::new(&data_root);
+    let path = data_root.join("providers.toml");
+    if !path.exists() {
+        // ⚠️ **一定要吭声**，不能静默：没 providers.toml ⇒ 没 custom provider
+        //   ⇒ agent 能建但一发消息就报错，而用户看到的只是「点了没反应」。
+        eprintln!(
+            "[legion] ⚠️ 没找到 {} —— agent 能建起来，但一发消息会报「没有可用的 provider」。\n\
+             [legion]    要用自己的网关：cp 仓库根的 providers.toml.example 到那个位置再改，\n\
+             [legion]    或者先登录 dgc（登录后走云端，不需要这个文件）。",
+            path.display()
+        );
+    }
+    Ok(Arc::new(prov))
 }
 
 /// dev 里配的账户服务地址 —— **空串 / 纯空白算没配**。
@@ -160,7 +166,7 @@ fn dev_dgc_base_url() -> Option<String> {
 /// 用户看到的又是「点了没反应」。这里提前拦，报错能说清是「没登录」。
 #[cfg(not(dev))]
 fn build_credential_source(
-    _credentials_env: std::path::PathBuf,
+    _data_root: std::path::PathBuf,
 ) -> Result<Arc<dyn legion_core::CredentialSource>, String> {
     use legion_ides::dgc_account::DgcAccount;
 
@@ -260,8 +266,12 @@ struct TauriSink {
     /// | `deepseek-reasoner` | 36 / **0** / 44（不稳） | ✅ |
     /// | `deepseek-v4-pro` | 90 / 23 / 126 | ✅ |
     ///
-    /// ⇒ `.env` 的 `IDES_MODEL=deepseek-chat` 就是「看不到思维链」的**根因**
-    ///   （不是 UI，不是链路）。已改 `deepseek-v4-pro`。
+    /// ⇒ 当年 `.env` 里那句 `IDES_MODEL=deepseek-chat` 就是「看不到思维链」的
+    ///   **根因**（不是 UI，不是链路）。
+    ///
+    /// ⚠️ 2026-11-16 起 `IDES_MODEL` 已退役（#487）—— 模型由 agent 的
+    /// `legion.toml`（`model` + `provider`）决定。**这条教训仍然成立**：
+    /// 换模型先看它会不会 reasoning。
     reasoning_count: legion_core::delta_counter::DeltaCounter,
 }
 
@@ -416,22 +426,23 @@ impl AgentService {
         chat_log_db: Option<Arc<legion_core::db::Db>>,
         mcp: Arc<std::sync::Mutex<legion_core::McpManager>>,
         mcp_dir: std::path::PathBuf,
-        credentials_env: std::path::PathBuf,
+        data_root: std::path::PathBuf,
     ) -> Result<Self, String> {
         // ⭐ 凭据源由 [`build_credential_source`] 按**编译期**决定 —— 看那个函数的文档。
         //
-        // ⚠️ 这一行**不再出现 `FakeAccount`**。issue #486 的验收判据是
-        //    「release 产物里搜不到 `FakeAccount` 的可达路径」，
-        //    所以只要这里还写着那个名字，release 里就有一条静态路径过去。
-        //    现在它只活在 dev 那个函数体里。
+        // ⚠️ 2026-11-16 之后这个名字更彻底地消失了：`FakeAccount` 整个类型
+        //    已经不存在（它原来既读 `.env` 又当凭据源，两件事都搬走了）。
         //
-        // ## ⭐ 读哪个 `.env` 由调用方决定（issue #30）
+        //    #486 的审计判据因此变成更直接的一条：
+        //    **release 产物里搜不到 `"IDES_API_KEY"` 这个字符串**
+        //    （以前是「搜不到 `FakeAccount`」，那是个中间人的名字；
+        //      现在直接查那个环境变量本身，不再依赖谁实现它）。
         //
-        // 以前这里写的是 `FakeAccount::new()` —— 它用 **`CARGO_MANIFEST_DIR`**
-        // 往上找 `.env`。那是**构建机上的绝对路径**，dmg 装到别人机器上不存在。
-        // 现在路径从外面传进来（`roots.credentials_env(cfg!(dev))`），
-        // 而且只有 dev 那个函数体才用它。
-        let account = build_credential_source(credentials_env)?;
+        // ## ⭐ 传进来的是 **data 根**，不是 `.env` 路径
+        //
+        // 凭据来自 `<data>/providers.toml`（+ `secrets/` 下的真值）。
+        // `.env` 的加载归 `main.rs`，跟这里无关。
+        let account = build_credential_source(data_root)?;
 
         // ⚠️ caller 要**造一份、用两处**（执行通道 + 挂载源），所以先绑出来。
         //    直接 `Arc::new(...)` 内联会让 `mcp` 被 move 走、第二处拿不到。

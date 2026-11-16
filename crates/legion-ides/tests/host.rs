@@ -159,16 +159,17 @@ fn tool_events_are_translated() {
 /// 真 DeepSeek 端到端 —— 没 key 就跳过（不 fail）。
 #[test]
 fn real_llm_end_to_end_via_host() {
-    // ⚠️ **必须先用 FakeAccount 问一次**，别直接读 env。
+    // ⚠️ **必须先用凭据源问一次**，别直接读 env。
     //
-    //   `FakeAccount::new()` 才会去加载 `.env`（往进程环境注入）。
-    //   如果先 `std::env::var(...)` 判断、后构造 FakeAccount，
+    //   （2026-11-16 起 `.env` 的加载归 `main.rs`，这个测试直接问
+    //     `ProvidersCredentials` —— 它读 `~/.legion/providers.toml`。）
+    //   如果先 `std::env::var(...)` 判断、后构造凭据源，
     //   判断那一刻 `.env` 还没加载 ⇒ **永远跳过**，dotenv 等于白做。
     //   （2026-10-24 实测踩到：加了 dotenv 之后测试还是跳的。）
     //
     //   ⭐ 而且「能问到凭据吗」比「环境变量在不在」语义更准 ——
     //      它同时覆盖了「没配」和「配了但 base_url 空」两种情况。
-    let account = legion_ides::FakeAccount::new();
+    let account = legion_ides::ProvidersCredentials::from_env();
     if let Err(e) = account.llm_credentials() {
         eprintln!("⏭  跳过：{e}（这条要真 LLM）");
         return;
@@ -287,7 +288,7 @@ fn real_llm_end_to_end_via_host() {
 fn real_llm_calls_tool_and_produces_multiple_iters() {
     use legion_core::domain::agent::AgentEvent as LE;
 
-    let account = legion_ides::FakeAccount::new();
+    let account = legion_ides::ProvidersCredentials::from_env();
     if let Err(e) = account.llm_credentials() {
         eprintln!("⏭  跳过：{e}（这条要真 LLM）");
         return;

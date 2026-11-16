@@ -73,6 +73,7 @@ pub mod fs_profile_store;
 /// 当前服务 viewer，将来服务「内置 MCP app 自己的 server/端口」。
 pub mod local_server;
 pub mod mcp;
+pub mod model_catalog;
 pub mod org;
 /// ⭐ **平台信息原语**（issue #2）—— 「壳开原语」的模板。
 ///
@@ -82,6 +83,7 @@ pub mod org;
 pub mod platform;
 pub mod ports;
 pub mod processes;
+pub mod providers;
 /// ⭐ **感知层**（issue #145）—— agent 的 HUD：时间 / 平台 / 路径 / **用户是否在看它**。
 ///
 /// 判据：**纯业务逻辑，零 UI，零 Tauri** ⇒ `cargo test -p legion-core` 能单跑。

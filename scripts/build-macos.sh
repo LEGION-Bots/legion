@@ -4,8 +4,19 @@
 #
 # 用法：
 #   ./scripts/build-macos.sh                    # release（发版用，慢）
-#   ./scripts/build-macos.sh --debug            # debug（临时验证，快）
+#   ./scripts/build-macos.sh --debug            # debug（dogfood / 临时验证，快）
 #   ./scripts/build-macos.sh --skip-frontend    # 复用已有 dist，不重跑前端构建
+#
+# ⭐ **两种包的区别**（#487，2026-11-16）：
+#
+# | | release | `--debug` |
+# |---|---|---|
+# | 给谁 | **用户** | **你自己 dogfood** |
+# | BYOK（自定义 provider） | ❌ 关 | ✅ **开** |
+# | `DGC_BASE_URL` | ✅ **必须**（没设直接退出） | 可选（不设 ⇒ 只能用 custom provider）|
+#
+# ⇒ 想打「带 byok 的 dev build」：`./scripts/build-macos.sh --debug`
+#    它已经自动带 `--features byok`，不用手动传。
 #
 # ⚠️ **这个脚本只能在 macOS 上跑**，而且**没法在 CI 里跑**
 #    （没有 mac runner，煊本人手动跑 —— 见 #284 讨论）。
@@ -87,9 +98,25 @@ if [ -z "$DGC_BASE_URL" ] && [ "$MODE" = "debug" ]; then
   fi
 fi
 if [ -z "$DGC_BASE_URL" ]; then
-  echo "❌ DGC_BASE_URL 没设 —— 它会被焊进二进制，不设打出来的包启动即 NoBaseUrl" >&2
-  echo "   用法：DGC_BASE_URL=https://digitego.cn $0" >&2
-  exit 1
+  # ⚠️⚠️ **只有 release 强制**（2026-11-16 改，#487）
+  #
+  # 判据是「这个包给谁」：
+  #
+  # | 包 | 谁跑 | 需要 DGC_BASE_URL 吗 |
+  # |---|---|---|
+  # | release | **给用户的** | ✅ 必须 —— 没有它登录页一开就 NoBaseUrl |
+  # | `--debug` | **你自己 dogfood** | ❌ 不需要 —— 可以用 providers.toml 里的 custom 跑，不登录 dgc |
+  #
+  # ⚠️ 改之前 debug 也被强制 ⇒ `.env` 退役后（`DGC_BASE_URL` 不再从那儿来）
+  #    等于「debug 包打不出来」，而那正是煊日常 dogfood 用的包。
+  if [ "$MODE" = "debug" ]; then
+    echo "⚠️  debug 包不焊 DGC_BASE_URL —— 这个包**只能用 providers.toml 里的 custom provider**"
+    echo "⚠️    登录页 / 云端模型在这个包里用不了（要测登录请带上 DGC_BASE_URL 重打）"
+  else
+    echo "❌ DGC_BASE_URL 没设 —— 它会被焊进二进制，不设打出来的包启动即 NoBaseUrl" >&2
+    echo "   用法：DGC_BASE_URL=https://digitego.cn $0" >&2
+    exit 1
+  fi
 fi
 # `normalize_base_url` 只 trim 尾斜杠，**不处理 /v1** ⇒ 带 /v1 会拼出 /v1/v1/auth/login
 case "$DGC_BASE_URL" in
@@ -128,6 +155,21 @@ echo "🔧 tauri CLI = $(TAURI --version 2>&1 | tail -1)"
 # ⚠️ `--config` 把 beforeBuildCommand 清空：前端上面已经构建过了。
 ARGS=(build --target universal-apple-darwin --config '{"build":{"beforeBuildCommand":""}}')
 [ "$MODE" = "debug" ] && ARGS+=(--debug)
+
+# ⭐ **BYOK（自带 key）只在 debug 包里开** —— #487
+#
+# ⚠️ 判据是「这个包给谁」，不是「优化级别」：
+#
+# | 包 | 给谁 | BYOK |
+# |---|---|---|
+# | `--debug` | **你自己 dogfood**（拿 magpie / 自己的网关测） | ✅ 开 |
+# | release | **给用户的** | ❌ 关（煊 2026-11-16：「release 要关闭 byok」）|
+#
+# ⚠️ 别用 `debug_assertions` 判：`tauri build --debug` 的 dev=false，
+#    但两种构建的优化级别不同，跟「给不给用户」是两件事。
+if [ "$MODE" = "debug" ]; then
+  ARGS+=(--features byok)
+fi
 
 echo
 echo "🔨 开始构建（mode=$MODE）…"

@@ -125,6 +125,22 @@ pub const REFINE_EFFORT: ModelEffort = ModelEffort::Low;
 /// 一个逻辑名对应什么。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelPreset {
+    /// ⭐ **哪个 provider 的模型**。
+    ///
+    /// # ⚠️⚠️ 为什么这个字段不能省（#487）
+    ///
+    /// 不同 provider **必然重名** —— `gpt-4o`、`deepseek-flash` 谁都有。
+    /// 只按 `model` 标识的话，用户切了 provider，另一个 provider 的**同名模型会静默生效**：
+    ///
+    /// - 花钱的账户变了
+    /// - 模型能力可能完全不同
+    /// - **界面上看不出来任何变化**
+    ///
+    /// ⇒ 唯一标识必须是 `(provider_id, model)`。
+    ///
+    /// 这跟 [`REFINE_EFFORT`] 是同一条判据：**「漏了就静默坏掉」的参数**。
+    /// 漏它不报错，只让用户悄悄花错钱。
+    pub provider_id: String,
     /// 真模型名（`deepseek-flash` / `opencode-go/qwen3.8-flash` …）。
     ///
     /// ⚠️ 用 `/models` 返回的 **`id`**，不是 `name`。拿显示名当 model 会 400
@@ -168,6 +184,8 @@ pub fn split_route_name(name: &str) -> (&str, RouteRole) {
 /// 一次解析的结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedRoute {
+    /// ⭐ 该发给**哪个** provider（见 [`ModelPreset::provider_id`]）。
+    pub provider_id: String,
     /// 该发给上游的真模型名。
     pub model: String,
     /// 该发给上游的 effort。`None` = 不带这个字段。
@@ -207,6 +225,14 @@ pub enum RouteSource {
 #[derive(Debug)]
 pub struct RouteTable {
     presets: RwLock<HashMap<String, ModelPreset>>,
+    /// ⭐ **默认 provider** —— 逻辑名查不到时去哪个 provider 拿模型。
+    ///
+    /// ⚠️ 跟 `default_model` 是**同一个抽象的两半**，必须一起给：
+    /// 只有模型名没有 provider，就无法判断该发到哪个上游。
+    ///
+    /// ⚠️ 由**装配层**决定它叫什么（dgc / env / …）—— core 不猜。
+    /// 猜一个字面量就等于隐式约定，而隐式约定是错的。
+    default_provider: String,
     /// 逻辑名查不到时用什么模型。
     ///
     /// ⚠️ **不是「默认值」那种可有可无的东西** —— 它保证「零配置也能跑」。
@@ -220,13 +246,22 @@ pub struct RouteTable {
 }
 
 impl RouteTable {
-    /// 造一张表。`default_model` 是查不到时用的那个（= 平台的 `IDES_MODEL`）。
-    pub fn new(default_model: impl Into<String>) -> Self {
+    /// 造一张表。
+    ///
+    /// - `default_provider` / `default_model` —— 查不到时用哪个 provider 的哪个模型
+    ///   （= 平台的默认，如 dgc 网关上的那个）。
+    pub fn new(default_provider: impl Into<String>, default_model: impl Into<String>) -> Self {
         Self {
             presets: RwLock::new(HashMap::new()),
+            default_provider: default_provider.into(),
             default_model: default_model.into(),
             default_effort: None,
         }
+    }
+
+    /// 平台默认 provider（日志 / 报错里要说清楚是哪个）。
+    pub fn default_provider(&self) -> &str {
+        &self.default_provider
     }
 
     /// 平台默认 effort（对话用；**不影响 refine**）。
@@ -290,13 +325,17 @@ impl RouteTable {
         //    把它写进下面那个通用分支里（比如 `preset.effort.or(Some(Low))`）
         //    就变成了「用户配了 effort 就听用户的」—— 那正是 #951 复活的形状。
         if role == RouteRole::Refine {
-            let model = table
+            // ⚠️ provider 跟 model **一起继承** —— 两者必须来自同一条 preset。
+            //    分别取会造出「模型来自 A、上游来自 B」这种组合，而那个组合
+            //    没有对应的真实上游。
+            let (provider_id, model) = table
                 .as_ref()
                 .and_then(|t| t.get(base))
-                .map(|p| p.model.clone())
-                .unwrap_or_else(|| self.default_model.clone());
+                .map(|p| (p.provider_id.clone(), p.model.clone()))
+                .unwrap_or_else(|| (self.default_provider.clone(), self.default_model.clone()));
 
             return ResolvedRoute {
+                provider_id,
                 model,
                 // ⚠️⚠️ 硬编码。没有 `unwrap_or`、没有配置入口、没有 fallback。
                 effort: Some(REFINE_EFFORT),
@@ -307,6 +346,7 @@ impl RouteTable {
         // ── 对话：查表 ──
         if let Some(p) = table.as_ref().and_then(|t| t.get(logical)) {
             return ResolvedRoute {
+                provider_id: p.provider_id.clone(),
                 model: p.model.clone(),
                 effort: p.effort,
                 source: RouteSource::Configured,
@@ -315,6 +355,7 @@ impl RouteTable {
 
         // ── 查不到：平台默认（零配置也能跑）──
         ResolvedRoute {
+            provider_id: self.default_provider.clone(),
             model: self.default_model.clone(),
             effort: self.default_effort,
             source: RouteSource::Default,
@@ -365,6 +406,13 @@ pub fn load_from_profiles<'a>(
             map.insert(
                 p.id.clone(),
                 ModelPreset {
+                    // ⚠️ profile 里没写 provider ⇒ **平台默认**（老 profile 都是这种）。
+                    //    写成空串或 "custom" 都是编默认值 —— 那会让「没配」
+                    //    和「配了一个叫 custom 的」分不开。
+                    provider_id: p
+                        .provider
+                        .clone()
+                        .unwrap_or_else(|| table.default_provider().to_string()),
                     model: model.clone(),
                     // ⚠️ effort 暂时不进表：`AgentProfile` 现在只有 model 一个字段。
                     //    想配 effort 是**纯增量**（多一个字段 + 这里多一行），
@@ -384,10 +432,11 @@ mod tests {
     use super::*;
 
     fn table() -> RouteTable {
-        let t = RouteTable::new("platform-default");
+        let t = RouteTable::new("test-provider", "platform-default");
         t.set(
             "adai",
             ModelPreset {
+                provider_id: "test-provider".into(),
                 model: "deepseek-v4-pro".into(),
                 effort: Some(ModelEffort::High),
             },
@@ -395,6 +444,7 @@ mod tests {
         t.set(
             "t1",
             ModelPreset {
+                provider_id: "test-provider".into(),
                 model: "qwen3.8-flash".into(),
                 effort: None,
             },
@@ -457,10 +507,11 @@ mod tests {
             Some(ModelEffort::High),
             Some(ModelEffort::Xhigh),
         ] {
-            let t = RouteTable::new("d");
+            let t = RouteTable::new("test-provider", "d");
             t.set(
                 "a",
                 ModelPreset {
+                    provider_id: "test-provider".into(),
                     model: "m".into(),
                     effort,
                 },
@@ -477,7 +528,7 @@ mod tests {
     fn 主_agent_没配过_提炼仍然是_low() {
         // 零配置路径：表是空的。提炼也不能因为「查不到配置」就变成不设 effort
         // （不设 = 最重档 = 事故形状）。
-        let t = RouteTable::new("platform-default");
+        let t = RouteTable::new("test-provider", "platform-default");
         let r = t.resolve("never-configured:refine");
 
         assert_eq!(r.model, "platform-default", "模型落回平台默认");
@@ -487,7 +538,7 @@ mod tests {
     #[test]
     fn 平台默认_effort_永远不影响提炼() {
         // 有人可能想「给平台设个默认 effort 省事」—— 那也不能波及提炼。
-        let t = RouteTable::new("d").with_default_effort(Some(ModelEffort::Xhigh));
+        let t = RouteTable::new("test-provider", "d").with_default_effort(Some(ModelEffort::Xhigh));
         assert_eq!(
             t.resolve("x:refine").effort,
             Some(ModelEffort::Low),
@@ -530,6 +581,7 @@ mod tests {
         new.insert(
             "only".to_string(),
             ModelPreset {
+                provider_id: "test-provider".into(),
                 model: "m2".into(),
                 effort: None,
             },
@@ -556,6 +608,14 @@ mod tests {
     // ── 从 profile 搬表 ─────────────────────────────────────
 
     fn prof(id: &str, model: Option<&str>) -> crate::AgentProfile {
+        prof_with_provider(id, model, None)
+    }
+
+    fn prof_with_provider(
+        id: &str,
+        model: Option<&str>,
+        provider: Option<&str>,
+    ) -> crate::AgentProfile {
         crate::AgentProfile {
             id: id.into(),
             name: id.into(),
@@ -565,12 +625,13 @@ mod tests {
             personality: None,
             avatar: None,
             model: model.map(str::to_string),
+            provider: provider.map(str::to_string),
         }
     }
 
     #[test]
     fn 搬表_只搬配过_model_的() {
-        let t = RouteTable::new("d");
+        let t = RouteTable::new("test-provider", "d");
         let ps = vec![prof("adai", Some("deepseek-v4-pro")), prof("t1", None)];
         let n = load_from_profiles(&t, &ps);
 
@@ -581,10 +642,69 @@ mod tests {
     }
 
     #[test]
+    fn 搬表_provider_也跟着走() {
+        // ⚠️ 这条防的是「模型搬过去了、provider 没搬」——
+        //    现象是：用户配了 `provider = "my-openai"`，
+        //    请求却发到平台默认网关（并可用默认 key），**花钱的账户错了**。
+        let t = RouteTable::new("platform", "d");
+        let ps = vec![
+            prof_with_provider("adai", Some("gpt-4o"), Some("my-openai")),
+            prof_with_provider("t1", Some("deepseek-flash"), None),
+        ];
+        let n = load_from_profiles(&t, &ps);
+        assert_eq!(n, 2);
+
+        let a = t.resolve("adai");
+        assert_eq!(
+            a.provider_id, "my-openai",
+            "profile 里配的 provider 必须跟过去"
+        );
+        assert_eq!(a.model, "gpt-4o");
+
+        // 没配 provider 的那个落到**平台默认**（不是空串、不是猜）
+        assert_eq!(t.resolve("t1").provider_id, "platform");
+    }
+
+    #[test]
+    fn 提炼也继承_provider_而不是落回默认() {
+        // ⚠️ 提炼走的是**另一条分支**（`RouteRole::Refine`），
+        //    那条分支里的 provider 必须跟 model **一起**继承。
+        //
+        //    漏了的话：主对话用 my-openai、提炼偷偷用平台默认 ——
+        //    而提炼是每轮都跑的（代谢），错得最多。
+        let t = RouteTable::new("platform", "d");
+        let ps = vec![prof_with_provider(
+            "adai",
+            Some("gpt-4o"),
+            Some("my-openai"),
+        )];
+        load_from_profiles(&t, &ps);
+
+        let r = t.resolve("adai:refine");
+        assert_eq!(r.source, RouteSource::Refine);
+        assert_eq!(
+            r.provider_id, "my-openai",
+            "提炼必须跟主模型同一个 provider"
+        );
+        assert_eq!(r.model, "gpt-4o", "模型也继承");
+        assert_eq!(r.effort, Some(REFINE_EFFORT), "effort 仍是硬编码的 low");
+    }
+
+    #[test]
+    fn 零配置时_provider_落到平台默认() {
+        // 判据：**没配过的 agent 行为一个字都不变** —— 这是 #487 能安全上线的前提。
+        let t = RouteTable::new("platform", "deepseek-flash");
+        let r = t.resolve("adai");
+        assert_eq!(r.source, RouteSource::Default);
+        assert_eq!(r.provider_id, "platform");
+        assert_eq!(r.model, "deepseek-flash");
+    }
+
+    #[test]
     fn 搬表_被删掉的配置真的会消失() {
         // ⚠️ 这条防的是「用户把 model 删了，但旧记录还留在表里」。
         //    用 `set` 逐条搬就会出这个 bug —— 所以必须 `replace_all`。
-        let t = RouteTable::new("d");
+        let t = RouteTable::new("test-provider", "d");
         load_from_profiles(&t, &[prof("adai", Some("m1"))]);
         assert_eq!(t.resolve("adai").model, "m1");
 
@@ -600,7 +720,7 @@ mod tests {
     #[test]
     fn 搬表之后_提炼仍然是_low() {
         // 整条链走一遍：配了 model → 进表 → 提炼解析。
-        let t = RouteTable::new("d");
+        let t = RouteTable::new("test-provider", "d");
         load_from_profiles(&t, &[prof("adai", Some("deepseek-v4-pro"))]);
 
         let r = t.resolve("adai:refine");

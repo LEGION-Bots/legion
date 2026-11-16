@@ -87,51 +87,96 @@ use tiny_http::{Header, Method, Request, Response, StatusCode};
 
 use super::router::Ctx;
 
-/// 上游网关的配置 —— **第 1 步只用前两个字段**。
+/// 零配置时那个 provider 的 id —— **就是 dgc 那条**。
 ///
-/// ⚠️ 名字叫 `Upstream` 不叫 `Provider`：第 2 步会引入「模型 id → 凭据」的
-/// 全量映射表（`auto/` 前缀 ≠ provider，见 #548 第十节），那时这里是
-/// **一个 map**，不是单个结构。现在留最简单的形状，别提前抽象。
+/// # ⚠️ 为什么是个常量，而不是让调用方各传各的
+///
+/// 它必须在**三个地方**保持一致：
+/// - `LlmUpstream` 里那张 provider 表（谁能当上游）
+/// - `RouteTable` 的 `default_provider`（查不到时落到谁）
+/// - `providers.toml` 里 dgc 那条的 `id`（用户会照着 example 抄）
+///
+/// 三处各写一个字面量 ⇒ 迟早不一致 ⇒ 现象是「零配置时一句模型都发不出去」，
+/// 而且日志里只能看到 `provider "default" 不存在`（看不出是谁写错了）。
+///
+/// ⇒ **一处定义**，别处都引它。
+///
+/// ⚠️ 值从 `"default"` 改成 `"dgc"`（2026-11-16）：`providers.toml.example` 里
+///    写的是 `id = "dgc"` —— 用户会照着抄。两边不一致的后果是
+///    「用户配了 dgc，代码却在找 default」。**名字要跟用户看到的那份一致。**
+pub const DEFAULT_PROVIDER_ID: &str = "dgc";
+
+/// 一个 provider 的上游目标 —— 转发时真正要用的那两样。
+///
+/// ⚠️ `Debug` 是手写的（遮蔽 key）。`derive(Debug)` 会把 key 打进日志 ——
+/// 同 `credentials::LlmCredentials` 那条判据。
+#[derive(Clone)]
+pub struct ProviderTarget {
+    /// 上游根地址，**不带 `/v1`**（见 [`LlmUpstream::new`] 那段长注释）。
+    pub base_url: String,
+    /// 上游真 key。**只在这个进程里出现**，绝不交给 agent。
+    pub api_key: String,
+}
+
+impl std::fmt::Debug for ProviderTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProviderTarget")
+            .field("base_url", &self.base_url)
+            .field("api_key", &mask_key(&self.api_key))
+            .finish()
+    }
+}
+
+/// 把 key 显示成 `sk-…abcd`。**结构性防护**：只要用 `{:?}` 就永远看不到真值。
+fn mask_key(k: &str) -> String {
+    let n = k.chars().count();
+    if n <= 8 {
+        return "***".into();
+    }
+    let head: String = k.chars().take(3).collect();
+    let tail: String = k.chars().skip(n - 4).collect();
+    format!("{head}…{tail}")
+}
+
+/// 上游网关的配置。
+///
+/// # ⚠️ 第 2 步：从「一个上游」变成「一张表」（#487）
+///
+/// 第 1 步时这里是一对 `(base_url, api_key)`，注释里就写着「第 2 步会是一个 map」。
+/// 现在多 provider 落地了：
+///
+/// ```text
+/// 请求 model = 逻辑名 "adai"
+///   → RouteTable::resolve  ⇒ (provider_id, model, effort)
+///   → 按 provider_id 查这张表 ⇒ (base_url, api_key)
+///   → 转发
+/// ```
+///
+/// ## ⚠️⚠️ 查不到那个 provider 时报错，**不静默回落默认**
+///
+/// 「用户选了 A provider 的模型，结果悄悄用 B 的 key 发出去」——
+/// 这正是 `provider_id` 这个字段存在要防的事。回落会让它重新发生，
+/// 而且**花的钱变了、界面上看不出来**。
 #[derive(Debug, Clone)]
 pub struct LlmUpstream {
-    /// 上游网关的**根地址，不带 `/v1`**。
+    /// provider_id → 该 provider 的上游。
     ///
-    /// ## ⚠️⚠️ 为什么不带 `/v1`（一个字段不能背两种语义）
-    ///
-    /// `IDES_BASE_URL` 的约定是「API base」—— async-openai 在它后面拼
-    /// `/chat/completions`（**不带** `/v1`）。所以环境里那个
-    /// `http://127.0.0.1:3425/v1` 里的 `/v1` 是**它自己带的**。
-    ///
-    /// 而 client 指向我们时，`base_url = http://127.0.0.1:PORT/v1`，
-    /// 拼出来请求路径是 `/v1/chat/completions` —— **也带 `/v1`**。
-    ///
-    /// ⇒ 如果这个字段再当一个「带 /v1 的 API base」用，就会拼出
-    /// `/v1/v1/chat/completions`。
-    ///
-    /// ⇒ 统一成：**这里只存根**（`http://127.0.0.1:3425`），
-    /// `path` 原样拼（它自带 `/v1`）。两边都带 `/v1` 而且只有一个 /v1。
-    ///
-    /// （构造时自动削尾部 `/v1` —— 见 [`LlmUpstream::new`]。不要指望
-    ///  调用方记得削，那就又变成「需要别人记得」。）
-    pub base_url: String,
-    /// 上游的真 key。**只在这个进程里出现**，绝不交给 agent。
-    pub api_key: String,
+    /// ⚠️ 用 `RwLock` 让壳能在运行期加/换 provider（不用重建整个 `LlmUpstream`，
+    /// 它在 `Ctx` 里被 `Arc` 包着、还是单例 ⇒ 重建不了）。
+    /// 读多写极少（每次请求读一次）⇒ `RwLock` 正好。
+    providers: Arc<std::sync::RwLock<std::collections::HashMap<String, ProviderTarget>>>,
     /// 我们自己的虚拟 token —— agent 侧拿的是这个，不是真 key。
     ///
     /// ⚠️ **空串 = 不校验 = 谁都能用**。所以空串直接拒绝这条路
-    /// （见 [`is_configured`]）—— 见 `new_token` 那条注释：
-    /// 「本地没配 ⇒ 常量空 = 没 token」正是要避免的情形。
+    /// （见 [`is_configured`]）。
     pub inbound_token: String,
-    /// ⭐ **逻辑名 → 真模型 + effort**（#548 第 2 步）。
+    /// ⭐ **逻辑名 → (provider, 真模型, effort)**（#548 第 2 步 / #487 加 provider）。
     ///
     /// ## ⚠️ 为什么是 `Arc<RouteTable>` 而不是直接持有
     ///
     /// 因为「改配置下一轮就生效」要求**别处能把表换掉**。
     /// 壳里拿到同一个 `Arc`，改完 agent 的模型就 `replace_all` 一次，
     /// 请求进来现查 —— 不用重启、不用重建 agent。
-    ///
-    /// 如果这里是 `RouteTable` 本体，壳就只能重建整个 `LlmUpstream`，
-    /// 而它在 `Ctx` 里被 `Arc` 包着、还是 `OnceLock` 单例 ⇒ 换不掉。
     ///
     /// ## ⚠️⚠️ 它里面那一行 `REFINE_EFFORT` 是硬编码的
     ///
@@ -152,37 +197,96 @@ impl LlmUpstream {
     /// 它是**零配置也能跑**的保底：路由表刚启动时是空的，
     /// 所有逻辑名都查不到 ⇒ 全落到这个值上。
     /// 没有它，第一次启动就会让每个 agent 一句话都说不出来。
+    ///
+    /// ## ⚠️ 这里造出来的表里只有**一个** provider（[`DEFAULT_PROVIDER_ID`]）
+    ///
+    /// 多出来的用 [`Self::with_provider`] 追加。**零配置的行为跟以前完全一样** ——
+    /// 这是 #487 能安全上线的前提。
+    /// ## ⚠️⚠️ 第一个参数是 **provider_id**，不是可省的
+    ///
+    /// `providers.toml` 里那条 provider 叫 `magpie`，它就必须以 `magpie` 的身份
+    /// 进表。**不能固定用 [`DEFAULT_PROVIDER_ID`]** —— 否则：
+    ///
+    /// | 场景 | 结果 |
+    /// |---|---|
+    /// | 零配置（`provider: None`） | 碰巧能跑（两边都叫 dgc）|
+    /// | 用户配了 `provider = "magpie"` | **查不到 ⇒ 502** |
+    ///
+    /// ⇒ 「配了反而挂，不配反而能跑」—— 那是最难查的那种 bug。
+    /// （回归测试：`默认那条_provider_的_id_必须跟装配方给的一致`）
     pub fn new(
+        provider_id: impl Into<String>,
         base_url: impl Into<String>,
         api_key: impl Into<String>,
         token: impl Into<String>,
         default_model: impl Into<String>,
     ) -> Self {
-        let mut base = base_url.into().trim().trim_end_matches('/').to_string();
-        // ⚠️ 可能有多个尾部斜杠 / 大写 V1，循环削到不能削为止
-        loop {
-            let trimmed = base
-                .trim_end_matches('/')
-                .trim_end_matches("/v1")
-                .trim_end_matches("/V1")
-                .to_string();
-            if trimmed == base {
-                break;
-            }
-            base = trimmed;
-        }
+        let base = strip_v1(base_url.into());
+        let provider_id = provider_id.into();
+
+        let mut providers = std::collections::HashMap::new();
+        providers.insert(
+            provider_id.clone(),
+            ProviderTarget {
+                base_url: base,
+                api_key: api_key.into(),
+            },
+        );
+
         Self {
-            base_url: base,
-            api_key: api_key.into(),
+            providers: Arc::new(std::sync::RwLock::new(providers)),
             inbound_token: token.into(),
-            routes: Arc::new(super::model_routes::RouteTable::new(default_model)),
+            // ⚠️ default_provider 跟上面那个 key **必须同一个值**（不是同一个常量）：
+            //    「表里装了哪条」和「查不到时落到哪条」是同一个答案，两处各写一遍必然漂。
+            routes: Arc::new(super::model_routes::RouteTable::new(
+                provider_id,
+                default_model,
+            )),
         }
     }
 
-    /// 换一张已经存在的路由表（让壳能热更新同一个 `Arc`）。
+    /// ⭐ 追加一个 provider（#487）。
     ///
-    /// ⚠️ 自赋值没意义（`Arc` 已经是共享的）—— 这个方法只在**先造表后造 upstream**
-    /// 不方便时才用。正常路径是 [`Self::new`] 之后从 `.routes` 拿那个 `Arc` 去改。
+    /// 同名会**覆盖** —— 这是有意的：壳里「用户改了 key 重建一遍」时
+    /// 用的是同一个 id，覆盖才符合预期（追加成两条会让先加的那条永远活着）。
+    pub fn with_provider(
+        self,
+        provider_id: impl Into<String>,
+        base_url: impl Into<String>,
+        api_key: impl Into<String>,
+    ) -> Self {
+        let target = ProviderTarget {
+            base_url: strip_v1(base_url.into()),
+            api_key: api_key.into(),
+        };
+        if let Ok(mut w) = self.providers.write() {
+            w.insert(provider_id.into(), target);
+        }
+        self
+    }
+
+    /// 按 `provider_id` 找一个上游。**找不到返回 `None`** —— 调用方必须报错，
+    /// 不许回落默认（见结构体上那段）。
+    pub fn target(&self, provider_id: &str) -> Option<ProviderTarget> {
+        self.providers
+            .read()
+            .ok()
+            .and_then(|t| t.get(provider_id).cloned())
+    }
+
+    /// 现在有哪几个 provider（日志 / 排查用）。
+    pub fn provider_ids(&self) -> Vec<String> {
+        self.providers
+            .read()
+            .map(|t| {
+                let mut v: Vec<String> = t.keys().cloned().collect();
+                v.sort();
+                v
+            })
+            .unwrap_or_default()
+    }
+
+    /// 换一张已经存在的路由表（让壳能热更新同一个 `Arc`）。
     pub fn with_routes(mut self, routes: Arc<super::model_routes::RouteTable>) -> Self {
         self.routes = routes;
         self
@@ -192,11 +296,40 @@ impl LlmUpstream {
     ///
     /// ⚠️ **不完整的配置不能静默降级成「不校验」** —— 那等于把
     /// router 变成一个开着门的代理。宁可整条路 503。
+    ///
+    /// ⚠️ 「有一个 provider 的 base_url / key 不全」**不算**没配置好 ——
+    ///    那只影响那一个 provider（转发时会给明确的错），不该让整条路 503。
     pub fn is_configured(&self) -> bool {
-        !self.base_url.trim().is_empty()
-            && !self.api_key.trim().is_empty()
-            && !self.inbound_token.trim().is_empty()
+        let any_usable = self
+            .providers
+            .read()
+            .map(|t| {
+                t.values()
+                    .any(|p| !p.base_url.trim().is_empty() && !p.api_key.trim().is_empty())
+            })
+            .unwrap_or(false);
+        any_usable && !self.inbound_token.trim().is_empty()
     }
+}
+
+/// 削掉尾部 `/v1`（可能多个斜杠 / 大写 V1，循环削到不能削为止）。
+///
+/// ⚠️ 抽成自由函数是因为**两个入口**都要削（[`LlmUpstream::new`] 与
+/// [`LlmUpstream::with_provider`]）—— 抄两遍迟早有一遍忘掉。
+fn strip_v1(raw: String) -> String {
+    let mut base = raw.trim().trim_end_matches('/').to_string();
+    loop {
+        let trimmed = base
+            .trim_end_matches('/')
+            .trim_end_matches("/v1")
+            .trim_end_matches("/V1")
+            .to_string();
+        if trimmed == base {
+            break;
+        }
+        base = trimmed;
+    }
+    base
 }
 
 /// 请求体上限。
@@ -238,16 +371,32 @@ pub fn owns(path: &str) -> bool {
 /// 那正是 #951 那个事故的形状（client 侧一个参数决定了后台任务的行为）。
 ///
 /// 删掉 = 明确要求上游用它的默认 —— 跟「没设」等价。
-fn rewrite_request_body(up: &LlmUpstream, body: &[u8]) -> Vec<u8> {
+/// 改完的请求体 + **该发去哪个 provider**（#487）。
+///
+/// ⚠️ 两样一起返回，因为它们来自**同一次 `resolve`**。
+/// 分两次调 `resolve` 会造出「body 用 A 的结果、上游用 B 的结果」——
+/// 而中间那张表可能被 `replace_all` 换掉过。
+struct Rewritten {
+    body: Vec<u8>,
+    provider_id: String,
+}
+
+fn rewrite_request_body(up: &LlmUpstream, body: &[u8]) -> Rewritten {
+    // 「什么都不改」的那两个早退：body 原样，provider 用默认的。
+    let dflt = || Rewritten {
+        body: body.to_vec(),
+        provider_id: up.routes.default_provider().to_string(),
+    };
+
     // ⚠️ 不是 JSON ⇒ 原样转发。现在这个端点的调用方都是 OpenAI 兼容 client，
     //    真出现非 JSON 就是上游该报的错，不是我们该猜的。
     let Ok(mut v) = serde_json::from_slice::<serde_json::Value>(body) else {
-        return body.to_vec();
+        return dflt();
     };
 
     // ⚠️ 没有 `model` 字段也一样不碰。
     let Some(logical) = v.get("model").and_then(|m| m.as_str()).map(str::to_string) else {
-        return body.to_vec();
+        return dflt();
     };
 
     let resolved = up.routes.resolve(&logical);
@@ -270,7 +419,10 @@ fn rewrite_request_body(up: &LlmUpstream, body: &[u8]) -> Vec<u8> {
     //    「这个名字我没配，不干预」。如果它长得像一个真模型名，
     //    那它很可能就是 —— 动了反而是我们错。
     if resolved.source == super::model_routes::RouteSource::Default && logical == resolved.model {
-        return body.to_vec();
+        return Rewritten {
+            body: body.to_vec(),
+            provider_id: resolved.provider_id,
+        };
     }
 
     // 日志：查不到配置时要说一声。
@@ -298,7 +450,10 @@ fn rewrite_request_body(up: &LlmUpstream, body: &[u8]) -> Vec<u8> {
         }
     }
 
-    serde_json::to_vec(&v).unwrap_or_else(|_| body.to_vec())
+    Rewritten {
+        body: serde_json::to_vec(&v).unwrap_or_else(|_| body.to_vec()),
+        provider_id: resolved.provider_id,
+    }
 }
 
 /// 处理一个 `/v1/*` 请求（**永不 panic** —— 错误都变成 HTTP 响应）。
@@ -346,10 +501,37 @@ pub fn handle(mut req: Request, ctx: &Arc<Ctx>, path: &str) {
     //
     // ⚠️ **只改 POST 的 chat/completions**。`/v1/models` 是 GET、没 body，
     //    硬改只会多一个可能错的路径。
-    let body = if is_post && path.ends_with("/chat/completions") {
-        rewrite_request_body(up, &body)
+    let (body, provider_id) = if is_post && path.ends_with("/chat/completions") {
+        let r = rewrite_request_body(up, &body);
+        (r.body, r.provider_id)
     } else {
-        body
+        // GET（`/v1/models`）没有 model 字段可言 ⇒ 用默认 provider 的上游。
+        (body, up.routes.default_provider().to_string())
+    };
+
+    // ── ⭐ 按 provider_id 找上游（#487）──
+    //
+    // ⚠️⚠️ **找不到就报错，不回落默认。**
+    //
+    // 「用户选了 A provider 的模型，结果用 B 的 key 发出去」——
+    // 这正是 `provider_id` 这个字段存在要防的事。回落会让它重新发生，
+    // 而且花的钱变了、界面上看不出来。
+    //
+    // 502 而不是 500：这是**上游配置**的问题（我们这边的），
+    // 跟 503（整条路没配好）区分开 —— 排障时第一个要问的是
+    // 「是全都不能用，还是这一个不能用」。
+    let Some(target) = up.target(&provider_id) else {
+        return reply_text(
+            req,
+            502,
+            &format!(
+                "provider {provider_id:?} 没有配上游 —— 这不是网络问题。\n\
+                 可能是：这个 provider 没在 `providers.toml` 里登记，\n\
+                 或者它的 base_url / api_key 缺一个。\n\
+                 现在能用的 provider：{:?}",
+                up.provider_ids()
+            ),
+        );
     };
 
     // ── 拼上游 URL ──
@@ -357,7 +539,7 @@ pub fn handle(mut req: Request, ctx: &Arc<Ctx>, path: &str) {
     // ⚠️ `base_url` 尾部斜杠要削掉，否则 `https://x/v1//v1/chat/completions`。
     //    `path` 自带 `/v1/...`（client 的 `base_url` 是 `127.0.0.1:PORT/v1`，
     //    它拼出来就是 `/v1/chat/completions`），所以这里**不能**再补 `/v1`。
-    let url = format!("{}{}", up.base_url.trim().trim_end_matches('/'), path);
+    let url = format!("{}{}", target.base_url.trim().trim_end_matches('/'), path);
 
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(UPSTREAM_TIMEOUT))
@@ -383,14 +565,14 @@ pub fn handle(mut req: Request, ctx: &Arc<Ctx>, path: &str) {
             .post(&url)
             .header("Content-Type", "application/json")
             .header("Accept", "application/json, text/event-stream")
-            .header("Authorization", &format!("Bearer {}", up.api_key))
+            .header("Authorization", &format!("Bearer {}", target.api_key))
             .send(body.as_slice())
     } else {
         agent
             .get(&url)
             .header("Content-Type", "application/json")
             .header("Accept", "application/json, text/event-stream")
-            .header("Authorization", &format!("Bearer {}", up.api_key))
+            .header("Authorization", &format!("Bearer {}", target.api_key))
             .call()
     };
 
@@ -524,10 +706,17 @@ fn reply_text(req: Request, code: u16, msg: &str) {
 mod tests {
     use super::*;
 
+    /// 默认 provider 的 base_url —— 「削 /v1」那批用例只关心它。
+    fn base_of(u: &LlmUpstream) -> String {
+        u.target(DEFAULT_PROVIDER_ID)
+            .expect("默认 provider 该存在（new 里面必插一条）")
+            .base_url
+    }
+
     fn up(base: &str, key: &str, token: &str) -> LlmUpstream {
         // ⚠️ 第 4 个参数是平台默认模型。这些单测验的是「削 /v1」那类行为，
         //    跟模型解析无关 ⇒ 给一个固定的哨兵值即可（但**不能省**）。
-        LlmUpstream::new(base, key, token, "test-default-model")
+        LlmUpstream::new(DEFAULT_PROVIDER_ID, base, key, token, "test-default-model")
     }
 
     #[test]
@@ -535,22 +724,22 @@ mod tests {
         // ⚠️ 这条防的是一个真会发生的 404：调用方手上是 `IDES_BASE_URL`，
         //    它带 `/v1`；而我们拼 path 时 path 也自带 `/v1`。
         assert_eq!(
-            up("http://127.0.0.1:3425/v1", "k", "t").base_url,
+            base_of(&up("http://127.0.0.1:3425/v1", "k", "t")),
             "http://127.0.0.1:3425"
         );
         // 没 /v1 的不动
         assert_eq!(
-            up("https://api.deepseek.com", "k", "t").base_url,
+            base_of(&up("https://api.deepseek.com", "k", "t")),
             "https://api.deepseek.com"
         );
         // 尾部斜杠
-        assert_eq!(up("http://x:1/v1/", "k", "t").base_url, "http://x:1");
-        assert_eq!(up("http://x:1/", "k", "t").base_url, "http://x:1");
+        assert_eq!(base_of(&up("http://x:1/v1/", "k", "t")), "http://x:1");
+        assert_eq!(base_of(&up("http://x:1/", "k", "t")), "http://x:1");
         // 大写也削
-        assert_eq!(up("http://x:1/V1", "k", "t").base_url, "http://x:1");
+        assert_eq!(base_of(&up("http://x:1/V1", "k", "t")), "http://x:1");
         // 中间有 v1 的**不能**动（否则把路径名削了）
         assert_eq!(
-            up("http://x:1/v1/proxy", "k", "t").base_url,
+            base_of(&up("http://x:1/v1/proxy", "k", "t")),
             "http://x:1/v1/proxy"
         );
     }
@@ -560,7 +749,7 @@ mod tests {
     fn upstream_url_has_exactly_one_v1() {
         let u = up("http://127.0.0.1:3425/v1", "k", "t");
         // 这就是 client 发过来的 path 形状（它的 base_url 是 `.../v1`）
-        let url = format!("{}{}", u.base_url, "/v1/chat/completions");
+        let url = format!("{}{}", base_of(&u), "/v1/chat/completions");
         assert_eq!(url, "http://127.0.0.1:3425/v1/chat/completions");
         assert_eq!(url.matches("/v1").count(), 1, "拼出了两个 /v1：{url}");
     }

@@ -27,6 +27,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use legion_core::local_server::llm_router::LlmUpstream;
+use legion_core::local_server::llm_router::DEFAULT_PROVIDER_ID;
 use legion_core::local_server::model_routes::{ModelEffort, ModelPreset};
 use legion_core::local_server::{AssetSource, Server, ServerOptions};
 
@@ -152,6 +153,7 @@ fn router_server(upstream_port: u16) -> Server {
         // viewer 那半用不上，给个什么都不返回的 resolver
         assets: AssetSource::Embedded(Arc::new(|_: &str| None)),
         llm: Some(Arc::new(LlmUpstream::new(
+            DEFAULT_PROVIDER_ID,
             // ⚠️ 故意带 `/v1` —— 模拟真实的 `IDES_BASE_URL`，
             //    验「构造函数自动削掉」这条在**集成路径上**也成立
             format!("http://127.0.0.1:{upstream_port}/v1"),
@@ -346,6 +348,7 @@ fn half_configured_upstream_is_not_an_open_proxy() {
         assets: AssetSource::Embedded(Arc::new(|_: &str| None)),
         // ⚠️ token 是空串 —— 那就是「不校验」的意思，必须拒绝这条路
         llm: Some(Arc::new(LlmUpstream::new(
+            DEFAULT_PROVIDER_ID,
             "http://127.0.0.1:1",
             "sk-x",
             "",
@@ -485,6 +488,7 @@ fn logical_name_is_rewritten_to_real_model() {
     srv.routes().expect("router 该有路由表").set(
         "adai",
         ModelPreset {
+            provider_id: DEFAULT_PROVIDER_ID.into(),
             model: "deepseek-v4-pro".into(),
             effort: Some(ModelEffort::High),
         },
@@ -521,6 +525,7 @@ fn refine_always_gets_low_effort_even_when_chat_is_high() {
     srv.routes().expect("router 该有路由表").set(
         "adai",
         ModelPreset {
+            provider_id: DEFAULT_PROVIDER_ID.into(),
             model: "deepseek-v4-pro".into(),
             effort: Some(ModelEffort::Xhigh), // ← 主 agent 配了最重档
         },
@@ -579,6 +584,7 @@ fn changing_the_table_takes_effect_on_the_next_request() {
     routes.set(
         "adai",
         ModelPreset {
+            provider_id: DEFAULT_PROVIDER_ID.into(),
             model: "deepseek-flash".into(),
             effort: Some(ModelEffort::Low),
         },
@@ -590,6 +596,7 @@ fn changing_the_table_takes_effect_on_the_next_request() {
     routes.set(
         "adai",
         ModelPreset {
+            provider_id: DEFAULT_PROVIDER_ID.into(),
             model: "deepseek-v4-pro".into(),
             effort: Some(ModelEffort::High),
         },
@@ -659,6 +666,235 @@ fn zero_config_does_not_touch_the_body_at_all() {
     assert_eq!(
         seen[0].body, req_body,
         "⚠️ 没配任何逻辑名时，body 必须逐字透传（重新序列化会打乱字段顺序）"
+    );
+
+    srv.stop();
+}
+
+// ══════════════════════════════════════════════════════════════
+// #487 · 多 provider
+// ══════════════════════════════════════════════════════════════
+
+/// 起一个 router，**上游照给定的 provider 表装配**。
+///
+/// ⚠️ 跟 `router_server` 的区别：那个只建一个 provider（默认那个）。
+/// 多 provider 的用例要能自己决定表里有谁。
+fn router_server_with(mut up: LlmUpstream) -> Server {
+    // ⚠️ 路由表得是同一个 `Arc` —— 否则 `srv.routes()` 改的不是 router 在查的那张。
+    let routes = up.routes.clone();
+    up = up.with_routes(routes);
+    Server::start(ServerOptions {
+        assets: AssetSource::Embedded(Arc::new(|_: &str| None)),
+        llm: Some(Arc::new(up)),
+    })
+    .expect("起 router server 失败")
+}
+
+/// ⭐⭐ **#487 核心判据：不同 provider 的模型必须发到不同的上游。**
+///
+/// # 这条不成立会怎样
+///
+/// `provider_id` 就变成一个**装饰字段**：用户切了 provider、
+/// 界面上显示「用的是 my-openai」，请求还是发到原来那个网关、
+/// 花的是原来那个账户的钱 —— 而且**没有任何报错**。
+///
+/// 这正是 `ModelPreset.provider_id` 这个字段存在要防的事。
+#[test]
+fn different_providers_go_to_their_own_upstreams() {
+    // 两个假上游各自回不同的 body ⇒ 用 body 就能分辨是谁收到的
+    let (port_a, seen_a) = fake_upstream(|_, s| plain_response(s, "200 OK", "FROM-A"));
+    let (port_b, seen_b) = fake_upstream(|_, s| plain_response(s, "200 OK", "FROM-B"));
+
+    let up = LlmUpstream::new(
+        DEFAULT_PROVIDER_ID,
+        format!("http://127.0.0.1:{port_a}/v1"),
+        "key-a",
+        INBOUND_TOKEN,
+        DEFAULT_MODEL,
+    )
+    .with_provider("prov-b", format!("http://127.0.0.1:{port_b}/v1"), "key-b");
+
+    let srv = router_server_with(up);
+    let routes = srv.routes().expect("router 该有路由表");
+
+    routes.set(
+        "on-a",
+        ModelPreset {
+            provider_id: DEFAULT_PROVIDER_ID.into(),
+            model: "model-a".into(),
+            effort: None,
+        },
+    );
+    routes.set(
+        "on-b",
+        ModelPreset {
+            provider_id: "prov-b".into(),
+            model: "model-b".into(),
+            effort: None,
+        },
+    );
+
+    // ── 发 A ──
+    let mut r = post_completions(
+        &srv,
+        Some(INBOUND_TOKEN),
+        r#"{"model":"on-a","messages":[]}"#,
+    )
+    .expect("请求失败");
+    assert_eq!(r.body_mut().read_to_string().unwrap(), "FROM-A");
+
+    // ── 发 B ──
+    let mut r = post_completions(
+        &srv,
+        Some(INBOUND_TOKEN),
+        r#"{"model":"on-b","messages":[]}"#,
+    )
+    .expect("请求失败");
+    assert_eq!(r.body_mut().read_to_string().unwrap(), "FROM-B");
+
+    // ── 各自只收到自己那一个 ──
+    {
+        let a = seen_a.lock().unwrap();
+        let b = seen_b.lock().unwrap();
+        assert_eq!(a.len(), 1, "A 上游应当只收到 1 个请求，实际 {}", a.len());
+        assert_eq!(b.len(), 1, "B 上游应当只收到 1 个请求，实际 {}", b.len());
+
+        // ⭐ key 也不能串 —— A 的请求必须带 key-a
+        assert!(
+            a[0].headers
+                .to_ascii_lowercase()
+                .contains("authorization: bearer key-a"),
+            "A 上游收到的 key 不对：\n{}",
+            a[0].headers
+        );
+        assert!(
+            b[0].headers
+                .to_ascii_lowercase()
+                .contains("authorization: bearer key-b"),
+            "B 上游收到的 key 不对：\n{}",
+            b[0].headers
+        );
+
+        // 模型名也各按各的改写
+        assert!(
+            a[0].body.contains("model-a"),
+            "A 收到的 body：{}",
+            a[0].body
+        );
+        assert!(
+            b[0].body.contains("model-b"),
+            "B 收到的 body：{}",
+            b[0].body
+        );
+    }
+
+    srv.stop();
+}
+
+/// ⚠️ **provider 不存在时报错，不静默回落默认。**
+///
+/// # 为什么这条跟上面那条同等重要
+///
+/// 「回落默认」会让上面那条测试**照样通过**（默认上游确实收到了东西），
+/// 但用户的请求被悄悄发去了别的地方 —— 花了错的钱、界面上看不出来。
+///
+/// ⇒ 必须是**响亮的失败**。
+#[test]
+fn unknown_provider_fails_loudly_instead_of_silently_using_default() {
+    // 只建默认 provider，故意不注册 "ghost"
+    let (up_port, seen) = fake_upstream(|_, s| plain_response(s, "200 OK", FAKE_BODY));
+    let srv = router_server(up_port);
+
+    srv.routes().expect("有表").set(
+        "to-ghost",
+        ModelPreset {
+            provider_id: "ghost".into(),
+            model: "whatever".into(),
+            effort: None,
+        },
+    );
+
+    let res = post_completions(
+        &srv,
+        Some(INBOUND_TOKEN),
+        r#"{"model":"to-ghost","messages":[]}"#,
+    );
+    // ureq 对 4xx/5xx 返回 Err，但状态码在 err 里
+    let code = match res {
+        Ok(r) => r.status().as_u16(),
+        Err(ureq::Error::StatusCode(c)) => c,
+        Err(e) => panic!("预期 502，实际是别的错误：{e}"),
+    };
+    assert_eq!(
+        code, 502,
+        "provider 不存在时必须是 502（响亮地失败），不能回落默认上游"
+    );
+
+    // ⭐ 最关键的一句：**上游一个请求都不该收到**
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        0,
+        "回落默认的话这里会是 1 —— 那正是要防的"
+    );
+
+    srv.stop();
+}
+
+/// ⚠️⚠️ **回归测试**：默认那条 provider 的 id 必须跟 `providers.toml` 里的一致。
+///
+/// # 这条抓的是什么
+///
+/// `LlmUpstream::new()` 内部用 `DEFAULT_PROVIDER_ID`（`"dgc"`）作为表里的 key。
+/// 如果装配方传进来的是别的 provider（比如用户只配了 `magpie`、没登录 dgc），
+/// 表里就只有 `dgc → magpie 的上游` 这一条 ——
+///
+/// - 零配置（`provider: None`）**碰巧能跑**（因为两边都叫 "dgc"）
+/// - 但用户配 `provider = "magpie"` ⇒ **查不到 ⇒ 502**
+///
+/// ⇒ 「配了反而挂，不配反而能跑」是最难查的那种 bug。
+#[test]
+fn 默认那条_provider_的_id_必须跟装配方给的一致() {
+    let (port, _seen) = fake_upstream(|_, s| plain_response(s, "200 OK", FAKE_BODY));
+
+    // 模拟：用户只配了 magpie，没登录 dgc
+    // ⭐ 第一条 provider 叫什么，就得以什么身份进表 —— 这就是这个测试守的东西。
+    let up = LlmUpstream::new(
+        "magpie",
+        format!("http://127.0.0.1:{port}/v1"),
+        "key",
+        INBOUND_TOKEN,
+        DEFAULT_MODEL,
+    );
+    let srv = router_server_with(up);
+    let routes = srv.routes().expect("有表");
+
+    // 用户配了 provider = "magpie"
+    routes.set(
+        "adai",
+        ModelPreset {
+            provider_id: "magpie".into(),
+            model: "some-model".into(),
+            effort: None,
+        },
+    );
+
+    let res = post_completions(
+        &srv,
+        Some(INBOUND_TOKEN),
+        r#"{"model":"adai","messages":[]}"#,
+    );
+    let mut r = match res {
+        Ok(r) => r,
+        Err(e) => panic!("配了 magpie 却失败了 —— 说明上游表里没有 magpie：{e}"),
+    };
+    assert_eq!(r.status().as_u16(), 200);
+    let _ = r.body_mut().read_to_string();
+
+    // 零配置那条也该走同一个上游（default_provider 也得是 magpie）
+    assert_eq!(
+        routes.default_provider(),
+        "magpie",
+        "默认 provider 必须跟实际装上的那条一致，否则零配置也 502"
     );
 
     srv.stop();

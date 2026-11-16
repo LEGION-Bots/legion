@@ -1,143 +1,167 @@
-//! **凭据的两个来源** —— 开发读 `.env`，生产走云服务登录。
+//! **凭据从 `~/.legion/providers.toml` 来**（#487）。
 //!
-//! # 为什么这样切
+//! # 这个文件以前叫 `FakeAccount`，读 `.env`
 //!
-//! 同一句「拿 `api_key` / `base_url`」，两个阶段答案完全不同：
+//! ```text
+//! 以前：.env 里的 IDES_API_KEY / IDES_BASE_URL  →  只有一组，撑不起多 provider
+//! 现在：providers.toml 的 provider 目录          →  N 个，各带自己的地址与 key 引用
+//! ```
 //!
-//! | | 来源 | 类型 | 谁构造 |
+//! `IDES_*` 三个环境变量**已经退役**（煊 2026-11-16 拍板：「都退役了，
+//! 以后全靠 providers.toml」）。
+//!
+//! # ⚠️ 这里**不加载 `.env`**
+//!
+//! 以前 `FakeAccount::from_file()` 会顺手把 `.env` 注进进程环境 ——
+//! **副作用藏在类型构造里**，而且「读哪个文件」这件事被一个叫 account 的类型决定了。
+//!
+//! 现在 `.env` 的加载归**入口**（`main.rs`），用编译期 cfg 门控。
+//! 这个类型只回答一个问题：**「此刻该用哪组凭据」**。
+//!
+//! # ⚠️⚠️ 两类 provider 的凭据**机制完全不同**，不能混
+//!
+//! | kind | key 从哪来 | 落盘 | 谁实现 |
 //! |---|---|---|---|
-//! | 开发 / 测试 | `.env` 文件 | [`FakeAccount`] | 开发者 / 测试代码 |
-//! | 生产 | 云服务登录下发 | `DgcAccount`（待接） | 平台登录态 |
+//! | `Dgc` | 登录后 `/v1/llm/token` 现换的**临时 sk** | ❌ **不落盘** | `DgcAccount` |
+//! | `Custom` | `secrets/<api_key_secret>` 里的**长期 key** | ✅ 存 600 文件 | **本类型** |
 //!
-//! ⇒ 组装方（`IdesAgentHost`）只认 `Arc<dyn CredentialSource>`，**不知道来源**。
-//!
-//! # ⭐ 「生产禁用 dotenv」靠结构，不靠判断
-//!
-//! 常见写法是 `if cfg!(debug_assertions) { dotenv().ok(); }` —— 这是**判断式禁用**：
-//! 一旦有人在 release 路径漏判一次，`.env` 就被加载了。
-//!
-//! 这里的做法：**`FakeAccount` 是本 crate 唯一 import `dotenvy` 的类型**。
-//! 生产环境里根本不会构造 `FakeAccount` ⇒ 那段代码**不可能被执行**。
-//! 想审计「生产会不会读 .env」，只要看有没有人 `FakeAccount::new()` 就够了。
-//!
-//! # ⚠️ 一个实测过的路径坑
-//!
-//! `dotenvy::dotenv()` 从 **cwd** 向上找 `.env`。而实测：
-//!
-//! | 跑法 | cwd | `.env` 在哪 |
-//! |---|---|---|
-//! | `cargo test -p legion-ides` | `crates/legion-ides` | **上两级**（workspace 根） |
-//! | `npm run tauri dev` | `crates/legion-webui/src-tauri` | **上三级** |
-//! | 打包后 | app 所在目录 | 不该有（生产不读） |
-//!
-//! ⇒ 靠「向上找」是**碰运气**：取决于从哪个目录启动。
-//!    所以这里默认从 **`CARGO_MANIFEST_DIR` 往上找到 workspace 根**（编译期固定），
-//!    也允许显式指定路径。
-//!
-//! ## ⭐ 打包版不走这里（issue #30，2026-11-14）
-//!
-//! 上面那张表里「打包后」那一行写着「不该有（生产不读）」—— 但**实际不是**：
-//! 壳里曾经直接 `FakeAccount::new()`，它的 `CARGO_MANIFEST_DIR` 是**构建机的
-//! 绝对路径**，装到别人机器上压根不存在。能 work 靠的是「打包机 == 开发机」。
-//!
-//! ⇒ 现在壳调 [`FakeAccount::from_file`]，路径由
-//! `legion_core::paths::Roots::credentials_env(cfg!(dev))` 算：
-//!
-//! | 构建 | 路径 |
-//! |---|---|
-//! | dev | 仓库根 `.env`（还是 `CARGO_MANIFEST_DIR` —— dev 本来就意味着源码在本机） |
-//! | 打包版 | `~/.legion/.env`（跟着 `LEGION_HOME` 走） |
-//!
-//! ⚠️ 所以 [`FakeAccount::new`] 现在**只剩 `cargo test` 在用** —— 那里没有壳，
-//! 只能自己往上找。别把它当生产路径。
+//! ⇒ 本类型**只处理 custom**。dgc 那条走 `DgcAccount`（它管登录态）。
+//! 把两类塞进同一个存储会造出「把 JWT 塞进 secrets/」那类错误结构。
 
-use std::path::{Path, PathBuf};
-use std::sync::Once;
+use std::path::PathBuf;
 
 use legion_core::credentials::{CredentialError, CredentialSource, LlmCredentials};
+use legion_core::providers::{self, ProviderKind};
 
-/// 从 `.env` 读凭据 —— **开发 / 测试专用**。
+/// 从 `providers.toml` 里读 **custom provider** 的凭据。
 ///
-/// ⚠️ **生产环境绝不该构造它**（见模块注释「靠结构不靠判断」）。
-///
-/// # 为什么用 `Once`
-///
-/// `dotenvy` 是往**进程环境**里注入变量（`std::env::set_var`），
-/// 重复 load 没有意义，而且从 Rust 2024 起 `set_var` 在多线程下不安全。
-/// ⇒ 进程内只加载一次，之后直接读环境。
-pub struct FakeAccount {
-    /// 已经加载过 `.env` 了（`Once` 保证只做一次）。
-    loaded: bool,
+/// ⚠️ 只认 `kind = "custom"` 的。dgc 那条**跳过**（它的 key 是运行时换的，
+/// 见模块注释那张表）—— 不是「没实现」，是**机制不同不该在这里实现**。
+pub struct ProvidersCredentials {
+    /// `providers.toml` 所在的 data 根（`<data>/providers.toml`）。
+    ///
+    /// ⚠️ 从外面传进来而不是自己 `Roots::detect()`：
+    /// 测试要能造一个假的 home，否则「你机器上有没有配 provider」
+    /// 会决定单测红不红。
+    data_root: PathBuf,
+    /// ⭐ **BYOK 开关**（#487）—— 跟 [`providers::BYOK_ENABLED`] 是**同一个事实**。
+    ///
+    /// ⚠️ 存一份而不是每次读常量：测试要能显式说「这次开关是开的」。
+    /// 编译期常量在 `cargo test`（默认不带 feature）里是 `false`，
+    /// 那样所有读取用例都会短路 ⇒ 白测。
+    byok: bool,
 }
 
-/// 全局只加载一次 —— 多线程测试并发调 `FakeAccount::new()` 时不会重复 `set_var`。
-///
-/// ⚠️ 为什么必须**一次**：`dotenvy` 是往进程环境里 `set_var`，
-/// 而 `set_var` 在多线程下不安全（Rust 2024 已经把它标成 unsafe）。
-/// 测试是并发跑的 ⇒ 不能每个 `FakeAccount` 都 load 一遍。
-static LOAD_ONCE: Once = Once::new();
-
-impl FakeAccount {
-    /// 从默认位置加载：**从 `CARGO_MANIFEST_DIR` 往上找 workspace 根**。
-    ///
-    /// ⚠️ 用 `CARGO_MANIFEST_DIR`（编译期固定的 crate 目录）而不是 cwd ——
-    /// `cwd` 随启动方式变（见模块注释的实测表），靠它等于靠运气。
-    ///
-    /// ## ⚠️ **只给 `cargo test` 用**（issue #30）
-    ///
-    /// 壳（`src-tauri`）不用这个 —— 它走 [`Self::from_file`]，路径由
-    /// `Roots::credentials_env(cfg!(dev))` 算。因为 `CARGO_MANIFEST_DIR` 是
-    /// **构建机的绝对路径**，打包版拿它找 `.env` 是找不到的。
-    ///
-    /// 测试里没这个问题：测试本来就在构建机上跑。
-    pub fn new() -> Self {
-        Self::from_search_roots()
+impl ProvidersCredentials {
+    /// 生产路径 —— 开关跟着构建走。
+    pub fn new(data_root: impl Into<PathBuf>) -> Self {
+        Self {
+            data_root: data_root.into(),
+            byok: providers::BYOK_ENABLED,
+        }
     }
 
-    /// 从**指定的** `.env` 读（测试用）。
-    ///
-    /// ⚠️ 找不到就返回 `NotAvailable`，**不 panic** ——
-    /// 调用方要能区分「没配」和「配错了」。没配 key 是正常的开发状态。
-    pub fn from_file(path: impl AsRef<Path>) -> Self {
-        let path = path.as_ref();
-        LOAD_ONCE.call_once(|| {
-            // 显式路径：找不到就静默失败，由下面的 `llm_credentials()` 报错。
-            let _ = dotenvy::from_path(path);
-        });
-        Self { loaded: true }
+    /// 显式指定开关（测试用）。
+    pub fn with_byok(data_root: impl Into<PathBuf>, byok: bool) -> Self {
+        Self {
+            data_root: data_root.into(),
+            byok,
+        }
     }
 
-    fn from_search_roots() -> Self {
-        LOAD_ONCE.call_once(|| {
-            // 从 crate 目录向上，最多找 4 层（crates/x → crates → workspace 根）。
-            // ⚠️ `dotenvy::dotenv()` 默认只从 cwd 找 —— 在 `cargo test` 里 cwd 是
-            //    crate 根，`.env` 在 workspace 根，**它自己找不到**（实测过）。
-            let mut dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-            for _ in 0..4 {
-                let candidate = dir.join(".env");
-                if candidate.exists() {
-                    let _ = dotenvy::from_path(&candidate);
-                    return;
-                }
-                if !dir.pop() {
-                    break;
-                }
+    /// 按 `Roots::detect()` 造一个（生产路径）。
+    pub fn from_env() -> Self {
+        Self::new(legion_core::Roots::detect().data())
+    }
+}
+
+impl CredentialSource for ProvidersCredentials {
+    fn llm_credentials(&self) -> Result<LlmCredentials, CredentialError> {
+        // ⚠️ **关掉 BYOK 时给一个专门的错**，不是「没有可用的 provider」。
+        //
+        // 两种情况的用户动作完全不同：
+        //
+        // | 情况 | 用户该做什么 |
+        // |---|---|
+        // | **版本不含 BYOK** | 升级 / 换版本，改配置没用 |
+        // | 没配 / 配错 | 去改 providers.toml |
+        //
+        // 糊成一句「没有可用的 provider」会让第一种人去反复检查配置，
+        // 而问题根本不在那儿。
+        if !self.byok {
+            return Err(CredentialError::NotAvailable(format!(
+                "这个 Legion 版本**不含 BYOK**（自定义 provider 功能），\
+                 所以 `{}` 不会被读取。\n\
+                 ⚠️ 这不是你没配 —— 是这个版本不支持。改配置不会生效。",
+                providers::path(&self.data_root).display()
+            )));
+        }
+
+        let list = match providers::load_with(&self.data_root, self.byok) {
+            Ok(Some(l)) => l,
+            // 没配过 ⇒ 用默认（只有 dgc 一条）⇒ 下面找不到 custom，会报错
+            Ok(None) => providers::default_list(),
+            Err(e) => return Err(CredentialError::NotAvailable(e)),
+        };
+
+        // ⚠️ 按文件里的**顺序**取第一个可用的 custom。
+        //
+        //    为什么不问「用户想要哪个」：这个 trait 的语义是
+        //    **「此刻用哪一组」**（`credentials.rs` 开头那条），
+        //    它没有参数、也没有 provider 概念。真正决定「用哪个 provider」的是
+        //    **路由表**（`ModelPreset.provider_id`），不是这里。
+        //
+        //    ⇒ 这条只是一条**兜底路径**（不起 router 时、测试时）。
+        //      主路径上 agent 拿的是虚拟 token + 127.0.0.1，根本不碰真 key。
+        for e in &list.providers {
+            if e.kind != ProviderKind::Custom {
+                continue;
             }
-            // 没找到：不报错。cargo test 时大量测试根本不碰 LLM，
-            // 为了一个 .env 让它们全失败是不合理的。
-        });
-        Self { loaded: true }
-    }
+            let Some(base_url) = e.base_url.as_deref().map(str::trim) else {
+                continue;
+            };
+            if base_url.is_empty() {
+                continue;
+            }
+            let Some(secret_name) = e.api_key_secret.as_deref() else {
+                continue;
+            };
 
-    /// 读一个环境变量，空串当没配（`.env` 里写 `X=` 是常见笔误）。
-    fn var(key: &str) -> Option<String> {
-        std::env::var(key).ok().filter(|v| !v.trim().is_empty())
-    }
-}
+            let api_key =
+                legion_core::secrets::read_from(&self.data_root.join("secrets"), secret_name)
+                    .map_err(|err| {
+                        CredentialError::NotAvailable(format!(
+                            "provider {:?} 的 api_key_secret = {secret_name:?} 读不出来：{err}\n\
+                     ⚠️ 它是 secrets/ 下的**文件名**，真值要在那里。\n\
+                     修法：mkdir -p {secrets} && printf '%s' '你的key' > {secrets}/{secret_name}",
+                            e.id,
+                            // ⚠️ 路径要**算出来**而不是手拼：手拼漏过 `secrets/` 这一层，
+                            //    错误提示里给出的路径落到了 data 根上（错的）。
+                            secrets = self.data_root.join("secrets").display()
+                        ))
+                    })?;
 
-impl Default for FakeAccount {
-    fn default() -> Self {
-        Self::new()
+            // ⚠️ 这里**不需要**再判空 —— `secrets::read_from` 对空文件
+            //    已经返回 `SecretError::Empty`（走上面的 map_err）。
+            //    原来这里有一句 `if api_key.trim().is_empty()`，是**永远走不到**的
+            //    死代码：它给出一个和 `read_from` 重复、但文案不同的错误。
+            //    （测试 `secret_文件为空时报错_说它是空文件` 抓到了。）
+
+            return Ok(LlmCredentials {
+                api_key,
+                base_url: base_url.to_string(),
+            });
+        }
+
+        Err(CredentialError::NotAvailable(format!(
+            "没有可用的 custom provider。\n\
+             ⚠️ `{}` 里只有：{:?}\n\
+             （dgc 那条的 key 是登录后现换的，不走这里 —— 请先登录。）\n\
+             要用自己的网关：往 providers.toml 里加一条 kind = \"custom\"，\
+             模板见仓库根的 providers.toml.example",
+            providers::path(&self.data_root).display(),
+            list.providers.iter().map(|e| &e.id).collect::<Vec<_>>()
+        )))
     }
 }
 
@@ -166,47 +190,174 @@ impl CredentialSource for NeverUsedCredentials {
     }
 }
 
-impl CredentialSource for FakeAccount {
-    fn llm_credentials(&self) -> Result<LlmCredentials, CredentialError> {
-        debug_assert!(self.loaded, "FakeAccount 必须经 new()/from_file() 构造");
-
-        let api_key = Self::var("IDES_API_KEY").ok_or_else(|| {
-            CredentialError::NotAvailable(
-                "没配 IDES_API_KEY。开发环境请 cp .env.example .env 后填值".into(),
-            )
-        })?;
-
-        // ⚠️ base_url 空串是**危险的**：reqwest 会把它当成相对路径，报一个
-        //    完全看不懂的错。这里拦一道，把原因说清。
-        let base_url = Self::var("IDES_BASE_URL").ok_or_else(|| {
-            CredentialError::NotAvailable(
-                "没配 IDES_BASE_URL（应为网关地址，如 https://api.deepseek.com）".into(),
-            )
-        })?;
-
-        Ok(LlmCredentials { api_key, base_url })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use legion_core::providers::{ProviderEntry, ProviderList};
+
+    /// 造一个「配好了 providers.toml + secrets」的假 home。
+    fn fake_home(providers: Vec<ProviderEntry>, secrets: &[(&str, &str)]) -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        // ⚠️ 用 `save_with(_, true)`：这些用例验的是「读到之后怎么解析」，
+        //    所以写入时开关必须是开的（生产路径的默认值在 `cargo test` 里是 false）。
+        providers::save_with(
+            d.path(),
+            &ProviderList {
+                providers,
+                unknown: Default::default(),
+            },
+            true,
+        )
+        .unwrap();
+        if !secrets.is_empty() {
+            std::fs::create_dir_all(d.path().join("secrets")).unwrap();
+            for (name, val) in secrets {
+                std::fs::write(d.path().join("secrets").join(name), val).unwrap();
+            }
+        }
+        d
+    }
+
+    fn custom(id: &str, secret: &str) -> ProviderEntry {
+        ProviderEntry {
+            id: id.into(),
+            display_name: None,
+            kind: ProviderKind::Custom,
+            base_url: Some("http://127.0.0.1:3425".into()),
+            api_key_secret: Some(secret.into()),
+        }
+    }
+
+    fn dgc() -> ProviderEntry {
+        ProviderEntry {
+            id: "dgc".into(),
+            display_name: None,
+            kind: ProviderKind::Dgc,
+            base_url: None,
+            api_key_secret: None,
+        }
+    }
 
     #[test]
-    fn missing_key_reports_not_available_not_panic() {
-        // 用一个不存在的 .env，且确保环境里没有 key
-        let a = FakeAccount::from_file("/nonexistent/path/.env");
-        // ⚠️ 这个测试只在当前进程没有 IDES_API_KEY 时成立 ——
-        //    有的话（比如跑真 LLM 测试时）跳过，别让它假失败。
-        if std::env::var("IDES_API_KEY").is_ok() {
-            eprintln!("⏭  跳过：当前进程已有 IDES_API_KEY，验不了「没配」这条");
-            return;
-        }
-        match a.llm_credentials() {
-            Err(CredentialError::NotAvailable(msg)) => {
-                assert!(msg.contains("IDES_API_KEY"), "错误信息该指明缺哪个：{msg}");
-            }
-            other => panic!("应当是 NotAvailable，实际: {other:?}"),
-        }
+    fn 从_providers_toml_读出_custom_的凭据() {
+        let d = fake_home(
+            vec![custom("magpie", "magpie-key")],
+            &[("magpie-key", "sk-test")],
+        );
+        let c = ProvidersCredentials::with_byok(d.path(), true);
+        let creds = c.llm_credentials().expect("该拿到凭据");
+        assert_eq!(creds.api_key, "sk-test");
+        assert_eq!(creds.base_url, "http://127.0.0.1:3425");
+    }
+
+    #[test]
+    fn dgc_那条会被跳过_不是报错() {
+        // ⚠️ dgc 的 key 是运行时换的 —— 这里跳过它、继续找 custom，
+        //    不是「一看到 dgc 就失败」。
+        let d = fake_home(
+            vec![dgc(), custom("magpie", "magpie-key")],
+            &[("magpie-key", "sk-real")],
+        );
+        let c = ProvidersCredentials::with_byok(d.path(), true);
+        assert_eq!(c.llm_credentials().unwrap().api_key, "sk-real");
+    }
+
+    #[test]
+    fn 只有_dgc_时报错_并说清该去哪儿配() {
+        let d = fake_home(vec![dgc()], &[]);
+        let c = ProvidersCredentials::with_byok(d.path(), true);
+        let err = match c.llm_credentials() {
+            Err(CredentialError::NotAvailable(m)) => m,
+            other => panic!("应当是 NotAvailable，实际：{other:?}"),
+        };
+        assert!(err.contains("custom provider"), "实际：{err}");
+        assert!(
+            err.contains("providers.toml.example"),
+            "错误要指明去哪儿看模板，实际：{err}"
+        );
+    }
+
+    #[test]
+    fn secret_文件不存在时报错_不说_key_是空的() {
+        // ⚠️ 「文件不存在」和「文件是空的」要分得开 ——
+        //    前者是没建，后者是建了但忘了填。用户要做的事不一样。
+        let d = fake_home(vec![custom("magpie", "not-there")], &[]);
+        let c = ProvidersCredentials::with_byok(d.path(), true);
+        let err = match c.llm_credentials() {
+            Err(CredentialError::NotAvailable(m)) => m,
+            other => panic!("应当是 NotAvailable，实际：{other:?}"),
+        };
+        assert!(err.contains("not-there"), "要说清是哪个 secret：{err}");
+        assert!(err.contains("修法"), "要给出修法：{err}");
+    }
+
+    #[test]
+    fn secret_文件为空时报错_说它是空文件() {
+        let d = fake_home(vec![custom("magpie", "empty")], &[("empty", "")]);
+        let c = ProvidersCredentials::with_byok(d.path(), true);
+        let err = match c.llm_credentials() {
+            Err(CredentialError::NotAvailable(m)) => m,
+            other => panic!("应当是 NotAvailable，实际：{other:?}"),
+        };
+        // `secrets::read_from` 对空文件给的是 SecretError::Empty（「是空的」）
+        assert!(
+            err.contains("是空的") || err.contains("空文件"),
+            "要说清是「文件存在但没内容」，实际：{err}"
+        );
+        // ⚠️ 而且修法里的路径必须**带 secrets/ 这一层**
+        assert!(
+            err.contains("secrets/empty"),
+            "修法给的路径必须落到 secrets/ 下，实际：{err}"
+        );
+    }
+
+    #[test]
+    fn 没有_providers_toml_时_报错而不是静默用某个默认() {
+        // ⚠️ 没配过 ⇒ default_list 只有 dgc ⇒ 找不到 custom ⇒ 明确报错。
+        //    绝不能「没配就随便用个地址」—— 那会往外发真请求。
+        let d = tempfile::tempdir().unwrap();
+        let c = ProvidersCredentials::with_byok(d.path(), true);
+        assert!(c.llm_credentials().is_err());
+    }
+
+    #[test]
+    fn 不含_byok_的版本要给专门的错_不是_你没配() {
+        // ⚠️⚠️ 这两种情况的**用户动作完全不同**：
+        //
+        // | 情况 | 用户该做什么 |
+        // |---|---|
+        // | 版本不含 BYOK | 升级 / 换版本，**改配置没用** |
+        // | 没配 / 配错 | 去改 providers.toml |
+        //
+        // 糊成「没有可用的 provider」会让第一种人反复检查配置 —— 而问题不在这儿。
+        let d = fake_home(vec![custom("magpie", "k")], &[("k", "sk-x")]);
+        // 文件明明配好了，但开关是关的
+        let c = ProvidersCredentials::with_byok(d.path(), false);
+        let err = match c.llm_credentials() {
+            Err(CredentialError::NotAvailable(m)) => m,
+            other => panic!("应当是 NotAvailable，实际：{other:?}"),
+        };
+        assert!(err.contains("不含 BYOK"), "要点名是版本问题：{err}");
+        assert!(
+            err.contains("这不是你没配"),
+            "要明说「不是你没配」，否则用户会去翻配置：{err}"
+        );
+    }
+
+    #[test]
+    fn 错误信息里绝不出现_key_明文() {
+        // ⚠️ 这条守的是「凭据不出现在日志/错误里」。
+        let d = fake_home(
+            vec![custom("magpie", "k")],
+            &[("k", "sk-super-secret-value")],
+        );
+        let c = ProvidersCredentials::with_byok(d.path(), true);
+        let creds = c.llm_credentials().unwrap();
+        // 用一个 Debug 打出来 —— 它必须被遮蔽
+        let shown = format!("{creds:?}");
+        assert!(
+            !shown.contains("sk-super-secret-value"),
+            "Debug 打出了真 key：{shown}"
+        );
     }
 }
