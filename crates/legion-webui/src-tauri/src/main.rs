@@ -1106,6 +1106,11 @@ mod hotkey_cmds;
 mod logging_bridge;
 /// ⭐ 偏好设置的 IPC 转发（业务在 `legion_core::preferences`）。
 mod pref_cmds;
+/// ⭐ 后台任务的 IPC 转发（业务在 `legion_core::processes`，issue #571）。
+///
+/// ⚠️ 这个文件之前不存在 —— `processes` 从 #495 起就只服务 agent 工具，
+/// UI 一直没有入口（`invoke_handler` 里一条 `process_*` 都没有）。
+mod process_cmds;
 /// ⭐ 退出确认 —— 拦 Cmd+Q，先问一句再退（见文件头：为什么必须在 Rust 侧）。
 mod quit_guard;
 /// ⭐ MCP 订阅源 + hub 缓存的转发（#355 P2）
@@ -1777,7 +1782,14 @@ fn main() {
             todo_cmds::update_todo_item,
             todo_cmds::delete_todo_item,
             todo_cmds::delete_todo_list,
-            todo_cmds::delete_todo_group
+            todo_cmds::delete_todo_group,
+            // ⭐ 后台任务（issue #571）—— UI 的入口。
+            //
+            // ⚠️ 这三个之前**一条都不存在**：`processes` 从 #495 起只服务
+            //    agent 工具（`process_list` / `process_output` / `process_stop`）。
+            process_cmds::list_processes,
+            process_cmds::process_tail,
+            process_cmds::stop_process
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

@@ -27,6 +27,11 @@ use crate::spawn::ProcessGroup;
 /// 产品起的是 shell，命令是 shell 的子进程。这样才验得到
 /// 「杀整棵树」而不是「杀 shell」。
 fn spawn_sleep(secs: u32, kind: ProcessKind) -> ProcessId {
+    spawn_sleep_as(secs, kind, "test-agent")
+}
+
+/// 同上，但**指定归属** —— `list_live(Some(agent))` 的过滤要真验。
+fn spawn_sleep_as(secs: u32, kind: ProcessKind, agent: &str) -> ProcessId {
     let mut cmd = Command::new("sh");
     cmd.arg("-c").arg(format!("sleep {secs}"));
     crate::spawn::configure_process_group(&mut cmd);
@@ -34,15 +39,7 @@ fn spawn_sleep(secs: u32, kind: ProcessKind) -> ProcessId {
     let child = cmd.spawn().expect("起 sh 不该失败");
     let group = ProcessGroup::attach(&child);
 
-    processes::register(
-        child,
-        group,
-        "test-agent",
-        kind,
-        format!("sleep {secs}"),
-        "/tmp",
-    )
-    .id
+    processes::register(child, group, agent, kind, format!("sleep {secs}"), "/tmp").id
 }
 
 /// 每个用例开头清表 + **拿全局串行锁**。
@@ -552,4 +549,251 @@ fn tick_actually_delivers_to_the_notifier() {
         id.as_str(),
         "id 要是 `proc_xxx` 那个形状，不是别的"
     );
+}
+
+// ─────────────────────────────────────────────────────────────
+// `list_live`（issue #571）—— UI 面板看的那个接口
+// ─────────────────────────────────────────────────────────────
+
+/// ⭐ **只给活的**：结束了的行还留在表里（`list()` 能看到），但 UI 不该看到它。
+#[test]
+fn list_live_leaves_out_finished_processes() {
+    let _guard = reset();
+    let alive = spawn_sleep(30, ProcessKind::Bash);
+    let dead = spawn_sleep(0, ProcessKind::Bash); // sleep 0 = 立刻退
+
+    // 等它真的死掉（跟 `reconcile_notices_a_process_that_exited_on_its_own` 同一套等法）
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        if processes::get(&dead).is_some_and(|r| r.status.is_terminal()) {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "等了 5 秒 `sleep 0` 还没结束，后面的断言没意义"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+
+    let live = processes::list_live(None);
+    assert!(
+        live.iter().any(|p| p.row.id == alive),
+        "还在睡的那条应该在 live 里"
+    );
+    assert!(
+        !live.iter().any(|p| p.row.id == dead),
+        "⚠️ 已经结束的出现在 live 里了 —— UI 会把它画成「正在跑」"
+    );
+
+    // ⚠️ 反面对照：结束的**没有从表里消失**，只是不给 UI 看
+    assert!(
+        processes::list().iter().any(|r| r.id == dead),
+        "`list()` 是另一回事 —— 工具侧还要靠它答「我刚起的那个怎么样了」"
+    );
+
+    processes::stop(&alive);
+}
+
+/// ⭐ **只看当前 agent 的**（煊 2026-11-16 拍板：每个聊天显示当前 agent 的）。
+#[test]
+fn list_live_filters_by_agent() {
+    let _guard = reset();
+    let mine = spawn_sleep_as(30, ProcessKind::Bash, "ui-agent-mine");
+    let other = spawn_sleep_as(30, ProcessKind::Bash, "ui-agent-other");
+
+    let only_mine = processes::list_live(Some("ui-agent-mine"));
+    assert!(only_mine.iter().any(|p| p.row.id == mine));
+    assert!(
+        !only_mine.iter().any(|p| p.row.id == other),
+        "⚠️ 看到别的 agent 起的任务了 —— 过滤没生效"
+    );
+
+    let all = processes::list_live(None);
+    assert!(all.iter().any(|p| p.row.id == mine));
+    assert!(
+        all.iter().any(|p| p.row.id == other),
+        "`None` 应该给全部（诊断用）"
+    );
+
+    processes::stop(&mine);
+    processes::stop(&other);
+}
+
+/// ⭐⭐ **耗时是真算的** —— 不是常量，也不是拿错了起点。
+///
+/// ## ⚠️ 上下界都要断
+///
+/// - 只断下界 ⇒ 拿 Unix epoch 当起点也能过（数很大）
+/// - 只断上界 ⇒ 恒返回 0 也能过
+#[test]
+fn list_live_reports_real_elapsed_time() {
+    let _guard = reset();
+    let id = spawn_sleep(30, ProcessKind::Bash);
+
+    std::thread::sleep(std::time::Duration::from_millis(1200));
+
+    let live = processes::list_live(None);
+    let p = live.iter().find(|p| p.row.id == id).expect("该在 live 里");
+    assert!(
+        p.elapsed_secs >= 1,
+        "跑了 1.2 秒，elapsed 是 {} —— 耗时没真算（恒 0？）",
+        p.elapsed_secs
+    );
+    assert!(
+        p.elapsed_secs < 10,
+        "才跑 1.2 秒，elapsed 报到 {} 秒 —— 起点拿错了（用墙上时钟从 epoch 算？）",
+        p.elapsed_secs
+    );
+
+    processes::stop(&id);
+}
+
+// ─────────────────────────────────────────────────────────────
+// `tail`（issue #571）—— UI 展开一行时看的那个接口
+// ─────────────────────────────────────────────────────────────
+
+/// ⭐ **`tail()` 拿到的是刚推的那段**，而且带精确行数。
+#[test]
+fn tail_returns_output_and_line_count() {
+    let _guard = reset();
+    let id = spawn_sleep(30, ProcessKind::Bash);
+
+    assert!(processes::push_output(&id, b"line1\nline2\nline3\n"));
+
+    let snap = processes::tail(&id).expect("该能拿到");
+    assert_eq!(snap.tail, "line1\nline2\nline3\n");
+    assert_eq!(snap.line_count, 3);
+    assert_eq!(snap.dropped, 0);
+    assert!(snap.last_output_at.is_some(), "推过输出就该有时间戳");
+
+    processes::stop(&id);
+}
+
+/// ⭐⭐ **`tail()` 是只读的** —— 调两次拿到一样的东西，
+/// 而且**不会偷走 agent 的增量**（那是 `take_output` 的事）。
+///
+/// ⚠️ 这条守的是整个双游标设计的目的：UI 用错接口会静默让 agent 看不到字节。
+#[test]
+fn tail_is_readonly_and_does_not_steal_agent_pending() {
+    let _guard = reset();
+    let id = spawn_sleep(30, ProcessKind::Bash);
+    assert!(processes::push_output(&id, b"hello\n"));
+
+    let a = processes::tail(&id).expect("第一次");
+    let b = processes::tail(&id).expect("第二次");
+    assert_eq!(a.tail, b.tail, "UI 看两遍必须是同一份");
+
+    // agent 那边应该还能完整拿到
+    let taken = processes::take_output(&id).expect("agent 该拿到增量");
+    assert_eq!(
+        taken.chunk.expect("该有新内容").text,
+        "hello\n",
+        "UI 看过之后 agent 也得拿全"
+    );
+
+    processes::stop(&id);
+}
+
+/// ⭐ **行数精确**：`aggregated` 溢出过也不影响（跟 output.rs 那条单测同源，
+/// 这里验的是「经过 registry 这一层还是准的」）。
+#[test]
+fn tail_line_count_is_exact_after_overflow() {
+    let _guard = reset();
+    let id = spawn_sleep(30, ProcessKind::Bash);
+
+    let line = format!("{}\n", "x".repeat(999));
+    for _ in 0..300 {
+        assert!(processes::push_output(&id, line.as_bytes()));
+    }
+
+    let snap = processes::tail(&id).expect("该能拿到");
+    assert!(
+        snap.dropped > 0,
+        "前提：必须真的让 aggregated 溢出，否则这条没验到东西"
+    );
+    assert_eq!(snap.line_count, 300, "行数必须精确（按原始字节数）");
+    assert!(
+        snap.tail.len() <= 2000,
+        "尾巴该被截到 2000 字，实际 {}",
+        snap.tail.len()
+    );
+
+    processes::stop(&id);
+}
+
+/// 没输出过 ⇒ `last_output_at` 是 `None`（UI 显示「还没出过输出」）。
+#[test]
+fn tail_of_silent_process_has_no_timestamp() {
+    let _guard = reset();
+    let id = spawn_sleep(30, ProcessKind::Bash);
+
+    let snap = processes::tail(&id).expect("该能拿到");
+    assert_eq!(snap.tail, "");
+    assert_eq!(snap.line_count, 0);
+    assert!(
+        snap.last_output_at.is_none(),
+        "⚠️ 从没输出过是 None，不是「很久以前」—— 这两件事 UI 要分开显示"
+    );
+
+    processes::stop(&id);
+}
+
+/// 不存在的 id ⇒ `None`（不是空快照）。
+#[test]
+fn tail_of_unknown_id_is_none() {
+    let _guard = reset();
+    assert!(processes::tail(&ProcessId::new(999_999)).is_none());
+}
+
+// ─────────────────────────────────────────────────────────────
+// 序列化契约（issue #571）—— 「类型检查全绿、运行值 undefined」那道坑
+// ─────────────────────────────────────────────────────────────
+
+/// ⭐⭐ **`LiveProcess` 出去必须是 camelCase**。
+///
+/// ## 为什么值得专门写一条
+///
+/// `ProcessRow` 上已经有同样的测试（`row_serializes_to_json`），因为那个坑
+/// 真的踩过：漏 `rename_all` 时 Rust 给 `elapsed_secs`，TS 声明 `elapsedSecs`
+/// ⇒ **编译全绿、运行值是 `undefined`**，界面上表现为「耗时那一格永远空白」。
+#[test]
+fn live_process_serializes_to_camel_case() {
+    let _guard = reset();
+    let id = spawn_sleep(30, ProcessKind::Bash);
+
+    let live = processes::list_live(None);
+    let p = live.iter().find(|p| p.row.id == id).expect("该在里面");
+    let v = serde_json::to_value(p).expect("该能序列化");
+
+    assert!(v.get("row").is_some(), "外层要有 row");
+    assert!(
+        v.get("elapsedSecs").is_some(),
+        "⚠️ 必须是 elapsedSecs（camelCase）—— 实际：{v}"
+    );
+    assert!(
+        v.get("elapsed_secs").is_none(),
+        "⚠️ snake_case 漏出去了 —— 前端会拿到 undefined"
+    );
+    // 内层 row 还是它自己那套 camelCase
+    assert!(v["row"].get("startedAt").is_some(), "row 里是 startedAt");
+
+    processes::stop(&id);
+}
+
+/// ⭐ **`TailSnapshot` 出去也必须是 camelCase**（同上，另一个类型）。
+#[test]
+fn tail_snapshot_serializes_to_camel_case() {
+    let _guard = reset();
+    let id = spawn_sleep(30, ProcessKind::Bash);
+    processes::push_output(&id, b"hi\n");
+
+    let snap = processes::tail(&id).expect("该能拿到");
+    let v = serde_json::to_value(&snap).expect("该能序列化");
+
+    assert_eq!(v["tail"], "hi\n");
+    assert!(v.get("lineCount").is_some(), "必须是 lineCount：{v}");
+    assert!(v.get("line_count").is_none(), "snake_case 漏出去了");
+    assert!(v.get("lastOutputAt").is_some(), "必须是 lastOutputAt");
+
+    processes::stop(&id);
 }

@@ -45,7 +45,8 @@ docs/design/
     ├── turn-status/           #   ⭐ 消息 footer（状态指示 + 动作按钮，含「继续」）
     ├── settings/              #   ⭐ 设置里各个 section 的重做（v1 = 账户，后续 section 照它做）
     ├── mcp-manager/           #   ⭐ MCP 管理界面（发现 / 已安装 + token 成本）
-    └── agent-pin/             #   ⭐ 左侧伙伴列表的置顶（入口 / 分界 / 图标）
+    ├── agent-pin/             #   ⭐ 左侧伙伴列表的置顶（入口 / 分界 / 图标）
+    └── process-panel/         #   ⭐ 后台任务面板（浮条入口 + Popover + 最后三行输出）
 ```
 
 ## 规矩
@@ -1426,3 +1427,27 @@ card 的 1px ring 被 `overflow-y-auto` 裁掉上半边 ⇒「第一个卡片的
 - ⭐ **rail 态不给入口**（煊 2026-11-15：「用户要 pin 就自己展开来 pin」）。置顶在 rail 态**只靠顺序表达**，不加额外标记 —— rail 是「快速切换」，不是「管理模式」。
 - ⚠️ **别动 `fs_profile_store.rs` 的 sort** —— 它挡的是「文件系统 `read_dir` 顺序」这个真问题（「顺序不该随文件系统而变」）。要改判据就从「顺序必须稳定」改成「顺序必须有**确定来源**」，不是把那道拦拆了。
 - ⚠️ **emoji 不跟 `currentColor`** —— 📌 在深色底上是一张洋红贴纸，跟整套端子风格打架。图标一律走 lucide。
+
+---
+
+### 3.18 `process-panel/` —— ⭐ 后台任务面板（输入框上方浮条 + Popover）
+
+> **开这一族的原因**：issue #495 把后台任务的**数据侧**做完了（进程表 / `background` /
+> 双游标输出 / `process_stop` + 结束通知），#544 又补上 `process_list` —— agent 侧闭环了，
+> **但用户看不见**（`grep -rn "process" src/` 零命中）。
+> 煊定的用途不是「看结果」，是 **「去 kill 掉 agent 忘记 kill 或者卡死的任务」**。
+
+| 编号 | 日期 | 主题 | 状态 |
+|---|---|---|---|
+| [v1](./feature/process-panel/v1-floatbar-and-dialog.html) | 2026-11-16 | 浮条入口（issue 294 早留的位置）+ **dialog 面板**。三坑都标了：`float-bar` 是条件渲染的 / 让位内边距只覆盖「生成中」/ `ui/` 里没有 popover。⚠️ 状态**不画颜色**（`types.rs` 写死：「一个绿点同时表示『还在正常干活』和『没卡死』，那个绿点就在说谎」）。 | ❌ 被 v2 取代（煊：弹窗有点重） |
+| [v2](./feature/process-panel/v2-popover-and-tail.html) | 2026-11-16 | **非模态 Popover** + 点行展开最后三行输出。行用 shadcn `Item`（`sm`）。<br>**实测四笔**：① `queue` / `task` **不在 `/registry/index.json`**（—— 当时误判成「不存在」，v3 纠正）；② `OutputBuffer` 本来就有 `tail`（末 2000 字），但 `snapshot_output()` 会连 200KB 的 `aggregated` 一起克隆 ⇒ 要单独加只取 tail 的访问器；③ 稿子里写死 660px 是**两个事实源** —— 真实是 `contentWidth(w) = min(w*0.92, 860)`；④ `width: min(420px, calc(100% - 24px))` 在 375px 聊天区里**左边出界 2px**，要 `calc(96% - 24px)`。 | ❌ 被 v3 取代（换 Trace 底座） |
+| [v3](./feature/process-panel/v3-trace.html) | 2026-11-16 | ⭐ **换底座：`Trace`**（AI Elements 的 `queue` / `task` 都是它的组合，不是可安装组件）。比 `Item` 好：展开 / 缩进竖线 / `tabular-nums` 耗时 / chevron 旋转全是内建。<br>**三条不能照抄的**：① `status="running"` 的视觉效果是**标题 shimmer** —— 后台任务跑一小时不是「一直在动」⇒ `Starting`→`pending`、`Running`→**不传**；② `Trigger` 是真 `<button>` ⇒ 「停止」必须在**外面**（嵌按钮非法 + 点停止顺带展开）；③ 没输出的行照 `queue` 规则**不包 Collapsible**（点开空的东西比不能点更糟）。<br>**实测两笔**：① `npx shadcn-svelte add trace` **能装**（列出了 trace，只因 collapsible 已存在多问一句）；② ⚠️ **`/registry/index.json` 不含 style-scoped 组件** —— `trace.json` 在 `/registry/trace.json` 是 404，但在 `/registry/styles/{nova,luma,sera,vega}/trace.json` 都是 200。**同一个坑之前也踩过**（`tailwind.css` 里「registry 还没发布 bubble/message」那段注释，同样因为它们只在 `styles/luma/` 下）。判据：「索引里没有」≠「不存在」。 | ⏳ 待煊拍板 |
+
+**判据（这一族要守的）**
+
+- ⭐ **非模态是它的存在理由之一** —— 用户点开是为了「对照着聊天内容核对」，模态把参照物盖黑了。不遮罩、不夺焦点、点外面才关。
+- ⭐ **状态不带颜色** —— `ProcessStatus` 只回答「活着没」，**不回答「是不是卡死了」**。判卡死只能靠 `lastOutputAt`（软观测），而 `npm run dev` 半小时没输出也正常 ⇒ 给数，不下判断。
+- ⭐ **「还没出过输出」≠「很久以前」** —— `lastOutputAt` 是 `null` 和「2 分钟前」是两件事，不能合并显示。
+- ⭐ **轮询只拿廉价的，展开才拿内容** —— 列表用 `list_live`（无输出），点开某行才调 tail。反过来等于每秒给 N 个进程各克隆一次缓冲。
+- ⚠️ **输出是尾巴就要说清是尾巴** —— 标「最后 3 行 · 共 214 行」。静默截断是另一种谎报。
+- ⚠️ **「停止」用文字不用图标 ✕** —— 面板右上角已经有一个关闭的 `✕`，长得一样但一个是不可逆的。

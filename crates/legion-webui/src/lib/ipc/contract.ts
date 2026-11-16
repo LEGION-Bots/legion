@@ -58,6 +58,19 @@ export type {
 };
 
 /**
+ * 后台任务的类型 —— 从 `lib/processes/model.ts` 转发（同 Todo 的做法）。
+ *
+ * ⚠️ **不在这里另写一份**：那份带纯函数（`takeLastLines` / `outputAgeMs` /
+ * `statusKey`），形状只该有一处定义。
+ *
+ * ⚠️ 字段名的真相源在 Rust：`processes/types.rs` 的 `ProcessRow` 和
+ * `registry.rs` 的 `LiveProcess` 都带 `#[serde(rename_all = "camelCase")]`。
+ * 两边必须同时改 —— 一边加字段另一边不知道就是**静默丢数据**。
+ */
+import type { LiveProcess, ProcessRow, ProcessTail } from "../processes/model";
+export type { LiveProcess, ProcessRow, ProcessTail };
+
+/**
  * 平台信息 —— 跟 `legion-core` 的 `platform::OsInfo` **对齐**（issue #2）。
  *
  * ⚠️ 两边必须同时改：跨语言结构，一边加字段另一边不知道就是**静默丢数据**。
@@ -2095,6 +2108,63 @@ export interface Commands {
    * 返回标记了几个列表（用于反馈「已清空 N 个列表」）。
    */
   emptyTodoTrash: { args: Record<string, never>; result: number };
+
+  // ============ ⭐ 后台任务（issue #571）============
+  //
+  // ## 为什么现在才出现
+  //
+  // `legion-core::processes` 从 #495 阶段 ① 就在了，但它只有 **agent 工具**
+  // 三个消费者（`process_list` / `process_output` / `process_stop`）。
+  // UI 一直没有入口 —— `invoke_handler` 里一条 `process_*` 都没有。
+  //
+  // ## ⚠️ 只有三条，而且各管一件事
+  //
+  // | 命令 | 何时调 | 拷贝量 |
+  // |---|---|---|
+  // | `listProcesses` | 面板开着，每 1 秒 | 只有行，**不带输出** |
+  // | `processTail` | 用户点了某一行的展开 | tail（≤ 2000 字） |
+  // | `stopProcess` | 用户点了「停止」 | 一行 |
+  //
+  // **不要反过来**（列表就带 tail）—— 那是每秒给 N 个进程各克隆一次缓冲。
+
+  /**
+   * 列出**还活着的**后台任务（已结束的不管 —— 表里留着但 UI 不看）。
+   *
+   * ⚠️ `agent` 传了就只看那个 agent 起的（**UI 的默认用法**：
+   * 每个聊天只显示当前 agent 的任务）；不传/`null` = 全部（诊断用）。
+   */
+  listProcesses: {
+    args: { agent?: string | null };
+    result: LiveProcess[];
+  };
+
+  /**
+   * 只要某个任务的**尾巴**（展开一行时调）。
+   *
+   * ## ⚠️ 返回 `null` 不是错误
+   *
+   * 「没这个 id」= 它已经被 reap 掉了（表有上限）。
+   * 界面该显示「任务已经不在了」，不是报错弹窗。
+   */
+  processTail: {
+    args: { id: string };
+    result: ProcessTail | null;
+  };
+
+  /**
+   * 停掉一个后台任务（kill 整棵树 + wait）。
+   *
+   * ## ⚠️ 三个事实
+   *
+   * 1. 返回 `null` = 没这个 id（「刚好已经跑完」是正常竞态，不是错误）
+   * 2. 停完那一行会从 `listProcesses` 里消失（列表只给活的）
+   * 3. **agent 会收到通知** —— `ProcessNotice`：「【后台命令结束】xxx —— 已停止」。
+   *    所以人工 kill 不是静默的，agent 能重跑。这也是「不做二次确认」的依据。
+   */
+  stopProcess: {
+    args: { id: string };
+    result: ProcessRow | null;
+  };
 }
 
 // ---------- 事件流 ----------

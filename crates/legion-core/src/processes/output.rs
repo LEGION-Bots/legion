@@ -88,6 +88,24 @@ pub struct OutputBuffer {
     /// 它和 `status`（内核事实）是**两个来源**，别混成一件事
     /// （issue §4.3：一个绿点表示两件事，那个绿点在说谎）。
     last_output_at: Option<String>,
+    /// ⭐ **累计收到过多少个 `\n`**（issue #571 的 UI 要显示「最后 3 行 · 共 214 行」）。
+    ///
+    /// ## ⚠️ 为什么它必须是个独立累加器
+    ///
+    /// 不能拿 `aggregated` 数换行 —— 那个缓冲有 200KB 上限，**丢过就不准了**。
+    /// 而「共多少行」是给用户判断「我看到的是全部还是尾巴」用的，
+    /// 数错了就是谎报（跟 `dropped` 那条纪律同源）。
+    ///
+    /// ⚠️ 这只是**换行数**，不是行数 —— 行数由 [`Self::line_count`] 派生
+    /// （末尾没有 `\n` 的那行也得算一行）。分开存是因为
+    /// 「累计换行」是单调递增的**事实**，「行数」是会跳的**读数**。
+    newlines: usize,
+    /// 累计收到过多少**字节**（用来判断「空输出」：一个字节都没收到过）
+    total_bytes: usize,
+    /// 上一个字节是不是 `\n` —— 见 [`Self::line_count`]。
+    ///
+    /// ⚠️ 它必须跨 `push()` 保留：读线程每次只给 8KB，换行不一定在块边界上。
+    last_byte_was_newline: bool,
 }
 
 /// [`OutputBuffer::snapshot`] 的结果 —— **UI 用**（只读，不消耗）。
@@ -101,6 +119,28 @@ pub struct OutputSnapshot {
     pub dropped: u64,
     /// 最后一次输出时刻（`None` = 一直没出过东西）
     pub last_output_at: Option<String>,
+}
+
+/// [`OutputBuffer::tail_snapshot`] 的结果 —— **UI 展开一行时用**（只读、只拷贝尾巴）。
+///
+/// 对应 [`OutputSnapshot`]，但**不含 `aggregated`** —— 那是 200KB 级别的克隆，
+/// 而 UI 要的只是「最后三行」。
+///
+/// ## ⚠️ `rename_all = "camelCase"` 必须有
+///
+/// 同 [`ProcessRow`]：少了这行，前端拿到 `last_output_at` 而 TS 声明 `lastOutputAt`
+/// ⇒ 类型检查全绿、运行值是 `undefined`。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TailSnapshot {
+    /// 末尾那段（≤ `MAX_TAIL` = 2000 字）
+    pub tail: String,
+    /// 整个日志丢过多少字节（`> 0` ⇒ 界面该提示「早期输出已被滚掉」）
+    pub dropped: u64,
+    /// 最后一次输出时刻（`None` = 一直没出过东西）
+    pub last_output_at: Option<String>,
+    /// 一共输出过多少行（精确，见 [`OutputBuffer::line_count`]）
+    pub line_count: usize,
 }
 
 /// [`OutputBuffer::take_pending`] 的结果 —— **agent 用**（消费性）。
@@ -156,6 +196,17 @@ impl OutputBuffer {
 
         // ④ 软观测：更新最后输出时间
         self.last_output_at = Some(crate::logging::now_iso8601());
+
+        // ⑤ 累计计数（行数 + 字节数）——
+        //
+        // ⚠️ 数的是**收到的全部字节**，不是三个缓冲里的（它们都有上限、会丢）。
+        //    「共多少行」要精确，否则 UI 那句「最后 3 行 · 共 214 行」就是谎报。
+        //
+        // ⚠️ `last_byte_was_newline` 跟着最后一块更新 —— 它只看**这块的最后字节**，
+        //    但必须跨 push 保留（读线程按 8KB 切，换行不一定在块边界上）。
+        self.newlines += bytes.iter().filter(|&&b| b == b'\n').count();
+        self.total_bytes += bytes.len();
+        self.last_byte_was_newline = bytes.last() == Some(&b'\n');
     }
 
     /// ⭐ **agent 专用**：取走增量（**读了就清**）。
@@ -233,6 +284,50 @@ impl OutputBuffer {
     /// 一个 `Option<String>` 的克隆（几十字节）就够了。
     pub fn last_output_at(&self) -> Option<&str> {
         self.last_output_at.as_deref()
+    }
+
+    /// ⭐ **UI 专用：只要尾巴**（issue #571）。
+    ///
+    /// ## ⚠️ 为什么不能在 `snapshot()` 里取 `tail` 就完事
+    ///
+    /// `snapshot()` 会把 `aggregated`（上限 **200KB**）也克隆一份。
+    /// 而 UI 面板只需要「最后三行」—— 那 ≤ `MAX_TAIL`（2000 字）。
+    ///
+    /// 判据：**为不需要的东西付钱 = 白烧**。展开一行时拉 200KB 而不是 2KB，
+    /// 乘上「每次展开 × 每个进程」就不可忽略了。
+    ///
+    /// ## 返回的 `dropped` 是哪个
+    ///
+    /// 是 `dropped_aggregated`（**整个日志**丢过多少字节）。
+    /// 对 `tail` 本身来说，「只留末尾」是设计，不算丢。
+    /// 但用户得知道「这个命令早期输出过的东西已经被滚掉了」—— 那是同一个字段的意思。
+    pub fn tail_snapshot(&self) -> TailSnapshot {
+        TailSnapshot {
+            tail: String::from_utf8_lossy(&self.tail.iter().copied().collect::<Vec<u8>>())
+                .into_owned(),
+            dropped: self.dropped_aggregated,
+            last_output_at: self.last_output_at.clone(),
+            line_count: self.line_count(),
+        }
+    }
+
+    /// ⭐ **一共输出过多少行**（精确值，不受三个缓冲的上限影响）。
+    ///
+    /// ## 为什么要 `+ 1`
+    ///
+    /// 末尾那行**可能还没有换行符**（命令正在写）——那是**正在写的一行**，
+    /// 也得算进去。否则 `"a\nb"` 会答 1 行，而它明明是 2 行。
+    ///
+    /// ⚠️ 这不会让数字「来回跳」：`"a\nb"` 和 `"a\nb\n"` 都答 2。
+    pub fn line_count(&self) -> usize {
+        if self.total_bytes == 0 {
+            return 0;
+        }
+        if self.last_byte_was_newline {
+            self.newlines
+        } else {
+            self.newlines + 1
+        }
     }
 }
 
@@ -394,6 +489,109 @@ mod tests {
         assert!(
             b.snapshot().last_output_at.is_none(),
             "空块不该算「有过输出」"
+        );
+    }
+}
+
+#[cfg(test)]
+mod tail_snapshot_tests {
+    use super::*;
+
+    /// 造一个「输出过很多东西但只留尾巴」的缓冲。
+    fn buffer_with(text: &str) -> OutputBuffer {
+        let mut b = OutputBuffer::default();
+        b.push(text.as_bytes());
+        b
+    }
+
+    #[test]
+    fn tail_snapshot_has_no_aggregated_field_to_copy() {
+        // 这条是**类型层面**的保证：TailSnapshot 里根本没有 aggregated。
+        // 编译过就说明「UI 拿不到 200KB」—— 这正是这个接口存在的理由。
+        let mut b = OutputBuffer::default();
+        b.push("a".repeat(5000).as_bytes());
+        let snap = b.tail_snapshot();
+        assert_eq!(snap.tail.len(), MAX_TAIL, "尾巴该被截到 MAX_TAIL");
+        assert_eq!(snap.line_count, 1, "5000 个 a 没有换行 = 1 行");
+    }
+
+    /// ⭐⭐ **`tail` 和 `snapshot().tail` 必须一模一样** ——
+    /// 两条路给 UI 看的是同一份东西，只是代价不同。
+    #[test]
+    fn tail_matches_snapshot_tail() {
+        let mut b = OutputBuffer::default();
+        b.push("line1\nline2\nline3\n".as_bytes());
+        assert_eq!(b.tail_snapshot().tail, b.snapshot().tail);
+    }
+
+    /// ⭐ **行数精确**：`aggregated` 丢过也不影响（它按原始字节数）。
+    ///
+    /// ⚠️ 这是本文件最容易写错的地方 —— 拿 `aggregated` 数换行，
+    /// 一旦超了 200KB 就会答一个偏小的数，而界面那句
+    /// 「最后 3 行 · 共 214 行」就变成谎报。
+    #[test]
+    fn line_count_is_exact_even_after_aggregated_overflow() {
+        let mut b = OutputBuffer::default();
+
+        // 300 行，每行 1000 字节 ⇒ 300KB，**超过 200KB 上限**
+        let line = format!("{}\n", "x".repeat(999));
+        for _ in 0..300 {
+            b.push(line.as_bytes());
+        }
+
+        assert!(
+            b.snapshot().dropped > 0,
+            "前提：这个用例必须真的让 aggregated 溢出（否则没验到东西）"
+        );
+        assert_eq!(
+            b.line_count(),
+            300,
+            "行数必须是 300（按原始字节数）——拿 aggregated 数就会偏小"
+        );
+    }
+
+    /// ⭐ 末尾没有换行符的那行也算一行（命令正在写）。
+    #[test]
+    fn last_line_without_newline_counts() {
+        assert_eq!(buffer_with("a\nb").line_count(), 2, "\"a\\nb\" = 2 行");
+        assert_eq!(buffer_with("a\nb\n").line_count(), 2, "\"a\\nb\\n\" = 2 行");
+        assert_eq!(buffer_with("a").line_count(), 1);
+        assert_eq!(buffer_with("").line_count(), 0, "一个字节都没有 = 0 行");
+        assert_eq!(buffer_with("\n").line_count(), 1);
+    }
+
+    /// ⚠️ **`push` 之间必须接得上** —— 读线程按 8KB 切，
+    /// 换行可能落在某一块的最后，也可能落在边界上。
+    #[test]
+    fn line_count_survives_chunk_boundaries() {
+        let mut b = OutputBuffer::default();
+        b.push(b"line1\nline");
+        b.push(b"2\nline3");
+        assert_eq!(b.line_count(), 3, "\"line1\\nline\" + \"2\\nline3\" = 3 行");
+
+        let mut b2 = OutputBuffer::default();
+        b2.push(b"line1\n");
+        b2.push(b"line2\n");
+        assert_eq!(b2.line_count(), 2);
+    }
+
+    /// CRLF 只数 `\n` —— Windows 的命令行不能算成两倍。
+    #[test]
+    fn crlf_counts_as_one_line_break() {
+        assert_eq!(buffer_with("a\r\nb\r\n").line_count(), 2);
+        assert_eq!(buffer_with("a\r\nb").line_count(), 2);
+    }
+
+    /// 没输出过 ⇒ `last_output_at` 是 `None`（不是「很久以前」）。
+    #[test]
+    fn no_output_means_none_not_a_stale_timestamp() {
+        let b = OutputBuffer::default();
+        let snap = b.tail_snapshot();
+        assert_eq!(snap.tail, "");
+        assert_eq!(snap.line_count, 0);
+        assert!(
+            snap.last_output_at.is_none(),
+            "从没输出过就该是 None —— UI 要显示「还没出过输出」，不是「很久以前」"
         );
     }
 }

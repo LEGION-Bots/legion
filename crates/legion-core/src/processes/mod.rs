@@ -80,9 +80,10 @@ pub(crate) static TEST_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 mod registry_tests;
 
 pub use notify::set_notifier;
-pub use output::{OutputSnapshot, PendingChunk};
+pub use output::{OutputSnapshot, PendingChunk, TailSnapshot};
 pub use registry::{
-    close_all, count, expect_drains, get, list, mark_drain_finished, push_output, register,
-    snapshot_output, stop, sweep_finished, take_output, Finished, TakenOutput,
+    close_all, count, expect_drains, get, list, list_live, mark_drain_finished, push_output,
+    register, snapshot_output, stop, sweep_finished, tail, take_output, Finished, LiveProcess,
+    TakenOutput,
 };
 pub use types::{ProcessId, ProcessKind, ProcessRow, ProcessStatus};

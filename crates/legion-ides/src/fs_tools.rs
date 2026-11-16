@@ -1500,6 +1500,63 @@ fn git_identity_env(agent: &str) -> [(&'static str, String); 4] {
     ]
 }
 
+/// 那四个变量名 —— `None` 路径要按名字一个个清掉。
+const GIT_IDENTITY_KEYS: [&str; 4] = [
+    "GIT_AUTHOR_NAME",
+    "GIT_AUTHOR_EMAIL",
+    "GIT_COMMITTER_NAME",
+    "GIT_COMMITTER_EMAIL",
+];
+
+/// ⭐ **往子进程环境块里做的一个动作**。
+///
+/// 抽出这个枚举（而不是直接写 `cmd.env()`）的理由：
+/// 两个 spawn 点用的 `Command` 类型不同（`std` 的 / `tokio` 的），
+/// 但**决定做什么**是同一件事。分开之后那个决定是纯函数，能直接测。
+#[derive(Debug, PartialEq, Eq)]
+enum EnvOp {
+    Set(&'static str, String),
+    Remove(&'static str),
+}
+
+/// ⭐⭐ **决定给子进程的 git 身份环境块做什么** —— 纯函数，不碰任何 `Command`。
+///
+/// # 两个分支
+///
+/// | `agent` | 动作 |
+/// |---|---|
+/// | `Some(id)` | 设那 4 个变量为 `id` / `id@legion.local` |
+/// | **`None`** | **把那 4 个变量清掉**（`Remove`） |
+///
+/// # ⚠️⚠️ 为什么 `None` 必须**清掉**，而不是「什么都不做」
+///
+/// 原来就是「什么都不做」，而那是错的 —— 2026-11-16 抓到的：
+///
+/// **子进程会继承父进程的环境块。** legion 自己跑在一个带着
+/// `GIT_AUTHOR_NAME` 的进程里时（比如它自己就是被另一个 agent 起的），
+/// 或者用户在 shell 里 `export` 过 —— 那些值会直接被 git 读到。
+///
+/// 后果有两层：
+///
+/// 1. **测试在本地必然红**（`bash_without_agent_identity_does_not_inject`）：
+///    它断言「输出里不能有 `@legion.local`」，而继承来的值正好就是。
+///    而且**不能靠 `env -u` 绕** —— 那等于要求每个人记住带一长串前缀跑测试，
+///    「加一个会忘的手动步骤」正是我们要避免的东西。
+/// 2. **语义上就不对**：「不知道是谁」时让环境里一个不知道哪来的值
+///    静默生效，那**也是冒充** —— 只是冒充的不是我们编的。
+///
+/// ⇒ 不知道是谁就不编，**也不让环境里的脏值冒充**。清掉之后 git 会自己回落
+/// （config / GECOS）或直接报错，两种都是诚实的结果。
+///
+/// ⚠️ 影响面很小：生产里每个 `BashTool` 都带着 agent；`None` 只出现在
+///    测试 / 探针路径。
+fn git_identity_ops(agent: Option<&str>) -> [EnvOp; 4] {
+    match agent {
+        Some(agent) => git_identity_env(agent).map(|(k, v)| EnvOp::Set(k, v)),
+        None => GIT_IDENTITY_KEYS.map(EnvOp::Remove),
+    }
+}
+
 /// 把 git 签名注入到一个子进程命令上。
 ///
 /// # ⚠️ 任何新的 spawn 点都必须调它
@@ -1511,15 +1568,17 @@ fn git_identity_env(agent: &str) -> [(&'static str, String); 4] {
 /// 所以测试对两种形态各有一条注入断言（`bash_foreground_injects_git_identity`
 /// / `bash_background_injects_git_identity`），漏一处就有一半红。
 ///
-/// `agent` 是 `None`（测试 / 探针路径）时**什么都不做** —— 不知道是谁，
-/// 就不编一个。这不是漏洞，是诚实：宁可让 git 回落，也不冒充一个身份。
-fn apply_git_identity<F>(agent: Option<&str>, mut set_env: F)
+/// 决定做什么归 [`git_identity_ops`]（纯函数，有单测）；这里只负责「执行」。
+///
+/// ⚠️ **只有一个闭包参数**（不是「一个设、一个删」两个）：
+/// 两个闭包会同时可变借用 `cmd` —— 直接 E0499。
+/// 而两个 spawn 点的 `Command` 类型本来就不同，能共用的只有「做哪个动作」。
+fn apply_git_identity<F>(agent: Option<&str>, mut apply: F)
 where
-    F: FnMut(&str, &str),
+    F: FnMut(EnvOp),
 {
-    let Some(agent) = agent else { return };
-    for (key, value) in git_identity_env(agent) {
-        set_env(key, &value);
+    for op in git_identity_ops(agent) {
+        apply(op);
     }
 }
 
@@ -1792,8 +1851,13 @@ impl BashTool {
         // 后台命令里所有 `git commit` 都记成「邓煊」，而且**不报错**。
         //
         // ⚠️ 前台那个 spawn 点也必须调（下文），漏一个就是「一种形态静默错」。
-        apply_git_identity(Some(&agent), |key, value| {
-            cmd.env(key, value);
+        apply_git_identity(Some(&agent), |op| match op {
+            EnvOp::Set(key, value) => {
+                cmd.env(key, value);
+            }
+            EnvOp::Remove(key) => {
+                cmd.env_remove(key);
+            }
         });
 
         cmd.arg(shell_flag)
@@ -1999,10 +2063,15 @@ impl Tool for BashTool {
         // ⚠️ 这一处漏了的话，**前台 bash 的提交静默还是「邓煊」**，
         //    而测试里后台那条照样绿 —— 所以两种形态各有一条注入测试。
         //
-        // ⚠️ `agent` 是 `None` 时（没身份的测试 / 探针）什么都不做 ——
-        //    不知道是谁就不编一个。前台没身份照样能跑（不是拒绝）。
-        apply_git_identity(self.agent.as_deref(), |key, value| {
-            cmd.env(key, value);
+        // ⚠️ `agent` 是 `None` 时（没身份的测试 / 探针）**把那 4 个变量清掉** ——
+        //    不知道是谁就不编，也不让环境里的脏值冒充。详见 `git_identity_ops`。
+        apply_git_identity(self.agent.as_deref(), |op| match op {
+            EnvOp::Set(key, value) => {
+                cmd.env(key, value);
+            }
+            EnvOp::Remove(key) => {
+                cmd.env_remove(key);
+            }
         });
 
         cmd.arg(shell_flag)
@@ -2235,4 +2304,53 @@ pub fn scoped_tools_for(scope: FsScope, agent: Option<&str>) -> Vec<Arc<dyn Tool
         Arc::new(WriteTool::new(scope.clone())),
         Arc::new(bash),
     ]
+}
+
+#[cfg(test)]
+mod git_identity_ops_tests {
+    use super::{git_identity_ops, EnvOp};
+
+    /// ⭐ **有身份 ⇒ 设那四个变量**（issue #518 的行为，不能变）。
+    #[test]
+    fn some_agent_sets_all_four() {
+        let ops = git_identity_ops(Some("t2"));
+        assert_eq!(
+            ops,
+            [
+                EnvOp::Set("GIT_AUTHOR_NAME", "t2".into()),
+                EnvOp::Set("GIT_AUTHOR_EMAIL", "t2@legion.local".into()),
+                EnvOp::Set("GIT_COMMITTER_NAME", "t2".into()),
+                EnvOp::Set("GIT_COMMITTER_EMAIL", "t2@legion.local".into()),
+            ]
+        );
+    }
+
+    /// ⭐⭐ **没身份 ⇒ 把那四个变量清掉**（2026-11-16 改的）。
+    ///
+    /// ## 为什么「什么都不做」是错的
+    ///
+    /// 子进程会**继承父进程的环境块**。父进程里如果有 `GIT_AUTHOR_NAME`
+    /// （legion 自己就是被另一个 agent 起的 / 用户 shell 里 export 过），
+    /// git 就直接读到它 —— 那**也是冒充**，只是冒充的不是我们编的。
+    ///
+    /// 而且它让 `bash_without_agent_identity_does_not_inject` 在本地
+    /// **必然红**：那条断言「输出里不能有 `@legion.local`」，
+    /// 而继承来的值正好就是。
+    ///
+    /// ⚠️ 不能把这条改成「验环境干净」—— 那是「加一个会忘的手动步骤」
+    ///    （每个人跑测试都得带 `env -u ...`），正是要避免的。
+    ///    产品自己清掉，机器就关上了。
+    #[test]
+    fn no_agent_removes_all_four() {
+        let ops = git_identity_ops(None);
+        assert_eq!(
+            ops,
+            [
+                EnvOp::Remove("GIT_AUTHOR_NAME"),
+                EnvOp::Remove("GIT_AUTHOR_EMAIL"),
+                EnvOp::Remove("GIT_COMMITTER_NAME"),
+                EnvOp::Remove("GIT_COMMITTER_EMAIL"),
+            ]
+        );
+    }
 }

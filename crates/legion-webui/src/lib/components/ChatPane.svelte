@@ -18,7 +18,10 @@
   import { getAvatarPrefs } from "$lib/appearance/avatar-prefs.svelte";
   import { buttonVariants } from "$lib/components/ui/button/index.js";
   import { cn } from "$lib/utils.js";
-  import { Plus, ArrowUp, ArrowDown, MoreHorizontal } from "@lucide/svelte";
+  import { Plus, ArrowUp, ArrowDown, MoreHorizontal, Terminal } from "@lucide/svelte";
+  import { createProcessesStore } from "$lib/processes/store.svelte";
+  import { isCompactFloatBar } from "$lib/processes/model";
+  import ProcessPanel from "$lib/processes/ProcessPanel.svelte";
 
   /**
    * 聊天栏 —— ⭐ 2026-10-16 起它是**右侧那张融合 card 的左半**。
@@ -145,6 +148,113 @@
    * ⚠️ 只认**最后一条** assistant：中间那些 `done` 才是常态。
    */
   const streaming = $derived(isStreaming(messages));
+
+  /**
+   * ⭐ **后台任务的 store**（issue #571）。
+   *
+   * ## ⚠️ 为什么建在 `ChatPane` 里而不是 `App`
+   *
+   * 它只服务这一个组件的浮条。建在上层要加 4 个 prop 往下传，
+   * 而它需要的东西这里**全都有**（`agent` 的 id）。
+   *
+   * ## ⚠️ 为什么不内置到 store 自己里
+   *
+   * store 不碰组件生命周期（谁 `resume()` 谁 `pause()`）——
+   * 那是「使用方式」，不是「数据」。它保持可被单测直接调用。
+   */
+  const procs = createProcessesStore();
+
+  /** 面板开着没 —— 开合状态住这里（`store.open` 只管轮询频率）。 */
+  let processPanelOpen = $state(false);
+
+  /** 面板的 DOM（判断「点的是不是外面」用）。 */
+  let processPanelEl = $state<HTMLElement | null>(null);
+
+  /** 任务胶囊按钮的 DOM（同样要排除 —— 否则点按钮会「先关再开」）。 */
+  let processBtnEl = $state<HTMLElement | null>(null);
+
+  /**
+   * agent 变了就换数据源。
+   *
+   * ⚠️ **必须监听 `agent.id`**，不能只在创建时读一次：
+   * `App.svelte` 里 `<ChatPane agent={view.agent}>` 不按 id 加 key，
+   * 切 agent 时**组件是复用的** ⇒ 不换数据源就会把上一个 agent 的
+   * 后台任务显示在这个聊天里（而且它们可能长得一样，用户根本看不出是错的）。
+   */
+  $effect(() => {
+    procs.setAgent(agent?.id ?? null);
+  });
+
+  /**
+   * 轮询的生命周期跟着组件走。
+   *
+   * ⚠️ 浮条上的数字**关着面板也要是对**（那正是「有几个任务」的唯一入口）
+   * ⇒ 不能等面板打开才开始轮询。
+   */
+  $effect(() => {
+    procs.resume();
+    return () => procs.pause();
+  });
+
+  /** 面板开合 → store 的轮询频率跟着变（开着 1 秒、关着 5 秒）。 */
+  $effect(() => {
+    procs.setOpen(processPanelOpen);
+  });
+
+  /**
+   * 浮条要不要出现。
+   *
+   * ## ⚠️ 原来是 `{#if streaming || !atBottom}`
+   *
+   * 任务按钮要「有任务就在」—— 不在生成、也没滚上去时它也得在，
+   * 否则用户看不到「agent 还挂着 3 个后台任务」。
+   */
+  const floatBarVisible = $derived(streaming || !atBottom || procs.hasAny);
+
+  /**
+   * 关面板：点外面 / Esc。
+   *
+   * ⚠️ **不用 `Dialog` 那套**（它带遮罩、会夺焦点）——
+   * 这个面板是非模态的，点外面关就够了。
+   */
+  function closePanel() {
+    processPanelOpen = false;
+  }
+
+  /**
+   * 「点外面关掉」+ Esc。
+   *
+   * ## ⚠️ 为什么不用 `Dialog` / `Popover` 组件的那套
+   *
+   * 它们会 `Portal` 到 body、加遮罩、抢焦点。这个面板要的是相反的东西 ——
+   * 它得**贴着浮条待着**，让人能一边看聊天一边对。
+   *
+   * ## ⚠️ 按钮自己必须排除
+   *
+   * `click` 会冒泡到 document。不排除的话，点按钮的同一帧里
+   * 「开」和「关」都会跑 —— 表现是「点了没反应」。
+   */
+  $effect(() => {
+    if (!processPanelOpen) return;
+
+    const onDocClick = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (processPanelEl?.contains(target)) return;
+      if (processBtnEl?.contains(target)) return;
+      closePanel();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") closePanel();
+    };
+
+    document.addEventListener("click", onDocClick);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("click", onDocClick);
+      document.removeEventListener("keydown", onKey);
+    };
+  });
 
   /**
    * ⭐ **背景水印**（煊 2026-11-12）。
@@ -518,7 +628,13 @@
     {/if}
 
     <!-- ⚠️ `bind:this` 给虚拟列表用 —— 它要读 `scrollTop` / `clientHeight` 算渲染区间 -->
-    <div class="msgs scroll" class:streaming data-testid="msgs" bind:this={msgsEl}>
+    <div
+      class="msgs scroll"
+      class:streaming
+      class:has-tasks={procs.hasAny}
+      data-testid="msgs"
+      bind:this={msgsEl}
+    >
       <div class="mx-auto w-[var(--content-w,min(92%,860px))]">
       <ChatView
         {messages}
@@ -552,7 +668,34 @@
       ⚠️ `pointer-events: none` 在容器上、`auto` 在子元素上（见 CSS）——
          容器是个盖在消息上的透明盒子，不这样做会挡住下方文字的选中和点击。
     -->
-    {#if streaming || !atBottom}
+    <!--
+      ⭐⭐ 后台任务面板（issue #571）—— **非模态**。
+
+      ## ⚠️ 为什么不用 `Dialog`
+
+      用户点开它是为了「对照着聊天内容核对」—— agent 说了「我起了 dev server」，
+      然后要核对列表里真有这条。模态会把这个参照物盖黑。
+      ⇒ 无遮罩、不夺焦点、点外面就关。
+
+      ## 定位：跟浮条用**同一套公式**
+
+      `right: calc((100% - var(--content-w)) / 2 + var(--sp-3))` ——
+      跟输入框/浮条共用 `--content-w`，右边缘天然对齐。
+
+      ⚠️ **不要写死 px**：窄屏时会出界（设计稿实测过 375px 聊天区里
+      420px 的卡左边越界 2px）。宽度得算上 `right` 那段偏移。
+    -->
+    {#if processPanelOpen}
+      <div class="task-popover" bind:this={processPanelEl}>
+        <ProcessPanel
+          store={procs}
+          agentName={agent?.name ?? ""}
+          onClose={closePanel}
+        />
+      </div>
+    {/if}
+
+    {#if floatBarVisible}
       <div class="float-bar">
         <!-- STOP 在前、回到底部在后 ⇒ flex row 下 STOP 在左、圆钮贴右（issue 294 定的顺序）。
              判据：终止是「重」动作放内侧，导航贴边。 -->
@@ -603,6 +746,50 @@
               aria-hidden="true"
             ></span>
             <span class="whitespace-nowrap">{t().chat.stop}</span>
+          </button>
+        {/if}
+
+        <!--
+          ⭐ **后台任务入口**（issue #571）—— 夹在「停止生成」和「回到底」中间。
+
+          ## 为什么比「停止生成」弱一档
+
+          一个是**操作**（终止），一个是**查看**。两个都是白底 outline 会平掉层级
+          ⇒ 任务胶囊用 `text-muted-foreground`，面板开着时抬到 `text-foreground`。
+
+          ## ⚠️ 高度必须跟 `--stop-float-h`（28px）一致
+
+          浮条的让位内边距靠 `--float-bar-h = max(--jumpdown-size, --stop-float-h)` 算。
+          给 32px 会让让位算错 —— 表现是「有时候会盖住最后一行」。
+
+          ## ⚠️ 窄屏退化
+
+          三个元素并排时，< 380px 的内容宽撑不下 ⇒ 任务胶囊只留数字
+          （`buttonShort`）。判据看**内容宽**不看窗口宽 —— 浮条是贴内容右边缘的。
+        -->
+        {#if procs.hasAny}
+          <button
+            bind:this={processBtnEl}
+            class={cn(
+              buttonVariants({ variant: "outline", size: "sm" }),
+              "h-[var(--stop-float-h)] gap-1.5 rounded-full px-2.5 text-xs shadow-md",
+              processPanelOpen ? "text-foreground" : "text-muted-foreground",
+            )}
+            onclick={() => {
+              processPanelOpen = !processPanelOpen;
+            }}
+            title={t().processes.title}
+            aria-label={t().processes.title}
+            aria-expanded={processPanelOpen}
+          >
+            <Terminal class="size-3.5" />
+            <span class="tabular-nums">
+              {#if isCompactFloatBar(contentW)}
+                {t().processes.buttonShort.replace("{n}", String(procs.count))}
+              {:else}
+                {t().processes.button.replace("{n}", String(procs.count))}
+              {/if}
+            </span>
           </button>
         {/if}
 
@@ -984,6 +1171,43 @@
   .float-bar > * {
     pointer-events: auto;
   }
+
+  /* ⭐ **后台任务面板**（issue #571）—— 非模态，不遮罩，不抢焦点。
+
+     ## 定位：跟 `.float-bar` 用**同一套公式**
+
+     贴着浮条往上弹（`bottom: calc(100% + 8px)` 不行 —— 它不在 float-bar 里），
+     所以直接用浮条的坐标基准：`right` 对齐内容右边缘、`bottom` 比浮条高一档。
+
+     ⚠️ 宽度得算上 `right` 那段偏移：`right = (100% - cw)/2 + 12px = 4% + 12px`，
+        所以可用宽 = `96% - 24px`。
+        设计稿实测过：写 `calc(100% - 24px)` 时，375px 聊天区里 420px 的卡
+        **左边越界 2px**（差的就是那 4% 的一半）。
+
+     ⚠️ `z-index` 要比 `.float-bar`（20）高：面板是从浮条**上方**弹的，
+        但它自己的下边缘就在浮条上面，不重叠 —— 取 30 只是保险。 */
+  .task-popover {
+    position: absolute;
+    z-index: 30;
+    bottom: calc(var(--float-bar-offset) + var(--float-bar-h) + 8px);
+    right: calc((100% - var(--content-w, 860px)) / 2 + var(--sp-3));
+    width: min(420px, calc(96% - 24px));
+    /*
+     * ⚠️ **高度上限：不能跑出聊天区顶**
+     *
+     * 面板是 `bottom` 定位的 —— 内容长了就**向上长**。不加限制的话，
+     * 展开两三个行之后它会顶出 `.msgs-wrap`，把聊天头部（头像+名字）盖掉，
+     * 而那个是用户判断「我在哪个聊天」的唯一标识。
+     *
+     * 算式：可用高 = 容器高 - 浮条占的位置 - 上下各留 8px。
+     * 剩下的交给 ProcessPanel 内部的列表去滚（`flex-1 min-h-0`）。
+     */
+    max-height: calc(100% - var(--float-bar-offset) - var(--float-bar-h) - 16px);
+    display: flex;
+    flex-direction: column;
+    /* ⚠️ 展开动画省了 —— 面板是「瞬间出现的东西」，
+       做一个 150ms 的淡入只会让「点开 - 看到」多等一拍。 */
+  }
   /* ⚠️ 生成中给浮层条让位 —— 否则它压住最后一行字。
      判据：**浮层遮挡的问题用「给被遮的东西让位」解，不靠挪浮层**（挪走了就不就近了）。
 
@@ -992,8 +1216,19 @@
         这里不会跟着变，又压住字了，而且**看起来只是「有时候会盖住」**，最难查。
 
      ⚠️ 从 `--stop-float-h` 改成 `--float-bar-h`（issue 294）：
-        现在浮条里最高的可能是回到底圆钮（34px），不是 STOP（28px）。 */
-  .msgs.streaming {
+        现在浮条里最高的可能是回到底圆钮（34px），不是 STOP（28px）。
+
+     ⭐⭐ `has-tasks` 是 issue #571 加的（另一个条件，同一个坑）：
+        任务胶囊要「有任务就在」—— 而那是「没在生成、也不在上滚」的稳态。
+        不把稳态也写进来的话，浮条会**静默压住最后一行字**，
+        而且只在「有后台任务、但没在生成」时出现 —— 属于最难查的一类。
+
+     ⚠️ 为什么不用 `:has(.float-bar)` 一次写完：
+        `!atBottom` 时浮条也在，但那时**不该**加内边距 ——
+        内容会跳动，正在看的位置会被推走。
+        ⇒ 只对「持续存在」的两种状态（生成中 / 有任务）让位。 */
+  .msgs.streaming,
+  .msgs.has-tasks {
     padding-bottom: calc(
       var(--sp-msgs) + var(--float-bar-h) + var(--float-bar-offset) + var(--sp-2)
     );

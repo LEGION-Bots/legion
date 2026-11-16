@@ -570,6 +570,108 @@ pub fn list() -> Vec<ProcessRow> {
     rows
 }
 
+/// ⭐ **还活着的后台任务 + 它已经跑了多久**（issue #571 的 UI 面板用）。
+///
+/// ## 为什么它不是 `ProcessRow` 的一个字段
+///
+/// [`Finished`] 的文档里已经把理由写死了：行是**快照**语义（`get()` / `list()`
+/// 返回的也是它），而耗时是**派生值** —— 一个还在跑的行每次都返回不一样的
+/// 耗时，同一行两次读到的内容就不一样了，也没法缓存。
+///
+/// ⇒ 包一层，让「哪部分是事实、哪部分是算出来的」在类型上就分开。
+/// 判据：**加字段 = 改契约；加包装 = 加一个新契约，旧的照旧。**
+///
+/// ## ⚠️ 耗时用 `Entry::started`（单调时钟），**不是** `started_at` 字符串
+///
+/// `started_at` 是 RFC3339（给人看的）。拿它减当前时间要解析 + 处理时区 +
+/// 处理墙上时钟被 NTP 调回去的情况 —— 那时会算出**负数耗时**。
+/// `Instant` 不受影响（`Entry::started` 的注释里记着这条）。
+///
+/// ## ⚠️ `rename_all = "camelCase"` 必须有
+///
+/// 同 [`ProcessRow`]：「前端契约是 camelCase，Rust 字段是 snake_case」——
+/// 少了这行前端拿到的是 `elapsed_secs` 而 TS 声明 `elapsedSecs` ⇒
+/// **类型检查全绿、运行值是 `undefined`**。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveProcess {
+    /// 行快照（跟 `list()` 给的是同一个东西）
+    pub row: ProcessRow,
+    /// 从起到现在多少秒（`Instant` 算，秒级就够）
+    pub elapsed_secs: u64,
+}
+
+/// 列出**还活着**的后台任务（`Starting` / `Running`），按发起先后。
+///
+/// ## 为什么「只给活的」是一种 API 而不是调用方自己筛
+///
+/// 已结束的行还会在表里待一会儿（`reap_locked` 按 `MAX_FINISHED` 上限清），
+/// 而 UI 拿到一行 `Exited` 却画在「正在跑」的列表里，就是**在说谎**。
+/// 让这个函数只返回活的，「哪些该显示」就不必在三个地方各写一次。
+///
+/// ⚠️ 想要「结束的」用 [`list`]（工具侧还要靠它答「我刚起的那个怎么样了」）。
+///
+/// ## `agent` 是**过滤参数**，不是身份
+///
+/// `None` = 全部。这是给 UI 用的（一屏只看当前 agent 的任务），**不改变**
+/// [`list`] 那条纪律 —— 那里保持中性，因为「谁在问」由工具层决定。
+/// 这里显式传参，所以 core 仍然不认识「谁在问」。
+///
+/// ## 顺序
+///
+/// 就是表里的顺序 = **注册顺序**（`id` 自增）。UI 每秒轮询时顺序稳定 ⇒
+/// 行不会跳来跳去。⚠️ 别在这里排序（`started_at` 是字符串，排序语义会飘）。
+pub fn list_live(agent: Option<&str>) -> Vec<LiveProcess> {
+    let (rows, just_finished) = {
+        let mut t = lock();
+        let finished = reconcile_locked(&mut t);
+        reap_locked(&mut t);
+        let rows = t
+            .iter()
+            .filter(|e| !e.row.status.is_terminal())
+            .filter(|e| agent.is_none_or(|a| e.row.agent == a))
+            .map(|e| LiveProcess {
+                row: e.row.clone(),
+                elapsed_secs: e.started.elapsed().as_secs(),
+            })
+            .collect::<Vec<_>>();
+        (rows, finished)
+    };
+    super::notify::fire(just_finished); // ⚠️ 锁外
+    rows
+}
+
+/// ⭐ **UI 只看尾巴**（issue #571）—— 只要最后一段输出 + 行数。
+///
+/// ## 和 [`snapshot_output`] 的区别
+///
+/// | | `snapshot_output` | `tail` |
+/// |---|---|---|
+/// | 拷贝量 | `aggregated`（**200KB**）+ `tail` | 只 `tail`（≤ 2000 字） |
+/// | 用途 | 要看完整日志 | 面板里对一行「展开看一下」 |
+///
+/// ⚠️ 展开一行时调它，**不要调 `snapshot_output`** —— 后者会把 200KB
+/// 一起克隆，乘上「每次展开 × 每个进程」就不是小数了。
+///
+/// ## `None` = 没这个 id
+///
+/// ⚠️ 已结束的进程**也能取到**（行还在表里，直到被 reap）——
+/// 「已结束就不给看输出」是 UI 的选择（它不显示结束的），
+/// 不是这里的选择。工具侧还要靠它取最后那段。
+pub fn tail(id: &ProcessId) -> Option<super::output::TailSnapshot> {
+    let (snap, just_finished) = {
+        let mut t = lock();
+        let finished = reconcile_locked(&mut t);
+        let snap = t
+            .iter()
+            .find(|e| &e.row.id == id)
+            .map(|e| e.output.tail_snapshot());
+        (snap, finished)
+    };
+    super::notify::fire(just_finished); // ⚠️ 锁外
+    snap
+}
+
 /// 按 id 拿一行快照。
 pub fn get(id: &ProcessId) -> Option<ProcessRow> {
     let (row, just_finished) = {
