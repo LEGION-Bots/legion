@@ -10,6 +10,9 @@ rust-version.workspace = true
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+# ⚠️ 只有 dev 编译时才真的被调（`#[cfg(dev)]` 那段）。
+# release 产物里连这个符号都不该有 —— 见 main.rs 里 `.env 的加载归这里`。
+dotenvy = "0.15"
 # ⭐ `protocol-asset`：注册 `asset://` 协议 —— **气泡里的图片靠它才显示得出来**（2026-10-31）。
 #
 # 没有它的话：`convertFileSrc()` 会拼出 `asset://localhost/...` 这个 URL，

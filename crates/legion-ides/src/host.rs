@@ -1561,9 +1561,23 @@ fn build_llm(
             }
         }
     } else {
-        // ⚠️ 直连上游（测试 / 没起 server）—— 必须给真模型名。
-        //    这段跟第 2 步之前完全一样，别动。
-        std::env::var("IDES_MODEL").unwrap_or_else(|_| "deepseek-flash".into())
+        // ⚠️ 直连上游（测试 / 没起 server）—— 必须给**真模型名**，不能给逻辑名
+        //    （逻辑名发到上游就是 404，而且报错看不出是我们没改回去）。
+        //
+        // ## ⚠️ `IDES_MODEL` 已退役（#487，煊 2026-11-16 拍板）
+        //
+        // 原来这里读它。现在模型的正路是：
+        //
+        // ```
+        // agent 的 legion.toml: model + provider  →  RouteTable  →  真模型名
+        // ```
+        //
+        // 但**那条路要 router 起着**。这里是不起 router 的直连兜底
+        // （测试、或本地 server 没起来），所以只能：
+        //
+        // 1. 先看 `LEGION_DIRECT_MODEL`（显式的逃生阀，测试里能钉住）
+        // 2. 否则用一个保守常量 —— ⚠️ 它**不是配置**，是「没得选时用什么」
+        std::env::var("LEGION_DIRECT_MODEL").unwrap_or_else(|_| "deepseek-flash".into())
     };
 
     let cfg = match role {

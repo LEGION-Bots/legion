@@ -87,19 +87,24 @@ use tiny_http::{Header, Method, Request, Response, StatusCode};
 
 use super::router::Ctx;
 
-/// 零配置时那个 provider 的 id。
+/// 零配置时那个 provider 的 id —— **就是 dgc 那条**。
 ///
 /// # ⚠️ 为什么是个常量，而不是让调用方各传各的
 ///
-/// 它必须在**两个地方**保持一致：
+/// 它必须在**三个地方**保持一致：
 /// - `LlmUpstream` 里那张 provider 表（谁能当上游）
 /// - `RouteTable` 的 `default_provider`（查不到时落到谁）
+/// - `providers.toml` 里 dgc 那条的 `id`（用户会照着 example 抄）
 ///
-/// 两处各传一个字面量 ⇒ 迟早不一致 ⇒ 现象是「零配置时一句模型都发不出去」，
+/// 三处各写一个字面量 ⇒ 迟早不一致 ⇒ 现象是「零配置时一句模型都发不出去」，
 /// 而且日志里只能看到 `provider "default" 不存在`（看不出是谁写错了）。
 ///
-/// ⇒ **一处定义**，两边都用它。
-pub const DEFAULT_PROVIDER_ID: &str = "default";
+/// ⇒ **一处定义**，别处都引它。
+///
+/// ⚠️ 值从 `"default"` 改成 `"dgc"`（2026-11-16）：`providers.toml.example` 里
+///    写的是 `id = "dgc"` —— 用户会照着抄。两边不一致的后果是
+///    「用户配了 dgc，代码却在找 default」。**名字要跟用户看到的那份一致。**
+pub const DEFAULT_PROVIDER_ID: &str = "dgc";
 
 /// 一个 provider 的上游目标 —— 转发时真正要用的那两样。
 ///

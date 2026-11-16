@@ -30,28 +30,37 @@ use ides_core::Agent;
 use ides_llm_chat::{ChatClient, ChatConfig};
 use legion_ides::vision_tool::LegionVisionTool;
 
-/// 从 legion 的 `.env` 读凭据（example 不引 dotenv 依赖，手读三行）。
+/// 从 `~/.legion/providers.toml` 读一个 custom provider 的凭据（#487）。
+///
+/// ⚠️ `.env` 的 `IDES_*` 已退役 —— 这个 example 也跟着改，
+/// 否则它会在「代码已经改了、example 还在读老地方」的状态下静默拿不到 key，
+/// 而现象只是「跳过」，没人会发现它已经废了。
+///
+/// 模型名走 `LEGION_E2E_MODEL`（没设就 `deepseek-flash`）——
+/// 探针不需要知道用户的模型配置，给一个能跑的就行。
 fn read_env() -> (String, String, String) {
-    let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.env"))
-        .unwrap_or_default();
-    let mut key = String::new();
-    let mut base = "https://api.deepseek.com".to_string();
-    let mut model = "deepseek-flash".to_string();
-    for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
+    let roots = legion_core::Roots::detect();
+    let model = std::env::var("LEGION_E2E_MODEL").unwrap_or_else(|_| "deepseek-flash".into());
+
+    let list = legion_core::providers::load(roots.data())
+        .ok()
+        .flatten()
+        .unwrap_or_else(legion_core::providers::default_list);
+
+    let secrets_dir = roots.data().join("secrets");
+    for p in &list.providers {
+        if p.kind != legion_core::providers::ProviderKind::Custom {
             continue;
         }
-        if let Some((k, v)) = line.split_once('=') {
-            match k.trim() {
-                "IDES_API_KEY" => key = v.trim().to_string(),
-                "IDES_BASE_URL" => base = v.trim().to_string(),
-                "IDES_MODEL" => model = v.trim().to_string(),
-                _ => {}
-            }
+        let (Some(base), Some(secret)) = (p.base_url.as_ref(), p.api_key_secret.as_ref()) else {
+            continue;
+        };
+        if let Ok(key) = legion_core::secrets::read_from(&secrets_dir, secret) {
+            return (key, base.clone(), model);
         }
     }
-    (key, base, model)
+    // 没配 custom ⇒ 空 key，下面的调用会报「没凭据」并跳过
+    (String::new(), String::new(), model)
 }
 
 /// 回答里有没有「看不见」的迹象。

@@ -2637,7 +2637,6 @@ dependencies = [
  "anyhow",
  "async-trait",
  "chrono",
- "dotenvy",
  "ides-core",
  "ides-llm-chat",
  "image",
@@ -2657,6 +2656,7 @@ name = "legion-webui"
 version = "0.4.0"
 dependencies = [
  "clipboard-rs",
+ "dotenvy",
  "legion-core",
  "legion-ides",
  "serde",

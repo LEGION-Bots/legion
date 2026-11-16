@@ -209,10 +209,11 @@ async fn agent_ships_with_tool_output_spill_enabled() {
 async fn real_llm_end_to_end_writes_memory() {
     // ⚠️ 没凭据就跳过，**不 fail** —— 这条验的是外部服务，不该卡住本地开发。
     //
-    // ⚠️ 必须**先问 FakeAccount**（它才会加载 `.env`），不能先读 env 再构造 ——
+    // ⚠️ 改成从 `providers.toml` 读之后，`.env` 的加载归 `main.rs`，
+    //    这里直接问凭据源即可（它就是「此刻能用哪组凭据」的唯一答案）。
     //    见 `tests/host.rs` 里那段说明（2026-10-24 实测踩到）。
     use legion_core::CredentialSource;
-    let account = legion_ides::FakeAccount::new();
+    let account = legion_ides::ProvidersCredentials::from_env();
     let creds = match account.llm_credentials() {
         Ok(c) => c,
         Err(e) => {
@@ -221,7 +222,9 @@ async fn real_llm_end_to_end_writes_memory() {
         }
     };
     let (api_key, base_url) = (creds.api_key, creds.base_url);
-    let model = std::env::var("IDES_MODEL").unwrap_or_else(|_| "deepseek-chat".into());
+    // ⚠️ `IDES_MODEL` 已退役（#487）—— 模型改由 providers/gents 配置决定。
+    //    这条 e2e 只是「能不能真的跑通」，给个保守的默认即可。
+    let model = std::env::var("LEGION_E2E_MODEL").unwrap_or_else(|_| "deepseek-flash".into());
 
     let chat = Arc::new(
         ides_llm_chat::ChatClient::with_endpoint(
