@@ -146,6 +146,34 @@ export type ToolPart = {
    */
   detail?: string;
   /**
+   * ⭐ **这个工具什么时候开始跑的**（#583）—— `performance.now()` 基准。
+   *
+   * ## 为什么需要它
+   *
+   * `elapsedMs` 要等 `toolResult` 事件才填，**那已经是跑完之后了**。
+   * 于是 running 期间界面上只有「运行中…」，用户看不出它跑了 3 秒还是卡了 3 分钟。
+   *
+   * ## ⚠️ 为什么是前端自己记（不是上游给的）
+   *
+   * `ides-core` 的 `ToolStart` 事件只有 `turn_id` / `iter` / `call_id` / `name` / `args`
+   * —— **没有时间戳**。而 `chat_tool_call` 表里那个 `started_at` 是落库时 sink
+   * 自己补的，不走事件流。
+   *
+   * ⇒ 要上游给就得改 `ides-core`（外部仓、pin 住），**不改**。
+   *    前端收到 `toolCall` 的那一刻就是已知的最好起点。
+   *
+   * ## ⚠️ 必须用 `performance.now()`，不能用 `Date.now()`
+   *
+   * `ElapsedTicker` 内部算的是 `performance.now() - startedAt`。
+   * 混用会让结果直接错一个量级（`Date.now()` 是 epoch 毫秒，约 1.7e12）。
+   *
+   * ## ⚠️ 它**跨刷新失效** —— 但这正好
+   *
+   * 刷新后那些 tool 已经是历史消息（done 态，走 `elapsedMs`），
+   * 本来就不需要 `startedAt`。所以这个字段**允许缺失**，缺了就不显示。
+   */
+  startedAt?: number;
+  /**
    * 真实耗时（毫秒）。**这个数字必须是真的** —— 叙事化呈现可以演慢，
    * 但不能编耗时（编了就是「可观察性退化成表演」）。
    *
@@ -2224,6 +2252,20 @@ type AgentStreamPayload =
       callId: string;
       name: string;
       args: string;
+      /**
+       * ⭐ **这个工具什么时候开始跑的**（#583）—— `performance.now()` 基准。
+       *
+       * ## ⚠️⚠️ 这个字段上游（Rust）**不发**，是前端 `enrich()` 补的
+       *
+       * 跟 `turnStart` / `done` 那条链同一个模式：`ides-core` 的 `ToolStart`
+       * 事件只有 `turn_id` / `iter` / `call_id` / `name` / `args`，**没有时间戳**。
+       *
+       * 为什么不靠上游：要它给就得改 `ides-core`（外部私有仓、pin 住），
+       * 而「前端什么时候收到这条事件」本来就是前端知道得最准的事。
+       *
+       * 缺失（历史消息 / 中途重连）= 不知道起点 ⇒ **不显示数字**，不编 0。
+       */
+      startedAt?: number;
     }
   /**
    * 工具结束 —— 对应 `ToolComplete`，字段**一一对应，别自己发明**：

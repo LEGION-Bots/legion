@@ -574,7 +574,20 @@
                       {#if ev.elapsedMs !== undefined}
                         <span class="ms">{formatToolElapsed(ev.elapsedMs)}</span>
                       {:else if ev.status === "running"}
-                        <span class="ms">{t().chat.toolRunning}</span>
+                        <!--
+                          ⭐ #583：「运行中…」后面跟一个**会走的**秒数。
+
+                          没有它的话，用户看到「运行中…」**无法区分**
+                          「跑了 3 秒」和「卡了 3 分钟」—— 而这两种情况的反应完全相反。
+
+                          ⚠️ `startedAt` 缺失时**不渲染 ticker**（不编 0）——
+                             跟 `ElapsedTicker` 自己的契约一致：不知道就不显示。
+                             历史上会出现在「中途重连 / 刷新后还在跑」的场景。
+                        -->
+                        <span class="ms">
+                          {t().chat.toolRunning}{#if ev.startedAt !== undefined}
+                            <ElapsedTicker startedAt={ev.startedAt} />{/if}
+                        </span>
                       {/if}
                     </div>
                   {/if}
