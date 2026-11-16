@@ -29,6 +29,7 @@
  * ⇒ 界面必须转圈 / 禁用按钮，不然他会连点三次发三封邮件。
  */
 
+import { getAccountStore } from "$lib/account/store.svelte";
 import { ipc } from "$lib/ipc";
 import type { AuthChannel, AuthFailureReason, AuthResult } from "$lib/ipc/contract";
 
@@ -103,6 +104,28 @@ export function isPhoneShaped(v: string): boolean {
  */
 export function isIdentifierShaped(channel: AuthChannel, v: string): boolean {
   return channel === "email" ? isEmailShaped(v) : isPhoneShaped(v);
+}
+
+/**
+ * 登录态变了之后，让**账户信息也重新读一遍**。
+ *
+ * ## ⚠️⚠️ 这个坑是真的撞到的（2026-11-16 在浏览器里点出来的）
+ *
+ * 登录成功后 `Root` 切到了主界面，但**侧栏还写着「未登录」**。
+ *
+ * 原因：这里有**两个** $state —— 本文件的 `signedIn`、以及
+ * `account/store.svelte.ts` 里的 `info`。Rust 侧的 `invalidate_cache()`
+ * 只清了 Rust 那份缓存，**前端的 `info` 没人动**。
+ *
+ * ⇒ 登录态和账户信息是**同一条因果链**（换人了 ⇒ 余额/身份都变），
+ *    所以刷新也必须一起发生。放在这里而不是让每个组件自己记得调 ——
+ *    「记得调」等于等着漏。
+ *
+ * ⚠️ `load()` 内部有 `if (loading) return`，重复调用是安全的。
+ */
+function refreshAccount(): void {
+  // 不 await：账户信息是侧栏的装饰，不值得让登录流程等它
+  void getAccountStore().load();
 }
 
 /**
@@ -229,7 +252,16 @@ export function memoryAuthApi(seed: Partial<RemoteAuthState> = {}): AuthApi & {
 // store
 // ─────────────────────────────────────────────────────────────
 
-export function createAuthStore(api: AuthApi = ipcAuthApi()) {
+export function createAuthStore(
+  api: AuthApi = ipcAuthApi(),
+  /**
+   * 登录态变了之后的副作用（默认刷新账户信息）。
+   *
+   * ⚠️ 做成参数是为了**能被测试看见** —— 全局单例不好 spy，
+   * 而「登录完侧栏还说未登录」正是这条副作用漏了造成的真 bug（见 [`refreshAccount`]）。
+   */
+  onAuthChanged: () => void = refreshAccount,
+) {
   /**
    * 登录态 —— 界面读它。
    *
@@ -270,6 +302,12 @@ export function createAuthStore(api: AuthApi = ipcAuthApi()) {
       identifier = "";
     } finally {
       ready = true;
+      // ⭐ 读到「已登录」⇒ 侧栏要立刻是对的，不能等用户点开设置才拉。
+      //    这一句同时覆盖两条路径：**启动**（首次 load）和 **登录成功**（`signIn` 里再 load）。
+      //
+      // ⚠️ 为什么只 `if (signedIn)`：登出后 `signedIn` 是 false，这里不会刷 ——
+      //    所以 `signOut()` 里**必须自己调一次**（否则侧栏一直挂着上一个人的名字）。
+      if (signedIn) onAuthChanged();
     }
   }
 
@@ -327,6 +365,8 @@ export function createAuthStore(api: AuthApi = ipcAuthApi()) {
         error = r.reason;
         return false;
       }
+      // ⚠️ **这里不单独调 `onAuthChanged()`** —— 上面那句 `await load()`
+      // 在 `signedIn` 变真时已经调过了。补一句就是「同一个上游打两次」。
       await load();
       phase = "email";
       return signedIn;
@@ -364,6 +404,7 @@ export function createAuthStore(api: AuthApi = ipcAuthApi()) {
       }
       signedIn = false;
       identifier = "";
+      onAuthChanged();
       phase = "email";
       // ⚠️ 渠道**不重置** —— 它是个习惯，不是会话状态。
       //    上一回用手机登的，退出后默认还是手机（少点一次）。

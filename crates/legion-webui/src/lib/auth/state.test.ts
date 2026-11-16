@@ -103,6 +103,54 @@ describe("store · 接真线之后的形状", () => {
     });
   });
 
+  /**
+   * ⭐⭐ **登录成功 ⇒ 账户信息必须重新读**。
+   *
+   * 这条是 2026-11-16 在浏览器里点出来的真 bug：
+   * 登录成功后主界面切了，但**侧栏还写着「未登录」**。
+   *
+   * 原因：`auth.signedIn` 和 `account.info` 是两个独立的 $state，
+   * Rust 侧 `invalidate_cache()` 只清了 Rust 那份缓存。
+   *
+   * ⚠️ 负向验证过：删掉 `signIn` 里的 `onAuthChanged()`，这条红。
+   */
+  it("⭐⭐ 登录成功要连带刷新账户信息（否则侧栏还说未登录）", async () => {
+    let changes = 0;
+    const auth = createAuthStore(memoryAuthApi(), () => changes++);
+    await auth.load();
+
+    await auth.requestCode("xuan@example.com");
+    expect(changes).toBe(0); // 发码没换人，不该刷
+
+    await auth.signIn("123456");
+    expect(changes).toBe(1); // 换人了 ⇒ 余额/身份都变了
+  });
+
+  it("登出成功也要刷新账户信息", async () => {
+    let changes = 0;
+    const auth = createAuthStore(
+      memoryAuthApi({ signedIn: true, identifier: "x@y.com" }),
+      () => changes++,
+    );
+    await auth.load();
+    const baseline = changes; // 启动读到已登录，load 里已经刷过一次
+
+    await auth.signOut();
+    expect(changes).toBe(baseline + 1);
+  });
+
+  it("⚠️ 登录**失败**不刷新（没换人，白打一次上游）", async () => {
+    let changes = 0;
+    const api = memoryAuthApi();
+    api.failNext("login", "bad_code");
+    const auth = createAuthStore(api, () => changes++);
+    await auth.load();
+    await auth.requestCode("xuan@example.com");
+
+    await auth.signIn("000000");
+    expect(changes).toBe(0);
+  });
+
   it("走完「发码 → 登录」，登录态来自磁盘而不是自己编的", async () => {
     const api = memoryAuthApi();
     const auth = createAuthStore(api);
