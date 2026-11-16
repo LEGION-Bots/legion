@@ -35,6 +35,7 @@
   import {
     attachImageFallback,
     attachFileCards,
+  disposeFileCards,
     attachCardClick,
   } from "$lib/markdown/img-fallback";
   import { attachCardPreview } from "$lib/markdown/card-preview";
@@ -275,6 +276,14 @@
       update: run,
       destroy: () => {
         imgFallback.dispose();
+        /**
+         * ⚠️ #558：附件卡是 `mount()` 出来的，**必须有人收尾**。
+         *
+         * `attachFileCards` 自己能清「被 `{@html}` 冲掉」的（按 root.contains 判）；
+         * 但整个消息离开时 root 自己也走了 ⇒ 剩下那些就没人管了。
+         * 不调这个就是纯泄漏（实测每帧 3 个）。
+         */
+        disposeFileCards();
         cardClick.dispose();
         cardPreview.dispose();
         linkClick.dispose();

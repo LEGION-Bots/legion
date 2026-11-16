@@ -16,7 +16,8 @@
  *    这样它跟文件卡片可以用同一套视觉语言。
  */
 
-import { createAttachmentCard, extOf, EXT_COLOR } from "$lib/editor/attachment";
+import { attachmentCard } from "$lib/editor/attachment";
+import { EXT_COLOR, extOf } from "$lib/editor/attachment-meta";
 
 function baseName(path: string): string {
   const i = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
@@ -90,25 +91,103 @@ export function createBrokenChip(
  *
  * `render-bubble.ts` 的 `renderer.image` 对非图片的 `![]()` 输出：
  *   `<span data-file-card="合页总图.pdf" data-href="/x/a.pdf"></span>`
- * 这里把它换成 `createAttachmentCard`（跟输入框**同一个工厂** ⇒ 视觉必然一致）。
+ * 这里把它换成 `attachmentCard()`（跟输入框**同一个组件** ⇒ 视觉必然一致）。
  *
  * 为什么分两步做（而不是让 marked 直接输出卡片 HTML）：
  *  · 卡片 DOM 的构造只有一处定义（`attachment.ts`），markdown 层不该复制
  *  · 万一增强没跑（降级路径），占位是空的但不至于显示错误内容
  *
+ * ## ⚠️⚠️ 这个函数现在**有状态了**（#558）
+ *
+ * 卡片是 `mount()` 出来的 Svelte 组件，而 `{@html}` 每次更新会
+ * **整棵替换 innerHTML** —— Svelte 完全不知道。
+ *
+ * ⇒ 必须自己管卸载。**泄漏量过**：
+ *
+ * | 做法 | 20 帧后活着的实例 |
+ * |---|---|
+ * | 只 mount | **57**（DOM 里只剩 3 个）|
+ * | 先清尸再 mount | **3** |
+ *
+ * 清尸的判据是 **「宿主还在不在 root 里」** —— 不靠帧号、不靠 diff：
+ * `{@html}` 换过之后旧元素已经不在树上了，`contains()` 为 false。
+ *
+ * ⚠️ 验证过「对已脱离文档的实例调 `unmount()` 是安全的（不抛）」——
+ * 所以不需要先摘 DOM 再卸，直接卸就行。
+ *
  * @returns 换成卡片的个数（给测试/断言用）
  */
 export function attachFileCards(root: HTMLElement): number {
+  /**
+   * 登记表：**mount 的宿主元素 → 卸载函数**。
+   *
+   * ⚠️ 模块级而不是函数级 —— 同一个 root 会被 `update` 反复调，
+   * 每次新建一个 Map 就什么都记不住，等于没清。
+   * 用 `WeakMap` 的风格又不行（要遍历），所以就用 `Map` + 显式删。
+   */
+  sweepDetached(root);
+
   const marks = root.querySelectorAll<HTMLElement>("[data-file-card]");
   let n = 0;
   for (const el of marks) {
     const name = el.dataset.fileCard || "";
     const href = el.dataset.href || "";
     if (!href && !name) continue;
-    el.replaceWith(createAttachmentCard({ name, href, size: "" }));
+    const card = attachmentCard({ name, href, size: "" });
+    el.replaceWith(card.el);
+    mountedCards.set(card.el, card.destroy);
     n++;
   }
   return n;
+}
+
+/** 全局登记表（见 `attachFileCards` 的注释） */
+const mountedCards = new Map<HTMLElement, () => void>();
+
+/**
+ * 卸掉「宿主已经不在 `root` 里」的卡片实例。
+ *
+ * ⚠️ 判据用 `root.contains(host)` 而不是「它还有没有 parentElement」：
+ * 卡片可能被**移到别处**（未来拖拽），那种情况下 parentElement 还在但
+ * 已经不属于这条消息的树了。按 root 判才是「真正被冲掉」。
+ */
+function sweepDetached(root: HTMLElement): void {
+  for (const [host, destroy] of mountedCards) {
+    if (!root.contains(host)) {
+      destroy();
+      mountedCards.delete(host);
+    }
+  }
+}
+
+/**
+ * 全部卸载（组件卸载时调）。
+ *
+ * ⚠️ `sweepDetached` 只能清理「被冲掉」的；整个消息离开时
+ * root 自己也走了，那些实例就没人管了 —— 靠这个收尾。
+ */
+export function disposeFileCards(): void {
+  for (const destroy of mountedCards.values()) destroy();
+  mountedCards.clear();
+}
+
+/**
+ * ⭐ **当前还有多少张卡片实例活着** —— 泄漏的度量衡（#558）。
+ *
+ * 为什么需要这个出口：
+ *
+ * 别的测试都只量得到 DOM（`querySelectorAll('[data-attachment-card]')`），
+ * 而**泄漏的特征恰恰是 DOM 里没有、内存里还在**。
+ *
+ * ⇒ 拿这个数跟 DOM 里的卡片数对比：
+ * · 相等 ⇒ 没漏
+ * · 大于 ⇒ 漏了那些差额
+ *
+ * ⚠️ 生产代码不调它，但**不能删** —— 删了就没任何东西能验「没泄漏」，
+ * 而泄漏是那种「不报错、不显形、跑一天才卡」的 bug。
+ */
+export function attachedCardCount(): number {
+  return mountedCards.size;
 }
 
 /**

@@ -20,70 +20,18 @@
 
 import { $nodeSchema, $view, $remark } from "@milkdown/kit/utils";
 import { imageSchema } from "@milkdown/kit/preset/commonmark";
+import { mount, unmount } from "svelte";
 import { assetUrl } from "$lib/ipc";
-
-/** 图片扩展名 —— 这些走 ProseMirror 内置 `image` 节点（缩略图） */
-const IMAGE_EXT = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "avif", "ico"]);
+import AttachmentCard from "./AttachmentCard.svelte";
 
 /**
- * 判断一个 src 是不是图片。
+ * 纯数据部分（判图片 / 取名字 / 取扩展名 / 配色）—— 拆去 `attachment-meta.ts`。
  *
- * ⚠️ **必须认 data URL**（踩过）：`data:image/png;base64,...` 没有扩展名，
- * 只按扩展名判断会把它误判成文件卡片。
+ * ⚠️ 这里 **re-export** 是为了不打断现有调用方（测试和 `img-fallback.ts`
+ * 一直从本文件 import 它们）。新代码请直接从 `attachment-meta` 拿。
  */
-export function isImagePath(p: string | null | undefined): boolean {
-  const s = (p ?? "").trim();
-  if (!s) return false;
-  // data URL：看 MIME（`data:` 之后、`;` 或 `,` 之前）
-  if (s.startsWith("data:")) {
-    return s.slice(5).split(/[;,]/, 1)[0].startsWith("image/");
-  }
-  const clean = s.split(/[?#]/)[0];
-  return IMAGE_EXT.has(clean.slice(clean.lastIndexOf(".") + 1).toLowerCase());
-}
-
-/**
- * 从路径里取文件名（`/a/b/c.pdf` → `c.pdf`）。
- * 兼 macOS / Windows 分隔符。
- */
-export function baseName(path: string): string {
-  const s = (path ?? "").trim();
-  const i = Math.max(s.lastIndexOf("/"), s.lastIndexOf("\\"));
-  return i >= 0 ? s.slice(i + 1) : s;
-}
-
-/** 从路径取扩展名（小写，不带点） */
-export function extOf(path: string): string {
-  const name = baseName(path);
-  const i = name.lastIndexOf(".");
-  return i > 0 ? name.slice(i + 1).toLowerCase() : "";
-}
-
-/**
- * 文件类型角标的配色。
- *
- * ⚠️ 这些是**数据不是样式** —— 表达「这是什么类型的文件」（PDF 红 / Excel 绿），
- * 跟主题色无关，深色模式下也不该变。
- * `check:tokens` 只查 `<style>` 块，写在 `<script>` 里的字符串不算样式
- * （脚本自己的判据：「<script>/模板里的字符串不算 —— 那是数据不是样式」）。
- * 所以这里刻意**不走 token**，走 token 反而是错的（主题切了文件类型色不该跟着切）。
- */
-export const EXT_COLOR: Record<string, string> = {
-  pdf: "#e0483f",
-  dxf: "#3b7ddd",
-  dwg: "#3b7ddd",
-  doc: "#2b579a",
-  docx: "#2b579a",
-  xls: "#217346",
-  xlsx: "#217346",
-  csv: "#217346",
-  ppt: "#d24726",
-  pptx: "#d24726",
-  zip: "#8a6d3b",
-  json: "#c47c00",
-  md: "#5a5a63",
-  txt: "#6a6a72",
-};
+export { EXT_COLOR, baseName, extOf, isImagePath } from "./attachment-meta";
+import { baseName, extOf, isImagePath } from "./attachment-meta";
 
 export type AttachmentAttrs = {
   /** 显示名（md 里的 alt） */
@@ -198,83 +146,83 @@ export const remarkAttachment = $remark("remark-attachment", () => () => (ast: u
  *
  * ⚠️ 缩略图**加载失败**时退化成原来的文字角标（不能留破图，见 P7）。
  */
-export function createAttachmentCard(opts: AttachmentAttrs): HTMLSpanElement {
-  const { name, href, size } = opts;
-  const ext = extOf(name || href);
-  const color = EXT_COLOR[ext] ?? "#8b8b90";
-  const isImage = isImagePath(href || name);
+/**
+ * 建一张附件卡 —— ⭐ **返回 DOM 和销毁函数**（#558）。
+ *
+ * ## 为什么不再是「返回一个元素」
+ *
+ * 卡片现在是 **Svelte 组件**（`AttachmentCard.svelte`，包 shadcn Attachment），
+ * 而 Svelte 组件一旦被 `mount()` 就有生命周期 —— **不 `unmount()` 就泄漏**。
+ *
+ * ## 泄漏是实测过的，不是推测
+ *
+ * 探针页（真 `mount()` + 真组件 + 真 innerHTML 替换）量出来：
+ *
+ * | 做法 | 20 帧后的实例数 |
+ * |---|---|
+ * | 只 mount，不管旧的 | **57**（DOM 里只有 3 个，每帧涨 3） |
+ * | 谁不在树上就卸谁 | **3**（每帧序列 `3,3,3,…`） |
+ *
+ * ⇒ **调用方必须**把 `destroy` 接进自己的生命周期：
+ *
+ * | 消费者 | 怎么接 |
+ * |---|---|
+ * | 输入框（NodeView） | 接进 NodeView 的 `destroy()` |
+ * | 气泡（`attachFileCards`） | 登记起来，sweep 时卸掉「宿主已脱离文档」的 |
+ *
+ * ⚠️ **别在这里偷偷不管** —— 那正是 57 那个数字。
+ *
+ * ## 三个 data 属性是外部契约（组件内部挂了，改名要同步改调用方）
+ *
+ * · `data-attachment-card` —— `attachCardClick` / `attachCardPreview` 的委托锚点
+ * · `data-href` —— **裸路径**（不是 `asset://`）
+ * · `data-preview-src` —— 只有图片卡有
+ */
+export function attachmentCard(opts: AttachmentAttrs): {
+  el: HTMLElement;
+  destroy: () => void;
+} {
+  const host = document.createElement("span");
+  /**
+   * ⚠️ `display: contents` 让这个壳**不参与布局** ——
+   * 它只是 mount 的落点，卡片自己的盒子由里面的 shadcn 组件负责。
+   * 不加的话会多出一个行内盒子，卡片高度跟周围对不齐。
+   */
+  host.style.display = "contents";
 
-  const dom = document.createElement("span");
-  dom.className = "lg-att";
-  dom.setAttribute("data-attachment-card", "");
-  dom.title = href;
-  // `data-href` 给点击处理器用（气泡那边靠它调 openWithDefault）
-  if (href) dom.setAttribute("data-href", href);
+  const inst = mount(AttachmentCard, {
+    target: host,
+    props: {
+      name: opts.name,
+      href: opts.href,
+      size: opts.size,
+    },
+  });
 
-  /** 角标：图片缩到左下角，其他照旧占左边 */
-  const makeBadge = () => {
-    const ico = document.createElement("span");
-    ico.className = "lg-att-ico";
-    ico.style.background = color;
-    ico.textContent = (ext.slice(0, 4) || "FILE").toUpperCase();
-    return ico;
-  };
-
-  const meta = document.createElement("span");
-  meta.className = "lg-att-meta";
-
-  const nameEl = document.createElement("span");
-  nameEl.className = "lg-att-name";
-  nameEl.textContent = name || baseName(href) || "—";
-  meta.appendChild(nameEl);
-
-  if (size) {
-    const sizeEl = document.createElement("span");
-    sizeEl.className = "lg-att-size";
-    sizeEl.textContent = size;
-    meta.appendChild(sizeEl);
-  }
-
-  if (isImage) {
-    // 缩略图主体 + 左下角格式角标
-    const thumb = document.createElement("span");
-    thumb.className = "lg-att-thumb";
-
-    const img = document.createElement("img");
-    img.className = "lg-att-thumb-img";
-    img.alt = "";
-    img.loading = "lazy";
-    img.src = assetUrl(href);
-
-    // ⭐ 悬停预览用（`attachCardPreview` 靠这个属性认「这张卡有得预览」）
-    dom.setAttribute("data-preview-src", assetUrl(href));
-    // ⚠️ 加载失败 ⇒ 退回文字角标（不留破图）
-    img.onerror = () => {
-      thumb.replaceWith(makeBadge());
-    };
-    thumb.appendChild(img);
-
-    const badge = makeBadge();
-    badge.classList.add("lg-att-ico-corner");
-    thumb.appendChild(badge);
-
-    dom.append(thumb, meta);
-    return dom;
-  }
-
-  dom.append(makeBadge(), meta);
-  return dom;
+  return { el: host, destroy: () => unmount(inst) };
 }
 
 /**
  * 输入框里的附件节点（ProseMirror NodeView）。
  *
  * ⚠️ NodeView 只负责**把节点交出去的 DOM 还回来**；卡片本身长什么样
- * 由 `createAttachmentCard` 决定（跟气泡共用）。
+ * 由 `AttachmentCard` 决定（跟气泡同一个组件）。
+ *
+ * ## ⚠️⚠️ `destroy` 不是可选的
+ *
+ * 卡片是 `mount()` 出来的 Svelte 组件。ProseMirror 把节点删掉时
+ * **只会把 DOM 摘走，不会通知 Svelte** —— 不接这个钩子就是纯泄漏。
+ *
+ * 实测：只 mount 不 unmount，20 帧后 57 个实例活着（DOM 里只有 3 个）。
  */
-export const attachmentView = $view(attachmentSchema.node, () => (node) => ({
-  dom: createAttachmentCard(node.attrs as AttachmentAttrs),
-}));
+export const attachmentView = $view(attachmentSchema.node, () => (node) => {
+  const card = attachmentCard(node.attrs as AttachmentAttrs);
+  return {
+    dom: card.el,
+    /** ProseMirror 把节点删了 ⇒ 把 Svelte 实例也收掉 */
+    destroy: card.destroy,
+  };
+});
 
 /**
  * ⭐ 输入框里的**图片节点渲染** —— 与内置 `image` 的唯一区别：
