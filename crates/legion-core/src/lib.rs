@@ -73,6 +73,7 @@ pub mod fs_profile_store;
 /// 当前服务 viewer，将来服务「内置 MCP app 自己的 server/端口」。
 pub mod local_server;
 pub mod mcp;
+pub mod model_catalog;
 pub mod org;
 /// ⭐ **平台信息原语**（issue #2）—— 「壳开原语」的模板。
 ///

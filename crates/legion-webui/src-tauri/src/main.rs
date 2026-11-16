@@ -1969,126 +1969,192 @@ fn main() {
         //
         // ⚠️ **agent 现在还不走这条路**（`build_llm` 没改）。这一步只把端点立起来，
         //    可以用 curl 验。把它接给 agent 是第 2 步的事（那时要先有逻辑名）。
-        let llm_upstream = {
-            // ⭐⭐ **上游从 `providers.toml` 来**（#487）—— 不再读环境变量。
-            //
-            // ## ⚠️ `IDES_*` 三个环境变量已退役（煊 2026-11-16 拍板）
-            //
-            // 它们只有「一组」凭据 + 一个全局模型，撑不起多 provider。
-            //
-            // ## 装配顺序（**顺序错了会静默用错凭据**）
-            //
-            // 1. 读 `providers.toml`（没有就用内置默认：只有 dgc 一条）
-            // 2. **先装 dgc**（如果拿得到凭据）—— 它是「零配置也能跑」靠的那条
-            // 3. 再装每条 custom（`with_provider` 追加）
-            // 4. 默认那条 = dgc（拿不到时退化成第一条 custom）
+        // ⭐⭐ **provider → 已解析的凭据**（#487）。
+        //
+        // ⚠️ 抽成闭包是为了**只解析一次**：
+        //    `llm_upstream` 装配要它、模型清单拉取也要它。
+        //    写两遍的后果是两处各判一次「dgc 登录了没」——
+        //    而登录态是**会变的**，两次判断之间可能不同 ⇒ 上游用一组、清单用另一组。
+        let resolve_sources = || -> Vec<legion_core::model_catalog::ProviderSource> {
+            use legion_core::credentials::CredentialSource as _;
             let prov_list = legion_core::providers::load(&data_root)
-                .map_err(|e| eprintln!("[llm-router] ⚠️ providers.toml 读不了：{e}"))
+                .map_err(|e| eprintln!("[providers] ⚠️ providers.toml 读不了：{e}"))
                 .ok()
                 .flatten()
                 .unwrap_or_else(legion_core::providers::default_list);
 
-            // 平台默认模型：配了逻辑名的走配置，这里只接住**查不到**的那些。
-            //
-            // ⚠️ 不再读 `IDES_MODEL`（退役）。给了个保守的默认值 ——
-            //    真要换模型，用户配 `legion.toml` 的 `model`，那才是正路。
-            let default_model = "deepseek-flash";
-
-            // ── dgc 那条：凭据来自登录态（运行时换的临时 sk，不落盘）──
-            use legion_core::credentials::CredentialSource as _;
-            let dgc_creds = legion_ides::dgc_account::DgcAccount::from_env()
-                .ok()
-                .filter(|a| a.is_signed_in())
-                .and_then(|a| a.llm_credentials().ok());
-
-            // ── custom 各条：凭据来自 secrets/ ──
+            let mut out = Vec::new();
             let secrets_dir = data_root.join("secrets");
-            let customs: Vec<(String, String, String)> = prov_list
-                .providers
-                .iter()
-                .filter(|p| p.kind == legion_core::providers::ProviderKind::Custom)
-                .filter_map(|p| {
-                    let base = p.base_url.clone()?;
-                    let secret = p.api_key_secret.clone()?;
-                    match legion_core::secrets::read_from(&secrets_dir, &secret) {
-                        Ok(key) => Some((p.id.clone(), base, key)),
-                        Err(e) => {
-                            // ⚠️ **说清是哪个 provider 的哪一步失败了** ——
-                            //    「一个 provider 配错了」不该让整条路静默少一条。
-                            eprintln!(
-                                "[llm-router] ⚠️ provider {:?} 的 key 读不出来（{e}）\
-                                 ⇒ 这条**不会**被装上",
-                                p.id
-                            );
-                            None
+
+            for p in &prov_list.providers {
+                match p.kind {
+                    // dgc：凭据来自登录态（运行时换的临时 sk）
+                    legion_core::providers::ProviderKind::Dgc => {
+                        if let Ok(acc) = legion_ides::dgc_account::DgcAccount::from_env() {
+                            if acc.is_signed_in() {
+                                if let Ok(c) = acc.llm_credentials() {
+                                    out.push(legion_core::model_catalog::ProviderSource {
+                                        id: p.id.clone(),
+                                        base_url: c.base_url,
+                                        api_key: c.api_key,
+                                    });
+                                }
+                            }
                         }
                     }
-                })
-                .collect();
+                    // custom：凭据来自 secrets/
+                    legion_core::providers::ProviderKind::Custom => {
+                        let (Some(base), Some(secret)) =
+                            (p.base_url.clone(), p.api_key_secret.clone())
+                        else {
+                            continue;
+                        };
+                        match legion_core::secrets::read_from(&secrets_dir, &secret) {
+                            Ok(key) => out.push(legion_core::model_catalog::ProviderSource {
+                                id: p.id.clone(),
+                                base_url: base,
+                                api_key: key,
+                            }),
+                            Err(e) => eprintln!(
+                                "[providers] ⚠️ provider {:?} 的 key 读不出来（{e}）⇒ 跳过",
+                                p.id
+                            ),
+                        }
+                    }
+                }
+            }
+            out
+        };
+        let sources = resolve_sources();
+
+        let llm_upstream = {
+            // ⭐⭐ **上游从 `providers.toml` 来**（#487）—— 不再读环境变量。
+            //
+            // ⚠️ `IDES_*` 三个环境变量已退役（煊 2026-11-16 拍板）。
+            //    凭据解析在 `sources` 里已经做过一次（`resolve_sources` 闭包）。
+
+            // 平台默认模型：配了逻辑名的走配置，这里只接住**查不到**的那些。
+            //
+            // ⚠️ 不再读 `IDES_MODEL`（退役）。真要换模型，用户配
+            //    `legion.toml` 的 `model`，那才是正路。
+            let default_model = "deepseek-flash";
 
             // ── 装配 ──
             //
             // ⚠️ `LlmUpstream::new` 建的是**默认那条**。零配置时它必须是 dgc
             //    （用户登录了就能跑）；没登录 dgc 时退化成第一条 custom。
-            let (def_id, def_base, def_key, others): (
-                String,
-                String,
-                String,
-                Vec<(String, String, String)>,
-            ) = match &dgc_creds {
-                // dgc 有凭据 ⇒ 它就是默认那条（零配置也能跑靠它）
-                Some(c) => (
-                    legion_core::providers::DGC_PROVIDER_ID.to_string(),
-                    c.base_url.clone(),
-                    c.api_key.clone(),
-                    customs.clone(),
-                ),
-                // 没 dgc ⇒ 退化成第一条 custom，其余仍要装
-                None => match customs.split_first() {
-                    Some((first, rest)) => (
-                        first.0.clone(),
-                        first.1.clone(),
-                        first.2.clone(),
-                        rest.to_vec(),
-                    ),
-                    None => (String::new(), String::new(), String::new(), Vec::new()),
-                },
+            //
+            // ⚠️ 顺序决定默认：`resolve_sources` 是按 `providers.toml` 里的顺序
+            //    产出的，而 example 里 dgc 排第一 —— 跟「零配置也能跑」一致。
+            let (def, others) = match sources.split_first() {
+                Some((first, rest)) => (Some(first), rest),
+                None => (None, &[][..]),
             };
 
-            if def_base.trim().is_empty() || def_key.trim().is_empty() {
-                // ⚠️ **不静默降级成「不校验」** —— 那等于开一个无鉴权代理。
-                //    宁可整条 `/v1/*` 503，而且日志里说清楚缺什么。
-                eprintln!(
-                    "[llm-router] ⚠️ 没有任何可用的 provider ⇒ /v1/* 会回 503。\n\
-                     [llm-router]    要么先登录 dgc，要么配 {}",
-                    legion_core::providers::path(&data_root).display()
-                );
-                None
-            } else {
-                let token = legion_core::local_server::auth::new_token();
-                // dev 才打 token（方便 curl 验）；release 不打 —— 那是长期凭据，
-                // 日志文件在 `~/.legion/logs/`，没必要让它在盘上多躺一份。
-                if cfg!(debug_assertions) {
-                    eprintln!("[llm-router] 默认上游 {def_id} → {def_base}");
-                    eprintln!("[llm-router] curl 用的 token: {token}");
+            match def {
+                None => {
+                    // ⚠️ **不静默降级成「不校验」** —— 那等于开一个无鉴权代理。
+                    //    宁可整条 `/v1/*` 503，而且日志里说清楚缺什么。
+                    eprintln!(
+                        "[llm-router] ⚠️ 没有任何可用的 provider ⇒ /v1/* 会回 503。\n\
+                         [llm-router]    要么先登录 dgc，要么配 {}",
+                        legion_core::providers::path(&data_root).display()
+                    );
+                    None
                 }
-                let mut up = legion_core::local_server::llm_router::LlmUpstream::new(
-                    def_base,
-                    def_key,
-                    token,
-                    default_model,
-                );
-                // ⚠️ 其余 provider 全装上 —— 少装一条的后果是「用户配了它、
-                //    界面上能选、一用就 502」。
-                for (id, base, key) in others {
+                Some(def) => {
+                    let token = legion_core::local_server::auth::new_token();
+                    // dev 才打 token（方便 curl 验）；release 不打 —— 那是长期凭据，
+                    // 日志文件在 `~/.legion/logs/`，没必要让它在盘上多躺一份。
                     if cfg!(debug_assertions) {
-                        eprintln!("[llm-router] 额外 provider {id} → {base}");
+                        eprintln!("[llm-router] 默认上游 {} → {}", def.id, def.base_url);
+                        eprintln!("[llm-router] curl 用的 token: {token}");
                     }
-                    up = up.with_provider(id, base, key);
+                    let mut up = legion_core::local_server::llm_router::LlmUpstream::new(
+                        def.base_url.clone(),
+                        def.api_key.clone(),
+                        token,
+                        default_model,
+                    );
+                    // ⚠️ 其余 provider 全装上 —— 少装一条的后果是「用户配了它、
+                    //    界面上能选、一用就 502」。
+                    for s in others {
+                        if cfg!(debug_assertions) {
+                            eprintln!("[llm-router] 额外 provider {} → {}", s.id, s.base_url);
+                        }
+                        up = up.with_provider(s.id.clone(), s.base_url.clone(), s.api_key.clone());
+                    }
+                    Some(std::sync::Arc::new(up))
                 }
-                Some(std::sync::Arc::new(up))
             }
         };
+
+        // ⭐⭐ **模型候选清单**（#487）—— 标准 OpenAI `/models`，各 provider 拉一遍合并。
+        //
+        // # ⚠️ 为什么在后台线程拉
+        //
+        // N 个 provider = N 次网络请求。启动路径上同步拉的话：
+        // - 离线时每个都要等超时（最坏 N × 超时秒数）⇒ **启动挂住**
+        // - 有缓存时它其实不必等（缓存立刻可用）
+        //
+        // ⇒ 启动先用缓存，**后台**刷新。
+        //
+        // # ⚠️ 缓存过期也照用（只标 stale）
+        //
+        // 「外出想本地 test」时缓存是唯一数据源。过期就删等于「没网啥都选不了」。
+        {
+            let catalog_path_root = data_root.clone();
+            // 先把缓存读出来打个日志（界面上还没做选择器，但排障要看得出有没有）
+            match legion_core::model_catalog::load_cache(&catalog_path_root) {
+                Ok(Some(c)) => {
+                    let fresh = c.is_fresh(legion_core::model_catalog::now_secs());
+                    eprintln!(
+                        "[models] 缓存 {} 条（{}）",
+                        c.models.len(),
+                        if fresh {
+                            "新鲜"
+                        } else {
+                            "已过期，仍可用"
+                        }
+                    );
+                }
+                Ok(None) => eprintln!("[models] 还没有缓存 ⇒ 后台拉一次"),
+                Err(e) => eprintln!("[models] ⚠️ 缓存坏了（{e}）⇒ 当成没有，后台重拉"),
+            }
+
+            if !sources.is_empty() {
+                let srcs = sources.clone();
+                std::thread::spawn(move || {
+                    let t = std::time::Instant::now();
+                    let out = legion_core::model_catalog::fetch_all(
+                        &srcs,
+                        std::time::Duration::from_secs(20),
+                    );
+                    for (id, err) in &out.failures {
+                        // ⚠️ 一个 provider 挂了**不中断**，但必须吭声 ——
+                        //    否则现象是「模型列表少了几个」而没人知道为什么。
+                        eprintln!("[models] ⚠️ provider {id:?} 拉取失败：{err}");
+                    }
+                    if out.all_failed() {
+                        eprintln!("[models] ⚠️ 全都没拉到 ⇒ 保留旧缓存不动");
+                        return;
+                    }
+                    let cat = legion_core::model_catalog::ModelCatalog {
+                        models: out.models,
+                        fetched_at: Some(legion_core::model_catalog::now_secs()),
+                    };
+                    match legion_core::model_catalog::save_cache(&catalog_path_root, &cat) {
+                        Ok(()) => eprintln!(
+                            "[models] ✅ {} 条（{} 个 provider，耗时 {:?}）",
+                            cat.models.len(),
+                            cat.by_provider().len(),
+                            t.elapsed()
+                        ),
+                        Err(e) => eprintln!("[models] ⚠️ 缓存写不进去：{e}"),
+                    }
+                });
+            }
+        }
 
         match legion_core::local_server::init(legion_core::local_server::ServerOptions {
             assets,
