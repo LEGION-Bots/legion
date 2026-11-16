@@ -854,6 +854,52 @@ export function sanitizeSvg(svg: string): string {
  * ⚠️ mermaid 输出的 `<svg>` 带 inline `style="max-width:1276px"`，
  *    那是它自己算的**上限**，不影响我们的「撑满容器、按比例」。
  */
+/**
+ * 舞台的**真实可用尺寸**（内容区，已扣 padding）。
+ *
+ * ## ⚠️⚠️ 为什么不能直接读 `host.clientHeight`
+ *
+ * 调用的那一刻 stage **还是空的** —— `openLightbox({ content })` 传进去的是
+ * 个空 div，SVG 随后才 append。而 stage 的高度由内容决定 ⇒ 空的时候量出 0。
+ *
+ * ⇒ 真实可用高 = **inner 的 `max-height`**（88vh，computed 已是像素）
+ *    − 标题栏高 − stage 的 padding。
+ *
+ * ## 这正是 #567 的根
+ *
+ * 旧代码拿 `78vh` 当可用高，**没扣标题栏**。矮窗口下差的那 40px
+ * 正好把图的顶部一行裁掉 —— 现象就是「第一个节点被标题遮住」。
+ *
+ * ⚠️ 判据：**预算要从「容器实际有多少」里算，不能从「视口有多大」里猜。**
+ */
+function stageAvailableSize(host: Element): { w: number; h: number } {
+  if (!hasDom()) return { w: 0, h: 0 };
+
+  const cs = getComputedStyle(host);
+  const padX = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
+  const padY = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
+
+  const w = host.clientWidth - padX;
+  let h = host.clientHeight - padY;
+
+  const inner = host.parentElement;
+  if (inner) {
+    const innerMax = parseFloat(getComputedStyle(inner).maxHeight);
+    if (Number.isFinite(innerMax) && innerMax > 0) {
+      /**
+       * ⚠️ 用 `previousElementSibling` 而不是 `.lg-lightbox-bar` ——
+       *    DOM 结构是 `inner.append(bar, stage)`，标题栏就是前一个兄弟。
+       *    不按类名找，是为了让这个函数不依赖结构契约（类名改了不会静默算错）。
+       */
+      const bar = host.previousElementSibling as HTMLElement | null;
+      const barH = bar ? bar.offsetHeight : 0;
+      h = innerMax - barH - padY;
+    }
+  }
+
+  return { w: Math.max(0, w), h: Math.max(0, h) };
+}
+
 function inlineSvg(
   svg: string,
   host: Element,
@@ -976,13 +1022,28 @@ function inlineSvg(
      *
      * 纵向长图（如 552×1474）算出来比 `min-width` 还小，
      * ⇒ `min-width` 生效，保持原始尺寸 + 滚动（那是预期内的）。
+     *
+     * ## ⚠️ 2026-11-16 改了量的对象（#567）
+     *
+     * 上面那个 `842` 是**用 `78vh` 算的**，而 `78vh` 是视口百分比 —— 它
+     * **没扣标题栏**。矮窗口下差的那几十 px 直接把图的顶部裁掉。
+     *
+     * ⇒ 现在改成 `stageAvailableSize()` 直接量「inner 的 max-height − bar − padding」。
+     *    公式不变（还是「宽不要超过 `可用高 × 宽高比`」），只是输入变真了。
      */
     const ratio = w / h;
-    el.style.width = `min(100%, ${Math.round(
-      w * DIALOG_MAX_SCALE,
-    )}px, calc((var(--lb-panel-stage-h, 78vh) - var(--sp-5)) * ${ratio.toFixed(4)}))`;
+    const avail = stageAvailableSize(host);
+    const scaleCap = w * DIALOG_MAX_SCALE;
+    /** 量不到高（理论上不该）⇒ 退回只封「2 倍」，不拿 0 去缩图 */
+    const fitW =
+      avail.h > 0
+        ? Math.min(avail.w, scaleCap, avail.h * ratio)
+        : Math.min(avail.w, scaleCap);
+
+    el.style.width = `${Math.max(w, Math.round(fitW))}px`;
     el.style.height = "auto";
     el.style.maxWidth = "none";
+    /** 不许小于原始尺寸 —— 点全屏就是为了看细节，不够就横向滚 */
     el.style.minWidth = `${w}px`;
     el.setAttribute("width", String(w));
     el.setAttribute("height", String(h));
