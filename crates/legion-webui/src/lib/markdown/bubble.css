@@ -367,145 +367,19 @@
 }
 
 /* ══════════════════════════════════════════════════════════════
-   ⭐ 文件卡片（`createAttachmentCard` 生成 —— 输入框和气泡**共用**）
+   （2026-11-16 #558）文件卡片的样式**已退役** —— 现在走 shadcn Attachment
    ──────────────────────────────────────────────────────────────
-   判据：「附件是内容的一部分」，不管在输入框里还是发出去了，
-        它都该是同一张卡片。两处各写一套样式必然漂移。
+   原来是手搓的 `.lg-att` / `.lg-att-ico` / `.lg-att-thumb` / `.lg-att-meta` …
+   共 11 条规则。换成 `AttachmentCard.svelte`（包 `ui/attachment`）之后
+   **一个类名都没人引用了**，留着就是死的样式债。
+
+   判据：`AGENTS.md`「⛔ 不手搓控件 —— 先查 shadcn 有没有现成的」。
+
+   ⚠️ 有一条**没有搬过去**、而是留在了组件里：外层壳的
+   `inline-flex` / `max-width: 250px` / `vertical-align: middle`。
+   那三个是**布局契约**（让卡片能待在 markdown 流里而不撑爆气泡），
+   shadcn 不管这一层 —— 见 `AttachmentCard.svelte` 的 `.att-card`。
    ══════════════════════════════════════════════════════════════ */
-.lg-att {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 3px 9px 3px 3px;
-  margin: 0 2px;
-  max-width: 250px;
-  vertical-align: middle;
-  background: var(--sunken);
-  border: 1px solid var(--border-soft);
-  border-radius: 7px;
-  user-select: none;
-  cursor: default;
-}
-
-.lg-att-ico {
-  width: 26px;
-  height: 32px;
-  flex: 0 0 auto;
-  border-radius: 4px;
-  display: grid;
-  place-items: center;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: calc(var(--fs-base) - 4.5px);
-  font-weight: var(--fw-strong);
-  line-height: 1;
-  color: var(--on-accent);
-  letter-spacing: 0.02em;
-}
-
-/* ══════════════════════════════════════════════════════════════
-   ⭐ 图片类文件：缩略图主体 + 左下角格式角标
-   ──────────────────────────────────────────────────────────────
-   判据：图片要能**一眼认出来是哪张**（所以给缩略图），
-        但格式信息不能丢（原图 / 预览稿长短一样、分不清）。
-   ══════════════════════════════════════════════════════════════ */
-.lg-att-thumb {
-  position: relative;
-  width: 40px;
-  height: 32px;
-  flex: 0 0 auto;
-  border-radius: 4px;
-  overflow: hidden;
-  background: var(--sunken-2);
-}
-
-.lg-att-thumb-img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
-}
-
-/* 左下角的小角标：压住缩略图一角，字号比左侧角标更小 */
-.lg-att-thumb .lg-att-ico.lg-att-ico-corner {
-  position: absolute;
-  left: 2px;
-  bottom: 2px;
-  width: auto;
-  height: auto;
-  padding: 1px 3px;
-  border-radius: 3px;
-  font-size: calc(var(--fs-base) - 6px);
-  line-height: 1.2;
-  opacity: 0.92;
-}
-
-/* ══════════════════════════════════════════════════════════════
-   ⭐ 悬停预览层（`card-preview.ts` 生成，挂在 document.body 上）
-   ══════════════════════════════════════════════════════════════ */
-.lg-preview {
-  position: fixed;
-  z-index: 9999;
-  padding: 4px;
-  background: var(--pane-2);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  /* ⚠️ 原写 `var(--shadow-strong)` —— **app.css 里没有这个 token**，
-     整条 box-shadow 静默失效（浮层没阴影，贴在内容上分不出层次）。
-     换成真实存在的 `--shadow-pop`（弹层专用，语义正好）。 */
-  box-shadow: var(--shadow-pop);
-  pointer-events: auto; /* 允许鼠标移进来细看（移入会取消收起） */
-  transition:
-    opacity 0.12s ease,
-    visibility 0.12s ease;
-  max-width: 428px;
-}
-
-.lg-preview-img {
-  display: block;
-  max-width: 420px;
-  max-height: 420px;
-  width: auto;
-  height: auto;
-  border-radius: 5px;
-  object-fit: contain;
-}
-
-/**
- * ⚠️ **只有气泡里的卡片可点**（能打开文件）。
- *
- * 输入框里的卡片是**编辑对象** —— 点了要选中/移动光标，不能打开文件。
- * 用 `.md-body` 前缀区分：输入框的卡片没有这个祖先。
- * （判据：同一个组件，两处语义不同 ⇒ 行为归场景，不归组件）
- */
-.md-body .lg-att[data-href] {
-  cursor: pointer;
-}
-.md-body .lg-att[data-href]:hover {
-  background: var(--hover);
-  border-color: var(--border-strong);
-}
-
-.lg-att-meta {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  min-width: 0;
-}
-
-.lg-att-name {
-  font-size: var(--fs-title);
-  color: var(--text-1);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.lg-att-size {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: var(--fs-meta);
-  line-height: 1;
-  color: var(--text-4);
-}
 
 /* ══════════════════════════════════════════════════════════════
    ⭐ 失效占位（`img-fallback.ts` 生成）
