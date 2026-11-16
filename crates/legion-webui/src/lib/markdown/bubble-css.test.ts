@@ -1,0 +1,176 @@
+// ⚠️ 本仓库**没装 `@types/node`**（`tsconfig` 只 include `src`）—— 同样的取舍见
+//    `src/lib/ipc/command-args.test.ts` 的注释。而这个测试跑在 node 环境，
+//    运行时没有任何问题，只是 tsc 不认识 `node:` 模块。
+// @ts-expect-error —— TS2307：找不到模块 "node:fs"（运行时存在，见上）
+import { readFileSync } from "node:fs";
+// @ts-expect-error —— TS2307：找不到模块 "node:url"（运行时存在，见上）
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+
+/**
+ * ⚠️⚠️ **为什么读 CSS 要走 `node:fs`，而不是 `import ... from "./bubble.css?raw"`**
+ *
+ * 实测（2026-11-16，四种形式**全部返回空字符串**）：
+ *
+ * | 写法 | 结果 |
+ * |---|---|
+ * | `import css from "./bubble.css?raw"` | `""` |
+ * | `import css from "./bubble.css?inline"` | `""` |
+ * | `import u from "./bubble.css?url"` | `""` |
+ * | `import.meta.glob(..., { query: "?raw", eager: true })` | `""` |
+ *
+ * 根因：本项目装了 `@tailwindcss/vite`，它把 `.css` 的 transform 整个接走了。
+ * ⚠️ 注意 `ipc/command-args.test.ts` 里那个 `import.meta.glob + ?raw` 的先例
+ * **不能照搬到 CSS** —— 它读的是 `.rs` / `.ts`，没碰到这类 transform。
+ *
+ * 这正是这类坑的典型形状：工具静默给了一个「合法但空」的结果。
+ * 幸好下面第一条用例就断言「真的读到了规则」，否则整套测试会全绿而什么都没测。
+ */
+const cssText = readFileSync(fileURLToPath(new URL("./bubble.css", import.meta.url)), "utf8");
+if (!cssText) throw new Error("bubble.css 读出来是空的 —— 下面所有断言都会是假绿");
+
+/**
+ * 气泡里图片的**尺寸规约**（issue #578）。
+ *
+ * ══════════════════════════════════════════════════════════════
+ * ⚠️ 先读这段：这个文件**测不到什么**
+ * ══════════════════════════════════════════════════════════════
+ * 项目的 vitest 环境是 **node**（没有 jsdom / happy-dom），
+ * `getBoundingClientRect()` 根本不存在 ⇒ 「800×600 渲染成多大」**在这里量不到**。
+ *
+ * 布局效果只能在真浏览器里验：本次改动是这么验的（数据见 issue #578 的实测表）——
+ *
+ * | 场景 | 改前 | 改后 |
+ * |---|---|---|
+ * | 800×600 | 77×58（cover 裁切） | 388×291（比例 1.333 保持） |
+ * | 4000×3000 | 77×58 | 388×291 |
+ * | 1000×4000 竖长 | 77×58 | 77×310（高度吃满 60vh） |
+ * | 200×100 小图 | 77×58（**被放大**） | 200×100（不被放大） |
+ * | `<p>字<img>字</p>` | 与文字同行 | 独占一行（图距段顶 30px） |
+ *
+ * ⇒ **本文件钉的是「CSS 里写了什么」，不是「浏览器排出什么」。**
+ *    它防的是**回退**（有人手滑把 `height: 58px` 加回来 / 把 `block` 去掉），
+ *    不证明效果。别把这里的绿灯当成布局已验证 —— 那是假绿。
+ *
+ * ══════════════════════════════════════════════════════════════
+ * 为什么值得写（#299 同款病的第二次）
+ * ══════════════════════════════════════════════════════════════
+ * 同一个 `height: 58px` 咬过两次：
+ *   · #299（2026-11-09）`.ProseMirror img { height: 58px }` 无差别命中
+ *     ProseMirror 自动插入的零宽占位图，把两行段落撑成 81.9px；
+ *   · #578（2026-11-16）`.md-body img { height: 58px }` 无差别命中气泡里
+ *     **所有** markdown 图片，把 800×600 的原图裁成 77×58。
+ *
+ * 判据：**宽泛选择器 + 「本意是某个特定元素」= 必然踩雷。**
+ * 消息落盘只有 markdown 一种格式，「用户粘贴的附件」和「agent 写的配图」
+ * 序列化后长得一样 —— 语义在落盘那层就丢了，CSS 无从区分。
+ */
+
+/**
+ * 从 CSS 文本里取出某条规则的声明表。
+ *
+ * 为什么手写而不是用 CSSOM：node 环境没有 `document` / `styleSheets`，
+ * 而装 jsdom 要动 `package.json` + 锁文件（worktree 的 `node_modules` 是
+ * 软链到主仓的，`npm install` 会写回主仓）。为一个断言的解析器不值得。
+ *
+ * ⚠️ 选择器按**行首锚点**精确匹配，不用 `includes`：
+ *    本文件里还有 `.md-body img:not([src^="data:"])` 这条规则，
+ *    用子串匹配会先撞上它，测出来的就不是主规则了。
+ */
+function declsOf(css: string, selector: string): Record<string, string> {
+  // 先剥注释 —— CSS 注释可以出现在任何位置，注释里的 `height: 58px`
+  // 不该被当成声明（本文件的注释里恰好就写了它）
+  const stripped = css.replace(/\/\*[\s\S]*?\*\//g, "");
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp(`^[ \\t]*${escaped}[ \\t]*\\{([^}]*)\\}`, "m");
+  const m = stripped.match(re);
+  if (!m) throw new Error(`bubble.css 里找不到规则：${selector}`);
+  const out: Record<string, string> = {};
+  for (const piece of m[1].split(";")) {
+    const i = piece.indexOf(":");
+    if (i < 0) continue;
+    const prop = piece.slice(0, i).trim().toLowerCase();
+    if (prop) out[prop] = piece.slice(i + 1).trim();
+  }
+  return out;
+}
+
+const img = declsOf(cssText, ".md-body img");
+
+describe("气泡图片尺寸规约（#578）", () => {
+  /**
+   * ⚠️ 这条是**其它所有断言的前提**，别删。
+   *
+   * 如果解析器失手返回了空对象，`expect(decls.height).not.toBe("58px")`
+   * 会因为 `undefined !== "58px"` 而**通过** —— 那就是假绿。
+   * 先用一条已知肯定存在的声明（`max-width: 100%`，改前改后都有）
+   * 证明「我真的读到了这条规则」。
+   */
+  it("前提：解析器真的读到了 `.md-body img`（否则下面全是假绿）", () => {
+    expect(Object.keys(img).length).toBeGreaterThanOrEqual(5);
+    expect(img["max-width"]).toBe("100%");
+  });
+
+  it("⭐ 不许再写死高度 —— 58px 咬过两次了", () => {
+    // 判据：任何固定像素高度都会让图被压成条（宽高比由内在比例推出来）
+    expect(img["height"]).toBe("auto");
+    expect(img["height"]).not.toMatch(/^\d+(\.\d+)?px$/);
+  });
+
+  it("必须有 max-height 上限 —— 否则竖长图能把气泡撑到无限高", () => {
+    expect(img["max-height"]).toBeDefined();
+    // 用 vh 而不是 px：窗口高度变了不该重新调这个数
+    expect(img["max-height"]).toMatch(/vh$/);
+  });
+
+  it("⭐ 不裁切 —— 这条规则的本意不是缩略图", () => {
+    expect(img["object-fit"]).not.toBe("cover");
+    expect(img["object-fit"]).toBe("contain");
+  });
+
+  it("独占一行 —— 图被行内排版时才量不出真实宽高", () => {
+    expect(img["display"]).toBe("block");
+  });
+
+  it("block 之后必须给 margin —— 否则紧贴上一行文字", () => {
+    expect(img["margin"]).toBeDefined();
+    expect(img["margin"]).not.toBe("0");
+  });
+
+  it("宽度保持 auto —— 小图不该被放大（200×100 变 388×194 就是错）", () => {
+    expect(img["width"]).toBe("auto");
+  });
+
+  it("max-width: 100% 不能丢 —— 超宽图必须被容器宽度兜住", () => {
+    expect(img["max-width"]).toBe("100%");
+  });
+
+  /**
+   * 反向验证的**静态版**：证明上面那组断言真的会红。
+   *
+   * 光看源码里「现在是 auto」不算数 —— 得让解析器吃一份**改坏了的 CSS**，
+   * 确认每条断言都能把它揪出来。这是「护栏被撞红才是证据」的落地。
+   */
+  it("⭐ 负向：把 58px 塞回去，高度那两条必须同时失败", () => {
+    const bad = `.md-body img {
+      max-width: 100%;
+      height: 58px;
+      display: inline;
+      object-fit: cover;
+    }`;
+    const d = declsOf(bad, ".md-body img");
+    expect(d["height"]).toBe("58px");
+    expect(d["height"]).not.toBe("auto"); // 「不许固定高度」会红
+    expect(d["height"]).toMatch(/^\d+(\.\d+)?px$/); // 像素判据会红
+    expect(d["max-height"]).toBeUndefined(); // 「必须有上限」会红
+    expect(d["display"]).not.toBe("block"); // 「独占一行」会红
+    expect(d["object-fit"]).toBe("cover"); // 「不裁切」会红
+  });
+
+  it("选择器按行首锚定 —— 不会误取 `img:not([src^=\"data:\"])` 那条", () => {
+    const other = declsOf(cssText, '.md-body img:not([src^="data:"])');
+    expect(other["cursor"]).toBe("pointer");
+    // 主规则里没有 cursor —— 两条确实是分开的规则
+    expect(img["cursor"]).toBeUndefined();
+  });
+});
