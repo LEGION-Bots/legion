@@ -254,6 +254,8 @@ mod tests {
             avatar: None,
             // 2026-11-16：加了 model（逻辑名，#548 第 2 步）
             model: None,
+            // 2026-11-16：加了 provider（#487，跟 model 成对）
+            provider: None,
         }
     }
 
