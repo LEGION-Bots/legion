@@ -99,6 +99,18 @@ pub struct AgentProfile {
     /// **不编默认头像** —— 同上，那是平台替它决定「你长什么样」。
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub avatar: Option<AvatarSpec>,
+    /// ⭐ **它用哪个模型** —— 逻辑名（#548 第 2 步）。
+    ///
+    /// ⚠️ 存的是 `adai` 这种**逻辑名**，不是 `deepseek-flash`。
+    /// 真模型由内嵌 router 每请求现查。
+    ///
+    /// `None` = **没单独配过** ⇒ 用 agent id 做逻辑名。
+    /// （跟 `nickname` 一样：不编默认值，让「没配」和「配了个一样的」分得开。）
+    ///
+    /// ⚠️ 它跟 `personality` 的区别：个性创建后不可改，模型**随时可改** ——
+    /// 这正是 #548 要解决的「改完要重启」。
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub model: Option<String>,
 }
 
 /// **个性底色** —— 4 个对立轴（每轴取一端或不选）+ 1 个自定义标签。

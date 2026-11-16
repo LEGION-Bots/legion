@@ -252,6 +252,8 @@ mod tests {
             personality: None,
             // 2026-11-12：AgentProfile 加了 avatar（纯显示层，可改）
             avatar: None,
+            // 2026-11-16：加了 model（逻辑名，#548 第 2 步）
+            model: None,
         }
     }
 

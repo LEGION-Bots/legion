@@ -42,6 +42,12 @@
 
 pub mod auth;
 pub mod llm_router;
+/// ⭐ 逻辑名 → 真模型 + effort 的路由表（#548 第 2 步）。
+///
+/// ⚠️ 单独一个模块而不是塞进 `llm_router`：它是**纯数据 + 纯函数**
+///（不碰 HTTP、不碰网络），而 `llm_router` 是 I/O。混在一起的话，
+/// 「提炼一定是 low」那条判据就得靠读 HTTP 处理代码才能验。
+pub mod model_routes;
 pub mod router;
 
 use std::net::SocketAddr;
@@ -62,6 +68,40 @@ pub struct Server {
     /// 一次性 token（每次启动都不同）
     pub token: String,
     stop: Arc<AtomicBool>,
+    /// ⭐ LLM router 的上游配置（#548 第 2 步）。
+    ///
+    /// ## ⚠️ 为什么 `Server` 要存它
+    ///
+    /// 因为 agent 侧的 `ChatClient` 需要知道两件事：
+    ///
+    /// | 要什么 | 从哪拿 |
+    /// |---|---|
+    /// | 指到哪（`127.0.0.1:<port>/v1`） | 本结构体的 `port` |
+    /// | 带什么 key（虚拟 token，**不是真 key**） | 这里的 `inbound_token` |
+    ///
+    /// 两样都在 `LlmUpstream` 里或能从它算出来 ⇒ 存一份 `Arc`（克隆很便宜）。
+    ///
+    /// ⚠️ **不存的话**，`build_llm` 就只能直连上游拿真 key ——
+    /// 那等于 agent 手里攥着上游凭据，而且逻辑名没人改写。
+    llm: Option<Arc<llm_router::LlmUpstream>>,
+}
+
+/// agent 侧的 `ChatClient` 该怎么配 —— **只有这两个字段**。
+///
+/// ⚠️ 名字里不要出现 `key` / `credential` 这类词：这不是凭据，
+/// 是「本机 router 的一次性入场券」。叫它凭据会让人以为能存起来复用。
+#[derive(Debug, Clone)]
+pub struct LlmEndpoint {
+    /// `http://127.0.0.1:<port>/v1` ——
+    ///
+    /// ⚠️ **带 `/v1`**。`ChatClient` 会在它后面拼 `/chat/completions`，
+    /// 而 router 的 `owns()` 只认 `/v1/*` 开头 ⇒ 少一个 `/v1` 就 404。
+    pub base_url: String,
+    /// 本机 router 的虚拟 token。
+    ///
+    /// ⚠️ **它只能访问 127.0.0.1 上一个进程内端口** —— 拿到也没用，
+    /// 也不能换成上游的真 key。这正是「凭据是物业的，不是房间的」的落地。
+    pub api_key: String,
 }
 
 /// 启动参数。
@@ -182,6 +222,10 @@ impl Server {
             .map(|a| a.port())
             .ok_or_else(|| std::io::Error::other("拿不到端口"))?;
 
+        // ⚠️ 先 clone 一份给 agent 侧用 —— 下面的 `opts.llm` 会被 move 进 `Ctx`。
+        //    `Arc` clone 只是加一个引用计数，不复制里面的表。
+        let llm_for_agents = opts.llm.clone();
+
         let ctx = Arc::new(router::Ctx {
             token: token.clone(),
             assets: opts.assets,
@@ -205,7 +249,55 @@ impl Server {
         // 线程句柄不 join（server 要活得跟进程一样久）；stop 靠原子标志。
         std::mem::forget(handle);
 
-        Ok(Self { port, token, stop })
+        Ok(Self {
+            port,
+            token,
+            stop,
+            llm: llm_for_agents,
+        })
+    }
+
+    /// 路由表（**给测试和壳的配置代码用**）。
+    ///
+    /// ## ⚠️ 为什么开这个口子
+    ///
+    /// 「改配置下一轮就生效」这条判据**必须能被验**。
+    /// 不让拿表，就只能间接通过「改磁盘上的 legion.toml + 重读」来验 ——
+    /// 那条链太长了，挂了你不知道是表没更新、文件没读对、还是改写没生效。
+    ///
+    /// 开个 `Arc` 出去，测试可以一行 `set` 进去然后发请求。
+    /// 壳里将来做模型选择器也是同一条路。
+    pub fn routes(&self) -> Option<Arc<model_routes::RouteTable>> {
+        self.llm.as_ref().map(|u| Arc::clone(&u.routes))
+    }
+
+    /// ⭐ **agent 侧的 LLM client 该指向哪里**（#548 第 2 步）。
+    ///
+    /// 返回 `None` 的两种情况，都不该当成错误：
+    ///
+    /// | 情况 | 该怎么做 |
+    /// |---|---|
+    /// | 这是测试（根本没起 server） | 退回直连上游 —— 测试不该依赖 router |
+    /// | 起了 server 但没配 `llm`（只当 viewer 用） | 同上 |
+    ///
+    /// ## ⚠️ 为什么不在 `Ctx` 上开个口子
+    ///
+    /// `Ctx` 是**请求处理侧**的东西（token / assets / port）。
+    /// agent 侧要的是「我该连哪」——两件事方向相反，
+    /// 混在一个结构里会让「谁能读什么」糊掉。
+    pub fn llm_endpoint(&self) -> Option<LlmEndpoint> {
+        let up = self.llm.as_deref()?;
+        // ⚠️ 不完整就不给 —— 给了就是一个注定 401 的地址，
+        //    而报错会是「unauthorized」，完全看不出「是没配」。（同 `is_configured`）
+        if !up.is_configured() {
+            return None;
+        }
+        Some(LlmEndpoint {
+            // ⚠️ 带 `/v1`：`ChatClient` 会在后面拼 `/chat/completions`，
+            //    而 router 的 `owns()` 只认 `/v1/*`。
+            base_url: format!("http://127.0.0.1:{}/v1", self.port),
+            api_key: up.inbound_token.clone(),
+        })
     }
 
     /// 这个 server 的基地址。

@@ -36,6 +36,8 @@ fn spec_in(dir: &std::path::Path, id: &str) -> AgentSpec {
         Vec::<WorkbenchMount>::new(),
         Vec::new(),
         None,
+        // ⚠️ #548 第 2 步：`model` —— `None` = 用 agent id 做逻辑名
+        None,
     )
 }
 

@@ -122,6 +122,22 @@ pub struct LlmUpstream {
     /// （见 [`is_configured`]）—— 见 `new_token` 那条注释：
     /// 「本地没配 ⇒ 常量空 = 没 token」正是要避免的情形。
     pub inbound_token: String,
+    /// ⭐ **逻辑名 → 真模型 + effort**（#548 第 2 步）。
+    ///
+    /// ## ⚠️ 为什么是 `Arc<RouteTable>` 而不是直接持有
+    ///
+    /// 因为「改配置下一轮就生效」要求**别处能把表换掉**。
+    /// 壳里拿到同一个 `Arc`，改完 agent 的模型就 `replace_all` 一次，
+    /// 请求进来现查 —— 不用重启、不用重建 agent。
+    ///
+    /// 如果这里是 `RouteTable` 本体，壳就只能重建整个 `LlmUpstream`，
+    /// 而它在 `Ctx` 里被 `Arc` 包着、还是 `OnceLock` 单例 ⇒ 换不掉。
+    ///
+    /// ## ⚠️⚠️ 它里面那一行 `REFINE_EFFORT` 是硬编码的
+    ///
+    /// 提炼的 effort 从**这张表里读不到任何可配的东西** —— 见
+    /// `model_routes::REFINE_EFFORT` 的文档。
+    pub routes: Arc<super::model_routes::RouteTable>,
 }
 
 impl LlmUpstream {
@@ -130,10 +146,17 @@ impl LlmUpstream {
     /// ⚠️ 这一步不是「顺手规范化」，是防一个真会发生的错误：
     /// 调用方手上拿到的是 `IDES_BASE_URL`（带 `/v1`），直接塞进来就 404。
     /// 让构造函数负责，比让每个调用方记得强。
+    ///
+    /// ## ⚠️ `default_model` 不是「可选配置」
+    ///
+    /// 它是**零配置也能跑**的保底：路由表刚启动时是空的，
+    /// 所有逻辑名都查不到 ⇒ 全落到这个值上。
+    /// 没有它，第一次启动就会让每个 agent 一句话都说不出来。
     pub fn new(
         base_url: impl Into<String>,
         api_key: impl Into<String>,
         token: impl Into<String>,
+        default_model: impl Into<String>,
     ) -> Self {
         let mut base = base_url.into().trim().trim_end_matches('/').to_string();
         // ⚠️ 可能有多个尾部斜杠 / 大写 V1，循环削到不能削为止
@@ -152,7 +175,17 @@ impl LlmUpstream {
             base_url: base,
             api_key: api_key.into(),
             inbound_token: token.into(),
+            routes: Arc::new(super::model_routes::RouteTable::new(default_model)),
         }
+    }
+
+    /// 换一张已经存在的路由表（让壳能热更新同一个 `Arc`）。
+    ///
+    /// ⚠️ 自赋值没意义（`Arc` 已经是共享的）—— 这个方法只在**先造表后造 upstream**
+    /// 不方便时才用。正常路径是 [`Self::new`] 之后从 `.routes` 拿那个 `Arc` 去改。
+    pub fn with_routes(mut self, routes: Arc<super::model_routes::RouteTable>) -> Self {
+        self.routes = routes;
+        self
     }
 
     /// 配置完整吗？缺一样就不该开这条路。
@@ -186,6 +219,86 @@ const UPSTREAM_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600
 /// 这个路径归 llm_router 管吗。
 pub fn owns(path: &str) -> bool {
     path.starts_with("/v1/")
+}
+
+/// 把请求体里的**逻辑名**换成真模型，并按路由表设 effort。
+///
+/// # 三个不能坏的性质
+///
+/// | 性质 | 为什么 |
+/// |---|---|
+/// | 只动 `model` 和 `reasoning_effort` 两个字段 | 其余一字不改 —— 请求体是上游的契约，我们的职责只有这两个 |
+/// | 解析失败就**原样转发** | 不是 JSON / 没 `model` ⇒ 我们不碰。上游会报它自己的错，比我们猜一个「可能是这个意思」安全 |
+/// | **提炼的 effort 永远是 Low** | 见 `model_routes::REFINE_EFFORT` |
+///
+/// # ⚠️ 为什么 `effort` 为 `None` 时要**删掉**那个字段
+///
+/// 因为「router 是 effort 的唯一决定者」。如果只在 `Some` 时覆盖，
+/// client 自己带的 `reasoning_effort` 就会漏到上游 ——
+/// 那正是 #951 那个事故的形状（client 侧一个参数决定了后台任务的行为）。
+///
+/// 删掉 = 明确要求上游用它的默认 —— 跟「没设」等价。
+fn rewrite_request_body(up: &LlmUpstream, body: &[u8]) -> Vec<u8> {
+    // ⚠️ 不是 JSON ⇒ 原样转发。现在这个端点的调用方都是 OpenAI 兼容 client，
+    //    真出现非 JSON 就是上游该报的错，不是我们该猜的。
+    let Ok(mut v) = serde_json::from_slice::<serde_json::Value>(body) else {
+        return body.to_vec();
+    };
+
+    // ⚠️ 没有 `model` 字段也一样不碰。
+    let Some(logical) = v.get("model").and_then(|m| m.as_str()).map(str::to_string) else {
+        return body.to_vec();
+    };
+
+    let resolved = up.routes.resolve(&logical);
+
+    // ⚠️⚠️ **短路：什么都不用变时，逐字返回原 body。**
+    //
+    // 条件 = 「表里没配」+「解析出来的模型跟请求里写的完全一样」。
+    // 那就是「零配置」的情形 —— 我们不干预。
+    //
+    // ## 为什么这条短路很重要（不是为了省 CPU）
+    //
+    // 重新序列化会**改变字段顺序**（`serde_json::Value` 是 BTreeMap）。
+    // 而第 1 步的验收判据是「body 逐字透传」——没有短路的话，
+    // 即使一个字符的语义都没变，那条判据也会红，而红的原因看不出是改写导致的。
+    //
+    // 更实际的好处：**零配置时行为无限接近第 2 步之前** ——
+    // 这是整个方案能安全上线的前提。
+    //
+    // ⚠️ 短路时连 `effort` 也不动。理由：`Default` 的语义就是
+    //    「这个名字我没配，不干预」。如果它长得像一个真模型名，
+    //    那它很可能就是 —— 动了反而是我们错。
+    if resolved.source == super::model_routes::RouteSource::Default && logical == resolved.model {
+        return body.to_vec();
+    }
+
+    // 日志：查不到配置时要说一声。
+    //
+    // ⚠️ 这一条不是噪声 —— 「我明明配了 adai 怎么没用」就是靠它排的。
+    //    但也不能每个请求打一行（每 turn 都有）⇒ 只在**真的落到默认**时打。
+    if resolved.source == super::model_routes::RouteSource::Default {
+        eprintln!(
+            "[llm-router] ⚠️ 逻辑名 {logical:?} 查不到配置 ⇒ 用平台默认模型 {:?}。\
+             \n   如果这不是你预期的，去查 `legion.toml` 里这个 agent 的配置。",
+            resolved.model
+        );
+    }
+
+    v["model"] = serde_json::Value::String(resolved.model);
+
+    match resolved.effort {
+        Some(e) => {
+            v["reasoning_effort"] = serde_json::Value::String(e.as_str().to_string());
+        }
+        None => {
+            if let Some(o) = v.as_object_mut() {
+                o.remove("reasoning_effort");
+            }
+        }
+    }
+
+    serde_json::to_vec(&v).unwrap_or_else(|_| body.to_vec())
 }
 
 /// 处理一个 `/v1/*` 请求（**永不 panic** —— 错误都变成 HTTP 响应）。
@@ -227,6 +340,16 @@ pub fn handle(mut req: Request, ctx: &Arc<Ctx>, path: &str) {
         }
     } else {
         Vec::new()
+    };
+
+    // ── 改写请求体：逻辑名 → 真模型 + effort（#548 第 2 步）──
+    //
+    // ⚠️ **只改 POST 的 chat/completions**。`/v1/models` 是 GET、没 body，
+    //    硬改只会多一个可能错的路径。
+    let body = if is_post && path.ends_with("/chat/completions") {
+        rewrite_request_body(up, &body)
+    } else {
+        body
     };
 
     // ── 拼上游 URL ──
@@ -402,7 +525,9 @@ mod tests {
     use super::*;
 
     fn up(base: &str, key: &str, token: &str) -> LlmUpstream {
-        LlmUpstream::new(base, key, token)
+        // ⚠️ 第 4 个参数是平台默认模型。这些单测验的是「削 /v1」那类行为，
+        //    跟模型解析无关 ⇒ 给一个固定的哨兵值即可（但**不能省**）。
+        LlmUpstream::new(base, key, token, "test-default-model")
     }
 
     #[test]

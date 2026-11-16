@@ -27,6 +27,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use legion_core::local_server::llm_router::LlmUpstream;
+use legion_core::local_server::model_routes::{ModelEffort, ModelPreset};
 use legion_core::local_server::{AssetSource, Server, ServerOptions};
 
 /// 假的 chat completions 响应体（够真就行，我们不解析它）。
@@ -139,6 +140,13 @@ fn plain_response(s: &mut TcpStream, status_line: &str, body: &str) {
 const INBOUND_TOKEN: &str = "local-virtual-token-abc";
 const UPSTREAM_KEY: &str = "sk-real-upstream-key-do-not-leak";
 
+/// 平台默认模型（#548 第 2 步）。
+///
+/// ⚠️ 它**必须等于第 1 步那些用例里写的那个模型名**。
+/// 否则那些用例验的就不再是「直通」——`deepseek-flash` 会被改写成它，
+/// 而用例里的「body 逐字透传」会挂（而且挂的原因看上去跟改写毫无关系）。
+const DEFAULT_MODEL: &str = "deepseek-flash";
+
 fn router_server(upstream_port: u16) -> Server {
     Server::start(ServerOptions {
         // viewer 那半用不上，给个什么都不返回的 resolver
@@ -149,6 +157,9 @@ fn router_server(upstream_port: u16) -> Server {
             format!("http://127.0.0.1:{upstream_port}/v1"),
             UPSTREAM_KEY,
             INBOUND_TOKEN,
+            // ⚠️ 平台默认模型 —— 第 1 步那些用例验的是「直通」，逻辑名都不在表里
+            //    ⇒ 全部落到这个值。所以它必须等于那些用例期望上游收到的模型名。
+            DEFAULT_MODEL,
         ))),
     })
     .expect("起 router server 失败")
@@ -334,7 +345,12 @@ fn half_configured_upstream_is_not_an_open_proxy() {
     let srv = Server::start(ServerOptions {
         assets: AssetSource::Embedded(Arc::new(|_: &str| None)),
         // ⚠️ token 是空串 —— 那就是「不校验」的意思，必须拒绝这条路
-        llm: Some(Arc::new(LlmUpstream::new("http://127.0.0.1:1", "sk-x", ""))),
+        llm: Some(Arc::new(LlmUpstream::new(
+            "http://127.0.0.1:1",
+            "sk-x",
+            "",
+            DEFAULT_MODEL,
+        ))),
     })
     .expect("起 server 失败");
 
@@ -449,3 +465,201 @@ fn write_chunk(s: &mut TcpStream, payload: &str) {
 /// 将来改这块时，**至少把第一条重跑一遍** —— 流式是最容易惄惄退化的那个。
 #[allow(dead_code)]
 fn negative_verification_playbook() {}
+
+// ═══════════════════ #548 第 2 步：逻辑名 → 真模型 + effort ═══════════════════
+
+/// 把一段 body 当成 JSON 读回来 —— 验「上游收到了什么」用它。
+///
+/// ⚠️ 这些用例**不能用逐字比较**：改写必然重排字段顺序（`serde_json::Value`
+/// 是 BTreeMap）。逐字判据属于第 1 步那些用例（它们验的是「不改写」）。
+fn parse_body(s: &str) -> serde_json::Value {
+    serde_json::from_str(s).expect("上游收到的不是 JSON")
+}
+
+/// ⭐ 配了逻辑名 ⇒ 上游收到的是**真模型名**，不是 `adai`。
+#[test]
+fn logical_name_is_rewritten_to_real_model() {
+    let (up_port, seen) = fake_upstream(|_, s| plain_response(s, "200 OK", FAKE_BODY));
+    let srv = router_server(up_port);
+
+    srv.routes().expect("router 该有路由表").set(
+        "adai",
+        ModelPreset {
+            model: "deepseek-v4-pro".into(),
+            effort: Some(ModelEffort::High),
+        },
+    );
+
+    let req_body = r#"{"model":"adai","messages":[{"role":"user","content":"hi"}]}"#;
+    let mut res = post_completions(&srv, Some(INBOUND_TOKEN), req_body).expect("请求失败");
+    assert_eq!(res.status().as_u16(), 200);
+    let _ = res.body_mut().read_to_string();
+
+    let seen = seen.lock().unwrap();
+    let up = parse_body(&seen[0].body);
+    assert_eq!(
+        up["model"], "deepseek-v4-pro",
+        "⚠️ 逻辑名必须被替换成真模型"
+    );
+    assert_eq!(up["reasoning_effort"], "high");
+    // 其它字段原样保留（我们的职责只有 model 和 effort）
+    assert_eq!(up["messages"][0]["content"], "hi");
+
+    srv.stop();
+}
+
+/// ⚠️⚠️ **本方案最重要的一条判据**：提炼的 effort 永远是 low。
+///
+/// 事故档案 951：提炼 effort 继承了主 agent ⇒ 180s 超时 + 卡死代谢队列。
+/// router 化之后 chat 和 refine 两个请求**长得几乎一样**（只差逻辑名），
+/// 如果这里漏了，事故原样复活，而且隔着一层 router 更难查。
+#[test]
+fn refine_always_gets_low_effort_even_when_chat_is_high() {
+    let (up_port, seen) = fake_upstream(|_, s| plain_response(s, "200 OK", FAKE_BODY));
+    let srv = router_server(up_port);
+
+    srv.routes().expect("router 该有路由表").set(
+        "adai",
+        ModelPreset {
+            model: "deepseek-v4-pro".into(),
+            effort: Some(ModelEffort::Xhigh), // ← 主 agent 配了最重档
+        },
+    );
+
+    // ① 对话：应该是 xhigh
+    let mut r1 = post_completions(
+        &srv,
+        Some(INBOUND_TOKEN),
+        r#"{"model":"adai","messages":[{"role":"user","content":"hi"}]}"#,
+    )
+    .expect("对话请求失败");
+    let _ = r1.body_mut().read_to_string();
+
+    // ② 提炼：必须 low
+    let mut r2 = post_completions(
+        &srv,
+        Some(INBOUND_TOKEN),
+        r#"{"model":"adai:refine","messages":[{"role":"user","content":"hi"}]}"#,
+    )
+    .expect("提炼请求失败");
+    let _ = r2.body_mut().read_to_string();
+
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+
+    let chat = parse_body(&seen[0].body);
+    let refine = parse_body(&seen[1].body);
+
+    assert_eq!(chat["reasoning_effort"], "xhigh", "对话该拿到用户配的档位");
+    assert_eq!(
+        refine["reasoning_effort"], "low",
+        "⚠️⚠️ 提炼必须是 low —— 主 agent 配的是 xhigh，这里跟着就是 #951 复活"
+    );
+    // 模型仍然继承主 agent（记账正确：用户用谁家模型，提炼就用谁家的）
+    assert_eq!(
+        refine["model"], "deepseek-v4-pro",
+        "提炼的模型该继承主 agent"
+    );
+    assert_eq!(chat["model"], "deepseek-v4-pro");
+
+    srv.stop();
+}
+
+/// ⭐ 「改配置下一轮就生效」—— 这是整个 #548 的**动机**。
+///
+/// 验法：同一个 server、同一条连接路径，只改表，不重启、不重建。
+#[test]
+fn changing_the_table_takes_effect_on_the_next_request() {
+    let (up_port, seen) = fake_upstream(|_, s| plain_response(s, "200 OK", FAKE_BODY));
+    let srv = router_server(up_port);
+    let routes = srv.routes().expect("router 该有路由表");
+    let body = r#"{"model":"adai","messages":[{"role":"user","content":"hi"}]}"#;
+
+    // 第一次：配 flash / low
+    routes.set(
+        "adai",
+        ModelPreset {
+            model: "deepseek-flash".into(),
+            effort: Some(ModelEffort::Low),
+        },
+    );
+    let mut r = post_completions(&srv, Some(INBOUND_TOKEN), body).expect("请求失败");
+    let _ = r.body_mut().read_to_string();
+
+    // 第二次：**只改表**，其它一个字不动
+    routes.set(
+        "adai",
+        ModelPreset {
+            model: "deepseek-v4-pro".into(),
+            effort: Some(ModelEffort::High),
+        },
+    );
+    let mut r = post_completions(&srv, Some(INBOUND_TOKEN), body).expect("请求失败");
+    let _ = r.body_mut().read_to_string();
+
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+
+    let first = parse_body(&seen[0].body);
+    let second = parse_body(&seen[1].body);
+
+    assert_eq!(first["model"], "deepseek-flash");
+    assert_eq!(first["reasoning_effort"], "low");
+    assert_eq!(
+        second["model"], "deepseek-v4-pro",
+        "⚠️ 改表之后下一轮就该生效"
+    );
+    assert_eq!(second["reasoning_effort"], "high");
+
+    srv.stop();
+}
+
+/// 没配过的逻辑名 ⇒ 落回平台默认模型。
+///
+/// ⚠️ 这是**零配置也能跑**的保证。没有它，第一次启动（表是空的）
+/// 所有 agent 就一句话都说不出来。
+#[test]
+fn unconfigured_name_falls_back_to_platform_default() {
+    let (up_port, seen) = fake_upstream(|_, s| plain_response(s, "200 OK", FAKE_BODY));
+    let srv = router_server(up_port);
+
+    // 表是空的，什么都不配
+    let mut res = post_completions(
+        &srv,
+        Some(INBOUND_TOKEN),
+        r#"{"model":"never-configured","messages":[{"role":"user","content":"hi"}]}"#,
+    )
+    .expect("请求失败");
+    let _ = res.body_mut().read_to_string();
+
+    let seen = seen.lock().unwrap();
+    let up = parse_body(&seen[0].body);
+    assert_eq!(up["model"], DEFAULT_MODEL, "⚠️ 该落到平台默认模型");
+
+    srv.stop();
+}
+
+/// ⚠️ 零配置时**一个字节都不改** —— 第 1 步的判据不能被第 2 步破坏。
+///
+/// 这条跟 `forwards_body_to_upstream_and_returns_it` 互补：
+/// 那个测的是「model 恰好等于默认值时」，这个再确认一次**别的字段也不动**。
+#[test]
+fn zero_config_does_not_touch_the_body_at_all() {
+    let (up_port, seen) = fake_upstream(|_, s| plain_response(s, "200 OK", FAKE_BODY));
+    let srv = router_server(up_port);
+
+    // 一个「字段顺序故意不是字母序」的 body
+    let req_body = format!(
+        r#"{{"model":"{DEFAULT_MODEL}","messages":[{{"role":"user","content":"hi"}}],"temperature":0.7}}"#
+    );
+    let mut res = post_completions(&srv, Some(INBOUND_TOKEN), &req_body).expect("请求失败");
+    let _ = res.body_mut().read_to_string();
+
+    let seen = seen.lock().unwrap();
+    assert_eq!(
+        seen[0].body, req_body,
+        "⚠️ 没配任何逻辑名时，body 必须逐字透传（重新序列化会打乱字段顺序）"
+    );
+
+    srv.stop();
+}
