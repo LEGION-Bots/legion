@@ -10,6 +10,8 @@ import { initLocale } from "$lib/i18n/index.svelte";
 import { initTheme } from "$lib/theme/theme.svelte";
 import { getAvatarPrefs } from "$lib/appearance/avatar-prefs.svelte";
 import { getFigurePrefs } from "$lib/appearance/figure-prefs.svelte";
+import { shouldMountLoginGate as decideLoginGate } from "$lib/auth/login-gate";
+import { ipc } from "$lib/ipc";
 import { installLogger } from "$lib/logger";
 
 // ⭐ **日志最早装** —— 装晚了，启动阶段的错误就漏了。
@@ -88,47 +90,84 @@ async function bootstrap(): Promise<void> {
    * 在 App 里判断的话，那堆 store / 事件接线（`wireEvents` 等）
    * 会照跑一遍 —— 外部 viewer 里全是无用的初始化和副作用。
    *
-   * ## ⚠️⚠️ 登录门默认**不挂**（煎 2026-11-15 拍板）
+   * ## ✅ 登录门**默认挂**（2026-11-16 接线完成后翻转）
    *
-   * > 「万一你套上去了，我打个新包进不去咋办？」
+   * > 煊 2026-11-16：「登录门现在可以正式了，正式走登录流程了。
+   * > 当时东西没接好要默认进登录门，我可能就没法打新包验收了。」
    *
-   * 这个担心是对的，而且比“提前挂上好”重要得多。具体风险：
+   * ## 当时为什么是「默认不挂」（历史，别删 —— 它解释了逃生阀为什么存在）
    *
-   * 1. **登录是 mock 的** —— `auth/state.svelte.ts` 里 `signIn()` 立刻返回成功，
-   *    一条 IPC 都没接。它能把人放进去，但那个“进去”不是真的。
-   * 2. **打包版 sessionStorage 是空的** —— 所以每次全新启动都会停在登录页。
-   *    一旦哪天 mock 被改坏（或者将来接真 IPC 时接了一半），
-   *    **打了包的用户就再也进不了主界面**，而且他跟本不知道该怎么绕。
-   * 3. 登录页现在还没定稿（手机号那条后端根本没有，见 `LoginPage.svelte`）。
+   * > 煊 2026-11-15：「万一你套上去了，我打个新包进不去咋办？」
    *
-   * ⇒ 判据：**未验完的东西不能挡在主路径上。**
+   * 三条风险，**现在都不成立了**：
    *
-   * ## 那怎么看登录页
+   * | 当时 | 现在 |
+   * |---|---|
+   * | 登录是 mock 的，一条 IPC 都没接 | #598 已接真线（`ipcAuthApi`），真机 e2e 验过 |
+   * | 打包版 `sessionStorage` 是空的 ⇒ 每次全新启动都停在登录页 | 登录态在 `~/.legion/session.toml`，**磁盘是唯一事实源**（那个 storage 层已删）|
+   * | 登录页没定稿（手机号后端没有） | sms 渠道已通 |
    *
-   * 加 `?login=1`：
+   * ## ⚠️ 但「打新包进不去」这个担心依然值得留一个逃生阀
    *
-   * ```
-   * http://localhost:1420/?login=1     ← 快通道看设计
-   * ```
+   * 判据：**登录页是唯一入口时，它坏了就等于应用坏了。**
+   * 所以 dev 构建留一条 `?skip-login=1`。
    *
-   * ⚠️ 用**显式 URL 参数**而不是 `import.meta.env.DEV`：
-   * 后者在 `vite build` 后就被抽掉了，**打包版里想看也看不了**；
-   * 而 URL 参数在打包版里也能用 —— 将来真接线后要在真 Tauri 里验登录页，
-   * 这一步是必须的。（真接线后的门禁另说，不是这个开关的事。）
+   * ## 开关规则（按优先级）
+   *
+   * | 构建 | URL | 挂哪个 |
+   * |---|---|---|
+   * | release | 任意 | **`Root`（登录门）** —— `?skip-login` **无效** |
+   * | dev | 默认 | `Root`（登录门）|
+   * | dev | `?skip-login=1` | `App`（跳过登录 —— 验收/调试用）|
+   * | 任意 | `?login=1` | `Root`（**幂等**，旧链接仍然有效）|
+   *
+   * ⚠️ **`isDev` 必须问 Rust**（`buildInfo`），不许用 `import.meta.env.DEV` ——
+   * 见 `contract.ts::buildInfo` 那段（两个开关可以任意混搭，混搭错了不会报错）。
+   *
+   * ⚠️ **`buildInfo` 拿不到时按 release 处理**（安全默认）：
+   * 宁可多要一次登录，也不要把没登录的人放进主界面。
    */
   const isViewer = window.location.pathname === "/doc";
+
   /**
-   * 登录门开关 —— **默认关**。
+   * ⭐ **登录门开关** —— 默认挂 `Root`（见上面那段）。
    *
-   * ⚠️ 不是 `Root` 里那个 `{#if}` 开关，是「要不要挂 `Root`」这个开关。
-   *    现在挂的是 `App`（跟加登录页之前**一模一样**），所以打新包的行为不会变。
+   * ⚠️ 不是 `Root` 里那个 `{#if}`，是「要不要挂 `Root`」这个开关。
    */
-  const wantLogin = new URLSearchParams(window.location.search).has("login");
+  const wantLogin = await shouldMountLoginGate();
 
   const screen = isViewer ? ViewerApp : wantLogin ? Root : App;
   app = mount(screen, {
     target: document.getElementById("app")!,
   });
+}
+
+/**
+ * 登录门要不要挂 —— **判定逻辑在 `$lib/auth/login-gate.ts`**（那里有单测）。
+ *
+ * ⚠️ 这里只负责两件事：**问 Rust 要 `isDev`**、**处理拿不到的情况**。
+ * 判据（哪些参数放行、release 认不认）别写在这儿 —— 那是 `shouldMountLoginGate` 的事，
+ * 而且它守的是安全性质（release 不许跳过登录），必须能被测试盯住。
+ *
+ * ⚠️ `buildInfo` 是 IPC，可能失败（命令没注册 / 序列化变了）。
+ * 失败时传 `null` 进去 ⇒ 纯函数按 release 处理 ⇒ **不会给 release 开后门**。
+ */
+async function shouldMountLoginGate(): Promise<boolean> {
+  const search = window.location.search;
+  const params = new URLSearchParams(search);
+
+  // 不需要跳过就不必打这次 IPC（大多数启动走这条路）
+  if (!params.has("skip-login")) {
+    return decideLoginGate(search, null);
+  }
+
+  let isDev: boolean | null = null;
+  try {
+    isDev = (await ipc.call("buildInfo", {})).isDev;
+  } catch (e) {
+    console.error("[main] 读 buildInfo 失败，按 release 处理（挂登录门）", e);
+  }
+  return decideLoginGate(search, isDev);
 }
 
 /**

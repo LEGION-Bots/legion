@@ -212,6 +212,21 @@ export const mockHandlers: MockHandlers = {
     await maybeDelay();
     return APP_VERSION;
   },
+
+  /**
+   * 构建模式（`contract.ts::buildInfo`）。
+   *
+   * ⚠️ 这里返回 `isDev: true` **不是编的**，是准确的：
+   * mock adapter 只在「没有 Tauri 壳」时用 —— 也就是 `npm run dev`
+   * 直接在浏览器里开，那本来就是开发环境。
+   *
+   * 跟 `getVersion` 那个 `0.0.0-mock` 不同：版本号拿不到编译期常量只能造假值，
+   * 而「这是不是开发环境」在这里是**可以如实回答**的。
+   */
+  buildInfo: async () => {
+    await maybeDelay();
+    return { profile: "dev", isDev: true, version: APP_VERSION };
+  },
   /**
    * 平台信息原语（issue #2）。
    *
