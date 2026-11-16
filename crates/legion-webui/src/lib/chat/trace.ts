@@ -58,6 +58,16 @@ export type TraceTool = {
   args: string;
   /** 耗时（毫秒）；running 时没有 */
   elapsedMs?: number;
+  /**
+   * 这个工具什么时候开始跑的（`performance.now()` 基准）—— #583。
+   *
+   * ⚠️ 跟 `elapsedMs` 是**同一件事的两个阶段**：
+   * · running 期间：只有 `startedAt`，界面靠它每秒算「跑了多久」
+   * · done/error 之后：`elapsedMs` 是真值，`startedAt` 不再用
+   *
+   * 缺失（历史消息 / 中途重连）⇒ **不显示数字**，不编 0。
+   */
+  startedAt?: number;
   /** `running` / `done` / `error` */
   status: ToolPart["status"];
   /** 结果/详情（只有点开某条工具时才看） */
@@ -325,6 +335,7 @@ export function buildTrace(turn: AssistantTurn): TraceModel {
         callId: p.callId,
       };
       if (p.elapsedMs !== undefined) tool.elapsedMs = p.elapsedMs;
+      if (p.startedAt !== undefined) tool.startedAt = p.startedAt;
       if (p.detail !== undefined) tool.detail = p.detail;
       if (p.result !== undefined) tool.result = p.result;
       events.push(tool);

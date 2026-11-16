@@ -482,3 +482,77 @@ describe("⭐⭐ 流式：过程里没有「汇报」这个概念", () => {
   });
 });
 
+
+
+// ══════════════════════════════════════════════════════════════
+//  #583：running 的 tool 行要能算出「跑了多久」
+// ══════════════════════════════════════════════════════════════
+
+/**
+ * `buildTrace` 是**纯函数**，所以这里能精确断言「哪个字段被搬过来了」。
+ *
+ * 分界线（很重要）：
+ *
+ * | 层 | 干什么 |
+ * |---|---|
+ * | `chatStore.enrich()` | 调 `performance.now()`，**产生** `startedAt` |
+ * | `reducer` | 把它从事件搬到 `ToolPart` |
+ * | `buildTrace`（本文件） | 把它从 `ToolPart` 搬到 `TraceTool` |
+ * | `ChatMessage` | 拿它渲染 `<ElapsedTicker>` |
+ *
+ * 任何一层断链，界面上就只剩「运行中…」而没有秒数 —— 这正是 #583 报的那个现象。
+ */
+describe("#583 tool 的 startedAt 透传到 TraceTool", () => {
+  it("running 的工具带着 startedAt ⇒ 出现在 trace.events 里", () => {
+    const part: MessagePart = {
+      kind: "tool",
+      callId: "c1",
+      name: "bash",
+      args: '{"command":"sleep 60"}',
+      status: "running",
+      startedAt: 12345,
+    };
+
+    const m = buildTrace(streamingTurn([iter(1, [part])]));
+    const ev = m.events.find((e) => e.kind === "tool");
+
+    expect(ev).toBeDefined();
+    expect(ev?.kind === "tool" && ev.startedAt).toBe(12345);
+    // running 时还没有真耗时 —— 这两格是「同一件事的两个阶段」
+    expect(ev?.kind === "tool" && ev.elapsedMs).toBeUndefined();
+  });
+
+  it("⚠️ 没有 startedAt（历史 / 重连）⇒ 字段缺席，不编 0", () => {
+    const part: MessagePart = {
+      kind: "tool",
+      callId: "c1",
+      name: "bash",
+      args: "{}",
+      status: "running",
+    };
+
+    const m = buildTrace(streamingTurn([iter(1, [part])]));
+    const ev = m.events.find((e) => e.kind === "tool");
+
+    // 缺席 ⇒ ChatMessage 那边不渲染 ticker ⇒ 用户看到「运行中…」而不是
+    // 一个巨大的假数字（performance.now() - 0 = 页面加载至今的毫秒数）。
+    expect(ev !== undefined && "startedAt" in ev).toBe(false);
+  });
+
+  it("跑完之后 elapsedMs 是真值，界面切到终值", () => {
+    const part: MessagePart = {
+      kind: "tool",
+      callId: "c1",
+      name: "bash",
+      args: "{}",
+      status: "done",
+      elapsedMs: 60000,
+      startedAt: 1000,
+    };
+
+    const m = buildTrace(turn([iter(1, [part])]));
+    const ev = m.events.find((e) => e.kind === "tool");
+
+    expect(ev?.kind === "tool" && ev.elapsedMs).toBe(60000);
+  });
+});

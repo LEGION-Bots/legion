@@ -789,3 +789,106 @@ describe("turnIdOf", () => {
     expect(turnIdOf("single")).toBe("single");
   });
 });
+
+/**
+ * #583 —— running 的 tool 行要能显示「跑了多久」。
+ *
+ * ## 分工（测什么 / 不测什么）
+ *
+ * `startedAt` 的**来源**在 `chatStore` 的 `enrich()`（那里才允许调
+ * `performance.now()`）。reducer 只**搬运**。
+ *
+ * ⇒ 这里只验搬运。时间从哪里来是 store 层的事，不是本文件的职责。
+ */
+describe("#583 工具的 startedAt", () => {
+  const toolCall = (extra: Record<string, unknown> = {}): AgentStreamEvent =>
+    ({
+      type: "toolCall",
+      turnId: TID,
+      iter: 1,
+      callId: "c1",
+      name: "bash",
+      args: '{"command":"sleep 60"}',
+      ...extra,
+    }) as AgentStreamEvent;
+
+  it("toolCall 带 startedAt ⇒ 透传到 ToolPart（running 态能算出跑了多久）", () => {
+    const s = run([
+      { type: "turnStart", turnId: TID },
+      { type: "iterStart", turnId: TID, iter: 1 },
+      toolCall({ startedAt: 12345 }),
+    ]);
+
+    const p = partsOfIter(s)[0] as ToolPart;
+    expect(p.kind).toBe("tool");
+    expect(p.status).toBe("running");
+    expect(p.startedAt).toBe(12345);
+  });
+
+  /**
+   * ⚠️⚠️ 「不知道起点」和「起点是 0」是两件不同的事。
+   *
+   * 写成 `startedAt: e.startedAt ?? 0` 的话，ticker 会算
+   * `performance.now() - 0` = 页面已加载的全部毫秒数（几万秒），
+   * 界面上出现一个巨大的假数字 —— 比不显示坏得多。
+   *
+   * 所以这个字段**必须是「缺席」而不是 `undefined` 值**。
+   */
+  it("⭐ 没有 startedAt（历史 / 重连）⇒ 字段缺席，不是 0", () => {
+    const s = run([
+      { type: "turnStart", turnId: TID },
+      { type: "iterStart", turnId: TID, iter: 1 },
+      toolCall(),
+    ]);
+
+    const p = partsOfIter(s)[0] as ToolPart;
+    expect("startedAt" in p).toBe(false);
+  });
+
+  /**
+   * ⭐⭐ **护栏：reducer 不许自己造时间。**
+   *
+   * 同一个 state + 同一个事件调两次，结果必须逐字段相等。
+   *
+   * 如果哪天有人在 reducer 里写 `startedAt: performance.now()`，这里立刻红 ——
+   * 因为那两次的值不同。
+   *
+   * ⚠️ 说清楚它的分量：这是**快速护栏**，不是证明。主证据是上面那条
+   * 「字段缺席」—— 只要 reducer 不造时间，它就自然缺席。
+   *
+   * （本 issue 的第一版**真的**是在 reducer 里写的 `performance.now()`，
+   * 被 reducer.ts 顶部那句「纯函数，零依赖」拦下来了，见 #583 的 PR 说明。）
+   */
+  it("⭐⭐ 同 state + 同事件，两次结果完全相等（reducer 零不确定性）", () => {
+    const base = run([
+      { type: "turnStart", turnId: TID },
+      { type: "iterStart", turnId: TID, iter: 1 },
+    ]);
+    const e = toolCall();
+
+    expect(applyEvent(base, e)).toEqual(applyEvent(base, e));
+  });
+
+  it("工具跑完后 elapsedMs 是真值，startedAt 不再参与显示", () => {
+    const s = run([
+      { type: "turnStart", turnId: TID },
+      { type: "iterStart", turnId: TID, iter: 1 },
+      toolCall({ startedAt: 1000 }),
+      {
+        type: "toolResult",
+        turnId: TID,
+        iter: 1,
+        callId: "c1",
+        name: "bash",
+        result: "ok",
+        ok: true,
+        elapsedMs: 60000,
+      },
+    ]);
+
+    const p = partsOfIter(s)[0] as ToolPart;
+    expect(p.status).toBe("done");
+    // ⭐ 上游算的真耗时，不是「前端收到的时刻差」
+    expect(p.elapsedMs).toBe(60000);
+  });
+});

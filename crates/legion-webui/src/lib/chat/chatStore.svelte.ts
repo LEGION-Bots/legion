@@ -158,15 +158,35 @@ export function createChatStore() {
   }
 
   /**
-   * 给 `done` 补上「这一轮花了多久」。
+   * 给事件补上「前端才知道」的时间信息。
    *
    * ⚠️ 用 `performance.now()` 而不是 `Date.now()`：后者会被系统时钟调整影响，
    * 算出来可能是负数（真事）。`performance.now()` 是单调递增的。
+   *
+   * ## 为什么副作用住在这里而不是 reducer
+   *
+   * `reducer.ts` 是**纯函数**（它自己顶部写着「零依赖，可直接单测」）。
+   * 一旦在里面调 `performance.now()`，「同一个 state + 同一个事件 ⇒ 同一个结果」
+   * 就不成立了，那一整层测试就验不了东西。
+   *
+   * ⇒ **不确定性留在本层（IO/副作用层），reducer 只搬运。**
    */
   function enrich(e: AgentStreamEvent): AgentStreamEvent {
     if (e.type === "turnStart") {
       turnStartedAt.set(e.turnId, performance.now());
       return e;
+    }
+    /**
+     * ⭐ #583：给 `toolCall` 补上「它什么时候开始跑的」。
+     *
+     * 没有这个，running 期间界面上只有「运行中…」，
+     * 用户**无法区分**「跑了 3 秒」和「卡了 3 分钟」—— 而这两种情况的反应完全相反。
+     *
+     * ⚠️ 不需要单独的 Map：`toolResult` 到达时 `elapsedMs` 已经是**上游算好
+     * 的真值**，`startedAt` 当场作废，不清理也不会泄漏（它只是躺在事件/part 上）。
+     */
+    if (e.type === "toolCall") {
+      return { ...e, startedAt: performance.now() };
     }
     if (e.type === "done") {
       const t0 = turnStartedAt.get(e.turnId);

@@ -155,6 +155,17 @@ export function applyEvent(state: ChatState, e: AgentStreamEvent): ChatState {
             name: e.name,
             args: e.args,
             status: "running" as const,
+            /**
+             * ⭐ #583：起点由 `enrich()` 已经塞在事件上了，这里只是**搬运**。
+             *
+             * ⚠️**不能在这里写 `performance.now()`** —— reducer 是纯函数
+             * （本文件顶部第一句：「纯函数，零依赖，可直接单测」），
+             * 而 `performance.now()` 是个不确定性源：每调一次结果不同，
+             * 于是「同一个 state + 同一个事件 ⇒ 同一个结果」不成立了。
+             *
+             * ⇒ 副作用留在 store 的 `enrich()`（那里已经在给 turn 计时）。
+             */
+            ...(e.startedAt !== undefined ? { startedAt: e.startedAt } : {}),
           },
         ],
       }));
