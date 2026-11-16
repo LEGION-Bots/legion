@@ -1799,3 +1799,150 @@ url = "http://127.0.0.1:1/mcp"
     );
     assert!(!s.contains("旧名字"), "旧名字不该还留着。实际：{s}");
 }
+
+// ═══════════════ attach 也会先跟磁盘对账（#524 判据 A2）═══════════════
+
+/// 造一个工具，返回**公共**配置目录（`~/.legion/mcp`）。
+///
+/// # ⚠️ 为什么不能用 `make()`
+///
+/// `make()` 返回的是 `profiles/<agent>/mcp/`，而**目录归属优先于文件自称**
+/// （`loader.rs` 的 `effective_owner`）：在那个目录里写 `owner = "ade"` 也没用，
+/// 解析出来仍然是 `Some("t1")` ⇒ 验不到「删掉 owner 行」这个场景。
+/// 公共目录（无 override）才回落到文件自己写的 `owner`。
+fn make_public_cfg(
+    tag: &str,
+    agent: &str,
+) -> (
+    LegionMcpTool,
+    Arc<Mutex<legion_core::McpManager>>,
+    std::path::PathBuf,
+) {
+    let home = tmpdir(tag);
+    let roots = legion_core::Roots::from_home(&home);
+    let registry = Arc::new(Mutex::new(McpRegistry::new()));
+    let manager = Arc::new(Mutex::new(legion_core::McpManager::new()));
+    let tool = LegionMcpTool::new(
+        Some(agent),
+        Arc::clone(&registry),
+        Arc::clone(&manager),
+        roots.mcp(),
+    )
+    .with_roots(roots.clone());
+    let dir = roots.mcp();
+    std::fs::create_dir_all(&dir).unwrap();
+    (tool, manager, dir)
+}
+
+/// 注册一个**真能起来的** server（内置 stopwatch，不起外部进程）。
+///
+/// ⚠️ 不用「不存在的命令」：那样 attach 会在 owner 校验之后死在 `start` 上，
+/// 报的是「起不来」——正好和「被 owner 拒绝」混成一个 err 的字符串比较，
+/// 判据会变糊。这里要验的是「能不能挂上」。
+fn register_inprocess(
+    manager: &Arc<Mutex<legion_core::McpManager>>,
+    id: &str,
+    owner: Option<&str>,
+) {
+    manager
+        .lock()
+        .unwrap()
+        .register(legion_core::domain::mcp::McpServerConfig {
+            owner: owner.map(String::from),
+            enabled: true,
+            id: id.to_string(),
+            name: id.to_string(),
+            tools_filter: Default::default(),
+            transport: legion_core::domain::mcp::McpTransport::InProcess {
+                builtin: "stopwatch".to_string(),
+            },
+        })
+        .unwrap();
+}
+
+const PROBE_OWNED: &str =
+    "name = \"probe\"\ntransport = \"inprocess\"\nbuiltin = \"stopwatch\"\nowner = \"ade\"\n";
+const PROBE_PUBLIC: &str = "name = \"probe\"\ntransport = \"inprocess\"\nbuiltin = \"stopwatch\"\n";
+
+/// ⭐⭐ **删掉 toml 的 `owner` 行 → 不调 `list`，直接 `attach` 就能挂上**（#524 A2）。
+///
+/// # 抓的是什么
+///
+/// `attach` 的归属校验读 `mgr.owner_of(&id)` —— **内存**里那份 config。
+/// 只给 `list` 接对账的话：
+///
+/// | 顺序 | 结果 |
+/// |---|---|
+/// | 先 `list`（对账了）→ 再 `attach` | ✅ |
+/// | **直接 `attach`**（没先 list） | ❌ 仍按旧 owner 拒你 |
+///
+/// 而 agent 完全可能已经知道 id、直接就 attach —— 没有理由要求它先 `list` 一次。
+///
+/// # 三段断言各抓什么
+///
+/// 1. 改盘**前** attach 被拒 ⇒ 证明「内存里真的是 ade」（前提成立，不是白测）
+/// 2. 改盘（删 owner）后**直接** attach 成功 ⇒ 对账真的发生在 attach 路径上
+/// 3. 注册表里真的挂上了 ⇒ 不是「假装成功」（`attached` 字段）
+#[tokio::test]
+async fn attach_也会先跟磁盘对账_owner被删掉之后能挂上() {
+    let (tool, manager, dir) = make_public_cfg("attach-sync-owner", "t1");
+    let p = dir.join("probe.toml");
+
+    // ① 盘上：**别人的**私有 server；内存里一致（模拟启动时加载的旧值）
+    std::fs::write(&p, PROBE_OWNED).unwrap();
+    register_inprocess(&manager, "probe", Some("ade"));
+
+    // ② 前提：此刻 attach 该被拒（内存里 owner 确实是 ade）
+    let err = call(
+        &tool,
+        serde_json::json!({"action": "attach", "id": "probe"}),
+    )
+    .await
+    .expect_err("前提：owner 是 ade 时，t1 attach 必须被拒");
+    assert!(
+        err.contains("ade"),
+        "拒绝时要说清是谁的（否则 agent 会去猜）：{err}"
+    );
+
+    // ③ 手改盘上的 toml：删掉 owner 行 → 公共。**不重启、不 list**
+    std::fs::write(&p, PROBE_PUBLIC).unwrap();
+
+    // ④ 直接 attach —— 这条就是 A2
+    let out = call(
+        &tool,
+        serde_json::json!({"action": "attach", "id": "probe"}),
+    )
+    .await
+    .expect("删掉 owner 行之后，attach 该能挂上（#524 判据 A2）");
+    assert_eq!(out["attached"], "probe", "该报挂上的是 probe：{out}");
+    assert_eq!(out["agent"], "t1");
+    assert_eq!(
+        out["already_attached"], false,
+        "第一次真挂上，不该报「早就挂着了」：{out}"
+    );
+}
+
+/// ⭐ **反方向：盘上的 owner 改成别人之后，`attach` 该被拒**。
+///
+/// 抓的是「对账 = 无脑放行」这种假修 —— 只让第一条绿很容易蒙混过去。
+#[tokio::test]
+async fn attach_对账之后别人的owner照样拒() {
+    let (tool, manager, dir) = make_public_cfg("attach-sync-owner-rev", "t1");
+    let p = dir.join("probe.toml");
+
+    // ① 盘上：公共；内存里一致
+    std::fs::write(&p, PROBE_PUBLIC).unwrap();
+    register_inprocess(&manager, "probe", None);
+
+    // ② 手改成别人的私有（不重启、不 list）
+    std::fs::write(&p, PROBE_OWNED).unwrap();
+
+    // ③ 直接 attach ⇒ 必须被拒（对账把内存更新成 ade 的那份）
+    let err = call(
+        &tool,
+        serde_json::json!({"action": "attach", "id": "probe"}),
+    )
+    .await
+    .expect_err("盘上 owner 改成 ade 之后，t1 attach 必须被拒");
+    assert!(err.contains("ade"), "拒绝时要说清是谁的：{err}");
+}
