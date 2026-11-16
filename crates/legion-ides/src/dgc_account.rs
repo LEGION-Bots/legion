@@ -750,6 +750,78 @@ fn default_session_path() -> PathBuf {
 }
 
 // ─────────────────────────────────────────────────────────────
+// AccountSource —— 「我还剩多少钱」（#548 之后新开的一条线）
+// ─────────────────────────────────────────────────────────────
+
+/// ⚠️ 它跟上面的 `CredentialSource` 是**两件事**，别混：
+///
+/// | trait | 回答什么 | 谁关心 |
+/// |---|---|---|
+/// | `CredentialSource` | 「我拿什么去调模型」 | agent 装配 |
+/// | `AccountSource` | 「我还剩多少钱」 | 界面 / `legion_account` 工具 |
+///
+/// 两个名字都带 account，是因为它们都挂在同一个 `DgcAccount` 上。
+/// 但**调用点完全不同** —— 凭据是 create 时问一次，账户是用户点开设置页时问。
+impl legion_core::domain::account::AccountSource for DgcAccount {
+    /// 读一份账户快照。
+    ///
+    /// # ⚠️ 这个实现有三条「必须」
+    ///
+    /// 1. **没登录 ⇒ `signed_out()`，不报错也不发请求**
+    ///    界面显示「未登录」是对的；把它当错误会让侧栏闪一下红。
+    ///
+    /// 2. **拿不到余额 ⇒ `balance: None`，绝不填 0**
+    ///    0 是「真的一分没有」，None 是「不知道」—— 混了用户会以为额度被清了。
+    ///
+    /// 3. **不 panic** —— 这里会发 HTTP，网络什么样都可能。
+    fn fetch(&self) -> legion_core::domain::account::AccountInfo {
+        use legion_core::domain::account::AccountInfo;
+
+        // ── ① 没 session ⇒ 未登录。**一个请求都不发。** ──
+        let Some(identifier) = self.signed_in_as() else {
+            return AccountInfo::signed_out();
+        };
+
+        // ── ② 有 session，去读余额 ──
+        let balance = match self.balance() {
+            Ok(b) => Some(b.balance),
+            Err(e) => {
+                // ⚠️ **不静默吞掉** —— 但也不往界面上抛（界面没有地方放这个错）。
+                //    打日志，让排障的人看得到。界面上表现成「余额 —」，那是诚实的三态之一。
+                eprintln!("[account] ⚠️ 读余额失败（{identifier}）：{e}");
+                None
+            }
+        };
+
+        // ── ③ 能确定的信息都填上；确定不了的留 None ──
+        //
+        //  ⚠️ **下面这几个字段 dgc 现在没有接口**，所以是 None 而不是 0：
+        //
+        //  | 字段 | 为什么是 None |
+        //  |---|---|
+        //  | `used_today` / `used_this_month` | 没有用量接口（只有 `/v1/billing/balance`） |
+        //  | `monthly_quota` | 同上 |
+        //  | `device_count` | 没有设备接口。而且煊 2026-11-16 明确「不限台数」⇒ 这个字段将来可能删掉 |
+        //
+        //  ⚠️ 等 ten 那边加了接口再填。**现在不许编**。
+        AccountInfo {
+            signed_in: true,
+            // 显示名先用登录标识（邮箱 / 手机号）—— 等 dgc 下发 nickname 再换。
+            name: Some(identifier.clone()),
+            email: Some(identifier),
+            // ⚠️ 登录方式现在只有 email 一条路（`request_code` 里 channel 写死），
+            //    而且**没存到 session 里** ⇒ 拿不到就留 None，不猜。
+            provider: None,
+            balance,
+            used_today: None,
+            used_this_month: None,
+            monthly_quota: None,
+            device_count: None,
+        }
+    }
+}
+
+// ─────────────────────────────────────────────────────────────
 // CredentialSource —— 这才是组装方唯一看见的那一面
 // ─────────────────────────────────────────────────────────────
 
@@ -1168,6 +1240,112 @@ mod tests {
         assert!(msg.contains("New API 未启用"), "要带服务端原话：{msg}");
         // 这是「环境问题」不是「登录问题」⇒ 必须是 Failed 不是 NotAvailable
         assert!(matches!(err, CredentialError::Failed(_)), "实际：{err:?}");
+    }
+
+    // ── AccountSource（余额那半段）───────────────────────────
+
+    #[test]
+    fn 没登录时读账户是未登录_且一个请求都不发() {
+        use legion_core::domain::account::AccountSource;
+
+        let (acc, fake, _dir) = account(vec![]);
+        let info = acc.fetch();
+
+        assert!(!info.signed_in);
+        assert!(info.balance.is_none(), "未登录不能有个余额数字");
+        // ⚠️ 关键：**不该把空脚本打空**（打了会 panic 或返回错误）
+        assert_eq!(fake.seen().len(), 0, "没登录时不该发任何请求");
+    }
+
+    #[test]
+    fn 已登录时读出真余额() {
+        use legion_core::domain::account::AccountSource;
+
+        let (acc, _fake, _dir) = account(vec![
+            // ① login：拿 refresh_token
+            ok_token_body("access-1", "refresh-1"),
+            // ② access_token()：**每次现刷**，所以必然还有一跳
+            //    （这条不是冗余 —— 它证明 fetch 走的是正常刷新路径，不是走缓存）
+            ok_token_body("access-2", "refresh-2"),
+            // ③ 真正的余额
+            (
+                200,
+                serde_json::json!({"balance": 12480, "available": 12000}).to_string(),
+            ),
+        ]);
+        acc.login("me@example.com", "123456").unwrap();
+
+        let info = acc.fetch();
+        assert!(info.signed_in);
+        assert_eq!(info.balance, Some(12480), "⚠️ 用 balance 不是 available");
+        assert_eq!(info.name.as_deref(), Some("me@example.com"));
+        assert_eq!(info.email.as_deref(), Some("me@example.com"));
+    }
+
+    #[test]
+    fn 余额真的为零时是_some_0_不是_none() {
+        // ⚠️⚠️ 这条是三态判据的核心：0 和「不知道」必须分得开。
+        //    混成一个，用户会以为「额度被清零了」或者反过来「我明明没钱却说不知道」。
+        use legion_core::domain::account::AccountSource;
+
+        let (acc, _fake, _dir) = account(vec![
+            ok_token_body("access-1", "refresh-1"),
+            ok_token_body("access-2", "refresh-2"),
+            (
+                200,
+                serde_json::json!({"balance": 0, "available": 0}).to_string(),
+            ),
+        ]);
+        acc.login("me@example.com", "123456").unwrap();
+
+        let info = acc.fetch();
+        assert_eq!(
+            info.balance,
+            Some(0),
+            "⚠️ 真的一分没有 = Some(0)，不是 None"
+        );
+    }
+
+    #[test]
+    fn 读余额失败时_是_none_不是_0() {
+        // 已登录但服务端 500 ⇒ 拿不到。必须是 None（「不知道」），
+        // **绝不能** 退化成 Some(0)（那等于告诉用户「你没钱了」）。
+        use legion_core::domain::account::AccountSource;
+
+        let (acc, _fake, _dir) = account(vec![
+            ok_token_body("access-1", "refresh-1"),
+            ok_token_body("access-2", "refresh-2"),
+            (500, "boom".to_string()),
+        ]);
+        acc.login("me@example.com", "123456").unwrap();
+
+        let info = acc.fetch();
+        assert!(info.signed_in, "登录态本身是确定的");
+        assert!(info.balance.is_none(), "⚠️ 拿不到就是 None，不能填 0");
+    }
+
+    #[test]
+    fn 用量和设备数永远是_none_因为_dgc_没有那些接口() {
+        // ⚠️ 这条是**故意钉住「不编数据」**的。
+        //    将来 ten 加了接口，这条会挂 —— **那是好事**，提醒把字段填上。
+        use legion_core::domain::account::AccountSource;
+
+        let (acc, _fake, _dir) = account(vec![
+            ok_token_body("access-1", "refresh-1"),
+            ok_token_body("access-2", "refresh-2"),
+            (
+                200,
+                serde_json::json!({"balance": 100, "available": 100}).to_string(),
+            ),
+        ]);
+        acc.login("me@example.com", "123456").unwrap();
+
+        let info = acc.fetch();
+        assert!(info.used_today.is_none(), "没有用量接口 ⇒ 不能编");
+        assert!(info.used_this_month.is_none());
+        assert!(info.monthly_quota.is_none());
+        assert!(info.device_count.is_none(), "没有设备接口 ⇒ 不能编");
+        assert!(info.provider.is_none(), "登录方式没存进 session ⇒ 不能猜");
     }
 
     #[test]

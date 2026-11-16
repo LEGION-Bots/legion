@@ -9,7 +9,9 @@
 //!
 //! ⇒ 分开。issue 里写的「可以拿 `FakeAccount` 当数据源」是**笔误**：
 //! 它一个余额字段都没有，它只读 `IDES_API_KEY`。
-//! 真正的数据源是 `legion_core::domain::account::current()`（现在恒返回未登录）。
+//! 真正的数据源是 `legion_core::domain::account::current()` ——
+//! 它现在是**注入的**：壳里启动时装 `DgcAccount`（impl `AccountSource`）。
+//! 没装的时候才返回未登录（测试 / 纯 core 场景）。
 //!
 //! # ⚠️ 三条边界（不是客套，是防 agent「热心代劳」）
 //!

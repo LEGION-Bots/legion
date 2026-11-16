@@ -496,11 +496,20 @@ fn list_platform_tools() -> PlatformToolsResult {
 // ⚠️ 这里**只有读**。登录 / 退出 / 充值 / 删除账号都**没有命令、也没有工具** ——
 // 那是人的动作，agent 结构上够不到（同「改授权表」那条判据）。
 //
-// ## 数据源现状（2026-10-18）
+// ## 数据源现状（2026-11-16 更新）
 //
-// 余额 / 用量还没有真数据源（等运营后台）。现在 `domain::account::current()`
-// 如实返回**未登录** —— 不看界面的人会以为"用户没登录"，那是**真的**，
-// 总比编一个 12480 好。
+// **已经接上了** —— 启动时把 `DgcAccount` 装成 `AccountSource`（见 setup 里那段）。
+// 所以现在：
+//
+// | 情况 | 界面看到 |
+// |---|---|
+// | 已登录 | 真余额（dgc 的 `/v1/billing/balance`） |
+// | 没登录 / 没 `DGC_BASE_URL` | 「未登录」，余额显示「—」 |
+//
+// ⚠️ **以前这里写的是「还没有真数据源，一律返回未登录」** —— 那句话现在会骗人。
+//
+// ⚠️ 用量（`usedToday` / `usedThisMonth`）和设备数**仍然是 None**：
+//    dgc 只有 balance 一个接口，不许编。
 
 #[derive(serde::Serialize)]
 struct AccountResult {
@@ -1578,6 +1587,43 @@ fn main() {
     //
     // ⚠️ 起不来**不阻塞**：坏 server 落 `failed` 打日志，其余照常起。
     let _ = legion_core::mcp::spawn_start_all(Arc::clone(&mcp));
+
+    // ⭐⭐ **账户数据源**（余额那半段）—— 界面和 `legion_account` 工具共用。
+    //
+    // ## ⚠️ 为什么「没登录也要装」
+    //
+    // 不装的话 `current()` 走的是「没装数据源」那条分支，返回 `signed_out()`。
+    // 结果**看起来一样**，但那意味着「未登录」和「根本没接」分不开 ——
+    // 而这两件事的处置完全不同（前者是用户该登录，后者是我们该改代码）。
+    //
+    // ⇒ `DgcAccount::from_env()` 成功就装，它自己会判有没有 session。
+    //
+    // ## ⚠️ 装不上时要说出来
+    //
+    // 失败基本只有一种：**没有 `DGC_BASE_URL`**（dev 用 `.env` 跑、或构建配置缺失）。
+    // 那种情况下余额显示「未登录」是**正确**的 —— 但没有 dgc 就等于没有账户体系，
+    // 排障的人需要知道这一点，所以打一行日志。
+    {
+        use legion_ides::dgc_account::DgcAccount;
+        match DgcAccount::from_env() {
+            Ok(dgc) => {
+                let signed_in = dgc.is_signed_in();
+                legion_core::domain::account::install_source(Arc::new(dgc));
+                eprintln!(
+                    "[account] 账户数据源已装上（{}）",
+                    if signed_in {
+                        "已登录"
+                    } else {
+                        "未登录 —— 界面会显示「—」"
+                    }
+                );
+            }
+            Err(e) => {
+                // ⚠️ **不是错误，是配置状态**。dev 用 .env 跑时本来就没有 dgc。
+                eprintln!("[account] 没有账户数据源（{e}）⇒ 余额一律显示「未登录」");
+            }
+        }
+    }
 
     let agent_state = match agent_cmds::AgentService::new(
         chat_log_db,

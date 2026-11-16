@@ -4,17 +4,22 @@
  * 按 AGENTS.md §1.4：**业务规则在 `model.ts`（纯函数，20 个单测）**，
  * 这里只做三件事：持有状态、调 IPC、把结果装进 `$state`。
  *
- * ## ⚠️ 数据源现状（2026-10-18）
+ * ## 数据源现状（2026-11-16 更新）
  *
- * 账户数据（余额 / 用量）**还没有真数据源** —— 得等运营后台那条链。
- * 所以：
+ * **已经接上了** —— Rust 启动时把 `DgcAccount` 装成账户数据源（`AccountSource`）。
  *
  * | 环境 | `getAccount` 返回 |
  * |---|---|
  * | 快通道（mock） | 夹具，`?account=in|low|out` 可切三态（看界面用） |
- * | 真 Tauri | Rust 侧如实返回**未登录**（`signed_in: false`），不编造数字 |
+ * | 真 Tauri + 已登录 | **真余额**（dgc `/v1/billing/balance`） |
+ * | 真 Tauri + 未登录 / 没配 dgc | `signed_in: false`，余额 `null` |
+ *
+ * ⚠️ **用量 / 设备数仍然是 `null`** —— dgc 现在只有 balance 一个接口，不许编。
  *
  * ⚠️ **不许用 0 冒充"不知道"** —— 见 `model.ts` 的字段注释。没接上就说没接上。
+ *
+ * ⚠️ 缓存：Rust 侧有 15 秒缓存（`account::CACHE_TTL`）。
+ *    「充值完立刻看余额」要靠它失效 —— 那是充值那条链接线时的事，前端不用管。
  */
 
 import { ipc } from "$lib/ipc";
