@@ -5,7 +5,7 @@ import {
   createAuthStore,
   isIdentifierShaped,
   isPhoneShaped,
-  memoryAuthStorage,
+  memoryAuthApi,
   normalizePhoneInput,
   isCodeShaped,
   isEmailShaped,
@@ -82,78 +82,166 @@ describe("normalizeCodeInput", () => {
   });
 });
 
-describe("store", () => {
-  it("初始是未登录", () => {
-    const auth = createAuthStore(memoryAuthStorage());
-    // ⚠️ 还没 load 过 ⇒ ready=false，但 signedIn 已经是安全的 false
+describe("store · 接真线之后的形状", () => {
+  /**
+   * ⚠️ 这些测试跑的是**真实 store 逻辑**，只把「和 Rust 说话」那一层换成内存实现。
+   * 那正是 `AuthApi` 抽出来的理由（跟 `AuthStorage` 同一个手法）。
+   */
+
+  it("还没读完之前是未登录（安全默认）", () => {
+    const api = memoryAuthApi({ signedIn: true, identifier: "x@y.com" });
+    const auth = createAuthStore(api);
+    // ⚠️ 还没 load ⇒ 界面绝不先把人放进主界面
+    expect(auth.ready).toBe(false);
     expect(auth.signedIn).toBe(false);
+
+    // load 之后才认磁盘上的事实
+    return auth.load().then(() => {
+      expect(auth.ready).toBe(true);
+      expect(auth.signedIn).toBe(true);
+      expect(auth.identifier).toBe("x@y.com");
+    });
   });
 
-  it("走完「发码 → 登录」就登上了", () => {
-    const auth = createAuthStore(memoryAuthStorage());
-    auth.load();
+  it("走完「发码 → 登录」，登录态来自磁盘而不是自己编的", async () => {
+    const api = memoryAuthApi();
+    const auth = createAuthStore(api);
+    await auth.load();
 
-    auth.requestCode("xuan@example.com");
+    expect(await auth.requestCode("xuan@example.com")).toBe(true);
     expect(auth.phase).toBe("code");
     expect(auth.identifier).toBe("xuan@example.com");
-    // ⚠️ 发码**不等于**登录 —— 这一步之前必须是 false
+    // ⚠️ 发码 ≠ 登录
     expect(auth.signedIn).toBe(false);
 
-    auth.signIn();
+    expect(await auth.signIn("123456")).toBe(true);
     expect(auth.signedIn).toBe(true);
-    // 登录后阶段归位，下次退出回来是干净的
     expect(auth.phase).toBe("email");
+
+    // 真调了 Rust 两次，参数对
+    expect(api.calls.map((c) => c.op)).toEqual(["state", "requestCode", "login", "state"]);
   });
 
-  it("登录后刷新还在（sessionStorage 那一层）", () => {
-    // ⚠️ **两个 store 共用一个 storage** —— 那才是「刷新」
-    //    每次新建一个 = 换了台机器，测的东西就变了。
-    const storage = memoryAuthStorage();
+  it("⭐ 发码失败 ⇒ **不进下一步**，也不起倒计时", async () => {
+    const api = memoryAuthApi();
+    api.failNext("requestCode", "network");
+    const auth = createAuthStore(api);
+    await auth.load();
 
-    const first = createAuthStore(storage);
-    first.load();
-    first.requestCode("xuan@example.com");
-    first.signIn();
-
-    // 模拟刷新：新建一个 store（内存态全丢）重新 load
-    const second = createAuthStore(storage);
-    second.load();
-    expect(second.signedIn).toBe(true);
-    expect(second.identifier).toBe("xuan@example.com");
+    expect(await auth.requestCode("xuan@example.com")).toBe(false);
+    // ⚠️ 进了下一步用户就会对着空验证码框等一条永远不来的短信
+    expect(auth.phase).toBe("email");
+    expect(auth.error).toBe("network");
   });
 
-  it("退出登录把状态和标识一起清掉", () => {
-    const auth = createAuthStore(memoryAuthStorage());
-    auth.load();
-    auth.requestCode("xuan@example.com");
-    auth.signIn();
+  it("登录失败把 reason 原样留在 store 里（界面按它选文案）", async () => {
+    const api = memoryAuthApi();
+    api.failNext("login", "bad_code");
+    const auth = createAuthStore(api);
+    await auth.load();
+    await auth.requestCode("xuan@example.com");
 
-    auth.signOut();
+    expect(await auth.signIn("000000")).toBe(false);
+    expect(auth.signedIn).toBe(false);
+    expect(auth.error).toBe("bad_code");
+  });
+
+  it("⭐⭐ 登出失败 ⇒ **界面仍算已登录**（本地 session 是故意保留的）", async () => {
+    // ⚠️ 这是契约里写死的一条：Rust 侧网络失败会保留 session.toml，
+    //    前端要是把界面切成登录页，用户会「下次启动又莫名登录着」。
+    const api = memoryAuthApi({ signedIn: true, identifier: "x@y.com" });
+    api.failNext("logout", "network");
+    const auth = createAuthStore(api);
+    await auth.load();
+    expect(auth.signedIn).toBe(true);
+
+    expect(await auth.signOut()).toBe(false);
+    expect(auth.signedIn).toBe(true);
+    expect(auth.identifier).toBe("x@y.com");
+    expect(auth.error).toBe("network");
+  });
+
+  it("登出成功才清状态", async () => {
+    const api = memoryAuthApi({ signedIn: true, identifier: "x@y.com" });
+    const auth = createAuthStore(api);
+    await auth.load();
+
+    expect(await auth.signOut()).toBe(true);
     expect(auth.signedIn).toBe(false);
     expect(auth.identifier).toBe("");
-
-    // 退出后"刷新"也不该又登上来
-    const after = createAuthStore(memoryAuthStorage());
-    after.load();
-    expect(after.signedIn).toBe(false);
+    expect(api.remote.signedIn).toBe(false);
   });
 
-  it("换个邮箱只退一步，不退出登录、不清标识", () => {
-    const auth = createAuthStore(memoryAuthStorage());
-    auth.load();
-    auth.requestCode("xuan@example.com");
+  it("⭐ busy 期间的重复点击**不重复发请求**", async () => {
+    // 判据：发码真会等 2-5 秒，用户连点三次 ⇒ 三封邮件。
+    const api = memoryAuthApi();
+    const auth = createAuthStore(api);
+    await auth.load();
+
+    const first = auth.requestCode("xuan@example.com");
+    const second = auth.requestCode("xuan@example.com"); // busy 中，应被挡掉
+    expect(await second).toBe(false);
+    expect(await first).toBe(true);
+
+    expect(api.calls.filter((c) => c.op === "requestCode")).toHaveLength(1);
+  });
+
+  it("渠道传给 Rust 的是 **sms**（不是 phone）", async () => {
+    const api = memoryAuthApi();
+    const auth = createAuthStore(api);
+    await auth.load();
+    auth.setChannel("sms");
+
+    await auth.requestCode("13800138000");
+    const req = api.calls.find((c) => c.op === "requestCode");
+    expect(req?.args[0]).toBe("sms");
+  });
+
+  it("⚠️ 退出登录**不重置**渠道（习惯，不是会话状态）", async () => {
+    const api = memoryAuthApi();
+    const auth = createAuthStore(api);
+    await auth.load();
+    auth.setChannel("sms");
+    await auth.requestCode("13800138000");
+    await auth.signIn("123456");
+    await auth.signOut();
+
+    expect(auth.signedIn).toBe(false);
+    expect(auth.identifier).toBe("");
+    expect(auth.channel).toBe("sms"); // 上次用手机，这次默认还是手机
+  });
+
+  it("换一个号码只退一步，不退出登录", async () => {
+    const api = memoryAuthApi();
+    const auth = createAuthStore(api);
+    await auth.load();
+    await auth.requestCode("xuan@example.com");
 
     auth.backToIdentifier();
     expect(auth.phase).toBe("email");
-    // ⚠️ 标识留着的理由：用户改主意点回来时，输入框里还是原来那个
+    // ⚠️ 标识留着：用户点回来时输入框里还是原来那个
     expect(auth.identifier).toBe("xuan@example.com");
   });
 
-  it("邮箱首尾空格会被吃掉（粘贴常见）", () => {
-    const auth = createAuthStore(memoryAuthStorage());
-    auth.load();
-    auth.requestCode("  xuan@example.com  ");
+  it("邮箱首尾空格会被吃掉（粘贴常见）", async () => {
+    const api = memoryAuthApi();
+    const auth = createAuthStore(api);
+    await auth.load();
+    await auth.requestCode("  xuan@example.com  ");
     expect(auth.identifier).toBe("xuan@example.com");
+  });
+
+  it("⚠️ 读登录态炸了（IPC 没注册）⇒ 按未登录降级，不白屏", async () => {
+    const api = {
+      ...memoryAuthApi(),
+      state: async () => {
+        throw new Error("command not found");
+      },
+    };
+    const auth = createAuthStore(api);
+    await auth.load();
+    expect(auth.ready).toBe(true);
+    expect(auth.signedIn).toBe(false);
   });
 });
 
@@ -187,8 +275,8 @@ describe("isIdentifierShaped", () => {
   it("按渠道分派 —— 一份定义，两处不再各写一遍", () => {
     expect(isIdentifierShaped("email", "a@b.co")).toBe(true);
     expect(isIdentifierShaped("email", "13800138000")).toBe(false);
-    expect(isIdentifierShaped("phone", "13800138000")).toBe(true);
-    expect(isIdentifierShaped("phone", "a@b.co")).toBe(false);
+    expect(isIdentifierShaped("sms", "13800138000")).toBe(true);
+    expect(isIdentifierShaped("sms", "a@b.co")).toBe(false);
   });
 });
 
@@ -200,40 +288,6 @@ describe("normalizePhoneInput", () => {
 
   it("⚠️ 保留开头的 +（区号是号码的一部分）", () => {
     expect(normalizePhoneInput("+86 138 0013 8000")).toBe("+8613800138000");
-  });
-});
-
-describe("store · 渠道", () => {
-  it("默认邮箱，可以切到手机", () => {
-    const auth = createAuthStore(memoryAuthStorage());
-    auth.load();
-    expect(auth.channel).toBe("email");
-    auth.setChannel("phone");
-    expect(auth.channel).toBe("phone");
-  });
-
-  it("手机号也能走完整条「发码 → 登录」", () => {
-    const auth = createAuthStore(memoryAuthStorage());
-    auth.load();
-    auth.setChannel("phone");
-    auth.requestCode("13800138000");
-    expect(auth.identifier).toBe("13800138000");
-    expect(auth.phase).toBe("code");
-    auth.signIn();
-    expect(auth.signedIn).toBe(true);
-  });
-
-  it("⚠️ 退出登录**不重置**渠道（习惯，不是会话状态）", () => {
-    const auth = createAuthStore(memoryAuthStorage());
-    auth.load();
-    auth.setChannel("phone");
-    auth.requestCode("13800138000");
-    auth.signIn();
-    auth.signOut();
-
-    expect(auth.signedIn).toBe(false);
-    expect(auth.identifier).toBe("");
-    expect(auth.channel).toBe("phone"); // 上次用手机，这次默认还是手机
   });
 });
 

@@ -491,6 +491,36 @@ export const zh = {
 
     /** 退出登录后在侧栏 toast 里说一句 */
     signedOut: "已退出登录",
+
+    // ── 等待中（**真会等 2-5 秒**：发码要发邮件、登录要写盘）──
+    sending: "发送中…",
+    signingIn: "登录中…",
+    signingOut: "退出中…",
+
+    /**
+     * 失败文案 —— **按 `reason` 分，不按 `message` 分**。
+     *
+     * ⚠️ `message` 是技术原文（可能带 `{"detail":...}` 这种），
+     * 只适合塞进日志 / 反馈里，不适合直接给用户看。
+     *
+     * ⚠️ `invalidRequest` 那一条**不能写成「请重试」**：
+     * 那是我方请求拼错，重试一万次结果一样。让用户知道「这是我们的问题」，
+     * 比给他一个永远点不通的按钮诚实。
+     */
+    errBadCode: "验证码不对，或者已经过期了",
+    errRateLimited: "发得太频繁了，稍等一会儿再试",
+    errSessionExpired: "登录已过期，请重新登录",
+    errNetwork: "网络不通，检查一下网络再试",
+    errNotSignedIn: "还没登录",
+    errMisconfigured: "服务暂时不可用（配置问题，不是你的操作）",
+    errInvalidRequest: "请求出错了 —— 这是 legion 的问题，麻烦反馈给我们",
+    errUnknown: "出了点问题，稍后再试",
+
+    /** 退出失败 —— **界面仍然显示已登录**（本地 session 是故意保留的） */
+    signOutFailed: "退出失败，网络或服务端有问题，请稍后再试",
+
+    /** 启动时还在读磁盘上的登录态（通常一闪而过） */
+    checking: "正在检查登录状态…",
   },
 
   /**

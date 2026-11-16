@@ -49,8 +49,17 @@ fn main() {
                 eprintln!("用法: send <identifier>");
                 std::process::exit(2);
             };
-            acc.request_code(id)
-                .map(|()| format!("✅ 验证码已发到 {id}"))
+            // 探针默认走邮箱；要试短信加第三个参数 `sms`
+            let channel = match args.get(2).map(String::as_str) {
+                None | Some("email") => legion_ides::dgc_account::AuthChannel::Email,
+                Some("sms") => legion_ides::dgc_account::AuthChannel::Sms,
+                Some(other) => {
+                    eprintln!("用法: send <identifier> [email|sms]（收到 {other}）");
+                    std::process::exit(2);
+                }
+            };
+            acc.request_code(id, channel)
+                .map(|()| format!("✅ 验证码已通过 {} 发到 {id}", channel.as_str()))
                 .map_err(|e| e.to_string())
         }
         "login" => {

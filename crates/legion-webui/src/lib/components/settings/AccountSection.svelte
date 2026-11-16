@@ -53,6 +53,23 @@
   const auth = getAuth();
 
   /**
+   * 退出登录 —— **失败时界面什么都不变**（`Root` 不会切走，因为 `signedIn` 还是 true）。
+   *
+   * ⚠️ 失败必须**说出来**：点了「退出」什么都没发生，不解释的话
+   * 用户只会再点一次，然后怀疑是不是卡了。
+   *
+   * ⚠️ 用**内联**提示而不是 toast：这个项目里没有 toast 机制（全仓没有 sonner / toast 组件），
+   * 引一个是新依赖 + 新范式，为一条失败提示不值当。
+   * 判据见 `auth/state.svelte.ts::signOut` —— 网络失败时 Rust 故意保留本地 session。
+   */
+  let signOutFailed = $state(false);
+
+  async function handleSignOut() {
+    signOutFailed = false;
+    if (!(await auth.signOut())) signOutFailed = true;
+  }
+
+  /**
    * ⚠️ 假数据 —— 只为看清形状。接真实账号时整块换成 `account.info`。
    *
    * 数字照参考稿取，好对照：余额 8,659.23 / 总额 9,800，
@@ -226,7 +243,11 @@
     不是实心红块 —— 正好匹配「整宽一条、不嘶吼」的诉求，
     而红颜色已经把「这是离开/危险动作」说清楚了。
   -->
-  <Button variant="destructive" class="mt-1 h-10 w-full" onclick={() => auth.signOut()}>
-    {t().account.signOut}
+  <Button variant="destructive" class="mt-1 h-10 w-full" disabled={auth.busy} onclick={handleSignOut}>
+    {auth.busy ? t().auth.signingOut : t().account.signOut}
   </Button>
+  {#if signOutFailed}
+    <!-- ⚠️ 下面那句「退出失败」不是猜的：Rust 侧网络失败会**保留**本地 session -->
+    <p class="text-destructive mt-1 text-xs">{t().auth.signOutFailed}</p>
+  {/if}
 </section>

@@ -1,60 +1,49 @@
 /**
- * **登录态**（issue #552）—— 本版**全是 mock**，一条 IPC 都没接。
+ * **登录态**（issue #552 / #594 接线）—— 已经接上真 IPC。
  *
- * > 煊 2026-11-15：「这个登录页面我们先做个没接线的，点了就能进。」
+ * ## ⚠️⚠️ 唯一事实源是 `~/.legion/session.toml`，**不是这里**
  *
- * ## ⚠️⚠️ 这一整个文件的宿命是**被替换**
+ * 接真线之前本文件用 `sessionStorage` 存 mock 登录态。**那层已经删掉了**，理由是结构性的：
  *
- * 后端其实早就做完了（`crates/legion-ides/src/dgc_account.rs`，
- * `request_code` / `login` / `logout` / `access_token` 全在，cet 在真 dev server 上逐条实测过）。
- * 缺的是**前端 IPC 契约**，不是后端能力。
- *
- * ⇒ 这里的每个 mock 行为都是**临时的**。接真线时：
- *
- * | 本文件 | 将来 |
+ * | 留着 sessionStorage | 后果 |
  * |---|---|
- * | `requestCode()` 立刻成功 | `ipc.call("authRequestCode", { identifier })` |
- * | `signIn()` 立刻成功 | `ipc.call("authLogin", { identifier, code })` |
- * | `signOut()` 只清内存 | `ipc.call("authLogout", {})`（会删 `~/.legion/session.toml`） |
- * | `load()` 读 sessionStorage | `ipc.call("authState", {})`（读 `session.toml` 的 refresh_token） |
+ * | 浏览器存一份、磁盘存一份 | **两个事实源** ⇒ 谁先谁后都要处理 |
+ * | 用户在别处 logout / refresh_token 过期 | 前端仍显示「已登录」，点什么都报 401 |
+ * | 用户手动删了 `session.toml` | 同上 —— 界面在撒谎 |
  *
- * ## ⚠️ 为什么持久化用 sessionStorage 而不是 preferences.json
+ * ⇒ 登录态**只从 `authState` 读**（Rust 侧读磁盘）。这里的内存 `$state`
+ * 只是「最近一次读到的快照」，不是权威。
  *
- * `preferences.json` 是**用户资产**（换机器、备份都要带走的东西）。
- * 登录态是**设备级凭据** —— 跟 `dgc_account.rs` 模块头那条判据一致：
- * 「`~/.legion` 是用户资产，而登录态是设备级凭据（该删、绝不能跟着备份上云）」。
+ * ## ⚠️ 为什么抽 `AuthApi` 而不是直接 `ipc.call`
  *
- * ⇒ mock 也不能写进 preferences，否则将来真接线时要**先把假数据清出去**。
- * sessionStorage 随窗口关掉就没了，天然是一次性的。
+ * 跟原来抽 `AuthStorage` 同一个理由：vitest 跑在 node 环境，
+ * 直接 `ipc.call` 就得把整套 IPC 打桩进来。抽象一层之后：
  *
- * ## ⚠️ 本版**不模拟网络延迟、不模拟失败**
+ * - 生产：`ipcAuthApi()` → `ipc.call(...)`
+ * - 测试：`memoryAuthApi(...)` → 纯内存
  *
- * 造一个假的 800ms loading 和假的「验证码错误」，会让 UI 为**不存在的错误形态**做设计，
- * 而且将来接真线时第一次真实报错仍然没被验过。
- * 本版只做**格式**校验（邮箱像不像邮箱、验证码 6 位），不做业务判断。
+ * ## ⚠️ 所有动作都是 async，并且**会真阻塞 2-5 秒**
+ *
+ * `requestCode` / `signIn` / `signOut` 底下是同步 `ureq`，Rust 侧用
+ * `spawn_blocking` 挪走了，但**用户确实要等**。
+ * ⇒ 界面必须转圈 / 禁用按钮，不然他会连点三次发三封邮件。
  */
+
+import { ipc } from "$lib/ipc";
+import type { AuthChannel, AuthFailureReason, AuthResult } from "$lib/ipc/contract";
+
+/**
+ * 渠道类型**只在 `contract.ts` 定义一次**，这里只转发。
+ *
+ * ⚠️ 曾经这里也写了一份 `export type AuthChannel = "email" | "phone"` ——
+ * 两份同形同名，改一处漏一处，这次改 `sms` 正好撞上。
+ */
+export type { AuthChannel };
 
 /** 登录流程的阶段 */
 export type AuthPhase = "email" | "code";
 
-/**
- * 登录方式 —— **两条路，两个验证码**（煎 2026-11-15）。
- *
- * > 「我们是 邮箱 + 手机 两个验证码登录的。」
- *
- * ⚠️ **后端现在只有 email 一条**：
- * `dgc_account.rs::request_code()` 里路径写死 `/v1/auth/email/code`、
- * `channel` 写死 `"email"` —— 整个 crate 里搜不到任何 sms / phone 实现。
- *
- * 所以这个枚举在**当前**只影响 UI 和校验；真接线时要么后端补 phone，
- * 要么先只上 email、phone 那条留 disabled。
- *
- * ⚠️ 但 `login()` 那一步用的是 `identifier`（不分渠道），所以手机号登录
- *    **只有发码那一步缺**，后面的链路是现成的。
- */
-export type AuthChannel = "email" | "phone";
-
-/** 验证码位数（服务端 `POST /v1/auth/email/code` 回 `ttl: 300`） */
+/** 验证码位数（服务端 `POST /v1/auth/{email,sms}/code` 回 `ttl: 300`） */
 export const CODE_LENGTH = 6;
 
 /**
@@ -108,6 +97,9 @@ export function isPhoneShaped(v: string): boolean {
  * ⚠️ **一处定义** —— 提交、按钮可用性、错误文案都读它，
  *    别在组件里再写一份 `channel === "email" ? isEmailShaped : ...`
  *    （两份判断一定会分叉，然后出现「按钮亮了但提交报错」）。
+ *
+ * ⚠️ 渠道值现在是 `"email" | "sms"`（**不是** `"phone"`），判据是「不是邮箱就是手机」，
+ *    所以这里仍然只分两支 —— 加第三条通道（比如语音）时才需要改这里。
  */
 export function isIdentifierShaped(channel: AuthChannel, v: string): boolean {
   return channel === "email" ? isEmailShaped(v) : isPhoneShaped(v);
@@ -134,79 +126,115 @@ export function normalizeCodeInput(raw: string): string {
   return raw.replace(/\D/g, "").slice(0, CODE_LENGTH);
 }
 
-/** mock 的登录态快照 */
-export type MockSession = { identifier: string };
+// ─────────────────────────────────────────────────────────────
+// 与 Rust 之间的那一层（可替身）
+// ─────────────────────────────────────────────────────────────
 
-/**
- * 登录态的持久化能力。
- *
- * ⚠️ **为什么要抽成一层而不是直接调 `sessionStorage`**：
- * vitest 跑在 node 环境，根本没有 `sessionStorage` —— 直接在模块里用它，
- * 整套单测就只能在浏览器里跑（或者被迫装 jsdom）。
- * 而 legion 里 `avatar-prefs` / `figure-prefs` 早就是这个范式了，跟着走。
- */
-export type AuthStorage = {
-  read(): MockSession | null;
-  write(s: MockSession | null): void;
+/** Rust 侧报的登录态 */
+export type RemoteAuthState = {
+  signedIn: boolean;
+  identifier: string | null;
 };
 
-const MOCK_KEY = "legion.mock-auth";
+/**
+ * 四件事的最小接口。
+ *
+ * ⚠️ 形状**照抄 `contract.ts`**，不在这里重新发明：多一层自己的类型，
+ * 就得为「两边不一致」写翻译，而翻译迟早会漂。
+ */
+export type AuthApi = {
+  state(): Promise<RemoteAuthState>;
+  requestCode(channel: AuthChannel, target: string): Promise<AuthResult>;
+  login(identifier: string, code: string): Promise<AuthResult>;
+  logout(): Promise<AuthResult>;
+};
 
 /**
- * 浏览器实现：`sessionStorage`。
+ * 生产实现 —— 走 Tauri IPC。
  *
- * ⚠️ 用 sessionStorage 不用 preferences.json 的理由见文件头（登录态是**设备级凭据**，
- * 跟 `dgc_account.rs` 模块头那条判据一致）。
+ * ⚠️ 这里**不做任何错误翻译**：Rust 已经在 `AuthResult.reason` 里把话说明白了，
+ * 前端再包一层就等于给同一件事造第二个说法。
  */
-export function sessionAuthStorage(): AuthStorage {
+export function ipcAuthApi(): AuthApi {
   return {
-    read() {
-      try {
-        const raw = sessionStorage.getItem(MOCK_KEY);
-        if (!raw) return null;
-        const v = JSON.parse(raw) as unknown;
-        if (
-          typeof v === "object" &&
-          v !== null &&
-          typeof (v as MockSession).identifier === "string" &&
-          (v as MockSession).identifier.length > 0
-        ) {
-          return v as MockSession;
-        }
-        return null;
-      } catch {
-        // 隐私模式 / 存储被禁 / node 环境 ⇒ 当作没登录，不阻塞启动
-        return null;
-      }
+    state: () => ipc.call("authState", {}),
+    requestCode: (channel, target) => ipc.call("authRequestCode", { channel, target }),
+    login: (identifier, code) => ipc.call("authLogin", { identifier, code }),
+    logout: () => ipc.call("authLogout", {}),
+  };
+}
+
+/** 内存实现（单测用）—— 行为可编程，不碰 IPC。 */
+export function memoryAuthApi(seed: Partial<RemoteAuthState> = {}): AuthApi & {
+  /** 当前假的「磁盘状态」，测试里可直接改它模拟「别处改了」 */
+  readonly remote: RemoteAuthState;
+  /** 记下每次调用，供断言 */
+  readonly calls: Array<{ op: string; args: unknown[] }>;
+  /** 下一次某个动作返回的失败原因（用过一次就清） */
+  failNext(op: "requestCode" | "login" | "logout", reason: AuthFailureReason): void;
+} {
+  const remote: RemoteAuthState = {
+    signedIn: seed.signedIn ?? false,
+    identifier: seed.identifier ?? null,
+  };
+  const calls: Array<{ op: string; args: unknown[] }> = [];
+  const pending = new Map<string, AuthFailureReason>();
+
+  function takeFail(op: string): AuthResult | null {
+    const reason = pending.get(op);
+    if (!reason) return null;
+    pending.delete(op);
+    // i18n-exempt: 测试替身的内部标记，永远到不了界面（生产实现是 ipcAuthApi）
+    return { ok: false, reason, message: `(test-injected) ${reason}` };
+  }
+
+  return {
+    remote,
+    calls,
+    failNext(op, reason) {
+      pending.set(op, reason);
     },
-    write(s) {
-      try {
-        if (s) sessionStorage.setItem(MOCK_KEY, JSON.stringify(s));
-        else sessionStorage.removeItem(MOCK_KEY);
-      } catch {
-        /* 存不住就只在内存里活着 —— 不影响这一次使用 */
-      }
+    async state() {
+      calls.push({ op: "state", args: [] });
+      return { ...remote };
+    },
+    async requestCode(channel, target) {
+      calls.push({ op: "requestCode", args: [channel, target] });
+      return takeFail("requestCode") ?? { ok: true };
+    },
+    async login(identifier, code) {
+      calls.push({ op: "login", args: [identifier, code] });
+      const failure = takeFail("login");
+      if (failure) return failure;
+      // ⚠️ 成功之后**远端状态要真的变** —— 否则「登录完刷新又变未登录」
+      //    这种 bug 在测试里复现不出来
+      remote.signedIn = true;
+      remote.identifier = identifier;
+      return { ok: true };
+    },
+    async logout() {
+      calls.push({ op: "logout", args: [] });
+      const failure = takeFail("logout");
+      // ⚠️ 失败时**不改远端状态** —— 这正是 Rust 侧「网络失败保留 session」
+      //    的镜像行为，测试要能验到前端也没把界面切成已退出
+      if (failure) return failure;
+      remote.signedIn = false;
+      remote.identifier = null;
+      return { ok: true };
     },
   };
 }
 
-/** 内存实现（单测用） */
-export function memoryAuthStorage(initial: MockSession | null = null): AuthStorage {
-  let v = initial;
-  return {
-    read: () => v,
-    write: (s) => {
-      v = s;
-    },
-  };
-}
+// ─────────────────────────────────────────────────────────────
+// store
+// ─────────────────────────────────────────────────────────────
 
-export function createAuthStore(storage: AuthStorage = sessionAuthStorage()) {
+export function createAuthStore(api: AuthApi = ipcAuthApi()) {
   /**
-   * 登录态 —— **整个应用唯一的真相**。
+   * 登录态 —— 界面读它。
    *
-   * ⚠️ 别在别处再存一份 `isLoggedIn`：登录/退出要同步改两个地方，
-   * 迟早有一处漏掉（然后就出现「登录页说没登录、侧栏显示着用户」）。
+   * ⚠️ 它是**快照不是权威**：权威在 `~/.legion/session.toml`。
+   * 别在别处再存一份 `isLoggedIn`（两份一定会分叉）。
    */
   let signedIn = $state(false);
   /** 登录用的邮箱 / 手机号（未登录 = 空串） */
@@ -215,54 +243,149 @@ export function createAuthStore(storage: AuthStorage = sessionAuthStorage()) {
   let channel = $state<AuthChannel>("email");
   /** 流程阶段（登录页内部用） */
   let phase = $state<AuthPhase>("email");
-  /** 是否已经从存储读过一次（区分「还没读」和「读了但没有」） */
+  /** 是否已经从磁盘读过一次（区分「还没读」和「读了但没有」） */
   let ready = $state(false);
+  /** 正在等 Rust 回来（**真会等 2-5 秒**）—— 界面据此禁用按钮 */
+  let busy = $state(false);
+  /** 上一次动作的失败原因（`null` = 没有错误） */
+  let error = $state<AuthFailureReason | null>(null);
 
-  /** 启动时读一次 */
-  function load(): void {
-    const s = storage.read();
-    if (s) {
-      signedIn = true;
-      identifier = s.identifier;
+  /**
+   * 从磁盘读一次登录态。
+   *
+   * ⚠️ **启动时必须有结果才渲染主界面**（`Root.svelte` 的 `{#if auth.signedIn}`），
+   * 所以这个函数是 async，`ready` 就成了「读没读过」的唯一判据。
+   * 没读过的时候 `signedIn` 是 `false` —— 那是安全的默认（宁可显示登录页，
+   * 也不要把没登录的人放进主界面）。
+   */
+  async function load(): Promise<void> {
+    try {
+      const s = await api.state();
+      signedIn = s.signedIn;
+      identifier = s.identifier ?? "";
+    } catch {
+      // ⚠️ 读不到就按未登录 —— 把异常往上抛会让整个应用白屏，
+      //    而「显示登录页」永远是个可用的降级
+      signedIn = false;
+      identifier = "";
+    } finally {
+      ready = true;
     }
-    ready = true;
   }
 
   /** 切到邮箱/手机 —— 只影响第一步的输入形式 */
   function setChannel(next: AuthChannel): void {
     channel = next;
+    error = null;
   }
 
   /**
-   * 发送验证码（本版：立刻成功，只是把流程推到下一步）。
+   * 发验证码。
    *
-   * ⚠️ 参数叫 `target` 不叫 `email` —— 手机号也要走这里。
+   * 返回 `true` = 真的发出去了（界面才该进入下一步、开始倒计时）。
+   *
+   * ⚠️ **发码失败时不能进下一步**：进去以后用户看着一个空的验证码框，
+   * 等一条永远不会来的短信。
    */
-  function requestCode(target: string): void {
-    identifier = target.trim();
-    phase = "code";
+  async function requestCode(target: string): Promise<boolean> {
+    if (busy) return false;
+    busy = true;
+    error = null;
+    const trimmed = target.trim();
+    try {
+      const r = await api.requestCode(channel, trimmed);
+      if (!r.ok) {
+        error = r.reason;
+        return false;
+      }
+      identifier = trimmed;
+      phase = "code";
+      return true;
+    } catch (e) {
+      // 只有 IPC 本身炸了（命令没注册 / 序列化失败）才会到这 —— 那是我们的 bug
+      error = "unknown";
+      console.error("[auth] 发验证码 IPC 失败", e);
+      return false;
+    } finally {
+      busy = false;
+    }
   }
 
-  /** 登录（本版：立刻成功） */
-  function signIn(): void {
-    signedIn = true;
-    phase = "email";
-    storage.write({ identifier });
+  /**
+   * 登录。
+   *
+   * ⚠️ 成功后**从磁盘重读一次**，而不是直接 `signedIn = true` ——
+   * 读回来才算数（万一 Rust 侧写盘失败，这里就会察觉）。
+   */
+  async function signIn(code: string): Promise<boolean> {
+    if (busy) return false;
+    busy = true;
+    error = null;
+    try {
+      const r = await api.login(identifier, code);
+      if (!r.ok) {
+        error = r.reason;
+        return false;
+      }
+      await load();
+      phase = "email";
+      return signedIn;
+    } catch (e) {
+      error = "unknown";
+      console.error("[auth] 登录 IPC 失败", e);
+      return false;
+    } finally {
+      busy = false;
+    }
   }
 
-  /** 退出登录 ⇒ 回登录页 */
-  function signOut(): void {
-    signedIn = false;
-    phase = "email";
-    identifier = "";
-    // ⚠️ 渠道**不重置** —— 它是个习惯，不是会话状态。
-    //    上一回用手机登的，退出后默认还是手机（少点一次）。
-    storage.write(null);
+  /**
+   * 退出登录。
+   *
+   * ## ⚠️ 失败时**不改界面** —— 这不是 bug，是契约要求的
+   *
+   * Rust 侧的网络失败会**保留本地 session**（留一把已知作废的钥匙，
+   * 比留一把「不知道还活着的」安全）。此时如果前端把界面切成登录页：
+   *
+   * - 用户以为自己退了，实际上磁盘里还有 token
+   * - 下次启动又「莫名其妙登录着」
+   *
+   * ⇒ 保持已登录 + 报错，让用户知道「没退成」。
+   */
+  async function signOut(): Promise<boolean> {
+    if (busy) return false;
+    busy = true;
+    error = null;
+    try {
+      const r = await api.logout();
+      if (!r.ok) {
+        error = r.reason;
+        return false;
+      }
+      signedIn = false;
+      identifier = "";
+      phase = "email";
+      // ⚠️ 渠道**不重置** —— 它是个习惯，不是会话状态。
+      //    上一回用手机登的，退出后默认还是手机（少点一次）。
+      return true;
+    } catch (e) {
+      error = "unknown";
+      console.error("[auth] 登出 IPC 失败", e);
+      return false;
+    } finally {
+      busy = false;
+    }
   }
 
   /** 换一个号码 / 邮箱重来 */
   function backToIdentifier(): void {
     phase = "email";
+    error = null;
+  }
+
+  /** 清掉错误（用户开始重新输入时） */
+  function clearError(): void {
+    error = null;
   }
 
   return {
@@ -281,12 +404,19 @@ export function createAuthStore(storage: AuthStorage = sessionAuthStorage()) {
     get ready() {
       return ready;
     },
+    get busy() {
+      return busy;
+    },
+    get error() {
+      return error;
+    },
     load,
     setChannel,
     requestCode,
     signIn,
     signOut,
     backToIdentifier,
+    clearError,
   };
 }
 
@@ -294,12 +424,16 @@ export type AuthStore = ReturnType<typeof createAuthStore>;
 
 let singleton: AuthStore | null = null;
 
-/** 全局单例（跟 `getAccountStore()` 同一个手法：全应用一份） */
+/**
+ * 全局单例（跟 `getAccountStore()` 同一个手法：全应用一份）。
+ *
+ * ⚠️ 第一次取的时候**发起**一次 `load()`（不 await）—— 组件里读
+ * `auth.ready` 决定「还在读」还是「读完了没登录」。
+ * 不做成同步，是因为真值在磁盘上，要过 IPC。
+ */
 export function getAuth(): AuthStore {
   singleton ??= createAuthStore();
-  // ⚠️ 第一次取的时候就同步读一次 —— 不做成 async，是因为
-  //    sessionStorage 是同步读的，而 `main.ts` 需要在 mount **之前**知道登录与否。
-  if (!singleton.ready) singleton.load();
+  if (!singleton.ready) void singleton.load();
   return singleton;
 }
 
@@ -310,5 +444,4 @@ export function getAuth(): AuthStore {
  */
 export function resetAuthForTest(): void {
   singleton = null;
-  sessionAuthStorage().write(null);
 }

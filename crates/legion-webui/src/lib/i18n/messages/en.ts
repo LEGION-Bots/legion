@@ -302,6 +302,30 @@ export const en: Messages = {
 
     /** 退出登录后在侧栏 toast 里说一句 */
     signedOut: "Signed out",
+
+    // ── 等待中（**真会等 2-5 秒**）──
+    sending: "Sending…",
+    signingIn: "Signing in…",
+    signingOut: "Signing out…",
+
+    /**
+     * 失败文案 —— 按 `reason` 分，不按 `message` 分。
+     * `invalidRequest` 不能写 "please retry"：那是我方请求拼错，重试没用。
+     */
+    errBadCode: "That code is wrong or has expired",
+    errRateLimited: "Too many requests — wait a moment",
+    errSessionExpired: "Your session expired — sign in again",
+    errNetwork: "Network problem — check your connection",
+    errNotSignedIn: "Not signed in",
+    errMisconfigured: "Service unavailable (configuration issue on our side)",
+    errInvalidRequest: "Request failed — this is a legion bug, please report it",
+    errUnknown: "Something went wrong — try again later",
+
+    /** 退出失败 —— 界面仍显示已登录 */
+    signOutFailed: "Sign-out failed — network or server problem, try again later",
+
+    /** 启动时还在读登录态 */
+    checking: "Checking sign-in status…",
   },
 
   workbenchEvent: {
