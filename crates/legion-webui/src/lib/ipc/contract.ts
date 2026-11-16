@@ -20,6 +20,76 @@ import type { AccountInfo } from "../account/model";
 export type { AccountInfo };
 
 /**
+ * ⭐ **登录相关失败的原因** —— 前端据此决定「界面怎么办」。
+ *
+ * # ⚠️⚠️ 为什么不是一个 `error: string`
+ *
+ * Tauri 把 Rust 的 `Err(String)` 转成 **Promise reject**，前端拿到的是一个
+ * `string`。**`code` 和 `message` 一起就没了**，前端只能做子串匹配 ——
+ * 那不是契约，那是猜。
+ *
+ * 而这几件事的处置**完全不同**：
+ *
+ * | 原因 | 用户该做什么 | 界面 |
+ * |---|---|---|
+ * | `bad_code` | 验证码错了 | 留在原页，标红输入框，可重发 |
+ * | `rate_limited` | 发太频了 | 留在原页，倒计时禁用按钮 |
+ * | `session_expired` | 登录态失效 | **踢回登录页** |
+ * | `network` | 网络不通 | 留在原页，给「重试」 |
+ * | `not_signed_in` | 没登录 | 踢回登录页 |
+ * | `misconfigured` | 我们没配好（`DGC_BASE_URL` 缺失） | ⚠️ **不该让用户看见** —— 是我们的锅，日志里说 |
+ * | `unknown` | 说不清 | 显示文案，给「重试」 |
+ *
+ * ⇒ 定成**联合类型**、由 Rust 侧显式映射，不是让前端解析字符串。
+ *
+ * ⚠️ `misconfigured` 也在里面，是为了**排查** —— 前端可以把它显示成
+ * 「服务暂时不可用，请联系我们」，而不是让用户对着 `DGC_BASE_URL` 这串英文发呆。
+ */
+export type AuthFailureReason =
+  | "bad_code"
+  | "rate_limited"
+  | "session_expired"
+  | "network"
+  | "not_signed_in"
+  | "misconfigured"
+  | "unknown";
+
+/**
+ * ⭐ **登录类命令的统一返回**。
+ *
+ * # ⚠️⚠️ 为什么是「返回结果」而不是「抛异常」
+ *
+ * 见 [`AuthFailureReason`] 上面那段 —— Tauri 的 reject 只剩一个字符串。
+ *
+ * ## 形状
+ *
+ * ```ts
+ * const r = await ipc.call("authRequestCode", { channel: "email", target: "a@b.com" });
+ * if (!r.ok) {
+ *   // r.reason 是联合类型 ⇒ switch 能被穷举检查
+ * }
+ * ```
+ *
+ * ⚠️ `message` 是**给人看的**（可以显示），`reason` 是**给代码看的**（switch 它）。
+ * 别让代码去匹配 `message`。
+ */
+export type AuthResult =
+  | { ok: true }
+  | { ok: false; reason: AuthFailureReason; message: string };
+
+/**
+ * 登录渠道。
+ *
+ * ⚠️ **`phone` 现在后端不支持**：`dgc_account.rs::request_code()` 里
+ * `channel` 和路径都写死 `email`。前端两个 tab 都做好了，
+ * 接真线时 `phone` 那条要等服务端先有接口（ten 那边）。
+ *
+ * ⇒ 界面上「手机号」那个 tab **暂时 disable**，并在悬停说明「即将支持」。
+ * 不要让它可点然后报一个 `bad_code` —— 那会让用户以为自己输错了。
+ */
+export type AuthChannel = "email" | "phone";
+
+/**
  * Todo 的类型 —— 从 `lib/todo/model.ts` 转发（同 `AccountInfo` 的做法）。
  *
  * ⚠️ **不在这里另写一份**：那份带纯函数（`groupByStatus` / `dueLabel` / `buildTree`），
@@ -1608,6 +1678,89 @@ export interface Commands {
   getAccount: {
     args: Record<string, never>;
     result: { account: AccountInfo };
+  };
+  // ═══════════ 登录（issue #486 / #552）═══════════
+  //
+  // ## ⚠️⚠️ 这四条**必须**在 Rust 侧写成 `async` + `spawn_blocking`
+  //
+  // `DgcAccount` 的 `request_code()` / `login()` / `logout()` / `access_token()`
+  // 全是**同步** `ureq`，一次阻塞 **2-5 秒**。
+  //
+  // 如果照 `get_account` 那样写成普通 `fn`，用户点「发送验证码」的那一刻
+  // **整个界面冻住**（webview 没有 await，只能干等）。
+  //
+  // 壳里有现成模板：`agent_cmds::agent_prewarm`，那里写着
+  // 「必须 `spawn_blocking`：这 300ms 是同步阻塞的，跑在 IPC 线程上就是原地卡界面」。
+  //
+  // ## ⚠️ 返回 `AuthResult` 而不是 `Result<(), String>`
+  //
+  // 见 `AuthFailureReason` 那段：reject 会把 `code` 吃掉。
+
+  /**
+   * ⭐ **读登录态**（替代 `auth/state.svelte.ts` 里的 `load()` mock）。
+   *
+   * ⚠️ **不阻塞、不发网络** —— 它只读 `~/.legion/session.toml`。
+   * 所以这一条**不需要** `spawn_blocking`（跟其余三条不同）。
+   *
+   * ⚠️ **同步变异步会闪一下**：现在 mock 的 `load()` 是同步读 sessionStorage，
+   * 真接线必须读文件 ⇒ 异步。如果不处理，`Root` 挂载时 `signedIn` 还是 false
+   * ⇒ 先显示登录页 ⇒ IPC 回来再切主界面。
+   * 照 `main.ts` 里 `await getAvatarPrefs().load()` 的位置抄。
+   */
+  authState: {
+    args: Record<string, never>;
+    result: {
+      signedIn: boolean;
+      /**
+       * 登录标识（邮箱 / 手机号）。
+       *
+       * ⚠️ `signedIn: false` 时是 `null`。跟 `AccountInfo` 一样：
+       * **不用空串冒充「没有」**（空串在界面上会渲染成一个空行）。
+       */
+      identifier: string | null;
+    };
+  };
+
+  /**
+   * ⭐ **发验证码**（替代 `requestCode()` mock）。
+   *
+   * ⚠️ **阻塞 2-5 秒**（真发邮件）⇒ Rust 侧必须 `spawn_blocking`。
+   *
+   * ⚠️ `channel: "phone"` 现在会返回 `ok: false, reason: "unknown"` ——
+   * 后端没有那条路。界面上该把这个 tab disable，别让它走到底。
+   */
+  authRequestCode: {
+    args: { channel: AuthChannel; target: string };
+    result: AuthResult;
+  };
+
+  /**
+   * ⭐ **登录**（替代 `signIn()` mock）。
+   *
+   * ⚠️ **阻塞 2-5 秒** ⇒ `spawn_blocking`。
+   *
+   * ⚠️ **登录成功后必须**调 `invalidate_cache()`（账户那半段）——
+   * 否则侧栏会显示上一个账号 / 未登录的缓存（15 秒）。
+   * 同样 `authLogout` 也要调。
+   */
+  authLogin: {
+    args: { identifier: string; code: string };
+    result: AuthResult;
+  };
+
+  /**
+   * ⭐ **退出登录**（替代 `signOut()` mock）。
+   *
+   * ⚠️ **阻塞**：它先请求服务端作废 refresh_token，成功才删本地 session
+   * （顺序不能反 —— 见 `dgc_account.rs::logout` 的注释）。
+   *
+   * ⚠️ **网络失败时本地 session 会被保留**（`session.toml` 还在）。
+   * 那不是 bug：留一把废钥匙比「用户以为退了但服务端那把还活着 30 天」安全。
+   * ⇒ 前端拿到 `ok: false, reason: "network"` 时**不要**把界面切成「已退出」。
+   */
+  authLogout: {
+    args: Record<string, never>;
+    result: AuthResult;
   };
   /**
    * ⭐ **打开一份文档给用户看**（`legion_show({path})` 的界面落点）。
