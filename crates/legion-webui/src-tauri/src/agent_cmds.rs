@@ -1330,11 +1330,16 @@ fn spec_for(
     //
     // ⚠️ 读失败不当错误（老 profile 可能没有 legion.toml / 文件坏了）：
     //    拿不到 ⇒ `None` ⇒ prompt 里**不提个性这一段**，绝不编默认值。
-    let personality = FsProfileStore::new(roots.profiles())
+    // ⚠️ 读一次列表拿两样东西（个性 + 模型）。分两次读会多一遍磁盘扫描，
+    //    而且两次之间 profile 可能被改 —— 那就拿到一半新一半旧的 spec。
+    let profile = FsProfileStore::new(roots.profiles())
         .list()
         .ok()
-        .and_then(|all| all.into_iter().find(|p| p.id == agent_id))
-        .and_then(|p| p.personality);
+        .and_then(|all| all.into_iter().find(|p| p.id == agent_id));
+    let personality = profile.as_ref().and_then(|p| p.personality.clone());
+    // ⭐ **模型（逻辑名）** —— `None` = 没配过 ⇒ `AgentSpec::route_name()` 退化成 agent id。
+    //    真模型由内嵌 router 每请求现查（#548 第 2 步）。
+    let model = profile.as_ref().and_then(|p| p.model.clone());
 
     let config = home.join("config.toml");
     Ok(AgentSpec::new(
@@ -1351,6 +1356,7 @@ fn spec_for(
         workbenches,
         PlatformToolset::legion_default().tools().to_vec(),
         personality,
+        model,
     ))
 }
 

@@ -1,0 +1,618 @@
+//! **逻辑名 → 真模型 + effort** 的路由表（issue #548 第 2 步）。
+//!
+//! # 一句话
+//!
+//! agent 的 `ChatClient.cfg.model` 里装的是**逻辑名**（`adai`），不是真模型名。
+//! 真模型由这张表在**每次请求时**现查 —— 所以改配置下一轮就生效。
+//!
+//! # ⚠️⚠️ 这个文件里最重要的三个字：**硬编码**
+//!
+//! 提炼（`refine`）的 effort **必须是 `Low`，而且没有任何配置入口**。
+//! 这不是「默认值」，是「唯一值」—— 差别看 [`REFINE_EFFORT`] 那段注释。
+//!
+//! # 逻辑名的形状
+//!
+//! | 是谁 | 逻辑名 | 例 |
+//! |---|---|---|
+//! | 某个 agent 的**对话** | `<agent_id>` | `adai` |
+//! | 某个 agent 的**提炼** | `<agent_id>:refine` | `adai:refine` |
+//!
+//! ## ⚠️ 为什么提炼要带 agent 前缀，而不是固定一个 `refine`
+//!
+//! 早先的设计是「所有 agent 共用一个固定逻辑名 `refine`」。那个形状在
+//! **「提炼模型继承主 agent」**这条定了之后就不成立了 —— 固定名没有「谁的主 agent」这个信息。
+//!
+//! 而 `adai:refine` 自带那个信息 ⇒ 一个逻辑名就能同时表达：
+//!
+//! ```text
+//! 模型：继承 adai 的（记账正确 —— 用户用谁家模型，提炼就用谁家的）
+//! effort：硬编码 Low（跟 adai 配了什么**完全无关**）
+//! ```
+//!
+//! ⇒ 「继承 model」和「锁死 effort」在同一处实现，结构上不可能只做到一半。
+
+use std::collections::HashMap;
+use std::sync::RwLock;
+
+/// 提炼逻辑名的后缀。
+///
+/// ⚠️ 用 `:` 不用 `-` / `.`：逻辑名里可能出现 `-`（`my-agent`），
+/// 用 `-refine` 会把 `my-agent-refine` 这种**合法 agent 名**误判成提炼。
+/// `:` 在 agent id 里是非法字符（id 就是目录名，macOS/Windows 都不允许），
+/// 所以拿它做分隔符**不可能撞车**。
+pub const REFINE_SUFFIX: &str = ":refine";
+
+/// 思考强度档位。
+///
+/// ⚠️ 这个词表必须跟上游 `ReasoningEffort` 的序列化形式**逐字一致**
+/// （`ides-llm-chat` 的 `ChatConfig.reasoning_effort` 最终序列化成这些字符串）。
+/// 对不上的后果是上游 400，而报错完全看不出是我们的锅。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelEffort {
+    Minimal,
+    Low,
+    Medium,
+    High,
+    Xhigh,
+}
+
+impl ModelEffort {
+    /// 给请求体用的字符串。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Minimal => "minimal",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Xhigh => "xhigh",
+        }
+    }
+
+    /// 从配置里读（`legion.toml` 里人会写 `"high"`）。
+    ///
+    /// ⚠️ 大小写不敏感，但**只认这几个词** —— 拼错了要能报出来，
+    /// 不能悄悄当成 `None`（那等于用户以为设了 high，实际是默认最重档）。
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "minimal" => Some(Self::Minimal),
+            "low" => Some(Self::Low),
+            "medium" => Some(Self::Medium),
+            "high" => Some(Self::High),
+            "xhigh" => Some(Self::Xhigh),
+            _ => None,
+        }
+    }
+}
+
+/// ⚠️⚠️⚠️ **提炼的 effort —— 硬编码，全仓唯一来源。**
+///
+/// # 为什么是 `const` 而不是「默认值」
+///
+/// ```text
+/// ❌ 默认值 —— 能改，等于留了个口子
+///    let effort = cfg.refine_effort.unwrap_or(ModelEffort::Low);
+///
+/// ✅ 硬编码 —— 没有任何其他来源
+///    let effort = REFINE_EFFORT;
+/// ```
+///
+/// 这个 `const` **不进 `legion.toml`、不从 `AgentSpec` 读、没有环境变量、
+/// 不解析请求体**。想改它只能改这一行源码并重新编译。
+///
+/// # 为什么这条不让步（实测数据，不是理论担忧）
+///
+/// `deepseek-v4-pro`，同一道题各测 3 次取中位：
+///
+/// | 配置 | reasoning 中位 |
+/// |---|---|
+/// | 不传 effort | **169 字符** |
+/// | 只传 `low` | **86** |
+///
+/// ⇒ **「不设 ≠ 用默认档，而是用最重档」。**
+///
+/// 后果两个，都不是「慢一点」：
+///
+/// 1. **写小作文** —— 思考越长越在正文里发散，提炼结果变散文，**没法当 REM 用**
+/// 2. **卡死代谢队列** —— 提炼是后台串行任务，一次思考几分钟把整个代谢堵住。
+///    而「堵住」的意思是**记忆不再更新，但没有任何报错**，用户只觉得「它变笨了」
+///
+/// ⇒ 这是整个方案里**唯一一个「一旦漏掉就静默坏掉」的参数**。
+///   别处可以「遇到问题再解决」，这条不行 —— 因为它的失败**没有信号**。
+///
+/// 事故档案：`docs/postmortems/951-self-refine-metabolism.md`（180s 超时 + nginx 504）。
+pub const REFINE_EFFORT: ModelEffort = ModelEffort::Low;
+
+/// 一个逻辑名对应什么。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelPreset {
+    /// 真模型名（`deepseek-flash` / `opencode-go/qwen3.8-flash` …）。
+    ///
+    /// ⚠️ 用 `/models` 返回的 **`id`**，不是 `name`。拿显示名当 model 会 400
+    /// （实测：`deepseek-v4.1-flash` / `deepseek-v4.1-flash-vision` 都 400）。
+    pub model: String,
+    /// 思考档位。`None` = **不传这个字段**（⚠️ 不等于「默认档」，见 [`REFINE_EFFORT`]）。
+    pub effort: Option<ModelEffort>,
+}
+
+/// 逻辑名里角色那一段的解析结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RouteRole {
+    /// 跟用户对话。
+    Chat,
+    /// 记忆提炼。**effort 会被强制成 [`REFINE_EFFORT`]。**
+    Refine,
+}
+
+/// 拼一个 agent 的**对话**逻辑名。
+pub fn chat_route_name(agent_id: &str) -> String {
+    agent_id.to_string()
+}
+
+/// 拼一个 agent 的**提炼**逻辑名。
+pub fn refine_route_name(agent_id: &str) -> String {
+    format!("{agent_id}{REFINE_SUFFIX}")
+}
+
+/// 拆逻辑名：`"adai:refine"` → `("adai", Refine)`；`"adai"` → `("adai", Chat)`。
+///
+/// ⚠️ 只剥**一次**后缀。`a:refine:refine` 会被当成「agent 叫 `a:refine` 的对话」——
+/// 那不是合法 agent id，但这里**不做合法性校验**（那是创建 agent 时的事）。
+/// 硬塞合法性检查只会让这个纯函数多一个不可能失败的错误分支。
+pub fn split_route_name(name: &str) -> (&str, RouteRole) {
+    match name.strip_suffix(REFINE_SUFFIX) {
+        Some(base) => (base, RouteRole::Refine),
+        None => (name, RouteRole::Chat),
+    }
+}
+
+/// 一次解析的结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedRoute {
+    /// 该发给上游的真模型名。
+    pub model: String,
+    /// 该发给上游的 effort。`None` = 不带这个字段。
+    pub effort: Option<ModelEffort>,
+    /// 这个结果是怎么来的 —— **排查时全靠它**。
+    pub source: RouteSource,
+}
+
+/// [`ResolvedRoute`] 的来源。日志里要打出来，否则「为什么用了这个模型」没法查。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RouteSource {
+    /// 查表命中（对话）。
+    Configured,
+    /// 提炼：模型继承同 agent 的对话，effort 硬编码。
+    Refine,
+    /// 表里没有 ⇒ 用平台默认模型，effort 不动。
+    ///
+    /// ⚠️ 这是**向后兼容路径**：零配置时行为跟第 1 步完全一样。
+    ///    要打日志（见 `handle`），否则「配了没生效」会被当成 bug 查半天。
+    Default,
+}
+
+/// 路由表：逻辑名 → [`ModelPreset`]。
+///
+/// # ⚠️ 为什么用 `RwLock` 而不是「构造时定死」
+///
+/// 第 2 步的验收判据是**「改配置下一轮就生效」** —— 不重启。
+/// 表必须能在运行期被换掉（壳里改完 agent 的模型就 `replace_all` 一次）。
+///
+/// 读多写极少（每轮请求读、用户点一次选择器写一次）⇒ `RwLock` 正好。
+/// 用 `Mutex` 会让所有并发请求排队，而它们其实互不影响。
+///
+/// ⚠️ **锁里只做查表**：不在持锁期间发网络请求。`resolve` 只用 `&self` +
+///    极短的读锁，返回的是**克隆出来的值**，锁立刻释放。
+/// ⚠️ `Debug` 是给 `LlmUpstream` 的 derive 用的（它那个结构体整体 derive Debug）。
+/// 打出来的内容**不含凭据** —— 表里只有模型名和档位。
+#[derive(Debug)]
+pub struct RouteTable {
+    presets: RwLock<HashMap<String, ModelPreset>>,
+    /// 逻辑名查不到时用什么模型。
+    ///
+    /// ⚠️ **不是「默认值」那种可有可无的东西** —— 它保证「零配置也能跑」。
+    /// 没有它，第一次启动（表空）就会让所有 agent 一句话都说不出来。
+    default_model: String,
+    /// 默认 effort（平台级）。`None` = 不传。
+    ///
+    /// ⚠️ 它**永远不影响 refine** —— refine 那条路走 [`REFINE_EFFORT`]，
+    /// 连看都不看这个字段。
+    default_effort: Option<ModelEffort>,
+}
+
+impl RouteTable {
+    /// 造一张表。`default_model` 是查不到时用的那个（= 平台的 `IDES_MODEL`）。
+    pub fn new(default_model: impl Into<String>) -> Self {
+        Self {
+            presets: RwLock::new(HashMap::new()),
+            default_model: default_model.into(),
+            default_effort: None,
+        }
+    }
+
+    /// 平台默认 effort（对话用；**不影响 refine**）。
+    pub fn with_default_effort(mut self, effort: Option<ModelEffort>) -> Self {
+        self.default_effort = effort;
+        self
+    }
+
+    /// 平台默认模型（日志 / 报错里要说清楚是哪个）。
+    pub fn default_model(&self) -> &str {
+        &self.default_model
+    }
+
+    /// 设/改一条。
+    pub fn set(&self, name: impl Into<String>, preset: ModelPreset) {
+        if let Ok(mut w) = self.presets.write() {
+            w.insert(name.into(), preset);
+        }
+    }
+
+    /// 整表替换 —— 壳里「重新读一遍配置」时用这个。
+    ///
+    /// ⚠️ 用替换而不是「清空 + 逐条 insert」：后者中间会有一个**空表的瞬间**，
+    /// 那个瞬间进来的请求全部落到 `Default`，表现为「偶尔一次用了默认模型」。
+    pub fn replace_all(&self, presets: HashMap<String, ModelPreset>) {
+        if let Ok(mut w) = self.presets.write() {
+            *w = presets;
+        }
+    }
+
+    /// 当前表的一份快照（测试 / 排查用）。
+    pub fn snapshot(&self) -> HashMap<String, ModelPreset> {
+        self.presets.read().map(|r| r.clone()).unwrap_or_default()
+    }
+
+    /// ⭐ **核心**：逻辑名 → 真模型 + effort。
+    ///
+    /// # 规则（三条，按优先级）
+    ///
+    /// | 输入 | model | effort |
+    /// |---|---|---|
+    /// | `adai:refine` | 查表 `adai` 的 → 没有就 `default_model` | **`REFINE_EFFORT`（硬编码）** |
+    /// | `adai`（表里有） | 表里的 | 表里的 |
+    /// | `adai`（表里没有） | `default_model` | `default_effort` |
+    ///
+    /// # ⚠️⚠️ refine 那条为什么「继承 model 但不继承 effort」
+    ///
+    /// 两件事分开的原因完全不同：
+    ///
+    /// - **model 跟随**是**记账正确的必然结果**：用户选我们的模型就走 new-api
+    ///   （成本已在 token 税里收过）；用户选自己的 provider，提炼就用他自己的
+    ///   key、他自己的账单。跟随就够了，不需要写「自定义 provider 就换个便宜模型」的分支。
+    /// - **effort 不跟随**是**唯一不能松的**：见 [`REFINE_EFFORT`]。
+    pub fn resolve(&self, logical: &str) -> ResolvedRoute {
+        let (base, role) = split_route_name(logical);
+        let table = self.presets.read().ok();
+
+        // ── 提炼：先单独处理 ──
+        //
+        // ⚠️ 这一段**故意在所有分支之前**，而且**不读表的 effort 字段**。
+        //    把它写进下面那个通用分支里（比如 `preset.effort.or(Some(Low))`）
+        //    就变成了「用户配了 effort 就听用户的」—— 那正是 #951 复活的形状。
+        if role == RouteRole::Refine {
+            let model = table
+                .as_ref()
+                .and_then(|t| t.get(base))
+                .map(|p| p.model.clone())
+                .unwrap_or_else(|| self.default_model.clone());
+
+            return ResolvedRoute {
+                model,
+                // ⚠️⚠️ 硬编码。没有 `unwrap_or`、没有配置入口、没有 fallback。
+                effort: Some(REFINE_EFFORT),
+                source: RouteSource::Refine,
+            };
+        }
+
+        // ── 对话：查表 ──
+        if let Some(p) = table.as_ref().and_then(|t| t.get(logical)) {
+            return ResolvedRoute {
+                model: p.model.clone(),
+                effort: p.effort,
+                source: RouteSource::Configured,
+            };
+        }
+
+        // ── 查不到：平台默认（零配置也能跑）──
+        ResolvedRoute {
+            model: self.default_model.clone(),
+            effort: self.default_effort,
+            source: RouteSource::Default,
+        }
+    }
+
+    /// 这个逻辑名**配过**吗（不算默认路径）。
+    ///
+    /// 给日志用：`resolve` 返回 `Default` 时打一条 warn，
+    /// 否则「我明明配了 adai 怎么没用」会被当成代码 bug 查半天。
+    pub fn is_configured(&self, logical: &str) -> bool {
+        let (base, role) = split_route_name(logical);
+        let key = if role == RouteRole::Refine {
+            base
+        } else {
+            logical
+        };
+        self.presets
+            .read()
+            .map(|t| t.contains_key(key))
+            .unwrap_or(false)
+    }
+}
+
+/// ⭐ 把「用户给每个 agent 配的模型」装进路由表。
+///
+/// # 为什么需要它（不然整条链是断的）
+///
+/// `AgentProfile.model` 只是**存在磁盘上**。router 每请求查的是**表**。
+/// 中间没人搬这一下的话，现象是：用户改了配置、重启、**什么都没变** ——
+/// 而且没有任何报错（`resolve` 会静默落到 `Default`）。
+///
+/// # ⚠️ 用 `replace_all` 而不是逐条 `set`
+///
+/// 因为「用户把某个 agent 的模型**删了**」也必须生效 —— 逐条 set 的话
+/// 那条旧记录会永远留在表里，表现为「删了配置它还在用旧的」。
+///
+/// ⚠️ 只搬 `Some(model)` 的。`None`（没配过）**不进表** ——
+/// 进表反而把它钉死成某条 route，而 `None` 的语义是「用 agent id 当逻辑名，
+/// 等用户来填」，那是 `AgentSpec::route_name()` 的事。
+pub fn load_from_profiles<'a>(
+    table: &RouteTable,
+    profiles: impl IntoIterator<Item = &'a crate::AgentProfile>,
+) -> usize {
+    let mut map: HashMap<String, ModelPreset> = HashMap::new();
+    for p in profiles {
+        if let Some(model) = &p.model {
+            map.insert(
+                p.id.clone(),
+                ModelPreset {
+                    model: model.clone(),
+                    // ⚠️ effort 暂时不进表：`AgentProfile` 现在只有 model 一个字段。
+                    //    想配 effort 是**纯增量**（多一个字段 + 这里多一行），
+                    //    但现在没有**任何**入口能设置它 —— 先不造那个形状。
+                    effort: None,
+                },
+            );
+        }
+    }
+    let n = map.len();
+    table.replace_all(map);
+    n
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn table() -> RouteTable {
+        let t = RouteTable::new("platform-default");
+        t.set(
+            "adai",
+            ModelPreset {
+                model: "deepseek-v4-pro".into(),
+                effort: Some(ModelEffort::High),
+            },
+        );
+        t.set(
+            "t1",
+            ModelPreset {
+                model: "qwen3.8-flash".into(),
+                effort: None,
+            },
+        );
+        t
+    }
+
+    // ── 逻辑名 ──────────────────────────────────────────────
+
+    #[test]
+    fn 提炼逻辑名带_agent_前缀_因为模型要继承主_agent() {
+        assert_eq!(refine_route_name("adai"), "adai:refine");
+        assert_eq!(refine_route_name("t1"), "t1:refine");
+        // 对话那条就是 agent id 本身
+        assert_eq!(chat_route_name("adai"), "adai");
+    }
+
+    #[test]
+    fn 拆逻辑名_只剥一次后缀() {
+        assert_eq!(split_route_name("adai"), ("adai", RouteRole::Chat));
+        assert_eq!(split_route_name("adai:refine"), ("adai", RouteRole::Refine));
+        // 带 `-` 的 agent 名不会被误判 —— 这正是用 `:` 不用 `-` 的理由
+        assert_eq!(split_route_name("my-agent"), ("my-agent", RouteRole::Chat));
+        assert_eq!(
+            split_route_name("my-agent:refine"),
+            ("my-agent", RouteRole::Refine)
+        );
+    }
+
+    // ── ⚠️⚠️ 这里开始是「不能坏」的判据 ──────────────────────
+
+    #[test]
+    fn 提炼永远_low_哪怕主_agent_配了_high() {
+        // 这是整个方案里最重要的一条。
+        //
+        // 事故档案 951：提炼的 effort 继承了主 agent ⇒ 180s 超时 + 卡死代谢队列。
+        // 那次是「复用同一个 client」造成的；router 化之后两个请求长得一样，
+        // 如果这里漏了，事故**原样复活**，而且隔着一层 router 更难查。
+        let t = table();
+        let r = t.resolve("adai:refine");
+
+        assert_eq!(r.model, "deepseek-v4-pro", "模型要继承主 agent");
+        assert_eq!(
+            r.effort,
+            Some(ModelEffort::Low),
+            "⚠️ effort 必须是 Low —— 主 agent 配的是 High，这里绝不能跟着"
+        );
+        assert_eq!(r.source, RouteSource::Refine);
+    }
+
+    #[test]
+    fn 提炼_low_跟主_agent_的每个档位都无关() {
+        // 穷举：主 agent 配任何档位（含不配），提炼都必须是 Low。
+        // 只测「high → low」不够 —— 漏掉的可能是某个特定分支。
+        for effort in [
+            None,
+            Some(ModelEffort::Minimal),
+            Some(ModelEffort::Low),
+            Some(ModelEffort::Medium),
+            Some(ModelEffort::High),
+            Some(ModelEffort::Xhigh),
+        ] {
+            let t = RouteTable::new("d");
+            t.set(
+                "a",
+                ModelPreset {
+                    model: "m".into(),
+                    effort,
+                },
+            );
+            assert_eq!(
+                t.resolve("a:refine").effort,
+                Some(ModelEffort::Low),
+                "主 agent 配 {effort:?} 时，提炼仍然必须是 Low"
+            );
+        }
+    }
+
+    #[test]
+    fn 主_agent_没配过_提炼仍然是_low() {
+        // 零配置路径：表是空的。提炼也不能因为「查不到配置」就变成不设 effort
+        // （不设 = 最重档 = 事故形状）。
+        let t = RouteTable::new("platform-default");
+        let r = t.resolve("never-configured:refine");
+
+        assert_eq!(r.model, "platform-default", "模型落回平台默认");
+        assert_eq!(r.effort, Some(ModelEffort::Low), "⚠️ effort 仍然是 Low");
+    }
+
+    #[test]
+    fn 平台默认_effort_永远不影响提炼() {
+        // 有人可能想「给平台设个默认 effort 省事」—— 那也不能波及提炼。
+        let t = RouteTable::new("d").with_default_effort(Some(ModelEffort::Xhigh));
+        assert_eq!(
+            t.resolve("x:refine").effort,
+            Some(ModelEffort::Low),
+            "default_effort 是 Xhigh，但提炼必须还是 Low"
+        );
+        // 对照：对话那条确实吃到了默认值（证明这个字段本身是活的）
+        assert_eq!(t.resolve("x").effort, Some(ModelEffort::Xhigh));
+    }
+
+    // ── 对话那条 ────────────────────────────────────────────
+
+    #[test]
+    fn 对话查表命中就用表里的() {
+        let r = table().resolve("adai");
+        assert_eq!(r.model, "deepseek-v4-pro");
+        assert_eq!(r.effort, Some(ModelEffort::High));
+        assert_eq!(r.source, RouteSource::Configured);
+    }
+
+    #[test]
+    fn 对话表里没配就落回平台默认_零配置也能跑() {
+        let r = table().resolve("whoever");
+        assert_eq!(r.model, "platform-default");
+        assert_eq!(r.effort, None);
+        assert_eq!(r.source, RouteSource::Default);
+    }
+
+    #[test]
+    fn effort_为_none_就是不带这个字段() {
+        let r = table().resolve("t1");
+        assert_eq!(r.effort, None, "None = 不传该字段，不是「传空串」");
+    }
+
+    // ── 整表替换 ────────────────────────────────────────────
+
+    #[test]
+    fn 整表替换_旧键消失() {
+        let t = table();
+        let mut new = HashMap::new();
+        new.insert(
+            "only".to_string(),
+            ModelPreset {
+                model: "m2".into(),
+                effort: None,
+            },
+        );
+        t.replace_all(new);
+
+        assert_eq!(t.resolve("adai").source, RouteSource::Default, "旧键该没了");
+        assert_eq!(t.resolve("only").model, "m2");
+    }
+
+    // ── effort 解析 ─────────────────────────────────────────
+
+    #[test]
+    fn effort_解析认大小写_但不认错词() {
+        assert_eq!(ModelEffort::parse("high"), Some(ModelEffort::High));
+        assert_eq!(ModelEffort::parse("HIGH"), Some(ModelEffort::High));
+        assert_eq!(ModelEffort::parse(" High "), Some(ModelEffort::High));
+
+        // ⚠️ 拼错要能报出来（返回 None 让调用方报错），不能悄悄当成「没设」
+        assert_eq!(ModelEffort::parse("hight"), None);
+        assert_eq!(ModelEffort::parse(""), None);
+    }
+
+    // ── 从 profile 搬表 ─────────────────────────────────────
+
+    fn prof(id: &str, model: Option<&str>) -> crate::AgentProfile {
+        crate::AgentProfile {
+            id: id.into(),
+            name: id.into(),
+            home: std::path::PathBuf::from(format!("/tmp/{id}")),
+            nickname: None,
+            joined: None,
+            personality: None,
+            avatar: None,
+            model: model.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn 搬表_只搬配过_model_的() {
+        let t = RouteTable::new("d");
+        let ps = vec![prof("adai", Some("deepseek-v4-pro")), prof("t1", None)];
+        let n = load_from_profiles(&t, &ps);
+
+        assert_eq!(n, 1, "只有 adai 配了 model");
+        assert_eq!(t.resolve("adai").model, "deepseek-v4-pro");
+        // 没配的那个不该进表 ⇒ 走 Default
+        assert_eq!(t.resolve("t1").source, RouteSource::Default);
+    }
+
+    #[test]
+    fn 搬表_被删掉的配置真的会消失() {
+        // ⚠️ 这条防的是「用户把 model 删了，但旧记录还留在表里」。
+        //    用 `set` 逐条搬就会出这个 bug —— 所以必须 `replace_all`。
+        let t = RouteTable::new("d");
+        load_from_profiles(&t, &[prof("adai", Some("m1"))]);
+        assert_eq!(t.resolve("adai").model, "m1");
+
+        // 用户把 model 删了
+        load_from_profiles(&t, &[prof("adai", None)]);
+        assert_eq!(
+            t.resolve("adai").source,
+            RouteSource::Default,
+            "⚠️ 配置删了之后必须落回默认，不能还留着 m1"
+        );
+    }
+
+    #[test]
+    fn 搬表之后_提炼仍然是_low() {
+        // 整条链走一遍：配了 model → 进表 → 提炼解析。
+        let t = RouteTable::new("d");
+        load_from_profiles(&t, &[prof("adai", Some("deepseek-v4-pro"))]);
+
+        let r = t.resolve("adai:refine");
+        assert_eq!(r.model, "deepseek-v4-pro", "继承主 agent 的模型");
+        assert_eq!(r.effort, Some(ModelEffort::Low), "⚠️ 仍然是 low");
+    }
+
+    #[test]
+    fn effort_字符串跟上游序列化一致() {
+        // 对不上就上游 400，而报错完全看不出是我们的锅。
+        assert_eq!(ModelEffort::Low.as_str(), "low");
+        assert_eq!(ModelEffort::High.as_str(), "high");
+        assert_eq!(ModelEffort::Xhigh.as_str(), "xhigh");
+    }
+}

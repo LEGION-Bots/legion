@@ -1871,6 +1871,17 @@ fn main() {
             let base = std::env::var("IDES_BASE_URL").unwrap_or_default();
             let key = std::env::var("IDES_API_KEY").unwrap_or_default();
 
+            // ⭐ **平台默认模型**（#548 第 2 步）。
+            //
+            // 它是「逻辑名查不到时用什么」的保底 —— 零配置也能跑就靠它。
+            // 值跟第 2 步之前那张 `.env` 里的一样（`IDES_MODEL`），
+            // 所以**不配任何逻辑名时行为完全不变**。
+            //
+            // ⚠️ 它**不是**「所有 agent 都用这个」—— 配了逻辑名的走配置，
+            //    这里只接住查不到的那些。
+            let default_model =
+                std::env::var("IDES_MODEL").unwrap_or_else(|_| "deepseek-flash".into());
+
             if base.trim().is_empty() || key.trim().is_empty() {
                 // ⚠️ **不静默降级成「不校验」** —— 那等于开一个无鉴权代理。
                 //    宁可整条 `/v1/*` 503，而且日志里说清楚缺什么。
@@ -1885,7 +1896,12 @@ fn main() {
                     eprintln!("[llm-router] curl 用的 token: {token}");
                 }
                 Some(std::sync::Arc::new(
-                    legion_core::local_server::llm_router::LlmUpstream::new(base, key, token),
+                    legion_core::local_server::llm_router::LlmUpstream::new(
+                        base,
+                        key,
+                        token,
+                        default_model,
+                    ),
                 ))
             }
         };
@@ -1897,6 +1913,31 @@ fn main() {
             Ok(()) => {
                 if let Some(srv) = legion_core::local_server::global() {
                     eprintln!("[server] http://127.0.0.1:{} （viewer 用）", srv.port);
+
+                    // ⭐ **把用户给每个 agent 配的模型装进路由表**（#548 第 2 步）。
+                    //
+                    // ⚠️ 这一步不做的话整条链是**断的**：`AgentProfile.model`
+                    //    躺在磁盘上，而 router 每请求查的是表 ——
+                    //    现象是「改了配置、重启、什么都没变」，且不报错。
+                    //
+                    // ⚠️ 读失败不当错误：老 profile 可能没有 legion.toml。
+                    //    拿不到 ⇒ 表是空的 ⇒ 所有逻辑名落回平台默认模型，
+                    //    也就是「第 2 步之前的行为」。**这是可用的降级，不是故障。**
+                    if let Some(routes) = srv.routes() {
+                        let r = legion_core::Roots::detect();
+                        match FsProfileStore::new(r.profiles()).list() {
+                            Ok(profiles) => {
+                                let n = legion_core::local_server::model_routes::load_from_profiles(
+                                    &routes, &profiles,
+                                );
+                                eprintln!("[llm-router] 装入了 {n} 个 agent 的模型配置");
+                            }
+                            Err(e) => {
+                                // ⚠️ 要说出来 —— 否则「配了 model 没生效」查不到原因
+                                eprintln!("[llm-router] ⚠️ 读 profile 列表失败，路由表为空：{e}");
+                            }
+                        }
+                    }
                 }
             }
             Err(e) => eprintln!("[server] 起不来：{e}"),

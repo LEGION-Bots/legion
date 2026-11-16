@@ -99,6 +99,23 @@ pub struct AgentSpec {
     /// ⚠️ 访问器见 [`Self::id`] / [`Self::home`] / [`Self::workspace`] ——
     /// 那三个是**只读转发**，不是第二份存储（单一事实源）。
     identity: AgentIdentity,
+    /// ⭐ **它用哪个模型** —— 逻辑名，不是真模型名（#548 第 2 步）。
+    ///
+    /// # ⚠️ 这里存的是 `adai` / `my-agent` 这种**逻辑名**，不是 `deepseek-flash`
+    ///
+    /// 真模型由内嵌 router 每请求现查（`local_server::model_routes`）。
+    /// 存真名的后果：改模型必须重建 agent ⇒ 回到「改完要重启」那个原始症状。
+    ///
+    /// # `None` 的含义
+    ///
+    /// **没单独配过** ⇒ 用 agent id 做逻辑名（= 它的「本名」）。
+    /// 不是「用平台默认模型」—— 那是 router 在**表里查不到**时才干的事。
+    /// 两者差别很实际：新 agent 建出来就有自己的 route 位置，
+    /// 等用户去填。
+    ///
+    /// ⚠️ 而**提炼的逻辑名是推导出来的**（`<本名>:refine`），不存这里 ——
+    /// 存一份就多一个可能不一致的事实源。
+    model: Option<String>,
     /// 内核的配置文件**路径**（legion 不读它，只递过去）
     pub config: PathBuf,
     /// ⭐ 属于它的工作台 —— **平台已经连好的那份**（见文件头「约定二」）
@@ -149,14 +166,33 @@ impl AgentSpec {
         workbenches: Vec<WorkbenchMount>,
         platform_tools: Vec<ToolDescriptor>,
         personality: Option<crate::domain::Personality>,
+        model: Option<String>,
     ) -> Self {
         Self {
             identity,
+            model,
             config,
             workbenches,
             platform_tools,
             personality,
         }
+    }
+
+    /// ⭐ **它用哪个模型** —— 逻辑名。
+    ///
+    /// `None` = 没单独配过。调用方拼逻辑名时用 [`Self::route_name`]，
+    /// **不要自己写 `model.unwrap_or(id)`** —— 那会把「没配」和
+    /// 「配了一个刚好跟 id 一样的名字」 搅成一件事。
+    pub fn model(&self) -> Option<&str> {
+        self.model.as_deref()
+    }
+
+    /// ⭐ **对话路由的逻辑名** —— 配过就用配的，没配用 agent id。
+    ///
+    /// ⚠️ 只给**对话**用。提炼的逻辑名是 `refine_route_name(self.route_name())`，
+    /// 由 `local_server::model_routes` 算，**不存**。
+    pub fn route_name(&self) -> &str {
+        self.model.as_deref().unwrap_or_else(|| self.id())
     }
 
     /// agent 标识（= profile 名 = 房间名）。**只读转发**，不是第二份存储。

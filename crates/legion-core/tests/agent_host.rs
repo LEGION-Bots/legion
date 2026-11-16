@@ -190,6 +190,8 @@ fn 一份规格() -> AgentSpec {
         // ⭐ 平台工具：真实用法就是拿内置工具集那一份（不用手写）
         PlatformToolset::legion_default().tools().to_vec(),
         None,
+        // ⚠️ #548 第 2 步：`model` —— `None` = 用 agent id 做逻辑名
+        None,
     )
 }
 

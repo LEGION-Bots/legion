@@ -179,6 +179,13 @@ struct LegionMeta {
     /// 不要回填一个默认头像 —— 那等于平台替它决定「你长什么样」。
     #[serde(skip_serializing_if = "Option::is_none", default)]
     avatar: Option<AvatarSpec>,
+    /// ⭐ **它用哪个模型** —— 逻辑名（#548 第 2 步）。
+    ///
+    /// ⚠️ 这是第一层（用户偏好，agent 能读）。**凭据在第二层**
+    /// （`~/.legion/secrets` 那侧，agent 碰不到）—— 混成一张表就是
+    /// 把 key 塞进 agent 能读的文件。
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    model: Option<String>,
 }
 
 impl ProfileStore for FsProfileStore {
@@ -219,8 +226,9 @@ impl ProfileStore for FsProfileStore {
             // ⭐ 昵称 / 个性来自 legion.toml（**没有这个文件就是老 profile**）
             let meta = self.read_meta(&path)?;
             let nickname = meta.as_ref().and_then(|m| m.nickname.clone());
-            // ⚠️ avatar 要在 personality 之前取 —— `meta` 下一行就被 move 掉了
+            // ⚠️ avatar / model 要在 personality 之前取 —— `meta` 下一行就被 move 掉了
             let avatar = meta.as_ref().and_then(|m| m.avatar.clone());
+            let model = meta.as_ref().and_then(|m| m.model.clone());
             let personality = meta.and_then(|m| m.personality);
 
             // ⭐ 入职日期 = 目录创建时间（**不写进 legion.toml** —— 一个事实只存一处）
@@ -235,6 +243,7 @@ impl ProfileStore for FsProfileStore {
                 nickname,
                 personality,
                 avatar,
+                model,
             });
         }
 
@@ -297,6 +306,9 @@ impl ProfileStore for FsProfileStore {
             personality,
             // ⭐ 新建时不设头像 —— 头像走 `update_avatar`，且**不编默认值**
             avatar: None,
+            // ⭐ 新建时不设模型 —— `None` ⇒ 用 agent id 做逻辑名。
+            //    **不编默认模型**：那是平台替它决定用什么（同头像的判据）。
+            model: None,
         };
 
         // 昵称必填 ⇒ 这个文件**一定写**（老 profile 没有它是历史包袱，新建的一律有）

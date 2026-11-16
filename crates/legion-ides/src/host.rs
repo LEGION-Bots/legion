@@ -1466,7 +1466,40 @@ fn build_llm(
     let creds = credentials
         .llm_credentials()
         .map_err(|e| HostError::Kernel(format!("拿不到 LLM 凭据: {e}")))?;
-    let (key, base) = (creds.api_key, creds.base_url);
+
+    // ⭐⭐ **优先指向本机 router**（#548 第 2 步）—— 这一跳把
+    //      `model` / `effort` 从「create 时烤死」变成「每请求现算」。
+    //
+    // ## 两个分支分别是什么时候
+    //
+    // | 分支 | 什么时候 | 结果 |
+    // |---|---|---|
+    // | `Some(ep)` | 真跑了 legion（server 已起来且配了 llm） | base/key 指向 `127.0.0.1:<port>/v1` + 虚拟 token |
+    // | `None` | 测试 / 单 crate 跑 | 退回直连上游（跟第 1 步之前一模一样） |
+    //
+    // ⚠️ 测试**故意**不走 router：那些测试验的是「agent 拼了什么请求」，
+    //    多一跳就变成验 router 了，而 router 自己有 `tests/llm_router.rs`。
+    //
+    // ## ⚠️ 为什么 `creds` 在上面就已经取过了（不是在这个分支里才取）
+    //
+    // 因为拿凭据有**副作用**：`DgcAccount::llm_credentials()` 会先刷新
+    // `access_token`，首次还会去申请 LLM 令牌。那是「这个账号能用 LLM」的
+    // 前置动作 —— 跳过它，新账号就会一直没令牌。
+    //
+    // 代价是多一次网络请求（拿到的 key 本次不用）。取舍：
+    // **保留副作用 > 省一次请求** —— 后者出问题时的现象是
+    // 「新账号永远说没凭据」，而且完全看不出为什么。
+    //
+    // ⚠️ 已知缺口：router 自己的上游 key 现在仍从 `.env` 读（`main.rs`），
+    //    不是从这里拿。生产环境的凭据来源要靠 #487 那轮统一。
+    let router_ep = legion_core::local_server::global().and_then(|s| s.llm_endpoint());
+    // ⚠️ 先存下来：后面拼 model 时还要用它判「给逻辑名还是真名」。
+    //    分两次调 `global()` 也行，但那样两次之间理论上可变（虽然实际不会）。
+    let via_router = router_ep.is_some();
+    let (base, key) = match router_ep {
+        Some(ep) => (ep.base_url, ep.api_key),
+        None => (creds.base_url, creds.api_key),
+    };
 
     // ⚠️ 模型是 **agent 级**选择，不是凭据（生命周期和归属都不同）。
     //    现在还没有 profile 承载它，先用平台默认（env）。
@@ -1508,7 +1541,30 @@ fn build_llm(
     //
     // ⚠️ 别再退回 `deepseek-chat` —— 它是「安静地少一个功能」，
     //    不是「便宜一点的等价选择」。
-    let model = std::env::var("IDES_MODEL").unwrap_or_else(|_| "deepseek-flash".into());
+    // ## ⭐⭐ 逻辑名（#548 第 2 步）
+    //
+    // 走 router 时这里装的是**逻辑名**（`adai` / `adai:refine`），
+    // 真模型由 router 每请求现查 —— 那才是「改配置下一轮就生效」。
+    //
+    // ⚠️ **不走 router 时必须用真模型名** —— 逻辑名发给上游就是 404，
+    //    而且报错是「model not found」，完全看不出是我们没改回去。
+    //    两个分支分开写，不靠「记得」。
+    let model = if via_router {
+        match role {
+            // ⚠️ 用 `route_name()` 不是 `id()` —— 用户可能给 agent 指定了
+            //    一个跟 id 不同的逻辑名（两个 agent 共用一条 route 之类）。
+            LlmRole::Chat => {
+                legion_core::local_server::model_routes::chat_route_name(spec.route_name())
+            }
+            LlmRole::Refine => {
+                legion_core::local_server::model_routes::refine_route_name(spec.route_name())
+            }
+        }
+    } else {
+        // ⚠️ 直连上游（测试 / 没起 server）—— 必须给真模型名。
+        //    这段跟第 2 步之前完全一样，别动。
+        std::env::var("IDES_MODEL").unwrap_or_else(|_| "deepseek-flash".into())
+    };
 
     let cfg = match role {
         // 对话：用平台/前端给的 effort（现在先不显式设 —— 见下面 ⚠️）。
@@ -1537,7 +1593,9 @@ fn build_llm(
     let client = ides_llm_chat::ChatClient::with_endpoint(key, base, cfg)
         .map_err(|e| HostError::Kernel(format!("建 LLM client 失败: {e}")))?;
 
-    let _ = spec; // TODO: 模型名将来从 profile 来（现在全用平台 env）
+    // ⚠️ 这行 `let _ = spec;` 已删 —— #548 第 2 步开始 `spec` 真的被用了
+    //    （`spec.id()` 拼逻辑名）。留着 `let _` 会让「spec 没用到」这个
+    //    信号失效：以后谁删了 model 那段，编译器不会提醒。
     Ok(Arc::new(client))
 }
 
