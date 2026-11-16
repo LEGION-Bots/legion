@@ -108,14 +108,22 @@ fn build_credential_source(
     use legion_ides::dgc_account::DgcAccount;
 
     let dgc = DgcAccount::from_env().map_err(|e| {
-        // ⚠️ 这条错误是**构建配置缺失**，不是用户操作问题 —— 报错要说清楚去哪修。
+        // ⚠️ 走到这里有两种可能，错误文案要能区分（用户分不清就是我们的错）：
         //
-        //    `DGC_BASE_URL` 目前**没有任何编译期注入点**（`option_env!` 全仓 0 处，
-        //    见 #486 评论里 rush 的核查），也没有 release workflow 可以填 secrets。
-        //    ⇒ 打 release 包之前必须先补上注入，否则产物一启动就停在这。
+        // | 可能 | 该谁修 |
+        // |---|---|
+        // | **构建配置缺失**（打 release 包时没注 `DGC_BASE_URL`） | 我们（CI / 打包脚本） |
+        // | **用户环境异常**（路径权限导致读不到） | 用户（但极少见） |
+        //
+        // 实际几乎总是前者：`DgcAccount::from_env()` 现在会**先**看运行期 env，
+        // 没才落到 `option_env!` 焊进二进制的那个值。两个都没有 ⇒ 包本身就打错了。
+        //
+        // ⇒ 文案必须说「这是构建配置缺失，不是你的操作问题」，否则用户会去
+        //    重装、重启、查网络 —— 而真正的修法在打包机上。
         format!(
             "legion 未配置 DGC 服务地址（{e}）。\n\
-             这是**构建配置缺失**，不是你的操作问题：release 包必须带 DGC_BASE_URL。"
+             这是**构建配置缺失**，不是你的操作问题：\n\
+             release 包必须在构建时注入 DGC_BASE_URL（见 dgc_account::resolve_base_url）。"
         )
     })?;
 
