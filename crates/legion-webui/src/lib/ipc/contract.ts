@@ -38,6 +38,7 @@ export type { AccountInfo };
  * | `network` | 网络不通 | 留在原页，给「重试」 |
  * | `not_signed_in` | 没登录 | 踢回登录页 |
  * | `misconfigured` | 我们没配好（`DGC_BASE_URL` 缺失） | ⚠️ **不该让用户看见** —— 是我们的锅，日志里说 |
+ * | `invalid_request` | ⚠️ **我们请求拼错了**（漏字段 / 渠道不认识） | ⚠️ **别给「重试」** —— 重试一百次也没用，报 bug |
  * | `unknown` | 说不清 | 显示文案，给「重试」 |
  *
  * ⇒ 定成**联合类型**、由 Rust 侧显式映射，不是让前端解析字符串。
@@ -52,6 +53,7 @@ export type AuthFailureReason =
   | "network"
   | "not_signed_in"
   | "misconfigured"
+  | "invalid_request"
   | "unknown";
 
 /**
@@ -78,16 +80,29 @@ export type AuthResult =
   | { ok: false; reason: AuthFailureReason; message: string };
 
 /**
- * 登录渠道。
+ * 登录**投递通道**。
  *
- * ⚠️ **`phone` 现在后端不支持**：`dgc_account.rs::request_code()` 里
- * `channel` 和路径都写死 `email`。前端两个 tab 都做好了，
- * 接真线时 `phone` 那条要等服务端先有接口（ten 那边）。
+ * # ⚠️ 值是 `"sms"` 不是 `"phone"`
  *
- * ⇒ 界面上「手机号」那个 tab **暂时 disable**，并在悬停说明「即将支持」。
- * 不要让它可点然后报一个 `bad_code` —— 那会让用户以为自己输错了。
+ * 「手机号」说的是**用户输入的东西是什么**，「sms」说的是**码怎么送到他手上**。
+ * 这个参数叫 `channel`，取值就该是通道名。
+ *
+ * 曾经有过一版方案：IPC 边界收 `"phone"`、Rust 侧翻译成 `"sms"`，
+ * 好让 UI 保留 `phone` 那个更自然的说法。**否掉了** —— 两个理由：
+ *
+ * 1. 造两层词汇 = 多一份要同步的事实源（这次改就踩过：
+ *    本文件和 `auth/state.svelte.ts` 各写了一份同名的 `AuthChannel`）；
+ * 2. 将来加「手机号 + 语音播报」，`phone` 这个值根本表达不了两件事，
+ *    前端照样得按 tab 映射一遍。
+ *
+ * ## ⚠️ 唯一一份定义
+ *
+ * `auth/state.svelte.ts` 要从这里 `import type`，**不许再抄一份**。
+ *
+ * 渠道由服务端决定支持哪些（`/v1/auth/email/code`、`/v1/auth/sms/code`），
+ * 不认识的渠道 Rust 侧回 `invalid_request`。
  */
-export type AuthChannel = "email" | "phone";
+export type AuthChannel = "email" | "sms";
 
 /**
  * Todo 的类型 —— 从 `lib/todo/model.ts` 转发（同 `AccountInfo` 的做法）。
@@ -1726,8 +1741,10 @@ export interface Commands {
    *
    * ⚠️ **阻塞 2-5 秒**（真发邮件）⇒ Rust 侧必须 `spawn_blocking`。
    *
-   * ⚠️ `channel: "phone"` 现在会返回 `ok: false, reason: "unknown"` ——
-   * 后端没有那条路。界面上该把这个 tab disable，别让它走到底。
+   * ⚠️ `channel` 是 `"email" | "sms"` —— **不是** `"phone"`（见 [`AuthChannel`]）。
+   *
+   * 认不出来的值回 `invalid_request`（不是 `bad_code`）：那是调用方 bug，
+   * 别让用户以为自己输错了号码。
    */
   authRequestCode: {
     args: { channel: AuthChannel; target: string };

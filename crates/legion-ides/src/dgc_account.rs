@@ -139,6 +139,12 @@ impl std::fmt::Display for LlmAuthIssue {
 pub enum DgcError {
     /// 没配 `DGC_BASE_URL`。
     NoBaseUrl,
+    /// 调用方给了一个我们不认识的登录渠道。
+    ///
+    /// ⚠️ 这是个**调用方 bug**，不是服务端问题 —— 所以它必须是独立变体，
+    /// 不能混进 `Status` / `Unknown`：混进去以后上层没法把它映射成
+    /// 「别让用户处置，报 bug」。
+    UnsupportedChannel(String),
     /// 没登录（没有 session 文件）。
     NotLoggedIn,
     /// 服务端明确拒绝（401/403，refresh 已失效 ⇒ 需要重新登录）。
@@ -157,8 +163,17 @@ impl std::fmt::Display for DgcError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NoBaseUrl => write!(f, "没配 {BASE_URL_ENV}"),
+            Self::UnsupportedChannel(c) => {
+                write!(f, "不支持的登录渠道：{c}（只有 email / sms）")
+            }
             Self::NotLoggedIn => write!(f, "未登录（没有 session 文件）"),
-            Self::Unauthorized(why) => write!(f, "登录态已失效：{why}"),
+            // ⚠️ 这里**不写「登录态已失效」** —— 那句话只在「带 token 的接口 401」时成立。
+            // 登录接口的 401 是「验证码错」，发码接口的 401 什么都不像。
+            // 写死一句语义，日志里就会出现 `BadCode ← 登录态已失效：验证码无效`
+            // 这种自相矛盾的输出，把排查的人引到错方向。
+            // ⇒ 只说发生了什么（谁拒绝的 + 服务端原话），**语义由调用点判定**
+            //   （见 `auth_cmds::reason_of(ctx, e)`）。
+            Self::Unauthorized(why) => write!(f, "服务端拒绝（401/403）：{why}"),
             Self::Status { code, body } => write!(f, "服务端返回 {code}：{body}"),
             Self::Net(why) => write!(f, "网络失败：{why}"),
             Self::BadResponse(why) => write!(f, "响应形状不对：{why}"),
@@ -270,6 +285,70 @@ impl DgcTransport for UreqTransport {
             .map_err(|e| DgcError::Net(e.to_string()))?;
 
         Ok(DgcResponse { status, body })
+    }
+}
+
+// ─────────────────────────────────────────────────────────────
+// 登录渠道
+// ─────────────────────────────────────────────────────────────
+
+/// 验证码走哪条投递通道。
+///
+/// ## ⚠️ 值是 `"sms"` 不是 `"phone"`
+///
+/// 「手机号」说的是**用户输入的东西是什么**，「sms」说的是**码怎么送到他手上**。
+/// 服务端的 `channel` 字段要的是后者，所以它叫 `sms`。
+///
+/// 曾经想过「IPC 边界收 `phone`、这里翻译成 `sms`」——**否掉了**：
+/// 参数名叫 `channel`，取值就该是通道名。造两层词汇只会多一份要同步的事实源，
+/// 而且将来加「手机号 + 语音播报」时，`phone` 这个值根本表达不了两件事。
+///
+/// ## ⚠️ 路径和 `channel` 字段出自同一条判据
+///
+/// 见 [`Self::code_path`]：服务端会校验两者一致（不一致回 400），
+/// 所以它们必须是同一处产出的两个视图，不能各写一份。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthChannel {
+    /// 邮箱验证码。
+    Email,
+    /// 短信验证码。
+    Sms,
+}
+
+impl AuthChannel {
+    /// 人读的名字 —— **只用于日志和探针输出，wire 上不传**。
+    ///
+    /// ⚠️ 别拿它去填请求体的 `channel` 字段：那个字段是冗余的，
+    /// 传了就得保证跟路径一致（见 [`DgcAccount::request_code`]）。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Email => "email",
+            Self::Sms => "sms",
+        }
+    }
+
+    /// 发码端点的路径 —— **这是渠道的唯一事实源**（请求体里不传 `channel`）。
+    ///
+    /// ⚠️ 穷尽 match 是刻意的：加新通道时编译器会逼你在这里填一个路径，
+    /// 而不是让 `_ => 默认` 悄悄把新通道发到旧端点上。
+    pub fn code_path(self) -> &'static str {
+        match self {
+            Self::Email => "/v1/auth/email/code",
+            Self::Sms => "/v1/auth/sms/code",
+        }
+    }
+
+    /// 从 IPC 传来的字符串解析。
+    ///
+    /// ⚠️ 不认识的渠道返回 `Err` 而不是默认成 `Email` ——
+    /// 默认会让「前端传了个我们没实现的值」悄悄变成「发了一封邮件」，
+    /// 用户等了半天的短信，实际上邮件躺在垃圾箱里。
+    pub fn parse(s: &str) -> DgcResult<Self> {
+        match s {
+            "email" => Ok(Self::Email),
+            "sms" => Ok(Self::Sms),
+            other => Err(DgcError::UnsupportedChannel(other.to_string())),
+        }
     }
 }
 
@@ -407,12 +486,25 @@ impl DgcAccount {
     /// ⚠️ 请求体是 `{channel, target}`，**不是** `{identifier}`——
     /// 这个字段名我按 `{identifier}` 写过一次，服务端回 422 说
     /// `body.channel: Field required`。契约的实际形状以 openapi 为准。
-    pub fn request_code(&self, identifier: &str) -> DgcResult<()> {
-        let body = serde_json::json!({
-            "channel": "email",
-            "target": identifier,
-        });
-        let resp = self.call("POST", "/v1/auth/email/code", Some(body), None)?;
+    ///
+    /// ## ⚠️⚠️ 请求体里**故意不传 `channel`** —— 渠道只由路径表达
+    ///
+    /// 这个字段是**冗余**的：`/v1/auth/email/code` 已经决定了渠道。
+    /// 既然冗余，传它就要付两笔账：
+    ///
+    /// 1. **每个客户端各维护一份 `tab → channel 值` 的映射**，映射一漂移就撞 400
+    ///    （服务端对「路径说 email、channel 说 sms」回 400，它把这当组合矛盾）；
+    /// 2. 多一个要同步的事实源 —— 改路径忘了改字段，**只在真机暴露**
+    ///    （假的传输层不会替我们校验一致性）。
+    ///
+    /// ⇒ **不传就没有第二份事实**，"矛盾" 从「靠校验拦住」变成「结构上写不出来」。
+    /// 这比传了再对一遍强，跟项目里「结构禁用 > 判断禁用」是同一条判据。
+    ///
+    /// 服务端已支持省略（`channel` 可选）；省略**不绕过校验**，
+    /// `target` 照样按路径对应的通道校验（`not-an-email` 仍是 422）。
+    pub fn request_code(&self, identifier: &str, channel: AuthChannel) -> DgcResult<()> {
+        let body = serde_json::json!({ "target": identifier });
+        let resp = self.call("POST", channel.code_path(), Some(body), None)?;
         expect_ok(&resp, "发验证码")?;
         Ok(())
     }
@@ -955,6 +1047,55 @@ mod tests {
     }
 
     // ── 登录 ────────────────────────────────────────────────
+
+    /// ⭐⭐ **渠道只由路径表达；请求体里不传 `channel`**。
+    ///
+    /// 两半都要钉住：
+    /// - 路径跟着渠道走（`/email/code` vs `/sms/code`）
+    /// - body **里没有** `channel` 键 —— 有的话就是又造了第二份事实，
+    ///   而假传输不会替我们校验它跟路径一致（服务端会回 400，但那要真机才发现）
+    #[test]
+    fn 发码只靠路径表达渠道_body_里不带_channel() {
+        for (channel, want_path) in [
+            (AuthChannel::Email, "/v1/auth/email/code"),
+            (AuthChannel::Sms, "/v1/auth/sms/code"),
+        ] {
+            let (acc, fake, _dir) = account(vec![(200, "{\"ok\":true,\"ttl\":300}".to_string())]);
+
+            acc.request_code("target-x", channel).unwrap();
+
+            let seen = fake.seen();
+            assert_eq!(seen.len(), 1);
+            assert!(
+                seen[0].path.ends_with(want_path),
+                "{channel:?} 应该打到 {want_path}，实际 {}",
+                seen[0].path
+            );
+            let sent: serde_json::Value =
+                serde_json::from_str(seen[0].body.as_ref().unwrap()).unwrap();
+            assert_eq!(sent["target"], "target-x");
+            assert!(
+                sent.get("channel").is_none(),
+                "body 里不该有 channel（渠道由路径表达）—— 实际：{sent}"
+            );
+        }
+    }
+
+    /// 不认识的渠道 —— **不发任何请求**就报错。
+    ///
+    /// ⚠️ 判据：默认成 `Email` 会让「前端传了个我们没实现的值」悄悄变成
+    /// 「发了一封邮件」，用户等的短信根本没发出（邮件躺在垃圾箱里）。
+    #[test]
+    fn 不认识的渠道不发请求() {
+        let e = AuthChannel::parse("phone").unwrap_err();
+        assert!(matches!(e, DgcError::UnsupportedChannel(ref c) if c == "phone"));
+        // 错误文案要说清「有哪些」—— 排障的人不用去翻代码
+        let msg = e.to_string();
+        assert!(
+            msg.contains("email") && msg.contains("sms"),
+            "文案不完整：{msg}"
+        );
+    }
 
     #[test]
     fn 登录成功会落盘_refresh_并且不落盘_access() {

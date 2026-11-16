@@ -1113,7 +1113,16 @@
                 <Settings />{t().nav.settings}
               </DropdownMenu.Item>
               <DropdownMenu.Separator />
-              <DropdownMenu.Item onclick={() => auth.signOut()}>
+              <DropdownMenu.Item
+                onclick={async () => {
+                  // ⚠️ 失败时界面不变（`Root` 不切走，因为会话还在磁盘上）。
+                  // 下拉菜单里没有放提示文案的位置 ⇒ 用户去「设置 → 账户」能看到那条内联错误
+                  //（同一个 `auth.error`）；控制台留一行给排障的人。
+                  if (!(await auth.signOut())) {
+                    console.error("[auth] 退出失败", auth.error);
+                  }
+                }}
+              >
                 <LogOut />{t().account.signOut}
               </DropdownMenu.Item>
             </DropdownMenu.Content>

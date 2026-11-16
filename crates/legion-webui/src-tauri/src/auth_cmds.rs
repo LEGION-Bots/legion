@@ -27,7 +27,7 @@
 
 use serde::Serialize;
 
-use legion_ides::dgc_account::{DgcAccount, DgcError};
+use legion_ides::dgc_account::{AuthChannel, DgcAccount, DgcError};
 
 // ─────────────────────────────────────────────────────────────
 // 传输形状 —— 对齐 `contract.ts` 的 `AuthResult` / `AuthFailureReason`
@@ -52,6 +52,22 @@ pub enum AuthFailureReason {
     NotSignedIn,
     /// 我们没配好（`DGC_BASE_URL` 缺失）—— **不该让用户看见原始文本**
     Misconfigured,
+    /// ⭐ **我们自己的请求拼错了**（漏字段 / 渠道不认识 / 组合矛盾）。
+    ///
+    /// ## ⚠️ 为什么它必须跟 `unknown` 分开
+    ///
+    /// 两者的**用户处置完全不同**：
+    ///
+    /// | | 用户该做什么 |
+    /// |---|---|
+    /// | `unknown` | 重试（可能是网络抖动 / 上游抽风） |
+    /// | `invalid_request` | **什么都别做** —— 重试一百次也一样，是我们的 bug |
+    ///
+    /// 混成一个 `unknown` ⇒ 界面给「重试」按钮 ⇒ 用户反复点，
+    /// 而后台什么都没发生（请求本身就不合法）。
+    ///
+    /// 服务端侧对应 422（pydantic 校验失败）和 400（字段组合矛盾）。
+    InvalidRequest,
     /// 说不清
     Unknown,
 }
@@ -144,7 +160,6 @@ fn reason_of(ctx: Context, e: &DgcError) -> AuthFailureReason {
     match e {
         // ⚠️ 顺序要紧：先判上下文，再判通用码
         DgcError::Unauthorized(_) if ctx == Context::Login => R::BadCode,
-        DgcError::Status { code: 422, .. } => R::BadCode,
         DgcError::Status { code: 429, .. } => R::RateLimited,
         // 发码接口不带 token ⇒ 它的 401 不是「登录态」问题，说不清就归 unknown
         DgcError::Unauthorized(_) if ctx == Context::RequestCode => R::Unknown,
@@ -152,6 +167,13 @@ fn reason_of(ctx: Context, e: &DgcError) -> AuthFailureReason {
         DgcError::Net(_) => R::Network,
         DgcError::NotLoggedIn => R::NotSignedIn,
         DgcError::NoBaseUrl => R::Misconfigured,
+        // ⭐ 我方请求拼错 —— 422（pydantic 校验失败）/ 400（组合矛盾）
+        //    ⚠️ 别映射成 `bad_code`：那会让用户去改一个根本没错的验证码
+        DgcError::Status { code: 422, .. } | DgcError::Status { code: 400, .. } => {
+            R::InvalidRequest
+        }
+        // 渠道不认识 —— 同样是调用方 bug
+        DgcError::UnsupportedChannel(_) => R::InvalidRequest,
         // `BadResponse` / `Session` / 其它状态码 —— 都不该由用户处置
         _ => R::Unknown,
     }
@@ -167,24 +189,6 @@ fn failure(ctx: Context, e: DgcError) -> AuthResult {
     let reason = reason_of(ctx, &e);
     eprintln!("[auth] {reason:?} ← {e}");
     fail(reason, e.to_string())
-}
-
-/// 渠道校验 —— **支持列表只在这一处**（别在命令里另写一遍 `== "email"`）。
-///
-/// 返回 `Some(失败结果)` = 这个渠道不支持，命令该原样返回它。
-///
-/// ## ⚠️ 不支持的渠道用 `unknown` **而不是** `bad_code`
-///
-/// `bad_code` 的语义是「验证码错了」⇒ 前端会标红输入框、让用户重输。
-/// 手机号渠道根本没开，用户重输一百遍也不会对 —— 那是把人引到错的方向。
-fn reject_unsupported_channel(channel: &str) -> Option<AuthResult> {
-    if channel == "email" {
-        return None;
-    }
-    Some(fail(
-        AuthFailureReason::Unknown,
-        format!("暂不支持的登录方式：{channel}（目前只有邮箱验证码）"),
-    ))
 }
 
 /// 登录态变了之后的收尾 —— **一处定义，登录和登出共用**。
@@ -262,22 +266,27 @@ pub fn auth_state() -> AuthState {
 
 /// ⭐ 发验证码（**阻塞 2-5 秒**，真发邮件）。
 ///
-/// ## ⚠️ `channel` 只支持 `email`
+/// ## ⚠️ `channel` 是 `"email" | "sms"`（**不是** `"phone"`）
 ///
-/// 后端 `DgcAccount::request_code` 的路径和渠道都写死 `email`（短信要等 ten 那边
-/// 出接口）。别的渠道返回 `unknown` **而不是** `bad_code` ——
+/// 参数名叫 channel，取值就该是**通道名**。「手机号」说的是用户输入的东西，
+/// 「sms」说的是码怎么送到他手上 —— 服务端要的是后者。
+///
+/// 认不出来的值 ⇒ `invalid_request`（**不是** `bad_code`）：
 /// 后者会让用户以为自己输错了号码，去反复改一个根本没问题的东西。
 #[tauri::command]
 pub async fn auth_request_code(channel: String, target: String) -> AuthResult {
     blocking(move || {
-        if let Some(r) = reject_unsupported_channel(&channel) {
-            return r;
-        }
+        // ⚠️ 解析放在构造 DgcAccount **之前** —— 渠道不认识是调用方 bug，
+        //    没必要为它去读 session 文件 / 查环境变量
+        let channel = match AuthChannel::parse(&channel) {
+            Ok(c) => c,
+            Err(e) => return failure(Context::RequestCode, e),
+        };
         let dgc = match DgcAccount::from_env() {
             Ok(d) => d,
             Err(e) => return failure(Context::RequestCode, e),
         };
-        match dgc.request_code(&target) {
+        match dgc.request_code(&target, channel) {
             Ok(()) => ok(),
             Err(e) => failure(Context::RequestCode, e),
         }
@@ -457,6 +466,32 @@ mod tests {
         }
         assert!(!auth_state().signed_in, "错码不该留下登录态");
         assert!(!session_path.exists(), "错码不该写 session 文件");
+        // ⚠️ 号码可用环境变量覆盖 —— **服务端对同一个号 60 秒限频**，
+        // 反复重跑会撞 429（那不是代码坏，是限频；顺带也验到了 429 → RateLimited 的映射）。
+        let phone = std::env::var("CET_E2E_PHONE").unwrap_or_else(|_| "13900139000".into());
+
+        // ①.8 **短信渠道也得真能发码**（#594 之后解锁的那条路）
+        //
+        // ⚠️ 这条验的是「渠道真的传到了服务端」：走的路径是 `/v1/auth/sms/code`，
+        // 不是 email 那条。服务端对「路径说 email、channel 说 sms」回 400，
+        // 所以这条过了就等于路径和字段都对上了。
+        let sms = tauri::async_runtime::block_on(auth_request_code("sms".into(), phone.clone()));
+        assert!(
+            matches!(sms, AuthResult::Ok(_)),
+            "短信发码失败（服务端 dev 环境应为 console sender，不真发）: {sms:?}"
+        );
+
+        // ⚠️ 不认识的渠道必须是 invalid_request —— 端到端再验一遍
+        let bad = tauri::async_runtime::block_on(auth_request_code("phone".into(), phone.clone()));
+        match &bad {
+            AuthResult::Fail(f) => assert_eq!(
+                f.reason,
+                AuthFailureReason::InvalidRequest,
+                "phone 是调用方 bug，不能报成 bad_code：{:?}",
+                f.reason
+            ),
+            AuthResult::Ok(_) => panic!("phone 居然发码成功了？"),
+        }
 
         // ② 登录
         let r = tauri::async_runtime::block_on(auth_login(identifier.clone(), code));
@@ -484,43 +519,89 @@ mod tests {
         assert!(!session_path.exists(), "登出后 session 文件还在");
     }
 
-    /// ⭐ **`phone` 渠道返回 `unknown`，绝不返回 `bad_code`**（契约 §③）。
+    /// ⭐ **不认识的渠道是 `invalid_request`，绝不是 `bad_code` 也不是 `unknown`**。
     ///
-    /// 判据：`bad_code` 会让前端标红输入框、提示「验证码不对」，
-    /// 而手机号渠道压根没开 —— 用户会去改一个没问题的号码。
+    /// | reason | 用户会怎么做 | 对不对 |
+    /// |---|---|---|
+    /// | `bad_code` | 去改验证码 | ❌ 码根本没错 |
+    /// | `unknown` | 点「重试」 | ❌ 重试一百次也没用，请求本身不合法 |
+    /// | `invalid_request` | 界面报 bug / 什么都不做 | ✅ |
     ///
-    /// ⚠️ 负向验证过：把它改成 `BadCode`，最后那段断言会红。
+    /// ⚠️ 负向验证过：把它映成 `Unknown`，最后那段断言会红。
     #[test]
-    fn 不支持的渠道是_unknown_不是_bad_code() {
-        assert!(
-            reject_unsupported_channel("email").is_none(),
-            "email 必须放行"
-        );
-
-        for ch in ["phone", "wechat", ""] {
-            let r = reject_unsupported_channel(ch).unwrap_or_else(|| panic!("{ch} 不该被放行"));
-            let v = serde_json::to_value(r).unwrap();
-            assert_eq!(v["ok"], serde_json::json!(false));
+    fn 不认识的渠道是_invalid_request() {
+        for ch in ["phone", "wechat", "", "EMAIL"] {
+            let e = AuthChannel::parse(ch).unwrap_err();
             assert_eq!(
-                v["reason"],
-                serde_json::json!("unknown"),
-                "{ch} 的原因必须是 unknown —— bad_code 会骗用户去改号码"
+                reason_of(Context::RequestCode, &e),
+                AuthFailureReason::InvalidRequest,
+                "{ch:?} 必须是 invalid_request —— 这是调用方 bug，不该让用户处置"
+            );
+        }
+        // 认识的两个必须放行
+        assert!(AuthChannel::parse("email").is_ok());
+        assert!(AuthChannel::parse("sms").is_ok());
+    }
+
+    /// ⭐ 渠道值映射到**路径和字段两处**，且必须一致。
+    ///
+    /// 服务端对「路径 /email/code 但 channel=sms」回 **400**（组合矛盾），
+    /// 所以这两个值只能同源。这条测试钉住它们没分叉。
+    #[test]
+    fn 渠道的路径和字段值必须一致() {
+        for (ch, value, path) in [
+            (AuthChannel::Email, "email", "/v1/auth/email/code"),
+            (AuthChannel::Sms, "sms", "/v1/auth/sms/code"),
+        ] {
+            assert_eq!(ch.as_str(), value);
+            assert_eq!(ch.code_path(), path);
+            // 路径里必须含字段值 —— 这是「两者同源」的可执行判据
+            assert!(
+                ch.code_path().contains(&format!("/{}/", ch.as_str())),
+                "{ch:?} 的路径 {:?} 里没有 {:?}",
+                ch.code_path(),
+                ch.as_str()
             );
         }
     }
 
-    /// 契约里那张映射表 —— 逐条钉住。
+    /// ⭐ **422 / 400 是「我方请求拼错」，不是「验证码错」**。
+    ///
+    /// 契约初稿写的是 `Status{422} → bad_code`（#587）。真机上那样会得到：
+    /// 客户端漏了个字段 → 用户被提示「验证码不对」→ 去改一个没错的验证码。
+    ///
+    /// ⚠️ 负向验证过：把 422 改回 `BadCode`，这条红。
+    #[test]
+    fn 我方请求拼错不能报成验证码错() {
+        for code in [422u16, 400] {
+            let e = DgcError::Status {
+                code,
+                body: String::new(),
+            };
+            for ctx in [Context::RequestCode, Context::Login, Context::Logout] {
+                assert_eq!(
+                    reason_of(ctx, &e),
+                    AuthFailureReason::InvalidRequest,
+                    "{code} 在 {ctx:?} 上应是 invalid_request（我方 bug），不能是 bad_code"
+                );
+            }
+        }
+    }
+
+    /// 契约里那张映射表 —— 逐条钉住（通用码部分，401 按调用点分叉见下条测试）。
     ///
     /// ⚠️ 负向验证过：把 `422` 改成 `Unknown`，这条会红。
     #[test]
     fn 错误映射表跟契约一致() {
         let cases = [
+            // ⚠️ 422 是 pydantic 校验失败 = **我方请求拼错**，不是「验证码错」
+            //    （契约初稿写 BadCode，真机联调后否掉 —— 见 `我方请求拼错不能报成验证码错`）
             (
                 DgcError::Status {
                     code: 422,
                     body: String::new(),
                 },
-                AuthFailureReason::BadCode,
+                AuthFailureReason::InvalidRequest,
             ),
             (
                 DgcError::Status {
