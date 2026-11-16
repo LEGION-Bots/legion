@@ -245,6 +245,53 @@ impl LegionMcpTool {
             .unwrap_or_else(legion_core::Roots::detect)
     }
 
+    /// ⭐⭐ **磁盘 → 内存对账**（#524）—— 读之前先让内存追上磁盘。
+    ///
+    /// # 为什么要抽成方法（而不是在 `action_list` 里内联）
+    ///
+    /// 需要它的**不止** `list`：
+    ///
+    /// | 动作 | 不调它的后果 |
+    /// |---|---|
+    /// | `list` | 看到旧值 —— #524 的原始症状 |
+    /// | `attach` | **判据 A2 红**：用户删掉 toml 的 `owner` 行，`attach` 仍按内存里的旧 owner 拒你 |
+    ///
+    /// 而 agent **完全可能不 `list` 就直接 `attach`**（它已经知道 id 了）。
+    /// 各写一份的话，早晚有一边忘了调 —— 症状是「改了配置，一半动作生效一半不生效」，
+    /// 比全都不生效更难查（跟 `to_toml` 漏写 `enabled` 是同一类：
+    /// 两处该说同一件事的代码，必然漂移）。
+    ///
+    /// # 为什么「失败不挡路」
+    ///
+    /// 对账失败 = 有配置文件解析不了。那时**内存里那份仍然可用**
+    /// （C1：解析失败保留旧值），只是这一次拿到的可能是旧的。
+    /// 为了「一个 toml 语法错」让 `list` / `attach` 整个失败，比拿到旧值更糟。
+    /// ⇒ 说清楚（日志），不静默，但不挡路。
+    ///
+    /// ⚠️ 只有**锁中毒**才返回 `Err` —— 那意味着某个持锁线程 panic 了，
+    /// 整个 manager 状态不可信，不该装作没事继续。
+    ///
+    /// ⚠️ `eprintln!` 在打包版看不见（stdout/stderr 都指向 /dev/null）——
+    /// 这是已知缺口（11-13 记过、11-15 又犯过），见 PR 的「没做的」。
+    fn sync_with_disk(&self) -> anyhow::Result<()> {
+        let roots = self.roots();
+        let mut m = self
+            .manager
+            .lock()
+            .map_err(|_| anyhow::anyhow!("MCP manager 锁中毒"))?;
+        let sync = legion_core::mcp::loader::sync_from_disk(&mut m, &roots);
+        if !sync.load.failed.is_empty() {
+            eprintln!(
+                "[legion] MCP 对账有 {} 个问题（下面看到的部分值可能是旧的）",
+                sync.load.failed.len()
+            );
+            for f in &sync.load.failed {
+                eprintln!("  {} -> {}", f.path.display(), f.reason);
+            }
+        }
+        Ok(())
+    }
+
     /// ⭐ 装上「attach 立即生效」的通道（issue #216）。
     ///
     /// ⚠️ **漏掉这一行 = attach 退回等下一个 turn**，而且**不报错**
@@ -296,44 +343,7 @@ impl LegionMcpTool {
             .map_err(|_| anyhow::anyhow!("MCP 注册表锁中毒"))?
             .servers_of(agent);
 
-        // ⭐⭐ **先跟磁盘对账**（#524，2026-11-15 真机踩出来的）
-        //
-        // # 为什么 agent 侧也得调（只靠界面不够）
-        //
-        // 上一版只把 `sync_from_disk` 接在界面的 `list_mcp_servers` 里，
-        // 而那个命令只在一处被调：`McpPanel` 的 `onMount`。于是：
-        //
-        // | 场景 | 结果 |
-        // |---|---|
-        // | 改完 toml，重新打开 MCP 面板 | ✅ 生效 |
-        // | 改完 toml，不碰面板 | ❌ 永远是旧值 |
-        // | 改完 toml，只切了个 tab（没重新挂载） | ❌ 旧值 |
-        //
-        // 而 agent 根本不经过界面 —— `legion_mcp list` 读的是同一个 manager。
-        // ⇒ **“改了不重启就生效”这个承诺对 agent 是假的**，而 agent 才是
-        //   最常读这份清单的那个（每轮 HUD 都靠它）。
-        //
-        // 真机现场（煊 2026-11-15 18:42）：把 `gitea.toml` 的 name 改回 `Gitea`，
-        // 界面没重挂载，`legion_mcp list` 仍报 `Gitea2`。
-        {
-            let roots = self.roots();
-            let mut m = self
-                .manager
-                .lock()
-                .map_err(|_| anyhow::anyhow!("MCP manager 锁中毒"))?;
-            let sync = legion_core::mcp::loader::sync_from_disk(&mut m, &roots);
-            // ⚠️ 对账失败**不该让 list 整个失败** —— 配置好坏照盘，
-            //    只是这一次拿到的可能是旧值。说清楚，不静默。
-            if !sync.load.failed.is_empty() {
-                eprintln!(
-                    "[legion] MCP 对账有 {} 个问题（下面看到的部分值可能是旧的）",
-                    sync.load.failed.len()
-                );
-                for f in &sync.load.failed {
-                    eprintln!("  {} -> {}", f.path.display(), f.reason);
-                }
-            }
-        }
+        self.sync_with_disk()?;
 
         let manager = self
             .manager
@@ -876,6 +886,25 @@ impl LegionMcpTool {
     fn action_attach(&self, args: &serde_json::Value) -> anyhow::Result<String> {
         let id = self.require_id(args)?;
         let agent = self.require_agent()?.to_string();
+
+        // ⭐⭐ **先跟磁盘对账**（#524 判据 A2，2026-11-16）
+        //
+        // # 为什么 attach 也得调（只修 list 只修了一半）
+        //
+        // issue #524 的 A2 原文：
+        //
+        // > 删掉公共 toml 的 `owner` 行 → **不重启**，`attach` 立刻能挂上
+        // > （抓「只修 list 漏 attach」）
+        //
+        // 不调的现场：`owner_of` 读的是**内存**里那份 config。
+        // 用户把 `owner = "ade"` 删了，盘上已经是公共的，
+        // 但下面 `mgr.owner_of(&id)` 仍报 `Some(Some("ade"))` ⇒ 拒你。
+        // ⇒ agent 只能先 `list` 一次「撞」出对账，才能 attach —— 而没有理由要求它这么做。
+        //
+        // ⚠️ 位置：必须在 `mgr.status(&id)` / `owner_of` / `start` **之前**。
+        // 对账可能 `register` 一个新配置或 `unregister` 一个旧的，
+        // 先读内存的话读的是对账**前**的那份。
+        self.sync_with_disk()?;
 
         // ⚠️ lazy start：没起就先起（这是 attach 的**兜底**，不是主路径）
         let started_now = {
