@@ -643,6 +643,41 @@ export const mockHandlers: MockHandlers = {
     return { account: MOCK_ACCOUNT };
   },
 
+  // ── 登录（#486 / #552）──
+  //
+  // ⚠️ 快通道的**唯一职责是让界面能跑起来**，不是模拟真后端。
+  //    所以这里一律成功、不发延时、不模拟失败 ——
+  //    理由同 `auth/state.svelte.ts` 头部那段：
+  //    「造一个假的 800ms loading 和假的『验证码错误』，会让 UI 为
+  //      **不存在的错误形态**做设计，而将来接真线时第一次真实报错仍然没被验过」。
+  //
+  // ⚠️ 但**成功之后的状态**必须对：`authState` 要跟 `authLogin` 联动，
+  //    否则「登录完刷新一下又变未登录」这种 bug 在快通道里复现不出来。
+
+  authState: async () => {
+    await maybeDelay();
+    return { signedIn: MOCK_SIGNED_IN, identifier: MOCK_SIGNED_IN ? MOCK_IDENTIFIER : null };
+  },
+
+  authRequestCode: async () => {
+    await maybeDelay();
+    return { ok: true };
+  },
+
+  authLogin: async (args) => {
+    await maybeDelay();
+    MOCK_SIGNED_IN = true;
+    MOCK_IDENTIFIER = args.identifier;
+    return { ok: true };
+  },
+
+  authLogout: async () => {
+    await maybeDelay();
+    MOCK_SIGNED_IN = false;
+    MOCK_IDENTIFIER = null;
+    return { ok: true };
+  },
+
   readCurrentDoc: async () => {
     await maybeDelay();
     if (!MOCK_CURRENT) return null;
@@ -1459,6 +1494,20 @@ const MOCK_ACCOUNT: import("../account/model").AccountInfo = (() => {
     deviceCount: 3,
   };
 })();
+
+/**
+ * 快通道的登录态 —— **故意是模块级可变的**。
+ *
+ * ⚠️ 为什么不写死 `false`：`authLogin` 成功之后 `authState` 必须能读到「已登录」，
+ *    否则「登录完刷新又变未登录」的 bug 在快通道里永远复现不出来。
+ *
+ * ⚠️ 为什么不用 sessionStorage：跟真后端对齐 —— 登录态是**设备级凭据**，
+ *    窗口关掉就该没有（`dgc_account.rs` 模块头那条判据）。
+ *    模块级变量随窗口生命周期，语义一致。
+ */
+let MOCK_SIGNED_IN = false;
+let MOCK_IDENTIFIER: string | null = null;
+
 
 let MOCK_CURRENT: import("./contract").ShowResult | null = null;
 
