@@ -202,17 +202,31 @@ impl LlmUpstream {
     ///
     /// 多出来的用 [`Self::with_provider`] 追加。**零配置的行为跟以前完全一样** ——
     /// 这是 #487 能安全上线的前提。
+    /// ## ⚠️⚠️ 第一个参数是 **provider_id**，不是可省的
+    ///
+    /// `providers.toml` 里那条 provider 叫 `magpie`，它就必须以 `magpie` 的身份
+    /// 进表。**不能固定用 [`DEFAULT_PROVIDER_ID`]** —— 否则：
+    ///
+    /// | 场景 | 结果 |
+    /// |---|---|
+    /// | 零配置（`provider: None`） | 碰巧能跑（两边都叫 dgc）|
+    /// | 用户配了 `provider = "magpie"` | **查不到 ⇒ 502** |
+    ///
+    /// ⇒ 「配了反而挂，不配反而能跑」—— 那是最难查的那种 bug。
+    /// （回归测试：`默认那条_provider_的_id_必须跟装配方给的一致`）
     pub fn new(
+        provider_id: impl Into<String>,
         base_url: impl Into<String>,
         api_key: impl Into<String>,
         token: impl Into<String>,
         default_model: impl Into<String>,
     ) -> Self {
         let base = strip_v1(base_url.into());
+        let provider_id = provider_id.into();
 
         let mut providers = std::collections::HashMap::new();
         providers.insert(
-            DEFAULT_PROVIDER_ID.to_string(),
+            provider_id.clone(),
             ProviderTarget {
                 base_url: base,
                 api_key: api_key.into(),
@@ -222,10 +236,10 @@ impl LlmUpstream {
         Self {
             providers: Arc::new(std::sync::RwLock::new(providers)),
             inbound_token: token.into(),
-            // ⚠️ default_provider 跟上面那个 key **必须是同一个常量** ——
-            //    写成两处字面量就是「同一份判据写两处」，必然漂。
+            // ⚠️ default_provider 跟上面那个 key **必须同一个值**（不是同一个常量）：
+            //    「表里装了哪条」和「查不到时落到哪条」是同一个答案，两处各写一遍必然漂。
             routes: Arc::new(super::model_routes::RouteTable::new(
-                DEFAULT_PROVIDER_ID,
+                provider_id,
                 default_model,
             )),
         }
@@ -702,7 +716,7 @@ mod tests {
     fn up(base: &str, key: &str, token: &str) -> LlmUpstream {
         // ⚠️ 第 4 个参数是平台默认模型。这些单测验的是「削 /v1」那类行为，
         //    跟模型解析无关 ⇒ 给一个固定的哨兵值即可（但**不能省**）。
-        LlmUpstream::new(base, key, token, "test-default-model")
+        LlmUpstream::new(DEFAULT_PROVIDER_ID, base, key, token, "test-default-model")
     }
 
     #[test]

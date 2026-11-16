@@ -153,6 +153,7 @@ fn router_server(upstream_port: u16) -> Server {
         // viewer 那半用不上，给个什么都不返回的 resolver
         assets: AssetSource::Embedded(Arc::new(|_: &str| None)),
         llm: Some(Arc::new(LlmUpstream::new(
+            DEFAULT_PROVIDER_ID,
             // ⚠️ 故意带 `/v1` —— 模拟真实的 `IDES_BASE_URL`，
             //    验「构造函数自动削掉」这条在**集成路径上**也成立
             format!("http://127.0.0.1:{upstream_port}/v1"),
@@ -347,6 +348,7 @@ fn half_configured_upstream_is_not_an_open_proxy() {
         assets: AssetSource::Embedded(Arc::new(|_: &str| None)),
         // ⚠️ token 是空串 —— 那就是「不校验」的意思，必须拒绝这条路
         llm: Some(Arc::new(LlmUpstream::new(
+            DEFAULT_PROVIDER_ID,
             "http://127.0.0.1:1",
             "sk-x",
             "",
@@ -704,6 +706,7 @@ fn different_providers_go_to_their_own_upstreams() {
     let (port_b, seen_b) = fake_upstream(|_, s| plain_response(s, "200 OK", "FROM-B"));
 
     let up = LlmUpstream::new(
+        DEFAULT_PROVIDER_ID,
         format!("http://127.0.0.1:{port_a}/v1"),
         "key-a",
         INBOUND_TOKEN,
@@ -832,6 +835,66 @@ fn unknown_provider_fails_loudly_instead_of_silently_using_default() {
         seen.lock().unwrap().len(),
         0,
         "回落默认的话这里会是 1 —— 那正是要防的"
+    );
+
+    srv.stop();
+}
+
+/// ⚠️⚠️ **回归测试**：默认那条 provider 的 id 必须跟 `providers.toml` 里的一致。
+///
+/// # 这条抓的是什么
+///
+/// `LlmUpstream::new()` 内部用 `DEFAULT_PROVIDER_ID`（`"dgc"`）作为表里的 key。
+/// 如果装配方传进来的是别的 provider（比如用户只配了 `magpie`、没登录 dgc），
+/// 表里就只有 `dgc → magpie 的上游` 这一条 ——
+///
+/// - 零配置（`provider: None`）**碰巧能跑**（因为两边都叫 "dgc"）
+/// - 但用户配 `provider = "magpie"` ⇒ **查不到 ⇒ 502**
+///
+/// ⇒ 「配了反而挂，不配反而能跑」是最难查的那种 bug。
+#[test]
+fn 默认那条_provider_的_id_必须跟装配方给的一致() {
+    let (port, _seen) = fake_upstream(|_, s| plain_response(s, "200 OK", FAKE_BODY));
+
+    // 模拟：用户只配了 magpie，没登录 dgc
+    // ⭐ 第一条 provider 叫什么，就得以什么身份进表 —— 这就是这个测试守的东西。
+    let up = LlmUpstream::new(
+        "magpie",
+        format!("http://127.0.0.1:{port}/v1"),
+        "key",
+        INBOUND_TOKEN,
+        DEFAULT_MODEL,
+    );
+    let srv = router_server_with(up);
+    let routes = srv.routes().expect("有表");
+
+    // 用户配了 provider = "magpie"
+    routes.set(
+        "adai",
+        ModelPreset {
+            provider_id: "magpie".into(),
+            model: "some-model".into(),
+            effort: None,
+        },
+    );
+
+    let res = post_completions(
+        &srv,
+        Some(INBOUND_TOKEN),
+        r#"{"model":"adai","messages":[]}"#,
+    );
+    let mut r = match res {
+        Ok(r) => r,
+        Err(e) => panic!("配了 magpie 却失败了 —— 说明上游表里没有 magpie：{e}"),
+    };
+    assert_eq!(r.status().as_u16(), 200);
+    let _ = r.body_mut().read_to_string();
+
+    // 零配置那条也该走同一个上游（default_provider 也得是 magpie）
+    assert_eq!(
+        routes.default_provider(),
+        "magpie",
+        "默认 provider 必须跟实际装上的那条一致，否则零配置也 502"
     );
 
     srv.stop();

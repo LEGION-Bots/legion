@@ -2070,7 +2070,11 @@ fn main() {
                         eprintln!("[llm-router] 默认上游 {} → {}", def.id, def.base_url);
                         eprintln!("[llm-router] curl 用的 token: {token}");
                     }
+                    // ⚠️ 第一个参数是 **provider_id**，必须传 `def.id` ——
+                    //    固定用 DEFAULT_PROVIDER_ID 的话，用户配了 `provider = "magpie"`
+                    //    会查不到上游 ⇒ 502（回归测试抓过这个）。
                     let mut up = legion_core::local_server::llm_router::LlmUpstream::new(
+                        def.id.clone(),
                         def.base_url.clone(),
                         def.api_key.clone(),
                         token,
