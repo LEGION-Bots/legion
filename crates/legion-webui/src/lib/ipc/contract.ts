@@ -1156,6 +1156,44 @@ export interface Commands {
     result: string;
   };
   /**
+   * ⭐ **构建模式原语**（issue #486 §5.2）—— 前端**不许自己判断** dev / release。
+   *
+   * ## ⚠️ 为什么前端不许自己判断
+   *
+   * 前端有两个**独立**开关，可以任意混搭：
+   *
+   * | 开关 | 谁给的 | 什么时候为真 |
+   * |---|---|---|
+   * | `import.meta.env.DEV` | vite | `npm run dev` |
+   * | `#[cfg(dev)]` | tauri-build | `tauri dev` / `tauri build --debug` |
+   *
+   * `npm run dev` + `tauri build --release` 不会报错，只会让 release 包里多出
+   * 一个「本地模式」入口 —— 点了要么报错，要么更糟：**界面上有个入口，
+   * 背后的能力根本不存在**。
+   *
+   * ⇒ 只能问这里。Rust 侧跟 `build_credential_source` 用**同一个** `cfg!(dev)`，
+   * 所以两边不可能持反。
+   *
+   * ## 当前用途
+   *
+   * `main.ts` 判「登录门要不要给逃生阀」——
+   * **release 构建里 `?skip-login=1` 无效**（结构上不允许跳过登录）。
+   */
+  buildInfo: {
+    args: Record<string, never>;
+    result: {
+      /** `"dev"` / `"release"` */
+      profile: string;
+      /**
+       * 同一个事实的布尔形式。
+       *
+       * ⚠️ 跟 `profile` 是**同一个事实的两种写法**（必一致），不是两个独立开关。
+       */
+      isDev: boolean;
+      version: string;
+    };
+  };
+  /**
    * ⭐ **平台信息原语**（issue #2）—— 「壳开原语」的模板。
    *
    * 壳只回答「平台是什么」，**报不报、报哪个字段由前端决定**
