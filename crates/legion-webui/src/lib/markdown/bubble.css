@@ -747,6 +747,45 @@
   font-size: var(--fs-label);
 }
 
+/**
+ * 卡片头的图标本体（#568，从 emoji / 文本符号换成 lucide）。
+ *
+ * ⚠️ `1em` 而不是写死 px —— 图标要**跟着文字走**。
+ *    以前用 emoji 时做不到这件事（emoji 是字形，字号由字体决定），
+ *    那正是换掉它的原因之一。
+ *
+ * ⚠️ `display: block` 是必须的 —— `inline` 的 svg 底下会多出
+ *    几个 px 的基线缝隙，整个 header 高度会莫名变高。
+ */
+.lg-figure-caret svg,
+.lg-figure-icon svg,
+.lg-figure-full svg {
+  display: block;
+  width: 1em;
+  height: 1em;
+}
+
+/**
+ * 展开态：箭头从「朝右」转到「朝下」。
+ *
+ * ⚠️ 状态只有 `[data-expanded]` 一个来源（JS 设、CSS 读），
+ *    **不在 JS 里换 innerHTML** —— 那样箭头和展开态就是两处真相，
+ *    迟早出现「箭头朝下但内容收着」。
+ */
+.lg-figure-caret svg {
+  transition: transform 0.15s ease;
+}
+
+.lg-figure-head[data-expanded="true"] .lg-figure-caret svg {
+  transform: rotate(90deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lg-figure-caret svg {
+    transition: none;
+  }
+}
+
 .lg-figure-icon {
   flex: 0 0 auto;
   line-height: 1;
@@ -773,6 +812,10 @@
 
 .lg-figure-full {
   flex: 0 0 auto;
+  /** 图标 + 文字要在一行里对齐 */
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
   font-family: inherit;
   font-size: var(--fs-label);
   line-height: 1.4;
@@ -949,6 +992,42 @@
    * （它给 `<svg>` 设了 `overflow="visible"`），裁掉就少一块。
    */
   overflow: visible;
+}
+
+/**
+ * ⭐ **智能 fit**（#568，煊 2026-11-16 定的「C 策略」）。
+ *
+ * 只有 JS 里 `shouldContainFit()` 判定「值得」时才打这个属性 ——
+ * 下面这条规则**不参与判断**，它只负责把那个决定的视觉实现出来。
+ *
+ * ## 它解决什么
+ *
+ * 宽 fit 后高度超过 500px、但**多出来的不多**的图：以前从顶部裁掉，
+ * 用户得点全屏才能看全。现在整图缩进框内。
+ *
+ * ## 为什么不是无条件生效（历史上踩过）
+ *
+ * 2026-11-14 试过无条件 `max-height`，纵向长图（262×1140）被压成
+ * **69×300**，缩放剩 26%，字根本看不清。
+ * 所以这条规则的存亡完全取决于 `shouldContainFit()` 那三道门。
+ *
+ * ## 三个值的来源
+ *
+ * · `width/height: auto` —— 让浏览器按 `viewBox` 比例算，不手算
+ * · `max-width: 100%` —— 别比容器还宽
+ * · `--figure-fit-h` —— **JS 量出来的内容可用高**（已扣 padding）。
+ *   不能用 `100%`：父级只有 `max-height` 没有确定 `height`，
+ *   百分比解析不了 —— 这个坑 2026-11-14 踩过一次（见上方注释）。
+ *
+ * ⚠️ `margin: 0 auto` 是**必须的** —— contain 后图通常比容器窄，
+ *    不居中就是贴左，右侧一大片空。
+ */
+.lg-figure-body[data-fit="contain"] > svg {
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: var(--figure-fit-h);
+  margin: 0 auto;
 }
 
 .lg-figure-fallback {

@@ -1,5 +1,11 @@
 import { describe, it, expect } from "vitest";
-import { isDangerousAttr, DANGEROUS_TAGS } from "./mermaid-figure";
+import {
+  isDangerousAttr,
+  DANGEROUS_TAGS,
+  shouldContainFit,
+  SMART_FIT_MIN_SCALE,
+  SMART_FIT_MIN_RATIO,
+} from "./mermaid-figure";
 
 /**
  * 图解的内联方案——安全判据。
@@ -90,5 +96,69 @@ describe("DANGEROUS_TAGS —— 哪些整个标签都删", () => {
     for (const t of ["svg", "g", "path", "text", "marker", "defs", "rect", "style"]) {
       expect(DANGEROUS_TAGS as readonly string[]).not.toContain(t);
     }
+  });
+});
+
+/**
+ * 智能 fit（#568）—— 「差一点点就装下」的图才改成 contain。
+ *
+ * ## ⚠️ 为什么这组测试不能省
+ *
+ * 这个判据直接决定了「用户看到的是整图还是裁切」。判错的两种后果都很实：
+ *
+ * | 判错方向 | 后果 |
+ * |---|---|
+ * | 太宽（该裁却 contain） | 纵向长图被压成 26%，字看不清（2026-11-14 实控过）|
+ * | 太严（该 contain 却裁） | 只超几十 px 的图白丢一半内容 |
+ *
+ * ## 基准尺寸
+ *
+ * `343 × 484` 不是拍的：卡片内宽 429（`mermaid-figure.ts` 注释里的实测值）
+ * × `bubble.css` 里 svg 的 `width: 80%` = 343；`body` 的 `max-height` 500
+ * 减去上下 padding 16 = 484。
+ */
+describe("shouldContainFit —— 智能 fit 只在「差一点点」时生效", () => {
+  const AVAIL_W = 343;
+  const AVAIL_H = 484;
+
+  it("⭐ 宽 fit 本来就完整的图，一个像素都不该动", () => {
+    // 宽扁流程图 / xychart / 饼图 —— 三张真实典型图
+    expect(shouldContainFit(1012, 189, AVAIL_W, AVAIL_H)).toBe(false);
+    expect(shouldContainFit(700, 500, AVAIL_W, AVAIL_H)).toBe(false);
+    expect(shouldContainFit(610, 450, AVAIL_W, AVAIL_H)).toBe(false);
+  });
+
+  it("⭐ 只超一点的图 ⇒ contain（这是 C 策略唯一要救的场景）", () => {
+    // 400×650：宽 fit 后 557（超 73px），contain 缩到 74%，相对 0.87
+    expect(shouldContainFit(400, 650, AVAIL_W, AVAIL_H)).toBe(true);
+    // 400×570：宽 fit 后 489（只超 5px），几乎不缩就能装下
+    expect(shouldContainFit(400, 570, AVAIL_W, AVAIL_H)).toBe(true);
+  });
+
+  it("⭐ 纵向长图 ⇒ 缩太狠，维持裁切（不许为了完整牺牲可读性）", () => {
+    // 360×1263 contain 后只剩 38% —— 字约 5.7px
+    expect(shouldContainFit(360, 1263, AVAIL_W, AVAIL_H)).toBe(false);
+    // 262×1140 —— 就是 2026-11-14 被压成 26% 的那张
+    expect(shouldContainFit(262, 1140, AVAIL_W, AVAIL_H)).toBe(false);
+  });
+
+  it("边界：宽 fit 后恰好等于可用高，算「本来就完整」", () => {
+    // 343×484 宽 fit 后正好 484
+    expect(shouldContainFit(343, 484, AVAIL_W, AVAIL_H)).toBe(false);
+    // 亚像素取整也得吃（跟 `updateClipped` 里那个 `+1` 同一判据）
+    expect(shouldContainFit(343, 484.5, AVAIL_W, AVAIL_H)).toBe(false);
+  });
+
+  it("非法输入一律 false —— 不许因为算不出就瞎 contain", () => {
+    expect(shouldContainFit(0, 0, AVAIL_W, AVAIL_H)).toBe(false);
+    expect(shouldContainFit(400, 650, 0, AVAIL_H)).toBe(false);
+    expect(shouldContainFit(400, 650, AVAIL_W, 0)).toBe(false);
+    expect(shouldContainFit(Number.NaN, 650, AVAIL_W, AVAIL_H)).toBe(false);
+    expect(shouldContainFit(400, Number.POSITIVE_INFINITY, AVAIL_W, AVAIL_H)).toBe(false);
+  });
+
+  it("两个阈值就是判据本身，钉住——改它得先改这条测试", () => {
+    expect(SMART_FIT_MIN_SCALE).toBe(0.6);
+    expect(SMART_FIT_MIN_RATIO).toBe(0.8);
   });
 });

@@ -57,6 +57,7 @@
 
 import { MERMAID_MARK } from "./render-bubble";
 import { openLightbox } from "$lib/ui/lightbox";
+import { ICON_CHEVRON, ICON_DIAGRAM, ICON_FULLSCREEN } from "$lib/ui/icons";
 
 /**
  * 卡片展开后的高度上限（**超出就裁掉**，靠「↗ 全屏」看全）。
@@ -91,6 +92,79 @@ import { openLightbox } from "$lib/ui/lightbox";
  *    一条消息无限撑高（会把上下文挤出屏幕）。
  */
 const FIGURE_HEIGHT = 500;
+
+/* ══════════════════════════════════════════════════════════════
+   智能 fit：只救「差一点点」的（煊 2026-11-16 定的「C 策略」）
+   ══════════════════════════════════════════════════════════════ */
+
+/**
+ * contain 后的**绝对**缩放比不得低于这个值。
+ *
+ * 判据用字高：mermaid 基础字号 15px，`15 × 0.6 = 9px` —— 低于 9px 就
+ * 不是「小」，是「读不动」。
+ *
+ * ⚠️ 这个数不是拍的：2026-11-14 无条件 contain 那次，纵向图被压到 **26%**
+ *    （字约 3.9px），煊的原话是「字根本看不清」。那次的结论不是
+ *    「contain 不行」，是「拿 contain 去救本来救不了的图不行」。
+ */
+export const SMART_FIT_MIN_SCALE = 0.6;
+
+/**
+ * contain 之后相对「宽 fit」的缩放比不得低于这个值 —— 即**只允许多缩 20%**。
+ *
+ * 为什么需要这条（绝对缩放比不够）：
+ *
+ * | 图 | 宽fit后高 | contain 缩放 | 判断 |
+ * |---|---|---|---|
+ * | 400×650 | 557 | 77% | 缩 23% 换「整图完整」—— 值 |
+ * | 360×1263 | 1204 | 40% | 缩 58% 换「整图完整」—— 不值，不如裁 |
+ *
+ * 两条同时成立才是「差一点点」。单看绝对缩放比的话，一张本来就很小的
+ * 图（比如 200×600）宽 fit 已经放大过，contain 再压回来反而更难看。
+ */
+export const SMART_FIT_MIN_RATIO = 0.8;
+
+/**
+ * 这张图该不该从「宽 fit + 裁切」改成「contain 整图缩进去」？
+ *
+ * ## 输入
+ *
+ * · `w` / `h` —— SVG 的 `viewBox` 宽高（mermaid 算的，不是像素）
+ * · `availW` / `availH` —— **真实可用**宽高（已扣掉容器的 padding）
+ *
+ * ## 为什么抽成纯函数
+ *
+ * 它是整条策略里唯一的判断，而判断是最该被测试钉住的东西。
+ * 抽出来之后 `shouldContainFit(...)` 不用 DOM 就能测边界
+ * —— 跟 PR #559 把 `plainTextOnlyTransform` 从 `$remark` 里抽出来同一个道理：
+ * **拿 DOM 当被测对象的测试会把「断言」变成「集成」。**
+ *
+ * ## 三道门，任一不过就维持现状（裁切）
+ *
+ * 1. 宽 fit 后本来就不超 ⇒ 不关这事
+ * 2. contain 后字太小 ⇒ 不装
+ * 3. 为了完整要多缩太多 ⇒ 不装
+ */
+export function shouldContainFit(
+  w: number,
+  h: number,
+  availW: number,
+  availH: number,
+): boolean {
+  if (!(w > 0) || !(h > 0) || !(availW > 0) || !(availH > 0)) return false;
+
+  /** `+1` 是容忍亚像素取整 —— 跟 `updateClipped()` 里那个 `+1` 同一判据 */
+  const widthFitHeight = (availW * h) / w;
+  if (widthFitHeight <= availH + 1) return false;
+
+  const containScale = Math.min(availW / w, availH / h);
+  if (containScale < SMART_FIT_MIN_SCALE) return false;
+
+  const widthFitScale = availW / w;
+  if (containScale / widthFitScale < SMART_FIT_MIN_RATIO) return false;
+
+  return true;
+}
 
 /**
  * 大图 dialog 里，图**最多放大到原始尺寸的几倍**（2026-11-14）。
@@ -1399,13 +1473,23 @@ function createFigureCard(
     head.setAttribute("aria-expanded", String(state.expanded));
   }
 
+  /**
+   * 折叠箭头 —— lucide `chevron-right`，展开态用 CSS 旋转成朝下。
+   *
+   * ⚠️ 以前是 `▾` / `▸` 两个字符（2026-11-16 换的）。
+   *    符号的问题是它不跟 `currentColor`，想让它变淡就得换字符，
+   *    而且 `▸` 在小字号下跟周围文字对不齐。
+   *
+   * ⚠️ **不用跟着 `setExpanded` 换 innerHTML** —— 旋转是纯 CSS
+   *    （`[data-expanded="true"] .lg-figure-caret svg`），状态只有一个来源。
+   */
   const caret = document.createElement("span");
   caret.className = "lg-figure-caret";
-  caret.textContent = state.expanded ? "▾" : "▸";
+  caret.innerHTML = ICON_CHEVRON;
 
   const icon = document.createElement("span");
   icon.className = "lg-figure-icon";
-  icon.textContent = "📊";
+  icon.innerHTML = ICON_DIAGRAM;
 
   const label = document.createElement("span");
   label.className = "lg-figure-label";
@@ -1421,10 +1505,24 @@ function createFigureCard(
   const fullBtn = document.createElement("button");
   fullBtn.type = "button";
   fullBtn.className = "lg-figure-full";
-  fullBtn.textContent = `↗ ${labels.fullScreen}`;
+  /**
+   * 图标 + 文字。
+   *
+   * ⚠️ **文字不能省**（以前是 `↗ 全屏`）：
+   *    这是个真按钮，光一个四角图标没人知道点下去是「放大」还是「新窗口」。
+   *    图标负责「一眼认出」，文字负责「一眼看懂」。
+   */
+  fullBtn.innerHTML = `${ICON_FULLSCREEN}<span>${labels.fullScreen}</span>`;
   fullBtn.hidden = !state.expanded;
 
   head.append(caret, icon, label, kind, grow, fullBtn);
+  /**
+   * 展开态放 **data 属性**上，CSS 据此旋转箭头。
+   *
+   * ⚠️ 不靠 `aria-expanded` 兼职：它只在 collapse 模式存在（expanded 模式下
+   *    header 不可点，没有那个语义），拿它做样式选择器会让两种模式表现不一致。
+   */
+  head.dataset.expanded = String(state.expanded);
 
   /* ── body ── */
   const body = document.createElement("div");
@@ -1469,11 +1567,55 @@ function createFigureCard(
    *    padding / border 都会影响，直接量容器自己最可靠。
    *    `+1` 是容忍亚像素取整误差。
    */
+  /**
+   * 智能 fit 的 DOM 半边 —— 量真实尺寸，判断交给 `shouldContainFit()`。
+   *
+   * ⚠️ **必须先清属性再量**：展开/收起会反复调这里，残留上一次的
+   *    `data-fit="contain"` 会让「本来完整的图」量出被压窄的宽度 ——
+   *    判断就会基于一个已经变过的尺寸，而且越调越窄。
+   *    删掉属性后读 `clientWidth` 会强制 layout flush，拿到的是复位后的真值。
+   */
+  const applySmartFit = () => {
+    body.removeAttribute("data-fit");
+    body.style.removeProperty("--figure-fit-h");
+
+    const svgEl = body.querySelector("svg");
+    if (!svgEl) return;
+
+    const vb = svgEl.getAttribute("viewBox");
+    const nums = vb ? vb.trim().split(/[\s,]+/).map(Number) : [];
+    if (nums.length !== 4) return;
+
+    /**
+     * ⚠️ 要扣掉 padding 才是**内容可用高** —— `clientHeight` 含 padding。
+     *
+     * 不扣的话 contain 之后会正好超出 padding 那一截，
+     * 然后又被下面的 `scrollHeight` 判成「溢出」，白做一回。
+     */
+    const cs = getComputedStyle(body);
+    const padY =
+      (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
+
+    const availW = svgEl.clientWidth;
+    const availH = body.clientHeight - padY;
+
+    if (!shouldContainFit(nums[2], nums[3], availW, availH)) return;
+
+    body.style.setProperty("--figure-fit-h", `${availH}px`);
+    body.setAttribute("data-fit", "contain");
+  };
+
   const updateClipped = () => {
     if (body.hidden) return;
     // 下一帧再量 —— 布局还没完成时 scrollHeight 可能不准
     requestAnimationFrame(() => {
       if (body.hidden) return;
+      /*
+       * ① 先决定要不要 contain —— 它会改变尺寸，必须排在溢出判断之前。
+       *    （同一帧内改完再读 scrollHeight 会强制 layout flush，拿得到新值）
+       */
+      applySmartFit();
+      /* ② 再判溢出 —— contain 生效后这一步应该得到「不溢出」 */
       const clipped = body.scrollHeight > body.clientHeight + 1;
       if (clipped) body.setAttribute("data-clipped", "");
       else body.removeAttribute("data-clipped");
@@ -1548,7 +1690,7 @@ function createFigureCard(
   const setExpanded = (next: boolean) => {
     state.expanded = next;
     body.hidden = !next;
-    caret.textContent = next ? "▾" : "▸";
+    head.dataset.expanded = String(next);
     kind.textContent = next ? "" : labels.expandHint;
     fullBtn.hidden = !next;
     head.setAttribute("aria-expanded", String(next));
