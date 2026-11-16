@@ -60,9 +60,36 @@ use tauri::{AppHandle, Emitter};
 // （tauri 自己在 `tauri/src/lib.rs:360` 也用了 `#[cfg(dev)]` —— 属性位置可用，
 //   不是只能用在 `cfg!()` 宏里。）
 
-/// **dev**：从仓库根的 `.env` 读 —— 出门在外没有 dgc dev server 时的唯一活路。
+/// **dev**：两条路 —— `.env` 里有 `DGC_BASE_URL` 就走真账户，没有才是本地模式。
 ///
 /// ⚠️ 这个函数**只在 dev 编译**。release 产物里搜不到它，也就搜不到 `dotenvy`。
+///
+/// # ⭐ 两条路（issue #580）
+///
+/// | `.env` 里 | 装配成什么 | 干什么用 |
+/// |---|---|---|
+/// | 有 `DGC_BASE_URL` | `DgcAccount` | **dev 联调**：发码 / 登录真打到 dev server |
+/// | 没有 / 空串 | `FakeAccount` | **本地模式**：读 `IDES_*`，没 dev server 时的唯一活路 |
+///
+/// 「没有 dev server 也得能跑」是煊 2026-11-14 定的（#486 §三）⇒
+/// `DGC_BASE_URL` 是**可选开关**，不是必需配置，**缺了不许报错**。
+///
+/// ## ⚠️ 顺序不能反：`.env` 不会自己进进程环境
+///
+/// `DgcAccount::from_env()` 只读 `std::env::var`，**它自己不碰 `.env`**。
+/// `.env` → 进程环境的唯一通道是 `FakeAccount::from_file()` 里的
+/// `dotenvy::from_path`（`LOAD_ONCE` 保证只跑一次）。
+///
+/// 实测（2026-11-16）：`.env` 里写了 `DGC_BASE_URL`、不设环境变量，直接跑
+/// `cargo run -p legion-ides --example dgc_probe -- whoami` ⇒ 报「没配 DGC_BASE_URL」。
+/// 所以下面**必须先构造本地那份**（触发 dotenvy），再去判。
+///
+/// ## ⚠️ 那个「白建的 local」是故意的，别急着省掉
+///
+/// 看着像浪费，但它换来一条结构性质：**`FakeAccount` 仍是本 crate 唯一
+/// import `dotenvy` 的类型**。一旦把 dotenvy 加载抽成独立函数，别人就能在
+/// release 路径里调它 —— #486 的审计判据（「想审计生产会不会读 `.env`，
+/// 只看有没有人构造 `FakeAccount`」）当场就破了。**一条判据比一行代码贵。**
 #[cfg(dev)]
 fn build_credential_source(
     credentials_env: std::path::PathBuf,
@@ -80,9 +107,39 @@ fn build_credential_source(
             credentials_env.display()
         );
     }
-    Ok(Arc::new(legion_ides::FakeAccount::from_file(
-        &credentials_env,
-    )))
+
+    // ① ⚠️ **先**构造本地凭据源 —— 它顺带把 `.env` 注入进程环境。
+    //    顺序反了 ⇒ 下面读不到 `.env` 里的 `DGC_BASE_URL`（见本函数文档）。
+    let local = Arc::new(legion_ides::FakeAccount::from_file(&credentials_env));
+
+    // ② 配了 `DGC_BASE_URL` ⇒ 接真账户，dev 也能测登录
+    if let Some(base) = dev_dgc_base_url() {
+        eprintln!("[legion] 🔗 dev 连账户服务：{base}");
+        let dgc = legion_ides::dgc_account::DgcAccount::from_env().map_err(|e| {
+            format!("dev 里 DGC_BASE_URL 已配（{base}），但构造 DgcAccount 失败：{e}")
+        })?;
+        // ⚠️ **这里不判 `is_signed_in()`** —— 那是 release 的判据（#486）。
+        //    dev 第一次测登录时**必然**没登录，提前拦就永远走不到登录页。
+        //    没登录的表现交给 `llm_credentials()`：第一次发消息报 NotAvailable，
+        //    那个错误会自然把人推向登录页。
+        return Ok(Arc::new(dgc));
+    }
+
+    // ③ 没配 ⇒ 本地模式，原样。
+    Ok(local)
+}
+
+/// dev 里配的账户服务地址 —— **空串 / 纯空白算没配**。
+///
+/// `.env` 里写 `DGC_BASE_URL=`（复制模板忘了填）是常见事故；当成「配了一个空地址」
+/// 的话，ureq 会报一个跟真实原因完全无关的错。判据与 `dgc_account::resolve_base_url`
+/// 里的 `normalize_base_url` 同源（**别在这儿另写一套**）。
+#[cfg(dev)]
+fn dev_dgc_base_url() -> Option<String> {
+    std::env::var(legion_ides::dgc_account::BASE_URL_ENV)
+        .ok()
+        .map(|v| v.trim().trim_end_matches('/').to_string())
+        .filter(|v| !v.is_empty())
 }
 
 /// **release**：只有 dgc 一条路 —— 没登录就**构造失败**，不是静默降级。
