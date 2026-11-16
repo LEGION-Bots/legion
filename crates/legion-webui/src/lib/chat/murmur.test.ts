@@ -17,11 +17,11 @@ import { createMurmurStore } from "./murmur.svelte";
  * 跟 `chatStore.test.ts` 一个口径。
  */
 
-const delta = (agentId: string | undefined, text: string): AgentStreamEvent => ({
+const delta = (agentId: string | undefined, text: string, iter = 1): AgentStreamEvent => ({
   ...(agentId === undefined ? {} : { agentId }),
   type: "delta",
   turnId: "t1#1",
-  iter: 1,
+  iter,
   text,
 });
 
@@ -37,11 +37,11 @@ const turnStart = (agentId: string | undefined): AgentStreamEvent => ({
  * 2026-11-12 之前这个测试文件里没有它，因为旧实现**根本不看 iterStart**
  * （整轮一个 buffer）—— 而那正是那个 bug 的来源，见下面「跨 iter 不累积」那条。
  */
-const iterStart = (agentId: string | undefined): AgentStreamEvent => ({
+const iterStart = (agentId: string | undefined, iter = 2): AgentStreamEvent => ({
   ...(agentId === undefined ? {} : { agentId }),
   type: "iterStart",
   turnId: "t1#1",
-  iter: 2,
+  iter,
 });
 
 const done = (agentId: string | undefined): AgentStreamEvent => ({
@@ -57,11 +57,11 @@ const error = (agentId: string | undefined): AgentStreamEvent => ({
   detail: "boom",
 });
 
-const thinking = (agentId: string, text: string): AgentStreamEvent => ({
+const thinking = (agentId: string, text: string, iter = 1): AgentStreamEvent => ({
   agentId,
   type: "thinkingDelta",
   turnId: "t1#1",
-  iter: 1,
+  iter,
   text,
 });
 
@@ -152,12 +152,17 @@ describe("murmur · 最新一行", () => {
     expect(murmur.of("t1")?.text).toBe("上一句");
   });
 
-  it("thinkingDelta / toolCall **不进** murmur（只取正文）", () => {
+  it("有正文时 thinking **不覆盖**正文（正文优先）", () => {
     mockBus.emit("agent:stream", turnStart("t1"));
     mockBus.emit("agent:stream", delta("t1", "正文"));
     mockBus.emit("agent:stream", thinking("t1", "我在想……"));
-    mockBus.emit("agent:stream", toolCall("t1"));
     expect(murmur.of("t1")?.text).toBe("正文");
+  });
+
+  it("toolCall **不进** murmur（工具是流水账，不是「它在想什么」）", () => {
+    mockBus.emit("agent:stream", turnStart("t1"));
+    mockBus.emit("agent:stream", toolCall("t1"));
+    expect(murmur.of("t1")?.text).toBe("");
   });
 
   it("turnStart 清尾缓冲：新一轮从零算「最后一行」", () => {
@@ -338,5 +343,139 @@ describe("murmur · 回填（hydrate）", () => {
   it("回填 **不动红点** —— 「之前说过什么」和「有没有新消息没看」是两件事", () => {
     murmur.hydrate("t1", "上次说的");
     expect(murmur.of("t1")?.pending).toBe(false);
+  });
+});
+
+/**
+ * 思维链回退（issue #582）。
+ *
+ * 守的是「侧栏和聊天区折叠块取的是**同一句话**」这条纪律 ——
+ * 它原来只实现了正文那一个分支，而实测 **72% 的 iter 没有正文**。
+ *
+ * ⇒ 下面每一条都是那个 bug 的一个面：
+ * - 只有 thinking 的 iter 必须**也推进**（否则整轮不动）
+ * - 取**末句**不是开头（思维链开头永远是同一句「用户说…」，取开头等于永远不变）
+ * - 正文优先是**持续**的（先 thinking 后 delta 要压上来，反之不能被拉回去）
+ * - `iterStart` **两个 buffer 一起清**（只清一个会拼出一句不存在的话）
+ */
+describe("murmur · 思维链回退（issue #582）", () => {
+  let murmur: ReturnType<typeof createMurmurStore>;
+
+  beforeEach(async () => {
+    mockBus.clear();
+    murmur = createMurmurStore();
+    await murmur.connect();
+  });
+
+  afterEach(() => {
+    murmur.disconnect();
+    mockBus.clear();
+  });
+
+  it("⭐⭐ 只有 thinking 的 iter **也要推进** —— 这是那个 bug 的正身", () => {
+    mockBus.emit("agent:stream", turnStart("t1"));
+    mockBus.emit("agent:stream", iterStart("t1"));
+    // 一句正文都没有，全程只有思维链（实测 72% 的 iter 长这样）
+    mockBus.emit("agent:stream", thinking("t1", "用户问的是端口。"));
+    expect(murmur.of("t1")?.text).toBe("用户问的是端口。");
+
+    mockBus.emit("agent:stream", thinking("t1", "先看 status 拿端口。"));
+    expect(murmur.of("t1")?.text).toBe("先看 status 拿端口。");
+  });
+
+  it("取**末句**不是开头 —— 思维链开头永远是同一句", () => {
+    mockBus.emit("agent:stream", turnStart("t1"));
+    mockBus.emit("agent:stream", thinking("t1", "用户问的是端口。先查两处。"));
+    // 开头取的话永远停在「用户问的是端口」，一百跳都不变
+    expect(murmur.of("t1")?.text).toBe("先查两处。");
+  });
+
+  it("跨 delta 边界：只取**最后完整的那一句**", () => {
+    mockBus.emit("agent:stream", turnStart("t1"));
+    mockBus.emit("agent:stream", thinking("t1", "先看 status。"));
+    mockBus.emit("agent:stream", thinking("t1", "再对着本地配置比。"));
+    expect(murmur.of("t1")?.text).toBe("再对着本地配置比。");
+  });
+
+  it("同一 iter 内先 thinking 后 delta ⇒ **正文压上来**", () => {
+    mockBus.emit("agent:stream", turnStart("t1"));
+    mockBus.emit("agent:stream", iterStart("t1"));
+    mockBus.emit("agent:stream", thinking("t1", "先看两处。"));
+    expect(murmur.of("t1")?.text).toBe("先看两处。");
+
+    mockBus.emit("agent:stream", delta("t1", "两端不一致。"));
+    expect(murmur.of("t1")?.text).toBe("两端不一致。");
+  });
+
+  it("同一 iter 内先 delta 后 thinking ⇒ **正文不被拉回去**", () => {
+    mockBus.emit("agent:stream", turnStart("t1"));
+    mockBus.emit("agent:stream", delta("t1", "正文。"));
+    mockBus.emit("agent:stream", thinking("t1", "内部草稿。"));
+    expect(murmur.of("t1")?.text).toBe("正文。");
+  });
+
+  it("⭐ iterStart **两个 buffer 一起清** —— 新 iter 不会拼上上一跳的末句", () => {
+    mockBus.emit("agent:stream", turnStart("t1"));
+    mockBus.emit("agent:stream", iterStart("t1", 1));
+    mockBus.emit("agent:stream", thinking("t1", "上一跳的末句。"));
+
+    mockBus.emit("agent:stream", iterStart("t1", 2));
+    mockBus.emit("agent:stream", thinking("t1", "新一跳", 2));
+
+    const got = murmur.of("t1")?.text ?? "";
+    expect(got).toBe("新一跳");
+    // ⚠️ 只清 iterBuf 不清 thinkBuf 的话，这里会是「上一跳的末句。新一跳」
+    expect(got).not.toContain("上一跳的末句");
+  });
+
+  it("新 iter 的第一段 thinking 还没来 ⇒ **保留上一句**（不闪白，跟正文同口径）", () => {
+    mockBus.emit("agent:stream", turnStart("t1"));
+    mockBus.emit("agent:stream", iterStart("t1", 1));
+    mockBus.emit("agent:stream", thinking("t1", "上一跳。"));
+    mockBus.emit("agent:stream", iterStart("t1", 2));
+    expect(murmur.of("t1")?.text).toBe("上一跳。");
+  });
+
+  it("只有空白的 thinking ⇒ 不写空串（宁可没有也不闪白）", () => {
+    mockBus.emit("agent:stream", turnStart("t1"));
+    mockBus.emit("agent:stream", thinking("t1", "  \n\t "));
+    expect(murmur.of("t1")?.text).toBe("");
+  });
+
+  it("thinking 也走 MURMUR_MAX 截断（跟正文同一把尺）", () => {
+    mockBus.emit("agent:stream", turnStart("t1"));
+    mockBus.emit("agent:stream", thinking("t1", "b".repeat(500)));
+    expect(murmur.of("t1")?.text).toHaveLength(64);
+  });
+
+  /* ── iter 计数（同一 issue 的后半） ── */
+
+  it("⭐ iter 用**事件自带的编号**，不自己数", () => {
+    mockBus.emit("agent:stream", turnStart("t1"));
+    mockBus.emit("agent:stream", iterStart("t1", 7));
+    expect(murmur.of("t1")?.iter).toBe(7);
+
+    // ⚠️ 跳号也跟得上（中途漏收 iterStart 时，delta 自己带的就是权威值）
+    mockBus.emit("agent:stream", delta("t1", "正文", 8));
+    expect(murmur.of("t1")?.iter).toBe(8);
+  });
+
+  it("thinkingDelta 也带 iter（只有思维链的那一跳数字也得走）", () => {
+    mockBus.emit("agent:stream", turnStart("t1"));
+    mockBus.emit("agent:stream", thinking("t1", "先看一眼。", 5));
+    expect(murmur.of("t1")?.iter).toBe(5);
+  });
+
+  it("done 之后 iter **保留** —— 「这一轮跑了 23 跳」是它留下的痕迹", () => {
+    mockBus.emit("agent:stream", turnStart("t1"));
+    mockBus.emit("agent:stream", iterStart("t1", 23));
+    mockBus.emit("agent:stream", done("t1"));
+    expect(murmur.of("t1")?.iter).toBe(23);
+    expect(murmur.of("t1")?.streaming).toBe(false);
+  });
+
+  it("从没收到过带 iter 的事件 ⇒ `undefined`（渲染层不占位）", () => {
+    mockBus.emit("agent:stream", turnStart("t1"));
+    expect(murmur.of("t1")?.iter).toBeUndefined();
   });
 });

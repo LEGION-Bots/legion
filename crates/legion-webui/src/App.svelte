@@ -896,8 +896,56 @@
                            只有 `number` 才显示 Lv（`null` = 不知道，不编 Lv.0）。
                       -->
                       <AgentName name={a.name} growth={wb.growthOf(a.id)} class="text-sm" />
-                      <span class="text-muted-foreground truncate text-xs">
-                        {murmur.of(a.id)?.text || t().partners.idle}
+                      <!--
+                        ⭐⭐ murmur 行 = **文字段 + iter 计数段**（issue #582）
+
+                        ## 为什么必须拆成两段 flex
+
+                        整行原来是一个 `truncate` 的 span。数字塞进同一个 span，
+                        被截掉的**永远是它**（`truncate` 从右边切）—— 平时看不出，
+                        一旦这一句长一点，`·23` 就无声无息地消失。
+
+                        ⇒ 文字段 `truncate`（自动缩 + 出省略号）、
+                          数字段 `shrink-0`（永不被吃）。
+
+                        ## 代价（已实测）
+
+                        侧栏文字区约 15 个中文字（170px 量得）。`·23` 实测占 **17.3px**
+                        ⇒ 约少显示 **1 个字**（不是当初估的 2 个）。
+
+                        ## ⚠️ `tabular-nums` 挡得住什么、挡不住什么
+
+                        挡得住：**位数不变**的更新（`23→24`）文字区不会左右挪。
+
+                        挡不住：**位数变了**（`9→10`）—— 实测 `·23` 占 17.3px、
+                        1 位数约 9.3px，差 8px。
+
+                        ⚠️ 刻意**不加** `min-w` 固定宽度：
+                        ① 多占的宽度直接从文字区扣（每 8px 就少半个字）；
+                        ② 侧栏那句话**本来就每一跳都在变长变短** —— `9→10` 那一下
+                           不是新的噪声源，为一个瞬间的 8px 付一辈子宽度不值。
+
+                        ## ⚠️ 跑中转淡
+
+                        `streaming` 时不降透明度、跑完降到 40%：跑完那个数字就只是
+                        一道「这一轮跑了 23 跳」的静态痕迹，不抢眼也不再暗示「它还在跑」。
+
+                        ## 取不到 `iter` 时不占位
+
+                        `undefined` = 本轮还没收到带 `iter` 的事件（启动回填、
+                        或旧数据）⇒ 不渲染，也不留空 span。
+                      -->
+                      <span class="text-muted-foreground flex min-w-0 items-baseline gap-1 text-xs">
+                        <span class="truncate">{murmur.of(a.id)?.text || t().partners.idle}</span>
+                        {#if murmur.of(a.id)?.iter}
+                          {@const it = murmur.of(a.id)}
+                          <span
+                            class="shrink-0 tabular-nums {it?.streaming ? 'opacity-70' : 'opacity-40'}"
+                            aria-label={t().partners.iterCount}
+                          >
+                            ·{it?.iter}
+                          </span>
+                        {/if}
                       </span>
                     </div>
                   </Sidebar.MenuButton>
