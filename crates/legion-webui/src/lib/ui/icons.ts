@@ -62,3 +62,30 @@ export const ICON_REVEAL = `<svg ${SVG_ATTRS}><path d="m6 14 1.5-2.9A2 2 0 0 1 9
 
 /** 下载 / 另存为（lucide `download`） */
 export const ICON_DOWNLOAD = `<svg ${SVG_ATTRS}><path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/></svg>`;
+
+/* ══════════════════════════════════════════════════════════════
+   消息流里的图卡片（`mermaid-figure.ts`，#568）
+
+   ⚠️ 这三个以前是 **emoji 和裸文本符号**：`📊` / `▾` `▸` / `↗`。
+   它们的问题是结构性的，不是「不好看」：
+
+   · 不跟 `currentColor` 走 —— 想让它变灰只能换字符
+   · 深/浅色主题下渲染不一致（emoji 是彩色字形，字体一换就变样）
+   · 字号不受控（emoji 的字形度量跟旁边的文字不是一套）
+   · 读屏器把 `📊` 念成「柱状图」—— 而 `▾` 干脆念不出来
+   ══════════════════════════════════════════════════════════════ */
+
+/** 图卡片左边的类型图标（lucide `workflow`） */
+export const ICON_DIAGRAM = `<svg ${SVG_ATTRS}><rect width="8" height="8" x="3" y="3" rx="2"/><path d="M7 11v4a2 2 0 0 0 2 2h4"/><rect width="8" height="8" x="13" y="13" rx="2"/></svg>`;
+
+/**
+ * 折叠箭头（lucide `chevron-right`）。
+ *
+ * ⚠️ 只抄**朝右**那一个 —— 展开态用 CSS `rotate(90deg)` 转成朝下。
+ *    换成两个常量（`chevron-right` + `chevron-down`）也行，但那就多一份
+ *    形状数据要跟上游对，而旋转是纯视觉的、不需要第二个「事实」。
+ */
+export const ICON_CHEVRON = `<svg ${SVG_ATTRS}><path d="m9 18 6-6-6-6"/></svg>`;
+
+/** 全屏（lucide `maximize-2`）—— 四个角朝外扩，表达「放大到占满」 */
+export const ICON_FULLSCREEN = `<svg ${SVG_ATTRS}><path d="M15 3h6v6"/><path d="m21 3-7 7"/><path d="m3 21 7-7"/><path d="M9 21H3v-6"/></svg>`;
