@@ -250,6 +250,50 @@ fn get_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
 }
 
+/// 构建模式（issue #486 §5.2）—— **跟 `get_version()` 同形状的一个原语**。
+#[derive(serde::Serialize)]
+struct BuildInfo {
+    /// `"dev"` / `"release"` —— 与 `#[cfg(dev)]` 同一个判据。
+    profile: &'static str,
+    /// 同一个事实的布尔形式 —— 前端写 `if (info.isDev)` 比比字符串省事。
+    ///
+    /// ⚠️ 两个字段是同一个事实的两种写法（必一致），不是两个独立开关。
+    is_dev: bool,
+    version: &'static str,
+}
+
+/// ⭐ **构建模式原语** —— 前端**不许自己判断** dev 还是 release。
+///
+/// ## ⚠️ 为什么前端不许自己判断
+///
+/// 前端有两个**独立**开关，可以任意混搭：
+///
+/// | 开关 | 谁给的 | 什么时候为真 |
+/// |---|---|---|
+/// | `import.meta.env.DEV` | vite | `npm run dev` |
+/// | `#[cfg(dev)]` | tauri-build | `tauri dev` / `tauri build --debug` |
+///
+/// `npm run dev` + `tauri build --release` 这个组合**不会报错**，
+/// 只会让 release 包里多出一个「本地模式」按钮 —— 点了要么报错、
+/// 要么更糟：界面上有个入口，背后的能力根本不存在。
+///
+/// ⇒ 前端只能问这里，而这里跟 `build_credential_source` 用**同一个**
+/// `cfg!(dev)` ⇒ 两边不可能持反。
+///
+/// ## ⚠️ 为什么这里用 `cfg!(dev)` 而不是 `#[cfg]`
+///
+/// 这不是「能力有无」的问题，是「报一个值」的问题 —— 两个分支都要编译，
+/// 只是值不同。判断式在这里是**对的**。
+/// （`build_credential_source` 那边是能力有无，所以那边必须 `#[cfg]`。）
+#[tauri::command]
+fn build_info() -> BuildInfo {
+    BuildInfo {
+        profile: if cfg!(dev) { "dev" } else { "release" },
+        is_dev: cfg!(dev),
+        version: env!("CARGO_PKG_VERSION"),
+    }
+}
+
 /// ⭐ **平台信息原语**（issue #2）—— **「壳开原语」的模板**。
 ///
 /// ## 这个函数为什么长这样
@@ -1643,6 +1687,8 @@ fn main() {
             logging_bridge::log_dir,
             greet,
             get_version,
+            // ⭐ 构建模式原语（issue #486 §5.2）—— 前端不许自己判 dev/release
+            build_info,
             // ⭐ 剪贴板平台原语（粘贴附件）—— 读文件路径 / 图片落盘 / 纯文本
             clipboard_cmds::read_clipboard_files,
             clipboard_cmds::read_clipboard_image,
@@ -1808,14 +1854,19 @@ fn main() {
         // ⚠️ **agent 现在还不走这条路**（`build_llm` 没改）。这一步只把端点立起来，
         //    可以用 curl 验。把它接给 agent 是第 2 步的事（那时要先有逻辑名）。
         let llm_upstream = {
-            // ⚠️ **显式再加载一次 `.env`，不依赖「上面某行的 FakeAccount 已经加载过」**。
+            // ⚠️ **只有 dev 才读 `.env`** —— release 里这一段**根本不编译**。
             //
-            //    那是隐式顺序依赖 —— 一旦有人把 `local_server::init` 挪到前面，
-            //    这里就读到空值 ⇒ 503，而报错不会说「谁把顺序改了」。
-            //    判据：能靠结构挡的别押在顺序上。
-            //    （`LOAD_ONCE` 幂等，重复调不会重复读盘。）
-            let r = legion_core::Roots::detect();
-            legion_ides::FakeAccount::from_file(r.credentials_env(cfg!(dev)));
+            //    判据与 `agent_cmds::build_credential_source` 同源：
+            //    `#[cfg(..)]` 是**编译期删代码**，`cfg!(..)` 是运行期取值。
+            //    release 不该有 `.env` 这个能力，所以是整块不参与编译，不是「跳过」。
+            //
+            //    （之前是「显式再加载一次，不依赖上面某行已经加载过」—— 那个担心仍然成立，
+            //      `LOAD_ONCE` 幂等，重复调不会重复读盘。）
+            #[cfg(dev)]
+            {
+                let r = legion_core::Roots::detect();
+                legion_ides::FakeAccount::from_file(r.credentials_env(cfg!(dev)));
+            }
 
             let base = std::env::var("IDES_BASE_URL").unwrap_or_default();
             let key = std::env::var("IDES_API_KEY").unwrap_or_default();
