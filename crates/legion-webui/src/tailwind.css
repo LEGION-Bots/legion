@@ -536,3 +536,52 @@
 .cn-message-group {
   @apply gap-2;
 }
+
+/* ══════════════════════════════════════════════════════════════
+   ⭐ Trace（issue #571，从 shadcn `style-nova.css` 搬的）
+
+   ## 为什么这些样式不在组件文件里
+
+   同上面 `cn-bubble` 那段：`trace-*.svelte` 里**只有 `cn-trace` 这类类名**，
+   真正的样式住在 registry 的 style 文件里（我们 `components.json` 的 style
+   是 `nova`），用 `@apply` 写。
+
+   ⚠️ 所以「搬组件」= 搬 9 个 `.svelte` **+** 搬这一段 CSS，缺一个就只是个空壳
+   （表现是：能渲染、但图标和箭头全错位）。
+
+   ## ⚠️ 为什么没搬 `shimmer`
+
+   `trace-line.svelte` 里 `data-[status=running]:*:data-[slot=trace-title]:shimmer`
+   —— 而 **`shimmer` 这个 utility 我们不定义**。
+
+   理由（见 `lib/processes/` 的用法）：后台任务的 `Running` **不传 status**。
+   给它套 shimmer 就是断言「它正在干活」，而 `processes/types.rs` 明写
+   `ProcessStatus` 不回答那个问题 —— 那是软观测该干的事，不是状态。
+
+   ⇒ 定义它反而危险：将来有人手滑传了 `status="running"`，
+     「标题在动」会让用户以为任务在正常推进。**不留这个能力。**
+   ══════════════════════════════════════════════════════════════ */
+
+.cn-trace {
+  @apply gap-2 *:has-[>[data-slot=trace-line]]:rounded-md *:has-[>[data-slot=trace-line]]:focus-visible:ring-3 *:has-[>[data-slot=trace-line]]:focus-visible:ring-ring/50;
+}
+
+.cn-trace-collapsible-trigger {
+  @apply gap-1 rounded-md focus-visible:ring-3 focus-visible:ring-ring/50;
+}
+
+.cn-trace-line {
+  @apply gap-2 text-sm;
+}
+
+.cn-trace-icon {
+  @apply size-4 [&_svg:not([class*='size-'])]:size-4 [[data-slot=trace-title]~&]:-ml-1;
+}
+
+.cn-trace-collapsible-content {
+  @apply duration-200;
+}
+
+.cn-trace-collapsible-content-inner {
+  @apply mt-2 mb-1 ml-[calc(--spacing(2)-1px)] border-l pr-1 pl-4 leading-relaxed;
+}

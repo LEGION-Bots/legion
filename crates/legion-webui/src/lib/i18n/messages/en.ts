@@ -887,4 +887,29 @@ export const en: Messages = {
     sourcesEmpty: "No registries configured.",
     sourcesLoadFailed: "Couldn't read the registry list",
   },
+  // ⭐ Background tasks panel (issue #571)
+  //
+  // Copy discipline: state **carries no judgement**. `ProcessStatus` answers
+  // "is it alive", never "is it stuck" — so there is no "stuck"/"healthy" here.
+  processes: {
+    button: "{n} tasks",
+    buttonShort: "{n}",
+    title: "Background tasks",
+    subtitle: "{agent} · {n} running",
+    subtitleNoAgent: "{n} running",
+    empty: "No background tasks running",
+    gone: "That task is gone",
+    stop: "Stop",
+    stopTitle: "Stop it — the agent will be notified",
+    stopNote: "The agent is notified when you stop a task",
+    refreshNote: "Refreshes every second",
+    statusStarting: "Starting",
+    statusRunning: "Running",
+    noOutputYet: "No output yet",
+    lastOutput: "Last output {t} ago",
+    tailSummary: "Last {shown} of {total} lines",
+    tailTruncated: "Earlier output was rolled off",
+    tailMissing: "Couldn't read the output (the task may have just ended)",
+  },
+
 };

@@ -1,0 +1,787 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>legion 后台任务面板 · v3 · Trace（AI Elements 的 Queue / Task 底座）</title>
+<!--
+  ════════════════════════════════════════════════════════════════
+  v3 · 用 Trace 重做（2026-11-16）· issue #571
+
+  ## v2 → v3：换底座
+
+  煊给了链接，我去查了 —— **我 v2 那句「registry 里没有 queue/task」是错的，
+  而且错得很具体**：我只查了 `/registry/index.json`（**可安装组件**的索引），
+  没查 `/docs/ai-elements`。
+
+  `queue` / `task` 是 **AI Elements**，它们**不是可安装组件，是文档级的组合方式**：
+
+  > Queue is built with **Trace** with a `Trace.Collapsible` for each section.
+  > Task is built with **Trace** with a `Trace.Collapsible` for each task.
+
+  ⇒ **真正可安装的只有一个：`trace`**（9 个文件）。
+  而它正好是我们 `ui/` 里**唯一缺的那个** —— `collapsible` 早就有了。
+
+  ## 为什么 Trace 比 v2 的 `Item` 好
+
+  v2 用 `Item`（纯粹是个 div），下面这些全得自己搭：
+
+  | 需要的能力 | `Item` | **`Trace`** |
+  |---|---|---|
+  | 点行展开 | 自己接 | ✅ `Trace.Collapsible` 内建 |
+  | 展开内容缩进 + 左边竖线 | 自己画 | ✅ `CollapsibleContent` 内置 `border-l pl-4` |
+  | 耗时数字对齐 | 自己加 `tabular-nums` | ✅ `Trace.Description` 就是 |
+  | 展开箭头 + 旋转 | 自己画 | ✅ `Trigger` 自动 append chevron |
+  | 状态语义 | 自己发明 | ⚠️ `pending` / `running` / `error` —— **要判断，见下** |
+
+  ## ⚠️ 借形状，不借语义
+
+  `queue` 的语义是「**agent 自己的 todo 列表**」，
+  我们的语义是「**用户去清理失控进程**」—— 两件事。
+  所以只用它的**视觉语汇**（一行 + 展开 + 缩进子内容），不搬它的数据模型。
+
+  ## ⚠️ 三条不能直接照抄的地方（都是实测代码读出来的）
+
+  ### ① 「running」在我们这里是**说谎**
+
+  `trace-line.svelte` 里：
+
+  ```
+  data-[status=running]:*:data-[slot=trace-title]:shimmer
+  ```
+
+  也就是 `status="running"` 的视觉效果是**标题 shimmer 动画**。
+  而我们的后台任务跑一小时也不是「一直在动」——
+  给它套 shimmer = 断言「它正在干活」，而 `types.rs` 明写 **不许猜这个**。
+
+  ⇒ 映射（见下面 §③）：`Starting` → `pending`；`Running` → **不传**。
+
+  ### ② `Trigger` 是个 `<button>` ⇒ **停止按钮不能放进去**
+
+  `trace-collapsible-trigger.svelte` 渲染的是 `Collapsible.Trigger`（bits-ui，真 `<button>`）。
+  把「停止」再塞进去 = `<button>` 嵌 `<button>` —— 非法 HTML，
+  而且点「停止」会**同时触发展开**。
+
+  ⇒ 结构必须是**并排**：`[Trigger（可点，展开）] [停止（独立的按钮）]`。
+
+  ### ③ 没输出的任务**不该有箭头**
+
+  `queue` 文档的规则：
+
+  > A todo with a description is a `Trace.Collapsible` that opens to show it.
+  > **A todo without one stays a `Trace.Line`.**
+
+  ⇒ 「还没出过输出」的任务**不包 Collapsible**，就是一条 `Trace.Line`。
+  点开一个空的东西比不能点更糟。
+
+  ## 尺寸（全部抄自 `style-luma.css` 的 `cn-trace-*`）
+
+  | 选择器 | 值 |
+  |---|---|
+  | `.cn-trace` | `gap-3` |
+  | `.cn-trace-line` | `gap-2 text-sm` |
+  | `.cn-trace-icon` | `size-4` |
+  | `.cn-trace-collapsible-content-inner` | `mt-2.5 mb-1 pr-1 pl-4 border-l leading-relaxed` |
+  ════════════════════════════════════════════════════════════════
+-->
+<style>
+  :root {
+    --background: oklch(1 0 0);
+    --foreground: oklch(0.145 0 0);
+    --popover: oklch(1 0 0);
+    --popover-foreground: oklch(0.145 0 0);
+    --primary: oklch(0.205 0 0);
+    --primary-foreground: oklch(0.985 0 0);
+    --muted: oklch(0.97 0 0);
+    --muted-foreground: oklch(0.556 0 0);
+    --border: oklch(0.922 0 0);
+    --input: oklch(0.922 0 0);
+    --ring: oklch(0.708 0 0);
+    --destructive: oklch(0.577 0.245 27.325);
+    --doc-bg: oklch(0.96 0 0);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --background: oklch(0.145 0 0);
+      --foreground: oklch(0.985 0 0);
+      --popover: oklch(0.269 0 0);
+      --popover-foreground: oklch(0.985 0 0);
+      --primary: oklch(0.922 0 0);
+      --primary-foreground: oklch(0.205 0 0);
+      --muted: oklch(0.269 0 0);
+      --muted-foreground: oklch(0.708 0 0);
+      --border: oklch(1 0 0 / 12%);
+      --input: oklch(1 0 0 / 18%);
+      --ring: oklch(0.556 0 0);
+      --destructive: oklch(0.704 0.191 22.216);
+      --doc-bg: oklch(0.1 0 0);
+    }
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 40px 24px 96px;
+    background: var(--doc-bg); color: var(--foreground);
+    font: 14px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+      "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  }
+  .doc { max-width: 900px; margin: 0 auto; }
+
+  h1 { font-size: 22px; margin: 0 0 6px; letter-spacing: -0.01em; }
+  h2 { font-size: 15px; margin: 44px 0 4px; padding-top: 20px; border-top: 1px solid var(--border); }
+  h2:first-of-type { border-top: 0; padding-top: 0; }
+  h3 { font-size: 13px; margin: 24px 0 8px; color: var(--muted-foreground); font-weight: 600; }
+  p { margin: 8px 0; }
+  .lede { color: var(--muted-foreground); margin: 0 0 4px; }
+  code {
+    font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+    font-size: .9em; background: var(--muted); padding: 1px 5px; border-radius: 4px;
+  }
+  .note {
+    background: var(--muted); border-radius: 8px; padding: 12px 14px;
+    font-size: 13px; color: var(--muted-foreground); margin: 14px 0;
+  }
+  .note b { color: var(--foreground); font-weight: 600; }
+  .note code { background: oklch(0.5 0 0 / 14%); }
+
+  /* ───────── 舞台 ───────── */
+  .stage {
+    position: relative; width: 860px; max-width: 100%; height: 600px;
+    margin: 16px auto; background: var(--background);
+    border: 1px solid var(--border); border-radius: 12px; overflow: hidden;
+    display: flex; flex-direction: column;
+    /* ⭐ 照抄真实实现 `contentWidth(w) = min(w*0.92, 860)` */
+    --cw: min(92%, 860px);
+  }
+  .stage-label {
+    flex: none; padding: 5px 16px; font-size: 11px; color: var(--muted-foreground);
+    background: var(--muted); border-bottom: 1px solid var(--border); letter-spacing: .04em;
+  }
+
+  .chat-head {
+    display: flex; align-items: center; gap: 8px;
+    padding: 12px 16px; border-bottom: 1px solid var(--border);
+    font-size: 13px; font-weight: 500;
+  }
+  .chat-head .lv { color: var(--muted-foreground); font-size: 11px; font-weight: 400; }
+  .chat-head .dots { margin-left: auto; color: var(--muted-foreground); letter-spacing: 2px; }
+
+  .msgs-wrap { position: relative; flex: 1 1 auto; min-height: 0; display: flex; }
+  .msgs {
+    flex: 1 1 auto; min-height: 0; padding: 20px 0 12px;
+    display: flex; flex-direction: column; gap: 18px; overflow: hidden;
+  }
+  .content { width: var(--cw); margin: 0 auto; }
+  .msg { display: flex; gap: 10px; }
+  .msg.user { justify-content: flex-end; }
+  .bubble {
+    padding: 8px 12px; border-radius: 12px; font-size: 13px; line-height: 1.55;
+    background: var(--muted); max-width: 430px;
+  }
+  .msg.user .bubble { border-radius: 16px; }
+  .ghost-line { height: 10px; border-radius: 5px; background: var(--muted); }
+
+  .bubble code {
+    background: var(--background); padding: 1px 5px; border-radius: 4px;
+    font-size: 12px;
+  }
+
+  /* ───────── 浮条（不变）───────── */
+  .float-bar {
+    position: absolute; z-index: 20;
+    right: calc((100% - var(--cw)) / 2 + 12px);
+    bottom: 12px;
+    display: flex; align-items: center; gap: 8px;
+  }
+  .pill {
+    height: 28px; padding: 0 12px;
+    display: inline-flex; align-items: center; gap: 7px;
+    border-radius: 9999px; border: 1px solid var(--border);
+    background: var(--background);
+    font-size: 12px; font-weight: 500; white-space: nowrap;
+    box-shadow: 0 4px 12px oklch(0 0 0 / 8%);
+  }
+  .pill .sq { width: 7px; height: 7px; border-radius: 2px; background: currentColor; }
+  .pill .num { font-variant-numeric: tabular-nums; }
+  .pill.tasks { color: var(--muted-foreground); }
+  .pill.tasks.on { color: var(--foreground); border-color: var(--muted-foreground); }
+
+  .composer { flex: 0 0 auto; padding: 8px 0 16px; }
+  .composer-inner {
+    width: var(--cw); margin: 0 auto;
+    border: 1px solid var(--input); border-radius: 14px;
+    background: var(--background); height: 84px; padding: 12px 14px;
+    display: flex; flex-direction: column; justify-content: space-between;
+  }
+  .composer-ph { color: var(--muted-foreground); font-size: 13px; }
+  .composer-foot { display: flex; align-items: center; justify-content: space-between; }
+  .comp-btn {
+    width: 26px; height: 26px; border-radius: 9999px; border: 1px solid var(--border);
+    display: inline-flex; align-items: center; justify-content: center;
+    color: var(--muted-foreground); font-size: 13px;
+  }
+  .comp-send {
+    width: 28px; height: 28px; border-radius: 9999px;
+    background: var(--primary); color: var(--primary-foreground);
+    display: inline-flex; align-items: center; justify-content: center; font-size: 12px;
+  }
+
+  /* ───────── Popover（不变：非模态）───────── */
+  .pop {
+    position: absolute; bottom: 48px;
+    right: calc((100% - var(--cw)) / 2 + 12px);
+    width: min(420px, calc(96% - 24px));
+    z-index: 30;
+    background: var(--popover); color: var(--popover-foreground);
+    border-radius: 10px; padding: 8px;
+    box-shadow: 0 0 0 1px oklch(0 0 0 / 8%), 0 12px 32px oklch(0 0 0 / 14%);
+  }
+  .pop-head { display: flex; align-items: baseline; gap: 8px; padding: 4px 4px 8px; }
+  .pop-title { font-size: 13px; font-weight: 600; }
+  .pop-sub { font-size: 11px; color: var(--muted-foreground); margin-left: auto; }
+  .pop-list {
+    display: flex; flex-direction: column; gap: 12px;   /* = .cn-trace 的 gap-3 */
+    max-height: min(46vh, 360px);
+    overflow-y: auto; overscroll-behavior: contain;
+  }
+  .pop-foot {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 8px 4px 3px; margin-top: 8px;
+    border-top: 1px solid var(--border);
+    font-size: 10.5px; color: var(--muted-foreground);
+  }
+
+  /* ═════════ Trace —— 严格照 trace-*.svelte 的 class 还原 ═════════ */
+
+  /* trace.svelte: flex w-full min-w-0 flex-col */
+  .trace { display: flex; width: 100%; min-width: 0; flex-direction: column; }
+
+  /* trace-collapsible.svelte: flex w-full min-w-0 flex-col */
+  .trace-col { display: flex; width: 100%; min-width: 0; flex-direction: column; }
+
+  /* ⚠️ 结构：Trigger 和「停止」并排 —— Trigger 是真 <button>，不能嵌按钮 */
+  .row { display: flex; align-items: flex-start; gap: 6px; min-width: 0; }
+
+  /* trace-collapsible-trigger.svelte:
+     flex w-fit max-w-full min-w-0 cursor-pointer items-center
+     text-left text-muted-foreground hover:text-foreground */
+  .trace-trigger {
+    display: flex; width: fit-content; max-width: 100%; min-width: 0;
+    align-items: center; gap: 4px;            /* cn-trace-collapsible-trigger: gap-1 */
+    text-align: left; cursor: pointer;
+    color: var(--muted-foreground);
+    font: inherit; background: none; border: 0; padding: 0;
+    border-radius: 8px;                        /* rounded-lg */
+    flex: 1 1 auto;
+  }
+  .trace-trigger:hover { color: var(--foreground); }
+  .trace-trigger:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 3px oklch(0.708 0 0 / 30%);
+  }
+
+  /* trace-line.svelte: flex w-fit max-w-full min-w-0 items-center
+     text-muted-foreground, cn-trace-line: gap-2 text-sm */
+  .trace-line {
+    display: flex; width: fit-content; max-width: 100%; min-width: 0;
+    align-items: center; gap: 8px;
+    font-size: 13px;
+    color: var(--muted-foreground);
+  }
+  /* data-[status=pending]:opacity-60 */
+  .trace-line.pending { opacity: .6; }
+
+  /* trace-icon.svelte: flex shrink-0 items-center justify-center
+     cn-trace-icon: size-4 */
+  .trace-icon {
+    display: flex; flex: none; align-items: center; justify-content: center;
+    width: 16px; height: 16px;
+  }
+  .trace-icon svg { width: 16px; height: 16px; }
+
+  /* trace-title.svelte: min-w-0 truncate */
+  .trace-title {
+    min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+    font-weight: 500;
+  }
+
+  /* trace-description.svelte: shrink-0 text-muted-foreground/70 tabular-nums */
+  .trace-desc {
+    flex: none; font-size: 11.5px;
+    color: oklch(from var(--muted-foreground) l c h / 70%);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* trigger 末尾自动 append 的 chevron：aria-expanded 时 rotate-90 */
+  .chev {
+    display: flex; flex: none; width: 16px; height: 16px;
+    align-items: center; justify-content: center;
+    transition: transform .15s;
+  }
+  .chev svg { width: 14px; height: 14px; }
+  .trace-trigger[aria-expanded="true"] .chev { transform: rotate(90deg); }
+
+  /* trace-collapsible-content.svelte 的 inner:
+     mt-2.5 mb-1 ml-[calc(spacing(2)-1px)] border-l pr-1 pl-4 leading-relaxed
+     text-muted-foreground */
+  .trace-content {
+    margin: 10px 0 4px 7px;
+    padding: 0 4px 0 16px;
+    border-left: 1px solid var(--border);
+    line-height: 1.625;
+    color: var(--muted-foreground);
+    min-width: 0;
+  }
+
+  /* 输出块（放进 Trace 的 content 里，天然就是「这个任务的子内容」）*/
+  .tail {
+    border-radius: 6px; overflow: hidden;
+    background: var(--muted); border: 1px solid var(--border);
+  }
+  .tail-pre {
+    margin: 0; padding: 7px 9px;
+    font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+    font-size: 11px; line-height: 1.65; white-space: pre;
+    overflow-x: auto; color: var(--muted-foreground);
+  }
+  .tail-foot {
+    display: flex; align-items: center; gap: 6px;
+    padding: 4px 9px 5px; font-size: 10.5px;
+    border-top: 1px solid var(--border); opacity: .85;
+  }
+
+  /* 停止按钮：独立的，不在 Trigger 里 */
+  .stop {
+    flex: none; font-size: 12px; padding: 3px 8px; border-radius: 5px;
+    border: 1px solid transparent; color: var(--muted-foreground);
+    background: transparent; white-space: nowrap; font-family: inherit;
+    cursor: pointer; margin-top: -1px;
+  }
+  .stop:hover, .stop.hot {
+    color: var(--destructive);
+    border-color: oklch(0.577 0.245 27.325 / 22%);
+    background: oklch(0.577 0.245 27.325 / 6%);
+  }
+
+  .pop-empty {
+    padding: 26px 10px; text-align: center;
+    font-size: 12px; color: var(--muted-foreground);
+  }
+
+  /* ───────── 对照/放大区 ───────── */
+  .zoom { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; margin: 18px 0; }
+  .zoom-cell {
+    background: var(--doc-bg); border-radius: 10px; padding: 16px 18px;
+    border: 1px solid var(--border); display: flex; flex-direction: column; gap: 10px;
+  }
+  .zoom-cell .cap { font-size: 11px; color: var(--muted-foreground); letter-spacing: .03em; }
+  .zoom-cell .pop { position: static; width: 100%; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 13px; margin: 12px 0; }
+  th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { font-weight: 600; font-size: 12px; color: var(--muted-foreground); }
+  .bad { color: var(--destructive); }
+  .ok { color: oklch(.55 .15 150); }
+
+  .judge { display: flex; gap: 12px; margin: 14px 0; }
+  .judge-n {
+    flex: none; width: 22px; height: 22px; border-radius: 9999px;
+    background: var(--muted); display: flex; align-items: center; justify-content: center;
+    font-size: 11px; font-weight: 600; color: var(--muted-foreground);
+  }
+  .judge-body { flex: 1 1 auto; font-size: 13px; }
+  .judge-body > b { display: block; margin-bottom: 2px; }
+  .judge-body span { color: var(--muted-foreground); }
+</style>
+</head>
+<body>
+<div class="doc">
+
+  <h1>后台任务面板 · v3</h1>
+  <p class="lede">换成 <code>Trace</code>（AI Elements 里 Queue / Task 的底座）。非模态 Popover、点行展开、最后三行输出。</p>
+
+  <!-- ═══════════ ① 全景 ═══════════ -->
+  <h2>① 点开：Trace 结构，展开的那行带输出</h2>
+  <p>注意展开那一行的<strong>左边竖线</strong> —— 那是 <code>Trace.CollapsibleContent</code> 自带的 <code>border-l</code>，输出放进去天然就是「这个任务的子内容」。</p>
+
+  <div class="stage">
+    <span class="stage-label">聊天区 · popover 打开（无遮罩）</span>
+
+    <div class="chat-head">
+      <span>阿呆</span><span class="lv">Lv.3</span>
+      <span class="dots">···</span>
+    </div>
+
+    <div class="msgs-wrap">
+      <div class="msgs">
+        <div class="content msg user"><div class="bubble">帮我把 webui 起起来，再跑一遍全量测试</div></div>
+        <div class="content msg">
+          <div class="bubble">
+            好，两个都丢后台了。<br>
+            起服务器：<code>npm run dev</code><br>
+            跑测试：<code>cargo test --workspace</code><br><br>
+            跑完我叫你。
+          </div>
+        </div>
+        <div class="content"><div class="ghost-line" style="width: 58%"></div></div>
+        <div class="content"><div class="ghost-line" style="width: 34%"></div></div>
+      </div>
+
+      <!-- ══ Popover ══ -->
+      <div class="pop">
+        <div class="pop-head">
+          <span class="pop-title">后台任务</span>
+          <span class="pop-sub">阿呆 · 2 个在跑</span>
+        </div>
+
+        <!-- .cn-trace 的 gap-3 -->
+        <div class="pop-list">
+
+          <!-- ── 行 1：收起的（Trace.Collapsible，未 open）── -->
+          <div class="trace-col">
+            <div class="row">
+              <button class="trace-trigger" aria-expanded="false">
+                <span class="trace-line">
+                  <span class="trace-icon">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                         stroke-linecap="round" stroke-linejoin="round">
+                      <rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3"/><path d="M13 15h4"/>
+                    </svg>
+                  </span>
+                  <span class="trace-title">npm run dev</span>
+                  <span class="trace-desc">12分8秒</span>
+                </span>
+                <span class="chev">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                       stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>
+                </span>
+              </button>
+              <button class="stop">停止</button>
+            </div>
+          </div>
+
+          <!-- ── 行 2：展开的（open）── -->
+          <div class="trace-col">
+            <div class="row">
+              <button class="trace-trigger" aria-expanded="true">
+                <span class="trace-line">
+                  <span class="trace-icon">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                         stroke-linecap="round" stroke-linejoin="round">
+                      <rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3"/><path d="M13 15h4"/>
+                    </svg>
+                  </span>
+                  <span class="trace-title">cargo test --workspace</span>
+                  <span class="trace-desc">4分21秒</span>
+                </span>
+                <span class="chev">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                       stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>
+                </span>
+              </button>
+              <button class="stop hot">停止</button>
+            </div>
+
+            <!-- Trace.CollapsibleContent（自带 border-l + pl-4）-->
+            <div class="trace-content">
+              <div class="tail">
+                <pre class="tail-pre">   Compiling legion-core v0.4.0
+   Compiling legion-ides v0.4.0
+warning: unused import: `std::fmt::Debug`</pre>
+                <div class="tail-foot">
+                  <span>最后 3 行 · 共 214 行</span>
+                  <span style="margin-left:auto">最后输出 4分20秒前</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+        </div>
+
+        <div class="pop-foot">
+          <span>停止后 agent 会收到通知</span>
+          <span>1 秒刷新</span>
+        </div>
+      </div>
+
+      <div class="float-bar">
+        <div class="pill tasks on">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+               stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3"/><path d="M13 15h4"/>
+          </svg>
+          <span class="num">2</span><span>个任务</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="composer">
+      <div class="composer-inner">
+        <div class="composer-ph">说点什么…</div>
+        <div class="composer-foot"><div class="comp-btn">+</div><div class="comp-send">↑</div></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="note">
+    <b>为什么「停止」在 Trigger 外面：</b> <code>Trace.CollapsibleTrigger</code> 渲染的是真 <code>&lt;button&gt;</code>。
+    把「停止」塞进去 = <code>&lt;button&gt;</code> 嵌 <code>&lt;button&gt;</code>（非法 HTML），
+    而且点「停止」会<b>同时触发展开</b>。⇒ 必须是并排的两个按钮。
+  </div>
+
+  <!-- ═══════════ ② 三种状态 ═══════════ -->
+  <h2>② status 的映射：为什么只有两种</h2>
+  <p>这是 <code>Trace</code> 唯一需要判断的地方。</p>
+
+  <div class="zoom">
+    <div class="zoom-cell">
+      <div class="cap">Starting → <code>status="pending"</code>（opacity .6）</div>
+      <div class="trace-line pending" style="padding: 4px 2px">
+        <span class="trace-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+               stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3"/><path d="M13 15h4"/>
+          </svg>
+        </span>
+        <span class="trace-title">node scripts/migrate.mjs</span>
+        <span class="trace-desc">2 秒</span>
+      </div>
+      <p style="font-size:11.5px;color:var(--muted-foreground);margin:0">
+        刚 spawn，还没对过账 —— 说「还没确认」是诚实的。
+      </p>
+    </div>
+
+    <div class="zoom-cell">
+      <div class="cap">Running → <b>不传 status</b></div>
+      <div class="trace-line" style="padding: 4px 2px">
+        <span class="trace-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+               stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3"/><path d="M13 15h4"/>
+          </svg>
+        </span>
+        <span class="trace-title">npm run dev</span>
+        <span class="trace-desc">12分8秒</span>
+      </div>
+      <p style="font-size:11.5px;color:var(--muted-foreground);margin:0">
+        <b>不套 shimmer。</b> 它只陈述「它还活着」，不暗示「它正在干活」。
+      </p>
+    </div>
+
+    <div class="zoom-cell">
+      <div class="cap bad">Running + <code>status="running"</code> ❌ 不要</div>
+      <div class="trace-line" style="padding: 4px 2px">
+        <span class="trace-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+               stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3"/><path d="M13 15h4"/>
+          </svg>
+        </span>
+        <span class="trace-title shimmer-demo">npm run dev</span>
+        <span class="trace-desc">12分8秒</span>
+      </div>
+      <p style="font-size:11.5px;color:var(--muted-foreground);margin:0">
+        <code>data-[status=running]</code> 会给标题加 <b>shimmer 动画</b>（上面这个是静态仿的）——
+        等于断言「它正在干活」，而 <code>types.rs</code> 明写<b>不许猜</b>。
+      </p>
+    </div>
+  </div>
+
+  <style>
+    .shimmer-demo {
+      background: linear-gradient(90deg, var(--muted-foreground) 20%, var(--foreground) 50%, var(--muted-foreground) 80%);
+      background-size: 200% 100%;
+      -webkit-background-clip: text; background-clip: text;
+      color: transparent;
+    }
+  </style>
+
+  <table>
+    <tr><th style="width:130px">我们的状态</th><th style="width:150px">传什么</th><th>理由</th></tr>
+    <tr><td><code>Starting</code></td><td><code>status="pending"</code></td><td>opacity .6 —— 确实还没对过账</td></tr>
+    <tr><td><code>Running</code></td><td><b>不传</b></td><td>默认 muted。只陈述「活着」，不暗示「在动」</td></tr>
+    <tr><td class="bad">error</td><td>用不到</td><td>已结束的不显示（煊：「死了没必要看」）</td></tr>
+  </table>
+
+  <!-- ═══════════ ③ 没输出的行 ═══════════ -->
+  <h2>③ 还没出过输出的：不包 Collapsible</h2>
+  <p><code>queue</code> 文档的规则：<strong>「A todo without one stays a <code>Trace.Line</code>」</strong>。照抄过来 —— 没内容可展开就不给箭头。</p>
+
+  <div class="zoom">
+    <div class="zoom-cell" style="width: 400px">
+      <div class="cap">没有箭头 · 和上面那行对齐</div>
+      <div class="trace" style="gap: 12px">
+        <div class="row">
+          <!-- 没有 Collapsible ⇒ 纯 Trace.Line -->
+          <span class="trace-line" style="flex:1 1 auto; padding: 2px 0">
+            <span class="trace-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                   stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3"/><path d="M13 15h4"/>
+              </svg>
+            </span>
+            <span class="trace-title">node scripts/migrate.mjs</span>
+            <span class="trace-desc">5 秒</span>
+          </span>
+          <button class="stop">停止</button>
+        </div>
+        <div class="row">
+          <button class="trace-trigger" aria-expanded="false">
+            <span class="trace-line">
+              <span class="trace-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                     stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3"/><path d="M13 15h4"/>
+                </svg>
+              </span>
+              <span class="trace-title">npm run dev</span>
+              <span class="trace-desc">12分8秒</span>
+            </span>
+            <span class="chev">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+                   stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>
+            </span>
+          </button>
+          <button class="stop">停止</button>
+        </div>
+      </div>
+      <p style="font-size:11.5px;color:var(--muted-foreground);margin:0">
+        两行的标题和耗时<b>左右对齐</b> —— 箭头只在有内容时才占位，所以没箭头的那行不会缩进去。
+      </p>
+    </div>
+
+    <div class="zoom-cell" style="flex:1 1 260px">
+      <div class="cap">「还没出过输出」怎么显示</div>
+      <p style="font-size:12.5px;color:var(--muted-foreground);margin:0">
+        <code>lastOutputAt</code> 是 <code>null</code> —— 这跟「2 分钟前」是<b>两件事</b>。<br><br>
+        不显示「最后输出 很久以前」，也<b>不显示一行空输出</b>。就是没有这个信息，所以不给。<br><br>
+        展开它会是空的 —— 所以干脆不给箭头。
+      </p>
+    </div>
+  </div>
+
+  <!-- ═══════════ ④ 空态 / 浮条 ═══════════ -->
+  <h2>④ 空态 + 浮条三态</h2>
+
+  <div class="zoom">
+    <div class="zoom-cell" style="width: 400px">
+      <div class="cap">都停完了</div>
+      <div class="pop">
+        <div class="pop-head">
+          <span class="pop-title">后台任务</span>
+          <span class="pop-sub">阿呆</span>
+        </div>
+        <div class="pop-empty">没有在跑的后台任务</div>
+      </div>
+    </div>
+
+    <div class="zoom-cell">
+      <div class="cap">浮条：关着 / 开着</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <div class="pill tasks">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+               stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3"/><path d="M13 15h4"/>
+          </svg>
+          <span class="num">2</span><span>个任务</span>
+        </div>
+        <div class="pill tasks on">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+               stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3"/><path d="M13 15h4"/>
+          </svg>
+          <span class="num">2</span><span>个任务</span>
+        </div>
+        <div class="pill"><span class="sq"></span><span>停止生成</span></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ═══════════ ⑤ 判据 ═══════════ -->
+  <h2>⑤ 五条判据</h2>
+
+  <div class="judge">
+    <div class="judge-n">1</div>
+    <div class="judge-body">
+      <b>借形状，不借语义。</b>
+      <span><code>queue</code> 是「agent 自己的 todo 列表」，我们是「用户清理失控进程」。只搬视觉语汇（一行 + 展开 + 缩进子内容），不搬数据模型。</span>
+    </div>
+  </div>
+
+  <div class="judge">
+    <div class="judge-n">2</div>
+    <div class="judge-body">
+      <b>Running 不套 shimmer。</b>
+      <span><code>trace-line.svelte</code>: <code>data-[status=running]:*:data-[slot=trace-title]:shimmer</code>。shimmer 的语义是「正在动」—— 后台任务跑一小时也不是一直在动，<code>types.rs</code> 明写不许猜。</span>
+    </div>
+  </div>
+
+  <div class="judge">
+    <div class="judge-n">3</div>
+    <div class="judge-body">
+      <b>「停止」必须在 Trigger 外面。</b>
+      <span>Trigger 是真 <code>&lt;button&gt;</code>，嵌按钮既非法、又会「点停止顺带展开」。并排两个按钮，语义各归各的。</span>
+    </div>
+  </div>
+
+  <div class="judge">
+    <div class="judge-n">4</div>
+    <div class="judge-body">
+      <b>没输出就没箭头。</b>
+      <span>照 <code>queue</code> 的规则：「A todo without a description stays a Trace.Line」。点开一个空的东西比不能点更糟。</span>
+    </div>
+  </div>
+
+  <div class="judge">
+    <div class="judge-n">5</div>
+    <div class="judge-body">
+      <b>输出是尾巴，要说清是尾巴。</b>
+      <span>「最后 3 行 · 共 214 行」。后端给的是 <code>tail</code>（末 2000 字，固定上限）。静默截断是另一种谎报。</span>
+    </div>
+  </div>
+
+  <!-- ═══════════ ⑥ 落地 ═══════════ -->
+  <h2>⑥ 落地要加的东西</h2>
+  <table>
+    <tr><th style="width:100px">在哪</th><th style="width:230px">加什么</th><th>状态 / 为什么</th></tr>
+    <tr>
+      <td>core</td><td><code>list_live</code> + <code>LiveProcess</code></td>
+      <td class="ok">✅ 已写完，3 条测试绿（<code>list_live_reports_real_elapsed_time</code> 上下界都断）</td>
+    </tr>
+    <tr><td>core</td><td><code>OutputBuffer::tail_text()</code></td><td>只要尾巴，不克隆 200KB 的 <code>aggregated</code></td></tr>
+    <tr><td>core</td><td><code>processes::tail(id)</code></td><td>返回 <code>{ tail, lastOutputAt, totalLines }</code></td></tr>
+    <tr><td>壳</td><td><code>process_cmds.rs</code></td><td>现在 <code>invoke_handler</code> 里一条 process 命令都没有</td></tr>
+    <tr>
+      <td>ui</td><td><code>npx shadcn-svelte add trace</code></td>
+      <td>⭐ <b>只装这一个</b>。<br><b>✅ 实测过：能装</b> —— 跑下去列出了「Components to install: trace」，只是因为 <code>collapsible</code>（它的依赖，我们已有）已存在而多问了一句要不要覆盖。<br>⚠️ 直接查 <code>/registry/trace.json</code> 是 404（style-scoped，见下面那个注）。</td>
+    </tr>
+    <tr><td>前端</td><td><code>lib/processes/</code> + 浮条按钮 + 面板</td><td>store（1 秒轮询）/ 按钮 / 面板</td></tr>
+  </table>
+
+  <div class="note" style="border-left:3px solid var(--destructive)">
+    <b>⚠️⚠️ 一个我自己撞了两次的坑：<code>/registry/index.json</code> 不含 style-scoped 组件</b><br><br>
+    我一直以为「registry 里没有就是没有」。实测：
+    <table style="margin:8px 0 0">
+      <tr><th>URL</th><th>结果</th></tr>
+      <tr><td><code>/registry/trace.json</code></td><td class="bad">404</td></tr>
+      <tr><td><code>/registry/styles/luma/trace.json</code></td><td class="ok">200 · 9 个文件</td></tr>
+      <tr><td><code>/registry/styles/nova/trace.json</code></td><td class="ok">200（我们 <code>components.json</code> 的 style 是 <code>nova</code>）</td></tr>
+      <tr><td><code>/registry/index.json</code> 里有 <code>trace</code> 吗</td><td class="bad"><b>没有</b></td></tr>
+    </table>
+    <br>
+    四种预设（nova / luma / sera / vega）都有 <code>trace</code>，各 9 个文件。<br>
+    <b>同样的事之前也发生过</b>：<code>src/tailwind.css</code> 里那段「registry 还没发布
+    <code>bubble</code>/<code>message</code>」的注释，根因一模一样 —— 它们都在
+    <code>/registry/styles/luma/bubble.json</code>（200），只是不在 <code>index.json</code> 里。<br><br>
+    判据：<b>「索引里没有」≠「不存在」</b>。索引只列 base 组件，style 预设下的住另一个路径。
+  </div>
+
+  <div class="note">
+    <b>⚠️ 浮条那两个坑还在（v1 就记了）：</b><br>
+    ① <code>float-bar</code> 是条件渲染的（<code>{#if streaming || !atBottom}</code>），有任务就得在 ⇒ 条件要扩；<br>
+    ② <code>.msgs.streaming</code> 的让位内边距只覆盖「生成中」，「没生成但有任务」这个状态下没人让位 ⇒ 浮层压住最后一行字。
+  </div>
+
+</div>
+</body>
+</html>

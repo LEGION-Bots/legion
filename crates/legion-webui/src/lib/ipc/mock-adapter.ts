@@ -1,5 +1,6 @@
 import { MINIMAL_PDF, MOCK_DOC_ANNOTATIONS } from "../document/fixtures";
 import { todoMockHandlers } from "../todo/mock";
+import { processesMockHandlers } from "../processes/mock";
 import type {
   Agent,
   AvatarSpec,
@@ -1019,6 +1020,24 @@ export const mockHandlers: MockHandlers = {
   deleteTodoGroup: async (args) => {
     await maybeDelay();
     return todoMockHandlers.deleteTodoGroup(args);
+  },
+
+  // ---------- ⭐ 后台任务（issue #571，假实现在 `lib/processes/mock.ts`）----------
+  //
+  // ⚠️ 逻辑不写在 adapter 里 —— 同 Todo 的理由：那份假实现要能被单测
+  //    直接调用（`resetProcessesMock()`），而且要能按场景切
+  //    （`?processes=empty|silent|error`）。
+  listProcesses: async (args) => {
+    await maybeDelay();
+    return processesMockHandlers.listProcesses(args);
+  },
+  processTail: async (args) => {
+    await maybeDelay();
+    return processesMockHandlers.processTail(args);
+  },
+  stopProcess: async (args) => {
+    await maybeDelay();
+    return processesMockHandlers.stopProcess(args);
   },
 
   // ---------- ⭐ 日志 ----------

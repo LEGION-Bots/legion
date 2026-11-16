@@ -1,0 +1,754 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>legion 后台任务面板 · v2 · 浮条按钮 + Popover</title>
+<!--
+  ════════════════════════════════════════════════════════════════
+  v2 · 后台任务面板：非模态 Popover + 可展开输出（2026-11-16）· issue #571
+
+  ## v1 → v2 改了什么（煊 2026-11-16 看稿反馈）
+
+  | # | v1 | v2 |
+  |---|---|---|
+  | 形态 | dialog（有遮罩、居中、模态） | **Popover（无遮罩、贴着按钮向上弹）** |
+  | 行样式 | 手搭的 flex | **shadcn `Item`**（`sm` 尺寸） |
+  | 输出 | 不显示 | **点行展开 → 最后三行** |
+
+  煊的原话：「弹窗是有点重。点击按钮在上方弹出卡 或者 hover 弹出，用户自己滚动着看就好了。
+  不用模态占主。」
+
+  ## ⚠️ 为什么「非模态」是这一版唯一真正的改动
+
+  v1 的 dialog 挡住的正是**用户要看着的那块**：他想一边看聊天里 agent 说的
+  「我起了个 dev server」，一边核对任务列表。模态把聊天盖黑了 ——
+  这不是「重一点」的问题，是**把参照物盖掉了**。
+
+  ⇒ 判据：**这个面板是「顺带瞟一眼」的东西，不该夺走主视野。**
+
+  ## 行样式：用 `Item`，不手搭
+
+  煊：「shadcn 有个 queue 我觉得很适合做这个」→「task 感觉也可以」。
+
+  ⚠️ 实测核对（不能凭印象）：
+  - `shadcn-svelte.com/registry/index.json`（200+ 项）：**没有 queue，也没有 task**
+  - `ui.shadcn.com/r/index.json`（65 项）：同样没有
+
+  最接近的是 **`item`** —— 下了源码看，形状是
+  `media + content(title/description) + actions`，`size="sm"` = `gap-2.5 px-4 py-3`，
+  正是任务行。⇒ v2 按 `item` 画。
+
+  ## 输出：能拿到，而且本来就是为了这个留的
+
+  `OutputBuffer` 里有三个缓冲：
+
+  ```text
+  写入 → ┬→ pending      （agent 增量，读完清空）
+         ├→ aggregated   （UI 全量，200KB 上限）
+         └→ tail         （UI 快速预览，末 2000 字）   ← ⭐ 就用这个
+  ```
+
+  `tail` 的注释原话：「它是**廉价**的（固定小空间，UI 每次轮询只拉这个就够了）」。
+
+  ⚠️ 但 `snapshot_output()` 会**同时**克隆 `aggregated`（200KB）和 `tail`。
+  只要最后三行不该付那个钱 ⇒ 后端加一个只取 tail 的访问器。
+
+  ## 判据：轮询廉价、展开才拿内容
+
+  | 时机 | 调什么 | 开销 |
+  |---|---|---|
+  | 面板开着，每 1 秒 | `list_live(agent)` | 只有 row + elapsed_secs（无输出） |
+  | 点开某一行 | `process_tail(id)` | 克隆末 2000 字（≈ 一屏） |
+
+  ⚠️ 反过来（列表就带 tail）等于每秒给 N 个进程各克隆一次缓冲 —— 白烧。
+  ════════════════════════════════════════════════════════════════
+-->
+<style>
+  /* ⭐ token 全部抄自 `src/tailwind.css`（shadcn 标准值） */
+  :root {
+    --background: oklch(1 0 0);
+    --foreground: oklch(0.145 0 0);
+    --card: oklch(1 0 0);
+    --popover: oklch(1 0 0);
+    --popover-foreground: oklch(0.145 0 0);
+    --primary: oklch(0.205 0 0);
+    --primary-foreground: oklch(0.985 0 0);
+    --muted: oklch(0.97 0 0);
+    --muted-foreground: oklch(0.556 0 0);
+    --accent: oklch(0.97 0 0);
+    --border: oklch(0.922 0 0);
+    --input: oklch(0.922 0 0);
+    --destructive: oklch(0.577 0.245 27.325);
+    --doc-bg: oklch(0.96 0 0);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --background: oklch(0.145 0 0);
+      --foreground: oklch(0.985 0 0);
+      --card: oklch(0.205 0 0);
+      --popover: oklch(0.269 0 0);
+      --popover-foreground: oklch(0.985 0 0);
+      --primary: oklch(0.922 0 0);
+      --primary-foreground: oklch(0.205 0 0);
+      --muted: oklch(0.269 0 0);
+      --muted-foreground: oklch(0.708 0 0);
+      --accent: oklch(0.32 0 0);
+      --border: oklch(1 0 0 / 12%);
+      --input: oklch(1 0 0 / 18%);
+      --destructive: oklch(0.704 0.191 22.216);
+      --doc-bg: oklch(0.1 0 0);
+    }
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 40px 24px 96px;
+    background: var(--doc-bg); color: var(--foreground);
+    font: 14px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+      "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  }
+  .doc { max-width: 900px; margin: 0 auto; }
+
+  h1 { font-size: 22px; margin: 0 0 6px; letter-spacing: -0.01em; }
+  h2 {
+    font-size: 15px; margin: 44px 0 4px; padding-top: 20px;
+    border-top: 1px solid var(--border);
+  }
+  h2:first-of-type { border-top: 0; padding-top: 0; }
+  h3 { font-size: 13px; margin: 24px 0 8px; color: var(--muted-foreground); font-weight: 600; }
+  p { margin: 8px 0; }
+  .lede { color: var(--muted-foreground); margin: 0 0 4px; }
+  code {
+    font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+    font-size: .9em; background: var(--muted); padding: 1px 5px; border-radius: 4px;
+  }
+  .note {
+    background: var(--muted); border-radius: 8px; padding: 12px 14px;
+    font-size: 13px; color: var(--muted-foreground); margin: 14px 0;
+  }
+  .note b { color: var(--foreground); font-weight: 600; }
+
+  /* ───────── 舞台 ───────── */
+  .stage {
+    position: relative; width: 860px; max-width: 100%; height: 600px;
+    /* ⭐ 照抄真实实现：`contentWidth(w) = min(w * 0.92, 860)`（lib/layout/columns.ts）
+       ⚠️ 单一真相源 —— 消息/输入框/浮层全部读这一个变量，
+       稿子里写死 660px 就是两个事实源（而真实实现是 0.92 比例）。 */
+    --cw: min(92%, 860px);
+    margin: 16px auto; background: var(--background);
+    border: 1px solid var(--border); border-radius: 12px; overflow: hidden;
+    display: flex; flex-direction: column;
+  }
+  .stage-label {
+    flex: none; padding: 5px 16px; font-size: 11px; color: var(--muted-foreground);
+    background: var(--muted); border-bottom: 1px solid var(--border); letter-spacing: .04em;
+  }
+
+  .chat-head {
+    display: flex; align-items: center; gap: 8px;
+    padding: 12px 16px; border-bottom: 1px solid var(--border);
+    font-size: 13px; font-weight: 500;
+  }
+  .chat-head .lv { color: var(--muted-foreground); font-size: 11px; font-weight: 400; }
+  .chat-head .dots { margin-left: auto; color: var(--muted-foreground); letter-spacing: 2px; }
+
+  .msgs-wrap { position: relative; flex: 1 1 auto; min-height: 0; display: flex; }
+  .msgs {
+    flex: 1 1 auto; min-height: 0; padding: 20px 0 12px;
+    display: flex; flex-direction: column; gap: 18px; overflow: hidden;
+  }
+  .content { width: var(--cw); margin: 0 auto; }
+  .msg { display: flex; gap: 10px; }
+  .msg.user { justify-content: flex-end; }
+  .bubble {
+    padding: 8px 12px; border-radius: 12px; font-size: 13px; line-height: 1.55;
+    background: var(--muted); max-width: 430px;
+  }
+  .msg.user .bubble { border-radius: 16px; }
+  .ghost-line { height: 10px; border-radius: 5px; background: var(--muted); }
+
+  /* ───────── 浮条 ───────── */
+  .float-bar {
+    position: absolute; z-index: 20;
+    /* ⚠️ 跟输入框共用 `--cw` —— 右边缘天然对齐 */
+    right: calc((100% - var(--cw)) / 2 + 12px);
+    bottom: 12px;
+    display: flex; align-items: center; gap: 8px;
+  }
+  .pill {
+    height: 28px; padding: 0 12px;
+    display: inline-flex; align-items: center; gap: 7px;
+    border-radius: 9999px; border: 1px solid var(--border);
+    background: var(--background);
+    font-size: 12px; font-weight: 500; white-space: nowrap;
+    box-shadow: 0 4px 12px oklch(0 0 0 / 8%);
+  }
+  .pill .sq { width: 7px; height: 7px; border-radius: 2px; background: currentColor; }
+  .pill .num { font-variant-numeric: tabular-nums; }
+  .pill.tasks { color: var(--muted-foreground); }
+  .pill.tasks.on { color: var(--foreground); border-color: var(--muted-foreground); }
+
+  .composer { flex: 0 0 auto; padding: 8px 0 16px; }
+  .composer-inner {
+    width: var(--cw); margin: 0 auto;
+    border: 1px solid var(--input); border-radius: 14px;
+    background: var(--background); height: 84px; padding: 12px 14px;
+    display: flex; flex-direction: column; justify-content: space-between;
+  }
+  .composer-ph { color: var(--muted-foreground); font-size: 13px; }
+  .composer-foot { display: flex; align-items: center; justify-content: space-between; }
+  .comp-btn {
+    width: 26px; height: 26px; border-radius: 9999px; border: 1px solid var(--border);
+    display: inline-flex; align-items: center; justify-content: center;
+    color: var(--muted-foreground); font-size: 13px;
+  }
+  .comp-send {
+    width: 28px; height: 28px; border-radius: 9999px;
+    background: var(--primary); color: var(--primary-foreground);
+    display: inline-flex; align-items: center; justify-content: center; font-size: 12px;
+  }
+
+  /* ───────── Popover：⚠️ 没有遮罩 ───────── */
+  .pop {
+    position: absolute; bottom: 48px;
+    /* ⚠️ 跟 float-bar 用同一个公式（共用 `--cw`）
+       ⚠️ 宽度封顶要算上右边那段偏移：`right = (100%-cw)/2 + 12 = 4% + 12px`，
+       所以可用宽 = `96% - 24px`（实测不定会溢出：375px 聊天区里 420px 的卡左边出界 2px）。 */
+    right: calc((100% - var(--cw)) / 2 + 12px);
+    width: min(420px, calc(96% - 24px));
+    z-index: 30;
+    background: var(--popover); color: var(--popover-foreground);
+    border-radius: 10px; padding: 6px;
+    box-shadow: 0 0 0 1px oklch(0 0 0 / 8%), 0 12px 32px oklch(0 0 0 / 14%);
+  }
+  .pop-head {
+    display: flex; align-items: baseline; gap: 8px;
+    padding: 8px 10px 6px;
+  }
+  .pop-title { font-size: 13px; font-weight: 600; }
+  .pop-sub { font-size: 11px; color: var(--muted-foreground); margin-left: auto; }
+
+  .pop-list {
+    display: flex; flex-direction: column;
+    /* ⭐ 任务多了自己滚 —— 煊：「用户自己滚动着看就好了」
+       ⇒ popover 不跟着内容长高（否则会把聊天区顶没），给一个高度上限。
+       ⚠️ 用 vh 不用 px：窗口矮的时候 px 上限会溢出屏幕。 */
+    max-height: min(46vh, 360px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  /* ───────── Item（shadcn Item · size=sm）───────── */
+  .item {
+    display: flex; flex-wrap: wrap; align-items: flex-start;
+    gap: 10px; padding: 10px 10px;
+    border-radius: 6px; border: 1px solid transparent;
+    font-size: 13px; transition: background-color .1s;
+  }
+  .item:hover { background: oklch(0.97 0 0 / 60%); }
+  @media (prefers-color-scheme: dark) {
+    .item:hover { background: oklch(0.32 0 0 / 45%); }
+  }
+  .item-media {
+    flex: none; display: flex; align-items: center; justify-content: center;
+    width: 26px; height: 26px; border-radius: 6px;
+    background: var(--muted); border: 1px solid var(--border);
+    color: var(--muted-foreground);
+    /* ⚠️ 对齐到 title 首行（不是整行居中）——
+       shadcn Item 官方就是 `self-start` + 0.5 偏移，理由是有 description 时
+       图标跟「整块内容」居中会飘到两行中间，跟展开后的输出块也接不上。 */
+    margin-top: 1px;
+  }
+  .item-content { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .item-title {
+    font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+    font-size: 12.5px; font-weight: 500; line-height: 1.4;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .item-desc {
+    display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+    font-size: 11px; color: var(--muted-foreground);
+    font-variant-numeric: tabular-nums;
+  }
+  /* ⚠️ 停按钮也跟着对齐首行，不居中 */
+  .item-actions { flex: none; display: flex; align-items: center; gap: 4px; margin-top: -1px; }
+  /* ⚠️ 状态点**没有颜色语义** —— 只表示形状（实心 = 已起，空心 = 启动中） */
+  .dot { width: 5px; height: 5px; border-radius: 9999px; background: currentColor; flex: none; }
+  .dot.starting { background: transparent; border: 1px solid currentColor; }
+  .sep { opacity: .45; }
+
+  .kill {
+    font-size: 12px; padding: 3px 8px; border-radius: 5px;
+    border: 1px solid transparent; color: var(--muted-foreground);
+    background: transparent; white-space: nowrap; font-family: inherit;
+  }
+  .kill:hover, .kill.hot {
+    color: var(--destructive);
+    border-color: oklch(0.577 0.245 27.325 / 22%);
+    background: oklch(0.577 0.245 27.325 / 6%);
+  }
+
+  /* ───────── 展开：最后三行输出 ───────── */
+  .item.open { background: oklch(0.97 0 0 / 60%); }
+  @media (prefers-color-scheme: dark) { .item.open { background: oklch(0.32 0 0 / 45%); } }
+  .tail {
+    flex-basis: 100%; width: 100%; margin: 2px 0 0 36px;
+    border-radius: 6px; overflow: hidden;
+    background: var(--muted); border: 1px solid var(--border);
+  }
+  .tail-pre {
+    margin: 0; padding: 8px 10px;
+    font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+    font-size: 11px; line-height: 1.65; white-space: pre;
+    overflow-x: auto; color: var(--muted-foreground);
+  }
+  .tail-foot {
+    display: flex; align-items: center; gap: 6px;
+    padding: 4px 10px 5px; font-size: 10.5px; color: var(--muted-foreground);
+    border-top: 1px solid var(--border); opacity: .8;
+  }
+  .chev { font-size: 9px; opacity: .5; margin-left: 2px; }
+
+  .pop-foot {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 7px 10px 6px; margin-top: 2px;
+    border-top: 1px solid var(--border);
+    font-size: 10.5px; color: var(--muted-foreground);
+  }
+
+  .pop-empty {
+    padding: 26px 10px; text-align: center;
+    font-size: 12px; color: var(--muted-foreground);
+  }
+
+  /* ───────── 对比图 ───────── */
+  .zoom { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; margin: 18px 0; }
+  .zoom-cell {
+    background: var(--doc-bg); border-radius: 10px; padding: 16px 18px;
+    border: 1px solid var(--border);
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  .zoom-cell .cap { font-size: 11px; color: var(--muted-foreground); letter-spacing: .03em; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 13px; margin: 12px 0; }
+  th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { font-weight: 600; font-size: 12px; color: var(--muted-foreground); }
+
+  .judge { display: flex; gap: 12px; margin: 14px 0; }
+  .judge-n {
+    flex: none; width: 22px; height: 22px; border-radius: 9999px;
+    background: var(--muted); display: flex; align-items: center; justify-content: center;
+    font-size: 11px; font-weight: 600; color: var(--muted-foreground);
+  }
+  .judge-body { flex: 1 1 auto; font-size: 13px; }
+  .judge-body > b { display: block; margin-bottom: 2px; }
+  .judge-body span { color: var(--muted-foreground); }
+</style>
+</head>
+<body>
+<div class="doc">
+
+  <h1>后台任务面板 · v2</h1>
+  <p class="lede">非模态 Popover：贴着浮条向上弹，聊天区一点不挡。点行展开看最后三行输出。</p>
+
+  <!-- ═══════════ ① 点开 ═══════════ -->
+  <h2>① 点开：Popover 展开在按钮正上方</h2>
+  <p><strong>没有遮罩，聊天照常亮着、照常能滚。</strong>这就是 v1 模态弹窗最大的问题 —— 它盖掉的正是你要对照着看的那块。</p>
+
+  <div class="stage">
+    <span class="stage-label">聊天区 · popover 打开</span>
+
+    <div class="chat-head">
+      <span>阿呆</span><span class="lv">Lv.3</span>
+      <span class="dots">···</span>
+    </div>
+
+    <div class="msgs-wrap">
+      <div class="msgs">
+        <div class="content msg user"><div class="bubble">帮我把 webui 起起来，再跑一遍全量测试</div></div>
+        <div class="content msg">
+          <div class="bubble">
+            好，两个都丢后台了。<br>
+            起服务器：<code>npm run dev</code>（id <code>proc_0000002a</code>）<br>
+            跑测试：<code>cargo test --workspace</code>（id <code>proc_0000002b</code>）<br><br>
+            跑完我叫你。
+          </div>
+        </div>
+        <div class="content"><div class="ghost-line" style="width: 58%"></div></div>
+        <div class="content"><div class="ghost-line" style="width: 34%"></div></div>
+      </div>
+
+      <!-- ⭐ Popover -->
+      <div class="pop">
+        <div class="pop-head">
+          <span class="pop-title">后台任务</span>
+          <span class="pop-sub">阿呆 · 2 个在跑</span>
+        </div>
+
+        <div class="pop-list">
+          <!-- 收起的行 -->
+          <div class="item">
+            <div class="item-media">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                   stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3"/><path d="M13 15h4"/>
+              </svg>
+            </div>
+            <div class="item-content">
+              <div class="item-title">npm run dev</div>
+              <div class="item-desc">
+                <span class="dot"></span><span>运行中</span>
+                <span class="sep">·</span><span>12分8秒</span>
+                <span class="sep">·</span><span>最后输出 3 秒前</span>
+                <span class="chev">▸</span>
+              </div>
+            </div>
+            <div class="item-actions"><button class="kill">停止</button></div>
+          </div>
+
+          <!-- ⭐ 展开的行 -->
+          <div class="item open">
+            <div class="item-media">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                   stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3"/><path d="M13 15h4"/>
+              </svg>
+            </div>
+            <div class="item-content">
+              <div class="item-title">cargo test --workspace</div>
+              <div class="item-desc">
+                <span class="dot"></span><span>运行中</span>
+                <span class="sep">·</span><span>4分21秒</span>
+                <span class="sep">·</span><span>最后输出 4分20秒前</span>
+                <span class="chev">▾</span>
+              </div>
+            </div>
+            <div class="item-actions"><button class="kill hot">停止</button></div>
+
+            <div class="tail">
+              <pre class="tail-pre">   Compiling legion-core v0.4.0
+   Compiling legion-ides v0.4.0
+warning: unused import: `std::fmt::Debug`</pre>
+              <div class="tail-foot">
+                <span>最后 3 行 · 共 214 行</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="pop-foot">
+          <span>停止后 agent 会收到通知</span>
+          <span>1 秒刷新</span>
+        </div>
+      </div>
+
+      <div class="float-bar">
+        <div class="pill tasks on">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+               stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3"/><path d="M13 15h4"/>
+          </svg>
+          <span class="num">2</span><span>个任务</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="composer">
+      <div class="composer-inner">
+        <div class="composer-ph">说点什么…</div>
+        <div class="composer-foot"><div class="comp-btn">+</div><div class="comp-send">↑</div></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="note">
+    <b>展开那一行的细节：</b> 输出块缩进 36px 对齐到 <code>item-content</code>，
+    左边让出图标位 —— 这样眼睛不用重新找左边界。底部那行「最后 3 行 · 共 214 行」
+    交代了<b>你看到的是尾巴</b>，不是全部。
+  </div>
+
+  <!-- ═══════════ ② 浮条三态 ═══════════ -->
+  <h2>② 浮条：关着 / 开着 / 没任务</h2>
+
+  <div class="zoom">
+    <div class="zoom-cell">
+      <div class="cap">关着</div>
+      <div style="display:flex;gap:8px">
+        <div class="pill tasks">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+               stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3"/><path d="M13 15h4"/>
+          </svg>
+          <span class="num">2</span><span>个任务</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="zoom-cell">
+      <div class="cap">开着（按钮实心一档）</div>
+      <div style="display:flex;gap:8px">
+        <div class="pill tasks on">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+               stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3"/><path d="M13 15h4"/>
+          </svg>
+          <span class="num">2</span><span>个任务</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="zoom-cell">
+      <div class="cap">生成中 + 有任务</div>
+      <div style="display:flex;gap:8px">
+        <div class="pill"><span class="sq"></span><span>停止生成</span></div>
+        <div class="pill tasks">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+               stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3"/><path d="M13 15h4"/>
+          </svg>
+          <span class="num">2</span><span>个任务</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <p style="color: var(--muted-foreground); font-size: 13px; margin-top: 4px">
+    没任务时整个胶囊消失（浮条本身也可能整条不存在 —— 它原来还管「停止生成」和「回到底」）。
+  </p>
+
+  <!-- ═══════════ ③ 任务多了 ═══════════ -->
+  <h2>③ 任务多了：里面自己滚</h2>
+  <p>煊：「用户自己滚动着看就好了」⇒ Popover <strong>不跟着内容长高</strong>，列表区自己出滚动条。</p>
+
+  <div class="zoom">
+    <div class="zoom-cell" style="width: 420px; padding: 0; border: 0; background: transparent">
+      <div class="pop" style="position: static; width: 100%">
+        <div class="pop-head">
+          <span class="pop-title">后台任务</span>
+          <span class="pop-sub">阿呆 · 5 个在跑</span>
+        </div>
+        <div class="pop-list" style="max-height: 220px">
+          <div class="item">
+            <div class="item-media">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                   stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3"/><path d="M13 15h4"/>
+              </svg>
+            </div>
+            <div class="item-content">
+              <div class="item-title">npm run dev</div>
+              <div class="item-desc">
+                <span class="dot"></span><span>运行中</span><span class="sep">·</span><span>1 小时 42分</span>
+                <span class="sep">·</span><span>最后输出 3 秒前</span><span class="chev">▸</span>
+              </div>
+            </div>
+            <div class="item-actions"><button class="kill">停止</button></div>
+          </div>
+          <div class="item">
+            <div class="item-media">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                   stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3"/><path d="M13 15h4"/>
+              </svg>
+            </div>
+            <div class="item-content">
+              <div class="item-title">cargo test --workspace</div>
+              <div class="item-desc">
+                <span class="dot"></span><span>运行中</span><span class="sep">·</span><span>4分21秒</span>
+                <span class="sep">·</span><span>最后输出 4分20秒前</span><span class="chev">▸</span>
+              </div>
+            </div>
+            <div class="item-actions"><button class="kill">停止</button></div>
+          </div>
+          <div class="item">
+            <div class="item-media">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                   stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3"/><path d="M13 15h4"/>
+              </svg>
+            </div>
+            <div class="item-content">
+              <div class="item-title">tail -f /var/log/system.log</div>
+              <div class="item-desc">
+                <span class="dot"></span><span>运行中</span><span class="sep">·</span><span>38分2秒</span>
+                <span class="sep">·</span><span>最后输出 1 秒前</span><span class="chev">▸</span>
+              </div>
+            </div>
+            <div class="item-actions"><button class="kill">停止</button></div>
+          </div>
+          <div class="item">
+            <div class="item-media">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                   stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3"/><path d="M13 15h4"/>
+              </svg>
+            </div>
+            <div class="item-content">
+              <div class="item-title">vite build --watch</div>
+              <div class="item-desc">
+                <span class="dot"></span><span>运行中</span><span class="sep">·</span><span>9分14秒</span>
+                <span class="sep">·</span><span>最后输出 2分3秒前</span><span class="chev">▸</span>
+              </div>
+            </div>
+            <div class="item-actions"><button class="kill">停止</button></div>
+          </div>
+          <div class="item">
+            <div class="item-media">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                   stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3"/><path d="M13 15h4"/>
+              </svg>
+            </div>
+            <div class="item-content">
+              <div class="item-title">node scripts/migrate.mjs</div>
+              <div class="item-desc">
+                <span class="dot"></span><span>运行中</span><span class="sep">·</span><span>5 秒</span>
+                <span class="sep">·</span><span>还没出过输出</span><span class="chev">▸</span>
+              </div>
+            </div>
+            <div class="item-actions"><button class="kill">停止</button></div>
+          </div>
+        </div>
+        <div class="pop-foot">
+          <span>停止后 agent 会收到通知</span>
+          <span>1 秒刷新</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="zoom-cell" style="flex: 1 1 260px">
+      <div class="cap">两个极端样本</div>
+      <p style="font-size: 12.5px; color: var(--muted-foreground); margin: 0">
+        <b style="color: var(--foreground)">第一行</b>：跑了 1 小时 42 分，但 3 秒前还有输出 —— 正常。<br><br>
+        <b style="color: var(--foreground)">第四行</b>：9 分钟，2 分钟没动静 —— 看着可疑，但 <code>vite build --watch</code> 挂着不动也很正常。<br><br>
+        <b style="color: var(--foreground)">第五行</b>："还没出过输出" —— <code>lastOutputAt</code> 是 <code>null</code>，<b>不能合并成「很久以前」</b>，那两件事不一样。
+      </p>
+    </div>
+  </div>
+
+  <!-- ═══════════ ④ 空态 ═══════════ -->
+  <h2>④ 停完之后：空态</h2>
+  <p>两个都停掉 ⇒ 列表空 ⇒ 弹出空态。<strong>Popover 留在原地不自动关</strong>（点外面才关）—— 自动关会让人以为「哎呀点错了」。</p>
+
+  <div class="zoom">
+    <div class="zoom-cell" style="width: 420px">
+      <div class="pop" style="position: static; width: 100%; box-shadow: 0 0 0 1px oklch(0 0 0 / 8%)">
+        <div class="pop-head">
+          <span class="pop-title">后台任务</span>
+          <span class="pop-sub">阿呆</span>
+        </div>
+        <div class="pop-empty">没有在跑的后台任务</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ═══════════ ④ 四条判据 ═══════════ -->
+  <h2>⑤ 四条判据</h2>
+
+  <div class="judge">
+    <div class="judge-n">1</div>
+    <div class="judge-body">
+      <b>非模态是这个面板的存在理由之一。</b>
+      <span>
+        用户点开它是为了「对照着聊天内容看」—— agent 说了「我起了 dev server」，
+        然后要核对列表里真有这条。模态把这个参照物盖黑了。
+        ⇒ <b>不遮罩、不夺焦点、点外面才关。</b>
+      </span>
+    </div>
+  </div>
+
+  <div class="judge">
+    <div class="judge-n">2</div>
+    <div class="judge-body">
+      <b>状态不带颜色，只有字。</b>
+      <span>
+        <code>types.rs</code>：「<code>ProcessStatus</code> <b>不回答</b>它是不是卡死了……
+        用一个绿点同时表示『还在正常干活』和『没卡死』，<b>那个绿点就在说谎</b>。」
+        ⇒ 只有「运行中 / 启动中」，点只是形状没有颜色语义。
+      </span>
+    </div>
+  </div>
+
+  <div class="judge">
+    <div class="judge-n">3</div>
+    <div class="judge-body">
+      <b>输出是尾巴，要说清是尾巴。</b>
+      <span>
+        「最后 3 行 · 共 214 行」。后端给的是 <code>tail</code>（末 2000 字，上限固定），
+        不是全量 —— 不标出来，用户会以为这就是全部。跟 <code>dropped</code> 那条纪律同源：
+        <b>静默截断是另一种谎报。</b>
+      </span>
+    </div>
+  </div>
+
+  <div class="judge">
+    <div class="judge-n">4</div>
+    <div class="judge-body">
+      <b>轮询便宜的那份，展开才拿内容。</b>
+      <span>
+        列表每秒刷新用 <code>list_live</code>（无输出）；点开某行才调 <code>process_tail</code>。
+        反过来（列表就带 tail）等于每秒给 N 个进程各克隆一次缓冲。
+        ⚠️ 而且<b>不能用</b> <code>snapshot_output()</code> —— 它连 200KB 的 <code>aggregated</code> 一起克隆。
+      </span>
+    </div>
+  </div>
+
+  <!-- ═══════════ ⑤ 要动的东西 ═══════════ -->
+  <h2>⑥ 落地要加的东西</h2>
+  <table>
+    <tr><th style="width:110px">在哪</th><th style="width:210px">加什么</th><th>为什么</th></tr>
+    <tr>
+      <td>core</td>
+      <td><code>list_live(agent)</code> + <code>LiveProcess</code></td>
+      <td>✅ 已写完（3 条测试绿）—— 活着的行 + 单调时钟算的耗时</td>
+    </tr>
+    <tr>
+      <td>core</td>
+      <td><code>OutputBuffer::tail_text()</code></td>
+      <td>只要尾巴，不克隆 200KB 的 aggregated</td>
+    </tr>
+    <tr>
+      <td>core</td>
+      <td><code>processes::tail(id)</code></td>
+      <td>转发上面的，返回 <code>{ tail, lastOutputAt, dropped }</code></td>
+    </tr>
+    <tr>
+      <td>壳</td>
+      <td><code>process_cmds.rs</code></td>
+      <td>现在 <code>invoke_handler</code> 里 <b>一条 process 命令都没有</b>：<code>list_processes</code> / <code>process_tail</code> / <code>stop_process</code></td>
+    </tr>
+    <tr>
+      <td>ui</td>
+      <td><code>npx shadcn-svelte add popover item</code></td>
+      <td>⭐ <b>两个都要装</b>（现在都没有）。这是「统一」的代价，不是新造轮子</td>
+    </tr>
+    <tr>
+      <td>前端</td>
+      <td><code>lib/processes/</code> + 浮条按钮 + 面板组件</td>
+      <td>store（轮询）/ 按钮（条件与让位要一起改）/ 面板</td>
+    </tr>
+  </table>
+
+  <div class="note">
+    <b>⚠️ 浮条那两个坑还在（v1 就记了）：</b><br>
+    ① <code>float-bar</code> 是条件渲染的（<code>{#if streaming || !atBottom}</code>），
+    有任务就得在 ⇒ 条件要扩；<br>
+    ② <code>.msgs.streaming</code> 的让位内边距只覆盖「生成中」，
+    「没生成但有任务」这个状态下没人让位 ⇒ 浮层压住最后一行字。
+    这个 bug 的表现是「有时候会盖住」。
+  </div>
+
+  <!-- ═══════════ ⑥ 刻意没有的 ═══════════ -->
+  <h2>⑦ 这一版刻意没有的</h2>
+  <table>
+    <tr><th style="width:130px">没有</th><th>为什么</th></tr>
+    <tr><td>完整输出</td><td>煊：「真要看以后给个点击，打开系统 terminal 把输出 tail 出来更简单。」面板只给三行探个脉。</td></tr>
+    <tr><td>已结束的任务</td><td>煊：「死了没必要看」。</td></tr>
+    <tr><td>全部停止</td><td>先只有逐个停。一次杀一把是另一种语义。</td></tr>
+    <tr><td>二次确认</td><td>agent 会收到「已停止」通知能重跑；进程表是内存的，不丢数据。</td></tr>
+    <tr><td>hover 打开</td><td>hover 弹出在「边滚边看」时会乱跳（鼠标划过就闪）。<b>点击更好</b> —— 除非你要的是纯预览。</td></tr>
+  </table>
+
+</div>
+</body>
+</html>
