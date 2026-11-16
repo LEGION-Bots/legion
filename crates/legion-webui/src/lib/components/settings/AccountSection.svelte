@@ -2,11 +2,16 @@
   /**
    * 设置 · 账户 —— **2026-11-12 重新设计（#410 第 1 节）**。
    *
-   * ## 这一版是「设计稿」，不是最终实现
+   * ## 数据源（2026-11-16 已接真数据）
    *
-   * ⚠️ **全是假数据**（`PREVIEW`）—— 账号登录还没接，先做出来看形状。
-   *    接真数据时：把 `PREVIEW` 换成 `account.info`（`$lib/account/store.svelte`），
-   *    其余渲染不用动（下面所有数字都从同一个对象取）。
+   * 姓名 / 邮箱 / **余额** 都来自 `account.info`（`$lib/account/store.svelte`
+   * → IPC `getAccount` → Rust `DgcAccount` → dgc `GET /v1/billing/balance`）。
+   *
+   * ⚠️ **总额 / 四列积分构成 后端没有接口**，所以整块**不渲染**（不是显示 0，也不是留着假数字）。
+   * 煊 2026-11-16：「我们把余额接了。其他的等以后有了慢慢补。余额最重要。」
+   *
+   * 补的时候：`AccountInfo` 加字段 → `fetch()` 填 → 这里 `{#if}` 解开就行，
+   * 渲染结构不用重写（下面那套已经按"有就显示"写好了）。
    *
    * ## 为什么推倒重来（煊 2026-11-12）
    *
@@ -34,12 +39,12 @@
    */
   import { t } from "$lib/i18n/index.svelte";
   import { formatCredits } from "$lib/account/model";
+  import { getAccountStore } from "$lib/account/store.svelte";
   import * as Card from "$lib/components/ui/card/index.js";
   import * as Avatar from "$lib/components/ui/avatar/index.js";
   import * as Tooltip from "$lib/components/ui/tooltip/index.js";
   import { Badge } from "$lib/components/ui/badge/index.js";
   import { Button } from "$lib/components/ui/button/index.js";
-  import { Separator } from "$lib/components/ui/separator/index.js";
   import { ArrowUpRight, Info, Pencil } from "@lucide/svelte";
   import { getAuth } from "$lib/auth/state.svelte";
 
@@ -70,36 +75,42 @@
   }
 
   /**
-   * ⚠️ 假数据 —— 只为看清形状。接真实账号时整块换成 `account.info`。
+   * 账户信息 —— **真数据**（`$lib/account/store.svelte` → IPC `getAccount`）。
    *
-   * 数字照参考稿取，好对照：余额 8,659.23 / 总额 9,800，
-   * 拆成 基础 3,559.23 + 赠送 5,000 + 购买 0 + 奖励 100。
+   * ## ⚠️ 为什么要在 mount 时补一次 `load()`
+   *
+   * 主路径上不用：`auth.load()`（启动）和登录成功后的 `refreshAccount()`
+   * 已经把 store 刷过了，这里再打一次就是重复上游。
+   *
+   * **但存在一条只有这里能补的缺口** —— 直接打开设置页时，
+   * store 可能还是初始的 `SIGNED_OUT`（`loaded === false`）。
+   * 实测（2026-11-16）：不补这一句，账户页会显示 `—`，
+   * **哪怕人已经登录了** —— 用户会以为「我的余额丢了」。
+   *
+   * ⇒ 判据：**`loaded === false` 才补**（那是"从没读过"，不是"读过但是空"）。
+   * `loaded === true` 时绝不重打上游 —— 那是 `auth` 侧的责任。
+   *
+   * `void`：不 await，余额不该挡住设置页渲染；读到后 `$state` 自己会刷新。
    */
-  const PREVIEW = {
-    // i18n-exempt: 设计稿假数据（演示名字），不是 UI 文案；接真实账号时整块换成 account.info
-    name: "煊",
-    email: "xuan@legion.dev",
-    /**
-     * 套餐 —— ⚠️ **正式版可能根本没有「订阅」这回事**（煊 2026-11-12）。
-     *
-     * 所以这里故意写成 `| null`：将来接真实数据，没订阅就是 null，
-     * 下面那个 badge 自动不渲染（`{#if}` 拦着）。
-     * 别把它写成必填 —— 那会逼着调用方编一个假套餐名出来。
-     */
-    plan: "pro" as "pro" | "personal" | null,
-    balance: 8659.23,
-    total: 9800,
-    /** 积分从哪来 —— 四列（顺序即展示顺序） */
-    breakdown: [
-      { key: "creditsBase", value: 3559.23 },
-      { key: "creditsBonus", value: 5000 },
-      { key: "creditsPurchased", value: 0 },
-      { key: "creditsReward", value: 100 },
-    ] as const,
-  };
+  const account = getAccountStore();
+  if (!account.loaded) void account.load();
 
-  /** 首字母当头像（没头像图时） */
-  const initial = $derived(PREVIEW.name.slice(0, 1));
+  /**
+   * 套餐 —— 后端**没有**这个字段（dgc 只有 balance）。
+   *
+   * ⚠️ 煊 2026-11-12：「正式版可能根本没有『订阅』这回事」。
+   * 所以这里恒为 `null`：badge 不渲染，第二行回退显示邮箱。
+   * 将来真有了订阅，把它换成 `account.info` 里对应字段即可，渲染不用动。
+   */
+  const plan = null as "pro" | "personal" | null;
+
+  /**
+   * 首字母当头像（没头像图时）。
+   *
+   * ⚠️ `name` 可能是 `null`（未登录 / 没读到）—— 那时显示 `?`，
+   * 不能说 `null.slice()` 崩掉，也不要编一个名字。
+   */
+  const initial = $derived((account.info.name ?? "?").slice(0, 1));
 </script>
 
 <!--
@@ -137,7 +148,7 @@
 
       <div class="flex min-w-0 flex-1 flex-col gap-1">
         <div class="flex min-w-0 items-center gap-1.5">
-          <span class="truncate text-base font-medium">{PREVIEW.name}</span>
+          <span class="truncate text-base font-medium">{account.info.name ?? "?"}</span>
           <!--
             ⚠️ 铅笔用 Button（不是裸 button）：裸 `<button>` 会被 check:tokens 拦。
                视觉上就是一个图标钮，不占位。
@@ -150,9 +161,9 @@
           >
             <Pencil />
           </Button>
-          {#if PREVIEW.plan}
+          {#if plan}
             <Badge variant="secondary">
-              {PREVIEW.plan === "pro" ? t().account.planPro : t().account.planPersonal}
+              {plan === "pro" ? t().account.planPro : t().account.planPersonal}
             </Badge>
           {/if}
         </div>
@@ -169,7 +180,7 @@
             回退显示邮箱 —— 邮箱是账户卡本来就想告诉人的东西。
         -->
         <span class="text-muted-foreground truncate text-sm">
-          {PREVIEW.plan ? t().account.planPersonal : PREVIEW.email}
+          {plan ? t().account.planPersonal : (account.info.email ?? "—")}
         </span>
       </div>
 
@@ -203,33 +214,39 @@
               </Tooltip.Root>
             </Tooltip.Provider>
           </div>
+          <!--
+            ⭐ **余额是这一页唯一一个真数字**（dgc `GET /v1/billing/balance`
+            → Rust `DgcAccount::fetch` → IPC `getAccount`）。
+
+            ⚠️ `null` ⇒ `formatCredits` 给 `—`，不是 `0`：
+               「余额 0」= 钱花光了；「—」= 不知道 / 还没读到。两件事。
+               见 `model.ts::AccountInfo` 的字段注释。
+          -->
           <div class="flex items-baseline gap-1">
             <span class="text-4xl font-semibold tracking-tight tabular-nums">
-              {formatCredits(PREVIEW.balance)}
+              {formatCredits(account.info.balance)}
             </span>
-            <span class="text-muted-foreground text-sm">
-              {t().account.creditsOf(formatCredits(PREVIEW.total))}
-            </span>
+            <!--
+              ⚠️ 「/ 总额 9,800」这一截 **后端没有接口**，所以整块不渲染。
+                 不要留着假数字（用户会以为自己有 9,800），也不要显示 0（那是"额度是 0"）。
+                 接口有了在这里解开即可。
+            -->
           </div>
         </div>
 
         <Button size="sm" class="shrink-0">{t().account.buyCredits}</Button>
       </div>
 
-      <Separator />
-
       <!--
-        四列平铺（窄了自动折成两列）——
-        参考稿是「一行四个标签 + 下面一行四个数字」，这里用 grid 的 label/value 成对。
+        ⚠️ **四列积分构成（基础/赠送/购买/奖励）与分隔线整块不渲染** ——
+        后端没有这些接口（`AccountInfo` 里对应的 `usedToday` / `usedThisMonth` /
+        `monthlyQuota` / `deviceCount` 都是 `null`）。
+
+        判据：**没有数据就不占位置**。留四列全是「—」既占屏又让人以为"在加载"。
+
+        将来补的时候：`AccountInfo` 加字段 → `DgcAccount::fetch()` 填 →
+        在这里加一个 `{#if breakdown 有值}` 把原来那段 grid 放回来。
       -->
-      <div class="grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-4">
-        {#each PREVIEW.breakdown as item (item.key)}
-          <div class="flex flex-col gap-1">
-            <span class="text-muted-foreground text-xs">{t().account[item.key]}</span>
-            <span class="text-lg font-medium tabular-nums">{formatCredits(item.value)}</span>
-          </div>
-        {/each}
-      </div>
     </Card.Content>
   </Card.Root>
 
