@@ -1955,7 +1955,12 @@ impl BashTool {
             //    （`process_stop` 就躺在隔壁的 `process_tools.rs` 里）。
             //    改完实现没回头改旧话，它立刻变成**错误依据** ——
             //    下一个 agent 读到会以为停不了，转而去 `kill` 或者干脆不管。
-            "note": "输出用 `process_output` 取（增量，读了就清）。要停掉它用 `process_stop`。",
+            // ⚠️ 旧文案漏了「跑完会通知你」（2026-11-16）—— 实测 agent 拿到 id 后
+            //    的默认反应是 `sleep` 一下再回来取输出，而那**结构上等不到**：
+            //    通知走 `submit()` 排队，要等这一轮结束才进来。
+            //    信封是它拿到 id 的同一刻，最该在这里就把「别 sleep」说清。
+            "note": "输出用 `process_output` 取（增量，读了就清）。要停掉它用 `process_stop`。\
+⭐ **它跑完会自动通知你**（一条带 id 和耗时的消息插回对话）—— 直接去干别的，**别用 `sleep` 轮询**。",
             "changed": []
         })
         .to_string()

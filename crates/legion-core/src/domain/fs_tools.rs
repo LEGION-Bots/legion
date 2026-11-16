@@ -221,7 +221,8 @@ fn bash() -> ToolDescriptor {
   **写命令前先看它**：`bash` / `zsh` 写 `export FOO=1`、`cmd` 写 `set FOO=1`、`pwsh` 写 `$env:FOO=1`；
   管道和引号规则也不同。**别假设是 bash** —— 三个平台的默认值不一样，而且用户可能覆盖。
 · ⭐ **长任务用 `background: true`** —— 后台跑、立刻回 `id`+`pid`，不阻塞这一轮。
-  ⚠️ 看不到输出，也不受 `timeout_secs` 管；要停掉它用 `process_stop`。
+  ⭐ **它跑完自动通知你，别用 `sleep` 轮询**：通知会插回对话，你去干别的就行。
+  ⚠️ 输出用 `process_output` 增量取，停掉用 `process_stop`；不受 `timeout_secs` 管。
 · ⚠️ `timeout_secs` 别给超大值；`stdout` 截断到 32KB"#
                 .to_string(),
         ),
@@ -245,7 +246,7 @@ fn bash() -> ToolDescriptor {
                 "background": {
                     "type": "boolean",
                     "default": false,
-                    "description": "⭐ 起在后台、立刻返回 handle（id + pid），不阻塞当前轮。\n长任务（dev server / build / watch）用这个。⚠️ 后台模式看不到输出，也不受 timeout_secs 约束。"
+                    "description": "⭐ 起在后台、立刻返回 handle（id + pid），不阻塞当前轮。\n长任务（dev server / build / watch）用这个。\n⭐ **它跑完会自动通知你**（一条带 id 和耗时的消息插回对话）—— **别用 `sleep` 轮询**：\n通知要等这一轮结束才进来，在 turn 里 sleep 等它结构上就等不到，是白等。\n输出用 `process_output` 增量取，不受 `timeout_secs` 约束。"
                 }
             },
             "required": ["command"]

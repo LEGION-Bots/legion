@@ -133,3 +133,88 @@ fn the_gate_actually_rejects_a_doc_style_desc() {
         "坏样本得先过长度检查，才能证明 `##` 那条是独立生效的"
     );
 }
+
+// ─────────────────────────────────────────────────────────────────────────
+// 第二条闸门：**描述不许对能力说谎**
+// ─────────────────────────────────────────────────────────────────────────
+//
+// # 为什么需要它
+//
+// 2026-11-16 煊指出的现象：**即使有后台 bash，agent 依然用 `sleep` 去等后台任务。**
+//
+// 去现场查，通知链路（#495 阶段 ④）是**完整装着的** —— 壳启动时
+// `set_notifier(host.process_notifier())`，1 秒轮询，进程结束投一条
+// system 消息插回对话。真起了一条 `sleep 25 && echo ...` 验过：人不用等，
+// 通知自己会把人叫醒。
+//
+// 但 `bash` 的 desc 里**一个字没提通知**，还写着「⚠️ 后台模式看不到输出」
+// —— 而阶段 ③ 早就把输出接回来了。agent 读到的全部信息就是这两句，
+// 顺理成章的推论是「我不能等通知，得自己 sleep 一下再 process_output」。
+//
+// ⚠️ 而那个 sleep **结构上等不到**：通知走 `runtime.submit()` 排队，
+//    要等这一轮结束才进来。在 turn 里 sleep 等后台任务，永远白等。
+//
+// ⇒ 根因不在能力，在**可发现性**，而且描述在**反向带路**。
+//
+// # 判据为什么是这两个词
+//
+// `通知` —— 有能力就得说：跑完会叫你。
+// `sleep` —— 这是 agent 实际会写的那个词。只说「会通知」不够，
+//            得明确说出「别用 sleep 轮询」这个反向指令。
+//
+// 同时守一句**假话**：desc 里不许再出现「看不到输出」——
+// 那是阶段 ② 的旧事实，阶段 ③ 之后它就是错的。
+
+/// `bash` 的 `background` 参数描述（从 `input_schema` 里取）。
+fn bash_background_param_desc() -> String {
+    let set = PlatformToolset::legion_default();
+    let bash = set
+        .tools()
+        .iter()
+        .find(|t| t.name == "bash")
+        .expect("平台工具集里没有 `bash`");
+    let schema = bash
+        .input_schema
+        .as_ref()
+        .expect("`bash` 必须有 input_schema");
+    schema["properties"]["background"]["description"]
+        .as_str()
+        .expect("`bash` 的 background 参数必须有 description")
+        .to_string()
+}
+
+/// 后台模式**必须**在描述里说清「跑完会通知你」+「别用 sleep 轮询」。
+#[test]
+fn background_mode_advertises_the_completion_notice() {
+    let desc = bash_background_param_desc();
+
+    assert!(
+        desc.contains("通知"),
+        "`bash` 的 background 描述里没提「通知」—— 结束通知（#495 阶段 ④）\
+         早就装着了，agent 却读不到它。结果就是拿 `sleep` 干等一个\
+         **结构上等不到**的通知（它走 `submit()` 排队，要等这一轮结束才进来）。\
+         现在的描述是：{desc}"
+    );
+
+    assert!(
+        desc.contains("sleep"),
+        "`bash` 的 background 描述里没提 `sleep` —— 只说「会通知」不够，\
+         得明确说「别用 `sleep` 轮询」：agent 的默认反应就是 sleep 一下\
+         再回来取输出。现在的描述是：{desc}"
+    );
+}
+
+/// 描述**不许**说「后台模式看不到输出」—— 那是阶段 ② 的旧事实。
+#[test]
+fn background_description_does_not_claim_output_is_invisible() {
+    let set = PlatformToolset::legion_default();
+    let bash = set.tools().iter().find(|t| t.name == "bash").unwrap();
+    let desc = bash.description.as_deref().unwrap_or("");
+
+    assert!(
+        !desc.contains("看不到输出") && !desc.contains("看不见输出"),
+        "`bash` 的 desc 还在说「看不到输出」—— 阶段 ③ 之后这话是**假的**\
+         （`process_output` 能增量取，实测取得到）。\
+         描述对着能力说谎，比不说更糟：agent 会据它做错决定。"
+    );
+}
