@@ -1105,6 +1105,11 @@ fn init_db() -> Result<Db, String> {
 
 mod agent_cmds;
 mod audit_cmds;
+/// ⭐ 登录四条 IPC 的 Rust 侧（issue #594）—— 契约在前端 `lib/ipc/contract.ts`。
+///
+/// ⚠️ 它**不属于** `agent_cmds`：`agent_cmds` 管的是「agent 怎么拿到凭据」，
+/// 这里管的是「用户怎么拿到登录态」—— 两者共用 `DgcAccount`，但入口完全不同。
+mod auth_cmds;
 mod change_events;
 /// ⭐ 剪贴板平台原语（文件 / 图片 / 文本）—— 粘贴附件走这条路，见文件头注释。
 mod clipboard_cmds;
@@ -1740,6 +1745,11 @@ fn main() {
             get_version,
             // ⭐ 构建模式原语（issue #486 §5.2）—— 前端不许自己判 dev/release
             build_info,
+            // ⭐ 登录四条（issue #594 / 契约 #587）—— 发码 / 登录 / 登出 / 读登录态
+            auth_cmds::auth_state,
+            auth_cmds::auth_request_code,
+            auth_cmds::auth_login,
+            auth_cmds::auth_logout,
             // ⭐ 剪贴板平台原语（粘贴附件）—— 读文件路径 / 图片落盘 / 纯文本
             clipboard_cmds::read_clipboard_files,
             clipboard_cmds::read_clipboard_image,
