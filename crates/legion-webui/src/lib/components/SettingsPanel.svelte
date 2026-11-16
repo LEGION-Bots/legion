@@ -215,24 +215,52 @@
 
           删掉之后菜单项左右贴着侧栏边缘，官方那个 8px 边距没了。
 
-          ## 为什么带 `py-0`
+          ## ⚠️ 顶部那 8px 不能砍（`py-0` → `pb-0`，2026-11-16 修）
 
-          `Group` 默认 `p-2` = 上下左右各 8px。左右要保留（贴边难看），
-          上下要砍掉（否则内容区顶部会多 8px 空白，跟 Header 之间显得断档）。
+          `Group` 默认 `p-2` = 上下左右各 8px。我当初把上下都砍成 `py-0`，
+          图的是「内容区顶部别多 8px、跟 Header 之间别断档」。
+          **那是个 bug**（煊截图：「第一个按钮上半部分被截断了」）。
 
-          这正是官方 `sidebar-12` 的写法：`<Sidebar.Group class="py-0">`。
+          ```
+          Content = overflow-auto（滚动容器）
+          Group py-0 ⇒ 第一个 MenuButton 的 top == Content 的 top
+          MenuButton 有 focus-visible:ring-2（环画在**盒子外侧** 2px）
+          ⇒ 环的上半边落在滚动容器边界外 ⇒ 被裁掉
+          ```
+
+          实测（750×485，探针页量 + 扫像素）：
+
+          | 边 | 环像素 | 结论 |
+          |---|---|---|
+          | 左 x=6,7 | (82,82,82) | 有 |
+          | 下 y=136,137 | (82,82,82) | 有 |
+          | 上 y=101~103 | (23,23,23) = 底色 | **被裁** |
+
+          `getBoundingClientRect` 也印证：Content.top = 103.5，按钮.top = 103.5，
+          **间距 0** —— 环没有落脚的地方。
+
+          这和右边内容区那个「第一个 card 的 ring 上半边被裁」是**同一个坑**
+          （见下面 `p-4` 那段）。我当时只修了右边一栏，忘了左边这一栏。
+
+          ⚠️ 修法选「补回 8px」而不是 `focus-visible:ring-inset`：
+             后者是靠把环画进盒子内来绕开裁剪，环会压住图标一侧、两种状态
+             视觉重量不一样；而且条目多到要滚动时，滚到顶的那个还是会贴边。
+             补 padding 是让**容器**别贴着画，治本。
+
+          ⚠️ 官方 sidebar-13 的 `SidebarGroup` **就是默认 `p-2`**（没写 `py-0`）。
+             之前注释里引的 `sidebar-12` 是另一个例子，套错了。
 
           ## 一层都不能少
 
           | 容器 | 管什么 |
           |---|---|
           | `Content` | 滚动 |
-          | `Group` | 内边距（p-2，这里 py-0） |
+          | `Group` | 内边距（p-2，这里只砍底部 `pb-0`） |
           | `GroupContent` | 语义包装，无间距 |
           | `Menu` | 列表（gap-0） |
         -->
         <Sidebar.Content>
-          <Sidebar.Group class="py-0">
+          <Sidebar.Group class="pb-0">
             <Sidebar.GroupContent>
               <Sidebar.Menu>
                 {#each NAV_ITEMS as item (item.id)}
