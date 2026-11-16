@@ -69,7 +69,38 @@ if [ ! -d crates/legion-webui/node_modules ]; then
   exit 1
 fi
 
-# ── 前置 4：前端产物 ────────────────────────────────────────────────────
+# ── 前置 4：DGC_BASE_URL（**会焊进二进制**，issue #575）─────────────────
+# 与 `build-windows.sh` 逐字同源 —— 两边共享同一套骨架，改一处记得对一下另一边。
+#
+# `option_env!("DGC_BASE_URL")` 是**编译期**从构建进程环境里抓的 ⇒ 不传就编成
+# `None`，包启动即 `NoBaseUrl`，且**静默失败**（不报错、不警告）。
+#
+# ⚠️⚠️ **release 模式不从 `.env` 兜底**：`.env` 是 dev 环境（`127.0.0.1`），
+# 照抄进 release 包 ⇒ 发出去的包只能连开发者本机。
+#
+# 用法：DGC_BASE_URL=https://digitego.cn ./scripts/build-macos.sh
+DGC_BASE_URL="${DGC_BASE_URL:-}"
+if [ -z "$DGC_BASE_URL" ] && [ "$MODE" = "debug" ]; then
+  if [ -f "$REPO_ROOT/.env" ]; then
+    DGC_BASE_URL="$(grep -E '^DGC_BASE_URL=' "$REPO_ROOT/.env" | head -1 | cut -d= -f2- | tr -d "\"'\r")"
+    [ -n "$DGC_BASE_URL" ] && echo "⚠️  debug 模式：DGC_BASE_URL 取自 .env（$DGC_BASE_URL）"
+  fi
+fi
+if [ -z "$DGC_BASE_URL" ]; then
+  echo "❌ DGC_BASE_URL 没设 —— 它会被焊进二进制，不设打出来的包启动即 NoBaseUrl" >&2
+  echo "   用法：DGC_BASE_URL=https://digitego.cn $0" >&2
+  exit 1
+fi
+# `normalize_base_url` 只 trim 尾斜杠，**不处理 /v1** ⇒ 带 /v1 会拼出 /v1/v1/auth/login
+case "$DGC_BASE_URL" in
+  */v1|*/v1/)
+    echo "❌ DGC_BASE_URL 不能带 /v1（当前：$DGC_BASE_URL）" >&2
+    exit 1 ;;
+esac
+export DGC_BASE_URL
+echo "🔑 DGC_BASE_URL = $DGC_BASE_URL"
+
+# ── 前置 5：前端产物 ────────────────────────────────────────────────────
 if [ "$SKIP_FRONTEND" -eq 1 ]; then
   echo "⏭  跳过前端构建（--skip-frontend）"
   if [ ! -f crates/legion-webui/dist/index.html ]; then
