@@ -98,14 +98,56 @@ fn fail(reason: AuthFailureReason, message: impl Into<String>) -> AuthResult {
     })
 }
 
-/// `DgcError → AuthFailureReason`（契约里那张表，照抄）。
+/// 错误发生在哪个调用点。
 ///
-/// ⚠️ 只按**状态码**分，不按 `body` 里的文案分：文案会变，状态码是协议。
-fn reason_of(e: &DgcError) -> AuthFailureReason {
+/// ## ⚠️ 为什么必须带上下文：**同一个 401，在不同接口含义不同**
+///
+/// `expect_ok` 把 401/403 一律翻成 `DgcError::Unauthorized`（一个错误类型），
+/// 但它在不同接口上指的不是同一件事：
+///
+/// | 调用点 | 401 的真实含义 |
+/// |---|---|
+/// | `POST /v1/auth/login` | **验证码错或已过期**（实测，见 [`reason_of`]） |
+/// | `POST /v1/auth/refresh` | 登录态失效，要重新登录 |
+/// | `GET /v1/me` 等带 token 的 | 同上 |
+///
+/// ⇒ 只按错误类型一刀切，就会把「验证码输错了」报成「登录态已失效」，
+/// 前端据此把用户踢回登录页 —— 而他本来就在登录页，真正该做的是**标红输入框**。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Context {
+    RequestCode,
+    Login,
+    Logout,
+}
+
+/// `DgcError → AuthFailureReason`。
+///
+/// ⚠️ 只按**状态码 + 调用点**分，不按 `body` 里的文案分：文案会变，状态码是协议。
+///
+/// ## ⚠️⚠️ 与契约表的一处**实测差异**（#587 的表里没有这一条）
+///
+/// 契约写的是 `Status{422} → bad_code`。**实测（dev server）不是 422**：
+///
+/// ```text
+/// POST /v1/auth/login  {"identifier":"…","code":"000000"}
+/// → 401  {"detail":"验证码无效或已过期"}
+/// ```
+///
+/// 而 `dgc_account::expect_ok` 把 401/403 一律翻成 `Unauthorized`
+/// ⇒ 照契约表实现的话，**`bad_code` 永远触发不到**，用户输错验证码会看到
+/// 「登录态已失效」。所以这里对**登录接口的 401** 兜成 `BadCode`。
+///
+/// 两个分支都留着（422 也映射成 `BadCode`）：上游哪天把语义改回 422，
+/// 这里不用跟着改；改回 422 之后这条 401 分支就成了死代码，无害。
+fn reason_of(ctx: Context, e: &DgcError) -> AuthFailureReason {
     use AuthFailureReason as R;
     match e {
+        // ⚠️ 顺序要紧：先判上下文，再判通用码
+        DgcError::Unauthorized(_) if ctx == Context::Login => R::BadCode,
         DgcError::Status { code: 422, .. } => R::BadCode,
         DgcError::Status { code: 429, .. } => R::RateLimited,
+        // 发码接口不带 token ⇒ 它的 401 不是「登录态」问题，说不清就归 unknown
+        DgcError::Unauthorized(_) if ctx == Context::RequestCode => R::Unknown,
         DgcError::Unauthorized(_) => R::SessionExpired,
         DgcError::Net(_) => R::Network,
         DgcError::NotLoggedIn => R::NotSignedIn,
@@ -121,8 +163,8 @@ fn reason_of(e: &DgcError) -> AuthFailureReason {
 /// 服务端原话，排查全靠它）；给人看的友好文案由前端按 `reason` 翻译
 /// （契约里明写 `misconfigured` 要显示成「服务暂时不可用」而不是
 /// 让用户对着 `DGC_BASE_URL` 这串英文发呆）。
-fn failure(e: DgcError) -> AuthResult {
-    let reason = reason_of(&e);
+fn failure(ctx: Context, e: DgcError) -> AuthResult {
+    let reason = reason_of(ctx, &e);
     eprintln!("[auth] {reason:?} ← {e}");
     fail(reason, e.to_string())
 }
@@ -233,11 +275,11 @@ pub async fn auth_request_code(channel: String, target: String) -> AuthResult {
         }
         let dgc = match DgcAccount::from_env() {
             Ok(d) => d,
-            Err(e) => return failure(e),
+            Err(e) => return failure(Context::RequestCode, e),
         };
         match dgc.request_code(&target) {
             Ok(()) => ok(),
-            Err(e) => failure(e),
+            Err(e) => failure(Context::RequestCode, e),
         }
     })
     .await
@@ -252,14 +294,15 @@ pub async fn auth_login(identifier: String, code: String) -> AuthResult {
     blocking(move || {
         let dgc = match DgcAccount::from_env() {
             Ok(d) => d,
-            Err(e) => return failure(e),
+            Err(e) => return failure(Context::Login, e),
         };
         match dgc.login(&identifier, &code) {
             Ok(()) => {
                 after_auth_state_changed();
                 ok()
             }
-            Err(e) => failure(e),
+            // ⚠️ 这里的 401 是「验证码错」——上下文是唯一能分辨它的东西
+            Err(e) => failure(Context::Login, e),
         }
     })
     .await
@@ -277,14 +320,14 @@ pub async fn auth_logout() -> AuthResult {
     blocking(move || {
         let dgc = match DgcAccount::from_env() {
             Ok(d) => d,
-            Err(e) => return failure(e),
+            Err(e) => return failure(Context::Logout, e),
         };
         match dgc.logout() {
             Ok(()) => {
                 after_auth_state_changed();
                 ok()
             }
-            Err(e) => failure(e),
+            Err(e) => failure(Context::Logout, e),
         }
     })
     .await
@@ -351,6 +394,94 @@ mod tests {
         );
 
         account::clear_source();
+    }
+
+    /// ⭐ **真机端到端**（`#[ignore]`，**不进 CI** —— CI 里没有 dev server）。
+    ///
+    /// 它验的是「用户真正会走的那条路」：发码 → 登录 → 读状态 → session 落盘 → 登出。
+    /// 单测验不了这一段：`auth_login` 要发真网络，假传输替不进 `from_env()`。
+    ///
+    /// ## 怎么跑（2026-11-16 实测通过）
+    ///
+    /// ```bash
+    /// # ① 先让服务端发一条验证码（10 分钟内有效）
+    /// curl -s -X POST http://127.0.0.1:8100/v1/auth/email/code \
+    ///      -H 'Content-Type: application/json' \
+    ///      -d '{"channel":"email","target":"cet-e2e@example.com"}'
+    ///
+    /// # ② 从库里反查明文（6 位数字 + pepper 的 sha256 穷举；dev 的 console 通道
+    /// #    不写日志，这是唯一能拿到码的路，见 digitego-cloud 的 verification_code.py）
+    ///
+    /// ## ⚠️ 验证码是**一次性**的
+    ///
+    /// 每次重跑都要重新发码 + 重新反查。拿旧码跑会看到
+    /// `bad_code`（服务端说「验证码无效或已过期」）——
+    /// **那不是代码坏，是夹具过期了**（2026-11-16 亲自踩过一次，白查了半天）。
+    ///
+    /// # ③ 跑（LEGION_HOME 必须隔离 —— 不许写用户真实的 session.toml）
+    /// LEGION_HOME=/tmp/legion-e2e DGC_BASE_URL=http://127.0.0.1:8100 \
+    ///   CET_E2E_IDENTIFIER=cet-e2e@example.com CET_E2E_CODE=<码> \
+    ///   cargo test -p legion-webui e2e -- --ignored --nocapture
+    /// ```
+    #[test]
+    #[ignore = "真机：需要 digitego-cloud dev server + 预先发码反查出的验证码"]
+    fn e2e_真机_登录读状态登出() {
+        let identifier = std::env::var("CET_E2E_IDENTIFIER")
+            .expect("缺 CET_E2E_IDENTIFIER（跑法见本测试的文档注释）");
+        let code = std::env::var("CET_E2E_CODE").expect("缺 CET_E2E_CODE");
+
+        // 前置：没配地址的话下面全是在测「配错了会怎样」，没意义
+        let dgc = DgcAccount::from_env().expect("DGC_BASE_URL 没配 —— 这条测试需要真 dev server");
+        let session_path = dgc.session_path().to_path_buf();
+        eprintln!("session 文件：{}", session_path.display());
+
+        // ① 初始状态：未登录（⚠️ 前置隔离目录是干净的）
+        assert!(
+            !auth_state().signed_in,
+            "起始就该是未登录 —— 若这条挂了，先确认 LEGION_HOME 是不是新目录"
+        );
+
+        // ①.5 **先用一个错码**：必须是 `bad_code`，不能是 `session_expired`
+        //
+        // 这一段是真机回归守护 —— 契约表里没有「登录接口 401 是验证码错」这条，
+        // 只有真服务会把它暴露出来（见 `登录接口的_401_是验证码错不是登录态失效`）。
+        let wrong = tauri::async_runtime::block_on(auth_login(identifier.clone(), "000000".into()));
+        match &wrong {
+            AuthResult::Fail(f) => assert_eq!(
+                f.reason,
+                AuthFailureReason::BadCode,
+                "错码必须报 bad_code（用户该改输入框），实际：{:?}",
+                f.reason
+            ),
+            AuthResult::Ok(_) => panic!("错码居然登录成功了？"),
+        }
+        assert!(!auth_state().signed_in, "错码不该留下登录态");
+        assert!(!session_path.exists(), "错码不该写 session 文件");
+
+        // ② 登录
+        let r = tauri::async_runtime::block_on(auth_login(identifier.clone(), code));
+        assert!(matches!(r, AuthResult::Ok(_)), "登录失败：{r:?}");
+
+        // ③ 读回登录态（走的是「读文件」那条路，不是内存）
+        let st = auth_state();
+        assert!(
+            st.signed_in,
+            "登录成功但 authState 说没登录 —— session 没落盘？"
+        );
+        assert_eq!(st.identifier.as_deref(), Some(identifier.as_str()));
+
+        // ④ 磁盘是唯一事实源：session.toml 真的在
+        assert!(
+            session_path.exists(),
+            "session 文件没写：{}",
+            session_path.display()
+        );
+
+        // ⑤ 登出 ⇒ 文件被删、状态回落
+        let r = tauri::async_runtime::block_on(auth_logout());
+        assert!(matches!(r, AuthResult::Ok(_)), "登出失败：{r:?}");
+        assert!(!auth_state().signed_in, "登出后 authState 还说已登录");
+        assert!(!session_path.exists(), "登出后 session 文件还在");
     }
 
     /// ⭐ **`phone` 渠道返回 `unknown`，绝不返回 `bad_code`**（契约 §③）。
@@ -420,8 +551,44 @@ mod tests {
             (DgcError::Session(String::new()), AuthFailureReason::Unknown),
         ];
         for (err, want) in cases {
-            assert_eq!(reason_of(&err), want, "映射错了：{err:?}");
+            // 通用码在三个调用点上应当同解（除了下面单独钉的那条 401 特例）
+            for ctx in [Context::RequestCode, Context::Login, Context::Logout] {
+                if matches!(err, DgcError::Unauthorized(_)) {
+                    continue; // 401 按调用点分叉，见下一条测试
+                }
+                assert_eq!(reason_of(ctx, &err), want, "映射错了：{ctx:?} / {err:?}");
+            }
         }
+    }
+
+    /// ⭐⭐ **登录接口的 401 是「验证码错」，不是「登录态失效」**。
+    ///
+    /// 这条是 2026-11-16 真机联调时撞出来的，**契约表里没有**：
+    /// 服务端对错误验证码回的是 `401 {"detail":"验证码无效或已过期"}`，
+    /// 不是契约里写的 422。照契约表实现 ⇒ `bad_code` 永远不触发，
+    /// 用户输错码看见的是「登录态已失效」，前端还会把他踢回登录页（他本来就在那儿）。
+    ///
+    /// ⚠️ 负向验证过：删掉 `reason_of` 里 `Context::Login` 那条分支 ⇒ 这条红。
+    #[test]
+    fn 登录接口的_401_是验证码错不是登录态失效() {
+        let e = DgcError::Unauthorized(r#"登录：{"detail":"验证码无效或已过期"}"#.into());
+
+        assert_eq!(
+            reason_of(Context::Login, &e),
+            AuthFailureReason::BadCode,
+            "登录接口的 401 必须是 bad_code —— 归成 session_expired 会把人踢出去"
+        );
+        // 同一条错误在别的调用点上，仍然是「登录态失效」
+        assert_eq!(
+            reason_of(Context::Logout, &e),
+            AuthFailureReason::SessionExpired,
+            "登出接口的 401 就是登录态问题，别一起改坏"
+        );
+        // 发码不带 token ⇒ 它的 401 说不清，归 unknown 而不是假装知道
+        assert_eq!(
+            reason_of(Context::RequestCode, &e),
+            AuthFailureReason::Unknown
+        );
     }
 
     /// 形状判据：成功**不带** `reason` / `message`，失败**必须带**。
