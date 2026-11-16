@@ -11,6 +11,23 @@ rust-version.workspace = true
 #
 # ⚠️ 下面这些**都不是 Tauri**，都是普通 Rust 库 —— 所以判据仍然成立。
 #    加依赖时问一句：**它是不是把 tauri 拖进来了？**（是 ⇒ 越线，不许加）
+[features]
+# ⭐ **BYOK（自带 key）开关** —— #487。
+#
+# ⚠️ 这是**运行期功能开关**，不是能力有无（跟登录门的 `#[cfg]` 相反）：
+# 开放与否是产品决定，而**同一个包将来可能开放** ⇒ 代码不能裁掉。
+#
+# 不带它 ⇒ `providers::load()` 不读 providers.toml、不解析，
+# 直接当成「没配过」⇒ 只剩 Legion 云端（dgc）一条路。
+#
+# 谁带它：
+#   cargo test / cargo build            —— 不带（默认安全）
+#   npm run tauri dev                   —— 带
+#   scripts/build-macos.sh --debug      —— 带
+#   scripts/build-macos.sh（release）   —— **不带**（给用户的包关闭 BYOK）
+default = []
+byok = []
+
 [dependencies]
 browser-locations-core = "2"
 lopdf = "0.45"

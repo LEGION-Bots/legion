@@ -129,6 +129,21 @@ echo "🔧 tauri CLI = $(TAURI --version 2>&1 | tail -1)"
 ARGS=(build --target universal-apple-darwin --config '{"build":{"beforeBuildCommand":""}}')
 [ "$MODE" = "debug" ] && ARGS+=(--debug)
 
+# ⭐ **BYOK（自带 key）只在 debug 包里开** —— #487
+#
+# ⚠️ 判据是「这个包给谁」，不是「优化级别」：
+#
+# | 包 | 给谁 | BYOK |
+# |---|---|---|
+# | `--debug` | **你自己 dogfood**（拿 magpie / 自己的网关测） | ✅ 开 |
+# | release | **给用户的** | ❌ 关（煊 2026-11-16：「release 要关闭 byok」）|
+#
+# ⚠️ 别用 `debug_assertions` 判：`tauri build --debug` 的 dev=false，
+#    但两种构建的优化级别不同，跟「给不给用户」是两件事。
+if [ "$MODE" = "debug" ]; then
+  ARGS+=(--features byok)
+fi
+
 echo
 echo "🔨 开始构建（mode=$MODE）…"
 echo "   ⚠️ 首次会很久（要编两遍架构 + release 优化）"

@@ -197,6 +197,55 @@ impl TryFrom<RawEntry> for ProviderEntry {
 /// 合并成一个 `Vec::new()` 就会**每次启动都把用户删掉的那条又冒出来**
 /// （同 `registries.rs` 的判据 —— 那条注释是踩过的）。
 pub fn load(data_root: &Path) -> Result<Option<ProviderList>, String> {
+    load_with(data_root, BYOK_ENABLED)
+}
+
+/// ⭐⭐ **BYOK 开关**（#487）—— 运行期**功能开关**，不是能力有无。
+///
+/// # ⚠️⚠️ 为什么这里是「判断式」而不是 `#[cfg]`（跟登录门反过来）
+///
+/// | | 判据 | 落地 |
+/// |---|---|---|
+/// | **登录门**（#486） | **能力有无** —— release 里根本不该存在 | `#[cfg]` 结构式 |
+/// | **BYOK**（本处） | **产品开放度** —— 同一个包将来可能开放 | 判断式 |
+///
+/// 煊 2026-11-16：
+///
+/// > 「release 要关闭 byok 功能，不允许读取……将来如果要开放 byok 能力，
+/// >   也可以简单 feature 开放编译新版本直接给。」
+///
+/// ⇒ 「将来开放」意味着**现在不能把代码裁掉** —— 裁了就只剩两套源码。
+///
+/// 而它也不怕「被绕过」：BYOK 开放与否是**我们自己决定给不给的功能**，
+/// 不是安全边界（登录门才是）。
+pub const BYOK_ENABLED: bool = cfg!(feature = "byok");
+
+/// 带显式开关的读取 —— **测试用这个**。
+///
+/// ⚠️ 为什么要有它：`load()` 用的是编译期常量，跑测试时它可能是 `false`
+/// （默认不带 feature），那样所有读取用例都会短路 ⇒ 白测。
+///
+/// ⇒ 让测试能明确说「这次开关是开的」，而生产走 [`load`] 的默认值。
+pub fn load_with(data_root: &Path, byok: bool) -> Result<Option<ProviderList>, String> {
+    // ── 关掉：**不读、不解析**，当成「没配过」──
+    //
+    // ⚠️ 关掉时 `load` 返回 `None` ⇒ 调用方用 [`default_list`]（只有 dgc）
+    //    ⇒ 行为正好是「release 只有云端一条路」。
+    //
+    // ⚠️ 但**要吭声**：用户配了 providers.toml 却因为这个版本关掉了 BYOK 而
+    //    不生效 —— 不说的话现象是「我配了怎么没用」，会被当成 bug 查半天。
+    //    （只 stat 一下文件在不在，不读内容。）
+    if !byok {
+        if path(data_root).exists() {
+            eprintln!(
+                "[providers] ⚠️ 这个版本不含 BYOK，`{}` **不会被读取**。\n\
+                 [providers]    它里面的自定义 provider 一律不生效（只剩 Legion 云端那条）。",
+                path(data_root).display()
+            );
+        }
+        return Ok(None);
+    }
+
     let p = path(data_root);
     let text = match std::fs::read_to_string(&p) {
         Ok(t) => t,
@@ -238,6 +287,19 @@ pub fn load(data_root: &Path) -> Result<Option<ProviderList>, String> {
 ///
 /// ⚠️ 写之前也校验 —— 不能把非法内容落盘。
 pub fn save(data_root: &Path, list: &ProviderList) -> Result<(), String> {
+    save_with(data_root, list, BYOK_ENABLED)
+}
+
+/// 带显式开关的写入（测试用，同 [`load_with`]）。
+///
+/// ⚠️ **关掉时也不写**：能写不能读更怪，而且写会**覆盖用户的文件** ——
+/// 一个不含 BYOK 的版本去改用户的 providers.toml 是纯粹的破坏。
+pub fn save_with(data_root: &Path, list: &ProviderList, byok: bool) -> Result<(), String> {
+    if !byok {
+        return Err(
+            "这个版本不含 BYOK，不会写 providers.toml（写了也没人读，还会覆盖你的配置）".into(),
+        );
+    }
     for e in &list.providers {
         validate(e)?;
     }
@@ -436,15 +498,15 @@ mod tests {
     fn 没配过_和_配成空的_必须分得开() {
         let d = tempfile::tempdir().unwrap();
         // ① 文件不存在 ⇒ None（调用方用 default_list）
-        assert_eq!(load(d.path()).unwrap(), None);
+        assert_eq!(load_with(d.path(), true).unwrap(), None);
 
         // ② 空文件 ⇒ 也算没配过（用户 touch 了一下不算配置）
         std::fs::write(path(d.path()), "").unwrap();
-        assert_eq!(load(d.path()).unwrap(), None);
+        assert_eq!(load_with(d.path(), true).unwrap(), None);
 
         // ③ 真的写了空列表 ⇒ Some(空) —— 用户删光了，尊重它
         std::fs::write(path(d.path()), "providers = []\n").unwrap();
-        let got = load(d.path()).unwrap().expect("该读到 Some");
+        let got = load_with(d.path(), true).unwrap().expect("该读到 Some");
         assert!(got.providers.is_empty(), "用户删光了就该是空的");
     }
 
@@ -455,8 +517,8 @@ mod tests {
             providers: vec![dgc(), custom("magpie")],
             unknown: BTreeMap::new(),
         };
-        save(d.path(), &list).unwrap();
-        let back = load(d.path()).unwrap().expect("该读到");
+        save_with(d.path(), &list, true).unwrap();
+        let back = load_with(d.path(), true).unwrap().expect("该读到");
         assert_eq!(back.providers, list.providers);
     }
 
@@ -475,11 +537,11 @@ kind = "dgc"
 "#,
         )
         .unwrap();
-        let list = load(d.path()).unwrap().expect("该读到");
+        let list = load_with(d.path(), true).unwrap().expect("该读到");
         assert_eq!(list.providers.len(), 1);
 
         // 写回去，`future_flag` 必须还在
-        save(d.path(), &list).unwrap();
+        save_with(d.path(), &list, true).unwrap();
         let text = std::fs::read_to_string(path(d.path())).unwrap();
         assert!(
             text.contains("future_flag") && text.contains("true"),
@@ -547,7 +609,7 @@ kind = "dgc"
             providers: vec![custom("same"), custom("same")],
             unknown: BTreeMap::new(),
         };
-        let err = save(d.path(), &list).unwrap_err();
+        let err = save_with(d.path(), &list, true).unwrap_err();
         assert!(err.contains("重复"), "实际：{err}");
     }
 
@@ -651,10 +713,68 @@ kind = "dgc"
         }
     }
 
+    // ── BYOK 开关 ────────────────────────────────────────────
+
+    #[test]
+    fn 开关关掉时_不读也不解析() {
+        // ⚠️⚠️ 这是整个门控的唯一判据。
+        let d = tempfile::tempdir().unwrap();
+        // 先真写一份**完全合法**的配置进去
+        std::fs::write(
+            path(d.path()),
+            "[[providers]]\nid = \"magpie\"\nkind = \"custom\"\n\
+             base_url = \"http://127.0.0.1:3425\"\napi_key_secret = \"k\"\n",
+        )
+        .unwrap();
+
+        // 开关开 ⇒ 读得到
+        assert!(load_with(d.path(), true).unwrap().is_some(), "开着就该读到");
+
+        // 开关关 ⇒ **当成没配过**（哪怕文件在那儿且完全合法）
+        assert_eq!(
+            load_with(d.path(), false).unwrap(),
+            None,
+            "关掉时必须返回 None —— 调用方据此用 default_list（只有 dgc）"
+        );
+    }
+
+    #[test]
+    fn 开关关掉时_坏文件也不报错() {
+        // ⚠️ 关掉时**根本不该去解析** —— 一个坏 TOML 在关闭状态下
+        //    也不该让启动失败（那份文件在这个版本里没有意义）。
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(path(d.path()), "{ 这不是 toml").unwrap();
+        assert_eq!(load_with(d.path(), false).unwrap(), None);
+        // 而开着时它必须报错（坏配置不能静默）
+        assert!(load_with(d.path(), true).is_err());
+    }
+
+    #[test]
+    fn 开关关掉时_不写文件() {
+        // ⚠️ 能写不能读更怪，而且写会**覆盖用户的配置** ——
+        //    一个不含 BYOK 的版本去改 providers.toml 是纯粹的破坏。
+        let d = tempfile::tempdir().unwrap();
+        let err = save_with(d.path(), &default_list(), false).unwrap_err();
+        assert!(err.contains("不含 BYOK"), "实际：{err}");
+        assert!(!path(d.path()).exists(), "关掉时不许落盘 —— 文件被创建了");
+    }
+
+    #[test]
+    fn 关掉时得到的默认清单_只有_dgc() {
+        // 关掉 → load 返回 None → 调用方 `unwrap_or_else(default_list)`
+        // ⇒ 结果必须是「只有 dgc 一条」，也就是「release 只有云端」。
+        let d = tempfile::tempdir().unwrap();
+        let list = load_with(d.path(), false)
+            .unwrap()
+            .unwrap_or_else(default_list);
+        assert_eq!(list.providers.len(), 1);
+        assert_eq!(list.providers[0].kind, ProviderKind::Dgc);
+    }
+
     #[test]
     fn 原子写_不留半截文件() {
         let d = tempfile::tempdir().unwrap();
-        save(d.path(), &default_list()).unwrap();
+        save_with(d.path(), &default_list(), true).unwrap();
         // 目录里只该有 providers.toml，不该有 .tmp 残留
         let names: Vec<String> = std::fs::read_dir(d.path())
             .unwrap()

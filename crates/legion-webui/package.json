@@ -28,7 +28,8 @@
     "check:i18n": "node scripts/check-i18n.mjs",
     "sync:pdfjs": "node scripts/sync-pdfjs-assets.mjs",
     "tauri": "tauri",
-    "check:hljs": "node scripts/check-hljs-coverage.mjs"
+    "check:hljs": "node scripts/check-hljs-coverage.mjs",
+    "tauri:dev": "tauri dev --features byok"
   },
   "dependencies": {
     "@milkdown/kit": "^7.22.3",

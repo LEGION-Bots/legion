@@ -44,12 +44,28 @@ pub struct ProvidersCredentials {
     /// 测试要能造一个假的 home，否则「你机器上有没有配 provider」
     /// 会决定单测红不红。
     data_root: PathBuf,
+    /// ⭐ **BYOK 开关**（#487）—— 跟 [`providers::BYOK_ENABLED`] 是**同一个事实**。
+    ///
+    /// ⚠️ 存一份而不是每次读常量：测试要能显式说「这次开关是开的」。
+    /// 编译期常量在 `cargo test`（默认不带 feature）里是 `false`，
+    /// 那样所有读取用例都会短路 ⇒ 白测。
+    byok: bool,
 }
 
 impl ProvidersCredentials {
+    /// 生产路径 —— 开关跟着构建走。
     pub fn new(data_root: impl Into<PathBuf>) -> Self {
         Self {
             data_root: data_root.into(),
+            byok: providers::BYOK_ENABLED,
+        }
+    }
+
+    /// 显式指定开关（测试用）。
+    pub fn with_byok(data_root: impl Into<PathBuf>, byok: bool) -> Self {
+        Self {
+            data_root: data_root.into(),
+            byok,
         }
     }
 
@@ -61,7 +77,27 @@ impl ProvidersCredentials {
 
 impl CredentialSource for ProvidersCredentials {
     fn llm_credentials(&self) -> Result<LlmCredentials, CredentialError> {
-        let list = match providers::load(&self.data_root) {
+        // ⚠️ **关掉 BYOK 时给一个专门的错**，不是「没有可用的 provider」。
+        //
+        // 两种情况的用户动作完全不同：
+        //
+        // | 情况 | 用户该做什么 |
+        // |---|---|
+        // | **版本不含 BYOK** | 升级 / 换版本，改配置没用 |
+        // | 没配 / 配错 | 去改 providers.toml |
+        //
+        // 糊成一句「没有可用的 provider」会让第一种人去反复检查配置，
+        // 而问题根本不在那儿。
+        if !self.byok {
+            return Err(CredentialError::NotAvailable(format!(
+                "这个 Legion 版本**不含 BYOK**（自定义 provider 功能），\
+                 所以 `{}` 不会被读取。\n\
+                 ⚠️ 这不是你没配 —— 是这个版本不支持。改配置不会生效。",
+                providers::path(&self.data_root).display()
+            )));
+        }
+
+        let list = match providers::load_with(&self.data_root, self.byok) {
             Ok(Some(l)) => l,
             // 没配过 ⇒ 用默认（只有 dgc 一条）⇒ 下面找不到 custom，会报错
             Ok(None) => providers::default_list(),
@@ -162,12 +198,15 @@ mod tests {
     /// 造一个「配好了 providers.toml + secrets」的假 home。
     fn fake_home(providers: Vec<ProviderEntry>, secrets: &[(&str, &str)]) -> tempfile::TempDir {
         let d = tempfile::tempdir().unwrap();
-        providers::save(
+        // ⚠️ 用 `save_with(_, true)`：这些用例验的是「读到之后怎么解析」，
+        //    所以写入时开关必须是开的（生产路径的默认值在 `cargo test` 里是 false）。
+        providers::save_with(
             d.path(),
             &ProviderList {
                 providers,
                 unknown: Default::default(),
             },
+            true,
         )
         .unwrap();
         if !secrets.is_empty() {
@@ -205,7 +244,7 @@ mod tests {
             vec![custom("magpie", "magpie-key")],
             &[("magpie-key", "sk-test")],
         );
-        let c = ProvidersCredentials::new(d.path());
+        let c = ProvidersCredentials::with_byok(d.path(), true);
         let creds = c.llm_credentials().expect("该拿到凭据");
         assert_eq!(creds.api_key, "sk-test");
         assert_eq!(creds.base_url, "http://127.0.0.1:3425");
@@ -219,14 +258,14 @@ mod tests {
             vec![dgc(), custom("magpie", "magpie-key")],
             &[("magpie-key", "sk-real")],
         );
-        let c = ProvidersCredentials::new(d.path());
+        let c = ProvidersCredentials::with_byok(d.path(), true);
         assert_eq!(c.llm_credentials().unwrap().api_key, "sk-real");
     }
 
     #[test]
     fn 只有_dgc_时报错_并说清该去哪儿配() {
         let d = fake_home(vec![dgc()], &[]);
-        let c = ProvidersCredentials::new(d.path());
+        let c = ProvidersCredentials::with_byok(d.path(), true);
         let err = match c.llm_credentials() {
             Err(CredentialError::NotAvailable(m)) => m,
             other => panic!("应当是 NotAvailable，实际：{other:?}"),
@@ -243,7 +282,7 @@ mod tests {
         // ⚠️ 「文件不存在」和「文件是空的」要分得开 ——
         //    前者是没建，后者是建了但忘了填。用户要做的事不一样。
         let d = fake_home(vec![custom("magpie", "not-there")], &[]);
-        let c = ProvidersCredentials::new(d.path());
+        let c = ProvidersCredentials::with_byok(d.path(), true);
         let err = match c.llm_credentials() {
             Err(CredentialError::NotAvailable(m)) => m,
             other => panic!("应当是 NotAvailable，实际：{other:?}"),
@@ -255,7 +294,7 @@ mod tests {
     #[test]
     fn secret_文件为空时报错_说它是空文件() {
         let d = fake_home(vec![custom("magpie", "empty")], &[("empty", "")]);
-        let c = ProvidersCredentials::new(d.path());
+        let c = ProvidersCredentials::with_byok(d.path(), true);
         let err = match c.llm_credentials() {
             Err(CredentialError::NotAvailable(m)) => m,
             other => panic!("应当是 NotAvailable，实际：{other:?}"),
@@ -277,8 +316,32 @@ mod tests {
         // ⚠️ 没配过 ⇒ default_list 只有 dgc ⇒ 找不到 custom ⇒ 明确报错。
         //    绝不能「没配就随便用个地址」—— 那会往外发真请求。
         let d = tempfile::tempdir().unwrap();
-        let c = ProvidersCredentials::new(d.path());
+        let c = ProvidersCredentials::with_byok(d.path(), true);
         assert!(c.llm_credentials().is_err());
+    }
+
+    #[test]
+    fn 不含_byok_的版本要给专门的错_不是_你没配() {
+        // ⚠️⚠️ 这两种情况的**用户动作完全不同**：
+        //
+        // | 情况 | 用户该做什么 |
+        // |---|---|
+        // | 版本不含 BYOK | 升级 / 换版本，**改配置没用** |
+        // | 没配 / 配错 | 去改 providers.toml |
+        //
+        // 糊成「没有可用的 provider」会让第一种人反复检查配置 —— 而问题不在这儿。
+        let d = fake_home(vec![custom("magpie", "k")], &[("k", "sk-x")]);
+        // 文件明明配好了，但开关是关的
+        let c = ProvidersCredentials::with_byok(d.path(), false);
+        let err = match c.llm_credentials() {
+            Err(CredentialError::NotAvailable(m)) => m,
+            other => panic!("应当是 NotAvailable，实际：{other:?}"),
+        };
+        assert!(err.contains("不含 BYOK"), "要点名是版本问题：{err}");
+        assert!(
+            err.contains("这不是你没配"),
+            "要明说「不是你没配」，否则用户会去翻配置：{err}"
+        );
     }
 
     #[test]
@@ -288,7 +351,7 @@ mod tests {
             vec![custom("magpie", "k")],
             &[("k", "sk-super-secret-value")],
         );
-        let c = ProvidersCredentials::new(d.path());
+        let c = ProvidersCredentials::with_byok(d.path(), true);
         let creds = c.llm_credentials().unwrap();
         // 用一个 Debug 打出来 —— 它必须被遮蔽
         let shown = format!("{creds:?}");

@@ -49,6 +49,13 @@ fn read_env() -> (String, String, String) {
 
     let secrets_dir = roots.data().join("secrets");
     for p in &list.providers {
+        // ⚠️ 这个 example 需要 BYOK 开关 —— 不带 feature 时 `providers::load()`
+        //    会**直接返回 None**（当成没配过），现象是「一个 provider 都没有」。
+        //    ⇒ 跑它要加 `--features byok`。
+        if !legion_core::providers::BYOK_ENABLED {
+            println!("⚠️ 这个构建不含 BYOK ⇒ providers.toml 不会被读。请加 --features byok 重跑。");
+        }
+
         if p.kind != legion_core::providers::ProviderKind::Custom {
             continue;
         }
