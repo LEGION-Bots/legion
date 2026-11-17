@@ -99,6 +99,7 @@
     Pin,
     LogOut,
   } from "@lucide/svelte";
+  import { startupStep } from "$lib/startup-step";
 
   /** 登录态（issue #552）—— 侧栏底部下拉里的「退出登录」要用 */
   const auth = getAuth();
@@ -251,7 +252,17 @@
   onMount(() => {
     void (async () => {
       // ① 先拿到伙伴（真扫 profiles 目录），再设 agentId
-      await wb.loadAgents();
+      //
+      // ⚠️ 这一步**不**放进 `startupStep`：它是整条链的唯一数据源，
+      //    失败后 `wb.view.agent` 必然为空，后面几步做了也没有对象。
+      //    所以这里单独处理 —— 报出来 + 明确中止，而不是伪装成
+      //    「扫到 0 个 agent」（那是另一件事，下面那条 warn 才是它）。
+      try {
+        await wb.loadAgents();
+      } catch (e) {
+        console.error("[app2] 扫描 agent 目录失败，启动链中止：", e);
+        return;
+      }
       // ⚠️ 置顶跟扫目录是**两个独立的异步源**。放在 `loadAgents()` 之后并发出去就行 ——
       //    `orderedAgents` 是 $derived，两边谁先到都会自己重算，不用手动重排。
       void pinnedAgents.load();
@@ -281,15 +292,20 @@
       wb.prewarmAll();
 
       // ③ 接线：事件 → 各域
-      const runtimes = getWorkbenchRuntimes();
-      unwire = wireEvents({ bus, chat, wb, say, loadMessages, runtimes });
+      //
+      // ⚠️ 同步调用，但它内部会去注册一堆东西 —— 包起来是为了「万一」：
+      //    同步抛错在这里同样是未捕获异常（在 async 函数里会被转成 rejected promise）。
+      await startupStep("接线事件总线", async () => {
+        const runtimes = getWorkbenchRuntimes();
+        unwire = wireEvents({ bus, chat, wb, say, loadMessages, runtimes });
+      });
 
-      // ④ 连上并拉历史
-      await chat.connect();
+      // ④ 连上并拉历史 —— **三步各自独立**，一个挂了另外两个照跑
+      await startupStep("订阅 agent:stream", () => chat.connect());
       // ⚠️ 跟 chat.connect() 是两个独立的订阅（Tauri / MockBus 都支持多订阅者）
-      await murmur.connect();
+      await startupStep("订阅 murmur", () => murmur.connect());
       const cur = wb.view.agent;
-      if (cur) await loadMessages(cur.id);
+      if (cur) await startupStep(`拉取 ${cur.id} 的历史`, () => loadMessages(cur.id));
 
       // ⑤ 回填「它上次说到哪了」—— 侧栏第二行不该一启动就是空的
       //
