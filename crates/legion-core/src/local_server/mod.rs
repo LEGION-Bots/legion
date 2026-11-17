@@ -126,6 +126,33 @@ impl Server {
         true
     }
 
+    /// ⭐⭐ **把凭据同步进 router**（#622）—— 登录成功后调。
+    ///
+    /// # ⚠️⚠️ 为什么需要它（「倒反天罡」的那一半）
+    ///
+    /// router 是**启动时**建的，而 dgc 的凭据要**登录后**才拿得到。
+    /// 首次安装的用户启动那一刻必然没登录 ⇒ 建出来是空表。
+    ///
+    /// 以前没有任何人在登录后往里填 ⇒ 现象是
+    /// `[models] 拉到了默认模型 ...，但没起 router ⇒ 不填`。
+    ///
+    /// ⇒ 现在：启动建空壳，**登录成功后再填**。
+    ///
+    /// # 返回
+    ///
+    /// provider 条数。`0` 意味着表是空的（用户没登录、也没配 custom）——
+    /// 那不是错误，只是 `/v1/*` 现在回 503。
+    ///
+    /// # ⚠️ 没起 server 时返回 0 而不是错
+    ///
+    /// viewer 模式 / 测试里没有 router，那时「往上填 provider」这件事不适用。
+    pub fn sync_llm_providers(&self, sources: &[crate::model_catalog::ProviderSource]) -> usize {
+        let Some(up) = self.llm.as_deref() else {
+            return 0;
+        };
+        up.sync_providers(sources)
+    }
+
     /// 清掉平台默认模型（#612）—— 登出时调。
     ///
     /// 返回 `false` = 没起 router（跟 [`Self::set_default_model`] 同一条判据）。

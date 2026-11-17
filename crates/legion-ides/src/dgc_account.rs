@@ -376,6 +376,50 @@ struct Session {
 // 账户
 // ─────────────────────────────────────────────────────────────
 
+// ─────────────────────────────────────────────────────────────
+// 进程级刷新闸门（#622）
+// ─────────────────────────────────────────────────────────────
+
+/// 一份**只存在于内存**的 access_token。
+///
+/// ⚠️ **绝不落盘** —— 既有判据：access token 7200 秒就废，
+/// 存下去只有风险没有收益（测试 `登录之后 access_token 不落盘` 钉着）。
+/// 进程重启后重新刷一次，那一次是**该花的**。
+struct CachedAccessToken {
+    token: String,
+    /// 保守的过期时刻（服务端 TTL 的 80%）。
+    expires_at: std::time::Instant,
+    /// 这一份属于哪个 session 文件。
+    ///
+    /// ⚠️ **必须绑** —— 否则「登出再登另一个号」会拿到前一个号的 token。
+    /// 那是把两个用户的身份混在一起，比 401 糟糕得多。
+    session_path: std::path::PathBuf,
+}
+
+/// ⭐⭐ **进程级**的刷新闸门（#622）。
+///
+/// # ⚠️⚠️ 为什么必须是全局的，不是每个 `DgcAccount` 一把
+///
+/// `DgcAccount::from_env()` 每次调用都 new 一个新实例：
+///
+/// | 调用点 | 用途 |
+/// |---|---|
+/// | `resolve_sources()` | 拿 provider 凭据 |
+/// | `model_refresh::fetch` | 拉模型清单 |
+/// | `model_cmds::list_models` | 给前端下拉框 |
+/// | `balance()` / `llm_status()` | 读余额 / 诊断 |
+///
+/// **每个实例一把锁等于没锁** —— 它们共享的是同一个 `session.toml`。
+/// 而这正是 #622 那个风暴的来源：5 路并发，各自 new 一个实例，各自刷一次。
+///
+/// ⇒ 闸门必须是 `static`，全进程一个。
+///
+/// # 它同时干了 two 件事
+///
+/// 1. **single-flight** —— 同一时刻只有一个 refresh 在飞
+/// 2. **缓存** —— 把刷新频率从「每次调用」降到「每 TTL 一次」
+static REFRESH_GATE: std::sync::Mutex<Option<CachedAccessToken>> = std::sync::Mutex::new(None);
+
 /// 去 digitego-cloud 登录、并下发 LLM 凭据。
 ///
 /// 构造后**不持有任何 token** —— 每次都从 session 文件读、现刷。
@@ -570,10 +614,131 @@ impl DgcAccount {
 
     // ── token ──────────────────────────────────────────────
 
-    /// 拿一个可用的 access_token：读 refresh → 换新的。
+    /// 拿一个可用的 access_token。
     ///
-    /// 每次现刷，不缓存（见 `CredentialSource` 注释）。
+    /// # ⭐⭐ 现在是「缓存 + single-flight」（#622，2026-11-17）
+    ///
+    /// ## 以前是什么样（以及它闯了什么祸）
+    ///
+    /// 每次调用都无条件打一次 `POST /v1/auth/refresh`，**没有锁、没有缓存**。
+    /// 而 dgc 的 refresh 是**严格轮换制**（OAuth 2.1）：旧的当场作废、不可重放。
+    ///
+    /// ```text
+    /// 登录后并发初始化（models / balance / 5 个 agent 凭据 / llm token ...）
+    ///   ↓
+    /// A 线程读到 rt_5 → 刷新 → 拿到 rt_6，rt_5 当场作废
+    /// B 线程同时读到 rt_5 → 刷新 → 401（已被 A 作废）❌
+    /// ```
+    ///
+    /// 实测（火山正式服 27.47.130.3）：250~300ms 内连续轮换 20+ 轮，
+    /// refresh_tokens 表 id 27→39，**12 次 401**。
+    ///
+    /// ## 现在怎么修
+    ///
+    /// | 机制 | 解决什么 |
+    /// |---|---|
+    /// | **进程级闸门锁** | 同一时刻只有一个 refresh 在跑，其余等它 |
+    /// | **双重检查** | 等在锁上的人醒来先看缓存，有新 token 就直接用 |
+    /// | **内存缓存** | 刷新从「每次调用」降到「每 TTL 一次」（服务端给 7200 秒）|
+    ///
+    /// ⇒ 5 路并发只产生 **1 次** refresh，其余 4 路复用同一份结果。
+    ///
+    /// ## ⚠️ 缓存只在内存里，**绝不落盘**
+    ///
+    /// 既有判据（`登录之后 access_token 不落盘` 那条测试钉着）：
+    /// access token 7200 秒就废，存它只有风险没有收益。
+    /// 进程重启后重新刷一次即可 —— 那一次是**该花的**。
+    ///
+    /// ## ⚠️ 缓存绑定 `session_path`
+    ///
+    /// 换账号之后旧 token 不能复用，否则「登出再登另一个号」会拿到前一个号的 token。
     pub fn access_token(&self) -> DgcResult<String> {
+        // ── 快路径：缓存新鲜就直接用（**不拿大锁做网络请求**）──
+        if let Some(t) = self.cached_token() {
+            return Ok(t);
+        }
+
+        // ── 慢路径：拿闸门（同一时刻只有一个能过）──
+        //
+        // ⚠️ `unwrap_or_else(|e| e.into_inner())`：上个持锁线程 panic 过，
+        //    我们仍然要能继续 —— 这把锁保护的是「不要并发刷新」，
+        //    不是「一致性必须绝对正确」。中毒就中毒，继续用它。
+        let mut gate = REFRESH_GATE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        // ── 双重检查：等在锁上的这段时间，别人可能已经刷好了 ──
+        if let Some(c) = gate.as_ref() {
+            if c.session_path == self.session_path && c.expires_at > std::time::Instant::now() {
+                return Ok(c.token.clone());
+            }
+        }
+
+        // ── 真刷（**持锁** —— 后面的人在这里排队，而不是各自去刷）──
+        let (token, ttl) = self.refresh_access_token()?;
+
+        *gate = Some(CachedAccessToken {
+            token: token.clone(),
+            expires_at: std::time::Instant::now() + ttl,
+            session_path: self.session_path.clone(),
+        });
+        Ok(token)
+    }
+
+    /// 缓存里那份还新鲜吗（**读一次短锁，不做网络**）。
+    fn cached_token(&self) -> Option<String> {
+        // ⚠️ 中毒也要能读 —— 见 `invalidate_token_cache` 那段。
+        //    用 `.ok()?` 的话，一旦中毒就**永远 miss**（每次都重新刷），
+        //    而那恰好就是 #622 风暴的形状，只是原因不同，极难查。
+        let gate = REFRESH_GATE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let c = gate.as_ref()?;
+        // ⚠️ 账号必须对得上 —— 否则换账号会拿到前一个的 token
+        if c.session_path != self.session_path {
+            return None;
+        }
+        if c.expires_at <= std::time::Instant::now() {
+            return None;
+        }
+        Some(c.token.clone())
+    }
+
+    /// ⭐ **作废进程内的 access_token 缓存**。
+    ///
+    /// ## 什么时候必须调
+    ///
+    /// | 时机 | 为什么 |
+    /// |---|---|
+    /// | 登录成功之后 | 换了账号/新 session，旧 token 不能再用 |
+    /// | 登出之后 | 别再拿它去发请求 |
+    /// | 收到 401 之后（可选） | 让下一次调用重新刷 |
+    ///
+    /// ⚠️ 这是**进程级**的（不区分实例）—— 因为 session 文件本来就是进程共享的。
+    pub fn invalidate_token_cache() {
+        // ⚠️⚠️ **必须处理中毒，不能用 `if let Ok`。**
+        //
+        // `if let Ok` 的语义是「拿不到锁就什么都不做」——
+        // 一旦锁中毒（某个持锁线程 panic 过），这个函数就**静默失效**：
+        // 缓存永远清不掉，而调用方以为清了。
+        //
+        // 那意味着「登出再登另一个号」会拿到前一个号的 access_token。
+        // 2026-11-17 实际踩到了：调试输出显示 `Err(PoisonError { .. })`，
+        // 三条测试挂在这上面，而报错信息（`left: "a2", right: "a3"`）
+        // 完全看不出是锁中毒。
+        //
+        // ⇒ 中毒就中毒，把毒药吃下去继续做 —— 这把锁保护的是
+        //   「同一时刻只有一个在刷」，**不是**「数据绝对一致」。
+        let mut gate = REFRESH_GATE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *gate = None;
+    }
+
+    /// 真去打一次 refresh（**调用方必须持有闸门锁**）。
+    ///
+    /// 返回 `(access_token, 有效期)`。
+    fn refresh_access_token(&self) -> DgcResult<(String, std::time::Duration)> {
         let session = self.load_session()?;
         let resp = self.call(
             "POST",
@@ -611,10 +776,30 @@ impl DgcAccount {
             }
         }
 
-        v.get("access_token")
+        let token = v
+            .get("access_token")
             .and_then(|x| x.as_str())
             .map(str::to_string)
-            .ok_or_else(|| DgcError::BadResponse("刷新响应里没有 access_token".into()))
+            .ok_or_else(|| DgcError::BadResponse("刷新响应里没有 access_token".into()))?;
+
+        // ── 有效期 ──
+        //
+        // ⭐ 服务端返回 `expires_in`（秒，实测 7200）。**读它**，别写死。
+        //
+        // ⚠️ 取 80%：留出余量。token 在边界上失效 = 一次莫名其妙的 401，
+        //    而那种 401 会让上层以为是「凭据坏了」去重新登录（全是无用功）。
+        //
+        // ⚠️ 服务端没给就降到**保守值**（60 秒）——
+        //    宁可多刷几次（有闸门在，多刷不会打架），也不要拿一个
+        //    已经过期的 token 去发请求。
+        let ttl = v
+            .get("expires_in")
+            .and_then(|x| x.as_u64())
+            .filter(|s| *s > 0)
+            .map(|secs| std::time::Duration::from_secs(secs * 8 / 10))
+            .unwrap_or(std::time::Duration::from_secs(60));
+
+        Ok((token, ttl))
     }
 
     /// 当前登录的是谁（没登录 ⇒ `None`）。
@@ -1071,7 +1256,43 @@ mod tests {
     }
 
     /// 临时目录 + 账户。用 `tempfile`（已是 dev-dep）避免碰真实 `~/.legion`。
+    /// ⭐ **碰 `access_token` 缓存的测试必须串行**（#622）。
+    ///
+    /// ## ⚠️⚠️ 为什么（这不是洁癖）
+    ///
+    /// `REFRESH_GATE` 是**进程级 static**，而 `cargo test` 默认**并行跑**：
+    ///
+    /// ```text
+    /// 线程 A: invalidate() → 开始刷 → 期望拿到 a2
+    /// 线程 B: invalidate() ← 把 A 刚存的缓存清了
+    /// 线程 A: 第二次调用 → 缓存 miss → 又刷一次 → 拿到 a3 ❌ 断言失败
+    /// ```
+    ///
+    /// 症状是**随机失败**（跟调度顺序有关），而不是稳定红。
+    /// 那是最难查的一种：重跑就绿了，让人以为是 flaky 而不是设计问题。
+    ///
+    /// ## 用它
+    ///
+    /// ```ignore
+    /// let _g = serial();   // ← 测试第一行
+    /// ```
+    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// 拿串行锁（中毒也继续 —— 保护的是「别并发」，不是绝对正确）。
+    fn serial() -> std::sync::MutexGuard<'static, ()> {
+        SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn account(script: Vec<(u16, String)>) -> (DgcAccount, Arc<FakeDgc>, tempfile::TempDir) {
+        // ⚠️ **必须清进程级 token 缓存**（#622 加的全局 static）。
+        //
+        // 不清的话：上一个用例留下的 access_token 会漏到这个用例，
+        // 而每一个用例的脚本都是「从第一条响应开始数」的 ⇒ 全部错位，
+        // 报的错会千奇百怪（「响应不是 JSON」「状态码不对」），根本看不出是这个原因。
+        //
+        // ⚠️ 但这**不够** —— 并行跑时别的线程还会继续动它。
+        //    碰 token 缓存的用例要额外拿 [`serial`]。
+        DgcAccount::invalidate_token_cache();
         let dir = tempfile::tempdir().unwrap();
         let fake = FakeDgc::new(script);
         let acc = DgcAccount::with_transport(
@@ -1109,8 +1330,9 @@ mod tests {
     /// ⇒ 把「构造 ⇄ 登录」的顺序无关性钉成测试。
     #[test]
     fn 构造在前_登录在后_同一个实例能直接看到() {
-        // 脚本：第 1 条给 `login`（200 + refresh_token），第 2 条给 `logout`（204）。
-        // ⚠️ 顺序不能反 —— 假传输是**按调用顺序**取响应的。
+        let _g = serial(); // #622：token 缓存是进程级 static，必须串行
+                           // 脚本：第 1 条给 `login`（200 + refresh_token），第 2 条给 `logout`（204）。
+                           // ⚠️ 顺序不能反 —— 假传输是**按调用顺序**取响应的。
         let (acc, _fake, dir) = account(vec![ok_token_body("a1", "r1"), (204, String::new())]);
 
         // ① 构造那一刻：没登录（这就是首次安装用户的真实状态）
@@ -1143,6 +1365,7 @@ mod tests {
     ///   而假传输不会替我们校验它跟路径一致（服务端会回 400，但那要真机才发现）
     #[test]
     fn 发码只靠路径表达渠道_body_里不带_channel() {
+        let _g = serial(); // #622：token 缓存是进程级 static，必须串行
         for (channel, want_path) in [
             (AuthChannel::Email, "/v1/auth/email/code"),
             (AuthChannel::Sms, "/v1/auth/sms/code"),
@@ -1186,6 +1409,7 @@ mod tests {
 
     #[test]
     fn 登录成功会落盘_refresh_并且不落盘_access() {
+        let _g = serial(); // #622：token 缓存是进程级 static，必须串行
         let (acc, fake, _dir) = account(vec![ok_token_body("access-AAA", "refresh-RRR")]);
 
         acc.login("me@example.com", "123456").unwrap();
@@ -1214,6 +1438,7 @@ mod tests {
 
     #[test]
     fn 验证码错_不写_session() {
+        let _g = serial(); // #622：token 缓存是进程级 static，必须串行
         let (acc, _fake, _dir) = account(vec![(
             400,
             serde_json::json!({"detail":"验证码错误"}).to_string(),
@@ -1233,6 +1458,7 @@ mod tests {
 
     #[test]
     fn 响应里没有_refresh_token_要报错而不是存个空串() {
+        let _g = serial(); // #622：token 缓存是进程级 static，必须串行
         let (acc, _fake, _dir) = account(vec![(
             200,
             serde_json::json!({"access_token":"a","token_type":"Bearer"}).to_string(),
@@ -1244,6 +1470,7 @@ mod tests {
 
     #[test]
     fn 重新登录会覆盖旧_session_而不是叠加() {
+        let _g = serial(); // #622：token 缓存是进程级 static，必须串行
         let (acc, _fake, _dir) = account(vec![
             ok_token_body("a1", "refresh-OLD"),
             ok_token_body("a2", "refresh-NEW"),
@@ -1258,8 +1485,28 @@ mod tests {
 
     // ── token 刷新 ──────────────────────────────────────────
 
+    /// ⭐⭐ **TTL 内复用，不再每次现刷**（#622，2026-11-17 反向改的）。
+    ///
+    /// ## 这条以前叫什么
+    ///
+    /// 以前叫 `access_token_每次现刷_不缓存`，断言「两次调用拿到 a2、a3」。
+    /// 那时候「每次现刷」被当成**特性**（避免用过期凭据）。
+    ///
+    /// ## 但它就是 #622 那个风暴的来源
+    ///
+    /// 登录后并发初始化（模型清单 / 余额 / 5 个 agent 凭据 / llm token），
+    /// 每一路都 new 一个 `DgcAccount`、每一路都刷一次 ——
+    /// 而 dgc 的 refresh 是**严格轮换**：旧的当场作废。
+    ///
+    /// ⇒ 5 路并发 = 互相把对方的 refresh_token 作废，12 次 401，
+    ///    refresh_tokens 表 250ms 一串新记录。
+    ///
+    /// ## 现在
+    ///
+    /// 三次调用**只该产生一次 refresh**。
     #[test]
-    fn access_token_每次现刷_不缓存() {
+    fn access_token_在_ttl_内复用_不重复刷新() {
+        let _g = serial();
         let (acc, fake, _dir) = account(vec![
             ok_token_body("a1", "r1"),
             ok_token_body("a2", "r2"),
@@ -1268,17 +1515,140 @@ mod tests {
         acc.login("me@example.com", "123456").unwrap();
 
         assert_eq!(acc.access_token().unwrap(), "a2");
-        assert_eq!(acc.access_token().unwrap(), "a3");
+        assert_eq!(acc.access_token().unwrap(), "a2", "TTL 内必须复用同一个");
+        assert_eq!(acc.access_token().unwrap(), "a2");
 
-        // 三次请求：login + 两次 refresh
+        // ⭐ 只有 login + **一次** refresh。第三、四次调用一次网络都没打。
         let seen = fake.seen();
-        assert_eq!(seen.len(), 3);
-        assert!(seen[1].path.ends_with("/v1/auth/refresh"));
-        assert!(seen[2].path.ends_with("/v1/auth/refresh"));
+        let refreshes = seen
+            .iter()
+            .filter(|r| r.path.ends_with("/v1/auth/refresh"))
+            .count();
+        assert_eq!(
+            refreshes, 1,
+            "三次调用只该产生一次 refresh（#622：多刷会互相作废）"
+        );
+    }
+
+    /// ⭐⭐ **并发 single-flight：N 路并发只产生一次 refresh**（#622 的核心判据）。
+    ///
+    /// ## 这条守的就是那个生产事故
+    ///
+    /// dgc 的 refresh 是**严格轮换**（旧的当场作废、不可重放）。以前没有锁：
+    ///
+    /// ```text
+    /// A 读到 rt_5 → 刷新 → 拿到 rt_6，rt_5 作废
+    /// B 读到 rt_5 → 刷新 → 401（已被 A 作废）  ← 12 次 401 的来源
+    /// ```
+    ///
+    /// 现在有闸门：第一个拿锁去刷，其余在锁上等；等到了先看缓存，
+    /// 有新鲜的直接复用，**不再各自去刷**。
+    ///
+    /// ## ⚠️ 为什么这条必须有（不能只测串行场景）
+    ///
+    /// 只测「调两次拿到同一个」的话，一条「每次都刷但碰巧返回相同值」的
+    /// 实现也能过。这条测的是**请求次数**，那才是真判据。
+    #[test]
+    fn 并发拿_token_只刷一次() {
+        let _g = serial();
+
+        // 脚本只给 **1 条** refresh 响应 —— 如果实现真的并发刷了，
+        // 第二个请求会撞到「脚本已用尽」而 panic，测试直接红。
+        let (acc, fake, _dir) = account(vec![
+            ok_token_body("a1", "r1"), // login
+            ok_token_body("a2", "r2"), // 唯一一次 refresh
+        ]);
+        acc.login("me@example.com", "123456").unwrap();
+
+        let acc = Arc::new(acc);
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let a = Arc::clone(&acc);
+            handles.push(std::thread::spawn(move || a.access_token().unwrap()));
+        }
+        let tokens: Vec<String> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+
+        assert_eq!(tokens.len(), 8);
+        assert!(
+            tokens.iter().all(|t| t == "a2"),
+            "8 路并发必须拿到同一个 token，实际：{tokens:?}"
+        );
+
+        let refreshes = fake
+            .seen()
+            .iter()
+            .filter(|r| r.path.ends_with("/v1/auth/refresh"))
+            .count();
+        assert_eq!(
+            refreshes, 1,
+            "⚠️ 8 路并发只该产生 1 次 refresh —— 多刷会互相作废（#622）"
+        );
+    }
+
+    /// ⚠️ 缓存**作废之后**必须真的重新刷 —— 否则「登录状态变了还拿旧 token」。
+    ///
+    /// 这是上一条的对照：它证明缓存不是「永远不刷」。
+    #[test]
+    fn 缓存作废之后会重新刷新() {
+        let _g = serial();
+        let (acc, fake, _dir) = account(vec![
+            ok_token_body("a1", "r1"),
+            ok_token_body("a2", "r2"),
+            ok_token_body("a3", "r3"),
+        ]);
+        acc.login("me@example.com", "123456").unwrap();
+
+        assert_eq!(acc.access_token().unwrap(), "a2");
+        DgcAccount::invalidate_token_cache();
+        assert_eq!(acc.access_token().unwrap(), "a3", "作废后必须重刷");
+
+        let refreshes = fake
+            .seen()
+            .iter()
+            .filter(|r| r.path.ends_with("/v1/auth/refresh"))
+            .count();
+        assert_eq!(refreshes, 2, "作废一次就多刷一次");
+    }
+
+    /// ⚠️ 换账号不能复用上一个账号的 token（缓存绑 session_path）。
+    ///
+    /// 复用的后果是把两个用户的身份混在一起 —— 比 401 糟糕得多。
+    #[test]
+    fn 换_session_之后不复用旧_token() {
+        let _g = serial();
+        let dir = tempfile::tempdir().unwrap();
+        // 4 条：A 的 login + A 的 refresh + B 的 login + B 的 refresh
+        //
+        // ⚠️ B 必须**真的再刷一次**（不能复用 A 的）—— 这正是这条要验的。
+        let fake = FakeDgc::new(vec![
+            ok_token_body("a1", "r1"),
+            ok_token_body("a2", "r2"),
+            ok_token_body("a3", "r3"),
+            ok_token_body("a4", "r4"),
+        ]);
+        // 两个不同 session 文件的实例（模拟「登出再登另一个号」）
+        let acc_a = DgcAccount::with_transport(
+            "http://dgc.test",
+            Arc::clone(&fake) as Arc<dyn DgcTransport>,
+            dir.path().join("a.toml"),
+        );
+        let acc_b = DgcAccount::with_transport(
+            "http://dgc.test",
+            Arc::clone(&fake) as Arc<dyn DgcTransport>,
+            dir.path().join("b.toml"),
+        );
+        DgcAccount::invalidate_token_cache();
+        acc_a.login("a@example.com", "111111").unwrap();
+        assert_eq!(acc_a.access_token().unwrap(), "a2");
+
+        acc_b.login("b@example.com", "222222").unwrap();
+        let tb = acc_b.access_token().unwrap();
+        assert_ne!(tb, "a2", "B 绝不能拿到 A 的 token");
     }
 
     #[test]
     fn 刷新会把轮换后的_refresh_写回_否则第二次必死() {
+        let _g = serial();
         // ⚠️ 这条守的是**只在真服务上才暴露**的 bug（2026-11-14 联调撞上）：
         //    契约里 refresh 是**轮换**的（发新作废旧），不写回的话
         //    第一次刷成功、第二次 401 —— 用户视角是「刚登录就没登录」。
@@ -1290,12 +1660,21 @@ mod tests {
         acc.login("me@example.com", "123456").unwrap();
 
         assert_eq!(acc.access_token().unwrap(), "a2");
+        // ⚠️ #622 之后 token 有缓存，想让第二次**真的再刷一次**必须显式作废。
+        //    这一行是这条测试的关键动作 —— 去掉它第二次只会复用 a2，
+        //    测不到「为什么不写回 refresh 会死」。
+        DgcAccount::invalidate_token_cache();
         assert_eq!(acc.access_token().unwrap(), "a3");
 
         // ⭐ 关键断言：第二次刷新带的必须是**轮换后的 r2**，不是老的 r1
         let seen = fake.seen();
+        let refreshes: Vec<&DgcRequest> = seen
+            .iter()
+            .filter(|r| r.path.ends_with("/v1/auth/refresh"))
+            .collect();
+        assert_eq!(refreshes.len(), 2, "前提：应该有两次刷新");
         let second_refresh: serde_json::Value =
-            serde_json::from_str(seen[2].body.as_ref().unwrap()).unwrap();
+            serde_json::from_str(refreshes[1].body.as_ref().unwrap()).unwrap();
         assert_eq!(
             second_refresh["refresh_token"], "r2",
             "⚠️ 没有把轮换后的 refresh 写回 ⇒ 第二次刷新会用已作废的 r1（真服务上必 401）"
@@ -1312,6 +1691,7 @@ mod tests {
 
     #[test]
     fn 没登录时拿_token_报_not_logged_in() {
+        let _g = serial(); // #622：token 缓存是进程级 static，必须串行
         let (acc, _fake, _dir) = account(vec![]);
         assert_eq!(acc.access_token().unwrap_err(), DgcError::NotLoggedIn);
         assert_eq!(acc.signed_in_as(), None);
@@ -1319,6 +1699,7 @@ mod tests {
 
     #[test]
     fn refresh_被拒_映射成_unauthorized() {
+        let _g = serial(); // #622：token 缓存是进程级 static，必须串行
         let (acc, _fake, _dir) = account(vec![
             ok_token_body("a1", "r1"),
             (
@@ -1335,6 +1716,7 @@ mod tests {
 
     #[test]
     fn logout_成功后删掉_session() {
+        let _g = serial(); // #622：token 缓存是进程级 static，必须串行
         let (acc, _fake, _dir) = account(vec![ok_token_body("a1", "r1"), (204, String::new())]);
         acc.login("me@example.com", "123456").unwrap();
         assert!(acc.session_path().exists());
@@ -1385,6 +1767,7 @@ mod tests {
 
     #[test]
     fn 带_bearer_的请求会带上_header() {
+        let _g = serial(); // #622：token 缓存是进程级 static，必须串行
         let (acc, fake, _dir) = account(vec![
             ok_token_body("a1", "r1"),
             ok_token_body("a2", "r2"),
@@ -1411,6 +1794,7 @@ mod tests {
 
     #[test]
     fn llm_凭据_先刷新再取_并能拿到_key() {
+        let _g = serial(); // #622：token 缓存是进程级 static，必须串行
         let (acc, _fake, _dir) = account(vec![
             ok_token_body("access-1", "refresh-1"),
             ok_token_body("access-2", "refresh-2"),
@@ -1432,16 +1816,17 @@ mod tests {
 
     #[test]
     fn 云服务没给_base_url_时明确报错_而不是拿本地环境变量兜底() {
-        // ⚠️ 2026-11-16 改了语义（#487）：原来这里断言「回退到 IDES_BASE_URL」。
-        //
-        //    那条兜底是**错的**：dgc 这条路的钱从账户扣，地址必须由云服务指定。
-        //    兜底到本地环境变量会让请求发去别处、而账户以为在用 ——
-        //    静默降级，且谁都看不出来。
-        //
-        // ⇒ 现在的判据：**没有就是没有，明确报错**。
-        //
-        // ⚠️ 顺便：即使环境里有 IDES_BASE_URL，也必须报错 ——
-        //    所以这条顺手把环境变量设上，验它**不生效**。
+        let _g = serial(); // #622：token 缓存是进程级 static，必须串行
+                           // ⚠️ 2026-11-16 改了语义（#487）：原来这里断言「回退到 IDES_BASE_URL」。
+                           //
+                           //    那条兜底是**错的**：dgc 这条路的钱从账户扣，地址必须由云服务指定。
+                           //    兜底到本地环境变量会让请求发去别处、而账户以为在用 ——
+                           //    静默降级，且谁都看不出来。
+                           //
+                           // ⇒ 现在的判据：**没有就是没有，明确报错**。
+                           //
+                           // ⚠️ 顺便：即使环境里有 IDES_BASE_URL，也必须报错 ——
+                           //    所以这条顺手把环境变量设上，验它**不生效**。
         std::env::set_var("IDES_BASE_URL", "https://should-not-be-used.example");
         let (acc, _fake, _dir) = account(vec![
             ok_token_body("a1", "r1"),
@@ -1465,9 +1850,10 @@ mod tests {
 
     #[test]
     fn new_api_未启用_502_要把服务端原话带上来() {
-        // ⚠️ 这是**真实会发生**的情况：dev 环境 `DGC_NEWAPI_ENABLED=false`。
-        //    如果这里只报「取凭据失败」，用户就得自己去猜；带上「New API 未启用」
-        //    他才知道该找谁开配置。
+        let _g = serial(); // #622：token 缓存是进程级 static，必须串行
+                           // ⚠️ 这是**真实会发生**的情况：dev 环境 `DGC_NEWAPI_ENABLED=false`。
+                           //    如果这里只报「取凭据失败」，用户就得自己去猜；带上「New API 未启用」
+                           //    他才知道该找谁开配置。
         let (acc, _fake, _dir) = account(vec![
             ok_token_body("a1", "r1"),
             ok_token_body("a2", "r2"),
@@ -1491,6 +1877,7 @@ mod tests {
 
     #[test]
     fn 没登录时读账户是未登录_且一个请求都不发() {
+        let _g = serial(); // #622：token 缓存是进程级 static，必须串行
         use legion_core::domain::account::AccountSource;
 
         let (acc, fake, _dir) = account(vec![]);
@@ -1504,6 +1891,7 @@ mod tests {
 
     #[test]
     fn 已登录时读出真余额() {
+        let _g = serial(); // #622：token 缓存是进程级 static，必须串行
         use legion_core::domain::account::AccountSource;
 
         let (acc, _fake, _dir) = account(vec![
@@ -1529,8 +1917,9 @@ mod tests {
 
     #[test]
     fn 余额真的为零时是_some_0_不是_none() {
-        // ⚠️⚠️ 这条是三态判据的核心：0 和「不知道」必须分得开。
-        //    混成一个，用户会以为「额度被清零了」或者反过来「我明明没钱却说不知道」。
+        let _g = serial(); // #622：token 缓存是进程级 static，必须串行
+                           // ⚠️⚠️ 这条是三态判据的核心：0 和「不知道」必须分得开。
+                           //    混成一个，用户会以为「额度被清零了」或者反过来「我明明没钱却说不知道」。
         use legion_core::domain::account::AccountSource;
 
         let (acc, _fake, _dir) = account(vec![
@@ -1553,8 +1942,9 @@ mod tests {
 
     #[test]
     fn 读余额失败时_是_none_不是_0() {
-        // 已登录但服务端 500 ⇒ 拿不到。必须是 None（「不知道」），
-        // **绝不能** 退化成 Some(0)（那等于告诉用户「你没钱了」）。
+        let _g = serial(); // #622：token 缓存是进程级 static，必须串行
+                           // 已登录但服务端 500 ⇒ 拿不到。必须是 None（「不知道」），
+                           // **绝不能** 退化成 Some(0)（那等于告诉用户「你没钱了」）。
         use legion_core::domain::account::AccountSource;
 
         let (acc, _fake, _dir) = account(vec![
@@ -1571,8 +1961,9 @@ mod tests {
 
     #[test]
     fn 用量和设备数永远是_none_因为_dgc_没有那些接口() {
-        // ⚠️ 这条是**故意钉住「不编数据」**的。
-        //    将来 ten 加了接口，这条会挂 —— **那是好事**，提醒把字段填上。
+        let _g = serial(); // #622：token 缓存是进程级 static，必须串行
+                           // ⚠️ 这条是**故意钉住「不编数据」**的。
+                           //    将来 ten 加了接口，这条会挂 —— **那是好事**，提醒把字段填上。
         use legion_core::domain::account::AccountSource;
 
         let (acc, _fake, _dir) = account(vec![
@@ -1595,8 +1986,9 @@ mod tests {
 
     #[test]
     fn 没登录时取凭据是_not_available_而不是_failed() {
-        // 判据：NotAvailable = 用户能修（去登录）；Failed = 用户修不了。
-        // 没登录是前者，不能混。
+        let _g = serial(); // #622：token 缓存是进程级 static，必须串行
+                           // 判据：NotAvailable = 用户能修（去登录）；Failed = 用户修不了。
+                           // 没登录是前者，不能混。
         let (acc, _fake, _dir) = account(vec![]);
         let err = acc.llm_credentials().unwrap_err();
         assert!(
@@ -1625,6 +2017,7 @@ mod tests {
 
     #[test]
     fn refresh_失效时取凭据提示重新登录() {
+        let _g = serial(); // #622：token 缓存是进程级 static，必须串行
         let (acc, _fake, _dir) = account(vec![ok_token_body("a1", "r1"), (401, "{}".to_string())]);
         acc.login("me@example.com", "123456").unwrap();
         let err = acc.llm_credentials().unwrap_err();
@@ -1648,13 +2041,16 @@ mod tests {
     ) -> (DgcAccount, Arc<FakeDgc>, tempfile::TempDir) {
         let script = vec![
             ok_token_body("a1", "r1"), // login
-            ok_token_body("a2", "r2"), // balance 前的 refresh
+            // ⭐ 只刷**一次**（#622）：balance 拿到 a2 之后，status 那次调用
+            //    在 TTL 内**复用**同一个 token，不再发第二次 refresh。
+            ok_token_body("a2", "r2"), // 第一次（也是唯一一次）refresh
             (
                 200,
                 serde_json::json!({"balance": balance, "available": balance, "currency": "credit"})
                     .to_string(),
             ),
-            ok_token_body("a3", "r3"), // status 前的 refresh
+            // ⚠️ 这里以前还有一条 `ok_token_body("a3","r3")`。
+            //    现在没有了 —— 不是漏了，是**不该再刷**。
             (
                 200,
                 serde_json::json!({"remain_quota": remain, "revoked": revoked}).to_string(),
@@ -1667,10 +2063,11 @@ mod tests {
 
     #[test]
     fn 诊断_余额为零是额度不足_不是_key_失效() {
-        // ⚠️⚠️ 这条是整个诊断存在的理由：
-        //    New API 对「额度耗尽」和「key 失效」返回**同一个 401**，
-        //    而处置完全相反 —— 前者去充值，后者重新登录。
-        //    判错就会把用户的「充值」引导成「重新登录」，白折腾。
+        let _g = serial(); // #622：token 缓存是进程级 static，必须串行
+                           // ⚠️⚠️ 这条是整个诊断存在的理由：
+                           //    New API 对「额度耗尽」和「key 失效」返回**同一个 401**，
+                           //    而处置完全相反 —— 前者去充值，后者重新登录。
+                           //    判错就会把用户的「充值」引导成「重新登录」，白折腾。
         let (acc, _fake, _dir) = diag_account(0, 0, false);
         assert_eq!(
             acc.diagnose_llm_auth_401(),
@@ -1680,7 +2077,8 @@ mod tests {
 
     #[test]
     fn 诊断_有余额但镜像为零是滞后_不是额度不足() {
-        // 刚充值、New API 那边还没同步 ⇒ 等几秒就好，不是让用户再充一次
+        let _g = serial(); // #622：token 缓存是进程级 static，必须串行
+                           // 刚充值、New API 那边还没同步 ⇒ 等几秒就好，不是让用户再充一次
         let (acc, _fake, _dir) = diag_account(100, 0, false);
         assert_eq!(
             acc.diagnose_llm_auth_401(),
@@ -1690,21 +2088,24 @@ mod tests {
 
     #[test]
     fn 诊断_余额和镜像都正常才是_key_真有问题() {
+        let _g = serial(); // #622：token 缓存是进程级 static，必须串行
         let (acc, _fake, _dir) = diag_account(100, 100, false);
         assert_eq!(acc.diagnose_llm_auth_401(), LlmAuthIssue::KeyInvalid);
     }
 
     #[test]
     fn 诊断_令牌被撤销直接判定_key_失效() {
-        // revoked 比 remain_quota 更权威 —— 撤销了就是撤销了
+        let _g = serial(); // #622：token 缓存是进程级 static，必须串行
+                           // revoked 比 remain_quota 更权威 —— 撤销了就是撤销了
         let (acc, _fake, _dir) = diag_account(100, 999, true);
         assert_eq!(acc.diagnose_llm_auth_401(), LlmAuthIssue::KeyInvalid);
     }
 
     #[test]
     fn 诊断_读余额失败就给_unknown_不硬给结论() {
-        // ⚠️ 诊断不出来时必须说「不知道」，不能默认成某个结论 ——
-        //    默认成 QuotaExhausted 会误导用户去充值，默认成 KeyInvalid 会让他白重登。
+        let _g = serial(); // #622：token 缓存是进程级 static，必须串行
+                           // ⚠️ 诊断不出来时必须说「不知道」，不能默认成某个结论 ——
+                           //    默认成 QuotaExhausted 会误导用户去充值，默认成 KeyInvalid 会让他白重登。
         let (acc, _fake, _dir) =
             account(vec![ok_token_body("a1", "r1"), (500, "boom".to_string())]);
         acc.login("me@example.com", "123456").unwrap();
@@ -1716,9 +2117,10 @@ mod tests {
 
     #[test]
     fn status_404_是尚未申请_不是错误() {
-        // ⭐ 服务端用 404 表示「尚未申请过令牌」—— 那是新账号的**正常状态**。
-        //    ⚠️ 它一度是 502（服务端复用 NewApiError 的 bug，2026-11-14 改成 404）。
-        //    这条守的是「别把正常状态当故障报出去」：404 必须走 Ok(NotRequested)。
+        let _g = serial(); // #622：token 缓存是进程级 static，必须串行
+                           // ⭐ 服务端用 404 表示「尚未申请过令牌」—— 那是新账号的**正常状态**。
+                           //    ⚠️ 它一度是 502（服务端复用 NewApiError 的 bug，2026-11-14 改成 404）。
+                           //    这条守的是「别把正常状态当故障报出去」：404 必须走 Ok(NotRequested)。
         let (acc, _fake, _dir) = account(vec![
             ok_token_body("a1", "r1"),
             ok_token_body("a2", "r2"),
@@ -1739,8 +2141,9 @@ mod tests {
 
     #[test]
     fn status_502_仍然是错误_那是上游真的挂了() {
-        // 404 挪走之后 502 的含义变纯粹了：只剩「上游 New API 不可用」。
-        // 这正是当初把它俩分开的价值 —— 同为错误码，处置完全不同。
+        let _g = serial(); // #622：token 缓存是进程级 static，必须串行
+                           // 404 挪走之后 502 的含义变纯粹了：只剩「上游 New API 不可用」。
+                           // 这正是当初把它俩分开的价值 —— 同为错误码，处置完全不同。
         let (acc, _fake, _dir) = account(vec![
             ok_token_body("a1", "r1"),
             ok_token_body("a2", "r2"),
@@ -1760,9 +2163,10 @@ mod tests {
 
     #[test]
     fn 诊断_撞到_404_不归_key_失效_而是提示状态不一致() {
-        // 能走到 401 说明客户端手上已经有过 key，而服务端说没有令牌 ⇒ 状态不一致。
-        // 归 QuotaExhausted 会让人白充值，归 KeyInvalid 措辞不准确；
-        // 必须说清「状态不一致，建议重新登录」。
+        let _g = serial(); // #622：token 缓存是进程级 static，必须串行
+                           // 能走到 401 说明客户端手上已经有过 key，而服务端说没有令牌 ⇒ 状态不一致。
+                           // 归 QuotaExhausted 会让人白充值，归 KeyInvalid 措辞不准确；
+                           // 必须说清「状态不一致，建议重新登录」。
         let (acc, _fake, _dir) = account(vec![
             ok_token_body("a1", "r1"),
             ok_token_body("a2", "r2"),
@@ -1770,7 +2174,8 @@ mod tests {
                 200,
                 serde_json::json!({"balance": 100, "available": 100}).to_string(),
             ),
-            ok_token_body("a3", "r3"),
+            // ⚠️ 这里原来还有一条 `ok_token_body("a3","r3")`（第二次 refresh）。
+            //    #622 之后 status 那次调用在 TTL 内复用 token ⇒ 不该再有。
             (
                 404,
                 serde_json::json!({"detail":"尚未申请 LLM 令牌"}).to_string(),
@@ -1788,9 +2193,10 @@ mod tests {
 
     #[test]
     fn 诊断过程里绝不重新申请_key() {
-        // ⚠️⚠️ 这条守的是**死循环**：
-        //    dgc 设计上 key 永不更换，所以「401 ⇒ 重取 key」会拿到同一把、还是 401，
-        //    无限循环。断言「诊断全程没打过 /v1/llm/token」。
+        let _g = serial(); // #622：token 缓存是进程级 static，必须串行
+                           // ⚠️⚠️ 这条守的是**死循环**：
+                           //    dgc 设计上 key 永不更换，所以「401 ⇒ 重取 key」会拿到同一把、还是 401，
+                           //    无限循环。断言「诊断全程没打过 /v1/llm/token」。
         let (acc, fake, _dir) = diag_account(0, 0, false);
         let _ = acc.diagnose_llm_auth_401();
 
@@ -1886,6 +2292,7 @@ mod tests {
 
     #[test]
     fn 落盘文件在_unix_上是_600() {
+        let _g = serial(); // #622：token 缓存是进程级 static，必须串行
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

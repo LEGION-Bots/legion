@@ -252,6 +252,98 @@ impl LlmUpstream {
         }
     }
 
+    /// 造一个**还没有任何 provider** 的上游（#622）。
+    ///
+    /// ## ⚠️⚠️ 为什么需要它（这是「倒反天罡」的修法）
+    ///
+    /// 以前 `main.rs` 是这么写的：
+    ///
+    /// ```ignore
+    /// let sources = resolve_sources();       // dgc 要登录才拿得到
+    /// match sources.split_first() {
+    ///     None => None,                       // ← 首次安装的用户必然走这条
+    ///     Some(def) => Some(LlmUpstream::new(..)),
+    /// }
+    /// ```
+    ///
+    /// 首次安装的用户**启动那一刻必然没登录** ⇒ `sources` 空 ⇒ `llm = None`
+    /// ⇒ 而且 `local_server::init` 是**幂等**的（起了就不再起）
+    /// ⇒ **登录之后永远填不进来**。
+    ///
+    /// 现象（#622 实测日志）：
+    ///
+    /// ```text
+    /// [models] 拉到了默认模型 "deepseek-flash"，但没起 router ⇒ 不填
+    /// ```
+    ///
+    /// 清单拉到了、默认模型拿到了，**但填不进去** —— 因为 router 根本不存在。
+    ///
+    /// ⇒ 现在无条件建一个空表的，登录后 `sync_providers()` 往里填。
+    ///
+    /// ## `is_configured()` 是 false
+    ///
+    /// 空表 ⇒ 没有可用 provider ⇒ `/v1/*` 回 503，**日志里说清缺什么**。
+    /// 这正是「还没就绪」该有的样子，而不是一个不存在的 router。
+    pub fn pending(provider_id: impl Into<String>, token: impl Into<String>) -> Self {
+        Self {
+            providers: Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
+            inbound_token: token.into(),
+            routes: Arc::new(super::model_routes::RouteTable::new_pending(provider_id)),
+        }
+    }
+
+    /// ⭐ **运行期加/换一个 provider**（`&self` 版，`with_provider` 是消费型）。
+    ///
+    /// 给「登录成功后把凭据填进来」用（#622）。`providers` 本来就是 `RwLock`，
+    /// 它的注释写着「让壳能在运行期加/换 provider」—— 这个方法是那件事的入口。
+    pub fn upsert_provider(
+        &self,
+        provider_id: impl Into<String>,
+        base_url: impl Into<String>,
+        api_key: impl Into<String>,
+    ) {
+        let target = ProviderTarget {
+            base_url: strip_v1(base_url.into()),
+            api_key: api_key.into(),
+        };
+        if let Ok(mut w) = self.providers.write() {
+            w.insert(provider_id.into(), target);
+        }
+    }
+
+    /// ⭐ **把一份凭据清单整体同步进表**（#622）—— 登录后 / 登出时调。
+    ///
+    /// # 返回
+    ///
+    /// 现在的 provider 条数。
+    ///
+    /// # ⚠️ 是「整体替换」不是「追加」
+    ///
+    /// 追加的话，用户**删掉**一条 provider 配置之后它还留在表里
+    /// （表现为「配置里没了，但还是能选到它」）。
+    /// 跟 `RouteTable::replace_all` 同一条判据。
+    ///
+    /// # ⚠️ 登出时传空 slice
+    ///
+    /// 那会把 dgc 那条也清掉 —— **正是想要的**：登出了就不该再拿 dgc 的 key。
+    pub fn sync_providers(&self, sources: &[super::super::model_catalog::ProviderSource]) -> usize {
+        let mut next = std::collections::HashMap::new();
+        for s in sources {
+            next.insert(
+                s.id.clone(),
+                ProviderTarget {
+                    base_url: strip_v1(s.base_url.clone()),
+                    api_key: s.api_key.clone(),
+                },
+            );
+        }
+        let n = next.len();
+        if let Ok(mut w) = self.providers.write() {
+            *w = next;
+        }
+        n
+    }
+
     /// 固定一个默认模型 —— **给测试和「用户手配了默认」用**。
     ///
     /// ⚠️ 生产代码**不要**用它代替 `routes.set_default_model()`：
