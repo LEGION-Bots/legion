@@ -254,6 +254,13 @@ export const en: Messages = {
     creditsOf: (total: string) => ` / ${total}`,
     buyCredits: "Buy credits",
     creditsHint: "Credits are spent on conversations and tool calls, deducted by actual usage.",
+    /** Balance refresh failed (#618) — the number shown below may be stale. */
+    refreshFailed: "Couldn't refresh balance",
+    staleJustNow: "showing the value read just now",
+    staleMinutes: (n: number) => `showing the value read ${n} min ago`,
+    staleHours: (n: number) => `showing the value read ${n} h ago`,
+    staleDays: (n: number) => `showing the value read ${n} d ago`,
+    staleUnknown: "showing an older value",
     creditsBase: "Plan credits",
     creditsBonus: "Bonus credits",
     creditsPurchased: "Purchased",

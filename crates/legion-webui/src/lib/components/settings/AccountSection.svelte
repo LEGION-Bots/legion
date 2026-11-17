@@ -38,7 +38,7 @@
    * 也用 `Button variant="ghost" size="icon-xs"`。
    */
   import { t } from "$lib/i18n/index.svelte";
-  import { formatCredits } from "$lib/account/model";
+  import { formatCredits, ageBucket } from "$lib/account/model";
   import { getAccountStore } from "$lib/account/store.svelte";
   import * as Card from "$lib/components/ui/card/index.js";
   import * as Avatar from "$lib/components/ui/avatar/index.js";
@@ -77,23 +77,63 @@
   /**
    * 账户信息 —— **真数据**（`$lib/account/store.svelte` → IPC `getAccount`）。
    *
-   * ## ⚠️ 为什么要在 mount 时补一次 `load()`
+   * ## 每次进这一页都重新拉（#618）
    *
-   * 主路径上不用：`auth.load()`（启动）和登录成功后的 `refreshAccount()`
-   * 已经把 store 刷过了，这里再打一次就是重复上游。
+   * ⚠️ **这里曾经写的是 `if (!account.loaded) void account.load()`** ——
+   * 只在「从没读过」时补一次，理由是「别重复打上游」。
+   * 那个理由本身没错，但它被推到了「永不刷新」：
    *
-   * **但存在一条只有这里能补的缺口** —— 直接打开设置页时，
-   * store 可能还是初始的 `SIGNED_OUT`（`loaded === false`）。
-   * 实测（2026-11-16）：不补这一句，账户页会显示 `—`，
-   * **哪怕人已经登录了** —— 用户会以为「我的余额丢了」。
+   *   「不该无脑重打」 ≠ 「永远不重打」≠ 「该按什么节奏刷」
+   *     ↑ 当时只想到这两个，**中间那个问题被省掉了**。
    *
-   * ⇒ 判据：**`loaded === false` 才补**（那是"从没读过"，不是"读过但是空"）。
-   * `loaded === true` 时绝不重打上游 —— 那是 `auth` 侧的责任。
+   * 后果：余额是全应用**最容易过期**的数据（对话一轮轮在烧额度），
+   * 而 `auth` 侧只在**启动**和**登录成功**时 refresh
+   * ⇒ 页面上的余额永远等于「打开应用那一刻」，之后全是刻舟求剑。
+   *
+   * ## 为什么现在可以无条件 `load()`（不怕打爆上游）
+   *
+   * **Rust 侧有 15 秒缓存**（`legion-core/src/domain/account.rs::CACHE_TTL`）——
+   * 连续开关面板 5 次只会真正打到 dgc **一次**。
+   *
+   * ⚠️ 所以**不要在这里再加一层前端节流窗口**：那会变成第二份缓存策略，
+   * 两处窗口不一致时（比如前端 5 秒 / Rust 15 秒）行为就没人说得清了。
+   * 缓存这件事的**单一事实源在 Rust**。
    *
    * `void`：不 await，余额不该挡住设置页渲染；读到后 `$state` 自己会刷新。
    */
   const account = getAccountStore();
-  if (!account.loaded) void account.load();
+  void account.load();
+
+  /**
+   * 余额可能是**过期值**（拉取失败时 `store` 刻意保留上一次的数）——
+   * 那时必须把「这是多久以前的数」说出来，否则用户分不清旧值和新值。
+   *
+   * 见 `store.loadedAt` 的注释；分档逻辑在 `model.ageBucket`（有单测）。
+   */
+  let nowTick = $state(Date.now());
+  $effect(() => {
+    // 只在**读失败**时才需要它跳动（正常情况不显示时间，不必每秒重算）
+    if (!account.error) return;
+    const id = setInterval(() => (nowTick = Date.now()), 30_000);
+    return () => clearInterval(id);
+  });
+
+  /** 失败且有旧值 ⇒ 一句话说明这个数是旧的 */
+  const staleHint = $derived.by(() => {
+    if (!account.error || !account.loaded || account.loadedAt === null) return null;
+    const b = ageBucket(nowTick - account.loadedAt);
+    if (!b) return t().account.staleUnknown;
+    switch (b.kind) {
+      case "justNow":
+        return t().account.staleJustNow;
+      case "minutes":
+        return t().account.staleMinutes(b.n);
+      case "hours":
+        return t().account.staleHours(b.n);
+      case "days":
+        return t().account.staleDays(b.n);
+    }
+  });
 
   /**
    * 套餐 —— 后端**没有**这个字段（dgc 只有 balance）。
@@ -232,6 +272,25 @@
                  接口有了在这里解开即可。
             -->
           </div>
+          <!--
+            ⭐ 刷新失败时**必须说话**（#618 判据 3）。
+
+            这个数可能是**几分钟前的**（store 失败时保留旧值，刻意不闪成「未登录」）。
+            「保留旧值」本身是对的，但**不标注时间**就等于把旧值冒充新值 ——
+            余额是钱，显示一个过期的数比显示「读不到」更危险。
+
+            ⚠️ 有旧值 / 没旧值分开说：
+              · 有旧值 + 时间 → 「显示的是 5 分钟前的值」（能判断还信不信）
+              · 从没读到过   → 只有失败原因（余额位本来就是 `—`）
+          -->
+          {#if account.error}
+            <p class="text-destructive flex flex-wrap items-center gap-x-1.5 text-xs">
+              <span>{t().account.refreshFailed}</span>
+              {#if staleHint}
+                <span class="text-muted-foreground">· {staleHint}</span>
+              {/if}
+            </p>
+          {/if}
         </div>
 
         <Button size="sm" class="shrink-0">{t().account.buyCredits}</Button>

@@ -113,6 +113,39 @@ export function formatCredits(n: number | null, empty = "—"): string {
   return n.toLocaleString("en-US");
 }
 
+/**
+ * 「这个数是多久以前读到的」—— 喂给界面用来**标注旧值**（#618）。
+ *
+ * ## 为什么需要它
+ *
+ * 余额是全应用**最容易过期**的数据（对话一轮轮在烧），而上游拉取必然有
+ * 缓存 / 失败 / 间隔。「显示一个数」和「这个数还作数吗」是两件事 ——
+ * 不给时间戳的话，界面上 5 分钟前的余额和刚刚拉到的余额**长得一模一样**，
+ * 用户没法判断能不能信。
+ *
+ * ## 为什么返回语义结构而不是拼好的字符串
+ *
+ * 文案要走 `t()`（双语文案在这里，翻译在 `i18n/messages/`）。
+ * 这个函数只负责**分档**，措辞交给调用方 —— 它保持纯函数、可单测。
+ *
+ * @param elapsedMs 距今毫秒（负数 / NaN 当 `null` 处理：时钟回拨不是「刚刚」）
+ */
+export type AgeBucket =
+  | { kind: "justNow" }
+  | { kind: "minutes"; n: number }
+  | { kind: "hours"; n: number }
+  | { kind: "days"; n: number };
+
+export function ageBucket(elapsedMs: number | null): AgeBucket | null {
+  if (elapsedMs === null || !Number.isFinite(elapsedMs) || elapsedMs < 0) return null;
+  const min = Math.floor(elapsedMs / 60_000);
+  if (min < 1) return { kind: "justNow" };
+  if (min < 60) return { kind: "minutes", n: min };
+  const hr = Math.floor(min / 60);
+  if (hr < 24) return { kind: "hours", n: hr };
+  return { kind: "days", n: Math.floor(hr / 24) };
+}
+
 /** 未登录时的占位账户（不编造任何数字） */
 export const SIGNED_OUT: AccountInfo = {
   signedIn: false,
