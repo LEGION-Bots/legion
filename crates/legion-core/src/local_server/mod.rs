@@ -104,6 +104,40 @@ pub struct LlmEndpoint {
     pub api_key: String,
 }
 
+impl Server {
+    /// ⭐ 填**平台默认模型**（#612）—— 拉到 dgc 的 `available-models` 之后调。
+    ///
+    /// ## 为什么这必须是运行期的事
+    ///
+    /// 默认模型的来源要**登录 + 网络**，而 server 是启动那一刻起的。
+    /// 两者都没就绪是常态（首次安装、断网）。写死一个的话，
+    /// 「首次启动拿到的那个错值」就永远是错的 —— 那就是 #609 的形状。
+    ///
+    /// # 返回
+    ///
+    /// - `true` —— 填上了
+    /// - `false` —— **没起 router**（只当 viewer 用 / 测试）。
+    ///   这种情形下「平台默认模型」这个概念不适用，调用方**不该当错误**。
+    pub fn set_default_model(&self, model: impl Into<String>) -> bool {
+        let Some(up) = self.llm.as_deref() else {
+            return false;
+        };
+        up.routes.set_default_model(model);
+        true
+    }
+
+    /// 清掉平台默认模型（#612）—— 登出时调。
+    ///
+    /// 返回 `false` = 没起 router（跟 [`Self::set_default_model`] 同一条判据）。
+    pub fn clear_default_model(&self) -> bool {
+        let Some(up) = self.llm.as_deref() else {
+            return false;
+        };
+        up.routes.clear_default_model();
+        true
+    }
+}
+
 /// 启动参数。
 #[derive(Debug, Clone)]
 pub struct ServerOptions {

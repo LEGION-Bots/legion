@@ -152,17 +152,22 @@ fn router_server(upstream_port: u16) -> Server {
     Server::start(ServerOptions {
         // viewer 那半用不上，给个什么都不返回的 resolver
         assets: AssetSource::Embedded(Arc::new(|_: &str| None)),
-        llm: Some(Arc::new(LlmUpstream::new(
-            DEFAULT_PROVIDER_ID,
-            // ⚠️ 故意带 `/v1` —— 模拟真实的 `IDES_BASE_URL`，
-            //    验「构造函数自动削掉」这条在**集成路径上**也成立
-            format!("http://127.0.0.1:{upstream_port}/v1"),
-            UPSTREAM_KEY,
-            INBOUND_TOKEN,
+        llm: Some(Arc::new(
+            LlmUpstream::new(
+                DEFAULT_PROVIDER_ID,
+                // ⚠️ 故意带 `/v1` —— 模拟真实的 `IDES_BASE_URL`，
+                //    验「构造函数自动削掉」这条在**集成路径上**也成立
+                format!("http://127.0.0.1:{upstream_port}/v1"),
+                UPSTREAM_KEY,
+                INBOUND_TOKEN,
+            )
             // ⚠️ 平台默认模型 —— 第 1 步那些用例验的是「直通」，逻辑名都不在表里
             //    ⇒ 全部落到这个值。所以它必须等于那些用例期望上游收到的模型名。
-            DEFAULT_MODEL,
-        ))),
+            //
+            // ⚠️ 生产代码**不这样给**（#612）：那个值来自 dgc 的 `available-models`，
+            //    拉到之后 `routes.set_default_model()` 热填。这里固定是为了单测可控。
+            .with_default_model(DEFAULT_MODEL),
+        )),
     })
     .expect("起 router server 失败")
 }
@@ -347,13 +352,10 @@ fn half_configured_upstream_is_not_an_open_proxy() {
     let srv = Server::start(ServerOptions {
         assets: AssetSource::Embedded(Arc::new(|_: &str| None)),
         // ⚠️ token 是空串 —— 那就是「不校验」的意思，必须拒绝这条路
-        llm: Some(Arc::new(LlmUpstream::new(
-            DEFAULT_PROVIDER_ID,
-            "http://127.0.0.1:1",
-            "sk-x",
-            "",
-            DEFAULT_MODEL,
-        ))),
+        llm: Some(Arc::new(
+            LlmUpstream::new(DEFAULT_PROVIDER_ID, "http://127.0.0.1:1", "sk-x", "")
+                .with_default_model(DEFAULT_MODEL),
+        )),
     })
     .expect("起 server 失败");
 
@@ -710,8 +712,8 @@ fn different_providers_go_to_their_own_upstreams() {
         format!("http://127.0.0.1:{port_a}/v1"),
         "key-a",
         INBOUND_TOKEN,
-        DEFAULT_MODEL,
     )
+    .with_default_model(DEFAULT_MODEL)
     .with_provider("prov-b", format!("http://127.0.0.1:{port_b}/v1"), "key-b");
 
     let srv = router_server_with(up);
@@ -863,8 +865,8 @@ fn 默认那条_provider_的_id_必须跟装配方给的一致() {
         format!("http://127.0.0.1:{port}/v1"),
         "key",
         INBOUND_TOKEN,
-        DEFAULT_MODEL,
-    );
+    )
+    .with_default_model(DEFAULT_MODEL);
     let srv = router_server_with(up);
     let routes = srv.routes().expect("有表");
 
