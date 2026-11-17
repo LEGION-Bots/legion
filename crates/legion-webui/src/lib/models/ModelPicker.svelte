@@ -54,6 +54,8 @@
     currentPick,
     groupByProvider,
     modelLabel,
+    parsePickKey,
+    pickKey,
     prefsOf,
     visionBlocked,
     withEffort,
@@ -69,7 +71,9 @@
   const prefs = $derived(agent ? store.prefsFor(agent.id, agent) : prefsOf(null));
 
   /** 「当前是哪个模型」—— 两态，`default` 时 `display` 可能是 `null`（不知道） */
-  const pick = $derived(currentPick(prefs.model, store.choices));
+  const pick = $derived(
+    currentPick(prefs.model, store.choices, prefs.provider),
+  );
 
   /** 清单三态（`ready` / `empty` / `unavailable`） */
   const catalog = $derived(catalogState(store.choices));
@@ -123,47 +127,35 @@
   );
 
   /**
-   * `RadioGroup` 绑定的值 —— `undefined` = **一项都没选中**。
+   * `RadioGroup` 绑定的值 —— 菜单项的 key（`provider:model`，见 [`pickKey`]）。
    *
-   * ## ⚠️⚠️ 为什么**不用**某个哨兵字符串（2026-11-17 的线上 bug）
+   * ## ⭐ 默认态（profile 没配过 model）⇒ 打勾在**平台默认那个模型**上
    *
-   * 第一版我用了 `"\u0000default"` 当哨兵，还给它做了个菜单项。
-   * 但我把 `value="\u0000default"` 写在了**模板**里 —— 而 Svelte 模板的 attribute
-   * **不做 JS 转义**，那是**字面量的反斜杠 + u + 00000**（13 个字符），
-   * 不是 NUL。
+   * 煊 2026-11-17：`ModelOption` 有 `isDefault` 字段，没配过就用它标出「你现在用的是这个」。
    *
-   * 后果（煊截图实锤）：点那一项时 `onValueChange` 收到字面量字符串，
-   * 而我的判断比的是 NUL 版 ⇒ 不相等 ⇒ **把它当成真模型 id 存进了 `legion.toml`**。
-   * 于是菜单里多出一条 `\u0000default` 的「自定义」模型，按钮上也显示它。
+   * 这样比「一个勾都没有」好：用户能看见当前真实用的是什么，
+   * 而不是对着一个空选择器猜。
    *
-   * ⇒ 判据：**别自己造哨兵字符串**。字符串一旦要经过「模板 → DOM → 回调」
-   *    这条链，转义规则就变成暗礁。
+   * ⚠️ 而且**安全**：RadioGroup 的值没变就不会触发 `onValueChange`
+   *    ⇒ 用户点那个已经打勾的项**不会**写盘、不会把「跟随默认」变成「显式绑死」。
    *
-   * ## ⚠️⚠️ 但也不能给 `undefined`（2026-11-17 实测，这条更阴）
+   * ## ⚠️⚠️ 不能给 `undefined`
    *
-   * 我用 `undefined` 表达「无选中」—— 语义上最干净，但**菜单整个渲染不出来**：
-   *
-   * | `value` | `aria-expanded` | 渲染出的项 |
-   * |---|---|---|
-   * | `undefined` | `"true"` | **0**（Content 压根没进 DOM）|
-   * | `""` | `"true"` | 93 |
-   *
-   * 反证做了两遍（改过去、改回来各一次），不是 HMR 巧合。
-   * ⇒ **bits-ui 的 `DropdownMenu.RadioGroup` 不接 `undefined` 的 `value`**，
-   *    而且它不报错、`aria-expanded` 还是对的 —— 只有 DOM 是空的。
-   *    这种「状态对、界面空」是最难查的一类，所以记在这里。
-   *
-   * ⇒ 用**空串**表达「一项都没选中」（模型 id 不可能是空串，后端会 trim 掉）。
-   *    也别为了「总得有个勾」去填 `models[0]` —— 那是 #619 明令禁止的兜底
-   *    （把「服务端没说」变成「我们替它选」）。
+   * 实测（反证两遍）：`value={undefined}` 时 **`DropdownMenu.Content` 整块不渲染** ——
+   * 而 `aria-expanded` 还是 `"true"`。状态对、界面空，最难查的一类。
+   * ⇒ 不知道用哪个就打空串。
    */
-  const modelValue = $derived(
-    pick.kind === "explicit" ? pick.model : "",
-  );
+  const modelValue = $derived(pick.key ?? "");
 
-  function onPickModel(v: string) {
-    // 菜单里只有真实模型 ⇒ 这里收到的永远是真实模型 id
-    void chooseModel(v);
+  /**
+   * 选了某一项。
+   *
+   * ⚠️ 收到的 key 里**带着 provider** —— 必须一起传回 `set_agent_model`
+   *    （唯一标识是 `(provider, model)`，只传 model 会走错上游、花错账户）。
+   */
+  function onPickModel(key: string) {
+    const { provider, model } = parsePickKey(key);
+    void chooseModel(model, provider);
   }
 
   /**
@@ -222,14 +214,20 @@
     return null;
   });
 
-  async function chooseModel(model: string | null) {
+  /**
+   * 换模型。
+   *
+   * ⚠️ `provider` **必须一起传** —— 唯一标识是 `(provider, model)`。
+   *    只传 model 会落到平台默认 provider 的同名模型上：**花错账户、能力可能不同，
+   *    界面上完全看不出来**（#625 P1 / `ModelOption.provider` 的注释）。
+   *
+   * ⚠️ **保存成功不给任何提示**（煊 2026-11-17：那句「下一轮生效」没必要）。
+   *    判据：选择器本身已经显示了新值 —— 那就是最直接的「生效了」的反馈；
+   *    再闪一句只是噪音。（**失败**仍然必须说，见下面的 `mp-msg-bad`。）
+   */
+  async function chooseModel(model: string, provider: string) {
     if (!agent) return;
-    // ⚠️ 用 `withModel` —— 它会把**当前的思考强度**一并带上。
-    //    只传 model 会把用户设的 effort 抹回平台默认（而界面上看不出来）。
-    // ⚠️ **保存成功不给任何提示**（煊 2026-11-17：那句「下一轮生效」没必要）。
-    //    判据：选择器本身已经显示了新值 —— 那就是最直接的「生效了」的反馈；
-    //    再闪一句只是噪音。（**失败**仍然必须说，见下面的 `mp-msg-bad`。）
-    await store.save(agent.id, withModel(prefs, model));
+    await store.save(agent.id, withModel(prefs, model, provider));
   }
 
   async function chooseEffort(effort: ModelEffortValue | null) {
@@ -251,8 +249,9 @@
 
       `[+]  …  [模型 ▾]  [思考强度 默认档 ▾]  [↑]`
 
-  ⚠️ 用 `InputGroup.Button`（`variant="outline"`）—— 裸 `<button>` 会撞
-     `check:tokens` 的裸元素闸门，而且跟同排按钮长相不一致。
+  ⚠️ 用 `InputGroup.Button` **不传 variant**（默认 ghost）—— 跟官方示例一致：
+     `<InputGroup.Button {...props} size="sm"> GPT-5 <ChevronDownIcon />`
+     （裸 `<button>` 会撞 `check:tokens` 的裸元素闸门，而且跟同排按钮长相不一致。）
 
   ⚠️ 菜单用官方 `DropdownMenu`：它自带 `max-h` + 滚动 + portal
      （自己搓的那个没有，清单长的时候会突破天际 —— 2026-11-17 的教训）。
@@ -263,7 +262,6 @@
       {#snippet child({ props })}
         <InputGroup.Button
           {...props}
-          variant="outline"
           size="sm"
           class="max-w-56 min-w-0"
           aria-label={t().models.model}
@@ -294,16 +292,21 @@
         <!--
           ⚠️ **没有「跟随平台默认」这一项了**（煊 2026-11-17 拍板去掉）。
 
-          ## 取舍（说清楚，别让人以后猜）
+          ## 默认态怎么表达
 
-          · 没单独配过 model 的 agent ⇒ 菜单里**没有任何一项被选中**。
-            当前用的是哪个，看触发按钮 —— 那里显示平台默认模型的展示名。
-          · 代价：**选了具体模型之后，没法从界面回到「不指定」**
-            （要回就手改 `legion.toml` 删掉 `model` 那行）。
+          没单独配过 model 的 agent ⇒ 打勾在**平台默认那个模型**上
+          （用 `ModelOption.isDefault` 定位，见 `defaultPickKey`）。
 
-          ⚠️ `modelValue` 在默认态仍然给 `☂DEFAULT`（一个永不匹配的哨兵值）
-             ⇒ RadioGroup 没有选中项。**别为了「总得有个勾」去填 models[0]** ——
-             那是 #619 明令禁止的兜底（把「服务端没说」变成「我们替它选」）。
+          ⚠️ 这**不是**「拿 `models[0]` 兜底」—— 那是编的；
+             打勾的是一个**服务端真的标了默认**的模型，是事实。
+
+          ⚠️ 而且安全：RadioGroup 的值没变就不会触发 `onValueChange`
+             ⇒ 用户点那个已打勾的项**不会**写盘、不会把「跟随默认」变成「显式绑死」。
+
+          ## 代价（说清楚，别让人以后猜）
+
+          选了具体模型之后，**没法从界面回到「不指定」**
+          （要回就手改 `legion.toml` 删掉 `model` 那行）。
         -->
 
         <!-- 配的模型**不在清单里**（自定义 provider / 清单没拉到）——
@@ -312,7 +315,10 @@
           <DropdownMenu.Separator />
           <DropdownMenu.Group>
             <DropdownMenu.Label>{t().models.offCatalog}</DropdownMenu.Label>
-            <DropdownMenu.RadioItem value={pick.model} closeOnSelect>
+            <DropdownMenu.RadioItem
+              value={pick.provider ? pickKey(pick.provider, pick.model) : pick.model}
+              closeOnSelect
+            >
               {pick.display}
             </DropdownMenu.RadioItem>
           </DropdownMenu.Group>
@@ -327,8 +333,17 @@
             {#if group.title}
               <DropdownMenu.Label>{group.title}</DropdownMenu.Label>
             {/if}
-            {#each group.models as m (m.model)}
-              <DropdownMenu.RadioItem value={m.model} closeOnSelect>
+            {#each group.models as m (`${m.provider}:${m.model}`)}
+              <!--
+                ⚠️ value 用 `(provider, model)` 的组合（`pickKey`），**不是**裸 `model`。
+
+                同名模型在 dgc 和 byok 都可能出现 —— 用裸 model 的话
+                两条会**同时打勾**，而且选中哪条传回去都一样（走错上游、花错账户）。
+              -->
+              <DropdownMenu.RadioItem
+                value={pickKey(m.provider, m.model)}
+                closeOnSelect
+              >
                 {modelLabel(m)}
                 {#if hintOf(m)}
                   <span class="mp-hint">{hintOf(m)}</span>
@@ -359,7 +374,6 @@
       {#snippet child({ props })}
         <InputGroup.Button
           {...props}
-          variant="outline"
           size="sm"
           class="max-w-56 min-w-0"
           aria-label={t().models.effort}

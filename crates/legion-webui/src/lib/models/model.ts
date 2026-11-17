@@ -140,13 +140,31 @@ export type CurrentPick =
       kind: "default";
       /** 平台默认模型的名字；`null` = **不知道**（服务端没说） */
       display: string | null;
+      /**
+       * 菜单里该打勾的那一项的 key（[`pickKey`]）；`null` = **不知道是哪条**。
+       *
+       * ⚠️ 用 `defaultModel` + `isDefault` 一起定位（见 [`defaultPickKey`]）——
+       *    同名模型可能有多条，光靠 `model` 会同时勾中好几条。
+       */
+      key: string | null;
     }
   | {
       kind: "explicit";
       /** 真模型 id（传回去用这个） */
       model: string;
+      /**
+       * 这个模型属于哪个 provider（**`set_agent_model` 必须一起传**）。
+       *
+       * `null` = profile 里没写 ⇒ 当时走的是平台默认 provider。
+       * （清单里查不到时也 `null` —— 我们不知道，不编。）
+       */
+      provider: string | null;
       /** 显示名：清单里查得到就用 `display`，查不到就用 id 本身 */
       display: string;
+      /**
+       * 菜单里该打勾的那一项的 key；`null` = 清单里没有它（见 `offCatalog`）。
+       */
+      key: string | null;
       /**
        * 这个 id **不在**当前清单里。
        *
@@ -160,36 +178,106 @@ export type CurrentPick =
     };
 
 /**
+ * 默认态该打勾的那一项 —— `(provider, model)` 的 key；`null` = 不知道。
+ *
+ * ## ⚠️ 为什么要 `defaultModel` + `isDefault` **两个一起**用
+ *
+ * | 只用 `defaultModel` | 只用 `isDefault` |
+ * |---|---|
+ * | 同名模型有多条时（`deepseek-flash` 在 dgc 和 byok 都有）**分不清是哪条** | 契约说它「可能多条，也可能一条都没有」 |
+ *
+ * ⇒ 先用 `defaultModel`（**权威**，契约明写「判断当前是哪个默认用它」），
+ *    再用 `isDefault` 消歧。两个都命中才是那一条。
+ *
+ * - BYOK 的模型 `isDefault` **恒为 false**（它们没有「平台默认」这个概念），
+ *   所以这个组合不会把 byok 的同名模型误标成默认。
+ * - 都找不到 ⇒ `null`（**不猜**、不拿 `models[0]` 兜底）。
+ */
+export function defaultPickKey(choices: ModelChoices | null): string | null {
+  const d = choices?.defaultModel?.trim() ?? "";
+  if (!choices || d.length === 0) return null;
+  // ① 先找「model 对得上 **且** 服务端标了默认」的那条（消歧）
+  const byBoth = choices.models.find((m) => m.model === d && m.isDefault);
+  if (byBoth) return pickKey(byBoth.provider, byBoth.model);
+  // ② 退一步：只按 model 找（`isDefault` 没标 —— 服务端可能只给了 `defaultModel`）
+  const byModel = choices.models.find((m) => m.model === d);
+  if (byModel) return pickKey(byModel.provider, byModel.model);
+  // ③ 清单里没这条 ⇒ 不知道它在哪个 provider ⇒ 不打勾（**不编**）
+  return null;
+}
+
+/**
  * 算出「现在选中的是哪个」。
  *
- * @param agentModel profile 里的 `model`（`undefined` / `null` = 没单独配 ⇒ 用平台默认）
- * @param choices    `list_models` 的返回（`null` = 还没拉）
+ * @param agentModel    profile 里的 `model`（`undefined` / `null` = 没单独配 ⇒ 用平台默认）
+ * @param choices       `list_models` 的返回（`null` = 还没拉）
+ * @param agentProvider profile 里的 `provider`（`null` = 没写 ⇒ 走平台默认 provider）
  */
 export function currentPick(
   agentModel: string | null | undefined,
   choices: ModelChoices | null,
+  agentProvider?: string | null,
 ): CurrentPick {
   const id = (agentModel ?? "").trim();
+
+  // ── 没单独配 ⇒ 平台默认 ──
   if (id.length === 0) {
+    const key = defaultPickKey(choices);
     const d = choices?.defaultModel?.trim() ?? "";
     // ⚠️ 空串 = 「服务端没说」，跟 `null` 同义 —— 别当成一个叫 "" 的模型
-    if (d.length === 0) return { kind: "default", display: null };
-    // ⭐ 默认值是**模型 id**（`deepseek-flash`），但界面上该显示**展示名**
-    //    （`DeepSeek V4.1 Flash`）—— 同一件东西的两种写法，用户在清单里看到的是后者。
-    //    查不到（清单还没拉 / 不在售）就老老实实显示 id —— 那也是事实。
+    if (d.length === 0) return { kind: "default", display: null, key };
+
+    // ## ⚠️ `display` 和 `key` 是**两件事**，别混
+    //
+    // | 字段 | 回答什么 | 拿不到时 |
+    // |---|---|---|
+    // | `display` | 「你现在用的是**哪个模型**」→ 触发按钮上写它 | 服务端没说 ⇒ `null` |
+    // | `key` | 「菜单里**勾哪一条**」→ RadioGroup 的 value | 定位不到那一条 ⇒ `null` |
+    //
+    // 所以「`defaultModel` 有值、但清单里没这条」的时候：
+    // **display 照旧显示它**（那是服务端给的事实），只是**没法打勾**（不知道在哪个 provider）。
+    //
+    // ⚠️ 第一版我在这里直接 `return { display: null }` —— 那是**回退**：
+    //    用户会看到「默认」两个字，而服务端明明告诉了 defaultModel 是啥。
     const hit = choices?.models.find((m) => m.model === d) ?? null;
-    return { kind: "default", display: hit ? modelLabel(hit) : d };
+    return {
+      kind: "default",
+      // 清单里查得到 ⇒ 展示名（用户在清单里看到的是它）；查不到 ⇒ id 本身
+      display: hit ? modelLabel(hit) : d,
+      key,
+    };
   }
-  const hit = choices?.models.find((m) => m.model === id) ?? null;
-  if (hit) {
+
+  // ── 显式配了 ──
+  //
+  // ⚠️ 先按 `(provider, model)` 精确匹配；老 profile 没写 provider（`null`）
+  //    ⇒ 退化成只按 model 找（那时它确实走的是平台默认 provider）。
+  const exact =
+    (agentProvider
+      ? choices?.models.find(
+          (m) => m.model === id && m.provider === agentProvider,
+        )
+      : null) ?? null;
+  const loose = exact ?? choices?.models.find((m) => m.model === id) ?? null;
+
+  if (loose) {
     return {
       kind: "explicit",
       model: id,
-      display: modelLabel(hit),
+      provider: agentProvider ?? loose.provider,
+      display: modelLabel(loose),
+      key: pickKey(loose.provider, loose.model),
       offCatalog: false,
     };
   }
-  return { kind: "explicit", model: id, display: id, offCatalog: true };
+  return {
+    kind: "explicit",
+    model: id,
+    provider: agentProvider ?? null,
+    display: id,
+    key: null,
+    offCatalog: true,
+  };
 }
 
 /**
@@ -304,6 +392,37 @@ export function groupByProvider(
 }
 
 /**
+ * 菜单项的**稳定 key** —— `(provider, model)` 的组合（#625 P1）。
+ *
+ * ## ⚠️ 为什么不能只用 `model` 当 key
+ *
+ * 不同 provider **必然重名**（`deepseek-flash` 在 dgc 和 byok 网关都有）。
+ * 只用 `model` 的话：
+ *
+ * - 两条菜单项会**同时打勾**（RadioGroup 按 value 匹配）
+ * - 选中哪条传回去都一样 ⇒ **走错上游、换错账单账户，界面上看不出来**
+ *
+ * ## ⚠️ 为什么用 `:` 分隔是**安全的**（不是「概率低」）
+ *
+ * `providers::validate` 把 provider id 的字符集限制在**字母 / 数字 / `-` / `_`**
+ * （注释里写明「拼不出别的东西」）—— **不含 `:`**。
+ * ⇒ `key` 里**第一个** `:` 一定是分隔符，右边整段是 model（model 名里可以有 `:`）。
+ *
+ * 判据：靠**结构约束**，不靠「名字里大概不会有」。后者总有一天会破。
+ */
+export function pickKey(provider: string, model: string): string {
+  return `${provider}:${model}`;
+}
+
+/** [`pickKey`] 的反解。第一个 `:` 就是分隔符（见那个函数的注释）。 */
+export function parsePickKey(key: string): { provider: string; model: string } {
+  const i = key.indexOf(":");
+  // ⚠️ 没有 `:` ⇒ 不是 pickKey 造出来的（`""` / 脏值）⇒ provider 空、整段当 model
+  if (i < 0) return { provider: "", model: key };
+  return { provider: key.slice(0, i), model: key.slice(i + 1) };
+}
+
+/**
  * 一个 agent 的模型偏好**三元组** —— 就是 `set_agent_model` 的三个入参。
  *
  * ⚠️ 三个一起存在是有原因的：Rust 侧 `update_model(agent_id, model, provider, effort)`
@@ -335,21 +454,34 @@ export function prefsOf(
 }
 
 /**
- * 换模型 —— **`effort` 原样带过去**。
+ * 换模型 —— **`effort` 原样带过去**，**`provider` 一起写**。
  *
- * ## ⚠️⚠️ 这条是 issue 没写但会咬人的坑
+ * ## ⚠️⚠️ 两个都会静默咬人
  *
- * `set_agent_model` 是「三个字段一起写」：只传 `model`、把 `effort` 留空，
- * 效果是**把用户的思考强度抹掉**（回到平台默认档）—— 而界面上什么都没变，
- * 用户只以为自己换了个模型。
+ * ### ① 少传 `effort` ⇒ 把用户的思考强度抹回默认档
  *
- * ⇒ 判据：**每次都要把「没变的那两个」也一并传**。
+ * `set_agent_model` 是「三个字段一起写」：只传 `model`、`effort` 留空，
+ * 效果是**把用户设的强度清掉** —— 而界面上什么都没变，用户只以为换了个模型。
  *
- * @param provider 选清单里的模型 ⇒ `null`（清单就是平台在售的，provider = 平台默认）。
- *                 用户自定义 provider 的模型**不在清单里**，所以这里走不到那分支。
+ * ### ② 少传 `provider` ⇒ 走错上游（#625 P1，2026-11-17）
+ *
+ * **唯一标识是 `(provider, model)`**。`deepseek-flash` 在 dgc 和 byok 网关都有；
+ * 只传 model 的话请求会落到**平台默认 provider**的同名模型上 ——
+ * **花的钱换了账户、能力可能完全不同，而界面上看不出来**。
+ *
+ * ⚠️ 这条极其重要且容易漏：`set_agent_model` 的 `provider` 参数接 `null`
+ *    **不代表「保持不变」**，而是「用平台默认 provider」。
+ *
+ * @param model    真模型 id；`null` = 不单独指定（回平台默认）
+ * @param provider 那个模型属于哪个 provider（[`ModelOption.provider`]）；
+ *                 `null` 只在「回平台默认」时有意义
  */
-export function withModel(cur: ModelPrefs, model: string | null): ModelPrefs {
-  return { model, provider: null, effort: cur.effort };
+export function withModel(
+  cur: ModelPrefs,
+  model: string | null,
+  provider: string | null,
+): ModelPrefs {
+  return { model, provider, effort: cur.effort };
 }
 
 /**

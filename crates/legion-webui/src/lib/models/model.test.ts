@@ -15,7 +15,10 @@ import {
   effortFromProfile,
   isPlatformDefault,
   modelLabel,
+  defaultPickKey,
   groupByProvider,
+  parsePickKey,
+  pickKey,
   prefsOf,
   visionBlocked,
   withEffort,
@@ -108,17 +111,26 @@ describe("currentPick —— 别拿 models[0] 兜底", () => {
   it("defaultModel 有值 ⇒ 默认态显示**展示名**（不是裸 id）", () => {
     // 清单里查得到 ⇒ 显示 `DeepSeek V4.1 Flash`，跟用户在清单里看到的一致
     const p = currentPick(null, choices());
-    expect(p).toEqual({ kind: "default", display: "DeepSeek V4.1 Flash" });
+    expect(p).toEqual({
+      kind: "default",
+      display: "DeepSeek V4.1 Flash",
+      key: "dgc:deepseek-flash",
+    });
   });
 
   it("默认模型不在清单里 ⇒ 显示 id 本身（那也是事实，不编展示名）", () => {
     const p = currentPick(null, choices({ defaultModel: "some-other-model" }));
-    expect(p).toEqual({ kind: "default", display: "some-other-model" });
+    // ⚠️ **display 照旧显示**（服务端给的事实），只是**没法打勾**（不知道在哪个 provider）
+    expect(p).toEqual({
+      kind: "default",
+      display: "some-other-model",
+      key: null,
+    });
   });
 
   it("还没拉清单 ⇒ 默认态显示 id（至少不说「默认」然后什么都不给）", () => {
     const p = currentPick(null, null);
-    expect(p).toEqual({ kind: "default", display: null });
+    expect(p).toEqual({ kind: "default", display: null, key: null });
   });
 
   it("agent 自己配了、且在清单里 ⇒ 显式态 + 用 display 名", () => {
@@ -126,7 +138,9 @@ describe("currentPick —— 别拿 models[0] 兜底", () => {
     expect(p).toEqual({
       kind: "explicit",
       model: "deepseek-flash",
+      provider: "dgc",
       display: "DeepSeek V4.1 Flash",
+      key: "dgc:deepseek-flash",
       offCatalog: false,
     });
   });
@@ -136,7 +150,9 @@ describe("currentPick —— 别拿 models[0] 兜底", () => {
     expect(p).toEqual({
       kind: "explicit",
       model: "opencode-go/qwen3.8-flash",
+      provider: null,
       display: "opencode-go/qwen3.8-flash",
+      key: null,
       offCatalog: true,
     });
   });
@@ -145,6 +161,7 @@ describe("currentPick —— 别拿 models[0] 兜底", () => {
     expect(currentPick("   ", choices())).toEqual({
       kind: "default",
       display: "DeepSeek V4.1 Flash",
+      key: "dgc:deepseek-flash",
     });
   });
 
@@ -153,7 +170,9 @@ describe("currentPick —— 别拿 models[0] 兜底", () => {
     expect(p).toEqual({
       kind: "explicit",
       model: "deepseek-flash",
+      provider: null,
       display: "deepseek-flash",
+      key: null,
       offCatalog: true,
     });
   });
@@ -237,15 +256,20 @@ describe("buildModelList —— 顺序是商品排序，不许重排", () => {
   });
 });
 
-describe("withModel / withEffort —— 别把没变的那两个抹掉", () => {
+describe("withModel / withEffort —— 别把没变的那几个抹掉", () => {
   const cur = { model: "deepseek-flash", provider: "dgc", effort: "high" as const };
 
   it("⭐ 换模型**不该**动 effort（只传 model 会把思考强度抹回默认）", () => {
-    expect(withModel(cur, "qwen3.8-flash").effort).toBe("high");
+    expect(withModel(cur, "qwen3.8-flash", "magpie").effort).toBe("high");
   });
 
-  it("选清单里的模型 ⇒ provider 回平台默认（清单就是平台在售的）", () => {
-    expect(withModel(cur, "qwen3.8-flash").provider).toBeNull();
+  it("⭐⭐ 换模型要把 **provider 一起写**（唯一标识是 (provider, model)）", () => {
+    // 只传 model ⇒ 落到平台默认 provider 的同名模型 ⇒ 花错账户、能力可能不同
+    expect(withModel(cur, "deepseek-flash", "magpie")).toEqual({
+      model: "deepseek-flash",
+      provider: "magpie",
+      effort: "high",
+    });
   });
 
   it("⭐ 换强度**不该**动 model / provider（只传 effort 会把模型清回默认）", () => {
@@ -257,7 +281,7 @@ describe("withModel / withEffort —— 别把没变的那两个抹掉", () => {
   });
 
   it("回平台默认（model: null）也保留强度", () => {
-    expect(withModel(cur, null)).toEqual({
+    expect(withModel(cur, null, null)).toEqual({
       model: null,
       provider: null,
       effort: "high",
@@ -317,5 +341,112 @@ describe("groupByProvider —— 按 provider 分组（官方示例那个形状�
 
   it("空清单 ⇒ 空数组（不是一个空组）", () => {
     expect(groupByProvider([])).toEqual([]);
+  });
+});
+
+// ══════════════════════════════════════════════════════════════
+// #625 P1：`(provider, model)` 才是唯一标识
+// ══════════════════════════════════════════════════════════════
+
+describe("pickKey / parsePickKey —— 组合 key（同名模型靠它区分）", () => {
+  it("往返一致", () => {
+    const k = pickKey("magpie", "opencode-go/qwen3.8-flash");
+    expect(k).toBe("magpie:opencode-go/qwen3.8-flash");
+    expect(parsePickKey(k)).toEqual({
+      provider: "magpie",
+      model: "opencode-go/qwen3.8-flash",
+    });
+  });
+
+  it("⭐ model 名里可以有 `:` —— 按**第一个** `:` 分割就还是对的", () => {
+    // provider id 的字符集被 providers::validate 限制在 字母/数字/-/_（不含 `:`）
+    // ⇒ 第一个 `:` 一定是分隔符。这是**结构保证**，不是「大概不会」。
+    expect(parsePickKey("dgc:model:v2:free")).toEqual({
+      provider: "dgc",
+      model: "model:v2:free",
+    });
+  });
+
+  it("没有 `:` ⇒ 整段当 model（脏值不崩）", () => {
+    expect(parsePickKey("garbage")).toEqual({ provider: "", model: "garbage" });
+    expect(parsePickKey("")).toEqual({ provider: "", model: "" });
+  });
+});
+
+describe("defaultPickKey —— 默认态该打勾在哪一条", () => {
+  it("⭐ 同名两条时，用 isDefault 消歧（BYOK 那条不标默认）", () => {
+    const c = choices({
+      defaultModel: "deepseek-flash",
+      models: [
+        opt({ model: "deepseek-flash", provider: "magpie", isDefault: false }),
+        opt({ model: "deepseek-flash", provider: "dgc", isDefault: true }),
+      ],
+    });
+    expect(defaultPickKey(c)).toBe("dgc:deepseek-flash");
+  });
+
+  it("只有 defaultModel、没有 isDefault 标记 ⇒ 退化成按 model 找", () => {
+    const c = choices({
+      defaultModel: "deepseek-flash",
+      models: [opt({ model: "deepseek-flash", provider: "dgc", isDefault: false })],
+    });
+    expect(defaultPickKey(c)).toBe("dgc:deepseek-flash");
+  });
+
+  it("defaultModel 是 null ⇒ null（不猜、不拿 models[0] 兜底）", () => {
+    expect(defaultPickKey(choices({ defaultModel: null }))).toBeNull();
+  });
+
+  it("清单里没这条 ⇒ null（不知道在哪个 provider，不编）", () => {
+    expect(
+      defaultPickKey(choices({ defaultModel: "gone", models: [opt({ model: "x" })] })),
+    ).toBeNull();
+  });
+
+  it("还没拉清单 ⇒ null", () => {
+    expect(defaultPickKey(null)).toBeNull();
+  });
+});
+
+describe("currentPick —— 带上 provider 之后", () => {
+  const c = choices({
+    defaultModel: "deepseek-flash",
+    models: [
+      opt({ model: "deepseek-flash", provider: "dgc", isDefault: true }),
+      opt({ model: "deepseek-flash", provider: "magpie", isDefault: false }),
+    ],
+  });
+
+  it("⭐ 默认态：key 指向 dgc 那条（不是 magpie 的同名模型）", () => {
+    const p = currentPick(null, c);
+    expect(p.kind).toBe("default");
+    expect((p as Extract<CurrentPick, { kind: "default" }>).key).toBe(
+      "dgc:deepseek-flash",
+    );
+  });
+
+  it("⭐ 配了 magpie 的同名模型 ⇒ 选中 magpie 那条（provider 精确匹配）", () => {
+    const p = currentPick("deepseek-flash", c, "magpie");
+    expect(p).toEqual({
+      kind: "explicit",
+      model: "deepseek-flash",
+      provider: "magpie",
+      display: "DeepSeek V4.1 Flash",
+      key: "magpie:deepseek-flash",
+      offCatalog: false,
+    });
+  });
+
+  it("老 profile 没写 provider ⇒ 退化成按 model 找（那时它确实走平台默认 provider）", () => {
+    const p = currentPick("deepseek-flash", c, null);
+    expect(p.kind).toBe("explicit");
+    expect((p as Extract<CurrentPick, { kind: "explicit" }>).key).toBe(
+      "dgc:deepseek-flash",
+    );
+  });
+
+  it("清单里没有它 ⇒ offCatalog 且 key 为 null（不假装能匹配）", () => {
+    const p = currentPick("byok/mine", c, null);
+    expect(p).toMatchObject({ kind: "explicit", offCatalog: true, key: null });
   });
 });
