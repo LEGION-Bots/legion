@@ -218,15 +218,21 @@
 </script>
 
 <!--
-  ⚠️ 两个按钮都在 `InputGroup` 里（跟附件 / 发送同一排）—— 直接用裸 `<button>`
-     会撞 `check:tokens` 的「裸元素」闸门，而且长相跟同排的按钮不一致。
+  ⭐ 两个胶囊 + 发送按钮挤在同一排（跟 shadcn 官方 prompt-input 示例同一布局）：
+
+      `[+]  …  [模型 ▾]  [思考强度 默认档 ▾]  [↑]`
+
+  ⚠️ 用 `InputGroup.Button`（`variant="outline"` + `rounded-full`）——
+     裸 `<button>` 会撞 `check:tokens` 的裸元素闸门，而且跟同排按钮长相不一致。
+
+  ⚠️ 菜单向上弹（`placement="above"`）：输入框在窗口底部，向下弹会被边缘切掉。
 -->
 <div class="mp" data-testid="model-picker">
   <Menu items={modelItems} align="left" placement="above" minWidth="16rem">
     {#snippet trigger(open, toggle)}
       <InputGroup.Button
-        variant="ghost"
-        size="xs"
+        variant="outline"
+        size="sm"
         class={cn("mp-btn", open && "mp-btn-open")}
         title={t().models.model}
         aria-label={t().models.model}
@@ -237,7 +243,7 @@
         onclick={() => openMenu(toggle)}
       >
         <span class="mp-name">{modelText}</span>
-        <ChevronDown class="mp-caret" size={12} aria-hidden="true" />
+        <ChevronDown class="mp-caret" size={13} aria-hidden="true" />
       </InputGroup.Button>
     {/snippet}
   </Menu>
@@ -245,8 +251,8 @@
   <Menu items={effortItems} align="left" placement="above" minWidth="11rem">
     {#snippet trigger(open, toggle)}
       <InputGroup.Button
-        variant="ghost"
-        size="xs"
+        variant="outline"
+        size="sm"
         class={cn("mp-btn", open && "mp-btn-open")}
         title={t().models.effort}
         aria-label={t().models.effort}
@@ -256,43 +262,49 @@
         disabled={!agent}
         onclick={() => openMenu(toggle)}
       >
+        <!--
+          ⚠️ 前缀「思考强度」常驻显示 —— 光写「默认档」/「高」用户不知道这是哪个维度
+             （官方示例也是 `Effort  Medium` 这个形状）。
+        -->
+        <span class="mp-kicker">{t().models.effort}</span>
         <span class="mp-name">{effortText}</span>
-        <ChevronDown class="mp-caret" size={12} aria-hidden="true" />
+        <ChevronDown class="mp-caret" size={13} aria-hidden="true" />
       </InputGroup.Button>
     {/snippet}
   </Menu>
+
+  <!--
+    ⚠️ 提示条是**绝对定位的浮层**，挂在 `.mp` 上面 —— 不占布局。
+
+    为什么不挤在这一排里：保存失败那句错误很长（「已经写进配置了，但路由表重载失败 ⇒
+    这一轮不会生效（重启后才行）」），挤在按钮中间只会被截断或把胶囊压变形；
+    而截断了用户就只知道「出错了」，不知道**错在哪、下一步做什么**。
+
+    `aria-live="polite"`：加载完 / 保存失败要能被读屏器念出来。
+  -->
+  {#if store.loading}
+    <p class="mp-msg" data-testid="model-loading" aria-live="polite">
+      {t().models.loading}
+    </p>
+  {:else if notice}
+    <p class="mp-msg" data-testid="model-notice" aria-live="polite">{notice}</p>
+  {:else if flash && !store.saveFailed}
+    <p class="mp-msg" data-testid="model-applied" aria-live="polite">
+      {t().models.applyNextTurn}
+    </p>
+  {/if}
+
+  {#if store.saveFailed && !store.loading && !notice}
+    <p class="mp-msg mp-msg-bad" role="alert" data-testid="model-error">
+      {t().models.saveFailed}{store.error ? `：${store.error}` : ""}
+    </p>
+  {/if}
 </div>
 
-<!--
-  ⚠️ 三个提示条都排在按钮**右边**（同一行）—— 输入框底部那一行本来就有空位，
-     弹一条独立的横幅会把输入框往上顶、打字区跳动。
-
-  `aria-live="polite"`：加载完 / 保存失败要能被读屏器念出来（这是一次性的状态，
-  不是持续的区域）。
--->
-{#if store.loading}
-  <span class="mp-note" data-testid="model-loading">{t().models.loading}</span>
-{:else if notice}
-  <span class="mp-note" data-testid="model-notice">{notice}</span>
-{:else if flash && !store.saveFailed}
-  <!--
-    ⚠️ 只在**刚刚保存成功**的那几秒出现。
-       （改了之后下一轮才生效 —— 不说用户会以为没生效、反复点）
-  -->
-  <span class="mp-note mp-note-ok" data-testid="model-applied">
-    {t().models.applyNextTurn}
-  </span>
-{/if}
-
-{#if store.saveFailed && !store.loading && !notice}
-  <span class="mp-note mp-note-bad" role="alert" data-testid="model-error">
-    {t().models.saveFailed}{store.error ? `：${store.error}` : ""}
-  </span>
-{/if}
-
 <style>
-  /* 这一层只是把两个按钮 + 提示排成一行 */
+  /* 这一层只负责「把两个胶囊排成一行、并当提示气泡的定位上下文」 */
   .mp {
+    position: relative;
     display: inline-flex;
     align-items: center;
     gap: var(--sp-1);
@@ -300,19 +312,25 @@
   }
 
   /*
-    ⚠️ `max-width` 必须给：模型名可能很长（`opencode-go/qwen3.8-flash-2026-xx`）。
-       不给的话它会把附件 / 发送按钮挤出输入框。
-       `min-width: 0` 是 `text-overflow` 生效的前提（flex 子项默认 `min-width: auto`）。
+    ⚠️ `max-width` + `min-width: 0` 都必须给：
+       模型名可能很长（`opencode-go/qwen3.8-flash`），
+       不给的话它会把发送按钮挤出输入框（`text-overflow` 也失效）。
   */
   .mp-btn {
-    max-width: 12rem;
+    max-width: 14rem;
     min-width: 0;
-    color: var(--text-3);
+    border-radius: 9999px;
+    color: var(--text-2);
     font-size: 12px;
   }
-  .mp-btn:hover,
   .mp-btn-open {
     color: var(--text-1);
+  }
+
+  /* 「思考强度」那个前缀 —— 比取值弱一档，官方示例也是这个层级关系 */
+  .mp-kicker {
+    flex: 0 0 auto;
+    color: var(--text-4);
   }
 
   .mp-name {
@@ -326,33 +344,36 @@
     opacity: 0.6;
   }
 
-  /* 状态提示（加载中 / 空 / 拉不到）—— 灰的，它不是在报错 */
-  .mp-note {
-    font-size: 11.5px;
-    color: var(--text-4);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    max-width: 18rem;
-  }
-
   /*
-    ⚠️ 保存失败用 danger 色 —— 它是**真错误**（可能是「写进去了但这轮不生效」）。
+    ⭐ 提示气泡：浮在这一排**上方**，右对齐（贴着发送按钮那一侧）。
 
-    ⚠️ 而且它**独占一行、完整显示**：这类错误文案本身就长（「已经写进配置了，
-       但路由表重载失败 ⇒ 这一轮不会生效（重启后才行）」），截断了用户就只知道
-       「出错了」而不知道**错在哪、下一步做什么**。给按钮挤在旁边更糟。
+    ⚠️ `width: max-content` + `max-width` —— 短消息（「默认档」）不该被拉成一整行，
+       长消息（那句「路由表重载失败」）又要能换行读完。
+    ⚠️ `pointer-events: none` —— 它只是说明文字，不该挡住下面输入框的点击。
   */
-  .mp-note-bad {
-    color: var(--danger);
-    flex: 1 1 100%;
-    max-width: none;
+  .mp-msg {
+    position: absolute;
+    right: 0;
+    bottom: calc(100% + var(--sp-2));
+    z-index: 20;
+    width: max-content;
+    max-width: 24rem;
+    margin: 0;
+    padding: var(--sp-1) var(--sp-2);
+    border: 1px solid var(--border);
+    border-radius: var(--r-sm);
+    background: var(--pane-2);
+    box-shadow: var(--shadow-pop);
+    color: var(--text-3);
+    font-size: 11.5px;
+    line-height: 1.45;
     white-space: normal;
-    line-height: 1.4;
+    pointer-events: none;
   }
 
-  /* 「下一轮生效」—— 保存成功后闪几秒（positive 语气，不是警告色）*/
-  .mp-note-ok {
-    color: var(--text-3);
+  /* ⚠️ 保存失败是**真错误**（可能是「写进去了但这轮不生效」）—— 用 danger 色，别跟提示混 */
+  .mp-msg-bad {
+    color: var(--danger);
+    border-color: var(--danger);
   }
 </style>
