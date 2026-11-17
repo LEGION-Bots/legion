@@ -901,3 +901,92 @@ fn 默认那条_provider_的_id_必须跟装配方给的一致() {
 
     srv.stop();
 }
+
+/// 带指定 `Content-Type` 的响应（#632 要造「上游吐 HTML」这种形态）。
+fn response_with_ct(s: &mut TcpStream, status_line: &str, ct: &str, body: &str) {
+    let _ = s.write_all(
+        format!(
+            "HTTP/1.1 {status_line}\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .as_bytes(),
+    );
+}
+
+/// ⭐⭐ **上游返回 HTML ⇒ 必须变成明确错误**（#632）。
+///
+/// # 这条守护的是「静默空回复」
+///
+/// 真实事故：路径少一个 `/v1` ⇒ New API 的 SPA 兜底返回 `200 + text/html`。
+/// 流式客户端把 HTML 当 SSE 读：没有 `data:` 行 ⇒ **0 个事件** ⇒
+/// `Ok(空回复)` ⇒ agent 静默回一条**空气泡**，用户看不到任何错误。
+///
+/// ⚠️ 判据是**不能是 200**：200 会让上层以为成功，那正是事故的形状。
+#[test]
+fn html_from_upstream_becomes_explicit_error() {
+    let (up_port, _seen) = fake_upstream(|_, s| {
+        response_with_ct(
+            s,
+            "200 OK",
+            "text/html; charset=utf-8",
+            "<!doctype html><html></html>",
+        )
+    });
+    let srv = router_server(up_port);
+
+    let err = post_completions(&srv, Some(INBOUND_TOKEN), "{}")
+        .expect_err("上游吐 HTML 时必须报错，不能当 200 成功");
+    match err {
+        ureq::Error::StatusCode(c) => {
+            assert_eq!(c, 502, "200 + HTML 应转成 502（上游不符合协议），实际 {c}")
+        }
+        other => panic!("期望状态码错误，实际是 {other:?}"),
+    }
+
+    srv.stop();
+}
+
+/// ⚠️ **反向护栏：非 200 的状态码不能被 HTML 判据改掉**。
+///
+/// 上层 `ChatClient` 靠状态码决定要不要重试（429/5xx 可重试，401 不可）。
+/// 把 429 + HTML 页改写成 502 会破坏重试语义 —— 修 bug 造 bug。
+#[test]
+fn non_200_html_keeps_original_status() {
+    let (up_port, _seen) = fake_upstream(|_, s| {
+        response_with_ct(
+            s,
+            "429 Too Many Requests",
+            "text/html",
+            "<html>rate limited</html>",
+        )
+    });
+    let srv = router_server(up_port);
+
+    let err = post_completions(&srv, Some(INBOUND_TOKEN), "{}").expect_err("应当报错");
+    match err {
+        ureq::Error::StatusCode(c) => {
+            assert_eq!(c, 429, "429 + HTML 必须保留 429（重试语义），实际 {c}")
+        }
+        other => panic!("期望状态码错误，实际是 {other:?}"),
+    }
+
+    srv.stop();
+}
+
+/// ⚠️ **反向护栏：正常的 `application/json` 一个字节都不能动**。
+///
+/// HTML 判据如果写宽了（比如「非 event-stream 就拦」），
+/// 会把**非流式请求**和 `/v1/models` 全打死。这条钉住那个边界。
+#[test]
+fn json_response_is_untouched_by_html_guard() {
+    let (up_port, _seen) =
+        fake_upstream(|_, s| response_with_ct(s, "200 OK", "application/json", FAKE_BODY));
+    let srv = router_server(up_port);
+
+    let mut res = post_completions(&srv, Some(INBOUND_TOKEN), "{}").expect("JSON 不该被拦");
+    assert_eq!(res.status().as_u16(), 200);
+    let got = res.body_mut().read_to_string().expect("读响应失败");
+    assert_eq!(got, FAKE_BODY, "JSON 响应必须原样返回");
+
+    srv.stop();
+}
