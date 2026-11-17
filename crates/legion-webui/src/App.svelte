@@ -295,16 +295,23 @@
       //
       // ⚠️ 同步调用，但它内部会去注册一堆东西 —— 包起来是为了「万一」：
       //    同步抛错在这里同样是未捕获异常（在 async 函数里会被转成 rejected promise）。
+      //
+      // ⚠️ 下面那串步骤名**只进 console、不上屏**（`startupStep` 拿它拼日志），
+      //    所以逐个注 `i18n-exempt`：日志翻译了反而没人看得懂。
+      // i18n-exempt: 启动步骤名，只进 console 日志，不是界面文案
       await startupStep("接线事件总线", async () => {
         const runtimes = getWorkbenchRuntimes();
         unwire = wireEvents({ bus, chat, wb, say, loadMessages, runtimes });
       });
 
       // ④ 连上并拉历史 —— **三步各自独立**，一个挂了另外两个照跑
+      // i18n-exempt: 启动步骤名，只进 console 日志，不是界面文案
       await startupStep("订阅 agent:stream", () => chat.connect());
       // ⚠️ 跟 chat.connect() 是两个独立的订阅（Tauri / MockBus 都支持多订阅者）
+      // i18n-exempt: 启动步骤名，只进 console 日志，不是界面文案
       await startupStep("订阅 murmur", () => murmur.connect());
       const cur = wb.view.agent;
+      // i18n-exempt: 启动步骤名，只进 console 日志，不是界面文案
       if (cur) await startupStep(`拉取 ${cur.id} 的历史`, () => loadMessages(cur.id));
 
       // ⑤ 回填「它上次说到哪了」—— 侧栏第二行不该一启动就是空的

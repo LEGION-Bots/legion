@@ -41,6 +41,7 @@ export async function startupStep(
   try {
     await run();
   } catch (e) {
+    // i18n-exempt: 开发者诊断（只进 console），**不显示给用户**
     onError(`[app2] 启动步骤「${what}」失败（后续步骤继续）：`, e);
   }
 }
