@@ -2176,7 +2176,10 @@ mod tests {
         acc.login("me@example.com", "123456").unwrap();
 
         let issue = acc.diagnose_llm_auth_401();
-        assert!(matches!(issue, LlmAuthIssue::Unknown { .. }), "实际：{issue:?}");
+        assert!(
+            matches!(issue, LlmAuthIssue::Unknown { .. }),
+            "实际：{issue:?}"
+        );
         assert!(
             issue.to_string().contains("重新登录"),
             "要给出可执行动作：{issue}"
