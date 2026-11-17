@@ -972,6 +972,36 @@ export type DiscoveredAgent = {
    * **不编默认头像** —— 同上，那是平台替它决定「你长什么样」。
    */
   avatar?: AvatarSpec;
+  /**
+   * ⭐ **这个 agent 用哪个真模型**（如 `deepseek-flash`）—— `undefined` = 没单独配
+   * ⇒ 用平台默认（#612 / #619）。
+   *
+   * ## ⚠️ 为什么这个字段在前端一直没被发现（2026-11-17 才补）
+   *
+   * Rust 的 `AgentProfile` **早就带着它**（`FsProfileStore::list()` 从
+   * `legion.toml` 读），`list_agents` 也是原样返回整份 —— 只是这个 TS 类型
+   * 没声明，于是前端拿不到、也没人喊「缺」。
+   *
+   * ⇒ 教训：**契约里没写的字段 = 事实上不存在**，哪怕线上已经在传了。
+   *    （同 `avatar` 的教训：类型是给下一个人的说明书，不是给编译器的。）
+   *
+   * ⚠️ 是**真模型 id**，不是逻辑名（`adai` 那种）。拿它跟 `ModelChoices.models[].model` 比。
+   */
+  model?: string;
+  /**
+   * 那个模型属于哪个 provider（`undefined` = 用平台默认 provider）。
+   *
+   * ⚠️ 跟 `model` 一样只是**引用**（provider 的 id）；base_url / api_key 在
+   * `providers.toml` + `secrets/` 那侧，前端拿不到也不该拿。
+   */
+  provider?: string;
+  /**
+   * ⭐ **思考强度**（`reasoning_effort`）—— `undefined` = 用平台默认档（#612 / #619）。
+   *
+   * ⚠️ `undefined`（不传这个字段，让上游用它的默认档）跟「选了 medium」
+   * 是**两件不同的事** —— 别在前端补成某个具体档。
+   */
+  effort?: ModelEffortValue;
 };
 
 /**
@@ -1110,6 +1140,20 @@ export interface Agent {
    * 不是机制，不是绑定，不产生任何后端语义。
    */
   pinnedTabs: string[];
+  /**
+   * ⭐ 它用哪个真模型 / 哪个 provider / 什么思考强度（#619）——
+   * 全部 `undefined` = **没单独配** ⇒ 用平台默认。
+   *
+   * ⚠️ 三个都是**用户偏好**（`legion.toml` 里的事），不是凭据 ——
+   * 凭据在 `secrets/` 那侧，前端拿不到也不该拿。
+   *
+   * ⚠️ 为什么放在 `Agent` 而不是让选择器自己拉：这是**profile 的事实**，
+   * 跟 `id` / `nickname` 同源（`listAgents` 一次带回来）。让选择器另开一条
+   * 读命令就是同一件事的两个源，迟早漂。
+   */
+  model?: string;
+  provider?: string;
+  effort?: ModelEffortValue;
 }
 
 /**
@@ -2400,6 +2444,46 @@ export interface Commands {
   stopProcess: {
     args: { id: string };
     result: ProcessRow | null;
+  };
+
+  /**
+   * ⭐ **平台现在卖哪些模型**（#612 的 Rust 侧 / #619 的前端）。
+   *
+   * ## ⚠️ 它会**打网络**（15 秒超时）
+   *
+   * ⇒ 别在启动路径上调，也别在渲染里同步等。本仓库的做法是
+   * `lib/models/store.svelte.ts` 里**懒加载**：用户第一次点开选择器才拉。
+   */
+  listModels: {
+    args: Record<string, never>;
+    result: ModelChoices;
+  };
+
+  /**
+   * ⭐ **改某个 agent 用哪个模型 / provider / 思考强度**（#612 / #619）。
+   *
+   * ## ⚠️ 三个 `null` 的含义都不一样，别合并成一个「清空」
+   *
+   * | 传 | 结果 |
+   * |---|---|
+   * | `model: null` | 回**平台默认**（不是「设成 null」这个值）|
+   * | `provider: null` | 同上 |
+   * | `effort: null` | 不传 `reasoning_effort`，让**上游**用它的默认档 |
+   * | `effort: "不认识的词"` | ⚠️ `ok: false` + 明确报错（不会静默忽略）|
+   *
+   * ## ⚠️ 返回值里的 `applied` 是**磁盘真相**，用它刷新界面
+   *
+   * 别用自己刚传的那个 —— 两者不一致时（trim 过 / 被拒过）以 `applied` 为准。
+   * 这是「界面显示的和实际用的不是一回事」唯一的结构性防线。
+   */
+  setAgentModel: {
+    args: {
+      agentId: string;
+      model: string | null;
+      provider: string | null;
+      effort: ModelEffortValue | null;
+    };
+    result: SetModelResult;
   };
 }
 

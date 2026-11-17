@@ -17,6 +17,7 @@
   import AgentName from "./AgentName.svelte";
   import { getAvatarPrefs } from "$lib/appearance/avatar-prefs.svelte";
   import { buttonVariants } from "$lib/components/ui/button/index.js";
+  import ModelPicker from "$lib/models/ModelPicker.svelte";
   import { cn } from "$lib/utils.js";
   import { Plus, ArrowUp, ArrowDown, MoreHorizontal, Terminal } from "@lucide/svelte";
   import { createProcessesStore } from "$lib/processes/store.svelte";
@@ -877,6 +878,27 @@
          而它的 `has-[>textarea]:h-auto` 对 `<div>` 不生效）。
       ⚠️ `w-[var(--content-w)]` + `mx-auto` 必须给（跟消息流等宽并居中）。
     -->
+    <!--
+      ⭐ 模型 / 思考强度选择器（#619）—— 单独一行，在输入框**上方**。
+
+      ## ⚠️⚠️ 为什么不能在 `InputGroup.Root` 里面（这条是实测出来的）
+
+      shadcn 的 `InputGroup.Root` 带了 `has-disabled:opacity-50`：**组里任何一个
+      后代 disabled，整组变 50% 透明**。而输入框空着时发送按钮就是 disabled ——
+      于是「刚打开应用、还没打字」的那一刻，整个输入区（包括选择器）都是半透明的。
+
+      实测症状：菜单弹出来是**半透明的**，后面消息的文字（「总耗时 820ms」）
+      透过来叠在一起，看着像渲染坏了。像素采样是 `(255,128,128)` —— 红色 50% 叠在白底上。
+
+      ⚠️ 这个半透明**没法在子元素里抵消**（`opacity` 是整组的，子元素再设 1 也没用）。
+         所以只能把会弹浮层的东西挪出这个组。
+
+      ⇒ 判据：**会弹浮层的控件，别放进「会整体变透明」的容器里。**
+    -->
+    <div class="composer-bar">
+      <ModelPicker {agent} />
+    </div>
+
     <InputGroup.Root
       class="h-auto w-[var(--content-w,min(92%,860px))] mx-auto rounded-xl px-3 py-2"
       data-resize-edge
@@ -1233,6 +1255,27 @@
       var(--sp-msgs) + var(--float-bar-h) + var(--float-bar-offset) + var(--sp-2)
     );
   }
+  /*
+    ⭐ 输入框上方那一行（#619：模型 / 思考强度）。
+
+    ⚠️ 跟输入框**同宽同轴**（`--content-w` + `mx-auto`）——
+       不对齐的话它会比输入框宽出一截，像两个不相干的控件（同 issue 297 的教训）。
+    ⚠️ 它必须留在 `InputGroup.Root` **外面**：那个组在输入框空着时整体
+       `opacity: 0.5`（`has-disabled:opacity-50`），浮层放里面会变半透明。
+       详见模板里那一段注释。
+  */
+  .composer-bar {
+    display: flex;
+    align-items: center;
+    /* ⚠️ 允许换行：保存失败那句错误文案很长，要能**独占一行完整显示**
+       （挤在两个按钮中间只会被截断，用户就只知道「出错了」而不知道该怎么办）*/
+    flex-wrap: wrap;
+    gap: var(--sp-1) var(--sp-2);
+    width: var(--content-w, min(92%, 860px));
+    margin: 0 auto var(--sp-1);
+    min-height: 20px;
+  }
+
   .composer {
     /* ⚠️ 必须 relative —— STOP 浮条绝对定位到这个容器（见 .stop-float）。
        拖拽手柄的定位基准已挪到 `.composer-inner`（圆角框自己）。 */

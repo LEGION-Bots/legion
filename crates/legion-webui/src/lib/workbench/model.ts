@@ -169,6 +169,12 @@ export function toAgent(profile: DiscoveredAgent): Agent {
     // ⚠️ 真实状态：这个会话还没打开任何工作台
     openTabs: [],
     pinnedTabs: [],
+    // ⭐ 模型偏好（#619）—— **有就传，没有就不传**。
+    //    `undefined` = 没单独配 ⇒ 用平台默认。
+    //    ⚠️ 别在这里给一个默认模型名：那是把「没配」写成「配了个什么」。
+    model: profile.model,
+    provider: profile.provider,
+    effort: profile.effort,
   };
 }
 

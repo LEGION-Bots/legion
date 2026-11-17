@@ -27,6 +27,8 @@
    * ```
    */
   import type { Snippet } from "svelte";
+  // ⚠️ 图标用 lucide，**不手写 `<svg>`**（`check:icons` 闸门，2026-11-12 煊定）
+  import { Check } from "@lucide/svelte";
 
   export type MenuItem = {
     /** 稳定 id（测试和 `data-*` 用） */
@@ -40,6 +42,21 @@
     onSelect: () => void;
     /** 危险动作（删除之类）标红 */
     danger?: boolean;
+    /**
+     * ⭐ 当前选中项（#619）—— 右侧一个勾。
+     *
+     * ⚠️ 是「选中」不是「可点击」：菜单关掉再开时，用户靠这个知道
+     * 现在生效的是哪个。没它的话「当前值」只能写在触发按钮上，
+     * 而触发按钮可能被裁短（模型名很长）。
+     */
+    checked?: boolean;
+    /**
+     * ⭐ 右侧的次要信息（#619）—— 上下文大小 / 「不能看图」这类。
+     *
+     * ⚠️ 它是**附加信息**，不是标签：长的时候要能截断（`text-overflow`），
+     * 不能把 `label` 挤走（`label` 才是用户找的那个东西）。
+     */
+    hint?: string;
   };
 
   let {
@@ -47,10 +64,23 @@
     trigger,
     /** 菜单对齐：靠按钮左沿还是右沿 */
     align = "right",
+    /**
+     * ⭐ 弹出方向（#619）。
+     *
+     * ⚠️ 聊天输入框在**窗口最底部** —— 那里开一个向下的菜单会直接被
+     *    窗口边缘截掉。所以那边必须传 `above`。
+     *
+     * 默认 `below` = 原行为（聊天标题栏的 `⋯` 等已有调用点不变）。
+     */
+    placement = "below",
+    /** 覆盖默认最小宽度（模型名 + 提示词比 168px 宽） */
+    minWidth,
   }: {
     items: MenuItem[];
     trigger: Snippet<[boolean, () => void]>;
     align?: "left" | "right";
+    placement?: "below" | "above";
+    minWidth?: string;
   } = $props();
 
   let open = $state(false);
@@ -148,6 +178,8 @@
     <div
       class="menu"
       class:left={align === "left"}
+      class:above={placement === "above"}
+      style={minWidth ? `min-width:${minWidth}` : undefined}
       role="menu"
       tabindex="-1"
       bind:this={menuEl}
@@ -159,7 +191,9 @@
           type="button"
           class="menu-item"
           class:danger={item.danger}
+          class:checked={item.checked}
           role="menuitem"
+          aria-checked={item.checked === undefined ? undefined : item.checked}
           data-menu-item
           data-menu-id={item.id}
           tabindex="-1"
@@ -171,6 +205,12 @@
             </svg>
           {/if}
           <span class="mi-label">{item.label}</span>
+          {#if item.hint}
+            <span class="mi-hint">{item.hint}</span>
+          {/if}
+          {#if item.checked}
+            <Check class="mi-check" size={13} aria-hidden="true" />
+          {/if}
         </button>
       {/each}
     </div>
@@ -202,6 +242,11 @@
   .menu.left {
     right: auto;
     left: 0;
+  }
+  /* ⭐ 向上开（#619）—— 输入框在窗口底部，向下开会掉出可视区 */
+  .menu.above {
+    top: auto;
+    bottom: calc(100% + 6px);
   }
 
   .menu-item {
@@ -254,5 +299,22 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  /* ⭐ 右侧次要信息（上下文大小 / 「不能看图」）—— #619 */
+  .mi-hint {
+    flex: 0 0 auto;
+    font-size: 11.5px;
+    color: var(--text-4);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* ⭐ 当前选中项的勾 */
+  .mi-check {
+    flex: 0 0 auto;
+    color: var(--accent, currentColor);
+  }
+  .menu-item.checked .mi-label {
+    color: var(--text-1);
   }
 </style>

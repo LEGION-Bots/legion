@@ -1,6 +1,11 @@
 import { MINIMAL_PDF, MOCK_DOC_ANNOTATIONS } from "../document/fixtures";
 import { todoMockHandlers } from "../todo/mock";
 import { processesMockHandlers } from "../processes/mock";
+import {
+  listModels as modelsListMock,
+  prefsOfAgent as modelsPrefsOfAgent,
+  setAgentModel as modelsSetMock,
+} from "../models/mock";
 import type {
   Agent,
   AvatarSpec,
@@ -284,7 +289,10 @@ export const mockHandlers: MockHandlers = {
    */
   listAgents: async () => {
     await maybeDelay();
-    return { root: MOCK_PROFILES_ROOT, agents: mockDiscovered.map((a) => ({ ...a })) };
+    return {
+      root: MOCK_PROFILES_ROOT,
+      agents: mockDiscovered.map((a) => withModelPrefs(a)),
+    };
   },
   /**
    * ⭐ mock 版的「创建 agent」。
@@ -1090,6 +1098,19 @@ export const mockHandlers: MockHandlers = {
     return processesMockHandlers.stopProcess(args);
   },
 
+  // ---------- ⭐ 模型选择（issue #619，假实现在 `lib/models/mock.ts`）----------
+  //
+  // ⚠️ 逻辑不写在 adapter 里 —— 同 Todo / 进程的理由：那份假实现要能被单测
+  //    直接调用，而且要能按场景切（`?models=empty|offline|nogin|offcatalog`）。
+  listModels: async () => {
+    await maybeDelay();
+    return modelsListMock();
+  },
+  setAgentModel: async (args) => {
+    await maybeDelay();
+    return modelsSetMock(args);
+  },
+
   // ---------- ⭐ 日志 ----------
   //
   // ⚠️ mock 里**没有文件**，所以这三条只保证「快通道不会炸」。
@@ -1749,6 +1770,29 @@ const mockDiscovered: DiscoveredAgent[] = mockAgents.map((a, i) => ({
   // ⭐ 样例头像（见 MOCK_AVATARS 的说明）
   ...(MOCK_AVATARS[a.id] ? { avatar: MOCK_AVATARS[a.id] } : {}),
 }));
+
+/**
+ * 把「刚改过的模型偏好」拼回 agent 夹具（#619）。
+ *
+ * ⚠️ 为什么要拼而不是直接写进 `mockDiscovered`：
+ * 真后端的 `listAgents` 是**扫盘读**的，改完再读就是新值。
+ * mock 里“盘”是 `lib/models/mock.ts` 的 `prefs` —— 这里只是把它们合起来，
+ * 让「改完模型 → 刷新列表 → 还是新值」这条在快通道里**真的能验**。
+ *
+ * ⚠️ 只拼**非空**字段：`ModelPrefs` 里 `null` 的意思是「没配」，
+ * 写进 `DiscoveredAgent` 会变成 `model: null`（类型上也不允许，因为
+ * Rust 侧 `skip_serializing_if = "Option::is_none"` 根本不发这个键）。
+ */
+function withModelPrefs(a: DiscoveredAgent): DiscoveredAgent {
+  const p = modelsPrefsOfAgent(a.id);
+  if (!p) return { ...a };
+  return {
+    ...a,
+    ...(p.model ? { model: p.model } : {}),
+    ...(p.provider ? { provider: p.provider } : {}),
+    ...(p.effort ? { effort: p.effort } : {}),
+  };
+}
 
 /**
  * 假聊天记录 —— **存储形状**（跟库里一样），不是渲染形状。
