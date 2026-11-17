@@ -1,0 +1,274 @@
+/**
+ * `lib/models/model.ts` 的单测 —— **issue #619 那四条陷阱各有一条对应断言**。
+ *
+ * ⚠️ 这个文件存在的判据：组件里的 `{#if}` 人肉点不到
+ * （比如「`vision: null` 混成 `false`」要有对照才能看出差别），
+ * 而纯函数可以**成对**地断言。
+ */
+
+import { describe, expect, it } from "vitest";
+import {
+  buildModelList,
+  catalogState,
+  contextLabel,
+  currentPick,
+  effortFromProfile,
+  isPlatformDefault,
+  modelLabel,
+  prefsOf,
+  visionBlocked,
+  withEffort,
+  withModel,
+  type CurrentPick,
+} from "./model";
+import type { ModelChoices, ModelOption } from "$lib/ipc/contract";
+
+function opt(over: Partial<ModelOption> = {}): ModelOption {
+  return {
+    model: "deepseek-flash",
+    display: "DeepSeek V4.1 Flash",
+    context: 1048576,
+    vision: true,
+    isDefault: false,
+    ...over,
+  };
+}
+
+function choices(over: Partial<ModelChoices> = {}): ModelChoices {
+  return {
+    models: [opt()],
+    defaultModel: "deepseek-flash",
+    empty: false,
+    unavailableReason: null,
+    ...over,
+  };
+}
+
+describe("visionBlocked —— null（不知道）≠ false（不能）", () => {
+  it("true ⇒ 不拦", () => {
+    expect(visionBlocked(true)).toBe(false);
+  });
+
+  it("false ⇒ 拦（唯一敢拦的情况）", () => {
+    expect(visionBlocked(false)).toBe(true);
+  });
+
+  it("⭐ null ⇒ **不拦**（不知道就不置灰）", () => {
+    // 把 null 当 false 的后果：能看图的模型被置灰，用户根本选不了（#612 实测）
+    expect(visionBlocked(null)).toBe(false);
+  });
+});
+
+describe("catalogState —— empty（没配货）≠ unavailable（我们坏了）", () => {
+  it("没拉过（null）算 unavailable，但调用方不该编原因", () => {
+    expect(catalogState(null)).toBe("unavailable");
+  });
+
+  it("有原因 ⇒ unavailable", () => {
+    expect(catalogState(choices({ models: [], unavailableReason: "没登录" }))).toBe(
+      "unavailable",
+    );
+  });
+
+  it("⭐ empty: true 且没原因 ⇒ empty（**不是** unavailable）", () => {
+    expect(
+      catalogState(choices({ models: [], defaultModel: null, empty: true })),
+    ).toBe("empty");
+  });
+
+  it("⭐ 两个都真 ⇒ 用户先要知道**为什么拉不到**（unavailable 优先）", () => {
+    expect(
+      catalogState(choices({ models: [], empty: true, unavailableReason: "网络不通" })),
+    ).toBe("unavailable");
+  });
+
+  it("empty 是 false 但列表空 ⇒ 也只能当 empty（别显示成故障）", () => {
+    expect(catalogState(choices({ models: [], empty: false }))).toBe("empty");
+  });
+
+  it("正常 ⇒ ready", () => {
+    expect(catalogState(choices())).toBe("ready");
+  });
+});
+
+describe("currentPick —— 别拿 models[0] 兜底", () => {
+  it("⭐ defaultModel 是 null 且有模型时，display 仍然是 null", () => {
+    // 拿第一个顶上 = 「我们替它选」，而用户以为自己选的就是那个
+    const c = choices({ defaultModel: null, models: [opt(), opt({ model: "x" })] });
+    const p = currentPick(undefined, c);
+    expect(p.kind).toBe("default");
+    expect((p as Extract<CurrentPick, { kind: "default" }>).display).toBeNull();
+  });
+
+  it("defaultModel 有值 ⇒ 默认态显示**展示名**（不是裸 id）", () => {
+    // 清单里查得到 ⇒ 显示 `DeepSeek V4.1 Flash`，跟用户在清单里看到的一致
+    const p = currentPick(null, choices());
+    expect(p).toEqual({ kind: "default", display: "DeepSeek V4.1 Flash" });
+  });
+
+  it("默认模型不在清单里 ⇒ 显示 id 本身（那也是事实，不编展示名）", () => {
+    const p = currentPick(null, choices({ defaultModel: "some-other-model" }));
+    expect(p).toEqual({ kind: "default", display: "some-other-model" });
+  });
+
+  it("还没拉清单 ⇒ 默认态显示 id（至少不说「默认」然后什么都不给）", () => {
+    const p = currentPick(null, null);
+    expect(p).toEqual({ kind: "default", display: null });
+  });
+
+  it("agent 自己配了、且在清单里 ⇒ 显式态 + 用 display 名", () => {
+    const p = currentPick("deepseek-flash", choices());
+    expect(p).toEqual({
+      kind: "explicit",
+      model: "deepseek-flash",
+      display: "DeepSeek V4.1 Flash",
+      offCatalog: false,
+    });
+  });
+
+  it("⭐ 配了但不在清单里（自定义 provider）⇒ 不纠正，就显示 id", () => {
+    const p = currentPick("opencode-go/qwen3.8-flash", choices());
+    expect(p).toEqual({
+      kind: "explicit",
+      model: "opencode-go/qwen3.8-flash",
+      display: "opencode-go/qwen3.8-flash",
+      offCatalog: true,
+    });
+  });
+
+  it("空串等同「没配」—— 不把它当成一个叫 \"\" 的模型", () => {
+    expect(currentPick("   ", choices())).toEqual({
+      kind: "default",
+      display: "DeepSeek V4.1 Flash",
+    });
+  });
+
+  it("还没拉清单时，配了的模型照样显示（offCatalog 但**不猜**）", () => {
+    const p = currentPick("deepseek-flash", null);
+    expect(p).toEqual({
+      kind: "explicit",
+      model: "deepseek-flash",
+      display: "deepseek-flash",
+      offCatalog: true,
+    });
+  });
+});
+
+describe("contextLabel —— 0 是未知，不是零上下文", () => {
+  it("0 ⇒ null（别显示「0 tokens」）", () => {
+    expect(contextLabel(0)).toBeNull();
+  });
+
+  it("负数 / NaN 也当未知（不崩、不编）", () => {
+    expect(contextLabel(-1)).toBeNull();
+    expect(contextLabel(Number.NaN)).toBeNull();
+  });
+
+  it("常见量级", () => {
+    expect(contextLabel(8000)).toBe("8K");
+    expect(contextLabel(128000)).toBe("128K");
+    expect(contextLabel(1048576)).toBe("1M");
+    expect(contextLabel(1_500_000)).toBe("1.5M");
+    expect(contextLabel(512)).toBe("512");
+  });
+});
+
+describe("modelLabel —— 空 display 兜底成 id（不编名字）", () => {
+  it("display 为空串 ⇒ 用 model", () => {
+    expect(modelLabel(opt({ display: "  ", model: "m1" }))).toBe("m1");
+  });
+
+  it("display 正常 ⇒ 用 display", () => {
+    expect(modelLabel(opt())).toBe("DeepSeek V4.1 Flash");
+  });
+});
+
+describe("isPlatformDefault —— 认 defaultModel，不认 isDefault", () => {
+  it("⭐ isDefault 为 true 但 defaultModel 指别人 ⇒ 不算默认", () => {
+    const m = opt({ model: "a", isDefault: true });
+    const c = choices({ defaultModel: "b" });
+    expect(isPlatformDefault(m, c)).toBe(false);
+  });
+
+  it("defaultModel 指它 ⇒ 算（哪怕 isDefault 是 false）", () => {
+    const m = opt({ model: "a", isDefault: false });
+    expect(isPlatformDefault(m, choices({ defaultModel: "a" }))).toBe(true);
+  });
+
+  it("defaultModel 是 null ⇒ 谁都不是默认（不猜）", () => {
+    expect(isPlatformDefault(opt(), choices({ defaultModel: null }))).toBe(false);
+  });
+});
+
+describe("effortFromProfile —— 不认识就回 null，不编档位", () => {
+  it("undefined / null ⇒ null（用平台默认）", () => {
+    expect(effortFromProfile(undefined)).toBeNull();
+    expect(effortFromProfile(null)).toBeNull();
+  });
+
+  it("五档都认", () => {
+    for (const e of ["minimal", "low", "medium", "high", "xhigh"] as const) {
+      expect(effortFromProfile(e)).toBe(e);
+    }
+  });
+
+  it("不认识的词 ⇒ null（不是「随便挑一个」）", () => {
+    expect(effortFromProfile("highest" as never)).toBeNull();
+  });
+});
+
+describe("buildModelList —— 顺序是商品排序，不许重排", () => {
+  it("原样保留服务端顺序", () => {
+    const models = [opt({ model: "z" }), opt({ model: "a" }), opt({ model: "m" })];
+    expect(buildModelList(choices({ models })).map((m) => m.model)).toEqual([
+      "z",
+      "a",
+      "m",
+    ]);
+  });
+
+  it("没拉过 ⇒ 空数组", () => {
+    expect(buildModelList(null)).toEqual([]);
+  });
+});
+
+describe("withModel / withEffort —— 别把没变的那两个抹掉", () => {
+  const cur = { model: "deepseek-flash", provider: "dgc", effort: "high" as const };
+
+  it("⭐ 换模型**不该**动 effort（只传 model 会把思考强度抹回默认）", () => {
+    expect(withModel(cur, "qwen3.8-flash").effort).toBe("high");
+  });
+
+  it("选清单里的模型 ⇒ provider 回平台默认（清单就是平台在售的）", () => {
+    expect(withModel(cur, "qwen3.8-flash").provider).toBeNull();
+  });
+
+  it("⭐ 换强度**不该**动 model / provider（只传 effort 会把模型清回默认）", () => {
+    expect(withEffort(cur, "low")).toEqual({
+      model: "deepseek-flash",
+      provider: "dgc",
+      effort: "low",
+    });
+  });
+
+  it("回平台默认（model: null）也保留强度", () => {
+    expect(withModel(cur, null)).toEqual({
+      model: null,
+      provider: null,
+      effort: "high",
+    });
+  });
+
+  it("prefsOf：profile 里没配 ⇒ 全 null（不编默认值）", () => {
+    expect(prefsOf({})).toEqual({ model: null, provider: null, effort: null });
+    expect(prefsOf(null)).toEqual({ model: null, provider: null, effort: null });
+  });
+
+  it("prefsOf：profile 有的字段原样拿过来", () => {
+    expect(prefsOf({ model: "m", provider: "p", effort: "xhigh" })).toEqual({
+      model: "m",
+      provider: "p",
+      effort: "xhigh",
+    });
+  });
+});

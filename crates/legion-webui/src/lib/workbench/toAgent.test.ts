@@ -58,9 +58,43 @@ describe("toAgent —— 真实 profile 转界面对象", () => {
     // ⚠️ `avatarSpec` 在列表里**是因为它是 `Agent` 上的一个真实字段**
     //    （2026-11-12 加的 bot 头像），不是因为「随便多给一个」。
     //    但它必须是 `undefined` —— 见下一条。
+    //
+    // ⚠️ `model` / `provider` / `effort` 同理（#619）：Rust 的 `AgentProfile`
+    //    本来就有这三个键，只是以前这个类型没声明。它们的值必须是 `undefined`
+    //    （见下面那条断言）—— **不能给一个默认模型名**。
     expect(Object.keys(a).sort()).toEqual(
-      ["avatar", "avatarSpec", "id", "name", "online", "openTabs", "pinnedTabs", "preview"].sort(),
+      [
+        "avatar",
+        "avatarSpec",
+        "effort",
+        "id",
+        "model",
+        "name",
+        "online",
+        "openTabs",
+        "pinnedTabs",
+        "preview",
+        "provider",
+      ].sort(),
     );
+  });
+
+  it("⚠️ 没配模型的 agent ⇒ model/provider/effort 都是 undefined（不编默认）", () => {
+    // 编一个默认模型名 = 把「没单独配」写成「配了个什么」。
+    // 跟 `online` / `avatarSpec` 同一条纪律：**没数据源就不显示**。
+    const a = toAgent(profile());
+    expect(a.model).toBeUndefined();
+    expect(a.provider).toBeUndefined();
+    expect(a.effort).toBeUndefined();
+  });
+
+  it("配了模型 ⇒ 三个字段原样带出来（不归一化、不映射名字）", () => {
+    const a = toAgent(
+      profile({ model: "deepseek-flash", provider: "dgc", effort: "high" }),
+    );
+    expect(a.model).toBe("deepseek-flash");
+    expect(a.provider).toBe("dgc");
+    expect(a.effort).toBe("high");
   });
 
   it("⚠️ 没有头像 ⇒ avatarSpec 是 undefined，不许编一个默认的形状", () => {

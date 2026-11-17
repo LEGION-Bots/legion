@@ -938,4 +938,32 @@ export const en: Messages = {
     tailMissing: "Couldn't read the output (the task may have just ended)",
   },
 
+  /** Model picker (#619) — the two controls in the chat composer. */
+  models: {
+    model: "Model",
+    effort: "Thinking effort",
+    /** Following the platform default **without knowing which model that is** — never invent one. */
+    followDefault: "Default",
+    loading: "Loading models…",
+    /** `empty: true` — nothing on sale. **Not an error.** */
+    empty: "No models available",
+    /** Fallback when the catalog can't be fetched (the real reason is in `unavailableReason`). */
+    unavailable: "Couldn't load the model list",
+    retry: "Retry",
+    /** Configured model isn't in the catalog (custom provider) */
+    offCatalog: "Custom",
+    /** This model is known **not** to accept images (`vision: false`) */
+    noVision: "No images",
+    useDefault: "Follow platform default",
+    /** Changes apply to the **next** turn, not the one already running. */
+    applyNextTurn: "Applies next turn",
+    saveFailed: "Couldn't save",
+    effortDefault: "Default",
+    effortMinimal: "Minimal",
+    effortLow: "Low",
+    effortMedium: "Medium",
+    effortHigh: "High",
+    effortXhigh: "Extra high",
+  },
+
 };

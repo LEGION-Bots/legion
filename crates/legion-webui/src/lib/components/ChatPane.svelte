@@ -17,6 +17,7 @@
   import AgentName from "./AgentName.svelte";
   import { getAvatarPrefs } from "$lib/appearance/avatar-prefs.svelte";
   import { buttonVariants } from "$lib/components/ui/button/index.js";
+  import ModelPicker from "$lib/models/ModelPicker.svelte";
   import { cn } from "$lib/utils.js";
   import { Plus, ArrowUp, ArrowDown, MoreHorizontal, Terminal } from "@lucide/svelte";
   import { createProcessesStore } from "$lib/processes/store.svelte";
@@ -877,8 +878,27 @@
          而它的 `has-[>textarea]:h-auto` 对 `<div>` 不生效）。
       ⚠️ `w-[var(--content-w)]` + `mx-auto` 必须给（跟消息流等宽并居中）。
     -->
+    <!--
+      ⚠️⚠️ `has-disabled:opacity-100` 不能删（#619 实测出来的）
+
+      shadcn 的 `InputGroup.Root` 自带 `has-disabled:opacity-50`：**组里任何一个
+      后代 `:disabled`，整组变 50% 透明**。
+
+      而它是按 `:has(:disabled)` 判的 —— 分不清「整组该禁」和「只是发送按钮还没内容可发」。
+      输入框空着时发送按钮 disabled ⇒ 整个输入区 50% 透明，连带**弹出来的菜单也是半透明的**
+      （后面消息的文字透上来叠字，像素采样 `(255,128,128)`）。
+
+      设计稿那边（shadcn 官方 prompt-input 示例）的选择器就在这排里，所以不能靠「把它挪出去」绕。
+      ⇒ 有 agent 时（= 这个组是真的能用的）把那个 opacity 覆盖回来；
+         没 agent 时（真的不能用）保留 shadcn 的 0.5，那才是它本来要表达的意思。
+
+      判据：**别让一个「顺手的状态样式」替我们决定「什么算不可用」。**
+    -->
     <InputGroup.Root
-      class="h-auto w-[var(--content-w,min(92%,860px))] mx-auto rounded-xl px-3 py-2"
+      class={cn(
+        "h-auto w-[var(--content-w,min(92%,860px))] mx-auto rounded-xl px-3 py-2",
+        agent && "has-disabled:opacity-100",
+      )}
       data-resize-edge
     >
       <MarkdownInput
@@ -917,8 +937,16 @@
             <Plus />
           </InputGroup.Button>
 
-          <!-- 弹簧：把发送按钮推到最右（原来靠 .lg-sp 的 flex:1） -->
+          <!-- 弹簧：把下面那三个推到最右（原来靠 .lg-sp 的 flex:1） -->
           <span class="flex-1"></span>
+
+          <!--
+            ⭐ 模型 / 思考强度（#619）—— 就在发送按钮左边，
+               跟 shadcn 官方 prompt-input 示例同一排同一个位置。
+
+               `[+]  …  [模型 ▾]  [强度 ▾]  [↑]`
+          -->
+          <ModelPicker {agent} />
 
           <!--
             ⚠️ **必须 `variant="default"`**（实心主色）—— 官方 prompt-form 就是这样的：
