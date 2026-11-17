@@ -7,6 +7,16 @@
 #   ./scripts/build-windows.sh --debug      # debug（临时验证，快）
 #   ./scripts/build-windows.sh --skip-frontend   # 复用已有 dist，不重跑前端构建
 #
+# ⭐ **两种包的区别**（#487，2026-11-16）：
+#
+# | | release | `--debug` |
+# |---|---|---|
+# | 给谁 | **用户** | **你自己 dogfood** |
+# | BYOK（自定义 provider） | ❌ 关 | ✅ **开** |
+#
+# ⇒ 想打「带 byok 的 dev build」：`./scripts/build-windows.sh --debug`
+#    它已经自动带 `--features byok`，不用手动传。
+#
 # ─────────────────────────────────────────────────────────────────────────
 # 为什么要有这个脚本（不是「命令长」的问题，是**每一步都能静默错**）
 #
@@ -17,6 +27,7 @@
 # | `--bundles msi` 没显式给 | 跟着 `tauri.conf.json` 的 `targets` 走（当前 `all`）⇒ 以后一改配置，产物格式就**悄悄变了** |
 # | 用 `npm run tauri` | `node_modules/.bin` 一缺就 `'tauri' is not recognized`（本机实测缺） |
 # | **没传 `DGC_BASE_URL`** | 它**焊进二进制**；不传就编成 `None`，包启动即 `NoBaseUrl` —— 且**静默失败**（issue #575） |
+# | **debug 包忘了 `--features byok`** | `providers.toml` 完全不生效，界面还说「这个版本不含 BYOK」——读起来像版本问题，其实是脚本漏行 |
 #
 # ⚠️ 这个脚本是 **Windows 专用**（煊拍板：每个平台一个脚本，不纠结跨平台）。
 #    macOS 那份在 `build-macos.sh`，两边**共享同一套骨架**，改一处记得对一下另一边。
@@ -32,7 +43,7 @@ for arg in "$@"; do
   case "$arg" in
     --debug)         MODE="debug" ;;
     --skip-frontend) SKIP_FRONTEND=1 ;;
-    -h|--help)       sed -n '2,20p' "$0" | sed 's/^# \?//'; exit 0 ;;
+    -h|--help)       sed -n '2,33p' "$0" | sed 's/^# \?//'; exit 0 ;;
     *) echo "❌ 未知参数：$arg（试试 --help）" >&2; exit 1 ;;
   esac
 done
@@ -125,6 +136,26 @@ echo "🔧 tauri CLI = $(TAURI --version 2>&1 | tail -1)"
 #    再跑一次会因为 `.bin/vite` 缺失而失败，且浪费时间。
 ARGS=(build --bundles msi --config '{"build":{"beforeBuildCommand":""}}')
 [ "$MODE" = "debug" ] && ARGS+=(--debug)
+
+# ⭐ **BYOK（自带 key）只在 debug 包里开** —— #487
+#
+# ⚠️ 判据是「这个包给谁」，不是「优化级别」：
+#
+# | 包 | 给谁 | BYOK |
+# |---|---|---|
+# | `--debug` | **你自己 dogfood**（拿 magpie / 自己的网关测） | ✅ 开 |
+# | release | **给用户的** | ❌ 关（煊 2026-11-16：「release 要关闭 byok」）|
+#
+# ⚠️ 别用 `debug_assertions` 判：`tauri build --debug` 的 dev=false，
+#    但两种构建的优化级别不同，跟「给不给用户」是两件事。
+#
+# ⚠️⚠️ 这行**必须和 `build-macos.sh` 保持一致**（两边同一套骨架）。
+#    漏了不会报错：打出来的 debug 包少了 BYOK，配好的 `providers.toml`
+#    完全不起作用，界面还会明确告诉你「这个 Legion 版本不含 BYOK」——
+#    读起来像版本问题，其实是这个脚本漏了一行。
+if [ "$MODE" = "debug" ]; then
+  ARGS+=(--features byok)
+fi
 
 echo
 echo "🔨 开始构建（mode=$MODE）…"
