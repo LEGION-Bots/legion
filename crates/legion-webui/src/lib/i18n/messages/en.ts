@@ -975,8 +975,6 @@ export const en: Messages = {
     /** This model is known **not** to accept images (`vision: false`) */
     noVision: "No images",
     useDefault: "Follow platform default",
-    /** Changes apply to the **next** turn, not the one already running. */
-    applyNextTurn: "Applies next turn",
     saveFailed: "Couldn't save",
     /** Menu item — forces a real network fetch. */
     refresh: "Refresh model list",

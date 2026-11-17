@@ -123,24 +123,77 @@
   );
 
   /**
-   * `RadioGroup` 绑定的值 —— **必须能表达「不指定」**。
+   * `RadioGroup` 绑定的值 —— `undefined` = **一项都没选中**。
    *
-   * 传 `null` 给 RadioGroup 表示「没有一项被选中」，那正是「跟随平台默认」。
-   * ⚠️ 别为了「总得有个选中项」而填 `models[0]` —— 那是 #619 明令禁止的兜底。
+   * ## ⚠️⚠️ 为什么**不用**某个哨兵字符串（2026-11-17 的线上 bug）
+   *
+   * 第一版我用了 `"\u0000default"` 当哨兵，还给它做了个菜单项。
+   * 但我把 `value="\u0000default"` 写在了**模板**里 —— 而 Svelte 模板的 attribute
+   * **不做 JS 转义**，那是**字面量的反斜杠 + u + 00000**（13 个字符），
+   * 不是 NUL。
+   *
+   * 后果（煊截图实锤）：点那一项时 `onValueChange` 收到字面量字符串，
+   * 而我的判断比的是 NUL 版 ⇒ 不相等 ⇒ **把它当成真模型 id 存进了 `legion.toml`**。
+   * 于是菜单里多出一条 `\u0000default` 的「自定义」模型，按钮上也显示它。
+   *
+   * ⇒ 判据：**别自己造哨兵字符串**。字符串一旦要经过「模板 → DOM → 回调」
+   *    这条链，转义规则就变成暗礁。
+   *
+   * ## ⚠️⚠️ 但也不能给 `undefined`（2026-11-17 实测，这条更阴）
+   *
+   * 我用 `undefined` 表达「无选中」—— 语义上最干净，但**菜单整个渲染不出来**：
+   *
+   * | `value` | `aria-expanded` | 渲染出的项 |
+   * |---|---|---|
+   * | `undefined` | `"true"` | **0**（Content 压根没进 DOM）|
+   * | `""` | `"true"` | 93 |
+   *
+   * 反证做了两遍（改过去、改回来各一次），不是 HMR 巧合。
+   * ⇒ **bits-ui 的 `DropdownMenu.RadioGroup` 不接 `undefined` 的 `value`**，
+   *    而且它不报错、`aria-expanded` 还是对的 —— 只有 DOM 是空的。
+   *    这种「状态对、界面空」是最难查的一类，所以记在这里。
+   *
+   * ⇒ 用**空串**表达「一项都没选中」（模型 id 不可能是空串，后端会 trim 掉）。
+   *    也别为了「总得有个勾」去填 `models[0]` —— 那是 #619 明令禁止的兜底
+   *    （把「服务端没说」变成「我们替它选」）。
    */
   const modelValue = $derived(
-    pick.kind === "explicit" ? pick.model : "\u0000default",
+    pick.kind === "explicit" ? pick.model : "",
   );
 
   function onPickModel(v: string) {
-    void chooseModel(v === "\u0000default" ? null : v);
+    // 菜单里只有真实模型 ⇒ 这里收到的永远是真实模型 id
+    void chooseModel(v);
   }
 
-  const effortValue = $derived(prefs.effort ?? "\u0000default");
+  /**
+   * 强度菜单里「默认档」那一项的值。
+   *
+   * ⚠️ 用**普通字符串**（不是 `\u0000` 那种控制字符哨兵）：
+   *    它会经过「模板 attribute → DOM → 回调」这条链，控制字符在这条链上
+   *    的转义行为是暗礁（模型菜单就是这么闯的祸）。
+   *    双下划线包起来，跟真实档位（`low` / `high` …）不可能撞。
+   */
+  const EFFORT_DEFAULT = "__default__";
+
+  /**
+   * 同 `modelValue` —— **不能给 `undefined`**（那样整块菜单不渲染）。
+   *
+   * 强度菜单里**有**「默认档」那一项，所以默认态指向它就是对的，
+   * 不用空串（空串在强度这里没有对应项，会变成「一个勾都没有」）。
+   */
+  const effortValue = $derived(prefs.effort ?? EFFORT_DEFAULT);
+
+
 
   function onPickEffort(v: string) {
-    // ⚠️ RadioGroup 给的是 `string`，而域里是 `ModelEffortValue` 联合 ——
-    //    收窄靠 `EFFORT_VALUES`（**唯一真源**，不是新写一份 switch）。
+    // ⚠️ 显式判那一项，**不靠**「`EFFORT_VALUES` 找不到就 null」的副作用
+    if (v === EFFORT_DEFAULT) {
+      void chooseEffort(null);
+      return;
+    }
+    // RadioGroup 给的是 `string`，而域里是 `ModelEffortValue` 联合 ——
+    // 收窄靠 `EFFORT_VALUES`（**唯一真源**，不是新写一份 switch）。
     const hit = EFFORT_VALUES.find((e) => e === v);
     void chooseEffort(hit ?? null);
   }
@@ -173,37 +226,17 @@
     if (!agent) return;
     // ⚠️ 用 `withModel` —— 它会把**当前的思考强度**一并带上。
     //    只传 model 会把用户设的 effort 抹回平台默认（而界面上看不出来）。
-    const ok = await store.save(agent.id, withModel(prefs, model));
-    if (ok) flashSaved();
+    // ⚠️ **保存成功不给任何提示**（煊 2026-11-17：那句「下一轮生效」没必要）。
+    //    判据：选择器本身已经显示了新值 —— 那就是最直接的「生效了」的反馈；
+    //    再闪一句只是噪音。（**失败**仍然必须说，见下面的 `mp-msg-bad`。）
+    await store.save(agent.id, withModel(prefs, model));
   }
 
   async function chooseEffort(effort: ModelEffortValue | null) {
     if (!agent) return;
     // 镜面：只传 effort 会把模型清回平台默认
-    const ok = await store.save(agent.id, withEffort(prefs, effort));
-    if (ok) flashSaved();
+    await store.save(agent.id, withEffort(prefs, effort));
   }
-
-  /**
-   * 保存成功后闪一句「下一轮生效」。
-   *
-   * ## ⚠️ 为什么是「闪一下」而不是常驻
-   *
-   * 常驻的话输入框底部永远多一行字（而绝大多数时候用户没在改模型）。
-   * 而**改完那一刻**正是用户会怀疑「生效了吗」的时刻 —— 那就那一会儿说。
-   *
-   * 4 秒：够读完一句话，又不至于赖着不走。
-   */
-  let flash = $state(false);
-  let flashTimer: ReturnType<typeof setTimeout> | null = null;
-  function flashSaved() {
-    flash = true;
-    if (flashTimer) clearTimeout(flashTimer);
-    flashTimer = setTimeout(() => (flash = false), 4000);
-  }
-  $effect(() => () => {
-    if (flashTimer) clearTimeout(flashTimer);
-  });
 
   /** 打开菜单：清掉上一次的错误 + 按需拉清单 */
   function openMenu(toggle: () => void) {
@@ -232,30 +265,49 @@
           {...props}
           variant="outline"
           size="sm"
-          class="mp-btn"
+          class="max-w-56 min-w-0"
           aria-label={t().models.model}
           data-testid="model-trigger"
           disabled={!agent}
         >
           <span class="mp-name">{modelText}</span>
-          <ChevronDown class="mp-caret" size={13} aria-hidden="true" />
+          <ChevronDown class="shrink-0 opacity-60" size={13} aria-hidden="true" />
         </InputGroup.Button>
       {/snippet}
     </DropdownMenu.Trigger>
 
-    <DropdownMenu.Content align="start" class="w-auto! min-w-72 max-w-[26rem]">
-      <DropdownMenu.RadioGroup value={modelValue} onValueChange={onPickModel}>
-        <!-- ① 「跟随平台默认」—— ⚠️ 即使不知道默认是哪个也要有这一项，
-                 那是**唯一诚实**的「我不单独指定」的表达 -->
-        <DropdownMenu.RadioItem value="\u0000default" closeOnSelect>
-          {t().models.useDefault}
-          {#if store.choices?.defaultModel}
-            <span class="mp-hint">{store.choices.defaultModel}</span>
-          {/if}
-        </DropdownMenu.RadioItem>
+    <!--
+      ⚠️⚠️ `max-h-[17.5rem]`（280px ≈ **10 条模型**）是必须的（煊 2026-11-17）。
 
-        <!-- ② 配的模型**不在清单里**（自定义 provider / 清单没拉到）——
-                 它**就是当前值**，必须让用户看得见。**不许「纠正」它。** -->
+      官方的 `max-h-(--bits-dropdown-menu-content-available-height)` 是
+      「**按可用空间**封顶」—— 窗口越高它越长。实测煊的窗口里菜单长到 1200px+，
+      照样「突破天际」，因为它把整屏可用空间都用满了。
+
+      ⇒ 我们要的是「**按内容条数**封顶」：最多 10 条，超过就内部滚。
+         每项 28px（`py-1` + `text-sm`）⇒ 10 条 = 280px = `17.5rem`。
+    -->
+    <DropdownMenu.Content
+      align="start"
+      class="w-auto! min-w-72 max-w-[26rem] max-h-[17.5rem]"
+    >
+      <DropdownMenu.RadioGroup value={modelValue} onValueChange={onPickModel}>
+        <!--
+          ⚠️ **没有「跟随平台默认」这一项了**（煊 2026-11-17 拍板去掉）。
+
+          ## 取舍（说清楚，别让人以后猜）
+
+          · 没单独配过 model 的 agent ⇒ 菜单里**没有任何一项被选中**。
+            当前用的是哪个，看触发按钮 —— 那里显示平台默认模型的展示名。
+          · 代价：**选了具体模型之后，没法从界面回到「不指定」**
+            （要回就手改 `legion.toml` 删掉 `model` 那行）。
+
+          ⚠️ `modelValue` 在默认态仍然给 `☂DEFAULT`（一个永不匹配的哨兵值）
+             ⇒ RadioGroup 没有选中项。**别为了「总得有个勾」去填 models[0]** ——
+             那是 #619 明令禁止的兜底（把「服务端没说」变成「我们替它选」）。
+        -->
+
+        <!-- 配的模型**不在清单里**（自定义 provider / 清单没拉到）——
+             它**就是当前值**，必须让用户看得见。**不许「纠正」它。** -->
         {#if pick.kind === "explicit" && pick.offCatalog}
           <DropdownMenu.Separator />
           <DropdownMenu.Group>
@@ -266,9 +318,11 @@
           </DropdownMenu.Group>
         {/if}
 
-        <!-- ③ 服务端清单 —— 按 provider 分组（现在恒为一组无名） -->
+        <!-- ② 服务端清单 —— 按 provider 分组 -->
         {#each modelGroups as group, gi (group.title ?? `g${gi}`)}
-          <DropdownMenu.Separator />
+          {#if gi > 0 || (pick.kind === "explicit" && pick.offCatalog)}
+            <DropdownMenu.Separator />
+          {/if}
           <DropdownMenu.Group>
             {#if group.title}
               <DropdownMenu.Label>{group.title}</DropdownMenu.Label>
@@ -307,7 +361,7 @@
           {...props}
           variant="outline"
           size="sm"
-          class="mp-btn"
+          class="max-w-56 min-w-0"
           aria-label={t().models.effort}
           data-testid="effort-trigger"
           disabled={!agent}
@@ -318,16 +372,25 @@
           -->
           <span class="mp-kicker">{t().models.effort}</span>
           <span class="mp-name">{effortText}</span>
-          <ChevronDown class="mp-caret" size={13} aria-hidden="true" />
+          <ChevronDown class="shrink-0 opacity-60" size={13} aria-hidden="true" />
         </InputGroup.Button>
       {/snippet}
     </DropdownMenu.Trigger>
 
+    <!-- 强度只有 6 项（默认档 + 5 档），不用封顶 -->
     <DropdownMenu.Content align="start" class="w-auto! min-w-48 max-w-72">
       <DropdownMenu.Group>
         <DropdownMenu.Label>{t().models.effort}</DropdownMenu.Label>
         <DropdownMenu.RadioGroup value={effortValue} onValueChange={onPickEffort}>
-          <DropdownMenu.RadioItem value="\u0000default" closeOnSelect>
+          <!--
+            ⚠️ 这一项的 value 用 `EFFORT_DEFAULT` 这个**明确常量**，不写字面量哨兵。
+
+            第一版写的是 `\u0000default`（模板里是字面量、不是 NUL）——
+            它碰巧能工作（`onPickEffort` 里 `EFFORT_VALUES.find` 找不到就回 `null`），
+            但那是**靠巧合**：一旦哪天有个档位叫那个名字就静默错。
+            模型菜单那边同样的写法就真的闯祸了（见 `modelValue` 的注释）。
+          -->
+          <DropdownMenu.RadioItem value={EFFORT_DEFAULT} closeOnSelect>
             {t().models.effortDefault}
           </DropdownMenu.RadioItem>
           {#each EFFORT_VALUES as e (e)}
@@ -352,10 +415,6 @@
     <p class="mp-msg mp-msg-bad" role="alert" data-testid="model-error">
       {t().models.saveFailed}{store.error ? `：${store.error}` : ""}
     </p>
-  {:else if flash}
-    <p class="mp-msg" data-testid="model-applied" aria-live="polite">
-      {t().models.applyNextTurn}
-    </p>
   {/if}
 </div>
 
@@ -370,17 +429,28 @@
   }
 
   /*
-    ⚠️ `max-width` + `min-width: 0` 都必须给：
-       模型名可能很长（`opencode-go/qwen3.8-flash`），
-       不给的话它会把发送按钮挤出输入框（`text-overflow` 也失效）。
+    ⚠️⚠️ 触发按钮的样式**必须走 Tailwind 工具类**（直接写在 `class=` 上），
+       不能写在本文件的 `<style>` 里。
+
+    ## 为什么（2026-11-17 实测，这是我第二次栽在同一件事上）
+
+    按钮元素是 `InputGroup.Button` **内部**创建的，Svelte 的作用域类名
+    只会加在**本组件模板自己创建的元素**上 —— 所以 `.mp-btn { max-width: 14rem }`
+    编译成 `.mp-btn.s-xxxx`，而那个 DOM 上只有 `mp-btn`、没有 `s-xxxx`
+    ⇒ **永不匹配**。
+
+    实测证据：模型按钮 `maxWidth` 算出来是 `none`（不是我写的 14rem）。
+
+    ⚠️ 而 `max-width` 在这里是**必须的**：模型名可能很长
+       （`opencode-go/qwen3.8-flash`），不给的话它会把发送按钮挤出输入框。
+
+    ⇒ `max-w-56 min-w-0` 走 `class=` 传进去，经 `cn`/twMerge 合并 —— 能生效。
+       `min-w-0` 是 `text-overflow: ellipsis` 生效的前提（flex 子项默认 `min-width: auto`）。
+
+    ⚠️ 圆角/字号**不要覆盖**：官方 `InputGroup.Button` 的 `size="sm"` 自带那套
+       （模型/强度是默认圆角，只有附件/发送那两个 icon 按钮才是 `rounded-full`）。
+       我第一版写了 `border-radius: 9999px`，既没生效、方向也错了。
   */
-  .mp-btn {
-    max-width: 14rem;
-    min-width: 0;
-    border-radius: 9999px;
-    color: var(--text-2);
-    font-size: 12px;
-  }
 
   /* 「思考强度」那个前缀 —— 比取值弱一档，官方示例也是这个层级关系 */
   .mp-kicker {
@@ -394,38 +464,23 @@
     white-space: nowrap;
   }
 
-  .mp-caret {
-    flex: 0 0 auto;
-    opacity: 0.6;
-  }
-
-  /*
-    ⚠️ 宽度**不能**跟触发按钮一样窄（官方 Content 默认 `w-(--anchor-width)`）——
-       模型名 + 上下文大小放不下，会全被 `truncate` 掉。
-       `max-h` 由官方那套 `--bits-dropdown-menu-content-available-height` 管，
-       这里**不要**再写一个死的 `max-height`（两处都设 ⇒ 一定有一处是错的）。
-  */
   /*
     菜单项右侧的次要信息（上下文大小 / 「不能看图」）。
 
-    ## ⚠️ 不要 `margin-left: auto`
+    ## ⚠️ 为什么用 `margin-left: auto` 而不是 grid
 
-    官方 `RadioItem` 内部有一个**绝对定位**的选中勾
-    （`right-2`，占 `pr-8` 的右内边距）。用 `auto` 会把 hint 推到那个勾底下，
-    两个东西叠在一起（实测截图里「不能看图」压在模型名右边、还伸到了勾的位置）。
+    第一版想用 grid 两列，但那条规则要写成
+    `.mp-content :global([data-slot="dropdown-menu-radio-item"])` ——
+    而 `.mp-content` 后来改成了 Tailwind 类（宽度那个坑），于是它变成**死规则**
+    （Svelte 报 unused selector）。
 
-    ⇒ 用 `grid` 把「名字」和「hint」分成两列：名字占满剩余，hint 定宽靠右，
-       两者都不会跑到指示器那 32px 里。
+    `margin-left: auto` 在 flex 容器里就能把 hint 推到右边 —— 够了，不用 grid。
+
+    ⚠️ 官方的勾是绝对定位在 `right-2`（占 `pr-8`），所以 hint 会停在勾的左边，
+       不会压上去。实测截图确认过。
   */
-  .mp-content :global([data-slot="dropdown-menu-radio-item"]) {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    align-items: center;
-    column-gap: var(--sp-2);
-  }
   .mp-hint {
-    grid-column: 2;
-    justify-self: end;
+    margin-left: auto;
     flex: 0 0 auto;
     font-size: 11.5px;
     color: var(--text-4);
