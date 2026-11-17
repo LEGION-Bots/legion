@@ -170,6 +170,36 @@ function fixture(signedIn = true): ModelChoices {
         stale: false,
       };
     default:
+      // ⭐ `?models=many` —— **93 条**（本机 magpie 网关的真实规模）。
+      //
+      // ⚠️ 这个场景存在的唯一目的：**验证菜单不会「突破天际」**。
+      //    2026-11-17 煊的截图就是它 —— 自己搓的那个 `Menu` 没有 `max-height`，
+      //    93 条一路长到窗口顶端。换官方 `DropdownMenu` 之后必须能封顶 + 内部滚动。
+      if (mode === "many") {
+        // ⚠️ **两个 provider** —— 光有一家的话分组功能看不出来
+        // （#625 P1 之后 `provider` 是真的了，分组该真的分组）。
+        const models = Array.from({ length: 93 }, (_, i) => {
+          // 前 60 条 dgc（在售商品），后 33 条 magpie（byok 网关）
+          const provider = i < 60 ? "dgc" : "magpie";
+          return {
+            model: `${provider}/model-${String(i + 1).padStart(2, "0")}`,
+            display: `Model ${String(i + 1).padStart(2, "0")}`,
+            context: i % 3 === 0 ? 0 : 128000,
+            vision: i % 5 === 0 ? false : i % 7 === 0 ? null : true,
+            isDefault: i === 0,
+            provider,
+          };
+        });
+        return {
+          models,
+          defaultModel: models[0].model,
+          empty: false,
+          unavailableReason: null,
+          cachedAt: Math.floor(Date.now() / 1000) - 60,
+          stale: false,
+        };
+      }
+
       // ⭐ `?models=stale` —— 模拟「缓存超过 TTL」：数据可用，但界面该提示可能过时
       //
       // ⚠️ 用户点过「刷新」之后就该变新鲜 —— 否则快通道里那个按钮点了没反应。

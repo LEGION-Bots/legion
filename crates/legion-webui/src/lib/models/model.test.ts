@@ -15,6 +15,7 @@ import {
   effortFromProfile,
   isPlatformDefault,
   modelLabel,
+  groupByProvider,
   prefsOf,
   visionBlocked,
   withEffort,
@@ -274,5 +275,47 @@ describe("withModel / withEffort —— 别把没变的那两个抹掉", () => {
       provider: "p",
       effort: "xhigh",
     });
+  });
+});
+
+describe("groupByProvider —— 按 provider 分组（官方示例那个形状）", () => {
+  it("provider 是空串 ⇒ 一个无名组（不编一个「其他」出来）", () => {
+    // ⚠️ `provider` 是必填字段，但理论上可能是空串（后端没给）
+    //    —— 那时**不编名字**，画一条不带标题的列表
+    const g = groupByProvider([
+      opt({ model: "a", provider: "" }),
+      opt({ model: "b", provider: "" }),
+    ]);
+    expect(g).toHaveLength(1);
+    expect(g[0].title).toBeNull();
+    expect(g[0].models.map((m) => m.model)).toEqual(["a", "b"]);
+  });
+
+  it("同一 provider 的归一组（默认按 `m.provider`，不用传第二个参数）", () => {
+    const g = groupByProvider([opt({ model: "a" }), opt({ model: "b" })]);
+    expect(g).toHaveLength(1);
+    expect(g[0].title).toBe("dgc");
+    expect(g[0].models.map((m) => m.model)).toEqual(["a", "b"]);
+  });
+
+  it("有 provider ⇒ 按首次出现顺序分组，**组内顺序不动**", () => {
+    const models = [
+      opt({ model: "d1" }),
+      opt({ model: "m1" }),
+      opt({ model: "d2" }),
+      opt({ model: "m2" }),
+    ];
+    const providerOf = (m: ModelOption) =>
+      m.model.startsWith("d") ? "dgc" : "magpie";
+
+    const g = groupByProvider(models, providerOf);
+    expect(g.map((x) => x.title)).toEqual(["dgc", "magpie"]);
+    // ⚠️ 组内顺序 = 服务端顺序（不是按名字排序）
+    expect(g[0].models.map((m) => m.model)).toEqual(["d1", "d2"]);
+    expect(g[1].models.map((m) => m.model)).toEqual(["m1", "m2"]);
+  });
+
+  it("空清单 ⇒ 空数组（不是一个空组）", () => {
+    expect(groupByProvider([])).toEqual([]);
   });
 });

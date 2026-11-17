@@ -240,6 +240,70 @@ export function buildModelList(choices: ModelChoices | null): ModelOption[] {
 }
 
 /**
+ * 菜单要用的**分组**形状 —— 照 shadcn 官方 prompt-input 示例那个 `providers`。
+ *
+ * ## ⚠️ 为什么菜单要"分组"而不是一长条
+ *
+ * 服务端清单可能很多（本机 magpie 一家就 93 条）。一长条:
+ *
+ * | 问题 | 后果 |
+ * |---|---|
+ * | 没有分组标题 | 用户看不出「这 93 条是谁家的」 |
+ * | 没有上限 | 菜单一路长到窗口顶（真的"突破天际"，2026-11-17 煊的截图）|
+ * | 不能折叠 | 找一条要滚很久 |
+ *
+ * ⇒ 有 provider 就按 provider 分组；**没有就一个无名组**（不编一个假的分组名）。
+ *
+ * ⚠️ 顺序仍是**服务端给的顺序**（商品排序）—— 分组只做"归类"，
+ *    组内顺序一律不动（`buildModelList` 那条判据）。
+ */
+export type ModelGroup = {
+  /**
+   * 分组标题。`null` = **没有分组**（清单里没有 provider 信息）——
+   * 界面就画一条不带你标题的列表，**不要编一个「其他」/「默认」出来**。
+   */
+  title: string | null;
+  models: ModelOption[];
+};
+
+/**
+ * 端上来的清单 → 分组（保持服务端顺序）。
+ *
+ * ## ⭐ `provider` 从哪来（#625 P1，2026-11-17）
+ *
+ * `ModelOption.provider` 是**必填**字段 —— Rust 侧把 dgc 的在售商品和
+ * byok 的 `/v1/models` 合并进一份清单，每条都带着它是谁家的。
+ *
+ * ⚠️ 这个函数**不猜** provider：清单里给什么就用什么。
+ *    空串（理论上不该有）当成「没有分组」，不编一个名字出来。
+ */
+export function groupByProvider(
+  models: readonly ModelOption[],
+  providerOf: (m: ModelOption) => string | null = (m) =>
+    m.provider.trim() === "" ? null : m.provider,
+): ModelGroup[] {
+  if (models.length === 0) return [];
+
+  // 用 Map 而不是 groupBy：**保留首次出现顺序**（= 服务端顺序）。
+  // ⚠️ 排序会打乱商品排序 —— 那正是 issue #619 明确禁止的事。
+  const order: (string | null)[] = [];
+  const buckets = new Map<string | null, ModelOption[]>();
+
+  for (const m of models) {
+    const key = providerOf(m);
+    let bucket = buckets.get(key);
+    if (!bucket) {
+      bucket = [];
+      buckets.set(key, bucket);
+      order.push(key);
+    }
+    bucket.push(m);
+  }
+
+  return order.map((key) => ({ title: key, models: buckets.get(key) ?? [] }));
+}
+
+/**
  * 一个 agent 的模型偏好**三元组** —— 就是 `set_agent_model` 的三个入参。
  *
  * ⚠️ 三个一起存在是有原因的：Rust 侧 `update_model(agent_id, model, provider, effort)`

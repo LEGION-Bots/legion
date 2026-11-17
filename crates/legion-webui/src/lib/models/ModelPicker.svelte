@@ -23,7 +23,26 @@
   import { t } from "$lib/i18n/index.svelte";
   import type { Agent } from "$lib/workbench/model";
   import type { ModelEffortValue } from "$lib/ipc/contract";
-  import Menu, { type MenuItem } from "$lib/components/Menu.svelte";
+  // ⭐ 用**官方的 `DropdownMenu`**，不是自己搓的 `Menu`
+  //
+  // ## ⚠️ 这一条是我该反省的（2026-11-17 煊指出）
+  //
+  // 第一版我写了个 `Menu.svelte`，理由是「项目里没有 menu / popover」。
+  // **那个前提是错的** —— `lib/components/ui/dropdown-menu/` 一直存在，
+  // 22 个文件，bits-ui 全套（含 `RadioGroup` / `Group` / `Label` / `Separator`）。
+  //
+  // 自己搓的代价这次真的显现了：它**没有 `max-height`**，
+  // 也没有 portal —— 清单长到 93 条时（byok 的 magpie 网关）
+  // 菜单一路长到窗口顶端，的的确确「突破天际」。
+  //
+  // 而官方 `DropdownMenu.Content` 自带：
+  //   · `max-h-(--bits-dropdown-menu-content-available-height)` —— 按可用空间自动封顶
+  //   · `overflow-y-auto` —— 超了内部滚动
+  //   · `DropdownMenuPortal` —— 挂 body，不会被任何祖先的 `overflow: hidden` 截掉
+  //   · 键盘（↑↓ / Home / End / Esc / 焦点陷阱）—— bits-ui 全带
+  //
+  // ⇒ 自己搓一个「通用下拉」在这里没有正当理由。
+  import * as DropdownMenu from "$lib/components/ui/dropdown-menu/index.js";
   // ⚠️ **模块级单例**（不是每个组件造一个）—— 只有这样 `domain:changed`
   //    的刷新才能刷到它（详见 store.svelte.ts 里那段注释）。
   import { modelsStore as store } from "./store.svelte";
@@ -33,6 +52,7 @@
     catalogState,
     contextLabel,
     currentPick,
+    groupByProvider,
     modelLabel,
     prefsOf,
     visionBlocked,
@@ -92,76 +112,38 @@
   }
 
   /** 模型菜单的项 */
-  const modelItems = $derived.by((): MenuItem[] => {
-    const items: MenuItem[] = [];
+  /**
+   * 模型菜单的**分组**（照官方示例的 `providers` 形状）。
+   *
+   * ⚠️ 分组顺序 / 组内顺序都**原样**（服务端 = 商品排序，不许重排）。
+   * ⚠️ 现在 provider 信息还没有（#625 的 P1），所以恒为一个无名组。
+   */
+  const modelGroups = $derived(
+    groupByProvider(buildModelList(store.choices)),
+  );
 
-    // ① 配的模型**不在清单里**（自定义 provider / 清单没拉到）——
-    //    放在最上面并标记，因为它就是当前值。**不许「纠正」它。**
-    if (pick.kind === "explicit" && pick.offCatalog) {
-      items.push({
-        id: `cur:${pick.model}`,
-        label: pick.display,
-        hint: t().models.offCatalog,
-        checked: true,
-        // 已经是它了，点了不会有变化 —— 但仍然可点（关闭菜单）
-        onSelect: () => {},
-      });
-    }
+  /**
+   * `RadioGroup` 绑定的值 —— **必须能表达「不指定」**。
+   *
+   * 传 `null` 给 RadioGroup 表示「没有一项被选中」，那正是「跟随平台默认」。
+   * ⚠️ 别为了「总得有个选中项」而填 `models[0]` —— 那是 #619 明令禁止的兜底。
+   */
+  const modelValue = $derived(
+    pick.kind === "explicit" ? pick.model : "\u0000default",
+  );
 
-    // ② 「跟随平台默认」——
-    //    ⚠️ 即使 `defaultModel` 是 null（不知道默认是谁）也要有这一项：
-    //       那是**唯一诚实**的「我不单独指定」的表达。
-    items.push({
-      id: "default",
-      label: t().models.useDefault,
-      hint: store.choices?.defaultModel ?? undefined,
-      checked: pick.kind === "default",
-      onSelect: () => void chooseModel(null),
-    });
+  function onPickModel(v: string) {
+    void chooseModel(v === "\u0000default" ? null : v);
+  }
 
-    // ③ 服务端给的顺序 = 商品排序，**原样铺开**
-    for (const m of buildModelList(store.choices)) {
-      items.push({
-        id: `m:${m.model}`,
-        label: modelLabel(m),
-        hint: hintOf(m),
-        // ⚠️ **只在「显式选了它」时打勾**。
-        //    默认态不打勾 —— 否则「跟随平台默认」和它下面那个模型会**同时有两个勾**，
-        //    看起来像选了俩。当前生效的是哪个，触发按钮上已经写着。
-        checked: pick.kind === "explicit" && pick.model === m.model,
-        onSelect: () => void chooseModel(m.model),
-      });
-    }
+  const effortValue = $derived(prefs.effort ?? "\u0000default");
 
-    // ⭐ 最后一项：强制刷新（真打网络）。
-    //
-    // 为什么必须有个手动入口：清单走缓存，最长 24h 才自然刷新。
-    // 用户刚买了新模型 / 服务端刚上架时，需要一个「我现在就要看到最新」的按钮。
-    // 放在列表最后 —— 它是**兜底动作**，不该抢了模型选择的注意力。
-    items.push({
-      id: "refresh",
-      label: t().models.refresh,
-      onSelect: () => void store.load(true),
-    });
-
-    return items;
-  });
-
-  /** 强度菜单的项 —— 「默认档」+ 五档 */
-  const effortItems = $derived.by((): MenuItem[] => [
-    {
-      id: "e:default",
-      label: t().models.effortDefault,
-      checked: prefs.effort === null,
-      onSelect: () => void chooseEffort(null),
-    },
-    ...EFFORT_VALUES.map((e) => ({
-      id: `e:${e}`,
-      label: effortLabel(e),
-      checked: prefs.effort === e,
-      onSelect: () => void chooseEffort(e),
-    })),
-  ]);
+  function onPickEffort(v: string) {
+    // ⚠️ RadioGroup 给的是 `string`，而域里是 `ModelEffortValue` 联合 ——
+    //    收窄靠 `EFFORT_VALUES`（**唯一真源**，不是新写一份 switch）。
+    const hit = EFFORT_VALUES.find((e) => e === v);
+    void chooseEffort(hit ?? null);
+  }
 
   /**
    * 清单拉不到 / 还没拉 / 空的时候，菜单顶上先说明白**为什么**。
@@ -236,81 +218,143 @@
 
       `[+]  …  [模型 ▾]  [思考强度 默认档 ▾]  [↑]`
 
-  ⚠️ 用 `InputGroup.Button`（`variant="outline"` + `rounded-full`）——
-     裸 `<button>` 会撞 `check:tokens` 的裸元素闸门，而且跟同排按钮长相不一致。
+  ⚠️ 用 `InputGroup.Button`（`variant="outline"`）—— 裸 `<button>` 会撞
+     `check:tokens` 的裸元素闸门，而且跟同排按钮长相不一致。
 
-  ⚠️ 菜单向上弹（`placement="above"`）：输入框在窗口底部，向下弹会被边缘切掉。
+  ⚠️ 菜单用官方 `DropdownMenu`：它自带 `max-h` + 滚动 + portal
+     （自己搓的那个没有，清单长的时候会突破天际 —— 2026-11-17 的教训）。
 -->
 <div class="mp" data-testid="model-picker">
-  <Menu items={modelItems} align="left" placement="above" minWidth="16rem">
-    {#snippet trigger(open, toggle)}
-      <InputGroup.Button
-        variant="outline"
-        size="sm"
-        class={cn("mp-btn", open && "mp-btn-open")}
-        title={t().models.model}
-        aria-label={t().models.model}
-        aria-haspopup="menu"
-        aria-expanded={open}
-        data-testid="model-trigger"
-        disabled={!agent}
-        onclick={() => openMenu(toggle)}
-      >
-        <span class="mp-name">{modelText}</span>
-        <ChevronDown class="mp-caret" size={13} aria-hidden="true" />
-      </InputGroup.Button>
-    {/snippet}
-  </Menu>
+  <DropdownMenu.Root>
+    <DropdownMenu.Trigger>
+      {#snippet child({ props })}
+        <InputGroup.Button
+          {...props}
+          variant="outline"
+          size="sm"
+          class="mp-btn"
+          aria-label={t().models.model}
+          data-testid="model-trigger"
+          disabled={!agent}
+        >
+          <span class="mp-name">{modelText}</span>
+          <ChevronDown class="mp-caret" size={13} aria-hidden="true" />
+        </InputGroup.Button>
+      {/snippet}
+    </DropdownMenu.Trigger>
 
-  <Menu items={effortItems} align="left" placement="above" minWidth="11rem">
-    {#snippet trigger(open, toggle)}
-      <InputGroup.Button
-        variant="outline"
-        size="sm"
-        class={cn("mp-btn", open && "mp-btn-open")}
-        title={t().models.effort}
-        aria-label={t().models.effort}
-        aria-haspopup="menu"
-        aria-expanded={open}
-        data-testid="effort-trigger"
-        disabled={!agent}
-        onclick={() => openMenu(toggle)}
-      >
-        <!--
-          ⚠️ 前缀「思考强度」常驻显示 —— 光写「默认档」/「高」用户不知道这是哪个维度
-             （官方示例也是 `Effort  Medium` 这个形状）。
-        -->
-        <span class="mp-kicker">{t().models.effort}</span>
-        <span class="mp-name">{effortText}</span>
-        <ChevronDown class="mp-caret" size={13} aria-hidden="true" />
-      </InputGroup.Button>
-    {/snippet}
-  </Menu>
+    <DropdownMenu.Content align="start" class="w-auto! min-w-72 max-w-[26rem]">
+      <DropdownMenu.RadioGroup value={modelValue} onValueChange={onPickModel}>
+        <!-- ① 「跟随平台默认」—— ⚠️ 即使不知道默认是哪个也要有这一项，
+                 那是**唯一诚实**的「我不单独指定」的表达 -->
+        <DropdownMenu.RadioItem value="\u0000default" closeOnSelect>
+          {t().models.useDefault}
+          {#if store.choices?.defaultModel}
+            <span class="mp-hint">{store.choices.defaultModel}</span>
+          {/if}
+        </DropdownMenu.RadioItem>
+
+        <!-- ② 配的模型**不在清单里**（自定义 provider / 清单没拉到）——
+                 它**就是当前值**，必须让用户看得见。**不许「纠正」它。** -->
+        {#if pick.kind === "explicit" && pick.offCatalog}
+          <DropdownMenu.Separator />
+          <DropdownMenu.Group>
+            <DropdownMenu.Label>{t().models.offCatalog}</DropdownMenu.Label>
+            <DropdownMenu.RadioItem value={pick.model} closeOnSelect>
+              {pick.display}
+            </DropdownMenu.RadioItem>
+          </DropdownMenu.Group>
+        {/if}
+
+        <!-- ③ 服务端清单 —— 按 provider 分组（现在恒为一组无名） -->
+        {#each modelGroups as group, gi (group.title ?? `g${gi}`)}
+          <DropdownMenu.Separator />
+          <DropdownMenu.Group>
+            {#if group.title}
+              <DropdownMenu.Label>{group.title}</DropdownMenu.Label>
+            {/if}
+            {#each group.models as m (m.model)}
+              <DropdownMenu.RadioItem value={m.model} closeOnSelect>
+                {modelLabel(m)}
+                {#if hintOf(m)}
+                  <span class="mp-hint">{hintOf(m)}</span>
+                {/if}
+              </DropdownMenu.RadioItem>
+            {/each}
+          </DropdownMenu.Group>
+        {/each}
+
+        <!-- ④ 状态说明（加载中 / 空 / 拉不到 / 过期）—— 放在清单**下面**，
+                 因为它是「关于这份清单的一句话」，不是选项 -->
+        {#if notice}
+          <DropdownMenu.Separator />
+          <div class="mp-note" data-testid="model-notice">{notice}</div>
+        {/if}
+
+        <!-- ⑤ 强制刷新（真打网络）—— 兜底动作，放最后 -->
+        <DropdownMenu.Separator />
+        <DropdownMenu.Item onSelect={() => void store.load(true)}>
+          {t().models.refresh}
+        </DropdownMenu.Item>
+      </DropdownMenu.RadioGroup>
+    </DropdownMenu.Content>
+  </DropdownMenu.Root>
+
+  <DropdownMenu.Root>
+    <DropdownMenu.Trigger>
+      {#snippet child({ props })}
+        <InputGroup.Button
+          {...props}
+          variant="outline"
+          size="sm"
+          class="mp-btn"
+          aria-label={t().models.effort}
+          data-testid="effort-trigger"
+          disabled={!agent}
+        >
+          <!--
+            ⚠️ 前缀「思考强度」常驻 —— 只写「默认档」/「高」用户不知道这是哪个维度
+               （官方示例是 `Effort  Medium` 这个形状）。
+          -->
+          <span class="mp-kicker">{t().models.effort}</span>
+          <span class="mp-name">{effortText}</span>
+          <ChevronDown class="mp-caret" size={13} aria-hidden="true" />
+        </InputGroup.Button>
+      {/snippet}
+    </DropdownMenu.Trigger>
+
+    <DropdownMenu.Content align="start" class="w-auto! min-w-48 max-w-72">
+      <DropdownMenu.Group>
+        <DropdownMenu.Label>{t().models.effort}</DropdownMenu.Label>
+        <DropdownMenu.RadioGroup value={effortValue} onValueChange={onPickEffort}>
+          <DropdownMenu.RadioItem value="\u0000default" closeOnSelect>
+            {t().models.effortDefault}
+          </DropdownMenu.RadioItem>
+          {#each EFFORT_VALUES as e (e)}
+            <DropdownMenu.RadioItem value={e} closeOnSelect>
+              {effortLabel(e)}
+            </DropdownMenu.RadioItem>
+          {/each}
+        </DropdownMenu.RadioGroup>
+      </DropdownMenu.Group>
+    </DropdownMenu.Content>
+  </DropdownMenu.Root>
 
   <!--
-    ⚠️ 提示条是**绝对定位的浮层**，挂在 `.mp` 上面 —— 不占布局。
+    ⚠️ 提示条还是**浮层**（挂在 `.mp` 上面），不挤这一排：
+       保存失败那句错误很长（「已经写进配置了，但路由表重载失败 ⇒ 这一轮不会生效」），
+       挤在按钮中间只会被截断；截断了用户就只知道「出错了」，不知道该怎么办。
 
-    为什么不挤在这一排里：保存失败那句错误很长（「已经写进配置了，但路由表重载失败 ⇒
-    这一轮不会生效（重启后才行）」），挤在按钮中间只会被截断或把胶囊压变形；
-    而截断了用户就只知道「出错了」，不知道**错在哪、下一步做什么**。
-
-    `aria-live="polite"`：加载完 / 保存失败要能被读屏器念出来。
+       （清单状态那条已经挪进菜单里了 —— 它在菜单里更合适：
+        那是「关于这份清单」的说明，跟选项放在一起用户才看得到上下文。）
   -->
-  {#if store.loading}
-    <p class="mp-msg" data-testid="model-loading" aria-live="polite">
-      {t().models.loading}
-    </p>
-  {:else if notice}
-    <p class="mp-msg" data-testid="model-notice" aria-live="polite">{notice}</p>
-  {:else if flash && !store.saveFailed}
-    <p class="mp-msg" data-testid="model-applied" aria-live="polite">
-      {t().models.applyNextTurn}
-    </p>
-  {/if}
-
-  {#if store.saveFailed && !store.loading && !notice}
+  {#if store.saveFailed}
     <p class="mp-msg mp-msg-bad" role="alert" data-testid="model-error">
       {t().models.saveFailed}{store.error ? `：${store.error}` : ""}
+    </p>
+  {:else if flash}
+    <p class="mp-msg" data-testid="model-applied" aria-live="polite">
+      {t().models.applyNextTurn}
     </p>
   {/if}
 </div>
@@ -337,9 +381,6 @@
     color: var(--text-2);
     font-size: 12px;
   }
-  .mp-btn-open {
-    color: var(--text-1);
-  }
 
   /* 「思考强度」那个前缀 —— 比取值弱一档，官方示例也是这个层级关系 */
   .mp-kicker {
@@ -359,10 +400,50 @@
   }
 
   /*
-    ⭐ 提示气泡：浮在这一排**上方**，右对齐（贴着发送按钮那一侧）。
+    ⚠️ 宽度**不能**跟触发按钮一样窄（官方 Content 默认 `w-(--anchor-width)`）——
+       模型名 + 上下文大小放不下，会全被 `truncate` 掉。
+       `max-h` 由官方那套 `--bits-dropdown-menu-content-available-height` 管，
+       这里**不要**再写一个死的 `max-height`（两处都设 ⇒ 一定有一处是错的）。
+  */
+  /*
+    菜单项右侧的次要信息（上下文大小 / 「不能看图」）。
 
-    ⚠️ `width: max-content` + `max-width` —— 短消息（「默认档」）不该被拉成一整行，
-       长消息（那句「路由表重载失败」）又要能换行读完。
+    ## ⚠️ 不要 `margin-left: auto`
+
+    官方 `RadioItem` 内部有一个**绝对定位**的选中勾
+    （`right-2`，占 `pr-8` 的右内边距）。用 `auto` 会把 hint 推到那个勾底下，
+    两个东西叠在一起（实测截图里「不能看图」压在模型名右边、还伸到了勾的位置）。
+
+    ⇒ 用 `grid` 把「名字」和「hint」分成两列：名字占满剩余，hint 定宽靠右，
+       两者都不会跑到指示器那 32px 里。
+  */
+  .mp-content :global([data-slot="dropdown-menu-radio-item"]) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    column-gap: var(--sp-2);
+  }
+  .mp-hint {
+    grid-column: 2;
+    justify-self: end;
+    flex: 0 0 auto;
+    font-size: 11.5px;
+    color: var(--text-4);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  /* 菜单里的状态说明（加载中 / 空 / 拉不到 / 过期）—— 不是可点项 */
+  .mp-note {
+    padding: var(--sp-1) var(--sp-2);
+    font-size: 11.5px;
+    line-height: 1.45;
+    color: var(--text-4);
+    white-space: normal;
+  }
+
+  /*
+    ⭐ 保存失败的提示：浮在这一排**上方**，右对齐。
     ⚠️ `pointer-events: none` —— 它只是说明文字，不该挡住下面输入框的点击。
   */
   .mp-msg {
@@ -385,7 +466,7 @@
     pointer-events: none;
   }
 
-  /* ⚠️ 保存失败是**真错误**（可能是「写进去了但这轮不生效」）—— 用 danger 色，别跟提示混 */
+  /* ⚠️ 保存失败是**真错误** —— 用 danger 色，别跟提示混 */
   .mp-msg-bad {
     color: var(--danger);
     border-color: var(--danger);
