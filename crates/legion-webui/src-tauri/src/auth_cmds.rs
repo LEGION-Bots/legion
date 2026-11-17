@@ -215,6 +215,22 @@ fn failure(ctx: Context, e: DgcError) -> AuthResult {
 /// 那一环靠代码走查 + 真机，已记在 issue #594 的未验证项里。
 fn after_auth_state_changed() {
     legion_core::domain::account::invalidate_cache();
+
+    // ⚠️⚠️ **进程内的 access_token 缓存也必须清**（#622）
+    //
+    // 它跟 `invalidate_cache()` 是**两个不同层的缓存**：
+    //
+    // | 缓存 | 存什么 | 在哪 |
+    // |---|---|---|
+    // | `domain::account::invalidate_cache()` | 账户信息（余额那些）| legion-core |
+    // | `DgcAccount::invalidate_token_cache()` | access_token | legion-ides |
+    //
+    // 不清后者的后果：**「登出再登另一个号」会拿到前一个号的 access_token**。
+    // 那是把两个用户的身份混在一起，比 401 糟糕得多。
+    //
+    // ⚠️ token 缓存是**进程级 static**（#622 的 single-flight 闸门），
+    //    所以这里不需要「哪个实例」—— 一次清掉全进程的。
+    legion_ides::dgc_account::DgcAccount::invalidate_token_cache();
 }
 
 /// ⭐⭐ **模型清单也跟着登录态变**（#612）—— 跟 `invalidate_cache` 并列，但**分开放**。
@@ -245,6 +261,49 @@ fn after_auth_state_changed() {
 /// 界面该在登录成功那一刻就切过去。
 fn refresh_models_after_auth(signed_in: bool) {
     std::thread::spawn(move || {
+        let data_root = legion_core::Roots::detect().data().to_path_buf();
+
+        // ── ① 凭据：登录后**填进 router**，登出后清掉 ──
+        //
+        // ⚠️⚠️ 这是 #622 里「倒反天罡」的那一半。
+        //
+        // router 是**启动时**建的，而 dgc 的凭据要**登录后**才拿得到。
+        // 首次安装的用户启动那一刻必然没登录 ⇒ 建出来是空表。
+        // 以前**没有任何人**在登录后往里填 ⇒ 现象是
+        // `[models] 拉到了默认模型 ...，但没起 router ⇒ 不填`。
+        //
+        // ⇒ 现在这里补上：登录 → 解析凭据 → 同步进表；登出 → 同步成空。
+        {
+            let sources = if signed_in {
+                crate::resolve_provider_sources(&data_root)
+            } else {
+                // ⚠️ 登出传空 —— 把 dgc 那条也清掉，**正是想要的**：
+                //    登出了就不该再拿 dgc 的 key 发请求。
+                Vec::new()
+            };
+            // 没起 server（viewer / 测试）⇒ 这件事不适用，不是错 ⇒ `if let` 就够
+            if let Some(srv) = legion_core::local_server::global() {
+                {
+                    let n = srv.sync_llm_providers(&sources);
+                    if signed_in {
+                        if n == 0 {
+                            // 登录了却一条都没填上 —— 这是**真问题**，必须吭声。
+                            // （正常情况至少该有 dgc 那条）
+                            eprintln!(
+                                "[llm-router] ⚠️⚠️ 登录成功了，但一条 provider 凭据都没拿到 \
+                                 ⇒ /v1/* 仍然是 503。要查 llm_credentials 那条链。"
+                            );
+                        } else {
+                            eprintln!("[llm-router] ⭐ 登录后填入了 {n} 个 provider 凭据");
+                        }
+                    } else {
+                        eprintln!("[llm-router] 登出 ⇒ 已清空 provider 凭据");
+                    }
+                }
+            }
+        }
+
+        // ── ② 模型清单 ──
         if !signed_in {
             // 登出：清掉默认模型。**不发网络请求**（登出了也拉不到）。
             if let Some(srv) = legion_core::local_server::global() {
@@ -254,7 +313,6 @@ fn refresh_models_after_auth(signed_in: bool) {
             }
             return;
         }
-        let data_root = legion_core::Roots::detect().data().to_path_buf();
         match crate::model_refresh::refresh(&data_root) {
             Ok(_) => {}
             Err(e) => eprintln!("[models] ⚠️ 登录后刷新商品清单失败：{e}"),
