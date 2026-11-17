@@ -4,6 +4,7 @@ import {
   SIGNED_OUT,
   ageBucket,
   formatCredits,
+  llmAuthAction,
   forAgent,
   quotaLevel,
   quotaRatio,
@@ -170,5 +171,52 @@ describe("ageBucket", () => {
     expect(ageBucket(Number.NaN)).toBeNull();
     expect(ageBucket(Number.POSITIVE_INFINITY)).toBeNull();
     expect(ageBucket(null)).toBeNull();
+  });
+});
+
+/**
+ * `llmAuthAction` —— 401 归因决定「该由谁动手」（#621）。
+ *
+ * ## 为什么这组测试是**安全网**而不是覆盖率
+ *
+ * New API 对「积分耗尽」和「令牌失效」返回**完全相同**的 401。
+ * 判错方向的后果不是显示难看，是**死循环**：
+ *
+ * ```
+ * 余额不足 → 显示「重新登录」→ 用户重登 → dgc 的 key 永不更换
+ *          → 拿回同一把 → 还是 401 → 再重登 → ...
+ * ```
+ *
+ * ⇒ 这三条断言钉死「没钱 ≠ 令牌坏」。
+ */
+describe("llmAuthAction", () => {
+  it("⭐ 余额耗尽 → topUp（**绝不能**是 relogin）", () => {
+    const a = llmAuthAction({ kind: "quota_exhausted", balance: 0 });
+    expect(a).toBe("topUp");
+    expect(a).not.toBe("relogin");
+  });
+
+  it("⭐ 镜像滞后 → wait（刚充值，让用户等，不是让他重登）", () => {
+    const a = llmAuthAction({ kind: "mirror_lagging", remain_quota: 0 });
+    expect(a).toBe("wait");
+    expect(a).not.toBe("relogin");
+  });
+
+  it("令牌真无效 → relogin（只有这一种才该重登）", () => {
+    expect(llmAuthAction({ kind: "key_invalid" })).toBe("relogin");
+  });
+
+  it("诊断不出来 → inspect（不给任何具体引导，别瞎指方向）", () => {
+    expect(llmAuthAction({ kind: "unknown", why: "网络断了" })).toBe("inspect");
+  });
+
+  it("四种 kind 全覆盖，没有落空的分支", () => {
+    const kinds = [
+      llmAuthAction({ kind: "quota_exhausted", balance: 0 }),
+      llmAuthAction({ kind: "mirror_lagging", remain_quota: 0 }),
+      llmAuthAction({ kind: "key_invalid" }),
+      llmAuthAction({ kind: "unknown", why: "x" }),
+    ];
+    expect(new Set(kinds).size).toBe(4);
   });
 });

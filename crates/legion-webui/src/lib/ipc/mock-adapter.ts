@@ -666,6 +666,18 @@ export const mockHandlers: MockHandlers = {
     return { account: MOCK_ACCOUNT };
   },
 
+  /**
+   * LLM 401 诊断（#621）—— 快通道返回一种可预测的结论。
+   *
+   * 为什么给 `quota_exhausted` 而不是 `null`：`null` 的语义是
+   * 「这个数据源不提供诊断」，而快通道**应该能演**这条链
+   * （否则界面上的诊断 UI 在 dev 里永远看不见，等于没验过）。
+   */
+  diagnoseLlmAuth: async () => {
+    await maybeDelay();
+    return { kind: "quota_exhausted" as const, balance: 0 };
+  },
+
   // ── 登录（#486 / #552）──
   //
   // ⚠️ 快通道的**唯一职责是让界面能跑起来**，不是模拟真后端。

@@ -257,6 +257,19 @@ export const en: Messages = {
     /** Balance refresh failed (#618) — the number shown below may be stale. */
     refreshFailed: "Couldn't refresh balance",
     staleJustNow: "showing the value read just now",
+    /** LLM 401 diagnosis (#621) — each line must say what to DO, not just what's wrong. */
+    diagnoseLlm: "Diagnose LLM connection",
+    diagnosing: "Diagnosing…",
+    diagQuotaExhausted: (balance: number) =>
+      `Not enough credits (balance ${balance}) — please top up. Signing in again won't help (the token never changes).`,
+    diagMirrorLagging: (remain: number) =>
+      `Top-up hasn't reached the gateway yet (gateway balance ${remain}) — please retry in a few seconds.`,
+    diagKeyInvalid: "The LLM token is invalid — please sign in again.",
+    diagUnknown: (why: string) => `Couldn't determine the cause: ${why}`,
+    diagNotSupported: "Diagnosis isn't available here (local dev credentials).",
+    diagFailed: (why: string) => `Diagnosis request failed: ${why}`,
+    diagIntro:
+      "When a model call fails with invalid token, diagnose first — it may be a credit issue, not a bad token.",
     staleMinutes: (n: number) => `showing the value read ${n} min ago`,
     staleHours: (n: number) => `showing the value read ${n} h ago`,
     staleDays: (n: number) => `showing the value read ${n} d ago`,

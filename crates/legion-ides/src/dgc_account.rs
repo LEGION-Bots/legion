@@ -96,43 +96,12 @@ pub enum LlmTokenState {
     NotRequested,
 }
 
-/// **一次 LLM 401 的真正原因** —— 见 [`DgcAccount::diagnose_llm_auth_401`]。
+/// **一次 LLM 401 的真正原因** —— 定义在 core（跨 IPC 边界的东西形状由 core 定）。
 ///
-/// ⚠️ 这几种情况的**处置完全不同**，混在一起就会死循环或误导用户：
-///
-/// | 变体 | 用户该做什么 | 能自动重试吗 |
-/// |---|---|---|
-/// | [`Self::QuotaExhausted`] | 去充值 | ❌ 重试多少次都还是 401 |
-/// | [`Self::MirrorLagging`] | 等几秒（刚充值） | ✅ 可以 |
-/// | [`Self::KeyInvalid`] | 重新登录 | ❌ |
-/// | [`Self::Unknown`] | 看具体消息 | ❓ 取决于原因 |
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LlmAuthIssue {
-    /// 余额不足 —— **不要重取 key**（重取还是同一把，还是 401）。
-    QuotaExhausted { balance: i64 },
-    /// 镜像滞后：账户已充值，但 New API 那边的额度还没同步 —— 等几秒重试。
-    MirrorLagging { remain_quota: i64 },
-    /// key 真有问题（被撤销 / 额度正常却仍 401）—— 这才考虑重新登录。
-    KeyInvalid,
-    /// 诊断不出来（网络、服务端故障、尚未申请令牌）—— 别硬给结论。
-    Unknown(String),
-}
-
-impl std::fmt::Display for LlmAuthIssue {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::QuotaExhausted { balance } => {
-                write!(f, "账户额度不足（余额 {balance}），请充值后再试")
-            }
-            Self::MirrorLagging { remain_quota } => write!(
-                f,
-                "充值尚未同步到 LLM 网关（remain_quota={remain_quota}），请稍后重试"
-            ),
-            Self::KeyInvalid => write!(f, "LLM 令牌无效，请重新登录"),
-            Self::Unknown(why) => write!(f, "无法判断 LLM 401 的原因：{why}"),
-        }
-    }
-}
+/// ⚠️ 这里**只是重导出**，不是转发别名 —— 单一事实源在
+/// `legion_core::domain::account::LlmAuthIssue`。别在这个文件里再定义一份
+/// （两份枚举 = 两套判据，迟早漂移）。
+pub use legion_core::domain::account::LlmAuthIssue;
 
 /// 云账户出的错。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -902,7 +871,11 @@ impl DgcAccount {
     pub fn diagnose_llm_auth_401(&self) -> LlmAuthIssue {
         let balance = match self.balance() {
             Ok(b) => b,
-            Err(e) => return LlmAuthIssue::Unknown(format!("读余额失败：{e}")),
+            Err(e) => {
+                return LlmAuthIssue::Unknown {
+                    why: format!("读余额失败：{e}"),
+                }
+            }
         };
 
         // 判据用 `balance`（服务端设计者的原话是 `balance <= 0`）。
@@ -924,11 +897,16 @@ impl DgcAccount {
             //    **状态不一致**（令牌被清 / 账号切了）—— 这时重登是有效的，
             //    但**不能引导用户去「等云服务恢复」**。
             Ok(LlmTokenState::NotRequested) => {
-                return LlmAuthIssue::Unknown(
-                    "服务端说没有 LLM 令牌，但本地手上已有 key（状态不一致）。建议重新登录".into(),
-                )
+                return LlmAuthIssue::Unknown {
+                    why: "服务端说没有 LLM 令牌，但本地手上已有 key（状态不一致）。建议重新登录"
+                        .into(),
+                }
             }
-            Err(e) => return LlmAuthIssue::Unknown(format!("读令牌状态失败：{e}")),
+            Err(e) => {
+                return LlmAuthIssue::Unknown {
+                    why: format!("读令牌状态失败：{e}"),
+                }
+            }
         };
 
         if status.revoked {
@@ -1105,6 +1083,20 @@ impl legion_core::domain::account::AccountSource for DgcAccount {
             monthly_quota: None,
             device_count: None,
         }
+    }
+
+    /// ⭐ **接线**（#621）—— 把早就写好的 [`DgcAccount::diagnose_llm_auth_401`]
+    /// 挂到 core 的契约上，让壳 / 界面能调到。
+    ///
+    /// # 为什么是 `Some(...)` 而不是 `None`
+    ///
+    /// `None` 的含义是「这个数据源不提供诊断」（`FakeAccount` 那种）。
+    /// `DgcAccount` **提供** —— 哪怕判断不出来也要回
+    /// `Some(LlmAuthIssue::Unknown { why })`：
+    /// 「我查了但没查出来」和「我没这个能力」是两件事，
+    /// 前者要写进日志让用户/我们能看到线索，后者才该静默。
+    fn diagnose_llm_auth(&self) -> Option<legion_core::domain::account::LlmAuthIssue> {
+        Some(self.diagnose_llm_auth_401())
     }
 }
 
@@ -2111,7 +2103,7 @@ mod tests {
         acc.login("me@example.com", "123456").unwrap();
         assert!(matches!(
             acc.diagnose_llm_auth_401(),
-            LlmAuthIssue::Unknown(_)
+            LlmAuthIssue::Unknown { .. }
         ));
     }
 
@@ -2184,7 +2176,7 @@ mod tests {
         acc.login("me@example.com", "123456").unwrap();
 
         let issue = acc.diagnose_llm_auth_401();
-        assert!(matches!(issue, LlmAuthIssue::Unknown(_)), "实际：{issue:?}");
+        assert!(matches!(issue, LlmAuthIssue::Unknown { .. }), "实际：{issue:?}");
         assert!(
             issue.to_string().contains("重新登录"),
             "要给出可执行动作：{issue}"

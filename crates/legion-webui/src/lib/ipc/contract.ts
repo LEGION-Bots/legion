@@ -16,8 +16,8 @@
  * ⚠️ **不在这里另写一份**：那份带纯函数（`quotaLevel` / `forAgent`），
  * 而三态判定只有一处。这里只为了让契约读起来完整。
  */
-import type { AccountInfo } from "../account/model";
-export type { AccountInfo };
+import type { AccountInfo, LlmAuthIssue } from "../account/model";
+export type { AccountInfo, LlmAuthIssue };
 
 /**
  * ⭐ **登录相关失败的原因** —— 前端据此决定「界面怎么办」。
@@ -1775,6 +1775,31 @@ export interface Commands {
   getAccount: {
     args: Record<string, never>;
     result: { account: AccountInfo };
+  };
+  /**
+   * ⭐ **诊断一次「LLM 调用返回 401」到底是什么原因**（#621）。
+   *
+   * ## 为什么需要它
+   *
+   * New API 对「**额度耗尽**」和「**key 失效**」返回**完全相同**的
+   * 401 `Invalid token`。用户看到那句话会去重新登录 ——
+   * 而 dgc 的 key **永不更换**，登录拿回同一把，还是 401 ⇒ **死循环**。
+   *
+   * ⚠️ **判据：见 401 不要重取 key，先问清原因。**
+   *
+   * ## 什么时候调
+   *
+   * 只在**已经怀疑出问题**时调（用户点「诊断」/ 一次调用失败后）。
+   * 它会打 1~2 个网络请求（`/v1/billing/balance` → 条件性 `/v1/llm/status`）。
+   *
+   * ## 返回 `null` 的含义
+   *
+   * 「**当前数据源不提供诊断**」（dev 的 `FakeAccount`），
+   * 不是「没问题」。两者别混。
+   */
+  diagnoseLlmAuth: {
+    args: Record<string, never>;
+    result: LlmAuthIssue | null;
   };
   // ═══════════ 登录（issue #486 / #552）═══════════
   //

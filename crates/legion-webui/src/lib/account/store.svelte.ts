@@ -23,7 +23,7 @@
  */
 
 import { ipc } from "$lib/ipc";
-import { SIGNED_OUT, type AccountInfo } from "./model";
+import { SIGNED_OUT, type AccountInfo, type LlmAuthIssue } from "./model";
 
 function createAccountStore() {
   let info = $state<AccountInfo>(SIGNED_OUT);
@@ -44,6 +44,22 @@ function createAccountStore() {
    * ⚠️ 只在**成功**时更新。失败时保留，正是因为那个旧值还需要被标注时间。
    */
   let loadedAt = $state<number | null>(null);
+
+  /**
+   * 上一次 LLM 401 诊断的结论（#621）。
+   *
+   * `null` 有两个来源，别混：
+   *   · 还没诊断过
+   *   · 诊断过，但当前数据源**不提供**诊断（`FakeAccount`）
+   *
+   * ⚠️ 所以界面必须用 `diagnosed` 区分，不能拿 `diagnosis === null` 当「没问题」。
+   */
+  let diagnosis = $state<LlmAuthIssue | null>(null);
+  /** 有没有真的发起过一次诊断（区分「没查」和「查了说不知道」） */
+  let diagnosed = $state(false);
+  let diagnosing = $state(false);
+  /** 诊断这个动作本身失败了（网络断了之类）—— 跟 `diagnosis.unknown` 不是一回事 */
+  let diagnoseError = $state<string | null>(null);
 
   return {
     get info() {
@@ -82,6 +98,53 @@ function createAccountStore() {
         error = e instanceof Error ? e.message : String(e);
       } finally {
         loading = false;
+      }
+    },
+
+    /** 上次诊断结论（`null` = 没诊断过，或数据源不支持 —— 看 `diagnosed`） */
+    get diagnosis() {
+      return diagnosis;
+    },
+    get diagnosed() {
+      return diagnosed;
+    },
+    get diagnosing() {
+      return diagnosing;
+    },
+    get diagnoseError() {
+      return diagnoseError;
+    },
+
+    /**
+     * ⭐ **诊断一次「LLM 调用返回 401」到底是什么原因**（#621）。
+     *
+     * ## 判据：见 401 不要重取 key
+     *
+     * New API 对「额度耗尽」和「key 失效」返回**完全相同**的 401。
+     * 见 401 就重新登录 ⇒ dgc 的 key 永不更换 ⇒ 拿回同一把 ⇒ 还是 401
+     * ⇒ **死循环**。所以先诊断，再决定做什么。
+     *
+     * ## ⚠️ 它会打 1~2 个网络请求
+     *
+     * 只在「已经怀疑出问题」时调（用户点按钮）。**不要**挂在 onMount
+     * 或每次进设置页时调 —— 那是给正常路径加延迟。
+     *
+     * 因此结论**不缓存**（跟 `load()` 的 15 秒缓存正相反）：
+     * 用户点诊断就是要此刻的答案，缓存一个旧的「余额不足」反而误导。
+     */
+    async diagnose(): Promise<void> {
+      if (diagnosing) return;
+      diagnosing = true;
+      diagnoseError = null;
+      try {
+        diagnosis = await ipc.call("diagnoseLlmAuth", {});
+        diagnosed = true;
+      } catch (e) {
+        // ⚠️ 诊断这个动作失败 ≠ 诊断出「Unknown」。
+        //    前者是「问都问不到」，后者是「问了但判不出来」。
+        diagnoseError = e instanceof Error ? e.message : String(e);
+      } finally {
+        diagnosing = false;
       }
     },
 
