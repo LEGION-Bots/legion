@@ -43,13 +43,43 @@ const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 /// | `Ok(Some(a))` | 拉到了 | 用 `a.default_model()` 填路由表 |
 /// | `Ok(None)` | **没登录** | 静默 —— 这是合法状态，不是错误 |
 /// | `Err(e)` | 登录了但拉失败 | 打日志，说清原因 |
-pub fn fetch(_data_root: &Path) -> Result<Option<AvailableModels>, String> {
+pub fn fetch(data_root: &Path) -> Result<Option<AvailableModels>, String> {
     use legion_ides::dgc_account::DgcAccount;
 
     // ⚠️ `from_env()` 失败 = 这个包压根没配 DGC_BASE_URL（构建配置缺失）。
     //    那不是「用户该修」的事，但也不该让启动挂掉 —— 当成「拉不到」报出来。
+    //
+    // ⚠️ 注意这跟「没登录」是**两件不同的事**，返回也不同：
+    //
+    // | 情况 | 返回 | 为什么 |
+    // |---|---|---|
+    // | 没有 DGC_BASE_URL | `Err` | 包打错了，是**我们的问题** |
+    // | 有 base_url 但没登录 | `Ok(None)` | 合法状态，静默 |
+    //
+    // 把它俩糊在一起会让首次安装的用户在日志里看到一堆失败。
     let dgc = DgcAccount::from_env().map_err(|e| format!("构造 DgcAccount 失败：{e}"))?;
+    fetch_with(&dgc, data_root)
+}
 
+/// 跟 [`fetch`] 一样，但**账户由调用方给**。
+///
+/// ## ⚠️ 为什么要拆出这一层
+///
+/// 原来只有一个 `fetch()`，测试里直接调它 —— 那就**绑死在测试机的环境上**了：
+///
+/// | 这台机器 | `from_env()` | 结果 |
+/// |---|---|---|
+/// | 配了 `DGC_BASE_URL`、没登录 | Ok | `Ok(None)` ⇒ 断言通过 |
+/// | **没配**（CI、干净的开发机） | Err | `Err(...)` ⇒ **断言红** |
+///
+/// 我第一版就是这么写的，CI 立刻挂了 —— 典型的「拿我这边的现状当系统的实际」。
+///
+/// ⇒ 拆出这一层，测试用 `DgcAccount::with_transport()` 造一个受控账户，
+/// 跟环境彻底解耦。
+pub fn fetch_with(
+    dgc: &legion_ides::dgc_account::DgcAccount,
+    _data_root: &Path,
+) -> Result<Option<AvailableModels>, String> {
     // ⚠️ **没登录就静默返回 None**，不发请求。
     //    发的话会是一个注定失败的请求，而日志里那条失败会让
     //    「没登录」和「服务挂了」看起来一样。
@@ -120,32 +150,80 @@ pub fn refresh(data_root: &Path) -> Result<Option<AvailableModels>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use legion_ides::dgc_account::DgcAccount;
+    use std::sync::Arc;
 
-    /// ⚠️ 没登录时**不发请求**（返回 None，而不是 Err）。
+    /// 一个**保证不存在**的 session 路径。
     ///
-    /// 这条守的是「没登录」和「服务挂了」不能糊在一起 ——
-    /// 糊了的话首次安装的用户会在日志里看到一堆失败，以为是我们坏了。
+    /// ⚠️ 不引 `tempfile` —— 这个 crate 没有 dev-dependencies，
+    /// 为一条测试拉一个包不划算。目录不存在 ⇒ `load_session()` 必失败
+    /// ⇒ `is_signed_in()` = false，这就够了。
+    fn 不存在的_session() -> std::path::PathBuf {
+        std::env::temp_dir()
+            .join(format!("legion-model-refresh-test-{}", std::process::id()))
+            .join("session.toml")
+    }
+
+    /// 造一个**没登录**的账户（session 文件不存在）。
     ///
-    /// 用假地址：真发了请求也连不上，所以「没有网络活动」这件事
-    /// 只能靠「返回得快 + 是 Ok(None) 而不是 Err」间接体现。
-    /// （登录态是读 session 文件决定的，测试机通常没登录 ⇒ 走这条）
-    #[test]
-    fn 没登录时不报错也不发请求() {
-        // ⚠️ 这个测试只在「本机没登录」时真的验到东西。
-        //    登录着的开发者跑它会走另一条路 —— 所以断言只写在
-        //    「没登录分支」成立时的行为上，不做全局断言。
-        if legion_ides::dgc_account::DgcAccount::from_env()
-            .map(|d| d.is_signed_in())
-            .unwrap_or(false)
-        {
-            return; // 登录着，跳过（这条测试的前提不成立）
+    /// ⚠️ 用 `with_transport` 而不是 `from_env()` —— 后者绑死环境变量，
+    /// 在没配 `DGC_BASE_URL` 的机器（CI 就是）上直接 Err。
+    /// 我第一版就踩了这个，CI 红给我看。
+    fn 未登录的账户() -> DgcAccount {
+        struct NeverUsed;
+        impl legion_ides::dgc_account::DgcTransport for NeverUsed {
+            fn call(
+                &self,
+                _req: legion_ides::dgc_account::DgcRequest,
+            ) -> Result<legion_ides::dgc_account::DgcResponse, legion_ides::dgc_account::DgcError>
+            {
+                // ⚠️ 走到这里说明**发了请求** —— 那正是这条测试要防的
+                panic!("未登录时不该发任何网络请求");
+            }
         }
+        DgcAccount::with_transport(
+            "http://dgc.invalid",
+            Arc::new(NeverUsed) as Arc<dyn legion_ides::dgc_account::DgcTransport>,
+            不存在的_session(),
+        )
+    }
 
-        let dir = std::env::temp_dir();
-        let r = fetch(&dir);
+    /// ⭐ **没登录 = 合法状态**（`Ok(None)`），不是错误，也**不发请求**。
+    ///
+    /// 判据两半，缺一不可：
+    /// - 返回 `Ok(None)` 而不是 `Err` ⇒ 首次安装的用户日志里不会一堆失败
+    /// - **真的没发请求**（上面的 transport 会 panic）⇒ 不做注定失败的尝试
+    #[test]
+    fn 没登录时返回_none_并且不发请求() {
+        let acc = 未登录的账户();
+        assert!(!acc.is_signed_in(), "前提：构造出来就是未登录");
+
+        let r = fetch_with(&acc, &std::env::temp_dir());
         assert!(
             matches!(r, Ok(None)),
             "没登录必须是 Ok(None)（合法状态），实际：{r:?}"
+        );
+    }
+
+    /// ⚠️ **没配 base_url 是另一件事**，必须报错（那是包打错了）。
+    ///
+    /// 这条不能跟上面糊在一起：糊了的话，包打错了的现象会是「静默没模型」，
+    /// 而没人会想到去查构建配置。
+    #[test]
+    fn 没配_base_url_时报错_不静默() {
+        // 这个测试**故意**依赖 `from_env()`：它验的就是 from_env 失败时的行为。
+        // ⚠️ 只在没配 DGC_BASE_URL 的环境里有效 —— 配了的话跳过（前提不成立）。
+        if std::env::var("DGC_BASE_URL").map(|v| !v.trim().is_empty()).unwrap_or(false) {
+            return;
+        }
+        let r = fetch(&std::env::temp_dir());
+        assert!(
+            r.is_err(),
+            "没有 DGC_BASE_URL 必须报错（这是构建配置缺失），实际：{r:?}"
+        );
+        assert!(
+            r.unwrap_err().contains("DGC_BASE_URL"),
+            "报错要说清缺的是什么"
         );
     }
 }
