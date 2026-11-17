@@ -148,8 +148,14 @@
   /** 当前会话（`agent` 可能为 null —— profiles 目录可以是空的） */
   const view = $derived(wb.view);
 
-  /** 设置面板落在哪一节 */
-  let settingsSection = $state<"account" | "appearance" | "tools" | "partners">("appearance");
+  /**
+   * 设置面板落在哪一节。
+   *
+   * ⚠️ 默认 `account`（2026-11-17 反转过一次）：
+   *    余额 / 额度是最常看的东西，而「改界面」是低频动作。
+   *    历史备注：2026-10-18 曾经反过来（默认 appearance），别按老印象改回去。
+   */
+  let settingsSection = $state<"account" | "appearance" | "tools" | "partners">("account");
 
   /** toast（给 `wireEvents` 的 `say` 用 —— 工作台代用户说话时提示） */
   let toast = $state("");
@@ -370,7 +376,7 @@
      人的动作
      ══════════════════════════════════════════ */
 
-  function openSettings(section: typeof settingsSection = "appearance") {
+  function openSettings(section: typeof settingsSection = "account") {
     settingsSection = section;
     shell.selectNav("settings");
   }
