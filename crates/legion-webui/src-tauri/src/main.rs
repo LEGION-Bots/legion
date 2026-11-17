@@ -2289,8 +2289,18 @@ fn main() {
                     //    登录成功后 `auth_cmds::after_auth_state_changed` 会再刷一次。
                     {
                         let data_root = data_root_for_models;
+                        // ⭐ 拉完要**通知前端**（2026-11-17）——
+                        //    不然「启动时后台拉到了」跟前端一点关系都没有，
+                        //    用户点开模型菜单还是要再拉一遍。
+                        //
+                        // ⚠️ AppHandle 是 Clone + Send ⇒ 可以 move 进线程。
+                        let handle = app.handle().clone();
                         std::thread::spawn(move || match model_refresh::refresh(&data_root) {
-                            Ok(_) => {}
+                            Ok(_) => change_events::emit_domain_changed(
+                                &handle,
+                                "models",
+                                change_events::ChangedBy::System,
+                            ),
                             Err(e) => eprintln!("[models] ⚠️ 拉商品清单失败：{e}"),
                         });
                     }

@@ -59,6 +59,7 @@
  */
 import { ipc, type UnlistenFn } from "$lib/ipc";
 import { todoStore } from "$lib/todo/store.svelte";
+import { modelsStore } from "$lib/models/store.svelte";
 
 /**
  * 哪个域变了 ⇒ 谁来刷新。
@@ -66,9 +67,30 @@ import { todoStore } from "$lib/todo/store.svelte";
  * ⚠️ **只在实现里写一次**，别在每个组件里各订阅一遍
  * （那样加一个模块要改 N 处，而且必然会漏）。
  */
-const HANDLERS: Record<string, () => void> = {
+// ⚠️ 导出是为了能**单测**「这个域登记了没」—— 那是加新模块时最容易漏的一步
+//    （漏了的现象是「事件发出来了，界面永远不刷新」，只有真环境才看得见）。
+export const DOMAIN_HANDLERS: Record<string, () => void> = {
   todo: () => {
     void todoStore.refresh();
+  },
+  /**
+   * ⭐ 模型清单变了（#612 / 2026-11-17）。
+   *
+   * ## 什么时候会发
+   *
+   * | 时机 | 为什么 |
+   * |---|---|
+   * | 登录成功、`model_refresh::refresh()` 拉完 | 清单有了，界面该知道 |
+   * | 登出 | 那份清单属于上一个账号了，要清空 |
+   * | 启动时后台拉到 | 不然要等用户点开菜单才看得到 |
+   *
+   * ## ⚠️ `load(false)` = **读缓存**，不是重新拉网络
+   *
+   * Rust 侧在发事件**之前**已经把清单写进落盘缓存了（顺序不能反）。
+   * 所以这里读一次是几毫秒的事 —— 用户看不到任何等待。
+   */
+  models: () => {
+    void modelsStore.load();
   },
 };
 
@@ -110,5 +132,5 @@ export function makeDomainDispatcher(
  * @returns 取消订阅的句柄（`onMount` 的清理函数里调）
  */
 export function wireDomainChanges(): Promise<UnlistenFn> {
-  return ipc.listen("domain:changed", makeDomainDispatcher(HANDLERS));
+  return ipc.listen("domain:changed", makeDomainDispatcher(DOMAIN_HANDLERS));
 }

@@ -2449,13 +2449,18 @@ export interface Commands {
   /**
    * ⭐ **平台现在卖哪些模型**（#612 的 Rust 侧 / #619 的前端）。
    *
-   * ## ⚠️ 它会**打网络**（15 秒超时）
+   * ## ⚠️ 它**默认不打网络**（2026-11-17 改）
    *
-   * ⇒ 别在启动路径上调，也别在渲染里同步等。本仓库的做法是
-   * `lib/models/store.svelte.ts` 里**懒加载**：用户第一次点开选择器才拉。
+   * Rust 侧先读落盘缓存（`available-models.json`），只有「确实没有」才拉一次。
+   * 所以它可以**在启动时就调** —— 那正是「点开菜单立刻有数据」的前提。
+   *
+   * ## ⚠️ `force: true` 才真的打网络（15s 超时）
+   *
+   * 用在两处：用户点「刷新」、以及缓存坏了要重拉。
+   * 别在渲染里调它 —— 那会变成「打开菜单等 15 秒」。
    */
   listModels: {
-    args: Record<string, never>;
+    args: { force?: boolean };
     result: ModelChoices;
   };
 
@@ -2785,8 +2790,23 @@ export type DomainChangedEvent = {
   by: "user" | "agent" | "system";
 };
 
-/** 有「数据变更 → 界面刷新」需求的平台模块。加新模块就在这儿加一项。 */
-export type PlatformDomain = "todo";
+/**
+ * 有「数据变更 → 界面刷新」需求的平台模块。加新模块就在这儿加一项。
+ *
+ * ## ⚠️ 加一项之后**必须**同步做两件事（漏了任何一件都不报错，只是永远不触发）
+ *
+ * 1. `lib/platform/change-wire.ts` 的 `DOMAIN_HANDLERS` 里登记刷新器
+ * 2. Rust 侧改完数据时调 `change_events::emit_domain_changed(app, "<域>", ...)`
+ *
+ * 判据：这条通道**不接就是静默失效** —— 事件发出来了，界面永远不动
+ * （`2288c0a` 就把接线删掉过将近一周，所有闸门都是绿的）。
+ *
+ * | 域 | 什么时候发 |
+ * |---|---|
+ * | `todo` | agent 通过 tool 改了待办 |
+ * | `models` | 登录/登出/启动后台拉到 —— 平台模型清单变了（#612 / 2026-11-17）|
+ */
+export type PlatformDomain = "todo" | "models";
 
 /**
  * 快捷键配置的形状：`命令 id → 组合串 / null`。
@@ -2936,6 +2956,25 @@ export type ModelChoices = {
    * 而真正的原因可能是「没登录」。
    */
   unavailableReason: string | null;
+  /**
+   * ⭐ 这份清单是**什么时候拉的**（epoch 秒）；`null` = 就是这次请求刚拉的。
+   *
+   * ## ⚠️ 为什么界面需要知道
+   *
+   * 清单走缓存（`list_models` 不强制刷时读 `available-models.json`）——
+   * 不显示时间的话，用户会对着**一份三天前的清单**当实时的用。
+   */
+  cachedAt: number | null;
+  /**
+   * ⭐ 这份缓存**可能过时了**（超过 TTL）。
+   *
+   * ⚠️ **由 Rust 算，前端别自己算** —— TTL 是 Rust 的常量，
+   * 前端再写一个同样的数字 = 同一份判据两处维护，迟早漂（一处改了另一处不知道）。
+   *
+   * ⚠️ 它只影响**展示**（提示「可能过时，点刷新」），不影响能不能用 ——
+   * 过期的清单比「什么都没有」有用（离线场景的唯一来源）。
+   */
+  stale: boolean;
 };
 
 /** `set_agent_model` 的返回。 */

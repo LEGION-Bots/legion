@@ -75,6 +75,8 @@ const READY_CHOICES: ModelChoices = {
   defaultModel: "deepseek-flash",
   empty: false,
   unavailableReason: null,
+  cachedAt: null,
+  stale: false,
 };
 
 /**
@@ -87,11 +89,30 @@ const READY_CHOICES: ModelChoices = {
  * | `offline` | 拉不到（没登录 / 网络）|
  * | `noreason` | 空的、但后端没说为什么（用来验「别编原因」）|
  */
-function fixture(): ModelChoices {
+function fixture(signedIn = true): ModelChoices {
   const mode =
     typeof globalThis.location !== "undefined"
       ? new URLSearchParams(globalThis.location.search).get("models")
       : null;
+
+  // ⚠️⚠️ **未登录就拿不到清单** —— 跟真实现（`list_models` 先判 `is_signed_in`）一致。
+  //
+  // 不这么做的话，快通道里「启动时已经有清单」和「登录后才有清单」**看不出区别**，
+  // 那「登录 → 事件 → 清单刷出来」这条链路就永远验不到。
+  //
+  // ⚠️ 例外：`?models=offline` 之类显式指定**故障场景**时照旧返回 ——
+  //    那些场景本身就是「后端给了原因」，不受登录态影响。
+  if (!signedIn && mode === null) {
+    return {
+      models: [],
+      defaultModel: null,
+      empty: false,
+      // i18n-exempt: mock 夹具，模拟 Rust 侧 `list_models` 给的字符串
+      unavailableReason: "还没登录 —— 模型清单要登录后才能拿到。登录后会自动刷新。",
+      cachedAt: null,
+      stale: false,
+    };
+  }
 
   switch (mode) {
     case "empty":
@@ -100,6 +121,8 @@ function fixture(): ModelChoices {
         defaultModel: null,
         empty: true,
         unavailableReason: null,
+        cachedAt: null,
+        stale: false,
       };
     case "offline":
       return {
@@ -109,6 +132,8 @@ function fixture(): ModelChoices {
         // i18n-exempt: mock 的夹具（模拟后端给的字符串）。真实现的
         //   `unavailableReason` 来自 Rust（`model_cmds`），前端只是转发 —— 外部串不进消息表。
         unavailableReason: "没登录 —— 登录后才有可选模型",
+        cachedAt: null,
+        stale: false,
       };
     case "noreason":
       return {
@@ -116,9 +141,28 @@ function fixture(): ModelChoices {
         defaultModel: null,
         empty: false,
         unavailableReason: null,
+        cachedAt: null,
+        stale: false,
       };
     default:
-      return { ...READY_CHOICES, models: READY_CHOICES.models.map((m) => ({ ...m })) };
+      // ⭐ `?models=stale` —— 模拟「缓存超过 TTL」：数据可用，但界面该提示可能过时
+      //
+      // ⚠️ 用户点过「刷新」之后就该变新鲜 —— 否则快通道里那个按钮点了没反应。
+      if (mode === "stale" && !forcedRefresh) {
+        return {
+          ...READY_CHOICES,
+          models: READY_CHOICES.models.map((m) => ({ ...m })),
+          cachedAt: Math.floor(Date.now() / 1000) - 3 * 24 * 60 * 60,
+          stale: true,
+        };
+      }
+      // ⭐ `?models=cached` —— 模拟「命中缓存」：数据可用且新鲜
+      return {
+        ...READY_CHOICES,
+        models: READY_CHOICES.models.map((m) => ({ ...m })),
+        cachedAt: Math.floor(Date.now() / 1000) - 90,
+        stale: false,
+      };
   }
 }
 
@@ -130,6 +174,14 @@ function fixture(): ModelChoices {
  *    （同 `authLogin` 之后 `authState` 必须能读到「已登录」的判据）。
  */
 let prefs: Record<string, MockPrefs> = initialPrefs();
+
+/**
+ * 用户点过「刷新清单」没（`?models=stale` 场景用）。
+ *
+ * ⚠️ 不模拟这件事的话，快通道里点「刷新」**什么都不会变** ——
+ * 那就验不出「刷新之后提示消失了」这条。
+ */
+let forcedRefresh = false;
 
 /**
  * 初始状态 —— 刻意为让**两种态都在屏幕上出现一次**：
@@ -155,11 +207,20 @@ function initialPrefs(): Record<string, MockPrefs> {
 /** 重置（单测 / 换场景时用） */
 export function resetModelsMock(): void {
   prefs = initialPrefs();
+  forcedRefresh = false;
 }
 
-/** 拉清单 */
-export function listModels(): ModelChoices {
-  return fixture();
+/**
+ * 读清单。
+ *
+ * @param force `true` = 用户点了「刷新清单」—— 快通道里把「过期」变成「新鲜」，
+ *              让「刷新之后提示消失」这条能被验到。
+ *
+ * ⚠️ 真实现里 `force` 是**真的重打网络**；mock 里没有网络，只能模拟结果。
+ */
+export function listModels(force = false, signedIn = true): ModelChoices {
+  if (force) forcedRefresh = true;
+  return fixture(signedIn);
 }
 
 /**

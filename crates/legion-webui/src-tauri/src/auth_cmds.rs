@@ -259,7 +259,7 @@ fn after_auth_state_changed() {
 /// 要打网络。同步做的话，用户点「登录」之后要**多等**一个网络往返
 /// （离线时最坏等满超时）—— 而登录本身已经 2-5 秒了。
 /// 界面该在登录成功那一刻就切过去。
-fn refresh_models_after_auth(signed_in: bool) {
+fn refresh_models_after_auth(app: Option<tauri::AppHandle>, signed_in: bool) {
     std::thread::spawn(move || {
         let data_root = legion_core::Roots::detect().data().to_path_buf();
 
@@ -311,13 +311,42 @@ fn refresh_models_after_auth(signed_in: bool) {
                     eprintln!("[models] 登出 ⇒ 平台默认模型已清空");
                 }
             }
+            // ⚠️ **落盘缓存也要删** —— 那份清单是「这个账户能买什么」，
+            //    登出之后它不再是事实。留着会让界面继续展示前一个账户的商品。
+            if let Err(e) = crate::model_refresh::clear_cached(&data_root) {
+                eprintln!("[models] ⚠️ 登出时删缓存失败：{e}");
+            }
+            // 通知界面清空（**登出也要通知** —— 不然菜单还挂着上一个账号的清单）
+            notify_models_changed(app.as_ref());
             return;
         }
         match crate::model_refresh::refresh(&data_root) {
-            Ok(_) => {}
+            // ⭐⭐ **登录后通知前端**（这才是「登录就把选择器刷好」的关键一步）
+            //
+            // 以前 `refresh()` 拉完就完了：路由表填好了、缓存也有了，
+            // **但界面一个字都不知道** —— 用户还得点开菜单、再触发一次拉取。
+            //
+            // 现在：拉到 → 写缓存 → **emit** → 前端 store 收到就重新读（读缓存，很快）。
+            Ok(_) => notify_models_changed(app.as_ref()),
             Err(e) => eprintln!("[models] ⚠️ 登录后刷新商品清单失败：{e}"),
         }
     });
+}
+
+/// 模型清单这个域的名字（跟前端 `PlatformDomain` 里那一项**必须一致**）。
+const DOMAIN_MODELS: &str = "models";
+
+/// 告诉前端「模型清单变了」。
+///
+/// ⚠️ `None` = **没有 AppHandle**（只在测试里出现）⇒ 静默跳过。
+/// 那**不是**「不要通知」的开关 —— 生产路径一定传 `Some`。
+fn notify_models_changed(app: Option<&tauri::AppHandle>) {
+    let Some(app) = app else { return };
+    crate::change_events::emit_domain_changed(
+        app,
+        DOMAIN_MODELS,
+        crate::change_events::ChangedBy::System,
+    );
 }
 
 /// 把同步 `ureq` 挪到线程池 —— **缩在一处**，免得四条命令各写一遍。
@@ -409,7 +438,23 @@ pub async fn auth_request_code(channel: String, target: String) -> AuthResult {
 /// ⚠️ 成功后必须 [`invalidate_cache`] —— 账户信息有缓存，
 /// 不清的话侧栏会继续显示「未登录」的旧值，用户以为没登进去。
 #[tauri::command]
-pub async fn auth_login(identifier: String, code: String) -> AuthResult {
+pub async fn auth_login(app: tauri::AppHandle, identifier: String, code: String) -> AuthResult {
+    auth_login_inner(Some(app), identifier, code).await
+}
+
+/// [`auth_login`] 的内部实现。
+///
+/// ## ⚠️ 为什么 `app` 是 `Option`
+///
+/// 命令层一定有 `AppHandle`；而**测试造不出来**（那要跑起整个 Tauri 应用）。
+/// 传 `None` ⇒ 业务逻辑照跑，只是不发「模型清单变了」那条事件。
+///
+/// 判据：**「通知前端」这一步不该让登录流程变得不可测。**
+async fn auth_login_inner(
+    app: Option<tauri::AppHandle>,
+    identifier: String,
+    code: String,
+) -> AuthResult {
     blocking(move || {
         let dgc = match DgcAccount::from_env() {
             Ok(d) => d,
@@ -418,7 +463,7 @@ pub async fn auth_login(identifier: String, code: String) -> AuthResult {
         match dgc.login(&identifier, &code) {
             Ok(()) => {
                 after_auth_state_changed();
-                refresh_models_after_auth(true);
+                refresh_models_after_auth(app, true);
                 ok()
             }
             // ⚠️ 这里的 401 是「验证码错」——上下文是唯一能分辨它的东西
@@ -436,7 +481,12 @@ pub async fn auth_login(identifier: String, code: String) -> AuthResult {
 /// 比留一把「不知道自己还活着的钥匙」安全。
 /// ⇒ 前端拿到 `ok:false` 时**不要**把界面切成「已退出」（契约里也写了）。
 #[tauri::command]
-pub async fn auth_logout() -> AuthResult {
+pub async fn auth_logout(app: tauri::AppHandle) -> AuthResult {
+    auth_logout_inner(Some(app)).await
+}
+
+/// [`auth_logout`] 的内部实现（`app` 为 `Option` 的理由同 `auth_login_inner`）。
+async fn auth_logout_inner(app: Option<tauri::AppHandle>) -> AuthResult {
     blocking(move || {
         let dgc = match DgcAccount::from_env() {
             Ok(d) => d,
@@ -445,7 +495,7 @@ pub async fn auth_logout() -> AuthResult {
         match dgc.logout() {
             Ok(()) => {
                 after_auth_state_changed();
-                refresh_models_after_auth(false);
+                refresh_models_after_auth(app, false);
                 ok()
             }
             Err(e) => failure(Context::Logout, e),
@@ -566,7 +616,11 @@ mod tests {
         //
         // 这一段是真机回归守护 —— 契约表里没有「登录接口 401 是验证码错」这条，
         // 只有真服务会把它暴露出来（见 `登录接口的_401_是验证码错不是登录态失效`）。
-        let wrong = tauri::async_runtime::block_on(auth_login(identifier.clone(), "000000".into()));
+        let wrong = tauri::async_runtime::block_on(auth_login_inner(
+            None,
+            identifier.clone(),
+            "000000".into(),
+        ));
         match &wrong {
             AuthResult::Fail(f) => assert_eq!(
                 f.reason,
@@ -606,7 +660,7 @@ mod tests {
         }
 
         // ② 登录
-        let r = tauri::async_runtime::block_on(auth_login(identifier.clone(), code));
+        let r = tauri::async_runtime::block_on(auth_login_inner(None, identifier.clone(), code));
         assert!(matches!(r, AuthResult::Ok(_)), "登录失败：{r:?}");
 
         // ③ 读回登录态（走的是「读文件」那条路，不是内存）
@@ -625,7 +679,7 @@ mod tests {
         );
 
         // ⑤ 登出 ⇒ 文件被删、状态回落
-        let r = tauri::async_runtime::block_on(auth_logout());
+        let r = tauri::async_runtime::block_on(auth_logout_inner(None));
         assert!(matches!(r, AuthResult::Ok(_)), "登出失败：{r:?}");
         assert!(!auth_state().signed_in, "登出后 authState 还说已登录");
         assert!(!session_path.exists(), "登出后 session 文件还在");

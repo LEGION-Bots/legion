@@ -85,6 +85,28 @@ pub struct ModelChoices {
     ///
     /// ⚠️ 有这个就该显示出来 —— 否则用户看到空下拉框会以为是我们坏了。
     pub unavailable_reason: Option<String>,
+    /// ⭐ 这份清单是**什么时候拉的**（epoch 秒）；`null` = 刚刚拉的（就是这次请求的结果）。
+    ///
+    /// ## ⚠️ 为什么必须让界面知道
+    ///
+    /// 清单现在走缓存（`list_models` 不强制刷时读 `available-models.json`）。
+    /// 如果界面不显示时间，用户会对着**一份三天前的清单**以为是实时的，
+    /// 选了一个服务端已经下架的模型，然后收到一个看不懂的 404
+    /// （同 `model_catalog` 模块头那条判据：**过期不删，但必须标出来**）。
+    pub cached_at: Option<u64>,
+    /// ⭐ 这份缓存**可能过时了**（超过 TTL）。
+    ///
+    /// ## ⚠️ 为什么是 Rust 算、不是前端算
+    ///
+    /// TTL 是 Rust 的常量（`model_refresh::TTL_SECS`）。前端再写一个同样的数字
+    /// = 同一份判据两处维护，迟早漂（一处改了另一处不知道）。
+    ///
+    /// ## ⚠️ 它只影响**展示**，不影响能不能用
+    ///
+    /// 过期的清单比「什么都没有」有用得多（离线场景的唯一来源）——
+    /// 但**必须标出来**：服务端下架了模型而客户端还在用，
+    /// 现象是「用户选了一个不存在的模型，报一个看不懂的 404」。
+    pub stale: bool,
 }
 
 /// ⭐ 平台现在卖哪些模型。
@@ -98,21 +120,31 @@ pub struct ModelChoices {
 /// | 登录了但 dgc 挂了 | 空 | 有（说清是网络/服务问题）|
 /// | 登录了、dgc 说还没配货 | 空且 `empty: true` | `null`（**这不是错误**）|
 ///
-/// ## ⚠️ 为什么这里**同步**拉
+/// # ⚠️⚠️ 它现在**默认不打网络**（2026-11-17 改）
 ///
-/// 它只在一个用户动作时被调（打开选择器 / 进设置页），不在启动路径上。
-/// 启动那条走 `model_refresh` 的后台线程。两处共用一个 `fetch_available`。
+/// 以前每次调用都实打实拉一轮（15s 超时）。后果是两条：
 ///
-/// ⚠️ 它会打网络（15 秒超时）。**前端必须 await**，别在渲染里同步等。
+/// 1. 用户点开模型菜单要**干等一轮网络**
+/// 2. 登录后 Rust 已经把清单拉好、默认模型也填了，**前端却还得再拉一遍**
+///
+/// ⇒ 现在先读 `model_refresh` 那份落盘缓存（`available-models.json`）。
+/// `force: true` 才强制重新拉（用户的「刷新」按钮、或缓存确实没有时）。
+///
+/// # 参数
+///
+/// - `force` —— `true` = 忽略缓存重新拉。省略 = `false`。
 #[tauri::command]
-pub fn list_models() -> ModelChoices {
+pub fn list_models(force: Option<bool>) -> ModelChoices {
     use legion_ides::dgc_account::DgcAccount;
 
+    let force = force.unwrap_or(false);
     let empty = ModelChoices {
         models: Vec::new(),
         default_model: None,
         empty: false,
         unavailable_reason: Some("还没拉过模型清单".to_string()),
+        cached_at: None,
+        stale: false,
     };
 
     let dgc = match DgcAccount::from_env() {
@@ -128,6 +160,9 @@ pub fn list_models() -> ModelChoices {
         }
     };
 
+    // ⚠️ **登录态先判，在读缓存之前**：那份缓存是「这个账户能买什么」，
+    //    登出之后它不再是事实 —— 展示它等于让用户对着一个发不出去的清单做选择。
+    //    （登出时 `clear_cached` 也会删，但「另一个进程登出」这种路径靠这条兜住。）
     if !dgc.is_signed_in() {
         return ModelChoices {
             unavailable_reason: Some(
@@ -137,6 +172,20 @@ pub fn list_models() -> ModelChoices {
         };
     }
 
+    let data_root = legion_core::Roots::detect().data().to_path_buf();
+
+    // ── ① 不强制 ⇒ 先看缓存（**这一步不打网络**）──
+    if !force {
+        match crate::model_refresh::load_cached(&data_root) {
+            Ok(Some(c)) => return to_choices_cached(&c),
+            // 没缓存（首次安装 / 刚登出删了）⇒ 往下走，老老实实拉一次
+            Ok(None) => {}
+            // ⚠️ 坏缓存**不是故障**：当成没有，重新拉
+            Err(e) => eprintln!("[models] ⚠️ 缓存坏了（{e}）⇒ 当成没有，重新拉一次"),
+        }
+    }
+
+    // ── ② 打网络（首次 / 强制刷新 / 缓存坏了）──
     let jwt = match dgc.access_token() {
         Ok(t) => t,
         Err(e) => {
@@ -152,7 +201,14 @@ pub fn list_models() -> ModelChoices {
         &jwt,
         std::time::Duration::from_secs(15),
     ) {
-        Ok(a) => to_choices(&a),
+        Ok(a) => {
+            // 拉到就写缓存 —— 跟 `model_refresh::refresh` 走**同一个**写入函数，
+            // 免得两处各写一遍、格式迟早漂。
+            if let Err(e) = crate::model_refresh::save_cached(&data_root, &a) {
+                eprintln!("[models] ⚠️ 缓存写不进去（不影响本次使用）：{e}");
+            }
+            to_choices(&a)
+        }
         Err(e) => ModelChoices {
             unavailable_reason: Some(format!("拉模型清单失败：{e}")),
             ..empty
@@ -161,12 +217,26 @@ pub fn list_models() -> ModelChoices {
 }
 
 /// `AvailableModels` → 前端形状（**只做形状转换，不改事实**）。
+///
+/// `cached_at = None` ⇒ 这是**这次请求刚拉的**。
 fn to_choices(a: &AvailableModels) -> ModelChoices {
     ModelChoices {
         models: a.models.iter().map(model_option).collect(),
         default_model: a.default_model().map(str::to_string),
         empty: a.empty,
         unavailable_reason: None,
+        cached_at: None,
+        stale: false,
+    }
+}
+
+/// 缓存那份 → 前端形状。**多带一个 `cached_at`**（界面要能显示「N 分钟前」）。
+fn to_choices_cached(c: &crate::model_refresh::CachedAvailable) -> ModelChoices {
+    let now = legion_core::model_catalog::now_secs();
+    ModelChoices {
+        cached_at: Some(c.fetched_at),
+        stale: !c.is_fresh(now),
+        ..to_choices(&c.models)
     }
 }
 

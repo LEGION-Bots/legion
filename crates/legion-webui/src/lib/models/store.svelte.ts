@@ -70,19 +70,36 @@ export function createModelsStore() {
   let inflight: Promise<void> | null = null;
 
   /**
-   * 拉清单（幂等）。
+   * 读清单。
    *
-   * @param force 忽略缓存的 `choices` 重新拉（目前只有「重试」按钮用）
+   * @param force `true` = **强制重新拉**（真打网络，15s 超时）。
+   *              省略 / `false` = 读 Rust 那份落盘缓存（**不打网络**，几毫秒）。
+   *
+   * ## ⚠️⚠️ 为什么**不再**「本地已有就跳过」
+   *
+   * 上一版有这么一行短路：`if (choices !== null && !force) return`。
+   * 那在「只在点开时读一次」的模型下没问题，但现在多了一条路径：
+   * **登录后 Rust 会主动通知前端「清单变了」**（`domain:changed` = `models`）。
+   *
+   * 有了事件，前端就必须**每次都真的去问一次** —— 否则它拿着本地旧副本，
+   * 事件的更新会被那行短路吃掉，用户还是看不到新清单。
+   *
+   * 代价：每次点开菜单多一次 IPC（读磁盘，几毫秒）。完全值。
+   *
+   * ## ⚠️ `inflight` 仍然合并并发
+   *
+   * 连点两下 / 启动时那次和事件那次撞上 ⇒ 只发一条 IPC。
+   * 判据同 `DgcAccount` 的 single-flight（#622）：**幂等读也要合并**，
+   * 否则并发时会有两次结果竞争 `choices`。
    */
   function load(force = false): Promise<void> {
     if (inflight) return inflight;
-    if (choices !== null && !force) return Promise.resolve();
 
     loading = true;
     loadError = null;
     inflight = (async () => {
       try {
-        choices = await ipc.call("listModels", {});
+        choices = await ipc.call("listModels", { force });
       } catch (e) {
         // ⚠️ **不把 choices 置空** —— 之前拉到过的清单比「什么都没有」有用
         loadError = msgOf(e);
@@ -162,6 +179,17 @@ export function createModelsStore() {
   /** 这一次的错误（拉清单 / 保存，谁最近谁说话）；空串也算「有错误」 */
   const error = $derived(saveFailed ? (saveError ?? "") : loadError);
 
+  /**
+   * 这份清单**可能过时了**（Rust 按 TTL 算好的）。
+   *
+   * ⚠️ **不在这里重算 TTL** —— 那个常量在 Rust（`model_refresh::TTL_SECS`）。
+   * 前端再写一个 24h 就是同一份判据两处维护，迟早漂。
+   */
+  const stale = $derived(choices?.stale ?? false);
+
+  /** 清单什么时候拉的（epoch 秒）；`null` = 这次刚拉的 / 还没拉过 */
+  const cachedAt = $derived(choices?.cachedAt ?? null);
+
   return {
     get choices() {
       return choices;
@@ -174,6 +202,12 @@ export function createModelsStore() {
     },
     get error() {
       return error;
+    },
+    get stale() {
+      return stale;
+    },
+    get cachedAt() {
+      return cachedAt;
     },
     get saveFailed() {
       return saveFailed;
@@ -191,3 +225,19 @@ export function createModelsStore() {
 }
 
 export type ModelsStore = ReturnType<typeof createModelsStore>;
+
+/**
+ * ⭐ **模块级单例**（同 `todoStore` 的范式）。
+ *
+ * ## ⚠️ 为什么必须是单例（不能每个组件 `createModelsStore()`）
+ *
+ * 1. **`domain:changed` 事件要能刷新到它** —— `lib/platform/change-wire.ts`
+ *    的 `HANDLERS` 是一张模块级注册表，它只能引用模块级的东西。
+ *    组件内部造的 store，事件那边够不着。
+ * 2. **登录后的清单更新要立刻反映到已经打开的菜单上** ——
+ *    多实例的话，事件只刷新其中一个，另一个还挂着旧数据。
+ *
+ * ⚠️ 上一版是每个 `ModelPicker` 自己 `createModelsStore()`。
+ *    那在「只有点开才读」的模型下能用，但**接不了推送**。
+ */
+export const modelsStore = createModelsStore();

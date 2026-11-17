@@ -59,6 +59,9 @@
   import { createMurmurStore } from "$lib/chat/murmur.svelte";
   import { turnsToChatMessages } from "$lib/chat/history";
   import { createWorkbenchStore } from "$lib/workbench/store.svelte";
+  // ⭐ 平台模块的数据变更（Rust → 前端）—— 模型清单 / todo 都靠这条推
+  import { wireDomainChanges } from "$lib/platform/change-wire";
+  import { modelsStore } from "$lib/models/store.svelte";
   import { getWorkbenchRuntimes } from "$lib/workbench/runtimes.svelte";
   import { getBus } from "$lib/events/bus.svelte";
   import { wireEvents } from "$lib/events/wire";
@@ -248,6 +251,8 @@
      ══════════════════════════════════════════ */
 
   let unwire: (() => void) | null = null;
+  /** `domain:changed` 的取消订阅句柄（见 ②.5 那段注释） */
+  let unwireChanges: (() => void) | null = null;
 
   onMount(() => {
     void (async () => {
@@ -266,6 +271,40 @@
       // ⚠️ 置顶跟扫目录是**两个独立的异步源**。放在 `loadAgents()` 之后并发出去就行 ——
       //    `orderedAgents` 是 $derived，两边谁先到都会自己重算，不用手动重排。
       void pinnedAgents.load();
+
+      // ②.5 ⭐ **平台模块的数据变更接线**（Rust → 前端）
+      //
+      // ## ⚠️⚠️ 这里原来**什么都没有**（2026-11-17 补）
+      //
+      // `wireDomainChanges()` 在 `92fa69b`（2026-10-21）引入时挂在旧 `App.svelte` 里，
+      // 而 `2288c0a`（App2 转正）把整个旧文件删了 —— **这个调用跟着一起没了**，
+      // 新 App 里没补。
+      //
+      // 后果：`domain:changed` 这条跨进程通道**从 2026-11-11 起就是断的**。
+      // 它本来要解决的是「agent 通过 tool 改了数据，用户开着的面板看不见」。
+      // todo 之所以没暴露出来，是因为 `TodoPanel` 自己在 `onMount` 里刷了一次，
+      // 而且用户很少「开着面板、同时 agent 在改」。
+      //
+      // ## ⚠️ 为什么放在 `if (!first) return` **之前**
+      //
+      // 它跟「有没有 agent」**无关**（同 #69 那条教训：旁路的东西不该被主路径的早退拦住）。
+      // 一个还没有 agent 的新用户，登录后照样需要收到「模型清单变了」。
+      //
+      // ⚠️ 必须 await —— `listen` 是异步注册的，不 await 可能丢掉最早那几条事件。
+      // i18n-exempt: 启动步骤名，只进 console 日志，不是界面文案
+      await startupStep("订阅 domain:changed", async () => {
+        unwireChanges = await wireDomainChanges();
+      });
+
+      // ②.6 ⭐ **预读模型清单**（不 await、不影响首屏）
+      //
+      // ⚠️ 这一步**不打网络** —— Rust 侧 `list_models` 默认读落盘缓存
+      // （`available-models.json`），只有「确实没有」才拉一次。
+      // ⇒ 用户点开模型菜单时数据已经在手上了，不用干等一轮网络。
+      //
+      // ⚠️ 不 await：它是「顺手把数据准备好」，不该挡住首屏可用。
+      void modelsStore.load();
+
       const first = wb.view.agent;
       if (!first) {
         console.warn("[app2] 没有扫到任何 agent —— 跳过聊天初始化");
@@ -363,6 +402,7 @@
 
   $effect(() => () => {
     unwire?.();
+    unwireChanges?.();
     murmur.disconnect();
   });
 

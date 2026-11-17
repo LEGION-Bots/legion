@@ -958,6 +958,10 @@ export const en: Messages = {
     /** Changes apply to the **next** turn, not the one already running. */
     applyNextTurn: "Applies next turn",
     saveFailed: "Couldn't save",
+    /** Menu item — forces a real network fetch. */
+    refresh: "Refresh model list",
+    /** Cache older than TTL — usable, but worth flagging. */
+    staleNote: "This list may be out of date · refresh from the menu",
     effortDefault: "Default",
     effortMinimal: "Minimal",
     effortLow: "Low",
