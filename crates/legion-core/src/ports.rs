@@ -105,6 +105,43 @@ pub trait ProfileStore {
         avatar: Option<AvatarSpec>,
     ) -> Result<AgentProfile, ProfileError>;
 
+    /// ⭐ **改这个 agent 用哪个模型 / 哪个 provider / 什么思考强度**（#612）。
+    ///
+    /// ## ⭐ 三个字段是一个整体，一次写
+    ///
+    /// | 字段 | 为什么必须和另外两个一起给 |
+    /// |---|---|
+    /// | `model` | 只给 model 不给 provider ⇒ 用平台默认 provider 的同名模型，**而不同 provider 必然重名**（`gpt-4o` 谁都有）—— 花钱的账户变了、界面上看不出来 |
+    /// | `provider` | 只给 provider 不给 model ⇒ 那个 provider 用哪个模型？没答案 |
+    /// | `effort` | 跟 model 绑定的（换模型可能换了支持档位的那一套） |
+    ///
+    /// ⇒ 拆成三个方法会造出「改了一半」的中间态，而那个中间态**是能跑起来的**
+    ///   （用一个谁也不认识的组合去请求上游）。所以一次写。
+    ///
+    /// ## 语义
+    ///
+    /// - `None` = **回到平台默认**（不是「设成一个叫 None 的值」）
+    /// - 这个人不存在 ⇒ `NotFound`
+    /// - 返回**改完重新读出来的** profile（不是把入参回显）
+    ///
+    /// ## ⚠️ 跟 `update_nickname` 完全同一个坑
+    ///
+    /// `legion.toml` 是整文件覆盖写的。必须先读 `LegionMeta`、只改这三个字段、
+    /// 原子写回 —— 否则会把 `nickname` / `personality` / `avatar` 一起清空（静默的）。
+    ///
+    /// ## ⚠️ 为什么不在这里校验「模型名存不存在」
+    ///
+    /// 存储层不该知道「平台现在卖哪些模型」（那要网络 + 登录态，
+    /// 而且随时会变）。校验归**IPC 层** —— 那里拿得到 `available-models`，
+    /// 也能把「这个模型不在清单里」说成一句用户看得懂的话。
+    fn update_model(
+        &self,
+        id: &str,
+        model: Option<String>,
+        provider: Option<String>,
+        effort: Option<crate::local_server::model_routes::ModelEffort>,
+    ) -> Result<AgentProfile, ProfileError>;
+
     /// 让一个 agent 离开（= 把它的房间整个挪走）。
     ///
     /// ## ⭐⭐ 语义：**移进回收站，不是 `rm -rf`**（2026-10-25 煊定）

@@ -1118,6 +1118,11 @@ mod file_cmds;
 /// ⭐ 快捷键配置的 IPC 转发（业务在 `legion_core::hotkeys`）。
 mod hotkey_cmds;
 mod logging_bridge;
+/// ⭐ **模型选择的 IPC**（#612）—— 输入框那两个选择器要的 `list_models` / `set_agent_model`。
+///
+/// ⚠️ 跟 `model_refresh` 分工：那个管**平台默认**，这个管**单个 agent 的选择**。
+/// 两条路都落到同一张路由表 ⇒ 「谁决定这个 agent 用哪个模型」只有一处答案。
+mod model_cmds;
 /// ⭐ **平台模型清单的刷新**（#612）—— 拿 JWT 拉 `available-models`，
 /// 把 `default_model` 填进路由表。
 ///
@@ -1804,6 +1809,9 @@ fn main() {
             get_version,
             // ⭐ 构建模式原语（issue #486 §5.2）—— 前端不许自己判 dev/release
             build_info,
+            // ⭐ 模型选择两条（#612）—— 输入框的「模型 / 思考强度」下拉框
+            model_cmds::list_models,
+            model_cmds::set_agent_model,
             // ⭐ 登录四条（issue #594 / 契约 #587）—— 发码 / 登录 / 登出 / 读登录态
             auth_cmds::auth_state,
             auth_cmds::auth_request_code,

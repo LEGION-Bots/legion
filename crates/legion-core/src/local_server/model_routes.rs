@@ -47,7 +47,16 @@ pub const REFINE_SUFFIX: &str = ":refine";
 /// ⚠️ 这个词表必须跟上游 `ReasoningEffort` 的序列化形式**逐字一致**
 /// （`ides-llm-chat` 的 `ChatConfig.reasoning_effort` 最终序列化成这些字符串）。
 /// 对不上的后果是上游 400，而报错完全看不出是我们的锅。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// ## ⚠️ serde 用 `snake_case`（#612）
+///
+/// 因为要进 `legion.toml`（`AgentProfile.effort`）—— 用户在配置文件里看到
+/// `effort = "xhigh"` 比 `"Xhigh"` 自然，也跟 `as_str()` 一致。
+/// **同一个值不该有两种拼法**：配置里一种、请求体里另一种，迟早对不上。
+///
+/// `rename_all` 之后 `Xhigh` → `"xhigh"`，跟 [`Self::as_str`] 逐字一致。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum ModelEffort {
     Minimal,
     Low,
@@ -551,10 +560,11 @@ pub fn load_from_profiles<'a>(
                         .clone()
                         .unwrap_or_else(|| table.default_provider().to_string()),
                     model: model.clone(),
-                    // ⚠️ effort 暂时不进表：`AgentProfile` 现在只有 model 一个字段。
-                    //    想配 effort 是**纯增量**（多一个字段 + 这里多一行），
-                    //    但现在没有**任何**入口能设置它 —— 先不造那个形状。
-                    effort: None,
+                    // ⭐ effort 现在也进表了（#612）—— `AgentProfile.effort` 有了。
+                    //
+                    // ⚠️ 它只影响**对话**那条路。提炼走 `REFINE_EFFORT`（硬编码 low），
+                    //    在 `resolve` 里连看都不看表的 effort —— 那是 #951 事故换来的判据。
+                    effort: p.effort,
                 },
             );
         }
@@ -861,6 +871,7 @@ mod tests {
             avatar: None,
             model: model.map(str::to_string),
             provider: provider.map(str::to_string),
+            effort: None,
         }
     }
 
@@ -949,6 +960,67 @@ mod tests {
             t.resolve("adai").unwrap().source,
             RouteSource::Default,
             "⚠️ 配置删了之后必须落回默认，不能还留着 m1"
+        );
+    }
+
+    /// ⭐ **effort 真的进了表**（#612）—— 改配置下一轮就生效。
+    ///
+    /// ⚠️ 这条守的是「搬表时忘了带 effort」这个错误：
+    ///    忘了的话，用户选了 high 但请求里**没有** `reasoning_effort`
+    ///    （`resolve` 返回 `None` ⇒ router 会把这个字段删掉），
+    ///    而现象是「选了没反应」—— 不报错、不提示。
+    #[test]
+    fn 搬表把_effort_也搬进去() {
+        let t = RouteTable::new("test-provider", "d");
+        let p = crate::AgentProfile {
+            id: "adai".into(),
+            name: "adai".into(),
+            home: std::path::PathBuf::from("/tmp/adai"),
+            nickname: None,
+            joined: None,
+            personality: None,
+            avatar: None,
+            model: Some("deepseek-flash".into()),
+            provider: Some("dgc".into()),
+            effort: Some(ModelEffort::High),
+        };
+        load_from_profiles(&t, [&p]);
+
+        let r = t.resolve("adai").unwrap();
+        assert_eq!(r.model, "deepseek-flash");
+        assert_eq!(
+            r.effort,
+            Some(ModelEffort::High),
+            "profile 里配了 high，表里必须是 high（否则请求里不会带这个字段）"
+        );
+    }
+
+    /// ⚠️ 但**提炼那条永远不看它** —— 这是 #951 事故换来的判据。
+    ///
+    /// 用户给 agent 配了 `high`，提炼必须还是 `low`。
+    /// 配 `xhigh` 也一样，配什么都不影响。
+    #[test]
+    fn 配了_effort_也不影响提炼() {
+        let t = RouteTable::new("test-provider", "d");
+        let p = crate::AgentProfile {
+            id: "adai".into(),
+            name: "adai".into(),
+            home: std::path::PathBuf::from("/tmp/adai"),
+            nickname: None,
+            joined: None,
+            personality: None,
+            avatar: None,
+            model: Some("m".into()),
+            provider: None,
+            effort: Some(ModelEffort::Xhigh),
+        };
+        load_from_profiles(&t, [&p]);
+
+        assert_eq!(t.resolve("adai").unwrap().effort, Some(ModelEffort::Xhigh));
+        assert_eq!(
+            t.resolve("adai:refine").unwrap().effort,
+            Some(ModelEffort::Low),
+            "⚠️ 提炼必须永远 low —— 主 agent 配了 xhigh 也不行（#951）"
         );
     }
 

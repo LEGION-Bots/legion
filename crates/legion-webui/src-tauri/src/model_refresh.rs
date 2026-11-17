@@ -213,7 +213,10 @@ mod tests {
     fn 没配_base_url_时报错_不静默() {
         // 这个测试**故意**依赖 `from_env()`：它验的就是 from_env 失败时的行为。
         // ⚠️ 只在没配 DGC_BASE_URL 的环境里有效 —— 配了的话跳过（前提不成立）。
-        if std::env::var("DGC_BASE_URL").map(|v| !v.trim().is_empty()).unwrap_or(false) {
+        if std::env::var("DGC_BASE_URL")
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false)
+        {
             return;
         }
         let r = fetch(&std::env::temp_dir());
