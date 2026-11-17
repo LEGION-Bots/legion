@@ -2949,15 +2949,50 @@ export type ModelOption = {
    * ⚠️ 判断「当前是哪个默认」请用 `defaultModel`，**不要遍历这个**。
    */
   isDefault: boolean;
+
+  /**
+   * ⭐⭐ **这个模型属于哪个 provider**（#625 P1，2026-11-17）。
+   *
+   * ## ⚠️⚠️ 选模型时必须把它一起传回去
+   *
+   * **唯一标识是 `(provider, model)`，不是 `model`。**
+   *
+   * 不同 provider **必然重名** —— `gpt-4o`、`deepseek-flash` 谁都有。
+   * 只按 `model` 记选择的话：用户选了「magpie 的 deepseek-flash」，
+   * 发请求时落到默认 provider ⇒ **花的钱换了账户、能力可能完全不同，
+   * 而界面上看不出来**。
+   *
+   * ⇒ `set_agent_model` 的 `provider` 参数**必须**传这个值（不再是 `null`）。
+   *
+   * ## 值是什么
+   *
+   * - `"dgc"` —— 自营池（来自 `available-models`）
+   * - 其它 —— 用户在 `providers.toml` 里自己配的 provider id（BYOK）
+   *
+   * ## ⚠️ 同名模型会同时出现多条
+   *
+   * 那是**对的**（不同 provider 各一条）。标签要能区分 ——
+   * 只显示 `display` 的话用户会看到两个一模一样的「DeepSeek V4.1 Flash」。
+   */
+  provider: string;
 };
 
 /** `list_models` 的返回。 */
 export type ModelChoices = {
   /**
-   * 可选模型，**顺序 = 服务端给的顺序**。
+   * 可选模型。
    *
-   * ⚠️ **前端不要重排** —— 那个顺序是商品排序（我们决定先给用户看什么）。
-   * 按字母排会把主推的模型排到中间去。
+   * ## 顺序（#625 P1 之后）
+   *
+   * ```text
+   * ① 自营池（dgc available-models）—— 顺序 = 服务端给的，**别重排**（那是商品排序）
+   * ② BYOK（各 provider 的 /v1/models）—— 按 providers.toml 的顺序
+   * ```
+   *
+   * ⚠️ **别按字母重排整个列表** —— 那会把主推的自营模型排到中间去。
+   * 要分组就按 `provider` 分，组内保持原序。
+   *
+   * ⚠️ 同名模型会出现多条（不同 provider），这是**对的**。
    */
   models: ModelOption[];
   /**

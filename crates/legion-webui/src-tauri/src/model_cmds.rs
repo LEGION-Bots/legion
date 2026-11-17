@@ -64,13 +64,48 @@ pub struct ModelOption {
     ///
     /// ⚠️ 判断「当前是哪个默认」请用响应里的 `defaultModel`，**不要遍历这个**。
     pub is_default: bool,
+    /// ⭐⭐ **这个模型属于哪个 provider**（#625 P1，2026-11-17）。
+    ///
+    /// ## ⚠️⚠️ 为什么必须有它
+    ///
+    /// **唯一标识是 `(provider, model)`，不是 `model`。**
+    ///
+    /// 不同 provider **必然重名** —— `gpt-4o`、`deepseek-flash` 谁都有。
+    /// 只按 `model` 记选择的话：用户选了「magpie 的 deepseek-flash」，
+    /// 发请求时落到默认 provider 上 ⇒ **花的钱换了账户、能力可能完全不同，
+    /// 而界面上看不出来**。
+    ///
+    /// 这不是理论风险：`model_catalog.rs` 的模块头注释专门警告过同一件事，
+    /// `ModelPreset.provider_id` 那个字段就是为它存在的。
+    ///
+    /// ## 值是什么
+    ///
+    /// - `"dgc"` —— 自营池（来自 `available-models`）
+    /// - 其它 —— 用户在 `providers.toml` 里自己配的 provider id（BYOK）
+    ///
+    /// ⚠️ 前端**必须**把它一起传回 `set_agent_model` 的 `provider` 参数 ——
+    /// 不传（或传 `null`）就等于「用平台默认 provider 的同名模型」。
+    pub provider: String,
 }
 
 /// `list_models` 的返回。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelChoices {
-    /// 可选模型（**顺序 = 服务端给的顺序**，前端不要重排 —— 那是商品排序）。
+    /// 可选模型。
+    ///
+    /// ## 顺序（#625 P1 之后）
+    ///
+    /// ```text
+    /// ① 自营池（dgc available-models）—— **顺序 = 服务端给的**，别重排（那是商品排序）
+    /// ② BYOK（各 provider 的 /v1/models）—— 按 providers.toml 的顺序
+    /// ```
+    ///
+    /// ⚠️ **别按字母重排整个列表** —— 那会把主推的自营模型排到中间去。
+    /// 要分组就按 `provider` 分，组内保持原序。
+    ///
+    /// ⚠️ **同名模型会出现多条**（不同 provider），这是**对的** ——
+    /// 每条自带 `provider`，标签能区分。
     pub models: Vec<ModelOption>,
     /// 平台默认模型。`null` = **还不知道**（没登录 / 拉不到）。
     ///
@@ -135,8 +170,6 @@ pub struct ModelChoices {
 /// - `force` —— `true` = 忽略缓存重新拉。省略 = `false`。
 #[tauri::command]
 pub fn list_models(force: Option<bool>) -> ModelChoices {
-    use legion_ides::dgc_account::DgcAccount;
-
     let force = force.unwrap_or(false);
     let empty = ModelChoices {
         models: Vec::new(),
@@ -146,6 +179,27 @@ pub fn list_models(force: Option<bool>) -> ModelChoices {
         cached_at: None,
         stale: false,
     };
+
+    let data_root = legion_core::Roots::detect().data().to_path_buf();
+
+    // ── 两半段**各自独立成败**，最后拼起来 ──
+    //
+    // ⚠️⚠️ 这是 #623 / #625 P1 的核心改动。
+    //
+    // 以前整个函数是「dgc 一条链」：没登录就 `return` 空清单，
+    // 于是 **BYOK 的模型根本没机会出现**（#625 的 ②：纯 BYOK 用户跑不起来）。
+    //
+    // 现在 dgc 那半段失败只影响它自己，byok 照常拼进来。
+    let dgc_part = dgc_choices(force, &data_root, empty);
+    merge_byok(dgc_part, &data_root)
+}
+
+/// ⭐ **dgc 那半段**（自营池 = 「我们卖什么」）。
+///
+/// ⚠️ 它**只负责自己**：失败就返回带 `unavailable_reason` 的空清单，
+/// **不阻断** byok 那半段（见 [`merge_byok`]）。
+fn dgc_choices(force: bool, data_root: &std::path::Path, empty: ModelChoices) -> ModelChoices {
+    use legion_ides::dgc_account::DgcAccount;
 
     let dgc = match DgcAccount::from_env() {
         Ok(d) => d,
@@ -162,21 +216,20 @@ pub fn list_models(force: Option<bool>) -> ModelChoices {
 
     // ⚠️ **登录态先判，在读缓存之前**：那份缓存是「这个账户能买什么」，
     //    登出之后它不再是事实 —— 展示它等于让用户对着一个发不出去的清单做选择。
-    //    （登出时 `clear_cached` 也会删，但「另一个进程登出」这种路径靠这条兜住。）
+    //    （登出时 `clear_cached` 也会删，但「另一个进程登出」这条路径靠这条兜住。）
     if !dgc.is_signed_in() {
         return ModelChoices {
             unavailable_reason: Some(
-                "还没登录 —— 模型清单要登录后才能拿到。登录后会自动刷新。".to_string(),
+                "还没登录 —— 自营模型要登录后才能拿到（你自己配的 BYOK 模型不受影响）。"
+                    .to_string(),
             ),
             ..empty
         };
     }
 
-    let data_root = legion_core::Roots::detect().data().to_path_buf();
-
     // ── ① 不强制 ⇒ 先看缓存（**这一步不打网络**）──
     if !force {
-        match crate::model_refresh::load_cached(&data_root) {
+        match crate::model_refresh::load_cached(data_root) {
             Ok(Some(c)) => return to_choices_cached(&c),
             // 没缓存（首次安装 / 刚登出删了）⇒ 往下走，老老实实拉一次
             Ok(None) => {}
@@ -204,7 +257,7 @@ pub fn list_models(force: Option<bool>) -> ModelChoices {
         Ok(a) => {
             // 拉到就写缓存 —— 跟 `model_refresh::refresh` 走**同一个**写入函数，
             // 免得两处各写一遍、格式迟早漂。
-            if let Err(e) = crate::model_refresh::save_cached(&data_root, &a) {
+            if let Err(e) = crate::model_refresh::save_cached(data_root, &a) {
                 eprintln!("[models] ⚠️ 缓存写不进去（不影响本次使用）：{e}");
             }
             to_choices(&a)
@@ -213,6 +266,121 @@ pub fn list_models(force: Option<bool>) -> ModelChoices {
             unavailable_reason: Some(format!("拉模型清单失败：{e}")),
             ..empty
         },
+    }
+}
+
+/// ⭐⭐ **把 byok 的模型拼进清单**（#623 / #625 P1）。
+///
+/// # ⚠️⚠️ 关键判据：**dgc 拿不到 ≠ 整个清单为空**
+///
+/// 这是 #625 的 ②：「纯 BYOK 用户零配置跑不起来」。
+/// 以前 `list_models` 只要没登录就**整个提前返回**，byok 的模型根本没机会出现。
+///
+/// 现在：dgc 那边失败只影响**它自己那段**，byok 照常出现。
+/// 纯 BYOK 用户（没登录、自己填了 provider + key）**必须能选、能发** ——
+/// 那是 BYOK 这个功能的全部意义。
+fn merge_byok(dgc_part: ModelChoices, data_root: &std::path::Path) -> ModelChoices {
+    let byok = byok_choices(data_root);
+
+    // ── 拼模型列表：**自营在前，byok 在后** ──
+    //
+    // ⚠️ 顺序不是随便定的：自营是「我们主推的商品」，该排前面；
+    //    byok 是用户自己配的，排在后面但**必须在**。
+    let mut models = dgc_part.models;
+    models.extend(byok.models);
+
+    // ── 失败原因：两边都有就拼起来；只有一边有就用那一边 ──
+    //
+    // ⚠️ 不能因为 byok 那半成功了就把 dgc 的失败**吞掉** ——
+    //    用户会看到清单少了一整段，却不知道为什么。
+    let unavailable_reason = match (dgc_part.unavailable_reason, byok.unavailable_reason) {
+        (None, None) => None,
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (Some(a), Some(b)) => Some(format!("{a}\n{b}")),
+    };
+
+    ModelChoices {
+        models,
+        // ⚠️ 默认模型**只认 dgc**（那是平台在售的默认），byok 不参与。
+        //    「按 provider 各自给默认」是另一件事（#625 P3），别在这里顺手替用户挑一个。
+        default_model: dgc_part.default_model,
+        // `empty` = **一个可选的都没有**。两边都空才算空。
+        empty: dgc_part.empty && byok.empty,
+        unavailable_reason,
+        cached_at: dgc_part.cached_at,
+        stale: dgc_part.stale,
+    }
+}
+
+/// 从 `models-cache.json` 读 byok 的模型（**不打网络**）。
+///
+/// # ⚠️ 为什么不在这里现拉
+///
+/// 那要打 N 个 provider（每个一次请求 + 超时），而 `list_models` 是**同步 IPC**。
+/// 拉取由启动时的后台线程（`fetch_all`）负责，这里只读它的产物。
+///
+/// 首次安装 / 刚配了 provider 时缓存可能是旧的 —— 那是**可接受的降级**，
+/// 比让用户点开菜单等 N × 超时好得多。
+///
+/// # ⚠️ 缓存坏了不是故障
+///
+/// 当成「没有 byok 模型」继续，把原因交给 `unavailable_reason` 说清楚。
+fn byok_choices(data_root: &std::path::Path) -> ModelChoices {
+    let empty = ModelChoices {
+        models: Vec::new(),
+        default_model: None,
+        empty: true,
+        unavailable_reason: None,
+        cached_at: None,
+        stale: false,
+    };
+
+    let cat = match legion_core::model_catalog::load_cache(data_root) {
+        Ok(Some(c)) => c,
+        // 没有缓存 = 还没拉过（首次安装 / 没配 provider）。
+        // ⚠️ **不是错误** —— 大多数用户就没有 byok provider，他们不该看到红字。
+        Ok(None) => return empty,
+        Err(e) => {
+            return ModelChoices {
+                unavailable_reason: Some(format!("读 BYOK 模型缓存失败：{e}")),
+                ..empty
+            }
+        }
+    };
+
+    if cat.models.is_empty() {
+        return empty;
+    }
+
+    let models: Vec<ModelOption> = cat
+        .models
+        .iter()
+        .map(|m| ModelOption {
+            model: m.model_id.clone(),
+            display: m.label().to_string(),
+            // ⚠️ 标准 OpenAI `/models` **不给** context / vision ——
+            //    那是「未知」，不是 0 / false（同 `AvailableModel` 的判据）。
+            context: 0,
+            vision: None,
+            is_default: false,
+            provider: m.provider_id.clone(),
+        })
+        .collect();
+
+    let now = legion_core::model_catalog::now_secs();
+    let stale = cat
+        .fetched_at
+        .map(|t| now.saturating_sub(t) > legion_core::model_catalog::TTL_SECS)
+        .unwrap_or(true);
+
+    ModelChoices {
+        models,
+        default_model: None,
+        empty: false,
+        unavailable_reason: None,
+        cached_at: cat.fetched_at,
+        stale,
     }
 }
 
@@ -248,6 +416,12 @@ fn model_option(m: &AvailableModel) -> ModelOption {
         context: m.context_window,
         vision: m.vision,
         is_default: m.is_default,
+        // ⚠️ `available-models` 是**自营池**的商品目录 ⇒ 它的 provider 恒为 dgc。
+        //
+        // 将来 dgc 侧要是给 `available-models` 加了 provider 维度（ten 在 #623 里
+        // 提过这个可能），这里就改成读那个字段 —— 那时 `AvailableModel` 会多一个
+        // `provider`，这个常量就该删掉。
+        provider: legion_core::local_server::llm_router::DEFAULT_PROVIDER_ID.to_string(),
     }
 }
 
@@ -460,6 +634,256 @@ mod tests {
             "还没配货不是「拉不到」，别给一个错误原因"
         );
         assert_eq!(c.default_model, None, "空串要当「没给」");
+    }
+
+    // ── byok 合并（#623 / #625 P1）─────────────────────────
+
+    /// ⚠️ 造一个干净的 data_root（**不能碰真 `~/.legion`**）。
+    fn tmp_root(tag: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "legion-models-test-{}-{}-{tag}",
+            std::process::id(),
+            legion_core::model_catalog::now_secs()
+        ));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    /// 往 `models-cache.json` 写几条（模拟 `fetch_all` 已经拉过）。
+    fn seed_cache(root: &std::path::Path, entries: &[(&str, &str)]) {
+        let cat = legion_core::model_catalog::ModelCatalog {
+            models: entries
+                .iter()
+                .map(|(pid, mid)| legion_core::model_catalog::ModelEntry {
+                    provider_id: (*pid).to_string(),
+                    model_id: (*mid).to_string(),
+                    display_name: None,
+                })
+                .collect(),
+            fetched_at: Some(legion_core::model_catalog::now_secs()),
+        };
+        legion_core::model_catalog::save_cache(root, &cat).unwrap();
+    }
+
+    /// ⭐⭐ **这一刀的核心判据**：dgc 拿不到 ≠ 整个清单为空。
+    ///
+    /// #625 的 ②：「纯 BYOK 用户零配置跑不起来」。
+    /// 以前 `list_models` 只要 dgc 没登录就**整个提前返回**，
+    /// byok 的模型根本没机会出现。
+    #[test]
+    fn dgc_没登录_byok_的模型照样在() {
+        let root = tmp_root("dgc-down");
+        seed_cache(&root, &[("magpie", "opencode-go/gpt-5")]);
+
+        // dgc 那半段：失败（模拟没登录）
+        let dgc = ModelChoices {
+            models: Vec::new(),
+            default_model: None,
+            empty: false,
+            unavailable_reason: Some("还没登录".to_string()),
+            cached_at: None,
+            stale: false,
+        };
+
+        let merged = merge_byok(dgc, &root);
+
+        assert_eq!(merged.models.len(), 1, "byok 的模型必须在");
+        assert_eq!(merged.models[0].provider, "magpie");
+        assert_eq!(merged.models[0].model, "opencode-go/gpt-5");
+        assert!(!merged.empty, "有一条可选就不算空");
+        // ⚠️ dgc 的失败原因**不能吞掉** —— 用户要知道那半为什么没有
+        assert!(
+            merged.unavailable_reason.unwrap().contains("没登录"),
+            "dgc 那半失败的原因要带出来"
+        );
+    }
+
+    /// ⭐⭐ **测 `list_models` 本身，不是只测 `merge_byok`**（#625 P1）。
+    ///
+    /// ## ⚠️ 为什么必须补这一条
+    ///
+    /// 我第一版只测 `merge_byok`（纯函数，好测）。负向验证时发现：
+    /// 把「dgc 失败就整个提前返回」改回 `list_models` 里，**11 条测试全绿**
+    /// —— 它们都绕过了那个提前返回。
+    ///
+    /// ⇒ 测的是「拼接逻辑对不对」，漏了「拼接逻辑有没有被调用」。
+    /// 而这正是 #625 那个 bug 的形状：**函数写对了，但从没被走到**。
+    ///
+    /// ## 怎么让它可测
+    ///
+    /// 测试进程的 `Roots::detect()` 指向一个隔离的临时 home（`paths.rs`
+    /// 的 `isolated_test_home`），所以可以**往里面写缓存**再跑真函数。
+    #[test]
+    fn list_models_不会因为_dgc_没登录就吞掉_byok() {
+        // ⚠️ 前提：本机没登录 dgc。登录着的话 dgc 会走通，测不到「失败分支」。
+        let signed_in = legion_ides::dgc_account::DgcAccount::from_env()
+            .map(|d| d.is_signed_in())
+            .unwrap_or(false);
+        if signed_in {
+            eprintln!("跳过：本机已登录 dgc，测不到「dgc 失败」那条分支");
+            return;
+        }
+
+        // ⚠️ 而且需要 `DGC_BASE_URL` 缺失或拿不到凭据 —— 两者都在才对得上现场。
+        //    （配了 base_url 但没登录，dgc_choices 也走「没登录」那条。）
+
+        let data_root = legion_core::Roots::detect().data().to_path_buf();
+        std::fs::create_dir_all(&data_root).unwrap();
+
+        // 往**隔离 home** 里写一份 byok 缓存（模拟 `fetch_all` 已经拉过）
+        seed_cache(&data_root, &[("magpie", "opencode-go/gpt-5")]);
+
+        let got = list_models(None);
+
+        assert!(
+            got.models.iter().any(|m| m.provider == "magpie"),
+            "⚠️ dgc 没登录时，byok 的模型**仍然必须**出现在清单里 \
+             （#625 的 ②：纯 BYOK 用户得能选模型）。实际拿到 {} 条：{:?}",
+            got.models.len(),
+            got.models
+                .iter()
+                .map(|m| format!("{}/{}", m.provider, m.model))
+                .collect::<Vec<_>>()
+        );
+        assert!(!got.empty, "有 byok 模型就不算空");
+    }
+
+    /// 自营在前、byok 在后（顺序不是随便定的：自营是我们主推的商品）。
+    #[test]
+    fn 自营排前面_byok_跟在后面() {
+        let root = tmp_root("order");
+        seed_cache(&root, &[("magpie", "m1")]);
+
+        let mut dgc = ModelChoices {
+            models: Vec::new(),
+            default_model: None,
+            empty: false,
+            unavailable_reason: None,
+            cached_at: None,
+            stale: false,
+        };
+        dgc.models = vec![ModelOption {
+            model: "deepseek-flash".into(),
+            display: "DeepSeek".into(),
+            context: 100,
+            vision: Some(true),
+            is_default: true,
+            provider: "dgc".into(),
+        }];
+
+        let merged = merge_byok(dgc, &root);
+        assert_eq!(merged.models.len(), 2);
+        assert_eq!(merged.models[0].provider, "dgc", "自营在前");
+        assert_eq!(merged.models[1].provider, "magpie", "byok 在后");
+    }
+
+    /// ⚠️ **同名模型必须是两条**，且靠 `provider` 能分开。
+    ///
+    /// 这是 #625 第 ④ 条的直接反例：只按 `model` 选 ⇒ 静默走错上游、换错账单账户。
+    #[test]
+    fn 同名模型是两条_靠_provider_区分() {
+        let root = tmp_root("dup");
+        // byok 那条**故意**跟自营同名
+        seed_cache(&root, &[("magpie", "deepseek-flash")]);
+
+        let mut dgc = ModelChoices {
+            models: Vec::new(),
+            default_model: Some("deepseek-flash".into()),
+            empty: false,
+            unavailable_reason: None,
+            cached_at: None,
+            stale: false,
+        };
+        dgc.models = vec![ModelOption {
+            model: "deepseek-flash".into(),
+            display: "DeepSeek".into(),
+            context: 100,
+            vision: Some(true),
+            is_default: true,
+            provider: "dgc".into(),
+        }];
+
+        let merged = merge_byok(dgc, &root);
+
+        let hits: Vec<&ModelOption> = merged
+            .models
+            .iter()
+            .filter(|m| m.model == "deepseek-flash")
+            .collect();
+        assert_eq!(hits.len(), 2, "同名必须两条，不能去重");
+        assert_eq!(hits[0].provider, "dgc");
+        assert_eq!(hits[1].provider, "magpie");
+        // ⚠️ `(provider, model)` 组合唯一 —— 这才是真正的唯一标识
+        assert_ne!(
+            (hits[0].provider.as_str(), hits[0].model.as_str()),
+            (hits[1].provider.as_str(), hits[1].model.as_str())
+        );
+    }
+
+    /// byok 那半段不会篡改「默认模型」—— 默认只认 dgc。
+    ///
+    /// ⚠️ 「按 provider 各自给默认」是 #625 P3 的事，别在这里顺手替用户挑一个。
+    #[test]
+    fn byok_不会抢默认模型() {
+        let root = tmp_root("default");
+        seed_cache(&root, &[("magpie", "m1")]);
+
+        let dgc = ModelChoices {
+            models: Vec::new(),
+            default_model: Some("deepseek-flash".into()),
+            empty: false,
+            unavailable_reason: None,
+            cached_at: None,
+            stale: false,
+        };
+        let merged = merge_byok(dgc, &root);
+        assert_eq!(merged.default_model.as_deref(), Some("deepseek-flash"));
+
+        // dgc 没给默认 ⇒ 还是 None（**不要**拿 byok 的第一个顶上）
+        let dgc2 = ModelChoices {
+            models: Vec::new(),
+            default_model: None,
+            empty: false,
+            unavailable_reason: None,
+            cached_at: None,
+            stale: false,
+        };
+        let merged2 = merge_byok(dgc2, &root);
+        assert_eq!(merged2.default_model, None, "byok 不该被当成平台默认");
+    }
+
+    /// 没有 byok 缓存 ⇒ **不是错误**（大多数用户就没有 byok provider）。
+    #[test]
+    fn 没有_byok_缓存不是错误() {
+        let root = tmp_root("nocache");
+        let byok = byok_choices(&root);
+        assert!(byok.models.is_empty());
+        assert!(
+            byok.unavailable_reason.is_none(),
+            "没配 byok provider 是常态，不该给用户看红字"
+        );
+    }
+
+    /// 缓存坏了 ⇒ 报原因，但不拖累别的。
+    #[test]
+    fn byok_缓存坏了要说原因() {
+        let root = tmp_root("bad");
+        std::fs::write(legion_core::model_catalog::path(&root), b"{ not json").unwrap();
+        let byok = byok_choices(&root);
+        assert!(byok.models.is_empty());
+        assert!(byok.unavailable_reason.is_some(), "坏了要吭声");
+    }
+
+    /// byok 的模型没有 context / vision 信息 —— 是 `0` / `None`，**不是**编出来的值。
+    #[test]
+    fn byok_的_context_和_vision_是未知不是编的() {
+        let root = tmp_root("unknown");
+        seed_cache(&root, &[("magpie", "m1")]);
+        let byok = byok_choices(&root);
+        assert_eq!(byok.models[0].context, 0, "0 = 未知");
+        assert_eq!(byok.models[0].vision, None, "None = 不知道，不是 false");
+        assert!(!byok.models[0].is_default, "byok 不该自封默认");
     }
 
     /// effort 的词表要跟前端对得上（前端只能传这五个 + null）。

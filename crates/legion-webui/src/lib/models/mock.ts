@@ -44,6 +44,7 @@ const READY_CHOICES: ModelChoices = {
       context: 1048576,
       vision: true,
       isDefault: true,
+      provider: "dgc",
     },
     {
       model: "qwen3.8-flash",
@@ -52,6 +53,7 @@ const READY_CHOICES: ModelChoices = {
       // ⚠️ 明确「不能看图」—— 界面上该有标记
       vision: false,
       isDefault: false,
+      provider: "dgc",
     },
     {
       model: "opencode-go/gpt-5",
@@ -62,6 +64,7 @@ const READY_CHOICES: ModelChoices = {
       // ⚠️ **不知道**能不能看图 —— 不许当 false 处理
       vision: null,
       isDefault: false,
+      provider: "dgc",
     },
     {
       model: "vision-pro",
@@ -70,6 +73,28 @@ const READY_CHOICES: ModelChoices = {
       context: 0,
       vision: true,
       isDefault: false,
+      provider: "dgc",
+    },
+    // ── ⭐ BYOK 那半段（#625 P1）—— 自营的排在前面，这段跟在后面 ──
+    //
+    // ⚠️ 下面这条**跟第一条同名**（`deepseek-flash`），这是**故意的**：
+    //    不同 provider 必然重名，界面上必须能区分出两条。
+    //    只显示 display 的话用户会看到两个一模一样的「DeepSeek V4.1 Flash」。
+    {
+      model: "deepseek-flash",
+      display: "DeepSeek V4.1 Flash",
+      context: 0,
+      vision: null,
+      isDefault: false,
+      provider: "magpie",
+    },
+    {
+      model: "opencode-go/qwen3.8-flash",
+      display: "opencode-go/qwen3.8-flash",
+      context: 0,
+      vision: null,
+      isDefault: false,
+      provider: "magpie",
     },
   ],
   defaultModel: "deepseek-flash",

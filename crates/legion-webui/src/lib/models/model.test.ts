@@ -30,6 +30,8 @@ function opt(over: Partial<ModelOption> = {}): ModelOption {
     context: 1048576,
     vision: true,
     isDefault: false,
+    // ⭐ #625 P1：每条模型必须知道自己属于哪个 provider
+    provider: "dgc",
     ...over,
   };
 }
