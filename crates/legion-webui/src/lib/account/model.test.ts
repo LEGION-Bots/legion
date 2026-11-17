@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   QUOTA_LOW_RATIO,
   SIGNED_OUT,
+  ageBucket,
   formatCredits,
   forAgent,
   quotaLevel,
@@ -132,5 +133,42 @@ describe("forAgent —— agent 能拿到的字段", () => {
     expect(g.balance).toBeNull();
     expect(g.name).toBeNull();
     expect(g.quotaLevel).toBe("unknown");
+  });
+});
+
+/**
+ * `ageBucket` —— 给「旧余额」标注时间用（#618）。
+ *
+ * 为什么值得单测：它是**边界密集**的纯分档函数（1 分钟 / 1 小时 / 1 天），
+ * 而调用它的界面又只在「拉取失败」时才显示 —— 平时肉眼根本看不到，
+ * 回归了也不会有人发现。
+ */
+describe("ageBucket", () => {
+  it("不到 1 分钟 = justNow", () => {
+    expect(ageBucket(0)).toEqual({ kind: "justNow" });
+    expect(ageBucket(59_999)).toEqual({ kind: "justNow" });
+  });
+
+  it("分钟档（1 分钟整是边界）", () => {
+    expect(ageBucket(60_000)).toEqual({ kind: "minutes", n: 1 });
+    expect(ageBucket(59 * 60_000)).toEqual({ kind: "minutes", n: 59 });
+  });
+
+  it("小时档（60 分钟整是边界）", () => {
+    expect(ageBucket(60 * 60_000)).toEqual({ kind: "hours", n: 1 });
+    expect(ageBucket(23 * 3_600_000)).toEqual({ kind: "hours", n: 23 });
+  });
+
+  it("天档（24 小时整是边界）", () => {
+    expect(ageBucket(24 * 3_600_000)).toEqual({ kind: "days", n: 1 });
+    expect(ageBucket(10 * 24 * 3_600_000)).toEqual({ kind: "days", n: 10 });
+  });
+
+  // ⚠️ 时钟回拨 / 脏数据不能显示成「刚刚」—— 那会把异常说成新鲜
+  it("负数 / NaN / null 一律给 null（不冒充「刚刚」）", () => {
+    expect(ageBucket(-1)).toBeNull();
+    expect(ageBucket(Number.NaN)).toBeNull();
+    expect(ageBucket(Number.POSITIVE_INFINITY)).toBeNull();
+    expect(ageBucket(null)).toBeNull();
   });
 });

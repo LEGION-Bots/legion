@@ -32,6 +32,18 @@ function createAccountStore() {
   let loading = $state(false);
   /** 读失败的原因（界面要能显示"读不到"，而不是假装未登录） */
   let error = $state<string | null>(null);
+  /**
+   * 上一次**成功**读到的时间戳（`Date.now()`，#618）。
+   *
+   * ## 为什么必须有它
+   *
+   * 失败时 `info` 保留上一次的值（那是刻意的，见 `load()` 的注释）。
+   * 但「保留旧值」和「让人以为那是新值」是两回事 ——
+   * 界面要能说清「这个数是 5 分钟前的」，否则用户会把过期余额当实时余额。
+   *
+   * ⚠️ 只在**成功**时更新。失败时保留，正是因为那个旧值还需要被标注时间。
+   */
+  let loadedAt = $state<number | null>(null);
 
   return {
     get info() {
@@ -45,6 +57,10 @@ function createAccountStore() {
     },
     get error() {
       return error;
+    },
+    /** 上次成功读到的时间戳（`null` = 从没成功过） */
+    get loadedAt() {
+      return loadedAt;
     },
 
     /**
@@ -61,6 +77,7 @@ function createAccountStore() {
         const r = await ipc.call("getAccount", {});
         info = r.account;
         loaded = true;
+        loadedAt = Date.now();
       } catch (e) {
         error = e instanceof Error ? e.message : String(e);
       } finally {

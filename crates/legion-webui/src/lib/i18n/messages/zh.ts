@@ -441,6 +441,18 @@ export const zh = {
     buyCredits: "购买积分",
     /** 「剩余积分」旁边 ⓘ 的说明 */
     creditsHint: "积分用于对话与工具调用，按实际用量扣减。",
+    /**
+     * 余额刷新失败（#618）。
+     *
+     * ⚠️ 后面会跟一句「显示的是 X 分钟前的值」—— 两件事分开写：
+     *    「拉不到新的」和「眼前这个是旧的」，缺一句用户就会拿旧数当新数。
+     */
+    refreshFailed: "余额刷新失败",
+    staleJustNow: "显示的是刚刚读到的值",
+    staleMinutes: (n: number) => `显示的是 ${n} 分钟前的值`,
+    staleHours: (n: number) => `显示的是 ${n} 小时前的值`,
+    staleDays: (n: number) => `显示的是 ${n} 天前的值`,
+    staleUnknown: "显示的可能是较早的值",
     /** 四列拆分 —— 积分从哪来 */
     creditsBase: "套餐基础积分",
     creditsBonus: "套餐赠送积分",
