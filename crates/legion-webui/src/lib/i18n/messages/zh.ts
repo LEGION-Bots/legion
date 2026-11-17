@@ -449,6 +449,25 @@ export const zh = {
      */
     refreshFailed: "余额刷新失败",
     staleJustNow: "显示的是刚刚读到的值",
+    /**
+     * LLM 401 诊断（#621）。
+     *
+     * ⚠️ 每条都**必须说清「该做什么」**，不能只说「哪里错了」——
+     * 这正是这个功能存在的理由：`Invalid token` 那句话把人引去重登，
+     * 而重登解决不了余额问题。
+     */
+    diagnoseLlm: "诊断 LLM 连接",
+    diagnosing: "正在诊断…",
+    diagQuotaExhausted: (balance: number) =>
+      `账户积分不足（余额 ${balance}）—— 请充值后再试。重新登录解决不了这个问题（令牌不会更换）。`,
+    diagMirrorLagging: (remain: number) =>
+      `充值尚未同步到 LLM 网关（网关侧余额 ${remain}）—— 请等几秒后重试。`,
+    diagKeyInvalid: "LLM 令牌无效 —— 请重新登录。",
+    diagUnknown: (why: string) => `无法判断原因：${why}`,
+    diagNotSupported: "当前环境不提供 LLM 诊断（开发模式的本地凭据）。",
+    diagFailed: (why: string) => `诊断请求失败：${why}`,
+    diagIntro:
+      "调用模型报 invalid token 时，先诊断一次 —— 可能是积分不足，而不是令牌失效。",
     staleMinutes: (n: number) => `显示的是 ${n} 分钟前的值`,
     staleHours: (n: number) => `显示的是 ${n} 小时前的值`,
     staleDays: (n: number) => `显示的是 ${n} 天前的值`,

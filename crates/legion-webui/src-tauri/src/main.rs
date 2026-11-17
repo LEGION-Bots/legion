@@ -527,6 +527,31 @@ fn get_account() -> AccountResult {
     }
 }
 
+/// ⭐ **诊断一次「LLM 调用返回 401」到底是什么原因**（#621）。
+///
+/// 为什么要这条命令：New API 对「**额度耗尽**」和「**key 失效**」返回
+/// **完全相同**的 401 `Invalid token`。用户看到那句话会去重新登录，
+/// 而 dgc 的 key **永不更换** ⇒ 登录拿回同一把 ⇒ 还是 401 ⇒ **死循环**。
+///
+/// 判据：**不要见 401 就重取 key**，先问清是什么原因。
+///
+/// # 返回
+///
+/// | 值 | 含义 |
+/// |---|---|
+/// | `Some(QuotaExhausted)` | 余额不足 —— 去充值，重登没用 |
+/// | `Some(MirrorLagging)` | 刚充值，网关还没同步 —— 等几秒 |
+/// | `Some(KeyInvalid)` | key 真有问题 —— 这才该重新登录 |
+/// | `Some(Unknown)` | 诊断不出来 —— 看日志，别瞎猜 |
+/// | `None` | 当前数据源不提供诊断（dev 的 `FakeAccount`） |
+///
+/// ⚠️ **只在出错后才调**：它会打 1~2 个网络请求（余额 + 令牌状态）。
+/// 逻辑全在 `legion_core::domain::account::diagnose_llm_auth`，这里只转发。
+#[tauri::command]
+fn diagnose_llm_auth() -> Option<legion_core::domain::account::LlmAuthIssue> {
+    legion_core::domain::account::diagnose_llm_auth()
+}
+
 // ============ ⭐ 文档（`legion_show` 的载体）============
 //
 // ## 为什么这几条在 Rust（同 `list_agents` 的形状：**只转发，不判断**）
@@ -1928,6 +1953,7 @@ fn main() {
             agent_cmds::agent_abort,
             list_platform_tools,
             get_account,
+            diagnose_llm_auth,
             show_doc,
             read_current_doc,
             open_external,

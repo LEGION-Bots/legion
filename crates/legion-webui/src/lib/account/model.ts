@@ -146,6 +146,55 @@ export function ageBucket(elapsedMs: number | null): AgeBucket | null {
   return { kind: "days", n: Math.floor(hr / 24) };
 }
 
+/**
+ * 一次 LLM 调用返回 401 的**真正原因**（#621）。
+ *
+ * 形状跟着 Rust 侧 `legion_core::domain::account::LlmAuthIssue` 走
+ * （`#[serde(tag = "kind", rename_all = "snake_case")]`）。
+ * ⚠️ 改这里必须同步改那边 —— 两边漂移的表现是「界面上少一个分支」，
+ * 而 TypeScript 的穷尽检查**拦不住**跨语言的不同步。
+ */
+export type LlmAuthIssue =
+  | { kind: "quota_exhausted"; balance: number }
+  | { kind: "mirror_lagging"; remain_quota: number }
+  | { kind: "key_invalid" }
+  | { kind: "unknown"; why: string };
+
+/**
+ * 这个 401 该**由谁动手** —— 界面据此决定给哪个按钮。
+ *
+ * ## 为什么单独抽出来（不是直接在界面里 switch）
+ *
+ * 因为这条判据**反复出现过误判**：New API 把「余额不足」报成
+ * `Invalid token`，用户看到就去重新登录 —— 而 dgc 的 key 永不更换，
+ * 重登拿回同一把，还是 401 ⇒ **死循环**。
+ *
+ * ⇒ 判据落在一个纯函数里，能被单测锁住，而不是散在模板的 if 里。
+ *
+ * | 返回 | 意思 | 界面给什么 |
+ * |---|---|---|
+ * | `topUp` | 没钱了 | 「去充值」 |
+ * | `wait` | 刚充值、网关未同步 | 「稍后重试」（**不要**给重登） |
+ * | `relogin` | key 真坏了 | 「重新登录」 |
+ * | `inspect` | 诊断不出来 | 什么都不给（别瞎引导） |
+ *
+ * ⚠️ `topUp` 和 `wait` **绝不能**变成 `relogin` —— 那是死循环的入口。
+ */
+export type LlmAuthAction = "topUp" | "wait" | "relogin" | "inspect";
+
+export function llmAuthAction(issue: LlmAuthIssue): LlmAuthAction {
+  switch (issue.kind) {
+    case "quota_exhausted":
+      return "topUp";
+    case "mirror_lagging":
+      return "wait";
+    case "key_invalid":
+      return "relogin";
+    case "unknown":
+      return "inspect";
+  }
+}
+
 /** 未登录时的占位账户（不编造任何数字） */
 export const SIGNED_OUT: AccountInfo = {
   signedIn: false,

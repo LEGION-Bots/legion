@@ -96,6 +96,75 @@ pub enum QuotaLevel {
     Out,
 }
 
+// ═══════════════════════ LLM 401 归因 ═══════════════════════
+
+/// ⭐ **一次 LLM 调用返回 401 的真正原因**（#621）。
+///
+/// # 为什么这个类型在 core
+///
+/// 它跨 IPC 边界（壳要把它转给前端），而**跨边界的东西形状该由 core 定** ——
+/// 跟 [`AccountInfo`] 同一个理由。具体「怎么查出来」在 ides 的 `DgcAccount`。
+///
+/// # 为什么必须区分这四态
+///
+/// New API 对「**额度耗尽**」和「**key 失效**」返回**完全相同**的 401：
+///
+/// ```json
+/// {"error":{"code":"","message":"Invalid token","type":"new_api_error"}}
+/// ```
+///
+/// ⚠️⚠️ 所以**绝不能**「见 401 就重新申请 key」—— dgc 设计上 **key 永不更换**
+/// （充值只改令牌额度，不换 key），重取还是同一把，还是 401 ⇒ **死循环**。
+///
+/// | 变体 | 用户该做什么 | 能自动重试吗 |
+/// |---|---|---|
+/// | [`Self::QuotaExhausted`] | 去充值 | ❌ 重试多少次都还是 401 |
+/// | [`Self::MirrorLagging`] | 等几秒（刚充值） | ✅ 可以 |
+/// | [`Self::KeyInvalid`] | 重新登录 | ❌ |
+/// | [`Self::Unknown`] | 看具体消息 | ❓ 取决于原因 |
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum LlmAuthIssue {
+    /// 余额不足 —— **不要重取 key**（重取还是同一把，还是 401）。
+    QuotaExhausted { balance: i64 },
+    /// 镜像滞后：账户已充值，但 New API 那边的额度还没同步 —— 等几秒重试。
+    MirrorLagging { remain_quota: i64 },
+    /// key 真有问题（被撤销 / 额度正常却仍 401）—— 这才考虑重新登录。
+    KeyInvalid,
+    /// 诊断不出来（网络、服务端故障、尚未申请令牌）—— 别硬给结论。
+    ///
+    /// ⚠️ 这个分支的存在本身就是判据：**诊断失败时不要假装诊断成功**。
+    Unknown { why: String },
+}
+
+impl LlmAuthIssue {
+    /// 给用户看的一句话（**说清「该做什么」，不只说「哪里错了」**）。
+    pub fn advice(&self) -> &'static str {
+        match self {
+            Self::QuotaExhausted { .. } => "积分不足，请充值后再试（重新登录解决不了这个问题）",
+            Self::MirrorLagging { .. } => "充值尚未同步到网关，请等几秒后重试",
+            Self::KeyInvalid => "LLM 令牌无效，请重新登录",
+            Self::Unknown { .. } => "无法判断原因，请查看日志中的详细信息",
+        }
+    }
+}
+
+impl std::fmt::Display for LlmAuthIssue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::QuotaExhausted { balance } => {
+                write!(f, "账户额度不足（余额 {balance}），请充值后再试")
+            }
+            Self::MirrorLagging { remain_quota } => write!(
+                f,
+                "充值尚未同步到 LLM 网关（remain_quota={remain_quota}），请稍后重试"
+            ),
+            Self::KeyInvalid => write!(f, "LLM 令牌无效，请重新登录"),
+            Self::Unknown { why } => write!(f, "无法判断 LLM 401 的原因：{why}"),
+        }
+    }
+}
+
 // ═══════════════════════ 数据源 ═══════════════════════
 
 /// **账户信息从哪来** —— 契约层。
@@ -123,6 +192,30 @@ pub trait AccountSource: Send + Sync {
     /// 因为**界面没有地方放那个错误**，而塞进 `AccountInfo` 会让形状变复杂
     /// （多一个 `error: Option<String>` 字段，所有消费方都要处理它）。
     fn fetch(&self) -> AccountInfo;
+
+    /// ⭐ **一次 LLM 调用返回 401 了，到底为什么**（#621）。
+    ///
+    /// # 为什么是**默认实现**而不是必需方法
+    ///
+    /// `FakeAccount`（dev 读 `.env`）、测试桩、将来的其他数据源**都没有
+    /// 「云端 401」这个概念** —— 强迫它们实现一个只会 `None` 的方法，
+    /// 等于把没意义的东西塞进每个实现里。默认 `None` 就是「我不知道」，
+    /// 而 `None` 在调用方那里有明确处理（不显示诊断）。
+    ///
+    /// # ⚠️ 它**会发两个网络请求**，别在热路径上随手调
+    ///
+    /// 顺序是 `GET /v1/billing/balance` → 条件性 `GET /v1/llm/status`。
+    /// 只在**真的收到 401 之后**调 —— 不是每次 `fetch()` 都调
+    /// （见 ides 侧 `diagnose_llm_auth_401` 里那段「不能自动调用」的说明）。
+    ///
+    /// # 实现方要遵守
+    ///
+    /// 判断不出来就 `Some(LlmAuthIssue::Unknown { why })` 并写清为什么 ——
+    /// **不要为了「给个结论」而瞎猜**。瞎猜的结论会把用户引去错误方向，
+    /// 比「不知道」糟糕得多。
+    fn diagnose_llm_auth(&self) -> Option<LlmAuthIssue> {
+        None
+    }
 }
 
 static SOURCE: OnceLock<RwLock<Option<Arc<dyn AccountSource>>>> = OnceLock::new();
@@ -259,6 +352,40 @@ pub fn current() -> AccountInfo {
     }
 
     info
+}
+
+/// ⭐ **诊断一次 LLM 401**（#621）—— 只看数据源，**不缓存**。
+///
+/// # 为什么不缓存（跟 [`current`] 正相反）
+///
+/// 这个函数的**唯一调用时机是「刚刚出错了」**。用户点了「诊断」或者
+/// 一次调用刚失败 —— 那时他要的就是**此刻**的答案。
+/// 缓存一个 15 秒前的「余额不足」毫无意义，反而会让他以为充值没生效。
+///
+/// # 返回 `None` 的三种情况
+///
+/// | 情况 | 返回 |
+/// |---|---|
+/// | 没装数据源 | `None` |
+/// | 数据源不实现诊断（`FakeAccount` / 测试桩）| `None` |
+/// | 数据源判断不出来 | `Some(Unknown { why })` ← **不是 None** |
+///
+/// ⚠️ 最后一行是判据：**「不知道该怪谁」和「没有这回事」不是一件事**。
+/// 前者要告诉用户「我没诊断出来」（`Unknown`），后者才是不显示诊断。
+pub fn diagnose_llm_auth() -> Option<LlmAuthIssue> {
+    let src = source_slot()
+        .read()
+        .ok()
+        .and_then(|g| g.as_ref().map(Arc::clone))?;
+
+    // ⚠️ 跟 `current()` 一样接住 panic —— 诊断是网络代码，不该把 IPC 线程带崩。
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| src.diagnose_llm_auth()))
+        .unwrap_or_else(|_| {
+            eprintln!("[account] ⚠️ 数据源 diagnose_llm_auth() panic 了");
+            Some(LlmAuthIssue::Unknown {
+                why: "诊断时数据源崩溃（内部错误），请查看日志".into(),
+            })
+        })
 }
 
 #[cfg(test)]

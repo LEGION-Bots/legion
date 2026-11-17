@@ -38,7 +38,7 @@
    * 也用 `Button variant="ghost" size="icon-xs"`。
    */
   import { t } from "$lib/i18n/index.svelte";
-  import { formatCredits, ageBucket } from "$lib/account/model";
+  import { formatCredits, ageBucket, llmAuthAction } from "$lib/account/model";
   import { getAccountStore } from "$lib/account/store.svelte";
   import * as Card from "$lib/components/ui/card/index.js";
   import * as Avatar from "$lib/components/ui/avatar/index.js";
@@ -116,6 +116,34 @@
     if (!account.error) return;
     const id = setInterval(() => (nowTick = Date.now()), 30_000);
     return () => clearInterval(id);
+  });
+
+  /**
+   * 诊断结论的一句话（#621）。
+   *
+   * ⚠️ **必须按 `llmAuthAction` 分流，不能只把 Rust 的 Display 塞过来** ——
+   * 因为界面要强调的是「你该做什么」，而且 `topUp` / `wait`
+   * **绝不能**带出「重新登录」这个动作（那是死循环的入口）。
+   *
+   * 返回 `null` 表示「不显示任何结论」：
+   *   · 还没诊断过
+   *   · 诊断了但数据源不支持（`diagnosed && diagnosis === null`）
+   *
+   * 后一种由 `diagnosisNotSupported` 单独表达，不混进这里。
+   */
+  const diagnosisText = $derived.by(() => {
+    if (!account.diagnosed || !account.diagnosis) return null;
+    const a = account.diagnosis;
+    switch (llmAuthAction(a)) {
+      case "topUp":
+        return a.kind === "quota_exhausted" ? t().account.diagQuotaExhausted(a.balance) : null;
+      case "wait":
+        return a.kind === "mirror_lagging" ? t().account.diagMirrorLagging(a.remain_quota) : null;
+      case "relogin":
+        return t().account.diagKeyInvalid;
+      case "inspect":
+        return a.kind === "unknown" ? t().account.diagUnknown(a.why) : null;
+    }
   });
 
   /** 失败且有旧值 ⇒ 一句话说明这个数是旧的 */
@@ -306,6 +334,53 @@
         将来补的时候：`AccountInfo` 加字段 → `DgcAccount::fetch()` 填 →
         在这里加一个 `{#if breakdown 有值}` 把原来那段 grid 放回来。
       -->
+    </Card.Content>
+  </Card.Root>
+
+  <!--
+    ②' LLM 连接诊断（#621）
+
+    ⚠️ **为什么这东西必须有**：New API 对「积分耗尽」和「令牌失效」
+    返回**完全相同**的 401 `Invalid token`。用户看到那句话的自然反应是
+    「重新登录」—— 而 dgc 的令牌**永不更换**，重登拿回同一把，
+    还是 401 ⇒ **死循环**。这里给出真因，把用户引到正确的动作上。
+
+    ⚠️ **不自动调**：诊断会打 1~2 个网络请求。挂在 onMount 等于给
+    每个正常用户加延迟，而 99% 的人不缺积分。
+  -->
+  <Card.Root class="[--card-spacing:--spacing(5)]">
+    <Card.Content class="flex flex-col gap-3">
+      <div class="flex items-start justify-between gap-3">
+        <div class="flex flex-col gap-1">
+          <span class="text-sm font-medium">{t().account.diagnoseLlm}</span>
+          <p class="text-muted-foreground text-xs">{t().account.diagIntro}</p>
+        </div>
+        <Button
+          size="sm"
+          variant="outline"
+          class="shrink-0"
+          disabled={account.diagnosing}
+          onclick={() => account.diagnose()}
+        >
+          {account.diagnosing ? t().account.diagnosing : t().account.diagnoseLlm}
+        </Button>
+      </div>
+
+      {#if diagnosisText}
+        <p class="text-sm">{diagnosisText}</p>
+      {/if}
+
+      <!--
+        `diagnosed && !diagnosis` = 查过了，但数据源不提供诊断（dev 的 FakeAccount）。
+        ⚠️ 不能跟「查出来是 Unknown」混：那是两种完全不同的处境。
+      -->
+      {#if account.diagnosed && !account.diagnosis}
+        <p class="text-muted-foreground text-sm">{t().account.diagNotSupported}</p>
+      {/if}
+
+      {#if account.diagnoseError}
+        <p class="text-destructive text-sm">{t().account.diagFailed(account.diagnoseError)}</p>
+      {/if}
     </Card.Content>
   </Card.Root>
 
