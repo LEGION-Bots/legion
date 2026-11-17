@@ -929,7 +929,19 @@ impl CredentialSource for DgcAccount {
     fn llm_credentials(&self) -> Result<LlmCredentials, CredentialError> {
         let token = self.access_token().map_err(|e| match e {
             DgcError::NotLoggedIn => {
-                CredentialError::NotAvailable("未登录 digitego-cloud".to_string())
+                // ⚠️ 这段话是**用户唯一看得到的解释**（#609）。
+                //
+                // 以前写的是「未登录 digitego-cloud」—— `digitego-cloud` 是内部代号，
+                // 用户看到只会想「那是什么？我要登录谁？」。
+                //
+                // 要说三件事：**发生了什么** / **怎么修** / **要不要重启**。
+                // 最后一条尤其重要：不知道不用重启的人会先去重启，
+                // 然后以为是重启修好了，把真因（构造期判死）继续遮住。
+                CredentialError::NotAvailable(
+                    "还没登录 —— legion 要用云端模型得先登录 DGC 账号。\n\
+                     登录后会自动生效，**不用重启**。"
+                        .to_string(),
+                )
             }
             DgcError::Unauthorized(why) => {
                 CredentialError::NotAvailable(format!("登录态已失效，请重新登录（{why}）"))
@@ -1061,6 +1073,57 @@ mod tests {
     }
 
     // ── 登录 ────────────────────────────────────────────────
+
+    /// ⭐⭐ **#609 的整个修法靠的就是这一条**：构造在前、登录在后，
+    /// 同一个实例必须能**直接看到**后写下的 session。
+    ///
+    /// ## 为什么这条必须存在
+    ///
+    /// `AgentService::new` 在**进程启动那一刻**构造 `DgcAccount` —— 那时
+    /// 首次安装的用户必然没登录。旧代码在那里 `return Err("未登录")`，
+    /// 于是 `AgentState` 被 `.manage()` 钉成 `Broken`，**永远不重建**
+    /// ⇒ 登录成功了整条 agent 链还是挂的，得重启。
+    ///
+    /// 现在的修法是「构造不判登录，到 `llm_credentials()` 才判」。
+    /// 那个修法成立的**唯一前提**是：
+    ///
+    /// > 同一个 `DgcAccount` 实例，在 session 文件出现之后，
+    /// > **不改任何内部状态**就能读到它。
+    ///
+    /// 即构造时不能把「没登录」缓存成字段。`load_session()` 现在确实每次现读
+    /// （`dgc_account.rs:768`）—— 但那是**实现细节**，
+    /// 哪天有人为了「少读几次盘」给它加个缓存，这个 bug 就会以
+    /// 「登录后依然报未登录、但重启就好」的形式**默默回来**，
+    /// 而且只在打包版现形（dev 根本不判登录）。
+    ///
+    /// ⇒ 把「构造 ⇄ 登录」的顺序无关性钉成测试。
+    #[test]
+    fn 构造在前_登录在后_同一个实例能直接看到() {
+        // 脚本：第 1 条给 `login`（200 + refresh_token），第 2 条给 `logout`（204）。
+        // ⚠️ 顺序不能反 —— 假传输是**按调用顺序**取响应的。
+        let (acc, _fake, dir) = account(vec![ok_token_body("a1", "r1"), (204, String::new())]);
+
+        // ① 构造那一刻：没登录（这就是首次安装用户的真实状态）
+        assert!(!acc.is_signed_in(), "刚构造、盘上没 session ⇒ 必须是未登录");
+        assert!(
+            !dir.path().join(SESSION_FILE).exists(),
+            "前提：此刻盘上确实没有 session 文件"
+        );
+
+        // ② 用户登录（写盘）
+        acc.login("me@example.com", "123456").unwrap();
+
+        // ③ 同一个实例，不重建、不重启 —— 立刻可见
+        assert!(
+            acc.is_signed_in(),
+            "登录后同一个实例必须立刻看得到 —— 否则 #609 的修法不成立，\
+             用户会回到「登录了还要重启」"
+        );
+
+        // ④ 登出后也必须立刻失效（验收第三条：不能变成「登出了还能用」）
+        acc.logout().unwrap();
+        assert!(!acc.is_signed_in(), "登出后同一个实例必须立刻失效");
+    }
 
     /// ⭐⭐ **渠道只由路径表达；请求体里不传 `channel`**。
     ///
@@ -1529,6 +1592,24 @@ mod tests {
         assert!(
             matches!(err, CredentialError::NotAvailable(_)),
             "实际：{err:?}"
+        );
+
+        // ⚠️ 文案本身也是判据（#609）—— 这是用户唯一看得到的解释。
+        //
+        // 断言三条，每条都对应一个真实的坏结果：
+        // · 不含内部代号 ⇒ 否则用户问「digitego-cloud 是什么，我要登录谁」
+        // · 提到登录 ⇒ 否则用户不知道该干什么
+        // · 说了不用重启 ⇒ 否则用户会先去重启，然后以为重启修好了，
+        //   把真因（构造期判死，当时要重启才能恢复）继续遮住
+        let msg = err.to_string();
+        assert!(
+            !msg.contains("digitego-cloud"),
+            "文案里不能出现内部代号，用户看不懂：{msg}"
+        );
+        assert!(msg.contains("登录"), "要说清下一步该干什么：{msg}");
+        assert!(
+            msg.contains("不用重启"),
+            "要告诉用户不用重启，否则他会自己发现不了：{msg}"
         );
     }
 
