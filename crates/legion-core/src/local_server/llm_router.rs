@@ -729,6 +729,60 @@ pub fn handle(mut req: Request, ctx: &Arc<Ctx>, path: &str) {
         .unwrap_or("application/json")
         .to_string();
 
+    // ⭐⭐ **A 层防线：上游返回 HTML ⇒ 那是错误页，不是 API 响应**（#632）
+    //
+    // # 为什么必须有这一条
+    //
+    // OpenAI 兼容 API 的正确响应**只有两种**：
+    //   · `application/json`      —— 非流式
+    //   · `text/event-stream`     —— 流式
+    //
+    // **任何 `text/html` 都一定不是 API 响应**，而是某个网页：
+    // 网关的 SPA 兜底页 / 反代的 502 页 / 维护公告页 / 登录跳转页。
+    //
+    // # 不拦会怎样（2026-11-17 真实事故）
+    //
+    // 路径少一个 `/v1` ⇒ 落到 New API 的 SPA 兜底 ⇒ `200 + text/html`。
+    // 流式客户端把 HTML 当 SSE 读：里面没有 `data:` 行 ⇒ **0 个事件** ⇒
+    // `Ok(空回复)` ⇒ agent 静默回一条**空气泡**，用户看不到任何错误。
+    //
+    // ⚠️ 它比「报错」难查得多：`200` 看起来是成功的，界面只是「什么都没说」。
+    //    非流式那条（REM 提炼）至少还会 serde 失败打日志，流式这条完全静默。
+    //
+    // # 为什么判 `text/html` 而不是「非 event-stream 就拦」
+    //
+    // 因为 `application/json` 是**正常的**（非流式请求、`/v1/models`）。
+    // 判据要窄：只拦那个**无论如何都不该出现**的类型。
+    // 这样不会因为误判把正常请求打死 —— 修一个 bug 造一个 bug 更糟。
+    //
+    // # 状态码怎么给
+    //
+    // · `200 + HTML` ⇒ **502**：上游不符合协议，是**我们这边**的配置问题
+    //   （路径拼错 / 网关指错），不是客户端能修好的。
+    // · 非 200 + HTML ⇒ **保留原状态码**，只把 body 换成可读的说明。
+    //   ⚠️ 不能一律改成 502：上层 `ChatClient` 靠状态码判断要不要重试
+    //   （429 / 5xx 可重试，401 不可），改掉会让它对必败的事疯狂重试。
+    if content_type.to_ascii_lowercase().contains("text/html") {
+        let code = if (200..300).contains(&status) {
+            502
+        } else {
+            status
+        };
+        return reply_text(
+            req,
+            code,
+            &format!(
+                "上游返回了 HTML 网页（Content-Type: {content_type}）而不是 API 响应。\n\
+                 这不是「模型没说话」，是请求根本没到 LLM 接口。\n\
+                 常见原因：\n\
+                 · base_url 少了 `/v1`（New API 会把非 /v1 路径交给 SPA 兜底，返回 200 + HTML）\n\
+                 · 网关地址指错了（打到控制台 / 登录页）\n\
+                 · 反代或 CDN 吐了错误页\n\
+                 见 issue #632。"
+            ),
+        );
+    }
+
     // ⭐⭐ **从这里开始自己接管连接**（不再用 `Response`）。
     //
     // 为什么：`Response` 内部的 `io::copy` 不 flush，而底下的
