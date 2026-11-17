@@ -691,6 +691,12 @@ export const mockHandlers: MockHandlers = {
     await maybeDelay();
     MOCK_SIGNED_IN = true;
     MOCK_IDENTIFIER = args.identifier;
+    // ⭐ **模拟 Rust 的行为**：登录后模型清单变了，要通知前端（`auth_cmds` 那边
+    //    `refresh_models_after_auth` 真的会 emit `domain:changed` = `models`）。
+    //
+    // ⚠️ 不发这一条的话，快通道里「登录 → 清单自动出现」这条链路**永远验不到** ——
+    //    那正是这个活要修的东西，不能只在真机上才能看见效果。
+    mockBus.emit("domain:changed", { domain: "models", by: "system" });
     return { ok: true };
   },
 
@@ -698,6 +704,8 @@ export const mockHandlers: MockHandlers = {
     await maybeDelay();
     MOCK_SIGNED_IN = false;
     MOCK_IDENTIFIER = null;
+    // 登出同理：那份清单属于上一个账号，界面要清空
+    mockBus.emit("domain:changed", { domain: "models", by: "system" });
     return { ok: true };
   },
 
@@ -1102,9 +1110,9 @@ export const mockHandlers: MockHandlers = {
   //
   // ⚠️ 逻辑不写在 adapter 里 —— 同 Todo / 进程的理由：那份假实现要能被单测
   //    直接调用，而且要能按场景切（`?models=empty|offline|nogin|offcatalog`）。
-  listModels: async () => {
+  listModels: async (args) => {
     await maybeDelay();
-    return modelsListMock();
+    return modelsListMock(args?.force ?? false, MOCK_SIGNED_IN);
   },
   setAgentModel: async (args) => {
     await maybeDelay();

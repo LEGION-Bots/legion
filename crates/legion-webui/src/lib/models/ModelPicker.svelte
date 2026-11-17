@@ -24,7 +24,9 @@
   import type { Agent } from "$lib/workbench/model";
   import type { ModelEffortValue } from "$lib/ipc/contract";
   import Menu, { type MenuItem } from "$lib/components/Menu.svelte";
-  import { createModelsStore } from "./store.svelte";
+  // ⚠️ **模块级单例**（不是每个组件造一个）—— 只有这样 `domain:changed`
+  //    的刷新才能刷到它（详见 store.svelte.ts 里那段注释）。
+  import { modelsStore as store } from "./store.svelte";
   import {
     EFFORT_VALUES,
     buildModelList,
@@ -42,8 +44,6 @@
   import { ChevronDown } from "@lucide/svelte";
 
   let { agent }: { agent: Agent | null } = $props();
-
-  const store = createModelsStore();
 
   /** 现在实际生效的三元组（刚保存过的走 override，否则用 profile 里的值） */
   const prefs = $derived(agent ? store.prefsFor(agent.id, agent) : prefsOf(null));
@@ -133,6 +133,17 @@
       });
     }
 
+    // ⭐ 最后一项：强制刷新（真打网络）。
+    //
+    // 为什么必须有个手动入口：清单走缓存，最长 24h 才自然刷新。
+    // 用户刚买了新模型 / 服务端刚上架时，需要一个「我现在就要看到最新」的按钮。
+    // 放在列表最后 —— 它是**兜底动作**，不该抢了模型选择的注意力。
+    items.push({
+      id: "refresh",
+      label: t().models.refresh,
+      onSelect: () => void store.load(true),
+    });
+
     return items;
   });
 
@@ -170,6 +181,9 @@
         t().models.unavailable
       );
     }
+    // ⭐ 清单**可能过时**（超过 TTL）—— 必须说出来，否则用户拿着三天前的清单当实时的用。
+    //    ⚠️ 这**不是错误**（数据还能用），所以用提示色而不是 danger 色。
+    if (store.stale) return t().models.staleNote;
     return null;
   });
 

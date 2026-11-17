@@ -40,6 +40,8 @@ function choices(over: Partial<ModelChoices> = {}): ModelChoices {
     defaultModel: "deepseek-flash",
     empty: false,
     unavailableReason: null,
+    cachedAt: null,
+    stale: false,
     ...over,
   };
 }
