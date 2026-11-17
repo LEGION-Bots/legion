@@ -192,11 +192,20 @@ impl LlmUpstream {
     /// 调用方手上拿到的是 `IDES_BASE_URL`（带 `/v1`），直接塞进来就 404。
     /// 让构造函数负责，比让每个调用方记得强。
     ///
-    /// ## ⚠️ `default_model` 不是「可选配置」
+    /// ## ⚠️ 默认模型**不在这里给**（#612）
     ///
-    /// 它是**零配置也能跑**的保底：路由表刚启动时是空的，
-    /// 所有逻辑名都查不到 ⇒ 全落到这个值上。
-    /// 没有它，第一次启动就会让每个 agent 一句话都说不出来。
+    /// 以前第 5 个参数是 `default_model: impl Into<String>`，调用方写死一个
+    /// `"deepseek-flash"`。那个写死有两个毛病：
+    ///
+    /// 1. **它靠巧合工作** —— magpie 会做裸名透传，所以零配置碰巧能跑；
+    ///    换成不认这个名字的网关就是 404，而报错看不出是我们的锅
+    /// 2. **它启动时定死** —— 而真实来源是 dgc 的 `available-models`，
+    ///    那要登录 + 网络，启动那一刻可能两者都没就绪（跟 #609 一个病）
+    ///
+    /// ⇒ 现在构造出来的表**默认模型是 `None`**，等拉到清单后
+    /// `routes.set_default_model(m)` 热填。
+    ///
+    /// 单测要固定默认值时用 [`Self::with_default_model`]。
     ///
     /// ## ⚠️ 这里造出来的表里只有**一个** provider（[`DEFAULT_PROVIDER_ID`]）
     ///
@@ -219,7 +228,6 @@ impl LlmUpstream {
         base_url: impl Into<String>,
         api_key: impl Into<String>,
         token: impl Into<String>,
-        default_model: impl Into<String>,
     ) -> Self {
         let base = strip_v1(base_url.into());
         let provider_id = provider_id.into();
@@ -238,11 +246,19 @@ impl LlmUpstream {
             inbound_token: token.into(),
             // ⚠️ default_provider 跟上面那个 key **必须同一个值**（不是同一个常量）：
             //    「表里装了哪条」和「查不到时落到哪条」是同一个答案，两处各写一遍必然漂。
-            routes: Arc::new(super::model_routes::RouteTable::new(
-                provider_id,
-                default_model,
-            )),
+            //
+            // ⚠️ `new_pending`：默认模型还不知道（#612），拉到清单后热填。
+            routes: Arc::new(super::model_routes::RouteTable::new_pending(provider_id)),
         }
+    }
+
+    /// 固定一个默认模型 —— **给测试和「用户手配了默认」用**。
+    ///
+    /// ⚠️ 生产代码**不要**用它代替 `routes.set_default_model()`：
+    /// 生产那个值来自 `available-models`，要能登录后换掉；这里是一次性的。
+    pub fn with_default_model(self, model: impl Into<String>) -> Self {
+        self.routes.set_default_model(model);
+        self
     }
 
     /// ⭐ 追加一个 provider（#487）。
@@ -381,7 +397,10 @@ struct Rewritten {
     provider_id: String,
 }
 
-fn rewrite_request_body(up: &LlmUpstream, body: &[u8]) -> Rewritten {
+fn rewrite_request_body(
+    up: &LlmUpstream,
+    body: &[u8],
+) -> Result<Rewritten, super::model_routes::RouteError> {
     // 「什么都不改」的那两个早退：body 原样，provider 用默认的。
     let dflt = || Rewritten {
         body: body.to_vec(),
@@ -391,15 +410,18 @@ fn rewrite_request_body(up: &LlmUpstream, body: &[u8]) -> Rewritten {
     // ⚠️ 不是 JSON ⇒ 原样转发。现在这个端点的调用方都是 OpenAI 兼容 client，
     //    真出现非 JSON 就是上游该报的错，不是我们该猜的。
     let Ok(mut v) = serde_json::from_slice::<serde_json::Value>(body) else {
-        return dflt();
+        return Ok(dflt());
     };
 
     // ⚠️ 没有 `model` 字段也一样不碰。
     let Some(logical) = v.get("model").and_then(|m| m.as_str()).map(str::to_string) else {
-        return dflt();
+        return Ok(dflt());
     };
 
-    let resolved = up.routes.resolve(&logical);
+    // ⚠️ #612 之后 resolve 会失败：**默认模型还没拉下来**。
+    //    这个错必须原样往上走 —— 静默挑一个模型名发到上游，
+    //    用户看到的是「model not found」，完全看不出是我们的锅。
+    let resolved = up.routes.resolve(&logical)?;
 
     // ⚠️⚠️ **短路：什么都不用变时，逐字返回原 body。**
     //
@@ -419,10 +441,10 @@ fn rewrite_request_body(up: &LlmUpstream, body: &[u8]) -> Rewritten {
     //    「这个名字我没配，不干预」。如果它长得像一个真模型名，
     //    那它很可能就是 —— 动了反而是我们错。
     if resolved.source == super::model_routes::RouteSource::Default && logical == resolved.model {
-        return Rewritten {
+        return Ok(Rewritten {
             body: body.to_vec(),
             provider_id: resolved.provider_id,
-        };
+        });
     }
 
     // 日志：查不到配置时要说一声。
@@ -450,10 +472,10 @@ fn rewrite_request_body(up: &LlmUpstream, body: &[u8]) -> Rewritten {
         }
     }
 
-    Rewritten {
+    Ok(Rewritten {
         body: serde_json::to_vec(&v).unwrap_or_else(|_| body.to_vec()),
         provider_id: resolved.provider_id,
-    }
+    })
 }
 
 /// 处理一个 `/v1/*` 请求（**永不 panic** —— 错误都变成 HTTP 响应）。
@@ -502,8 +524,16 @@ pub fn handle(mut req: Request, ctx: &Arc<Ctx>, path: &str) {
     // ⚠️ **只改 POST 的 chat/completions**。`/v1/models` 是 GET、没 body，
     //    硬改只会多一个可能错的路径。
     let (body, provider_id) = if is_post && path.ends_with("/chat/completions") {
-        let r = rewrite_request_body(up, &body);
-        (r.body, r.provider_id)
+        match rewrite_request_body(up, &body) {
+            Ok(r) => (r.body, r.provider_id),
+            // ⚠️ **503 而不是 400**：这不是客户端请求错了，是**我们这边还没就绪**
+            //    （模型清单没拉下来，最常见的原因是还没登录 dgc）。
+            //    跟上面「router 未配置上游」回 503 是同一条判据。
+            //
+            // ⚠️ 错误原文要原样带出去 —— 它里面写清了「登录后会自愈」和
+            //    「也可以给 agent 配一个 model」两条出路，改写会把它们丢掉。
+            Err(e) => return reply_text(req, 503, &e.to_string()),
+        }
     } else {
         // GET（`/v1/models`）没有 model 字段可言 ⇒ 用默认 provider 的上游。
         (body, up.routes.default_provider().to_string())
@@ -716,7 +746,8 @@ mod tests {
     fn up(base: &str, key: &str, token: &str) -> LlmUpstream {
         // ⚠️ 第 4 个参数是平台默认模型。这些单测验的是「削 /v1」那类行为，
         //    跟模型解析无关 ⇒ 给一个固定的哨兵值即可（但**不能省**）。
-        LlmUpstream::new(DEFAULT_PROVIDER_ID, base, key, token, "test-default-model")
+        LlmUpstream::new(DEFAULT_PROVIDER_ID, base, key, token)
+            .with_default_model("test-default-model")
     }
 
     #[test]

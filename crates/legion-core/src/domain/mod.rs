@@ -99,13 +99,26 @@ pub struct AgentProfile {
     /// **不编默认头像** —— 同上，那是平台替它决定「你长什么样」。
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub avatar: Option<AvatarSpec>,
-    /// ⭐ **它用哪个模型** —— 逻辑名（#548 第 2 步）。
+    /// ⭐ **它用哪个真模型**（如 `deepseek-flash`）—— 不是逻辑名。
     ///
-    /// ⚠️ 存的是 `adai` 这种**逻辑名**，不是 `deepseek-flash`。
-    /// 真模型由内嵌 router 每请求现查。
+    /// ## ⚠️⚠️ 这段注释以前写错了（2026-11-17 改正）
     ///
-    /// `None` = **没单独配过** ⇒ 用 agent id 做逻辑名。
-    /// （跟 `nickname` 一样：不编默认值，让「没配」和「配了个一样的」分得开。）
+    /// 原文写的是：
+    ///
+    /// > 存的是 `adai` 这种**逻辑名**，不是 `deepseek-flash`。
+    ///
+    /// **那是错的。** 看 `model_routes::load_from_profiles`：
+    ///
+    /// ```ignore
+    /// map.insert(p.id.clone(), ModelPreset { model: model.clone(), .. });
+    /// ```
+    ///
+    /// 表里的 key 是 `p.id`（逻辑名），`ModelPreset.model` 存的是**这个字段的值**——
+    /// 也就是真模型名。照旧注释实现的人会塞个 agent id 进去，然后一路 404，
+    /// 而报错完全看不出是我们的锅。
+    ///
+    /// `None` = **没单独配过** ⇒ 用平台默认模型（`available-models` 的 `default_model`）。
+    /// （跟 `nickname` 一样：不编默认值，让「没配」和「配了个同名模型」分得开。）
     ///
     /// ⚠️ 它跟 `personality` 的区别：个性创建后不可改，模型**随时可改** ——
     /// 这正是 #548 要解决的「改完要重启」。
@@ -131,6 +144,20 @@ pub struct AgentProfile {
     /// 老 profile 也没有这个字段 ⇒ 自动落到平台默认，行为不变。
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub provider: Option<String>,
+    /// ⭐ **思考强度**（`reasoning_effort`）—— 每 agent 一个（#612）。
+    ///
+    /// ## 为什么是 agent 级，不是全平台一个
+    ///
+    /// 同一个模型，**对话**要强一点（deepseek-flash 实测 high 档思维链中位 63 字符，
+    /// 更容易出工具调用），**提炼**要弱一点（`REFINE_EFFORT` 硬编码 low，
+    /// 那是 #951 事故换来的判据：继承 high 会 180s 超时 + 卡死代谢队列）。
+    ///
+    /// 提炼那条**不受这个字段影响** —— 它走 `REFINE_EFFORT`，连看都不看。
+    ///
+    /// `None` = **用平台默认**（`RouteTable.default_effort`，也就是不传这个字段，
+    /// 让上游用它的默认档）。**不编一个默认档** —— 同 `model: None` 的判据。
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub effort: Option<crate::local_server::model_routes::ModelEffort>,
 }
 
 /// **个性底色** —— 4 个对立轴（每轴取一端或不选）+ 1 个自定义标签。

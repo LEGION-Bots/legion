@@ -293,6 +293,257 @@ pub fn parse_models(provider_id: &str, body: &str) -> Result<Vec<ModelEntry>, St
     Ok(out)
 }
 
+// ── dgc 的商品清单（#612）─────────────────────────────────────
+//
+// ⚠️⚠️ **这跟上面那套 `/v1/models` 是两张不同形状的表，不要合并。**
+//
+// | | [`ModelEntry`]（`/v1/models`） | [`AvailableModel`]（`available-models`）|
+// |---|---|---|
+// | 谁定的 | **网关自报**（供给视图）| **dgc 后台定的**（商品视图）|
+// | 有 ctx / vision 吗 | 没有（标准 OpenAI 不给）| **有** |
+// | 谁用 | 用户自己配的 provider，只能拉 | 我们卖什么 |
+//
+// 合并会让「网关上有」和「我们卖」变成一件事 —— 那正是 #612 要分开的。
+
+/// `GET {DGC_BASE_URL}/v1/llm/available-models` 里的一条模型。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AvailableModel {
+    /// 模型 id —— **直接作为 `model` 传给 LLM 网关**，不做任何名字映射。
+    ///
+    /// ⚠️ #612 特地强调过：官方 DeepSeek 的 id 是 `deepseek-flash`，
+    /// `deepseek-v4.1-flash` 是**火山方舟**的命名，两者不是一个东西。
+    /// 目录里给什么就传什么。
+    pub model: String,
+
+    /// 展示名。服务端保证非空，但我们仍然按 `Option` 收 ——
+    /// 缺了就用 `model` 显示（跟 [`ModelEntry::label`] 同一个做法：**不编名字**）。
+    #[serde(default)]
+    pub display: Option<String>,
+
+    /// 上下文窗口。**0 = 未知**（#612）—— 不要当成 0 去算预算。
+    #[serde(rename = "context", default)]
+    pub context_window: u64,
+
+    /// 能否看图。
+    ///
+    /// ## ⚠️ 为什么是 `Option<bool>` 而不是 `bool`
+    ///
+    /// **缺字段时不能猜。** 猜 `false` 会让 UI 把能看图的模型置灰；
+    /// 猜 `true` 会让用户传图撞 `[Unsupported Image]`（#612 实测）。
+    /// 未知就该显示成未知。
+    #[serde(default)]
+    pub vision: Option<bool>,
+
+    /// 走哪条渠道（展示 + 排障用）。
+    #[serde(default)]
+    pub channel: String,
+
+    /// 分组路由。**空 = default**（#612）。
+    #[serde(default)]
+    pub group: String,
+
+    /// 服务端标的默认。UI 打标用。
+    ///
+    /// ⚠️ **不要靠遍历这个字段找默认** —— 顶层 `default_model` 已经算好了。
+    #[serde(default)]
+    pub is_default: bool,
+}
+
+impl AvailableModel {
+    /// 界面用的名字（跟 [`ModelEntry::label`] 同一条判据）。
+    pub fn label(&self) -> &str {
+        self.display
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&self.model)
+    }
+}
+
+/// `available-models` 的完整响应（#612 冻结的形状）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AvailableModels {
+    pub models: Vec<AvailableModel>,
+
+    /// ⭐ 服务端**算好的**默认模型 —— 直接用，不用自己遍历。
+    ///
+    /// ## ⚠️ 为什么是 `Option<String>` 而不是 `String`
+    ///
+    /// **「服务端没给」和「默认模型叫空字符串」是两件事。**
+    ///
+    /// #612 保证了三条（ten 2026-11-17）：
+    /// ① 永不为空（除非 `empty: true`）② 标了就是标了 ③ 类型稳定 `string`
+    /// ⇒ 真出现 `None` 而 `models` 又非空，那就是**契约被违反**。
+    /// 调用方要吭声，**不能自己挑一个兜底** —— 那就又变回写死了。
+    #[serde(default)]
+    pub default_model: Option<String>,
+
+    /// 一个在售模型都没有。
+    ///
+    /// ⚠️ **这不是错误**（#612）—— 是「还没配货」的正常状态，
+    /// 界面上该提示「暂无可选模型」，不该显示成网络故障。
+    #[serde(default)]
+    pub empty: bool,
+
+    /// 目录版本（`条数-最新更新秒`）。
+    ///
+    /// ⚠️ **只做缓存判据，不做内容校验**（#612）。
+    #[serde(default)]
+    pub revision: String,
+}
+
+impl AvailableModels {
+    /// 服务端给的默认模型（空串算「没给」）。
+    pub fn default_model(&self) -> Option<&str> {
+        self.default_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+
+    /// 按模型 id 找一条（界面回填用）。
+    pub fn get(&self, model: &str) -> Option<&AvailableModel> {
+        self.models.iter().find(|m| m.model == model)
+    }
+}
+
+/// 拉 dgc 的商品清单（#612）。
+///
+/// ## 跟 [`fetch_from`] 的三个不同
+///
+/// | | [`fetch_from`] | 本函数 |
+/// |---|---|---|
+/// | 路径 | `{provider}/v1/models` | `{dgc}/v1/llm/available-models` |
+/// | 鉴权 | LLM 网关的 sk | **用户 JWT** |
+/// | 查余额 | （New API 会查，这就是 #612 的病根）| **★ 不查** |
+///
+/// ## ⚠️ 401 的语义变了（#612 第 2 条）
+///
+/// 在这个端点上，401 **只剩一种含义：JWT 无效 / 过期**（用户没登录，或登录过期）。
+/// 不再是「余额不足」—— 所以报错文案不能写「额度」相关的话，
+/// 否则用户会去充值，而真正要做的是重新登录。
+///
+/// # 参数
+///
+/// - `base_url` —— `DGC_BASE_URL`，**不带 `/v1`**（`dgc_account` 里同一条约定）
+pub fn fetch_available(
+    base_url: &str,
+    jwt: &str,
+    timeout: std::time::Duration,
+) -> Result<AvailableModels, String> {
+    let root = strip_v1(base_url);
+    if root.trim().is_empty() {
+        return Err("没有 DGC_BASE_URL ⇒ 拉不到商品清单".to_string());
+    }
+    let url = format!("{root}/v1/llm/available-models");
+
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(timeout))
+        .build()
+        .into();
+
+    let mut res = agent
+        .get(&url)
+        .header("Accept", "application/json")
+        .header("Authorization", &format!("Bearer {}", jwt.trim()))
+        .call()
+        .map_err(|e| match e {
+            // ⚠️ 401 说清是「登录态」问题，不要说成额度 —— 见函数文档。
+            ureq::Error::StatusCode(401) | ureq::Error::StatusCode(403) => {
+                format!(
+                    "{url} 回了 401/403 —— 登录态无效或过期，需要重新登录（这**不是**额度问题）"
+                )
+            }
+            ureq::Error::StatusCode(404) => {
+                format!("{url} 回了 404 —— dgc 这一版还没有这个端点（#612）")
+            }
+            ureq::Error::StatusCode(code) => format!("{url} 回了 {code}"),
+            other => format!("{url} 请求失败：{other}"),
+        })?;
+
+    let body = res
+        .body_mut()
+        .read_to_string()
+        .map_err(|e| format!("读 {url} 的响应失败：{e}"))?;
+
+    parse_available(&body)
+}
+
+/// 解析 `available-models` 的响应。
+///
+/// ⚠️ 抽成独立函数是为了**能单测**（不用起服务器）—— 跟 [`parse_models`] 同一个理由。
+pub fn parse_available(body: &str) -> Result<AvailableModels, String> {
+    let v: serde_json::Value =
+        serde_json::from_str(body).map_err(|e| format!("available-models 响应不是 JSON：{e}"))?;
+
+    let data = v.get("models").and_then(|d| d.as_array()).ok_or_else(|| {
+        "available-models 响应里没有 `models` 数组 —— 这不是 #612 冻结的形状".to_string()
+    })?;
+
+    let mut out = Vec::with_capacity(data.len());
+    for m in data {
+        // ⚠️ `model` 是**唯一的必需字段**。缺了跳过这条 ——
+        //    宁可少一个模型，也不要一条「点下去会 400」的空 id（跟 [`parse_models`] 同一条）。
+        let Some(model) = m.get("model").and_then(|x| x.as_str()) else {
+            continue;
+        };
+        if model.trim().is_empty() {
+            continue;
+        }
+
+        out.push(AvailableModel {
+            model: model.to_string(),
+            display: m
+                .get("display")
+                .and_then(|x| x.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            // `context: 0` = 未知，原样收（**不要** fallback 到某个默认上下文）。
+            context_window: m.get("context").and_then(|x| x.as_u64()).unwrap_or(0),
+            // ⚠️ 缺字段 ⇒ `None`。**不猜**（见 `AvailableModel::vision` 的文档）。
+            vision: m.get("vision").and_then(|x| x.as_bool()),
+            channel: m
+                .get("channel")
+                .and_then(|x| x.as_str())
+                .unwrap_or_default()
+                .to_string(),
+            group: m
+                .get("group")
+                .and_then(|x| x.as_str())
+                .unwrap_or_default()
+                .to_string(),
+            is_default: m
+                .get("is_default")
+                .and_then(|x| x.as_bool())
+                .unwrap_or(false),
+        });
+    }
+
+    if out.is_empty() && !data.is_empty() {
+        // ⚠️ 有 `models` 但一条都没解析出来 ⇒ 契约不匹配，必须吭声。
+        return Err(format!(
+            "available-models 回了 {} 条，但**没有一条有 `model`** —— 契约不匹配（#612）",
+            data.len()
+        ));
+    }
+
+    Ok(AvailableModels {
+        models: out,
+        // `null` / 缺失 ⇒ None。空串一律当「没给」（见 `default_model()`）。
+        default_model: v
+            .get("default_model")
+            .and_then(|x| x.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        empty: v.get("empty").and_then(|x| x.as_bool()).unwrap_or(false),
+        revision: v
+            .get("revision")
+            .and_then(|x| x.as_str())
+            .unwrap_or_default()
+            .to_string(),
+    })
+}
+
 /// 削掉尾部 `/v1`（可能多个斜杠 / 大写），跟 `llm_router` 里那条同一个规则。
 fn strip_v1(raw: &str) -> String {
     let mut base = raw.trim().trim_end_matches('/').to_string();
@@ -859,5 +1110,130 @@ mod merge_tests {
         assert_eq!(out.models.len(), 2, "重名的两条都要留着");
         let labels: Vec<String> = out.models.iter().map(|m| m.qualifier()).collect();
         assert_eq!(labels, vec!["a/gpt-4o", "b/gpt-4o"]);
+    }
+
+    // ── available-models（#612）─────────────────────────────────
+
+    /// ⭐ ten 2026-11-17 在 #612 里贴的**真实响应**（不是我自己编的样例）。
+    ///
+    /// ⚠️ 用真实响应而不是造一个「我觉得应该长这样」的 ——
+    ///    后者只能证明「我写的解析器认我自己的格式」。
+    const REAL_BODY: &str = r#"
+    {
+      "models": [
+        {
+          "model": "deepseek-flash",
+          "display": "DeepSeek V4.1 Flash",
+          "context": 1048576,
+          "vision": true,
+          "channel": "deepseek-official",
+          "group": "default",
+          "is_default": true
+        }
+      ],
+      "default_model": "deepseek-flash",
+      "empty": false,
+      "revision": "1-1794861367"
+    }"#;
+
+    #[test]
+    fn 解析真实_available_models_响应() {
+        let a = parse_available(REAL_BODY).unwrap();
+
+        assert_eq!(a.models.len(), 1);
+        let m = &a.models[0];
+        assert_eq!(m.model, "deepseek-flash");
+        assert_eq!(m.display.as_deref(), Some("DeepSeek V4.1 Flash"));
+        assert_eq!(m.context_window, 1048576);
+        assert_eq!(m.vision, Some(true));
+        assert_eq!(m.channel, "deepseek-official");
+        assert_eq!(m.group, "default");
+        assert!(m.is_default);
+
+        // ⭐ 这是这一刀的目的：默认模型从**这里**来，不再写死在代码里。
+        assert_eq!(a.default_model(), Some("deepseek-flash"));
+        assert!(!a.empty);
+        assert_eq!(a.revision, "1-1794861367");
+
+        // 显示名是 `label()` 不是 `model`
+        assert_eq!(m.label(), "DeepSeek V4.1 Flash");
+    }
+
+    /// ⚠️ **缺字段不能猜** —— 尤其是 `vision`。
+    ///
+    /// 猜 `false` ⇒ UI 把能看图的模型置灰；猜 `true` ⇒ 用户传图撞
+    /// `[Unsupported Image]`（#612 实测过）。两种都是我们替用户做了错的判断。
+    #[test]
+    fn 缺_vision_字段时是_unknown_不是_false() {
+        let body = r#"{"models":[{"model":"x"}],"default_model":"x"}"#;
+        let a = parse_available(body).unwrap();
+        assert_eq!(a.models[0].vision, None, "缺字段就是未知，不能当成 false");
+        // 其他可选字段的降级也要钉住
+        assert_eq!(a.models[0].context_window, 0, "缺 context ⇒ 0 = 未知");
+        assert_eq!(a.models[0].display, None);
+        assert_eq!(a.models[0].label(), "x", "没显示名就显示 id，不编一个");
+    }
+
+    /// `empty: true` 是**正常状态**（还没配货），不是错误。
+    ///
+    /// ⚠️ 这条如果当成错误，用户会以为是网络故障。
+    #[test]
+    fn empty_是正常状态不是错误() {
+        let body = r#"{"models":[],"default_model":"","empty":true,"revision":"0-0"}"#;
+        let a = parse_available(body).expect("empty 不能是 Err");
+        assert!(a.empty);
+        assert!(a.models.is_empty());
+        // ⚠️ 空串要当「没给」（`None`），而不是 `Some("")` ——
+        //    否则调用方会拿一个空 model 去发请求。
+        assert_eq!(a.default_model(), None);
+    }
+
+    /// ⚠️ 「服务端没给 default_model」必须能被识别出来。
+    ///
+    /// #612 保证过「永不为空（除非 empty）」。真出现 None 而 models 非空，
+    /// 那是**契约被违反** —— 调用方要吭声，**不能自己遍历挑第一个兜底**。
+    /// （那就又变回写死了，只是写死的位置从代码挑到了运行时。）
+    #[test]
+    fn 有清单但没给默认模型时_不自己挑一个() {
+        let body = r#"{"models":[{"model":"a"},{"model":"b"}],"empty":false}"#;
+        let a = parse_available(body).unwrap();
+        assert_eq!(a.models.len(), 2, "清单照收");
+        assert_eq!(
+            a.default_model(),
+            None,
+            "服务端没给就是没给 —— 不能拿 models[0] 充当默认"
+        );
+    }
+
+    /// `is_default` 排最后也不会被顺序盖掉（ten 的第 ② 条保证）。
+    ///
+    /// ⚠️ 这个测试守的是：**别用「遍历找 is_default」替代顶层字段**。
+    /// 如果哪天有人改成遍历，且按顺序取第一个，这条就红了。
+    #[test]
+    fn 默认标记在最后一条也算数() {
+        let body = r#"{
+          "models":[{"model":"a"},{"model":"b"},{"model":"z","is_default":true}],
+          "default_model":"z",
+          "empty":false
+        }"#;
+        let a = parse_available(body).unwrap();
+        assert_eq!(a.default_model(), Some("z"));
+        assert!(a.models[2].is_default);
+        assert!(!a.models[0].is_default);
+    }
+
+    /// 契约被破坏时要吭声，不是默默少几个模型。
+    #[test]
+    fn 契约不对时报错_不静默() {
+        // ① 根本没有 `models` 数组
+        let e = parse_available(r#"{"data":[]}"#).unwrap_err();
+        assert!(e.contains("models"), "要说清缺什么：{e}");
+
+        // ② 有 models 但一条 `model` 都没有
+        let e = parse_available(r#"{"models":[{"id":"x"},{"id":"y"}]}"#).unwrap_err();
+        assert!(e.contains("2"), "要报出条数，否则看不出严重程度：{e}");
+
+        // ③ 不是 JSON
+        assert!(parse_available("not json").is_err());
     }
 }

@@ -195,6 +195,14 @@ struct LegionMeta {
     /// 老 `legion.toml` 里没有这个键 ⇒ 反序列化成 `None` ⇒ 行为不变。
     #[serde(skip_serializing_if = "Option::is_none", default)]
     provider: Option<String>,
+    /// ⭐ **思考强度**（#612）—— 跟 `model` / `provider` 同属「用户偏好」那一层。
+    ///
+    /// ⚠️ 它**不是凭据**，所以住这里（agent 能读）而不是 `secrets/`。
+    ///
+    /// ⚠️ `None` = 用平台默认（= 不传 `reasoning_effort`，让上游用它的默认档）。
+    /// 老 `legion.toml` 没有这个键 ⇒ `None` ⇒ 行为完全不变。
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    effort: Option<crate::local_server::model_routes::ModelEffort>,
 }
 
 impl ProfileStore for FsProfileStore {
@@ -238,8 +246,9 @@ impl ProfileStore for FsProfileStore {
             // ⚠️ avatar / model 要在 personality 之前取 —— `meta` 下一行就被 move 掉了
             let avatar = meta.as_ref().and_then(|m| m.avatar.clone());
             let model = meta.as_ref().and_then(|m| m.model.clone());
-            // ⚠️ provider 也要在 `meta` 被 move 掉之前取（同上一行的理由）
+            // ⚠️ provider / effort 也要在 `meta` 被 move 掉之前取（同上一行的理由）
             let provider = meta.as_ref().and_then(|m| m.provider.clone());
+            let effort = meta.as_ref().and_then(|m| m.effort);
             let personality = meta.and_then(|m| m.personality);
 
             // ⭐ 入职日期 = 目录创建时间（**不写进 legion.toml** —— 一个事实只存一处）
@@ -256,6 +265,7 @@ impl ProfileStore for FsProfileStore {
                 avatar,
                 model,
                 provider,
+                effort,
             });
         }
 
@@ -323,6 +333,8 @@ impl ProfileStore for FsProfileStore {
             model: None,
             // ⭐ 同理不编默认 provider —— `None` ⇒ 用平台的。
             provider: None,
+            // ⭐ 同理不编默认 effort —— `None` ⇒ 不传这个字段，用上游默认档。
+            effort: None,
         };
 
         // 昵称必填 ⇒ 这个文件**一定写**（老 profile 没有它是历史包袱，新建的一律有）
@@ -392,6 +404,38 @@ impl ProfileStore for FsProfileStore {
          *   （抽成 `write_meta_patched`，见下）。
          */
         self.write_meta_patched(&home, |m| m.avatar = avatar)
+    }
+
+    fn update_model(
+        &self,
+        id: &str,
+        model: Option<String>,
+        provider: Option<String>,
+        effort: Option<crate::local_server::model_routes::ModelEffort>,
+    ) -> Result<AgentProfile, ProfileError> {
+        Self::validate_id(id)?;
+
+        let home = self.root.join(id);
+        if !home.exists() {
+            return Err(ProfileError::NotFound(id.to_string()));
+        }
+
+        /*
+         * ⚠️⚠️ 跟 `update_nickname` / `update_avatar` **完全同一个坑**。
+         *
+         * `legion.toml` 一次整文件覆盖写，里面同时装着 nickname / personality /
+         * avatar / model / provider / effort。图省事 `LegionMeta { model: .., ..Default::default() }`
+         * 会把**昵称、人格、头像一起清空** —— 而且是静默的：
+         * 用户只是换了个模型，结果它名字和性格都没了。
+         *
+         * ⇒ 先读、只改这三个字段、原子写。
+         */
+        self.write_meta_patched(&home, |m| {
+            // ⚠️ 三个一起写，不留中间态（见 trait 里那段「为什么一次写」）。
+            m.model = model;
+            m.provider = provider;
+            m.effort = effort;
+        })
     }
 
     /// 让一个 agent 离开 —— **移进回收站，不是 `rm -rf`**。
@@ -552,6 +596,107 @@ mod tests {
     // ══════════════════════════════════════════════════════════
     //  改昵称（#360 后续）
     // ══════════════════════════════════════════════════════════
+
+    // ── 模型 / provider / effort（#612）─────────────────────
+
+    /// ⭐ 三个字段存得下、读得回。
+    #[test]
+    fn update_model_三个字段都存得下() {
+        let (_d, s) = store();
+        s.create("adai", "阿呆", None).unwrap();
+
+        let after = s
+            .update_model(
+                "adai",
+                Some("deepseek-flash".into()),
+                Some("dgc".into()),
+                Some(crate::local_server::model_routes::ModelEffort::High),
+            )
+            .expect("应该成功");
+
+        assert_eq!(after.model.as_deref(), Some("deepseek-flash"));
+        assert_eq!(after.provider.as_deref(), Some("dgc"));
+        assert_eq!(
+            after.effort,
+            Some(crate::local_server::model_routes::ModelEffort::High)
+        );
+
+        // ⚠️ 重新列一遍也要是新的（不是只改了返回值）
+        let all = s.list().unwrap();
+        assert_eq!(all[0].model.as_deref(), Some("deepseek-flash"));
+        assert_eq!(
+            all[0].effort,
+            Some(crate::local_server::model_routes::ModelEffort::High)
+        );
+    }
+
+    /// ⚠️ **这是这个功能最危险的 bug**：改模型要重写整个 `legion.toml`，
+    /// 如果拿默认值重建对象，昵称 / 人格 / 头像就被静默清空了。
+    /// 用户只是换了个模型，结果它连名字和性格都没了。
+    #[test]
+    fn update_model_不能弄丢昵称人格头像() {
+        let (_d, s) = store();
+        // ⚠️ 必须是**非空**人格 —— `create` 会过滤掉空人格
+        //    （`personality.filter(|p| !p.is_empty())`，空对象 ≠ 没设定）。
+        let p = Personality {
+            expressiveness: Some(Expressiveness::Terse),
+            thinking: Some(Thinking::Rigorous),
+            tags: vec!["较真".into()],
+            ..Default::default()
+        };
+        s.create("adai", "阿呆", Some(p.clone())).unwrap();
+        s.update_avatar(
+            "adai",
+            Some(crate::domain::AvatarSpec {
+                id: "bot-1".into(),
+                path: "M 0 0 L 100 0 L 100 100 L 0 100 Z".into(),
+                eyes: crate::domain::AvatarEyes {
+                    x: 50.0,
+                    y: 46.0,
+                    spacing: 15.0,
+                    scale: 1.0,
+                },
+                color: None,
+            }),
+        )
+        .unwrap();
+
+        s.update_model("adai", Some("m".into()), None, None)
+            .expect("应该成功");
+
+        let after = s.get("adai").unwrap().unwrap();
+        assert_eq!(after.nickname.as_deref(), Some("阿呆"), "昵称不能丢");
+        assert_eq!(after.personality, Some(p), "人格不能丢");
+        assert!(after.avatar.is_some(), "头像不能丢");
+    }
+
+    /// `None` = **回到平台默认**，不是「设成一个叫 None 的值」。
+    #[test]
+    fn update_model_传_none_是清除不是没改() {
+        let (_d, s) = store();
+        s.create("adai", "阿呆", None).unwrap();
+        s.update_model(
+            "adai",
+            Some("m".into()),
+            Some("p".into()),
+            Some(crate::local_server::model_routes::ModelEffort::Low),
+        )
+        .unwrap();
+
+        let after = s.update_model("adai", None, None, None).expect("应该成功");
+        assert_eq!(after.model, None);
+        assert_eq!(after.provider, None);
+        assert_eq!(after.effort, None);
+    }
+
+    #[test]
+    fn update_model_找不到人就是_not_found() {
+        let (_d, s) = store();
+        assert!(matches!(
+            s.update_model("nobody", Some("m".into()), None, None),
+            Err(ProfileError::NotFound(_))
+        ));
+    }
 
     #[test]
     fn update_nickname_改得掉_而且返回磁盘真相() {

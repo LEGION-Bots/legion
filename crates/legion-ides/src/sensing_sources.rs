@@ -256,6 +256,8 @@ mod tests {
             model: None,
             // 2026-11-16：加了 provider（#487，跟 model 成对）
             provider: None,
+            // 2026-11-17：加了 effort（#612，跟 model / provider 同属用户偏好）
+            effort: None,
         }
     }
 

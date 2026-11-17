@@ -1118,6 +1118,18 @@ mod file_cmds;
 /// ⭐ 快捷键配置的 IPC 转发（业务在 `legion_core::hotkeys`）。
 mod hotkey_cmds;
 mod logging_bridge;
+/// ⭐ **模型选择的 IPC**（#612）—— 输入框那两个选择器要的 `list_models` / `set_agent_model`。
+///
+/// ⚠️ 跟 `model_refresh` 分工：那个管**平台默认**，这个管**单个 agent 的选择**。
+/// 两条路都落到同一张路由表 ⇒ 「谁决定这个 agent 用哪个模型」只有一处答案。
+mod model_cmds;
+/// ⭐ **平台模型清单的刷新**（#612）—— 拿 JWT 拉 `available-models`，
+/// 把 `default_model` 填进路由表。
+///
+/// ⚠️ 它会调两次：server 起来之后一次、**登录成功之后再一次**。
+/// 只调一次就是 #609 那个坑（启动时判死、之后永不更新）——
+/// 而默认模型的来源恰恰是「登录 + 网络」，启动那一刻两者都可能没就绪。
+mod model_refresh;
 /// ⭐ 偏好设置的 IPC 转发（业务在 `legion_core::preferences`）。
 mod pref_cmds;
 /// ⭐ 后台任务的 IPC 转发（业务在 `legion_core::processes`，issue #571）。
@@ -1678,6 +1690,10 @@ fn main() {
     //    取一次，别在下面各处重复 `Roots::detect()` ——
     //    那样「providers.toml 在哪」就有了第二个答案。
     let data_root = roots.data().to_path_buf();
+    // ⚠️ #612：后台线程（拉商品清单）也要它。
+    //    克隆一份 PathBuf 很便宜；比「线程里再 `Roots::detect()` 一次」好得多 ——
+    //    那会让「数据根在哪」出现第二个答案。
+    let data_root_for_models = data_root.clone();
 
     let agent_state = match agent_cmds::AgentService::new(
         chat_log_db,
@@ -1793,6 +1809,9 @@ fn main() {
             get_version,
             // ⭐ 构建模式原语（issue #486 §5.2）—— 前端不许自己判 dev/release
             build_info,
+            // ⭐ 模型选择两条（#612）—— 输入框的「模型 / 思考强度」下拉框
+            model_cmds::list_models,
+            model_cmds::set_agent_model,
             // ⭐ 登录四条（issue #594 / 契约 #587）—— 发码 / 登录 / 登出 / 读登录态
             auth_cmds::auth_state,
             auth_cmds::auth_request_code,
@@ -2033,11 +2052,21 @@ fn main() {
             // ⚠️ `IDES_*` 三个环境变量已退役（煊 2026-11-16 拍板）。
             //    凭据解析在 `sources` 里已经做过一次（`resolve_sources` 闭包）。
 
-            // 平台默认模型：配了逻辑名的走配置，这里只接住**查不到**的那些。
+            // ⭐⭐ **平台默认模型不在这里给了**（#612，煊 2026-11-17）
             //
-            // ⚠️ 不再读 `IDES_MODEL`（退役）。真要换模型，用户配
-            //    `legion.toml` 的 `model`，那才是正路。
-            let default_model = "deepseek-flash";
+            // 以前这里写死 `let default_model = "deepseek-flash";`。两个毛病：
+            //
+            // 1. **它靠巧合工作** —— 实测 magpie 会做裸名透传，所以零配置碰巧能跑；
+            //    换成不认这个名字的网关就是 404，而报错看不出是我们的锅
+            // 2. **它启动时定死** —— 真实来源是 dgc 的 `available-models`，
+            //    那要登录 + 网络，启动那一刻两者都可能没就绪（跟 #609 一个病）
+            //
+            // ⇒ 现在构造出来的路由表**默认模型是 `None`**，
+            //    等 `model_refresh` 拉到清单后 `set_default_model()` 热填。
+            //
+            // ⚠️ 在那之前，没配 `model` 的 agent 发消息会得到一条明确的
+            //    「还没有默认模型」错误（`RouteError::NoDefaultModel`），
+            //    而不是一个莫名其妙的 404。
 
             // ── 装配 ──
             //
@@ -2078,7 +2107,6 @@ fn main() {
                         def.base_url.clone(),
                         def.api_key.clone(),
                         token,
-                        default_model,
                     );
                     // ⚠️ 其余 provider 全装上 —— 少装一条的后果是「用户配了它、
                     //    界面上能选、一用就 502」。
@@ -2191,6 +2219,23 @@ fn main() {
                                 eprintln!("[llm-router] ⚠️ 读 profile 列表失败，路由表为空：{e}");
                             }
                         }
+                    }
+
+                    // ⭐⭐ **拉平台默认模型**（#612）—— 后台线程，不阻塞启动。
+                    //
+                    // ⚠️ 为什么不在这里同步拉：要发一次网络请求（打 dgc），
+                    //    离线时最坏等满超时 ⇒ **窗口半天不出来**。
+                    //    「启动路径上不做网络 IO」跟模型清单那条是同一个判据。
+                    //
+                    // ⚠️ 而且**没登录时它什么都不做**（返回 Ok(None)，静默）——
+                    //    首次安装的用户就是这样，那时候默认模型就该是「未知」。
+                    //    登录成功后 `auth_cmds::after_auth_state_changed` 会再刷一次。
+                    {
+                        let data_root = data_root_for_models;
+                        std::thread::spawn(move || match model_refresh::refresh(&data_root) {
+                            Ok(_) => {}
+                            Err(e) => eprintln!("[models] ⚠️ 拉商品清单失败：{e}"),
+                        });
                     }
                 }
             }

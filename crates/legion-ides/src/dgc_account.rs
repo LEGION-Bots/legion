@@ -479,6 +479,16 @@ impl DgcAccount {
         &self.session_path
     }
 
+    /// 账户服务的根地址（**不带 `/v1`**）。
+    ///
+    /// ⚠️ 公开它是为了 #612 的 `available-models` —— 那个端点不在 `/v1/auth/`
+    /// 那套里（是 `{base}/v1/llm/available-models`），调用方得自己拼。
+    /// 而「地址从哪来」只能有一个答案（`resolve_base_url`），
+    /// 所以不能让它到外面再算一遍。
+    pub fn base_url(&self) -> &str {
+        &self.base_url
+    }
+
     // ── 协议三步 ────────────────────────────────────────────
 
     /// 发验证码。

@@ -217,6 +217,51 @@ fn after_auth_state_changed() {
     legion_core::domain::account::invalidate_cache();
 }
 
+/// ⭐⭐ **模型清单也跟着登录态变**（#612）—— 跟 `invalidate_cache` 并列，但**分开放**。
+///
+/// ## 为什么跟 `after_auth_state_changed` 拆成两个函数
+///
+/// 那个函数被单测直接调（`登录态变化之后缓存必须作废`），而这里**要发网络请求**。
+/// 混在一起的话，一条本该 0ms 的缓存单测会变成「真去打 dgc」。
+/// 判据：**副作用不同频的东西不要塞进同一个函数**。
+///
+/// ## 两个时机分别做什么
+///
+/// | | 该发生什么 |
+/// |---|---|
+/// | 登录成功 | 拉到 `available-models` ⇒ 填 `default_model` |
+/// | 登出 | 默认模型清回「不知道」（那里卖的商品没了）|
+///
+/// ## ⚠️ 为什么必须在这里也做一次（不能只做启动那次）
+///
+/// 默认模型的来源是「登录 + 网络」。进程启动那一刻，首次安装的用户
+/// **必然还没登录** ⇒ 启动那次拉不到。只在启动时刷 = #609 那个坑：
+/// 启动时判死、之后永不重建。
+///
+/// ## ⚠️ 为什么开线程而不是同步做
+///
+/// 要打网络。同步做的话，用户点「登录」之后要**多等**一个网络往返
+/// （离线时最坏等满超时）—— 而登录本身已经 2-5 秒了。
+/// 界面该在登录成功那一刻就切过去。
+fn refresh_models_after_auth(signed_in: bool) {
+    std::thread::spawn(move || {
+        if !signed_in {
+            // 登出：清掉默认模型。**不发网络请求**（登出了也拉不到）。
+            if let Some(srv) = legion_core::local_server::global() {
+                if srv.clear_default_model() {
+                    eprintln!("[models] 登出 ⇒ 平台默认模型已清空");
+                }
+            }
+            return;
+        }
+        let data_root = legion_core::Roots::detect().data().to_path_buf();
+        match crate::model_refresh::refresh(&data_root) {
+            Ok(_) => {}
+            Err(e) => eprintln!("[models] ⚠️ 登录后刷新商品清单失败：{e}"),
+        }
+    });
+}
+
 /// 把同步 `ureq` 挪到线程池 —— **缩在一处**，免得四条命令各写一遍。
 async fn blocking<F>(f: F) -> AuthResult
 where
@@ -315,6 +360,7 @@ pub async fn auth_login(identifier: String, code: String) -> AuthResult {
         match dgc.login(&identifier, &code) {
             Ok(()) => {
                 after_auth_state_changed();
+                refresh_models_after_auth(true);
                 ok()
             }
             // ⚠️ 这里的 401 是「验证码错」——上下文是唯一能分辨它的东西
@@ -341,6 +387,7 @@ pub async fn auth_logout() -> AuthResult {
         match dgc.logout() {
             Ok(()) => {
                 after_auth_state_changed();
+                refresh_models_after_auth(false);
                 ok()
             }
             Err(e) => failure(Context::Logout, e),

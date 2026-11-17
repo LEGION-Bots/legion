@@ -2774,3 +2774,100 @@ export type PreferencesFile = {
  * 这里单独定义是为了让 IPC 契约**不依赖编辑器模块**（契约是更底层的东西）。
  */
 export type SubmitModeValue = "send" | "cmd-enter" | "double-enter" | "newline";
+
+// ─────────────────────────────────────────────────────────────
+// ⭐ 模型选择（#612）—— 输入框那两个下拉框
+// ─────────────────────────────────────────────────────────────
+
+/**
+ * 思考强度档位。
+ *
+ * ⚠️ 跟 Rust 侧 `ModelEffort` **必须逐字一致**（`#[serde(rename_all = "lowercase")]`）。
+ * 对不上的后果是保存时报「不认识的思考强度」，而用户只看到自己选了个正常的值。
+ *
+ * ⚠️ `null`（不是这个联合里的成员）= **用平台默认**（不传 `reasoning_effort`，
+ * 让上游用它自己的默认档）。跟「选了 medium」是两件不同的事。
+ */
+export type ModelEffortValue = "minimal" | "low" | "medium" | "high" | "xhigh";
+
+/** `list_models` 返回的一条可选模型。 */
+export type ModelOption = {
+  /**
+   * 模型 id —— **直接作为 `model` 传回去**，不做任何名字映射。
+   *
+   * ⚠️ 别把它显示名化再传回来。`model` 和 `display` 是两个东西，
+   * 拿显示名当 model 参数会 400（#612 实测过）。
+   */
+  model: string;
+  /** 展示名。给用户看的那个。 */
+  display: string;
+  /**
+   * 上下文窗口。**`0` = 未知**（不是「零上下文」）——
+   * 显示时别写成「0 tokens」，要么不显示，要么显示「未知」。
+   */
+  context: number;
+  /**
+   * 能否看图。
+   *
+   * ⚠️ `null` = **未知**，`false` = **不能**。**这两个必须区分**：
+   * · 把未知当 `false` ⇒ 能看图的模型被置灰（用户用不了）
+   * · 把未知当 `true` ⇒ 用户传图撞 `[Unsupported Image]`（#612 实测）
+   */
+  vision: boolean | null;
+  /**
+   * 服务端标的默认（打标用）。
+   *
+   * ⚠️ 判断「当前是哪个默认」请用 `defaultModel`，**不要遍历这个**。
+   */
+  isDefault: boolean;
+};
+
+/** `list_models` 的返回。 */
+export type ModelChoices = {
+  /**
+   * 可选模型，**顺序 = 服务端给的顺序**。
+   *
+   * ⚠️ **前端不要重排** —— 那个顺序是商品排序（我们决定先给用户看什么）。
+   * 按字母排会把主推的模型排到中间去。
+   */
+  models: ModelOption[];
+  /**
+   * 平台默认模型。`null` = **还不知道**（没登录 / 拉不到）。
+   *
+   * ⚠️ **别用 `models[0]` 兜底** —— 那是把「服务端没说」变成「我们替它选」。
+   * 界面上该显示「默认」，而不是假装用户选了第一个。
+   */
+  defaultModel: string | null;
+  /**
+   * 一个在售模型都没有。
+   *
+   * ⚠️ **这不是错误** —— 是「还没配货」的正常状态。
+   * 提示「暂无可选模型」，**别显示成网络故障**。
+   */
+  empty: boolean;
+  /**
+   * 拉不到的原因（`null` = 拉到了）。
+   *
+   * ⚠️ 有值就该显示出来 —— 否则用户看到空下拉框只会以为是我们坏了，
+   * 而真正的原因可能是「没登录」。
+   */
+  unavailableReason: string | null;
+};
+
+/** `set_agent_model` 的返回。 */
+export type SetModelResult = {
+  /** 真的存进去了。 */
+  ok: boolean;
+  /**
+   * 存完之后**磁盘上的真相**（不是把入参回显）。
+   *
+   * ⚠️ 界面该用它刷新，别用自己刚传的那个 —— 不一致时（trim 过、被拒过）以这个为准。
+   */
+  applied: {
+    model: string | null;
+    provider: string | null;
+    effort: ModelEffortValue | null;
+  } | null;
+  /** 失败原因（`null` = 成功）。 */
+  error: string | null;
+};
