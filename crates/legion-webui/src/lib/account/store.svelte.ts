@@ -12,9 +12,15 @@
  * |---|---|
  * | 快通道（mock） | 夹具，`?account=in|low|out` 可切三态（看界面用） |
  * | 真 Tauri + 已登录 | **真余额**（dgc `/v1/billing/balance`） |
- * | 真 Tauri + 未登录 / 没配 dgc | `signed_in: false`，余额 `null` |
+ * | 真 Tauri + 未登录 / 没配 dgc | `signedIn: false`，余额 `null` |
+ *
+ * ⚠️ **字段名是 camelCase**（#656，2026-11-18 修）。这里原来写的是
+ * `signed_in` —— 那是 Rust 加 `rename_all` **之前**的过桥形状，早就不是这样了。
+ * 别照着旧例子写代码。
  *
  * ⚠️ **用量 / 设备数仍然是 `null`** —— dgc 现在只有 balance 一个接口，不许编。
+ * 注意这跟上面那条是**两件事**：字段名漂移（已修）≠ 后端没这个接口（仍是 null）。
+ * 修好了名字，这几个字段**还是 null**。
  *
  * ⚠️ **不许用 0 冒充"不知道"** —— 见 `model.ts` 的字段注释。没接上就说没接上。
  *

@@ -86,12 +86,15 @@ use std::time::{Duration, Instant};
 /// 所以恰好能读到 —— 这正是 bug 能活这么久的原因：余额一直显示对，
 /// 于是没人怀疑字段名有问题，只当"后端没那些数据"。
 ///
-/// ## 先例
+/// ## 先例（历史：这个问题提过两次才算数）
 ///
-/// `src-tauri/src/auth_cmds.rs:540` 的 `AuthState` 早就这么干了，
-/// 旁边还立了测试 `auth_state_字段名是_camel_case_风格`。它的注释里写着
-/// 「跟 `AccountInfo` 的 snake_case 不同」—— 说明这事儿一直有人知道，
-/// 只是没人负责（那是 core，不在写 auth 的人的盘子里）。
+/// `src-tauri/src/auth_cmds.rs:540` 的 `AuthState` **早就是** camelCase，
+/// 旁边还立了测试 `auth_state_字段名是_camel_case_风格`（:1220）。
+/// 它当时的注释里写着「跟 `AccountInfo` 的 snake_case **不同**」——
+/// 说明这事儿一直有人知道，只是没人负责（那是 core，不在写 auth 的人的盘子里）。
+///
+/// ⚠️ **那句话现在已改掉**（本 PR 同一个 followup 里）。如果你在别处还看到
+/// 「`AccountInfo` 是 snake_case」这种说法，那是**过时资料**，别照着它推理。
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountInfo {

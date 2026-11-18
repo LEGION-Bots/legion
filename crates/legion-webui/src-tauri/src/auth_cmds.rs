@@ -1205,7 +1205,14 @@ mod tests {
         }
     }
 
-    /// `authState` 的字段是 **camelCase** —— 跟 `AccountInfo` 的 snake_case **不同**。
+    /// `authState` 的字段是 **camelCase**。
+    ///
+    /// ⚠️ **`AccountInfo` 也是 camelCase**（#656，2026-11-18 修）——
+    /// 这里曾经写着「跟 `AccountInfo` 的 snake_case 不同」，那句话现在是**错的**。
+    ///
+    /// 为什么两处必须一致：它们都过 IPC，而 **IPC 适配器只转命令名、
+    /// 不转返回值字段**（`ipc/naming.ts` + `ipc/tauri-adapter.ts:49`）。
+    /// 只要有一侧写 snake_case，前端读到的就是 `undefined`。
     ///
     /// ⚠️ 这条看着琐碎，但写错了前端拿到的是 `undefined`（TS 编译期发现不了，
     /// 因为形状是手写的 interface）。契约明写 `signedIn`，以它为准。
