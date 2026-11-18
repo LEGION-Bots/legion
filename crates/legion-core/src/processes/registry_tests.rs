@@ -694,6 +694,118 @@ fn tail_is_readonly_and_does_not_steal_agent_pending() {
     processes::stop(&id);
 }
 
+// ══════════════════════════════════════════════════════════════
+//  ⭐⭐ `output_complete` 的判据（#635）
+// ══════════════════════════════════════════════════════════════
+
+/// ⚠️⚠️ **进程还在跑时不许说「输出搬完了」** —— 哪怕 `pending_drains` 恰好是 0。
+///
+/// # 这条守的是 #635 的第二层（比 issue 里写的更深）
+///
+/// `pending_drains` 的**初始值是 0**，只有接管管道的人调 [`processes::expect_drains`]
+/// 才会设成 N。所以在「进程登记了但还没挂上排空线程」那个窗口里：
+///
+/// ```text
+/// status         = Running / Starting   ← 进程活着
+/// pending_drains = 0                    ← 但排空线程还一个都没起
+/// ⇒ 以前 output_complete = (0 == 0) = true   ❌ 撒谎
+/// ```
+///
+/// 而 `outputComplete: true` 的语义是「**输出已经全部搬完、可以收工**」——
+/// agent 看到它就会停止等待。此时输出一个字都还没搬。
+///
+/// ⇒ 判据必须是「**进程已终态 且 排空都结束了**」。
+///
+/// ⚠️ 这条不需要等任何竞态：刚 `register` 就 `take_output`，稳定复现。
+///    （Windows 上那条 flaky 的 hint 测试是同一片原因在**另一个面**上的表现。）
+#[test]
+fn 进程还在跑时_output_complete_必须是_false_哪怕排空线程还没起() {
+    let _guard = reset();
+    let id = spawn_sleep(30, ProcessKind::Bash);
+
+    // ⚠️ 故意**不调 `expect_drains`** —— 模拟「刚登记、排空线程还没挂上」
+    let taken = processes::take_output(&id).expect("刚登记的该能拿到");
+
+    assert!(
+        !taken.row.status.is_terminal(),
+        "前提：sleep 30 的进程此刻不该是终态，实际 {:?}",
+        taken.row.status
+    );
+    assert!(
+        !taken.output_complete,
+        "⚠️ 进程还在跑就说「输出搬完了」—— 那是撒谎（pending_drains 的 0 是「还没开始」，不是「排完了」）"
+    );
+
+    processes::stop(&id);
+}
+
+/// ⭐ **不变量**：`output_complete == true` ⇒ `row.status` 必然是终态。
+///
+/// # 这条守的是 #635 的第一层（两个维度不同源）
+///
+/// 以前调用方先 `get()` 再 `take_output()` —— 两次独立的锁 + 对账。
+/// 两次之间进程退出 ⇒ 信封里 `outputComplete: true` + `status: running`。
+///
+/// 现在两者来自**同一次锁**，所以这条不变量结构上必须成立。
+/// ⚠️ 它不依赖时序，任何一次 `take_output` 都该满足 —— 所以可以在这里断言。
+#[test]
+fn 不变量_搬完了就一定是终态() {
+    let _guard = reset();
+    // `sleep 0` = 立刻退。让它自己结束（不 stop），这样才有「真·终态」可测。
+    let id = spawn_sleep(0, ProcessKind::Bash);
+
+    // 给它一点时间真的退出（进程状态切换不是同步的）
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let taken = processes::take_output(&id).expect("该能拿到");
+        if taken.output_complete {
+            assert!(
+                taken.row.status.is_terminal(),
+                "⚠️ 说「搬完了」但状态是 {:?} —— 两个字段不是同一次快照",
+                taken.row.status
+            );
+            break;
+        }
+        if std::time::Instant::now() > deadline {
+            panic!("5 秒内没等到 output_complete —— 这条测试的前提没成立");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+
+    processes::stop(&id);
+}
+
+/// **终态了但排空还没完 ⇒ 仍然 false**（原有的那一半语义，别改坏）。
+///
+/// `output_complete` 的两半是 `is_terminal() && pending_drains == 0`，
+/// 上面那条守前半，这条守后半。
+#[test]
+fn 终态但排空没完时_output_complete_仍是_false() {
+    let _guard = reset();
+    let id = spawn_sleep(0, ProcessKind::Bash);
+
+    // 报 2 个排空线程，但**一个都不标记完成** ⇒ 模拟「最后一块还在路上」
+    processes::expect_drains(&id, 2);
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let taken = processes::take_output(&id).expect("该能拿到");
+        if taken.row.status.is_terminal() {
+            assert!(
+                !taken.output_complete,
+                "⚠️ 进程退了但排空线程还没结束 ⇒ 不能说搬完了（agent 会以为可以收工，其实还有输出在路上）"
+            );
+            break;
+        }
+        if std::time::Instant::now() > deadline {
+            panic!("5 秒内没等到终态 —— 这条测试的前提没成立");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+
+    processes::stop(&id);
+}
+
 /// ⭐ **行数精确**：`aggregated` 溢出过也不影响（跟 output.rs 那条单测同源，
 /// 这里验的是「经过 registry 这一层还是准的」）。
 #[test]

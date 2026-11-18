@@ -97,10 +97,23 @@ impl Tool for ProcessOutputTool {
             return Ok(no_agent_envelope());
         };
 
-        let Some(row) = processes::get(&id) else {
+        // ⚠️ 这一次 `get` **只用来判归属** —— 所以只把 `agent` 这个字段取出来，
+        //    **整个 row 故意不接**（#635）。
+        //
+        //    为什么要这么绝：以前它接的是整个 `row`，然后信封里用了它的
+        //    `status` —— 而那个 status 来自**另一次快照**（`get` 和 `take_output`
+        //    各自 lock + reconcile）。两次之间进程可能退出 ⇒ 造出
+        //    `outputComplete: true` + `status: running` 这种自相矛盾的返回值。
+        //
+        //    ⚠️ 光靠注释「记得别用旧的」是不够的 —— 那就成了「结构上不该存在的
+        //       东西靠纪律挡」。**不接整个 row，想用也没得用。**
+        //
+        //    顺序也不能动：先查归属再消费 —— `take_output` 是消费性的，
+        //    反过来的话就是「先偷走再拒」，别人的输出就没了。
+        let Some(owner_agent) = processes::get(&id).map(|r| r.agent) else {
             return Ok(no_such_process(raw_id));
         };
-        if row.agent != agent {
+        if owner_agent != agent {
             // ⚠️ 不说「不是你的」—— 那等于确认了「有这个 id」
             return Ok(no_such_process(raw_id));
         }
@@ -112,6 +125,18 @@ impl Tool for ProcessOutputTool {
             //    如实说没了，别编一个空结果
             None => return Ok(no_such_process(raw_id)),
         };
+
+        // ⚠️⚠️ **status 从这里取，不要用上面那个 `owner_row`**（#635）。
+        //
+        //    `get()` 和 `take_output()` 是**两次独立的快照**（各自 lock + reconcile）。
+        //    两次之间进程可能退出 ⇒ 用 ① 的 status + ② 的 outputComplete
+        //    会造出 `outputComplete: true` + `status: running` 这种**自相矛盾的信封**。
+        //
+        //    Windows 上「管道读完 → 进程 reap」的窗口更宽，所以那条 hint 测试
+        //    在 Windows 上大约一半概率红（Linux 几乎撞不上）。
+        //
+        //    ⇒ `taken.row` 和 `output_complete` 来自**同一次锁**。结构上不可能不一致。
+        let row = taken.row;
 
         // ── ③ 组信封 ──
         //
