@@ -755,6 +755,14 @@ export const mockHandlers: MockHandlers = {
     if (mode === "expired") {
       return { ...mockPayOrder, status: { kind: "expired" as const } };
     }
+    if (mode === "poll-fail") {
+      // ⭐ 验 `pollError` —— 连续失败 3 次才切过去（store 里那个阈值）。
+      //    单次抖动不该报错，所以这里每次都抛，让计数正常累加。
+      throw JSON.stringify({
+        kind: "net",
+        why: "快通道模拟：查单连不上服务器",
+      });
+    }
     if (mode === "unknown") {
       // ⭐ 验 `Unknown` 兜底 —— 这个**必须**能造出来，否则那条分支从没被看过
       return { ...mockPayOrder, status: { kind: "unknown" as const, raw: "held_by_risk" } };

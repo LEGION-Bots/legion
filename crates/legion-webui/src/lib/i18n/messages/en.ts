@@ -313,7 +313,10 @@ export const en: Messages = {
 
     waitingSub: "Order created, waiting for payment",
     waitingTitle: "Waiting for payment",
-    openedInBrowser: "The Alipay checkout page is open in your default browser. Please complete the payment there.",
+    /** ⚠️ Not "Alipay checkout page" — the first page is **our own** checkout
+     * page (consent + amount confirmation); Alipay comes after. Saying "Alipay"
+     * makes users think the wrong thing opened. */
+    openedInBrowser: "The checkout page is open in your default browser. Please complete the payment there.",
     autoUpdate: "This page will update automatically once you've paid — no need to refresh.",
     orderNo: "Order",
     amountLabel: "Amount",
