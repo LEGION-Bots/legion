@@ -7,12 +7,12 @@
 #   ./scripts/build-windows.sh --debug      # debug（临时验证，快）
 #   ./scripts/build-windows.sh --skip-frontend   # 复用已有 dist，不重跑前端构建
 #
-# ⭐ **两种包的区别**（#487，2026-11-16）：
+# ⭐ **两种包的区别**（#487，2026-11-18 修订）：
 #
 # | | release | `--debug` |
 # |---|---|---|
 # | 给谁 | **用户** | **你自己 dogfood** |
-# | BYOK（自定义 provider） | ❌ 关 | ✅ **开** |
+# | BYOK（自定义 provider） | ✅ **开** | ✅ **开** |
 #
 # ⇒ 想打「带 byok 的 dev build」：`./scripts/build-windows.sh --debug`
 #    它已经自动带 `--features byok`，不用手动传。
@@ -27,7 +27,7 @@
 # | `--bundles msi` 没显式给 | 跟着 `tauri.conf.json` 的 `targets` 走（当前 `all`）⇒ 以后一改配置，产物格式就**悄悄变了** |
 # | 用 `npm run tauri` | `node_modules/.bin` 一缺就 `'tauri' is not recognized`（本机实测缺） |
 # | **没传 `DGC_BASE_URL`** | 它**焊进二进制**；不传就编成 `None`，包启动即 `NoBaseUrl` —— 且**静默失败**（issue #575） |
-# | **debug 包忘了 `--features byok`** | `providers.toml` 完全不生效，界面还说「这个版本不含 BYOK」——读起来像版本问题，其实是脚本漏行 |
+# | **丢了 `--features byok`** | `providers.toml` 完全不生效，界面还说「这个版本不含 BYOK」——读起来像版本问题，其实是脚本漏行。**现在两种包都带，别再删掉** |
 #
 # ⚠️ 这个脚本是 **Windows 专用**（煊拍板：每个平台一个脚本，不纠结跨平台）。
 #    macOS 那份在 `build-macos.sh`，两边**共享同一套骨架**，改一处记得对一下另一边。
@@ -149,13 +149,17 @@ ARGS=(build --bundles msi --config '{"build":{"beforeBuildCommand":""}}')
 # ⚠️ 别用 `debug_assertions` 判：`tauri build --debug` 的 dev=false，
 #    但两种构建的优化级别不同，跟「给不给用户」是两件事。
 #
+# ⭐⭐ **BYOK 在两种包里都开** —— #487 / 2026-11-18 修订
+#
+# 原判据把两件事捆在一个开关上：`providers.toml` **读不读**（功能）和
+# 界面**给不给用户看到能配**（产品决策）。前者一律开，后者由前端决定（#614）。
+#
+# 煊 2026-11-18：「其实 byok 配置的读取完全可以开。但是前端要不要给用户
+# 知道可以配，另外说。」
+#
 # ⚠️⚠️ 这行**必须和 `build-macos.sh` 保持一致**（两边同一套骨架）。
-#    漏了不会报错：打出来的 debug 包少了 BYOK，配好的 `providers.toml`
-#    完全不起作用，界面还会明确告诉你「这个 Legion 版本不含 BYOK」——
-#    读起来像版本问题，其实是这个脚本漏了一行。
-if [ "$MODE" = "debug" ]; then
-  ARGS+=(--features byok)
-fi
+#    两边不一致的话，同一份配置在 Mac 能用、Windows 不能用，最难查。
+ARGS+=(--features byok)
 
 echo
 echo "🔨 开始构建（mode=$MODE）…"
