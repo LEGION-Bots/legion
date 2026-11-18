@@ -179,7 +179,16 @@ struct LegionMeta {
     /// 不要回填一个默认头像 —— 那等于平台替它决定「你长什么样」。
     #[serde(skip_serializing_if = "Option::is_none", default)]
     avatar: Option<AvatarSpec>,
-    /// ⭐ **它用哪个模型** —— 逻辑名（#548 第 2 步）。
+    /// ⭐ **它用哪个模型** —— **真模型名**（`auto/deepseek-flash`），不是逻辑名。
+    ///
+    /// ## ⚠️ 这里以前写的是「逻辑名」（#641 改正）
+    ///
+    /// 那句话跟 `domain/mod.rs` 里 `AgentProfile.model` 的注释**互相矛盾**，
+    /// 而矛盾本身就是 bug 的一部分：`AgentSpec::route_name()` 信了「逻辑名」
+    /// 那句话，把这个值当成逻辑名去查表（表 key 是 agent id）⇒ 永远查不到
+    /// ⇒ 配了 model 的 agent 三样配置全失效。
+    ///
+    /// 逻辑名恒等于 **agent id**，由 `AgentSpec::route_name()` 算，**不存**。
     ///
     /// ⚠️ 这是第一层（用户偏好，agent 能读）。**凭据在第二层**
     /// （`~/.legion/secrets` 那侧，agent 碰不到）—— 混成一张表就是

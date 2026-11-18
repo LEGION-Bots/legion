@@ -1607,8 +1607,13 @@ fn build_llm(
     //    两个分支分开写，不靠「记得」。
     let model = if via_router {
         match role {
-            // ⚠️ 用 `route_name()` 不是 `id()` —— 用户可能给 agent 指定了
-            //    一个跟 id 不同的逻辑名（两个 agent 共用一条 route 之类）。
+            // ⚠️ `route_name()` 现在**恒等于 `id()`**（#641）。
+            //
+            // 以前它返回「用户配的模型名」当逻辑名 —— 而表 key 是 agent id，
+            // 于是配了 model 的 agent 永远查不到表，三样配置全静默失效。
+            // 那时这段写的是「用户可能给 agent 指定了一个跟 id 不同的逻辑名」，
+            // 那句已经**不是事实**了 —— 需要两个 agent 共用一条 route 时，
+            // 把它们的 `provider` + `model` 配成一样（表里两条 value 相同）。
             LlmRole::Chat => {
                 legion_core::local_server::model_routes::chat_route_name(spec.route_name())
             }
