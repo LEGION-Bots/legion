@@ -247,8 +247,8 @@ impl LlmUpstream {
             // ⚠️ default_provider 跟上面那个 key **必须同一个值**（不是同一个常量）：
             //    「表里装了哪条」和「查不到时落到哪条」是同一个答案，两处各写一遍必然漂。
             //
-            // ⚠️ `new_pending`：默认模型还不知道（#612），拉到清单后热填。
-            routes: Arc::new(super::model_routes::RouteTable::new_pending(provider_id)),
+            // ⚠️ 表是**空的**，等 `load_from_profiles` 填（#648 之后没有「默认模型」了）。
+            routes: Arc::new(super::model_routes::RouteTable::new(provider_id)),
         }
     }
 
@@ -288,7 +288,7 @@ impl LlmUpstream {
         Self {
             providers: Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
             inbound_token: token.into(),
-            routes: Arc::new(super::model_routes::RouteTable::new_pending(provider_id)),
+            routes: Arc::new(super::model_routes::RouteTable::new(provider_id)),
         }
     }
 
@@ -344,14 +344,14 @@ impl LlmUpstream {
         n
     }
 
-    /// 固定一个默认模型 —— **给测试和「用户手配了默认」用**。
-    ///
-    /// ⚠️ 生产代码**不要**用它代替 `routes.set_default_model()`：
-    /// 生产那个值来自 `available-models`，要能登录后换掉；这里是一次性的。
-    pub fn with_default_model(self, model: impl Into<String>) -> Self {
-        self.routes.set_default_model(model);
-        self
-    }
+    // ⚠️ **`with_default_model` 已删**（#648）。
+    //
+    // 它给测试钉一个「所有逻辑名都落到这个模型」的默认值。默认模型这个概念没了
+    // ⇒ 测试改用 `routes().set(name, ModelPreset { .. })` 显式配一条 route。
+    //
+    // ⚠️ 这也顺带修正了那些测试的**语义**：它们以前验的是「零配置直通」，
+    //    而「零配置」这条路已经不存在了 —— 现在验的应该是
+    //    「配了这条 route 之后，body 怎么被改写」。
 
     /// ⭐ 追加一个 provider（#487）。
     ///
@@ -515,41 +515,53 @@ fn rewrite_request_body(
     //    用户看到的是「model not found」，完全看不出是我们的锅。
     let resolved = up.routes.resolve(&logical)?;
 
-    // ⚠️⚠️ **短路：什么都不用变时，逐字返回原 body。**
+    // ⚠️⚠️ **短路：什么都没变时，逐字返回原 body。**
     //
-    // 条件 = 「表里没配」+「解析出来的模型跟请求里写的完全一样」。
-    // 那就是「零配置」的情形 —— 我们不干预。
+    // # 为什么它不是「兜底」
     //
-    // ## 为什么这条短路很重要（不是为了省 CPU）
+    // 它是**幂等优化**，不是决策：前提是上面 `resolve` **已经查到了**（查不到
+    // 直接 `?` 报错了）。这里只判断「解析结果跟请求里写的是不是一样」，一样就不动。
+    //
+    // 兜底是「**没信息时替你决定**」；这里是「**有信息、且结果相同，那就不碰**」。
+    //
+    // # 为什么必须留着（不是为了省 CPU）
     //
     // 重新序列化会**改变字段顺序**（`serde_json::Value` 是 BTreeMap）。
-    // 而第 1 步的验收判据是「body 逐字透传」——没有短路的话，
+    // 而「body 逐字透传」是集成测试的判据之一 —— 没有短路的话，
     // 即使一个字符的语义都没变，那条判据也会红，而红的原因看不出是改写导致的。
     //
-    // 更实际的好处：**零配置时行为无限接近第 2 步之前** ——
-    // 这是整个方案能安全上线的前提。
+    // 更实际的：**没配 effort、模型名就是它自己**这种情形，用户完全有理由期望
+    // 「我的请求原样发出去」，而不是被我们重排一遍字段。
     //
-    // ⚠️ 短路时连 `effort` 也不动。理由：`Default` 的语义就是
-    //    「这个名字我没配，不干预」。如果它长得像一个真模型名，
-    //    那它很可能就是 —— 动了反而是我们错。
-    if resolved.source == super::model_routes::RouteSource::Default && logical == resolved.model {
+    // # 判据（三个条件全满足才短路）
+    //
+    // | 条件 | 说明 |
+    // |---|---|
+    // | `logical == resolved.model` | 逻辑名解析出来就是它自己，没有改名 |
+    // | `resolved.effort.is_none()` | 不要求设 effort |
+    // | body 里本来也没有 `reasoning_effort` | 否则得删掉它（那是「不设」的语义）|
+    //
+    // ⚠️ 少一个都不能短路 —— 特别是第三个：body 里有 effort 而表里没配，
+    //    我们必须把它删掉（「不配 = 不传这个字段」），那不是「什么都不变」。
+    let body_has_effort = v.get("reasoning_effort").is_some();
+    if logical == resolved.model && resolved.effort.is_none() && !body_has_effort {
         return Ok(Rewritten {
             body: body.to_vec(),
             provider_id: resolved.provider_id,
         });
     }
 
-    // 日志：查不到配置时要说一声。
+    // ⚠️ **这里不再打日志**（#648 删掉了那条 warn）。
     //
-    // ⚠️ 这一条不是噪声 —— 「我明明配了 adai 怎么没用」就是靠它排的。
-    //    但也不能每个请求打一行（每 turn 都有）⇒ 只在**真的落到默认**时打。
-    if resolved.source == super::model_routes::RouteSource::Default {
-        eprintln!(
-            "[llm-router] ⚠️ 逻辑名 {logical:?} 查不到配置 ⇒ 用平台默认模型 {:?}。\
-             \n   如果这不是你预期的，去查 `legion.toml` 里这个 agent 的配置。",
-            resolved.model
-        );
-    }
+    // 以前这里有一条：`if source == Default { eprintln!("查不到配置 ⇒ 用平台默认") }`。
+    // 那是对的 —— 因为 `Default` 是静默的错，得靠日志让它可见。
+    //
+    // 现在**查不到直接报错**（上面的 `?`），用户当场就能看到错因和指向的动作，
+    // 不再需要一条日志来「事后发现」。
+    //
+    // ⚠️ 而且**绝不能每个请求打一行**：这条路每 turn 都走，
+    //    打一行就是持续噪音（原注释里也写着这条判据）。
+    //    真要排查「配了没生效」，现在是看错误信息，不是翻日志。
 
     v["model"] = serde_json::Value::String(resolved.model);
 
@@ -618,13 +630,21 @@ pub fn handle(mut req: Request, ctx: &Arc<Ctx>, path: &str) {
     let (body, provider_id) = if is_post && path.ends_with("/chat/completions") {
         match rewrite_request_body(up, &body) {
             Ok(r) => (r.body, r.provider_id),
-            // ⚠️ **503 而不是 400**：这不是客户端请求错了，是**我们这边还没就绪**
-            //    （模型清单没拉下来，最常见的原因是还没登录 dgc）。
-            //    跟上面「router 未配置上游」回 503 是同一条判据。
+            // ⚠️⚠️ **400 而不是 503**（#648 改了这里）。
             //
-            // ⚠️ 错误原文要原样带出去 —— 它里面写清了「登录后会自愈」和
-            //    「也可以给 agent 配一个 model」两条出路，改写会把它们丢掉。
-            Err(e) => return reply_text(req, 503, &e.to_string()),
+            // 以前是 503，理由是「我们这边还没就绪（模型清单没拉下来）」。
+            // 那是**兜底时代的错因** —— 当时查不到就说明平台默认模型还不知道。
+            //
+            // 现在兜底拆了，查不到的错因**变了**：是**这个 agent 没配模型**。
+            // 那不是「服务端还没准备好」，是**确定性失败** ——
+            // 重试一万次也一样，用户得去选择器里选一个。
+            //
+            // ⇒ 用 400：
+            //   · 上层 `ChatClient` 对 4xx 直接报错，不会重试（503 会被当可重试）
+            //   · 语义也对：请求要求解析的逻辑名没有对应的配置
+            //
+            // ⚠️ 错误原文原样带出去 —— 它写清了「去选择器里选一个」这个动作。
+            Err(e) => return reply_text(req, 400, &e.to_string()),
         }
     } else {
         // GET（`/v1/models`）没有 model 字段可言 ⇒ 用默认 provider 的上游。
@@ -942,10 +962,9 @@ mod tests {
     }
 
     fn up(base: &str, key: &str, token: &str) -> LlmUpstream {
-        // ⚠️ 第 4 个参数是平台默认模型。这些单测验的是「削 /v1」那类行为，
-        //    跟模型解析无关 ⇒ 给一个固定的哨兵值即可（但**不能省**）。
+        // ⚠️ 这些单测验的是「削 /v1」那类行为，跟模型解析无关
+        //    ⇒ 表可以是空的（#648 之后没有「默认模型」要给了）。
         LlmUpstream::new(DEFAULT_PROVIDER_ID, base, key, token)
-            .with_default_model("test-default-model")
     }
 
     #[test]

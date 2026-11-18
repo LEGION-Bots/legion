@@ -210,11 +210,14 @@ pub enum RouteSource {
     Configured,
     /// 提炼：模型继承同 agent 的对话，effort 硬编码。
     Refine,
-    /// 表里没有 ⇒ 用平台默认模型，effort 不动。
-    ///
-    /// ⚠️ 这是**向后兼容路径**：零配置时行为跟第 1 步完全一样。
-    ///    要打日志（见 `handle`），否则「配了没生效」会被当成 bug 查半天。
-    Default,
+    // ⚠️ **没有 `Default` 变体了** —— #648 删掉的，别再加回来。
+    //
+    // 它曾经是「查不到 ⇒ 用平台默认」的标记，而且是个**合法返回值**而不是错误分支。
+    // 那正是 #641 能藏那么久的原因：配了 model 的 agent 静默落 Default，
+    // 三样配置全失效，却没有任何错误、日志里也看不出。
+    //
+    // 现在查不到就是 `Err(RouteError::LogicNameNotConfigured)`。
+    // 枚举里只有「真的解析出了一个模型」的两种方式，**失败不进这个枚举**。
 }
 
 /// [`resolve`] 失败的原因。
@@ -231,12 +234,24 @@ pub enum RouteSource {
 /// ⇒ 宁可报「还没有默认模型」，也不要报「model not found」。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RouteError {
-    /// 表里没有这个逻辑名，**而且**平台还不知道该用哪个默认模型。
+    /// 表里没有这个逻辑名 —— **这个 agent 没配模型**。
     ///
-    /// 这个状态是**暂时的**：拉到 `available-models`（#612）或用户
-    /// 给 agent 配一个 `model` 之后就会消失。所以调用方**不应该把它当永久失败**
-    /// （那是 #609 的病：把「暂时没有」钉死状态）。
-    NoDefaultModel {
+    /// # ⚠️⚠️ 这条错误取代了旧的 `NoDefaultModel`（#648）
+    ///
+    /// 以前查不到会落 `RouteSource::Default`，用平台默认模型兜底。拆掉兜底之后
+    /// 它就是**明确的失败**，而且**错因变了**：
+    ///
+    /// | | 旧文案 | 新文案 |
+    /// |---|---|---|
+    /// | 说的是 | 「平台没有默认模型」 | 「**这个 agent 没配模型**」 |
+    /// | 指向的动作 | 去登录 | **去选择器里选一个** |
+    ///
+    /// ⚠️ 这个区别很重要：兜底拆掉之后，#649 保证了「进主页时清单一定齐」，
+    ///    所以「平台没默认模型」这个错因**基本不会出现**了。
+    ///    现在查不到的真因几乎只有一个：**这个 agent 的 `legion.toml` 里没有 `model`**。
+    ///
+    ///    把文案继续写成「去登录」会把人指到错误的方向 —— 他了登录，然后还是不行。
+    LogicNameNotConfigured {
         /// 请求里带的逻辑名（日志 / 报错里要说清是哪个）。
         logical: String,
     },
@@ -245,12 +260,14 @@ pub enum RouteError {
 impl std::fmt::Display for RouteError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NoDefaultModel { logical } => write!(
+            Self::LogicNameNotConfigured { logical } => write!(
                 f,
-                "模型路由失败：逻辑名 {logical:?} 没配过，\
-                 而平台当前**没有默认模型**。\n\
-                 这通常意味着【模型清单还没拉下来】——最常见的原因是还没登录 dgc。\n\
-                 登录后会自愈；也可以给这个 agent 在 `legion.toml` 里配一个 `model`。"
+                "模型路由失败：逻辑名 {logical:?} 没有配置模型。\n\
+                 这不是网络问题，也不是登录问题 —— **是这个 agent 自己没选模型**。\n\
+                 去模型选择器里给它选一个（会写进 `legion.toml` 的 `model` + `provider`）。\n\
+                 \n\
+                 ⚠️ 如果它的 `legion.toml` 里**明明有** `model`，那是另一回事：\
+                    说明路由表没跟着重载，属真 bug，请带这条日志报障。"
             ),
         }
     }
@@ -275,128 +292,80 @@ impl std::error::Error for RouteError {}
 #[derive(Debug)]
 pub struct RouteTable {
     presets: RwLock<HashMap<String, ModelPreset>>,
-    /// ⭐ **默认 provider** —— 逻辑名查不到时去哪个 provider 拿模型。
+    /// ⭐ **平台自营的那个 provider 叫什么**。
     ///
-    /// ⚠️ 跟 `default_model` 是**同一个抽象的两半**，必须一起给：
-    /// 只有模型名没有 provider，就无法判断该发到哪个上游。
+    /// # ⚠️⚠️ 它跟 `default_model` 不是一对（#648 之后尤其是）
+    ///
+    /// 以前它俩是「查不到时用哪个 provider 的哪个模型」的两半。模型那半删了，
+    /// 它留下来是因为**它回答的不是同一个问题**：
+    ///
+    /// | 用到它的地方 | 问的是什么 |
+    /// |---|---|
+    /// | `rewrite_request_body` 的 `dflt()`（请求非 JSON / 没有 `model` 字段）| 这次请求没带 provider 信息，该发给谁 |
+    /// | `GET /v1/models` | 没有 body，该转发给谁 |
+    /// | `load_from_profiles`（`legion.toml` 没写 `provider` 的老 profile）| 没指定就是平台自营那条 |
+    ///
+    /// ⇒ 它回答的是「**没指定时是哪个**」，不是「**查不到时替你挑一个模型**」。
+    ///   前者是**事实**（平台就一条自营的），后者是**决策**。决策归 model-selector。
     ///
     /// ⚠️ 由**装配层**决定它叫什么（dgc / env / …）—— core 不猜。
     /// 猜一个字面量就等于隐式约定，而隐式约定是错的。
     default_provider: String,
-    /// 逻辑名查不到时用什么模型。
-    ///
-    /// ## ⚠️ 现在是 `RwLock<Option<String>>`（#612）
-    ///
-    /// 以前是个裸 `String`，**启动时定下、永不更新**。
-    ///
-    /// 那跟 #609 是同一个病：`default_model` 的真实来源是 dgc 的
-    /// `available-models`（要登录、要网络），而启动那一刻两者都可能没就绪。
-    /// 定成不可变 ⇒ 首次启动拿不到就永远是错的，登录了也不会重算。
-    ///
-    /// ⇒ 表必须能**热替换**，跟 `presets` 一样。
-    ///
-    /// `None` = **还不知道**（没登录 / 没拉到 / 拉到了但服务端没给）。
-    /// 这是**合法状态**，不是错误 —— 但 `resolve` 碰上它会明确报错，
-    /// 而不是默默挑一个。
-    default_model: RwLock<Option<String>>,
-    /// 默认 effort（平台级）。`None` = 不传。
-    ///
-    /// ⚠️ 它**永远不影响 refine** —— refine 那条路走 [`REFINE_EFFORT`]，
-    /// 连看都不看这个字段。
-    default_effort: Option<ModelEffort>,
+    // ⚠️⚠️ **这里没有 `default_model` / `default_effort`** —— #648 删掉的，别再加回来。
+    //
+    // 以前有两个字段回答「逻辑名查不到时用哪个模型的哪个档」，`resolve` 查不到就落
+    // `RouteSource::Default` 用它们兜底。那条路拆了（煊 2026-11-18）：
+    //
+    // > 「默认模型自动策略我觉得 router 不用管，应该是 model-selector 的行为。
+    // >  router 静默兜底越兜越莫名其妙。」
+    //
+    // 现在「用哪个模型」的唯一来源是 `presets`（= 用户的 `legion.toml`）：
+    // 查到就用，查不到就**报错**。
+    //
+    // 「用户没选过的时候用什么」这件事归 **model-selector**，它的产物是
+    // **显式写进 `legion.toml` 的 model + provider**（#649 第二步：建 agent 时
+    // 就定下来，老的登录时自动补齐）。
+    //
+    // ⚠️ `default_provider` **保留**，但它的语义变了 —— 见那个字段的注释。
 }
 
 impl RouteTable {
-    /// 造一张表。
+    /// 造一张表 —— **空表**，`presets` 等 `load_from_profiles` 来填。
     ///
-    /// - `default_provider` / `default_model` —— 查不到时用哪个 provider 的哪个模型
-    ///   （= 平台的默认，如 dgc 网关上的那个）。
+    /// # ⚠️ 为什么没有「默认模型」参数（#648）
     ///
-    /// ⚠️ **生产代码现在用 [`Self::new_pending`]** —— 默认模型的真实来源是
-    /// dgc 的 `available-models`（#612），启动那一刻还不知道。
-    /// 这个带默认值的构造器留给**测试**，以及将来「用户手配了一个默认」。
-    pub fn new(default_provider: impl Into<String>, default_model: impl Into<String>) -> Self {
-        Self {
-            presets: RwLock::new(HashMap::new()),
-            default_provider: default_provider.into(),
-            default_model: RwLock::new(Some(default_model.into())),
-            default_effort: None,
-        }
-    }
-
-    /// 造一张**还不知道默认模型**的表。
+    /// 以前有 `new(default_provider, default_model)` 和
+    /// `new_pending(default_provider)` 两个构造器，区别就是「知不知道默认模型」。
+    /// 默认模型这个概念删掉之后，**两个构造器变成同一个** ⇒ 合并。
     ///
-    /// 默认模型要等 dgc 回 `available-models`（#612），或者等用户登录。
-    /// 在那之前 `resolve()` 碰上查不到的逻辑名会返回
-    /// [`RouteError::NoDefaultModel`] —— **不会静默挑一个**。
+    /// 以前 `new_pending` 的文档里写着：
+    ///
+    /// > 默认模型要等 dgc 回 `available-models`（#612），或者等用户登录。
+    /// > 在那之前 `resolve()` 碰上查不到的逻辑名会返回 `NoDefaultModel`
+    /// > —— **不会静默挑一个**。
+    ///
+    /// 现在**永远**是这个行为：查不到就报错，不等任何东西。
     ///
     /// ## ⚠️ 这跟「零配置也能跑」的取舍
     ///
     /// 以前写死 `deepseek-flash` 保证了「表空也能跑」。但那个保证是**假的**：
-    /// 它靠的是上游网关恰好认这个名字（magpie 做了裸名透传）。
-    /// 换到不认的网关，现象是 404，而且**报错完全看不出是我们的锅**。
+    /// 它靠的是上游网关恰好认这个名字（magpie 做了裸名透传）。换到不认的网关，
+    /// 现象是 404，而且**报错完全看不出是我们的锅**。
     ///
-    /// ⇒ 宁可报「还没有默认模型」，也不要报「model not found」。
-    pub fn new_pending(default_provider: impl Into<String>) -> Self {
+    /// 后来改成「落平台默认模型」，但那条路每加一层就多一个「看着正常其实错了」
+    /// 的状态（#641 就是这么藏住的）。
+    ///
+    /// ⇒ 现在：**查不到就说查不到**。而「一定有模型」这件事由创建/迁移保证（#649）。
+    pub fn new(default_provider: impl Into<String>) -> Self {
         Self {
             presets: RwLock::new(HashMap::new()),
             default_provider: default_provider.into(),
-            default_model: RwLock::new(None),
-            default_effort: None,
         }
     }
 
     /// 平台默认 provider（日志 / 报错里要说清楚是哪个）。
     pub fn default_provider(&self) -> &str {
         &self.default_provider
-    }
-
-    /// 平台默认 effort（对话用；**不影响 refine**）。
-    pub fn with_default_effort(mut self, effort: Option<ModelEffort>) -> Self {
-        self.default_effort = effort;
-        self
-    }
-
-    /// 平台默认模型。`None` = **还不知道**（没登录 / 没拉到）。
-    ///
-    /// ⚠️ 返回克隆而不是引用 —— 值住在 `RwLock` 里，guard 出了函数就没了。
-    /// 这是个字符串，克隆代价可忽略，比返回 guard 好得多。
-    pub fn default_model(&self) -> Option<String> {
-        self.default_model.read().ok().and_then(|g| g.clone())
-    }
-
-    /// ⭐ 填/换默认模型 —— **拉到 `available-models` 之后调这个**（#612）。
-    ///
-    /// ## ⚠️ 为什么必须热替换而不是构造时给
-    ///
-    /// 默认模型的来源要登录 + 网络，而启动那一刻两者都可能没就绪。
-    /// 定成不可变（#609 之前就是这个形状）⇒ 首次启动拿不到就永远是错的。
-    ///
-    /// ⚠️ 传空串会被当成「不知道」而不是「默认模型叫空串」——
-    /// 拿一个空 model 去发请求只会在上游撞一个看不懂的错。
-    pub fn set_default_model(&self, model: impl Into<String>) {
-        let m = model.into();
-        if m.trim().is_empty() {
-            return;
-        }
-        if let Ok(mut w) = self.default_model.write() {
-            *w = Some(m);
-        }
-    }
-
-    /// 把默认模型清回「不知道」。
-    ///
-    /// ⚠️ 登出时调（#612）：默认模型是**我们卖的那个商品的默认**，
-    /// 登出了就没有商品了。留着它会让「没配 model 的 agent」继续
-    /// 拿一个 dgc 的模型名去发，而凭据已经没了 —— 报的错会是
-    /// 「拿不到凭据」，看不出其实是「模型名也不该用」。
-    ///
-    /// ⚠️ 用户自己配的 `legion.toml` 里那个 `model` **不受影响**
-    /// （它在 `presets` 里，不在这）。
-    pub fn clear_default_model(&self) {
-        if let Ok(mut w) = self.default_model.write() {
-            *w = None;
-        }
     }
 
     /// 设/改一条。
@@ -458,18 +427,20 @@ impl RouteTable {
             // ⚠️ provider 跟 model **一起继承** —— 两者必须来自同一条 preset。
             //    分别取会造出「模型来自 A、上游来自 B」这种组合，而那个组合
             //    没有对应的真实上游。
-            let hit = table.as_ref().and_then(|t| t.get(base));
-            let (provider_id, model) = match hit {
-                Some(p) => (p.provider_id.clone(), p.model.clone()),
-                // 没命中 ⇒ 跟对话路径同一条判据：**没默认模型就报错**。
-                None => (
-                    self.default_provider.clone(),
-                    self.default_model()
-                        .ok_or_else(|| RouteError::NoDefaultModel {
-                            logical: logical.to_string(),
-                        })?,
-                ),
+            // ⚠️ 没命中 ⇒ **报错**，不再继承什么默认模型（#648）。
+            //
+            //    以前那条 `None => (default_provider, default_model)` 分支在兜底：
+            //    主对话都没配模型的 agent，提炼也替它挑一个。现在不挑了。
+            //
+            //    ⚠️ 这条**必须**跟对话路径同一个判据 —— 否则会出现
+            //       「对话报错、提炼却还在偷偷用一个模型」，那是更差的形状：
+            //       用户看到对话失败，后台却在花钱。
+            let Some(p) = table.as_ref().and_then(|t| t.get(base)) else {
+                return Err(RouteError::LogicNameNotConfigured {
+                    logical: logical.to_string(),
+                });
             };
+            let (provider_id, model) = (p.provider_id.clone(), p.model.clone());
 
             return Ok(ResolvedRoute {
                 provider_id,
@@ -490,21 +461,31 @@ impl RouteTable {
             });
         }
 
-        // ── 查不到：平台默认 ──
+        // ── 查不到：**报错**，不兜底（#648）──
         //
-        // ⚠️ 以前这里填的是写死的 `deepseek-flash`。现在填不了就**报错**：
-        //    「替你换一个模型名」比「告诉你还没默认模型」危险得多。
-        let model = self
-            .default_model()
-            .ok_or_else(|| RouteError::NoDefaultModel {
-                logical: logical.to_string(),
-            })?;
-
-        Ok(ResolvedRoute {
-            provider_id: self.default_provider.clone(),
-            model,
-            effort: self.default_effort,
-            source: RouteSource::Default,
+        // 煊 2026-11-18：
+        //
+        // > 「默认模型自动策略我觉得 router 不用管，应该是 model-selector 的行为。
+        // >  router 静默兜底越兜越莫名其妙。」
+        //
+        // # 为什么删掉兜底（而不是换个更好的默认值）
+        //
+        // 同一条链上它已经**退化过三次**：
+        //
+        // | 兜底层 | 它掩盖了什么 |
+        // |---|---|
+        // | 写死 `deepseek-flash` | 「平台默认模型」这个事实根本不存在 | 换网关就 404 |
+        // | 落平台默认模型 | 默认 provider 和默认模型来自**两个不同的 provider** | magpie 透传才碰巧能跑 |
+        // | `Default` 是**合法路径**而非错误分支 | 「配了没生效」全静默 | #641 配了 model 反而挂 |
+        //
+        // 规律：**每加一层兜底，就多一个「看起来正常但其实错了」的状态，
+        // 而下一层兜底会把上一层的错掩盖掉。**
+        //
+        // ⇒ 现在它是一条**明确的错误**。而「一定有模型」由别处保证：
+        //   · 新建 agent 时就落盘（#649 第二步）
+        //   · 老 agent 登录时自动补齐（同一步）
+        Err(RouteError::LogicNameNotConfigured {
+            logical: logical.to_string(),
         })
     }
 
@@ -599,7 +580,7 @@ mod tests {
     use super::*;
 
     fn table() -> RouteTable {
-        let t = RouteTable::new("test-provider", "platform-default");
+        let t = RouteTable::new("test-provider");
         t.set(
             "adai",
             ModelPreset {
@@ -674,7 +655,7 @@ mod tests {
             Some(ModelEffort::High),
             Some(ModelEffort::Xhigh),
         ] {
-            let t = RouteTable::new("test-provider", "d");
+            let t = RouteTable::new("test-provider");
             t.set(
                 "a",
                 ModelPreset {
@@ -691,29 +672,41 @@ mod tests {
         }
     }
 
+    /// ⚠️ **主 agent 没配过 ⇒ 提炼也报错**（#648 改了这里的语义）。
+    ///
+    /// # 以前为什么是 `ok` + 落默认
+    ///
+    /// 那时候有兜底，所以「没配过」是个能跑的合法状态，测试只能验「effort 仍是 Low」。
+    ///
+    /// # 现在为什么必须报错
+    ///
+    /// 兜底拆了，提炼那边**同样是查不到**。如果它还返回 `Ok`，就会出现最差的形状：
+    ///
+    /// ```text
+    /// 对话：报错（用户看得到）
+    /// 提炼：偷偷用一个模型跑着（用户看不到，还在花钱）
+    /// ```
+    ///
+    /// ⇒ 两条路必须用**同一条判据**。这条测试守的就是这个一致性。
+    ///
+    /// ⚠️ 而「一定配了模型」由 #649 保证（建 agent 时落盘 / 老 agent 登录时补齐），
+    ///    所以生产上不该出现这个错 —— 真出现了说明迁移或创建那条链断了。
     #[test]
-    fn 主_agent_没配过_提炼仍然是_low() {
-        // 零配置路径：表是空的。提炼也不能因为「查不到配置」就变成不设 effort
-        // （不设 = 最重档 = 事故形状）。
-        let t = RouteTable::new("test-provider", "platform-default");
-        let r = t.resolve("never-configured:refine").unwrap();
+    fn 主_agent_没配过_提炼也报错_不再偷偷落默认() {
+        let t = RouteTable::new("test-provider");
+        let err = t
+            .resolve("never-configured:refine")
+            .expect_err("主 agent 没配过，提炼也不该能跑");
 
-        assert_eq!(r.model, "platform-default", "模型落回平台默认");
-        assert_eq!(r.effort, Some(ModelEffort::Low), "⚠️ effort 仍然是 Low");
-    }
-
-    #[test]
-    fn 平台默认_effort_永远不影响提炼() {
-        // 有人可能想「给平台设个默认 effort 省事」—— 那也不能波及提炼。
-        let t = RouteTable::new("test-provider", "d").with_default_effort(Some(ModelEffort::Xhigh));
-        assert_eq!(
-            t.resolve("x:refine").unwrap().effort,
-            Some(ModelEffort::Low),
-            "default_effort 是 Xhigh，但提炼必须还是 Low"
+        assert!(
+            matches!(err, RouteError::LogicNameNotConfigured { .. }),
+            "必须是配置缺失那条错误，实际：{err:?}"
         );
-        // 对照：对话那条确实吃到了默认值（证明这个字段本身是活的）
-        assert_eq!(t.resolve("x").unwrap().effort, Some(ModelEffort::Xhigh));
     }
+
+    // ⚠️ `平台默认_effort_永远不影响提炼` 已删（#648）——
+    //    `default_effort` 这个字段整个没了，没有「平台默认 effort」可波及。
+    //    提炼「永远 Low」那条判据仍在，见上面那两条测试。
 
     // ── 对话那条 ────────────────────────────────────────────
 
@@ -725,70 +718,66 @@ mod tests {
         assert_eq!(r.source, RouteSource::Configured);
     }
 
-    #[test]
-    fn 对话表里没配就落回平台默认_零配置也能跑() {
-        let r = table().resolve("whoever").unwrap();
-        assert_eq!(r.model, "platform-default");
-        assert_eq!(r.effort, None);
-        assert_eq!(r.source, RouteSource::Default);
-    }
-
-    // ── 默认模型的来源与热替换（#612）─────────────────────────
-
-    /// ⭐⭐ **这一刀的核心**：默认模型不再是写死常量，而是能热填的。
+    /// ⭐⭐ **#648 的核心判据：表里没配 ⇒ 报错，不兜底。**
     ///
-    /// 判据两半，缺一不可：
-    /// - 填之前 ⇒ 报错（**不能静默挑一个**）
-    /// - 填之后 ⇒ 立刻生效（**不用重建整个服务**）
-    ///
-    /// 只验后半的话，一条「启动时就静默挑了一个」的实现也能过。
+    /// 这条取代了以前的 `对话表里没配就落回平台默认_零配置也能跑`。
+    /// 「零配置也能跑」**不再是一个要保住的性质** —— 它正是兜底的来源。
     #[test]
-    fn 默认模型能热填_填之前查不到要报错() {
-        let t = RouteTable::new_pending("dgc");
+    fn 对话表里没配就报错_不落任何默认() {
+        let t = table();
+        let err = t
+            .resolve("whoever")
+            .expect_err("表里没配就该报错，不能落默认");
 
-        // ① 还没拉到默认模型 ⇒ 必须报错
-        let err = t.resolve("没配过的-agent").unwrap_err();
         assert!(
-            matches!(err, RouteError::NoDefaultModel { .. }),
-            "没默认模型时必须报 NoDefaultModel，实际：{err:?}"
+            matches!(err, RouteError::LogicNameNotConfigured { .. }),
+            "实际：{err:?}"
         );
-        // 错误文案要说清「登录后会自愈」—— 否则用户不知道该干什么
+        // ⚠️ 错误文案要**指向动作**（去选择器里选一个），而不是指向登录。
+        //    兜底拆掉之后「没默认模型」这个错因基本不会出现了（#649 保证了清单一定齐）。
         let msg = err.to_string();
-        assert!(msg.contains("登录"), "文案要给出路：{msg}");
-
-        // ② 拉到之后填进来（模拟 `available-models` 回来了）
-        t.set_default_model("deepseek-flash");
-
-        // ③ **立刻**生效，不用重建
-        let r = t.resolve("没配过的-agent").unwrap();
-        assert_eq!(r.model, "deepseek-flash");
-        assert_eq!(r.provider_id, "dgc");
-        assert_eq!(r.source, RouteSource::Default);
+        assert!(
+            msg.contains("选择器") || msg.contains("没选模型") || msg.contains("没有配置模型"),
+            "文案要指向「去选一个模型」，实际：{msg}"
+        );
+        // ⚠️ 判据不是「不许出现『登录』这两个字」—— 文案里那句
+        //    「**不是**登录问题」恰恰是在**排除**这个错因，是有用的。
+        //    要禁的是「把登录当成出路」（「登录后会自愈」那种）。
+        for bad in ["登录后", "请登录", "重新登录", "先登录"] {
+            assert!(
+                !msg.contains(bad),
+                "⚠️ 文案里出现了 {bad:?} —— 那会把人指到错误方向（他登录了也还是不行）。实际：{msg}"
+            );
+        }
     }
 
-    /// 提炼那条路也要跟着走 —— 它继承的是同一个默认。
-    ///
-    /// ⚠️ 两半都要验（对话 + 提炼）：`resolve` 里它们走**不同的分支**，
-    /// 只验对话的话，提炼那边漏判（静默用了一个空 model）测不出来。
-    #[test]
-    fn 提炼在没默认模型时也报错_不是用空字符串() {
-        let t = RouteTable::new_pending("dgc");
-        let err = t.resolve("没配过的:refine").unwrap_err();
-        assert!(matches!(err, RouteError::NoDefaultModel { .. }));
+    // ── ⚠️⚠️ 「默认模型」这一整节已删（#648）──────────────────
+    //
+    // 删掉的测试：
+    //
+    // | 测试 | 为什么没了 |
+    // |---|---|
+    // | `默认模型能热填_填之前查不到要报错` | `set_default_model` 没了 |
+    // | `提炼在没默认模型时也报错_不是用空字符串` | 同上（那条判据现在由 `对话表里没配就报错` 覆盖）|
+    // | `登出后清掉默认模型_又回到报错` | `clear_default_model` 没了 |
+    // | `空串不算默认模型` | 字段都没了，无从谈空串 |
+    //
+    // **它们守的东西没有丢** —— 变成了更硬的一条：
+    // 「查不到就报错」现在是**唯一**行为，不需要靠「填/清」来切换。
 
-        t.set_default_model("deepseek-flash");
-        let r = t.resolve("没配过的:refine").unwrap();
-        assert_eq!(r.model, "deepseek-flash", "提炼继承默认模型");
-        assert_eq!(r.effort, Some(ModelEffort::Low), "但 effort 永远锁 low");
-    }
-
-    /// 明明的 agent 配了就没影响 —— 默认模型未知不该连坐。
+    /// 表里有多条时，各走各的 —— 不能串味。
     ///
-    /// ⚠️ 这条防的是「为了修一个场景把另一个场景搞挂」：
-    /// 如果 `resolve` 在开头就检查默认模型，配过的 agent 也会被拦下来。
+    /// # 这条取代了 `配过的_agent_不受默认模型未知影响`
+    ///
+    /// 以前那条防的是「为了修一个场景把另一个场景搞挂」：如果 `resolve` 在开头
+    /// 就检查默认模型，配过的 agent 也会被拦下来。
+    ///
+    /// 现在没有「默认模型」可检查了，但**同样的风险换了个形状**：
+    /// 拆兜底的时候很容易顺手写成「先检查表空不空」之类的全局条件。
+    /// ⇒ 用「一条查得到、一条查不到」并存来钉住：能查到的那个**必须**照常工作。
     #[test]
-    fn 配过的_agent_不受默认模型未知影响() {
-        let t = RouteTable::new_pending("dgc");
+    fn 一条查不到不影响另一条能查到() {
+        let t = RouteTable::new("dgc");
         t.set(
             "adai",
             ModelPreset {
@@ -797,34 +786,15 @@ mod tests {
                 effort: None,
             },
         );
+
+        // 配过的：照常路由
         let r = t.resolve("adai").expect("配过就必须能路由");
         assert_eq!(r.model, "auto/deepseek-flash");
         assert_eq!(r.provider_id, "magpie");
-    }
 
-    /// 登出要能把默认模型清回去（#612）—— 否则那个 dgc 的模型名会悬着。
-    #[test]
-    fn 登出后清掉默认模型_又回到报错() {
-        let t = RouteTable::new_pending("dgc");
-        t.set_default_model("deepseek-flash");
-        assert!(t.resolve("x").is_ok());
-
-        t.clear_default_model();
-        assert!(
-            t.resolve("x").is_err(),
-            "登出后默认模型该没了 —— 留着它会让「没配 model 的 agent」\
-             拿一个 dgc 的模型名去发，而凭据已经没了"
-        );
-    }
-
-    /// 空串不能当成一个合法的默认模型（会被发给上游）。
-    #[test]
-    fn 空串不算默认模型() {
-        let t = RouteTable::new_pending("dgc");
-        t.set_default_model("");
-        assert!(t.default_model().is_none(), "空串 ⇒ 还是「不知道」");
-        t.set_default_model("   ");
-        assert!(t.default_model().is_none(), "纯空白也一样");
+        // 没配的：报错，而且**不该影响上面那条**
+        assert!(t.resolve("someone-else").is_err());
+        assert!(t.resolve("adai").is_ok(), "另一条报错之后，这条还得能路由");
     }
 
     #[test]
@@ -849,10 +819,9 @@ mod tests {
         );
         t.replace_all(new);
 
-        assert_eq!(
-            t.resolve("adai").unwrap().source,
-            RouteSource::Default,
-            "旧键该没了"
+        assert!(
+            t.resolve("adai").is_err(),
+            "旧键该没了 —— 以前这里断 `source == Default`，现在查不到就是报错"
         );
         assert_eq!(t.resolve("only").unwrap().model, "m2");
     }
@@ -897,14 +866,17 @@ mod tests {
 
     #[test]
     fn 搬表_只搬配过_model_的() {
-        let t = RouteTable::new("test-provider", "d");
+        let t = RouteTable::new("test-provider");
         let ps = vec![prof("adai", Some("deepseek-v4-pro")), prof("t1", None)];
         let n = load_from_profiles(&t, &ps);
 
         assert_eq!(n, 1, "只有 adai 配了 model");
         assert_eq!(t.resolve("adai").unwrap().model, "deepseek-v4-pro");
-        // 没配的那个不该进表 ⇒ 走 Default
-        assert_eq!(t.resolve("t1").unwrap().source, RouteSource::Default);
+        // 没配的那个不进表 ⇒ **查不到就报错**（#648 之前是「走 Default」）
+        assert!(
+            t.resolve("t1").is_err(),
+            "没配 model 的 agent 不该能路由出来"
+        );
     }
 
     #[test]
@@ -912,7 +884,7 @@ mod tests {
         // ⚠️ 这条防的是「模型搬过去了、provider 没搬」——
         //    现象是：用户配了 `provider = "my-openai"`，
         //    请求却发到平台默认网关（并可用默认 key），**花钱的账户错了**。
-        let t = RouteTable::new("platform", "d");
+        let t = RouteTable::new("platform");
         let ps = vec![
             prof_with_provider("adai", Some("gpt-4o"), Some("my-openai")),
             prof_with_provider("t1", Some("deepseek-flash"), None),
@@ -938,7 +910,7 @@ mod tests {
         //
         //    漏了的话：主对话用 my-openai、提炼偷偷用平台默认 ——
         //    而提炼是每轮都跑的（代谢），错得最多。
-        let t = RouteTable::new("platform", "d");
+        let t = RouteTable::new("platform");
         let ps = vec![prof_with_provider(
             "adai",
             Some("gpt-4o"),
@@ -956,30 +928,43 @@ mod tests {
         assert_eq!(r.effort, Some(REFINE_EFFORT), "effort 仍是硬编码的 low");
     }
 
+    /// ⚠️ **这条判据反过来了**（#648）。
+    ///
+    /// 以前叫 `零配置时_provider_落到平台默认`，断的是「没配过的 agent 行为一个字
+    /// 都不变」—— 那是 #487 上线时的安全前提。
+    ///
+    /// 现在「没配过」**不再是一个能跑的状态**，所以判据变成：
+    /// **没配过就必须报错，而且不能拿平台默认凑数**。
+    ///
+    /// ⚠️ 特别断「报错信息里不能出现任何模型名」—— 那会让人以为它替你选了。
     #[test]
-    fn 零配置时_provider_落到平台默认() {
-        // 判据：**没配过的 agent 行为一个字都不变** —— 这是 #487 能安全上线的前提。
-        let t = RouteTable::new("platform", "deepseek-flash");
-        let r = t.resolve("adai").unwrap();
-        assert_eq!(r.source, RouteSource::Default);
-        assert_eq!(r.provider_id, "platform");
-        assert_eq!(r.model, "deepseek-flash");
+    fn 没配过时_不能拿平台默认凑数() {
+        let t = RouteTable::new("platform");
+        let err = t.resolve("adai").expect_err("没配过就该报错");
+
+        let msg = err.to_string();
+        // 报错里不该出现「哪个模型被选中了」的暗示
+        for bad in ["deepseek-flash", "platform-default", "platform"] {
+            assert!(
+                !msg.contains(bad),
+                "警告：报错文案里出现了 {bad:?} —— 会让人以为我们替他选了一个。实际：{msg}"
+            );
+        }
     }
 
     #[test]
     fn 搬表_被删掉的配置真的会消失() {
         // ⚠️ 这条防的是「用户把 model 删了，但旧记录还留在表里」。
         //    用 `set` 逐条搬就会出这个 bug —— 所以必须 `replace_all`。
-        let t = RouteTable::new("test-provider", "d");
+        let t = RouteTable::new("test-provider");
         load_from_profiles(&t, &[prof("adai", Some("m1"))]);
         assert_eq!(t.resolve("adai").unwrap().model, "m1");
 
         // 用户把 model 删了
         load_from_profiles(&t, &[prof("adai", None)]);
-        assert_eq!(
-            t.resolve("adai").unwrap().source,
-            RouteSource::Default,
-            "⚠️ 配置删了之后必须落回默认，不能还留着 m1"
+        assert!(
+            t.resolve("adai").is_err(),
+            "⚠️ 配置删了之后必须查不到，不能还留着 m1"
         );
     }
 
@@ -1014,7 +999,7 @@ mod tests {
         //   表 key = "ade"（agent id）
         //   请求里的逻辑名 = route_name() = **真模型名** ⇒ 查不到 ⇒ 落 Default
         //   ⇒ provider / model / effort 三样全失效，**不报错、不打日志**
-        let t = RouteTable::new("platform", "platform-default");
+        let t = RouteTable::new("platform");
         let p = prof_with_provider("ade", Some("group/legion-dev"), Some("magpie"));
         load_from_profiles(&t, [&p]);
 
@@ -1046,20 +1031,22 @@ mod tests {
     }
 
     #[test]
-    fn 没配_model_的_agent_逻辑名也是_id_落默认() {
-        // 对照组：**零配置行为一个字都不变**。
+    fn 没配_model_的_agent_逻辑名也是_id_但会报错() {
+        // 对照组：逻辑名算得对（恒等于 id），但**表里没有就报错**。
         //
-        // 「配了反而挂、不配反而对」这个形状之所以藏得住，就靠它 ——
-        // 所以两边都得钉住，只钉一边等于没钉。
-        let t = RouteTable::new("platform", "platform-default");
+        // 「配了反而挂、不配反而对」这个形状当年之所以藏得住，就是两边都没钉住。
+        // 现在两边都钉：配了必须命中，没配必须报错。
+        let t = RouteTable::new("platform");
         load_from_profiles(&t, [&prof("ade", None)]);
 
         let spec = spec_for("ade");
         assert_eq!(spec.route_name(), "ade");
 
-        let r = t.resolve(spec.route_name()).unwrap();
-        assert_eq!(r.source, RouteSource::Default);
-        assert_eq!(r.model, "platform-default");
+        // ⚠️ 逻辑名对，但表里没有这一条 ⇒ **报错**（#648）
+        assert!(
+            t.resolve(spec.route_name()).is_err(),
+            "没配 model 的 agent 现在该报错，不再落默认"
+        );
     }
 
     /// ⭐ **effort 真的进了表**（#612）—— 改配置下一轮就生效。
@@ -1070,7 +1057,7 @@ mod tests {
     ///    而现象是「选了没反应」—— 不报错、不提示。
     #[test]
     fn 搬表把_effort_也搬进去() {
-        let t = RouteTable::new("test-provider", "d");
+        let t = RouteTable::new("test-provider");
         let p = crate::AgentProfile {
             id: "adai".into(),
             name: "adai".into(),
@@ -1100,7 +1087,7 @@ mod tests {
     /// 配 `xhigh` 也一样，配什么都不影响。
     #[test]
     fn 配了_effort_也不影响提炼() {
-        let t = RouteTable::new("test-provider", "d");
+        let t = RouteTable::new("test-provider");
         let p = crate::AgentProfile {
             id: "adai".into(),
             name: "adai".into(),
@@ -1126,7 +1113,7 @@ mod tests {
     #[test]
     fn 搬表之后_提炼仍然是_low() {
         // 整条链走一遍：配了 model → 进表 → 提炼解析。
-        let t = RouteTable::new("test-provider", "d");
+        let t = RouteTable::new("test-provider");
         load_from_profiles(&t, &[prof("adai", Some("deepseek-v4-pro"))]);
 
         let r = t.resolve("adai:refine").unwrap();

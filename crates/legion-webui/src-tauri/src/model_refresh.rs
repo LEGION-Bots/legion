@@ -275,24 +275,28 @@ pub fn refresh(data_root: &Path) -> Result<Option<AvailableModels>, String> {
     //
     // ⇒ 退一步：用清单第一个，**并且大声说出来是顺位取的**。
     //   真要查这个问题，日志里一眼能看到。
+    // ⚠️⚠️ **不再往 router 里填了**（#648）。
+    //
+    // 以前这里 `srv.set_default_model(def)`，把平台默认写进 `RouteTable`，
+    // 让 router 在「逻辑名查不到」时兜底。兜底已经拆掉 ⇒ 这个动作没有意义了。
+    //
+    // 平台默认模型现在只有**一个用途**：建 agent / 迁移时写进 `legion.toml`。
+    // 那是 [`fill_default_model`] 和 `auth_cmds::migrate_missing_models` 的事，
+    // 它们从**落盘缓存**读（不依赖 router 在不在）。
+    //
+    // ⇒ 这里只负责**说清楚默认是哪个**（给日志和排查用）。
     let picked = pick_default_model(avail);
-
-    if let Some(def) = picked {
-        let filled = legion_core::local_server::global()
-            .map(|srv| srv.set_default_model(def.as_str()))
-            .unwrap_or(false);
-        if filled {
-            eprintln!(
-                "[models] ⭐ 平台默认模型 = {def:?}（来自 dgc available-models，{} 个在售）",
-                avail.models.len()
-            );
-        } else {
-            // 没起 router —— 不是错，说一句就行。
-            eprintln!("[models] 拉到了默认模型 {def:?}，但没起 router ⇒ 不填（viewer / 测试）");
+    match &picked {
+        Some(def) => eprintln!(
+            "[models] ⭐ 平台默认模型 = {def:?}（来自 dgc available-models，{} 个在售）\
+             \n   ⚠️ 它不进 router（#648）—— 建 agent / 迁移时才写进 legion.toml",
+            avail.models.len()
+        ),
+        None if avail.empty => {
+            // 这是正常状态（还没配货），不是故障 —— 别用 ⚠️ 吓人。
+            eprintln!("[models] dgc 说一个在售模型都没有（empty: true）—— 还没配货，不是故障");
         }
-    } else if avail.empty {
-        // 这是正常状态（还没配货），不是故障 —— 别用 ⚠️ 吓人。
-        eprintln!("[models] dgc 说一个在售模型都没有（empty: true）—— 还没配货，不是故障");
+        None => eprintln!("[models] ⚠️ 拿不到默认模型，而且清单非空 —— 数据自相矛盾"),
     }
 
     Ok(got)

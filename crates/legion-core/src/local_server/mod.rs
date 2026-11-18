@@ -105,27 +105,6 @@ pub struct LlmEndpoint {
 }
 
 impl Server {
-    /// ⭐ 填**平台默认模型**（#612）—— 拉到 dgc 的 `available-models` 之后调。
-    ///
-    /// ## 为什么这必须是运行期的事
-    ///
-    /// 默认模型的来源要**登录 + 网络**，而 server 是启动那一刻起的。
-    /// 两者都没就绪是常态（首次安装、断网）。写死一个的话，
-    /// 「首次启动拿到的那个错值」就永远是错的 —— 那就是 #609 的形状。
-    ///
-    /// # 返回
-    ///
-    /// - `true` —— 填上了
-    /// - `false` —— **没起 router**（只当 viewer 用 / 测试）。
-    ///   这种情形下「平台默认模型」这个概念不适用，调用方**不该当错误**。
-    pub fn set_default_model(&self, model: impl Into<String>) -> bool {
-        let Some(up) = self.llm.as_deref() else {
-            return false;
-        };
-        up.routes.set_default_model(model);
-        true
-    }
-
     /// ⭐⭐ **把凭据同步进 router**（#622）—— 登录成功后调。
     ///
     /// # ⚠️⚠️ 为什么需要它（「倒反天罡」的那一半）
@@ -153,16 +132,14 @@ impl Server {
         up.sync_providers(sources)
     }
 
-    /// 清掉平台默认模型（#612）—— 登出时调。
-    ///
-    /// 返回 `false` = 没起 router（跟 [`Self::set_default_model`] 同一条判据）。
-    pub fn clear_default_model(&self) -> bool {
-        let Some(up) = self.llm.as_deref() else {
-            return false;
-        };
-        up.routes.clear_default_model();
-        true
-    }
+    // ⚠️ **`set_default_model` / `clear_default_model` 已删**（#648）。
+    //
+    // 它们做的事是「把平台默认模型填进路由表 / 登出时清掉」。路由表里
+    // `default_model` 这个字段没了 ⇒ 这两个方法没有意义了。
+    //
+    // 「用哪个模型」现在的唯一来源是 `legion.toml`（经 `load_from_profiles` 搬进表）。
+    // 平台默认模型仍然存在，但它的用途变成了**建 agent / 迁移时写进配置**
+    // （`model_refresh::pick_default_model`），不再进 router。
 }
 
 /// 启动参数。
