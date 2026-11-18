@@ -691,6 +691,23 @@ pub fn handle(mut req: Request, ctx: &Arc<Ctx>, path: &str) {
 
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(UPSTREAM_TIMEOUT))
+        // ⚠️⚠️ **必须关掉「4xx/5xx 当错误」**（#640）。
+        //
+        // ureq 默认把非 2xx 变成 `Err(StatusCode(u16))` —— 那个错误**只带码不带正文**。
+        //
+        // 以前这里就吃这个亏：拿到码之后自己拼一句
+        // `"upstream returned an error status"` 发回去，服务端那句
+        // `{"error":{"message":"Invalid token …"}}` **从头到尾没到过任何人手里**：
+        //
+        //   · 界面：显示「上游响应无法识别（协议不兼容）」—— 错因
+        //   · 日志：ides-core 打的「完整原文见本条日志」，存的其实是那句占位符
+        //     （还多带一条 `json_error: expected value at line 1 column 1`，
+        //      因为它拿一句英文散文去 JSON 解析）
+        //
+        // ⇒ 让所有响应都从 `Ok` 出来，状态码 + 正文都拿得到，判断交给上层。
+        //
+        // ⚠️ 同一个库、同一个项目、同一个问题 —— `dgc_account.rs:212` 早踩过并修过一次。
+        .http_status_as_error(false)
         .build()
         .into();
 
@@ -726,15 +743,12 @@ pub fn handle(mut req: Request, ctx: &Arc<Ctx>, path: &str) {
 
     let mut res = match sent {
         Ok(r) => r,
-        // ⚠️ ureq 3.x 对 4xx/5xx 返回 Err，但**状态码是有的** ——
-        //    必须原样透传，不能糊成 502。
+        // ⚠️ 走到这里的只有「连不上 / 超时」这类**没有 HTTP 响应**的错。
         //
-        //    为什么这条重要：上层 `ChatClient` 的重试层是靠**状态码**判断
-        //    该不该重试（429 / 5xx 可重试，401 不可）。包成 500 会让它
-        //    对「key 错了」这种必败的事疯狂重试。
-        Err(ureq::Error::StatusCode(code)) => {
-            return reply_text(req, code, "upstream returned an error status");
-        }
+        // ⚠️ 非 2xx **不再走这里**（#640）：`http_status_as_error(false)` 之后
+        //    4xx/5xx 也是 `Ok`，带着状态码 + 正文一起下来，下面原样透传。
+        //    以前这里有一段 `Err(ureq::Error::StatusCode(code))`，它把正文丢了 ——
+        //    那正是 #640 的成因。
         Err(e) => {
             return reply_text(req, 502, &format!("连不上上游：{e}"));
         }
@@ -754,6 +768,18 @@ pub fn handle(mut req: Request, ctx: &Arc<Ctx>, path: &str) {
         .and_then(|v| v.to_str().ok())
         .unwrap_or("application/json")
         .to_string();
+
+    // ⚠️ 非 2xx 现在**原样透传**（#640）—— 但要说一声。
+    //
+    // 不说的话，出事时排障的人只拿得到客户端那边的报错（而客户端那句
+    // 可能是「协议不兼容」这种把错因指错的句子），完全不知道 router 这边
+    // 已经拿到了什么。只打状态码 + 类型，**不打正文** —— 正文可能带 key。
+    if !(200..300).contains(&status) {
+        eprintln!(
+            "[llm-router] ⚠️ 上游 {status} {reason}（Content-Type: {content_type}）\
+             \n   正文原样回给客户端（#640）。如果界面显示的错因对不上，看客户端日志里那个 body。"
+        );
+    }
 
     // ⭐⭐ **A 层防线：上游返回 HTML ⇒ 那是错误页，不是 API 响应**（#632）
     //

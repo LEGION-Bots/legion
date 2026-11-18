@@ -273,6 +273,80 @@ fn passes_upstream_status_codes_through() {
     }
 }
 
+/// 发一个 `/v1/chat/completions`，**把非 2xx 也当正常响应拿回来**。
+///
+/// ## ⚠️ 为什么单独一个函数
+///
+/// 因为 #640 那个 bug 的本质就是 ureq 的默认行为：非 2xx ⇒ `Err(StatusCode)`，
+/// **正文没了**。要验「正文到没到客户端」，客户端这边必须先关掉那个行为 ——
+/// 否则测的就不是 router，而是 ureq。
+fn post_completions_allow_error(srv: &Server, bearer: &str, body: &str) -> (u16, String, String) {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .build()
+        .into();
+    let url = format!("http://127.0.0.1:{}/v1/chat/completions", srv.port);
+    let mut res = agent
+        .post(&url)
+        .header("Content-Type", "application/json")
+        .header("Authorization", &format!("Bearer {bearer}"))
+        .send(body)
+        .expect("请求发不出去（那是 502 级别的事，不是这条要验的）");
+
+    let status = res.status().as_u16();
+    let ct = res
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let body = res.body_mut().read_to_string().unwrap_or_default();
+    (status, ct, body)
+}
+
+/// ⭐⭐ **非 2xx 的正文必须原样到客户端**（#640）
+///
+/// ureq 默认把非 2xx 变成 `Err(StatusCode(u16))` —— 那个错误**只带码不带正文**。
+/// router 以前就吃这个亏：拿到码之后自己拼一句
+/// `"upstream returned an error status"` 发回去。
+///
+/// 后果链（ten 2026-11-17 真机，dgc 积分清零）：
+///
+/// ```text
+/// 上游：401 + {"error":{"message":"Invalid token …"}}
+///   ⇒ router 只拿得到 401
+///   ⇒ 客户端收到 401 + 一句英文散文
+///   ⇒ 界面：「上游响应无法识别（协议不兼容）」—— 错因
+///   ⇒ 日志：「完整原文见本条日志」，存的其实是那句占位符
+/// ```
+///
+/// 判据三条：**状态码不变**（上层靠它决定要不要重试）、**正文逐字到达**、
+/// **那句占位符彻底消失**。
+#[test]
+fn upstream_4xx_body_reaches_the_client() {
+    const ERR_BODY: &str = r#"{"error":{"code":"","message":"Invalid token (request id: 20261117...)","type":"new_api_error"}}"#;
+    let (up_port, _seen) = fake_upstream(|_, s| plain_response(s, "401 Unauthorized", ERR_BODY));
+    let srv = router_server(up_port);
+
+    let (status, ct, got) = post_completions_allow_error(&srv, INBOUND_TOKEN, "{}");
+
+    assert_eq!(
+        status, 401,
+        "上游状态码必须原样透传 —— 上层 ChatClient 靠它判断 429/5xx 可重试、401 不可"
+    );
+    assert_eq!(got, ERR_BODY, "上游正文必须逐字到达客户端，实际：{got:?}");
+    assert!(
+        !got.contains("upstream returned an error status"),
+        "那句占位符不该再出现 —— 它就是 #640 的成因"
+    );
+    assert!(
+        ct.contains("application/json"),
+        "Content-Type 要跟上游一致，实际：{ct}"
+    );
+
+    srv.stop();
+}
+
 /// 没带 Bearer / 带错 ⇒ 401。**别说出缺什么**。
 #[test]
 fn rejects_missing_or_wrong_bearer() {
