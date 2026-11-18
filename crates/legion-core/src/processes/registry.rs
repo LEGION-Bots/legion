@@ -317,11 +317,18 @@ pub fn take_output(id: &ProcessId) -> Option<TakenOutput> {
         let mut t = lock();
         // ⚠️ 先对账：进程可能刚退出，让 status 跟上（agent 要同时知道「跑完了」）
         let finished = reconcile_locked(&mut t);
-        let out = t.iter_mut().find(|e| &e.row.id == id).map(|e| TakenOutput {
-            chunk: e.output.take_pending(),
-            // ⚠️ 「输出排空完了没」和「进程退了没」是**两件事**：
-            //    进程退了但排空线程还在搬最后一块 ⇒ 这里还是 false。
-            output_complete: e.pending_drains == 0,
+        let out = t.iter_mut().find(|e| &e.row.id == id).map(|e| {
+            let chunk = e.output.take_pending();
+            // ⚠️⚠️ **对账之后**才判终态 —— 这一步必须在同一把锁里做（#635）：
+            //    调用方那侧如果先 `get()` 再 `take_output()`，两次之间进程可能退出，
+            //    于是「outputComplete=true + status=running」这种自相矛盾的信封
+            //    会被造出来。两个字段**必须同源**。
+            let terminal = e.row.status.is_terminal();
+            TakenOutput {
+                chunk,
+                output_complete: terminal && e.pending_drains == 0,
+                row: e.row.clone(),
+            }
         });
         (out, finished)
     };
@@ -334,7 +341,7 @@ pub fn take_output(id: &ProcessId) -> Option<TakenOutput> {
 pub struct TakenOutput {
     /// 这次拿到的新增（`None` = 没有新内容）
     pub chunk: Option<super::output::PendingChunk>,
-    /// 输出是否**已经全部搬完**（排空线程都结束了）。
+    /// 输出是否**已经全部搬完** —— 判据是「**进程已终态 且 排空都结束了**」。
     ///
     /// ## ⚠️ 它和 `status` 是两个独立的维度
     ///
@@ -343,7 +350,37 @@ pub struct TakenOutput {
     /// | Running | false | 还在跑，输出还会有 —— **该等** |
     /// | Exited | false | 退了，但最后一块还在路上 —— **该等一下再来** |
     /// | Exited | true | 真的完了 —— **可以收工** |
+    ///
+    /// ## ⚠️⚠️ 以前它只看 `pending_drains == 0`，那是错的（#635）
+    ///
+    /// `pending_drains` 的**初始值是 0**，只有接管管道的人调
+    /// [`expect_drains`] 才会设成 N。所以在「进程起来了但还没挂上排空线程」
+    /// 那个窗口里，`pending_drains == 0` 成立 —— **但输出一个字都还没搬**。
+    ///
+    /// ⇒ `pending_drains == 0` 有两种含义：「排完了」和「**还没开始排**」，
+    ///   以前把这两种混成了一种。现在加上 `is_terminal()` 这个前置条件，
+    ///   上表那三行才真的成立（而那张表本来就是文档里的**正确**判据 ——
+    ///   是实现没跟上它）。
     pub output_complete: bool,
+    /// ⭐ **对账后的行快照** —— 跟 `output_complete` **同一次锁、同一个时刻**。
+    ///
+    /// # ⚠️ 为什么它必须在这里（#635）
+    ///
+    /// 以前调用方（`process_tools::process_output`）是这么写的：
+    ///
+    /// ```ignore
+    /// let row = processes::get(&id)?;        // ← 快照 ①
+    /// let taken = processes::take_output(&id)?;  // ← 快照 ②（中间 reconcile 过一次）
+    /// // 信封里 status 来自 ①、outputComplete 来自 ②
+    /// ```
+    ///
+    /// 两次快照之间进程可能退出 ⇒ 造出 `outputComplete: true` + `status: running`
+    /// 这种**自相矛盾的返回值**。Windows 上「管道读完 → 进程 reap」的窗口更宽，
+    /// 所以那条测试在 Windows 上大约一半概率红。
+    ///
+    /// ⇒ 让所有会进信封的字段都来自同一个快照。**结构上不可能不一致**，
+    ///   不靠调用方「记得别用旧的那个」。
+    pub row: ProcessRow,
 }
 
 /// ⭐ **UI 专用**：看一眼输出（**只读，不消耗**）。
