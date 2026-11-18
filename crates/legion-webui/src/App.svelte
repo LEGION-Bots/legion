@@ -446,10 +446,20 @@
             `disabled:pointer-events-none disabled:opacity-50`，真禁用会变半透明、
             hover 也不亮，看着像「坏了」而不是「还没做」。
 
-            接回设计时把 DropdownMenu 那层包回来即可；注意原来菜单里那两项
-            （legion / 新建伙伴）**都没有 onclick** —— 别只包回去，得先想清楚点了干什么。
+
+            ## 为什么连双箭头也藏了、光标也改成默认
+
+            > 煊 2026-11-18：「藏掉吧。。。 功能还没有 显示出来也不好。」
+
+            `ChevronsUpDown` 在这是「能展开」的承诺，`cursor: pointer`（来自 app.css 的
+            base 层，不是 MenuButton）是「能点」的承诺 —— 两者都是**给还没有的功能做的预告**。
+            卡片现在什么都不做，就该长得什么都不做。
+
+            接回设计时：把 DropdownMenu 那层包回来、把箭头和 `cursor-pointer` 加回来；
+            注意原来菜单里那两项（legion / 新建伙伴）**都没有 onclick** ——
+            别只包回去，得先想清楚点了干什么。
           -->
-          <Sidebar.MenuButton size="lg">
+          <Sidebar.MenuButton size="lg" class="cursor-default">
             <div class="bg-sidebar-primary text-sidebar-primary-foreground flex aspect-square size-8 items-center justify-center rounded-lg">
               <GalleryVerticalEnd class="size-4" />
             </div>
@@ -457,7 +467,6 @@
               <span class="truncate font-medium">legion</span>
               <span class="text-muted-foreground truncate text-xs">Local</span>
             </div>
-            <ChevronsUpDown class="ms-auto group-data-[collapsible=icon]:hidden" />
           </Sidebar.MenuButton>
         </Sidebar.MenuItem>
       </Sidebar.Menu>
