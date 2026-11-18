@@ -298,6 +298,77 @@ pub fn refresh(data_root: &Path) -> Result<Option<AvailableModels>, String> {
     Ok(got)
 }
 
+/// 新建 agent 时那三个字段 —— `model` / `provider` / `effort`。
+///
+/// ⚠️ 它们必须**一起**处理：只给 `model` 不给 `provider` 会静默走错上游
+/// （同名的 `gpt-4o` 谁都有），只给 `provider` 不给 `model` 是矛盾输入。
+/// 用一个别名把「这三个是一组」这件事写进类型里。
+pub type AgentModelTriple = (
+    Option<String>,
+    Option<String>,
+    Option<legion_core::local_server::model_routes::ModelEffort>,
+);
+
+/// ⭐⭐ **新建 agent 时用什么模型** —— 纯判定，不碰磁盘（#649）。
+///
+/// # 为什么这件事必须在「建的那一刻」做
+///
+/// 煊 2026-11-18：
+///
+/// > 「agent 创建的那一下处理：如果新创建 agent model 是空的，要给他用哪个
+/// >  provider 和 model 的问题。」
+///
+/// 以前是**留空**，等 router 在运行期落 `RouteSource::Default` 兜底。
+/// 那条路的问题（#648）：兜底是**合法路径**不是错误分支 ⇒ 「配了没生效」全部静默，
+/// 而且每加一层兜底就多一个「看着正常其实错了」的状态。
+///
+/// ⇒ 把不确定性收拢到创建这一下：**当场定下来、当场落盘**。
+///
+/// # ⚠️ 三种输入的语义差别
+///
+/// | 调用方给了 | 行为 |
+/// |---|---|
+/// | `model` 有值 | **照用**（`cached` 根本不会被读）|
+/// | `model` 没给 | 用平台默认模型 + `dgc` 这个 provider —— 两个字段**成对**填 |
+/// | 清单是空的 / 没有缓存 | **报错** —— 建出来的 agent 必然发不出消息，不如现在就说清 |
+///
+/// ⚠️ **只给 provider 不给 model 是矛盾输入**：我们不知道要给哪个模型，
+///    而 provider 自身没有「默认模型」这个概念。
+///
+/// ⚠️ 为什么 provider 要跟着填：只写 `model` 不写 `provider` ⇒ 会落到
+///    「平台默认 provider」，而那个默认是从 `providers.toml` 第一条取的
+///    （可能是 magpie）—— 结果就是「模型来自 dgc、请求发去 magpie」，静默走错上游。
+pub fn fill_default_model(
+    model: Option<String>,
+    provider: Option<String>,
+    effort: Option<legion_core::local_server::model_routes::ModelEffort>,
+    cached: Option<&CachedAvailable>,
+) -> Result<AgentModelTriple, String> {
+    if let Some(m) = model {
+        return Ok((Some(m), provider, effort));
+    }
+    if provider.is_some() {
+        return Err(
+            "给了 provider 但没给 model —— 两个字段要成对给，否则不知道该用哪个模型".to_string(),
+        );
+    }
+
+    let Some(c) = cached else {
+        return Err("还没有模型清单 —— 先登录（或者重新登录一次）再来新建伙伴".to_string());
+    };
+
+    match pick_default_model(&c.models) {
+        Some(def) => Ok((
+            Some(def),
+            Some(legion_core::providers::DGC_PROVIDER_ID.to_string()),
+            effort,
+        )),
+        None => Err(
+            "平台现在一个可选模型都没有（还没配货）—— 建出来的伙伴发不出消息，先等等".to_string(),
+        ),
+    }
+}
+
 /// ⭐⭐ **从清单里定一个默认模型** —— 服务端给了就用它的，没给就顺位取第一个。
 ///
 /// # 为什么抽成纯函数
@@ -364,6 +435,93 @@ mod tests {
             empty,
             revision: String::new(),
         }
+    }
+
+    // ── 新建 agent 时用什么模型（#649 第二步）──────────────
+
+    /// 造一份缓存（`CachedAvailable`）。
+    fn cached(models: &[&str], default: Option<&str>, empty: bool) -> CachedAvailable {
+        CachedAvailable {
+            models: avail(models, default, empty),
+            fetched_at: legion_core::model_catalog::now_secs(),
+        }
+    }
+
+    #[test]
+    fn 新建_agent_没给模型就用平台默认且_provider_成对填() {
+        let c = cached(&["m1", "m2"], Some("m2"), false);
+        let (m, p, e) = fill_default_model(None, None, None, Some(&c)).unwrap();
+
+        assert_eq!(m.as_deref(), Some("m2"), "用平台默认模型");
+        assert_eq!(
+            p.as_deref(),
+            Some("dgc"),
+            "⚠️ provider 必须一起填 —— 只填 model 会落到「平台默认 provider」，静默走错上游"
+        );
+        assert_eq!(e, None);
+    }
+
+    /// 没有 `default_model` ⇒ 顺位取第一个（同 `pick_default_model` 的判据）。
+    #[test]
+    fn 新建_agent_没默认模型时顺位取第一个() {
+        let c = cached(&["first", "second"], None, false);
+        let (m, p, _) = fill_default_model(None, None, None, Some(&c)).unwrap();
+        assert_eq!(m.as_deref(), Some("first"));
+        assert_eq!(p.as_deref(), Some("dgc"));
+    }
+
+    /// ⚠️ 调用方给了 model ⇒ **照用，不塞默认**（也根本不该读缓存）。
+    ///
+    /// 这条防的是「用户明明选了，被我们改成平台默认」——
+    /// 那会让「在创建流程里选模型」这个交互完全失效。
+    #[test]
+    fn 新建_agent_给了模型就照用不覆盖() {
+        let (m, p, _) = fill_default_model(
+            Some("my-chosen".into()),
+            Some("magpie".into()),
+            None,
+            None, // 缓存都不给 —— 走不到那条路
+        )
+        .unwrap();
+        assert_eq!(m.as_deref(), Some("my-chosen"));
+        assert_eq!(p.as_deref(), Some("magpie"), "用户选的 provider 也要保住");
+    }
+
+    /// 没有缓存（没登录 / 刚装好）⇒ **报错**，不建一个发不出消息的 agent。
+    ///
+    /// ⚠️ 注意它跟「`empty: true`」是两件事：
+    /// 前者是「我们还没拉到」，后者是「拉到了但没货」。两种都不能凭空给一个模型，
+    /// 但文案要能让人分清该去做什么（重登 vs 等等）。
+    #[test]
+    fn 新建_agent_没有缓存就报错而不是留空() {
+        let err = fill_default_model(None, None, None, None).unwrap_err();
+        assert!(
+            err.contains("登录"),
+            "文案要指向动作（去登录），实际：{err}"
+        );
+    }
+
+    /// `empty: true` ⇒ 报错，且文案说「还没配货」而不是「去登录」。
+    #[test]
+    fn 新建_agent_平台没货时报错说清是没配货() {
+        let c = cached(&[], None, true);
+        let err = fill_default_model(None, None, None, Some(&c)).unwrap_err();
+        assert!(
+            err.contains("配货") || err.contains("没有"),
+            "文案要指向「没货」而不是「没登录」，实际：{err}"
+        );
+    }
+
+    /// ⚠️ **只给 provider 不给 model** 是矛盾输入 —— 必须报错。
+    ///
+    /// 为什么不能「顺手补个默认模型」：那等于把一个自相矛盾的输入
+    /// 静默解释成我们猜的意思。用户说的是「用 magpie 的……哪个模型？」——
+    /// 我们不知道，不该替他决定。
+    #[test]
+    fn 新建_agent_只给_provider_不给_model_要拒绝() {
+        let c = cached(&["m1"], Some("m1"), false);
+        let err = fill_default_model(None, Some("magpie".into()), None, Some(&c)).unwrap_err();
+        assert!(err.contains("成对"), "要说清为什么拒绝，实际：{err}");
     }
 
     #[test]

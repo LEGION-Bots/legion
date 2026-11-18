@@ -383,11 +383,41 @@ fn create_agent(
     // 不是 `Option` —— 让类型就挡住「不填昵称」这条，别指望前端记得校验。
     nickname: String,
     personality: Option<legion_core::domain::Personality>,
+    // ⭐ 三个都可以不传（#649）—— 后端会补平台默认。见下面的 `resolve_new_agent_model`。
+    model: Option<String>,
+    provider: Option<String>,
+    effort: Option<legion_core::local_server::model_routes::ModelEffort>,
 ) -> Result<AgentProfile, String> {
+    let (model, provider, effort) = resolve_new_agent_model(model, provider, effort)?;
     let store = FsProfileStore::new(default_profiles_root());
     store
-        .create(&id, &nickname, personality)
+        .create(&id, &nickname, personality, model, provider, effort)
         .map_err(|e| e.to_string())
+}
+
+/// ⭐⭐ **新建 agent 时用什么模型** —— 用户没传就补平台默认（#649）。
+///
+/// 这层只做一件事：**拿到清单缓存**，然后交给纯函数
+/// [`crate::model_refresh::fill_default_model`] 判定。
+///
+/// 判据和边界都在那个纯函数里（那里有测试）；这里只管「缓存从哪来」。
+fn resolve_new_agent_model(
+    model: Option<String>,
+    provider: Option<String>,
+    effort: Option<legion_core::local_server::model_routes::ModelEffort>,
+) -> Result<crate::model_refresh::AgentModelTriple, String> {
+    // 调用方给了 model ⇒ 根本不用读缓存（快速路径，也避免缓存坏了挡住正常创建）
+    let cached = if model.is_none() {
+        let data_root = legion_core::Roots::detect().data().to_path_buf();
+        match crate::model_refresh::load_cached(&data_root) {
+            Ok(c) => c,
+            Err(e) => return Err(format!("读模型清单缓存失败：{e}")),
+        }
+    } else {
+        None
+    };
+
+    crate::model_refresh::fill_default_model(model, provider, effort, cached.as_ref())
 }
 
 /// 让一个 agent 离开 —— ⭐ **移进回收站，不是 `rm -rf`**。

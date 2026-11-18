@@ -45,11 +45,32 @@ pub trait ProfileStore {
     ///    （空对象和"没设定"在语义上不同）
     /// 3. 返回**建好之后重新读出来的** profile（不是把入参原样回显 ——
     ///    那样返回值就不代表磁盘真相了）
+    /// ## ⭐ 为什么 `model` 也在这里（#649）
+    ///
+    /// 以前没有这三个参数，`create` 里硬写 `model: None`，注释理由是
+    /// 「**不编默认模型** —— 那是平台替它决定用什么（同头像的判据）」。
+    ///
+    /// **那条理由对头像成立，对 model 不成立**：
+    ///
+    /// | 缺了会怎样 |
+    /// |---|
+    /// | `avatar: None` ⇒ UI 退回首字母，**功能完好** |
+    /// | `model: None` ⇒ 这个 agent **发不出消息**（router 不知道发哪个模型）|
+    ///
+    /// ⇒ 两者不同类，不能套同一条判据。煊 2026-11-18 拍：
+    /// 「agent 创建的那一下处理：如果新创建 agent model 是空的，要给他用哪个
+    ///   provider 和 model 的问题。」
+    ///
+    /// 填什么由 **IPC 层**决定（那里拿得到清单和平台默认）——存储层只负责落盘。
+    /// 这跟 `update_model` 的分工一致：**存储层不判断「该用什么模型」**。
     fn create(
         &self,
         id: &str,
         nickname: &str,
         personality: Option<crate::domain::Personality>,
+        model: Option<String>,
+        provider: Option<String>,
+        effort: Option<crate::local_server::model_routes::ModelEffort>,
     ) -> Result<AgentProfile, ProfileError>;
 
     /// ⭐ **改昵称**（#360 后续）—— 唯一允许改的字段。
