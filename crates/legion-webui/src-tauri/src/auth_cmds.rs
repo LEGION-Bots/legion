@@ -351,6 +351,19 @@ fn prime_after_login(app: Option<tauri::AppHandle>) -> Result<(), String> {
         // `Ok(None)` = 读不到登录态。刚 `login()` 成功不该出现 —— 当数据不齐处理。
         Ok(None) => Err("登录成功，但读不到本地登录态 —— 请重试".to_string()),
         Ok(Some(_avail)) => {
+            // ── ⚠️⚠️ ③ 迁移：已有 agent 里缺 model 的，补上 ──
+            //
+            // 这一步是 #648（拆 router 兜底）的**前提**：拆掉 `RouteSource::Default`
+            // 之后，没有 model 的 agent 会立刻发不出消息。
+            //
+            // ⚠️ 为什么在**登录成功后**做，而不是启动时：启动那一刻首次安装的用户
+            //    必然还没登录 ⇒ 没有默认模型可补。那正是「倒反天罡」（#622）。
+            //
+            // ⚠️ 幂等，所以**每次登录都跑**（煊 2026-11-18 拍）——
+            //    不需要额外记「迁移过没」这个状态（多一个状态就多一处会漂）。
+            //    代价是一次目录扫描（几个 profile，可忽略）。
+            migrate_missing_models(&data_root);
+
             // ⭐⭐ **登录后通知前端**（「登录就把选择器刷好」的关键一步）
             //
             // 不发这条事件的话：拉完了、缓存也有了，但界面一个字都不知道 ——
@@ -360,6 +373,104 @@ fn prime_after_login(app: Option<tauri::AppHandle>) -> Result<(), String> {
         }
         Err(e) => Err(format!("拉取模型清单失败：{e}")),
     }
+}
+
+/// ⭐⭐ **给已有 agent 补上缺失的 model**（煊 2026-11-18 拍的方案 A）(#649)
+///
+/// # 为什么需要它
+///
+/// 老 profile（以及 #649 之前建的所有 agent）的 `legion.toml` 里**没有 `model` 键** ——
+/// 它们一直靠 router 的 `RouteSource::Default` 在运行期兜底。
+///
+/// 而 #648 要拆掉那条兜底 ⇒ 拆完它们**立刻发不出消息**，REM 提炼也会每 tick 失败。
+///
+/// # 补什么值
+///
+/// **平台默认模型 + dgc 这个 provider** —— 也就是它们**现在实际在用的那一组**。
+///
+/// ⚠️ 这是方案 A 的关键性质：**行为一字不变**。写的不是「一个新的选择」，
+/// 而是把原本隐式生效的值变成显式的。所以这个迁移不需要征求用户同意，
+/// 也不会让他第二天发现「伙伴换模型了」。
+///
+/// # 为什么两个字段成对写
+///
+/// 只写 `model` 不写 `provider` ⇒ 会落到「平台默认 provider」，
+/// 而那个默认是从 `providers.toml` 第一条取的（可能是 magpie）——
+/// 结果就是「模型来自 dgc、请求发去 magpie」，静默走错上游。
+///
+/// # 什么时候不迁
+///
+/// - 拿不到平台默认（没缓存 / `empty: true`）⇒ 跳过，记一笔。**不是错误**：
+///   这可能是「还没配货」，把它当失败会让用户登不进来。
+/// - 某个 profile 写失败 ⇒ 记一笔继续下一个。一个坏文件不该拖住整次登录。
+///
+/// 返回迁了几个（只给日志和测试用）。
+fn migrate_missing_models(data_root: &std::path::Path) -> usize {
+    let cached = match crate::model_refresh::load_cached(data_root) {
+        Ok(Some(c)) => c,
+        Ok(None) => {
+            eprintln!("[migrate] 没有模型清单缓存 ⇒ 跳过补 model（老 agent 会继续走兜底）");
+            return 0;
+        }
+        Err(e) => {
+            eprintln!("[migrate] ⚠️ 读清单缓存失败（{e}）⇒ 跳过补 model");
+            return 0;
+        }
+    };
+
+    let Some(def) = crate::model_refresh::pick_default_model(&cached.models) else {
+        eprintln!("[migrate] 平台一个可选模型都没有 ⇒ 跳过补 model");
+        return 0;
+    };
+
+    let store = legion_core::FsProfileStore::new(legion_core::default_profiles_root());
+    migrate_missing_models_at(&store, &def)
+}
+
+/// [`migrate_missing_models`] 的可测核心 —— 接一个 store，不碰全局路径。
+///
+/// 抽出来的理由跟 `fill_default_model` 一样：`default_profiles_root()` 读全局
+/// 环境，测试没法造隔离的目录。
+fn migrate_missing_models_at(store: &legion_core::FsProfileStore, default_model: &str) -> usize {
+    use legion_core::ProfileStore as _;
+
+    let all = match store.list() {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("[migrate] ⚠️ 读 profile 列表失败（{e}）⇒ 跳过补 model");
+            return 0;
+        }
+    };
+
+    let mut migrated = 0;
+    for p in all {
+        // ⚠️ 已经有 model 的**一个字都不碰** —— 那是用户自己选的，
+        //    覆盖它等于「过一夜伙伴换模型了」。
+        if p.model.is_some() {
+            continue;
+        }
+        match store.update_model(
+            &p.id,
+            Some(default_model.to_string()),
+            Some(legion_core::providers::DGC_PROVIDER_ID.to_string()),
+            p.effort,
+        ) {
+            Ok(_) => {
+                eprintln!(
+                    "[migrate] ⭐ 给 {:?} 补上 model = {default_model:?}（原本隐式走平台默认）",
+                    p.id
+                );
+                migrated += 1;
+            }
+            // ⚠️ 一个写失败不拖住整次登录 —— 记一笔继续。
+            Err(e) => eprintln!("[migrate] ⚠️ 给 {:?} 补 model 失败（{e}）⇒ 跳过它", p.id),
+        }
+    }
+
+    if migrated == 0 {
+        eprintln!("[migrate] 所有 agent 都已经有 model，不用补");
+    }
+    migrated
 }
 
 /// **登出后的清理** —— 纯本地动作，**不该阻断登出**。
@@ -603,6 +714,116 @@ mod tests {
     /// 串行锁 —— [`account::install_source`] 是**进程级单例**，
     /// 两条测试同时改它会互相踩（`legion-core` 的测试也这么做）。
     static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    // ── ⭐⭐ 已有 agent 补 model（#649 第二步 / 方案 A）────────
+
+    /// 造一个隔离的 store（临时目录，不碰 `~/.legion`）。
+    fn tmp_store(tag: &str) -> (legion_core::FsProfileStore, std::path::PathBuf) {
+        let dir =
+            std::env::temp_dir().join(format!("legion-migrate-test-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        (legion_core::FsProfileStore::new(dir.clone()), dir)
+    }
+
+    #[test]
+    fn 迁移_只补缺_model_的不碰已经有的() {
+        use legion_core::ProfileStore as _;
+        let (store, dir) = tmp_store("mixed");
+
+        // 配过的（用户自己选的 —— 绝不能被覆盖）
+        store
+            .create(
+                "adai",
+                "阿呆",
+                None,
+                Some("auto/deepseek-flash".into()),
+                Some("magpie".into()),
+                None,
+            )
+            .unwrap();
+        // 没配的（老的，一直靠 router 兜底）
+        store
+            .create("alex", "阿历", None, None, None, None)
+            .unwrap();
+
+        let n = migrate_missing_models_at(&store, "platform-default");
+        assert_eq!(n, 1, "只有 alex 缺 model");
+
+        let all = store.list().unwrap();
+        let adai = all.iter().find(|p| p.id == "adai").unwrap();
+        assert_eq!(
+            adai.model.as_deref(),
+            Some("auto/deepseek-flash"),
+            "⚠️ 已经有 model 的一个字都不许动 —— 覆盖它等于「过一夜伙伴换模型了」"
+        );
+        assert_eq!(adai.provider.as_deref(), Some("magpie"));
+
+        let alex = all.iter().find(|p| p.id == "alex").unwrap();
+        assert_eq!(alex.model.as_deref(), Some("platform-default"));
+        assert_eq!(
+            alex.provider.as_deref(),
+            Some("dgc"),
+            "⚠️ 两个字段成对写 —— 只写 model 会落到「平台默认 provider」，静默走错上游"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **幂等**：再跑一遍不该有任何变化（煊 2026-11-18 拍「每次登录都查」的前提）。
+    ///
+    /// 不幂等的话，「每次登录都跑」就会每次改写一遍文件 ——
+    /// 而 `legion.toml` 是整文件覆盖写，白白多出写盘和 mtime 变化。
+    #[test]
+    fn 迁移是幂等的_跑第二遍什么都不做() {
+        use legion_core::ProfileStore as _;
+        let (store, dir) = tmp_store("idem");
+        store
+            .create("alex", "阿历", None, None, None, None)
+            .unwrap();
+
+        assert_eq!(migrate_missing_models_at(&store, "m1"), 1);
+        let first = store.list().unwrap();
+        let m1 = first.iter().find(|p| p.id == "alex").unwrap().model.clone();
+
+        assert_eq!(
+            migrate_missing_models_at(&store, "m2"),
+            0,
+            "第二遍不该再改任何东西（哪怕传了不同的默认值）"
+        );
+        let second = store.list().unwrap();
+        let m2 = second
+            .iter()
+            .find(|p| p.id == "alex")
+            .unwrap()
+            .model
+            .clone();
+        assert_eq!(m1, m2, "模型不该被第二遍覆盖");
+        assert_eq!(m2.as_deref(), Some("m1"), "保持第一次补的那个");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 全都有 model ⇒ 返回 0，不动任何文件。
+    #[test]
+    fn 迁移_全都有_model_时返回零() {
+        use legion_core::ProfileStore as _;
+        let (store, dir) = tmp_store("none");
+        store
+            .create(
+                "adai",
+                "阿呆",
+                None,
+                Some("m".into()),
+                Some("dgc".into()),
+                None,
+            )
+            .unwrap();
+
+        assert_eq!(migrate_missing_models_at(&store, "platform-default"), 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// 数自己被问了几次的假数据源。
     struct CountingSource(AtomicUsize);

@@ -288,6 +288,9 @@ impl ProfileStore for FsProfileStore {
         id: &str,
         nickname: &str,
         personality: Option<Personality>,
+        model: Option<String>,
+        provider: Option<String>,
+        effort: Option<crate::local_server::model_routes::ModelEffort>,
     ) -> Result<AgentProfile, ProfileError> {
         Self::validate_id(id)?;
 
@@ -337,13 +340,20 @@ impl ProfileStore for FsProfileStore {
             personality,
             // ⭐ 新建时不设头像 —— 头像走 `update_avatar`，且**不编默认值**
             avatar: None,
-            // ⭐ 新建时不设模型 —— `None` ⇒ 用 agent id 做逻辑名。
-            //    **不编默认模型**：那是平台替它决定用什么（同头像的判据）。
-            model: None,
-            // ⭐ 同理不编默认 provider —— `None` ⇒ 用平台的。
-            provider: None,
-            // ⭐ 同理不编默认 effort —— `None` ⇒ 不传这个字段，用上游默认档。
-            effort: None,
+            // ⭐⭐ **模型由调用方给**（#649）—— 建的时候就把默认落盘，
+            //    不再留 `None` 让 router 在运行期兜底。
+            //
+            // ⚠️ 旧的注释写的是「不编默认模型 —— 那是平台替它决定用什么」，
+            //    那句话对 `avatar` 成立（缺了不碍事），对 `model` 不成立
+            //    （缺了发不出消息）。两者不同类。
+            //
+            // ⚠️ 存储层**不判断该填什么** —— 跟 `update_model` 同一个分工：
+            //    「哪个模型是默认」要知道平台在卖什么（网络 + 登录态），
+            //    那是 IPC 层的事。这里给 `None` 说明调用方也没得给，
+            //    那就如实留空（`update_model` 之后还能补）。
+            model,
+            provider,
+            effort,
         };
 
         // 昵称必填 ⇒ 这个文件**一定写**（老 profile 没有它是历史包袱，新建的一律有）
@@ -568,7 +578,9 @@ mod tests {
             tags: vec!["较真".into(), "记性好".into()],
             ..Default::default()
         };
-        let created = s.create("adai", "阿呆", Some(p)).expect("create 应该成功");
+        let created = s
+            .create("adai", "阿呆", Some(p), None, None, None)
+            .expect("create 应该成功");
 
         assert_eq!(created.id, "adai");
         assert_eq!(created.nickname.as_deref(), Some("阿呆"));
@@ -591,7 +603,9 @@ mod tests {
         let (_d, s) = store();
         // 一个都不设 ⇒ 语义上是"没设定"，不是"设了一组空的"
         let p = Personality::default();
-        let created = s.create("bare", "小裸", Some(p)).expect("create");
+        let created = s
+            .create("bare", "小裸", Some(p), None, None, None)
+            .expect("create");
         assert!(
             created.personality.is_none(),
             "空 personality 必须存成 None"
@@ -612,7 +626,7 @@ mod tests {
     #[test]
     fn update_model_三个字段都存得下() {
         let (_d, s) = store();
-        s.create("adai", "阿呆", None).unwrap();
+        s.create("adai", "阿呆", None, None, None, None).unwrap();
 
         let after = s
             .update_model(
@@ -653,7 +667,8 @@ mod tests {
             tags: vec!["较真".into()],
             ..Default::default()
         };
-        s.create("adai", "阿呆", Some(p.clone())).unwrap();
+        s.create("adai", "阿呆", Some(p.clone()), None, None, None)
+            .unwrap();
         s.update_avatar(
             "adai",
             Some(crate::domain::AvatarSpec {
@@ -683,7 +698,7 @@ mod tests {
     #[test]
     fn update_model_传_none_是清除不是没改() {
         let (_d, s) = store();
-        s.create("adai", "阿呆", None).unwrap();
+        s.create("adai", "阿呆", None, None, None, None).unwrap();
         s.update_model(
             "adai",
             Some("m".into()),
@@ -710,7 +725,7 @@ mod tests {
     #[test]
     fn update_nickname_改得掉_而且返回磁盘真相() {
         let (_d, s) = store();
-        s.create("adai", "阿呆", None).unwrap();
+        s.create("adai", "阿呆", None, None, None, None).unwrap();
 
         let after = s.update_nickname("adai", "阿呆改过").expect("应该成功");
         assert_eq!(after.nickname.as_deref(), Some("阿呆改过"));
@@ -734,7 +749,8 @@ mod tests {
             tags: vec!["较真".into(), "记性好".into()],
             ..Default::default()
         };
-        s.create("adai", "阿呆", Some(p.clone())).unwrap();
+        s.create("adai", "阿呆", Some(p.clone()), None, None, None)
+            .unwrap();
 
         let after = s.update_nickname("adai", "阿呆改过").expect("应该成功");
 
@@ -766,7 +782,7 @@ mod tests {
     #[test]
     fn update_avatar_存得下_也读得回() {
         let (_d, s) = store();
-        s.create("adai", "阿呆", None).unwrap();
+        s.create("adai", "阿呆", None, None, None, None).unwrap();
 
         let spec = sample_avatar();
         let after = s
@@ -796,7 +812,8 @@ mod tests {
             tags: vec!["较真".into()],
             ..Default::default()
         };
-        s.create("adai", "阿呆", Some(p.clone())).unwrap();
+        s.create("adai", "阿呆", Some(p.clone()), None, None, None)
+            .unwrap();
 
         let after = s
             .update_avatar("adai", Some(sample_avatar()))
@@ -815,7 +832,7 @@ mod tests {
         // ⚠️ 「清除头像」和「不动头像」是两件事，不能混成一个 None 语义。
         //    这里的接口传 None = 明确要求清掉。
         let (_d, s) = store();
-        s.create("adai", "阿呆", None).unwrap();
+        s.create("adai", "阿呆", None, None, None, None).unwrap();
         s.update_avatar("adai", Some(sample_avatar())).unwrap();
 
         let after = s.update_avatar("adai", None).expect("应该成功");
@@ -859,7 +876,7 @@ mod tests {
     #[test]
     fn update_avatar_原子写不留_tmp_垃圾() {
         let (d, s) = store();
-        s.create("adai", "阿呆", None).unwrap();
+        s.create("adai", "阿呆", None, None, None, None).unwrap();
         s.update_avatar("adai", Some(sample_avatar())).unwrap();
 
         let leftovers: Vec<_> = std::fs::read_dir(d.path().join("profiles").join("adai"))
@@ -889,7 +906,7 @@ mod tests {
     #[test]
     fn update_nickname_空昵称被拒_且不改动磁盘() {
         let (_d, s) = store();
-        s.create("adai", "阿呆", None).unwrap();
+        s.create("adai", "阿呆", None, None, None, None).unwrap();
 
         for bad in ["", "   ", "\t\n"] {
             let err = s.update_nickname("adai", bad).unwrap_err();
@@ -916,7 +933,7 @@ mod tests {
     #[test]
     fn update_nickname_前后空格会被去掉() {
         let (_d, s) = store();
-        s.create("adai", "阿呆", None).unwrap();
+        s.create("adai", "阿呆", None, None, None, None).unwrap();
         let after = s.update_nickname("adai", "  新名字  ").unwrap();
         assert_eq!(after.nickname.as_deref(), Some("新名字"));
     }
@@ -924,7 +941,7 @@ mod tests {
     #[test]
     fn update_nickname_原子写不留_tmp_垃圾() {
         let (d, s) = store();
-        s.create("adai", "阿呆", None).unwrap();
+        s.create("adai", "阿呆", None, None, None, None).unwrap();
         s.update_nickname("adai", "新名").unwrap();
 
         let home = d.path().join("profiles").join("adai");
@@ -951,7 +968,7 @@ mod tests {
     fn empty_nickname_is_rejected() {
         let (_d, s) = store();
         for bad in ["", "   ", "\t\n"] {
-            let err = s.create("adai", bad, None).unwrap_err();
+            let err = s.create("adai", bad, None, None, None, None).unwrap_err();
             assert!(
                 matches!(err, ProfileError::NicknameRequired),
                 "空昵称 {bad:?} 应该被拒，得到 {err:?}"
@@ -967,7 +984,8 @@ mod tests {
     fn delete_moves_to_trash_not_removes() {
         let dir = tempfile::tempdir().expect("tempdir");
         let s = FsProfileStore::new(dir.path().join("profiles"));
-        s.create("adai", "阿呆", None).expect("create");
+        s.create("adai", "阿呆", None, None, None, None)
+            .expect("create");
 
         // 造一个「记忆」文件，证明**内容也没丢**
         let memory = s.root().join("adai").join("memory.redb");
@@ -1009,10 +1027,12 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let s = FsProfileStore::new(dir.path().join("profiles"));
 
-        s.create("adai", "第一代", None).expect("first");
+        s.create("adai", "第一代", None, None, None, None)
+            .expect("first");
         let d1 = s.delete("adai").expect("delete 1");
 
-        s.create("adai", "第二代", None).expect("second");
+        s.create("adai", "第二代", None, None, None, None)
+            .expect("second");
         let d2 = s.delete("adai").expect("delete 2");
 
         // 两次落点必须不同 —— 否则第二次会覆盖第一次的回收站
@@ -1025,7 +1045,9 @@ mod tests {
     #[test]
     fn joined_date_comes_from_directory_creation() {
         let (_d, s) = store();
-        let p = s.create("adai", "阿呆", None).expect("create");
+        let p = s
+            .create("adai", "阿呆", None, None, None, None)
+            .expect("create");
         let joined = p.joined.expect("新建的目录应该有创建时间");
         // 格式必须是 YYYY-MM-DD（不能是空串/时间戳）
         assert_eq!(joined.len(), 10, "日期格式应是 YYYY-MM-DD，得到 {joined:?}");
@@ -1046,9 +1068,12 @@ mod tests {
     #[test]
     fn duplicate_id_is_rejected_not_overwritten() {
         let (_d, s) = store();
-        s.create("adai", "阿呆", None).expect("first");
+        s.create("adai", "阿呆", None, None, None, None)
+            .expect("first");
         // ⚠️ 这条最关键：重名必须拒，覆盖会毁掉记忆
-        let err = s.create("adai", "别人的阿呆", None).unwrap_err();
+        let err = s
+            .create("adai", "别人的阿呆", None, None, None, None)
+            .unwrap_err();
         assert!(
             matches!(err, ProfileError::AlreadyExists(_)),
             "得到 {err:?}"
@@ -1063,14 +1088,16 @@ mod tests {
     fn invalid_ids_are_rejected() {
         let (_d, s) = store();
         for bad in ["a", "Abc", "ad ai", "阿呆", "con", "ad-ai"] {
-            let err = s.create(bad, "阿呆", None).unwrap_err();
+            let err = s.create(bad, "阿呆", None, None, None, None).unwrap_err();
             assert!(
                 matches!(err, ProfileError::InvalidId(_)),
                 "{bad} 应该被拒，得到 {err:?}"
             );
         }
         // 合法的要过
-        assert!(s.create("adai_bot_2026", "阿呆", None).is_ok());
+        assert!(s
+            .create("adai_bot_2026", "阿呆", None, None, None, None)
+            .is_ok());
     }
 
     #[test]
@@ -1080,7 +1107,9 @@ mod tests {
             tags: vec!["一二三四五六".into()], // 6 个码点
             ..Default::default()
         };
-        let err = s.create("six_char", "阿呆", Some(p)).unwrap_err();
+        let err = s
+            .create("six_char", "阿呆", Some(p), None, None, None)
+            .unwrap_err();
         assert!(
             matches!(err, ProfileError::CustomTooLong(_)),
             "得到 {err:?}"
@@ -1091,7 +1120,9 @@ mod tests {
             tags: vec!["一二三四五".into()],
             ..Default::default()
         };
-        assert!(s.create("five_char", "阿呆", Some(ok)).is_ok());
+        assert!(s
+            .create("five_char", "阿呆", Some(ok), None, None, None)
+            .is_ok());
     }
 
     #[test]
