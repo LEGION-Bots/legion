@@ -908,6 +908,74 @@ mod prompt {
         );
     }
 
+    /// ⭐⭐ **告知 agent「回复里可以贴本地图片」**（issue #675）
+    ///
+    /// # 守的是什么
+    ///
+    /// 渲染链路**早就通了**：`![](C:/绝对路径.png)` → `needsAssetScheme` 认盘符
+    /// → `assetUrl()` 转 `asset://` → Tauri registered protocol → 正常显示。
+    /// 三件套（`protocol-asset` feature / `assetProtocol.enable` / `scope`）全部就位。
+    ///
+    /// **但 agent 不知道。** 而且它不知道的方式比 mermaid 更糟：
+    /// 训练语料里 99% 的场景是网页端 AI，那边贴本地路径**一定**是坏图，
+    /// 所以「图已保存到 xxx.png」是它学到的**正确答案**。
+    /// 它不是在偷懒，是在按它认为正确的方式办事 —— 连试都不会试。
+    ///
+    /// ⇒ 渲染层再就绪，不告知也不会产生任何行为变化。
+    ///   判据：**能力存在 ≠ 能力可见。**
+    ///
+    /// # ⚠️ 为什么必须写「绝对路径」和「别加 file://」
+    ///
+    /// 这两条是**两个相反方向**的坑：
+    ///
+    /// | 写法 | 结果 |
+    /// |---|---|
+    /// | `C:/x.png` | ✅ 转 `asset://` |
+    /// | `preview/x.png`（相对） | ❌ 不转 ⇒ 失效 chip（按 legion 进程 cwd 解析，不是 agent 的家）|
+    /// | `file:///C:/x.png` | ❌ 带 scheme ⇒ 不转（`WINDOWS_DRIVE` 不匹配）|
+    ///
+    /// 第三条尤其容易踩：hermes 的 #676 用的就是 `file:///` 写法（它的
+    /// `resolveImageSrc` 会转换）。**先例给的是判据，不是代码。**
+    ///
+    /// ⚠️ 不把这些写清就上 guidance，比不加更糟：agent 真的去试了、真的失败了，
+    ///    用户看到一排失效 chip。
+    #[test]
+    fn prompt_tells_agent_it_can_embed_local_images() {
+        let prompt = legion_ides::system_prompt_for_test(&spec_with(None));
+
+        // ① 告知能力本身
+        assert!(
+            prompt.contains("关于回复里的图片"),
+            "prompt 里没有图片这一段 —— agent 会继续写「图已保存到 xxx.png」：{prompt}"
+        );
+
+        // ② 模型的默认假设是「用户没提 = 别自作主张」，不点破就永远等点名
+        assert!(
+            prompt.contains("不必等用户要求"),
+            "没点破「不用等点名」—— agent 产完图只会描述一句：{prompt}"
+        );
+
+        // ③ 硬坑一：相对路径一律失效（这条不写，新节反而让情况变坏）
+        assert!(
+            prompt.contains("绝对路径"),
+            "没说「必须绝对路径」—— agent 写相对路径会全变失效 chip：{prompt}"
+        );
+
+        // ④ 硬坑二：带 scheme 的不转 —— 得给一个能直接抄的写法
+        assert!(
+            prompt.contains("盘符") || prompt.contains("C:/"),
+            "没给「直接写盘符」的写法 —— agent 会照 hermes 那样加 file:// 前缀：{prompt}"
+        );
+
+        // ⑤ 文案规矩：给 agent 读的要短、无装饰
+        let start = prompt.find("关于回复里的图片").expect("该有图片段");
+        let section = &prompt[start..];
+        assert!(
+            !section.contains("⚠️"),
+            "图片段不该塞 warning emoji（t1 抱怨过「眼睛都花了」）：{section}"
+        );
+    }
+
     /// ⭐ **timeline 的冒号坑**（#548，2026-11-15 真机）
     ///
     /// # 守的是什么
