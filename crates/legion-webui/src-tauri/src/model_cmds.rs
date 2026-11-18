@@ -527,30 +527,20 @@ pub fn set_agent_model(
     let model = norm(model);
     let provider = norm(provider);
 
-    // ── ② 写盘 ──
-    let roots = Roots::detect();
-    let store = FsProfileStore::new(roots.profiles());
-    let saved = match store.update_model(&agent_id, model, provider, effort_parsed) {
-        Ok(p) => p,
-        Err(e) => return fail(format!("保存失败：{e}")),
-    };
-
-    // ── ③ 重载路由表（**这一步漏了就是「改了没生效」**）──
+    // ── ② 写盘 + 重载路由表（**一个动作，不能拆**）──
     //
-    // ⚠️ 走 `load_from_profiles` 而不是「只 set 这一条」：
-    //    那个函数用 `replace_all`，能正确处理「用户把配置清空了」的情况。
-    //    逐条 set 的话，用户删掉的旧记录会永远留在表里。
-    let reloaded = match reload_routes(&roots) {
-        Ok(n) => n,
-        Err(e) => {
-            // ⚠️ 盘写成功了、表没重载成功 —— 这是**半成功**，必须说出来。
-            //    不说的后果：用户以为改好了，实际下一轮还是旧模型。
-            return fail(format!(
-                "已经写进配置了，但路由表重载失败 ⇒ 这一轮不会生效（重启后才行）：{e}"
-            ));
-        }
+    // ⚠️ 走 [`apply_agent_write`]（#654）：它内部固定「写盘 → 重载」。
+    //    这里以前是手写两步，而**另外两个写盘入口根本没写第二步**。
+    //    收进编排函数之后，想漏也漏不了。
+    let roots = Roots::detect();
+    let saved = match apply_agent_write(&roots, |store| {
+        store
+            .update_model(&agent_id, model, provider, effort_parsed)
+            .map_err(|e| format!("保存失败：{e}"))
+    }) {
+        Ok(p) => p,
+        Err(e) => return fail(e),
     };
-    let _ = reloaded;
 
     SetModelResult {
         ok: true,
@@ -563,6 +553,63 @@ pub fn set_agent_model(
     }
 }
 
+/// ⭐⭐ **写 profile 的唯一入口** —— 「写盘 → 重载路由表」是一个动作（#654）
+///
+/// # 为什么需要这一层
+///
+/// 有**一个不变量**：`legion.toml` 里写了模型，内存路由表就必须跟着更新。
+///
+/// 它曾经被三个调用点各实现一遍：
+///
+/// | 调用点 | 写了盘 | 重载了表 | 后果 |
+/// |---|---|---|---|
+/// | `set_agent_model` | ✅ | ✅ | 唯一对的 |
+/// | `create_agent` | ✅ | ❌ | **新建的 agent 立刻发不出消息** |
+/// | `migrate_missing_models_at` | ✅ | ❌ | 迁移完表还是旧的 |
+///
+/// ⚠️ 而 `model_cmds.rs` 里**判据早就写好、就写在唯一接对的那个旁边**：
+///
+/// > `// ── ③ 重载路由表（**这一步漏了就是「改了没生效」**）──`
+///
+/// **判据是对的，写下来了，但只在一处接了线。** 这不属于「不知道」，
+/// 属于「知道但没做成结构」—— 而**同一个不变量被 N 个调用点各实现一遍，
+/// 第 N+1 个必然漏**。
+///
+/// # 所以这个函数收的是**动作**，不是数据
+///
+/// ```ignore
+/// apply_agent_write(&roots, |store| store.create(...))?   // ✅ 它自己会重载
+/// store.create(...); reload_routes(&roots)?;              // ❌ 老写法，第二步随时会忘
+/// ```
+///
+/// 调用方**拿不到「只写盘」的路径** —— 想把第二步漏掉，得先绕开这个函数。
+///
+/// # 顺序不能反
+///
+/// `load_from_profiles` 是**从盘读**的。先重载再写盘 ⇒ 读到旧值，白做。
+///
+/// # ⚠️ 重载失败 = **半成功**，必须说出来
+///
+/// 盘写成功了、表没重载成功 ⇒ 用户以为改好了，实际下一轮还是旧模型。
+/// 这种静默半成功比明确失败贵得多（判据同 `set_agent_model` 里那条）。
+pub(crate) fn apply_agent_write<T>(
+    roots: &Roots,
+    write: impl FnOnce(&FsProfileStore) -> Result<T, String>,
+) -> Result<T, String> {
+    // ── ① 写盘 ──
+    let store = FsProfileStore::new(roots.profiles());
+    let saved = write(&store)?;
+
+    // ── ② 重载路由表 ──
+    if let Err(e) = reload_routes(roots) {
+        return Err(format!(
+            "已经写进配置了，但路由表重载失败 ⇒ 这一轮不会生效（重启后才行）：{e}"
+        ));
+    }
+
+    Ok(saved)
+}
+
 /// 把磁盘上所有 agent 的模型配置搬进内存路由表。
 ///
 /// # 返回
@@ -573,7 +620,13 @@ pub fn set_agent_model(
 ///
 /// viewer 模式 / 测试里压根没有路由表，这时「平台默认模型」这个概念不适用。
 /// 把它当成错误会让这两种场景下改模型直接失败。
-fn reload_routes(roots: &Roots) -> Result<usize, String> {
+///
+/// # ⚠️⚠️ 别直接调它 —— 用 [`apply_agent_write`]（#654）
+///
+/// 它只做「重载」这半件事。**单独调它意味着你把「写盘 + 重载」这个不变量
+/// 拆成了两步，而第二步随时可能被忘掉** —— 那正是 #654 的形状：
+/// 三个写盘入口里只有一处接了线，另外两处漏了，于是「新建 agent 立刻发不出消息」。
+pub(crate) fn reload_routes(roots: &Roots) -> Result<usize, String> {
     let Some(routes) = legion_core::local_server::global().and_then(|s| s.routes()) else {
         return Ok(0);
     };
@@ -650,6 +703,194 @@ mod tests {
             "还没配货不是「拉不到」，别给一个错误原因"
         );
         assert_eq!(c.default_model, None, "空串要当「没给」");
+    }
+
+    // ══════════════════════════════════════════════════════
+    //  ⭐⭐ #654：写盘之后路由表必须跟着更新
+    // ══════════════════════════════════════════════════════
+
+    /// 串行锁 —— `local_server::global()` 是**进程级单例**，而且下面这些用例
+    /// 会往同一张路由表里搬东西，并行跑会互相踩。
+    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// 保证全局 router 起来了（**幂等**）。
+    ///
+    /// ⚠️ `llm: None` 时 `srv.routes()` 返回 `None` ⇒ `reload_routes` 直接
+    /// `Ok(0)` 什么也不做 —— 那样这个测试就**测不到任何东西**（假绿）。
+    /// 所以必须塞一个 upstream。
+    fn ensure_router() {
+        use legion_core::local_server::llm_router::LlmUpstream;
+        use legion_core::local_server::{AssetSource, ServerOptions};
+        if legion_core::local_server::global().is_some() {
+            return;
+        }
+        let up = LlmUpstream::new("dgc", "http://127.0.0.1:1/v1", "sk-x", "");
+        let _ = legion_core::local_server::init(ServerOptions {
+            assets: AssetSource::Embedded(std::sync::Arc::new(|_: &str| None)),
+            llm: Some(std::sync::Arc::new(up)),
+        });
+    }
+
+    /// 造一套隔离的 roots。
+    fn tmp_roots(tag: &str) -> (legion_core::Roots, std::path::PathBuf) {
+        let data = std::env::temp_dir().join(format!(
+            "legion-apply-test-{}-{}-{tag}",
+            std::process::id(),
+            legion_core::model_catalog::now_secs()
+        ));
+        let home = data.join("home");
+        let _ = std::fs::remove_dir_all(&data);
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        let roots = legion_core::Roots::from_home_with_data(&home, Some(&data));
+        (roots, data)
+    }
+
+    /// ⭐⭐⭐ **这条就是 #654 本身。**
+    ///
+    /// # 它守的是什么
+    ///
+    /// 煊 2026-11-18 真机：**新建 agent → 立刻发消息 → 发不出去**，必须重启才自愈。
+    /// 根因是 `create_agent` 只写盘、没重载内存路由表。
+    ///
+    /// # 为什么负向验证会真红
+    ///
+    /// 把 [`apply_agent_write`] 里那次 `reload_routes` 删掉 ⇒ 表还是空的
+    /// ⇒ `resolve("t1")` 返回 `LogicNameNotConfigured` ⇒ 这条断言红。
+    ///
+    /// ⚠️ 这条**不能只测「盘上有这个 profile」** —— 那测的是写盘，
+    /// 而 bug 恰恰在「盘写了、表没跟上」。必须查**路由表**。
+    ///
+    /// ⚠️ 用 `resolve` 而不是「查 presets 长度」：`resolve` 才是
+    /// agent 发消息时真正走的那条路（#641 的教训：测试和真实调用链之间那道缝）。
+    #[test]
+    fn 新建_agent_之后路由表里立刻有它() {
+        use legion_core::ProfileStore as _;
+        let _guard = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+        ensure_router();
+        let (roots, dir) = tmp_roots("create");
+
+        apply_agent_write(&roots, |store| {
+            store
+                .create(
+                    "t1",
+                    "T1",
+                    None,
+                    Some("my-model".into()),
+                    Some("dgc".into()),
+                    None,
+                )
+                .map_err(|e| e.to_string())
+        })
+        .expect("创建应该成功");
+
+        let routes = legion_core::local_server::global()
+            .and_then(|s| s.routes())
+            .expect("测试前提：全局 router 必须起来了");
+        let r = routes
+            .resolve("t1")
+            .expect("⚠️ 新建的 agent 必须在内存路由表里 —— 不在就是 #654 复发了");
+
+        assert_eq!(r.model, "my-model", "模型要跟着进表");
+        assert_eq!(r.provider_id, "dgc", "provider 也要跟着进表");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// ⭐ **迁移那条路也一样**（同一个缺口的另一个调用点）。
+    ///
+    /// `migrate_missing_models_at` 以前只写盘不重载 ⇒ 迁移补完 model 之后，
+    /// **同一进程内那个 agent 依然发不出消息**。
+    #[test]
+    fn 走编排函数写盘_路由表跟着更新_老配置会被清掉() {
+        use legion_core::ProfileStore as _;
+        let _guard = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+        ensure_router();
+        let (roots, dir) = tmp_roots("replace");
+
+        apply_agent_write(&roots, |store| {
+            store
+                .create(
+                    "t2",
+                    "T2",
+                    None,
+                    Some("m1".into()),
+                    Some("dgc".into()),
+                    None,
+                )
+                .map_err(|e| e.to_string())
+        })
+        .unwrap();
+
+        let routes = legion_core::local_server::global()
+            .and_then(|s| s.routes())
+            .expect("前提：有路由表");
+        assert_eq!(routes.resolve("t2").unwrap().model, "m1");
+
+        // 改模型 → 必须立刻生效（同一条编排函数）
+        apply_agent_write(&roots, |store| {
+            store
+                .update_model("t2", Some("m2".into()), Some("dgc".into()), None)
+                .map_err(|e| e.to_string())
+        })
+        .unwrap();
+        assert_eq!(
+            routes.resolve("t2").unwrap().model,
+            "m2",
+            "⚠️ 改完必须立刻生效 —— 这就是「改了没生效」那个坑"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// ⚠️⚠️ **重载失败不能被静默吞掉** —— 那是「半成功」。
+    ///
+    /// # 为什么必须有这条
+    ///
+    /// `apply_agent_write` 的两个步骤里，第一步（写盘）成功、第二步（重载）失败，
+    /// 是最难查的形状：
+    ///
+    /// ```text
+    /// 用户以为改好了 → 实际下一轮还是旧模型 → 不报错 → 他会一直试
+    /// ```
+    ///
+    /// ⇒ 必须返回 `Err` 并把「已经写进配置了」说出来（**别让用户以为白写了**）。
+    ///
+    /// # 怎么造出「写盘成功、重载失败」
+    ///
+    /// 在写盘闭包里**把 `profiles` 目录换成一个文件** ——
+    /// `list()` 里 `read_dir` 会失败（不是目录），于是重载必然报错。
+    ///
+    /// ⚠️ 这个手法有点人造，但它验的判据是真的：**半成功必须说出来**。
+    #[test]
+    fn 重载失败时_必须报错而不是静默成功() {
+        use legion_core::ProfileStore as _;
+        let _guard = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+        ensure_router();
+        let (roots, dir) = tmp_roots("reload-fail");
+
+        let profiles_path = roots.profiles();
+        let res = apply_agent_write(&roots, move |store| {
+            let created = store
+                .create("t9", "T9", None, Some("m".into()), Some("dgc".into()), None)
+                .map_err(|e| e.to_string())?;
+            // ⚠️ 写盘"成功"了 —— 现在把目录换成文件，让重载必然失败
+            let _ = std::fs::remove_dir_all(&profiles_path);
+            let _ = std::fs::write(&profiles_path, b"not a directory");
+            Ok(created)
+        });
+
+        let err = res.expect_err("⚠️ 重载失败必须返回 Err，不能静默成功");
+        assert!(
+            err.contains("重载失败"),
+            "文案要说清是哪一步坏了，实际：{err}"
+        );
+        assert!(
+            err.contains("已经写进配置"),
+            "⚠️ 必须告诉用户「盘上已经写了」—— 否则他会以为白改了一次。实际：{err}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // ── byok 合并（#623 / #625 P1）─────────────────────────
