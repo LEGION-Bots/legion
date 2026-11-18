@@ -219,7 +219,7 @@ impl LlmUpstream {
     /// | 场景 | 结果 |
     /// |---|---|
     /// | 零配置（`provider: None`） | 碰巧能跑（两边都叫 dgc）|
-    /// | 用户配了 `provider = "magpie"` | **查不到 ⇒ 502** |
+    /// | 用户配了 `provider = "magpie"` | **查不到 ⇒ 400**（不能回落默认） |
     ///
     /// ⇒ 「配了反而挂，不配反而能跑」—— 那是最难查的那种 bug。
     /// （回归测试：`默认那条_provider_的_id_必须跟装配方给的一致`）
@@ -639,20 +639,46 @@ pub fn handle(mut req: Request, ctx: &Arc<Ctx>, path: &str) {
     // 这正是 `provider_id` 这个字段存在要防的事。回落会让它重新发生，
     // 而且花的钱变了、界面上看不出来。
     //
-    // 502 而不是 500：这是**上游配置**的问题（我们这边的），
-    // 跟 503（整条路没配好）区分开 —— 排障时第一个要问的是
-    // 「是全都不能用，还是这一个不能用」。
+    // ⚠️ **400 而不是 502**（#646）—— 状态码必须跟错因匹配。
+    //
+    // 以前是 502。理由写的是「这是上游配置问题」—— 错因判断对了，但**码选错了**：
+    // 502 是 5xx，上层（ides-core 的 `ChatClient`）把它当**可重试**，于是：
+    //
+    // ```text
+    // 用户看到：一次失败
+    // 实际发生：01:15:03 → :04 → :08 → :13（指数退避，间隔 1s/4s/5s）
+    // ```
+    //
+    // 而「这台机器上没有这个 provider 的上游」是**确定性失败** —— 重试一万次
+    // 结果一样，只是把一次报错拖成一串。
+    //
+    // ⚠️ 这条判据我在 #640 里刚写过（不能把 401 包成 5xx 让客户端疯狂重试），
+    //    然后发现自己在 #487 里就犯了 —— 同一个错，两个方向。
+    //
+    // 用 400：请求本身没毛病，但它要求的那个 provider 在这台机器上不存在。
+    // 上层会对 4xx 直接报错，不再重试。
     let Some(target) = up.target(&provider_id) else {
-        return reply_text(
-            req,
-            502,
-            &format!(
-                "provider {provider_id:?} 没有配上游 —— 这不是网络问题。\n\
-                 可能是：这个 provider 没在 `providers.toml` 里登记，\n\
+        // ⚠️ 文案要指向**真因**。dgc 那条最常见的成因是「没登录」或
+        //    「登录了但拿不到凭据」—— 而不是用户以为的「网络/网关坏了」。
+        //    （命令 `providers.toml` 没登记是 BYOK 那边的成因，现在 dgc 恒在了，
+        //     所以只对自定义 provider 成立。）
+        let hint = if provider_id == crate::providers::DGC_PROVIDER_ID {
+            "`dgc` 是平台内置的（不需要写进 providers.toml）。\n\
+             它现在没进上游表，最可能是**没登录**，或者登录了但拿不到云端凭据。\n\
+             可以去设置里重新登录一次；这不是网络问题。"
+                .to_string()
+        } else {
+            format!(
+                "这个 provider 没在 `providers.toml` 里登记，\
                  或者它的 base_url / api_key 缺一个。\n\
                  现在能用的 provider：{:?}",
                 up.provider_ids()
-            ),
+            )
+        };
+        return reply_text(
+            req,
+            400,
+            &format!("provider {provider_id:?} 没有可用的上游 —— 这不是网络问题。\n{hint}"),
         );
     };
 

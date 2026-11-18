@@ -437,15 +437,68 @@ fn first_duplicate(list: &[ProviderEntry]) -> Option<String> {
 /// ⇒ 默认给 dgc（登录后就能用）。用户自己配的（custom）是**追加**，不是替代。
 pub fn default_list() -> ProviderList {
     ProviderList {
-        providers: vec![ProviderEntry {
-            id: DGC_PROVIDER_ID.to_string(),
-            display_name: Some("Legion 云端".into()),
-            kind: ProviderKind::Dgc,
-            base_url: None,
-            api_key_secret: None,
-        }],
+        providers: vec![platform_dgc_entry()],
         unknown: BTreeMap::new(),
     }
+}
+
+/// ⭐ **平台内置那条 dgc** —— 目录里唯一一个「不靠用户配置存在」的 provider。
+fn platform_dgc_entry() -> ProviderEntry {
+    ProviderEntry {
+        id: DGC_PROVIDER_ID.to_string(),
+        display_name: Some("Legion 云端".into()),
+        kind: ProviderKind::Dgc,
+        base_url: None,
+        api_key_secret: None,
+    }
+}
+
+/// ⭐⭐ **用户配置 + 平台内置** 合成真正要用的那条清单（#646）。
+///
+/// # ⚠️⚠️ 为什么需要它（一个真实的坑）
+///
+/// 以前调用方直接遍历 `load()` 的结果。而 `load()` 的语义是：
+///
+/// | `providers.toml` | 得到的列表 |
+/// |---|---|
+/// | **不存在** | `default_list()` = **只有 dgc** |
+/// | **存在**（哪怕只是为了加一条 magpie） | **就只有文件里那几条** |
+///
+/// ⇒ **用户一旦为了用 BYOK 写了这个文件，dgc 就从清单里消失了**。
+/// 而菜单里的模型清单（`available-models`，走登录态）**照常显示 dgc 的模型** ——
+/// 两边判据不同，于是：
+///
+/// ```text
+/// 用户选了 dgc 的 deepseek-flash
+///   → legion.toml 写 provider = "dgc"
+///   → resolve 出 provider_id = "dgc"
+///   → 上游表里没有 dgc（因为它从来没被遍历到）
+///   → 502
+/// ```
+///
+/// **「配了反而挂、不配反而对」—— 跟 #641 一模一样的形状。**
+///
+/// # 判据
+///
+/// **`dgc` 是平台内置的，它的存在不该由用户的文件决定。**
+/// 用户写 `providers.toml` 是在「加」provider，不是在「定」全部 provider。
+///
+/// 这也兑现了 [`validate`] 里那条已有的约束：
+/// 「`provider id "dgc"` 是**平台保留**的，自定义 provider 不能占用它」——
+/// 既然保留，就得**由平台自己负责任地放进去**，而不是“用户没写就没有”。
+///
+/// 用户文件里真写了 dgc 条目也不会重复（去重），兼容手改过的老文件。
+pub fn with_platform_entries(list: &ProviderList) -> Vec<ProviderEntry> {
+    let mut out = Vec::with_capacity(list.providers.len() + 1);
+    // 平台内置的**永远在最前** —— 顺序有意义：壳里拿它定 `default_provider`。
+    out.push(platform_dgc_entry());
+    for p in &list.providers {
+        if p.id == DGC_PROVIDER_ID {
+            continue;
+        }
+        out.push(p.clone());
+    }
+    out
 }
 
 /// 读 `~/.legion/providers.toml`（按 `Roots::detect()`）。
@@ -650,6 +703,65 @@ kind = "dgc"
         assert_eq!(l.providers[0].id, DGC_PROVIDER_ID);
         // ⚠️ 而且必须跟 example 里那个字面量一致（用户会照着抄）
         assert_eq!(DGC_PROVIDER_ID, "dgc");
+    }
+
+    // ── ⚠️⚠️ 平台内置的 dgc 必须**恒在**（#646）──────────────────
+
+    #[test]
+    fn 文件里只配了_magpie_平台条目里_dgc_仍在() {
+        // **#646 的回归测试。** 要复现的那个 bug：
+        //
+        //   用户为了用 BYOK 写 providers.toml（只写 magpie）
+        //   ⇒ load() 返回 [magpie]（整体替换 default_list，不是追加）
+        //   ⇒ resolve_provider_sources 只遍历到 magpie
+        //   ⇒ 上游表里没有 dgc
+        //   ⇒ 但菜单里有 dgc 的模型（available-models 走登录态，不受影响）
+        //   ⇒ 用户选它 ⇒ 502
+        let list = ProviderList {
+            providers: vec![custom("magpie")],
+            unknown: BTreeMap::new(),
+        };
+        let got = with_platform_entries(&list);
+
+        let ids: Vec<&str> = got.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec![DGC_PROVIDER_ID, "magpie"],
+            "dgc 必须恒在最前 —— 用户写文件是「加」provider，不是「定」全部"
+        );
+    }
+
+    #[test]
+    fn 文件里自己写了_dgc_也不会重复() {
+        // 兼容手改过的老文件（用户可能照 example 抄进去了）。
+        let list = ProviderList {
+            providers: vec![
+                ProviderEntry {
+                    kind: ProviderKind::Dgc,
+                    ..platform_dgc_entry()
+                },
+                custom("magpie"),
+            ],
+            unknown: BTreeMap::new(),
+        };
+        let got = with_platform_entries(&list);
+        let ids: Vec<&str> = got.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, vec![DGC_PROVIDER_ID, "magpie"], "dgc 只能出现一次");
+    }
+
+    #[test]
+    fn 空列表也能得到_dgc() {
+        // 零配置 / 文件刚被清空：用户什么都不写也该有云端那条。
+        let got = with_platform_entries(&ProviderList {
+            providers: vec![],
+            unknown: BTreeMap::new(),
+        });
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].id, DGC_PROVIDER_ID);
+        assert_eq!(got[0].kind, ProviderKind::Dgc);
+        // ⚠️ dgc 的 base_url / secret **必须是空** —— 它来自登录态，不来自文件
+        assert!(got[0].base_url.is_none());
+        assert!(got[0].api_key_secret.is_none());
     }
 
     /// ⭐⭐ **仓库根那份 `providers.toml.example` 必须真的能被解析。**

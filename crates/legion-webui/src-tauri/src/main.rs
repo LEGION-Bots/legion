@@ -1182,23 +1182,38 @@ pub(crate) fn resolve_provider_sources(
         .flatten()
         .unwrap_or_else(legion_core::providers::default_list);
 
+    // ⚠️⚠️ **不能直接遍历 `prov_list`**（#646）。
+    //
+    // `providers.toml` 存在时，`load()` 给的就是**文件里那几条**（整体替换，
+    // 不是追加）—— 于是用户为了用 BYOK 加一条 magpie，dgc 就没了。
+    // 而模型清单那边（`available-models`，走登录态）照常给 dgc 的模型
+    // ⇒ 用户能选到一个**永远发不出去的模型** ⇒ 502。
+    //
+    // ⇒ 过 [`legion_core::providers::with_platform_entries`]：dgc 恒在最前。
+    let entries = legion_core::providers::with_platform_entries(&prov_list);
+
     let mut out = Vec::new();
     let secrets_dir = data_root.join("secrets");
 
-    for p in &prov_list.providers {
+    for p in &entries {
         match p.kind {
             // dgc：凭据来自登录态（运行时换的临时 sk）
             legion_core::providers::ProviderKind::Dgc => {
-                if let Ok(acc) = legion_ides::dgc_account::DgcAccount::from_env() {
-                    if acc.is_signed_in() {
-                        if let Ok(c) = acc.llm_credentials() {
-                            out.push(legion_core::model_catalog::ProviderSource {
-                                id: p.id.clone(),
-                                base_url: c.base_url,
-                                api_key: c.api_key,
-                            });
-                        }
-                    }
+                match legion_ides::dgc_account::DgcAccount::from_env() {
+                    Ok(acc) if acc.is_signed_in() => match acc.llm_credentials() {
+                        Ok(c) => out.push(legion_core::model_catalog::ProviderSource {
+                            id: p.id.clone(),
+                            base_url: c.base_url,
+                            api_key: c.api_key,
+                        }),
+                        // ⚠️ 这条以前是静静吞掉的 —— 而它的现象就是「菜单里有 dgc 的模型、
+                        //    但一发就 502」，排障时会往网络/网关方向查半天。
+                        Err(e) => eprintln!(
+                            "[providers] ⚠️ 已登录但拿不到 dgc 的凭据（{e}）⇒ 云端模型这次发不出去"
+                        ),
+                    },
+                    // 没登录不是错 —— 首次安装的用户就是这样。
+                    _ => {}
                 }
             }
             // custom：凭据来自 secrets/
@@ -1221,6 +1236,11 @@ pub(crate) fn resolve_provider_sources(
             }
         }
     }
+    eprintln!(
+        "[providers] 目录 {} 条（dgc 恒在）⇒ 拿到凭据的：{:?}",
+        entries.len(),
+        out.iter().map(|s| s.id.as_str()).collect::<Vec<_>>()
+    );
     out
 }
 
