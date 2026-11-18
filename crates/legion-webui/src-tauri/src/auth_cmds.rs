@@ -491,9 +491,8 @@ fn clear_after_logout(app: Option<tauri::AppHandle>) {
         //    登出了就不该再拿 dgc 的 key 发请求。
         let n = srv.sync_llm_providers(&[]);
         eprintln!("[llm-router] 登出 ⇒ 已清空 provider 凭据（剩 {n} 条）");
-        if srv.clear_default_model() {
-            eprintln!("[models] 登出 ⇒ 平台默认模型已清空");
-        }
+        // ⚠️ 以前这里还 `srv.clear_default_model()` —— 那方法已删（#648）。
+        //    路由表里没有「默认模型」这个概念了，无需清。
     }
 
     // ⚠️ **落盘缓存也要删** —— 那份清单是「这个账户能买什么」，登出之后它不再是事实。

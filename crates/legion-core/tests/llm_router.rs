@@ -148,8 +148,33 @@ const UPSTREAM_KEY: &str = "sk-real-upstream-key-do-not-leak";
 /// 而用例里的「body 逐字透传」会挂（而且挂的原因看上去跟改写毫无关系）。
 const DEFAULT_MODEL: &str = "deepseek-flash";
 
+/// ⭐ **注册一条 identity route** —— 逻辑名 `name` 解析到真模型名 `name`。
+///
+/// # ⚠️ 这取代了 `with_default_model`（#648）
+///
+/// 以前测试靠 `LlmUpstream::with_default_model(DEFAULT_MODEL)` 让**所有**逻辑名
+/// 都落到同一个模型，模拟「零配置直通」。
+///
+/// 现在没有「零配置」这条路了 —— 表里查不到就是报错。所以测试必须**显式配一条**，
+/// 这也更接近真实：真实场景里每个 agent 都有自己的 `legion.toml`。
+///
+/// ⚠️ 用 identity（逻辑名 == 真模型名）而不是换个名字，是为了让
+///    「body 逐字透传」那条判据继续成立：router 里那条短路要求
+///    `logical == resolved.model && effort.is_none() && body 无 reasoning_effort`，
+///    三者都满足 ⇒ 原样转发，字节不变。
+fn route_identity(table: &legion_core::local_server::model_routes::RouteTable, name: &str) {
+    table.set(
+        name,
+        legion_core::local_server::model_routes::ModelPreset {
+            provider_id: DEFAULT_PROVIDER_ID.into(),
+            model: name.into(),
+            effort: None,
+        },
+    );
+}
+
 fn router_server(upstream_port: u16) -> Server {
-    Server::start(ServerOptions {
+    let srv = Server::start(ServerOptions {
         // viewer 那半用不上，给个什么都不返回的 resolver
         assets: AssetSource::Embedded(Arc::new(|_: &str| None)),
         llm: Some(Arc::new(
@@ -160,16 +185,16 @@ fn router_server(upstream_port: u16) -> Server {
                 format!("http://127.0.0.1:{upstream_port}/v1"),
                 UPSTREAM_KEY,
                 INBOUND_TOKEN,
-            )
-            // ⚠️ 平台默认模型 —— 第 1 步那些用例验的是「直通」，逻辑名都不在表里
-            //    ⇒ 全部落到这个值。所以它必须等于那些用例期望上游收到的模型名。
-            //
-            // ⚠️ 生产代码**不这样给**（#612）：那个值来自 dgc 的 `available-models`，
-            //    拉到之后 `routes.set_default_model()` 热填。这里固定是为了单测可控。
-            .with_default_model(DEFAULT_MODEL),
+            ), // ⚠️ **不再有「默认模型」**（#648）—— 表里查不到就报错。
+               //    下面显式注册一条 identity route，让那些验「直通」的用例继续成立。
         )),
     })
-    .expect("起 router server 失败")
+    .expect("起 router server 失败");
+
+    // ⭐ 第 1 步那些用例发的是 `model: "deepseek-flash"`，逻辑名就是它自己
+    //    ⇒ 配一条 identity，解析结果跟请求完全一样 ⇒ 短路 ⇒ body 逐字透传。
+    route_identity(&srv.routes().expect("有表"), DEFAULT_MODEL);
+    srv
 }
 
 /// 发一个 `/v1/chat/completions`。
@@ -426,10 +451,12 @@ fn half_configured_upstream_is_not_an_open_proxy() {
     let srv = Server::start(ServerOptions {
         assets: AssetSource::Embedded(Arc::new(|_: &str| None)),
         // ⚠️ token 是空串 —— 那就是「不校验」的意思，必须拒绝这条路
-        llm: Some(Arc::new(
-            LlmUpstream::new(DEFAULT_PROVIDER_ID, "http://127.0.0.1:1", "sk-x", "")
-                .with_default_model(DEFAULT_MODEL),
-        )),
+        llm: Some(Arc::new(LlmUpstream::new(
+            DEFAULT_PROVIDER_ID,
+            "http://127.0.0.1:1",
+            "sk-x",
+            "",
+        ))),
     })
     .expect("起 server 失败");
 
@@ -702,32 +729,54 @@ fn changing_the_table_takes_effect_on_the_next_request() {
 /// ⚠️ 这是**零配置也能跑**的保证。没有它，第一次启动（表是空的）
 /// 所有 agent 就一句话都说不出来。
 #[test]
-fn unconfigured_name_falls_back_to_platform_default() {
+fn unconfigured_name_is_a_hard_error_not_a_fallback() {
     let (up_port, seen) = fake_upstream(|_, s| plain_response(s, "200 OK", FAKE_BODY));
     let srv = router_server(up_port);
 
-    // 表是空的，什么都不配
-    let mut res = post_completions(
+    // 表里只有 `DEFAULT_MODEL` 那一条，`never-configured` 没配
+    let (status, _ct, body) = post_completions_allow_error(
         &srv,
-        Some(INBOUND_TOKEN),
+        INBOUND_TOKEN,
         r#"{"model":"never-configured","messages":[{"role":"user","content":"hi"}]}"#,
-    )
-    .expect("请求失败");
-    let _ = res.body_mut().read_to_string();
+    );
 
-    let seen = seen.lock().unwrap();
-    let up = parse_body(&seen[0].body);
-    assert_eq!(up["model"], DEFAULT_MODEL, "⚠️ 该落到平台默认模型");
+    // ⚠️⚠️ **400 而不是 200，更不是「替你换一个」**（#648）
+    //
+    // 这条以前叫 `unconfigured_name_falls_back_to_platform_default`，断的是
+    // 「上游收到 DEFAULT_MODEL」——**那就是兜底**。
+    //
+    // 现在：查不到 ⇒ 明确失败。而且要用 4xx（5xx 会被上层当可重试，
+    // 把一次确定性失败拖成一串）。
+    assert_eq!(
+        status, 400,
+        "没配的逻辑名必须是 4xx，实际 {status}，body：{body}"
+    );
+
+    // ⭐ 最关键：**上游一个请求都不该收到**
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        0,
+        "⚠️ 兜底如果还在，这里会是 1 —— 那正是要防的"
+    );
 
     srv.stop();
 }
 
-/// ⚠️ 零配置时**一个字节都不改** —— 第 1 步的判据不能被第 2 步破坏。
+/// ⚠️ 解析结果跟请求里一样时，**一个字节都不改**。
 ///
-/// 这条跟 `forwards_body_to_upstream_and_returns_it` 互补：
-/// 那个测的是「model 恰好等于默认值时」，这个再确认一次**别的字段也不动**。
+/// # ⚠️ 「零配置」这个词已经不准了（#648）
+///
+/// 以前这条叫 `zero_config_does_not_touch_the_body_at_all` —— 那时候
+/// 「表里没配」也能跑，靠兜底落到 `DEFAULT_MODEL`，body 自然不用动。
+///
+/// 现在「没配」是报错。这条能成立的原因是**另一件事**：
+/// 表里有一条 identity route（`DEFAULT_MODEL` → 它自己），解析结果
+/// 跟请求里写的完全一样 ⇒ 走 router 里那条**幂等短路** ⇒ 原样转发。
+///
+/// ⚠️ 判据本身没变（不许重排字段序），但**成立的理由变了** ——
+/// 从「不干预」变成了「解析完发现没变化」。
 #[test]
-fn zero_config_does_not_touch_the_body_at_all() {
+fn 解析结果跟请求一致时不改任何字节() {
     let (up_port, seen) = fake_upstream(|_, s| plain_response(s, "200 OK", FAKE_BODY));
     let srv = router_server(up_port);
 
@@ -787,7 +836,6 @@ fn different_providers_go_to_their_own_upstreams() {
         "key-a",
         INBOUND_TOKEN,
     )
-    .with_default_model(DEFAULT_MODEL)
     .with_provider("prov-b", format!("http://127.0.0.1:{port_b}/v1"), "key-b");
 
     let srv = router_server_with(up);
@@ -950,8 +998,7 @@ fn 默认那条_provider_的_id_必须跟装配方给的一致() {
         format!("http://127.0.0.1:{port}/v1"),
         "key",
         INBOUND_TOKEN,
-    )
-    .with_default_model(DEFAULT_MODEL);
+    );
     let srv = router_server_with(up);
     let routes = srv.routes().expect("有表");
 
