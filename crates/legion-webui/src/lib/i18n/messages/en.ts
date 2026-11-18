@@ -281,6 +281,91 @@ export const en: Messages = {
   },
 
   /**
+   * **Top-up dialog** (#655) — every string for the top-up flow.
+   */
+  topup: {
+    title: "Buy credits",
+    subtitle: "Credits are used for chat and tool calls. Pay as you go, they never expire.",
+    entry: "Buy credits",
+
+    loading: "Loading plans…",
+    plansFailed: "Couldn't load plans",
+    plansFailedHint: "Can't reach the server, so prices aren't available. Your network is fine — the service may be under maintenance. Try again in a moment.",
+    retry: "Retry",
+    cancel: "Cancel",
+    chooseHint: "Choose a plan",
+    payWith: (amount: string) => `Pay ${amount}`,
+    remaining: (minutes: number, seconds: number) =>
+      minutes > 0 ? `${minutes} min ${seconds} s` : `${seconds} s`,
+    noPayUrl: "This order has no usable payment link (it may have expired). Please place a new order.",
+    samePrice: (unit: string) => `Same unit price for all plans (${unit} per credit) — no bulk discount.`,
+    unitCredits: "credits",
+    noPlans: "No plans available right now",
+
+    creating: "Creating order…",
+    pleaseWait: "Please wait",
+    createFailed: "Couldn't create the order",
+    notCharged: "This isn't your fault. You have not been charged — try again later.",
+
+    waitingSub: "Order created, waiting for payment",
+    waitingTitle: "Waiting for payment",
+    openedInBrowser: "The Alipay checkout page is open in your default browser. Please complete the payment there.",
+    autoUpdate: "This page will update automatically once you've paid — no need to refresh.",
+    orderNo: "Order",
+    amountLabel: "Amount",
+    creditsLabel: "Credits",
+    expiresLabel: "Expires",
+    expiresSuffix: "from now",
+    polling: "Checking payment status automatically",
+    checkNow: "Check now",
+    noActionNeeded: "Nothing to do after paying",
+    reopen: "Reopen payment page",
+    close: "Close",
+    openFailed: "Couldn't open the browser",
+
+    paidTitle: "Payment successful",
+    paidDesc: (credits: string) => `${credits} credits added. You're good to go.`,
+    currentBalance: "Current balance",
+    balanceUpdating: "Updating…",
+    done: "Done",
+
+    expiredTitle: "Order expired",
+    expiredDesc: "This order wasn't paid in time and has been closed.",
+    expiredNoCharge: "You have not been charged. You can place a new order.",
+    reorder: "Order again",
+
+    refundedTitle: "This order was refunded",
+    refundedDesc: (amount: string) => `${amount} has been returned to your original payment method — usually within 1–3 business days.`,
+    refundedContact: "If you have questions, contact support with the order number.",
+
+    unknownTitle: "Payment status needs confirmation",
+    unknownDesc: (raw: string) => `The server returned a status we don't recognise yet (${raw}).`,
+    unknownDontPay: "Please do not pay again. Check your balance on the account page later, or contact support.",
+    checkAgain: "Check again",
+    gotIt: "Got it",
+
+    pollFailedTitle: "Couldn't check payment status",
+    pollFailedDesc: "Three failed attempts in a row, so we can't confirm right now.",
+    pollFailedSafe: "If you already paid, your credits are safe — the ledger is kept server-side, independent of this window.",
+    later: "Later",
+    recheck: "Check again",
+
+    closeConfirmTitle: "Payment isn't finished",
+    closeConfirmSub: (expires: string) => `This order is held for another ${expires}`,
+    closeConfirmDesc: "If you close now, you can still finish the payment in your browser — credits are added automatically once it succeeds. You don't need to come back here.",
+    closeConfirmDesc2: "This window just won't show the result. Check your balance on the account page.",
+    keepWaiting: "Keep waiting",
+    closeAnyway: "Close anyway",
+
+    devBadge: "DEV",
+    devFakeGateway: "dev environment — payments go through the fake gateway",
+    devFakeGatewayHint: "Opening pay_url shows a fake checkout page with a \"simulate successful payment\" button. Clicking it marks the order as paid. This is expected, not a bug.",
+
+    unsupported: "Top-up isn't available in this environment",
+    notLoggedIn: "Please sign in before buying credits",
+  },
+
+  /**
    * **登录页**（issue #552）。
    *
    * ⚠️ 这里**没有** password / forgot / signup / oauth 这几个词 ——

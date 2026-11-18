@@ -678,6 +678,100 @@ export const mockHandlers: MockHandlers = {
     return { kind: "quota_exhausted" as const, balance: 0 };
   },
 
+  // ── 充值（#655）────────────────────────────────────
+  //
+  // ⚠️ 快通道的职责是**让 dialog 能渲染**，不是模拟真后端。
+  //    所以这里不造假的网络延迟、不造假的失败 —— 理由同上面登录那段注释。
+  //
+  // 想验失败态（`plansError` / `createError` / `pollError`）走 URL 参数：
+  //
+  //     ?pay=plans-fail     档位拉不到
+  //     ?pay=create-fail    下单失败
+  //     ?pay=slow           轮询一直是 pending（停在「等待支付」那屏）
+  //     ?pay=expired        轮询返回 expired
+  //     ?pay=unknown        轮询返回没见过的状态（验 Unknown 兜底）
+  //
+  // 判据：**每个失败态都必须有办法在快通道里造出来**。造不出来的失败态
+  // 等于从没被看过 —— 那它就是「上线后第一次出现」。
+  paymentPlans: async () => {
+    await maybeDelay();
+    if (mockPayMode() === "plans-fail") {
+      throw JSON.stringify({
+        kind: "net",
+        why: "快通道模拟：连不上服务器",
+      });
+    }
+    return MOCK_PAYMENT_PLANS;
+  },
+
+  createPaymentOrder: async (args: { planCode: string }) => {
+    await maybeDelay();
+    if (mockPayMode() === "create-fail") {
+      throw JSON.stringify({
+        kind: "rejected",
+        status: 503,
+        message: "快通道模拟：积分账户暂时不可用",
+      });
+    }
+    const plan = MOCK_PAYMENT_PLANS.find((p) => p.code === args.planCode);
+    if (!plan) {
+      throw JSON.stringify({
+        kind: "rejected",
+        status: 422,
+        message: `快通道模拟：档位 ${args.planCode} 不存在`,
+      });
+    }
+    mockPayOrder = {
+      orderNo: MOCK_PAY_ORDER_NO,
+      status: { kind: "pending" },
+      credits: plan.credits,
+      amountCents: plan.amountCents,
+      amountYuan: plan.amountYuan,
+      // ⚠️ 快通道给的是**假 URL**，点「重新打开」会打不开 —— 那是预期的：
+      //    快通道验的是**界面流程**，不是真的能付钱。
+      payUrl: `https://example.com/fake-checkout?order=${MOCK_PAY_ORDER_NO}`,
+      expiresAt: new Date(Date.now() + 30 * 60_000).toISOString(),
+      paidAt: null,
+      tradeNo: null,
+    };
+    return mockPayOrder;
+  },
+
+  paymentOrder: async (args: { orderNo: string }) => {
+    await maybeDelay();
+    if (!mockPayOrder || mockPayOrder.orderNo !== args.orderNo) {
+      throw JSON.stringify({
+        kind: "rejected",
+        status: 404,
+        message: `快通道模拟：订单 ${args.orderNo} 不存在`,
+      });
+    }
+    const mode = mockPayMode();
+    // ⚠️ 只有 `paid` 这一种是「会自己变过去」的 —— 模拟真实付款要时间。
+    //    其它模式返回固定状态，用来验各个结果屏。
+    if (mode === "slow") {
+      return mockPayOrder; // 一直 pending → 停在「等待支付」
+    }
+    if (mode === "expired") {
+      return { ...mockPayOrder, status: { kind: "expired" as const } };
+    }
+    if (mode === "unknown") {
+      // ⭐ 验 `Unknown` 兜底 —— 这个**必须**能造出来，否则那条分支从没被看过
+      return { ...mockPayOrder, status: { kind: "unknown" as const, raw: "held_by_risk" } };
+    }
+    // 默认：第一次查单还是 pending，第二次起变 paid（模拟付款完成）
+    mockPayPolls += 1;
+    if (mockPayPolls >= 2) {
+      return {
+        ...mockPayOrder,
+        status: { kind: "paid" as const },
+        paidAt: new Date().toISOString(),
+        tradeNo: "FAKE20261118000000000000",
+      };
+    }
+    return mockPayOrder;
+  },
+
   // ── 登录（#486 / #552）──
   //
   // ⚠️ 快通道的**唯一职责是让界面能跑起来**，不是模拟真后端。
@@ -1517,6 +1611,41 @@ const MOCK_STOPWATCH_HTML = `<!doctype html>
  * ⚠️ 只给**事实**：用量、上限、余额。三态由 `account/model.ts` 的 `quotaLevel` 推 ——
  * 这样"额度告急"在快通道里真的走了一遍那个纯函数，而不是夹具直接写死 `low`。
  */
+// ── 充值夹具（#655）──────────────────────────────
+//
+// ⚠️ 这几个字段**必须跟真实 dgc 返回的一致**（2026-11-18 对 dev 服实测）：
+//
+//   GET /v1/payment/plans →
+//   [{"code","name","credits","amount_cents","amount_yuan","unit_price_yuan"}]
+//
+// 这是 #656 的教训：mock 手写 camelCase 掩盖了真实现是 snake_case，
+// 害得 CI 全绿但真环境字段全 undefined。**夹具不是想象，是实测的副本。**
+
+/** 档位（实测 dev 服 2026-11-18，三档单价全同 ¥0.10）。 */
+const MOCK_PAYMENT_PLANS: import("../account/payment").PaymentPlan[] = [
+  { code: "starter", name: "体验包", credits: 500, amountCents: 5000, amountYuan: "¥50", unitPriceYuan: "¥0.10" },
+  { code: "standard", name: "标准包", credits: 1000, amountCents: 10000, amountYuan: "¥100", unitPriceYuan: "¥0.10" },
+  { code: "pro", name: "专业包", credits: 3000, amountCents: 30000, amountYuan: "¥300", unitPriceYuan: "¥0.10" },
+];
+
+const MOCK_PAY_ORDER_NO = "PO20261118160000FAKECHANNEL01";
+
+/** 快通道当前的订单（`createPaymentOrder` 写它，`paymentOrder` 读它）。 */
+let mockPayOrder: import("../account/payment").PaymentOrder | null = null;
+/** 查单次数 —— 默认模式用它模拟「付款需要时间」。 */
+let mockPayPolls = 0;
+
+/**
+ * 快通道的支付场景，由 URL 参数 `?pay=` 决定。
+ *
+ * 判据：**每个失败态都必须有办法造出来**。
+ * 造不出来的失败态 = 从没被看过 = 上线后第一次出现。
+ */
+function mockPayMode(): string {
+  if (typeof globalThis.location === "undefined") return "";
+  return new URLSearchParams(globalThis.location.search).get("pay") ?? "";
+}
+
 const MOCK_ACCOUNT: import("../account/model").AccountInfo = (() => {
   const mode =
     typeof globalThis.location !== "undefined"

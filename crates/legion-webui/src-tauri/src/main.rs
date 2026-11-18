@@ -582,6 +582,70 @@ fn diagnose_llm_auth() -> Option<legion_core::domain::account::LlmAuthIssue> {
     legion_core::domain::account::diagnose_llm_auth()
 }
 
+// ============ ⭐ 充值（#655）============
+//
+// ## ⚠️⚠️ 这里是 IPC 命令，**不是 agent tool** —— 绝不要包成 platform tool
+//
+// `contract.ts` 里曾写着「充值不是命令也不是工具，那是人的动作，agent
+// 结构上够不到」。那句话的**本意是对的**，但把两件事混成了一件：
+//
+// | | 存在吗 | 谁能用 |
+// |---|---|---|
+// | **IPC 命令**（下面这三个） | ✅ 必须有 | 界面（用户自己点 dialog） |
+// | **platform tool**（agent 可调） | ❌ 绝不能有 | — |
+//
+// 买积分要弹 dialog、要用户确认金额、要开浏览器 —— 这只能是人的动作。
+// 但没有 IPC 命令，界面就没法做这件事（前端拿不到数据也不该自己发 HTTP）。
+//
+// ⇒ 判据：**IPC 命令存在 ≠ agent 能调**。agent 走 toolset，
+//    只要不在这里的 toolset 里注册，它结构上就够不到。
+//    这不是纪律，是结构。
+//
+// ## 为什么不复用 `get_account`
+//
+// 充值失败必须能说明原因（「钱没有被扣」），而 `get_account` 刻意不返回
+// `Result`（界面上没地方放那个错）。形状不同，别硬塞。
+
+/// 读档位列表（`GET /v1/payment/plans`，**免鉴权**）。
+///
+/// ⚠️ 前端**不要在 onMount 里调** —— 用户不点「购买积分」就不该打这个请求。
+#[tauri::command]
+fn payment_plans() -> Result<Vec<legion_core::domain::account::PaymentPlan>, String> {
+    legion_core::domain::account::payment_plans()
+        // ⚠️ 错误要**结构化过桥**：前端靠 `kind` 分流文案
+        //    （5xx 可重试 / 401 去登录 / 网络问题……）。
+        //    塞成一个字符串，界面就只剩「出错了」一句话。
+        .map_err(|e| serde_json::to_string(&e).unwrap_or_else(|_| e.to_string()))
+}
+
+/// 下单（`POST /v1/payment/orders`）。
+///
+/// ⚠️ 只传 `plan_code`。**金额由服务端算** —— 契约 schema 是 `extra="forbid"`，
+/// 多传一个字段会被 400 拒。
+///
+/// 返回里的 `pay_url` 要用**系统默认浏览器**打开
+/// （支付宝收银台要输支付密码，内嵌 webview 既不可接受也会被风控拒）。
+#[tauri::command]
+fn create_payment_order(
+    plan_code: String,
+) -> Result<legion_core::domain::account::PaymentOrder, String> {
+    legion_core::domain::account::create_payment_order(&plan_code)
+        .map_err(|e| serde_json::to_string(&e).unwrap_or_else(|_| e.to_string()))
+}
+
+/// 查单（`GET /v1/payment/orders/{no}`）—— **轮询这个判断结果**。
+///
+/// ⚠️ 不要依赖浏览器回跳判成功：回跳只是浏览器回来了，不代表钱到账。
+/// 唯一可信判据是这里拿到 `status == paid`。
+///
+/// ⭐ 拿到 `paid` 时 core 侧会作废余额缓存（实现在 ides 的 `payment_order`），
+/// 所以界面拿到 `paid` 后直接 `load()` 就能读到新余额。
+#[tauri::command]
+fn payment_order(order_no: String) -> Result<legion_core::domain::account::PaymentOrder, String> {
+    legion_core::domain::account::payment_order(&order_no)
+        .map_err(|e| serde_json::to_string(&e).unwrap_or_else(|_| e.to_string()))
+}
+
 // ============ ⭐ 文档（`legion_show` 的载体）============
 //
 // ## 为什么这几条在 Rust（同 `list_agents` 的形状：**只转发，不判断**）
@@ -2004,6 +2068,10 @@ fn main() {
             list_platform_tools,
             get_account,
             diagnose_llm_auth,
+            // 充值（#655）—— ⚠️ 只注册 IPC，**不要**把它们包成 agent tool
+            payment_plans,
+            create_payment_order,
+            payment_order,
             show_doc,
             read_current_doc,
             open_external,

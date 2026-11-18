@@ -480,6 +480,94 @@ export const zh = {
   },
 
   /**
+   * **购买积分 dialog**（#655）—— 充值那条链路的全部文案。
+   *
+   * ⚠️ 花钱的界面，文案比别处重要：每条都要回答「我现在该做什么」
+   *    或者「我的钱怎么样了」。只说「失败」是不够的。
+   */
+  topup: {
+    title: "购买积分",
+    subtitle: "积分用于对话与工具调用，用多少扣多少，不过期。",
+    entry: "购买积分",
+
+    loading: "正在获取档位…",
+    plansFailed: "档位加载失败",
+    plansFailedHint: "连不上服务器，暂时拿不到价格。你的网络是通的，可能是服务端在维护 —— 稍等一下再试。",
+    retry: "重试",
+    cancel: "取消",
+    chooseHint: "请选择档位",
+    payWith: (amount: string) => `支付 ${amount}`,
+    remaining: (minutes: number, seconds: number) =>
+      minutes > 0 ? `${minutes} 分 ${seconds} 秒` : `${seconds} 秒`,
+    noPayUrl: "这个订单没有可用的支付链接（可能已过期），请重新下单",
+    samePrice: (unit: string) => `各档单价相同（${unit} / 积分），买得多不再额外优惠。`,
+    unitCredits: "积分",
+    noPlans: "暂时没有可购买的档位",
+
+    creating: "正在创建订单…",
+    pleaseWait: "请稍候",
+    createFailed: "创建订单失败",
+    notCharged: "这不是你的问题。钱没有被扣，可以稍后重试。",
+
+    waitingSub: "已创建订单，等待付款",
+    waitingTitle: "等待支付确认",
+    openedInBrowser: "已在你系统默认浏览器中打开支付宝收银台，请在新窗口完成付款。",
+    autoUpdate: "付款成功后，这一页会自动更新，不用手动刷新。",
+    orderNo: "订单号",
+    amountLabel: "金额",
+    creditsLabel: "积分",
+    expiresLabel: "有效期",
+    expiresSuffix: "后过期",
+    polling: "正在自动查询支付结果",
+    checkNow: "立即查询",
+    noActionNeeded: "付完款不用做任何操作",
+    reopen: "重新打开支付页面",
+    close: "关闭",
+    openFailed: "打不开浏览器",
+
+    paidTitle: "支付成功",
+    paidDesc: (credits: string) => `${credits} 积分已到账，现在可以继续使用了。`,
+    currentBalance: "当前余额",
+    balanceUpdating: "正在更新…",
+    done: "完成",
+
+    expiredTitle: "订单已过期",
+    expiredDesc: "这笔订单超过有效期没有付款，已经关掉了。",
+    expiredNoCharge: "没有扣钱，可以重新下单。",
+    reorder: "重新下单",
+
+    refundedTitle: "这笔订单已退款",
+    refundedDesc: (amount: string) => `${amount} 已退回原支付渠道，通常 1–3 个工作日到账。`,
+    refundedContact: "如果有疑问，请联系客服并提供订单号。",
+
+    unknownTitle: "支付结果需要确认",
+    unknownDesc: (raw: string) => `服务器返回了一个我们还认不出的状态（${raw}）。`,
+    unknownDontPay: "请不要重复支付。稍后到账户页看余额，或联系客服。",
+    checkAgain: "再查一次",
+    gotIt: "知道了",
+
+    pollFailedTitle: "查不到支付结果",
+    pollFailedDesc: "连续 3 次没连上服务器，暂时无法确认。",
+    pollFailedSafe: "如果你已经付款，积分不会丢 —— 账本由服务端记账，跟这个窗口没关系。",
+    later: "稍后再说",
+    recheck: "重新查询",
+
+    closeConfirmTitle: "付款还没完成",
+    closeConfirmSub: (expires: string) => `订单会保留到 ${expires} 后`,
+    closeConfirmDesc: "现在关掉，你仍然可以在浏览器里把这次付款完成 —— 积分会在付款成功后自动到账，不需要你回来点任何东西。",
+    closeConfirmDesc2: "只是这个窗口不会再显示结果，到账户页看余额就行。",
+    keepWaiting: "继续等待",
+    closeAnyway: "仍然关闭",
+
+    devBadge: "DEV",
+    devFakeGateway: "当前是 dev 环境，支付走 fake 网关",
+    devFakeGatewayHint: "打开 pay_url 会是假收银台（带「模拟支付成功」按钮），点它就能把订单推成 paid。这是预期行为，不是 bug。",
+
+    unsupported: "当前环境不支持充值",
+    notLoggedIn: "请先登录再充值",
+  },
+
+  /**
    * **登录页**（issue #552）。
    *
    * ⚠️ 这里**没有** password / forgot / signup / oauth 这几个词 ——

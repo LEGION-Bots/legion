@@ -165,6 +165,230 @@ impl std::fmt::Display for LlmAuthIssue {
     }
 }
 
+// ═══════════════════════ 充值支付 ═══════════════════════
+//
+// 契约：digitego-cloud `docs/contracts.md §2.4`。三个端点：
+//
+//     GET  /v1/payment/plans            免鉴权，档位列表
+//     POST /v1/payment/orders           JWT，下单 → pay_url
+//     GET  /v1/payment/orders/{no}      JWT，查单（轮询判结果）
+//
+// ⚠️ **这里只定义形状，不含任何 HTTP**。谁发请求在 ides 的 `DgcAccount`。
+// 跟 [`LlmAuthIssue`] 同一个理由：跨 IPC 边界的东西，形状该由 core 定。
+
+/// 一个积分档位（`GET /v1/payment/plans` 的一项）。
+///
+/// ⚠️ **`amount_yuan` / `unit_price_yuan` 是服务端给的展示串，直接显示**。
+/// 客户端**不自己算钱** —— 契约 §三③。哪怕「¥100 除以 1000 = ¥0.1」看起来
+/// 毫无歧义，也不算：算钱的地方只要有两处，早晚会漂。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+// ⚠️ **必须显式 camelCase**：IPC 回来的字段是 serde 原样，前端契约用 camelCase。
+//    不写的话 `amount_yuan` 到前端就是 `amount_yuan`，而 TS 类型写的是
+//    `amountYuan` —— 字段静默变 `undefined`，界面上显示空白而不是报错。
+//    （同族问题见 `AccountInfo`：它没写 rename_all，前端却在用 `signedIn`。）
+#[serde(rename_all = "camelCase")]
+pub struct PaymentPlan {
+    /// 档位标识（下单时原样回传，`POST /orders {"plan_code": ...}`）。
+    pub code: String,
+    /// 展示名，如「标准包」。
+    pub name: String,
+    /// 积分数量。
+    pub credits: i64,
+    /// 售价（**分**）。整数，服务端用整数运算，我们只透传。
+    pub amount_cents: i64,
+    /// 售价展示串，如 `¥100`（**直接显示，别重算**）。
+    pub amount_yuan: String,
+    /// 每积分单价展示串，如 `¥0.10`（**直接显示，别重算**）。
+    pub unit_price_yuan: String,
+}
+
+/// 订单状态。
+///
+/// # ⚠️ 为什么「未知」必须是一个显式变体，而不是 `_ => Pending`
+///
+/// 契约目前只有 `<pending|paid|expired|refunded>` 四个值，但**服务端会加**。
+/// 如果这里写 `_ => Pending`，服务端某天加一个 `held`：
+///
+/// ```text
+/// 用户付了钱 → 服务端 status=held → 客户端算成 pending
+///            → 界面一直「等待支付确认」转圈
+///            → 轮询到 expires_at 超时 → 显示「订单已过期，没有扣钱」
+///            → 用户以为钱丢了，去重复付款
+/// ```
+///
+/// 这是**静默故障**：不当场炸，而是悄悄错。（同 Gitea `cancelled` 那次：
+/// 「没有一条说不通过」被读成「全部通过」。）
+///
+/// ⇒ 白名单匹配 + [`Self::Unknown`] 兜底，且**把原始串带出来**给用户看。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum OrderStatus {
+    /// 已下单未付款（正常中间态，要轮询）。
+    Pending,
+    /// **已付款且已入账** —— 唯一可信的成功判据。
+    ///
+    /// ⚠️ 只来自 `GET /orders/{no}`。「浏览器回跳」「用户点了我付完了」
+    /// 「收到 notify」都不算 —— 契约铁律②。
+    Paid,
+    /// 超时未付款，已关闭（**没扣钱**，可以重新下单）。
+    Expired,
+    /// 已退款（钱已退回原渠道）。
+    Refunded,
+    /// 服务端给了一个我们还认不出的状态。
+    ///
+    /// ⚠️ `raw` 必须原样带到界面 —— 报障时「服务端到底返回了什么」
+    /// 是唯一能查下去的线索，藏起来就没人知道了。
+    Unknown {
+        /// 服务端返回的原始 `status` 字符串。
+        raw: String,
+    },
+}
+
+impl OrderStatus {
+    /// 服务端原始串 → 状态。**白名单匹配，认不出的走 `Unknown`。**
+    ///
+    /// 这个函数是「不许写 `_ => Pending`」这条判据的唯一落点 ——
+    /// 匹配都收在这里，调用方没有机会自己再写一遍 `_`。
+    pub fn parse(raw: &str) -> Self {
+        match raw {
+            "pending" => Self::Pending,
+            "paid" => Self::Paid,
+            "expired" => Self::Expired,
+            "refunded" => Self::Refunded,
+            other => Self::Unknown {
+                raw: other.to_string(),
+            },
+        }
+    }
+
+    /// 轮询该停了吗（这个状态之后不会再被我们认出来）。
+    ///
+    /// | 状态 | 停 | 为什么 |
+    /// |---|---|---|
+    /// | `Pending` | ❌ 继续轮 | 唯一的中间态 |
+    /// | `Paid` / `Expired` / `Refunded` | ✅ 停 | 明确的终态 |
+    /// | `Unknown` | ✅ 停 | 见下 |
+    ///
+    /// ⚠️ **`Unknown` 也停轮询**，理由分两层：
+    ///
+    /// 1. 它可能是终态（服务端加了个 `failed`），一直转圈会让用户以为
+    ///    还在处理中 —— 那是最坏的假象。
+    /// 2. 界面**不是无路可走**：显示原始串 + 一个「再查一次」按钮
+    ///    （设计稿 ⑦ 那屏）。停轮询 ≠ 放弃，是把控制权交还用户。
+    ///
+    /// 反过来说：如果让 `Unknown` 继续轮询，就得给轮询加「次数上限」这种
+    /// 额外机制，而且用户看到的是**没有尽头且没有解释**的转圈。停掉更好。
+    pub fn is_terminal(&self) -> bool {
+        !matches!(self, Self::Pending)
+    }
+}
+
+/// 一张充值订单。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+// ⚠️ 同 `PaymentPlan`：显式 camelCase，别指望适配器转（它只转命令名）。
+#[serde(rename_all = "camelCase")]
+pub struct PaymentOrder {
+    /// 订单号（查单 / 报障都用它）。
+    pub order_no: String,
+    /// 状态（见 [`OrderStatus`]）。
+    pub status: OrderStatus,
+    /// 本单积分数量。
+    pub credits: i64,
+    /// 金额（分）。
+    pub amount_cents: i64,
+    /// 金额展示串（**直接显示**）。
+    pub amount_yuan: String,
+    /// 收银页地址 —— **只在「下单」的返回里有**，查单时为 `None`。
+    ///
+    /// ⭐ 用系统默认浏览器打开它（契约铁律①：支付宝收银台要输支付密码，
+    /// 内嵌 webview 既不可接受也会被风控拒）。
+    pub pay_url: Option<String>,
+    /// 过期时间（ISO 8601 原样透传，前端自己算倒计时）。
+    ///
+    /// ⚠️ 用它算轮询上限，**不要用固定 5 分钟** —— 订单实际 30 分钟才过期，
+    /// 5 分钟就停等于「明明还能付，界面先放弃」。
+    pub expires_at: Option<String>,
+    /// 付款时间（未付为 `None`）。
+    pub paid_at: Option<String>,
+    /// 支付平台流水号（已付才有）。
+    pub trade_no: Option<String>,
+}
+
+/// 充值相关的失败。
+///
+/// # ⚠️ 为什么支付**要** `Result`，而 [`AccountSource::fetch`] 不要
+///
+/// `fetch` 不返回 `Result` 的理由是「界面没有地方放那个错误」—— 余额卡片
+/// 上只有一行数字，塞一个 `error: Option<String>` 进去会让所有消费方都
+/// 得处理它，而它几乎永远是 `None`。
+///
+/// **支付不一样：购买 dialog 有地方放错误**（设计稿里就画了内联错误条），
+/// 而且必须放 —— 花真钱的界面上报错，用户第一反应是「是不是已经扣了」，
+/// 不说清楚他会去查账单甚至找客服。所以这里必须能把失败原因带出来。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PaymentError {
+    /// 当前数据源不支持充值（`FakeAccount`、测试桩 —— 它们没有云端账户）。
+    ///
+    /// ⚠️ 这是「**这个能力在这里不存在**」，不是「充值失败了」。
+    /// 分开是为了让界面能说「当前环境不支持充值」，而不是骗用户「充值失败，请重试」。
+    Unsupported,
+    /// 未登录（没有 session）—— 充值必须先登录。
+    NotLoggedIn,
+    /// 网络层失败（连不上 / 超时）—— **可重试**。
+    Net {
+        /// 底层原因（给日志，也给「详情」折叠区）。
+        why: String,
+    },
+    /// 服务端明确拒绝（4xx/5xx）。
+    ///
+    /// ⚠️ `status` 保留原始状态码，因为**上层靠它判能不能重试**：
+    /// 5xx 可以等一下再来，4xx（尤其 400 参数错）重试多少次都一样。
+    Rejected {
+        /// HTTP 状态码。
+        status: u16,
+        /// 服务端原话（**透传，别改写成概括** —— 改写过一次真因就被吞了）。
+        message: String,
+    },
+    /// 响应不是预期形状（多半是接口变了，或者打到了别的服务）。
+    BadResponse {
+        /// 具体哪里不对。
+        why: String,
+    },
+}
+
+impl PaymentError {
+    /// 用户该做什么（**说清动作，不只说「失败了」**）。
+    pub fn advice(&self) -> &'static str {
+        match self {
+            Self::Unsupported => "当前环境不支持充值",
+            Self::NotLoggedIn => "请先登录再充值",
+            Self::Net { .. } => "网络不通，请稍后重试（钱没有被扣）",
+            Self::Rejected { status, .. } if *status >= 500 => {
+                "服务器暂时不可用，请稍后重试（钱没有被扣）"
+            }
+            Self::Rejected { .. } => "请求被拒绝，请稍后重试（钱没有被扣）",
+            Self::BadResponse { .. } => "服务端返回了无法识别的响应，请稍后重试",
+        }
+    }
+}
+
+impl std::fmt::Display for PaymentError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unsupported => write!(f, "当前数据源不支持充值"),
+            Self::NotLoggedIn => write!(f, "未登录"),
+            Self::Net { why } => write!(f, "网络失败：{why}"),
+            Self::Rejected { status, message } => {
+                write!(f, "服务端返回 {status}：{message}")
+            }
+            Self::BadResponse { why } => write!(f, "响应形状不对：{why}"),
+        }
+    }
+}
+
+impl std::error::Error for PaymentError {}
+
 // ═══════════════════════ 数据源 ═══════════════════════
 
 /// **账户信息从哪来** —— 契约层。
@@ -215,6 +439,45 @@ pub trait AccountSource: Send + Sync {
     /// 比「不知道」糟糕得多。
     fn diagnose_llm_auth(&self) -> Option<LlmAuthIssue> {
         None
+    }
+
+    // ── 充值支付（#655）─────────────────────────────────────
+    //
+    // ⚠️ **三个方法都是默认实现，且默认返回 `Unsupported` 而不是空值。**
+    //
+    // 为什么不是 `Option<Vec<PaymentPlan>>` 返回 `None`：
+    // `None` 的意思是「没有档位」，界面会显示「暂无可用档位」——
+    // 那是**骗人**。真相是「这个数据源没有充值能力」（FakeAccount 在 dev
+    // 读 .env，根本没有云端账户）。让用户看到「暂无档位」然后疑惑地反复刷新，
+    // 比直接说「当前环境不支持充值」糟糕得多。
+    //
+    // ⇒ 错误类型里有独立的 `Unsupported` 变体，就是为了把这两件事分开。
+
+    /// 读档位列表（`GET /v1/payment/plans`，**免鉴权**）。
+    ///
+    /// ⚠️ 它会发一次网络请求。**别在 `onMount` 里无条件调** ——
+    /// 用户不点「购买积分」就不该打这个请求。
+    fn payment_plans(&self) -> Result<Vec<PaymentPlan>, PaymentError> {
+        Err(PaymentError::Unsupported)
+    }
+
+    /// 下单（`POST /v1/payment/orders`）—— **只有 `plan_code`，没有金额**。
+    ///
+    /// 返回的 [`PaymentOrder::pay_url`] 是收银页地址，调用方要用
+    /// **系统默认浏览器**打开它。
+    fn create_payment_order(&self, _plan_code: &str) -> Result<PaymentOrder, PaymentError> {
+        Err(PaymentError::Unsupported)
+    }
+
+    /// 查单（`GET /v1/payment/orders/{no}`）—— **轮询这个判断结果**。
+    ///
+    /// ⭐ 实现方**必须**在拿到 `Paid` 时作废余额缓存
+    /// （[`invalidate_cache`]）。理由：这是全系统**唯一确知
+    /// 「账本刚变了」的时刻**。把这件事放在「查单」里是语义正确的；
+    /// 放到前端就会变成一条「记得调一下」的纪律，忘一次就是
+    /// 「付了钱余额没变」。
+    fn payment_order(&self, _order_no: &str) -> Result<PaymentOrder, PaymentError> {
+        Err(PaymentError::Unsupported)
     }
 }
 
@@ -388,6 +651,82 @@ pub fn diagnose_llm_auth() -> Option<LlmAuthIssue> {
         })
 }
 
+// ═══════════════════════ 充值 · 全局入口 ═══════════════════════
+//
+// 壳（IPC）只该看见这三个函数，不该自己拿 `Arc<dyn AccountSource>` ——
+// 那会让「取数据源 + 接 panic」这两件事在每个调用点各写一遍。
+//
+// ⚠️ 三个都**不走缓存**：档位会改价、订单状态每次都要新的。
+// 唯一有缓存的是余额（见 [`current`]），而它在拿到 `Paid` 时被作废。
+
+/// 没装数据源时的统一说法。
+///
+/// ⚠️ 这里刻意**不用 `Unsupported`**。「没装数据源」是壳的启动顺序问题
+/// （还没登录 / 初始化没跑完），不是「这个数据源没有充值能力」。
+/// 混成一个变体，用户会看到「当前环境不支持充值」——然后以为 legion 不能充值。
+fn no_source_err() -> PaymentError {
+    PaymentError::Net {
+        why: "数据源尚未就绪（还没登录或初始化未完成）".into(),
+    }
+}
+
+/// 档位列表（`GET /v1/payment/plans`）。
+pub fn payment_plans() -> Result<Vec<PaymentPlan>, PaymentError> {
+    let src = source_slot()
+        .read()
+        .ok()
+        .and_then(|g| g.as_ref().map(Arc::clone))
+        .ok_or_else(no_source_err)?;
+
+    // ⚠️ 接住 panic：这是网络代码，不该把 IPC 线程带崩。
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| src.payment_plans())).unwrap_or_else(
+        |_| {
+            eprintln!("[account] ⚠️ 数据源 payment_plans() panic 了");
+            Err(PaymentError::BadResponse {
+                why: "读档位时数据源崩溃（内部错误），请查看日志".into(),
+            })
+        },
+    )
+}
+
+/// 下单（`POST /v1/payment/orders`）。
+pub fn create_payment_order(plan_code: &str) -> Result<PaymentOrder, PaymentError> {
+    let src = source_slot()
+        .read()
+        .ok()
+        .and_then(|g| g.as_ref().map(Arc::clone))
+        .ok_or_else(no_source_err)?;
+
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        src.create_payment_order(plan_code)
+    }))
+    .unwrap_or_else(|_| {
+        eprintln!("[account] ⚠️ 数据源 create_payment_order() panic 了");
+        Err(PaymentError::BadResponse {
+            why: "下单时数据源崩溃（内部错误），请查看日志".into(),
+        })
+    })
+}
+
+/// 查单（`GET /v1/payment/orders/{no}`）。
+///
+/// ⭐ 拿到 `Paid` 时**实现方负责作废余额缓存** —— 见 trait 里的说明。
+pub fn payment_order(order_no: &str) -> Result<PaymentOrder, PaymentError> {
+    let src = source_slot()
+        .read()
+        .ok()
+        .and_then(|g| g.as_ref().map(Arc::clone))
+        .ok_or_else(no_source_err)?;
+
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| src.payment_order(order_no)))
+        .unwrap_or_else(|_| {
+            eprintln!("[account] ⚠️ 数据源 payment_order() panic 了");
+            Err(PaymentError::BadResponse {
+                why: "查单时数据源崩溃（内部错误），请查看日志".into(),
+            })
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -545,5 +884,234 @@ mod tests {
         assert!(j.contains("\"signed_in\":false"));
         let back: AccountInfo = serde_json::from_str(&j).unwrap();
         assert_eq!(a, back);
+    }
+
+    // ═══════════ 订单状态（#655）═══════════
+
+    #[test]
+    fn 契约里的四个状态都能认() {
+        assert_eq!(OrderStatus::parse("pending"), OrderStatus::Pending);
+        assert_eq!(OrderStatus::parse("paid"), OrderStatus::Paid);
+        assert_eq!(OrderStatus::parse("expired"), OrderStatus::Expired);
+        assert_eq!(OrderStatus::parse("refunded"), OrderStatus::Refunded);
+    }
+
+    /// ⭐ 这条是本族最重要的判据：**认不出的状态不许冒充 pending**。
+    ///
+    /// 如果写成 `_ => Pending`，服务端加一个 `held` 就会让界面永远「等待支付」，
+    /// 用户付了钱看着转圈到过期。这是静默故障，比当场报错毒得多。
+    #[test]
+    fn 认不出的状态必须走_unknown_且带回原始串() {
+        assert_eq!(
+            OrderStatus::parse("held"),
+            OrderStatus::Unknown { raw: "held".into() },
+            "⚠️ 未知状态绝不能兜底成 pending"
+        );
+        // 空串、大小写不符、带空格 —— 都算认不出
+        for weird in ["", "PAID", " paid", "failed", "processing"] {
+            assert!(
+                matches!(OrderStatus::parse(weird), OrderStatus::Unknown { .. }),
+                "⚠️ {weird:?} 不该被认成已知状态"
+            );
+        }
+    }
+
+    /// `Unknown` 必须带出**原封不动**的原始串（报障时这是唯一线索）。
+    #[test]
+    fn unknown_原样保留服务端说的字符串() {
+        match OrderStatus::parse("HELD_BY_RISK") {
+            OrderStatus::Unknown { raw } => assert_eq!(raw, "HELD_BY_RISK"),
+            other => panic!("⚠️ 应该是 Unknown，实际是 {other:?}"),
+        }
+    }
+
+    /// 只有 `Pending` 要继续轮询；其余（**包括 Unknown**）都停。
+    #[test]
+    fn 轮询只在_pending_时继续() {
+        assert!(!OrderStatus::Pending.is_terminal(), "pending 要继续轮询");
+        assert!(OrderStatus::Paid.is_terminal());
+        assert!(OrderStatus::Expired.is_terminal());
+        assert!(OrderStatus::Refunded.is_terminal());
+        assert!(
+            OrderStatus::Unknown { raw: "held".into() }.is_terminal(),
+            "⚠️ 未知状态也要停轮询 —— 无限转圈是最坏的假象"
+        );
+    }
+
+    #[test]
+    fn 状态序列化带_kind_标签() {
+        let j = serde_json::to_string(&OrderStatus::Paid).unwrap();
+        assert!(j.contains("\"kind\":\"paid\""), "实际: {j}");
+
+        let j = serde_json::to_string(&OrderStatus::Unknown { raw: "x".into() }).unwrap();
+        assert!(j.contains("\"kind\":\"unknown\""), "实际: {j}");
+        assert!(j.contains("\"raw\":\"x\""), "⚠️ 原始串必须过桥: {j}");
+
+        let back: OrderStatus = serde_json::from_str(&j).unwrap();
+        assert_eq!(back, OrderStatus::Unknown { raw: "x".into() });
+    }
+
+    /// ⭐⭐ **过桥字段必须是 camelCase** —— 这是跨语言漂移的结构性防线。
+    ///
+    /// ## 为什么这条测试必须存在
+    ///
+    /// 适配器（`ipc/naming.ts`）**只转命令名，不转返回值的字段名**。
+    /// 所以 Rust 的 `amount_yuan` 到前端就是 `amount_yuan`，
+    /// 而 TS 契约写的是 `amountYuan` ⇒ 字段读出来是 `undefined`。
+    ///
+    /// 这种错的形状是**界面显示空白**，不是报错 —— 最难发现那种。
+    ///
+    /// ```text
+    /// 服务端说 ¥100 → 前端 amountYuan === undefined → 显示 "¥undefined" 或空
+    /// ```
+    ///
+    /// ⇒ 用测试钉住 JSON 里真的出现 `amountYuan`。改字段名不写 rename_all
+    ///   就会红，红在改的人眼前。
+    #[test]
+    fn 过桥字段是_camel() {
+        let plan = PaymentPlan {
+            code: "standard".into(),
+            name: "标准包".into(),
+            credits: 1000,
+            amount_cents: 10_000,
+            amount_yuan: "¥100".into(),
+            unit_price_yuan: "¥0.10".into(),
+        };
+        let j = serde_json::to_string(&plan).unwrap();
+        for camel in ["amountCents", "amountYuan", "unitPriceYuan"] {
+            assert!(
+                j.contains(camel),
+                "⚠️ 过桥缺 `{camel}`（snake_case 会静默变 undefined）：{j}"
+            );
+        }
+        assert!(
+            !j.contains("amount_yuan"),
+            "⚠️ 出现 snake_case 说明 rename_all 掉了：{j}"
+        );
+
+        let order = PaymentOrder {
+            order_no: "PO1".into(),
+            status: OrderStatus::Paid,
+            credits: 1000,
+            amount_cents: 10_000,
+            amount_yuan: "¥100".into(),
+            pay_url: Some("http://x/pay".into()),
+            expires_at: None,
+            paid_at: None,
+            trade_no: None,
+        };
+        let j = serde_json::to_string(&order).unwrap();
+        for camel in ["orderNo", "payUrl", "expiresAt", "paidAt", "tradeNo"] {
+            assert!(j.contains(camel), "⚠️ 过桥缺 `{camel}`：{j}");
+        }
+
+        // 反序列化也要能往返（前端传回来的形状一样）
+        let back: PaymentOrder = serde_json::from_str(&j).unwrap();
+        assert_eq!(back, order);
+    }
+
+    // ═══════════ 支付错误（#655）═══════════
+
+    /// ⚠️ 「不支持充值」和「充值失败」必须是两件事。
+    #[test]
+    fn 不支持与失败是不同变体() {
+        let unsupported = PaymentError::Unsupported;
+        let net = PaymentError::Net {
+            why: "连不上".into(),
+        };
+        assert_ne!(unsupported, net);
+        assert_eq!(unsupported.advice(), "当前环境不支持充值");
+        // 花钱的界面报错必须说「钱没被扣」，否则用户会去查账单
+        assert!(
+            net.advice().contains("钱没有被扣"),
+            "实际: {}",
+            net.advice()
+        );
+    }
+
+    /// 5xx 与 4xx 的 advice 要分开 —— 上层靠状态码判能不能重试。
+    #[test]
+    fn 拒绝状态码区分可否重试() {
+        let server = PaymentError::Rejected {
+            status: 503,
+            message: "维护中".into(),
+        };
+        let client = PaymentError::Rejected {
+            status: 400,
+            message: "档位不存在".into(),
+        };
+        assert!(server.advice().contains("稍后重试"), "5xx 可重试");
+        assert_ne!(server.advice(), client.advice(), "5xx 和 4xx 该说不同的话");
+        // 但两种都必须说「钱没有被扣」
+        assert!(server.advice().contains("钱没有被扣"));
+        assert!(client.advice().contains("钱没有被扣"));
+    }
+
+    #[test]
+    fn 服务端原话不许被改写() {
+        let e = PaymentError::Rejected {
+            status: 400,
+            message: "plan_code standard 不存在".into(),
+        };
+        // Display 要带出原话 —— 改写成概括就等于把真因吞掉（#640 的教训）
+        assert!(format!("{e}").contains("plan_code standard 不存在"));
+    }
+
+    // ═══════════ 默认实现（#655）═══════════
+
+    /// ⚠️ 没实现充值的数据源必须回 `Unsupported`，**不是空列表**。
+    ///
+    /// 空列表会让界面显示「暂无可用档位」—— 骗人。
+    #[test]
+    fn 未实现的数据源回_unsupported_不是空列表() {
+        struct Bare;
+        impl AccountSource for Bare {
+            fn fetch(&self) -> AccountInfo {
+                AccountInfo::signed_out()
+            }
+        }
+        let b = Bare;
+        assert_eq!(b.payment_plans(), Err(PaymentError::Unsupported));
+        assert_eq!(
+            b.create_payment_order("standard"),
+            Err(PaymentError::Unsupported)
+        );
+        assert_eq!(b.payment_order("PO1"), Err(PaymentError::Unsupported));
+    }
+
+    /// 没装数据源 ≠ 不支持充值。
+    #[test]
+    fn 没装数据源的说法与_unsupported_不同() {
+        let _g = lock();
+        clear_source();
+
+        let e = payment_plans().expect_err("没数据源必须报错");
+        assert_ne!(
+            e,
+            PaymentError::Unsupported,
+            "⚠️ 「还没初始化」不能报成「环境不支持充值」—— 用户会以为 legion 不能充值"
+        );
+        assert!(format!("{e}").contains("尚未就绪"), "实际: {e}");
+    }
+
+    /// 数据源 panic 也不能带崩 IPC 线程。
+    #[test]
+    fn 支付入口接住_panic() {
+        struct Panicky;
+        impl AccountSource for Panicky {
+            fn fetch(&self) -> AccountInfo {
+                AccountInfo::signed_out()
+            }
+            fn payment_plans(&self) -> Result<Vec<PaymentPlan>, PaymentError> {
+                panic!("故意炸的");
+            }
+        }
+        let _g = lock();
+        clear_source();
+        install_source(Arc::new(Panicky));
+
+        let e = payment_plans().expect_err("炸了也要变成 Err");
+        assert!(format!("{e}").contains("崩溃"), "实际: {e}");
+        clear_source();
     }
 }

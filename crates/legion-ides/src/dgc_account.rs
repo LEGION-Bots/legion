@@ -49,6 +49,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use legion_core::credentials::{CredentialError, CredentialSource, LlmCredentials};
+// ⚠️ 充值相关类型从 core 引（#655）—— 形状在 core 定，这里只做 HTTP。
+use legion_core::domain::account::{OrderStatus, PaymentError, PaymentOrder, PaymentPlan};
 
 /// 会话文件名（在 `~/.legion/` 下）。
 pub const SESSION_FILE: &str = "session.toml";
@@ -1137,6 +1139,236 @@ impl legion_core::domain::account::AccountSource for DgcAccount {
     fn diagnose_llm_auth(&self) -> Option<legion_core::domain::account::LlmAuthIssue> {
         Some(self.diagnose_llm_auth_401())
     }
+
+    // ── 充值支付（#655）───────────────────────────────────
+    //
+    // 契约：digitego-cloud `docs/contracts.md §2.4`。
+    //
+    // ⚠️ 三个方法都**不走缓存**：档位会改价，订单状态每次都要新的。
+    //    唯一有缓存的是余额，它在 `payment_order` 拿到 `Paid` 时被作废。
+
+    /// 档位列表（`GET /v1/payment/plans`）。
+    ///
+    /// ⚠️ **免鉴权** —— 契约明确如此（「购买页在登录前也要能看价格」），
+    /// 所以这里**不带 bearer**。带上反而可能被服务端当异常请求。
+    fn payment_plans(&self) -> Result<Vec<PaymentPlan>, PaymentError> {
+        let resp = self
+            .call("GET", "/v1/payment/plans", None, None)
+            .map_err(map_payment_err)?;
+        expect_payment_ok(&resp, "读档位")?;
+
+        let v: serde_json::Value =
+            serde_json::from_str(&resp.body).map_err(|e| PaymentError::BadResponse {
+                why: format!("档位响应不是 JSON：{e}"),
+            })?;
+        let arr = v.as_array().ok_or_else(|| PaymentError::BadResponse {
+            why: "档位响应不是数组".into(),
+        })?;
+
+        arr.iter().map(parse_plan).collect()
+    }
+
+    /// 下单（`POST /v1/payment/orders`）。
+    ///
+    /// ⚠️ 请求体**只有 `plan_code`**。契约的 schema 是 `extra="forbid"` ——
+    /// 多传一个字段（比如好心把金额也带上）会被 400 拒。
+    fn create_payment_order(&self, plan_code: &str) -> Result<PaymentOrder, PaymentError> {
+        let token = self.access_token().map_err(map_payment_err)?;
+        let body = serde_json::json!({ "plan_code": plan_code });
+
+        let resp = self
+            .call("POST", "/v1/payment/orders", Some(body), Some(token))
+            .map_err(map_payment_err)?;
+        expect_payment_ok(&resp, "创建订单")?;
+
+        let v: serde_json::Value =
+            serde_json::from_str(&resp.body).map_err(|e| PaymentError::BadResponse {
+                why: format!("下单响应不是 JSON：{e}"),
+            })?;
+        parse_order(&v, true)
+    }
+
+    /// 查单（`GET /v1/payment/orders/{no}`）—— 轮询这个判断结果。
+    ///
+    /// ⭐⭐ **拿到 `Paid` 时作废余额缓存。**
+    ///
+    /// 这是全系统**唯一确知「账本刚变了」的时刻**。放在这一层是语义正确的：
+    /// 查到 paid ⇒ 账本一定变了 ⇒ 缓存一定旧了，这三件事是同一件事的三个说法。
+    ///
+    /// ⚠️ 为什么不放前端：那会变成一条「记得付款成功后调一下 refresh」的纪律。
+    /// 纪律会忘，忘了就是「付了钱余额不变」—— 用户会去重复付款。
+    fn payment_order(&self, order_no: &str) -> Result<PaymentOrder, PaymentError> {
+        let token = self.access_token().map_err(map_payment_err)?;
+        let path = format!("/v1/payment/orders/{order_no}");
+
+        let resp = self
+            .call("GET", &path, None, Some(token))
+            .map_err(map_payment_err)?;
+        expect_payment_ok(&resp, "查询订单")?;
+
+        let v: serde_json::Value =
+            serde_json::from_str(&resp.body).map_err(|e| PaymentError::BadResponse {
+                why: format!("查单响应不是 JSON：{e}"),
+            })?;
+        let order = parse_order(&v, false)?;
+
+        // ⭐ 账本变了 ⇒ 余额缓存必须作废。让这一层负责，不让调用方记得。
+        if matches!(order.status, OrderStatus::Paid) {
+            legion_core::domain::account::invalidate_cache();
+        }
+
+        Ok(order)
+    }
+}
+
+// ── 充值：错误映射与解析（#655）───────────────────────────
+//
+// ⚠️ 放在 `impl` 外面当自由函数，因为它们**没有用到 `self`** ——
+// 放进去会让人以为它们依赖实例状态。
+
+/// `DgcError` → `PaymentError`。
+///
+/// 判据是**调用方拿到之后能不能做对的事**：
+///
+/// | 情况 | 映射成 | 界面该说什么 |
+/// |---|---|---|
+/// | 没登录 / refresh 失效 | `NotLoggedIn` | 请先登录再充值 |
+/// | 连不上 / 超时 | `Net` | 网络不通，稍后重试（**钱没被扣**） |
+/// | 服务端 4xx/5xx | `Rejected`（**带原状态码**） | 5xx 可重试，4xx 多半不行 |
+/// | 响应不是预期形状 | `BadResponse` | 服务端返回无法识别 |
+fn map_payment_err(e: DgcError) -> PaymentError {
+    match e {
+        // ⚠️ 401/403 对充值意味着「登录态失效」—— 用户该做的是重新登录，
+        //    不是「稍后重试」。所以映射到 NotLoggedIn 而不是 Rejected。
+        DgcError::NotLoggedIn | DgcError::Unauthorized(_) => PaymentError::NotLoggedIn,
+        DgcError::Net(why) => PaymentError::Net { why },
+        DgcError::Status { code, body } => PaymentError::Rejected {
+            status: code,
+            // ⚠️ **原样透传，不改写成概括**。#640 的教训：4xx 正文被换成
+            //    「upstream returned an error status」，真因（Invalid token /
+            //    余额不足）就永远查不出来了。
+            message: body,
+        },
+        other => PaymentError::BadResponse {
+            why: other.to_string(),
+        },
+    }
+}
+
+/// 非 2xx ⇒ `Rejected`（带原状态码与原话）。
+fn expect_payment_ok(resp: &DgcResponse, what: &str) -> Result<(), PaymentError> {
+    if (200..300).contains(&resp.status) {
+        return Ok(());
+    }
+    Err(PaymentError::Rejected {
+        status: resp.status,
+        message: if resp.body.trim().is_empty() {
+            format!("{what} 被拒绝（无正文）")
+        } else {
+            resp.body.clone()
+        },
+    })
+}
+
+/// 解析一个档位。
+///
+/// ⚠️ 缺字段就 `BadResponse`，**不填默认值** ——
+/// 价格/积分编一个默认值比报错危险得多（可能显示成 ¥0 让人以为免费）。
+fn parse_plan(v: &serde_json::Value) -> Result<PaymentPlan, PaymentError> {
+    let s = |k: &str| -> Result<String, PaymentError> {
+        v.get(k)
+            .and_then(|x| x.as_str())
+            .map(|x| x.to_string())
+            .ok_or_else(|| PaymentError::BadResponse {
+                why: format!("档位缺少字符串字段 `{k}`"),
+            })
+    };
+    let n = |k: &str| -> Result<i64, PaymentError> {
+        v.get(k)
+            .and_then(|x| x.as_i64())
+            .ok_or_else(|| PaymentError::BadResponse {
+                why: format!("档位缺少整数字段 `{k}`"),
+            })
+    };
+
+    Ok(PaymentPlan {
+        code: s("code")?,
+        name: s("name")?,
+        credits: n("credits")?,
+        amount_cents: n("amount_cents")?,
+        // ⚠️ 这两个是服务端算好的展示串，**只透传不重算**（契约 §三③）。
+        amount_yuan: s("amount_yuan")?,
+        unit_price_yuan: s("unit_price_yuan")?,
+    })
+}
+
+/// 解析一张订单。
+///
+/// `with_pay_url`：**`pay_url` 缺了要不要报错**（不是「要不要读」）。
+///
+/// | 场景 | `pay_url` | 缺了怎么办 |
+/// |---|---|---|
+/// | 下单（`with_pay_url = true`） | 一定有 | **报错** —— 没它打不开收银页 |
+/// | 查单 · `pending` | 有（2026-11-18 dgc `f35e41e` 起） | 不报错 |
+/// | 查单 · `paid` / `expired` / `refunded` | `null` | 不报错（正常形状） |
+///
+/// ⚠️ **这里曾经写着「查单响应里没有 `pay_url`」** —— 那是旧契约（契约改之前的
+/// 行为描述）。如果别处还有这种说法，是过时资料，别照着推理。
+fn parse_order(v: &serde_json::Value, with_pay_url: bool) -> Result<PaymentOrder, PaymentError> {
+    let opt_s =
+        |k: &str| -> Option<String> { v.get(k).and_then(|x| x.as_str()).map(|x| x.to_string()) };
+
+    let order_no = opt_s("order_no").ok_or_else(|| PaymentError::BadResponse {
+        why: "订单响应里没有 `order_no`".into(),
+    })?;
+
+    // ⚠️ `status` 缺失 / 不是字符串 ⇒ **不能默认成 pending**。
+    //    默认成 pending 会让界面一直转圈等一个永远不会来的结果。
+    let raw_status = opt_s("status").ok_or_else(|| PaymentError::BadResponse {
+        why: format!("订单 {order_no} 的响应里没有 `status`"),
+    })?;
+
+    let n = |k: &str, dflt: i64| -> i64 { v.get(k).and_then(|x| x.as_i64()).unwrap_or(dflt) };
+
+    Ok(PaymentOrder {
+        order_no,
+        // ⭐ 白名单 + Unknown 兜底，见 `OrderStatus::parse`。
+        status: OrderStatus::parse(&raw_status),
+        credits: n("credits", 0),
+        amount_cents: n("amount_cents", 0),
+        amount_yuan: opt_s("amount_yuan").unwrap_or_default(),
+        // ⭐ `pay_url`：**有就读，没有不编**。
+        //
+        // ## 契约（2026-11-18 dgc f35e41e 起）
+        //
+        // | 场景 | pay_url |
+        // |---|---|
+        // | 下单响应 | 一定有（指向收银页） |
+        // | 查单 · `pending` | **有** |
+        // | 查单 · `paid` / `expired` / `refunded` | `null` |
+        //
+        // 「可付款的链接只在能付款时存在」—— 服务端的设计判断，合理。
+        //
+        // ## ⚠️ 之前的写法是错的（我修过）
+        //
+        // 原来无条件 `else { None }`，也就是**查单时把服务端给的值丢掉**。
+        // 在旧契约（查单不返回 pay_url）下看不出问题，但契约一变，
+        // 我这边就成了「服务端给了、客户端不用」—— 静默丢数据。
+        //
+        // 判据：`with_pay_url` 只决定「**缺了要不要报错**」，不决定「要不要读」。
+        pay_url: if with_pay_url {
+            // 下单必须拿到，否则界面打不开收银页 —— 这是硬需求，缺了就是错。
+            Some(opt_s("pay_url").ok_or_else(|| PaymentError::BadResponse {
+                why: "下单响应里没有 `pay_url` —— 打不开收银页".into(),
+            })?)
+        } else {
+            // 查单：有就透传，没有（已付款/已过期）就是 None，不算错。
+            opt_s("pay_url")
+        },
+        expires_at: opt_s("expires_at"),
+        paid_at: opt_s("paid_at"),
+        trade_no: opt_s("trade_no"),
+    })
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -1233,6 +1465,8 @@ impl CredentialSource for DgcAccount {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // ⚠️ 必须显式引入 —— 充值三方法定义在 trait 上，`use super::*` 不会带进来。
+    use legion_core::domain::account::AccountSource;
     use std::sync::Mutex;
 
     /// **假 DGC** —— 记录收到的请求、按预设脚本回话。
@@ -2436,5 +2670,363 @@ mod tests {
         {
             // Windows 上 `mode` 无意义，跳过（见 `set_private_permissions` 注释）
         }
+    }
+
+    // ═══════════ 充值支付（#655）═══════════
+
+    /// 已登录、且 access_token 已刷好的账户。
+    ///
+    /// ## ⚠️ 为什么前两条必须是 token 响应
+    ///
+    /// `login()` **只落盘 `refresh_token`**，不写 access_token 缓存 ——
+    /// 这是刻意的（access 7200 秒就废，存它只有风险没有收益，见
+    /// `登录成功会落盘_refresh_并且不落盘_access`）。所以：
+    ///
+    /// ```text
+    /// 第 1 条 ← POST /v1/auth/login   （只取 refresh_token）
+    /// 第 2 条 ← POST /v1/auth/refresh （第一次 access_token() 必然刷）
+    /// 之后   ← `tail` 里的业务响应
+    /// ```
+    ///
+    /// 不预先调一次 `access_token()`，业务调用就会把「第 2 条」当成
+    /// 它自己期望的响应消费掉，报的错是「刷新响应里没有 access_token」——
+    /// 看起来像接口坏了，其实是脚本错位。
+    fn logged_in(tail: Vec<(u16, String)>) -> (DgcAccount, Arc<FakeDgc>, tempfile::TempDir) {
+        let mut script = vec![ok_token_body("at0", "rt0"), ok_token_body("at1", "rt1")];
+        script.extend(tail);
+        let (acc, fake, dir) = account(script);
+        acc.login("me@example.com", "123456").unwrap();
+        acc.access_token().expect("前提：token 要能刷出来");
+        (acc, fake, dir)
+    }
+
+    fn plans_body() -> (u16, String) {
+        (
+            200,
+            serde_json::json!([
+                {"code":"starter","name":"体验包","credits":500,"amount_cents":5000,
+                 "amount_yuan":"¥50","unit_price_yuan":"¥0.10"},
+                {"code":"standard","name":"标准包","credits":1000,"amount_cents":10000,
+                 "amount_yuan":"¥100","unit_price_yuan":"¥0.10"},
+                {"code":"pro","name":"专业包","credits":3000,"amount_cents":30000,
+                 "amount_yuan":"¥300","unit_price_yuan":"¥0.10"}
+            ])
+            .to_string(),
+        )
+    }
+
+    fn order_body(status: &str, with_pay_url: bool) -> (u16, String) {
+        let mut v = serde_json::json!({
+            "order_no": "PO20261118000001",
+            "status": status,
+            "credits": 1000,
+            "amount_cents": 10000,
+            "amount_yuan": "¥100",
+            "gateway": "fake",
+            "expires_at": "2026-11-18T16:00:00+08:00"
+        });
+        if with_pay_url {
+            v["pay_url"] = serde_json::json!("http://127.0.0.1:8100/pay?order=PO20261118000001");
+        }
+        (200, v.to_string())
+    }
+
+    /// ⭐ 档位列表**免鉴权** —— 请求里绝不能带 bearer（契约明确）。
+    #[test]
+    fn 档位接口不带_token_且能解析() {
+        let _g = serial();
+        let (acc, fake, _dir) = account(vec![plans_body()]);
+
+        let plans = acc.payment_plans().unwrap();
+        assert_eq!(plans.len(), 3);
+        assert_eq!(plans[0].code, "starter");
+        assert_eq!(plans[1].credits, 1000);
+        // ⚠️ 展示串原样透传，不重算
+        assert_eq!(plans[2].amount_yuan, "¥300");
+        assert_eq!(plans[0].unit_price_yuan, "¥0.10");
+
+        let seen = fake.seen();
+        assert_eq!(seen.len(), 1, "只该发一次请求");
+        assert!(
+            seen[0].bearer.is_none(),
+            "⚠️ 档位是免鉴权接口，带 token 反而不对（契约 §2.4）"
+        );
+        assert!(seen[0].path.ends_with("/v1/payment/plans"));
+    }
+
+    /// ⚠️ 4xx 正文必须**原样透传**，不能改写成概括（#640 的教训）。
+    #[test]
+    fn 档位_4xx_原话不许被吞() {
+        let _g = serial();
+        let (acc, _fake, _dir) = account(vec![(
+            400,
+            r#"{"detail":"不支持的客户端版本"}"#.to_string(),
+        )]);
+
+        let e = acc.payment_plans().unwrap_err();
+        match e {
+            PaymentError::Rejected { status, message } => {
+                assert_eq!(status, 400);
+                assert!(
+                    message.contains("不支持的客户端版本"),
+                    "⚠️ 服务端原话必须带出来，实际: {message}"
+                );
+            }
+            other => panic!("应该是 Rejected，实际 {other:?}"),
+        }
+    }
+
+    /// ⚠️ 5xx 与 4xx 要能分开 —— 上层靠状态码判能不能重试。
+    #[test]
+    fn 档位_5xx_与_4xx_状态码都保留() {
+        let _g = serial();
+        let (acc, _fake, _dir) = account(vec![(503, "upstream down".into())]);
+
+        match acc.payment_plans().unwrap_err() {
+            PaymentError::Rejected { status, .. } => assert_eq!(status, 503),
+            other => panic!("应该是 Rejected，实际 {other:?}"),
+        }
+    }
+
+    /// ⭐⭐ 下单请求体**只有 `plan_code`** —— 多一个字段都会被 400 拒
+    /// （契约 schema `extra="forbid"`）。
+    #[test]
+    fn 下单请求体只有_plan_code() {
+        let _g = serial();
+        let (acc, fake, _dir) = logged_in(vec![order_body("pending", true)]);
+
+        let order = acc.create_payment_order("standard").unwrap();
+        assert_eq!(order.status, OrderStatus::Pending);
+        assert_eq!(order.order_no, "PO20261118000001");
+        assert!(
+            order.pay_url.as_deref().unwrap().contains("/pay?order="),
+            "下单必须带回 pay_url，否则界面打不开收银页"
+        );
+
+        // 第 2 条是下单请求（第 1 条是 login）
+        let seen = fake.seen();
+        let req = seen.last().unwrap();
+        assert!(req.path.ends_with("/v1/payment/orders"));
+        assert!(req.bearer.is_some(), "下单要鉴权");
+
+        let body: serde_json::Value =
+            serde_json::from_str(req.body.as_deref().expect("下单必须有请求体")).unwrap();
+        let obj = body.as_object().unwrap();
+        assert_eq!(
+            obj.len(),
+            1,
+            "⚠️ 请求体只能有 plan_code 一个字段（schema extra=forbid），实际: {obj:?}"
+        );
+        assert_eq!(body["plan_code"], "standard");
+        assert!(
+            !body.to_string().contains("amount"),
+            "⚠️ 客户端绝不能传金额（契约 §三③）"
+        );
+    }
+
+    /// ⭐ **查单响应里有 `pay_url` 时必须读到** —— 不能丢掉服务端给的值。
+    ///
+    /// ## 这条测试防的是什么（我修过一个真错）
+    ///
+    /// 契约 2026-11-18（dgc `f35e41e`）改成：**pending 时查单也返回 `pay_url`**。
+    /// 理由是「可付款的链接只在能付款时存在」，同时客户端不用自己保管这个字段 ——
+    /// 那类「轮询整体覆盖 → 刷成 null → 按钮变哑且不报错」的 bug 从结构上消失。
+    ///
+    /// 我原来的实现是 `if with_pay_url { Some(...) } else { None }` ——
+    /// 查单时**无条件丢掉**。在旧契约下看不出问题（反正服务端不给），
+    /// 契约一变就成了「服务端给了、客户端不用」的静默丢数据。
+    #[test]
+    fn 查单响应里的_pay_url_要被读到() {
+        let _g = serial();
+        let (acc, _fake, _dir) = logged_in(vec![order_body("pending", true)]);
+
+        let order = acc.payment_order("PO20261118000001").unwrap();
+        assert_eq!(order.status, OrderStatus::Pending);
+        assert!(
+            order
+                .pay_url
+                .as_deref()
+                .unwrap_or("")
+                .contains("/pay?order="),
+            "⚠️ 查单响应里的 pay_url 被丢掉了 —— 界面上「重新打开支付页面」会变哑，实际: {:?}",
+            order.pay_url
+        );
+    }
+
+    /// 反向对照：查单响应**没** `pay_url` 时不算错（已付款/已过期的正常形状）。
+    ///
+    /// ⚠️ 没有这条，上面那条可能因为「查单一律报错」而通过 —— 那会让
+    /// 用户付完款之后查单直接报错，永远看不到「支付成功」。
+    #[test]
+    fn 查单缺_pay_url_不算错误() {
+        let _g = serial();
+        let (acc, _fake, _dir) = logged_in(vec![order_body("paid", false)]);
+
+        let order = acc.payment_order("PO20261118000001").unwrap();
+        assert_eq!(order.status, OrderStatus::Paid);
+        assert!(order.pay_url.is_none(), "已付款不该有付款链接");
+    }
+
+    /// ⚠️ 下单响应缺 `pay_url` 必须报错，不能返回一个没有收银页的订单。
+    #[test]
+    fn 下单缺_pay_url_是错误() {
+        let _g = serial();
+        // 故意不带 pay_url
+        let (acc, _fake, _dir) = logged_in(vec![order_body("pending", false)]);
+
+        match acc.create_payment_order("standard").unwrap_err() {
+            PaymentError::BadResponse { why } => {
+                assert!(why.contains("pay_url"), "实际: {why}")
+            }
+            other => panic!("应该报 BadResponse，实际 {other:?}"),
+        }
+    }
+
+    /// ⭐ 查单认不出的状态必须走 `Unknown` 且带回原始串 ——
+    /// 这是「不许 `_ => Pending`」在 ides 侧的落点。
+    #[test]
+    fn 查单未知状态带回原始串() {
+        let _g = serial();
+        let (acc, _fake, _dir) = logged_in(vec![order_body("held_by_risk", false)]);
+
+        let order = acc.payment_order("PO20261118000001").unwrap();
+        assert_eq!(
+            order.status,
+            OrderStatus::Unknown {
+                raw: "held_by_risk".into()
+            },
+            "⚠️ 未知状态绝不能兜底成 pending"
+        );
+        assert!(order.status.is_terminal(), "未知状态要停轮询");
+        // 查单响应没有 pay_url
+        assert!(order.pay_url.is_none());
+    }
+
+    /// ⚠️ 响应里没有 `status` ⇒ 报错，**不能默认成 pending**
+    /// （默认成 pending 会让界面等一个永远不来的结果）。
+    #[test]
+    fn 查单缺_status_是错误而非_pending() {
+        let _g = serial();
+        let (acc, _fake, _dir) = logged_in(vec![(
+            200,
+            serde_json::json!({"order_no": "PO1"}).to_string(),
+        )]);
+
+        match acc.payment_order("PO1").unwrap_err() {
+            PaymentError::BadResponse { why } => assert!(why.contains("status"), "实际: {why}"),
+            other => panic!("应该报 BadResponse，实际 {other:?}"),
+        }
+    }
+
+    /// ⭐⭐ **拿到 paid ⇒ 余额缓存必须作废**。
+    ///
+    /// 这是「付了钱余额不变」那个 bug 的结构性防线：不作废的话，
+    /// 前端拿到 paid 后再读余额会吃到 15 秒旧值。
+    ///
+    /// ## ⚠️ 判据是「数据源被调了几次」，不是「余额值变了」
+    ///
+    /// 假数据源恒定返回同一个数 ⇒ 值永远不变，比不出差别。
+    /// 唯一可观测的事实是**缓存有没有命中**：
+    ///
+    /// ```text
+    /// current() → fetch 次数 1（缓存填上）
+    /// current() → 仍 1（缓存命中，没问数据源）
+    /// payment_order(paid) → 必须 invalidate_cache()
+    /// current() → 2（缓存没了，重新问）← 断言这个
+    /// ```
+    ///
+    /// 这正是昨天 `non_200_html_keeps_original_status` 那条假绿的反面：
+    /// **测试绿了不等于测到了你以为的分支。**
+    #[test]
+    fn 查到_paid_会作废余额缓存() {
+        use legion_core::domain::account as core_account;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let _g = serial();
+        let (acc, _fake, _dir) = logged_in(vec![order_body("paid", false)]);
+
+        // 记账数据源：数一数被问了几次
+        struct Counting(AtomicUsize);
+        impl core_account::AccountSource for Counting {
+            fn fetch(&self) -> core_account::AccountInfo {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                let mut a = core_account::AccountInfo::signed_out();
+                a.signed_in = true;
+                a.balance = Some(7);
+                a
+            }
+        }
+
+        let src = std::sync::Arc::new(Counting(AtomicUsize::new(0)));
+        core_account::clear_source();
+        core_account::install_source(src.clone() as std::sync::Arc<dyn core_account::AccountSource>);
+
+        // ① 填缓存
+        assert_eq!(core_account::current().balance, Some(7));
+        assert_eq!(src.0.load(Ordering::SeqCst), 1, "前提：第一次读了数据源");
+
+        // ② 再读一次 —— 命中缓存，不该再问
+        assert_eq!(core_account::current().balance, Some(7));
+        assert_eq!(
+            src.0.load(Ordering::SeqCst),
+            1,
+            "前提：缓存命中时不该重复问数据源（否则这个测试验不出东西）"
+        );
+
+        // ③ 查单拿到 paid
+        let order = acc.payment_order("PO20261118000001").unwrap();
+        assert_eq!(order.status, OrderStatus::Paid);
+
+        // ④ ⭐ 关键断言：缓存必须已被作废 ⇒ 再读会重新问
+        assert_eq!(core_account::current().balance, Some(7));
+        assert_eq!(
+            src.0.load(Ordering::SeqCst),
+            2,
+            "⚠️ 查到 paid 却没作废余额缓存 —— 用户会看到「付了钱余额没变」，然后去重复付款"
+        );
+
+        core_account::clear_source();
+    }
+
+    /// 反向对照：**非 paid** 的状态**不该**作废缓存。
+    ///
+    /// 没有这条，上面那个测试可能因为「每次查单都无脑清缓存」而通过 ——
+    /// 那会让界面在轮询期间每 2 秒把余额缓存清一次，余额卡片狂闪。
+    #[test]
+    fn 查到_pending_不动余额缓存() {
+        use legion_core::domain::account as core_account;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let _g = serial();
+        let (acc, _fake, _dir) = logged_in(vec![order_body("pending", false)]);
+
+        struct Counting(AtomicUsize);
+        impl core_account::AccountSource for Counting {
+            fn fetch(&self) -> core_account::AccountInfo {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                let mut a = core_account::AccountInfo::signed_out();
+                a.signed_in = true;
+                a.balance = Some(7);
+                a
+            }
+        }
+
+        let src = std::sync::Arc::new(Counting(AtomicUsize::new(0)));
+        core_account::clear_source();
+        core_account::install_source(src.clone() as std::sync::Arc<dyn core_account::AccountSource>);
+        assert_eq!(core_account::current().balance, Some(7));
+        assert_eq!(src.0.load(Ordering::SeqCst), 1);
+
+        let order = acc.payment_order("PO20261118000001").unwrap();
+        assert_eq!(order.status, OrderStatus::Pending);
+
+        assert_eq!(core_account::current().balance, Some(7));
+        assert_eq!(
+            src.0.load(Ordering::SeqCst),
+            1,
+            "⚠️ pending 不该作废余额缓存 —— 轮询期间每 2 秒清一次会让余额卡片狂闪"
+        );
+
+        core_account::clear_source();
     }
 }

@@ -1,0 +1,272 @@
+/**
+ * 充值支付的**纯逻辑**（#655）—— 零 IPC、零 DOM，可单测。
+ *
+ * ## 为什么单独一个文件（不是塞进 `model.ts`）
+ *
+ * `model.ts` 是「账户信息怎么显示」（余额、额度、401 归因）。
+ * 这里是「买积分这条流程怎么走」——两个不同的域，混在一起会长成屎山。
+ *
+ * 按 AGENTS.md 的判据：**业务规则放进纯函数**，`store` 只持有状态 + 调 IPC。
+ * 这份文件的每个导出都该能被 `vitest` 直接调用，不需要起 Tauri。
+ *
+ * ## 形状跟着 Rust 走
+ *
+ * `legion_core::domain::account::{PaymentPlan, PaymentOrder, OrderStatus, PaymentError}`
+ * （`#[serde(rename_all = "camelCase")]` + 枚举 `tag = "kind"`）。
+ *
+ * ⚠️ 改这里必须同步改那边。TypeScript 的穷尽检查**拦不住**跨语言漂移，
+ * 唯一的防线是 Rust 侧那条 `过桥字段是_camelCase` 测试。
+ */
+
+// ═══════════════════════ 类型（跟 Rust 一一对应）═══════════════════════
+
+/** 一个积分档位（`GET /v1/payment/plans` 的一项）。 */
+export type PaymentPlan = {
+  code: string;
+  name: string;
+  credits: number;
+  amountCents: number;
+  /** 展示串，如 `¥100` —— **直接用，不要重算**。 */
+  amountYuan: string;
+  /** 展示串，如 `¥0.10` —— **直接用，不要重算**。 */
+  unitPriceYuan: string;
+};
+
+/**
+ * 订单状态。
+ *
+ * ⚠️ `kind` 是**白名单**，认不出的走 `unknown` 且带回原始串。
+ * 绝不要写 `kind ?? "pending"` 之类的兜底 —— 那会让一个未知状态
+ * 永远停在「等待支付」，用户付了钱看着转圈到过期。
+ */
+export type OrderStatus =
+  | { kind: "pending" }
+  | { kind: "paid" }
+  | { kind: "expired" }
+  | { kind: "refunded" }
+  | { kind: "unknown"; raw: string };
+
+/** 一张充值订单。 */
+export type PaymentOrder = {
+  orderNo: string;
+  status: OrderStatus;
+  credits: number;
+  amountCents: number;
+  amountYuan: string;
+  /** 收银页地址 —— **只有下单响应里有**，查单时是 `null`。 */
+  payUrl: string | null;
+  /** ISO 8601，前端自己算倒计时。 */
+  expiresAt: string | null;
+  paidAt: string | null;
+  tradeNo: string | null;
+};
+
+/** 充值失败。`kind` 决定界面说什么（**5xx 可重试，4xx 多半不行**）。 */
+export type PaymentError =
+  | { kind: "unsupported" }
+  | { kind: "not_logged_in" }
+  | { kind: "net"; why: string }
+  | { kind: "rejected"; status: number; message: string }
+  | { kind: "bad_response"; why: string };
+
+// ═══════════════════════ 解析 Rust 的错误串 ═══════════════════════
+
+/**
+ * 从 IPC 抛出的**字符串**里解析出 `PaymentError`。
+ *
+ * ## 为什么错误是「JSON 串」而不是对象
+ *
+ * Tauri 的 `Result<_, String>` 只能带字符串过桥（`Err` 部分的类型必须可序列化
+ * 成字符串给前端 `catch`）。所以 Rust 侧把它 `serde_json::to_string` 了。
+ *
+ * ⚠️ **解析失败必须有兜底** —— 不能因为错误格式不对就再抛一个异常，
+ * 那会把「下单失败」变成「界面崩了」。
+ */
+export function parsePaymentError(raw: unknown): PaymentError {
+  // 已经是对象（某些路径可能直接给对象）
+  if (raw && typeof raw === "object" && "kind" in raw) {
+    return raw as PaymentError;
+  }
+  if (typeof raw === "string") {
+    try {
+      const v = JSON.parse(raw);
+      if (v && typeof v === "object" && typeof v.kind === "string") {
+        return v as PaymentError;
+      }
+      // 能解析但不是我们认得的形状 ⇒ 当服务端原话用
+      return { kind: "bad_response", why: raw };
+    } catch {
+      // 压根不是 JSON（比如 Tauri 自己的 "Command failed"）⇒ 原样留着
+      return { kind: "bad_response", why: raw };
+    }
+  }
+  // i18n-exempt: 诊断字段（进日志/折叠区），不是界面文案。界面按 `kind` 走 t() 的通用提示。
+  return { kind: "bad_response", why: String(raw ?? "未知错误") };
+}
+
+/** 这个错误**能不能重试**（界面据此决定给不给「重试」按钮）。 */
+export function isRetryable(e: PaymentError): boolean {
+  switch (e.kind) {
+    case "net":
+      return true;
+    case "rejected":
+      // ⚠️ 5xx 是服务端暂时不行 ⇒ 等一下能好；4xx 是请求本身不对 ⇒ 重试多少次都一样。
+      return e.status >= 500;
+    case "not_logged_in":
+      // 重试没用，得去登录
+      return false;
+    case "unsupported":
+      // 环境不支持，重试也没用
+      return false;
+    case "bad_response":
+      // 多半是接口变了，重试无用；但网络中间层也可能给坏响应 —— 给个机会
+      return true;
+  }
+}
+
+/**
+ * 这个错误**用户该做什么**。
+ *
+ * ⚠️ 花钱的界面报错，**必须回答「我是不是已经被扣钱了」** ——
+ * 不说清楚，用户会去查账单、甚至找客服。
+ */
+export type PayErrorAction = "retry" | "relogin" | "giveUp";
+
+export function payErrorAction(e: PaymentError): PayErrorAction {
+  switch (e.kind) {
+    case "not_logged_in":
+      return "relogin";
+    case "unsupported":
+      return "giveUp";
+    case "net":
+    case "bad_response":
+      return "retry";
+    case "rejected":
+      return e.status >= 500 ? "retry" : "giveUp";
+  }
+}
+
+// ═══════════════════════ 档位展示 ═══════════════════════
+
+/**
+ * ⭐ **全档单价相同时，一句总说明；不同时返回 `null`**。
+ *
+ * ## 为什么需要这个判断（不是偷懒）
+ *
+ * 现在的三个档位单价**完全相同**（`¥50/500 = ¥100/1000 = ¥300/3000 = ¥0.10`）。
+ * 在每张卡下面写三遍一模一样的小字，不帮助决策，只让人怀疑自己看错了。
+ *
+ * ⇒ 同价时用一句总说明代替三份重复；一旦 dgc 上了梯度折扣（买多有优惠），
+ * 自动改回**逐档显示各自单价**。
+ *
+ * ## ⚠️ 判据是「单价串是否全等」，不是「档位数」
+ *
+ * 比对的是**服务端给的展示串**（`unitPriceYuan`），不是自己算出来的数。
+ * 前端不算钱（契约 §三③）—— 这里只做「是不是同一个字符串」的比较。
+ *
+ * @returns 全档同价时的说明文案；有差异时 `null`（调用方改为逐档显示）。
+ */
+export function samePriceUnit(plans: PaymentPlan[]): { unit: string } | null {
+  // 0 或 1 个档位谈不上「相同」—— 让调用方照常逐档显示（虽然也只有一档）
+  if (plans.length < 2) return null;
+
+  const first = plans[0].unitPriceYuan;
+  if (!first) return null;
+  if (!plans.every((p) => p.unitPriceYuan === first)) return null;
+
+  // ⚠️ **只返回数据，返回文案** —— 文案是 `i18n` 的事（`t().topup.samePrice`）。
+  //    纯逻辑文件里出现界面文案 = 加一门语言要改这里，且 `check:i18n` 会红。
+  return { unit: first };
+}
+
+/** 千分位（`1000` → `1,000`）。积分是给人看的数，别让人数零。 */
+export function formatCredits(n: number): string {
+  return n.toLocaleString("zh-CN");
+}
+
+// ═══════════════════════ 轮询节奏 ═══════════════════════
+
+/**
+ * ⭐ **下一次轮询该等多久**。
+ *
+ * ## 为什么不照抄 issue 里的「2 秒一次，上限 5 分钟」
+ *
+ * 订单实际 **30 分钟**才过期（`expires_at`）。5 分钟就停止轮询等于
+ * 「**明明还能付，界面先放弃**」—— 用户在第 6 分钟付完款，回来看到的是
+ * 「查不到支付结果」，而他真的付了。
+ *
+ * ## 现在的节奏（退避）
+ *
+ * | 已过去 | 间隔 |
+ * |---|---|
+ * | < 1 分钟 | 2 秒（刚付完，最重要） |
+ * | ≥ 1 分钟 | 10 秒（还在付，别打太勤） |
+ *
+ * 总计约 `30 + 174 = 204` 次请求，而不是 30 分钟 ÷ 2 秒 = 900 次。
+ * 既覆盖完整有效期，又少八成流量。
+ *
+ * @param elapsedMs 从下单起过了多久
+ */
+export function pollDelayMs(elapsedMs: number): number {
+  const FIRST_MINUTE = 60_000;
+  return elapsedMs < FIRST_MINUTE ? 2_000 : 10_000;
+}
+
+/**
+ * **还要不要继续轮询**。
+ *
+ * ## ⚠️ 三条停止条件（少一条都会坏事）
+ *
+ * 1. **状态是终态**（`paid` / `expired` / `refunded` / `unknown`）
+ *    —— 尤其 `unknown`：认不出的状态可能是终态，一直转圈是最坏的假象。
+ * 2. **过期时间到了** —— 订单都过期了，再查也不会变 paid。
+ * 3. **没有过期时间**（`expiresAt` 为 null）—— 拿不到上限就没法保证会停，
+ *    宁可停在保守的默认值上，也不要无限轮询。
+ *
+ * @param elapsedMs 从下单起过了多久
+ * @param expiresAt 订单过期时间（ISO 8601，可能为 null）
+ * @param now 当前时间戳（传进来便于单测）
+ */
+export function shouldKeepPolling(
+  elapsedMs: number,
+  expiresAt: string | null,
+  now: number,
+): boolean {
+  // 拿不到过期时间 ⇒ 用一个保守上限（30 分钟），绝不无限
+  const FALLBACK_LIMIT_MS = 30 * 60_000;
+
+  if (expiresAt) {
+    const end = Date.parse(expiresAt);
+    // ⚠️ 解析失败（格式不认识）时不能当成「已过期」—— 那会让刚下的单立刻停轮询。
+    //    退回保守上限。
+    if (Number.isFinite(end)) {
+      return now < end;
+    }
+  }
+  return elapsedMs < FALLBACK_LIMIT_MS;
+}
+
+/**
+ * 距离过期还有多久（毫秒）。`null` = 不知道 / 已过期。
+ *
+ * ⚠️ 用于界面上那个「28 分 12 秒后过期」。**别显示负数**。
+ */
+export function remainingMs(expiresAt: string | null, now: number): number | null {
+  if (!expiresAt) return null;
+  const end = Date.parse(expiresAt);
+  if (!Number.isFinite(end)) return null;
+  const left = end - now;
+  return left > 0 ? left : null;
+}
+
+/**
+ * 倒计时拆成「分 / 秒」两个数。
+ *
+ * ⚠️ **不在这里拼成 `"28 分 12 秒"`** —— 那是界面文案，归 `i18n` 管
+ * （`t().topup.remaining(m, s)`）。纯逻辑只给数据。
+ */
+export function remainingParts(ms: number | null): { minutes: number; seconds: number } | null {
+  if (ms === null || ms <= 0) return null;
+  const total = Math.floor(ms / 1000);
+  return { minutes: Math.floor(total / 60), seconds: total % 60 };
+}
