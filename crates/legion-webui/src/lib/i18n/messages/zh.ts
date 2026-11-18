@@ -921,6 +921,9 @@ export const zh = {
     figureExpandHint: "点击展开",
     figureFullScreen: "全屏",
     figureClose: "关闭",
+    /** #677：全屏浮层里的「存为 PNG」按钮 */
+    figureSavePng: "存为图片",
+    figureSavePngFailed: "保存图片失败",
     figureFailRender: "⚠ 图渲染失败，下面是原始内容",
     figureFailLoad: "⚠ 图库加载失败，下面是原始内容",
     figureFailTimeout: "⚠ 图库加载超时，下面是原始内容",

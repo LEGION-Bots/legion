@@ -72,7 +72,21 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # 平台内核 —— 壳依赖它（反过来不行）。它**不依赖 tauri**，能单跑。
 legion-core = { path = "../../legion-core" }
-# ⭐ agent 适配器（2026-10-24 接上）—— 壳也依赖它，但**只用来装配**。
+# ⭐ **base64**：`save_bytes_as` 要解前端传过来的图片数据（#677）。
+#
+# ## 为什么不直接给 `Vec<u8>` 参数
+#
+# Tauri 的普通 command 参数走 JSON —— 一个 40KB 的 PNG 会变成
+# `[137,80,78,71,...]` 四万个数字，序列化/反序列化都比 base64 贵得多
+# （base64 只膨胀 33%，而且是一个连续字符串）。
+#
+# ## 为什么不走 `Request` 的 raw body
+#
+# 那要绕开现有的 `IpcAdapter.call(name, args)` 抽象层（见 `lib/ipc/`），
+# 为一条命令单开一个通道。**一个导出功能不值得动那层。**
+#
+# 版本跟着 legion-core 的（0.21），免得同一棵树里两个 base64 版本各编一遍。
+base64 = "0.21"# ⭐ agent 适配器（2026-10-24 接上）—— 壳也依赖它，但**只用来装配**。
 #
 # ⚠️ 判据（AGENTS.md §3「壳归壳」）：壳里**不许写业务逻辑 / 进程启动 / 路径解析 / 后台线程**。
 # 所以这里出现的每一行都该是「翻译」：create 时把 IPC 出口包装成一个 AgentEventSink，

@@ -924,6 +924,26 @@ export const mockHandlers: MockHandlers = {
     return null;
   },
 
+  /**
+   * 字节流另存为（#677）—— 快通道同样**不冒充**：返回 `null`（= 用户取消）。
+   *
+   * ⚠️ 但这里**多验一步**：真实现要求 `dataBase64` 是合法 base64，
+   * 快通道也照着判一下 —— 这样“前端忘了切 `data:image/png;base64,` 前缀”
+   * 这类错在浏览器里就能被看见（前缀里的 `:` `;` `,` 会让 `atob` 直接抛）。
+   * 不验的话，这个 bug 只会在真机点保存那一刻才暴露。
+   */
+  saveBytesAs: async ({ dataBase64, fileName }) => {
+    await maybeDelay();
+    if (!dataBase64) throw new Error("mock: dataBase64 是空的");
+    try {
+      atob(dataBase64.slice(0, 64)); // 只验前 64 个字符，足够看出前缀是否残留
+    } catch {
+      throw new Error("mock: dataBase64 不是合法 base64（是不是没切掉 `data:image/png;base64,` 前缀？）");
+    }
+    console.info("[mock] saveBytesAs（快通道无系统保存框，未真实写入）:", `${dataBase64.length} 字符 →`, fileName);
+    return null;
+  },
+
   // ⚠️ **浏览器窗口在 mock 里开不出来**（浏览器环境没有子进程）。
   //    这里只回一个形状正确的假结果，让 UI 逻辑能走通；
   //    "真能拉起 Edge"只能慢通道验（`cargo run --example browser` 也行）。
