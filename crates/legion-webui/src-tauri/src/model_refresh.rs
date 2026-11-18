@@ -254,9 +254,32 @@ pub fn refresh(data_root: &Path) -> Result<Option<AvailableModels>, String> {
     }
 
     // ── 填默认模型 ──
-    if let Some(def) = avail.default_model() {
+    //
+    // ⭐⭐ **没有 `default_model` 就顺位取清单第一个**（煊 2026-11-18 拍，#649）
+    //
+    // # 为什么这不是「兜底」
+    //
+    // 以前的注释写的是「**不能自己挑一个** —— 那就又变回我们替用户决定用哪个模型了」。
+    // 那个担心**在当时是对的** —— 当时没有地方把「选定的默认」落盘，所以「挑一个」
+    // 只是内存里的一时之计，下个进程就没了，各处的判断会漂。
+    //
+    // 现在不一样了：**登录那一刻一次性定下来，并且当场写进路由表 + 缓存**。
+    // 用户看得见（选择器里打钩）、改得动（`set_agent_model` 覆盖）。
+    // 这叫「显式决定」，不是「静默兜底」—— 区别就在**它有没有落成事实**。
+    //
+    // # 为什么不直接失败
+    //
+    // 契约（#612）说「除非 `empty`，否则 `default_model` 永不为空」，但那是**我们这边
+    // 对服务端的期待**，不是保证。真不给的时候，把用户挡在登录门外（#649 的硬失败）
+    // 是惩罚错了人 —— 他并不能修服务端。
+    //
+    // ⇒ 退一步：用清单第一个，**并且大声说出来是顺位取的**。
+    //   真要查这个问题，日志里一眼能看到。
+    let picked = pick_default_model(avail);
+
+    if let Some(def) = picked {
         let filled = legion_core::local_server::global()
-            .map(|srv| srv.set_default_model(def))
+            .map(|srv| srv.set_default_model(def.as_str()))
             .unwrap_or(false);
         if filled {
             eprintln!(
@@ -267,17 +290,6 @@ pub fn refresh(data_root: &Path) -> Result<Option<AvailableModels>, String> {
             // 没起 router —— 不是错，说一句就行。
             eprintln!("[models] 拉到了默认模型 {def:?}，但没起 router ⇒ 不填（viewer / 测试）");
         }
-    } else if !avail.empty && !avail.models.is_empty() {
-        // ⚠️ 契约被违反（#612 保证「永不为空（除非 empty）」）。
-        //
-        // **不能自己挑一个** —— 那就又变回「我们替用户决定用哪个模型」了，
-        // 只是把写死的位置从源码挪到了运行时。吭声，让人去修服务端。
-        eprintln!(
-            "[models] ⚠️⚠️ available-models 给了 {} 个模型，但**没有 `default_model`** —— \
-             契约不匹配（#612 说除非 empty 否则永不为空）。\n\
-             [models]    不会自己挑一个，默认模型保持「未知」。",
-            avail.models.len()
-        );
     } else if avail.empty {
         // 这是正常状态（还没配货），不是故障 —— 别用 ⚠️ 吓人。
         eprintln!("[models] dgc 说一个在售模型都没有（empty: true）—— 还没配货，不是故障");
@@ -286,11 +298,123 @@ pub fn refresh(data_root: &Path) -> Result<Option<AvailableModels>, String> {
     Ok(got)
 }
 
+/// ⭐⭐ **从清单里定一个默认模型** —— 服务端给了就用它的，没给就顺位取第一个。
+///
+/// # 为什么抽成纯函数
+///
+/// 它是「登录那一刻一次性决定」的**全部逻辑**（#649），而 `refresh()` 要打网络、
+/// 测不动。抽出来之后可以穷举边界：给了 / 没给 / `empty` / 空清单。
+///
+/// # 判据（按顺序）
+///
+/// | 情况 | 结果 |
+/// |---|---|
+/// | 服务端给了 `default_model` | 用它，**不吭声**（这是正常情况） |
+/// | 服务端没给，清单非空 | **顺位取第一个**，并且**大声说出来**（契约被违反，服务端该修）|
+/// | `empty: true` | `None` —— 还没配货，不是该我们挑的时候 |
+/// | 清单空且不 `empty` | `None` —— 数据自相矛盾，不编 |
+///
+/// ⚠️ 最后两种都是 `None`，但**含义不同**：前者是正常状态，后者是异常。
+/// 调用方（`refresh`）靠 `avail.empty` 分流日志，不靠这个返回值区分。
+///
+/// ⚠️ 取的是 `m.model`（**模型 id**，直接发给网关的那个），不是 `m.display` ——
+/// 拿显示名发请求会 400（实测：`deepseek-v4.1-flash` 就是 400）。
+pub fn pick_default_model(avail: &legion_core::model_catalog::AvailableModels) -> Option<String> {
+    if let Some(def) = avail.default_model() {
+        return Some(def.to_string());
+    }
+    // `empty: true` ⇒ 一个都没有，那是「还没配货」，不是该我们挑的时候
+    if avail.empty {
+        return None;
+    }
+    avail.models.first().map(|m| {
+        eprintln!(
+            "[models] ⚠️ available-models 没给 `default_model`（契约应该是永不为空）—— \
+             顺位取清单第一个 {:?}。这条日志在的话，说明服务端该修一下。",
+            m.model
+        );
+        m.model.clone()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use legion_ides::dgc_account::DgcAccount;
     use std::sync::Arc;
+
+    // ── ⭐⭐ 默认模型怎么定（#649）────────────────────────
+
+    /// 造清单：`(model, display)` + 默认模型 + empty。
+    fn avail(models: &[&str], default: Option<&str>, empty: bool) -> AvailableModels {
+        AvailableModels {
+            models: models
+                .iter()
+                .map(|m| legion_core::model_catalog::AvailableModel {
+                    model: (*m).to_string(),
+                    display: None,
+                    context_window: 0,
+                    vision: None,
+                    channel: String::new(),
+                    group: String::new(),
+                    is_default: false,
+                })
+                .collect(),
+            default_model: default.map(str::to_string),
+            empty,
+            revision: String::new(),
+        }
+    }
+
+    #[test]
+    fn 服务端给了默认模型就用它的() {
+        let a = avail(&["m1", "m2"], Some("m2"), false);
+        assert_eq!(pick_default_model(&a).as_deref(), Some("m2"));
+    }
+
+    /// ⭐⭐ **#649 的核心判据**：没有 `default_model` ⇒ 顺位取第一个。
+    ///
+    /// 煊 2026-11-18：「如果没有，那么顺位取 model-list 第一个模型即可。」
+    ///
+    /// ⚠️ 取第一个而不是最后一个、也不是按字母排 —— **清单顺序是商品排序**，
+    /// 服务端怎么排就怎么用（这条判据 t3 在 #619 里也提过）。
+    #[test]
+    fn 没给默认模型就顺位取第一个() {
+        let a = avail(&["first", "second", "third"], None, false);
+        assert_eq!(
+            pick_default_model(&a).as_deref(),
+            Some("first"),
+            "必须取清单第一个 —— 不能自己排序、不能取最后一个"
+        );
+    }
+
+    /// `empty: true` ⇒ **不挑**。那是「还没配货」，不是「该我们决定」。
+    ///
+    /// ⚠️ 跟上面那条的区别是**这一条一个模型都没有**。合成一个 `Some("")`
+    /// 或者 panic 都是错的 —— 界面那边要能显示「暂无可选模型」。
+    #[test]
+    fn empty_清单不挑默认模型() {
+        let a = avail(&[], None, true);
+        assert_eq!(pick_default_model(&a), None);
+    }
+
+    /// 清单空且 `empty: false` —— **数据自相矛盾**，不编。
+    #[test]
+    fn 空清单且不_empty_也不编一个() {
+        let a = avail(&[], None, false);
+        assert_eq!(pick_default_model(&a), None, "没有模型就不该编出一个来");
+    }
+
+    /// ⚠️ 取的是**模型 id**（`model`），不是展示名（`display`）。
+    ///
+    /// 拿显示名发请求会 400 —— 实测 `deepseek-v4.1-flash` 就是 400（`model_catalog` 的注释里记着）。
+    /// 而 `display` 恰好跟 `model` 不一样的形状最容易漏。
+    #[test]
+    fn 顺位取的是模型_id_不是展示名() {
+        let mut a = avail(&["real-id"], None, false);
+        a.models[0].display = Some("好看的显示名".to_string());
+        assert_eq!(pick_default_model(&a).as_deref(), Some("real-id"));
+    }
 
     /// 一个**保证不存在**的 session 路径。
     ///

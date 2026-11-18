@@ -254,83 +254,145 @@ fn after_auth_state_changed() {
 /// **必然还没登录** ⇒ 启动那次拉不到。只在启动时刷 = #609 那个坑：
 /// 启动时判死、之后永不重建。
 ///
-/// ## ⚠️ 为什么开线程而不是同步做
+/// ## ⚠️⚠️ 为什么**不再**开线程（#649）
 ///
-/// 要打网络。同步做的话，用户点「登录」之后要**多等**一个网络往返
-/// （离线时最坏等满超时）—— 而登录本身已经 2-5 秒了。
-/// 界面该在登录成功那一刻就切过去。
-fn refresh_models_after_auth(app: Option<tauri::AppHandle>, signed_in: bool) {
-    std::thread::spawn(move || {
-        let data_root = legion_core::Roots::detect().data().to_path_buf();
+/// 煊 2026-11-18 拍了一条更强的判据：
+///
+/// > 「我们要登录成功才会进入主界面创建 agent。这个『登录成功』其实包含了一整个
+/// >  dgc 数据流程 —— 登录、拿凭据、拉 available-models 等一系列。等这些数据都
+/// >  齐全没有失败，那么就进入主页。」
+/// >
+/// > 「**我们不要再做这种在运行的过程中兜底和处理的设计了**……太麻烦了。
+/// >  直接登录的时候就硬卡，保证那一次一定要过门。」
+///
+/// 以前这里是 `std::thread::spawn(...)`，理由是「不该让用户多等一个网络往返」。
+/// 那个理由**当时**是对的，但它换来一条竞态窗口：
+///
+/// ```text
+/// login() 写 session.toml → 回 ok → 前端 signedIn=true → 切主界面
+///                                     ↑ 此刻 available-models 可能还在路上
+/// ```
+///
+/// ⇒ 用户进得去主页，但 `create_agent` 那一刻**没有默认模型可给**，
+///   只能写 `model: None`，再靠 router 的 `RouteSource::Default` 在运行期兜底 ——
+///   而那正是 #648 要拆掉的东西。
+///
+/// ⇒ 现在**刻意慢一点**：多等一个网络往返，换「进主页时数据一定齐」。
+///   那个「等」用户看得懂（登录转圈）；「进去了但发不出消息」他看不懂。
+///
+/// ## 为什么拆成两个函数（以前是一个 + 一个 `signed_in: bool`）
+///
+/// | 函数 | 时机 | 失败怎么办 |
+/// |---|---|---|
+/// | [`prime_after_login`] | 登录成功 | ⭐ **返错 ⇒ 登录命令返 false + 作废 session** |
+/// | [`clear_after_logout`] | 登出 | 只记日志（纯本地操作，几乎不会失败）|
+///
+/// 用布尔参数区分两条路径是个反面教材：它们的**错误语义相反**
+/// （一个必须阻断登录、一个不该阻断登出），塞进同一个返回值里，
+/// 必然有一边要妥协 —— 而妥协的通常是「该阻断」的那边。
+///
+/// ⭐⭐ **登录成功后的 priming** —— 数据齐了才让用户进主页（#649）。
+///
+/// # 做什么（顺序不能换）
+///
+/// ```text
+/// ① 拿凭据并填进 router   ← 不填的话 /v1/* 全是 503
+/// ② 拉 available-models   ← 拉不到就没有默认模型
+/// ③ 填默认模型进路由表     ← 没有这一步，逻辑名查不到（#648 后就是直接报错）
+/// ④ 落盘缓存             ← 让「点开菜单」不用干等网络
+/// ```
+///
+/// ②③ 都在 [`crate::model_refresh::refresh`] 里面做，这里只负责判成败。
+///
+/// # ⚠️ 哪一步失败算「数据不齐」
+///
+/// ①② 失败**都算** —— 它们直接决定「进去之后能不能干活」。
+///
+/// **④ 失败不算**：清单已经在内存里了、默认模型也填好了。缓存是「下次启动少打
+/// 一次网络」的优化，它失败只丢**速度**，不丢正确性 —— 为它把用户挡在门外没道理。
+/// （同 `logging` 那条纪律：附带动作失败不该让主流程失败。）
+///
+/// # ⚠️ 两种「不是失败」的情况
+///
+/// - **没起 router**（viewer / 测试）：没有「发请求」这件事可做，不是数据不齐。
+/// - **dgc 说 `empty: true`**（还没配货）：数据流程**跑通了**，只是没货。
+///   把它当失败会让用户永远登不进去。界面那边已有「暂无可选模型」的灰字（t3 做的）。
+///
+/// 返回的 `Err` 文案会**直接上界面**，所以要说清是哪一步断的
+/// （用户据此判断「重试」还是「找我们」）。
+fn prime_after_login(app: Option<tauri::AppHandle>) -> Result<(), String> {
+    let data_root = legion_core::Roots::detect().data().to_path_buf();
 
-        // ── ① 凭据：登录后**填进 router**，登出后清掉 ──
-        //
-        // ⚠️⚠️ 这是 #622 里「倒反天罡」的那一半。
-        //
-        // router 是**启动时**建的，而 dgc 的凭据要**登录后**才拿得到。
-        // 首次安装的用户启动那一刻必然没登录 ⇒ 建出来是空表。
-        // 以前**没有任何人**在登录后往里填 ⇒ 现象是
-        // `[models] 拉到了默认模型 ...，但没起 router ⇒ 不填`。
-        //
-        // ⇒ 现在这里补上：登录 → 解析凭据 → 同步进表；登出 → 同步成空。
-        {
-            let sources = if signed_in {
-                crate::resolve_provider_sources(&data_root)
-            } else {
-                // ⚠️ 登出传空 —— 把 dgc 那条也清掉，**正是想要的**：
-                //    登出了就不该再拿 dgc 的 key 发请求。
-                Vec::new()
-            };
-            // 没起 server（viewer / 测试）⇒ 这件事不适用，不是错 ⇒ `if let` 就够
-            if let Some(srv) = legion_core::local_server::global() {
-                {
-                    let n = srv.sync_llm_providers(&sources);
-                    if signed_in {
-                        if n == 0 {
-                            // 登录了却一条都没填上 —— 这是**真问题**，必须吭声。
-                            // （正常情况至少该有 dgc 那条）
-                            eprintln!(
-                                "[llm-router] ⚠️⚠️ 登录成功了，但一条 provider 凭据都没拿到 \
-                                 ⇒ /v1/* 仍然是 503。要查 llm_credentials 那条链。"
-                            );
-                        } else {
-                            eprintln!("[llm-router] ⭐ 登录后填入了 {n} 个 provider 凭据");
-                        }
-                    } else {
-                        eprintln!("[llm-router] 登出 ⇒ 已清空 provider 凭据");
-                    }
-                }
+    // ── ① 凭据：登录后**填进 router** ──
+    //
+    // ⚠️⚠️ 这是 #622 里「倒反天罡」的那一半：router 是**启动时**建的，
+    //    而 dgc 的凭据要**登录后**才拿得到。首次安装的用户启动那一刻必然没登录
+    //    ⇒ 建出来是空表。以前没有任何人在登录后往里填 ⇒ 现象是
+    //    `[models] 拉到了默认模型 ...，但没起 router ⇒ 不填`。
+    let sources = crate::resolve_provider_sources(&data_root);
+    match legion_core::local_server::global() {
+        Some(srv) => {
+            let n = srv.sync_llm_providers(&sources);
+            if n == 0 {
+                // 登录成功了却一条凭据都没有 ⇒ 进去之后一条消息都发不出去。
+                // 这正是「硬卡」要拦的情况：让用户在登录页看到，而不是进去之后才撞 503。
+                return Err(
+                    "登录成功，但没拿到任何模型服务凭据 —— 云端暂时发不出请求，请重试".to_string(),
+                );
             }
+            eprintln!("[llm-router] ⭐ 登录后填入了 {n} 个 provider 凭据");
         }
+        // 没起 server（viewer / 测试）⇒ 这件事不适用，不是错
+        None => eprintln!("[llm-router] 没起 server ⇒ 跳过上游填充（viewer / 测试）"),
+    }
 
-        // ── ② 模型清单 ──
-        if !signed_in {
-            // 登出：清掉默认模型。**不发网络请求**（登出了也拉不到）。
-            if let Some(srv) = legion_core::local_server::global() {
-                if srv.clear_default_model() {
-                    eprintln!("[models] 登出 ⇒ 平台默认模型已清空");
-                }
-            }
-            // ⚠️ **落盘缓存也要删** —— 那份清单是「这个账户能买什么」，
-            //    登出之后它不再是事实。留着会让界面继续展示前一个账户的商品。
-            if let Err(e) = crate::model_refresh::clear_cached(&data_root) {
-                eprintln!("[models] ⚠️ 登出时删缓存失败：{e}");
-            }
-            // 通知界面清空（**登出也要通知** —— 不然菜单还挂着上一个账号的清单）
+    // ── ② 模型清单（内部顺带 ③ 填默认模型、④ 写缓存）──
+    match crate::model_refresh::refresh(&data_root) {
+        // `Ok(None)` = 读不到登录态。刚 `login()` 成功不该出现 —— 当数据不齐处理。
+        Ok(None) => Err("登录成功，但读不到本地登录态 —— 请重试".to_string()),
+        Ok(Some(_avail)) => {
+            // ⭐⭐ **登录后通知前端**（「登录就把选择器刷好」的关键一步）
+            //
+            // 不发这条事件的话：拉完了、缓存也有了，但界面一个字都不知道 ——
+            // 用户还得点开菜单再触发一次拉取。
             notify_models_changed(app.as_ref());
-            return;
+            Ok(())
         }
-        match crate::model_refresh::refresh(&data_root) {
-            // ⭐⭐ **登录后通知前端**（这才是「登录就把选择器刷好」的关键一步）
-            //
-            // 以前 `refresh()` 拉完就完了：路由表填好了、缓存也有了，
-            // **但界面一个字都不知道** —— 用户还得点开菜单、再触发一次拉取。
-            //
-            // 现在：拉到 → 写缓存 → **emit** → 前端 store 收到就重新读（读缓存，很快）。
-            Ok(_) => notify_models_changed(app.as_ref()),
-            Err(e) => eprintln!("[models] ⚠️ 登录后刷新商品清单失败：{e}"),
+        Err(e) => Err(format!("拉取模型清单失败：{e}")),
+    }
+}
+
+/// **登出后的清理** —— 纯本地动作，**不该阻断登出**。
+///
+/// # 为什么它跟 [`prime_after_login`] 的错误语义相反
+///
+/// 登录失败意味着「用户不能用」，必须拦；登出失败意味着「本地还剩一点东西」，
+/// 拦下来反而把用户锁死在已登录状态 —— 更糟。
+///
+/// ⚠️ 这里**不删 `session.toml`**：`DgcAccount::logout()` 已经按「服务端先作废、
+/// 成功才删本地」的顺序删过了。登出命令返回 `ok:false` 时 session 是**故意保留**的
+/// （见 `logout` 的注释：留一把「已知作废的钥匙」比留一把「不知道还活着的钥匙」安全）。
+fn clear_after_logout(app: Option<tauri::AppHandle>) {
+    let data_root = legion_core::Roots::detect().data().to_path_buf();
+
+    if let Some(srv) = legion_core::local_server::global() {
+        // ⚠️ 传空切片 —— 把 dgc 那条也清掉，**正是想要的**：
+        //    登出了就不该再拿 dgc 的 key 发请求。
+        let n = srv.sync_llm_providers(&[]);
+        eprintln!("[llm-router] 登出 ⇒ 已清空 provider 凭据（剩 {n} 条）");
+        if srv.clear_default_model() {
+            eprintln!("[models] 登出 ⇒ 平台默认模型已清空");
         }
-    });
+    }
+
+    // ⚠️ **落盘缓存也要删** —— 那份清单是「这个账户能买什么」，登出之后它不再是事实。
+    //    留着会让界面继续展示前一个账户的商品。
+    if let Err(e) = crate::model_refresh::clear_cached(&data_root) {
+        eprintln!("[models] ⚠️ 登出时删缓存失败：{e}");
+    }
+
+    // 通知界面清空（**登出也要通知** —— 不然菜单还挂着上一个账号的清单）
+    notify_models_changed(app.as_ref());
 }
 
 /// 模型清单这个域的名字（跟前端 `PlatformDomain` 里那一项**必须一致**）。
@@ -463,8 +525,28 @@ async fn auth_login_inner(
         match dgc.login(&identifier, &code) {
             Ok(()) => {
                 after_auth_state_changed();
-                refresh_models_after_auth(app, true);
-                ok()
+
+                // ⭐⭐ **登录门硬卡**（#649）—— 等整条数据链跑完才放行。
+                //
+                // 顺序不能反：先 `login()` 写 session（否则后面那些要凭据的
+                // 步骤根本跑不了），再 priming，**priming 失败就把 session 抹掉**。
+                //
+                // ⚠️⚠️ 只返 `ok:false` 而**不作废 session** 是不够的：
+                //    前端回登录页了，但 `session.toml` 还在 ⇒ 下次启动 `authState`
+                //    读到 signed_in=true ⇒ **直接绕过登录门进主页** ⇒ 这道门形同虚设。
+                match prime_after_login(app) {
+                    Ok(()) => ok(),
+                    Err(e) => {
+                        dgc.discard_session();
+                        // ⚠️ 用 `Network` 而不是 `Unknown`：这个场景压倒性地
+                        //   是「网络/服务端没给齐数据」，用户该做的动作是**重试**。
+                        //    文案里保留具体哪一步断了，方便报障时直接看。
+                        fail(
+                            AuthFailureReason::Network,
+                            format!("服务异常，无法登录：{e}。请重试。"),
+                        )
+                    }
+                }
             }
             // ⚠️ 这里的 401 是「验证码错」——上下文是唯一能分辨它的东西
             Err(e) => failure(Context::Login, e),
@@ -495,7 +577,7 @@ async fn auth_logout_inner(app: Option<tauri::AppHandle>) -> AuthResult {
         match dgc.logout() {
             Ok(()) => {
                 after_auth_state_changed();
-                refresh_models_after_auth(app, false);
+                clear_after_logout(app);
                 ok()
             }
             Err(e) => failure(Context::Logout, e),

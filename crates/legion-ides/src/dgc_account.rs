@@ -973,6 +973,45 @@ impl DgcAccount {
             Err(e) => Err(DgcError::Session(format!("删文件失败：{e}"))),
         }
     }
+
+    /// ⭐⭐ **本地作废登录态** —— 删 `session.toml`，**不调服务端 logout**。
+    ///
+    /// # 什么时候用它（#649 登录门硬卡）
+    ///
+    /// `login()` 成功**就已经把 session 写盘了**。之后的 priming（拿凭据 / 拉
+    /// `available-models`）如果失败，登录命令要返回 `ok:false` 让用户重试 ——
+    /// 但**光返回 false 不够**：
+    ///
+    /// ```text
+    /// priming 失败 → 返回 ok:false → 前端回登录页
+    /// 但 session.toml 还在
+    ///   ⇒ 下次启动 authState 读到 signed_in = true
+    ///   ⇒ 直接绕过登录门进主页
+    ///   ⇒ 这道门形同虚设
+    /// ```
+    ///
+    /// 所以要真的把那份 session 去掉，让重试是**一次干净的重来**。
+    ///
+    /// # ⚠️ 为什么不用 [`Self::logout`]
+    ///
+    /// `logout()` 要打 `POST /v1/auth/logout`。而调用本方法的场景**就是网络坏了**
+    /// （拉不到清单才走到这里）—— 再去打一次只是多等一个超时，然后失败，
+    /// 然后 session 还是没删掉。
+    ///
+    /// 服务端那把 refresh_token 会自然过期（7200 秒），留着它不再被使用即可。
+    /// 这是「留一把已知作废的钥匙」与「留一把不知道怎么样的钥匙」之间选前者（同 `logout` 的判据）。
+    ///
+    /// ⚠️ 返回值**故意是 `()` 不是 `Result`**：调用它的时候已经在错误处理路径上了，
+    /// 删不掉也只能记一笔（e.g. 文件被占用），**不能让它把真正的失败原因盖掉**。
+    pub fn discard_session(&self) {
+        match std::fs::remove_file(&self.session_path) {
+            Ok(()) => eprintln!("[auth] 本地 session 已作废（priming 失败，让重试是干净的）"),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                eprintln!("[auth] ⚠️ 作废本地 session 失败（{e}）—— 下次启动可能仍显示已登录")
+            }
+        }
+    }
 }
 
 /// 非 2xx 统一成错误，但把**服务端的话**带上。
@@ -1740,6 +1779,99 @@ mod tests {
         let acc = DgcAccount::with_transport("http://dgc.test", Arc::new(Boom), &path);
         assert!(acc.logout().is_err());
         assert!(path.exists(), "网络失败时不该删本地 session");
+    }
+
+    // ── ⭐⭐ 本地作废登录态（#649 登录门硬卡）──────────────
+
+    /// **网络已经坏了**也要能作废 —— 这正是它的使用场景。
+    ///
+    /// # 守的是什么
+    ///
+    /// #649 的登录门：`login()` 成功已经写了 session，之后的 priming
+    /// （拿凭据 / 拉 `available-models`）失败时要返 `ok:false` **并且把 session 抹掉**。
+    ///
+    /// 不抹掉的后果是一道**形同虚设的门**：
+    ///
+    /// ```text
+    /// 这次登录失败 → 前端回登录页
+    /// 但 session.toml 还在 ⇒ 下次启动 authState 读到 signed_in=true
+    ///   ⇒ 直接绕过登录门进主页，而且数据仍然不齐
+    /// ```
+    ///
+    /// # ⚠️⚠️ 为什么用「计数 + 失败」的 transport，而不是光用一个失败的
+    ///
+    /// **第一版我光用了 `Boom`（永远返错），负向验证没红** —— 因为有人把
+    /// `discard_session` 改成先 `let _ = self.logout()` 时，`logout` 返的错被
+    /// `let _` 吃掉了，`remove_file` 照样执行，断言全过。
+    ///
+    /// ⇒ **测「结果对」不够，得测「那件事有没有发生」**。这里加一个调用计数器：
+    /// 一旦有人往里塞网络请求，`calls == 0` 那条就红。
+    ///
+    /// 这不是洁癖 —— 走到这个函数时网络**已经坏了**，再打一次只是多等一个超时，
+    /// 然后失败，然后 session 还是没删掉。
+    #[test]
+    fn discard_session_网络坏着也能把本地作废且一次请求都不发() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(SESSION_FILE);
+        std::fs::write(
+            &path,
+            "refresh_token = \"r1\"\nidentifier = \"me@example.com\"\n",
+        )
+        .unwrap();
+
+        struct Boom {
+            calls: Arc<AtomicUsize>,
+        }
+        impl DgcTransport for Boom {
+            fn call(&self, _req: DgcRequest) -> DgcResult<DgcResponse> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                Err(DgcError::Net("断网".into()))
+            }
+        }
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let acc = DgcAccount::with_transport(
+            "http://dgc.test",
+            Arc::new(Boom {
+                calls: Arc::clone(&calls),
+            }),
+            &path,
+        );
+        assert!(acc.is_signed_in(), "前提：作废之前是登录着的");
+
+        acc.discard_session();
+
+        assert!(!path.exists(), "session 文件必须真被删掉");
+        assert!(!acc.is_signed_in(), "作废之后必须读成未登录");
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            0,
+            "⚠️ 不许发任何网络请求 —— 走到这里时网络已经坏了（改调 logout 就会红在这条）"
+        );
+    }
+
+    /// **幂等**：本来就没登录（或者删两次）时不许 panic / 报错。
+    ///
+    /// 为什么重要：它在**错误处理路径**上。那里最不能出的事就是
+    /// 「清理动作本身又炸了一次」，把真正的失败原因盖掉。
+    #[test]
+    fn discard_session_没有_session_也不报错() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(SESSION_FILE);
+        assert!(!path.exists());
+
+        let fake = FakeDgc::new(vec![]);
+        let acc = DgcAccount::with_transport(
+            "http://dgc.test",
+            Arc::clone(&fake) as Arc<dyn DgcTransport>,
+            &path,
+        );
+
+        acc.discard_session(); // 不该 panic
+        acc.discard_session(); // 再来一次也不该 panic
+        assert!(!path.exists());
     }
 
     // ── 传输层 ─────────────────────────────────────────────
