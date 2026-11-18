@@ -825,11 +825,22 @@ fn unknown_provider_fails_loudly_instead_of_silently_using_default() {
     let code = match res {
         Ok(r) => r.status().as_u16(),
         Err(ureq::Error::StatusCode(c)) => c,
-        Err(e) => panic!("预期 502，实际是别的错误：{e}"),
+        Err(e) => panic!("预期一个错误状态码，实际是别的错误：{e}"),
     };
+    // ⚠️⚠️ **400 而不是 502**（#646）。
+    //
+    // 这条以前断 502。而 502 是 **5xx ⇒ 上层会重试** ⇒ 一次确定性失败
+    // 被拖成一串（真机日志：01:15:03 → :04 → :08 → :13 指数退避）。
+    //
+    // 现在断两件事：**是 4xx**（不会被重试）且**不是 2xx 也不是 5xx**。
+    assert!(
+        (400..500).contains(&code),
+        "provider 不存在是**确定性失败**，必须是 4xx（现在 {code}）—— \
+         5xx 会被上层当成可重试，把一次报错拖成一串"
+    );
     assert_eq!(
-        code, 502,
-        "provider 不存在时必须是 502（响亮地失败），不能回落默认上游"
+        code, 400,
+        "具体用 400：请求本身没毛病，是它要的 provider 不存在"
     );
 
     // ⭐ 最关键的一句：**上游一个请求都不该收到**

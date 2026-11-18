@@ -356,6 +356,18 @@ fn byok_choices(data_root: &std::path::Path) -> ModelChoices {
     let models: Vec<ModelOption> = cat
         .models
         .iter()
+        // ⚠️⚠️ **排除平台自营 provider**（#646）。
+        //
+        // `models-cache.json` 是 `fetch_all` 拉的，而 `fetch_all` 的 sources
+        // 现在**含 dgc**（#646 把 dgc 变成恒在了）。而 dgc 的商品清单走的是
+        // `available-models`（`dgc_choices`），不走 `/v1/models`。
+        //
+        // 不过滤的后果：同一批模型**在两半段各出现一次**（provider 都是 dgc），
+        // 菜单里全是双胞胎 —— 而且“byok”那个标签会变成假的。
+        //
+        // 判据：`byok_choices` 的取义是「**用户自己配的** provider」。
+        // 平台自营那条不属于它，它有自己的出处。
+        .filter(|m| m.provider_id != legion_core::providers::DGC_PROVIDER_ID)
         .map(|m| ModelOption {
             model: m.model_id.clone(),
             display: m.label().to_string(),
@@ -375,9 +387,13 @@ fn byok_choices(data_root: &std::path::Path) -> ModelChoices {
         .unwrap_or(true);
 
     ModelChoices {
+        // ⚠️ `empty` = 「**一个可选的都没有**」—— 过滤之后才算，
+        //    不能拿过滤前的缓存非空当成非空（#646）。
+        //    否则的后果：dgc 没登录 + 缓存里只剩 dgc 的模型（被过滤掉）
+        //    ⇒ `empty` 报 false ⇒ 界面显示一个空白清单而不是「暂无模型」。
+        empty: models.is_empty(),
         models,
         default_model: None,
-        empty: false,
         unavailable_reason: None,
         cached_at: cat.fetched_at,
         stale,
@@ -884,6 +900,57 @@ mod tests {
         assert_eq!(byok.models[0].context, 0, "0 = 未知");
         assert_eq!(byok.models[0].vision, None, "None = 不知道，不是 false");
         assert!(!byok.models[0].is_default, "byok 不该自封默认");
+    }
+
+    // ── ⚠️⚠️ 两半段不能重叠（#646）──────────────────────────
+
+    /// `byok_choices` 的取义是「**用户自己配的** provider」。
+    ///
+    /// # 为什么这条现在必须有
+    ///
+    /// `models-cache.json` 是 `fetch_all` 拉的，而 `fetch_all` 的 sources
+    /// 在 #646 之后**含 dgc**（dgc 变成恒在了）。而 dgc 的商品清单走的是
+    /// `available-models`（`dgc_choices`），不走 `/v1/models`。
+    ///
+    /// 不过滤的后果：同一个 `dgc/deepseek-flash` **在两半段各出现一次** ——
+    /// 菜单里全是双胞胎，而且「自定义 provider」这个标签会变成假的。
+    #[test]
+    fn byok_那半段不列平台自营的模型() {
+        let root = tmp_root("nodgc");
+        // 模拟：fetch_all 同时拉了 dgc 和 magpie
+        seed_cache(
+            &root,
+            &[
+                ("dgc", "deepseek-flash"),
+                ("dgc", "deepseek-v4-pro"),
+                ("magpie", "auto/deepseek-flash"),
+            ],
+        );
+        let byok = byok_choices(&root);
+
+        let ids: Vec<(&str, &str)> = byok
+            .models
+            .iter()
+            .map(|m| (m.provider.as_str(), m.model.as_str()))
+            .collect();
+        assert_eq!(
+            ids,
+            vec![("magpie", "auto/deepseek-flash")],
+            "平台自营那条只能从 dgc_choices 出，不能跑到 byok 这半段来"
+        );
+    }
+
+    /// 对照组：**只剩 dgc 时，byok 那半段是空的**（不是报错）。
+    #[test]
+    fn 缓存里只有_dgc_时_byok_半段为空且不报错() {
+        let root = tmp_root("onlydgc");
+        seed_cache(&root, &[("dgc", "deepseek-flash")]);
+        let byok = byok_choices(&root);
+        assert!(byok.models.is_empty());
+        assert!(
+            byok.unavailable_reason.is_none(),
+            "用户没配 byok provider 是常态，不该因为“过滤后为空”而报错"
+        );
     }
 
     /// effort 的词表要跟前端对得上（前端只能传这五个 + null）。
