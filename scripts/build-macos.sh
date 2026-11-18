@@ -7,16 +7,18 @@
 #   ./scripts/build-macos.sh --debug            # debug（dogfood / 临时验证，快）
 #   ./scripts/build-macos.sh --skip-frontend    # 复用已有 dist，不重跑前端构建
 #
-# ⭐ **两种包的区别**（#487，2026-11-16）：
+# ⭐ **两种包的区别**（#487，2026-11-18 修订）：
 #
 # | | release | `--debug` |
 # |---|---|---|
 # | 给谁 | **用户** | **你自己 dogfood** |
-# | BYOK（自定义 provider） | ❌ 关 | ✅ **开** |
+# | BYOK（自定义 provider） | ✅ **开** | ✅ **开** |
+# | 优化 | release（lto / codegen-units=1） | 不优化，编得快 |
 # | `DGC_BASE_URL` | ✅ **必须**（没设直接退出） | 可选（不设 ⇒ 只能用 custom provider）|
 #
-# ⇒ 想打「带 byok 的 dev build」：`./scripts/build-macos.sh --debug`
-#    它已经自动带 `--features byok`，不用手动传。
+# ⚠️ **BYOK 两种包都开**（2026-11-18 改）。原来的判据把两件事捆在一起：
+#    `providers.toml` **读不读**（功能）和 界面**给不给用户看到能配**（产品决策）。
+#    前者一律开；后者由前端决定（#614），不靠打包开关。
 #
 # ⚠️ **这个脚本只能在 macOS 上跑**，而且**没法在 CI 里跑**
 #    （没有 mac runner，煊本人手动跑 —— 见 #284 讨论）。
@@ -156,23 +158,30 @@ echo "🔧 tauri CLI = $(TAURI --version 2>&1 | tail -1)"
 ARGS=(build --target universal-apple-darwin --config '{"build":{"beforeBuildCommand":""}}')
 [ "$MODE" = "debug" ] && ARGS+=(--debug)
 
-# ⭐ **BYOK（自带 key）只在 debug 包里开** —— #487
+# ⭐⭐ **BYOK（自带 key）在两种包里都开** —— #487 / 2026-11-18 修订
 #
-# ⚠️ 判据是「这个包给谁」，不是「优化级别」：
+# ## 为什么改了（原判据在这里被拆开）
 #
-# | 包 | 给谁 | BYOK |
+# 原判据是把两件事捆在一个开关上：
+#
+# | 事 | 是什么 | 该由谁决定 |
 # |---|---|---|
-# | `--debug` | **你自己 dogfood**（拿 magpie / 自己的网关测） | ✅ 开 |
-# | release | **给用户的** | ❌ 关（煊 2026-11-16：「release 要关闭 byok」）|
+# | **`providers.toml` 读不读** | **功能**（读完就是多一条上游） | 一律开 —— 不读等于功能不全 |
+# | **界面给不给用户看到「能配」** | **产品决策** | 想藏就是藏入口，见 #614 |
 #
-# ⚠️ 别用 `debug_assertions` 判：`tauri build --debug` 的 dev=false，
-#    但两种构建的优化级别不同，跟「给不给用户」是两件事。
-if [ "$MODE" = "debug" ]; then
-  ARGS+=(--features byok)
-fi
+# ⚠️ 把「读取」按包关掉，代价是**打 release 包自己也没法用自己的网关** ——
+#    2026-11-18 煊就是这么被绕进去的（配好 `providers.toml`，选择器里只有 dgc）。
+#
+# 煊 2026-11-18：「其实 byok 配置的读取完全可以开。但是前端要不要给用户知道
+# 可以配，另外说。」
+#
+# ⇒ **读取一律开。要不要暴露配置入口是前端那层的事，不是打包开关的事。**
+#
+# ⚠️ 别用 `debug_assertions` 判任何东西：它管优化级别，跟产品可见性无关。
+ARGS+=(--features byok)
 
 echo
-echo "🔨 开始构建（mode=$MODE）…"
+echo "🔨 开始构建（mode=${MODE}）…"
 echo "   ⚠️ 首次会很久（要编两遍架构 + release 优化）"
 echo "   ⚠️ 构建期间别锁屏（打 dmg 最后一步靠 Finder，锁屏会挂住）"
 ( cd crates/legion-webui && TAURI "${ARGS[@]}" )
