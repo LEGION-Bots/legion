@@ -18,6 +18,18 @@
  * 判据：**只拿廉价的那份**。`listProcesses` 不带输出（`LiveProcess` 只有行 +
  * 耗时），所以 1 秒一次也不心疼；真正贵的 `processTail` 只在用户点开一行时拉。
  *
+ * ## ⚠️ 轮询**不是**唯一的刷新时机（issue #636）
+ *
+ * 只靠上面那两个间隔还不够：任务在第 T 秒起来，最坏要等到第 T+5 秒才被看见
+ * —— 那段时间里它已经在跑了，界面上却没有痕迹。
+ *
+ * ⇒ 还有一个**事件驱动的补刷**：`ChatPane` 看着 [`processActivitySignal`]，
+ * 一变就 `refresh()`。两个信号（工具调用数 / 消息条数）恰好对应「起了」
+ * 和「结束了」两个提交点，用户看到胶囊变成秒级。
+ *
+ * 那个信号是**提示不是事实**（见 `model.ts` 的注释）：它只决定「要不要再拉一次」，
+ * 拉回来什么永远以后端为准。
+ *
  * ## ⚠️ 为什么不用事件（`domain:changed` 那套）
  *
  * todo 用事件是因为「数据住 Rust、**agent 改**、用户要看见」——
@@ -29,6 +41,10 @@
  * 而且 `notify.rs` 那条 1 秒轮询线程是**给「结束通知」用的**
  * （它要把 `ProcessNotice` 插回 agent 的队列）—— 不该兼做 UI 刷新，
  * 那是两件事绑在一起。
+ *
+ * ⚠️ 但那条理由说的是「不需要跨进程事件」，**不是**「不需要主动刷新」。
+ * #636 的修法是拿**前端本来就有的**聊天流当触发器（见上面的「不是唯一的
+ * 刷新时机」）—— 既没在壳里加观察者，也没让通知线程兼差。
  */
 
 import { ipc } from "$lib/ipc";
@@ -75,6 +91,9 @@ export function createProcessesStore() {
   /** 已经在跑的定时器（`null` = 没在轮询） */
   let timer: ReturnType<typeof setInterval> | null = null;
 
+  /** 上一次 `refresh()` 还在路上（非 `$state` —— 它不该引起重渲染） */
+  let inflight = false;
+
   /**
    * 拉一次。
    *
@@ -82,8 +101,18 @@ export function createProcessesStore() {
    *
    * 一次失败的轮询不该让面板突然变空 —— 那看起来像「所有任务都没了」，
    * 而实际上只是「这一秒没读到」。失败只记 `error`，行留着。
+   *
+   * ## ⚠️ 上一次没回来就**跳过**
+   *
+   * 调用方除了定时器，还有「聊天流一变就刷」（可能比定时器密得多）。
+   * 不加这层保护，快速连续的信号会并发压一堆 `listProcesses`。
+   *
+   * 跳过是安全的：下一拍 / 下一个信号会再来，而且界面显示的是上一次的真相
+   * —— 陈旧一小会儿，不是错的。
    */
   async function refresh() {
+    if (inflight) return;
+    inflight = true;
     try {
       const list = await ipc.call("listProcesses", { agent: agentId });
       rows = list;
@@ -98,6 +127,8 @@ export function createProcessesStore() {
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
       // ⚠️ 行不动 —— 见上面那段注释
+    } finally {
+      inflight = false;
     }
   }
 
@@ -129,11 +160,15 @@ export function createProcessesStore() {
    *
    * ⚠️ 为什么间隔要重算：面板开着和关着的频率不同（见文件头那张表）。
    * 所以每次 `setOpen` 变化都要重建定时器。
+   *
+   * ⚠️ **必须立刻拉一次**（issue #636）：只挂 `setInterval` 的话，
+   * 组件挂载 / 面板刚打开时第一帧是空的，要等一整拍（关着时 5 秒）才出现内容。
    */
   function resume() {
     pause();
     const ms = open ? POLL_OPEN_MS : POLL_CLOSED_MS;
     timer = setInterval(() => void refresh(), ms);
+    void refresh();
   }
 
   /**

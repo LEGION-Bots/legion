@@ -14,6 +14,15 @@
  * （`live_process_serializes_to_camel_case` / `tail_snapshot_serializes_to_camel_case`）。
  */
 
+/**
+ * ⚠️ **只引类型**（type-only import 在编译后不存在）—— `model.ts` 仍然零运行时依赖，
+ * 所以照样能在 vitest 里裸跑。
+ *
+ * 引 `ChatMessage` 是为了 [`processActivitySignal`]：那个函数判断「聊天流变了 ⇒
+ * 该不该刷进程表」，输入是聊天流。它是**进程表的刷新策略**，不是 chat 的逻辑。
+ */
+import type { ChatMessage } from "$lib/ipc";
+
 /** 哪一类后台任务（对应 Rust 的 `ProcessKind`，`rename_all = "snake_case"`）。 */
 export type ProcessKind = "bash" | "watchdog" | "cron" | "subagent";
 
@@ -209,7 +218,7 @@ export function hasExpandableOutput(row: ProcessRow): boolean {
  * | 聊天区 | 内容宽 | 实测 |
  * |---|---|---|
  * | 744 | 684 | 三个元素并排很宽松 |
- * | 380 | 345 | **仍然放得下**「停止生成 + 3 个任务 + ↓」（~230px） |
+ * | 380 | 345 | **仍然放得下**「3 个任务 + 停止生成 + ↓」（~230px） |
  * | 180 | 166 | 挤 —— 标题被压到 0 宽，该退化 |
  *
  * 一开始拍 380，结果 375px（**产品支持的最窄聊天区**，`MIN_CHAT`）
@@ -219,4 +228,49 @@ export function hasExpandableOutput(row: ProcessRow): boolean {
  */
 export function isCompactFloatBar(contentWidth: number): boolean {
   return contentWidth < 300;
+}
+
+/**
+ * ⭐ **「聊天流变了 ⇒ 去刷一次进程表」的信号**（issue #636）。
+ *
+ * ## 它解决什么
+ *
+ * 面板关着时前端 5 秒才轮询一次（`POLL_CLOSED_MS`），所以 agent 起了后台任务
+ * 之后，右下角那个胶囊最坏要等 5 秒才出现 —— 这段时间里任务已经在跑了，
+ * 界面上却一点痕迹都没有。
+ *
+ * ## ⚠️ 为什么是「工具调用数 + 消息条数」这两个离散量
+ *
+ * 它们正好对应两个**提交点**：
+ *
+ * | 变化 | 什么时候 +1 | 对应进程表的什么变化 |
+ * |---|---|---|
+ * | 工具调用数 | agent 的工具结果落进对话 | 可能刚**起了**一个后台任务（`background: true` 立即返回） |
+ * | 消息条数 | 新一轮起 / 平台插进一条消息 | 可能刚**结束**了一个任务（结束通知是插回对话的一条消息） |
+ *
+ * ⇒ 两个方向都覆盖到了，而且**都不受流式 token 影响**
+ * （流式只让同一条消息里的 part 变长，不动这两个数）。
+ * 这正是不能用「`messages` 引用变了就刷」的理由 —— 那等于每个 token 刷一次。
+ *
+ * ## ⚠️ 它只是个**提示**，不是事实
+ *
+ * 返回的数字本身没有意义，只用来判断「变了没有」。
+ * 「到底有哪些任务」永远由 `listProcesses` 说了算 ——
+ * 这里多刷一次只是浪费一次本地 IPC，不会让界面显示错的东西。
+ *
+ * 反过来（靠这个数推断任务数）就是错的：一次 `bash` 可能没起后台任务，
+ * 一个 `process_stop` 也能让它消失。
+ */
+export function processActivitySignal(messages: readonly ChatMessage[]): number {
+  let tools = 0;
+  for (const m of messages) {
+    // ⚠️ 用户消息没有 `iters`（`allParts()` 也是这么处理的）
+    if (m.kind === "user") continue;
+    for (const it of m.iters) {
+      for (const p of it.parts) {
+        if (p.kind === "tool") tools++;
+      }
+    }
+  }
+  return messages.length + tools;
 }

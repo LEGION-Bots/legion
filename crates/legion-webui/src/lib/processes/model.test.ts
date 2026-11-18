@@ -11,10 +11,12 @@ import {
   hasExpandableOutput,
   isCompactFloatBar,
   outputAgeMs,
+  processActivitySignal,
   statusKey,
   takeLastLines,
   type ProcessRow,
 } from "./model";
+import type { ChatMessage, MessagePart } from "$lib/ipc";
 
 function row(over: Partial<ProcessRow> = {}): ProcessRow {
   return {
@@ -171,5 +173,89 @@ describe("isCompactFloatBar", () => {
   it("窄但还能用（300）就开始完整显示", () => {
     expect(isCompactFloatBar(300)).toBe(false);
     expect(isCompactFloatBar(684)).toBe(false);
+  });
+});
+
+/**
+ * 聊天流 → 「该不该刷进程表」的信号（issue #636）。
+ *
+ * ## 不这么写会怎样
+ *
+ * 面板关着时 5 秒才轮询一次，agent 起了后台任务后胶囊最坏要等 5 秒才出现。
+ * 补刷本身简单，**难的是别补过头** —— 一旦照着 `messages` 引用刷，
+ * 流式回复时每来一个字就刷一次 `listProcesses`。
+ *
+ * 下面第三条测试就是守这个的。
+ */
+describe("processActivitySignal", () => {
+  /** 造一轮 assistant（只填这个用例关心的字段）。 */
+  function turn(parts: MessagePart[]): ChatMessage {
+    return { kind: "assistant", id: "t1", iters: [{ index: 1, parts }], status: "done" };
+  }
+
+  function user(text: string): ChatMessage {
+    return { kind: "user", id: "u1", text };
+  }
+
+  const tool = (callId: string): MessagePart => ({
+    kind: "tool",
+    callId,
+    name: "bash",
+    args: "{}",
+    status: "done",
+  });
+
+  const say = (s: string, status: "streaming" | "done" = "done"): MessagePart => ({
+    kind: "text",
+    text: s,
+    status,
+  });
+
+  it("空聊天 ⇒ 0", () => {
+    expect(processActivitySignal([])).toBe(0);
+  });
+
+  it("用户消息也算一条（结束通知可能就排在它后面）", () => {
+    expect(processActivitySignal([user("hi")])).toBe(1);
+  });
+
+  it("⭐⭐ 流式增长**不**改信号 —— 否则每来一个字就刷一次", () => {
+    const short = processActivitySignal([turn([say("你")])]);
+    const longer = processActivitySignal([turn([say("你好，这是很长一段回复")])]);
+    expect(longer).toBe(short);
+  });
+
+  it("从 streaming 变 done 也不改信号（只换了 status）", () => {
+    const streaming = processActivitySignal([turn([say("好的", "streaming")])]);
+    const done = processActivitySignal([turn([say("好的", "done")])]);
+    expect(done).toBe(streaming);
+  });
+
+  it("新增一个工具调用 ⇒ +1（对应「刚起了后台任务」）", () => {
+    const before = processActivitySignal([turn([say("起个 dev server")])]);
+    const after = processActivitySignal([
+      turn([say("起个 dev server"), tool("c1")]),
+    ]);
+    expect(after).toBe(before + 1);
+  });
+
+  it("新增一条消息 ⇒ +1（对应「任务结束通知插回对话」）", () => {
+    const before = processActivitySignal([turn([tool("c1")])]);
+    const after = processActivitySignal([turn([tool("c1")]), user("【后台命令结束】…")]);
+    expect(after).toBe(before + 1);
+  });
+
+  it("多个 iter 里的工具调用都算上", () => {
+    const msg: ChatMessage = {
+      kind: "assistant",
+      id: "t2",
+      status: "done",
+      iters: [
+        { index: 1, parts: [tool("c1")] },
+        { index: 2, parts: [tool("c2")] },
+      ],
+    };
+    // 1 条消息 + 2 个工具
+    expect(processActivitySignal([msg])).toBe(3);
   });
 });
