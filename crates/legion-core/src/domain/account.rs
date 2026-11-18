@@ -43,7 +43,57 @@ use std::time::{Duration, Instant};
 /// 账户信息（跨 IPC 的形状）。
 ///
 /// ⚠️ 字段全 `Option`：**未知就是未知**，不要用默认值冒充事实。
+///
+/// # ⚠️⚠️ 为什么必须有 `rename_all = "camelCase"`（#656）
+///
+/// ## 契约在前端，以它为准
+///
+/// `crates/legion-webui/src/lib/account/model.ts` 声明的是：
+///
+/// ```ts
+/// export type AccountInfo = {
+///   signedIn: boolean;
+///   usedToday: number | null;
+///   monthlyQuota: number | null;
+///   ...
+/// };
+/// ```
+///
+/// 而 IPC 适配器**只转命令名，不转返回值字段**：
+///
+/// ```ts
+/// // ipc/naming.ts —— 注释明写「现在只保留 toSnake（命令名要转）」
+/// // ipc/tauri-adapter.ts:49
+/// invoke(toSnake(cmd), args)      // ← 返回值原样给前端
+/// ```
+///
+/// ⇒ 没有这行 `rename_all` 的话，Rust 的 `signed_in` 落到前端就是
+/// `signed_in`，而 TS 读的是 `signedIn` ⇒ **读出 `undefined`**。
+///
+/// ## 为什么这种错特别难发现
+///
+/// | 症状 | 看起来像 |
+/// |---|---|
+/// | 字段是 `undefined` | 「后端没返回这个字段」 |
+/// | 界面上显示空白 | 「功能还没做」 |
+///
+/// **不报错，不崩，就是悄悄错。** 而且 TS 拦不住 —— 两边各自都"对"，
+/// 只有真的序列化一次才能发现对不上（所以下面有 `过桥字段是_camelCase` 测试）。
+///
+/// ## 哪些字段当时"看起来正常"
+///
+/// `name` / `email` / `provider` / `balance` 是**单字**，snake 与 camel 同形，
+/// 所以恰好能读到 —— 这正是 bug 能活这么久的原因：余额一直显示对，
+/// 于是没人怀疑字段名有问题，只当"后端没那些数据"。
+///
+/// ## 先例
+///
+/// `src-tauri/src/auth_cmds.rs:540` 的 `AuthState` 早就这么干了，
+/// 旁边还立了测试 `auth_state_字段名是_camel_case_风格`。它的注释里写着
+/// 「跟 `AccountInfo` 的 snake_case 不同」—— 说明这事儿一直有人知道，
+/// 只是没人负责（那是 core，不在写 auth 的人的盘子里）。
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AccountInfo {
     /// 登录状态 —— 唯一能区分三态的根本事实
     pub signed_in: bool,
@@ -538,12 +588,123 @@ mod tests {
         assert!(a.monthly_quota.is_none());
     }
 
+    /// 序列化再反序列化要能还原 —— **字段名不是这条测试的判据**（见下一条）。
     #[test]
     fn info_roundtrips_through_json() {
-        let a = AccountInfo::signed_out();
+        let mut a = AccountInfo::signed_out();
+        // 填满所有字段：全 None 的往返太弱，漏掉一半字段的改名错误也照样过
+        a.name = Some("煊".into());
+        a.email = Some("me@example.com".into());
+        a.provider = Some("邮箱".into());
+        a.balance = Some(12_480);
+        a.used_today = Some(1_240);
+        a.used_this_month = Some(3_000);
+        a.monthly_quota = Some(5_000);
+        a.device_count = Some(3);
+
         let j = serde_json::to_string(&a).unwrap();
-        assert!(j.contains("\"signed_in\":false"));
         let back: AccountInfo = serde_json::from_str(&j).unwrap();
-        assert_eq!(a, back);
+        assert_eq!(a, back, "序列化往返必须无损：{j}");
+    }
+
+    /// ⭐⭐ **过桥字段必须是 camelCase**（#656）—— 这是跨语言漂移的结构性防线。
+    ///
+    /// ## 为什么这条测试必须存在（不是覆盖率凑数）
+    ///
+    /// **TypeScript 的穷尽检查拦不住这种事。** 两边各自都"对"：
+    /// Rust 定义 `signed_in` 合法，TS 声明 `signedIn` 也合法，
+    /// 两个编译器都不报错 —— 只有真的序列化一次，才能发现它们对不上。
+    ///
+    /// 而对不上的表现是**静默**的：
+    ///
+    /// ```text
+    /// 前端读 info.signedIn  →  undefined   （不报错，不崩）
+    /// 界面显示              →  空白        （看起来像「功能没做」）
+    /// ```
+    ///
+    /// ## 这条测试盯的集合，是不是「要断言的集合」
+    ///
+    /// 我把**全部 9 个字段**都列出来逐个断言，而不是抽查两个。
+    /// 理由：只验 `signedIn` 的话，将来有人新增一个 `pub foo_bar: ...`
+    /// 忘了它也会 camelCase —— 那条新字段照样静默 undefined。
+    /// ⇒ 断言集合 == 结构体全部字段的集合。
+    ///
+    /// 同时断言 **`snake_case` 一个都不许出现**。只验 camelCase 在不在，
+    /// 漏得掉「两个键都有」那种（虽然 serde 不会，但判据要保守）。
+    #[test]
+    fn 过桥字段是_camel() {
+        let mut a = AccountInfo::signed_out();
+        a.name = Some("x".into());
+        a.email = Some("x".into());
+        a.provider = Some("x".into());
+        a.balance = Some(1);
+        a.used_today = Some(1);
+        a.used_this_month = Some(1);
+        a.monthly_quota = Some(1);
+        a.device_count = Some(1);
+
+        let j = serde_json::to_string(&a).unwrap();
+
+        // ① 9 个字段全必须在
+        let must_have = [
+            "signedIn",
+            "name",
+            "email",
+            "provider",
+            "balance",
+            "usedToday",
+            "usedThisMonth",
+            "monthlyQuota",
+            "deviceCount",
+        ];
+        for k in must_have {
+            assert!(
+                j.contains(&format!("\"{k}\"")),
+                "⚠️ 过桥缺 `{k}` —— 前端读到的是 undefined（TS 编译期发现不了）：{j}"
+            );
+        }
+
+        // ② snake_case 一个都不许有
+        let must_not = [
+            "signed_in",
+            "used_today",
+            "used_this_month",
+            "monthly_quota",
+            "device_count",
+        ];
+        for k in must_not {
+            assert!(
+                !j.contains(&format!("\"{k}\"")),
+                "⚠️ 出现 snake_case `{k}` —— 说明 rename_all 掉了：{j}"
+            );
+        }
+
+        // ③ 字段总数对得上（防「多了一个键」这种悄悄漂移）
+        let v: serde_json::Value = serde_json::from_str(&j).unwrap();
+        assert_eq!(
+            v.as_object().unwrap().len(),
+            9,
+            "⚠️ 字段数和结构体对不上（有人加了字段没同步这里？）：{j}"
+        );
+    }
+
+    /// 反向验证：**反序列化也认 camelCase**（前端/测试往回传时用得着）。
+    ///
+    /// ⚠️ 光有 `Serialize` 的 rename_all 不够 —— `serde` 的 `rename_all`
+    /// 同时作用于两端，所以这里确认一遍，免得将来有人拆开写。
+    #[test]
+    fn 反序列化也认_camel() {
+        let j = r#"{"signedIn":true,"name":"煊","email":null,"provider":null,
+                    "balance":12480,"usedToday":1240,"usedThisMonth":3000,
+                    "monthlyQuota":5000,"deviceCount":3}"#;
+        let a: AccountInfo = serde_json::from_str(j).unwrap();
+        assert!(
+            a.signed_in,
+            "⚠️ signedIn 没被认出来 —— 反序列化还停留在 snake_case"
+        );
+        assert_eq!(a.balance, Some(12_480));
+        assert_eq!(a.used_today, Some(1_240));
+        assert_eq!(a.monthly_quota, Some(5_000));
+        assert_eq!(a.device_count, Some(3));
     }
 }
