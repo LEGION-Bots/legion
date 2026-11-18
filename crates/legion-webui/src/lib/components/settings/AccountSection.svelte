@@ -47,6 +47,15 @@
   import { Button } from "$lib/components/ui/button/index.js";
   import { ArrowUpRight, Info, Pencil } from "@lucide/svelte";
   import { getAuth } from "$lib/auth/state.svelte";
+  import TopupDialog from "$lib/account/TopupDialog.svelte";
+
+  /**
+   * 购买积分 dialog 的开关（#655）。
+   *
+   * ⚠️ `dialog` 挂在**本组件里**而不是 App 顶层：它的生命周期就是
+   * 「用户在这个余额卡片上点了一下」。挂全局会多一处「谁负责关」的问题。
+   */
+  let topupOpen = $state(false);
 
   /**
    * 退出登录（issue #552）—— 点击 ⇒ 清登录态 ⇒ `Root` 自动切回登录页。
@@ -321,7 +330,22 @@
           {/if}
         </div>
 
-        <Button size="sm" class="shrink-0">{t().account.buyCredits}</Button>
+        <!--
+          ⭐ 购买积分入口（#655）。
+
+          ## 为什么就在这里（不是在设置里另开一栏）
+
+          「余额」和「买余额」是同一件事的两面。分开就得多找一次。
+          煊 2026-11-18 定：走 dialog，不跳商品购买页。
+
+          ## ⚠️ 余额读不到时**也要能点**
+
+          `account.info.balance === null` 表示「不知道」，不是「没救了」。
+          不能因为「不知道多少」就断了买的路 —— 那正是最需要充值的时候。
+        -->
+        <Button size="sm" class="shrink-0" data-testid="buy-credits" onclick={() => (topupOpen = true)}>
+          {t().account.buyCredits}
+        </Button>
       </div>
 
       <!--
@@ -401,4 +425,7 @@
     <!-- ⚠️ 下面那句「退出失败」不是猜的：Rust 侧网络失败会**保留**本地 session -->
     <p class="text-destructive mt-1 text-xs">{t().auth.signOutFailed}</p>
   {/if}
+
+  <!-- 购买积分 dialog（#655）—— 由余额卡片上那个按钮打开 -->
+  <TopupDialog bind:open={topupOpen} />
 </section>

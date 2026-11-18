@@ -18,6 +18,9 @@
  */
 import type { AccountInfo, LlmAuthIssue } from "../account/model";
 export type { AccountInfo, LlmAuthIssue };
+// 充值（#655）—— 形状定义在 `account/payment.ts`（纯逻辑档），这里只转发。
+import type { PaymentOrder, PaymentPlan } from "../account/payment";
+export type { PaymentOrder, PaymentPlan };
 
 /**
  * ⭐ **登录相关失败的原因** —— 前端据此决定「界面怎么办」。
@@ -1766,8 +1769,29 @@ export interface Commands {
   /**
    * ⭐ **读账户信息**（界面 + `legion_account` 工具共用一条命令）。
    *
-   * ⚠️ **只读**。登录 / 退出 / 充值 / 删除账号**都不是命令，也不是工具** ——
+   * ⚠️ **只读**。登录 / 退出 / 删除账号**都不是命令** ——
    * 那是人的动作，agent 结构上够不到（同「改授权表」那条判据）。
+   *
+   * ## ⚠️ 充值曾经也在上面这条「不是命令」里 —— 2026-11-18 更正（#655）
+   *
+   * 原来写的是「登录 / 退出 / **充值** / 删除账号都不是命令，也不是工具」。
+   * 那句话**把两件事混成了一件**：
+   *
+   * | | 存在吗 | 谁能调 |
+   * |---|---|---|
+   * | IPC 命令（如 `paymentPlans`） | ✅ **有** | 界面（用户自己点 dialog） |
+   * | platform tool（agent 的可调用能力） | ❌ **绝不能有** | — |
+   *
+   * 买积分要弹 dialog、要让用户确认金额、要开浏览器输支付密码 ——
+   * 这**只能是人的动作**。但没有 IPC 命令，界面根本做不了这件事
+   * （前端不该自己发 HTTP，凭据在 Rust 侧）。
+   *
+   * ⇒ 判据换成：**IPC 命令存在 ≠ agent 能调**。
+   *   agent 走 toolset，只要不注册成 platform tool，它**结构上**就够不到。
+   *   这不是「记得别加工具」的纪律，是「没那条路」的结构。
+   *
+   * ⚠️ 真的「不是命令」：退出登录 / 删除账号（这两个至今没有 IPC 命令，
+   * 也没人需要 —— 界面上都没入口）。
    *
    * ⚠️ 数据源还没接上（2026-10-18）：真环境如实返回 `signedIn: false`，
    * 快通道用夹具。**不许用 0 冒充"不知道"**（见 `lib/account/model.ts`）。
@@ -1775,6 +1799,54 @@ export interface Commands {
   getAccount: {
     args: Record<string, never>;
     result: { account: AccountInfo };
+  };
+  /**
+   * ⭐ **读积分档位列表**（`GET /v1/payment/plans`，**免鉴权**）。
+   *
+   * ⚠️ **不要 onMount 就调** —— 用户不点「购买积分」就不该打这个请求。
+   * 打开 dialog 时调一次，失败给「重试」。
+   *
+   * ⚠️ **价格/积分一律用服务端给的展示串**（`amountYuan` / `unitPriceYuan`），
+   * 前端**不自己算钱**（契约 §三③）。
+   */
+  paymentPlans: {
+    args: Record<string, never>;
+    /** 失败时 `err` 是 `PaymentError` 的 JSON 串（靠 `kind` 分流文案）。 */
+    result: PaymentPlan[];
+  };
+  /**
+   * ⭐ **创建充值订单**（`POST /v1/payment/orders`）。
+   *
+   * ## ⚠️ 只传 `planCode`，金额由服务端算
+   *
+   * 契约 schema 是 `extra="forbid"` —— 多传一个字段（哪怕是把金额也带上）
+   * 会被 400 拒。**客户端改不了价**，这是防「1 分钱买 1000 积分」的地基。
+   *
+   * ## 返回的 `payUrl`
+   *
+   * 要用**系统默认浏览器**打开（`openWithDefault`）——
+   * 支付宝收银台要输支付密码，内嵌 webview 既不可接受也会被风控拒。
+   *
+   * ⚠️ 打开之后**必须告诉用户**「已在你默认浏览器中打开」，否则
+   * 用户看着 dialog 不动会以为卡了（桌面应用最容易犯的错）。
+   */
+  createPaymentOrder: {
+    args: { planCode: string };
+    result: PaymentOrder;
+  };
+  /**
+   * ⭐ **查一张订单**（`GET /v1/payment/orders/{no}`）—— **轮询这个判结果**。
+   *
+   * ⚠️⚠️ **唯一可信的成功判据是这里拿到 `status === "paid"`。**
+   * 浏览器回跳 / 用户说「我付完了」/ 服务端 notify —— 全都不算。
+   * 回跳只说明浏览器回来了，不代表钱到账。
+   *
+   * ⭐ 拿到 `paid` 时 Rust 侧会**作废余额缓存**，所以紧接着 `getAccount()`
+   * 就能读到新余额。前端不需要额外调什么「记得刷新」的命令。
+   */
+  paymentOrder: {
+    args: { orderNo: string };
+    result: PaymentOrder;
   };
   /**
    * ⭐ **诊断一次「LLM 调用返回 401」到底是什么原因**（#621）。

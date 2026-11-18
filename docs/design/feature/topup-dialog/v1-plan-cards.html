@@ -1,0 +1,1224 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>legion · v1 · 购买积分 dialog（档位页）</title>
+<!--
+  ════════════════════════════════════════════════════════════════
+  v1 · 购买积分 dialog —— 档位页（2026-11-18）
+
+  ## 这一稿要回答什么
+
+  1. 「点购买积分」之后弹出的 dialog **长什么样**（档位怎么摆）
+  2. 花的是真钱 ⇒ **每个状态都要有话说**：加载 / 下单 / 等待 / 成功 /
+     过期 / 退款 / 失联 / 未知
+  3. 打开浏览器之后 dialog **该变成什么** —— 这是本稿最重的一屏
+
+  ## 契约来源
+
+  digitego-cloud `docs/contracts.md §2.4` + legion issue #655
+  - `GET  /v1/payment/plans`          免鉴权，档位列表
+  - `POST /v1/payment/orders`         JWT，下单 → pay_url
+  - `GET  /v1/payment/orders/{no}`    JWT，轮询
+
+  ## ⚠️ 三条铁律在界面上的落点
+
+  ① pay_url **必须系统默认浏览器打开** —— 界面文案要**明说**「已在你
+     的浏览器中打开」，否则用户看着 dialog 不动会以为卡了
+  ② **不信浏览器回跳** —— 唯一判据是轮询拿到 paid。所以界面上的
+     「付款成功」只在轮询确认后出现，绝不因为用户点了什么而出现
+  ③ **前端不算钱** —— 档位价格/积分一律来自 /plans，下单只传
+     plan_code。界面不出现任何客户端算出来的金额
+
+  ## ⭐ 这一稿里我自己判断的三处（都列在页面底部「待拍板」）
+
+  1. **单价行默认不显示** —— 现在三档单价完全相同（¥0.10/积分），
+     摆三行一样的小字是噪音。改成「全档同价」时显示一句总说明，
+     有差异时才显示每档单价。（数据驱动，不写死）
+  2. **不默认选中任何档** —— 花钱的动作，多一次明确点击是对的。
+     预选中间档会让「回车」变成一次支付。
+  3. **轮询节奏不照抄 issue 的「2 秒 / 上限 5 分钟」** ——
+     订单实际 30 分钟才过期，5 分钟就停等于「明明还能付，界面先放弃」。
+     改成退避 + 上限对齐 expires_at，理由见「待拍板」第 3 条。
+
+  ## 底子
+
+  · token：**shadcn 标准值**（`src/tailwind.css` 的 oklch neutral 那套），
+    跟 `settings/v1-account-section.html` 同一套，不引 app.css 的老 token。
+  · ⚠️ 注意 `--accent` 在 shadcn 语义里是**灰色（hover 底）**，
+    不是 app.css 那个品牌橙。本稿不出现品牌橙 —— 选中态用 `--primary`。
+  · 尺寸：dialog **680** 宽；三列档位各 ~200；内边距 24。
+  · 组件：全按现有 shadcn `Button` / `Card` 的尺寸体系（h-8 / h-9）。
+
+  ## ⚠️ 版本只增不改
+  定稿后要改就出 v2。
+
+  ## 署名
+  cet（tckm.cet）· 2026-11-18
+  ════════════════════════════════════════════════════════════════
+-->
+<style>
+/* ── shadcn token（跟 src/tailwind.css 一字不差） ── */
+:root{
+  color-scheme: light dark;
+
+  --radius: 0.625rem;
+
+  --background:         light-dark(oklch(1 0 0),              oklch(0.145 0 0));
+  --foreground:         light-dark(oklch(0.145 0 0),          oklch(0.985 0 0));
+  --card:               light-dark(oklch(1 0 0),              oklch(0.205 0 0));
+  --card-foreground:    light-dark(oklch(0.145 0 0),          oklch(0.985 0 0));
+  --popover:            light-dark(oklch(1 0 0),              oklch(0.269 0 0));
+  --primary:            light-dark(oklch(0.205 0 0),          oklch(0.922 0 0));
+  --primary-foreground: light-dark(oklch(0.985 0 0),          oklch(0.205 0 0));
+  --secondary:          light-dark(oklch(0.97 0 0),           oklch(0.269 0 0));
+  --secondary-foreground: light-dark(oklch(0.205 0 0),        oklch(0.985 0 0));
+  --muted:              light-dark(oklch(0.97 0 0),           oklch(0.269 0 0));
+  --muted-foreground:   light-dark(oklch(0.556 0 0),          oklch(0.708 0 0));
+  --accent:             light-dark(oklch(0.97 0 0),           oklch(0.269 0 0));
+  --accent-foreground:  light-dark(oklch(0.205 0 0),          oklch(0.985 0 0));
+  --destructive:        light-dark(oklch(0.577 0.245 27.325), oklch(0.704 0.191 22.216));
+  --border:             light-dark(oklch(0.922 0 0),          oklch(1 0 0 / 10%));
+  --input:              light-dark(oklch(0.922 0 0),          oklch(1 0 0 / 15%));
+  --ring:               light-dark(oklch(0.708 0 0),          oklch(0.556 0 0));
+
+  /* 语义色（成功/警示）—— 跟 app.css 的 --ok / --danger 取同一个意思，
+     但用 oklch 写在 shadcn 这套里，避免两个色系打架 */
+  --ok:      light-dark(oklch(0.55 0.13 155),  oklch(0.72 0.15 155));
+  --ok-bg:   light-dark(oklch(0.95 0.03 155),  oklch(0.28 0.05 155));
+  --warn:    light-dark(oklch(0.62 0.13 75),   oklch(0.80 0.13 80));
+  --warn-bg: light-dark(oklch(0.96 0.04 85),   oklch(0.30 0.06 80));
+
+  --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC",
+               "Segoe UI", "Microsoft YaHei", "Helvetica Neue", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{
+  font-family:var(--font-sans);
+  font-size:13px;
+  line-height:1.6;
+  /* ⚠️ 用 light-dark() 而不是 @media —— 否则「切换亮/暗」按钮只换得了
+     dialog 换不了页面底，会变成「亮卡片浮在暗底上」的怪状态。 */
+  background:light-dark(oklch(0.93 0 0), oklch(0.10 0 0));
+  color:var(--foreground);
+}
+
+/* ── 稿子外壳（不是设计的一部分，只是排版） ── */
+.wrap{max-width:1180px;margin:0 auto;padding:40px 32px 120px}
+
+.page-head{
+  display:flex;align-items:flex-start;justify-content:space-between;
+  gap:24px;margin-bottom:8px;
+}
+.page-head h1{font-size:22px;font-weight:600;margin:0 0 6px}
+.page-head p{margin:0;color:var(--muted-foreground);font-size:13px;max-width:760px}
+
+.theme-btn{
+  flex:0 0 auto;height:32px;padding:0 12px;border-radius:8px;
+  border:1px solid var(--border);background:var(--card);color:inherit;
+  font:inherit;font-size:12px;cursor:pointer;
+}
+.theme-btn:hover{background:var(--muted)}
+
+.rule{height:1px;background:var(--border);margin:28px 0 32px}
+
+.block{margin-bottom:48px}
+.block > h2{
+  font-size:15px;font-weight:600;margin:0 0 4px;
+  display:flex;align-items:center;gap:8px;
+}
+.block > h2 .tag{
+  font-size:11px;font-weight:500;letter-spacing:.02em;
+  padding:2px 7px;border-radius:999px;
+  background:var(--muted);color:var(--muted-foreground);
+}
+.block > .why{
+  margin:0 0 16px;color:var(--muted-foreground);font-size:12.5px;
+  max-width:860px;
+}
+.block > .why b{color:var(--foreground);font-weight:600}
+
+/* 舞台：模拟 dialog 浮在界面上的样子 */
+.stage{
+  background:light-dark(oklch(0.62 0 0 / 0.16), oklch(0 0 0 / 0.35));
+  border:1px solid var(--border);
+  border-radius:var(--radius);
+  padding:28px;
+  display:flex;justify-content:center;
+}
+
+/* ── dialog 本体 ── */
+.dlg{
+  width:680px;max-width:100%;
+  background:var(--card);
+  color:var(--card-foreground);
+  border:1px solid var(--border);
+  border-radius:calc(var(--radius) + 4px);
+  /* 深色下阴影更重 —— 暗底上浅阴影看不见。
+     ⚠️ `light-dark()` 的参数类型是 **`<color>`**，不是任意值 ——
+        所以它只能包 shadow 里的**颜色**，不能包整条 `0 18px 48px …`。
+        整条包进去整条声明失效（`box-shadow` 静默变 `none`，实测踩过）。 */
+  box-shadow:
+    0 18px 48px light-dark(oklch(0 0 0 / 0.22), oklch(0 0 0 / 0.55)),
+    0 2px 8px  light-dark(oklch(0 0 0 / 0.10), oklch(0 0 0 / 0.40));
+  overflow:hidden;
+}
+
+/* 结果态用窄壳（460）—— 内容居中、留白不多，680 会显得空。
+   另外两列并排时也只有窄壳放得下（见 .two 的 min-width 注释）。 */
+.dlg.sm{width:460px}
+
+.dlg-head{
+  display:flex;align-items:flex-start;gap:16px;
+  padding:22px 24px 18px;
+}
+.dlg-head .t{font-size:16px;font-weight:600;line-height:1.4;margin:0}
+.dlg-head .s{margin:3px 0 0;font-size:12.5px;color:var(--muted-foreground)}
+.dlg-head .x{
+  margin-left:auto;flex:0 0 auto;
+  width:28px;height:28px;display:grid;place-items:center;
+  border:1px solid transparent;border-radius:8px;
+  background:none;color:var(--muted-foreground);cursor:pointer;font-size:15px;
+}
+.dlg-head .x:hover{background:var(--muted);color:var(--foreground)}
+
+.dlg-body{padding:0 24px 4px}
+.dlg-foot{
+  display:flex;align-items:center;gap:10px;
+  padding:18px 24px 22px;
+  border-top:1px solid var(--border);
+  margin-top:20px;
+}
+.dlg-foot.no-line{border-top:none;margin-top:0}
+
+/* ── 档位卡 ── */
+.plans{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+
+.plan{
+  position:relative;display:block;cursor:pointer;
+  padding:16px 14px 14px;
+  border:1px solid var(--border);
+  border-radius:calc(var(--radius));
+  background:var(--card);
+  transition:border-color .12s, background .12s, box-shadow .12s;
+}
+.plan:hover{border-color:var(--ring);background:var(--muted)}
+.plan .nm{font-size:12.5px;color:var(--muted-foreground);margin-bottom:10px}
+.plan .cr{
+  font-size:27px;font-weight:600;letter-spacing:-.02em;
+  font-variant-numeric:tabular-nums;line-height:1.15;
+  display:flex;align-items:baseline;gap:3px;
+}
+.plan .cr .u{font-size:12px;font-weight:400;color:var(--muted-foreground);letter-spacing:0}
+.plan .pr{
+  margin-top:12px;padding-top:11px;border-top:1px dashed var(--border);
+  font-size:17px;font-weight:500;font-variant-numeric:tabular-nums;
+}
+.plan .up{
+  margin-top:2px;font-size:11.5px;color:var(--muted-foreground);
+  font-variant-numeric:tabular-nums;
+}
+
+/* 选中态：primary 描边 + 微底 + 右上勾 */
+.plan[aria-checked="true"]{
+  border-color:var(--primary);
+  box-shadow:0 0 0 1px var(--primary);
+  background:color-mix(in oklch, var(--primary) 4%, var(--card));
+}
+.plan[aria-checked="true"]:hover{background:color-mix(in oklch, var(--primary) 6%, var(--card))}
+.plan .tick{
+  position:absolute;top:12px;right:12px;
+  width:16px;height:16px;border-radius:50%;
+  background:var(--primary);color:var(--primary-foreground);
+  display:none;place-items:center;font-size:10px;font-weight:700;
+}
+.plan[aria-checked="true"] .tick{display:grid}
+
+/* 同价说明（单价全相同时替代三行重复小字） */
+.same-price{
+  margin-top:12px;font-size:11.5px;color:var(--muted-foreground);
+  display:flex;align-items:center;gap:6px;
+}
+.same-price .i{
+  width:13px;height:13px;flex:0 0 auto;border-radius:50%;
+  border:1px solid var(--muted-foreground);
+  display:grid;place-items:center;font-size:9px;line-height:1;
+}
+
+/* ── 按钮（照 shadcn Button 尺寸：h-9 = 36, h-8 = 32） ── */
+.btn{
+  height:34px;padding:0 14px;border-radius:8px;
+  border:1px solid transparent;background:var(--secondary);
+  color:var(--secondary-foreground);
+  font:inherit;font-size:13px;font-weight:500;
+  display:inline-flex;align-items:center;justify-content:center;gap:6px;
+  cursor:pointer;white-space:nowrap;
+}
+.btn:hover{filter:brightness(.97)}
+.btn.primary{background:var(--primary);color:var(--primary-foreground)}
+.btn.outline{background:transparent;border-color:var(--border);color:var(--foreground)}
+.btn.outline:hover{background:var(--muted)}
+.btn.ghost{background:transparent;color:var(--muted-foreground)}
+.btn.ghost:hover{background:var(--muted);color:var(--foreground)}
+.btn[disabled]{opacity:.5;pointer-events:none}
+.btn .sp{
+  width:12px;height:12px;border-radius:50%;
+  border:2px solid currentColor;border-right-color:transparent;
+  animation:spin .7s linear infinite;
+}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+.foot-info{font-size:12.5px;color:var(--muted-foreground);margin-right:auto}
+.foot-info b{color:var(--foreground);font-weight:600}
+
+/* ── 骨架 ── */
+/* 高度对齐真实档位卡（含 nm / cr / pr 三段 + 内边距），否则加载完会跳一下 */
+.skel{height:140px;border-radius:var(--radius);background:var(--muted);position:relative;overflow:hidden}
+.skel::after{
+  content:"";position:absolute;inset:0;
+  animation:sweep 1.3s ease-in-out infinite;
+}
+.skel::after{background:light-dark(
+  linear-gradient(90deg,transparent,oklch(1 0 0 / .16),transparent),
+  linear-gradient(90deg,transparent,oklch(1 0 0 / .05),transparent))}
+@keyframes sweep{0%{transform:translateX(-100%)}100%{transform:translateX(100%)}}
+
+/* ── 空/错态 ── */
+.statebox{
+  border:1px dashed var(--border);border-radius:var(--radius);
+  padding:26px 20px;text-align:center;
+}
+.statebox .ic{font-size:20px;line-height:1;margin-bottom:8px;opacity:.6}
+.statebox .h{font-size:13.5px;font-weight:600;margin:0 0 4px}
+.statebox .d{font-size:12.5px;color:var(--muted-foreground);margin:0 auto;max-width:400px}
+
+/* ── 等待支付 ── */
+.wait{
+  display:flex;flex-direction:column;align-items:center;text-align:center;
+  padding:14px 0 4px;
+}
+.wait .ring{
+  width:44px;height:44px;border-radius:50%;
+  border:3px solid var(--border);border-top-color:var(--primary);
+  animation:spin 1s linear infinite;
+  margin-bottom:16px;
+}
+.wait .h{font-size:15px;font-weight:600;margin:0 0 6px}
+.wait .d{font-size:12.5px;color:var(--muted-foreground);margin:0 0 20px;max-width:420px;line-height:1.65}
+.wait .d b{color:var(--foreground);font-weight:600}
+
+.receipt{
+  width:100%;border:1px solid var(--border);border-radius:var(--radius);
+  background:var(--muted);
+  padding:12px 14px;
+  display:grid;grid-template-columns:1fr auto;gap:6px 16px;
+  font-size:12.5px;text-align:left;
+}
+.receipt .k{color:var(--muted-foreground)}
+.receipt .v{font-variant-numeric:tabular-nums;text-align:right}
+.receipt .v.mono{font-family:var(--font-mono);font-size:11.5px;letter-spacing:-.01em}
+.receipt .v.money{font-weight:600;font-size:13.5px}
+
+.poll-hint{
+  margin-top:14px;font-size:11.5px;color:var(--muted-foreground);
+  display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:center;
+}
+.poll-hint .dot{
+  width:5px;height:5px;border-radius:50%;background:var(--ok);
+  animation:pulse 1.6s ease-in-out infinite;
+}
+@keyframes pulse{0%,100%{opacity:.35}50%{opacity:1}}
+.linkbtn{
+  background:none;border:none;padding:0;font:inherit;font-size:11.5px;
+  color:var(--foreground);text-decoration:underline;text-underline-offset:2px;cursor:pointer;
+}
+
+/* ── 结果态 ── */
+.result{display:flex;flex-direction:column;align-items:center;text-align:center;padding:18px 0 6px}
+.result .ic{
+  width:46px;height:46px;border-radius:50%;display:grid;place-items:center;
+  font-size:21px;margin-bottom:14px;
+}
+.result .ic.ok{background:var(--ok-bg);color:var(--ok)}
+.result .ic.warn{background:var(--warn-bg);color:var(--warn)}
+.result .ic.bad{background:color-mix(in oklch,var(--destructive) 12%, transparent);color:var(--destructive)}
+.result .h{font-size:16px;font-weight:600;margin:0 0 6px}
+.result .d{font-size:12.5px;color:var(--muted-foreground);margin:0;max-width:420px;line-height:1.65}
+.result .d b{color:var(--foreground)}
+
+.after{
+  margin-top:16px;width:100%;
+  border:1px solid var(--border);border-radius:var(--radius);
+  padding:11px 14px;display:grid;grid-template-columns:1fr auto;
+  gap:4px 16px;font-size:12.5px;text-align:left;
+}
+.after .k{color:var(--muted-foreground)}
+.after .v{text-align:right;font-variant-numeric:tabular-nums;font-weight:500}
+
+/* ── 提示条 ── */
+.alert{
+  display:flex;gap:9px;align-items:flex-start;
+  border-radius:var(--radius);padding:11px 13px;font-size:12.5px;
+  border:1px solid var(--border);
+}
+.alert.warn{background:var(--warn-bg);border-color:color-mix(in oklch,var(--warn) 30%, transparent)}
+.alert.bad{background:color-mix(in oklch,var(--destructive) 8%, transparent);border-color:color-mix(in oklch,var(--destructive) 28%, transparent)}
+.alert .i{flex:0 0 auto;font-size:13px;line-height:1.45}
+.alert .txt{color:var(--foreground)}
+.alert .txt small{display:block;color:var(--muted-foreground);margin-top:2px;font-size:11.5px}
+
+/* ── 入口示意 ── */
+.entry-card{
+  width:520px;max-width:100%;background:var(--card);
+  border:1px solid var(--border);border-radius:var(--radius);padding:20px;
+}
+.entry-card .lbl{font-size:12px;color:var(--muted-foreground);margin-bottom:6px}
+.entry-card .num{
+  font-size:34px;font-weight:600;letter-spacing:-.02em;
+  font-variant-numeric:tabular-nums;line-height:1.1;
+}
+.entry-card .row{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;margin-top:16px}
+
+.arrow-note{
+  margin-top:10px;font-size:11.5px;color:var(--muted-foreground);
+  display:flex;align-items:center;gap:6px;
+}
+
+/* ── 说明块 ── */
+.note{
+  margin:14px 0 0;font-size:12px;color:var(--muted-foreground);
+  max-width:860px;line-height:1.7;
+}
+.note b{color:var(--foreground);font-weight:600}
+.note code{
+  font-family:var(--font-mono);font-size:11.5px;
+  background:var(--muted);padding:1px 5px;border-radius:4px;
+}
+
+/* ── 表格 ── */
+table{border-collapse:collapse;width:100%;font-size:12.5px;margin-top:8px}
+th,td{text-align:left;padding:9px 12px;border-bottom:1px solid var(--border);vertical-align:top}
+th{font-weight:600;color:var(--muted-foreground);font-size:11.5px;letter-spacing:.02em;text-transform:uppercase}
+td:first-child{white-space:nowrap;font-weight:500}
+tbody tr:hover{background:var(--muted)}
+.pick{
+  display:inline-block;font-size:10.5px;line-height:1.4;padding:1px 6px;border-radius:999px;
+  background:var(--primary);color:var(--primary-foreground);font-weight:600;
+  white-space:nowrap;margin-right:6px;vertical-align:1px;
+}
+table{table-layout:fixed}
+td,th{overflow-wrap:anywhere}
+
+/* 两列并排对比
+   ⚠️ `.col` 必须 min-width:0 —— grid item 默认 min-width:auto，
+      里面塞一个固定宽的 dialog 会把整列撑破、右列被裁出视口。 */
+.two{display:grid;grid-template-columns:1fr 1fr;gap:24px;align-items:start}
+.two > .col{min-width:0}
+.cap{font-size:12px;font-weight:600;margin:0 0 8px;color:var(--muted-foreground)}
+.cap.mt{margin-top:28px}
+@media (max-width:900px){
+  .two{grid-template-columns:1fr}
+  .plans{grid-template-columns:1fr}
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="page-head">
+    <div>
+      <h1>购买积分 · dialog（档位页）</h1>
+      <p>
+        点「购买积分」之后弹出的对话框。契约见 digitego-cloud
+        <code>docs/contracts.md §2.4</code>，需求见 legion #655。
+        每屏都是一个真实状态，不是装饰 —— 花的是真钱，任何一个状态没有话说，
+        用户就会以为「卡了」。
+      </p>
+    </div>
+    <button class="theme-btn" onclick="toggleTheme()">切换亮/暗</button>
+  </div>
+
+  <div class="rule"></div>
+
+  <!-- ══════════ 入口 ══════════ -->
+  <section class="block">
+    <h2>入口 <span class="tag">前提</span></h2>
+    <p class="why">
+      入口在账户页的余额卡片里。<b>不是在设置里另开一栏</b> ——
+      「余额」和「买余额」是同一件事的两面，分开就得多找一次。
+    </p>
+
+    <div class="stage">
+      <div class="entry-card">
+        <div class="lbl">剩余积分</div>
+        <div class="num">240</div>
+        <div class="row">
+          <span style="font-size:12px;color:var(--muted-foreground)">
+            刚才那个数，刷新于 1 分钟前
+          </span>
+          <button class="btn primary">购买积分</button>
+        </div>
+      </div>
+    </div>
+
+    <p class="note">
+      ⚠️ 余额为 <b>0 或很低</b> 时，这个按钮应该更显眼（primary），
+      余额充足时退成 <code>outline</code> —— 否则它天天在喊，喊到最后没人看。
+      <br>
+      ⚠️ 余额是 <b>null</b>（还没读到）时也要能点：<b>不能因为「不知道多少」
+      就断了买的路</b>。
+    </p>
+  </section>
+
+  <!-- ══════════ 1. 档位选择 ══════════ -->
+  <section class="block">
+    <h2>① 档位选择 · 未选 <span class="tag">打开即此态</span></h2>
+    <p class="why">
+      <b>不预选任何档。</b> 预选中间档会让「回车」变成一次支付 ——
+      花钱的动作，多一次明确点击是对的。底部按钮在未选时是灰的，并且
+      <b>写清楚为什么灰</b>（「请选择档位」），不是光变灰。
+    </p>
+
+    <div class="stage">
+      <div class="dlg">
+        <div class="dlg-head">
+          <div>
+            <p class="t">购买积分</p>
+            <p class="s">积分用于对话与工具调用，用多少扣多少，不过期。</p>
+          </div>
+          <button class="x" aria-label="关闭">✕</button>
+        </div>
+
+        <div class="dlg-body">
+          <div class="plans">
+
+            <div class="plan" role="radio" aria-checked="false">
+              <div class="tick">✓</div>
+              <div class="nm">入门包</div>
+              <div class="cr">500<span class="u">积分</span></div>
+              <div class="pr">¥50</div>
+            </div>
+
+            <div class="plan" role="radio" aria-checked="false">
+              <div class="tick">✓</div>
+              <div class="nm">标准包</div>
+              <div class="cr">1,000<span class="u">积分</span></div>
+              <div class="pr">¥100</div>
+            </div>
+
+            <div class="plan" role="radio" aria-checked="false">
+              <div class="tick">✓</div>
+              <div class="nm">专业包</div>
+              <div class="cr">3,000<span class="u">积分</span></div>
+              <div class="pr">¥300</div>
+            </div>
+
+          </div>
+
+          <div class="same-price">
+            <span class="i">i</span>
+            <span>各档单价相同（¥0.10 / 积分），买得多不再额外优惠。</span>
+          </div>
+        </div>
+
+        <div class="dlg-foot">
+          <span class="foot-info">请选择档位</span>
+          <button class="btn ghost">取消</button>
+          <button class="btn primary" disabled>用支付宝支付</button>
+        </div>
+      </div>
+    </div>
+
+    <p class="note">
+      ⭐ <b>为什么不把单价写进每张卡</b> —— 现在三档单价<b>完全一样</b>
+      （¥50/500 = ¥100/1000 = ¥300/3000 = ¥0.10）。写三遍一样的小字不帮助决策，
+      只让人怀疑自己看错了。所以改成下面那句<b>只出现一次</b>的总说明。
+      <br>
+      ⭐ 这句说明是<b>数据驱动</b>的：全档 <code>unit_price_yuan</code> 相同时显示它；
+      一旦 dgc 上了梯度折扣（买多有优惠），自动改成每档卡片里显示各自单价。
+      <b>不是写死的一句话。</b>
+    </p>
+  </section>
+
+  <!-- ══════════ 2. 已选 ══════════ -->
+  <section class="block">
+    <h2>② 档位选择 · 已选 <span class="tag">选中态</span></h2>
+    <p class="why">
+      选中用 <b>1px primary 描边 + 极淡底 + 右上勾</b>，不用大色块 ——
+      这是「选择」不是「强调」。底部按钮这时才变成可点，并且
+      <b>按钮上直接写金额</b>（「支付 ¥100」），让用户在按下之前再确认一次数。
+    </p>
+
+    <div class="stage">
+      <div class="dlg">
+        <div class="dlg-head">
+          <div>
+            <p class="t">购买积分</p>
+            <p class="s">积分用于对话与工具调用，用多少扣多少，不过期。</p>
+          </div>
+          <button class="x" aria-label="关闭">✕</button>
+        </div>
+
+        <div class="dlg-body">
+          <div class="plans">
+
+            <div class="plan" role="radio" aria-checked="false">
+              <div class="tick">✓</div>
+              <div class="nm">入门包</div>
+              <div class="cr">500<span class="u">积分</span></div>
+              <div class="pr">¥50</div>
+            </div>
+
+            <div class="plan" role="radio" aria-checked="true">
+              <div class="tick">✓</div>
+              <div class="nm">标准包</div>
+              <div class="cr">1,000<span class="u">积分</span></div>
+              <div class="pr">¥100</div>
+            </div>
+
+            <div class="plan" role="radio" aria-checked="false">
+              <div class="tick">✓</div>
+              <div class="nm">专业包</div>
+              <div class="cr">3,000<span class="u">积分</span></div>
+              <div class="pr">¥300</div>
+            </div>
+
+          </div>
+
+          <div class="same-price">
+            <span class="i">i</span>
+            <span>各档单价相同（¥0.10 / 积分），买得多不再额外优惠。</span>
+          </div>
+        </div>
+
+        <div class="dlg-foot">
+          <span class="foot-info">标准包 · 1,000 积分</span>
+          <button class="btn ghost">取消</button>
+          <button class="btn primary">支付 ¥100</button>
+        </div>
+      </div>
+    </div>
+
+    <p class="note">
+      ⚠️ 按钮上的 <code>¥100</code> 是 <b>plans 返回的 <code>amount_yuan</code>
+      原样显示</b>，不是前端算的。契约 §三③：客户端不算钱。
+      <br>
+      ⚠️ <b>不加「推荐」徽标</b> —— 契约里没有 <code>recommended</code> 字段。
+      想加就先让 dgc 给数据，界面不自己编。
+    </p>
+  </section>
+
+  <!-- ══════════ 3. 加载 / 失败 ══════════ -->
+  <section class="block">
+    <h2>③ 档位加载中 / 拉不到 <span class="tag">别弹空壳</span></h2>
+    <p class="why">
+      <code>/plans</code> 是<b>免鉴权</b>的，理论上很稳；但网络就是会抖。
+      两个要求：① 加载时给骨架，不给空白；② <b>失败时绝不留一个空 dialog</b> ——
+      用户点「购买积分」看到一片空白，第一反应是「坏了」，不是「重试」。
+    </p>
+
+    <p class="cap">加载中 —— 骨架与真实卡片同宽同高（加载完不跳动）</p>
+    <div class="stage">
+          <div class="dlg">
+            <div class="dlg-head">
+              <div>
+                <p class="t">购买积分</p>
+                <p class="s">正在获取档位…</p>
+              </div>
+              <button class="x" aria-label="关闭">✕</button>
+            </div>
+            <div class="dlg-body">
+              <div class="plans">
+                <div class="skel"></div>
+                <div class="skel"></div>
+                <div class="skel"></div>
+              </div>
+            </div>
+            <div class="dlg-foot">
+              <span class="foot-info">&nbsp;</span>
+              <button class="btn ghost">取消</button>
+              <button class="btn primary" disabled>用支付宝支付</button>
+            </div>
+          </div>
+    </div>
+
+    <p class="cap mt">拉不到 —— 说清楚 + 可重试</p>
+    <div class="stage">
+          <div class="dlg">
+            <div class="dlg-head">
+              <div>
+                <p class="t">购买积分</p>
+                <p class="s">积分用于对话与工具调用。</p>
+              </div>
+              <button class="x" aria-label="关闭">✕</button>
+            </div>
+            <div class="dlg-body">
+              <div class="statebox">
+                <div class="ic">⚠</div>
+                <p class="h">档位加载失败</p>
+                <p class="d">
+                  连不上服务器，暂时拿不到价格。<br>
+                  你的网络是通的，可能是服务端在维护 —— 稍等一下再试。
+                </p>
+              </div>
+            </div>
+            <div class="dlg-foot">
+              <span class="foot-info">&nbsp;</span>
+              <button class="btn ghost">取消</button>
+              <button class="btn primary">重试</button>
+            </div>
+          </div>
+    </div>
+
+    <p class="note">
+      ⚠️ 错误文案要<b>分开说</b>：网络断 / 服务端 5xx / 返回格式不对，
+      对用户是三件不同的事（能不能重试、要不要等）。笼统写「加载失败」
+      等于把三次判断机会合成一次。
+      <br>
+      ⚠️ <b>不要在 dialog 外面弹 toast</b> —— 这个项目里没有 toast 机制
+      （全仓没有 sonner），而且「买不了」的信息必须留在 dialog 里，
+      否则用户关掉就找不到了。
+    </p>
+  </section>
+
+  <!-- ══════════ 4. 下单中 ══════════ -->
+  <section class="block">
+    <h2>④ 正在创建订单 <span class="tag">瞬时态</span></h2>
+    <p class="why">
+      点了「支付 ¥100」→ <code>POST /orders</code>。这一屏很短（几百毫秒），
+      但<b>必须有</b>：禁掉按钮防止重复下单，并且把「正在创建订单」说出来。
+      没这一屏，用户会连点三次 → 三个订单。
+    </p>
+
+    <div class="stage">
+      <div class="dlg">
+        <div class="dlg-head">
+          <div>
+            <p class="t">购买积分</p>
+            <p class="s">积分用于对话与工具调用，用多少扣多少，不过期。</p>
+          </div>
+          <button class="x" aria-label="关闭">✕</button>
+        </div>
+
+        <div class="dlg-body">
+          <div class="plans">
+
+            <div class="plan" role="radio" aria-checked="false" style="opacity:.45">
+              <div class="tick">✓</div>
+              <div class="nm">入门包</div>
+              <div class="cr">500<span class="u">积分</span></div>
+              <div class="pr">¥50</div>
+            </div>
+
+            <div class="plan" role="radio" aria-checked="true">
+              <div class="tick">✓</div>
+              <div class="nm">标准包</div>
+              <div class="cr">1,000<span class="u">积分</span></div>
+              <div class="pr">¥100</div>
+            </div>
+
+            <div class="plan" role="radio" aria-checked="false" style="opacity:.45">
+              <div class="tick">✓</div>
+              <div class="nm">专业包</div>
+              <div class="cr">3,000<span class="u">积分</span></div>
+              <div class="pr">¥300</div>
+            </div>
+
+          </div>
+        </div>
+
+        <div class="dlg-foot">
+          <span class="foot-info">正在创建订单…</span>
+          <button class="btn ghost" disabled>取消</button>
+          <button class="btn primary" disabled><span class="sp"></span>请稍候</button>
+        </div>
+      </div>
+    </div>
+
+    <p class="note">
+      ⚠️ 这一屏<b>不能跳过</b>。直接按「点了就开浏览器」写，会让
+      <code>POST /orders</code> 的网络往返期间按钮仍然可点。
+      <br>
+      ⚠️ 下单失败时退回 ② 的已选态 + 一条内联错误（见下一屏），<b>不要关闭 dialog</b> ——
+      用户的档位选择不该因为一次网络抖动丢掉。
+    </p>
+
+    <div class="stage" style="margin-top:16px;padding:20px">
+      <div class="dlg">
+        <div class="dlg-head">
+          <div>
+            <p class="t">购买积分</p>
+            <p class="s">积分用于对话与工具调用。</p>
+          </div>
+          <button class="x" aria-label="关闭">✕</button>
+        </div>
+        <div class="dlg-body">
+          <div class="alert bad" style="margin-bottom:16px">
+            <span class="i">✕</span>
+            <span class="txt">
+              创建订单失败：积分账户暂时不可用
+              <small>这不是你的问题。钱没有被扣，可以稍后重试。</small>
+            </span>
+          </div>
+          <div class="plans">
+            <div class="plan" aria-checked="false"><div class="nm">入门包</div><div class="cr">500<span class="u">积分</span></div><div class="pr">¥50</div></div>
+            <div class="plan" aria-checked="true"><div class="tick">✓</div><div class="nm">标准包</div><div class="cr">1,000<span class="u">积分</span></div><div class="pr">¥100</div></div>
+            <div class="plan" aria-checked="false"><div class="nm">专业包</div><div class="cr">3,000<span class="u">积分</span></div><div class="pr">¥300</div></div>
+          </div>
+        </div>
+        <div class="dlg-foot">
+          <span class="foot-info">标准包 · 1,000 积分</span>
+          <button class="btn ghost">取消</button>
+          <button class="btn primary">重试</button>
+        </div>
+      </div>
+    </div>
+
+    <p class="note">
+      ⚠️ 「<b>钱没有被扣</b>」这句必须有。花钱的界面报错，用户第一反应是
+      「是不是已经扣了」，不说清楚他会去查账单、甚至去问客服。
+    </p>
+  </section>
+
+  <!-- ══════════ 5. 等待支付 ⭐ ══════════ -->
+  <section class="block">
+    <h2>⑤ 等待支付确认 <span class="tag">本稿最重的一屏</span></h2>
+    <p class="why">
+      浏览器已经打开了支付宝收银台，<b>用户在另一个窗口</b>。这时 dialog 要同时回答四个问题：
+      <br>
+      ① 发生什么了（<b>已在你浏览器中打开</b>，不是「卡了」）·
+      ② 我现在该干嘛（<b>去付钱，回来就好</b>）·
+      ③ 我怎么知道成没成（<b>这里会自动变</b>）·
+      ④ 万一我找不到那个页面（<b>重新打开</b>）。
+    </p>
+
+    <div class="stage">
+      <div class="dlg">
+        <div class="dlg-head">
+          <div>
+            <p class="t">购买积分</p>
+            <p class="s">已创建订单，等待付款</p>
+          </div>
+          <button class="x" aria-label="关闭">✕</button>
+        </div>
+
+        <div class="dlg-body">
+          <div class="wait">
+            <div class="ring"></div>
+            <p class="h">等待支付确认</p>
+            <p class="d">
+              已在你<b>系统默认浏览器</b>中打开支付宝收银台，
+              请在新窗口完成付款。<br>
+              付款成功后，这一页会<b>自动更新</b>，不用手动刷新。
+            </p>
+
+            <div class="receipt">
+              <span class="k">订单号</span>
+              <span class="v mono">PO20261118042341ADCE20D21515</span>
+              <span class="k">金额</span>
+              <span class="v money">¥100</span>
+              <span class="k">积分</span>
+              <span class="v">1,000</span>
+              <span class="k">有效期</span>
+              <span class="v">28 分 12 秒后过期</span>
+            </div>
+
+            <div class="poll-hint">
+              <span class="dot"></span>
+              <span>正在自动查询支付结果（每 2 秒）</span>
+              <span style="opacity:.4">·</span>
+              <button class="linkbtn">立即查询</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="dlg-foot">
+          <span class="foot-info">付完款不用做任何操作</span>
+          <button class="btn outline">重新打开支付页面</button>
+          <button class="btn ghost">关闭</button>
+        </div>
+      </div>
+    </div>
+
+    <p class="note">
+      ⭐ <b>「已在你系统默认浏览器中打开」这句话是这一屏的核心。</b>
+      契约铁律①要求必须用系统浏览器（支付宝不许内嵌 webview 输密码）。
+      但用户的心理模型是「我点了个按钮，怎么什么都没发生」——
+      桌面应用最容易犯的错就是<b>开了浏览器却不告诉用户</b>。
+      <br>
+      ⭐ <b>「重新打开支付页面」不能重新下单。</b> 它只是把<b>同一个
+      <code>pay_url</code></b> 再打开一次。重新下单会多出一个订单，
+      用户付了一个、另一个挂着过期。
+      <br>
+      ⭐ <b>「关闭」这一屏是有风险的</b>（用户可能以为付完了），所以点关闭要
+      再确认一次 —— 见 ⑩。<b>但不要拦着不让关</b>：那是把他困住。
+    </p>
+  </section>
+
+  <!-- ══════════ 6. 成功 ══════════ -->
+  <section class="block">
+    <h2>⑥ 支付成功 <span class="tag">唯一可信的成功</span></h2>
+    <p class="why">
+      <b>只有轮询拿到 <code>status == "paid"</code> 才进这一屏。</b>
+      浏览器回跳、用户点「我付完了」、notify 到达 —— 全都不算。
+      契约铁律②：<b>唯一可信判据是轮询结果</b>。
+    </p>
+
+    <div class="stage">
+      <div class="dlg">
+        <div class="dlg-head">
+          <div>
+            <p class="t">购买积分</p>
+            <p class="s">订单已完成</p>
+          </div>
+          <button class="x" aria-label="关闭">✕</button>
+        </div>
+
+        <div class="dlg-body">
+          <div class="result">
+            <div class="ic ok">✓</div>
+            <p class="h">支付成功</p>
+            <p class="d"><b>1,000 积分</b> 已到账，现在可以继续使用了。</p>
+
+            <div class="after">
+              <span class="k">当前余额</span>
+              <span class="v">1,240 积分</span>
+              <span class="k">订单号</span>
+              <span class="v" style="font-family:var(--font-mono);font-size:11.5px;font-weight:400">PO20261118042341ADCE20D21515</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="dlg-foot no-line" style="justify-content:flex-end">
+          <button class="btn primary">完成</button>
+        </div>
+      </div>
+    </div>
+
+    <p class="note">
+      ⚠️ <b>「当前余额」可能是「—」</b>再变成数字：轮询到 paid 之后要作废
+      余额缓存并重新拉一次，那是<b>另一个网络请求</b>。界面必须能显示
+      「正在更新…」，不能先显示一个旧数字（那就成了「付了钱余额没变」）。
+      <br>
+      ⚠️ <b>不自动关。</b> 用户可能想看余额变没变。让他点「完成」。
+      但可以给一个「3 秒后自动关闭」的倒计时提示 —— <b>待拍板第 4 条</b>。
+    </p>
+  </section>
+
+  <!-- ══════════ 7. 过期 / 退款 / 未知 / 失联 ══════════ -->
+  <section class="block">
+    <h2>⑦ 没付成 / 状态不明 <span class="tag">四种</span></h2>
+    <p class="why">
+      契约给了 <code>pending | paid | expired | refunded</code> 四个状态，
+      但<b>服务端将来会加</b>。所以判定必须是<b>白名单</b> + <b>未知兜底</b>，
+      <b>绝不能写 <code>_ =&gt; pending</code></b> —— 那会让一个未知状态
+      永远停在「等待中」，用户付了钱看着界面转圈到超时。
+    </p>
+
+    <div class="two">
+      <div class="col">
+        <p class="cap">expired · 订单过期</p>
+        <div class="stage" style="padding:20px">
+          <div class="dlg sm">
+            <div class="dlg-head">
+              <div><p class="t">购买积分</p><p class="s">订单已关闭</p></div>
+              <button class="x">✕</button>
+            </div>
+            <div class="dlg-body">
+              <div class="result">
+                <div class="ic warn">!</div>
+                <p class="h">订单已过期</p>
+                <p class="d">
+                  这笔订单超过 30 分钟没有付款，已经关掉了。<br>
+                  <b>没有扣钱</b>，可以重新下单。
+                </p>
+              </div>
+            </div>
+            <div class="dlg-foot no-line" style="justify-content:flex-end">
+              <button class="btn ghost">取消</button>
+              <button class="btn primary">重新下单</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="col">
+        <p class="cap">refunded · 已退款</p>
+        <div class="stage" style="padding:20px">
+          <div class="dlg sm">
+            <div class="dlg-head">
+              <div><p class="t">购买积分</p><p class="s">订单已退款</p></div>
+              <button class="x">✕</button>
+            </div>
+            <div class="dlg-body">
+              <div class="result">
+                <div class="ic warn">↩</div>
+                <p class="h">这笔订单已退款</p>
+                <p class="d">
+                  ¥100 已退回原支付渠道，通常 1–3 个工作日到账。<br>
+                  如果有疑问，请联系客服并提供订单号。
+                </p>
+                <div class="after">
+                  <span class="k">订单号</span>
+                  <span class="v" style="font-family:var(--font-mono);font-size:11.5px;font-weight:400">PO20261118042341ADCE20D21515</span>
+                </div>
+              </div>
+            </div>
+            <div class="dlg-foot no-line" style="justify-content:flex-end">
+              <button class="btn primary">知道了</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="two" style="margin-top:24px">
+      <div class="col">
+        <p class="cap">unknown · 服务端给了没见过的状态</p>
+        <div class="stage" style="padding:20px">
+          <div class="dlg sm">
+            <div class="dlg-head">
+              <div><p class="t">购买积分</p><p class="s">状态需要确认</p></div>
+              <button class="x">✕</button>
+            </div>
+            <div class="dlg-body">
+              <div class="result">
+                <div class="ic warn">?</div>
+                <p class="h">支付结果需要确认</p>
+                <p class="d">
+                  服务器返回了一个我们还认不出的状态
+                  （<code style="font-family:var(--font-mono);font-size:11px;padding:1px 4px;background:var(--muted);border-radius:4px">held</code>）。<br>
+                  <b>请不要重复支付</b>。稍后到账户页看余额，或联系客服。
+                </p>
+                <div class="after">
+                  <span class="k">订单号</span>
+                  <span class="v" style="font-family:var(--font-mono);font-size:11.5px;font-weight:400">PO20261118042341ADCE20D21515</span>
+                </div>
+              </div>
+            </div>
+            <div class="dlg-foot no-line" style="justify-content:flex-end">
+              <button class="btn outline">再查一次</button>
+              <button class="btn primary">知道了</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="col">
+        <p class="cap">轮询连续失败 · 查不到了</p>
+        <div class="stage" style="padding:20px">
+          <div class="dlg sm">
+            <div class="dlg-head">
+              <div><p class="t">购买积分</p><p class="s">网络异常</p></div>
+              <button class="x">✕</button>
+            </div>
+            <div class="dlg-body">
+              <div class="result">
+                <div class="ic bad">✕</div>
+                <p class="h">查不到支付结果</p>
+                <p class="d">
+                  连续 3 次没连上服务器，暂时无法确认。<br>
+                  <b>如果你已经付款，积分不会丢</b> ——
+                  账本由服务端记账，跟这个窗口没关系。
+                </p>
+                <div class="after">
+                  <span class="k">订单号</span>
+                  <span class="v" style="font-family:var(--font-mono);font-size:11.5px;font-weight:400">PO20261118042341ADCE20D21515</span>
+                </div>
+              </div>
+            </div>
+            <div class="dlg-foot no-line" style="justify-content:flex-end">
+              <button class="btn ghost">稍后再说</button>
+              <button class="btn primary">重新查询</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <p class="note">
+      ⚠️ <b>「连续 3 次」不是「1 次」</b>。轮询每 2 秒一次，网络抖一下就判失败
+      会让用户白紧张。但也不能无限忍 —— 3 次 = 6 秒，够长了。
+      <br>
+      ⭐ <b>「如果你已经付款，积分不会丢」这句是这一屏最重要的。</b>
+      契约 §七写明账本是服务端异步回调记的、天然幂等，
+      <b>客户端没看到成功 ≠ 没到账</b>。不说这句，用户会以为钱打水漂了，
+      然后去重复付款。
+      <br>
+      ⚠️ 未知状态<b>必须把原始字符串显示出来</b>（上面那个 <code>held</code>）。
+      藏起来的话，报障时没人知道服务端到底返回了什么。
+    </p>
+  </section>
+
+  <!-- ══════════ 8. 关闭确认 ══════════ -->
+  <section class="block">
+    <h2>⑧ 等待中关闭 <span class="tag">别困住人</span></h2>
+    <p class="why">
+      订单还在 <code>pending</code> 时用户点了关闭 —— 再确认一次，但
+      <b>确认框的主按钮是「仍然关闭」</b>，不是「继续等待」。
+      劝一句就够，别把人锁在里面。
+    </p>
+
+    <div class="stage">
+      <div class="dlg" style="width:420px">
+        <div class="dlg-head">
+          <div>
+            <p class="t">付款还没完成</p>
+            <p class="s">订单会保留到 28 分 12 秒后</p>
+          </div>
+        </div>
+        <div class="dlg-body">
+          <p style="margin:0 0 6px;font-size:12.5px;line-height:1.7;color:var(--muted-foreground)">
+            现在关掉，你仍然可以在浏览器里把这次付款完成 ——
+            <b style="color:var(--foreground)">积分会在付款成功后自动到账</b>，
+            不需要你回来点任何东西。
+            <br><br>
+            只是这个窗口不会再显示结果，到账户页看余额就行。
+          </p>
+        </div>
+        <div class="dlg-foot no-line" style="justify-content:flex-end">
+          <button class="btn outline">继续等待</button>
+          <button class="btn primary">仍然关闭</button>
+        </div>
+      </div>
+    </div>
+
+    <p class="note">
+      ⚠️ 只有 <b>pending</b> 才提示。已经 paid / expired / refunded 的时候
+      直接关，不啰嗦。
+    </p>
+  </section>
+
+  <!-- ══════════ 9. dev 彩蛋 ══════════ -->
+  <section class="block">
+    <h2>⑨ dev 联调便利 <span class="tag">非产品界面</span></h2>
+    <p class="why">
+      契约 §四：<code>sandbox</code> 档位（¥1 / 10 积分）<b>不在 <code>/plans</code> 返回</b>，
+      但可以下单。它是<b>隐藏不是安全边界</b>。
+      <br>
+      dev 构建下建议在 dialog 底部塞一个只有开发能看到的入口，省得每次手工拼请求。
+    </p>
+
+    <div class="stage">
+      <div class="dlg" style="width:520px">
+        <div class="dlg-body" style="padding-top:16px">
+          <div class="alert warn">
+            <span class="i">DEV</span>
+            <span class="txt">
+              当前是 dev 环境，支付走 fake 网关
+              <small>
+                打开 pay_url 会是一个<b>假收银台</b>页面（带「模拟支付成功」按钮），
+                点它就能把订单推成 paid。这是预期行为，不是 bug。
+              </small>
+            </span>
+          </div>
+          <div style="margin-top:12px;font-size:12px;color:var(--muted-foreground)">
+            另有隐藏档位：
+            <button class="linkbtn" style="font-size:12px">sandbox · ¥1 / 10 积分</button>
+            <span style="opacity:.6">（仅 dev 构建可见）</span>
+          </div>
+        </div>
+        <div class="dlg-foot no-line"></div>
+      </div>
+    </div>
+
+    <p class="note">
+      ⚠️ 这个块<b>必须编译期门控</b>（dev 才有），不是运行时 <code>if</code>。
+      理由跟 app 里其他地方一致：release 里不该存在的东西应该<b>编译不出来</b>，
+      而不是靠一个 <code>import.meta.env.DEV</code> 挡着 ——
+      挡漏一次，用户就能看见一个 1 块钱的档位。
+    </p>
+  </section>
+
+  <!-- ══════════ 10. 待拍板 ══════════ -->
+  <section class="block">
+    <h2>待拍板 <span class="tag">5 条</span></h2>
+    <p class="why">
+      下面 5 条是<b>设计意图</b>层面的取舍，不是实现细节 —— 需要煊定。
+      每一条我都给了倾向，但没定之前不写进 webui。
+    </p>
+
+    <table>
+      <colgroup>
+        <col style="width:36px">
+        <col style="width:22%">
+        <col style="width:25%">
+        <col>
+      </colgroup>
+      <thead>
+        <tr><th>#</th><th>问题</th><th>我的倾向</th><th>理由 / 代价</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>1</td>
+          <td>单价行要不要写进每张卡</td>
+          <td><span class="pick">倾向</span> 全档同价时<b>不写</b>，改一句总说明</td>
+          <td>现在三档都是 ¥0.10，写三遍一样的小字不帮助决策只让人怀疑看错了。数据驱动：有差异时自动展开。</td>
+        </tr>
+        <tr>
+          <td>2</td>
+          <td>要不要预选中间档</td>
+          <td><span class="pick">倾向</span> <b>不预选</b></td>
+          <td>花钱的动作多一次点击是对的。预选之后「回车」= 支付。</td>
+        </tr>
+        <tr>
+          <td>3</td>
+          <td>轮询节奏</td>
+          <td><span class="pick">倾向</span> <b>退避</b>，不照抄 issue 的「2 秒 / 5 分钟」</td>
+          <td>
+            issue 写「2 秒一次，上限 5 分钟」。但订单实际 <b>30 分钟</b>才过期 ——
+            5 分钟就停等于「明明还能付，界面先放弃」。<br>
+            建议：前 1 分钟 2 秒一次 → 之后 10 秒一次，<b>上限对齐
+            <code>expires_at</code></b>。总量 ≈ 30 + 174 = 204 次，比 30 分钟 ×2 秒(900 次) 少八成。
+          </td>
+        </tr>
+        <tr>
+          <td>4</td>
+          <td>成功后要不要自动关</td>
+          <td><span class="pick">倾向</span> <b>不自动关</b></td>
+          <td>用户要看余额变没变。自动关太快像「什么都没发生」。可以给 5 秒倒计时 + 可取消。</td>
+        </tr>
+        <tr>
+          <td>5</td>
+          <td>paid 后作废余额缓存放哪</td>
+          <td><span class="pick">倾向</span> <b>Rust 的查订单里</b>，不给前端「记得调」的命令</td>
+          <td>
+            <code>payment_order</code> 返回 paid 是<b>全系统唯一确知「账本刚变了」的时刻</b>。
+            那儿作废缓存是语义正确。放前端就得靠纪律「记得调」，忘一次就是「付了钱余额不变」。
+          </td>
+        </tr>
+      </tbody>
+    </table>
+
+    <p class="note">
+      另有两条<b>不在这张表里</b>，因为它们不是取舍而是硬要求：
+      <br>
+      · 订单状态判定<b>必须白名单 + 未知兜底</b>（<code>Unknown { raw }</code>）——
+      这条我不认为需要讨论，写 <code>_ =&gt; pending</code> 就是 bug。
+      <br>
+      · <b>IPC 命令存在 ≠ agent 能调</b>。dialog 必须有命令，但
+      <b>绝不包成 platform tool</b>；<code>contract.ts</code> 里
+      「充值不是命令也不是工具」那条老注释要改成这个意思，不是删掉。
+    </p>
+  </section>
+
+  <div class="rule"></div>
+
+  <p class="note" style="font-size:11.5px;opacity:.75">
+    cet（tckm.cet）· 2026-11-18 · 契约 digitego-cloud <code>docs/contracts.md §2.4</code> ·
+    issue legion#655 · 上一稿：无（新族）
+  </p>
+
+</div>
+
+<script>
+function toggleTheme(){
+  const cur = document.documentElement.style.colorScheme;
+  document.documentElement.style.colorScheme = cur === 'dark' ? 'light' : 'dark';
+}
+</script>
+</body>
+</html>
