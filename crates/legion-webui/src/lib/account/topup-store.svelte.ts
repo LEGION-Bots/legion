@@ -40,6 +40,7 @@ import { ipc } from "$lib/ipc";
 import { t } from "$lib/i18n/index.svelte";
 import { getAccountStore } from "./store.svelte";
 import {
+  hasTimezoneMarker,
   parsePaymentError,
   pollDelayMs,
   shouldKeepPolling,
@@ -176,6 +177,18 @@ function createTopupStore() {
       }
       order = { ...latest, payUrl: keptPayUrl };
       now = Date.now();
+
+      // ⚠️ 时间串必须带时区标记（`Z` / `+08:00`）。
+      //
+      // dgc 曾经返回过「无标记但语义是 UTC」的 `expires_at` ⇒ JS 按本地解析
+      // ⇒ 过期时刻算早 8 小时 ⇒ **下单 1 分钟后界面就说「已过期」**。
+      // 他们已修（带 `Z`），但服务端可能回退 —— 回退了要能查到，
+      // 不能又一次变成「悄悄差 8 小时」。
+      if (prev.expiresAt !== latest.expiresAt && !hasTimezoneMarker(latest.expiresAt)) {
+        // i18n-exempt: 开发者日志（console，不进界面）
+        const warnTz = "[topup] expires_at 没有时区标记，客户端可能算错过期时刻（dgc 曾回退过）";
+        console.warn(warnTz, latest.expiresAt);
+      }
 
       // ⭐ 终态（含 unknown）⇒ 停
       if (latest.status.kind !== "pending") {

@@ -8,6 +8,7 @@ import {
   formatCredits,
   remainingParts,
   resultKindOf,
+  hasTimezoneMarker,
   isRetryable,
   parsePaymentError,
   payErrorAction,
@@ -244,5 +245,29 @@ describe("resultKindOf —— 结果态判定（实机踩过的 bug）", () => {
       const k = resultKindOf(st, true);
       expect(k, `状态 ${JSON.stringify(st)} 在结果态算出 pending`).not.toBe("pending");
     }
+  });
+});
+
+describe("hasTimezoneMarker — 时间串必须带时区", () => {
+  it("带 Z 的算有标记", () => {
+    expect(hasTimezoneMarker("2026-11-18T10:08:10Z")).toBe(true);
+    expect(hasTimezoneMarker("2026-11-18T10:08:10.509168Z")).toBe(true);
+  });
+
+  it("带偏移量的算有标记", () => {
+    expect(hasTimezoneMarker("2026-11-18T10:08:10+08:00")).toBe(true);
+    expect(hasTimezoneMarker("2026-11-18T10:08:10-05:00")).toBe(true);
+    expect(hasTimezoneMarker("2026-11-18T10:08:10+0800")).toBe(true);
+  });
+
+  it("无标记的算没有 — 这正是那次 8 小时偏差的来源", () => {
+    // dgc 修之前返回的就是这个形状：语义是 UTC，但 JS 会按本地解析
+    expect(hasTimezoneMarker("2026-11-18T10:08:10.509168")).toBe(false);
+    expect(hasTimezoneMarker("2026-11-18T10:08:10")).toBe(false);
+  });
+
+  it("null / 空串不算", () => {
+    expect(hasTimezoneMarker(null)).toBe(false);
+    expect(hasTimezoneMarker("")).toBe(false);
   });
 });
