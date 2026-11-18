@@ -286,6 +286,20 @@
               <p class="text-sm">{t().topup.createFailed}</p>
               <!-- ⚠️ 「钱没有被扣」必须有 —— 花钱的界面报错，用户第一反应是「是不是已经扣了」 -->
               <p class="text-muted-foreground mt-0.5 text-xs">{t().topup.notCharged}</p>
+              <!--
+                ⚠️ **下单超时 ≠ 下单失败**（阿呆 #668 review 第三节）。
+
+                请求可能已经到了服务端并建了单，只是响应没回来 —— 而客户端
+                看到的跟「完全没发出去」是同一个 `net` 错误。
+
+                只在这种错误下提示：`rejected`（服务端明确拒绝）说明它收到了
+                并拒绝了，不会留下订单，多说反而制造疑虑。
+              -->
+              {#if activeError.kind === "net"}
+                <p class="text-muted-foreground mt-1 text-xs">
+                  {t().topup.createTimeoutMaybeCreated}
+                </p>
+              {/if}
               {#if activeError.kind === "rejected"}
                 <p class="text-muted-foreground/70 mt-1 font-mono text-[11px] break-all">
                   HTTP {activeError.status} · {activeError.message}

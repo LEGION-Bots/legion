@@ -308,6 +308,8 @@ export const en: Messages = {
     pleaseWait: "Please wait",
     createFailed: "Couldn't create the order",
     notCharged: "This isn't your fault. You have not been charged — try again later.",
+    createTimeoutMaybeCreated:
+      "If that was a network timeout, the order may already have been created. Check the account page before ordering again.",
 
     waitingSub: "Order created, waiting for payment",
     waitingTitle: "Waiting for payment",
