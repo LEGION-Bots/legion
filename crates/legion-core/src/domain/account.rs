@@ -1132,7 +1132,7 @@ mod tests {
     /// ⇒ 用测试钉住 JSON 里真的出现 `amountYuan`。改字段名不写 rename_all
     ///   就会红，红在改的人眼前。
     #[test]
-    fn 过桥字段是_camel() {
+    fn 支付字段过桥是_camel() {
         let plan = PaymentPlan {
             code: "standard".into(),
             name: "标准包".into(),
