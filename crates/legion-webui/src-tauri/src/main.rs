@@ -389,10 +389,27 @@ fn create_agent(
     effort: Option<legion_core::local_server::model_routes::ModelEffort>,
 ) -> Result<AgentProfile, String> {
     let (model, provider, effort) = resolve_new_agent_model(model, provider, effort)?;
-    let store = FsProfileStore::new(default_profiles_root());
-    store
-        .create(&id, &nickname, personality, model, provider, effort)
-        .map_err(|e| e.to_string())
+
+    // ⚠️⚠️ **必须走 `apply_agent_write`，不能直接 `store.create()`**（#654）
+    //
+    // 这里以前是：
+    //
+    // ```ignore
+    // let store = FsProfileStore::new(default_profiles_root());
+    // store.create(...)          // ← 只写盘，不重载路由表
+    // ```
+    //
+    // 后果（煊 2026-11-18 真机）：**新建 agent 立刻发消息 ⇒ 发不出去**，
+    // 必须重启（或手动点一次模型选择器）才自愈。
+    //
+    // ⚠️ #653 之后它从「静默用错模型」升级成了**硬故障**：
+    //    router 查不到逻辑名就报 400，不再落默认。所以这个缺口更严重了。
+    let roots = legion_core::Roots::detect();
+    crate::model_cmds::apply_agent_write(&roots, |store| {
+        store
+            .create(&id, &nickname, personality, model, provider, effort)
+            .map_err(|e| e.to_string())
+    })
 }
 
 /// ⭐⭐ **新建 agent 时用什么模型** —— 用户没传就补平台默认（#649）。

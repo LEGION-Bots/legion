@@ -423,17 +423,18 @@ fn migrate_missing_models(data_root: &std::path::Path) -> usize {
         return 0;
     };
 
-    let store = legion_core::FsProfileStore::new(legion_core::default_profiles_root());
-    migrate_missing_models_at(&store, &def)
+    let roots = legion_core::Roots::detect();
+    migrate_missing_models_at(&roots, &def)
 }
 
 /// [`migrate_missing_models`] 的可测核心 —— 接一个 store，不碰全局路径。
 ///
 /// 抽出来的理由跟 `fill_default_model` 一样：`default_profiles_root()` 读全局
 /// 环境，测试没法造隔离的目录。
-fn migrate_missing_models_at(store: &legion_core::FsProfileStore, default_model: &str) -> usize {
+fn migrate_missing_models_at(roots: &legion_core::Roots, default_model: &str) -> usize {
     use legion_core::ProfileStore as _;
 
+    let store = legion_core::FsProfileStore::new(roots.profiles());
     let all = match store.list() {
         Ok(v) => v,
         Err(e) => {
@@ -449,12 +450,23 @@ fn migrate_missing_models_at(store: &legion_core::FsProfileStore, default_model:
         if p.model.is_some() {
             continue;
         }
-        match store.update_model(
-            &p.id,
-            Some(default_model.to_string()),
-            Some(legion_core::providers::DGC_PROVIDER_ID.to_string()),
-            p.effort,
-        ) {
+        // ⚠️⚠️ **走编排函数，不能直接 `store.update_model()`**（#654）
+        //
+        // 这里以前只写盘、不重载路由表 ⇒ 迁移补完 model 之后，
+        // **同一进程内那个 agent 依然发不出消息**（表里还是旧的，
+        // 而 #653 之后查不到就报 400，不是静默落默认）。
+        //
+        // ⚠️ 用 `apply_agent_write` 而不是「写完再调一次 reload」：
+        //    后者是两步，而「两步」正是 #654 的成因。
+        match crate::model_cmds::apply_agent_write(roots, |st| {
+            st.update_model(
+                &p.id,
+                Some(default_model.to_string()),
+                Some(legion_core::providers::DGC_PROVIDER_ID.to_string()),
+                p.effort,
+            )
+            .map_err(|e| e.to_string())
+        }) {
             Ok(_) => {
                 eprintln!(
                     "[migrate] ⭐ 给 {:?} 补上 model = {default_model:?}（原本隐式走平台默认）",
@@ -716,19 +728,34 @@ mod tests {
 
     // ── ⭐⭐ 已有 agent 补 model（#649 第二步 / 方案 A）────────
 
-    /// 造一个隔离的 store（临时目录，不碰 `~/.legion`）。
-    fn tmp_store(tag: &str) -> (legion_core::FsProfileStore, std::path::PathBuf) {
-        let dir =
+    /// 造一套隔离的 `Roots`（临时目录，不碰 `~/.legion`）。
+    ///
+    /// ⚠️ **返回 `Roots` 而不是 `FsProfileStore`**（#654）——
+    /// `migrate_missing_models_at` 现在走 `apply_agent_write`，它需要 `Roots`
+    /// 才能「写完盘顺手重载路由表」。给它 store 就等于把两步拆开，
+    /// 而那正是这个 bug 的成因。
+    fn tmp_roots(tag: &str) -> (legion_core::Roots, std::path::PathBuf) {
+        let data =
             std::env::temp_dir().join(format!("legion-migrate-test-{}-{tag}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        (legion_core::FsProfileStore::new(dir.clone()), dir)
+        let home = data.join("home");
+        let _ = std::fs::remove_dir_all(&data);
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        // ⚠️ `from_home_with_data` 是**纯函数** —— 不读环境变量，多线程测试安全。
+        let roots = legion_core::Roots::from_home_with_data(&home, Some(&data));
+        (roots, data)
+    }
+
+    /// 从 `tmp_roots` 拿一个 store（绝大多数断言只需要它）。
+    fn store_of(roots: &legion_core::Roots) -> legion_core::FsProfileStore {
+        legion_core::FsProfileStore::new(roots.profiles())
     }
 
     #[test]
     fn 迁移_只补缺_model_的不碰已经有的() {
         use legion_core::ProfileStore as _;
-        let (store, dir) = tmp_store("mixed");
+        let (roots, dir) = tmp_roots("mixed");
+        let store = store_of(&roots);
 
         // 配过的（用户自己选的 —— 绝不能被覆盖）
         store
@@ -746,7 +773,7 @@ mod tests {
             .create("alex", "阿历", None, None, None, None)
             .unwrap();
 
-        let n = migrate_missing_models_at(&store, "platform-default");
+        let n = migrate_missing_models_at(&roots, "platform-default");
         assert_eq!(n, 1, "只有 alex 缺 model");
 
         let all = store.list().unwrap();
@@ -776,17 +803,18 @@ mod tests {
     #[test]
     fn 迁移是幂等的_跑第二遍什么都不做() {
         use legion_core::ProfileStore as _;
-        let (store, dir) = tmp_store("idem");
+        let (roots, dir) = tmp_roots("idem");
+        let store = store_of(&roots);
         store
             .create("alex", "阿历", None, None, None, None)
             .unwrap();
 
-        assert_eq!(migrate_missing_models_at(&store, "m1"), 1);
+        assert_eq!(migrate_missing_models_at(&roots, "m1"), 1);
         let first = store.list().unwrap();
         let m1 = first.iter().find(|p| p.id == "alex").unwrap().model.clone();
 
         assert_eq!(
-            migrate_missing_models_at(&store, "m2"),
+            migrate_missing_models_at(&roots, "m2"),
             0,
             "第二遍不该再改任何东西（哪怕传了不同的默认值）"
         );
@@ -807,7 +835,8 @@ mod tests {
     #[test]
     fn 迁移_全都有_model_时返回零() {
         use legion_core::ProfileStore as _;
-        let (store, dir) = tmp_store("none");
+        let (roots, dir) = tmp_roots("none");
+        let store = store_of(&roots);
         store
             .create(
                 "adai",
@@ -819,7 +848,7 @@ mod tests {
             )
             .unwrap();
 
-        assert_eq!(migrate_missing_models_at(&store, "platform-default"), 0);
+        assert_eq!(migrate_missing_models_at(&roots, "platform-default"), 0);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
