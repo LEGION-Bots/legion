@@ -495,12 +495,14 @@ export const zh = {
     plansFailedHint: "连不上服务器，暂时拿不到价格。你的网络是通的，可能是服务端在维护 —— 稍等一下再试。",
     retry: "重试",
     cancel: "取消",
+    noRefund: "购买积分不可退款",
+    payWithAlipay: "用支付宝支付",
     chooseHint: "请选择档位",
     payWith: (amount: string) => `支付 ${amount}`,
     remaining: (minutes: number, seconds: number) =>
       minutes > 0 ? `${minutes} 分 ${seconds} 秒` : `${seconds} 秒`,
     noPayUrl: "这个订单没有可用的支付链接（可能已过期），请重新下单",
-    samePrice: (unit: string) => `各档单价相同（${unit} / 积分），买得多不再额外优惠。`,
+    samePrice: (unit: string) => `各档单价相同（${unit} / 积分）`,
     unitCredits: "积分",
     noPlans: "暂时没有可购买的档位",
 

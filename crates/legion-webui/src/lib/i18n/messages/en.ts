@@ -293,12 +293,14 @@ export const en: Messages = {
     plansFailedHint: "Can't reach the server, so prices aren't available. Your network is fine — the service may be under maintenance. Try again in a moment.",
     retry: "Retry",
     cancel: "Cancel",
+    noRefund: "Credit purchases are non-refundable",
+    payWithAlipay: "Pay with Alipay",
     chooseHint: "Choose a plan",
     payWith: (amount: string) => `Pay ${amount}`,
     remaining: (minutes: number, seconds: number) =>
       minutes > 0 ? `${minutes} min ${seconds} s` : `${seconds} s`,
     noPayUrl: "This order has no usable payment link (it may have expired). Please place a new order.",
-    samePrice: (unit: string) => `Same unit price for all plans (${unit} per credit) — no bulk discount.`,
+    samePrice: (unit: string) => `Same unit price for all plans (${unit} per credit)`,
     unitCredits: "credits",
     noPlans: "No plans available right now",
 
