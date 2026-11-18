@@ -1866,20 +1866,53 @@ fn main() {
         }
     };
 
-    let app = tauri::Builder::default()
-        /*
-         * ⭐⭐ **退出要确认**（2026-11-11 用户要求）
-         *
-         * Cmd+Q 是 macOS 的**应用菜单**快捷键，AppKit 在菜单层就吃掉了 ——
-         * webview 的 `keydown` 根本收不到，所以**纯前端拦不住**。
-         *
-         * ⇒ 在这里把默认菜单里那个 `Quit` 项换成「先弹确认」的版本。
-         * ⚠️ **只换那一项**，其余菜单原样保留 —— macOS 的 Cmd+C / Cmd+V
-         * 依赖 Edit 菜单项存在，重建时漏一个就是静默失效。
-         * 详见 `quit_guard.rs` 的头注释（含“拦不住的退出路径”那张表）。
-         */
+    let builder = tauri::Builder::default();
+
+    /*
+     * ⭐⭐ **退出要确认 —— 但只在 macOS 上靠菜单拦**（2026-11-11 加，2026-11-18 收窄）
+     *
+     * Cmd+Q 是 macOS 的**应用菜单**快捷键，AppKit 在菜单层就吃掉了 ——
+     * webview 的 `keydown` 根本收不到，所以**纯前端拦不住**。
+     *
+     * ⇒ 在 mac 上把默认菜单里那个 `Quit` 项换成「先弹确认」的版本。
+     * ⚠️ **只换那一项**，其余菜单原样保留 —— macOS 的 Cmd+C / Cmd+V
+     * 依赖 Edit 菜单项存在，重建时漏一个就是静默失效。
+     * 详见 `quit_guard.rs` 的头注释（含“拦不住的退出路径”那张表）。
+     *
+     * ══════════════════════════════════════════════════════════════
+     * ⚠️⚠️ **Windows / Linux 不建菜单**（issue #657，用户 2026-11-18 要求）
+     * ══════════════════════════════════════════════════════════════
+     *
+     * 这两行原本是**无条件**挂上去的（当年只考虑了 mac 的 Cmd+Q），
+     * 而 `Menu::default()` 在**非 mac 平台照样造**出 File / Edit / Window / Help
+     * 四个子菜单（`tauri/src/menu/menu.rs` 的 `default()`，`File` 那段带
+     * `#[cfg(not(any(target_os = "linux", ...)))]`，Windows 命中）
+     * ⇒ Windows 窗口顶上平白多一条菜单栏，点开全是灰的。
+     *
+     * ⚠️ 别以为这是 Tauri 自动加的：`tauri/src/app.rs` 里那段自动塞默认菜单的代码
+     * 带 `#[cfg(target_os = "macos")]` —— **只有 mac 会自动加**。
+     * Windows 上这条菜单百分百是这里挂的。
+     *
+     * ## 去掉之后 Windows 丢掉什么（逐条评估过）
+     *
+     * | 项 | 影响 |
+     * |---|---|
+     * | `File → Exit` / `Ctrl+Q` | 入口消失。但红灯 / Alt+F4 / 任务栏关闭走的是
+     *   `CloseRequested` → `quit_guard::on_close_requested`，确认 + drain 一条不少，
+     *   **不会断片** |
+     * | `Edit` 的 Ctrl+C / V / X / Z | **不受影响** —— WebView2 自带编辑快捷键，
+     *   不靠菜单项转发（只有 macOS 依赖 Edit 菜单存在） |
+     * | `Window` / `Help` | 纯装饰，无功能 |
+     *
+     * ⇒ 判据：**菜单是 mac 的必需品，是 Windows 的装饰品。**
+     *    所以要按平台分，不是整块删掉。
+     */
+    #[cfg(target_os = "macos")]
+    let builder = builder
         .menu(quit_guard::build_menu)
-        .on_menu_event(|handle, event| quit_guard::on_menu_event(handle, event.id()))
+        .on_menu_event(|handle, event| quit_guard::on_menu_event(handle, event.id()));
+
+    let app = builder
         /*
          * ⭐⭐ **关窗也要确认**（2026-11-11 用户拍板 B）
          *

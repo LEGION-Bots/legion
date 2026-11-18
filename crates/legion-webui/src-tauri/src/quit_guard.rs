@@ -36,15 +36,23 @@
 //!   其它一字不动。新项的 accelerator 还是 `CmdOrCtrl+Q`，
 //!   行为改成"先问一句"。
 //!
-//! ## 四条退出路径的现状
+//! ## 退出路径的现状
 //!
-//! | 路径 | 拦住了吗 | 怎么拦的 |
-//! |---|---|---|
-//! | **Cmd+Q / 菜单「退出 legion」** | ✅ 确认 + 收尾 | 换掉默认菜单的 Quit 项 |
-//! | **关窗口（红灯 / Cmd+W）** | ✅ 确认 + 收尾 | `CloseRequested` + `prevent_close()` |
-//! | `kill -TERM` / `Ctrl+C` / 系统关机 | ✅ 收尾（不确认） | SIGTERM / SIGINT 守卫 |
-//! | Dock 图标右键 →「退出」 | ❌ | 走 AppKit 的 terminate，不过菜单、不发信号 |
-//! | `kill -9` | ❌ | 内核直接收尸，物理上不可能 |
+//! ⚠️ **按平台分**（issue #657）：菜单只有 macOS 上有，Windows / Linux 一个菜单都不建。
+//!
+//! | 路径 | 平台 | 拦住了吗 | 怎么拦的 |
+//! |---|---|---|---|
+//! | **Cmd+Q / 菜单「退出 legion」** | macOS | ✅ 确认 + 收尾 | 换掉默认菜单的 Quit 项 |
+//! | **关窗口（红灯 / Cmd+W）** | 全平台 | ✅ 确认 + 收尾 | `CloseRequested` + `prevent_close()` |
+//! | `Alt+F4` / 任务栏「关闭窗口」 | Windows | ✅ 确认 + 收尾 | 同上（Windows 也是 `CloseRequested`） |
+//! | `kill -TERM` / `Ctrl+C` / 系统关机 | 全平台 | ✅ 收尾（不确认） | SIGTERM / SIGINT 守卫 |
+//! | Dock 图标右键 →「退出」 | macOS | ❌ | 走 AppKit 的 terminate，不过菜单、不发信号 |
+//! | `kill -9` | 全平台 | ❌ | 内核直接收尸，物理上不可能 |
+//!
+//! ⇒ **Windows 上没有菜单**：退出只剩「关窗 + 信号」两条，**都带确认与收尾**，
+//!    所以去掉菜单**不会**让任何一条退出路径变成静默硬杀。
+//!    代价是失去 `File → Exit` 和 `Ctrl+Q` 两个入口（只少入口，不少保护）；
+//!    `Ctrl+C/V/X/Z` 不受影响 —— WebView2 自带编辑快捷键，不靠菜单转发。
 //!
 //! ## ⚠️ 关窗为什么也算「退出」
 //!
@@ -59,6 +67,9 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
+// ⭐ 菜单相关的那一整套**只在 macOS 存在**（issue #657）——
+// Windows / Linux 不建菜单，这些 import 在那两个平台上只会是未使用告警。
+#[cfg(target_os = "macos")]
 use tauri::menu::{Menu, MenuItem, MenuItemKind};
 use tauri::{AppHandle, Manager, Runtime};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
@@ -69,6 +80,9 @@ use crate::agent_cmds::AgentState;
 ///
 /// ⚠️ 带 `legion-` 前缀：菜单 id 是**全局命名空间**，通用词（`quit` / `exit`）
 /// 容易跟默认菜单里那些预定义项撞车。
+///
+/// ⚠️ **只有 macOS 有菜单**（issue #657）⇒ 这个常量也只在那一边存在。
+#[cfg(target_os = "macos")]
 pub const QUIT_MENU_ID: &str = "legion-quit-with-confirm";
 
 /// 建菜单：拿 Tauri 的默认菜单，把 `Quit` 项换成「先确认再退出」。
@@ -78,6 +92,7 @@ pub const QUIT_MENU_ID: &str = "legion-quit-with-confirm";
 /// ```ignore
 /// .menu(|app| quit_guard::build_menu(app))
 /// ```
+#[cfg(target_os = "macos")]
 pub fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let menu = Menu::default(app)?;
 
@@ -105,6 +120,7 @@ pub fn build_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
 /// 默认菜单里 Quit 只出现在顶层子菜单里（macOS 的 `legion` 菜单、
 /// Windows/Linux 的 `File` 菜单）。往深了扫会误伤「设置子菜单里某个叫 Quit xxx 的项」，
 /// 那种误伤比找不到更难查。
+#[cfg(target_os = "macos")]
 fn swap_quit_item<R: Runtime>(app: &AppHandle<R>, menu: &Menu<R>) -> tauri::Result<bool> {
     for item in menu.items()? {
         let MenuItemKind::Submenu(sub) = item else {
@@ -156,6 +172,7 @@ fn swap_quit_item<R: Runtime>(app: &AppHandle<R>, menu: &Menu<R>) -> tauri::Resu
 /// ```ignore
 /// .on_menu_event(|app, event| quit_guard::on_menu_event(app, event.id()))
 /// ```
+#[cfg(target_os = "macos")]
 pub fn on_menu_event<R: Runtime>(app: &AppHandle<R>, id: &tauri::menu::MenuId) {
     if id != QUIT_MENU_ID {
         return;
@@ -336,6 +353,10 @@ pub fn confirm_quit_and_exit<R: Runtime>(app: &AppHandle<R>, reason: QuitReason)
 #[derive(Debug, Clone, Copy)]
 pub enum QuitReason {
     /// 菜单「退出 legion」/ Cmd+Q
+    ///
+    /// ⚠️ **只在 macOS 上存在**（issue #657）—— Windows / Linux 不建菜单，
+    /// 这个来源根本不会出现；留着它在那两个平台上就是个永不构造的变体。
+    #[cfg(target_os = "macos")]
     Menu,
     /// 关窗口（红灯 / Cmd+W）
     CloseWindow,
@@ -344,6 +365,7 @@ pub enum QuitReason {
 impl QuitReason {
     fn message(self) -> &'static str {
         match self {
+            #[cfg(target_os = "macos")]
             Self::Menu => "确定要退出 legion 吗？",
             /*
              * ⚠️ 把「关窗口 = 退出」说在前面。
@@ -673,7 +695,15 @@ mod tests {
             close.contains("退出"),
             "关窗文案必须点明会退出应用，实际：{close}"
         );
-        // 菜单那条就是普通退出确认
+    }
+
+    /// 菜单那条就是普通退出确认。
+    ///
+    /// ⚠️ **只有 macOS 有菜单**（issue #657）—— Windows / Linux 上没有 `QuitReason::Menu`，
+    /// 所以这条判据也跟着平台走，而不是删掉。
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn 菜单的文案要问是否退出() {
         let menu = QuitReason::Menu.message();
         assert!(menu.contains("退出"), "菜单文案应问是否退出，实际：{menu}");
     }
