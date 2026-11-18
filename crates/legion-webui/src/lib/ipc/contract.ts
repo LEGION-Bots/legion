@@ -2141,6 +2141,26 @@ export interface Commands {
     result: string | null;
   };
   /**
+   * ⭐ **把字节流存成文件**（#677）—— mermaid 图导 PNG 用。
+   *
+   * 跟 `saveImageAs` 的区别：那个要一个**已经存在的源文件**（`fs::copy`），
+   * 而 mermaid 是运行时的 DOM `<svg>`，磁盘上没有它。
+   * PNG 得先在前端生成（canvas），再把字节交给这里写出去。
+   *
+   * ⚠️ **`dataBase64` 不带 `data:image/png;base64,` 前缀** —— 只传 base64 本体。
+   * 前端拿到 `canvas.toDataURL()` 后切一下就行（`split(",")[1]`）。
+   *
+   * 为什么不用 `Vec<u8>` / 字节数组：普通 command 参数走 JSON，
+   * 40KB 的 PNG 会变成四万个数字。base64 只膨胀 33% 且是一个字符串。
+   *
+   * ⚠️ 用户取消 ⇒ **正常返回 `null`**（不是错误）。
+   */
+  saveBytesAs: {
+    args: { dataBase64: string; fileName: string };
+    /** 用户选定的目标路径；取消时是 `null` */
+    result: string | null;
+  };
+  /**
    * ⭐ 读一份 PDF 的原始字节 —— **给 pdf.js 渲染用**。
    *
    * ⚠️ 返回的是**二进制**（Tauri 2 的 `ipc::Response`），不是 JSON。

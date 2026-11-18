@@ -176,6 +176,11 @@
         expandHint: t().settings.figureExpandHint,
         fullScreen: t().settings.figureFullScreen,
         close: t().settings.figureClose,
+        /** #677：全屏浮层里的「存为图片」按钮 */
+        savePng: t().settings.figureSavePng,
+        savePngFailed: t().settings.figureSavePngFailed,
+        /** #677：mermaid 现在也能滚轮缩放了，提示跟图片共用一条 */
+        zoomHint: t().lightbox.zoomHint,
         failTags: {
           loadFailed: t().settings.figureFailLoad,
           loadTimeout: t().settings.figureFailTimeout,

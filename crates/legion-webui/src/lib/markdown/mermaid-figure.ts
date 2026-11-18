@@ -58,6 +58,13 @@
 import { MERMAID_MARK } from "./render-bubble";
 import { openLightbox } from "$lib/ui/lightbox";
 import { ICON_CHEVRON, ICON_DIAGRAM, ICON_FULLSCREEN } from "$lib/ui/icons";
+/**
+ * ⚠️ 走 `$lib/ipc` 的 `ipc.call`，**不许**直接 import `@tauri-apps/api`
+ * （组件的硬约束：那样快通道就散架了）。
+ *
+ * 同 `render-bubble.ts` 的做法。存 PNG 走的是 `saveBytesAs`（#677）。
+ */
+import { ipc } from "$lib/ipc";
 
 /**
  * 卡片展开后的高度上限（**超出就裁掉**，靠「↗ 全屏」看全）。
@@ -167,24 +174,33 @@ export function shouldContainFit(
 }
 
 /**
- * 大图 dialog 里，图**最多放大到原始尺寸的几倍**（2026-11-14）。
+ * 全屏时图**最多放大到几倍**（#677，2026-11-18）。
  *
- * ## 为什么不是无上限
+ * 等价于「字封 24px」：mermaid 默认字号 16px，24 / 16 = 1.5。
  *
- * SVG 是矢量的，放大不会糊 —— 理论上可以一直大。
- * 但字会大得跟周围 UI 脱节（20px → 60px+），像在看放大镜。
+ * ## 为什么不用原来的 2 倍
  *
- * ## 为什么是 2
+ * 旧的 `DIALOG_MAX_SCALE = 2` 是给 **panel**（卡片、有标题栏、1600px 宽上限）
+ * 算的，而且它只是「封顶」，真正的尺寸由 `stageAvailableSize` 决定。
+ * panel 退役、改 immersive 全屏后，光靠 fit 会把 737×174 的宽图撑到 1.95 倍，
+ * 字 31px —— 实测（preview-mermaid-immersive）**像在看放大镜**，
+ * 跟周围 UI 完全脱节。
  *
- * 在 4K 屏（视口 3840）上，面板 1600px，图撑到 2 倍后
- *   700×500 的 xychart → 1400×1000，**正好装进 88vh**（1900）。
- * 而且 2 倍把 4K 的视觉尺寸拉回到等价于 1080p 的「原始大小」——
- * 这正是煊说的「4K 上显得小」想要的效果。
+ * ⇒ 煊 2026-11-18 拍：**字封 24px**。1.5 倍比 fit 更保守，比「不放大」更可读。
  *
- * ⚠️ 改这个值记得同步调 `lightbox.css` 里 `.lg-lightbox[data-mode="panel"] .lg-lightbox-inner`
- *    的 `width` 上限 —— 面板比 `图宽 × 本值` 还小的话，倍数就白设了。
+ * ## 它只封上限，下限交给 fit
+ *
+ * 竖长图（403×806）的 fit 只有 0.97 倍，**小于 1** —— 那时本常量不生效，
+ * 因为它永远取 `min(kFit, kMax)`。这是对的：装得下优先于字号。
  */
-const DIALOG_MAX_SCALE = 2;
+const FULLSCREEN_MAX_FONT_SCALE = 1.5;
+
+/**
+ * ⚠️ **已退役**（#677）：panel 模式下的「最多放大 2 倍」封顶。
+ *
+ * 保留一行注释而不是直接删，是为了让下次有人 `git log -S DIALOG_MAX_SCALE`
+ * 能找到它去哪了 —— 它的职责被 `FULLSCREEN_MAX_FONT_SCALE` 接管了。
+ */
 
 /**
  * mermaid 单次渲染的最长等待（毫秒）。
@@ -288,6 +304,28 @@ export type MermaidFigureLabels = {
    * 有了行号，agent 自己就能定位。
    */
   errorAtLine: (line: number, message: string) => string;
+  /**
+   * 全屏浮层里「存为图片」按钮的文案（#677）。
+   *
+   * ⚠️ **不传 = 不出这个按钮**（跟 `openLightbox` 的 `actions` 同一个语义：
+   * 逼调用方填用不上的文案只是噪音）。现在是**必传的**，因为全屏的唯一
+   * 新能力就是它 —— 但类型上仍做成可选，免得其他调用点被牵连。
+   */
+  savePng?: string;
+  /** 「保存中…」/ 失败提示（可选，不传就用 `savePng` 兼底） */
+  savePngBusy?: string;
+  savePngFailed?: string;
+  /**
+   * 首次打开全屏时的提示（#677）—— 「滚轮缩放 · 放大后拖动」。
+   *
+   * ⚠️ 这个提示的**存在理由**就是「滚轮缩放没有可见入口」：
+   * 没有加号按钮、没有菜单项，不教一次用户一辈子发现不了。
+   * 所以只能显示一次（`hintSeen()` 用 `localStorage` 记），
+   * 反复出现就变噪音。
+   *
+   * 不传 = 不显示（旧行为）。图片那边一直传，mermaid 本次补上。
+   */
+  zoomHint?: string;
 };
 
 /**
@@ -929,49 +967,42 @@ export function sanitizeSvg(svg: string): string {
  *    那是它自己算的**上限**，不影响我们的「撑满容器、按比例」。
  */
 /**
- * 舞台的**真实可用尺寸**（内容区，已扣 padding）。
+ * 舞台的**真实可用尺寸**（内容区，已扣 padding）—— immersive 模式用。
  *
- * ## ⚠️⚠️ 为什么不能直接读 `host.clientHeight`
+ * ## 为什么不读 `inner` 的 `max-height` 了（#677）
  *
- * 调用的那一刻 stage **还是空的** —— `openLightbox({ content })` 传进去的是
- * 个空 div，SVG 随后才 append。而 stage 的高度由内容决定 ⇒ 空的时候量出 0。
+ * 那是 **panel** 的做法：panel 的 inner 是 `max-height: 88vh` 的卡片，
+ * stage 高度由 flex 分配，所以旧代码要去减标题栏高度（#567 的根）。
  *
- * ⇒ 真实可用高 = **inner 的 `max-height`**（88vh，computed 已是像素）
- *    − 标题栏高 − stage 的 padding。
+ * immersive 的 inner 是 `width/height: 100%`，stage 是 `flex: 1` ——
+ * **铺满视口，没有标题栏占位**（bar 是 `position: absolute`，不参与 flex）。
+ * 所以直接读 stage 自己的盒尺寸就对了，不用减任何东西。
  *
- * ## 这正是 #567 的根
+ * ## ⚠️ 退回视口：防的到底是什么
  *
- * 旧代码拿 `78vh` 当可用高，**没扣标题栏**。矮窗口下差的那 40px
- * 正好把图的顶部一行裁掉 —— 现象就是「第一个节点被标题遮住」。
+ * 调用方（`inlineSvg`）是在 `openLightbox()` **返回之后**才调的，
+ * 那时 `e.root.hidden = false` 已经执行，布局已就绪，正常量得到。
  *
- * ⚠️ 判据：**预算要从「容器实际有多少」里算，不能从「视口有多大」里猜。**
+ * 但 `hasDom()` 为假（SSR / 单测 / node 环境）时 `clientWidth` 是 `undefined`，
+ * 算出来是 `NaN` —— `NaN` 会杀掉后面所有比较（`min(NaN, x)` 永远是 `NaN`），
+ * 图直接变 0×0。退回视口值至少能出一个能看的图。
  */
-function stageAvailableSize(host: Element): { w: number; h: number } {
+function immersiveAvailSize(host: Element): { w: number; h: number } {
   if (!hasDom()) return { w: 0, h: 0 };
 
   const cs = getComputedStyle(host);
   const padX = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
   const padY = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
 
-  const w = host.clientWidth - padX;
-  let h = host.clientHeight - padY;
+  let w = (host.clientWidth || 0) - padX;
+  let h = (host.clientHeight || 0) - padY;
 
-  const inner = host.parentElement;
-  if (inner) {
-    const innerMax = parseFloat(getComputedStyle(inner).maxHeight);
-    if (Number.isFinite(innerMax) && innerMax > 0) {
-      /**
-       * ⚠️ 用 `previousElementSibling` 而不是 `.lg-lightbox-bar` ——
-       *    DOM 结构是 `inner.append(bar, stage)`，标题栏就是前一个兄弟。
-       *    不按类名找，是为了让这个函数不依赖结构契约（类名改了不会静默算错）。
-       */
-      const bar = host.previousElementSibling as HTMLElement | null;
-      const barH = bar ? bar.offsetHeight : 0;
-      h = innerMax - barH - padY;
-    }
+  if (!(w > 0) || !(h > 0)) {
+    w = (window.innerWidth || 1280) - padX;
+    h = (window.innerHeight || 800) - padY;
   }
 
-  return { w: Math.max(0, w), h: Math.max(0, h) };
+  return { w: Math.max(1, w), h: Math.max(1, h) };
 }
 
 function inlineSvg(
@@ -1105,22 +1136,65 @@ function inlineSvg(
      * ⇒ 现在改成 `stageAvailableSize()` 直接量「inner 的 max-height − bar − padding」。
      *    公式不变（还是「宽不要超过 `可用高 × 宽高比`」），只是输入变真了。
      */
-    const ratio = w / h;
-    const avail = stageAvailableSize(host);
-    const scaleCap = w * DIALOG_MAX_SCALE;
-    /** 量不到高（理论上不该）⇒ 退回只封「2 倍」，不拿 0 去缩图 */
-    const fitW =
-      avail.h > 0
-        ? Math.min(avail.w, scaleCap, avail.h * ratio)
-        : Math.min(avail.w, scaleCap);
+    const avail = immersiveAvailSize(host);
+    /**
+     * ⭐ **策略 D：fit 装得下 + 小图放大到字可读（字封 24px）**（#677，煊 2026-11-18 拍的）
+     *
+     * ## 为什么不是「初始尺寸限制 80%」
+     *
+     * 煊最初的顾虑是「全屏会不会过于巨大」，提了限 80%。实测（真 mermaid、
+     * 真 token、1440×780 视口）：
+     *
+     * | 图型 | viewBox | 原始尺寸 | fit | 限 80% |
+     * |---|---|---|---|---|
+     * | 宽图 | 737×174 | 51%w | 51%w | **51%w（无变化）** |
+     * | 竖长图 | 403×806 | **103%h 被裁** | 100%h | **80%h，字 12.4px** |
+     * | 中等 | 544×102 | 38%w | 38%w | **38%w（无变化）** |
+     * | 方形 | 565×450 | 39%w | 39%w | **39%w（无变化）** |
+     *
+     * ⇒ 80% 是**上限**，而上限只能往上收：对三张本来就小的图**零效果**，
+     *   只把本来装不下的竖长图**压得更小**（字 15.5 → 12.4px）。
+     *   **它解决不了「太大」，只会加剧「太小」。**
+     *
+     * 真正的问题相反：**全屏了还用不到一半屏幕**。737×174 的图在 1440 屏上
+     * 只占 51%，字跟气泡里一样大 —— 点全屏就是为了看细节，结果细节没变大。
+     *
+     * ## 公式
+     *
+     * ```text
+     * kFit = min(availW / vbW, availH / vbH)   // 保证不溢出（immersive 是 overflow:hidden）
+     * kMax = 24 / 16 = 1.5                      // 字封 24px（mermaid 默认字号 16px）
+     * k    = min(kFit, kMax)
+     * ```
+     *
+     * 实测四张图（1440×780）：
+     *
+     * | 图型 | kFit | k | 结果 | 实际字号 |
+     * |---|---|---|---|---|
+     * | 宽图 737×174 | 1.95 | **1.5** | 1106×261 | 24px |
+     * | 竖长图 403×806 | 0.97 | **0.97** | 390×780 | 15.5px |
+     * | 中等 544×102 | 2.65 | **1.5** | 816×153 | 24px |
+     * | 方形 565×450 | 1.73 | **1.5** | 848×675 | 24px |
+     *
+     * ## ⚠️ 为什么可以小于 1（缩小）
+     *
+     * 旧代码有 `min-width: 原始宽`「不许缩小」—— 对竖长图是灾难：
+     * 403×806 在 780 高的容器里必须缩到 0.97 才装得下，强制不缩就溢出被裁。
+     * SVG 是矢量，缩小不损信息，而**装不下就是真的看不全**。
+     */
+    const kFit = Math.min(avail.w / w, avail.h / h);
+    const k = Math.min(kFit, FULLSCREEN_MAX_FONT_SCALE);
+    const dispW = Math.max(1, Math.round(w * k));
+    const dispH = Math.max(1, Math.round(h * k));
 
-    el.style.width = `${Math.max(w, Math.round(fitW))}px`;
-    el.style.height = "auto";
+    el.style.width = `${dispW}px`;
+    el.style.height = `${dispH}px`;
     el.style.maxWidth = "none";
-    /** 不许小于原始尺寸 —— 点全屏就是为了看细节，不够就横向滚 */
-    el.style.minWidth = `${w}px`;
-    el.setAttribute("width", String(w));
-    el.setAttribute("height", String(h));
+    el.style.maxHeight = "none";
+    /** ⚠️ 不能留 `minWidth` —— 见上面「为什么可以小于 1」 */
+    el.style.minWidth = "";
+    el.setAttribute("width", String(dispW));
+    el.setAttribute("height", String(dispH));
   } else {
     // viewBox 缺失（不该发生，但别让图消失）—— 退回撑满
     el.style.width = "100%";
@@ -1132,6 +1206,151 @@ function inlineSvg(
 /** 一个递增 id —— mermaid.render 要求全局唯一，重复会抛错 */
 let renderSeq = 0;
 
+/**
+ * ⭐ **把一个 mermaid 的 `<svg>` 导成 PNG base64**（#677）。
+ *
+ * 返回的字符串**不带** `data:image/png;base64,` 前缀 —— 直接能传给
+ * `saveBytesAs`（契约就是这么定的，见 `lib/ipc/contract.ts`）。
+ *
+ * ⚠️ 纯浏览器 API，不碰 Tauri —— 所以快通道（`npm run dev`）里也能完整跑通，
+ * 只是最后存盘会走 mock 返回 `null`。
+ *
+ * ══════════════════════════════════════════════════════════════
+ * 三个坑 —— 全部是 2026-11-18 实测撞出来的，不是查文档来的
+ * ══════════════════════════════════════════════════════════════
+ *
+ * ① **必须剥掉 mermaid 的 `style` 和旧的 `width`/`height` 属性**
+ *
+ * mermaid 输出的 `<svg>` 带 `style="max-width:704.9px"` 和 `width="100%"`。
+ * 原样当 image 载入，自然尺寸解析不出来 ⇒ **图被裁切并放大**。
+ * 而且屏幕上的 `width` 可能已经被我们改成策略 D 的显示尺寸（比如 1106），
+ * 拿它导出会得到一个**被缩过的位图**。
+ * ⇒ 必须重新按 `viewBox` 设回原始尺寸。
+ *
+ * ② **必须用 data URL，不能用 Blob URL**
+ *
+ * ```
+ * Blob URL → SecurityError: Failed to execute 'getImageData':
+ *            The canvas has been tainted by cross-origin data.
+ * ```
+ *
+ * 这里虽然不调 `getImageData`，但 `toDataURL` 同样会碰「污染」判据。
+ * data URL 那条路正常。
+ *
+ * ③ **必须填背景色**
+ *
+ * 实测 `opaque_ratio: 0.28` ⇒ **72% 是透明的**。节点是实心的还能看，
+ * 但**连线/箭头是浅灰**，贴到白底文档（微信 / Word）上直接消失。
+ * 填了之后 `opaque_ratio: 1.0`。
+ *
+ * ⚠️ 填的是**当前主题背景**（`themeVarsFor().background`），不是白也不是黑 ——
+ * 深色主题导出深色卡，跟用户屏幕上看到的一致。代价是贴白底是个深色方块，
+ * 但内容完整可读，比线条消失好得多。
+ *
+ * @param scale 2 = 2x 高清。mermaid 默认 1440 宽的图出 2880px 宽，够了。
+ */
+export async function exportMermaidPng(  svgEl: SVGSVGElement,
+  opts: { background: string; scale?: number },
+): Promise<string> {
+  if (!hasDom()) throw new Error("没有 DOM 环境，导不了图");
+
+  const scale = opts.scale ?? 2;
+
+  /** ⚠️ 必从 `viewBox` 取，不能读 `clientWidth` —— 那是被策略 D 缩过的显示尺寸 */
+  const vb = (svgEl.getAttribute("viewBox") || "").trim().split(/[\s,]+/).map(Number);
+  const vbW = vb.length === 4 && Number.isFinite(vb[2]) ? vb[2] : 0;
+  const vbH = vb.length === 4 && Number.isFinite(vb[3]) ? vb[3] : 0;
+  if (!(vbW > 0) || !(vbH > 0)) throw new Error("SVG 没有合法的 viewBox，导不了图");
+
+  const clone = svgEl.cloneNode(true) as SVGSVGElement;
+  clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+  /** 坑①：剥掉 `max-width` / `display` / 任何我们或 mermaid 写上去的内联样式 */
+  clone.removeAttribute("style");
+  /** 坑①：按 viewBox 的原始尺寸重设，不用屏幕上那个显示尺寸 */
+  clone.setAttribute("width", String(vbW));
+  clone.setAttribute("height", String(vbH));
+
+  const svgStr = new XMLSerializer().serializeToString(clone);
+
+  /** 坑②：data URL（`encodeURIComponent` 比 base64 安全，中文/引号都不会坏） */
+  const url = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svgStr);
+
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const i = new Image();
+    i.onload = () => resolve(i);
+    i.onerror = () => reject(new Error("SVG 载入为图片失败"));
+    i.src = url;
+  });
+
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(vbW * scale));
+  canvas.height = Math.max(1, Math.round(vbH * scale));
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("拿不到 2d 上下文");
+
+  /** 坑③：先铺背景再画 —— 要不 72% 的透明区域会跟着导出去 */
+  ctx.fillStyle = opts.background;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+  const dataUrl = canvas.toDataURL("image/png");
+  const i = dataUrl.indexOf(",");
+  if (i < 0) throw new Error("PNG 编码失败");
+  return dataUrl.slice(i + 1);
+}
+
+/**
+ * 全屏浮层里点「存为图片」→ 导出 PNG → 弹系统保存框。
+ *
+ * ## 为什么要单独一个函数
+ *
+ * 它跨了三层：DOM（拿 svg）+ 纯浏览器（canvas 导出）+ IPC（写盘）。
+ * 塞进 `click` 回调里会让那个回调又长又难读。
+ *
+ * ## ⚠️ 失败必须让用户看见
+ *
+ * 点了没反应 = 用户以为「卡了」，会再点三次。
+ * 但也不能把异常原文直接砸给用户 —— 先 `console.error` 留完整堆栈，
+ * `alert` 只给一句话 + 原因摘要。
+ *
+ * ## ⚠️ 文件名
+ *
+ * mermaid 图**没有名字**（`figureLabel` 只能给「流程图」这类类别名），
+ * 所以带上时间戳避免两次保存互相覆盖。
+ */
+async function saveFullscreenPng(
+  stage: HTMLElement,
+  holder: HTMLElement,
+  labels: MermaidFigureLabels,
+): Promise<void> {
+  const svgEl = holder.querySelector("svg") as SVGSVGElement | null;
+  if (!svgEl) {
+    console.warn("[mermaid] 导出：找不到 svg 节点");
+    return;
+  }
+
+  try {
+    /** 背景色从**当前宿主**读（深浅色主题各取各的），不硬编码 */
+    const themed = themeVarsFor(stage) as Record<string, unknown>;
+    const bg = typeof themed.background === "string" ? themed.background : "#ffffff";
+
+    const dataBase64 = await exportMermaidPng(svgEl, { background: bg });
+
+    const stamp = new Date()
+      .toISOString()
+      .replace(/[:.]/g, "-")
+      .slice(0, 19);
+    await ipc.call("saveBytesAs", {
+      dataBase64,
+      fileName: `mermaid-${stamp}.png`,
+    });
+    /** 用户取消也是正常返回 `null` —— 不提示，不报错 */
+  } catch (e) {
+    console.error("[mermaid] 导出 PNG 失败", e);
+    const msg = e instanceof Error ? e.message : String(e);
+    alert(`${labels.savePngFailed ?? labels.savePng ?? "保存图片失败"}\n\n${msg}`);
+  }
+}
 /**
  * 渲染一段 mermaid 源码成 SVG。
  *
@@ -1731,16 +1950,62 @@ function createFigureCard(
      * 而 CSS 变量靠 **DOM 祖先链**继承 —— 一个还没插进文档的节点
      * 读不到 `:root` 上的值（实测拿到的全是空串）。
      * 所以 host 必须是**已经在文档里的** stage。
+     *
+     * ⭐ 2026-11-18（#677）：`panel` **已退役**，改成 `immersive` —— 跟图片完全一致。
+     * 煊的原话：「全屏直接展示图片就行了，标题边框不重要，当图片处理最好」。
+     *
+     * 附带好处：#567（矮窗口下图被标题栏压住）**天然消失** —— 没有标题栏，
+     * 也没有「高度预算算错」这回事了。
      */
+    const holder = document.createElement("div");
     const stage = openLightbox({
-      mode: "panel",
-      title: figureLabel(state.src, labels.kinds),
-      labels: { close: labels.close },
-      content: document.createElement("div"),
+      mode: "immersive",
+      labels: {
+        close: labels.close,
+        actions: labels.savePng ? { saveAs: labels.savePng } : undefined,
+        /** ⚠️ 「滚轮缩放没有可见入口」⇒ 不教一次用户永远不知道 */
+        zoomHint: labels.zoomHint,
+      },
+      content: holder,
+      /** 滚轮缩放 + 拖拽平移，跟图片一样（target 用 resolver，见 `bindZoom`） */
+      zoomable: true,
+      actions: labels.savePng
+        ? [
+            {
+              id: "saveAs",
+              enabled: true,
+              run: () => {
+                void saveFullscreenPng(stage, holder, labels);
+              },
+            },
+          ]
+        : undefined,
     });
+    /**
+     * ⚠️ 尺寸要用 `stage` 量（它是文档里的、铺满视口），但节点挂到 `holder` 里。
+     * 之所以不直接 `stage.append(node)`：
+     * `bindZoom` 认 `content.firstElementChild` 当缩放目标 ——
+     * 挂到 stage 上的话 content（holder）就空了，resolver 只能退回 holder 本身，
+     * 而 holder 是个空 block（尺寸跟图无关）⇒ 缩放/平移全错。
+     */
     const node = inlineSvg(state.svg, stage, "actual");
-    stage.replaceChildren();
-    if (node) stage.append(node);
+    holder.replaceChildren();
+    if (node) {
+      /**
+       * ⭐ 两个钩子，缺一不可：
+       *
+       * ① `lg-lightbox-svg` —— `lightbox.css` 靠这个类名把**缩放变换**全套
+       *    （absolute 居中 + `--lb-z` / `--lb-x` / `--lb-y`）搭上去。
+       *    ⚠️ SVG 没有 `className` 字符串（那是 `SVGAnimatedString`），
+       *    必须用 `setAttribute`。写成 `node.className = "..."` 在浏览器里
+       *    会静默失败（或抛 TypeError，看打包方式）—— 图能看见但**缩不动**。
+       *
+       * ② 挂进 `holder` 而不是 `stage` —— `bindZoom` 的 target 是
+       *    `content.firstElementChild`（content 就是 holder）。
+       */
+      node.setAttribute("class", "lg-lightbox-svg");
+      holder.append(node);
+    }
   });
 
   // 初始状态：expanded 立即渲染；collapsed 等到点开

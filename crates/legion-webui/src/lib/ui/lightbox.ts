@@ -211,8 +211,17 @@ const ACTION_ORDER: LightboxActionId[] = ["openFile", "revealInFolder", "saveAs"
    单例
    ══════════════════════════════════════════════════════════════ */
 
+/**
+ * 浮层的两套外观。
+ *
+ * @deprecated `"panel"` 已于 2026-11-18 **退役**（#677）—— mermaid 改走
+ * `"immersive"`（煊：「当图片处理最好」）。对应的 CSS 也删了，现在传
+ * `"panel"` 只会得到一个没有卡片外观的全屏浮层。
+ *
+ * 保留这个字符串只是为了避免破坏性 API 变更（删 union 成员会让所有
+ * `LightboxMode` 的引用点重新检查一遍，收益为零）。全仓**无** `panel` 调用方。
+ */
 export type LightboxMode = "immersive" | "panel";
-
 type LightboxEls = {
   root: HTMLDivElement;
   stage: HTMLDivElement;
@@ -389,8 +398,21 @@ export type OpenLightboxOptions = {
   actions?: LightboxAction[];
   /**
    * 开启滚轮缩放 / 拖拽平移。
-   * ⚠️ 只有**图片**该传 true。SVG 图交给 CSS 缩放会糊，而且 mermaid 的
-   * panel 模式本来就是"滚动看全图"，跟 pan 语义冲突。
+   *
+   * ## ⚠️ 2026-11-18 改（#677）
+   *
+   * 这里原来写着：
+   *
+   * > 只有**图片**该传 true。SVG 图交给 CSS 缩放会糊，而且 mermaid 的
+   * > panel 模式本来就是“滚动看全图”，跟 pan 语义冲突。
+   *
+   * **两句都错了：**
+   * 1. 「SVG 会糊」—— 错。矢量图 `transform: scale()` 会重新光栅化，不会糊
+   *    （实测 2x 导出依然清晰）。
+   * 2. 「跟 pan 冲突」—— 那是 panel（`overflow:auto` 靠滚动条）的取舍。
+   *    immersive 是 `overflow:hidden`，本来就只能靠 pan。
+   *
+   * 现在 mermaid 也传 true。
    */
   zoomable?: boolean;
 };
@@ -527,24 +549,58 @@ export function isLightboxOpen(): boolean {
  * @returns 解绑函数（关闭浮层时调）
  */
 function bindZoom(e: LightboxEls, content: HTMLElement): () => void {
-  const img = content instanceof HTMLImageElement ? content : null;
-  if (!img) return () => {};
+  /**
+   * ## ⚠️ 缩放目标用 **resolver**，不是一个固定元素（#677）
+   *
+   * mermaid 的时序是：先 `openLightbox({ content: 空div })` 拿到 stage，
+   * 再 `inlineSvg()` 造出 `<svg>`，然后 `stage.replaceChildren()` 才塞进去。
+   *
+   * ⇒ 绑定时那个 div **已经被摘掉了**。绑定固定元素的话：
+   *   · 滚轮设的 `--lb-z` 落在一个不在树上的 div 上
+   *   · 量尺寸量到 0×0
+   *   ⇒ 表面「滚了没反应」，查起来要绕很久。
+   *
+   * 用 resolver：**每次用到时才去问「现在该缩谁」**。
+   * 绑定时还没有子元素也没关系 —— 事件触发时 svg 早就在了。
+   */
+  const target = (): HTMLElement => {
+    const first = content.firstElementChild;
+    return (first as HTMLElement | null) ?? content;
+  };
 
   let state: ZoomState = { ...ZOOM_IDENTITY };
 
   const apply = () => {
-    img.style.setProperty("--lb-z", String(state.zoom));
-    img.style.setProperty("--lb-x", `${state.tx}px`);
-    img.style.setProperty("--lb-y", `${state.ty}px`);
+    target().style.setProperty("--lb-z", String(state.zoom));
+    target().style.setProperty("--lb-x", `${state.tx}px`);
+    target().style.setProperty("--lb-y", `${state.ty}px`);
     e.root.dataset.zoomed = state.zoom > ZOOM_MIN ? "1" : "0";
-    img.style.cursor = state.zoom > ZOOM_MIN ? "grab" : "";
+    target().style.cursor = state.zoom > ZOOM_MIN ? "grab" : "";
   };
 
   const viewport = () => ({
     w: e.stage.clientWidth,
     h: e.stage.clientHeight,
   });
-  const contentSize = () => ({ w: img.offsetWidth, h: img.offsetHeight });
+  /**
+   * ## ⚠️ 尺寸要用 `getBoundingClientRect()` 除回 zoom
+   *
+   * `offsetWidth` 对 **SVG 元素不存在**（那是 `HTMLElement` 的属性，
+   * `SVGSVGElement` 上没有）⇒ `contentSize()` 返回 `{w: undefined}`，
+   * `clampPan` 里全是 `NaN` ⇒ 拖拽直接把图扔出屏幕。
+   *
+   * 但 `getBoundingClientRect()` **返回的是变换后的尺寸**（README 也这么写）——
+   * 它已经乘过 `scale(var(--lb-z))`。直接拿去算 `content.w * state.zoom`
+   * 就是**缩放乘两遍**，越放大可拖范围偏得越离谱。
+   *
+   * ⇒ 除回 `state.zoom` 拿布局尺寸。`translate(-50%,-50%)` 只影响位置不影响宽高，
+   *   所以只需要除 zoom 这一个因子。
+   */
+  const contentSize = () => {
+    const r = target().getBoundingClientRect();
+    const z = state.zoom || 1;
+    return { w: r.width / z, h: r.height / z };
+  };
 
   /** 屏幕坐标 → 相对**容器中心** */
   const toCenter = (clientX: number, clientY: number) => {
@@ -597,7 +653,7 @@ function bindZoom(e: LightboxEls, content: HTMLElement): () => void {
     };
     // 拖出浮层也要跟手（不然鼠标一离开图片就断）
     e.stage.setPointerCapture(ev.pointerId);
-    img.style.cursor = "grabbing";
+    target().style.cursor = "grabbing";
   };
 
   const onPointerMove = (ev: PointerEvent) => {
@@ -654,9 +710,9 @@ function bindZoom(e: LightboxEls, content: HTMLElement): () => void {
     e.stage.removeEventListener("auxclick", onAuxClick);
     window.removeEventListener("resize", onResize);
     // 复位，免得下次打开接着上次的缩放/平移
-    img.style.removeProperty("--lb-z");
-    img.style.removeProperty("--lb-x");
-    img.style.removeProperty("--lb-y");
+    target().style.removeProperty("--lb-z");
+    target().style.removeProperty("--lb-x");
+    target().style.removeProperty("--lb-y");
     delete e.root.dataset.zoomed;
   };
 }

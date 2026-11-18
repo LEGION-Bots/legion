@@ -641,6 +641,9 @@ export const en: Messages = {
     figureExpandHint: "Click to expand",
     figureFullScreen: "Full screen",
     figureClose: "Close",
+    /** #677: the "save as PNG" button in the fullscreen lightbox */
+    figureSavePng: "Save as image",
+    figureSavePngFailed: "Failed to save image",
     figureFailRender: "⚠ Diagram failed to render — raw source below",
     figureFailLoad: "⚠ Diagram library failed to load — raw source below",
     figureFailTimeout: "⚠ Diagram library timed out loading — raw source below",

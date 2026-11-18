@@ -50,72 +50,24 @@
 }
 
 /* ══════════════════════════════════════════════════════════════
-   panel（mermaid）
+   ⚠️ panel 模式已退役（#677，2026-11-18）
+   ────────────────────────────────────────────────────────────
+   煊拍板：「mermaid 全屏直接展示图片就行了，标题边框不重要，
+   当图片处理最好」。⇒ mermaid 改走 immersive，panel 成了死代码。
+
+   原来这里有 4 段规则（inner / bar / stage 的卡片式外观），
+   以及一套「高度预算」逻辑 —— 那是 #567 的战场：
+     · bar 被 flex 压扁 ⇒ 压住图顶部
+     · stage 缺 min-height: 0 ⇒ flex 不肯缩，直接溢出被裁
+     · JS 拿 78vh 当可用高 ⇒ 没扣标题栏，矮窗口差几十 px
+   immersive 下这些**全部不存在**：没有标题栏，没有 flex 分配，
+   stage 就是铺满视口的一块，图靠算好的尺寸自缩。
+
+   ⚠️ 类型里 `LightboxMode` 还留着 "panel"（标了 deprecated）——
+   删类型是破坏性 API 变更，而留一个不会再生效的字符串没有成本。
+
+   判据：**驱动代码存在的是需求，不是惯性**。用户拍了「不要」，就删干净。
    ══════════════════════════════════════════════════════════════ */
-
-.lg-lightbox[data-mode="panel"] {
-  /*
-   * ⚠️ 这里**曾经有一个 `--lb-panel-stage-h: 78vh`**（2026-11-16 #567 删的）。
-   *
-   * 它的问题不是「值不对」，是**量错了对象**：78vh 是视口高度的百分比，
-   * 而 stage 真实可用的高度是「inner 的 88vh − 标题栏 − padding」。
-   * 两者相差一个 bar 的高度，矮窗口下直接用溢出量把顶部内容裁掉。
-   *
-   * ⇒ 现在高度完全交给 flex 分配（bar 固定、stage `flex:1 + min-height:0`），
-   *    JS 也不读这个变量了，改成**直接量 stage 的真实 `clientHeight`**。
-   */
-  padding: var(--sp-5);
-  background: var(--scrim);
-}
-
-.lg-lightbox[data-mode="panel"] .lg-lightbox-inner {
-  /**
-   * 宽度上限 **1600px**，不是 900（2026-11-14 煊报的 4K 问题）。
-   *
-   * `min(900px, 92vw)` 里 `900px` 是**硬上限**：4K 屏（视口 3840）时
-   * `92vw = 3532`，取小值 ⇒ 面板永远只有屏宽的 23%。屏幕越大它占得越小。
-   *
-   * ⚠️ 为什么不干脆 `92vw`（不设上限）：超宽屏 / 带鱼屏上会宽到要左右扫眼。
-   * 1600px 已经能装下大多数图原始尺寸的 2 倍。
-   */
-  width: min(1600px, 92vw);
-  max-height: 88vh;
-  background: var(--card);
-  border-radius: var(--radius-lg);
-  overflow: hidden;
-}
-
-.lg-lightbox[data-mode="panel"] .lg-lightbox-bar {
-  /**
-   * ⚠️ **必须固定**（`flex: 0 0 auto`）。
-   *
-   * 默认 `flex-shrink: 1` 意味着「空间不够时标题栏也会被压」。压出来的
-   * 效果就是 #567 报的那个现象：图内容的**第一个节点被标题栏遮住**。
-   * 标题栏是定位信息（现在看的是哪张图），它不该为内容让位。
-   */
-  flex: 0 0 auto;
-  border-bottom: 1px solid var(--border-soft);
-}
-
-.lg-lightbox[data-mode="panel"] .lg-lightbox-stage {
-  /**
-   * ## 三行的分工（#567）
-   *
-   * | 声明 | 不做会怎样 |
-   * |---|---|
-   * | `flex: 1 1 auto` | stage 只占内容高，不会去填满 inner |
-   * | `min-height: 0` | **flex item 默认 `min-height: auto`，不肯缩到内容高以下** → 空间不够时它直接溢出，而 inner 是 `overflow:hidden` → 被裁 |
-   * | 删掉 `max-height: 78vh` | 那个值没扣标题栏高度，矮窗口下整个 inner 溢出 |
-   *
-   * ⚠️ `min-height: 0` 是这里唯一不可省的一句 —— 它是 flexbox 的经典坑：
-   *    「上限」由 `max-height` 管，但**实际分配**靠 flex，而 flex 在空间
-   *    不足时会溢出而不是压缩，除非你告诉它「可以小于内容高」。
-   */
-  flex: 1 1 auto;
-  min-height: 0;
-  padding: var(--sp-3);
-  overflow: auto;
-}
 
 /* ══════════════════════════════════════════════════════════════
    immersive（图片）
@@ -265,16 +217,21 @@
 }
 
 /**
- * ⭐ 图片 —— **absolute 居中 + CSS 变量驱动的 transform**。
+ * ⭐ 图片 / **mermaid 的 SVG**（#677）—— 两者用同一套缩放变换。
  *
- * 为什么不直接改 `width`：改尺寸会触发布局（每次滚轮都重排一次），
- * `transform` 只走合成层。看图是高频交互，这个差别手感上能感觉出来。
+ * ⚠️ **为什么不用层级选择器**（`.lg-lightbox-stage > svg`）：
+ * mermaid 的 svg 不是 stage 的**直接子元素** —— 它挂在 `holder` 里
+ * （那个 div 是 `content`，`bindZoom` 靠它找缩放目标）。
+ * `> svg` 会**静默地一个都匹配不到** —— 不报错，只是没样式。
+ * 用后代选择器又担心误伤嵌套 svg，所以给根节点一个**显式类名**
+ * `lg-lightbox-svg`（由 `mermaid-figure.ts` 在全屏时加上）。
  *
- * ⚠️ `translate(-50%,-50%)` 必须在**最左边**（最后应用）：
- * 它按元素的**布局尺寸**算，跟 `scale` 无关 ⇒ 图片中心恒定落在
- * `left/top:50%` 那个点上，不随缩放漂移。
+ * ⚠️ `max-width/max-height: 100%` 对 SVG 是**兜底**，不是主导 —— 初始尺寸由
+ * `inlineSvg` 的策略 D 算好（fit + 字封 24px），已经保证不溢出了。
+ * 这里留着防的是「哪天有人改坏了尺寸计算」。
  */
-.lg-lightbox-img {
+.lg-lightbox-img,
+.lg-lightbox-svg {
   --lb-x: 0px;
   --lb-y: 0px;
   --lb-z: 1;
@@ -296,7 +253,8 @@
   -webkit-user-drag: none;
 }
 
-.lg-lightbox[data-zoomed="1"] .lg-lightbox-img:active {
+.lg-lightbox[data-zoomed="1"] .lg-lightbox-img:active,
+.lg-lightbox[data-zoomed="1"] .lg-lightbox-svg:active {
   transition: none;
 }
 

@@ -807,6 +807,63 @@ async fn save_image_as(
     Ok(Some(dest_path.to_string_lossy().into_owned()))
 }
 
+/// ⭐ **把字节流存成文件**（#677）—— 给 mermaid 导 PNG 用。
+///
+/// ## 为什么不能用 `save_image_as`
+///
+/// 那个是 `fs::copy(src, dest)` —— **需要一个已经存在的源文件**。
+/// 而 mermaid 图是运行时的 DOM `<svg>`，磁盘上根本没有这个东西。
+/// 它得先在前端变成 PNG 字节，再交给这里写出去。
+///
+/// ## 参数为什么是 base64 而不是 `Vec<u8>`
+///
+/// 普通 command 参数走 JSON：40KB 的 PNG 变成 `[137,80,78,71,…]` 四万个数字。
+/// base64 只膨胀 33% 而且是一个连续字符串，序列化代价小一个量级。
+///
+/// ## 前端能直接给吗
+///
+/// 能。`canvas.toDataURL("image/png")` 本来就产出 `data:image/png;base64,xxx`
+/// —— 前端**只需要把前缀切掉**，多一次编码都不用做。
+///
+/// ⚠️ 跟 `save_image_as` 同一条契约：**用户取消 = `Ok(None)`**，不是错误。
+#[tauri::command]
+async fn save_bytes_as(
+    app: tauri::AppHandle,
+    data_base64: String,
+    file_name: String,
+) -> Result<Option<String>, String> {
+    use base64::Engine as _;
+    use tauri_plugin_dialog::DialogExt;
+
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data_base64.as_bytes())
+        .map_err(|e| format!("图片数据解码失败：{e}"))?;
+
+    if bytes.is_empty() {
+        return Err("图片数据是空的".to_string());
+    }
+
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        // ⚠️ 两行不能合成一行：`app.dialog()` 返回**临时值**，`.file()` 借它（同 `save_image_as`）。
+        let dialog = app.dialog();
+        let builder = dialog
+            .file()
+            .set_title("保存图片")
+            .set_file_name(&file_name);
+        builder.blocking_save_file()
+    })
+    .await
+    .map_err(|e| format!("保存对话框异常：{e}"))?;
+
+    let Some(dest) = picked else {
+        return Ok(None); // 用户取消
+    };
+    let dest_path = dest.into_path().map_err(|e| format!("目标路径无效：{e}"))?;
+
+    std::fs::write(&dest_path, &bytes).map_err(|e| format!("写入失败：{e}"))?;
+    Ok(Some(dest_path.to_string_lossy().into_owned()))
+}
+
 /// 判断一个文件该用哪种方式展示（`inline` = 内置 viewer / `external` = 浏览器窗口）。
 #[tauri::command]
 fn show_mode(path: String) -> String {
@@ -2128,6 +2185,7 @@ fn main() {
             open_with_default,
             reveal_in_folder,
             save_image_as,
+            save_bytes_as,
             show_mode,
             doc_info,
             read_doc_file,
