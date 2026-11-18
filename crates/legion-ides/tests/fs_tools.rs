@@ -880,23 +880,62 @@ fn tasklist_output_parsing() {
 ///
 /// 命令体是「立刻返回」的，所以工具必须在**远小于**后台进程寿命的时间内返回。
 /// 这里后台睡 30 秒，超时给 10 秒 —— 如果实现错了，就会**等到 30 秒**。
+///
+/// # ⚠️⚠️ 平台差异：在 Windows 上这条测试的**检出能力是零**（2026-11-18 实测）
+///
+/// 做负向验证时发现：把 `fs_tools.rs` 里 drain 的 `abort` **完全去掉**（退回等 EOF），
+/// 这条测试**仍然绿** —— 工具只花了 716~925ms，没等 30 秒。
+///
+/// 同一个命令我用 `sh` 直接跑（stdout 接 pwsh 管道）：**30.16 秒** —— 所以命令本身确实持有管道。
+/// 差别在 tokio 的 `ChildStdout`：`sh` 退出后 `read` 返回 `Ok(0)` 或 `Err`，
+/// `pump` 直接 `break`，根本不进 `PIPE_DRAIN_GRACE` 那段。
+///
+/// 再加探针确认：`task.abort()` 分支**从来没被执行过**（加 `eprintln!` 后跑一遍，零输出）。
+///
+/// ⇒ 两个结论：
+/// 1. **`PIPE_DRAIN_GRACE` + `abort` 在 Windows 上基本是死代码**（至少这个形状触发不到）。
+///    不要去「修」它 —— 它守的是 Unix 侧那个真 bug。
+/// 2. **这条测试在 Windows 上只能误报，不能报真错**（issue #666 就是因为这个：
+///    CI 报的那 10.7s 是真慢，不是真 bug，而测试把它当成了 bug）。
+///
+/// ⚠️ 所以改判据时用了「注入 10s 白等」做负向验证（而不是去 `abort`），
+/// 验的是**判据还抓不抓得到 10s 量级的 bug** —— 实测真红（多花 10.21s > 上界 5s）。
 #[tokio::test]
 async fn bash_does_not_wait_for_background_daemon() {
+    // 后台进程睡多久 —— 真 bug 的额外开销**一定**是这个量级。
+    const DAEMON_LIFETIME: std::time::Duration = std::time::Duration::from_secs(30);
+
+    // ⚠️⭐ **相对基线**的额外开销上界，不是绝对墙钟（issue #666）。
+    //
+    // 原来这里是 `elapsed < 5s` —— 那测的不是「代码对不对」，是「**这台机器此刻够不够快**」：
+    //
+    // | 环境 | 同一条测试耗时 |
+    // |---|---|
+    // | 本机空载 | **0.74s** |
+    // | CI run 5948（job 11930） | **10.7155978s** |
+    //
+    // 14 倍 ⇒ 直接挂。而**同一个 job、同一时刻**，用相对基线的
+    // `bash_fast_command_does_not_pay_a_drain_penalty` 跑了 15 秒（正常几十毫秒）却 PASS。
+    // 同一台机器、同样慢：相对判据过了、绝对判据挂了 ⇒ **问题在判据类型**。
+    //
+    // 为什么是 5s（比 `bash_fast_command` 的 100ms 宽得多）—— 两条测试守的形态不同类：
+    //   · `bash_fast_command` 守「**每条命令**都背了一笔固定白等」⇒ bug 只多 200ms ⇒ 阈值必须紧
+    //   · 本测试守「**等到 daemon 死**」⇒ bug 多等 DAEMON_LIFETIME ⇒ 阈值必须宽
+    // 阈值离真 bug 的量级（30s）差 6 倍；机器抖动交给基线抵掉。
+    const MAX_EXTRA: std::time::Duration = std::time::Duration::from_secs(5);
+
     let (_d, scope) = setup();
-    let started = std::time::Instant::now();
 
     // ⚠️ `cd .` 是刻意的：`cd xxx && … &` 这个形状才会开子 shell 继承管道。
     //    去掉 `cd . &&` 就复现不了（那是另一种「恰好没事」）。
-    let out = call(
-        &BashTool::new(scope),
+    let (out, samples) = sample_daemon_command(
+        &scope,
         serde_json::json!({
             "command": "cd . && sleep 30 > /dev/null 2>&1 & echo started",
             "timeout_secs": 10
         }),
     )
     .await;
-
-    let elapsed = started.elapsed();
 
     // ① 命令本身成功了（不是超时）
     assert_eq!(out["exitCode"], 0, "命令该正常结束：{out}");
@@ -907,18 +946,39 @@ async fn bash_does_not_wait_for_background_daemon() {
     );
 
     // ② ⭐ 关键：不能等到后台的 30 秒
+    //
+    // ⚠️ 取**最小值**（跟 `bash_fast_command_does_not_pay_a_drain_penalty` 同一条判据）：
+    // - 真 bug（等 daemon）⇒ **每一轮**都等 ⇒ 最小值也带着它（**零衰减**）
+    // - 机器抖动 ⇒ 时有时无 ⇒ 最小值落在正常区间
+    // ⇒ 比绝对墙钟的检出力**更强**：绝对墙钟在慢机器上既会误报（这次）又会漏报（阈值放宽之后）。
+    let min_extra = samples.iter().map(DaemonSample::extra).min().unwrap();
     assert!(
-        elapsed < std::time::Duration::from_secs(5),
-        "⚠️ 命令立刻结束，但工具等了 {elapsed:?} —— 它在等后台 daemon！\n\
+        min_extra < MAX_EXTRA,
+        "⚠️ 比同形状的裸子进程**至少多花 {min_extra:?}**（{} 轮里的最小值，上界 {MAX_EXTRA:?}）\
+         —— 它在等后台 daemon！\n\
+         后台进程睡 {DAEMON_LIFETIME:?}，真 bug 的额外开销就是这个量级。\n\
          根因：`sh` 退出 ≠ 输出结束，后台进程继承了 stdout 管道写端，\n\
-         `read_to_end` 等不到 EOF。修法：shell 退出后只给宽限排空，然后 abort。"
+         `read_to_end` 等不到 EOF。修法：shell 退出后只给宽限排空，然后 abort。\n\
+         各轮（基线 → 工具 → 多花）：\n{}",
+        samples.len(),
+        trace_of(&samples)
     );
 
     // ③ durationMs 要反映**命令的真实耗时**，不是等 daemon 的时间
-    let reported = out["durationMs"].as_u64().unwrap_or(99_999);
+    //
+    // ⚠️ 这条同样要相对化：它是工具**自报**的数，机器慢时它跟着涨，
+    //    所以只能问「它比基线多了多少」，不能问「它是否小于 5 秒」。
+    let min_reported_extra = samples
+        .iter()
+        .map(DaemonSample::reported_extra)
+        .min()
+        .unwrap();
     assert!(
-        reported < 5_000,
-        "durationMs={reported} —— 报的该是命令耗时，不是等 daemon 的时间"
+        min_reported_extra < MAX_EXTRA,
+        "durationMs 比基线**至少多报 {min_reported_extra:?}** —— \
+         报的该是命令耗时，不是等 daemon 的时间\n\
+         各轮（基线 → durationMs → 多报）：\n{}",
+        trace_of(&samples)
     );
 }
 
@@ -958,6 +1018,113 @@ async fn light_subprocess_cost() -> std::time::Duration {
         .await
         .expect("基线子进程（shell 启动不了？）");
     started.elapsed()
+}
+
+/// 一次采样的三个数：同形状裸子进程的耗时、工具实际耗时、工具**自报**的耗时。
+///
+/// ⚠️ 三个字段放在一个结构里而不是三个 `Vec`：它们必须**同一轮对齐**，
+///    分开存很容易在改的时候接错下标。
+struct DaemonSample {
+    /// 同一时刻起一个同形状裸子进程要多久 —— 当次机器速度的标尺。
+    baseline: std::time::Duration,
+    /// 工具这次实际花了多久。
+    elapsed: std::time::Duration,
+    /// 工具在返回的 JSON 里**自报**的 `durationMs`。
+    reported_ms: u64,
+}
+
+impl DaemonSample {
+    /// 工具比基线**多花**多少 —— 这才是判据要看的量（issue #666）。
+    fn extra(&self) -> std::time::Duration {
+        self.elapsed.saturating_sub(self.baseline)
+    }
+
+    /// `durationMs` 比基线多报多少（同 [`Self::extra`]，但对自报字段）。
+    fn reported_extra(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(self.reported_ms).saturating_sub(self.baseline)
+    }
+}
+
+/// 把采样排成人类可读的几行（报错时直接拼进 assert 消息）。
+fn trace_of(samples: &[DaemonSample]) -> String {
+    samples
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            format!(
+                "  #{} 基线 {:?} → 工具 {:?}（多花 {:?}），durationMs {}（多报 {:?}）\n",
+                i + 1,
+                s.baseline,
+                s.elapsed,
+                s.extra(),
+                s.reported_ms,
+                s.reported_extra()
+            )
+        })
+        .collect()
+}
+
+/// 跑几轮「立刻返回 + 后台 daemon」的命令，**每轮都先量一次基线**。
+///
+/// 返回最后一轮的输出（给内容断言用）+ 全部采样。
+///
+/// # ⚠️ 为什么必须相对基线（issue #666）
+///
+/// 绝对墙钟（`elapsed < 5s`）测的不是「代码对不对」，是「**这台机器此刻够不够快**」。
+/// CI 实测同一条 `bash_does_not_wait_for_background_daemon`：
+///
+/// | 环境 | 耗时 |
+/// |---|---|
+/// | 本机空载 | **0.74s** |
+/// | CI run 5948（job 11930） | **10.7155978s** |
+///
+/// 14 倍。而**同一个 job、同一时刻**，用相对基线的
+/// `bash_fast_command_does_not_pay_a_drain_penalty` 跑了 15 秒（正常几十毫秒）却 PASS
+/// —— 同一台机器、同样慢，相对判据过了、绝对判据挂了。
+///
+/// # ⚠️ 为什么每轮都重量基线
+///
+/// 机器负载是**随时间变**的。拿第一轮的基线去比第三轮的耗时，
+/// 等于假设「这十几秒内机器一样慢」—— 不成立（那正是这次 flaky 的环境：
+/// 同一个 job 里 `echo hi` 从几十毫秒飘到两秒）。
+async fn sample_daemon_command(
+    scope: &FsScope,
+    args: serde_json::Value,
+) -> (serde_json::Value, Vec<DaemonSample>) {
+    // 3 轮足够。
+    //
+    // 为什么不是 `bash_fast_command` 的 7 轮：那里守的是 **100ms 级**抖动，
+    // 单轮约 1/10 概率被击穿 ⇒ 需要 7 轮把概率压到可忽略。
+    // 这里守的是 **30s 量级**的差异，单轮就不可能误判；3 轮只为让「取最小值」有意义。
+    //
+    // ⚠️ 而且慢机器上每轮要十几秒，7 轮会把这条测试拖到一分钟以上（见 issue #666）。
+    //
+    // ⚠️⚠️ **代价：3 轮 = 3 个后台 `sleep 30` 的孤儿进程**（原来只要 1 轮）。
+    //   它们 30 秒后自然退出，**没有永久泄漏**，但短时间内会叠加。
+    //   实测（2026-11-18）：孤儿堆积时整个 `fs_tools` 从 **8.8s 撞到 75s+**，
+    //   而且连 `echo hi` 都要 10.3s —— 那不是机器慢，是残留进程在拖。
+    //   等 45 秒让它们自然死透之后重跑，**96 passed / 8.84s**（同一份代码）。
+    //   ⇒ 如果这两条又出现「多花 10s」，**先等 30 秒清场再跑**，不要先改判据。
+    const ROUNDS: usize = 3;
+
+    let mut samples = Vec::with_capacity(ROUNDS);
+    let mut out = serde_json::Value::Null;
+
+    for _ in 0..ROUNDS {
+        let baseline = light_subprocess_cost().await;
+
+        let started = std::time::Instant::now();
+        out = call(&BashTool::new(scope.clone()), args.clone()).await;
+
+        samples.push(DaemonSample {
+            baseline,
+            elapsed: started.elapsed(),
+            // 拿不到 `durationMs` 就给个极大值 ⇒ 断言会挂（那确实说明返回形状不对）。
+            reported_ms: out["durationMs"].as_u64().unwrap_or(u64::MAX),
+        });
+    }
+
+    (out, samples)
 }
 
 /// ⭐ **普通命令不能白等**（2026-10-26 自查抓到）。
@@ -1032,11 +1199,15 @@ async fn bash_fast_command_does_not_pay_a_drain_penalty() {
 /// 我原来只测了简单的 `sleep`，没测过「子 shell 继承管道」这个形状。
 #[tokio::test]
 async fn bash_simple_background_was_always_fine() {
-    let (_d, scope) = setup();
-    let started = std::time::Instant::now();
+    // ⚠️ 判据与 [`bash_does_not_wait_for_background_daemon`] **同源**（相对基线，issue #666）。
+    //
+    // 两条守的是同一件事的两面 —— 改必须一起改，否则又是一条绿一条红。
+    const MAX_EXTRA: std::time::Duration = std::time::Duration::from_secs(5);
 
-    let out = call(
-        &BashTool::new(scope),
+    let (_d, scope) = setup();
+
+    let (out, samples) = sample_daemon_command(
+        &scope,
         serde_json::json!({
             "command": "sleep 30 > /dev/null 2>&1 & echo started",
             "timeout_secs": 10
@@ -1045,9 +1216,14 @@ async fn bash_simple_background_was_always_fine() {
     .await;
 
     assert_eq!(out["exitCode"], 0);
+
+    let min_extra = samples.iter().map(DaemonSample::extra).min().unwrap();
     assert!(
-        started.elapsed() < std::time::Duration::from_secs(5),
-        "这个形状本来就不该卡（后台进程没继承管道）"
+        min_extra < MAX_EXTRA,
+        "这个形状本来就不该卡（后台进程没继承管道）—— \
+         却比同形状的裸子进程**至少多花 {min_extra:?}**（上界 {MAX_EXTRA:?}）。\n\
+         各轮（基线 → 工具 → 多花）：\n{}",
+        trace_of(&samples)
     );
 }
 
@@ -2341,28 +2517,66 @@ fn bash_with_agent(scope: FsScope, agent: &str) -> BashTool {
 ///
 /// 这是整个后台形态存在的理由 —— agent 不该在一条长命令上卡死一整个 turn。
 ///
-/// 判据：命令睡 30 秒，工具必须**远小于** 30 秒就返回（这里卡 5 秒）。
+/// 判据：命令睡 30 秒，工具必须**远小于** 30 秒就返回。
 /// 实现错了（比如还是 `child.wait()`）会等满 30 秒。
+///
+/// # ⚠️ 用**相对基线**，不是绝对墙钟（issue #666）
+///
+/// 原来是 `elapsed < 5s` —— 那测的是「这台机器此刻够不够快」。
+/// 判据跟 [`bash_does_not_wait_for_background_daemon`] 同源：
+/// **问「比同形状的裸子进程多花了多少」，而不是「花了多少」。**
+///
+/// ⚠️ 跟那两条的差别：**这里只要 1 轮**。
+///
+/// - `bash_fast_command_does_not_pay_a_drain_penalty` 守的是 **100ms 级**抖动，
+///   单轮约 1/10 被击穿 ⇒ 必须 7 轮取最小值
+/// - 本测试守的是 **30 秒量级**的差异，单轮就不可能误判
+/// - 而多轮会 **多造几个后台任务**（每轮登一个再停一个），反而扩大状态面
+///
+/// # ⚠️ 诚实标注：这条的收益比那两条低
+///
+/// 它的余量本来就大：CI 实测正常路径 **~90ms**（run 5948 日志），而阈值是 5s === 55 倍。
+/// 所以它历史上没怎么 flaky 过（我翻失败记录没看到它）。
+///
+/// 改它的理由是**一致性**（同类「立刻返回」判据用同一套口径）+ 消除理论上的误报，
+/// 不是为了救一条已经在挂的测试。
+///
+/// # ⚠️ 已知未解：偶发 ~10s（原版也会挂）
+///
+/// 写这个注释的当天实测到两次：全量并行跑时这条**实耗 10.028s**。
+/// 等一下再跑就回到 ~0.6s。参考前两条的发现，那大概率是**残留进程 / 机器负载**（现象 B）。
+///
+/// ⚠️ **这不是本改动引入的，也不是本改动能治的**：原版 `elapsed < 5s` 在 10s 时**同样会挂**。
+/// ⇒ 遇到不要先改判据，先等 30 秒清场再跑（同 `sample_daemon_command` 那段注释）。
 #[tokio::test]
 async fn bash_background_returns_immediately() {
-    let (_d, scope) = setup();
-    let started = std::time::Instant::now();
+    // 阈值跟那两条一致：离真 bug 的量级（30s）差 6 倍，机器抖动交给基线抵掉。
+    const MAX_EXTRA: std::time::Duration = std::time::Duration::from_secs(5);
 
+    let (_d, scope) = setup();
+
+    // ⚠️ 基线在**起后台任务之前**量 —— 它代表「这台机器此刻起一个裸子进程要多久」。
+    let baseline = light_subprocess_cost().await;
+
+    let started = std::time::Instant::now();
     let out = call(
         &bash_with_agent(scope, "test-agent"),
         serde_json::json!({ "command": "sleep 30", "background": true }),
     )
     .await;
-
     let elapsed = started.elapsed();
+
     assert_eq!(
         out["background"], true,
         "该明确告诉 agent 这是后台形态：{out}"
     );
+
+    let extra = elapsed.saturating_sub(baseline);
     assert!(
-        elapsed < std::time::Duration::from_secs(5),
-        "⚠️ 后台模式等了 {elapsed:?} —— 它没有立刻返回！\
-         后台存在的理由就是不阻塞这一轮。"
+        extra < MAX_EXTRA,
+        "⚠️ 后台模式比同形状的裸子进程**多花 {extra:?}**（实耗 {elapsed:?}，基线 {baseline:?}，\
+         上界 {MAX_EXTRA:?}）—— 它没有立刻返回！\n\
+         后台存在的理由就是不阻塞这一轮；实现错了会等满 30 秒。"
     );
 
     // 收尾：把它停掉，别留 30 秒的孤儿
