@@ -41,9 +41,11 @@
     payErrorAction,
     remainingMs,
     remainingParts,
+    resultKindOf,
     samePriceUnit,
     type PaymentOrder,
     type PaymentPlan,
+    type ResultKind,
   } from "$lib/account/payment";
 
   let { open = $bindable(false) }: { open?: boolean } = $props();
@@ -120,10 +122,16 @@
       : t().topup.payWithAlipay,
   );
 
-  /** 结果态：把 `status.kind` 映射成一个可穷尽的分支。 */
-  type ResultKind = "paid" | "expired" | "refunded" | "unknown" | "pending";
+  /**
+   * 结果态该画哪一屏 —— 规则在 `payment.ts::resultKindOf`（可单测），
+   * 这里只把 store 的两个事实喂进去。
+   *
+   * ⚠️ 为什么不能直接 `store.order.status.kind`：轮询「本地判过期」停下时
+   *    `status` 仍是 `pending`，直接取 kind 会把过期显示成「未知状态」。
+   *    详见 `resultKindOf` 的注释（我在实机上踩过这条）。
+   */
   const resultKind = $derived<ResultKind>(
-    store.order ? (store.order.status.kind as ResultKind) : "pending",
+    resultKindOf(store.order?.status ?? null, store.phase === "result"),
   );
 
   /**
@@ -593,7 +601,7 @@
           <Button onclick={forceClose}>{t().topup.gotIt}</Button>
         </Dialog.Footer>
 
-      {:else}
+      {:else if resultKind === "unknown"}
         <!--
           ⚠️ `unknown`（含任何将来新增的状态）。
           **必须把 raw 原文显示出来** —— 报障时「服务端到底返回了什么」是唯一线索。
@@ -612,6 +620,22 @@
           </Button>
           <Button onclick={forceClose}>{t().topup.gotIt}</Button>
         </Dialog.Footer>
+
+      {:else}
+        <!--
+          ⚠️ 防御性兜底：理论上走不到（`resultKind` 的四种终态都有分支，
+             `pending` 已被派生成 `expired`）。
+
+          **但绝不把「我们没想到的情况」显示成「服务器返回了认不出的状态」** ——
+          那句话是在指控服务端，而如果是我们的分支漏了，就是在甩锅。
+          宁可显示一句中性的「正在确认」，也别指错方向。
+        -->
+        <div class="flex flex-col items-center gap-2 py-4 text-center">
+          <p class="text-muted-foreground max-w-[420px] text-xs">{t().topup.polling}</p>
+          <Button variant="outline" onclick={() => void store.checkNow()}>
+            {t().topup.checkAgain}
+          </Button>
+        </div>
       {/if}
     {/if}
   </Dialog.Content>

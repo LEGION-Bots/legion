@@ -259,6 +259,49 @@ export function remainingMs(expiresAt: string | null, now: number): number | nul
   return left > 0 ? left : null;
 }
 
+// ═══════════════════════ 结果态判定 ═══════════════════════
+
+/** 结果屏该画哪一种。 */
+export type ResultKind = "paid" | "expired" | "refunded" | "unknown" | "pending";
+
+/**
+ * ⭐⭐ **结果态该画哪一屏** —— 不能直接用 `status.kind`。
+ *
+ * ## 为什么需要这个函数（我踩过）
+ *
+ * 轮询有**两种**停止方式（见 store 的 `pollOnce`）：
+ *
+ * | 停的原因 | `status.kind` | 该显示 |
+ * |---|---|---|
+ * | 服务端给了终态 | `paid` / `expired` / `refunded` / `unknown` | 对应那屏 |
+ * | **本地判定过期**（`expires_at` 到了） | 仍然是 **`pending`** ⚠️ | **「订单已过期」** |
+ *
+ * 最后一行是关键：**服务端不会因为时间到了就主动改 `status`** —— 它只是不再给新的。
+ * 客户端自己知道「这单不可能再付了」，而 `status` 还停在 `pending`。
+ *
+ * ## 我第一版的 bug
+ *
+ * 直接拿 `status.kind` 当结果类型 ⇒ 本地判过期时 `resultKind === "pending"`，
+ * 落进模板最后的 `{:else}`（那是 `unknown` 的分支）⇒ 界面显示
+ * **「服务器返回了一个我们还认不出的状态（—）」**。
+ *
+ * 实机截图暴露的：用户看到「未知状态」以为系统坏了，实际订单 7 小时前就过期了。
+ * **文案把人指向完全相反的方向** —— 比不显示更糟。
+ *
+ * @param status 当前订单状态（`null` = 还没下单）
+ * @param phaseIsResult 是不是已经停在结果态（`phase === "result"`）
+ */
+export function resultKindOf(
+  status: OrderStatus | null,
+  phaseIsResult: boolean,
+): ResultKind {
+  if (!status) return "pending";
+  // ⚠️ 只有「已经停在结果态 + status 仍是 pending」才是本地判过期。
+  //    还在轮询时 status 是 pending 属正常，不能当过期。
+  if (status.kind === "pending" && phaseIsResult) return "expired";
+  return status.kind;
+}
+
 /**
  * 倒计时拆成「分 / 秒」两个数。
  *

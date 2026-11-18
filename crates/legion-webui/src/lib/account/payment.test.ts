@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import {
   formatCredits,
   remainingParts,
+  resultKindOf,
   isRetryable,
   parsePaymentError,
   payErrorAction,
@@ -204,5 +205,44 @@ describe("formatCredits —— 千分位", () => {
 
   it("小数原样", () => {
     expect(formatCredits(240)).toBe("240");
+  });
+});
+
+describe("resultKindOf —— 结果态判定（实机踩过的 bug）", () => {
+  it("paid / expired / refunded / unknown 原样透传", () => {
+    expect(resultKindOf({ kind: "paid" }, true)).toBe("paid");
+    expect(resultKindOf({ kind: "expired" }, true)).toBe("expired");
+    expect(resultKindOf({ kind: "refunded" }, true)).toBe("refunded");
+    expect(resultKindOf({ kind: "unknown", raw: "held" }, true)).toBe("unknown");
+  });
+
+  it("⚠️⚠️ pending + 已停在结果态 ⇒ 必须显示「已过期」，不是「未知状态」", () => {
+    // 这是那条真 bug：轮询因 expires_at 到了而停，但服务端 status 仍是 pending。
+    // 直接取 status.kind 会让 pending 落进模板的 else（unknown 分支），
+    // 界面显示「服务器返回了一个我们还认不出的状态（—）」—— 指错方向。
+    expect(resultKindOf({ kind: "pending" }, true)).toBe("expired");
+  });
+
+  it("⚠️ pending + 还在轮询 ⇒ 仍然是 pending（不能提前说过期）", () => {
+    expect(resultKindOf({ kind: "pending" }, false)).toBe("pending");
+  });
+
+  it("没有订单 ⇒ pending（不崩）", () => {
+    expect(resultKindOf(null, false)).toBe("pending");
+    expect(resultKindOf(null, true)).toBe("pending");
+  });
+
+  it("⭐ 结果态永远不返回 pending —— 否则模板会掉进兜底分支", () => {
+    const all: Parameters<typeof resultKindOf>[0][] = [
+      { kind: "paid" },
+      { kind: "expired" },
+      { kind: "refunded" },
+      { kind: "unknown", raw: "x" },
+      { kind: "pending" },
+    ];
+    for (const st of all) {
+      const k = resultKindOf(st, true);
+      expect(k, `状态 ${JSON.stringify(st)} 在结果态算出 pending`).not.toBe("pending");
+    }
   });
 });
