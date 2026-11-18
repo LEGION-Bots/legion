@@ -542,6 +542,13 @@ impl RouteTable {
 /// ⚠️ 只搬 `Some(model)` 的。`None`（没配过）**不进表** ——
 /// 进表反而把它钉死成某条 route，而 `None` 的语义是「用 agent id 当逻辑名，
 /// 等用户来填」，那是 `AgentSpec::route_name()` 的事。
+///
+/// # ⚠️⚠️ 表 key 是 **agent id**，value.model 是 **真模型名**
+///
+/// 这两件事以前被搞混过（#641）：`AgentSpec::route_name()` 拿 `profile.model`
+/// （真模型名）当逻辑名去查表 ⇒ 永远查不到 ⇒ 配了 model 的 agent 三样全失效。
+/// 所以这里插的 key **只能是 `p.id`**，而请求侧的逻辑名也只能是 agent id。
+/// 两边任何一个改成「用户配的名字」，这个 bug 就原样复活。
 pub fn load_from_profiles<'a>(
     table: &RouteTable,
     profiles: impl IntoIterator<Item = &'a crate::AgentProfile>,
@@ -549,6 +556,19 @@ pub fn load_from_profiles<'a>(
     let mut map: HashMap<String, ModelPreset> = HashMap::new();
     for p in profiles {
         if let Some(model) = &p.model {
+            // ⚠️ 绊线（#641）：`model` 字段里塞了个**逻辑名**就长这样 ——
+            //    历史上那条错注释（「存的是 `adai` 这种逻辑名」）正是教人往里写 id 的。
+            //
+            //    不拦（罕见情况下模型 id 真可能跟 agent 同名），但必须喊一声：
+            //    不喊的话现象是上游 404 `model not found`，从报错上完全看不出
+            //    是我们的字段语义搞错了。
+            if model == &p.id {
+                eprintln!(
+                    "[llm-router] ⚠️ agent {:?} 的 model 字段写的是 {:?}，跟它的 id 一样。\
+                     \n   这通常是「逻辑名」被写进了 `model` —— 那个字段只装**真模型名**。",
+                    p.id, model
+                );
+            }
             map.insert(
                 p.id.clone(),
                 ModelPreset {
@@ -961,6 +981,85 @@ mod tests {
             RouteSource::Default,
             "⚠️ 配置删了之后必须落回默认，不能还留着 m1"
         );
+    }
+
+    // ── ⚠️⚠️ 端到端：profile → 表 → `AgentSpec::route_name()` → resolve ──
+    //
+    // 下面这一组是本文件里**唯一走完整条链**的测试。上面那些全都直接
+    // `t.resolve("adai")`  ——  逻辑名是**测试自己写好的**；而真实调用链里
+    // 那个名字是 `AgentSpec::route_name()` 算出来的。
+    //
+    // 测试和真实调用链之间那道缝，正是 #641 藏了那么久的地方。
+
+    /// 造一个只关心 id 的 spec（路由只看 id，其它字段都不影响它）。
+    fn spec_for(id: &str) -> crate::domain::agent::AgentSpec {
+        crate::domain::agent::AgentSpec::new(
+            crate::domain::agent::AgentIdentity {
+                id: id.into(),
+                home: format!("/tmp/{id}").into(),
+                workspace: format!("/tmp/{id}/workspace").into(),
+            },
+            format!("/tmp/{id}/config.toml").into(),
+            vec![],
+            vec![],
+            None,
+        )
+    }
+
+    #[test]
+    fn 配了_model_的_agent_走完整条链仍命中自己那条_route() {
+        // ⚠️ **#641 的回归测试。** 要复现的那个 bug：
+        //
+        //   profile.model = "group/legion-dev"（真模型名）
+        //   表 key = "ade"（agent id）
+        //   请求里的逻辑名 = route_name() = **真模型名** ⇒ 查不到 ⇒ 落 Default
+        //   ⇒ provider / model / effort 三样全失效，**不报错、不打日志**
+        let t = RouteTable::new("platform", "platform-default");
+        let p = prof_with_provider("ade", Some("group/legion-dev"), Some("magpie"));
+        load_from_profiles(&t, [&p]);
+
+        let spec = spec_for("ade");
+
+        // 判据一：逻辑名恒等于 agent id（不从模型名推导）
+        assert_eq!(
+            spec.route_name(),
+            "ade",
+            "⚠️ 逻辑名必须恒等于 agent id —— 从模型名推导的话表里永远查不到"
+        );
+
+        // 判据二：拿**算出来的**逻辑名去查，必须命中配置
+        let r = t.resolve(spec.route_name()).unwrap();
+        assert_eq!(
+            r.source,
+            RouteSource::Configured,
+            "⚠️ 配了 model 的 agent 必须走 Configured，落 Default 就是 #641 复活"
+        );
+        assert_eq!(r.provider_id, "magpie", "配的 provider 必须真的用上");
+        assert_eq!(r.model, "group/legion-dev", "配的模型名必须真的发出去");
+
+        // 判据三：提炼那条也命中同一个 preset（provider + model 一起继承）
+        let rr = t.resolve(&refine_route_name(spec.route_name())).unwrap();
+        assert_eq!(rr.source, RouteSource::Refine);
+        assert_eq!(rr.provider_id, "magpie");
+        assert_eq!(rr.model, "group/legion-dev");
+        assert_eq!(rr.effort, Some(REFINE_EFFORT), "提炼仍是硬编码 low");
+    }
+
+    #[test]
+    fn 没配_model_的_agent_逻辑名也是_id_落默认() {
+        // 对照组：**零配置行为一个字都不变**。
+        //
+        // 「配了反而挂、不配反而对」这个形状之所以藏得住，就靠它 ——
+        // 所以两边都得钉住，只钉一边等于没钉。
+        let t = RouteTable::new("platform", "platform-default");
+        load_from_profiles(&t, [&prof("ade", None)]);
+
+        let spec = spec_for("ade");
+        assert_eq!(spec.route_name(), "ade");
+
+        let r = t.resolve(spec.route_name()).unwrap();
+        assert_eq!(r.source, RouteSource::Default);
+        assert_eq!(r.model, "platform-default");
     }
 
     /// ⭐ **effort 真的进了表**（#612）—— 改配置下一轮就生效。

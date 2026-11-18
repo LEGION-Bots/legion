@@ -99,23 +99,16 @@ pub struct AgentSpec {
     /// ⚠️ 访问器见 [`Self::id`] / [`Self::home`] / [`Self::workspace`] ——
     /// 那三个是**只读转发**，不是第二份存储（单一事实源）。
     identity: AgentIdentity,
-    /// ⭐ **它用哪个模型** —— 逻辑名，不是真模型名（#548 第 2 步）。
-    ///
-    /// # ⚠️ 这里存的是 `adai` / `my-agent` 这种**逻辑名**，不是 `deepseek-flash`
-    ///
-    /// 真模型由内嵌 router 每请求现查（`local_server::model_routes`）。
-    /// 存真名的后果：改模型必须重建 agent ⇒ 回到「改完要重启」那个原始症状。
-    ///
-    /// # `None` 的含义
-    ///
-    /// **没单独配过** ⇒ 用 agent id 做逻辑名（= 它的「本名」）。
-    /// 不是「用平台默认模型」—— 那是 router 在**表里查不到**时才干的事。
-    /// 两者差别很实际：新 agent 建出来就有自己的 route 位置，
-    /// 等用户去填。
-    ///
-    /// ⚠️ 而**提炼的逻辑名是推导出来的**（`<本名>:refine`），不存这里 ——
-    /// 存一份就多一个可能不一致的事实源。
-    model: Option<String>,
+    // ⚠️⚠️ 这里**故意没有 `model` 字段** —— #641 删掉的，别再加回来。
+    //
+    // 以前有一个，注释写的是「它用哪个模型 —— **逻辑名**」，而
+    // `agent_cmds` 往里塞的是 profile 里的**真模型名**（`auto/deepseek-flash`）。
+    // 于是 `route_name()` 拿真模型名当逻辑名去查表，而表 key 是 agent id
+    // ⇒ 永远查不到 ⇒ **配了 model 的 agent 三样配置（model / provider / effort）
+    // 全部静默失效**，落回平台默认，不报错、不打日志。
+    //
+    // 真模型名只有一个归宿：`AgentProfile.model` → `RouteTable`。
+    // spec 不需要第三份 —— 见 `route_name()`。
     /// 内核的配置文件**路径**（legion 不读它，只递过去）
     pub config: PathBuf,
     /// ⭐ 属于它的工作台 —— **平台已经连好的那份**（见文件头「约定二」）
@@ -166,11 +159,9 @@ impl AgentSpec {
         workbenches: Vec<WorkbenchMount>,
         platform_tools: Vec<ToolDescriptor>,
         personality: Option<crate::domain::Personality>,
-        model: Option<String>,
     ) -> Self {
         Self {
             identity,
-            model,
             config,
             workbenches,
             platform_tools,
@@ -178,21 +169,37 @@ impl AgentSpec {
         }
     }
 
-    /// ⭐ **它用哪个模型** —— 逻辑名。
-    ///
-    /// `None` = 没单独配过。调用方拼逻辑名时用 [`Self::route_name`]，
-    /// **不要自己写 `model.unwrap_or(id)`** —— 那会把「没配」和
-    /// 「配了一个刚好跟 id 一样的名字」 搅成一件事。
-    pub fn model(&self) -> Option<&str> {
-        self.model.as_deref()
-    }
-
-    /// ⭐ **对话路由的逻辑名** —— 配过就用配的，没配用 agent id。
+    /// ⭐ **对话路由的逻辑名** —— **恒等于 agent id**。
     ///
     /// ⚠️ 只给**对话**用。提炼的逻辑名是 `refine_route_name(self.route_name())`，
     /// 由 `local_server::model_routes` 算，**不存**。
+    ///
+    /// # ⚠️⚠️ 它为什么不再看用户配的模型（#641）
+    ///
+    /// 以前是 `self.model.as_deref().unwrap_or_else(|| self.id())` —— 想支持
+    /// 「用户给 agent 起一个跟 id 不同的逻辑名，两个 agent 共用一条 route」。
+    ///
+    /// 但那个字段里装的是**真模型名**（`auto/deepseek-flash`），于是：
+    ///
+    /// ```text
+    /// profile.model = "auto/deepseek-flash"
+    ///   → 表 = { "adai": { model: "auto/deepseek-flash" } }   ← key 是 agent id
+    ///   → 请求里 model 字段 = route_name() = "auto/deepseek-flash"
+    ///   → resolve("auto/deepseek-flash") → 表里没有 → 落 Default
+    ///   ⇒ provider / model / effort 三样全失效
+    /// ```
+    ///
+    /// 而**没配 model 的 agent 碰巧全对**（退化成 id = 表 key）——
+    /// 「配了反而挂，不配反而对」，这是最难查的形状，所以它在很长时间里没被发现。
+    ///
+    /// 判据：**一个字段只能有一种解释**。`model` 现在纯粹是真模型名，
+    /// 逻辑名不再从它推导 —— 想要「两个 agent 共用一条 route」，把它们的
+    /// `provider` + `model` 配成一样即可，表里两条 value 相同，效果等价。
+    ///
+    /// ⚠️ 别把它改回 `unwrap_or_else(|| self.id())` 那种形状 ——
+    /// 那正是本条注释记的那个 bug。
     pub fn route_name(&self) -> &str {
-        self.model.as_deref().unwrap_or_else(|| self.id())
+        self.id()
     }
 
     /// agent 标识（= profile 名 = 房间名）。**只读转发**，不是第二份存储。

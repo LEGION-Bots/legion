@@ -49,8 +49,6 @@ fn spec_at(root: &std::path::Path, id: &str) -> AgentSpec {
         vec![],
         vec![],
         None,
-        // ⚠️ #548 第 2 步：`model` —— `None` = 用 agent id 做逻辑名
-        None,
     )
 }
 
@@ -451,8 +449,6 @@ fn two_agents_sharing_one_home_is_rejected_with_human_message() {
             vec![],
             vec![],
             None,
-            // ⚠️ #548 第 2 步：`model` —— `None` = 用 agent id 做逻辑名
-            None,
         )
     };
 
@@ -716,8 +712,6 @@ mod prompt {
             vec![],
             vec![],
             personality,
-            // ⚠️ #548 第 2 步：`model` —— `None` = 用 agent id 做逻辑名
-            None,
         )
     }
 
