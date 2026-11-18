@@ -21,7 +21,7 @@
   import { cn } from "$lib/utils.js";
   import { Plus, ArrowUp, ArrowDown, MoreHorizontal, Terminal } from "@lucide/svelte";
   import { createProcessesStore } from "$lib/processes/store.svelte";
-  import { isCompactFloatBar } from "$lib/processes/model";
+  import { isCompactFloatBar, processActivitySignal } from "$lib/processes/model";
   import ProcessPanel from "$lib/processes/ProcessPanel.svelte";
 
   /**
@@ -200,6 +200,31 @@
   /** 面板开合 → store 的轮询频率跟着变（开着 1 秒、关着 5 秒）。 */
   $effect(() => {
     procs.setOpen(processPanelOpen);
+  });
+
+  /**
+   * ⭐ **聊天流一变就补刷一次进程表**（issue #636）。
+   *
+   * ## 为什么光靠轮询不够
+   *
+   * 面板关着时 5 秒才一轮 ⇒ agent 起了后台任务，胶囊**最坏要等 5 秒才出现**，
+   * 而这段时间里它已经在跑了。用户看到的是「明明起了任务，界面却毫无反应」。
+   *
+   * ## ⚠️ 为什么用 `processActivitySignal` 而不是直接看 `messages`
+   *
+   * 流式回复时 `messages` 每帧都在变（同一个 part 越来越长）——
+   * 照着它刷就等于**每个字都刷一次**。那个信号只数两个**离散量**
+   * （工具调用数 / 消息条数），恰好对应「任务起了」和「任务结束了」
+   * 两个提交点，流式对它无影响。细节见 `model.ts` 里那个函数的注释。
+   *
+   * ⚠️ 它只是**一次提示**：到底有哪些任务，永远由 `listProcesses` 说了算。
+   */
+  const activity = $derived(processActivitySignal(messages));
+  $effect(() => {
+    // ⚠️ 这一行是**建立依赖**：不读 `activity`，这个 effect 就永远不会因聊天流变化重跑
+    void activity;
+    // 并发保护在 store 里（`inflight`）—— 这里可以放心连着调
+    void procs.refresh();
   });
 
   /**
@@ -698,8 +723,78 @@
 
     {#if floatBarVisible}
       <div class="float-bar">
-        <!-- STOP 在前、回到底部在后 ⇒ flex row 下 STOP 在左、圆钮贴右（issue 294 定的顺序）。
-             判据：终止是「重」动作放内侧，导航贴边。 -->
+        <!--
+          ## ⭐ 浮条里的顺序（issue #637）：任务胶囊 → 停止生成 → 回到底部
+
+          ## 为什么任务胶囊排**最左**
+
+          因为它回答的是「**现在有几个任务在跑**」—— 一个**状态**，不是一个动作。
+          状态放外侧、动作靠右，用户扫一眼就能从最左边读到「agent 还挂着东西」。
+          夹在中间时它既不像状态也不像主操作，白白占了一个好位置。
+
+          ## 停止生成为什么在中间
+
+          判据没变：**导航贴边**（回到底永远是最后一个，贴着内容右边缘）。
+          中间这一格本来就是「重动作」的位置 —— 现在它左边多了一个状态入口，
+          正好把「状态 / 终止 / 导航」三类分开了。
+
+          ⚠️ 改顺序要**连注释一起改** —— issue #637 就是上一版注释（「STOP 在前、
+          回到底部在后」）没跟上顺序，下一个读代码的人会把旧顺序当回归修回去。
+        -->
+        <!--
+          ⭐ **后台任务入口**（issue #571 / #637）—— 浮条**最左边**那个。
+
+          ## 为什么比「停止生成」弱一档
+
+          一个是**操作**（终止），一个是**查看**。两个都是白底 outline 会平掉层级
+          ⇒ 任务胶囊用 `text-muted-foreground`，面板开着时抬到 `text-foreground`。
+
+          ## ⚠️ 高度必须跟 `--stop-float-h`（28px）一致
+
+          浮条的让位内边距靠 `--float-bar-h = max(--jumpdown-size, --stop-float-h)` 算。
+          给 32px 会让让位算错 —— 表现是「有时候会盖住最后一行」。
+
+          ## ⚠️ 窄屏退化（#637 换了顺序后重新想过）
+
+          三个元素并排时，内容宽 < 300px 撑不下 ⇒ 任务胶囊只留数字
+          （`buttonShort`）。判据看**内容宽**不看窗口宽 —— 浮条是贴内容右边缘的。
+
+          ⚠️ **“它都在最左了，为什么不让它先保住文字？”** —— 因为退化后它还剩两样东西：
+          位置（浮条起点，扫视的入口）+ `Terminal` 图标（有语义）。
+
+          反观「停止生成」：它的图标就是一个**纯方块**，本身不表示任何意思，
+          「停止生成」四个字是它唯一的语义载体 ⇒ **那一份文字不能先牺牲**。
+
+          判据：谁退化之后**没人能认出来**，谁就最后退。
+        -->
+        {#if procs.hasAny}
+          <button
+            bind:this={processBtnEl}
+            class={cn(
+              buttonVariants({ variant: "outline", size: "sm" }),
+              "h-[var(--stop-float-h)] gap-1.5 rounded-full px-2.5 text-xs shadow-md",
+              processPanelOpen ? "text-foreground" : "text-muted-foreground",
+            )}
+            onclick={() => {
+              processPanelOpen = !processPanelOpen;
+            }}
+            title={t().processes.title}
+            aria-label={t().processes.title}
+            aria-expanded={processPanelOpen}
+          >
+            <Terminal class="size-3.5" />
+            <span class="tabular-nums">
+              {#if isCompactFloatBar(contentW)}
+                {t().processes.buttonShort.replace("{n}", String(procs.count))}
+              {:else}
+                {t().processes.button.replace("{n}", String(procs.count))}
+              {/if}
+            </span>
+          </button>
+        {/if}
+
+        <!-- STOP 在中间、回到底部在最后 ⇒ 圆钮贴右（issue 294 的「导航贴边」不变，
+             顺序在 #637 里重排过 —— 见 float-bar 开头那段总述）。 -->
         {#if streaming}
           <!--
             ⭐ `use:hotkeyTip` 真实用例（#304 按需引入的第一个点）。
@@ -750,49 +845,6 @@
           </button>
         {/if}
 
-        <!--
-          ⭐ **后台任务入口**（issue #571）—— 夹在「停止生成」和「回到底」中间。
-
-          ## 为什么比「停止生成」弱一档
-
-          一个是**操作**（终止），一个是**查看**。两个都是白底 outline 会平掉层级
-          ⇒ 任务胶囊用 `text-muted-foreground`，面板开着时抬到 `text-foreground`。
-
-          ## ⚠️ 高度必须跟 `--stop-float-h`（28px）一致
-
-          浮条的让位内边距靠 `--float-bar-h = max(--jumpdown-size, --stop-float-h)` 算。
-          给 32px 会让让位算错 —— 表现是「有时候会盖住最后一行」。
-
-          ## ⚠️ 窄屏退化
-
-          三个元素并排时，< 380px 的内容宽撑不下 ⇒ 任务胶囊只留数字
-          （`buttonShort`）。判据看**内容宽**不看窗口宽 —— 浮条是贴内容右边缘的。
-        -->
-        {#if procs.hasAny}
-          <button
-            bind:this={processBtnEl}
-            class={cn(
-              buttonVariants({ variant: "outline", size: "sm" }),
-              "h-[var(--stop-float-h)] gap-1.5 rounded-full px-2.5 text-xs shadow-md",
-              processPanelOpen ? "text-foreground" : "text-muted-foreground",
-            )}
-            onclick={() => {
-              processPanelOpen = !processPanelOpen;
-            }}
-            title={t().processes.title}
-            aria-label={t().processes.title}
-            aria-expanded={processPanelOpen}
-          >
-            <Terminal class="size-3.5" />
-            <span class="tabular-nums">
-              {#if isCompactFloatBar(contentW)}
-                {t().processes.buttonShort.replace("{n}", String(procs.count))}
-              {:else}
-                {t().processes.button.replace("{n}", String(procs.count))}
-              {/if}
-            </span>
-          </button>
-        {/if}
 
         <!-- ⭐ 回到最底：**瞬移**，不做动画。 -->
         {#if !atBottom}

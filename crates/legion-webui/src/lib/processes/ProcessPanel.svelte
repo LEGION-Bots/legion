@@ -56,7 +56,7 @@
     type LiveProcess,
   } from "./model";
   import type { ProcessesStore } from "./store.svelte";
-  import { Terminal } from "@lucide/svelte";
+  import { Square, Terminal } from "@lucide/svelte";
 
   let {
     store,
@@ -110,6 +110,52 @@
   }
 </script>
 
+{#snippet stopButton(p: LiveProcess)}
+  <!--
+    ⭐ **面板里唯一的破坏性操作**（issue #638）。
+
+    ## 为什么不能是 `ghost`
+
+    `ghost` 本来就没边框、没底色，再叠一个 `text-muted-foreground` ⇒ 彻底退化成
+    跟「13 秒」同一层级的纯文字。用户的反馈就是「看不出那是按钮」。
+
+    它是一个**会把整棵进程树杀掉**的动作，却画得比底部那句脚注还轻 ——
+    危险动作不该靠人猜哪里能点。
+
+    ## 具体选择
+
+    | 项 | 值 | 理由 |
+    |---|---|---|
+    | `variant` | `outline` | 常驻边框，**静态截图就能看出是按钮** |
+    | 字色 | `text-destructive` | 永久红色，不靠 hover 才显形 —— 静态截图里也是红的 |
+    | `size` | `xs` | 正好是原来的 `h-6 px-2 text-xs`，尺寸一点没变 |
+    | 图标 | `Square` | 跟聊天栏那个「停止生成」同一个语义符号 |
+
+    ## ⚠️ 为什么抽成 snippet
+
+    这个按钮在模板里有**两个分支**（可展开的行 / 没输出的单行），原来各写了一遍。
+    issue #638 的判据之一就是「两条分支外观一致」—— 写两遍就一定会漂，
+    所以合成一处 `{@render stopButton(p)}`。
+
+    ⚠️ 不用 hover 才显形：触屏、截图、以及「先扫一眼找按钮」全都看不到。
+  -->
+  <Button
+    variant="outline"
+    size="xs"
+    class="text-destructive hover:bg-destructive/10 hover:text-destructive shrink-0"
+    disabled={store.stopping[p.row.id] ?? false}
+    title={t().processes.stopTitle}
+    onclick={(e) => {
+      // ⚠️ 一个分支包在 `Trace.Collapsible` 里 —— 不拦住就会顺带触发展开
+      e.stopPropagation();
+      void store.stop(p.row.id);
+    }}
+  >
+    <Square class="size-2.5 fill-current" />
+    {t().processes.stop}
+  </Button>
+{/snippet}
+
 <!--
   ⚠️ 这一层是「卡片」本身。**定位和开合由父组件管**（`ChatPane` 的 float-bar），
      这里不写 `position: absolute` —— 那会让「贴着按钮向上弹」变成第二处坐标计算。
@@ -161,7 +207,6 @@
         {@const Icon = kindIcon()}
         {@const tail = store.tails[p.row.id]}
         {@const ageMs = outputAgeMs(p.row.lastOutputAt)}
-        {@const stopping = store.stopping[p.row.id] ?? false}
 
         {#if expandable}
           <!--
@@ -189,19 +234,7 @@
               </Trace.CollapsibleTrigger>
 
               <!-- ⚠️ 停止按钮在 Trigger **外面**（见文件头 ②） -->
-              <Button
-                variant="ghost"
-                size="sm"
-                class="text-muted-foreground hover:text-destructive h-6 shrink-0 px-2 text-xs"
-                disabled={stopping}
-                title={t().processes.stopTitle}
-                onclick={(e) => {
-                  e.stopPropagation();
-                  void store.stop(p.row.id);
-                }}
-              >
-                {t().processes.stop}
-              </Button>
+              {@render stopButton(p)}
             </div>
 
             <Trace.CollapsibleContent>
@@ -268,16 +301,7 @@
               </Trace.Description>
             </Trace.Line>
 
-            <Button
-              variant="ghost"
-              size="sm"
-              class="text-muted-foreground hover:text-destructive h-6 shrink-0 px-2 text-xs"
-              disabled={stopping}
-              title={t().processes.stopTitle}
-              onclick={() => void store.stop(p.row.id)}
-            >
-              {t().processes.stop}
-            </Button>
+            {@render stopButton(p)}
           </div>
         {/if}
       {/each}
