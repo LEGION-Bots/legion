@@ -2517,28 +2517,66 @@ fn bash_with_agent(scope: FsScope, agent: &str) -> BashTool {
 ///
 /// 这是整个后台形态存在的理由 —— agent 不该在一条长命令上卡死一整个 turn。
 ///
-/// 判据：命令睡 30 秒，工具必须**远小于** 30 秒就返回（这里卡 5 秒）。
+/// 判据：命令睡 30 秒，工具必须**远小于** 30 秒就返回。
 /// 实现错了（比如还是 `child.wait()`）会等满 30 秒。
+///
+/// # ⚠️ 用**相对基线**，不是绝对墙钟（issue #666）
+///
+/// 原来是 `elapsed < 5s` —— 那测的是「这台机器此刻够不够快」。
+/// 判据跟 [`bash_does_not_wait_for_background_daemon`] 同源：
+/// **问「比同形状的裸子进程多花了多少」，而不是「花了多少」。**
+///
+/// ⚠️ 跟那两条的差别：**这里只要 1 轮**。
+///
+/// - `bash_fast_command_does_not_pay_a_drain_penalty` 守的是 **100ms 级**抖动，
+///   单轮约 1/10 被击穿 ⇒ 必须 7 轮取最小值
+/// - 本测试守的是 **30 秒量级**的差异，单轮就不可能误判
+/// - 而多轮会 **多造几个后台任务**（每轮登一个再停一个），反而扩大状态面
+///
+/// # ⚠️ 诚实标注：这条的收益比那两条低
+///
+/// 它的余量本来就大：CI 实测正常路径 **~90ms**（run 5948 日志），而阈值是 5s === 55 倍。
+/// 所以它历史上没怎么 flaky 过（我翻失败记录没看到它）。
+///
+/// 改它的理由是**一致性**（同类「立刻返回」判据用同一套口径）+ 消除理论上的误报，
+/// 不是为了救一条已经在挂的测试。
+///
+/// # ⚠️ 已知未解：偶发 ~10s（原版也会挂）
+///
+/// 写这个注释的当天实测到两次：全量并行跑时这条**实耗 10.028s**。
+/// 等一下再跑就回到 ~0.6s。参考前两条的发现，那大概率是**残留进程 / 机器负载**（现象 B）。
+///
+/// ⚠️ **这不是本改动引入的，也不是本改动能治的**：原版 `elapsed < 5s` 在 10s 时**同样会挂**。
+/// ⇒ 遇到不要先改判据，先等 30 秒清场再跑（同 `sample_daemon_command` 那段注释）。
 #[tokio::test]
 async fn bash_background_returns_immediately() {
-    let (_d, scope) = setup();
-    let started = std::time::Instant::now();
+    // 阈值跟那两条一致：离真 bug 的量级（30s）差 6 倍，机器抖动交给基线抵掉。
+    const MAX_EXTRA: std::time::Duration = std::time::Duration::from_secs(5);
 
+    let (_d, scope) = setup();
+
+    // ⚠️ 基线在**起后台任务之前**量 —— 它代表「这台机器此刻起一个裸子进程要多久」。
+    let baseline = light_subprocess_cost().await;
+
+    let started = std::time::Instant::now();
     let out = call(
         &bash_with_agent(scope, "test-agent"),
         serde_json::json!({ "command": "sleep 30", "background": true }),
     )
     .await;
-
     let elapsed = started.elapsed();
+
     assert_eq!(
         out["background"], true,
         "该明确告诉 agent 这是后台形态：{out}"
     );
+
+    let extra = elapsed.saturating_sub(baseline);
     assert!(
-        elapsed < std::time::Duration::from_secs(5),
-        "⚠️ 后台模式等了 {elapsed:?} —— 它没有立刻返回！\
-         后台存在的理由就是不阻塞这一轮。"
+        extra < MAX_EXTRA,
+        "⚠️ 后台模式比同形状的裸子进程**多花 {extra:?}**（实耗 {elapsed:?}，基线 {baseline:?}，\
+         上界 {MAX_EXTRA:?}）—— 它没有立刻返回！\n\
+         后台存在的理由就是不阻塞这一轮；实现错了会等满 30 秒。"
     );
 
     // 收尾：把它停掉，别留 30 秒的孤儿
