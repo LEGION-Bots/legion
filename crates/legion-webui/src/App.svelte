@@ -436,48 +436,29 @@
       <!-- 团队切换（骨架阶段的设计，煊：「给了我新的启发，留着」） -->
       <Sidebar.Menu>
         <Sidebar.MenuItem>
-          <DropdownMenu.Root>
-            <DropdownMenu.Trigger>
-              {#snippet child({ props })}
-                <Sidebar.MenuButton
-                  {...props}
-                  size="lg"
-                  class="data-[state=open]:bg-sidebar-accent data-[state=open]:text-sidebar-accent-foreground"
-                >
-                  <div class="bg-sidebar-primary text-sidebar-primary-foreground flex aspect-square size-8 items-center justify-center rounded-lg">
-                    <GalleryVerticalEnd class="size-4" />
-                  </div>
-                  <div class="grid flex-1 text-start text-sm leading-tight">
-                    <span class="truncate font-medium">legion</span>
-                    <span class="text-muted-foreground truncate text-xs">Local</span>
-                  </div>
-                  <ChevronsUpDown class="ms-auto group-data-[collapsible=icon]:hidden" />
-                </Sidebar.MenuButton>
-              {/snippet}
-            </DropdownMenu.Trigger>
-            <DropdownMenu.Content
-              class="w-(--bits-dropdown-menu-anchor-width) min-w-56 rounded-lg"
-              align="start"
-              sideOffset={4}
-            >
-              <DropdownMenu.Label class="text-muted-foreground text-xs">
-                {t().sidebar.workspace}
-              </DropdownMenu.Label>
-              <DropdownMenu.Item class="gap-2 p-2">
-                <div class="flex size-6 items-center justify-center rounded-md border">
-                  <GalleryVerticalEnd class="size-3.5 shrink-0" />
-                </div>
-                legion
-              </DropdownMenu.Item>
-              <DropdownMenu.Separator />
-              <DropdownMenu.Item class="gap-2 p-2">
-                <div class="flex size-6 items-center justify-center rounded-md border bg-transparent">
-                  <Plus class="size-4" />
-                </div>
-                <div class="text-muted-foreground font-medium">{t().partners.newPartner}</div>
-              </DropdownMenu.Item>
-            </DropdownMenu.Content>
-          </DropdownMenu.Root>
+          <!--
+            ⚠️ 工作区切换还没设计（2026-11-18 煊：「组件留着，只是不下拉」）。
+
+            这里原来套着 `DropdownMenu.Root / Trigger / Content`，现在摘掉了 ——
+            只留卡片本体：hover 高亮照旧，点它、敲键盘都不弹任何东西。
+
+            故意**不用** `disabled`：MenuButton 的 base 里有
+            `disabled:pointer-events-none disabled:opacity-50`，真禁用会变半透明、
+            hover 也不亮，看着像「坏了」而不是「还没做」。
+
+            接回设计时把 DropdownMenu 那层包回来即可；注意原来菜单里那两项
+            （legion / 新建伙伴）**都没有 onclick** —— 别只包回去，得先想清楚点了干什么。
+          -->
+          <Sidebar.MenuButton size="lg">
+            <div class="bg-sidebar-primary text-sidebar-primary-foreground flex aspect-square size-8 items-center justify-center rounded-lg">
+              <GalleryVerticalEnd class="size-4" />
+            </div>
+            <div class="grid flex-1 text-start text-sm leading-tight">
+              <span class="truncate font-medium">legion</span>
+              <span class="text-muted-foreground truncate text-xs">Local</span>
+            </div>
+            <ChevronsUpDown class="ms-auto group-data-[collapsible=icon]:hidden" />
+          </Sidebar.MenuButton>
         </Sidebar.MenuItem>
       </Sidebar.Menu>
     </Sidebar.Header>
