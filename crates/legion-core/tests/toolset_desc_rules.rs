@@ -204,6 +204,67 @@ fn background_mode_advertises_the_completion_notice() {
     );
 }
 
+/// ⭐ 后台的描述必须说清「跑太久会叫你」+ 怎么说「别叫」（issue #692）。
+///
+/// ## ⚠️ 这条守的是什么
+///
+/// #608 的账：「机制做完了但 agent 读不到 → 能力闲置两天」。
+/// 这次同一个坑不能再踩 —— 「跑太久会叫」这个能力，agent 只在
+/// 两处能读到：**工具描述**和**拿到 id 时的信封 hint**。
+///
+/// 少一处的后果不是报错，是**这个能力对 agent 来说不存在**。
+#[test]
+fn background_mode_advertises_the_stall_notice() {
+    let desc = bash_background_param_desc();
+
+    assert!(
+        desc.contains("跑太久") || desc.contains("太久"),
+        "`bash` 的 background 描述里没提「跑太久会叫你」—— \
+         这个能力（issue #692）做完了也等于没做：agent 读不到就不会指望它。\
+         现在的描述是：{desc}"
+    );
+
+    assert!(
+        desc.contains("不 kill") || desc.contains("不会 kill"),
+        "描述里没说清「**不 kill**」—— agent 会以为跑太久就被平台杀掉了，\
+         于是它要么不敢起长任务，要么赶在阈值前自己乱停。现在的描述是：{desc}"
+    );
+}
+
+/// ⭐ `notify_after_secs` 参数**必须存在**，而且要说清「null = 关掉」。
+///
+/// ## ⚠️ 为什么「怎么说关掉」和「有这个参数」一样重要
+///
+/// 只写「有这个参数」而不说 `null` 能关掉的话，agent 想关的时候
+/// 只会**不给**这个参数 —— 而不给就是**开**。
+/// 结果它的反应变成「被提醒 → 杀掉任务 → 下次照起」，提醒反而害了它。
+#[test]
+fn bash_exposes_notify_after_secs_with_an_off_switch() {
+    let set = PlatformToolset::legion_default();
+    let bash = set.tools().iter().find(|t| t.name == "bash").unwrap();
+    let schema = bash
+        .input_schema
+        .as_ref()
+        .expect("`bash` 必须有 input_schema");
+
+    let param = &schema["properties"]["notify_after_secs"];
+    assert!(
+        !param.is_null(),
+        "`bash` 没有 `notify_after_secs` 参数 —— agent 没法自己订阅/关掉「跑太久」提醒。schema：{schema}"
+    );
+
+    let desc = param["description"].as_str().unwrap_or("");
+    assert!(
+        desc.contains("null") || desc.contains("0"),
+        "参数描述里没说清怎么**关掉**（`null` / `0`）—— agent 想关的时候只会「不给」，\
+         而不给就是开。现在的描述是：{desc}"
+    );
+    assert!(
+        desc.contains("600"),
+        "参数描述里没写默认值 600 —— agent 不知道不给的时候是多少。现在的描述是：{desc}"
+    );
+}
+
 /// 描述**不许**说「后台模式看不到输出」—— 那是阶段 ② 的旧事实。
 #[test]
 fn background_description_does_not_claim_output_is_invisible() {

@@ -83,7 +83,7 @@ pub use notify::set_notifier;
 pub use output::{OutputSnapshot, PendingChunk, TailSnapshot};
 pub use registry::{
     close_all, count, expect_drains, get, list, list_live, mark_drain_finished, push_output,
-    register, snapshot_output, stop, sweep_finished, tail, take_output, Finished, LiveProcess,
-    TakenOutput,
+    register, snapshot_output, stop, sweep_finished, sweep_stalled, tail, take_output, Finished,
+    LiveProcess, Stalled, TakenOutput,
 };
 pub use types::{ProcessId, ProcessKind, ProcessRow, ProcessStatus};

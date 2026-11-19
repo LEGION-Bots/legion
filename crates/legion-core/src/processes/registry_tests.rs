@@ -32,6 +32,16 @@ fn spawn_sleep(secs: u32, kind: ProcessKind) -> ProcessId {
 
 /// 同上，但**指定归属** —— `list_live(Some(agent))` 的过滤要真验。
 fn spawn_sleep_as(secs: u32, kind: ProcessKind, agent: &str) -> ProcessId {
+    spawn_sleep_with_notify(secs, kind, agent, None)
+}
+
+/// 同上，但**指定「跑太久」阀值**（issue #692 要用）。
+fn spawn_sleep_with_notify(
+    secs: u32,
+    kind: ProcessKind,
+    agent: &str,
+    notify_after: Option<std::time::Duration>,
+) -> ProcessId {
     let mut cmd = Command::new("sh");
     cmd.arg("-c").arg(format!("sleep {secs}"));
     crate::spawn::configure_process_group(&mut cmd);
@@ -39,7 +49,16 @@ fn spawn_sleep_as(secs: u32, kind: ProcessKind, agent: &str) -> ProcessId {
     let child = cmd.spawn().expect("起 sh 不该失败");
     let group = ProcessGroup::attach(&child);
 
-    processes::register(child, group, agent, kind, format!("sleep {secs}"), "/tmp").id
+    processes::register(
+        child,
+        group,
+        agent,
+        kind,
+        format!("sleep {secs}"),
+        "/tmp",
+        notify_after,
+    )
+    .id
 }
 
 /// 每个用例开头清表 + **拿全局串行锁**。
@@ -158,6 +177,7 @@ fn stop_kills_the_whole_tree_not_just_the_shell() {
         ProcessKind::Bash,
         "tree",
         "/tmp",
+        None,
     )
     .id;
 
@@ -503,11 +523,20 @@ fn tick_actually_delivers_to_the_notifier() {
     #[derive(Default)]
     struct Fake {
         got: StdMutex<Vec<(String, crate::ports::ProcessNotice)>>,
+        /// 「跑太久」告警（issue #692）—— 这个用例不断言它，但要实现方法
+        stalled: StdMutex<Vec<(String, crate::ports::ProcessStall)>>,
     }
 
     impl crate::ports::ProcessNotifier for Fake {
         fn finished(&self, agent: &str, notice: crate::ports::ProcessNotice) {
             self.got.lock().unwrap().push((agent.to_string(), notice));
+        }
+
+        fn stalled(&self, agent: &str, notice: crate::ports::ProcessStall) {
+            self.stalled
+                .lock()
+                .unwrap()
+                .push((agent.to_string(), notice));
         }
     }
 
@@ -908,4 +937,240 @@ fn tail_snapshot_serializes_to_camel_case() {
     assert!(v.get("lastOutputAt").is_some(), "必须是 lastOutputAt");
 
     processes::stop(&id);
+}
+
+// ══════════════════════════════════════════════════════════════
+//  「跑太久」告警（issue #692）
+// ══════════════════════════════════════════════════════════════
+//
+// 每一条都对应一个**会真的坑到人**的行为：
+//
+// - oneshot：不钉住的话，一个跑了 10 分钟的任务会**每秒**发一条消息
+// - 已结束的不报：会跟 `finished` 抢活，agent 收到两条自相矛盾的消息
+// - null/0 关掉：agent 想关却关不掉，那就只能去杀任务
+
+/// 收集「跑太久」告警的假投递口。
+#[derive(Default)]
+struct StallFake {
+    got: std::sync::Mutex<Vec<(String, crate::ports::ProcessStall)>>,
+}
+
+impl crate::ports::ProcessNotifier for StallFake {
+    fn finished(&self, _agent: &str, _notice: crate::ports::ProcessNotice) {
+        // 本组用例只关心 stalled
+    }
+
+    fn stalled(&self, agent: &str, notice: crate::ports::ProcessStall) {
+        self.got.lock().unwrap().push((agent.to_string(), notice));
+    }
+}
+
+/// ⭐ **oneshot** —— 拍了 10 次 tick，只能收到 1 条。
+///
+/// ## ⚠️ 这条是整个特性最要紧的闸门
+///
+/// sweeper 每 1 秒一拍。`stall_notified` 那个 bool 一旦漏了，
+/// 一个跑了 10 分钟的任务会在之后**每一秒**都命中阈值 ⇒ 一秒一条消息，
+/// 而 sweeper 自己不会报错、表照常工作 —— **除了 agent 被轰死，没任何症状**。
+#[test]
+fn a_stalled_process_is_reported_exactly_once() {
+    let _guard = reset();
+    let fake = std::sync::Arc::new(StallFake::default());
+    super::notify::set_notifier_no_thread(fake.clone());
+
+    // 阈值 0 ⇒ 下一秒就超（不用真等 600 秒）
+    let id = spawn_sleep_with_notify(
+        30,
+        ProcessKind::Bash,
+        "test-agent",
+        Some(std::time::Duration::from_secs(0)),
+    );
+
+    for _ in 0..10 {
+        super::notify::tick();
+    }
+
+    super::notify::clear_notifier();
+    let got = fake.got.lock().unwrap();
+    let mine: Vec<_> = got.iter().filter(|(_, n)| n.id == id.as_str()).collect();
+    assert_eq!(
+        mine.len(),
+        1,
+        "⚠️ oneshot 破了 —— 拍了 10 次 tick 收到 {} 条。\
+         生产里这个任务会**每秒**给 agent 发一条消息。",
+        mine.len()
+    );
+
+    processes::stop(&id);
+}
+
+/// 已结束的任务**不许**走 `stalled` —— 它有 `finished` 那条路。
+///
+/// ## ⚠️ 两条都发会怎样
+///
+/// agent 会先收到「还在跑」、再收到「已结束」，自相矛盾。
+/// 而且 `stalled` 的文案里写着「没有出错，也不是被停掉了」——
+/// 任务已经结束了的话，那句话是**假的**。
+#[test]
+fn a_finished_process_is_never_reported_as_stalled() {
+    let _guard = reset();
+    let fake = std::sync::Arc::new(StallFake::default());
+    super::notify::set_notifier_no_thread(fake.clone());
+
+    // sleep 0 = 立刻就退
+    let id = spawn_sleep_with_notify(
+        0,
+        ProcessKind::Bash,
+        "test-agent",
+        Some(std::time::Duration::from_secs(0)),
+    );
+
+    // 等它真退（`try_wait` 返回 Some 之后 status 才是终态）
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let row = processes::get(&id).expect("还在表里");
+        if row.status.is_terminal() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "5 秒了 sleep 0 还没退出 —— 环境问题"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+
+    super::notify::tick();
+
+    super::notify::clear_notifier();
+    let got = fake.got.lock().unwrap();
+    assert!(
+        got.iter().all(|(_, n)| n.id != id.as_str()),
+        "⚠️ 一个**已经结束**的任务被报成了「还在跑」—— \
+         它会收到一条说「没有出错，也不是被停掉了」的假消息"
+    );
+}
+
+/// 没超阈值的不报 —— 差一点点也不行。
+///
+/// ⚠️ 这条防的是「阈值根本没生效」（比如把 `notify_after` 当成
+/// `Option` 判了个 `is_some()` 就发）：那种实现下**所有**后台任务
+/// 都会被立刻叫一次，等于把提醒变成噪音。
+#[test]
+fn a_process_below_the_threshold_is_not_reported() {
+    let _guard = reset();
+    let fake = std::sync::Arc::new(StallFake::default());
+    super::notify::set_notifier_no_thread(fake.clone());
+
+    // 阈值给 1 小时 —— 这个用例绝对等不到
+    let id = spawn_sleep_with_notify(
+        30,
+        ProcessKind::Bash,
+        "test-agent",
+        Some(std::time::Duration::from_secs(3600)),
+    );
+
+    super::notify::tick();
+    super::notify::tick();
+
+    super::notify::clear_notifier();
+    let got = fake.got.lock().unwrap();
+    assert!(
+        got.iter().all(|(_, n)| n.id != id.as_str()),
+        "⚠️ 还没到阈值就报了 —— 提醒会变成噪音，agent 很快学会无视它"
+    );
+
+    processes::stop(&id);
+}
+
+/// `None` = 订阅了「别管我」。
+///
+/// ⚠️ 这条是 `notify_after_secs: null` 的**整条链路**能不能用的判据。
+/// 漏了的话 agent 根本没法关掉提醒（它想关的时候只能不给，而不给就是开）。
+#[test]
+fn a_process_without_subscription_is_never_reported() {
+    let _guard = reset();
+    let fake = std::sync::Arc::new(StallFake::default());
+    super::notify::set_notifier_no_thread(fake.clone());
+
+    let id = spawn_sleep_with_notify(30, ProcessKind::Bash, "test-agent", None);
+
+    for _ in 0..5 {
+        super::notify::tick();
+    }
+
+    super::notify::clear_notifier();
+    let got = fake.got.lock().unwrap();
+    assert!(
+        got.iter().all(|(_, n)| n.id != id.as_str()),
+        "⚠️ `notify_after: None` 却报了 —— agent 没法关掉提醒"
+    );
+
+    processes::stop(&id);
+}
+
+/// ⭐ **文案只给事实，不下判断**。
+///
+/// ## ⚠️ 这条守的是什么
+///
+/// `types.rs` 写死了一条纪律：`ProcessStatus` **不回答**「它是不是卡死了」。
+/// 而一个 `npm run dev` 静默半小时**完全正常**。
+///
+/// ⇒ 文案里出现「卡住 / 卡死 / 可能挂了 / 建议终止」这类词，就是在
+/// **对着能力说谎** —— agent 会据它把一个正常干活的长任务杀掉。
+#[test]
+fn stall_message_states_facts_not_judgements() {
+    let notice = crate::ports::ProcessStall {
+        id: "proc_0000000a".to_string(),
+        name: "npm run dev".to_string(),
+        kind: ProcessKind::Bash,
+        elapsed_secs: 1860,
+        notify_after_secs: 600,
+        last_output_at: Some("2026-11-19T15:00:00+08:00".to_string()),
+    };
+    let msg = notice.message();
+
+    // 必须有：三个能对账的事实 + 怎么操作 + 怎么关掉
+    for must in [
+        "还在跑",
+        "1860",
+        "2026-11-19T15:00:00",
+        "process_stop",
+        "process_output",
+    ] {
+        assert!(msg.contains(must), "文案缺「{must}」：\n{msg}");
+    }
+
+    // 必须说清「不是出错、不是被停掉」—— 否则 agent 会以为任务挂了去重起
+    assert!(
+        msg.contains("没有出错"),
+        "文案没说清「没有出错」—— agent 会以为任务挂了，跑去做没用的事：\n{msg}"
+    );
+
+    // ⚠️ 不许下判断
+    for forbidden in ["卡住", "卡死", "可能挂了", "建议终止", "已经无响应"] {
+        assert!(
+            !msg.contains(forbidden),
+            "⚠️ 文案下了判断（「{forbidden}」）—— dev server 静默半小时是正常的，\
+             平台不知道它是不是该结束了：\n{msg}"
+        );
+    }
+}
+
+/// 从没输出过的任务，文案要**明说**，不能编一个时间出来。
+#[test]
+fn stall_message_says_so_when_there_was_no_output_at_all() {
+    let notice = crate::ports::ProcessStall {
+        id: "proc_0000000a".to_string(),
+        name: "sleep 9999".to_string(),
+        kind: ProcessKind::Bash,
+        elapsed_secs: 700,
+        notify_after_secs: 600,
+        last_output_at: None,
+    };
+    let msg = notice.message();
+
+    assert!(
+        msg.contains("一个字节都没输出过"),
+        "没输出过就要说没输出过 —— 编一个时间出来是谎报：\n{msg}"
+    );
 }

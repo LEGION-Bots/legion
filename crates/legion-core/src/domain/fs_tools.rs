@@ -40,6 +40,32 @@
 
 use super::agent::ToolDescriptor;
 
+/// 后台任务「跑太久」的**默认阀值（秒）** —— issue #692。
+///
+/// ## ⚠️ 为什么它在这里（core 的声明层）而不是在 `legion-ides` 的执行层
+///
+/// 因为**它有两个消费者**，而且必须一致：
+///
+/// | 消费者 | 位置 | 用它能干什么 |
+/// |---|---|---|
+/// | 工具声明（`input_schema` 的 `default`） | 本文件 `bash()` | 告诉 agent 「不给就是 600」 |
+/// | 参数解析（真正兑成 `Duration`） | `legion-ides/src/fs_tools.rs` | 真按 600 算 |
+///
+/// 写成两份的话它们会漂 —— 而漂了**没人会发现**：schema 说 600、实际按 300 算，
+/// 两边都「看起来对」，只有写文档的人和用的人被坑。
+///
+/// ## 这个数怎么来的
+///
+/// 煊 2026-11-19 拍的：**600 秒（10 分钟）**。
+///
+/// 他原话是「默认 15min」，随后补「600s 也合理，那就 600s」⇒ 以 **600** 为准。
+///
+/// ## 为什么不能更短
+///
+/// `cargo build --release` / `npm install` 这类正常长任务随便就超过 5 分钟。
+/// 阀值太短的结果是 agent 每次都被叫，很快就学会「这个提醒没意义」而无视它。
+pub const DEFAULT_NOTIFY_AFTER_SECS: u64 = 600;
+
 /// 四个工具的声明。
 pub fn tools() -> Vec<ToolDescriptor> {
     vec![read(), edit(), write(), bash()]
@@ -223,6 +249,7 @@ fn bash() -> ToolDescriptor {
   **要等这一轮结束才进来** ⇒ 只要你不结束这轮，睡多久它都不会进来。
   正确做法：起完就去干别的、把这轮正常结束，通知会把你叫醒。
   输出用 `process_output` 增量取，停掉用 `process_stop`；不受 `timeout_secs` 管。
+· ⭐ **跑太久也会叫你一次**（默认 600 秒、只叫一次、不 kill）；常驻的加 `notify_after_secs: null` 就别叫。
 · ⚠️ `timeout_secs` 别给超大值；`stdout` 截断到 32KB"#
                 .to_string(),
         ),
@@ -246,7 +273,12 @@ fn bash() -> ToolDescriptor {
                 "background": {
                     "type": "boolean",
                     "default": false,
-                    "description": "⭐ 起在后台、立刻返回 handle（id + pid），不阻塞当前轮。\n长任务（dev server / build / watch）用这个。\n⭐ **它跑完会自动通知你**（一条带 id 和耗时的消息插回对话）—— **别用 `sleep` 轮询**：\n通知要等这一轮结束才进来，在 turn 里 sleep 等它结构上就等不到，是白等。\n输出用 `process_output` 增量取，不受 `timeout_secs` 约束。"
+                    "description": "⭐ 起在后台、立刻返回 handle（id + pid），不阻塞当前轮。\n长任务（dev server / build / watch）用这个。\n⭐ **它跑完会自动通知你**（一条带 id 和耗时的消息插回对话）—— **别用 `sleep` 轮询**：\n通知要等这一轮结束才进来，在 turn 里 sleep 等它结构上就等不到，是白等。\n输出用 `process_output` 增量取，不受 `timeout_secs` 约束。\n⭐ **跑太久也会叫你一次**（默认 600 秒）—— 只插一条消息，**不会 kill 掉它**。"
+                },
+                "notify_after_secs": {
+                    "type": ["integer", "null"],
+                    "default": DEFAULT_NOTIFY_AFTER_SECS,
+                    "description": "只有 `background: true` 才有意义：跑超过多少秒就插一条消息叫醒你（**只叫一次，不 kill**）。\n不给 = 默认 600 秒；`null` 或 `0` = **别管我**（dev server / watch 这类本来就该常驻的，别叫）。\n⚠️ 叫醒后要你自己判断：`process_stop` 停掉、`process_output` 看它还在干嘛、或者本来就不管。"
                 }
             },
             "required": ["command"]
