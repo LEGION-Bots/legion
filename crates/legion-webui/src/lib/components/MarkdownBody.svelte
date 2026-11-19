@@ -258,7 +258,18 @@
 
     const run = () => {
       // 顺序：先换卡片，再扫图片失效（卡片里没有 img，互不干扰）
-      attachFileCards(node);
+      /**
+       * `interactive` 决定卡片要不要渲染 `Attachment.Trigger`（#680）。
+       *
+       * ⚠️ 这里传的是**同一个** `interactive` —— "能不能点" 和 "挂了没挂点击处理"
+       * 必须是同一个布尔值，否则就是「看着能点但点不动」。
+       *
+       * 已知边界：`interactive` 在生命周期内**变了不会重建已 mount 的卡片**
+       * （`attachFileCards` 只认 `[data-file-card]` 占位，换过的就没了）。
+       * 实用上它是个常量（气泡总是 true，输入框总是 false）—— 将来要真支持
+       * 动态切，得在那里加重建逻辑，不能只改这行。
+       */
+      attachFileCards(node, interactive);
       imgFallback.sweep();
       /**
        * 图解最后扫 —— 它会把 `[data-mermaid]` 占位换成卡片。

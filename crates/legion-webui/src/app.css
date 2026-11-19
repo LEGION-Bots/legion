@@ -360,6 +360,46 @@
   }
 
   /**
+   * ⭐ **裸 `border` 的默认颜色**（#680 实测加的）。
+   *
+   * ## 为什么会有这个问题
+   *
+   * CSS 规范里 `border-color` 的**初始值就是 `currentColor`** ——
+   * 所以一个光写 `border` 的元素，边框色 = 文字色。
+   *
+   * shadcn 的组件普遍这么写（`Attachment.Root` 就是 `border` 不带颜色），
+   * 它们默认宿主会兜底。v3 的 preflight 里确实有一行
+   * `border-color: theme(borderColor.DEFAULT)` 干这件事。
+   *
+   * ⚠️ **我们不引 preflight**（理由见 `tailwind.css` 头部：它会洗全站行高），
+   * ⇒ 那条兜底也不存在 ⇒ 深色主题下文字色是 `oklch(0.985 0 0)`，
+   * 一个「几乎白」的句括边框。
+   *
+   * 实测现场（#680，附件卡）：
+   *
+   * | | 边框色 |
+   * |---|---|
+   * | 改前（裸 `border`） | `oklch(0.985 0 0)` ← 文字色 |
+   * | 改后（本规则） | `oklch(1 0 0 / 0.1)` ← `--border` |
+   *
+   * ## 为什么住 `@layer base` 而不是无层
+   *
+   * 同下面 `*` 那条的理由（实测过）：无层的 `*` 会把 utilities 全压死。
+   * 住 base 后的层序：unlayered > utilities > components > base > theme
+   * ⇒ 显式的 `border-border` / `border-destructive` 仍然赢，只是没写颜色的不再落成文字色。
+   *
+   * ## ⚠️ 用 `var(--border)`，**不是** `var(--color-border)`
+   *
+   * `--color-border` 是 `@theme inline` 里的映射，**运行时不产生 CSS 变量**
+   * （`@theme inline` 的语义就是把值内联进 utility 类）。
+   * 写 `var(--color-border)` 会解析失败 ⇒ 静默回落到 `currentColor` ⇒ **看起来像没生效**。
+   * 实测：`getComputedStyle(document.documentElement).getPropertyValue('--color-border')` 返回空串。
+   */
+  * {
+    border-color: var(--border);
+  }
+
+  /**
    * ⭐ 裸表单控件的 UA 默认值归零（2026-11-11，#386 Phase 2 实测加的）。
    *
    * ## 为什么需要 —— 不引 preflight 的直接后果

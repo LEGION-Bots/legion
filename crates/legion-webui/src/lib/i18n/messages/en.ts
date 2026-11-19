@@ -138,6 +138,8 @@ export const en: Messages = {
     imgBroken: "Missing",
     imgFailed: "File is missing or unreadable",
     openFailed: "Can't open this file",
+    /** Label on the attachment card's open button (#680). */
+    openFile: "Open",
     /** Extra hint when a **link** failed and its href was a relative path. */
     linkRelative:
       "(This is a relative path — resolved against legion's launch directory, not the agent's home. Ask the agent to use an absolute path.)",

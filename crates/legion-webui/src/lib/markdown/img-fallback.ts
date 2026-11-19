@@ -117,7 +117,7 @@ export function createBrokenChip(
  *
  * @returns 换成卡片的个数（给测试/断言用）
  */
-export function attachFileCards(root: HTMLElement): number {
+export function attachFileCards(root: HTMLElement, interactive = false): number {
   /**
    * 登记表：**mount 的宿主元素 → 卸载函数**。
    *
@@ -133,7 +133,7 @@ export function attachFileCards(root: HTMLElement): number {
     const name = el.dataset.fileCard || "";
     const href = el.dataset.href || "";
     if (!href && !name) continue;
-    const card = attachmentCard({ name, href, size: "" });
+    const card = attachmentCard({ name, href, size: "", interactive });
     el.replaceWith(card.el);
     mountedCards.set(card.el, card.destroy);
     n++;
