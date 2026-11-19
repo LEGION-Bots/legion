@@ -775,6 +775,184 @@
    * 不留就会看起来被切掉一截。
    */
   padding: var(--sp-2);
+  /*
+   * 骨架高 → 图高的过渡（**只在这一刻有意义**）。
+   *
+   * ⚠️ 高度不是 CSS 给的，是 `mermaid-figure.ts` 用内联 `height` 驱动的：
+   *    先钉在骨架高，下一帧改成真实高，`FADE_MS + 40` 之后清掉内联值。
+   *    平时（图稳定之后）高度由内容决定，这条 transition 不参与。
+   * ⚠️ 时长必须跟 TS 里的 `FADE_MS` 一致。
+   */
+  transition: height 200ms ease-out;
+}
+
+/* ── 加载骨架（`data-state="loading"`） ──
+ *
+ * ⭐ 2026-11-19 加（煊：「加载的时候用骨架占着，然后再淡出到 mermaid」）。
+ *
+ * 状态只有两态，都由 JS 写在 body 上：
+ *   `loading` → 骨架占位；`ready` → 骨架淡出、图淡入。
+ *   失败时 `data-state` **被整个摘掉**（body 切 `hidden`，降级区上场）。
+ */
+.lg-figure-body[data-state="loading"] {
+  /*
+   * ⚠️ 必须**给死高度** —— body 里除了骨架什么都没有，而骨架自己是
+   *    `position: absolute`（不撑父元素），不给高就是 0。
+   *
+   * 300px 的取法：常见 mermaid 图在聊天气泡宽度（~500-720）下 300-500px。
+   * 第一版取的 220 真机看着像**一条宽条**（不像一块画布），所以往上抬。
+   * 仍然**不取 500**（那是上限）：骨架高过图时是“缩回”，缩回看着像抽帧。
+   *
+   * ⚠️ 不管取多少，图都可能比它高或矮 —— 这就是下面那句高度过渡存在的理由。
+   */
+  height: 300px;
+}
+
+.lg-figure-skeleton {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  /* 纯占位，不抢 header 的点击（展开/收起是全卡片的事） */
+  pointer-events: none;
+  /*
+   * 入场 140ms（而不是直接出现）：渲染只要 100-180ms 的时候，
+   * 这一点淡入能让骨架的存在感足够低，不至于像「闪了一下灰」。
+   */
+  animation: lg-figure-skel-in 140ms ease-out both;
+}
+
+.lg-figure-body[data-state="ready"] .lg-figure-skeleton {
+  animation: lg-figure-skel-out 200ms ease-in both;
+}
+
+/*
+ * 空槽 —— 骨架的主体。
+ *
+ * ## 为什么是 `--sunken`（更暗）而不是 `--muted`（更亮）
+ *
+ * 第一版用的 `--muted`，真机截图里**几乎看不出有一块东西**（深色下
+ * `--muted` ≈ #333、`--card` ≈ #242424，只差 15 个灰阶，一整块 220px 的
+ * 区域也没能把“这里在加载”传出去）。
+ *
+ * 换成 `--sunken` 不是“调亮一点”，是换语义：**空槽 = 凹下去 = 等着被填**。
+ * 比“一块更亮的色块”更贴近它实际的意思（这里待会儿会有一张图）。
+ *
+ * ⚠️ `--sunken` 跟 `--card` 只差 20 灰阶（浅色差 15）—— 单独不够划出边界，
+ *    所以加一围**虚线框**（`--border-hi`）。两者合起来才是“看得见但不抢”的槽。
+ *
+ * ## 为什么是虚线（第一、二版都是实线，真机否决）
+ *
+ * 实线在图里读不出“形状”：深色下 `--border-strong`（#2a2a33）压在
+ * `--sunken`（#101015）上，截图里几乎找不到边界 —— 整块看上去是“一块没内容
+ * 的暗区”，不是“待画的画布”。虚线是 UI 里**已经约定俗成**的“占位”语言，
+ * 它自己就在说“这里会填东西”。
+ *
+ * ⚠️⚠️ **不能用 `--border`** —— 那个名字被 `tailwind.css`（shadcn 的
+ *    `oklch(1 0 0 / 0.1)`）占了，而且它在 `app.css` **之后**被 import，
+ *    所以 `var(--border)` 拿到的是那层半透明白，不是 `app.css` 里的 `#232329`。
+ *    （真机实测：`box-shadow` 算出来是 `oklch(1 0 0 / 0.1) 0 0 0 1px inset`，
+ *    在 `--sunken` 上几乎看不见。`--border-hi` 没被占，安全。）
+ */
+.lg-figure-skeleton-face {
+  position: absolute;
+  inset: var(--sp-2);
+  border-radius: var(--radius-sm);
+  background: var(--sunken);
+  /* ⚠️ `box-sizing: border-box` 是全局的（tailwind preflight）——尺寸不会被这圈线推大 */
+  border: 1px dashed var(--border-hi);
+}
+
+/*
+ * 中间那枚图标注图标 —— 复用卡片头的 `ICON_DIAGRAM`：
+ * 同一个语义（这是一张图）不该有两种图形语言。
+ *
+ * ⚠️ 呼吸放在**图标**上，不在整块空槽上：
+ *    槽呼吸会让它一会儿接近 `--card`（看着像“洞补好了”），
+ *    而「正在干活」这个信息本来就应该由图标承担。
+ *
+ * ⚠️ 刻意**不做**「几条灰色横杠」那种骨架：mermaid 图不是文本流，
+ *    横杠会暗示「马上出现的是几行字」。图长什么样我们并不知道。
+ */
+.lg-figure-skeleton-icon {
+  position: relative;
+  color: var(--text-3);
+  animation: lg-figure-skel-breathe 1.6s ease-in-out infinite;
+}
+
+.lg-figure-skeleton-icon svg {
+  display: block;
+  /* 36px 在 700×300 的槽里显得小巧到像个瑕疵，抬到 48px（3rem） */
+  width: 3rem;
+  height: 3rem;
+}
+
+/*
+ * 图淡入 —— 在 `[data-state="ready"]` 那一帧插进 DOM，动画自动播，无需额外类。
+ *
+ * ⚠️ 不动用上面那套 `enter-*`：那四个是**消息进场**的时长语义
+ *    （`appearance/enter.ts`），跟这里的 `FADE_MS` 是两回事，
+ *    复用会让改一处影响两处。
+ */
+.lg-figure-body[data-state="ready"] > svg {
+  animation: lg-figure-fade-in 200ms ease-out both;
+}
+
+@keyframes lg-figure-skel-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes lg-figure-skel-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes lg-figure-skel-breathe {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes lg-figure-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/*
+ * 偏好减少动画：**全关**（不是「快一点」）。
+ *
+ * ⚠️ 关掉之后骨架是「直接消失」而不是慢慢淡 —— 对前庭功能障碍用户，
+ *    「没有动画」比「短一点的动画」更对（同 `.md-body.enter-*` 那条）。
+ */
+@media (prefers-reduced-motion: reduce) {
+  .lg-figure-skeleton,
+  .lg-figure-body[data-state="ready"] .lg-figure-skeleton,
+  .lg-figure-skeleton-icon,
+  .lg-figure-body[data-state="ready"] > svg {
+    animation: none;
+  }
+
+  .lg-figure-body {
+    transition: none;
+  }
 }
 
 /**

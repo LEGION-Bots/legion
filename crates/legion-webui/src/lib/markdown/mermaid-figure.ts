@@ -100,6 +100,21 @@ import { ipc } from "$lib/ipc";
  */
 const FIGURE_HEIGHT = 500;
 
+/**
+ * 骨架 → 图的交叉淡出时长（ms）。
+ *
+ * 判据：**比一次渲染略长一点**。mermaid 渲染实测 100-180ms，首次还要加
+ * 一次动态 import（那个 chunk 是 1MB 级，300-800ms）。200ms 的淡出刚好
+ * 把「骨架消失」和「图浮现」缝成同一个动作；再长就会让「明明画好了还在灰着」
+ * 变得可疑。
+ *
+ * ⚠️ 必须与 `bubble.css` 里这两处**时长一致**：
+ *    · `.lg-figure-body` 的 `transition: height 200ms`
+ *    · `[data-state="ready"] .lg-figure-skeleton` 的 `lg-figure-skel-out`
+ *    （改一处不改另一处 = 骨架先没、图后到位，或者图出来了骨架还在上面盖着）
+ */
+const FADE_MS = 200;
+
 /* ══════════════════════════════════════════════════════════════
    智能 fit：只救「差一点点」的（煊 2026-11-16 定的「C 策略」）
    ══════════════════════════════════════════════════════════════ */
@@ -1767,6 +1782,56 @@ function createFigureCard(
    */
   body.style.maxHeight = `${FIGURE_HEIGHT}px`;
   body.hidden = !state.expanded;
+  /**
+   * 状态标记：`loading` / `ready`。
+   *
+   * ⚠️ 用 `data-state` 而不是几个布尔 class —— 骨架态和图态是**互斥**的，
+   *    一个属性说清「现在处在哪一态」，CSS 也只需要一条
+   *    `[data-state="ready"]` 选择器。失败时**整个摘掉**（那时 body 已经
+   *    `hidden`，换降级区上场，不该还剩一个假装在加载的状态）。
+   */
+  body.setAttribute("data-state", "loading");
+
+  /**
+   * ⭐⭐ 加载骨架（2026-11-19 加，煊要的：
+   * 「加载的时候用骨架占着，然后再淡出到 mermaid」）。
+   *
+   * ## 没有它的时候是什么样
+   *
+   * `renderSvg` 是异步的：动态 `import("mermaid")` + `serialize()` 串行队列
+   * （一屏 5 张图要排队，每张 100-180ms）+ 渲染本身。这段窗口里卡片
+   * **只有一条 header**，于是：
+   *
+   * | 症状 | 根因 |
+   * |---|---|
+   * | 卡片是个空壳，图「啪」地凭空出现 | body 里什么都没有 |
+   * | 下面的内容被推一下 | body 高度从 padding（≈16px）跳到图高（最多 500） |
+   * | 排队靠后的几张像卡死了 | 第 5 张要等 1 秒多，期间毫无反馈 |
+   *
+   * ## 为什么不用 `ui/skeleton` 那个组件
+   *
+   * 它是 Svelte 组件（得 `mount()` 才能进 DOM），而这里整套卡片结构是
+   * **命令式创建**的。判据跟 `attachment.ts` 一样：能命令式就别混两种建法，
+   * 否则销毁/复用要跨两套生命周期（#558 就是漏了的那个后果）。
+   */
+  const skeleton = document.createElement("div");
+  skeleton.className = "lg-figure-skeleton";
+  /** ⚠️ 纯装饰 —— 读屏该念的是 header 上那句图名，不是「骨架」 */
+  skeleton.setAttribute("aria-hidden", "true");
+  /**
+   * 两层：**面**负责呼吸，**图标**负责「这是在画图」。
+   *
+   * ⚠️ 刻意**不做**「几条灰色横杠」那种骨架：mermaid 图不是文本流，
+   *    横杠会暗示「马上出现的是几行字」，而图长什么样我们并不知道。
+   *    不假装知道（「不做假功能」）。
+   */
+  const skeletonFace = document.createElement("span");
+  skeletonFace.className = "lg-figure-skeleton-face";
+  const skeletonIcon = document.createElement("span");
+  skeletonIcon.className = "lg-figure-skeleton-icon";
+  skeletonIcon.innerHTML = ICON_DIAGRAM;
+  skeleton.append(skeletonFace, skeletonIcon);
+  body.append(skeleton);
 
   /* ── 降级区（渲染失败时才填） ── */
   const fallback = document.createElement("div");
@@ -1774,6 +1839,29 @@ function createFigureCard(
   fallback.hidden = true;
 
   fig.append(head, body, fallback);
+
+  /**
+   * 失败收尾 —— 两个失败入口（渲染失败 / 清洗后拿不到 SVG）共用。
+   *
+   * ⚠️ 抽出来不是为了少写几行，是为了**不漏收尾**：骨架、`data-state`、
+   *    内联 height 三样东西，两份复制版迟早会有一份漏掉，症状是
+   *    「降级卡片上方永远留着一块在呼吸的灰面」。
+   */
+  const revealFailure = (tagText: string, detail?: MermaidErrorDetail) => {
+    state.failed = true;
+    body.hidden = true;
+    body.removeAttribute("data-state");
+    body.style.removeProperty("height");
+    skeleton.remove();
+    fallback.hidden = false;
+    fallback.textContent = state.src;
+    const tag = document.createElement("span");
+    tag.className = "lg-figure-fallback-tag";
+    tag.textContent = tagText;
+    fallback.prepend(tag);
+    if (detail) fallback.append(buildErrorDetail(detail, labels));
+    fullBtn.hidden = true;
+  };
 
   /* ── 渲染 ── */
   /**
@@ -1860,14 +1948,6 @@ function createFigureCard(
        * ⇒ 现在把三类原因分开显示（加载失败 / 加载超时 / 渲染失败）。
        *    代价是两句 i18n 文案，收益是**用户截一张图就能定位**。
        */
-      state.failed = true;
-      body.hidden = true;
-      fallback.hidden = false;
-      fallback.textContent = state.src;
-      const tag = document.createElement("span");
-      tag.className = "lg-figure-fallback-tag";
-      tag.textContent = labels.failTags[out.fail];
-      fallback.prepend(tag);
       /**
        * ⭐ #548：把**具体原因**也带上（行号 + 引擎给的归因）。
        *
@@ -1877,8 +1957,7 @@ function createFigureCard(
        *
        * ⇒ agent 自己看到「第 3 行」就能改，不需要我们预判每个语法坑。
        */
-      if (out.detail) fallback.append(buildErrorDetail(out.detail, labels));
-      fullBtn.hidden = true;
+      revealFailure(labels.failTags[out.fail], out.detail);
       return;
     }
     state.svg = out.svg;
@@ -1888,20 +1967,64 @@ function createFigureCard(
        * 清洗后找不到 `<svg>` ⇒ 跟渲染失败同样处理。
        * ⚠️ 不能留个空白 — 那正是这次事故最难查的形态。
        */
-      state.failed = true;
-      body.hidden = true;
-      fallback.hidden = false;
-      fallback.textContent = state.src;
-      const tag = document.createElement("span");
-      tag.className = "lg-figure-fallback-tag";
       // ⚠️ 用 `renderFailed` 那一条（清洗失败本质上就是拿不到可用的图）
-      tag.textContent = labels.failTags.renderFailed;
-      fallback.prepend(tag);
-      fullBtn.hidden = true;
+      revealFailure(labels.failTags.renderFailed);
       return;
     }
+    /**
+     * ⭐⭐ 交叉淡出：骨架淡出、图淡入，**同时** body 高度从骨架高过渡到真实高。
+     *
+     * ## 顺序是有讲究的
+     *
+     * ① 先量 `from`（骨架态的实测高）—— `append` 之后就量不到了
+     * ② `append(node)` 让 SVG 进文档；它的淡入由 CSS 的 `lg-figure-fade-in`
+     *    在插入那一刻自动播，**不需要 JS 加类**
+     * ③ 量 `target` = `min(scrollHeight, FIGURE_HEIGHT)`。
+     *    ⚠️ 用 `scrollHeight` 而不是 `getBoundingClientRect().height`：
+     *    前者对 `overflow: hidden` + `max-height` 的容器返回**内容完整高度**
+     *    （含被裁掉的部分），后者返回的是**当前被钳住的高度**。
+     * ④ 先把 height 钉在 `from`（不钉的话 append 那一帧就跳了），
+     *    下一帧才改成 `target` —— 同一帧里连续赋值浏览器不会做过渡，
+     *    中间必须隔一帧（所以是 `requestAnimationFrame`，不是直接写）。
+     *
+     * ## ⚠️ 为什么 `from <= 0` 就不做过渡
+     *
+     * 那一刻 `body` 可能还 `hidden`（或整张卡片已经被 `{@html}` 冲掉），
+     * `getBoundingClientRect()` 拿到 0。从 0 过渡到 `target` 会人为制造
+     * 一次「从无到有」的长高，不如直接把高度交给内容决定。
+     */
+    const from = body.getBoundingClientRect().height;
     body.append(node);
-    updateClipped();
+    const target = Math.min(body.scrollHeight, FIGURE_HEIGHT);
+    if (from > 0) {
+      body.style.height = `${from}px`;
+      body.setAttribute("data-state", "ready");
+      requestAnimationFrame(() => {
+        body.style.height = `${target}px`;
+      });
+    } else {
+      body.setAttribute("data-state", "ready");
+    }
+    /**
+     * 过渡收尾：清掉内联 height + 拆掉骨架 + 重算裁切。
+     *
+     * ⚠️ **必须清掉内联 height** —— 窗口变窄时 SVG 按 `viewBox` 重算尺寸，
+     *    固定高度会留一片白（或被多裁一截）。清掉之后交回 CSS 自适应，
+     *    跟没有骨架时完全一样。
+     *
+     * ⚠️ 用 `setTimeout` 而不是 `transitionend`：过渡可能被「用户点收起」
+     *    「`{@html}` 把卡片冲掉」「窗口失焦」打断，那时事件永远不来，
+     *    骨架就永久盖在图上。
+     *
+     * ⚠️ `updateClipped()` 从原来的「append 后立即调」挪到这里：
+     *    它内部会量 `clientHeight` 做 smart-fit 判断，而高度还在 220px 的
+     *    那一帧量出来的是**假的可用高**（会把本来装得下的图 contain 掉）。
+     */
+    window.setTimeout(() => {
+      body.style.removeProperty("height");
+      skeleton.remove();
+      updateClipped();
+    }, FADE_MS + 40);
     onRendered();
   };
 
