@@ -255,6 +255,35 @@
 
   ⚠️ 菜单用官方 `DropdownMenu`：它自带 `max-h` + 滚动 + portal
      （自己搓的那个没有，清单长的时候会突破天际 —— 2026-11-17 的教训）。
+
+  ## ⚠️⚠️ 为什么两个触发按钮要显式写 `font-normal text-[var(--text-2)]`（2026-11-19）
+
+  煊 反馈「浅色模式下字体和颜色太粗太深」。实测（627）是两个上游默认值叠在一起：
+
+  | 来源 | 值 | 为什么输不掉 |
+  |---|---|---|
+  | `Button` 的 `base` | `text-sm font-medium`（**500**） | 写死的，`ghost` variant 只动 hover/底色 |
+  | `ghost` variant | **不设** `color` | ⇒ 继承 `body { color: var(--text-1) }` |
+
+  ⇒ 结果：**触发按钮的字色跟正文完全一样**（浅色 17.13:1，整套灰阶里最黑那档），
+     字重又是 500 —— 在一个以 placeholder（2.24:1 / 400）为主的输入框里，
+     它俩是**仅有的两处最黑最粗的文字**，所以「抢眼」。
+
+  ⚠️ 同排的 `+` / `↑` 看不出这个问题，因为它们是 `size="icon-sm"` 纯图标，
+     500 字重对 lucide 图标不生效。**只有文字按钮会把 shadcn 这个 base 的雷显出来。**
+
+  ## 为什么是 400 + `--text-2`（B 方案），没动字号
+
+  对比了 workbuddy 的选择器（煊给的参考图）：它的字**比我们还黑**（笔画核心纯黑 #000），
+  不抢眼靠的是**字号退一档**（字号/placeholder = 0.72，我们是 1.00）。
+  但改字号会把这两个胶囊的高度节奏跟 `+`/`↑` 弄错开，所以先只动字重和颜色。
+
+  实测对比度（两种主题都远高于 WCAG AA 的 4.5:1）：
+
+  | | 改前 | 改后 |
+  |---|---|---|
+  | 浅色 | 17.13:1 | **8.31:1** |
+  | 深色 | 14.76:1 | **7.53:1** |
 -->
 <div class="mp" data-testid="model-picker">
   <DropdownMenu.Root>
@@ -263,7 +292,7 @@
         <InputGroup.Button
           {...props}
           size="sm"
-          class="max-w-56 min-w-0"
+          class="max-w-56 min-w-0 font-normal text-[var(--text-2)]"
           aria-label={t().models.model}
           data-testid="model-trigger"
           disabled={!agent}
@@ -375,7 +404,7 @@
         <InputGroup.Button
           {...props}
           size="sm"
-          class="max-w-56 min-w-0"
+          class="max-w-56 min-w-0 font-normal text-[var(--text-2)]"
           aria-label={t().models.effort}
           data-testid="effort-trigger"
           disabled={!agent}
@@ -466,10 +495,17 @@
        我第一版写了 `border-radius: 9999px`，既没生效、方向也错了。
   */
 
-  /* 「思考强度」那个前缀 —— 比取值弱一档，官方示例也是这个层级关系 */
+  /*
+    「思考强度」那个前缀 —— 比取值弱一档，官方示例也是这个层级关系
+
+    ⚠️ 2026-11-19：从 `--text-4`（3.25:1）提到 `--text-3`（5.01:1）。
+       因为取值那边从 `--text-1` 降到了 `--text-2`（煊 2026-11-19 拍板 B 方案），
+       前缀还停在 `--text-4` 会把层级拉开 **两档**（8a8a94 → 4a4a55），看着像两个不相干的控件。
+       现在 前缀 text-3 / 取值 text-2，**差一档** —— 那才是「同一个控件的标签 + 值」。
+  */
   .mp-kicker {
     flex: 0 0 auto;
-    color: var(--text-4);
+    color: var(--text-3);
   }
 
   .mp-name {
