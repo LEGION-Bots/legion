@@ -36,6 +36,21 @@
   import { cn } from "$lib/utils.js";
   import { getTopupStore } from "$lib/account/topup-store.svelte";
   import { getAccountStore } from "$lib/account/store.svelte";
+  /**
+   * ✓ #683：`✕` / `✓` 两个字符图标换成 lucide。
+   *
+   * ## 为什么这个界面尤其该换
+   *
+   * 这两个字符在**花钱界面**上：
+   *  · `✕` 是下单失败的错误图标 —— 在 `text-destructive` 里，字符本身着色跟着走，
+   *    但读屏器念「乘号」，在「下单失败」的语境里完全听不出是错误
+   *  · `✓` 是付款成功的大圆圈图标（`size-11`）—— **字号被拉到 `text-xl`**，
+   *    emoji 字形在不同系统上胖矮不一，这个尺寸下尤其明显
+   *
+   * 判据同 `check-icons.mjs` 头部三宗罪：跳色 / 尺寸对不齐 / 读屏器念错。
+   */
+  import XIcon from "@lucide/svelte/icons/x";
+  import CheckIcon from "@lucide/svelte/icons/check";
   import {
     formatCredits,
     payErrorAction,
@@ -281,7 +296,7 @@
             class="border-destructive/30 bg-destructive/8 flex items-start gap-2 rounded-lg border px-3 py-2.5"
             data-testid="topup-create-error"
           >
-            <span class="text-destructive shrink-0 text-xs leading-relaxed">✕</span>
+            <XIcon class="text-destructive mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
             <div class="min-w-0 flex-1">
               <p class="text-sm">{t().topup.createFailed}</p>
               <!-- ⚠️ 「钱没有被扣」必须有 —— 花钱的界面报错，用户第一反应是「是不是已经扣了」 -->
@@ -538,8 +553,8 @@
           class="flex flex-col items-center gap-2 py-4 text-center"
           data-testid="topup-result-paid"
         >
-          <div class="bg-primary/12 text-primary grid size-11 place-items-center rounded-full text-xl">
-            ✓
+          <div class="bg-primary/12 text-primary grid size-11 place-items-center rounded-full">
+            <CheckIcon class="size-5" aria-hidden="true" />
           </div>
           <p class="text-base font-semibold">{t().topup.paidTitle}</p>
           <p class="text-muted-foreground max-w-[420px] text-xs leading-relaxed">

@@ -64,7 +64,7 @@
  * 用法：`npm run check:tokens`
  */
 
-import { readFileSync, readdirSync, statSync, writeFileSync, existsSync } from "node:fs";
+import { readFileSync, readdirSync, statSync, writeFileSync, existsSync, rmSync } from "node:fs";
 import { join, relative } from "node:path";
 // ⚠️ Windows: `new URL(...).pathname` 给出 `/C:/...`（带前导斜杠），
 //    拼上 join 就变 `C:\C:\...` ⇒ 这两个闸门在 Windows 上从来没真跑过。
@@ -453,6 +453,41 @@ if (colorProblems.length > 0) {
 const countTotal = (obj) => Object.values(obj).reduce((a, b) => a + b, 0);
 
 /**
+ * ⭐ **基线涨了之后的规矩**（#683）—— 三条基线制闸门共用。
+ *
+ * ## 为什么需要它
+ *
+ * #591 之前，`icons-baseline.json` 的 `_note` 只写了「**只能降**」，
+ * 没写「**实际涨了怎么办**」。于是：
+ *
+ *   2026-11-14 t1 修 bug 顺手加了个 `⚠️`（闸门只报告不拦）
+ *   2026-11-10 阿呆建视图顺手加了第 6 个 `<button>`
+ *   → 基线「只能降不能涨」→ **红灯从那天起就没灭过**
+ *
+ * 三天内债从 7 处长到 11 处（#591）。
+ *
+ * ## 判据
+ *
+ * **闸门的价值不在「能拦住」，在「被当真」。一条常亮的红灯等于没有闸门。**
+ *
+ * 而且危害不只是「没拦住新增」—— 是会让人**学会无视这段输出**，
+ * 于是真正的新增债混在旧噪音里看不出来。那正是这套闸门存在的理由。
+ */
+const BASELINE_POLICY = `
+涨了怎么办（按优先级）：
+
+  ① **能在同一个 PR 里修掉的 ⇒ 当场修，不许刷基线。**
+
+  ② **修不了 / 会改外观的 ⇒ 显式刷基线**，并在 commit message 里写明：
+     新增 N 处、理由 Y、留谁来还、跟哪个 issue。
+     刷基线的 PR 正文必须列清楚「欠的是什么、为什么这次不修」。
+
+  ③ ⛔ **为了让闸门绿而手工改小数字** —— 那是把仪表盘砸了。
+     数字只能通过「真把债还了」或「② 显式刷」来变。
+
+刷基线：npm run token:baseline  /  npm run icons:baseline`;
+
+/**
  * 跑一条基线制闸门。
  *
  * @returns {{ failed: boolean, improved: string[] }}
@@ -476,10 +511,39 @@ function checkBaseline({ label, baselinePath, counts, details, unit, renderDetai
   const regressions = [];
   const improved = [];
 
-  for (const [file, n] of Object.entries(counts)) {
+  /**
+   * ⚠️ **遍历两边，不是只遍历 `counts`**（#683）。
+   *
+   * ## 原来的写法漏了一半事实
+   *
+   * 旧的循环是 `for (const [file, n] of Object.entries(counts))` ——
+   * 只走「**当前扫到**的文件」。于是：
+   *
+   * | 情况 | 旧行为 | 应该是 |
+   * |---|---|---|
+   * | 基线 6 / 现在 3 | ✅ 报 improved | 同 |
+   * | 基线 6 / 现在 **0（文件里一个都没了）** | ❌ **完全静默** | 报 improved |
+   * | 基线 6 / 现在 **文件都删了** | ❌ **完全静默** | 报 improved |
+   *
+   * 后者不是罕见情况 —— #683 实测：
+   * `PartnersSection` / `HotkeyPanel` / `SettingsPanel` / `App.svelte`
+   * 那批文件早被兄弟迁到 shadcn 基元了（裸元素归零），
+   * 而闸门**三年没告诉过任何人「你可以刷基线了」**。
+   *
+   * ## ⚠️ 但这里有一个更要命的对称面
+   *
+   * 「文件整个消失」和「**扫描器坏了 / 文件被 walk 漏掉**」在输出上
+   * **完全无法区分**。两种都是「静默变绿」。
+   *
+   * ⇒ 所以 improved 里要带上 `gone: true` 标记，让刷基线的人看得见
+   *   「这条不是债降了，是这个文件不再产出计数了」—— 能多看一眼。
+   */
+  const files = new Set([...Object.keys(baseline), ...Object.keys(counts)]);
+  for (const file of files) {
+    const n = counts[file] ?? 0;
     const base = baseline[file] ?? 0;
     if (n > base) regressions.push({ file, got: n, base, over: n - base });
-    else if (n < base) improved.push({ file, got: n, base });
+    else if (n < base) improved.push({ file, got: n, base, gone: counts[file] === undefined });
   }
 
   if (regressions.length > 0) {
@@ -492,6 +556,7 @@ function checkBaseline({ label, baselinePath, counts, details, unit, renderDetai
       for (const d of ds) console.error(renderDetail(d));
     }
     console.error(`\n${help.text}\n`);
+    console.error(BASELINE_POLICY);
     return { failed: true, improved };
   }
 
@@ -504,8 +569,54 @@ function reportImproved(label, improved) {
   if (improved.length === 0) return;
   console.log(`\n💡 ${improved.length} 个文件的${label}欠债少了 —— 可以更新基线：`);
   const sorted = [...improved].sort((a, b) => b.base - b.got - (a.base - a.got));
-  for (const i of sorted) console.log(`   ${i.file}: ${i.base} → ${i.got}`);
+  for (const i of sorted) {
+    /**
+     * ⚠️ `gone` 的意思是「**这个文件不再产出计数了**」，不是「一个个修完了」。
+     *
+     * 两者对刷基线的人含义完全不同：
+     *  · 逐处修完 ⇒ 真的可以刷，放心刷
+     *  · 整个文件消失 ⇒ **先确认它是被我迁走了还是扫描器漏了它**
+     *
+     * 这个标记就是防止「静默变绿」的最后一道人眼。
+     */
+    console.log(`   ${i.file}: ${i.base} → ${i.got}${i.gone ? "（整个文件无计数 —— 确认是重构掉的还是扫描器漏了）" : ""}`);
+  }
   console.log(`   npm run token:baseline`);
+}
+
+/**
+ * ⭐ `--baseline`：把**当前扫描结果**直接写盘，不比对、不报错。
+ *
+ * ## 为什么改在这里（#683）
+ *
+ * 原来 `package.json` 里写的是：
+ *
+ *     "token:baseline": "rm -f scripts/*-baseline.json && node scripts/check-tokens.mjs"
+ *
+ * **`rm` 是 sh 的命令，Windows 的 npm 跑的是 cmd ⇒ 直接报
+ * `'rm' is not recognized as an internal or external command`。**
+ *
+ * 后果不是「少个便利脚本」—— 是**刷基线这条路在 Windows 上根本走不通**。
+ * #591 那三天债从 7 处长到 11 处，除了「没定规矩」，还有这一条：
+ * 定了规矩也执行不了。
+ *
+ * ⇒ 删文件不靠 shell，交给 node 自己（`rmSync`）。跨平台，且跟
+ * `check-icons.mjs --baseline` 同一种用法 —— 两个脚本一套心智。
+ */
+if (process.argv.includes("--baseline")) {
+  for (const p of [SPACING_BASELINE, RADIUS_BASELINE, BARE_BASELINE]) rmSync(p, { force: true });
+  const s = Object.values(spacingCounts).reduce((a, b) => a + b, 0);
+  const r = Object.values(radiusCounts).reduce((a, b) => a + b, 0);
+  const b = Object.values(bareCounts).reduce((a, b) => a + b, 0);
+  writeFileSync(SPACING_BASELINE, JSON.stringify(Object.fromEntries(Object.entries(spacingCounts).sort()), null, 2) + "\n");
+  writeFileSync(RADIUS_BASELINE, JSON.stringify(Object.fromEntries(Object.entries(radiusCounts).sort()), null, 2) + "\n");
+  writeFileSync(BARE_BASELINE, JSON.stringify(Object.fromEntries(Object.entries(bareCounts).sort()), null, 2) + "\n");
+  console.log(`✅ 基线已重刷：间距 ${s} 处 / 圆角 ${r} 处 / 裸元素 ${b} 个`);
+  console.log(`   ${relative(ROOT, SPACING_BASELINE)}`);
+  console.log(`   ${relative(ROOT, RADIUS_BASELINE)}`);
+  console.log(`   ${relative(ROOT, BARE_BASELINE)}`);
+  console.log(`\n⚠️ 刷基线是**第 ② 种情形**（真修不了 / 会改外观）—— commit message 里必须写明理由。`);
+  process.exit(0);
 }
 
 // ② 间距
@@ -519,9 +630,14 @@ const spacingResult = checkBaseline({
   guide: "新代码必须走 `var(--sp-N)`",
   help: {
     short: "新代码必须走 var(--sp-N)。",
-    text: `阶梯：--sp-1(4) --sp-2(8) --sp-3(12) --sp-4(16) --sp-5(24) --sp-6(32)
+    text: `阶梯：--sp-hair(2) --sp-1(4) --sp-2(8) --sp-3(12) --sp-4(16) --sp-5(24) --sp-6(32)
 允许不 token 的：0 / auto / inherit
 确有必要（如某个第三方组件迁就原尺寸）：加注释 /* spacing-exempt: 理由 */
+
+--sp-hair 是什么（#683）：阶梯下面的一块阶石，**只解决「字形微调」**。
+  错误条里标题跟正文的缝、分组头对列表的横向内缩 —— 这类拉到 --sp-1 会翻倍。
+  它**不是**新阶梯，不要再加 1px / 3px。真需要 1px 的地方（如 chip 内边距）
+  那是字形驱动，用 spacing-exempt。
 
 为什么：328 处间距用了 12 种值 = 有词汇没语法，换设计风格时得逐处改。
       规矩不拦住「新增」，欠债就会一直涨，「最后统一整一遍」的那个「最后」永远在远处。`,
@@ -559,13 +675,28 @@ const bareResult = checkBaseline({
   details: bareDetails,
   unit: "个",
   renderDetail: (d) => `      L${d.line}  <${d.tag}>${d.text.slice(0, 80)}`,
-  guide: "新代码必须用 `src/lib/ui/` 下的基元",
+  guide: "新代码必须用基元 —— `src/lib/components/ui/`（shadcn）或 `src/lib/ui/`（行为层）",
   help: {
-    short: "新代码必须用 src/lib/ui/ 下的基元。",
-    text: `豁免：src/lib/ui/** （基元自己就得用裸元素）
+    short: "新代码必须用基元。",
+    /**
+     * ⚠️ 2026-11-19（#683）修了一处**指错路**：
+     *
+     * 原文案只写了 `src/lib/ui/`，但那个目录里**一个 .svelte 基元都没有**
+     * （只有 `clipboard.ts` / `modal-trap.ts` / `lightbox.ts` 这些行为层）。
+     *
+     * 而 shadcn 的基元在 `src/lib/components/ui/`（`button` / `dialog` / `input` …），
+     * 两者**都**在 `UI_PRIMITIVES` 豁免区（见该常量注释）。
+     *
+     * 后果：谁照旧文案去 `src/lib/ui/` 找 `<Button>` 都找不到 —— 然后继续手搓。
+     * **一条错的指路比 11 处债更贵**：债是「该修没修」，指错路是「想修也修不了」。
+     */
+    text: `基元在哪：
+  src/lib/components/ui/  ← shadcn 生成的（button / dialog / input / select …）⬅ 大概率你要找的
+  src/lib/ui/             ← 我们自己的行为层（只有 .ts，没有 .svelte）
 
-⚠️ 现在基元层还没建（Phase 2）—— 所以这条闸门现在只拦「新增」。
-   Phase 2 基元就位后，新增裸元素才算真违规；在那之前请先报一声。
+两者都在裸元素闸门的豁免区（基元自己就得用裸元素）。
+
+确有必要写裸元素（如迁移前的旧样式体系）：把基线显式刷上去并写明理由，别默默手搓。
 
 为什么：#383 P8「先上闸门，后上基元」—— 基元写完没人用 100% 会发生
       （AI 不知道它存在，或觉得手搓快）。`,
