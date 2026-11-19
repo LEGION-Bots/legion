@@ -67,7 +67,7 @@
 use std::sync::Arc;
 
 use anyhow::Result;
-use ides_core::gnm::{Canon, Chat, RedbStore};
+use ides_core::gnm::{Canon, Chat, MemoryQuery, RedbStore};
 use ides_core::{GnmMemory, Memory};
 use legion_core::domain::agent::{AgentIdentity, AgentSpec};
 use legion_core::sensing::{
@@ -338,6 +338,56 @@ async fn main() -> Result<()> {
         Size::of(&perception).chars
     );
     print_table(&rows, history_tokens);
+
+    // ── ⑤ 决策点：经历 20 条 → 5 条 ──
+    println!("\n=== 决策点 0：raw 窗口（历史层）=== ");
+    // ⚠️ 这一节是后补的：raw_based 阶梯式必须先知道 **raw 到底还剩多少**。
+    //    raw 是 TTL 表（已提炼后 8 小时过期）⇒ 「最近 20 条」实际拿到的
+    //    可能远少于 20 条，也可能跨代好几天的空档。
+    let all_raw = store.recent_raw(usize::MAX / 2)?;
+    let raw_sizes: Vec<usize> = all_raw
+        .iter()
+        .map(|t| t.messages.iter().map(|m| m.content.chars().count()).sum())
+        .collect();
+    let raw_tok: f64 = all_raw
+        .iter()
+        .flat_map(|t| t.messages.iter())
+        .map(|m| Size::of(&m.content).tokens())
+        .sum::<f64>()
+        // ⚠️ 空集求和是 `-0.0`，`{:.0}` 会印成「-0 tok」—— 看着像 bug。
+        //    `max(0.0)` 把 -0.0 归一成 +0.0（IEEE 754：-0.0 < +0.0 为 false，
+        //    但 max 在两个相等时返回后者，所以这里确实拿回 +0.0）。
+        .max(0.0);
+    println!(
+        "  库里**未过期**的 raw: {} 条（已提炼的只有 8h 寿命）",
+        all_raw.len()
+    );
+    println!("  它们一共 {raw_tok:.0} tok  ← 这就是「历史层」的真实体量");
+    if !raw_sizes.is_empty() {
+        println!(
+            "  单条 raw 字符数: 最小 {} / 均 {:.0} / 最大 {}",
+            raw_sizes.iter().min().unwrap_or(&0),
+            raw_sizes.iter().sum::<usize>() as f64 / raw_sizes.len() as f64,
+            raw_sizes.iter().max().unwrap_or(&0)
+        );
+    }
+    let last20: f64 = {
+        let start = all_raw.len().saturating_sub(20);
+        all_raw[start..]
+            .iter()
+            .flat_map(|t| t.messages.iter())
+            .map(|m| Size::of(&m.content).tokens())
+            .sum::<f64>()
+            .max(0.0)
+    };
+    println!("  最近 20 条 raw（若够数）≈ {last20:.0} tok");
+    if all_raw.len() < 20 {
+        println!(
+            "  ⚠️ 实际只有 {} 条 < RECENT_RAW_N=20 —— **窗口根本没满**，\n     \
+             这种情况下「阶梯式」和「滑动窗口」行为一样（1 条就满，每轮都滑）",
+            all_raw.len()
+        );
+    }
 
     // ── ⑤ 决策点：经历 20 条 → 5 条 ──
     println!("\n=== 决策点 1：经历 20 条 → 5 条 ===");
