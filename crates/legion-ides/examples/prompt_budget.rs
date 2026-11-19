@@ -303,7 +303,17 @@ async fn main() -> Result<()> {
     }
 
     // ── ④ 逐块 ──
-    let whole = format!("{l0}{memory_block}\n<perception>\n{perception}\n</perception>\n");
+    // ⚠️⚠️ **2026-11-19 改**：ides-core#63 把 L2（经历）/ L3（感知）**挪出了 system**。
+    //
+    //   system 现在 = `l0 + SELF`（L1）；L2/L3 进了 tail。
+    //
+    //   所以 `whole` 不能再把 perception 拼进去 —— 那量的是**改之前的结构**，
+    //   拿去喂 API 会对不上实际发出去的报文。
+    //   两个都要落盘，因为它们是**两个不同的位置**、两个不同的 prefix。
+    let system_after = format!("{l0}{self_md}");
+    let tail_after = format!("{experience_block}\n<perception>\n{perception}\n</perception>\n");
+    // 兼容旧行为：把两者拼起来（想量「全部加起来多大」时用）
+    let whole = format!("{system_after}{tail_after}");
 
     let rows = vec![
         Row {

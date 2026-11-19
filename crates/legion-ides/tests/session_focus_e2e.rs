@@ -157,11 +157,24 @@ fn unknown_must_not_becomes_elsewhere() {
     );
 }
 
-/// 端到端：**agent 收到的 system prompt 会随焦点变化**。
+/// 端到端：**agent 收到的对话内容会随焦点变化**。
+///
+/// ⚠️ 2026-11-19（ides-core#63 / legion#691）：感知块从 system 搬进了 **tail**，
+/// 所以看 `system_prompt()` 会**整个看不到它**（session_focus 就在感知块里）。
+/// 判据改成看 `for_request()` 渲染出的完整对话。
 #[tokio::test]
 async fn prompt_changes_with_focus() {
     use ides_core::ctx::TurnCtx;
     use ides_core::Hook;
+
+    // ⭐ 取渲染后的完整对话（system + tail），不是 `system_prompt()`
+    fn rendered(ctx: &TurnCtx) -> String {
+        ctx.for_request()
+            .iter()
+            .map(|m| m.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
 
     let src = Arc::new(MemoryActiveAgent::new());
     let sensors: Vec<Arc<dyn Sensor>> = vec![
@@ -176,7 +189,7 @@ async fn prompt_changes_with_focus() {
     src.set(Some("t1"));
     let mut ctx = TurnCtx::new(1, "q", "BASE");
     hook.apply(&mut ctx).await.unwrap();
-    let mine = ctx.system_prompt().to_string();
+    let mine = rendered(&ctx);
     assert!(
         !mine.contains("session_focus"),
         "用户就在这个会话时不该多嘴：\n{mine}"
@@ -186,7 +199,7 @@ async fn prompt_changes_with_focus() {
     src.set(Some("t2"));
     let mut ctx = TurnCtx::new(2, "q", "BASE");
     hook.apply(&mut ctx).await.unwrap();
-    let elsewhere = ctx.system_prompt().to_string();
+    let elsewhere = rendered(&ctx);
     assert!(
         elsewhere.contains("session_focus"),
         "用户切走之后必须告诉它：\n{elsewhere}"

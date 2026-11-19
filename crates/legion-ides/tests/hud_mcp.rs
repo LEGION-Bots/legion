@@ -54,7 +54,17 @@ impl McpInventorySource for FixedInventory {
     }
 }
 
-/// 造一个 agent，把它 TurnStart 的 hook 全跑一遍，返回最终的 system prompt。
+/// 造一个 agent，把它 TurnStart 的 hook 全跑一遍，返回**渲染后的完整对话文本**。
+///
+/// ## ⚠️ 为什么不是 `ctx.system_prompt()`（ides-core#63 / 2026-11-19）
+///
+/// 改之前 mcp/等级这些行在 **system prompt** 里，看 `system_prompt()` 就够了。
+///
+/// 现在 `SensingHook` 走 `push_tail`，感知块（含 `mcp manager:` 那行）
+/// **搬到了 tail** —— 它由 `for_request()` 在发请求时拼进去。
+///
+/// ⇒ 盯 `system_prompt()` 会**漏掉整条 tail**，看到的永远是没有感知的视图。
+/// 「agent 看得到吗」这个问题的答案在 `for_request()`，不在 `system_prompt()`。
 async fn system_prompt_with(inventory: Option<Arc<dyn McpInventorySource>>) -> String {
     let memory = open_memory_in_ram(fake_llm());
     let assembled = agent_for_test(fake_llm(), "BASE", memory, tmp_ws())
@@ -78,7 +88,12 @@ async fn system_prompt_with(inventory: Option<Arc<dyn McpInventorySource>>) -> S
         .at(Stage::TurnStart, &mut ctx)
         .await
         .expect("TurnStart hook 不该失败");
-    ctx.system_prompt().to_string()
+    // ⭐ system + tail 全拼起来（理由见函数文档）
+    ctx.for_request()
+        .iter()
+        .map(|m| m.content.as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// ⭐⭐ **主验收**：给了 mcp_inventory ⇒ `mcp manager:` 那行真的进 system prompt。
