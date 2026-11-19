@@ -21,6 +21,8 @@
     "icons:baseline": "node scripts/check-icons.mjs --baseline",
     "dev": "node scripts/sync-pdfjs-assets.mjs && vite",
     "build": "node scripts/sync-pdfjs-assets.mjs && vite build",
+    "app-icon:build": "node scripts/build-app-icon.mjs",
+    "app-icon:check": "node scripts/build-app-icon.mjs --check",
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest",
