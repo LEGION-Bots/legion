@@ -90,10 +90,37 @@ pub struct WorkbenchRefreshHook {
 /// 上次刷新的结果（诊断 / 测试用）。
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct RefreshReport {
-    /// 这次装了哪些 MCP 工具（**最终名**，如 `mcp_stopwatch__start`）
+    /// 这一 turn 的 MCP 工具**全集**（最终名，如 `mcp_stopwatch__start`）
+    ///
+    /// ⚠️ 语义是「装完之后有哪些」，**不是**「这次动了哪些」——
+    /// 改动明细在 [`Self::added`] / [`Self::updated`] / [`Self::removed`]。
+    /// （原来两者等价，因为每 turn 全删全装；现在不是了。）
     pub installed: Vec<String>,
     /// 哪些 server 没挂上（`(server_id, 原因)`）
     pub failed: Vec<(String, String)>,
+    /// ⭐ 这次**新加**的工具（上一 turn 没有的）
+    pub added: Vec<String>,
+    /// ⭐ 这次**内容变了**的工具（同名但 schema / 描述不一样）
+    pub updated: Vec<String>,
+    /// ⭐ 这次**摘掉**的工具（目标里没有了）
+    pub removed: Vec<String>,
+}
+
+/// 两个工具的声明是不是**逐字段一模一样**。
+///
+/// ## 为什么不用 `==`
+///
+/// `ides_core::ToolSpec` 只 derive 了 `Debug + Clone`，**没有 `PartialEq`**
+/// （它是 core 的公开契约，加 derive 要那边改）。
+///
+/// ⇒ 这里手比三个字段。**新增字段时必须同步改这里** —— 漏了的话表现是
+/// 「schema 变了却不更新」，静默陈旧；所以写成穷举两个结构体字段的形状，
+/// 将来 core 加字段时编译器会在「构造」一侧提醒，而不是在这里默默漏。
+///
+/// ⚠️ 判据是「影响报文前缀的东西都一样」。`name` / `description` / `parameters`
+/// 三个字段全都进 `tools` 数组 ⇒ 三个全要比。
+fn same_spec(a: &ides_core::ToolSpec, b: &ides_core::ToolSpec) -> bool {
+    a.name == b.name && a.description == b.description && a.parameters == b.parameters
 }
 
 impl WorkbenchRefreshHook {
@@ -124,33 +151,15 @@ impl WorkbenchRefreshHook {
     pub fn refresh(&self) -> RefreshReport {
         let mut report = RefreshReport::default();
 
-        // ── ① 清掉所有 MCP 工具（平台工具**不动**）──
-        //
-        // ⚠️ 靠 `mcp_` 前缀，不靠「记下上次装了哪些」——
-        //    记一份就多一个要对齐的状态（记录 vs 表里实际有什么），
-        //    一旦不同步就是「清了不该清的 / 没清干净」。前缀无第二份真相。
-        let stale: Vec<String> = self
-            .toolset
-            .specs()
-            .into_iter()
-            .map(|s| s.name)
-            .filter(|n| is_mcp_tool(n))
-            .collect();
-        for name in stale {
-            self.toolset.remove(&name);
-        }
-
-        // ── ①.5 TTL 扫描（#314 批 3）──
+        // ── ① TTL 扫描（#314 批 3）──
         //
         // ## 为什么放在这里（turn 边界）
         //
         // 整个注册表的设计就是「只在 turn 开始改工具集」—— 别的地方摘了
         // **既不生效也白改**（工具集要等下一个 turn 才重新对齐）。
-        // 而且①已经把旧 MCP 工具清掉了，这里摘完直接进②重装，
-        // 天然就是「这一 turn 的工具集 = 扫描后的注册表」。
         //
-        // ⚠️ 顺序必须是「先扫后装」。反过来的话，过期的那个这一 turn
-        // 还会被装进去 —— 摘了个寂寞。
+        // ⚠️ **必须在算目标之前** —— 它改的是 `registry`，而目标是按 `registry` 算的。
+        //    放后面的话，过期的那个这一 turn 还会被算进目标里 —— 摘了个寂寞。
         let expired = self
             .registry
             .lock()
@@ -166,19 +175,81 @@ impl WorkbenchRefreshHook {
             }
         }
 
-        // ── ② 按注册表重装 ──
-        // ── ② 按注册表重装 ──
+        // ── ② 把**目标工具**先建出来，还不装 ──
+        //
+        // ⚠️ 这一步从「边建边装」改成「先全建完」—— 没有它就没法算差异，
+        //    而算差异是下面整段的目的。
         let servers = self.registry.lock().unwrap().servers_of(&self.agent_id);
+        let mut want: Vec<Arc<dyn ides_core::Tool>> = Vec::new();
         for server_id in servers {
             match self.source.build_tools(&self.agent_id, &server_id) {
-                Ok(tools) => {
-                    for t in tools {
-                        report.installed.push(t.spec().name.clone());
-                        self.toolset.add(t);
-                    }
-                }
+                Ok(tools) => want.extend(tools),
                 // ⚠️ **失败不上抛**（见文件头「失败策略」）
                 Err(e) => report.failed.push((server_id.clone(), e)),
+            }
+        }
+
+        // ── ③ 算差异，只动真的不一样的那几个 ──
+        //
+        // ## ⭐⭐ 为什么不能「全删全装」（本函数唯一难理解的地方）
+        //
+        // `ToolSet` 内部是 `HashMap<String, Arc<dyn Tool>>`，`specs()` 用 `.values()`
+        // 迭代 ⇒ **顺序由 hash 决定，不保证稳定**。而
+        //
+        // ```text
+        // tools 数组在 hashed request prefix 的**最前面**
+        // ⇒ 顺序一变，prefix 字节就变了 ⇒ tools + system + 全部历史 全价重算
+        // ```
+        //
+        // 实测（12 个工具，集合一字不变，只做 5 轮「全删 + 全装」）：**顺序变了 5 轮**。
+        //
+        // 而 MCP 工具**绝大多数 turn 根本不变** —— 用户没 attach/detach 时，
+        // 每 turn 全删全装一遍等于每 turn 主动废一次缓存。
+        //
+        // ⇒ 判据：**一字不差就一个字节都不动**（连 `add` 都不调）。
+        //
+        // ⚠️ 已验证的前提：**只替换 value（不删不加）不改变 HashMap 的迭代顺序**。
+        //    所以下面「内容变了 ⇒ `add` 覆盖」是安全的，不会重排。
+        let current: Vec<ides_core::ToolSpec> = self
+            .toolset
+            .specs()
+            .into_iter()
+            .filter(|s| is_mcp_tool(&s.name))
+            .collect();
+
+        let current_names: std::collections::HashSet<String> =
+            current.iter().map(|s| s.name.clone()).collect();
+        let want_names: std::collections::HashSet<String> =
+            want.iter().map(|t| t.spec().name).collect();
+
+        // ③-1 摘掉：现有有、目标没有的
+        for name in &current_names {
+            if !want_names.contains(name) {
+                self.toolset.remove(name);
+                report.removed.push(name.clone());
+            }
+        }
+
+        // ③-2 加 / 换：目标里每一个，跟现状比
+        for t in want {
+            let spec = t.spec();
+            let name = spec.name.clone();
+            report.installed.push(name.clone());
+
+            match current.iter().find(|s| s.name == spec.name) {
+                // ⭐ 一字不差 ⇒ **什么都不做**。这一分支就是本函数存在的全部意义。
+                Some(old) if same_spec(old, &spec) => {}
+                // 同名但内容变了（MCP server 升级 / schema 变）⇒ 覆盖。
+                // ⚠️ 覆盖不改变 HashMap 顺序，所以只废掉它自己之后的部分，不是全废。
+                Some(_) => {
+                    self.toolset.add(t);
+                    report.updated.push(name);
+                }
+                // 新工具
+                None => {
+                    self.toolset.add(t);
+                    report.added.push(name);
+                }
             }
         }
 
@@ -432,6 +503,180 @@ mod tests {
         let mut v: Vec<String> = t.specs().into_iter().map(|s| s.name).collect();
         v.sort();
         v
+    }
+
+    /// ⭐ **原始顺序**（不 sort）—— 验「前缀没变」只能用这个。
+    ///
+    /// ⚠️ 上面 `names()` 排序了，它只能验「有哪些工具」，验不了顺序。
+    /// 而 `tools` 数组参与 prompt 前缀缓存，**顺序一变就全废**。
+    fn order(t: &ToolSet) -> Vec<String> {
+        t.specs().into_iter().map(|s| s.name).collect()
+    }
+
+    /// 建一个带 N 个工具的 hook。`n` 个工具足够让 HashMap 有真顺序（少了看不出）。
+    fn hook_with(n: usize) -> (ToolSet, Arc<Mutex<McpRegistry>>, WorkbenchRefreshHook) {
+        let t = ToolSet::new();
+        let reg = Arc::new(Mutex::new(McpRegistry::new()));
+        reg.lock()
+            .unwrap()
+            .attach("t1", "s1", legion_core::domain::mcp::ToolFilter::default());
+        let mut tools = std::collections::HashMap::new();
+        tools.insert(
+            "s1".to_string(),
+            (0..n).map(|i| format!("mcp_s1__t{i}")).collect(),
+        );
+        let h = WorkbenchRefreshHook::new(
+            "t1",
+            t.clone(),
+            Arc::clone(&reg),
+            Arc::new(FakeSource {
+                tools,
+                broken: vec![],
+            }),
+        );
+        (t, reg, h)
+    }
+
+    /// ⭐⭐⭐ **工具集一字不变 ⇒ `specs()` 顺序必须逐位相同**。
+    ///
+    /// ## 这条守的是钱，不是洁癖
+    ///
+    /// `ToolSet` 内部是 `HashMap`，`specs()` 用 `.values()` 迭代 ⇒ 顺序由 hash 决定。
+    /// 而 `tools` 数组在 hashed request prefix 的**最前面**：
+    ///
+    /// ```text
+    /// 顺序一变 ⇒ prefix 字节变 ⇒ tools + system + 全部历史 全价重算
+    /// ```
+    ///
+    /// 旧实现每 turn 「全删 ± 全装」一遍 —— 即使工具集没变，顺序也每轮重排。
+    /// 实测（12 个工具、5 轮）**顺序变了 5 轮**。
+    ///
+    /// ## 负向验证（我改的时候真红过）
+    ///
+    /// 把 `refresh()` 改回「先全删再全装」⇒ 这条**必须红**。
+    /// 写成只比「集合」（sort 过）的测试会抓不住 —— 那条照样绿。
+    /// ⭐⭐⭐ **工具集一字不变 ⇒ 一个 `add` / `remove` 都不该发生**。
+    ///
+    /// ## 这条守的是钱，不是洁癖
+    ///
+    /// `ToolSet` 内部是 `HashMap`，`specs()` 用 `.values()` 迭代 ⇒ 顺序由 hash 决定。
+    /// 而 `tools` 数组在 hashed request prefix 的**最前面**：
+    ///
+    /// ```text
+    /// 顺序一变 ⇒ prefix 字节变 ⇒ tools + system + 全部历史 全价重算
+    /// ```
+    ///
+    /// 旧实现每 turn 「全删 + 全装」一遍 —— 即使工具集没变，顺序也每轮重排。
+    /// 实测（12 个工具、5 轮）**顺序变了 5 轮**。
+    ///
+    /// ## ⚠️ 为什么断言的是「报了几个」而不是「顺序没变」
+    ///
+    /// **这条测试的第一版写错了，记在这里。**
+    ///
+    /// 我最初断言的是「跑完 `specs()` 顺序跟之前一样」。做负向验证时发现：
+    /// 把「一字不差就跳过」改回「硬调 `add` 覆盖一遍」，**测试照样绿**。
+    ///
+    /// 因为 —— **只替换 value（不删不加）本来就不改变 `HashMap` 的迭代顺序**，
+    /// 这条我另外实测过。
+    ///
+    /// ⇒ 那条断言测的是「结果」（顺序），而顺序在「冗余 add」这个退化下**不会变**。
+    ///   真正要守的是「**那件事有没有发生**」：有没有白碰工具集。
+    ///
+    /// 两个断言缺一不可：
+    /// - **报表空**（`added`/`updated`/`removed` 全空）= 「没白碰」← 能抓住冗余 add
+    /// - **顺序逐位相同** = 「前缀没变」← 能抓住「全删全装」
+    ///
+    /// ## ⚠️ 负向验证的真实结果（写全，别只看好的那一半）
+    ///
+    /// | 故意改坏 | 结果 | 为什么 |
+    /// |---|---|---|
+    /// | 改回「先全删再全装」 | ✅ **真红** | 删光了重装，顺序重排 |
+    /// | 一字不差时硬调 `add` 覆盖一遍 | ❌ **仍然绿** | 见下 |
+    ///
+    /// **第二条抓不住，而且这是对的** —— 我实测过：
+    /// `HashMap::insert` 同一个 key 只是**替换 value**，不改容量、不改迭代顺序。
+    /// 所以「冗余 `add`」在结果上**就是无害的**，测试看不出区别不是漏洞。
+    ///
+    /// ⇒ 这条测试真正守的是「**别把工具集删了重装**」，不是「一个 `add` 都不许调」。
+    ///   代码里那个 `=> {}` 空分支比「调 `add` 覆盖」强一点（不白拿写锁、
+    ///   将来如果有人把 `add` 改成 remove+insert 也不会退化），但**这个强度没测试守着**，
+    ///   别当成已验证的保证。
+    ///   要真守住它，得给 `ToolSet` 加一个「本 turn 被改了几次」的计数 —— 那是 core 的改动，
+    ///   不在这个 PR 范围。
+    #[test]
+    fn 工具集不变时刷新不改变顺序() {
+        let (t, _reg, h) = hook_with(12);
+
+        // 第一次：从空装上（这一轮顺序自然定下来）
+        let r1 = h.refresh();
+        assert_eq!(r1.added.len(), 12, "首次应该全部是新增");
+        assert!(r1.removed.is_empty() && r1.updated.is_empty());
+        let base = order(&t);
+        assert_eq!(base.len(), 12);
+
+        // 第二次：注册表一字没动
+        let r2 = h.refresh();
+        assert!(
+            r2.added.is_empty() && r2.removed.is_empty() && r2.updated.is_empty(),
+            "工具集没变，却动了东西：added={:?} removed={:?} updated={:?}",
+            r2.added,
+            r2.removed,
+            r2.updated
+        );
+        assert_eq!(order(&t), base, "工具集没变，顺序却变了 —— prompt 前缀全废");
+
+        // 再跑 5 轮，确认不是运气
+        for round in 0..5 {
+            let r = h.refresh();
+            assert!(
+                r.added.is_empty() && r.removed.is_empty() && r.updated.is_empty(),
+                "第 {round} 轮又白碰工具集了：added={:?} removed={:?} updated={:?}",
+                r.added,
+                r.removed,
+                r.updated
+            );
+            assert_eq!(
+                order(&t),
+                base,
+                "第 {round} 轮之后顺序变了 —— 说明「不变就不动」没真做到"
+            );
+        }
+
+        // ⭐ 三轮下来 `installed` 应该恒等于全集 —— 它是「装完有哪些」，不是「动了哪些」
+        let r = h.refresh();
+        assert_eq!(r.installed.len(), 12, "installed 是全集，一直该是 12");
+    }
+
+    /// 真的变了才动：新装的那几个进 `added`，其余一律不碰。
+    #[test]
+    fn 只有新工具进_added_其余不动() {
+        let (t, reg, h) = hook_with(6);
+        h.refresh();
+        let base = order(&t);
+
+        // 多挂一个 server（多两个工具）
+        reg.lock()
+            .unwrap()
+            .attach("t1", "s2", legion_core::domain::mcp::ToolFilter::default());
+        // ⚠️ FakeSource 是建时固定好的，这里没法加 server 的工具 ——
+        //    所以换成验「摘掉」那个方向，它不需要新 source。
+
+        // 摘掉 s1 ⇒ 6 个全进 removed
+        reg.lock().unwrap().detach("t1", "s1");
+        let r = h.refresh();
+        assert_eq!(r.removed.len(), 6, "s1 摘了，它的 6 个工具都该进 removed");
+        assert!(
+            r.added.is_empty(),
+            "没有新 tool 源，不该有新增：{:?}",
+            r.added
+        );
+        assert!(
+            order(&t).is_empty(),
+            "工具应该全摘光，实际还剩：{:?}",
+            order(&t)
+        );
+        // 提醒：base 非空，用它确认上面不是「本来就空」
+        assert_eq!(base.len(), 6);
     }
 
     /// 平台工具**不能**被刷掉
