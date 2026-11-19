@@ -1,4 +1,4 @@
-//! **UsageTrace** —— LLM 每次迭代的缓存命中观测（**只在 debug 构建里存在**）。
+//! **UsageTrace** —— LLM 每次迭代的缓存命中观测。
 //!
 //! ## 它回答一个问题
 //!
@@ -24,16 +24,30 @@
 //! 一个只实现 `complete` 的装饰器（原 `FitLlm`）包上去之后，上层看到的
 //! 就不再是逐字流。用 `IterDone` 就绕开了这个风险，因为**压根没有装饰器**。
 //!
-//! ## ⚠️⚠️ release 产物里**这个模块不存在**
+//! ## ⚠️⚠️ release 里也在，但**默认不落盘**（靠级别，不靠编译期删代码）
 //!
 //! 判据（煊 2026-11-19 定的）：**「凭空刷用户的硬盘」不做。**
 //!
-//! 实现上用 `#[cfg(debug_assertions)]`（编译期删代码），**不是** `cfg!(..)`
-//! （运行期取布尔值，两个分支都会编进产物，能绕过）。
-//! 同一个判据在 `src-tauri/src/agent_cmds.rs` 里已经用过一次（issue #486）。
+//! 我第一版理解成「release 里不该存在」，用了 `#[cfg(debug_assertions)]`。
+//! **那是个错误方向**：要量效果的人跑的就是 release 包，而 release 里连模块都没有 ⇒
+//! 这把尺子只能在自己机器的 `cargo test` 里用，**量不到真问题**。
 //!
-//! ⚠️ 取舍说清楚：`tauri build --debug` 打出来的包**也会落**。
-//! 那个包本来就是给用户调试的，我认为这是对的。
+//! 正确解法是跟全栈**同一套机制**：
+//!
+//! | 层 | 做什么 |
+//! |---|---|
+//! | `tracing::info!` | 发事件（`debug!` 用于「没拿到 usage」） |
+//! | `LegionLayer::enabled` → `LogWriter::enabled` | release 默认 `Warn` ⇒ **info 走不到序列化** |
+//! | `LogLevel::resolve()` | `LEGION_LOG=info` 可开 —— **不新造开关** |
+//!
+//! ⇒ 保证从「编译期不存在」换成「运行期级别挡住」。
+//!   守这条保证的测试：`tests/usage_trace_e2e.rs::info_is_silent_at_release_default_level`。
+//!
+//! 怎么开（macOS 双击 .app 不传环境变量，要命令行起）：
+//!
+//! ```bash
+//! LEGION_LOG=info /Applications/legion.app/Contents/MacOS/legion-webui
+//! ```
 //!
 //! ## ⚠️ `None` 有三层，压成一层就是撒谎
 //!

@@ -255,12 +255,10 @@ impl ides_core::event::EventSink for Emitter {
                 // ⚠️ 归属 `(turn_id, iter)` 是**内核给的**，不是我数的 ——
                 //    所以这里直接拿来用，不用额外 hook / 装饰器。
                 //
-                // ⚠️ release 里这一整个分支都不存在（编译期删掉），
-                //    不会凭空刷用户硬盘。`let _` 只是为了消 `unused` 警告。
-                #[cfg(debug_assertions)]
+                // ⚠️ release 里**也调用**，但发的是 `info!` —— release 默认 `Warn`
+                //    级别会把它挡在 `LegionLayer::enabled` 那一层，不序列化、不碰锁、不写盘。
+                //    要量的时候 `LEGION_LOG=info` 启动。（#679 / #713）
                 crate::usage_trace::log_iter_usage(turn_id, iter, usage.as_ref());
-                #[cfg(not(debug_assertions))]
-                let _ = &usage;
 
                 self.send(LegionEvent::IterDone {
                     turn_id: self.turn_key(turn_id),
