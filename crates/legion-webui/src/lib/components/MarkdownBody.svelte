@@ -330,7 +330,7 @@
          * 但整个消息离开时 root 自己也走了 ⇒ 剩下那些就没人管了。
          * 不调这个就是纯泄漏（实测每帧 3 个）。
          */
-        disposeFileCards();
+        disposeFileCards(node);
         cardClick.dispose();
         cardPreview.dispose();
         linkClick.dispose();

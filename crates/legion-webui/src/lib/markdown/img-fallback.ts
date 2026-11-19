@@ -125,7 +125,7 @@ export function attachFileCards(root: HTMLElement, interactive = false): number 
    * 每次新建一个 Map 就什么都记不住，等于没清。
    * 用 `WeakMap` 的风格又不行（要遍历），所以就用 `Map` + 显式删。
    */
-  sweepDetached(root);
+  sweepDetached();
 
   const marks = root.querySelectorAll<HTMLElement>("[data-file-card]");
   let n = 0;
@@ -145,15 +145,63 @@ export function attachFileCards(root: HTMLElement, interactive = false): number 
 const mountedCards = new Map<HTMLElement, () => void>();
 
 /**
- * 卸掉「宿主已经不在 `root` 里」的卡片实例。
+ * 卡片实例该不该被卸掉。
  *
- * ⚠️ 判据用 `root.contains(host)` 而不是「它还有没有 parentElement」：
- * 卡片可能被**移到别处**（未来拖拽），那种情况下 parentElement 还在但
- * 已经不属于这条消息的树了。按 root 判才是「真正被冲掉」。
+ * ⚠️⚠️ 判据是 `host.isConnected`，**不是 `root.contains(host)`**。
+ *
+ * ## 为什么（2026-11-19 真机踩到，用户报「你一回复 就没了」）
+ *
+ * 旧实现是：
+ *
+ * ```ts
+ * function sweepDetached(root: HTMLElement) {
+ *   for (const [host, destroy] of mountedCards) {   // ← 全局表，**所有消息**的卡片
+ *     if (!root.contains(host)) destroy();          // ← 只问「是不是我这条的」
+ *   }
+ * }
+ *
+ * `root.contains(host)` 回答的是「**它属于当前这条消息吗**」，
+ * 而不是「**它死了没**」。
+ *
+ * ⇒ agent 一回复就出事：
+ *
+ * | 时刻 | 发生什么 |
+ * |---|---|
+ * | 用户消息里有附件卡 | `attachFileCards(root_用户)` 登记 1 张 |
+ * | agent 回复，新消息挂载 | `attachFileCards(root_回复)` |
+ * | 开头一句 `sweepDetached(root_回复)` | 遍历到用户那张卡 |
+ * | `root_回复.contains(卡)` = false | ⇒ **判定「已脱离」⇒ destroy** |
+ *
+ * 实测（真浏览器、真 `attachFileCards`）：挂完 A 有 1 张卡，挂完 B 变 0 张。
+ * 现象就是用户那句话：**「你一回复 就没了」**。
+ *
+ * ## 为什么 `isConnected` 是对的
+ *
+ * 它问的正是「**这个节点现在还在不在文档里**」——
+ * 这才是「被 `{@html}` 冲掉了没」的准确答案：
+ *
+ * | 情况 | isConnected | 该卸？ |
+ * |---|---|---|
+ * | `{@html}` 整块换过，旧卡片被换掉 | false | ✅ 该卸 |
+ * | 别的消息里的卡片 | **true** | ❌ 不关我事 |
+ * | 被移到别处（未来拖拽） | true | ❌ 活着 |
+ *
+ * 另外它是**真的全局判据** —— 不再需要把某个 root 传进来，
+ * 也就不存在「拿错 root」这个错误面。
  */
-function sweepDetached(root: HTMLElement): void {
+function isDetached(host: HTMLElement): boolean {
+  return !host.isConnected;
+}
+
+/**
+ * 卸掉**已经不在文档里**的卡片实例。
+ *
+ * ⚠️ 不接 `root` 参数 —— 接了就又会有人拿它去问「是不是我这条的」。
+ * 判据见 `isDetached`。
+ */
+function sweepDetached(): void {
   for (const [host, destroy] of mountedCards) {
-    if (!root.contains(host)) {
+    if (isDetached(host)) {
       destroy();
       mountedCards.delete(host);
     }
@@ -161,14 +209,44 @@ function sweepDetached(root: HTMLElement): void {
 }
 
 /**
- * 全部卸载（组件卸载时调）。
+ * 卸载**属于这个 root** 的卡片实例（组件卸载时调）。
  *
- * ⚠️ `sweepDetached` 只能清理「被冲掉」的；整个消息离开时
- * root 自己也走了，那些实例就没人管了 —— 靠这个收尾。
+ * ## 为什么这里要 `root.contains`，而 `sweepDetached` 不要
+ *
+ * 两个函数问的是**不同的问题**，判据不同是对的：
+ *
+ * | | 问什么 | 判据 |
+ * |---|---|---|
+ * | `sweepDetached` | 「哪些**死了**」 | `isConnected`（全局，不问归属） |
+ * | `disposeFileCards(root)` | 「**我管的**这些」 | `root.contains`（我知道我管哪块） |
+ *
+ * 混用就出 bug：反过来写——「清自己被清掉的」用全局判据会漏（自己的节点
+ * 此时还在文档里），「清理死掉的」用 root 判据会误杀别的消息（就是 #705）。
+ *
+ * ## ⚠️ 旧实现是全局清空（2026-11-19 一起修）
+ *
+ * ```ts
+ * export function disposeFileCards(): void {
+ *   for (const destroy of mountedCards.values()) destroy();   // ← 所有消息的
+ *   mountedCards.clear();
+ * }
+ * ```
+ *
+ * 而 `MarkdownBody` 在 **每条消息**的 `destroy` 里都调它 ⇒
+ * 任何一条消息卸载（滚出视野 / 切会话 / 历史裁剪）都会把
+ * **其他还在屏幕上的消息**的卡片实例 `unmount` 掉。
+ *
+ * 比 `sweepDetached` 那个更隐蔽：不只「agent 一回复」，
+ * 而是「任何一条消息消失」都触发。
+ *
+ * @param root 只卸这个元素里的；**省略 = 全卸**（测试 / 全局清理用）
  */
-export function disposeFileCards(): void {
-  for (const destroy of mountedCards.values()) destroy();
-  mountedCards.clear();
+export function disposeFileCards(root?: HTMLElement): void {
+  for (const [host, destroy] of mountedCards) {
+    if (root && !root.contains(host)) continue;
+    destroy();
+    mountedCards.delete(host);
+  }
 }
 
 /**
