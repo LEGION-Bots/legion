@@ -144,6 +144,24 @@
   为极少数场景单独维护一版，会带来两版切换的视觉跳动 —— <b>不划算</b>。
 </div>
 
+<div class="verdict" style="margin-top:16px;background:rgba(120,180,255,.055);border-color:rgba(120,180,255,.2)">
+  <b>已落地（2026-11-19）。</b>本目录的 `_assets/` 是<b>设计存档</b>（当时的设计产物 + 本页引用），
+  <b>不参与任何构建、不当源用</b>；煊 2026-11-19 拍板「留着不删」。<br><br>
+  <b>三层分工，以后查东西照这个找：</b><br>
+  · <b>源</b>：<code>crates/legion-webui/src-tauri/icons/legion-icon.svg</code> ← 改图标只改它<br>
+  · <b>产物</b>：<code>src-tauri/icons/*.png / *.ico / *.icns</code> —— <code>npm run app-icon:build</code> 生成，别手改<br>
+  · <b>存档</b>：本页的 <code>_assets/</code> —— 改了也不生效，只当历史留底<br><br>
+  · <b>查产物与源同步</b>：<code>npm run app-icon:check</code><br><br>
+  ⚠️ 两件实测出来的事：<br>
+  ① <b>`_assets/` 最高只到 512，不够用</b> —— macOS 的 <code>ic10</code> 要 <b>1024</b>，
+  拿 512 放大必糊。而 SVG 光栅化能干净出任意尺寸，所以落地走的是矢量，不是这些 PNG。<br>
+  ② <b>这些 PNG 是 8× 超采样 + LANCZOS 缩的，跟矢量直渲染有微差</b> ——
+  512px 逐像素比对 <code>meanDiff≈4.9</code>，差在渐变色阶和描边边缘（缩放振铃）。
+  肉眼看不出来，但既然矢量能直出，没理由把振铃烙进产物。<br><br>
+  ⚠️ 还有一处<b>参数表与实际不符</b>，以 SVG 为准：表写「平顶」+ 底色 <code>#101015</code>，
+  而稿子里的 SVG 是<b>尖顶（起始角 -90°）</b>+ 底色 <code>#1a1a24</code>。
+</div>
+
 <script>
 const AMBER = '#f5a524';
 

@@ -40,7 +40,7 @@ docs/design/
     ├── audit/                 #   ⭐ 工具调用记录（legion_audit 的界面，弹窗）
     ├── chat-scroll/           #   ⭐ 聊天的滚动行为（虚拟列表 / 回底 / 日分割）
     ├── agent-manager/         #   ⭐ 设置「伙伴」tab + 创建 agent（人格底色标签）
-    ├── icon/                  #   ⭐ 应用图标（蜂巢·蜂后）
+    ├── icon/                  #   ⭐ 应用图标（蜂巢·蜂后）· **已落地** —— 矢量源 `src-tauri/icons/legion-icon.svg`
     ├── hotkeys/               #   ⭐ 快捷键管理（Settings 页 + 三种键位提示形态）
     ├── turn-status/           #   ⭐ 消息 footer（状态指示 + 动作按钮，含「继续」）
     ├── settings/              #   ⭐ 设置里各个 section 的重做（v1 = 账户，后续 section 照它做）
