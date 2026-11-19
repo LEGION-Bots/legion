@@ -102,6 +102,7 @@
      * @returns `false` = 父层拒绝了（拿不到 agentId）
      */
     onContinue,
+    onAskChoice,
   }: {
     messages: ChatMessage[];
     peerAvatar?: string;
@@ -115,6 +116,12 @@
     jumpToBottom?: () => void;
     turnStartOf?: (turnId: string) => number | undefined;
     onContinue?: (m: ChatMessage) => boolean;
+    /**
+     * ⭐ 点选项 ⇒ 发一条用户消息（#157）。
+     *
+     * 不传 = 选项按钮在、但点了没反应（笔记等场景）。
+     */
+    onAskChoice?: (text: string) => void;
   } = $props();
 
   /** 距顶多少像素触发「加载更老」 */
@@ -891,6 +898,7 @@
         streaming={isLive(m, idx)}
         animate={isInLastTurn(m)}
         onContinue={onContinue ? () => onContinue(m) : undefined}
+        {onAskChoice}
       />
     </div>
   {/each}

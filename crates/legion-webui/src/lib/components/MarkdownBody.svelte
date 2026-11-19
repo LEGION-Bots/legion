@@ -39,8 +39,7 @@
     attachCardClick,
   } from "$lib/markdown/img-fallback";
   import { attachCardPreview } from "$lib/markdown/card-preview";
-  import { attachLinkClick } from "$lib/markdown/link-click";
-  import { attachMermaidFigures } from "$lib/markdown/mermaid-figure";
+  import { attachLinkClick, attachAskChoice } from "$lib/markdown/link-click";  import { attachMermaidFigures } from "$lib/markdown/mermaid-figure";
   import { openImageLightbox } from "$lib/ui/lightbox";
   import { getFigurePrefs } from "$lib/appearance/figure-prefs.svelte";
   import { t } from "$lib/i18n/index.svelte";
@@ -75,12 +74,23 @@
      * 不传就什么都不加（笔记等处不需要光标）。
      */
     tail,
+    /**
+     * ⭐ `[选项](legion://ask)` 被点击（#157）。
+     *
+     * 参数是**选项文案本身** —— 调方自己去构造用户消息。
+     *
+     * ⚠️ 不传 = 选项按钮**不可点**（但文字仍然完整显示）。
+     * 跟 `interactive` 同一个思路：能力由调用方决定，不替它做主。
+     * 笔记（TodoDrawer）之类就不该能发消息。
+     */
+    onAskChoice,
   }: {
     source: string;
     streaming?: boolean;
     interactive?: boolean;
     class?: string;
     tail?: import("svelte").Snippet;
+    onAskChoice?: (text: string) => void;
   } = $props();
 
   /**
@@ -154,6 +164,27 @@
       : { dispose: () => {} };
 
     const cardPreview = interactive ? attachCardPreview(node) : { dispose: () => {} };
+
+    /**
+     * ⭐ 选项点击（#157）。
+     *
+     * ⚠️ **不受 `interactive` 控制** —— 那个布尔的语义是「附件卡片能不能点开文件」，
+     * 跟选项没关系。而这里真正的门是「调用方有没有传 `onAskChoice`」：
+     *
+     * | 调用方 | 传不传 | 效果 |
+     * |---|---|---|
+     * | 聊天气泡 | 传 (发消息) | 能点 |
+     * | 笔记（TodoDrawer） | 不传 | 按钮在，但点了没反应 |
+     *
+     * 不传的时候**不挂监听器**（而不是挂了再判空）—— 少一层分支，也少一个
+     * “以为不会响其实响了”的可能。
+     *
+     * ⚠️ 用当前值快照 `onAskChoice` 是故意的：回调本身是稳定的
+     * （ChatMessage 里那个是 props 函数），快照不会漏掉后续更新。
+     */
+    const askChoice = onAskChoice
+      ? attachAskChoice(node, onAskChoice)
+      : { dispose: () => {} };
 
     /**
      * ⭐ 图解（```` ```mermaid ```` 围栏）。
@@ -303,6 +334,7 @@
         cardClick.dispose();
         cardPreview.dispose();
         linkClick.dispose();
+        askChoice.dispose();
         figures.dispose();
       },
     };

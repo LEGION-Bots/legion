@@ -190,6 +190,35 @@ function codeBlock(
  */
 const WINDOWS_DRIVE = /^[a-zA-Z]:[\\/]/;
 
+/**
+ * ⭐ `legion://ask` —— agent 在末尾列选项时的**唯一约定**（#157）。
+ *
+ * ## 语法
+ *
+ * ```markdown
+ * [Codex 那个「tools 顺序不一致」的坑](legion://ask)
+ * [subagent 对命中率的破坏有多大](legion://ask)
+ * ```
+ *
+ * ## ⚠️ 为什么**不带 query**（数据就是链接文字本身）
+ *
+ * 提案最初写的是 `legion://choice=1` —— 三条选项 **href 完全一样**，
+ * 点哪一条都发同一句话。**文案和 payload 分离，UI 上完全看不出来。**
+ * 那类 bug 人和 agent 都会犯，而且**无法用肉眼校验**。
+ *
+ * 「文案即数据」之后，这个类别的 bug 根本不存在。
+ *
+ * 代价：选项文字不能太长。对「列选项」这个场景，这个约束是合理的。
+ */
+export const ASK_INTENT = "legion://ask";
+
+/**
+ * 标记属性：点击处理靠它认出「这是一条选项」。
+ *
+ * ⚠️ **存的是文案本身，不是 index**（理由同上）。
+ */
+export const ASK_CHOICE_MARK = "data-ask-choice";
+
 function isSafeHref(href: string): boolean {
   const h = (href ?? "").trim().toLowerCase();
   if (!h) return false;
@@ -197,6 +226,16 @@ function isSafeHref(href: string): boolean {
   if (WINDOWS_DRIVE.test(h)) return true;
   const m = /^([a-z][a-z0-9+.-]*):/.exec(h);
   if (!m) return true; // 相对路径 / #锚点 / //host
+  /**
+   * ⭐ `legion:` —— **只放行 `legion://ask` 这一个精确值**（#157）。
+   *
+   * ⚠️ 不写成 `if (m[1] === "legion") return true`：
+   * 那会给整个 `legion:` scheme 开口子，将来有人加 `legion://edit` /
+   * `legion://delete` 就默认全是「安全」的。**只认确定要用的那一个。**
+   *
+   * 放行之后 `legion://other` 仍然会被清成空串 ⇒ 不会变成可点的 `<a>`。
+   */
+  if (m[1] === "legion") return h === ASK_INTENT;
   return ["http", "https", "mailto", "file"].includes(m[1]);
 }
 
@@ -507,6 +546,63 @@ function ensureMarked() {
         // 非图片 ⇒ 卡片占位（内容留空，交给 attachFileCards 填）
         const name = alt || href.split(/[\\/]/).pop() || "—";
         return `<span ${FILE_CARD_MARK}="${escapeAttr(name)}" data-href="${escapeAttr(href)}"></span>`;
+      },
+
+      /**
+       * ⭐ `[](legion://ask)` —— agent 末尾列的选项，渲染成**可点按钮**（#157）。
+       *
+       * ## 形状
+       *
+       * ```markdown
+       * [Codex 那个「tools 顺序不一致」的坑](legion://ask)
+       * ```
+       * ⇒ `<button type="button" data-ask-choice="Codex 那个「tools 顺序不一致」的坑">`
+       *
+       * ## 为什么在这里分派（而不是像 mermaid 那样出占位）
+       *
+       * mermaid 必须出占位是因为 `mermaid.render()` 是**异步**的，
+       * 而 `renderBubbleMarkdown` 是同步纯函数。
+       * 按钮没有这个约束 —— 直接出 `<button>` 就完了。
+       * 判据：**能同步出完的就别开第二条增强路径。**
+       *
+       * ## ⚠️ 数据存在 `data-ask-choice` 里，存的是**文案本身**
+       *
+       * 不是 index。理由见 `ASK_INTENT` 那段：index 会和文案分离，
+       * 一旦对不上，UI 上看不出来，点下去发的和看到的不一样。
+       *
+       * ## ⚠️ 用 `escapeAttr` 包文案
+       *
+       * 文案是 **assistant 可控文本** —— 里面可能有 `"` / `<`。
+       * 不转义就能从属性里逃出去，造出真 DOM。
+       *
+       * ## 降级
+       *
+       * 如果哪天 `isSafeHref` 又不放行 `legion` 了（或别的渲染器不认），
+       * 最差表现是：href 被清空 ⇒ 一个**点不动的 `<a>`，文字还在**。
+       * **不会整段消失** —— 这是选「标准链接 + renderer 分支」而不是内联 HTML 的理由之一。
+       */
+      link(token) {
+        const { href, text, title } = token;
+        // ⚠️ `toLowerCase()` 只用于**比较**；存进 DOM 的仍然是原文（大小写/中文原样）
+        const isAsk = (href ?? "").trim().toLowerCase() === ASK_INTENT;
+        if (isAsk) {
+          // 空文案的选项没意义（点了发什么？）⇒ 退化成纯文本，不出按钮
+          if (!text.trim()) return escapeHtml(text);
+          return `<button type="button" class="lg-ask-choice" ${ASK_CHOICE_MARK}="${escapeAttr(text)}">${escapeHtml(text)}</button>`;
+        }
+        /**
+         * 其余照旧。
+         *
+         * ⚠️ **重写了 `link` 就等于接管了全部链接** —— 不能只处理一个分支就撒手。
+         *
+         * ⚠️ `title` 必须带（实测标过）：marked 默认会输出 `title="…"`，
+         * 写成 `[x](url "提示")` 时那个 hover 提示就是它。
+         * 丢掉 = 静默回归（现有 37 条测试一条都不会红 —— 没人为 title 写过断言）。
+         *
+         * ⚠️ `href` 可能是空串（`isSafeHref` 判死之后 `walkTokens` 设的）。
+         */
+        const titleAttr = title ? ` title="${escapeAttr(title)}"` : "";
+        return `<a href="${escapeAttr(href ?? "")}"${titleAttr}>${escapeHtml(text)}</a>`;
       },
     },
   });

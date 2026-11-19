@@ -382,4 +382,116 @@ describe("Windows 盘符不被当成 scheme（#530）", () => {
     expect(html).not.toMatch(/href="javascript/i);
     expect(html).toContain("点我");
   });
+
+  /**
+   * ⭐ **重写 `renderer.link` 不得弄丢 `title`**（#157）。
+   *
+   * ## 为什么要专门守这条
+   *
+   * #157 给 `renderer` 加了个 `link` 分支（渲染 `legion://ask` 选项）。
+   * **重写 `link` 等于接管全部链接** —— 包括 `title` 这种“不常用”的属性。
+   *
+   * 实测过：marked 默认会输出 `title="…"`，而我的第一版实现把它丢了。
+   * ⚠️ **现有 37 条测试一条都没红** —— 因为从来没人给 title 写过断言。
+   * 这就是【全量测试绿 ≠ 没弄坏东西】的典型现场。
+   */
+  it("⭐ `[]()` 的 title 属性不能丢（重写 link 的回归护栏）", () => {
+    const html = renderBubbleMarkdown('[点我](https://a.com "这是提示")');
+    expect(html).toContain('title="这是提示"');
+    expect(html).toMatch(/href="https:\/\/a\.com"/);
+
+    // 负向：没写 title 就不该凭空出个 title=""
+    const noTitle = renderBubbleMarkdown("[点我](https://a.com)");
+    expect(noTitle).not.toContain("title=");
+  });
+
+  /**
+   * ⭐⭐ **`[选项](legion://ask)` 渲染成可点按钮**（#157）。
+   *
+   * 煊的原话：「这个只是用户快捷消息而已，不要想得太复杂。它的作用就是
+   * 节省用户打字，直接点了就构造用户消息帮发了。」
+   *
+   * ⇒ 零状态、无提交按钮、不做问卷引擎。
+   */
+  describe("legion://ask —— 选项点一下就发（#157）", () => {
+    it("⭐ 渲染成 <button data-ask-choice>，不是 <a>", () => {
+      const html = renderBubbleMarkdown("[subagent 命中率](legion://ask)");
+      expect(html).toContain("<button");
+      expect(html).not.toContain("<a ");
+      expect(html).toContain('data-ask-choice="subagent 命中率"');
+    });
+
+    /**
+     * ⚠️ **这是本 issue 最核心的一条测试**。
+     *
+     * 提案最初写的是 `legion://choice=1` —— 三条选项 href 完全一样，
+     * 点哪一条都发同一句话。文案和 payload 分离，**UI 上完全看不出来**。
+     *
+     * 所以 `data-ask-choice` 必须存**文案本身**，不能存 index。
+     * 这条测试就是钉死那个决定：**文案不同 ⇒ payload 必须不同**。
+     */
+    it("⭐⭐ 文案不同的选项，payload 必须不同（不能都指向同一个 id）", () => {
+      const html = renderBubbleMarkdown(
+        [
+          "[选项 A](legion://ask)",
+          "",
+          "[选项 B](legion://ask)",
+          "",
+          "[选项 C](legion://ask)",
+        ].join("\n\n"),
+      );
+      const got = [...html.matchAll(/data-ask-choice="([^"]*)"/g)].map((m) => m[1]);
+      expect(got).toEqual(["选项 A", "选项 B", "选项 C"]);
+    });
+
+    it("⚠️ 文案里的引号 / 尖括号不能逃出属性（XSS 底线）", () => {
+      const html = renderBubbleMarkdown('[a"><img src=x onerror=alert(1)>](legion://ask)');
+      // 不能真的造出一个 <img>
+      expect(html).not.toContain("<img");
+      // data-ask-choice 里的引号必须是转义过的
+      expect(html).toContain("&quot;");
+    });
+
+    it("大小写不敏感（agent 可能写 Legion://Ask）", () => {
+      const html = renderBubbleMarkdown("[x](Legion://Ask)");
+      expect(html).toContain("<button");
+    });
+
+    it("空文案退化成纯文本，不出空按钮", () => {
+      const html = renderBubbleMarkdown("[](legion://ask)");
+      expect(html).not.toContain("<button");
+    });
+
+    /**
+     * ⚠️ **负向护栏 —— 只放行 `legion://ask` 这一个精确值**。
+     *
+     * 如果把 `isSafeHref` 写成「scheme 是 legion 就放行」，
+     * 将来有人加 `legion://edit` / `legion://delete` 就默认全是“安全”的。
+     */
+    it("⭐ 负向：`legion://other` 不放行（不给出 href）也不出按钮", () => {
+      const html = renderBubbleMarkdown("[x](legion://other)");
+      expect(html).not.toContain("<button");
+      // href 被清空 ⇒ 一个点不动的 <a>，但**文字还在**（降级不丢内容）
+      expect(html).toContain("x");
+    });
+
+    /**
+     * ⚠️ **最重要的负向护栏**：不能把所有链接都变成按钮。
+     *
+     * 重写 `renderer.link` 之后，所有 `[]()` 都走这个分支。
+     * 退化的第一个可能就是把普通链接也当选项。
+     */
+    it("⭐⭐ 负向：普通链接（http / 本地路径 / 销点）仍然是 <a>", () => {
+      for (const md of [
+        "[外链](https://example.com)",
+        "[本地](C:/Users/x/a.md)",
+        "[销点](#section)",
+        "[邮件](mailto:a@b.com)",
+      ]) {
+        const html = renderBubbleMarkdown(md);
+        expect(html, md).toContain("<a ");
+        expect(html, md).not.toContain("<button");
+      }
+    });
+  });
 });

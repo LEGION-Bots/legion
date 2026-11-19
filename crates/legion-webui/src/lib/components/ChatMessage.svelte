@@ -67,6 +67,16 @@
      *    一屏几十个头像全在呼吸，既没用又费。
      */
     animate = true,
+    /**
+     * ⭐ 点选项 ⇒ 发一条用户消息（#157）。
+     *
+     * 链路：`ChatPane.onSend` → `ChatView` → 这里 → `MarkdownBody.onAskChoice`。
+     *
+     * ⚠️ **只传给 assistant 正文那个 `MarkdownBody`** —— 用户自己的消息
+     * （`isUser`）里就算写了 `legion://ask` 也不该能点。
+     * 理由很直白：选项是 **agent 问用户**的，反过来不成立。
+     */
+    onAskChoice,
   }: {
     message: ChatMessage;
     peerAvatar?: string;
@@ -76,6 +86,16 @@
     startedAt?: number;
     isLatest?: boolean;
     onContinue?: () => boolean;
+    /**
+     * ⭐ 点选项 ⇒ 发一条用户消息（#157）。
+     *
+     * 链路：`ChatPane.onSend` → `ChatView` → 这里 → `MarkdownBody.onAskChoice`。
+     *
+     * ⚠️ **只传给 assistant 正文那个 `MarkdownBody`** —— 用户自己的消息
+     * （`isUser`）里就算写了 `legion://ask` 也不该能点。
+     * 理由很直白：选项是 **agent 问用户**的，反过来不成立。
+     */
+    onAskChoice?: (text: string) => void;
   } = $props();
 
   /** 自己（user）靠右，对方（assistant）靠左 */
@@ -627,6 +647,7 @@
             source={reportText}
             streaming={message.status === "streaming" && trace?.report === undefined}
             class="body {enterClass.join(' ')}"
+            {onAskChoice}
           >
             {#snippet tail()}
               <span class="caret"></span>

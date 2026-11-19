@@ -662,6 +662,11 @@
       bind:this={msgsEl}
     >
       <div class="mx-auto w-[var(--content-w,min(92%,860px))]">
+      <!--
+        ⭐ 选项点击 ⇒ 当成一条用户消息发出去（#157）。
+
+        ⚠️ 复用 `onSend`，**不开新的发消息通道** —— 见下方 `onAskChoice`。
+      -->
       <ChatView
         {messages}
         peerAvatar={agent?.avatar ?? "AI"}
@@ -675,6 +680,7 @@
         dayLabel={(key) => fmtDay(key, t().records.dateFull)}
         {turnStartOf}
         {onContinue}
+        onAskChoice={onSend}
       />
       </div>
     </div>
