@@ -243,7 +243,39 @@
       {/if}
     </Attachment.Media>
 
-    <Attachment.Content>
+    <!--
+      ⚠️⚠️ `whitespace-normal` 不能删（#705，2026-11-19 真机）。
+
+      ## 它防的是什么
+
+      `<Attachment.Content>` 是 **`display: block`**，而模板里
+      Title 和 Description 之间**天然有一个空白文本节点**（Svelte 模板换行的产物）。
+
+      在普通 `white-space: normal` 下，这个空白被折叠 ⇒ 无害。
+
+      **但输入框里不是 normal。** ProseMirror 给编辑器设了
+      `white-space: break-spaces`（让连续空格/换行在编辑时可见），
+      它**继承**进卡片内部 ⇒ 那个空白变成一个**真实占位的一行**。
+
+      ## 后果（实测数字）
+
+      | | 气泡 | 输入框（修复前） |
+      |---|---|---|
+      | content 高 | 35.5 | **53** |
+      | 多出来的 | — | **17.5 = 一行 line-height** |
+      | 视觉 | 标题+类型紧挨着 | **标题贴顶、类型贴底** |
+
+      本地两个实验都能把高度拉回 35.5：
+      · 删掉那个空白文本节点 ⇒ 35.5
+      · `white-space: normal` ⇒ 35.5
+
+      ⇒ 这里用 CSS 兜底（而不是只删模板空格）：**将来任何人在 Content 里
+      加带空白的子元素都会复发**，而一条 `whitespace-normal` 把整块区域的
+      white-space 语义拉回正常。
+
+      ⚠️ 气泡那边本来就是这个值，加了无副作用（实测 58px 不变）。
+    -->
+    <Attachment.Content class="whitespace-normal">
       <Attachment.Title>{label}</Attachment.Title>
       {#if meta}
         <Attachment.Description>{meta}</Attachment.Description>
