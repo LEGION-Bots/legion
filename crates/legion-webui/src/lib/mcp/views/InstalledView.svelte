@@ -33,6 +33,28 @@
    * 这里没走基元）。跟旁边的 `--fs-caption` 文字对齐。
    */
   import TriangleAlert from "@lucide/svelte/icons/triangle-alert";
+  /**
+   * ✓ #686：三个操作用按钮从「手搓 `.btn` 体系」换成了 shadcn 基元。
+   *
+   * ## `size="default"` 是量出来的，不是猜的
+   *
+   * 实测（真浏览器 computed style）：
+   *
+   * | | 高 | 字号 | 圆角 |
+   * |---|---|---|---|
+   * | 旧 `.btn` | 32.39px | 14px | 8px |
+   * | `size="default"` | 32px | 14px | 10px |
+   * | `size="sm"` | 28px | 12.8px | 8px |
+   *
+   * ⇒ 高度/字号跟旧的一致。圆角 8→10px 是跟全站基元对齐的代价，
+   * **没有覆写成 8px** —— 覆写就为了保留一个 2px 差异，等于把基元拉回手搓。
+   *
+   * ## ⚠️ 背景色会变，这是真的
+   *
+   * 旧的是实心 `--pane`；shadcn `outline` 是 `dark:bg-input/30`（半透明白）。
+   * 不是 bug，是“用了基元”这个决定的代价。
+   */
+  import { Button } from "$lib/components/ui/button/index.js";
   import {
     breakdownPercent,
     costLevel,
@@ -224,11 +246,25 @@
           {/if}
 
           <div class="acts">
-            <button class="btn" onclick={() => mcpStore.openSettings(s)}>
+            <Button
+              variant="outline"
+              size="default"
+              onclick={() => mcpStore.openSettings(s)}
+            >
               {t().mcp.settings}
-            </button>
-            <button class="btn ghost">{t().mcp.viewSchema}</button>
-            <button class="btn ghost danger">{t().mcp.removeServer}</button>
+            </Button>
+            <Button variant="ghost" size="default">{t().mcp.viewSchema}</Button>
+            <!--
+              ⚠️ `ml-auto` + `text-destructive` 是**必须显式带**的。
+
+              旧 `.btn.ghost.danger` 里那两条不是“样式”：
+              · `margin-left: auto` 把「移除」推到最右（布局）
+              · `color: var(--danger)` 是语义色
+              不带的话三个按钮全挤左边，而且“移除”看着跟“查看 Schema”一样。
+            -->
+            <Button variant="ghost" size="default" class="ml-auto text-destructive">
+              {t().mcp.removeServer}
+            </Button>
           </div>
         </div>
       {/if}
@@ -682,33 +718,14 @@
     border-top: 1px solid var(--border-soft);
   }
 
-  .btn {
-    border: 1px solid var(--border-strong);
-    background: var(--pane);
-    color: var(--text-2);
-    font: inherit;
-    font-size: var(--fs-caption);
-    padding: var(--sp-1) var(--sp-3);
-    border-radius: var(--r-sm);
-    cursor: pointer;
-  }
-
-  .btn:hover {
-    border-color: var(--border-2);
-    color: var(--text-1);
-  }
-
-  .btn.ghost {
-    border-color: transparent;
-    color: var(--text-3);
-  }
-
-  .btn.ghost:hover {
-    background: var(--hover);
-  }
-
-  .btn.ghost.danger {
-    margin-left: auto;
-    color: var(--danger);
-  }
+  /*
+   * ✓ #686：`.btn` / `.btn.ghost` / `.btn.ghost.danger` 全部删了。
+   *
+   * 它们已被 shadcn `Button` 取代（`variant="outline"/"ghost"` + `size="default"`）。
+   * 旧样式里的那两条“非样式”已经搬到模板的属性上了：
+   * · `margin-left: auto` ⇒ `class="ml-auto"`
+   * · `color: var(--danger)` ⇒ `class="text-destructive"`
+   *
+   * ⚠️ **删之前 grep 过全仓**：`.btn` 是 scoped 样式，只在本文使用。
+   */
 </style>

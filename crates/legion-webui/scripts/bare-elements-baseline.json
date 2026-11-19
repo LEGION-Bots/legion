@@ -9,7 +9,7 @@
   "src/lib/components/MessageActions.svelte": 3,
   "src/lib/mcp/McpPanel.svelte": 3,
   "src/lib/mcp/views/HubView.svelte": 5,
-  "src/lib/mcp/views/InstalledView.svelte": 6,
+  "src/lib/mcp/views/InstalledView.svelte": 3,
   "src/lib/records/DayPicker.svelte": 3,
   "src/lib/records/RecordsDialog.svelte": 18,
   "src/lib/records/ToolCallDrawer.svelte": 1,
