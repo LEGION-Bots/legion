@@ -1474,6 +1474,69 @@ fn notify_after_from_args(args: &Value) -> Option<Duration> {
     }
 }
 
+/// ⭐ **子进程的 stdin：一个立刻 EOF 的源**（issue #709）。
+///
+/// ## 为什么必须是它（不是「不设」）
+///
+/// 不设 `.stdin()` ⇒ 子进程**继承父进程的 stdin**。如果父进程（legion 壳）
+/// 从终端启动，那个 stdin 就是一个**开着等输入的控制台** —— 于是：
+///
+/// ```text
+/// 一条缺必选参数的命令去读 stdin
+///   ⇒ 没人敲字
+///     ⇒ 它干等，直到工具超时
+/// ```
+///
+/// 实测（#709，tckm.paxc 报的）：
+///
+/// | | |
+/// |---|---|
+/// | 它会失败吗 | **不会**。exitCode 0，输出看起来完全正常 |
+/// | 会报错吗 | **不会**。提示在 stderr，很容易当成噪音 |
+/// | 唯一症状 | **变慢**。一条 1 秒的收工检查跑了 **96.8 秒** |
+///
+/// 「看着没坏、只是慢」是这类 bug 的全部价值 —— 没人会去查一条成功返回的命令。
+///
+/// ## 哪些命令会这样
+///
+/// 不止 `echo`：
+///
+/// | | |
+/// |---|---|
+/// | PowerShell 任何 cmdlet 的必选参数 | 裸 `echo` = `Write-Output` 缺 `-InputObject` ⇒ 提示并等输入 |
+/// | `Read-Host` / `Get-Credential` | 设计上就读输入 |
+/// | 任何等 TTY 的交互式程序 | `git commit`（无 `-m`）、`ssh`、`npm init`（无 `-y`）|
+///
+/// ⇒ **agent 写错一个有副作用的命令，代价不是报错，是静默挂到超时。**
+///
+/// ## ⚠️ 为什么不会破坏 `|` 和 `<`（有人会担心）
+///
+/// 因为那两条**根本不经过继承来的 stdin** —— shell 在内部就重新绑定了：
+///
+/// ```bash
+/// echo "hi" | cat        # cat 的 stdin 是 shell 建的管道
+/// git apply < patch      # 重定向，同上
+/// python - <<< "code"    # 同上
+/// ```
+///
+/// 实测（本机，stdin=DEVNULL）：`echo hi | cat`、`cat < 文件`、`printf | tr`
+/// 全部正常。关掉只影响「**没人重定向，而程序自己主动去读 stdin**」那条路
+/// —— 而那正是我们要它立刻失败的场景。
+///
+/// ## ⚠️ 为什么不加「允许交互」的参数
+///
+/// legion 的纪律：**真第二个使用者出现之前不抽**。现在这种使用者是 0 个
+/// （真要喂 stdin，shell 里 `<<<` / heredoc 就够了）。默认开着的代价是
+/// 「偶尔静默挂 96 秒且查不出来」，两者不对称。
+///
+/// ## ⚠️ 两个 spawn 点都要调
+///
+/// 前台（`tokio::process::Command`）和后台（`std::process::Command`）各一处。
+/// 漏一处 = **一半形态的命令**会静默挂，而测试很可能碰巧只走了其中一种。
+fn stdin_eof() -> std::process::Stdio {
+    std::process::Stdio::null()
+}
+
 pub struct BashTool {
     scope: FsScope,
     /// ⭐ 起这个工具的 agent（后台任务要登记归属，issue #495 阶段 ②）。
@@ -1947,6 +2010,7 @@ impl BashTool {
             // ⚠️ 只 piped 不读 = 更糟：管道缓冲（约 64KB）满了写端会**阻塞**
             //    ⇒ 后台命令跑到第 65KB 就卡死，而 agent 以为它还在跑。
             //    所以下面会起两个排空线程，一直读到 EOF。
+            .stdin(stdin_eof())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
 
@@ -2173,6 +2237,7 @@ impl Tool for BashTool {
             //    `ensure_path()` 修好）。显式覆盖会盖掉用户在本 shell 里
             //    `export PATH=...` 的临时改动，而且让这条路跟别的 spawn 点不一样。
             .kill_on_drop(true) // 兜底：万一下面那条路没走到
+            .stdin(stdin_eof())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
         #[cfg(unix)]
@@ -2545,6 +2610,211 @@ mod notify_after_args_tests {
         assert_eq!(
             BASH_DEFAULT_NOTIFY_AFTER, 600,
             "煊 11-19 拍的是 600 秒。真要改，连着 issue #692 一起改。"
+        );
+    }
+}
+
+#[cfg(test)]
+mod spawn_stdin_gate_tests {
+    /// 读本文件源码（运行时读 —— `include_str!` 会把自己也嵌进去，
+    /// 于是这个测试里的样例字符串也成了「代码」，自己干扰自己）。
+    fn this_file() -> String {
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/fs_tools.rs"))
+            .expect("读不到自己 —— 闸门失效")
+    }
+
+    /// 只要生产代码那半 —— 第一个 `#[cfg(test)]` 之前。
+    ///
+    /// ## ⚠️ 为什么必须截断
+    ///
+    /// 本文件末尾的测试里有**样例字符串**，里面写着 `Command::new(...)` 和
+    /// `.spawn()`（就是下面那两条自检用的）。不截的话闸门会把它们当成
+    /// 真的 spawn 点报错 —— 而那种假警报会让人直接把闸门关掉。
+    fn production_code(src: &str) -> String {
+        match src.find("#[cfg(test)]") {
+            Some(i) => src[..i].to_string(),
+            None => src.to_string(),
+        }
+    }
+
+    /// 把源码里的**注释行**去掉（注释里写 `Command::new` 是常有的事）。
+    ///
+    /// ## ⚠️ 保留**原始行号**
+    ///
+    /// 返回 `(原始行号, 内容)`。不留行号的话，报出来的是「去掉注释后的第 N 行」，
+    /// 而那个 N **在编辑器里跳不到** —— 报错的人按行号找到的是一段无关代码，
+    /// 然后就会开始怀疑闸门在瞎报。（这个坑我自己踩了一次才改的。）
+    fn strip_comments(src: &str) -> Vec<(usize, String)> {
+        src.lines()
+            .enumerate()
+            .filter(|(_, l)| !l.trim().starts_with("//"))
+            .map(|(i, l)| (i + 1, l.to_string()))
+            .collect()
+    }
+
+    /// 找每一条 `Command::new(...) → ... → .spawn()` 的构造链，
+    /// 返回 `(起始行号, 链里有没有 .stdin(`。
+    ///
+    /// ## ⚠️ 判据是「链」不是「文件」
+    ///
+    /// 只要文件里出现过一次 `.stdin(` 就过的话，**修好一处、漏掉另一处也会绿**。
+    /// 而漏一处 = 只有一半形态（前台 / 后台）的命令会挂，恰好是最难发现的形态。
+    fn spawn_chains(lines: &[(usize, String)]) -> Vec<(usize, bool)> {
+        let mut out: Vec<(usize, bool)> = Vec::new();
+        let mut chain: Option<(usize, bool)> = None;
+
+        for (lineno, raw) in lines {
+            let t = raw.trim();
+
+            // 已经在一条链里：只找 `.stdin(` 和终点 `.spawn(`
+            if let Some((start, has_stdin)) = chain {
+                let mut has = has_stdin;
+                if t.contains(".stdin(") {
+                    has = true;
+                }
+                if t.contains(".spawn(") {
+                    out.push((start, has));
+                    chain = None;
+                } else {
+                    chain = Some((start, has));
+                }
+                continue;
+            }
+
+            // 开一条新链
+            if t.contains("Command::new(") {
+                chain = Some((*lineno, t.contains(".stdin(")));
+            }
+        }
+
+        // 扫到文件尾还没见到 `.spawn(` 的链 —— 不报：那可能是别的用途
+        // （`Command::new(...).output()` 走的是另一条路，`.output()` 内部
+        //  已经把 stdin 设成 null 了，不需要我们管）。
+        out
+    }
+
+    /// ⭐⭐ **每一处 spawn 都必须设 stdin**（issue #709）。
+    ///
+    /// ## 为什么这条闸门是**唯一可靠**的那一半
+    ///
+    /// 配对的行为测试（`a_command_reading_stdin_gets_eof_immediately`）
+    /// 在「跑测试的进程 stdin 本身就是 EOF」时会**假绿** —— 这是实测过的：
+    /// 把两处 `.stdin(stdin_eof())` 全删掉，那条测试照样通过（本机）。
+    ///
+    /// ⇒ 那条守「真机上管用」，这条守「**代码里写了**」。两条各守一半。
+    #[test]
+    fn every_spawn_sets_stdin() {
+        let src = production_code(&this_file());
+        let lines = strip_comments(&src);
+        let chains = spawn_chains(&lines);
+
+        assert!(
+            chains.len() >= 2,
+            "只找到 {} 条 `Command::new → .spawn()` 链，但生产路径至少有两条\
+             （前台 tokio / 后台 std）—— 扫描逻辑可能失效了，先修闸门本身。",
+            chains.len()
+        );
+
+        let missing: Vec<usize> = chains
+            .iter()
+            .filter(|(_, has)| !has)
+            .map(|(line, _)| *line)
+            .collect();
+
+        assert!(
+            missing.is_empty(),
+            "⚠️ 这些 spawn 点没设 stdin（`fs_tools.rs` 第 {missing:?} 行开头）——\n\
+             子进程会**继承父进程的 stdin**。如果 legion 从终端启动，\n\
+             那个 stdin 是开着等输入的控制台 ⇒ 一条缺必选参数的命令\n\
+             （比如 pwsh 里裸写 `echo`）会静默挂到超时：\n\
+             一条 1 秒的命令跑 96 秒，而且 exitCode 0、ok: true。\n\
+             \n\
+             修法：那条构造链上加 `.stdin(stdin_eof())`。\n\
+             ⚠️ 两个 spawn 点都要 —— 漏一处只是一半形态会挂，更难查。"
+        );
+    }
+
+    /// 闸门自己得是**活的** —— 造违规 / 合规两段，看它判得对不对。
+    ///
+    /// ## ⚠️ 为什么这条不能省
+    ///
+    /// 扫描类闸门最容易病的地方是「扫了几千行、报通过」—— 锚点写错、
+    /// 或者压根没匹配上。那样它看着在工作，实际一条都没守。
+    /// （#63 踩过：正则锚了行首 ⇒ 一行多声明的 CSS 全漏掉 ⇒ 报「✅ 通过」。）
+    #[test]
+    fn the_stdin_gate_actually_rejects_a_missing_stdin() {
+        // 违规：有 Command::new、有 .spawn()、中间没有 .stdin(
+        let bad = "    let mut cmd = Command::new(\"sh\");\n\
+                       cmd.arg(\"-c\").arg(\"echo\");\n\
+                       cmd.stdout(Stdio::piped());\n\
+                       let child = cmd.spawn().unwrap();";
+        let chains = spawn_chains(&strip_comments(bad));
+        assert_eq!(chains.len(), 1, "扫描逻辑没找到那条链");
+        assert!(
+            !chains[0].1,
+            "⚠️ 闸门瞎了 —— 违规代码被判成「有 stdin」。这种闸门比没有更糟：\
+             它会给出一份假的安心。"
+        );
+
+        // 合规：同一段，加上 .stdin(
+        let good = "    let mut cmd = Command::new(\"sh\");\n\
+                        cmd.arg(\"-c\").arg(\"echo\");\n\
+                        cmd.stdin(Stdio::null());\n\
+                        cmd.stdout(Stdio::piped());\n\
+                        let child = cmd.spawn().unwrap();";
+        let chains = spawn_chains(&strip_comments(good));
+        assert_eq!(chains.len(), 1);
+        assert!(chains[0].1, "闸门把合规代码判成不合规了");
+    }
+
+    /// 注释里写 `Command::new` **不该**被当成 spawn 点。
+    ///
+    /// ⚠️ 本文件里全是这类注释（「为什么用 std 不用 tokio」）。
+    /// 不跳过的话闸门会对着解释报「这里没设 stdin」—— 那种噪音
+    /// 会让人把闸门关掉，而关掉之后就什么都不守了。
+    #[test]
+    fn comments_mentioning_command_new_are_ignored() {
+        let src = "    // 这里用 Command::new 而不是别的\n\
+                       /// doc 里也提 Command::new\n\
+                       let mut cmd = Command::new(\"sh\");\n\
+                       cmd.stdin(Stdio::null());\n\
+                       let c = cmd.spawn().unwrap();";
+        let chains = spawn_chains(&strip_comments(src));
+        assert_eq!(
+            chains.len(),
+            1,
+            "注释里的 `Command::new` 被当成 spawn 点了 —— 闸门会报假警"
+        );
+        assert!(chains[0].1);
+    }
+
+    /// ⭐ `stdin_eof()` 的实现必须真的是 `Stdio::null()`。
+    ///
+    /// ## 为什么这条值得单独钉
+    ///
+    /// 「关掉 stdin」有几种写法，其中 `Stdio::inherit()` 看起来也像
+    /// 「明确指定了」，但**它恰恰是这个 bug 本身**（继承父进程的控制台）。
+    ///
+    /// ⚠️ 不能靠 `format!("{:?}", ...)` 比 —— `Stdio` 的 Debug 是
+    /// `Stdio { .. }`，`null()` 和 `inherit()` 打出来一模一样（实测）。
+    /// 所以只能看源码。
+    #[test]
+    fn stdin_eof_is_really_null_not_inherit() {
+        let src = production_code(&this_file());
+        let i = src
+            .find("fn stdin_eof()")
+            .expect("找不到 `stdin_eof` —— 函数被改名了？闸门要跟着改");
+        let body = &src[i..];
+        let body = &body[..body.find('}').expect("函数体没闭合")];
+
+        assert!(
+            body.contains("Stdio::null()"),
+            "`stdin_eof()` 的实现不是 `Stdio::null()`。函数体：{body}"
+        );
+        assert!(
+            !body.contains("Stdio::inherit()"),
+            "⚠️ `stdin_eof()` 变成了 `inherit` —— 那就是 issue #709 的 bug 本身：\
+             子进程继承父进程的控制台，缺必选参数的命令会静默挂到超时。函数体：{body}"
         );
     }
 }
