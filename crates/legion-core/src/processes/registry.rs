@@ -107,6 +107,32 @@ struct Entry {
     /// ⚠️ 这也避开了一个真错：墙上时钟可被调（对时 / 用户改时区），
     /// 用它会算出**负数耗时**。`Instant` 不受影响。
     started: std::time::Instant,
+    /// ⭐ **跑太久要不要叫你、超过多久叫**（issue #692）。
+    ///
+    /// `None` = 别管我（dev server 这类本来就该常驻的）。
+    ///
+    /// ## ⚠️ 为什么它不进行（`ProcessRow`）
+    ///
+    /// 跟 `started` / `pending_drains` 同一个理由：行是**快照**，给 agent
+    /// 和 UI 看的；而「订阅了多久要叫」是**内部簿记**，UI 不该看见它，
+    /// 也没有任何一个消费者需要它。
+    ///
+    /// ## ⚠️ 为什么默认是 `None` 而不是 600
+    ///
+    /// 表是**中性**的：它不认识「600 秒」这个数，那是 `bash` 工具层的默认值。
+    /// 把默认值写进表 ⇒ 「谁有权决定提醒阈值」变成两个地方各知道一次，
+    /// 而 `watchdog` / `cron` 起来时想要的默认值多半不是 600。
+    notify_after: Option<std::time::Duration>,
+    /// ⭐ **已经叫过一次了**（issue #692 的 oneshot）。
+    ///
+    /// ## ⚠️ 为什么必须有这个 bool（而不是靠「扫到的间隔」）
+    ///
+    /// sweeper 每 1 秒一拍。没有这个标记，一个跑了 10 分钟的任务
+    /// 会在之后**每一秒**都命中阈值 ⇒ 一秒一条消息，agent 直接被轰死。
+    ///
+    /// 这也是 #495 §十 遗留 4 那条「唤醒预算」的答案：**oneshot 天然满足**
+    /// —— 一个任务一辈子只叫一次，不可能「被叫醒 → 起新任务 → 再被叫醒」自激。
+    stall_notified: bool,
 }
 
 fn table() -> &'static Mutex<Vec<Entry>> {
@@ -148,6 +174,12 @@ fn lock() -> MutexGuard<'static, Vec<Entry>> {
 ///
 /// - `child` / `group`：spawn 的产物（**所有权交给表**）
 /// - `agent` / `kind` / `command` / `cwd`：展示用
+/// - `notify_after`：**跑多久没结束要叫 agent 一声**（issue #692）
+///   - `Some(d)` = 超过 `d` 叫一次（oneshot）
+///   - `None` = 别管我（dev server 这类本来就该常驻的）
+///
+///   ⚠️ **默认值不在这里** —— 表是**中性**的，它不知道「600 秒」这个数。
+///   那是 `bash` 工具层的决定（而且 `watchdog` / `cron` 想要的默认值多半不是 600）。
 ///
 /// ## 返回
 ///
@@ -166,6 +198,7 @@ pub fn register(
     kind: ProcessKind,
     command: impl Into<String>,
     cwd: impl Into<String>,
+    notify_after: Option<std::time::Duration>,
 ) -> ProcessRow {
     let command = command.into();
     let pid = child.id();
@@ -200,6 +233,8 @@ pub fn register(
         //    接管道的调用方要显式调 `expect_drains()` 报上来。
         pending_drains: 0,
         started: std::time::Instant::now(),
+        notify_after,
+        stall_notified: false,
     });
     drop(t); // ⚠️ 投递前必须放锁
     super::notify::fire(just_finished);
@@ -476,6 +511,51 @@ impl Finished {
     }
 }
 
+/// ⭐ **一个还在跑、但跑太久的行**（issue #692）。
+///
+/// ## ⚠️ 为什么它是新类型，不塞进 `Finished` / `ProcessNotice`
+///
+/// `ProcessNotice` 里的 `status: ProcessStatus` 语义是「**它结束了没有**」。
+/// 一条「还在跑」的通知塞进去，`status` 只能填 `Running` ——
+/// 而 `ProcessNotifier::finished()` 这个名字也在说谎。
+///
+/// ⇒ 「结束了」和「还没结束但该叫一声」是**两件事**，类型上就分开。
+/// 否则下一个读代码的人会以为 `stalled` 也算一个终态。
+pub struct Stalled {
+    /// 现在的行快照（`status` 是 `Running` —— 它就是靠这个才能算「还没结束」）
+    pub row: ProcessRow,
+    /// 已经跑了多少秒
+    pub elapsed_secs: u64,
+    /// agent 当初给的阀值（秒）—— 文案要说「超过了你给的 30 分钟」
+    pub notify_after_secs: u64,
+}
+
+impl Stalled {
+    fn new(
+        row: &ProcessRow,
+        started: std::time::Instant,
+        notify_after: std::time::Duration,
+    ) -> Self {
+        Self {
+            row: row.clone(),
+            elapsed_secs: started.elapsed().as_secs(),
+            notify_after_secs: notify_after.as_secs(),
+        }
+    }
+
+    /// 转成投递口要的形状。
+    pub fn notice(&self) -> crate::ports::ProcessStall {
+        crate::ports::ProcessStall {
+            id: self.row.id.as_str().to_string(),
+            name: self.row.name.clone(),
+            kind: self.row.kind,
+            elapsed_secs: self.elapsed_secs,
+            notify_after_secs: self.notify_after_secs,
+            last_output_at: self.row.last_output_at.clone(),
+        }
+    }
+}
+
 /// ⭐ **扫一遍，返回这一轮刚结束的**（阶段 ④ 的轮询线程用）。
 ///
 /// ## ⚠️ 为什么这个函数存在（而不是让线程自己调 `list()`）
@@ -495,6 +575,73 @@ pub fn sweep_finished() -> Vec<Finished> {
     let finished = reconcile_locked(&mut t);
     reap_locked(&mut t);
     finished
+}
+
+/// ⭐ **扫一遍，返回这一轮刚「跑太久」的**（issue #692 的 oneshot）。
+///
+/// ## 判据
+///
+/// ```text
+/// 还活着（!is_terminal） && 订阅了阈值 && 超过阀值 && 还没叫过
+/// ```
+///
+/// 命中就**当场把 `stall_notified` 置 true** —— 这是 oneshot 的全部实现。
+/// sweeper 每 1 秒一拍，不置这个标记的话一个跑了 10 分钟的任务
+/// 会在之后**每一秒**都命中 ⇒ 一秒一条消息。
+///
+/// ## ⚠️ 为什么不先 `reconcile`
+///
+/// `sweep_finished` 已经把全表对过账了（`notify::tick` 里先调它），
+/// 这里看到的 `status` 已经是新的。再对一次账等于白花一倍
+/// `try_wait` 系统调用的钱，而且会让两个函数对「谁负责对账」变成两份说法。
+///
+/// ⚠️ 但**不假设调用方一定先调了 `sweep_finished`** —— 这里自己判 `is_terminal`，
+/// 已经结束的行不会因为顺序错了而被当成「还在跑」。
+///
+/// ## ⚠️ 一个需要知道的取舍：标记在锁内，投递在锁外
+///
+/// `stall_notified` 在**拿到锁的这一刻**就置位了，而真正投递（`fire_stalled`）
+/// 在锁外。两者的窗口里如果投递失败（`NOTIFIER` 是 `None`），
+/// 这一条告警就**丢了** —— 而且不会重发（标记已经是 true）。
+///
+/// ⇒ 反过来的方案（先投递再标记）需要一把锁跳两次，中间那一秒里
+/// 下一拍会**再命中一次** ⇒ 变成两条。两害相权：
+///
+/// - 选现在这个：最坏是「没人接的时候丢一条」
+/// - 选另一个：最坏是「重复发」⇒ **oneshot 就破了**，而那是这个特性的根本前提
+///
+/// 生产里 `set_notifier` 在宿主启动时就装好了（且**先装再起 sweeper**，
+/// 见 [`super::notify::set_notifier`]），所以这个窗口只存在于探针 / 测试。
+/// 丢了也只是一个探针少看一条 —— 而重复发会把 agent 轰死。
+pub fn sweep_stalled() -> Vec<Stalled> {
+    let mut t = lock();
+    let now = std::time::Instant::now();
+
+    let mut stalled = Vec::new();
+    for e in t.iter_mut() {
+        // 已经结束的永不报 —— 结束有 `finished` 那条路，别抢它的活
+        if e.row.status.is_terminal() {
+            continue;
+        }
+        // ⭐ oneshot：叫过就不再叫
+        if e.stall_notified {
+            continue;
+        }
+        let Some(threshold) = e.notify_after else {
+            continue; // 订阅了「别管我」
+        };
+
+        // ⚠️ 用 `started`（单调时钟）算，不用 `started_at` 字符串 ——
+        //    墙上时钟被 NTP 调回去会算出负数（`Entry::started` 的注释里写了）
+        if now.saturating_duration_since(e.started) < threshold {
+            continue;
+        }
+
+        // ⭐ 当场标记 —— 在**同一个锁内**，不会跟下一秒的拍竞争
+        e.stall_notified = true;
+        stalled.push(Stalled::new(&e.row, e.started, threshold));
+    }
+    stalled
 }
 
 fn reconcile_locked(t: &mut [Entry]) -> Vec<Finished> {

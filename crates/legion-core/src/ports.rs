@@ -479,6 +479,29 @@ pub trait ProcessNotifier: Send + Sync {
     ///
     /// 调用点在后台线程 / 持锁的路径上。实现里只该做「投递」，不该做 IO 等待。
     fn finished(&self, agent: &str, notice: ProcessNotice);
+
+    /// 一个后台进程**还在跑，但跑太久了**（issue #692）。
+    ///
+    /// ## 为什么它是一个单独的方法，不是 `finished` 的一个变体
+    ///
+    /// 「结束了」和「还在跑」是**两件不同的事**，而且后果完全不同：
+    ///
+    /// | | `finished` | `stalled` |
+    /// |---|---|---|
+    /// | 名字是否成真 | 任务真的结束了 | 任务**没**结束 |
+    /// | agent 该做什么 | 去取输出 | **自己判断**（停 / 继续等 / 不管） |
+    /// | 平台的态度 | 告知结果 | **只提醒，绝不替它决定** |
+    ///
+    /// 合成一个方法的话，实现方就得在内部再分支一次，而且
+    /// 「`status` 是 `Running` 还发结束通知」这件事看起来就像 bug。
+    ///
+    /// ## ⚠️ **oneshot** —— 一个任务一辈子只会调一次
+    ///
+    /// 去重不靠实现方，靠 [`crate::processes::registry`] 里那个 `stall_notified` bool
+    /// （在同一个锁内置位）。实现方不需要自己防重。
+    ///
+    /// ## ⚠️ 实现方必须**不阻塞**（同 `finished`）
+    fn stalled(&self, agent: &str, notice: ProcessStall);
 }
 
 /// 一个后台进程结束时，agent 需要知道的最小事实集。
@@ -527,6 +550,77 @@ impl ProcessNotice {
             self.name,
             self.status.label(),
             self.elapsed_secs,
+            self.id
+        )
+    }
+}
+
+/// 一个后台进程**还在跑、但跑太久了** —— agent 需要知道的最小事实集（issue #692）。
+///
+/// ## ⚠️ 它**没有** `status` 字段
+///
+/// 跟 [`ProcessNotice`] 的关键差别。`ProcessNotice::status` 回答「它怎么结束的」，
+/// 而这个类型的全部前提就是「**它没有结束**」。带一个恒为 `Running` 的字段
+/// 只会让读者去找「那什么时候是别的值」。
+///
+/// ## ⚠️ 文案只给事实，**不下判断**
+///
+/// `types.rs` 里写死了一条纪律：[`crate::processes::ProcessStatus`]
+/// **不回答**「它是不是卡死了」。而一个 `npm run dev` 静默半小时
+/// **完全正常**。
+///
+/// ⇒ 这条消息里**不许出现**「卡住 / 卡死 / 可能挂了 / 建议终止」这类判断，
+/// 只报三个能对账的数：跑了多久、最后一次输出是什么时候、agent 当初给的阈值是多少。
+/// 判断留给 agent —— 它知道自己起的是什么命令。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcessStall {
+    /// 哪个进程（agent 拿这个去 `process_stop` / `process_output`）
+    pub id: String,
+    /// 人类的短名（`npm run dev`）
+    pub name: String,
+    /// 哪一类（bash / watchdog / cron / subagent）
+    pub kind: crate::processes::ProcessKind,
+    /// 已经跑了多少秒
+    pub elapsed_secs: u64,
+    /// agent 当初给的阈值（秒）—— 文案要说「超过了你给的 N」
+    ///
+    /// ⚠️ 必须带上：不带的话 agent 会以为是平台自己随手定的一个数，
+    /// 而不知道「这个数是我自己设的」⇒ 它就不会去调整它。
+    pub notify_after_secs: u64,
+    /// 最后一次输出是什么时候（RFC3339，`None` = 从来没出过任何输出）
+    ///
+    /// ⚠️ **软观测** —— 这是判断「它是不是真不动了」唯一可用的信号，
+    /// 但它本身证明不了任何事（`types.rs` §4.3）。
+    pub last_output_at: Option<String>,
+}
+
+impl ProcessStall {
+    /// 拼成给 agent 看的一段话。
+    ///
+    /// ## 文案的三条决定
+    ///
+    /// 1. **先给三个数**（跑了多久 / 最后输出什么时候 / 你给的阈值）——
+    ///    这是 agent 判断的全部依据，要排在前面
+    /// 2. **明说「没有出错，也不是被停掉了」** —— 否则 agent 会以为任务挂了，
+    ///    跑去做没用的事（比如重新起一个）
+    /// 3. **告诉它下次怎么关掉** —— 不说这句的话，它的反应会是
+    ///    「被提醒 → 杀掉 → 下次照起」，而不是「这次就该加 null」
+    pub fn message(&self) -> String {
+        let last_output = match &self.last_output_at {
+            Some(t) => format!("最后一次输出在 {t}"),
+            None => "它到现在**一个字节都没输出过**".to_string(),
+        };
+
+        format!(
+            "【后台{}还在跑】{} —— 已运行 {} 秒，{last_output}。\n\
+             没有出错，也不是被停掉了 —— 只是超过了你起的时候给的 {} 秒。\n\
+             要停：`process_stop`（id: {}）；要看它现在在干嘛：`process_output`。\n\
+             ⚠️ 我不知道它是不是该结束了 —— 这一点只有你能判断。\
+             如果它本来就该一直跑，下次起的时候加 `notify_after_secs: null`，我就不会再叫你了。",
+            self.kind.label(),
+            self.name,
+            self.elapsed_secs,
+            self.notify_after_secs,
             self.id
         )
     }

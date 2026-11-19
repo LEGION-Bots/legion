@@ -3698,3 +3698,79 @@ async fn process_output_drops_the_polling_hint_once_finished() {
         "任务都结束了还在说「还在跑、别轮询」—— 恒带就是噪音：{out}"
     );
 }
+
+// ══════════════════════════════════════════════════════════════
+//  「跑太久」告警 —— 参数解析 + 可发现性（issue #692）
+// ══════════════════════════════════════════════════════════════
+//
+// 这里钉的是**可发现性**那一半：信封 `hint` 里说了这件事
+// （否则跟 #608 一样：机制做了，但 agent 读不到）。
+//
+// 参数解析（`null` / `0` / 没给 的语义）在 `fs_tools.rs` 的
+// `notify_after_args_tests` 里 —— 那是纯函数，能确定性地验。
+
+/// ⭐ **信封 hint 必须提到「跑太久会叫你」**。
+///
+/// ## ⚠️ 这是 #608 的账
+///
+/// 那个能力（结束通知）做完了，但 agent 读不到 —— 闲置了两天，
+/// 所有 agent 都在拿 `sleep` 干等。这次同一个坑不能再踩。
+///
+/// 落点选信封 hint，理由跟 #608 一样：**agent 拿到 id 的同一刻**，
+/// 它一定会读这段；参数描述它可能永远不打开。
+#[tokio::test]
+async fn bash_background_hint_mentions_the_stall_notice() {
+    let (_d, scope) = setup();
+    let out = call(
+        &bash_with_agent(scope, "test-agent"),
+        serde_json::json!({ "command": "sleep 30", "background": true }),
+    )
+    .await;
+
+    let hint = out["hint"].as_str().unwrap_or("");
+    assert!(
+        hint.contains("太久") || hint.contains("跑太久"),
+        "信封 hint 里没提「跑太久会叫你」—— 这就是 #608 那个坑又踩一遍：\
+         机制做完了但 agent 读不到，等于没有。hint 是：{hint}"
+    );
+    assert!(
+        hint.contains("notify_after_secs"),
+        "hint 里没给参数名 —— agent 想关掉的时候不知道该写什么。hint 是：{hint}"
+    );
+
+    if let Some(id) = out["id"].as_str() {
+        stop_by_id(id);
+    }
+}
+
+/// ⭐ **任务还在跑时调 `process_output`，hint 也要提「跑太久会叫你」**（#692）。
+///
+/// ## ⚠️ 为什么这个时刻特别重要
+///
+/// agent 调 `process_output` 的那一刻，问的恰好是
+/// **「它跑了这么久了还没完，要不要管」** —— 而这句话正好回答那个疑问。
+/// 这是它**正在做的事**的返回值，比任何描述页都更可能被读到。
+#[tokio::test]
+async fn process_output_hint_mentions_the_stall_notice() {
+    let (_d, scope) = setup();
+    let id = start_background_async(scope, "test-agent", "sleep 30").await;
+
+    let out = call(
+        &ProcessOutputTool::new(Some("test-agent")),
+        serde_json::json!({ "id": id }),
+    )
+    .await;
+
+    let hint = out["hint"].as_str().unwrap_or("");
+    assert!(
+        hint.contains("太久"),
+        "还在跑的时候 hint 里没提「跑太久会叫你」—— agent 这一刻问的恰好是\
+         「它跑这么久还没完要不要管」，而这句话正好回答它。hint 是：{hint}"
+    );
+    assert!(
+        hint.contains("kill"),
+        "hint 里没说「不会 kill 它」—— agent 会以为跑太久就被平台杀掉了。hint 是：{hint}"
+    );
+
+    stop_by_id(&id);
+}

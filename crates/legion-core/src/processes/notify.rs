@@ -35,7 +35,7 @@ use std::time::Duration;
 
 use crate::ports::ProcessNotifier;
 
-use super::registry::Finished;
+use super::registry::{Finished, Stalled};
 /// 轮询间隔。
 ///
 /// 1 秒是**人感知的量级**：agent 不会因为晚 0.8 秒知道而做错事，
@@ -86,6 +86,30 @@ fn install(notifier: Arc<dyn ProcessNotifier>) {
 
 /// ⭐ **轮询线程的一拍** —— 扫一遍 + 投递。
 ///
+/// ## 拍里做两件事（issue #692 加了第二件）
+///
+/// ```text
+/// ① sweep_finished → fire          ← 任务结束了
+/// ② sweep_stalled  → fire_stalled   ← 任务还没结束，但跑太久了
+/// ```
+///
+/// ## ⚠️ 为什么两件在同一拍（而不是各起一个线程）
+///
+/// 两件事的**触发条件完全不同**（一个看 `try_wait` 的返回，一个看 `Instant` 的差值），
+/// 但它们共享**同一个对象池**（进程表）和**同一个人手感知量级**（1 秒）。
+/// 各起一个线程 = 两条 1 秒循环去抢同一把锁，不仅白花，还让「表是什么时候被对账的」
+/// 变成两个时间点。
+///
+/// ## ⚠️ 顺序不能反
+///
+/// `sweep_finished` 先跑：它负责 `try_wait` 对账，把状态从 `Running` 推到终态。
+/// 反过来的话，一个「刚好在这一秒里结束、且早就超了阈值」的任务会在
+/// `sweep_stalled` 里被当成「还在跑」而多发一条「还在跑」——
+/// 而那时它已经结束了（假消息）。
+///
+/// ⚠️ `sweep_stalled` 自己也会判 `is_terminal`（不依赖调用顺序的正确性），
+/// 但顺序对了能少一次白跑。
+///
 /// ## ⚠️ 为什么抽出来（而不是写在 `loop` 里）
 ///
 /// `loop { sleep; sweep; fire }` 里**真正会写错的只有「sweep 之后忘了 fire」**
@@ -95,10 +119,12 @@ fn install(notifier: Arc<dyn ProcessNotifier>) {
 /// 抽出来之后，用例能确定性地调这一拍 —— 那半根接线就是被测的了。
 /// 剩下的 `sleep` 循环没什么可错的，靠端到端实跑验。
 pub(crate) fn tick() {
-    // ⚠️ 两行分开写：`sweep_finished` 自己拿放锁，`fire` 在锁外 ——
+    // ⚠️ 两行分开写：`sweep_*` 自己拿放锁，`fire*` 在锁外 ——
     //    让「锁的边界」在代码里看得见
     let finished = super::registry::sweep_finished();
+    let stalled = super::registry::sweep_stalled();
     fire(finished);
+    fire_stalled(stalled);
 }
 
 /// 卸掉投递口（测试用：一个用例装完得能清干净，不然污染下一个）。
@@ -124,6 +150,31 @@ pub(crate) fn fire(finished: Vec<Finished>) {
     };
     for f in finished {
         notifier.finished(&f.row.agent, f.notice());
+    }
+}
+
+/// ⭐ **投递「跑太久」告警**（issue #692，锁外调用）。
+///
+/// ## ⚠️ 和 [`fire`] 一样：先 clone 出 `Arc` 再放锁
+///
+/// 实现方的 `stalled()` 也会回调 host，持着 `NOTIFIER` 的锁去调它
+/// 等于把「装 notifier」也堵住。
+///
+/// ## ⚠️ oneshot 的去重**不在这里**
+///
+/// 去重在 [`super::registry::sweep_stalled`] 里——它在**同一个锁内**
+/// 把 `stall_notified` 置位。放这儿做的话需要第二个「已发过」集合，
+/// 那就是两份状态了。
+pub(crate) fn fire_stalled(stalled: Vec<Stalled>) {
+    if stalled.is_empty() {
+        return;
+    }
+    let notifier = NOTIFIER.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let Some(notifier) = notifier else {
+        return; // 没人接 —— 静默，不是错误
+    };
+    for s in stalled {
+        notifier.stalled(&s.row.agent, s.notice());
     }
 }
 

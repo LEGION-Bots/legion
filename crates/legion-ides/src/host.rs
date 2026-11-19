@@ -1994,6 +1994,29 @@ impl legion_core::ports::ProcessNotifier for HostProcessNotifier {
         //    放这儿就成了一份私有副本，迟早跟别的 kind 漂。
         runtime.submit(Input::system(notice.message()));
     }
+
+    /// ⭐ **「跑太久」告警**（issue #692）。
+    ///
+    /// 路径跟 [`Self::finished`] **完全一样** —— 查表 → clone Arc → 锁外 submit。
+    /// 区别只在文案（那个在 core），以及这里**什么也不杀**。
+    ///
+    /// ## ⚠️ 只投一条消息，不碰进程
+    ///
+    /// 煊 11-19 拍的：**只通知，不 kill**。平台猜不准一条命令该跑多久
+    /// （`npm run dev` 本来就该一直跑），判断权在 agent。
+    /// 这里多写一行 `processes::stop()` 就把那个判断权抢走了。
+    fn stalled(&self, agent: &str, notice: legion_core::ports::ProcessStall) {
+        let runtime = {
+            let guard = self.agents.lock().unwrap_or_else(|e| e.into_inner());
+            guard.get(agent).map(|e| e.runtime.clone())
+        };
+
+        let Some(runtime) = runtime else {
+            return;
+        };
+
+        runtime.submit(Input::system(notice.message()));
+    }
 }
 
 #[cfg(test)]

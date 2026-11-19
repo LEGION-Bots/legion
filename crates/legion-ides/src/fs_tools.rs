@@ -33,6 +33,19 @@ use tokio::io::AsyncReadExt;
 
 use crate::tools::platform_spec;
 
+/// 后台任务「跑太久」的默认阀值 —— **别名，不是定义**（issue #692）。
+///
+/// 真值在 [`legion_core::domain::fs_tools::DEFAULT_NOTIFY_AFTER_SECS`]。
+///
+/// ## ⚠️ 为什么这里不写第二份 600
+///
+/// 因为这个数**有两个消费者**：工具声明的 `input_schema.default`（在 core）
+/// 和本文件的参数解析。两处各写一份的话会漂，而漂了**没人会发现**
+/// —— schema 说 600、实际按 300 算，两边看起来都对。
+///
+/// 声明层是唯一真相源，执行层引用它。
+use legion_core::domain::fs_tools::DEFAULT_NOTIFY_AFTER_SECS as BASH_DEFAULT_NOTIFY_AFTER;
+
 /// 文件系统的**作用域** —— 一个 agent 的家。
 ///
 /// ⚠️ 用它做「相对路径的基准」和「bash 的 cwd」，**不是沙箱**：
@@ -1418,8 +1431,48 @@ impl Tool for WriteTool {
 
 /// 默认超时。长任务可以给更大，但**别给超大值**（卡住的命令会白占一整轮）。
 const BASH_DEFAULT_TIMEOUT: u64 = 120;
+
 /// stdout / stderr 各截断到多少字节。
 const BASH_MAX_OUTPUT: usize = 32 * 1024;
+
+/// ⭐ 把 `notify_after_secs` 参数解成「要不要叫、超过多久叫」（issue #692）。
+///
+/// ## 为什么抽成纯函数
+///
+/// 因为这四种形态的语义**很容易写混**，而混了的后果全都不可见：
+///
+/// | 输入 | 语义 |
+/// |---|---|
+/// | 没给 key | 默认 600 秒（开着） |
+/// | `null` | **别管我** —— 显式关掉 |
+/// | `0` | **别管我** —— 同 `null`，两种写法都接 |
+/// | 正整数 | 超过它叫一次 |
+/// | 别的类型 | 用默认（**故意不报错**） |
+///
+/// ⚠️ 最要命的一条：`null` 和「没给 key」**意思相反**。用
+/// `unwrap_or(default)` 的话两者会被当成同一件事 ⇒ agent 想关的时候
+/// 只能不给，而不给就是开 ⇒ **这个开关永远关不掉**。
+///
+/// ## ⚠️ 为什么不校验类型、不报错
+///
+/// bash 是逃生舱。提醒阀值填歪了（写成字符串、负数、小数）不该让
+/// 整条命令起不来 —— 一条能跑的命令比一份漂亮的参数校验重要。
+/// 落回默认值（开着）是安全的那一侧：最坏情况是多提醒一次，
+/// 而不是「任务起了但永远不会被叫」。
+fn notify_after_from_args(args: &Value) -> Option<Duration> {
+    let default = || Some(Duration::from_secs(BASH_DEFAULT_NOTIFY_AFTER));
+
+    match args.get("notify_after_secs") {
+        None => default(),
+        Some(Value::Null) => None,
+        Some(v) => match v.as_u64() {
+            // ⚠️ `0` = 关掉，不是「立刻叫」—— 0 秒阈值等于每拍都命中
+            Some(0) => None,
+            Some(n) => Some(Duration::from_secs(n)),
+            None => default(),
+        },
+    }
+}
 
 pub struct BashTool {
     scope: FsScope,
@@ -1811,11 +1864,34 @@ impl BashTool {
     /// 后台模式存在的理由就是「这条命令要跑很久」（煊 11-14 拍的口子 A）。
     /// 给它一个默认 120 秒的超时等于把它变回前台模式。
     ///
-    /// 将来真要加超时，也**不用改这里**：起一个定时器到点调
-    /// `processes::stop(&id)` 就行（`stop` 阶段 ④ 就有，超时只是换个触发者）。
-    /// ⚠️ 那个定时器**不能写进 legion-core** —— 那边故意不引 tokio
-    /// （契约纯同步），定时器属于调用方。
-    async fn spawn_background(&self, command: &str, cwd: &std::path::Path) -> String {
+    /// ## ⭐ 但「跑太久」会叫你一声（issue #692）
+    ///
+    /// 超时不 kill，**只插一条消息**。阈值由 `notify_after_secs` 决定：
+    ///
+    /// | 值 | 行为 |
+    /// |---|---|
+    /// | 不给 | 默认 [`BASH_DEFAULT_NOTIFY_AFTER`]（600 秒） |
+    /// | `N` | 跑超过 N 秒叫一次 |
+    /// | `null` / `0` | **别管我**（dev server 这类本来就该常驻的） |
+    ///
+    /// ⚠️ **oneshot —— 只叫一次**。不是每隔 600 秒就叫。理由：周期性提醒
+    /// 会变成噪音，agent 很快学会无视它；而且一个任务一辈子只叫一次，
+    /// 不可能造成「被叫醒 → 起新任务 → 再被叫醒」的自激（#495 §十 遗留 4）。
+    ///
+    /// ⚠️ **不 kill** 是煊拍的：平台猜不准一条命令该跑多久（`npm run dev`
+    /// 本来就该一直跑），判断权该留给 agent —— 它知道自己起的是什么。
+    /// 这里改成 `processes::stop()` 就把那个判断权抢走了。
+    ///
+    /// ## ⚠️ 那个定时器**不能写进 legion-core**
+    ///
+    /// 那边故意不引 tokio（契约纯同步）。所以落地在 `notify.rs` 那个
+    /// **已经存在的 1 秒 sweeper** 上 —— 同一拍顺手扫一遍，零新增线程。
+    async fn spawn_background(
+        &self,
+        command: &str,
+        cwd: &std::path::Path,
+        notify_after: Option<std::time::Duration>,
+    ) -> String {
         // ⚠️ 没有身份就拒绝 —— 不能登记一个 `agent: ""` 的无主行。
         //
         // 进程表里出现无主的行，UI 和「这个 agent 跑了几个任务」的计数
@@ -1913,6 +1989,7 @@ impl BashTool {
             legion_core::processes::ProcessKind::Bash,
             command,
             cwd.display().to_string(),
+            notify_after,
         );
 
         // ⭐⭐ **起两个排空线程**（issue #495 阶段 ③）。
@@ -1969,7 +2046,7 @@ impl BashTool {
             //    但这是它拿到 id 的同一刻的返回值，**它一定会读**。
             //    讲机制（通知走队列、要等这轮结束）而不是下禁令 ——
             //    LLM 的训练先验里 sleep 等后台太常见，不说清为什么它照睡。
-            "hint": "⭐ **这条命令跑完会主动通知你** —— 平台会插一条消息回对话（带 id 和耗时），你不用等。\n⚠️ **千万别写 `sleep` 去等它**：通知走队列、**要等这一轮结束才进来**，\n你睡多久它都不会来，只是白占时间 —— 起完就去干别的，把这轮正常结束，通知会把你叫醒。\n输出用 `process_output` 增量取（读了就清），停掉用 `process_stop`。",
+            "hint": "⭐ **这条命令跑完会主动通知你** —— 平台会插一条消息回对话（带 id 和耗时），你不用等。\n⚠️ **千万别写 `sleep` 去等它**：通知走队列、**要等这一轮结束才进来**，\n你睡多久它都不会来，只是白占时间 —— 起完就去干别的，把这轮正常结束，通知会把你叫醒。\n⭐ **跑太久（默认 600 秒）也会叫你一次** —— 只叫一次，**不会 kill 它**；本来就该常驻的任务加 `notify_after_secs: null` 就别叫。\n输出用 `process_output` 增量取（读了就清），停掉用 `process_stop`。",
             "changed": []
         })
         .to_string()
@@ -2031,7 +2108,8 @@ impl Tool for BashTool {
             .and_then(|v| v.as_bool())
             .unwrap_or(false)
         {
-            return Ok(self.spawn_background(command, &cwd).await);
+            let notify_after = notify_after_from_args(&args);
+            return Ok(self.spawn_background(command, &cwd, notify_after).await);
         }
 
         let started = Instant::now();
@@ -2365,6 +2443,108 @@ mod git_identity_ops_tests {
                 EnvOp::Remove("GIT_COMMITTER_NAME"),
                 EnvOp::Remove("GIT_COMMITTER_EMAIL"),
             ]
+        );
+    }
+}
+
+#[cfg(test)]
+mod notify_after_args_tests {
+    use super::{notify_after_from_args, BASH_DEFAULT_NOTIFY_AFTER};
+    use serde_json::json;
+    use std::time::Duration;
+
+    fn default_dur() -> Option<Duration> {
+        Some(Duration::from_secs(BASH_DEFAULT_NOTIFY_AFTER))
+    }
+
+    /// ⭐ 不给 ⇒ 默认 600 秒（**开着**）。
+    ///
+    /// ⚠️ 这条防「默认关掉」：那样能力的实际使用者是 0，而所有测试都绿。
+    #[test]
+    fn missing_key_falls_back_to_the_default_which_is_on() {
+        assert_eq!(notify_after_from_args(&json!({})), default_dur());
+        assert_eq!(
+            notify_after_from_args(&json!({ "background": true })),
+            default_dur()
+        );
+    }
+
+    /// ⭐ `null` ⇒ **关掉**。
+    ///
+    /// ## ⚠️ 这是整个开关能不能用的判据
+    ///
+    /// `null` 和「没给」在 JSON 上是两件事，但 `unwrap_or` 系的方法会把它们
+    /// 当成同一件 ⇒ agent **永远关不掉**提醒（想关只能不给，而不给就是开）。
+    #[test]
+    fn null_turns_it_off() {
+        assert_eq!(
+            notify_after_from_args(&json!({ "notify_after_secs": null })),
+            None,
+            "⚠️ `null` 被当成了「没给」—— 那 agent 就没法关掉提醒"
+        );
+    }
+
+    /// ⭐ `0` 也是关掉，不是「立刻叫」。
+    ///
+    /// ⚠️ 0 秒阈值 = 每拍都命中。当成「立刻叫」的话，agent 写 0 想关掉，
+    /// 实际结果是**立刻被叫一次**；而 oneshot 让这件事看起来还挺像
+    /// 「关掉了」（只叫一次）—— 更难查。
+    #[test]
+    fn zero_turns_it_off_too() {
+        assert_eq!(
+            notify_after_from_args(&json!({ "notify_after_secs": 0 })),
+            None,
+            "⚠️ `0` 被当成了阈值 0 秒 —— 那等于每拍都命中，不是关掉"
+        );
+    }
+
+    /// 正整数就是它自己。
+    #[test]
+    fn a_positive_integer_is_used_as_is() {
+        assert_eq!(
+            notify_after_from_args(&json!({ "notify_after_secs": 30 })),
+            Some(Duration::from_secs(30))
+        );
+        assert_eq!(
+            notify_after_from_args(&json!({ "notify_after_secs": 7200 })),
+            Some(Duration::from_secs(7200))
+        );
+    }
+
+    /// ⭐ 类型写歪了 ⇒ 落回默认（**开着**），不报错。
+    ///
+    /// ## ⚠️ 为什么是「开着」那一侧
+    ///
+    /// bash 是逃生舱，参数填歪不该让命令起不来。而两个失败方向里：
+    ///
+    /// - 落回「开着」⇒ 最坏是多提醒一次（可恢复）
+    /// - 落回「关掉」⇒ 任务永远没人叫（**静默失效**，没人发现）
+    ///
+    /// ⇒ 选可恢复的那个。
+    #[test]
+    fn a_wrong_type_falls_back_to_the_default_not_off() {
+        for weird in [
+            json!({ "notify_after_secs": "600" }),
+            json!({ "notify_after_secs": -1 }),
+            json!({ "notify_after_secs": 1.5 }),
+            json!({ "notify_after_secs": true }),
+        ] {
+            assert_eq!(
+                notify_after_from_args(&weird),
+                default_dur(),
+                "写歪的值 {weird} 该落回默认（开着），而不是关掉 —— \
+                 落回关掉的话任务永远没人叫，且没有任何症状"
+            );
+        }
+    }
+
+    /// 默认值必须还是 600 —— 这个数变了两处（schema / 解析）会一起变，
+    /// 但**这条测试钉的是「它没被随手改成别的数」**。
+    #[test]
+    fn the_default_is_still_600_seconds() {
+        assert_eq!(
+            BASH_DEFAULT_NOTIFY_AFTER, 600,
+            "煊 11-19 拍的是 600 秒。真要改，连着 issue #692 一起改。"
         );
     }
 }
