@@ -344,6 +344,29 @@ if (process.argv.includes("--baseline")) {
 
 const baseline = loadBaseline();
 
+/**
+ * ⭐ **基线涨了之后的规矩**（#683）—— 跟 `check-tokens.mjs` 的 `BASELINE_POLICY` **同文**。
+ *
+ * ⚠️ 两份拷贝是有代价的（会漂）。但这两个脚本是**独立入口**
+ * （`npm run check:tokens` / `check:icons` 分开跑），抽公共模块要新建文件 + 两处 import，
+ * 而这段文案只在**红灯时**才打印 —— 漂了也只是提示文案不一致，不会误判。
+ *
+ * 真到了要改的那一天，两处一起改（搜 `涨了怎么办` 能同时找到两份）。
+ */
+const BASELINE_POLICY = `
+涨了怎么办（按优先级）：
+
+  ① **能在同一个 PR 里修掉的 ⇒ 当场修，不许刷基线。**
+
+  ② **修不了 / 会改外观的 ⇒ 显式刷基线**，并在 commit message 里写明：
+     新增 N 处、理由 Y、留谁来还、跟哪个 issue。
+     刷基线的 PR 正文必须列清楚「欠的是什么、为什么这次不修」。
+
+  ③ ⛔ **为了让闸门绿而手工改小数字** —— 那是把仪表盘砸了。
+     数字只能通过「真把债还了」或「② 显式刷」来变。
+
+刷基线：npm run token:baseline  /  npm run icons:baseline`;
+
 function checkBaseline({ label, key, counts, details, guide, help }) {
   const base = baseline[key] ?? {};
   const regressions = [];
@@ -367,6 +390,7 @@ function checkBaseline({ label, key, counts, details, guide, help }) {
       }
     }
     console.error(`\n${help}\n`);
+    console.error(BASELINE_POLICY);
     return { failed: true, improved };
   }
 

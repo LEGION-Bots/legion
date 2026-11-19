@@ -1,7 +1,4 @@
 {
-  "src/App.svelte": 7,
-  "src/lib/components/ChatMessage.svelte": 2,
-  "src/lib/components/ChatPane.svelte": 2,
   "src/lib/components/DocViewer.svelte": 5,
   "src/lib/components/ElapsedProbe.svelte": 3,
   "src/lib/components/ManagersPanel.svelte": 2,
@@ -9,10 +6,8 @@
   "src/lib/components/MarkdownView.svelte": 3,
   "src/lib/components/Menu.svelte": 1,
   "src/lib/components/MessageActions.svelte": 3,
-  "src/lib/components/SettingsPanel.svelte": 5,
   "src/lib/components/StateWall.svelte": 1,
-  "src/lib/components/settings/PartnersSection.svelte": 9,
-  "src/lib/markdown/bubble.css": 10,
+  "src/lib/markdown/bubble.css": 4,
   "src/lib/mcp/McpPanel.svelte": 1,
   "src/lib/mcp/views/HubView.svelte": 2,
   "src/lib/mcp/views/InstalledView.svelte": 3,
@@ -22,8 +17,5 @@
   "src/lib/records/ToolCallDrawer.svelte": 2,
   "src/lib/records/TurnDrawer.svelte": 2,
   "src/lib/todo/TodoDrawer.svelte": 8,
-  "src/lib/todo/TodoPanel.svelte": 9,
-  "src/lib/tools/DbgRow.svelte": 1,
-  "src/lib/tools/ToolCard.svelte": 1,
-  "src/lib/tools/legion_theme/Tool.svelte": 1
+  "src/lib/todo/TodoPanel.svelte": 9
 }

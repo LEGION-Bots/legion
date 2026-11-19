@@ -1,22 +1,13 @@
 {
-  "src/App.svelte": 23,
+  "src/ViewerApp.svelte": 1,
   "src/lib/components/AppShell.svelte": 2,
-  "src/lib/components/ChatMessage.svelte": 5,
-  "src/lib/components/ChatPane.svelte": 3,
-  "src/lib/components/ChatView.svelte": 1,
+  "src/lib/components/ChatMessage.svelte": 3,
   "src/lib/components/DocViewer.svelte": 14,
   "src/lib/components/ManagersPanel.svelte": 11,
   "src/lib/components/MarkdownInput.svelte": 5,
   "src/lib/components/MarkdownView.svelte": 17,
   "src/lib/components/PlatformPanel.svelte": 2,
-  "src/lib/components/settings/PartnersSection.svelte": 54,
-  "src/lib/components/SettingsPanel.svelte": 59,
-  "src/lib/markdown/bubble.css": 23,
+  "src/lib/markdown/bubble.css": 17,
   "src/lib/todo/TodoDrawer.svelte": 32,
-  "src/lib/todo/TodoPanel.svelte": 82,
-  "src/lib/tools/DbgRow.svelte": 4,
-  "src/lib/tools/legion_show/Tool.svelte": 2,
-  "src/lib/tools/legion_theme/Tool.svelte": 4,
-  "src/lib/tools/ToolCard.svelte": 6,
-  "src/ViewerApp.svelte": 1
+  "src/lib/todo/TodoPanel.svelte": 82
 }

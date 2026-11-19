@@ -21,6 +21,18 @@
    */
   import { mcpStore } from "../store.svelte";
   import { t } from "$lib/i18n/index.svelte";
+  /**
+   * ✓ #683：错误条的那个 `⚠️` 换成了 lucide。
+   *
+   * 字符图标三宗罪（`check-icons.mjs` 头部写的）：
+   *  · 深色主题下**跳色**（emoji 自带颜色，不跟 `currentColor`）
+   *  · 字号一变**尺寸对不齐**
+   *  · 读屏器念成「警告标点」而不是「错误」
+   *
+   * ⚠️ 必须自己带 `size-*` 类（`[&_svg:not([class*='size-'])]` 那条只管基元里的 svg，
+   * 这里没走基元）。跟旁边的 `--fs-caption` 文字对齐。
+   */
+  import TriangleAlert from "@lucide/svelte/icons/triangle-alert";
   import {
     breakdownPercent,
     costLevel,
@@ -70,7 +82,10 @@
 -->
 {#if mcpStore.installedError}
   <div class="errbar" role="alert">
-    <b>⚠️ {t().mcp.installedErrorTitle}</b>
+    <b class="errbar-title">
+      <TriangleAlert class="size-3.5 shrink-0" aria-hidden="true" />
+      {t().mcp.installedErrorTitle}
+    </b>
     <span>{mcpStore.installedError}</span>
   </div>
 {/if}
@@ -266,7 +281,8 @@
   .errbar {
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    /* 标题和正文之间 —— 字形微调，不是布局间距 ⇒ 走发丝刻度（#683） */
+    gap: var(--sp-hair);
     padding: var(--sp-2) var(--sp-3);
     margin-bottom: var(--sp-3);
     border: 1px solid var(--danger-line);
@@ -279,6 +295,13 @@
 
   .errbar b {
     color: var(--danger);
+  }
+
+  /* #683：`⚠️` 换成 lucide 后要自己管对齐（不再靠 emoji 的基线） */
+  .errbar-title {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
   }
 
   /* ── owner 分组 ──
@@ -294,7 +317,8 @@
     display: flex;
     align-items: center;
     gap: var(--sp-2);
-    padding: 0 2px;
+    /* 文字左缘对下面列表的内缩 —— 字形驱动，不是布局间距（#683） */
+    padding: 0 var(--sp-hair);
   }
 
   .grp-name {
@@ -313,6 +337,17 @@
     font-family: var(--mono, ui-monospace);
     font-size: var(--fs-micro);
     color: var(--text-4);
+    /*
+     * ⚠️ 这个内边距**故意不走 --sp 刻度**（#683 判断过）。
+     *
+     * 它包的是一个 **monospace 路径 chip**：1px 是「不让背景贴住字形」的垂直余量，
+     * 6px 是「字形左右呼吸」——两边都是**按字形高度算的**，不是布局节奏。
+     *
+     * 拉到刻度上会变：1px → 4px 让 chip 胖一倍；6px 无档可选（4 太紧、8 太松）。
+     * 加 `--sp-px: 1px` 那种刻度是过度抽象 —— 只有这一个地方用。
+     * `--sp-hair`(2px) 也帮不了：1px 不是 2px。
+     */
+    /* spacing-exempt: chip 内边距按字形高度定，不跟布局刻度走 */
     padding: 1px 6px;
     border-radius: var(--r-xs, 4px);
     background: var(--sunken);
@@ -390,7 +425,7 @@
     height: 13px;
     border-radius: 50%;
     background: var(--pane-2);
-    box-shadow: 0 1px 2px rgb(0 0 0 / 25%);
+    box-shadow: var(--shadow-knob);
     transition: transform 0.14s;
   }
 
