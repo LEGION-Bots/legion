@@ -63,6 +63,14 @@ pub mod tool_audit;
 pub mod tools;
 /// **上游类型 → legion 类型**的纯翻译（一个转换多处用，抄两份必漂移）。
 pub mod translate;
+/// LLM 调用的缓存命中观测 —— **只在 debug 构建里存在**。
+///
+/// ⚠️ `#[cfg(debug_assertions)]` 是编译期删代码 —— release 产物里连这个模块都没有，
+/// 不会凭空刷用户的硬盘（煊 2026-11-19 定的）。
+///
+/// 用 `cfg!(..)` 不行：那是运行期取布尔值，两条分支都会编进产物。
+#[cfg(debug_assertions)]
+pub mod usage_trace;
 /// ⭐ `legion_vision` —— 让 agent 自己看图（issue #194，亲看回流）。
 pub mod vision_tool;
 pub mod workbench_refresh;
