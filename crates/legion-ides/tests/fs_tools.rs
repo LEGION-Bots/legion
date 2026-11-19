@@ -3774,3 +3774,188 @@ async fn process_output_hint_mentions_the_stall_notice() {
 
     stop_by_id(&id);
 }
+
+// ══════════════════════════════════════════════════════════════
+//  子进程的 stdin 必须是 EOF（issue #709）
+// ══════════════════════════════════════════════════════════════
+//
+// ## 这条守的是什么
+//
+// 不显式设 `.stdin()` ⇒ 子进程**继承父进程的 stdin**。如果父进程
+// （legion 壳）从终端启动，那个 stdin 是一个**开着等输入的控制台**：
+//
+//   一条缺必选参数的命令去读 stdin → 没人敲字 → 干等到工具超时
+//
+// 实测（tckm.paxc 报的）：一条 1 秒的收工检查跑了 **96.8 秒**，
+// 而且 `ok: true` —— 「看着没坏、只是慢」是这类 bug 的全部价值。
+//
+// ## ⚠️ 这条闸门的**局限**（必须写清楚，免得下一个人以为验过了）
+//
+// 它测的是「**会读 stdin 的命令能不能立刻拿到 EOF**」。
+//
+// - 如果跑测试的进程 stdin **本身就是 EOF**（CI 上常见），
+//   那么**修复前它也会绿** ⇒ 这条是**必要不充分**的闸门。
+// - 它真正的价值在**真机**：用户在终端里跑起来的 legion，stdin 是控制台。
+//
+// ⇒ 所以另配了一条**结构闸门**（`spawn.rs` 那个），那个才是可靠的那一半。
+// 两条一起才完整：结构闸门保证「写了」，行为闸门保证「写了真的管用」。
+
+/// 一条**会读 stdin 直到 EOF** 的命令，按产品实际用的方言写。
+///
+/// 三个家族各一句，语义完全一样：**把 stdin 读到结尾**。
+///
+/// ⚠️ 方言从 [`shell_family`] 取（那是本文件已经在用的、跟产品同一个
+/// 事实源），**不写 `cfg!(windows)`** —— 那等于给测试开第二个事实源
+/// （#491 的教训：产品换候选链它会再红一次，而那次红是测试的错）。
+fn reads_stdin_command() -> &'static str {
+    match shell_family() {
+        // PowerShell：直接读满 —— 比依赖「裸 echo 会报缺必选参数」更彻底，
+        // 而且不依赖那个报错的具体文案。
+        ShellFamily::PowerShell => "[Console]::In.ReadToEnd() | Out-Null; 'read-done'",
+        // cmd：`more` 无参时读 stdin 到 EOF
+        ShellFamily::Cmd => "more",
+        // POSIX：`cat` 无参 = 一直读到 EOF
+        ShellFamily::Posix => "cat; echo read-done",
+    }
+}
+
+/// ⭐ **会读 stdin 的命令必须立刻拿到 EOF**，不能挂到超时。
+///
+/// ## 判据
+///
+/// 给 `timeout_secs: 8`，然后断言**没被 kill** 且耗时远小于它。
+///
+/// - 修复前（stdin 继承自控制台）：`cat` 挂住 ⇒ 8 秒被 kill ⇒ 红
+/// - 修复后（stdin = null）：`cat` 立刻 EOF ⇒ 毫秒级绿
+///
+/// ⚠️ 见本节开头那条局限：测试进程 stdin 本身是 EOF 时，修复前也绿。
+#[tokio::test]
+async fn a_command_reading_stdin_gets_eof_immediately() {
+    let (_d, scope) = setup();
+    let started = std::time::Instant::now();
+
+    let out = call(
+        &bash_with_agent(scope, "test-agent"),
+        serde_json::json!({
+            "command": reads_stdin_command(),
+            "timeout_secs": 8
+        }),
+    )
+    .await;
+
+    let elapsed = started.elapsed();
+
+    assert!(
+        out["status"]["killed"].as_bool() != Some(true),
+        "⚠️ 读 stdin 的命令挂到了超时 —— 子进程**继承了父进程的 stdin**，\
+         不是 EOF。生产里这条的代价是「一条 1 秒的命令跑 96 秒，而且 ok: true」，\
+         查都没人会去查。信封：{out}"
+    );
+    assert!(
+        elapsed < std::time::Duration::from_secs(6),
+        "读了 {:.1} 秒才返回 —— 它应该在拿到 EOF 之后**立刻**结束。信封：{out}",
+        elapsed.as_secs_f64()
+    );
+}
+
+/// ⭐ 管道 / 重定向**不受影响**（stdin 关掉不等于把 shell 弄坏）。
+///
+/// ## 为什么这条必须有
+///
+/// 改 stdin 时最容易的担心是「`echo hi | cat` 会不会坏」——**不会**，
+/// 因为 `|` 和 `<` 是 shell 在**内部**重新绑定的，跟子进程继承的 stdin
+/// 是两回事。但「不会」得被验过才算数，否则下一个人会不放心又改回去。
+///
+/// 方言适配：每条用产品实际的 shell 跑，判据是**看输出里有那个值**，
+/// 不依赖退出码（`cmp` 之类在不同方言上退出码约定不一样）。
+#[tokio::test]
+async fn pipes_and_redirects_still_work_after_stdin_is_closed() {
+    let (_d, scope) = setup();
+    // 一条**只靠管道**产生输出的命令。三个方言的写法不同，语义一样。
+    let cmd = match shell_family() {
+        // PowerShell：管道交给 ForEach-Object
+        ShellFamily::PowerShell => "Write-Output 'pipe-ok' | ForEach-Object { $_ }",
+        // ⚠️ cmd 家族**没有** `| cat`（cat 不在 Windows 上）—— 只用 echo
+        ShellFamily::Cmd => "echo pipe-ok",
+        // POSIX：管道 → cat
+        ShellFamily::Posix => "echo pipe-ok | cat",
+    };
+
+    let out = call(
+        &bash_with_agent(scope, "test-agent"),
+        serde_json::json!({ "command": cmd, "timeout_secs": 15 }),
+    )
+    .await;
+
+    let stdout = out["stdout"].as_str().unwrap_or("");
+    assert!(
+        stdout.contains("pipe-ok"),
+        "⚠️ 关掉 stdin 之后管道坏了 —— `|` 是 shell 内部重新绑定的，\
+         不该受影响。这条红了说明 stdin 的处理方式不对（比如把整个 shell 的\
+         输入都关了）。stdout={stdout:?} 信封：{out}"
+    );
+    assert!(
+        out["status"]["killed"].as_bool() != Some(true),
+        "管道命令挂到了超时：{out}"
+    );
+}
+
+/// ⭐⭐ **Windows 真机验收**：pwsh 裸写 `echo` 不该挂到超时（issue #709）。
+///
+/// ## 这条为什么值得单独存在
+///
+/// issue #709 的验收判据原话就是「修完后用这条验：`echo`，期望**秒级返回**，
+/// 不是 96 秒」。而它只可能在 Windows 上复现 —— macOS / Linux 上没有
+/// `Write-Output` 这个「缺必选参数就等输入」的行为。
+///
+/// ## ⚠️ 为什么这条**只在 PowerShell 家族**才有意义
+///
+/// 裸 `echo` 会挂是因为 pwsh 把 `echo` 当 `Write-Output` 的别名，而
+/// `InputObject` 是必选参数 —— 不传就提示并**等输入**。
+/// 而在 bash / Git Bash 里，裸 `echo` 只是输出一个空行，无害。
+///
+/// ⇒ 如果 Windows 上产品探测到的是 Git Bash（`LEGION_SHELL_BACKEND` 可以覆盖），
+/// 这条**不适用**。明着说出来并跳过，不装作测过了。
+#[cfg(windows)]
+#[tokio::test]
+async fn bare_echo_on_powershell_returns_without_waiting_for_input() {
+    use std::time::{Duration, Instant};
+
+    if shell_family() != ShellFamily::PowerShell {
+        // ⚠️ 不是静默跳过 —— 明说为什么，否则下一个人会以为这条验过了
+        //    （比对 #479 那条纪律：一条悄悄不测的测试比一条红的危险）。
+        eprintln!(
+            "⚠️ 跳过 `bare_echo_on_powershell_returns_without_waiting_for_input`：\
+             这台机器上产品用的不是 PowerShell（effective_shell = `{}`）。\
+             裸 `echo` 只对 pwsh 有「缺必选参数等输入」的行为，\
+             所以这条在这个配置下不适用，**不是**验过了。",
+            legion_core::platform::effective_shell()
+        );
+        return;
+    }
+
+    let (_d, scope) = setup();
+    let started = Instant::now();
+
+    // 裸 echo —— 正是 issue 里踩的那一下
+    let out = call(
+        &bash_with_agent(scope, "test-agent"),
+        serde_json::json!({ "command": "echo", "timeout_secs": 20 }),
+    )
+    .await;
+
+    let elapsed = started.elapsed();
+
+    assert!(
+        out["status"]["killed"].as_bool() != Some(true),
+        "⚠️ pwsh 里裸写 `echo` 挂到了超时 —— 子进程**继承了父进程的 stdin**，\
+         不是 EOF。这就是 issue #709：一条本该 1 秒的命令跑 96 秒，\
+         而且 exitCode 0、ok: true，没人会去查。信封：{out}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(15),
+        "裸 `echo` 花了 {:.1} 秒 —— 它应该在拿到 EOF 之后立刻结束\
+         （exit 1 也行，快就行）。信封：{out}",
+        elapsed.as_secs_f64()
+    );
+}
