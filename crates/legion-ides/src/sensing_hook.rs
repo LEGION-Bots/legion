@@ -1,14 +1,52 @@
-//! **SensingHook** —— 把感知层的内容注入 system prompt（issue #145）。
+//! **SensingHook** —— 把感知层的内容注入对话（issue #145）。
 //!
 //! ## 它做什么（就三步）
 //!
 //! ```text
 //! ① 遍历所有 sensor 读一遍
 //! ② 拼成纯内容（legion_core::sensing::compose）
-//! ③ ctx.push_section("perception", body)
+//! ③ ctx.push_tail(TailBlock::new("perception", .., TailLifetime::Turn))
 //! ```
 //!
 //! ⚠️ **就这三步。** 别在这里加判断 —— 判断都在 sensor 里（纯函数，好测）。
+//!
+//! ## ⭐⭐ 为什么是 `push_tail` 而不是 `push_section`（ides-core#63 / PR #70）
+//!
+//! ### 改之前：它住在 system prompt 里，是**最后一块**
+//!
+//! ```text
+//! system = base → SELF → 经历 → recall → perception
+//!                                           ^^^^^^^^^^ 每轮排最后
+//! ```
+//!
+//! 看起来「它后面没东西了，损失只有它自己」。⚠️ **但真实代价是：
+//! `perception` 拿到的是一整段 system，它一变，从它开始往后的全部缓存作废。**
+//! 而在 #63 之前，recall 每轮在变 ⇒ 整个 system 早就 0% 命中了。
+//!
+//! ### 改之后：它住在 tail，system 可以完全冻结
+//!
+//! ```text
+//! system  = base → SELF                      ← 天级才变，可以整天命中
+//! messages= [hist][本轮 input]  +  tail        ← tail 排在 input 之后
+//!                                   ↑ perception 在这里
+//! ```
+//!
+//! `tail` 由 `TurnCtx::for_request()` 在**发请求时**拼进视图，**不进 `messages`** ⇒
+//! 不落盘、不进 raw、`own_messages()` 看不到它。
+//!
+//! ### ⭐ 位置为什么是「钉在 input 之后」而不是「拼在末尾」
+//!
+//! 这是实测出来的（四种形状算公共前缀）：
+//!
+//! | 形状 | iter1↔iter2 公共前缀 |
+//! |---|---|
+//! | **拼在末尾** | **4 / 6 条** —— 断在 `tail` vs `assistant` |
+//! | **钉在 input 之后**（现在这个） | **6 / 6 条** —— iter1 整体是 iter2 的前缀 |
+//!
+//! 原因：`messages` 在 turn 内持续增长（`exec_tools` 之后 push assistant + tool），
+//! 拼在末尾的 tail 会被推到后面去 ⇒ **tail 每个 iter 都全价重算。**
+//!
+//! `tail_at` 由 core 在 `begin_turn` 里记下，之后一个字不改 —— 这里不用操心。
 //!
 //! ## ⭐ 幂等是**内核给的**，不用自己防
 //!
@@ -60,7 +98,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use ides_core::ctx::TurnCtx;
+use ides_core::ctx::{TailBlock, TailLifetime, TurnCtx};
 use ides_core::hook::Stage;
 use ides_core::Hook;
 use legion_core::sensing::{
@@ -271,15 +309,33 @@ impl Hook for SensingHook {
 
         // ── ③ 注入 ──
         //
+        // ⭐ 走 `push_tail`，不是 `push_section`（ides-core#63 / PR #70）——
+        //    理由见文件头「为什么是 push_tail」。
+        //
+        // ⚠️⚠️ **标签得我们自己包**。`TailBlock::to_message` 刻意不包
+        //    `<name>..</name>`，因为统一包会把 DYM 的 `<memory_hint>`
+        //    套成「这是记忆召回」——两层标签互相矛盾。
+        //    所以约定是「**产出方自带标签**」，而 perception 的产出方就是这里。
+        //
+        // ⚠️ 而且 `compose()` 明确**不许**自己包标签（`sensing.rs` 的注释：
+        //    「core 不许自己包标签 —— 那是渲染格式」）。⇒ 包在这里，只能在这里。
+        let block = format!("<{SECTION_NAME}>\n{body}\n</{SECTION_NAME}>");
+
         // ⚠️⚠️ 必须检查返回值：`false` = 名字非法或内容为空 ⇒ **静默不插**。
         //    这是整个链路唯一的静默失败点，不 warn 的话表现是
         //    「agent 一直不知道现在几点」，而查不到任何错误。
-        let inserted = ctx.push_section(SECTION_NAME, body);
+        let inserted = ctx.push_tail(TailBlock::new(
+            SECTION_NAME,
+            block,
+            // ⚠️ **不用 `Iter`**：判据是「内容需要在一个 turn 内多次更新」，
+            //    而不是「它变化频率高」。`TurnStart` 已经把频率钳在 turn 上了。
+            TailLifetime::Turn,
+        ));
         if !inserted {
             tracing::error!(
                 target: "legion::sensing",
                 section = SECTION_NAME,
-                "感知注入被拒绝（块名非法或内容为空）—— 本轮的感知内容**没有进 system prompt**"
+                "感知注入被拒绝（块名非法或内容为空）—— 本轮的感知内容**没有进对话**"
             );
         }
 
@@ -317,6 +373,25 @@ mod tests {
 
     fn ctx() -> TurnCtx {
         TurnCtx::new(1, "q", "BASE")
+    }
+
+    /// ⭐ **渲染后的完整对话文本** —— system + 全部消息（含 tail）。
+    ///
+    /// ## 为什么不能再用 `rendered(&c)`
+    ///
+    /// `push_tail` 之后，`<perception>` **不在 system 里了** —— 它在 tail，
+    /// 由 `for_request()` 在发请求时拼进去。所以「内容有没有进到 agent 眼前」
+    /// 这件事，只能看渲染后的视图，不能看 system。
+    ///
+    /// ⚠️ 这不是为了让测试好写才加的 —— **它是新的判据**。
+    /// 「注入成功」=「agent 看得到」，而 agent 看到的是 `for_request()` 的结果。
+    /// 盯 `system_prompt()` 反而会漏掉 tail 那一路。
+    fn rendered(c: &TurnCtx) -> String {
+        c.for_request()
+            .iter()
+            .map(|m| m.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     // ── 契约 ──
@@ -411,12 +486,12 @@ mod tests {
 
     /// ⭐ 端到端：mcp 那行真的出现在 `<perception>` 块里。
     #[tokio::test]
-    async fn mcp_line_reaches_system_prompt() {
+    async fn mcp_line_reaches_the_rendered_view() {
         let hook = SensingHook::new(vec![fixed("mcp", "mcp", "stopwatch (ready, 3 tools)")]);
         let mut c = ctx();
         hook.apply(&mut c).await.unwrap();
 
-        let sp = c.system_prompt();
+        let sp = rendered(&c);
         assert!(
             sp.contains("mcp: stopwatch (ready, 3 tools)"),
             "MCP 清单必须进 system prompt，实际：{sp}"
@@ -463,7 +538,7 @@ mod tests {
 
     /// ⭐ 端到端：等级那行真的进了 `<perception>` 块。
     #[tokio::test]
-    async fn agent_level_line_reaches_system_prompt() {
+    async fn agent_level_line_reaches_the_rendered_view() {
         let hook = SensingHook::new(vec![fixed(
             "agent-level",
             "level",
@@ -472,7 +547,7 @@ mod tests {
         let mut c = ctx();
         hook.apply(&mut c).await.unwrap();
 
-        let sp = c.system_prompt();
+        let sp = rendered(&c);
         assert!(
             sp.contains("level: Lv.4 (160 / 250 条，还差 90 条升级)"),
             "等级那行必须进 system prompt，实际：{sp}"
@@ -515,7 +590,7 @@ mod tests {
         let hook = SensingHook::new(vec![sensor]);
         let mut c = ctx();
         hook.apply(&mut c).await.unwrap();
-        let sp = c.system_prompt();
+        let sp = rendered(&c);
         assert!(
             !sp.contains("level"),
             "读不出来时不该有 level 行，实际：{sp}"
@@ -535,15 +610,91 @@ mod tests {
         let mut c = ctx();
         hook.apply(&mut c).await.unwrap();
 
-        let sp = c.system_prompt();
+        let sp = rendered(&c);
         assert!(
             sp.starts_with("BASE"),
             "不能把原来的 system prompt 弄丢，实际：{sp}"
         );
-        // 标签是内核按块名生成的
-        assert!(sp.contains("<perception>"), "实际：{sp}");
+        // ⚠️ 标签**不是内核按块名生成的**（#63 之后）—— `TailBlock::to_message`
+        //    刻意不包标签（见它的文档），所以这三个断言守的是
+        //    「**我们自己在 `SensingHook` 里把它包上了**」。
+        //    删了那句 `format!("<{SECTION_NAME}>..")` ⇒ 这三条全部红。
+        assert!(sp.contains("<perception>"), "标签得我们自己包：{sp}");
         assert!(sp.contains("platform: macos"), "实际：{sp}");
         assert!(sp.contains("</perception>"), "实际：{sp}");
+        // ⚠️ 而且不能包两层
+        assert_eq!(sp.matches("<perception>").count(), 1, "标签包了两层：{sp}");
+    }
+
+    /// ⭐⭐⭐ **perception 必须真的在 tail 里，不在 system 里**（ides-core#63）。
+    ///
+    /// ## 这条守的是钱
+    ///
+    /// 它留在 system 里的话，**每轮一变就把 system 后面的一切作废**；
+    /// 挪到 tail 之后，system 是 `base + SELF`，天级才变 ⇒ 可以整天命中。
+    ///
+    /// ## 断言了四件事，缺一不可
+    ///
+    /// | 断言 | 守什么 |
+    /// |---|---|
+    /// | `system_prompt()` **不含** `<perception>` | 真的挪出来了，不是两份都写 |
+    /// | `tail_blocks()` 里有一个叫 `perception` 的 | 确实进了 tail，不是丢了 |
+    /// | 它的 lifetime 是 `Turn` | 「一个 turn 内不重算」 |
+    /// | 渲染时它排在**本轮 input 之后** | 这是那个 6/6 vs 4/6 的实测判据 |
+    ///
+    /// ## 负向验证（改的时候真红过）
+    ///
+    /// 把 `push_tail(..)` 换回 `ctx.system.push_section(SECTION_NAME, block)`
+    /// ⇒ 第一条断言立刻红。
+    #[tokio::test]
+    async fn perception_lives_in_tail_not_in_system() {
+        let hook = SensingHook::new(vec![fixed("a", "platform", "macos")]);
+        let mut c = ctx();
+        hook.apply(&mut c).await.unwrap();
+
+        // ① system 里不该再有它
+        assert!(
+            !c.system_prompt().contains("<perception>"),
+            "perception 还在 system 里 —— system 前缀会因为它每轮全废。system：{}",
+            c.system_prompt()
+        );
+
+        // ② 确实在 tail
+        let blocks = c.tail_blocks();
+        let perception = blocks
+            .iter()
+            .find(|b| b.name == SECTION_NAME)
+            .unwrap_or_else(|| {
+                panic!(
+                    "tail 里没有 perception —— 它既不在 system 也不在 tail，就是丢了。实际：{:?}",
+                    blocks.iter().map(|b| &b.name).collect::<Vec<_>>()
+                )
+            });
+
+        // ③ 是 turn 级，不是 iter 级
+        assert!(
+            matches!(perception.lifetime, TailLifetime::Turn),
+            "perception 应该是 Turn 级（TurnStart 已经把频率钳在 turn 上了）"
+        );
+
+        // ④ ⭐ 位置：渲染时必须排在本轮 input **之后**
+        //
+        // 实测（四种形状算公共前缀）：拼末尾 4/6 条、钉 input 后 6/6 条。
+        // 排错了 iter2 开始每个 iter 都把 tail 全价重算。
+        let view = c.for_request();
+        let perception_at = view
+            .iter()
+            .position(|m| m.content.contains("<perception>"))
+            .expect("渲染视图里应该有 perception");
+        let input_at = view
+            .iter()
+            .position(|m| m.content == "q")
+            .expect("渲染视图里应该有本轮 input");
+        assert!(
+            perception_at > input_at,
+            "perception（下标 {perception_at}）必须在本轮 input（下标 {input_at}）**之后** —— \
+             否则每个 iter 都会把 tail 全价重算"
+        );
     }
 
     /// ⚠️ 不许双份标签（core 包了 + 内核又包一层）。
@@ -563,7 +714,7 @@ mod tests {
         let mut c = ctx();
         hook.apply(&mut c).await.unwrap();
 
-        let sp = c.system_prompt();
+        let sp = rendered(&c);
         let p = sp.find("platform:").unwrap();
         let t = sp.find("now_utc:").unwrap();
         assert!(p < t, "顺序必须原样保留，实际：{sp}");
@@ -574,7 +725,15 @@ mod tests {
         let hook = SensingHook::new(vec![]);
         let mut c = ctx();
         hook.apply(&mut c).await.unwrap();
-        assert_eq!(c.system_prompt(), "BASE", "空感知不该留下任何痕迹");
+        // ⚠️ 别断言整个视图 == "BASE" —— 渲染视图里还有本轮 user input（`q`）。
+        //    要守的是「**不留 perception 痕迹**」，不是「视图是空的」。
+        let view = rendered(&c);
+        assert!(!view.contains("<perception>"), "空感知不该注入块：{view}");
+        assert!(
+            c.tail_blocks().is_empty(),
+            "空感知不该在 tail 里留任何块：{:?}",
+            c.tail_blocks().iter().map(|b| &b.name).collect::<Vec<_>>()
+        );
     }
 
     #[tokio::test]
@@ -587,7 +746,7 @@ mod tests {
         let mut c = ctx();
         hook.apply(&mut c).await.unwrap();
 
-        let sp = c.system_prompt();
+        let sp = rendered(&c);
         assert!(
             sp.contains("cwd: /tmp"),
             "好的那个不能被坏的影响，实际：{sp}"
@@ -607,8 +766,8 @@ mod tests {
         for _ in 0..3 {
             hook.apply(&mut c).await.unwrap();
         }
-        let count = c.system_prompt().matches("<perception>").count();
-        assert_eq!(count, 1, "同名块必须替换而不是追加：{}", c.system_prompt());
+        let count = rendered(&c).matches("<perception>").count();
+        assert_eq!(count, 1, "同名块必须替换而不是追加：{}", rendered(&c));
     }
 
     #[tokio::test]
@@ -617,12 +776,12 @@ mod tests {
 
         let mut c1 = ctx();
         hook.apply(&mut c1).await.unwrap();
-        assert!(c1.system_prompt().contains("<perception>"));
+        assert!(rendered(&c1).contains("<perception>"));
 
         let mut c2 = TurnCtx::new(2, "q2", "BASE");
         hook.apply(&mut c2).await.unwrap();
         assert!(
-            c2.system_prompt().contains("<perception>"),
+            rendered(&c2).contains("<perception>"),
             "新的轮次必须重新注入（否则第二轮就瞎了）"
         );
     }
@@ -638,7 +797,7 @@ mod tests {
         let hook2 = SensingHook::new(vec![fixed("a", "platform", "linux")]);
         hook2.apply(&mut c1).await.unwrap();
 
-        let sp = c1.system_prompt();
+        let sp = rendered(&c1);
         assert!(sp.contains("linux"), "新内容要进，实际：{sp}");
         assert!(!sp.contains("macos"), "旧内容要消失，实际：{sp}");
     }
@@ -658,7 +817,7 @@ mod tests {
         let mut c = ctx();
         hook.apply(&mut c).await.unwrap();
 
-        let sp = c.system_prompt();
+        let sp = rendered(&c);
         assert!(sp.contains("session_focus:"), "实际：{sp}");
         assert!(sp.contains("not watching"), "实际：{sp}");
         // ⚠️ 进来之后也不许带平台结构（issue #248）
@@ -681,7 +840,7 @@ mod tests {
         let mut c = ctx();
         hook.apply(&mut c).await.unwrap();
 
-        let sp = c.system_prompt();
+        let sp = rendered(&c);
         assert!(
             !sp.contains("session_focus"),
             "常态不该占 token，实际：{sp}"
@@ -696,7 +855,7 @@ mod tests {
         let mut c = ctx();
         hook.apply(&mut c).await.unwrap();
 
-        let sp = c.system_prompt();
+        let sp = rendered(&c);
         assert!(sp.contains("platform:"), "实际：{sp}");
         assert!(sp.contains("now_utc:"), "实际：{sp}");
         // #283：版本真的进了 prompt（不只是 sensor 清单里有）

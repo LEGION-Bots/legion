@@ -310,11 +310,33 @@ fn translate(m: &ides_core::Message) -> ChatMessage {
         // 这不是「加工」，是**搬运一个之前没搬的字段** —— `translate` 的职责
         // 就是把上游的事实原样搬过来，不判断、不修饰。
         //
-        // ⚠️ 上游 `Origin` 是**必有值**的（二值枚举，`User` 是 default），
+        // ⚠️ 上游 `Origin` 是**必有值**的（三值枚举，`User` 是 default），
         //    所以我们这边永远是 `Some(..)`，`None` 只会出现在**老数据**读回时。
+        //
+        // ## ⚠️⚠️ `Tail` 不该走到这里（ides-core#63 / PR #70）
+        //
+        // `TailBlock` 渲染出来的那条消息 **不进 `messages`** —— 它由
+        // `TurnCtx::for_request()` 在发请求时拼进去，而这里是 `own_messages()`
+        // （`messages` 的子切片）。
+        //
+        // ⇒ **正常路径下这个分支永远不会命中。**
+        //
+        // ## 那为什么不写 `Tail => ChatOrigin::Injected`
+        //
+        // 那样写会**把一个坏掉的不变量藏起来**：万一将来有人把 tail 塞进
+        // `messages`（比如改了 `for_request` 的实现），`Tail` 就会真的出现在这里，
+        // 而静默映射成 `Injected` 的表现是「聊天记录里多了一条用户没打过的气泡」——
+        // 看起来完全正常，没人会去查。
+        //
+        // ⇒ 写 `unreachable!`：**真收到它就炸**，而不是默默落盘。
+        //    `debug` 下炸得早，`release` 下也会留下一条 panic 日志（不是静默）。
         origin: Some(match m.origin {
             ides_core::Origin::User => ChatOrigin::User,
             ides_core::Origin::Injected => ChatOrigin::Injected,
+            ides_core::Origin::Tail => unreachable!(
+                "tail 块进了 own_messages —— 它不该在 messages 里。\
+                 这破坏了 `for_request()` 不污染 `messages` 的不变量（ides-core#63）"
+            ),
         }),
         content: m.content.clone(),
         // ⚠️ 图片在 parts 里，content 只是文本视图 ⇒ 不搬 parts = 图片永久丢失

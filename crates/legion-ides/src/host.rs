@@ -315,8 +315,19 @@ impl ides_core::event::EventSink for Emitter {
                 original_tokens,
                 fitted_tokens,
                 dropped,
+                dropped_tail,
                 context_window,
             } => {
+                // ⭐ **丢了什么，比丢了几条重要**（ides-core#63 / PR #70）
+                //
+                // | 值 | 丢的是什么 | 后果 |
+                // |---|---|---|
+                // | `dropped - dropped_tail` | 对话历史 | **agent 失忆** —— 要紧 |
+                // | `dropped_tail` | 记忆召回 / 近期经历 | 下轮还能再召回 —— 还好 |
+                //
+                // ⚠️ 所以日志里两个都要打：只打 `dropped` 的话，「丢了 5 条」
+                //    看起来一样严重，实际上可能一条历史没丢。
+                let dropped_history = dropped.saturating_sub(dropped_tail);
                 if fitted_tokens > context_window {
                     tracing::warn!(
                         target: "legion::fit",
@@ -327,9 +338,40 @@ impl ides_core::event::EventSink for Emitter {
                         fitted_tokens,
                         context_window,
                         dropped,
+                        dropped_tail,
+                        dropped_history,
                         "上下文裁完**仍然超窗口** —— must_keep 硬塞了最新一组，\
                          紧接着这一次请求大概率失败（裁了也装不下）"
                     );
+                } else if dropped > 0 {
+                    // ⚠️ 只在**真的丢了东西**时打 info，否则每轮一条就是刷屏。
+                    //    丢的全是 tail 时降到 debug —— 那是设计内行为（tail 就是可裁的）。
+                    let only_tail_dropped = dropped_history == 0;
+                    if only_tail_dropped {
+                        tracing::debug!(
+                            target: "legion::fit",
+                            agent = %self.agent_id,
+                            turn = turn_id,
+                            iter,
+                            dropped,
+                            dropped_tail,
+                            "上下文裁剪：只裁了 tail（记忆召回）—— 设计内行为，历史没丢"
+                        );
+                    } else {
+                        tracing::info!(
+                            target: "legion::fit",
+                            agent = %self.agent_id,
+                            turn = turn_id,
+                            iter,
+                            original_tokens,
+                            fitted_tokens,
+                            context_window,
+                            dropped,
+                            dropped_tail,
+                            dropped_history,
+                            "上下文已裁剪：**历史被裁了**（agent 会失忆）—— 不是只裁了 tail"
+                        );
+                    }
                 } else {
                     tracing::debug!(
                         target: "legion::fit",
@@ -340,7 +382,7 @@ impl ides_core::event::EventSink for Emitter {
                         fitted_tokens,
                         context_window,
                         dropped,
-                        "上下文已裁剪（正常）：老消息让位，最新一组保住"
+                        "上下文触发了裁剪，但一条没丢（单组就超预算）"
                     );
                 }
             }
