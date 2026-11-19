@@ -259,6 +259,20 @@ fn per_iter_usage_really_lands_in_the_log_file() {
         iter2.contains("\"cached_tokens\":0"),
         "iter2 该是 0（塌了）—— 这就是要抓的信号：\n{iter2}"
     );
+
+    // ⑤ ⭐⭐ **逻辑名真的落进去了，而且就是 spec 给的那个**。
+    //
+    // 没有它，一份日志里几个 agent 的 usage 完全分不清是谁的：
+    // 同一个 `turn=1, iter=1` 会出好几次，只能靠 turn 号回退去猜流的边界。
+    // （实测出过：两份「起步命中」42% 和 11.63% 都是真的，但是两条流。）
+    //
+    // ⚠️ 判据必须落在**文件**上而不是函数返回值上 —— `tracing` 没 subscriber 时是 no-op。
+    assert!(
+        usage_lines
+            .iter()
+            .all(|l| l.contains("\"agent\":\"trace\"")),
+        "agent 字段不是 spec 的 id（`trace`）—— 归属丢或传错了：\n{usage_lines:#?}"
+    );
 }
 
 // ─────────────────── ② 「不凭空刷用户硬盘」的运行期保证 ───────────────────
@@ -278,10 +292,77 @@ fn emit_usage_at_level(dir: &std::path::Path, level: LogLevel) -> Vec<String> {
         tracing_subscriber::registry().with(tracing_bridge::LegionLayer::new(writer, "level-gate"));
 
     tracing::subscriber::with_default(subscriber, || {
-        legion_ides::usage_trace::log_iter_usage(1, 1, Some(&usage(10000, Some(9500))));
+        legion_ides::usage_trace::log_iter_usage(
+            "level-gate",
+            1,
+            1,
+            Some(&usage(10000, Some(9500))),
+        );
     });
 
     read_log_lines(dir)
+}
+
+/// ⭐⭐ **同一份日志里，不同 agent 必须分得清**。
+///
+/// ## 为什么单独一条
+///
+/// 上面那条 e2e 只验了「agent 字段等于 spec 的 id」——
+/// 只能证明**字段存在且值对**，证明不了「**区分能力**」。
+/// 一个把 agent 写死成常量的实现也能过那条。
+///
+/// 但真正要的能力是这个：**两条流、同一个 `turn=1, iter=1`、能分开**。
+/// 实测出过这个坑：一份 Windows 日志里「起步命中 42%」和「11.63%」都是真的，
+/// 它们是两条 agent 的流，差 6 倍，没这个字段就只能靠 turn 号回退去猜。
+///
+/// ## 为什么可以用 `with_default`
+///
+/// 本函数**同步发事件、不起 runtime** ⇒ 不存在 future 被挪到别的 worker 线程的问题。
+/// （邻居 e2e 必须用全局安装，因为真 host 有自己的多线程 runtime。）
+#[test]
+fn different_agents_are_distinguishable_in_one_log_file() {
+    let tmp = TempDir::new().unwrap();
+    let mut cfg = LogConfig::new(tmp.path());
+    cfg.level = LogLevel::Info;
+    let writer = Arc::new(LogWriter::new(cfg));
+    let subscriber =
+        tracing_subscriber::registry().with(tracing_bridge::LegionLayer::new(writer, "two-agents"));
+
+    tracing::subscriber::with_default(subscriber, || {
+        // ⚠️ turn / iter 故意一模一样 —— 跟真事故同形。
+        //    能把它们分开的**只有** agent 字段。
+        legion_ides::usage_trace::log_iter_usage("adai", 1, 1, Some(&usage(10000, Some(9500))));
+        legion_ides::usage_trace::log_iter_usage("rush", 1, 1, Some(&usage(36826, Some(15488))));
+    });
+
+    let lines = read_log_lines(tmp.path());
+    let usage_lines: Vec<&String> = lines.iter().filter(|l| l.contains(TARGET)).collect();
+
+    assert_eq!(
+        usage_lines.len(),
+        2,
+        "该两条（两个 agent 各一条）：\n{usage_lines:#?}"
+    );
+
+    let adai = usage_lines
+        .iter()
+        .find(|l| l.contains("\"agent\":\"adai\""))
+        .unwrap_or_else(|| panic!("找不到 adai 那条：\n{usage_lines:#?}"));
+    let rush = usage_lines
+        .iter()
+        .find(|l| l.contains("\"agent\":\"rush\""))
+        .unwrap_or_else(|| panic!("找不到 rush 那条：\n{usage_lines:#?}"));
+
+    // ⚠️ 不仅 agent 不同，**它们各自的 payload 也得各自对** ——
+    //    「两行都写着不同名字但数一样」是另一种错（归属穿了，数没穿）。
+    assert!(
+        adai.contains("\"cached_tokens\":9500"),
+        "adai 那条的缓存数错了：\n{adai}"
+    );
+    assert!(
+        rush.contains("\"cached_tokens\":15488"),
+        "rush 那条的缓存数错了：\n{rush}"
+    );
 }
 
 /// ⭐⭐ **守「不凭空刷用户的硬盘」这条保证**。
