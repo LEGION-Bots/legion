@@ -1,6 +1,6 @@
 <script lang="ts" module>
   /**
-   * 附件卡的**唯一渲染实现**（#558）—— 输入框和气泡共用。
+   * 附件卡的**唯一渲染实现**（#558 / #680）—— 输入框和气泡共用。
    *
    * ## 为什么是 Svelte 组件而不是继续手搓 DOM
    *
@@ -25,12 +25,76 @@
    * | `data-href` | `attachCardClick` —— **裸路径**，不是 `asset://` |
    * | `data-preview-src` | `attachCardPreview` —— 只有图片卡有 |
    */
+  import type { Component } from "svelte";
+  import FileCode from "@lucide/svelte/icons/file-code";
+  import FileText from "@lucide/svelte/icons/file-text";
+  import FileArchive from "@lucide/svelte/icons/file-archive";
+  import FileImage from "@lucide/svelte/icons/file-image";
+  import FileIcon from "@lucide/svelte/icons/file";
+  import TableIcon from "@lucide/svelte/icons/table";
+
+  /**
+   * 扩展名 → lucide 图标。
+   *
+   * ⚠️ **不是配色表**（配色仍在 `attachment-meta.ts` 的 `EXT_COLOR`）——
+   * 图标回答「这是什么形状的东西」，颜色回答「这是什么类型的文件」，
+   * 两条信息分开承载。#680 之前只有颜色 + 文字角标，两个都挤在 40px 里。
+   */
+  const ICON_BY_EXT: Record<string, Component> = {
+    // 文档
+    pdf: FileText,
+    doc: FileText,
+    docx: FileText,
+    md: FileText,
+    txt: FileText,
+    rtf: FileText,
+    // 表格
+    xls: TableIcon,
+    xlsx: TableIcon,
+    csv: TableIcon,
+    // 代码 / 结构化
+    ts: FileCode,
+    tsx: FileCode,
+    js: FileCode,
+    jsx: FileCode,
+    mjs: FileCode,
+    json: FileCode,
+    html: FileCode,
+    css: FileCode,
+    py: FileCode,
+    rs: FileCode,
+    toml: FileCode,
+    yaml: FileCode,
+    yml: FileCode,
+    sh: FileCode,
+    // 压缩包
+    zip: FileArchive,
+    rar: FileArchive,
+    "7z": FileArchive,
+    gz: FileArchive,
+    tar: FileArchive,
+    // 图片（缩略图失败时才走到这里）
+    png: FileImage,
+    jpg: FileImage,
+    jpeg: FileImage,
+    gif: FileImage,
+    webp: FileImage,
+    svg: FileImage,
+    bmp: FileImage,
+    avif: FileImage,
+    ico: FileImage,
+  };
+
+  /** 图标查不到时的兜底 —— 图纸类（dxf/dwg）也走这里 */
+  const ICON_FALLBACK = FileIcon;
 </script>
 
 <script lang="ts">
   import * as Attachment from "$lib/components/ui/attachment/index.js";
   import { assetUrl } from "$lib/ipc";
   import { EXT_COLOR, baseName, extOf, isImagePath } from "$lib/editor/attachment-meta";
+  import { t } from "$lib/i18n/index.svelte";
+  import ExternalLink from "@lucide/svelte/icons/external-link";
 
   let {
     /** 显示名（空则退回文件名） */
@@ -43,12 +107,27 @@
     attachmentSize = "default",
     /** 竖排（媒体在上、文字在下） */
     orientation = "horizontal",
+    /**
+     * 能不能点（#680）。
+     *
+     * ⚠️ **默认 false，且必须由调用方显式打开** —— 别默认 true：
+     *
+     * | 场景 | 谁挂的点击 | 该不该有 pointer |
+     * |---|---|---|
+     * | 气泡（`MarkdownBody`） | `attachCardClick` → `openWithDefault` | ✅ true |
+     * | 输入框（ProseMirror NodeView） | **没有任何点击处理** | ❌ false |
+     *
+     * 输入框里加了 Trigger 就是「看起来能点、点了没反应」——
+     * 比现在（看不出能点）更糟：那是不报错的谎言。
+     */
+    interactive = false,
   }: {
     name?: string;
     href?: string;
     size?: string;
     attachmentSize?: "default" | "sm" | "xs";
     orientation?: "horizontal" | "vertical";
+    interactive?: boolean;
   } = $props();
 
   const ext = $derived(extOf(name || href));
@@ -57,7 +136,25 @@
   const label = $derived(name || baseName(href) || "—");
 
   /**
-   * 缩略图加载失败 ⇒ 退化成文字角标。
+   * 40px 方块里放什么图标。
+   *
+   * ⚠️ 取的是 `name || href` 的扩展名 —— 显示名可能没有扩展名
+   * （用户重命名过），那就退回路径的扩展名。
+   */
+  const Icon = $derived(ICON_BY_EXT[ext] ?? ICON_FALLBACK);
+
+  /**
+   * 副标题：`PDF · 2.4 MB`（#680）。
+   *
+   * ⚠️ 类型必须进文案 —— 原来类型信息藏在 40px 的彩色实底里，
+   * 换成灰底图标后，**不写进文案这条信息就没了**。
+   */
+  const meta = $derived(
+    [ext ? ext.toUpperCase() : "", size].filter(Boolean).join(" · "),
+  );
+
+  /**
+   * 缩略图加载失败 ⇒ 退化成图标。
    *
    * ⚠️ **不能留破图**（`img-fallback.ts` 的 P7 判据）：
    * 破图在深色底上是一个刺眼的白框，比没有缩略图难看得多。
@@ -85,15 +182,44 @@
   data-attachment-card=""
   data-href={href}
   data-preview-src={showThumb ? thumbSrc : undefined}
+  data-interactive={interactive ? "" : undefined}
   title={href}
   class="att-card"
 >
   <Attachment.Root
     state={thumbFailed ? "error" : "done"}
-    size={attachmentSize}
     {orientation}
+    size={attachmentSize}
     class="max-w-full"
   >
+    {#if interactive}
+      <!--
+        ⭐ 可点性由 **Trigger 一个元素**提供（#680）—— 这是 shadcn 的设计：
+
+        · `absolute inset-0 z-10` 铺满整卡 ⇒ 命中区域是整张卡，不是一个图标
+        · 真 `<button>` ⇒ 键盘 Tab 能到、Enter/Space 触发、读屏器认得
+
+        ## ⚠️ 但官方**没写** cursor:pointer —— 必须自己补
+
+        Tailwind v4 的 preflight **移除了** `button { cursor: pointer }`
+        （v4 改成 `cursor: default`，官方 changelog 明说）。shadcn 的
+        `Attachment.Trigger` 只给了 `absolute inset-0 z-10 outline-none`，
+        所以照抄过来**鼠标移上去仍然是个箭头** —— 这正是用户报的那个现象。
+
+        同理 `hover:bg-muted/50` 那条在 Root 上（`has-[>a,>button]:hover:`），
+        有了 Trigger 才会匹配上。
+
+        ## ⚠️ 不要在这里写 onClick
+
+        点击由 `attachCardClick` 在**外层容器**上做事件委托（`data-attachment-card`）。
+        这里再写一个 onClick = 一次点击打开两次。
+      -->
+      <Attachment.Trigger
+        class="cursor-pointer"
+        aria-label={`${t().editor.openFile} ${label}`}
+      />
+    {/if}
+
     <Attachment.Media variant={showThumb ? "image" : "icon"}>
       {#if showThumb}
         <!-- alt="" —— 名字已经在 Title 里，读屏器不用念两遍 -->
@@ -104,20 +230,54 @@
           onerror={() => (thumbFailed = true)}
         />
       {:else}
-        <!-- 格式角标：文字，不是图标 —— 它承载的是「这是什么类型的文件」这条信息，
-             换成通用文件图标就把这条信息丢了 -->
-        <span class="ext-badge" style:background={color}>
-          {(ext.slice(0, 4) || "FILE").toUpperCase()}
+        <!--
+          灰底 + 图标，图标按文件类型染色（#680 的 B 方案）。
+
+          ⚠️ 底色**不再**是 `EXT_COLOR` 实底 —— 那是 #590 的做法：
+          四张卡并排时四块高饱和色块，视觉重量压过文字，看着像标签不像卡片。
+          颜色挪到图标上：信息还在（一眼可辨类型），面积从 1600px² 降到几十像素的描边。
+        -->
+        <span class="file-icon" style:color={color}>
+          <Icon />
         </span>
       {/if}
     </Attachment.Media>
 
     <Attachment.Content>
       <Attachment.Title>{label}</Attachment.Title>
-      {#if size}
-        <Attachment.Description>{size}</Attachment.Description>
+      {#if meta}
+        <Attachment.Description>{meta}</Attachment.Description>
       {/if}
     </Attachment.Content>
+
+    {#if interactive}
+      <!--
+        ⭐ 右侧「打开」按钮（#680）。
+
+        ## 它不是新功能 —— 是可发现性
+
+        点整卡**早就能打开**（`attachCardClick`），但没有任何线索。
+        这个按钮做的动作跟点整卡**完全一样**（同一个委托），
+        目的只是让「这可以点」这件事**看得见**。
+
+        ## ⚠️ 不要给它写 onClick
+
+        按钮 click 会冒泡到 `data-attachment-card` → `attachCardClick` → 打开。
+        自己再调一次 = 打开两个窗口。
+
+        ## ⚠️ z-20 是 shadcn 排好的
+
+        Trigger 是 z-10 铺满整卡，Actions 是 z-20 —— 按钮不会被 Trigger 吃掉。
+      -->
+      <Attachment.Actions>
+        <Attachment.Action
+          aria-label={`${t().editor.openFile} ${label}`}
+          title={t().editor.openFile}
+        >
+          <ExternalLink />
+        </Attachment.Action>
+      </Attachment.Actions>
+    {/if}
   </Attachment.Root>
 </div>
 
@@ -146,31 +306,19 @@
   }
 
   /**
-   * 格式角标（`PDF` / `PNG` / …）。
+   * 40px 方块里的图标。
    *
-   * ⚠️ 这里**必须写死 px/flex**，不能用 shadcn 的图标尺寸规则 ——
-   * 那个靠 `svg` 选择器算尺寸，而这里是**文字**。
+   * ⚠️ 只负责尺寸和居中的**兜底** —— 颜色走内联 `style:color`（来自 `EXT_COLOR`），
+   * 因为那是**数据不是样式**：主题切了文件类型色不该跟着切。
+   *
+   * 尺寸让 shadcn 的 `[&_svg:not([class*='size-'])]:size-4` 管（16px），
+   * 这里不写死 —— 否则 `size="xs"` 档（28px 方块）里的图标会顶满。
    */
-  .ext-badge {
-    display: flex;
-    align-items: center;
-    justify-content: center;
+  .file-icon {
+    display: grid;
+    place-items: center;
     width: 100%;
     height: 100%;
-    font-size: 9px;
-    font-weight: 600;
-    letter-spacing: 0.02em;
-    /* 彩色实底上的文字 —— 走 `--on-solid`（两套主题下都是白字）*/
-    color: var(--on-solid);
-    /*
-     * 没它的话，白字压在灰角标（`#8b8b90`）上对比度只有 2.6:1，读不动。
-     *
-     * 角标底色来自 `EXT_COLOR`（文件类型色）—— **数据不是样式**，主题切了
-     * 它不该跟着切。既然底色不跟主题走，它上面的投影也不该跟主题走
-     * （浅色主题下用浅投影 = 等于没有）。
-     */
-    /* token-exempt: 彩色实底上的投影，跟主题无关（理由见上）*/
-    text-shadow: 0 1px 1px rgb(0 0 0 / 0.35);
   }
 
   /* 图片铺满 Media 的方框（shadcn 的 `[&_img]:aspect-square` 已经管了比例） */

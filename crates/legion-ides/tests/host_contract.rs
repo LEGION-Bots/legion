@@ -976,6 +976,75 @@ mod prompt {
         );
     }
 
+    /// ⭐⭐ **告知 agent 「可以用 `[]()` 交付文件 / 目录」**（#680）
+    ///
+    /// # 守的是什么
+    ///
+    /// 跟 `![]()` 贴图是**同一个病**：能力早就在，agent 不知道。
+    ///
+    /// `[名字](C:/x/a.md)` 渲染成普通 `<a>`，点击走
+    /// `attachLinkClick` → `classifyLinkHref` → `openWithDefault` → 系统默认程序。
+    /// 指向目录时 `open_path` 开资源管理器（煊 2026-11-19 亲验）。
+    ///
+    /// **但 agent 不会想到用**。模型训练里的「交付」是一个动词、一个工具，
+    /// dsh 那边真就造了一个 `present` 工具 + 一套 schema + 一条事件 + 一段
+    /// 「呈现规范」prompt —— 三份负担全压在 agent 的判断力上。
+    ///
+    /// 这里的判据：**结构式 > 判断式**。`[]()` 是模型最熟的东西，
+    /// 不需要教它「何时调、怎么调、要不要重复」，只需要标边界。
+    ///
+    /// # ⚠️ 为什么这条不是空话（写之前实测过）
+    ///
+    /// 写 guidance 的过程中拓出一个真 bug：marked 对 href 做 `encodeURI`，
+    /// 中文名/空格 变 `%E5%B7%A5` / `%20`，而 `classifyLinkHref` 的盘符分支
+    /// **一 return 就绕过了下面的解码** ⇒ target 带着编码交给 Rust
+    /// ⇒ `Path::exists()` 永远 false ⇒ 「文件不存在」。
+    ///
+    /// 不先修这个，guidance 写下去就是「门牌挂了、门锁着」：
+    /// agent 真的去试了、真的失败了，比不写更糟。
+    #[test]
+    fn prompt_tells_agent_it_can_deliver_files_with_links() {
+        let prompt = legion_ides::system_prompt_for_test(&spec_with(None));
+
+        // ① 告知能力本身
+        assert!(
+            prompt.contains("关于交付文件"),
+            "prompt 里没有交付文件这一段 —— agent 只会写「已保存到 xxx」：{prompt}"
+        );
+
+        // ② 模型的默认假设是「用户没提 = 别自作主张」
+        assert!(
+            prompt.contains("不必等用户要求"),
+            "没点破「不用等点名」—— agent 不会主动给交付链接：{prompt}"
+        );
+
+        // ③ 目录也算交付（煊明确要的：文件夹路径点开 = 资源管理器）
+        assert!(
+            prompt.contains("目录"),
+            "没说「指向目录就打开目录」—— agent 不会想到可以用链接交付文件夹：{prompt}"
+        );
+
+        // ④ 硬坑：相对路径全失效（跟贴图同一条）
+        assert!(
+            prompt.contains("绝对路径"),
+            "没说「必须绝对路径」—— 相对路径按 legion 进程 cwd 解析，打不开：{prompt}"
+        );
+
+        // ⑤ 带空格必须括尖括号（CommonMark 语法要求，不括就截断）
+        assert!(
+            prompt.contains("尖括号"),
+            "没说「含空格的路径要括尖括号」—— 例子的路径会从空格处截断：{prompt}"
+        );
+
+        // ⑥ 文案规矩：给 agent 读的要短、无装饰
+        let start = prompt.find("关于交付文件").expect("该有交付段");
+        let section = &prompt[start..];
+        assert!(
+            !section.contains("⚠️"),
+            "交付段不该塞 warning emoji（t1 抱怨过「眼睛都花了」）：{section}"
+        );
+    }
+
     /// ⭐ **timeline 的冒号坑**（#548，2026-11-15 真机）
     ///
     /// # 守的是什么

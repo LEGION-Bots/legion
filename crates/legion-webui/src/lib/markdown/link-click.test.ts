@@ -164,6 +164,43 @@ describe("classifyLinkHref", () => {
   });
 
   /**
+   * ⭐ **盘符路径里的中文 / 空格**（#680，2026-11-19 实测抓出来的）。
+   *
+   * 上一条测的是「解码后**才**是盘符」（`C:%5C…`）；这条是相反的漏网之鱼：
+   *
+   *     md      `[报告](C:/x/工具开销基准-报告-DSH.md)`
+   *     渲染    `<a href="C:/x/%E5%B7%A5%E5%85%B7...md">`   ← marked encodeURI
+   *
+   * 此时 **正斜杠 `C:/` 直接就命中了 `WINDOWS_DRIVE`** ⇒ 第 ⓪ 步 return
+   * ⇒ 永远走不到下面的解码分支 ⇒ target 带着 `%E5%B7%A5` 交给 Rust
+   * ⇒ `Path::exists()` 永远是 false ⇒ 点下去报「文件不存在」。
+   *
+   * ⚠️ 这不是假想：legion 里的报告/导出文件**基本全是中文名**，
+   * 这条课正好挡在「用 `[]()` 交付文件」的路上。
+   *
+   * ⚠️ 为什么 #530 没盖住：它只修了反斜杠。`C:%5Cx` 里冒号后面是 `%`，
+   * 正则要求分隔符紧跟冒号 ⇒ 匹配不上 ⇒ 掉到 ⓪b 分支去解码。
+   * 正斜杠的写法压根儿没经过那道解码。
+   */
+  it("⭐ 盘符路径里的中文 / 空格要解码", () => {
+    const cn = classifyLinkHref(
+      "C:/Users/kalul/Documents/%E5%B7%A5%E5%85%B7%E5%BC%80%E9%94%80%E5%9F%BA%E5%87%86-%E6%8A%A5%E5%91%8A-DSH.md",
+    );
+    expect(cn.kind).toBe("path");
+    expect(cn.target).toBe("C:/Users/kalul/Documents/工具开销基准-报告-DSH.md");
+
+    // 空格 `%20` 同样
+    const sp = classifyLinkHref("C:/Users/kalul/My%20Documents/a%20b.pdf");
+    expect(sp.kind).toBe("path");
+    expect(sp.target).toBe("C:/Users/kalul/My Documents/a b.pdf");
+
+    // ⚠️ 负向护栏：不带盘符的一串 URL 编码**不能被这层碰**
+    const url = classifyLinkHref("https://x/%E5%B7%A5/a%20b");
+    expect(url.kind).toBe("url");
+    expect(url.target).toBe("https://x/%E5%B7%A5/a%20b");
+  });
+
+  /**
    * ⚠️ **裸 `%` 会让 `decodeURIComponent` 抛 URIError**（`100%完成.md` 就是）。
    * 抛出去的话整条点击链路断掉 ⇒ `safeDecode` 降级成原串。
    *

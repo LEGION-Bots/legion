@@ -40,6 +40,21 @@ export type AttachmentAttrs = {
   href: string;
   /** 可选的大小文字（如 `429.6K`）；空串 = 不显示 */
   size: string;
+  /**
+   * 这张卡**能不能点**（#680）。默认 `false`。
+   *
+   * ⚠️ 不是「样式开关」，是**语义开关**：它决定要不要渲染 shadcn 的
+   * `Attachment.Trigger`（一个铺满整卡的真 `<button>`）。
+   *
+   * | 调用方 | 值 | 因为 |
+   * |---|---|---|
+   * | 气泡（`attachFileCards`） | `true` | 外面挂了 `attachCardClick` → `openWithDefault` |
+   * | 输入框（`attachmentView`） | `false` | 没有任何点击处理 |
+   *
+   * 输入框里给 `true` = 光标变手、键盘能聚焦、**点了什么都不发生**——
+   * 那比「看不出能点」更糟：一个不报错的谎。
+   */
+  interactive?: boolean;
 };
 
 /**
@@ -196,6 +211,7 @@ export function attachmentCard(opts: AttachmentAttrs): {
       name: opts.name,
       href: opts.href,
       size: opts.size,
+      interactive: opts.interactive ?? false,
     },
   });
 

@@ -177,7 +177,24 @@ export function classifyLinkHref(rawHref: string | null | undefined): LinkTarget
   // `C:\x\a.md` 里的 `C:` 会被 `URL_SCHEME` 匹配成 scheme `"c"`，
   // 不在白名单 ⇒ 落到「②」里被判成 `empty` **直接丢弃**。
   // （原来这行检查写在 ③ 后面，**永远执行不到** —— 2026-10-31 补测试时抓出来的。）
-  if (WINDOWS_DRIVE.test(raw)) return { kind: "path", target: raw };
+  //
+  // ⚠️⚠️ **这里必须解码**（#680，2026-11-19 实测）。
+  //
+  // marked 会对 href 做 `encodeURI` ⇒ 中文名/空格 全变成 `%E5%B7%A5` / `%20`。
+  // 而正斜杠写法 `C:/x` **直接命中本行正则**，一 return 就绕过了下面的解码分支
+  // ⇒ target 带着 `%E5%B7%A5` 交给 Rust 的 `Path::exists()` ⇒ 永远是「文件不存在」。
+  //
+  // #530 那次只修了反斜杠（`C:%5Cx` 盘符匹配不上 → 掉到 ⓪b 分支去解码），
+  // 正斜杠这条一直漏着。实测现场（中文报告名，常态）：
+  //
+  //   md      `[报告](C:/x/工具开销基准-报告-DSH.md)`
+  //   href    `C:/x/%E5%B7%A5%E5%85%B7...md`
+  //   改前    target 带着编码 → 点下去报「文件不存在」
+  //   改后    `C:/x/工具开销基准-报告-DSH.md` → 正常打开
+  //
+  // 本地路径没有「保留 %XX」的意义（URL 里那个意义是给网络层用的），
+  // 所以整串解码是对的。`safeDecode` 对裸 `%` 已经做了降级。
+  if (WINDOWS_DRIVE.test(raw)) return { kind: "path", target: safeDecode(raw) };
 
   // ⓪b ⚠️ **marked 会把 href 做 `encodeURI`** ⇒ `C:\x\a.md` 变成 `C:%5Cx%5Ca.md`（#530 实测）。
   //
