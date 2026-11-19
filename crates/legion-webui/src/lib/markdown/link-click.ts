@@ -32,6 +32,16 @@
  *    也就是又回到「界面被顶掉」。**拦是默认动作，放行才是特例。**
  */
 
+/**
+ * ⚠️ 这个 import 只为 `ASK_CHOICE_MARK`（属性名常量）。
+ *
+ * 为什么不把字符串“data-ask-choice”在两处各写一遍：
+ * 这两处必须永远一致（渲染侧写属性、点击侧读属性）。
+ * 两份字面量 = 一份会漂，而漂了之后的表现是「按钮在、点了没反应」——
+ * 属于最难查的那类。
+ */
+import { ASK_CHOICE_MARK } from "./render-bubble";
+
 /** 链接点击后该往哪儿去 */
 export type LinkTargetKind =
   /** 页内锚点 `#xxx` —— **不拦**，保留浏览器自身的跳转 */
@@ -387,4 +397,125 @@ export function attachLinkClick(
 
   root.addEventListener("click", onClick);
   return { dispose: () => root.removeEventListener("click", onClick) };
+}
+
+/**
+ * ⭐ **点选项 ⇒ 发一条用户消息**（#157）。
+ *
+ * ## 它跟 `attachLinkClick` 是两件事
+ *
+ * | | `attachLinkClick` | 这个 |
+ * |---|---|---|
+ * | 认什么 | `<a href>` | `[data-ask-choice]` |
+ * | 干什么 | 交给系统 open | 发一条用户消息 |
+ *
+ * 分开写而不是塞进同一个 `onClick`：它们的**失败语义完全不同** ——
+ * 打开文件失败要 `alert` 告诉用户「文件不存在」；
+ * 而选项点了就是发消息，消息发出去了就是成功了，没有“失败”这个分支。
+ *
+ * ## ⚠️ 为什么用事件委托而不是给每个按钮挂 click
+ *
+ * 两个理由，都是硬的：
+ *
+ * ① `{@html}` 每次更新整块替换 innerHTML ⇒ 之前挂的监听器跟着节点一起没了。
+ *    逐个挂的话，每次重渲染都要重挂一遍，漏一次就是“点了没反应”。
+ *
+ * ② 流式是**每帧一渲染**。逐个挂 = 每帧重新挂 N 个监听器。
+ *
+ * 委托只挂**一个**在容器上，节点怎么换都不影响。
+ * （`img-fallback.ts` / `attachCardClick` 都是同一个手法。）
+ *
+ * ## ⚠️ 文案从 `dataset` 读，不自己解析 DOM
+ *
+ * `data-ask-choice` 存的是**文案本身**（不是 index）—— 见
+ * `render-bubble.ts` 里 `ASK_INTENT` 那段：index 会和文案分离，
+ * 一旦对不上，**UI 上看不出来，点下去发的和看到的不一样**。
+ *
+ * @returns `dispose()` —— 调用方在 destroy 里调（跟别的 attach* 一致）
+ */
+export function attachAskChoice(
+  root: HTMLElement,
+  onChoice: (text: string) => void,
+): { dispose: () => void } {
+  const pick = (btn: HTMLElement) => {
+    const text = btn.getAttribute(ASK_CHOICE_MARK);
+    // 空值不该出现（渲染侧已经挡了），但真出现了也别发一条空消息出去
+    if (!text || !text.trim()) return;
+    onChoice(text);
+  };
+
+  const onClick = (e: Event) => {
+    const target = e.target;
+    if (!(target instanceof Element)) return;
+    const btn = target.closest<HTMLElement>(`[${ASK_CHOICE_MARK}]`);
+    if (!btn) return;
+
+    /**
+     * ⚠️ `stopPropagation` 是必须的。
+     *
+     * 这个按钮**在气泡里**，而气泡外层可能还有别的点击处理（比如将来的
+     * “点气泡选中这条消息”）。不拦的话，用户点选项会顺带触发外层行为。
+     *
+     * 顺序也是硬要求：**先拦，再取数据** —— 反过来就会有人在拦之前
+     * 先读到半截状态。
+     */
+    e.preventDefault();
+    e.stopPropagation();
+
+    pick(btn);
+  };
+
+  /**
+   * ⭐ **A / B / C 键盘选择**（#157）。
+   *
+   * ## 为什么必须有
+   *
+   * CSS 里画了 A/B/C 角标（`::after { content: counter(...) }`）。
+   * **画了角标却不支持按那个键，就是骗人** —— 用户会试，试了没反应。
+   *
+   * ## ⚠️ 为什么依赖 DOM 顺序而不是 `data-letter`
+   *
+   * 角标的字母是 **CSS counter** 算的（renderer 逐 token 调用，
+   * 拿不到「我是第几个」）。DOM 顺序就是 counter 的递增顺序 ——
+   * 两者天然一致，不需要再存一份可能漂的副本。
+   *
+   * ⚠️ 代价：将来若把选项换到 `<ol>` 里或改 counter 作用域，
+   * 这里得跟着看。注释写在这儿就是为了那一天。
+   *
+   * ## ⚠️ 只在**焦点已经在选项上**时响应
+   *
+   * 不限的话，整个页面按 `a` 就会选中某条历史消息里的第一个选项 ——
+   * **那是个灾难**（用户在输入框打字、在想别的事，消息就飞出去了）。
+   *
+   * 所以门很窄：`document.activeElement` 必须就是这组选项里的某一个。
+   * 而 `<button>` 天然可 Tab 到达 —— 键盘用户先 Tab 进来，再按字母。
+   */
+  const onKeydown = (e: KeyboardEvent) => {
+    // 带修饰键的一律不管（Ctrl+A 是全选，不是选 A 选项）
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+    const active = document.activeElement;
+    if (!(active instanceof HTMLElement)) return;
+    if (!active.matches(`[${ASK_CHOICE_MARK}]`)) return;
+    if (!root.contains(active)) return;
+
+    const idx = "abcdefghijklmnopqrstuvwxyz".indexOf(e.key.toLowerCase());
+    if (idx < 0) return;
+
+    const all = [...root.querySelectorAll<HTMLElement>(`[${ASK_CHOICE_MARK}]`)];
+    const target = all[idx];
+    if (!target) return;
+
+    e.preventDefault();
+    pick(target);
+  };
+
+  root.addEventListener("click", onClick);
+  root.addEventListener("keydown", onKeydown);
+  return {
+    dispose: () => {
+      root.removeEventListener("click", onClick);
+      root.removeEventListener("keydown", onKeydown);
+    },
+  };
 }

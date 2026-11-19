@@ -991,3 +991,152 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+/* ════════════════════════════════════════════════════════════
+   ⭐ 选项点一下就发（#157）
+
+   agent 末尾列的选项写成 `[文字](legion://ask)` ⇒ 渲染成 `<button>`。
+   点一下 = 发一条用户消息（`onAskChoice` → `onSend`）。
+
+   ## 视觉照 shadcn Questionnaire 抄的（不是凭印象）
+
+   class 串是用浏览器读官方文档页 `[data-slot=questionnaire-choice]`
+   的真实 className 抄下来的：
+
+   | 官方 | 这里 |
+   |---|---|
+   | `rounded-lg border border-input px-3 py-2.5 flex items-start gap-2.5` | 同名属性，值走 legion token |
+   | `hover:bg-muted/50 cursor-pointer text-start` | 同 |
+   | radio 圆点 `size-4 rounded-full border` | `::before`（16px 空心圆） |
+   | 字母角标 `size-5 rounded-md border font-mono` | `::after`（CSS counter） |
+
+   ⚠️ **只抄视觉，不装组件**：Questionnaire 是多步问卷引擎
+   （activeItem / progress / validation / Next / Submit）。
+   这里要的只有「点一下发一条消息」—— 没有第二步、没有校验。
+   装引擎来用一个样式，是把判断力押在「以后可能用得上」上。
+
+   ⚠️ 真要做多步问卷时**就该装真组件**，别在这上面手搓 ——
+   那时这层视觉已经对齐，换上无缝。
+
+   ## 为什么用 `::before` / `::after` 而不是在 HTML 里画
+
+   `renderBubbleMarkdown` 是**同步纯函数**，它的职责是「md → HTML」。
+   在里面拼装饰性 DOM 会让那个函数越来越难读，而且角标字母需要 index
+   —— 而 renderer 是逐 token 调用的，**拿不到「我是第几个」**。
+
+   CSS counter 天然解决这件事，还顺带让 HTML 保持最小。
+   ════════════════════════════════════════════════════════════ */
+
+/*
+ * counter 必须在**每条消息**重置。
+ *
+ * ⚠️ `.md-body` 就是一条消息一个（`MarkdownBody` 的根）。
+ *    不重置的话字母会跨消息累加：上一条用掉 A/B/C，下一条从 D 开始。
+ */
+.md-body {
+  counter-reset: lg-ask-choice;
+}
+
+.md-body .lg-ask-choice {
+  counter-increment: lg-ask-choice;
+
+  /* ⚠️ `display: flex` 而不是 block：伪元素要排成
+     [圆点] [文字] [角标] 三段 */
+  display: flex;
+  align-items: flex-start;
+  /*
+   * ⚠️ 间距走 `--sp-*`（`check:tokens` 会拦字面量）。
+   *    原版是 `gap-2.5` = 10px，`--sp-2` = 8px —— 差 2px，看不出来。
+   */
+  gap: var(--sp-2);
+
+  /* 整行可点：撑满气泡宽度，不然只有文字那块能点 */
+  width: 100%;
+  box-sizing: border-box;
+
+  /*
+   * ⚠️ 原版 `px-3 py-2.5` = 12px / 10px；`min-h-11` = 44px 被煊否掉了
+   *    （「斗大的选项碍眼」）⇒ compact：`--sp-2` / `--sp-3` = 8px / 12px。
+   *    实测约 36px，跟正文行高接近。
+   */
+  padding: var(--sp-2) var(--sp-3);
+
+  border: 1px solid var(--input);
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+  transition:
+    background 0.12s,
+    border-color 0.12s;
+}
+
+.md-body .lg-ask-choice:hover {
+  /* 原版 `hover:bg-muted/50` —— `color-mix` 做等价物，不用为这一处加 token */
+  background: color-mix(in oklab, var(--muted) 50%, transparent);
+}
+
+.md-body .lg-ask-choice:active {
+  /* 原版没有，我加的 —— 点下去要有「按下去了」的反馈，否则不知道点没点上 */
+  transform: translateY(1px);
+}
+
+/*
+ * ⚠️ 焦点环必须自己画。
+ *
+ * `app.css` 里那条 base reset 把 `<button>` 的 UA 默认值归零了，
+ * 而 shadcn 的 `focus-visible:ring-*` 是 Tailwind class，这里是纯 CSS。
+ */
+.md-body .lg-ask-choice:focus-visible {
+  outline: none;
+  border-color: var(--ring);
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--ring) 50%, transparent);
+}
+
+/* ── 圆点（原版 `size-4 rounded-full border`）── */
+.md-body .lg-ask-choice::before {
+  content: "";
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  /* 跟第一行文字对齐（原版 `translate-y-[--spacing(0.45)]`） */
+  margin-top: var(--sp-hair);
+  border: 1px solid var(--input);
+  border-radius: 50%;
+  box-sizing: border-box;
+}
+
+/* ── 字母角标（原版 `size-5 rounded-md border font-mono`）── */
+.md-body .lg-ask-choice::after {
+  content: counter(lg-ask-choice, upper-alpha);
+  flex-shrink: 0;
+  /* 推到最右（原版 `ms-auto`） */
+  margin-left: auto;
+  /* spacing-exempt: 20px 徽章对 18px 行高的像素级对齐，1px 不在刻度上也不值得为它加刻度 */
+  margin-top: 1px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: 1px solid var(--input);
+  border-radius: var(--r-xs, 4px);
+  background: var(--background);
+  color: var(--muted-foreground);
+  font-family: var(--mono, ui-monospace);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1;
+}
+
+/*
+ * ⚠️ 选项在 `<p>` 里（markdown 一行一个链接 = 一个 paragraph）。
+ *
+ * 相邻段落的 `margin-top: 6px`（见 `.md-body p + p`）对这种卡片偏小 ——
+ * 卡片之间有边框，6px 会显得挤成一团。这里只对**含选项的那段**放宽。
+ */
+.md-body p:has(> .lg-ask-choice) {
+  margin: var(--sp-2) 0;
+}
