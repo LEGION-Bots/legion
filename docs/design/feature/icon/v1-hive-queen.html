@@ -145,9 +145,12 @@
 </div>
 
 <div class="verdict" style="margin-top:16px;background:rgba(120,180,255,.055);border-color:rgba(120,180,255,.2)">
-  <b>已落地（2026-11-19）。</b>本目录的 `_assets/` 是位图导出物，<b>不是源</b>。<br><br>
-  · <b>矢量源</b>：<code>crates/legion-webui/src-tauri/icons/legion-icon.svg</code><br>
-  · <b>重新生成</b>：<code>npm run app-icon:build</code>（摊出 Tauri 全套：png / ico / icns / appx）<br>
+  <b>已落地（2026-11-19）。</b>本目录的 `_assets/` 是<b>设计存档</b>（当时的设计产物 + 本页引用），
+  <b>不参与任何构建、不当源用</b>；煊 2026-11-19 拍板「留着不删」。<br><br>
+  <b>三层分工，以后查东西照这个找：</b><br>
+  · <b>源</b>：<code>crates/legion-webui/src-tauri/icons/legion-icon.svg</code> ← 改图标只改它<br>
+  · <b>产物</b>：<code>src-tauri/icons/*.png / *.ico / *.icns</code> —— <code>npm run app-icon:build</code> 生成，别手改<br>
+  · <b>存档</b>：本页的 <code>_assets/</code> —— 改了也不生效，只当历史留底<br><br>
   · <b>查产物与源同步</b>：<code>npm run app-icon:check</code><br><br>
   ⚠️ 两件实测出来的事：<br>
   ① <b>`_assets/` 最高只到 512，不够用</b> —— macOS 的 <code>ic10</code> 要 <b>1024</b>，
