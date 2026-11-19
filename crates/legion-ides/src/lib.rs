@@ -63,13 +63,21 @@ pub mod tool_audit;
 pub mod tools;
 /// **上游类型 → legion 类型**的纯翻译（一个转换多处用，抄两份必漂移）。
 pub mod translate;
-/// LLM 调用的缓存命中观测 —— **只在 debug 构建里存在**。
+/// LLM 调用的缓存命中观测 —— **release 里也在，但默认不落盘**。
 ///
-/// ⚠️ `#[cfg(debug_assertions)]` 是编译期删代码 —— release 产物里连这个模块都没有，
-/// 不会凭空刷用户的硬盘（煊 2026-11-19 定的）。
+/// ⚠️ **release 里也编进去**（不再用 `#[cfg(debug_assertions)]`）。
 ///
-/// 用 `cfg!(..)` 不行：那是运行期取布尔值，两条分支都会编进产物。
-#[cfg(debug_assertions)]
+/// 一开始我做成编译期删代码，结果踩到了**判据挑错方向**：
+/// 要量效果的人跑的就是 release 包，而 release 里连模块都没有 ⇒
+/// 这把尺子只能在自己机器的 `cargo test` 里用，量不到真问题。
+///
+/// 判据原话是「**凭空刷用户的硬盘**」——那是个音量问题，不是存在问题。
+/// 正确解法是跟全栈**同一套机制**：`tracing::info!` + `LogLevel` 过滤。
+/// release 默认 `Warn`（`LogLevel::default_for_build`）⇒ **info 自动被挡住，不落盘**；
+/// 要量的时候 `LEGION_LOG=info` 启动即可，不新造开关。
+///
+/// ⇒ 保证从「编译期不存在」换成「运行期级别挡住」，
+///   守这条保证的测试是 `tests/usage_trace_e2e.rs::info_is_silent_at_release_default_level`。
 pub mod usage_trace;
 /// ⭐ `legion_vision` —— 让 agent 自己看图（issue #194，亲看回流）。
 pub mod vision_tool;

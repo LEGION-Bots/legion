@@ -35,11 +35,25 @@
 //! | **两条**（iter 1 / iter 2 各一） | 归属没串、没被聚合 |
 //! | iter1 = 95%、iter2 = 0% | **塌陷能单独看见**（这是整个模块的意义） |
 //!
-//! ## ⚠️ 为什么用 `current_thread` runtime
+//! ## ⚠️ 装 subscriber 走过的三个坑（都真红过，记下来免得重走）
 //!
-//! `tracing::subscriber::with_default` 是**线程局部**的。
-//! 多线程 runtime 会把 future 挪到别的 worker 上跑 ⇒ 那些线程看不见这个 subscriber，
-//! 日志**静默丢失**，而测试还会「通过」。
+//! | # | 写法 | 结果 | 根因 |
+//! |---|---|---|---|
+//! | 1 | `agent_for_test` 直接 `agent.run()` | usage **0 行** | `Emitter` 只在 `AgentHost` 里创建，`NullSink` 收不到 `IterDone` |
+//! | 2 | 真 host + `with_default`（线程局部） | 还是 **0 行** | host 自己建了 `new_multi_thread` runtime，agent 跑在 worker 线程上，看不见当前线程的 subscriber |
+//! | 3 | `tracing_bridge::install`（= `set_global_default`） | ✅ **2 条** | 跟**生产同一条路**，全局的 |
+//!
+//! ⇒ 判据：**测试必须跟生产走同一组装法**。自己发明一种「看起来等价」的装法，
+//!   验到的就不是生产行为——而那两次「绿」都是假的（只看断言不看文件就会交了）。
+//!
+//! ## ⚠️ 两条测试各自装 subscriber 的方式
+//!
+//! - `per_iter_usage_really_lands_in_the_log_file` —— **全局**安装。
+//!   它跑真 host，host 的多线程 runtime 看不见线程局部 subscriber（就是上面坑 2）。
+//! - `info_is_silent_at_release_default_level` —— **`with_default`（线程局部）就够**。
+//!   它**同步发一个事件**、不起 runtime，不存在被挪到别的线程的问题。
+//!
+//! 两者可共存：`set_global_default` 一个进程只有一个，而 `with_default` 优先级更高。
 
 mod common;
 
@@ -48,11 +62,12 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use common::Recorder;
 use legion_core::domain::agent::{AgentIdentity, AgentSpec};
-use legion_core::logging::{tracing_bridge, LogConfig, LogWriter};
+use legion_core::logging::{tracing_bridge, LogConfig, LogLevel, LogWriter};
 use legion_core::AgentHost;
 use legion_ides::usage_trace::TARGET;
 use legion_ides::IdesAgentHost;
 use tempfile::TempDir;
+use tracing_subscriber::layer::SubscriberExt;
 
 /// 按剧本返回答复、**每次带不同 usage** 的假 LLM。
 ///
@@ -182,7 +197,7 @@ fn per_iter_usage_really_lands_in_the_log_file() {
     let writer = Arc::new(LogWriter::new(LogConfig::new(&log_dir)));
     assert!(
         tracing_bridge::install(writer, "usage-e2e"),
-        "全局 subscriber 没装上 —— 本进程里已经有人装过了（这个 test target 只该有一个测试）"
+        "全局 subscriber 没装上 —— 本进程里已经有人装过了（这个 test target 里**只有这一条**装全局，装着失败说明被别的测试抢先了）"
     );
 
     host.submit(&handle, "你好").expect("submit");
@@ -243,5 +258,148 @@ fn per_iter_usage_really_lands_in_the_log_file() {
     assert!(
         iter2.contains("\"cached_tokens\":0"),
         "iter2 该是 0（塌了）—— 这就是要抓的信号：\n{iter2}"
+    );
+
+    // ⑤ ⭐⭐ **逻辑名真的落进去了，而且就是 spec 给的那个**。
+    //
+    // 没有它，一份日志里几个 agent 的 usage 完全分不清是谁的：
+    // 同一个 `turn=1, iter=1` 会出好几次，只能靠 turn 号回退去猜流的边界。
+    // （实测出过：两份「起步命中」42% 和 11.63% 都是真的，但是两条流。）
+    //
+    // ⚠️ 判据必须落在**文件**上而不是函数返回值上 —— `tracing` 没 subscriber 时是 no-op。
+    assert!(
+        usage_lines
+            .iter()
+            .all(|l| l.contains("\"agent\":\"trace\"")),
+        "agent 字段不是 spec 的 id（`trace`）—— 归属丢或传错了：\n{usage_lines:#?}"
+    );
+}
+
+// ─────────────────── ② 「不凭空刷用户硬盘」的运行期保证 ───────────────────
+
+/// 在给定级别下经**真 `LegionLayer`** 发一条 usage 事件，返回落盘的行。
+///
+/// ⚠️ 这里用 `with_default`（线程局部）**是对的**：本函数**同步发事件**、不起 runtime
+/// ⇒ 不存在「future 被挪到别的 worker 线程」的问题。
+/// （隔壁 `per_iter_usage_really_lands_in_the_log_file` 必须用全局安装，
+///   因为它跑真 host，而 `IdesAgentHost` 有自己的多线程 runtime。）
+fn emit_usage_at_level(dir: &std::path::Path, level: LogLevel) -> Vec<String> {
+    let mut cfg = LogConfig::new(dir);
+    cfg.level = level;
+    let writer = Arc::new(LogWriter::new(cfg));
+
+    let subscriber =
+        tracing_subscriber::registry().with(tracing_bridge::LegionLayer::new(writer, "level-gate"));
+
+    tracing::subscriber::with_default(subscriber, || {
+        legion_ides::usage_trace::log_iter_usage(
+            "level-gate",
+            1,
+            1,
+            Some(&usage(10000, Some(9500))),
+        );
+    });
+
+    read_log_lines(dir)
+}
+
+/// ⭐⭐ **同一份日志里，不同 agent 必须分得清**。
+///
+/// ## 为什么单独一条
+///
+/// 上面那条 e2e 只验了「agent 字段等于 spec 的 id」——
+/// 只能证明**字段存在且值对**，证明不了「**区分能力**」。
+/// 一个把 agent 写死成常量的实现也能过那条。
+///
+/// 但真正要的能力是这个：**两条流、同一个 `turn=1, iter=1`、能分开**。
+/// 实测出过这个坑：一份 Windows 日志里「起步命中 42%」和「11.63%」都是真的，
+/// 它们是两条 agent 的流，差 6 倍，没这个字段就只能靠 turn 号回退去猜。
+///
+/// ## 为什么可以用 `with_default`
+///
+/// 本函数**同步发事件、不起 runtime** ⇒ 不存在 future 被挪到别的 worker 线程的问题。
+/// （邻居 e2e 必须用全局安装，因为真 host 有自己的多线程 runtime。）
+#[test]
+fn different_agents_are_distinguishable_in_one_log_file() {
+    let tmp = TempDir::new().unwrap();
+    let mut cfg = LogConfig::new(tmp.path());
+    cfg.level = LogLevel::Info;
+    let writer = Arc::new(LogWriter::new(cfg));
+    let subscriber =
+        tracing_subscriber::registry().with(tracing_bridge::LegionLayer::new(writer, "two-agents"));
+
+    tracing::subscriber::with_default(subscriber, || {
+        // ⚠️ turn / iter 故意一模一样 —— 跟真事故同形。
+        //    能把它们分开的**只有** agent 字段。
+        legion_ides::usage_trace::log_iter_usage("adai", 1, 1, Some(&usage(10000, Some(9500))));
+        legion_ides::usage_trace::log_iter_usage("rush", 1, 1, Some(&usage(36826, Some(15488))));
+    });
+
+    let lines = read_log_lines(tmp.path());
+    let usage_lines: Vec<&String> = lines.iter().filter(|l| l.contains(TARGET)).collect();
+
+    assert_eq!(
+        usage_lines.len(),
+        2,
+        "该两条（两个 agent 各一条）：\n{usage_lines:#?}"
+    );
+
+    let adai = usage_lines
+        .iter()
+        .find(|l| l.contains("\"agent\":\"adai\""))
+        .unwrap_or_else(|| panic!("找不到 adai 那条：\n{usage_lines:#?}"));
+    let rush = usage_lines
+        .iter()
+        .find(|l| l.contains("\"agent\":\"rush\""))
+        .unwrap_or_else(|| panic!("找不到 rush 那条：\n{usage_lines:#?}"));
+
+    // ⚠️ 不仅 agent 不同，**它们各自的 payload 也得各自对** ——
+    //    「两行都写着不同名字但数一样」是另一种错（归属穿了，数没穿）。
+    assert!(
+        adai.contains("\"cached_tokens\":9500"),
+        "adai 那条的缓存数错了：\n{adai}"
+    );
+    assert!(
+        rush.contains("\"cached_tokens\":15488"),
+        "rush 那条的缓存数错了：\n{rush}"
+    );
+}
+
+/// ⭐⭐ **守「不凭空刷用户的硬盘」这条保证**。
+///
+/// ## 为什么需要这条测试
+///
+/// 我第一版用 `#[cfg(debug_assertions)]` 把这个模块从 release 产物里**删掉**，
+/// 靠「代码不存在」保证不刷盘。现在改成「编进去 + 级别挡住」——
+/// **那道编译期门没了，必须有运行期的东西接住它**，就是这条。
+///
+/// 👉 撤掉一道保证的同时补上一道，否则等于净损失。
+///
+/// ## 正反两面都要测（少一半就是假绿）
+///
+/// 只测「Warn 不写」是**假验证**：一个压根不工作的 writer 也能让它通过。
+/// 配上「Info 必须写」才证明：链路通、事件真的发了、只是被级别挡住。
+///
+/// 这两半合起来才叫「**默认不刷盘，但能开**」。
+#[test]
+fn info_is_silent_at_release_default_level() {
+    let tmp = TempDir::new().unwrap();
+
+    // ① release 默认是 `Warn`（`LogLevel::default_for_build`）⇒ info 必须被挡住
+    let warn_dir = tmp.path().join("warn");
+    std::fs::create_dir_all(&warn_dir).unwrap();
+    let at_warn = emit_usage_at_level(&warn_dir, LogLevel::Warn);
+    assert!(
+        at_warn.iter().all(|l| !l.contains(TARGET)),
+        "release 默认 Warn 级别下 info 居然落盘了 —— 「不凭空刷用户硬盘」这条保证破了：\n{at_warn:#?}"
+    );
+
+    // ② 反面对照：`LEGION_LOG=info` 下**必须**落盘
+    let info_dir = tmp.path().join("info");
+    std::fs::create_dir_all(&info_dir).unwrap();
+    let at_info = emit_usage_at_level(&info_dir, LogLevel::Info);
+    assert!(
+        at_info.iter().any(|l| l.contains(TARGET)),
+        "LEGION_LOG=info 下 usage 还是没落盘 —— 那条路是死的，① 的「通过」不算数：\n{at_info:#?}"
     );
 }

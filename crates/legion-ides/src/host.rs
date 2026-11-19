@@ -250,17 +250,23 @@ impl ides_core::event::EventSink for Emitter {
                 reason,
                 usage,
             } => {
-                // ⭐ 逐迭代缓存命中记账（**只在 debug 构建**，ides-core#72）。
+                // ⭐ 逐迭代缓存命中记账（ides-core#72）。
                 //
                 // ⚠️ 归属 `(turn_id, iter)` 是**内核给的**，不是我数的 ——
                 //    所以这里直接拿来用，不用额外 hook / 装饰器。
                 //
-                // ⚠️ release 里这一整个分支都不存在（编译期删掉），
-                //    不会凭空刷用户硬盘。`let _` 只是为了消 `unused` 警告。
-                #[cfg(debug_assertions)]
-                crate::usage_trace::log_iter_usage(turn_id, iter, usage.as_ref());
-                #[cfg(not(debug_assertions))]
-                let _ = &usage;
+                // ⭐ `agent_id` 也一起带上（2026-11-19）：没有它，一份日志里
+                //    所有 agent 的 usage 完全分不清是谁的 —— 同一个 `turn=1, iter=1`
+                //    会出现好几次。用 `Emitter` 已有的那个字段，不新造坐标。
+                //
+                // ⚠️ 它是**逻辑名**（= `AgentSpec::route_name()` = agent id，
+                //    `fs_profile_store` 里已钉死这个等式）。
+                //    逻辑名只存在于 legion 本地，provider / 网关那边永远看不到。
+                //
+                // ⚠️ release 里**也调用**，但发的是 `info!` —— release 默认 `Warn`
+                //    级别会把它挡在 `LegionLayer::enabled` 那一层，不序列化、不碰锁、不写盘。
+                //    要量的时候 `LEGION_LOG=info` 启动。（#679 / #713）
+                crate::usage_trace::log_iter_usage(&self.agent_id, turn_id, iter, usage.as_ref());
 
                 self.send(LegionEvent::IterDone {
                     turn_id: self.turn_key(turn_id),
