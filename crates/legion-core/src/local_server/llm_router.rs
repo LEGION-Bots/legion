@@ -122,21 +122,15 @@ impl std::fmt::Debug for ProviderTarget {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ProviderTarget")
             .field("base_url", &self.base_url)
-            .field("api_key", &mask_key(&self.api_key))
+            .field("api_key", &crate::credentials::mask(&self.api_key))
             .finish()
     }
 }
 
-/// 把 key 显示成 `sk-…abcd`。**结构性防护**：只要用 `{:?}` 就永远看不到真值。
-fn mask_key(k: &str) -> String {
-    let n = k.chars().count();
-    if n <= 8 {
-        return "***".into();
-    }
-    let head: String = k.chars().take(3).collect();
-    let tail: String = k.chars().skip(n - 4).collect();
-    format!("{head}…{tail}")
-}
+// ⚠️ 遮蔽函数**不在这里** —— 以前这里有一份 `mask_key`，跟
+//    `credentials::mask` 逻辑相同、短 key 的星号数不同。
+//    #630 加第四处明文 key 时就该变成第三份了 ⇒ 两处已合到
+//    [`crate::credentials::mask`]，全仓一个判据。
 
 /// 上游网关的配置。
 ///

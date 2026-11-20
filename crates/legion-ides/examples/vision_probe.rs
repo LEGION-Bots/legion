@@ -59,10 +59,12 @@ fn read_env() -> (String, String, String) {
         if p.kind != legion_core::providers::ProviderKind::Custom {
             continue;
         }
-        let (Some(base), Some(secret)) = (p.base_url.as_ref(), p.api_key_secret.as_ref()) else {
+        // ⚠️ 明文 key / secrets 的二选一判据**不在这里重复**（#630）——
+        //    调 `resolve_api_key`，跟生产主路径用的是同一个函数。
+        let Some(base) = p.base_url.as_ref() else {
             continue;
         };
-        if let Ok(key) = legion_core::secrets::read_from(&secrets_dir, secret) {
+        if let Ok(Some(key)) = p.resolve_api_key(&secrets_dir) {
             return (key, base.clone(), model);
         }
     }

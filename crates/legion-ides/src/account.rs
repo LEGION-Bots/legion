@@ -123,29 +123,21 @@ impl CredentialSource for ProvidersCredentials {
             if base_url.is_empty() {
                 continue;
             }
-            let Some(secret_name) = e.api_key_secret.as_deref() else {
-                continue;
+            // ⭐ 取 key **不再在这里判「明文 / secrets」**（#630）——
+            //    那个判据在 [`ProviderEntry::resolve_api_key`] 里，
+            //    主路径（`main.rs::resolve_provider_sources`）调的也是同一个函数。
+            //
+            //    ⚠️ 两处各写一遍时只是「都读 secrets」，很难写得不一致；
+            //    加了「二选一」之后，分叉就是必然的 —— 而分叉的现象是
+            //    「装配用了一个 key、拉清单用了另一个」，两边各自都能跑。
+            let api_key = match e.resolve_api_key(&self.data_root.join("secrets")) {
+                Ok(Some(k)) => k,
+                // 「这条本来就没配 key」—— `validate` 已经拦过，这里是防御
+                Ok(None) => continue,
+                // 「配了但读不出来」—— **不能也 continue 掉**：
+                // 现象会变成「我明明配了，怎么没有这个模型」，而日志里一个字没有。
+                Err(msg) => return Err(CredentialError::NotAvailable(msg)),
             };
-
-            let api_key =
-                legion_core::secrets::read_from(&self.data_root.join("secrets"), secret_name)
-                    .map_err(|err| {
-                        CredentialError::NotAvailable(format!(
-                            "provider {:?} 的 api_key_secret = {secret_name:?} 读不出来：{err}\n\
-                     ⚠️ 它是 secrets/ 下的**文件名**，真值要在那里。\n\
-                     修法：mkdir -p {secrets} && printf '%s' '你的key' > {secrets}/{secret_name}",
-                            e.id,
-                            // ⚠️ 路径要**算出来**而不是手拼：手拼漏过 `secrets/` 这一层，
-                            //    错误提示里给出的路径落到了 data 根上（错的）。
-                            secrets = self.data_root.join("secrets").display()
-                        ))
-                    })?;
-
-            // ⚠️ 这里**不需要**再判空 —— `secrets::read_from` 对空文件
-            //    已经返回 `SecretError::Empty`（走上面的 map_err）。
-            //    原来这里有一句 `if api_key.trim().is_empty()`，是**永远走不到**的
-            //    死代码：它给出一个和 `read_from` 重复、但文案不同的错误。
-            //    （测试 `secret_文件为空时报错_说它是空文件` 抓到了。）
 
             return Ok(LlmCredentials {
                 api_key,
@@ -224,7 +216,20 @@ mod tests {
             display_name: None,
             kind: ProviderKind::Custom,
             base_url: Some("http://127.0.0.1:3425".into()),
+            api_key: None,
             api_key_secret: Some(secret.into()),
+        }
+    }
+
+    /// 新写法（明文 `api_key`，#630）。
+    fn custom_plain(id: &str, key: &str) -> ProviderEntry {
+        ProviderEntry {
+            id: id.into(),
+            display_name: None,
+            kind: ProviderKind::Custom,
+            base_url: Some("http://127.0.0.1:3425".into()),
+            api_key: Some(key.into()),
+            api_key_secret: None,
         }
     }
 
@@ -234,6 +239,7 @@ mod tests {
             display_name: None,
             kind: ProviderKind::Dgc,
             base_url: None,
+            api_key: None,
             api_key_secret: None,
         }
     }
@@ -248,6 +254,39 @@ mod tests {
         let creds = c.llm_credentials().expect("该拿到凭据");
         assert_eq!(creds.api_key, "sk-test");
         assert_eq!(creds.base_url, "http://127.0.0.1:3425");
+    }
+
+    /// ⭐ **明文 key 不需要 secrets/ 目录就能拿到凭据**（#630）。
+    ///
+    /// ⚠️ `secrets: &[]` —— 故意不建那个目录。一个「还是去读 secrets/」的
+    /// 实现会在这里报 NotFound；这才验得到「明文那条路真的通了」，
+    /// 而不是「两种写法都能跑就算过」。
+    #[test]
+    fn 明文_api_key_不需要_secrets_目录() {
+        let d = fake_home(vec![custom_plain("magpie", "sk-plain-text-key")], &[]);
+        assert!(
+            !d.path().join("secrets").exists(),
+            "这个用例的前提是 secrets/ 不存在"
+        );
+
+        let c = ProvidersCredentials::with_byok(d.path(), true);
+        let creds = c.llm_credentials().expect("明文 key 该直接可用");
+        assert_eq!(creds.api_key, "sk-plain-text-key");
+    }
+
+    #[test]
+    fn 明文和_secret_两种写法混在一个文件里_各自生效() {
+        // 单条 provider 内部二选一，但**不同 provider 可以各用各的**。
+        let d = fake_home(
+            vec![
+                custom("old", "old-key"),
+                custom_plain("new", "sk-new-plain"),
+            ],
+            &[("old-key", "sk-from-old")],
+        );
+        let c = ProvidersCredentials::with_byok(d.path(), true);
+        // 兜底路径按文件顺序取第一条可用的 ⇒ 拿到老的
+        assert_eq!(c.llm_credentials().unwrap().api_key, "sk-from-old");
     }
 
     #[test]
