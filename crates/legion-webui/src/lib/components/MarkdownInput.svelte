@@ -1682,7 +1682,7 @@
    * 跟附件卡同一个判据 —— 输入框里的东西是**编辑对象**，
    * “打开”是气泡那边的语义（`attachLinkClick`）。
    *
-   * ⚠️ 用 `--accent` 跟气泡侧（`bubble.css` 的 `.md-body a`）保持一致 ——
+   * ⚠️ 用 `--primary` 跟气泡侧（`bubble.css` 的 `.md-body a`）保持一致 ——
    * 同一份内容在输入框和气泡里应该长得一样。
    */
   .lg-md :global(.ProseMirror a) {
