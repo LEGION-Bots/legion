@@ -101,6 +101,52 @@ export function polar(deg: number, radius: number): { x: number; y: number } {
   };
 }
 
+/**
+ * 档位的**色调名** —— 给 CSS 用（`data-tone` 属性），不是颜色本身。
+ *
+ * ## 为什么颜色不写在这里
+ *
+ * 图形代码只管形状，颜色交给 `app.css` 的 token 和组件 `<style>` 里的映射。
+ * 这样：
+ * · 颜色跟着主题（`light-dark()`）自动切，不用在 TS 里判断主题
+ * · 调色只改 CSS，不动图形代码
+ * · `check-tokens` 的闸门能真的管住它们（它不扫 `.ts`）
+ *
+ * ## 六档颜色是一座单调的桥（2026-11-20 煊要的）
+ *
+ * | 档 | tone | 颜色 |
+ * |---|---|---|
+ * | 不设 | `unset` | `--text-3`（虚线） |
+ * | 极简 | `faint` | `--text-4` |
+ * | 低 | `soft` | `--text-3` |
+ * | 中 | `base` | `--text-2` |
+ * | 高 | `warm` | `--effort-warm`（暖橙） |
+ * | 极高 | `hot` | `--effort-hot`（红） |
+ *
+ * ⚠️ **颜色只是「加强」，不是唯一编码** —— 指针角度已经说了一遍，
+ *    所以色弱的用户、单色屏、以及任何把颜色认错的人**依然读得出这是第几档**。
+ *    反过来不成立：只靠颜色区分状态在无障碍上是错的（色弱 + 深浅主题下颜色还会变）。
+ */
+export type EffortTone = "unset" | "faint" | "soft" | "base" | "warm" | "hot";
+
+export function effortTone(effort: string | null | undefined): EffortTone {
+  switch (effortLevel(effort)) {
+    case 0:
+      return "faint";
+    case 1:
+      return "soft";
+    case 2:
+      return "base";
+    case 3:
+      return "warm";
+    case 4:
+      return "hot";
+    default:
+      // null（不设）**以及**不认识的档位 —— 都是「没读数」，一个色调
+      return "unset";
+  }
+}
+
 /** 让浮点数在字符串里别拖一串 0（`18.1000` → `18.1`）。 */
 function num(v: number): string {
   return String(Math.round(v * 10000) / 10000);

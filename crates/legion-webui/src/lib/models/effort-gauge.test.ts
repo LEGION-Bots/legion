@@ -18,6 +18,7 @@ import {
   effortGaugeSvg,
   effortLevel,
   effortNeedleAngle,
+  effortTone,
   polar,
 } from "./effort-gauge";
 
@@ -170,5 +171,87 @@ describe("表盘几何 —— 跟 lucide `gauge` 不许漂", () => {
     // 表盘 r=10、线宽 2 ⇒ 内沿约 r=9。指针 8.2 应该稳稳在圈内且离内沿不远。
     expect(NEEDLE_LEN).toBeLessThan(9);
     expect(NEEDLE_LEN).toBeGreaterThan(7);
+  });
+});
+
+describe("effortTone —— 档位色调（煊：不同档位颜色不同，最高红色）", () => {
+  /** 从淡到烫的顺序 —— 下面两条断言都拿它当尺子。 */
+  const TONES_ASC = ["unset", "faint", "soft", "base", "warm", "hot"] as const;
+
+  it("五档 + 不设 = 六个**互不相同**的色调", () => {
+    // ⚠️ 两档同色 = 用户看着一样、以为是同一档。
+    const all = [null, "minimal", "low", "medium", "high", "xhigh"].map(effortTone);
+    expect(new Set(all).size).toBe(6);
+  });
+
+  it("从「极简」到「极高」单调地往下走（不回头、不跳位）", () => {
+    // 单看「六个不同」不够 —— 顺序乱了也能是六个不同。
+    // 这条钉住「越费劲的颜色越烫」这个方向。
+    const ladder = ["minimal", "low", "medium", "high", "xhigh"].map(effortTone);
+    const idx = ladder.map((t) => TONES_ASC.indexOf(t));
+    expect(idx).toEqual([1, 2, 3, 4, 5]); // 严格递增，且不碰 0（unset 是另一回事）
+  });
+
+  it("「不设」和未知档位用同一个色调", () => {
+    // 两者都是「没读数」—— 颜色不该分出这个区别（形状上虚线已经说过了）
+    expect(effortTone(null)).toBe("unset");
+    expect(effortTone(undefined)).toBe("unset");
+    expect(effortTone("ultra")).toBe("unset");
+  });
+
+  it("六档映射到的 CSS **变量两两不同**（真颜色，不是 tone 名）", () => {
+    /**
+     * ⚠️⚠️ 这条是踩出来的，别删。
+     *
+     * 第一版我断言的是「六个 tone 名字互不相同」—— **过了**，
+     * 但 CSS 里 unset 和 soft 都指向 `--text-3` ⇒
+     * 屏幕上「默认档」和「低」**完全同色**（深色下都是 #8f8f99）。
+     *
+     * 判据：**测代理指标（名字）不等于测真结果（颜色）。**
+     * 这里直接从 `<style>` 里抠出每个 tone 用的变量名，比一遍。
+     */
+    const here = dirname(fileURLToPath(import.meta.url));
+    const svelte = readFileSync(join(here, "ModelPicker.svelte"), "utf8");
+    const used = TONES_ASC.map((tone) => {
+      const m = new RegExp(
+        `\\.mp-gauge\\[data-tone="${tone}"\\]\\s*\\{\\s*color:\\s*var\\((--[\\w-]+)\\)`,
+      ).exec(svelte);
+      expect(m, `找不到 ${tone} 的颜色规则`).not.toBeNull();
+      return m![1];
+    });
+    expect(new Set(used).size).toBe(6);
+  });
+
+  it("每个色调在 ModelPicker 的 <style> 里都真的有颜色规则", () => {
+    /**
+     * ⚠️ 这条防的是**跨文件的静默失败**：
+     *
+     * `effortTone()` 返回一个字符串，CSS 里用 `[data-tone="xxx"]` 去接。
+     * 这中间**没有任何编译器检查** —— 加一档新 tone 却忘了写 CSS，
+     * 结果是「图标用继承色」：**照样看得见、只是颜色不对**，
+     * 比什么东西都不显示难发现得多。
+     *
+     * ⇒ 拿真文件对一遍，把 TS 和 CSS 接上。
+     */
+    const here = dirname(fileURLToPath(import.meta.url));
+    const svelte = readFileSync(join(here, "ModelPicker.svelte"), "utf8");
+    for (const tone of TONES_ASC) {
+      expect(svelte).toContain(`.mp-gauge[data-tone="${tone}"]`);
+    }
+  });
+
+  it("高档色是两个**专用** token，不是借 --danger 或 --accent", () => {
+    /**
+     * 借用会让两件无关的事绑死：哪天调 `--danger`，思考强度的「极高」会跟着变。
+     * 判据来自 `app.css` 里 `--hl-*` 那段：「一个值被两处语义共用就是错」。
+     */
+    const here = dirname(fileURLToPath(import.meta.url));
+    const svelte = readFileSync(join(here, "ModelPicker.svelte"), "utf8");
+    expect(svelte).toContain("var(--effort-warm)");
+    expect(svelte).toContain("var(--effort-hot)");
+
+    const css = readFileSync(join(here, "../../app.css"), "utf8");
+    expect(css).toContain("--effort-warm:");
+    expect(css).toContain("--effort-hot:");
   });
 });

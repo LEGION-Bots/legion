@@ -61,7 +61,7 @@
     withEffort,
     withModel,
   } from "./model";
-  import { effortGaugeSvg, effortLevel } from "./effort-gauge";
+  import { effortGaugeSvg, effortLevel, effortTone } from "./effort-gauge";
   import { cn } from "$lib/utils.js";
   import * as InputGroup from "$lib/components/ui/input-group/index.js";
   import { ChevronDown } from "@lucide/svelte";
@@ -447,7 +447,7 @@
                也是读屏器唯一能拿到档位的地方。删了这枚图标对看不见的人来说就是哑的。
           -->
 
-          <span class="mp-gauge" data-testid="effort-gauge">
+          <span class="mp-gauge" data-tone={effortTone(prefs.effort)} data-testid="effort-gauge">
             <!-- {@html} 的是**本仓库的静态常量**（./effort-gauge.ts），不是外部输入 -->
             {@html effortGauge}
           </span>
@@ -476,14 +476,14 @@
               在**别处学不到**：用户只能靠记忆或 hover。菜单是唯一能顺手学会它的地方，
               把六个状态摆成一列，对比着看一眼就懂。
             -->
-            <span class="mp-gauge" aria-hidden="true">
+            <span class="mp-gauge" data-tone="unset" aria-hidden="true">
               {@html effortGaugeSvg(null)}
             </span>
             {t().models.effortDefault}
           </DropdownMenu.RadioItem>
           {#each EFFORT_VALUES as e (e)}
             <DropdownMenu.RadioItem value={e} closeOnSelect>
-              <span class="mp-gauge" aria-hidden="true">
+              <span class="mp-gauge" data-tone={effortTone(e)} aria-hidden="true">
                 {@html effortGaugeSvg(effortLevel(e))}
               </span>
               {effortLabel(e)}
@@ -558,6 +558,77 @@
     display: flex;
     flex: 0 0 auto;
     align-items: center;
+  }
+
+  /*
+    ⭐ 档位色调（煊 2026-11-20：「不同档位颜色不同会更好，最高档位就红色」）。
+
+    这是一座**单调递增的桥**：极淡灰 → 灰 → 深灰 → 暖橙 → 红。
+    颜色只是**加强**，不是唯一编码 —— 指针角度已经说了一遍，所以
+    色弱用户 / 深色主题 / 单色屏都还读得出这是第几档（反之则不成立，
+    只靠颜色区分状态在无障碍上是错的）。
+
+    ## ⚠️ 为什么选择器只写一级
+
+    `.mp-gauge[data-tone="hot"]`，**不用** `.mp-btn[data-level="4"] .mp-gauge`。
+    后者要拿**父元素**做锚点 —— 而那个父元素是 `InputGroup.Button` 在组件内部
+    创建的 DOM，拿不到本文件的作用域类（`s-xxxx`）⇒ **永不匹配**。
+    这就是「样式作用域是谁创建元素、不是谁传了 class」那个坑的又一次现身。
+    `data-tone` 写在**我自己模板里创建的 span** 上，单级选择器，稳。
+
+    ## ⚠️ 浅色下 `faint` 只有 3.25:1
+
+    刚过 WCAG 对非文本图标的 3:1 线。极简档本来就是「让模型尽可能少想」，
+    淡下去贴切；但**深色主题下这个灰（#6b6b75 on #14141a）只有 3.48:1**，
+    如果真机上看着快没了，就把 `faint` 也提到 `--text-3`。
+
+    ## ⚠️ 2026-11-20 第一版在这里翻过车
+
+    第一版我给的映射是：unset → text-3、faint → text-4、**soft → text-3**、base → text-2。
+    ⇒ 「默认档」和「低」两档**渲染出来完全同色**（深色下都是 #8f8f99）。
+
+    而当时的测试断言是「六个 tone 名字互不相同」—— **过了**。
+    因为测的是**代理指标**（tone 字符串），不是**真结果**（屏幕上的颜色）。
+    这就是「以为的和做的不一样」。
+
+    ⇒ 现在的映射是一个**严格递增的灰阶阶梯**，六档各不相同：
+
+    ## ⚠️ 为什么「不设」比「极简」还淡
+
+    第二版把 unset 放在 text-3、faint 放在 text-4，结果菜单里从上往下看是
+    「中灰 → 淡 → 深 → 最深」—— **第一项比第二项还深**，眼睛读着打结。
+
+    改成 unset = text-4（最淡）：菜单从上往下是一条**单调加深**的阶梯，
+    而不设本来就是「没读数」—— 最淡 + 虚线，两重信号都在说「这里没有值」。
+
+    | tone | 变量 | 浅色 | 深色 |
+    |---|---|---|---|
+    | unset | `--text-4` | #8a8a94 | #6b6b75 |
+    | faint | `--text-3` | #6b6b75 | #8f8f99 |
+    | soft  | `--text-2` | #4a4a55 | #a5a5b1 |
+    | base  | `--text-1` | #16161c | #e6e6ec |
+    | warm  | `--effort-warm` | #a05c00 | #f0a93c |
+    | hot   | `--effort-hot` | #b3261e | #f2685c |
+
+    并且 `effort-gauge.test.ts` 里加了一条**真的去对比变量名**的断言。
+  */
+  .mp-gauge[data-tone="unset"] {
+    color: var(--text-4);
+  }
+  .mp-gauge[data-tone="faint"] {
+    color: var(--text-3);
+  }
+  .mp-gauge[data-tone="soft"] {
+    color: var(--text-2);
+  }
+  .mp-gauge[data-tone="base"] {
+    color: var(--text-1);
+  }
+  .mp-gauge[data-tone="warm"] {
+    color: var(--effort-warm);
+  }
+  .mp-gauge[data-tone="hot"] {
+    color: var(--effort-hot);
   }
 
   .mp-name {
