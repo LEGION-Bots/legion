@@ -331,7 +331,7 @@ fn current_is_signed_out_until_datasource_is_wired() {
 
 切主题只改 `:root[data-theme]` **一个属性**：`auto`（删属性、跟系统）/ `light` / `dark`。
 
-**校验**：`npm run check:tokens`（四条：色值 / 间距 / 圆角 / 裸元素）。
+**校验**：`npm run check:tokens`（六条：色值 / 间距 / 圆角 / 裸元素 / 未定义变量 / `light-dark()` 参数）。
 
 ⚠️ **闸门会骗人**：它扫的是 CSS 声明 —— 值搬到 class 名里（`gap-[10px]`）它就看不见了，
 欠债数字反而下降。**也认不出「变量被上游覆盖」**（`--accent` 那次就是）。
@@ -450,7 +450,7 @@ say(t().workbenchEvent.switched(name, owner));   // 普通 .ts：读当前值
 cd crates/legion-webui
 npm run typecheck        # 类型（⚠️ 不等于 Svelte 编译，见下）
 npm test                 # 纯函数单测
-npm run check:tokens     # 四条：色值 / 间距 / 圆角 / 裸元素
+npm run check:tokens     # 六条：色值 / 间距 / 圆角 / 裸元素 / 未定义变量 / light-dark 参数
 npm run check:gates      # ⚠️ 闸门自己的负向验证（改闸门才必跑）
 npm run check:i18n       # 硬编码文案
 npx svelte-check         # ⚠️ 这条 tsc 替代不了
@@ -458,14 +458,29 @@ npx svelte-check         # ⚠️ 这条 tsc 替代不了
 
 ### ⭐ 改闸门的人必看：`check:gates`
 
-`check:tokens` 现在管四条（2026-11-11 起，#386 Phase 0）：
+`check:tokens` 现在管六条（⑤ 2026-11-20 / #722，⑥ 同日，⑤ 的尾巴）：
 
 | 闸门 | 机制 | 基线文件 |
 |---|---|---|
-| 色值 | **硬规则** | — |
-| 间距 | 基线制 | `spacing-baseline.json` |
-| 圆角 | 基线制 | `radius-baseline.json` |
-| 裸元素 | 基线制 + `src/lib/ui/**` 豁免 | `bare-elements-baseline.json` |
+| ① 色值 | **硬规则** | — |
+| ② 间距 | 基线制 | `spacing-baseline.json` |
+| ③ 圆角 | 基线制 | `radius-baseline.json` |
+| ④ 裸元素 | 基线制 + `src/lib/ui/**` 豁免 | `bare-elements-baseline.json` |
+| ⑤ 未定义变量 | 基线制 | `undefined-vars-baseline.json` |
+| ⑥ `light-dark()` 参数不是颜色 | **硬规则** | — |
+
+⚠️ **⑤ 和 ⑥ 管的是两个不同方向的静默**：⑤ 问「这个变量存不存在」，
+⑥ 问「变量存在、值也在，但这条声明**算不算得出值**」。
+
+| 症状 | 属于 |
+|---|---|
+| `var(--fs-caption)` 指向空气 → 字号继承 | ⑤ |
+| `light-dark(0 10px 28px rgba(…), …)` → 整条 `box-shadow` 声明无效（`none`） | ⑥ |
+
+两者都**不报错**、不白屏 —— 只是「长得跟设计稿不一样」。
+`light-dark()` 那条在 `docs/design/README.md` 里早就写过一次警告（2026-11-18），
+但没变成闸门，于是又默默坏了 16 处浮层（菜单 / 选择器 / 抽屉 / lightbox 全没影子）。
+⇒ **写在文档里的警告救不了任何人；得变成会红的东西。**
 
 ⚠️ **改了 `check-tokens.mjs` 就必须跑 `check:gates`。**
 
@@ -476,7 +491,7 @@ npx svelte-check         # ⚠️ 这条 tsc 替代不了
    （TodoPanel 数出 7 个，真实 29 个）
 
 ⇒ 判据：**一条闸门如果没被验过「违规会红」，它的绿不构成任何证据。**
-`check:gates` 用 14 条断言把「违规红 / 合规绿」都钉住，并已进 CI。
+`check:gates` 用 37 条断言把「违规红 / 合规绿」都钉住，并已进 CI。
 
 ⚠️ **欠债变少时**要重生基线：`npm run token:baseline`（三个文件一起重生）。
 
