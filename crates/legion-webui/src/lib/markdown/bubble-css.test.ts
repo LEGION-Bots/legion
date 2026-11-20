@@ -97,6 +97,54 @@ function declsOf(css: string, selector: string): Record<string, string> {
 
 const img = declsOf(cssText, ".md-body img");
 
+/**
+ * ⭐ 选项卡片之间的间距（legion-ask 的两个优化之一）。
+ *
+ * ══════════════════════════════════════════════════════════
+ * ⚠️ 这里测的是「CSS 里写了什么」，**不证明看起来够不够宽**
+ * ══════════════════════════════════════════════════════════
+ * 12px 是不是有气口是**眼睛的判断**（煊看真机截图定的），这里测不到。
+ *
+ * 真浏览器实测（2026-11-20，渲一条含三个选项的消息）：
+ *
+ * | 卡片之间 getComputedStyle 的 margin-top | 塌陷后实际间距 |
+ * |---|---|
+ * | `8px`（改前） | 8px |
+ * | `12px`（改后） | 12px |
+ *
+ * ⇒ 卡片的 margin **不会叠加成 24px** —— 相邻 `<p>` 会塌陷取大值。
+ */
+describe("选项卡片间距", () => {
+  const optP = declsOf(cssText, ".md-body p:has(> .lg-ask-choice)");
+
+  /** 前提行：解析器失手返回空对象时，下面的断言会假绿 */
+  it("前提：解析器真的读到了这条规则", () => {
+    expect(optP["margin"]).toBeDefined();
+  });
+
+  it("⭐ 走 --sp-3（12px）—— 8px 在真机上被判「挤」", () => {
+    expect(optP["margin"]).toBe("var(--sp-3) 0");
+  });
+
+  /**
+   * ⚠️ 别为了这一处把全局段落间距也放大。
+   *
+   * 12px 只该给**带边框的卡片**，普通正文段落继续保持 6px ——
+   * 否则整篇消息都变松散，而且那个变化没人会想到是这里引起的。
+   */
+  it("全局段落间距没被顺手改掉", () => {
+    expect(declsOf(cssText, ".md-body p")["margin"]).toBe("0");
+    expect(declsOf(cssText, ".md-body p + p")["margin-top"]).toBe("6px");
+  });
+
+  it("⭐ 负向：写回 --sp-2，上面那条必须会红", () => {
+    const bad = `.md-body p:has(> .lg-ask-choice) {\n  margin: var(--sp-2) 0;\n}`;
+    const d = declsOf(bad, ".md-body p:has(> .lg-ask-choice)");
+    expect(d["margin"]).toBe("var(--sp-2) 0");
+    expect(d["margin"]).not.toBe("var(--sp-3) 0");
+  });
+});
+
 describe("气泡图片尺寸规约（#578）", () => {
   /**
    * ⚠️ 这条是**其它所有断言的前提**，别删。
