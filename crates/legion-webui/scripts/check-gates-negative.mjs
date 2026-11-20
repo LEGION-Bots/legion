@@ -451,6 +451,127 @@ withFixture(
   }
 );
 
+// ══════════════════════════════════════════════════════════
+// H. `light-dark()` 的参数必须是颜色（#722 的尾巴）
+//
+// ⚠️ H1 是这一组的**核心**：它就是 `--shadow-*` 一族全部失效的那个写法。
+//    H3 是它的**镜像**（跨行）—— 按行扫只能看到第一个参数，很容易写成
+//    「只查第一个」的闸门，于是把真正写坏的第二种形态漏掉。
+//    H4/H5 是判据的两条边界：关键字开头、参数个数不对。
+// ══════════════════════════════════════════════════════════
+
+withFixture(
+  `<div class="g"></div>
+
+<style>
+  .g { box-shadow: light-dark(0 10px 28px oklch(0.1 0 0), 0 10px 28px oklch(0.1 0 0)); }
+</style>
+`,
+  () => {
+    const { code, out } = runGate();
+    expect("H1 整个 box-shadow 包进 light-dark() → 闸门红", code === 1, `exit=${code}`);
+    expect("H1b 报错点名了 light-dark()", /light-dark\(\) 参数不是颜色/.test(out), out.slice(-800));
+    expect("H1c 报错带文件名", mentionsFixture(out), out.slice(-800));
+    expect("H1d 报错指出了是哪个参数、什么开头", /第 1 个参数以/.test(out), out.slice(-800));
+  }
+);
+
+withFixture(
+  `<div class="g"></div>
+
+<style>
+  .g { box-shadow: 0 4px 18px light-dark(oklch(0.9 0 0), oklch(0.5 0 0)); }
+</style>
+`,
+  () => {
+    const { out } = runGate();
+    expect(
+      "H2 只把**颜色**交给 light-dark()（几何在外）→ 不误报",
+      !mentionsFixture(out),
+      out.slice(-600)
+    );
+  }
+);
+
+withFixture(
+  `<div class="g"></div>
+
+<style>
+  .g {
+    box-shadow: light-dark(
+      0 10px 28px oklch(0.1 0 0),
+      0 10px 28px oklch(0.1 0 0)
+    );
+  }
+</style>
+`,
+  () => {
+    const { out } = runGate();
+    expect(
+      "H3 跨行写法必须也拦得住（按行扫会只看第一个参数）",
+      mentionsFixture(out),
+      out.slice(-600)
+    );
+  }
+);
+
+withFixture(
+  `<div class="g"></div>
+
+<style>
+  .g { box-shadow: light-dark(inset 0 1px 2px oklch(0.1 0 0), inset 0 1px 2px oklch(0.1 0 0)); }
+</style>
+`,
+  () => {
+    const { out } = runGate();
+    expect(
+      "H4 以布局关键字（inset）开头 → 也算不是颜色",
+      mentionsFixture(out),
+      out.slice(-600)
+    );
+  }
+);
+
+withFixture(
+  `<div class="g"></div>
+
+<style>
+  .g { color: light-dark(oklch(0.9 0 0), oklch(0.5 0 0), oklch(0.5 0 0)); }
+</style>
+`,
+  () => {
+    const { out } = runGate();
+    expect(
+      "H5 参数个数 ≠ 2（三个）→ 同样无效声明，要拦",
+      mentionsFixture(out),
+      out.slice(-600)
+    );
+  }
+);
+
+// ⚠️ `var()` 静态推不出是不是颜色 —— 宁可漏报也不误报。
+//    （两个变量在这里一并定义，否则被 ⑤ 未定义变量闸门拦住，这条断言就测不到本意了。）
+withFixture(
+  `<div class="g"></div>
+
+<style>
+  .g {
+    --gate-neg-bg-l: oklch(0.9 0 0);
+    --gate-neg-bg-d: oklch(0.5 0 0);
+    box-shadow: 0 4px 18px light-dark(var(--gate-neg-bg-l), var(--gate-neg-bg-d));
+  }
+</style>
+`,
+  () => {
+    const { out } = runGate();
+    expect(
+      "H6 参数是 var() 静态推不出颜色 → 不误报",
+      !mentionsFixture(out),
+      out.slice(-600)
+    );
+  }
+);
+
 // ════════════════════════════════════════════════════════════
 // 报告
 // ════════════════════════════════════════════════════════════

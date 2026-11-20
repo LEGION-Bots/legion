@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 样式纪律校验 —— 五条闸门，一个脚本。
+ * 样式纪律校验 —— 六条闸门，一个脚本。
  *
  * | # | 管什么 | 机制 |
  * |---|---|---|
@@ -9,6 +9,7 @@
  * | ③ | 圆角字面量（`border-radius`） | 基线制（`radius-baseline.json`） |
  * | ④ | 裸元素（`<button>` / `<input>` / `<textarea>` / `<select>`） | 基线制（`bare-elements-baseline.json`）+ `src/lib/ui/**` 豁免 |
  * | ⑤ | 引用了不存在的 CSS 变量（`var(--x)` 而 `--x` 没人定义） | 基线制（`undefined-vars-baseline.json`） |
+ * | ⑥ | `light-dark()` 的参数不是颜色 | **硬规则**，0 容忍 |
  *
  * ⚠️ ③④ 是 2026-11-11 加的（#386 Phase 0）。
  *    ③ 补的是 #383 §2.5 指出的盲区：`border-radius` **从来不在覆盖范围**。
@@ -20,7 +21,12 @@
  *    `var(--fs-caption)` 指向空气时浏览器**不报错**，整条声明退化成 unset ——
  *    实测就是「长得跟设计稿不一样」，验收时看不出来。
  *
- * ## 为什么五条挤在一个脚本里（而不是拆成五个工具）
+ * ⚠️ ⑥ 也是 2026-11-20 加的（#722 的尾巴）。⑤ 查的是「变量存不存在」，
+ *    ⑥ 查的是「变量存在、值也在，但**这条声明算不出值**」—— 另一个方向的静默。
+ *    这个坑是追 ⑤ 时才撞见的：`--shadow-*` 一族**全部**失效，
+ *    16 处浮层一直没有阴影，谁都没发现（**没有影子不像坏了**）。
+ *
+ * ## 为什么六条挤在一个脚本里（而不是拆成六个工具）
  *
  * 它们共用**同一套扫描底座**：同一个 `walk()`、同一套「先剥注释再匹配」的
  * 四层状态机（HTML 注释 / `<style>` 块 / `<script>` 块 / CSS 块注释）。
@@ -383,6 +389,163 @@ function addVarRefs(text, rel, lineNo, rawText, exempt) {
   }
 }
 
+// ────────────────────────────────────────────────────────────
+// ⑥ `light-dark()` 的参数必须是颜色（硬规则，0 容忍）
+// ────────────────────────────────────────────────────────────
+const lightDarkProblems = [];
+
+/**
+ * `light-dark()` 的两个参数按规范都必须是 `<color>`。
+ *
+ * ## 为什么必须拦（2026-11-20 / #722）
+ *
+ * 实测踩到的写法：
+ *
+ *     --shadow-pop: light-dark(0 10px 28px rgba(0,0,0,.12), 0 10px 28px rgba(0,0,0,.4));
+ *
+ * 作者意图是「浅色一套几何、深色一套几何」，但 `light-dark()` 是**颜色函数** ——
+ * 参数位只收颜色。第一个参数是「三个长度 + 一个颜色」（一条完整的 box-shadow 值），
+ * 解析失败 ⇒ **整条声明无效** ⇒ `box-shadow: none`。
+ *
+ * 危害面：`--shadow-pop` / `--shadow-menu` / `--shadow-modal` / `--shadow-side`
+ * 一族全写成这样 ⇒ **16 处浮层一直没有阴影**：菜单、消息操作栏、模型选择器、
+ * 日期选择器、记录弹窗、两个抽屉、待办、lightbox。
+ *
+ * ⚠️ **没有阴影不像坏了** —— 跟 ⑤ 的「字号继承 / 背景透明」同一类静默。
+ *    这就是它必须进闸门的理由：它不会自己冒出来找你看。
+ *
+ * ## 判据：只拦「一眼确定不是颜色的」，不是白名单
+ *
+ * 用**白名单**（只放行 oklch / rgb / hex / 具名色）会漏掉将来的新颜色函数
+ * （`contrast-color()` 之类），也容易误报。
+ * ⇒ 反过来判：**参数以「数字 / 长度」开头，或以布局关键字开头 ⇒ 不是颜色。**
+ *
+ * | 参数开头 | 判定 |
+ * |---|---|
+ * | `0` / `12px` / `-8px` / `.5rem` / `50%` | ❌ 数值 —— 是几何，不是颜色 |
+ * | `inset` / `none` / `auto` / `inherit` … | ❌ 布局 / CSS 全局关键字 —— 不是颜色 |
+ * | `oklch(` / `rgba(` / `#fff` / `var(` / `transparent` | ✅ 不看（`var()` 静态推不出，宁可漏报） |
+ *
+ * 另拦**参数个数 ≠ 2** —— `light-dark(浅, 深)` 多一个少一个同样是无效声明，
+ * 而且那种半截修改比整条写错更难看出来。
+ *
+ * ## 只扫样式区
+ *
+ * `<style>` 块 + 纯 `.css`（含 app.css —— 影子 token 就定义在那儿，必须扫）。
+ * 模板内联 `style=` 里的不扫：量小，且模板区的引号转义会让括号配对判不准 ——
+ * **宁可漏报也不误报**（同 ⑤ 对 `--color-*` 的态度）。
+ */
+const LIGHT_DARK_NON_COLOR_WORDS = new Set([
+  "inset",
+  "none",
+  "auto",
+  "inherit",
+  "initial",
+  "unset",
+  "revert",
+  "revert-layer",
+]);
+
+/** 取一个参数的开头 token（`rgba(...)` → `rgba`、`#fff` → `#fff`、`0 10px` → `0`） */
+function leadToken(arg) {
+  const m = arg.trim().match(/^[^\s(),/]+/);
+  return m ? m[0] : "";
+}
+
+/**
+ * 扫一段样式的 `light-dark()` 调用。
+ *
+ * `codes` 是 `[{ line, code }]`（**已剥注释**），不是原文件 ——
+ * 注释里聊 `light-dark()` 的地方很多（app.css 头部、AppearanceSection 的 JSDoc、
+ * tailwind.css:162），扫原文会一片假阳性。
+ *
+ * ⚠️ **必须跨行配对括号**：第二个参数换到下一行是自然写法（`--shadow-*` 修好之后
+ * 就是这种）。按行扫只能看到第一个参数 —— 与 ④ 裸元素那个「多行标签漏了 15 个」
+ * 是同一条判据：**按行匹配的闸门，必须为跨行语法留出口。**
+ */
+function scanLightDark(codes, rel) {
+  if (codes.length === 0) return;
+
+  let text = "";
+  const starts = [];
+  for (const c of codes) {
+    starts.push({ offset: text.length, line: c.line });
+    text += c.code + "\n";
+  }
+
+  /** 字符偏移 → 原文件行号（starts 按 offset 递增，二分） */
+  const lineAt = (off) => {
+    let lo = 0;
+    let hi = starts.length - 1;
+    let ans = starts[0].line;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (starts[mid].offset <= off) {
+        ans = starts[mid].line;
+        lo = mid + 1;
+      } else hi = mid - 1;
+    }
+    return ans;
+  };
+
+  const NEEDLE = "light-dark(";
+  for (let i = text.indexOf(NEEDLE); i !== -1; i = text.indexOf(NEEDLE, i + 1)) {
+    // 前面紧贴标识符字符 ⇒ 是别的名字（`--x-light-dark(`），不是这个函数
+    if (i > 0 && /[A-Za-z0-9_-]/.test(text[i - 1])) continue;
+
+    const args = [];
+    let depth = 1;
+    let cur = "";
+    let closed = false;
+    for (let j = i + NEEDLE.length; j < text.length; j++) {
+      const ch = text[j];
+      if (ch === "(") {
+        depth++;
+        cur += ch;
+      } else if (ch === ")") {
+        depth--;
+        if (depth === 0) {
+          args.push(cur);
+          closed = true;
+          break;
+        }
+        cur += ch;
+      } else if (ch === "," && depth === 1) {
+        args.push(cur);
+        cur = "";
+      } else cur += ch;
+    }
+    // 括号没闭合 ⇒ 这段源码本身就断了（或跟到了扫描范围外），不是本闸门能判的
+    if (!closed) continue;
+
+    const line = lineAt(i);
+    const snippet = text.slice(i, i + 100).replace(/\s+/g, " ").trim();
+    if (args.length !== 2) {
+      lightDarkProblems.push({
+        file: rel,
+        line,
+        text: snippet,
+        reason: `只有 ${args.length} 个参数 —— 规范要求正好 2 个（浅色、深色）`,
+      });
+      continue;
+    }
+
+    args.forEach((arg, idx) => {
+      const tok = leadToken(arg);
+      if (tok === "") return;
+      const isNumber = /^[+-]?(?:\d|\.\d)/.test(tok);
+      const isBadWord = LIGHT_DARK_NON_COLOR_WORDS.has(tok.toLowerCase());
+      if (!isNumber && !isBadWord) return;
+      lightDarkProblems.push({
+        file: rel,
+        line,
+        text: snippet,
+        reason: `第 ${idx + 1} 个参数以 \`${tok}\` 开头 —— ${isNumber ? "是长度/数值（几何）" : "是布局关键字"}，不是颜色`,
+      });
+    });
+  }
+}
+
 /**
  * 纯 CSS 文件（app.css / 被直接 import 的 .css）的变量收集。
  *
@@ -392,6 +555,8 @@ function addVarRefs(text, rel, lineNo, rawText, exempt) {
  */
 function harvestPlainCss(lines, rel) {
   let inBlock = false;
+  /** ⑥ 用：剥过注释的代码行（保留行号） */
+  const codes = [];
   for (let i = 0; i < lines.length; i++) {
     let code = lines[i];
     if (inBlock) {
@@ -420,7 +585,9 @@ function harvestPlainCss(lines, rel) {
     }
     addVarDefs(code);
     addVarRefs(code, rel, i, lines[i], exempt);
+    codes.push({ line: i + 1, code });
   }
+  scanLightDark(codes, rel);
 }
 
 for (const file of walk(SRC)) {
@@ -451,6 +618,9 @@ for (const file of walk(SRC)) {
 
   // 基元目录整个豁免裸元素闸门（见 UI_PRIMITIVES 注释）
   const isUiPrimitive = UI_PRIMITIVES.some((p) => rel.startsWith(p));
+
+  /** ⑥ 用：样式区里**剥过注释**的代码行（保留行号） */
+  const styleCodes = [];
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
@@ -598,6 +768,8 @@ for (const file of walk(SRC)) {
     // ⑤ 样式区：声明定义 + `var()` 裸引用
     addVarDefs(codeOnly);
     addVarRefs(codeOnly, rel, i, line, exempt);
+    // ⑥ 样式区：收集起来整段扫（`light-dark()` 会跨行）
+    styleCodes.push({ line: i + 1, code: codeOnly });
 
     // ① 色值（匹配 `codeOnly`，报告用原文 `line` 方便定位）
     const colorHits = codeOnly.match(COLOR_RE);
@@ -630,6 +802,8 @@ for (const file of walk(SRC)) {
 
   if (count > 0) spacingCounts[rel] = count;
   if (radiusCount > 0) radiusCounts[rel] = radiusCount;
+
+  scanLightDark(styleCodes, rel);
 }
 
 // ────────────────────────────────────────────────────────────
@@ -703,6 +877,30 @@ if (colorProblems.length > 0) {
 `);
 } else {
   console.log(`✅ 色值校验通过（扫了 ${scanned} 行样式代码，无字面量）`);
+}
+
+// ⑥ `light-dark()` 的参数不是颜色
+if (lightDarkProblems.length > 0) {
+  failed = true;
+  console.error(`\n❌ 发现 ${lightDarkProblems.length} 处 light-dark() 参数不是颜色 —— 整条声明会被浏览器丢掉\n`);
+  for (const p of lightDarkProblems) {
+    console.error(`  ${p.file}:${p.line}  ${p.reason}`);
+    console.error(`      ${p.text}`);
+  }
+  console.error(`
+light-dark() 是**颜色函数**：两个参数都必须是颜色。
+box-shadow / 阴影这种「几何 + 颜色」的值不能整个包进去 —— 会解析失败，
+整条声明无效（box-shadow 直接变 none），而浏览器**不报错**。
+
+怎么改：只把**颜色**部分交给 light-dark()，几何留在外面：
+  ❌ box-shadow: light-dark(0 4px 18px rgba(0,0,0,.1), 0 4px 18px rgba(0,0,0,.3));
+  ✅ box-shadow: 0 4px 18px light-dark(rgba(0,0,0,.1), rgba(0,0,0,.3));
+
+暗色几何不一样（比如暗色影子更大）⇒ 单独在 :root[data-theme="dark"] 里
+整条重声明，别指望 light-dark() 一次搞定两套几何。
+`);
+} else {
+  console.log(`✅ light-dark() 参数校验通过（参数都是颜色）`);
 }
 
 // ────────────────────────────────────────────────────────────
