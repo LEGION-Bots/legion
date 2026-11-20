@@ -11,6 +11,9 @@
 	}: WithoutChild<CollapsiblePrimitive.ContentProps> = $props();
 </script>
 
+<!--
+	var-exempt: `--bits-collapsible-content-height` 由 bits-ui 运行时 setProperty 设置（bits-ui/dist/bits/collapsible/collapsible.svelte.js），静态扫不到（#722）
+-->
 <Collapsible.Content
 	bind:ref
 	data-slot="trace-collapsible-content"

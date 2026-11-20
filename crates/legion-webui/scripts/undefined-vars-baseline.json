@@ -1,0 +1,15 @@
+{
+  "src/ViewerApp.svelte": 2,
+  "src/lib/components/ChatMessage.svelte": 3,
+  "src/lib/components/ElapsedProbe.svelte": 3,
+  "src/lib/components/MarkdownView.svelte": 9,
+  "src/lib/mcp/McpPanel.svelte": 3,
+  "src/lib/mcp/views/HubView.svelte": 16,
+  "src/lib/mcp/views/InstalledView.svelte": 22,
+  "src/lib/mcp/views/SubsView.svelte": 8,
+  "src/lib/records/RecordsDialog.svelte": 9,
+  "src/lib/records/ToolCallDrawer.svelte": 4,
+  "src/lib/records/TurnDrawer.svelte": 2,
+  "src/lib/todo/TodoDrawer.svelte": 1,
+  "src/lib/todo/TodoPanel.svelte": 1
+}

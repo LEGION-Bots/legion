@@ -394,6 +394,63 @@ withFixture(
   expect("I8 默认报告模式（不硬拦）", text.includes("ICONS_BLOCKING"), "");
 }
 
+// ══════════════════════════════════════════════════════════
+// G. 未定义 CSS 变量（#722）
+//
+// ⚠️ G3 是这一组的**核心**：它把「静态扫描只看 src 会误报 --shadow-sm」
+//    那次教训钉成回归测试。如果哪天有人把 harvestImportedDefs 删了，
+//    G3 会红，而不是等到某个组件莫名其妙没阴影。
+// ══════════════════════════════════════════════════════════
+
+withFixture(
+  `<div class="g"></div>
+
+<style>
+  .g { color: var(--gate-neg-undefined-var); }
+</style>
+`,
+  () => {
+    const { code, out } = runGate();
+    expect("G1 引用不存在的变量 → 闸门红", code === 1, `exit=${code}`);
+    expect("G2 报错点名了那个变量", out.includes("--gate-neg-undefined-var"), out.slice(-800));
+    expect("G3 报错带文件名", mentionsFixture(out), out.slice(-800));
+  }
+);
+
+withFixture(
+  `<div class="g"></div>
+
+<style>
+  .g { border-radius: var(--gate-neg-unknown, 4px); }
+</style>
+`,
+  () => {
+    const { out } = runGate();
+    expect(
+      "G4 未定义但**带 fallback** → 不算债（var(--x, 4px) 自带兜底）",
+      !mentionsFixture(out),
+      out.slice(-600)
+    );
+  }
+);
+
+withFixture(
+  `<div class="g"></div>
+
+<style>
+  .g { box-shadow: var(--shadow-sm); }
+</style>
+`,
+  () => {
+    const { out } = runGate();
+    expect(
+      "G5 Tailwind theme 提供的变量（--shadow-sm）→ 不误报（真实 @import 链）",
+      !mentionsFixture(out),
+      out.slice(-600)
+    );
+  }
+);
+
 // ════════════════════════════════════════════════════════════
 // 报告
 // ════════════════════════════════════════════════════════════
