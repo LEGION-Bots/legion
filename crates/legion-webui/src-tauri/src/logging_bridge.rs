@@ -227,6 +227,34 @@ pub fn log_write(
     Ok(())
 }
 
+/// 把一条诊断信息**同时**写进日志文件（不只 stderr）。
+///
+/// # ⚠️ 为什么需要它：打包版的 stderr 是 `/dev/null`
+///
+/// 实测（2026-11-13）：打包版 legion 进程 `lsof -p <pid>` 显示
+/// `1u /dev/null`、`2u /dev/null` —— **stdout 和 stderr 全丢了**。
+///
+/// ⇒ 任何只 `eprintln!` 的诊断信息，**在用户机器上等于不存在**。
+///
+/// 🐛 具体事故：一个 MCP 配置加载失败，日志里 `grep` 命中 0 次，
+/// 只能靠「它没出现在 list 里」反推。那是查起来最费劲的形态 ——
+/// **不是报错说错了，是根本没报。**
+///
+/// 🐛 第二次事故（#640）：界面上原本直接显示 `AgentEvent::Error` 的原文，
+/// 所以「原文在界面」就算有交代。后来 release 版要把原文换成兜底文案 ——
+/// **那一改就会把用户机器上唯一的副本干掉**（stderr 是 /dev/null）。
+/// ⇒ 先把日志接上，再简化界面。顺序反了就是自断排查链。
+///
+/// ⚠️ 反过来也别只写文件不 eprintln：开发时（`cargo tauri dev`）
+/// 终端里能立刻看见更顺手。两个都给。
+pub fn write_log(log: &LogWriter, session: &str, level: LogLevel, msg: &str) {
+    let rec = LogRecord::new(LogSource::Rust, level, msg).with_session(session.to_string());
+    if let Err(e) = log.write(rec) {
+        // ⚠️ 这里只能 eprintln（日志本身坏了，没有别的通道）
+        eprintln!("[legion] 日志写盘失败：{e}（原消息：{msg}）");
+    }
+}
+
 /// 当前会话 id（前端可能需要展示 / 关联）。
 #[derive(Clone)]
 pub struct SessionId(pub String);

@@ -111,6 +111,11 @@ export const en: Messages = {
     reasonAborted: "⏹ You stopped it",
     reasonMaxIterations: "⚠ Hit the iteration limit and stopped — it won't continue on its own",
     reasonFailed: "✕ This turn failed",
+    /** Detail line for a failed turn, in release builds (#640).
+     *  Same wording as the zh original (WorkBuddy-style catch-all).
+     *  The raw upstream error stays in the log; dev builds still show it verbatim. */
+    errorUnknown:
+      "Something went wrong — it may be insufficient balance or a server hiccup. Please try again later.",
     /** The reply hit the upstream token/length cap — content is short. Facts only:
      *  we don't know whether max_tokens is too small or the input filled the window. */
     reasonLength: "✂ Reply was truncated",

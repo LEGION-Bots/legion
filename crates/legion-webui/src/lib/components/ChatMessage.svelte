@@ -18,6 +18,8 @@
     buildMarkdownFile,
   } from "$lib/chat/turn-footer";
   import { copyText, downloadFeedbackFor, saveTextAs } from "$lib/ui/clipboard";
+  import { displayError } from "$lib/chat/error-text";
+  import { isDevBuild } from "$lib/platform/build-mode";
 
   let {
     message,
@@ -100,6 +102,28 @@
 
   /** 自己（user）靠右，对方（assistant）靠左 */
   const isUser = $derived(message.kind === "user");
+
+  /**
+   * 失败详情行的文本（#640）。
+   *
+   * ## 为什么在渲染层简化，不在 reducer
+   *
+   * 「给用户看什么」是**呈现层**的职责。reducer 把它换成兜底文案，
+   * dev 构建里就再也拿不到原文了 —— 而 dev 恰恰是最需要原文的地方。
+   *
+   * ## ⚠️ 判据只在 `displayError` 里写一次
+   *
+   * 这里不写 `if (isDev)` —— 组件里再分一次叉就是两处判据，
+   * 以后改一处忘一处，而且不会报错。
+   */
+  const errText = $derived.by(() => {
+    // ⚠️ 必须先判 `kind` 再取 `error` —— `ChatMessage` 是 `UserMessage | AssistantTurn`
+    //    的联合类型，而 **`UserMessage` 上没有 `error` 字段**（它永远不会失败；
+    //    失败的是 assistant 那一轮）。模板里的 `{#if status === "error"}`
+    //    靠 svelte 的窄化能过，但 `$derived` 在脚本层拿不到那个窄化。
+    if (message.kind !== "assistant") return t().chat.errorUnknown;
+    return displayError(message.error, isDevBuild(), t().chat.errorUnknown).text;
+  });
 
   /**
    * ⭐⭐ **轨迹模型** —— 过程装窗里，汇报露外面。
@@ -695,7 +719,7 @@
           · 右段 `status === "done"` 就画 —— 跟有没有耗时**无关**
       -->
       {#if message.status === "error"}
-        <p class="err">✕ {message.error}</p>
+        <p class="err">✕ {errText}</p>
       {/if}
 
       {#if message.kind === "assistant" && message.status !== "streaming"}

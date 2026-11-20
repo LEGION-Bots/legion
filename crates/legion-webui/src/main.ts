@@ -11,6 +11,7 @@ import { initTheme } from "$lib/theme/theme.svelte";
 import { getAvatarPrefs } from "$lib/appearance/avatar-prefs.svelte";
 import { getFigurePrefs } from "$lib/appearance/figure-prefs.svelte";
 import { shouldMountLoginGate as decideLoginGate } from "$lib/auth/login-gate";
+import { setBuildMode } from "$lib/platform/build-mode";
 import { ipc } from "$lib/ipc";
 import { installLogger } from "$lib/logger";
 
@@ -134,7 +135,17 @@ async function bootstrap(): Promise<void> {
    *
    * ⚠️ 不是 `Root` 里那个 `{#if}`，是「要不要挂 `Root`」这个开关。
    */
-  const wantLogin = await shouldMountLoginGate();
+  // ⭐ 构建模式：**一次启动问一次**，全局共用一个值（#640）
+  //
+  // 原来只在 URL 带 `?skip-login` 时才问 —— 因为那时只有登录门要它。
+  // 现在 release 版简化错误文案也要同一个事实，再各问一次就是
+  // 「一个事实多个来源」，迟早有地方持反，而持反不报错。
+  //
+  // ⚠️ 必须在这里 `await` 完再 `mount` —— 组件渲染时读到 `unknown`
+  //    会按 release 处理（安全侧），但 dev 里就看不清原文了，属于假故障。
+  const isDev = await readBuildMode();
+
+  const wantLogin = decideLoginGate(window.location.search, isDev);
 
   const screen = isViewer ? ViewerApp : wantLogin ? Root : App;
   app = mount(screen, {
@@ -143,31 +154,28 @@ async function bootstrap(): Promise<void> {
 }
 
 /**
- * 登录门要不要挂 —— **判定逻辑在 `$lib/auth/login-gate.ts`**（那里有单测）。
+ * 问 Rust 要**构建模式**，顺手存进 `$lib/platform/build-mode`。
  *
- * ⚠️ 这里只负责两件事：**问 Rust 要 `isDev`**、**处理拿不到的情况**。
- * 判据（哪些参数放行、release 认不认）别写在这儿 —— 那是 `shouldMountLoginGate` 的事，
- * 而且它守的是安全性质（release 不许跳过登录），必须能被测试盯住。
+ * ⚠️ 它不再是「登录门专用」—— 全局只该有这一次 IPC。加第二个消费方时
+ * 用 `isDevBuild()` 读，**别再问一遍**。
  *
  * ⚠️ `buildInfo` 是 IPC，可能失败（命令没注册 / 序列化变了）。
- * 失败时传 `null` 进去 ⇒ 纯函数按 release 处理 ⇒ **不会给 release 开后门**。
+ * 失败时 `null` ⇒ 所有消费方按 release 处理 ⇒ **不会给 release 开后门**，
+ * 也不会把后端细节漏到界面上。
+ *
+ * @returns `true` = dev / `false` = release / `null` = 读不到
  */
-async function shouldMountLoginGate(): Promise<boolean> {
-  const search = window.location.search;
-  const params = new URLSearchParams(search);
-
-  // 不需要跳过就不必打这次 IPC（大多数启动走这条路）
-  if (!params.has("skip-login")) {
-    return decideLoginGate(search, null);
-  }
-
-  let isDev: boolean | null = null;
+async function readBuildMode(): Promise<boolean | null> {
   try {
-    isDev = (await ipc.call("buildInfo", {})).isDev;
+    const info = await ipc.call("buildInfo", {});
+    setBuildMode(info.isDev);
+    return info.isDev;
   } catch (e) {
-    console.error("[main] 读 buildInfo 失败，按 release 处理（挂登录门）", e);
+    // ⚠️ 这里失败了**不抛** —— 构建模式读不到不该让应用起不来
+    console.error("[main] 读 buildInfo 失败，按 release 处理", e);
+    setBuildMode(null);
+    return null;
   }
-  return decideLoginGate(search, isDev);
 }
 
 /**
