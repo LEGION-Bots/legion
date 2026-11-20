@@ -762,6 +762,8 @@ export const zh = {
     navGeneral: "通用",
     /** ⭐ 2026-10-17：平台工具（原叫 "provider 那一面"） */
     navTools: "平台工具",
+    /** ⭐ 模型供应商（BYOK）—— 设置页那一节（#614） */
+    navProviders: "模型供应商",
     navModel: "模型",
     navAuth: "授权",
     navAbout: "关于 legion",
@@ -1113,6 +1115,59 @@ export const zh = {
     submitApply: "提交申请",
     creating: "正在提交……",
     createFailed: (why: string) => `没建成：${why}`,
+
+    /* ── ⭐ 模型供应商（BYOK）—— #614 ── */
+    providersSub: "接你自己的模型网关（用自己的 key、走自己的账户）",
+    providersEmptyTitle: "一条都还没配",
+    /**
+     * ⚠️ 顺序是刻意的：「不配也能用」必须在 CTA **前面**。
+     * 反过来先喊「去配置！」会让不想折腾的人以为这是必填项。
+     */
+    providersEmptyBody:
+      "这里有两条路：直接用平台自带的模型（不用配），或者接一个你自己的网关。",
+    providersEmptyCta: "新建供应商",
+    providersLoadFailed: "读不到配置文件",
+    providersRetry: "重试",
+    providersFile: "配置文件",
+    providersNew: "新建",
+    providersEdit: "编辑",
+    providersDelete: "删除",
+    providersSave: "保存",
+    providersSaving: "保存中…",
+    providersCancel: "取消",
+    providersTest: "测试连接",
+    providersTesting: "正在测试…",
+    providersTestOk: (n: number) => `通了 —— 这个网关能拉到 ${n} 个模型`,
+    providersTestSample: (s: string) => `比如：${s}`,
+    providersDetailEmpty: "从左边选一条，或者新建一条。",
+    providersDetailTitle: "详情",
+    providersNewTitle: "新建供应商",
+    providersEditTitle: (name: string) => `编辑「${name}」`,
+    providersFieldId: "标识",
+    providersFieldIdHint: "只能有字母 / 数字 / - / _。它会写进每个 agent 的配置，建好后别改。",
+    providersFieldName: "显示名",
+    providersFieldNameHint: "留空就用标识。",
+    providersFieldUrl: "地址",
+    providersFieldUrlHint: "上游根地址，不带 /v1（带了也会被削）。",
+    providersFieldKey: "API Key",
+    providersFieldKeyKeepPlain: "已经配了（明文存在配置文件里）—— 留空表示不改",
+    providersFieldKeyKeepSecret: (name: string) =>
+      `已经配了（存在 secrets/${name}）—— 留空表示不改`,
+    providersFieldKeyHint:
+      "新填的会明文存进 providers.toml —— 那个文件会被备份，也可能被贴进对话。",
+    providersKeyNone: "还没配 key",
+    providersKeyPlain: "明文",
+    providersKeySecret: (name: string) => `secrets/${name}`,
+    providersDeleteTitle: (name: string) => `删掉「${name}」？`,
+    /**
+     * ⚠️ 这句话必须说 —— 用户会以为 key 也一起没了。
+     * 实际不删（secrets/ 跟 MCP 共用命名空间）。
+     */
+    providersDeleteBody:
+      "只会删掉 providers.toml 里那一段。key 文件不会被删 —— secrets/ 是跟 MCP 共用的，可能有别的东西在用。",
+    providersDeleteConfirm: "删掉",
+    providersSaveFailed: (why: string) => `保存失败：${why}`,
+    providersNotice: "配置文件已保存，但这条现在还用不上（见上面的提示）。",
   },
 
   /**

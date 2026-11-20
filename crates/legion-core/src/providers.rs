@@ -192,43 +192,38 @@ pub fn path(data_root: &Path) -> PathBuf {
 //    derive 出来是 `kind = { Dgc }` 那种 enum 形状 —— 配置文件是给人写的，
 //    不该要求用户理解 serde 的默认表示法。
 
-#[derive(serde::Serialize, serde::Deserialize)]
+// ⚠️ **只 Deserialize，不 Serialize**（2026-11-20 / #614 前置）。
+//
+// 这上面原本挂着 `Serialize` + 一个 `From<&ProviderEntry>`，配合
+// `toml::to_string_pretty` 把整份文件重新打印一遍 ——
+// 那正是「注释被抹、条目内未知字段被吃」的根源。
+//
+// 现在写回走 `render()`（`toml_edit` 原地改），这两样**没有地方用**。
+// 而「留着」就等于留着一条回去的路：下一个人想加个字段，
+// 最自然的写法就是“改一下 RawEntry 再 to_string_pretty” —— **那就又回到原点了**。
+//
+// ⇒ 干脆把「能整份重打印」这个能力**从类型上拿掉**：想写回只能走 `render()`。
+#[derive(serde::Deserialize)]
 struct RawEntry {
     id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     display_name: Option<String>,
     kind: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     base_url: Option<String>,
     /// ⭐ 明文 key（#630）。
-    ///
-    /// ⚠️ `skip_serializing_if` 只跳 `None` —— `Some("")` 会原样写出去。
-    /// 那个情况由 [`validate`] 拦（空 key 等于没填，但它是个错误）。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     api_key: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     api_key_secret: Option<String>,
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(serde::Deserialize)]
 struct RawFile {
     #[serde(default)]
     providers: Vec<RawEntry>,
     #[serde(flatten)]
     unknown: BTreeMap<String, toml::Value>,
-}
-
-impl From<&ProviderEntry> for RawEntry {
-    fn from(e: &ProviderEntry) -> Self {
-        Self {
-            id: e.id.clone(),
-            display_name: e.display_name.clone(),
-            kind: e.kind.as_str().to_string(),
-            base_url: e.base_url.clone(),
-            api_key: e.api_key.clone(),
-            api_key_secret: e.api_key_secret.clone(),
-        }
-    }
 }
 
 impl TryFrom<RawEntry> for ProviderEntry {
@@ -394,19 +389,191 @@ pub fn save_with(data_root: &Path, list: &ProviderList, byok: bool) -> Result<()
         std::fs::create_dir_all(dir).map_err(|e| format!("建 {} 失败：{e}", dir.display()))?;
     }
 
-    let raw = RawFile {
-        providers: list.providers.iter().map(RawEntry::from).collect(),
-        unknown: list.unknown.clone(),
+    // ── 读现有文件，在它上面「原地改」──
+    //
+    // ⚠️ **保注释靠的就是这一步**：下面 `render` 拿的是原文字，改的是节点，
+    //    不是「把内存里的结构体重新打印一遍」。
+    // ⚠️ 读失败就报错，**绝不带着空文档往下走** —— 那等于把用户文件换成我们编的。
+    let existing = match std::fs::read_to_string(&p) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("读 {} 失败：{e}", p.display())),
     };
-    let text = toml::to_string_pretty(&raw).map_err(|e| format!("序列化失败：{e}"))?;
+    let text = render(&existing, list)?;
 
     // 原子写：同目录下 `.tmp` → fsync → rename。
     // ⚠️ 不用 `std::fs::write`：写到一半被杀 ⇒ 用户拿到截断的 TOML ⇒
     //    下次启动整份 provider 目录全丢（同 registries.rs / prefs.rs）。
+    // ⚠️ 用 `write_private` 而非 `fs::write`：自 #630 起这个文件里可能躺着**明文 key**。
     let tmp = p.with_extension("toml.tmp");
-    std::fs::write(&tmp, text.as_bytes()).map_err(|e| format!("写 {} 失败：{e}", tmp.display()))?;
+    write_private(&tmp, text.as_bytes()).map_err(|e| format!("写 {} 失败：{e}", tmp.display()))?;
     std::fs::rename(&tmp, &p).map_err(|e| format!("替换 {} 失败：{e}", p.display()))?;
     Ok(())
+}
+
+/// 把「现有文件内容 + 要保存的清单」渲染成新的文件内容。
+///
+/// ⚠️ **纯函数**（不碰磁盘）—— 四条「不许毁用户东西」的判据全在这儿，
+/// 能单独测、也能单独撞红（负向验证就靠它能拿走的样子）：
+///
+/// 1. 用户手写的**注释 / 空行 / 键顺序**保留
+/// 2. `[[providers]]` 里**本版本不认识的字段**保留（
+///    `RawFile.unknown` 只兜顶层，`RawEntry` 没有 `unknown`）
+/// 3. 顶层不认识的字段保留（已经在文中里的**一个都不碰**）
+/// 4. 清单为空时写 `providers = []`，**不能写空文件** ——
+///    空文件在 [`load`] 眼里是「从没配过」⇒ dgc 会冒回来
+fn render(existing: &str, list: &ProviderList) -> Result<String, String> {
+    use toml_edit::{Item, Table};
+
+    let mut doc: toml_edit::Document = if existing.trim().is_empty() {
+        toml_edit::Document::new()
+    } else {
+        existing
+            .parse()
+            .map_err(|e| format!("现有文件不是合法 TOML（**没有覆盖它**，请手改一下）：{e}"))?
+    };
+
+    // ① 顶层：已经在文档里的字段一个都不碰（碰了就丢注释/顺序），只补缺的
+    for (k, v) in &list.unknown {
+        if doc.contains_key(k) {
+            continue;
+        }
+        let item = item_from_toml_value(v).map_err(|e| format!("顶层字段 {k:?} 写不回去：{e}"))?;
+        doc.insert(k, item);
+    }
+
+    // ② providers：只在本就是 `[[providers]]` 时原地改。
+    //    `providers = [{...}]` 那种内联写法 `toml` 也读得懂，但没法逐节保留格式
+    //    ⇒ 那一段重建（丢的只是它的排版，不是内容）。
+    let mut aot = match doc.remove("providers") {
+        Some(Item::ArrayOfTables(a)) => a,
+        _ => toml_edit::ArrayOfTables::new(),
+    };
+
+    // 先删：这次清单里没有的条目（**倒序删**，正序删下标会漂）
+    let keep: std::collections::HashSet<&str> =
+        list.providers.iter().map(|e| e.id.as_str()).collect();
+    for i in (0..aot.len()).rev() {
+        let id = aot.get(i).and_then(entry_id);
+        // 没 id 的表本来就读不出来（`load` 会报错），不替用户猜，原样留着
+        if matches!(id.as_deref(), Some(id) if !keep.contains(id)) {
+            aot.remove(i);
+        }
+    }
+
+    // 删完之后重建 id → 下标（删之前建的表现在已经错了）
+    let mut slot: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for (i, t) in aot.iter().enumerate() {
+        if let Some(id) = entry_id(t) {
+            slot.insert(id, i);
+        }
+    }
+
+    for e in &list.providers {
+        match slot.get(&e.id) {
+            // ✅ 老条目：**只改认识的键**，其他键和它上面的注释都留着
+            Some(&i) => {
+                if let Some(t) = aot.get_mut(i) {
+                    write_entry(t, e);
+                }
+            }
+            // ✅ 新条目：追加到末尾
+            None => {
+                let mut t = Table::new();
+                write_entry(&mut t, e);
+                aot.push(t);
+            }
+        }
+    }
+
+    // ③ 空清单写 `providers = []` —— 理由见函数文档第 4 条
+    if aot.is_empty() {
+        doc.insert(
+            "providers",
+            Item::Value(toml_edit::Value::Array(toml_edit::Array::new())),
+        );
+    } else {
+        doc.insert("providers", Item::ArrayOfTables(aot));
+    }
+
+    Ok(doc.to_string())
+}
+
+/// 取一张 `[[providers]]` 表的 `id`（没有就不是字符串 ⇒ `None`）。
+fn entry_id(t: &toml_edit::Table) -> Option<String> {
+    t.get("id")?.as_str().map(str::to_string)
+}
+
+/// 把一条 provider 的**已知字段**写进一张表。
+///
+/// ⚠️ 只碰这六个键 —— 表里其他键（未来版本加的、用户自己加的）原样留着。
+/// 这就是「原地改」与「重新打印」的分界线。
+fn write_entry(t: &mut toml_edit::Table, e: &ProviderEntry) {
+    t["id"] = toml_edit::value(e.id.as_str());
+    put_or_remove(t, "display_name", e.display_name.as_deref());
+    t["kind"] = toml_edit::value(e.kind.as_str());
+    put_or_remove(t, "base_url", e.base_url.as_deref());
+    put_or_remove(t, "api_key", e.api_key.as_deref());
+    put_or_remove(t, "api_key_secret", e.api_key_secret.as_deref());
+}
+
+/// `Some` ⇒ 写进去；`None` ⇒ **把那个键删掉**。
+///
+/// ⚠️ `None` 不能写成空串：空串会被 [`validate`] 判错（「api_key 是空字符串」），
+///    而「没填 key」和「填了个空」是两件事。
+fn put_or_remove(t: &mut toml_edit::Table, key: &str, v: Option<&str>) {
+    match v {
+        Some(s) => t[key] = toml_edit::value(s),
+        None => {
+            t.remove(key);
+        }
+    }
+}
+
+/// `toml::Value` → `toml_edit::Item`。
+///
+/// ⚠️ 绕这一圈是因为那是两个 crate 的类型，没有直接转换。
+/// 包成一个单键表再序列化，然后把那一条取出来。
+/// 路径只在「调用方程序化塞了 unknown 而文件里还没这一行」时走到，很少。
+fn item_from_toml_value(v: &toml::Value) -> Result<toml_edit::Item, String> {
+    let mut wrap = toml::map::Map::new();
+    wrap.insert("k".to_string(), v.clone());
+    let doc = toml_edit::ser::to_document(&wrap).map_err(|e| e.to_string())?;
+    doc.as_table()
+        .get("k")
+        .cloned()
+        .ok_or_else(|| "转换后找不到那个字段".to_string())
+}
+
+/// 原子写用的落盘：**权限 600**。
+///
+/// ⚠️ 为什么要管权限：自 #630 起 `providers.toml` 里可能直接躺着明文 key，
+/// 而 `fs::write` 建文件走 umask（多半 644 = 同机其他用户可读）。
+///
+/// 2026-11-20 实测：`~/.legion/providers.toml` 是 `-rw-r--r--`，
+/// 而同目录 `~/.legion/secrets/*` 是 `-rw-------` —— 同一批密钥，两套防护。
+#[cfg(unix)]
+fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        // ⚠️ 建的时候就 600，不是「建完再改」—— 那有个文件已存在、
+        //    权限还是默认值的窗口期（`secrets.rs` 同一个坑的旧注释）
+        .mode(0o600)
+        .open(path)?;
+    f.write_all(bytes)?;
+    // ⚠️ `.mode()` 只在**新建**时才管用；`.tmp` 是上一轮的残留时就是旧权限
+    f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    f.sync_all()
+}
+
+#[cfg(not(unix))]
+fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    // Windows 没有 POSIX 权限位；NTFS ACL 不在这里改（跟 secrets.rs 一致）
+    std::fs::write(path, bytes)
 }
 
 /// 校验一条 provider。
@@ -817,6 +984,215 @@ kind = "dgc"
         assert!(
             text.contains("future_flag") && text.contains("true"),
             "未认识的字段被吃掉了：\n{text}"
+        );
+    }
+
+    // ── 写回时**不许毁掉用户手写的东西**（#614 落地前补的） ──────────
+    //
+    // ⚠️ 这一组是 #614 的**前置**，不是它的附属品。
+    //    设置页一旦能保存，`save()` 就从「没人调」变成「天天调」——
+    //    第一版用的是 `toml::to_string_pretty`，它**根本不看原文件**，
+    //    只把内存里的结构体重新打印一遍 ⇒ 注释 / 空行 / 键顺序全在这一步丢。
+    //    那一刻用户察觉不到自己刚被改坏的配置（注释没了不报错）。
+
+    #[test]
+    fn 保存不会抹掉用户手写的注释() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(
+            path(d.path()),
+            r#"# 我的本地网关 —— 别删
+[[providers]]
+id = "magpie"
+kind = "custom"
+base_url = "http://127.0.0.1:3425"
+api_key = "sk-magpie"
+
+# 公司那台，走内网
+[[providers]]
+id = "corp"
+kind = "custom"
+base_url = "https://corp.example.com"
+api_key = "sk-corp"
+"#,
+        )
+        .unwrap();
+
+        let list = load_with(d.path(), true).unwrap().expect("该读到");
+        save_with(d.path(), &list, true).unwrap();
+
+        let text = std::fs::read_to_string(path(d.path())).unwrap();
+        assert!(
+            text.contains("我的本地网关"),
+            "文件头那条注释被抹了：\n{text}"
+        );
+        assert!(
+            text.contains("公司那台"),
+            "第二条 provider 上的注释被抹了：\n{text}"
+        );
+    }
+
+    #[test]
+    fn 保存不动条目里不认识的字段() {
+        // ⚠️ `RawFile.unknown` 只兜**顶层**；`RawEntry` 没有 `unknown`。
+        //    所以 `[[providers]]` 里的自定义字段在 `to_string_pretty` 下也是丢的
+        //    （跟注释同一个根因：重打印 ≠ 原地改）。
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(
+            path(d.path()),
+            r#"[[providers]]
+id = "magpie"
+kind = "custom"
+base_url = "http://127.0.0.1:3425"
+api_key = "sk-magpie"
+future_key = "未来的字段"
+"#,
+        )
+        .unwrap();
+
+        let list = load_with(d.path(), true).unwrap().expect("该读到");
+        save_with(d.path(), &list, true).unwrap();
+
+        let text = std::fs::read_to_string(path(d.path())).unwrap();
+        assert!(
+            text.contains("future_key") && text.contains("未来的字段"),
+            "条目里不认识的字段被吃掉了：\n{text}"
+        );
+    }
+
+    #[test]
+    fn 删光了_存盘后仍然是删光了_不能变回没配过() {
+        // ⚠️ 这条与 [`没配过_和_配成空的_必须分得开`] 是一对：
+        //    那个测「读」，这个测「写完之后再读」。
+        //    `load` 把**空文件**当成「从没配过」⇒ 用默认清单（含 dgc）；
+        //    所以 `save(空列表)` 绝不能写出一个空文件 —— 否则用户刚删光，
+        //    重启后 dgc 又回来了，而他明明看见自己删了。
+        let d = tempfile::tempdir().unwrap();
+        save_with(d.path(), &ProviderList::default(), true).unwrap();
+        let back = load_with(d.path(), true)
+            .expect("得能读")
+            .expect("必须是 Some(空)");
+        assert!(
+            back.providers.is_empty(),
+            "删光了就应该是空的，实际又冒出 {} 条",
+            back.providers.len()
+        );
+    }
+
+    // ── `render()` 的行为矩阵（纯函数，直接测） ────────────────
+    //
+    // ⚠️ 为什么单测 `render` 而不是全都走 `save_with`：它是**纯函数**，
+    //    判据全在它身上；`save_with` 只剩「读、写、rename」三步。
+    //    能把「注释在不在」和「磁盘」拆开的测试，负向验证才好撞。
+
+    #[test]
+    fn 加一条_老条目和注释原样_新的追加在末尾() {
+        let existing = "# 文件头说明\n[[providers]]\nid = \"magpie\"\nkind = \"custom\"\nbase_url = \"http://127.0.0.1:3425\"\napi_key = \"k1\"\n";
+        let list = ProviderList {
+            providers: vec![custom_plain("magpie", "k1"), custom_plain("corp", "k2")],
+            unknown: BTreeMap::new(),
+        };
+        let out = render(existing, &list).unwrap();
+
+        assert!(out.contains("文件头说明"), "头注释没了：\n{out}");
+        // 老条目一个字不改
+        assert!(out.contains(r#"id = "magpie""#));
+        // 新条目写进去了，而且在后面
+        let magpie = out.find("magpie").unwrap();
+        let corp = out.find("corp").expect("新条目没写进去");
+        assert!(magpie < corp, "新条目没排在末尾：\n{out}");
+        // 渲染出来的东西得能被真的读回去
+        let back: ProviderList = {
+            let d = tempfile::tempdir().unwrap();
+            std::fs::write(path(d.path()), &out).unwrap();
+            load_with(d.path(), true).unwrap().expect("该读到")
+        };
+        assert_eq!(back.providers, list.providers);
+    }
+
+    #[test]
+    fn 改一条_只改那个键_其余字段和注释都留着() {
+        let existing = "# 别删这条注释\n[[providers]]\nid = \"magpie\"\nkind = \"custom\"\nbase_url = \"http://old:3425\"\napi_key = \"k1\"\n# 这一行是用户写的\nfuture_key = \"未来\"\n";
+        let mut e = custom_plain("magpie", "k2"); // 只改 key
+        e.base_url = Some("http://new:3425".into());
+        let list = ProviderList {
+            providers: vec![e],
+            unknown: BTreeMap::new(),
+        };
+        let out = render(existing, &list).unwrap();
+
+        assert!(out.contains("http://new:3425"), "新地址没写进去：\n{out}");
+        assert!(!out.contains("http://old:3425"), "旧地址还在：\n{out}");
+        assert!(out.contains("别删这条注释"), "注释没了：\n{out}");
+        assert!(
+            out.contains("这一行是用户写的") && out.contains(r#"future_key = "未来""#),
+            "条目内未知字段/注释没了：\n{out}"
+        );
+    }
+
+    #[test]
+    fn 删一条_只删那条_别的不动() {
+        let existing = "# A 的说明\n[[providers]]\nid = \"a\"\nkind = \"custom\"\nbase_url = \"http://a:1\"\napi_key = \"ka\"\n\n# B 的说明\n[[providers]]\nid = \"b\"\nkind = \"custom\"\nbase_url = \"http://b:2\"\napi_key = \"kb\"\n";
+        let list = ProviderList {
+            providers: vec![custom_plain("b", "kb")],
+            unknown: BTreeMap::new(),
+        };
+        let out = render(existing, &list).unwrap();
+
+        assert!(!out.contains(r#"id = "a""#), "a 没删掉：\n{out}");
+        assert!(out.contains(r#"id = "b""#));
+        assert!(out.contains("B 的说明"), "留下的那条的注释也丢了：\n{out}");
+    }
+
+    #[test]
+    fn 顶层塞一个新字段_能写进去_而且写在表格之前() {
+        // ⚠️ TOML 里 `[[providers]]` 之后的裸键属于**最后一个 provider** ——
+        //    所以顶层键必须排在表格前面，否则语义完全变了。
+        let existing = "[[providers]]\nid = \"magpie\"\nkind = \"custom\"\nbase_url = \"http://m:1\"\napi_key = \"k\"\n";
+        let mut unknown = BTreeMap::new();
+        unknown.insert("future_flag".to_string(), toml::Value::Boolean(true));
+        let list = ProviderList {
+            providers: vec![custom_plain("magpie", "k")],
+            unknown,
+        };
+        let out = render(existing, &list).unwrap();
+
+        let flag = out.find("future_flag").expect("字段没写进去");
+        let table = out.find("[[providers]]").unwrap();
+        assert!(
+            flag < table,
+            "顶层键写到表格后面去了，那会变成 provider 的字段：\n{out}"
+        );
+    }
+
+    #[test]
+    fn 现有文件是坏_toml_就拒绝_不静默覆盖() {
+        let d = tempfile::tempdir().unwrap();
+        let bad = "[[providers]\nid = \"x\"\n"; // 故意少一个 ]
+        std::fs::write(path(d.path()), bad).unwrap();
+        let err = save_with(d.path(), &default_list(), true).unwrap_err();
+        assert!(err.contains("没有覆盖"), "报错得说清楚没动那文件：{err}");
+        // ⭐ 关键：文件**一个字节没变**
+        assert_eq!(std::fs::read_to_string(path(d.path())).unwrap(), bad);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn 存盘后文件权限是_600_因为里面可能有明文_key() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let list = ProviderList {
+            providers: vec![custom_plain("magpie", "sk-plain")],
+            unknown: BTreeMap::new(),
+        };
+        save_with(d.path(), &list, true).unwrap();
+        let mode = std::fs::metadata(path(d.path()))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            mode, 0o600,
+            "明文 key 在文件里，权限必须是 600，实际 {mode:o}"
         );
     }
 

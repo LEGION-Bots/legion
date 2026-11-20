@@ -1,6 +1,7 @@
 import { MINIMAL_PDF, MOCK_DOC_ANNOTATIONS } from "../document/fixtures";
 import { todoMockHandlers } from "../todo/mock";
 import { processesMockHandlers } from "../processes/mock";
+import { providersMockHandlers } from "../providers/mock";
 import {
   listModels as modelsListMock,
   prefsOfAgent as modelsPrefsOfAgent,
@@ -280,6 +281,29 @@ export const mockHandlers: MockHandlers = {
     await maybeDelay();
     mockPrefStore.set(prefs);
     return true;
+  },
+
+  // ---------- ⭐ 模型供应商（假实现在 `lib/providers/mock.ts`，这里只转发）----------
+  //
+  // ⚠️ 跟 todo / processes 同一条纪律：**逻辑不写在这里**。
+  //    `applyDraft` / `mergeInto` 是纯函数，要能被单测直接调。
+  //
+  // ⚠️ 这几条**只在用户操作时变**，不靠 timer 自己长（AGENTS.md §2.1）。
+  listProviders: async () => {
+    await maybeDelay();
+    return providersMockHandlers.listProviders();
+  },
+  saveProvider: async (args) => {
+    await maybeDelay();
+    return providersMockHandlers.saveProvider(args);
+  },
+  deleteProvider: async (args) => {
+    await maybeDelay();
+    return providersMockHandlers.deleteProvider(args);
+  },
+  testProvider: async (args) => {
+    await maybeDelay();
+    return providersMockHandlers.testProvider(args);
   },
   /**
    * ⭐ mock 版的「发现 agent」—— **模拟扫目录的结果**。

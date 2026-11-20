@@ -1,0 +1,598 @@
+//! ⭐ **模型供应商设置页的 IPC 转发**（#614）—— 壳里只做「叫 core 干活 + 转出去」。
+//!
+//! 业务在 [`legion_core::providers`]（43 条测试）。这里只有四件事：
+//!
+//! | 命令 | 干什么 |
+//! |---|---|
+//! | [`list_providers`] | 读 `providers.toml`，转成**不含 key** 的行 |
+//! | [`save_provider`] | 写一条（新增或改），然后**热更 router** |
+//! | [`delete_provider`] | 删一条，然后同样热更 |
+//! | [`test_provider`] | 打一次 `/v1/models` —— **就测这一次，不落盘** |
+//!
+//! # ⚠️⚠️ 一：key **绝不回前端**
+//!
+//! [`ProviderRow`] 里没有 `api_key`，只有 `key_state`（`plain` / `secret` / `none`）
+//! 和 `secret_name`（`secrets/` 下那个**文件名**，不是 key 本身）。
+//!
+//! 这跟 `ProviderEntry` 手写 `Debug` 是同一条判据：**靠「记得别传出去」是拦不住的，
+//! 要让「能传出去的东西」里根本没有它。** 设置页需要的只是「配没配」。
+//!
+//! # ⚠️⚠️ 二：保存后**不用重启**
+//!
+//! 这条以前被误解过（#614 原文写着「必须重启」，已经过期）。
+//!
+//! ```text
+//! agent 拿到的 base_url = 127.0.0.1:<port>/v1      ← 永远是本机地址，不变
+//! 真上游活在 router 内部那张表里：Arc<RwLock<HashMap<id, ProviderTarget>>>
+//! ```
+//!
+//! 而 [`legion_core::local_server::Server::sync_llm_providers`] 是**整表替换**，
+//! 登录后填凭据走的就是这条路（`auth_cmds::prime_after_login`）。
+//! ⇒ 这里写完立刻调一次，**本次进程内就生效**。
+//!
+//! 但仍然要处理「没生效」：`sync` 返回 0 时把话说清楚（见 [`sync_router`]），
+//! 不许静默假装成功 —— 那正是「以为的和做的不一样」。
+//!
+//! # ⚠️⚠️ 三：测试连接**不落盘**（煊 2026-11-20 拍）
+//!
+//! > 「这个结果是以前的，不代表之后。而且这个测试跟邮箱测试连接、数据库工具
+//! >  测试数据库连接是一样的作用。仅仅当时 test 一下。」
+//!
+//! ⇒ 没有任何 `last_tested` 字段，不写进 `providers.toml`。
+//! 把会过期的事实存成静止的绿勾 = 让界面撒谎。
+//!
+//! # ⚠️ 四：删 provider **不删 `secrets/` 里的文件**（煊 2026-11-20 拍）
+//!
+//! 两条理由，都不是洁癖：
+//!
+//! 1. `secrets::` 里**根本没有 delete** —— 为一个不可撤销的动作专门开一个 API
+//! 不划算；
+//! 2. 更要紧的：`secrets/` 是 **MCP 与 provider 共用**的同一层名字空间
+//!    （`mcp/loader.rs` 和 `providers.rs` 读的是同一个目录、同一套名字）。
+//!    删 provider 顺手删掉 secret，会连带打掉一个同名 MCP server 的凭据，
+//!    而且**不报错** —— 下次连接时才「read 不到」。
+//!
+//! ⇒ 只删 `providers.toml` 里那一段。弹窗里把文件路径明确写出来。
+
+use legion_core::paths::Roots;
+use legion_core::providers::{self, ProviderEntry, ProviderKind, ProviderList, DGC_PROVIDER_ID};
+
+use crate::resolve_provider_sources;
+
+/// 数据根（`~/.legion`）—— 跟 MCP 配置同级。
+fn data_root() -> std::path::PathBuf {
+    Roots::detect().data().to_path_buf()
+}
+
+/// 测试连接的超时。
+///
+/// ⚠️ 比 `model_refresh::TIMEOUT`（15s，后台线程）短：这一条是**用户点了按钮在等**。
+/// 但也不能太短 —— dgc dev server 在 WSL 里、还要过一层端口转发。
+const TEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+// ── 出口类型 ─────────────────────────────────────────────────────────
+
+/// ⭐ key 存在哪 —— **三态**，不是 `bool`。
+///
+/// ⚠️ 用 `bool has_key` 会把「明文在 toml 里」和「引用 secrets/ 下的文件」
+/// 说成同一件事，而那两件事对用户的意义完全不同（前者会进备份 / 进对话）。
+#[derive(serde::Serialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyState {
+    /// 明文 `api_key` 就在 `providers.toml` 里（#630）。
+    Plain,
+    /// `api_key_secret` 指向 `secrets/<名字>`。
+    Secret,
+    /// 两样都没配。
+    None,
+}
+
+/// 一行的**对外**形状 —— ⚠️ **没有 key 字段，一个都没有**。
+#[derive(serde::Serialize, Clone, Debug)]
+pub struct ProviderRow {
+    pub id: String,
+    pub display_name: Option<String>,
+    /// `"custom"` —— 平台那条（`dgc`）**不出现在这个列表里**（煊 2026-11-20：
+    /// 「平台 dgc 的就不用显示上去了，那个是内置的隐藏的」）。
+    pub kind: String,
+    pub base_url: Option<String>,
+    pub key_state: KeyState,
+    /// `key_state == secret` 时那个**文件名**（不是 key 本身）。
+    pub secret_name: Option<String>,
+}
+
+/// 列表 + 配置文件在哪（界面上要显示路径，用户可能想手改）。
+#[derive(serde::Serialize, Clone, Debug)]
+pub struct ProvidersView {
+    pub providers: Vec<ProviderRow>,
+    /// `~/.legion/providers.toml` 的绝对路径。
+    pub path: String,
+}
+
+/// 保存 / 测试的输入。
+///
+/// ⚠️ 这里**没有** `Debug` 派生 —— 下面手写了一份遮蔽 key 的。
+#[derive(serde::Deserialize, Clone)]
+pub struct ProviderDraft {
+    pub id: String,
+    pub display_name: Option<String>,
+    pub base_url: Option<String>,
+    /// ⭐ **三态**，别合并成两个：
+    ///
+    /// | 值 | 含义 |
+    /// |---|---|
+    /// | `None` | **不改**（编辑态留空 = 保留原来的 key；新增态 = 没填） |
+    /// | `Some("")` / 全空白 | **清空**（两个 key 字段都删掉）|
+    /// | `Some("sk-...")` | 用这个新 key，写成**明文** `api_key` |
+    ///
+    /// ⚠️ 「没填」和「填了个空」必须拆开 —— 合并成一种的话，
+    /// 用户清空输入框想删 key，结果变成「不改」，而界面上看着像删了。
+    pub api_key: Option<String>,
+}
+
+impl std::fmt::Debug for ProviderDraft {
+    /// ⚠️ 手写：这个结构里躺着明文 key，而 `{:?}` 到处都在用。
+    /// 同 [`ProviderEntry`] 那条判据 —— 让 `{:?}` 本身安全。
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProviderDraft")
+            .field("id", &self.id)
+            .field("display_name", &self.display_name)
+            .field("base_url", &self.base_url)
+            .field(
+                "api_key",
+                &self.api_key.as_deref().map(legion_core::credentials::mask),
+            )
+            .finish()
+    }
+}
+
+/// 测试连接成功时给界面看的东西。
+#[derive(serde::Serialize, Clone, Debug)]
+pub struct TestOutcome {
+    /// 打通了，`/v1/models` 里有多少个模型。
+    pub model_count: usize,
+    /// 前几个模型名（界面上给一行样例，让人确认「这真是我要的那个网关」）。
+    ///
+    /// ⚠️ 只取前几个：几百个全传过去只是让 payload 变大。
+    pub sample: Vec<String>,
+}
+
+// ── 转换 ─────────────────────────────────────────────────────────────
+
+fn row_of(e: &ProviderEntry) -> ProviderRow {
+    // ⚠️ 用「填了哪个字段」判，不用 `resolve_api_key` —— 后者会**真去读文件**，
+    //    而这里只需要知道「引用还指不指着」。文件丢了的引用仍然是 `secret`
+    //    （界面上该显示「引用在这儿、文件不在」，不是「没配」）。
+    let (key_state, secret_name) = if e.api_key.as_deref().is_some_and(|k| !k.trim().is_empty()) {
+        (KeyState::Plain, None)
+    } else if let Some(name) = e.api_key_secret.as_deref().filter(|s| !s.trim().is_empty()) {
+        (KeyState::Secret, Some(name.to_string()))
+    } else {
+        (KeyState::None, None)
+    };
+    ProviderRow {
+        id: e.id.clone(),
+        display_name: e.display_name.clone(),
+        kind: e.kind.as_str().to_string(),
+        base_url: e.base_url.clone(),
+        key_state,
+        secret_name,
+    }
+}
+
+/// 读到的清单 → 界面用的视图。
+///
+/// ⚠️ **平台那条（`dgc`）在这里被滤掉**，不是在前端滤 ——
+/// 「界面上有哪几条」是这一层的事实，前端再滤一遍等于两份判据。
+/// 而 `with_platform_entries` 那种「dgc 恒在最前」是**装配**用的，别混。
+fn view_of(list: &ProviderList) -> ProvidersView {
+    ProvidersView {
+        providers: list
+            .providers
+            .iter()
+            .filter(|e| e.id != DGC_PROVIDER_ID)
+            .map(row_of)
+            .collect(),
+        path: providers::path(&data_root()).display().to_string(),
+    }
+}
+
+/// 读现有清单（**不掺平台条目** —— 写回时不能把 dgc 写进用户文件）。
+fn load_list(root: &std::path::Path) -> Result<ProviderList, String> {
+    // ⚠️ 文件不存在 ⇒ 空清单（`default_list()` 里**有 dgc**，
+    //    写回去就成了用户文件里的一条 dgc —— 而那不该落盘）。
+    Ok(providers::load(root)?.unwrap_or_default())
+}
+
+/// 把草稿合进清单（纯函数 —— 好测，也不碰磁盘）。
+///
+/// # key 的三态处理（见 [`ProviderDraft::api_key`]）
+fn merge_draft(list: &mut ProviderList, draft: &ProviderDraft) -> Result<(), String> {
+    let base_url = draft
+        .base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let mut entry = match list.providers.iter().position(|e| e.id == draft.id) {
+        Some(i) => list.providers.remove(i),
+        None => ProviderEntry {
+            id: draft.id.clone(),
+            display_name: None,
+            kind: ProviderKind::Custom,
+            base_url: None,
+            api_key: None,
+            api_key_secret: None,
+        },
+    };
+
+    entry.display_name = draft
+        .display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    entry.base_url = base_url;
+
+    match draft.api_key.as_deref() {
+        // ① 不改 —— 原来的两个 key 字段原样留着
+        None => {}
+        // ② 清空 —— 两样都删（**注意**：custom 没 key 过不了 `validate`，
+        //    所以这条实际会报错。文案在 validate 里，不在这里另写一份）
+        Some(k) if k.trim().is_empty() => {
+            entry.api_key = None;
+            entry.api_key_secret = None;
+        }
+        // ③ 换新 key —— 写明文，并把 `api_key_secret` 清掉
+        //
+        // ⚠️ 必须清：`validate` 要求两个**二选一**，留着就成了「两个都填」⇒ 报错。
+        //    而且留着更糟 —— 用户以为自己换了 key，实际生效的可能是旧引用。
+        Some(k) => {
+            entry.api_key = Some(k.trim().to_string());
+            entry.api_key_secret = None;
+        }
+    }
+
+    list.providers.push(entry);
+    Ok(())
+}
+
+/// 保存后把凭据**填进 router**（热更）。
+///
+/// # ⚠️ 为什么返回 `Result` 而不是打个日志就算
+///
+/// `sync` 返回 0 有两种完全不同的原因，而**界面该怎么显示取决于哪一种**：
+///
+/// | 情况 | 用户该做什么 |
+/// |---|---|
+/// | 没起 server（viewer / 测试） | 什么都不用做 —— 功能不适用 |
+/// | 保存了但一条凭据都没解析出来 | ⚠️ 要说「这次的改动还发不出去」 |
+///
+/// 都当成成功，用户会以为「保存了就能用」，然后撞一个 503 去查网络。
+///
+/// ⚠️ 但**不能因此让保存失败**：文件已经写好了，配置是对的。
+/// 返回的是「生效情况」的说明，不是错误。
+fn sync_router(root: &std::path::Path) -> Option<String> {
+    let sources = resolve_provider_sources(root);
+    match legion_core::local_server::global() {
+        Some(srv) => {
+            let n = srv.sync_llm_providers(&sources);
+            if n == 0 {
+                return Some(
+                    "配置已保存，但一条可用的凭据都没解析出来 —— \
+                     现在发请求仍会失败。检查一下 key 和各 provider 的地址。"
+                        .to_string(),
+                );
+            }
+            eprintln!("[providers] ⭐ 热更完成：{n} 个 provider 生效");
+            None
+        }
+        // viewer / 测试里没有 server —— 这件事不适用，不是错
+        None => None,
+    }
+}
+
+// ── 命令 ─────────────────────────────────────────────────────────────
+
+/// 列出自定义 provider（**平台 dgc 那条不在里面**）。
+///
+/// 文件读不了 ⇒ `Err`（不吞）。⚠️ 但**调用方要能区分**「一条都没配」和
+/// 「读挂了」：前者是空 `providers`，后者是 reject。
+#[tauri::command]
+pub fn list_providers() -> Result<ProvidersView, String> {
+    let root = data_root();
+    let list = providers::load(&root)?.unwrap_or_default();
+    Ok(view_of(&list))
+}
+
+/// 新增 / 修改一条 provider。
+///
+/// 返回新的整份视图 + 一句「生效情况」的话（`None` = 一切正常）。
+#[tauri::command]
+pub fn save_provider(draft: ProviderDraft) -> Result<SaveOutcome, String> {
+    let root = data_root();
+
+    // ⚠️ 平台那条**不许从设置页改**（煊：内置的、隐藏的）。
+    //    `id` 就等于 `dgc` 时直接拒 —— 界面上看不见它，但 IPC 是能直接调的。
+    if draft.id.trim() == DGC_PROVIDER_ID {
+        return Err(format!(
+            "provider id {DGC_PROVIDER_ID:?} 是**平台保留**的名字（Legion 云端那条），\
+             设置页不能改它。换一个 id。"
+        ));
+    }
+
+    let mut list = load_list(&root)?;
+    merge_draft(&mut list, &draft)?;
+    providers::save(&root, &list)?;
+
+    // ⭐ 热更 —— 保存完立刻生效，不用重启
+    let notice = sync_router(&root);
+    Ok(SaveOutcome {
+        view: view_of(&list),
+        notice,
+    })
+}
+
+/// 删一条 provider。
+///
+/// ⚠️ **只删 `providers.toml` 里那一段**，`secrets/` 里的文件**不动**
+/// —— 见文件头第 4 条（跟 MCP 共用名字空间）。
+#[tauri::command]
+pub fn delete_provider(id: String) -> Result<SaveOutcome, String> {
+    let root = data_root();
+
+    if id.trim() == DGC_PROVIDER_ID {
+        return Err(format!(
+            "provider id {DGC_PROVIDER_ID:?} 是**平台保留**的名字，设置页不能删它。"
+        ));
+    }
+
+    let mut list = load_list(&root)?;
+    let before = list.providers.len();
+    list.providers.retain(|e| e.id != id);
+    if list.providers.len() == before {
+        // 没有这条 —— 不静默当成功（界面会显示「已删除」而其实什么都没发生）
+        return Err(format!("没有 id 为 {id:?} 的 provider，可能已经被删掉了"));
+    }
+
+    providers::save(&root, &list)?;
+    let notice = sync_router(&root);
+    Ok(SaveOutcome {
+        view: view_of(&list),
+        notice,
+    })
+}
+
+/// ⭐ **测试连接** —— 打一次 `/v1/models`。
+///
+/// # ⚠️ 这个结果**不落盘**（煊 2026-11-20）
+///
+/// 跟邮箱测试、数据库工具测连接是同一类东西：**只反映当时**。
+///
+/// # key 从哪来
+///
+/// 1. 草稿里填了 → 用草稿的（用户在试一个新 key，还没保存）
+/// 2. 草稿留空 → 用**已保存的**（编辑态里「不改 key 只改地址」也要能测）
+///
+/// ⚠️ 都不行就是错，而且要说清是「没填 key」而不是「连不上」——
+/// 这两件事的处置完全不同（补 key vs 查网络）。
+#[tauri::command]
+pub fn test_provider(draft: ProviderDraft) -> Result<TestOutcome, String> {
+    let root = data_root();
+    let base_url = draft
+        .base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "还没填地址 —— 测试连接需要知道打到哪".to_string())?
+        .to_string();
+
+    let key = match draft
+        .api_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(k) => k.to_string(),
+        None => {
+            // 用已保存的那条
+            let saved = providers::load(&root)?
+                .and_then(|l| l.providers.into_iter().find(|e| e.id == draft.id));
+            match saved {
+                Some(e) => e
+                    .resolve_api_key(&root.join("secrets"))?
+                    .ok_or_else(|| "这条 provider 还没配 key —— 填一个再试".to_string())?,
+                None => return Err("还没填 key —— 测试连接要带凭据".to_string()),
+            }
+        }
+    };
+
+    let models = legion_core::model_catalog::fetch_from(&draft.id, &base_url, &key, TEST_TIMEOUT)?;
+    Ok(TestOutcome {
+        model_count: models.len(),
+        sample: models
+            .iter()
+            .take(3)
+            .map(|m| m.label().to_string())
+            .collect(),
+    })
+}
+
+/// 保存 / 删除的结果。
+#[derive(serde::Serialize, Clone, Debug)]
+pub struct SaveOutcome {
+    pub view: ProvidersView,
+    /// 生效情况的一句话说明；`None` = 一切正常（热更成功或本来就不适用）。
+    ///
+    /// ⚠️ 这**不是错误**：文件已经写对了。它是「你这次改的东西现在能不能发出去」。
+    pub notice: Option<String>,
+}
+
+// ── 测试 ─────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn draft(id: &str, url: &str, key: Option<&str>) -> ProviderDraft {
+        ProviderDraft {
+            id: id.into(),
+            display_name: None,
+            base_url: Some(url.into()),
+            api_key: key.map(str::to_string),
+        }
+    }
+
+    fn list_with(e: ProviderEntry) -> ProviderList {
+        ProviderList {
+            providers: vec![e],
+            unknown: Default::default(),
+        }
+    }
+
+    fn plain(id: &str, key: &str) -> ProviderEntry {
+        ProviderEntry {
+            id: id.into(),
+            display_name: None,
+            kind: ProviderKind::Custom,
+            base_url: Some("http://127.0.0.1:3425".into()),
+            api_key: Some(key.into()),
+            api_key_secret: None,
+        }
+    }
+
+    fn via_secret(id: &str, name: &str) -> ProviderEntry {
+        ProviderEntry {
+            id: id.into(),
+            display_name: None,
+            kind: ProviderKind::Custom,
+            base_url: Some("http://127.0.0.1:3425".into()),
+            api_key: None,
+            api_key_secret: Some(name.into()),
+        }
+    }
+
+    // ── key 三态（`None` = 不改 / `""` = 清空 / 有值 = 换） ──────────
+
+    #[test]
+    fn 草稿留空_不动已存的明文_key() {
+        let mut l = list_with(plain("magpie", "sk-old"));
+        merge_draft(&mut l, &draft("magpie", "http://new:1", None)).unwrap();
+        assert_eq!(l.providers[0].api_key.as_deref(), Some("sk-old"));
+        assert_eq!(l.providers[0].base_url.as_deref(), Some("http://new:1"));
+    }
+
+    #[test]
+    fn 草稿留空_不动已存的_secret_引用() {
+        // ⚠️ 这条是「分家」之后最要紧的一条：设置页只写明文，
+        //    但**读**要认旧引用。留空保存不能把老引用抹掉。
+        let mut l = list_with(via_secret("magpie", "magpie-key"));
+        merge_draft(&mut l, &draft("magpie", "http://127.0.0.1:3425", None)).unwrap();
+        assert_eq!(l.providers[0].api_key_secret.as_deref(), Some("magpie-key"));
+        assert!(l.providers[0].api_key.is_none());
+    }
+
+    #[test]
+    fn 草稿填空串_把两个_key_字段都清掉() {
+        let mut l = list_with(plain("magpie", "sk-old"));
+        merge_draft(
+            &mut l,
+            &draft("magpie", "http://127.0.0.1:3425", Some("   ")),
+        )
+        .unwrap();
+        assert!(l.providers[0].api_key.is_none());
+        assert!(l.providers[0].api_key_secret.is_none());
+    }
+
+    #[test]
+    fn 草稿填新_key_写明文_并清掉_secret_引用() {
+        // 两个都填 `validate` 会报错（#630 的「二选一」），
+        // 所以换 key 时必须把引用**一起**清掉，不然这次保存直接失败。
+        let mut l = list_with(via_secret("magpie", "magpie-key"));
+        merge_draft(
+            &mut l,
+            &draft("magpie", "http://127.0.0.1:3425", Some("sk-new")),
+        )
+        .unwrap();
+        assert_eq!(l.providers[0].api_key.as_deref(), Some("sk-new"));
+        assert!(l.providers[0].api_key_secret.is_none());
+    }
+
+    #[test]
+    fn 新的一条_走_new_分支_不碰别条() {
+        let mut l = list_with(plain("a", "sk-a"));
+        merge_draft(&mut l, &draft("b", "http://b:1", Some("sk-b"))).unwrap();
+        assert_eq!(l.providers.len(), 2);
+        assert_eq!(l.providers[0].id, "a");
+        assert_eq!(l.providers[1].id, "b");
+        assert_eq!(l.providers[1].kind, ProviderKind::Custom);
+    }
+
+    #[test]
+    fn base_url_两边空白被削掉() {
+        let mut l = ProviderList::default();
+        merge_draft(&mut l, &draft("x", "  http://x:1  ", Some("k"))).unwrap();
+        assert_eq!(l.providers[0].base_url.as_deref(), Some("http://x:1"));
+    }
+
+    // ── 视图：key 不出去 ──────────────────────────────────────────
+
+    #[test]
+    fn 视图里没有_key_只有状态() {
+        let l = list_with(plain("magpie", "sk-super-secret"));
+        let v = view_of(&l);
+        let s = serde_json::to_string(&v).unwrap();
+        assert!(!s.contains("sk-super-secret"), "⚠️ key 漏进视图了：{s}");
+        assert_eq!(v.providers[0].key_state, KeyState::Plain);
+    }
+
+    #[test]
+    fn 视图里_secret_只给文件名() {
+        let l = list_with(via_secret("magpie", "magpie-key"));
+        let v = view_of(&l);
+        assert_eq!(v.providers[0].key_state, KeyState::Secret);
+        assert_eq!(v.providers[0].secret_name.as_deref(), Some("magpie-key"));
+    }
+
+    #[test]
+    fn 平台那条不出现在视图里() {
+        // 煊 2026-11-20：「平台 dgc 的就不用显示上去了，那个是内置的隐藏的」
+        let l = ProviderList {
+            providers: vec![
+                ProviderEntry {
+                    id: DGC_PROVIDER_ID.into(),
+                    display_name: Some("Legion 云端".into()),
+                    kind: ProviderKind::Dgc,
+                    base_url: None,
+                    api_key: None,
+                    api_key_secret: None,
+                },
+                plain("magpie", "k"),
+            ],
+            unknown: Default::default(),
+        };
+        let v = view_of(&l);
+        assert_eq!(v.providers.len(), 1, "dgc 不该露出来");
+        assert_eq!(v.providers[0].id, "magpie");
+    }
+
+    #[test]
+    fn 没配_key_是_none_不是_secret() {
+        let mut e = plain("magpie", "k");
+        e.api_key = None;
+        e.api_key_secret = Some("   ".into()); // 全空白 = 没填
+        let v = view_of(&list_with(e));
+        assert_eq!(v.providers[0].key_state, KeyState::None);
+    }
+
+    // ── Draft 的 Debug 也必须遮蔽 ─────────────────────────────────
+
+    #[test]
+    fn 草稿的_debug_里也不能出现_key_原文() {
+        let d = draft("magpie", "http://x:1", Some("sk-super-secret"));
+        let s = format!("{d:?}");
+        assert!(!s.contains("sk-super-secret"), "key 从 Debug 漏了：{s}");
+        assert!(s.contains("magpie"));
+    }
+}
