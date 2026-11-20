@@ -201,7 +201,7 @@ impl DgcTransport for UreqTransport {
     fn call(&self, req: DgcRequest) -> DgcResult<DgcResponse> {
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .timeout_global(Some(std::time::Duration::from_secs(15)))
-            .user_agent(concat!("legion/", env!("CARGO_PKG_VERSION")))
+            .user_agent(legion_core::USER_AGENT)
             // ⚠️⚠️ **必须关掉「4xx/5xx 当错误」**。
             //
             // ureq 默认把非 2xx 变成 `Err(StatusCode(u16))` —— 那个错误**只带码不带正文**，

@@ -199,16 +199,30 @@ fn router_server(upstream_port: u16) -> Server {
 
 /// 发一个 `/v1/chat/completions`。
 ///
+/// 带上 `extra` 里那几条 header —— agent 标识那条需要它。
+///
 /// ⚠️ ureq 3.x 没有 `ureq::Result` 别名（只有 `Error`）—— 手写全称。
 fn post_completions(
     srv: &Server,
     bearer: Option<&str>,
     body: &str,
 ) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+    post_completions_with(srv, bearer, body, &[])
+}
+
+fn post_completions_with(
+    srv: &Server,
+    bearer: Option<&str>,
+    body: &str,
+    extra: &[(&str, &str)],
+) -> Result<ureq::http::Response<ureq::Body>, ureq::Error> {
     let url = format!("http://127.0.0.1:{}/v1/chat/completions", srv.port);
     let mut req = ureq::post(&url).header("Content-Type", "application/json");
     if let Some(t) = bearer {
         req = req.header("Authorization", &format!("Bearer {t}"));
+    }
+    for (k, v) in extra {
+        req = req.header(*k, *v);
     }
     req.send(body)
 }
@@ -265,6 +279,125 @@ fn injects_upstream_key_and_never_leaks_client_token() {
         !seen[0].headers.contains(INBOUND_TOKEN),
         "⚠️ 虚拟 token 漏到上游了 —— 那是内部凭据，不该出这个进程：\n{}",
         seen[0].headers
+    );
+
+    srv.stop();
+}
+
+/// ⭐⭐ **自报家门**：上游看到的必须是 `legion/...`，不是 `ureq/...`。
+///
+/// # 为什么这条非有不可
+///
+/// 这个 bug 的**形状**是「客户端一切正常，只是名字错了」：功能一条都不会红，
+/// 只有站在网关那一侧才看得见。爹 2026-11-20 就是这么发现的 —— magpie 把它标成 `ureq`。
+///
+/// ⇒ 唯一可测的判据就是「从上游的视角看我们叫什么」，所以只能这么验。
+#[test]
+fn tells_upstream_it_is_legion_not_ureq() {
+    let (up_port, seen) = fake_upstream(|_, s| plain_response(s, "200 OK", FAKE_BODY));
+    let srv = router_server(up_port);
+
+    post_completions(&srv, Some(INBOUND_TOKEN), "{}").expect("请求失败");
+
+    let seen = seen.lock().unwrap();
+    let h = seen[0].headers.to_ascii_lowercase();
+    // ⚠️ 先证明探针活着：抓到请求本身（否则下面两条失败分不清
+    //    「UA 不对」和「压根没转发」）。
+    //    ⚠️ `headers` 字段**不含** request line（桩把它拆到 `request_line` 了）。
+    assert_eq!(
+        seen[0].request_line, "POST /v1/chat/completions HTTP/1.1",
+        "假上游没抓到转发请求，这条测试失去判据"
+    );
+    assert!(
+        h.contains("user-agent: legion/"),
+        "上游收到的 UA 不是 legion —— 网关会把我们认成 `ureq`。实际头部：\n{}",
+        seen[0].headers
+    );
+    assert!(
+        !h.contains("user-agent: ureq/"),
+        "UA 还是 ureq 的默认值 —— 请求级 header 没写进去。实际头部：\n{}",
+        seen[0].headers
+    );
+
+    srv.stop();
+}
+
+/// ⭐⭐ **agent 标识透传**：client 带来的 `x-ides-agent` 必须到上游。
+///
+/// 它是 agent 级标识（ides-core#49）：网关靠它才分得出「er 花了多少、refine 花了多少」。
+/// ⚠️ 弄坏它不会报错 —— 只会让网关后台里所有 agent 合成一条，
+/// 而且从 legion 本地完全看不见。
+#[test]
+fn forwards_x_ides_agent_header_upstream() {
+    let (up_port, seen) = fake_upstream(|_, s| plain_response(s, "200 OK", FAKE_BODY));
+    let srv = router_server(up_port);
+
+    post_completions_with(
+        &srv,
+        Some(INBOUND_TOKEN),
+        "{}",
+        &[("x-ides-agent", "legion/er")],
+    )
+    .expect("请求失败");
+
+    let h = seen.lock().unwrap()[0].headers.to_ascii_lowercase();
+    assert!(
+        h.contains("x-ides-agent: legion/er"),
+        "agent 标识没到上游 —— 网关分不出是谁发的。实际头部：\n{}\n",
+        h
+    );
+    // ⭐ 正向对照：UA 里也该有它（网关可能只显示 UA 那一列）
+    assert!(
+        h.contains("agent=legion/er"),
+        "UA 里没有 agent 标识。实际头部：\n{}",
+        h
+    );
+
+    srv.stop();
+}
+
+/// ⚠️ **负向**：client 不带 `x-ides-agent` 时，绝不凭空造一个。
+///
+/// 凭空造（比如从 body.model 反推）比不标更坏 —— 那次 `model` 马上会被
+/// 改写成真模型名，于是网上出现一个**当初就错**的标识。
+#[test]
+fn does_not_invent_agent_header_when_client_sent_none() {
+    let (up_port, seen) = fake_upstream(|_, s| plain_response(s, "200 OK", FAKE_BODY));
+    let srv = router_server(up_port);
+
+    post_completions(&srv, Some(INBOUND_TOKEN), "{}").expect("请求失败");
+
+    let h = seen.lock().unwrap()[0].headers.to_ascii_lowercase();
+    assert!(
+        !h.contains("x-ides-agent"),
+        "client 没带 agent 标识，但上游收到了一个 —— 我们自己造的。实际头部：\n{}\n",
+        h
+    );
+    assert!(
+        h.contains("user-agent: legion/"),
+        "没有 agent 标识也该有产品名。实际头部：\n{}",
+        h
+    );
+
+    srv.stop();
+}
+
+/// ⚠️ 负向（空值）：空 `x-ides-agent` 当「没带」处理 —— 不往上转发。
+///
+/// 「转发一个空的」比「不转发」更坏：网关上看着已经标了，实际没有。
+#[test]
+fn empty_agent_header_is_treated_as_absent() {
+    let (up_port, seen) = fake_upstream(|_, s| plain_response(s, "200 OK", FAKE_BODY));
+    let srv = router_server(up_port);
+
+    post_completions_with(&srv, Some(INBOUND_TOKEN), "{}", &[("x-ides-agent", "")])
+        .expect("请求失败");
+
+    let h = seen.lock().unwrap()[0].headers.to_ascii_lowercase();
+    assert!(
+        !h.contains("x-ides-agent"),
+        "空 agent 标识被转发了 —— 网关上会看着「已标」实际没标。实际头部：\n{}\n",
+        h
     );
 
     srv.stop();

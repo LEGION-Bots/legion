@@ -217,8 +217,13 @@ pub fn fetch_from(
     }
     let url = format!("{root}/v1/models");
 
+    // ⚠️ 这是**打到网关的第二个出口**（第一个是 `llm_router` 转发对话）。
+    //    不设 UA 的话，magpie 上会同时出现 `ureq`（对话）和 `legion`（模型表）
+    //    两个节点 —— 同一份客户端看起来像两个。
+    //    后缀 `(models)` 是故意的：网关上能一眼分出「拉模型表」和「真对话」。
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(timeout))
+        .user_agent(format!("{} (models)", crate::USER_AGENT))
         .build()
         .into();
 
@@ -458,6 +463,7 @@ pub fn fetch_available(
 
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(timeout))
+        .user_agent(format!("{} (catalog)", crate::USER_AGENT))
         .build()
         .into();
 
