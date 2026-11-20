@@ -768,7 +768,7 @@
     flex-direction: column;
     background: var(--pane-2);
     border-left: 1px solid var(--border-strong);
-    box-shadow: var(--shadow-drawer);
+    box-shadow: var(--shadow-side);
     animation: drawer-in 180ms cubic-bezier(0.22, 1, 0.36, 1);
     outline: none;
   }

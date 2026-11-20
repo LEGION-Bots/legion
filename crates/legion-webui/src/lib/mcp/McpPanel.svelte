@@ -204,7 +204,7 @@
   }
 
   .tab .n {
-    font-size: var(--fs-caption);
+    font-size: var(--fs-meta);
     color: var(--text-4);
   }
 
@@ -223,7 +223,7 @@
     background: var(--pane);
     color: var(--text-2);
     font: inherit;
-    font-size: var(--fs-caption);
+    font-size: var(--fs-meta);
     padding: var(--sp-1) var(--sp-3);
     border-radius: var(--r-sm);
     cursor: pointer;
@@ -231,7 +231,7 @@
   }
 
   .btn:hover {
-    border-color: var(--border-2);
+    border-color: var(--border-hi);
     color: var(--text-1);
   }
 

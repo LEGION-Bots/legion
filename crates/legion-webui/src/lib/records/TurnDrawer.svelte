@@ -219,7 +219,7 @@
     flex: 0 0 auto;
   }
   .tr-when {
-    font-family: var(--mono);
+    font-family: var(--font-mono);
     font-size: 11.5px;
     color: var(--text-2);
   }
@@ -230,7 +230,7 @@
     background: var(--pane);
     border: 1px solid var(--border);
     color: var(--text-3);
-    font-family: var(--mono);
+    font-family: var(--font-mono);
   }
   .tr-chip.bad {
     background: var(--danger-bg);

@@ -169,7 +169,7 @@
     padding: var(--sp-3);
     border: 1px solid var(--border);
     border-radius: 8px;
-    background: var(--surface);
+    background: var(--pane-2);
   }
   .cap {
     font-size: 11px;
@@ -184,11 +184,11 @@
     font-size: 12px;
     border: 1px solid var(--border-hi);
     border-radius: 6px;
-    background: var(--surface);
+    background: var(--pane-2);
     color: inherit;
     cursor: pointer;
   }
   button:hover {
-    background: var(--surface-2);
+    background: var(--hover);
   }
 </style>

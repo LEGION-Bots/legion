@@ -286,7 +286,7 @@
     background: var(--sunken);
     border: 1px solid var(--border);
     border-radius: var(--r-sm);
-    font-size: var(--fs-caption);
+    font-size: var(--fs-meta);
     color: var(--text-3);
   }
 
@@ -302,7 +302,7 @@
 
   .tally .sp {
     margin-left: auto;
-    font-size: var(--fs-caption);
+    font-size: var(--fs-meta);
     color: var(--text-4);
   }
 
@@ -324,7 +324,7 @@
     border: 1px solid var(--danger-line);
     border-radius: var(--r-sm);
     background: var(--danger-bg);
-    font-size: var(--fs-caption);
+    font-size: var(--fs-meta);
     color: var(--text-2);
     line-height: 1.6;
   }
@@ -358,20 +358,20 @@
   }
 
   .grp-name {
-    font-size: var(--fs-caption);
+    font-size: var(--fs-meta);
     font-weight: 600;
     color: var(--text-2);
   }
 
   .grp-cnt {
-    font-size: var(--fs-micro);
+    font-size: var(--fs-label);
     color: var(--text-4);
     font-variant-numeric: tabular-nums;
   }
 
   .grp-path {
-    font-family: var(--mono, ui-monospace);
-    font-size: var(--fs-micro);
+    font-family: var(--font-mono, ui-monospace);
+    font-size: var(--fs-label);
     color: var(--text-4);
     /*
      * ⚠️ 这个内边距**故意不走 --sp 刻度**（#683 判断过）。
@@ -398,13 +398,13 @@
 
   .srv {
     border: 1px solid var(--border);
-    border-radius: var(--r-md);
+    border-radius: var(--r-item);
     background: var(--sunken);
     overflow: hidden;
   }
 
   .srv.open {
-    border-color: var(--border-2);
+    border-color: var(--border-hi);
   }
 
   /* ⚠️ 停用整个条目压暗 —— 状态要「看得出来」，不能只靠一个小圆点 */
@@ -510,13 +510,13 @@
   }
 
   .cnt {
-    font-size: var(--fs-caption);
+    font-size: var(--fs-meta);
     color: var(--text-4);
     font-weight: normal;
   }
 
   .bdg {
-    font-size: var(--fs-caption);
+    font-size: var(--fs-meta);
     color: var(--text-4);
     border: 1px solid var(--border);
     padding: 0 var(--sp-1);
@@ -527,7 +527,7 @@
   .cost {
     margin-left: auto;
     font-family: var(--font-mono);
-    font-size: var(--fs-caption);
+    font-size: var(--fs-meta);
     color: var(--text-3);
     white-space: nowrap;
   }
@@ -542,7 +542,7 @@
   }
 
   .cost .u {
-    font-size: var(--fs-caption);
+    font-size: var(--fs-meta);
     opacity: 0.7;
   }
 
@@ -563,7 +563,7 @@
 
   .endpoint {
     font-family: var(--font-mono);
-    font-size: var(--fs-caption);
+    font-size: var(--fs-meta);
     color: var(--text-4);
     padding: 0 var(--sp-3) var(--sp-2) var(--sp-3);
     white-space: nowrap;
@@ -585,7 +585,7 @@
     display: flex;
     align-items: baseline;
     gap: var(--sp-2);
-    font-size: var(--fs-caption);
+    font-size: var(--fs-meta);
     color: var(--text-4);
     margin-bottom: var(--sp-1);
   }
@@ -621,7 +621,7 @@
   }
 
   .b-json {
-    background: var(--border-2);
+    background: var(--chart-json);
   }
 
   .legend {
@@ -629,7 +629,7 @@
     flex-wrap: wrap;
     gap: var(--sp-3);
     margin-top: var(--sp-1);
-    font-size: var(--fs-caption);
+    font-size: var(--fs-meta);
     color: var(--text-4);
   }
 
@@ -664,18 +664,18 @@
 
   .t-nm {
     font-family: var(--font-mono);
-    font-size: var(--fs-caption);
+    font-size: var(--fs-meta);
     color: var(--text-2);
   }
 
   .t-chars {
-    font-size: var(--fs-caption);
+    font-size: var(--fs-meta);
     color: var(--text-4);
   }
 
   .t-cost {
     font-family: var(--font-mono);
-    font-size: var(--fs-caption);
+    font-size: var(--fs-meta);
     color: var(--text-4);
     flex: none;
     padding-top: var(--sp-1);
@@ -688,7 +688,7 @@
   }
 
   .tool.more {
-    font-size: var(--fs-caption);
+    font-size: var(--fs-meta);
     color: var(--text-4);
     padding-left: 0;
   }
@@ -699,13 +699,13 @@
     background: var(--accent-soft);
     border: 1px solid var(--accent-line);
     border-radius: var(--r-sm);
-    font-size: var(--fs-caption);
+    font-size: var(--fs-meta);
     color: var(--text-2);
     line-height: 1.6;
   }
 
   .off-note {
-    font-size: var(--fs-caption);
+    font-size: var(--fs-meta);
     color: var(--text-3);
     line-height: 1.7;
   }

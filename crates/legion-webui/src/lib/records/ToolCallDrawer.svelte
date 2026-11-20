@@ -172,7 +172,7 @@
     height: 20px;
     padding: 0 var(--sp-2);
     border-radius: 4px;
-    font-family: var(--mono);
+    font-family: var(--font-mono);
     font-size: var(--fs-label);
     font-weight: 600;
     background: var(--sunken);
@@ -180,7 +180,7 @@
     border: 1px solid var(--border);
   }
   .tw-time {
-    font-family: var(--mono);
+    font-family: var(--font-mono);
     font-size: 12.5px;
     font-weight: 600;
     color: var(--text-1);
@@ -227,7 +227,7 @@
     margin: 0;
     font-size: var(--fs-meta);
     color: var(--text-2);
-    font-family: var(--mono);
+    font-family: var(--font-mono);
     word-break: break-all;
   }
   .tw-meta dd[data-ok="1"] {
@@ -258,7 +258,7 @@
     background: var(--sunken);
     border: 1px solid var(--border-soft);
     border-radius: var(--r-sm);
-    font-family: var(--mono);
+    font-family: var(--font-mono);
     font-size: 12px;
     line-height: 1.65;
     color: var(--text-2);

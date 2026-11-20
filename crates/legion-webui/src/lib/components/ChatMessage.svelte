@@ -974,7 +974,7 @@
     flex: none;
     font-size: var(--fs-meta);
     line-height: 1.5;
-    font-family: var(--mono);
+    font-family: var(--font-mono);
     color: var(--text-3);
   }
   /* murmur 行：人话，独立一行（判据 ⑥），不加冒号 */
@@ -1049,9 +1049,9 @@
     gap: var(--sp-1);
     padding: var(--sp-1) var(--sp-3);
     border-top: 1px solid var(--danger-line);
-    background: var(--danger-soft);
+    background: var(--danger-bg);
     font-size: var(--fs-meta);
-    font-family: var(--mono);
+    font-family: var(--font-mono);
     color: var(--danger);
   }
   .failbar .murmur-cont {
