@@ -82,13 +82,14 @@
   import { IsMobile } from "$lib/hooks/is-mobile.svelte";
 
   // ---- 组件 ----
-  import * as Sidebar from "$lib/components/ui/sidebar/index.js";
-  import * as Collapsible from "$lib/components/ui/collapsible/index.js";
+  import * as Sidebar from "$lib/components/ui/sidebar/index.js";  import * as Collapsible from "$lib/components/ui/collapsible/index.js";
   import * as Avatar from "$lib/components/ui/avatar/index.js";
   import LiveAgentAvatar from "$lib/components/LiveAgentAvatar.svelte";
   import AgentName from "$lib/components/AgentName.svelte";
   import * as DropdownMenu from "$lib/components/ui/dropdown-menu/index.js";
   import ChatPane from "$lib/components/ChatPane.svelte";
+  import HotkeyHost from "$lib/hotkeys/HotkeyHost.svelte";
+  import { verifyHotkeyWiring } from "$lib/hotkeys/dispatcher";
   import SettingsPanel from "$lib/components/SettingsPanel.svelte";
   import { moduleFor } from "$lib/platform/registry";
   import {
@@ -261,6 +262,27 @@
   let unwireChanges: (() => void) | null = null;
 
   onMount(() => {
+    /*
+     * ⭐ **热键接线自检**（issue #741）
+     *
+     * 检查「带键位却没有执行体」的命令，有的话在控制台点名。
+     * 它治的就是本次这个 bug：`2288c0a`（App2 转正）把热键接线弄丢了，
+     * 而键位在设置里照旧显示 —— 用户按了没反应，**也没有任何报错**。
+     *
+     * ## ⚠️ 它不能替代 `wiring.test.ts`
+     *
+     * 本行也在壳里 —— **换壳时同样会丢**。真正的守门人是那个静态扫描测试
+     * （不需要任何东西跑起来，CI 就红）。本行只是「跑起来时多一道嘴」。
+     *
+     * ## 为什么在这里而不是 `HotkeyHost` 里
+     *
+     * `HotkeyHost` 只能看到它自己那两个。这里能看到全部（`chat.abort` 在 `main.ts`）。
+     *
+     * ⚠️ 必须同步调，不能丢进下面那个 async IIFE —— 那个第一行 `await wb.loadAgents()`
+     * 就可能提前 `return`（扫不到 agent），自检会默默不跑。
+     */
+    verifyHotkeyWiring();
+
     void (async () => {
       // ① 先拿到伙伴（真扫 profiles 目录），再设 agentId
       //
@@ -426,10 +448,23 @@
 </script>
 
 <!--
-  ⚠️ 不加 `bind:open` —— 用官方默认逻辑（cookie 持久化 + Cmd/Ctrl+B）。
-     将来要接回 legion 的 layout store 时，在这里 `bind:open={rail}` 就行。
+  ⚠️ 不加 `bind:open` —— 用官方默认逻辑（cookie 持久化）。
+
+  `Ctrl/Cmd+B` **不是** Provider 自带的（2026-11-20 起，issue #741）：
+  它改成走命令表（`panel.toggleSidebar`），执行体在 `<HotkeyHost>` 里。
+  原来 Provider 自己挂过 `<svelte:window onkeydown>` —— 那是两条路径听同一个键，已删。
 -->
 <Sidebar.Provider>
+  <!--
+    热键的**组件上下文命令执行体注册区**（#741）。
+
+    ⚠️ 必须是 Provider 的**子孙**：它内部调 `useSidebar()`（`getContext`）。
+    也必须是 App 的**子组件**：`shell` 是 App 的局部实例，`main.ts` 拿不到。
+
+    换壳时**这行要跟着搬**，否则 `Ctrl+,` 和 `Ctrl+B` 会静默失效 ——
+    `main.ts` 里的 `verifyHotkeyWiring()` 会在控制台点名。
+  -->
+  <HotkeyHost {shell} />
   <!-- ════════════ 左栏 ════════════ -->
   <Sidebar.Root collapsible="icon" variant="inset">
     <Sidebar.Header>
