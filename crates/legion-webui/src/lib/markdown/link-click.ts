@@ -40,7 +40,7 @@
  * 两份字面量 = 一份会漂，而漂了之后的表现是「按钮在、点了没反应」——
  * 属于最难查的那类。
  */
-import { ASK_CHOICE_MARK } from "./render-bubble";
+import { ASK_CHOICE_MARK, ASK_CHOICE_PREFIX } from "./render-bubble";
 
 /** 链接点击后该往哪儿去 */
 export type LinkTargetKind =
@@ -433,6 +433,22 @@ export function attachLinkClick(
  *
  * @returns `dispose()` —— 调用方在 destroy 里调（跟别的 attach* 一致）
  */
+/**
+ * 选项文案 ⇒ 真正发出去的那条消息。
+ *
+ * 单独抽成纯函数是为了**能被测**：`attachAskChoice` 要 DOM
+ * （这个项目的 vitest 环境是 node，没 jsdom），这层逻辑就不在测试里了。
+ *
+ * ⚠️ 空 / 全空白 ⇒ 空串。渲染侧已经挡过，但真出现也别发一条空消息。
+ *    注意**不 trim 正文**：原来就是原样发，加前缀不该顺手改掉别的行为。
+ *
+ * @returns 空串 = 别发
+ */
+export function askChoicePayload(text: string): string {
+  if (!text.trim()) return "";
+  return ASK_CHOICE_PREFIX + text;
+}
+
 export function attachAskChoice(
   root: HTMLElement,
   onChoice: (text: string) => void,
@@ -440,8 +456,10 @@ export function attachAskChoice(
   const pick = (btn: HTMLElement) => {
     const text = btn.getAttribute(ASK_CHOICE_MARK);
     // 空值不该出现（渲染侧已经挡了），但真出现了也别发一条空消息出去
-    if (!text || !text.trim()) return;
-    onChoice(text);
+    if (!text) return;
+    const payload = askChoicePayload(text);
+    if (!payload) return;
+    onChoice(payload);
   };
 
   const onClick = (e: Event) => {

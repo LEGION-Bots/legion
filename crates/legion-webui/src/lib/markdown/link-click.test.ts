@@ -16,11 +16,12 @@
 
 import { describe, expect, it } from "vitest";
 import {
+  askChoicePayload,
   assetSrcToLocalPath,
   classifyLinkHref,
   imagePreviewOf,
 } from "$lib/markdown/link-click";
-import { needsAssetScheme } from "$lib/markdown/render-bubble";
+import { ASK_CHOICE_PREFIX, needsAssetScheme } from "$lib/markdown/render-bubble";
 
 describe("classifyLinkHref", () => {
   // ───────────────────────── 页内锚点 ─────────────────────────
@@ -292,6 +293,58 @@ describe("classifyLinkHref", () => {
  * 这正是「判据要放在能区分两种做法的地方」那条：这里能区分的是**判断对不对**，
  * 不是**协议通不通**。
  */
+/**
+ * 选项点下去，**发出去的那条消息**长什么样。
+ *
+ * ══════════════════════════════════════════════════════════
+ * 为什么需要这个前缀（不是 UI 装饰）
+ * ══════════════════════════════════════════════════════════
+ * 选项文案是 agent 从**自己的视角**写的：“让我看 #72” / “你去吃饭”。
+ * 用户点了第一条，文案原样变成一条用户消息。agent 下一轮按用户口吻读，
+ * 就成了「让**我(用户)**看」⇒ “好的，你去看吧，我呆着”。
+ *
+ * 前缀是在告诉对面：**这不是你打的，是你给的选项被选中了**。
+ */
+describe("askChoicePayload（选项点下去发什么）", () => {
+  /**
+   * ⚠️ 前提行，别删。
+   *
+   * 前缀被改成空串的话，下面每一条 `"[选择] …"` 的期望值会**一起变成**
+   * 裸文案 —— 如果那时有人顺手把期望值也改了，测试全绿但功能没了。
+   */
+  it("前提：前缀真的不是空串", () => {
+    expect(ASK_CHOICE_PREFIX.trim().length).toBeGreaterThan(0);
+  });
+
+  it("⭐ 加前缀 —— 让对面知道这条消息是选项来的", () => {
+    expect(askChoicePayload("让我看 #72")).toBe("[选择] 让我看 #72");
+  });
+
+  it("两条不同选项发出去的东西必须不同（文案即数据，不是 index）", () => {
+    expect(askChoicePayload("让我看 #72")).not.toBe(askChoicePayload("你去吃饭"));
+  });
+
+  it("空 / 全空白 ⇒ 空串（别发一条只有前缀的空消息）", () => {
+    expect(askChoicePayload("")).toBe("");
+    expect(askChoicePayload("   ")).toBe("");
+    expect(askChoicePayload("\n\t ")).toBe("");
+  });
+
+  /**
+   * ⚠️ 不 trim 正文。
+   *
+   * 原来就是原样发（`onChoice(text)`），加前缀不该顺手改掉别的行为 ——
+   * 那种「顺手优化」是回滚时最难看出来的一种。
+   */
+  it("不 trim 正文，只加前缀", () => {
+    expect(askChoicePayload("  两边有空格  ")).toBe("[选择]   两边有空格  ");
+  });
+
+  it("markdown 特殊字符原样保留（不在这一层转义）", () => {
+    expect(askChoicePayload("[x](y) #7 `code`")).toBe("[选择] [x](y) #7 `code`");
+  });
+});
+
 describe("needsAssetScheme", () => {
   it("本地绝对路径要转", () => {
     expect(needsAssetScheme("/Users/x/a.png")).toBe(true);

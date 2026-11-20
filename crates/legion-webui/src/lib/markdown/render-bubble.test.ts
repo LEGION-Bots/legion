@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { renderBubbleMarkdown } from "./render-bubble";
+import { ASK_CHOICE_PREFIX, renderBubbleMarkdown } from "./render-bubble";
 
 /**
  * 代码块高亮 —— 这里守三件事，都是**坏过或差点坏**的：
@@ -8,6 +8,61 @@ import { renderBubbleMarkdown } from "./render-bubble";
  * ② 不认识的语言 / 裸块 **降级不崩**（内容一个字都不能少）
  * ③ 高亮失败**不能让代码块消失**（那是丢用户内容）
  */
+/**
+ * ⭐ 选项前缀在用户气泡里必须只是**文本**。
+ *
+ * ## 为什么值得测
+ *
+ * `[选择] 让我看 #72` 长得像 markdown 链接的开头。它现在是文本，靠的是
+ * CommonMark 一条规则：`]` 和 `(` 之间**有空白就不算链接**。
+ *
+ * 所以前缀末尾那个空格**不是排版好看，是安全阀**：
+ * 去掉它、又碰上以 `(` 开头的选项文案，就会凭空多一个可点链接。
+ *
+ * ⚠️ 这类变化在肉眼下完全正常 —— 多出来的 `[选择]` 变成蓝色字，
+ * 没人会立刻觉得「这是 bug」。所以钉成断言。
+ */
+describe("选项前缀在用户气泡里是文本，不是链接", () => {
+  /**
+   * ⚠️ 这里**必须用 `ASK_CHOICE_PREFIX` 拼**，不能手写 `"[选择] "`。
+   *
+   * 第一版就是手写的 —— 把常量改成空串后，这几条**全绿**：
+   * 它们测的是「那个字面量在 markdown 里是什么」，不是「我们实际发的是什么」。
+   * 测试和实现脱钩，就是一种假绿。
+   */
+  it("被选中的选项消息原样显示", () => {
+    const html = renderBubbleMarkdown(ASK_CHOICE_PREFIX + "让我看 #72");
+    expect(html).toContain(ASK_CHOICE_PREFIX.trim());
+    expect(html).not.toContain("<a ");
+  });
+
+  /**
+   * ⭐ 这条是上一条能成立的**直接理由**。
+   *
+   * CommonMark：`]` 和 `(` 之间**有空白就不算链接**。
+   * 所以前缀末尾那个空格不是排版，是安全阀 —— 去掉它，下文那个负向就会成真。
+   */
+  it("⭐ 前缀必须以空白结尾", () => {
+    expect(ASK_CHOICE_PREFIX).toMatch(/\s$/);
+  });
+
+  it("⭐ 文案以 ( 开头也不会拼成链接（靠前缀末尾那个空格）", () => {
+    const html = renderBubbleMarkdown(ASK_CHOICE_PREFIX + "(a|b) 二选一");
+    expect(html).toContain("(a|b)");
+    expect(html).not.toContain("<a ");
+  });
+
+  /**
+   * 反向验证：证明上面那条的「没有 <a>」**不是本来就不会有**。
+   *
+   * 去掉前缀末尾的空格 ⇒ 真的变成一个 `<a>`。
+   */
+  it("负向：去掉末尾空格，真的会拼出链接", () => {
+    const html = renderBubbleMarkdown(ASK_CHOICE_PREFIX.trimEnd() + "(/etc/passwd)");
+    expect(html).toContain("<a ");
+  });
+});
+
 describe("代码块语法高亮", () => {
   it("typescript 块会产出 hljs span（真高亮，不只是加 class）", () => {
     const html = renderBubbleMarkdown("```typescript\nconst a = 1;\n```");
