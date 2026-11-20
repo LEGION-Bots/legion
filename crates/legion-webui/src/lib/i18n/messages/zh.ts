@@ -958,7 +958,7 @@ export const zh = {
     figureSection: "图解展示",
     figureSectionHint: "回复里的 ```mermaid 图怎么显示",
     figureModeExpanded: "直接展开",
-    figureModeExpandedHint: "图直接显示 300px 高，点全屏可看大图",
+    figureModeExpandedHint: "图直接展开，最高 500px（超长图会被裁切，点全屏看全图）",
     figureModeCollapsed: "收起",
     figureModeCollapsedHint: "只显示一行标题，点一下才展开",
     figureExpandHint: "点击展开",

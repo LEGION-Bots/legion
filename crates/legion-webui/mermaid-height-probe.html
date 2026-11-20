@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>#693 骨架高度 probe —— 真实图高分布</title>
+<!--
+  ⚠️⚠️ **必须两个 link，缺一个整套卡片样式就不生效**
+
+  `bubble.css` **不在** `app.css` 的 import 链里 —— 它是
+  `MarkdownBody.svelte` / `MarkdownInput.svelte` 里 `import "$lib/markdown/bubble.css"`
+  引进去的。探针页没有那些组件，所以得自己引。
+
+  这个坑第一次就踩了，症状很有迷惑性：
+  · `.lg-figure-skeleton` 的 `position: absolute` 没生效 ⇒ 变成 static
+  · `.lg-figure-head` 没有 `display: flex` ⇒ 里面的 icon `<svg>` 回落到
+    默认 300×150，把 header 撑到 1337px
+  · `.lg-figure-body` 看着还是 500 —— 但那是 JS 内联的 `maxHeight` 钳的，
+    **CSS 的 `height: 500px` 根本没参与** ⇒ 「500」是真的，但它说明不了任何事
+
+  判据：**查证环境必须跟真环境同形。** 只引一半样式表，量出来的全是别的机器。
+  （同性质的正例：`code-probe.html` 就是两个都引。）
+-->
+<link rel="stylesheet" href="/src/app.css" />
+<link rel="stylesheet" href="/src/lib/markdown/bubble.css" />
+</head>
+<body>
+<div id="app"></div>
+<script type="module" src="/src/mermaid-height-probe.ts"></script>
+</body>
+</html>

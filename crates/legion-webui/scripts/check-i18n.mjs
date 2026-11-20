@@ -63,6 +63,11 @@ const EXEMPT_FILES = [
   // 为什么需要它：`use:hotkeyTip` 是 DOM action，项目**没有 jsdom**
   // ⇒ 单测跑不了；只能像 code-probe 那样在真浏览器里挂最小页面验。
   "hotkey-tip-probe.ts",
+  // mermaid 骨架高度查证页（2026-11-20，#693）—— 同性质：dev-only 挂载页。
+  // 为什么需要它：这个结论**只有在真浏览器里能量**（`getBoundingClientRect`），
+  // vitest 是 node 环境、没有布局引擎 ⇒ 「骨架多高、图出来后是否长高」永远测不到。
+  // 页面上的中文是「给开发者看的测量表」，不进产品包。
+  "mermaid-height-probe.ts",
   // 性能打点工具（2026-10-31）—— 同性质：阶段名只进 `console.table`，
   // **一个字符都不上屏**。中文标签是给开发者读日志用的。
   // ⚠️ 只豁免这一个文件；`App.svelte` 里的调用点**逐个注了 `i18n-exempt`**，

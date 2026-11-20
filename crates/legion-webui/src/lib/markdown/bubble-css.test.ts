@@ -8,6 +8,12 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 /**
+ * ⚠️ 从 TS 那边拿上限，**不抄一个 500 进来** ——
+ * 抄进来就变成「两处都写 500、谁都没错」，漂移时这条闸门反而测不出来。
+ */
+import { FIGURE_HEIGHT } from "./mermaid-figure";
+
+/**
  * ⚠️⚠️ **为什么读 CSS 要走 `node:fs`，而不是 `import ... from "./bubble.css?raw"`**
  *
  * 实测（2026-11-16，四种形式**全部返回空字符串**）：
@@ -220,5 +226,67 @@ describe("气泡图片尺寸规约（#578）", () => {
     expect(other["cursor"]).toBe("pointer");
     // 主规则里没有 cursor —— 两条确实是分开的规则
     expect(img["cursor"]).toBeUndefined();
+  });
+});
+
+/**
+ * ══════════════════════════════════════════════════════════════
+ * mermaid 骨架高度（#693 续，2026-11-20）
+ * ══════════════════════════════════════════════════════════════
+ *
+ * ## 这条闸门守的是什么
+ *
+ * 煊 2026-11-20 真机报的：
+ * 「每次切过来骨架高度比较小，加载出来的 mermaid 比较大，
+ *   那么 mermaid card 就会长高，然后我的滚动条也跟着被移动上去了。」
+ *
+ * ⇒ **骨架高度 < 图高 = 长高 = 把用户在读的内容推走。**
+ *
+ * 判据只有一条：**骨架高度必须等于图的高度上限。**
+ * 图的显示高被 `maxHeight = FIGURE_HEIGHT` 钳住，所以取同一个值
+ * 就能保证「骨架 → 图」这一步**只可能缩回，永不长高**。
+ *
+ * ⚠️ 这是**跨文件**的一致性问题（CSS 一个数、TS 一个数），
+ *    正是那种「改一处忘一处、然后在真机上才炸」的形状 ——
+ *    所以它值得一条闸门，而不是只写注释。
+ *
+ * ## 这个文件量不到什么（如实写）
+ *
+ * 项目 vitest 是 node 环境，没有布局引擎 ⇒ **量不到「滚动条到底动没动」**。
+ * 这里只证明「CSS 里写的数等于 TS 里的上限」，属于**必要条件**。
+ * 滚动行为本身要在真浏览器 / 真窗口里看（本次实测数据见 issue #693）。
+ */
+describe("mermaid 骨架高度（#693）", () => {
+  const sel = '.lg-figure-body[data-state="loading"]';
+  const skel = declsOf(cssText, sel);
+
+  it("前提：真的读到了 loading 态那条规则（否则下面全是假绿）", () => {
+    expect(Object.keys(skel).length).toBeGreaterThan(0);
+  });
+
+  it("⭐ 骨架高 == 图的高度上限 —— 这是「永不长高」的唯一取法", () => {
+    expect(skel["height"]).toBe(`${FIGURE_HEIGHT}px`);
+  });
+
+  /**
+   * 把上面那条换成「大于等于」就没牙了：`600px` 也能过，
+   * 但它会让每张矮图多缩 100px。判据要卡死具体值。
+   */
+  it("不是「够大就行」—— 必须是那个精确值", () => {
+    const px = Number.parseInt(skel["height"] ?? "", 10);
+    expect(Number.isNaN(px)).toBe(false);
+    expect(px).toBe(FIGURE_HEIGHT);
+    expect(px).not.toBeGreaterThan(FIGURE_HEIGHT);
+  });
+
+  it("⭐ 负向：塞回 300px，上面两条必须同时变红", () => {
+    const bad = `${sel} { height: 300px; }`;
+    const d = declsOf(bad, sel);
+    // 前提：负向样本真的被解析出来了（否则下面两条红得毫无意义）
+    expect(d["height"]).toBe("300px");
+    // ↓ 「骨架高 == 上限」那条会红
+    expect(d["height"]).not.toBe(`${FIGURE_HEIGHT}px`);
+    // ↓ 「必须是那个精确值」那条也会红
+    expect(Number.parseInt(d["height"], 10)).not.toBe(FIGURE_HEIGHT);
   });
 });

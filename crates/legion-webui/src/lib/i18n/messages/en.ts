@@ -650,7 +650,7 @@ export const en: Messages = {
     figureSection: "Diagrams",
     figureSectionHint: "How ```mermaid diagrams in replies are shown",
     figureModeExpanded: "Expanded",
-    figureModeExpandedHint: "Shown at 300px tall; open full screen for a bigger view",
+    figureModeExpandedHint: "Shown up to 500px tall (long diagrams get clipped; open full screen for all of it)",
     figureModeCollapsed: "Collapsed",
     figureModeCollapsedHint: "Only a title row — click to expand",
     figureExpandHint: "Click to expand",
