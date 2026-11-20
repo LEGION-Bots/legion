@@ -136,6 +136,15 @@ export const zh = {
      *    而用户只是「先放一放」。跟 `reasonAborted`（「你打断了它」）保持一致的中性口吻。
      */
     stop: "停止生成",
+    /**
+     * 中断闸 armed 之后（第一下已点、正在等确认）的提示（issue #739）。
+     *
+     * ⚠️ `title` / `aria-label` 用它，**按钮文本不变** ——
+     * 文本一变宽度就变，浮条的让位高度是算好的，撜一下会抖。
+     *
+     * 文案要同时说清两件事：① 还没停 ② 还要再点一下。
+     */
+    stopConfirmTitle: "再点一次才会中断",
     noSelection: "未选择伙伴",
     me: "我",
     toolRunning: "运行中…",
@@ -822,7 +831,7 @@ export const zh = {
         navigation: "导航",
       },
       cmd: {
-        chatAbort: "停止生成",
+        chatAbort: "停止生成（连按两次）",
         settingsOpen: "打开设置",
         toggleSidebar: "收起 / 展开侧栏",
         focusInput: "聚焦输入框",

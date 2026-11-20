@@ -17,6 +17,7 @@ import { installLogger } from "$lib/logger";
 import { getHotkeyStore, initHotkeys } from "$lib/hotkeys/index.svelte";
 import { installHotkeyDispatcher } from "$lib/hotkeys/dispatcher";
 import { getBus } from "$lib/events/bus.svelte";
+import { triggerAbortGate } from "$lib/chat/abort-gate.svelte";
 
 // ⭐ **日志最早装** —— 装晚了，启动阶段的错误就漏了。
 //
@@ -217,6 +218,24 @@ function wireHotkeys(): void {
    */
   unwireHotkeys.push(
     store.registerHandler("chat.abort", () => {
+      /*
+       * ⚠️ **必须过闸**（issue #739）—— 不能直接 `bus.emit`。
+       *
+       * 闸是模块级单例，跟 `ChatPane` 的停止按钮**同一份 state**
+       * ⇒ 鼠标点一下 + 键盘按一下 = 两次「第一下」，永不 fire。
+       * 反过来：鼠标 arm 之后用键盘确认也是成立。
+       *
+       * `triggerAbortGate()` 返回 `armed`（第一下，别中断）/ `fired`（确认了）
+       * / `ignored`（没东西可停）。只有 `fired` 才真的发。
+       *
+       * ## ⚠️ `ignored` 时按键已经被 `preventDefault` 了
+       *
+       * dispatcher 在调本 handler **之前**就已经 `preventDefault()`。
+       * 对 `Ctrl+.` 来说无害 —— WebView 里它没有默认行为。
+       * 要是将来给一个带浏览器默认行为的键配上中断，得把闸拿到
+       * dispatcher 那层去问（那是另一件事，现在不做）。
+       */
+      if (triggerAbortGate() !== "fired") return;
       getBus().emit({ type: "chat/stop" });
     }),
   );

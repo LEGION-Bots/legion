@@ -82,6 +82,8 @@ export const en: Messages = {
     attach: "Attach",
     send: "Send",
     stop: "Stop generating",
+    /* 中断闸 armed 之后的提示（issue #739）—— 按钮文本不变，只改 title / aria-label */
+    stopConfirmTitle: "Click again to confirm",
     noSelection: "No partner selected",
     me: "Me",
     toolRunning: "Running…",
@@ -543,7 +545,7 @@ export const en: Messages = {
         navigation: "Navigation",
       },
       cmd: {
-        chatAbort: "Stop generating",
+        chatAbort: "Stop generating (press twice)",
         settingsOpen: "Open settings",
         toggleSidebar: "Toggle sidebar",
         focusInput: "Focus input",
