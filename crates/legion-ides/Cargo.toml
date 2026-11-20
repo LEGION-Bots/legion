@@ -37,9 +37,30 @@ tokio = { version = "1", features = [
 # ⚠️ URL 用 http：本机 443 不通、80 通（2026-10-23 实测）。
 #    详见 ides-core/docs/downstream-integration.md「非 Windows / 匿名 http 场景」。
 #
-# 当前 rev = e1072d4f（2026-11-09），按时间顺序：
+# 当前 rev = 2082080（2026-11-20），按时间顺序：
 #
-#   ✅ 455c15d4 → e1072d4f（2026-11-09）—— **本次**
+#   ✅ 844a1c2 → 2082080（2026-11-20）—— **本次**
+#     · aa00ddd  ⭐ **提炼器 prompt 的 entities 段加筛选判据**（ides-core#76）
+#                 `REM_SYSTEM_PROMPT` +29 行、**零删除**，纯措辞。
+#                 加的是一句判据：「这个实体名，别人以后会在搜索框里打出来吗？」
+#                 ✅ 该抽：人名/项目/工具 + **有信息量的普通名词** + 技术概念状态名词
+#                 ⛔ 不该抽：纯数字 / issue 号 / commit 哈希 / 版本号 / 单个虚词
+#                 ⚠️ 路径、分支名、仓库全名**不算**垃圾（实测有搜索价值）
+#                 ⚠️ 含泛型/生命周期的类型写法必须逐字复制（`State<'_, AgentState>`），
+#                    抽不准宁可不抽 —— 改一个字这条索引就搜不到了
+#     · 7513091  docs(AGENTS)：接活第一动作改成两下（**纯文档，无 API 变化**）
+#     ⇒ legion 侧：**零代码改动**，只换 rev。
+#       ⚠️ 但**存量 REM 不会自愈** —— 库里已有的 entity 是旧 prompt 抽的，
+#          要等那些记忆被重新提炼才会变干净。升 rev 当天看不到任何变化。
+#       ⚠️ shi 的实测是 30 条样本、单次运行、只测 t1 一个库；
+#          「真垃圾 8.0% → 0%」是那个样本上的数，不是全局承诺。
+#
+#     ⚠️ 订正：上一版这句「当前 rev」停在 e1072d4f（2026-11-09），
+#        `c59cb46` 升到 844a1c2 时**没跟着改** —— 注释比代码落后两代。
+#        同 2026-10-26 / 2026-11-08 两次补记是同一个毛病：
+#        「当前 rev」靠人记得更新不靠得，升级时改完依赖行就顺手把这行换掉。
+#
+#   ✅ 455c15d4 → e1072d4f（2026-11-09）
 #     · b93c316c  ⭐ **导出 `SearchRequest`**（ides-core#46 / PR #47）
 #                 `pub use ides_gnm::search::{..., SearchRequest, ...}`
 #                 ⚠️ 上一版 `search_in` 加对了但**下游写不出参数类型** ⇒ 调不了。
@@ -272,11 +293,11 @@ tokio = { version = "1", features = [
 #     cargo check --workspace    → exit 0 / 0 warning
 #     cargo test --workspace     → exit 0，全绿（同 scripts/gate.sh）
 #     legion-ides 明细           → assembly 5 / host 4 / host_contract 12 / shutdown 2
-ides-core = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "844a1c21d55cddcdf9cdc59ec8a91bc65cb05b35" }
+ides-core = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "208208063804ba7f1f3f90018299a0a34f5386c6" }
 
 # ⚠️ 引它就必须在 **workspace 根** 有 [patch.crates-io] async-openai，否则编译失败。
 # ⚠️ rev 必须与 ides-core 完全相同 —— 否则 cargo 会拉两份，类型对不上。
-ides-llm-chat = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "844a1c21d55cddcdf9cdc59ec8a91bc65cb05b35" }
+ides-llm-chat = { git = "http://tachikoma-homebase.tailb3b369.ts.net/tachikoma-big-family/ides-core.git", rev = "208208063804ba7f1f3f90018299a0a34f5386c6" }
 
 # 只用工具执行体里解析 args（`legion_theme` 的 `{"mode":"dark"}`）。
 serde_json = "1"
