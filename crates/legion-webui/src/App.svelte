@@ -803,7 +803,7 @@
                       |---|---|
                       | 未选中 | `var(--border)`，2px（贴着） |
                       | hover | `var(--ring)`（比 border 亮一档） |
-                      | **选中** | `var(--accent)`，并**往外扩 1px** |
+                      | **选中** | `var(--primary)`，并**往外扩 1px** |
 
                       ## ⚠️ 两种颜色都是 token，一个都没写死
 
@@ -818,7 +818,7 @@
                       ⚠️ 也别用 Tailwind 的 `ring-accent` 简写：那个映射到 shadcn 的
                          `--color-accent`，而它被刻意指向 `--hover`（灰）——
                          见 `tailwind.css` 里那段「`--accent` 在两个体系里语义相反」。
-                         ⇒ 必须显式写 `var(--accent)`。
+                         ⇒ 必须显式写 `var(--primary)`。
 
                       ## ⚠️⚠️ 必须是 `ring-inset`（圆环**向内**画）
 
@@ -850,7 +850,7 @@
                              after:rounded-full after:ring-2 after:ring-inset
                              after:ring-[var(--border)]
                              group-hover/menu-button:after:ring-[var(--ring)]
-                             in-data-[active]:after:ring-[var(--accent)]"
+                             in-data-[active]:after:ring-[var(--primary)]"
                     >
                       <!--
                         ⭐ **会动的头像**（2026-11-12，煊：
@@ -1065,7 +1065,7 @@
                       pinnedAgents.toggle(a.id);
                     }}
                     class={pinnedAgents.isPinned(a.id)
-                      ? "text-[var(--accent)]! hover:text-[var(--accent)]! hover:bg-[var(--accent-soft)]"
+                      ? "text-[var(--primary)]! hover:text-[var(--primary)]! hover:bg-[var(--brand-soft)]"
                       : "text-[var(--text-3)]! hover:text-[var(--text-1)]!"}
                     title={pinnedAgents.isPinned(a.id) ? t().partners.unpin : t().partners.pin}
                     aria-label={pinnedAgents.isPinned(a.id) ? t().partners.unpin : t().partners.pin}

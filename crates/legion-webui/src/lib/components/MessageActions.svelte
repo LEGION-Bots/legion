@@ -145,13 +145,13 @@
   }
 
   .ico-btn:hover {
-    background: var(--hover);
+    background: var(--accent);
     color: var(--text-1);
   }
 
   /* 键盘用户必须能看见焦点 —— 否则纯 Tab 操作时按钮永远是灰的 */
   .ico-btn:focus-visible {
-    outline: 2px solid var(--accent-line);
+    outline: 2px solid var(--brand-line);
     outline-offset: 1px;
     color: var(--text-1);
   }
@@ -165,12 +165,12 @@
 
   /* ⭐「继续」恒 accent —— 三档对比度策略下都不变灰 */
   .ico-btn[data-role="continue"] {
-    color: var(--accent);
+    color: var(--primary);
   }
 
   .ico-btn[data-role="continue"]:hover {
-    background: var(--accent-soft);
-    color: var(--accent);
+    background: var(--brand-soft);
+    color: var(--primary);
   }
 
   /* 点过之后变 ok 色（纯图标，不换文字） */

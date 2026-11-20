@@ -490,7 +490,7 @@
   {#if isUser}
     <span
       class="av grid size-[var(--sz-avatar-sm)] flex-[0_0_var(--sz-avatar-sm)] place-items-center
-             rounded-full select-none bg-[var(--accent-hi)] text-[color:var(--accent)]
+             rounded-full select-none bg-[var(--brand-hi)] text-[color:var(--primary)]
              text-[length:var(--fs-meta)]"
       aria-hidden="true">{t().chat.me}</span>
   {:else}
@@ -868,7 +868,7 @@
     user-select: none;
   }
   .trace-head:hover {
-    background: var(--hover);
+    background: var(--accent);
   }
 
   .trace-arrow {
@@ -1048,7 +1048,7 @@
     color: var(--ok);
   }
   .ev .ico[data-state="running"] {
-    color: var(--accent);
+    color: var(--primary);
   }
   .ev .ico[data-state="error"] {
     color: var(--danger);
@@ -1123,9 +1123,9 @@
 
   /* ⚠️ MaxIterations 必须显眼 —— 否则用户以为它还在想，其实已经放弃了 */
   .reason[data-reason="max_iterations"] {
-    color: var(--accent-text);
-    background: var(--accent-soft);
-    border: 1px solid var(--accent-line);
+    color: var(--brand-text);
+    background: var(--brand-soft);
+    border: 1px solid var(--brand-line);
     border-radius: var(--r-sm);
     padding: var(--sp-1) var(--sp-2);
   }

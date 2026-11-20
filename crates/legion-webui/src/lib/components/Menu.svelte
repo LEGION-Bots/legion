@@ -222,7 +222,7 @@
   }
   .menu-item:hover,
   .menu-item:focus-visible {
-    background: var(--hover);
+    background: var(--accent);
     color: var(--text-1);
     outline: none;
   }

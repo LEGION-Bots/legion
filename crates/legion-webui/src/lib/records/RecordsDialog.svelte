@@ -650,7 +650,7 @@
     place-items: center;
   }
   .rd-icon:hover {
-    background: var(--hover);
+    background: var(--accent);
     color: var(--text-1);
   }
   .rd-icon svg {
@@ -688,7 +688,7 @@
   }
   .rd-tab.on {
     color: var(--text-1);
-    border-bottom-color: var(--accent);
+    border-bottom-color: var(--primary);
     font-weight: 600;
   }
   .rd-count {
@@ -698,7 +698,7 @@
     font-weight: 600;
   }
   .rd-tab.on .rd-count {
-    color: var(--accent);
+    color: var(--primary);
   }
 
   .rd-filters {
@@ -758,7 +758,7 @@
     place-items: center;
   }
   .rd-calbtn:hover {
-    background: var(--hover);
+    background: var(--accent);
     color: var(--text-2);
   }
   .rd-calbtn svg {
@@ -772,9 +772,9 @@
     gap: var(--sp-1);
     height: 22px;
     padding: 0 var(--sp-1) 0 var(--sp-2);
-    background: var(--accent-soft);
-    color: var(--accent);
-    border: 1px solid var(--accent-line);
+    background: var(--brand-soft);
+    color: var(--primary);
+    border: 1px solid var(--brand-line);
     border-radius: 5px;
     font-size: var(--fs-meta);
     font-weight: 500;
@@ -830,7 +830,7 @@
     cursor: pointer;
   }
   .rd-seg:hover {
-    background: var(--hover);
+    background: var(--accent);
   }
   .rd-seg .rd-n {
     font-family: var(--font-mono);
@@ -839,12 +839,12 @@
     font-weight: 600;
   }
   .rd-seg.on {
-    background: var(--accent-soft);
-    border-color: var(--accent-line);
-    color: var(--accent);
+    background: var(--brand-soft);
+    border-color: var(--brand-line);
+    color: var(--primary);
   }
   .rd-seg.on .rd-n {
-    color: var(--accent);
+    color: var(--primary);
   }
   .rd-seg.ok.on {
     background: var(--ok-bg);
@@ -921,10 +921,10 @@
     cursor: pointer;
   }
   .rd-mrow:hover {
-    background: var(--hover);
+    background: var(--accent);
   }
   .rd-mrow:focus-visible {
-    outline: 2px solid var(--accent-line);
+    outline: 2px solid var(--brand-line);
     outline-offset: -2px;
   }
   .rd-mrow .rd-time {
@@ -989,10 +989,10 @@
     cursor: pointer;
   }
   .rd-trow:hover {
-    background: var(--hover);
+    background: var(--accent);
   }
   .rd-trow:focus-visible {
-    outline: 2px solid var(--accent-line);
+    outline: 2px solid var(--brand-line);
     outline-offset: -2px;
   }
   .rd-trow .rd-time {
@@ -1043,7 +1043,7 @@
     text-align: right;
   }
   .rd-dur.slow {
-    color: var(--accent);
+    color: var(--primary);
   }
   .rd-args {
     font-family: var(--font-mono);
@@ -1083,7 +1083,7 @@
     cursor: pointer;
   }
   .rd-more:hover {
-    background: var(--hover);
+    background: var(--accent);
     color: var(--text-1);
   }
 

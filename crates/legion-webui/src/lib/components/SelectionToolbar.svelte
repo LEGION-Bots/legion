@@ -124,7 +124,7 @@
   }
 
   .sel-btn:hover {
-    background: var(--accent, rgb(0 0 0 / 0.06));
+    background: var(--accent);
   }
 
   /* 复制失败 —— 用警示色说清楚，不靠一句「失败」含糊过去 */

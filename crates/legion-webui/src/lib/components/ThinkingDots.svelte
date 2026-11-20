@@ -157,7 +157,7 @@
     width: var(--dot);
     height: var(--dot);
     border-radius: 50%;
-    background: var(--accent);
+    background: var(--primary);
     /*
      * ⚠️ 起始 `opacity` 不能是 0 ——
      * `animation-fill-mode: both` 之前的那一帧会闪一下全灭。

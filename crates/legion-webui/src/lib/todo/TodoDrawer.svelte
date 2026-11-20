@@ -829,12 +829,12 @@
 
   /* hover 给一点点底 —— 让"这里能点"是可发现的，但不打扰 */
   .d-title:hover {
-    background: var(--hover);
-    box-shadow: 0 0 0 3px var(--hover);
+    background: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent);
   }
 
   .d-title:focus-visible {
-    outline: 2px solid var(--accent);
+    outline: 2px solid var(--primary);
     outline-offset: 1px;
   }
 
@@ -845,7 +845,7 @@
     padding: 2px 6px;
     margin: -2px -6px;
     border-radius: 5px;
-    border: 1px solid var(--accent);
+    border: 1px solid var(--primary);
     background: var(--sunken);
     color: var(--text-1);
     font: inherit;
@@ -880,7 +880,7 @@
   }
 
   .x:hover {
-    background: var(--hover);
+    background: var(--accent);
     color: var(--text-1);
   }
 
@@ -905,7 +905,7 @@
   }
 
   .d-field:hover {
-    background: var(--hover);
+    background: var(--accent);
   }
 
   .d-field .k {
@@ -1007,7 +1007,7 @@
 
   /* 键盘用户：焦点在哪个控件上要看得见（编辑态里可能有输入框 / 一排按钮） */
   .d-field.editing:focus-within {
-    box-shadow: inset 0 0 0 1px var(--accent);
+    box-shadow: inset 0 0 0 1px var(--primary);
   }
 
   .e-date,
@@ -1026,7 +1026,7 @@
 
   .e-date:focus,
   .e-tag:focus {
-    border-color: var(--accent);
+    border-color: var(--primary);
   }
 
   /* ⚠️ 日期选择器的原生指示器在深色主题下会变成黑块 —— 加 color-scheme 兜住 */
@@ -1049,7 +1049,7 @@
   }
 
   .e-clear:hover {
-    background: var(--hover);
+    background: var(--accent);
     color: var(--danger);
   }
 
@@ -1077,13 +1077,13 @@
   }
 
   .e-opt:hover {
-    background: var(--hover);
+    background: var(--accent);
   }
 
   /* 当前选中的那个 —— 只加粗 + 变色，不加背景（背景留给 hover 和 editing 态） */
   .e-opt.on {
-    border-color: var(--accent-line);
-    color: var(--accent);
+    border-color: var(--brand-line);
+    color: var(--primary);
     font-weight: var(--fw-medium);
   }
 

@@ -1316,14 +1316,14 @@
   }
 
   .ch-btn:hover {
-    background: var(--hover);
+    background: var(--accent);
     color: var(--text-1);
   }
 
   /* 按钮「开着」时的强调态（`…` 菜单弹出时用它） */
   .ch-btn.on {
-    color: var(--accent);
-    background: var(--accent-soft);
+    color: var(--primary);
+    background: var(--brand-soft);
   }
 
   /* 消息区 wrapper —— 只提供定位上下文，不改布局 */

@@ -515,7 +515,7 @@
     gap: var(--sp-2);
   }
   .probe-head b {
-    color: var(--accent);
+    color: var(--primary);
   }
   /* ⚠️ 必须 `overflow: auto` + 固定高度 —— 否则没有滚动容器，ChatView 退化成全量渲染 */
   .msgs {

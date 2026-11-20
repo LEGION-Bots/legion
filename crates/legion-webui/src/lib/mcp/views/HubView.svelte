@@ -245,13 +245,13 @@
   }
 
   .src.on {
-    background: var(--accent-soft);
-    border-color: var(--accent-line);
-    color: var(--accent);
+    background: var(--brand-soft);
+    border-color: var(--brand-line);
+    color: var(--primary);
   }
 
   .src.on i {
-    color: var(--accent);
+    color: var(--primary);
     opacity: 0.75;
   }
 

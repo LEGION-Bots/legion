@@ -1188,7 +1188,7 @@
               aria-label={t().settings.growthBar}
             >
               <div
-                class="bg-[var(--accent)] h-full rounded-full transition-[width] duration-500"
+                class="bg-[var(--primary)] h-full rounded-full transition-[width] duration-500"
                 style="width: {Math.round(g.progress * 100)}%"
               ></div>
             </div>

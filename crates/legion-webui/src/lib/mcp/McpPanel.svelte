@@ -241,7 +241,7 @@
   }
 
   .btn.ghost:hover {
-    background: var(--hover);
+    background: var(--accent);
     color: var(--text-1);
   }
 

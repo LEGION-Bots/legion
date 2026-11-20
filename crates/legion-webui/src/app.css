@@ -49,7 +49,11 @@
   --app-bg: light-dark(#f4f4f7, #0f0f13); /* 应用窗口 */
   --pane: light-dark(#f9f9fb, #14141a); /* 面板 */
   --pane-2: light-dark(#ffffff, #1c1c23); /* 面板内浮起 */
-  --hover: light-dark(#eef0f4, #23232b); /* 悬停底 */
+  /* ⭐ shadcn 的 `accent` 槽位 = **悬停 / 选中浅灰底**（2026-11-20 改名，原 `--hover`）
+     ⚠️ 这个词以前叫 `--hover`，因为 `--accent` 被品牌色占着；品牌色搬去 `--primary`
+     之后归位。shadcn 组件的 `bg-accent` / `focus:bg-accent` 拿的就是它，
+     不再需要 `--color-accent: var(--hover)` 那道旁路。 */
+  --accent: light-dark(#eef0f4, #23232b); /* 悬停底 */
 
   /* ════════ 描边（四档强度）════════ */
   --border-soft: light-dark(#ededf0, #202027); /* 最弱 */
@@ -64,21 +68,37 @@
   --text-4: light-dark(#8a8a94, #6b6b75); /* 很弱 */
   --text-5: light-dark(#a8a8b2, #4d4d57); /* 最弱 / 占位 / 空态 */
 
-  /* ════════ 强调色（暖橙，全站唯一）════════
-     ⚠️ 浅色下必须压深：原色 #f5a524 在白底只有 1.97:1，读不出来。 */
-  --accent: light-dark(#9c6400, #f5a524); /* 文字 / 图标 / 描边 */
-  --accent-soft: light-dark(rgba(156, 100, 0, 0.12), rgba(245, 165, 36, 0.14)); /* 填充底 */
-  --accent-hi: light-dark(rgba(156, 100, 0, 0.2), rgba(245, 165, 36, 0.18)); /* 悬停底 */
-  --accent-line: light-dark(rgba(156, 100, 0, 0.45), rgba(245, 165, 36, 0.45)); /* 描边 */
-  --accent-text: light-dark(#8a5a00, #f1dcb9); /* 强调块上的文字 */
+  /* ════════ 品牌色（暖橙，全站唯一）—— 占用 shadcn 的 `primary` 槽 ════════
 
-  /* ⭐ **强调色实底上的前景**（主按钮的 label）—— 2026-10-18 加。
-     ⚠️ 跟 `--accent-text` **不是一回事**：那个是"淡底上的强调色文字"，
-     这个是"强调色实底上的文字"。两套主题下**方向相反**：
-       浅色：accent 是深棕 → 文字得白
-       深色：accent 是亮黄 → 文字得深
-     合成一个 token 就写不出来了。 */
-  --on-accent: light-dark(#ffffff, #1a1207);
+     ⭐ 2026-11-20 从 `--accent` 搬到 `--primary`。理由是**词表要对得上规范**：
+       · shadcn 官方 theming：`primary` = High-emphasis actions and brand surfaces
+         `accent` = Interactive hover, focus, and active surfaces
+       · 我们原来把品牌色放在 `accent` 上（shadcn 的悬停槽），于是 11-11 只能
+         把 `--color-accent` 绕到 `--hover` 上打补丁 —— 能用，但主题编辑器、
+         `shadcn add` 新组件、preset 全都接不上：改 `--accent` 改的是错的槽。
+     ⚠️ 浅色下必须压深：原色 #f5a524 在白底只有 1.97:1，读不出来。 */
+  --primary: light-dark(#9c6400, #f5a524); /* 文字 / 图标 / 描边 / 主按钮实底 */
+  --primary-foreground: light-dark(#ffffff, #1a1207); /* 实底上的字 */
+
+  /* ⭐ **主按钮的 hover** —— 2026-11-20 加。
+     ⚠️ 原来用 `hover:bg-primary/80`（80% 主色叠在背景上）。对**中性**按钮没问题，
+     但主色变成琥珀之后，浅色下等于「琥珀叠白底」⇒ 越 hover 越浅，
+     白字对比度从 4.96:1 掉到 3.42:1（不达 AA）。
+     ⇒ 改成**固定叠黑**：两套主题都是「变深」，不再受背景色影响。
+
+     ⚠️ **为什么是 20%**（实测扫过 12 / 16 / 18 / 20 / 24 / 28）：
+       叠黑 12%（第一版取的值）浅色下 oklch L 只降 0.066，
+       而迁移前 neutral 的 hover 降 0.115 ⇒ 截图上「正常」和「hover」几乎分不出。
+       20% 时浅色降 0.110 / 深色降 0.157，跟迁移前的状态差**持平**，
+       且两套主题的文字对比度都还在 AA 之上（浅 6.5+ / 深 5.6+）。 */
+  --primary-hover: color-mix(in oklch, var(--primary), black 20%);
+
+  /* ⚠️ 跟 `--primary-foreground` **不是一回事**：那个是"实底上的字"，
+     这个是"淡底上的品牌色文字"。两套主题下方向相反（见上），别合并。 */
+  --brand-text: light-dark(#8a5a00, #f1dcb9); /* 强调块上的文字 */
+  --brand-soft: light-dark(rgba(156, 100, 0, 0.12), rgba(245, 165, 36, 0.14)); /* 填充底 */
+  --brand-hi: light-dark(rgba(156, 100, 0, 0.2), rgba(245, 165, 36, 0.18)); /* 悬停底 */
+  --brand-line: light-dark(rgba(156, 100, 0, 0.45), rgba(245, 165, 36, 0.45)); /* 描边 */
 
   /* ⭐ **分组色**（列表树/内容头的小圆点）—— 2026-10-18 加（v10 设计稿要）。
      用途：同一个分组的列表在树上和内容头用同一个颜色，一眼能对上。

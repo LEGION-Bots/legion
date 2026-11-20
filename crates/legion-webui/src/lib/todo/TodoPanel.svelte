@@ -1648,12 +1648,12 @@
   }
 
   .tfoot-btn:hover {
-    background: var(--hover);
+    background: var(--accent);
     color: var(--text-1);
   }
 
   .tfoot-btn.on {
-    background: var(--accent-soft);
+    background: var(--brand-soft);
     color: var(--text-1);
   }
 
@@ -1701,7 +1701,7 @@
   }
 
   .tnew-input:focus {
-    border-color: var(--accent-line);
+    border-color: var(--brand-line);
   }
 
   .tnew-input::placeholder {
@@ -1722,9 +1722,9 @@
   }
 
   .tnew-ok {
-    background: var(--accent-soft);
-    border-color: var(--accent-line);
-    color: var(--accent);
+    background: var(--brand-soft);
+    border-color: var(--brand-line);
+    color: var(--primary);
   }
 
   /* ⚠️ 禁用的按钮不能太淡 —— 它主要作用是被看见（skill 里记过 opacity .4 的问题） */
@@ -1781,7 +1781,7 @@
   }
 
   .tsec-add:hover {
-    background: var(--hover);
+    background: var(--accent);
     color: var(--text-1);
   }
 
@@ -1864,13 +1864,13 @@
 
   .titem:hover,
   .tgrp:hover {
-    background: var(--hover);
+    background: var(--accent);
   }
 
   .titem.on {
-    background: var(--accent-soft);
-    border-color: var(--accent-line);
-    color: var(--accent);
+    background: var(--brand-soft);
+    border-color: var(--brand-line);
+    color: var(--primary);
     font-weight: var(--fw-medium);
   }
 
@@ -1896,8 +1896,8 @@
 
   /** 拖到这块上 ⇒ 整块高亮，告诉用户"松手就进这里" */
   .grow.drop-on {
-    background: var(--accent-soft);
-    outline: 1px dashed var(--accent-line);
+    background: var(--brand-soft);
+    outline: 1px dashed var(--brand-line);
     outline-offset: -1px;
   }
 
@@ -1962,8 +1962,8 @@
   }
 
   .ungrouped-zone.drop-on {
-    background: var(--accent-soft);
-    outline: 1px dashed var(--accent-line);
+    background: var(--brand-soft);
+    outline: 1px dashed var(--brand-line);
     outline-offset: -1px;
   }
 
@@ -1997,7 +1997,7 @@
     gap: 8px;
     padding: 6px 8px;
     border-radius: var(--r-sm);
-    border: 1px solid var(--accent-line);
+    border: 1px solid var(--brand-line);
     background: var(--sunken);
   }
 
@@ -2047,7 +2047,7 @@
     max-width: 320px;
     padding: 2px 6px;
     margin: -2px -6px;
-    border: 1px solid var(--accent);
+    border: 1px solid var(--primary);
     border-radius: 5px;
     background: var(--sunken);
     color: var(--text-1);
@@ -2083,7 +2083,7 @@
   }
 
   .titem.on .n {
-    color: var(--accent);
+    color: var(--primary);
   }
 
   /* ═══════ 内容区 ═══════ */
@@ -2163,12 +2163,12 @@
 
   /* hover 给一点点底 —— 让"这里能点"是可发现的，但不打扰 */
   button.ct:hover {
-    background: var(--hover);
-    box-shadow: 0 0 0 3px var(--hover);
+    background: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent);
   }
 
   button.ct:focus-visible {
-    outline: 2px solid var(--accent);
+    outline: 2px solid var(--primary);
     outline-offset: 1px;
   }
 
@@ -2299,12 +2299,12 @@
   }
 
   .row:focus-visible {
-    outline: 2px solid var(--accent);
+    outline: 2px solid var(--primary);
     outline-offset: -2px;
   }
 
   .row:hover {
-    background: var(--hover);
+    background: var(--accent);
     border-color: var(--border);
   }
 
@@ -2352,8 +2352,8 @@
     inset: -2px;
     border-radius: 50%;
     border: 2px solid var(--border);
-    border-top-color: var(--accent);
-    border-right-color: var(--accent);
+    border-top-color: var(--primary);
+    border-right-color: var(--primary);
     animation: ck-spin 2.4s linear infinite;
   }
 
@@ -2414,12 +2414,12 @@
    *    而且失效时**不报错**，只有肉眼才看得出来 —— 这类静默失效最难查。
    */
   .ck:not(.done):not(.doing):not(.cancelled):hover {
-    border-color: var(--accent);
-    background: var(--accent-soft);
+    border-color: var(--primary);
+    background: var(--brand-soft);
   }
 
   .ck.done:hover {
-    box-shadow: 0 0 0 2px var(--accent-hi);
+    box-shadow: 0 0 0 2px var(--brand-hi);
   }
 
   .ck.doing:hover {
@@ -2428,7 +2428,7 @@
   }
 
   .ck.cancelled:hover {
-    border-color: var(--accent);
+    border-color: var(--primary);
   }
 
   .rx {
@@ -2636,12 +2636,12 @@
 
   .row-star.on {
     opacity: 1;
-    color: var(--accent);
+    color: var(--primary);
   }
 
   .row-star:hover {
-    background: var(--hover);
-    color: var(--accent);
+    background: var(--accent);
+    color: var(--primary);
   }
 
   /**
@@ -2671,13 +2671,13 @@
 
   .card-star.on {
     opacity: 1;
-    color: var(--accent);
+    color: var(--primary);
   }
 
   .card-star:hover {
     opacity: 1;
-    background: var(--hover);
-    color: var(--accent);
+    background: var(--accent);
+    color: var(--primary);
   }
 
   /* ⚠️ .asg / .by / .doing-tag 已在 v12 删掉（被 #/@ 标记取代）。
@@ -2736,7 +2736,7 @@
   }
 
   .dot[data-status="doing"] {
-    background: var(--accent);
+    background: var(--primary);
   }
 
   .dot[data-status="done"] {
@@ -2826,9 +2826,9 @@
   .empty .hint code {
     font-family: var(--font-mono);
     font-size: var(--fs-meta);
-    color: var(--accent);
-    background: var(--accent-soft);
-    border: 1px solid var(--accent-line);
+    color: var(--primary);
+    background: var(--brand-soft);
+    border: 1px solid var(--brand-line);
     border-radius: 4px;
     padding: 1px 5px;
   }
@@ -2915,7 +2915,7 @@
   }
 
   .ctx-item:hover {
-    background: var(--hover);
+    background: var(--accent);
   }
 
   /** 危险项：文字用警示色，但**不加红底** —— 它还没有不可逆（删列表 = 进废纸篓） */
@@ -2950,7 +2950,7 @@
   }
 
   .trash-row:hover {
-    background: var(--hover);
+    background: var(--accent);
   }
 
   .trash-row .ic {
@@ -2992,7 +2992,7 @@
 
   .trash-restore:hover {
     color: var(--text-1);
-    border-color: var(--accent-line);
+    border-color: var(--brand-line);
   }
 
   .trash-restore .ic {
@@ -3030,7 +3030,7 @@
     gap: 6px;
     max-width: 200px;
     padding: 5px 10px;
-    border: 1px solid var(--accent-line);
+    border: 1px solid var(--brand-line);
     border-radius: var(--r-sm);
     background: var(--sunken);
     box-shadow: var(--shadow-card);
@@ -3094,7 +3094,7 @@
   }
 
   .drag-ghost .tg {
-    color: var(--accent);
+    color: var(--primary);
   }
 
   /** 没命中任何组：明确显示"松手不会生效"，别让用户以为成了 */

@@ -285,7 +285,7 @@
    链接 / 表格
    ══════════════════════════════════════════════════════════════ */
 .md-body a {
-  color: var(--accent);
+  color: var(--primary);
   text-decoration: none;
 }
 .md-body a:hover {
@@ -413,7 +413,7 @@
   font-size: calc(var(--fs-base) - 4.5px);
   font-weight: var(--fw-strong);
   line-height: 1;
-  color: var(--on-accent);
+  color: var(--primary-foreground);
   letter-spacing: 0.02em;
 }
 
@@ -632,11 +632,11 @@
 }
 
 .lg-figure-head-toggle:hover {
-  background: var(--accent-soft);
+  background: var(--brand-soft);
 }
 
 .lg-figure-head-toggle:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--primary);
   outline-offset: -2px;
 }
 
@@ -729,9 +729,9 @@
 }
 
 .lg-figure-full:hover {
-  color: var(--accent);
-  border-color: var(--accent-line);
-  background: var(--accent-soft);
+  color: var(--primary);
+  border-color: var(--brand-line);
+  background: var(--brand-soft);
 }
 
 /**
@@ -1129,7 +1129,7 @@
 .lg-figure-fallback-tag {
   display: block;
   font-family: inherit;
-  color: var(--accent);
+  color: var(--primary);
   font-weight: var(--fw-medium);
   margin-bottom: var(--sp-1);
 }
@@ -1143,7 +1143,7 @@
 .lg-figure-error {
   margin-bottom: var(--sp-1);
   padding: var(--sp-1) var(--sp-2);
-  border-left: 2px solid var(--accent);
+  border-left: 2px solid var(--primary);
   background: var(--sunken);
   border-radius: var(--r-sm);
 }

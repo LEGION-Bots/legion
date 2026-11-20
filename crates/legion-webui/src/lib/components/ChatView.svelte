@@ -995,7 +995,7 @@
     height: 11px;
     border-radius: 50%;
     border: 1.5px solid var(--border-hi);
-    border-top-color: var(--accent);
+    border-top-color: var(--primary);
     animation: spin 0.7s linear infinite;
   }
   @keyframes spin {

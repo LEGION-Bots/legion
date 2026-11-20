@@ -131,7 +131,7 @@
   }
 
   .md :global(a) {
-    color: var(--accent);
+    color: var(--primary);
     text-decoration: none;
   }
   .md :global(a:hover) {
