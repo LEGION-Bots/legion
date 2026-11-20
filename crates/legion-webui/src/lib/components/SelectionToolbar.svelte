@@ -21,8 +21,27 @@
    *
    * 否则焦点转移 ⇒ `getSelection()` 被清空 ⇒ 引用插进去的是空串。
    * 选中文本本身由父组件在 `pointerup` 时缓存好，这里**只管画和回调**。
+   *
+   * ## 为什么按钮走 shadcn `Button`（#737）
+   *
+   * 原来是两个裸 `<button>` + 手搓 `.sel-btn`，闸门 ④ 拦着（新代码必须用基元）。
+   * `variant="ghost" size="xs"` + `rounded-full` 保住药丸形：`xs` 是
+   * h-6 / px-2 / text-xs（12px），跟原来 `padding: 2px 10px` + `12px` 几乎一样。
+   *
+   * ⚠️ `hover:bg-accent` 必须**显式**传 —— ghost 默认是 `hover:bg-muted`，
+   *    而 legion 的语义是「`--accent` = 悬停底」（#733 定的），不传就换了个灰。
+   *
+   * ## ⚠️ `var(--x, 兜底)` 里的兜底是**死代码**
+   *
+   * 原来每处都写了 fallback（`var(--popover, #fff)`），看着像保险。
+   * 实测（真浏览器 + 真 app.css，light / dark 各跑一轮）：5 个 token **全部有值**，
+   * 兜底一次都没生效过 ⇒ 删掉零视觉变化，而闸门 ① 一直把这些字面量算成债。
+   *
+   * 判据是**红哨兵**：`var(--popover, #ff0000)` 若算出红色，说明 token 是空的。
+   * 实测一个都没落到红色。⇒ 删 fallback 前必须先量，不能凭「token 存在」就删。
    */
   import { t } from "$lib/i18n/index.svelte";
+  import { Button } from "$lib/components/ui/button/index.js";
 
   let {
     /** 相对 `.msgs-wrap` 的横坐标（工具栏**水平中心**） */
@@ -62,14 +81,24 @@
   aria-label={t().chat.quote}
   onpointerdown={(e) => e.preventDefault()}
 >
-  <button type="button" class="sel-btn" data-testid="sel-quote" onclick={onQuote}>
-    {t().chat.quote}
-  </button>
-  <span class="sel-divider" aria-hidden="true"></span>
-  <button
+  <Button
     type="button"
-    class="sel-btn"
-    class:failed={feedback === "copyFailed"}
+    variant="ghost"
+    size="xs"
+    class="rounded-full hover:bg-accent"
+    data-testid="sel-quote"
+    onclick={onQuote}
+  >
+    {t().chat.quote}
+  </Button>
+  <span class="sel-divider" aria-hidden="true"></span>
+  <Button
+    type="button"
+    variant="ghost"
+    size="xs"
+    class={feedback === "copyFailed"
+      ? "rounded-full hover:bg-accent text-destructive"
+      : "rounded-full hover:bg-accent"}
     data-testid="sel-copy"
     onclick={onCopy}
   >
@@ -80,7 +109,7 @@
     {:else}
       {t().chat.copy}
     {/if}
-  </button>
+  </Button>
 </div>
 
 <style>
@@ -94,12 +123,14 @@
     z-index: 20;
     display: flex;
     align-items: center;
-    gap: 2px;
-    padding: 2px;
+    gap: var(--sp-hair);
+    padding: var(--sp-hair);
     border-radius: 999px;
-    background: var(--popover, #fff);
-    border: 1px solid var(--border, rgb(0 0 0 / 0.1));
-    box-shadow: var(--shadow-pop, 0 4px 12px rgb(0 0 0 / 0.12));
+    background: var(--popover);
+    border: 1px solid var(--border);
+    box-shadow: var(--shadow-pop);
+    /* 前景色定在容器上、两个按钮继承 —— 浮层用 popover 的字色 */
+    color: var(--foreground);
     /* 横向居中锚在 `x` 上；纵向默认贴在选区上方 8px */
     transform: translate(-50%, calc(-100% - 8px));
     /* 别让工具栏本身挡住拖选结束的那一下 */
@@ -110,32 +141,14 @@
     transform: translate(-50%, 8px);
   }
 
-  .sel-btn {
-    appearance: none;
-    border: 0;
-    background: transparent;
-    color: var(--foreground, #1f2328);
-    font-size: 12px;
-    line-height: 1.6;
-    padding: 2px 10px;
-    border-radius: 999px;
-    cursor: pointer;
-    white-space: nowrap;
-  }
-
-  .sel-btn:hover {
-    background: var(--accent);
-  }
-
-  /* 复制失败 —— 用警示色说清楚，不靠一句「失败」含糊过去 */
-  .sel-btn.failed {
-    color: var(--destructive, #c0392b);
-  }
-
+  /*
+   * 按钮本身的样式全交给 shadcn `Button`（ghost / xs / rounded-full）。
+   * 只留分隔线 —— `<span>` 不在裸元素闸门的名单里，没必要为了它造基元。
+   */
   .sel-divider {
     width: 1px;
     align-self: stretch;
-    margin: 4px 0;
-    background: var(--border, rgb(0 0 0 / 0.12));
+    margin: var(--sp-1) 0;
+    background: var(--border);
   }
 </style>

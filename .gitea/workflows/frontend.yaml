@@ -137,8 +137,20 @@ jobs:
       #
       # ⚠️ 2026-11-11 起这条管**四条**：色值 / 间距 / 圆角 / 裸元素（#386 Phase 0）。
       # 后两条都是基线制，只拦新增。
+      #
+      # ⭐ `GATES_BLOCKING=1` —— **没有它，上面那些全只是打印**（#737）。
+      #
+      # 脚本的出口本来就是 `process.exit(BLOCKING && failed ? 1 : 0)`，
+      # 而 workflow 从来没设过这个变量 ⇒ 打印 ❌ 后 exit 0。
+      # 代价：#727 带着 12 处违规（色值 6 / 间距 4 / 裸元素 2）合进 main，CI 5/5 全绿。
+      #
+      # 只加在**这一步**、不加整个 job —— 目前只有 `check-tokens.mjs` 读这个变量，
+      # 写到 job 上会让人以为 i18n / hljs / icons 也拦（它们不读）。
+      # 以后新闸门真接了这个开关，再往上提。
       - name: check:tokens
         run: npm run check:tokens
+        env:
+          GATES_BLOCKING: "1"
 
       # ⭐ 闸门的**负向验证** —— 故意写违规/合规的代码，断言闸门红/绿（2026-11-11）
       #
