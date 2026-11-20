@@ -78,14 +78,9 @@ fn read() -> ToolDescriptor {
         description: Some(
             r#"读取一个文本文件的内容。
 
-· 要看代码 / 配置 / 日志 / 文档 —— 任何「我需要知道文件里写了什么」的场合
-· ⚠️ 要改文件用 `edit`（改几行）或 `write`（整文件重写）—— 别 read 出全文再整体写回，中间别的进程改了，你会用陈旧全文覆盖掉
-· ⚠️ 大文件**必须**分页读（`offset` / `limit`）—— 不分页读几万行会撑爆上下文，而且你根本读不完
-· 超大文件先看 `totalLines`，再决定读哪一段
-· 失败都带 `error` 码，**如实报，别重试到天荒地老**：`not_found`（不存在）/ `is_a_directory`（要看目录用 `bash` 的 `ls`）/ `binary`（⚠️ 别当文本读，会是乱码）/ `permission_denied`
-· `truncated: true` ⇒ 还有没读的部分
-· ⚠️ `notice` 出现时**先读完再动手**：CRLF ⇒ `edit` 跨行锚点要写 `\r\n` 或只取单行片段；mixed ⇒ 只用单行片段定位；BOM ⇒ 不影响，`edit` 照常写
-· ⚠️ 别忽略 `notice` 直接 `write` 回写 —— 会把整个文件的行尾改掉"#
+⚠️ 要改文件用 `edit` 或 `write` —— 别 read 出全文再整体写回。
+⚠️ 大文件分页读（`offset` / `limit`）。
+⚠️ 有 `notice` 时先读完再动手，它告诉你行尾 / BOM 的坑，别直接 write 回写。"#
                 .to_string(),
         ),
         input_schema: Some(serde_json::json!({
@@ -119,18 +114,12 @@ fn edit() -> ToolDescriptor {
         description: Some(
             r##"改文件的**几行**（找锚点 → 替换），不重写整个文件。
 
-✅ 改已有文件的局部内容 —— 文件其余部分原样不动。
-❌ 新建文件 / 你手上有**完整的新内容** / 改动超过文件一半 → `write`
-❌ 追加内容 → `bash` 的 `echo >>`（本工具**不做 append**）
-
-两个结构保证（敢用它的理由）：
-· **原子性** —— 一次调用里任一条 edit 不合法，**一个字都不写**；写入走 temp → fsync → rename，中断不留半截文件
-· **只碰你指的那几处**，其余字节原样保留（含行尾）
-
-返回 `diff`（改了什么，不用再 read 确认）+ `status.applied`（⭐ `all` 会放大，**必须看**）。
-失败都带 `hint` —— **照着 hint 走，别盲重试**。
+❌ 新建文件 / 改动超过一半 → `write`
+❌ 追加内容 → `bash` 的 `echo >>`
+⚠️ `status.applied` 要真看 —— `all` 会把多处命中全改掉。
+⚠️ 失败都带 `hint`，照着走，别盲重试。
 "##
-                .to_string(),
+            .to_string(),
         ),
         input_schema: Some(serde_json::json!({
             "type": "object",
@@ -200,14 +189,9 @@ fn write() -> ToolDescriptor {
         description: Some(
             r#"写一个文件（整文件写，覆盖原有内容）。
 
-· 新建文件；或全文替换 —— 你手里有**完整的新内容**时
-· ⚠️ 只想改几行就用 `edit` —— `write` 是整文件覆盖，**写少一行就是删掉一行**
-· `bash` 的 `sed` 也能改，但正则转义和行尾处理更容易出错，优先 `edit`
-· ⚠️ 返回 `overwritten: true` 而这不是你预期的 ⇒ **立刻停下来告诉用户**
-· 原子性：`temp → fsync → rename`，要么新内容要么旧内容，**没有中间态**；中断不留半截文件
-· ⚠️ 代价：需要目标目录的**写权限**（要建临时文件）—— 「目录只读但文件可写」会失败，用 `bash` 加 `chmod`
-· 失败：`is_a_directory` / `no_parent`（**你得先建目录**，工具不替你猜）/ `permission_denied`
-· ⚠️ **delete 不是工具** —— 你删不了文件；要删让用户自己操作，或用 `bash` 的 `rm`（同样危险，想清楚再动手）"#
+⚠️ 只想改几行用 `edit` —— write 是整文件覆盖。
+⚠️ 返回 `overwritten: true` 而你没预期 ⇒ 立刻告诉用户。
+⚠️ **delete 不是工具** —— 要删让用户操作，或用 `bash` 的 `rm`（想清楚再动手）。"#
                 .to_string(),
         ),
         input_schema: Some(serde_json::json!({
@@ -236,21 +220,10 @@ fn bash() -> ToolDescriptor {
         description: Some(
             r#"在你的家目录里执行一条 shell 命令。
 
-· 跑构建 / 测试 / git / 包管理器 —— 任何「要调用外部程序」的场合
-· 看目录结构（`ls` / `find` / `tree`）；管道组合（`grep` / `awk` / `sort` 这些 `read` 做不到的）
-· ⚠️ 逃生舱不是主路：读用 `read`、写用 `write`、改几行用 `edit`（bash 的 stdout 没结构，你只能从文本猜）
-· ⚠️ `rm -rf *` / `git clean -fdx` 打在**你的家里**，不误伤别人；但这**不是沙箱**（你能 `cd /`）—— 别去，要碰家外面先问用户
-· ⚠️ **退出码非 0 不是工具失败**（`grep` 没匹配到 = 1 是正常结果）—— 自己看 `exitCode`；真正的失败只有超时 / 起不了进程 / cwd 不存在
-· ⭐ **`shellHint` 说这条命令实际用哪个 shell 跑** —— 写命令前先看它（`bash`/`zsh` 写 `export FOO=1`、
-  `cmd` 写 `set FOO=1`、`pwsh` 写 `$env:FOO=1`；管道和引号规则也不同）。**别假设是 bash**，用户可能覆盖。
-· ⭐⭐ **长任务用 `background: true`**：立刻回 `id`+`pid`，不阻塞这一轮；
-  **它跑完，平台会主动发一条消息插回对话**（带 id、耗时，不用你问）。
-  ⚠️ **别用 `sleep` 去等它**（前台 sleep 或后台轮询都一样）：那条通知走队列，
-  **要等这一轮结束才进来** ⇒ 只要你不结束这轮，睡多久它都不会进来。
-  正确做法：起完就去干别的、把这轮正常结束，通知会把你叫醒。
-  输出用 `process_output` 增量取，停掉用 `process_stop`；不受 `timeout_secs` 管。
-· ⭐ **跑太久也会叫你一次**（默认 600 秒、只叫一次、不 kill）；常驻的加 `notify_after_secs: null` 就别叫。
-· ⚠️ `timeout_secs` 别给超大值；`stdout` 截断到 32KB"#
+⚠️ 逃生舱不是主路：读用 `read`、写用 `write`、改几行用 `edit`。
+⚠️ 退出码非 0 不是失败（`grep` 没匹配 = 1）。
+⭐ 长任务加 `background: true`，跑完会通知你 —— 别用 `sleep` 等。
+⭐ 写命令前先看 `shellHint`，别假设是 bash。"#
                 .to_string(),
         ),
         input_schema: Some(serde_json::json!({

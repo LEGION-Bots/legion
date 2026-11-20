@@ -45,15 +45,10 @@ pub fn tools() -> Vec<ToolDescriptor> {
             icons: vec![],
             name: "legion_todo_list".to_string(),
             description: Some(
-                "读取待办条目，原始查询 —— 不预置任何「我的」逻辑。\n\
+                "读取待办条目，原始查询 —— 不预置「我的」逻辑。要改某条先用它拿 id。\n\
                  \n\
-                 · 想知道「有哪些事」用这个，最常用的入口\n\
-                 · 要改某条，先用它拿到 id\n\
-                 · 「我还有多少没做」→ 用 `legion_todo_my`，条件已封装\n\
-                 · `status.hasMore: true` ⇒ 你看到的不是全部：加大 limit，或改用 `legion_todo_status` 看全貌\n\
-                 · `matched: 0` 而 `libraryTotal > 0` ⇒ 是你的条件筛窄了，放宽再查一次，别回「没有待办」\n\
-                 · 没有关键字搜索，别浪费调用去试\n\
-                 · 排序固定 `createdAt DESC`，没有「按截止日排」这种变体"
+                 ⚠️ 「我还有多少没做」用 `legion_todo_my`。没有关键字搜索，别试。
+                 ⚠️ `matched: 0` 而 `libraryTotal > 0` ⇒ 条件筛窄了，别回「没有待办」。"
                     .to_string(),
             ),
             input_schema: Some(serde_json::json!({
@@ -77,11 +72,8 @@ pub fn tools() -> Vec<ToolDescriptor> {
             description: Some(
                 "读取派给我、还没做完的待办。\n\
                  \n\
-                 · ⭐ 每次开始干活前先调一次 —— 可能有上次没做完的\n\
-                 · 用户问「你还有多少 todo 没做」；刚接手一段工作想知道手头有什么\n\
-                 · 返回里有 doing 的条目 ⇒ 你上次接了没做完：做完设 `done` 并写笔记，做不了改回 `pending` 并写清为什么\n\
-                 · ⚠️ doing 不能放着不管 —— 用户界面上看得见，会来问「这个怎么转了两天了」\n\
-                 · 没有 `assignee` 参数，查不到别人的事。这是设计（身份不能自报），不是缺陷"
+                 ⭐ 每次开始干活前先调一次 —— 可能有上次没做完的。\n\
+                 ⚠️ 有 `doing` 条目 ⇒ 你上次接了没做完：做完设 `done` 并写笔记，做不了改回 `pending` 并写清为什么。"
                     .to_string(),
             ),
             input_schema: Some(serde_json::json!({
@@ -97,15 +89,10 @@ pub fn tools() -> Vec<ToolDescriptor> {
             icons: vec![],
             name: "legion_todo_status".to_string(),
             description: Some(
-                "看 todo 模块全貌，只回计数不回条目正文。\n\
+                "看 todo 模块全貌，只回计数不回条目正文。不受 limit 约束。\n\
                  \n\
-                 · 用户问「还有多少没做」时用这个，回答最准\n\
-                 · `legion_todo_list` 返回 `hasMore: true`（被截断）⇒ 用这个看全貌\n\
-                 · 某个 id 找不到 ⇒ 先看 `total`，判断是记错了还是真被删了\n\
-                 · `byStatus.doing > 0` ⇒ 有活接了没做完，配合 `legion_todo_my` 看是哪几条\n\
-                 · `trash > 0` ⇒ 废纸篓有东西可清理，也是「id 可能被删了」的依据\n\
-                 · ⭐ 不受 limit 约束，因为只回数字 —— 全貌永远可见\n\
-                 · `scope: \"mine\"` 只能看自己的 —— 「我」是注入的，不能指定别人"
+                 用于：用户问「还有多少没做」；`legion_todo_list` 被截断（hasMore）时；某个 id 找不到时先看 `total`。\n\
+                 ⚠️ `byStatus.doing > 0` ⇒ 有活接了没做完，配合 `legion_todo_my` 看是哪几条。"
                     .to_string(),
             ),
             input_schema: Some(serde_json::json!({
@@ -123,13 +110,9 @@ pub fn tools() -> Vec<ToolDescriptor> {
             description: Some(
                 "看目录结构：有哪些分组、每组下有哪些列表、哪些列表没归组。\n\
                  \n\
-                 · 用户说「给产品设计加一条」⇒ 先用这个拿 `listId`\n\
-                 · ⚠️ `legion_todo_list` 的条目只有 `listName` 没有 id —— 要往列表里放东西必须先从这里拿\n\
-                 · 空列表只有这里看得见（那边只回条目，空列表不产生条目）\n\
-                 · `ungrouped` 一定要看 —— 用户新建的列表默认在这，不是特殊状态\n\
-                 · 组的 `lists` 是空数组 ⇒ 分好了还没放列表，不是「读不到」\n\
-                 · ⚠️ 只能读不能改：建组 / 改名 / 移动 / 删都不是工具，是用户的界面。别答应「我帮你建个分组」\n\
-                 · 想知道多少待办 ⇒ `legion_todo_status`；想找某条 ⇒ `legion_todo_list`"
+                 ⚠️ `legion_todo_list` 的条目只有 `listName` 没有 id —— 要往列表里放东西必须先从这里拿 `listId`。\n\
+                 ⚠️ `ungrouped` 一定要看 —— 用户新建的列表默认在这。\n\
+                 ⚠️ 只能读不能改：建组 / 改名 / 移动 / 删都是用户的界面，别答应「我帮你建个分组」。"
                     .to_string(),
             ),
             input_schema: Some(serde_json::json!({
@@ -177,10 +160,8 @@ pub fn tools() -> Vec<ToolDescriptor> {
             description: Some(
                 "修改一条待办（内容 / 状态 / 归属 / 截止 / 标签 / 星标）。\n\
                  \n\
-                 · ⚠️ 清空字段传空字符串（`dueAt: \"\"` / `assignee: \"\"`）。传 `null` 或不传 = 不改 —— 想清空会**静默不生效**，你以为清了其实没清\n\
-                 · 状态纪律：开始做设 `doing`；做完设 `done` 并用 `legion_todo_note` 写一句干了什么；不做 / 记错设 `cancelled` 并写为什么\n\
-                 · ⚠️ 别只改状态不写笔记 —— 用户看不出你为什么这么做，下次自己看到也困惑\n\
-                 · `changed` 只列真变了的字段；什么都没变 ⇒ `changed: []`，不报错"
+                 ⚠️ 清空字段传空字符串。传 `null` 或不传 = 不改 —— 想清空会**静默不生效**。\n\
+                 ⚠️ 状态纪律：开始设 `doing`；做完设 `done` 并用 `legion_todo_note` 写一句干了什么；不做设 `cancelled` 并写为什么。"
                     .to_string(),
             ),
             input_schema: Some(serde_json::json!({
@@ -203,14 +184,10 @@ pub fn tools() -> Vec<ToolDescriptor> {
             icons: vec![],
             name: "legion_todo_note".to_string(),
             description: Some(
-                "给一条待办追加笔记，只能增，不能改也不能删。\n\
+                "给一条待办追加笔记，只能增，不能改也不能删（能改的就不是事实）。\n\
                  \n\
-                 · 笔记是因果链事实，「能改的就不是事实」⇒ 没有 update / delete 的对应物，不是遗漏\n\
-                 · ⚠️ 别写「开始处理」「已完成」—— 零信息量，等于没写\n\
-                 · ⚠️ 别贴整段代码或日志 —— 用户要结论，不要过程\n\
-                 · 该写：查了什么、结论是什么、卡在哪、下一步打算做什么\n\
-                 · `author` 由平台注入，不是参数\n\
-                 · 返回报的是笔记条数变化，不重复返回全文（全文已在 `item` 里）"
+                 ⚠️ 别写「开始处理」「已完成」—— 零信息量。别贴整段代码或日志。\n\
+                 ✅ 该写：查了什么、结论是什么、卡在哪、下一步打算做什么。"
                     .to_string(),
             ),
             input_schema: Some(serde_json::json!({
@@ -230,11 +207,8 @@ pub fn tools() -> Vec<ToolDescriptor> {
             description: Some(
                 "认领一条待办 = 归属设成我 + 状态设 `doing`，两个一起改。\n\
                  \n\
-                 · 用户说「这条你来做」「哪些你做吧」；你看到该你做的，可主动认领\n\
-                 · ⚠️ 别用 `update({assignee, status})` 分两次调 —— 会出「已归属但仍 pending」的中间态，用户以为你接了没在做\n\
-                 · 幂等：已被自己认领 ⇒ 什么都不改，重复调用安全\n\
-                 · 抢占：被别人认领 ⇒ 允许抢，`changed` 的 `from` 会写清原来是谁。看到 `from` 是别人就说明你抢了他的活，领错改回去\n\
-                 · `assignee` 由平台注入 —— 传不了「认领给阿呆」；派活给别人用 `legion_todo_update`"
+                 ⚠️ 别用 `update` 分两次调 —— 会出「已归属但仍 pending」的中间态，用户以为你接了没在做。\n\
+                 ⚠️ 被别人认领也能抢：看到 `changed` 的 `from` 是别人，说明你抢了他的活，领错改回去。"
                     .to_string(),
             ),
             input_schema: Some(serde_json::json!({
@@ -254,11 +228,8 @@ pub fn tools() -> Vec<ToolDescriptor> {
             description: Some(
                 "删除一条待办，进废纸篓，不是永久删除。\n\
                  \n\
-                 · 用户说「这条删掉」「清理一下」；一条明显重复 / 记错的条目\n\
-                 · ⚠️ 跟 `cancelled` 的区别：记错 / 不该存在 ⇒ `delete`；这件事不做了但留着痕迹 ⇒ `legion_todo_update({status: \"cancelled\"})`\n\
-                 · ⚠️ 你**不能**清空废纸篓 —— 不可逆，是用户的动作。别承诺「我帮你清干净了」\n\
-                 · 但可以用 `legion_todo_status` 看到 `trash: 4`，提醒他「废纸篓里有 4 件」\n\
-                 · `deleted: false` ⇒ id 不存在，不是「删失败了」"
+                 ⚠️ 跟 `cancelled` 的区别：记错 / 不该存在 ⇒ delete；不做了但留痕迹 ⇒ 设 `cancelled`。\n\
+                 ⚠️ 你**不能**清空废纸篓（不可逆，是用户的动作），但可以用 `legion_todo_status` 看到 trash 数并提醒。"
                     .to_string(),
             ),
             input_schema: Some(serde_json::json!({

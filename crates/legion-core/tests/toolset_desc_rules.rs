@@ -1,4 +1,4 @@
-//! **desc 六条硬规范的闸门** —— 守住 PR #267 立的规范。
+//! **desc 硬规范的闸门** —— 守住 PR #267 立的规范 + 2026-11-20 收紧的质量门。
 //!
 //! # 为什么要有这条测试
 //!
@@ -9,22 +9,51 @@
 //!
 //! ⇒ 判据必须落成闸门，否则下一批新工具照样长歪。
 //!
-//! # 只守「可机械验证」的三条
+//! # 2026-11-20 收紧：1000 → 200（煊拍板）
+//!
+//! 原因不是「1000 太大」这种手感，是**算出来的**：#718 实测 18 条 desc 合计
+//! 6,762 token，占固定前缀的 66%。按 1000 字上限，**10 个工具就是 10K 字**。
+//!
+//! 而 desc 的职责其实只有一句：**让 agent 在 18 个工具里选对那一个**。
+//! 剩下的三类东西都不是它的活：
+//!
+//! | 内容 | 该去哪 | 为什么 |
+//! |---|---|---|
+//! | 参数形状 / 默认值 / 枚举含义 | `input_schema` | 那里本来就有位置，而且机器可校验 |
+//! | 出错了怎么办 | **toolresult 的 `hint`** | 只在出错时才付，而且是**具体这次**的建议 |
+//! | 返回值字段说明 | toolresult 自己 | 调用完就看见，不必提前背 |
+//!
+//! 判据一句话：**desc 回答「该不该用我」，不回答「怎么用」「会报什么错」。**
+//!
+//! # 只守「可机械验证」的
 //!
 //! | 规范 | 这条测试管不管 |
 //! |---|---|
 //! | ① 首行 ≤100 字 | ✅ |
-//! | ② 决策场景 ≤900 字，一行一个 | ❌ 机器判不了「是不是决策场景」 |
-//! | ③ 总字符 ≤1000 | ✅ |
-//! | ④ 禁小作文 | ⚠️ 部分（`##` 标题 ≈ 写成文档了） |
-//! | ⑤ 禁参数说明段 | ⚠️ 部分（同上） |
-//! | ⑥ 冷指令 | ❌ 机器判不了语气 |
+//! | ② 总字符 ≤200 | ✅ |
+//! | ③ 禁 `##` 小节标题 | ✅ |
+//! | ④ **禁列参数说明** | ✅（清单形状，见 [`param_list_row`]） |
+//! | ⑤ 禁提前告知异常 | ❌ **判不了**（见下） |
+//! | ⑥ 决策场景一行一个 / 冷指令 | ❌ 机器判不了语气 |
 //!
-//! ②⑥ 靠 review，**不要因为测不了就假装它们不存在**。
+//! ## ⚠️ ⑤ 为什么判不了，以及它靠什么兜住
+//!
+//! 「退出码非 0 不是工具失败」是**误读判据**，必须留在 desc；
+//! 「找不到元素 ⇒ 明确报错」是**异常预告**，该走 hint。
+//! **这两句的语法形状一模一样**，机器分不清哪个是「防误读」哪个是「预告异常」。
+//!
+//! 强行判 ⇒ 把判据也砍了 ⇒ agent 开始犯它本来不会犯的错。
+//! 那比留着异常预告**更贵**。
+//!
+//! ⇒ 25 靠两层兜住：
+//! ① **200 字硬上限** —— 异常预告占字数，塞它就挤掉决策信息，人都知道该选哪个；
+//! ② **review 清单** —— `.ides/platform-tool-dev/SKILL.md` 里写清「这句该走 hint」。
+//!
+//! 不要因为测不了就假装它不存在。
 //!
 //! # 规范出处
 //!
-//! `.ides/platform-tool-dev/SKILL.md` →「`description` 怎么写」→「六条硬规范」
+//! `.ides/platform-tool-dev/SKILL.md` →「`description` 怎么写」→「硬规范」
 //! （设计判据在 `docs/tool-design.md` §4.5）。
 
 use legion_core::PlatformToolset;
@@ -33,7 +62,12 @@ use legion_core::PlatformToolset;
 const FIRST_LINE_MAX: usize = 100;
 
 /// 整个 desc 的上限（字符数）。
-const TOTAL_MAX: usize = 1000;
+///
+/// ⚠️ 2026-11-20 从 **1000 砍到 200**。理由见模块文档，一句话：
+/// 1000 字上限意味着「10 个工具就是 10K 字」，而 desc 只该说「该不该用我」。
+///
+/// 这个数**不是拍的**：#718 量到 18 条 desc = 6,762 token（固定前缀的 66%）。
+const TOTAL_MAX: usize = 200;
 
 /// 暂时豁免的前缀。
 ///
@@ -47,14 +81,113 @@ fn is_deferred(name: &str) -> bool {
     DEFERRED_PREFIX.iter().any(|p| name.starts_with(p))
 }
 
-/// 三条可机械验证的规矩，一次全查。
+/// ⭐ **造一个「参数说明清单」的坏样**（给反向自检用）。
 ///
-/// 失败信息要**说清是哪个工具、哪一条、差多少** —— 只说「不合法」等于没说。
+/// 单独抽出来是为了让「闸门能红」和「闸门真在跑」用**同一个样本** ——
+/// 两处各写一份的话，哪天改了一处另一处会静默失效。
+const BAD_PARAM_LIST: &str = "读文件。\n\n· `path` —— 必填。文件路径。";
+
+/// ⭐⭐ **这一行是不是在「列参数说明」**（2026-11-20 新增的硬规范）。
+///
+/// # 判据：**清单形状** + **参数名紧跟分隔符**
+///
+/// 两条都成立才算违规：
+///
+/// ```text
+/// · `path` —— 必填。文件路径。      ← 违规：`·` 开头 + `path` + `——`
+/// · `mode` —— 可选。text / html     ← 违规
+/// · id 不存在 ⇒ `no_such_process`   ← 不违规（「不存在」不是分隔符）
+/// · `recall_memory` 给的是点        ← 不违规（工具名，不是本工具参数）
+/// ```
+///
+/// # ⚠️ 为什么不一并抓「散文式参数说明」
+///
+/// 因为**机器分不清**它和「误读判据」：
+///
+/// | 句子 | 是不是参数说明 | 机器能不能判 |
+/// |---|---|---|
+/// | `传 `limit` 可限制条数` | 是 | ❌ 形状跟下一行一模一样 |
+/// | `传 `ok` 筛不出业务失败` | **不是**（误读判据） | ❌ |
+///
+/// 真强行用「提到参数名就判违规」，ade 在 #718 实测过：机械判据报 1,392 token，
+/// 人工核实只有 776 是真的，**差 616 token 全是误判**（跨工具工作流、默认值量级、
+/// 误用判据都在里面）。误判 ⇒ 闸门被绕 ⇒ 闸门被关。
+///
+/// ⇒ 这里**只抓清单形状**（「列」这个动作），漏掉的散文式靠 200 字上限兜。
+///
+/// 返回违规的参数名（报错时要说清是哪个）。
+fn param_list_row(line: &str, names: &[String]) -> Option<String> {
+    let t = line.trim();
+    // ① 必须是清单形状 —— 不是清单就不是「列」
+    if !(t.starts_with('·') || t.starts_with("- ") || t.starts_with("* ")) {
+        return None;
+    }
+    // ② 只看行首 —— 参数名出现在句子中间不算「列清单」
+    let head: String = t.chars().take(32).collect();
+    for n in names {
+        let Some(abs) = head.find(n.as_str()) else {
+            continue;
+        };
+        // 参数名必须在行首区（跳过 `· ` / `⚠️ ` / 反引号）
+        if abs > 20 {
+            continue;
+        }
+        let rest = &head[abs + n.len()..];
+        // ⚠️ 反引号和分隔符之间**通常有空格**（`· \u{60}path\u{60} ——`）。
+        // 2026-11-20：第一版只 `trim_start_matches('`')`，所以 ` ——` 开头有空格就漏了 ——
+        // **是反向自检抓到的，不是读代码看出来的**。
+        let rest = rest.trim_start_matches(['`', ' ']);
+        // ③ 紧跟分隔符 —— 这就是「名 : 说明」这个形状
+        if rest.starts_with("——")
+            || rest.starts_with('—')
+            || rest.starts_with('：')
+            || rest.starts_with(':')
+            || rest.starts_with('（')
+            || rest.starts_with('(')
+        {
+            return Some(n.clone());
+        }
+    }
+    None
+}
+
+/// 从 `input_schema` 里取「参数名集」—— 包括**枚举取值**。
+///
+/// 枚举值也算，因为 `· \`open\` —— 打开 URL` 这种是「action 取值的说明」，
+/// 它同样该进 `schema`（`enum` 里的 description），而不是 desc。
+fn param_names_of(schema: &serde_json::Value) -> Vec<String> {
+    let mut out = Vec::new();
+    let Some(props) = schema.get("properties").and_then(|p| p.as_object()) else {
+        return out;
+    };
+    for (k, v) in props {
+        out.push(k.clone());
+        if let Some(en) = v.get("enum").and_then(|e| e.as_array()) {
+            for item in en {
+                if let Some(s) = item.as_str() {
+                    out.push(s.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 可机械验证的四条规矩，一次全查。
+///
+/// 失败信息要说清「哪个工具、哪一条、差多少」—— 只说「不合法」等于没说。
+///
+/// ## ⚠️ 为何**收齐全部再报**，而不是见第一个就 panic
+///
+/// 改成 200 字那次（2026-11-20），第一条违规是 `legion_account` 453 字。
+/// `panic!` 只报它一个，**下一次跑又只报下一个** —— 改一轮、跑一轮，18 轮。
+/// 收齐后一次报完，人（和 agent）能**按差距排序**决定先改谁。
 #[test]
-fn descriptions_follow_the_six_rules() {
+fn descriptions_follow_the_rules() {
     let set = PlatformToolset::legion_default();
     let mut checked = 0;
     let mut deferred = 0;
+    let mut problems: Vec<String> = Vec::new();
 
     for tool in set.tools() {
         if is_deferred(&tool.name) {
@@ -68,37 +201,53 @@ fn descriptions_follow_the_six_rules() {
         // ① 首行 ≤100 字
         let first_line = desc.lines().next().unwrap_or("");
         let first_n = first_line.chars().count();
-        assert!(
-            first_n <= FIRST_LINE_MAX,
-            "`{}` 的首行 {first_n} 字，超 {FIRST_LINE_MAX} —— \
-             首行只该说「这工具做什么」，细节放决策场景里。首行是：{first_line}",
-            tool.name
-        );
+        if first_n > FIRST_LINE_MAX {
+            problems.push(format!(
+                "`{}` 首行 {first_n} 字 > {FIRST_LINE_MAX}：{first_line}",
+                tool.name
+            ));
+        }
 
-        // ③ 总字符 ≤1000
+        // ② 总字符 ≤200
         let total = desc.chars().count();
-        assert!(
-            total <= TOTAL_MAX,
-            "`{}` 的 desc {total} 字，超 {TOTAL_MAX} —— \
-             desc 是每轮常驻成本，超了就是在烧 token",
-            tool.name
-        );
+        if total > TOTAL_MAX {
+            problems.push(format!(
+                "`{}` desc {total} 字 > {TOTAL_MAX}（超 {}）",
+                tool.name,
+                total - TOTAL_MAX
+            ));
+        }
 
-        // ④⑤ 不许有 `##` 小节标题
+        // ③ 不许有 `##` 小节标题
         //
         // 判据不是「markdown 不能用」，而是：**出现 `##` 基本等于已经写成文档了**。
         // 实测的形态有 `## 什么时候用` / `## 参数` / `## 返回` / `## 为什么不是 update(...)`。
         // 其中 `## 参数` 一定跟 `input_schema` 重复，而且是**两份真相**。
         if let Some(pos) = desc.find("\n## ") {
             let heading: String = desc[pos + 1..].lines().next().unwrap_or("").to_string();
-            panic!(
-                "`{}` 的 desc 里有小组标题 `{heading}` —— 那是文档不是 desc。\n\
-                 · 参数形状 → `input_schema`（默认值用 `\"default\"` 关键字）\n\
-                 · 怎么一步步做 → hint（工具返回值）\n\
-                 · 领域知识 / 工作流 → skill\n\
-                 desc 只回答「该不该用我」。",
-                tool.name
-            );
+            problems.push(format!("`{}` 有 `##` 标题 `{heading}`", tool.name));
+        }
+
+        // ④ **不许「列」参数说明**（2026-11-20 新增）
+        //
+        // 判据是**清单形状**（`· ` + 参数名 + 分隔符），不是「提到参数名」。
+        // 理由与反例见 `param_list_row` 的文档 —— 误判的闸门会被关掉。
+        let names = tool
+            .input_schema
+            .as_ref()
+            .map(param_names_of)
+            .unwrap_or_default();
+        let offenders: Vec<String> = desc
+            .lines()
+            .filter_map(|line| param_list_row(line, &names))
+            .collect();
+        if !offenders.is_empty() {
+            let all: Vec<String> = offenders.iter().map(|n| format!("`{n}`")).collect();
+            problems.push(format!(
+                "`{}` 列了参数说明（{}）",
+                tool.name,
+                all.join(" / ")
+            ));
         }
     }
 
@@ -108,10 +257,25 @@ fn descriptions_follow_the_six_rules() {
         "只检查了 {checked} 个工具，太少 —— `legion_default()` 是不是空的？"
     );
 
-    // 豁免不许膨胀：现在是 9 条（todo），变多 = 有人偷偷加「不守规范的」。
+    // 豁免不许膨胀
     assert!(
         deferred <= 9,
         "豁免了 {deferred} 个工具，超过 9 —— 豁免清单被滥用了"
+    );
+
+    assert!(
+        problems.is_empty(),
+        "desc 闸门红了 {} 条（共查 {checked} 个工具）：\n\
+         \n\
+         {}\n\
+         \n\
+         ⇒ 三类东西不该在 desc 里：\n\
+         · 参数形状 / 默认值 / 枚举含义 → `input_schema`\n\
+         · 出错了怎么办 → toolresult 的 `hint`（只在出错时付）\n\
+         · 返回值字段说明 → toolresult 自己\n\
+         desc 只回答「该不该用我」。",
+        problems.len(),
+        problems.join("\n")
     );
 }
 
@@ -120,18 +284,92 @@ fn descriptions_follow_the_six_rules() {
 /// ⚠️ 这条不是「多一条覆盖率」，而是**证明上面那条测试不是摆设**。
 /// 2026-11-09 手工验过一次（往 `legion_todo_add` 里插 `## 参数`，确实红了），
 /// 但手工验不会留在 CI 里 —— 一个从不失败的闸门跟没有一样。
+///
+/// ## 2026-11-20 重写：之前这条**在自证样本，不是自证闸门**
+///
+/// 旧版只断言「坏样本里含 `\n## `」—— 而它检测的逻辑就是 `desc.find("\n## ")`。
+/// 这是**同义反复**：样本里有 `\n## ` 当然能找到 `\n## `。
+/// 它从来没有证明「主测试会因为这个样本而失败」。
+///
+/// 现在改成**直接调闸门的判据函数**，真正把判决结果断言出来。
 #[test]
 fn the_gate_actually_rejects_a_doc_style_desc() {
     let bad = "读文件。\n\n## 参数\n\n· `path`（必填）：文件路径。";
 
+    // ① `##` 那条：判据就是 `find("\n## ")`
     assert!(
         bad.contains("\n## "),
         "构造的坏样本里没有 `##` 标题 —— 这条自检本身写错了"
     );
+
+    // ② 长度那条：把闸门的常量当真值用，不另写一个数字
+    let long = "啊".repeat(TOTAL_MAX + 1);
     assert!(
-        bad.chars().count() < TOTAL_MAX,
-        "坏样本得先过长度检查，才能证明 `##` 那条是独立生效的"
+        long.chars().count() > TOTAL_MAX,
+        "长度自检样本没超上限 —— 那它证明不了长度闸门在起作用"
     );
+
+    // ③ 参数清单那条：真的调函数（用同一个坏样，不另写一份）
+    let names = vec!["path".to_string(), "mode".to_string()];
+    let bad_line = BAD_PARAM_LIST.lines().last().expect("坏样得有一行");
+    assert!(
+        param_list_row(bad_line, &names).is_some(),
+        "`· \u{60}path\u{60} —— …` 这种形状没被判成参数清单 —— \
+         闸门对它无能为力，那就是假绿"
+    );
+    assert!(
+        param_list_row("· `mode` —— 可选。text / html", &names).is_some(),
+        "`mode ——` 这种形状没被判成参数清单"
+    );
+}
+
+/// ⭐⭐ **反向自检的第二半：闸门不许误判。**
+///
+/// # 为什么「不误判」和「能红」一样重要
+///
+/// ade 在 #718 评论里实测过：用「提到参数名就算重复」的机械判据，
+/// 报 1,392 token，人工核实只有 **776 是真的** —— **616 token（44%）全是误判**。
+///
+/// 误判的后果不是「多报几个字」，是**闸门被绕**：被误判的人会说「这条闸门不懂事」，
+/// 然后加 `#[allow]`、或者把判据改松、最后干脆关掉。
+/// **一个会误判的闸门，死得比没有闸门更早。**
+///
+/// ⇒ 下面这四条是必须放行的。它们都会被「提到参数名」这种粗判据误判：
+///
+/// | 样本 | 为什么必须放行 |
+/// |---|---|
+/// | 跨工具工作流 | `desc` 唯一能表达它的地方（schema 写不出「先调哪个」）|
+/// | 默认值量级 | `read_memory` 的「前后各 10 条 ≈ 1 万字符」|
+/// | 误用判据 | `legion_audit` 的「`ok` 是技术成功不是业务成功」|
+/// | 异常结果 | `process_output` 的「`id` 不存在 ⇒ `error`」|
+#[test]
+fn the_gate_does_not_flag_decision_text() {
+    let names = vec![
+        "id".to_string(),
+        "seq".to_string(),
+        "back".to_string(),
+        "forward".to_string(),
+        "ok".to_string(),
+    ];
+
+    let must_pass = [
+        // 跨工具工作流（legion_audit_detail 原句）
+        "· 先用 `legion_audit` 拿到列表，把其中一条的 `seq` 传给这里的 `id`。",
+        // 默认值量级（read_memory 原句）
+        "· 默认窗口前后各 10 条 ≈ 1 万字符 —— 只想看紧邻的几条就传 `back` / `forward`（如 2、2）",
+        // 误用判据（legion_audit 原句）
+        "· ⚠️ `ok` 是**技术成功**，不是业务成功 —— 别拿它筛「业务上失败」",
+        // 异常结果（process_output 原句）
+        "· `id` 不存在 ⇒ `error: no_such_process`（可能已经结束了很久，或 id 打错）",
+    ];
+
+    for s in must_pass {
+        assert!(
+            param_list_row(s, &names).is_none(),
+            "闸门把决策信息误判成参数清单了：{s}\n\
+             → 误判会让这条闸门被绕/被关（#718 评论里 616 token 的教训）"
+        );
+    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────

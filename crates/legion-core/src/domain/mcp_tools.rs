@@ -52,20 +52,11 @@ pub fn tools() -> Vec<ToolDescriptor> {
         icons: vec![],
         name: NAME.to_string(),
         description: Some(
-            "管理 MCP server（**你自己装、自己挂**）。一个工具五个动作。\n\
+            "管理 MCP server（**你自己装、自己挂**）。action 的名字就是它干的事。\n\
              \n\
-             · `list` —— 有哪些 server、各自什么状态（装了没 / 起了没 / 挂给谁）\n\
-             · `install` —— 装一个：写配置 → 起进程 → **验证握手**；装完要 `attach` 才能用\n\
-             · `remove` —— 卸一个：停进程 → 清注册表 → 删配置\n\
-             · `attach` —— **挂给我**：工具出现在你的 schema 里；`detach` —— **从我身上摘掉**：工具消失但 server 还在跑（别的 agent 还能用）\n\
-             · ⚠️ **没有 enable / disable** —— 让工具消失用 `detach`，出现用 `attach`；「起不起进程」是 attach 的副作用，不用你操心\n\
-             · ⭐ 感知里看到 `0 attach` **不等于「不能用」**，只是「装了还没挂到你身上」—— 一次 `attach` 就够了，**同一轮就能直接调**（不用等下一个 turn）\n\
-             · ⭐ 需要某个能力、感知里又有对应 server ⇒ **直接 attach 然后马上用**；不要因为没挂就绕道 bash / curl，那一趟往返比 attach 贵得多\n\
-             · 典型链路：用户甩给你一份 MCP 文档 → `install` → `attach` → 工具可用\n\
-             · 装不上会返回**具体原因**（命令不在 PATH / 握手失败 / token 是占位符）—— **自己修完重试**，别跳过\n\
-             · ⚠️ install 失败是「保留现场」：握手失败时**配置文件会留着**（错误信息会说是哪个）—— 修好环境重新 `install` 会覆盖；不想要了就 `remove`\n\
-             · ⚠️ token 用 `${VAR}` 引用，**别硬编码**：env / headers 里的密钥写成 `\"${GITHUB_TOKEN}\"`，不要写明文\n\
-             · 写明文会警告；写成 `<您的令牌>` 这种占位符会**直接报错**（能连上、能列工具，只在真调时报一个跟 token 毫无关系的编码错误）"
+             ⚠️ **没有 enable / disable** —— 消失用 `detach`，出现用 `attach`。\n\
+             ⚠️ `0 attach` 不等于「不能用」，只是「还没挂到你身上」—— 一次 `attach` 就够了。\n\
+             ⭐ 需要某个能力 ⇒ 直接 attach，别绕道 bash / curl。"
                 .to_string(),
         ),
         input_schema: Some(serde_json::json!({
@@ -74,7 +65,7 @@ pub fn tools() -> Vec<ToolDescriptor> {
                 "action": {
                     "type": "string",
                     "enum": ["list", "install", "remove", "attach", "detach"],
-                    "description": "要做什么"
+                    "description": "要做什么。list=有哪些 server 及状态 / install=装一个（写配置 → 起进程 → 验证握手；装完要 attach 才能用）/ remove=卸一个（停进程 → 清注册表 → 删配置）/ attach=挂给我（工具进你的 schema）/ detach=从我身上摘掉（工具消失但 server 还在跑，别的 agent 还能用）。**没有 enable / disable**"
                 },
                 "id": {
                     "type": "string",
