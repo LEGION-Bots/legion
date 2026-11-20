@@ -3,6 +3,13 @@
   import { getSubmitModeStore } from "$lib/editor/submit-mode.svelte";
   import { contentWidth } from "$lib/layout/columns";
   import { isStreaming, type ChatMessage } from "$lib/chat/reducer";
+  import {
+    abortGateArmed,
+    abortGateArmSeq,
+    gateMs,
+    setAbortGateEnabled,
+    triggerAbortGate,
+  } from "$lib/chat/abort-gate.svelte";
   import { createDraftStore, switchDraft } from "$lib/chat/drafts";
   import type { Agent } from "$lib/workbench/model";
   import type { GrowthInfo } from "$lib/ipc/contract";
@@ -152,6 +159,41 @@
    * ⚠️ 只认**最后一条** assistant：中间那些 `done` 才是常态。
    */
   const streaming = $derived(isStreaming(messages));
+
+  /*
+   * ⭐ **把「有东西可停」告诉中断闸**（issue #739）
+   *
+   * 闸是模块级单例（鼠标和键盘共用一份 state），但它自己不知道有没有在跑。
+   * 这件事给 `ChatPane` 写 —— 因为「用户看得见的 streaming」就是它这里的这个 `$derived`。
+   *
+   * ## ⚠️ 为什么 cleanup 里要传 `false`
+   *
+   * 这一个 `$effect` 覆盖了 #739 列的四个复位时机里的三个：
+   *
+   * | 时机 | 怎么盖住 |
+   * |---|---|
+   * | streaming 结束 | 依赖变化 ⇒ 重新跑，传 false |
+   * | 切 agent | 新 agent 没在跑 ⇒ `streaming` 是 false |
+   * | 组件销毁 | cleanup 传 false |
+   * | fire 之后 | 不靠这里（纯函数自己清） |
+   *
+   * 不传的话，退出登录后 `enabled` 会永远是 true —— 登录页上按 `Ctrl+.`
+   * 就会去 arm，而那边根本没有消息可停。
+   */
+  $effect(() => {
+    setAbortGateEnabled(streaming);
+    return () => setAbortGateEnabled(false);
+  });
+
+  /**
+   * 用户按了停止按钮 —— **过闸**（issue #739）。
+   *
+   * ⚠️ 不是直接 `onStop()`：要 1s 内点两下才算数，第一下只转一圈。
+   * 键盘那条路（`chat.abort` 命令）走的是同一个闸 —— 见 `abort-gate.svelte.ts`。
+   */
+  function handleStopClick() {
+    if (triggerAbortGate() === "fired") onStop();
+  }
 
   /**
    * ⭐ **后台任务的 store**（issue #571）。
@@ -1048,16 +1090,44 @@
               buttonVariants({ variant: "outline", size: "sm" }),
               "h-[var(--stop-float-h)] gap-2 rounded-full px-3 text-xs shadow-md",
             )}
-            onclick={onStop}
+            onclick={handleStopClick}
             use:hotkeyTip={{ command: "chat.abort", mode: "inline" }}
-            title={t().chat.stop}
+            title={abortGateArmed() ? t().chat.stopConfirmTitle : t().chat.stop}
+            aria-label={abortGateArmed() ? t().chat.stopConfirmTitle : t().chat.stop}
           >
-            <!-- 方块用 CSS 画，不用字符 ■ —— 字符在不同字体下大小差很多 -->
-            <!-- 方块用 span 画不用字符 ■ —— 字符在不同字体下大小差很多 -->
-            <span
-              class="size-[7px] flex-none rounded-[2px] bg-current"
-              aria-hidden="true"
-            ></span>
+            <!--
+              ⭐ armed 时的「转一圈」（issue #739）
+
+              方块外面套一个 270° 的弧，1s 内旋转一整圈后淡出。
+
+              ⚠️ **用 CSS border 画，不用 `<svg>`**：图标闸门（`check-icons`）
+              把手写 SVG 当债拦着（“要放 icons.ts，别写死在组件里”）。
+              这里确实不需要 SVG —— 一个带缺口的圆框转一圈就是想要的视觉效果。
+
+              `border-right-color: transparent` 制造 270° 缺口，
+              没缺口就只会看到一圆不动的东西转 —— 看不出在转。
+
+              ⚠️ **`{#key}` 必须有**：连续两次 arm（中间超时没 fire）时
+              `armedAt` 一直是数字，不重建 DOM 的话跑完的 CSS 动画不会自己重播
+              ⇒ 第二下的环不转，用户以为第一下没生效。
+
+              ⚠️ **时长从 `gateMs()` 注入**，CSS 里不写时长字面量 ——
+              否则改 `ABORT_GATE_MS` 会忘 CSS，环和闸对不上。
+            -->
+            <span class="relative grid size-4 flex-none place-items-center">
+              <!-- 方块用 CSS 画，不用字符 ■ —— 字符在不同字体下大小差很多 -->
+              <span
+                class="size-[7px] flex-none rounded-[2px] bg-current transition-colors"
+                class:abort-armed={abortGateArmed()}
+                aria-hidden="true"
+              ></span>
+              {#if abortGateArmed()}
+                {#key abortGateArmSeq()}
+                  <span class="abort-gate-ring" style="--gate-ms: {gateMs()}" aria-hidden="true"
+                  ></span>
+                {/key}
+              {/if}
+            </span>
             <span class="whitespace-nowrap">{t().chat.stop}</span>
           </button>
         {/if}
@@ -1324,6 +1394,54 @@
   .ch-btn.on {
     color: var(--primary);
     background: var(--brand-soft);
+  }
+
+  /* ⭐ **中断闸的环**（issue #739）
+
+     ## ⚠️ 时长只从 `--gate-ms` 来
+
+     它在模板里由 `gateMs()` 注入（=`ABORT_GATE_MS`）。
+     **这里绝不许写 `1s`** —— 写死的话改常量会忘 CSS，
+     结果就是「环转完了闸还开着」或「环还没转完就能中断」。
+
+     ## 为什么靠 CSS 动画而不是 JS timer 消失
+
+     环的**消失**是表现层，不参与判定（判据是时间戳，见 `abort-gate.ts`）。
+     所以让动画自己跑完最省事，也不会被后台 timer 节流坑到。
+
+     ⚠️ 但后台窗口里 CSS 动画也会被拖慢/暂停 —— 切回来时可能看到半环。
+     那是**方向安全**的不一致：闸已经过期，再点只会重新 arm，不会误中断。
+     宁可不中断，不误中断。 */
+  .abort-gate-ring {
+    position: absolute;
+    /* 方块 7px、容器 16px ⇒ 外扇 5px 让环直径 ≈ 17px，跟其他图标一个量级 */
+    inset: -5px;
+    border-radius: 50%;
+    border: 2px solid var(--primary);
+    /* ⚠️ 这个缺口是「在转」的**唯一视觉依据** ——
+       没缺口的圆怎么转都看不出来 */
+    border-right-color: transparent;
+    pointer-events: none;
+    animation: abort-gate-spin var(--gate-ms) linear forwards;
+  }
+  @keyframes abort-gate-spin {
+    0% {
+      transform: rotate(0deg);
+      opacity: 1;
+    }
+    /* 最后一小段才开始淡出 —— 「转一圈」要看得完整 */
+    88% {
+      opacity: 1;
+    }
+    100% {
+      transform: rotate(360deg);
+      opacity: 0;
+    }
+  }
+
+  /* armed 时方块换成强调色 —— 「这个按钮正在等确认」 */
+  .abort-armed {
+    color: var(--primary);
   }
 
   /* 消息区 wrapper —— 只提供定位上下文，不改布局 */

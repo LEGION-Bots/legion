@@ -22,6 +22,40 @@ import { parseCombo, matchesCombo, shouldHandle } from "./combo";
 import { COMMANDS } from "./registry";
 import { getHotkeyStore } from "./index.svelte";
 
+/**
+ * 事件级的门禁输入 —— 只要这两个字段，不依赖 `KeyboardEvent`。
+ *
+ * ⚠️ 故意不接 `KeyboardEvent`：那样测试就必须造 DOM 事件
+ * （`new KeyboardEvent(...)` 要 `window` / `jsdom`），而这两个字段
+ * 完全是纯数据。抽出来才能在 node 环境里直接测。
+ */
+export type KeyGateInput = {
+  /** `KeyboardEvent.repeat` —— 是否为「按住不放」的重复派发 */
+  readonly repeat: boolean;
+};
+
+/**
+ * ⭐ **事件级的门：这个 keydown 该不该进入命令派发**（issue #739）
+ *
+ * 两道，顺序有意义：
+ *
+ * 1. **`e.repeat`** —— 按住不放时 OS 每 ~30ms 派一次 `keydown`。
+ *    对中断闸来说这是致命的：第 1 次 arm、第 ~24 次（还在 1s 内）就 fire
+ *    ⇒ **按住一秒会自己把自己确认掉**，闸对键盘等于不存在。
+ * 2. **录制中** —— 否则用户录 `Mod+K` 会立刻触发那个命令。
+ *
+ * ⚠️ 第 1 道是**全局**的（对所有命令生效），不是只给中断开的。
+ *    对 `panel.toggleSidebar` 也是修复：以前按住 `Ctrl+B` 会一秒翻转侧栏几十次。
+ *
+ * ⚠️ 负向验证：把 `if (e.repeat)` 删掉，`dispatcher.test.ts` 里
+ * **「按住不放不派发」**那条必须变红。它咬的就是 #739 那个坑。
+ */
+export function shouldDispatchKey(e: KeyGateInput, recording: boolean): boolean {
+  if (e.repeat) return false;
+  if (recording) return false;
+  return true;
+}
+
 /** 一个已注册的监听器（返回解除函数，给组件 onDestroy 用） */
 export type Unlisten = () => void;
 
@@ -34,8 +68,12 @@ export function installHotkeyDispatcher(): Unlisten {
   const store = getHotkeyStore();
 
   function onKeyDown(e: KeyboardEvent) {
-    // ⚠️ 正在录制键位时不派发 —— 否则用户录 `Mod+K` 会**立刻触发**那个命令
-    if (recordingDepth > 0) return;
+    /*
+     * ⚠️⚠️ 两道事件级门禁（按住不放 / 录制中）—— 判据在 `shouldDispatchKey` 里，
+     * 那里才能单测。这一行看起来只是 `if`，但它是**选「快捷键也加闸」之后
+     * 唯一挡住「按住一秒自己确认自己」的东西**。
+     */
+    if (!shouldDispatchKey(e, recordingDepth > 0)) return;
 
     const activeEl = document.activeElement;
 
