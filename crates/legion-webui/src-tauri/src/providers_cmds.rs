@@ -88,7 +88,13 @@ pub enum KeyState {
 }
 
 /// 一行的**对外**形状 —— ⚠️ **没有 key 字段，一个都没有**。
+///
+/// ⚠️⚠️ **`rename_all = "camelCase"` 不是风格问题，是契约**（2026-11-20 真机翻车）：
+/// 前端读的是 JSON 键（`r.baseUrl` / `r.keyState`），少了这行会输出 `base_url`，
+/// 前端一个字段也读不到 —— 列表上每条都显示 `—`，详情说「没配 key」，
+/// 而**没有任何地方报错**。
 #[derive(serde::Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
 pub struct ProviderRow {
     pub id: String,
     pub display_name: Option<String>,
@@ -103,6 +109,7 @@ pub struct ProviderRow {
 
 /// 列表 + 配置文件在哪（界面上要显示路径，用户可能想手改）。
 #[derive(serde::Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
 pub struct ProvidersView {
     pub providers: Vec<ProviderRow>,
     /// `~/.legion/providers.toml` 的绝对路径。
@@ -112,7 +119,15 @@ pub struct ProvidersView {
 /// 保存 / 测试的输入。
 ///
 /// ⚠️ 这里**没有** `Debug` 派生 —— 下面手写了一份遮蔽 key 的。
+///
+/// ⚠️⚠️ **`rename_all = "camelCase"` 同样是契约**，而且这条更阴：
+/// 前端发 `{displayName, baseUrl, apiKey}`，少了这行 ⇒ serde 找不到
+/// `display_name` 等字段。而这些字段全是 `Option<T>`，serde 对**缺失的
+/// Option 不报错、直接给 None** ⇒ 三个字段被静默丢掉，一路走到
+/// `validate()` 才吭声「必须写 base_url」—— 看起来像用户没填，
+/// 其实是**填了没接住**。key 也一样会丢（存下去的配置没有 key）。
 #[derive(serde::Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
 pub struct ProviderDraft {
     pub id: String,
     pub display_name: Option<String>,
@@ -148,6 +163,7 @@ impl std::fmt::Debug for ProviderDraft {
 
 /// 测试连接成功时给界面看的东西。
 #[derive(serde::Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
 pub struct TestOutcome {
     /// 打通了，`/v1/models` 里有多少个模型。
     pub model_count: usize,
@@ -594,5 +610,72 @@ mod tests {
         let s = format!("{d:?}");
         assert!(!s.contains("sk-super-secret"), "key 从 Debug 漏了：{s}");
         assert!(s.contains("magpie"));
+    }
+
+    // ── ⭐ 线格式：JSON 键必须是 camelCase ──────────────────────────
+    //
+    // **真机翻车过（2026-11-20，煊打 Windows 包第一眼）**：前端读的是 JSON 键
+    // （`r.baseUrl` / `draft.displayName`），不是 Rust 字段名。而 serde 对
+    // `Option<T>` 字段**缺失时不报错、给 `None`** —— 于是少写一行
+    // `rename_all = "camelCase"` 的后果不是报错，是**字段被静默丢掉**：
+    // 用户明明填了地址，保存却说「必须写 base_url」。
+    //
+    // 快通道（Chromium + mock）永远发现不了这一类错 —— mock 天生就是
+    // camelCase，两边一致地「对」。所以守这条线的必须是**线格式测试**，
+    // 不是界面测试（同 `audit_cmds::dto_serializes_to_camel_case` 的判据）。
+
+    #[test]
+    fn 行对象的_json_键是_camel_case() {
+        let mut e = plain("magpie", "sk-1");
+        e.display_name = Some("本地网关".into());
+        let json = serde_json::to_string(&view_of(&list_with(e))).unwrap();
+        for k in [
+            "\"displayName\"",
+            "\"baseUrl\"",
+            "\"keyState\"",
+            "\"secretName\"",
+        ] {
+            assert!(json.contains(k), "前端读 {k} —— 线上必须有：{json}");
+        }
+        for k in ["\"display_name\"", "\"base_url\"", "\"key_state\""] {
+            assert!(!json.contains(k), "漏了 snake_case {k}：{json}");
+        }
+    }
+
+    #[test]
+    fn 草稿从_camel_case的_json_读得回来() {
+        // ⚠️ 这个形状就是前端 `currentDraft()` 发出来的那个，别按 Rust 习惯改。
+        let json = r#"{"id":"magpie2","displayName":"公司网关","baseUrl":"http://10.0.0.2:3425","apiKey":"sk-abc"}"#;
+        let d: ProviderDraft = serde_json::from_str(json).unwrap();
+        assert_eq!(d.id, "magpie2");
+        assert_eq!(d.display_name.as_deref(), Some("公司网关"));
+        assert_eq!(d.base_url.as_deref(), Some("http://10.0.0.2:3425"));
+        assert_eq!(
+            d.api_key.as_deref(),
+            Some("sk-abc"),
+            "⭐ key 被静默丢了 —— 真机上就是「填了说没填」，而且存下去还没有 key"
+        );
+    }
+
+    #[test]
+    fn 草稿里没有_apikey_等于不改() {
+        // 编辑态「没碰过 key」⇒ 前端发 `undefined` ⇒ JSON 里没这个键
+        let d: ProviderDraft =
+            serde_json::from_str(r#"{"id":"m","displayName":null,"baseUrl":null}"#).unwrap();
+        assert_eq!(
+            d.api_key, None,
+            "缺 apikey 必须是 None（不改），不能是 Some 空串"
+        );
+    }
+
+    #[test]
+    fn 测试结果的_json_键是_camel_case() {
+        let json = serde_json::to_string(&TestOutcome {
+            model_count: 12,
+            sample: vec!["deepseek-flash".into()],
+        })
+        .unwrap();
+        assert!(json.contains("\"modelCount\""), "前端读 modelCount：{json}");
+        assert!(!json.contains("model_count"), "漏了 snake_case：{json}");
     }
 }
