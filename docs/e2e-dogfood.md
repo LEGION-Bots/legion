@@ -161,8 +161,8 @@ Tauri 2.12.3 **有** `additionalBrowserArgs` 配置项（`tauri-utils/src/config
 #    cargo build 产出的 binary 会去连 devUrl(localhost:1420)，不嵌前端 ⇒ 白屏
 npx tauri build --debug --no-bundle --config src-tauri/tauri.e2e.conf.json
 
-# 运行（路径看 CARGO_TARGET_DIR，legion 上是 F:\rust-target）
-/f/rust-target/debug/legion-webui.exe
+# 运行（路径看 CARGO_TARGET_DIR；legion 上 2026-11-20 起是 G:\rust-target）
+/g/rust-target/debug/legion-webui.exe
 ```
 
 ### 4.4 验证
@@ -281,6 +281,10 @@ tauri-utils-2.10.1/src/config.rs:2124
 ---
 
 ## 6. 实测记录（2026-10-18 00:31）
+
+> ⚠️ 这节是**当时的原始输出**，保留不改。那时 `CARGO_TARGET_DIR=F:\rust-target`；
+> 2026-11-20 起改为 `G:\rust-target`（跟 CI 的 F 盘分开，一块物理盘一个职责，见 #740）。
+> **照着下面的路径去 f 盘找文件会找不到。**
 
 构建：
 
