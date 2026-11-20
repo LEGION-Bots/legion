@@ -1,13 +1,14 @@
 /**
- * ⭐ **头像预设 —— 官网那 22 种 + 自绘 2 种**（11-12 补官网，11-14 加自绘）。
+ * ⭐ **头像预设 —— 官网那 22 种 + 自绘 3 种**（11-12 补官网，11-14 加自绘，11-20 加 moon）。
  *
- * ## 三个来源，拼成 24
+ * ## 四个来源，拼成 25
  *
  * | 来源 | 数量 | id |
  * |---|---|---|
  * | npm 包的 `examples` | 7 | controller, barbell, mug, lightbulb, chat, sprout, watering-can |
  * | **官网编辑器导出的 JSON**（煊下载的）| **15** | book, brain, bull, bunny, camera, cat, cloud, ghost, magnifier, paint-brush, palette, rocket, shield, star, witch-hat |
  * | **自绘**（rush，2026-11-14）| 2 | sailor, sailor-sleeve |
+ * | **自绘**（小月，2026-11-20）| 1 | moon |
  *
  * ### 自绘那两个：水手服
  *
@@ -53,7 +54,7 @@
  * ## 只有形状，没有颜色
  *
  * 颜色是 `AvatarSpec.color`，跟形状分开。
- * **24 形状 × 6 颜色 = 144 种组合**，侧栏里不会撞脸。
+ * **25 形状 × 6 颜色 = 150 种组合**，侧栏里不会撞脸。
  */
 export type AvatarPreset = {
   /** 形状 id（同时给 UI 显示和写进 spec 的 `id`） */
@@ -170,6 +171,20 @@ export const AVATAR_PRESETS: readonly AvatarPreset[] = [
     eyes: { x: 50, y: 52, spacing: 16, scale: 1.1 },
   },
   {
+    id: "moon",
+    /**
+     * 月牙（小月自绘，2026-11-20）。
+     *
+     * 外圈 r38 的大圆 + 内圈 r32 的挖月弧，两个尖角各用 r5 的圆弧收口
+     * —— 上游文案里写「尖角不要锐」，直接画两段 `A` 相交会剩一个薄尖。
+     *
+     * 单 subpath：整个月牙是一块 mass，转身时整块一起转，不分层
+     * （月牙本来也没有能拆的部件）。脸落在月牙腹部偏左的实心区。
+     */
+    path: "M83.14 71.77A38 38 0 1 1 58.1 12.49A5 5 0 0 1 61.18 20.08A32 32 0 0 0 79.83 64.34A5 5 0 0 1 83.14 71.77Z",
+    eyes: { x: 38, y: 48, spacing: 15, scale: 1.05 },
+  },
+  {
     id: "witch-hat",
     path: "M50 72C72 72 92 75 92 80C92 85 72 87 50 87C28 87 8 85 8 80C8 75 28 72 50 72ZM37 30L63 30Q68 30 68.8 35L77.5 76Q78 80 74 80L26 80Q22 80 22.5 76L31.2 35Q32 30 37 30ZM30.56 38C33 26.5 40 18 52 14C62 10.5 72 9 81 11A3.2 3.2 0 0 1 81 17.4C74 18 69.5 24.5 68.1 31.5L69.44 38Z",
     eyes: { x: 50, y: 54, spacing: 15, scale: 1.05 },
@@ -207,7 +222,7 @@ export const AVATAR_PRESETS: readonly AvatarPreset[] = [
  *
  * 为什么固定几个而不是让用户随便调色：
  * 这里要的是「一眼能认出是这个 agent」，不是「自由创作」。
- * 固定色板保证 22 个形状 × 6 个颜色 = 132 种组合，而且每种都在
+ * 固定色板保证 25 个形状 × 6 个颜色 = 150 种组合，而且每种都在
  * 浅色/深色主题下都够对比度（下面这几个是实物测过的）。
  */
 export const AVATAR_COLORS: readonly string[] = [
