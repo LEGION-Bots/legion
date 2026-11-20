@@ -1160,6 +1160,105 @@ mod prompt {
         );
     }
 
+    /// ⭐ **推荐的选项用 emoji 标出来**（2026-11-20，煊提的）
+    ///
+    /// # 守的是什么
+    ///
+    /// 一次收尾里列了三个选项，其中一个是 agent 自己推荐的 ——
+    /// 但三个按钮**长得一模一样**，用户得先读完三段话才知道哪个被推荐。
+    ///
+    /// ⇒ 推荐项在**文案最前面**顶一个 emoji，一眼就能看出。
+    ///
+    /// # ⚠️ 为什么不断言「用哪个 emoji」
+    ///
+    /// 煊定的：**哪个 emoji 随 agent 自己**。所以这里判的是
+    /// 「写 `legion://ask` 选项的那一行里有 emoji」，不是「等于 ✅」——
+    /// 后者会把一次自由的表达钉成一个硬编码值（换个 emoji 就红，意思却没变）。
+    ///
+    /// # ⚠️ 为什么还要守「emoji 不许跑到别的段」
+    ///
+    /// `guidance()` 头上有条规矩：「给 agent 读的文本要短、无装饰 ——
+    /// emoji 连成串等于没有」。
+    ///
+    /// | 位置 | 谁读 | 该不该有 emoji |
+    /// |---|---|---|
+    /// | guidance 正文 | agent | ❌ 装饰，稀释重点 |
+    /// | 回复里的选项文案 | 用户 | ✅ 标记，一眼可辨 |
+    ///
+    /// 受众不同、规矩不同。但**边界得钉住**：emoji 只许出现在这一节，
+    /// 别借这次改动把装饰散到全文。
+    #[test]
+    fn prompt_tells_agent_mark_recommended_choice() {
+        fn is_emoji(c: char) -> bool {
+            // 粗判就够 —— 只要能把 ✅ 👍 👉 这一族筛出来
+            matches!(c as u32, 0x1F300..=0x1FAFF | 0x2600..=0x27BF | 0x2B00..=0x2BFF)
+        }
+
+        let prompt = legion_ides::system_prompt_for_test(&spec_with(None));
+
+        // ① 告知这个标记存在
+        //
+        // ⚠️ 判据是「推荐 + emoji 两个词都在」，不是只查 `"emoji"`。
+        //    第一版只查 `"emoji"`，结果把整段文案拿掉、只留一句
+        //    「（emoji 写在链接文案里）」的解释，① 照样绿 ——
+        //    因为那两个字还在，指令却没了 —— 典型的「词在、事不在」。
+        assert!(
+            prompt.contains("推荐") && prompt.contains("emoji"),
+            "没提「推荐项用 emoji 标」—— agent 不知道可以标，三个选项还是长得一样：{prompt}"
+        );
+
+        // ② 「只标一个」的边界
+        //
+        // ⚠️ 不是「标得越多越显眼」—— **每个都标 = 没有推荐**，
+        //    而且会把「哪个是推荐的」这个判断原样退回给用户。
+        assert!(
+            prompt.contains("只标一个"),
+            "缺「只标一个」的边界 —— 全标 emoji 等于没推荐：{prompt}"
+        );
+
+        // ③ emoji 得真的写在**链接文案里** —— 也就是方括号之内
+        //
+        // ⚠️ 这里最容易写成 `✅ [让我看 #72](legion://ask)` —— emoji 在链接外，
+        //    按钮上没标记，点下去发的消息里也没它。
+        //
+        // ⚠️ **判据是「方括号之间」，不是「同一行」**。
+        //    第一版写成「行里既有 emoji 又有 legion://ask」，
+        //    结果 `✅ [让我看 #72](legion://ask)` 也全绿 —— emoji 就在旁边一厘米，
+        //    意思完全错了。这个漏是写负向验证时才发现的。
+        let has_marked_example = prompt.lines().any(|l| {
+            let Some(close) = l.find("](legion://ask)") else {
+                return false;
+            };
+            let Some(open) = l[..close].rfind('[') else {
+                return false;
+            };
+            l[open..close].chars().any(is_emoji)
+        });
+        assert!(
+            has_marked_example,
+            "没给出「emoji 写在链接文案里」的完整例子 —— agent 会把 emoji 写到链接外面：{prompt}"
+        );
+
+        // ④ 负向：emoji 只许待在提到它的那一节
+        //
+        // ⚠️ **只扫 `guidance()` 那一段**，不扫整个 prompt。
+        //    第一版就是扫全文，结果被 `whereabouts()` 里那两颗 ⭐ 扫出来了——
+        //    那是「你的本体」那段的强调符号，跟这条规矩无关（也一样不该凭
+        //    「prompt 里有 emoji」就去抓人家）。判据得落在自己的地盘上。
+        let g_start = prompt
+            .find("## 关于工具调用")
+            .expect("guidance() 应该从「关于工具调用」开始");
+        for section in prompt[g_start..].split("\n## ") {
+            if section.contains("emoji") {
+                continue;
+            }
+            assert!(
+                !section.chars().any(is_emoji),
+                "emoji 跑到别的段里去了 —— 它是给用户看的标记，不是给 agent 的装饰：\n{section}"
+            );
+        }
+    }
+
     /// ⭐ **timeline 的冒号坑**（#548，2026-11-15 真机）
     ///
     /// # 守的是什么
