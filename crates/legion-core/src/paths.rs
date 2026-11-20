@@ -923,6 +923,31 @@ impl Roots {
         self.data.join("logs")
     }
 
+    /// ⭐ 审计「调档」的落盘根（`~/.legion/audit-dump/<agent>/<YYYY-MM-DD>.txt`）。
+    ///
+    /// ## ⚠️ 这是**缓存**，不是存储
+    ///
+    /// 真相源是 `legion.db` 的 `chat_message` 表。这个目录整个删掉
+    /// **不影响任何功能** —— 下次要那一天会重新生成（实测 825 条 / 1.37 MB，21 毫秒）。
+    ///
+    /// ⇒ 它**不需要备份、不需要迁移、不需要单独清理接口**，
+    /// 也**不应该**被当成接口 —— 会话结束很久之后它还占着地方，
+    /// 用户手删 `~/.legion/audit-dump` 是完全正当的操作。
+    ///
+    /// ## 为什么不落 `/tmp`
+    ///
+    /// `/tmp` 有两个毛病：①系统会清（macOS 是重启后清一部分）——
+    /// agent 隔一天回来找就没了 ②路径带随机怪字串，人看不懂。
+    /// 而这里路径是「可以读出来念给人听」的。
+    ///
+    /// ## 为什么不落 `~/Documents/legion_home`
+    ///
+    /// 跟 [`Self::logs`] 同一条理由：那是 OneDrive 同步目录。
+    /// 一天 1.4 MB 的工具结果推到云上既慢又没意义。
+    pub fn audit_dump(&self) -> PathBuf {
+        self.data.join("audit-dump")
+    }
+
     // ─────────── agent 的合租房（~/Documents/legion_home）───────────
 
     /// ⭐ 资料库（公共区，用户和所有 agent 共用）

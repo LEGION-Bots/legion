@@ -588,6 +588,8 @@ export const en: Messages = {
       legion_account: "Reads account & quota — balance, used today / this month",
       legion_audit: "Shows what the agent itself did (tool-call log, latest 20)",
       legion_audit_detail: "The full record of one call (verbatim, untruncated)",
+      legion_audit_dump:
+        "Dumps a whole day of calls with full outputs to a file; returns only the path",
       legion_todo_list: "Reads entries (raw query, no \"mine\" filter)",
       legion_todo_my: "Assigned to me, still open",
       legion_todo_status: "Counts only, no bodies — use this for the big picture",

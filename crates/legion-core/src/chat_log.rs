@@ -49,6 +49,7 @@ use super::domain::chat::{
     ChatTurnEnd, OkFilter, ReplyFinish, ToolCallBrief, ToolCallPage, ToolCallQuery, ToolCallRecord,
     TurnQuery,
 };
+use chrono::{DateTime, Local, NaiveDate};
 use rusqlite::{params, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 
@@ -56,7 +57,7 @@ use serde::{Deserialize, Serialize};
 pub const MODULE: &str = "chat";
 
 /// ⚠️ **加迁移就必须改这里** —— 它跟 [`MIGRATIONS`] 的最后一项是同一个数。
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
 
 /// 审计列表里 `args_preview` 最多留多少**字节**。
 ///
@@ -340,7 +341,42 @@ const V5: &str = "
 ALTER TABLE chat_turn ADD COLUMN last_finish TEXT;
 ";
 
-const MIGRATIONS: &[(i64, &str)] = &[(1, V1), (2, V2), (3, V3), (4, V4), (5, V5)];
+/// v6：给「调档」（[`dump_day`]）补一条索引。
+///
+/// ## ⚠️ 先看这组数（真库实测，2026-11-20，adai，23570 条调用 / 23419 条消息）
+///
+/// | 查询形状 | 没索引 | 有索引 |
+/// |---|---|---|
+/// | **只**按 `tool_call_id` join（不走 turn） | **79 秒** | 0.03 秒 |
+/// | `dump_day` 的**实际**形状（先经 turn 再取 message） | **170 毫秒** | 21 毫秒 |
+///
+/// ## ⚠️⚠️ 这里记录一次**误判**（写下来，免得下一个人重犯）
+///
+/// 这条注释的第一版写的是：「没索引 ⇒ 一天一档 79 秒 ⇒ 索引是功能的前提」。
+/// **那是错的。** 79 秒量的是「只按 `tool_call_id` join」那个形状，
+/// 而 `dump_day` 是先走 `chat_turn`（`id` 上有 UNIQUE 索引）再按主键
+/// `(turn_seq, seq)` 定位消息 ⇒ **就算没有这条索引，也只有 170 毫秒**。
+///
+/// ⇒ 正确的因果：**避开 79 秒的是「先从 turn 走」这个 join 形状，不是这条索引。**
+/// 我拿一条裸 `tool_call_id` 查询的耗时去给另一个形状的代码写结论，
+/// 那正是「尺子量错了东西」的标准形状。
+///
+/// ## 那为什么还留着它
+///
+/// 因为**别的形状会用到**：`get_tool_call` 的详情、以及将来 UI 侧
+/// 「按 `call_id` 补结果正文」都只有 `tool_call_id` 一个条件 ——
+/// 那种形状没它就是 79 秒。1 MB 换这个保险，值。
+///
+/// ⚠️ 净收益说清楚：**8 倍（170 ms → 21 ms）+ 1 MB**。不是「从不可用到可用」。
+///
+/// ⚠️ `IF NOT EXISTS`：老库上这条索引可能已经被人手工建过（实测时建过），
+/// 迁移必须幂等 —— 否则升级时炸在一个纯属好事的动作上。
+const V6: &str = "
+CREATE INDEX IF NOT EXISTS idx_chat_message_tool_call
+    ON chat_message(tool_call_id);
+";
+
+const MIGRATIONS: &[(i64, &str)] = &[(1, V1), (2, V2), (3, V3), (4, V4), (5, V5), (6, V6)];
 
 /// 建表（幂等，每次启动都可以无条件调）。
 pub fn migrate(db: &Db) -> Result<(), DbError> {
@@ -1195,6 +1231,263 @@ pub fn get_tool_call(db: &Db, agent_id: &str, seq: i64) -> Result<Option<ToolCal
             )
             .optional()?;
         Ok(row)
+    })
+}
+
+// ───────────────────── “调档”：一天一档 ─────────────────────
+
+/// 一天的档 —— 「调档」的产物。
+///
+/// ## ⚠️ 内容在这里，落盘是调用方的事
+///
+/// 本模块的第一条纪律是「**SQL 只有这一处**」。写文件、建目录、
+/// 决定放哪个盘 —— 都不是仓储的事，所以 [`DayDump::content`] 只给出**该写什么**，
+/// 不给出**写到哪**。
+///
+/// ## ⚠️ 为什么是「一天一个文件」而不是「一次调用一个文件」
+///
+/// 实测（2026-11-20，adai）：一天 825 条 / 1.37 MB（结果正文）。碎成一文件一条就是 825 个文件
+/// ⇒ agent 要一个个开，而且 **不能跳着 grep**。一天一个文件之后：
+///
+/// ```text
+/// grep -n '^## '       → 这一天的全部调用（索引）
+/// grep -n 'seq=12345'  → 直接跳到那一条
+/// read offset=N limit=200 → 只看那一段
+/// ```
+///
+/// 所以「一天」是**最小粒度，也是唯一粒度** —— 不做时间段、不做分页、
+/// 不做摘要。多一个粒度就多一条「什么时候用哪个」的规则要 agent 猜。
+pub struct DayDump {
+    /// 本地日期（`YYYY-MM-DD`）
+    pub date: String,
+    /// 切天用的时区偏移（分钟，东八区 = 480）
+    pub tz_offset_minutes: i32,
+    /// 这一天多少条
+    pub calls: usize,
+    /// 结果正文一共多少字节
+    pub result_bytes: usize,
+    /// **有过但没了**的条数（有结果、但正文不在）
+    pub missing: usize,
+    /// **本来就没有**的条数（调用没跑完 —— `ok IS NULL` 且无正文）
+    ///
+    /// ⚠️ 跟 `missing` **是两件事**，不能合并（同一个病：`Ok(None)` 和 `Err` 不同）。
+    /// 前者是「数据丢了」，后者是「本来就没有」。
+    pub unfinished: usize,
+    /// 档的全文（就是该落盘的内容）
+    pub content: String,
+}
+
+/// 把**某一天**的工具调用连结果全文一起取出来。
+///
+/// # 参数
+///
+/// - `day`：**本地**日期。切天的边界由 `tz_offset_minutes` 算
+/// - `tz_offset_minutes`：本地时区偏移（东八区 = 480）
+///
+/// # ⚠️ 为什么日期和时区是两个参数，而不是一个「今天」
+///
+/// 「今天」是**执行层的事实**（它跑在哪台机器上），不是仓储的事实。
+/// 仓储只回答「给定日期和偏移，有哪些记录」—— 这样测试能固定偏移，
+/// 不会因为 CI 跑在 UTC、开发机跑在 +8 而红绿不同。
+/// 这个坑 `days_with_turns` 已经踩过（那边是前端传偏移），同一个约定。
+///
+/// # ⚠️ 时区算错不会报错，只会让日子错一格
+///
+/// 真实库里 `started_at` 存的是 **UTC**（`2026-11-20T02:48:55.927Z`）。
+/// 按 UTC 切天：本地 11-20 早上 08:00 之前的记录会全部落进 11-19。
+/// agent 说「昨天」，拿到的其实是「前天下午 4 点到昨天下午 4 点」——
+/// **有条数、有内容，就是日子不对**，比崩溃难查得多。
+///
+/// ⇒ 边界用 Rust 算（`chrono`），不用 SQL 的 `date(..., '+480 minutes')`：
+/// 字符串范围比较能吃到 [`V6`] 那条索引，而 `date(列)` 会包一层函数、
+/// 把索引变成扫表。
+pub fn dump_day(
+    db: &Db,
+    agent_id: &str,
+    day: NaiveDate,
+    tz_offset_minutes: i32,
+) -> Result<DayDump, DbError> {
+    use chrono::{Duration, FixedOffset};
+
+    // 本地 00:00 = UTC (00:00 - 偏移)
+    let offset = FixedOffset::east_opt(tz_offset_minutes * 60)
+        .unwrap_or_else(|| FixedOffset::east_opt(0).expect("UTC 偏移恒存在"));
+    let start_local = day.and_hms_opt(0, 0, 0).expect("00:00:00 恒合法");
+    // ⚠️ 用「本地零点减偏移」而不是「UTC 零点」—— 两者相差几小时就是切错天
+    let start_utc = start_local - Duration::minutes(tz_offset_minutes as i64);
+    let end_utc = start_utc + Duration::days(1);
+    // ⚠️ 定长前缀格式：`started_at` 实测全部是 `YYYY-MM-DDTHH:MM:SS.mmmZ`（24 字符），
+    //    所以**字符串比较就是时间比较**，而且吃得下索引。
+    let lo = start_utc.format("%Y-%m-%dT%H:%M:%S").to_string();
+    let hi = end_utc.format("%Y-%m-%dT%H:%M:%S").to_string();
+
+    db.with(|conn| {
+        // ⚠️ LEFT JOIN：**不允许**变成 INNER JOIN。
+        //    孤儿（有调用记录、没有结果消息）必须**出现在档里并标出原因**，
+        //    不能“查不到就静默消失” —— 那会让 agent 以为「这条没输出」。
+        let mut stmt = conn.prepare(
+            "SELECT c.seq, c.name, c.ok, c.arguments, c.result_size, c.started_at,
+                    m.content AS result
+               FROM chat_tool_call c
+               LEFT JOIN chat_turn t
+                      ON t.id = c.turn_id AND t.agent_id = c.agent_id
+               LEFT JOIN chat_message m
+                      ON m.turn_seq = t.seq AND m.tool_call_id = c.call_id
+              WHERE c.agent_id = ?1
+                AND c.started_at >= ?2 AND c.started_at < ?3
+              ORDER BY c.seq ASC",
+        )?;
+
+        struct CallRow {
+            seq: i64,
+            name: String,
+            ok: Option<i64>,
+            arguments: String,
+            local_time: String,
+            /// 调用当时声明的结果字节数（`result_size`）—— 孤儿时用来说「有过，多大」
+            declared_size: Option<i64>,
+            result: Option<String>,
+        }
+
+        let rows = stmt
+            .query_map(params![agent_id, lo, hi], |r| {
+                let started_at: String = r.get("started_at")?;
+                // 解析不了**不报错**——改成档里一行看得见的标记。
+                // ⚠️ 一条脏数据不该让「整天的档」都用不了；但也不能静默当成空。
+                let local_time = DateTime::parse_from_rfc3339(&started_at)
+                    .map(|t| t.with_timezone(&offset).format("%H:%M:%S").to_string())
+                    .unwrap_or_else(|_| format!("<时间解析不了：{started_at}>"));
+                Ok(CallRow {
+                    seq: r.get("seq")?,
+                    name: r.get("name")?,
+                    ok: r.get("ok")?,
+                    arguments: r.get("arguments")?,
+                    local_time,
+                    declared_size: r.get("result_size")?,
+                    result: r.get("result")?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        let mut result_bytes = 0usize;
+        let mut missing = 0usize;
+        let mut unfinished = 0usize;
+        let mut content = String::with_capacity(rows.len() * 640);
+
+        let date_str = day.format("%Y-%m-%d").to_string();
+        let tz_label = format!(
+            "UTC{:+}:{:02}",
+            tz_offset_minutes / 60,
+            (tz_offset_minutes % 60).abs()
+        );
+        content.push_str(&format!(
+            "# {agent_id} @ {date_str}（本地时间 {tz_label}）—— {} 条工具调用\n",
+            rows.len()
+        ));
+        content.push_str(&format!(
+            "# 生成于 {} —— 这是**缓存**，库才是真相源，下次调会重新生成\n",
+            Local::now().format("%Y-%m-%d %H:%M:%S")
+        ));
+        content.push_str("# 列全部：grep -n '^## '   跳一条：grep -n 'seq=12345'\n");
+        content.push_str("# ⚠️ 结果缺失的条目会**写明原因**——不是「它没输出」。\n\n");
+
+        for row in &rows {
+            let verdict = match (row.ok, row.result.as_ref()) {
+                (Some(1), Some(_)) => "ok".to_string(),
+                (Some(0), Some(_)) => "failed".to_string(),
+                (Some(_), Some(_)) => "ok(非 0/1 值)".to_string(),
+                (None, Some(_)) => "pending".to_string(),
+                (None, None) => {
+                    unfinished += 1;
+                    "⚠️ 没有结果（调用没跑完 / 被中断——本来就没有输出）".to_string()
+                }
+                (Some(_), None) => {
+                    missing += 1;
+                    // 带上当时声明的字节数：让「有过」是个具体的事实，不是猜
+                    match row.declared_size {
+                        Some(n) => {
+                            format!("⚠️ 结果丢了（当时声明 {n}B，正文不在——这一轮没落盘就中断了）")
+                        }
+                        None => {
+                            "⚠️ 结果丢了（这一轮没落盘就中断了——有过，但找不回来了）".to_string()
+                        }
+                    }
+                }
+            };
+
+            match row.result.as_deref() {
+                Some(s) => {
+                    result_bytes += s.len();
+                    content.push_str(&format!(
+                        "## seq={} {} {} {verdict} {}B\n",
+                        row.seq,
+                        row.name,
+                        row.local_time,
+                        s.len()
+                    ));
+                }
+                None => {
+                    content.push_str(&format!(
+                        "## seq={} {} {} {verdict}\n",
+                        row.seq, row.name, row.local_time
+                    ));
+                }
+            }
+            content.push_str(&format!("args: {}\n", row.arguments));
+            if let Some(s) = row.result.as_deref() {
+                content.push_str("result:\n");
+                content.push_str(s);
+                if !s.ends_with('\n') {
+                    content.push('\n');
+                }
+            }
+            content.push('\n');
+        }
+
+        Ok(DayDump {
+            date: date_str,
+            tz_offset_minutes,
+            calls: rows.len(),
+            result_bytes,
+            missing,
+            unfinished,
+            content,
+        })
+    })
+}
+
+/// 这个 agent **哪些天有记录**（最近的在前）—— 给「那天是空的」时指路。
+///
+/// ## ⚠️ 为什么必须给这个
+///
+/// 只回一句「这一天没有记录」，agent 不知道是「那天真没干活」还是
+/// 「日期算错了 / 时区算错了」。它就会接着猜别的日子，一次猜一天。
+/// 把**有记录的日子**摆出来，一次就到位。
+///
+/// 判据来源：`memory_status` 的「最近哪些天没有记忆」是同一个形状 ——
+/// **先让它看见洞，它才会去填。**
+pub fn days_with_calls(
+    db: &Db,
+    agent_id: &str,
+    tz_offset_minutes: i32,
+    limit: usize,
+) -> Result<Vec<(String, usize)>, DbError> {
+    let modifier = format!("{tz_offset_minutes:+} minutes");
+    db.with(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT date(started_at, ?2) AS d, COUNT(*) AS n
+               FROM chat_tool_call
+              WHERE agent_id = ?1
+              GROUP BY d
+              ORDER BY d DESC
+              LIMIT ?3",
+        )?;
+        let rows = stmt
+            .query_map(params![agent_id, modifier, limit as i64], |r| {
+                Ok((r.get::<_, String>("d")?, r.get::<_, i64>("n")? as usize))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
     })
 }
 
@@ -3160,5 +3453,288 @@ mod list_turns_full_tests {
         .unwrap();
         assert_eq!(p3.len(), 2, "3 之前的只剩 2 轮");
         assert_eq!(p3[0].id, "t1#2");
+    }
+}
+
+#[cfg(test)]
+mod dump_day_tests {
+    use super::*;
+
+    fn fresh() -> Db {
+        let db = Db::open_in_memory().unwrap();
+        migrate(&db).unwrap();
+        db
+    }
+
+    fn day(s: &str) -> NaiveDate {
+        NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap()
+    }
+
+    /// 一条调用 + 它的结果消息（`result = None` ⇒ **不建结果消息**，造孤儿）。
+    ///
+    /// ⚠️ 结果消息是 `role = Tool` + `tool_call_id`，而 `dump_day` 要经过
+    /// `turn_id → chat_turn.seq → chat_message.turn_seq` 两条 join 才拿得到它。
+    /// 所以 **turn 必须先落盘** —— 不落盘就是「结果丢了」那个形状。
+    fn seed_call(
+        db: &Db,
+        agent: &str,
+        turn_id: &str,
+        call_id: &str,
+        at: &str,
+        result: Option<&str>,
+    ) {
+        let plain = |role: ChatRole, content: &str, tool_call_id: Option<&str>| ChatMessage {
+            role,
+            origin: None,
+            content: content.into(),
+            parts: vec![],
+            reasoning: None,
+            tool_calls: vec![],
+            tool_call_id: tool_call_id.map(String::from),
+        };
+        let mut messages = vec![plain(ChatRole::User, "跑一下", None)];
+        if let Some(r) = result {
+            messages.push(plain(ChatRole::Tool, r, Some(call_id)));
+        }
+        append_turn(
+            db,
+            &ChatTurn {
+                id: turn_id.into(),
+                agent_id: agent.into(),
+                started_at: at.into(),
+                elapsed_ms: None,
+                end_reason: None,
+                last_finish: None,
+                error: None,
+                messages,
+                seq: None,
+            },
+        )
+        .unwrap();
+
+        record_tool_start(
+            db,
+            &ToolCallRecord {
+                agent_id: agent.into(),
+                turn_id: turn_id.into(),
+                call_id: call_id.into(),
+                iter: 1,
+                name: "bash".into(),
+                arguments: r#"{"command":"ls"}"#.into(),
+                ok: None,
+                elapsed_ms: None,
+                detail: None,
+                result_size: None,
+                started_at: at.into(),
+            },
+        )
+        .unwrap();
+    }
+
+    /// ⭐⭐ **切天按本地时区，不是 UTC。**
+    ///
+    /// `2026-11-19T16:30:00Z` 在东八区是 **11-20 00:30**。
+    /// 按 UTC 切会把它算进 11-19 —— agent 说「昨天」就拿到错的档，
+    /// 而且**有条数、有内容，就是日子不对**（不报错的错）。
+    ///
+    /// ⚠️ 测试固定传 `+480`（不走 `Local::now()`）—— 否则同一份代码
+    /// 在 CI（UTC）和开发机（+8）上红绿不同。
+    #[test]
+    fn dump_day_splits_by_local_day_not_utc() {
+        let db = fresh();
+        seed_call(
+            &db,
+            "t1",
+            "t1#1",
+            "c1",
+            "2026-11-19T16:30:00.000Z",
+            Some("半夜跑的"),
+        );
+
+        let local_20 = dump_day(&db, "t1", day("2026-11-20"), 480).unwrap();
+        assert_eq!(local_20.calls, 1, "16:30Z = 本地 11-20 00:30，该算 11-20");
+        assert!(local_20.content.contains("半夜跑的"));
+        assert!(
+            local_20.content.contains("00:30:00"),
+            "档里的时间是**本地时间**，实际：{}",
+            local_20.content
+        );
+
+        let local_19 = dump_day(&db, "t1", day("2026-11-19"), 480).unwrap();
+        assert_eq!(local_19.calls, 0, "按 UTC 切会错把它算进 11-19");
+
+        // ⚠️ 负向对照：偏移为 0（UTC）时它**确实**属于 11-19 ——
+        //    证明上面那个 0 是「时区算对了」，不是「记录根本没进去」。
+        let utc = dump_day(&db, "t1", day("2026-11-19"), 0).unwrap();
+        assert_eq!(utc.calls, 1, "同一份数据在 UTC 下属于 11-19");
+    }
+
+    /// ⭐ **结果正文一字不截**（这是「调档」跟「截断」的分界线）。
+    #[test]
+    fn dump_day_keeps_the_whole_result_verbatim() {
+        let db = fresh();
+        // 100 KB —— 远超任何上下文预算，也远超以前那个 8 KB 的 spill 预览
+        let big = format!("{}\nTHE-END", "x".repeat(100 * 1024));
+        seed_call(
+            &db,
+            "t1",
+            "t1#1",
+            "c1",
+            "2026-11-19T01:00:00.000Z",
+            Some(&big),
+        );
+
+        let d = dump_day(&db, "t1", day("2026-11-19"), 480).unwrap();
+        assert_eq!(d.calls, 1);
+        assert_eq!(d.result_bytes, big.len(), "字节数要是真实的全文长度");
+        assert!(d.content.contains(&big), "正文必须逐字在里面");
+        assert!(d.content.contains("THE-END"), "尾部不能被切掉");
+    }
+
+    /// ⭐⭐ **「有过但没了」和「本来就没有」必须分开**。
+    ///
+    /// 两行都是「查不到结果」，但原因完全相反：
+    /// - `ok = 1` 且没结果消息 ⇒ 结果**曾经存在**，是没落盘（丢了）
+    /// - `ok = NULL` 且没结果消息 ⇒ 调用没跑完，**本来就没有**
+    ///
+    /// 合并成一个「无结果」会让 agent 以为前者「它没输出」—— 判据就错了。
+    #[test]
+    fn dump_day_distinguishes_lost_result_from_unfinished_call() {
+        let db = fresh();
+        seed_call(&db, "t1", "t1#1", "c1", "2026-11-19T01:00:00.000Z", None);
+        seed_call(&db, "t1", "t1#2", "c2", "2026-11-19T02:00:00.000Z", None);
+
+        // c1：跑完了（有结果），但消息没落盘
+        record_tool_complete(
+            &db,
+            &ToolCallOutcome {
+                agent_id: "t1",
+                turn_id: "t1#1",
+                call_id: "c1",
+                ok: true,
+                elapsed_ms: 12,
+                detail: "",
+                result_size: 4096,
+            },
+        )
+        .unwrap();
+        // c2：一直没跑完 ⇒ ok 还是 NULL
+
+        let d = dump_day(&db, "t1", day("2026-11-19"), 480).unwrap();
+        assert_eq!(d.calls, 2, "两条都得进档 —— 不许因为查不到结果就不显示");
+        assert_eq!(d.missing, 1, "c1 是「结果丢了」");
+        assert_eq!(d.unfinished, 1, "c2 是「本来就没有」");
+        assert!(
+            d.content.contains("结果丢了") && d.content.contains("4096B"),
+            "丢的那条要说明「当时声明多大」：{}",
+            d.content
+        );
+        assert!(
+            d.content.contains("没有结果"),
+            "没跑完的那条要另说一句：{}",
+            d.content
+        );
+    }
+
+    /// 档只装自己的 —— `agent_id` 是**查询条件**，不是事后过滤。
+    #[test]
+    fn dump_day_only_contains_your_own_calls() {
+        let db = fresh();
+        seed_call(
+            &db,
+            "t1",
+            "t1#1",
+            "c1",
+            "2026-11-19T01:00:00.000Z",
+            Some("t1 的输出"),
+        );
+        seed_call(
+            &db,
+            "t3",
+            "t3#1",
+            "c2",
+            "2026-11-19T01:00:00.000Z",
+            Some("t3 的输出"),
+        );
+
+        let d = dump_day(&db, "t1", day("2026-11-19"), 480).unwrap();
+        assert_eq!(d.calls, 1);
+        assert!(d.content.contains("t1 的输出"));
+        assert!(
+            !d.content.contains("t3 的输出"),
+            "别人的输出不能出现在档里：{}",
+            d.content
+        );
+    }
+
+    /// ⭐ **索引存在性**（结构断言，`dump_day` 快不快全看它）。
+    ///
+    /// ⚠️ 这条只能验「索引在」；「它在多慢的查询上能救多少」是**实测**
+    /// （两个形状的数都记在 `V6` 的文档里），不是这条测试能证明的。
+    /// 差别在于：索引可能建了却用不上（列类型 / 表达式不同），
+    /// 而且 `dump_day` 本身**不靠它**（真库实测无索引 170 ms / 有索引 21 ms）。
+    /// ⇒ 别把这条绿当成「性能没问题」。
+    #[test]
+    fn tool_call_index_on_messages_exists() {
+        let db = fresh();
+        let n: i64 = db
+            .with(|conn| {
+                Ok(conn.query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' \
+                     AND name = 'idx_chat_message_tool_call'",
+                    [],
+                    |r| r.get(0),
+                )?)
+            })
+            .unwrap();
+        assert_eq!(
+            n, 1,
+            "V6 的索引没建 —— 走 tool_call_id 的查询会退化成全表扫（真库实测 79 秒）"
+        );
+    }
+
+    /// 「那天没记录」时要能指路 —— 列出**哪些天有**。
+    #[test]
+    fn days_with_calls_lists_the_recent_days() {
+        let db = fresh();
+        seed_call(
+            &db,
+            "t1",
+            "t1#1",
+            "c1",
+            "2026-11-18T01:00:00.000Z",
+            Some("a"),
+        );
+        seed_call(
+            &db,
+            "t1",
+            "t1#2",
+            "c2",
+            "2026-11-19T01:00:00.000Z",
+            Some("b"),
+        );
+        seed_call(
+            &db,
+            "t1",
+            "t1#3",
+            "c3",
+            "2026-11-19T02:00:00.000Z",
+            Some("c"),
+        );
+        seed_call(
+            &db,
+            "t3",
+            "t3#1",
+            "c4",
+            "2026-11-19T03:00:00.000Z",
+            Some("d"),
+        );
+
+        let days = days_with_calls(&db, "t1", 480, 7).unwrap();
+        assert_eq!(
+            days,
+            vec![("2026-11-19".to_string(), 2), ("2026-11-18".to_string(), 1)],
+            "新的在前，而且只数自己的"
+        );
     }
 }

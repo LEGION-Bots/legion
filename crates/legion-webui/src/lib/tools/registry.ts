@@ -127,6 +127,7 @@ const TOOL_GROUP: Record<string, ToolGroup> = {
   legion_account: "self",
   legion_audit: "self",
   legion_audit_detail: "self",
+  legion_audit_dump: "self",
 };
 
 /**

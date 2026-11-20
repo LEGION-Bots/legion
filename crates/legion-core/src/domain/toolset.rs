@@ -255,9 +255,9 @@ impl PlatformToolset {
                  \n\
                  用法：先用 `legion_audit` 拿到列表，把其中一条的 `seq` 传给这里的 `id`。\n\
                  \n\
-                 ⚠️ **没有「不给参数就返回当前值」这种用法** —— 流水账没有「当前值」。\n\
-                 \n\
-                 ⚠️ 只能查**你自己的**。传别人的 id 会返回 null，不是报错。"
+                 ⚠️ 流水账没有「当前值」—— 不给参数什么也不返回。\n\
+                 ⚠️ 不给结果输出 —— 要输出全文用 `legion_audit_dump`（一天一档）。\n\
+                 ⚠️ 只能查你自己的。传别人的 id 会返回 null。"
                     .to_string(),
             ),
             input_schema: Some(serde_json::json!({
@@ -269,6 +269,36 @@ impl PlatformToolset {
                     }
                 },
                 "required": ["id"]
+            })),
+            ui_resource: None,
+            visibility: None,
+        });
+
+        // ⭐⭐ 调档（一天一档）—— 结果全文不进上下文，只给文件路径。
+        //
+        // ⚠️ 为什么不是一个 `dump: true` 开关：开关是布尔陷阱
+        //    （「空参读什么」歧义），而且两种调用的返回体量差一个量级，
+        //    写在同一个 description 里必有一方差。判据见 `docs/tool-design.md` §9.5。
+        tools.push(ToolDescriptor {
+            icons: vec![],
+            name: "legion_audit_dump".to_string(),
+            description: Some(
+                "把某一天的**工具调用连结果全文**落成一个文件，只回路径 —— 内容不进上下文。\n\
+                 \n\
+                 `legion_audit` 只有元信息、`legion_audit_detail` 只有参数，两者都看不到输出。\n\
+                 \n\
+                 ⚠️ 文件可能 2 MB：先 `grep -n '^## '` 列清单，再跳到某条。\n\
+                 ⚠️ 是缓存，删了会重生成；当天无记录时不建文件，会告诉你哪几天有。"
+                    .to_string(),
+            ),
+            input_schema: Some(serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "date": {
+                        "type": "string",
+                        "description": "哪一天（本地时间，`YYYY-MM-DD`，如 \"2026-11-19\"）。不给 = 今天"
+                    }
+                }
             })),
             ui_resource: None,
             visibility: None,

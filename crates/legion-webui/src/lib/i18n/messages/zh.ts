@@ -878,6 +878,7 @@ export const zh = {
       legion_account: "读账户与额度 —— 余额、今日 / 本月已用",
       legion_audit: "查自己干过什么（工具调用流水，最近 20 条）",
       legion_audit_detail: "某一次调用的完整记录（原文，不截断）",
+      legion_audit_dump: "把一整天调用连结果全文落成文件，只回路径",
       legion_todo_list: "读条目（原始查询，不预置「我的」）",
       legion_todo_my: "派给我、还没做完的",
       legion_todo_status: "只回计数不回正文 —— 看全貌用这个",

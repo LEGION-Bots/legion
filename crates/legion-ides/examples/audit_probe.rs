@@ -7,6 +7,8 @@
 //!
 //! ```bash
 //! cargo run -q -p legion-ides --example audit_probe -- ~/.legion/legion.db t1
+//! # 第三个参数可选：调档的日期（不给 = 今天）。第 ⑧ 段会用它量 `dump_day` 的耗时。
+//! cargo run -q -p legion-ides --example audit_probe -- ~/.legion/legion.db adai 2026-11-19
 //! ```
 
 use std::sync::Arc;
@@ -14,7 +16,7 @@ use std::sync::Arc;
 use ides_core::tool::Tool;
 use legion_core::chat_log;
 use legion_core::db::Db;
-use legion_ides::audit_tool::{LegionAuditDetailTool, LegionAuditTool};
+use legion_ides::audit_tool::{LegionAuditDetailTool, LegionAuditDumpTool, LegionAuditTool};
 use legion_ides::scope::LegionScope;
 
 #[tokio::main]
@@ -25,6 +27,7 @@ async fn main() -> anyhow::Result<()> {
         format!("{home}/.legion/legion.db")
     });
     let agent = args.next().unwrap_or_else(|| "t1".to_string());
+    let dump_date = args.next();
 
     let db = Arc::new(Db::open(std::path::Path::new(&path))?);
     // ⚠️ 真库要**先迁移**（v2 → v3 加 seq），否则查询会炸
@@ -106,8 +109,38 @@ async fn main() -> anyhow::Result<()> {
     println!("\n⑦ 没有库（LegionScope::bare）");
     let bare = LegionScope::bare("/tmp");
     let v: serde_json::Value = serde_json::from_str(&LegionAuditTool::new(&bare).call("").await?)?;
-    println!("   available = {}", v["status"]["available"]);
-    println!("   message = {}", v["message"]);
+    println!("   status = {}", v["status"]);
+
+    // ── ⑧ 调档（一天一档）：全文进文件，返回只有路径 ──
+    //
+    // ⭐ 这段就是「79 秒 vs 170 毫秒 vs 21 毫秒」那三个数怎么量的——
+    //    留着它，下次改 `dump_day` 或换索引策略时能当场再量一遍。
+    println!("\n⑧ 调档（一天一档）");
+    // ⚠️ 落盘根指到临时目录，别往真实 `~/.legion/audit-dump` 里写
+    let probe_home = std::env::temp_dir().join("legion-audit-probe-home");
+    let dump =
+        LegionAuditDumpTool::new(&scope).with_roots(legion_core::Roots::from_home(&probe_home));
+    let mut req = serde_json::Map::new();
+    if let Some(d) = &dump_date {
+        req.insert("date".into(), serde_json::json!(d));
+    }
+    let t0 = std::time::Instant::now();
+    let raw = dump
+        .call(&serde_json::Value::Object(req).to_string())
+        .await?;
+    let ms = t0.elapsed().as_millis();
+    let v: serde_json::Value = serde_json::from_str(&raw)?;
+    println!("   item = {}", v["item"]);
+    println!("   耗时 {ms} ms（含 SQL + 落盘）");
+    if let Some(p) = v["item"]["path"].as_str() {
+        let n = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+        println!("   文件 {} 字节，存在 = {}", n, n > 0);
+        // 抽查索引行能 grep 到
+        let body = std::fs::read_to_string(p).unwrap_or_default();
+        let n_headers = body.lines().filter(|l| l.starts_with("## seq=")).count();
+        println!("   '## seq=' 行数 = {n_headers}");
+    }
+    println!("   message = {}", v["message"].as_str().unwrap_or_default());
 
     Ok(())
 }

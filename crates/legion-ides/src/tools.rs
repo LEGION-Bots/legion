@@ -268,9 +268,17 @@ pub fn legion_toolset(deps: ToolDeps) -> ides_core::tool::ToolSet {
             agent,
         ))));
     }
-    // 审计：**只看自己**（agent_id 在构造时绑死）
+    // 审计：**接口层只看自己**（`agent_id` 在构造时绑死）
     set.add(Arc::new(crate::audit_tool::LegionAuditTool::new(&scope)));
     set.add(Arc::new(crate::audit_tool::LegionAuditDetailTool::new(
+        &scope,
+    )));
+    // ⭐ 调档（一天一档）：结果全文落文件，只回路径。
+    //
+    // ⚠️ 跟列表/详情**分三个工具**而不是一个带 `detail` / `dump` 开关：
+    //    开关是布尔陷阱（「空参读什么」歧义、组合爆炸），三个工具各自
+    //    的 description 能写清「什么场景用我」。判据见 `docs/tool-design.md` §9.5。
+    set.add(Arc::new(crate::audit_tool::LegionAuditDumpTool::new(
         &scope,
     )));
 
