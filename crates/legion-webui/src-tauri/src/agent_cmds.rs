@@ -33,7 +33,7 @@ use legion_core::{
 };
 use legion_ides::IdesAgentHost;
 use serde::Serialize;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 // ============ ⭐ 凭据源装配：dev / release 的差别**只在这一处** ============
 //
@@ -310,6 +310,38 @@ struct TauriSink {
     reasoning_count: legion_core::delta_counter::DeltaCounter,
 }
 
+impl TauriSink {
+    /// 把一条诊断信息写进**日志文件**（`~/.legion/logs/*.jsonl`）。
+    ///
+    /// # ⚠️ 为什么 `eprintln!` 不够 —— 打包版的 stderr 是 `/dev/null`
+    ///
+    /// 实测（2026-11-13）：打包版 legion 进程的 `stdout` / `stderr`
+    /// 都指向 `/dev/null`。⇒ **只 eprintln 等于什么都没说。**
+    ///
+    /// # ⚠️⚠️ 为什么 `Error` 事件必须落盘（#640）
+    ///
+    /// 以前不需要：界面上直接显示 `detail` 原文，就算有交代。
+    /// 现在 release 构建要把它换成兜底文案（“发生未知错误…”）——
+    /// **那一改就会把用户机器上唯一的副本干掉**。
+    ///
+    /// 顺序反过来（先砍界面再接日志）= 自断排查链：
+    /// 用户报“报错了”，日志里 `grep` 命中 0 次，只能靠“它没出现”反推。
+    ///
+    /// # ⚠️ 拿不到句柄就静默跳过
+    ///
+    /// 用 `try_state` 而不是 `state`：**记日志失败不该让发事件崩**。
+    /// 现在 `TauriSink` 只在真实 app 里建，但将来单测要能构造它。
+    fn log_to_file(&self, level: legion_core::logging::LogLevel, msg: &str) {
+        let Some(log) = self.app.try_state::<crate::logging_bridge::AppLog>() else {
+            return;
+        };
+        let Some(session) = self.app.try_state::<crate::logging_bridge::SessionId>() else {
+            return;
+        };
+        crate::logging_bridge::write_log(&log.0, &session.0, level, msg);
+    }
+}
+
 impl AgentEventSink for TauriSink {
     fn emit(&self, event: AgentEvent) {
         // ⚠️ 只打「第一类事件」的摘要，不打正文（正文已经在前端渲染了，
@@ -348,7 +380,13 @@ impl AgentEventSink for TauriSink {
                 self.reasoning_count.bump();
             }
             AgentEvent::Error { turn_id, detail } => {
-                eprintln!("[agent] → error（{turn_id}）：{detail}")
+                // ⚠️⚠️ 这一行是 release 构建里**错误原文的唯一落点**（#640）：
+                //     界面那边会把 `detail` 换成兜底文案，而 `eprintln!`
+                //     在打包版到不了任何地方（stderr = /dev/null）。
+                //     两个通道**必须都给**，少一个就是丢证据。
+                let msg = format!("[agent] → error（{turn_id}）：{detail}");
+                eprintln!("{msg}");
+                self.log_to_file(legion_core::logging::LogLevel::Error, &msg);
             }
             // ⚠️ 用 `_ =>` 是**有意**的：这里只是日志摘要，不是契约。
             //    契约由 `legion-core/tests/agent_event_contract.rs` 守，

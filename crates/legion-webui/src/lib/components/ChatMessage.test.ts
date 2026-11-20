@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import { render } from "svelte/server";
 import ChatMessage from "./ChatMessage.svelte";
 import type { AssistantTurn, UserMessage } from "$lib/chat/reducer";
+import { t } from "$lib/i18n/index.svelte";
+import { resetBuildModeForTest, setBuildMode } from "$lib/platform/build-mode";
 
 /**
  * 组件级渲染断言（L1 层，**不起浏览器**）。
@@ -194,5 +196,77 @@ describe("ChatMessage —— 轨迹渲染（接线）", () => {
     );
     expect(out).toContain("mq-line");
     expect(out).toContain("先找 reducer 怎么配对 tool_result");
+  });
+});
+
+/**
+ * ⭐⭐ 错误详情行的**接线**（#640，2026-11-20）
+ *
+ * # 这组守的是「接线」，不是「零件」
+ *
+ * `chat/error-text.test.ts` 测的是 `displayError()` 这个**零件** —— 它绿只能
+ * 证明「函数该简化时会简化」，**证明不了 `ChatMessage` 真的调了它**。
+ *
+ * 把模板改回 `<p class="err">✕ {message.error}</p>`，零件测试 **5/5 依然全绿**，
+ * 而 release 包会把 403 报文原样摊给用户 —— 正是本文件头那句
+ * 「测了零件不等于测了接线」。
+ *
+ * # ⚠️ 默认构建模式是 unknown ⇒ 走 release 分支
+ *
+ * `setBuildMode()` 只在 `main.ts` 启动时调，测试进程里没人调 ⇒ `isDevBuild()` 是
+ * `null` ⇒ 按 release 处理。**这恰好是要断言的默认安全侧。**
+ */
+describe("ChatMessage —— 错误详情行（接线）", () => {
+  /** 夹具是**事故原文**（#640 真机截图 2026-11-16），不是编的 */
+  const REAL_403 =
+    "chat completion 流式请求失败: 403 Forbidden new_api_error: token quota is not " +
+    "enough, token remain quota: $ 0.020000, need quota: $ 0.067700 (request id: " +
+    "202611161257337568190638268d9d7U7d4Wd) (param: ) (code: pre_consume_token_quota_failed)";
+
+  /** 用户不该在界面上看到的后端细节 —— 逐条列，别只断言「等于兜底文案」 */
+  const LEAKS = [
+    "new_api_error",
+    "token remain quota",
+    "$ 0.020000",
+    "request id",
+    "pre_consume_token_quota_failed",
+  ];
+
+  const failedTurn = (error: string): AssistantTurn => ({
+    kind: "assistant",
+    id: "a1",
+    status: "error",
+    error,
+    iters: [],
+  });
+
+  it("⚠️⭐ release（默认）：HTML 里一个后端细节都不许有", () => {
+    resetBuildModeForTest();
+    const out = html(failedTurn(REAL_403));
+
+    for (const leak of LEAKS) {
+      expect(out, `release 界面上漏了「${leak}」`).not.toContain(leak);
+    }
+    // 正向着断言：显示的是 i18n 里那句兜底文案（语言无关，不硬编码中文）
+    expect(out).toContain(t().chat.errorUnknown);
+  });
+
+  it("dev 构建：原文必须逐字出现（排障全靠它）", () => {
+    setBuildMode(true);
+    try {
+      const out = html(failedTurn(REAL_403));
+      // 用标识符断言而不是整串 —— SSR 出来的 HTML 里空白可能被规整
+      expect(out).toContain("new_api_error");
+      expect(out).toContain("pre_consume_token_quota_failed");
+      expect(out).not.toContain(t().chat.errorUnknown);
+    } finally {
+      resetBuildModeForTest();
+    }
+  });
+
+  it("失败但没有 error 文本 ⇒ 兜底文案，不是空的红色 ✕", () => {
+    resetBuildModeForTest();
+    const out = html({ kind: "assistant", id: "a1", status: "error", iters: [] });
+    expect(out).toContain(t().chat.errorUnknown);
   });
 });

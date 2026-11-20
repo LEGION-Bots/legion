@@ -26,9 +26,22 @@
 //! # 做法：白名单 + 反腐烂检查
 //!
 //! 1. 下面 `MANAGED` 列出壳里 `.manage()` 的类型
-//! 2. 扫所有 `State<'_, T>`，T 必须在里面
+//! 2. 扫所有取 state 的地方，T 必须在里面
 //! 3. **另一条测试**保证 `MANAGED` 没腐烂 —— 每一项都必须真的出现在
 //!    某个 `.manage(...)` 附近，否则说明白名单过期了
+//!
+//! ## ⚠️ 三种取 state 的写法，失败方式不同
+//!
+//! | 写法 | 没 manage 时 | 隐蔽程度 |
+//! |---|---|---|
+//! | `State<'_, T>`（命令参数） | 调用时返回 `state not managed` | 有错，看得见 |
+//! | `app.state::<T>()` | **panic** | 明显 |
+//! | `app.try_state::<T>()` | 返回 `None` | ⚠️⚠️ **最隐蔽** |
+//!
+//! `try_state` 是 2026-11-20（#640）为「记日志失败不能把发事件搞挂」引进的 ——
+//! 那个 `else { return; }` 是对的，但**如果类型名写错了，它就永远 `return`**：
+//! 编译绿、测试绿、真机上日志一次都不写，且**不报任何错**。
+//! ⇒ 它必须和 `State` 同等对待。
 //!
 //! ⚠️ 为什么白名单不自动扫出来（试过，失败了）：`.manage(agent_state)` 的是**变量**，
 //! 要反查 `let agent_state = match ... { => AgentState::Ready(..) }` 里的类型 ——
@@ -70,41 +83,96 @@ fn rs_files() -> Vec<PathBuf> {
     out
 }
 
-/// 收集所有 `State<'_, T>` 里的 T（跳过注释行）。
+/// 从 `pos` 之后取出类型路径（允许 `::` 分隔，取到 `>` 或其它字符）。
+fn type_after(line: &str, pos: usize) -> String {
+    line[pos..]
+        .chars()
+        .skip_while(|c| c.is_whitespace())
+        .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == ':')
+        .collect()
+}
+
+/// 取路径最后一段（`crate::logging_bridge::AppLog` ⇒ `AppLog`）。
+fn last_segment(ty: &str) -> String {
+    ty.rsplit("::").next().unwrap_or(ty).to_string()
+}
+
+/// 从**一行源码**里取出所有被取用的 state 类型（只保留路径最后一段）。
+///
+/// 三种写法都认：`State<'_, T>` / `state::<T>()` / `try_state::<T>()`。
+///
+/// ## ⚠️ `try_state::<` 里含 `state::<` 子串
+///
+/// 所以必须先扫 `try_state::<`，再扫 `state::<` 时把它那一段排除掉。
+/// 否则 `try_state::<Foo>()` 会被数成两处 —— 不影响上面的白名单判断，
+/// 但会让「扫到多少处」这个防空转断言变得不可信。
+///
+/// 抽成纯函数是为了能单独测（`state_types()` 要读文件系统，没法喂夹具）。
+fn types_in_line(line: &str) -> Vec<String> {
+    let t = line.trim();
+    // 注释里会写**反例**（本仓库的注释就写了，含本文件头），不能算
+    if t.starts_with("//") || t.starts_with("*") {
+        return Vec::new();
+    }
+
+    let mut out = Vec::new();
+
+    // ① 命令参数：`State<'_, T>`
+    if let Some(pos) = line.find("State<'_,") {
+        let ty = type_after(line, pos + "State<'_,".len());
+        if !ty.is_empty() {
+            out.push(last_segment(&ty));
+        }
+    }
+
+    // ② `try_state::<T>()` —— 必须先扫（它的字面里含 `state::<`）
+    for (pos, _) in line.match_indices("try_state::<") {
+        let ty = type_after(line, pos + "try_state::<".len());
+        if !ty.is_empty() {
+            out.push(last_segment(&ty));
+        }
+    }
+
+    // ③ `state::<T>()` —— 排除 `try_state` 里的那一段
+    //
+    // ⚠️ 用 `ends_with("try_")` 而不是算偏移：`try_` 是 4 个字符，
+    //    我第一版写成 `&line[pos - 5..pos] == "try_"` —— 错了**一位**，
+    //    `try_state::<Foo>()` 被数成两处（是测试抓到的，不是看出来的）。
+    for (pos, _) in line.match_indices("state::<") {
+        if line[..pos].ends_with("try_") {
+            continue;
+        }
+        let ty = type_after(line, pos + "state::<".len());
+        if !ty.is_empty() {
+            out.push(last_segment(&ty));
+        }
+    }
+
+    out
+}
+
+/// 收集所有取 Tauri state 的地方 —— 返回 (文件, 类型, 行号)。
 fn state_types() -> Vec<(String, String, usize)> {
     let mut out = Vec::new();
     for f in rs_files() {
         let s = std::fs::read_to_string(&f).unwrap_or_default();
         let fname = f.file_name().unwrap().to_string_lossy().to_string();
         for (i, line) in s.lines().enumerate() {
-            let t = line.trim();
-            // 注释里会写**反例**（本仓库的注释就写了），不能算
-            if t.starts_with("//") || t.starts_with("*") {
-                continue;
+            for ty in types_in_line(line) {
+                out.push((fname.clone(), ty, i + 1));
             }
-            let Some(pos) = line.find("State<'_,") else {
-                continue;
-            };
-            let rest = &line[pos + "State<'_,".len()..];
-            let ty: String = rest
-                .chars()
-                .skip_while(|c| c.is_whitespace())
-                .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == ':')
-                .collect();
-            if ty.is_empty() {
-                continue;
-            }
-            let last = ty.rsplit("::").next().unwrap_or(&ty).to_string();
-            out.push((fname.clone(), last, i + 1));
         }
     }
     out
 }
 
-/// ⭐⭐ **每个 `State<'_, T>` 的 T 都必须被 `.manage()` 过。**
+/// ⭐⭐ **每个取 state 的类型都必须被 `.manage()` 过。**
 ///
 /// 红的样子：加了一条命令，`State` 里写了个壳没管理的类型 ——
 /// 编译绿、测试绿，真机上那个命令一调就报 `state not managed`。
+///
+/// ⚠️ `try_state::<T>()` 写错类型**连报错都没有** —— 它永远返回 `None`，
+/// 调用方 `else { return; }` 静默跳过（#640 的日志就写在这种路径上）。
 #[test]
 fn 每个_state_类型都被_manage_过() {
     let states = state_types();
@@ -232,5 +300,143 @@ fn 扫到了真实的命令() {
     assert!(
         joined.contains("PlatformState"),
         "扫到的 State 里没有 PlatformState —— 结果不可信：\n{joined}"
+    );
+}
+
+// ══════════════════════════════════════════════════════════════════
+// 扫描器自身的判据
+// ══════════════════════════════════════════════════════════════════
+//
+// ⚠️ 为什么这些必须有：`state_types()` 要读文件系统，喂不了夹具
+// ⇒ 抽出了 `types_in_line()`。**没有这一组，扩展扫描可能是空转**：
+// 加了 `try_state::<` 的匹配分支，但如果写错了前缀，上面那条白名单测试
+// 依然全绿（它只是没扫到东西而已，而「没扫到」和「都合法」在断言里长得一样）。
+
+/// 三种写法各喂一行，看认不认得出来。
+#[test]
+fn 一行里三种写法都认得出来() {
+    // ① 命令参数
+    assert_eq!(
+        types_in_line("    platform: tauri::State<'_, PlatformState>,"),
+        vec!["PlatformState"]
+    );
+    // ② 代码里取（panic 版）
+    assert_eq!(
+        types_in_line("    let log = app.state::<logging_bridge::AppLog>().0.clone();"),
+        vec!["AppLog"]
+    );
+    // ③ 代码里取（静默 None 版）—— 路径带 `::`，只留最后一段
+    assert_eq!(
+        types_in_line(
+            "        let Some(log) = self.app.try_state::<crate::logging_bridge::AppLog>() else {"
+        ),
+        vec!["AppLog"]
+    );
+}
+
+/// ⚠️ `try_state::<` 里含 `state::<` 子串 —— 不能数成两处。
+///
+/// 数成两处本身不改判断，但会让 `state_types().len()` 虚高，
+/// 而那个数正是防空转断言的依据。
+#[test]
+fn try_state_不会被数成两处() {
+    let got = types_in_line("self.app.try_state::<Foo>()");
+    assert_eq!(
+        got,
+        vec!["Foo"],
+        "`try_state::<` 含 `state::<` 子串，被数成了多处：{got:?}"
+    );
+}
+
+/// 注释里的反例不算（本仓库注释里写了不少 `State<'_, WrongType>` 的例子）。
+#[test]
+fn 注释行不算() {
+    assert!(types_in_line("// try_state::<Foo>()").is_empty());
+    assert!(types_in_line(" * /// State<'_, Foo>").is_empty());
+    assert!(types_in_line("    // let x = app.state::<Bar>();").is_empty());
+}
+
+/// ⭐ 防空转 ②：`try_state` 那一处必须**真的扫到了**。
+///
+/// 这一条守的是「扩展了扫描」本身 —— 而不是「扫描结果合法」。
+#[test]
+fn 扫到了_try_state_的用法() {
+    let states = state_types();
+    let hit = states
+        .iter()
+        .any(|(f, ty, _)| f == "agent_cmds.rs" && ty == "AppLog");
+    assert!(
+        hit,
+        "没扫到 `agent_cmds.rs` 里的 `try_state::<AppLog>()` —— \
+         要么扫描逻辑没生效，要么那行被删了。\n\
+         ⚠️ 这处是 #640 的日志落点：扫不到它，那条 `else {{ return; }}` \
+         写错类型时不会有任何东西变红（编译绿、测试绿、真机上日志一次不写）。\n\
+         扫到的全部：{states:?}"
+    );
+}
+
+/// ⭐⭐ **`AgentEvent::Error` 分支必须真的调日志落点**（#640）
+///
+/// # 为什么必须单独守这一条
+///
+/// 上面所有「取的 state 类型合法」的测试**都守不住它**。
+/// 实测：把 `self.log_to_file(...)` 那一行删掉，本文件 **7 条全绿** ——
+/// 因为 `log_to_file` 方法本身还在（里面的 `try_state` 依然被扫到），
+/// 只是**没人调它**。
+///
+/// 而那一行正是 release 包里错误原文的**唯一落点**：
+/// 界面已改成兜底文案，打包版的 stderr 是 `/dev/null`。
+/// 删掉它 ⇒ 用户报错后，日志里 `grep` 命中 0 次，只能靠「它没出现」反推。
+///
+/// # ⚠️ 这是文本级判据，有局限
+///
+/// 它认的是「`AgentEvent::Error` 那一臂里出现了 `log_to_file(`」。
+/// 重构把处理挪进另一个函数时它会红 —— 那是**该更新测试**，不是该删测试。
+#[test]
+fn error_分支真的调了日志落点() {
+    let path = src_dir().join("agent_cmds.rs");
+    let s = std::fs::read_to_string(&path).unwrap_or_default();
+    let lines: Vec<&str> = s.lines().collect();
+
+    let is_code = |l: &str| {
+        let t = l.trim();
+        !t.starts_with("//") && !t.starts_with('*')
+    };
+
+    // ① 找 `AgentEvent::Error {` 那一臂
+    let Some(start) = lines
+        .iter()
+        .position(|l| is_code(l) && l.trim().starts_with("AgentEvent::Error {"))
+    else {
+        panic!(
+            "在 agent_cmds.rs 里找不到 `AgentEvent::Error {{` 的 match 臂 —— \
+             要么事件改名了，要么这条测试的定位词过期了。\n\
+             ⚠️ 这一臂是 release 包里错误原文**唯一落点**，不能默默丢失。"
+        );
+    };
+
+    // ② 该臂的范围：到下一个 `AgentEvent::` / `_ =>` 为止
+    let end = lines[start + 1..]
+        .iter()
+        .position(|l| {
+            is_code(l) && (l.trim().starts_with("AgentEvent::") || l.trim().starts_with("_ =>"))
+        })
+        .map(|i| start + 1 + i)
+        .unwrap_or(lines.len());
+
+    // ③ 范围内必须出现调用（排除注释行 —— 注释里写一遍不算）
+    let called = lines[start..end]
+        .iter()
+        .any(|l| is_code(l) && l.contains("log_to_file("));
+
+    assert!(
+        called,
+        "`AgentEvent::Error` 分支里**没有调用 `log_to_file(`**（agent_cmds.rs:{}~{end}）。\n\
+         \n\
+         ⚠️⚠️ release 构建里界面上只剩兜底文案，这一臂是错误原文的唯一落点。\n\
+         没有它 = 用户报错后日志里查不到任何东西（打包版 stderr 是 /dev/null）。\n\
+         \n\
+         实测过：删掉那一行，本文件其它测试**全绿** —— 所以这条不能少。",
+        start + 1
     );
 }
