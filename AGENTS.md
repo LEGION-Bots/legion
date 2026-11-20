@@ -63,7 +63,7 @@
 
 | 谁 | 地盘 | 管什么 | ⚠️ 边界（这些不归他） |
 |---|---|---|---|
-| **阿呆** `adai` | **地基 · 跨平台主干** | `legion-core/src/` 主干 —— paths · db · spawn · logging · secrets · 装配 · `docs/arch/` · 本文档 | — |
+| **阿呆** `tckm.adai` | **地基 · 跨平台主干** | `legion-core/src/` 主干 —— paths · db · spawn · logging · secrets · 装配 · `docs/arch/` · 本文档 | — |
 | **t1** | **MCP** | `mcp/` · `mcp_*_tool.rs` · MCP 前端与 hub | `browser/`（归 yan） |
 | **t2** | **平台工具 · 后台任务/进程 · 基建** | `domain/toolset.rs` · `*_tools.rs` 执行体 · `processes/` 进程表 · **后台任务与后台进程**的运行 / 支持 / 基建 | ⚠️ `browser_tools.rs` / `browser/` 归 yan —— 别当「执行体」顺手改 |
 | **tckm.yan** | **computer-use · browser-use** | `core/src/browser/`（约 6.5k 行，含测试）· `domain/browser_tools.rs` · `legion-ides/src/browser_tool.rs` · **computer-use 实现在独立仓 `legion-computer-use`，那边做好才接进来；本仓接入面待定（现在零行）** | 兼着 Windows 侧共同地盘（见 §二） |
@@ -156,7 +156,7 @@
 | 任何人 | 别人的地盘 | 开 issue 或提 PR 等人审，**别直接改** |
 
 ⚠️ **表是现状，不是终态。** `processes/` 归 **t2 长期持有**（2026-11-20 定）——
-原来「#495 做完移交 adai」的安排**已撤销**：用户明确 t2 以后负责后台任务 / 后台进程与相关基建。
+原来「#495 做完移交 `tckm.adai`」的安排**已撤销**：用户明确 t2 以后负责后台任务 / 后台进程与相关基建。
 ⚠️ **判据：不确定这块是谁的 ⇒ 先问，别先动。** 重写别人的比空着更贵。
 归属写在表上，不靠记忆。
 
