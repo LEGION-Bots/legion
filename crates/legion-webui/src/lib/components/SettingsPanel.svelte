@@ -33,11 +33,15 @@
   import ShortcutSection from "$lib/components/settings/ShortcutSection.svelte";
   import ToolsSection from "$lib/components/settings/ToolsSection.svelte";
   import PartnersSection from "$lib/components/settings/PartnersSection.svelte";
+  import ProvidersSection from "$lib/components/settings/ProvidersSection.svelte";
 
   import {
     User as IconAccount,
     Users as IconPartners,
     Palette as IconAppearance,
+    /* ⭐ 模型供应商（#614）—— `Server` 是「一台上游机器」那个意象，
+       跟这个 section 「接一个网关」对得上。 */
+    Server as IconProviders,
     Keyboard as IconShortcut,
     Wrench as IconTools,
   } from "@lucide/svelte";
@@ -47,7 +51,13 @@
    *
    * ⚠️ 顺序不在这里定：nav 的顺序看 `NAV_ITEMS`（账户在最上，煊 10-18 拍）。
    */
-  type SettingsSection = "account" | "partners" | "appearance" | "shortcut" | "tools";
+  type SettingsSection =
+    | "account"
+    | "partners"
+    | "appearance"
+    | "providers"
+    | "shortcut"
+    | "tools";
 
   /**
    * ⭐ 导航清单 —— **平铺一列，不分分组**（煊 2026-11-11 拍）。
@@ -62,6 +72,16 @@
     { id: "account", label: () => t().settings.navAccount, icon: IconAccount },
     { id: "partners", label: () => t().settings.navPartners, icon: IconPartners },
     { id: "appearance", label: () => t().settings.navAppearance, icon: IconAppearance },
+    /*
+     * ⭐ 模型供应商（BYOK）—— #614。
+     *
+     * ⚠️ 它放在「外观」之后、「快捷键」之前：模型是**能干什么**，快捷键是
+     *    **怎么操作**。先有用，再有手法。
+     *
+     * ⚠️ **release 也显示**（煊 2026-11-20 拍）—— #673 已经把「读取」和
+     *    「要不要让用户知道能配」拆开了：读取=功能一律开，可见性=前端这件事。
+     */
+    { id: "providers", label: () => t().settings.navProviders, icon: IconProviders },
     { id: "shortcut", label: () => t().settings.navShortcut, icon: IconShortcut },
     { id: "tools", label: () => t().settings.navTools, icon: IconTools },
   ];
@@ -368,6 +388,8 @@
             <AccountSection />
           {:else if activeSection === "appearance"}
             <AppearanceSection />
+          {:else if activeSection === "providers"}
+            <ProvidersSection />
           {:else if activeSection === "shortcut"}
             <ShortcutSection />
           {:else}
