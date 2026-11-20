@@ -354,6 +354,61 @@ pub struct Roots {
     output: PathBuf,
 }
 
+/// ⭐ 审计「调档」的落盘根（`<temp>/legion-audit-dump/<agent>/<YYYY-MM-DD>.txt`）。
+///
+/// ## ⚠️ 这是**缓存**，不是存储
+///
+/// 真相源是 `legion.db` 的 `chat_message` 表。这个目录整个删掉
+/// **不影响任何功能** —— 下次要那一天会重新生成（实测 825 条 / 1.37 MB，21 毫秒）。
+///
+/// ⇒ 它**不需要备份、不需要迁移、不需要单独清理接口**，
+/// 也**不应该**被当成接口 —— 用户手删这个目录是完全正当的操作。
+///
+/// ## 为什么是**系统临时目录**（2026-11-20 定）
+///
+/// 第一版落在 `~/.legion/audit-dump`，理由是「路径念得出来、系统不会清」。
+/// 后来反过来 —— **「系统自己会清」正是想要的那条性质**：调档是回看用的缓存，
+/// 不是资产，让它自己消失比让我写一个 prune 更省事、也更不容易删错。
+///
+/// 但「临时目录」有两种，差别**不是细节**：
+///
+/// | | 硬编码 `/tmp` | **`temp_dir()`（本函数）** |
+/// |---|---|---|
+/// | 权限 | 1777 **全体可写** ⇒ 别人能抢先放同名符号链接，把你的 `create()` 引到别处 | **700 per-user，天然挡掉** |
+/// | 跨平台 | Windows 没有 `/tmp` | 统一（Linux 就是 `/tmp`，Windows 是 `%TEMP%`） |
+/// | 谁清 | `tmp_cleaner`，3 天 | macOS 重启即清 / Linux systemd-tmpfiles 10 天 / Windows Storage Sense |
+///
+/// ⇒ 用 `temp_dir()` 之后**连 `mkdir(0700)` 那层兜底都不需要**（目录本身就是 700）。
+///
+/// ## 为什么**不写 prune**
+///
+/// 系统怎么清就怎么清。丢了用 `dump(date)` 重生成（27 毫秒）。
+/// 代价说清楚：机器不重启会攒 —— 一天约 2 MB，30 天 60 MB 量级，可接受。
+///
+/// ## 测试进程走隔离根，**不是**真实 `TMPDIR`
+///
+/// 跟 [`Roots::try_detect`] 同一个隔离（issue #514）：测试进程里返回
+/// `<测试 home>/.legion/audit-dump`。
+/// 否则 `cargo test` 会往开发机真实的 `TMPDIR` 里倒文件 —— 而 macOS 的
+/// `temp_dir()` 是 `/var/folders/.../T/`，**只有重启才清**（`tmp_cleaner` 只扫 `/tmp`）。
+/// 那是「没人清」的地方，正是本项目曾经攒下 58 个 `legion-test-home-*` 的那种坑。
+pub fn audit_dump_root() -> PathBuf {
+    if should_isolate_test_home() {
+        isolated_roots().data().join("audit-dump")
+    } else {
+        audit_dump_root_production()
+    }
+}
+
+/// 生产分支 —— **抽出来是为了能直接测**。
+///
+/// ⚠️ 不抽的话，`audit_dump_root()` 在 test harness 里永远走隔离分支，
+/// 「生产到底落在哪」就成了**测不到**的那一半（跟 `detect_from` 同一个手法，
+/// 见本文件头「纯函数纪律」）。
+fn audit_dump_root_production() -> PathBuf {
+    std::env::temp_dir().join("legion-audit-dump")
+}
+
 impl Roots {
     /// 从「家目录」算出两棵树 —— **纯函数**（测试就靠它）。
     pub fn from_home(home: &Path) -> Self {
@@ -921,31 +976,6 @@ impl Roots {
     /// ⚠️ 别把它理解成「`~/.legion` = 垃圾区」—— 那棵树里主要是**资产**。
     pub fn logs(&self) -> PathBuf {
         self.data.join("logs")
-    }
-
-    /// ⭐ 审计「调档」的落盘根（`~/.legion/audit-dump/<agent>/<YYYY-MM-DD>.txt`）。
-    ///
-    /// ## ⚠️ 这是**缓存**，不是存储
-    ///
-    /// 真相源是 `legion.db` 的 `chat_message` 表。这个目录整个删掉
-    /// **不影响任何功能** —— 下次要那一天会重新生成（实测 825 条 / 1.37 MB，21 毫秒）。
-    ///
-    /// ⇒ 它**不需要备份、不需要迁移、不需要单独清理接口**，
-    /// 也**不应该**被当成接口 —— 会话结束很久之后它还占着地方，
-    /// 用户手删 `~/.legion/audit-dump` 是完全正当的操作。
-    ///
-    /// ## 为什么不落 `/tmp`
-    ///
-    /// `/tmp` 有两个毛病：①系统会清（macOS 是重启后清一部分）——
-    /// agent 隔一天回来找就没了 ②路径带随机怪字串，人看不懂。
-    /// 而这里路径是「可以读出来念给人听」的。
-    ///
-    /// ## 为什么不落 `~/Documents/legion_home`
-    ///
-    /// 跟 [`Self::logs`] 同一条理由：那是 OneDrive 同步目录。
-    /// 一天 1.4 MB 的工具结果推到云上既慢又没意义。
-    pub fn audit_dump(&self) -> PathBuf {
-        self.data.join("audit-dump")
     }
 
     // ─────────── agent 的合租房（~/Documents/legion_home）───────────
@@ -1517,5 +1547,44 @@ mod tests {
         let b = Roots::detect();
         assert_eq!(a.data(), b.data(), "两次 detect 的数据根必须一致");
         assert_eq!(a.output(), b.output(), "两次 detect 的产出根必须一致");
+    }
+}
+
+/// 调档落盘根的位置策略 —— 守的是「别又跟资产住一起」。
+#[cfg(test)]
+mod audit_dump_root_tests {
+    use super::*;
+
+    /// ⭐ 生产分支：落**系统临时目录**，不落数据根。
+    ///
+    /// ⚠️ 这条守的不是「拼字符串对不对」，是**位置策略**：
+    /// 调档文件是缓存（能从库里 27 毫秒重生成），跟资产住一起会让
+    /// 备份 / OneDrive 同步 / 「清理数据」把它当成真数据。
+    #[test]
+    fn production_root_is_the_system_temp_dir() {
+        let p = audit_dump_root_production();
+        assert!(
+            p.starts_with(std::env::temp_dir()),
+            "应当落在系统临时目录下，实际：{}",
+            p.display()
+        );
+        assert!(p.ends_with("legion-audit-dump"), "{}", p.display());
+    }
+
+    /// 反方向：**不能**是 `~/.legion/audit-dump`。
+    ///
+    /// 跟上面那条不是重复 —— 「以 temp_dir 开头」和「不以数据根开头」在
+    /// `HOME` 恰好被指到临时目录时（容器 / 某些 CI）会长得一样，
+    /// 这条把那个口子单独钉住。
+    #[test]
+    fn production_root_is_not_under_the_data_root() {
+        let p = audit_dump_root_production();
+        let roots = Roots::from_home(Path::new("/home/tester"));
+        let data = roots.data();
+        assert!(
+            !p.starts_with(data),
+            "调档是缓存，不该跟资产住一起：{}",
+            p.display()
+        );
     }
 }

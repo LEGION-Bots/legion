@@ -27,7 +27,7 @@
 //! | | 列表 / 详情 | 调档的文件 |
 //! |---|---|---|
 //! | 是谁在挡 | 查询条件（接口层） | **没人挡** |
-//! | 别的 agent 能不能看 | 不能（要传自己的 id） | **能**：一句 `cat ~/.legion/audit-dump/t3/*.txt` |
+//! | 别的 agent 能不能看 | 不能（要传自己的 id） | **能**：一句 `cat $TMPDIR/legion-audit-dump/t3/*.txt` |
 //!
 //! 而且这**不是新开的口子**：`~/.legion/legion.db` 本身就是 `-rw-r--r--`，
 //! 任何 agent 一句 `sqlite3` 就能查全库。落盘只是把文件系统层面本来就存在的事实
@@ -287,34 +287,36 @@ struct Dumped {
 /// ⇒ 判据：**不替 agent 决定「你要多少」**，只告诉它东西在哪。
 pub struct LegionAuditDumpTool {
     audit: Option<AuditTarget>,
-    /// ⭐ 数据根（`~/.legion` 那一棵树）—— 落盘位置从它派生。
+    /// ⭐ 落盘根 —— 默认 [`legion_core::paths::audit_dump_root`]（系统临时目录）。
     ///
-    /// `None` = 生产路径，走 `Roots::detect()`。
-    ///
-    /// ⚠️ **为什么要能注入**：测试绝不能往用户真实的 `~/.legion/audit-dump`
-    /// 里写东西 —— 否则「你机器上之前调过什么档」会变成测试的隐藏输入。
+    /// ⚠️ **为什么要能注入**：测试绝不能往真实 `TMPDIR` 里写东西 ——
+    /// 否则「你机器上之前调过什么档」会变成测试的隐藏输入。
     /// 跟 `LegionMcpTool::roots` 同一条纪律。
-    roots: Option<legion_core::Roots>,
+    ///
+    /// ⚠️ 注意它**不是** `Roots` 的成员 —— 调档文件不在数据根里（那是缓存，
+    /// 系统自己会清）。早先版本从 `Roots` 派生，读起来像是「跟资产住一起」，
+    /// 实际不是。
+    dump_root: Option<std::path::PathBuf>,
 }
 
 impl LegionAuditDumpTool {
     pub fn new(scope: &LegionScope) -> Self {
         Self {
             audit: scope.audit_target().cloned(),
-            roots: None,
+            dump_root: None,
         }
     }
 
-    /// ⭐ 指定数据根（**测试专用**；生产不调它，走 `Roots::detect()`）。
-    pub fn with_roots(mut self, roots: legion_core::Roots) -> Self {
-        self.roots = Some(roots);
+    /// ⭐ 指定落盘根（**测试专用**；生产不调它，走系统临时目录）。
+    pub fn with_dump_root(mut self, root: impl Into<std::path::PathBuf>) -> Self {
+        self.dump_root = Some(root.into());
         self
     }
 
-    fn roots(&self) -> legion_core::Roots {
-        self.roots
+    fn dump_root(&self) -> std::path::PathBuf {
+        self.dump_root
             .clone()
-            .unwrap_or_else(legion_core::Roots::detect)
+            .unwrap_or_else(legion_core::paths::audit_dump_root)
     }
 }
 
@@ -354,7 +356,7 @@ impl Tool for LegionAuditDumpTool {
         // ⚠️ 必须 clone 进 spawn_blocking —— 借 `&self` 的引用活不到任务里
         let db = target.db().clone();
         let agent = target.agent_id().to_owned();
-        let dir = self.roots().audit_dump().join(&agent);
+        let dir = self.dump_root().join(&agent);
         let path = dir.join(format!("{}.txt", day.format("%Y-%m-%d")));
 
         // ⚠️ SQLite 和文件写都是**阻塞**的 ⇒ 别卡在 async 线程上
@@ -687,7 +689,7 @@ mod tests {
         home: &std::path::Path,
     ) -> LegionAuditDumpTool {
         LegionAuditDumpTool::new(&LegionScope::with_audit("/tmp", d, agent))
-            .with_roots(legion_core::Roots::from_home(home))
+            .with_dump_root(home.join("legion-audit-dump"))
     }
 
     /// ⭐⭐ 落盘成功时：文件里有全文，**返回里没有全文**。
@@ -750,7 +752,7 @@ mod tests {
         assert!(
             !home
                 .path()
-                .join(".legion/audit-dump/t1/2026-11-17.txt")
+                .join("legion-audit-dump/t1/2026-11-17.txt")
                 .exists(),
             "0 条天不许建空文件"
         );

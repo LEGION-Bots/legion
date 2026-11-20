@@ -385,15 +385,16 @@ async fn agent_can_dump_a_whole_day_into_a_file() {
         "返回是空的 —— ok=true 但 result_size=0 说明里面是错误信封"
     );
 
-    // ── 断言 ②：文件**真的落在数据根下**，而且里面有全文 ──
+    // ── 断言 ②：文件**真的落了**，而且里面有全文 ──
     //
-    // ⚠️ 路径走 `Roots::detect()` 而不是写死 `~/.legion`：测试进程会被
-    //    `should_isolate_test_home` 重定向到临时根，写死会验到别的地方去。
-    let roots = legion_core::paths::Roots::detect();
-    let expect = roots.audit_dump().join("t1").join("2026-11-19.txt");
+    // ⚠️ 路径走 `audit_dump_root()` 而不是写死 `$TMPDIR/legion-audit-dump`：
+    //    测试进程会被 `should_isolate_test_home` 重定向到隔离根，
+    //    写死会验到开发机真实的 TMPDIR 上去。
+    let root = legion_core::paths::audit_dump_root();
+    let expect = root.join("t1").join("2026-11-19.txt");
     let saved = std::fs::read_to_string(&expect).unwrap_or_else(|e| {
         panic!(
-            "文件没落在 {}（{e}）—— 工具大概率没拿到 roots",
+            "文件没落在 {}（{e}）—— 工具大概率没拿到落盘根",
             expect.display()
         )
     });
@@ -403,7 +404,7 @@ async fn agent_can_dump_a_whole_day_into_a_file() {
     );
 
     // ── 断言 ③：只建自己 agent 的目录 ──
-    let other = roots.audit_dump().join("t2");
+    let other = root.join("t2");
     assert!(
         !other.exists(),
         "不该有别的 agent 的目录：{}",

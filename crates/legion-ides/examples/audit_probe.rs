@@ -116,10 +116,9 @@ async fn main() -> anyhow::Result<()> {
     // ⭐ 这段就是「79 秒 vs 170 毫秒 vs 21 毫秒」那三个数怎么量的——
     //    留着它，下次改 `dump_day` 或换索引策略时能当场再量一遍。
     println!("\n⑧ 调档（一天一档）");
-    // ⚠️ 落盘根指到临时目录，别往真实 `~/.legion/audit-dump` 里写
-    let probe_home = std::env::temp_dir().join("legion-audit-probe-home");
-    let dump =
-        LegionAuditDumpTool::new(&scope).with_roots(legion_core::Roots::from_home(&probe_home));
+    // ⚠️ 落盘根指到临时子目录，别在用户真实的 `$TMPDIR/legion-audit-dump` 里攒东西
+    let probe_root = std::env::temp_dir().join("legion-audit-probe-dump");
+    let dump = LegionAuditDumpTool::new(&scope).with_dump_root(probe_root);
     let mut req = serde_json::Map::new();
     if let Some(d) = &dump_date {
         req.insert("date".into(), serde_json::json!(d));

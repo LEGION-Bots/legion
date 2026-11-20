@@ -1198,7 +1198,8 @@ ides-core 已经有 `ToolOutputStore`（`spill.rs`）：**当次**工具输出�
 | | `spill`（上游，已有） | 调档 `legion_audit_dump`（本层） |
 |---|---|---|
 | 管的是 | **这一次**刚跑完的输出 | **过去**那些，上下文里早就没了 |
-| 落盘位置 | `tempfile::TempDir` ⇒ **进程退出即删** | `~/.legion/audit-dump/<agent>/<日期>.txt`，长期在 |
+| 落盘位置 | `tempfile::TempDir` ⇒ **进程退出即删** | 系统临时目录 `temp_dir()/legion-audit-dump/<agent>/<日期>.txt` |
+| 谁清 | 进程退出 | **系统**（macOS 重启 / Linux tmpfiles 10 天）—— 丢了用 `dump(date)` 重生成（27 毫秒） |
 | 什么时候落 | 超阈值才落 | 每次调用重新生成（缓存） |
 | 目的 | 别把请求/上下文炸掉 | 让 agent 回看历史输出 |
 
