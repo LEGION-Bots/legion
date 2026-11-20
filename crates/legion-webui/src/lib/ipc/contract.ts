@@ -826,7 +826,11 @@ export type UserMessage = {
    *
    * 用途：**每日分割线**（`ChatView` 按本地时区分组）。
    *
-   * ⚠️ 实时消息（刚发出去还没落库）**没有这个字段** ——
+   * ⭐ **实时消息的 `at` 是回填的**：用户点发送时气泡就先画出来了（乐观插入），
+   * 那一刻引擎还没开跑，不知道这一轮算哪天。等 `turnStart` 到了，
+   * `reducer` 把这个值同时写到「尾部那条 user 消息」和「新建的 assistant 消息」上。
+   *
+   * 所以本字段是 `?`：**`turnStart` 到达之前它就是没有** ——
    * 那就不知道是哪天，分割线不该凭空插一条。
    */
   at?: string;
@@ -2638,8 +2642,16 @@ export interface Commands {
  *   这是适配器该干的活（翻译，不决策）。
  */
 type AgentStreamPayload =
-  /** 一轮开始 —— 对应上游 `TurnStart` */
-  | { type: "turnStart"; turnId: string }
+  /**
+   * 一轮开始 —— 对应上游 `TurnStart`
+   *
+   * ⚠️ `at` 上游**不发**，是前端 `enrich()` 补的（跟 `toolCall.startedAt` 同一条路）。
+   *
+   * ⚠️ 它跟 enrich 里那个 `turnStartedAt`（`performance.now()`）**不是同一个东西**：
+   *    那个是单调时钟，只用来算耗时；这个是 **ISO 墙钟**，用来定「这是哪一天」。
+   *    算耗时不能用墙钟（系统改时间会算出负数），定日期不能用单调时钟（它没有日历含义）。
+   */
+  | { type: "turnStart"; turnId: string; at?: string }
   /** 一次迭代开始 —— 对应上游 `IterStart`。**`iter` 从 1 开始** */
   | { type: "iterStart"; turnId: string; iter: number }
   /** 正文增量 —— 对应 `DeltaSink::on_content`（Emitter 补的 turnId/iter） */

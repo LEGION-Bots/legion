@@ -174,7 +174,18 @@ export function createChatStore() {
   function enrich(e: AgentStreamEvent): AgentStreamEvent {
     if (e.type === "turnStart") {
       turnStartedAt.set(e.turnId, performance.now());
-      return e;
+      /**
+       * ⭐ 同一个事件上挂**两种时钟**，不是重复：
+       *
+       * | 字段 | 时钟 | 用来干吗 |
+       * |---|---|---|
+       * | `turnStartedAt`（内部 Map） | `performance.now()` 单调 | 算耗时（不能被系统改时间干扰） |
+       * | `at`（跟着事件走） | `Date.toISOString()` 墙钟 | 定「这是哪一天」（要有日历含义） |
+       *
+       * 两者互换都不行：墙钟算耗时会出负数（真事）；单调时钟没有日历含义，
+       * 算不出「这是本地 11 月 18 号」。
+       */
+      return { ...e, at: new Date().toISOString() };
     }
     /**
      * ⭐ #583：给 `toolCall` 补上「它什么时候开始跑的」。

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   buildMonthGrid,
+  dayBreakIndices,
   dayRangeUtc,
   fmtDay,
   fmtDuration,
@@ -158,6 +159,43 @@ describe("date", () => {
       const { from, to } = dayRangeUtc("2026-10-31");
       expect(from).toBe("2026-10-30T16:00:00.000Z");
       expect(to).toBe("2026-10-31T15:59:59.999Z");
+    });
+  });
+
+  describe("每日分割线位置（#674）", () => {
+    /** 只关心 `at`，其余字段跟本函数无关 */
+    const at = (iso: string) => ({ at: iso });
+
+    it("换天才插 —— 同一天的多条只插第一条", () => {
+      const b = dayBreakIndices([
+        at("2026-11-18T02:00:00.000Z"), // 本地 11-18 10:00
+        at("2026-11-18T09:00:00.000Z"), // 本地 11-18 17:00
+        at("2026-11-18T16:00:00.000Z"), // 本地 11-19 00:00
+      ]);
+      expect([...b.keys()]).toEqual([0, 2]);
+      expect(b.get(2)).toBe("2026-11-19");
+    });
+
+    it("⚠️ 没有 at 的跳过，且不把日期往前推", () => {
+      const b = dayBreakIndices([
+        at("2026-11-18T02:00:00.000Z"), // 本地 11-18
+        {}, // 刚发出去，turnStart 还没到
+        at("2026-11-18T03:00:00.000Z"), // 本地 11-18
+      ]);
+      // 中间那条不插；后面那条也没换天（prev 没被它推走）
+      expect([...b.keys()]).toEqual([0]);
+    });
+
+    it("按**本地**换天，不是 UTC（UTC 16:00 = 东八区次日 00:00）", () => {
+      const b = dayBreakIndices([
+        at("2026-11-18T15:59:59.000Z"), // 本地 11-18 23:59:59
+        at("2026-11-18T16:00:00.000Z"), // 本地 11-19 00:00:00
+      ]);
+      expect([...b.keys()]).toEqual([0, 1]);
+    });
+
+    it("空数组 ⇒ 空结果", () => {
+      expect(dayBreakIndices([]).size).toBe(0);
     });
   });
 });

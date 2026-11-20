@@ -54,7 +54,7 @@
   import { turnIdOf, isStreaming } from "$lib/chat/reducer";
   import { noteStreaming, type StreamBaseline } from "$lib/chat/stream-edge";
   import type { ChatMessage } from "$lib/chat/reducer";
-  import { localDayKey } from "$lib/records/date";
+  import { dayBreakIndices } from "$lib/records/date";
   import ChatMessageView from "./ChatMessage.svelte";
 
   let {
@@ -181,19 +181,8 @@
   /** 内容容器（`.chat`）—— 用来监听「内容长高了」，见下面的 ResizeObserver */
   let contentEl = $state<HTMLElement | null>(null);
 
-  /** 跨天分割：哪几条前面要插分割线 */
-  const dayBreaks = $derived.by(() => {
-    const out = new Map<number, string>();
-    let prev = "";
-    messages.forEach((m, i) => {
-      const key = localDayKey(m.at ?? "");
-      if (key && key !== prev) {
-        out.set(i, key);
-        prev = key;
-      }
-    });
-    return out;
-  });
+  /** 跨天分割：哪几条前面要插分割线（判据在 `records/date.ts`，可单测） */
+  const dayBreaks = $derived(dayBreakIndices(messages));
 
   /** 距底多少像素（滚到底时是 0） */
   function distanceToBottom(): number {

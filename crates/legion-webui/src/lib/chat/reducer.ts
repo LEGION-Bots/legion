@@ -40,8 +40,40 @@ export const emptyState: ChatState = { messages: [] };
 
 /** 追加一条用户消息（本地乐观插入，不等后端） */
 export function appendUser(state: ChatState, text: string, id: string): ChatState {
+  // ⚠️ **不写 `at`** —— 这一刻引擎还没开跑，不知道这一轮算哪一天。
+  //    等 `turnStart` 到了由 `backfillUserAt()` 补（见下）。
   const msg: UserMessage = { kind: "user", id, text };
   return { messages: [...state.messages, msg] };
+}
+
+/**
+ * 给尾部**还没定日**的 user 消息补上 `at`。
+ *
+ * ## 为什么需要回填
+ *
+ * user 气泡是乐观插入的（点了发送立刻画），那一刻这一轮还不存在 ——
+ * 引擎什么时候开跑是后端队列说了算。所以 `appendUser` 写不出 `at`。
+ *
+ * ## 为什么用 `turnStart` 的时刻，**不是发送时刻**
+ *
+ * 两者之间隔着后端队列（土狼时间还会合并连发）。`23:59:58` 发、
+ * `00:00:03` 才跑是常态 —— 用发送时刻的话，同一轮会被每日分割线
+ * 从中间切成两半。用 `turnStart` 则跟 `history.ts` **完全同形**
+ * （那边也是 `turn.startedAt`），刷新前后不会变样。
+ *
+ * ## 只补尾部连续的那几条
+ *
+ * 连发的几条输入会被合并成**同一轮** ⇒ 它们是同一个时间。
+ * 碰到 assistant 就停：再往前不是这一轮的用户输入了。
+ */
+function backfillUserAt(messages: ChatMessage[], at: string): ChatMessage[] {
+  const out = [...messages];
+  for (let i = out.length - 1; i >= 0; i--) {
+    const m = out[i];
+    if (!m || m.kind !== "user") break;
+    if (!m.at) out[i] = { ...m, at };
+  }
+  return out;
 }
 
 /**
@@ -52,18 +84,26 @@ export function appendUser(state: ChatState, text: string, id: string): ChatStat
  */
 export function applyEvent(state: ChatState, e: AgentStreamEvent): ChatState {
   switch (e.type) {
-    case "turnStart":
+    case "turnStart": {
+      // ⭐ 这一轮算哪一天，在这里落定（2026-11-20）。
+      //
+      // 两件事一起做：**给尾部 user 回填** + **给新 assistant 带上** ——
+      // 两者必须是同一个值（`contract.ts` 的 `AssistantTurn.at` 注释钉着这条）。
+      const at = e.at;
+      const msgs = at ? backfillUserAt(state.messages, at) : state.messages;
       return {
         messages: [
-          ...state.messages,
+          ...msgs,
           {
             kind: "assistant",
             id: e.turnId,
+            ...(at ? { at } : {}),
             iters: [],
             status: "streaming",
           },
         ],
       };
+    }
 
     case "iterStart": {
       // ⭐⭐ **中途插嘴 ⇒ 封口当前段、另起一个气泡**（2026-11-01）
@@ -102,20 +142,28 @@ export function applyEvent(state: ChatState, e: AgentStreamEvent): ChatState {
         .some((m) => m.kind === "user");
 
       if (cutByUser) {
+        const prev = state.messages[lastIdx] as AssistantTurn;
+        // ⚠️ **插嘴不会再产生 `turnStart`** —— 同一个 turn 还在跑，只是切段。
+        //    所以新段的 `at` 只能从被封口的那一段继承；插嘴的 user 消息
+        //    同样没有 `at`，也在这里一起补。少了这一步，插嘴之后的段
+        //    在每日分割线上就成了「不知道是哪天」。
+        const at = prev.at;
+        const between = state.messages.slice(lastIdx + 1);
         return {
           messages: [
             // 前一段**收口**：它的输出到插嘴那一刻就结束了。
             // 不收的话会一直显示「正在输入」，而它其实已经不再长了。
             ...state.messages.slice(0, lastIdx),
-            sealTurn(state.messages[lastIdx] as AssistantTurn),
+            sealTurn(prev),
             // ⚠️ 这一段是**用户插进来的那些消息**，不能丢 —— 它们本身就是分界。
-            ...state.messages.slice(lastIdx + 1),
+            ...(at ? backfillUserAt(between, at) : between),
             {
               kind: "assistant" as const,
               // ⚠️ id 必须唯一（`{#each (m.id)}` 见重复 key 直接抛错，
               //    2026-11-01 真机炸过一次 —— 那次是历史侧，同一个病）。
               //    第一段沿用 turnId（保持既有行为），后续段才是 `#s{k}`。
               id: segmentId(e.turnId, countSegments(state.messages, e.turnId)),
+              ...(at ? { at } : {}),
               iters: [{ index: e.iter, parts: [] }],
               status: "streaming" as const,
             },
